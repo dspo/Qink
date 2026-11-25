@@ -91,6 +91,7 @@ Item {
 
             StyledMenu {
                 id: pickerMenu
+                width: 240   // Repeater 动态添加条目时 Menu 不会自动算宽
 
                 MenuItem {
                     text: qsTr("聊天")

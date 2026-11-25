@@ -38,8 +38,8 @@ QtObject {
     // 驱动依赖它的只读绑定重估（ListModel 的行级变化不触发属性绑定）
     property int dataVersion: 0
 
-    // 虚拟 scratch 容器（不属于任何项目）
-    readonly property string scratchId: "::__scratch__"
+    // scratch 临时画布（不属于任何容器；Entry 初始页先落在这里）
+    readonly property string scratchKey: "::__scratch__"
 
     readonly property var kindSpecs: ({
         entry:    { base: qsTr("初始页"), glyph: "pi" },
@@ -111,7 +111,7 @@ QtObject {
     function containerOf(cid) {
         var i = containerIndexOf(cid)
         return i >= 0 ? containersModel.get(i)
-            : { id: cid, projectId: "", title: cid, cwd: "", updatedAt: 0, sheetCount: 0,
+            : { id: "", projectId: "", title: "", cwd: "", updatedAt: 0, sheetCount: 0,
                 panelsJson: "[]", layoutActive: 0 }
     }
 
@@ -145,27 +145,14 @@ QtObject {
                 panelsJson: c.panelsJson || "[]", layoutActive: c.layoutActive || 0
             })
         })
-        ensureScratchContainer()
         updateCounts()
         var target = state.activeContainerId
         if (containerIndexOf(target) < 0)
-            target = containersModel.count > 0 ? containersModel.get(0).id : scratchId
+            target = containersModel.count > 0 ? containersModel.get(0).id : ""
         openContainer(target)
     }
 
-    function ensureScratchContainer() {
-        for (var i = 0; i < containersModel.count; i++)
-            if (containersModel.get(i).id === scratchId)
-                return
-        containersModel.append({
-            id: scratchId, projectId: "", name: "scratch", title: "scratch",
-            cwd: "~/.steer/scratch", branch: "", updatedAt: 0, sheetCount: 0,
-            panelsJson: "[]", layoutActive: 0
-        })
-        updateCounts()
-    }
-
-    Component.onCompleted: ensureScratchContainer()
+    Component.onCompleted: updateCounts()
 
     property Connections ws: Connections {
         target: Workspaces
@@ -176,10 +163,9 @@ QtObject {
 
     // ---- 布局装载/保存 ----
     function saveLayout(cid) {
-        if (cid === "")
-            return
+        var key = cid === "" ? scratchKey : cid
         var l = Object.assign({}, layouts)
-        l[cid] = { zoom: zoomedGroup, groups: currentRows() }
+        l[key] = { zoom: zoomedGroup, groups: currentRows() }
         layouts = l
     }
 
@@ -221,7 +207,18 @@ QtObject {
     }
 
     function openContainer(cid) {
-        if (cid === activeContainerId || cid === undefined)
+        if (cid === undefined)
+            return
+        if (cid === "") {
+            if (activeContainerId === "")
+                return
+            saveLayout(activeContainerId)
+            loadLayout(scratchKey)
+            activeContainerId = ""
+            updateCounts()
+            return
+        }
+        if (cid === activeContainerId)
             return
         saveLayout(activeContainerId)
         loadLayout(cid)
@@ -358,15 +355,15 @@ QtObject {
         instantiate("entry", gi)
     }
 
-    // 顶栏「新建」/⌘N：scratch 容器的初始页
+    // 顶栏「新建」/⌘N：scratch 画布上的初始页（不创建容器）
     function openEntryPage() {
-        openContainer(scratchId)
+        openContainer("")
         instantiate("entry", -1)
     }
 
-    // 项目行「+」：打开初始页并钉住该项目
+    // 项目行「+」：scratch 画布上的初始页，钉住该项目（不创建容器）
     function openEntryForProject(projectId) {
-        openContainer(scratchId)
+        openContainer("")
         instantiate("entry", -1, projectId)
     }
 

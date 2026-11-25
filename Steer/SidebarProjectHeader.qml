@@ -15,7 +15,8 @@ Rectangle {
     // HoverHandler 与子项 MouseArea 不抢 hover：悬浮整行时「+」保持可见可点
     HoverHandler { id: headerHover }
 
-    width: ListView.view ? ListView.view.width : 0
+    width: ListView.view ? ListView.view.width - 16 : 0
+    x: 8
     height: 30
     radius: 8
     color: headMouse.containsMouse ? Theme.hover : "transparent"
@@ -32,7 +33,7 @@ Rectangle {
     Row {
         anchors.verticalCenter: parent.verticalCenter
         anchors.left: parent.left
-        anchors.leftMargin: 12
+        anchors.leftMargin: 4
         spacing: 5
 
         Glyph {
