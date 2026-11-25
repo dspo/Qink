@@ -226,12 +226,14 @@ Item {
 
     StyledMenu {
         id: plusMenu
+        width: 240
 
         MenuItem {
             text: qsTr("Web 浏览器")
             onTriggered: ShellStore.instantiate("web", groupRoot.groupIndex)
         }
     }
+
 
     // ---- 内容区：sheet 投影（38pt 页签条以下）----
     Item {

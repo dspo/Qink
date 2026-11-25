@@ -255,6 +255,7 @@ Rectangle {
 
     StyledMenu {
         id: headerPlusMenu
+        width: 240
 
         MenuItem {
             text: qsTr("Web 浏览器")

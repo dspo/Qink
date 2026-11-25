@@ -30,6 +30,16 @@ Rectangle {
     function close() {
         visible = false
     }
+    function urlToPath(u) {
+        var s = String(u)
+        if (s.indexOf("file://") === 0) {
+            s = decodeURIComponent(s.slice(7))
+            while (s.length > 1 && s.charAt(s.length - 1) === "/")
+                s = s.slice(0, -1)
+        }
+        return s
+    }
+
     function addRoot(path) {
         for (var i = 0; i < rootsDraft.length; i++)
             if (rootsDraft[i].path === path)
@@ -90,7 +100,7 @@ Rectangle {
 
         FolderDialog {
             id: folderDialog
-            onAccepted: dialogRoot.addRoot(String(selectedFolder))
+            onAccepted: dialogRoot.addRoot(dialogRoot.urlToPath(folderDialog.selectedFolder))
         }
 
         Column {

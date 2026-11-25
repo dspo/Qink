@@ -19,4 +19,8 @@ cp Steer/*.qml "$LINT_DIR/"
 # 源码路径改写：去掉版本号与 Steer/ 前缀（保留 typeinfo，它声明 C++ singleton）
 sed -i '' -e '/^prefer /d' -e 's/ 1\.0 / /' -e 's| Steer/| |g' "$LINT_DIR/qmldir"
 
-/opt/homebrew/bin/qmllint -i "$LINT_DIR/qmldir" "$LINT_DIR"/*.qml
+OUT=$(/opt/homebrew/bin/qmllint -i "$LINT_DIR/qmldir" "$LINT_DIR"/*.qml)
+if [ -n "$OUT" ]; then
+    echo "$OUT"
+    exit 1
+fi
