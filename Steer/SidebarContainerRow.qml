@@ -1,6 +1,5 @@
 pragma ComponentBehavior: Bound
 import QtQuick
-import QtQuick.Effects
 
 // 容器行：玻璃选中态（柔影 + 圆角左缘 primary 描边）+ 标题/cwd/面板数 + hover 归档按钮
 Item {
@@ -23,16 +22,20 @@ Item {
     ListView.onPooled: accent.requestPaint()
     ListView.onReused: accent.requestPaint()
 
-    // 选中态的玻璃浮起：柔影托在行底之下
-    MultiEffect {
+    // 选中态的玻璃浮起：两层柔影托底（手工晕圈；MultiEffect 会缩放源绘制，弃用）
+    Rectangle {
         visible: rowRoot.selected
-        source: rowBg
-        anchors.fill: rowBg
-        autoPaddingEnabled: true
-        shadowEnabled: true
-        shadowColor: Theme.shadow
-        shadowBlur: 0.05
-        shadowVerticalOffset: 1
+        anchors.fill: parent
+        anchors.margins: -3
+        radius: 13
+        color: Theme.shadow
+    }
+    Rectangle {
+        visible: rowRoot.selected
+        anchors.fill: parent
+        anchors.margins: -1
+        radius: 11
+        color: Theme.shadow
     }
 
     Rectangle {

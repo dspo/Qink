@@ -27,6 +27,7 @@ ApplicationWindow {
         onActivated: ShellStore.openEntryPage()
     }
 
+
     // ---- 全窗底色（sidebar） ----
     Rectangle {
         anchors.fill: parent

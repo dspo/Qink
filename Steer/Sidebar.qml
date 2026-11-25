@@ -40,7 +40,40 @@ Rectangle {
     }
 
     function rebuildRows() {
-        rowsModel.clear()
+        // 先构建目标行集，再就地同步（避免整表 clear+append 造成委托全重建/闪烁）
+        var next = buildRows()
+        var i = 0
+        while (i < next.length && i < rowsModel.count) {
+            var cur = rowsModel.get(i)
+            var n = next[i]
+            if (!sameIdentity(cur, n))
+                break
+            for (var key in n) {
+                if (cur[key] !== n[key])
+                    rowsModel.setProperty(i, key, n[key])
+            }
+            i++
+        }
+        if (i < rowsModel.count || i < next.length) {
+            if (rowsModel.count > i)
+                rowsModel.remove(i, rowsModel.count - i)
+            for (var j = i; j < next.length; j++)
+                rowsModel.append(next[j])
+        }
+    }
+
+    function sameIdentity(a, b) {
+        if (a.type !== b.type)
+            return false
+        if (a.type === "container")
+            return a.containerId === b.containerId
+        if (a.type === "project")
+            return a.path === b.path
+        return true
+    }
+
+    function buildRows() {
+        var out = []
         var q = query.toLowerCase()
         var matches = function(c, projectName) {
             if (!q)
@@ -56,26 +89,26 @@ Rectangle {
         if (sidebarRoot.searchOpen && q !== "") {
             var hits = all.filter(function(c) { return matches(c, sidebarRoot.projectNameOf(c.projectId)) })
             if (hits.length > 0) {
-                rowsModel.append(sidebarRoot.row("section", { label: qsTr("容器"), count: hits.length }))
+                out.push(sidebarRoot.row("section", { label: qsTr("容器"), count: hits.length }))
                 hits.forEach(function(c) {
-                    rowsModel.append(sidebarRoot.row("container",
+                    out.push(sidebarRoot.row("container",
                         { title: c.title, cwd: c.cwd, sheetCount: c.sheetCount, containerId: c.id }))
                 })
             } else {
-                rowsModel.append(sidebarRoot.row("noresult", {}))
+                out.push(sidebarRoot.row("noresult", {}))
             }
-            return
+            return out
         }
 
         if (sidebarRoot.grouping === "recent") {
             var rec = all.slice().sort(function(a, b) { return b.updatedAt - a.updatedAt })
             var recHits = rec.filter(function(c) { return matches(c, sidebarRoot.projectNameOf(c.projectId)) })
-            rowsModel.append(sidebarRoot.row("recenthead", { count: recHits.length }))
+            out.push(sidebarRoot.row("recenthead", { count: recHits.length }))
             recHits.forEach(function(c) {
-                rowsModel.append(sidebarRoot.row("container",
+                out.push(sidebarRoot.row("container",
                     { title: c.title, cwd: c.cwd, sheetCount: c.sheetCount, containerId: c.id }))
             })
-            return
+            return out
         }
 
         for (i = 0; i < ShellStore.projectsModel.count; i++) {
@@ -84,14 +117,14 @@ Rectangle {
             if (q !== "" && list.length === 0)
                 continue
             var isOpen = !sidebarRoot.collapsed[p.id]
-            rowsModel.append(sidebarRoot.row("project",
+            out.push(sidebarRoot.row("project",
                 { name: p.name, count: list.length, open: isOpen, path: p.id }))
             if (isOpen) {
                 if (list.length === 0)
-                    rowsModel.append(sidebarRoot.row("empty", { detail: qsTr("这个项目还没有容器。") }))
+                    out.push(sidebarRoot.row("empty", { detail: qsTr("这个项目还没有容器。") }))
                 else
                     list.forEach(function(c) {
-                        rowsModel.append(sidebarRoot.row("container",
+                        out.push(sidebarRoot.row("container",
                             { title: c.title, cwd: c.cwd, sheetCount: c.sheetCount, containerId: c.id }))
                     })
             }
@@ -99,17 +132,18 @@ Rectangle {
 
         var chats = all.filter(function(c) { return c.projectId === "" && matches(c, qsTr("聊天")) })
         var chatsOpen = !sidebarRoot.collapsed["__chats__"]
-        rowsModel.append(sidebarRoot.row("project",
+        out.push(sidebarRoot.row("project",
             { name: qsTr("聊天"), count: chats.length, open: chatsOpen, isChats: true, path: "__chats__" }))
         if (chatsOpen) {
             if (chats.length === 0)
-                rowsModel.append(sidebarRoot.row("empty", { detail: qsTr("这个项目还没有容器。") }))
+                out.push(sidebarRoot.row("empty", { detail: qsTr("这个项目还没有容器。") }))
             else
                 chats.forEach(function(c) {
-                    rowsModel.append(sidebarRoot.row("container",
+                    out.push(sidebarRoot.row("container",
                         { title: c.title, cwd: c.cwd, sheetCount: c.sheetCount, containerId: c.id }))
                 })
         }
+        return out
     }
 
     // 行构造：所有角色都填充，保证 ListModel 角色集稳定

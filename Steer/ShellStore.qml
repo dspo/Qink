@@ -164,6 +164,8 @@ QtObject {
     // ---- 布局装载/保存 ----
     function saveLayout(cid) {
         var key = cid === "" ? scratchKey : cid
+        if (groupsModel.count === 0 && layouts[key] === undefined)
+            return
         var l = Object.assign({}, layouts)
         l[key] = { zoom: zoomedGroup, groups: currentRows() }
         layouts = l
@@ -173,6 +175,8 @@ QtObject {
         groupsModel.clear()
         var entry = layouts[cid]
         if (!entry) {
+            // Entry sheet id 以容器 id（scratch 为空串）命名，保持与 instantiate 一致
+            var cidForEntry = cid === scratchKey ? "" : cid
             // 无本地快照：用容器持久化布局（layouts/<cid>.json 的真实 panels）
             var ci = containerIndexOf(cid)
             var c = ci >= 0 ? containersModel.get(ci) : null
@@ -191,7 +195,7 @@ QtObject {
                 return
             }
             // 无持久布局：从 Entry 初始页开始
-            var homeId = "entry:" + cid
+            var homeId = "entry:" + cidForEntry
             ensureSheet(homeId, "entry", kindSpecs.entry.base, kindSpecs.entry.glyph)
             groupsModel.append({ sheets: JSON.stringify([homeId]), active: 0, size: 1 })
             var l = Object.assign({}, layouts)
@@ -317,6 +321,7 @@ QtObject {
         var pinned = arguments.length > 2 ? arguments[2] : ""
         if (kind === "entry") {
             id = "entry:" + cid
+            ensureSheet(id, "entry", kindSpecs.entry.base, kindSpecs.entry.glyph, pinned)
         } else {
             var n = 0
             for (var i = 0; i < sheetsModel.count; i++) {
