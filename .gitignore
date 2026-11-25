@@ -1,0 +1,18 @@
+# Build directories
+build/
+build-*/
+cmake-build-*/
+
+# CMake
+CMakeLists.txt.user
+CMakeLists.txt.user.*
+.cmake/
+
+# Qt / IDE
+*.autosave
+*.qmlproject.user
+*.DS_Store
+
+# Logs / crash reports
+*.log
+crash-reports/
