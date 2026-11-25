@@ -221,21 +221,21 @@ Item {
 
         Text {
             anchors.horizontalCenter: parent.horizontalCenter
-            text: qsTr("选一个会话容器")
+            text: qsTr("这是一个空容器")
             font.pixelSize: 14
             font.weight: Font.DemiBold
             color: Theme.foreground
         }
         Text {
             anchors.horizontalCenter: parent.horizontalCenter
-            text: qsTr("从左侧选一个，或用「新建」开始对话。")
+            text: qsTr("用页签栏的「+」号创建页面。")
             font.pixelSize: 12
             color: Theme.mutedForeground
         }
         ActionButton {
             anchors.horizontalCenter: parent.horizontalCenter
-            label: qsTr("打开初始页")
-            onActivated: ShellStore.openEntryPage()
+            label: qsTr("打开 Web 浏览器")
+            onActivated: ShellStore.instantiate("web", 0)
         }
     }
 }

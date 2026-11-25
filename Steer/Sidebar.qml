@@ -16,6 +16,7 @@ Rectangle {
     property bool searchOpen: false
     property string query: ""
     property var collapsed: ({})
+    property string headerPlusAnchorPath: ""
 
     property ListModel rowsModel: ListModel {}
 
@@ -202,7 +203,7 @@ Rectangle {
                     }
                     Text {
                         anchors.verticalCenter: parent.verticalCenter
-                        text: qsTr("新建")
+                        text: qsTr("新建项目")
                         font.pixelSize: 11
                         font.weight: Font.Medium
                         color: Theme.foreground
@@ -214,7 +215,7 @@ Rectangle {
                     hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
                     opacity: pressed ? 0.7 : 1
-                    onClicked: ShellStore.openEntryPage()
+                    onClicked: ShellStore.projectDialogOpen = true
                 }
             }
 
@@ -252,6 +253,16 @@ Rectangle {
         onTextChanged: sidebarRoot.query = text
     }
 
+    StyledMenu {
+        id: headerPlusMenu
+
+        MenuItem {
+            text: qsTr("Web 浏览器")
+            onTriggered: ShellStore.createContainerWithPage(
+                sidebarRoot.headerPlusAnchorPath, "web")
+        }
+    }
+
     // ---- 列表 ----
     ListView {
         id: list
@@ -273,6 +284,10 @@ Rectangle {
                 roleValue: "project"
 
                 SidebarProjectHeader {
+                    onMenuRequested: function(anchor, path) {
+                        sidebarRoot.headerPlusAnchorPath = path
+                        headerPlusMenu.popup(anchor, anchor.width - 186, anchor.height + 6)
+                    }
                     onToggled: function(path, wasOpen) {
                         var c = Object.assign({}, sidebarRoot.collapsed)
                         c[path] = wasOpen

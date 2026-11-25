@@ -136,29 +136,9 @@ Rectangle {
         width: 196
 
         MenuItem {
-            text: "文件"
-            onTriggered: ShellStore.instantiate("files", ShellStore.groupsModel.count - 1)
-        }
-        MenuItem {
-            text: "更改"
-            onTriggered: ShellStore.instantiate("changes", ShellStore.groupsModel.count - 1)
-        }
-        MenuItem {
-            text: "历史"
-            onTriggered: ShellStore.instantiate("history", ShellStore.groupsModel.count - 1)
-        }
-        MenuItem {
-            text: "问题"
-            onTriggered: ShellStore.instantiate("problems", ShellStore.groupsModel.count - 1)
-        }
-        MenuSeparator { height: 5; contentItem: Item {} }
-        MenuItem {
-            text: "终端"
-            onTriggered: ShellStore.instantiate("terminal", ShellStore.groupsModel.count - 1)
-        }
-        MenuItem {
-            text: "浏览器"
-            onTriggered: ShellStore.instantiate("browser", ShellStore.groupsModel.count - 1)
+            enabled: ShellStore.activeContainerId !== ""
+            text: qsTr("Web 浏览器")
+            onTriggered: ShellStore.instantiate("web", ShellStore.groupsModel.count - 1)
         }
     }
 }

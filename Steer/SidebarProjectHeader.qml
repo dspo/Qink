@@ -11,6 +11,7 @@ Rectangle {
     required property string path
     required property bool isChats
     signal toggled(string path, bool wasOpen)
+    signal menuRequested(Item anchor, string path)
 
     // HoverHandler 与子项 MouseArea 不抢 hover：悬浮整行时「+」保持可见可点
     HoverHandler { id: headerHover }
@@ -63,7 +64,7 @@ Rectangle {
         }
     }
 
-    // 「+」：为该项目打开初始页（EntryPage），从那里创建容器与 Hello 页
+    // 「+」：为该项目实例化页面的菜单（先创建 SessionContainer）
     IconButton {
         anchors.right: parent.right
         anchors.rightMargin: 4
@@ -74,6 +75,8 @@ Rectangle {
         iconSize: 11
         opacity: headerHover.hovered ? 1 : 0
         Behavior on opacity { NumberAnimation { duration: Theme.motionFast } }
-        onActivated: ShellStore.openEntryForProject(headerRoot.isChats ? "" : headerRoot.path)
+        onActivated: headerRoot.menuRequested(headerRoot, headerRoot.path)
     }
+
+
 }

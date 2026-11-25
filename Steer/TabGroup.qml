@@ -192,7 +192,7 @@ Item {
         id: tabMenu
 
         MenuItem {
-            text: qsTr("向右拆分（打开起始页）")
+            text: qsTr("向右拆分")
             onTriggered: ShellStore.splitRight(groupRoot.groupIndex)
         }
         MenuItem {
@@ -211,8 +211,9 @@ Item {
         }
     }
 
-    // ---- 轨道右端「+」 ----
+    // ---- 轨道右端「+」：可实例化页面菜单 ----
     IconButton {
+        id: plusButton
         x: parent.width - 26
         y: Theme.swLift + 7
         width: 20
@@ -220,7 +221,16 @@ Item {
         iconSize: 11
         name: "plus"
         visible: groupRoot.count > 0
-        onActivated: ShellStore.openEntry(groupRoot.groupIndex)
+        onActivated: plusMenu.popup(plusButton, -176, plusButton.height + 6)
+    }
+
+    StyledMenu {
+        id: plusMenu
+
+        MenuItem {
+            text: qsTr("Web 浏览器")
+            onTriggered: ShellStore.instantiate("web", groupRoot.groupIndex)
+        }
     }
 
     // ---- 内容区：sheet 投影（38pt 页签条以下）----

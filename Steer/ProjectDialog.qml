@@ -1,0 +1,378 @@
+pragma ComponentBehavior: Bound
+import QtQuick
+import QtQuick.Dialogs
+
+// 新建项目对话框（对标  project-dialog）：名称 + 访达选择的根目录，
+// 无手输路径。创建写 projects.json（Workspaces.createProject）。
+Rectangle {
+    id: dialogRoot
+
+    // 全屏 scrim
+    anchors.fill: parent
+    color: Theme.scrim
+    z: 500
+
+    property var onCreated: null
+
+    // 草稿：根目录列表 [{path, primary}]
+    property var rootsDraft: []
+    property string nameDraft: ""
+    property string errorText: ""
+
+    function open() {
+        nameDraft = ""
+        rootsDraft = []
+        errorText = ""
+        nameInput.text = ""
+        visible = true
+        nameInput.forceActiveFocus()
+    }
+    function close() {
+        visible = false
+    }
+    function addRoot(path) {
+        for (var i = 0; i < rootsDraft.length; i++)
+            if (rootsDraft[i].path === path)
+                return
+        var list = rootsDraft.slice()
+        list.push({ path: path, primary: list.length === 0 })
+        rootsDraft = list
+    }
+    function setPrimary(path) {
+        var list = []
+        for (var i = 0; i < rootsDraft.length; i++)
+            list.push({ path: rootsDraft[i].path, primary: rootsDraft[i].path === path })
+        rootsDraft = list
+    }
+    function removeRoot(path) {
+        var list = []
+        for (var i = 0; i < rootsDraft.length; i++)
+            if (rootsDraft[i].path !== path)
+                list.push({ path: rootsDraft[i].path, primary: false })
+        if (list.length > 0)
+            list[0].primary = true
+        rootsDraft = list
+    }
+    readonly property bool canCreate: rootsDraft.length > 0
+
+    function create() {
+        if (!canCreate) {
+            errorText = qsTr("还没有根目录；至少选择一个文件夹。")
+            return
+        }
+        var rec = Workspaces.createProject(nameDraft, rootsDraft[0].path)
+        if (rec.error !== undefined) {
+            errorText = rec.error
+            return
+        }
+        if (dialogRoot.onCreated)
+            dialogRoot.onCreated(rec)
+        close()
+    }
+
+    MouseArea {
+        anchors.fill: parent
+        onClicked: dialogRoot.close()   // 点击遮罩 = 取消
+    }
+
+    // 居中卡片
+    Rectangle {
+        id: card
+        anchors.centerIn: parent
+        width: 480
+        height: cardColumn.implicitHeight + 40
+        radius: 12
+        color: Theme.card
+        border.width: 1
+        border.color: Theme.borderColor
+
+        MouseArea { anchors.fill: parent }   // 阻断透传
+
+        FolderDialog {
+            id: folderDialog
+            onAccepted: dialogRoot.addRoot(String(selectedFolder))
+        }
+
+        Column {
+            id: cardColumn
+            anchors.fill: parent
+            anchors.margins: 20
+            spacing: 10
+
+            Text {
+                text: qsTr("新建项目")
+                font.pixelSize: 15
+                font.weight: Font.DemiBold
+                color: Theme.foreground
+            }
+
+            Text {
+                text: qsTr("名称")
+                font.pixelSize: 12
+                color: Theme.mutedForeground
+            }
+
+            Rectangle {
+                width: parent.width
+                height: 36
+                radius: 8
+                color: Theme.background
+                border.width: 1
+                border.color: nameInput.activeFocus ? Theme.ring : Theme.borderColor
+
+                TextInput {
+                    id: nameInput
+                    anchors.fill: parent
+                    anchors.leftMargin: 10
+                    anchors.rightMargin: 10
+                    anchors.verticalCenter: parent.verticalCenter
+                    font.pixelSize: 13
+                    color: Theme.foreground
+                    clip: true
+                    onTextChanged: dialogRoot.nameDraft = text
+
+                    Text {
+                        visible: nameInput.text === ""
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: qsTr("默认跟随主目录")
+                        font.pixelSize: 13
+                        color: Theme.faint
+                    }
+                }
+            }
+
+            Item {
+                width: parent.width
+                height: 28
+
+                Text {
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: qsTr("根目录")
+                    font.pixelSize: 12
+                    color: Theme.mutedForeground
+                }
+                Rectangle {
+                    id: pickButton
+                    anchors.verticalCenter: parent.verticalCenter
+                    anchors.right: parent.right
+                    width: pickRow.implicitWidth + 20
+                    height: 28
+                    radius: 8
+                    color: pickMouse.containsMouse ? Theme.hover : Theme.card
+                    border.width: 1
+                    border.color: Theme.line
+                    Behavior on color { ColorAnimation { duration: Theme.motionFast } }
+
+                    Row {
+                        id: pickRow
+                        anchors.centerIn: parent
+                        spacing: 6
+                        leftPadding: 10
+                        rightPadding: 10
+
+                        Glyph {
+                            anchors.verticalCenter: parent.verticalCenter
+                            name: "folder"
+                            size: 11
+                            tint: Theme.mutedForeground
+                        }
+                        Text {
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: qsTr("选择文件夹…")
+                            font.pixelSize: 12
+                            font.weight: Font.Medium
+                            color: Theme.foreground
+                        }
+                    }
+                    MouseArea {
+                        id: pickMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: folderDialog.open()
+                    }
+                }
+            }
+
+            // 根目录列表
+            Repeater {
+                model: dialogRoot.rootsDraft
+
+                delegate: Rectangle {
+                    id: rootRow
+                    required property var modelData
+                    required property int index
+                    width: cardColumn.width
+                    height: 44
+                    radius: 8
+                    color: Theme.background
+                    border.width: 1
+                    border.color: Theme.line
+
+                    Glyph {
+                        anchors.verticalCenter: parent.verticalCenter
+                        anchors.left: parent.left
+                        anchors.leftMargin: 10
+                        name: "folder"
+                        size: 12
+                        tint: Theme.mutedForeground
+                    }
+
+                    Column {
+                        anchors.verticalCenter: parent.verticalCenter
+                        anchors.left: parent.left
+                        anchors.leftMargin: 30
+                        anchors.right: parent.right
+                        anchors.rightMargin: 150
+                        spacing: 1
+
+                        Text {
+                            text: {
+                                var parts = String(rootRow.modelData.path).split("/").filter(function(s) { return s !== "" })
+                                return parts.length ? parts[parts.length - 1] : rootRow.modelData.path
+                            }
+                            font.pixelSize: 12
+                            font.weight: Font.Medium
+                            color: Theme.foreground
+                            elide: Text.ElideRight
+                            width: parent.width
+                        }
+                        Text {
+                            text: rootRow.modelData.path
+                            font.pixelSize: 10
+                            color: Theme.faint
+                            elide: Text.ElideMiddle
+                            width: parent.width
+                        }
+                    }
+
+                    // 主目录徽标 / 设为主目录
+                    Rectangle {
+                        visible: rootRow.modelData.primary
+                        anchors.verticalCenter: parent.verticalCenter
+                        anchors.right: parent.right
+                        anchors.rightMargin: 30
+                        width: primaryLabel.implicitWidth + 16
+                        height: 18
+                        radius: 9
+                        color: Theme.brandTint
+                        Text {
+                            id: primaryLabel
+                            anchors.centerIn: parent
+                            text: qsTr("主目录")
+                            font.pixelSize: 10
+                            font.weight: Font.Medium
+                            color: Theme.brand
+                        }
+                    }
+                    Item {
+                        visible: !rootRow.modelData.primary
+                        width: 52
+                        height: 24
+                        anchors.verticalCenter: parent.verticalCenter
+                        anchors.right: parent.right
+                        anchors.rightMargin: 30
+                        Text {
+                            anchors.centerIn: parent
+                            text: qsTr("设为主目录")
+                            font.pixelSize: 11
+                            color: Theme.mutedForeground
+                        }
+                        MouseArea {
+                            anchors.fill: parent
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: dialogRoot.setPrimary(rootRow.modelData.path)
+                        }
+                    }
+
+                    IconButton {
+                        anchors.verticalCenter: parent.verticalCenter
+                        anchors.right: parent.right
+                        anchors.rightMargin: 4
+                        width: 20
+                        baseSize: 24
+                        name: "close"
+                        iconSize: 10
+                        onActivated: dialogRoot.removeRoot(rootRow.modelData.path)
+                    }
+                }
+            }
+
+            Text {
+                text: qsTr("用访达选择目录；第一次选的目录是主目录。")
+                font.pixelSize: 12
+                color: Theme.faint
+                wrapMode: Text.WordWrap
+                width: parent.width
+            }
+
+            Text {
+                visible: dialogRoot.errorText !== ""
+                text: dialogRoot.errorText
+                font.pixelSize: 11
+                color: Theme.destructive
+                wrapMode: Text.WordWrap
+                width: parent.width
+            }
+
+            Row {
+                anchors.right: parent.right
+                spacing: 8
+
+                // 取消
+                Rectangle {
+                    width: cancelLabel.implicitWidth + 24
+                    height: 32
+                    radius: 8
+                    color: cancelMouse.containsMouse ? Theme.hover : "transparent"
+                    border.width: 1
+                    border.color: Theme.line
+                    Behavior on color { ColorAnimation { duration: Theme.motionFast } }
+
+                    Text {
+                        id: cancelLabel
+                        anchors.centerIn: parent
+                        text: qsTr("取消")
+                        font.pixelSize: 12
+                        font.weight: Font.Medium
+                        color: Theme.foreground
+                    }
+                    MouseArea {
+                        id: cancelMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: dialogRoot.close()
+                    }
+                }
+
+                // 创建
+                Rectangle {
+                    width: createLabel.implicitWidth + 24
+                    height: 32
+                    radius: 8
+                    color: Theme.primary
+                    opacity: dialogRoot.canCreate ? (createMouse.pressed ? 0.8 : 1) : 0.4
+                    Behavior on color { ColorAnimation { duration: Theme.motionFast } }
+
+                    Text {
+                        id: createLabel
+                        anchors.centerIn: parent
+                        text: qsTr("新建项目")
+                        font.pixelSize: 12
+                        font.weight: Font.Medium
+                        color: Theme.primaryForeground
+                    }
+                    MouseArea {
+                        id: createMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        enabled: dialogRoot.canCreate
+                        onClicked: dialogRoot.create()
+                    }
+                }
+            }
+        }
+    }
+}

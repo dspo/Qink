@@ -1,12 +1,11 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 
-// Hello World sheet 占位：不接线任何真实面板功能
+// 占位页：尚未实现的 sheet kind 的通用占位
 Item {
     id: root
 
     property string sheetId: ""
-    property int taps: 0
 
     readonly property var info: ShellStore.sheetInfo(sheetId)
 
@@ -31,7 +30,7 @@ Item {
 
         Text {
             anchors.horizontalCenter: parent.horizontalCenter
-            text: qsTr("Hello World · 表面复刻，功能未接线")
+            text: qsTr("该类型的页面尚未实现")
             font.pixelSize: 12
             color: Theme.mutedForeground
         }
@@ -42,13 +41,6 @@ Item {
             font.pixelSize: 11
             font.family: Theme.monoFont
             color: Theme.faint
-        }
-
-        ActionButton {
-            anchors.horizontalCenter: parent.horizontalCenter
-            primary: root.taps === 0
-            label: root.taps === 0 ? qsTr("打一声招呼") : qsTr("已招呼 × %1").arg(root.taps)
-            onActivated: root.taps++
         }
     }
 }

@@ -6,15 +6,16 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QRandomGenerator>
 #include <QStandardPaths>
+#include <QDateTime>
 #include <QThreadPool>
-#include <algorithm>
 
 namespace {
 
 QString stateRoot()
 {
-    // 工作区状态根：与 Zu 一致，缺省 ~/.steer（registry.json / projects.json / layouts/ 都在这）
+    // 工作区状态根：与 Zu 一致，缺省 ~/.steer
     QString root = qEnvironmentVariable("STEER_STATE_ROOT");
     if (root.isEmpty()) {
         root = QDir(QStandardPaths::writableLocation(QStandardPaths::HomeLocation))
@@ -29,6 +30,15 @@ QJsonObject readJson(const QString &path)
     if (!file.open(QIODevice::ReadOnly))
         return {};
     return QJsonDocument::fromJson(file.readAll()).object();
+}
+
+bool writeJson(const QString &path, const QJsonObject &obj)
+{
+    QFile file(path);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate))
+        return false;
+    file.write(QJsonDocument(obj).toJson(QJsonDocument::Compact));
+    return true;
 }
 
 // 项目：projects.json 的 projects（按 position 排序），path 取 primary root
@@ -82,22 +92,12 @@ QVariantList loadContainers(const QString &root,
             const QJsonObject center = layoutFile.value("layout").toObject()
                                            .value("center").toObject();
             const QJsonArray panels = center.value("panels").toArray();
-            QJsonArray nonHome;
-            for (const QJsonValue &panel : panels) {
-                const QString panelId = panel.toString();
-                if (panelId.startsWith("home:"))
-                    continue;
-                nonHome.append(panelId);
-            }
-            sheetCount = nonHome.size();
+            sheetCount = panels.size();
             panelsJson = QString::fromUtf8(QJsonDocument(panels).toJson(QJsonDocument::Compact));
             activeIndex = center.value("activeIndex").toInt();
         } else {
             const QJsonArray sheetOrder = c.value("sheetOrder").toArray();
-            for (const QJsonValue &panel : sheetOrder) {
-                if (!panel.toString().startsWith("home:"))
-                    sheetCount++;
-            }
+            sheetCount = sheetOrder.size();
         }
 
         const QFileInfo cwdInfo(c.value("cwd").toString());
@@ -132,8 +132,9 @@ void runAsync(Workspaces *target, Compute compute, Deliver deliver)
 
 Workspaces::Workspaces(QObject *parent)
     : QObject(parent)
+    , m_root(stateRoot())
 {
-    const QString root = stateRoot();
+    const QString root = m_root;
     runAsync(this,
              [root]() -> QVariantMap {
                  const QDir dir(root);
@@ -155,4 +156,46 @@ QObject *Workspaces::create(QQmlEngine *qmlEngine, QJSEngine *jsEngine)
     Q_UNUSED(qmlEngine)
     Q_UNUSED(jsEngine)
     return new Workspaces();
+}
+
+QVariantMap Workspaces::createProject(const QString &name, const QString &rootPath)
+{
+    const QDir dir(m_root);
+    if (rootPath.trimmed().isEmpty() || !QFileInfo::exists(rootPath)) {
+        return QVariantMap{{"error", QString("根目录不存在：%1").arg(rootPath)}};
+    }
+
+    const QJsonObject projectsFile = readJson(dir.filePath("projects.json"));
+    QJsonArray projects = projectsFile.value("projects").toArray();
+
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    const QString trimmed = name.trimmed();
+    const QString id = QString("p-%1-%2")
+                           .arg(QString::number(now, 36),
+                                QString::number(QRandomGenerator::global()->bounded(46656), 36));
+
+    QJsonObject project;
+    project["id"] = id;
+    project["name"] = trimmed.isEmpty() ? QFileInfo(rootPath).fileName() : trimmed;
+    project["nameOverridden"] = !trimmed.isEmpty();
+    QJsonArray roots;
+    roots.append(QJsonObject{{"path", rootPath}, {"primary", true}});
+    project["roots"] = roots;
+    project["position"] = projects.size();
+    project["createdAt"] = double(now);
+    project["updatedAt"] = double(now);
+    projects.append(project);
+
+    QJsonObject out;
+    out["v"] = 1;
+    out["projects"] = projects;
+    out["membership"] = projectsFile.value("membership").toObject();
+    if (!writeJson(dir.filePath("projects.json"), out))
+        return QVariantMap{{"error", QString("无法写入 projects.json")}};
+
+    return QVariantMap{
+        {"id", id},
+        {"name", project["name"].toString()},
+        {"path", rootPath},
+    };
 }

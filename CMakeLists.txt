@@ -43,9 +43,9 @@ qt_add_qml_module(Steer
         Steer/CanvasView.qml
         Steer/TabGroup.qml
         Steer/SheetHost.qml
-        Steer/HelloSheet.qml
         Steer/WebSheet.qml
-        Steer/EntryPage.qml
+        Steer/ProjectDialog.qml
+        Steer/PlaceholderSheet.qml
 )
 
 set_target_properties(Steer PROPERTIES

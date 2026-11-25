@@ -24,7 +24,7 @@ ApplicationWindow {
 
     Shortcut {
         sequence: "Ctrl+N, Meta+N"
-        onActivated: ShellStore.openEntryPage()
+        onActivated: ShellStore.projectDialogOpen = true
     }
 
 
@@ -108,6 +108,15 @@ ApplicationWindow {
             anchors.rightMargin: 10
             anchors.bottom: parent.bottom
             anchors.bottomMargin: 10
+        }
+    }
+
+    ProjectDialog {
+        visible: ShellStore.projectDialogOpen
+        onCreated: function(rec) {
+            ShellStore.projectsModel.append(
+                { id: rec.id, name: rec.name, path: rec.path, count: 0 })
+            ShellStore.updateCounts()
         }
     }
 
