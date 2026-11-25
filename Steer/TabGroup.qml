@@ -70,6 +70,9 @@ Item {
             readonly property bool isDragSource: groupRoot.canvasRoot !== null && groupRoot.canvasRoot.drag !== null
                 && groupRoot.canvasRoot.drag.sheetId === tabItem.modelData
 
+            // HoverHandler 与子项 MouseArea 不抢 hover：移到关闭钮上时整页签仍视为悬浮
+            HoverHandler { id: tabHover }
+
             x: groupRoot.origin + tabItem.index * (groupRoot.tabW + Theme.swGap)
             y: Theme.swLift + Theme.swContentInset
             width: groupRoot.tabW
@@ -80,7 +83,7 @@ Item {
             Rectangle {
                 anchors.fill: parent
                 radius: 13
-                color: !tabItem.isActive && tabMouse.containsMouse && !tabItem.isDragSource
+                color: !tabItem.isActive && tabHover.hovered && !tabItem.isDragSource
                     ? Theme.hover : "transparent"
                 Behavior on color { ColorAnimation { duration: Theme.motionFast } }
             }
@@ -177,7 +180,7 @@ Item {
                 iconSize: 10
                 name: "close"
                 tint: Theme.mutedForeground
-                opacity: tabMouse.containsMouse && !tabItem.isDragSource ? 1 : 0
+                opacity: tabHover.hovered && !tabItem.isDragSource ? 1 : 0
                 Behavior on opacity { NumberAnimation { duration: Theme.motionFast } }
                 onActivated: ShellStore.closeSheet(groupRoot.groupIndex, tabItem.index)
             }
@@ -217,7 +220,7 @@ Item {
         iconSize: 11
         name: "plus"
         visible: groupRoot.count > 0
-        onActivated: ShellStore.openHome(groupRoot.groupIndex)
+        onActivated: ShellStore.openEntry(groupRoot.groupIndex)
     }
 
     // ---- 内容区：sheet 投影（38pt 页签条以下）----

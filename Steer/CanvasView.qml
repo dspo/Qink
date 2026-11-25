@@ -234,8 +234,8 @@ Item {
         }
         ActionButton {
             anchors.horizontalCenter: parent.horizontalCenter
-            label: qsTr("打开起始页")
-            onActivated: ShellStore.openStartPage()
+            label: qsTr("打开初始页")
+            onActivated: ShellStore.openEntryPage()
         }
     }
 }

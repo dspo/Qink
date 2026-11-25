@@ -1,7 +1,7 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 
-// 项目分组头：caret 折叠 + folder/chat 图标 + 名称 + 计数徽标
+// 项目分组头：caret 折叠 + folder/chat 图标 + 名称 + 计数徽标 + 「+」新建容器入口
 Rectangle {
     id: headerRoot
 
@@ -11,6 +11,9 @@ Rectangle {
     required property string path
     required property bool isChats
     signal toggled(string path, bool wasOpen)
+
+    // HoverHandler 与子项 MouseArea 不抢 hover：悬浮整行时「+」保持可见可点
+    HoverHandler { id: headerHover }
 
     width: ListView.view ? ListView.view.width : 0
     height: 30
@@ -29,9 +32,7 @@ Rectangle {
     Row {
         anchors.verticalCenter: parent.verticalCenter
         anchors.left: parent.left
-        anchors.right: parent.right
         anchors.leftMargin: 12
-        anchors.rightMargin: 4
         spacing: 5
 
         Glyph {
@@ -48,7 +49,7 @@ Rectangle {
         }
         Text {
             anchors.verticalCenter: parent.verticalCenter
-            width: parent.width - 90
+            width: headerRoot.width - 118
             text: headerRoot.name
             font.pixelSize: 13
             font.weight: Font.DemiBold
@@ -59,5 +60,19 @@ Rectangle {
             anchors.verticalCenter: parent.verticalCenter
             count: headerRoot.count
         }
+    }
+
+    // 「+」：为该项目打开初始页（EntryPage），从那里创建容器与 Hello 页
+    IconButton {
+        anchors.right: parent.right
+        anchors.rightMargin: 4
+        anchors.verticalCenter: parent.verticalCenter
+        width: 20
+        baseSize: 24
+        name: "plus"
+        iconSize: 11
+        opacity: headerHover.hovered ? 1 : 0
+        Behavior on opacity { NumberAnimation { duration: Theme.motionFast } }
+        onActivated: ShellStore.openEntryForProject(headerRoot.isChats ? "" : headerRoot.path)
     }
 }

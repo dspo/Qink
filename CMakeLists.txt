@@ -45,7 +45,7 @@ qt_add_qml_module(Steer
         Steer/SheetHost.qml
         Steer/HelloSheet.qml
         Steer/WebSheet.qml
-        Steer/StartPage.qml
+        Steer/EntryPage.qml
 )
 
 set_target_properties(Steer PROPERTIES

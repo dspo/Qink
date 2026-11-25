@@ -12,14 +12,25 @@ Loader {
 
     readonly property var info: ShellStore.sheetInfo(sheetId)
     readonly property var spec: SheetRegistry.spec(info.kind)
+    // 承载方式：Registry 显式声明（web/wasm）优先，否则按 sheet 自身 kind 走原生分派
+    readonly property string bodyKind: (spec.kind === "web" || spec.kind === "wasm")
+        ? spec.kind : info.kind
 
     // web/wasm 承载创建较重，异步实例化避免卡帧；原生占位很轻，同步即可
-    asynchronous: spec.kind !== "qml"
-    sourceComponent: spec.kind === "web" || spec.kind === "wasm" ? webC : helloC
+    asynchronous: bodyKind === "web" || bodyKind === "wasm"
+    sourceComponent: bodyKind === "web" || bodyKind === "wasm" ? webC
+        : bodyKind === "entry" ? entryC : helloC
 
     Component {
         id: helloC
         HelloSheet {
+            sheetId: host.sheetId
+        }
+    }
+
+    Component {
+        id: entryC
+        EntryPage {
             sheetId: host.sheetId
         }
     }

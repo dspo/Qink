@@ -12,6 +12,8 @@ Item {
     required property string containerId
 
     readonly property bool selected: ShellStore.activeContainerId === rowRoot.containerId
+    // HoverHandler 与子项 MouseArea 不抢 hover：整行悬浮时归档按钮保持可见可点
+    HoverHandler { id: rowHover }
 
     width: ListView.view ? ListView.view.width - 16 : 0
     height: 46
@@ -44,34 +46,32 @@ Item {
         Behavior on color { ColorAnimation { duration: Theme.motionMedium } }
     }
 
-    // 选中态左缘描边：贴着圆角矩形左侧的内描边（随圆角转折）
-    Canvas {
-        id: accent
-        visible: rowRoot.selected
-        anchors.left: parent.left
-        anchors.top: parent.top
-        anchors.bottom: parent.bottom
-        width: 3
-        antialiasing: true
-        onVisibleChanged: requestPaint()
-        onHeightChanged: requestPaint()
-        Component.onCompleted: requestPaint()
-        onPaint: {
-            var ctx = getContext("2d")
-            ctx.reset()
-            ctx.fillStyle = String(Theme.primary)
-            var w = 3, h = height
-            ctx.beginPath()
-            ctx.moveTo(w, 0)
-            ctx.lineTo(2, 0)
-            ctx.quadraticCurveTo(0, 0, 0, 2)
-            ctx.lineTo(0, h - 2)
-            ctx.quadraticCurveTo(0, h, 2, h)
-            ctx.lineTo(w, h)
-            ctx.closePath()
-            ctx.fill()
-        }
-    }
+// 选中态左缘描边：3pt 竖条被圆角轮廓裁剪（与 RN borderLeftWidth + borderRadius 一致）
+Canvas {
+id: accent
+visible: rowRoot.selected
+anchors.fill: parent
+antialiasing: true
+onVisibleChanged: requestPaint()
+onHeightChanged: requestPaint()
+Component.onCompleted: requestPaint()
+onPaint: {
+var ctx = getContext("2d")
+ctx.reset()
+// 裁剪到行的圆角轮廓，再填左缘 3pt 竖条
+ctx.beginPath()
+var r = 10, w = width, h = height
+ctx.moveTo(r, 0)
+ctx.arcTo(w, 0, w, h, r)
+ctx.arcTo(w, h, 0, h, r)
+ctx.arcTo(0, h, 0, 0, r)
+ctx.arcTo(0, 0, w, 0, r)
+ctx.closePath()
+ctx.clip()
+ctx.fillStyle = String(Theme.primary)
+ctx.fillRect(0, 0, 3, h)
+}
+}
 
     MouseArea {
         id: rowMouse
@@ -128,7 +128,7 @@ Item {
         baseSize: 24
         name: "archive"
         iconSize: 11
-        opacity: rowMouse.containsMouse ? 1 : 0
+        opacity: rowHover.hovered ? 1 : 0
         Behavior on opacity { NumberAnimation { duration: Theme.motionFast } }
     }
 }

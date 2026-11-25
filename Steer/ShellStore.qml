@@ -31,6 +31,9 @@ QtObject {
     // cid → { zoom, groups: [{sheets, active, size}] }
     property var layouts: ({})
 
+    // 本轮创建的（不持久化）容器计数
+    property int helloContainerCounter: 1
+
     // 侧栏数据的版本号：containersModel/projectsModel 变化时递增，
     // 驱动依赖它的只读绑定重估（ListModel 的行级变化不触发属性绑定）
     property int dataVersion: 0
@@ -39,7 +42,8 @@ QtObject {
     readonly property string scratchId: "::__scratch__"
 
     readonly property var kindSpecs: ({
-        home:     { base: qsTr("起始页"), glyph: "pi" },
+        entry:    { base: qsTr("初始页"), glyph: "pi" },
+        hello:    { base: qsTr("Hello"), glyph: "chat" },
         session:  { base: qsTr("会话"), glyph: "chat" },
         :    { base: qsTr("对话"), glyph: "chat" },
         terminal: { base: qsTr("终端"), glyph: "terminal" },
@@ -66,6 +70,8 @@ QtObject {
         var seg = String(panelId).split(":")
         if (seg[0] === "external" && seg.length > 1)
             return "external:" + seg[1]
+        if (seg[0] === "home")
+            return "entry"
         return seg[0]
     }
 
@@ -74,7 +80,7 @@ QtObject {
         panels.forEach(function(id) {
             var kind = kindOf(id)
             var spec = kindSpecs[kind] || { base: kind, glyph: "file" }
-            var title = kind === "home"
+            var title = kind === "entry"
                 ? spec.base
                 : qsTr("%1 · %2").arg(spec.base, String(id).slice(-8))
             ensureSheet(id, kind, title, spec.glyph)
@@ -91,12 +97,22 @@ QtObject {
         return { id: id, kind: "file", title: id, glyph: "file" }
     }
 
-    function ensureSheet(id, kind, title, glyph) {
+    function ensureSheet(id, kind, title, glyph, pinnedProjectId) {
         for (var i = 0; i < sheetsModel.count; i++) {
             if (sheetsModel.get(i).id === id)
                 return
         }
-        sheetsModel.append({ id: id, kind: kind, title: title, glyph: glyph })
+        sheetsModel.append({
+            id: id, kind: kind, title: title, glyph: glyph,
+            pinnedProjectId: pinnedProjectId || ""
+        })
+    }
+
+    function containerOf(cid) {
+        var i = containerIndexOf(cid)
+        return i >= 0 ? containersModel.get(i)
+            : { id: cid, projectId: "", title: cid, cwd: "", updatedAt: 0, sheetCount: 0,
+                panelsJson: "[]", layoutActive: 0 }
     }
 
     function containerIndexOf(cid) {
@@ -188,9 +204,9 @@ QtObject {
                 zoomedGroup = -1
                 return
             }
-            // 无持久布局：从起始页开始
-            var homeId = "home:" + cid
-            ensureSheet(homeId, "home", kindSpecs.home.base, kindSpecs.home.glyph)
+            // 无持久布局：从 Entry 初始页开始
+            var homeId = "entry:" + cid
+            ensureSheet(homeId, "entry", kindSpecs.entry.base, kindSpecs.entry.glyph)
             groupsModel.append({ sheets: JSON.stringify([homeId]), active: 0, size: 1 })
             var l = Object.assign({}, layouts)
             l[cid] = { zoom: -1, groups: currentRows() }
@@ -224,7 +240,7 @@ QtObject {
             var n = 0, t = ""
             rows.forEach(function(g) {
                 g.sheets.forEach(function(s) {
-                    if (s.indexOf("home:") === 0)
+                    if (s.indexOf("home:") === 0 || s.indexOf("entry:") === 0)
                         return
                     n++
                     if (!t)
@@ -301,8 +317,9 @@ QtObject {
         var cid = activeContainerId
         var spec = kindSpecs[kind] || { base: kind, glyph: "file" }
         var id
-        if (kind === "home") {
-            id = "home:" + cid
+        var pinned = arguments.length > 2 ? arguments[2] : ""
+        if (kind === "entry") {
+            id = "entry:" + cid
         } else {
             var n = 0
             for (var i = 0; i < sheetsModel.count; i++) {
@@ -312,7 +329,7 @@ QtObject {
             }
             id = kind + ":" + cid + "-" + (n + 1)
             var numbered = ["session", "", "terminal", "browser"].indexOf(kind) >= 0
-            ensureSheet(id, kind, numbered ? qsTr("%1 %2").arg(spec.base, String(n + 1)) : spec.base, spec.glyph)
+            ensureSheet(id, kind, numbered ? qsTr("%1 %2").arg(spec.base, String(n + 1)) : spec.base, spec.glyph, pinned)
         }
         // 已存在 → 就地激活
         for (var g = 0; g < groupsModel.count; g++) {
@@ -337,20 +354,56 @@ QtObject {
         updateCounts()
     }
 
-    function openHome(gi) {
-        instantiate("home", gi)
+    function openEntry(gi) {
+        instantiate("entry", gi)
     }
 
-    // 顶栏「新建」/⌘N：scratch 容器的起始页
-    function openStartPage() {
+    // 顶栏「新建」/⌘N：scratch 容器的初始页
+    function openEntryPage() {
         openContainer(scratchId)
-        instantiate("home", -1)
+        instantiate("entry", -1)
     }
 
-    // 页签右键「向右拆分」：新组带起始页
+    // 项目行「+」：打开初始页并钉住该项目
+    function openEntryForProject(projectId) {
+        openContainer(scratchId)
+        instantiate("entry", -1, projectId)
+    }
+
+    // EntryPage 的主按钮：创建一个（不持久化的）SessionContainer，并在其中创建一个 Hello tab
+    function createHelloContainer(pinnedProjectId) {
+        var cid = "local:" + helloContainerCounter
+        helloContainerCounter++
+        var projectId = pinnedProjectId || ""
+
+        // cwd：项目主根；聊天则工作区目录
+        var cwd = "~/.steer/__chat__"
+        for (var i = 0; i < projectsModel.count; i++) {
+            var p = projectsModel.get(i)
+            if (p.id === projectId)
+                cwd = p.path
+        }
+
+        var hid = "hello:" + cid + "-1"
+        ensureSheet(hid, "hello", qsTr("Hello"), "chat")
+
+        containersModel.append({
+            id: cid, projectId: projectId, name: qsTr("Hello"), title: qsTr("Hello"),
+            cwd: cwd, branch: "", updatedAt: Date.now(), sheetCount: 1,
+            panelsJson: JSON.stringify([hid]), layoutActive: 0
+        })
+
+        var l = Object.assign({}, layouts)
+        l[cid] = { zoom: -1, groups: [ { sheets: [hid], active: 0, size: 1 } ] }
+        layouts = l
+
+        openContainer(cid)
+    }
+
+    // 页签右键「向右拆分」：新组带初始页
     function splitRight(gi) {
-        var homeId = "home:" + activeContainerId
-        ensureSheet(homeId, "home", kindSpecs.home.base, kindSpecs.home.glyph)
+        var homeId = "entry:" + activeContainerId
+        ensureSheet(homeId, "entry", kindSpecs.entry.base, kindSpecs.entry.glyph)
         for (var g = 0; g < groupsModel.count; g++) {
             var arr = JSON.parse(groupsModel.get(g).sheets)
             var at = arr.indexOf(homeId)

@@ -9,6 +9,7 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
 
 LINT_DIR=build/lint/Steer
+rm -rf "$LINT_DIR"
 mkdir -p "$LINT_DIR"
 
 cp build/Steer/qmldir "$LINT_DIR/qmldir"

@@ -24,7 +24,7 @@ ApplicationWindow {
 
     Shortcut {
         sequence: "Ctrl+N, Meta+N"
-        onActivated: ShellStore.openStartPage()
+        onActivated: ShellStore.openEntryPage()
     }
 
     // ---- 全窗底色（sidebar） ----

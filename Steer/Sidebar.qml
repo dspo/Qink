@@ -180,7 +180,7 @@ Rectangle {
                     hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
                     opacity: pressed ? 0.7 : 1
-                    onClicked: ShellStore.openStartPage()
+                    onClicked: ShellStore.openEntryPage()
                 }
             }
 
