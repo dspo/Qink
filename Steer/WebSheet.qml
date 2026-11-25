@@ -3,11 +3,24 @@ import QtQuick
 import QtWebEngine
 
 // WebPage：Qt WebEngine 承载的浏览器页（工具栏 + 地址栏 + 页面 + 进度条）
+// url 一律命令式设置（声明式绑定会与视图自身的导航互相干扰）；
+// target=_blank 的链接经 newViewRequested 回到本视图内打开。
 Item {
     id: root
 
     // 会话内可变地址；本轮不持久化
     property string currentUrl: "https://www.qt.io"
+
+    function navigate(target) {
+        var t = String(target).trim()
+        if (t === "")
+            return
+        if (t.indexOf("://") < 0 && t.indexOf("about:") < 0)
+            t = "https://" + t
+        root.currentUrl = t
+        webView.url = t
+        address.text = t
+    }
 
     Column {
         anchors.fill: parent
@@ -57,7 +70,7 @@ Item {
                 radius: 8
                 color: Theme.background
                 border.width: 1
-                border.color: Theme.borderColor
+                border.color: address.activeFocus ? Theme.ring : Theme.borderColor
 
                 TextInput {
                     id: address
@@ -71,11 +84,7 @@ Item {
                     text: root.currentUrl
                     verticalAlignment: TextInput.AlignVCenter
                     onAccepted: {
-                        var t = text.trim()
-                        if (t.indexOf("://") < 0)
-                            t = "https://" + t
-                        root.currentUrl = t
-                        webView.url = t
+                        root.navigate(text)
                         focus = false
                     }
 
@@ -109,8 +118,16 @@ Item {
             id: webView
             width: parent.width
             height: parent.height - toolbar.height - 2
-            url: root.currentUrl
+
             onUrlChanged: address.text = String(url)
+
+            // target=_blank / window.open 的链接在本视图内打开
+            onNewWindowRequested: function(request) {
+                if (request.userInitiated)
+                    request.openIn(webView)
+            }
+
+            Component.onCompleted: url = root.currentUrl
         }
     }
 }

@@ -98,6 +98,8 @@ QVariantList loadContainers(const QString &root,
         } else {
             const QJsonArray sheetOrder = c.value("sheetOrder").toArray();
             sheetCount = sheetOrder.size();
+            panelsJson = QString::fromUtf8(
+                QJsonDocument(sheetOrder).toJson(QJsonDocument::Compact));
         }
 
         const QFileInfo cwdInfo(c.value("cwd").toString());

@@ -1,7 +1,7 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 
-// 页签拖拽覆盖层：bar 插入竖线 / 内容区与边缘分屏块 / 拖拽幽灵。
+// 页签拖拽覆盖层：bar 插入竖线 / 居中块 / 左右上下四向分屏块 / 拖拽幽灵。
 // 只读 canvas 的 drag 与 dropSpec 状态，命中计算在 CanvasView。
 Item {
     id: overlay
@@ -9,59 +9,56 @@ Item {
     required property var canvasRef
 
     anchors.fill: parent
-    z: 100
+    z: 200
 
     // bar 插入指示：2pt brand 竖线
     Rectangle {
         visible: overlay.canvasRef.dropSpec !== null && overlay.canvasRef.dropSpec.mode === "bar"
-        y: Theme.swLift + Theme.swContentInset
+        x: overlay.canvasRef.dropSpec ? overlay.canvasRef.dropSpec.lineX : 0
+        y: overlay.canvasRef.dropSpec
+            ? overlay.canvasRef.dropSpec.rect.y + Theme.swLift + Theme.swContentInset : 0
         width: 2
         height: 22
         radius: 1
         color: Theme.brand
-        x: {
-            if (!overlay.canvasRef.dropSpec)
-                return 0
-            var n = overlay.canvasRef.sheetCountOf(overlay.canvasRef.dropSpec.gi)
-            var tw = overlay.canvasRef.tabWidthFor(overlay.canvasRef.dropSpec.gi, n)
-            return overlay.canvasRef.groupX(overlay.canvasRef.dropSpec.gi)
-                + overlay.canvasRef.tabOriginFor(overlay.canvasRef.dropSpec.gi, n)
-                + overlay.canvasRef.dropSpec.index * (tw + Theme.swGap) - Theme.swGap / 2 - 1
-        }
     }
 
-    // 内容区整块 / 边缘分屏块指示
+    // 居中：整块内容区
     Rectangle {
-        visible: overlay.canvasRef.dropSpec !== null && (overlay.canvasRef.dropSpec.mode === "content"
-            || overlay.canvasRef.dropSpec.mode === "splitBefore"
-            || overlay.canvasRef.dropSpec.mode === "splitAfter")
-        y: 38
-        height: Math.max(0, overlay.canvasRef.height - 38)
+        visible: overlay.canvasRef.dropSpec !== null && overlay.canvasRef.dropSpec.mode === "center"
         radius: 8
         border.width: 2
         border.color: Theme.brand
         color: Theme.brandTint
-        x: {
-            if (!overlay.canvasRef.dropSpec)
-                return 0
-            var gx = overlay.canvasRef.groupX(overlay.canvasRef.dropSpec.gi)
-            var gw = overlay.canvasRef.groupW(overlay.canvasRef.dropSpec.gi)
-            if (overlay.canvasRef.dropSpec.mode === "splitBefore")
-                return gx
-            if (overlay.canvasRef.dropSpec.mode === "splitAfter")
-                return gx + gw / 2
-            return gx
-        }
-        width: {
-            if (!overlay.canvasRef.dropSpec)
-                return 0
-            var gw = overlay.canvasRef.groupW(overlay.canvasRef.dropSpec.gi)
-            return overlay.canvasRef.dropSpec.mode === "content" ? gw : gw / 2
-        }
+        x: overlay.canvasRef.dropSpec ? overlay.canvasRef.dropSpec.rect.x : 0
+        y: overlay.canvasRef.dropSpec ? overlay.canvasRef.dropSpec.rect.y + 38 : 0
+        width: overlay.canvasRef.dropSpec ? overlay.canvasRef.dropSpec.rect.w : 0
+        height: overlay.canvasRef.dropSpec ? overlay.canvasRef.dropSpec.rect.h - 38 : 0
+    }
+
+    // 四向停靠：各半块
+    Rectangle {
+        visible: overlay.canvasRef.dropSpec !== null && overlay.canvasRef.dropSpec.mode === "split"
+        radius: 8
+        border.width: 2
+        border.color: Theme.brand
+        color: Theme.brandTint
+
+        readonly property var spec: overlay.canvasRef.dropSpec
+        readonly property real cx: spec ? spec.rect.x : 0
+        readonly property real cy: spec ? spec.rect.y + 38 : 0
+        readonly property real cw: spec ? spec.rect.w : 0
+        readonly property real ch: spec ? spec.rect.h - 38 : 0
+
+        x: spec && spec.side === "left" ? cx : (spec && spec.side === "right" ? cx + cw / 2 : cx)
+        y: spec && spec.side === "top" ? cy : (spec && spec.side === "bottom" ? cy + ch / 2 : cy)
+        width: spec && (spec.side === "left" || spec.side === "right") ? cw / 2 : cw
+        height: spec && (spec.side === "top" || spec.side === "bottom") ? ch / 2 : ch
     }
 
     // 拖拽幽灵（页签形状，144pt）
     Rectangle {
+        id: ghost
         visible: overlay.canvasRef.drag !== null
         width: 144
         height: 26

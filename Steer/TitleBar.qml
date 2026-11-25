@@ -138,7 +138,7 @@ Rectangle {
         MenuItem {
             enabled: ShellStore.activeContainerId !== ""
             text: qsTr("Web 浏览器")
-            onTriggered: ShellStore.instantiate("web", ShellStore.groupsModel.count - 1)
+            onTriggered: ShellStore.instantiate("web", ShellStore.activeNodeNid)
         }
     }
 }

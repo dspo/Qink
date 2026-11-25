@@ -2,26 +2,19 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls
 
-// 一组页签：胶囊轨道 + 浮起药丸 + 页签标签 + 关闭 + 加号；内容区为 sheet 投影。
-// 页签可拖拽：跨组移动、组内换位、拖到内容区/边缘停靠。
+// 一组页签：胶囊轨道 + 浮起药丸 + 页签标签 + 关闭 + 加号菜单。
+// 只画页签条；sheet body 由 SheetHost 持久层投影（body 不在此销毁/重建）。
 Item {
     id: groupRoot
 
-    property int groupIndex: 0
-    property var canvasRoot
+    required property var node
+    required property var canvas
 
-    readonly property bool isZoomed: ShellStore.zoomedGroup === groupIndex
-    readonly property int active: {
-        var g = ShellStore.groupsModel.get(groupIndex)
-        return g ? g.active : 0
-    }
-    readonly property var sheetIds: {
-        var g = ShellStore.groupsModel.get(groupIndex)
-        return g ? JSON.parse(g.sheets) : []
-    }
+    readonly property bool isZoomed: ShellStore.zoomedNid === node.nid
+    readonly property int active: ShellStore.activeFor(node.nid)
+    readonly property var sheetIds: node.sheets
     readonly property int count: sheetIds.length
-    readonly property real tabW: canvasRoot ? canvasRoot.tabWidthFor(groupIndex, count) : Theme.swMinTab
-    readonly property real origin: canvasRoot ? canvasRoot.tabOriginFor(groupIndex, count) : Theme.swContentInset
+    readonly property real tabW: canvas.tabWidthFor(width - Theme.swMargin, count)
 
     // ---- 轨道 ----
     Rectangle {
@@ -39,7 +32,7 @@ Item {
     Rectangle {
         id: pill
         y: Theme.swLift + Theme.swContentInset
-        x: groupRoot.origin + groupRoot.active * (groupRoot.tabW + Theme.swGap)
+        x: Theme.swContentInset + groupRoot.active * (groupRoot.tabW + Theme.swGap)
         width: groupRoot.tabW
         height: Theme.swPill
         radius: 13
@@ -64,20 +57,20 @@ Item {
             id: tabItem
             required property int index
             required property string modelData
-            readonly property bool isActive: tabItem.index === groupRoot.active
+            readonly property bool isActive: index === groupRoot.active
             readonly property var info: ShellStore.sheetInfo(modelData)
             // 拖拽中的源页签压暗
-            readonly property bool isDragSource: groupRoot.canvasRoot !== null && groupRoot.canvasRoot.drag !== null
-                && groupRoot.canvasRoot.drag.sheetId === tabItem.modelData
+            readonly property bool isDragSource: groupRoot.canvas.drag !== null
+                && groupRoot.canvas.drag.sheetId === tabItem.modelData
 
             // HoverHandler 与子项 MouseArea 不抢 hover：移到关闭钮上时整页签仍视为悬浮
             HoverHandler { id: tabHover }
 
-            x: groupRoot.origin + tabItem.index * (groupRoot.tabW + Theme.swGap)
+            x: Theme.swContentInset + tabItem.index * (groupRoot.tabW + Theme.swGap)
             y: Theme.swLift + Theme.swContentInset
             width: groupRoot.tabW
             height: Theme.swPill
-            opacity: tabItem.isDragSource ? 0.35 : 1 ? 0.35 : 1
+            opacity: tabItem.isDragSource ? 0.35 : 1
 
             // 未选中 hover wash
             Rectangle {
@@ -112,36 +105,36 @@ Item {
                         if (Math.abs(mouse.x - pressPos.x) < 6 && Math.abs(mouse.y - pressPos.y) < 6)
                             return
                         dragging = true
-                        ShellStore.zoomedGroup = -1
-                        let p0 = tabMouse.mapToItem(groupRoot.canvasRoot, tabItem.width / 2, tabItem.height / 2)
-                        groupRoot.canvasRoot.drag = {
+                        ShellStore.zoomedNid = ""
+                        let p0 = tabMouse.mapToItem(groupRoot.canvas, tabItem.width / 2, tabItem.height / 2)
+                        groupRoot.canvas.drag = {
                             sheetId: tabItem.modelData,
-                            fromGi: groupRoot.groupIndex,
-                            fromSi: tabItem.index,
+                            fromNid: groupRoot.node.nid,
+                            fromIdx: tabItem.index,
                             x: p0.x, y: p0.y
                         }
                     }
-                    let p = tabMouse.mapToItem(groupRoot.canvasRoot, mouse.x, mouse.y)
-                    var d = groupRoot.canvasRoot.drag
+                    var p = tabMouse.mapToItem(groupRoot.canvas, mouse.x, mouse.y)
+                    var d = groupRoot.canvas.drag
                     d.x = p.x
                     d.y = p.y
-                    groupRoot.canvasRoot.drag = d
-                    groupRoot.canvasRoot.dropSpec = groupRoot.canvasRoot.computeDrop(p.x, p.y)
+                    groupRoot.canvas.drag = d
+                    groupRoot.canvas.dropSpec = groupRoot.canvas.computeDrop(p.x, p.y)
                 }
 
                 onReleased: function(mouse) {
                     if (dragging) {
-                        groupRoot.canvasRoot.performDrop()
+                        groupRoot.canvas.performDrop()
                     } else if (mouse.button === Qt.RightButton) {
                         tabMenu.popup(tabItem, 0, tabItem.height + 2)
                     } else if (mouse.button === Qt.LeftButton) {
-                        if (ShellStore.zoomedGroup >= 0 && ShellStore.zoomedGroup !== groupRoot.groupIndex)
-                            ShellStore.zoomedGroup = -1
-                        ShellStore.activateSheet(groupRoot.groupIndex, tabItem.index)
+                        if (ShellStore.zoomedNid !== "" && ShellStore.zoomedNid !== groupRoot.node.nid)
+                            ShellStore.zoomedNid = ""
+                        ShellStore.activateTab(groupRoot.node.nid, tabItem.index)
                     }
                     dragging = false
                 }
-                onDoubleClicked: ShellStore.toggleZoom(groupRoot.groupIndex)
+                onDoubleClicked: ShellStore.toggleZoom(groupRoot.node.nid)
             }
 
             Row {
@@ -182,7 +175,7 @@ Item {
                 tint: Theme.mutedForeground
                 opacity: tabHover.hovered && !tabItem.isDragSource ? 1 : 0
                 Behavior on opacity { NumberAnimation { duration: Theme.motionFast } }
-                onActivated: ShellStore.closeSheet(groupRoot.groupIndex, tabItem.index)
+                onActivated: ShellStore.closeTab(groupRoot.node.nid, tabItem.index)
             }
         }
     }
@@ -193,21 +186,21 @@ Item {
 
         MenuItem {
             text: qsTr("向右拆分")
-            onTriggered: ShellStore.splitRight(groupRoot.groupIndex)
+            onTriggered: ShellStore.splitWithNew(groupRoot.node.nid, "right", "web")
         }
         MenuItem {
             text: groupRoot.isZoomed ? qsTr("取消缩放") : qsTr("缩放")
-            onTriggered: ShellStore.toggleZoom(groupRoot.groupIndex)
+            onTriggered: ShellStore.toggleZoom(groupRoot.node.nid)
         }
         MenuItem {
             text: qsTr("关闭其他")
             enabled: groupRoot.count > 1
-            onTriggered: ShellStore.closeOtherTabs(groupRoot.groupIndex, groupRoot.active)
+            onTriggered: ShellStore.closeOtherTabs(groupRoot.node.nid, groupRoot.active)
         }
         MenuSeparator { height: 5; contentItem: Item {} }
         MenuItem {
             text: qsTr("关闭页签")
-            onTriggered: ShellStore.closeSheet(groupRoot.groupIndex, groupRoot.active)
+            onTriggered: ShellStore.closeTab(groupRoot.node.nid, groupRoot.active)
         }
     }
 
@@ -226,51 +219,11 @@ Item {
 
     StyledMenu {
         id: plusMenu
-        width: 240
+        width: 196
 
         MenuItem {
             text: qsTr("Web 浏览器")
-            onTriggered: ShellStore.instantiate("web", groupRoot.groupIndex)
-        }
-    }
-
-
-    // ---- 内容区：sheet 投影（38pt 页签条以下）----
-    Item {
-        id: content
-        y: 38
-        width: parent.width
-        height: Math.max(0, parent.height - 38)
-        clip: true
-
-        Repeater {
-            model: groupRoot.sheetIds
-
-            delegate: Item {
-                id: sheetFrame
-                required property int index
-                required property string modelData
-
-                x: (sheetFrame.index - groupRoot.active) * content.width
-                width: content.width
-                height: content.height
-                visible: Math.abs(sheetFrame.index - groupRoot.active) <= 1
-
-                Behavior on x {
-                    enabled: groupRoot.width > 0
-                    NumberAnimation {
-                        duration: Theme.motionSlide
-                        easing.type: Easing.OutCubic
-                    }
-                }
-
-                SheetHost {
-                    anchors.fill: parent
-                    sheetId: sheetFrame.modelData
-                    sheetIndex: sheetFrame.index
-                    groupIndex: groupRoot.groupIndex
-                }
-            }
+            onTriggered: ShellStore.instantiate("web", groupRoot.node.nid)
         }
     }
 }
