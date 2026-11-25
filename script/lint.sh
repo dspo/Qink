@@ -1,0 +1,21 @@
+#!/bin/sh
+# qmllint 全量检查（qt-qml 技能要求的确定性门槛）。
+# 用法：script/lint.sh   （需先完成一次 cmake 构建）
+# 原理：qmllint 只有在「模块目录里有 qmldir」时才能正确解析 singleton 成员。
+# 构建产物的 qmldir 指向 qrc，因此这里在 build/lint/Steer 生成一份
+# 指向源码拷贝的 lint 副本（qmldir + qmltypes + 全部 QML 源文件）。
+set -e
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+cd "$ROOT"
+
+LINT_DIR=build/lint/Steer
+mkdir -p "$LINT_DIR"
+
+cp build/Steer/qmldir "$LINT_DIR/qmldir"
+cp build/Steer/Steer.qmltypes "$LINT_DIR/Steer.qmltypes"
+cp Steer/*.qml "$LINT_DIR/"
+
+# 源码路径改写：去掉版本号与 Steer/ 前缀（保留 typeinfo，它声明 C++ singleton）
+sed -i '' -e '/^prefer /d' -e 's/ 1\.0 / /' -e 's| Steer/| |g' "$LINT_DIR/qmldir"
+
+/opt/homebrew/bin/qmllint -i "$LINT_DIR/qmldir" "$LINT_DIR"/*.qml

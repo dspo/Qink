@@ -1,0 +1,172 @@
+pragma ComponentBehavior: Bound
+import QtQuick
+import QtQuick.Controls
+
+// Zu 外壳：全窗 sidebar 底色，顶栏与侧栏同材质，内容区是内嵌白色圆角卡片
+ApplicationWindow {
+    id: appWin
+
+    width: 1200
+    height: 800
+    minimumWidth: 900
+    minimumHeight: 600
+    visible: true
+    title: "Steer"
+    color: Theme.sidebar
+    flags: Qt.Window | Qt.FramelessWindowHint
+
+    function toggleMaximize() {
+        if (visibility === Window.Maximized)
+            showNormal()
+        else
+            showMaximized()
+    }
+
+    Shortcut {
+        sequence: "Ctrl+N, Meta+N"
+        onActivated: ShellStore.openStartPage()
+    }
+
+    // ---- 全窗底色（sidebar） ----
+    Rectangle {
+        anchors.fill: parent
+        color: Theme.sidebar
+    }
+
+    TitleBar {
+        id: titleBar
+        anchors.top: parent.top
+        anchors.left: parent.left
+        anchors.right: parent.right
+        win: appWin
+    }
+
+    Item {
+        id: body
+
+        anchors.top: titleBar.bottom
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+
+        Sidebar {
+            id: sidebar
+            visible: ShellStore.sidebarVisible
+            width: ShellStore.sidebarWidth
+            anchors.top: parent.top
+            anchors.bottom: parent.bottom
+            anchors.bottomMargin: 10
+        }
+
+        // 侧栏与卡片之间的 10pt 槽：拖拽手柄所在
+        Item {
+            id: gutter
+            width: 10
+            anchors.top: parent.top
+            anchors.bottom: parent.bottom
+            anchors.left: sidebar.visible ? sidebar.right : parent.left
+
+            MouseArea {
+                id: sidebarHandle
+                visible: ShellStore.sidebarVisible
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.SizeHorCursor
+
+                Rectangle {
+                    anchors.centerIn: parent
+                    width: 4
+                    height: parent.height
+                    radius: 2
+                    color: sidebarHandle.pressed ? Theme.primary : (sidebarHandle.containsMouse ? Theme.line : "transparent")
+                    Behavior on color { ColorAnimation { duration: Theme.motionFast } }
+                }
+
+                property real startX
+                property real startWidth
+
+                onPressed: function(mouse) {
+                    startX = mapToItem(body, mouse.x, 0).x
+                    startWidth = ShellStore.sidebarWidth
+                }
+                onPositionChanged: function(mouse) {
+                    if (!pressed)
+                        return
+                    var now = mapToItem(body, mouse.x, 0).x
+                    let w = Math.round(startWidth + now - startX)
+                    ShellStore.sidebarWidth = Math.max(ShellStore.sidebarMin, Math.min(ShellStore.sidebarMax, w))
+                }
+            }
+        }
+
+        ContentCard {
+            anchors.top: parent.top
+            anchors.topMargin: 8
+            anchors.left: gutter.right
+            anchors.right: parent.right
+            anchors.rightMargin: 10
+            anchors.bottom: parent.bottom
+            anchors.bottomMargin: 10
+        }
+    }
+
+    // ---- 无边框窗口的边缘缩放（手动实现，光标屏幕坐标 = 窗口坐标 + 本地坐标）----
+    component Edge: MouseArea {
+        property int edges: 0
+        property int thickness: 5
+        z: 10
+
+        property real pressWinX
+        property real pressWinY
+        property real pressW
+        property real pressH
+        property real pressX
+        property real pressY
+
+        onPressed: function(mouse) {
+            pressWinX = appWin.x
+            pressWinY = appWin.y
+            pressW = appWin.width
+            pressH = appWin.height
+            pressX = mouse.x
+            pressY = mouse.y
+        }
+        onPositionChanged: function(mouse) {
+            if (!pressed)
+                return
+            const minW = 900, minH = 600
+            // 光标屏幕坐标 = 窗口坐标 + 场景坐标；边缘区随窗口边缘移动，
+            // 因此“窗口边缘 = 光标”可直接由本地坐标解出
+            if (edges & Qt.RightEdge)
+                appWin.width = Math.max(minW, appWin.width - thickness + mouse.x)
+            if (edges & Qt.BottomEdge)
+                appWin.height = Math.max(minH, appWin.height - thickness + mouse.y)
+            if (edges & Qt.LeftEdge) {
+                appWin.x = appWin.x + mouse.x - pressX
+                let w = pressW + (pressWinX - appWin.x)
+                if (w < minW) {
+                    w = minW
+                    appWin.x = pressWinX + pressW - minW
+                }
+                appWin.width = w
+            }
+            if (edges & Qt.TopEdge) {
+                appWin.y = appWin.y + mouse.y - pressY
+                let h = pressH + (pressWinY - appWin.y)
+                if (h < minH) {
+                    h = minH
+                    appWin.y = pressWinY + pressH - minH
+                }
+                appWin.height = h
+            }
+        }
+    }
+    Edge { anchors.top: parent.top; anchors.left: parent.left; anchors.right: parent.right; height: 5; edges: Qt.TopEdge; cursorShape: Qt.SizeVerCursor }
+    Edge { anchors.bottom: parent.bottom; anchors.left: parent.left; anchors.right: parent.right; height: 5; edges: Qt.BottomEdge; cursorShape: Qt.SizeVerCursor }
+    Edge { anchors.left: parent.left; anchors.top: parent.top; anchors.bottom: parent.bottom; width: 5; edges: Qt.LeftEdge; cursorShape: Qt.SizeHorCursor }
+    Edge { anchors.right: parent.right; anchors.top: parent.top; anchors.bottom: parent.bottom; width: 5; edges: Qt.RightEdge; cursorShape: Qt.SizeHorCursor }
+    Edge { anchors.top: parent.top; anchors.left: parent.left; width: 12; height: 12; edges: Qt.TopEdge | Qt.LeftEdge; cursorShape: Qt.SizeFDiagCursor }
+    Edge { anchors.top: parent.top; anchors.right: parent.right; width: 12; height: 12; edges: Qt.TopEdge | Qt.RightEdge; cursorShape: Qt.SizeBDiagCursor }
+    Edge { anchors.bottom: parent.bottom; anchors.left: parent.left; width: 12; height: 12; edges: Qt.BottomEdge | Qt.LeftEdge; cursorShape: Qt.SizeBDiagCursor }
+    Edge { anchors.bottom: parent.bottom; anchors.right: parent.right; width: 12; height: 12; edges: Qt.BottomEdge | Qt.RightEdge; cursorShape: Qt.SizeFDiagCursor }
+}

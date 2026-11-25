@@ -38,7 +38,37 @@ open build/Steer.app        # macOS bundle
 
 ```
 CMakeLists.txt      构建入口
-src/main.cpp        应用入口（QtWebEngineQuick::initialize）
-qml/Main.qml        主窗口（WebEngineView）
-resources/          内嵌 Web 资源
+src/main.cpp        应用入口（QuickStyle Basic + QtWebEngineQuick 初始化）
+src/backend/        C++ 后端：Workspaces 读取 ~/.steer 持久化业务数据
+                    （registry.json 容器 + projects.json 项目/membership + layouts 布局）
+Steer/              QML 模块（目录镜像 URI，qt_add_qml_module 规范）
+Steer/Main.qml      无边框窗口外壳（红绿灯 / 手动拖动与边缘缩放 / 侧栏开关）
+Steer/Theme.qml     语义 token（浅/深两套，来自 Zu 设计系统）
+Steer/ShellStore.qml 工作台数据与布局操作（容器 → 分组 → sheet，含拖拽停靠）
+Steer/SheetRegistry.qml  sheet 内容物注册表：qml 原生 / web / wasm 三类承载
+Steer/SheetHost.qml   sheet 内容物宿主（按注册表分派 Loader）
+Steer/HelloSheet.qml  Hello World 占位（原生）
+Steer/WebSheet.qml    WebEngine 承载（web/wasm 通道）
+Steer/TitleBar.qml    40pt 顶栏
+Steer/Sidebar.qml     项目/容器侧栏（真实数据、分组、搜索、拖拽调宽）
+Steer/Sidebar*.qml    侧栏委托：项目头 / 容器行 / 搜索行
+Steer/CanvasView.qml  画布：分屏布局、分隔柄、拖拽落点、空态
+Steer/CanvasDragOverlay.qml  页签拖拽覆盖层（幽灵与落点指示）
+Steer/TabGroup.qml    页签组：胶囊轨道 + 浮起药丸 + 关闭/加号/缩放/拖拽/右键菜单
+Steer/StartPage.qml   起始页（tile 实例化 sheet）
+script/lint.sh       qmllint 全量检查（make lint）
 ```
+
+## 架构约定
+
+- 业务逻辑（状态文件读取）在 C++（`src/backend`，QML_ELEMENT/QML_SINGLETON 注册）；
+  QML 只负责状态编排与表现。侧栏项目/容器是 ~/.steer 里的业务模型对象
+  （projects.json + registry.json + membership），不是「打开过的目录」；
+  本次迭代只读，新建/归档容器的写回留待接线阶段。
+- sheet 内容物经 `SheetRegistry` 抽象：`qml`（原生）、`web`（Qt WebEngine 页面）、
+  `wasm`（WebEngine 承载 wasm 宿主，与 web 同通道）——后续接真实面板时只改注册表。
+- 无边框窗口的拖动/缩放为手动实现（QQuickWindow 未暴露 startSystemMove/Resize，
+  且 macOS frameless 下系统拖动不可靠）。
+- 环境变量 `STEER_STATE_ROOT` 可指定状态根目录，缺省 `~/.steer`。
+- QML 全量通过 `make lint`（qmllint 零告警；委托均用 `pragma ComponentBehavior: Bound`
+  + required property，颜色/文案走 Theme token 与 qsTr）。

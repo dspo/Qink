@@ -1,0 +1,363 @@
+pragma ComponentBehavior: Bound
+import QtQuick
+import QtQuick.Controls
+import QtQml.Models
+
+// 侧栏：会话头部（新建/分组/搜索）+ 项目分组的容器列表 + 过滤。
+// 行数据经 rebuildRows 写入 rowsModel（type 分节），ListView + DelegateChooser 分派；
+// 两个大委托抽为 SidebarProjectHeader / SidebarContainerRow。
+Rectangle {
+    id: sidebarRoot
+
+    color: "transparent"
+
+    // 本地表面状态
+    property string grouping: "project"   // project | recent
+    property bool searchOpen: false
+    property string query: ""
+    property var collapsed: ({})
+
+    property ListModel rowsModel: ListModel {}
+
+    // 数据/状态变化 → 重建行模型
+    readonly property int _dataVersion: ShellStore.dataVersion
+    on_DataVersionChanged: sidebarRoot.rebuildRows()
+    onGroupingChanged: sidebarRoot.rebuildRows()
+    onQueryChanged: sidebarRoot.rebuildRows()
+    onSearchOpenChanged: sidebarRoot.rebuildRows()
+    onCollapsedChanged: sidebarRoot.rebuildRows()
+    Component.onCompleted: sidebarRoot.rebuildRows()
+
+    function projectNameOf(path) {
+        if (!path)
+            return qsTr("聊天")
+        for (var i = 0; i < ShellStore.projectsModel.count; i++) {
+            var p = ShellStore.projectsModel.get(i)
+            if (p.id === path)
+                return p.name
+        }
+        return ""
+    }
+
+    function rebuildRows() {
+        rowsModel.clear()
+        var q = query.toLowerCase()
+        var matches = function(c, projectName) {
+            if (!q)
+                return true
+            return ((c.title || "") + " " + (c.cwd || "") + " " + (c.branch || "") + " "
+                    + (projectName || "")).toLowerCase().indexOf(q) >= 0
+        }
+        var all = []
+        var i, c, p, k
+        for (i = 0; i < ShellStore.containersModel.count; i++)
+            all.push(ShellStore.containersModel.get(i))
+
+        if (sidebarRoot.searchOpen && q !== "") {
+            var hits = all.filter(function(c) { return matches(c, sidebarRoot.projectNameOf(c.projectId)) })
+            if (hits.length > 0) {
+                rowsModel.append(sidebarRoot.row("section", { label: qsTr("容器"), count: hits.length }))
+                hits.forEach(function(c) {
+                    rowsModel.append(sidebarRoot.row("container",
+                        { title: c.title, cwd: c.cwd, sheetCount: c.sheetCount, containerId: c.id }))
+                })
+            } else {
+                rowsModel.append(sidebarRoot.row("noresult", {}))
+            }
+            return
+        }
+
+        if (sidebarRoot.grouping === "recent") {
+            var rec = all.slice().sort(function(a, b) { return b.updatedAt - a.updatedAt })
+            var recHits = rec.filter(function(c) { return matches(c, sidebarRoot.projectNameOf(c.projectId)) })
+            rowsModel.append(sidebarRoot.row("recenthead", { count: recHits.length }))
+            recHits.forEach(function(c) {
+                rowsModel.append(sidebarRoot.row("container",
+                    { title: c.title, cwd: c.cwd, sheetCount: c.sheetCount, containerId: c.id }))
+            })
+            return
+        }
+
+        for (i = 0; i < ShellStore.projectsModel.count; i++) {
+            p = ShellStore.projectsModel.get(i)
+            var list = all.filter(function(c) { return c.projectId === p.id && matches(c, p.name) })
+            if (q !== "" && list.length === 0)
+                continue
+            var isOpen = !sidebarRoot.collapsed[p.id]
+            rowsModel.append(sidebarRoot.row("project",
+                { name: p.name, count: list.length, open: isOpen, path: p.id }))
+            if (isOpen) {
+                if (list.length === 0)
+                    rowsModel.append(sidebarRoot.row("empty", { detail: qsTr("这个项目还没有容器。") }))
+                else
+                    list.forEach(function(c) {
+                        rowsModel.append(sidebarRoot.row("container",
+                            { title: c.title, cwd: c.cwd, sheetCount: c.sheetCount, containerId: c.id }))
+                    })
+            }
+        }
+
+        var chats = all.filter(function(c) { return c.projectId === "" && matches(c, qsTr("聊天")) })
+        var chatsOpen = !sidebarRoot.collapsed["__chats__"]
+        rowsModel.append(sidebarRoot.row("project",
+            { name: qsTr("聊天"), count: chats.length, open: chatsOpen, isChats: true, path: "__chats__" }))
+        if (chatsOpen) {
+            if (chats.length === 0)
+                rowsModel.append(sidebarRoot.row("empty", { detail: qsTr("这个项目还没有容器。") }))
+            else
+                chats.forEach(function(c) {
+                    rowsModel.append(sidebarRoot.row("container",
+                        { title: c.title, cwd: c.cwd, sheetCount: c.sheetCount, containerId: c.id }))
+                })
+        }
+    }
+
+    // 行构造：所有角色都填充，保证 ListModel 角色集稳定
+    function row(type, extra) {
+        return Object.assign({
+            type: type,
+            name: "", count: 0, open: false, path: "", isChats: false,
+            title: "", cwd: "", sheetCount: 0, containerId: "",
+            label: "", detail: ""
+        }, extra)
+    }
+
+    // ---- 头部 ----
+    Item {
+        id: sidebarHeader
+        height: 36
+        anchors.top: parent.top
+        anchors.left: parent.left
+        anchors.right: parent.right
+
+        Text {
+            x: 14
+            anchors.verticalCenter: parent.verticalCenter
+            text: qsTr("会话")
+            font.pixelSize: 13
+            font.weight: Font.Bold
+            color: Theme.foreground
+        }
+
+        Row {
+            anchors.right: parent.right
+            anchors.rightMargin: 10
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: 6
+
+            // 「新建」药丸按钮
+            Rectangle {
+                width: newLabel.implicitWidth + 26
+                height: 28
+                radius: 8
+                color: newMouse.containsMouse ? Theme.hover : Theme.card
+                border.width: 1
+                border.color: Theme.line
+                Behavior on color { ColorAnimation { duration: Theme.motionFast } }
+
+                Row {
+                    id: newLabel
+                    anchors.centerIn: parent
+                    spacing: 4
+                    leftPadding: 8
+                    Glyph {
+                        anchors.verticalCenter: parent.verticalCenter
+                        name: "plus"
+                        size: 10
+                        tint: Theme.foreground
+                    }
+                    Text {
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: qsTr("新建")
+                        font.pixelSize: 11
+                        font.weight: Font.Medium
+                        color: Theme.foreground
+                    }
+                }
+                MouseArea {
+                    id: newMouse
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    opacity: pressed ? 0.7 : 1
+                    onClicked: ShellStore.openStartPage()
+                }
+            }
+
+            IconButton {
+                baseSize: 26
+                name: "sort"
+                iconSize: 13
+                tint: sidebarRoot.grouping === "recent" ? Theme.brand : Theme.mutedForeground
+                onActivated: sidebarRoot.grouping = sidebarRoot.grouping === "project" ? "recent" : "project"
+            }
+
+            IconButton {
+                baseSize: 26
+                name: "search"
+                iconSize: 13
+                tint: sidebarRoot.searchOpen ? Theme.brand : Theme.mutedForeground
+                onActivated: {
+                    sidebarRoot.searchOpen = !sidebarRoot.searchOpen
+                    if (!sidebarRoot.searchOpen)
+                        sidebarRoot.query = ""
+                }
+            }
+        }
+    }
+
+    // ---- 搜索过滤行 ----
+    SidebarSearchRow {
+        id: searchRow
+        visible: sidebarRoot.searchOpen
+        anchors.top: sidebarHeader.bottom
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.leftMargin: 10
+        anchors.rightMargin: 10
+        onTextChanged: sidebarRoot.query = text
+    }
+
+    // ---- 列表 ----
+    ListView {
+        id: list
+        clip: true
+        anchors.top: sidebarRoot.searchOpen ? searchRow.bottom : sidebarHeader.bottom
+        anchors.topMargin: sidebarRoot.searchOpen ? 6 : 0
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+        model: sidebarRoot.rowsModel
+        boundsBehavior: Flickable.StopAtBounds
+        reuseItems: true
+        cacheBuffer: 320
+
+        delegate: DelegateChooser {
+            role: "type"
+
+            DelegateChoice {
+                roleValue: "project"
+
+                SidebarProjectHeader {
+                    onToggled: function(path, wasOpen) {
+                        var c = Object.assign({}, sidebarRoot.collapsed)
+                        c[path] = wasOpen
+                        sidebarRoot.collapsed = c
+                    }
+                }
+            }
+
+            DelegateChoice {
+                roleValue: "recenthead"
+
+                Row {
+                    id: recentRoot
+                    required property int count
+
+                    width: ListView.view ? ListView.view.width : 0
+                    leftPadding: 14
+                    rightPadding: 14
+                    topPadding: 10
+                    bottomPadding: 3
+                    spacing: 6
+
+                    Glyph {
+                        anchors.verticalCenter: parent.verticalCenter
+                        name: "pulse"
+                        size: 13
+                        tint: Theme.mutedForeground
+                    }
+                    Text {
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: qsTr("最近")
+                        font.pixelSize: 13
+                        font.weight: Font.DemiBold
+                        color: Theme.foreground
+                    }
+                    CountBadge {
+                        anchors.verticalCenter: parent.verticalCenter
+                        count: recentRoot.count
+                    }
+                }
+            }
+
+            DelegateChoice {
+                roleValue: "section"
+
+                Item {
+                    id: sectionRoot
+                    required property string label
+                    required property int count
+
+                    width: ListView.view ? ListView.view.width : 0
+                    height: 24
+
+                    Row {
+                        anchors.left: parent.left
+                        anchors.leftMargin: 14
+                        anchors.verticalCenter: parent.verticalCenter
+                        spacing: 6
+                        Text {
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: sectionRoot.label
+                            font.pixelSize: 11
+                            font.weight: Font.DemiBold
+                            font.letterSpacing: 0.4
+                            color: Theme.faint
+                        }
+                        Text {
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: String(sectionRoot.count)
+                            font.pixelSize: 10
+                            color: Theme.faint
+                        }
+                    }
+                }
+            }
+
+            DelegateChoice {
+                roleValue: "empty"
+
+                Text {
+                    id: emptyRoot
+                    required property string detail
+
+                    width: ListView.view ? ListView.view.width : 0
+                    leftPadding: 20
+                    topPadding: 4
+                    bottomPadding: 4
+                    text: emptyRoot.detail
+                    font.pixelSize: 11
+                    color: Theme.faint
+                }
+            }
+
+            DelegateChoice {
+                roleValue: "noresult"
+
+                Column {
+                    width: ListView.view ? ListView.view.width : 0
+                    leftPadding: 14
+                    topPadding: 10
+                    spacing: 2
+                    Text {
+                        text: qsTr("没有匹配结果。")
+                        font.pixelSize: 12
+                        color: Theme.mutedForeground
+                    }
+                    Text {
+                        text: qsTr("试试容器标题、目录或项目名。")
+                        font.pixelSize: 11
+                        color: Theme.faint
+                    }
+                }
+            }
+
+            DelegateChoice {
+                roleValue: "container"
+
+                SidebarContainerRow {}
+            }
+        }
+    }
+}

@@ -8,5 +8,8 @@ dev:
 	cmake --build $(BUILD_DIR)
 	./$(APP_BIN)
 
+lint:
+	sh script/lint.sh
+
 clean:
 	rm -rf $(BUILD_DIR)
