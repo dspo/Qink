@@ -21,6 +21,30 @@ Item {
             readonly property var info: ShellStore.sheetInfo(frame.sheetId)
             readonly property bool heavy: info.kind === "web" || info.kind === "wasm"
 
+            // 分隔柄拖拽期间 body 尺寸节流跟随（~15fps）：全帧跟随会让 WebEngine
+            // 每帧重排（卡顿/闪烁），完全冻结又"界面到 A、内容还在 B"不跟手
+            readonly property bool bodyFrozen: host.canvas.sepDragging
+            property real frozenW: proj.w
+            property real frozenH: proj.h
+            onBodyFrozenChanged: if (bodyFrozen) {
+                frozenW = proj.w
+                frozenH = proj.h
+                settleTimer.restart()
+            } else {
+                settleTimer.stop()
+            }
+
+            Timer {
+                id: settleTimer
+                interval: 80
+                repeat: true
+                running: frame.bodyFrozen
+                onTriggered: {
+                    frame.frozenW = frame.proj.w
+                    frame.frozenH = frame.proj.h
+                }
+            }
+
             x: proj.x
             y: proj.y
             width: proj.w
@@ -33,8 +57,8 @@ Item {
             Loader {
                 id: body
                 x: frame.proj.offset
-                width: frame.proj.w
-                height: frame.proj.h
+                width: frame.bodyFrozen ? frame.frozenW : frame.proj.w
+                height: frame.bodyFrozen ? frame.frozenH : frame.proj.h
                 asynchronous: frame.heavy
                 sourceComponent: frame.heavy ? webC : placeholderC
             }

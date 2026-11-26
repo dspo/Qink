@@ -15,6 +15,7 @@ set_source_files_properties(Steer/Theme.qml Steer/ShellStore.qml Steer/SheetRegi
 
 qt_add_executable(Steer
     src/main.cpp
+    src/selftest.cpp
 )
 
 qt_add_qml_module(Steer
@@ -41,11 +42,13 @@ qt_add_qml_module(Steer
         Steer/ContentCard.qml
         Steer/CanvasDragOverlay.qml
         Steer/CanvasView.qml
+        Steer/SplitHandles.qml
         Steer/TabGroup.qml
         Steer/SheetHost.qml
         Steer/WebSheet.qml
         Steer/ProjectDialog.qml
         Steer/PlaceholderSheet.qml
+        Steer/SelfTest.qml
 )
 
 set_target_properties(Steer PROPERTIES
