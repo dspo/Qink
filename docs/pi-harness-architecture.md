@@ -19,12 +19,12 @@ flowchart TB
         UI --> Store
     end
     subgraph Backend["后端：Bun 单文件，一个进程"]
-        Entry["Pi RPC 入口：多会话路由"]
-        Pi["Pi SDK 与  的扩展"]
+        Entry["复用器：路由 + 控制面"]
+        Pi["每会话一个 Pi runtime +  扩展"]
         Entry --> Pi
     end
-    Store <-->|"QWebChannel，一行一个 JSON"| Bridge
-    Bridge <-->|"stdin 与 stdout，一行一个 JSON"| Entry
+    Store <-->|"QWebChannel，纯 Pi JSON"| Bridge
+    Bridge <-->|"stdin/stdout，路由前缀 + 纯 Pi JSON"| Entry
     Pi --> Files["~/.pi 会话文件"]
 ```
 
@@ -40,7 +40,7 @@ flowchart TB
 
 三条边界原则：
 
-1. **宿主不解协议。** 它只认 `sessionId` 这一个字段，用来路由。
+1. **宿主不解协议。** 它只认路由前缀里的 id，用来查表路由；负载是纯 Pi，不解析。
 2. **agent 语义只住在后端和页面的 Store 里。** 两边锁定同一个 Pi SDK 版本。
 3. **文件是事实。** 会话的权威是 `~/.pi` 里的会话文件。页面是投影，随时可以丢弃，再从会话记录重建。
 
@@ -81,7 +81,13 @@ Steer.app/
 
 行数是不含测试的源码行数。
 
-入口要自己写。Pi 的 `runRpcMode` 把进程的 stdin 与 stdout 绑在一个会话上，一个进程只有一个活动会话。新入口的命令词汇、应答形状、事件、界面请求照 Pi 的 `rpc-mode.js` 逐条对应，外面加一层按会话的路由。ACP SDK 的依赖不再需要。
+入口要自己写，它是一个**复用器**。Pi 的 `runRpcMode` 把进程的 stdin 与 stdout 绑在一个会话上，一个进程只有一个活动会话；不能直接跑 N 份绑死 stdout 的 `runRpcMode`。新入口：
+
+- 给**每个会话 runtime 一个独立的、绑定 id 的输出口**，复用器据此知道每条出站行是谁寄的，加上路由前缀。命令词汇、应答形状、事件、界面请求照 Pi 的 `rpc-mode.js` 逐条对应。
+- 一条**控制路由 `/process`** 管会话开/关与握手，不混进 Pi 数据面。
+- 会话路由 `/sessions/<id>` 上承载纯 Pi 命令和 `_zu/*` 扩展。
+
+细节见[线协议](pi-harness-protocol.md) §2 与 §4。ACP SDK 的依赖不再需要。
 
 ## 6. harness 属于 sheet 的 kind
 

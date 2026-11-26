@@ -11,7 +11,7 @@
 | Q3 | 用不用 CopilotKit | 不用 | §2.1 |
 | Q4 | 用不用 AG-UI | 不用。一个生态能解决的事，不引入第二个生态 | User 决定 |
 | Q5 | Pi 运行时放在哪 | 独立进程，Bun 单文件 | [进程模型](pi-harness-process-model.md) §4 |
-| Q6 | 线协议用什么 | Pi 自带的 RPC 协议，经 stdin 与 stdout 承载。只补充多会话的路由和 `_zu/*` | [线协议](pi-harness-protocol.md) §1 |
+| Q6 | 线协议用什么 | Pi 自带的 RPC 协议做负载；寻址在路由层，控制面走 `/process`，扩展 `_zu/*` | [线协议](pi-harness-protocol.md) §1 |
 | Q7 | 后端起几个进程 | 一个进程承载全部会话，按需启动 | [进程模型](pi-harness-process-model.md) §3 |
 | Q8 | 一个 turn 一个进程 | 否决 | [进程模型](pi-harness-process-model.md) §4.3 |
 | Q9 | 页面与宿主之间走什么 | QWebChannel | [传输](pi-harness-transport.md) §1 |
@@ -21,6 +21,9 @@
 | Q13 | 设计私有约定时的原则 | Pi 有自有词汇的用 Pi 的；Pi 没有的先在成熟协议里找原型；不自己发明 | User 决定。[线协议](pi-harness-protocol.md) §3 逐项列了原型 |
 | Q14 | Pi SDK 版本 | 暂时锁定 1.5.0，减少搬运的变量 | User 决定 |
 | Q15 | 纪律：不引入 ACP 的事件和词汇 | Pi 原生的事件和词汇已经够用，许多 Pi 发行版验证过。审批也用 Pi 的 `select` | User 决定 |
+| Q16 | 寻址与负载分层 | 仿网络分层：信封（路由前缀 `/sessions/<id>`）+ 信纸（纯 Pi JSON）。信封只在共享的 host↔backend 管道上；复用器靠 runtime 输出口身份知道寄信人，绝不裸投；宿主一张 id↔sheet 表双向用，会话与 sheet 1:1 | User 提出，讨论确认。[线协议](pi-harness-protocol.md) §2 |
+| Q17 | 会话开/关与握手放哪 | 走控制路由 `/process`，是复用器自己的控制面，不混进 Pi 信纸。取代 `_zu/session/*`、`_zu/hello` | User 同意。[线协议](pi-harness-protocol.md) §4.2 |
+| Q18 | 扩展怎么承载 |  扩展保留 `_zu/*`，作为明确标记的扩展层，走会话路由 | User 同意。[线协议](pi-harness-protocol.md) §4.3 |
 
 ## 2. 被否掉的路径
 
@@ -45,7 +48,7 @@ AG-UI 本身没有问题：1.0.5，MIT，31 种事件，审批是一等语义。
 
 核对 Pi 1.5.0 的发布包时发现，Pi 自带的 RPC 模式本身就是 stdin 与 stdout 上的 JSON 行协议：34 种命令、带 `id` 的应答、事件的线上形式、扩展界面的请求与应答，都有定义。既然 Pi 自己的词汇够用，按 Q13 就不再引入 ACP。
 
-ACP 的结构化权限请求比 Pi 的宽。按 Q15 不引入它：审批用 Pi 的 `select`，三个选项，见[线协议](pi-harness-protocol.md) §3.3。
+ACP 的结构化权限请求比 Pi 的宽。按 Q15 不引入它：审批用 Pi 的 `select`，三个选项，见[线协议](pi-harness-protocol.md) §4.4。
 
 ### 2.4 其他
 
@@ -69,6 +72,6 @@ ACP 的结构化权限请求比 Pi 的宽。按 Q15 不引入它：审批用 Pi 
 |---|---|
 | 仓库布局 | 根目录 `pi-app/`、`pi-harness/`、`contracts/` 三个目录，理由见[架构](pi-harness-architecture.md) §4 |
 | 审批 | 用 Pi 的 `select`，三个选项：允许一次、始终允许、拒绝 |
-| 与 Pi 自带 `RpcClient` 的兼容 | 命令缺 `sessionId` 时落到默认会话 |
+| 与 Pi 自带 `RpcClient` 的兼容 | 无路由前缀的行落到默认会话 |
 | 休眠与回收的数值 | 45 秒、60 秒、512 MB |
 | 大块内容的读取通道 | 首版不做，保留为预案 |

@@ -32,6 +32,10 @@
 | 后端 | 仓库里 `pi-harness/` 构建出的 Bun 单文件进程，也就是 sidecar。根目录的 `src/backend/` 是 Qt 的 C++ 类，不是这里说的后端 |
 | 宿主 | Steer 的 Qt 进程，包括 QML 外壳和 C++ 桥 |
 | 页面 | 跑在 `WebEngineView` 里的 React 应用 |
+| 桥 | 宿主里每个 sheet 一个的 QObject，经 QWebChannel 连到页面。桥本身就是该 sheet 的地址 |
+| 复用器 | 后端入口里把一条 stdin/stdout 管道分给多个会话 runtime 的部分，并管控制面 |
+| 信封 / 路由层 | 行首的路由前缀（`/sessions/<id>` 或 `/process`），只在共享管道上出现；负载是纯 Pi JSON |
+| 控制面 | 复用器自己的会话开/关与握手消息，走 `/process`，不混进 Pi 负载 |
 | Pi RPC | Pi 自带的 RPC 模式，stdin 与 stdout 上的 JSON 行协议。线协议以它为准 |
 | ACP | Agent Client Protocol。不采用 |
 | AG-UI | Agent-User Interaction Protocol，事件流协议。不采用 |

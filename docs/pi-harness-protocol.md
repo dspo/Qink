@@ -2,13 +2,59 @@
 
 ## 1. 定位
 
-**线协议就是 Pi 自带的 RPC 协议，经 stdin 与 stdout 承载。**
+**负载就是 Pi 自带的 RPC 协议，一个字段不改；寻址放在负载之外的路由层。**
 
-命令、应答、事件、扩展界面的请求与应答，都用 Pi 的定义，一个字段不改。只补充两处：多会话的路由字段、`_zu/*` 扩展。不引入 ACP、AG-UI、AHP 的事件和词汇。
+像网络分层那样把「信封」和「信纸」分开：信封是路由前缀，信纸是纯 Pi 的 JSON 行。命令、应答、事件、扩展界面的请求与应答都用 Pi 的定义。不引入 ACP、AG-UI、AHP 的事件和词汇，也不往 Pi 的 JSON 里塞 `sessionId`。
 
-## 2. Pi 的 RPC 协议
+## 2. 分层与信封
 
-### 2.1 它本来就是 stdio 上的 JSON 行【源码】
+### 2.1 线上格式
+
+host↔backend 这条管道上，一行的样子：
+
+```
+/sessions/<id> {"id":"4","type":"prompt","message":"你好"}
+```
+
+- 行首 `/sessions/<id>` 是**路由层**（信封），多路复用器解析它、按 id 分发。
+- 第一个空格之后是**纯 Pi RPC 的 JSON 行**（信纸），没有 `sessionId`、没有路由字段。
+- **一行 = 路由 + 空格 + JSON**，不是路由、JSON 各占一行：保持「一行一帧」，不会因路由/负载配对错位而失步，解析就是按第一个空格切。会话 id 是 uuid，不含空格，切分无歧义。
+
+### 2.2 信封只在共享的那条管道上
+
+信封只出现在 **宿主 ↔ 后端** 这一段，因为这是唯一被多个会话共用的通道，必须写地址。其余两段都是「专人专线」，不需要信封：
+
+```
+页面   ──纯JSON──▶  桥            每个 sheet 一座桥，桥即地址
+桥     ──信封+纯JSON──▶  复用器    共享管道，必须写地址
+复用器  ──纯JSON──▶  runtime      按 id 分发，每个 runtime 独立
+```
+
+回程完全镜像。
+
+### 2.3 归属靠通道身份，不靠解析负载
+
+整条链上没有任何一环去解析 Pi JSON 来找地址：
+
+| 环节 | 靠什么知道归属 |
+|---|---|
+| 后端复用器 | runtime 的身份：每个 runtime 有绑定 id 的输出口，信从哪个口出来就是谁寄的 |
+| 线上 | 信封上的路由前缀 |
+| 宿主桥 | 查 id↔sheet 表 |
+
+两个关键点：
+
+- **复用器绝不裸投。** 它给每条出站行加路由，而且加得上——因为它知道这条行来自哪个 runtime。前提是**不让 runtime 直接写共享 stdout**：Pi 的 `runRpcMode` 把 stdout 绑死在单会话上，多个会话都写同一个 stdout 就分不清了。所以入口自己写，给每个 runtime 一个独立的、绑定 id 的输出口。
+- **宿主一张 id↔sheet 表，双向都用。** 会话和 sheet 一对一，同一个 id 去程是收信人、回程是寄信人，不需要两套编号。
+
+### 2.4 前端到后端 / 后端到前端
+
+- **前端→后端**：页面把纯 JSON 发给自己的桥；宿主从桥知道是哪个 sheet，查出它的 id 作为收信人写在信封上；复用器看信封拆信，把纯 JSON 交给对应 runtime。
+- **后端→前端**：runtime 吐纯 JSON 给自己绑定 id 的输出口；复用器据此把寄信人 id 写在信封上；宿主剥信封查表，投给对应 sheet 的桥。
+
+## 3. Pi 的 RPC 协议（信纸）
+
+### 3.1 它本来就是 stdio 上的 JSON 行【源码】
 
 Pi 的 `modes/rpc` 模块注释原文：
 
@@ -16,7 +62,7 @@ Pi 的 `modes/rpc` 模块注释原文：
 
 它用 `attachJsonlLineReader` 读 stdin，用 `serializeJsonLine` 写 stdout。stdin 结束时释放资源并退出。包的入口导出了全部类型和一个参考客户端 `RpcClient`。
 
-### 2.2 五种消息
+### 3.2 五种消息
 
 | 消息 | 类型名 | 形状 |
 |---|---|---|
@@ -26,7 +72,7 @@ Pi 的 `modes/rpc` 模块注释原文：
 | 界面请求 | `RpcExtensionUIRequest` | `{ type: "extension_ui_request", id, method, …参数 }` |
 | 界面应答 | `RpcExtensionUIResponse` | `{ type: "extension_ui_response", id, value 或 confirmed 或 cancelled }` |
 
-### 2.3 命令
+### 3.3 命令
 
 34 种，原样使用：
 
@@ -41,7 +87,7 @@ Pi 的 `modes/rpc` 模块注释原文：
 
 `get_state` 的应答里已经有：当前模型、思考档位、是否在流式输出、是否在压缩、会话文件与 id、会话名、消息数与排队数。`get_entries` 带 `since` 游标。
 
-### 2.4 事件
+### 3.4 事件
 
 后端把每个 `AgentSessionEvent` 经 `toJsonEvent` 转换后写出一行。`toJsonEvent` 是 Pi 自己的线上形式：`message_update` 只留 `usage` 和增量，去掉「到目前为止的完整消息」；`toolcall_start` 补上 `id` 和 `toolName`。所以不需要自己定「只转发增量」的规则。
 
@@ -50,41 +96,46 @@ Pi 的 `modes/rpc` 模块注释原文：
 - **事件流**：`turn_start`、`turn_end`、`message_start`、`message_update`、`message_end`、`tool_execution_start`、`tool_execution_update`、`tool_execution_end`、`agent_start`、`agent_end`、`agent_settled`、`queue_update`、`compaction_start`、`compaction_end`、`bash_execution_update`。
 - **会话记录**：`entry_appended`。Pi 每追加一条会话记录就发一次。
 
-### 2.5 扩展界面请求
+### 3.5 扩展界面请求
 
 九种 `method`，原样使用。`confirm`、`select`、`input`、`editor` 需要应答；`notify`、`setStatus`、`setWidget`、`setTitle`、`set_editor_text` 是通知。
 
 Pi 的扩展调用 `ctx.ui.confirm` 这类接口时，请求经这条通道到达页面，应答回去后扩展继续。这是 Pi 自带的机制。
 
-## 3. 我们补充的部分
+## 4. 路由层与控制面（我们补充的，不在 Pi 信纸里）
 
-### 3.1 多会话的路由字段
+### 4.1 会话路由 `/sessions/<id>`
 
-Pi 的 RPC 模式一个进程只有一个活动会话：`runRpcMode` 把进程的 stdin 与 stdout 绑在一个会话上。Steer 一个进程承载多个会话，所以：
+信封上的会话地址。复用器按 id 把信纸交给对应 runtime；runtime 的出站行由复用器加上这个前缀。会话的开/关不在这里，见 §4.2。
 
-- 每条会话级消息带 `sessionId`。命令、应答、事件、界面请求都是。
-- `sessionId` 缺省时落到默认会话。这样 Pi 自带的 `RpcClient` 不加修改就能驱动后端，单会话的测试可以直接用它。
-- 命令的 `id` 在 Pi 的类型里是可选的。这里每条需要应答的命令都带，应答原样带回。Pi 的参考客户端也是这么做的。
+### 4.2 控制路由 `/process`
 
-### 3.2 `_zu/*` 命令
+会话的建立/释放、进程握手是**复用器自己的事**，不是 Pi 会话操作（Pi RPC 是单会话的，`new_session` 也不接受客户端铸的 id 和 cwd）。它们走一条独立的控制路由，负载是复用器自己的少量控制消息，跟 Pi 数据面分开——就像网络层有自己的控制协议，不混进上层负载。
 
-Pi 的 RPC 没有的操作放进 `_zu/*`，形状沿用 `RpcCommand` 和 `RpcResponse`：
-
-| 命令 | 用途 | 原型 |
+| 操作 | 负载 | 说明 |
 |---|---|---|
-| `_zu/hello` | 进程级，不带 `sessionId`。返回 Pi 版本、协议版本、后端具备的能力。应答同时是「进程就绪」的信号 | MCP、LSP 的 `initialize` |
-| `_zu/session/ensure` | 按 `sessionId` 和 `cwd` 建立或附着会话。新会话的 id 由客户端铸 |  的会话建立（客户端铸 id） |
-| `_zu/session/release` | 释放会话，内存归还，会话文件保留。也就是「休眠」 |  的会话释放 |
-| `_zu/set_approval_policy` | 审批策略：`ask`、`auto`、`read-only` |  的审批策略 |
+| `hello` | `{ op: "hello" }` | 返回 Pi 版本、协议版本、能力。应答同时是「进程就绪」信号 |
+| `open` | `{ op: "open", id, cwd }` | 按客户端铸的 id 建立或附着会话 runtime |
+| `close` | `{ op: "close", id }` | 释放会话 runtime，内存归还，会话文件保留。也就是「休眠」 |
 
-Pi 自带的 `new_session`、`switch_session` 假定进程里只有一个活动会话，且新建时不接受客户端铸的 id。多会话按 id 附着、以及铸 id 新建，是 Pi RPC 没有的，所以用 `_zu/session/ensure` 补上。
-| `_zu/subagents/list`、`transcript`、`dispatch`、`abort` | 子代理的名册、转录、派发、中止 |  |
-| `_zu/todos/list`、`write` | 待办计划的读写 |  |
-| `_zu/ask/create`、`pending`、`answer` | 模型发起的结构化提问 |  |
+控制应答由宿主自己处理，不投给任何 sheet。`open` 要处理 Pi 的一个行为：Pi 在首条消息之前不落盘，附着一个空会话会失败，这时按同一个 id 新建。
 
-`_zu/session/ensure` 要处理 Pi 的一个行为：Pi 在首条消息之前不落盘，附着一个空会话会失败，这时按同一个 id 新建。
+这取代了早先设想的 `_zu/session/ensure`、`_zu/session/release`、`_zu/hello`——那些是把控制混进了 Pi 信纸，现在分到控制面。
 
-### 3.3 审批用 Pi 的 select
+### 4.3 扩展 `_zu/*`
+
+ 的扩展是点名要带的 add-on，它们的操作不是 Pi 基础命令，保留 `_zu/*`（Q12 定的命名空间），作为明确标记的扩展层，走会话路由 `/sessions/<id>`：
+
+| 命令 | 用途 |
+|---|---|
+| `_zu/subagents/list`、`transcript`、`dispatch`、`abort` | 子代理的名册、转录、派发、中止 |
+| `_zu/todos/list`、`write` | 待办计划的读写 |
+| `_zu/ask/create`、`pending`、`answer` | 模型发起的结构化提问 |
+| `_zu/set_approval_policy` | 审批策略：`ask`、`auto`、`read-only` |
+
+形状沿用 `RpcCommand` / `RpcResponse`。核心对话仍是纯 Pi；`_zu/*` 是唯一非 Pi 基础词汇的部分，是刻意保留的扩展，不是 ACP。
+
+### 4.4 审批用 Pi 的 select
 
 不引入 ACP 的权限请求。审批就用 Pi 自带的 `select`：
 
@@ -95,48 +146,53 @@ Pi 自带的 `new_session`、`switch_session` 假定进程里只有一个活动�
 
  的权限门实际就是三个选项，这里保持一致。
 
-### 3.4 应用级通知不另造消息
+### 4.5 应用级通知不另造消息
 
 状态文字、工作指示、标题、提示这类通知，走 Pi 扩展界面请求里现成的 `notify`、`setStatus`、`setWidget`、`setTitle`。审批策略变更由 `_zu/set_approval_policy` 的应答确认，页面自己知道新值。所以不需要新造一种后端到页面的通知消息。
 
-## 4. 规则
+## 5. 规则
 
-- **分帧**：一行一个 JSON，UTF-8。单行上限 32 MiB。
-- **顺序**：同一个会话的消息按序到达。页面先 `_zu/session/ensure`，再 `get_entries` 取快照；快照的应答之后到达的 `entry_appended` 都是新增。同一条消息会经 `message_end` 和 `entry_appended` 到达两次，按 id 去重。
+- **分帧**：一行一帧。会话行是「路由 + 空格 + JSON」，控制行是「`/process` + 空格 + JSON」。UTF-8，单行上限 32 MiB。
+- **无路由的行**：落到默认会话。这样 Pi 自带的 `RpcClient` 不加修改就能驱动后端，单会话测试可以直接用它。
+- **顺序**：同一个会话的消息按序到达。页面先经控制面 `open`，再 `get_entries` 取快照；快照应答之后到达的 `entry_appended` 都是新增。同一条消息会经 `message_end` 和 `entry_appended` 到达两次，按 id 去重。
+- **命令的 `id`**：Pi 类型里可选，这里每条需要应答的命令都带，应答原样带回。路由负责跨 sheet 区分，`id` 只在 sheet 内做请求/应答配对。
 - **大历史**：`get_entries` 用 Pi 自带的 `since` 游标分页。
 - **stdout 只有协议**，日志走 stderr。
 - **stdin 结束即退出**。这是 Pi 的 RPC 模式自带的行为。
 - **背压**：Pi 的 RPC 模式在 stdout 写不出去时会等。宿主读得慢，全部会话一起慢。
 
-## 5. 与 Pi 自带 RPC 模式的差别
+## 6. 与 Pi 自带 RPC 模式的差别
 
 | | Pi 的 RPC 模式 | Steer |
 |---|---|---|
-| 一个进程的会话数 | 一个活动会话 | 多个，按 `sessionId` 路由 |
+| 一个进程的会话数 | 一个活动会话 | 多个，按信封上的 id 路由 |
+| 寻址 | 无（单会话） | 路由层信封，负载不含地址 |
+| 会话开/关、握手 | 无 | 控制路由 `/process` |
 | 命令的 `id` | 可选 | 需要应答的命令必填 |
-| 握手 | 没有 | `_zu/hello` |
 | 审批 | `select` / `confirm` | `select`，三个选项 |
 | 扩展操作 | 没有 | `_zu/*` |
 
-## 6. 示意
+## 7. 示意
 
 下面只示意形状，字段的取值以 Pi 的类型定义为准。
 
-页面到后端：
+页面经宿主到后端（宿主加信封）：
 
-```json
-{"id":"1","type":"_zu/hello"}
-{"id":"2","sessionId":"s1","cwd":"/work/proj","type":"_zu/session/ensure"}
-{"id":"3","sessionId":"s1","type":"get_entries"}
-{"id":"4","sessionId":"s1","message":"你好","type":"prompt"}
+```text
+/process {"op":"hello"}
+/process {"op":"open","id":"s1","cwd":"/work/proj"}
+/sessions/s1 {"id":"3","type":"get_entries"}
+/sessions/s1 {"id":"4","type":"prompt","message":"你好"}
 ```
 
-后端到页面：
+后端到页面（复用器加信封）：
 
-```json
-{"id":"1","type":"response","command":"_zu/hello","success":true,"data":{"piVersion":"1.5.0"}}
-{"id":"2","sessionId":"s1","type":"response","command":"_zu/session/ensure","success":true}
-{"id":"4","sessionId":"s1","type":"response","command":"prompt","success":true,"data":{"disposition":"…"}}
-{"sessionId":"s1","type":"turn_start"}
-{"sessionId":"s1","type":"message_update","usage":{},"assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"你"}}
+```text
+/process {"op":"hello","ok":true,"piVersion":"1.5.0"}
+/process {"op":"open","id":"s1","ok":true}
+/sessions/s1 {"id":"4","type":"response","command":"prompt","success":true,"data":{"disposition":"…"}}
+/sessions/s1 {"type":"turn_start"}
+/sessions/s1 {"type":"message_update","usage":{},"assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"你"}}
 ```
+
+注意 `/sessions/s1` 后面的 JSON 里没有任何 `sessionId` 或路由字段——地址全在信封上。
