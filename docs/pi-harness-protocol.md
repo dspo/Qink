@@ -72,6 +72,8 @@ Pi 的 `modes/rpc` 模块注释原文：
 | 界面请求 | `RpcExtensionUIRequest` | `{ type: "extension_ui_request", id, method, …参数 }` |
 | 界面应答 | `RpcExtensionUIResponse` | `{ type: "extension_ui_response", id, value 或 confirmed 或 cancelled }` |
 
+类型名有一处例外：`get_commands` 应答里的命令项，SDK 1.5.0 根入口导出的名字是 `SlashCommandInfo`，不是 `RpcSlashCommand`，结构相同。【源码】
+
 ### 3.3 命令
 
 34 种，原样使用：
@@ -158,6 +160,7 @@ Pi 的扩展调用 `ctx.ui.confirm` 这类接口时，请求经这条通道到�
 - **无路由的行**：落到默认会话。这样 Pi 自带的 `RpcClient` 不加修改就能驱动后端，单会话测试可以直接用它。
 - **顺序**：同一个会话的消息按序到达。页面先经控制面 `open`，再 `get_entries` 取快照；快照应答之后到达的 `entry_appended` 都是新增。同一条消息会经 `message_end` 和 `entry_appended` 到达两次，按 id 去重。
 - **命令的 `id`**：Pi 类型里可选，这里每条需要应答的命令都带，应答原样带回。路由负责跨 sheet 区分，`id` 只在 sheet 内做请求/应答配对。
+- **`prompt` 的应答在受理时发出**，带 `disposition`，不等整轮结束；流式内容走事件。SDK 为此提供了 `PromptOptions.preflightResult` 钩子。被拒绝时（例如没有凭据）回失败应答。【源码】
 - **大历史**：`get_entries` 用 Pi 自带的 `since` 游标分页。
 - **stdout 只有协议**，日志走 stderr。
 - **stdin 结束即退出**。这是 Pi 的 RPC 模式自带的行为。

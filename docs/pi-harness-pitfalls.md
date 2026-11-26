@@ -17,8 +17,8 @@
 ## 2. WebEngineView 的设置与外壳集成
 
 - **拖放会导航走。**【文档】`navigateOnDropEnabled` 默认开启，把文件拖到视图上会导航离开。关闭它。
-- **未知 scheme。**【文档】`unknownUrlSchemePolicy` 默认允许用户点击未知 scheme，模型输出里的链接可能拉起外部应用。设为 `DisallowUnknownUrlSchemes`，`onNavigationRequested` 只放行应用页自身。
-- **`window.open`。**【文档】`javascriptCanOpenWindows` 默认开启。`onNewWindowRequested` 一律拒绝。
+- **未知 scheme。**【文档】`unknownUrlSchemePolicy` 默认允许用户点击未知 scheme，模型输出里的链接可能拉起外部应用。设为 `DisallowUnknownUrlSchemes`，`onNavigationRequested` 只放行应用页自身。这个属性在 `WebEngineView` 的 `settings` 上，不在视图本身。【实测，Qt WebEngine 6.140】
+- **`window.open`。**【文档】`javascriptCanOpenWindows` 默认开启。`onNewWindowRequested` 一律拒绝。本版的 `WebEngineNewWindowRequest` 没有 `action` 属性，不调用 `openIn()` 就是拒绝。【实测，Qt WebEngine 6.140】
 - **本地页面可读其他 file 地址。**【文档】`localContentCanAccessFileUrls` 默认开启。关闭它。
 - **远程图片。**【文档】`autoLoadImages` 默认开启，模型输出里的图片地址可以当追踪信标。file 来源的页面默认不能访问远程地址，这是保护；换成自定义 scheme 后要重新确认。
 - **profile 共用。**【推断】默认 profile 与浏览器 sheet 共用 cookie、缓存和权限。会话页用独立的 profile。
