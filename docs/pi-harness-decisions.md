@@ -11,14 +11,16 @@
 | Q3 | 用不用 CopilotKit | 不用 | §2.1 |
 | Q4 | 用不用 AG-UI | 不用。一个生态能解决的事，不引入第二个生态 | User 决定 |
 | Q5 | Pi 运行时放在哪 | 独立进程，Bun 单文件 | [进程模型](pi-harness-process-model.md) §4 |
-| Q6 | 事件流用什么协议 | ACP 的信封，Pi 原生事件做负载 | [线协议](pi-harness-protocol.md) §1 |
+| Q6 | 线协议用什么 | Pi 自带的 RPC 协议，经 stdin 与 stdout 承载。只补充多会话的路由和 `_zu/*` | [线协议](pi-harness-protocol.md) §1 |
 | Q7 | 后端起几个进程 | 一个进程承载全部会话，按需启动 | [进程模型](pi-harness-process-model.md) §3 |
 | Q8 | 一个 turn 一个进程 | 否决 | [进程模型](pi-harness-process-model.md) §4.3 |
-| Q9 | 页面与宿主之间走什么 | QWebChannel 走命令和事件，自定义 scheme 走大块内容 | [传输](pi-harness-transport.md) §1 |
-| Q10 | 信封怎么分帧 | 一行一个 JSON | User 决定 |
+| Q9 | 页面与宿主之间走什么 | QWebChannel | [传输](pi-harness-transport.md) §1 |
+| Q10 | 后端源码放哪 | 搬进本仓库 | [架构](pi-harness-architecture.md) §4 |
 | Q11 | 首版带不带  的扩展 | 带：子代理、待办计划、结构化提问、产出物 | User 决定。这部分基本是搬运 |
 | Q12 | 扩展的命名空间 | `_zu/*`，纪念祖冲之对 Pi 的贡献 | User 决定 |
-| Q13 | 设计私有约定时的原则 | 先在 ACP、AHP、AG-UI、assistant-ui、Pi 自带的 RPC 里找原型，不自己发明 | User 决定。[线协议](pi-harness-protocol.md) §2 逐项列了原型 |
+| Q13 | 设计私有约定时的原则 | Pi 有自有词汇的用 Pi 的；Pi 没有的先在成熟协议里找原型；不自己发明 | User 决定。[线协议](pi-harness-protocol.md) §3 逐项列了原型 |
+| Q14 | Pi SDK 版本 | 暂时锁定 1.5.0，减少搬运的变量 | User 决定 |
+| Q15 | 纪律：不引入 ACP 的事件和词汇 | Pi 原生的事件和词汇已经够用，许多 Pi 发行版验证过。审批也用 Pi 的 `select` | User 决定 |
 
 ## 2. 被否掉的路径
 
@@ -31,20 +33,19 @@
 
 代码包本身是 MIT，但「免费商用」这条红线不能只看代码许可。
 
-### 2.2 AG-UI 胶水
+### 2.2 AG-UI
 
 AG-UI 本身没有问题：1.0.5，MIT，31 种事件，审批是一等语义。【类型定义】
 
 否掉的理由是选了 assistant-ui 之后，前端不再需要它。在 Pi 事件和 assistant-ui 之间再插一层协议，只是多一次改写。
 
-### 2.3 ACP 的类型化流式块
+### 2.3 ACP
 
-保留与去掉各一半：
+最初的定位是「ACP 的信封，Pi 原生事件做负载」。
 
-- **保留**：JSON-RPC 2.0 信封、按会话 id 寻址、握手、会话方法、权限请求、表单请求。
-- **去掉**：把 Pi 事件改写成 `agent_message_chunk` 这类标准块的映射层，也就是  的 `mapping.ts` 和 `replay.ts`。
+核对 Pi 1.5.0 的发布包时发现，Pi 自带的 RPC 模式本身就是 stdin 与 stdout 上的 JSON 行协议：34 种命令、带 `id` 的应答、事件的线上形式、扩展界面的请求与应答，都有定义。既然 Pi 自己的词汇够用，按 Q13 就不再引入 ACP。
 
-去掉之后它不再是合规的 ACP agent，标准 ACP 客户端看不懂它的事件流。
+ACP 的结构化权限请求比 Pi 的宽。按 Q15 不引入它：审批用 Pi 的 `select`，三个选项，见[线协议](pi-harness-protocol.md) §3.3。
 
 ### 2.4 其他
 
@@ -53,13 +54,21 @@ AG-UI 本身没有问题：1.0.5，MIT，31 种事件，审批是一等语义。
 | 把 Node 以共享库嵌入 Qt 进程 | 不采用 | 崩溃域变成整个界面；嵌入接口的破坏性变更不提前通知；收益都能在独立进程里拿到 |
 | 把 Pi 放进 WebEngine 页面 | 不可行 | Pi 需要同步读文件、运行时加载扩展、起子进程，浏览器都没有 |
 | 一会话一进程、常驻 | 不采用 | 内存随打开的会话数线性增长 |
-| Pi 自带的 RPC 模式 | 传输不采用，命令词汇作为原型 | 它走 HTTP。命令名见[线协议](pi-harness-protocol.md) §6 |
+| HTTP 或 WebSocket | 不采用 | 与「仅 IPC」的约束冲突 |
 
 ## 3. 仍然待定
 
 | 问题 | 现状 |
 |---|---|
-| 后端源码放哪 | 在  的 `pi-harness` 上改，还是搬进本仓库。User 倾向于把扩展搬过来，但源码归属没有定 |
-| Pi SDK 版本 |  锁定 1.5.0，最新是 1.6.1。项目偏好最新稳定版，升级需要重新验证 |
-| 命令用哪套名字 | ACP 的方法名，或 Pi 自带 RPC 的命令名。见[线协议](pi-harness-protocol.md) §6 |
 | 与  共用状态目录 | 两个应用同时运行时，`~/.steer` 和 `~/.pi` 存在双写者 |
+| Pi SDK 升级到 1.6.x | 搬运完成后再评估。项目偏好最新稳定版 |
+
+## 4. 我选的默认，可以否决
+
+| 问题 | 默认 |
+|---|---|
+| 仓库布局 | 根目录 `pi-app/`、`pi-harness/`、`contracts/` 三个目录，理由见[架构](pi-harness-architecture.md) §4 |
+| 审批 | 用 Pi 的 `select`，三个选项：允许一次、始终允许、拒绝 |
+| 与 Pi 自带 `RpcClient` 的兼容 | 命令缺 `sessionId` 时落到默认会话 |
+| 休眠与回收的数值 | 45 秒、60 秒、512 MB |
+| 大块内容的读取通道 | 首版不做，保留为预案 |

@@ -2,147 +2,141 @@
 
 ## 1. 定位
 
-**ACP 的信封，Pi 原生事件做负载。**
+**线协议就是 Pi 自带的 RPC 协议，经 stdin 与 stdout 承载。**
 
-信封、握手、会话方法、权限请求、表单请求都取自 ACP。流式负载不再是 ACP 的类型化块，而是 Pi 的事件原样转发。它与 ACP 只差这一处，所以它不是合规的 ACP agent，标准 ACP 客户端看不懂它的事件流。
+命令、应答、事件、扩展界面的请求与应答，都用 Pi 的定义，一个字段不改。只补充两处：多会话的路由字段、`_zu/*` 扩展。不引入 ACP、AG-UI、AHP 的事件和词汇。
 
-## 2. 设计点与原型
+## 2. Pi 的 RPC 协议
 
-| 设计点 | 做法 | 原型 |
+### 2.1 它本来就是 stdio 上的 JSON 行【源码】
+
+Pi 的 `modes/rpc` 模块注释原文：
+
+> Headless operation with JSON stdin/stdout protocol. Used for embedding the agent in other applications.
+
+它用 `attachJsonlLineReader` 读 stdin，用 `serializeJsonLine` 写 stdout。stdin 结束时释放资源并退出。包的入口导出了全部类型和一个参考客户端 `RpcClient`。
+
+### 2.2 五种消息
+
+| 消息 | 类型名 | 形状 |
 |---|---|---|
-| 分帧 | 一行一个 JSON，UTF-8，单行上限 32 MiB | ACP 和 MCP 的 stdio 传输； `acp.rs` 的上限 |
-| 信封 | JSON-RPC 2.0：请求、应答、通知 | ACP、MCP、AHP、LSP |
-| 会话寻址 | 每条会话级消息的 `params.sessionId` | ACP |
-| 握手 | `initialize` 返回协议版本、能力、名称与版本；随后发 `initialized` 通知；版本不符即断 | `initialize` 来自 ACP；`initialized` 来自 MCP 和 LSP；版本不符即断来自 AHP |
-| 会话生命周期 | `session/new`、`load`、`resume`、`close`、`list`、`set_title` | ACP |
-| 发消息 | `session/prompt`，返回 `stopReason` | ACP |
-| 取消 | `session/cancel` 通知 | ACP |
-| 事件流 | `session/update` 通知，种类是 `_zu/event`，负载是 Pi 事件 | 通知外壳来自 ACP；「原样转发原生事件」的原型是 AG-UI 的 `RAW` 事件；自定义种类的命名原型是  的 `_zu/session_banner` |
-| 序号与恢复 | 每条更新带 `seq`；`session/resume` 可带 `lastSeenSeq`，后端选择重放或给快照 | AHP 的 `reconnect` |
-| 历史加载 | `session/load` 先按序重放会话记录，再应答 | ACP 对 `load` 的规定 |
-| 审批 | `session/request_permission` 请求 | ACP |
-| 表单 | `elicitation/create` 请求 | ACP 和 MCP |
-| 标题与通知 | `session_info_update`、`notice` | ACP |
-| 配置 | `session/set_config_option`、`session/set_mode`，以及对应的更新通知 | ACP |
-| 扩展方法 | 下划线命名空间 `_zu/*` | ACP 的扩展约定； 的 `_zu/*` |
-| 错误 | JSON-RPC 错误码，`data` 里放字符串错误码 |  的 `errors.ts` |
+| 命令 | `RpcCommand` | `{ id, type, …参数 }` |
+| 应答 | `RpcResponse` | `{ id, type: "response", command, success, data }`，失败时是 `error` |
+| 事件 | `JsonAgentSessionEvent` | Pi 的事件，经 `toJsonEvent` 转换 |
+| 界面请求 | `RpcExtensionUIRequest` | `{ type: "extension_ui_request", id, method, …参数 }` |
+| 界面应答 | `RpcExtensionUIResponse` | `{ type: "extension_ui_response", id, value 或 confirmed 或 cancelled }` |
 
-AG-UI 和 AHP 只作为原型引用，不引入它们的依赖。
+### 2.3 命令
 
-## 3. 消息目录
+34 种，原样使用：
 
-### 3.1 握手
+| 类别 | 命令 |
+|---|---|
+| 对话 | `prompt`、`steer`、`follow_up`、`abort`、`clear_queue`、`bash`、`abort_bash` |
+| 会话 | `new_session`、`switch_session`、`fork`、`clone`、`get_fork_messages`、`set_session_name` |
+| 模型与档位 | `get_available_models`、`set_model`、`cycle_model`、`get_available_thinking_levels`、`set_thinking_level`、`cycle_thinking_level` |
+| 队列策略与自动化 | `set_steering_mode`、`set_follow_up_mode`、`set_auto_compaction`、`set_auto_retry`、`abort_retry` |
+| 压缩 | `compact` |
+| 状态与历史 | `get_state`、`get_session_stats`、`get_entries`、`get_tree`、`get_messages`、`get_last_assistant_text`、`get_commands`、`export_html` |
 
-页面先发请求：
+`get_state` 的应答里已经有：当前模型、思考档位、是否在流式输出、是否在压缩、会话文件与 id、会话名、消息数与排队数。`get_entries` 带 `since` 游标。
 
-```json
-{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{}}}
-```
+### 2.4 事件
 
-后端应答 `protocolVersion`、`agentCapabilities`、`agentInfo`（`name` 和 `version`）。页面再发通知 `initialized`，之后才能发其他消息。
+后端把每个 `AgentSessionEvent` 经 `toJsonEvent` 转换后写出一行。`toJsonEvent` 是 Pi 自己的线上形式：`message_update` 只留 `usage` 和增量，去掉「到目前为止的完整消息」；`toolcall_start` 补上 `id` 和 `toolName`。所以不需要自己定「只转发增量」的规则。
 
-### 3.2 会话
-
-| 方法 | 参数 | 说明 |
-|---|---|---|
-| `session/new` | `cwd`；客户端铸的会话 id 放在 `_meta.sessionId` | 新建会话。应答带 `sessionId`、`modes`、`configOptions` |
-| `session/load` | `sessionId`、`cwd` | 打开已有会话。先按序重放会话记录，再应答 |
-| `session/resume` | `sessionId`、`cwd`，可选 `lastSeenSeq` | 恢复休眠的会话，不重放。带了 `lastSeenSeq` 时，后端补发之后的更新，或回一份快照 |
-| `session/close` | `sessionId` | 释放会话。会话文件保留 |
-| `session/list` | 无 | 列出会话 |
-| `session/set_title` | `sessionId`、`title` | 改标题 |
-
-Pi 在首条消息之前不落盘。恢复一个空会话会得到「会话不存在」，这时按同一个 id 走 `session/new` 原地重建。
-
-### 3.3 命令
-
-| 方法 | 参数 | 说明 |
-|---|---|---|
-| `session/prompt` | `sessionId`、`prompt`（文本块数组） | 开始一轮。应答带 `stopReason` |
-| `session/cancel` | `sessionId` | 通知，没有应答。打断当前轮，待应答的审批和表单回 `cancelled` |
-| `session/set_config_option` | `sessionId`、`configId`、`value` | `configId` 是 `model` 或 `thought_level` |
-| `session/set_mode` | `sessionId`、`modeId` | 取值 `ask`、`auto`、`read-only` |
-
-### 3.4 事件流
-
-后端到页面的所有事件都是 `session/update` 通知：
-
-```json
-{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"…","seq":42,"update":{"sessionUpdate":"_zu/event","event":{"type":"text_delta","contentIndex":0,"delta":"你好"}}}}
-```
-
-`event` 是 Pi 的事件，字段名取自 `@earendil-works/pi-coding-agent` 的类型定义，一个都不改。用到的分两类：
+用到的分两类：
 
 - **事件流**：`turn_start`、`turn_end`、`message_start`、`message_update`、`message_end`、`tool_execution_start`、`tool_execution_update`、`tool_execution_end`、`agent_start`、`agent_end`、`agent_settled`、`queue_update`、`compaction_start`、`compaction_end`、`bash_execution_update`。
 - **会话记录**：`entry_appended`。Pi 每追加一条会话记录就发一次。
 
-Pi 的事件里没有、仍然用 ACP 标准种类的只有四样：`available_commands_update`、`config_option_update`、`current_mode_update`、`notice`。
+### 2.5 扩展界面请求
 
-### 3.5 转发规则
+九种 `method`，原样使用。`confirm`、`select`、`input`、`editor` 需要应答；`notify`、`setStatus`、`setWidget`、`setTitle`、`set_editor_text` 是通知。
 
-1. **`message_update` 只转发增量。** Pi 的这个事件除了增量 `assistantMessageEvent`，还带「到目前为止的完整消息」`message`。长消息流下来是平方级的字节数，而宿主侧的编码开销与字节数成正比。`message` 去掉，完整的消息等 `message_end` 再发。所有流式协议都只发增量：ACP 的 `agent_message_chunk`、AG-UI 的 `TEXT_MESSAGE_CONTENT`、AI SDK 的 `text-delta`。
-2. **序号单调递增。** 每个会话一条序号，从重放的第一条开始。页面发现跳号就发 `session/resume` 带 `lastSeenSeq`。
-3. **大会话内容走引用。** 见[传输](pi-harness-transport.md) §4。
-4. **日志不进 stdout。** stdout 只有协议。
+Pi 的扩展调用 `ctx.ui.confirm` 这类接口时，请求经这条通道到达页面，应答回去后扩展继续。这是 Pi 自带的机制。
 
-### 3.6 审批与表单
+## 3. 我们补充的部分
 
-两者都是后端发给页面的请求，页面的应答要带同一个 `id`。
+### 3.1 多会话的路由字段
 
-**审批**用 `session/request_permission`。参数带 `toolCall`（`toolCallId`、`title`、`kind`、`rawInput`）和 `options`。选项的 `kind` 是四选一：`allow_once`、`allow_always`、`reject_once`、`reject_always`。应答是 `{ outcome: { outcome: "selected", optionId } }` 或 `{ outcome: { outcome: "cancelled" } }`。
+Pi 的 RPC 模式一个进程只有一个活动会话：`runRpcMode` 把进程的 stdin 与 stdout 绑在一个会话上。Steer 一个进程承载多个会话，所以：
 
-**表单**用 `elicitation/create`。参数是 `message` 和 JSON Schema 形式的 `requestedSchema`。应答是 `action`（`accept`、`decline`、`cancel`）加 `content`。
+- 每条会话级消息带 `sessionId`。命令、应答、事件、界面请求都是。
+- `sessionId` 缺省时落到默认会话。这样 Pi 自带的 `RpcClient` 不加修改就能驱动后端，单会话的测试可以直接用它。
+- 命令的 `id` 在 Pi 的类型里是可选的。这里每条需要应答的命令都带，应答原样带回。Pi 的参考客户端也是这么做的。
 
-Pi 扩展的四个界面调用都映射到表单请求：`confirm`、`select`、`input`、`editor`。项目信任的询问在 `session/new` 进行中就会发生。
+### 3.2 `_zu/*` 命令
 
-这两种请求在 Pi 那边是阻塞调用。页面不应答，这一轮就一直停着。
+Pi 的 RPC 没有的操作放进 `_zu/*`，形状沿用 `RpcCommand` 和 `RpcResponse`：
 
-### 3.7 扩展方法
-
-沿用  的名字和形状：
-
-| 方法 | 方向 | 用途 |
+| 命令 | 用途 | 原型 |
 |---|---|---|
-| `_zu/subagents/list`、`transcript`、`dispatch`、`abort` | 页面到后端 | 子代理的名册、转录、派发、中止 |
-| `_zu/todos/list`、`write` | 页面到后端 | 待办计划的读写 |
-| `_zu/ask/create` | 后端到页面 | 模型发起的结构化提问 |
-| `_zu/ask/pending`、`answer` | 页面到后端 | 重启后取回未答的提问；提交答复 |
+| `_zu/hello` | 进程级，不带 `sessionId`。返回 Pi 版本、协议版本、后端具备的能力。应答同时是「进程就绪」的信号 | MCP、LSP 的 `initialize` |
+| `_zu/session/ensure` | 按 `sessionId` 和 `cwd` 建立或附着会话。新会话的 id 由客户端铸 |  的会话建立（客户端铸 id） |
+| `_zu/session/release` | 释放会话，内存归还，会话文件保留。也就是「休眠」 |  的会话释放 |
+| `_zu/set_approval_policy` | 审批策略：`ask`、`auto`、`read-only` |  的审批策略 |
 
-## 4. 错误
+Pi 自带的 `new_session`、`switch_session` 假定进程里只有一个活动会话，且新建时不接受客户端铸的 id。多会话按 id 附着、以及铸 id 新建，是 Pi RPC 没有的，所以用 `_zu/session/ensure` 补上。
+| `_zu/subagents/list`、`transcript`、`dispatch`、`abort` | 子代理的名册、转录、派发、中止 |  |
+| `_zu/todos/list`、`write` | 待办计划的读写 |  |
+| `_zu/ask/create`、`pending`、`answer` | 模型发起的结构化提问 |  |
 
-JSON-RPC 的错误对象。数字码沿用  的取值，`data.code` 里放字符串错误码：
+`_zu/session/ensure` 要处理 Pi 的一个行为：Pi 在首条消息之前不落盘，附着一个空会话会失败，这时按同一个 id 新建。
 
-| 数字码 | 含义 |
-|---|---|
-| `-32700` | 解析失败 |
-| `-32600` | 请求不合法 |
-| `-32601` | 方法不存在 |
-| `-32602` | 参数不合法 |
-| `-32603` | 内部错误 |
-| `-32800` | 请求已取消 |
-| `-32002` | 资源不存在，例如会话不存在 |
+### 3.3 审批用 Pi 的 select
 
-## 5. 大小与限制
+不引入 ACP 的权限请求。审批就用 Pi 自带的 `select`：
 
-- 单行上限 32 MiB，超过即视为失步。
-- 不支持 JSON-RPC 的批量数组。
-- stdout 只写协议。
+- 权限门是一个 Pi 扩展，挂在 `tool_call` 钩子上。需要审批时它调用 `ctx.ui.select`，产生一条标准的 `extension_ui_request`（`method` 为 `select`），选项是「允许一次」「始终允许」「拒绝」。
+- 页面把它渲染成审批卡。用户选择后经 `extension_ui_response`（`value` 为选中的字符串）送回，扩展继续。
+- 「始终允许」按工具记在权限门内部，不上线。
+- 页面把审批卡对到那个已发出 `tool_execution_start`、还没 `tool_execution_end` 的工具调用。Pi 先发 `tool_execution_start`，再进入工具准备（权限门在这一步），所以审批到达时工具调用部件已经在。【源码】
 
-## 6. 待确认：命令用哪套名字
+ 的权限门实际就是三个选项，这里保持一致。
 
-上面的命令用的是 ACP 的方法名，这是已接受的定位。
+### 3.4 应用级通知不另造消息
 
-核对 Pi 1.5.0 的发布包时发现，Pi 自带的 RPC 模式有一套自己的命令词汇。它的传输是 HTTP，所以传输不能照搬，但命令名是 Pi 上游的词汇：
+状态文字、工作指示、标题、提示这类通知，走 Pi 扩展界面请求里现成的 `notify`、`setStatus`、`setWidget`、`setTitle`。审批策略变更由 `_zu/set_approval_policy` 的应答确认，页面自己知道新值。所以不需要新造一种后端到页面的通知消息。
 
-`prompt`、`steer`、`follow_up`、`abort`、`compact`、`set_model`、`set_thinking_level`、`get_commands`、`get_state`、`get_tree`、`get_entries`、`get_messages`、`get_session_stats`、`new_session`、`switch_session`、`set_session_name`、`extension_ui_request`、`extension_ui_response` 等。
+## 4. 规则
 
-两套名字的比较：
+- **分帧**：一行一个 JSON，UTF-8。单行上限 32 MiB。
+- **顺序**：同一个会话的消息按序到达。页面先 `_zu/session/ensure`，再 `get_entries` 取快照；快照的应答之后到达的 `entry_appended` 都是新增。同一条消息会经 `message_end` 和 `entry_appended` 到达两次，按 id 去重。
+- **大历史**：`get_entries` 用 Pi 自带的 `since` 游标分页。
+- **stdout 只有协议**，日志走 stderr。
+- **stdin 结束即退出**。这是 Pi 的 RPC 模式自带的行为。
+- **背压**：Pi 的 RPC 模式在 stdout 写不出去时会等。宿主读得慢，全部会话一起慢。
 
-| | ACP 的方法名（现方案） | Pi 自带 RPC 的命令名 |
+## 5. 与 Pi 自带 RPC 模式的差别
+
+| | Pi 的 RPC 模式 | Steer |
 |---|---|---|
-| 与  现有代码的关系 | 它的后端和前端已经按这套名字实现 | 要重新对一遍 |
-| 与 Pi SDK 的关系 | 请求要翻译一次才调到 SDK | 与 SDK 的方法一一对应 |
-| 审批 | 有结构化的权限请求 | 走通用的 `extension_ui_request` |
-| ACP 没有的操作（`steer`、`follow_up`、`compact`） | 需要另起名字 | 直接可用 |
+| 一个进程的会话数 | 一个活动会话 | 多个，按 `sessionId` 路由 |
+| 命令的 `id` | 可选 | 需要应答的命令必填 |
+| 握手 | 没有 | `_zu/hello` |
+| 审批 | `select` / `confirm` | `select`，三个选项 |
+| 扩展操作 | 没有 | `_zu/*` |
 
-无论选哪套，`steer`、`follow_up`、`compact` 这几个 ACP 没有的操作都按 Pi 的叫法，放在 `_pi/*` 下。
+## 6. 示意
+
+下面只示意形状，字段的取值以 Pi 的类型定义为准。
+
+页面到后端：
+
+```json
+{"id":"1","type":"_zu/hello"}
+{"id":"2","sessionId":"s1","cwd":"/work/proj","type":"_zu/session/ensure"}
+{"id":"3","sessionId":"s1","type":"get_entries"}
+{"id":"4","sessionId":"s1","message":"你好","type":"prompt"}
+```
+
+后端到页面：
+
+```json
+{"id":"1","type":"response","command":"_zu/hello","success":true,"data":{"piVersion":"1.5.0"}}
+{"id":"2","sessionId":"s1","type":"response","command":"_zu/session/ensure","success":true}
+{"id":"4","sessionId":"s1","type":"response","command":"prompt","success":true,"data":{"disposition":"…"}}
+{"sessionId":"s1","type":"turn_start"}
+{"sessionId":"s1","type":"message_update","usage":{},"assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"你"}}
+```
