@@ -2,6 +2,7 @@
 #include <QQmlApplicationEngine>
 #include <QQuickStyle>
 #include <QtWebEngineQuick/qtwebenginequickglobal.h>
+#include "selftest.h"
 
 int main(int argc, char *argv[])
 {
@@ -20,6 +21,15 @@ int main(int argc, char *argv[])
         &app,
         []() { QCoreApplication::exit(-1); },
         Qt::QueuedConnection);
+
+    if (qEnvironmentVariableIsSet("STEER_SELFTEST")) {
+        // 自检：真实 UI + 注入场景，合成鼠标跑拖拽管线（src/selftest.cpp）
+        engine.loadFromModule("Steer", "Main");
+        engine.loadFromModule("Steer", "SelfTest");
+        if (engine.rootObjects().size() < 2)
+            return -1;
+        return SteerSelfTest::run(&engine);
+    }
 
     engine.loadFromModule("Steer", "Main");
     if (engine.rootObjects().isEmpty())
