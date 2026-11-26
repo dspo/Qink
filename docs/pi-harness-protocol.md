@@ -115,10 +115,12 @@ Pi 的扩展调用 `ctx.ui.confirm` 这类接口时，请求经这条通道到�
 | 操作 | 负载 | 说明 |
 |---|---|---|
 | `hello` | `{ op: "hello" }` | 返回 Pi 版本、协议版本、能力。应答同时是「进程就绪」信号 |
-| `open` | `{ op: "open", id, cwd }` | 按客户端铸的 id 建立或附着会话 runtime |
+| `open` | `{ op: "open", id, cwd }` | 按客户端铸的 id 建立或附着会话 runtime。幂等：对已存在的会话再次 `open` 不重建，只重发该会话未决的界面请求（页面重载后靠它找回待审批的 `select`） |
 | `close` | `{ op: "close", id }` | 释放会话 runtime，内存归还，会话文件保留。也就是「休眠」 |
 
 控制应答由宿主自己处理，不投给任何 sheet。`open` 要处理 Pi 的一个行为：Pi 在首条消息之前不落盘，附着一个空会话会失败，这时按同一个 id 新建。
+
+会话在信封上但从未 `open` 过的 `/sessions/<id>` 行：按 Pi 的应答形状回一条 `success: false`（「会话未打开」），不自动新建，因为复用器不知道它的 cwd。已休眠的会话例外：复用器保留它的 id 和 cwd，命令到达时按同一个 id 重新附着。
 
 这取代了早先设想的 `_zu/session/ensure`、`_zu/session/release`、`_zu/hello`——那些是把控制混进了 Pi 信纸，现在分到控制面。
 

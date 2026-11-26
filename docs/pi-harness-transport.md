@@ -27,7 +27,7 @@
 
 - 每个 `WebEngineView` 一个 QML `WebChannel`，里面注册一个桥对象。**桥本身就是地址**：一个 sheet 一座桥，页面不需要在消息里写自己是谁。
 - 桥对象带 `WebChannel.id` 附加属性，页面经 `qrc:///qtwebchannel/qwebchannel.js` 连接。
-- 成员只有三个：方法 `send(jsonLine)`，页面到宿主；信号 `event(jsonLine)`，宿主到页面；信号 `backendExited(exitCode)`，后端进程意外退出。
+- 成员只有三个：方法 `send(jsonLine)`，页面到宿主；信号 `lineReceived(jsonLine)`，宿主到页面（不叫 `event`，避免与 `QObject::event` 重名）；信号 `backendExited(exitCode)`，后端进程意外退出。
 - 页面发的、收的都是**纯 Pi JSON**。宿主写进后端管道时替它加上路由前缀 `/sessions/<id>`，回程剥掉前缀投回对应的桥。
 
 `backendExited` 让页面能把等待中的一轮标成失败。宿主不为此产生协议消息。
