@@ -56,6 +56,9 @@ ApplicationWindow {
             width: ShellStore.sidebarWidth
             anchors.top: parent.top
             anchors.bottom: parent.bottom
+            anchors.left: parent.left
+            // leftMargin 必须配套 anchors.left，否则整个被忽略（上轮即栽在这里）
+            anchors.leftMargin: 10
             anchors.bottomMargin: 10
         }
 
@@ -79,7 +82,7 @@ ApplicationWindow {
                     width: 4
                     height: parent.height
                     radius: 2
-                    color: sidebarHandle.pressed ? Theme.primary : (sidebarHandle.containsMouse ? Theme.line : "transparent")
+                    color: sidebarHandle.pressed ? Theme.primary : (sidebarHandle.containsMouse ? Theme.line : Theme.lineOff)
                     Behavior on color { ColorAnimation { duration: Theme.motionFast } }
                 }
 

@@ -20,6 +20,10 @@ QtObject {
     readonly property color borderColor: dark ? "#2d2d33" : "#dedee3"
     readonly property color line: dark ? "#26262b" : "#e4e4e8"
     readonly property color hover: dark ? "#202025" : "#f0f0f3"
+    // hover/line 的淡出端点：同 RGB、alpha=0。ColorAnimation 到 "transparent"
+    // 会把 RGB 一路插向黑，中段呈半透明深灰——悬停底纹离开时“变重闪烁”即此伪影
+    readonly property color hoverOff: dark ? "#00202025" : "#00f0f0f3"
+    readonly property color lineOff: dark ? "#0026262b" : "#00e4e4e8"
     readonly property color accent: dark ? "#2a2340" : "#f1eefc"
     readonly property color primary: dark ? "#8b7cf6" : "#6d5ae0"
     readonly property color primaryForeground: dark ? "#14121c" : "#ffffff"

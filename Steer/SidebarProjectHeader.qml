@@ -20,7 +20,7 @@ Rectangle {
     x: 8
     height: 30
     radius: 8
-    color: headMouse.containsMouse ? Theme.hover : "transparent"
+    color: headMouse.containsMouse ? Theme.hover : Theme.hoverOff
     Behavior on color { ColorAnimation { duration: Theme.motionFast } }
 
     MouseArea {

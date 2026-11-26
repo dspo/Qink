@@ -14,7 +14,7 @@ Rectangle {
     implicitWidth: baseSize
     implicitHeight: baseSize
     radius: 6
-    color: mouse.containsMouse && enabled ? Theme.hover : "transparent"
+    color: mouse.containsMouse && enabled ? Theme.hover : Theme.hoverOff
     opacity: enabled ? (mouse.pressed ? 0.6 : 1) : 0.4
     Behavior on color { ColorAnimation { duration: Theme.motionFast } }
 

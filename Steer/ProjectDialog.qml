@@ -334,7 +334,7 @@ Rectangle {
                     width: cancelLabel.implicitWidth + 24
                     height: 32
                     radius: 8
-                    color: cancelMouse.containsMouse ? Theme.hover : "transparent"
+                    color: cancelMouse.containsMouse ? Theme.hover : Theme.hoverOff
                     border.width: 1
                     border.color: Theme.line
                     Behavior on color { ColorAnimation { duration: Theme.motionFast } }

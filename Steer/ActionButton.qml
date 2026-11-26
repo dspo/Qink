@@ -17,7 +17,7 @@ Rectangle {
     color: {
         if (primary)
             return Theme.primary
-        return mouse.containsMouse ? Theme.hover : "transparent"
+        return mouse.containsMouse ? Theme.hover : Theme.hoverOff
     }
     border.width: primary ? 0 : 1
     border.color: Theme.line

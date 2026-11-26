@@ -1,7 +1,7 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 
-// 容器行：玻璃选中态（柔影 + 圆角左缘 primary 描边）+ 标题/cwd/面板数 + hover 归档按钮
+// 容器行：选中态（卡片底 + 描边 + 左缘 primary 竖条）+ 标题/cwd/面板数 + hover 归档按钮
 Item {
     id: rowRoot
 
@@ -22,28 +22,12 @@ Item {
     ListView.onPooled: accent.requestPaint()
     ListView.onReused: accent.requestPaint()
 
-    // 选中态的玻璃浮起：两层柔影托底（手工晕圈；MultiEffect 会缩放源绘制，弃用）
-    Rectangle {
-        visible: rowRoot.selected
-        anchors.fill: parent
-        anchors.margins: -3
-        radius: 13
-        color: Theme.shadow
-    }
-    Rectangle {
-        visible: rowRoot.selected
-        anchors.fill: parent
-        anchors.margins: -1
-        radius: 11
-        color: Theme.shadow
-    }
-
     Rectangle {
         id: rowBg
         anchors.fill: parent
         radius: 10
         color: rowRoot.selected ? Theme.card
-            : (rowMouse.containsMouse ? Theme.hover : "transparent")
+            : (rowMouse.containsMouse ? Theme.hover : Theme.hoverOff)
         border.width: rowRoot.selected ? 1 : 0
         border.color: Theme.line
         Behavior on color { ColorAnimation { duration: Theme.motionMedium } }
