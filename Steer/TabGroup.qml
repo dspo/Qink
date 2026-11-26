@@ -16,6 +16,30 @@ Item {
     readonly property int count: sheetIds.length
     readonly property real tabW: canvas.tabWidthFor(width - Theme.swMargin, count)
 
+    // 活口重排：拖拽悬停本组页签条时，插入槽落在“摘走源页签后”的序号上
+    readonly property int gapSlot: {
+        if (!canvas.drag || !canvas.dropSpec)
+            return -1
+        if (canvas.dropSpec.mode !== "bar" || canvas.dropSpec.nid !== node.nid)
+            return -1
+        var g = canvas.dropSpec.index
+        var d = canvas.drag
+        if (d.fromNid === node.nid && g > d.fromIdx)
+            g--
+        return g
+    }
+
+    // 页签 i 的显示槽：源页签摘走后收紧，落点活口之后让位右移
+    function slotFor(i) {
+        var s = i
+        var d = canvas.drag
+        if (d && d.fromNid === node.nid && i > d.fromIdx)
+            s--
+        if (gapSlot >= 0 && s >= gapSlot)
+            s++
+        return s
+    }
+
     // ---- 轨道 ----
     Rectangle {
         x: Theme.swMargin
@@ -32,7 +56,7 @@ Item {
     Rectangle {
         id: pill
         y: Theme.swLift + Theme.swContentInset
-        x: Theme.swContentInset + groupRoot.active * (groupRoot.tabW + Theme.swGap)
+        x: Theme.swContentInset + groupRoot.slotFor(groupRoot.active) * (groupRoot.tabW + Theme.swGap)
         width: groupRoot.tabW
         height: Theme.swPill
         radius: 13
@@ -41,7 +65,9 @@ Item {
         border.color: Theme.borderColor
         visible: groupRoot.count > 0
 
+        // 拖拽期间停用补间：活口即时跟手；落子后的归位/滑动才走动画
         Behavior on x {
+            enabled: !groupRoot.canvas.drag
             NumberAnimation {
                 duration: Theme.motionSlide
                 easing.type: Easing.OutCubic
@@ -55,29 +81,39 @@ Item {
 
         delegate: Item {
             id: tabItem
+            objectName: "tab"
             required property int index
             required property string modelData
             readonly property bool isActive: index === groupRoot.active
             readonly property var info: ShellStore.sheetInfo(modelData)
-            // 拖拽中的源页签压暗
-            readonly property bool isDragSource: groupRoot.canvas.drag !== null
+            // 拖拽中的源页签（宽松判空：var 属性可能短暂为 undefined）
+            readonly property bool isDragSource: groupRoot.canvas.drag != null
                 && groupRoot.canvas.drag.sheetId === tabItem.modelData
 
             // HoverHandler 与子项 MouseArea 不抢 hover：移到关闭钮上时整页签仍视为悬浮
             HoverHandler { id: tabHover }
 
-            x: Theme.swContentInset + tabItem.index * (groupRoot.tabW + Theme.swGap)
+            x: Theme.swContentInset + groupRoot.slotFor(tabItem.index) * (groupRoot.tabW + Theme.swGap)
             y: Theme.swLift + Theme.swContentInset
             width: groupRoot.tabW
             height: Theme.swPill
-            opacity: tabItem.isDragSource ? 0.35 : 1
+            // 源页签隐身（幽灵代表它），其余页签滑向活口；拖拽中即时跟手
+            opacity: tabItem.isDragSource ? 0 : 1
+            Behavior on x {
+                enabled: !groupRoot.canvas.drag
+                NumberAnimation {
+                    duration: Theme.motionFast
+                    easing.type: Easing.OutCubic
+                }
+            }
+            Behavior on opacity { NumberAnimation { duration: Theme.motionFast } }
 
             // 未选中 hover wash
             Rectangle {
                 anchors.fill: parent
                 radius: 13
                 color: !tabItem.isActive && tabHover.hovered && !tabItem.isDragSource
-                    ? Theme.hover : "transparent"
+                    ? Theme.hover : Theme.hoverOff
                 Behavior on color { ColorAnimation { duration: Theme.motionFast } }
             }
 
@@ -100,25 +136,25 @@ Item {
                     if (!pressed)
                         return
                     if (!dragging) {
-                        if (mouse.button !== Qt.LeftButton)
+                        // move 事件里 button(单数) 恒为 NoButton，按下的键在 buttons(复数)
+                        if (!(mouse.buttons & Qt.LeftButton))
                             return
                         if (Math.abs(mouse.x - pressPos.x) < 6 && Math.abs(mouse.y - pressPos.y) < 6)
                             return
                         dragging = true
-                        ShellStore.zoomedNid = ""
+                        // 不在拖拽启动时重置 zoomedNid：zoom 复位会重建委托并销毁
+                        // 这个按住中的 MouseArea（丢抓取、拖拽中断）；zoom 在落子后清除
                         let p0 = tabMouse.mapToItem(groupRoot.canvas, tabItem.width / 2, tabItem.height / 2)
                         groupRoot.canvas.drag = {
                             sheetId: tabItem.modelData,
                             fromNid: groupRoot.node.nid,
-                            fromIdx: tabItem.index,
-                            x: p0.x, y: p0.y
+                            fromIdx: tabItem.index
                         }
+                        groupRoot.canvas.dragPos = p0
+                        groupRoot.canvas.dropSpec = groupRoot.canvas.computeDrop(p0.x, p0.y)
                     }
                     var p = tabMouse.mapToItem(groupRoot.canvas, mouse.x, mouse.y)
-                    var d = groupRoot.canvas.drag
-                    d.x = p.x
-                    d.y = p.y
-                    groupRoot.canvas.drag = d
+                    groupRoot.canvas.dragPos = p
                     groupRoot.canvas.dropSpec = groupRoot.canvas.computeDrop(p.x, p.y)
                 }
 

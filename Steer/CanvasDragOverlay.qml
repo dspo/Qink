@@ -13,7 +13,7 @@ Item {
 
     // bar 插入指示：2pt brand 竖线
     Rectangle {
-        visible: overlay.canvasRef.dropSpec !== null && overlay.canvasRef.dropSpec.mode === "bar"
+        visible: overlay.canvasRef.dropSpec != null && overlay.canvasRef.dropSpec.mode === "bar"
         x: overlay.canvasRef.dropSpec ? overlay.canvasRef.dropSpec.lineX : 0
         y: overlay.canvasRef.dropSpec
             ? overlay.canvasRef.dropSpec.rect.y + Theme.swLift + Theme.swContentInset : 0
@@ -25,7 +25,7 @@ Item {
 
     // 居中：整块内容区
     Rectangle {
-        visible: overlay.canvasRef.dropSpec !== null && overlay.canvasRef.dropSpec.mode === "center"
+        visible: overlay.canvasRef.dropSpec != null && overlay.canvasRef.dropSpec.mode === "center"
         radius: 8
         border.width: 2
         border.color: Theme.brand
@@ -38,7 +38,7 @@ Item {
 
     // 四向停靠：各半块
     Rectangle {
-        visible: overlay.canvasRef.dropSpec !== null && overlay.canvasRef.dropSpec.mode === "split"
+        visible: overlay.canvasRef.dropSpec != null && overlay.canvasRef.dropSpec.mode === "split"
         radius: 8
         border.width: 2
         border.color: Theme.brand
@@ -56,18 +56,18 @@ Item {
         height: spec && (spec.side === "top" || spec.side === "bottom") ? ch / 2 : ch
     }
 
-    // 拖拽幽灵（页签形状，144pt）
+    // 拖拽幽灵（页签形状，144pt；光标走 dragPos 真实属性，逐帧刷新）
     Rectangle {
         id: ghost
-        visible: overlay.canvasRef.drag !== null
+        visible: overlay.canvasRef.drag != null
         width: 144
         height: 26
         radius: 13
         color: Theme.card
         border.width: 1
         border.color: Theme.borderColor
-        x: overlay.canvasRef.drag ? overlay.canvasRef.drag.x - 72 : 0
-        y: overlay.canvasRef.drag ? overlay.canvasRef.drag.y - 13 : 0
+        x: overlay.canvasRef.dragPos.x - 72
+        y: overlay.canvasRef.dragPos.y - 13
         opacity: 0.92
 
         Row {

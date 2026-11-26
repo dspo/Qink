@@ -118,6 +118,29 @@ QtObject {
             walkTree(tree.children[i], fn)
     }
 
+    // 空组摘除：从父 split 删掉该孩子；若父 split 因此只剩单孩子（退化），
+    // 用唯一孩子替身（父是根则根被替身，否则替身占父在祖父里的槽位——祖父
+    // 孩子数不变，折叠到此为止）。返回新根（根被替身时）/ undefined（根不变）
+    // / null（整树置空）。
+    function removeEmptyGroupIn(t, nid) {
+        var p = findPathIn(t, nid)
+        if (!p)
+            return undefined
+        if (p.length === 0)
+            return null
+        var parent = nodeByPath(t, p.slice(0, -1))
+        parent.children.splice(p[p.length - 1], 1)
+        if (parent.sizes)
+            parent.sizes.splice(p[p.length - 1], 1)
+        if (parent.children.length !== 1)
+            return parent.children.length === 0 ? null : undefined
+        var only = parent.children[0]
+        if (p.length === 1)
+            return only
+        nodeByPath(t, p.slice(0, -2)).children[p[p.length - 2]] = only
+        return undefined
+    }
+
     // ---- sheet 注册表 ----
     function sheetInfo(id) {
         for (var i = 0; i < sheetsModel.count; i++) {
@@ -399,21 +422,8 @@ QtObject {
                 setActive(nid, a)
                 return
             }
-            // 空组：从父 split 摘除；单子 split 折叠
-            var path = findPathIn(t, nid)
-            if (path.length === 0)
-                return null
-            var parent = nodeByPath(t, path.slice(0, -1))
-            parent.children.splice(path[path.length - 1], 1)
-            if (parent.sizes)
-                parent.sizes.splice(path[path.length - 1], 1)
-            if (parent.children.length === 1) {
-                var only = parent.children[0]
-                if (path.length === 1)
-                    t = only
-                else
-                    nodeByPath(t, path.slice(0, -2)).children[path[path.length - 2]] = only
-            }
+            // 空组：连同退化父 split 一起折叠
+            return removeEmptyGroupIn(t, nid)
         })
         if (zoomedNid !== "" && !nodeByNid(zoomedNid))
             zoomedNid = ""
@@ -460,6 +470,17 @@ QtObject {
         updateCounts()
     }
 
+    // 分隔柄拖完：把最终份额写回树（flex 语义，读取端归一化）
+    function commitSplitSizes(nid, arr) {
+        if (!arr)
+            return
+        mutateTree(function(t) {
+            var node = nodeByNidIn(t, nid)
+            if (node)
+                node.sizes = arr.slice()
+        })
+    }
+
     // 页签右键「向右拆分」：新 split 组实例化 Web 浏览器
     function splitWithNew(nid, side, kind) {
         var cid = activeContainerId
@@ -472,26 +493,48 @@ QtObject {
         }
         var id = kind + ":" + cid + "-" + (n + 1)
         ensureSheet(id, kind, qsTr("%1 %2").arg(spec.base, String(n + 1)), spec.glyph, cid)
-        splitNode(nid, side, id)
+        var nn = splitNode(nid, side)
+        if (nn) {
+            mutateTree(function(t) {
+                nodeByNidIn(t, nn).sheets.push(id)
+            })
+            setActive(nn, 0)
+        }
         updateCounts()
     }
 
-    // 把 sheet 靠到某 tabs 节点的左/右/上/下：该节点升级为 split
-    function splitNode(nid, side, sheetId) {
+    // 把 nid 组沿 side 方向分屏（对齐 Zed PaneGroup::split 的 N 元模型）：
+    // 父 split 同轴 → 新组作为兄弟插到目标组前/后，整轴尺寸重置均分；
+    // 异轴（或目标是根）→ 包一层二元 split。返回新组 nid（""=未变）。
+    // 新组为空，由调用方搬入页签——split 先于 move，源组回收后空间按份额均摊。
+    function splitNode(nid, side) {
+        var created = ""
         mutateTree(function(t) {
             var path = findPathIn(t, nid)
-            var node = nodeByPath(t, path)
-            var newNode = { type: "tabs", nid: newNid(), sheets: [sheetId], active: 0 }
+            if (!path)
+                return
             var axis = (side === "left" || side === "right") ? "h" : "v"
-            var split = {
-                type: "split", nid: newNid(), axis: axis, sizes: [0.5, 0.5],
-                children: (side === "left" || side === "top") ? [newNode, node]
-                    : [node, newNode]
+            var increasing = (side === "right" || side === "bottom")
+            var newNode = { type: "tabs", nid: newNid(), sheets: [], active: 0 }
+            created = newNode.nid
+            var anchorParent = path.length > 0 ? nodeByPath(t, path.slice(0, -1)) : t
+            if (anchorParent.type === "split" && anchorParent.axis === axis) {
+                var at = (path.length > 0 ? path[path.length - 1] : 0) + (increasing ? 1 : 0)
+                anchorParent.children.splice(at, 0, newNode)
+                var eq = []
+                for (var i = 0; i < anchorParent.children.length; i++)
+                    eq.push(1 / anchorParent.children.length)
+                anchorParent.sizes = eq
+                return
             }
+            var node = nodeByPath(t, path)
+            var split = { type: "split", nid: newNid(), axis: axis, sizes: [0.5, 0.5],
+                          children: increasing ? [node, newNode] : [newNode, node] }
             if (path.length === 0)
                 return split
             nodeByPath(t, path.slice(0, -1)).children[path[path.length - 1]] = split
         })
+        return created
     }
 
     // 项目行「+」菜单：先创建 SessionContainer，再在其中实例化页面
@@ -524,7 +567,7 @@ QtObject {
     }
 
     // ---- 页签拖拽停靠 ----
-    // 从 nid 节点摘下第 idx 个 sheet；空组摘除、单子 split 折叠；返回 {id}
+    // 从 nid 节点摘下第 idx 个 sheet；空组连同退化父 split 一并折叠；返回 sheetId（""=未取到）
     function takeTab(nid, idx) {
         var id = ""
         mutateTree(function(t) {
@@ -542,20 +585,7 @@ QtObject {
                 setActive(nid, a)
                 return
             }
-            var path2 = findPathIn(t, nid)
-            if (path2.length === 0)
-                return null
-            var parent = nodeByPath(t, path2.slice(0, -1))
-            parent.children.splice(path2[path2.length - 1], 1)
-            if (parent.sizes)
-                parent.sizes.splice(path2[path2.length - 1], 1)
-            if (parent.children.length === 1) {
-                var only = parent.children[0]
-                if (path2.length === 1)
-                    t = only
-                else
-                    nodeByPath(t, path2.slice(0, -2)).children[path2[path2.length - 2]] = only
-            }
+            return removeEmptyGroupIn(t, nid)
         })
         if (zoomedNid !== "" && !nodeByNid(zoomedNid))
             zoomedNid = ""
@@ -564,19 +594,36 @@ QtObject {
     }
 
     // spec: { mode: "bar"|"center"|"split", nid, index, side }
+    // split 先于 move（对齐 Zed）：先靠边插好空组，再搬页签——源组消散时，
+    // 剩余兄弟按份额继承空间，新组位置不受折叠影响
     function performDrop(fromNid, fromIdx, spec) {
-        var id = takeTab(fromNid, fromIdx)
-        if (!id)
+        // 唯一页签落回自身组：组会随摘除而消散，一律取消落子（页签原地不动，
+        // 其余面板不受扰——曾经的兜底会在此重建单页签根，清空整个画布）
+        var fromNode = nodeByNid(fromNid)
+        if (fromNode && fromNode.sheets.length === 1 && spec.nid === fromNid)
             return
-        var toNode = nodeByNid(spec.nid)
-        if (!toNode) {
-            // 目标组随源组一起被摘除（同组单页签）：sheet 回归为唯一根
-            layout = { type: "tabs", nid: newNid(), sheets: [id], active: 0 }
-            setActive(layout.nid, 0)
-            updateCounts()
+        var target = ""
+        if (spec.mode === "split") {
+            target = splitNode(spec.nid, spec.side)
+            if (!target)
+                return
+        }
+        var id = takeTab(fromNid, fromIdx)
+        if (!id) {
+            if (target) {
+                // 无页签可搬：撤掉刚插的空组
+                mutateTree(function(t) {
+                    return removeEmptyGroupIn(t, target)
+                })
+            }
             return
         }
-        if (spec.mode === "bar") {
+        if (target) {
+            mutateTree(function(t) {
+                nodeByNidIn(t, target).sheets.push(id)
+            })
+            setActive(target, 0)
+        } else if (spec.mode === "bar") {
             var idx = spec.index
             if (spec.nid === fromNid && idx > fromIdx)
                 idx--
@@ -587,12 +634,20 @@ QtObject {
             })
             setActive(spec.nid, idx)
         } else if (spec.mode === "center") {
-            mutateTree(function(t) {
-                nodeByNidIn(t, spec.nid).sheets.push(id)
-            })
-            setActive(spec.nid, nodeByNid(spec.nid).sheets.length - 1)
-        } else {
-            splitNode(spec.nid, spec.side, id)
+            if (spec.nid === fromNid) {
+                // 落回源组中央：按原下标放回原位（组尾跳变是误拖感的主要来源）
+                mutateTree(function(t) {
+                    var node = nodeByNidIn(t, spec.nid)
+                    var back = Math.max(0, Math.min(fromIdx, node.sheets.length))
+                    node.sheets.splice(back, 0, id)
+                })
+                setActive(spec.nid, fromIdx)
+            } else {
+                mutateTree(function(t) {
+                    nodeByNidIn(t, spec.nid).sheets.push(id)
+                })
+                setActive(spec.nid, nodeByNid(spec.nid).sheets.length - 1)
+            }
         }
         zoomedNid = ""
         updateCounts()

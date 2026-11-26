@@ -5,6 +5,7 @@ import QtQuick
 // sheet 投影与页签拖拽停靠（组内重排 / 跨组移动 / 靠 panel 左、右、上、下四向分屏）。
 Item {
     id: canvasView
+    objectName: "canvasView"
 
     readonly property var root: ShellStore.zoomedNid !== ""
         ? (ShellStore.nodeByNid(ShellStore.zoomedNid) || ShellStore.layout)
@@ -12,12 +13,17 @@ Item {
     readonly property bool hasContent: root !== null
         && !(root.type === "tabs" && root.sheets.length === 0)
 
-    // 页签拖拽状态：{sheetId, fromNid, fromIdx, x, y}
+    // 页签拖拽状态：{sheetId, fromNid, fromIdx}（低频身份字段，拖拽期间不改）
     property var drag: null
-    // 拖拽落点
+    // 拖拽光标（高频）。必须用真实 point 属性承载：var 对象字段原地改不通知，
+    // 依赖它的幽灵/指示会冻结在起点——这是上一版拖拽“看似没实现”的根因之一
+    property point dragPos: Qt.point(-1, -1)
+    // 拖拽落点（每次移动重算出新对象，保证绑定刷新）
     property var dropSpec: null
     // 拖拽中的 split 尺寸覆盖（nid → [a, b, ...]）
     property var sizeOverrides: ({})
+    // 分隔柄拖拽中：body 尺寸冻结（WebEngine 每帧重排是卡顿/闪烁源），松手落定
+    property bool sepDragging: false
 
     // ---- 结构化扁平投影（不含几何；几何走函数绑定，分隔柄拖拽不重建委托）----
     readonly property var flat: buildFlat()
@@ -32,7 +38,7 @@ Item {
             for (var i = 0; i < node.children.length; i++) {
                 walk(node.children[i])
                 if (i < node.children.length - 1)
-                    seps.push({ nid: node.nid, axis: node.axis, index: i })
+                    seps.push({ nid: node.nid, axis: node.axis, child: i })
             }
         }
         if (root)
@@ -85,17 +91,35 @@ Item {
             : { x: nx, y: ny + off, w: nw, h: s }
     }
 
-    function sizesFor(node) {
-        var o = sizeOverrides[node.nid]
-        if (o)
-            return o
-        if (node.sizes && node.sizes.length === node.children.length)
-            return node.sizes
+    // sizes 按 Zed flex 语义消费：只作相对权重，读取时归一化——
+    // N 元增删成员后残留份额自动摊平，不再依赖调用方维护归一
+    function normalized(arr) {
+        var sum = 0
+        for (var i = 0; i < arr.length; i++)
+            sum += arr[i]
+        if (sum <= 0)
+            return equalSizes(arr.length)
+        var out = []
+        for (var j = 0; j < arr.length; j++)
+            out.push(arr[j] / sum)
+        return out
+    }
+
+    function equalSizes(n) {
         var eq = []
-        var each = 1 / node.children.length
-        for (var i = 0; i < node.children.length; i++)
+        var each = 1 / n
+        for (var i = 0; i < n; i++)
             eq.push(each)
         return eq
+    }
+
+    function sizesFor(node) {
+        var o = sizeOverrides[node.nid]
+        if (o && o.length === node.children.length)
+            return normalized(o)
+        if (node.sizes && node.sizes.length === node.children.length)
+            return normalized(node.sizes)
+        return equalSizes(node.children.length)
     }
 
     function setOverride(nid, arr) {
@@ -123,15 +147,17 @@ Item {
     }
 
     // ---- 拖拽落点计算 ----
-    function barIndexAt(hit, node) {
+    // fromIdx ≥ 0 表示同组拖拽：插入槽按“摘走源页签后的活口”显示
+    function barIndexAt(hit, node, fromIdx) {
         var n = node.sheets.length
         var tw = tabWidthFor(hit.w - Theme.swMargin, n)
         var rel = hit.px - hit.x - Theme.swContentInset
         var slot = tw + Theme.swGap
         var i = Math.floor((rel + Theme.swGap / 2) / slot + 0.5)
         i = Math.max(0, Math.min(n, i))
+        var hole = (fromIdx >= 0 && i > fromIdx) ? i - 1 : i
         return { index: i,
-                 lineX: hit.x + Theme.swContentInset + i * slot - Theme.swGap / 2 - 1 }
+                 lineX: hit.x + Theme.swContentInset + hole * slot - Theme.swGap / 2 - 1 }
     }
 
     // 递归命中最深的 tabs 节点；返回 {nid, x, y, w, h, px, py}
@@ -165,13 +191,16 @@ Item {
             return null
         if (py < hit.y + 38) {
             var node = ShellStore.nodeByNid(hit.nid)
-            var b = barIndexAt(hit, node)
+            var fi = (drag != null && drag.fromNid === hit.nid) ? drag.fromIdx : -1
+            var b = barIndexAt(hit, node, fi)
             var spec = { mode: "bar", nid: hit.nid, index: b.index, rect: hit }
             spec.lineX = b.lineX
             return spec
         }
-        var ex = Math.min(28, hit.w * 0.2)
-        var ey = Math.min(28, hit.h * 0.2)
+        // 悬停组四缘 25% 区域即触发停靠（方案 A，nsh/VS Code 语义）；页签条
+        // （顶部 38pt）优先按 bar 插入处理，故纵向热区从条底起算
+        var ex = hit.w * 0.25
+        var ey = (hit.h - 38) * 0.25
         if (px - hit.x < ex)
             return { mode: "split", side: "left", nid: hit.nid, rect: hit }
         if (hit.x + hit.w - px < ex)
@@ -195,6 +224,14 @@ Item {
     function clearDrag() {
         drag = null
         dropSpec = null
+        dragPos = Qt.point(-1, -1)
+    }
+
+    // 拖拽中按 Esc 取消（页签回原位）
+    Shortcut {
+        sequence: "Esc"
+        enabled: canvasView.drag != null
+        onActivated: canvasView.clearDrag()
     }
 
     // ---- 渲染：页签组 + 分隔柄 ----
@@ -210,87 +247,6 @@ Item {
             y: canvasView.nodeY(modelData.nid)
             width: canvasView.nodeW(modelData.nid)
             height: canvasView.nodeH(modelData.nid)
-        }
-    }
-
-    Repeater {
-        model: canvasView.flat.seps
-
-        delegate: MouseArea {
-            id: sep
-
-            required property int index
-            required property var modelData
-
-            readonly property bool horizontal: modelData.axis === "h"
-            readonly property var splitNode: ShellStore.nodeByNid(modelData.nid)
-
-            x: {
-                var before = splitItemGeom(sep.index)
-                return horizontal ? before.x + before.w : 0
-            }
-            y: {
-                var beforeY = splitItemGeom(sep.index)
-                return horizontal ? 0 : beforeY.y + beforeY.h
-            }
-            width: horizontal ? 8 : canvasView.width
-            height: horizontal ? canvasView.height : 8
-            cursorShape: horizontal ? Qt.SizeHorCursor : Qt.SizeVerCursor
-
-            function splitItemGeom(childIndex) {
-                var sizes = canvasView.sizesFor(splitNode)
-                var total = (horizontal ? canvasView.width : canvasView.height)
-                    - (splitNode.children.length - 1)
-                var off = 0
-                for (var i = 0; i < childIndex; i++)
-                    off += total * sizes[i] + 1
-                var s = total * sizes[childIndex]
-                return horizontal
-                    ? { x: off, y: 0, w: s, h: canvasView.height }
-                    : { x: 0, y: off, w: canvasView.width, h: s }
-            }
-
-            Rectangle {
-                anchors.centerIn: parent
-                width: sep.horizontal ? 1 : parent.width
-                height: sep.horizontal ? parent.height : 1
-                color: sep.pressed ? Theme.primary
-                    : (sep.containsMouse ? Theme.line : "transparent")
-                Behavior on color { ColorAnimation { duration: Theme.motionFast } }
-            }
-
-            property real pressPos
-            property real pressBoundary
-            property var pressSizes
-
-            onPressed: function(mouse) {
-                pressPos = horizontal ? mouse.x : mouse.y
-                var before = splitItemGeom(index)
-                pressBoundary = horizontal ? before.x + before.w : before.y + before.h
-                pressSizes = canvasView.sizesFor(splitNode).slice()
-            }
-            onPositionChanged: function(mouse) {
-                if (!pressed)
-                    return
-                var total = (horizontal ? canvasView.width : canvasView.height)
-                    - (splitNode.children.length - 1)
-                var off = 0
-                for (var i = 0; i < sep.index; i++)
-                    off += total * pressSizes[i] + 1
-                var target = pressBoundary + ((horizontal ? mouse.x : mouse.y) - pressPos)
-                var a = Math.max(0.12, Math.min(0.88, (target - off) / total))
-                var pair = pressSizes.slice()
-                pair[sep.index] = a
-                pair[sep.index + 1] = pressSizes[sep.index] + pressSizes[index + 1] - a
-                if (pair[sep.index + 1] < 0.12) {
-                    pair[sep.index + 1] = 0.12
-                    pair[sep.index] = pressSizes[sep.index] + pressSizes[index + 1] - 0.12
-                }
-                canvasView.setOverride(modelData.nid, pair)
-            }
-            onReleased: {
-                canvasView.commitSplitSizes(modelData.nid, canvasView.overrideFor(modelData.nid))
-            }
         }
     }
 
@@ -325,13 +281,6 @@ Item {
             offset: found.place * found.w,
             near: Math.abs(found.place) <= 1, shown: found.place === 0
         }
-    }
-
-    // ---- 拖拽指示（由 CanvasDragOverlay 绘制）----
-    CanvasDragOverlay {
-        anchors.fill: parent
-        canvasRef: canvasView
-        z: 200
     }
 
     // ---- 空态 ----
