@@ -1,0 +1,37 @@
+# Steer 文档
+
+本目录收录 pi-harness 集成的讨论结论。每份文档只写结论和依据，不写过程。
+
+| 文档 | 回答的问题 |
+|---|---|
+| [pi-harness-decisions.md](pi-harness-decisions.md) | 定了什么、为什么、否掉了什么 |
+| [pi-harness-architecture.md](pi-harness-architecture.md) | 分几层，每层放什么，边界在哪 |
+| [pi-harness-process-model.md](pi-harness-process-model.md) | 后端起几个进程，何时起，何时退 |
+| [pi-harness-transport.md](pi-harness-transport.md) | 页面与 Qt 宿主之间走什么通道 |
+| [pi-harness-protocol.md](pi-harness-protocol.md) | 页面与后端之间的线上约定 |
+| [pi-harness-frontend.md](pi-harness-frontend.md) | 会话 sheet 的前端怎么做 |
+| [pi-harness-pitfalls.md](pi-harness-pitfalls.md) | 已确认的坑、已排除的担心、还没验证的事 |
+
+## 约定
+
+- **依据标签**：【实测】是在本机跑出来的；【文档】是官方文档的说法；【源码】是读源码确认的；【先例】是上游问题记录；【推断】是尚未验证的判断。
+- **实测环境**（2026-11-26）：macOS arm64，Qt 6.12.0，Qt WebEngine 模块 6.140.0（Homebrew），Bun 1.3.14，Node 26.0.0。被测后端是  的 `pi-harness/dist/pi-acp`（2026-11-23 构建，内嵌 `@earendil-works/pi-coding-agent` 1.5.0）。后端的测量使用隔离 HOME，没有模型和扩展，所以数字是真实环境的下界。
+- **进度**不写在这些文档里。
+
+## 术语
+
+| 术语 | 含义 |
+|---|---|
+| sheet | 画布上的内容物，按 sheetId 常驻，归 SheetHost 所有 |
+| 页签 | 页签组里指向某个 sheet 的标签，与 sheet 是两个对象 |
+| 会话 | Pi 的一个 session。持久权威是 `~/.pi` 下的会话文件 |
+| turn | 从用户发出一条消息，到 agent 停下为止的一轮 |
+| 活跃会话 | 有 turn 在跑、有待应答的请求，或刚结束不久的会话。它决定内存占用 |
+| 事件流 | Pi 的 `AgentSessionEvent`，实时推送，不落盘 |
+| 会话记录 | Pi 追加到会话文件的条目，经 `entry_appended` 逐条通知 |
+| 后端 | 内嵌 Pi SDK 的 Bun 单文件进程，也就是 sidecar |
+| 宿主 | Steer 的 Qt 进程，包括 QML 外壳和 C++ 桥 |
+| 页面 | 跑在 `WebEngineView` 里的 React 应用 |
+| ACP | Agent Client Protocol，JSON-RPC 2.0 |
+| AG-UI | Agent-User Interaction Protocol，事件流协议。本项目不采用 |
+| A2UI | Agent-to-User Interface，声明式界面协议。它与 AG-UI 是两个协议 |
