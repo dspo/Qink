@@ -11,12 +11,15 @@ Item {
     anchors.fill: parent
     z: 200
 
-    // bar 插入指示：2pt brand 竖线
+    // bar 插入指示：2pt brand 竖线。lineX 只有 bar 模式才有，四向停靠与居中时
+    // dropSpec 里没有这个字段——要先判模式再取，否则会把 undefined 赋给 x
     Rectangle {
-        visible: overlay.canvasRef.dropSpec != null && overlay.canvasRef.dropSpec.mode === "bar"
-        x: overlay.canvasRef.dropSpec ? overlay.canvasRef.dropSpec.lineX : 0
-        y: overlay.canvasRef.dropSpec
-            ? overlay.canvasRef.dropSpec.rect.y + Theme.swLift + Theme.swContentInset : 0
+        readonly property var spec: overlay.canvasRef.dropSpec
+        readonly property bool isBar: spec != null && spec.mode === "bar"
+
+        visible: isBar
+        x: isBar ? spec.lineX : 0
+        y: isBar ? spec.rect.y + Theme.swLift + Theme.swContentInset : 0
         width: 2
         height: 22
         radius: 1

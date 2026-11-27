@@ -252,6 +252,10 @@ Item {
 
     // ---- SheetHost 投影：sheet 在活动画布中的 frame 矩形与滑动位移 ----
     function findSheetProj(node, x, y, w, h, sheetId) {
+        // 关掉最后一个页签后布局是 null，而 sheet 的 frame 还没被摘掉：
+        // 此时查不到投影，走 projectionFor 的「不可见」分支
+        if (!node)
+            return null
         if (node.type === "tabs") {
             var idx = node.sheets.indexOf(sheetId)
             if (idx < 0)
