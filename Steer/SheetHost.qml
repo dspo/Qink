@@ -19,7 +19,9 @@ Item {
 
             readonly property var proj: host.canvas.projectionFor(frame.sheetId)
             readonly property var info: ShellStore.sheetInfo(frame.sheetId)
-            readonly property bool heavy: info.kind === "web" || info.kind === "wasm"
+            // 承载方式由注册表按 kind 给出（qml / web / web-app）
+            readonly property string hosting: SheetRegistry.spec(info.kind).hosting
+            readonly property bool heavy: hosting === "web" || hosting === "web-app"
 
             // 分隔柄拖拽期间 body 尺寸节流跟随（~15fps）：全帧跟随会让 WebEngine
             // 每帧重排（卡顿/闪烁），完全冻结又"界面到 A、内容还在 B"不跟手
@@ -60,12 +62,23 @@ Item {
                 width: frame.bodyFrozen ? frame.frozenW : frame.proj.w
                 height: frame.bodyFrozen ? frame.frozenH : frame.proj.h
                 asynchronous: frame.heavy
-                sourceComponent: frame.heavy ? webC : placeholderC
+                sourceComponent: frame.hosting === "web-app" ? sessionC
+                    : frame.hosting === "web" ? webC : placeholderC
             }
 
             Component {
                 id: webC
                 WebSheet {}
+            }
+
+            // 对话（Pi 会话）：sheetId 与是否正被显示由宿主注入；cwd 由
+            // PiSessionSheet 按 sheetId 查容器得到
+            Component {
+                id: sessionC
+                PiSessionSheet {
+                    sheetId: frame.sheetId
+                    shown: frame.proj.shown
+                }
             }
 
             Component {

@@ -1,0 +1,142 @@
+#!/usr/bin/env node
+// pi-harness 的测试桩（仅依赖 Node 内置模块，Pi sidecar 未就绪时自检/联调用）。
+// 按线协议（docs/pi-harness-protocol.md）工作：
+//   - 一行一帧，UTF-8，「路由 + 空格 + JSON」；日志走 stderr；stdout 只有协议；
+//   - 控制路由 /process：应答 hello / open / close；
+//   - 会话路由 /sessions/<id>：回一条 Pi 形状的成功应答（原样带回信纸里的
+//     id 与 type），并额外发一条带前缀的事件行；
+//   - 收到信纸 {"type":"_stub_unknown_route"} 时故意发一条 /sessions/nope 的行，
+//     用于验证宿主对未知 id 的行只告警丢弃、不失步；
+//   - stdin 结束即退出码 0。
+let buf = "";
+process.stdin.setEncoding("utf8");
+
+function emit(route, payload) {
+  process.stdout.write(`${route} ${JSON.stringify(payload)}\n`);
+}
+
+// 宿主注入的环境观察点（自检用），一行一个：PATH、代理变量名、后端读的两个目录键、
+// XDG_RUNTIME_DIR，再加上夹具变量 STEER_FIXTURE_*。只打这些名字——继承来的真实
+// 环境里可能有凭据，不进日志
+function reportEnv() {
+  const names = [
+    "PATH",
+    "http_proxy",
+    "https_proxy",
+    "all_proxy",
+    "no_proxy",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "NO_PROXY",
+    "PI_CODING_AGENT_DIR",
+    "ZU_STATE_DIR",
+    "XDG_RUNTIME_DIR",
+  ];
+  const line = (k) => process.stderr.write(`[stub-env] ${k}=${process.env[k]}\n`);
+  for (const k of names) {
+    if (process.env[k] !== undefined) line(k);
+  }
+  for (const k of Object.keys(process.env)) {
+    if (!names.includes(k) && k.startsWith("STEER_FIXTURE_")) line(k);
+  }
+}
+
+function log(...parts) {
+  process.stderr.write("[stub-pi-harness] " + parts.join(" ") + "\n");
+}
+
+function handle(route, paper) {
+  let msg;
+  try {
+    msg = JSON.parse(paper);
+  } catch (err) {
+    log("bad json:", paper);
+    return;
+  }
+
+  if (route === "/process") {
+    switch (msg.op) {
+      case "hello":
+        log("hello");
+        // STUB_PROTOCOL_VERSION 供宿主握手版本校验的自检改写应答版本
+        emit(route, {
+          op: "hello",
+          ok: true,
+          piVersion: "stub-0.0.1",
+          protocolVersion: Number(process.env.STUB_PROTOCOL_VERSION) || 1,
+        });
+        return;
+      case "open":
+        // id 以 fail- 开头时故意失败（宿主 openFailed 通知路径的测试探针）
+        if (String(msg.id).startsWith("fail-")) {
+          log("open fail (induced)", msg.id);
+          emit(route, { op: "open", id: msg.id, ok: false, error: "stub: induced open failure" });
+          return;
+        }
+        log("open", msg.id, "cwd:", msg.cwd);
+        emit(route, { op: "open", id: msg.id, ok: true });
+        return;
+      case "close":
+        log("close", msg.id);
+        emit(route, { op: "close", id: msg.id, ok: true });
+        return;
+      default:
+        log("unknown control op:", msg.op);
+        emit(route, { op: msg.op ?? "", ok: false, error: "stub: unknown op" });
+        return;
+    }
+  }
+
+  // 会话路由：/sessions/<id>；信纸里的 id 与 type 原样带回（应答配对靠它）
+  const id = route.startsWith("/sessions/") ? route.slice("/sessions/".length) : "default";
+  const routeOut = `/sessions/${id}`;
+
+  if (msg.type === "_stub_unknown_route") {
+    log("deliberate unknown-route line");
+    emit("/sessions/nope", { type: "_stub_probe", detail: "no bridge for this id" });
+    return;
+  }
+
+  // 宿主超长行处理的测试探针：一条远超宿主单行上限的大行，紧跟一条正常行——
+  // 宿主应只丢大行，正常行必须照常到达桥
+  if (msg.type === "_stub_huge_line") {
+    log("huge line probe");
+    emit(routeOut, { type: "_stub_huge_payload", id: msg.id, pad: "x".repeat(4096) });
+    emit(routeOut, { type: "_stub_after_huge", id: msg.id });
+    return;
+  }
+
+  log("session", id, "command:", msg.type);
+  emit(routeOut, {
+    id: msg.id,
+    type: "response",
+    command: msg.type,
+    success: true,
+    data: { stub: true, disposition: "consumed" },
+  });
+  // 额外一条事件行，验证宿主对无 id 字段的事件行也能按信封投递
+  emit(routeOut, { type: "agent_start", stub: true });
+}
+
+process.stdin.on("data", (chunk) => {
+  buf += chunk;
+  let nl;
+  while ((nl = buf.indexOf("\n")) >= 0) {
+    const line = buf.slice(0, nl).replace(/\r$/, "");
+    buf = buf.slice(nl + 1);
+    if (!line) continue;
+    const sp = line.indexOf(" ");
+    const route = sp < 0 ? line : line.slice(0, sp);
+    const paper = sp < 0 ? "" : line.slice(sp + 1);
+    handle(route, paper);
+  }
+});
+
+process.stdin.on("end", () => {
+  log("stdin ended, exiting");
+  process.exit(0);
+});
+
+log("stub ready, pid:", process.pid);
+reportEnv();

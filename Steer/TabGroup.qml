@@ -255,11 +255,16 @@ Item {
 
     StyledMenu {
         id: plusMenu
+        objectName: "newSheetMenu.tabGroup"
         width: 196
 
         MenuItem {
             text: qsTr("Web 浏览器")
             onTriggered: ShellStore.instantiate("web", groupRoot.node.nid)
+        }
+        MenuItem {
+            text: qsTr("对话")
+            onTriggered: ShellStore.instantiate("session", groupRoot.node.nid)
         }
     }
 }

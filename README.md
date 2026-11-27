@@ -26,6 +26,38 @@ cmake -B build -G Ninja
 cmake --build build
 ```
 
+## 构建 Pi 会话后端
+
+「对话」sheet 的后端是仓库里的 Bun 单文件程序 `pi-harness/`，随应用一起构建：
+
+```sh
+bun install               # 安装 contracts 与 pi-harness 的依赖（首次）
+bun run build             # 产出 pi-harness/dist/pi-harness
+```
+
+开发态下应用从仓库内的这个路径启动后端（CMake 注入）；环境变量 `STEER_PI_HARNESS`
+可以换成别的程序。没构建时对话页会收到「后端不可用」。
+
+拉起后端之前，应用先解析一次登录 shell 的环境，整份盖到后端继承的环境上（做法同
+VS Code），所以写在 shell 配置里的 PATH、代理和模型凭据，从 Dock 启动时也能用。
+`STEER_PI_NO_LOGIN_ENV=1` 可以关掉这一步。后端的测试与类型检查：
+
+```sh
+bun test && bun run typecheck && bun run smoke:dist
+```
+
+### 打开「对话」的入口
+
+能新建页面的地方共四处，每处都和「Web 浏览器」并列：
+
+- **侧栏里项目那一行的右侧**：鼠标移上去出现「+」，点开的菜单里有「对话」。会在这个项目下
+  新建一个带对话页的容器，会话的工作目录就是该项目的目录。
+- **标题栏右上角的「···」**：在当前容器里加一个对话页签。
+- **页签条右端的「+」**：同上，但容器里要先有页签才显示。
+- **空容器页面上的「新建对话」按钮**。
+
+这几处菜单在 QML 里的 `objectName` 都以 `newSheetMenu` 开头，自检逐个查有没有漏掉「对话」。
+
 ## 运行
 
 ```sh
@@ -39,18 +71,31 @@ open build/Steer.app        # macOS bundle
 ```
 CMakeLists.txt      构建入口
 src/main.cpp        应用入口（QuickStyle Basic + QtWebEngineQuick 初始化）
+src/selftest.cpp    STEER_SELFTEST=1 自检驱动（合成鼠标 + 桥管道用例）；
+                    STEER_SELFTEST_REAL_HARNESS=1 接真实后端做端到端，
+                    STEER_SELFTEST_QUIT_OPEN=1 验证开着会话页正常退出
+                    （判据含进程退出码），make selftest-all 一条命令跑全部组合
 src/backend/        C++ 后端：Workspaces 读取 ~/.steer 持久化业务数据
-                    （registry.json 容器 + projects.json 项目/membership + layouts 布局）
+                    （registry.json 容器 + projects.json 项目/membership + layouts 布局）；
+                    PiSessionLink 为 Pi 会话后端 sidecar 的进程级链路（懒启动、
+                    stdin/stdout 一行一帧、按路由前缀分发到各 sheet 的桥），
+                    PiSessionBridge 为每 sheet 一座的 QWebChannel 桥：open 失败
+                    （控制应答 ok:false）经 openFailed 通知页面，进程退出时启动
+                    队列里的未发命令经 pendingDropped 通知页面
 Steer/              QML 模块（目录镜像 URI，qt_add_qml_module 规范）
 Steer/Main.qml      无边框窗口外壳（红绿灯 / 手动拖动与边缘缩放 / 侧栏开关）
 Steer/Theme.qml     语义 token（浅/深两套，来自 Zu 设计系统）
 Steer/ShellStore.qml 工作台数据与布局操作（dock 树：tabs/split 递归节点；页签
                     拖拽重排与四向停靠；activeMap 分离保滑动动画）
-Steer/SheetRegistry.qml  sheet 内容物注册表：qml 原生 / web / wasm 三类承载
+Steer/SheetRegistry.qml  sheet 内容物注册表：qml 原生 / web / wasm / web-app 承载
 Steer/SheetHost.qml   sheet body 持久层：body 按 sheetId 常驻、画布只是投影
                     （切容器/切页签不销毁 body——Web 页后台保活不重载）
 Steer/HelloSheet.qml  Hello World 占位（原生）
 Steer/WebSheet.qml    WebEngine 承载（web/wasm 通道）
+Steer/PiSessionProfile.qml  会话页共用 WebEngineProfile 单例（off-the-record，
+                    不与浏览器 sheet 共用存储与权限）
+Steer/PiSessionSheet.qml  「对话」sheet body：占位页 + 专属桥（WebChannel.id
+                    为 piSession）；隐藏即卸载视图，桥常驻
 Steer/TitleBar.qml    40pt 顶栏
 Steer/Sidebar.qml     项目/容器侧栏（真实数据、分组、搜索、拖拽调宽）
 Steer/Sidebar*.qml    侧栏委托：项目头 / 容器行 / 搜索行
@@ -59,7 +104,14 @@ Steer/LayoutNodeSplit.qml  split 节点的子节点与分隔柄渲染（已并�
 Steer/CanvasDragOverlay.qml  页签拖拽覆盖层（幽灵与落点指示）
 Steer/TabGroup.qml    页签组：胶囊轨道 + 浮起药丸 + 关闭/加号/缩放/拖拽/右键菜单
 Steer/StartPage.qml   起始页（tile 实例化 sheet）
+src/web/pi-session/index.html  会话页诊断占位（QWebChannel，之后被正式前端替换）
+script/stub-pi-harness.mjs  pi-harness 测试桩（纯 Node 内置模块，自检与联调用）
 script/lint.sh       qmllint 全量检查（make lint）
+
+contracts/           前端与后端共享的线协议类型与分帧函数（@steer/pi-contracts）
+pi-harness/          Pi 会话后端 sidecar：复用器、runtime、信任判定、入口；产物 dist/ 不入库
+package.json         Bun workspaces（contracts、pi-harness）与脚本，依赖锁定在 bun.lock
+docs/                pi-harness 集成的设计文档，入口见 docs/README.md
 ```
 
 ## 架构约定

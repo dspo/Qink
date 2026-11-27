@@ -21,4 +21,36 @@ Item {
     function addSheetTo(nid) {
         ShellStore.instantiate("web", nid)
     }
+
+    // ---- Pi 会话桥用例（src/selftest.cpp 的 P 组）----
+
+    // 新建一个带「对话」sheet 的容器
+    function setupSession() {
+        ShellStore.createContainerWithPage("", "session")
+    }
+
+    function sheetKind(sheetId) { return ShellStore.sheetInfo(sheetId).kind }
+    function piLink() { return PiSessionLink }
+
+    // open 失败通知路径的夹具：对 id「fail-xyz」的桥（桩对该 id 的 open 故意回
+    // ok:false），不进任何 WebChannel，只为验证宿主把控制应答失败转告页面
+    PiSessionBridge {
+        id: openFailBridge
+        sessionId: "fail-xyz"
+        cwd: "/tmp"
+    }
+    function failBridge() { return openFailBridge }
+
+    // 常驻 body 层当前持有的 sheetId 列表
+    function openSheetIdsJson() {
+        var ids = []
+        for (var i = 0; i < ShellStore.openSheetsModel.count; i++)
+            ids.push(ShellStore.openSheetsModel.get(i).sheetId)
+        return JSON.stringify(ids)
+    }
+
+    // 关闭根组的唯一 sheet（走产品路径 closeTab）
+    function closeOnlySheet() {
+        ShellStore.closeTab(ShellStore.layout.nid, 0)
+    }
 }

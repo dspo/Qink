@@ -1,0 +1,83 @@
+#include "PiSessionBridge.h"
+
+#include "PiSessionLink.h"
+
+#include <QQmlEngine>
+
+PiSessionBridge::PiSessionBridge(QObject *parent)
+    : QObject(parent)
+{
+}
+
+PiSessionBridge::~PiSessionBridge()
+{
+    // m_link 是 QPointer：链路单例先于桥销毁时这里为空，判空后才注销
+    //（单例没了路由表也不复存在，无需注销）
+    if (m_attached && m_link)
+        m_link->detachBridge(this);
+}
+
+// 引擎创建的 QML 单例是进程内唯一的链路（带默认构造的 QML_SINGLETON 不走
+// create()，C++ 侧必须向引擎取同一实例——自己 new 会裂成两份链路、两个进程）
+PiSessionLink *PiSessionBridge::ensureLink()
+{
+    if (!m_link && qmlEngine(this)) {
+        m_link = qmlEngine(this)->singletonInstance<PiSessionLink *>(
+            QStringLiteral("Steer"), QStringLiteral("PiSessionLink"));
+        // 后端进程退出时转发给页面（信号不叫 event，避免与 QObject::event 重名）
+        connect(m_link, &PiSessionLink::backendExited,
+                this, &PiSessionBridge::handleBackendExited);
+    }
+    return m_link;
+}
+
+void PiSessionBridge::setSessionId(const QString &sessionId)
+{
+    if (m_sessionId == sessionId)
+        return;
+    PiSessionLink *link = ensureLink();
+    if (!link)
+        return;
+    // 先附着后 open（登记时机早于 open，应答/事件不可能早于映射到达）
+    if (m_attached && !m_sessionId.isEmpty())
+        link->detachBridge(this);
+    m_sessionId = sessionId;
+    m_attached = link->attachBridge(m_sessionId, this);
+    m_openSent = false;
+    emit sessionIdChanged();
+}
+
+void PiSessionBridge::setCwd(const QString &cwd)
+{
+    if (m_cwd == cwd)
+        return;
+    m_cwd = cwd;
+    emit cwdChanged();
+}
+
+void PiSessionBridge::send(const QString &jsonLine)
+{
+    PiSessionLink *link = ensureLink();
+    if (!link || m_sessionId.isEmpty() || jsonLine.isEmpty())
+        return;
+    if (!m_openSent) {
+        m_openSent = true;
+        link->open(m_sessionId, m_cwd);
+    }
+    link->send(m_sessionId, jsonLine);
+}
+
+void PiSessionBridge::handleBackendExited(int exitCode)
+{
+    // 进程没了：下一条命令到达时按同一 id 重新 open（事件仍带原 id，路由不受影响）
+    m_openSent = false;
+    emit backendExited(exitCode);
+}
+
+void PiSessionBridge::notifyOpenFailed(const QString &reason)
+{
+    // 这次建立没成：下一条命令到达时重新 open。不复位的话，重试的命令会被直接
+    // 发到一个没打开的会话上，换回的永远是「会话未打开」
+    m_openSent = false;
+    emit openFailed(reason);
+}

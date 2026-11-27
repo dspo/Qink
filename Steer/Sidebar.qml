@@ -255,12 +255,19 @@ Rectangle {
 
     StyledMenu {
         id: headerPlusMenu
+        // 能新建页面的菜单共四处，名字都以 newSheetMenu 开头，自检逐个查有没有漏掉某种
+        objectName: "newSheetMenu.sidebar"
         width: 240
 
         MenuItem {
             text: qsTr("Web 浏览器")
             onTriggered: ShellStore.createContainerWithPage(
                 sidebarRoot.headerPlusAnchorPath, "web")
+        }
+        MenuItem {
+            text: qsTr("对话")
+            onTriggered: ShellStore.createContainerWithPage(
+                sidebarRoot.headerPlusAnchorPath, "session")
         }
     }
 

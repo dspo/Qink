@@ -1,18 +1,33 @@
 // STEER_SELFTEST=1 的自检驱动：合成鼠标事件跑真实 MouseArea 拖拽管线，
 // 并直调 CanvasView 的落点/落子函数覆盖纯逻辑分支。只断言内存模型。
+// P 组经真实管道驱动 Pi 会话桥（宿主 ↔ 测试桩 stub-pi-harness.mjs），另含
+// 登录 shell 环境注入（ZDOTDIR 夹具）、握手版本校验与启动失败作废通知的用例。
+// R 组（STEER_SELFTEST_REAL_HARNESS=1）改接真实后端做端到端；
+// T 组（STEER_SELFTEST_QUIT_OPEN=1）验证开着会话页正常退出，判据含进程退出码。
 #include "selftest.h"
 
 #include <QGuiApplication>
+#include <QCoreApplication>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
 #include <QQmlApplicationEngine>
 #include <QQuickItem>
 #include <QQuickWindow>
+#include <QStandardPaths>
 #include <QMouseEvent>
+#include <QSet>
 #include <QEventLoop>
 #include <QTimer>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonArray>
 #include <QDebug>
+
+#include <functional>
+
+#include "PiSessionBridge.h"
+#include "PiSessionLink.h"
 
 namespace SteerSelfTest {
 
@@ -67,11 +82,58 @@ static QVariant call(QQuickItem *obj, const QString &method,
     return ret;
 }
 
+// 连接守卫：出作用域即断开。这里的信号连接都以长寿命的 selfTest 为上下文，
+// 会活到对象销毁；lambda 按引用捕获的若是块内局部变量，块结束后再来一次
+// 信号就是写已失效的栈（实测：P 组的 controlReply 记录器在 R 组的应答到达
+// 时踩到，破坏栈后表现为随机的段错误）。
+class ScopedConnection
+{
+public:
+    ScopedConnection() = default;
+    explicit ScopedConnection(QMetaObject::Connection connection)
+        : m_connection(std::move(connection))
+    {
+    }
+    ~ScopedConnection() { QObject::disconnect(m_connection); }
+
+    ScopedConnection(ScopedConnection &&) = default;
+    ScopedConnection &operator=(ScopedConnection &&) = default;
+    ScopedConnection(const ScopedConnection &) = delete;
+    ScopedConnection &operator=(const ScopedConnection &) = delete;
+
+private:
+    QMetaObject::Connection m_connection;
+};
+
+// T 组（可选）：模拟「开着对话页退出应用」。自检平时不进 app.exec()，
+// aboutToQuit 不会触发；这里进事件循环并立刻退出，让 aboutToQuit →
+// PiSessionLink::shutdown 真正跑一遍。随后 run() 带着开着的会话页返回，main
+// 销毁引擎——这一段若崩溃，进程以信号退出（如 139），所以本用例除下面的
+// PASS/FAIL 外还要求进程退出码为 0。
+static void quitWithSheetOpen(PiSessionLink *link)
+{
+    QTimer::singleShot(0, QCoreApplication::instance(), &QCoreApplication::quit);
+    QCoreApplication::exec();
+    check(!link->running(), "QUIT：aboutToQuit 关停了后端，没有留下子进程");
+    qDebug().noquote() << "      （会话页保持打开，引擎销毁阶段的崩溃体现在进程退出码上）";
+}
+
 static void pump(int ms = 60)
 {
     QEventLoop loop;
     QTimer::singleShot(ms, &loop, &QEventLoop::quit);
     loop.exec();
+}
+
+// 轮询等待条件成立（子进程拉起/管道往返是异步的）
+static bool waitUntil(const std::function<bool()> &cond, int timeoutMs = 5000)
+{
+    for (int waited = 0; waited < timeoutMs; waited += 20) {
+        if (cond())
+            return true;
+        pump(20);
+    }
+    return cond();
 }
 
 // ---- 合成鼠标（直达 QQuickWindow 投递，走标准 item 交付）----
@@ -540,6 +602,564 @@ int run(QQmlApplicationEngine *engine)
         const double s0 = layout(selfTest)["children"].toArray().at(1).toObject()
                               ["sizes"].toArray().at(0).toDouble();
         check(s0 > 0.55, "回归S3：嵌套上下分中缝可拖拽（上组高度增大）");
+    }
+
+    // ---- P. Pi 会话桥：经真实管道（宿主 ↔ 测试桩）验证路由与控制面 ----
+    // 可选的 T 组（退出路径）：STEER_SELFTEST_QUIT_OPEN=1 时，最后一组的末尾不关
+    // 会话页，带着它走正常退出，见 quitWithSheetOpen()。同设真实后端时留给 R 组
+    const bool runReal = qEnvironmentVariableIsSet("STEER_SELFTEST_REAL_HARNESS");
+    const bool quitOpen = qEnvironmentVariableIsSet("STEER_SELFTEST_QUIT_OPEN");
+
+    // 单例以 QML 引擎创建的那份为准（带默认构造的 QML_SINGLETON 不走 create()）
+    PiSessionLink *link = qobject_cast<PiSessionLink *>(
+        call(selfTest, "piLink").value<QObject *>());
+    if (!link) {
+        check(false, "P 组夹具：拿不到 PiSessionLink 单例");
+        return 1;
+    }
+
+    // P 组把登录 shell 换成 zsh 做夹具，R 组之前还原
+    const QByteArray shellBefore = qgetenv("SHELL");
+
+    {
+        // 桩进程懒启动，此刻指定未晚；路径用 CMake 注入的源码树路径拼出
+        qputenv("STEER_PI_HARNESS",
+                QByteArrayLiteral(STEER_SOURCE_DIR) + QByteArrayLiteral("/script/stub-pi-harness.mjs"));
+
+        // B1 夹具。登录 shell 固定用 zsh，ZDOTDIR 指向临时目录：登录 shell（-l）
+        // 改读 $ZDOTDIR/.zprofile，交互探测（-i）找 $ZDOTDIR/.zshrc 不存在即跳过，
+        // 用户真实配置不掺和（里面有真凭据）。登录环境每个进程只解析一次，
+        // 必须在第一次拉起后端之前设好。两个目录键取缺省值，断言才写得死
+        qunsetenv("STEER_PI_NO_LOGIN_ENV");
+        qunsetenv("STEER_STATE_ROOT");
+        qunsetenv("STEER_PI_AGENT_DIR");
+        qputenv("SHELL", QByteArrayLiteral("/bin/zsh"));
+        const QString zdir = QDir::tempPath()
+            + QStringLiteral("/steer-selftest-zdotdir-%1").arg(QCoreApplication::applicationPid());
+        QDir().mkpath(zdir);
+        QDir().mkpath(zdir + QStringLiteral("/fixture-bin"));
+        {
+            QFile zprofile(zdir + QStringLiteral("/.zprofile"));
+            if (zprofile.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+                zprofile.write(QStringLiteral(
+                                   "export PATH=\"%1:$PATH\"\n"
+                                   "export http_proxy=\"http://fixture-proxy:3128\"\n"
+                                   "export ALL_PROXY=\"socks5://fixture-all-proxy:1080\"\n"
+                                   // 代理名单之外的变量也要带过去：凭据就是这一类
+                                   "export STEER_FIXTURE_TOKEN=\"fixture-token-7f3a\"\n"
+                                   // 值里有等号、空格、换行，都不能解析错位
+                                   "export STEER_FIXTURE_EQ=\"left=right\"\n"
+                                   "export STEER_FIXTURE_SPACE=\"a b c\"\n"
+                                   "export STEER_FIXTURE_LINES=$'line1\\nline2'\n"
+                                   // 应用环境里也有这个变量：以登录 shell 为准
+                                   "export STEER_FIXTURE_BOTH=\"from-login-shell\"\n"
+                                   // 这些不该被登录环境改写
+                                   "export PI_CODING_AGENT_DIR=\"/fixture/agent-must-not-apply\"\n"
+                                   "export ZU_STATE_DIR=\"/fixture/state-must-not-apply\"\n"
+                                   "export XDG_RUNTIME_DIR=\"/fixture/xdg-must-not-apply\"\n")
+                                   .arg(zdir + QStringLiteral("/fixture-bin"))
+                                   .toUtf8());
+            }
+        }
+        qputenv("ZDOTDIR", zdir.toUtf8());
+        // 应用环境里的预置值：登录 shell 没有另外设置的变量保持应用的值
+        //（https_proxy），两边都有的以登录 shell 为准（STEER_FIXTURE_BOTH）。
+        // 代理名先清空，免得启动自检的终端里带着真代理混进来
+        for (const char *name : {"http_proxy", "https_proxy", "all_proxy", "no_proxy",
+                                 "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"})
+            qputenv(name, "");
+        qputenv("https_proxy", "http://app-preset:8888");
+        qputenv("STEER_FIXTURE_BOTH", "from-app");
+
+        // P0. 按需启动：进程未运行时关闭一个从未显示/从未发过命令的会话
+        // sheet，close 不得把后端拉起来（布局移除是同步的，紧跟着关无竞态）
+        call(selfTest, "setupSession");
+        const QString sid0 = layout(selfTest)["sheets"].toArray().at(0).toString();
+        call(selfTest, "closeOnlySheet");
+        pump(100);
+        check(!link->running()
+                  && !QJsonDocument::fromJson(
+                          call(selfTest, "openSheetIdsJson").toString().toUtf8())
+                          .array().contains(sid0),
+              "后端未运行时关闭会话 sheet：close 不拉起进程（按需启动）");
+
+        // P1 夹具：再来一个会话 sheet（上一个已关），等桥登记
+        call(selfTest, "setupSession");
+        const QJsonObject sessRoot = layout(selfTest);
+        const QString sheetId = sessRoot["sheets"].toArray().at(0).toString();
+        const QString piSid = sheetId.startsWith(QLatin1String("session:"))
+                                  ? sheetId.mid(qstrlen("session:")) : QString();
+        check(sheetId.startsWith(QLatin1String("session:")) && piSid.size() == 36
+                  && call(selfTest, "sheetKind", sheetId, {}, 1).toString() == QLatin1String("session"),
+              "实例化 session：id 形如 session:<uuid> 且 kind 为 session");
+
+        // SheetHost 常驻层持有该 sheet，桥已向 PiSessionLink 登记（路由表非空）。
+        // web-app 是重载，Loader 异步创建，等桥登记完
+        const bool frameReady = waitUntil([&] {
+            return link->bridgeFor(piSid) != nullptr;
+        });
+        PiSessionBridge *bridge = link->bridgeFor(piSid);
+        QStringList openIds;
+        const QJsonArray openArr = QJsonDocument::fromJson(
+            call(selfTest, "openSheetIdsJson").toString().toUtf8()).array();
+        for (const QJsonValue &v : openArr)
+            openIds << v.toString();
+        check(frameReady && bridge != nullptr && openIds.contains(sheetId),
+              "SheetHost 常驻层出现会话 sheet，桥已登记路由表");
+
+        // 入口：能新建页面的地方共四处——侧栏项目行的「+」、标题栏的「···」、页签条的
+        // 「+」、空容器页——每一处都要有「对话」。页签条的「+」要已有页签才显示，
+        // 只靠它等于没有入口，第一版就漏在这里。菜单项声明在 QML 里，按名字查对象
+        // 即可，不用模拟鼠标
+        {
+            const QString dialog = QStringLiteral("对话");
+            QSet<QObject *> menus;
+            // 常规位置：从窗口的 QObject 树找
+            for (QObject *object : window->findChildren<QObject *>()) {
+                if (object->objectName().startsWith(QLatin1String("newSheetMenu.")))
+                    menus.insert(object);
+            }
+            // 页签组是 Repeater 的委托，QObject 父链不在窗口之下，要沿视觉树找
+            std::function<void(QQuickItem *)> walkVisualTree = [&](QQuickItem *item) {
+                for (QObject *object : item->findChildren<QObject *>()) {
+                    if (object->objectName().startsWith(QLatin1String("newSheetMenu.")))
+                        menus.insert(object);
+                }
+                for (QQuickItem *child : item->childItems())
+                    walkVisualTree(child);
+            };
+            walkVisualTree(window->contentItem());
+
+            auto menusNamed = [&](const QString &suffix) -> QList<QObject *> {
+                QList<QObject *> out;
+                for (QObject *menu : std::as_const(menus)) {
+                    if (menu->objectName().endsWith(suffix))
+                        out.append(menu);
+                }
+                return out;
+            };
+            auto offersDialog = [&](QObject *menu) {
+                for (QObject *item : menu->children()) {
+                    if (item->property("text").toString() == dialog)
+                        return true;
+                }
+                return false;
+            };
+            // 每处至少要有一个实例；页签条那处每个页签组各有一份，都要有
+            bool missing = false;
+            for (const char *suffix : {".sidebar", ".titleBar", ".tabGroup"}) {
+                const QList<QObject *> found = menusNamed(QLatin1String(suffix));
+                if (found.isEmpty()) {
+                    missing = true;
+                    qDebug().noquote() << "    [入口诊断] 界面上没有 newSheetMenu" << suffix;
+                }
+                for (QObject *menu : found) {
+                    if (offersDialog(menu))
+                        continue;
+                    missing = true;
+                    qDebug().noquote() << "    [入口诊断]" << menu->objectName() << "里没有「对话」";
+                }
+            }
+            const QList<QObject *> emptyState =
+                window->findChildren<QObject *>(QLatin1String("newSheetMenu.emptyState.chat"));
+            const bool emptyStateHasDialog =
+                emptyState.size() == 1
+                && emptyState.first()->property("label").toString() == QStringLiteral("新建对话");
+            check(!missing && emptyStateHasDialog,
+                  "入口：侧栏「+」、标题栏「···」、页签条「+」、空容器页都能新建「对话」");
+        }
+
+        QVariantList gotLines;
+        QList<QVariantMap> replies;
+        ScopedConnection gotLinesGuard;
+        if (bridge) {
+            gotLinesGuard = ScopedConnection(QObject::connect(
+                bridge, &PiSessionBridge::lineReceived, selfTest,
+                [&gotLines](const QString &line) { gotLines.append(line); }));
+        }
+        // 连接挂在进程级单例上：R 组的 hello/open/close 应答会一路发过来，
+        // 记录器必须随本块结束而断开
+        const ScopedConnection repliesGuard(QObject::connect(
+            link, &PiSessionLink::controlReply, selfTest,
+            [&replies](const QVariantMap &reply) { replies.append(reply); }));
+
+        // 控制应答归宿主自己处理：hello 有结果（首次命令触发登录环境异步解析
+        // + 拉起，解析最多等 10 秒，这里留足余量）。拉起时宿主已自动先发过一行
+        // hello（B3），这条显式 hello 是第二次握手
+        link->hello();
+        const bool helloOk = waitUntil([&] {
+            for (const QVariantMap &m : std::as_const(replies))
+                if (m.value("op").toString() == "hello" && m.value("ok").toBool()
+                    && !m.value("piVersion").toString().isEmpty())
+                    return true;
+            return false;
+        }, 15000);
+        check(helloOk && link->piVersion() == "stub-0.0.1" && link->protocolVersion() == 1,
+              "控制应答由 PiSessionLink 处理：hello ok 且 piVersion 已暴露");
+
+        // B1. 登录 shell 的环境整份盖到后端的环境上（对标 VS Code）。桩把它看到
+        // 的环境按 [stub-env] 键=值 打到 stderr，这里逐条对规则
+        const QStringList stubEnvLines = link->stderrTail().split(u'\n');
+        const auto envLine = [&stubEnvLines](const QString &keyValue) {
+            const QString want = QStringLiteral("[stub-env] ") + keyValue;
+            return stubEnvLines.contains(want);
+        };
+        const bool loginEnvApplied =
+            [&stubEnvLines, &zdir] {
+                const QString prefix = QStringLiteral("[stub-env] PATH=%1/fixture-bin:").arg(zdir);
+                for (const QString &line : stubEnvLines)
+                    if (line.startsWith(prefix))
+                        return true;
+                return false;
+            }()
+            && envLine(QStringLiteral("http_proxy=http://fixture-proxy:3128"))
+            && envLine(QStringLiteral("ALL_PROXY=socks5://fixture-all-proxy:1080"))
+            && envLine(QStringLiteral("https_proxy=http://app-preset:8888"))
+            && envLine(QStringLiteral("STEER_FIXTURE_TOKEN=fixture-token-7f3a"))
+            && envLine(QStringLiteral("STEER_FIXTURE_EQ=left=right"))
+            && envLine(QStringLiteral("STEER_FIXTURE_SPACE=a b c"))
+            && link->stderrTail().contains(
+                QStringLiteral("[stub-env] STEER_FIXTURE_LINES=line1\nline2\n"))
+            && envLine(QStringLiteral("STEER_FIXTURE_BOTH=from-login-shell"))
+            && !envLine(QStringLiteral("STEER_FIXTURE_BOTH=from-app"));
+        check(loginEnvApplied,
+              "登录 shell 环境整份盖到后端：PATH、代理、名单外的变量都到达桩，"
+              "值里的等号与换行不错位；两边都有的以登录 shell 为准，登录 shell 没有的保持应用的值");
+        const QString home = QStandardPaths::writableLocation(QStandardPaths::HomeLocation);
+        const bool hostKeysWin =
+            envLine(QStringLiteral("PI_CODING_AGENT_DIR=%1/.pi/agent").arg(home))
+            && envLine(QStringLiteral("ZU_STATE_DIR=%1/.steer").arg(home))
+            && !link->stderrTail().contains(QLatin1String("-must-not-apply"));
+        check(hostKeysWin,
+              "宿主自定的两个目录键不被登录环境改写；XDG_RUNTIME_DIR 不从登录 shell 采信");
+
+        // 桩经真实管道回信：桥发出的行到达桩，回程剥掉前缀投回同一座桥
+        if (bridge) {
+            const int sentBefore = gotLines.size();
+            QMetaObject::invokeMethod(bridge, "send",
+                                      Q_ARG(QString, QStringLiteral(
+                                          "{\"id\":\"7\",\"type\":\"get_state\"}")));
+            const bool roundTrip = waitUntil([&] {
+                for (int i = sentBefore; i < gotLines.size(); i++) {
+                    const QString line = gotLines.at(i).toString();
+                    const QJsonObject o = QJsonDocument::fromJson(line.toUtf8()).object();
+                    if (o.value("id").toString() == "7"
+                        && o.value("type").toString() == "response"
+                        && o.value("success").toBool()
+                        && !line.contains("/sessions/"))
+                        return true;
+                }
+                return false;
+            });
+            check(roundTrip, "桩回信：桥收到纯 Pi JSON 应答（无 /sessions/ 前缀，id 原样带回）");
+
+            // 桩发来未知 id 的行（/sessions/nope）：不崩溃、被丢弃、管道不失步
+            const int leakedBefore = gotLines.size();
+            QMetaObject::invokeMethod(bridge, "send",
+                                      Q_ARG(QString, QStringLiteral(
+                                          "{\"id\":\"9\",\"type\":\"_stub_unknown_route\"}")));
+            pump(500);
+            bool leaked = false;
+            for (const QVariant &v : std::as_const(gotLines))
+                if (v.toString().contains("_stub_probe"))
+                    leaked = true;
+            QMetaObject::invokeMethod(bridge, "send",
+                                      Q_ARG(QString, QStringLiteral(
+                                          "{\"id\":\"11\",\"type\":\"get_state\"}")));
+            const bool stillAlive = waitUntil([&] {
+                for (int i = leakedBefore; i < gotLines.size(); i++) {
+                    const QJsonObject o = QJsonDocument::fromJson(
+                        gotLines.at(i).toString().toUtf8()).object();
+                    if (o.value("id").toString() == "11" && o.value("type").toString() == "response")
+                        return true;
+                }
+                return false;
+            });
+            check(!leaked && stillAlive, "未知 id 的行：不投给桥、管道不失步");
+
+            // B1. 超长完整行：上限临时调小（512B——须大于「路由前缀 + 正常小行」，
+            // 只让桩故意回的大行越限），宿主只应丢大行，正常行必须照常到达桥
+            link->setMaxLineBytes(512);
+            const int beforeHuge = gotLines.size();
+            QMetaObject::invokeMethod(bridge, "send",
+                                      Q_ARG(QString, QStringLiteral(
+                                          "{\"id\":\"31\",\"type\":\"_stub_huge_line\"}")));
+            const bool hugeOk = waitUntil([&] {
+                for (int i = beforeHuge; i < gotLines.size(); i++) {
+                    const QString line = gotLines.at(i).toString();
+                    if (line.contains("_stub_huge_payload"))
+                        return false; // 超长行漏进了桥
+                    if (line.contains("_stub_after_huge"))
+                        return true;
+                }
+                return false;
+            }, 5000);
+            if (!hugeOk) {
+                for (int i = beforeHuge; i < gotLines.size(); i++)
+                    qDebug().noquote() << "    [B1 诊断]" << gotLines.at(i).toString().left(120);
+                qDebug().noquote() << "    [B1 诊断] stubTail:" << link->stderrTail().section(u'\n', -4);
+            }
+            check(hugeOk, "超长完整行被丢弃，紧随的正常行照常到达桥");
+            link->setMaxLineBytes(32 * 1024 * 1024);
+
+            // B8. open 失败经桥通知页面：桩对 id 以 fail- 开头的 open 故意回 ok:false
+            auto *failBridge = qobject_cast<PiSessionBridge *>(
+                call(selfTest, "failBridge").value<QObject *>());
+            QString openFailReason;
+            // failBridge 定义在 SelfTest.qml 里，比这个块活得久
+            ScopedConnection openFailGuard;
+            if (failBridge) {
+                openFailGuard = ScopedConnection(QObject::connect(
+                    failBridge, &PiSessionBridge::openFailed, selfTest,
+                    [&openFailReason](const QString &reason) {
+                        openFailReason = reason;
+                    }));
+            }
+            link->open(QStringLiteral("fail-xyz"), QStringLiteral("/tmp"));
+            const bool failNotified = waitUntil([&] { return !openFailReason.isEmpty(); });
+            check(failNotified && openFailReason.contains("stub"),
+                  "open 失败（ok:false）经桥的 openFailed 通知页面");
+
+            // 重试路径：open 失败后页面重发命令，桥要重新 open。桩对这个 id 的 open
+            // 恒回失败，所以重发的每条命令都应再换来一次 openFailed；不重新 open 的
+            // 话命令会直接落到未打开的会话上，换回的是一条成功应答而不是失败通知
+            if (failBridge) {
+                openFailReason.clear();
+                QMetaObject::invokeMethod(failBridge, "send",
+                                          Q_ARG(QString, QStringLiteral(
+                                              "{\"id\":\"31\",\"type\":\"get_state\"}")));
+            }
+            const bool reopened = waitUntil([&] { return !openFailReason.isEmpty(); });
+            check(reopened, "open 失败后重发命令：桥重新 open，而不是发到未打开的会话");
+        } else {
+            check(false, "P 组夹具：桥未登记，后续用例跳过");
+        }
+
+        // 占位页经 QWebChannel 连上后自己会发 get_state 与 get_entries
+        //（命令全走桥，桩的 stderr 尾部可见）——覆盖「页面 → 桥」的入口
+        const bool pageConnected = waitUntil([&] {
+            return link->stderrTail().contains(QLatin1String("get_entries"));
+        }, 10000);
+        check(pageConnected, "占位页经 QWebChannel 连接，页面命令经桥到达桩");
+
+        if (quitOpen && !runReal) {
+            // T 组：会话页留着，走退出路径（桩不会自己退，正合适）
+            quitWithSheetOpen(link);
+        } else {
+            // 关闭 sheet：宿主向后端发 close（此时进程在跑），桩应答 ok
+            const QString sidBeforeClose = sheetId;
+            call(selfTest, "closeOnlySheet");
+            const bool closedOk = waitUntil([&] {
+                for (const QVariantMap &m : std::as_const(replies))
+                    if (m.value("op").toString() == "close" && m.value("ok").toBool()
+                        && m.value("id").toString() == sidBeforeClose.mid(qstrlen("session:")))
+                        return true;
+                return false;
+            });
+            check(closedOk && link->bridgeFor(sidBeforeClose.mid(qstrlen("session:"))) == nullptr,
+                  "关闭 sheet：桩收到 close 并应答 ok，桥已注销");
+
+            // 桩不会自己退：主动停掉，给真实后端的 R 组让出「进程未运行」的起点
+            link->stopBackend();
+            waitUntil([&] { return !link->running(); }, 3000);
+
+            // B3. 握手版本校验：STUB_PROTOCOL_VERSION 改写应答版本 → 不匹配时
+            // 告警、关停、backendExited(-1) 通知桥，且本次运行不再自动重启
+            qputenv("STUB_PROTOCOL_VERSION", QByteArrayLiteral("2"));
+            auto *failBridge3 = qobject_cast<PiSessionBridge *>(
+                call(selfTest, "failBridge").value<QObject *>());
+            int bridgeExitCode = -999;
+            bool queueDropped = false;
+            ScopedConnection exitGuard(QObject::connect(
+                failBridge3, &PiSessionBridge::backendExited, selfTest,
+                [&bridgeExitCode](int code) { bridgeExitCode = code; }));
+            ScopedConnection dropGuard(QObject::connect(
+                failBridge3, &PiSessionBridge::pendingDropped, selfTest,
+                [&queueDropped] { queueDropped = true; }));
+            link->open(QStringLiteral("fail-xyz"), QStringLiteral("/tmp")); // 触发重拉 + 自动 hello
+            const bool mismatch = waitUntil(
+                [&] { return bridgeExitCode == -1 && !link->running(); }, 8000);
+            check(mismatch, "握手协议版本不匹配：backendExited(-1) 通知桥，进程被关停");
+            link->open(QStringLiteral("fail-xyz"), QStringLiteral("/tmp"));
+            link->hello();
+            pump(600);
+            check(!link->running() && bridgeExitCode == -1,
+                  "握手失败后不再自动重启（再发两条命令仍不拉起）");
+            qunsetenv("STUB_PROTOCOL_VERSION");
+
+            // B5. 找不到后端程序：排队的命令作废（pendingDropped 逐会话通知桥）
+            // + backendExited(-1)，进程保持未运行
+            qputenv("STEER_PI_HARNESS", QByteArrayLiteral("/nonexistent/steer-selftest/pi-harness"));
+            link->send(QStringLiteral("fail-xyz"),
+                       QStringLiteral("{\"id\":\"61\",\"type\":\"get_state\"}"));
+            link->open(QStringLiteral("fail-xyz"), QStringLiteral("/tmp"));
+            const bool startupFail = waitUntil([&] { return queueDropped && !link->running(); });
+            check(startupFail && bridgeExitCode == -1,
+                  "找不到后端程序：排队命令作废（pendingDropped）且 backendExited(-1)");
+            // 复原桩路径（R 组会另行覆盖；无 R 组时保持一致起点）
+            qputenv("STEER_PI_HARNESS",
+                    QByteArrayLiteral(STEER_SOURCE_DIR) + QByteArrayLiteral("/script/stub-pi-harness.mjs"));
+        }
+
+        // 夹具用完即删：每跑一次留一个目录，临时目录里会越积越多
+        QDir(zdir).removeRecursively();
+    }
+
+    // ---- R. 真实后端端到端（可选）：STEER_SELFTEST_REAL_HARNESS=1 才跑 ----
+    // 隔离：STEER_STATE_ROOT / STEER_PI_AGENT_DIR 指向临时目录，不碰真实 ~/.pi；
+    // STEER_PI_IDLE_MS / STEER_PI_EXIT_MS 由子进程继承，调短休眠与退出计时
+    if (runReal) {
+        const QString realPath =
+            QStringLiteral(STEER_SOURCE_DIR) + QStringLiteral("/pi-harness/dist/pi-harness");
+        if (!QFileInfo::exists(realPath)) {
+            check(false, "REAL 组：找不到 pi-harness/dist/pi-harness（先构建 sidecar）");
+        } else {
+            const QString tmpRoot = QDir::tempPath()
+                + QStringLiteral("/steer-selftest-real-%1").arg(QCoreApplication::applicationPid());
+            QDir().mkpath(tmpRoot);
+            // 真实后端不叠登录 shell 环境：用户的 shell 配置里有真凭据，隔离的
+            // agent 目录下不该出现它们，被测进程也不能拿着真凭据去调模型。
+            // P 组夹具留在应用环境里的预置值一并摘掉，登录 shell 还原
+            qputenv("STEER_PI_NO_LOGIN_ENV", QByteArrayLiteral("1"));
+            qunsetenv("ZDOTDIR");
+            qunsetenv("STEER_FIXTURE_BOTH");
+            for (const char *name : {"http_proxy", "https_proxy", "all_proxy", "no_proxy",
+                                     "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"})
+                qunsetenv(name);
+            if (shellBefore.isEmpty())
+                qunsetenv("SHELL");
+            else
+                qputenv("SHELL", shellBefore);
+            // 自检不调真实模型：把各家模型的凭据从应用环境里摘掉。后端继承应用
+            // 环境，启动自检的终端里要是导出过这些，R3 的 prompt 就会真的打出去。
+            // 名单难免有漏，下面还有「没有可用模型」的断言兜底
+            for (const char *name : {"ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY",
+                                     "GOOGLE_API_KEY", "GROQ_API_KEY", "OPENROUTER_API_KEY",
+                                     "XAI_API_KEY", "ZAI_API_KEY", "MISTRAL_API_KEY",
+                                     "DEEPSEEK_API_KEY", "CEREBRAS_API_KEY", "DASHSCOPE_API_KEY",
+                                     "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN"})
+                qunsetenv(name);
+            qputenv("STEER_PI_HARNESS", realPath.toUtf8());
+            qputenv("STEER_STATE_ROOT", tmpRoot.toUtf8());
+            qputenv("STEER_PI_AGENT_DIR", (tmpRoot + QStringLiteral("/pi-agent")).toUtf8());
+            qputenv("STEER_PI_IDLE_MS", QByteArrayLiteral("300"));
+            qputenv("STEER_PI_EXIT_MS", QByteArrayLiteral("600"));
+
+            call(selfTest, "setupSession");
+            const QString sidR = layout(selfTest)["sheets"].toArray().at(0).toString();
+            const QString piSidR = sidR.startsWith(QLatin1String("session:"))
+                                       ? sidR.mid(qstrlen("session:")) : QString();
+            const bool readyR = waitUntil([&] { return link->bridgeFor(piSidR) != nullptr; });
+            PiSessionBridge *bridgeR = link->bridgeFor(piSidR);
+            check(readyR && bridgeR != nullptr, "REAL 组夹具：会话 sheet 与桥就绪");
+
+            QVariantList realLines;
+            ScopedConnection realLinesGuard;
+            if (bridgeR) {
+                realLinesGuard = ScopedConnection(QObject::connect(
+                    bridgeR, &PiSessionBridge::lineReceived, selfTest,
+                    [&realLines](const QString &line) { realLines.append(line); }));
+            }
+
+            // R1. 占位页自己发的 get_state：应答到达桥，data.sessionId 与会话 id 一致
+            const bool r1 = waitUntil([&] {
+                for (const QVariant &v : std::as_const(realLines)) {
+                    const QJsonObject o =
+                        QJsonDocument::fromJson(v.toString().toUtf8()).object();
+                    if (o.value("type").toString() == "response"
+                        && o.value("command").toString() == "get_state"
+                        && o.value("success").toBool()
+                        && o.value("data").toObject().value("sessionId").toString() == piSidR)
+                        return true;
+                }
+                return false;
+            }, 20000);
+            if (!r1) {
+                for (const QVariant &v : std::as_const(realLines))
+                    qDebug().noquote() << "    [R1 诊断]" << v.toString().left(160);
+            }
+            check(r1, "REAL：占位页 get_state 应答到达桥，data.sessionId 与会话 id 一致");
+
+            // 没有凭据时 Pi 选不出模型，get_state 里 model.id 是 unknown（实测）。
+            // 它不是 unknown，就说明有凭据漏进了隔离环境——R3 的 prompt 不能发
+            QString realModelId;
+            for (const QVariant &v : std::as_const(realLines)) {
+                const QJsonObject o =
+                    QJsonDocument::fromJson(v.toString().toUtf8()).object();
+                if (o.value("type").toString() == "response"
+                    && o.value("command").toString() == "get_state"
+                    && o.value("success").toBool()) {
+                    realModelId = o.value("data").toObject().value("model").toObject()
+                                      .value("id").toString();
+                    break;
+                }
+            }
+            const bool noModel = r1 && realModelId == QLatin1String("unknown");
+            check(noModel, QStringLiteral("REAL：隔离环境里没有可用模型，自检不会调到真实模型（model.id = %1）")
+                               .arg(realModelId));
+
+            // R2. 后端空闲退出（running 变 false）后，经桥再发 get_state：
+            // 进程重新拉起、会话重新 open，仍拿到成功应答
+            const bool exited = waitUntil([&] { return !link->running(); }, 15000);
+            const int markerR2 = realLines.size();
+            if (bridgeR) {
+                QMetaObject::invokeMethod(bridgeR, "send",
+                                          Q_ARG(QString, QStringLiteral(
+                                              "{\"id\":\"51\",\"type\":\"get_state\"}")));
+            }
+            const bool r2 = waitUntil([&] {
+                for (int i = markerR2; i < realLines.size(); i++) {
+                    const QJsonObject o =
+                        QJsonDocument::fromJson(realLines.at(i).toString().toUtf8()).object();
+                    if (o.value("id").toString() == "51"
+                        && o.value("type").toString() == "response"
+                        && o.value("command").toString() == "get_state"
+                        && o.value("success").toBool())
+                        return true;
+                }
+                return false;
+            }, 20000);
+            check(exited && r2 && link->running(),
+                  "REAL：后端空闲退出后经桥重发 get_state，进程重拉、会话重 open、应答成功");
+
+            // R3. 页面发 prompt：没有可用模型，后端回一条失败应答，页面一侧不会
+            // 一直挂着。只有确认过「没有可用模型」才发——有模型的话这一条就真的
+            // 打到模型上去了
+            const int markerR3 = realLines.size();
+            if (noModel && bridgeR) {
+                QMetaObject::invokeMethod(bridgeR, "send",
+                                          Q_ARG(QString, QStringLiteral(
+                                              "{\"id\":\"52\",\"type\":\"prompt\","
+                                              "\"message\":\"hi\"}")));
+            }
+            const bool r3 = noModel && waitUntil([&] {
+                for (int i = markerR3; i < realLines.size(); i++) {
+                    const QJsonObject o =
+                        QJsonDocument::fromJson(realLines.at(i).toString().toUtf8()).object();
+                    if (o.value("id").toString() == "52"
+                        && o.value("type").toString() == "response"
+                        && o.value("command").toString() == "prompt"
+                        && !o.value("success").toBool())
+                        return true;
+                }
+                return false;
+            }, 20000);
+            check(r3, "REAL：prompt 拿到失败应答（没有可用模型），页面不挂起");
+
+            if (quitOpen) {
+                // T 组：会话页留着，走退出路径
+                quitWithSheetOpen(link);
+            } else {
+                call(selfTest, "closeOnlySheet");
+                link->stopBackend();
+                waitUntil([&] { return !link->running(); }, 3000);
+            }
+            // 隔离目录用完即删（后端此时已经停了，会话文件没人占着）
+            QDir(tmpRoot).removeRecursively();
+        }
+    } else {
+        qDebug().noquote() << "SKIP  REAL 组（真实后端端到端）："
+                              "未设 STEER_SELFTEST_REAL_HARNESS，已跳过";
     }
 
     qDebug().noquote() << (s_failures == 0 ? "SELFTEST OK" : "SELFTEST FAILED");

@@ -1,12 +1,33 @@
 BUILD_DIR := build
 APP_BIN   := $(BUILD_DIR)/Steer.app/Contents/MacOS/Steer
 
-.PHONY: dev clean
+.PHONY: dev selftest selftest-all lint clean
 
 dev:
 	@[ -f $(BUILD_DIR)/CMakeCache.txt ] || cmake -B $(BUILD_DIR) -G Ninja
 	cmake --build $(BUILD_DIR)
 	./$(APP_BIN)
+
+# STEER_SELFTEST=1 跑自检（src/selftest.cpp），终端看 PASS/FAIL 输出
+selftest:
+	@[ -f $(BUILD_DIR)/CMakeCache.txt ] || cmake -B $(BUILD_DIR) -G Ninja
+	cmake --build $(BUILD_DIR)
+	STEER_SELFTEST=1 ./$(APP_BIN)
+
+# 一条命令跑全部自检组合，任何一种退出码非 0 即失败：
+#   1) 仅桩；2) 桩 + STEER_SELFTEST_QUIT_OPEN=1；3) 真实后端；4) 真实后端 + QUIT_OPEN。
+# T 组（STEER_SELFTEST_QUIT_OPEN=1）开着会话页走正常退出，判据除 PASS/FAIL 外
+# 还包括进程退出码：引擎销毁阶段若崩溃，进程以信号退出（如 139），
+# PASS 行全绿也判失败。后两种组合需要先有 pi-harness/dist/pi-harness。
+# 自检会显示真实的窗口。不想让它弹出来（比如正在用这台机器），前面加
+# QT_QPA_PLATFORM=offscreen：不显示窗口，其余照常。
+selftest-all:
+	@[ -f $(BUILD_DIR)/CMakeCache.txt ] || cmake -B $(BUILD_DIR) -G Ninja
+	cmake --build $(BUILD_DIR)
+	STEER_SELFTEST=1 ./$(APP_BIN)
+	STEER_SELFTEST=1 STEER_SELFTEST_QUIT_OPEN=1 ./$(APP_BIN)
+	STEER_SELFTEST=1 STEER_SELFTEST_REAL_HARNESS=1 ./$(APP_BIN)
+	STEER_SELFTEST=1 STEER_SELFTEST_REAL_HARNESS=1 STEER_SELFTEST_QUIT_OPEN=1 ./$(APP_BIN)
 
 lint:
 	sh script/lint.sh

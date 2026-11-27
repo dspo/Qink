@@ -5,11 +5,11 @@ project(Steer VERSION 0.1.0 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-find_package(Qt6 6.8 REQUIRED COMPONENTS Quick QuickControls2 WebEngineQuick)
+find_package(Qt6 6.8 REQUIRED COMPONENTS Quick QuickControls2 WebEngineQuick WebChannel)
 
 qt_standard_project_setup(REQUIRES 6.8)
 
-set_source_files_properties(Steer/Theme.qml Steer/ShellStore.qml Steer/SheetRegistry.qml PROPERTIES
+set_source_files_properties(Steer/Theme.qml Steer/ShellStore.qml Steer/SheetRegistry.qml Steer/PiSessionProfile.qml PROPERTIES
     QT_QML_SINGLETON_TYPE TRUE
 )
 
@@ -24,6 +24,10 @@ qt_add_qml_module(Steer
     SOURCES
         src/backend/Workspaces.h
         src/backend/Workspaces.cpp
+        src/backend/PiSessionLink.h
+        src/backend/PiSessionLink.cpp
+        src/backend/PiSessionBridge.h
+        src/backend/PiSessionBridge.cpp
     QML_FILES
         Steer/Main.qml
         Steer/Theme.qml
@@ -46,9 +50,18 @@ qt_add_qml_module(Steer
         Steer/TabGroup.qml
         Steer/SheetHost.qml
         Steer/WebSheet.qml
+        Steer/PiSessionProfile.qml
+        Steer/PiSessionSheet.qml
         Steer/ProjectDialog.qml
         Steer/PlaceholderSheet.qml
         Steer/SelfTest.qml
+)
+
+# 诊断占位页打进资源，WebEngineView 从 qrc:///steer/pi-session/index.html 加载
+qt_add_resources(Steer "pi-session-page"
+    PREFIX "/steer/pi-session"
+    BASE src/web/pi-session
+    FILES src/web/pi-session/index.html
 )
 
 set_target_properties(Steer PROPERTIES
@@ -60,8 +73,15 @@ set_target_properties(Steer PROPERTIES
 
 target_include_directories(Steer PRIVATE src/backend)
 
+# 开发态后端路径与源码树路径（自检据此定位测试桩；STEER_PI_HARNESS 可覆盖）
+target_compile_definitions(Steer PRIVATE
+    "STEER_PI_HARNESS_DEV_PATH=\"${CMAKE_CURRENT_SOURCE_DIR}/pi-harness/dist/pi-harness\""
+    "STEER_SOURCE_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}\""
+)
+
 target_link_libraries(Steer PRIVATE
     Qt6::Quick
     Qt6::QuickControls2
     Qt6::WebEngineQuick
+    Qt6::WebChannel
 )

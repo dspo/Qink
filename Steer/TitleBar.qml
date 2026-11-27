@@ -133,12 +133,18 @@ Rectangle {
 
     StyledMenu {
         id: overflowMenu
+        objectName: "newSheetMenu.titleBar"
         width: 196
 
         MenuItem {
             enabled: ShellStore.activeContainerId !== ""
             text: qsTr("Web 浏览器")
             onTriggered: ShellStore.instantiate("web", ShellStore.activeNodeNid)
+        }
+        MenuItem {
+            enabled: ShellStore.activeContainerId !== ""
+            text: qsTr("对话")
+            onTriggered: ShellStore.instantiate("session", ShellStore.activeNodeNid)
         }
     }
 }

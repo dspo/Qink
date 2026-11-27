@@ -302,7 +302,10 @@ Item {
         }
         Text {
             anchors.horizontalCenter: parent.horizontalCenter
-            text: qsTr("用页签栏的「+」号创建页面。")
+            // 没选中容器时下面没有按钮，能走的只有项目行上的「+」
+            text: ShellStore.activeContainerId !== ""
+                ? qsTr("从这里开始：")
+                : qsTr("把鼠标移到左侧的项目上，点它右侧出现的「+」。")
             font.pixelSize: 12
             color: Theme.mutedForeground
         }
@@ -311,6 +314,14 @@ Item {
             anchors.horizontalCenter: parent.horizontalCenter
             label: qsTr("打开 Web 浏览器")
             onActivated: ShellStore.instantiate("web", ShellStore.activeNodeNid)
+        }
+        ActionButton {
+            // 空容器页的「新建对话」；自检按这个名字查入口有没有漏
+            objectName: "newSheetMenu.emptyState.chat"
+            visible: ShellStore.activeContainerId !== ""
+            anchors.horizontalCenter: parent.horizontalCenter
+            label: qsTr("新建对话")
+            onActivated: ShellStore.instantiate("session", ShellStore.activeNodeNid)
         }
     }
 }

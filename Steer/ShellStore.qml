@@ -43,7 +43,8 @@ QtObject {
     property int nidCounter: 1
 
     readonly property var kindSpecs: ({
-        web: { base: qsTr("Web 浏览器"), glyph: "globe" }
+        web: { base: qsTr("Web 浏览器"), glyph: "globe" },
+        session: { base: qsTr("对话"), glyph: "chat" }
     })
 
     // ---- nid / 树工具 ----
@@ -367,6 +368,9 @@ QtObject {
         while (i < openSheetsModel.count) {
             var cur = openSheetsModel.get(i).sheetId
             if (uniq.indexOf(cur) < 0) {
+                // 会话 sheet 被用户显式关闭/逐出：立即向后端释放会话（协议 §4.2）
+                if (sheetInfo(cur).kind === "session")
+                    PiSessionLink.close(String(cur).substring("session:".length))
                 openSheetsModel.remove(i)
                 continue
             }
@@ -443,17 +447,38 @@ QtObject {
         updateCounts()
     }
 
-    // 页面实例化：kind → 新 sheet 追加到目标 tabs 节点并显示（每次按下都新建实例）
-    function instantiate(kind, nodeNid) {
-        var cid = activeContainerId
-        var spec = kindSpecs[kind] || { base: kind, glyph: "file" }
+    // 铸 sheet id：session 用「session:<uuid>」（uuid 由客户端先铸，是持久身份，
+    // 重开应用后靠它找回会话文件——docs/pi-harness-architecture.md §6）；
+    // 其余 kind 沿用「kind:容器-序号」
+    function castSheetId(kind, cid) {
+        if (kind === "session")
+            return "session:" + PiSessionLink.newSessionId()
         var n = 0
         for (var i = 0; i < sheetsModel.count; i++) {
             var e = sheetsModel.get(i)
             if (e.kind === kind && e.id.indexOf(":" + cid + "-") > 0)
                 n++
         }
-        var id = kind + ":" + cid + "-" + (n + 1)
+        return kind + ":" + cid + "-" + (n + 1)
+    }
+
+    // kind 在容器内的现有 sheet 数（铸标题用；session 的 id 不带容器号，按归属表数）
+    function kindCountInContainer(kind, cid) {
+        var n = 0
+        for (var i = 0; i < sheetsModel.count; i++) {
+            var e = sheetsModel.get(i)
+            if (e.kind === kind && sheetContainer[e.id] === cid)
+                n++
+        }
+        return n
+    }
+
+    // 页面实例化：kind → 新 sheet 追加到目标 tabs 节点并显示（每次按下都新建实例）
+    function instantiate(kind, nodeNid) {
+        var cid = activeContainerId
+        var spec = kindSpecs[kind] || { base: kind, glyph: "file" }
+        var id = castSheetId(kind, cid)
+        var n = kindCountInContainer(kind, cid)
         ensureSheet(id, kind, qsTr("%1 %2").arg(spec.base, String(n + 1)), spec.glyph, cid)
 
         if (!nodeNid || !nodeByNid(nodeNid)) {
@@ -485,13 +510,8 @@ QtObject {
     function splitWithNew(nid, side, kind) {
         var cid = activeContainerId
         var spec = kindSpecs[kind] || { base: kind, glyph: "file" }
-        var n = 0
-        for (var i = 0; i < sheetsModel.count; i++) {
-            var e = sheetsModel.get(i)
-            if (e.kind === kind && e.id.indexOf(":" + cid + "-") > 0)
-                n++
-        }
-        var id = kind + ":" + cid + "-" + (n + 1)
+        var id = castSheetId(kind, cid)
+        var n = kindCountInContainer(kind, cid)
         ensureSheet(id, kind, qsTr("%1 %2").arg(spec.base, String(n + 1)), spec.glyph, cid)
         var nn = splitNode(nid, side)
         if (nn) {
@@ -550,7 +570,9 @@ QtObject {
         }
 
         var spec = kindSpecs[kind] || { base: kind, glyph: "file" }
-        var sid = kind + ":" + cid + "-1"
+        var sid = kind === "session"
+            ? castSheetId(kind, cid)
+            : kind + ":" + cid + "-1"
         ensureSheet(sid, kind, spec.base, spec.glyph, cid)
 
         containersModel.append({
