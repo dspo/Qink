@@ -1,0 +1,995 @@
+/**
+ * 会话 store 的单测：经假桥走完整链路——快照加载与当前分支、
+ * 审批请求的配对与应答、三个失败信号、未知的行不报错。
+ */
+import { afterEach, beforeEach, describe, expect, jest, test } from "bun:test";
+import { FakeSessionBridge } from "../bridge/fake";
+import {
+  answerSelect,
+  bindBridge,
+  boundId,
+  dark,
+  chooseSessionModel,
+  customEntries,
+  extensionEvents,
+  loadSessionModels,
+  pendingUi,
+  resetStore,
+  retrySession,
+  send,
+  sessionModels,
+  setThinkingLevel,
+  stop,
+  unbind,
+  viewFor,
+  views,
+  type SessionView,
+} from "./sessions";
+import { transcriptRows } from "./transcript";
+
+const SESSION = "11111111-2222-3333-4444-555555555555";
+
+function tick(): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, 0));
+}
+
+/** fake timers 下把 Promise 链冲到落定（微任务不经过定时器） */
+async function flush(): Promise<void> {
+  for (let i = 0; i < 50; i += 1) await Promise.resolve();
+}
+
+const STATE_DATA = {
+  model: {
+    id: "claude-x",
+    name: "Claude X",
+    api: "anthropic-messages",
+    provider: "anthropic",
+    baseUrl: "https://example.invalid",
+    input: ["text"],
+    cost: {},
+    contextWindow: 200000,
+    maxTokens: 8192,
+    reasoning: true,
+  },
+  thinkingLevel: "medium",
+  isStreaming: false,
+  isCompacting: false,
+  steeringMode: "all",
+  followUpMode: "all",
+  sessionFile: "/home/x/.pi/sessions/abc.jsonl",
+  sessionId: SESSION,
+  sessionName: "测试会话",
+  autoCompactionEnabled: true,
+  messageCount: 2,
+  pendingMessageCount: 1,
+};
+
+const USAGE = {
+  input: 90000,
+  output: 10000,
+  cacheRead: 0,
+  cacheWrite: 0,
+  totalTokens: 100000,
+  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+};
+
+let entrySeq = 0;
+// 消息 timestamp（毫秒）是实时行与快照行对齐的身份钥匙：每条消息给唯一值
+//（模拟 Pi 的 Date.now()），事件夹具直接复用 entry.message 保证一致。
+let messageTs = 1764200000000;
+function messageEntry(
+  role: string,
+  content: unknown,
+  parentId: string | null,
+  messageOverrides: Record<string, unknown> = {},
+): { id: string; message: { role: string; timestamp: number } & Record<string, unknown> } {
+  entrySeq += 1;
+  messageTs += 1000;
+  const message: Record<string, unknown> =
+    role === "assistant"
+      ? { role, content, provider: "anthropic", model: "claude-x", usage: USAGE, stopReason: "stop", timestamp: messageTs, ...messageOverrides }
+      : role === "toolResult"
+        ? { role, toolCallId: "toolu_1", toolName: "read", content, isError: false, timestamp: messageTs, ...messageOverrides }
+        : { role, content, timestamp: messageTs, ...messageOverrides };
+  return {
+    type: "message",
+    id: `entry_${entrySeq}`,
+    parentId,
+    timestamp: "2026-11-27T00:00:00.000Z",
+    message,
+  } as unknown as { id: string; message: { role: string; timestamp: number } & Record<string, unknown> };
+}
+
+/** 回注一条成功应答给 bridge 上最早发出的指定命令 */
+function respond(bridge: FakeSessionBridge, commandType: string, data: unknown): void {
+  const line = bridge.sent.findLast((candidate) => JSON.parse(candidate).type === commandType);
+  if (!line) throw new Error(`桥上没有发出过 ${commandType}`);
+  const command = JSON.parse(line);
+  bridge.pushLine(JSON.stringify({ id: command.id, type: "response", command: commandType, success: true, data }));
+}
+
+async function loadSnapshot(bridge: FakeSessionBridge, entries: Array<Record<string, unknown>>, leafId: string | null): Promise<void> {
+  respond(bridge, "get_state", STATE_DATA);
+  respond(bridge, "get_entries", { entries, leafId });
+  await tick();
+}
+
+beforeEach(() => {
+  resetStore();
+});
+
+async function boundView(): Promise<SessionView> {
+  const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+  bindBridge(bridge);
+  return (await tick(), viewFor(SESSION)!);
+}
+
+describe("快照加载与当前分支", () => {
+  test("get_state 与 get_entries 的快照折进视图，分支路径成行", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    bindBridge(bridge);
+    // 启动顺序：连上通道先发 get_state 与 get_entries
+    expect(bridge.sent.map((line) => JSON.parse(line).type)).toEqual(["get_state", "get_entries"]);
+    const root = messageEntry("user", "问题", null);
+    const reply = messageEntry("assistant", [{ type: "text", text: "答复" }], root.id);
+    await loadSnapshot(bridge, [root, reply], reply.id);
+
+    const view = viewFor(SESSION)!;
+    expect(view.loaded).toBe(true);
+    expect(view.loading).toBe(false);
+    expect(view.sessionState).toBe("ready");
+    expect(view.name).toBe("测试会话");
+    expect(view.path).toBe(STATE_DATA.sessionFile);
+    expect(view.model?.provider).toBe("anthropic");
+    expect(view.thinkingLevel).toBe("medium");
+    expect(view.queued).toBe(1);
+    // 会话名经桥上报（页签句柄链的页面端）
+    expect(bridge.titles).toContain("测试会话");
+    const rows = transcriptRows(view.transcript);
+    expect(rows.map((row) => row.kind)).toEqual(["user", "assistant"]);
+    expect((rows[0] as { kind: string; text: string }).text).toBe("问题");
+  });
+
+  test("分支岔路时只渲染根到 leafId 的路径", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    bindBridge(bridge);
+    const root = messageEntry("user", "第一条", null);
+    const main = messageEntry("assistant", [{ type: "text", text: "主干" }], root.id);
+    const fork = messageEntry("user", "岔路", root.id);
+    await loadSnapshot(bridge, [root, main, fork], fork.id);
+    const rows = transcriptRows(viewFor(SESSION)!?.transcript ?? undefined);
+    expect(rows.map((row) => (row as { text?: string }).text)).toEqual(["第一条", "岔路"]);
+  });
+
+  test("快照失败把错误放上视图", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    bindBridge(bridge);
+    const stateCommand = JSON.parse(bridge.sent.find((line) => JSON.parse(line).type === "get_state")!);
+    bridge.pushLine(JSON.stringify({ id: stateCommand.id, type: "response", command: "get_state", success: false, error: "会话未打开" }));
+    // get_entries 正常返回：快照要等两份应答都落定才下结论
+    respond(bridge, "get_entries", { entries: [], leafId: null });
+    await tick();
+    const view = viewFor(SESSION)!;
+    expect(view.loaded).toBe(false);
+    expect(view.error).toBe("会话未打开");
+  });
+});
+
+describe("快照命令的超时（后端活着但不回应答）", () => {
+  afterEach(() => jest.useRealTimers());
+
+  test("15 秒无应答按快照失败处理：中断面给原因，retrySession 可恢复", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    // fake timers 要在绑定之前装：快照的超时计时器在 bindBridge 的同步前缀里创建
+    jest.useFakeTimers();
+    bindBridge(bridge);
+    // 应答一直不来：到点前页面停在加载态
+    jest.advanceTimersByTime(14_000);
+    await flush();
+    expect(viewFor(SESSION)!.loading).toBe(true);
+    jest.advanceTimersByTime(1_000);
+    await flush();
+    const view = viewFor(SESSION)!;
+    expect(view.loaded).toBe(false);
+    expect(view.loading).toBe(false);
+    expect(view.sessionState).toBe("interrupted");
+    expect(view.error).toContain("无应答");
+    // 超时路径不拉档位与命令清单（它们等快照成功后才发）
+    expect(bridge.sent.map((line) => JSON.parse(line).type)).toEqual(["get_state", "get_entries"]);
+    jest.useRealTimers();
+    // 重试在现有连接上重发两条快照命令；这次回得正常
+    const retrying = retrySession(SESSION);
+    respond(bridge, "get_state", STATE_DATA);
+    respond(bridge, "get_entries", { entries: [], leafId: null });
+    await retrying;
+    expect(viewFor(SESSION)!.loaded).toBe(true);
+    expect(viewFor(SESSION)!.sessionState).toBe("ready");
+  });
+});
+
+describe("应答形状不对（后端的应答是不可信输入）", () => {
+  test("get_entries 缺 entries 数组：按失败处理，会话落中断面并给出原因", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    bindBridge(bridge);
+    // 自检的测试桩就是这样回的：success:true，data:{stub:true}
+    respond(bridge, "get_state", STATE_DATA);
+    respond(bridge, "get_entries", { stub: true });
+    await tick();
+    const view = viewFor(SESSION)!;
+    expect(view.loaded).toBe(false);
+    expect(view.loading).toBe(false);
+    expect(view.sessionState).toBe("interrupted");
+    expect(view.error).toContain("get_entries");
+  });
+
+  test("get_entries 的条目不是对象：同样按失败处理", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    bindBridge(bridge);
+    respond(bridge, "get_state", STATE_DATA);
+    respond(bridge, "get_entries", { entries: [null], leafId: null });
+    await tick();
+    const view = viewFor(SESSION)!;
+    expect(view.loaded).toBe(false);
+    expect(view.sessionState).toBe("interrupted");
+    expect(view.error).toContain("get_entries");
+  });
+
+  test("get_state 缺 data：按失败处理，也不去拉档位列表", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    bindBridge(bridge);
+    const command = JSON.parse(bridge.sent.find((line) => JSON.parse(line).type === "get_state")!);
+    bridge.pushLine(JSON.stringify({ id: command.id, type: "response", command: "get_state", success: true }));
+    respond(bridge, "get_entries", { entries: [], leafId: null });
+    await tick();
+    expect(viewFor(SESSION)!.error).toContain("get_state");
+    expect(bridge.sent.map((line) => JSON.parse(line).type)).not.toContain("get_available_thinking_levels");
+  });
+
+  test("get_available_models 缺 models 数组：选择器落 error，不抛", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    bindBridge(bridge);
+    const loading = loadSessionModels(SESSION);
+    respond(bridge, "get_available_models", { nope: 1 });
+    await loading;
+    expect(sessionModels.value[SESSION]).toMatchObject({ status: "error" });
+    expect(sessionModels.value[SESSION]?.error).toContain("get_available_models");
+  });
+
+  test("get_available_thinking_levels 与 get_commands 形状不对：保持现状，不抛", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    bindBridge(bridge);
+    respond(bridge, "get_state", STATE_DATA);
+    respond(bridge, "get_entries", { entries: [], leafId: null });
+    await tick();
+    // 快照就绪后 store 自己发了 get_available_thinking_levels
+    respond(bridge, "get_available_thinking_levels", { nope: 1 });
+    await tick();
+    expect(viewFor(SESSION)!.configOptions.some((option) => option.id === "thought_level")).toBe(false);
+
+    // 快照落定后 store 自己也发了 get_commands；形状不对保持空清单，不抛
+    respond(bridge, "get_commands", "nope");
+    await tick();
+    expect(viewFor(SESSION)!.commands).toEqual([]);
+  });
+});
+
+describe("发送与去重", () => {
+  test("send 先落乐观行再发 prompt；用户消息事件把它原地认领（无条目）", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    bindBridge(bridge);
+    await loadSnapshot(bridge, [], null);
+
+    send("你好");
+    const view = viewFor(SESSION)!;
+    expect(view.streaming).toBe(true);
+    expect(view.sessionState).toBe("streaming");
+    const prompt = JSON.parse(bridge.sent[bridge.sent.length - 1]!);
+    expect(prompt.type).toBe("prompt");
+    expect(prompt.message).toBe("你好");
+    expect(typeof prompt.id).toBe("string");
+
+    // 用户消息的 message_start/message_end 到达（真实协议：常规消息不带条目）：
+    // pending 行原地认领，重键为规范 id，settled 即真；entryId 留给快照补
+    bridge.pushLine(JSON.stringify({ type: "message_start", message: { role: "user", content: "你好", timestamp: 1000 } }));
+    bridge.pushLine(JSON.stringify({ type: "message_end", message: { role: "user", content: "你好", timestamp: 1000 } }));
+    // patchView 整体替换视图对象：断言前重新取
+    const rows = transcriptRows(viewFor(SESSION)!.transcript);
+    expect(rows.length).toBe(1);
+    expect((rows[0] as { kind: string; id: string }).id).toBe("user:1000");
+    expect((rows[0] as { pi?: { settled?: boolean; entryId?: string } }).pi?.settled).toBe(true);
+    expect((rows[0] as { pi?: { entryId?: string } }).pi?.entryId).toBeUndefined();
+
+    // prompt 受理成功（带 disposition）
+    respond(bridge, "prompt", { disposition: "started" });
+    await tick();
+    expect(viewFor(SESSION)!.streaming).toBe(true);
+  });
+
+  test("脚本化夹具的 entry_appended（旧时序）到达：同一行幂等确认，不重复", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    bindBridge(bridge);
+    await loadSnapshot(bridge, [], null);
+    send("你好");
+    bridge.pushLine(JSON.stringify({ type: "message_end", message: { role: "user", content: "你好", timestamp: 1000 } }));
+    const entry = messageEntry("user", "你好", null, { timestamp: 1000 });
+    bridge.pushLine(JSON.stringify({ type: "entry_appended", entry }));
+    const rows = transcriptRows(viewFor(SESSION)!.transcript);
+    expect(rows.length).toBe(1);
+    expect((rows[0] as { kind: string; id: string }).id).toBe("user:1000");
+    expect((rows[0] as { pi?: { entryId?: string } }).pi?.entryId).toBe(entry.id);
+  });
+
+  test("一轮的 message_update/message_end 只留一行（无条目）", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    bindBridge(bridge);
+    const root = messageEntry("user", "问题", null);
+    await loadSnapshot(bridge, [root], root.id);
+
+    bridge.pushLine(JSON.stringify({ type: "message_start", message: { role: "assistant", content: [], timestamp: 1 } }));
+    bridge.pushLine(
+      JSON.stringify({
+        type: "message_update",
+        usage: USAGE,
+        assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "答" },
+      }),
+    );
+    bridge.pushLine(
+      JSON.stringify({
+        type: "message_update",
+        usage: USAGE,
+        assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "案" },
+      }),
+    );
+    // 用量折进视图：totalTokens 100000 / contextWindow 200000 → 50%
+    expect(viewFor(SESSION)!.usage?.totalTokens).toBe(100000);
+    expect(viewFor(SESSION)!.contextUsage?.percent).toBe(50);
+
+    bridge.pushLine(JSON.stringify({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "答案" }], provider: "anthropic", model: "claude-x", usage: USAGE, stopReason: "stop", timestamp: 1000 } }));
+    const rows = transcriptRows(viewFor(SESSION)!.transcript);
+    expect(rows.length).toBe(2);
+    const assistant = rows[1] as { kind: string; id: string; text: string; pi?: { settled?: boolean } };
+    expect(assistant.id).toBe("assistant:1000");
+    expect(assistant.text).toBe("答案");
+    expect(assistant.pi?.settled).toBe(true);
+  });
+
+  test("prompt 被拒（success:false）把等待中的一轮标失败，行不丢", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    bindBridge(bridge);
+    await loadSnapshot(bridge, [], null);
+    send("没有凭据也要看得见");
+    const line = bridge.sent.findLast((candidate) => JSON.parse(candidate).type === "prompt")!;
+    const command = JSON.parse(line);
+    bridge.pushLine(JSON.stringify({ id: command.id, type: "response", command: "prompt", success: false, error: "没有凭据" }));
+    await tick();
+    const view = viewFor(SESSION)!;
+    expect(view.streaming).toBe(false);
+    expect(view.interrupted).toBe(true);
+    expect(view.error).toBe("没有凭据");
+    expect(view.sessionState).toBe("interrupted");
+    const rows = transcriptRows(view.transcript);
+    expect((rows[0] as { kind: string; text: string }).text).toBe("没有凭据也要看得见");
+  });
+
+  test("stop 发 abort；agent_settled 收 streaming", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    bindBridge(bridge);
+    await loadSnapshot(bridge, [], null);
+    send("跑着");
+    void stop();
+    expect(JSON.parse(bridge.sent[bridge.sent.length - 1]!).type).toBe("abort");
+    bridge.pushLine(JSON.stringify({ type: "agent_settled", aborted: true }));
+    const view = viewFor(SESSION)!;
+    expect(view.streaming).toBe(false);
+    expect(view.sessionState).toBe("ready");
+  });
+
+  test("被中止的一轮（实测时序）：stopReason aborted 落行、无工具卡、agent_settled(aborted) 回就绪", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    bindBridge(bridge);
+    await loadSnapshot(bridge, [], null);
+    send("跑着");
+    // 真实中止时序：agent_start → turn_start → 用户消息的 start/end（无条目）→
+    // 助手消息流式一半被中止 → turn_end(toolResults 为空) → agent_end → agent_settled(aborted)
+    bridge.pushLine(JSON.stringify({ type: "agent_start" }));
+    bridge.pushLine(JSON.stringify({ type: "turn_start" }));
+    const userMessage = { role: "user", content: "跑着", timestamp: 1000 };
+    bridge.pushLine(JSON.stringify({ type: "message_start", message: userMessage }));
+    bridge.pushLine(JSON.stringify({ type: "message_end", message: userMessage }));
+    bridge.pushLine(JSON.stringify({ type: "message_start", message: { role: "assistant", content: [], timestamp: 2000 } }));
+    bridge.pushLine(
+      JSON.stringify({
+        type: "message_update",
+        usage: USAGE,
+        assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "写一半" },
+      }),
+    );
+    const abortedMessage = {
+      role: "assistant",
+      content: [{ type: "text", text: "写一半" }],
+      provider: "anthropic",
+      model: "claude-x",
+      usage: USAGE,
+      stopReason: "aborted",
+      errorMessage: "已中止",
+      timestamp: 2000,
+    };
+    bridge.pushLine(JSON.stringify({ type: "message_end", message: abortedMessage }));
+    bridge.pushLine(JSON.stringify({ type: "turn_end", message: abortedMessage, toolResults: [] }));
+    bridge.pushLine(JSON.stringify({ type: "agent_end", messages: [], willRetry: false }));
+    bridge.pushLine(JSON.stringify({ type: "agent_settled", aborted: true }));
+
+    const view = viewFor(SESSION)!;
+    const rows = transcriptRows(view.transcript);
+    // 乐观用户行被收领；被中止的助手行落定；没有工具卡（toolResults 为空）
+    expect(rows.map((row) => row.kind)).toEqual(["user", "assistant"]);
+    expect((rows[0] as unknown as { id: string }).id).toBe("user:1000");
+    const assistant = rows[1] as unknown as { id: string; text: string; pi?: { stopReason?: string; error?: string; settled?: boolean } };
+    expect(assistant.id).toBe("assistant:2000");
+    expect(assistant.text).toBe("写一半");
+    expect(assistant.pi?.stopReason).toBe("aborted");
+    expect(assistant.pi?.error).toBe("已中止");
+    expect(assistant.pi?.settled).toBe(true);
+    expect(view.transcript.draft).toBeNull();
+    // 中止是用户自己按的停：回就绪，不是中断面
+    expect(view.streaming).toBe(false);
+    expect(view.sessionState).toBe("ready");
+    expect(view.interrupted).toBe(false);
+  });
+});
+
+describe("工具调用与审批", () => {
+  test("select 请求对到已开始执行的工具卡，应答送回 extension_ui_response", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    bindBridge(bridge);
+    await loadSnapshot(bridge, [], null);
+
+    bridge.pushLine(JSON.stringify({ type: "tool_execution_start", toolCallId: "toolu_1", toolName: "write", args: { path: "/a" } }));
+    bridge.pushLine(
+      JSON.stringify({
+        type: "extension_ui_request",
+        id: "req_1",
+        method: "select",
+        title: "允许写入 /a 吗？",
+        options: ["允许一次", "始终允许", "拒绝"],
+      }),
+    );
+    const pending = Object.values(pendingUi.value)[0]!;
+    expect(pending.request.id).toBe("req_1");
+    expect(pending.toolCallId).toBe("toolu_1");
+    const view = viewFor(SESSION)!;
+    expect(view.sessionState).toBe("waiting_user");
+    const card = view.transcript.entries.find((row) => row.kind === "tool") as { toolCallId: string; status: string };
+    expect(card.toolCallId).toBe("toolu_1");
+    expect(card.status).toBe("in_progress");
+
+    answerSelect("req_1", "允许一次");
+    const response = JSON.parse(bridge.sent[bridge.sent.length - 1]!);
+    expect(response).toEqual({ type: "extension_ui_response", id: "req_1", value: "允许一次" });
+    expect(Object.keys(pendingUi.value).length).toBe(0);
+    expect(viewFor(SESSION)!.sessionState).toBe("ready");
+  });
+
+  test("notify 不等应答，直接进转录；setTitle 折进视图名", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    bindBridge(bridge);
+    await loadSnapshot(bridge, [], null);
+    bridge.pushLine(JSON.stringify({ type: "extension_ui_request", id: "n1", method: "notify", message: "压缩开始", notifyType: "info" }));
+    bridge.pushLine(JSON.stringify({ type: "extension_ui_request", id: "t1", method: "setTitle", title: "新标题" }));
+    const view = viewFor(SESSION)!;
+    const notes = view.transcript.entries.filter((row) => row.kind === "note");
+    expect(notes.length).toBe(1);
+    expect((notes[0] as { text: string }).text).toBe("压缩开始");
+    expect(view.name).toBe("新标题");
+    expect(view.sessionState).not.toBe("waiting_user");
+  });
+});
+
+describe("界面请求的 timeout（页面侧计时）", () => {
+  afterEach(() => jest.useRealTimers());
+
+  function selectLine(id: string, timeout?: number): string {
+    return JSON.stringify({
+      type: "extension_ui_request",
+      id,
+      method: "select",
+      title: "允许执行吗？",
+      options: ["允许一次", "始终允许", "拒绝"],
+      ...(timeout !== undefined ? { timeout } : {}),
+    });
+  }
+
+  test("到点撤下请求与会话的等待面，不发应答（后端已自行取消）", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    bindBridge(bridge);
+    await loadSnapshot(bridge, [], null);
+    jest.useFakeTimers();
+    bridge.pushLine(selectLine("req_t", 5000));
+    expect(viewFor(SESSION)!.sessionState).toBe("waiting_user");
+    expect(Object.keys(pendingUi.value)).toEqual(["req_t"]);
+    // 未到点不受影响
+    jest.advanceTimersByTime(4_999);
+    expect(Object.keys(pendingUi.value)).toEqual(["req_t"]);
+    expect(viewFor(SESSION)!.sessionState).toBe("waiting_user");
+    jest.advanceTimersByTime(1);
+    expect(Object.keys(pendingUi.value).length).toBe(0);
+    expect(viewFor(SESSION)!.sessionState).toBe("ready");
+    // 到点不发应答：应答会被后端静默忽略
+    expect(bridge.sent.some((line) => JSON.parse(line).type === "extension_ui_response")).toBe(false);
+  });
+
+  test("流式中到点回 streaming，不落回 ready", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    bindBridge(bridge);
+    await loadSnapshot(bridge, [], null);
+    jest.useFakeTimers();
+    send("跑着");
+    bridge.pushLine(selectLine("req_s", 1000));
+    expect(viewFor(SESSION)!.sessionState).toBe("waiting_user");
+    jest.advanceTimersByTime(1_000);
+    expect(Object.keys(pendingUi.value).length).toBe(0);
+    expect(viewFor(SESSION)!.sessionState).toBe("streaming");
+  });
+
+  test("timeout 缺省的请求不过期；用户晚点应答照常送回", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    bindBridge(bridge);
+    await loadSnapshot(bridge, [], null);
+    jest.useFakeTimers();
+    bridge.pushLine(selectLine("req_none"));
+    jest.advanceTimersByTime(10 * 60_000);
+    expect(Object.keys(pendingUi.value)).toEqual(["req_none"]);
+    expect(viewFor(SESSION)!.sessionState).toBe("waiting_user");
+    answerSelect("req_none", "允许一次");
+    const responses = bridge.sent.filter((line) => JSON.parse(line).type === "extension_ui_response");
+    expect(responses).toHaveLength(1);
+    expect(JSON.parse(responses[0]!)).toEqual({ type: "extension_ui_response", id: "req_none", value: "允许一次" });
+    expect(Object.keys(pendingUi.value).length).toBe(0);
+    expect(viewFor(SESSION)!.sessionState).toBe("ready");
+  });
+
+  test("解绑撤下挂起的请求并清计时器：换绑后到点不扰动新绑定", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    bindBridge(bridge);
+    await loadSnapshot(bridge, [], null);
+    jest.useFakeTimers();
+    bridge.pushLine(selectLine("req_old", 1000));
+    expect(Object.keys(pendingUi.value)).toEqual(["req_old"]);
+    // 换绑：旧会话的等待面与计时器一并撤下（旧桥已断，这些请求再也应答不了）
+    const next = new FakeSessionBridge("next-session", "/tmp/workdir");
+    bindBridge(next);
+    respond(next, "get_state", STATE_DATA);
+    respond(next, "get_entries", { entries: [], leafId: null });
+    await flush();
+    expect(Object.keys(pendingUi.value).length).toBe(0);
+    jest.advanceTimersByTime(5_000);
+    expect(Object.keys(pendingUi.value).length).toBe(0);
+    expect(viewFor("next-session")!.sessionState).toBe("ready");
+    expect(bridge.sent.filter((line) => JSON.parse(line).type === "extension_ui_response")).toHaveLength(0);
+  });
+
+  test("正常应答与后端退出都清计时器：到点不再扰动会话态", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    bindBridge(bridge);
+    await loadSnapshot(bridge, [], null);
+    jest.useFakeTimers();
+    // 正常应答：计时器已清，推进过 timeout 会话态不变、应答只有一条
+    bridge.pushLine(selectLine("req_a", 1000));
+    answerSelect("req_a", "始终允许");
+    expect(viewFor(SESSION)!.sessionState).toBe("ready");
+    jest.advanceTimersByTime(60_000);
+    expect(viewFor(SESSION)!.sessionState).toBe("ready");
+    expect(bridge.sent.filter((line) => JSON.parse(line).type === "extension_ui_response")).toHaveLength(1);
+    // 后端退出：请求撤下、计时器一并清掉，中断面不被到点扰动
+    send("跑着");
+    bridge.pushLine(selectLine("req_b", 1000));
+    bridge.emitBackendExited(9);
+    expect(viewFor(SESSION)!.sessionState).toBe("interrupted");
+    jest.advanceTimersByTime(60_000);
+    expect(viewFor(SESSION)!.sessionState).toBe("interrupted");
+    expect(Object.keys(pendingUi.value).length).toBe(0);
+  });
+});
+
+describe("失败信号", () => {
+  test("backendExited 非 0：在途轮标失败，界面请求撤下", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    bindBridge(bridge);
+    await loadSnapshot(bridge, [], null);
+    send("跑着");
+    bridge.pushLine(
+      JSON.stringify({ type: "extension_ui_request", id: "req_2", method: "confirm", title: "确认", message: "继续吗" }),
+    );
+    bridge.emitBackendExited(9);
+    await tick();
+    const view = viewFor(SESSION)!;
+    expect(view.streaming).toBe(false);
+    expect(view.interrupted).toBe(true);
+    expect(view.sessionState).toBe("interrupted");
+    expect(view.error).toContain("exitCode 9");
+    expect(Object.keys(pendingUi.value).length).toBe(0);
+  });
+
+  test("backendExited 0（空闲回收）：安静回到就绪", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    bindBridge(bridge);
+    await loadSnapshot(bridge, [], null);
+    bridge.emitBackendExited(0);
+    expect(viewFor(SESSION)!.sessionState).toBe("ready");
+    expect(viewFor(SESSION)!.interrupted).toBe(false);
+  });
+
+  test("openFailed：标失败并给原因", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    bindBridge(bridge);
+    await loadSnapshot(bridge, [], null);
+    send("hi");
+    bridge.emitOpenFailed("cwd 不存在");
+    const view = viewFor(SESSION)!;
+    expect(view.interrupted).toBe(true);
+    expect(view.error).toContain("cwd 不存在");
+    expect(view.sessionState).toBe("interrupted");
+  });
+
+  test("pendingDropped：在途命令失败，会话回到中断面", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    bindBridge(bridge);
+    await loadSnapshot(bridge, [], null);
+    send("hi");
+    bridge.emitPendingDropped();
+    await tick();
+    const view = viewFor(SESSION)!;
+    expect(view.streaming).toBe(false);
+    expect(view.interrupted).toBe(true);
+    expect(view.error).toContain("作废");
+  });
+});
+
+describe("重载时序（宿主现状：open 先重放在途一轮，快照应答后到）", () => {
+  function streamingState(): Record<string, unknown> {
+    return { ...STATE_DATA, isStreaming: true, pendingMessageCount: 0 };
+  }
+
+  test("实时行先于快照到达：按身份键合并，每条一份、id 沿用实时行、entryId 补上", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    bindBridge(bridge);
+    // 在途一轮的事件行先到（open 的重放；常规消息不带条目）
+    const earlier = messageEntry("user", "早前的问题", null); // 只在快照里（重放不覆盖之前的分支）
+    const userEntryRow = messageEntry("user", "跑着", earlier.id);
+    const replyContent = [
+      { type: "text", text: "回复" },
+      { type: "toolCall", id: "toolu_r", name: "write", arguments: { path: "/x" } },
+    ];
+    const reply = messageEntry("assistant", replyContent, userEntryRow.id);
+    bridge.pushLine(JSON.stringify({ type: "agent_start" }));
+    bridge.pushLine(JSON.stringify({ type: "turn_start" }));
+    bridge.pushLine(JSON.stringify({ type: "message_end", message: userEntryRow.message }));
+    bridge.pushLine(JSON.stringify({ type: "message_start", message: { role: "assistant", content: [], timestamp: 1 } }));
+    bridge.pushLine(
+      JSON.stringify({ type: "message_update", usage: USAGE, assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "回复" } }),
+    );
+    bridge.pushLine(JSON.stringify({ type: "message_end", message: reply.message }));
+    bridge.pushLine(JSON.stringify({ type: "tool_execution_start", toolCallId: "toolu_r", toolName: "write", args: { path: "/x" } }));
+    // 快照应答这时才到（同一批消息已落盘，timestamp 一致）
+    respond(bridge, "get_state", streamingState());
+    respond(bridge, "get_entries", { entries: [earlier, userEntryRow, reply], leafId: reply.id });
+    await tick();
+
+    const view = viewFor(SESSION)!;
+    expect(view.loaded).toBe(true);
+    expect(view.sessionState).toBe("streaming");
+    const rows = transcriptRows(view.transcript);
+    // 每条只有一份；早前的条目在最前（不是简单追加在实时行之后）
+    expect(rows.map((row) => row.kind)).toEqual(["user", "user", "assistant", "tool"]);
+    expect((rows[0] as { id: string }).id).toBe(`user:${earlier.message.timestamp}`);
+    expect((rows[1] as { id: string }).id).toBe(`user:${userEntryRow.message.timestamp}`);
+    expect((rows[2] as { id: string }).id).toBe(`assistant:${reply.message.timestamp}`);
+    // 实时行沿用（React 身份不变），entryId 由快照补上
+    expect((rows[1] as { pi?: { entryId?: string; settled?: boolean } }).pi?.entryId).toBe(userEntryRow.id);
+    expect((rows[2] as { pi?: { entryId?: string; settled?: boolean } }).pi?.entryId).toBe(reply.id);
+    expect((rows[2] as { pi?: { settled?: boolean } }).pi?.settled).toBe(true);
+    const card = rows[3] as unknown as { status: string; rawInput?: unknown };
+    expect(card.status).toBe("in_progress");
+    expect(card.rawInput).toEqual({ path: "/x" });
+    expect(view.transcript.draft).toBeNull();
+    // 去重：同一批再快照一次也不翻倍
+    respond(bridge, "get_entries", { entries: [earlier, userEntryRow, reply], leafId: reply.id });
+    await tick();
+    expect(transcriptRows(viewFor(SESSION)!?.transcript).length).toBe(4);
+  });
+
+  test("草稿未落盘时快照到达：草稿与执行中的卡保留，后续 message_end 照常定稿", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    bindBridge(bridge);
+    const earlier = messageEntry("user", "早前的问题", null);
+    const userEntryRow = messageEntry("user", "跑着", earlier.id);
+    // 在途一轮：用户消息已落盘（重放定稿成行），助手消息还在流式，工具执行中
+    bridge.pushLine(JSON.stringify({ type: "message_end", message: userEntryRow.message }));
+    bridge.pushLine(JSON.stringify({ type: "message_start", message: { role: "assistant", content: [], timestamp: 1 } }));
+    bridge.pushLine(
+      JSON.stringify({ type: "message_update", usage: USAGE, assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "写一半" } }),
+    );
+    bridge.pushLine(JSON.stringify({ type: "tool_execution_start", toolCallId: "toolu_b", toolName: "read", args: { path: "/b" } }));
+    // 快照应答这时才到（助手消息还没落盘，条目不在里面）
+    respond(bridge, "get_state", streamingState());
+    respond(bridge, "get_entries", { entries: [earlier, userEntryRow], leafId: userEntryRow.id });
+    await tick();
+
+    let rows = transcriptRows(viewFor(SESSION)!?.transcript);
+    expect(rows.map((row) => row.kind)).toEqual(["user", "user", "tool", "assistant"]);
+    const draft = rows[3] as unknown as { text: string; id: string };
+    expect(draft.text).toBe("写一半");
+    expect(viewFor(SESSION)!?.transcript.draft).not.toBeNull();
+    // 流式继续：message_end 照常定稿，行落在自己的工具卡之前
+    const replyContent = [
+      { type: "text", text: "写一半" },
+      { type: "toolCall", id: "toolu_b", name: "read", arguments: { path: "/b" } },
+    ];
+    const reply = messageEntry("assistant", replyContent, userEntryRow.id);
+    bridge.pushLine(JSON.stringify({ type: "message_end", message: reply.message }));
+    rows = transcriptRows(viewFor(SESSION)!?.transcript);
+    expect(rows.map((row) => row.kind)).toEqual(["user", "user", "assistant", "tool"]);
+    expect((rows[2] as unknown as { id: string }).id).toBe(`assistant:${reply.message.timestamp}`);
+    expect((rows[3] as unknown as { id: string }).id).toBe("toolu_b");
+  });
+});
+
+describe("configOptions（档位选择器）", () => {
+  test("get_available_thinking_levels 产出 thought_level 项，同  的 PiConfigOption", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    bindBridge(bridge);
+    await loadSnapshot(bridge, [], null);
+    expect(bridge.sent.some((line) => JSON.parse(line).type === "get_available_thinking_levels")).toBe(true);
+    respond(bridge, "get_available_thinking_levels", { levels: ["off", "medium", "high"] });
+    await tick();
+    const view = viewFor(SESSION)!;
+    expect(view.configOptions).toEqual([
+      {
+        id: "thought_level",
+        name: "Thinking",
+        category: "thought_level",
+        type: "select",
+        currentValue: "medium",
+        options: [
+          { value: "off", name: "off" },
+          { value: "medium", name: "medium" },
+          { value: "high", name: "high" },
+        ],
+      },
+    ]);
+  });
+
+  test("set_thinking_level 成功刷新 currentValue；换模型后重新拉档位列表", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    bindBridge(bridge);
+    await loadSnapshot(bridge, [], null);
+    respond(bridge, "get_available_thinking_levels", { levels: ["off", "medium", "high"] });
+    await tick();
+
+    const levelSet = setThinkingLevel(SESSION, "high");
+    respond(bridge, "set_thinking_level", undefined);
+    expect(await levelSet).toBe(true);
+    await tick();
+    // 应答成功即刷新 currentValue（thinking_level_changed 事件随后也会确认）
+    bridge.pushLine(JSON.stringify({ type: "thinking_level_changed", level: "high" }));
+    expect(viewFor(SESSION)!.thinkingLevel).toBe("high");
+    expect(viewFor(SESSION)!.configOptions[0]!.currentValue).toBe("high");
+
+    const before = bridge.sent.filter((line) => JSON.parse(line).type === "get_available_thinking_levels").length;
+    const chosen = chooseSessionModel(SESSION, "anthropic", "claude-x");
+    respond(bridge, "set_model", STATE_DATA.model);
+    expect(await chosen).toBe(true);
+    await tick();
+    const after = bridge.sent.filter((line) => JSON.parse(line).type === "get_available_thinking_levels").length;
+    expect(after).toBe(before + 1);
+    expect(viewFor(SESSION)!.model?.id).toBe("claude-x");
+  });
+});
+
+describe("斜杠命令清单（get_commands）", () => {
+  test("快照落定后才拉；应答折进 view.commands（slash 补全的数据源）", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    bindBridge(bridge);
+    // 启动顺序：快照应答之前不发（此前清单从未被拉过，斜杠候选只剩本地三条）
+    expect(bridge.sent.map((line) => JSON.parse(line).type)).toEqual(["get_state", "get_entries"]);
+    await loadSnapshot(bridge, [], null);
+    expect(bridge.sent.some((line) => JSON.parse(line).type === "get_commands")).toBe(true);
+    respond(bridge, "get_commands", {
+      commands: [
+        { name: "review", description: "审查当前改动", source: "extension", sourceInfo: { path: "/ext/review.ts", source: "review", scope: "user", origin: "top-level" } },
+        { name: "plan", description: "先想后做", source: "prompt", sourceInfo: { path: "/prompts/plan.md", source: "plan", scope: "project", origin: "package" } },
+      ],
+    });
+    await tick();
+    expect(viewFor(SESSION)!.commands).toEqual([
+      { name: "review", description: "审查当前改动", source: "extension", sourceInfo: { path: "/ext/review.ts", source: "review", scope: "user", origin: "top-level" } },
+      { name: "plan", description: "先想后做", source: "prompt", sourceInfo: { path: "/prompts/plan.md", source: "plan", scope: "project", origin: "package" } },
+    ]);
+  });
+});
+
+describe("桥的 dark 属性", () => {
+  test("可读、darkChanged 可订阅、退订生效", () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    expect(bridge.dark).toBe(false);
+    const seen: boolean[] = [];
+    const off = bridge.onDarkChanged((dark) => seen.push(dark));
+    bridge.dark = true;
+    bridge.emitDarkChanged();
+    off();
+    bridge.emitDarkChanged();
+    expect(seen).toEqual([true]);
+  });
+});
+
+describe("模型选择器", () => {
+  test("get_available_models 按提供方分组，状态机走 loading → ready", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    bindBridge(bridge);
+    await loadSnapshot(bridge, [], null);
+    const loading = loadSessionModels();
+    expect(sessionModels.value[SESSION]!.status).toBe("loading");
+    respond(bridge, "get_available_models", {
+      models: [
+        { id: "claude-x", name: "Claude X", api: "anthropic-messages", provider: "anthropic", baseUrl: "", input: ["text"], cost: {}, contextWindow: 200000, maxTokens: 8192, reasoning: true },
+        { id: "gpt-y", name: "GPT Y", api: "openai-completions", provider: "openai", baseUrl: "", input: ["text"], cost: {}, contextWindow: 128000, maxTokens: 4096, reasoning: false },
+      ],
+    });
+    await loading;
+    const models = sessionModels.value[SESSION]!;
+    expect(models.status).toBe("ready");
+    expect(models.data?.providers.map((provider) => provider.id)).toEqual(["anthropic", "openai"]);
+    expect(models.data?.current?.id).toBe("claude-x");
+    expect(models.data?.thinkingLevel).toBe("medium");
+  });
+});
+
+describe("扩展缝（A2UI 预留）", () => {
+  test("custom 条目原样保留在分支顺序里，可按 customType 读取", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    bindBridge(bridge);
+    const root = messageEntry("user", "问题", null);
+    const a2ui = { type: "custom", id: "c1", parentId: root.id, timestamp: "2026-11-27T00:00:01.000Z", customType: "a2ui/message", data: { surface: "one" } };
+    const other = { type: "custom", id: "c2", parentId: "c1", timestamp: "2026-11-27T00:00:02.000Z", customType: "zu/other", data: { x: 1 } };
+    await loadSnapshot(bridge, [root, a2ui, other], other.id);
+
+    // 原样保留、按分支顺序；转录里不产生行
+    const view = viewFor(SESSION)!;
+    expect(view.customEntries.map((entry) => entry.id)).toEqual(["c1", "c2"]);
+    expect(view.transcript.entries.map((row) => row.kind)).toEqual(["user"]);
+
+    // 按 customType 读取
+    const found = customEntries(SESSION, "a2ui/message");
+    expect(found.length).toBe(1);
+    expect(found[0]!.data).toEqual({ surface: "one" });
+    expect(customEntries(SESSION)).toHaveLength(2);
+
+    // 增量到达：追加；同一条目重复到达：按 id 去重
+    const third = { type: "custom", id: "c3", parentId: "c2", timestamp: "2026-11-27T00:00:03.000Z", customType: "a2ui/message", data: { surface: "two" } };
+    bridge.pushLine(JSON.stringify({ type: "entry_appended", entry: third }));
+    expect(viewFor(SESSION)!.customEntries.map((entry) => entry.id)).toEqual(["c1", "c2", "c3"]);
+    expect(customEntries(SESSION, "a2ui/message")).toHaveLength(2);
+    bridge.pushLine(JSON.stringify({ type: "entry_appended", entry: third }));
+    expect(viewFor(SESSION)!.customEntries).toHaveLength(3);
+  });
+
+  test("快照应答前经 entry_appended 到达的 custom 条目按 id 合并，不被快照覆盖", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    bindBridge(bridge);
+    const root = messageEntry("user", "问题", null);
+    const snap = { type: "custom", id: "c1", parentId: root.id, timestamp: "2026-11-27T00:00:01.000Z", customType: "a2ui/message", data: { surface: "snap" } };
+    const live = { type: "custom", id: "c2", parentId: "c1", timestamp: "2026-11-27T00:00:02.000Z", customType: "a2ui/message", data: { surface: "live" } };
+    const dup = { ...snap, data: { surface: "stale" } };
+    // 快照计算之后、应答到达之前的窗口：c2 是快照里没有的新条目，dup 与快照的 c1 同 id
+    bridge.pushLine(JSON.stringify({ type: "entry_appended", entry: live }));
+    bridge.pushLine(JSON.stringify({ type: "entry_appended", entry: dup }));
+    expect(viewFor(SESSION)!.customEntries.map((entry) => entry.id)).toEqual(["c2", "c1"]);
+    respond(bridge, "get_state", STATE_DATA);
+    respond(bridge, "get_entries", { entries: [root, snap], leafId: snap.id });
+    await tick();
+    const entries = viewFor(SESSION)!.customEntries;
+    // 快照的为准（c1 用快照版本），快照里没有的 c2 追加在后、保持相对顺序
+    expect(entries.map((entry) => entry.id)).toEqual(["c1", "c2"]);
+    expect(entries[0]!.data).toEqual({ surface: "snap" });
+    expect(entries[1]!.data).toEqual({ surface: "live" });
+  });
+
+  test("未知 method 的界面请求与未知 type 的行进扩展事件流，不报错也不丢", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    bindBridge(bridge);
+    await loadSnapshot(bridge, [], null);
+    bridge.pushLine(JSON.stringify({ type: "extension_ui_request", id: "x1", method: "a2ui/render", surface: { component: "panel" } }));
+    bridge.pushLine(JSON.stringify({ type: "a2ui_event", payload: { op: "show" } }));
+    const events = extensionEvents.value;
+    expect(events.map((event) => event.kind)).toEqual(["uiRequest", "line"]);
+    expect(events[0]!.payload).toMatchObject({ method: "a2ui/render" });
+    expect(events[1]!.payload).toMatchObject({ type: "a2ui_event" });
+    // 不进 pendingUi，也不把会话置成等待面
+    expect(Object.keys(pendingUi.value).length).toBe(0);
+    expect(viewFor(SESSION)!.sessionState).toBe("ready");
+  });
+
+  test("扩展事件环保留最近 500 条（评审 nit 6：长寿命 sheet 不无界增长）", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    bindBridge(bridge);
+    await loadSnapshot(bridge, [], null);
+    for (let i = 0; i < 505; i += 1) bridge.pushLine(JSON.stringify({ type: "evt", seq: i }));
+    expect(extensionEvents.value.length).toBe(500);
+    expect(extensionEvents.value[0]!.payload).toMatchObject({ seq: 5 });
+    expect(extensionEvents.value[499]!.payload).toMatchObject({ seq: 504 });
+  });
+});
+
+describe("未知的行", () => {
+  test("未知事件与畸形 JSON 都不报错、不动视图", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    bindBridge(bridge);
+    await loadSnapshot(bridge, [], null);
+    const before = JSON.stringify(views.value);
+    expect(() => bridge.pushLine("不是 JSON")).not.toThrow();
+    expect(() => bridge.pushLine(JSON.stringify({ noType: true }))).not.toThrow();
+    expect(() => bridge.pushLine(JSON.stringify({ id: "zz", type: "response", command: "mystery", success: true }))).not.toThrow();
+    expect(JSON.stringify(views.value)).toBe(before);
+  });
+
+  test("unbind 后不再收线；resetStore 清空", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    bindBridge(bridge);
+    expect(boundId.value).toBe(SESSION);
+    unbind();
+    expect(() => bridge.pushLine(JSON.stringify({ type: "turn_start" }))).not.toThrow();
+    expect(viewFor(SESSION)!.streaming).toBe(false);
+    resetStore();
+    expect(boundId.value).toBeNull();
+    expect(viewFor(SESSION)).toBeUndefined();
+  });
+});
+
+describe("主题", () => {
+  test("绑定取桥的 dark 初值，onDarkChanged 跟随，resetStore 归位", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    bridge.dark = true;
+    bindBridge(bridge);
+    expect(dark.value).toBe(true);
+    bridge.dark = false;
+    bridge.emitDarkChanged();
+    expect(dark.value).toBe(false);
+    resetStore();
+    expect(dark.value).toBe(false);
+  });
+});
+
+describe("title 上报的等值守卫与审批配对", () => {
+  test("同名不重报：流式期间 views 反复变化，reportTitle 只走一次 IPC", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    bindBridge(bridge);
+    await loadSnapshot(bridge, [], null);
+    // 快照的 sessionName 报一次
+    expect(bridge.titles).toEqual(["测试会话"]);
+    // 流式事件反复改 views：同名不再报
+    bridge.pushLine(JSON.stringify({ type: "agent_start" }));
+    bridge.pushLine(JSON.stringify({ type: "message_start", message: { role: "assistant", content: [], timestamp: 1 } }));
+    bridge.pushLine(JSON.stringify({ type: "message_update", assistantMessageEvent: { type: "text_delta", delta: "x" } }));
+    expect(bridge.titles).toEqual(["测试会话"]);
+    // 改名才再报
+    bridge.pushLine(JSON.stringify({ type: "extension_ui_request", id: "t1", method: "setTitle", title: "新名字" }));
+    expect(bridge.titles).toEqual(["测试会话", "新名字"]);
+  });
+
+  test("并行工具调用：两个 select 各配各的卡，不都配到最后一张", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    bindBridge(bridge);
+    await loadSnapshot(bridge, [], null);
+    bridge.pushLine(JSON.stringify({ type: "tool_execution_start", toolCallId: "t1", toolName: "bash", args: { command: "a" } }));
+    bridge.pushLine(JSON.stringify({ type: "tool_execution_start", toolCallId: "t2", toolName: "bash", args: { command: "b" } }));
+    const select = (id: string) => JSON.stringify({ type: "extension_ui_request", id, method: "select", title: "允许吗", options: ["允许", "拒绝"] });
+    bridge.pushLine(select("req1"));
+    bridge.pushLine(select("req2"));
+    expect(pendingUi.value["req1"]?.toolCallId).toBe("t2");
+    expect(pendingUi.value["req2"]?.toolCallId).toBe("t1");
+    // 应答释放认领：后来的请求又能配到 t2
+    answerSelect("req1", "允许");
+    bridge.pushLine(select("req3"));
+    expect(pendingUi.value["req3"]?.toolCallId).toBe("t2");
+  });
+});

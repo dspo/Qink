@@ -61,11 +61,105 @@ qt_add_qml_module(Steer
         Steer/SelfTest.qml
 )
 
-# 诊断占位页打进资源，WebEngineView 从 qrc:///steer/pi-session/index.html 加载
-qt_add_resources(Steer "pi-session-page"
-    PREFIX "/steer/pi-session"
-    BASE src/web/pi-session
-    FILES src/web/pi-session/index.html
+# ---- pi-app 前端接线：前端产物是原生应用的构建输入 ----
+# 前端在仓库根 bun run build:pi-app 构建，产物 pi-app/dist/ 原样打进资源。
+# 增量用 stamp 文件：依赖集合（pi-app 源码与配置、contracts 源码、根清单与
+# 锁文件）没变就不重跑。rcc 打包经 add_dependencies 排在 stamp 之后——
+# 产物先建好再打包，顺序由目标级依赖保证（CMake 文档：顶层目标之间的
+# 依赖，cmake --build 先完成被依赖目标），不靠 configure 与构建的巧合次序。
+find_program(STEER_BUN_EXECUTABLE bun)
+if(NOT STEER_BUN_EXECUTABLE)
+    message(FATAL_ERROR
+        "找不到 bun（前端构建需要）。请先安装 bun（https://bun.sh），"
+        "把它放进 PATH 后重新执行 cmake。")
+endif()
+# bun workspaces 的 bin 链接跟着包走：vite 可能在 pi-app/node_modules/.bin，
+# 也可能被提升到根 node_modules/.bin，两处任一存在即视为已安装
+if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/pi-app/node_modules/.bin/vite"
+        AND NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/node_modules/.bin/vite")
+    message(FATAL_ERROR
+        "前端依赖未安装（找不到 vite）。"
+        "请先在仓库根执行 bun install，然后重新执行 cmake。")
+endif()
+
+set(STEER_PI_APP_DIST "${CMAKE_CURRENT_SOURCE_DIR}/pi-app/dist")
+# fresh clone：configure 时还没有产物，先构建一次再扫目录
+set(STEER_PI_APP_FRESH_BUILD OFF)
+if(NOT EXISTS "${STEER_PI_APP_DIST}/index.html")
+    message(STATUS "pi-app/dist 不存在，先构建一次前端（bun run build:pi-app）")
+    execute_process(
+        COMMAND "${STEER_BUN_EXECUTABLE}" run build:pi-app
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+        RESULT_VARIABLE STEER_PI_APP_BUILD_RESULT
+    )
+    if(NOT STEER_PI_APP_BUILD_RESULT EQUAL 0)
+        message(FATAL_ERROR
+            "pi-app 前端构建失败（bun run build:pi-app 退出码 "
+            "${STEER_PI_APP_BUILD_RESULT}）。可先在仓库根手工执行 "
+            "bun run build:pi-app 排查。")
+    endif()
+    set(STEER_PI_APP_FRESH_BUILD ON)
+endif()
+
+# 资源清单扫 dist 全目录：界面任务后续会加固定文件名的延迟 chunk
+#（mermaid / shiki / katex），清单必须能容纳任意文件集合。
+# CONFIGURE_DEPENDS：dist 里出现新文件时重新 configure，清单跟着更新
+file(GLOB_RECURSE STEER_PI_APP_FILES CONFIGURE_DEPENDS "${STEER_PI_APP_DIST}/*")
+if(NOT STEER_PI_APP_FILES)
+    message(FATAL_ERROR
+        "pi-app/dist 为空。请先在仓库根执行 bun run build:pi-app，"
+        "然后重新执行 cmake。")
+endif()
+
+set(STEER_PI_APP_STAMP "${CMAKE_CURRENT_BINARY_DIR}/pi-app-build.stamp")
+file(GLOB_RECURSE STEER_PI_APP_INPUTS CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/pi-app/src/*"
+    "${CMAKE_CURRENT_SOURCE_DIR}/pi-app/public/*"
+    "${CMAKE_CURRENT_SOURCE_DIR}/contracts/src/*"
+)
+list(APPEND STEER_PI_APP_INPUTS
+    "${CMAKE_CURRENT_SOURCE_DIR}/pi-app/index.html"
+    "${CMAKE_CURRENT_SOURCE_DIR}/pi-app/vite.config.ts"
+    "${CMAKE_CURRENT_SOURCE_DIR}/pi-app/tsconfig.json"
+    "${CMAKE_CURRENT_SOURCE_DIR}/pi-app/package.json"
+    "${CMAKE_CURRENT_SOURCE_DIR}/package.json"
+    "${CMAKE_CURRENT_SOURCE_DIR}/bun.lock"
+)
+# dist 文件声明为 OUTPUT：ninja 在构建开始时判定脏净，若 rcc 的输入只是
+# 「恰好会被另一步更新的文件」，同一次构建里 rcc 会拿到上一份 dist（慢一拍）。
+# 声明成产出后 ninja 才会链式调度：前端构建 → rcc → 编译，一次构建到位。
+add_custom_command(
+    OUTPUT "${STEER_PI_APP_STAMP}" ${STEER_PI_APP_FILES}
+    COMMAND "${STEER_BUN_EXECUTABLE}" run build:pi-app
+    COMMAND "${CMAKE_COMMAND}" -E touch "${STEER_PI_APP_STAMP}"
+    DEPENDS ${STEER_PI_APP_INPUTS}
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+    COMMENT "pi-app 前端构建（bun run build:pi-app）"
+    VERBATIM
+)
+# custom_command 的 OUTPUT 不能直接作为目标的依赖，按 CMake 惯例包一层
+# custom_target 再 add_dependencies（configure 分支已构建过一次就 touch
+# stamp，避免 fresh clone 构建两遍）
+if(STEER_PI_APP_FRESH_BUILD AND NOT EXISTS "${STEER_PI_APP_STAMP}")
+    execute_process(
+        COMMAND "${CMAKE_COMMAND}" -E touch "${STEER_PI_APP_STAMP}"
+    )
+endif()
+add_custom_target(pi-app-build DEPENDS "${STEER_PI_APP_STAMP}")
+add_dependencies(Steer pi-app-build)
+
+# 前端产物打进资源，WebEngineView 从 qrc:///steer/pi-app/index.html 加载
+qt_add_resources(Steer "pi-app-page"
+    PREFIX "/steer/pi-app"
+    BASE "${STEER_PI_APP_DIST}"
+    FILES ${STEER_PI_APP_FILES}
+)
+
+# 自检 W 组（属性上报协议）的离线夹具：确定的 <title> 与内联 favicon
+qt_add_resources(Steer "selftest-title-page"
+    PREFIX "/steer/selftest-title"
+    BASE src/web/selftest-title
+    FILES src/web/selftest-title/index.html
 )
 
 set_target_properties(Steer PROPERTIES

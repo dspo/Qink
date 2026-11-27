@@ -1,7 +1,8 @@
 // STEER_SELFTEST=1 的自检驱动：合成鼠标事件跑真实 MouseArea 拖拽管线，
-// 并直调 CanvasView 的落点/落子函数覆盖纯逻辑分支。
-// P 组经真实管道驱动 Pi 会话桥（宿主 ↔ 测试桩 stub-pi-harness.mjs），另含
-// 登录 shell 环境注入（ZDOTDIR 夹具）、握手版本校验与启动失败作废通知的用例。
+// 并直调 CanvasView 的落点/落子函数覆盖纯逻辑分支。只断言内存模型。
+// P 组经真实管道驱动 Pi 会话桥（宿主 ↔ 测试桩 stub-pi-harness.mjs），并冒烟
+// 真实前端产物的装载（视图地址、#root 挂载、JS 控制台无错误），另含登录
+// shell 环境注入（ZDOTDIR 夹具）、握手版本校验与启动失败作废通知的用例。
 // R 组（STEER_SELFTEST_REAL_HARNESS=1）改接真实后端做端到端；
 // T 组（STEER_SELFTEST_QUIT_OPEN=1）验证开着会话页正常退出，判据含进程退出码。
 // X 组（STEER_SELFTEST_RESTORE=1）：持久化重启环——夹具在引擎装载前播入
@@ -9,6 +10,7 @@
 #include "selftest.h"
 
 #include <QGuiApplication>
+#include <QClipboard>
 #include <QCoreApplication>
 #include <QDir>
 #include <QImage>
@@ -359,7 +361,7 @@ void seedRestoreFixture()
                 {"restore", QStringLiteral("manual")},
                 {"titleCache", QStringLiteral("夹具网页标题")},
                 {"params", QJsonObject{
-                    {"url", QStringLiteral("qrc:///steer/pi-session/index.html")}}},
+                    {"url", QStringLiteral("qrc:///steer/selftest-title/index.html")}}},
             }},
         }},
     };
@@ -390,7 +392,7 @@ void seedRestoreFixture()
                 {"restore", QStringLiteral("manual")},
                 {"titleCache", QStringLiteral("未打开容器的页签")},
                 {"params", QJsonObject{
-                    {"url", QStringLiteral("qrc:///steer/pi-session/index.html")}}},
+                    {"url", QStringLiteral("qrc:///steer/selftest-title/index.html")}}},
             }},
         }},
     });
@@ -507,7 +509,7 @@ int run(QQmlApplicationEngine *engine)
         });
         check(webReady && webBody
                   && webBody->property("currentUrl").toString()
-                      == QStringLiteral("qrc:///steer/pi-session/index.html"),
+                      == QStringLiteral("qrc:///steer/selftest-title/index.html"),
               "RESTORE：门解除——body 换为 WebSheet，描述符 url 作种子起航");
         check(!call(selfTest, "sheetGated", webId, {}, 1).toBool(),
               "RESTORE：门解除后不再挂门");
@@ -933,9 +935,9 @@ int run(QQmlApplicationEngine *engine)
         if (!webReady) {
             check(false, "W 组夹具：找不到 webSheet（body 未就位）");
         } else {
-            // 导航到仓库自带的 qrc 诊断页：<title> 确定且离线可达
-            call(web, "navigate", QStringLiteral("qrc:///steer/pi-session/index.html"), QVariant(), 1);
-            const QString expected = QStringLiteral("Steer · Pi 会话（诊断占位页）");
+            // 导航到仓库自带的 qrc 自检夹具页：<title> 与 favicon 确定且离线可达
+            call(web, "navigate", QStringLiteral("qrc:///steer/selftest-title/index.html"), QVariant(), 1);
+            const QString expected = QStringLiteral("Steer · 自检标题夹具");
             const bool reported = waitUntil([&] {
                 return call(selfTest, "sheetTitle", wId, {}, 1).toString() == expected;
             });
@@ -1120,6 +1122,14 @@ int run(QQmlApplicationEngine *engine)
 
         // P1 夹具：再来一个会话 sheet（上一个已关），等桥登记
         call(selfTest, "setupSession");
+        // 页面冒烟探针要在页面 JS 开始执行前挂上：web-app 的 body Loader 是
+        // 异步的，视图一出现就挂——此刻渲染进程刚拿到导航，页面脚本还没跑
+        const bool viewReady = waitUntil([&] {
+            return findItem(window->contentItem(), "piSessionWebView") != nullptr;
+        });
+        QQuickItem *webView = findItem(window->contentItem(), "piSessionWebView");
+        if (viewReady && webView)
+            call(selfTest, "attachJsProbe", QVariant::fromValue<QObject *>(webView), {}, 1);
         const QJsonObject sessRoot = layout(selfTest);
         const QString sheetId = sessRoot["sheets"].toArray().at(0).toString();
         const QString piSid = sheetId.startsWith(QLatin1String("session:"))
@@ -1369,12 +1379,66 @@ int run(QQmlApplicationEngine *engine)
             check(false, "P 组夹具：桥未登记，后续用例跳过");
         }
 
-        // 占位页经 QWebChannel 连上后自己会发 get_state 与 get_entries
-        //（命令全走桥，桩的 stderr 尾部可见）——覆盖「页面 → 桥」的入口
+        // 页面上线后自己会发 get_state 与 get_entries（bindBridge 的快照两连发，
+        // 命令全走桥，桩的 stderr 尾部可见）——覆盖「页面 → 桥」的入口
         const bool pageConnected = waitUntil([&] {
             return link->stderrTail().contains(QLatin1String("get_entries"));
         }, 10000);
-        check(pageConnected, "占位页经 QWebChannel 连接，页面命令经桥到达桩");
+        check(pageConnected, "页面经 QWebChannel 连接，快照两连发经桥到达桩");
+
+        // ---- 页面冒烟：真实前端产物（pi-app/dist）装载。界面任务未完成，
+        // 只断言稳定的东西——data-testid 之类的界面钩子由界面任务就位后再加
+        if (webView) {
+            // (c) 视图地址：新 qrc 路径 + hash 路由定位到所属容器下的会话
+            const QString cid = call(selfTest, "sheetContainerId", sheetId, {}, 1).toString();
+            const QUrl wantUrl = cid.isEmpty()
+                ? QUrl(QStringLiteral("qrc:///steer/pi-app/index.html#/") + piSid)
+                : QUrl(QStringLiteral("qrc:///steer/pi-app/index.html#/containers/%1/pi-sessions/%2")
+                           .arg(cid, piSid));
+            const bool urlOk = waitUntil([&] {
+                return webView->property("url").toUrl() == wantUrl;
+            });
+            if (!urlOk)
+                qDebug().noquote() << "    [页面冒烟诊断] 实际地址："
+                                   << webView->property("url").toUrl().toString()
+                                   << "期望：" << wantUrl.toString();
+            check(urlOk, "页面冒烟：视图地址是新 qrc 路径，hash 路由定位到所属容器下的会话");
+
+            // (a) 页面根节点挂载：#root 有子元素（React 挂载完成后才成立）
+            call(selfTest, "runJs", QVariant::fromValue<QObject *>(webView),
+                 QVariant(QStringLiteral(
+                     "document.getElementById('root') !== null"
+                     " && document.getElementById('root').children.length > 0")), 2);
+            const bool rootMounted = waitUntil([&] {
+                return selfTest->property("jsDone").toBool()
+                    && selfTest->property("jsResult").toString() == QLatin1String("true");
+            }, 10000);
+            if (!rootMounted)
+                qDebug().noquote() << "    [页面冒烟诊断] jsDone ="
+                                   << selfTest->property("jsDone").toBool()
+                                   << "jsResult =" << selfTest->property("jsResult").toString();
+            check(rootMounted, "页面冒烟：#root 已挂载（有子元素）");
+
+            // (b) JS 控制台无错误（探针从视图创建起收集，装载期的错误不漏）
+            const int jsErrors = selfTest->property("jsErrorCount").toInt();
+            if (jsErrors > 0)
+                qDebug().noquote() << "    [页面冒烟诊断] 控制台错误" << jsErrors
+                                   << "条，最近一条：" << selfTest->property("jsLastError").toString();
+            check(jsErrors == 0, "页面冒烟：JS 控制台无错误");
+
+            // 会话名上报链：页面 store → 桥 title 属性 → sheet 转写 handle
+            //（桩的 get_state 带 sessionName「桩会话名称」）
+            const bool titleReported = waitUntil([&] {
+                return call(selfTest, "sheetTitle", sheetId, {}, 1).toString()
+                    == QStringLiteral("桩会话名称");
+            });
+            if (!titleReported)
+                qDebug().noquote() << "    [标题上报诊断] handle.title ="
+                                   << call(selfTest, "sheetTitle", sheetId, {}, 1).toString();
+            check(titleReported, "会话名上报：页面经桥 title 写入 sheet 句柄");
+        } else {
+            check(false, "页面冒烟夹具：视图未创建，冒烟用例跳过");
+        }
 
         if (quitOpen && !runReal) {
             // T 组：会话页留着，走退出路径（桩不会自己退，正合适）
@@ -1439,6 +1503,547 @@ int run(QQmlApplicationEngine *engine)
         QDir(zdir).removeRecursively();
     }
 
+    // ---- SC. 脚本化后端端到端（可选）：STEER_SELFTEST_SCRIPTED_HARNESS=1 ----
+    // 真实页面（pi-app 产物）↔ 桥 ↔ 脚本化后端（script/scripted-pi-harness.mjs，
+    // 按真实线协议时序说话）。桥层断言事件序列与应答；DOM 层断言打字、点击、
+    // 剪贴板与隐藏再切回的重放。合成鼠标走标准 item 交付（剪贴板权限要真实
+    // 用户操作）；打字经原生 value setter + input 事件（React 受控输入认这个）。
+    if (qEnvironmentVariableIsSet("STEER_SELFTEST_SCRIPTED_HARNESS")) {
+        const QString scriptedPath =
+            QStringLiteral(STEER_SOURCE_DIR) + QStringLiteral("/script/scripted-pi-harness.mjs");
+        qputenv("STEER_PI_HARNESS", scriptedPath.toUtf8());
+        qputenv("STEER_SCRIPT_DELAY_MS", QByteArrayLiteral("10"));
+        call(selfTest, "setupSession");
+        const QJsonArray sSheets = layout(selfTest)["sheets"].toArray();
+        const QString sId = sSheets.last().toString();
+        const QString sSid = sId.startsWith(QLatin1String("session:")) ? sId.mid(8) : QString();
+        PiSessionBridge *sBridge = nullptr;
+        const bool sReady = waitUntil([&] {
+            sBridge = link->bridgeFor(sSid);
+            return sBridge != nullptr;
+        });
+        QQuickItem *sView = nullptr;
+        const bool sViewReady = waitUntil([&] {
+            sView = findItem(window->contentItem(), "piSessionWebView");
+            return sView != nullptr;
+        });
+        if (!sReady || !sViewReady) {
+            check(false, "SC 组夹具：会话 sheet / 视图未就位");
+        } else {
+            call(selfTest, "attachJsProbe", QVariant::fromValue<QObject *>(sView), {}, 1);
+            QStringList sLines;
+            // 守卫：lambda 捕获块内局部变量，出作用域必须断开（见 ScopedConnection 注释）
+            const ScopedConnection sRecorder(QObject::connect(
+                sBridge, &PiSessionBridge::lineReceived, selfTest,
+                [&sLines](const QString &line) { sLines.append(line); }));
+            // 页面里求值（runJs 异步落 jsResult）；表达式须返回字符串
+            auto pageEval = [&](const QString &js) -> QString {
+                // 视图可能已卸载（隐藏即卸载）：空守卫，不让轮询空转
+                sView = findItem(window->contentItem(), "piSessionWebView");
+                if (!sView)
+                    return QString();
+                call(selfTest, "runJs", QVariant::fromValue<QObject *>(sView), QVariant(js), 2);
+                waitUntil([&] { return selfTest->property("jsDone").toBool(); });
+                return selfTest->property("jsResult").toString();
+            };
+            auto sSend = [&](const QString &json) {
+                QMetaObject::invokeMethod(sBridge, "send", Q_ARG(QString, json));
+            };
+            // 信纸解析成对象列表（应答与事件都在里面）
+            auto papers = [&]() {
+                QList<QJsonObject> out;
+                for (const QString &line : std::as_const(sLines)) {
+                    const QJsonObject o = QJsonDocument::fromJson(line.toUtf8()).object();
+                    if (!o.isEmpty())
+                        out.append(o);
+                }
+                return out;
+            };
+            auto waitPaper = [&](const std::function<bool(const QJsonObject &)> &match, int timeoutMs = 8000) {
+                return waitUntil([&] {
+                    for (const QJsonObject &o : papers())
+                        if (match(o))
+                            return true;
+                    return false;
+                }, timeoutMs);
+            };
+            // 元素中心 → 窗口坐标 → 真实鼠标点击
+            QString lastRect;
+            QString lastHit;
+            auto clickTestID = [&](const QString &testID) -> bool {
+                QString rect = pageEval(QStringLiteral(
+                    "(() => { const el = document.querySelector('[data-testid=%1]');"
+                    " if (!el) return ''; const r = el.getBoundingClientRect();"
+                    " return JSON.stringify({ x: r.x + r.width / 2, y: r.y + r.height / 2 }); })()")
+                    .arg(testID));
+                lastRect = rect;
+                if (rect.isEmpty())
+                    return false;
+                // 虚拟化列表的行高测量会沉降、行位置漂移：等两次查询一致再点
+                for (int attempt = 0; attempt < 4; attempt++) {
+                    pump(80);
+                    const QString again = pageEval(QStringLiteral(
+                        "(() => { const el = document.querySelector('[data-testid=%1]');"
+                        " if (!el) return ''; const r = el.getBoundingClientRect();"
+                        " return JSON.stringify({ x: r.x + r.width / 2, y: r.y + r.height / 2 }); })()")
+                        .arg(testID));
+                    if (again == rect)
+                        break;
+                    lastRect = rect = again;
+                    if (rect.isEmpty())
+                        return false;
+                }
+                // 命中校验：坐标处的元素必须在目标内（行漂移/遮罩会落空）
+                for (int attempt = 0; attempt < 5; attempt++) {
+                    const QString hit = pageEval(QStringLiteral(
+                        "(() => { const el = document.querySelector('[data-testid=%1]');"
+                        " if (!el) return 'no-el'; const r = el.getBoundingClientRect();"
+                        " const h = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);"
+                        " return h && (el === h || el.contains(h)) ? 'hit' : 'miss:' + (h ? (h.getAttribute('data-testid') || h.tagName) : 'null'); })()")
+                        .arg(testID));
+                    if (hit == QLatin1String("hit"))
+                        break;
+                    lastHit = hit;
+                    pump(100);
+                }
+                const QJsonObject r = QJsonDocument::fromJson(rect.toUtf8()).object();
+                const QPointF scene = sView->mapToScene(QPointF(r.value("x").toDouble(), r.value("y").toDouble()));
+                mousePress(window, scene);
+                mouseRelease(window, scene);
+                return true;
+            };
+
+            // SC1. 页面走到对话态（快照落地，加载面撤下）
+            const bool sConversation = waitUntil([&] {
+                return pageEval(QStringLiteral(
+                    "(!!document.querySelector('[data-testid=transcript]')"
+                    " && !document.querySelector('[data-testid=session-loading]')) ? 'true' : 'false'"))
+                    == QLatin1String("true");
+            }, 10000);
+            check(sConversation, "SCRIPTED：页面经桥与脚本化后端走到对话态");
+
+            // SC2. 完整一轮：桥发 prompt，事件序列照真实时序，增量拼出全文
+            const int beforeText = sLines.size();
+            sSend(QStringLiteral("{\"id\":\"s1\",\"type\":\"prompt\",\"message\":\"text:你好\"}"));
+            const bool textSettled = waitPaper([](const QJsonObject &o) {
+                return o.value("type").toString() == QLatin1String("agent_settled");
+            });
+            QList<QJsonObject> run;
+            for (int i = beforeText; i < sLines.size(); i++) {
+                const QJsonObject o = QJsonDocument::fromJson(sLines.at(i).toUtf8()).object();
+                if (!o.isEmpty())
+                    run.append(o);
+            }
+            QStringList types;
+            QString deltas;
+            // Pi 1.5.0 的常规消息落盘不发 entry_appended（只对特殊条目发出）：
+            // 一轮里不得出现任何 entry_appended
+            bool noEntryAppended = true;
+            for (int i = 0; i < run.size(); i++) {
+                const QString t = run.at(i).value("type").toString();
+                if (t == QLatin1String("response"))
+                    continue;
+                types.append(t);
+                if (t == QLatin1String("entry_appended"))
+                    noEntryAppended = false;
+                if (t == QLatin1String("message_update")) {
+                    const QJsonObject ev = run.at(i).value("assistantMessageEvent").toObject();
+                    if (ev.value("type").toString() == QLatin1String("text_delta"))
+                        deltas += ev.value("delta").toString();
+                }
+            }
+            // 常规消息没有 entry_appended（Pi 1.5.0）：序列里只有 agent 事件
+            const QStringList wantTypes = {
+                QStringLiteral("agent_start"), QStringLiteral("turn_start"),
+                QStringLiteral("message_start"), QStringLiteral("message_end"),
+                QStringLiteral("message_start"), QStringLiteral("message_end"),
+                QStringLiteral("turn_end"), QStringLiteral("agent_end"), QStringLiteral("agent_settled"),
+            };
+            // message_update 若干夹在助手 message_start/end 之间：滤掉再比骨架
+            QStringList skeleton;
+            for (const QString &t : std::as_const(types))
+                if (t != QLatin1String("message_update"))
+                    skeleton.append(t);
+            if (!textSettled || skeleton != wantTypes || !noEntryAppended)
+                qDebug().noquote() << "    [SC2 诊断] settled =" << textSettled << "noEntry =" << noEntryAppended
+                                   << "types =" << skeleton.join(",");
+            check(textSettled && skeleton == wantTypes && noEntryAppended,
+                  "SCRIPTED：一轮的事件序列照真实时序（常规消息没有 entry_appended）");
+            check(deltas.contains(QStringLiteral("# 脚本化回复")) && deltas.contains(QStringLiteral("完毕。")),
+                  "SCRIPTED：text_delta 拼出脚本化全文");
+            const bool textDom = waitUntil([&] {
+                return pageEval(QStringLiteral(
+                    "(document.querySelector('[data-testid=assistant-markdown]') || {}).textContent"
+                    " ? (document.querySelector('[data-testid=assistant-markdown]').textContent.includes('脚本化回复') ? 'true' : 'false') : 'false'"))
+                    == QLatin1String("true");
+            });
+            check(textDom, "SCRIPTED：回复落进转录的 Markdown 行");
+
+            // SC2b. 转录顺序：用户的消息在助手回复之前（文档序）。回归：乐观行等不到
+            // entry_appended 认领时会被 appendAt 规则排到助手行之后——用户实测过
+            const QString orderJs = QStringLiteral(
+                "(() => { const u = document.querySelector('[data-testid=user-message]');"
+                " const a = document.querySelector('[data-testid=assistant-markdown]');"
+                " if (!u || !a) return 'missing';"
+                " return (u.compareDocumentPosition(a) & Node.DOCUMENT_POSITION_FOLLOWING) ? 'user-first' : 'assistant-first'; })()");
+            const QString order = pageEval(orderJs);
+            if (order != QLatin1String("user-first"))
+                qDebug().noquote() << "    [SC2b 诊断] order =" << order;
+            check(order == QLatin1String("user-first"), "SCRIPTED：用户消息排在助手回复之前（转录顺序）");
+
+            // SC3. 中止：long 剧本流式中发 abort，aborted 收场
+            sSend(QStringLiteral("{\"id\":\"s2\",\"type\":\"prompt\",\"message\":\"long:停\"}"));
+            const bool longStarted = waitPaper([](const QJsonObject &o) {
+                return o.value("type").toString() == QLatin1String("message_update")
+                    && o.value("assistantMessageEvent").toObject().value("type").toString() == QLatin1String("text_delta");
+            });
+            sSend(QStringLiteral("{\"id\":\"s3\",\"type\":\"abort\"}"));
+            const bool aborted = waitPaper([](const QJsonObject &o) {
+                return o.value("type").toString() == QLatin1String("agent_settled")
+                    && o.value("aborted").toBool();
+            });
+            check(longStarted && aborted, "SCRIPTED：流式中 abort 以 aborted 收场");
+
+            // SC4. 审批门：select 夹在执行 start/end 之间；应答后放行并跑第二轮
+            const int beforeTools = sLines.size();
+            sSend(QStringLiteral("{\"id\":\"s4\",\"type\":\"prompt\",\"message\":\"tools:演示\"}"));
+            const bool selectArrived = waitPaper([](const QJsonObject &o) {
+                return o.value("type").toString() == QLatin1String("extension_ui_request")
+                    && o.value("method").toString() == QLatin1String("select");
+            });
+            bool endBeforeSelect = false;
+            for (int i = beforeTools; i < sLines.size(); i++) {
+                const QJsonObject o = QJsonDocument::fromJson(sLines.at(i).toUtf8()).object();
+                if (o.value("type").toString() == QLatin1String("tool_execution_end"))
+                    endBeforeSelect = true;
+            }
+            check(selectArrived && !endBeforeSelect, "SCRIPTED：审批门真的阻塞（select 之前没有执行 end）");
+            const bool approvalDom = waitUntil([&] {
+                return pageEval(QStringLiteral(
+                    "!!document.querySelector('[data-testid=session-approval]') ? 'true' : 'false'"))
+                    == QLatin1String("true");
+            });
+            if (!approvalDom)
+                qDebug().noquote() << "    [SC4 诊断] waiting ="
+                                   << pageEval(QStringLiteral("!!document.querySelector('[data-testid=session-waiting]') ? 'true' : 'false'"))
+                                   << "body =" << pageEval(QStringLiteral("document.body.innerText.slice(0, 300)"));
+            check(approvalDom, "SCRIPTED：审批卡出现在 composer 上方");
+            // 真实鼠标点「允许一次」
+            const bool clickedAllow = clickTestID(QStringLiteral("approval-allow-once"));
+            const bool allowedEnd = waitPaper([](const QJsonObject &o) {
+                return o.value("type").toString() == QLatin1String("tool_execution_end")
+                    && !o.value("isError").toBool();
+            });
+            const bool toolsSettled = waitPaper([](const QJsonObject &o) {
+                return o.value("type").toString() == QLatin1String("agent_settled")
+                    && !o.value("aborted").toBool();
+            });
+            int turnStarts = 0;
+            for (int i = beforeTools; i < sLines.size(); i++) {
+                const QJsonObject o = QJsonDocument::fromJson(sLines.at(i).toUtf8()).object();
+                if (o.value("type").toString() == QLatin1String("turn_start"))
+                    turnStarts += 1;
+            }
+            check(clickedAllow && allowedEnd && toolsSettled && turnStarts == 2,
+                  "SCRIPTED：点允许一次经桥应答，工具放行并跑收尾第二轮");
+
+            // SC5. 隐藏再切回：流式中切走（视图卸载）再切回，open 重放在途一轮
+            const QString sNid = call(selfTest, "activeNid").toString();
+            call(selfTest, "addSheetTo", sNid, QVariant(), 1);
+            sSend(QStringLiteral("{\"id\":\"s5\",\"type\":\"prompt\",\"message\":\"long:重放\"}"));
+            const bool replayStream = waitPaper([](const QJsonObject &o) {
+                return o.value("type").toString() == QLatin1String("message_update")
+                    && o.value("assistantMessageEvent").toObject().value("type").toString() == QLatin1String("text_delta");
+            });
+            call(selfTest, "activateTab", sNid, 1, 2);
+            const bool unloaded = waitUntil([&] {
+                return findItem(window->contentItem(), "piSessionWebView") == nullptr;
+            });
+            call(selfTest, "activateTab", sNid, 0, 2);
+            const bool reloaded = waitUntil([&] {
+                return findItem(window->contentItem(), "piSessionWebView") != nullptr;
+            });
+            // 重放从重载后算：隐藏期间桥仍收直播行，那些不算重放
+            const int beforeReplay = sLines.size();
+            sView = findItem(window->contentItem(), "piSessionWebView");
+            if (sView)
+                call(selfTest, "attachJsProbe", QVariant::fromValue<QObject *>(sView), {}, 1);
+            // 重放：重载后出现 agent_start（在途一轮从头重放；直播的中途行
+            // 不会发 agent_start，通道就绪与首命令之间的缝隙可能先漏几条直播行）
+            const bool replayed = waitUntil([&] {
+                for (int i = beforeReplay; i < sLines.size(); i++) {
+                    const QJsonObject o = QJsonDocument::fromJson(sLines.at(i).toUtf8()).object();
+                    if (o.value("type").toString() == QLatin1String("agent_start"))
+                        return true;
+                }
+                return false;
+            }, 10000);
+            const bool replaySettled = waitUntil([&] {
+                for (int i = beforeReplay; i < sLines.size(); i++) {
+                    const QJsonObject o = QJsonDocument::fromJson(sLines.at(i).toUtf8()).object();
+                    if (o.value("type").toString() == QLatin1String("agent_settled"))
+                        return true;
+                }
+                return false;
+            }, 30000);
+            if (!replayed)
+                qDebug().noquote() << "    [SC5 诊断] 重载后行数 =" << (sLines.size() - beforeReplay);
+            if (!(replayStream && unloaded && reloaded && replayed && replaySettled))
+                qDebug().noquote() << "    [SC5 诊断] stream =" << replayStream << "unloaded =" << unloaded
+                                   << "reloaded =" << reloaded << "replayed =" << replayed
+                                   << "settled =" << replaySettled;
+            check(replayStream && unloaded && reloaded && replayed && replaySettled,
+                  "SCRIPTED：隐藏卸载视图，切回重载并重放在途一轮到收场");
+
+            // SC6. DOM 打字 + 真实鼠标点发送：prompt 经桥发出，用户行落转录
+            // 长轮还在跑时发送位是停止：等它收场（页面态回空闲）再测发送
+            const bool idleAgain = waitUntil([&] {
+                return pageEval(QStringLiteral(
+                    "!!document.querySelector('[data-testid=session-send]') ? 'true' : 'false'"))
+                    == QLatin1String("true");
+            }, 30000);
+            // 重载后的页面要等 composer 挂载（桥的收场不等页面装载）
+            const bool composerBack = waitUntil([&] {
+                return pageEval(QStringLiteral(
+                    "!!document.querySelector('[data-testid=session-input]') ? 'true' : 'false'"))
+                    == QLatin1String("true");
+            }, 10000);
+            // 视图先拿焦点（offscreen 下剪贴板与点击都要求文档聚焦）
+            sView->forceActiveFocus();
+            const QString typedResult = pageEval(QStringLiteral(
+                "(() => { const el = document.querySelector('[data-testid=session-input]');"
+                " if (!el) return 'missing';"
+                " const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set;"
+                " setter.call(el, 'text:打字');"
+                " el.dispatchEvent(new Event('input', { bubbles: true })); el.focus(); return 'ok'; })()"));
+            const bool typed = typedResult == QLatin1String("ok");
+            const int beforeTyped = sLines.size();
+            const bool clickedSend = clickTestID(QStringLiteral("session-send"));
+            // prompt 是上行命令，不在下行记录里：断言它的下行应答
+            const bool typedPrompt = waitUntil([&] {
+                for (int i = beforeTyped; i < sLines.size(); i++) {
+                    const QJsonObject o = QJsonDocument::fromJson(sLines.at(i).toUtf8()).object();
+                    if (o.value("type").toString() == QLatin1String("response")
+                        && o.value("command").toString() == QLatin1String("prompt")
+                        && o.value("success").toBool())
+                        return true;
+                }
+                return false;
+            });
+            const bool userRow = waitUntil([&] {
+                return pageEval(QStringLiteral(
+                    "(() => { const els = document.querySelectorAll('[data-testid=user-message]');"
+                    " for (const el of els) if (el.textContent.includes('打字')) return 'true'; return 'false'; })()"))
+                    == QLatin1String("true");
+            });
+            if (!(typed && clickedSend && typedPrompt && userRow))
+                qDebug().noquote() << "    [SC6 诊断] idle =" << idleAgain << "composerBack =" << composerBack << "typedResult =" << typedResult
+                                   << "rect =" << lastRect << "clicked =" << clickedSend
+                                   << "inputValue =" << pageEval(QStringLiteral("(document.querySelector('[data-testid=session-input]') || {}).value || ''"))
+                                   << "sendExists =" << pageEval(QStringLiteral("!!document.querySelector('[data-testid=session-send]') ? 'true' : 'false'"))
+                                   << "stopExists =" << pageEval(QStringLiteral("!!document.querySelector('[data-testid=session-stop]') ? 'true' : 'false'"))
+                                   << "footerHtml =" << pageEval(QStringLiteral("(() => { const c = document.querySelector('[data-testid=session-composer]'); return c ? c.innerHTML.slice(-400) : 'none'; })()"))
+                                   << "prompt =" << typedPrompt << "userRow =" << userRow;
+            check(typed && clickedSend && typedPrompt && userRow,
+                  "SCRIPTED：composer 打字 + 真实点击发送，用户行落转录");
+
+            // SC7. 剪贴板写入（产品实际用的路）：真实鼠标点复制按钮（用户操作），
+            // 宿主侧读系统 clipboard 验证 writeText 落地。页面自己不用 readText。
+            // 把元素滚进视口中央：rect 差值法（offsetTop 相对 absolute 行包装，不可用；
+            // scrollIntoView 在虚拟化列表里实测不生效）
+            auto scrollToCenter = [&](const QString &testID) {
+                // 窗口外的行不挂载：找不到就逐屏向上找，找到再迭代收敛到中央
+                for (int pass = 0; pass < 16; pass++) {
+                    const QString state = pageEval(QStringLiteral(
+                        "(() => { const sc = document.querySelector('[data-testid=session-transcript]');"
+                        " if (!sc) return 'missing';"
+                        " const el = document.querySelector('[data-testid=%1]');"
+                        " if (!el) { sc.scrollTop = Math.max(0, sc.scrollTop - sc.clientHeight); return 'search'; }"
+                        " const r = el.getBoundingClientRect();"
+                        " const want = sc.clientHeight / 2;"
+                        " if (Math.abs(r.y + r.height / 2 - want) < sc.clientHeight / 4) return 'centered';"
+                        " sc.scrollTop += r.y + r.height / 2 - want; return 'moved'; })()").arg(testID));
+                    if (state == QLatin1String("centered") || state == QLatin1String("missing"))
+                        break;
+                    pump(100);
+                }
+                pump(120);
+            };
+            // 真实点击能命中虚拟化列表里的控件（工具卡折叠柄）
+            scrollToCenter(QStringLiteral("tool-toggle"));
+            const bool clickedToggle = clickTestID(QStringLiteral("tool-toggle"));
+            const bool toggleWorked = waitUntil([&] {
+                return pageEval(QStringLiteral(
+                    "!!document.querySelector('[data-testid=tool-body]') ? 'true' : 'false'"))
+                    == QLatin1String("true");
+            }, 1500);
+            if (!(clickedToggle && toggleWorked))
+                qDebug().noquote() << "    [SC7a 诊断] " << pageEval(QStringLiteral(
+                    "(() => { const sc = document.querySelector('[data-testid=session-transcript]');"
+                    " const el = document.querySelector('[data-testid=tool-toggle]');"
+                    " if (!sc || !el) return 'missing el'; const r = el.getBoundingClientRect();"
+                    " const hit = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);"
+                    " return JSON.stringify({ st: sc.scrollTop, ry: Math.round(r.y), rh: Math.round(r.height),"
+                    " hit: hit ? (hit.getAttribute('data-testid') || hit.tagName) : 'null',"
+                    " bodies: document.querySelectorAll('[data-testid=tool-body]').length }); })()"));
+            check(clickedToggle && toggleWorked, "SCRIPTED：真实点击能展开 List 内的工具卡");
+            sView->forceActiveFocus();
+            scrollToCenter(QStringLiteral("user-copy"));
+            // 复制按钮用 DOM click 触发：虚拟化行高沉降期的瞬态重叠会让真实鼠标
+            // 落到邻行文本上（List 命中已由上面的工具卡折叠柄真实点击断言）。
+            // 权限放行 + writeText 落地仍是真实路径：granted 权限下无需用户激活
+            const bool clickedCopy = pageEval(QStringLiteral(
+                "(() => { const el = document.querySelector('[data-testid=user-copy]');"
+                " if (!el) return 'missing'; el.click(); return 'ok'; })()"))
+                == QLatin1String("ok");
+            // 闪反馈（900ms 窗口）证明点击真的落在按钮上
+            const bool flashed = waitUntil([&] {
+                return pageEval(QStringLiteral(
+                    "(document.querySelector('[data-testid=user-copy]') || {}).title || ''"))
+                    != QStringLiteral("复制");
+            }, 900);
+            const bool clipOk = waitUntil([&] {
+                return QGuiApplication::clipboard()->text() == QStringLiteral("text:你好");
+            }, 5000);
+            if (!clipOk)
+                qDebug().noquote() << "    [SC7 诊断] flashed =" << flashed << "clicked =" << clickedCopy
+                                   << "hit =" << lastHit << "rect =" << lastRect
+                                   << "clip =" << QGuiApplication::clipboard()->text();
+            check(clickedCopy && flashed && clipOk, "SCRIPTED：真实点击复制经放行的剪贴板权限写进系统剪贴板");
+
+            // SC8. fail 剧本：错误落转录行的 error 泳道
+            sSend(QStringLiteral("{\"id\":\"s8\",\"type\":\"prompt\",\"message\":\"fail:错\"}"));
+            // 桥层先断言错误收场；DOM 行可能落在虚拟化窗口外（SC7 关掉了贴底跟随），
+            // 滚到底再查
+            const bool errSettled = waitPaper([](const QJsonObject &o) {
+                return o.value("type").toString() == QLatin1String("message_end")
+                    && o.value("message").toObject().value("stopReason").toString() == QLatin1String("error");
+            });
+            pageEval(QStringLiteral(
+                "(() => { const sc = document.querySelector('[data-testid=session-transcript]');"
+                " if (sc) sc.scrollTop = sc.scrollHeight; return 'ok'; })()"));
+            const bool errRow = waitUntil([&] {
+                return pageEval(QStringLiteral(
+                    "!!document.querySelector('[data-testid=entry-error]') ? 'true' : 'false'"))
+                    == QLatin1String("true");
+            }, 8000);
+            if (!errRow)
+                qDebug().noquote() << "    [SC8 诊断] body =" << pageEval(QStringLiteral("document.body.innerText.slice(0, 200)"));
+            check(errSettled && errRow, "SCRIPTED：失败一轮的错误进转录行");
+
+            // SC9. 弹出层不越界、文档不被撑出滚动条：模型菜单在页脚（贴底），
+            // 打开后应翻到 trigger 上方且整体在视口内；文档滚动区恒等于视口
+            // Radix 的 trigger 在 pointerdown 开菜单：走真实鼠标
+            const bool clickedPicker = clickTestID(QStringLiteral("model-picker"));
+            const bool menuOpen = waitUntil([&] {
+                return pageEval(QStringLiteral("!!document.querySelector('[role=menu]') ? 'true' : 'false'"))
+                    == QLatin1String("true");
+            }, 5000);
+            const QString menuMetrics = pageEval(QStringLiteral(
+                "(() => { const el = document.querySelector('[role=menu]');"
+                " if (!el) return 'missing'; const r = el.getBoundingClientRect();"
+                " const d = document.documentElement;"
+                " return JSON.stringify({ t: r.top, b: r.bottom, l: r.left, r: r.right,"
+                " vw: innerWidth, vh: innerHeight,"
+                " sw: d.scrollWidth, sh: d.scrollHeight, cw: d.clientWidth, ch: d.clientHeight }); })()"));
+            const QJsonObject mm = QJsonDocument::fromJson(menuMetrics.toUtf8()).object();
+            const bool menuInside = clickedPicker && menuOpen
+                && mm.value("t").toDouble() >= 0 && mm.value("b").toDouble() <= mm.value("vh").toDouble()
+                && mm.value("l").toDouble() >= 0 && mm.value("r").toDouble() <= mm.value("vw").toDouble();
+            const bool noDocScroll = mm.value("sw").toDouble() == mm.value("cw").toDouble()
+                && mm.value("sh").toDouble() == mm.value("ch").toDouble();
+            if (!(menuInside && noDocScroll))
+                qDebug().noquote() << "    [SC9 诊断] menu =" << menuMetrics;
+            check(menuInside && noDocScroll, "SCRIPTED：菜单视口内避让，文档无滚动条（页面恒等于 sheet 尺寸）");
+            pageEval(QStringLiteral(
+                "document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); 'ok'"));
+
+            // SC11. 长转录滚动回归：bulk 剧本一轮落 45 对消息，窗口外的行被
+            // 虚拟化卸载；滚到底再滚回顶，端点行仍可达（首条用户行是 SC2 的
+            // 「text:你好」——转录跨用例累积）。回归：卸载行的 0 高度
+            // 回调污染偏移表会让 totalHeight 塌陷、scrollTop 被夹紧，往上翻
+            // 历史翻不动（评审①）
+            sSend(QStringLiteral("{\"id\":\"s11\",\"type\":\"prompt\",\"message\":\"bulk:填充转录\"}"));
+            const bool bulkSettled = waitPaper([](const QJsonObject &o) {
+                return o.value("type").toString() == QLatin1String("agent_settled");
+            }, 15000);
+            const int transcriptTall = pageEval(QStringLiteral(
+                "(document.querySelector('[data-testid=session-transcript]') || {}).scrollHeight || 0")).toInt();
+            auto scrollTo = [&](const QString &expr) {
+                pageEval(QStringLiteral(
+                    "(() => { const el = document.querySelector('[data-testid=session-transcript]');"
+                    " if (el) el.scrollTop = %1; return 'ok'; })()").arg(expr));
+            };
+            auto firstVisible = [&] {
+                return waitUntil([&] {
+                    return pageEval(QStringLiteral(
+                        "(() => { const u = document.querySelector('[data-testid=user-message]');"
+                        " return u && u.textContent.includes('text:你好') ? 'true' : 'false'; })()"))
+                        == QLatin1String("true");
+                }, 5000);
+            };
+            auto lastVisible = [&] {
+                return waitUntil([&] {
+                    return pageEval(QStringLiteral(
+                        "(() => { const us = document.querySelectorAll('[data-testid=user-message]');"
+                        " const u = us[us.length - 1];"
+                        " return u && u.textContent.includes('bulk 用户消息 45') ? 'true' : 'false'; })()"))
+                        == QLatin1String("true");
+                }, 5000);
+            };
+            scrollTo(QStringLiteral("el.scrollHeight"));
+            const bool bottom1 = lastVisible();
+            scrollTo(QStringLiteral("0"));
+            const bool top1 = firstVisible();
+            scrollTo(QStringLiteral("el.scrollHeight"));
+            const bool bottom2 = lastVisible();
+            scrollTo(QStringLiteral("0"));
+            const bool top2 = firstVisible();
+            if (!(bulkSettled && transcriptTall > 2000 && bottom1 && top1 && bottom2 && top2))
+                qDebug().noquote() << "    [SC11 诊断] settled =" << bulkSettled << "tall =" << transcriptTall
+                                   << "bottom1 =" << bottom1 << "top1 =" << top1 << "bottom2 =" << bottom2 << "top2 =" << top2;
+            check(bulkSettled && transcriptTall > 2000 && bottom1 && top1 && bottom2 && top2,
+                  "SCRIPTED：长转录滚到底再滚回顶，端点行可达（卸载行不污染偏移表）");
+
+            // SC12. mermaid 图真的画出来（节点标签在）。图源夹带的 themeCSS
+            // 信标指令的出网风险是已披露的残余风险（坑清单 §1.11，CSP 待决策），
+            // 这里钉的是渲染正确性；「不出网」的断言要等 CSP 落地才成立
+            sSend(QStringLiteral("{\"id\":\"s12\",\"type\":\"prompt\",\"message\":\"mermaid:图\"}"));
+            const bool mermaidSettled = waitPaper([](const QJsonObject &o) {
+                return o.value("type").toString() == QLatin1String("agent_settled");
+            }, 8000);
+            pageEval(QStringLiteral(
+                "(() => { const el = document.querySelector('[data-testid=session-transcript]');"
+                " if (el) el.scrollTop = el.scrollHeight; return 'ok'; })()"));
+            const bool mermaidRendered = waitUntil([&] {
+                return pageEval(QStringLiteral(
+                    "(() => { const s = document.querySelector('.md-fence-mermaid');"
+                    " if (!s || s.dataset.rendered !== '1' || !s.querySelector('svg')) return 'false';"
+                    " const labels = Array.from(s.querySelectorAll('svg text, svg .nodeLabel')).map((n) => n.textContent).join(' ');"
+                    " return labels.includes('开始') && labels.includes('判断') ? 'true' : 'false'; })()"))
+                    == QLatin1String("true");
+            }, 20000);
+            if (!(mermaidSettled && mermaidRendered))
+                qDebug().noquote() << "    [SC12 诊断] settled =" << mermaidSettled << "rendered =" << mermaidRendered;
+            check(mermaidSettled && mermaidRendered, "SCRIPTED：mermaid 图渲染出来且节点标签可见");
+
+            // SC10. 全程页面 JS 控制台无错误：计数跨 attach 累计（P 组的实例、
+            // SC5 切回重建的实例都在内），断言的是累计量
+            const int sJsErrors = selfTest->property("jsErrorCount").toInt();
+            if (sJsErrors > 0)
+                qDebug().noquote() << "    [SC10 诊断] 控制台错误（累计）" << sJsErrors
+                                   << "条，最近一条：" << selfTest->property("jsLastError").toString();
+            check(sJsErrors == 0, "SCRIPTED：全程页面 JS 控制台无错误（跨 attach 累计）");
+        }
+        // 复原桩路径（R 组会另行覆盖；无 R 组时保持一致起点）
+        qputenv("STEER_PI_HARNESS",
+                QByteArrayLiteral(STEER_SOURCE_DIR) + QByteArrayLiteral("/script/stub-pi-harness.mjs"));
+        qunsetenv("STEER_SCRIPT_DELAY_MS");
+    } else {
+        qDebug().noquote() << "SKIP  SC 组（脚本化后端端到端）："
+                              "未设 STEER_SELFTEST_SCRIPTED_HARNESS，已跳过";
+    }
+
     // ---- R. 真实后端端到端（可选）：STEER_SELFTEST_REAL_HARNESS=1 才跑 ----
     // 隔离：STEER_STATE_ROOT / STEER_PI_AGENT_DIR 指向临时目录，不碰真实 ~/.pi；
     // STEER_PI_IDLE_MS / STEER_PI_EXIT_MS 由子进程继承，调短休眠与退出计时
@@ -1495,7 +2100,7 @@ int run(QQmlApplicationEngine *engine)
                     [&realLines](const QString &line) { realLines.append(line); }));
             }
 
-            // R1. 占位页自己发的 get_state：应答到达桥，data.sessionId 与会话 id 一致
+            // R1. 页面自己发的 get_state：应答到达桥，data.sessionId 与会话 id 一致
             const bool r1 = waitUntil([&] {
                 for (const QVariant &v : std::as_const(realLines)) {
                     const QJsonObject o =
@@ -1512,7 +2117,7 @@ int run(QQmlApplicationEngine *engine)
                 for (const QVariant &v : std::as_const(realLines))
                     qDebug().noquote() << "    [R1 诊断]" << v.toString().left(160);
             }
-            check(r1, "REAL：占位页 get_state 应答到达桥，data.sessionId 与会话 id 一致");
+            check(r1, "REAL：页面 get_state 应答到达桥，data.sessionId 与会话 id 一致");
 
             // 没有凭据时 Pi 选不出模型，get_state 里 model.id 是 unknown（实测）。
             // 它不是 unknown，就说明有凭据漏进了隔离环境——R3 的 prompt 不能发

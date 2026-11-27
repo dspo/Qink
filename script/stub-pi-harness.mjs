@@ -4,7 +4,8 @@
 //   - 一行一帧，UTF-8，「路由 + 空格 + JSON」；日志走 stderr；stdout 只有协议；
 //   - 控制路由 /process：应答 hello / open / close；
 //   - 会话路由 /sessions/<id>：回一条 Pi 形状的成功应答（原样带回信纸里的
-//     id 与 type），并额外发一条带前缀的事件行；
+//     id 与 type；页面自己发的读取命令回一个空的就绪会话，见 stubData），
+//     并额外发一条带前缀的事件行；
 //   - 收到信纸 {"type":"_stub_unknown_route"} 时故意发一条 /sessions/nope 的行，
 //     用于验证宿主对未知 id 的行只告警丢弃、不失步；
 //   - stdin 结束即退出码 0。
@@ -113,10 +114,54 @@ function handle(route, paper) {
     type: "response",
     command: msg.type,
     success: true,
-    data: { stub: true, disposition: "consumed" },
+    data: stubData(id, msg.type),
   });
   // 额外一条事件行，验证宿主对无 id 字段的事件行也能按信封投递
   emit(routeOut, { type: "agent_start", stub: true });
+}
+
+// 命令的 data。页面连上通道后自己发的读取命令（快照两连发、档位、命令清单）
+// 回 Pi 形状的最小应答——一个空的就绪会话——页面才走得到就绪态：前端把形状
+// 不对的应答按失败处理（落中断面），不会将就。其余命令回通用的桩应答。
+function stubData(sessionId, type) {
+  switch (type) {
+    case "get_state":
+      return {
+        model: {
+          id: "stub-model",
+          name: "Stub Model",
+          api: "stub",
+          provider: "stub",
+          baseUrl: "https://stub.invalid",
+          input: ["text"],
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+          contextWindow: 0,
+          maxTokens: 0,
+          reasoning: false,
+        },
+        thinkingLevel: "off",
+        isStreaming: false,
+        isCompacting: false,
+        steeringMode: "all",
+        followUpMode: "all",
+        sessionId,
+        // 会话名：页面经桥的 title 属性上报给页签句柄（自检 P 组断言这条链）
+        sessionName: "桩会话名称",
+        autoCompactionEnabled: true,
+        messageCount: 0,
+        pendingMessageCount: 0,
+      };
+    case "get_entries":
+      return { entries: [], leafId: null };
+    case "get_available_models":
+      return { models: [] };
+    case "get_available_thinking_levels":
+      return { levels: ["off"] };
+    case "get_commands":
+      return { commands: [] };
+    default:
+      return { stub: true, disposition: "consumed" };
+  }
 }
 
 process.stdin.on("data", (chunk) => {

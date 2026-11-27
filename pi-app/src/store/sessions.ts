@@ -1,0 +1,1018 @@
+/**
+ * 会话 store：把 Pi 的线上消息归约成  的会话视图（sessions.ts 里
+ * viewFor 返回的形状），composer / 转录列表照它的字段读。Store 是投影，
+ * 权威在后端和会话文件；启动顺序按 protocol.md §5——连上通道后发
+ * get_state 与 get_entries 取快照，转录行以 agent 事件为准（message_end
+ * 即定稿），快照经 mergeSnapshot 与实时层按身份键合并。
+ *
+ * 一个页面一座桥，桥就是地址（路由参数只是装饰）：绑定桥的 sessionId
+ * 即视图的键。页面发的、收的都是纯 Pi JSON。
+ */
+import { batch, effect, signal } from "@preact/signals-core";
+import type {
+  JsonAgentSessionEvent,
+  RpcCommand,
+  RpcExtensionUIRequest,
+  RpcExtensionUIResponse,
+  RpcResponse,
+  RpcSessionState,
+  RpcSlashCommand,
+} from "@steer/pi-contracts";
+import { connectSessionBridge } from "../bridge/qwebchannel";
+import type { SessionBridge } from "../bridge/types";
+import { RpcClient, RpcFailure } from "../rpc/client";
+import {
+  emptyTranscript,
+  insertNote,
+  KNOWN_EVENT_TYPES,
+  mergeSnapshot,
+  reduceEntry,
+  reduceEvent,
+  visibleBranch,
+  type PiUsage,
+  type SessionEntry,
+  type TranscriptState,
+  type UserEntry,
+} from "./transcript";
+
+/** 会话条目里 type 为 "custom" 的条目（customType + data 原样保留） */
+export type CustomEntry = Extract<SessionEntry, { type: "custom" }>;
+
+/**
+ * 扩展事件：线上不认识的负载，不报错也不丢，页面可以订阅。为 A2UI 之类的
+ * 后续通道留的缝——两种来源：
+ * - kind "uiRequest"：method 不在九种已知界面请求之列的 extension_ui_request；
+ * - kind "line"：type 不在已知事件之列的行。
+ */
+export interface ExtensionEvent {
+  sessionId: string;
+  kind: "uiRequest" | "line";
+  payload: unknown;
+}
+
+// --- 视图模型的词表（ 的 protocol.ts / sessions.ts 同形） --------------
+
+/** composer 读的模型信息（ 的 SessionModelInfo 同形） */
+export interface SessionModelInfo {
+  provider: string;
+  id: string;
+  name: string;
+  contextWindow?: number;
+  reasoning?: boolean;
+}
+
+/** pi 的思考档位（与  的 SessionThinkingLevel 同一词表） */
+export type SessionThinkingLevel = RpcSessionState["thinkingLevel"];
+
+/** pi 的上下文余量（ 的 SessionContextUsage 同形） */
+export interface SessionContextUsage {
+  tokens: number | null;
+  contextWindow: number;
+  percent: number | null;
+}
+
+/**
+ * 会话配置选择器（ 的 PiConfigOption 同形，composer 的档位控件读的就是
+ * 这个形状）。这条线路没有 ACP 的 config_option_update，用 Pi 自己的数据合成：
+ * get_available_thinking_levels 产出 id 为 "thought_level" 的一项。
+ */
+export interface SessionConfigOption {
+  id: string;
+  name: string;
+  category?: string;
+  type: "select";
+  currentValue: string;
+  options: Array<{ value: string; name: string; description?: string }>;
+}
+
+/** 模型选择器的数据（ 的 SessionModelsData 同形；authSource 这条线上没有） */
+export interface SessionModelsData {
+  providers: Array<{ id: string; name: string; models: Array<SessionModelInfo & { reasoning?: boolean }> }>;
+  current?: SessionModelInfo;
+  thinkingLevel?: SessionThinkingLevel;
+}
+
+export type SessionModelsState = {
+  status: "idle" | "loading" | "ready" | "error";
+  data?: SessionModelsData;
+  error?: string;
+};
+
+/** 一个绑定中的界面请求：select 对到已开始执行、还没结束的工具调用（审批） */
+export interface PendingUiRequest {
+  sessionId: string;
+  request: RpcExtensionUIRequest;
+  toolCallId?: string;
+}
+
+/** 一个会话的投影（ 的 SessionView 同形，差异见 README） */
+export type SessionView = {
+  id: string;
+  path: string;
+  cwd: string;
+  name: string;
+  /** 转录（transcript.ts）：列表的行 */
+  transcript: TranscriptState;
+  streaming: boolean;
+  interrupted: boolean;
+  loaded: boolean;
+  /** 快照在途：画加载面，不画空会话 */
+  loading: boolean;
+  /** 会话运行的模型（get_state / set_model 的 Model 折叠） */
+  model?: SessionModelInfo;
+  /** pi 的思考档位；off 表示模型不思考 */
+  thinkingLevel?: SessionThinkingLevel;
+  /** 上下文余量（message_update 的 usage 推算） */
+  contextUsage?: SessionContextUsage;
+  /** 最近一次 message_update 线上的用量（pi-ai Usage 原样） */
+  usage: PiUsage | null;
+  /** 配置选择器（本线路只产 thought_level 一项，get_available_thinking_levels 合成） */
+  configOptions: readonly SessionConfigOption[];
+  /** 斜杠命令（get_commands 的应答） */
+  commands: RpcSlashCommand[];
+  /** 排在运行中一轮后面的条数（queue_update） */
+  queued: number;
+  sessionState: "starting" | "ready" | "streaming" | "waiting_user" | "interrupted" | "dead";
+  error?: string;
+  /**
+   * type 为 "custom" 的会话条目，原样保留、按当前分支的顺序。扩展的持久载荷
+   * （例如 A2UI 声明式界面消息）落在这里；读它用 customEntries(id, customType?)。
+   */
+  customEntries: CustomEntry[];
+  // --- 新字段（ 没有对应物，README 有说明）---
+  /** set_editor_text 带来的 composer 预填文本：一次性信箱——composer 取走即清
+   * （takeEditorText），所以它只表示「有待应用的预填」，不留历史值 */
+  editorText?: string;
+  /** setStatus 请求的状态文字，按 statusKey */
+  status: Record<string, string | undefined>;
+  /** setWidget 请求的工作指示，按 widgetKey */
+  widgets: Record<string, { lines: string[] | undefined; placement?: "aboveEditor" | "belowEditor" }>;
+};
+
+// --- signals ----------------------------------------------------------------
+
+/** 每个 sheet 一座桥：绑定中的会话 id */
+export const boundId = signal<string | null>(null);
+/** 连接桥本身失败的原因（不在 Qt 宿主里等） */
+export const bridgeError = signal<string | null>(null);
+/** 每个会话的投影，按 pi 会话 id */
+export const views = signal<Record<string, SessionView>>({});
+/** 外壳主题是否为深色：绑定时取桥的 dark 属性，onDarkChanged 跟随切换 */
+export const dark = signal<boolean>(false);
+/** 模型选择器的加载状态与数据，按会话 id */
+export const sessionModels = signal<Record<string, SessionModelsState>>({});
+/** 等待用户应答的界面请求，按请求 id */
+export const pendingUi = signal<Record<string, PendingUiRequest>>({});
+/** 扩展事件流：未知 method 的界面请求与未知 type 的行都进这里（按序保留） */
+export const extensionEvents = signal<ExtensionEvent[]>([]);
+
+/** 扩展事件环的上限：保留最近 N 条（评审 nit 6），防长寿命 sheet 无界增长 */
+const EXTENSION_EVENTS_CAP = 500;
+
+/** 绑定中的会话 id 下的视图；界面组件请用 viewFor（boundId 只是键的来源） */
+export function viewFor(id: string | null | undefined): SessionView | undefined {
+  return id ? views.value[id] : undefined;
+}
+
+/**
+ * 取走 set_editor_text 的预填（读即清）。它是命令——「此刻替换编辑框内容」，
+ * 不是状态：每到达一次就该应用一次，应用完不该再被贴回来（组件重挂、切走
+ * 再切回都不该重现过期的预填）。返回 undefined 表示没有待应用的预填；空串
+ * 是合法的命令（清空编辑框）。
+ */
+export function takeEditorText(id: string): string | undefined {
+  const text = views.value[id]?.editorText;
+  if (text !== undefined) patchView(id, { editorText: undefined });
+  return text;
+}
+
+// --- 绑定 -------------------------------------------------------------------
+
+interface Binding {
+  bridge: SessionBridge;
+  client: RpcClient;
+  id: string;
+  unsubscribe: () => void;
+}
+
+let binding: Binding | null = null;
+let optimisticSeq = 0;
+
+function blankView(id: string, cwd = ""): SessionView {
+  return {
+    id,
+    path: "",
+    cwd,
+    name: "",
+    transcript: emptyTranscript(),
+    streaming: false,
+    interrupted: false,
+    loaded: false,
+    loading: false,
+    configOptions: [],
+    commands: [],
+    usage: null,
+    queued: 0,
+    sessionState: "starting",
+    status: {},
+    widgets: {},
+    customEntries: [],
+  };
+}
+
+function patchView(id: string, patch: Partial<SessionView>): void {
+  const current = views.value[id] ?? blankView(id);
+  views.value = { ...views.value, [id]: { ...current, ...patch } };
+}
+
+function patchTranscript(id: string, reduce: (state: TranscriptState) => TranscriptState): void {
+  const current = views.value[id];
+  if (!current) return;
+  const transcript = reduce(current.transcript);
+  if (transcript !== current.transcript) patchView(id, { transcript });
+}
+
+/** 连接桥并绑定（页面挂载时调用一次）：Qt 宿主里走 QWebChannel；开发构建
+ * 且不在宿主里时走开发夹具（dev.ts 整棵只在 DEV 分支动态 import，生产构建
+ * 摇掉）；其余维持原路径——连接器在 qwebchannel.js 加载失败后 reject，
+ * bridgeError 由那个异步失败来报（不在宿主里的同步检查会过早覆盖
+ * bridgeError，app.test.tsx 的 bridge-error 断言依赖这个时序）。 */
+/** StrictMode 下 useBindOnce 的 effect 双跑会并发调两次：in-flight 门让并发
+ * 调用共享同一次绑定（快照两连发与 open 只走一遍，dev 夹具 stderr 不再两份） */
+let bindInFlight: Promise<void> | null = null;
+
+export function bindBridgeFromHost(): Promise<void> {
+  bindInFlight ??= doBindBridgeFromHost().finally(() => {
+    bindInFlight = null;
+  });
+  return bindInFlight;
+}
+
+async function doBindBridgeFromHost(): Promise<void> {
+  try {
+    let bridge: SessionBridge;
+    if (window.qt?.webChannelTransport) {
+      bridge = await connectSessionBridge();
+    } else if (import.meta.env.DEV) {
+      bridge = await (await import("../bridge/dev")).connectDevBridge();
+    } else {
+      bridge = await connectSessionBridge();
+    }
+    bindBridge(bridge);
+    bridgeError.value = null;
+  } catch (failure) {
+    bridgeError.value = failure instanceof Error ? failure.message : String(failure);
+  }
+}
+
+/**
+ * 重试一个会话：已有绑定时在**现有连接**上重取快照（重走 loadSnapshot 的
+ * get_state + get_entries）——通道是好的，坏的只是快照；没有绑定才去连桥
+ * （bindBridgeFromHost）。旧骨架的「重试」直接重连通道，语义不对。
+ */
+export async function retrySession(id: string): Promise<void> {
+  if (binding && binding.id === id) {
+    // 重试即清中断位：再失败会由失败路径重新置上
+    patchView(id, { loading: true, error: undefined, interrupted: false, sessionState: "starting" });
+    await loadSnapshot(id, binding.client);
+    return;
+  }
+  await bindBridgeFromHost();
+}
+
+/** 绑定一座桥：接上信号，按启动顺序取快照（get_state + get_entries） */
+export function bindBridge(bridge: SessionBridge): void {
+  unbind();
+  const id = bridge.sessionId;
+  boundId.value = id;
+  if (!views.value[id]) views.value = { ...views.value, [id]: blankView(id, bridge.cwd) };
+  patchView(id, { cwd: bridge.cwd, loading: true, sessionState: "starting" });
+  const client = new RpcClient(
+    { send: (line) => bridge.send(line) },
+    {
+      onEvent: (event) => batch(() => handleEvent(id, event)),
+      onUiRequest: (request) => batch(() => handleUiRequest(id, request)),
+    },
+  );
+  const unsubs = [
+    bridge.onLine((line) => batch(() => client.handleLine(line))),
+    bridge.onBackendExited((exitCode) => batch(() => handleBackendExited(id, exitCode, client))),
+    bridge.onOpenFailed((reason) => batch(() => handleOpenFailed(id, reason, client))),
+    bridge.onPendingDropped(() => batch(() => handlePendingDropped(id, client))),
+    // 外壳主题跟随桥：绑定即初值，NOTIFY 信号驱动切换（不读 prefers-color-scheme）
+    bridge.onDarkChanged((value) => (dark.value = value)),
+    // 会话名上报给宿主（页签句柄）：快照的 sessionName 与扩展 setTitle 都落
+    // view.name，这里跟着报；空名不报（写侧语义：空值维持上一值）。
+    // 等值守卫：views 是粗粒度 signal，流式期间每个事件都触发 effect 重跑，
+    // 同名不重报——QWebChannel 属性写入每条一次 IPC，省掉无谓的往返
+    (() => {
+      let lastReported: string | undefined;
+      return effect(() => {
+        const name = views.value[id]?.name;
+        if (name && name !== lastReported) {
+          lastReported = name;
+          bridge.reportTitle(name);
+        }
+      });
+    })(),
+  ];
+  dark.value = bridge.dark;
+  binding = { bridge, client, id, unsubscribe: () => unsubs.forEach((off) => off()) };
+  void loadSnapshot(id, client);
+}
+
+export function unbind(): void {
+  // 换绑/卸载时撤掉旧会话的界面请求：计时器清掉（到点不该再扰动新绑定的状态），
+  // 挂起的等待面一并撤下——旧桥已断，这些请求再也应答不了；后端在重新 open 时
+  // 会重发（与 handleBackendExited 同一语义）
+  const previous = binding;
+  clearAllUiRequestTimers();
+  if (previous) dropPendingUi(previous.id);
+  previous?.unsubscribe();
+  binding = null;
+}
+
+function clientOf(): RpcClient | null {
+  return binding?.client ?? null;
+}
+
+/**
+ * 快照命令的超时。loadSnapshot 原本只依赖桥的三个失败信号：后端活着但
+ * get_state/get_entries 不回应答时，页面会永久停在加载态、连重试入口都没有
+ * （session-error 面画不出来）。给这两条命令加页面侧超时：到点按快照失败
+ * 处理（interrupted + error，retrySession 在现有连接上重发）。数值取 15 秒——
+ * 快照只受本地磁盘与会话重建约束，正常毫秒级；宽裕到慢机器也不误伤，
+ * 又不至于让用户干等。
+ */
+const SNAPSHOT_TIMEOUT_MS = 15_000;
+
+/** 快照命令的 id 自己铸：到点要经 client.expire(id) 把未决条目摘掉，
+ * 不能让它一直占着 pending 表（晚到的应答因找不到条目被忽略） */
+let snapshotSeq = 0;
+
+/** client.request 没有超时参数，用 Promise.race 兜：到点按失败结算，并把
+ * 未决条目从 client 的表里摘掉。真正的应答晚到也无害——孤儿 promise 只是
+ * 被闲置，后端退出时由 failPending 收场。 */
+function withSnapshotTimeout(client: RpcClient, command: RpcCommand): Promise<RpcResponse> {
+  const id = `snapshot:${command.type}:${++snapshotSeq}`;
+  const promise = client.request({ ...command, id });
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<RpcResponse>((_, reject) => {
+    timer = setTimeout(() => {
+      client.expire(id);
+      reject(new Error(`${command.type} ${Math.round(SNAPSHOT_TIMEOUT_MS / 1000)} 秒无应答`));
+    }, SNAPSHOT_TIMEOUT_MS);
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
+/** 启动顺序（protocol.md §5）：先 get_state 与 get_entries 取快照，之后靠增量 */
+async function loadSnapshot(id: string, client: RpcClient): Promise<void> {
+  const [stateResult, entriesResult] = await Promise.allSettled([
+    withSnapshotTimeout(client, { type: "get_state" }),
+    withSnapshotTimeout(client, { type: "get_entries" }),
+  ]);
+  batch(() => {
+    let failure: string | null = null;
+    // get_state 的应答可用才去拉档位列表（它的现值取自快照）
+    let stateUsable = false;
+    if (stateResult.status === "fulfilled") {
+      const stateFailure = applySessionState(id, stateResult.value);
+      stateUsable = stateFailure === null;
+      failure ??= stateFailure;
+    } else failure = messageOf(stateResult.reason);
+    if (entriesResult.status === "fulfilled") failure ??= applyEntries(id, entriesResult.value);
+    else failure ??= messageOf(entriesResult.reason);
+    const current = views.value[id];
+    if (!current) return;
+    if (failure && !current.loaded) {
+      // 快照失败：会话从未投影出来，错误留给重试（重发命令即可）
+      patchView(id, { loading: false, error: failure, sessionState: "interrupted" });
+      return;
+    }
+    patchView(id, {
+      loading: false,
+      loaded: true,
+      // 快照到手即会话活着（retrySession 的重取与首载同路）：中断位清掉
+      interrupted: false,
+      ...(failure ? { error: failure } : {}),
+      sessionState: current.streaming
+        ? "streaming"
+        : waitingUser(id)
+          ? "waiting_user"
+          : "ready",
+    });
+    // 斜杠命令清单与 get_state 无依赖，快照落定（loaded 置位）即拉；
+    // 拿不到不影响对话，slash 补全按空清单渲染
+    void loadCommands(id);
+    if (stateUsable) void loadThinkingLevels(id);
+  });
+}
+
+/**
+ * 应答里的 data 是后端送来的不可信输入：读之前先验形状。形状不对按失败处理，
+ * 走的也是 success:false 那条路——不让页面抛未捕获异常（自检的「页面控制台
+ * 无错误」判据抓到过：测试桩对一切命令回 data:{stub:true}，get_entries 的
+ * entries.map 当场崩）。
+ */
+function dataOf<T>(response: RpcResponse): T | null {
+  const data = (response as { data?: unknown }).data;
+  return typeof data === "object" && data !== null ? (data as T) : null;
+}
+
+/** 快照的 get_state；返回失败原因，形状正确则为 null */
+function applySessionState(id: string, response: RpcResponse): string | null {
+  if (!response.success) return null;
+  const state = dataOf<RpcSessionState>(response);
+  if (!state) return "get_state 的应答形状不对（缺 data）";
+  patchView(id, {
+    ...(state.model ? { model: modelInfoOfModel(state.model) } : {}),
+    thinkingLevel: state.thinkingLevel,
+    streaming: state.isStreaming,
+    queued: state.pendingMessageCount,
+    ...(state.sessionFile ? { path: state.sessionFile } : {}),
+    ...(state.sessionName ? { name: state.sessionName } : {}),
+  });
+  return null;
+}
+
+/** 快照的 get_entries；返回失败原因，形状正确则为 null */
+function applyEntries(id: string, response: RpcResponse): string | null {
+  if (!response.success) return null;
+  const data = dataOf<{ entries?: unknown; leafId?: unknown }>(response);
+  if (!data || !Array.isArray(data.entries)) return "get_entries 的应答形状不对（缺 entries 数组）";
+  // 条目的最小形状：带字符串 id 与 type 的对象（其余字段由归约器按种类自己认）
+  const entries = data.entries;
+  if (!entries.every((entry) => isEntryLike(entry))) return "get_entries 的应答形状不对（条目缺 id 或 type）";
+  const branch = visibleBranch(entries as SessionEntry[], typeof data.leafId === "string" ? data.leafId : null);
+  // 重载时序（宿主现状）：open 先重放在途一轮的事件行（在途消息的
+  // message_end 定稿行），快照应答在其后到达。快照从分支重建，与已到达的
+  // 实时行按身份键（kind:timestamp / toolCallId）合并；实时层（草稿、
+  // pending: 乐观行、执行中的卡、快照还没有的定稿行）快照覆盖不了，
+  // 由 mergeSnapshot 带回来。
+  const current = views.value[id];
+  const transcript = mergeSnapshot(current?.transcript ?? emptyTranscript(), branch);
+  // custom 条目不进转录，但也不丢（A2UI 等扩展载荷）：与实时层按条目 id 合并——
+  // 快照的为准；快照计算之后、应答到达之前经 entry_appended 已到达而快照里
+  // 没有的，追加在后（保持相对顺序），别让快照把实时到的条目覆盖丢失。
+  const snapshotCustom = branch.filter((entry): entry is CustomEntry => entry.type === "custom");
+  const snapshotIds = new Set(snapshotCustom.map((entry) => entry.id));
+  const liveOnly = (current?.customEntries ?? []).filter((entry) => !snapshotIds.has(entry.id));
+  patchView(id, { transcript, customEntries: [...snapshotCustom, ...liveOnly] });
+  return null;
+}
+
+/** 会话条目的最小形状：带字符串 id 与 type 的对象 */
+function isEntryLike(entry: unknown): entry is SessionEntry {
+  return typeof entry === "object" && entry !== null && typeof (entry as { id?: unknown }).id === "string" && typeof (entry as { type?: unknown }).type === "string";
+}
+
+// --- 线上行 ------------------------------------------------------------------
+
+function handleEvent(id: string, event: JsonAgentSessionEvent): void {
+  // 不在已知名单里的 type 不是错误：进扩展事件流，给后续通道留缝
+  if (!KNOWN_EVENT_TYPES.has(event.type)) {
+    pushExtensionEvent(id, "line", event);
+    return;
+  }
+  patchTranscript(id, (state) => reduceEvent(state, event));
+  const current = views.value[id];
+  if (!current) return;
+  switch (event.type) {
+    case "agent_start":
+    case "turn_start":
+      patchView(id, { streaming: true, interrupted: false, error: undefined, sessionState: "streaming" });
+      break;
+    case "agent_settled":
+      patchView(id, {
+        streaming: false,
+        sessionState: waitingUser(id) ? "waiting_user" : "ready",
+      });
+      break;
+    case "message_update": {
+      // usage 线上可能缺省（界面上事件只带增量）——缺省就不动上一次的读数
+      const usage = event.usage;
+      if (!usage) break;
+      const windowSize = views.value[id]?.model?.contextWindow ?? 0;
+      patchView(id, { usage, contextUsage: contextUsageOf(usage, windowSize) });
+      break;
+    }
+    case "queue_update":
+      patchView(id, { queued: event.steering.length + event.followUp.length });
+      break;
+    case "session_info_changed":
+      if (event.name) patchView(id, { name: event.name });
+      break;
+    case "thinking_level_changed":
+      patchView(id, { thinkingLevel: event.level });
+      patchThoughtConfig(id, event.level);
+      break;
+    case "entry_appended":
+      if (event.entry.type === "session_info" && event.entry.name) {
+        patchView(id, { name: event.entry.name });
+      }
+      if (event.entry.type === "custom") {
+        appendCustomEntry(id, event.entry);
+      }
+      break;
+    default:
+      break;
+  }
+}
+
+function handleUiRequest(id: string, request: RpcExtensionUIRequest): void {
+  switch (request.method) {
+    case "notify": {
+      // 通知不等待应答：进转录作一条 note（ 的 notice 同位）
+      patchTranscript(id, (state) =>
+        insertNote(state, { id: request.id, text: request.message, severity: request.notifyType }),
+      );
+      return;
+    }
+    case "setStatus": {
+      const status = { ...views.value[id]?.status };
+      if (request.statusText === undefined) delete status[request.statusKey];
+      else status[request.statusKey] = request.statusText;
+      patchView(id, { status });
+      return;
+    }
+    case "setWidget": {
+      const widgets = { ...views.value[id]?.widgets };
+      if (request.widgetLines === undefined) delete widgets[request.widgetKey];
+      else
+        widgets[request.widgetKey] = {
+          lines: request.widgetLines,
+          ...(request.widgetPlacement ? { placement: request.widgetPlacement } : {}),
+        };
+      patchView(id, { widgets });
+      return;
+    }
+    case "setTitle":
+      patchView(id, { name: request.title });
+      return;
+    case "set_editor_text":
+      patchView(id, { editorText: request.text });
+      return;
+    case "select":
+    case "confirm":
+    case "input":
+    case "editor": {
+      // 需要应答的界面请求：挂起等用户（会话态随之等待）；带 timeout 的由
+      // 页面计时到点撤下（后端到点自行取消，不发应答）
+      pendingUi.value = {
+        ...pendingUi.value,
+        [request.id]: { sessionId: id, request, toolCallId: pairOpenToolCall(id) },
+      };
+      patchView(id, { sessionState: "waiting_user" });
+      armUiRequestTimer(id, request);
+      return;
+    }
+    default: {
+      // 九种已知 method 之外的界面请求：进扩展事件流（A2UI 等后续通道的缝）
+      pushExtensionEvent(id, "uiRequest", request);
+    }
+  }
+}
+
+/** 审批卡对到的工具调用：已发出 tool_execution_start、还没 tool_execution_end 的那张卡 */
+/**
+ * 审批卡配哪张工具卡：启发式——请求负载里没有 toolCallId，做不到精确配对。
+ * 从后往前找执行中的卡，跳过已被别的挂起请求认领的（并行工具调用时两个
+ * select 各配各的，不会都配到最后一张）。认领记在 PendingUiRequest.toolCallId，
+ * 应答/过期/撤下时随条目释放。
+ */
+function pairOpenToolCall(id: string): string | undefined {
+  const claimed = new Set(
+    Object.values(pendingUi.value)
+      .filter((entry) => entry.sessionId === id && entry.toolCallId !== undefined)
+      .map((entry) => entry.toolCallId!),
+  );
+  const entries = views.value[id]?.transcript.entries ?? [];
+  for (let index = entries.length - 1; index >= 0; index -= 1) {
+    const row = entries[index];
+    if (row.kind === "tool" && row.status === "in_progress" && !claimed.has(row.toolCallId)) return row.toolCallId;
+  }
+  return undefined;
+}
+
+function pushExtensionEvent(sessionId: string, kind: ExtensionEvent["kind"], payload: unknown): void {
+  // 扩展事件只增不减会是长寿命 sheet 的内存账（A2UI 接入后可能持续到达）：
+  // 保留最近 EXTENSION_EVENTS_CAP 条，整表复制也被这个上限封住
+  const nextEvents = [...extensionEvents.value, { sessionId, kind, payload }];
+  extensionEvents.value = nextEvents.length > EXTENSION_EVENTS_CAP ? nextEvents.slice(nextEvents.length - EXTENSION_EVENTS_CAP) : nextEvents;
+}
+
+/** custom 条目增量追加；同一条目再次到达（快照与增量的重叠）时按 id 去重 */
+function appendCustomEntry(id: string, entry: CustomEntry): void {
+  const current = views.value[id];
+  if (!current || current.customEntries.some((existing) => existing.id === entry.id)) return;
+  patchView(id, { customEntries: [...current.customEntries, entry] });
+}
+
+/** 按 customType 读取某会话的自定义条目。在 computed 或组件渲染里调用，
+ * 读 views 信号的动作本身就会建立订阅。 */
+export function customEntries(id: string, customType?: string): CustomEntry[] {
+  const all = views.value[id]?.customEntries ?? [];
+  return customType ? all.filter((entry) => entry.customType === customType) : all;
+}
+
+function waitingUser(id: string): boolean {
+  return Object.values(pendingUi.value).some((entry) => entry.sessionId === id);
+}
+
+function dropPendingUi(id: string): void {
+  const next: Record<string, PendingUiRequest> = {};
+  let changed = false;
+  for (const [requestId, entry] of Object.entries(pendingUi.value)) {
+    if (entry.sessionId === id) {
+      changed = true;
+      clearUiRequestTimer(requestId);
+      continue;
+    }
+    next[requestId] = entry;
+  }
+  if (changed) pendingUi.value = next;
+}
+
+// --- 界面请求的 timeout（页面侧计时） -----------------------------------------
+
+/**
+ * 请求带 timeout（毫秒，协议给页面用的）时后端到点自行以 cancelled 结算扩展
+ * 侧的 Promise，但不给页面发任何消息——页面必须自己计时：到点把请求从
+ * pendingUi 撤下并重算会话态（复用 resumeAfterAnswer），**不发应答**（应答
+ * 会被后端静默忽略）。计时器随正常应答/取消（respondUi）、失败信号
+ * （dropPendingUi）与解绑清掉，不泄漏；缺省或非正数的 timeout 不过期。
+ */
+const uiRequestTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+function armUiRequestTimer(sessionId: string, request: RpcExtensionUIRequest): void {
+  const timeout = "timeout" in request ? request.timeout : undefined;
+  if (typeof timeout !== "number" || timeout <= 0) return;
+  // 同一 id 重挂：旧计时器先清，免得它到点把新请求提前撤下
+  clearUiRequestTimer(request.id);
+  const timer = setTimeout(() => {
+    uiRequestTimers.delete(request.id);
+    expireUiRequest(sessionId, request.id);
+  }, timeout);
+  uiRequestTimers.set(request.id, timer);
+}
+
+function clearUiRequestTimer(requestId: string): void {
+  const timer = uiRequestTimers.get(requestId);
+  if (timer === undefined) return;
+  clearTimeout(timer);
+  uiRequestTimers.delete(requestId);
+}
+
+function clearAllUiRequestTimers(): void {
+  for (const timer of uiRequestTimers.values()) clearTimeout(timer);
+  uiRequestTimers.clear();
+}
+
+/** 界面请求到点：撤下等待面、重算会话态；不发应答 */
+function expireUiRequest(sessionId: string, requestId: string): void {
+  const entry = pendingUi.value[requestId];
+  if (!entry) return;
+  const next = { ...pendingUi.value };
+  delete next[requestId];
+  pendingUi.value = next;
+  resumeAfterAnswer(sessionId);
+}
+
+// --- 桥的失败信号 ------------------------------------------------------------
+
+function handleBackendExited(id: string, exitCode: number, client: RpcClient): void {
+  // 未决的命令与界面请求都作废；界面请求在重新 open 时由后端重发
+  client.failPending("backendExited", `后端进程退出（exitCode ${exitCode}）`);
+  dropPendingUi(id);
+  const current = views.value[id];
+  if (!current) return;
+  if (exitCode === 0) {
+    // 空闲回收：没有在途的一轮，回到就绪；下一条命令会把进程拉起来
+    patchView(id, { streaming: false, sessionState: "ready" });
+    return;
+  }
+  patchView(id, {
+    streaming: false,
+    interrupted: true,
+    error: `后端进程退出（exitCode ${exitCode}）`,
+    sessionState: "interrupted",
+  });
+}
+
+function handleOpenFailed(id: string, reason: string, client: RpcClient): void {
+  client.failPending("openFailed", `会话建立失败：${reason}`);
+  dropPendingUi(id);
+  patchView(id, {
+    streaming: false,
+    interrupted: true,
+    error: `会话建立失败：${reason}`,
+    sessionState: "interrupted",
+  });
+}
+
+function handlePendingDropped(id: string, client: RpcClient): void {
+  // 命令各自的 rejection 会把等待中的一轮标失败，这里只作废它们
+  client.failPending("pendingDropped", "在途命令已作废");
+  dropPendingUi(id);
+}
+
+// --- 应答界面请求 ------------------------------------------------------------
+
+/** 把用户的应答送回后端（extension_ui_response），并撤下等待面 */
+export function respondUi(requestId: string, build: (request: RpcExtensionUIRequest) => RpcExtensionUIResponse): void {
+  const entry = pendingUi.value[requestId];
+  if (!entry) return;
+  clearUiRequestTimer(requestId);
+  const next = { ...pendingUi.value };
+  delete next[requestId];
+  pendingUi.value = next;
+  clientOf()?.respondUi(build(entry.request));
+  resumeAfterAnswer(entry.sessionId);
+}
+
+/** select 的应答：选中的字符串（审批卡的「允许一次/始终允许/拒绝」） */
+export function answerSelect(requestId: string, value: string): void {
+  respondUi(requestId, () => ({ type: "extension_ui_response", id: requestId, value }));
+}
+
+/** 任何需要应答的请求都可以取消：后端按 cancelled 收场 */
+export function cancelUi(requestId: string): void {
+  respondUi(requestId, () => ({ type: "extension_ui_response", id: requestId, cancelled: true }));
+}
+
+function resumeAfterAnswer(id: string): void {
+  const current = views.value[id];
+  if (!current || waitingUser(id)) return;
+  patchView(id, { sessionState: current.streaming ? "streaming" : "ready" });
+}
+
+// --- 动作 --------------------------------------------------------------------
+
+/** 发一条 prompt：运行中的一轮由 Pi 自己决定排队或立即注入（应答带 disposition） */
+export function send(text: string): void {
+  turnCommand("prompt", text);
+}
+
+/** 压缩上下文（Pi 原生 compact 命令）；失败把原因放上视图 */
+export async function compactSession(id: string): Promise<void> {
+  const client = clientOf();
+  if (!client || boundId.value !== id) return;
+  try {
+    await client.request({ type: "compact" });
+  } catch (failure) {
+    patchView(id, { error: messageOf(failure) });
+  }
+}
+
+/** 运行中插话（steer）：在下一个安全点递给模型 */
+export function steer(text: string): void {
+  turnCommand("steer", text);
+}
+
+/** 排队下一轮（follow_up）：这一轮停下之后跑 */
+export function followUp(text: string): void {
+  turnCommand("follow_up", text);
+}
+
+function turnCommand(type: "prompt" | "steer" | "follow_up", text: string): void {
+  const id = boundId.value;
+  const trimmed = text.trim();
+  const client = clientOf();
+  if (!id || !trimmed || !client || !views.value[id]) return;
+  // 流式中发出（steer、follow_up、流式期间的 prompt）才排队：乐观行标 queued，
+  // 本轮产出的行都插在它前面。空闲时的首条消息不标——它不会被助手行越过。
+  const queued = views.value[id].streaming ?? false;
+  batch(() => {
+    optimisticUser(id, trimmed, queued);
+    patchView(id, { streaming: true, interrupted: false, error: undefined, sessionState: "streaming" });
+  });
+  client
+    .request({ type, message: trimmed })
+    .catch((failure: unknown) => {
+      batch(() => {
+        patchView(id, {
+          streaming: false,
+          interrupted: true,
+          error: messageOf(failure),
+          sessionState: "interrupted",
+        });
+      });
+    });
+}
+
+/** 停止当前一轮（abort）；被中止的 prompt 以 agent_settled(aborted) 收场 */
+export async function stop(): Promise<void> {
+  const id = boundId.value;
+  const client = clientOf();
+  if (!id || !client) return;
+  try {
+    await client.request({ type: "abort" });
+  } catch (failure) {
+    patchView(id, { error: messageOf(failure) });
+  }
+}
+
+/**
+ * 用户自己的行在应答受理前先落（乐观行）：铸 pending: 前缀的本地 id，
+ * 用户消息的 message_end 到达时原地认领重键（transcript.ts 的 settleUserRow）。
+ * 流式中发出的行标 queued（appendAt 让本轮产出排在它前面）。请求失败也不删
+ * 行——话不能悄悄丢——错误挂在视图上安静展示。
+ */
+function optimisticUser(id: string, text: string, queued: boolean): void {
+  const current = views.value[id];
+  if (!current) return;
+  optimisticSeq += 1;
+  const row: UserEntry = { kind: "user", id: `pending:${optimisticSeq}`, text, ...(queued ? { queued: true } : {}) };
+  patchView(id, {
+    transcript: { ...current.transcript, entries: [...current.transcript.entries, row] },
+  });
+}
+
+// --- 模型与档位 ---------------------------------------------------------------
+
+function modelInfoOfModel(model: NonNullable<RpcSessionState["model"]>): SessionModelInfo {
+  return {
+    provider: model.provider,
+    id: model.id,
+    name: model.name,
+    contextWindow: model.contextWindow,
+    reasoning: model.reasoning,
+  };
+}
+
+/** 与 Pi 自己的 calculateContextTokens 同式：prompt 侧 token 估算上下文占用 */
+function contextUsageOf(usage: PiUsage, contextWindow: number): SessionContextUsage | undefined {
+  if (!contextWindow || contextWindow <= 0) return undefined;
+  const tokens = usage.totalTokens || usage.input + usage.output + usage.cacheRead + usage.cacheWrite;
+  return { tokens, contextWindow, percent: Math.round((tokens / contextWindow) * 100) };
+}
+
+function patchModels(id: string, next: SessionModelsState): void {
+  sessionModels.value = { ...sessionModels.value, [id]: next };
+}
+
+/**
+ * 模型选择器的数据（get_available_models）。就绪的列表复用到 force；
+ * 在途的加载共享；空列表不缓存——凭据配置好之后下一次打开就能找到。
+ */
+export async function loadSessionModels(id = boundId.value, force = false): Promise<void> {
+  if (!id) return;
+  const current = sessionModels.value[id];
+  const reusable = current?.status === "ready" && (current.data?.providers.length ?? 0) > 0;
+  if (!force && (reusable || current?.status === "loading")) return;
+  const client = clientOf();
+  if (!client) {
+    patchModels(id, { status: "error", error: "桥未连接" });
+    return;
+  }
+  patchModels(id, { status: "loading" });
+  try {
+    const response = await client.request({ type: "get_available_models" });
+    if (!response.success) throw new Error((response as { error?: string }).error || "get_available_models 失败");
+    const data = dataOf<{ models?: unknown }>(response);
+    if (!data || !Array.isArray(data.models)) throw new Error("get_available_models 的应答形状不对（缺 models 数组）");
+    const providers: SessionModelsData["providers"] = [];
+    for (const model of data.models as NonNullable<RpcSessionState["model"]>[]) {
+      let group = providers.find((entry) => entry.id === model.provider);
+      if (!group) {
+        group = { id: model.provider, name: model.provider, models: [] };
+        providers.push(group);
+      }
+      group.models.push({
+        provider: model.provider,
+        id: model.id,
+        name: model.name,
+        contextWindow: model.contextWindow,
+        reasoning: model.reasoning,
+      });
+    }
+    const viewData = views.value[id];
+    patchModels(id, {
+      status: "ready",
+      data: {
+        providers,
+        ...(viewData?.model ? { current: viewData.model } : {}),
+        ...(viewData?.thinkingLevel ? { thinkingLevel: viewData.thinkingLevel } : {}),
+      },
+    });
+  } catch (failure) {
+    patchModels(id, { status: "error", error: messageOf(failure) });
+  }
+}
+
+/** 换模型（set_model）；应答的 Model 立即折进视图，档位列表随模型可能变化，重新拉取 */
+export async function chooseSessionModel(id: string, provider: string, modelId: string): Promise<boolean> {
+  const client = clientOf();
+  if (!id || !provider || !modelId || !client) return false;
+  try {
+    const response = await client.request({ type: "set_model", provider, modelId });
+    if (!response.success) throw new Error((response as { error?: string }).error || "set_model 失败");
+    const model = dataOf<NonNullable<RpcSessionState["model"]>>(response);
+    if (!model || typeof model.id !== "string") throw new Error("set_model 的应答形状不对（缺 model）");
+    patchView(id, { model: modelInfoOfModel(model) });
+    const models = sessionModels.value[id];
+    if (models?.data) {
+      patchModels(id, { status: "ready", data: { ...models.data, current: modelInfoOfModel(model) } });
+    }
+    void loadThinkingLevels(id);
+    return true;
+  } catch (failure) {
+    patchView(id, { error: messageOf(failure) });
+    return false;
+  }
+}
+
+/** 换思考档位（set_thinking_level）；应答成功即更新 currentValue，事件随后确认 */
+export async function setThinkingLevel(id: string, level: SessionThinkingLevel): Promise<boolean> {
+  const client = clientOf();
+  if (!client) return false;
+  try {
+    await client.request({ type: "set_thinking_level", level });
+    patchView(id, { thinkingLevel: level });
+    patchThoughtConfig(id, level);
+    return true;
+  } catch (failure) {
+    patchView(id, { error: messageOf(failure) });
+    return false;
+  }
+}
+
+/**
+ * 档位选择器（get_available_thinking_levels）： 的 composer 读
+ * configOptions 里 id 为 thought_level 的一项，形状照它的 PiConfigOption
+ * （name "Thinking"、options 的 name 就是档位字符串）。拿不到就保持现状，
+ * 界面按无档位控件渲染。
+ */
+async function loadThinkingLevels(id: string): Promise<void> {
+  const client = clientOf();
+  if (!client || !views.value[id]) return;
+  try {
+    const response = await client.request({ type: "get_available_thinking_levels" });
+    if (!response.success) return;
+    // 形状不对就保持现状：选择器留待下一次拉取
+    const levels = dataOf<{ levels?: unknown }>(response)?.levels;
+    if (!Array.isArray(levels)) return;
+    const current = views.value[id];
+    if (!current) return;
+    const option: SessionConfigOption = {
+      id: "thought_level",
+      name: "Thinking",
+      category: "thought_level",
+      type: "select",
+      currentValue: current.thinkingLevel ?? levels[levels.length - 1] ?? "off",
+      options: (levels as SessionThinkingLevel[]).map((level) => ({ value: level, name: level })),
+    };
+    const others = current.configOptions.filter((item) => item.id !== "thought_level");
+    patchView(id, { configOptions: [...others, option] });
+  } catch {
+    // 未决命令被作废等失败：选择器留待下一次拉取
+  }
+}
+
+/** 档位现值变化（set_thinking_level 应答、thinking_level_changed 事件）刷新选择器 */
+function patchThoughtConfig(id: string, currentValue: SessionThinkingLevel): void {
+  const current = views.value[id];
+  if (!current?.configOptions.some((option) => option.id === "thought_level")) return;
+  patchView(id, {
+    configOptions: current.configOptions.map((option) =>
+      option.id === "thought_level" ? { ...option, currentValue } : option,
+    ),
+  });
+}
+
+/** 斜杠命令清单（get_commands），composer 的补全用 */
+export async function loadCommands(id = boundId.value): Promise<void> {
+  const client = clientOf();
+  if (!id || !client) return;
+  try {
+    const response = await client.request({ type: "get_commands" });
+    if (!response.success) return;
+    // 形状不对就保持现状：清单拿不到不影响对话，下次加载再试
+    const commands = dataOf<{ commands?: unknown }>(response)?.commands;
+    if (!Array.isArray(commands)) return;
+    patchView(id, { commands: commands as RpcSlashCommand[] });
+  } catch {
+    // 清单拿不到不影响对话；下次加载再试
+  }
+}
+
+// --- 杂项 --------------------------------------------------------------------
+
+function messageOf(failure: unknown): string {
+  if (failure instanceof RpcFailure || failure instanceof Error) return failure.message;
+  return String(failure);
+}
+
+/** 重置整个 store（单测的夹具；生产页面整页重载，天然重置） */
+export function resetStore(): void {
+  unbind();
+  boundId.value = null;
+  bridgeError.value = null;
+  dark.value = false;
+  views.value = {};
+  sessionModels.value = {};
+  pendingUi.value = {};
+  extensionEvents.value = [];
+  optimisticSeq = 0;
+}

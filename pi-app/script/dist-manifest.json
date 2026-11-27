@@ -1,0 +1,29 @@
+{
+  "files": [
+    "app.css",
+    "app.js",
+    "chunk-architecture.js",
+    "chunk-cynefin.js",
+    "chunk-eventmodeling.js",
+    "chunk-gitGraph.js",
+    "chunk-info.js",
+    "chunk-packet.js",
+    "chunk-pie.js",
+    "chunk-radar.js",
+    "chunk-railroad-abnf.js",
+    "chunk-railroad-ebnf.js",
+    "chunk-railroad-peg.js",
+    "chunk-railroad.js",
+    "chunk-rolldown-runtime.js",
+    "chunk-treeView.js",
+    "chunk-treemap.js",
+    "chunk-wardley.js",
+    "fonts/Geist-Variable.woff2",
+    "fonts/GeistMono-Variable.woff2",
+    "fonts/OFL.txt",
+    "index.html",
+    "katex.js",
+    "mermaid.js",
+    "shiki.js"
+  ]
+}

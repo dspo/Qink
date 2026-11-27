@@ -3,13 +3,15 @@ import QtQuick
 import QtWebChannel
 import QtWebEngine
 
-// 「对话」sheet 的 body：诊断占位页（qrc:///steer/pi-session/index.html）+
+// 「对话」sheet 的 body：Pi 会话前端（pi-app 构建产物，qrc:///steer/pi-app/index.html）+
 // 本 sheet 专属的桥（WebChannel.id 为 piSession）。
 //   - 桥对象在视图之外创建：视图因隐藏而卸载时桥仍在——它是路由的落点，
-//     后端仍会向该会话的 id 发行（瞬态事件可丢，阻塞式请求靠 open 幂等重发）。
+//     后端仍会向该会话的 id 发行（瞬态事件可丢，切回时 open 会重放在途
+//     一轮的事件行并重发未决的界面请求）。
 //   - 页面地址命令式设置（声明式绑定会与视图自身的导航互相干扰）。
 //   - 隐藏即卸载（Loader.active 跟随 shown）：每个 WebEngineView 是独立渲染
-//     进程，切回来时重建并重载；重载后的 open 幂等，后端会重发未决的界面请求。
+//     进程，切回来时重建并重载；重载后桥复位「已发过 open」，页面接上通道
+//     后的第一条命令再触发 open，后端借此重放与重发。
 Item {
     id: root
 
@@ -26,14 +28,31 @@ Item {
         const cid = ShellStore.sheetContainer[sheetId] || ""
         return ShellStore.containerOf(cid).cwd || ""
     }
-    readonly property url pageUrl: "qrc:///steer/pi-session/index.html#" + sessionId
+    // 页面地址带 hash 路由（/containers/<cid>/pi-sessions/<sid>），定位到所属
+    // 容器下的会话；页面在功能上不依赖路由参数（桥才是地址），路由只是给宿主
+    // 留的定位方式，拿不到所属容器时退回只带会话 id 的形式（兜底路由同一页）
+    readonly property url pageUrl: {
+        const cid = ShellStore.sheetContainer[sheetId] || ""
+        const route = cid !== ""
+            ? "/containers/" + cid + "/pi-sessions/" + sessionId
+            : "/" + sessionId
+        return "qrc:///steer/pi-app/index.html#" + route
+    }
 
-    // 桥：路由表的正主，常驻（不进 Loader）
+    // 桥：路由表的正主，常驻（不进 Loader）；dark 经 QWebChannel 同步给页面
     PiSessionBridge {
         id: bridge
         sessionId: root.sessionId
         cwd: root.sessionCwd
+        dark: Theme.dark
         WebChannel.id: "piSession"
+
+        // 会话名上报（属性上报协议）：页面写桥的 title，这里转写自己的 handle；
+        // 空值维持上一值（写侧语义，docs/sheet-handle-protocol.md §4）
+        onTitleChanged: {
+            if (bridge.title !== "")
+                root.handle.title = bridge.title
+        }
     }
 
     // 视图：隐藏即卸载
@@ -49,6 +68,9 @@ Item {
         WebEngineView {
             id: webView
 
+            // 自检按名字定位视图（页面冒烟：地址断言与 runJavaScript 探针）
+            objectName: "piSessionWebView"
+
             // 连续重载计数（渲染进程崩溃上限 3 次，间隔递增；成功后清零）
             property int reloadCount: 0
 
@@ -57,7 +79,13 @@ Item {
             webChannel: sessionChannel
 
             settings.javascriptCanOpenWindows: false
-            settings.javascriptCanAccessClipboard: false
+            // 剪贴板：页面只用受控写入（writeText，需用户操作）。写路径靠
+            // javascriptCanAccessClipboard 开着（实测本版 Qt 开着时不发
+            // ClipboardReadWrite 权限请求，下面的权限处理器是兜底把关：只放行
+            // 本应用自己的 qrc 来源，其余一律 deny）；读取（readText）页面不用，
+            // javascriptCanPaste 保持关。开关与应答的组合别乱动：开关关掉且
+            // 无人应答时 API 会永久挂起（坑清单 §1.3）
+            settings.javascriptCanAccessClipboard: true
             settings.javascriptCanPaste: false
             settings.localContentCanAccessFileUrls: false
             settings.localContentCanAccessRemoteUrls: false
@@ -67,15 +95,32 @@ Item {
             // window.open / target=_blank：不接 newWindowRequested 处理器——
             // 不调用 openIn 的请求一律被拒（本版请求对象已无 action 可设）
 
-            // 只放行应用页自身，其余一律拒绝（模型输出里的链接不走导航）
+            // 只放行应用页自身，其余一律拒绝（模型输出里的链接不走导航）。
+            // accept()/reject() 是现行 API；action 属性自 Qt 6.2 弃用
+            //（QWebEngineNavigationRequest 头文件的 QT_DEPRECATED_X 原话）
             onNavigationRequested: function(request) {
-                request.action = String(request.url).startsWith("qrc:///steer/pi-session/")
-                    ? WebEngineView.AcceptRequest : WebEngineView.IgnoreRequest
+                if (String(request.url).startsWith("qrc:///steer/pi-app/"))
+                    request.accept()
+                else
+                    request.reject()
             }
 
-            // 一律拒绝：默认无人应答时页面侧的 Promise 会永久挂起，显式 deny
+            // 权限：只放行本应用自己页面（qrc 来源）的剪贴板读写，其余一律拒绝。
+            // 复制按钮走 navigator.clipboard.writeText——受控写入需要用户操作，
+            // javascriptCanAccessClipboard 已开（写路径靠它，只关
+            // javascriptCanPaste：页面不用 readText）。判据用 startsWith("qrc:")：
+            // 【实测】自检里打印过 request.origin，qrc 页面的值是裸的 "qrc:"——
+            // qrc 是非分层 scheme，origin 不含路径，"qrc:///steer/pi-app/" 这类
+            // 页面前缀永远匹配不上；视图只加载本应用的 qrc 页（上面的导航放行
+            // 前缀收着口），"qrc:" 在这里就等于「本应用自己的页面」。默认无人
+            // 应答时页面侧的 Promise 会永久挂起，所以必须显式应答
             onPermissionRequested: function(request) {
-                request.deny()
+                const ownPage = String(request.origin).startsWith("qrc:")
+                const granted = ownPage && request.permissionType === WebEnginePermission.PermissionType.ClipboardReadWrite
+                if (granted)
+                    request.grant()
+                else
+                    request.deny()
             }
 
             // 渲染进程崩溃：间隔递增重载（1s/2s/4s），上限 3 次
@@ -90,14 +135,16 @@ Item {
             onLoadingChanged: function(loadRequest) {
                 if (loadRequest.status !== WebEngineView.LoadSucceededStatus)
                     return
-                // 加载成功：重载计数清零；open 幂等——首次建立会话，
-                // 之后每次重载都让后端重发未决的界面请求
+                // 加载成功：重载计数清零；桥只复位「已发过 open」，页面接上通道
+                // 后的第一条命令再触发 open——在途一轮的重放必须落在这条 open 上，
+                // 加载成功瞬间就 open 会抢在通道就绪之前，重放的行会丢
                 webView.reloadCount = 0
                 reloadTimer.stop()
-                PiSessionLink.open(root.sessionId, root.sessionCwd)
+                bridge.pageLoaded()
             }
 
-            // 地址命令式设置；fragment 携带会话 id 供诊断页定位自己
+            // 地址命令式设置；fragment 携带路由，页面按 hash 路由定位会话
+            //（桥才是地址，路由只是定位方式）
             Component.onCompleted: url = root.pageUrl
 
             Timer {

@@ -1,0 +1,293 @@
+/*
+ * 设计令牌与主题（ app/theme.json 的移植，值原样）。
+ *
+ * - `:root` 携带浅色与几何令牌，`[data-theme="dark"]` 整套覆盖深色；
+ *   `<html data-theme>` 由桥的 dark 属性决定（store/sessions.ts 的 dark
+ *   signal），页面不读 prefers-color-scheme。
+ * - 引用型令牌（var(--foreground)、color-mix(…)）保持字面引用：自定义属性
+ *   在使用处解析，深色块覆盖基础变量后它们自动跟随。
+ * - `@theme inline` 把它们暴露成 Tailwind 的 --color-*， 的类名字符串
+ *   （bg-background、text-muted-foreground、border-line、bg-hover、bg-inset、
+ *   text-code、text-brand、bg-up/30…）原样可用；rounded-(--radius) 这类
+ *   任意值写法要求 --radius 等定义在 :root。
+ * - color-scheme 跟随主题，滚动条、输入框等原生部件随之切换。
+ */
+/* Geist / Geist Mono 随包（SIL OFL 1.1，许可证在 public/fonts/OFL.txt）：
+ *  的 sheet 内容字面（DESIGN §3.4）。可变字重一份文件覆盖 300–600；
+ * 公共目录资产用根绝对路径引用，Vite 按 base 重基（qrc 与 dev 都成立）。 */
+@font-face {
+  font-family: "Geist";
+  src: url("/fonts/Geist-Variable.woff2") format("woff2");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Geist Mono";
+  src: url("/fonts/GeistMono-Variable.woff2") format("woff2");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+/* DOM 原语的基础默认走 base 层类：Tailwind 的 utilities 层在 base 之后，
+ * flex-row / shrink 这类工具类才盖得住默认（内联样式会压过类，nsh 的
+ * 「类可覆盖默认」语义就丢了）。调用方的 style 仍走内联，压过类。 */
+@layer base {
+  /* 页面恒等于 sheet 尺寸：高度链锁到视口，文档级滚动禁掉——滚动只属于
+   * 页内 List。绝对定位的弹出层若溢出视口会把文档撑出双向滚动条（实测），
+   * 所以 body 必须 hidden；弹出层自己做碰撞避让（Radix DropdownMenu，ui/dropdown.tsx）。 */
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+  body {
+    overflow: hidden;
+  }
+  [data-nsh-view] {
+    display: flex;
+    flex-direction: column;
+    flex-shrink: 0;
+  }
+  /* 菜单里不出现滚动条（User 要求）：溢出仍可滚，滚动条隐藏 */
+  .menu-no-scrollbar {
+    scrollbar-width: none;
+  }
+  .menu-no-scrollbar::-webkit-scrollbar {
+    display: none;
+  }
+  [data-nsh-scroll] {
+    display: flex;
+    flex-direction: column;
+    flex-shrink: 0;
+    overflow: auto;
+  }
+}
+
+:root {
+  color-scheme: light;
+
+  /* 几何（theme.json cssVars.theme） */
+  --radius: 10px;
+  --radius-card: 12px;
+  --radius-control: 8px;
+
+  /* 字体： 的 sheet 内容用 Geist / Geist Mono，字体文件随包自带
+   *（见上方 @font-face 与 README「字体」），栈里的系统字体是回退位。
+   * 基础变量与 Tailwind 的 --font-* 命名空间分开，避免自引用 */
+  --sheet-font: "Geist", -apple-system, BlinkMacSystemFont, "Segoe UI",
+    "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  --sheet-font-mono: "Geist Mono", ui-monospace, Menlo, Consolas,
+    "Liberation Mono", monospace;
+
+  /* 浅色（theme.json cssVars.light） */
+  --background: #ffffff;
+  --web-page: #ffffff;
+  --foreground: #1d1d1f;
+  --card: #ffffff;
+  --card-foreground: var(--foreground);
+  --popover: #ffffff;
+  --popover-foreground: var(--foreground);
+  --primary: #6d5ae0;
+  --primary-foreground: #ffffff;
+  --secondary: var(--raised);
+  --secondary-foreground: var(--foreground);
+  --muted: #f2f2f4;
+  --muted-foreground: #6e6e73;
+  --accent: #f1eefc;
+  --accent-foreground: #1d1d1f;
+  --destructive: #d93848;
+  --border: #dedee3;
+  --input: #d7d7dc;
+  --ring: #b8b0e8;
+  --sidebar: #fafafd;
+  --sidebar-foreground: var(--foreground);
+  --inset: #f7f7f9;
+  --raised: #f6f6f8;
+  --line: #e4e4e8;
+  --hover: #f0f0f3;
+  --faint: #8b8b91;
+  --up: #1a8f5f;
+  --warn: #b26a00;
+  --meerkat-outline: #4a3626;
+  --meerkat-body: #c89b6d;
+  --meerkat-belly: #e6c79c;
+  --meerkat-eye: #3b2a20;
+  --meerkat-tail: #5a4532;
+  --info: #3d63d1;
+  --brand: #6d5ae0;
+  --track: #ececef;
+  --knob: #ffffff;
+  --code: #41424a;
+  --scrollbar-thumb: color-mix(in srgb, var(--muted-foreground) 50%, var(--background));
+  --scrollbar-thumb-hover: color-mix(in srgb, var(--muted-foreground) 80%, var(--background));
+  --brand-tint: rgba(109, 90, 224, 0.12);
+  --scrim: rgba(17, 17, 20, 0.38);
+  --destructive-foreground: #ffffff;
+  --shadow: rgba(20, 18, 40, 0.08);
+  --shadow-strong: rgba(20, 18, 40, 0.14);
+  --shadow-inset: rgba(20, 18, 40, 0.06);
+  --toast: #ffffff;
+}
+
+[data-theme="dark"] {
+  color-scheme: dark;
+
+  --background: #131316;
+  --web-page: #ffffff;
+  --foreground: #e8e8ea;
+  --card: #1b1b1f;
+  --card-foreground: var(--foreground);
+  --popover: #1e1e23;
+  --popover-foreground: var(--foreground);
+  --primary: #8b7cf6;
+  --primary-foreground: #14121c;
+  --secondary: var(--raised);
+  --secondary-foreground: var(--foreground);
+  --muted: #232327;
+  --muted-foreground: #a0a0a8;
+  --accent: #2a2340;
+  --accent-foreground: #f2f1f7;
+  --destructive: #ff6170;
+  --border: #2d2d33;
+  --input: #34343a;
+  --ring: #6e6e78;
+  --sidebar: #171719;
+  --sidebar-foreground: var(--foreground);
+  --inset: #101013;
+  --raised: #202024;
+  --line: #26262b;
+  --hover: #202025;
+  --faint: #6f6f78;
+  --up: #45d49a;
+  --warn: #ffb547;
+  --meerkat-outline: #8a6c4a;
+  --meerkat-body: #c89b6d;
+  --meerkat-belly: #e6c79c;
+  --meerkat-eye: #2b1f18;
+  --meerkat-tail: #8a6c4a;
+  --info: #7ea8ff;
+  --brand: #a78bfa;
+  --track: #0e0e11;
+  --knob: #9a9da3;
+  --code: #d9dde3;
+  --scrollbar-thumb: color-mix(in srgb, var(--muted-foreground) 50%, var(--background));
+  --scrollbar-thumb-hover: color-mix(in srgb, var(--muted-foreground) 80%, var(--background));
+  --brand-tint: rgba(167, 139, 250, 0.16);
+  --scrim: rgba(0, 0, 0, 0.55);
+  --destructive-foreground: #14121c;
+  --shadow: rgba(0, 0, 0, 0.4);
+  --shadow-strong: rgba(0, 0, 0, 0.55);
+  --shadow-inset: rgba(0, 0, 0, 0.35);
+  --toast: #1e1e23;
+}
+
+/* Tailwind 主题：inline 让 --color-* 直接引用上面的变量，切换 [data-theme]
+ * 即换肤，不产出第二套静态值 */
+@theme inline {
+  --color-background: var(--background);
+  --color-web-page: var(--web-page);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-sidebar: var(--sidebar);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-inset: var(--inset);
+  --color-raised: var(--raised);
+  --color-line: var(--line);
+  --color-hover: var(--hover);
+  --color-faint: var(--faint);
+  --color-up: var(--up);
+  --color-warn: var(--warn);
+  --color-meerkat-outline: var(--meerkat-outline);
+  --color-meerkat-body: var(--meerkat-body);
+  --color-meerkat-belly: var(--meerkat-belly);
+  --color-meerkat-eye: var(--meerkat-eye);
+  --color-meerkat-tail: var(--meerkat-tail);
+  --color-info: var(--info);
+  --color-brand: var(--brand);
+  --color-track: var(--track);
+  --color-knob: var(--knob);
+  --color-code: var(--code);
+  --color-scrollbar-thumb: var(--scrollbar-thumb);
+  --color-scrollbar-thumb-hover: var(--scrollbar-thumb-hover);
+  --color-brand-tint: var(--brand-tint);
+  --color-scrim: var(--scrim);
+  --color-shadow: var(--shadow);
+  --color-shadow-strong: var(--shadow-strong);
+  --color-shadow-inset: var(--shadow-inset);
+  --color-toast: var(--toast);
+
+  --font-sheet: var(--sheet-font);
+  --font-sheet-mono: var(--sheet-font-mono);
+}
+
+/* 转录区的正文排版基线：块级元素的外边距清零，由 Markdown 部件自己给间距 */
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+}
+
+/*
+ * 页面 chrome 的两条硬规矩（User 原话：「我讨厌滚动条」「永远不要让用户感受
+ * 到这里有个边框」）。刻意写在所有 @layer 之外：未分层的作者样式在级联里
+ * 压过任何 layer（包括 Tailwind 的 utilities 层），不依赖加载顺序。
+ */
+
+/* 滚动条一律不画（转录列表、工具卡输出泳道、菜单、对话框卡……全部适用）。
+ * 只是不再画：滚轮、触控板、键盘、scrollIntoView、程序化滚动照常。 */
+*,
+*::before,
+*::after {
+  scrollbar-width: none;
+}
+*::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+/* 任何聚焦态都不画描边（UA 对 :focus-visible 的默认 outline 也在内）。
+ * 键盘可达性不丢：下面两条用底色 / 下划线替代高亮。 */
+:focus,
+:focus-visible {
+  outline: none;
+}
+[role="button"]:focus-visible {
+  background-color: var(--hover);
+}
+.md-root a:focus-visible {
+  text-decoration: underline;
+  text-decoration-thickness: 2px;
+}
+
+/* 流式光标（entry-row.tsx 的 Caret）的呼吸动画：组件以 animation-name: pulse
+ * 引用，900ms 与它的 animationDuration 一致；reduceMotion 时组件侧不挂动画。 */
+@keyframes pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}

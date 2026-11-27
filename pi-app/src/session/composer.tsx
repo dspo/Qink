@@ -1,0 +1,583 @@
+/**
+ *  composer.tsx 的移植（DESIGN §3.6）：裸输入加一行全右对齐的页脚。
+ * 发丝线是 composer 自己的、正好它自己宽；消息区与 composer 共享页面背景——
+ * 没有卡片、气泡或投影。
+ *
+ * 页脚点名会话的模型、思考档位与上下文，然后是动作：空闲是一枚 accent 发送；
+ * 一轮在跑时同一个位置是停止（绝对——不被草稿门控）。模型菜单只有提供方→
+ * 模型两级（审批策略已按产品决定移除）；`⋯` 菜单 carrying 运行中的一轮的
+ * lanes。
+ *
+ * 数据层照实适配（本线是 Pi 原生 RPC，不是 ACP）：模型目录读 store 的
+ * sessionModels（没有 reason 码：空目录就是「没有模型」，error 状态带原因）；
+ * 思考档位读 configOptions 的 thought_level 选择器。扩展的三种旁路界面请求
+ * 在停靠区落地：set_editor_text 是命令，到达即预填草稿并聚焦（预填从 store
+ * 取走即清），setStatus 的状态行与 setWidget 的工作指示按「安静一行」画——
+ * faint 小字、无卡片、不拦截点击。send/followUp/stop 作用于绑定会话（桥即
+ * 地址）。nsh 的 authSource 行这条线上没有来源数据，不画。
+ */
+import { useSignal, useSignalEffect } from "@preact/signals-react";
+import { useRef } from "react";
+import { signal } from "@preact/signals-core";
+import { If, Text, View } from "../ui/nsh";
+import { Input, type InputHandle } from "../ui/input";
+import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, DropdownMenuSub, DropdownMenuSubTrigger, DropdownMenuSubContent, DropdownMenuNote } from "../ui/dropdown";
+import { Glyph, motionStyle, shadowRaised, type GlyphName } from "../ui/glyphs";
+import { token } from "../ui/tokens";
+import { K, t } from "../ui/i18n";
+import { useReactive } from "../ui/reactive";
+import {
+  chooseSessionModel,
+  followUp,
+  loadSessionModels,
+  send,
+  sessionModels,
+  setThinkingLevel,
+  steer,
+  stop,
+  takeEditorText,
+  viewFor,
+  type SessionThinkingLevel,
+} from "../store/sessions";
+import { openModelMenuRequest, runSlash, slashCandidates } from "./slash";
+
+/** `12.3k`、`1M`、`840`：一眼的 token 数 */
+function formatTokens(tokens: number): string {
+  if (!Number.isFinite(tokens) || tokens < 0) return "—";
+  if (tokens >= 1_000_000) {
+    const value = tokens / 1_000_000;
+    return `${value >= 10 ? Math.round(value) : Math.round(value * 10) / 10}M`;
+  }
+  if (tokens >= 1_000) {
+    const value = tokens / 1_000;
+    return `${value >= 100 ? Math.round(value) : Math.round(value * 10) / 10}k`;
+  }
+  return String(Math.round(tokens));
+}
+
+/** 上下文表的一行：`12.3k / 1M · 1%` */
+function contextLine(usage: { tokens: number | null; contextWindow: number; percent: number | null } | null | undefined): string {
+  if (!usage || usage.tokens === null || usage.tokens === undefined) return "";
+  const percent =
+    typeof usage.percent === "number" ? usage.percent : usage.contextWindow > 0 ? (usage.tokens / usage.contextWindow) * 100 : 0;
+  return `${formatTokens(usage.tokens)} / ${formatTokens(usage.contextWindow)} · ${Math.round(percent)}%`;
+}
+
+/** 页脚的一枚动作。primary 是空闲发送；danger 是停止。chips 是页脚的尺度 */
+function ComposerChip(props: {
+  testID: string;
+  label: string;
+  glyph?: GlyphName;
+  primary?: boolean;
+  danger?: boolean;
+  disabled?: boolean;
+  onPress: () => void;
+}) {
+  const disabled = props.disabled ?? false;
+  const look = disabled
+    ? "bg-muted opacity-40"
+    : props.primary
+      ? "bg-primary hover:bg-primary/90 active:opacity-80"
+      : props.danger
+        ? "border border-line hover:bg-destructive/10 active:opacity-70"
+        : "border border-line hover:bg-hover active:opacity-70";
+  const ink = disabled
+    ? token("faint")
+    : props.primary
+      ? token("primary-foreground")
+      : props.danger
+        ? token("destructive")
+        : token("foreground");
+  return (
+    <View
+      role="button"
+      testID={props.testID}
+      accessibilityLabel={props.label}
+      tooltip={props.label}
+      disabled={disabled}
+      class={`h-6 flex-row items-center justify-center gap-1 rounded-md px-2 focus-visible:bg-accent ${look}`}
+      style={{ ...motionStyle("fast") }}
+      onPress={() => {
+        if (!disabled) props.onPress();
+      }}
+    >
+      {props.glyph ? <Glyph name={props.glyph} size={11} tint={ink} /> : null}
+      <Text class="text-[11px] font-medium" style={{ color: ink }}>
+        {props.label}
+      </Text>
+    </View>
+  );
+}
+
+/**
+ * 扩展工作指示（setWidget）的一块：只读文本行，「安静一行」的语言——faint
+ * 小字、无卡片、不拦截点击。placement 决定挂在输入框上方还是输入框与页脚之间。
+ */
+function WidgetBlock(props: { testID: string; lines: string[] }) {
+  return (
+    <View testID={props.testID} class="flex-col items-start gap-0.5">
+      {props.lines.map((line, index) => (
+        <Text key={index} class="text-[11px] leading-[16px] text-faint">
+          {line}
+        </Text>
+      ))}
+    </View>
+  );
+}
+
+/**
+ * 模型选择器：页脚的 `provider · id` trigger 开两级菜单（提供方，再它的
+ * 模型）。当前模型带勾；选一个就切换会话并合上。出错菜单留着让原因可读，
+ * 成功自己合上。
+ */
+export function ModelPicker(props: { sessionId: string }) {
+  useReactive();
+  const open = useSignal(false);
+  // `/model` 命令落到这里：开一次，然后清掉请求
+  useSignalEffect(() => {
+    if (openModelMenuRequest.value !== props.sessionId) return;
+    openModelMenuRequest.value = null;
+    open.value = true;
+  });
+
+  const view = () => viewFor(props.sessionId);
+  const state = () => sessionModels.value[props.sessionId];
+  const providers = () => state()?.data?.providers ?? [];
+  const current = () => view()?.model ?? state()?.data?.current;
+  const currentKey = () => (current() ? `${current()!.provider}/${current()!.id}` : "");
+  const label = () => {
+    const model = current();
+    if (!model) return t(K.session.model);
+    return [model.provider, model.id || model.name].filter(Boolean).join(" · ");
+  };
+  const choose = async (provider: string, id: string) => {
+    if (await chooseSessionModel(props.sessionId, provider, id)) open.value = false;
+  };
+  return (
+    <DropdownMenu
+      open={open.value}
+      onOpenChange={(next) => {
+        open.value = next;
+        // 开菜单即「可能要重新鉴权」的意图
+        if (next) void loadSessionModels(props.sessionId);
+      }}
+    >
+      <DropdownMenuTrigger
+        testID="model-picker"
+        aria-label={label()}
+        className="flex h-6 min-w-0 flex-row items-center gap-1 rounded-md px-1.5 hover:bg-hover active:opacity-70 focus-visible:bg-accent data-[state=open]:bg-accent"
+        style={{ ...motionStyle("fast") }}
+      >
+          <If
+            when={!!current()}
+            else={
+              <Text class="min-w-0 text-[11px] text-muted-foreground" style={{ numberOfLines: 1 }}>
+                {t(K.session.model)}
+              </Text>
+            }
+          >
+            {() => (
+              <>
+                <Text class="text-[11px] text-muted-foreground" style={{ numberOfLines: 1 }}>
+                  {current()!.provider}
+                </Text>
+                <Text class="text-[11px] text-faint">·</Text>
+                <Text class="min-w-0 text-[11px] font-medium text-foreground" style={{ numberOfLines: 1 }}>
+                  {current()!.id || current()!.name}
+                </Text>
+              </>
+            )}
+          </If>
+        <Glyph name="caret-down" size={8} tint={token("faint")} />
+      </DropdownMenuTrigger>
+      {/* 宽度自适应由 ui/dropdown 的封装默认给出（w-max + 下限 + 视口上限） */}
+      <DropdownMenuContent align="start" testID="model-menu">
+        <If when={state()?.status === "loading"}>
+          <DropdownMenuNote>{t(K.session.modelsLoading)}</DropdownMenuNote>
+        </If>
+        <If when={state()?.status === "error"}>
+          <DropdownMenuNote className="text-destructive">
+            {t(K.session.modelsError, { error: state()?.error ?? "" })}
+          </DropdownMenuNote>
+          <DropdownMenuItem testID="model-retry" onSelect={(event) => { event.preventDefault(); void loadSessionModels(props.sessionId, true); }}>
+            <Text class="text-[12px] text-foreground">{t(K.engine.retry)}</Text>
+          </DropdownMenuItem>
+        </If>
+        <If when={state()?.status === "ready" && providers().length === 0}>
+          <DropdownMenuNote testID="model-reason">{t(K.session.modelsEmpty)}</DropdownMenuNote>
+          <DropdownMenuItem testID="model-retry" onSelect={(event) => { event.preventDefault(); void loadSessionModels(props.sessionId, true); }}>
+            <Text class="text-[12px] text-foreground">{t(K.engine.retry)}</Text>
+          </DropdownMenuItem>
+        </If>
+        {providers().map((provider) => (
+          <DropdownMenuSub key={provider.id}>
+            <DropdownMenuSubTrigger testID={`model-provider-${provider.id}`}>
+              <View style={{ flex: 1, minWidth: 0, gap: 1 }}>
+                <Text class="text-[12px] font-medium text-foreground" style={{ numberOfLines: 1 }}>
+                  {provider.name}
+                </Text>
+                <Text class="text-[10px] text-faint" style={{ numberOfLines: 1 }}>
+                  {provider.id}
+                </Text>
+              </View>
+            </DropdownMenuSubTrigger>
+            <DropdownMenuSubContent>
+              {provider.models.map((model) => (
+                <DropdownMenuItem
+                  key={`${model.provider}/${model.id}`}
+                  testID={`model-${model.provider}-${model.id}`}
+                  checked={currentKey() === `${model.provider}/${model.id}`}
+                  // 成功才合菜单（出错留着让原因可读）
+                  onSelect={(event) => {
+                    event.preventDefault();
+                    void choose(model.provider, model.id);
+                  }}
+                >
+                  <View style={{ flex: 1, minWidth: 0, gap: 1 }}>
+                    <Text class="text-[12px] font-medium text-foreground" style={{ numberOfLines: 1 }}>
+                      {model.name}
+                    </Text>
+                    <Text class="text-[10px] text-faint" style={{ numberOfLines: 1 }}>
+                      {model.id}
+                      {model.contextWindow ? ` · ${formatTokens(model.contextWindow)}` : ""}
+                    </Text>
+                  </View>
+                </DropdownMenuItem>
+              ))}
+            </DropdownMenuSubContent>
+          </DropdownMenuSub>
+        ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+/**
+ * 思考档位控件（issue #54）：页脚自己的 chip 与菜单，挨着模型选择器。选项是
+ * 会话活的 thought_level 选择器——pi 把所选 clamp 到模型自己的梯。有档位但
+ * 没有选择器时 chip 画成纯标签：没什么可选。
+ */
+function EffortControl(props: { sessionId: string }) {
+  useReactive();
+  const open = useSignal(false);
+  const view = () => viewFor(props.sessionId);
+  const thought = () => view()?.configOptions.find((option) => option.id === "thought_level");
+  const options = () => thought()?.options ?? [];
+  const current = () => view()?.thinkingLevel ?? thought()?.currentValue;
+  const choose = async (value: string) => {
+    if (await setThinkingLevel(props.sessionId, value as SessionThinkingLevel)) open.value = false;
+  };
+  const trigger = (
+    <>
+      <Text class="text-[11px] font-medium text-foreground" style={{ numberOfLines: 1 }}>
+        {current() ?? "off"}
+      </Text>
+      <Glyph name="caret-down" size={8} tint={token("faint")} />
+    </>
+  );
+  if (options().length === 0) {
+    return (
+      <View testID="effort-picker" accessibilityLabel={t(K.session.effort)} class="h-6 flex-row items-center gap-1 rounded-md px-1.5">
+        {trigger}
+      </View>
+    );
+  }
+  return (
+    <DropdownMenu open={open.value} onOpenChange={(next) => (open.value = next)}>
+      <DropdownMenuTrigger
+        testID="effort-picker"
+        aria-label={t(K.session.effort)}
+        className="flex h-6 flex-row items-center gap-1 rounded-md px-1.5 hover:bg-hover active:opacity-70 focus-visible:bg-accent data-[state=open]:bg-accent"
+        style={{ ...motionStyle("fast") }}
+      >
+        {trigger}
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="start">
+        {options().map((option) => (
+          <DropdownMenuItem
+            key={option.value}
+            testID={`effort-${option.value}`}
+            checked={current() === option.value}
+            onSelect={(event) => {
+              event.preventDefault();
+              void choose(option.value);
+            }}
+          >
+            <Text class="text-[12px] text-foreground">{option.name}</Text>
+          </DropdownMenuItem>
+        ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+/** 运行中提交走哪条道：排队（follow_up）或引导（steer），⋯ 菜单里切 */
+const lane = signal<"followUp" | "steer">("followUp");
+
+/** `⋯` 菜单：运行中的一轮的 lanes（排队/引导切换提交道，中断即 stop） */
+function ComposerMore() {
+  useReactive();
+  const open = useSignal(false);
+  return (
+    <DropdownMenu open={open.value} onOpenChange={(next) => (open.value = next)}>
+      <DropdownMenuTrigger
+        testID="session-more"
+        aria-label={t(K.session.more)}
+        className="flex h-6 w-6 items-center justify-center rounded-md hover:bg-hover active:opacity-70 focus-visible:bg-accent data-[state=open]:bg-accent"
+        style={{ ...motionStyle("fast") }}
+      >
+        <Glyph name="more" size={12} tint={token("muted-foreground")} />
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end">
+        <DropdownMenuItem
+          testID="session-queue"
+          checked={lane.value === "followUp"}
+          onSelect={() => {
+            lane.value = "followUp";
+          }}
+        >
+          <Text class="text-[12px] text-foreground">{t(K.session.queue)}</Text>
+        </DropdownMenuItem>
+        <DropdownMenuItem
+          testID="session-steer"
+          checked={lane.value === "steer"}
+          onSelect={() => {
+            lane.value = "steer";
+          }}
+        >
+          <Text class="text-[12px] text-foreground">{t(K.session.steer)}</Text>
+        </DropdownMenuItem>
+        <DropdownMenuItem
+          testID="session-interrupt"
+          onSelect={() => {
+            void stop();
+          }}
+        >
+          <Text class="text-[12px] text-foreground">{t(K.session.interrupt)}</Text>
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+/** 会话 composer：输入加一行全右对齐的页脚 */
+export function ChatComposer(props: { sessionId: string; autofocus?: boolean }) {
+  useReactive();
+  const draft = useSignal("");
+  const inputRef = useRef<InputHandle | null>(null);
+  // set_editor_text 是命令（「此刻替换编辑框内容」）：预填从 store 取走即清，
+  // 所以同一值重复到达会再次预填，组件重挂也不会把过期的预填再贴回来
+  useSignalEffect(() => {
+    if (viewFor(props.sessionId)?.editorText === undefined) return;
+    draft.value = takeEditorText(props.sessionId) ?? "";
+    inputRef.current?.focus();
+  });
+  // 斜杠弹层的显式收起（User 决定：点弹层与输入框之外即收）：草稿保留，
+  // 再输入即恢复候选
+  const slashDismissed = useSignal(false);
+  const view = () => viewFor(props.sessionId);
+  const streaming = () => view()?.streaming ?? false;
+  const models = () => sessionModels.value[props.sessionId];
+  /** 这台机器没有模型可点名：目录就绪但空 */
+  const modelsUnavailable = () => models()?.status === "ready" && (models()?.data?.providers.length ?? 0) === 0;
+  const waiting = () => view()?.sessionState === "waiting_user";
+  const queued = () => view()?.queued ?? 0;
+  const canSubmit = () => draft.value.trim().length > 0 && !!view() && !modelsUnavailable() && !waiting();
+  // 一个 composer 问一次模型目录，空态才知道原因；重试是回去的路
+  const asked = useSignal(false);
+  useSignalEffect(() => {
+    if (asked.value) return;
+    asked.value = true;
+    void loadSessionModels(props.sessionId);
+  });
+  const take = () => {
+    const text = draft.value;
+    draft.value = "";
+    return text;
+  };
+  const currentEffort = () => !!(view()?.thinkingLevel ?? view()?.configOptions.find((option) => option.id === "thought_level"));
+  const context = () => contextLine(view()?.contextUsage);
+  // 扩展旁路界面请求（setStatus / setWidget）：安静一行——faint 小字，没有就不画
+  const statusText = () =>
+    Object.values(view()?.status ?? {})
+      .filter((text) => !!text)
+      .join(" · ");
+  const widgetEntries = () => Object.entries(view()?.widgets ?? {});
+  const widgetsAt = (placement: "aboveEditor" | "belowEditor") =>
+    widgetEntries().filter(([, widget]) => (widget.placement ?? "aboveEditor") === placement);
+  // 只有一块时叫 session-widget；多块带键名区分
+  const widgetTestID = (key: string) => (widgetEntries().length > 1 ? `session-widget-${key}` : "session-widget");
+  // 斜杠弹层：草稿是斜杠草稿时开着，按它过滤
+  const slashDraft = () => {
+    const text = draft.value.trimStart();
+    return text.startsWith("/") ? text : "";
+  };
+  const candidates = () => (!slashDismissed.value && slashDraft() ? slashCandidates(slashDraft(), props.sessionId) : []);
+  const runDraft = () => {
+    const text = slashDraft();
+    if (!text) return false;
+    void runSlash(props.sessionId, text);
+    draft.value = "";
+    return true;
+  };
+  const submit = () => {
+    if (runDraft()) return;
+    if (!canSubmit()) return;
+    const text = take();
+    // 一轮在跑时 Enter 是礼貌道：消息等它的回合（lanes 见 ⋯ 菜单）
+    if (streaming()) {
+      if (lane.value === "steer") steer(text);
+      else followUp(text);
+    } else send(text);
+  };
+  // 斜杠弹层的点外面关闭：弹层与输入框之外的 pointerdown 收起候选；只收起
+  // 不拦截——那一次点击照常落到它落的地方（开另一个菜单、点发送……）
+  useSignalEffect(() => {
+    if (candidates().length === 0) return;
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target;
+      if (!(target instanceof Element)) return;
+      if (target.closest('[data-testid="session-slash"]')) return;
+      if (target.closest('[data-testid="session-input"]')) return;
+      slashDismissed.value = true;
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    return () => document.removeEventListener("pointerdown", onPointerDown);
+  });
+  return (
+    <View
+      testID="session-composer"
+      style={{
+        width: "100%",
+        maxWidth: 820,
+        alignSelf: "center",
+        gap: 6,
+        position: "relative",
+        // 分隔线是 composer 自己的，正好它自己宽
+        borderTopWidth: 1,
+        borderTopColor: token("line"),
+        paddingTop: 8,
+      }}
+    >
+      {/* 没有模型不是死 composer：输入还在，发送等着，一行点名原因带自己的重试 */}
+      <If when={modelsUnavailable()}>
+        <View testID="session-no-model" class="flex-row items-start gap-1.5">
+          <View style={{ paddingTop: 2 }}>
+            <Glyph name="alert" size={10} tint={token("faint")} />
+          </View>
+          <Text class="text-[11px] leading-[16px] text-faint" style={{ flex: 1 }}>
+            {t(K.session.modelsEmpty)}
+          </Text>
+          <ComposerChip testID="session-no-model-retry" label={t(K.engine.retry)} onPress={() => void loadSessionModels(props.sessionId, true)} />
+        </View>
+      </If>
+      <If when={waiting()}>
+        <View testID="session-waiting" class="flex-row items-center gap-1.5">
+          <Glyph name="alert" size={10} tint={token("warn")} />
+          <Text class="text-[11px] text-warn">{t(K.session.waitingApproval)}</Text>
+        </View>
+      </If>
+      <If when={queued() > 0}>
+        <Text testID="session-queued" class="text-[11px] text-faint">
+          {t(K.session.queued, { count: queued() })}
+        </Text>
+      </If>
+      {/* 扩展的旁路界面请求：状态行（多键「 · 」连接）与输入框上方的工作指示 */}
+      <If when={statusText()}>
+        <Text testID="session-status" class="text-[11px] leading-[16px] text-faint">
+          {statusText()}
+        </Text>
+      </If>
+      {widgetsAt("aboveEditor").map(([key, widget]) => (
+        <WidgetBlock key={key} testID={widgetTestID(key)} lines={widget.lines ?? []} />
+      ))}
+      {/* 斜杠候选：映射自己的行，按草稿过滤 */}
+      <If when={candidates().length > 0}>
+        <View
+          testID="session-slash"
+          class="absolute left-0 right-0 z-10 rounded-xl border border-border bg-popover p-1"
+          style={{ bottom: "100%", marginBottom: 4, boxShadow: shadowRaised() }}
+        >
+          {candidates().map((command) => (
+            <View
+              key={command.name}
+              role="button"
+              testID={`slash-${command.name}`}
+              class="flex-row items-center gap-2 rounded-lg px-2.5 py-1.5 hover:bg-hover active:bg-accent"
+              onPress={() => {
+                void runSlash(props.sessionId, `/${command.name}`);
+                draft.value = "";
+              }}
+            >
+              <Text class="text-[12px] font-medium text-foreground">{`/${command.name}`}</Text>
+              <Text class="min-w-0 flex-1 text-[11px] text-faint" style={{ numberOfLines: 1 }}>
+                {command.description}
+              </Text>
+            </View>
+          ))}
+        </View>
+      </If>
+      <Input
+        ref={inputRef}
+        testID="session-input"
+        value={draft.value}
+        onChange={({ value }) => {
+          slashDismissed.value = false;
+          draft.value = value;
+        }}
+        multiline
+        submitBehavior="submit"
+        autoFocus={props.autofocus ?? false}
+        placeholder={streaming() ? t(K.session.placeholderStreaming) : t(K.session.placeholder)}
+        onSubmit={submit}
+        style={{
+          minHeight: 48,
+          paddingHorizontal: 2,
+          paddingVertical: 4,
+          fontSize: 14,
+          lineHeight: 21,
+          color: token("foreground"),
+          placeholderColor: token("faint"),
+          caretColor: token("primary"),
+          selectionColor: token("brand"),
+          backgroundColor: "transparent",
+          borderWidth: 0,
+        }}
+      />
+      {/* placement 为 belowEditor 的工作指示：输入框与页脚之间 */}
+      {widgetsAt("belowEditor").map(([key, widget]) => (
+        <WidgetBlock key={key} testID={widgetTestID(key)} lines={widget.lines ?? []} />
+      ))}
+      {/* 一行，全右对齐（DESIGN §3.6）：模型与档位 chips、上下文表、运行中
+          的 ⋯ lanes、然后动作——空闲的发送与流式的停止在同一个位置 */}
+      <View class="flex-row items-center justify-end gap-2">
+        <ModelPicker sessionId={props.sessionId} />
+        <If when={!!currentEffort()}>
+          <EffortControl sessionId={props.sessionId} />
+        </If>
+        <If when={!!context()}>
+          <>
+            <If when={!!view()?.model || !!currentEffort()}>
+              <Text class="text-[11px] text-faint">·</Text>
+            </If>
+            <Text class="text-[11px] text-faint" accessibilityLabel={t(K.session.contextUsage)}>
+              {context()}
+            </Text>
+          </>
+        </If>
+        <If when={streaming()}>
+          <ComposerMore />
+        </If>
+        <If
+          when={streaming()}
+          else={
+            <ComposerChip testID="session-send" label={t(K.session.send)} glyph="send" primary disabled={!canSubmit()} onPress={submit} />
+          }
+        >
+          {/* 停止是绝对的：不被草稿门控 */}
+          <ComposerChip testID="session-stop" label={t(K.session.stop)} glyph="stop" danger disabled={false} onPress={() => void stop()} />
+        </If>
+      </View>
+    </View>
+  );
+}

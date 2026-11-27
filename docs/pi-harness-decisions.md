@@ -7,7 +7,7 @@
 | # | 问题 | 裁决 | 依据 |
 |---|---|---|---|
 | Q1 | 会话界面用什么渲染 | Qt WebEngine 里的 Web 页面，不用 QML 原生 | User 决定。富文本生态和生成式界面都靠 Web，而 WebEngine 已经在进程里 |
-| Q2 | 前端用什么库 | React、TypeScript、Vite、Tailwind CSS，加 assistant-ui | User 决定。assistant-ui 全系 MIT，用 `useExternalStoreRuntime` 接外部数据源 |
+| Q2 | 前端用什么库 | React、TypeScript、Vite、Tailwind CSS，基于 signals 的 Store；界面照  的对话界面复刻，不用 assistant-ui | User 决定复刻  的界面。assistant-ui 的部件模型与它的行模型不对应，接它只是多一层翻译；Markdown 另有要求，见 Q25。[前端](pi-harness-frontend.md) §2 |
 | Q3 | 用不用 CopilotKit | 不用 | §2.1 |
 | Q4 | 用不用 AG-UI | 不用。一个生态能解决的事，不引入第二个生态 | User 决定 |
 | Q5 | Pi 运行时放在哪 | 独立进程，Bun 单文件 | [进程模型](pi-harness-process-model.md) §4 |
@@ -30,6 +30,16 @@
 | Q22 | 自检分几层 | P 接测试桩，R 接真实后端，T 走退出路径，逐层可选 | 桩稳定；真实后端证明协议实现；T 覆盖最常见的生命周期路径。[传输](pi-harness-transport.md) §7 |
 | Q23 | 怎么排查宿主的内存问题 | 用 AddressSanitizer 单独编一份应用，只用于排查 | 验收时的间歇段错误只有它能定位，表现与根因相距很远。[传输](pi-harness-transport.md) §7.1 |
 | Q24 | 登录环境解析的耗时 | 暂时接受（本机 1.2 秒）。等真实的前端就位后按实际体验再定，跨启动缓存结果暂时不做 | User 决定 |
+| Q25 | Markdown 用什么渲染 | markdown-it 管线，围栏渲染器可注册；原始 HTML 关闭，产物过 DOMPurify | User 的要求：要能扩展到 LaTeX、SVG、mermaid，还要方便接 A2UI。A2UI 的渲染器也建立在 markdown-it 上。[前端](pi-harness-frontend.md) §6 |
+| Q26 | 前端产物怎么进应用 | 前端产物是原生应用的构建输入：CMake 接线自动构建，`dist` 整目录打进 qrc，文件名固定 | `cmake --build` 不需要额外步骤；产物文件名可枚举才能逐文件嵌入。[前端](pi-harness-frontend.md) §3.1 |
+| Q27 | 工具卡的事实从哪来 | Store 从 Pi 自己的数据派生：`result.details`、参数、Pi 追加的状态行；实时与快照同一个出口 |  的这些事实由 distro 提供，这条线上在 Pi 的原生数据里都有，整条消息落进会话文件所以重放也有。[前端](pi-harness-frontend.md) §4.3 |
+| Q28 | 前端怎么验证 | 单测用 bun test；自检 P 组冒烟页面装载；浏览器开发夹具看界面；端到端自检用脚本化后端驱动真实页面 | bun 的测试环境与打包产物对 CommonJS 的互操作不一致，单测全绿也可能在真实引擎里启动即崩，必须在引擎里也验一次。[前端](pi-harness-frontend.md) §9 |
+| Q29 | 正文字体 | Geist / Geist Mono 可变字体随包（SIL OFL 1.1，许可证同包），与  的 sheet 字面一致 |  DESIGN §3.4；OFL 允许随包分发。两个 woff2 共约 141 kB |
+| Q30 | 审批策略（approval policy） | 不实现：Pi 原生没有这个概念，User 决定不做；前端相关 UI 与 Store 动作移除。审批门本身保留（Pi 原生 select） | User 决定 |
+| Q31 | 菜单组件 | Radix UI DropdownMenu（MIT）+ 本仓库令牌样式；UI 以  为参考但允许偏离 | User 决定「可以偏离  的 UI」；手搓菜单二级被祖先 overflow 裁剪、观感差 |
+| Q32 | 滚动条与聚焦描边 | 全局不画滚动条（滚动能力保留）；任何元素不画聚焦 outline，键盘焦点用底色/下划线高亮 | User 决定「我讨厌滚动条」「永远不要让用户感受到这里有个边框」 |
+| Q33 | 菜单交互 | 非模态（一次点击即切换）、宽度随内容自适应、内容截断时渐隐提示 | User 要求按成熟 web 实践；Radix 默认 modal 导致「要点两次」【实测】 |
+| Q34 | 围栏渲染器的信任模型与 SVG 的嵌入方式 | 渲染器产物是受信内容，走槽位（不进待消毒字符串，消毒与图片过滤之后放回）；`svg` 围栏按图片嵌入（`<img>` + data URL，平台级沙箱）；mermaid 产物直接内联，依赖库的 strict 级别，不再套第二层 SVG 消毒；渲染串行、失败退回代码 | 评审发现 svg 围栏被二次消毒成空；【实测】DOMPurify 的 SVG profile 剥掉 `<foreignObject>`，mermaid 节点标签全丢；参考  的做法（`securityLevel: strict` + 内联 + 串行队列 + 失败退回纯文本），User 指示对齐参考实现 |
 
 ## 2. 被否掉的路径
 
@@ -46,9 +56,16 @@
 
 AG-UI 本身没有问题：1.0.5，MIT，31 种事件，审批是一等语义。【类型定义】
 
-否掉的理由是选了 assistant-ui 之后，前端不再需要它。在 Pi 事件和 assistant-ui 之间再插一层协议，只是多一次改写。
+否掉的理由是渲染层自持之后，前端不再需要它。在 Pi 事件和界面之间再插一层协议，只是多一次改写。
 
-### 2.3 ACP
+### 2.3 assistant-ui
+
+全系 MIT，本来的角色是渲染层。Q2 改成复刻  的界面之后它不合适了：
+
+- **模型不对应。**  的转录是行模型，assistant-ui 是消息加部件。界面要照  的组件搬，接它等于在中间再立一层翻译，而它的现成组件一个都用不上。
+- **Markdown 另有要求。** 它的 Markdown 走 react-markdown；要扩展到 LaTeX、SVG、mermaid 并方便接 A2UI，建在 markdown-it 上更顺。
+
+### 2.4 ACP
 
 最初的定位是「ACP 的信封，Pi 原生事件做负载」。
 
@@ -56,7 +73,7 @@ AG-UI 本身没有问题：1.0.5，MIT，31 种事件，审批是一等语义。
 
 ACP 的结构化权限请求比 Pi 的宽。按 Q15 不引入它：审批用 Pi 的 `select`，三个选项，见[线协议](pi-harness-protocol.md) §4.4。
 
-### 2.4 其他
+### 2.5 其他
 
 | 路径 | 结论 | 原因 |
 |---|---|---|
@@ -73,6 +90,8 @@ ACP 的结构化权限请求比 Pi 的宽。按 Q15 不引入它：审批用 Pi 
 | Pi SDK 升级到 1.6.x | 搬运完成后再评估。项目偏好最新稳定版 |
 | Linux 上的登录环境解析 | 代码路径已经具备，对标 VS Code 的做法（它在 macOS 和 Linux 上都做）。没有实测 |
 | 会话页 profile 的建法 | Qt 6.12 预告 QML 的 `WebEngineProfile {}` 将被弃用，替代品是私有类。等公开路径真的移除时再定 |
+| sheet 应用怎么请外壳做事 | 打开别的 sheet、用外部应用打开链接、在编辑器里打开文件。页面里的应用自己管理自己，这几件只有外壳能做；外壳还没有给 sheet 应用的通道。通道落地前，依赖它们的界面（工具卡的「打开文件」、composer 的 `/new` `/clear` `/resume`、Markdown 里的链接）不画。[前端](pi-harness-frontend.md) §5.3 |
+| A2UI 的传输通道 | 接缝已留：Markdown 的围栏注册表、Store 的 custom 条目与扩展事件流。接入时对齐 markdown-it 的大版本 |
 
 ## 4. 我选的默认，可以否决
 
@@ -86,3 +105,5 @@ ACP 的结构化权限请求比 Pi 的宽。按 Q15 不引入它：审批用 Pi 
 | 项目信任（信任对话框落地前） | 项目里有需要信任的本地资源、又没有已保存的决定时，按未信任处理，不加载项目本地扩展。沿用  的无界面行为，不默认信任。[进程模型](pi-harness-process-model.md) §6 |
 | 登录 shell 的解析方式 | 用户的登录 shell（`$SHELL`）加 `-i -l -c`，超时 10 秒，失败时沿用当前环境。[进程模型](pi-harness-process-model.md) §6 |
 | 协议版本不匹配时 | 关停后端，本次运行内不再自动重启。[传输](pi-harness-transport.md) §6 |
+| 远程图片 | 模型输出的 `<img>` 默认不发网络请求：远程地址可以当追踪信标。[前端](pi-harness-frontend.md) §6 |
+| 模型内容不出网的强制性保证 | 目前靠各处过滤（`<img>` 来源、svg 围栏的图片沙箱）。mermaid 图源里的 CSS 指令仍能让页面发请求（[坑清单](pi-harness-pitfalls.md) §1 第 11 条）。候选方案是给会话页加 CSP，要先确认 qrc 来源下 `'self'` 的匹配与开发模式的差异，待决策 |

@@ -1,0 +1,209 @@
+/**
+ *  chat-view.tsx 的移植（issue #20）：对话列，转录语言——agent 转录以
+ * TUI 密度呈现：会话横幅是列表的 header，用户的话是带 vivid 左竖条的整宽
+ * 横幅，工具调用是带底纹的文本块，回复是 Markdown，composer 的页脚是唯一的
+ * 边界。空会话就是同一个对话页（Q121），不是单独的起始页。
+ *
+ * 状态分派照实映射（本线没有  的 startingPhase/startingError：本线的
+ * 会话由宿主按需拉起，没有页内启动阶段）——
+ * - nsh 的 starting / SessionStarting（issue #56）：这条线上不存在，缝不画；
+ * - loading && !loaded：HistoryLoading（replay 飞行中）；
+ * - interrupted / error（快照都没拿到的）：加载失败面 + retrySession；
+ * - loaded 之后的 interrupted / error：转录的页脚 QuietLine（转录活得比它久）。
+ *
+ * 停靠区：nsh 是 PlanBanner + AskCard + ApprovalCard + ChatComposer 的固定
+ * 顺序（计划是上下文、ask 阻塞模型、审批门控模型）。计划与 ask 这条线上没有
+ * 数据源（Pi 原生 RPC 没有 plan/todo 与 ACP ask 通道）——缝在这里，不渲染；
+ * ApprovalCard / ElicitationDialog（approvals.tsx）与 ChatComposer
+ * （composer.tsx）都是完整实现。
+ */
+import { useSignal, useSignalEffect } from "@preact/signals-react";
+import { If, Text, View } from "../ui/nsh";
+import { Glyph } from "../ui/glyphs";
+import { SHEET_FONT } from "../ui/fonts";
+import { K, t } from "../ui/i18n";
+import { token } from "../ui/tokens";
+import { List, type ListRef, isFollowingBottom } from "../ui/list";
+import { retrySession, viewFor } from "../store/sessions";
+import { transcriptRows, type Entry } from "../store/transcript";
+import { EntryRow, Caret } from "./entry-row";
+import { ChatComposer } from "./composer";
+import { ApprovalCard, ElicitationDialog } from "./approvals";
+import { SessionBanner } from "./session-banner";
+import { HistoryLoading } from "./history-loading";
+import { useReactive } from "../ui/reactive";
+
+/**
+ * 转录活得比它久的状态的一行安静话：中断的一轮或失败的请求。没有横幅、没有
+ * 表面——一个 glyph 和 faint 文案。`onRetry` 是本线的增补（nsh 的 QuietLine
+ * 没有）：快照失败面与页脚错误行都要有回去的路，重试走 retrySession。
+ */
+function QuietLine(props: { testID: string; glyph: "stop" | "alert"; text: string; onRetry?: () => void }) {
+  return (
+    <View testID={props.testID} class="flex-row items-start gap-1.5 self-start px-0.5">
+      <View style={{ paddingTop: 2 }}>
+        <Glyph name={props.glyph} size={10} tint={token("faint")} />
+      </View>
+      <Text class="text-[11px] leading-[16px] text-faint" style={{ flex: 1, fontFamily: SHEET_FONT }}>
+        {props.text}
+      </Text>
+      {props.onRetry ? (
+        <View
+          role="button"
+          testID="session-retry"
+          accessibilityLabel={t(K.session.startRetry)}
+          class="h-5 items-center justify-center rounded-md border border-line px-2 hover:bg-hover active:opacity-70"
+          onPress={props.onRetry}
+        >
+          <Text class="text-[11px] text-foreground">{t(K.session.startRetry)}</Text>
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
+/** 加载失败面：快照从没投影出来，原因 + 重试（重发 get_state/get_entries） */
+function SessionErrorFace(props: { error: string; id: string }) {
+  return (
+    <View testID="session-error" class="flex-1 items-center justify-center" style={{ gap: 8 }}>
+      <View class="flex-row items-start gap-1.5">
+        <Glyph name="alert" size={10} tint={token("faint")} />
+        <Text class="text-[11px] text-faint">{t(K.session.error, { error: props.error })}</Text>
+      </View>
+      <View
+        role="button"
+        testID="session-retry"
+        accessibilityLabel={t(K.session.startRetry)}
+        class="h-7 items-center justify-center rounded-lg border border-line px-3 hover:bg-hover active:opacity-70"
+        onPress={() => void retrySession(props.id)}
+      >
+        <Text class="text-[11.5px] text-foreground">{t(K.session.startRetry)}</Text>
+      </View>
+    </View>
+  );
+}
+
+/** 对话列，composer 是它的页脚 */
+export function Conversation(props: { id: string }) {
+  useReactive();
+  const view = () => viewFor(props.id);
+  const entries = () => transcriptRows(view()?.transcript);
+  const streaming = () => view()?.streaming ?? false;
+  const last = () => entries()[entries().length - 1];
+  const waitingForWords = () => {
+    const tail = last();
+    // settle 过的转录什么都不写：一轮结束了就没有光标
+    if (!streaming()) return false;
+    if (!tail) return true;
+    // 工具卡还不是回复：下一句话仍在等待
+    if (tail.kind !== "assistant") return true;
+    return !tail.text && !tail.thoughts;
+  };
+  let list: ListRef | null = null;
+  // 视口是否贴底：贴着，新内容就跟着走。上滑——滚轮或拖拽——立即解除；回到底部恢复跟随
+  const following = useSignal(true);
+
+  // 虚拟化列表：只有视口附近的行存在，长转录的成本是可见高度而不是全部历史。
+  // 用户停在底部时列表跟着流式走。
+  useSignalEffect(() => {
+    const count = entries().length;
+    const tail = (() => {
+      const entry = last();
+      return entry?.kind === "assistant" ? entry.text.length : 0;
+    })();
+    if (following.value && (count > 0 || tail > 0)) {
+      queueMicrotask(() => list?.scrollToEnd({ animated: true }));
+    }
+  });
+
+  const footer = (
+    <View style={{ gap: 10 }}>
+      <If when={waitingForWords()}>
+        <View class="flex-row items-center" style={{ height: 22 }}>
+          <Caret />
+        </View>
+      </If>
+      <If when={view()?.interrupted ?? false}>
+        <QuietLine testID="session-interrupted" glyph="stop" text={t(K.session.interrupted)} />
+      </If>
+      <If when={!!view()?.error}>
+        <QuietLine
+          testID="session-error"
+          glyph="alert"
+          text={t(K.session.error, { error: view()?.error ?? "" })}
+          onRetry={() => void retrySession(props.id)}
+        />
+      </If>
+    </View>
+  );
+
+  return (
+    <View class="flex-1 bg-background" style={{ minHeight: 0 }}>
+      <View testID="transcript" class="flex-1 bg-background" style={{ minHeight: 0 }}>
+        <List
+          testID="session-transcript"
+          ref={(node) => {
+            list = node;
+          }}
+          each={entries()}
+          keyExtractor={(entry: Entry) => entry.id}
+          estimatedItemSize={72}
+          style={{ flex: 1 }}
+          contentStyle={{ paddingHorizontal: 24, paddingVertical: 20, gap: 10 }}
+          header={<SessionBanner sessionId={props.id} />}
+          footer={footer}
+          onScroll={(event) => {
+            // 任何滚动——滚轮、触控板或拖拽——都更新跟随位。旧的 dragging 门
+            // 无视滚轮，流式一轮会把视图硬拉到底，用户想往上看都看不成了。
+            following.value = isFollowingBottom(event.offset.y, event.size.height, event.contentSize.height);
+          }}
+        >
+          {(entry, index) => (
+            <EntryRow
+              entry={entry}
+              streaming={() => streaming() && index() === entries().length - 1 && entry().kind === "assistant"}
+            />
+          )}
+        </List>
+      </View>
+      {/* composer 自己画发丝线，正好是它自己的宽度 */}
+      <View testID="composer" class="bg-background" style={{ paddingHorizontal: 24, paddingTop: 8, paddingBottom: 10, gap: 8 }}>
+        {/* nsh 的固定停靠顺序是 PlanBanner → AskCard → ApprovalCard →
+            ChatComposer；计划与 ask 这条线上没有数据源（缝见文件头），
+            审批卡与 composer 是完整实现 */}
+        <ApprovalCard sessionId={props.id} />
+        <ChatComposer sessionId={props.id} autofocus />
+      </View>
+    </View>
+  );
+}
+
+/** 一个会话的表面：replay 飞行中画加载页，之后是对话——空或不空，都是同一页 */
+export function ChatView(props: { id: string }) {
+  useReactive();
+  const view = () => viewFor(props.id);
+  // 视图还不存在是恢复中的会话正在 hydration 途中（本线没有 nsh 的
+  // "pending" sheet——桥就是地址），画加载页。
+  const loadFailed = () => {
+    const current = view();
+    return !!current && current.sessionState === "interrupted" && !current.loaded;
+  };
+  const loading = () => {
+    const current = view();
+    return current ? !current.loaded && !loadFailed() : true;
+  };
+  return (
+    <View class="flex-1 bg-background" style={{ minHeight: 0 }}>
+      <If when={loadFailed()}>
+        <SessionErrorFace id={props.id} error={view()?.error ?? ""} />
+      </If>
+      <If when={!loadFailed() && loading()}>
+        <HistoryLoading id={props.id} />
+      </If>
+      <If when={!loadFailed() && !loading()}>
+        <Conversation id={props.id} />
+      </If>
+      <ElicitationDialog sessionId={props.id} />
+    </View>
+  );
+}

@@ -1,0 +1,1085 @@
+/**
+ * 转录的行模型与归约：Pi 的线上消息（会话条目 + 事件流）进，行出。
+ * 形状与  的 app/modules/pi/transcript.ts 同构（UserEntry / AssistantEntry /
+ * ToolEntry / NoteEntry / TranscriptDraft / TranscriptState），界面组件可以近乎
+ * 原样移植。归约是纯函数：快照重放（visibleBranch 逐条 reduceEntry）与实时事件
+ * （reduceEvent）走同一条路，落进行里的就是线上说的。
+ *
+ * 行的生命周期（对照 Pi SDK 1.5.0 源码核实，agent-session.js 的 _handleAgentEvent
+ * 在 message_end 里先 _emit 再 appendMessage 落盘，之后**没有** entry_appended——
+ * 它只在缓存预热的 usage、虚拟模型状态、压缩边界、上下文编辑、扩展自定义条目这
+ * 五类条目上发出）：实时行完全以 agent 事件为准，message_end 即定稿——
+ * - 用户消息：send/steer/followUp 先落乐观行（pending: 前缀）；后端消化时
+ *   message_end(role user) 认领最老的未认领乐观行，重键为 user:<timestamp>；
+ * - 助手消息：message_start 开草稿，若干 message_update 增量，message_end 用
+ *   完整消息落定稿行 assistant:<timestamp>（重复到达按同 id 幂等替换）；
+ * - 工具结果消息：message_end 定稿工具卡（reduceToolResultMessage）。
+ * 落盘条目里的 message 就是事件里那个对象，所以 message.timestamp（毫秒）在
+ * 实时事件与快照条目之间一致——这是实时行与快照行对齐的钥匙（mergeSnapshot）。
+ * 条目只在两处出现：get_entries 快照（reduceEntry）与特殊条目（entry_appended
+ * 对 type:"message" 的条目 1.5.0 不会发；若到了——未来 SDK 或脚本化夹具——
+ * 按 entryId 幂等确认，只补 pi.entryId，绝不产生重复行）。
+ */
+import type { JsonAgentSessionEvent, RpcResponse } from "@steer/pi-contracts";
+
+/** get_entries 应答里的条目与叶 id——线上类型的唯一定义在 @steer/pi-contracts */
+type GetEntriesData = Extract<RpcResponse, { command: "get_entries"; success: true }>["data"];
+export type SessionEntry = GetEntriesData["entries"][number];
+export type CompactionEntry = Extract<SessionEntry, { type: "compaction" }>;
+
+/** message_update 事件线上的用量（pi-ai 的 Usage 原样） */
+export type PiUsage = Extract<JsonAgentSessionEvent, { type: "message_update" }>["usage"];
+
+/** 条目上的 pi 元事实（ 的 PiMeta 同形）：settle 之后才有 entryId 与 settled */
+export interface PiMeta {
+  at?: number;
+  model?: { provider: string; id: string; name?: string };
+  entryId?: string;
+  settled?: boolean;
+  durationMs?: number;
+  stopReason?: string;
+  error?: string;
+}
+
+/** 一张工具卡结束时的渲染事实（ 的 ToolMeta 同形；从 Pi 自己的数据派生，见 deriveToolFacts） */
+export interface ToolMeta {
+  durationMs?: number;
+  exitCode?: number;
+  truncated?: boolean;
+  totalLines?: number;
+  fullOutputPath?: string;
+  details?: unknown;
+}
+
+/** 工具卡的状态（ 用 ACP 的 ToolCallStatus 字面量，保持同形） */
+export type ToolStatus = "pending" | "in_progress" | "completed" | "failed";
+
+/**  的 DiffBlock 同形；edit 的红绿块从 details.patch 的 hunk 拆出来 */
+export interface DiffBlock {
+  path?: string;
+  oldText?: string | null;
+  newText: string;
+}
+
+/** 用户自己的消息 */
+export interface UserEntry {
+  kind: "user";
+  id: string;
+  text: string;
+  /**
+   * 流式中发出的乐观行（steer、follow_up、流式期间的 prompt）排队在本轮产出之后：
+   * appendAt 只让过带这个标记的行。空闲时发出的首条消息不标——无论事件顺序如何
+   * 它都不会被助手行越过。
+   */
+  queued?: boolean;
+  pi?: PiMeta;
+}
+
+/** 一条助手回复：它的文本、它的思考、它的 settle 事实 */
+export interface AssistantEntry {
+  kind: "assistant";
+  id: string;
+  text: string;
+  /** 文本之前折叠起来的思考增量 */
+  thoughts?: string;
+  pi?: PiMeta;
+}
+
+/** 一次工具调用：一张卡，按 toolCallId 认 */
+export interface ToolEntry {
+  kind: "tool";
+  id: string;
+  toolCallId: string;
+  title: string;
+  name?: string;
+  /** 按工具名派生：bash→execute、read→read、edit→edit、write→write、grep/find/ls→search；扩展与 MCP 工具缺省 */
+  toolKind?: string;
+  status: ToolStatus;
+  rawInput?: unknown;
+  /** 结果内容块的文本（输出泳道）；bash 的退出码状态行不在这里（它进了 meta.exitCode） */
+  output: string;
+  /** edit 的红绿 diff（details.patch 每个 hunk 一块）；其余工具恒为空数组 */
+  diffs: DiffBlock[];
+  /** read/edit/write 的参数带字符串 path 时给一个位置 */
+  locations?: Array<{ path: string }>;
+  /** 执行结束的渲染事实：exitCode/truncated/totalLines/fullOutputPath 从 Pi 的原生数据派生，details 原样搬运 */
+  meta?: ToolMeta;
+}
+
+/** 一条通知（notify 请求、压缩摘要、分支摘要、custom_message 的转录泳道） */
+export interface NoteEntry {
+  kind: "note";
+  id: string;
+  severity?: string;
+  text: string;
+}
+
+/**
+ * 未来的行种类从这里并入（declaration merging，与 Pi SDK 的 CustomAgentMessages
+ * 同一模式）：新行（例如承载 A2UI 声明式界面的行）在需要它的模块里
+ *
+ *   declare module "<本模块路径>" {
+ *     interface EntryKinds {
+ *       surface: { kind: "surface"; id: string; markup: unknown };
+ *     }
+ *   }
+ *
+ * Entry 随之扩展，现有四种行与通用逻辑（摆放、渲染、搜索）不用改。
+ * 约定：kind 用字面量、id 必带——字面量保证既有判别收窄不被稀释。
+ */
+export interface EntryKinds {}
+
+export type Entry = UserEntry | AssistantEntry | ToolEntry | NoteEntry | EntryKinds[keyof EntryKinds];
+
+/** 还在流式输出的那条助手消息；对应条目到达时并入它（settle） */
+export interface TranscriptDraft {
+  id: string;
+  text: string;
+  thoughts?: string;
+  pi?: PiMeta;
+}
+
+/** 一个会话的转录 */
+export interface TranscriptState {
+  entries: Entry[];
+  draft: TranscriptDraft | null;
+  /** 临时行与通知行的本地 id 铸造 */
+  seq: number;
+}
+
+export function emptyTranscript(): TranscriptState {
+  return { entries: [], draft: null, seq: 0 };
+}
+
+/**
+ * 事件线上已知的 type（json-event.d.ts 的 JsonAgentSessionEvent 全集）。
+ * 不在名单里的行不是错误——它进「扩展事件」流（sessions.ts），给 A2UI
+ * 之类的后续通道留缝。
+ */
+export const KNOWN_EVENT_TYPES: ReadonlySet<string> = new Set([
+  "agent_start",
+  "agent_end",
+  "agent_settled",
+  "turn_start",
+  "turn_end",
+  "message_start",
+  "message_update",
+  "message_end",
+  "tool_execution_start",
+  "tool_execution_update",
+  "tool_execution_end",
+  "queue_update",
+  "compaction_start",
+  "compaction_end",
+  "entry_appended",
+  "session_info_changed",
+  "thinking_level_changed",
+  "auto_retry_start",
+  "auto_retry_end",
+  "summarization_retry_scheduled",
+  "summarization_retry_attempt_start",
+  "summarization_retry_finished",
+  "bash_execution_update",
+]);
+
+// --- 快照：会话树里从根到 leafId 的当前分支 ---------------------------------
+
+/** 会话树里从根到 leafId 的路径（条目带 parentId，get_entries 返回的是全量条目） */
+export function branchPath(entries: SessionEntry[], leafId: string | null): SessionEntry[] {
+  const byId = new Map(entries.map((entry) => [entry.id, entry]));
+  const path: SessionEntry[] = [];
+  let cursor = leafId ? byId.get(leafId) : undefined;
+  const seen = new Set<string>();
+  while (cursor && !seen.has(cursor.id)) {
+    seen.add(cursor.id);
+    path.push(cursor);
+    cursor = cursor.parentId ? byId.get(cursor.parentId) : undefined;
+  }
+  return path.reverse();
+}
+
+/**
+ * 渲染可见的分支：与 Pi 自己的 buildContextEntries 同一条规则——路径上有压缩
+ * 条目时，最新的一次压缩由压缩条目本身代表，其后是它保留的条目
+ * （firstKeptEntryId 起）与压缩之后的全部条目；被摘要掉的旧条目不再出现。
+ */
+export function visibleBranch(entries: SessionEntry[], leafId: string | null): SessionEntry[] {
+  const path = branchPath(entries, leafId);
+  let latest = -1;
+  for (let index = 0; index < path.length; index += 1) {
+    if (path[index]?.type === "compaction") latest = index;
+  }
+  if (latest < 0) return path;
+  const compaction = path[latest] as CompactionEntry;
+  const keptAt = path.findIndex((entry) => entry.id === compaction.firstKeptEntryId);
+  const kept = keptAt >= 0 && keptAt < latest ? path.slice(keptAt, latest) : [];
+  return [compaction, ...kept, ...path.slice(latest + 1)];
+}
+
+// --- 快照与实时层的合并 -------------------------------------------------------
+
+/**
+ * 快照应答与已到达的实时层的合并（重载时序，宿主现状）：页面连上通道后第一
+ * 条命令触发 open，open 先重放在途一轮的事件行，页面自己发的 get_entries
+ * 快照应答才到——实时行可能先于快照到达。
+ *
+ * 合并规则：从分支重建行（reduceEntry）；每个重建行按**身份键**对实时行——
+ * user/assistant 用 `${kind}:${message.timestamp}`（落盘条目里的 message 就是
+ * 事件里那个对象，timestamp 一致），工具卡用 toolCallId，note 等用行 id。
+ * 对上的沿用实时行的对象与 id（React 不重挂载），补上 pi.entryId；实时层
+ * 更丰富的状态（输出、展开等）保留。对不上的实时行——在途草稿、还没被
+ * 消化所以仍 pending: 的乐观行、执行中的工具卡、快照里还没有的定稿行——
+ * 按原相对顺序带回来，排在重建行之后。草稿照旧带回来。首次加载（实时为空）
+ * 走同一条路。
+ */
+export function mergeSnapshot(live: TranscriptState, branch: SessionEntry[]): TranscriptState {
+  let rebuilt = emptyTranscript();
+  for (const entry of branch) rebuilt = reduceEntry(rebuilt, entry);
+  const liveByKey = new Map<string, Entry>();
+  for (const row of live.entries) {
+    const key = identityKeyOf(row);
+    if (key && !liveByKey.has(key)) liveByKey.set(key, row);
+  }
+  const used = new Set<Entry>();
+  const entries: Entry[] = [];
+  for (const row of rebuilt.entries) {
+    const key = identityKeyOf(row);
+    const match = key ? liveByKey.get(key) : undefined;
+    if (match && !used.has(match)) {
+      used.add(match);
+      entries.push(adoptLiveRow(match, row));
+      continue;
+    }
+    entries.push(row);
+  }
+  // 快照覆盖不了的实时层，按原相对顺序带回来
+  for (const row of live.entries) {
+    if (!used.has(row)) entries.push(row);
+  }
+  return {
+    entries,
+    draft: live.draft,
+    seq: Math.max(rebuilt.seq, live.seq),
+  };
+}
+
+/** 身份键：工具卡按 toolCallId，消息行按 kind:timestamp（timestamp 缺失则对不上），其余按行 id */
+function identityKeyOf(row: Entry): string | undefined {
+  if (row.kind === "tool") return `tool:${row.toolCallId}`;
+  if (row.kind === "user" || row.kind === "assistant") {
+    const at = row.pi?.at;
+    return typeof at === "number" && Number.isFinite(at) ? `${row.kind}:${at}` : undefined;
+  }
+  return `id:${row.id}`;
+}
+
+/** 合并对上的行：沿用实时行的对象与 id，条目侧的 entryId 补上（工具卡实时状态整体保留） */
+function adoptLiveRow(liveRow: Entry, rebuiltRow: Entry): Entry {
+  const entryId = (rebuiltRow as { pi?: PiMeta }).pi?.entryId;
+  if (liveRow.kind !== "user" && liveRow.kind !== "assistant") return liveRow;
+  return { ...liveRow, pi: { ...(liveRow.pi ?? {}), ...(entryId ? { entryId } : {}) } };
+}
+
+// --- 归约入口 ---------------------------------------------------------------
+
+/**
+ * 归约一条会话条目（快照重放与 entry_appended 共用）。行 id 是从消息推导的
+ * 规范 id（user:<timestamp> / assistant:<timestamp>），同一条目到达两次
+ * （快照之后紧跟着 entry_appended，或页面重载后的重放）时按 pi.entryId 去重；
+ * note 行仍以条目 id 为行 id，按行 id 去重。
+ */
+export function reduceEntry(state: TranscriptState, entry: SessionEntry): TranscriptState {
+  if (state.entries.some((row) => row.id === entry.id)) return state;
+  switch (entry.type) {
+    case "message":
+      return reduceMessageEntry(state, entry);
+    case "compaction":
+      return insertNote(state, { id: entry.id, text: entry.summary });
+    case "branch_summary":
+      return insertNote(state, { id: entry.id, text: entry.summary });
+    case "custom_message":
+      // display: false 的不渲染（Pi 的 TUI 同一约定）
+      if (entry.display === false) return state;
+      return insertNote(state, { id: entry.id, text: textOfContent(entry.content) });
+    default:
+      // thinking_level_change / model_change / usage / label / session_info /
+      // context_edit / custom 是会话状态，不是转录行。
+      return state;
+  }
+}
+
+/** 归约一条线上事件；只影响转录的事件在这里处理，会话侧状态由 store 处理 */
+export function reduceEvent(state: TranscriptState, event: JsonAgentSessionEvent): TranscriptState {
+  switch (event.type) {
+    case "message_start":
+      return reduceMessageStart(state, event.message);
+    case "message_update":
+      return reduceMessageUpdate(state, event.assistantMessageEvent);
+    case "message_end":
+      return reduceMessageEnd(state, event.message);
+    case "tool_execution_start":
+      return reduceToolExecutionStart(state, event);
+    case "tool_execution_update":
+      return reduceToolExecutionUpdate(state, event);
+    case "tool_execution_end":
+      return reduceToolExecutionEnd(state, event);
+    case "entry_appended":
+      return reduceEntry(state, event.entry);
+    default:
+      // turn/agent/queue/compaction/retry/bash 等是会话状态，不是转录行
+      return state;
+  }
+}
+
+// --- 会话条目 ---------------------------------------------------------------
+
+type MessageEntry = Extract<SessionEntry, { type: "message" }>;
+
+function reduceMessageEntry(state: TranscriptState, entry: MessageEntry): TranscriptState {
+  const message = entry.message;
+  if (message.role === "user") return settleUserRow(state, { text: textOfContent(message.content), at: message.timestamp, entryId: entry.id });
+  if (message.role === "assistant") return reduceAssistantEntry(state, entry, message);
+  if (message.role === "toolResult") return reduceToolResultMessage(state, message);
+  return state;
+}
+
+/**
+ * 用户行的认领与确认（事件路径与条目路径共用）：认领最老的未认领乐观行——
+ * 文本相同的优先；没有相同的（Pi 会把 `/` 输入展开后落盘）就收养最老的那条、
+ * 以消息文本为准。认领后重键为规范 id `user:<timestamp>`，settled 即真；
+ * pi.entryId 此刻未知（条目路径才带），留给 entry_appended/快照补。
+ */
+function settleUserRow(
+  state: TranscriptState,
+  facts: { text: string; at?: number; entryId?: string },
+): TranscriptState {
+  const text = facts.text;
+  if (!text) return state;
+  const at = typeof facts.at === "number" && Number.isFinite(facts.at) ? facts.at : undefined;
+  // 同一条目（entryId）已经收进来过：幂等去重
+  if (
+    facts.entryId &&
+    state.entries.some((row) => row.kind === "user" && row.pi?.entryId === facts.entryId)
+  ) {
+    return state;
+  }
+  const pi: PiMeta = {
+    ...(at !== undefined ? { at } : {}),
+    ...(facts.entryId ? { entryId: facts.entryId } : {}),
+    settled: true,
+  };
+  // 规范 id 从消息的 timestamp 推导；timestamp 缺失才退回条目 id / 本地铸造
+  const id = at !== undefined ? `user:${at}` : (facts.entryId ?? `live:${state.seq + 1}`);
+  // 先定目标行（对象引用），再 flush 草稿（只会在尾部插助手行），按引用找回位置
+  let target: { row: UserEntry; action: "claim" | "backfill" } | null = null;
+  // 文本相同的优先（最老在前）；没有相同的：收养最老的未认领乐观行，以消息文本为准。
+  // 已知取舍：收养不看 pi.entryId——负载里没有更多信息，同文本两条 + 快照
+  // 交错时可能补到错的那条（低风险，entryId 幂等去重在上面兜着）
+  for (const row of state.entries) {
+    if (row.kind !== "user" || !isPendingId(row.id)) continue;
+    if (target === null || (row.text === text && target.row.text !== text)) {
+      target = { row, action: "claim" };
+      if (row.text === text) break;
+    }
+  }
+  if (target === null) {
+    // 没有乐观行：同身份的行已定稿过——entry_appended 到达时补 entryId（幂等确认）
+    const index = state.entries.findIndex((row) => row.kind === "user" && row.id === id);
+    if (index >= 0) target = { row: state.entries[index] as UserEntry, action: "backfill" };
+  }
+  const base = flushDraft(at !== undefined || facts.entryId !== undefined ? state : { ...state, seq: state.seq + 1 });
+  if (target) {
+    const index = base.entries.indexOf(target.row);
+    if (index >= 0) {
+      const next = [...base.entries];
+      if (target.action === "claim") {
+        next[index] = { kind: "user", id, text, pi };
+        return { ...base, entries: next };
+      }
+      const row = target.row;
+      if (facts.entryId && row.pi?.entryId !== facts.entryId) {
+        next[index] = { ...row, pi: { ...(row.pi ?? {}), entryId: facts.entryId } };
+        return { ...base, entries: next };
+      }
+      return base;
+    }
+  }
+  // 全新的一条（重放路径、或没等来乐观行的消息）：直接成行
+  const next = [...base.entries];
+  next.splice(appendAt(next), 0, { kind: "user", id, text, pi });
+  return { ...base, entries: next };
+}
+
+/** 条目路径的助手消息：message_end 已定稿的同身份行只补 entryId，否则条目直接成行 */
+function reduceAssistantEntry(
+  state: TranscriptState,
+  entry: MessageEntry,
+  message: AssistantLike,
+): TranscriptState {
+  // 同一条目已收进来过（entryId 对上）：幂等去重
+  if (state.entries.some((row) => row.kind === "assistant" && row.pi?.entryId === entry.id)) {
+    return state;
+  }
+  const at = typeof message.timestamp === "number" && Number.isFinite(message.timestamp) ? message.timestamp : undefined;
+  if (at !== undefined) {
+    const id = `assistant:${at}`;
+    const entries = [...state.entries];
+    const index = entries.findIndex((row) => row.kind === "assistant" && row.id === id);
+    if (index >= 0) {
+      // message_end 已把这条消息定稿：沿用实时行的对象（React 身份），补 entryId
+      const row = entries[index] as AssistantEntry;
+      if (row.pi?.entryId === entry.id) return state;
+      entries[index] = { ...row, pi: { ...(row.pi ?? {}), entryId: entry.id } };
+      return { ...state, entries };
+    }
+  }
+  // 重放路径：条目直接成行（规范 id，entryId 已知）
+  const settlePi = piMetaOfMessage(entry.id, message, true);
+  const withRow = insertAssistantRow(state, at !== undefined ? `assistant:${at}` : entry.id, message, settlePi);
+  return reconcileMissingCards(withRow, message);
+}
+
+function reduceToolResultMessage(
+  state: TranscriptState,
+  message: {
+    toolCallId: string;
+    toolName: string;
+    content: unknown;
+    details?: unknown;
+    isError: boolean;
+    durationMs?: number;
+  },
+): TranscriptState {
+  const entries = [...state.entries];
+  const index = findTool(entries, message.toolCallId);
+  const status: ToolStatus = message.isError ? "failed" : "completed";
+  const facts = deriveToolFacts({
+    name: message.toolName,
+    rawInput: index >= 0 ? (entries[index] as ToolEntry).rawInput : undefined,
+    output: textOfBlocks(message.content).replace(/[ \t\r\n]+$/, ""),
+    isError: message.isError,
+    details: message.details,
+  });
+  const meta = metaWithDuration(facts.meta, message.durationMs);
+  if (index < 0) {
+    // 结果到了而卡不在（重放里调用块被压缩摘要掉了）：结果自成一卡，事实照派
+    entries.splice(appendAt(entries), 0, {
+      kind: "tool",
+      id: message.toolCallId,
+      toolCallId: message.toolCallId,
+      title: message.toolName,
+      name: message.toolName,
+      ...(facts.toolKind ? { toolKind: facts.toolKind } : {}),
+      status,
+      output: facts.output,
+      diffs: facts.diffs,
+      ...(facts.locations ? { locations: facts.locations } : {}),
+      ...(meta ? { meta } : {}),
+    });
+    return { ...state, entries };
+  }
+  const card = entries[index] as ToolEntry;
+  // 条目是事实源：卡上的流式临时事实以结果重建（meta 整个换新，不叠加）
+  entries[index] = {
+    ...card,
+    status,
+    output: facts.output,
+    diffs: facts.diffs,
+    ...(facts.toolKind ? { toolKind: facts.toolKind } : {}),
+    ...(facts.locations ? { locations: facts.locations } : {}),
+    ...(meta ? { meta } : {}),
+  };
+  return { ...state, entries };
+}
+
+/** 条目里声明的工具调用如果始终没有等来执行事件（被拦、被中止），补一张待定的卡 */
+function reconcileMissingCards(state: TranscriptState, message: AssistantLike): TranscriptState {
+  const calls = message.content.filter(
+    (block): block is { type: "toolCall"; id: string; name: string; arguments?: unknown } =>
+      block.type === "toolCall",
+  );
+  if (calls.length === 0) return state;
+  const entries = [...state.entries];
+  let changed = false;
+  for (const call of calls) {
+    if (findTool(entries, call.id) >= 0) continue;
+    const toolKind = toolKindOf(call.name);
+    const locations = locationsFor(call.name, call.arguments);
+    entries.splice(appendAt(entries), 0, {
+      kind: "tool",
+      id: call.id,
+      toolCallId: call.id,
+      title: call.name,
+      name: call.name,
+      ...(toolKind ? { toolKind } : {}),
+      status: "pending",
+      ...(call.arguments !== undefined ? { rawInput: call.arguments } : {}),
+      output: "",
+      diffs: [],
+      ...(locations ? { locations } : {}),
+    });
+    changed = true;
+  }
+  return changed ? { ...state, entries } : state;
+}
+
+// --- 工具卡事实的派生 ---------------------------------------------------------
+//
+//  的工具卡事实（toolKind、diff、位置、退出码、截断信息）由它的 distro 显式
+// 提供；这条线上它们在 Pi 自己的数据里：tool_execution_* 事件的 result/partialResult
+// 与 toolResult 消息都带 details（整条消息落进会话文件，所以快照里也有），参数在
+// rawInput。派生只有一个出口（deriveToolFacts）：同一工具调用无论从实时事件来还是
+// 从快照重建，输入相同则卡片逐字段相同。details 是模型可控数据，Store 只搬运不解释
+// （ 的同一条纪律）。
+
+/** Pi 内置工具名到  的 ToolKind；扩展与 MCP 工具不在名单，界面走「其他」正文 */
+function toolKindOf(name: string | undefined): string | undefined {
+  switch (name) {
+    case "bash":
+      return "execute";
+    case "read":
+      return "read";
+    case "edit":
+      return "edit";
+    case "write":
+      return "write";
+    case "grep":
+    case "find":
+    case "ls":
+      return "search";
+    default:
+      return undefined;
+  }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** read/edit/write 的参数带字符串 path 时，卡片带一个位置 */
+function locationsOf(rawInput: unknown): Array<{ path: string }> | undefined {
+  const path = isRecord(rawInput) ? rawInput.path : undefined;
+  return typeof path === "string" && path ? [{ path }] : undefined;
+}
+
+/** 位置只给 read/edit/write：参数里有 path 也不对其他工具猜 */
+function locationsFor(name: string | undefined, rawInput: unknown): Array<{ path: string }> | undefined {
+  const kind = toolKindOf(name);
+  return kind === "read" || kind === "edit" || kind === "write" ? locationsOf(rawInput) : undefined;
+}
+
+/** bash 非零退出时 Pi 自己追加的状态行（bash.js 的 appendStatus：正文、空行、状态行） */
+const EXIT_CODE_LINE = /^Command exited with code (\d+)$/;
+
+/** bash / read / search 的截断事实（Pi 的 TruncationResult 字段映射；完整输出路径只有 bash 有） */
+function truncationMetaOf(name: string | undefined, details: unknown, meta: ToolMeta): void {
+  const kind = toolKindOf(name);
+  if (kind !== "execute" && kind !== "read" && kind !== "search") return;
+  const truncation = isRecord(details) && isRecord(details.truncation) ? details.truncation : undefined;
+  if (truncation) {
+    if (typeof truncation.truncated === "boolean") meta.truncated = truncation.truncated;
+    if (typeof truncation.totalLines === "number") meta.totalLines = truncation.totalLines;
+  }
+  const fullOutputPath = isRecord(details) ? details.fullOutputPath : undefined;
+  if (typeof fullOutputPath === "string") meta.fullOutputPath = fullOutputPath;
+}
+
+/**
+ * edit 的 unified patch（details.patch，jsdiff createTwoFilesPatch 的产物）按 hunk
+ * 拆成红绿块：- 行拼 oldText，+ 行拼 newText；path 取参数、没有再取补丁头。
+ * details.diff 那个带行号的展示串不进视图模型——界面按  的样式自己画红绿行。
+ */
+function diffsFromPatch(patch: unknown, rawInput: unknown): DiffBlock[] {
+  if (typeof patch !== "string" || !patch) return [];
+  let path = locationsOf(rawInput)?.[0]?.path;
+  const diffs: DiffBlock[] = [];
+  let oldLines: string[] | null = null;
+  let newLines: string[] = [];
+  const flush = () => {
+    if (oldLines === null && newLines.length === 0) return;
+    diffs.push({
+      ...(path !== undefined ? { path } : {}),
+      ...(oldLines !== null ? { oldText: oldLines.join("\n") } : {}),
+      newText: newLines.join("\n"),
+    });
+    oldLines = null;
+    newLines = [];
+  };
+  for (const line of patch.split("\n")) {
+    if (line.startsWith("@@")) {
+      flush();
+    } else if (line.startsWith("--- ") || line.startsWith("+++ ")) {
+      // 补丁头（jsdiff：--- path、+++ path，路径后可能跟 \t 说明）
+      if (path === undefined && line.startsWith("--- ")) {
+        path = line.slice(4).split("\t")[0] ?? "";
+      }
+    } else if (line.startsWith("-")) {
+      oldLines = oldLines ?? [];
+      oldLines.push(line.slice(1));
+    } else if (line.startsWith("+")) {
+      newLines.push(line.slice(1));
+    } else {
+      // 上下文行（空格开头）与 \ No newline at end of file 不进红绿块，
+      // 但一段红绿到此为止：先 flush——同一 hunk 里多段 -/+ 各自成块，
+      // 块内 oldText/newText 保持行对齐（原先只在 @@ 处 flush 会并成一块）
+      flush();
+    }
+  }
+  flush();
+  return diffs;
+}
+
+/** 结束事实拼上耗时；空 meta 不落键（写文件成功这类没有事实的卡不带 meta） */
+function metaWithDuration(meta: ToolMeta | undefined, durationMs: number | undefined): ToolMeta | undefined {
+  const full = { ...(meta ?? {}), ...(durationMs !== undefined ? { durationMs } : {}) };
+  return Object.keys(full).length > 0 ? full : undefined;
+}
+
+interface ToolFactsInput {
+  name?: string;
+  rawInput?: unknown;
+  /** 结果文本（已去尾随空白）；bash 的退出码状态行从这里拿掉 */
+  output: string;
+  isError: boolean;
+  /** Pi 的 details 原样（result.details / partialResult.details / 消息 details） */
+  details?: unknown;
+}
+
+interface ToolFacts {
+  toolKind?: string;
+  diffs: DiffBlock[];
+  locations?: Array<{ path: string }>;
+  /** 结果文本；bash 的退出码状态行已拿掉 */
+  output: string;
+  meta?: ToolMeta;
+}
+
+/**
+ * 从结果文本与 details 派生一张工具卡的渲染事实。实时事件与快照消息给出同样几样
+ * 输入，所以两条路径产出相同。bash 的退出码：Pi 追加了状态行（appendStatus）就取
+ * 那个 N——这一行是状态不是输出，从正文里拿掉，避免卡片的页脚与正文重复显示；
+ * 正常结束没有状态行就是 0；中止/超时的状态行（Command aborted / Command timed
+ * out after N seconds）是错误信息，保留在正文里，退出码缺省。
+ */
+function deriveToolFacts(input: ToolFactsInput): ToolFacts {
+  const meta: ToolMeta = {};
+  let output = input.output;
+  if (input.name === "bash") {
+    const at = output.lastIndexOf("\n");
+    const last = at >= 0 ? output.slice(at + 1) : output;
+    const match = EXIT_CODE_LINE.exec(last);
+    if (match) {
+      output = (at >= 0 ? output.slice(0, at) : "").replace(/[ \t\r\n]+$/, "");
+      meta.exitCode = Number(match[1]);
+    } else if (!input.isError) {
+      meta.exitCode = 0;
+    }
+  }
+  truncationMetaOf(input.name, input.details, meta);
+  // Pi 的 details 原样进 meta
+  if (input.details !== undefined) meta.details = input.details;
+  const toolKind = toolKindOf(input.name);
+  const diffs = toolKind === "edit" ? diffsFromPatch(isRecord(input.details) ? input.details.patch : undefined, input.rawInput) : [];
+  const locations = locationsFor(input.name, input.rawInput);
+  return {
+    ...(toolKind !== undefined ? { toolKind } : {}),
+    diffs,
+    ...(locations !== undefined ? { locations } : {}),
+    output,
+    ...(Object.keys(meta).length > 0 ? { meta } : {}),
+  };
+}
+
+// --- 事件流：流式增量是叠在末尾的临时层 -------------------------------------
+
+type AssistantLike = {
+  content: Array<{ type: string; text?: string; thinking?: string; id?: string; name?: string; arguments?: unknown }>;
+  provider?: string;
+  model?: string;
+  timestamp?: number;
+  stopReason?: string;
+  errorMessage?: string;
+  durationMs?: number;
+};
+
+function reduceMessageStart(state: TranscriptState, message: unknown): TranscriptState {
+  const typed = message as AssistantLike | { role?: string } | null;
+  if (!typed || typeof typed !== "object" || (typed as { role?: string }).role !== "assistant") return state;
+  const assistant = typed as AssistantLike;
+  const base = flushDraft(state);
+  const seq = base.seq + 1;
+  return {
+    ...base,
+    seq,
+    draft: {
+      id: `live:${seq}`,
+      text: "",
+      thoughts: "",
+      pi: piMetaOfMessage(undefined, assistant, false),
+    },
+  };
+}
+
+function reduceMessageUpdate(state: TranscriptState, event: { type: string; delta?: string }): TranscriptState {
+  // 只有文本与思考的增量动行：start/end 不动（最终内容以 message_end 为准），
+  // toolcall_* 不动（工具卡以 tool_execution_* 为准，见 reduceToolExecutionStart）
+  if (event.type !== "text_delta" && event.type !== "thinking_delta") return state;
+  const delta = event.delta ?? "";
+  if (!delta) return state;
+  const draft = state.draft;
+  if (!draft) {
+    // message_start 丢了（隐藏期间）：增量自己开一份草稿
+    const seq = state.seq + 1;
+    const thinking = event.type === "thinking_delta";
+    return {
+      ...state,
+      seq,
+      draft: { id: `live:${seq}`, text: thinking ? "" : delta, thoughts: thinking ? delta : "" },
+    };
+  }
+  if (event.type === "thinking_delta") {
+    return { ...state, draft: { ...draft, thoughts: (draft.thoughts ?? "") + delta } };
+  }
+  return { ...state, draft: { ...draft, text: draft.text + delta } };
+}
+
+/**
+ * message_end 即定稿（对照 Pi 1.5.0：agent-session.js 的 _handleAgentEvent 在
+ * message_end 里先 _emit 再 appendMessage 落盘，之后没有 entry_appended）。
+ * 助手消息用完整消息落定稿行 assistant:<timestamp>（重复到达按同 id 幂等替换）；
+ * 用户消息认领最老的未认领乐观行；工具结果消息定稿工具卡。
+ */
+function reduceMessageEnd(state: TranscriptState, message: unknown): TranscriptState {
+  const typed = message as { role?: string } | null;
+  if (!typed || typeof typed !== "object") return state;
+  if (typed.role === "assistant") return finalizeAssistantRow(state, typed as unknown as AssistantLike);
+  if (typed.role === "user") {
+    const user = typed as { content?: unknown; timestamp?: number };
+    return settleUserRow(state, { text: textOfContent(user.content), at: user.timestamp });
+  }
+  if (typed.role === "toolResult") return reduceToolResultMessage(state, typed as unknown as Parameters<typeof reduceToolResultMessage>[1]);
+  return state;
+}
+
+/** 助手消息的定稿行：规范 id assistant:<timestamp>，settled 即真；同 id 已存在就原位替换 */
+function finalizeAssistantRow(state: TranscriptState, message: AssistantLike): TranscriptState {
+  const at = typeof message.timestamp === "number" && Number.isFinite(message.timestamp) ? message.timestamp : undefined;
+  const id = at !== undefined ? `assistant:${at}` : `live:${state.seq + 1}`;
+  const pi = piMetaOfMessage(undefined, message, true);
+  const entries = [...state.entries];
+  const index = entries.findIndex((row) => row.kind === "assistant" && row.id === id);
+  if (index >= 0) {
+    // 幂等：同一条消息重复到达（重放）——原位替换内容，不动位置
+    const text = textOfAssistant(message);
+    const thoughts = thoughtsOfAssistant(message);
+    entries[index] = { kind: "assistant", id, text, ...(thoughts ? { thoughts } : {}), pi };
+    return reconcileMissingCards({ ...state, entries, draft: null }, message);
+  }
+  // 草稿被定稿行取代：不再 flush 成另一行，定稿行落在草稿渲染的同一位置
+  const base = at !== undefined ? state : { ...state, seq: state.seq + 1 };
+  const withRow = insertAssistantRow(base, id, message, pi);
+  return reconcileMissingCards({ ...withRow, draft: null }, message);
+}
+
+function reduceToolExecutionStart(
+  state: TranscriptState,
+  event: { toolCallId: string; toolName: string; args?: unknown },
+): TranscriptState {
+  const entries = [...state.entries];
+  const index = findTool(entries, event.toolCallId);
+  const toolKind = toolKindOf(event.toolName);
+  if (index >= 0) {
+    const card = entries[index] as ToolEntry;
+    const locations =
+      event.args !== undefined ? locationsFor(event.toolName, event.args) : locationsFor(event.toolName, card.rawInput);
+    entries[index] = {
+      ...card,
+      name: event.toolName,
+      ...(toolKind ? { toolKind } : {}),
+      status: "in_progress",
+      ...(event.args !== undefined ? { rawInput: event.args } : {}),
+      ...(locations ? { locations } : {}),
+    };
+    return { ...state, entries };
+  }
+  const locations = locationsFor(event.toolName, event.args);
+  const card: ToolEntry = {
+    kind: "tool",
+    id: event.toolCallId,
+    toolCallId: event.toolCallId,
+    title: event.toolName,
+    name: event.toolName,
+    ...(toolKind ? { toolKind } : {}),
+    status: "in_progress",
+    ...(event.args !== undefined ? { rawInput: event.args } : {}),
+    output: "",
+    diffs: [],
+    ...(locations ? { locations } : {}),
+  };
+  entries.splice(appendAt(entries), 0, card);
+  return { ...state, entries };
+}
+
+function reduceToolExecutionUpdate(
+  state: TranscriptState,
+  event: { toolCallId: string; partialResult?: { content?: unknown; details?: unknown } },
+): TranscriptState {
+  if (!event.partialResult) return state;
+  const entries = [...state.entries];
+  const index = findTool(entries, event.toolCallId);
+  if (index < 0) return state;
+  const card = entries[index] as ToolEntry;
+  // 流式的 details（bash 的截断事实）先叠上，结束以后以权威结果为准；
+  // 中间结果是累计快照：替换，不追加，否则流式输出会把每块翻倍
+  const partialMeta: ToolMeta = {};
+  truncationMetaOf(card.name, event.partialResult.details, partialMeta);
+  if (event.partialResult.details !== undefined) partialMeta.details = event.partialResult.details;
+  const meta =
+    Object.keys(partialMeta).length > 0 ? { ...(card.meta ?? {}), ...partialMeta } : card.meta;
+  entries[index] = {
+    ...card,
+    output: textOfBlocks(event.partialResult.content).replace(/[ \t\r\n]+$/, ""),
+    ...(meta !== card.meta ? { meta } : {}),
+  };
+  return { ...state, entries };
+}
+
+function reduceToolExecutionEnd(
+  state: TranscriptState,
+  event: {
+    toolCallId: string;
+    toolName: string;
+    result?: { content?: unknown; details?: unknown };
+    isError: boolean;
+    durationMs?: number;
+  },
+): TranscriptState {
+  const entries = [...state.entries];
+  const index = findTool(entries, event.toolCallId);
+  const facts = deriveToolFacts({
+    name: event.toolName,
+    rawInput: index >= 0 ? (entries[index] as ToolEntry).rawInput : undefined,
+    output: textOfBlocks(event.result?.content).replace(/[ \t\r\n]+$/, ""),
+    isError: event.isError,
+    details: event.result?.details,
+  });
+  const meta = metaWithDuration(facts.meta, event.durationMs);
+  if (index < 0) {
+    // 执行结束而卡不在（调用块的条目被摘要掉了）：结果自成一卡，事实照派
+    entries.splice(appendAt(entries), 0, {
+      kind: "tool",
+      id: event.toolCallId,
+      toolCallId: event.toolCallId,
+      title: event.toolName,
+      name: event.toolName,
+      ...(facts.toolKind ? { toolKind: facts.toolKind } : {}),
+      status: event.isError ? "failed" : "completed",
+      output: facts.output,
+      diffs: facts.diffs,
+      ...(facts.locations ? { locations: facts.locations } : {}),
+      ...(meta ? { meta } : {}),
+    });
+    return { ...state, entries };
+  }
+  const card = entries[index] as ToolEntry;
+  // 结果是事实源：卡上的流式临时事实以结果重建（meta 整个换新，不叠加），
+  // diffs 与位置一并落上——结束即权威，不等结果条目
+  entries[index] = {
+    ...card,
+    status: event.isError ? "failed" : "completed",
+    output: facts.output,
+    diffs: facts.diffs,
+    ...(facts.toolKind ? { toolKind: facts.toolKind } : {}),
+    ...(facts.locations ? { locations: facts.locations } : {}),
+    ...(meta ? { meta } : {}),
+  };
+  return { ...state, entries };
+}
+
+// --- 通知 -------------------------------------------------------------------
+
+/** 一条通知进转录（notify 请求等）；条目自带 id 的用条目 id，否则本地铸造 */
+export function insertNote(
+  state: TranscriptState,
+  note: { id?: string; severity?: string; text: string },
+): TranscriptState {
+  if (!note.text) return state;
+  const base = flushDraft(state);
+  const seq = note.id ? base.seq : base.seq + 1;
+  const entries = [...base.entries];
+  entries.splice(appendAt(entries), 0, {
+    kind: "note",
+    id: note.id ?? `notice:${seq}`,
+    ...(note.severity ? { severity: note.severity } : {}),
+    text: note.text,
+  });
+  return { ...base, entries, seq };
+}
+
+// --- settle 与草稿 ----------------------------------------------------------
+
+function flushDraft(state: TranscriptState, exceptId?: string): TranscriptState {
+  const draft = state.draft;
+  if (!draft || draft.id === exceptId) return state;
+  const entries = [...state.entries];
+  entries.splice(appendAt(entries), 0, {
+    kind: "assistant",
+    id: draft.id,
+    text: draft.text,
+    ...(draft.thoughts ? { thoughts: draft.thoughts } : {}),
+    ...(draft.pi ? { pi: { ...draft.pi } } : {}),
+  });
+  return { ...state, entries, draft: null };
+}
+
+function insertAssistantRow(
+  state: TranscriptState,
+  id: string,
+  message: AssistantLike,
+  pi: PiMeta,
+): TranscriptState {
+  const entries = [...state.entries];
+  const text = textOfAssistant(message);
+  const thoughts = thoughtsOfAssistant(message);
+  // 落点：本轮排队的乐观消息之前；再往前让过这条消息自己的工具卡（重载合并
+  // 带回来的执行中卡挂在尾部，助手行要落在它们前面，卡才跟着自己的消息）
+  const ownCalls = new Set(
+    message.content.filter((block) => block.type === "toolCall").map((block) => block.id ?? ""),
+  );
+  let at = appendAt(entries);
+  while (at > 0) {
+    const row = entries[at - 1];
+    if (row.kind === "tool" && ownCalls.has(row.toolCallId)) {
+      at -= 1;
+      continue;
+    }
+    break;
+  }
+  entries.splice(at, 0, {
+    kind: "assistant",
+    id,
+    text,
+    ...(thoughts ? { thoughts } : {}),
+    pi,
+  });
+  return { ...state, entries };
+}
+
+/** 消息侧的 pi 元事实；entryId 只有条目路径（快照/entry_appended）才带，settled 在 message_end 即真 */
+function piMetaOfMessage(entryId: string | undefined, message: AssistantLike, settled: boolean): PiMeta {
+  return {
+    ...(message.timestamp !== undefined ? { at: message.timestamp } : {}),
+    ...(message.provider && message.model
+      ? { model: { provider: message.provider, id: message.model, name: message.model } }
+      : {}),
+    ...(entryId ? { entryId } : {}),
+    ...(settled ? { settled: true } : {}),
+    ...(message.durationMs !== undefined ? { durationMs: message.durationMs } : {}),
+    ...(message.stopReason ? { stopReason: message.stopReason } : {}),
+    ...(message.errorMessage ? { error: message.errorMessage } : {}),
+  };
+}
+
+// --- 行的摆放 ---------------------------------------------------------------
+
+/**
+ * 新行的落点：在本轮运行期间**排队**的乐观用户行之前——流式中发出的消息
+ * （steer、follow_up、流式期间的 prompt）属于它打断的那条回复之后，本轮
+ * 产出的一切都插在它们前面。空闲时发出的首条消息不标 queued，它的乐观行
+ * 无论事件顺序如何都不会被助手行越过。
+ */
+function appendAt(entries: Entry[]): number {
+  let index = entries.length;
+  while (index > 0) {
+    const row = entries[index - 1];
+    if (row.kind !== "user" || !isPendingId(row.id) || !row.queued) break;
+    index -= 1;
+  }
+  return index;
+}
+
+function findTool(entries: Entry[], toolCallId: string): number {
+  for (let index = entries.length - 1; index >= 0; index -= 1) {
+    const row = entries[index];
+    if (row.kind === "tool" && row.toolCallId === toolCallId) return index;
+  }
+  return -1;
+}
+
+/** 渲染的行：已落行的条目加草稿；草稿排在本轮排队消息的乐观行之前 */
+export function transcriptRows(state: TranscriptState | undefined): Entry[] {
+  if (!state) return [];
+  if (!state.draft) return state.entries.map(normalizeEntry);
+  const at = appendAt(state.entries);
+  const rows = [...state.entries.slice(0, at), draftEntry(state.draft), ...state.entries.slice(at)];
+  return rows.map(normalizeEntry);
+}
+
+function normalizeEntry(entry: Entry): Entry {
+  if (entry.kind !== "tool") return entry;
+  // 卡可以比一次 schema 变更更长寿（热重载、新构建恢复的旧状态），缺的泳道补默认值
+  return { ...entry, output: entry.output ?? "", diffs: entry.diffs ?? [] };
+}
+
+/** 流式中的草稿作为可渲染行（永不像已落行那样带键） */
+export function draftEntry(draft: TranscriptDraft): AssistantEntry {
+  return {
+    kind: "assistant",
+    id: draft.id,
+    text: draft.text,
+    ...(draft.thoughts ? { thoughts: draft.thoughts } : {}),
+    pi: { ...(draft.pi ?? {}) },
+  };
+}
+
+// --- 辅助 -------------------------------------------------------------------
+
+/** 消息内容的文本：字符串原样，内容块取 text 块相连 */
+export function textOfContent(content: unknown): string {
+  if (typeof content === "string") return content;
+  return textOfBlocks(content);
+}
+
+function textOfBlocks(content: unknown): string {
+  if (!Array.isArray(content)) {
+    if (content && typeof content === "object" && (content as { type?: unknown }).type === "text") {
+      return String((content as { text?: unknown }).text ?? "");
+    }
+    return "";
+  }
+  let text = "";
+  for (const block of content) {
+    if (block && typeof block === "object" && (block as { type?: unknown }).type === "text") {
+      text += String((block as { text?: unknown }).text ?? "");
+    }
+  }
+  return text;
+}
+
+function textOfAssistant(message: AssistantLike): string {
+  return message.content
+    .filter((block) => block.type === "text")
+    .map((block) => block.text ?? "")
+    .join("");
+}
+
+function thoughtsOfAssistant(message: AssistantLike): string {
+  return message.content
+    .filter((block) => block.type === "thinking")
+    .map((block) => block.thinking ?? "")
+    .join("");
+}
+
+/** 乐观行的 id 前缀：本地铸造，用户消息的 message_end 到达时认领重键 */
+export function isPendingId(id: string): boolean {
+  return id.startsWith("pending:");
+}
+
+/** 一行的展示文本（搜索、通知预览用）；未来的行种类自带 text 就用，否则空串 */
+export function entryText(entry: Entry): string {
+  if (entry.kind === "note") return entry.text;
+  if (entry.kind === "tool") return entry.title;
+  if (entry.kind === "user" || entry.kind === "assistant") return entry.text;
+  const text = (entry as { text?: unknown }).text;
+  return typeof text === "string" ? text : "";
+}

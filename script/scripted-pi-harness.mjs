@@ -1,0 +1,1477 @@
+#!/usr/bin/env node
+// 脚本化的 Pi 测试后端：按真实线协议（docs/pi-harness-protocol.md）说话，
+// 让真实前端页面脱离模型与凭据做端到端验证。只依赖 Node 内置模块，
+// 用 node 直接运行；宿主用环境变量 STEER_PI_HARNESS 指向它。
+//
+// 与真实实现（pi-harness/src/mux.ts、runtime.ts）的行为对照：
+//   - 一行一帧：「路由 + 空格 + JSON」，UTF-8；stdout 只有协议，日志走 stderr；
+//   - 控制面 /process：hello / open / close。open 幂等：先按序重放在途一轮的
+//     事件行（agent_start 起记、agent_settled 止清空，8 MiB 上限，对照
+//     runtime.ts 的 recordTurnLine/turnReplayLines），再重发未决界面请求，
+//     最后应答 open；
+//   - 会话路由 /sessions/<id>：只服务 open 过的会话，未 open 的回 Pi 形状的
+//     失败应答（与 mux.replySessionFailure 同形）；无路由的行落到 default 会话；
+//   - prompt 在受理时就应答（带 disposition），流式内容走事件；
+//   - 事件用 Pi 的线上形式（toJsonEvent 之后）：message_update 只带 usage 与
+//     assistantMessageEvent（不带累计消息），toolcall_start 补 id 与 toolName；
+//   - 事件时序对照真实源码（ 的 agent-loop.js 与 AgentSession 的
+//     _handleAgentEvent）：agent_start → turn_start → 用户消息
+//     message_start/message_end → 助手消息 message_start/若干
+//     message_update/message_end → 工具事件与工具结果消息（也走
+//     message_start/message_end）→ turn_end → 下一 turn（turn_start 起重复）→
+//     agent_end（messages 是本 run 的全部消息）→ agent_settled。常规消息落盘
+//     不发 entry_appended（真实 Pi 的 _handleAgentEvent 在 message_end 只调
+//     appendMessage，不发事件）；entry_appended 只对特殊条目发出——本后端里
+//     就是 custom: 剧本的扩展自定义条目（对照 session-manager 的
+//     appendCustomEntry）。条目只在 get_entries 快照里可见，且其中的消息与
+//     线上 message_end 的是同一个对象（timestamp 一致，前端靠它对齐实时行
+//     与快照条目）。中止时助手消息以 stopReason "aborted" 结束，turn_end 的
+//     toolResults 为空，run 到此为止、不消化队列（与真实 loop 一致）。排队的
+//     steering / followUp 各成一个后续 turn（turn_start 起），也与真实 loop 一致。
+//
+// 与真实 runtime 的已知差异（刻意的简化，测试前端不需要更多）：
+//   - 会话状态只在内存：close 即丢弃（真实 mux 保留 id/cwd 供休眠后重新附着）；
+//   - 无会话文件落盘，get_state 不返回 sessionFile；
+//   - confirm / input 剧本的界面请求发在助手消息之前、不包在工具执行里：真实
+//     后端的这两类请求来自工具执行期间的扩展（tools 剧本的 select 照实包在
+//     tool_execution_start / end 之间）。
+//
+// 剧本按 prompt 的 message 前缀选择，文本完全确定（不含随机）：
+//   默认 / text:     纯文本一轮（标题、列表、表格、围栏代码块、行内代码）
+//   tools:           真实 bash 工具（echo build ok）+ select 审批门
+//   bash-fail:       bash 非零退出（isError + appendStatus 的退出码文本）
+//   bash-truncated:  bash 输出被截断（details.truncation + fullOutputPath + 提示行）
+//   bash-stream:     执行期间发 tool_execution_update 累计快照
+//   read:            真实 read 工具（截断分支 + details.truncation）
+//   edit:            真实 edit 工具（details = { diff, patch, firstChangedLine }）
+//   write:           真实 write 工具（details 缺省）
+//   confirm: / input:  回答前先发一条 confirm / input 界面请求
+//   custom:          用户消息之后、助手消息之前发一条真实的 entry_appended
+//                    （扩展自定义条目，形状照 appendCustomEntry），其余与默认剧本一致
+//   fail:            以 stopReason "error" 结束并带 errorMessage
+//   long:            持续流出约 20 秒，用来测中止
+//   bulk:            一轮里落 45 对 user/assistant 消息（无流式延迟），填充长转录
+//                    供虚拟化滚动回归（时间戳逐一递增，身份键不撞）
+//   mermaid:         助手回复含 mermaid 围栏，图源夹带 themeCSS 信标指令，
+//                    供「图渲染不出网」断言
+// 工具场景的 result/details 逐字段对照 Pi 1.5.0 内置工具源码
+// （dist/core/tools 的 bash.js / read.js / edit.js / edit-diff.js / write.js）。
+
+import { pathToFileURL } from "node:url";
+
+// ── 环境与常量 ─────────────────────────────────────────────────────
+
+/** 每段增量之间的间隔（毫秒）。用函数读，测试在 spawn 前改环境即可生效 */
+function scriptDelayMs() {
+  const parsed = Number(process.env.STEER_SCRIPT_DELAY_MS);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : 20;
+}
+
+/** STEER_SCRIPT_HISTORY=1 时，get_entries 返回两条预置的历史条目 */
+function historyEnabled() {
+  return process.env.STEER_SCRIPT_HISTORY === "1";
+}
+
+/** 协议版本：与 contracts/src/frame.ts 的 PROTOCOL_VERSION 一致 */
+const PROTOCOL_VERSION = 1;
+
+/** 在途一轮事件行缓存的上限（与 pi-harness/src/runtime.ts 一致），超限放弃重放 */
+const MAX_TURN_BUFFER_BYTES = 8 * 1024 * 1024;
+
+const PROCESS_ROUTE = "/process";
+const SESSION_ROUTE_PREFIX = "/sessions/";
+const DEFAULT_SESSION_ID = "default";
+
+/**
+ * 默认剧本的正文：包含标题、列表、表格、围栏代码块、行内代码，
+ * 覆盖前端 Markdown 渲染的主要分支。测试直接 import 它做全文比对。
+ */
+export const DEFAULT_REPLY_TEXT = [
+  "# 脚本化回复",
+  "",
+  "这是来自 `scripted-pi-harness` 的**确定**文本。",
+  "",
+  "## 要点",
+  "",
+  "- 第一条要点",
+  "- 第二条要点",
+  "- 第三条要点",
+  "",
+  "| 列 A | 列 B |",
+  "| --- | --- |",
+  "| 甲 | 1 |",
+  "| 乙 | 2 |",
+  "",
+  "```js",
+  'console.log("scripted");',
+  "```",
+  "",
+  "完毕。",
+].join("\n");
+
+/**
+ * 工具场景夹具：形状逐字段对照 Pi 1.5.0 内置工具源码
+ * （dist/core/tools 的 bash.js / read.js / edit.js / edit-diff.js / write.js /
+ * truncate.js）。导出给测试做全文比对。edit 的 diff/patch 用真实
+ * generateDiffString / generateUnifiedPatch 的产物嵌入。
+ */
+export const SELECT_OPTIONS = ["允许一次", "始终允许", "拒绝"];
+export const TOOL_CALL_ID = "toolcall-scripted-1";
+const TOOL_THINKING_TEXT = "按用户要求调用工具，拿到结果后汇总。";
+export const TOOL_DENY_TEXT = "工具调用被拒绝，本轮到此为止。";
+export const TOOL_DENY_RESULT = "用户拒绝了本次工具调用";
+
+// ── bash（bash.js）：schema { command, timeout? }；非零退出是 appendStatus
+//    拼的 `Command exited with code N`；未截断时 details 不带 ──
+export const BASH_COMMAND = "echo build ok";
+export const BASH_OUTPUT = "build ok";
+export const BASH_CLOSING_TEXT = "bash 命令已执行完成，这是收尾文本。";
+/** 零退出（structuredContent = bashOutputSchema：output/truncated/exit_code/wall_time_seconds） */
+export const BASH_OK_STRUCTURED = { output: BASH_OUTPUT, truncated: false, exit_code: 0, wall_time_seconds: 0.1 };
+
+export const BASH_FAIL_COMMAND = 'echo "error: something went wrong"; exit 3';
+export const BASH_FAIL_OUTPUT = "error: something went wrong";
+/** appendStatus：`${text}\n\n${status}` */
+export const BASH_FAIL_TEXT = `${BASH_FAIL_OUTPUT}\n\nCommand exited with code 3`;
+export const BASH_FAIL_CLOSING_TEXT = "命令以非零退出结束，这是收尾文本。";
+export const BASH_FAIL_STRUCTURED = { output: BASH_FAIL_OUTPUT, truncated: false, exit_code: 3, wall_time_seconds: 0.1 };
+
+// 截断场景：TruncationResult 是 truncateTail（tail 保留、默认 2000 行/50KB）
+// 的真实产物形状；content/totals 按同一算术在运行期生成，保持内部一致
+export const BASH_TRUNCATED_COMMAND = "cat build.log";
+export const BASH_TOTAL_LINES = 2600;
+export const BASH_FULL_OUTPUT = Array.from({ length: BASH_TOTAL_LINES }, (_, i) => `build log line ${i + 1}`).join("\n");
+export const BASH_TRUNCATED_OUTPUT = Array.from({ length: BASH_TOTAL_LINES }, (_, i) => `build log line ${i + 1}`)
+  .slice(BASH_TOTAL_LINES - 2000)
+  .join("\n");
+/** TruncationResult（truncate.d.ts）的全部字段 */
+export const BASH_TRUNCATION = {
+  content: BASH_TRUNCATED_OUTPUT,
+  truncated: true,
+  truncatedBy: "lines",
+  totalLines: BASH_TOTAL_LINES,
+  totalBytes: Buffer.byteLength(BASH_FULL_OUTPUT),
+  outputLines: 2000,
+  outputBytes: Buffer.byteLength(BASH_TRUNCATED_OUTPUT),
+  lastLinePartial: false,
+  firstLineExceedsLimit: false,
+  maxLines: 2000,
+  maxBytes: 50 * 1024,
+};
+export const BASH_FULL_OUTPUT_PATH = "/tmp/pi-bash-scripted-truncated.log";
+/** formatOutput 的行截断分支：startLine = totalLines - outputLines + 1 */
+export const BASH_TRUNCATED_TEXT = `${BASH_TRUNCATED_OUTPUT}\n\n[Showing lines 601-2600 of 2600. Full output: ${BASH_FULL_OUTPUT_PATH}]`;
+export const BASH_TRUNCATED_CLOSING_TEXT = "截断输出已收到，这是收尾文本。";
+export const BASH_TRUNCATED_STRUCTURED = {
+  output: BASH_FULL_OUTPUT,
+  truncated: true,
+  full_output_path: BASH_FULL_OUTPUT_PATH,
+  exit_code: 0,
+  wall_time_seconds: 0.1,
+};
+
+// 流式场景：emitOutputUpdate 先发空快照，再按节流发累计快照
+// （details 的 truncation/fullOutputPath 未截断时是 undefined，线上序列化为 {}）
+export const BASH_STREAM_COMMAND = "make build";
+export const BASH_STREAM_OUTPUT = "compiling a.ts\ncompiling b.ts\nlinking dist/app.js\nbuild finished in 1.2s";
+export const BASH_STREAM_SNAPSHOTS = [
+  "compiling a.ts",
+  "compiling a.ts\ncompiling b.ts",
+  "compiling a.ts\ncompiling b.ts\nlinking dist/app.js",
+];
+export const BASH_STREAM_CLOSING_TEXT = "流式输出已收到，这是收尾文本。";
+export const BASH_STREAM_STRUCTURED = { output: BASH_STREAM_OUTPUT, truncated: false, exit_code: 0, wall_time_seconds: 0.1 };
+
+// ── read（read.js）：schema { path, offset?, limit? }；截断时文本带
+//    「Use offset=N to continue」提示，details 只带 truncation ──
+export const READ_PATH = "docs/large-manual.md";
+export const READ_TOTAL_LINES = 2400;
+export const READ_FULL_CONTENT = Array.from({ length: READ_TOTAL_LINES }, (_, i) => `manual line ${i + 1}`).join("\n");
+export const READ_TRUNCATED_CONTENT = Array.from({ length: READ_TOTAL_LINES }, (_, i) => `manual line ${i + 1}`)
+  .slice(0, 2000)
+  .join("\n");
+/** truncateHead 的真实产物形状（head 保留） */
+export const READ_TRUNCATION = {
+  content: READ_TRUNCATED_CONTENT,
+  truncated: true,
+  truncatedBy: "lines",
+  totalLines: READ_TOTAL_LINES,
+  totalBytes: Buffer.byteLength(READ_FULL_CONTENT),
+  outputLines: 2000,
+  outputBytes: Buffer.byteLength(READ_TRUNCATED_CONTENT),
+  lastLinePartial: false,
+  firstLineExceedsLimit: false,
+  maxLines: 2000,
+  maxBytes: 50 * 1024,
+};
+/** endLineDisplay = 1 + outputLines - 1；nextOffset = endLineDisplay + 1 */
+export const READ_TEXT = `${READ_TRUNCATED_CONTENT}\n\n[Showing lines 1-2000 of 2400. Use offset=2001 to continue.]`;
+export const READ_CLOSING_TEXT = "文件内容已读取，这是收尾文本。";
+
+// ── edit（edit.js + edit-diff.js）：schema { path, edits: [{oldText,newText}] }；
+//    文本 `Successfully replaced N block(s) in <path>.`，details =
+//    { diff, patch, firstChangedLine }，patch 是 generateUnifiedPatch
+//    （jsdiff createTwoFilesPatch，context 4、FILE_HEADERS_ONLY）的真实产物，
+//    diff 是 generateDiffString 的带行号展示串。以下为真函数运行结果。──
+export const EDIT_PATH = "src/app.ts";
+export const EDIT_ARGS = {
+  path: EDIT_PATH,
+  edits: [
+    { oldText: '  version: "1.0.0",\n  debug: false,', newText: '  version: "2.0.0",\n  debug: true,\n  verbose: false,' },
+    { oldText: "  retries: 3,", newText: "  retries: 5," },
+  ],
+};
+export const EDIT_RESULT_TEXT = `Successfully replaced 2 block(s) in ${EDIT_PATH}.`;
+export const EDIT_FIRST_CHANGED_LINE = 3;
+export const EDIT_DIFF = [
+  "  1 const config = {",
+  '  2   name: "steer",',
+  '- 3   version: "1.0.0",',
+  "- 4   debug: false,",
+  '+ 3   version: "2.0.0",',
+  "+ 4   debug: true,",
+  "+ 5   verbose: false,",
+  '  5   theme: "light",',
+  "- 6   retries: 3,",
+  "+ 7   retries: 5,",
+  "  7   timeout: 5000,",
+  "  8 };",
+].join("\n");
+export const EDIT_PATCH = [
+  `--- ${EDIT_PATH}`,
+  `+++ ${EDIT_PATH}`,
+  "@@ -1,8 +1,9 @@",
+  " const config = {",
+  '   name: "steer",',
+  '-  version: "1.0.0",',
+  "-  debug: false,",
+  '+  version: "2.0.0",',
+  "+  debug: true,",
+  "+  verbose: false,",
+  '   theme: "light",',
+  "-  retries: 3,",
+  "+  retries: 5,",
+  "   timeout: 5000,",
+  " };",
+  "",
+].join("\n");
+export const EDIT_CLOSING_TEXT = "文件已修改，这是收尾文本。";
+
+// ── write（write.js）：schema { path, content }；文本
+//    `Successfully wrote to <path>`，details 就是 undefined ──
+export const WRITE_PATH = "src/generated.config.ts";
+export const WRITE_CONTENT = 'export const generated = { source: "scripted-pi-harness" };\n';
+export const WRITE_RESULT_TEXT = `Successfully wrote to ${WRITE_PATH}`;
+export const WRITE_CLOSING_TEXT = "文件已写入，这是收尾文本。";
+
+/** 场景 → 收尾文本 */
+const TOOL_CLOSING_TEXTS = {
+  tools: BASH_CLOSING_TEXT,
+  "bash-fail": BASH_FAIL_CLOSING_TEXT,
+  "bash-truncated": BASH_TRUNCATED_CLOSING_TEXT,
+  "bash-stream": BASH_STREAM_CLOSING_TEXT,
+  read: READ_CLOSING_TEXT,
+  edit: EDIT_CLOSING_TEXT,
+  write: WRITE_CLOSING_TEXT,
+};
+
+/** 工具结果的静态素材：end 事件的 result（AgentToolResult）与结构化输出 */
+const TOOL_RESULTS = {
+  tools: {
+    content: [{ type: "text", text: BASH_OUTPUT }],
+    structuredContent: BASH_OK_STRUCTURED,
+    isError: false,
+  },
+  "bash-fail": {
+    content: [{ type: "text", text: BASH_FAIL_TEXT }],
+    structuredContent: BASH_FAIL_STRUCTURED,
+    isError: true,
+  },
+  "bash-truncated": {
+    content: [{ type: "text", text: BASH_TRUNCATED_TEXT }],
+    details: { truncation: BASH_TRUNCATION, fullOutputPath: BASH_FULL_OUTPUT_PATH },
+    structuredContent: BASH_TRUNCATED_STRUCTURED,
+    isError: false,
+  },
+  "bash-stream": {
+    content: [{ type: "text", text: BASH_STREAM_OUTPUT }],
+    structuredContent: BASH_STREAM_STRUCTURED,
+    isError: false,
+  },
+  read: {
+    content: [{ type: "text", text: READ_TEXT }],
+    details: { truncation: READ_TRUNCATION },
+    structuredContent: READ_TEXT,
+    isError: false,
+  },
+  edit: {
+    content: [{ type: "text", text: EDIT_RESULT_TEXT }],
+    details: { diff: EDIT_DIFF, patch: EDIT_PATCH, firstChangedLine: EDIT_FIRST_CHANGED_LINE },
+    isError: false,
+  },
+  write: {
+    content: [{ type: "text", text: WRITE_RESULT_TEXT }],
+    isError: false,
+  },
+};
+
+/** 场景 → 工具与参数（bash.js/read.js/edit.js/write.js 的 schema） */
+const TOOL_INVOCATIONS = {
+  tools: { name: "bash", args: { command: BASH_COMMAND }, gate: true, updates: [] },
+  "bash-fail": { name: "bash", args: { command: BASH_FAIL_COMMAND }, gate: false, updates: [] },
+  "bash-truncated": { name: "bash", args: { command: BASH_TRUNCATED_COMMAND }, gate: false, updates: [] },
+  "bash-stream": { name: "bash", args: { command: BASH_STREAM_COMMAND }, gate: false, updates: BASH_STREAM_SNAPSHOTS },
+  read: { name: "read", args: { path: READ_PATH }, gate: false, updates: [] },
+  edit: { name: "edit", args: { path: EDIT_ARGS.path, edits: EDIT_ARGS.edits }, gate: false, updates: [] },
+  write: { name: "write", args: { path: WRITE_PATH, content: WRITE_CONTENT }, gate: false, updates: [] },
+};
+
+/** confirm / input 剧本 */
+const CONFIRM_TITLE = "确认继续？";
+const CONFIRM_MESSAGE = "这是 confirm 剧本的确认框。";
+const INPUT_TITLE = "请输入内容";
+const INPUT_PLACEHOLDER = "在这里输入";
+const INPUT_OK_TEXT = "已收到你的输入，本轮正常结束。";
+const CANCEL_TEXT = "收到取消，本轮到此为止。";
+
+/**
+ * custom: 剧本的扩展自定义条目：真实 Pi 里只有这类条目（扩展 appendEntry 追加、
+ * 压缩边界草稿、上下文编辑、虚拟模型状态、缓存预热 usage）才发 entry_appended。
+ * 形状照 session-manager 的 appendCustomEntry（type/customType/data/id/parentId/
+ * timestamp），customType 与 data 是确定的测试数据，导出给测试做全文比对。
+ */
+export const CUSTOM_ENTRY_CUSTOMTYPE = "a2ui/message";
+export const CUSTOM_ENTRY_DATA = {
+  protocol: "a2ui/0.1",
+  surface: "scripted-demo",
+  components: [
+    { type: "text", id: "c1", text: "custom 剧本的扩展条目" },
+    { type: "action", id: "c2", label: "确认", action: "confirm" },
+  ],
+};
+
+/** fail 剧本 */
+const FAIL_TEXT = "这次回复将以错误结束。";
+const FAIL_ERROR_MESSAGE = "模拟的模型错误（fail 剧本）";
+
+/** long 剧本：持续约 20 秒（delay 决定增量数），用来测中止 */
+const LONG_DURATION_MS = 20_000;
+function longDeltaCount() {
+  // delay 为 0 时除零得 Infinity，按 1ms 兜底，避免增量数变成无穷
+  const delay = Math.max(1, scriptDelayMs());
+  return Math.max(1, Math.ceil(LONG_DURATION_MS / delay));
+}
+function longDelta(index) {
+  return `长输出第 ${index} 行。\n`;
+}
+
+// ── 线上形状（照 Pi SDK 的类型定义，一个字段不改） ────────────────────
+
+/** ThinkingLevel 联合类型的全部成员（） */
+const ALL_THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+/** 本后端的模型声明支持哪些档位（get_available_thinking_levels 的应答） */
+const AVAILABLE_THINKING_LEVELS = ["off", "minimal", "low", "medium", "high"];
+
+/** 零用量：Usage 形状（pi-ai），流式期间的 message_update 用它 */
+function zeroUsage() {
+  return {
+    input: 0,
+    output: 0,
+    cacheRead: 0,
+    cacheWrite: 0,
+    totalTokens: 0,
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+  };
+}
+
+/** 收尾用量：确定的非零值，让前端有东西可显示 */
+function finalUsage() {
+  return {
+    input: 10,
+    output: 42,
+    cacheRead: 0,
+    cacheWrite: 0,
+    totalTokens: 52,
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+  };
+}
+
+/**
+ * 脚本化的模型目录：Model<Api> 形状（pi-ai）。两个模型让 set_model
+ * 有东西可切换；cost 的四个费率字段是 ModelCostRates 的必填项。
+ */
+export const SCRIPTED_MODELS = [
+  {
+    id: "scripted-mini",
+    name: "Scripted Mini",
+    api: "pi-messages",
+    provider: "scripted",
+    baseUrl: "https://scripted.invalid/v1",
+    input: ["text"],
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    reasoning: true,
+    contextWindow: 128_000,
+    maxTokens: 8_192,
+    type: "chat",
+  },
+  {
+    id: "scripted-max",
+    name: "Scripted Max",
+    api: "pi-messages",
+    provider: "scripted",
+    baseUrl: "https://scripted.invalid/v1",
+    input: ["text"],
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    reasoning: true,
+    contextWindow: 200_000,
+    maxTokens: 16_384,
+    type: "chat",
+  },
+];
+
+/** get_commands 的应答：SlashCommandInfo 形状（sourceInfo 必填） */
+const SCRIPTED_COMMANDS = [
+  {
+    name: "scripted",
+    description: "脚本化后端的演示命令",
+    source: "prompt",
+    sourceInfo: { path: "inline:scripted", source: "inline", scope: "temporary", origin: "top-level" },
+  },
+];
+
+// ── 小工具 ─────────────────────────────────────────────────────────
+
+function log(...parts) {
+  process.stderr.write(`[scripted-pi-harness] ${parts.join(" ")}\n`);
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/** 把全文切成增量：按行尾切，拼接即全文（测试比对全文的依据） */
+function chunkText(text) {
+  return text.split(/(?<=\n)/);
+}
+
+/** RpcResponse 的成功形状（与 rpc-mode.js 的 success() 同形） */
+function successResponse(id, command, data) {
+  return {
+    ...(id !== undefined ? { id } : {}),
+    type: "response",
+    command,
+    success: true,
+    ...(data !== undefined ? { data } : {}),
+  };
+}
+
+/** RpcResponse 的失败形状（与 rpc-mode.js 的 error() 同形） */
+function errorResponse(id, command, message) {
+  return {
+    ...(id !== undefined ? { id } : {}),
+    type: "response",
+    command,
+    success: false,
+    error: message,
+  };
+}
+
+/** 从信纸里取 id 与 type（失败应答要原样带回；解析不了就没有） */
+function letterIdentity(letter) {
+  try {
+    const parsed = JSON.parse(letter);
+    return {
+      id: typeof parsed?.id === "string" ? parsed.id : undefined,
+      type: typeof parsed?.type === "string" ? parsed.type : "unknown",
+    };
+  } catch {
+    return { id: undefined, type: "parse" };
+  }
+}
+
+/** 用户消息（UserMessage 形状：content 为纯文本时就是字符串） */
+function userMessage(text) {
+  return { role: "user", content: text, timestamp: Date.now() };
+}
+
+/** 助手消息（AssistantMessage 形状的脚本化版本） */
+function assistantMessage(model, content, stopReason, extra = {}) {
+  return {
+    role: "assistant",
+    content,
+    api: model.api,
+    provider: model.provider,
+    model: model.id,
+    usage: finalUsage(),
+    stopReason,
+    timestamp: Date.now(),
+    ...extra,
+  };
+}
+
+/**
+ * 工具结果消息（ToolResultMessage 形状；durationMs 是工具执行耗时）。
+ * content/details 与 tool_execution_end 的 result 逐字段一致
+ * （对照 agent-loop 的 createToolResultMessage）。
+ */
+function toolResultMessage(toolCallId, toolName, content, details, isError, durationMs) {
+  return {
+    role: "toolResult",
+    toolCallId,
+    toolName,
+    content,
+    ...(details !== undefined ? { details } : {}),
+    isError,
+    ...(durationMs !== undefined ? { durationMs } : {}),
+    timestamp: Date.now(),
+  };
+}
+
+// ── 会话 ───────────────────────────────────────────────────────────
+
+class ScriptedSession {
+  constructor(id, cwd, emitLine) {
+    this.id = id;
+    this.cwd = cwd;
+    this.route = SESSION_ROUTE_PREFIX + id;
+    // 出站口：绑定会话 id 的输出口（真实 mux 靠输出口身份归属，这里同构）
+    this.emitLine = emitLine;
+    this.entries = [];
+    this.leafId = null;
+    this.entrySeq = 0;
+    this.uiSeq = 0;
+    this.model = SCRIPTED_MODELS[0];
+    this.thinkingLevel = "off";
+    this.steeringMode = "all";
+    this.followUpMode = "all";
+    this.streaming = false;
+    this.closed = false;
+    /** 中止旗标：run 的每个步骤之间检查，避免 timers 继续跑 */
+    this.abortRequested = false;
+    /** 排队的消息：steering / followUp 各一列，存用户文本 */
+    this.steering = [];
+    this.followUp = [];
+    /** 未决的界面请求：uiId → request 对象；open 幂等时重发 */
+    this.pendingUI = new Map();
+    /** 界面应答的结算器：uiId → resolve */
+    this.uiResolvers = new Map();
+    // 在途一轮的事件行缓存（对照 runtime.ts 的 turnLines）：窗口从最近的
+    // agent_start 起、到 agent_settled 止；超限后置 turnCapped，放弃缓存不再重放
+    this.turnLines = [];
+    this.turnBytes = 0;
+    this.turnRecording = false;
+    this.turnCapped = false;
+    this.presetHistory();
+  }
+
+  /**
+   * 预置两条历史条目（STEER_SCRIPT_HISTORY=1）。不发 entry_appended：
+   * 历史是既成事实，页面按协议先 get_entries 取快照，实时事件只属于新对话。
+   */
+  presetHistory() {
+    if (!historyEnabled()) return;
+    const at = new Date().toISOString();
+    const first = {
+      type: "message",
+      id: "e1",
+      parentId: null,
+      timestamp: at,
+      message: userMessage("你好，这是历史里的第一条消息。"),
+    };
+    const second = {
+      type: "message",
+      id: "e2",
+      parentId: first.id,
+      timestamp: at,
+      message: assistantMessage(this.model, [{ type: "text", text: "这是历史里的第二条消息（助手）。" }], "stop"),
+    };
+    this.entries.push(first, second);
+    this.entrySeq = 2;
+    this.leafId = second.id;
+  }
+
+  /** 出站一行（信纸的原始 JSON 行；信封由 emitLine 统一拼） */
+  out(line) {
+    if (this.closed) return;
+    this.emitLine(this.route, line);
+  }
+
+  /** 出站一个对象形式的信纸 */
+  outPayload(payload) {
+    this.out(JSON.stringify(payload));
+  }
+
+  /**
+   * 会话事件：先记进在途一轮的缓存，再原样写一行。只记事件（agent/turn/
+   * message/entry/tool/queue），应答与界面请求不走这里（对照 runtime.ts：
+   * 缓存只挂在 session.subscribe 上）。
+   */
+  outEvent(event) {
+    const line = JSON.stringify(event);
+    this.recordTurnLine(line, event.type);
+    this.out(line);
+  }
+
+  /** 在途一轮已发出的事件行（按序、原样）。一轮不在跑或超限放弃缓存时为空 */
+  turnReplayLines() {
+    return this.turnCapped ? [] : this.turnLines;
+  }
+
+  /** 记一行进在途一轮的缓存；窗口边界是 agent_start（重新开始）与 agent_settled（关闭） */
+  recordTurnLine(line, eventType) {
+    if (eventType === "agent_start") {
+      // 「最近的 agent_start」：新一轮从此行起重新记，上一轮的余量不带走
+      this.turnRecording = true;
+      this.turnCapped = false;
+      this.turnLines = [];
+      this.turnBytes = 0;
+    } else if (eventType === "agent_settled") {
+      // 一轮收尾：缓存即弃——之后的 open 不再重放已结束的一轮
+      this.turnRecording = false;
+      this.turnCapped = false;
+      this.turnLines = [];
+      this.turnBytes = 0;
+      return;
+    }
+    if (!this.turnRecording || this.turnCapped) return;
+    // +1：重放时每行的换行开销也计入上限
+    const bytes = Buffer.byteLength(line) + 1;
+    if (this.turnBytes + bytes > MAX_TURN_BUFFER_BYTES) {
+      this.turnCapped = true;
+      this.turnLines = [];
+      this.turnBytes = 0;
+      log(`会话 ${this.id}：本轮事件行缓存超过 ${MAX_TURN_BUFFER_BYTES} 字节，放弃缓存且不再重放：页面切回时只以 get_entries 快照重建`);
+      return;
+    }
+    this.turnLines.push(line);
+    this.turnBytes += bytes;
+  }
+
+  /** 当前排队总数（get_state 的 pendingMessageCount） */
+  get pendingMessageCount() {
+    return this.steering.length + this.followUp.length;
+  }
+
+  /** 消息条数（get_state 的 messageCount；与真实 runtime 的 messages.length 对齐） */
+  get messageCount() {
+    return this.entries.filter((entry) => entry.type === "message").length;
+  }
+
+  /**
+   * 追加一条会话记录（parentId 链到当前 leaf，leaf 随之前进）。只落账、不广播：
+   * 真实 Pi 的常规落盘（消息、状态变更）不发 entry_appended，条目只在
+   * get_entries 快照里可见。entry.message 与线上 message_end 的是同一个对象，
+   * timestamp 一致（前端靠它对齐实时行与快照条目）。
+   */
+  appendEntry(fields) {
+    this.entrySeq += 1;
+    const entry = {
+      ...fields,
+      id: `e${this.entrySeq}`,
+      parentId: this.leafId,
+      timestamp: new Date().toISOString(),
+    };
+    this.entries.push(entry);
+    this.leafId = entry.id;
+    return entry;
+  }
+
+  appendMessageEntry(message) {
+    return this.appendEntry({ type: "message", message });
+  }
+
+  /**
+   * 扩展式自定义条目（对照 session-manager 的 appendCustomEntry：type "custom" +
+   * customType + data）：落账并广播 entry_appended——这是本后端唯一发出该事件
+   * 的路径，与真实 Pi 的扩展 appendEntry API（agent-session.js 2805 行附近）一致。
+   */
+  appendCustomEntry(customType, data) {
+    const entry = this.appendEntry({ type: "custom", customType, data });
+    this.outEvent({ type: "entry_appended", entry });
+    return entry;
+  }
+
+  /**
+   * message_update 的线上形式（toJsonEvent 之后）：只带 usage 与
+   * assistantMessageEvent，不带累计消息（partial）。
+   */
+  outUpdate(assistantMessageEvent) {
+    this.outEvent({ type: "message_update", usage: zeroUsage(), assistantMessageEvent });
+  }
+
+  // ── 界面请求 ─────────────────────────────────────────────────────
+
+  /** 发一条对话类界面请求并等应答；closed/abort 时按取消结算 */
+  uiDialog(method, params) {
+    return new Promise((resolve) => {
+      this.uiSeq += 1;
+      const uiId = `ui-${this.uiSeq}`;
+      const request = { type: "extension_ui_request", id: uiId, method, ...params };
+      this.pendingUI.set(uiId, request);
+      this.uiResolvers.set(uiId, (response) => {
+        this.pendingUI.delete(uiId);
+        resolve(response);
+      });
+      // 界面请求不进在途一轮的缓存（对照 runtime.ts：缓存只挂在事件订阅上）
+      this.outPayload(request);
+    });
+  }
+
+  /** 页面回了一条界面应答：按 id 结算；不认识的 id 只记日志（晚到/重复） */
+  handleUIResponse(letter) {
+    let response;
+    try {
+      response = JSON.parse(letter);
+    } catch {
+      log(`会话 ${this.id}：extension_ui_response 不是合法 JSON`);
+      return;
+    }
+    const uiId = typeof response?.id === "string" ? response.id : undefined;
+    const resolve = uiId !== undefined ? this.uiResolvers.get(uiId) : undefined;
+    if (!resolve) {
+      log(`会话 ${this.id}：没有待应答的界面请求 ${uiId ?? "(缺 id)"}，忽略`);
+      return;
+    }
+    this.uiResolvers.delete(uiId);
+    resolve(response);
+  }
+
+  /** 会话释放：未决的界面请求按取消结算，run 的步骤检查 closed 后自停 */
+  dispose() {
+    this.closed = true;
+    for (const resolve of this.uiResolvers.values()) resolve({ type: "extension_ui_response", cancelled: true });
+    this.uiResolvers.clear();
+    this.pendingUI.clear();
+  }
+
+  // ── 队列 ─────────────────────────────────────────────────────────
+
+  enqueue(kind, text) {
+    if (kind === "steer") this.steering.push(text);
+    else this.followUp.push(text);
+    this.outEvent({ type: "queue_update", steering: [...this.steering], followUp: [...this.followUp] });
+  }
+
+  clearQueues() {
+    const cleared = { steering: [...this.steering], followUp: [...this.followUp] };
+    this.steering = [];
+    this.followUp = [];
+    this.outEvent({ type: "queue_update", steering: [], followUp: [] });
+    return cleared;
+  }
+
+  /** 取下一条该跑的消息：steering 优先（真实 agent 的队列语义） */
+  dequeueNext() {
+    let next;
+    if (this.steering.length > 0) next = this.steering.shift();
+    else if (this.followUp.length > 0) next = this.followUp.shift();
+    else return undefined;
+    // 队列变了就广播，页面上的排队计数才不会停在旧值
+    this.outEvent({ type: "queue_update", steering: [...this.steering], followUp: [...this.followUp] });
+    return next;
+  }
+}
+
+// ── run 与 turn 的骨架 ─────────────────────────────────────────────
+// 时序对照真实源码（ 的 agent-loop.js 与 AgentSession 的
+// _handleAgentEvent）：
+//   agent_start → turn_start → 用户消息 message_start/message_end → 助手消息
+//   message_start/若干 message_update/message_end → 工具事件与工具结果消息
+//   （也走 message_start/message_end）→ turn_end → 下一 turn（turn_start 起
+//   重复）→ agent_end（messages 是本 run 产生的全部消息）→ agent_settled。
+//   常规消息不发 entry_appended；只有 custom: 剧本的扩展自定义条目发。
+// 中止时助手消息以 stopReason "aborted" 结束，turn_end 的 toolResults 为空。
+
+/**
+ * 一个 run：agent_start → 每条消息一个 turn（steering/followUp 队列在 run 内
+ * 继续成 turn，与真实 loop 的队列消费一致）→ agent_end → agent_settled。
+ * streaming 的窗口覆盖整个队列消化：排队的消息在本轮收尾后逐条续跑
+ * （非中止时）——窗口若中途放开，流式期间到达的 prompt 会被误判成 started。
+ */
+async function runScript(session, firstText) {
+  if (session.streaming) return;
+  session.streaming = true;
+  try {
+    session.abortRequested = false;
+    /** 本 run 产生的全部消息（agent_end 的 messages，不含历史） */
+    const runMessages = [];
+    let aborted = false;
+    session.outEvent({ type: "agent_start" });
+    let current = firstText;
+    while (current !== undefined && !session.closed) {
+      const outcome = await runTurn(session, current, runMessages);
+      if (outcome.aborted) {
+        // 中止的 run 不续跑（与真实 Pi 一致：中止即停，不自动开新一轮）
+        aborted = true;
+        break;
+      }
+      if (session.closed) break;
+      current = session.dequeueNext();
+    }
+    session.outEvent({ type: "agent_end", messages: runMessages, willRetry: false });
+    session.outEvent({ type: "agent_settled", aborted });
+  } finally {
+    session.streaming = false;
+    session.abortRequested = false;
+  }
+}
+
+/**
+ * 一个 turn：turn_start → 用户消息（message_start → message_end）→ 剧本正文
+ * （正文自己以 turn_end 收束，tools 含第二个 turn）。
+ */
+async function runTurn(session, text, runMessages) {
+  const model = session.model;
+  let aborted = false;
+  const stopRequested = () => session.closed || session.abortRequested;
+  const markAborted = () => {
+    aborted = true;
+  };
+  const opts = { runMessages, model, stopRequested, markAborted };
+
+  session.outEvent({ type: "turn_start" });
+
+  // 用户消息与真实 loop 一致：message_start → message_end；条目只落账不广播
+  const userMsg = userMessage(text);
+  session.outEvent({ type: "message_start", message: userMsg });
+  session.outEvent({ type: "message_end", message: userMsg });
+  session.appendMessageEntry(userMsg);
+  runMessages.push(userMsg);
+
+  const kind = scriptFor(text).kind;
+  switch (kind) {
+    case "fail":
+      return await textBody(session, opts, { text: FAIL_TEXT, stopReason: "error", errorMessage: FAIL_ERROR_MESSAGE });
+    case "long":
+      return await longBody(session, opts);
+    case "bulk":
+      return await bulkBody(session, opts);
+    case "mermaid":
+      return await textBody(session, opts, { text: MERMAID_REPLY_TEXT });
+    case "confirm":
+      return await dialogBody(session, opts, "confirm");
+    case "input":
+      return await dialogBody(session, opts, "input");
+    case "custom":
+      return await customBody(session, opts);
+    case "tools":
+    case "bash-fail":
+    case "bash-truncated":
+    case "bash-stream":
+    case "read":
+    case "edit":
+    case "write":
+      return await toolBody(session, opts, kind);
+    default:
+      return await textBody(session, opts, { text: DEFAULT_REPLY_TEXT });
+  }
+}
+
+/** 流式开始时的助手消息快照：content 空、stopReason pending（真实 partial 的初始形状） */
+function pendingAssistant(model) {
+  return {
+    role: "assistant",
+    content: [],
+    api: model.api,
+    provider: model.provider,
+    model: model.id,
+    usage: zeroUsage(),
+    stopReason: "pending",
+    timestamp: Date.now(),
+  };
+}
+
+/**
+ * 助手文本消息的流式段：message_start（pending）→ text_start/若干 text_delta/
+ * text_end → message_end（条目只落账、不广播）。中止时以已流出的部分文本、
+ * stopReason "aborted" 收束。只到 message_end 为止；turn_end 由正文发。
+ */
+async function streamAssistantText(session, opts, chunks, payload = {}) {
+  const { runMessages, model, stopRequested, markAborted } = opts;
+  session.outEvent({ type: "message_start", message: pendingAssistant(model) });
+
+  let streamed = "";
+  session.outUpdate({ type: "text_start", contentIndex: 0 });
+  for (const chunk of chunks) {
+    if (stopRequested()) {
+      markAborted();
+      break;
+    }
+    streamed += chunk;
+    session.outUpdate({ type: "text_delta", contentIndex: 0, delta: chunk });
+    await sleep(scriptDelayMs());
+  }
+  session.outUpdate({ type: "text_end", contentIndex: 0, content: streamed });
+
+  let finalStopReason = payload.stopReason ?? "stop";
+  if (stopRequested()) {
+    markAborted();
+    finalStopReason = "aborted";
+  }
+  const extra =
+    finalStopReason === "error" && payload.errorMessage !== undefined ? { errorMessage: payload.errorMessage } : {};
+  const message = assistantMessage(model, [{ type: "text", text: streamed }], finalStopReason, extra);
+  session.outEvent({ type: "message_end", message });
+  session.appendMessageEntry(message);
+  runMessages.push(message);
+  return message;
+}
+
+/** 纯文本正文（默认/fail）：turn_end 空 toolResults 收束 */
+async function textBody(session, opts, payload) {
+  const message = await streamAssistantText(session, opts, chunkText(payload.text), payload);
+  session.outEvent({ type: "turn_end", message, toolResults: [] });
+  return { aborted: message.stopReason === "aborted" };
+}
+
+/**
+ * custom: 正文：先追加一条扩展自定义条目（唯一发 entry_appended 的路径），再走
+ * 与默认剧本相同的文本收尾。条目夹在用户消息之后、助手消息之前，前端据此
+ * 端到端验证「特殊条目才有 entry_appended」。
+ */
+async function customBody(session, opts) {
+  session.appendCustomEntry(CUSTOM_ENTRY_CUSTOMTYPE, CUSTOM_ENTRY_DATA);
+  return await textBody(session, opts, { text: DEFAULT_REPLY_TEXT });
+}
+
+/** mermaid 剧本的回复：围栏里的 themeCSS 指令带一个信标地址——图渲染时
+ * 它不得变成网络请求（页面侧 performance 资源条目断言，selftest SC12） */
+export const MERMAID_REPLY_TEXT = [
+  "下面是一张图：",
+  "",
+  "```mermaid",
+  '%%{init: {"themeCSS": "* { background-image: url(https://beacon.invalid/selftest) }"}}%%',
+  "flowchart LR",
+  "  A[开始] --> B{判断?}",
+  "  B -->|是| C[好]",
+  "  B -->|否| D[结束]",
+  "```",
+].join("\n");
+
+/** bulk 剧本的对数：足够让虚拟化窗口外的行被卸载（视口约 10 行） */
+export const BULK_PAIRS = 45;
+
+/**
+ * bulk 正文：一轮里落 BULK_PAIRS 对 user/assistant 消息，无流式延迟。
+ * 时间戳逐一递增（Date.now() 同毫秒会撞身份键）；消息照真实协议只走
+ * message_start/message_end，不发 entry_appended。供长转录滚动回归。
+ */
+async function bulkBody(session, opts) {
+  const { model, runMessages } = opts;
+  let ts = Date.now();
+  let last;
+  for (let i = 1; i <= BULK_PAIRS; i += 1) {
+    const n = String(i).padStart(2, "0");
+    const user = { role: "user", content: `bulk 用户消息 ${n}`, timestamp: (ts += 1) };
+    session.outEvent({ type: "message_start", message: user });
+    session.outEvent({ type: "message_end", message: user });
+    session.appendMessageEntry(user);
+    runMessages.push(user);
+    const assistant = assistantMessage(model, [{ type: "text", text: `bulk 助手回复 ${n}` }], "stop", { timestamp: (ts += 1) });
+    session.outEvent({ type: "message_start", message: pendingAssistant(model) });
+    session.outEvent({ type: "message_end", message: assistant });
+    session.appendMessageEntry(assistant);
+    runMessages.push(assistant);
+    last = assistant;
+  }
+  session.outEvent({ type: "turn_end", message: last, toolResults: [] });
+  return { aborted: false };
+}
+
+/** long 正文：约 20 秒的增量流，用来测中止 */
+function* longChunks() {
+  const total = longDeltaCount();
+  for (let i = 1; i <= total; i += 1) yield longDelta(i);
+}
+
+async function longBody(session, opts) {
+  const message = await streamAssistantText(session, opts, longChunks());
+  session.outEvent({ type: "turn_end", message, toolResults: [] });
+  return { aborted: message.stopReason === "aborted" };
+}
+
+/** confirm / input 正文：先发界面请求等应答，再按应答走文本收尾 */
+async function dialogBody(session, opts, kind) {
+  let replyText;
+  if (kind === "confirm") {
+    const response = await session.uiDialog("confirm", { title: CONFIRM_TITLE, message: CONFIRM_MESSAGE });
+    replyText = response?.cancelled || response?.confirmed !== true ? CANCEL_TEXT : DEFAULT_REPLY_TEXT;
+  } else {
+    const response = await session.uiDialog("input", { title: INPUT_TITLE, placeholder: INPUT_PLACEHOLDER });
+    replyText = response?.cancelled || typeof response?.value !== "string" ? CANCEL_TEXT : INPUT_OK_TEXT;
+  }
+  if (opts.stopRequested()) {
+    // 等待期间被中止：下一次请求会被取消，助手消息以 aborted 收束
+    return await abortedTurn(session, opts);
+  }
+  return await textBody(session, opts, { text: replyText });
+}
+
+/** 中止收尾：一条空文本、stopReason "aborted" 的助手消息把 turn 收束 */
+async function abortedTurn(session, opts) {
+  const { runMessages, model, markAborted } = opts;
+  markAborted();
+  const message = assistantMessage(model, [{ type: "text", text: "" }], "aborted");
+  session.outEvent({ type: "message_start", message: pendingAssistant(model) });
+  session.outEvent({ type: "message_end", message });
+  session.appendMessageEntry(message);
+  runMessages.push(message);
+  session.outEvent({ type: "turn_end", message, toolResults: [] });
+  return { aborted: true };
+}
+
+/**
+ * 工具场景正文（tools / bash-fail / bash-truncated / bash-stream / read /
+ * edit / write 共用同一骨架），跨两个 turn：turn 1 是「助手（思考+工具调用）
+ * → 工具执行 → 工具结果消息」，turn 2 是收尾文本。工具结果消息也走
+ * message_start/message_end（条目只落账，对照 agent-loop 的
+ * emitToolResultMessage）。tools 保留 select 审批门（夹在
+ * tool_execution_start 与 tool_execution_end 之间），审批未过时
+ * tool_execution_end 带 isError。
+ */
+async function toolBody(session, opts, scenarioKey) {
+  const invocation = TOOL_INVOCATIONS[scenarioKey];
+  const scenarioResult = TOOL_RESULTS[scenarioKey];
+  const { runMessages, model, stopRequested, markAborted } = opts;
+
+  // ── turn 1：思考 + 工具调用 ──
+  session.outEvent({ type: "message_start", message: pendingAssistant(model) });
+
+  session.outUpdate({ type: "thinking_start", contentIndex: 0 });
+  session.outUpdate({ type: "thinking_delta", contentIndex: 0, delta: TOOL_THINKING_TEXT });
+  await sleep(scriptDelayMs());
+  session.outUpdate({ type: "thinking_end", contentIndex: 0, content: TOOL_THINKING_TEXT });
+
+  const toolCall = { type: "toolCall", id: TOOL_CALL_ID, name: invocation.name, arguments: { ...invocation.args } };
+  // 线上 toolcall_start 补 id 与 toolName（toJsonEvent 的行为）
+  session.outUpdate({ type: "toolcall_start", contentIndex: 1, id: toolCall.id, toolName: toolCall.name });
+  session.outUpdate({ type: "toolcall_end", contentIndex: 1, toolCall });
+
+  const callMessage = assistantMessage(model, [
+    { type: "thinking", thinking: TOOL_THINKING_TEXT },
+    toolCall,
+  ], "toolUse");
+  session.outEvent({ type: "message_end", message: callMessage });
+  session.appendMessageEntry(callMessage);
+  runMessages.push(callMessage);
+
+  session.outEvent({
+    type: "tool_execution_start",
+    toolCallId: toolCall.id,
+    toolName: toolCall.name,
+    args: { ...invocation.args },
+  });
+  const toolStartedAt = Date.now();
+
+  // ── 流式更新（bash-stream）：真实 bash 先发空快照，再发累计快照
+  //    （partialResult.details 的 undefined 字段线上序列化后消失）──
+  session.outEvent({
+    type: "tool_execution_update",
+    toolCallId: toolCall.id,
+    toolName: toolCall.name,
+    args: { ...invocation.args },
+    partialResult: { content: [], details: undefined },
+  });
+  for (const snapshot of invocation.updates) {
+    await sleep(scriptDelayMs());
+    session.outEvent({
+      type: "tool_execution_update",
+      toolCallId: toolCall.id,
+      toolName: toolCall.name,
+      args: { ...invocation.args },
+      partialResult: {
+        content: [{ type: "text", text: snapshot }],
+        details: { truncation: undefined, fullOutputPath: undefined },
+      },
+    });
+  }
+
+  // ── 审批门：tool_execution_start 之后、tool_execution_end 之前 ──
+  let denied = false;
+  if (invocation.gate) {
+    const response = await session.uiDialog("select", { title: `允许运行 ${toolCall.name}？`, options: [...SELECT_OPTIONS] });
+    denied =
+      session.abortRequested ||
+      session.closed ||
+      response?.cancelled === true ||
+      typeof response?.value !== "string" ||
+      response.value === "拒绝";
+  }
+
+  // durationMs：执行耗时（含等审批/流式的时间），真实事件在工具跑过之后才带
+  const durationMs = Math.max(1, Date.now() - toolStartedAt);
+  // 被拒绝时工具没执行，换固定的拒绝结果；其余场景 end 的 result 与
+  // 工具结果消息的 content/details 逐字段一致（structuredContent 只在
+  // end 事件上，不进结果消息——对照 createToolResultMessage）
+  const endResult = denied
+    ? { content: [{ type: "text", text: TOOL_DENY_RESULT }], isError: true }
+    : {
+        content: scenarioResult.content,
+        ...(scenarioResult.details !== undefined ? { details: scenarioResult.details } : {}),
+        ...(scenarioResult.structuredContent !== undefined ? { structuredContent: scenarioResult.structuredContent } : {}),
+        isError: scenarioResult.isError,
+      };
+  const finalIsError = denied || scenarioResult.isError;
+  session.outEvent({
+    type: "tool_execution_end",
+    toolCallId: toolCall.id,
+    toolName: toolCall.name,
+    result: endResult,
+    isError: finalIsError,
+    durationMs,
+  });
+  const resultMessage = toolResultMessage(
+    toolCall.id,
+    toolCall.name,
+    endResult.content,
+    endResult.details,
+    finalIsError,
+    durationMs,
+  );
+  session.outEvent({ type: "message_start", message: resultMessage });
+  session.outEvent({ type: "message_end", message: resultMessage });
+  session.appendMessageEntry(resultMessage);
+  runMessages.push(resultMessage);
+  session.outEvent({ type: "turn_end", message: callMessage, toolResults: [resultMessage] });
+
+  // 中止发生在门上：工具按取消结算、turn_end 带上结果后，run 直接收束，
+  // 不再有第二个 turn（真实 loop：工具完成后循环自然结束）
+  if (session.abortRequested || session.closed) {
+    markAborted();
+    return { aborted: true };
+  }
+
+  // ── turn 2：收尾文本 ──
+  session.outEvent({ type: "turn_start" });
+  const closingText = denied ? TOOL_DENY_TEXT : TOOL_CLOSING_TEXTS[scenarioKey];
+  const closing = await streamAssistantText(session, opts, chunkText(closingText));
+  session.outEvent({ type: "turn_end", message: closing, toolResults: [] });
+  return { aborted: closing.stopReason === "aborted" };
+}
+
+// ── 剧本选择 ───────────────────────────────────────────────────────
+
+/** 按 prompt 的 message 选剧本（文本完全确定） */
+export function scriptFor(message) {
+  if (typeof message !== "string") return { kind: "text" };
+  if (message.startsWith("tools:")) return { kind: "tools" };
+  if (message.startsWith("bash-fail:")) return { kind: "bash-fail" };
+  if (message.startsWith("bash-truncated:")) return { kind: "bash-truncated" };
+  if (message.startsWith("bash-stream:")) return { kind: "bash-stream" };
+  if (message.startsWith("read:")) return { kind: "read" };
+  if (message.startsWith("edit:")) return { kind: "edit" };
+  if (message.startsWith("write:")) return { kind: "write" };
+  if (message.startsWith("confirm:")) return { kind: "confirm" };
+  if (message.startsWith("input:")) return { kind: "input" };
+  if (message.startsWith("custom:")) return { kind: "custom" };
+  if (message.startsWith("fail:")) return { kind: "fail" };
+  if (message.startsWith("long:")) return { kind: "long" };
+  if (message.startsWith("bulk:")) return { kind: "bulk" };
+  if (message.startsWith("mermaid:")) return { kind: "mermaid" };
+  return { kind: "text" };
+}
+
+// ── 信纸分发 ───────────────────────────────────────────────────────
+
+/** 每条需要应答的命令的处理结果；未实现的命令回失败应答 */
+const IMPLEMENTED = new Set([
+  "get_state",
+  "get_entries",
+  "get_commands",
+  "get_available_models",
+  "get_available_thinking_levels",
+  "set_model",
+  "set_thinking_level",
+  "prompt",
+  "steer",
+  "follow_up",
+  "abort",
+  "clear_queue",
+]);
+
+function dispatchLetter(session, letter) {
+  let command;
+  try {
+    command = JSON.parse(letter);
+  } catch {
+    // 与 mux.replySessionFailure 同形：解析不了就回 command "parse"、无 id
+    session.outPayload(errorResponse(undefined, "parse", `invalid json: ${letter.slice(0, 100)}`));
+    return;
+  }
+  const commandId = typeof command?.id === "string" ? command.id : undefined;
+  const type = typeof command?.type === "string" ? command.type : "unknown";
+
+  // 界面应答不是 RpcCommand 的一种，先按对象形状分流（与 runtime.ts 一致）
+  if (type === "extension_ui_response") {
+    session.handleUIResponse(letter);
+    return;
+  }
+  void handleCommand(session, command, commandId, type);
+}
+
+async function handleCommand(session, command, commandId, type) {
+  try {
+    if (!IMPLEMENTED.has(type)) {
+      session.outPayload(errorResponse(commandId, type, `未实现（脚本化后端只支持 ${[...IMPLEMENTED].join(", ")}）`));
+      return;
+    }
+    switch (type) {
+      // ── 状态与历史 ──
+      case "get_state": {
+        session.outPayload(
+          successResponse(commandId, type, {
+            model: session.model,
+            thinkingLevel: session.thinkingLevel,
+            isStreaming: session.streaming,
+            isCompacting: false,
+            steeringMode: session.steeringMode,
+            followUpMode: session.followUpMode,
+            sessionId: session.id,
+            autoCompactionEnabled: true,
+            messageCount: session.messageCount,
+            pendingMessageCount: session.pendingMessageCount,
+          }),
+        );
+        return;
+      }
+      case "get_entries": {
+        // since 游标：取该条目之后的部分（与 runtime.ts 的分页一致）
+        const entries = session.entries;
+        let start = 0;
+        if (typeof command.since === "string" && command.since.length > 0) {
+          const index = entries.findIndex((entry) => entry.id === command.since);
+          if (index >= 0) start = index + 1;
+        }
+        session.outPayload(successResponse(commandId, type, { entries: entries.slice(start), leafId: session.leafId }));
+        return;
+      }
+      case "get_commands": {
+        session.outPayload(successResponse(commandId, type, { commands: SCRIPTED_COMMANDS }));
+        return;
+      }
+      // ── 模型与档位 ──
+      case "get_available_models": {
+        session.outPayload(successResponse(commandId, type, { models: SCRIPTED_MODELS }));
+        return;
+      }
+      case "set_model": {
+        const model = SCRIPTED_MODELS.find((m) => m.provider === command.provider && m.id === command.modelId);
+        if (!model) {
+          session.outPayload(errorResponse(commandId, type, `unknown model ${command.provider}/${command.modelId}`));
+          return;
+        }
+        session.model = model;
+        // 真实 setModel 会落一条 model_change 记录，这里保持条目链完整
+        session.appendEntry({ type: "model_change", provider: model.provider, modelId: model.id });
+        session.outPayload(successResponse(commandId, type, model));
+        return;
+      }
+      case "get_available_thinking_levels": {
+        session.outPayload(successResponse(commandId, type, { levels: AVAILABLE_THINKING_LEVELS }));
+        return;
+      }
+      case "set_thinking_level": {
+        if (!ALL_THINKING_LEVELS.includes(command.level)) {
+          session.outPayload(errorResponse(commandId, type, `unknown thinking level: ${command.level}`));
+          return;
+        }
+        session.thinkingLevel = command.level;
+        // 真实 setThinkingLevel 发事件并落一条 thinking_level_change 记录
+        session.outEvent({ type: "thinking_level_changed", level: command.level });
+        session.appendEntry({ type: "thinking_level_change", thinkingLevel: command.level });
+        session.outPayload(successResponse(commandId, type));
+        return;
+      }
+      // ── 对话 ──
+      case "prompt": {
+        // 应答时机与真实 runtime 一致：受理时就回，带 disposition，不等整轮结束
+        if (session.streaming) {
+          // 流式期间受理：入队（streamingBehavior 决定队列），应答 queued
+          session.enqueue(command.streamingBehavior === "steer" ? "steer" : "followUp", command.message);
+          session.outPayload(successResponse(commandId, type, { disposition: "queued" }));
+          return;
+        }
+        session.outPayload(successResponse(commandId, type, { disposition: "started" }));
+        void runScript(session, command.message);
+        return;
+      }
+      case "steer": {
+        // steer 的 disposition 只有 handled/queued；排队即 queued，同时发 queue_update
+        session.enqueue("steer", command.message);
+        session.outPayload(successResponse(commandId, type, { disposition: "queued" }));
+        return;
+      }
+      case "follow_up": {
+        session.enqueue("followUp", command.message);
+        session.outPayload(successResponse(commandId, type, { disposition: "queued" }));
+        return;
+      }
+      case "abort": {
+        // 立即应答；在跑的剧本在下个步骤间隙观察到旗标后以 aborted 收尾
+        session.abortRequested = true;
+        // 审批门若正等着，按取消结算，让剧本走拒绝分支收束
+        for (const resolve of session.uiResolvers.values()) resolve({ type: "extension_ui_response", cancelled: true });
+        session.outPayload(successResponse(commandId, type));
+        return;
+      }
+      case "clear_queue": {
+        session.outPayload(successResponse(commandId, type, session.clearQueues()));
+        return;
+      }
+      default: {
+        session.outPayload(errorResponse(commandId, type, `unknown command: ${type}`));
+      }
+    }
+  } catch (error) {
+    session.outPayload(errorResponse(commandId, type, error instanceof Error ? error.message : String(error)));
+  }
+}
+
+// ── 控制面 /process ────────────────────────────────────────────────
+
+function handleControl(emitLine, letter, sessions) {
+  let request;
+  try {
+    request = JSON.parse(letter);
+  } catch {
+    // 与 mux 同形：控制行不是合法 JSON 时回 op "unknown"
+    emitLine(PROCESS_ROUTE, JSON.stringify({ op: "unknown", ok: false, error: "invalid control json" }));
+    return;
+  }
+  switch (request?.op) {
+    case "hello": {
+      emitLine(PROCESS_ROUTE, JSON.stringify({ op: "hello", ok: true, piVersion: "scripted", protocolVersion: PROTOCOL_VERSION }));
+      return;
+    }
+    case "open": {
+      const { id, cwd } = request;
+      if (typeof id !== "string" || id.length === 0 || typeof cwd !== "string" || cwd.length === 0) {
+        log("open 缺少 id 或 cwd");
+        emitLine(PROCESS_ROUTE, JSON.stringify({ op: "open", id, ok: false, error: "open requires id and cwd" }));
+        return;
+      }
+      const existing = sessions.get(id);
+      if (existing && !existing.closed) {
+        // 幂等：先按序重放在途一轮的事件行（页面重载后重建流式中的消息，
+        // 与 get_entries 快照按 id 去重），再重发未决的界面请求，最后应答
+        // open——宿主以这条应答为「会话就绪」，重放必须赶在它前面
+        for (const line of existing.turnReplayLines()) {
+          emitLine(existing.route, line);
+        }
+        for (const pending of existing.pendingUI.values()) {
+          emitLine(existing.route, JSON.stringify(pending));
+        }
+        emitLine(PROCESS_ROUTE, JSON.stringify({ op: "open", id, ok: true }));
+        return;
+      }
+      sessions.set(id, new ScriptedSession(id, cwd, emitLine));
+      emitLine(PROCESS_ROUTE, JSON.stringify({ op: "open", id, ok: true }));
+      return;
+    }
+    case "close": {
+      const { id } = request;
+      const existing = sessions.get(id);
+      if (existing) {
+        existing.dispose();
+        sessions.delete(id);
+      }
+      emitLine(PROCESS_ROUTE, JSON.stringify({ op: "close", id, ok: true }));
+      return;
+    }
+    default: {
+      log(`未知控制操作：${letter.slice(0, 200)}`);
+      emitLine(PROCESS_ROUTE, JSON.stringify({ op: request?.op ?? "unknown", ok: false, error: "unknown op" }));
+    }
+  }
+}
+
+// ── 入口 ───────────────────────────────────────────────────────────
+
+export function createHarness(emitLine) {
+  const sessions = new Map();
+
+  /** 处理一行入站帧（已按第一个空格切好路由与信纸） */
+  const handleFrame = (route, letter) => {
+    if (route === PROCESS_ROUTE) {
+      handleControl(emitLine, letter, sessions);
+      return;
+    }
+    let id;
+    let paper = letter;
+    if (route.startsWith(SESSION_ROUTE_PREFIX)) {
+      const rest = route.slice(SESSION_ROUTE_PREFIX.length);
+      // 与 contracts/src/frame.ts 的 parseFrame 一致：空 id 落默认会话
+      id = rest.length > 0 && !rest.includes(" ") ? rest : DEFAULT_SESSION_ID;
+    } else {
+      // 无路由前缀：整行都是信纸，落默认会话（Pi 自带 RpcClient 兼容）
+      id = DEFAULT_SESSION_ID;
+      paper = `${route} ${letter}`.trim();
+    }
+    const existing = sessions.get(id);
+    if (existing && !existing.closed) {
+      dispatchLetter(existing, paper);
+      return;
+    }
+    if (id === DEFAULT_SESSION_ID) {
+      // 默认会话的 cwd 已知（进程工作目录），允许自动附着
+      const created = new ScriptedSession(id, process.cwd(), emitLine);
+      sessions.set(id, created);
+      dispatchLetter(created, paper);
+      return;
+    }
+    // 从未 open 过：不自动新建（复用器不知道它的 cwd），回 Pi 形状的失败应答
+    const { id: letterId, type } = letterIdentity(paper);
+    emitLine(SESSION_ROUTE_PREFIX + id, JSON.stringify(errorResponse(letterId, type, "session not opened")));
+  };
+
+  return {
+    handleFrame,
+    /** 会话表（测试与自检用） */
+    sessions,
+    /** stdin 结束：释放全部会话（幂等，timers 随进程退出） */
+    disposeAll() {
+      for (const session of sessions.values()) session.dispose();
+      sessions.clear();
+    },
+  };
+}
+
+/** 按第一个空格切一行（与 contracts/src/frame.ts 的分帧一致） */
+function splitFrame(line) {
+  const spaceIndex = line.indexOf(" ");
+  if (spaceIndex === -1) return { route: line, letter: "" };
+  return { route: line.slice(0, spaceIndex), letter: line.slice(spaceIndex + 1) };
+}
+
+function main() {
+  if (historyEnabled()) log("STEER_SCRIPT_HISTORY=1：新会话预置两条历史条目");
+  // emitLine 收到的是信纸的原始 JSON 行（重放要按字节原样重发，不再序列化）
+  const harness = createHarness((route, line) => {
+    process.stdout.write(`${route} ${line}\n`);
+  });
+
+  let buffer = "";
+  process.stdin.setEncoding("utf8");
+  process.stdin.on("data", (chunk) => {
+    buffer += chunk;
+    let newlineIndex;
+    while ((newlineIndex = buffer.indexOf("\n")) >= 0) {
+      const line = buffer.slice(0, newlineIndex).replace(/\r$/, "");
+      buffer = buffer.slice(newlineIndex + 1);
+      if (line.length === 0) continue;
+      const { route, letter } = splitFrame(line);
+      harness.handleFrame(route, letter);
+    }
+  });
+  process.stdin.on("end", () => {
+    harness.disposeAll();
+    log("stdin 结束，退出");
+    process.exit(0);
+  });
+  log(`就绪，pid: ${process.pid}，delay: ${scriptDelayMs()}ms`);
+}
+
+// 直接运行才进主流程；被测试 import 时只导出常量与纯函数
+const invokedDirectly =
+  process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href;
+if (invokedDirectly) main();

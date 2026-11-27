@@ -76,7 +76,15 @@ Pi 的 `modes/rpc` 模块注释原文：
 
 ### 3.3 命令
 
-34 种，原样使用：
+33 种（Pi SDK 1.5.0 `RpcCommand` 的全集），协议原样使用。首版实现其中 18 种：
+对话五命令（`prompt`、`steer`、`follow_up`、`abort`、`clear_queue`）、
+`set_session_name`、模型与档位四命令（`get_available_models`、`set_model`、
+`get_available_thinking_levels`、`set_thinking_level`）、`compact`、状态与历史
+七命令（`get_state`、`get_session_stats`、`get_entries`、`get_tree`、
+`get_messages`、`get_last_assistant_text`、`get_commands`）。其余 15 种
+（会话生命周期 `new_session`/`switch_session`/`fork`/`clone`/`get_fork_messages`、
+`cycle_model`/`cycle_thinking_level`、队列策略与自动化五命令、`bash`/`abort_bash`、
+`export_html`）回失败应答「未实现（本阶段范围外）」：
 
 | 类别 | 命令 |
 |---|---|
@@ -96,11 +104,13 @@ Pi 的 `modes/rpc` 模块注释原文：
 用到的分两类：
 
 - **事件流**：`turn_start`、`turn_end`、`message_start`、`message_update`、`message_end`、`tool_execution_start`、`tool_execution_update`、`tool_execution_end`、`agent_start`、`agent_end`、`agent_settled`、`queue_update`、`compaction_start`、`compaction_end`、`bash_execution_update`。
-- **会话记录**：`entry_appended`。Pi 每追加一条会话记录就发一次。
+- **会话记录**：`entry_appended`。只对特殊条目发出（扩展追加的自定义条目、压缩边界草稿、上下文编辑、虚拟模型状态、缓存预热）；常规消息（用户、助手、工具结果）落盘不发，页面经 `get_entries` 读取。【源码】Pi SDK 1.5.0 `_handleAgentEvent`。
 
 ### 3.5 扩展界面请求
 
 九种 `method`，原样使用。`confirm`、`select`、`input`、`editor` 需要应答；`notify`、`setStatus`、`setWidget`、`setTitle`、`set_editor_text` 是通知。
+
+`select`、`confirm`、`input` 三种请求带可选的 `timeout`：Pi 的类型定义本来就有这个字段，它自带的 RPC 模式把调用方给的 `opts.timeout` 写进请求【源码】，我们一致——调用方传了就原样带上，没传就不带。超时的计时在 runtime 自己跑（到点按取消结算）；请求里的 `timeout` 给页面用：重载后重发的请求也带着它，页面据此呈现这枚请求的寿命。
 
 Pi 的扩展调用 `ctx.ui.confirm` 这类接口时，请求经这条通道到达页面，应答回去后扩展继续。这是 Pi 自带的机制。
 
@@ -117,7 +127,7 @@ Pi 的扩展调用 `ctx.ui.confirm` 这类接口时，请求经这条通道到�
 | 操作 | 负载 | 说明 |
 |---|---|---|
 | `hello` | `{ op: "hello" }` | 返回 Pi 版本与协议版本。应答同时是「进程就绪」信号 |
-| `open` | `{ op: "open", id, cwd }` | 按客户端铸的 id 建立或附着会话 runtime。幂等：对已存在的会话再次 `open` 不重建，只重发该会话未决的界面请求（页面重载后靠它找回待审批的 `select`） |
+| `open` | `{ op: "open", id, cwd }` | 按客户端铸的 id 建立或附着会话 runtime。幂等：对已存在的会话再次 `open` 不重建，先按序重放在途一轮的事件行（从最近的 `agent_start` 到 `agent_settled`；缓存上限 8 MiB，超限放弃且不重放），再重发该会话未决的界面请求，最后应答 `open`。页面重载后靠它重建流式中的那条消息、找回待审批的 `select` |
 | `close` | `{ op: "close", id }` | 释放会话 runtime，内存归还，会话文件保留。也就是「休眠」 |
 
 控制应答由宿主自己处理，不投给任何 sheet。`open` 要处理 Pi 的一个行为：Pi 在首条消息之前不落盘，附着一个空会话会失败，这时按同一个 id 新建。
@@ -137,7 +147,6 @@ Pi 的扩展调用 `ctx.ui.confirm` 这类接口时，请求经这条通道到�
 | `_zu/subagents/list`、`transcript`、`dispatch`、`abort` | 子代理的名册、转录、派发、中止 |
 | `_zu/todos/list`、`write` | 待办计划的读写 |
 | `_zu/ask/create`、`pending`、`answer` | 模型发起的结构化提问 |
-| `_zu/set_approval_policy` | 审批策略：`ask`、`auto`、`read-only` |
 
 形状沿用 `RpcCommand` / `RpcResponse`。核心对话仍是纯 Pi；`_zu/*` 是唯一非 Pi 基础词汇的部分，是刻意保留的扩展，不是 ACP。
 
@@ -154,13 +163,13 @@ Pi 的扩展调用 `ctx.ui.confirm` 这类接口时，请求经这条通道到�
 
 ### 4.5 应用级通知不另造消息
 
-状态文字、工作指示、标题、提示这类通知，走 Pi 扩展界面请求里现成的 `notify`、`setStatus`、`setWidget`、`setTitle`。审批策略变更由 `_zu/set_approval_policy` 的应答确认，页面自己知道新值。所以不需要新造一种后端到页面的通知消息。
+状态文字、工作指示、标题、提示这类通知，走 Pi 扩展界面请求里现成的 `notify`、`setStatus`、`setWidget`、`setTitle`、`set_editor_text`。所以不需要新造一种后端到页面的通知消息。（审批策略这条线不做：Pi 原生没有 approval policy，见决策记录 Q30；审批门是 Pi 扩展挂在 `tool_call` 上的 `select`，见 §4.4。）
 
 ## 5. 规则
 
 - **分帧**：一行一帧。会话行是「路由 + 空格 + JSON」，控制行是「`/process` + 空格 + JSON」。UTF-8，单行上限 32 MiB。
 - **无路由的行**：落到默认会话。这样 Pi 自带的 `RpcClient` 不加修改就能驱动后端，单会话测试可以直接用它。
-- **顺序**：同一个会话的消息按序到达。页面先经控制面 `open`，再 `get_entries` 取快照；快照应答之后到达的 `entry_appended` 都是新增。同一条消息会经 `message_end` 和 `entry_appended` 到达两次，按 id 去重。
+- **顺序**：同一个会话的消息按序到达。页面先经控制面 `open`（命中活着的 runtime 时先重放在途一轮的事件行，再重发未决请求，最后应答），再 `get_entries` 取快照；重放的行在快照之前到达；快照含已落盘的消息，页面按消息 `timestamp` 把它对回重放建出的行。常规消息不会经 `entry_appended` 二次到达。
 - **命令的 `id`**：Pi 类型里可选，这里每条需要应答的命令都带，应答原样带回。路由负责跨 sheet 区分，`id` 只在 sheet 内做请求/应答配对。
 - **`prompt` 的应答在受理时发出**，带 `disposition`，不等整轮结束；流式内容走事件。SDK 为此提供了 `PromptOptions.preflightResult` 钩子。被拒绝时（例如没有凭据）回失败应答。【源码】
 - **大历史**：`get_entries` 用 Pi 自带的 `since` 游标分页。

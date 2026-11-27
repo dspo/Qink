@@ -1,0 +1,355 @@
+/**
+ * nsh 的 `List`（虚拟化转录列表）在本仓库的实现。选型说明：优先评估了
+ * @tanstack/react-virtual（最新稳定 3.x，MIT、React 19 兼容），但它的窗口化
+ * 完全建立在真实布局上（ResizeObserver + 滚动容器测量），happy-dom 没有布局，
+ * 虚拟项永远为空——「窗口化计算/贴底判定做成可单测的纯函数、给 List 留测试
+ * 可注入的视口高度与测量值」这条硬要求满足不了，所以按 nsh 声明的语义自己写：
+ * 行高动态测量（ResizeObserver，缺席或无布局时退化为全渲染）、追加行不重建
+ * 已挂载行（key 取 keyExtractor）、窗口化与贴底判定是本模块导出的纯函数。
+ *
+ * 语义对照 nsh 的声明（index.d.ts 的 ListProps/ListRef）与 chat-view.tsx 的
+ * 用法：each / keyExtractor / estimatedItemSize / header / footer / empty /
+ * contentClass / contentStyle（内边距与 gap）/ onScroll（事件带
+ * offset/size/contentSize）/ testID / ref（scrollToEnd、scrollTo、
+ * scrollToOffset、scrollToIndex、measureScrollPosition）。separator、sticky、
+ * refresh、loadMore 这批 nsh 有而转录界面用不到的属性没有实现。
+ */
+import { useCallback, useLayoutEffect, useMemo, useReducer, useRef, type ReactNode, type Ref } from "react";
+import type { StyleObject } from "./nsh";
+import { expandStyle } from "./nsh";
+
+// --- 纯函数（单测面） ---------------------------------------------------------
+
+/** 贴底判定的阈值（px）：与 nsh chat-view 的 onScroll 判定一致（40） */
+export const FOLLOW_BOTTOM_THRESHOLD = 40;
+
+/**
+ * 视口是否贴在内容底部：nsh chat-view 的判据
+ * `offset.y + size.height >= contentSize.height - 40`。
+ */
+export function isFollowingBottom(
+  offsetY: number,
+  viewportHeight: number,
+  contentHeight: number,
+  threshold: number = FOLLOW_BOTTOM_THRESHOLD,
+): boolean {
+  if (contentHeight <= 0) return true;
+  return offsetY + viewportHeight >= contentHeight - threshold;
+}
+
+/**
+ * 行起点的前缀偏移表（长度 count+1，末项是行的总高）：已测量的行用实测值，
+ * 未测量的行用估算值。行与行之间垫 gap（contentStyle 的 gap，转录是 10）。
+ */
+export function rowOffsets(
+  count: number,
+  estimate: number,
+  measured: Record<string, number> | undefined,
+  gap: number,
+  keyOf: (index: number) => string,
+): number[] {
+  const offsets = new Array<number>(count + 1);
+  let cursor = 0;
+  offsets[0] = 0;
+  for (let index = 0; index < count; index += 1) {
+    const height = measured?.[keyOf(index)] ?? estimate;
+    cursor += height + (index < count - 1 ? gap : 0);
+    offsets[index + 1] = cursor;
+  }
+  return offsets;
+}
+
+/** 视口要挂载的行区间（二分定位 + overscan 缓冲）；count 为 0 时 end < start */
+export function windowRange(
+  offsets: number[],
+  viewportStart: number,
+  viewportHeight: number,
+  overscan: number,
+): { start: number; end: number } {
+  const count = offsets.length - 1;
+  if (count <= 0) return { start: 0, end: -1 };
+  // 第一个底边越过视口顶的行（offsets 单调不减，二分）
+  let low = 0;
+  let high = count - 1;
+  let start = 0;
+  while (low <= high) {
+    const mid = (low + high) >> 1;
+    if (offsets[mid + 1] > viewportStart) {
+      start = mid;
+      high = mid - 1;
+    } else {
+      low = mid + 1;
+    }
+  }
+  // 第一个顶边越过视口底的行，再垫 overscan
+  let end = start;
+  const viewportEnd = viewportStart + viewportHeight;
+  while (end < count - 1 && offsets[end] < viewportEnd) end += 1;
+  return { start: Math.max(0, start - overscan), end: Math.min(count - 1, end + overscan) };
+}
+
+// --- 组件 ---------------------------------------------------------------------
+
+/** nsh 的 ScrollEvent 子集（onScroll 的负载） */
+export interface ListScrollEvent {
+  offset: { x: number; y: number };
+  /** 滚动视口自己的尺寸 */
+  size: { width: number; height: number };
+  /** 内容的尺寸 */
+  contentSize: { width: number; height: number };
+}
+
+/** nsh 的 ListRef 子集（转录界面用到与声明对齐的方法面） */
+export interface ListRef {
+  scrollTo(options: { x?: number; y?: number; animated?: boolean }): void;
+  scrollToOffset(options: { offset: number; animated?: boolean }): void;
+  scrollToIndex(options: { index: number; animated?: boolean; viewPosition?: number; viewOffset?: number }): void;
+  scrollToEnd(options?: { animated?: boolean }): void;
+  /** 视口起点落在哪一行、过了那行起点多远（读阅读位置用） */
+  measureScrollPosition(): { index: number; offset: number } | null;
+}
+
+/** 测试注入点：happy-dom 没有布局，注入视口高度与已测行高来驱动窗口化 */
+export interface ListTestHooks {
+  viewportHeight?: number;
+  rowHeights?: Record<string, number>;
+}
+
+export interface ListProps<T> {
+  each: readonly T[];
+  keyExtractor?: (item: T, index: number) => string;
+  estimatedItemSize?: number;
+  header?: ReactNode;
+  footer?: ReactNode;
+  /** `each` 为空时整个内容区改画它 */
+  empty?: ReactNode;
+  children?: (item: () => T, index: () => number) => ReactNode;
+  class?: string;
+  style?: StyleObject;
+  contentClass?: string;
+  contentStyle?: StyleObject;
+  onScroll?: (event: ListScrollEvent) => void;
+  testID?: string;
+  ref?: Ref<ListRef>;
+  testHooks?: ListTestHooks;
+}
+
+/** 视口外两侧多挂几行，滚动时不露白 */
+const ROW_OVERSCAN = 8;
+
+/** contentStyle 里的 gap 转数字（转录界面写的是 10；其他单位按 0 处理） */
+function gapOf(style: StyleObject | undefined): number {
+  const gap = style?.gap;
+  return typeof gap === "number" ? gap : 0;
+}
+
+/** header / footer 的占位包装（行间距由内容层的 flex gap 统一给） */
+function Slot(props: { style?: StyleObject; children?: ReactNode }) {
+  return <div style={expandStyle(props.style)}>{props.children}</div>;
+}
+
+export function List<T>(props: ListProps<T>) {
+  const count = props.each.length;
+  const estimate = props.estimatedItemSize ?? 72;
+  const gap = gapOf(props.contentStyle);
+
+  // 注入的测量（测试）优先；生产行高靠 ResizeObserver 实测，落在 ref 里。
+  // 可变容器 + bump：测量到位时重渲染，偏移表按下一次渲染的现值重算。
+  const measuredRef = useRef<Record<string, number>>({ ...props.testHooks?.rowHeights });
+  // version 进 offsets 的依赖：measuredRef 是可变容器、引用不变，靠它触发重算
+  const [version, bump] = useReducer((c: number) => c + 1, 0);
+  const measure = useCallback((key: string, height: number) => {
+    // 脱离文档的行会再回调一次 0 高度（评审①实测）：0 不进偏移表，否则
+    // 窗口外的行集体按 0 计高，totalHeight 塌陷、往上翻历史翻不动
+    if (height <= 0) return;
+    if (measuredRef.current[key] === height) return;
+    measuredRef.current[key] = height;
+    bump();
+  }, []);
+
+  const each = props.each;
+  const keyExtractor = props.keyExtractor;
+  const keyOf = useCallback(
+    (index: number): string => {
+      const item = each[index];
+      return String(keyExtractor ? keyExtractor(item, index) : index);
+    },
+    [each, keyExtractor],
+  );
+
+  const offsets = useMemo(
+    () => rowOffsets(count, estimate, measuredRef.current, gap, keyOf),
+    // measuredRef 是可变容器：测量到位时 bump 推进 version，这里读它的现值重算
+    [count, estimate, gap, keyOf, version],
+  );
+  const totalHeight = offsets[count] ?? 0;
+  // 滚动/测量回调里读的是 ref（渲染期同步刷新），避免闭包过期
+  const offsetsRef = useRef(offsets);
+  offsetsRef.current = offsets;
+
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const viewportOf = useCallback((): number => {
+    return props.testHooks?.viewportHeight ?? scrollRef.current?.clientHeight ?? 0;
+  }, [props.testHooks]);
+
+  // 当前挂载区间：滚动跨出行区间或视口尺寸变化时才重渲染（流式期间每帧
+  // 都有 scroll/测量事件，按帧全量重渲染转录行太贵）
+  const rangeRef = useRef<{ start: number; end: number }>({ start: 0, end: -1 });
+  const reflow = useCallback(() => {
+    const viewport = viewportOf();
+    const scrollTop = scrollRef.current?.scrollTop ?? 0;
+    const next =
+      viewport > 0
+        ? windowRange(offsetsRef.current, scrollTop, viewport, ROW_OVERSCAN)
+        : // 视口未知（没有布局，happy-dom / 隐藏的页签）：全渲染——宁可多画不空屏
+          { start: 0, end: offsetsRef.current.length - 2 };
+    if (next.start !== rangeRef.current.start || next.end !== rangeRef.current.end) {
+      rangeRef.current = next;
+      bump();
+    }
+  }, [viewportOf]);
+
+  // 挂载后视口尺寸第一次可得（真实 WebView 布局就绪），同步重算再上屏；
+  // 行数变化（追加、收编）也要重算窗口——贴底跟流时新行必须挂出来。
+  // version 也要进依赖（评审必修 3）：实测行高回来后偏移表重算，挂载区间
+  // 也得跟着重算——否则「估算 72 定窗口、实测远短」时窗口尾部盖不住视口，
+  // 停顶部读历史留白带。reflow 只在区间真变时 bump，不会成环
+  useLayoutEffect(() => {
+    reflow();
+  }, [reflow, count, version]);
+
+  // ref 面：滚动命令都落在滚动容器上
+  const api = useMemo<ListRef>(() => {
+    const jump = (top: number, animated?: boolean): void => {
+      const el = scrollRef.current;
+      if (!el) return;
+      try {
+        el.scrollTo({ top, behavior: animated ? "smooth" : "auto" });
+      } catch {
+        // 无 scrollTo 的环境（测试 DOM）：直接赋值
+        el.scrollTop = top;
+      }
+    };
+    return {
+      scrollTo: (options) => jump(options.y ?? 0, options.animated),
+      scrollToOffset: (options) => jump(options.offset, options.animated),
+      scrollToIndex: (options) => {
+        const top = offsets[options.index];
+        if (top === undefined) return;
+        const height = offsets[options.index + 1] - offsets[options.index];
+        const view = viewportOf();
+        const position = options.viewPosition ?? 0;
+        jump(Math.max(0, top - position * Math.max(0, view - height) - (options.viewOffset ?? 0)), options.animated);
+      },
+      scrollToEnd: (options) => {
+        const el = scrollRef.current;
+        if (!el) return;
+        // 真实布局下 scrollHeight 已含 header/footer 与内边距
+        jump(el.scrollHeight, options?.animated);
+      },
+      measureScrollPosition: () => {
+        const el = scrollRef.current;
+        if (!el || count === 0) return null;
+        const top = el.scrollTop;
+        let index = 0;
+        while (index < count - 1 && offsets[index + 1] <= top) index += 1;
+        return { index, offset: top - offsets[index] };
+      },
+    };
+    // offsets 变了，滚动目标也变；api 每次重算
+  }, [offsets, count, viewportOf]);
+
+  useLayoutEffect(() => {
+    if (typeof props.ref === "function") props.ref(api);
+    else if (props.ref && typeof props.ref === "object") (props.ref as { current: ListRef | null }).current = api;
+  });
+
+  // 行高的动态测量：末行在流式期间不断长高，ResizeObserver 把实测值喂回来；
+  // 没有它的环境（happy-dom）靠 testHooks 注入
+  const rowObserver = useRef<ResizeObserver | null>(null);
+  const observeRow = useCallback(
+    (element: HTMLElement | null, key: string) => {
+      if (!element || typeof ResizeObserver === "undefined") return;
+      rowObserver.current ??= new ResizeObserver((entries) => {
+        for (const entry of entries) {
+          const observed = entry.target as HTMLElement;
+          // 只量还在文档里的行：卸载行的最后一次回调带着 0 高度来
+          if (observed.isConnected && observed.dataset.listKey) measure(observed.dataset.listKey, observed.offsetHeight);
+        }
+      });
+      const observer = rowObserver.current;
+      element.dataset.listKey = key;
+      observer.unobserve(element);
+      observer.observe(element);
+    },
+    [measure],
+  );
+  // 行卸载即解除观察（React 19 的 ref cleanup）：不 unobserve 的话观察者的
+  // target 集合永不收缩，脱离文档的节点被强引用整会话持有
+  const releaseRow = useCallback((element: HTMLElement | null) => {
+    if (element) rowObserver.current?.unobserve(element);
+  }, []);
+  useLayoutEffect(() => () => rowObserver.current?.disconnect(), []);
+
+  const onScroll = useCallback(
+    (event: { currentTarget: HTMLDivElement }) => {
+      const el = event.currentTarget;
+      props.onScroll?.({
+        offset: { x: el.scrollLeft, y: el.scrollTop },
+        size: { width: el.clientWidth, height: el.clientHeight },
+        contentSize: { width: el.scrollWidth, height: el.scrollHeight },
+      });
+      reflow();
+    },
+    [props.onScroll, reflow],
+  );
+
+  const range = rangeRef.current;
+  const visible: number[] = [];
+  for (let index = Math.max(0, range.start); index <= Math.min(count - 1, range.end); index += 1) visible.push(index);
+  const render = props.children;
+
+  return (
+    <div
+      ref={scrollRef}
+      data-testid={props.testID}
+      className={props.class}
+      style={{ ...{ display: "flex", flexDirection: "column", overflowY: "auto", flexShrink: 0 }, ...expandStyle(props.style) }}
+      onScroll={onScroll}
+    >
+      <div
+        className={props.contentClass}
+        style={{ ...expandStyle(props.contentStyle), display: "flex", flexDirection: "column", flex: 1 }}
+      >
+        {count === 0 && props.empty !== undefined ? (
+          props.empty
+        ) : (
+          <>
+            {props.header ? <Slot>{props.header}</Slot> : null}
+            {count > 0 ? (
+              <div style={{ position: "relative", height: totalHeight, flexShrink: 0 }}>
+                {visible.map((index) => {
+                  const item = each[index];
+                  const key = keyOf(index);
+                  return (
+                    <div
+                      key={key}
+                      ref={(node) => {
+                        observeRow(node, key);
+                        return () => releaseRow(node);
+                      }}
+                      style={{ position: "absolute", top: offsets[index], left: 0, right: 0 }}
+                    >
+                      {render ? render(() => item, () => index) : null}
+                    </div>
+                  );
+                })}
+              </div>
+            ) : null}
+            {props.footer ? <Slot>{props.footer}</Slot> : null}
+          </>
+        )}
+      </div>
+    </div>
+  );
+}

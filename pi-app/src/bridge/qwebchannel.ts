@@ -1,0 +1,104 @@
+/**
+ * QWebChannel 桥适配：连上通道里 id 为 piSession 的对象，包成 SessionBridge。
+ * qwebchannel.js 由宿主资源提供（qrc:///qtwebchannel/qwebchannel.js），
+ * 页面与产物都由宿主打进 qrc（pi-app/dist，前缀 /steer/pi-app）。
+ */
+import type { SessionBridge } from "./types";
+
+declare global {
+  interface Window {
+    qt?: { webChannelTransport?: unknown };
+    QWebChannel?: (transport: unknown, onReady: (channel: unknown) => void) => void;
+  }
+}
+
+let loading: Promise<void> | null = null;
+
+/** 按需注入 qwebchannel.js；浏览器（非 Qt 宿主）里加载失败，连接以报错收场 */
+function loadQWebChannelScript(): Promise<void> {
+  if (window.QWebChannel) return Promise.resolve();
+  loading ??= new Promise<void>((resolve, reject) => {
+    const script = document.createElement("script");
+    script.src = "qrc:///qtwebchannel/qwebchannel.js";
+    script.onload = () => resolve();
+    script.onerror = () => {
+      loading = null;
+      reject(new Error("qwebchannel.js 加载失败（不在 Qt 宿主里）"));
+    };
+    document.head.appendChild(script);
+  });
+  return loading;
+}
+
+/** QWebChannel 的信号：connect 挂回调，disconnect 摘掉；包成退订函数 */
+function subscribe(signal: QtSignal, handler: (first: unknown) => void): () => void {
+  const wrapped = (...args: unknown[]) => handler(args[0]);
+  signal.connect(wrapped);
+  return () => {
+    try {
+      signal.disconnect(wrapped);
+    } catch {
+      // 对象可能已随通道销毁；退订失败等价于已退订
+    }
+  };
+}
+
+/** QWebChannel 生成对象的松散形状：属性是值，信号带 connect/disconnect */
+interface QtBridgeObject {
+  sessionId?: unknown;
+  cwd?: unknown;
+  dark?: unknown;
+  title?: unknown;
+  send(jsonLine: string): void;
+  lineReceived: QtSignal;
+  darkChanged: QtSignal;
+  backendExited: QtSignal;
+  openFailed: QtSignal;
+  pendingDropped: QtSignal;
+}
+
+interface QtSignal {
+  connect(fn: (...args: unknown[]) => void): void;
+  disconnect(fn: (...args: unknown[]) => void): void;
+}
+
+function adaptQtBridge(raw: QtBridgeObject): SessionBridge {
+  return {
+    get sessionId() {
+      return String(raw.sessionId ?? "");
+    },
+    get cwd() {
+      return String(raw.cwd ?? "");
+    },
+    get dark() {
+      return raw.dark === true;
+    },
+    send: (jsonLine) => raw.send(jsonLine),
+    // 带 WRITE 的属性：QWebChannel 客户端赋值即写回宿主
+    reportTitle: (title) => {
+      raw.title = title;
+    },
+    onLine: (handler) => subscribe(raw.lineReceived, (first) => handler(String(first))),
+    onDarkChanged: (handler) => subscribe(raw.darkChanged, (first) => handler(first === true)),
+    onBackendExited: (handler) => subscribe(raw.backendExited, (first) => handler(Number(first))),
+    onOpenFailed: (handler) => subscribe(raw.openFailed, (first) => handler(String(first))),
+    onPendingDropped: (handler) => subscribe(raw.pendingDropped, () => handler()),
+  };
+}
+
+/** 连接宿主注入的桥。不在 Qt 宿主里时 reject，调用方自行决定降级展示。 */
+export async function connectSessionBridge(): Promise<SessionBridge> {
+  await loadQWebChannelScript();
+  const transport = window.qt?.webChannelTransport;
+  if (!transport) throw new Error("qt.webChannelTransport 不存在（不在 Qt 宿主里）");
+  const channel = (await new Promise<unknown>((resolve, reject) => {
+    try {
+      window.QWebChannel!(transport, resolve);
+    } catch (failure) {
+      reject(failure instanceof Error ? failure : new Error(String(failure)));
+    }
+  })) as { objects?: Record<string, unknown> };
+  const raw = channel.objects?.piSession;
+  if (!raw) throw new Error("通道里没有 piSession 对象");
+  return adaptQtBridge(raw as QtBridgeObject);
+}

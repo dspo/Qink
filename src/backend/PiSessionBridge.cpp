@@ -55,6 +55,22 @@ void PiSessionBridge::setCwd(const QString &cwd)
     emit cwdChanged();
 }
 
+void PiSessionBridge::setDark(bool dark)
+{
+    if (m_dark == dark)
+        return;
+    m_dark = dark;
+    emit darkChanged();
+}
+
+void PiSessionBridge::setTitle(const QString &title)
+{
+    if (m_title == title)
+        return;
+    m_title = title;
+    emit titleChanged();
+}
+
 void PiSessionBridge::send(const QString &jsonLine)
 {
     PiSessionLink *link = ensureLink();
@@ -80,4 +96,13 @@ void PiSessionBridge::notifyOpenFailed(const QString &reason)
     // 发到一个没打开的会话上，换回的永远是「会话未打开」
     m_openSent = false;
     emit openFailed(reason);
+}
+
+void PiSessionBridge::pageLoaded()
+{
+    // 页面重载：把「已发过 open」复位，页面接上通道后的第一条命令再触发一次
+    // open。后端在这条 open 上重放在途一轮的事件行（docs/pi-harness-transport.md
+    // §3.1）——所以不能在加载成功时当场 open：那时页面多半还没连上 QWebChannel，
+    // 重放的行会丢
+    m_openSent = false;
 }

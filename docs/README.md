@@ -23,9 +23,11 @@
 | 后端：复用器、runtime、信任判定、入口 | `pi-harness/src/` |
 | 线协议的类型与分帧函数 | `contracts/src/` |
 | 宿主：进程级链路，每 sheet 一个的桥 | `src/backend/PiSessionLink.{h,cpp}`、`src/backend/PiSessionBridge.{h,cpp}` |
-| 会话 sheet、它的 profile、诊断占位页 | `Steer/PiSessionSheet.qml`、`Steer/PiSessionProfile.qml`、`src/web/pi-session/` |
-| 测试桩与自检 | `script/stub-pi-harness.mjs`、`src/selftest.cpp` |
+| 会话 sheet 与它的 profile | `Steer/PiSessionSheet.qml`、`Steer/PiSessionProfile.qml` |
+| 会话页前端（React 应用）与它的构建接线 | `pi-app/`、`CMakeLists.txt`（前端产物打进 qrc） |
+| 测试桩、脚本化测试后端与自检 | `script/stub-pi-harness.mjs`、`script/scripted-pi-harness.mjs`、`src/selftest.cpp` |
 | SheetHandle 与首个上报方（web 浏览器） | `Steer/SheetHandle.qml`、`Steer/ShellStore.qml`、`Steer/WebSheet.qml` |
+| 自检标题夹具（W 组的离线页面） | `src/web/selftest-title/` |
 | 画布布局持久化与恢复（v1 格式、restore 策略） | `src/backend/Workspaces.{h,cpp}`、`Steer/ShellStore.qml`、`Steer/RestoreGateSheet.qml` |
 
 ```sh
@@ -50,7 +52,7 @@ make lint && make selftest-all                        # 宿主，自检的分层
 | turn | 从用户发出一条消息，到 agent 停下为止的一轮 |
 | 活跃会话 | 有 turn 在跑、有待应答的请求，或刚结束不久的会话。它决定内存占用 |
 | 事件流 | Pi 的 `AgentSessionEvent`，实时推送，不落盘 |
-| 会话记录 | Pi 追加到会话文件的条目，经 `entry_appended` 逐条通知 |
+| 会话记录 | Pi 落进会话文件的条目，页面经 `get_entries` 读取；`entry_appended` 只对特殊条目发出 |
 | 后端 | 仓库里 `pi-harness/` 构建出的 Bun 单文件进程，也就是 sidecar。根目录的 `src/backend/` 是 Qt 的 C++ 类，不是这里说的后端 |
 | 宿主 | Steer 的 Qt 进程，包括 QML 外壳和 C++ 桥 |
 | 页面 | 跑在 `WebEngineView` 里的 React 应用 |

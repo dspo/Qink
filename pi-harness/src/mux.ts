@@ -41,6 +41,12 @@ export interface SessionRuntime {
   readonly sleepable: boolean;
   /** 页面重载后找回未决的界面请求（如待审批的 select） */
   pendingUIRequests(): unknown[];
+  /**
+   * 在途一轮已发出的线上事件行（按序、原样），页面重载后由幂等 open 重放，
+   * 页面以它加 get_entries 快照重建流式中的消息。一轮不在跑
+   * （agent_start 前 / agent_settled 后）或缓存超限放弃时为空
+   */
+  turnReplayLines(): string[];
 }
 
 /** runtime 的创建工厂：复用器不知道 Pi，只认这个接口 */
@@ -235,7 +241,7 @@ export class Mux {
     }
   }
 
-  /** open：建立或附着。幂等——已活着就不重建，只重发未决界面请求 */
+  /** open：建立或附着。幂等——已活着就不重建，重放在途一轮事件行再重发未决界面请求 */
   private async handleOpen(id: string, cwd: string): Promise<void> {
     const reply = (response: OpenControlResponse) =>
       this.emit(frameLine(PROCESS_ROUTE, JSON.stringify(response)));
@@ -246,7 +252,12 @@ export class Mux {
     }
     const existing = this.entries.get(id);
     if (existing?.runtime) {
-      // 幂等：重发未决请求，让重载后的页面找回待审批的表单
+      // 幂等：先按序重放在途一轮的事件行（页面重载后重建流式中的消息，
+      // 与 get_entries 快照按 id 去重），再重发未决请求，最后应答 open——
+      // 宿主以这条应答为「会话就绪」，重放必须赶在它前面
+      for (const line of existing.runtime.turnReplayLines()) {
+        this.emit(frameLine(sessionRoute(id), line));
+      }
       for (const request of existing.runtime.pendingUIRequests()) {
         this.emit(frameLine(sessionRoute(id), JSON.stringify(request)));
       }

@@ -4,14 +4,18 @@
   "type": "module",
   "workspaces": [
     "contracts",
-    "pi-harness"
+    "pi-harness",
+    "pi-app"
   ],
   "scripts": {
-    "build": "bun run build:pi-harness",
+    "build": "bun run build:pi-harness && bun run build:pi-app",
     "build:pi-harness": "cd pi-harness && bun run build",
+    "build:pi-app": "cd pi-app && bun run build",
     "smoke:dist": "cd pi-harness && bun run smoke:dist",
-    "test": "bun test",
-    "typecheck": "cd contracts && bun run typecheck && cd ../pi-harness && bun run typecheck"
+    "test": "bun test ./pi-harness ./contracts ./script && bun run test:pi-app",
+    "test:pi-app": "cd pi-app && bun test",
+    "typecheck": "cd contracts && bun run typecheck && cd ../pi-harness && bun run typecheck && cd ../pi-app && bun run typecheck",
+    "dev:pi-app": "cd pi-app && bun run dev:all"
   },
   "devDependencies": {
     "@types/bun": "1.3.14",

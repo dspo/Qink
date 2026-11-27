@@ -1,0 +1,200 @@
+/**
+ * i18n： ui/i18n.ts 的模型原样搬——一份键表一种语言（zh-CN 是源语言），
+ * `K` 是键常量、`t(key, options)` 取文案并填 `%{name}` 参数，语言只取
+ * navigator.language（zh* 即中文，其余英文），运行中允许显式覆盖。
+ * Pi 界面的键放 ui/locales/；后续任务补齐  的其余键。
+ */
+import { signal } from "@preact/signals-core";
+import { en } from "./locales/en";
+import { zhCN } from "./locales/zh-CN";
+
+export type Locale = "zh-CN" | "en";
+
+const TABLES: Record<Locale, Record<string, string>> = {
+  "zh-CN": zhCN,
+  en,
+};
+
+/** BCP 47 标签 → 本包支持的语言：zh* 是中文，其余英文（localeToShellLocale 同规则） */
+export function localeOf(tag: string): Locale {
+  return tag.toLowerCase().startsWith("zh") ? "zh-CN" : "en";
+}
+
+const language = signal<Locale>("zh-CN");
+
+/** 读一次系统语言（入口调用，之后运行中不再跟随，避免话在指针下变语言） */
+export function followSystemLocale(): void {
+  if (typeof navigator !== "undefined" && navigator.language) language.value = localeOf(navigator.language);
+}
+
+/** 显式覆盖语言（测试或将来的切换缝） */
+export function setLocale(locale: Locale): void {
+  language.value = locale;
+}
+
+/** 当前语言 */
+export function locale(): Locale {
+  return language.value;
+}
+
+/** 填 rust-i18n 风格的 %{name} 参数；没给的参数原样留着 */
+export function fill(text: string, args: Record<string, unknown>): string {
+  return text.replace(/%\{(\w+)\}/g, (whole, name: string) =>
+    Object.prototype.hasOwnProperty.call(args, name) ? String(args[name]) : whole,
+  );
+}
+
+/** 键的文案（options.locale 覆盖语言）；缺了先英文后键本身 */
+export function t(key: string, options: { locale?: string; [name: string]: unknown } = {}): string {
+  const asked = options.locale;
+  const target: Locale = asked === "zh-CN" || asked === "en" ? asked : asked ? localeOf(asked) : language.value;
+  const text = TABLES[target][key] ?? TABLES.en[key];
+  if (text === undefined) return key;
+  return fill(text, options);
+}
+
+/**
+ * 键常量：与  同一扁平键（app.*.*），分组结构照它的 K。键集是 Pi 模块
+ * （modules/pi/*.tsx）与 ui/*.tsx 实际引用到的全集——Composer / 工具卡 / 审批
+ * 等后续任务只消费、不再改这张表。
+ */
+export const K = {
+  engine: {
+    retry: "app.engine.retry",
+  },
+  subagents: {
+    count: "app.subagents.count",
+    title: "app.subagents.title",
+    empty: "app.subagents.empty",
+    abort: "app.subagents.abort",
+    transcript: "app.subagents.transcript",
+    running: "app.subagents.running",
+    queued: "app.subagents.queued",
+    settled: "app.subagents.settled",
+    failed: "app.subagents.failed",
+    aborted: "app.subagents.aborted",
+    interrupted: "app.subagents.interrupted",
+  },
+  plan: {
+    add: "app.plan.add",
+    addPlaceholder: "app.plan.addPlaceholder",
+    banner: "app.plan.banner",
+    empty: "app.plan.empty",
+    loose: "app.plan.loose",
+    promote: "app.plan.promote",
+    remove: "app.plan.remove",
+    complete: "app.plan.complete",
+    reopen: "app.plan.reopen",
+    groupPending: "app.plan.groupPending",
+    groupActive: "app.plan.groupActive",
+    groupDone: "app.plan.groupDone",
+  },
+  external: {
+    pi: "app.external.pi",
+  },
+  tool: {
+    running: "app.tool.running",
+    done: "app.tool.done",
+    failed: "app.tool.failed",
+    moreLines: "app.tool.moreLines",
+    fullOutput: "app.tool.fullOutput",
+    openFullOutput: "app.tool.openFullOutput",
+    copyCommand: "app.tool.copyCommand",
+    copyOutput: "app.tool.copyOutput",
+    copyContent: "app.tool.copyContent",
+    copyDiff: "app.tool.copyDiff",
+    copyResults: "app.tool.copyResults",
+    copyInput: "app.tool.copyInput",
+    openFile: "app.tool.openFile",
+    output: "app.tool.output",
+  },
+  session: {
+    running: "app.session.running",
+    loading: "app.session.loading",
+    copy: "app.session.copy",
+    copied: "app.session.copied",
+    thinking: "app.session.thinking",
+    thinkingCollapsed: "app.session.thinkingCollapsed",
+    placeholder: "app.session.placeholder",
+    placeholderStreaming: "app.session.placeholderStreaming",
+    stop: "app.session.stop",
+    send: "app.session.send",
+    queue: "app.session.queue",
+    more: "app.session.more",
+    steer: "app.session.steer",
+    interrupt: "app.session.interrupt",
+    contextUsage: "app.session.contextUsage",
+    interrupted: "app.session.interrupted",
+    error: "app.session.error",
+    hidden: "app.session.hidden",
+    model: "app.session.model",
+    effort: "app.session.effort",
+    modelsLoading: "app.session.modelsLoading",
+    modelsEmpty: "app.session.modelsEmpty",
+    modelsError: "app.session.modelsError",
+    modelsNoCredentials: "app.session.modelsNoCredentials",
+    modelsNoCatalog: "app.session.modelsNoCatalog",
+    modelsNoChat: "app.session.modelsNoChat",
+    reconnectFailed: "app.session.reconnectFailed",
+    startFailed: "app.session.startFailed",
+    startRetry: "app.session.startRetry",
+    startPhaseProcess: "app.session.startPhaseProcess",
+    startPhaseHandshake: "app.session.startPhaseHandshake",
+    startPhaseSession: "app.session.startPhaseSession",
+    authStored: "app.session.authStored",
+    authEnvironment: "app.session.authEnvironment",
+    authKey: "app.session.authKey",
+    authCommand: "app.session.authCommand",
+    authNone: "app.session.authNone",
+    approvalTitle: "app.session.approvalTitle",
+    elicitationTitle: "app.session.elicitationTitle",
+    waitingApproval: "app.session.waitingApproval",
+    queued: "app.session.queued",
+    /** 单条上限（本仓库补的键， 没有）：超长助手文本只渲染开头 */
+    entryClipNote: "app.session.entryClipNote",
+    entryShowAll: "app.session.entryShowAll",
+  },
+  banner: {
+    skills: "app.banner.skills",
+    extensions: "app.banner.extensions",
+    warnings: "app.banner.warnings",
+    warning: "app.banner.warning",
+  },
+  trust: {
+    title: "app.trust.title",
+    accept: "app.trust.accept",
+    decline: "app.trust.decline",
+  },
+  ask: {
+    progress: "app.ask.progress",
+    recommended: "app.ask.recommended",
+    other: "app.ask.other",
+    discuss: "app.ask.discuss",
+    discussPlaceholder: "app.ask.discussPlaceholder",
+    submit: "app.ask.submit",
+    back: "app.ask.back",
+    next: "app.ask.next",
+    cancel: "app.ask.cancel",
+  },
+  slash: {
+    model: "app.slash.model",
+    thinking: "app.slash.thinking",
+    compact: "app.slash.compact",
+  },
+  dialog: {
+    confirm: "app.dialog.confirm",
+    cancel: "app.dialog.cancel",
+  },
+  editor: {
+    hover: "app.editor.hover",
+  },
+  visualize: {
+    open: "app.visualize.open",
+    compare: "app.visualize.compare",
+    localScripts: "app.visualize.localScripts",
+  },
+  sheet: {
+    sessionTitle: "app.sheet.session.title",
+    planTitle: "app.sheet.plan.title",
+  },
+} as const;

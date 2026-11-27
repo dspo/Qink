@@ -96,9 +96,9 @@ Steer/SheetHost.qml   sheet body 持久层：body 按 sheetId 常驻、画布只
 Steer/WebSheet.qml    WebEngine 承载（web/wasm 通道）
 Steer/PiSessionProfile.qml  会话页共用 WebEngineProfile 单例（off-the-record，
                     不与浏览器 sheet 共用存储与权限）
-Steer/PiSessionSheet.qml  「对话」sheet body：占位页 + 专属桥（WebChannel.id
-                    为 piSession）；隐藏即卸载视图，桥常驻，body 创建即 open
-                    （auto 恢复的后台装载）
+Steer/PiSessionSheet.qml  「对话」sheet body：pi-app 前端产物（qrc）+ 专属桥
+                    （WebChannel.id 为 piSession）；隐藏即卸载视图，桥常驻，
+                    body 创建即 open（auto 恢复的后台装载）
 Steer/RestoreGateSheet.qml  manual 恢复占位页（重新打开 / 关闭），与未实现
                     kind 的 PlaceholderSheet 是两回事
 Steer/TitleBar.qml    40pt 顶栏
@@ -109,13 +109,16 @@ Steer/LayoutNodeSplit.qml  split 节点的子节点与分隔柄渲染（已并�
 Steer/CanvasDragOverlay.qml  页签拖拽覆盖层（幽灵与落点指示）
 Steer/TabGroup.qml    页签组：胶囊轨道 + 浮起药丸 + 关闭/加号/缩放/拖拽/右键菜单
 Steer/StartPage.qml   起始页（tile 实例化 sheet）
-src/web/pi-session/index.html  会话页诊断占位（QWebChannel，之后被正式前端替换）
 script/stub-pi-harness.mjs  pi-harness 测试桩（纯 Node 内置模块，自检与联调用）
+script/scripted-pi-harness.mjs  脚本化 Pi 测试后端（按真实线协议说话，端到端自检与
+                    浏览器开发夹具用）
 script/lint.sh       qmllint 全量检查（make lint）
 
 contracts/           前端与后端共享的线协议类型与分帧函数（@steer/pi-contracts）
 pi-harness/          Pi 会话后端 sidecar：复用器、runtime、信任判定、入口；产物 dist/ 不入库
-package.json         Bun workspaces（contracts、pi-harness）与脚本，依赖锁定在 bun.lock
+pi-app/              会话页前端（React + TypeScript + Vite + Tailwind，经 QWebChannel 桥说话；
+                    产物 dist/ 由 CMake 接线打进 qrc，不入库）
+package.json         Bun workspaces（contracts、pi-harness、pi-app）与脚本，依赖锁定在 bun.lock
 docs/                设计文档：pi-harness 集成（入口 docs/README.md）、
                     canvas-persistence.md 画布布局与 sheet 恢复的持久化协议、
                     sheet-handle-protocol.md Sheet 属性上报协议

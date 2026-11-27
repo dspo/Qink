@@ -78,6 +78,13 @@ const NOT_IMPLEMENTED: ReadonlySet<string> = new Set([
   "export_html",
 ]);
 
+/**
+ * 在途一轮事件行缓存的上限（8 MiB）。超限就放弃缓存且不再重放：重放半截
+ * 只会得到一条永远补不全的消息，不如让页面退回「get_entries 快照 +
+ * message_end 恢复」。
+ */
+const MAX_TURN_BUFFER_BYTES = 8 * 1024 * 1024;
+
 // ── 装配（搬自  的 services.ts，剪去 zu 扩展与 MCP） ────────────
 
 /** 一个 agent 目录一个 ModelRuntime，全进程共享鉴权与模型表 */
@@ -221,6 +228,13 @@ export class PiSessionRuntime implements SessionRuntime {
   private uiSeq = 0;
   private disposed = false;
   private readonly unsubscribe: () => void;
+  // 在途一轮的事件行缓存（B2：页面重载后重建流式中的消息）。turnRecording
+  // 标记窗口：从最近的 agent_start 起，到 agent_settled 止；超限后置 turnCapped，
+  // 本轮不再缓存也不再重放
+  private turnLines: string[] = [];
+  private turnBytes = 0;
+  private turnRecording = false;
+  private turnCapped = false;
 
   private constructor(
     services: AgentSessionServices,
@@ -233,9 +247,12 @@ export class PiSessionRuntime implements SessionRuntime {
     this.log = options.log;
     this.services = services;
     this.session = session;
-    // 事件：每个事件一行，经线上形式转换后从本会话的输出口出去
+    // 事件：每个事件一行，经线上形式转换后从本会话的输出口出去；
+    // 同时记进在途一轮的缓存，供页面重载后的 open 重放
     this.unsubscribe = session.subscribe((event: AgentSessionEvent) => {
-      this.out(JSON.stringify(toWireEvent(event)));
+      const line = JSON.stringify(toWireEvent(event));
+      this.recordTurnLine(line, event.type);
+      this.out(line);
     });
   }
 
@@ -304,6 +321,44 @@ export class PiSessionRuntime implements SessionRuntime {
   /** 未决的对话类界面请求（open 幂等时重发，页面重载后找回） */
   pendingUIRequests(): unknown[] {
     return [...this.pendingUI.values()].map((pending) => pending.request);
+  }
+
+  /** 在途一轮已发出的事件行（按序、原样）。一轮不在跑或超限放弃缓存时为空 */
+  turnReplayLines(): string[] {
+    return this.turnCapped ? [] : this.turnLines;
+  }
+
+  /** 记一行进在途一轮的缓存；窗口边界是 agent_start（重新开始）与 agent_settled（关闭） */
+  private recordTurnLine(line: string, eventType: string): void {
+    if (eventType === "agent_start") {
+      // 「最近的 agent_start」：新一轮从此行起重新记，上一轮的余量不带走
+      this.turnRecording = true;
+      this.turnCapped = false;
+      this.turnLines = [];
+      this.turnBytes = 0;
+    } else if (eventType === "agent_settled") {
+      // 一轮收尾：缓存即弃——之后的 open 不再重放已结束的一轮
+      this.turnRecording = false;
+      this.turnCapped = false;
+      this.turnLines = [];
+      this.turnBytes = 0;
+      return;
+    }
+    if (!this.turnRecording || this.turnCapped) return;
+    // +1：重放时每行的换行开销也计入上限
+    const bytes = Buffer.byteLength(line) + 1;
+    if (this.turnBytes + bytes > MAX_TURN_BUFFER_BYTES) {
+      this.turnCapped = true;
+      this.turnLines = [];
+      this.turnBytes = 0;
+      this.log(
+        `[runtime ${this.id}] 本轮事件行缓存超过 ${MAX_TURN_BUFFER_BYTES} 字节，放弃缓存且不再重放：` +
+          "页面切回时只以 get_entries 快照重建，在途消息的前半段可能缺失到 message_end",
+      );
+      return;
+    }
+    this.turnLines.push(line);
+    this.turnBytes += bytes;
   }
 
   dispose(): void {
@@ -579,7 +634,16 @@ export class PiSessionRuntime implements SessionRuntime {
   ): Promise<Record<string, unknown>> {
     return new Promise((resolve) => {
       const id = `ui-${++this.uiSeq}`;
-      const request = { type: "extension_ui_request", id, method, ...params };
+      // 调用方传了 timeout 就写进请求：Pi 自带 RPC 模式也这么做（rpc-mode.js
+      // 把 opts.timeout 放进 select/confirm/input 请求，类型定义里可选），
+      // 页面重载后靠它知道这枚请求还剩多长寿命；没传就不带，负载一个字段不改
+      const request = {
+        type: "extension_ui_request",
+        id,
+        method,
+        ...params,
+        ...(opts?.timeout !== undefined ? { timeout: opts.timeout } : {}),
+      };
       const pending: PendingUIDialog = { request, resolve, ...(opts?.signal ? { signal: opts.signal } : {}) };
       const cancel = () => this.settleUI(id, { type: "extension_ui_response", id, cancelled: true });
       if (opts?.timeout !== undefined && opts.timeout > 0) {

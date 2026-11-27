@@ -1,0 +1,84 @@
+/**
+ * 测试用的假桥：接口与真桥相同（SessionBridge），不经过 Qt。
+ * 单测用它推线上行、发失败信号，并检查页面发出去的行。
+ */
+import type { SessionBridge } from "./types";
+
+type LineHandler = (jsonLine: string) => void;
+type ExitHandler = (exitCode: number) => void;
+type ReasonHandler = (reason: string) => void;
+type NotifyHandler = () => void;
+
+export class FakeSessionBridge implements SessionBridge {
+  readonly lineHandlers: LineHandler[] = [];
+  readonly exitHandlers: ExitHandler[] = [];
+  readonly openFailedHandlers: ReasonHandler[] = [];
+  readonly pendingDroppedHandlers: NotifyHandler[] = [];
+  readonly darkChangedHandlers: ((dark: boolean) => void)[] = [];
+  /** 页面发出去的每一行，按序保留 */
+  readonly sent: string[] = [];
+  /** 页面上报的会话标题，按序保留 */
+  readonly titles: string[] = [];
+  /** 外壳主题（测试里直接改再 emitDarkChanged） */
+  dark = false;
+
+  constructor(
+    readonly sessionId = "test-session",
+    readonly cwd = "/tmp/workdir",
+  ) {}
+
+  send(jsonLine: string): void {
+    this.sent.push(jsonLine);
+  }
+
+  reportTitle(title: string): void {
+    this.titles.push(title);
+  }
+
+  onLine(handler: LineHandler): () => void {
+    this.lineHandlers.push(handler);
+    return () => this.lineHandlers.splice(this.lineHandlers.indexOf(handler), 1);
+  }
+
+  onDarkChanged(handler: (dark: boolean) => void): () => void {
+    this.darkChangedHandlers.push(handler);
+    return () => this.darkChangedHandlers.splice(this.darkChangedHandlers.indexOf(handler), 1);
+  }
+
+  /** 测试推一次主题切换 */
+  emitDarkChanged(): void {
+    for (const handler of [...this.darkChangedHandlers]) handler(this.dark);
+  }
+
+  onBackendExited(handler: ExitHandler): () => void {
+    this.exitHandlers.push(handler);
+    return () => this.exitHandlers.splice(this.exitHandlers.indexOf(handler), 1);
+  }
+
+  onOpenFailed(handler: ReasonHandler): () => void {
+    this.openFailedHandlers.push(handler);
+    return () => this.openFailedHandlers.splice(this.openFailedHandlers.indexOf(handler), 1);
+  }
+
+  onPendingDropped(handler: NotifyHandler): () => void {
+    this.pendingDroppedHandlers.push(handler);
+    return () => this.pendingDroppedHandlers.splice(this.pendingDroppedHandlers.indexOf(handler), 1);
+  }
+
+  /** 测试推一条宿主 → 页面的行 */
+  pushLine(jsonLine: string): void {
+    for (const handler of [...this.lineHandlers]) handler(jsonLine);
+  }
+
+  emitBackendExited(exitCode: number): void {
+    for (const handler of [...this.exitHandlers]) handler(exitCode);
+  }
+
+  emitOpenFailed(reason: string): void {
+    for (const handler of [...this.openFailedHandlers]) handler(reason);
+  }
+
+  emitPendingDropped(): void {
+    for (const handler of [...this.pendingDroppedHandlers]) handler();
+  }
+}

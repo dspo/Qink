@@ -1,0 +1,4 @@
+# pi-app 的 bun test 配置：组件测试需要 DOM，经 preload 注册（根目录的
+# bun test 不经过这里，所以后端与 contracts 的测试环境不受影响）
+[test]
+preload = ["./src/test-preload.ts"]

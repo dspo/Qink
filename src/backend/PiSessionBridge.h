@@ -21,6 +21,14 @@ class PiSessionBridge : public QObject {
     Q_PROPERTY(QString sessionId READ sessionId WRITE setSessionId NOTIFY sessionIdChanged)
     // 会话工作目录（~ 由 PiSessionLink 展开；空则回退状态根下 __chat__）
     Q_PROPERTY(QString cwd READ cwd WRITE setCwd NOTIFY cwdChanged)
+    // 外壳主题是否为深色（sheet 绑 Theme.dark）：QWebChannel 把带 NOTIFY 的属性
+    // 同步给页面，页面据此切换浅色与深色。不走 WebEngine 的 colorScheme 设置——
+    // 本机 Qt WebEngine 6.140 的 QML WebEngineSettings 里没有这个属性
+    Q_PROPERTY(bool dark READ dark WRITE setDark NOTIFY darkChanged)
+    // 会话标题（页面 → 宿主）：页面把会话名经 QWebChannel 写进来，sheet 上报给
+    // 自己的 SheetHandle（docs/sheet-handle-protocol.md）。宿主不解析信纸——
+    // 标题是页面主动报的元数据，盲透传纪律不破
+    Q_PROPERTY(QString title READ title WRITE setTitle NOTIFY titleChanged)
 
 public:
     explicit PiSessionBridge(QObject *parent = nullptr);
@@ -30,9 +38,18 @@ public:
     void setSessionId(const QString &sessionId);
     QString cwd() const { return m_cwd; }
     void setCwd(const QString &cwd);
+    bool dark() const { return m_dark; }
+    void setDark(bool dark);
+    QString title() const { return m_title; }
+    void setTitle(const QString &title);
 
     // 页面 → 宿主：发出前确保该会话已经 open 过（至少发过一次，必要时拉起进程）
     Q_INVOKABLE void send(const QString &jsonLine);
+
+    // 页面每次加载成功由 sheet 调用：只复位「已发过 open」，不当场 open——
+    // 后端在这条 open 上重放在途一轮的事件行并重发未决的界面请求，必须落在
+    // 页面接上通道之后；加载成功瞬间的 open 会抢在通道就绪之前，重放会丢
+    Q_INVOKABLE void pageLoaded();
 
     // 控制面的 open 应答 ok 为 false 时由 PiSessionLink 调用：复位「已发过 open」，
     // 再发 openFailed——这样页面重发命令时桥会重新 open
@@ -51,6 +68,8 @@ signals:
     void pendingDropped();
     void sessionIdChanged();
     void cwdChanged();
+    void darkChanged();
+    void titleChanged();
 
 private:
     void handleBackendExited(int exitCode);
@@ -61,6 +80,8 @@ private:
     QPointer<PiSessionLink> m_link;
     QString m_sessionId;
     QString m_cwd;
+    bool m_dark = false;
+    QString m_title;
     bool m_attached = false;
-    bool m_openSent = false; // 本轮进程生命周期内是否已对该会话发过 open
+    bool m_openSent = false; // 是否已对该会话发过 open（pageLoaded/backendExited/openFailed 复位）
 };

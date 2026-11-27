@@ -1,0 +1,60 @@
+/**
+ * nsh 的 token("name") 在 DOM 里就是 var(--name)。名字取自令牌表
+ * （src/ui/theme.css， app/theme.json 的移植），联合类型保住拼写。
+ */
+export type TokenName =
+  | "background"
+  | "web-page"
+  | "foreground"
+  | "card"
+  | "card-foreground"
+  | "popover"
+  | "popover-foreground"
+  | "primary"
+  | "primary-foreground"
+  | "secondary"
+  | "secondary-foreground"
+  | "muted"
+  | "muted-foreground"
+  | "accent"
+  | "accent-foreground"
+  | "destructive"
+  | "destructive-foreground"
+  | "border"
+  | "input"
+  | "ring"
+  | "sidebar"
+  | "sidebar-foreground"
+  | "inset"
+  | "raised"
+  | "line"
+  | "hover"
+  | "faint"
+  | "up"
+  | "warn"
+  | "meerkat-outline"
+  | "meerkat-body"
+  | "meerkat-belly"
+  | "meerkat-eye"
+  | "meerkat-tail"
+  | "info"
+  | "brand"
+  | "track"
+  | "knob"
+  | "code"
+  | "scrollbar-thumb"
+  | "scrollbar-thumb-hover"
+  | "brand-tint"
+  | "scrim"
+  | "shadow"
+  | "shadow-strong"
+  | "shadow-inset"
+  | "toast"
+  | "radius"
+  | "radius-card"
+  | "radius-control";
+
+/** 一个主题令牌的 CSS 引用（`token("brand")` → `var(--brand)`） */
+export function token(name: TokenName): string {
+  return `var(--${name})`;
+}

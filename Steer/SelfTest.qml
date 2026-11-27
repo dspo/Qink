@@ -30,6 +30,9 @@ Item {
         ShellStore.createContainerWithPage("", "session")
     }
 
+    // 切页签走产品路径（SC 组的隐藏/切回夹具用）
+    function activateTab(nid, idx) { ShellStore.activateTab(nid, idx) }
+
     function sheetKind(sheetId) { return ShellStore.handleFor(sheetId).kind }
     // 属性上报协议读侧探针：sheet 当前标题与图标（W 组用）
     function sheetTitle(sheetId) { return ShellStore.handleFor(sheetId).title }
@@ -58,6 +61,41 @@ Item {
         ShellStore.closeTab(ShellStore.layout.nid, 0)
     }
 
+    function sheetContainerId(sheetId) { return ShellStore.sheetContainer[sheetId] || "" }
+
+    // ---- 页面冒烟探针（src/selftest.cpp 的 P 组）----
+
+    // JS 控制台错误计数与最近一条（attachJsProbe 之后由视图回调推进）。
+    // 计数跨 attach 累计：视图隐藏/切回会销毁重建并重新 attach（S5），清零会
+    // 丢掉前一实例的错误，SC10 断言的是全程累计量。最近一条只描述当前实例，
+    // 每次 attach 重置
+    property int jsErrorCount: 0
+    property string jsLastError: ""
+    // runJavaScript 的结果与完成标志（runJs 之后由回调异步推进）
+    property string jsResult: ""
+    property bool jsDone: false
+
+    // 给会话视图挂上探针：收集控制台错误（level 2 = ErrorMessageLevel）。
+    // 要在页面 JS 开始执行前调用——视图一创建就来，晚到会漏掉装载期的错误
+    function attachJsProbe(view) {
+        jsLastError = ""
+        view.javaScriptConsoleMessage.connect(function (level, message) {
+            if (level === 2) {
+                jsErrorCount++
+                jsLastError = message
+            }
+        })
+    }
+
+    // 在页面里执行一段 JS，结果落进 jsResult（回调异步，C++ 侧轮询 jsDone）
+    function runJs(view, script) {
+        jsDone = false
+        view.runJavaScript(script, function (result) {
+            jsResult = String(result)
+            jsDone = true
+        })
+        return true
+    }
     // ---- 持久化用例（src/selftest.cpp 的 X/Y 组）----
 
     function containerCount() { return ShellStore.containersModel.count }

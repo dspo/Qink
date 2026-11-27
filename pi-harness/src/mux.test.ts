@@ -8,6 +8,8 @@ class FakeRuntime implements SessionRuntime {
   disposedCount = 0;
   sleepableOverride: boolean | null = null;
   pending: unknown[] = [];
+  /** 在途一轮的事件行（真实实现见 runtime.ts 的本轮缓存） */
+  replay: string[] = [];
 
   constructor(
     readonly id: string,
@@ -30,6 +32,10 @@ class FakeRuntime implements SessionRuntime {
 
   pendingUIRequests(): unknown[] {
     return this.pending;
+  }
+
+  turnReplayLines(): string[] {
+    return this.replay;
   }
 }
 
@@ -154,6 +160,49 @@ describe("幂等 open 与未决请求重发", () => {
     expect(h.runtimes).toHaveLength(1);
     // 未决请求按会话路由原样重发
     expect(h.emitted).toContain(`${sessionRoute("s1")} ${JSON.stringify(pendingRequest)}`);
+    expect(h.emitted).toContain('/process {"op":"open","id":"s1","ok":true}');
+  });
+});
+
+describe("幂等 open 重放在途一轮的事件行（B2）", () => {
+  const turnLine1 = '{"type":"agent_start"}';
+  const turnLine2 =
+    '{"type":"message_update","usage":{},"assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"你"}}';
+
+  test("流式中 open：先按序重放事件行，再重发未决请求，最后应答 open", async () => {
+    const h = setup();
+    h.mux.handleLine('/process {"op":"open","id":"s1","cwd":"/tmp"}');
+    await settle();
+    h.runtimes[0].replay = [turnLine1, turnLine2];
+    h.runtimes[0].pending = [{ type: "extension_ui_request", id: "ui-1", method: "select", title: "允许?" }];
+    h.mux.handleLine('/process {"op":"open","id":"s1","cwd":"/tmp"}');
+    await settle();
+    // 不重建：仍是一个 runtime
+    expect(h.runtimes).toHaveLength(1);
+    // 顺序：事件行原样（带会话前缀）→ 未决请求 → open 应答；
+    // 应答是宿主的「会话就绪」信号，重放必须赶在它前面。
+    // 全部用 lastIndexOf 对齐到第二次 open 发出的那批行
+    const replayIdx1 = h.emitted.findIndex((line) => line.endsWith(turnLine1));
+    const replayIdx2 = h.emitted.findIndex((line) => line.endsWith(turnLine2));
+    const pendingIdx = h.emitted.findIndex((line) => line.includes('"ui-1"'));
+    const openIdx = h.emitted.lastIndexOf('/process {"op":"open","id":"s1","ok":true}');
+    expect(replayIdx1).toBeGreaterThanOrEqual(0);
+    expect(replayIdx2).toBeGreaterThan(replayIdx1);
+    expect(pendingIdx).toBeGreaterThan(replayIdx2);
+    expect(openIdx).toBeGreaterThan(pendingIdx);
+  });
+
+  test("一轮已结束（重放队列为空）：open 不重放，只重发未决请求", async () => {
+    const h = setup();
+    h.mux.handleLine('/process {"op":"open","id":"s1","cwd":"/tmp"}');
+    await settle();
+    h.runtimes[0].replay = []; // agent_settled 已把缓存清空
+    h.runtimes[0].pending = [{ type: "extension_ui_request", id: "ui-2", method: "confirm", title: "继续?" }];
+    h.mux.handleLine('/process {"op":"open","id":"s1","cwd":"/tmp"}');
+    await settle();
+    const sessionLines = h.emitted.filter((line) => line.startsWith(`${sessionRoute("s1")} `));
+    expect(sessionLines.some((line) => line.includes('"agent_start"'))).toBe(false);
+    expect(sessionLines.some((line) => line.includes('"ui-2"'))).toBe(true);
     expect(h.emitted).toContain('/process {"op":"open","id":"s1","ok":true}');
   });
 });
