@@ -138,7 +138,7 @@ QProcess 的三个行为【实测】：
 
 | 组 | 开关 | 接的是什么 | 证明什么 |
 |---|---|---|---|
-| P | `STEER_SELFTEST=1` | 测试桩 `script/stub-pi-harness.mjs`，经真实管道 | 路由、控制面、按需启动、超长行、`open` 失败通知、登录环境整份覆盖的规则、协议版本不匹配、找不到后端程序、四处新建入口都有「对话」、占位页经 QWebChannel 发命令 |
+| P | `STEER_SELFTEST=1` | 测试桩 `script/stub-pi-harness.mjs`，经真实管道 | 路由、控制面、按需启动、超长行、`open` 失败通知、登录环境整份覆盖的规则、协议版本不匹配、找不到后端程序、各处新建入口都有「对话」、占位页经 QWebChannel 发命令 |
 | R | 再加 `STEER_SELFTEST_REAL_HARNESS=1` | 真实后端 `pi-harness/dist/pi-harness`，状态目录指向临时目录，不叠登录 shell 环境，不碰 `~/.pi` | 占位页的 `get_state` 往返；隔离环境里选不出模型；空闲退出后重新拉起并重新 `open`；`prompt` 拿到失败应答 |
 | T | 再加 `STEER_SELFTEST_QUIT_OPEN=1` | 最后一组的末尾不关会话页，进事件循环并立刻退出 | `aboutToQuit` 关停了后端；引擎带着开着的会话页销毁不崩 |
 

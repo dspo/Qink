@@ -1,6 +1,5 @@
 pragma ComponentBehavior: Bound
 import QtQuick
-import QtQuick.Controls
 
 // 一组页签：胶囊轨道 + 浮起药丸 + 页签标签 + 关闭 + 加号菜单。
 // 只画页签条；sheet body 由 SheetHost 持久层投影（body 不在此销毁/重建）。
@@ -56,7 +55,7 @@ Item {
     Rectangle {
         id: pill
         y: Theme.swLift + Theme.swContentInset
-        x: Theme.swContentInset + groupRoot.slotFor(groupRoot.active) * (groupRoot.tabW + Theme.swGap)
+        x: groupRoot.canvas.tabBaseX + groupRoot.slotFor(groupRoot.active) * (groupRoot.tabW + Theme.swGap)
         width: groupRoot.tabW
         height: Theme.swPill
         radius: 13
@@ -93,7 +92,7 @@ Item {
             // HoverHandler 与子项 MouseArea 不抢 hover：移到关闭钮上时整页签仍视为悬浮
             HoverHandler { id: tabHover }
 
-            x: Theme.swContentInset + groupRoot.slotFor(tabItem.index) * (groupRoot.tabW + Theme.swGap)
+            x: groupRoot.canvas.tabBaseX + groupRoot.slotFor(tabItem.index) * (groupRoot.tabW + Theme.swGap)
             y: Theme.swLift + Theme.swContentInset
             width: groupRoot.tabW
             height: Theme.swPill
@@ -220,21 +219,21 @@ Item {
     StyledMenu {
         id: tabMenu
 
-        MenuItem {
+        StyledMenuItem {
             text: qsTr("向右拆分")
             onTriggered: ShellStore.splitWithNew(groupRoot.node.nid, "right", "web")
         }
-        MenuItem {
+        StyledMenuItem {
             text: groupRoot.isZoomed ? qsTr("取消缩放") : qsTr("缩放")
             onTriggered: ShellStore.toggleZoom(groupRoot.node.nid)
         }
-        MenuItem {
+        StyledMenuItem {
             text: qsTr("关闭其他")
             enabled: groupRoot.count > 1
             onTriggered: ShellStore.closeOtherTabs(groupRoot.node.nid, groupRoot.active)
         }
-        MenuSeparator { height: 5; contentItem: Item {} }
-        MenuItem {
+        StyledMenuSeparator {}
+        StyledMenuItem {
             text: qsTr("关闭页签")
             onTriggered: ShellStore.closeTab(groupRoot.node.nid, groupRoot.active)
         }
@@ -250,19 +249,18 @@ Item {
         iconSize: 11
         name: "plus"
         visible: groupRoot.count > 0
-        onActivated: plusMenu.popup(plusButton, -176, plusButton.height + 6)
+        onActivated: plusMenu.popupBelowRightEdgeOf(plusButton, 6)
     }
 
     StyledMenu {
         id: plusMenu
         objectName: "newSheetMenu.tabGroup"
-        width: 196
 
-        MenuItem {
+        StyledMenuItem {
             text: qsTr("Web 浏览器")
             onTriggered: ShellStore.instantiate("web", groupRoot.node.nid)
         }
-        MenuItem {
+        StyledMenuItem {
             text: qsTr("对话")
             onTriggered: ShellStore.instantiate("session", groupRoot.node.nid)
         }

@@ -9,6 +9,7 @@
 #include <QGuiApplication>
 #include <QCoreApplication>
 #include <QDir>
+#include <QImage>
 #include <QFile>
 #include <QFileInfo>
 #include <QQmlApplicationEngine>
@@ -160,7 +161,7 @@ static void mouseRelease(QQuickWindow *win, const QPointF &p)
 static QPointF tabCenter(QQuickItem *canvas, qreal canvasW, int i, int n)
 {
     const qreal tw = call(canvas, "tabWidthFor", canvasW - 3, n, 2).toReal();
-    const qreal x = 4 + i * (tw + 2) + tw / 2;   // swContentInset=4, swGap=2
+    const qreal x = 7 + i * (tw + 2) + tw / 2;   // 起点 = swMargin 3 + swContentInset 4
     return QPointF(x, 19);                        // 页签条中线（swLift 2 + inset 4 + pill 13）
 }
 
@@ -364,6 +365,34 @@ int run(QQmlApplicationEngine *engine)
         const QString nid = call(selfTest, "activeNid").toString();
         check(QJsonDocument::fromJson(am.toUtf8()).object()[nid].toInt() == 0,
               "鼠标点击激活页签（事件投递基线）");
+    }
+
+    // ---- D0.5. 视觉探针（可选）：STEER_SELFTEST_SHOT_DIR 存在时抓切页签帧序。
+    // offscreen 平台没有屏幕可截，grabWindow 直接读回渲染帧——不弹窗、不占屏，
+    // 用来目检 sheet 滑动的中间态与页签条几何（药丸左起、右侧 + 预留）
+    {
+        const QString shotDir = qEnvironmentVariable("STEER_SELFTEST_SHOT_DIR");
+        if (!shotDir.isEmpty()) {
+            QDir().mkpath(shotDir);
+            call(selfTest, "setup");
+            waitTabsSettled(window, 2);
+            pump(400);
+            const auto saveShot = [&](const char *name) {
+                window->grabWindow().save(shotDir + QLatin1Char('/') + QLatin1String(name));
+            };
+            saveShot("slide_a_before.png");
+            const QPointF at = realTabCenter(window, 0);
+            mousePress(window, at);
+            mouseRelease(window, at);
+            pump(70);
+            saveShot("slide_b_70ms.png");
+            pump(70);
+            saveShot("slide_c_140ms.png");
+            pump(70);
+            saveShot("slide_d_210ms.png");
+            pump(400);
+            saveShot("slide_e_after.png");
+        }
     }
 
     // ---- D. 真实鼠标输入：组内重排端到端 ----
@@ -707,10 +736,9 @@ int run(QQmlApplicationEngine *engine)
         check(frameReady && bridge != nullptr && openIds.contains(sheetId),
               "SheetHost 常驻层出现会话 sheet，桥已登记路由表");
 
-        // 入口：能新建页面的地方共四处——侧栏项目行的「+」、标题栏的「···」、页签条的
-        // 「+」、空容器页——每一处都要有「对话」。页签条的「+」要已有页签才显示，
-        // 只靠它等于没有入口，第一版就漏在这里。菜单项声明在 QML 里，按名字查对象
-        // 即可，不用模拟鼠标
+        // 入口：能新建页面的地方共三处——侧栏项目行的「+」、页签条的「+」、空容器页
+        // ——每一处都要有「对话」。页签条的「+」要已有页签才显示，只靠它等于没有
+        // 入口，第一版就漏在这里。菜单项声明在 QML 里，按名字查对象即可，不用模拟鼠标
         {
             const QString dialog = QStringLiteral("对话");
             QSet<QObject *> menus;
@@ -747,7 +775,7 @@ int run(QQmlApplicationEngine *engine)
             };
             // 每处至少要有一个实例；页签条那处每个页签组各有一份，都要有
             bool missing = false;
-            for (const char *suffix : {".sidebar", ".titleBar", ".tabGroup"}) {
+            for (const char *suffix : {".sidebar", ".tabGroup"}) {
                 const QList<QObject *> found = menusNamed(QLatin1String(suffix));
                 if (found.isEmpty()) {
                     missing = true;
@@ -766,7 +794,7 @@ int run(QQmlApplicationEngine *engine)
                 emptyState.size() == 1
                 && emptyState.first()->property("label").toString() == QStringLiteral("新建对话");
             check(!missing && emptyStateHasDialog,
-                  "入口：侧栏「+」、标题栏「···」、页签条「+」、空容器页都能新建「对话」");
+                  "入口：侧栏「+」、页签条「+」、空容器页都能新建「对话」");
         }
 
         QVariantList gotLines;

@@ -21,6 +21,9 @@ selftest:
 # PASS 行全绿也判失败。后两种组合需要先有 pi-harness/dist/pi-harness。
 # 自检会显示真实的窗口。不想让它弹出来（比如正在用这台机器），前面加
 # QT_QPA_PLATFORM=offscreen：不显示窗口，其余照常。
+# 另有 STEER_SELFTEST_SHOT_DIR=<目录>：在切页签的瞬间抓帧序存进该目录
+# （QQuickWindow::grabWindow 读回渲染帧，offscreen 下也能用），用来目检
+# sheet 滑动中间态与页签条几何，不需要真实屏幕。
 selftest-all:
 	@[ -f $(BUILD_DIR)/CMakeCache.txt ] || cmake -B $(BUILD_DIR) -G Ninja
 	cmake --build $(BUILD_DIR)

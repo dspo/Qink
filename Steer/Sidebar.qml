@@ -255,16 +255,15 @@ Rectangle {
 
     StyledMenu {
         id: headerPlusMenu
-        // 能新建页面的菜单共四处，名字都以 newSheetMenu 开头，自检逐个查有没有漏掉某种
+        // 能新建页面的菜单共三处，名字都以 newSheetMenu 开头，自检逐个查有没有漏掉某种
         objectName: "newSheetMenu.sidebar"
-        width: 240
 
-        MenuItem {
+        StyledMenuItem {
             text: qsTr("Web 浏览器")
             onTriggered: ShellStore.createContainerWithPage(
                 sidebarRoot.headerPlusAnchorPath, "web")
         }
-        MenuItem {
+        StyledMenuItem {
             text: qsTr("对话")
             onTriggered: ShellStore.createContainerWithPage(
                 sidebarRoot.headerPlusAnchorPath, "session")
@@ -294,7 +293,7 @@ Rectangle {
                 SidebarProjectHeader {
                     onMenuRequested: function(anchor, path) {
                         sidebarRoot.headerPlusAnchorPath = path
-                        headerPlusMenu.popup(anchor, anchor.width - 186, anchor.height + 6)
+                        headerPlusMenu.popupBelowRightEdgeOf(anchor, 6)
                     }
                     onToggled: function(path, wasOpen) {
                         var c = Object.assign({}, sidebarRoot.collapsed)

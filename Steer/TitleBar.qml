@@ -1,14 +1,13 @@
 pragma ComponentBehavior: Bound
 import QtQuick
-import QtQuick.Controls
 
-// 40pt 顶栏：左红绿灯 + 侧栏开关，右 VS Code / overflow，中心留窗口拖拽区
+// 36pt 顶栏：左红绿灯 + 侧栏开关，其余全是窗口拖拽区
 Rectangle {
     id: bar
 
     required property var win
 
-    height: 40
+    height: 36
     color: "transparent"
 
     // ---- 窗口拖拽区（垫底，不遮控件；QQuickWindow 未暴露 startSystemMove，手动拖动）----
@@ -106,45 +105,5 @@ Rectangle {
         iconSize: 15
         tint: ShellStore.sidebarVisible ? Theme.foreground : Theme.mutedForeground
         onActivated: ShellStore.sidebarVisible = !ShellStore.sidebarVisible
-    }
-
-    // ---- 右翼 ----
-    Row {
-        anchors.right: parent.right
-        anchors.rightMargin: 12
-        anchors.verticalCenter: parent.verticalCenter
-        spacing: 4
-
-        IconButton {
-            baseSize: 26
-            name: "code"
-            iconSize: 14
-            onActivated: { /* 表面复刻：VS Code 打开为空操作 */ }
-        }
-
-        IconButton {
-            id: moreButton
-            baseSize: 26
-            name: "more"
-            iconSize: 14
-            onActivated: overflowMenu.popup(moreButton, -160, moreButton.height + 4)
-        }
-    }
-
-    StyledMenu {
-        id: overflowMenu
-        objectName: "newSheetMenu.titleBar"
-        width: 196
-
-        MenuItem {
-            enabled: ShellStore.activeContainerId !== ""
-            text: qsTr("Web 浏览器")
-            onTriggered: ShellStore.instantiate("web", ShellStore.activeNodeNid)
-        }
-        MenuItem {
-            enabled: ShellStore.activeContainerId !== ""
-            text: qsTr("对话")
-            onTriggered: ShellStore.instantiate("session", ShellStore.activeNodeNid)
-        }
     }
 }

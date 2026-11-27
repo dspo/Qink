@@ -23,6 +23,28 @@ Item {
             readonly property string hosting: SheetRegistry.spec(info.kind).hosting
             readonly property bool heavy: hosting === "web" || hosting === "web-app"
 
+            // ---- 换页签滑动 ----
+            // place（页签位差）变化才滑，与药丸同款缓动（motionSlide OutCubic）；
+            // 纯几何变化（窗口/分屏 resize、分隔柄拖拽）瞬时跟随，否则整窗发糊。
+            // live→live 才算真换页签：停靠（切容器）与回场瞬时归位，不做「归位旅行」。
+            // 声明须在 Loader 之前：投影重算时 onPlaceChanged 先于 body.x 重求值，
+            // 滑动开关才来得及武装
+            readonly property int place: proj.place
+            readonly property bool live: proj.live
+            property bool prevLive: live
+            property bool sliding: false
+            onPlaceChanged: {
+                sliding = live && prevLive && (proj.shown || proj.near)
+                prevLive = live
+                if (sliding)
+                    slideGuard.restart()
+            }
+            Timer {
+                id: slideGuard
+                interval: Theme.motionSlide + 40
+                onTriggered: frame.sliding = false
+            }
+
             // 分隔柄拖拽期间 body 尺寸节流跟随（~15fps）：全帧跟随会让 WebEngine
             // 每帧重排（卡顿/闪烁），完全冻结又"界面到 A、内容还在 B"不跟手
             readonly property bool bodyFrozen: host.canvas.sepDragging
@@ -55,10 +77,14 @@ Item {
             visible: proj.near
             z: proj.shown ? 1 : 0
 
-            // body 在 frame 内按 offset 平移（换页签时与药丸同滑）
+            // body 在 frame 内按 offset 平移：换页签滑过去，resize 瞬时跟手
             Loader {
                 id: body
                 x: frame.proj.offset
+                Behavior on x {
+                    enabled: frame.sliding
+                    NumberAnimation { duration: Theme.motionSlide; easing.type: Easing.OutCubic }
+                }
                 width: frame.bodyFrozen ? frame.frozenW : frame.proj.w
                 height: frame.bodyFrozen ? frame.frozenH : frame.proj.h
                 asynchronous: frame.heavy

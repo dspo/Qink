@@ -38,6 +38,8 @@ qt_add_qml_module(Steer
         Steer/ActionButton.qml
         Steer/CountBadge.qml
         Steer/StyledMenu.qml
+        Steer/StyledMenuItem.qml
+        Steer/StyledMenuSeparator.qml
         Steer/SidebarSearchRow.qml
         Steer/SidebarProjectHeader.qml
         Steer/SidebarContainerRow.qml

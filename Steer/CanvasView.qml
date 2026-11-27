@@ -139,6 +139,10 @@ Item {
         sizeOverrides = o
     }
 
+    // 页签内容起点：轨道左缘(margin) + 边框内距(contentInset)。药丸、页签、
+    // 拖拽命中判定共用这一个值——各写各的必然漂移（上一版左侧紧贴轨道边框即此）
+    readonly property real tabBaseX: Theme.swMargin + Theme.swContentInset
+
     // 页签宽度：均分、上限 240、下限 72（自左排布）
     function tabWidthFor(trackW, n) {
         var inner = trackW - 2 * Theme.swContentInset - Theme.swPlus
@@ -151,13 +155,13 @@ Item {
     function barIndexAt(hit, node, fromIdx) {
         var n = node.sheets.length
         var tw = tabWidthFor(hit.w - Theme.swMargin, n)
-        var rel = hit.px - hit.x - Theme.swContentInset
+        var rel = hit.px - hit.x - tabBaseX
         var slot = tw + Theme.swGap
         var i = Math.floor((rel + Theme.swGap / 2) / slot + 0.5)
         i = Math.max(0, Math.min(n, i))
         var hole = (fromIdx >= 0 && i > fromIdx) ? i - 1 : i
         return { index: i,
-                 lineX: hit.x + Theme.swContentInset + hole * slot - Theme.swGap / 2 - 1 }
+                 lineX: hit.x + tabBaseX + hole * slot - Theme.swGap / 2 - 1 }
     }
 
     // 递归命中最深的 tabs 节点；返回 {nid, x, y, w, h, px, py}
@@ -276,14 +280,15 @@ Item {
     function projectionFor(sheetId) {
         var cid = ShellStore.sheetContainer[sheetId] || ""
         if (cid !== ShellStore.activeContainerId)
-            return { x: 0, y: 0, w: width, h: height, offset: 0, near: false, shown: false }
+            return { x: 0, y: 0, w: width, h: height, offset: 0, place: 0, near: false, shown: false, live: false }
         var found = findSheetProj(root, 0, 0, width, height, sheetId)
         if (!found)
-            return { x: 0, y: 0, w: width, h: height, offset: 0, near: false, shown: false }
+            return { x: 0, y: 0, w: width, h: height, offset: 0, place: 0, near: false, shown: false, live: false }
         return {
             x: found.x, y: found.y + 38, w: found.w, h: found.h - 38,
-            offset: found.place * found.w,
-            near: Math.abs(found.place) <= 1, shown: found.place === 0
+            offset: found.place * found.w, place: found.place,
+            near: Math.abs(found.place) <= 1, shown: found.place === 0,
+            live: true
         }
     }
 
