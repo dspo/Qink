@@ -57,6 +57,7 @@ qt_add_qml_module(Steer
         Steer/PiSessionSheet.qml
         Steer/ProjectDialog.qml
         Steer/PlaceholderSheet.qml
+        Steer/RestoreGateSheet.qml
         Steer/SelfTest.qml
 )
 

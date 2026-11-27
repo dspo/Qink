@@ -22,6 +22,10 @@ ApplicationWindow {
             showMaximized()
     }
 
+    // 关窗前同步落盘活动容器布局（红绿灯/关窗路径；Cmd+Q 与程序性退出由
+    // main.cpp 的 aboutToQuit 直调 flushPersist 兜底）
+    onClosing: ShellStore.flushPersist()
+
     Shortcut {
         sequence: "Ctrl+N, Meta+N"
         onActivated: ShellStore.projectDialogOpen = true

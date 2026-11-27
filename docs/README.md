@@ -12,6 +12,7 @@
 | [pi-harness-frontend.md](pi-harness-frontend.md) | 会话 sheet 的前端怎么做 |
 | [pi-harness-pitfalls.md](pi-harness-pitfalls.md) | 已确认的坑、已排除的担心、还没验证的事 |
 | [sheet-handle-protocol.md](sheet-handle-protocol.md) | 页签标题等表现元数据从哪来，body 怎么上报（属性上报协议） |
+| [canvas-persistence.md](canvas-persistence.md) | 画布布局怎么落盘、重开怎么按 restore 策略还原（持久化协议） |
 
 ## 落地位置
 
@@ -25,6 +26,7 @@
 | 会话 sheet、它的 profile、诊断占位页 | `Steer/PiSessionSheet.qml`、`Steer/PiSessionProfile.qml`、`src/web/pi-session/` |
 | 测试桩与自检 | `script/stub-pi-harness.mjs`、`src/selftest.cpp` |
 | SheetHandle 与首个上报方（web 浏览器） | `Steer/SheetHandle.qml`、`Steer/ShellStore.qml`、`Steer/WebSheet.qml` |
+| 画布布局持久化与恢复（v1 格式、restore 策略） | `src/backend/Workspaces.{h,cpp}`、`Steer/ShellStore.qml`、`Steer/RestoreGateSheet.qml` |
 
 ```sh
 bun test && bun run typecheck && bun run smoke:dist   # 后端

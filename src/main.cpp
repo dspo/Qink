@@ -1,6 +1,8 @@
+#include <QDir>
 #include <QGuiApplication>
 #include <QQmlApplicationEngine>
 #include <QQuickStyle>
+#include <QtQml/qqml.h>
 #include <QtWebEngineQuick/qtwebenginequickglobal.h>
 #include "selftest.h"
 
@@ -23,17 +25,48 @@ int main(int argc, char *argv[])
         Qt::QueuedConnection);
 
     if (qEnvironmentVariableIsSet("STEER_SELFTEST")) {
-        // 自检：真实 UI + 注入场景，合成鼠标跑拖拽管线（src/selftest.cpp）
-        engine.loadFromModule("Steer", "Main");
-        engine.loadFromModule("Steer", "SelfTest");
-        if (engine.rootObjects().size() < 2)
-            return -1;
-        return SteerSelfTest::run(&engine);
+        // 自检开始写工作区状态（容器/布局持久化），把状态根强制隔离到临时目录
+        // ——无视外部导出的 STEER_STATE_ROOT：RESTORE 夹具会覆盖并递归删除
+        // 状态根，绝不能落在真实 ~/.steer 或开发者自定的状态根上。
+        // PiSessionLink 在后端启动时另行读环境（P 组会在拉起后端前 unset 回
+        // 默认路径），与这里的隔离互不干扰。桩后端路径也在装载前定好，
+        // 恢复夹具的会话一创建就能按需拉起
+        const QString root = QDir::tempPath()
+            + QStringLiteral("/steer-selftest-state-%1")
+                  .arg(QCoreApplication::applicationPid());
+        QDir().mkpath(root + QStringLiteral("/layouts"));
+        qputenv("STEER_STATE_ROOT", root.toUtf8());
+        qputenv("STEER_PI_HARNESS",
+                QByteArrayLiteral(STEER_SOURCE_DIR) + QByteArrayLiteral("/script/stub-pi-harness.mjs"));
+        // 持久化重启环（STEER_SELFTEST_RESTORE=1）：在引擎装载前把 v1 布局
+        // 夹具播进状态根，Workspaces 随启动读入，断言按 restore 策略还原
+        if (qEnvironmentVariableIsSet("STEER_SELFTEST_RESTORE"))
+            SteerSelfTest::seedRestoreFixture();
     }
 
     engine.loadFromModule("Steer", "Main");
     if (engine.rootObjects().isEmpty())
         return -1;
+
+    // 退出前把活动容器布局同步落盘（关窗走 Main.qml onClosing；Cmd+Q 与程序性
+    // 退出不经 closing，这里经 qmlTypeId 取回 ShellStore 单例直调兜底。连接放在
+    // 装载之后：singletonInstance 会按需实例化，过早取会打破装载次序）
+    QObject::connect(&app, &QGuiApplication::aboutToQuit, &engine, [&engine]() {
+        const int tid = qmlTypeId("Steer", 1, 0, "ShellStore");
+        if (tid < 0)
+            return;
+        QObject *store = engine.singletonInstance<QObject *>(tid);
+        if (store)
+            QMetaObject::invokeMethod(store, "flushPersist");
+    });
+
+    if (qEnvironmentVariableIsSet("STEER_SELFTEST")) {
+        // 自检：真实 UI + 注入场景，合成鼠标跑拖拽管线（src/selftest.cpp）
+        engine.loadFromModule("Steer", "SelfTest");
+        if (engine.rootObjects().size() < 2)
+            return -1;
+        return SteerSelfTest::run(&engine);
+    }
 
     return app.exec();
 }

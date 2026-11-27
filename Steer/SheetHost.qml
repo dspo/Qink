@@ -22,6 +22,15 @@ Item {
             readonly property SheetHandle handle: ShellStore.handleFor(frame.sheetId)
             readonly property string hosting: SheetRegistry.spec(handle.kind).hosting
             readonly property bool heavy: hosting === "web" || hosting === "web-app"
+            // 恢复门控（docs/canvas-persistence.md）：装载恢复的 manual 策略 sheet
+            // 先落 RestoreGateSheet，liftGate 解除后 Loader 换真 body；qml 承载
+            // 不挂门（未实现 kind 的占位本身无需真装载）
+            readonly property bool gated: hosting !== "qml" && ShellStore.isGated(frame.sheetId)
+            // 恢复种子：描述符 params 注入给 body（web 用 url 起航等）
+            readonly property var seed: {
+                var d = ShellStore.descriptorFor(frame.sheetId)
+                return (d && d.params) ? d.params : {}
+            }
 
             // ---- 换页签滑动 ----
             // place（页签位差）变化才滑，与药丸同款缓动（motionSlide OutCubic）；
@@ -88,14 +97,24 @@ Item {
                 width: frame.bodyFrozen ? frame.frozenW : frame.proj.w
                 height: frame.bodyFrozen ? frame.frozenH : frame.proj.h
                 asynchronous: frame.heavy
-                sourceComponent: frame.hosting === "web-app" ? sessionC
+                sourceComponent: frame.gated ? gateC
+                    : frame.hosting === "web-app" ? sessionC
                     : frame.hosting === "web" ? webC : placeholderC
+            }
+
+            Component {
+                id: gateC
+                RestoreGateSheet {
+                    sheetId: frame.sheetId
+                    handle: frame.handle
+                }
             }
 
             Component {
                 id: webC
                 WebSheet {
                     handle: frame.handle
+                    initialUrl: frame.seed.url || ""
                 }
             }
 

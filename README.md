@@ -74,8 +74,10 @@ src/selftest.cpp    STEER_SELFTEST=1 自检驱动（合成鼠标 + 桥管道用�
                     STEER_SELFTEST_REAL_HARNESS=1 接真实后端做端到端，
                     STEER_SELFTEST_QUIT_OPEN=1 验证开着会话页正常退出
                     （判据含进程退出码），make selftest-all 一条命令跑全部组合
-src/backend/        C++ 后端：Workspaces 读取 ~/.steer 持久化业务数据
-                    （registry.json 容器 + projects.json 项目/membership + layouts 布局）；
+src/backend/        C++ 后端：Workspaces 读写 ~/.steer 持久化业务数据
+                    （registry.json 容器 + projects.json 项目/membership + layouts 布局；
+                    新建项目/容器、归档、开合写穿、画布布局 v1 落盘与读回，
+                    QSaveFile 原子写）；
                     PiSessionLink 为 Pi 会话后端 sidecar 的进程级链路（懒启动、
                     stdin/stdout 一行一帧、按路由前缀分发到各 sheet 的桥），
                     PiSessionBridge 为每 sheet 一座的 QWebChannel 桥：open 失败
@@ -87,14 +89,18 @@ Steer/Theme.qml     语义 token（浅/深两套，来自 Zu 设计系统）
 Steer/ShellStore.qml 工作台数据与布局操作（dock 树：tabs/split 递归节点；页签
                     拖拽重排与四向停靠；activeMap 分离保滑动动画）
 Steer/SheetRegistry.qml  sheet 内容物注册表：qml 原生 / web / wasm / web-app 承载
+                    + restore 恢复策略（kind 注册元数据）
 Steer/SheetHost.qml   sheet body 持久层：body 按 sheetId 常驻、画布只是投影
-                    （切容器/切页签不销毁 body——Web 页后台保活不重载）
-Steer/HelloSheet.qml  Hello World 占位（原生）
+                    （切容器/切页签不销毁 body——Web 页后台保活不重载）；
+                    manual 恢复的门控在这里分派（RestoreGateSheet ↔ 真 body）
 Steer/WebSheet.qml    WebEngine 承载（web/wasm 通道）
 Steer/PiSessionProfile.qml  会话页共用 WebEngineProfile 单例（off-the-record，
                     不与浏览器 sheet 共用存储与权限）
 Steer/PiSessionSheet.qml  「对话」sheet body：占位页 + 专属桥（WebChannel.id
-                    为 piSession）；隐藏即卸载视图，桥常驻
+                    为 piSession）；隐藏即卸载视图，桥常驻，body 创建即 open
+                    （auto 恢复的后台装载）
+Steer/RestoreGateSheet.qml  manual 恢复占位页（重新打开 / 关闭），与未实现
+                    kind 的 PlaceholderSheet 是两回事
 Steer/TitleBar.qml    40pt 顶栏
 Steer/Sidebar.qml     项目/容器侧栏（真实数据、分组、搜索、拖拽调宽）
 Steer/Sidebar*.qml    侧栏委托：项目头 / 容器行 / 搜索行
@@ -110,15 +116,20 @@ script/lint.sh       qmllint 全量检查（make lint）
 contracts/           前端与后端共享的线协议类型与分帧函数（@steer/pi-contracts）
 pi-harness/          Pi 会话后端 sidecar：复用器、runtime、信任判定、入口；产物 dist/ 不入库
 package.json         Bun workspaces（contracts、pi-harness）与脚本，依赖锁定在 bun.lock
-docs/                pi-harness 集成的设计文档，入口见 docs/README.md
+docs/                设计文档：pi-harness 集成（入口 docs/README.md）、
+                    canvas-persistence.md 画布布局与 sheet 恢复的持久化协议、
+                    sheet-handle-protocol.md Sheet 属性上报协议
 ```
 
 ## 架构约定
 
-- 业务逻辑（状态文件读取）在 C++（`src/backend`，QML_ELEMENT/QML_SINGLETON 注册）；
+- 业务逻辑（状态文件读写）在 C++（`src/backend`，QML_ELEMENT/QML_SINGLETON 注册）；
   QML 只负责状态编排与表现。侧栏项目/容器是 ~/.steer 里的业务模型对象
-  （projects.json + registry.json + membership），不是「打开过的目录」；
-  本次迭代只读，新建/归档容器的写回留待接线阶段。
+  （projects.json + registry.json + membership），不是「打开过的目录」。
+- 画布布局实时持久化与 sheet 恢复策略（restore: never/auto/manual）见
+  docs/canvas-persistence.md：每容器一份 v1（投影 dock 树 + sheet 描述符表 +
+  激活态/缩放），QSaveFile 原子写；装载按策略裁决（auto 后台重建 body、
+  manual 落 RestoreGateSheet、never 保存侧滤除）。
 - sheet 内容物经 `SheetRegistry` 抽象：`qml`（原生）、`web`（Qt WebEngine 页面）、
   `wasm`（WebEngine 承载 wasm 宿主，与 web 同通道）——后续接真实面板时只改注册表。
 - sheet body 归注册表所有、按 sheetId 常驻于 SheetHost 扁平层（LRU 4 个搁置画布）；

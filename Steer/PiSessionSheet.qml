@@ -113,4 +113,9 @@ Item {
         id: sessionChannel
         registeredObjects: [bridge]
     }
+
+    // auto 恢复：body 常驻即 open（幂等），不等视图加载——容器装载时即便页签
+    // 不在第一屏，会话 runtime 也在后台建立（docs/canvas-persistence.md）；
+    // 视图本身保持懒加载（每个 WebEngineView 是独立渲染进程）
+    Component.onCompleted: PiSessionLink.open(root.sessionId, root.sessionCwd)
 }

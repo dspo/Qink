@@ -7,6 +7,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QRandomGenerator>
+#include <QSaveFile>
 #include <QStandardPaths>
 #include <QDateTime>
 #include <QThreadPool>
@@ -34,11 +35,57 @@ QJsonObject readJson(const QString &path)
 
 bool writeJson(const QString &path, const QJsonObject &obj)
 {
-    QFile file(path);
+    // 事务性写出：临时文件写全再原子换名。布局要「实时」落盘，半截文件
+    // （进程被杀在 write 与 rename 之间）对用户是整块布局的丢失，必须防
+    QDir().mkpath(QFileInfo(path).absolutePath());
+    QSaveFile file(path);
     if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate))
         return false;
     file.write(QJsonDocument(obj).toJson(QJsonDocument::Compact));
-    return true;
+    return file.commit();
+}
+
+// 铸持久 id：<prefix>-<时间36>-<随机36>（createProject 同款，跨启动唯一）
+QString mintId(const char *prefix)
+{
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    return QString("%1-%2-%3")
+        .arg(QLatin1String(prefix),
+             QString::number(now, 36),
+             QString::number(QRandomGenerator::global()->bounded(46656), 36));
+}
+
+int indexOfContainer(const QJsonArray &containers, const QString &id)
+{
+    for (int i = 0; i < containers.size(); i++) {
+        if (containers.at(i).toObject().value("id").toString() == id)
+            return i;
+    }
+    return -1;
+}
+
+// v1 布局树按序收集 tabs 节点的 sheet（投影树保证 tabs 不空），顺带取首个
+// sheet 的 titleCache——侧栏容器行在容器未装载进本轮会话时也有真标题可显
+void walkV1Sheets(const QJsonObject &node, QStringList &sheets,
+                  QString *firstTitle, const QJsonObject &descriptors)
+{
+    if (node.value("type").toString() == QLatin1String("tabs")) {
+        const QJsonArray arr = node.value("sheets").toArray();
+        for (const QJsonValue &sv : arr) {
+            const QString id = sv.toString();
+            if (id.isEmpty())
+                continue;
+            sheets.append(id);
+            if (firstTitle && firstTitle->isEmpty()) {
+                *firstTitle = descriptors.value(id).toObject()
+                                  .value("titleCache").toString();
+            }
+        }
+        return;
+    }
+    const QJsonArray kids = node.value("children").toArray();
+    for (const QJsonValue &kv : kids)
+        walkV1Sheets(kv.toObject(), sheets, firstTitle, descriptors);
 }
 
 // 项目：projects.json 的 projects（按 position 排序），path 取 primary root
@@ -69,7 +116,8 @@ QVariantList loadProjects(const QJsonObject &projectsFile)
 }
 
 // 容器：registry.json 的非 archived 容器，projectId 由 projects.json 的 membership 给出；
-// 面板集合与面板数来自 layouts/<id>.json（缺失时用 sheetOrder 计数）
+// 面板集合与面板数优先取 v1 布局树（持久化投影的真实面板），否则 layouts/<id>.json
+// 的旧版扁平 center.panels，再退 registry 的 sheetOrder
 QVariantList loadContainers(const QString &root,
                             const QJsonObject &registryFile,
                             const QJsonObject &projectsFile)
@@ -87,8 +135,25 @@ QVariantList loadContainers(const QString &root,
         int sheetCount = 0;
         QString panelsJson = "[]";
         int activeIndex = 0;
+        QString rowTitle;
         const QJsonObject layoutFile = readJson(QDir(root).filePath("layouts/" + id + ".json"));
-        if (!layoutFile.isEmpty()) {
+        if (layoutFile.value("v").toInt() == 1) {
+            QStringList v1Sheets;
+            QString firstTitle;
+            walkV1Sheets(layoutFile.value("root").toObject(), v1Sheets, &firstTitle,
+                         layoutFile.value("sheets").toObject());
+            sheetCount = v1Sheets.size();
+            panelsJson = QString::fromUtf8(
+                QJsonDocument(QJsonArray::fromStringList(v1Sheets)).toJson(QJsonDocument::Compact));
+            // 激活态在 payload.active（nid → 下标）里，这里只取任一值作侧栏展示，
+            // 权威在 QML 装载时按树逐节点还原
+            const QJsonObject activeMap = layoutFile.value("active").toObject();
+            for (const QString &key : activeMap.keys()) {
+                activeIndex = activeMap.value(key).toInt();
+                break;
+            }
+            rowTitle = firstTitle;
+        } else if (!layoutFile.isEmpty()) {
             const QJsonObject center = layoutFile.value("layout").toObject()
                                            .value("center").toObject();
             const QJsonArray panels = center.value("panels").toArray();
@@ -106,7 +171,8 @@ QVariantList loadContainers(const QString &root,
         rows.append(QVariantMap{
             {"id", id},
             {"projectId", membership.value(id).toString()},
-            {"title", cwdInfo.fileName()},
+            // 行标题：未装载容器用 titleCache（v1），否则退 cwd 尾段
+            {"title", rowTitle.isEmpty() ? cwdInfo.fileName() : rowTitle},
             {"cwd", c.value("cwd").toString()},
             {"updatedAt", c.value("updatedAt").toVariant().toLongLong()},
             {"sheetCount", sheetCount},
@@ -170,11 +236,9 @@ QVariantMap Workspaces::createProject(const QString &name, const QString &rootPa
     const QJsonObject projectsFile = readJson(dir.filePath("projects.json"));
     QJsonArray projects = projectsFile.value("projects").toArray();
 
+    const QString id = mintId("p");
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
     const QString trimmed = name.trimmed();
-    const QString id = QString("p-%1-%2")
-                           .arg(QString::number(now, 36),
-                                QString::number(QRandomGenerator::global()->bounded(46656), 36));
 
     QJsonObject project;
     project["id"] = id;
@@ -200,4 +264,109 @@ QVariantMap Workspaces::createProject(const QString &name, const QString &rootPa
         {"name", project["name"].toString()},
         {"path", rootPath},
     };
+}
+
+QVariantMap Workspaces::createContainer(const QString &projectId, const QString &cwd)
+{
+    const QDir dir(m_root);
+    const QJsonObject registryFile = readJson(dir.filePath("registry.json"));
+    QJsonArray containers = registryFile.value("containers").toArray();
+
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    QJsonObject container;
+    container["id"] = mintId("c");
+    container["cwd"] = cwd;
+    container["createdAt"] = double(now);
+    container["updatedAt"] = double(now);
+    container["archived"] = false;
+    containers.append(container);
+
+    // membership 先行：membership 多出的悬挂键无害（loadContainers 只认
+    // registry 里的容器），而「容器已入库、归属却缺失」的中间态会让重启后
+    // 身份与用户意图不符——两文件写非原子，把坏结局留给代价小的一侧
+    if (!projectId.isEmpty()) {
+        QJsonObject projectsFile = readJson(dir.filePath("projects.json"));
+        QJsonObject membership = projectsFile.value("membership").toObject();
+        membership[container["id"].toString()] = projectId;
+        projectsFile["membership"] = membership;
+        if (!writeJson(dir.filePath("projects.json"), projectsFile))
+            return QVariantMap{{"error", QString("无法写入 projects.json")}};
+    }
+
+    QJsonObject out = registryFile;
+    out["containers"] = containers;
+    if (!writeJson(dir.filePath("registry.json"), out))
+        return QVariantMap{{"error", QString("无法写入 registry.json")}};
+
+    return QVariantMap{
+        {"id", container["id"].toString()},
+        {"projectId", projectId},
+        {"cwd", cwd},
+        {"createdAt", double(now)},
+        {"updatedAt", double(now)},
+    };
+}
+
+QVariantMap Workspaces::archiveContainer(const QString &containerId)
+{
+    const QDir dir(m_root);
+    QJsonObject registryFile = readJson(dir.filePath("registry.json"));
+    QJsonArray containers = registryFile.value("containers").toArray();
+    const int at = indexOfContainer(containers, containerId);
+    if (at < 0)
+        return QVariantMap{{"error", QString("容器不存在：%1").arg(containerId)}};
+
+    QJsonObject container = containers.at(at).toObject();
+    container["archived"] = true;
+    container["updatedAt"] = double(QDateTime::currentMSecsSinceEpoch());
+    containers.replace(at, container);
+    registryFile["containers"] = containers;
+    if (!writeJson(dir.filePath("registry.json"), registryFile))
+        return QVariantMap{{"error", QString("无法写入 registry.json")}};
+
+    // 布局文件保留：归档可逆，取消归档后原布局原样回来
+    return QVariantMap{{"ok", true}, {"id", containerId}};
+}
+
+void Workspaces::touchContainer(const QString &containerId)
+{
+    const QDir dir(m_root);
+    QJsonObject registryFile = readJson(dir.filePath("registry.json"));
+    QJsonArray containers = registryFile.value("containers").toArray();
+    const int at = indexOfContainer(containers, containerId);
+    if (at >= 0) {
+        QJsonObject container = containers.at(at).toObject();
+        container["updatedAt"] = double(QDateTime::currentMSecsSinceEpoch());
+        containers.replace(at, container);
+        registryFile["containers"] = containers;
+    }
+    registryFile["activeContainerId"] = containerId;
+    writeJson(dir.filePath("registry.json"), registryFile);
+}
+
+void Workspaces::setActiveContainer(const QString &containerId)
+{
+    const QDir dir(m_root);
+    QJsonObject registryFile = readJson(dir.filePath("registry.json"));
+    registryFile["activeContainerId"] = containerId;
+    writeJson(dir.filePath("registry.json"), registryFile);
+}
+
+bool Workspaces::saveContainerLayout(const QString &containerId, const QVariantMap &payload)
+{
+    if (containerId.isEmpty())
+        return false;
+    QJsonObject obj = QJsonObject::fromVariantMap(payload);
+    if (!obj.contains("v"))
+        obj["v"] = 1;
+    return writeJson(QDir(m_root).filePath("layouts/" + containerId + ".json"), obj);
+}
+
+QVariantMap Workspaces::loadContainerLayout(const QString &containerId)
+{
+    const QJsonObject obj = readJson(
+        QDir(m_root).filePath("layouts/" + containerId + ".json"));
+    if (obj.isEmpty() || obj.value("v").toInt() != 1)
+        return {};
+    return obj.toVariantMap();
 }

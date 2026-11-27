@@ -8,11 +8,15 @@
 #include <QtQml/qqmlengine.h>
 
 // 工作区数据：读取与写入 ~/.steer 的持久化业务数据（与 Zu 同源）——
-//   registry.json   容器注册表（ContainerRecord；archived 的不算 live）
-//   projects.json   项目 + membership（容器 → 项目，缺席即「聊天」）
-//   layouts/<cid>.json  容器的画布布局（真实 panel 列表）
+//   registry.json        容器注册表（ContainerRecord；archived 的不算 live，
+//                        另存 activeContainerId）
+//   projects.json        项目 + membership（容器 → 项目，缺席即「聊天」）
+//   layouts/<cid>.json   容器的画布布局。v1 格式（docs/canvas-persistence.md）：
+//                        dock 树 + 该容器全部 sheet 的描述符表 + 激活态/缩放；
+//                        识别不出 v1 的旧版（Zu 扁平 panels）由 QML 侧兜底迁移
 // 读取在工作线程执行（QThreadPool），结果经排队调用送回主线程发 stateReady()；
-// 写入（新建项目）走 Q_INVOKABLE，小文件同步落盘。
+// 写入（新建项目/容器、归档、开合写穿、布局落盘）走 Q_INVOKABLE，小文件同步
+// 落盘，统一经 QSaveFile 事务性写出（临时文件写全后原子换名，崩溃不留半截）。
 class Workspaces : public QObject {
     Q_OBJECT
     QML_ELEMENT
@@ -26,6 +30,28 @@ public:
     // 新建项目（对标 nsh createProject）：写 projects.json，返回新 ProjectRecord
     // （{id, name, path, ...}），失败时返回 {error: "..."}。
     Q_INVOKABLE QVariantMap createProject(const QString &name, const QString &rootPath);
+
+    // 新建 SessionContainer：铸持久 id，写 registry.json 与 membership
+    // （projectId 为空串即「聊天」，membership 缺席）。返回记录
+    // {id, projectId, cwd, createdAt, updatedAt}，失败时 {error}。
+    Q_INVOKABLE QVariantMap createContainer(const QString &projectId, const QString &cwd);
+
+    // 归档容器：registry 置 archived 位。布局文件保留（归档可逆，恢复即原样
+    // 回来）。返回 {ok: true}，容器不存在时 {error}。
+    Q_INVOKABLE QVariantMap archiveContainer(const QString &containerId);
+
+    // 容器开合写穿：registry 的 updatedAt 与 activeContainerId 一次写出
+    Q_INVOKABLE void touchContainer(const QString &containerId);
+
+    // 只改 activeContainerId（容器全部归档时的兜底路径用）
+    Q_INVOKABLE void setActiveContainer(const QString &containerId);
+
+    // 容器画布布局（v1）：payload 原样落盘，缺 v 时补 1。返回是否写出成功
+    Q_INVOKABLE bool saveContainerLayout(const QString &containerId, const QVariantMap &payload);
+
+    // 容器画布布局（v1）读回；文件缺失或非 v1（旧版扁平格式）返回空表，
+    // 由 QML 侧走 legacy 迁移路径
+    Q_INVOKABLE QVariantMap loadContainerLayout(const QString &containerId);
 
 signals:
     // { projects: [...], containers: [...], activeContainerId: string }

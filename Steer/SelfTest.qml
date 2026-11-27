@@ -2,7 +2,8 @@ pragma ComponentBehavior: Bound
 import QtQuick
 
 // 自检驱动（仅 STEER_SELFTEST=1 时由 main 装载）：向 C++ 自检（src/selftest.cpp）
-// 暴露状态注入与数据读取。正常启动不创建，不参与 UI；注入只改内存模型不落盘。
+// 暴露状态注入与数据读取。正常启动不创建，不参与 UI；注入走产品路径，写盘
+// 落在 main.cpp 隔离出来的 STEER_STATE_ROOT 临时目录，不碰真实 ~/.steer。
 Item {
     id: selfTestRoot
     objectName: "selfTest"
@@ -56,4 +57,20 @@ Item {
     function closeOnlySheet() {
         ShellStore.closeTab(ShellStore.layout.nid, 0)
     }
+
+    // ---- 持久化用例（src/selftest.cpp 的 X/Y 组）----
+
+    function containerCount() { return ShellStore.containersModel.count }
+    function sheetGated(sheetId) { return ShellStore.isGated(sheetId) }
+    function liftGate(sheetId) { return ShellStore.liftGate(sheetId) }
+    function closeSheet(sheetId) { return ShellStore.closeSheetById(sheetId) }
+    function archiveContainer(cid) { return ShellStore.archiveContainer(cid) }
+    // 磁盘上的 v1 布局读回（落盘断言走它，不经内存布局）
+    function persistedLayoutJson(cid) {
+        return JSON.stringify(Workspaces.loadContainerLayout(cid))
+    }
+    // LRU 逐出 × 回场用例：新起容器、按 id 回场、读活动容器 id
+    function setupOneWeb() { ShellStore.createContainerWithPage("", "web") }
+    function activeContainerId() { return ShellStore.activeContainerId }
+    function openContainerById(cid) { ShellStore.openContainer(cid) }
 }

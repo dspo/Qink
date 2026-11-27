@@ -106,7 +106,8 @@ ctx.fillRect(0, 0, 3, h)
         return parts.slice(-2).join("/")
     }
 
-    // 归档按钮（hover 才显形）
+    // 归档按钮（hover 才显形）：registry 置 archived 位，容器从侧栏消失；
+    // 布局文件保留（归档可逆）
     IconButton {
         anchors.right: parent.right
         anchors.rightMargin: 6
@@ -117,5 +118,6 @@ ctx.fillRect(0, 0, 3, h)
         iconSize: 11
         opacity: rowHover.hovered ? 1 : 0
         Behavior on opacity { NumberAnimation { duration: Theme.motionFast } }
+        onActivated: ShellStore.archiveContainer(rowRoot.containerId)
     }
 }

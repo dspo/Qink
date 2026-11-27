@@ -15,7 +15,8 @@ selftest:
 	STEER_SELFTEST=1 ./$(APP_BIN)
 
 # 一条命令跑全部自检组合，任何一种退出码非 0 即失败：
-#   1) 仅桩；2) 桩 + STEER_SELFTEST_QUIT_OPEN=1；3) 真实后端；4) 真实后端 + QUIT_OPEN。
+#   1) 仅桩；2) 桩 + STEER_SELFTEST_QUIT_OPEN=1；3) 桩 + STEER_SELFTEST_RESTORE=1
+#   （持久化重启环）；4) 真实后端；5) 真实后端 + QUIT_OPEN。
 # T 组（STEER_SELFTEST_QUIT_OPEN=1）开着会话页走正常退出，判据除 PASS/FAIL 外
 # 还包括进程退出码：引擎销毁阶段若崩溃，进程以信号退出（如 139），
 # PASS 行全绿也判失败。后两种组合需要先有 pi-harness/dist/pi-harness。
@@ -29,6 +30,7 @@ selftest-all:
 	cmake --build $(BUILD_DIR)
 	STEER_SELFTEST=1 ./$(APP_BIN)
 	STEER_SELFTEST=1 STEER_SELFTEST_QUIT_OPEN=1 ./$(APP_BIN)
+	STEER_SELFTEST=1 STEER_SELFTEST_RESTORE=1 ./$(APP_BIN)
 	STEER_SELFTEST=1 STEER_SELFTEST_REAL_HARNESS=1 ./$(APP_BIN)
 	STEER_SELFTEST=1 STEER_SELFTEST_REAL_HARNESS=1 STEER_SELFTEST_QUIT_OPEN=1 ./$(APP_BIN)
 

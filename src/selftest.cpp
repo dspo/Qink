@@ -1,9 +1,11 @@
 // STEER_SELFTEST=1 的自检驱动：合成鼠标事件跑真实 MouseArea 拖拽管线，
-// 并直调 CanvasView 的落点/落子函数覆盖纯逻辑分支。只断言内存模型。
+// 并直调 CanvasView 的落点/落子函数覆盖纯逻辑分支。
 // P 组经真实管道驱动 Pi 会话桥（宿主 ↔ 测试桩 stub-pi-harness.mjs），另含
 // 登录 shell 环境注入（ZDOTDIR 夹具）、握手版本校验与启动失败作废通知的用例。
 // R 组（STEER_SELFTEST_REAL_HARNESS=1）改接真实后端做端到端；
 // T 组（STEER_SELFTEST_QUIT_OPEN=1）验证开着会话页正常退出，判据含进程退出码。
+// X 组（STEER_SELFTEST_RESTORE=1）：持久化重启环——夹具在引擎装载前播入
+// 隔离的状态根，断言 v1 布局按 restore 策略还原、关闭/归档立即持久化。
 #include "selftest.h"
 
 #include <QGuiApplication>
@@ -280,6 +282,120 @@ static void dragTo(QQuickItem *canvas, QQuickItem *selfTest,
     call(canvas, "clearDrag");   // 复位走产品路径（空 QVariant 会变成 undefined，绕过 null 守卫）
 }
 
+// ---- 持久化重启环夹具（STEER_SELFTEST_RESTORE=1，main.cpp 在引擎装载前调用）----
+// 向 STEER_STATE_ROOT 播一套 v1 状态：一个容器，分屏两组，每组一个页签——
+//   左组 session（auto）：装载即后台重建 body；
+//   右组 web（manual）：恢复为占位（RestoreGateSheet），titleCache 落页签，
+//   描述符带 params.url 供「重新打开」后验证种子。
+// id/nid 全部写实。Workspaces 在构造函数里读盘，夹具必须先于引擎装载落盘。
+void seedRestoreFixture()
+{
+    const QString root = qEnvironmentVariable("STEER_STATE_ROOT");
+    if (root.isEmpty()) {
+        qWarning() << "selftest: RESTORE 夹具需要 STEER_STATE_ROOT";
+        return;
+    }
+    QDir().mkpath(root + QStringLiteral("/layouts"));
+
+    const QString sessionId = QStringLiteral("session:01234567-89ab-cdef-0123-456789abcdef");
+    const QString webId = QStringLiteral("web:c-fixture-1-1");
+    const QString cid = QStringLiteral("c-fixture-1");
+    const QString web2Id = QStringLiteral("web:c-fixture-2-1");
+    const QString cid2 = QStringLiteral("c-fixture-2");
+
+    const QJsonObject registry{
+        {"containers", QJsonArray{
+            QJsonObject{
+                {"id", cid},
+                {"cwd", QStringLiteral("/tmp/steer-fixture")},
+                {"createdAt", 1700000000000.0},
+                {"updatedAt", 1700000000000.0},
+                {"archived", false},
+            },
+            // 本轮从未打开的容器：归档它时 persistContainer 必须拒绝投影，
+            // 磁盘布局原样保留（N1 回归——曾把真实布局抹成空画布）
+            QJsonObject{
+                {"id", cid2},
+                {"cwd", QStringLiteral("/tmp/steer-fixture-2")},
+                {"createdAt", 1700000000000.0},
+                {"updatedAt", 1700000000000.0},
+                {"archived", false},
+            },
+        }},
+        {"activeContainerId", cid},
+    };
+    const QJsonObject projects{
+        {"v", 1},
+        {"projects", QJsonArray{}},
+        {"membership", QJsonObject{}},
+    };
+    const QJsonObject fixtureLayout{
+        {"v", 1},
+        {"root", QJsonObject{
+            {"type", QStringLiteral("split")},
+            {"nid", QStringLiteral("n1")},
+            {"axis", QStringLiteral("h")},
+            {"sizes", QJsonArray{0.5, 0.5}},
+            {"children", QJsonArray{
+                QJsonObject{{"type", QStringLiteral("tabs")},
+                            {"nid", QStringLiteral("n2")},
+                            {"sheets", QJsonArray{sessionId}}},
+                QJsonObject{{"type", QStringLiteral("tabs")},
+                            {"nid", QStringLiteral("n3")},
+                            {"sheets", QJsonArray{webId}}},
+            }},
+        }},
+        {"active", QJsonObject{{"n2", 0}, {"n3", 0}}},
+        {"zoom", QStringLiteral("")},
+        {"sheets", QJsonObject{
+            {sessionId, QJsonObject{
+                {"kind", QStringLiteral("session")},
+                {"restore", QStringLiteral("auto")},
+                {"titleCache", QStringLiteral("夹具会话")},
+                {"params", QJsonObject{}},
+            }},
+            {webId, QJsonObject{
+                {"kind", QStringLiteral("web")},
+                {"restore", QStringLiteral("manual")},
+                {"titleCache", QStringLiteral("夹具网页标题")},
+                {"params", QJsonObject{
+                    {"url", QStringLiteral("qrc:///steer/pi-session/index.html")}}},
+            }},
+        }},
+    };
+
+    const auto write = [&root](const QString &name, const QJsonObject &obj) {
+        QFile file(root + QLatin1Char('/') + name);
+        if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+            qWarning() << "selftest: RESTORE 夹具写不进" << name;
+            return;
+        }
+        file.write(QJsonDocument(obj).toJson(QJsonDocument::Compact));
+    };
+    write(QStringLiteral("registry.json"), registry);
+    write(QStringLiteral("projects.json"), projects);
+    write(QStringLiteral("layouts/c-fixture-1.json"), fixtureLayout);
+    write(QStringLiteral("layouts/c-fixture-2.json"), QJsonObject{
+        {"v", 1},
+        {"root", QJsonObject{
+            {"type", QStringLiteral("tabs")},
+            {"nid", QStringLiteral("n1")},
+            {"sheets", QJsonArray{web2Id}},
+        }},
+        {"active", QJsonObject{{"n1", 0}}},
+        {"zoom", QStringLiteral("")},
+        {"sheets", QJsonObject{
+            {web2Id, QJsonObject{
+                {"kind", QStringLiteral("web")},
+                {"restore", QStringLiteral("manual")},
+                {"titleCache", QStringLiteral("未打开容器的页签")},
+                {"params", QJsonObject{
+                    {"url", QStringLiteral("qrc:///steer/pi-session/index.html")}}},
+            }},
+        }},
+    });
+}
+
 int run(QQmlApplicationEngine *engine)
 {
     QQuickWindow *window = nullptr;
@@ -299,6 +415,166 @@ int run(QQmlApplicationEngine *engine)
     check(canvas != nullptr, "找到 canvasView");
     if (!canvas)
         return 2;
+
+    // ---- X. 持久化重启环（STEER_SELFTEST_RESTORE=1）：夹具已在引擎装载前播入
+    // 隔离的状态根（seedRestoreFixture），这里断言 v1 布局按 restore 策略还原、
+    // 门控解除后真 body 起航、关闭/归档立即持久化——单容器单进程覆盖完整闭环。
+    // 其余自检组不适用本模式，断言完即返回
+    if (qEnvironmentVariableIsSet("STEER_SELFTEST_RESTORE")) {
+        const QString sessionId = QStringLiteral("session:01234567-89ab-cdef-0123-456789abcdef");
+        const QString webId = QStringLiteral("web:c-fixture-1-1");
+        const QString cid = QStringLiteral("c-fixture-1");
+        const QString web2Id = QStringLiteral("web:c-fixture-2-1");
+        const QString cid2 = QStringLiteral("c-fixture-2");
+        const QString stateRoot = qEnvironmentVariable("STEER_STATE_ROOT");
+
+        // 容器流入（stateReady 异步）：两个夹具容器（fixture-1 活动打开，
+        // fixture-2 从不打开，留给归档用例）
+        const bool containerIn = waitUntil([&] {
+            return call(selfTest, "containerCount").toInt() == 2;
+        });
+        check(containerIn, "RESTORE：registry 夹具容器流入侧栏");
+
+        // 树还原：nid 已重铸，断言结构与页签位次，不断言具体 nid
+        const bool treeOk = waitUntil([&] {
+            const QJsonObject root = layout(selfTest);
+            const QJsonArray kids = root["children"].toArray();
+            return root["type"].toString() == QLatin1String("split")
+                && kids.size() == 2
+                && kids.at(0).toObject()["type"].toString() == QLatin1String("tabs")
+                && kids.at(1).toObject()["type"].toString() == QLatin1String("tabs")
+                && kids.at(0).toObject()["sheets"].toArray().at(0).toString() == sessionId
+                && kids.at(1).toObject()["sheets"].toArray().at(0).toString() == webId;
+        });
+        check(treeOk, "RESTORE：v1 dock 树还原（分屏两组、页签各就各位）");
+
+        // 激活态还原（nid 重铸后按旧→新映射跟过来）
+        bool activeOk = false;
+        {
+            const QJsonObject am = QJsonDocument::fromJson(
+                call(selfTest, "activeMapJson").toString().toUtf8()).object();
+            const QJsonArray kids = layout(selfTest)["children"].toArray();
+            activeOk = kids.size() == 2
+                && am[kids.at(0).toObject()["nid"].toString()].toInt() == 0
+                && am[kids.at(1).toObject()["nid"].toString()].toInt() == 0;
+        }
+        check(activeOk, "RESTORE：激活态随树还原");
+
+        // auto：会话 body 常驻、桥登记（后台真实装载——桥常驻，视图随后才加载）
+        PiSessionLink *link = qobject_cast<PiSessionLink *>(
+            call(selfTest, "piLink").value<QObject *>());
+        check(link != nullptr, "RESTORE 夹具：拿得到 PiSessionLink");
+        const bool sessLive = link && waitUntil([&] {
+            const QJsonArray openArr = QJsonDocument::fromJson(
+                call(selfTest, "openSheetIdsJson").toString().toUtf8()).array();
+            return openArr.contains(sessionId)
+                && link->bridgeFor(sessionId.mid(qstrlen("session:"))) != nullptr;
+        }, 10000);
+        check(sessLive, "RESTORE：auto 策略——会话 body 常驻、桥登记（后台真实装载）");
+
+        // manual：挂门、不真装载；titleCache 作为 handle 初值落到页签
+        check(call(selfTest, "sheetGated", webId, {}, 1).toBool(),
+              "RESTORE：manual 策略——web 挂恢复门");
+        check(!call(selfTest, "sheetGated", sessionId, {}, 1).toBool(),
+              "RESTORE：auto 策略不挂门");
+        const bool titleOk = waitUntil([&] {
+            return call(selfTest, "sheetTitle", webId, {}, 1).toString()
+                == QStringLiteral("夹具网页标题");
+        });
+        check(titleOk, "RESTORE：titleCache 作为 handle 初值落到页签");
+
+        // 恢复占位页就位
+        const bool gateVisible = waitUntil([&] {
+            return findItem(window->contentItem(), "restoreGateSheet") != nullptr;
+        });
+        check(gateVisible, "RESTORE：恢复占位页（RestoreGateSheet）就位");
+
+        // 门解除：Loader 换真 body，描述符 url 作种子起航
+        call(selfTest, "liftGate", webId, {}, 1);
+        QQuickItem *webBody = nullptr;
+        const bool webReady = waitUntil([&] {
+            std::function<void(QQuickItem *)> collect = [&](QQuickItem *item) {
+                if (item->objectName() == QLatin1String("webSheet")) {
+                    const QObject *h = item->property("handle").value<QObject *>();
+                    if (h && h->property("sheetId").toString() == webId)
+                        webBody = item;
+                }
+                for (QQuickItem *child : item->childItems())
+                    collect(child);
+            };
+            collect(window->contentItem());
+            return webBody != nullptr;
+        });
+        check(webReady && webBody
+                  && webBody->property("currentUrl").toString()
+                      == QStringLiteral("qrc:///steer/pi-session/index.html"),
+              "RESTORE：门解除——body 换为 WebSheet，描述符 url 作种子起航");
+        check(!call(selfTest, "sheetGated", webId, {}, 1).toBool(),
+              "RESTORE：门解除后不再挂门");
+
+        // 关闭持久化：恢复占位上的「关闭」走产品路径 closeTab 立即落盘——
+        // v1 文件里 web 已摘除、分屏折叠为单组
+        call(selfTest, "closeSheet", webId, {}, 1);
+        pump(100);
+        const QJsonObject persisted = QJsonDocument::fromJson(
+            call(selfTest, "persistedLayoutJson", cid, {}, 1).toString().toUtf8()).object();
+        check(persisted["v"].toInt() == 1
+                  && persisted["root"].toObject()["type"].toString() == QLatin1String("tabs")
+                  && persisted["root"].toObject()["sheets"].toArray().size() == 1
+                  && persisted["root"].toObject()["sheets"].toArray().at(0).toString() == sessionId
+                  && !persisted["sheets"].toObject().contains(webId),
+              "RESTORE：关闭 sheet 立即持久化（web 摘除、分屏折叠为单组）");
+
+        // auto 会话照常关闭（释放运行时，桥注销）
+        call(selfTest, "closeSheet", sessionId, {}, 1);
+        const bool sessClosed = !link || waitUntil([&] {
+            return link->bridgeFor(sessionId.mid(qstrlen("session:"))) == nullptr;
+        }, 5000);
+        check(sessClosed, "RESTORE：auto 会话关闭释放运行时");
+
+        // 归档一个本轮从未打开的容器：persistContainer 必须拒绝投影（无内存态），
+        // 磁盘布局原样保留——N1 回归（曾把真实布局抹成空画布）
+        call(selfTest, "archiveContainer", cid2, {}, 1);
+        pump(100);
+        const QJsonObject persisted2 = QJsonDocument::fromJson(
+            call(selfTest, "persistedLayoutJson", cid2, {}, 1).toString().toUtf8()).object();
+        check(persisted2["v"].toInt() == 1
+                  && persisted2["root"].toObject()["sheets"].toArray().size() == 1
+                  && persisted2["sheets"].toObject().contains(web2Id)
+                  && call(selfTest, "containerCount").toInt() == 1,
+              "RESTORE：归档从未打开的容器——磁盘布局原样保留（不被抹成空画布）");
+
+        // 归档活动容器：registry 置 archived 位、activeContainerId 清空，侧栏清空、
+        // 画布回空态；布局文件保留（归档可逆）
+        call(selfTest, "archiveContainer", cid, {}, 1);
+        pump(200);
+        QJsonObject registry;
+        {
+            QFile regFile(QDir(stateRoot).filePath(QStringLiteral("registry.json")));
+            if (regFile.open(QIODevice::ReadOnly))
+                registry = QJsonDocument::fromJson(regFile.readAll()).object();
+        }
+        const QJsonArray regContainers = registry["containers"].toArray();
+        check(registry["activeContainerId"].toString().isEmpty()
+                  && regContainers.size() == 2
+                  && regContainers.at(0).toObject()["archived"].toBool()
+                  && regContainers.at(1).toObject()["archived"].toBool()
+                  && call(selfTest, "containerCount").toInt() == 0,
+              "RESTORE：归档持久化（registry 置位、侧栏清空）");
+        check(QFileInfo::exists(QDir(stateRoot).filePath(QStringLiteral("layouts/") + cid
+                                                              + QStringLiteral(".json"))),
+              "RESTORE：归档保留布局文件（归档可逆）");
+
+        // 收尾：停后端、清夹具目录，不留进程不留目录
+        if (link) {
+            link->stopBackend();
+            waitUntil([&] { return !link->running(); }, 3000);
+        }
+        QDir(stateRoot).removeRecursively();
+
+        qDebug().noquote() << (s_failures == 0 ? "SELFTEST OK" : "SELFTEST FAILED");
+        return s_failures == 0 ? 0 : 1;
+    }
 
     // ---- 场景注入：1 组 2 页签（对标手测截图）----
     call(selfTest, "setup");
@@ -775,17 +1051,72 @@ int run(QQmlApplicationEngine *engine)
         qputenv("https_proxy", "http://app-preset:8888");
         qputenv("STEER_FIXTURE_BOTH", "from-app");
 
-        // P0. 按需启动：进程未运行时关闭一个从未显示/从未发过命令的会话
-        // sheet，close 不得把后端拉起来（布局移除是同步的，紧跟着关无竞态）
+    // ---- Y. LRU 逐出 × 快照回场：逐出时句柄随 body 一起销毁，回场走内存
+    // 快照路径须补登记——web 页签不落占位（kind 恢复）、auto 会话重建（桥
+    // 重新登记），本会话内从未挂门的页签不因回场误挂门
+    {
+        QString sessCid, sessSheet, webCid, webSheet;
+        for (int i = 0; i < 7; i++) {
+            if (i == 0)
+                call(selfTest, "setupSession");   // 容器 1：auto 会话
+            else
+                call(selfTest, "setupOneWeb");    // 容器 2~7：web
+            if (i == 0) {
+                sessCid = call(selfTest, "activeContainerId").toString();
+                sessSheet = layout(selfTest)["sheets"].toArray().at(0).toString();
+            } else if (i == 1) {
+                webCid = call(selfTest, "activeContainerId").toString();
+                webSheet = layout(selfTest)["sheets"].toArray().at(0).toString();
+            }
+        }
+        // 第 7 个容器入列后，1、2 滑出 parkedOrder（LRU = 4），句柄已销毁
+        const bool evicted = waitUntil([&] {
+            const QJsonArray openArr = QJsonDocument::fromJson(
+                call(selfTest, "openSheetIdsJson").toString().toUtf8()).array();
+            return !openArr.contains(sessSheet) && !openArr.contains(webSheet);
+        });
+        check(evicted, "Y 组夹具：前两个容器已被 LRU 逐出（body 层不再持有）");
+        // 回场 1：web 页签补登记——kind 恢复（不落兜底占位）、未挂门的不误挂
+        call(selfTest, "openContainerById", webCid, {}, 1);
+        const bool webBack = waitUntil([&] {
+            return call(selfTest, "sheetKind", webSheet, {}, 1).toString()
+                == QLatin1String("web");
+        });
+        check(webBack && call(selfTest, "sheetGated", webSheet, {}, 1) == QVariant(false),
+              "LRU 逐出回场：句柄补登记（kind 恢复 web、不落占位），未挂门的页签不误挂门");
+        // 回场 2：auto 会话重建——body 重建即 open，桥重新登记
+        call(selfTest, "openContainerById", sessCid, {}, 1);
+        PiSessionLink *linkY = qobject_cast<PiSessionLink *>(
+            call(selfTest, "piLink").value<QObject *>());
+        const bool sessBack = linkY && waitUntil([&] {
+            return linkY->bridgeFor(sessSheet.mid(qstrlen("session:"))) != nullptr;
+        }, 10000);
+        check(sessBack, "LRU 逐出回场：auto 会话重建（桥重新登记）");
+    }
+
+        // P0. auto 装载即建立会话：PiSessionSheet 在 body 创建时直调 open（幂等），
+        // 不等视图加载。同组补一个 web 页签——新实例化页签自动激活，会话页随即
+        // 退居后台（place=1、shown=false、视图卸载），但会话已在后端建立：
+        // 「不在第一屏也真实 reload」（docs/canvas-persistence.md）。判据取控制
+        // 应答里对 open 的 ok（桩只应答真实收到的 open）
+        QList<QVariantMap> p0Replies;
+        const ScopedConnection p0Guard(QObject::connect(
+            link, &PiSessionLink::controlReply, selfTest,
+            [&p0Replies](const QVariantMap &reply) { p0Replies.append(reply); }));
         call(selfTest, "setupSession");
         const QString sid0 = layout(selfTest)["sheets"].toArray().at(0).toString();
-        call(selfTest, "closeOnlySheet");
-        pump(100);
-        check(!link->running()
-                  && !QJsonDocument::fromJson(
-                          call(selfTest, "openSheetIdsJson").toString().toUtf8())
-                          .array().contains(sid0),
-              "后端未运行时关闭会话 sheet：close 不拉起进程（按需启动）");
+        const QString piSid0 = sid0.startsWith(QLatin1String("session:"))
+                                   ? sid0.mid(qstrlen("session:")) : QString();
+        call(selfTest, "addSheetTo", call(selfTest, "activeNid").toString(), QVariant(), 1);
+        const bool bgEstablished = waitUntil([&] {
+            for (const QVariantMap &m : std::as_const(p0Replies))
+                if (m.value("op").toString() == QLatin1String("open") && m.value("ok").toBool()
+                    && m.value("id").toString() == piSid0)
+                    return true;
+            return false;
+        }, 15000);
+        check(bgEstablished && call(selfTest, "sheetGated", sid0, {}, 1) == QVariant(false),
+              "auto 装载：会话页退居后台仍建立会话（open 应答 ok，且不挂恢复门）");
 
         // P1 夹具：再来一个会话 sheet（上一个已关），等桥登记
         call(selfTest, "setupSession");

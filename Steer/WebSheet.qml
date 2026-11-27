@@ -13,8 +13,11 @@ Item {
     // SheetHost 注入：属性上报协议句柄（docs/sheet-handle-protocol.md）
     required property SheetHandle handle
 
-    // 会话内可变地址；本轮不持久化
-    property string currentUrl: "https://www.qt.io"
+    // 恢复种子（SheetHost 从描述符 params 注入）：装载恢复时从最后地址起航
+    property string initialUrl: ""
+
+    // 会话内可变地址；跨启动经描述符 params.url 持久化（导航时回写）
+    property string currentUrl: initialUrl !== "" ? initialUrl : "https://www.qt.io"
 
     function navigate(target) {
         var t = String(target).trim()
@@ -124,7 +127,11 @@ Item {
             width: parent.width
             height: parent.height - toolbar.height - 2
 
-            onUrlChanged: address.text = String(url)
+            onUrlChanged: {
+                address.text = String(url)
+                // 状态回写：最后导航地址进描述符 params.url（浅合并、随常规写点落盘）
+                ShellStore.updateSheetParams(root.handle.sheetId, { url: String(url) })
+            }
 
             // 属性上报：页面 title 标签 → 页签标题（协议首个示范）。
             // 空标题（加载中/无 <title>）维持上一值——兜底语义归 body，见协议 §4.2

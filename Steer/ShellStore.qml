@@ -4,12 +4,16 @@ import QtQuick
 // 工作台状态与操作：
 //  - 侧栏真实数据来自 C++ 后端 Workspaces（~/.steer 的 registry/projects/layouts）；
 //  - 画布布局是递归的 dock 树（对标 nsh DockAreaLayout）：
-//      { type: "tabs",  nid, sheets: [sheetId...], active } 
+//      { type: "tabs",  nid, sheets: [sheetId...], active }
 //      { type: "split", nid, axis: "h"|"v", sizes: [a, b], children: [node, node] }
 //    页签激活状态存于 activeMap（按 nid），结构变更走不可变克隆 + 整树重赋值；
 //    因而纯激活不重建委托（药丸/页签滑动动画得以保留）。
-//  - 页面实例化：容器内页签栏「+」直接在当前容器实例化；项目行「+」先创建
-//    SessionContainer 再实例化；新建项目对话框写 projects.json（对标 ）。
+//  - 布局实时持久化（docs/canvas-persistence.md）：每容器落盘一份 v1 =
+//    投影树（never 策略滤除 + 空组折叠）+ 该容器 sheet 描述符表（还原合同）+
+//    激活态/缩放。装载时按描述符的 restore 策略裁决形态：auto 重建 body、
+//    manual 挂恢复门（RestoreGateSheet）、never 已在保存侧滤除。
+//  - 页面实例化：容器内页签栏「+」直接在当前容器实例化；项目行「+」先经
+//    Workspaces 铸持久容器再实例化；新建项目对话框写 projects.json（对标 ）。
 //  - 页签拖拽：组内重排、跨组移动、靠 panel 左/右/上/下边缘停靠（四向分屏）。
 QtObject {
     id: store
@@ -46,11 +50,15 @@ QtObject {
     property ListModel projectsModel: ListModel {}
     property ListModel containersModel: ListModel {}
 
-    // cid → { zoom, root: tree }
+    // cid → { zoom, root, sheets: {sheetId → 描述符} }
+    // 描述符 { kind, restore, titleCache, params } 是持久化还原合同（v1），
+    // 唯一来源在容器登记表里，经 descriptorFor 按 sheet 归属查得
     property var layouts: ({})
+    // 恢复门控：装载时按 manual 策略挂上的 sheetId 集合（运行时态，liftGate
+    // 解除、sheet 摘除时消亡；不持久化——策略每次装载重新裁决）
+    property var restoredGates: ({})
 
     // 计数器（本轮创建的对象均不持久化）
-    property int localContainerCounter: 1
     property int nidCounter: 1
 
     readonly property var kindSpecs: ({
@@ -236,51 +244,340 @@ QtObject {
         }
     }
 
+    // ---- sheet 描述符（持久化还原合同，docs/canvas-persistence.md）----
+    // 描述符唯一来源：layouts[cid].sheets[id]；body 经 updateSheetParams 回写
+    // 参数，SheetHost 经此取恢复种子。未装载/未知 id 返回 null
+    function descriptorFor(id) {
+        var cid = sheetContainer[id]
+        var entry = cid !== undefined && cid !== "" ? layouts[cid] : null
+        return entry && entry.sheets ? (entry.sheets[id] || null) : null
+    }
+
+    // 新建 sheet 的描述符登记（描述符表 ≡ 树可达的创建侧半边；摘除侧由
+    // persistContainer 按树可达收集 GC，无需簿记）
+    function addSheetDescriptor(cid, id, kind, title) {
+        var l = Object.assign({}, layouts)
+        var entry = l[cid] || { zoom: "", root: null, sheets: {} }
+        var sheets = Object.assign({}, entry.sheets || {})
+        sheets[id] = {
+            kind: kind,
+            restore: SheetRegistry.spec(kind).restore,
+            titleCache: title,
+            params: {}
+        }
+        entry = Object.assign({}, entry, { sheets: sheets })
+        l[cid] = entry
+        layouts = l
+    }
+
+    // 描述符补齐字段：实例 restore 缺失/非法时落 kind 默认（未登记 kind 的
+    // 兜底 manual 来自 SheetRegistry——不认识的内容物不做 auto 决定）
+    function normalizeDescriptor(d, id) {
+        var kind = d.kind || String(id).split(":")[0]
+        var legal = ["auto", "manual", "never"]
+        var base = kindSpecs[kind] ? kindSpecs[kind].base : String(id).split(":")[0]
+        return {
+            kind: kind,
+            restore: legal.indexOf(d.restore) >= 0 ? d.restore : SheetRegistry.spec(kind).restore,
+            titleCache: d.titleCache || qsTr("%1 · %2").arg(base, String(id).slice(-8)),
+            params: d.params || {}
+        }
+    }
+
+    // 树里有而描述符缺（旧版文件/手改）：kind 从 id 前缀推，策略取 kind 默认
+    function synthesizeDescriptor(id, fallbackTitle) {
+        var kind = String(id).split(":")[0]
+        var base = kindSpecs[kind] ? kindSpecs[kind].base : String(id).split(":")[0]
+        return {
+            kind: kind,
+            restore: SheetRegistry.spec(kind).restore,
+            titleCache: fallbackTitle || qsTr("%1 · %2").arg(base, String(id).slice(-8)),
+            params: {}
+        }
+    }
+
+    // 装载登记（磁盘路径）：描述符 → handle（titleCache 作初值，body 就绪后
+    // 按上报协议覆盖）；manual 恢复挂门（RestoreGateSheet 承载，liftGate
+    // 解除），auto 不挂门、body 直接真装载
+    function registerSheets(cid) {
+        var entry = layouts[cid]
+        var gates = {}
+        walkTree(layout, function(node) {
+            node.sheets.forEach(function(id) {
+                var d = (entry && entry.sheets && entry.sheets[id])
+                    || synthesizeDescriptor(id, "")
+                var spec = SheetRegistry.spec(d.kind)
+                var gl = kindSpecs[d.kind] ? kindSpecs[d.kind].glyph : "file"
+                ensureSheet(id, d.kind, d.titleCache, gl, cid)
+                if (d.restore === "manual" && spec.hosting !== "qml")
+                    gates[id] = true
+            })
+        })
+        restoredGates = Object.assign({}, restoredGates, gates)
+    }
+
+    // 快照回场补登记：LRU 逐出时句柄随 body 一起销毁，回场走内存快照路径，
+    // 常驻层重新收编的 sheet 须补回句柄，否则全部落到兜底句柄（kind=file →
+    // 占位 body、会话不重建、门体不渲染）。只补句柄不新挂门——门挂状态以
+    // restoredGates 条目为准（逐出保留、关闭消亡），已解除的不会误挂
+    function reRegisterSheets(cid) {
+        var entry = layouts[cid]
+        walkTree(layout, function(node) {
+            node.sheets.forEach(function(id) {
+                var d = (entry && entry.sheets && entry.sheets[id])
+                    || synthesizeDescriptor(id, "")
+                var gl = kindSpecs[d.kind] ? kindSpecs[d.kind].glyph : "file"
+                ensureSheet(id, d.kind, d.titleCache, gl, cid)
+            })
+        })
+    }
+
+    // ---- 恢复门控（manual 策略的占位与解除）----
+    function isGated(id) {
+        return restoredGates[id] === true
+    }
+
+    function liftGate(id) {
+        if (restoredGates[id] !== true)
+            return
+        var g = Object.assign({}, restoredGates)
+        delete g[id]
+        restoredGates = g
+    }
+
+    // 恢复占位上的「关闭」：定位 sheet 所在组后走产品路径 closeTab（含立即持久化）
+    function closeSheetById(id) {
+        var found = null
+        walkTree(layout, function(node) {
+            var idx = node.sheets.indexOf(id)
+            if (idx >= 0)
+                found = { nid: node.nid, idx: idx }
+        })
+        if (found)
+            closeTab(found.nid, found.idx)
+    }
+
+    // body → 描述符的状态回写（浅合并）：web 的导航地址等。params 形状归各
+    // kind 自释义；落盘跟随常规写点（标题上报/切容器/退出 flush）
+    function updateSheetParams(id, patch) {
+        var cid = sheetContainer[id]
+        var entry = cid !== undefined && cid !== "" ? layouts[cid] : null
+        if (!entry || !entry.sheets || !entry.sheets[id])
+            return
+        var d = entry.sheets[id]
+        var sheets = Object.assign({}, entry.sheets)
+        sheets[id] = Object.assign({}, d, { params: Object.assign({}, d.params || {}, patch) })
+        layouts = Object.assign({}, layouts, {[cid]: Object.assign({}, entry, { sheets: sheets })})
+    }
+
+    // ---- 实时持久化（docs/canvas-persistence.md）----
+    // 写点矩阵：结构/激活/缩放/标题上报等变更汇入 schedulePersist（250ms 尾沿
+    // 合并，高频信号不至于每帧写盘）；用户明确意图的离散操作（关闭、实例化、
+    // 拖拽落子、切容器）与退出路径走 flushPersist 立即写——崩溃也不能让已关
+    // 页签复活。文件 KB 级，同步写不构成卡顿
+    // 落盘合并器：QtObject 不能直接挂子对象，Timer 以属性承载
+    property Timer persistTimer: Timer {
+        interval: 250
+        onTriggered: ShellStore.persistContainer(ShellStore.activeContainerId)
+    }
+
+    function schedulePersist() {
+        if (activeContainerId !== "")
+            persistTimer.restart()
+    }
+
+    // 退出/关闭前的同步落盘：活动容器立即写（红绿灯走 Main.qml onClosing，
+    // Cmd+Q 与程序性退出走 main.cpp 的 aboutToQuit 直调）；被搁置画布在切走
+    // 时已落盘，这里只需活动画布
+    function flushPersist() {
+        persistTimer.stop()
+        persistContainer(activeContainerId)
+    }
+
+    // 持久化投影：滤 never 策略 + 空组折叠/退化 split 替身（与运行时折叠同
+    // 语义，作用在投影上、不动活树）；描述符按树可达收集（关闭/删除的 GC
+    // 同步发生），titleCache 从活 handle 刷新。落盘经 Workspaces（QSaveFile 原子写）
+    function persistContainer(cid) {
+        if (cid === undefined || cid === "")
+            return
+        var entry = layouts[cid]
+        // 从未装载且非活动的容器没有内存态可投影——此时落盘会把磁盘上真实的
+        // 布局抹成空画布（如归档一个本轮从未打开的容器），必须拒绝
+        if (cid !== activeContainerId && !entry)
+            return
+        var rootTree = (cid === activeContainerId) ? layout : (entry.root || null)
+        // 空画布也要写：root null 的 v1 是合法态——全关后重启不得复活旧布局
+        var projected = rootTree ? projectTree(rootTree) : null
+        var active = {}
+        var sheets = {}
+        walkTree(projected, function(node) {
+            if (node.sheets.length === 0)
+                return
+            if (activeMap[node.nid] !== undefined)
+                active[node.nid] = Math.min(activeMap[node.nid], node.sheets.length - 1)
+            node.sheets.forEach(function(id) {
+                var d = (entry && entry.sheets && entry.sheets[id]) || synthesizeDescriptor(id, "")
+                if (sheetHandles[id])
+                    d = Object.assign({}, d, { titleCache: sheetHandles[id].title })
+                sheets[id] = d
+            })
+        })
+        var zoom = (cid === activeContainerId) ? zoomedNid : (entry ? entry.zoom : "")
+        if (zoom !== "" && (!projected || !nodeByNidIn(projected, zoom)))
+            zoom = ""
+        Workspaces.saveContainerLayout(cid, {
+            v: 1, root: projected, active: active, zoom: zoom, sheets: sheets
+        })
+    }
+
+    // 持久化投影树：滤 never 策略 sheet；空组折叠、单孩退化 split 替身
+    function projectTree(node) {
+        if (node.type === "tabs") {
+            var sheets = []
+            node.sheets.forEach(function(id) {
+                var d = descriptorFor(id)
+                if (!d || d.restore !== "never")
+                    sheets.push(id)
+            })
+            return sheets.length > 0 ? { type: "tabs", nid: node.nid, sheets: sheets } : null
+        }
+        var children = []
+        var sizes = []
+        for (var i = 0; i < node.children.length; i++) {
+            var c = projectTree(node.children[i])
+            if (c) {
+                children.push(c)
+                if (node.sizes && i < node.sizes.length)
+                    sizes.push(node.sizes[i])
+            }
+        }
+        if (children.length === 0)
+            return null
+        if (children.length === 1)
+            return children[0]
+        return { type: "split", nid: node.nid, axis: node.axis, sizes: sizes, children: children }
+    }
+
     // ---- 布局装载/保存 ----
+    // 内存快照：切容器时把活树收进 layouts（搁置画布回场保 body 不重生，与
+    // 磁盘投影互不相干——快照是未投影的活树）
     function saveLayout(cid) {
         var l = Object.assign({}, layouts)
-        l[cid] = { zoom: zoomedNid, root: layout }
+        var prev = l[cid] || {}
+        l[cid] = { zoom: zoomedNid, root: layout, sheets: prev.sheets || {} }
         layouts = l
     }
 
     function loadLayout(cid) {
+        // 1) 本轮内存快照：搁置画布回场（恢复门状态原样保留，已解除的不再挂；
+        // 被 LRU 逐出过的容器在此补登记句柄）
         var entry = layouts[cid]
-        if (!entry) {
-            // 无本地快照：用容器持久化布局（layouts/<cid>.json 的真实 panels）
-            var ci = containerIndexOf(cid)
-            var c = ci >= 0 ? containersModel.get(ci) : null
-            var panels = c && c.panelsJson ? JSON.parse(c.panelsJson) : []
-            if (panels.length > 0) {
-                registerPanels(panels, cid)
-                var active = Math.min(c.layoutActive || 0, panels.length - 1)
-                layout = { type: "tabs", nid: newNid(), sheets: panels, active: active }
-                activeMap = Object.assign({}, activeMap, {[layout.nid]: active})
-                activeNodeNid = layout.nid
-                zoomedNid = ""
-                var l = Object.assign({}, layouts)
-                l[cid] = { zoom: zoomedNid, root: layout }
-                layouts = l
-                return
-            }
-            // 无持久布局：空画布（空态提供实例化入口）
-            layout = null
-            zoomedNid = ""
-            activeNodeNid = ""
+        if (entry) {
+            layout = entry.root ? cloneTree(entry.root) : null
+            zoomedNid = (entry.zoom && nodeByNid(entry.zoom)) ? entry.zoom : ""
+            syncActiveNodeNid()
+            reRegisterSheets(cid)
             return
         }
-        layout = entry.root ? cloneTree(entry.root) : null
-        zoomedNid = (entry.zoom && nodeByNid(entry.zoom)) ? entry.zoom : ""
-        syncActiveNodeNid()
+        // 2) 磁盘 v1：投影树 + 描述符（restore 策略在这里裁决形态）
+        var payload = Workspaces.loadContainerLayout(cid)
+        if (payload && payload.v === 1) {
+            adoptLayout(cid, payload)
+            return
+        }
+        // 3) 旧版扁平 panels（Zu/）：单组重建 + 合成描述符，首次保存即升级 v1
+        var ci = containerIndexOf(cid)
+        var c = ci >= 0 ? containersModel.get(ci) : null
+        var panels = c && c.panelsJson ? JSON.parse(c.panelsJson) : []
+        if (panels.length > 0) {
+            var sheets = {}
+            panels.forEach(function(id) {
+                sheets[id] = synthesizeDescriptor(id, "")
+            })
+            layout = { type: "tabs", nid: newNid(), sheets: panels, active: 0 }
+            var active = {}
+            active[layout.nid] = Math.min(c.layoutActive || 0, panels.length - 1)
+            activeMap = Object.assign({}, activeMap, active)
+            zoomedNid = ""
+            activeNodeNid = layout.nid
+            var l = Object.assign({}, layouts)
+            l[cid] = { zoom: zoomedNid, root: layout, sheets: sheets }
+            layouts = l
+            registerSheets(cid)
+            return
+        }
+        // 4) 无持久布局：空画布（空态提供实例化入口）
+        layout = null
+        zoomedNid = ""
+        activeNodeNid = ""
     }
 
-    // 持久化布局里的真实 panel → sheet（未实现 kind 落到占位页）
-    function registerPanels(panels, cid) {
-        panels.forEach(function(id) {
-            var kind = String(id).split(":")[0]
-            var spec = kindSpecs[kind] || { base: kind, glyph: "file" }
-            var title = qsTr("%1 · %2").arg(spec.base, String(id).slice(-8))
-            ensureSheet(id, kind, title, spec.glyph, cid)
-        })
+    // 磁盘 v1 采用：nid 重铸（不同容器的落盘 nid 可能撞号，重铸顺带消除），
+    // active/zoom 按旧→新映射跟着走；描述符缺的 sheet 当场合成兜底；
+    // 手改/外部工具写出的畸形节点按空节点处理（返回 null），装载不崩
+    function adoptLayout(cid, payload) {
+        var nidMap = {}
+        var sheets = {}
+        // QVariantMap→JS 转换里嵌套的 QVariantList 不是真 Array（Array.isArray
+        // 为 false），但支持 length 与下标——按鸭子类型复制成真数组；字符串
+        // 也有 length，排除掉（手改文件把数组写成串时不拆成单字符伪 sheet）
+        function asArray(v) {
+            if (!v || typeof v === "string" || v.length === undefined)
+                return []
+            var out = []
+            for (var i = 0; i < v.length; i++)
+                out.push(v[i])
+            return out
+        }
+        function adopt(node) {
+            if (!node || typeof node !== "object")
+                return null
+            if (node.type === "tabs") {
+                var fresh = { type: "tabs", nid: newNid(), sheets: asArray(node.sheets) }
+                nidMap[node.nid] = fresh.nid
+                fresh.sheets.forEach(function(id) {
+                    var d = payload.sheets ? payload.sheets[id] : null
+                    sheets[id] = d ? normalizeDescriptor(d, id) : synthesizeDescriptor(id, "")
+                })
+                return fresh
+            }
+            if (node.type !== "split")
+                return null
+            var children = []
+            var sizes = []
+            var src = asArray(node.sizes)
+            var kids = asArray(node.children)
+            for (var i = 0; i < kids.length; i++) {
+                var c = adopt(kids[i])
+                if (c) {
+                    children.push(c)
+                    if (i < src.length)
+                        sizes.push(src[i])
+                }
+            }
+            if (children.length === 0)
+                return null
+            if (children.length === 1)
+                return children[0]
+            return { type: "split", nid: newNid(), axis: node.axis, sizes: sizes, children: children }
+        }
+        var rootTree = adopt(payload.root)
+        var active = {}
+        var srcActive = payload.active || {}
+        for (var oldNid in srcActive) {
+            if (nidMap[oldNid] !== undefined)
+                active[nidMap[oldNid]] = srcActive[oldNid]
+        }
+        var zoom = (payload.zoom && nidMap[payload.zoom] !== undefined) ? nidMap[payload.zoom] : ""
+        layout = rootTree
+        zoomedNid = zoom !== "" && nodeByNid(zoom) ? zoom : ""
+        activeMap = Object.assign({}, activeMap, active)
+        var l = Object.assign({}, layouts)
+        l[cid] = { zoom: zoomedNid, root: layout, sheets: sheets }
+        layouts = l
+        activeNodeNid = ""
+        syncActiveNodeNid()
+        registerSheets(cid)
     }
 
     // 活动节点兜底：根的第一个 tabs 节点
@@ -311,15 +608,60 @@ QtObject {
         if (cid === activeContainerId)
             return
         if (activeContainerId !== "") {
-            saveLayout(activeContainerId)
+            saveLayout(activeContainerId)        // 内存快照（回场保 body）
+            persistContainer(activeContainerId)  // 磁盘投影（切走立即落盘）
             markParked(activeContainerId)
         }
         loadLayout(cid)
         activeContainerId = cid
         var i = containerIndexOf(cid)
-        if (i >= 0)
+        if (i >= 0) {
             containersModel.setProperty(i, "updatedAt", Date.now())
+            // 开合写穿：registry 的 updatedAt 与 activeContainerId 一次写出
+            Workspaces.touchContainer(cid)
+        }
         updateCounts()
+    }
+
+    // ---- 归档容器 ----
+    // registry 置位（C++ 写回），客户端摘列表行/搁置画布/内存布局；
+    // layouts/<cid>.json 保留（归档可逆）。归档的是活动容器 → 切到下一个或空
+    function archiveContainer(cid) {
+        var rec = Workspaces.archiveContainer(cid)
+        if (!rec || rec.error)
+            return
+        // 先落盘再摘内存：归档可逆，取消归档要原样回来，不能丢尾沿变更
+        persistContainer(cid)
+        var i = containerIndexOf(cid)
+        if (i >= 0)
+            containersModel.remove(i)
+        parkedOrder = parkedOrder.filter(function(x) { return x !== cid })
+        var l = Object.assign({}, layouts)
+        delete l[cid]
+        layouts = l
+        if (activeContainerId === cid) {
+            activeContainerId = ""
+            layout = null
+            zoomedNid = ""
+            var next = containersModel.count > 0 ? containersModel.get(0).id : ""
+            if (next !== "")
+                openContainer(next)
+            else
+                Workspaces.setActiveContainer("")
+        }
+        updateCounts()
+        // 门条目清算：容器已归档，其 sheet 的门没有未来（updateCounts 的
+        // syncOpenSheets 会把它们当「逐出」保留条目，这里显式摘掉）
+        var gates = Object.assign({}, restoredGates)
+        var changed = false
+        for (var sid in gates) {
+            if (sheetContainer[sid] === cid) {
+                delete gates[sid]
+                changed = true
+            }
+        }
+        if (changed)
+            restoredGates = gates
     }
 
     // ---- 计数与标题派生 ----
@@ -349,6 +691,7 @@ QtObject {
         }
         dataVersion++
         syncOpenSheets()
+        schedulePersist()
     }
 
     property int dataVersion: 0
@@ -393,6 +736,17 @@ QtObject {
                     sheetHandles = m
                     gone.destroy()
                 }
+                // 门条目只在 sheet 被真正关闭时消亡；LRU 逐出保留——回场时
+                // reRegisterSheets 补回句柄，仍挂的门靠条目原样补回门体，
+                // 已解除的（条目已删）不会误挂
+                var ownCid = String(sheetContainer[cur] || "")
+                var evicted = ownCid !== "" && ownCid !== activeContainerId
+                    && parkedOrder.indexOf(ownCid) < 0
+                if (restoredGates[cur] !== undefined && !evicted) {
+                    var g = Object.assign({}, restoredGates)
+                    delete g[cur]
+                    restoredGates = g
+                }
                 continue
             }
             i++
@@ -417,6 +771,7 @@ QtObject {
     function setActive(nid, idx) {
         activeMap = Object.assign({}, activeMap, {[nid]: idx})
         activeNodeNid = nid
+        schedulePersist()   // 激活态属于布局（随树持久化）
     }
 
     function activateTab(nid, idx) {
@@ -428,6 +783,7 @@ QtObject {
 
     function toggleZoom(nid) {
         zoomedNid = zoomedNid === nid ? "" : nid
+        schedulePersist()
     }
 
     // ---- sheet 操作（结构变更走 mutateTree）----
@@ -454,6 +810,7 @@ QtObject {
             zoomedNid = ""
         syncActiveNodeNid()
         updateCounts()
+        flushPersist()   // 关闭是明确意图：立即落盘，崩溃不留复活
     }
 
     function closeOtherTabs(nid, idx) {
@@ -466,11 +823,12 @@ QtObject {
         })
         setActive(nid, 0)
         updateCounts()
+        flushPersist()
     }
 
     // 铸 sheet id：session 用「session:<uuid>」（uuid 由客户端先铸，是持久身份，
     // 重开应用后靠它找回会话文件——docs/pi-harness-architecture.md §6）；
-    // 其余 kind 沿用「kind:容器-序号」
+    // 其余 kind 沿用「kind:容器-序号」（容器 id 现为持久 id，sheet id 随之稳定）
     function castSheetId(kind, cid) {
         if (kind === "session")
             return "session:" + PiSessionLink.newSessionId()
@@ -502,7 +860,9 @@ QtObject {
         var spec = kindSpecs[kind] || { base: kind, glyph: "file" }
         var id = castSheetId(kind, cid)
         var n = kindCountInContainer(kind, cid)
-        ensureSheet(id, kind, qsTr("%1 %2").arg(spec.base, String(n + 1)), spec.glyph, cid)
+        var title = qsTr("%1 %2").arg(spec.base, String(n + 1))
+        ensureSheet(id, kind, title, spec.glyph, cid)
+        addSheetDescriptor(cid, id, kind, title)
 
         if (!nodeNid || !nodeByNid(nodeNid)) {
             // 无目标节点（空容器）：新 sheet 成为根
@@ -516,6 +876,7 @@ QtObject {
             setActive(nodeNid, nodeByNid(nodeNid).sheets.length - 1)
         }
         updateCounts()
+        flushPersist()   // 实例化是明确意图：立即落盘
     }
 
     // 分隔柄拖完：把最终份额写回树（flex 语义，读取端归一化）
@@ -527,6 +888,7 @@ QtObject {
             if (node)
                 node.sizes = arr.slice()
         })
+        schedulePersist()
     }
 
     // 页签右键「向右拆分」：新 split 组实例化 Web 浏览器
@@ -535,7 +897,9 @@ QtObject {
         var spec = kindSpecs[kind] || { base: kind, glyph: "file" }
         var id = castSheetId(kind, cid)
         var n = kindCountInContainer(kind, cid)
-        ensureSheet(id, kind, qsTr("%1 %2").arg(spec.base, String(n + 1)), spec.glyph, cid)
+        var title = qsTr("%1 %2").arg(spec.base, String(n + 1))
+        ensureSheet(id, kind, title, spec.glyph, cid)
+        addSheetDescriptor(cid, id, kind, title)
         var nn = splitNode(nid, side)
         if (nn) {
             mutateTree(function(t) {
@@ -544,6 +908,7 @@ QtObject {
             setActive(nn, 0)
         }
         updateCounts()
+        flushPersist()
     }
 
     // 把 nid 组沿 side 方向分屏（对齐 Zed PaneGroup::split 的 N 元模型）：
@@ -580,17 +945,21 @@ QtObject {
         return created
     }
 
-    // 项目行「+」菜单：先创建 SessionContainer，再在其中实例化页面
+    // 项目行「+」菜单：先经 C++ 铸持久容器（registry + membership 落盘），
+    // 再在其中实例化页面。「聊天」分组在侧栏里的伪 id 是 "__chats__"，
+    // 落 registry 时回归「membership 缺席即聊天」的约定
     function createContainerWithPage(projectId, kind) {
-        var cid = "local:" + localContainerCounter
-        localContainerCounter++
-
+        var pid = projectId === "__chats__" ? "" : projectId
         var cwd = "~/.steer/__chat__"
         for (var i = 0; i < projectsModel.count; i++) {
             var p = projectsModel.get(i)
-            if (p.id === projectId)
+            if (p.id === pid)
                 cwd = p.path
         }
+        var rec = Workspaces.createContainer(pid, cwd)
+        if (!rec || rec.error)
+            return
+        var cid = rec.id
 
         var spec = kindSpecs[kind] || { base: kind, glyph: "file" }
         var sid = kind === "session"
@@ -599,16 +968,22 @@ QtObject {
         ensureSheet(sid, kind, spec.base, spec.glyph, cid)
 
         containersModel.append({
-            id: cid, projectId: projectId, name: "", title: "",
-            cwd: cwd, branch: "", updatedAt: Date.now(), sheetCount: 1,
-            panelsJson: JSON.stringify([sid]), layoutActive: 0
+            id: cid, projectId: pid, name: "", title: "",
+            cwd: cwd, branch: "", updatedAt: rec.updatedAt || Date.now(), sheetCount: 1,
+            panelsJson: "[]", layoutActive: 0
         })
 
         var l = Object.assign({}, layouts)
-        l[cid] = { zoom: "", root: { type: "tabs", nid: newNid(), sheets: [sid], active: 0 } }
+        var entry = { zoom: "", root: { type: "tabs", nid: newNid(), sheets: [sid], active: 0 }, sheets: {} }
+        entry.sheets[sid] = {
+            kind: kind, restore: SheetRegistry.spec(kind).restore,
+            titleCache: spec.base, params: {}
+        }
+        l[cid] = entry
         layouts = l
 
         openContainer(cid)
+        flushPersist()
     }
 
     // ---- 页签拖拽停靠 ----
@@ -696,5 +1071,6 @@ QtObject {
         }
         zoomedNid = ""
         updateCounts()
+        flushPersist()   // 拖拽落子是明确意图：立即落盘
     }
 }

@@ -51,6 +51,7 @@ body 与 handle 同以 `openSheetsModel` 移除为生命周期终点，同一触
 - 读侧（页签标签、侧栏、拖拽幽灵、未来的窗口标题）只读属性，不解释内容、不按 kind 特判。QML 绑定直读 handle 属性，天然响应变更。
 - 派生量（侧栏容器行的「首个 sheet 标题」）：`SheetHandle.title` 变化回调 `ShellStore.handleTitleChanged` → `updateCounts()` 重算。容器数少，代价可忽略；高频上报的节流是写侧责任（§4.2）。
 - title 是运行时态，不持久化：布局恢复时先落静态初值，body 就绪后经上报自动覆盖。session 未来若要持久标题，权威在后端会话文件，不走本协议。
+  **修订（画布持久化落地）**：持久化另存 `titleCache`（handle 最近值的缓存，随每次布局落盘刷新），恢复时作为 handle 的静态初值——运行时权威仍在 body，上句「不持久化」指的是本协议通道自身不带持久语义。manual 恢复占位的页签因此带真实标题，见 docs/canvas-persistence.md §4。
 
 ## 6. 各 sheet 类型的上报来源
 
