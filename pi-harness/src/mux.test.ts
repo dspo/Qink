@@ -1,0 +1,489 @@
+import { describe, expect, test } from "bun:test";
+import { DEFAULT_SESSION_ID, PROCESS_ROUTE, sessionRoute } from "@steer/pi-contracts";
+import { Mux, type RuntimeFactory, type SessionRuntime } from "./mux";
+
+/** 假 runtime：记录信纸与释放次数，出站原样回声（复用器加前缀后可断言归属） */
+class FakeRuntime implements SessionRuntime {
+  readonly letters: string[] = [];
+  disposedCount = 0;
+  sleepableOverride: boolean | null = null;
+  pending: unknown[] = [];
+
+  constructor(
+    readonly id: string,
+    readonly cwd: string,
+    private readonly out: (line: string) => void,
+  ) {}
+
+  handleLetter(letter: string): void {
+    this.letters.push(letter);
+    this.out(JSON.stringify({ echo: letter }));
+  }
+
+  dispose(): void {
+    this.disposedCount += 1;
+  }
+
+  get sleepable(): boolean {
+    return this.sleepableOverride ?? true;
+  }
+
+  pendingUIRequests(): unknown[] {
+    return this.pending;
+  }
+}
+
+interface Harness {
+  mux: Mux;
+  emitted: string[];
+  runtimes: FakeRuntime[];
+  clock: { value: number };
+  /** 注入的内存读数：readings 非空时按次弹出，否则取 value */
+  memory: { value: number; readings: number[] };
+  quitted: () => number;
+  setFailAttachments: (value: boolean) => void;
+}
+
+function setup(
+  options: { idleSleepMs?: number; exitIdleMs?: number; piVersion?: string; recycleMemoryMB?: number } = {},
+): Harness {
+  const emitted: string[] = [];
+  const runtimes: FakeRuntime[] = [];
+  const clock = { value: 1_000_000 };
+  const memory = { value: 0, readings: [] as number[] };
+  let quits = 0;
+  // 置为 true 时工厂拒绝创建（附着失败路径的测试用）
+  let failAttachments = false;
+  const factory: RuntimeFactory = async (id, cwd, out) => {
+    if (failAttachments) throw new Error("attach exploded");
+    const runtime = new FakeRuntime(id, cwd, out);
+    runtimes.push(runtime);
+    return runtime;
+  };
+  const mux = new Mux({
+    factory,
+    emit: (line) => emitted.push(line),
+    log: () => {},
+    piVersion: options.piVersion ?? "test",
+    idleSleepMs: options.idleSleepMs,
+    exitIdleMs: options.exitIdleMs,
+    recycleMemoryMB: options.recycleMemoryMB,
+    readMemoryMB: () => (memory.readings.length > 0 ? (memory.readings.shift() as number) : memory.value),
+    onQuit: () => {
+      quits += 1;
+    },
+    now: () => clock.value,
+  });
+  return {
+    mux,
+    emitted,
+    runtimes,
+    clock,
+    memory,
+    quitted: () => quits,
+    setFailAttachments: (v: boolean) => (failAttachments = v),
+  };
+}
+
+/** 让 open/重新附着这类异步路径落定 */
+async function settle(): Promise<void> {
+  for (let i = 0; i < 5; i++) await new Promise((resolve) => setTimeout(resolve, 0));
+}
+
+describe("控制面 /process", () => {
+  test("hello 回 SDK 版本与协议版本，带 /process 前缀", () => {
+    const h = setup({ piVersion: "1.5.0" });
+    h.mux.handleLine('/process {"op":"hello"}');
+    expect(h.emitted).toEqual([
+      '/process {"op":"hello","ok":true,"piVersion":"1.5.0","protocolVersion":1}',
+    ]);
+    expect(h.emitted[0].startsWith(PROCESS_ROUTE + " ")).toBe(true);
+  });
+
+  test("open 建立会话，cwd 传给工厂", async () => {
+    const h = setup();
+    h.mux.handleLine('/process {"op":"open","id":"s1","cwd":"/tmp/proj"}');
+    await settle();
+    expect(h.runtimes).toHaveLength(1);
+    expect(h.runtimes[0].cwd).toBe("/tmp/proj");
+    expect(h.emitted).toContain('/process {"op":"open","id":"s1","ok":true}');
+  });
+
+  test("close 立即释放 runtime，会话条目保留供重新附着", async () => {
+    const h = setup();
+    h.mux.handleLine('/process {"op":"open","id":"s1","cwd":"/tmp/proj"}');
+    await settle();
+    h.mux.handleLine('/process {"op":"close","id":"s1"}');
+    await settle();
+    expect(h.runtimes[0].disposedCount).toBe(1);
+    expect(h.mux.liveRuntimeCount).toBe(0);
+    expect(h.mux.entryCount).toBe(1);
+    expect(h.emitted).toContain('/process {"op":"close","id":"s1","ok":true}');
+  });
+
+  test("open 缺 cwd 回失败", async () => {
+    const h = setup();
+    h.mux.handleLine('/process {"op":"open","id":"s1"}');
+    await settle();
+    expect(h.emitted[0]).toBe('/process {"op":"open","id":"s1","ok":false,"error":"open requires id and cwd"}');
+  });
+
+  test("未知控制操作回失败", () => {
+    const h = setup();
+    h.mux.handleLine('/process {"op":"nope"}');
+    expect(h.emitted[0]).toBe('/process {"op":"nope","ok":false,"error":"unknown op"}');
+  });
+});
+
+describe("幂等 open 与未决请求重发", () => {
+  test("对活着的会话再次 open 不重建，只重发未决的界面请求", async () => {
+    const h = setup();
+    h.mux.handleLine('/process {"op":"open","id":"s1","cwd":"/tmp/proj"}');
+    await settle();
+    const pendingRequest = {
+      type: "extension_ui_request",
+      id: "ui-1",
+      method: "select",
+      title: "允许 bash?",
+      options: ["允许一次", "始终允许", "拒绝"],
+    };
+    h.runtimes[0].pending = [pendingRequest];
+    h.mux.handleLine('/process {"op":"open","id":"s1","cwd":"/tmp/other"}');
+    await settle();
+    // 不重建：仍是一个 runtime
+    expect(h.runtimes).toHaveLength(1);
+    // 未决请求按会话路由原样重发
+    expect(h.emitted).toContain(`${sessionRoute("s1")} ${JSON.stringify(pendingRequest)}`);
+    expect(h.emitted).toContain('/process {"op":"open","id":"s1","ok":true}');
+  });
+});
+
+describe("会话路由 /sessions/<id>", () => {
+  test("信纸交给活着 runtime，出站回声带该会话前缀", async () => {
+    const h = setup();
+    h.mux.handleLine('/process {"op":"open","id":"s1","cwd":"/tmp"}');
+    await settle();
+    h.mux.handleLine('/sessions/s1 {"id":"1","type":"get_state"}');
+    expect(h.runtimes[0].letters).toEqual(['{"id":"1","type":"get_state"}']);
+    expect(h.emitted).toContain(`${sessionRoute("s1")} {"echo":"{\\"id\\":\\"1\\",\\"type\\":\\"get_state\\"}"}`);
+  });
+
+  test("两个会话交错出站，前缀各自正确（归属靠输出口身份）", async () => {
+    const h = setup();
+    h.mux.handleLine('/process {"op":"open","id":"a","cwd":"/tmp"}');
+    h.mux.handleLine('/process {"op":"open","id":"b","cwd":"/tmp"}');
+    await settle();
+    h.mux.handleLine('/sessions/a {"id":"1","type":"get_state"}');
+    h.mux.handleLine('/sessions/b {"id":"2","type":"get_state"}');
+    h.mux.handleLine('/sessions/a {"id":"3","type":"abort"}');
+    const echoes = h.emitted.filter((line) => line.includes('"echo"'));
+    expect(echoes).toHaveLength(3);
+    expect(echoes[0].startsWith("/sessions/a ")).toBe(true);
+    expect(echoes[1].startsWith("/sessions/b ")).toBe(true);
+    expect(echoes[2].startsWith("/sessions/a ")).toBe(true);
+    expect(h.runtimes[0].letters).toHaveLength(2);
+    expect(h.runtimes[1].letters).toHaveLength(1);
+  });
+
+  test("从未 open 过的 id：不自动新建，按 Pi 应答形状回失败", async () => {
+    const h = setup();
+    h.mux.handleLine('/sessions/ghost {"id":"7","type":"prompt","message":"hi"}');
+    expect(h.emitted).toEqual([
+      '/sessions/ghost {"id":"7","type":"response","command":"prompt","success":false,"error":"session not opened"}',
+    ]);
+    expect(h.runtimes).toHaveLength(0);
+  });
+
+  test("失败应答：信纸没有 id 时省略 id 字段", () => {
+    const h = setup();
+    h.mux.handleLine('/sessions/ghost {"type":"get_state"}');
+    expect(h.emitted[0]).toBe(
+      '/sessions/ghost {"type":"response","command":"get_state","success":false,"error":"session not opened"}',
+    );
+  });
+
+  test("无前缀落到 default 会话，cwd 取进程工作目录", async () => {
+    const h = setup();
+    h.mux.handleLine('{"id":"9","type":"get_state"}');
+    await settle();
+    expect(h.runtimes).toHaveLength(1);
+    expect(h.runtimes[0].id).toBe(DEFAULT_SESSION_ID);
+    expect(h.runtimes[0].cwd).toBe(process.cwd());
+    expect(h.runtimes[0].letters).toEqual(['{"id":"9","type":"get_state"}']);
+    expect(h.emitted.some((line) => line.startsWith(`${sessionRoute(DEFAULT_SESSION_ID)} {"echo"`))).toBe(true);
+  });
+
+  test("已休眠的会话：命令到达时按同一 id 与 cwd 重新附着", async () => {
+    const h = setup();
+    h.mux.handleLine('/process {"op":"open","id":"s1","cwd":"/tmp/proj"}');
+    await settle();
+    h.mux.handleLine('/process {"op":"close","id":"s1"}');
+    await settle();
+    h.mux.handleLine('/sessions/s1 {"id":"5","type":"get_state"}');
+    await settle();
+    // 第二个 runtime，同一个 id 与 cwd
+    expect(h.runtimes).toHaveLength(2);
+    expect(h.runtimes[1].id).toBe("s1");
+    expect(h.runtimes[1].cwd).toBe("/tmp/proj");
+    expect(h.runtimes[1].letters).toEqual(['{"id":"5","type":"get_state"}']);
+  });
+});
+
+describe("EOF / disposeAll", () => {
+  test("disposeAll 释放全部活着的 runtime", async () => {
+    const h = setup();
+    h.mux.handleLine('/process {"op":"open","id":"a","cwd":"/tmp"}');
+    h.mux.handleLine('/process {"op":"open","id":"b","cwd":"/tmp"}');
+    await settle();
+    await h.mux.disposeAll();
+    expect(h.runtimes[0].disposedCount).toBe(1);
+    expect(h.runtimes[1].disposedCount).toBe(1);
+  });
+});
+
+describe("附着失败时的排队信纸（A4）", () => {
+  test("open 附着失败：全部排队的信纸各回一条失败应答", async () => {
+    const h = setup({ idleSleepMs: 600_000, exitIdleMs: 600_000 });
+    h.setFailAttachments(true);
+    h.mux.handleLine('/process {"op":"open","id":"s9","cwd":"/tmp"}');
+    h.mux.handleLine('/sessions/s9 {"id":"1","type":"get_state"}');
+    h.mux.handleLine('/sessions/s9 {"id":"2","type":"get_commands"}');
+    await settle();
+    const sessionFailures = h.emitted.filter((line) => line.startsWith("/sessions/s9 "));
+    // 每条排队信纸都有自己的失败应答，页面不会挂死
+    expect(sessionFailures).toHaveLength(2);
+    expect(JSON.parse(sessionFailures[0]!.slice("/sessions/s9 ".length))).toMatchObject({
+      id: "1",
+      type: "response",
+      command: "get_state",
+      success: false,
+      error: "session attach failed",
+    });
+    expect(JSON.parse(sessionFailures[1]!.slice("/sessions/s9 ".length))).toMatchObject({
+      id: "2",
+      command: "get_commands",
+      success: false,
+    });
+    // open 本身回失败
+    expect(h.emitted.some((line) => line === '/process {"op":"open","id":"s9","ok":false,"error":"attach exploded"}')).toBe(
+      true,
+    );
+  });
+
+  test("已休眠会话重新附着失败：全部排队的信纸各回一条失败应答", async () => {
+    const h = setup({ idleSleepMs: 600_000, exitIdleMs: 600_000 });
+    h.mux.handleLine('/process {"op":"open","id":"s1","cwd":"/tmp"}');
+    await settle();
+    h.mux.handleLine('/process {"op":"close","id":"s1"}');
+    await settle();
+    h.setFailAttachments(true);
+    h.mux.handleLine('/sessions/s1 {"id":"1","type":"get_state"}');
+    h.mux.handleLine('/sessions/s1 {"id":"2","type":"abort"}');
+    await settle();
+    const sessionFailures = h.emitted.filter((line) => line.startsWith("/sessions/s1 "));
+    expect(sessionFailures).toHaveLength(2);
+    expect(JSON.parse(sessionFailures[0]!.slice("/sessions/s1 ".length))).toMatchObject({
+      id: "1",
+      command: "get_state",
+      success: false,
+      error: "session reattach failed",
+    });
+    expect(JSON.parse(sessionFailures[1]!.slice("/sessions/s1 ".length))).toMatchObject({
+      id: "2",
+      command: "abort",
+      success: false,
+    });
+  });
+});
+
+describe("休眠会话的 open 更新 cwd（A6）", () => {
+  test("对已休眠会话 open 新 cwd 之后，命令驱动的重新附着按新目录", async () => {
+    const h = setup({ idleSleepMs: 600_000, exitIdleMs: 600_000 });
+    h.mux.handleLine('/process {"op":"open","id":"s1","cwd":"/tmp/old"}');
+    await settle();
+    expect(h.runtimes[0]!.cwd).toBe("/tmp/old");
+    h.mux.handleLine('/process {"op":"close","id":"s1"}');
+    await settle();
+    // open 新 cwd：休眠条目重建，按新目录
+    h.mux.handleLine('/process {"op":"open","id":"s1","cwd":"/tmp/new"}');
+    await settle();
+    expect(h.runtimes).toHaveLength(2);
+    expect(h.runtimes[1]!.cwd).toBe("/tmp/new");
+    h.mux.handleLine('/process {"op":"close","id":"s1"}');
+    await settle();
+    // 关键：纯命令驱动的重新附着用 open 更新过的表项 cwd
+    h.mux.handleLine('/sessions/s1 {"id":"1","type":"get_state"}');
+    await settle();
+    expect(h.runtimes).toHaveLength(3);
+    expect(h.runtimes[2]!.cwd).toBe("/tmp/new");
+  });
+});
+
+describe("休眠与退出计时（注入时钟，不真等）", () => {
+  test("空闲满 idleSleepMs 且可休眠才释放", async () => {
+    const h = setup({ idleSleepMs: 45_000, exitIdleMs: 600_000 });
+    h.mux.handleLine('/process {"op":"open","id":"s1","cwd":"/tmp"}');
+    await settle();
+    const runtime = h.runtimes[0];
+
+    h.clock.value += 44_999;
+    h.mux.tick();
+    expect(runtime.disposedCount).toBe(0);
+
+    h.clock.value += 1;
+    h.mux.tick();
+    expect(runtime.disposedCount).toBe(1);
+  });
+
+  test("有 turn 在跑（不可休眠）时不释放", async () => {
+    const h = setup({ idleSleepMs: 45_000, exitIdleMs: 600_000 });
+    h.mux.handleLine('/process {"op":"open","id":"s1","cwd":"/tmp"}');
+    await settle();
+    h.runtimes[0].sleepableOverride = false; // turn 在跑
+    h.clock.value += 45_000;
+    h.mux.tick();
+    expect(h.runtimes[0].disposedCount).toBe(0);
+    h.runtimes[0].sleepableOverride = true; // turn 结束
+    h.clock.value += 1;
+    h.mux.tick();
+    expect(h.runtimes[0].disposedCount).toBe(1);
+  });
+
+  test("没有活 runtime 满 exitIdleMs 才退出；活着期间重置计时", async () => {
+    // 休眠时长拉大到 600s，让本测试只盯退出计时
+    const h = setup({ idleSleepMs: 600_000, exitIdleMs: 60_000 });
+    h.mux.handleLine('/process {"op":"open","id":"s1","cwd":"/tmp"}');
+    await settle();
+    // 活着：不断重置
+    h.clock.value += 59_000;
+    h.mux.tick();
+    expect(h.quitted()).toBe(0);
+    expect(h.runtimes[0]!.disposedCount).toBe(0);
+    // close 之后从表变空的时刻重新计 60 秒
+    h.clock.value += 1_000;
+    h.mux.handleLine('/process {"op":"close","id":"s1"}');
+    await settle();
+    h.mux.tick();
+    expect(h.quitted()).toBe(0);
+    h.clock.value += 59_999;
+    h.mux.tick();
+    expect(h.quitted()).toBe(0);
+    h.clock.value += 1;
+    h.mux.tick();
+    expect(h.quitted()).toBe(1);
+  });
+});
+
+describe("环境变量覆盖（STEER_PI_RECYCLE_MB）", () => {
+  test("不传构造参数时读环境变量", async () => {
+    const previous = process.env.STEER_PI_RECYCLE_MB;
+    process.env.STEER_PI_RECYCLE_MB = "50";
+    try {
+      const h = setup({ idleSleepMs: 600_000, exitIdleMs: 600_000 });
+      h.mux.handleLine('/process {"op":"open","id":"s1","cwd":"/tmp"}');
+      await settle();
+      h.memory.value = 60; // MB，超过 50
+      h.mux.tick();
+      expect(h.quitted()).toBe(1);
+      expect(h.runtimes[0]!.disposedCount).toBe(1);
+    } finally {
+      if (previous === undefined) delete process.env.STEER_PI_RECYCLE_MB;
+      else process.env.STEER_PI_RECYCLE_MB = previous;
+    }
+  });
+});
+
+describe("进程回收（内存超阈值，§3.1 的兜底）", () => {
+  test("未超阈值：不休眠也不退出", async () => {
+    const h = setup({ idleSleepMs: 600_000, exitIdleMs: 600_000 });
+    h.mux.handleLine('/process {"op":"open","id":"s1","cwd":"/tmp"}');
+    await settle();
+    h.memory.value = 100;
+    h.mux.tick();
+    expect(h.quitted()).toBe(0);
+    expect(h.runtimes[0]!.disposedCount).toBe(0);
+    expect(h.mux.liveRuntimeCount).toBe(1);
+  });
+
+  test("超阈值但有 turn 在跑：不退出，空闲边界后再回收", async () => {
+    const h = setup({ idleSleepMs: 600_000, exitIdleMs: 600_000 });
+    h.mux.handleLine('/process {"op":"open","id":"s1","cwd":"/tmp"}');
+    await settle();
+    h.runtimes[0]!.sleepableOverride = false; // turn 在跑
+    h.memory.value = 600;
+    h.mux.tick();
+    expect(h.quitted()).toBe(0);
+    expect(h.runtimes[0]!.disposedCount).toBe(0);
+    // turn 结束：先休眠，再读一次内存（仍 600），退出
+    h.runtimes[0]!.sleepableOverride = true;
+    h.mux.tick();
+    expect(h.runtimes[0]!.disposedCount).toBe(1);
+    expect(h.quitted()).toBe(1);
+  });
+
+  test("超阈值但有待应答的界面请求：不退出，应答清空后再回收", async () => {
+    const h = setup({ idleSleepMs: 600_000, exitIdleMs: 600_000 });
+    h.mux.handleLine('/process {"op":"open","id":"s1","cwd":"/tmp"}');
+    await settle();
+    h.runtimes[0]!.pending = [{ type: "extension_ui_request", id: "ui-1", method: "select" }];
+    h.memory.value = 600;
+    h.mux.tick();
+    // sleepable 为真也不行：有待应答请求就不算空闲边界
+    expect(h.quitted()).toBe(0);
+    expect(h.runtimes[0]!.disposedCount).toBe(0);
+    h.runtimes[0]!.pending = [];
+    h.mux.tick();
+    expect(h.runtimes[0]!.disposedCount).toBe(1);
+    expect(h.quitted()).toBe(1);
+  });
+
+  test("超阈值且全部空闲：先休眠全部会话再退出", async () => {
+    const h = setup({ idleSleepMs: 600_000, exitIdleMs: 600_000 });
+    h.mux.handleLine('/process {"op":"open","id":"a","cwd":"/tmp"}');
+    h.mux.handleLine('/process {"op":"open","id":"b","cwd":"/tmp"}');
+    await settle();
+    h.memory.value = 600;
+    h.mux.tick();
+    expect(h.runtimes[0]!.disposedCount).toBe(1);
+    expect(h.runtimes[1]!.disposedCount).toBe(1);
+    expect(h.quitted()).toBe(1);
+    expect(h.mux.liveRuntimeCount).toBe(0);
+  });
+
+  test("休眠后内存回落到阈值以下：休眠但不退出", async () => {
+    const h = setup({ idleSleepMs: 600_000, exitIdleMs: 600_000 });
+    h.mux.handleLine('/process {"op":"open","id":"s1","cwd":"/tmp"}');
+    await settle();
+    // 第一次读 600（超阈值），休眠后的第二次读 100（回落）
+    h.memory.readings = [600, 100];
+    h.mux.tick();
+    expect(h.runtimes[0]!.disposedCount).toBe(1);
+    expect(h.quitted()).toBe(0);
+    expect(h.mux.entryCount).toBe(1); // 条目保留，命令到达可重新附着
+  });
+});
+
+describe("环境变量覆盖（STEER_PI_IDLE_MS / STEER_PI_EXIT_MS）", () => {
+  test("不传构造参数时读环境变量", async () => {
+    const previousIdle = process.env.STEER_PI_IDLE_MS;
+    const previousExit = process.env.STEER_PI_EXIT_MS;
+    process.env.STEER_PI_IDLE_MS = "50";
+    process.env.STEER_PI_EXIT_MS = "80";
+    try {
+      const h = setup();
+      h.mux.handleLine('/process {"op":"open","id":"s1","cwd":"/tmp"}');
+      await settle();
+      h.clock.value += 50;
+      h.mux.tick();
+      expect(h.runtimes[0].disposedCount).toBe(1);
+      h.clock.value += 80;
+      h.mux.tick();
+      expect(h.quitted()).toBe(1);
+    } finally {
+      if (previousIdle === undefined) delete process.env.STEER_PI_IDLE_MS;
+      else process.env.STEER_PI_IDLE_MS = previousIdle;
+      if (previousExit === undefined) delete process.env.STEER_PI_EXIT_MS;
+      else process.env.STEER_PI_EXIT_MS = previousExit;
+    }
+  });
+});

@@ -1,0 +1,150 @@
+/**
+ * 真实 runtime 的冒烟测试：经子进程驱动入口（src/main.ts），隔离 HOME 与
+ * agent 目录，不调任何模型。依次 hello、open（临时 cwd）、get_state、
+ * get_commands、get_entries、get_available_thinking_levels，然后 EOF，
+ * 断言退出码 0 与各应答形状。
+ *
+ * 入站是顺序处理的：open 的 attaching 期间到达的信纸在复用器里排队，
+ * 附着完成后按序处理，所以出站顺序确定，可以一次性收集后断言。
+ */
+
+import { expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { VERSION } from "@earendil-works/pi-coding-agent";
+import { PROCESS_ROUTE, sessionRoute } from "@steer/pi-contracts";
+
+const ENTRY = join(import.meta.dir, "..", "src", "main.ts");
+const SESSION_ID = "smoke-session";
+
+interface SmokeRun {
+  exitCode: number | null;
+  stdoutLines: string[];
+  stderrText: string;
+}
+
+async function runSmoke(): Promise<SmokeRun> {
+  const home = mkdtempSync(join(tmpdir(), "pi-harness-home-"));
+  const agentDir = join(home, ".pi", "agent");
+  mkdirSync(agentDir, { recursive: true });
+  const cwd = mkdtempSync(join(tmpdir(), "pi-harness-cwd-"));
+  const proc = Bun.spawn([process.execPath, ENTRY], {
+    stdin: "pipe",
+    stdout: "pipe",
+    stderr: "pipe",
+    env: {
+      ...process.env,
+      HOME: home,
+      PI_CODING_AGENT_DIR: agentDir,
+      // 计时拉长，避免冒烟过程中休眠/退出计时干扰
+      STEER_PI_IDLE_MS: "120000",
+      STEER_PI_EXIT_MS: "120000",
+    },
+  });
+
+  const stdoutTextPromise = new Response(proc.stdout).text();
+  const send = (line: string): void => {
+    proc.stdin.write(line + "\n");
+  };
+  const letter = (payload: unknown): string => JSON.stringify(payload);
+  const route = sessionRoute(SESSION_ID);
+
+  send(`${PROCESS_ROUTE} ${letter({ op: "hello" })}`);
+  send(`${PROCESS_ROUTE} ${letter({ op: "open", id: SESSION_ID, cwd })}`);
+  send(`${route} ${letter({ id: "1", type: "get_state" })}`);
+  send(`${route} not-json-at-all`);
+  send(`${route} ${letter({ id: "2", type: "get_commands" })}`);
+  send(`${route} ${letter({ id: "3", type: "get_entries" })}`);
+  send(`${route} ${letter({ id: "4", type: "get_available_thinking_levels" })}`);
+  send(`${route} ${letter({ id: "5", type: "export_html" })}`);
+  // EOF：子进程应释放会话、冲刷 stdout、以退出码 0 退出
+  proc.stdin.end();
+
+  const exitCode = await proc.exited;
+  const stderrText = await new Response(proc.stderr).text();
+  const stdoutLines = (await stdoutTextPromise)
+    .split("\n")
+    .filter((line) => line.length > 0);
+
+  rmSync(home, { recursive: true, force: true });
+  rmSync(cwd, { recursive: true, force: true });
+  return { exitCode, stdoutLines, stderrText };
+}
+
+test("真实 runtime 冒烟：hello → open → 状态/命令/条目/档位 → EOF 退出码 0", async () => {
+  const run = await runSmoke();
+
+  expect(run.exitCode).toBe(0);
+  expect(run.stdoutLines.length).toBeGreaterThanOrEqual(7);
+
+  // 控制应答都带 /process 前缀，会话应答都带 /sessions/<id> 前缀
+  const route = sessionRoute(SESSION_ID);
+  const processLines = run.stdoutLines.filter((line) => line.startsWith(PROCESS_ROUTE + " "));
+  const sessionLines = run.stdoutLines.filter((line) => line.startsWith(route + " "));
+  expect(processLines).toHaveLength(2);
+  expect(sessionLines).toHaveLength(6);
+  expect(run.stdoutLines.every((line) => line.startsWith(PROCESS_ROUTE + " ") || line.startsWith(route + " "))).toBe(
+    true,
+  );
+
+  // 1. hello：SDK 版本与协议版本
+  const hello = JSON.parse(processLines[0]!.slice(PROCESS_ROUTE.length + 1)) as Record<string, unknown>;
+  expect(hello).toMatchObject({ op: "hello", ok: true, protocolVersion: 1 });
+  expect(hello.piVersion).toBe(VERSION);
+
+  // 2. open
+  const open = JSON.parse(processLines[1]!.slice(PROCESS_ROUTE.length + 1)) as Record<string, unknown>;
+  expect(open).toMatchObject({ op: "open", id: SESSION_ID, ok: true });
+
+  // 3-8. 会话应答按序（同一路由 FIFO）
+  const prefixLength = route.length + 1;
+  const responses = sessionLines.map((line) => JSON.parse(line.slice(prefixLength)) as Record<string, unknown>);
+
+  // get_state
+  const state = responses[0]!;
+  expect(state).toMatchObject({ id: "1", type: "response", command: "get_state", success: true });
+  const stateData = state.data as Record<string, unknown>;
+  expect(stateData.sessionId).toBe(SESSION_ID);
+  expect(stateData.isStreaming).toBe(false);
+  expect(stateData.isCompacting).toBe(false);
+  expect(typeof stateData.thinkingLevel).toBe("string");
+  expect(stateData.messageCount).toBe(0);
+  expect(stateData.pendingMessageCount).toBe(0);
+  // sessionFile 是计划路径（get_state 里就有）；1.5.0 建会话时只建
+  // sessions/<project> 目录，文件要等首条消息才落盘（见验收 A7 的实测）
+  expect(typeof stateData.sessionFile === "string" || stateData.sessionFile === undefined).toBe(true);
+
+  // 非法 JSON 行：command "parse"，无 id
+  const parseFailure = responses[1]!;
+  expect(parseFailure).toMatchObject({ type: "response", command: "parse", success: false });
+  expect(typeof parseFailure.error).toBe("string");
+  expect("id" in parseFailure).toBe(false);
+
+  // get_commands
+  const commands = responses[2]!;
+  expect(commands).toMatchObject({ id: "2", type: "response", command: "get_commands", success: true });
+  expect(Array.isArray((commands.data as { commands: unknown[] }).commands)).toBe(true);
+
+  // get_entries
+  const entries = responses[3]!;
+  expect(entries).toMatchObject({ id: "3", type: "response", command: "get_entries", success: true });
+  const entriesData = entries.data as { entries: unknown[]; leafId: unknown };
+  expect(Array.isArray(entriesData.entries)).toBe(true);
+  expect(entriesData.leafId === null || typeof entriesData.leafId === "string").toBe(true);
+
+  // get_available_thinking_levels
+  const levels = responses[4]!;
+  expect(levels).toMatchObject({ id: "4", type: "response", command: "get_available_thinking_levels", success: true });
+  const levelsData = levels.data as { levels: unknown[] };
+  expect(Array.isArray(levelsData.levels)).toBe(true);
+  expect(levelsData.levels.length).toBeGreaterThan(0);
+  expect(levelsData.levels.every((level) => typeof level === "string")).toBe(true);
+
+  // 未实现命令回失败应答
+  const notImplemented = responses[5]!;
+  expect(notImplemented).toMatchObject({ id: "5", type: "response", command: "export_html", success: false });
+
+  // EOF 收尾打了日志（日志只在 stderr）
+  expect(run.stderrText).toContain("stdin EOF");
+}, 120_000);

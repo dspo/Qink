@@ -1,0 +1,81 @@
+/**
+ * 编译产物的冒烟脚本：驱动 dist/pi-harness，隔离 HOME 与 agent 目录，
+ * 不调模型。断言 hello 的 piVersion 等于锁定的 SDK 版本、stdin EOF 后
+ * 以退出码 0 退出。
+ *
+ * 用法：先 `bun run build`，再 `bun run smoke:dist`。
+ */
+
+import { spawn } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { PI_SDK_VERSION } from "../src/version";
+
+const distBinary = join(fileURLToPath(new URL("..", import.meta.url)), "dist", "pi-harness");
+
+const home = mkdtempSync(join(tmpdir(), "pi-harness-dist-smoke-"));
+const agentDir = join(home, ".pi", "agent");
+
+const proc = spawn(distBinary, [], {
+  stdio: ["pipe", "pipe", "pipe"],
+  env: {
+    ...process.env,
+    HOME: home,
+    PI_CODING_AGENT_DIR: agentDir,
+    STEER_PI_IDLE_MS: "120000",
+    STEER_PI_EXIT_MS: "120000",
+  },
+});
+
+let stdout = "";
+proc.stdout.on("data", (chunk: Buffer) => {
+  stdout += chunk.toString("utf8");
+});
+let stderr = "";
+proc.stderr.on("data", (chunk: Buffer) => {
+  stderr += chunk.toString("utf8");
+});
+
+let failures = 0;
+const expect = (condition: boolean, message: string): void => {
+  if (condition) {
+    console.error(`[smoke:dist] ok: ${message}`);
+  } else {
+    failures += 1;
+    console.error(`[smoke:dist] FAIL: ${message}`);
+  }
+};
+
+proc.stdin.write('/process {"op":"hello"}\n');
+proc.stdin.write('/sessions/never-opened {"id":"9","type":"get_state"}\n');
+proc.stdin.end();
+
+const code = await new Promise<number | null>((resolve) => proc.once("exit", resolve));
+
+const lines = stdout.split("\n").filter((line) => line.length > 0);
+expect(lines.length === 2, `stdout 恰好两行（实际 ${lines.length} 行）`);
+expect(lines[0]?.startsWith("/process "), "hello 应答带 /process 前缀");
+let hello: Record<string, unknown> = {};
+try {
+  hello = JSON.parse(lines[0]?.slice("/process ".length) ?? "") as Record<string, unknown>;
+} catch {
+  // 解析失败走下面的断言
+}
+expect(hello.op === "hello" && hello.ok === true, "hello ok:true");
+expect(hello.piVersion === PI_SDK_VERSION, `piVersion === ${PI_SDK_VERSION}（实际 ${String(hello.piVersion)}）`);
+expect(hello.protocolVersion === 1, "protocolVersion === 1");
+expect(
+  lines[1] === '/sessions/never-opened {"id":"9","type":"response","command":"get_state","success":false,"error":"session not opened"}',
+  "未打开的会话回失败应答",
+);
+expect(code === 0, `退出码 0（实际 ${String(code)}）`);
+expect(stderr.includes("stdin EOF"), "EOF 收尾日志在 stderr");
+
+rmSync(home, { recursive: true, force: true });
+if (failures > 0) {
+  console.error(`[smoke:dist] ${failures} 项失败`);
+  process.exit(1);
+}
+console.error("[smoke:dist] 全部通过");

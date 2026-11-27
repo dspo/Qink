@@ -16,3 +16,8 @@ CMakeLists.txt.user.*
 # Logs / crash reports
 *.log
 crash-reports/
+
+# Bun / TypeScript 工作区
+node_modules/
+pi-harness/dist/
+pi-app/dist/
