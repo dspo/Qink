@@ -62,6 +62,8 @@ Item {
     // 拖拽幽灵（页签形状，144pt；光标走 dragPos 真实属性，逐帧刷新）
     Rectangle {
         id: ghost
+        readonly property SheetHandle ghostHandle: ShellStore.handleFor(
+            overlay.canvasRef.drag ? overlay.canvasRef.drag.sheetId : "")
         visible: overlay.canvasRef.drag != null
         width: 144
         height: 26
@@ -79,16 +81,34 @@ Item {
             leftPadding: 9
             rightPadding: 9
 
-            Glyph {
+            // 图标槽：与页签同款（favicon 真彩 Image / 线描 Glyph 同位叠放）
+            Item {
+                width: 12
+                height: 12
                 anchors.verticalCenter: parent.verticalCenter
-                name: ShellStore.sheetInfo(overlay.canvasRef.drag ? overlay.canvasRef.drag.sheetId : "").glyph
-                size: 12
-                tint: Theme.foreground
+
+                Image {
+                    anchors.fill: parent
+                    visible: ghost.ghostHandle.icon !== ""
+                    source: ghost.ghostHandle.icon
+                    sourceSize: Qt.size(12, 12)
+                    fillMode: Image.PreserveAspectFit
+                    asynchronous: true
+                    Accessible.ignored: true
+                }
+
+                Glyph {
+                    anchors.centerIn: parent
+                    visible: ghost.ghostHandle.icon === ""
+                    name: ghost.ghostHandle.glyph
+                    size: 12
+                    tint: Theme.foreground
+                }
             }
             Text {
                 anchors.verticalCenter: parent.verticalCenter
                 width: 110
-                text: ShellStore.sheetInfo(overlay.canvasRef.drag ? overlay.canvasRef.drag.sheetId : "").title
+                text: ghost.ghostHandle.title
                 font.pixelSize: 13
                 font.weight: Font.Medium
                 color: Theme.foreground

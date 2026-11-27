@@ -29,7 +29,10 @@ Item {
         ShellStore.createContainerWithPage("", "session")
     }
 
-    function sheetKind(sheetId) { return ShellStore.sheetInfo(sheetId).kind }
+    function sheetKind(sheetId) { return ShellStore.handleFor(sheetId).kind }
+    // 属性上报协议读侧探针：sheet 当前标题与图标（W 组用）
+    function sheetTitle(sheetId) { return ShellStore.handleFor(sheetId).title }
+    function sheetIcon(sheetId) { return ShellStore.handleFor(sheetId).icon }
     function piLink() { return PiSessionLink }
 
     // open 失败通知路径的夹具：对 id「fail-xyz」的桥（桩对该 id 的 open 故意回

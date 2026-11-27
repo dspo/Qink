@@ -17,6 +17,8 @@ Item {
     required property string sheetId
     // 是否正被显示（投影 place === 0）：false 时卸载视图
     property bool shown: true
+    // 属性上报协议句柄（docs/sheet-handle-protocol.md）；会话名上报待接桥层元数据
+    required property SheetHandle handle
 
     readonly property string sessionId: sheetId.startsWith("session:") ? sheetId.substring(8) : sheetId
     // 会话 cwd：取所属容器的 cwd（~ 由 PiSessionLink 展开），拿不到容器时回退

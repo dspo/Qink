@@ -18,9 +18,9 @@ Item {
             required property string sheetId
 
             readonly property var proj: host.canvas.projectionFor(frame.sheetId)
-            readonly property var info: ShellStore.sheetInfo(frame.sheetId)
-            // 承载方式由注册表按 kind 给出（qml / web / web-app）
-            readonly property string hosting: SheetRegistry.spec(info.kind).hosting
+            // 运行时表现句柄（属性上报协议），注入给 body；承载方式由注册表按 kind 给出
+            readonly property SheetHandle handle: ShellStore.handleFor(frame.sheetId)
+            readonly property string hosting: SheetRegistry.spec(handle.kind).hosting
             readonly property bool heavy: hosting === "web" || hosting === "web-app"
 
             // ---- 换页签滑动 ----
@@ -94,7 +94,9 @@ Item {
 
             Component {
                 id: webC
-                WebSheet {}
+                WebSheet {
+                    handle: frame.handle
+                }
             }
 
             // 对话（Pi 会话）：sheetId 与是否正被显示由宿主注入；cwd 由
@@ -104,6 +106,7 @@ Item {
                 PiSessionSheet {
                     sheetId: frame.sheetId
                     shown: frame.proj.shown
+                    handle: frame.handle
                 }
             }
 
@@ -111,6 +114,7 @@ Item {
                 id: placeholderC
                 PlaceholderSheet {
                     sheetId: frame.sheetId
+                    handle: frame.handle
                 }
             }
         }

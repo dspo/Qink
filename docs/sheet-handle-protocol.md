@@ -1,0 +1,85 @@
+# Sheet 属性上报协议（SheetHandle）
+
+## 1. 一句话
+
+页签上展示的表现元数据（当前只有标题）不归页签猜、也不归 store 按 kind 特判，而是每种 sheet 的 body 向自己的运行时句柄对象（`SheetHandle`）写属性，读侧只读不解释——谁承载内容，谁定义自己的标题。
+
+## 2. 架构与依赖方向
+
+```mermaid
+flowchart LR
+    subgraph Writers["写侧：各 sheet 的 body"]
+        Web["WebSheet（title 标签）"]
+        Term["TerminalSheet（cwd / OSC 序列，未实现）"]
+        Session["PiSessionSheet（桥层元数据，未接入）"]
+        Qml["QML 原生 body（Binding / onXChanged）"]
+    end
+    H["SheetHandle：每 sheet 一个<br/>ShellStore 所有，SheetHost 注入"]
+    UI["读侧：TabGroup 页签标签、侧栏容器派生标题、CanvasDragOverlay 拖拽幽灵"]
+    Web --> H
+    Term --> H
+    Session --> H
+    Qml --> H
+    H --> UI
+```
+
+- 依赖单向：body → handle → 读侧。没有 UI-to-UI 依赖，也没有按 hosting 类型内建标题规则的特判；连 sheet 的承载方式（原生 QML 还是 WebEngine）都不影响页签侧协议。
+- `SheetHandle` 是 QtObject（`Steer/SheetHandle.qml`），字段：`sheetId`、`kind`、`title`、`glyph`、`icon`（图像 URL）；`busy` / `badge` 是预留扩展位（状态通道，定案见 §8）。
+- 曾经的方案（页签经 `ShellStore.sheetInfo()` 取 ListModel 条目）废弃：`ListModel.get()` 返回的对象【文档】明确「不保证保持有效，不该用于属性绑定或跨修改存储」，标题一旦动态化该路径即失效。现在唯一注册表是 `ShellStore.sheetHandles`（id → handle），`handleFor(id)` 供宿主与读侧查表。
+
+## 3. 所有权与生命周期
+
+| 环节 | 约定 |
+|---|---|
+| 创建 | `ShellStore.ensureSheet` 创建 handle 并登记（初始 title/glyph 来自 kindSpecs 的静态串，即实例化时的「Web 浏览器 1」） |
+| 注入 | `SheetHost` 把 handle 注入给每个 body（与 sheetId/shown 同款注入惯例），body 写自己的 handle，不查表 |
+| 销毁 | sheet 被关闭或被 LRU 逐出（`syncOpenSheets` 移出 `openSheetsModel`）时销毁 |
+| 未知 id | `ShellStore.handleFor(id)` 对未登记 id 返回共享兜底句柄（空标题、file 字形），不抛错、不按需创建 |
+
+body 与 handle 同以 `openSheetsModel` 移除为生命周期终点，同一触发点销毁，不存在「body 向已销毁 handle 写」的悬挂窗口。
+
+## 4. 写侧规则（协议约定）
+
+1. **last-writer-wins**：`handle.title` 是普通最后写入属性。仲裁优先级（如 shell 重置标题 vs 程序设置标题）是 body 内部策略，不进协议。
+2. **语义分散**：标题来源的选择、空值兜底、上报节流，由各 body 自行负责。web 空 title 维持上一值；未来终端 OSC 标题与 host 侧 cwd 的优先级由终端 body 定。
+3. **卫生集中**：剥离控制字符（U+0000–U+001F、U+007F）、去首尾空白、超长截断（>200 字符）在 `SheetHandle` 写入口统一完成。清理是共性（任何 body 都不该把控制字符写进页签），语义是个性（什么算好标题各 body 自知）。
+4. **输出流通道**：PTY 承载物（集成终端、TUI agent）借输出流设置标题——OSC 0/2 转义序列，`printf '\e]2;…\a'` 即此，iTerm 同款机制。终端 body 从流中解析后上报。PTY 里没有结构化通道，把运行状态拼进 title 是合理用法，handle 照单全收。
+5. **结构化状态走兄弟字段**：body 有结构化通道时（如桥层），状态语义（running / 未读 / 退出码）应上报到预留字段，由页签画成角标/图标而非塞进标题串。兄弟字段是增强通道，不是强制约束。
+
+## 5. 读侧规则
+
+- 读侧（页签标签、侧栏、拖拽幽灵、未来的窗口标题）只读属性，不解释内容、不按 kind 特判。QML 绑定直读 handle 属性，天然响应变更。
+- 派生量（侧栏容器行的「首个 sheet 标题」）：`SheetHandle.title` 变化回调 `ShellStore.handleTitleChanged` → `updateCounts()` 重算。容器数少，代价可忽略；高频上报的节流是写侧责任（§4.2）。
+- title 是运行时态，不持久化：布局恢复时先落静态初值，body 就绪后经上报自动覆盖。session 未来若要持久标题，权威在后端会话文件，不走本协议。
+
+## 6. 各 sheet 类型的上报来源
+
+| sheet 类型 | title 来源 | 上报方式 | 兜底 | 状态 |
+|---|---|---|---|---|
+| web 浏览器 | 页面的 title 标签（`WebEngineView.title`，【文档】read-only，反映 `<title>` 内容） | `onTitleChanged` 赋值 | 空则维持上一值 | 已落地（示范） |
+| web 承载的编辑器/应用（Monaco 等） | body 自己的文档模型（页面的 `<title>` 常是无意义固定串） | 属性变化赋值 | 文件名 → 初值 | 未实现 |
+| 对话（session） | 桥层会话元数据（会话名 / 首条消息摘要） | 桥事件赋值 | 初值（「对话」） | 未接入 |
+| 集成终端 | host 侧 cwd、job 表，或进程内的 OSC 序列 | PTY 事件赋值 | cwd → 初值 | 未实现 |
+| QML 原生 | body 自己派生 | `Binding { target: handle }` 或 `onXChanged` | 初值 | 未实现 |
+| 占位 sheet（未实现 kind） | 无 | 不上报 | 静态初值 | 已落地 |
+
+**图标通道（`icon`，图像 URL）现状**：web 浏览器已落地——上报 `WebEngineView.icon`（Qt favicon provider 的内部 URL【文档】；读侧 `Image` 必须设 `sourceSize`，provider 按请求尺寸缩放，不设则给最大分辨率），空则维持上一值。favicon 是真彩品牌资产，不吃主题 tint（有意区别于 Glyph 的 monochrome）。其余 body 不上报，读侧回退 `glyph`；`icon` 不限网络图，body 可上报任意 url（含 qrc 本地资产）。`busy`（状态通道，页签画原生 spinner）已讨论定案未落地。
+
+## 7. QML 原生 body 的两种等价写法
+
+```qml
+// 派生型：纯 QML 状态，声明式绑定
+Binding { target: handle; property: "title"; value: computedTitle }
+
+// 事件型：状态经命令式流转进来
+onSomeStateChanged: handle.title = …
+```
+
+同一通道、两种写法；写侧按自己的状态来源选，读侧无感。
+
+## 8. 后续接入清单与定案
+
+- **读侧组合优先级（定案未落地）**：`busy` > `icon` > `glyph`，页签统一应用、不按 kind 特判。
+- **集成终端**：VT 解析提取 OSC 0/2 → 上报 title；`OSC 9;4` 进度状态 → `busy`（页签画原生 spinner，不透传 TUI 动画帧——nerd font 字形是终端内容区里的文本，与页签图标无关）；`OSC 1337` 内联图 → `icon`（届时配一个喂字节的小 image provider）。循环 printf 式高频改标题的节流是写侧责任。若走原生集成，选 VT 解析库须过 license 红线（qtermwidget 系 Konsole 血统，届时核验）；若走 xterm.js-in-WebEngine，其 `onTitleChange` 事件直接可绑，落 §6 第二行。
+- **session**：PiSessionBridge 把会话名/摘要推给 PiSessionSheet → 上报 title。品牌标走 glyph 线稿（`claude`/`codex`/`copilot` 已在 Glyph 库）或 qrc 位图走 `icon`，不捆绑 nerd font（字体补丁 MIT 但基底字体各有 license，核验成本高于自绘）。
+- **窗口标题**：活动 sheet 的 `handle.title` 直读即可，无需新机制。

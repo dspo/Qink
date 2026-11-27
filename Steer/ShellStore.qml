@@ -27,8 +27,19 @@ QtObject {
     property string activeNodeNid: ""      // 最近激活的 tabs 节点（顶栏/空态实例化目标）
     property var activeMap: ({})           // nid → active index
 
-    // sheet 注册表：id → {kind, title, glyph}
-    property ListModel sheetsModel: ListModel {}
+    // sheet 注册表：id → SheetHandle（运行时表现句柄；body 按属性上报协议写入，
+    // 读侧只读——docs/sheet-handle-protocol.md）
+    property var sheetHandles: ({})
+    // 兜底句柄：未登记 id（如拖拽幽灵无 drag 时）返回它，不抛错、不按需创建
+    readonly property SheetHandle missingHandle: SheetHandle {
+        sheetId: ""
+        kind: "file"
+        title: ""
+        glyph: "file"
+    }
+    // 句柄工厂：父到 store（QtObject 非视觉 Item，singleton 作父不违反
+    // 「不往 singleton 挂 Item」红线），杜绝动态对象被 GC
+    property Component handleComp: Component { SheetHandle {} }
     // 活动容器的 dock 树根（null = 空画布）
     property var layout: null
     // 侧栏真实数据
@@ -143,13 +154,14 @@ QtObject {
     }
 
     // ---- sheet 注册表 ----
-    function sheetInfo(id) {
-        for (var i = 0; i < sheetsModel.count; i++) {
-            var e = sheetsModel.get(i)
-            if (e.id === id)
-                return e
-        }
-        return { id: id, kind: "file", title: id, glyph: "file" }
+    function handleFor(id) {
+        var h = sheetHandles[id]
+        return h !== undefined ? h : missingHandle
+    }
+
+    // SheetHandle.title 上报的派生回调：重算侧栏容器行等读侧派生量
+    function handleTitleChanged(sheetId) {
+        updateCounts()
     }
 
     // sheet → container 归属（SheetHost 投影需要）
@@ -160,11 +172,12 @@ QtObject {
     property var parkedOrder: []
 
     function ensureSheet(id, kind, title, glyph, containerId) {
-        for (var i = 0; i < sheetsModel.count; i++) {
-            if (sheetsModel.get(i).id === id)
-                return
-        }
-        sheetsModel.append({ id: id, kind: kind, title: title, glyph: glyph })
+        if (sheetHandles[id])
+            return
+        var h = handleComp.createObject(store, {
+            sheetId: id, kind: String(kind), title: String(title), glyph: String(glyph)
+        })
+        sheetHandles = Object.assign({}, sheetHandles, {[id]: h})
         sheetContainer = Object.assign({}, sheetContainer, {[id]: containerId || ""})
     }
 
@@ -319,7 +332,7 @@ QtObject {
                 node.sheets.forEach(function(s) {
                     n++
                     if (!t)
-                        t = sheetInfo(s).title
+                        t = handleFor(s).title
                 })
             })
             containersModel.setProperty(i, "sheetCount", n)
@@ -369,9 +382,17 @@ QtObject {
             var cur = openSheetsModel.get(i).sheetId
             if (uniq.indexOf(cur) < 0) {
                 // 会话 sheet 被用户显式关闭/逐出：立即向后端释放会话（协议 §4.2）
-                if (sheetInfo(cur).kind === "session")
+                if (handleFor(cur).kind === "session")
                     PiSessionLink.close(String(cur).substring("session:".length))
                 openSheetsModel.remove(i)
+                // body 卸载后销毁句柄：同一生命周期终点（docs/sheet-handle-protocol.md §3）
+                var gone = sheetHandles[cur]
+                if (gone) {
+                    var m = Object.assign({}, sheetHandles)
+                    delete m[cur]
+                    sheetHandles = m
+                    gone.destroy()
+                }
                 continue
             }
             i++
@@ -454,9 +475,10 @@ QtObject {
         if (kind === "session")
             return "session:" + PiSessionLink.newSessionId()
         var n = 0
-        for (var i = 0; i < sheetsModel.count; i++) {
-            var e = sheetsModel.get(i)
-            if (e.kind === kind && e.id.indexOf(":" + cid + "-") > 0)
+        var ids = Object.keys(sheetHandles)
+        for (var i = 0; i < ids.length; i++) {
+            var e = sheetHandles[ids[i]]
+            if (e.kind === kind && ids[i].indexOf(":" + cid + "-") > 0)
                 n++
         }
         return kind + ":" + cid + "-" + (n + 1)
@@ -465,9 +487,10 @@ QtObject {
     // kind 在容器内的现有 sheet 数（铸标题用；session 的 id 不带容器号，按归属表数）
     function kindCountInContainer(kind, cid) {
         var n = 0
-        for (var i = 0; i < sheetsModel.count; i++) {
-            var e = sheetsModel.get(i)
-            if (e.kind === kind && sheetContainer[e.id] === cid)
+        var ids = Object.keys(sheetHandles)
+        for (var i = 0; i < ids.length; i++) {
+            var e = sheetHandles[ids[i]]
+            if (e.kind === kind && sheetContainer[ids[i]] === cid)
                 n++
         }
         return n

@@ -7,7 +7,8 @@ Item {
 
     property string sheetId: ""
 
-    readonly property var info: ShellStore.sheetInfo(sheetId)
+    // SheetHost 注入：属性上报协议句柄（docs/sheet-handle-protocol.md；body 不查表）
+    required property SheetHandle handle
 
     Column {
         anchors.centerIn: parent
@@ -15,14 +16,14 @@ Item {
 
         Glyph {
             anchors.horizontalCenter: parent.horizontalCenter
-            name: root.info.glyph
+            name: root.handle.glyph
             size: 28
             tint: Theme.faint
         }
 
         Text {
             anchors.horizontalCenter: parent.horizontalCenter
-            text: root.info.title
+            text: root.handle.title
             font.pixelSize: 15
             font.weight: Font.DemiBold
             color: Theme.foreground

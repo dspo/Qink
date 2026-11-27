@@ -33,6 +33,7 @@ qt_add_qml_module(Steer
         Steer/Theme.qml
         Steer/ShellStore.qml
         Steer/SheetRegistry.qml
+        Steer/SheetHandle.qml
         Steer/Glyph.qml
         Steer/IconButton.qml
         Steer/ActionButton.qml

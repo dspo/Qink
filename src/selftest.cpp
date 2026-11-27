@@ -633,6 +633,81 @@ int run(QQmlApplicationEngine *engine)
         check(s0 > 0.55, "回归S3：嵌套上下分中缝可拖拽（上组高度增大）");
     }
 
+    // ---- W. web 标题上报（属性上报协议首个示范）：页面 <title> → handle → 页签 ----
+    {
+        call(selfTest, "setup");   // 单组双 web 页签
+        const QJsonArray wSheets = layout(selfTest)["sheets"].toArray();
+        const QString wId = wSheets.last().toString();
+        // body 是 heavy 异步 Loader；常驻层还可能有前序组被搁置画布的 web body，
+        // 所以必须按 handle.sheetId 精确定位本 sheet 的 body，找到第一个不算数
+        QQuickItem *web = nullptr;
+        const bool webReady = waitUntil([&] {
+            std::function<void(QQuickItem *)> collect = [&](QQuickItem *item) {
+                if (item->objectName() == QLatin1String("webSheet")) {
+                    const QObject *h = item->property("handle").value<QObject *>();
+                    if (h && h->property("sheetId").toString() == wId)
+                        web = item;
+                }
+                for (QQuickItem *child : item->childItems())
+                    collect(child);
+            };
+            collect(window->contentItem());
+            return web != nullptr;
+        });
+        if (!webReady) {
+            check(false, "W 组夹具：找不到 webSheet（body 未就位）");
+        } else {
+            // 导航到仓库自带的 qrc 诊断页：<title> 确定且离线可达
+            call(web, "navigate", QStringLiteral("qrc:///steer/pi-session/index.html"), QVariant(), 1);
+            const QString expected = QStringLiteral("Steer · Pi 会话（诊断占位页）");
+            const bool reported = waitUntil([&] {
+                return call(selfTest, "sheetTitle", wId, {}, 1).toString() == expected;
+            });
+            qDebug().noquote() << "  [W] title=" << call(selfTest, "sheetTitle", wId, {}, 1).toString();
+            check(reported, "web 标题上报：页面 <title> 经协议写入 handle");
+            // 读侧跟随：页签标签文本即上报后的标题
+            bool labelFound = false;
+            std::function<void(QQuickItem *)> findTabText = [&](QQuickItem *item) {
+                if (labelFound)
+                    return;
+                if (item->objectName() == QLatin1String("tab")) {
+                    for (QObject *child : item->findChildren<QObject *>())
+                        if (child->property("text").toString() == expected)
+                            labelFound = true;
+                }
+                for (QQuickItem *child : item->childItems())
+                    findTabText(child);
+            };
+            findTabText(window->contentItem());
+            check(labelFound, "读侧跟随：页签标签文本即上报后的标题");
+
+            // 图标上报：诊断页 <head> 内联了 data: favicon，同一次导航即可断言
+            const bool iconReported = waitUntil([&] {
+                return !call(selfTest, "sheetIcon", wId, {}, 1).toString().isEmpty();
+            });
+            const QString iconUrl = call(selfTest, "sheetIcon", wId, {}, 1).toString();
+            check(iconReported && !iconUrl.isEmpty(), "web 图标上报：favicon 经协议写入 handle");
+            // 读侧跟随：页签图标 Image 的 source 即上报的 icon
+            bool iconFound = false;
+            std::function<void(QQuickItem *)> findTabImage = [&](QQuickItem *item) {
+                if (iconFound)
+                    return;
+                if (item->objectName() == QLatin1String("tab")) {
+                    for (QObject *child : item->findChildren<QObject *>()) {
+                        if (child->property("source").toString() == iconUrl) {
+                            iconFound = true;
+                            break;
+                        }
+                    }
+                }
+                for (QQuickItem *child : item->childItems())
+                    findTabImage(child);
+            };
+            findTabImage(window->contentItem());
+            check(iconFound, "读侧跟随：页签图标 Image 即上报的 icon");
+        }
+    }
+
     // ---- P. Pi 会话桥：经真实管道（宿主 ↔ 测试桩）验证路由与控制面 ----
     // 可选的 T 组（退出路径）：STEER_SELFTEST_QUIT_OPEN=1 时，最后一组的末尾不关
     // 会话页，带着它走正常退出，见 quitWithSheetOpen()。同设真实后端时留给 R 组

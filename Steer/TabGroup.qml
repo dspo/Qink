@@ -84,7 +84,7 @@ Item {
             required property int index
             required property string modelData
             readonly property bool isActive: index === groupRoot.active
-            readonly property var info: ShellStore.sheetInfo(modelData)
+            readonly property SheetHandle handle: ShellStore.handleFor(modelData)
             // 拖拽中的源页签（宽松判空：var 属性可能短暂为 undefined）
             readonly property bool isDragSource: groupRoot.canvas.drag != null
                 && groupRoot.canvas.drag.sheetId === tabItem.modelData
@@ -178,18 +178,38 @@ Item {
                 leftPadding: 9
                 rightPadding: 9
 
-                Glyph {
+                // 图标槽：有 favicon 显真彩 Image，否则线描 Glyph（Row 会给不可见
+                // 子项占位，两者须叠放同一 12×12 槽内）
+                Item {
+                    width: 12
+                    height: 12
                     anchors.verticalCenter: parent.verticalCenter
-                    name: tabItem.info.glyph
-                    size: 12
-                    tint: tabItem.isActive ? Theme.foreground : Theme.mutedForeground
-                    Behavior on tint { ColorAnimation { duration: Theme.motionFast } }
+
+                    Image {
+                        anchors.fill: parent
+                        visible: tabItem.handle.icon !== ""
+                        source: tabItem.handle.icon
+                        sourceSize: Qt.size(12, 12)
+                        fillMode: Image.PreserveAspectFit
+                        asynchronous: true
+                        // favicon 是品牌资产，不吃主题 tint（有意区别于 Glyph）
+                        Accessible.ignored: true
+                    }
+
+                    Glyph {
+                        anchors.centerIn: parent
+                        visible: tabItem.handle.icon === ""
+                        name: tabItem.handle.glyph
+                        size: 12
+                        tint: tabItem.isActive ? Theme.foreground : Theme.mutedForeground
+                        Behavior on tint { ColorAnimation { duration: Theme.motionFast } }
+                    }
                 }
 
                 Text {
                     anchors.verticalCenter: parent.verticalCenter
                     width: Math.min(implicitWidth, groupRoot.tabW - 44)
-                    text: tabItem.info.title
+                    text: tabItem.handle.title
                     font.pixelSize: 13
                     font.weight: Font.Medium
                     color: tabItem.isActive ? Theme.foreground : Theme.mutedForeground

@@ -11,6 +11,7 @@
 | [pi-harness-protocol.md](pi-harness-protocol.md) | 页面与后端之间的线上约定 |
 | [pi-harness-frontend.md](pi-harness-frontend.md) | 会话 sheet 的前端怎么做 |
 | [pi-harness-pitfalls.md](pi-harness-pitfalls.md) | 已确认的坑、已排除的担心、还没验证的事 |
+| [sheet-handle-protocol.md](sheet-handle-protocol.md) | 页签标题等表现元数据从哪来，body 怎么上报（属性上报协议） |
 
 ## 落地位置
 
@@ -23,6 +24,7 @@
 | 宿主：进程级链路，每 sheet 一个的桥 | `src/backend/PiSessionLink.{h,cpp}`、`src/backend/PiSessionBridge.{h,cpp}` |
 | 会话 sheet、它的 profile、诊断占位页 | `Steer/PiSessionSheet.qml`、`Steer/PiSessionProfile.qml`、`src/web/pi-session/` |
 | 测试桩与自检 | `script/stub-pi-harness.mjs`、`src/selftest.cpp` |
+| SheetHandle 与首个上报方（web 浏览器） | `Steer/SheetHandle.qml`、`Steer/ShellStore.qml`、`Steer/WebSheet.qml` |
 
 ```sh
 bun test && bun run typecheck && bun run smoke:dist   # 后端
@@ -40,6 +42,7 @@ make lint && make selftest-all                        # 宿主，自检的分层
 | 术语 | 含义 |
 |---|---|
 | sheet | 画布上的内容物，按 sheetId 常驻，归 SheetHost 所有 |
+| SheetHandle | sheet 的运行时表现句柄：body 按属性上报协议写入（标题先行），读侧只读。见 [sheet-handle-protocol.md](sheet-handle-protocol.md) |
 | 页签 | 页签组里指向某个 sheet 的标签，与 sheet 是两个对象 |
 | 会话 | Pi 的一个 session。持久权威是 `~/.pi` 下的会话文件 |
 | turn | 从用户发出一条消息，到 agent 停下为止的一轮 |

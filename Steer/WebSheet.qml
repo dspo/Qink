@@ -8,6 +8,11 @@ import QtWebEngine
 Item {
     id: root
 
+    objectName: "webSheet"
+
+    // SheetHost 注入：属性上报协议句柄（docs/sheet-handle-protocol.md）
+    required property SheetHandle handle
+
     // 会话内可变地址；本轮不持久化
     property string currentUrl: "https://www.qt.io"
 
@@ -120,6 +125,20 @@ Item {
             height: parent.height - toolbar.height - 2
 
             onUrlChanged: address.text = String(url)
+
+            // 属性上报：页面 title 标签 → 页签标题（协议首个示范）。
+            // 空标题（加载中/无 <title>）维持上一值——兜底语义归 body，见协议 §4.2
+            onTitleChanged: {
+                if (webView.title !== "")
+                    root.handle.title = webView.title
+            }
+
+            // 属性上报：favicon → 页签图标。icon 是 Qt favicon provider 的内部 URL，
+            // 读侧 Image 需配 sourceSize（provider 按请求尺寸缩放）；空则维持上一值
+            onIconChanged: {
+                if (webView.icon !== "")
+                    root.handle.icon = webView.icon
+            }
 
             // target=_blank / window.open 的链接在本视图内打开
             onNewWindowRequested: function(request) {
