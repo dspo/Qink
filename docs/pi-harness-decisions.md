@@ -24,6 +24,12 @@
 | Q16 | 寻址与负载分层 | 仿网络分层：信封（路由前缀 `/sessions/<id>`）+ 信纸（纯 Pi JSON）。信封只在共享的 host↔backend 管道上；复用器靠 runtime 输出口身份知道寄信人，绝不裸投；宿主一张 id↔sheet 表双向用，会话与 sheet 1:1 | User 提出，讨论确认。[线协议](pi-harness-protocol.md) §2 |
 | Q17 | 会话开/关与握手放哪 | 走控制路由 `/process`，是复用器自己的控制面，不混进 Pi 信纸。取代 `_zu/session/*`、`_zu/hello` | User 同意。[线协议](pi-harness-protocol.md) §4.2 |
 | Q18 | 扩展怎么承载 |  扩展保留 `_zu/*`，作为明确标记的扩展层，走会话路由 | User 同意。[线协议](pi-harness-protocol.md) §4.3 |
+| Q19 | 登录环境怎么带到后端 | 整份登录 shell 的环境盖到后端继承的环境上，规则对标 VS Code：两边都有的以登录 shell 为准；宿主自定的两个键最后写；不采信 `XDG_RUNTIME_DIR`；`STEER_PI_NO_LOGIN_ENV=1` 可关 | User 决定「对标 VS Code 做法」。[进程模型](pi-harness-process-model.md) §6 |
+| Q20 | 握手与版本校验 | 每次拉起后端自动发 `hello`；`protocolVersion` 不匹配就关停并停止自动重启，直到重启应用 | `hello` 的应答本来就是「进程就绪」信号。[传输](pi-harness-transport.md) §6 |
+| Q21 | 会话页的 profile 怎么建 | QML 单例 `WebEngineProfile`，off-the-record | 与浏览器 sheet 隔离。Qt 6.12 对这种建法有弃用预告，指向的替代品是私有类，暂不跟随。[坑清单](pi-harness-pitfalls.md) §2 |
+| Q22 | 自检分几层 | P 接测试桩，R 接真实后端，T 走退出路径，逐层可选 | 桩稳定；真实后端证明协议实现；T 覆盖最常见的生命周期路径。[传输](pi-harness-transport.md) §7 |
+| Q23 | 怎么排查宿主的内存问题 | 用 AddressSanitizer 单独编一份应用，只用于排查 | 验收时的间歇段错误只有它能定位，表现与根因相距很远。[传输](pi-harness-transport.md) §7.1 |
+| Q24 | 登录环境解析的耗时 | 暂时接受（本机 1.2 秒）。等真实的前端就位后按实际体验再定，跨启动缓存结果暂时不做 | User 决定 |
 
 ## 2. 被否掉的路径
 
@@ -65,6 +71,8 @@ ACP 的结构化权限请求比 Pi 的宽。按 Q15 不引入它：审批用 Pi 
 |---|---|
 | 与  共用状态目录 | 两个应用同时运行时，`~/.steer` 和 `~/.pi` 存在双写者 |
 | Pi SDK 升级到 1.6.x | 搬运完成后再评估。项目偏好最新稳定版 |
+| Linux 上的登录环境解析 | 代码路径已经具备，对标 VS Code 的做法（它在 macOS 和 Linux 上都做）。没有实测 |
+| 会话页 profile 的建法 | Qt 6.12 预告 QML 的 `WebEngineProfile {}` 将被弃用，替代品是私有类。等公开路径真的移除时再定 |
 
 ## 4. 我选的默认，可以否决
 
@@ -76,3 +84,5 @@ ACP 的结构化权限请求比 Pi 的宽。按 Q15 不引入它：审批用 Pi 
 | 休眠与回收的数值 | 45 秒、60 秒、512 MB |
 | 大块内容的读取通道 | 首版不做，保留为预案 |
 | 项目信任（信任对话框落地前） | 项目里有需要信任的本地资源、又没有已保存的决定时，按未信任处理，不加载项目本地扩展。沿用  的无界面行为，不默认信任。[进程模型](pi-harness-process-model.md) §6 |
+| 登录 shell 的解析方式 | 用户的登录 shell（`$SHELL`）加 `-i -l -c`，超时 10 秒，失败时沿用当前环境。[进程模型](pi-harness-process-model.md) §6 |
+| 协议版本不匹配时 | 关停后端，本次运行内不再自动重启。[传输](pi-harness-transport.md) §6 |

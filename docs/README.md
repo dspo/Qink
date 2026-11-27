@@ -12,10 +12,27 @@
 | [pi-harness-frontend.md](pi-harness-frontend.md) | 会话 sheet 的前端怎么做 |
 | [pi-harness-pitfalls.md](pi-harness-pitfalls.md) | 已确认的坑、已排除的担心、还没验证的事 |
 
+## 落地位置
+
+下表只列已经落地的部分，文档里其余的设计是目标状态。
+
+| 内容 | 位置 |
+|---|---|
+| 后端：复用器、runtime、信任判定、入口 | `pi-harness/src/` |
+| 线协议的类型与分帧函数 | `contracts/src/` |
+| 宿主：进程级链路，每 sheet 一个的桥 | `src/backend/PiSessionLink.{h,cpp}`、`src/backend/PiSessionBridge.{h,cpp}` |
+| 会话 sheet、它的 profile、诊断占位页 | `Steer/PiSessionSheet.qml`、`Steer/PiSessionProfile.qml`、`src/web/pi-session/` |
+| 测试桩与自检 | `script/stub-pi-harness.mjs`、`src/selftest.cpp` |
+
+```sh
+bun test && bun run typecheck && bun run smoke:dist   # 后端
+make lint && make selftest-all                        # 宿主，自检的分层见[传输](pi-harness-transport.md) §7
+```
+
 ## 约定
 
 - **依据标签**：【实测】是在本机跑出来的；【文档】是官方文档的说法；【源码】是读源码确认的；【先例】是上游问题记录；【推断】是尚未验证的判断。
-- **实测环境**（2026-11-26）：macOS arm64，Qt 6.12.0，Qt WebEngine 模块 6.140.0（Homebrew），Bun 1.3.14，Node 26.0.0。被测后端是  的 `pi-harness/dist/pi-acp`（2026-11-23 构建，内嵌 `@earendil-works/pi-coding-agent` 1.5.0）。它用的是 ACP 入口，数字适用于同一个 SDK 和运行时。后端的测量使用隔离 HOME，没有模型和扩展，所以是真实环境的下界。
+- **实测环境**（2026-11-26）：macOS arm64，Qt 6.12.0，Qt WebEngine 模块 6.140.0（Homebrew），Bun 1.3.14，Node 26.0.0。被测后端是  的 `pi-harness/dist/pi-acp`（2026-11-23 构建，内嵌 `@earendil-works/pi-coding-agent` 1.5.0）。它用的是 ACP 入口，数字适用于同一个 SDK 和运行时。后端的测量使用隔离 HOME，没有模型和扩展，所以是真实环境的下界。2026-11-27 在同一台机器上补测了登录 shell 的探测耗时和 QProcess 对被信号终止的子进程上报的退出码。
 - **进度**不写在这些文档里。
 
 ## 术语
