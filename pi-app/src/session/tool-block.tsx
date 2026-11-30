@@ -157,7 +157,7 @@ function Footer(props: { entry: () => ToolEntry }) {
 
 /** read/edit/write 的「打开文件」：路径取自工具参数（模型可控，只交给外壳的
  * token 校验，不进 DOM）；执行中文件还没落地，不画 */
-function openFileTarget(entry: ToolEntry): string | undefined {
+export function openFileTarget(entry: ToolEntry): string | undefined {
   const kind = entry.toolKind;
   if (kind !== "read" && kind !== "edit" && kind !== "write") return undefined;
   if (entry.status === "pending" || entry.status === "in_progress") return undefined;

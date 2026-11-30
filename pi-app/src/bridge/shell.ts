@@ -7,6 +7,10 @@
  * 探测不到 shell 对象时（浏览器开发夹具 / 旧宿主）降级：openExternal 与
  * openBrowserSheet 走 window.open，openFile 无操作并留一行 console.info——
  * 浏览器里没有系统默认应用可调。
+ *
+ * 每次动作都现取一次 shell 对象：通道连接在 qwebchannel.ts 里缓存，这里多一次
+ * 属性读取的代价可以忽略；不缓存「没有 shell」是给降级环境留后路（宿主晚补）
+ * 也让测试能在同一进程里切换两种环境。
  */
 import { connectChannel } from "./qwebchannel";
 
@@ -17,25 +21,23 @@ interface QtShellObject {
   openBrowserSheet(url: string): void;
 }
 
-let probing: Promise<QtShellObject | null> | null = null;
-
-/** 探测外壳通道：连接失败或通道里没有 shell 对象都算没有（只探一次） */
-function shell(): Promise<QtShellObject | null> {
-  probing ??= connectChannel()
-    .then((objects) => {
-      const raw = objects.shell as Partial<QtShellObject> | undefined;
-      if (
-        !raw ||
-        typeof raw.openExternal !== "function" ||
-        typeof raw.openFile !== "function" ||
-        typeof raw.openBrowserSheet !== "function"
-      ) {
-        return null;
-      }
-      return raw as QtShellObject;
-    })
-    .catch(() => null);
-  return probing;
+/** 取外壳通道对象：连接失败或通道里没有形状完整的 shell 对象都算没有 */
+async function shell(): Promise<QtShellObject | null> {
+  try {
+    const objects = await connectChannel();
+    const raw = objects.shell as Partial<QtShellObject> | undefined;
+    if (
+      !raw ||
+      typeof raw.openExternal !== "function" ||
+      typeof raw.openFile !== "function" ||
+      typeof raw.openBrowserSheet !== "function"
+    ) {
+      return null;
+    }
+    return raw as QtShellObject;
+  } catch {
+    return null;
+  }
 }
 
 /** 用系统默认浏览器/邮件客户端打开链接；无外壳通道时退回 window.open */
