@@ -39,6 +39,14 @@ import { join } from "node:path";
 import { hostExtensionsFirst } from "./host-extensions";
 import type { SessionRuntime } from "./mux";
 import { OFFICIAL_BUILTIN_EXTENSIONS } from "./official";
+import { DISPATCH_RULE, promptSectionExtension } from "./prompt-section";
+import {
+  dispatchExtension,
+  readSettledRuns,
+  saveSettledRun,
+  SubagentManager,
+  type SubagentNoteSink,
+} from "./subagents";
 import { askExtensionEntry, type AskExtensionHost } from "./extensions/ask";
 import { PermissionGate } from "./extensions/permission-gate";
 import { todosExtensionEntry } from "./extensions/todos";
@@ -314,6 +322,15 @@ export interface TodosSurface {
   steer: PlanSteer;
 }
 
+/**
+ * 子代理的会话面：`_zu/subagents/*` 命令与 mux 的空闲判定。管理器按会话
+ * 组装（attach 时建出），名册/转录/手动派发与 `dispatch` 工具共用同一个
+ * 管理器，所以面板看到的就是模型看到的那份事实。
+ */
+export interface SubagentsSurface {
+  manager: SubagentManager;
+}
+
 /** 一个会话的计划引导端口：空闲判定、打断、`zu.plan.note` 注入。 */
 function todosSurfaceFor(
   session: Pick<AgentSession, "isIdle" | "abort" | "sendCustomMessage">,
@@ -343,6 +360,7 @@ export class PiSessionRuntime implements SessionRuntime {
   private readonly uiChannel: UIDialogChannel;
   private readonly answers?: AnswerRegistry;
   private readonly todos: TodosSurface;
+  private readonly subagents?: SubagentsSurface;
   private disposed = false;
   private readonly unsubscribe: () => void;
   // 在途一轮的事件行缓存（B2：页面重载后重建流式中的消息）。turnRecording
@@ -360,6 +378,7 @@ export class PiSessionRuntime implements SessionRuntime {
     uiChannel?: UIDialogChannel,
     answers?: AnswerRegistry,
     todos?: TodosSurface,
+    subagents?: SubagentsSurface,
   ) {
     this.id = options.id;
     this.cwd = options.cwd;
@@ -370,6 +389,7 @@ export class PiSessionRuntime implements SessionRuntime {
     this.uiChannel = uiChannel ?? new UIDialogChannel(options.out, options.log, `runtime ${options.id}`);
     this.answers = answers;
     this.todos = todos ?? todosSurfaceFor(session, options, zuStateDir(options.agentDir ?? getAgentDir()), true);
+    this.subagents = subagents;
     // 事件：每个事件一行，经线上形式转换后从本会话的输出口出去；
     // 同时记进在途一轮的缓存，供页面重载后的 open 重放
     this.unsubscribe = session.subscribe((event: AgentSessionEvent) => {
@@ -397,6 +417,46 @@ export class PiSessionRuntime implements SessionRuntime {
       // 计划存储与扩展条目共用同一个状态根：应用注入 STEER_STATE_DIR 时，
       // 工具、面板通道与自检都落在那个隔离目录。
       const stateDir = zuStateDir(agentDir);
+      // 子代理管理器先于装配建出：`dispatch` 的扩展工厂在资源装配期就要
+      // 注册工具与交付钩子。主会话与 services 稍后才就位，用可变引用回填。
+      const subagentNotes: SubagentNoteSink = { appendEntry: null };
+      const sessionRef: { session: AgentSession | null } = { session: null };
+      const servicesRef: { services: AgentSessionServices | null } = { services: null };
+      const subagentManager = new SubagentManager({
+        agentDir,
+        stateDir,
+        log: options.log,
+        captainFor: (id) => {
+          const session = sessionRef.session;
+          if (!session) return undefined;
+          return {
+            id,
+            path: session.sessionFile ?? "",
+            cwd: options.cwd,
+            session,
+            ...(servicesRef.services ? { services: servicesRef.services } : {}),
+          };
+        },
+        settledRuns: () => readSettledRuns(stateDir),
+        saveSettled: (run) => {
+          try {
+            saveSettledRun(stateDir, run);
+          } catch (error) {
+            options.log(`subagent index write failed: ${String(error)}`);
+          }
+        },
+        appendCaptainNote: (kind, text, data) => {
+          if (subagentNotes.appendEntry) {
+            subagentNotes.appendEntry(kind === "dispatch" ? "zu.dispatch" : "zu.delivery", {
+              ...(data as object),
+              text,
+            });
+          } else {
+            options.log(`captain note (${kind}) before dispatch extension bound: ${text}`);
+          }
+        },
+        projectTrusted: () => servicesRef.services?.settingsManager.isProjectTrusted() ?? options.trusted === true,
+      });
       // 审批门常开，不进扩展注册表；ask 的宿主引用在装载扩展前就位（扩展
       // 工厂在资源装配时就执行，早于语义桥）。
       const gate = new PermissionGate(options.log);
@@ -421,13 +481,21 @@ export class PiSessionRuntime implements SessionRuntime {
                   .then((response) => response.cancelled !== true && response.confirmed === true),
             }
           : {}),
-        // 门先绑（它要看每个工具调用），再是组合出来的宿主扩展，最后是调用方
-        // 追加的工厂；assembleServices 再把整簇 inline 前移到用户包之前
-        extensionFactories: [gate.extension(), ...composed.factories, ...(options.extensionFactories ?? [])],
+        // 门先绑（它要看每个工具调用），再是字节稳定的提示节与派发工具，
+        // 最后是组合出来的宿主扩展与调用方追加的工厂；assembleServices 再把
+        // 整簇 inline 前移到用户包之前
+        extensionFactories: [
+          gate.extension(),
+          promptSectionExtension("zu-dispatch", DISPATCH_RULE, options.log),
+          dispatchExtension(subagentManager, options.id, () => sessionRef.session?.isIdle ?? true, subagentNotes),
+          ...composed.factories,
+          ...(options.extensionFactories ?? []),
+        ],
         ...(composed.skillDirs.length > 0 || (options.additionalSkillPaths?.length ?? 0) > 0
           ? { additionalSkillPaths: [...composed.skillDirs, ...(options.additionalSkillPaths ?? [])] }
           : {}),
       });
+      servicesRef.services = services;
       // Pi 在首条消息之前不落盘：附着一个空会话会失败，这时按同一个 id 新建
       const existing = findPiSessionFile(options.id, agentDir);
       let manager: SessionManager;
@@ -452,6 +520,7 @@ export class PiSessionRuntime implements SessionRuntime {
         services,
         sessionManager: manager,
       });
+      sessionRef.session = created.session;
       const answers = new AnswerRegistry(manager, INTERACTIVE_TOOLS, {
         inject: lateAnswerInjector(created.session),
         // 条目经扩展的 pi.appendEntry 写才会发 entry_appended 给页面；扩展
@@ -469,6 +538,7 @@ export class PiSessionRuntime implements SessionRuntime {
         uiChannel,
         answers,
         todosSurfaceFor(created.session, options, stateDir, todosEnabled),
+        { manager: subagentManager },
       );
       // ask 的等待 = 信箱公告 + 活等待者；推送不另造命令（Q35）：公告条目
       // 经原生 entry_appended 到页面，答案从 `_zu/ask/answer` 或 supersede 回。
@@ -502,7 +572,8 @@ export class PiSessionRuntime implements SessionRuntime {
    * 测试入口：用给定的（假）session 构造 runtime。不做文件、模型、扩展
    * 绑定与信任判定；services 缺省时模型类命令会走失败应答。`answers` 可注入
    * 一个用假 manager 建好的信箱，测 `_zu/ask/*`；`todos` 可注入计划面板的
-   * 会话面（存储根与引导端口），测 `_zu/todos/*` 与反向引导。
+   * 会话面（存储根与引导端口），测 `_zu/todos/*` 与反向引导；`subagents`
+   * 可注入子代理管理器，测 `_zu/subagents/*` 与空闲判定。
    */
   static fromSession(
     session: AgentSession,
@@ -510,9 +581,10 @@ export class PiSessionRuntime implements SessionRuntime {
     services?: AgentSessionServices,
     answers?: AnswerRegistry,
     todos?: TodosSurface,
+    subagents?: SubagentsSurface,
   ): PiSessionRuntime {
     const resolvedServices = services ?? ({ agentDir: options.agentDir ?? getAgentDir() } as AgentSessionServices);
-    return new PiSessionRuntime(resolvedServices, session, options, undefined, answers, todos);
+    return new PiSessionRuntime(resolvedServices, session, options, undefined, answers, todos, subagents);
   }
 
   get sleepable(): boolean {
@@ -521,7 +593,9 @@ export class PiSessionRuntime implements SessionRuntime {
       this.session.isIdle &&
       !this.session.isCompacting &&
       !this.session.isBashRunning &&
-      this.uiChannel.pendingCount === 0
+      this.uiChannel.pendingCount === 0 &&
+      // Q36：主会话空闲但子代理还在跑时不算空闲——休眠/回收不能误杀
+      (this.subagents === undefined || !this.subagents.manager.hasLiveRuns())
     );
   }
 
@@ -573,6 +647,9 @@ export class PiSessionRuntime implements SessionRuntime {
     this.disposed = true;
     // 未发出的计划备注随会话释放丢弃：已经没有会话可提醒。
     this.todos.steer.clear();
+    // 子代理级联：活运行标记 interrupted 并释放子会话；内存里的运行随
+    // 会话一起消失，落定的仍在 index.json 与转录文件里。
+    this.subagents?.manager.dispose();
     this.uiChannel.dispose();
     this.unsubscribe();
     try {
@@ -819,10 +896,12 @@ export class PiSessionRuntime implements SessionRuntime {
   }
 
   /**
-   * `_zu/*` 命令：ask 的提问信箱（协议 §4.3）与 todos 的计划面板。ask 的
-   * 推送不在这里——问题以 `zu.ask` 自定义条目经原生 `entry_appended` 到页面
-   * （Q35）；这里只提供「拉取待答」与「回答」。todos 的推送同样走原生事件：
-   * 用户编辑经 `zu.plan.note` 消息进入对话并唤醒模型。
+   * `_zu/*` 命令：ask 的提问信箱（协议 §4.3）、todos 的计划面板与子代理的
+   * 名册/转录/手动派发/中止。ask 的推送不在这里——问题以 `zu.ask` 自定义
+   * 条目经原生 `entry_appended` 到页面（Q35）；todos 的推送同样走原生事件：
+   * 用户编辑经 `zu.plan.note` 消息进入对话并唤醒模型。子代理的名册刷新经
+   * `zu.dispatch`/`zu.delivery` 条目（appendEntry → entry_appended），完成
+   * 消息本身是一条进入对话的 custom message。
    */
   private async dispatchZu(
     type: string,
@@ -874,6 +953,72 @@ export class PiSessionRuntime implements SessionRuntime {
           void this.todos.steer.afterEdit(planEditFacts(command.op, before));
         }
         this.reply(commandId, type, { plan: result.file });
+        return;
+      }
+      case "_zu/subagents/list": {
+        if (!this.subagents) {
+          this.reply(commandId, type, "subagents unavailable", false);
+          return;
+        }
+        this.reply(commandId, type, { runs: this.subagents.manager.list({ captainId: this.id }) });
+        return;
+      }
+      case "_zu/subagents/transcript": {
+        if (!this.subagents) {
+          this.reply(commandId, type, "subagents unavailable", false);
+          return;
+        }
+        const runId = typeof command.runId === "string" ? command.runId : "";
+        if (!runId) {
+          this.reply(commandId, type, "runId is required", false);
+          return;
+        }
+        try {
+          this.reply(commandId, type, this.subagents.manager.transcript(runId));
+        } catch (error) {
+          this.reply(commandId, type, error instanceof Error ? error.message : String(error), false);
+        }
+        return;
+      }
+      case "_zu/subagents/dispatch": {
+        // 面板的手动派发：与模型的 `dispatch` 工具走同一个管理器，落定后
+        // 照常进主会话的下一个可交付点。
+        if (!this.subagents) {
+          this.reply(commandId, type, "subagents unavailable", false);
+          return;
+        }
+        const agent = typeof command.agent === "string" ? command.agent : "";
+        const task = typeof command.task === "string" ? command.task : "";
+        if (!agent || !task) {
+          this.reply(commandId, type, "agent and task are required", false);
+          return;
+        }
+        try {
+          const run = this.subagents.manager.spawn(this.id, agent, task);
+          if (command.wait === true) {
+            const settled = await this.subagents.manager.wait(run.runId);
+            this.subagents.manager.claim([run.runId]);
+            this.reply(commandId, type, { run: settled ?? run });
+            return;
+          }
+          this.reply(commandId, type, { run });
+        } catch (error) {
+          this.reply(commandId, type, error instanceof Error ? error.message : String(error), false);
+        }
+        return;
+      }
+      case "_zu/subagents/abort": {
+        if (!this.subagents) {
+          this.reply(commandId, type, "subagents unavailable", false);
+          return;
+        }
+        const runId = typeof command.runId === "string" ? command.runId : "";
+        if (!runId) {
+          this.reply(commandId, type, "runId is required", false);
+          return;
+        }
+        await this.subagents.manager.abort(runId);
+        this.reply(commandId, type, { runId, status: this.subagents.manager.run(runId)?.status ?? "unknown" });
         return;
       }
       default:

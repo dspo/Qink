@@ -505,7 +505,8 @@ export class Mux {
 
 /**
  * 空闲边界：没有 turn 在跑（sleepable）且没有待应答的界面请求。
- * 两个条件都要满足，回收与休眠都不会打断 busy 的会话。
+ * 两个条件都要满足，回收与休眠都不会打断 busy 的会话。子代理运行也
+ * 经 runtime 的 sleepable 计入 busy（Q36），这里不必单列。
  */
 function atIdleBoundary(runtime: SessionRuntime): boolean {
   return runtime.sleepable && runtime.pendingUIRequests().length === 0;
