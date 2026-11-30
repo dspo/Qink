@@ -12,10 +12,12 @@
  * - loaded 之后的 interrupted / error：转录的页脚 QuietLine（转录活得比它久）。
  *
  * 停靠区：nsh 是 PlanBanner + AskCard + ApprovalCard + ChatComposer 的固定
- * 顺序（计划是上下文、ask 阻塞模型、审批门控模型）。计划这条线上仍无数据源
- * （Pi 原生 RPC 没有 plan/todo）——缝在这里，不渲染；AskCard（ask-card.tsx）
- * 读待答的结构化提问，ApprovalCard / ElicitationDialog（approvals.tsx）与
- * ChatComposer（composer.tsx）都是完整实现。
+ * 顺序（计划是上下文、ask 阻塞模型、审批门控模型）。PlanBanner（plan-banner.tsx）
+ * 读会话的计划投影（`_zu/todos/*` 通道），点击开计划面板——面板本体
+ * （plan-panel.tsx）是非模态覆盖层，挂在转录容器里（inspector 形态，不占
+ * 停靠缝也不盖停靠栈）；AskCard（ask-card.tsx）读待答的结构化提问，
+ * ApprovalCard / ElicitationDialog（approvals.tsx）与 ChatComposer
+ * （composer.tsx）都是完整实现。
  */
 import { useSignal, useSignalEffect } from "@preact/signals-react";
 import { useEffect, useRef } from "react";
@@ -31,6 +33,8 @@ import { EntryRow, Caret } from "./entry-row";
 import { ChatComposer, type ChatComposerHandle } from "./composer";
 import { ApprovalCard, ElicitationDialog } from "./approvals";
 import { AskCard } from "./ask-card";
+import { PlanBanner } from "./plan-banner";
+import { PlanPanel } from "./plan-panel";
 import { SessionBanner } from "./session-banner";
 import { HistoryLoading } from "./history-loading";
 import { imageFilesFromDrop } from "./attachments";
@@ -197,7 +201,10 @@ export function Conversation(props: { id: string }) {
       class="flex-1 bg-background"
       style={{ minHeight: 0, position: "relative" }}
     >
-      <View testID="transcript" class="flex-1 bg-background" style={{ minHeight: 0 }}>
+      <View testID="transcript" class="flex-1 bg-background" style={{ minHeight: 0, position: "relative" }}>
+        {/* 计划面板是非模态覆盖层（inspector 形态）：挂在转录容器里，纵向被
+            它约束——底部不压 composer 上方的停靠栈；开着不影响对话交互 */}
+        <PlanPanel sessionId={props.id} />
         <List
           testID="session-transcript"
           ref={(node) => {
@@ -227,8 +234,9 @@ export function Conversation(props: { id: string }) {
       {/* composer 自己画发丝线，正好是它自己的宽度 */}
       <View testID="composer" class="bg-background" style={{ paddingHorizontal: 24, paddingTop: 8, paddingBottom: 10, gap: 8 }}>
         {/* nsh 的固定停靠顺序是 PlanBanner → AskCard → ApprovalCard →
-            ChatComposer；计划这条线上没有数据源（缝见文件头），ask 卡、
-            审批卡与 composer 都是完整实现 */}
+            ChatComposer（计划是上下文、ask 阻塞模型、审批门控模型）；横幅
+            无计划不画，面板本体在 ChatView 的抽屉里 */}
+        <PlanBanner sessionId={props.id} />
         <AskCard sessionId={props.id} />
         <ApprovalCard sessionId={props.id} />
         <ChatComposer ref={composerRef} sessionId={props.id} autofocus />
