@@ -40,6 +40,9 @@ export const READ_ONLY_TOOLS: ReadonlySet<string> = new Set([
   "view",
   // 提问只读用户意图，不写工作区、不起命令、不碰网络。
   "ask_user_question",
+  // visualize 只返回工作区文件的有界引用：不写、不起命令、不碰网络，
+  // 连文件内容都不读（渲染与打开在客户端）——纯只读，免审批。
+  "visualize",
   // 计划工具只写会话自己的状态文件（<状态根>/todos/，即应用注入
   // STEER_STATE_DIR 时的隔离目录），永不写工作区。
   ...TODO_TOOL_NAMES,

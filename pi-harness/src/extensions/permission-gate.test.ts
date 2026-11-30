@@ -55,11 +55,11 @@ function scriptedUi(answers: Array<string | undefined | Error>) {
 }
 
 describe("PermissionGate", () => {
-  test("只读白名单不开卡：read / ask_user_question / todo_*", async () => {
+  test("只读白名单不开卡：read / ask_user_question / visualize / todo_*", async () => {
     const gate = new PermissionGate();
     const handler = install(gate);
     const scripted = scriptedUi([]);
-    for (const tool of ["read", "ls", "grep", "ask_user_question", "todo_list", "todo_write"]) {
+    for (const tool of ["read", "ls", "grep", "ask_user_question", "visualize", "todo_list", "todo_write"]) {
       expect(await handler(eventOf(tool), { ui: scripted.ui })).toBeUndefined();
     }
     expect(scripted.asks).toHaveLength(0);
