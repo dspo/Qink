@@ -27,3 +27,7 @@ pi-app/dist/
 
 # 自检/目检抓帧的临时产物
 shot_tmp.png
+
+# Python review 工具（qt-cpp-review 技能 linter）的字节码缓存，不入库
+__pycache__/
+*.pyc
