@@ -66,3 +66,58 @@ test("defaultProjectTrust=always 的设置 → 信任", async () => {
   expect(decision).toEqual({ required: true, trusted: true, source: "default" });
   cleanup(agentDir, cwd);
 });
+
+test("有确认通道且用户接受 → 信任，并写进与 CLI 共享的信任库", async () => {
+  const { agentDir, cwd } = makeDirs();
+  mkdirSync(join(cwd, ".pi"), { recursive: true });
+  writeFileSync(join(cwd, ".pi", "settings.json"), "{}");
+  const asked: Array<{ cwd: string; message: string }> = [];
+  const decision = await resolveProjectTrust({
+    cwd,
+    agentDir,
+    confirm: async (request) => {
+      asked.push(request);
+      return true;
+    },
+  });
+  expect(decision).toEqual({ required: true, trusted: true, source: "confirm" });
+  // 「信任此项目的本地资源？」语义：请求里带 cwd 与后果说明。
+  expect(asked).toHaveLength(1);
+  expect(asked[0]!.cwd).toBe(cwd);
+  expect(asked[0]!.message).toContain("信任此项目的本地资源？");
+  expect(asked[0]!.message).toContain(cwd);
+  expect(asked[0]!.message).toContain("MCP");
+  // 写进 pi 的信任库：重开（或官方 CLI）看到的是同一个决定。
+  expect(new ProjectTrustStore(agentDir).get(cwd)).toBe(true);
+  const again = await resolveProjectTrust({ cwd, agentDir });
+  expect(again).toEqual({ required: true, trusted: true, source: "store" });
+  cleanup(agentDir, cwd);
+});
+
+test("有确认通道但用户拒绝 → 本次会话未信任，不落盘（下次还会问）", async () => {
+  const { agentDir, cwd } = makeDirs();
+  mkdirSync(join(cwd, ".pi"), { recursive: true });
+  writeFileSync(join(cwd, ".pi", "settings.json"), "{}");
+  const decision = await resolveProjectTrust({ cwd, agentDir, confirm: async () => false });
+  expect(decision).toEqual({ required: true, trusted: false, source: "confirm" });
+  expect(new ProjectTrustStore(agentDir).get(cwd)).toBeNull();
+  cleanup(agentDir, cwd);
+});
+
+test("确认通道抛错 → 退回无界面的未信任", async () => {
+  const { agentDir, cwd } = makeDirs();
+  mkdirSync(join(cwd, ".pi"), { recursive: true });
+  writeFileSync(join(cwd, ".pi", "settings.json"), "{}");
+  const lines: string[] = [];
+  const decision = await resolveProjectTrust({
+    cwd,
+    agentDir,
+    confirm: async () => {
+      throw new Error("dialog died");
+    },
+    log: (line) => lines.push(line),
+  });
+  expect(decision).toEqual({ required: true, trusted: false, source: "no-ui" });
+  expect(lines.some((line) => line.includes("trust question failed"))).toBe(true);
+  cleanup(agentDir, cwd);
+});
