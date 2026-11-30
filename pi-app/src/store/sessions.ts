@@ -570,10 +570,6 @@ export type SessionView = {
   model?: SessionModelInfo;
   /** pi 的思考档位；off 表示模型不思考 */
   thinkingLevel?: SessionThinkingLevel;
-  /** 上下文余量（message_update 的 usage 推算） */
-  contextUsage?: SessionContextUsage;
-  /** 最近一次 message_update 线上的用量（pi-ai Usage 原样） */
-  usage: PiUsage | null;
   /** 配置选择器（本线路只产 thought_level 一项，get_available_thinking_levels 合成） */
   configOptions: readonly SessionConfigOption[];
   /** 斜杠命令（get_commands 的应答） */
@@ -607,6 +603,30 @@ export const boundId = signal<string | null>(null);
 export const bridgeError = signal<string | null>(null);
 /** 每个会话的投影，按 pi 会话 id */
 export const views = signal<Record<string, SessionView>>({});
+
+/** 一个会话的用量投影：最近一次 message_update 线上的用量（pi-ai Usage 原样）
+ *  与推算出的上下文余量 */
+export interface SessionUsageState {
+  usage: PiUsage | null;
+  contextUsage?: SessionContextUsage;
+}
+
+/**
+ * 用量专线，按会话 id。流式期间 message_update 的高频 usage patch 走这里而
+ * 不进 views——views 的订阅面（整棵对话树）不随 token 读数抖动，读用量的
+ * 界面（composer 页脚的上下文读数）自己订阅这条线，patch 只重渲染它。
+ */
+export const sessionUsage = signal<Record<string, SessionUsageState>>({});
+
+/** 一个会话的用量投影；没有读数给空态（不写回，读侧免判空） */
+export function usageFor(id: string | null | undefined): SessionUsageState {
+  return (id ? sessionUsage.value[id] : undefined) ?? { usage: null };
+}
+
+function patchUsage(id: string, patch: Partial<SessionUsageState>): void {
+  const current = sessionUsage.value[id] ?? { usage: null };
+  sessionUsage.value = { ...sessionUsage.value, [id]: { ...current, ...patch } };
+}
 /** 外壳主题是否为深色：绑定时取桥的 dark 属性，onDarkChanged 跟随切换 */
 export const dark = signal<boolean>(false);
 /** 模型选择器的加载状态与数据，按会话 id */
@@ -702,7 +722,6 @@ function blankView(id: string, cwd = ""): SessionView {
     configOptions: [],
     commands: [],
     pendingAsks: [],
-    usage: null,
     queued: 0,
     sessionState: "starting",
     status: {},
@@ -1024,7 +1043,7 @@ function handleEvent(id: string, event: JsonAgentSessionEvent): void {
       const usage = event.usage;
       if (!usage) break;
       const windowSize = views.value[id]?.model?.contextWindow ?? 0;
-      patchView(id, { usage, contextUsage: contextUsageOf(usage, windowSize) });
+      patchUsage(id, { usage, contextUsage: contextUsageOf(usage, windowSize) });
       break;
     }
     case "queue_update":
@@ -2105,6 +2124,7 @@ export function resetStore(): void {
   bridgeError.value = null;
   dark.value = false;
   views.value = {};
+  sessionUsage.value = {};
   sessionModels.value = {};
   sessionPlans.value = {};
   sessionSubagents.value = {};

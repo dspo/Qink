@@ -1203,3 +1203,40 @@ describe("未来的行种类", () => {
     expect((tools[0] as ToolEntry).toolCallId).toBe("t1");
   });
 });
+
+// --- 行缓存 -------------------------------------------------------------------
+
+describe("transcriptRows 的身份缓存", () => {
+  test("同一状态多次取行是同一数组（一次渲染多处读不做重复全量 map）", () => {
+    const root = userEntry("第一条", null);
+    const state = mergeSnapshot(emptyTranscript(), visibleBranch([root], root.id));
+    const first = transcriptRows(state);
+    const second = transcriptRows(state);
+    expect(second).toBe(first);
+    // 行内容不变
+    expect(first).toHaveLength(1);
+    expect(entryText(first[0]!)).toBe("第一条");
+  });
+
+  test("带草稿的状态同样按身份缓存；状态换新对象即重算", () => {
+    const root = userEntry("问", null);
+    const base = mergeSnapshot(emptyTranscript(), visibleBranch([root], root.id));
+    const drafting = reduceEvent(base, { type: "message_start", message: assistantMessage([]) } as JsonAgentSessionEvent);
+    const withDelta = reduceEvent(drafting, text("写一半"));
+    expect(withDelta).not.toBe(drafting);
+    const rows1 = transcriptRows(withDelta);
+    const rows2 = transcriptRows(withDelta);
+    expect(rows2).toBe(rows1);
+    expect(rows1.some((row) => row.kind === "assistant" && row.text === "写一半")).toBe(true);
+    // 新状态对象 → 新数组（内容跟随新状态）
+    const afterMore = reduceEvent(withDelta, text("又一句"));
+    const rows3 = transcriptRows(afterMore);
+    expect(rows3).not.toBe(rows1);
+    expect(rows3.some((row) => row.kind === "assistant" && row.text === "写一半又一句")).toBe(true);
+  });
+
+  test("无状态返回稳定的空数组", () => {
+    expect(transcriptRows(undefined)).toBe(transcriptRows(undefined));
+    expect(transcriptRows(undefined)).toEqual([]);
+  });
+});

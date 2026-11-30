@@ -65,7 +65,38 @@ function localCommand(name: string): SlashCommand {
   };
 }
 
-/** 候选：本地命令加会话广告的命令（去重） */
+/**
+ * 子序列模糊分（term 与 name 都已是小写）：term 的字符按序出现在 name 里才
+ * 匹配（缺一处即 null）。命中本身计 1 分；连续命中（上一个命中位 +1）加 3、
+ * 词首（名字开头或 `-/_.` 分隔之后）加 4、整串前缀再加 6——前缀是补全场景
+ * 的主路径，分差要压得过散命中。
+ */
+export function slashFuzzyScore(name: string, term: string): number | null {
+  if (!term) return 0;
+  let score = 0;
+  let at = 0;
+  let previous = -2;
+  for (const ch of term) {
+    const found = name.indexOf(ch, at);
+    if (found === -1) return null;
+    score += 1;
+    if (found === previous + 1) score += 3;
+    if (found === 0 || /[-_.]/.test(name[found - 1] ?? "")) score += 4;
+    previous = found;
+    at = found + 1;
+  }
+  if (name.startsWith(term)) score += 6;
+  return score;
+}
+
+/** 本地命令的加权：同等匹配质量时宿主自家的五个先出（压得过散命中，压不过整串前缀） */
+const LOCAL_WEIGHT = 4;
+
+/**
+ * 候选：本地命令加会话广告的命令（按名字去重，先到先得——本地天然在前）。
+ * 空 term 返回全部（本地在前）；非空按模糊分降序（Array#sort 稳定，同分保持
+ * 本地在前的原序）。大小写不敏感：term 与命令名都折小写再比。
+ */
 export function slashCandidates(query: string, sessionId?: string | null): SlashCommand[] {
   const term = query.replace(/^\//, "").trim().toLowerCase();
   const advertised = (sessionId ? viewFor(sessionId)?.commands ?? [] : []).map((command) => ({
@@ -73,11 +104,20 @@ export function slashCandidates(query: string, sessionId?: string | null): Slash
     description: command.description ?? "",
     kind: "prompt" as const,
   }));
+  const seen = new Set<string>();
   const all = [
     ...LOCAL_COMMANDS.map((command) => localCommand(command.name)),
     ...advertised.filter((command) => !LOCAL_COMMANDS.some((local) => local.name === command.name)),
-  ];
-  return all.filter((command) => command.name.toLowerCase().startsWith(term));
+  ].filter((command) => (seen.has(command.name) ? false : (seen.add(command.name), true)));
+  if (!term) return all;
+  const scored: Array<{ command: SlashCommand; score: number }> = [];
+  for (const command of all) {
+    const score = slashFuzzyScore(command.name.toLowerCase(), term);
+    if (score === null) continue;
+    scored.push({ command, score: score + (command.kind === "local" ? LOCAL_WEIGHT : 0) });
+  }
+  scored.sort((a, b) => b.score - a.score);
+  return scored.map((entry) => entry.command);
 }
 
 /** 跑一条斜杠草稿（带前导 /） */

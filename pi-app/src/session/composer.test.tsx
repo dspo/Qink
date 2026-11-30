@@ -4,12 +4,12 @@
  * setWidget 工作指示）与斜杠描述的 locale 时序。经假桥走完整链路（store 的
  * 动作真的发线）。
  */
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { FakeSessionBridge } from "../bridge/fake";
 import { ChatComposer } from "./composer";
 import { ApprovalCard, ElicitationDialog } from "./approvals";
-import { bindBridge, resetStore, stagingFor, viewFor } from "../store/sessions";
+import { bindBridge, resetStore, stagingFor, usageFor, viewFor, views } from "../store/sessions";
 import { setLocale } from "../ui/i18n";
 import { slashCandidates } from "./slash";
 
@@ -172,6 +172,24 @@ describe("Composer", () => {
     const interrupts = bridge.sent.map((line) => JSON.parse(line)).filter((m) => m.type === "_zu/interrupt");
     expect(interrupts.length).toBe(1);
     expect(interrupts[0].message).toBe("打断一句");
+  });
+
+  test("弹层开着时 ⌘Enter 绕过候选选中：草稿经 runSlash 原样进 prompt（修饰 Enter 不选中）", async () => {
+    const { bridge, page } = await mount();
+    act(() => event(bridge, { type: "agent_start" }));
+    const input = page.queryByTestId("session-input")!;
+    act(() => fireEvent.change(input, { target: { value: "/mo" } }));
+    expect(page.queryByTestId("session-slash")).not.toBeNull();
+    act(() => fireEvent.keyDown(input, { key: "Enter", metaKey: true, ctrlKey: true }));
+    // 修饰 Enter 不选中 /model 候选（否则开模型菜单且不上 prompt）；落回既有
+    // 提交纪律：斜杠草稿经 runSlash，残缺命令原样进 prompt（与 main 零变化）
+    const sent = bridge.sent.map((line) => JSON.parse(line));
+    expect(sent.filter((m) => m.type === "steer")).toHaveLength(0);
+    const prompts = sent.filter((m) => m.type === "prompt");
+    expect(prompts.length).toBe(1);
+    expect(prompts[0].message).toBe("/mo");
+    expect((input as HTMLTextAreaElement).value).toBe("");
+    expect(page.queryByTestId("session-slash")).toBeNull();
   });
 
   test("运行中＋有草稿但不可提交（等待应答）：回落停止按钮，停止不被门控", async () => {
@@ -418,6 +436,197 @@ describe("Composer", () => {
     });
     expect(trigger.getAttribute("aria-expanded")).toBe("false");
     expect(document.activeElement).toBe(trigger);
+  });
+
+  // --- 渲染隔离（usage 专线）---------------------------------------------------
+
+  test("流式 usage patch 不驱动 composer 重渲染：渲染次数不随 chunk 增长", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    bindBridge(bridge);
+    respond(bridge, "get_state", STATE_DATA);
+    respond(bridge, "get_entries", { entries: [], leafId: null });
+    await tick();
+    let bodyRenders = 0;
+    const page = render(<ChatComposer sessionId={SESSION} renderProbe={() => (bodyRenders += 1)} />);
+    await act(async () => {
+      await tick();
+    });
+    const baseline = bodyRenders;
+    expect(baseline).toBeGreaterThan(0);
+    const viewsBefore = views.value;
+    // 20 个只带 usage 的 message_update（assistantMessageEvent 用 start：reducer
+    // 不动行——transcript 不动，views 不该被动）。每个事件独立 act：每事件恰好
+    // 一次专线读数行的重渲染
+    for (let i = 1; i <= 20; i++) {
+      act(() =>
+        event(bridge, {
+          type: "message_update",
+          usage: { input: 900, output: 100, cacheRead: 0, cacheWrite: 0, totalTokens: 1000 * i, cost: { total: 0 } },
+          assistantMessageEvent: { type: "start" },
+        }),
+      );
+    }
+    // 机制：views 身份原封不动——订阅 views 的组件（composer 主体、对话树）谁都
+    // 不会被失效；composer 渲染次数不随 chunk 增长
+    expect(views.value).toBe(viewsBefore);
+    expect(bodyRenders).toBe(baseline);
+    // 用量专线自己的消费面照常工作：读数行更新到最新（20000 / 200000 → 10%）
+    expect(page.queryByTestId("session-context")!.textContent).toBe("20k / 200k · 10%");
+    expect(usageFor(SESSION)!.contextUsage?.percent).toBe(10);
+  });
+
+  // --- 斜杠弹层的键盘导航（有意行为变更：Enter/Tab 选中 active 候选）-----------
+
+  test("弹层开着 Enter 选中 active 候选：/mo → /model 开模型菜单并清草稿；Tab 同选中", async () => {
+    const { page } = await mount();
+    const input = page.queryByTestId("session-input") as HTMLTextAreaElement;
+    act(() => fireEvent.change(input, { target: { value: "/mo" } }));
+    expect(page.queryByTestId("session-slash")).not.toBeNull();
+    act(() => fireEvent.keyDown(input, { key: "Enter" }));
+    await act(async () => {
+      await tick();
+    });
+    // 选中 = 点行同路：runSlash(/model) 开模型菜单，草稿清空
+    expect(page.queryByTestId("model-picker")!.getAttribute("aria-expanded")).toBe("true");
+    expect(input.value).toBe("");
+    // Tab 同道
+    act(() => fireEvent.change(input, { target: { value: "/mo" } }));
+    act(() => fireEvent.keyDown(input, { key: "Tab" }));
+    await act(async () => {
+      await tick();
+    });
+    expect(page.queryByTestId("model-picker")!.getAttribute("aria-expanded")).toBe("true");
+    expect(input.value).toBe("");
+  });
+
+  test("Esc 收起后 Enter 恢复原样发送：/mo 不选中，原样进 prompt", async () => {
+    const { bridge, page } = await mount();
+    const input = page.queryByTestId("session-input") as HTMLTextAreaElement;
+    act(() => fireEvent.change(input, { target: { value: "/mo" } }));
+    expect(page.queryByTestId("session-slash")).not.toBeNull();
+    act(() => fireEvent.keyDown(input, { key: "Escape" }));
+    // 收起（走 slashDismissed）：候选没了，草稿保留
+    expect(page.queryByTestId("session-slash")).toBeNull();
+    expect(input.value).toBe("/mo");
+    act(() => fireEvent.keyDown(input, { key: "Enter" }));
+    await act(async () => {
+      await tick();
+    });
+    const prompts = bridge.sent.map((line) => JSON.parse(line)).filter((m) => m.type === "prompt");
+    expect(prompts.length).toBe(1);
+    expect(prompts[0].message).toBe("/mo");
+    expect(page.queryByTestId("model-picker")!.getAttribute("aria-expanded")).toBe("false");
+  });
+
+  test("键盘导航：listbox/option/selected/activedescendant 语义，↑/↓ 循环，hover 同步游标，Enter 选中游标", async () => {
+    const { bridge, page } = await mount();
+    const input = page.queryByTestId("session-input") as HTMLTextAreaElement;
+    act(() => fireEvent.change(input, { target: { value: "/" } }));
+    const menu = page.queryByTestId("session-slash")!;
+    expect(menu.getAttribute("role")).toBe("listbox");
+    expect(menu.getAttribute("aria-activedescendant")).toBe("slash-option-0");
+    expect(page.queryByTestId("slash-model")!.getAttribute("aria-selected")).toBe("true");
+    expect(page.queryByTestId("slash-thinking")!.getAttribute("aria-selected")).toBe("false");
+    // ↓×2：游标到 compact（index 2）
+    act(() => fireEvent.keyDown(input, { key: "ArrowDown" }));
+    act(() => fireEvent.keyDown(input, { key: "ArrowDown" }));
+    expect(menu.getAttribute("aria-activedescendant")).toBe("slash-option-2");
+    expect(page.queryByTestId("slash-compact")!.getAttribute("aria-selected")).toBe("true");
+    // hover 同步游标：指到 thinking（index 1）
+    act(() => fireEvent.pointerEnter(page.queryByTestId("slash-thinking")!));
+    expect(menu.getAttribute("aria-activedescendant")).toBe("slash-option-1");
+    // ↑ 从 0 环绕到末位（rename，index 4）
+    act(() => fireEvent.keyDown(input, { key: "ArrowUp" }));
+    act(() => fireEvent.keyDown(input, { key: "ArrowUp" }));
+    expect(menu.getAttribute("aria-activedescendant")).toBe("slash-option-4");
+    expect(page.queryByTestId("slash-rename")!.getAttribute("aria-selected")).toBe("true");
+    // Enter 选中游标（rename 无参数）：用法提示进转录，不进 prompt，草稿清空
+    act(() => fireEvent.keyDown(input, { key: "Enter" }));
+    await act(async () => {
+      await tick();
+    });
+    expect(bridge.sent.map((line) => JSON.parse(line)).some((m) => m.type === "prompt")).toBe(false);
+    const notes = viewFor(SESSION)!.transcript.entries.filter((entry) => entry.kind === "note");
+    expect(notes.length).toBe(1);
+    expect(input.value).toBe("");
+  });
+
+  test("候选名单内容变化才归零游标；无关的 views patch 不扰动", async () => {
+    const { bridge, page } = await mount();
+    const input = page.queryByTestId("session-input") as HTMLTextAreaElement;
+    act(() => fireEvent.change(input, { target: { value: "/" } }));
+    // 全部候选，游标 0；↓×2 到 compact（index 2）
+    act(() => fireEvent.keyDown(input, { key: "ArrowDown" }));
+    act(() => fireEvent.keyDown(input, { key: "ArrowDown" }));
+    expect(page.queryByTestId("session-slash")!.getAttribute("aria-activedescendant")).toBe("slash-option-2");
+    // 名单没变的无关事件（一条 status 行会换 views 的身份）：effect 重跑但键同，游标不动
+    act(() => event(bridge, { type: "extension_ui_request", id: "ui-n1", method: "setStatus", statusKey: "x", statusText: "忙" }));
+    expect(page.queryByTestId("session-slash")!.getAttribute("aria-activedescendant")).toBe("slash-option-2");
+    // 名单真变（/t → thinking/compact/quit 三条）：游标归零
+    act(() => fireEvent.change(input, { target: { value: "/t" } }));
+    expect(page.queryByTestId("session-slash")!.getAttribute("aria-activedescendant")).toBe("slash-option-0");
+    expect(page.queryByTestId("slash-thinking")!.getAttribute("aria-selected")).toBe("true");
+  });
+
+  test("点外收起监听器只挂一次：菜单开着期间打字不拆挂重挂", async () => {
+    const { bridge, page } = await mount();
+    const addSpy = spyOn(document, "addEventListener");
+    const removeSpy = spyOn(document, "removeEventListener");
+    try {
+      const input = page.queryByTestId("session-input") as HTMLTextAreaElement;
+      act(() => fireEvent.change(input, { target: { value: "/mo" } }));
+      expect(page.queryByTestId("session-slash")).not.toBeNull();
+      const adds = () => addSpy.mock.calls.filter(([type]) => type === "pointerdown").length;
+      const removes = () => removeSpy.mock.calls.filter(([type]) => type === "pointerdown").length;
+      expect(adds()).toBe(1);
+      expect(removes()).toBe(0);
+      // 菜单开着期间继续打字：候选在变，监听器不拆挂
+      act(() => fireEvent.change(input, { target: { value: "/mod" } }));
+      act(() => fireEvent.change(input, { target: { value: "/mo" } }));
+      expect(adds()).toBe(1);
+      expect(removes()).toBe(0);
+      // 点外收起：拆挂一次；再输入（值要变化，受控输入同值不触发 onChange）
+      // 恢复候选：再挂一次
+      act(() => fireEvent.pointerDown(document.body));
+      await act(async () => {
+        await tick();
+      });
+      expect(removes()).toBe(1);
+      act(() => fireEvent.change(input, { target: { value: "/mod" } }));
+      expect(page.queryByTestId("session-slash")).not.toBeNull();
+      expect(adds()).toBe(2);
+    } finally {
+      addSpy.mockRestore();
+      removeSpy.mockRestore();
+    }
+  });
+
+  // --- IME 组合门控 -------------------------------------------------------------
+
+  test("IME 组合期间候选冻结在组合开始名单；组合中 Enter 不选中不发送；end 后恢复重算", async () => {
+    const { bridge, page } = await mount();
+    const input = page.queryByTestId("session-input") as HTMLTextAreaElement;
+    act(() => fireEvent.change(input, { target: { value: "/mo" } }));
+    expect(page.queryByTestId("slash-model")).not.toBeNull();
+    // 组合开始：候选冻结在 [model]；拼音中间串（/mo型）不重算——若重算会无匹配收起
+    act(() => fireEvent.compositionStart(input, { data: "型" }));
+    act(() => fireEvent.change(input, { target: { value: "/mo型" } }));
+    expect(page.queryByTestId("session-slash")).not.toBeNull();
+    expect(page.queryByTestId("slash-model")).not.toBeNull();
+    // 组合中的 Enter 是选字：不选中候选（模型菜单不开）、不发送、草稿原样
+    act(() => fireEvent.keyDown(input, { key: "Enter" }));
+    await act(async () => {
+      await tick();
+    });
+    expect(page.queryByTestId("model-picker")!.getAttribute("aria-expanded")).toBe("false");
+    expect(bridge.sent.map((line) => JSON.parse(line)).some((m) => m.type === "prompt")).toBe(false);
+    expect(input.value).toBe("/mo型");
+    // 组合结束：恢复现算——最终串 /模型 无匹配收起；再敲 /mo 候选复开
+    act(() => fireEvent.compositionEnd(input, { data: "型" }));
+    act(() => fireEvent.change(input, { target: { value: "/模型" } }));
+    expect(page.queryByTestId("session-slash")).toBeNull();
+    act(() => fireEvent.change(input, { target: { value: "/mo" } }));
+    expect(page.queryByTestId("slash-model")).not.toBeNull();
   });
 
 });

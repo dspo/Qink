@@ -289,10 +289,14 @@ agent_start → turn_start
 
 会话视图（SessionView）——**与  的 viewFor 同形**的字段：`id`、`path`、
 `cwd`、`name`、`transcript`、`streaming`、`interrupted`、`loaded`、`loading`、
-`model`（SessionModelInfo）、`thinkingLevel`、`contextUsage`（SessionContextUsage，
-tokens 按 Pi 自己的 calculateContextTokens 同式）、`configOptions`、`commands`、
-`usage`（pi-ai Usage 原样）、`queued`、`sessionState`
-（六值枚举一致）、`error`。
+`model`（SessionModelInfo）、`thinkingLevel`、`configOptions`、`commands`、
+`queued`、`sessionState`
+（六值枚举一致）、`error`。例外：`usage`（pi-ai Usage 原样）与
+`contextUsage`（SessionContextUsage，tokens 按 Pi 自己的 calculateContextTokens
+同式）不进 SessionView——它们走**用量专线** `sessionUsage`（`usageFor(id)` 读）：
+流式期间 message_update 的高频 usage patch 只换这条 signal，不整体替换 views，
+订阅 views 的界面（composer、对话树）不随 token 读数抖动；读用量的组件自己
+订阅专线（composer 页脚的上下文读数是唯一消费面）。
 
 **本包自定的字段与差异**（ 没有对应物，或来源不同）：
 

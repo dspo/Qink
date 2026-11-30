@@ -69,6 +69,12 @@ export interface InputProps {
   onSubmit?: (event: { text: string; modifiers?: SubmitModifiers }) => void;
   /** 按键（文本变化前；Backspace、Enter、字符） */
   onKeyPress?: (event: { key: string }) => void;
+  /**
+   * 键按下（原样 React 合成键事件，含方向/Tab/Esc 等非提交键）。处理器可以
+   * preventDefault 接管这个键：已被阻止的键 Input 不再走自己的提交道（Enter
+   * 的选字门控与修饰键归 Input；组合期间的回车 Input 自己拦）。
+   */
+  onKeyDown?: (event: KeyboardEvent<HTMLTextAreaElement | HTMLInputElement>) => void;
   /** IME 组合的开始/进行/结束（text 为组合中的串，结束时空） */
   onCompositionChange?: (event: { composing: boolean; text: string }) => void;
   /** nsh InputRef 的 DOM 等价：focus / blur / setSelection */
@@ -155,6 +161,10 @@ export function Input(props: InputProps) {
 
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement | HTMLInputElement>) => {
     props.onKeyPress?.({ key: event.key });
+    // 调用方的键道（斜杠菜单的 ↑/↓/Tab/Esc 等）：接管（preventDefault）的键
+    // Input 不再自己处理
+    props.onKeyDown?.(event);
+    if (event.defaultPrevented) return;
     if (event.key !== "Enter") return;
     // IME 组合期间的回车是选字，不是提交（isComposing；Safari 只给 keyCode 229）
     if (composingRef.current || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;

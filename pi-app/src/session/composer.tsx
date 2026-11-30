@@ -16,8 +16,8 @@
  * faint 小字、无卡片、不拦截点击。发送三态（排队/引导/打断）与 stop 作用于绑定
  * 会话（桥即地址）。nsh 的 authSource 行这条线上没有来源数据，不画。
  */
-import { useSignal, useSignalEffect } from "@preact/signals-react";
-import { useEffect, useImperativeHandle, useRef, type Ref } from "react";
+import { useComputed, useSignal, useSignalEffect } from "@preact/signals-react";
+import { useEffect, useImperativeHandle, useRef, type KeyboardEvent, type Profiler, type Ref } from "react";
 import { If, Text, View } from "../ui/nsh";
 import { Input, isMacPlatform, type InputHandle, type SubmitModifiers } from "../ui/input";
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, DropdownMenuSub, DropdownMenuSubTrigger, DropdownMenuSubContent, DropdownMenuNote } from "../ui/dropdown";
@@ -38,6 +38,7 @@ import {
   steerMessage,
   stop,
   takeEditorText,
+  usageFor,
   viewFor,
   type SessionThinkingLevel,
 } from "../store/sessions";
@@ -56,7 +57,7 @@ import {
   type PreparedResult,
 } from "./attachments";
 import type { RpcImageContent } from "@steer/pi-contracts";
-import { openModelMenuRequest, runSlash, slashCandidates } from "./slash";
+import { openModelMenuRequest, runSlash, slashCandidates, type SlashCommand } from "./slash";
 
 /** `12.3k`、`1M`、`840`：一眼的 token 数 */
 function formatTokens(tokens: number): string {
@@ -78,6 +79,32 @@ function contextLine(usage: { tokens: number | null; contextWindow: number; perc
   const percent =
     typeof usage.percent === "number" ? usage.percent : usage.contextWindow > 0 ? (usage.tokens / usage.contextWindow) * 100 : 0;
   return `${formatTokens(usage.tokens)} / ${formatTokens(usage.contextWindow)} · ${Math.round(percent)}%`;
+}
+
+/**
+ * 页脚的上下文读数（含前导分隔点）：store 用量专线（sessions.sessionUsage）
+ * 的唯一订阅面。流式期间 message_update 的高频 usage patch 只重渲染这一行，
+ * ChatComposer 主体与斜杠菜单不再随 token 读数抖动（composer.test 有渲染
+ * 计数回归守着这条线）。分隔点跟着页脚点名次序：有模型或档位才画。
+ */
+export function ContextUsageLine(props: { sessionId: string }) {
+  useReactive();
+  const context = () => contextLine(usageFor(props.sessionId)?.contextUsage);
+  const view = () => viewFor(props.sessionId);
+  const prefixed = () =>
+    !!view()?.model || !!(view()?.thinkingLevel ?? view()?.configOptions.find((option) => option.id === "thought_level"));
+  return (
+    <If when={!!context()}>
+      <>
+        <If when={prefixed()}>
+          <Text class="text-[11px] text-faint">·</Text>
+        </If>
+        <Text testID="session-context" class="text-[11px] text-faint" accessibilityLabel={t(K.session.contextUsage)}>
+          {context()}
+        </Text>
+      </>
+    </If>
+  );
 }
 
 /** 页脚的一枚动作。primary 是空闲发送；danger 是停止。chips 是页脚的尺度 */
@@ -558,10 +585,13 @@ export function ChatComposer(props: {
   autofocus?: boolean;
   /** 图片归一化的注入点（单测给假实现；生产走 attachments.ts 的真管线） */
   prepareImage?: (file: Blob) => Promise<PreparedResult>;
+  /** 渲染计数探针（渲染隔离回归用）：composer 函数体每被 React 调起一次计一次 */
+  renderProbe?: () => void;
   /** 对话 pane 的 drop 面经这里把文件交进来（附件状态仍住 composer） */
   ref?: Ref<ChatComposerHandle>;
 }) {
   useReactive();
+  props.renderProbe?.();
   const draft = useSignal("");
   const inputRef = useRef<InputHandle | null>(null);
   const rootRef = useRef<HTMLDivElement | null>(null);
@@ -748,7 +778,6 @@ export function ChatComposer(props: {
     return () => node.removeEventListener("paste", onPaste);
   }, []);
   const currentEffort = () => !!(view()?.thinkingLevel ?? view()?.configOptions.find((option) => option.id === "thought_level"));
-  const context = () => contextLine(view()?.contextUsage);
   // 扩展旁路界面请求（setStatus / setWidget）：安静一行——faint 小字，没有就不画
   const statusText = () =>
     Object.values(view()?.status ?? {})
@@ -759,18 +788,65 @@ export function ChatComposer(props: {
     widgetEntries().filter(([, widget]) => (widget.placement ?? "aboveEditor") === placement);
   // 只有一块时叫 session-widget；多块带键名区分
   const widgetTestID = (key: string) => (widgetEntries().length > 1 ? `session-widget-${key}` : "session-widget");
-  // 斜杠弹层：草稿是斜杠草稿时开着，按它过滤
+  // 斜杠弹层：草稿是斜杠草稿时开着，按它过滤。IME 组合期间（compositionstart→
+  // end）冻结在组合开始那一刻的名单——拼音/假名的过渡串不算数，候选不随它
+  // 抖动，end 后恢复现算（草稿的受控回写不受影响）
+  const composing = useSignal(false);
+  const compositionCandidates = useRef<SlashCommand[]>([]);
   const slashDraft = () => {
     const text = draft.value.trimStart();
     return text.startsWith("/") ? text : "";
   };
-  const candidates = () => (!slashDismissed.value && slashDraft() ? slashCandidates(slashDraft(), props.sessionId) : []);
+  const candidates = () => {
+    if (composing.value) return compositionCandidates.current;
+    const text = slashDraft();
+    return !slashDismissed.value && text ? slashCandidates(text, props.sessionId) : [];
+  };
+  // 开闭的布尔投影：点外收起的 document 监听器以它为依赖只挂一次（handler 里
+  // peek 现取，见下），菜单开着期间打字不再拆挂重挂
+  const slashShown = useComputed(() => candidates().length > 0);
+  // 一次渲染只算一遍候选（listbox 的 aria 与行映射共用）；事件 handler 里另现取
+  const slashList = candidates();
+  // 键盘导航游标：候选名单内容级变化才归零——无关的 views patch（流式的
+  // status/name……）不扰动游标
+  const activeIndex = useSignal(0);
+  const lastSlashKey = useRef("");
+  useSignalEffect(() => {
+    const key = candidates()
+      .map((command) => command.name)
+      .join("\n");
+    if (key === lastSlashKey.current) return;
+    lastSlashKey.current = key;
+    activeIndex.value = 0;
+  });
+  // 高亮行跟手：游标动了就把那一行滚进可视区（已在可视区是无操作）
+  useSignalEffect(() => {
+    if (!slashShown.value) return;
+    const row = rootRef.current?.querySelector(`[data-slash-index="${activeIndex.value}"]`);
+    row?.scrollIntoView?.({ block: "nearest" });
+  });
   const runDraft = () => {
     const text = slashDraft();
     if (!text) return false;
     void runSlash(props.sessionId, text);
     draft.value = "";
     return true;
+  };
+  /** 选中一条候选：与点行同一条路（runSlash + 清草稿） */
+  const runCandidate = (index: number) => {
+    const command = candidates()[index];
+    if (!command) return false;
+    void runSlash(props.sessionId, `/${command.name}`);
+    draft.value = "";
+    activeIndex.value = 0;
+    return true;
+  };
+  /** 弹层开着时 Enter/Tab 的选中道（active 游标，越界防御到末位）；关着不动 */
+  const runSelected = () => {
+    if (composing.value) return false;
+    const list = candidates();
+    if (list.length === 0) return false;
+    return runCandidate(Math.min(activeIndex.value, list.length - 1));
   };
   /** 有可发的内容（草稿或就绪附件）——split 按钮与停止的形态分界。 */
   const hasContent = () => draft.value.trim().length > 0 || readyAttachments(attached.value).length > 0;
@@ -817,13 +893,54 @@ export function ChatComposer(props: {
       else queueMessage(text, images);
     } else send(text, images);
   };
+  /**
+   * 键盘 Enter 的提交道：无修饰的 Enter 在弹层开着时先选 active 候选（与点行
+   * 同路；残缺斜杠不再原样进 prompt——有意的行为变更，Esc 收起后候选为空落回
+   * 原样发送）。修饰 Enter（⌘/⇧⌘）绕过候选选中——IDE 补全语义里修饰 Enter
+   * 是强制发送；落回既有提交纪律（斜杠草稿经 runSlash，其余走三发送道），
+   * 弹层开着时也零变化。按钮不经这里：点「发送」始终是发送这个草稿（runDraft）。
+   */
+  const submitFromKey = (modifiers?: SubmitModifiers) => {
+    if (!modifiers?.mod && runSelected()) return;
+    submit(modifiers);
+  };
   // intake 的 finally 在异步回调里调它：现写 ref，拿到的总是本次渲染的 submit
   submitRef.current = submit;
+  // 弹层的键盘导航：↑/↓ 循环移动游标、Tab 同 Enter（选中 active）、Esc 收起
+  // （走 slashDismissed）。只在弹层开着且不在 IME 组合中接管——组合中的方向
+  // 键是选字板自己的。Enter 不在这里接管：它走 Input 的提交道进 submitFromKey
+  // （组合拦截与修饰键分道都在 Input），无修饰且弹层开着时先选候选
+  const handleSlashKeyDown = (event: KeyboardEvent<HTMLTextAreaElement | HTMLInputElement>) => {
+    if (composing.value) return;
+    const list = candidates();
+    if (list.length === 0) return;
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      const delta = event.key === "ArrowDown" ? 1 : -1;
+      activeIndex.value = (activeIndex.value + delta + list.length) % list.length;
+    } else if (event.key === "Tab") {
+      event.preventDefault();
+      runSelected();
+    } else if (event.key === "Escape") {
+      event.preventDefault();
+      slashDismissed.value = true;
+    }
+  };
+  // IME 组合门控：组合开始那一刻冻结候选（此刻 composing 还没置位，取的是现算
+  // 名单），结束清掉快照恢复现算
+  const handleCompositionChange = ({ composing: on }: { composing: boolean; text: string }) => {
+    if (on && !composing.value) compositionCandidates.current = candidates();
+    composing.value = on;
+    if (!on) compositionCandidates.current = [];
+  };
   // 斜杠弹层的点外面关闭：弹层与输入框之外的 pointerdown 收起候选；只收起
-  // 不拦截——那一次点击照常落到它落的地方（开另一个菜单、点发送……）
+  // 不拦截——那一次点击照常落到它落的地方（开另一个菜单、点发送……）。
+  // 监听器以「弹层开着」布尔为依赖只挂一次：菜单开着期间打字不再拆挂重挂，
+  // handler 里 peek 现取开闭态（effect 拆除前到达的点击也不误收）
   useSignalEffect(() => {
-    if (candidates().length === 0) return;
+    if (!slashShown.value) return;
     const onPointerDown = (event: PointerEvent) => {
+      if (!slashShown.peek()) return;
       const target = event.target;
       if (!(target instanceof Element)) return;
       if (target.closest('[data-testid="session-slash"]')) return;
@@ -883,31 +1000,40 @@ export function ChatComposer(props: {
       {widgetsAt("aboveEditor").map(([key, widget]) => (
         <WidgetBlock key={key} testID={widgetTestID(key)} lines={widget.lines ?? []} />
       ))}
-      {/* 斜杠候选：映射自己的行，按草稿过滤 */}
-      <If when={candidates().length > 0}>
-        <View
-          testID="session-slash"
-          class="absolute left-0 right-0 z-10 rounded-xl border border-border bg-popover p-1"
+      {/* 斜杠候选：映射自己的行，按草稿过滤。listbox 语义——焦点留在输入框，
+          aria-activedescendant 指向高亮行（行不用 tabIndex，键盘路径全在输入框
+          里）；行用裸 div：View 不透传 aria-selected/id/pointerEnter，选项行也
+          不需要 View 的 role=button 按压机件。testID 沿用（harness 剧本依赖） */}
+      <If when={slashShown.value}>
+        <div
+          data-testid="session-slash"
+          role="listbox"
+          aria-activedescendant={`slash-option-${Math.min(activeIndex.value, slashList.length - 1)}`}
+          className="absolute left-0 right-0 z-10 rounded-xl border border-border bg-popover p-1"
           style={{ bottom: "100%", marginBottom: 4, boxShadow: shadowRaised() }}
         >
-          {candidates().map((command) => (
-            <View
-              key={command.name}
-              role="button"
-              testID={`slash-${command.name}`}
-              class="flex-row items-center gap-2 rounded-lg px-2.5 py-1.5 hover:bg-hover active:bg-accent"
-              onPress={() => {
-                void runSlash(props.sessionId, `/${command.name}`);
-                draft.value = "";
-              }}
-            >
-              <Text class="text-[12px] font-medium text-foreground">{`/${command.name}`}</Text>
-              <Text class="min-w-0 flex-1 text-[11px] text-faint" style={{ numberOfLines: 1 }}>
-                {command.description}
-              </Text>
-            </View>
-          ))}
-        </View>
+          {slashList.map((command, index) => {
+            const active = index === Math.min(activeIndex.value, slashList.length - 1);
+            return (
+              <div
+                key={command.name}
+                id={`slash-option-${index}`}
+                role="option"
+                aria-selected={active ? "true" : "false"}
+                data-slash-index={index}
+                data-testid={`slash-${command.name}`}
+                className={`flex-row items-center gap-2 rounded-lg px-2.5 py-1.5 ${active ? "bg-accent" : "hover:bg-hover"}`}
+                onPointerEnter={() => (activeIndex.value = index)}
+                onClick={() => runCandidate(index)}
+              >
+                <Text class="text-[12px] font-medium text-foreground">{`/${command.name}`}</Text>
+                <Text class="min-w-0 flex-1 text-[11px] text-faint" style={{ numberOfLines: 1 }}>
+                  {command.description}
+                </Text>
+              </div>
+            );
+          })}
+        </div>
       </If>
       <AttachmentStrip
         entries={attached.value}
@@ -926,7 +1052,9 @@ export function ChatComposer(props: {
         submitBehavior="submit"
         autoFocus={props.autofocus ?? false}
         placeholder={streaming() ? t(K.session.placeholderStreaming) : t(K.session.placeholder)}
-        onSubmit={(event) => submit(event.modifiers)}
+        onKeyDown={handleSlashKeyDown}
+        onCompositionChange={handleCompositionChange}
+        onSubmit={(event) => submitFromKey(event.modifiers)}
         style={{
           minHeight: 48,
           paddingHorizontal: 2,
@@ -952,16 +1080,8 @@ export function ChatComposer(props: {
         <If when={!!currentEffort()}>
           <EffortControl sessionId={props.sessionId} />
         </If>
-        <If when={!!context()}>
-          <>
-            <If when={!!view()?.model || !!currentEffort()}>
-              <Text class="text-[11px] text-faint">·</Text>
-            </If>
-            <Text class="text-[11px] text-faint" accessibilityLabel={t(K.session.contextUsage)}>
-              {context()}
-            </Text>
-          </>
-        </If>
+        {/* 上下文读数自己订阅 usage 专线：高频 token patch 只重渲染这一行 */}
+        <ContextUsageLine sessionId={props.sessionId} />
         {/* 空闲＝圆形发送；运行中＋可提交＝split 发送（默认排队）；运行中＋不可
             提交（空草稿、等待应答、降采样在途、无模型）＝中性圆形停止。形态判据
             用 canSubmit 而非 hasContent：停止是绝对的，任何门控下都能从 UI 停。 */}

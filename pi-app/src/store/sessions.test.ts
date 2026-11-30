@@ -44,6 +44,7 @@ import {
   takeEntryForEdit,
   toggleEntrySteer,
   unbind,
+  usageFor,
   viewFor,
   views,
   writeTodo,
@@ -374,9 +375,9 @@ describe("发送与去重", () => {
         assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "案" },
       }),
     );
-    // 用量折进视图：totalTokens 100000 / contextWindow 200000 → 50%
-    expect(viewFor(SESSION)!.usage?.totalTokens).toBe(100000);
-    expect(viewFor(SESSION)!.contextUsage?.percent).toBe(50);
+    // 用量折进用量专线（不进 views）：totalTokens 100000 / contextWindow 200000 → 50%
+    expect(usageFor(SESSION)!.usage?.totalTokens).toBe(100000);
+    expect(usageFor(SESSION)!.contextUsage?.percent).toBe(50);
 
     bridge.pushLine(JSON.stringify({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "答案" }], provider: "anthropic", model: "claude-x", usage: USAGE, stopReason: "stop", timestamp: 1000 } }));
     const rows = transcriptRows(viewFor(SESSION)!.transcript);

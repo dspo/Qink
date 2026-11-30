@@ -120,7 +120,7 @@ agent_start → turn_start
 
 ### 4.4 会话视图
 
-`SessionView` 与  的 `viewFor` 同形的字段：`transcript`、`streaming`、`interrupted`、`loaded`、`loading`、`model`、`thinkingLevel`、`contextUsage`、`configOptions`、`commands`、`usage`、`queued`、`sessionState`、`error`。模型、思考档位、用量、队列这些不进消息列表，放进这里，供 composer 的菜单和状态条使用。审批策略不在这条线上：Pi 原生没有 approval policy 的概念，User 决定不实现，相关 UI 与 Store 动作已移除。
+`SessionView` 与  的 `viewFor` 同形的字段：`transcript`、`streaming`、`interrupted`、`loaded`、`loading`、`model`、`thinkingLevel`、`configOptions`、`commands`、`queued`、`sessionState`、`error`。模型、思考档位、队列这些不进消息列表，放进这里，供 composer 的菜单和状态条使用。例外：`usage` 与 `contextUsage` 走用量专线 `sessionUsage`（`usageFor(id)` 读），不进 SessionView——流式的高频 usage patch 只换那条 signal，不整体替换 views（composer 与对话树不随 token 读数抖动）。审批策略不在这条线上：Pi 原生没有 approval policy 的概念，User 决定不实现，相关 UI 与 Store 动作已移除。
 
 这条线上自定的部分：
 

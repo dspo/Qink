@@ -147,6 +147,34 @@ describe("Input 回车与 IME", () => {
     expect(keys).toEqual(["a", "Backspace"]);
     expect(submits).toBe(0);
   });
+
+  test("onKeyDown 收到合成键事件；preventDefault 接管的键（含 Enter）不走提交道", () => {
+    const seen: string[] = [];
+    let submits = 0;
+    let takeover = false;
+    const view = render(
+      <Input
+        testID="in"
+        submitBehavior="submit"
+        onSubmit={() => (submits += 1)}
+        onKeyDown={(event) => {
+          seen.push(event.key);
+          if (takeover) event.preventDefault();
+        }}
+      />,
+    );
+    const el = view.container.querySelector("[data-testid=in]") as HTMLInputElement;
+    fireEvent.keyDown(el, { key: "ArrowDown" });
+    fireEvent.keyDown(el, { key: "Escape" });
+    expect(seen).toEqual(["ArrowDown", "Escape"]);
+    // 未被接管的 Enter 照常走 Input 的提交道
+    fireEvent.keyDown(el, { key: "Enter" });
+    expect(submits).toBe(1);
+    // 接管 Enter（preventDefault）后不再走提交道
+    takeover = true;
+    fireEvent.keyDown(el, { key: "Enter" });
+    expect(submits).toBe(1);
+  });
 });
 
 describe("Input 样式", () => {

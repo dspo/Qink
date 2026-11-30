@@ -1056,13 +1056,28 @@ function findTool(entries: Entry[], toolCallId: string): number {
   return -1;
 }
 
-/** 渲染的行：已落行的条目加草稿；草稿排在本轮排队消息的乐观行之前 */
+/**
+ * 渲染的行：已落行的条目加草稿；草稿排在本轮排队消息的乐观行之前。
+ * TranscriptState 不可变（每次 reduce 产出新对象），按状态身份缓存结果——
+ * 一次渲染里同一个状态会被读多次（chat-view 的多处 entries()），不重复做
+ * 全量 map；行的身份也由此稳定（同一状态两次取行是同一数组）。
+ */
+const rowsCache = new WeakMap<TranscriptState, Entry[]>();
+const EMPTY_ROWS: Entry[] = [];
+
 export function transcriptRows(state: TranscriptState | undefined): Entry[] {
-  if (!state) return [];
-  if (!state.draft) return state.entries.map(normalizeEntry);
-  const at = appendAt(state.entries);
-  const rows = [...state.entries.slice(0, at), draftEntry(state.draft), ...state.entries.slice(at)];
-  return rows.map(normalizeEntry);
+  if (!state) return EMPTY_ROWS;
+  const cached = rowsCache.get(state);
+  if (cached) return cached;
+  let rows: Entry[];
+  if (!state.draft) {
+    rows = state.entries.map(normalizeEntry);
+  } else {
+    const at = appendAt(state.entries);
+    rows = [...state.entries.slice(0, at), draftEntry(state.draft), ...state.entries.slice(at)].map(normalizeEntry);
+  }
+  rowsCache.set(state, rows);
+  return rows;
 }
 
 function normalizeEntry(entry: Entry): Entry {
