@@ -31,6 +31,29 @@ bool isAllowedSheetUrl(const QUrl &url)
     return false;
 }
 
+// 把会话里的文件路径解析成绝对路径：path 与 cwd 的前导 `~` 都展开（页面侧
+// cwd 可能是 `~/…` 形式，工具参数也常带 `~`）。绝对路径清理后收下；相对路径
+// 必须有 cwd 可拼。返回空串表示解析不出，由调用方记日志拒绝。
+QString resolveWorkspaceFile(const QString &path, const QString &cwd)
+{
+    const QString trimmed = path.trimmed();
+    if (trimmed.isEmpty())
+        return {};
+    const auto expand = [](const QString &p) {
+        if (p == QLatin1String("~"))
+            return QDir::homePath();
+        if (p.startsWith(QLatin1String("~/")))
+            return QDir::homePath() + p.mid(1);
+        return p;
+    };
+    const QString expanded = expand(trimmed);
+    if (QDir::isAbsolutePath(expanded))
+        return QDir::cleanPath(expanded);
+    if (cwd.isEmpty())
+        return {};
+    return QDir(expand(cwd)).absoluteFilePath(expanded);
+}
+
 } // namespace
 
 ShellBridge::ShellBridge(QObject *parent)
@@ -58,23 +81,12 @@ bool ShellBridge::openExternal(const QString &url)
 
 bool ShellBridge::openFile(const QString &path)
 {
-    const QString trimmed = path.trimmed();
-    if (trimmed.isEmpty()) {
-        qWarning().noquote() << "ShellBridge: openFile 路径为空";
+    const QString absolute = resolveWorkspaceFile(path, m_cwd);
+    if (absolute.isEmpty()) {
+        qWarning().noquote() << "ShellBridge: openFile 解析不出路径（空路径或相对路径无 cwd）" << path.left(200);
         return false;
     }
-    QString absolute;
-    if (QDir::isAbsolutePath(trimmed)) {
-        absolute = QDir::cleanPath(trimmed);
-    } else {
-        // 相对路径没有 cwd 可解析：拒绝，不拿进程当前目录顶替
-        if (m_cwd.isEmpty()) {
-            qWarning().noquote() << "ShellBridge: openFile 拿到相对路径但会话 cwd 为空" << trimmed;
-            return false;
-        }
-        absolute = QDir(m_cwd).absoluteFilePath(trimmed);
-    }
-    if (absolute.isEmpty() || !QFileInfo::exists(absolute)) {
+    if (!QFileInfo::exists(absolute)) {
         qWarning().noquote() << "ShellBridge: openFile 解析不到文件" << absolute;
         return false;
     }
@@ -105,23 +117,13 @@ bool ShellBridge::closeSheet()
 
 bool ShellBridge::openFileInBrowser(const QString &path)
 {
-    const QString trimmed = path.trimmed();
-    if (trimmed.isEmpty()) {
-        qWarning().noquote() << "ShellBridge: openFileInBrowser 路径为空";
+    // 解析规则与 openFile 一致（含前导 ~ 展开）
+    const QString absolute = resolveWorkspaceFile(path, m_cwd);
+    if (absolute.isEmpty()) {
+        qWarning().noquote() << "ShellBridge: openFileInBrowser 解析不出路径（空路径或相对路径无 cwd）" << path.left(200);
         return false;
     }
-    // 解析规则与 openFile 一致：绝对路径清理收下，相对路径必须有 cwd 可拼
-    QString absolute;
-    if (QDir::isAbsolutePath(trimmed)) {
-        absolute = QDir::cleanPath(trimmed);
-    } else {
-        if (m_cwd.isEmpty()) {
-            qWarning().noquote() << "ShellBridge: openFileInBrowser 拿到相对路径但会话 cwd 为空" << trimmed;
-            return false;
-        }
-        absolute = QDir(m_cwd).absoluteFilePath(trimmed);
-    }
-    if (absolute.isEmpty() || !QFileInfo::exists(absolute)) {
+    if (!QFileInfo::exists(absolute)) {
         qWarning().noquote() << "ShellBridge: openFileInBrowser 解析不到文件" << absolute;
         return false;
     }
