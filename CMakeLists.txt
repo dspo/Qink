@@ -15,6 +15,11 @@ qt_standard_project_setup(REQUIRES 6.8)
 # qt_standard_project_setup 顺手 include 的巧合（评审 r2 nit 2）
 include(GNUInstallDirs)
 
+# ---- vendored libghostty-vt：集成终端 VT 仿真（clean-room 包装，非源码引入）----
+# 预编译静态库的 imported target（ghostty-vt::ghostty-vt）与 smoke 校验目标
+# 在子目录里定义；版本/来源/sha256/许可见 third_party/ghostty-vt/README.md
+add_subdirectory(third_party/ghostty-vt)
+
 set_source_files_properties(Steer/Theme.qml Steer/ShellStore.qml Steer/SheetRegistry.qml Steer/PiSessionProfile.qml PROPERTIES
     QT_QML_SINGLETON_TYPE TRUE
 )
@@ -231,6 +236,9 @@ target_link_libraries(Steer PRIVATE
     Qt6::Gui
     # Qt.labs.platform 托盘的 Widgets 回退
     Qt6::Widgets
+    # 集成终端 VT 仿真（vendored 预编译静态库，PR1 仅接线；
+    # PTY/渲染/sheet 在后续 PR 接入）
+    ghostty-vt::ghostty-vt
 )
 
 # 可执行/bundle 安装：Linux 上 app.steer.desktop 的 Exec=Steer 指向它，
