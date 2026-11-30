@@ -12,10 +12,10 @@
  * - loaded 之后的 interrupted / error：转录的页脚 QuietLine（转录活得比它久）。
  *
  * 停靠区：nsh 是 PlanBanner + AskCard + ApprovalCard + ChatComposer 的固定
- * 顺序（计划是上下文、ask 阻塞模型、审批门控模型）。计划与 ask 这条线上没有
- * 数据源（Pi 原生 RPC 没有 plan/todo 与 ACP ask 通道）——缝在这里，不渲染；
- * ApprovalCard / ElicitationDialog（approvals.tsx）与 ChatComposer
- * （composer.tsx）都是完整实现。
+ * 顺序（计划是上下文、ask 阻塞模型、审批门控模型）。计划这条线上仍无数据源
+ * （Pi 原生 RPC 没有 plan/todo）——缝在这里，不渲染；AskCard（ask-card.tsx）
+ * 读待答的结构化提问，ApprovalCard / ElicitationDialog（approvals.tsx）与
+ * ChatComposer（composer.tsx）都是完整实现。
  */
 import { useSignal, useSignalEffect } from "@preact/signals-react";
 import { useEffect, useRef } from "react";
@@ -30,6 +30,7 @@ import { transcriptRows, type Entry } from "../store/transcript";
 import { EntryRow, Caret } from "./entry-row";
 import { ChatComposer, type ChatComposerHandle } from "./composer";
 import { ApprovalCard, ElicitationDialog } from "./approvals";
+import { AskCard } from "./ask-card";
 import { SessionBanner } from "./session-banner";
 import { HistoryLoading } from "./history-loading";
 import { imageFilesFromDrop } from "./attachments";
@@ -226,8 +227,9 @@ export function Conversation(props: { id: string }) {
       {/* composer 自己画发丝线，正好是它自己的宽度 */}
       <View testID="composer" class="bg-background" style={{ paddingHorizontal: 24, paddingTop: 8, paddingBottom: 10, gap: 8 }}>
         {/* nsh 的固定停靠顺序是 PlanBanner → AskCard → ApprovalCard →
-            ChatComposer；计划与 ask 这条线上没有数据源（缝见文件头），
-            审批卡与 composer 是完整实现 */}
+            ChatComposer；计划这条线上没有数据源（缝见文件头），ask 卡、
+            审批卡与 composer 都是完整实现 */}
+        <AskCard sessionId={props.id} />
         <ApprovalCard sessionId={props.id} />
         <ChatComposer ref={composerRef} sessionId={props.id} autofocus />
       </View>
