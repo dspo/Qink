@@ -45,6 +45,9 @@ import {
   TOOL_DENY_TEXT,
   THINKING_REPLY_TEXT,
   THINKING_THOUGHTS_TEXT,
+  TODO_SCRIPT_ADD_TITLE,
+  TODO_SCRIPT_CLOSING_TEXT,
+  TODO_SCRIPT_UPDATE_ID,
   WRITE_CLOSING_TEXT,
   WRITE_CONTENT,
   WRITE_PATH,
@@ -1166,6 +1169,81 @@ describe("scripted-pi-harness", () => {
     // 落定后再扫：空表
     harness.letter("s1", { id: "4", type: "_zu/ask/pending" });
     expect((await harness.nextResponse("4")).payload.data).toEqual({ asks: [] });
+    await harness.close();
+  });
+
+  test("todos: 剧本：todo_* 工具回 details.plan，_zu/todos/write 按 op 改计划回显或回原因码", async () => {
+    const harness = startHarness();
+    await openSession(harness, "s1");
+    harness.letter("s1", { id: "1", type: "prompt", message: "todos:做计划" });
+    await harness.nextResponse("1");
+    await harness.next((f) => f.payload.type === "agent_settled", "agent_settled");
+
+    // 两次 todo_* 工具调用，每次的权威回都带 details.plan
+    const ends = harness.frameAll((f) => f.payload.type === "tool_execution_end");
+    expect(ends.map((f) => f.payload.toolName)).toEqual(["todo_add", "todo_update"]);
+    const addEnd = ends[0].payload;
+    expect(addEnd.toolCallId).toBe("toolcall-scripted-todo_add");
+    expect(addEnd.result.details.plan.todos).toEqual([
+      { id: TODO_SCRIPT_UPDATE_ID, title: TODO_SCRIPT_ADD_TITLE, status: "pending", origin: "agent" },
+    ]);
+    expect(String(addEnd.result.content[0].text)).toContain("loose drafts:");
+    const updateEnd = ends[1].payload;
+    expect(updateEnd.isError).toBe(false);
+    expect(updateEnd.result.details.plan.todos[0].status).toBe("in_progress");
+    // 结果消息与 tool_execution_end 的 details 一致（整条落会话文件）
+    const resultMessages = harness.frameAll(
+      (f) => f.payload.type === "message_end" && f.payload.message.role === "toolResult",
+    );
+    expect(resultMessages[0].payload.message.details).toEqual(addEnd.result.details);
+    // 收尾文本在最后
+    const assistantEnds = harness
+      .frameAll((f) => f.payload.type === "message_end" && f.payload.message.role === "assistant")
+      .map((f) => f.payload.message);
+    expect(assistantEnds[assistantEnds.length - 1].content[0].text).toBe(TODO_SCRIPT_CLOSING_TEXT);
+
+    // list：脚本的工具恒在（enabled true），计划是 update 后的现状
+    harness.letter("s1", { id: "2", type: "_zu/todos/list" });
+    expect((await harness.nextResponse("2")).payload.data).toEqual({
+      enabled: true,
+      plan: { v: 1, todos: [{ id: TODO_SCRIPT_UPDATE_ID, title: TODO_SCRIPT_ADD_TITLE, status: "in_progress", origin: "agent" }], groups: [] },
+    });
+
+    // write 的 add（面板自己的添加 origin user）：成功回写后的计划
+    harness.letter("s1", { id: "3", type: "_zu/todos/write", op: { kind: "add", title: "用户新步", origin: "user" } });
+    const written = await harness.nextResponse("3");
+    expect(written.payload.success).toBe(true);
+    expect(written.payload.data.plan.todos).toEqual([
+      { id: TODO_SCRIPT_UPDATE_ID, title: TODO_SCRIPT_ADD_TITLE, status: "in_progress", origin: "agent" },
+      { id: "t-2", title: "用户新步", status: "pending", origin: "user" },
+    ]);
+    // list 再读：write 落的事实
+    harness.letter("s1", { id: "4", type: "_zu/todos/list" });
+    expect((await harness.nextResponse("4")).payload.data.plan.todos[1]).toEqual({
+      id: "t-2",
+      title: "用户新步",
+      status: "pending",
+      origin: "user",
+    });
+
+    // write 的 update：勾选 done 的回显；再 promote 它成组（保留 id）
+    harness.letter("s1", { id: "5", type: "_zu/todos/write", op: { kind: "update", id: "t-2", status: "done" } });
+    const done = await harness.nextResponse("5");
+    expect(done.payload.data.plan.todos[1].status).toBe("done");
+    harness.letter("s1", { id: "6", type: "_zu/todos/write", op: { kind: "promote", id: "t-2" } });
+    const promoted = await harness.nextResponse("6");
+    expect(promoted.payload.data.plan.todos).toHaveLength(1);
+    expect(promoted.payload.data.plan.groups).toEqual([
+      { id: "g-1", title: "用户新步", todos: [{ id: "t-2", title: "用户新步", status: "done", origin: "user" }] },
+    ]);
+
+    // 失败：error 就是 core 的原因码，计划不动
+    harness.letter("s1", { id: "7", type: "_zu/todos/write", op: { kind: "promote", id: "t-404" } });
+    const failed = await harness.nextResponse("7");
+    expect(failed.payload.success).toBe(false);
+    expect(failed.payload.error).toBe("unknown-id");
+    harness.letter("s1", { id: "8", type: "_zu/todos/list" });
+    expect((await harness.nextResponse("8")).payload.data.plan).toEqual(promoted.payload.data.plan);
     await harness.close();
   });
 

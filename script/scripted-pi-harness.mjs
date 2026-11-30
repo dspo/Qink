@@ -50,6 +50,8 @@
 //                    （扩展自定义条目，形状照 appendCustomEntry），其余与默认剧本一致
 //   ask:             模型发起结构化提问（zu.ask 公告经 entry_appended 推卡），
 //                    停车等 _zu/ask/answer，落定后写 zu.ask.answer 收据再收尾
+//   todos:           模型经 todo_add / todo_update 建共享计划（工具结果原生带
+//                    details.plan），_zu/todos/list|write 服务计划面板的读写
 //   fail:            以 stopReason "error" 结束并带 errorMessage
 //   long:            持续流出约 20 秒，用来测中止
 //   bulk:            一轮里落 45 对 user/assistant 消息（无流式延迟），填充长转录
@@ -407,6 +409,167 @@ function askEnvelopeText(questions, answers) {
 const FAIL_TEXT = "这次回复将以错误结束。";
 const FAIL_ERROR_MESSAGE = "模拟的模型错误（fail 剧本）";
 
+// ── 共享 TODO 计划（todos: 剧本与 _zu/todos/*）──────────────────────
+// 形状照 pi-harness/src/todos/core.ts（TodoFile/Todo/TodoOp 与失败原因码）；
+// 这里只实现页面用得到的四个 op（add/update/promote/remove）——writeGroups
+// 是模型重组组用的，页面不走，脚本不实现（dispatch 回 invalid-op）。
+
+export const TODO_SCRIPT_ADD_TITLE = "写计划面板";
+/** todo_add 在空计划上生成的第一个 id（nextTodoId 的确定值） */
+export const TODO_SCRIPT_UPDATE_ID = "t-1";
+export const TODO_SCRIPT_CLOSING_TEXT = "计划已同步，这是待办剧本的收尾文本。";
+
+/** 与 core.ts 同词表的失败文案（工具错误与 _zu/todos/write 的 error 共用） */
+const TODO_FAILURE_TEXT = {
+  "invalid-op": "the operation is malformed (unknown kind or missing fields)",
+  "invalid-id": "the id does not fit the plan's id scheme or duplicates an existing one",
+  "invalid-status": "the status is not one of pending, in_progress, done",
+  "unknown-id": "no item carries that id",
+  "unknown-group": "no group carries that id",
+  "grouped-step": "that item is already a step of a group; only loose drafts can be promoted",
+  "empty-title": "the title is empty after collapsing whitespace",
+  "title-collision": "a group with that title already exists",
+  "loose-item": "that id belongs to the loose lane; use todo_promote to move it into a group",
+};
+
+/** `\s+` → 一个空格，两端去空白（标题按定义是单行） */
+function compressTitle(title) {
+  return String(title ?? "").replace(/\s+/g, " ").trim();
+}
+
+/** 文件里全部条目与组的 id（nextTodoId 避开它们） */
+function todoAllIds(plan) {
+  const ids = new Set();
+  for (const todo of plan.todos) ids.add(todo.id);
+  for (const group of plan.groups) {
+    ids.add(group.id);
+    for (const todo of group.todos) ids.add(todo.id);
+  }
+  return ids;
+}
+
+/** 下一个 `prefix-<base36>` id：扫描 `prefix-<数字>` 的最大后缀顺延（照 core.ts） */
+function nextTodoId(plan, prefix) {
+  let max = 0;
+  for (const id of todoAllIds(plan)) {
+    if (!id.startsWith(`${prefix}-`)) continue;
+    const suffix = id.slice(prefix.length + 1);
+    if (!/^[0-9]+$/.test(suffix)) continue;
+    max = Math.max(max, Number.parseInt(suffix, 10));
+  }
+  return `${prefix}-${(max + 1).toString(36)}`;
+}
+
+function findTodo(plan, id) {
+  for (const todo of plan.todos) if (todo.id === id) return { todo, group: null };
+  for (const group of plan.groups) {
+    for (const todo of group.todos) if (todo.id === id) return { todo, group };
+  }
+  return null;
+}
+
+function replaceTodoEverywhere(plan, todo) {
+  const todos = plan.todos.map((candidate) => (candidate.id === todo.id ? todo : candidate));
+  const groups = plan.groups.map((group) =>
+    group.todos.some((candidate) => candidate.id === todo.id)
+      ? { ...group, todos: group.todos.map((candidate) => (candidate.id === todo.id ? todo : candidate)) }
+      : group,
+  );
+  return { ...plan, todos, groups };
+}
+
+/** 单车道规则：设一个 in_progress 就把别的降回 pending（照 core.ts） */
+function demoteOtherInProgress(plan, keepId) {
+  const demote = (todo) => (todo.status === "in_progress" && todo.id !== keepId ? { ...todo, status: "pending" } : todo);
+  return {
+    ...plan,
+    todos: plan.todos.map(demote),
+    groups: plan.groups.map((group) => ({ ...group, todos: group.todos.map(demote) })),
+  };
+}
+
+/** 模型读到的计划：先散件草稿，再逐个组（照 core.ts 的 formatPlan） */
+function formatScriptedPlan(plan) {
+  const lines = [];
+  if (plan.todos.length > 0) {
+    lines.push("loose drafts:");
+    for (const todo of plan.todos) lines.push(`  [${todo.status === "done" ? "x" : todo.status === "in_progress" ? "~" : " "}] ${todo.id} ${todo.title}`);
+  }
+  for (const group of plan.groups) {
+    const done = group.todos.length > 0 && group.todos.every((todo) => todo.status === "done");
+    const active = group.todos.some((todo) => todo.status === "in_progress");
+    lines.push(`group ${group.id} "${group.title}" — ${done ? "done" : active ? "active" : "pending"}`);
+    for (const todo of group.todos) lines.push(`  [${todo.status === "done" ? "x" : todo.status === "in_progress" ? "~" : " "}] ${todo.id} ${todo.title}`);
+  }
+  return lines.length === 0 ? "the plan is empty" : lines.join("\n");
+}
+
+/**
+ * 对一份计划应用一个 op（照 core.ts 的 applyTodoOp，纯函数不落盘）；
+ * 失败回原因码，成功回整体替换的新计划。
+ */
+function applyScriptedTodoOp(plan, op) {
+  if (typeof op !== "object" || op === null) return { ok: false, reason: "invalid-op" };
+  switch (op.kind) {
+    case "add": {
+      const title = compressTitle(op.title);
+      if (!title) return { ok: false, reason: "empty-title" };
+      const todo = { id: nextTodoId(plan, "t"), title, status: "pending", origin: op.origin === "user" ? "user" : "agent" };
+      if (op.group !== undefined) {
+        if (!plan.groups.some((candidate) => candidate.id === op.group)) return { ok: false, reason: "unknown-group" };
+        return {
+          ok: true,
+          plan: {
+            ...plan,
+            groups: plan.groups.map((candidate) =>
+              candidate.id === op.group ? { ...candidate, todos: [...candidate.todos, todo] } : candidate,
+            ),
+          },
+        };
+      }
+      return { ok: true, plan: { ...plan, todos: [...plan.todos, todo] } };
+    }
+    case "update": {
+      const found = findTodo(plan, op.id);
+      if (!found) return { ok: false, reason: "unknown-id" };
+      if (op.status !== undefined && !["pending", "in_progress", "done"].includes(op.status)) {
+        return { ok: false, reason: "invalid-status" };
+      }
+      let next = replaceTodoEverywhere(plan, { ...found.todo, ...(op.status !== undefined ? { status: op.status } : {}) });
+      if (op.status === "in_progress") next = demoteOtherInProgress(next, found.todo.id);
+      return { ok: true, plan: next };
+    }
+    case "promote": {
+      const found = findTodo(plan, op.id);
+      if (!found) return { ok: false, reason: "unknown-id" };
+      if (found.group) return { ok: false, reason: "grouped-step" };
+      const title = compressTitle(found.todo.title);
+      if (plan.groups.some((candidate) => candidate.title === title)) return { ok: false, reason: "title-collision" };
+      return {
+        ok: true,
+        plan: {
+          ...plan,
+          todos: plan.todos.filter((candidate) => candidate.id !== op.id),
+          groups: [...plan.groups, { id: nextTodoId(plan, "g"), title, todos: [found.todo] }],
+        },
+      };
+    }
+    case "remove": {
+      if (!findTodo(plan, op.id)) return { ok: false, reason: "unknown-id" };
+      const todos = plan.todos.filter((candidate) => candidate.id !== op.id);
+      const groups = [];
+      for (const group of plan.groups) {
+        const remaining = group.todos.filter((candidate) => candidate.id !== op.id);
+        if (group.todos.some((candidate) => candidate.id === op.id) && remaining.length === 0) continue;
+        groups.push({ ...group, todos: remaining });
+      }
+      return { ok: true, plan: { ...plan, todos, groups } };
+    }
+    default:
+      return { ok: false, reason: "invalid-op" };
+  }
+}
+
 /**
  * thinking 剧本的思考正文：段落与紧列表交替、加粗与行内代码混排、末尾一个
  * 围栏代码块——思考泳道 Markdown 渲染的目标形状（紧列表条目不包 <p>，靠
@@ -639,6 +802,8 @@ class ScriptedSession {
     this.uiResolvers = new Map();
     /** 停车的结构化提问：toolCallId → { toolCallId, args, resolve } */
     this.asks = new Map();
+    /** 共享 TODO 计划（todos: 剧本与 _zu/todos/* 的内存事实；真实后端落文件） */
+    this.plan = { v: 1, todos: [], groups: [] };
     // 在途一轮的事件行缓存（对照 runtime.ts 的 turnLines）：窗口从最近的
     // agent_start 起、到 agent_settled 止；超限后置 turnCapped，放弃缓存不再重放
     this.turnLines = [];
@@ -872,6 +1037,21 @@ class ScriptedSession {
     return "none";
   }
 
+  // ── 共享 TODO 计划（_zu/todos/* 与 todo_* 工具共用同一份内存事实） ──
+
+  /** `_zu/todos/list` 的应答（enabled 恒真：脚本的 todo_* 工具总在） */
+  todosListData() {
+    return { enabled: true, plan: structuredClone(this.plan) };
+  }
+
+  /** 应用一个 op（工具与通道同一条路）：失败不落账，成功整体替换并回克隆 */
+  todosWrite(op) {
+    const result = applyScriptedTodoOp(this.plan, op);
+    if (!result.ok) return result;
+    this.plan = result.plan;
+    return { ok: true, plan: structuredClone(this.plan) };
+  }
+
   // ── 队列 ─────────────────────────────────────────────────────────
 
   enqueue(kind, text) {
@@ -989,6 +1169,8 @@ async function runTurn(session, text, runMessages, images = []) {
       return await customBody(session, opts);
     case "ask":
       return await askBody(session, opts);
+    case "todos":
+      return await todosBody(session, opts);
     case "tools":
     case "bash-fail":
     case "bash-truncated":
@@ -1179,6 +1361,70 @@ async function askBody(session, opts) {
   // ── turn 2：收尾文本 ──
   session.outEvent({ type: "turn_start" });
   const closing = await streamAssistantText(session, opts, chunkText(accepted ? ASK_CLOSING_TEXT : CANCEL_TEXT));
+  session.outEvent({ type: "turn_end", message: closing, toolResults: [] });
+  return { aborted: closing.stopReason === "aborted" };
+}
+
+/**
+ * 一次 todo_* 工具调用（单 turn）：调用块 → 工具事件 → op 应用 → 权威回
+ * （result 与结果消息的 content/details 逐字段一致，details.plan 照
+ * tools.ts 的 planResult；失败带 reason）。夹在用户消息之后、收尾之前。
+ */
+async function todoToolCall(session, opts, toolName, toolArgs, op, runMessages) {
+  const { model } = opts;
+  const toolCallId = `toolcall-scripted-${toolName}`;
+  session.outEvent({ type: "message_start", message: pendingAssistant(model) });
+  session.outUpdate({ type: "toolcall_start", contentIndex: 0, id: toolCallId, toolName });
+  const toolCall = { type: "toolCall", id: toolCallId, name: toolName, arguments: { ...toolArgs } };
+  session.outUpdate({ type: "toolcall_end", contentIndex: 0, toolCall });
+  const callMessage = assistantMessage(model, [toolCall], "toolUse");
+  session.outEvent({ type: "message_end", message: callMessage });
+  session.appendMessageEntry(callMessage);
+  runMessages.push(callMessage);
+  session.outEvent({ type: "tool_execution_start", toolCallId, toolName, args: { ...toolArgs } });
+
+  const written = session.todosWrite(op);
+  const endResult = written.ok
+    ? { content: [{ type: "text", text: formatScriptedPlan(written.plan) }], details: { plan: written.plan } }
+    : {
+        content: [{ type: "text", text: `${TODO_FAILURE_TEXT[written.reason] ?? written.reason} (${written.reason})` }],
+        details: { plan: structuredClone(session.plan), reason: written.reason },
+        isError: true,
+      };
+  session.outEvent({ type: "tool_execution_end", toolCallId, toolName, result: endResult, isError: !written.ok, durationMs: 1 });
+  const resultMessage = toolResultMessage(toolCallId, toolName, endResult.content, endResult.details, !written.ok, 1);
+  session.outEvent({ type: "message_start", message: resultMessage });
+  session.outEvent({ type: "message_end", message: resultMessage });
+  session.appendMessageEntry(resultMessage);
+  runMessages.push(resultMessage);
+  session.outEvent({ type: "turn_end", message: callMessage, toolResults: [resultMessage] });
+}
+
+/**
+ * todos: 正文：todo_add 建第一条散件，todo_update 把它置为进行中（横幅的
+ * 当前项），随后收尾文本。工具结果原生带 details.plan——前端计划横幅与
+ * 面板的第二个刷新源（store 的 TODO_TOOL_NAMES 认这两个工具名）。
+ */
+async function todosBody(session, opts) {
+  const { runMessages } = opts;
+  await todoToolCall(
+    session,
+    opts,
+    "todo_add",
+    { title: TODO_SCRIPT_ADD_TITLE },
+    { kind: "add", title: TODO_SCRIPT_ADD_TITLE, origin: "agent" },
+    runMessages,
+  );
+  await todoToolCall(
+    session,
+    opts,
+    "todo_update",
+    { id: TODO_SCRIPT_UPDATE_ID, status: "in_progress" },
+    { kind: "update", id: TODO_SCRIPT_UPDATE_ID, status: "in_progress" },
+    runMessages,
+  );
+  session.outEvent({ type: "turn_start" });
+  const closing = await streamAssistantText(session, opts, chunkText(TODO_SCRIPT_CLOSING_TEXT));
   session.outEvent({ type: "turn_end", message: closing, toolResults: [] });
   return { aborted: closing.stopReason === "aborted" };
 }
@@ -1411,6 +1657,7 @@ export function scriptFor(message) {
   if (message.startsWith("input:")) return { kind: "input" };
   if (message.startsWith("custom:")) return { kind: "custom" };
   if (message.startsWith("ask:")) return { kind: "ask" };
+  if (message.startsWith("todos:")) return { kind: "todos" };
   if (message.startsWith("fail:")) return { kind: "fail" };
   if (message.startsWith("long:")) return { kind: "long" };
   if (message.startsWith("bulk:")) return { kind: "bulk" };
@@ -1437,6 +1684,8 @@ const IMPLEMENTED = new Set([
   "clear_queue",
   "_zu/ask/pending",
   "_zu/ask/answer",
+  "_zu/todos/list",
+  "_zu/todos/write",
 ]);
 
 function dispatchLetter(session, letter) {
@@ -1581,6 +1830,20 @@ async function handleCommand(session, command, commandId, type) {
         }
         const delivered = session.answerAsk(toolCallId, command.response);
         session.outPayload(successResponse(commandId, type, { delivered }));
+        return;
+      }
+      case "_zu/todos/list": {
+        session.outPayload(successResponse(commandId, type, session.todosListData()));
+        return;
+      }
+      case "_zu/todos/write": {
+        // 面板的唯一写通道：成功回写后的计划，失败的 error 是 core 的原因码
+        const written = session.todosWrite(command.op);
+        if (!written.ok) {
+          session.outPayload(errorResponse(commandId, type, written.reason));
+          return;
+        }
+        session.outPayload(successResponse(commandId, type, { plan: written.plan }));
         return;
       }
       default: {

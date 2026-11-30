@@ -2495,6 +2495,143 @@ int run(QQmlApplicationEngine *engine)
                                    << "body =" << pageEval(QStringLiteral("document.body.innerText.slice(0, 300)"));
             check(askOk, "SCRIPTED：ask 卡片出现、真实选题并提交，后端收到 accept 与答案，收据退休卡片");
 
+            // SC16. 计划面板：todos 剧本经 todo_* 工具回 details.plan → 计划
+            // 横幅显示当前项 → 真实点击开面板 → 非模态（无遮罩、composer 可
+            // 聚焦）与几何约束（面板底不压停靠栈）→ 添加与勾选发
+            // _zu/todos/write → 脚本后端按 op 改计划回显，面板与横幅据应答
+            // 更新（事件驱动，无轮询）。
+            const int beforeTodos = sLines.size();
+            // 诊断缝：页面级 error 监听（SC10 的宿主探针只有 message，这里补
+            // file/line/stack），失败诊断时随 [SC16 诊断] 打印
+            pageEval(QStringLiteral(
+                "(() => { window.__sc16errs = [];"
+                " window.addEventListener('error', (e) => window.__sc16errs.push({ msg: e.message, file: e.filename, line: e.lineno, col: e.colno, stack: e.error && e.error.stack }));"
+                " window.addEventListener('unhandledrejection', (e) => window.__sc16errs.push({ msg: 'rejection: ' + String(e.reason), stack: e.reason && e.reason.stack }));"
+                " return 'ok'; })()"));
+            sSend(QStringLiteral("{\"id\":\"s16\",\"type\":\"prompt\",\"message\":\"todos:做计划\"}"));
+            const bool todosSettled = waitUntil([&] {
+                for (int i = beforeTodos; i < sLines.size(); i++) {
+                    const QJsonObject o = QJsonDocument::fromJson(sLines.at(i).toUtf8()).object();
+                    if (o.value("type").toString() == QLatin1String("agent_settled"))
+                        return true;
+                }
+                return false;
+            }, 20000);
+            // 横幅：todo_update 把 t-1 置为进行中，当前项标题进横幅
+            const bool bannerShown = waitUntil([&] {
+                return pageEval(QStringLiteral(
+                    "(() => { const el = document.querySelector('[data-testid=plan-banner]');"
+                    " return el && el.textContent.includes('写计划面板') ? 'true' : 'false'; })()"))
+                    == QLatin1String("true");
+            }, 10000);
+            const bool clickedBanner = clickTestID(QStringLiteral("plan-banner"));
+            const bool panelOpen = waitUntil([&] {
+                return pageEval(QStringLiteral(
+                    "!!document.querySelector('[data-testid=plan-panel]') ? 'true' : 'false'"))
+                    == QLatin1String("true");
+            }, 5000);
+            const bool panelHasItem = waitUntil([&] {
+                return pageEval(QStringLiteral(
+                    "(() => { const el = document.querySelector('[data-testid=plan-item-t-1]');"
+                    " return el && el.textContent.includes('写计划面板') ? 'true' : 'false'; })()"))
+                    == QLatin1String("true");
+            }, 5000);
+            // 非模态：没有遮罩/背板元素；composer 输入框仍可聚焦（真实点击）——
+            // 面板开着不影响对话的任何交互
+            const bool noScrim = pageEval(QStringLiteral(
+                "!document.querySelector('[data-testid=plan-backdrop]') ? 'true' : 'false'"))
+                == QLatin1String("true");
+            const bool clickedComposerInput = clickTestID(QStringLiteral("session-input"));
+            const bool composerFocusable = pageEval(QStringLiteral(
+                "(() => { const el = document.querySelector('[data-testid=session-input]');"
+                " return el && document.activeElement === el ? 'true' : 'false'; })()"))
+                == QLatin1String("true");
+            // 几何约束：面板只占转录区纵向空间——底部不压 composer 上方的停靠栈
+            // （statusText/queued/notice/横幅/ask 卡/审批卡/composer 都在
+            // testID=composer 的容器里，它的上缘就是停靠栈顶）
+            const QString panelGeometry = pageEval(QStringLiteral(
+                "(() => { const p = document.querySelector('[data-testid=plan-panel]');"
+                " const c = document.querySelector('[data-testid=composer]');"
+                " if (!p || !c) return 'missing';"
+                " const pr = p.getBoundingClientRect(); const cr = c.getBoundingClientRect();"
+                " return pr.bottom <= cr.top + 0.5 && pr.top >= 0 ? 'true' : 'false:' + JSON.stringify({ pb: pr.bottom, ct: cr.top, pt: pr.top }); })()"));
+            const bool geometryOk = panelGeometry == QLatin1String("true");
+            // 添加：React 受控输入走原生 setter + input 事件（照 SC6 的手法），
+            // 再真实点击添加钮。分步 try/catch：抛错时带回栈，诊断不再猜
+            const QString typedAddJson = pageEval(QStringLiteral(
+                "(() => { const el = document.querySelector('[data-testid=plan-add-input]');"
+                " if (!el) return JSON.stringify({ step: 'missing' });"
+                " const out = { step: 'start', tag: el.tagName };"
+                " try {"
+                "  const d = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value');"
+                "  out.desc = d ? (d.get ? 'accessor' : 'data') : 'null';"
+                "  if (!d || !d.set) { out.step = 'no-setter'; return JSON.stringify(out); }"
+                "  d.set.call(el, '面板加的一步');"
+                "  out.step = 'set-ok';"
+                "  el.dispatchEvent(new Event('input', { bubbles: true }));"
+                "  out.step = 'dispatch-ok';"
+                "  out.value = el.value;"
+                "  return JSON.stringify(out);"
+                " } catch (e) { out.err = e.message; out.stack = e.stack; return JSON.stringify(out); } })()"));
+            const bool typedAdd = typedAddJson.contains(QLatin1String("dispatch-ok"));
+            const bool clickedAdd = clickTestID(QStringLiteral("plan-add"));
+            // 后端收到 add op（origin user）且回显的计划里有它
+            const bool addApplied = waitPaper([](const QJsonObject &o) {
+                if (o.value("type").toString() != QLatin1String("response")
+                    || o.value("command").toString() != QLatin1String("_zu/todos/write")
+                    || !o.value("success").toBool())
+                    return false;
+                const QJsonArray todos = o.value("data").toObject().value("plan").toObject().value("todos").toArray();
+                for (const QJsonValue &item : todos) {
+                    if (item.toObject().value("title").toString() == QString::fromUtf8("面板加的一步")
+                        && item.toObject().value("origin").toString() == QLatin1String("user"))
+                        return true;
+                }
+                return false;
+            }, 10000);
+            const bool addItemShown = waitUntil([&] {
+                return pageEval(QStringLiteral(
+                    "(() => { const el = document.querySelector('[data-testid=plan-item-t-2]');"
+                    " return el && el.textContent.includes('面板加的一步') ? 'true' : 'false'; })()"))
+                    == QLatin1String("true");
+            }, 5000);
+            // 勾选：真实点击 t-2 的勾选圆 → update op → 回显 done → 勾选态回画
+            const bool clickedPlanToggle = clickTestID(QStringLiteral("plan-toggle-t-2"));
+            const bool updateApplied = waitPaper([](const QJsonObject &o) {
+                if (o.value("type").toString() != QLatin1String("response")
+                    || o.value("command").toString() != QLatin1String("_zu/todos/write")
+                    || !o.value("success").toBool())
+                    return false;
+                const QJsonArray todos = o.value("data").toObject().value("plan").toObject().value("todos").toArray();
+                for (const QJsonValue &item : todos) {
+                    if (item.toObject().value("id").toString() == QLatin1String("t-2")
+                        && item.toObject().value("status").toString() == QLatin1String("done"))
+                        return true;
+                }
+                return false;
+            }, 10000);
+            const bool toggleRepainted = waitUntil([&] {
+                return pageEval(QStringLiteral(
+                    "(() => { const el = document.querySelector('[data-testid=plan-toggle-t-2]');"
+                    " return el && el.getAttribute('aria-checked') === 'true' ? 'true' : 'false'; })()"))
+                    == QLatin1String("true");
+            }, 5000);
+            const bool todosOk = todosSettled && bannerShown && clickedBanner && panelOpen && panelHasItem
+                && noScrim && clickedComposerInput && composerFocusable && geometryOk
+                && typedAdd && clickedAdd && addApplied && addItemShown && clickedPlanToggle && updateApplied && toggleRepainted;
+            if (!todosOk)
+                qDebug().noquote() << "    [SC16 诊断] settled =" << todosSettled << "banner =" << bannerShown
+                                   << "openClick =" << clickedBanner << "panel =" << panelOpen << "item =" << panelHasItem
+                                   << "noScrim =" << noScrim << "composerClick =" << clickedComposerInput
+                                   << "composerFocus =" << composerFocusable << "geometry =" << panelGeometry
+                                   << "typed =" << typedAdd << "addClick =" << clickedAdd << "addApplied =" << addApplied
+                                   << "addShown =" << addItemShown << "toggleClick =" << clickedPlanToggle
+                                   << "updateApplied =" << updateApplied << "repaint =" << toggleRepainted
+                                   << "errs =" << pageEval(QStringLiteral("JSON.stringify(window.__sc16errs || [])"))
+                                   << "typed =" << typedAdd << "typedJson =" << typedAddJson
+                                   << "body =" << pageEval(QStringLiteral("document.body.innerText.slice(0, 400)"));
+            check(todosOk, "SCRIPTED：计划横幅显示当前项，真实点击开非模态面板（无遮罩、composer 可聚焦、面板不压停靠栈），添加与勾选经 _zu/todos/write 落到脚本后端并按应答回画");
+
             // SC10. 全程页面 JS 控制台无错误：计数跨 attach 累计（P 组的实例、
             // SC5 切回重建的实例都在内），断言的是累计量
             const int sJsErrors = selfTest->property("jsErrorCount").toInt();
