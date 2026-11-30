@@ -4,8 +4,8 @@
  * - visualize 工具随注册表装载、details 形状就位、可被 disabledExtensions
  *   单独关掉；
  * - `zu-dispatch` 与 `zu-artifacts` 两节提示经真实 before_agent_start 到位；
- * - artifacts 守卫经真实 ExtensionRunner 的 tool_call 通道拦截 temp 新文件
- *   （审批门先问、允许之后守卫拦），放行的 `.zu/artifacts/` 写入惰性建出
+ * - artifacts 引导经真实 ExtensionRunner 的 tool_call 通道**放行** temp 新文件
+ *   （审批门先问、允许之后引导处理器不拦），`.zu/artifacts/` 写入惰性建出
  *   自忽略树。
  */
 
@@ -123,51 +123,39 @@ describe("真 SDK：visualize 与 artifacts 守卫", () => {
     runtime.dispose();
   });
 
-  test("artifacts 守卫经 tool_call 拦 temp 新文件；放行 .zu/artifacts 并懒建自忽略树", async () => {
+  test("artifacts 引导经 tool_call 放行 temp 新文件（绝不拦）；.zu/artifacts 写入懒建自忽略树", async () => {
     const { agentDir, cwd } = sandbox();
-    // 夹具 temp 根也放在仓库基座之下（afterEach 回收），测试期间经 TMPDIR
-    // 注入——守卫读的是真实进程 env。
     const tempRoot = join(roots[0]!, "tmproot");
     mkdirSync(tempRoot, { recursive: true });
-    const saved = process.env.TMPDIR;
-    process.env.TMPDIR = tempRoot;
-    try {
-      const emitted: string[] = [];
-      const runtime = await attach("vis-guard-1", cwd, agentDir, emitted);
-      const runner = sessionOf(runtime).extensionRunner;
+    const emitted: string[] = [];
+    const runtime = await attach("vis-guard-1", cwd, agentDir, emitted);
+    const runner = sessionOf(runtime).extensionRunner;
 
-      // temp 下的新文件：审批门先问，允许之后守卫拦下，原因点名工作区去处。
-      const target = join(tempRoot, "report.md");
-      const blocked = runner.emitToolCall({
-        type: "tool_call",
-        toolCallId: "tc-1",
-        toolName: "write",
-        input: { path: target, content: "x" },
-      } as ToolCallEvent);
-      await waitFor(() => emitted.some((line) => line.includes('"method":"select"')), "first select");
-      answerLatestSelect(emitted, runtime);
-      const blockResult = (await blocked) as { block: boolean; reason: string } | undefined;
-      expect(blockResult?.block).toBe(true);
-      expect(blockResult?.reason).toContain(target);
-      expect(blockResult?.reason).toContain(".zu/artifacts");
+    // temp 下的新文件：审批门先问（write 是危险工具），允许之后**引导处理器
+    // 放行**（return undefined，绝不 block）——User 需要写临时文件。
+    const target = join(tempRoot, "report.md");
+    const tempWrite = runner.emitToolCall({
+      type: "tool_call",
+      toolCallId: "tc-1",
+      toolName: "write",
+      input: { path: target, content: "x" },
+    } as ToolCallEvent);
+    await waitFor(() => emitted.some((line) => line.includes('"method":"select"')), "first select");
+    answerLatestSelect(emitted, runtime);
+    expect(await tempWrite).toBeUndefined();
 
-      // `.zu/artifacts/` 下的写入：允许之后放行（守卫的 return undefined），
-      // 并惰性建出两份 `*\n` 的自忽略文件。
-      const passing = runner.emitToolCall({
-        type: "tool_call",
-        toolCallId: "tc-2",
-        toolName: "write",
-        input: { path: join(artifactsDir(cwd), "report.md"), content: "# report" },
-      } as ToolCallEvent);
-      await waitFor(() => emitted.filter((line) => line.includes('"method":"select"')).length >= 2, "second select");
-      answerLatestSelect(emitted, runtime);
-      expect(await passing).toBeUndefined();
-      expect(readFileSync(join(cwd, ".zu", ".gitignore"), "utf8")).toBe("*\n");
-      expect(readFileSync(join(artifactsDir(cwd), ".gitignore"), "utf8")).toBe("*\n");
-      runtime.dispose();
-    } finally {
-      if (saved === undefined) delete process.env.TMPDIR;
-      else process.env.TMPDIR = saved;
-    }
+    // `.zu/artifacts/` 下的写入：允许之后放行，并惰性建出两份 `*\n` 自忽略文件。
+    const passing = runner.emitToolCall({
+      type: "tool_call",
+      toolCallId: "tc-2",
+      toolName: "write",
+      input: { path: join(artifactsDir(cwd), "report.md"), content: "# report" },
+    } as ToolCallEvent);
+    await waitFor(() => emitted.filter((line) => line.includes('"method":"select"')).length >= 2, "second select");
+    answerLatestSelect(emitted, runtime);
+    expect(await passing).toBeUndefined();
+    expect(readFileSync(join(cwd, ".zu", ".gitignore"), "utf8")).toBe("*\n");
+    expect(readFileSync(join(artifactsDir(cwd), ".gitignore"), "utf8")).toBe("*\n");
+    runtime.dispose();
   });
 });
