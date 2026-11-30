@@ -18,6 +18,14 @@ export default defineConfig({
   base: "./",
   plugins: [react(), tailwindcss()],
   build: {
+    // 500kB 默认阈值是面向「网络加载」的通用启发式，对本架构不适用：dist 嵌进
+    // qrc、WebEngine 从本地磁盘加载，无传输成本；真正重的 mermaid（~4.9MB）与
+    // shiki（~1.3MB）都是动态 import 懒加载（代码块出现才加载），不阻塞首屏。
+    // 首屏只载 app.js + katex。故按本架构校准阈值消除重复噪音，而非硬拆——
+    // 真正的护栏是懒加载本身。已知最大 chunk 是 mermaid（图型引擎，懒加载）。
+    // 若日后要压首个图的解析开销，可放开下方 manualChunks 对 mermaid 的归并，
+    // 让 mermaid 自带的按图型懒拆分生效（代价：qrc 可枚举产物变多）。
+    chunkSizeWarningLimit: 5000,
     rollupOptions: {
       output: {
         // 产物文件名由宿主约定：入口恒为 app.js，CSS 恒为 app.css
