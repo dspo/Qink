@@ -11,9 +11,9 @@
  *   `additionalSkillPaths`）；
  * - 重名冲突在 pi 的诊断里有主（`zu:<name>`）。
  *
- * 本文件只提供机制；静态注册表 `ZU_EXTENSIONS` 故意为空。真实条目（ask、
- * todos）带 per-session 状态，由会话建立时组装——一条记录、一个技能目录，
- * 装配点不用再改。
+ * 本文件只提供机制。静态注册表 `ZU_EXTENSIONS` 收真正静态的条目：visualize
+ * 是第一个（无状态、无技能，一个纯工具）。带 per-session 状态的真实条目
+ * （ask、todos）仍由会话建立时组装——一条记录、一个技能目录，装配点不用再改。
  *
  * ## 优先级（对 pi 1.5.0 实测，不是假设）
  *
@@ -34,6 +34,7 @@ import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ExtensionAPI, InlineExtension } from "@earendil-works/pi-coding-agent";
+import { visualizeExtensionEntry } from "./extensions/visualize";
 
 /** 设置里的键：也是 `disabledExtensions` 的条目名。永远稳定。 */
 export interface ZuExtension {
@@ -71,12 +72,13 @@ export interface ComposedExtensions {
 export const ZU_EXTENSION_PREFIX = "zu:";
 
 /**
- * 本构建随包发行的静态条目。故意为空：机制用夹具测试，而目前每个真实
- * 条目都需要 per-session 状态，于是在会话建立时组装——ask（信箱桥）与
- * todos（按会话 id 建键的存储）以 `todosExtensionEntry(...)` 之类的辅助函数
- * 追加到组合列表里，这个数组留给真正静态的条目。
+ * 本构建随包发行的静态条目。机制用夹具测试，而带 per-session 状态的真实
+ * 条目（ask 的信箱桥、todos 按会话 id 建键的存储）在会话建立时以
+ * `todosExtensionEntry(...)` 之类的辅助函数追加到组合列表里；这个数组只收
+ * 真正静态的条目——visualize 是第一个，`disabledExtensions: ["visualize"]`
+ * 即可关掉，常开的门禁、artifacts 守卫与派发不受影响。
  */
-export const ZU_EXTENSIONS: ZuExtension[] = [];
+export const ZU_EXTENSIONS: ZuExtension[] = [visualizeExtensionEntry()];
 
 /**
  * 随包技能所在的位置，兼容两种布局：
