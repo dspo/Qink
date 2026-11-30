@@ -41,6 +41,7 @@ import type { SessionRuntime } from "./mux";
 import { OFFICIAL_BUILTIN_EXTENSIONS } from "./official";
 import { askExtensionEntry, type AskExtensionHost } from "./extensions/ask";
 import { PermissionGate } from "./extensions/permission-gate";
+import { todosExtensionEntry } from "./extensions/todos";
 import {
   AnswerRegistry,
   INTERACTIVE_TOOLS,
@@ -48,7 +49,9 @@ import {
   repairDanglingInteractiveCalls,
 } from "./interactions";
 import { composeExtensions, ZU_EXTENSIONS } from "./registry";
-import { readZuSettings } from "./settings";
+import { readZuSettings, zuStateDir } from "./settings";
+import { applyTodoOp, readPlan, todosRoot } from "./todos/core";
+import { PLAN_NOTE_TYPE, PlanSteer, planEditFacts } from "./todos/steer";
 import { resolveProjectTrust, type TrustConfirm } from "./trust";
 import { UIDialogChannel, registerAttachChannel } from "./ui-channel";
 
@@ -280,6 +283,56 @@ export function lateAnswerInjector(
   };
 }
 
+/**
+ * 计划备注的注入钩子：作为一条 `zu.plan.note` 自定义消息进入对话（display
+ * 让用户也看到），`wake` 决定是否顺带开启一轮。形状是面板编辑反向引导的
+ * 契约，attach 与测试共用。
+ */
+export function planNoteInjector(
+  session: Pick<AgentSession, "sendCustomMessage">,
+): (text: string, options: { wake: boolean }) => Promise<void> {
+  return (text, { wake }) =>
+    session.sendCustomMessage(
+      {
+        customType: PLAN_NOTE_TYPE,
+        content: [{ type: "text", text }],
+        display: true,
+      },
+      { triggerTurn: wake },
+    );
+}
+
+/**
+ * 计划面板的会话面：`_zu/todos/*` 命令与用户编辑的反向引导。`enabled` 是
+ * `todos` 扩展是否装载——关掉后命令仍在（面板还能改存储），但不再引导：
+ * 模型已经没有 `todo_list` 可重读。
+ */
+export interface TodosSurface {
+  /** settings.ts 的 `zuStateDir()`：计划落在它下面的 `todos/`。 */
+  stateDir: string;
+  enabled: boolean;
+  steer: PlanSteer;
+}
+
+/** 一个会话的计划引导端口：空闲判定、打断、`zu.plan.note` 注入。 */
+function todosSurfaceFor(
+  session: Pick<AgentSession, "isIdle" | "abort" | "sendCustomMessage">,
+  options: PiRuntimeOptions,
+  stateDir: string,
+  enabled: boolean,
+): TodosSurface {
+  return {
+    stateDir,
+    enabled,
+    steer: new PlanSteer({
+      idle: () => session.isIdle,
+      abort: () => session.abort(),
+      inject: planNoteInjector(session),
+      log: options.log,
+    }),
+  };
+}
+
 export class PiSessionRuntime implements SessionRuntime {
   readonly id: string;
   readonly cwd: string;
@@ -289,6 +342,7 @@ export class PiSessionRuntime implements SessionRuntime {
   private readonly session: AgentSession;
   private readonly uiChannel: UIDialogChannel;
   private readonly answers?: AnswerRegistry;
+  private readonly todos: TodosSurface;
   private disposed = false;
   private readonly unsubscribe: () => void;
   // 在途一轮的事件行缓存（B2：页面重载后重建流式中的消息）。turnRecording
@@ -305,6 +359,7 @@ export class PiSessionRuntime implements SessionRuntime {
     options: PiRuntimeOptions,
     uiChannel?: UIDialogChannel,
     answers?: AnswerRegistry,
+    todos?: TodosSurface,
   ) {
     this.id = options.id;
     this.cwd = options.cwd;
@@ -314,12 +369,18 @@ export class PiSessionRuntime implements SessionRuntime {
     this.session = session;
     this.uiChannel = uiChannel ?? new UIDialogChannel(options.out, options.log, `runtime ${options.id}`);
     this.answers = answers;
+    this.todos = todos ?? todosSurfaceFor(session, options, zuStateDir(options.agentDir ?? getAgentDir()), true);
     // 事件：每个事件一行，经线上形式转换后从本会话的输出口出去；
     // 同时记进在途一轮的缓存，供页面重载后的 open 重放
     this.unsubscribe = session.subscribe((event: AgentSessionEvent) => {
       const line = JSON.stringify(toWireEvent(event));
       this.recordTurnLine(line, event.type);
       this.out(line);
+      if (event.type === "agent_settled") {
+        // 回合落定：运行中排队的计划备注现在发出。用户自己 abort 的落定
+        // 只冲刷不唤醒——用户说停，计划备注不能靠开一轮来推翻它。
+        void this.todos.steer.flush(!event.aborted);
+      }
     });
   }
 
@@ -333,11 +394,22 @@ export class PiSessionRuntime implements SessionRuntime {
     try {
       // 扩展开关每个会话读一次；关掉的扩展连同技能一起不装
       const zuSettings = await readZuSettings(agentDir);
+      // 计划存储与扩展条目共用同一个状态根：应用注入 STEER_STATE_DIR 时，
+      // 工具、面板通道与自检都落在那个隔离目录。
+      const stateDir = zuStateDir(agentDir);
       // 审批门常开，不进扩展注册表；ask 的宿主引用在装载扩展前就位（扩展
       // 工厂在资源装配时就执行，早于语义桥）。
       const gate = new PermissionGate(options.log);
       const askBridge: AskExtensionHost = { current: null, appendEntry: null };
-      const composed = composeExtensions([...ZU_EXTENSIONS, askExtensionEntry(askBridge)], zuSettings);
+      const composed = composeExtensions(
+        [...ZU_EXTENSIONS, askExtensionEntry(askBridge), todosExtensionEntry(options.id, stateDir)],
+        zuSettings,
+      );
+      // 组合结果就是开关的事实：关掉 todos 后工具、技能与提示节都不在，
+      // 但 `_zu/todos/*` 通道仍可用（面板编辑与扩展无关）。
+      const todosEnabled = composed.factories.some(
+        (factory) => (factory as { name?: string }).name === "zu:todos",
+      );
       const services = await assembleServices({
         ...options,
         agentDir,
@@ -390,7 +462,14 @@ export class PiSessionRuntime implements SessionRuntime {
         },
         log: options.log,
       });
-      const runtime = new PiSessionRuntime(services, created.session, options, uiChannel, answers);
+      const runtime = new PiSessionRuntime(
+        services,
+        created.session,
+        options,
+        uiChannel,
+        answers,
+        todosSurfaceFor(created.session, options, stateDir, todosEnabled),
+      );
       // ask 的等待 = 信箱公告 + 活等待者；推送不另造命令（Q35）：公告条目
       // 经原生 entry_appended 到页面，答案从 `_zu/ask/answer` 或 supersede 回。
       askBridge.current = {
@@ -422,16 +501,18 @@ export class PiSessionRuntime implements SessionRuntime {
   /**
    * 测试入口：用给定的（假）session 构造 runtime。不做文件、模型、扩展
    * 绑定与信任判定；services 缺省时模型类命令会走失败应答。`answers` 可注入
-   * 一个用假 manager 建好的信箱，测 `_zu/ask/*`。
+   * 一个用假 manager 建好的信箱，测 `_zu/ask/*`；`todos` 可注入计划面板的
+   * 会话面（存储根与引导端口），测 `_zu/todos/*` 与反向引导。
    */
   static fromSession(
     session: AgentSession,
     options: PiRuntimeOptions,
     services?: AgentSessionServices,
     answers?: AnswerRegistry,
+    todos?: TodosSurface,
   ): PiSessionRuntime {
     const resolvedServices = services ?? ({ agentDir: options.agentDir ?? getAgentDir() } as AgentSessionServices);
-    return new PiSessionRuntime(resolvedServices, session, options, undefined, answers);
+    return new PiSessionRuntime(resolvedServices, session, options, undefined, answers, todos);
   }
 
   get sleepable(): boolean {
@@ -490,6 +571,8 @@ export class PiSessionRuntime implements SessionRuntime {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    // 未发出的计划备注随会话释放丢弃：已经没有会话可提醒。
+    this.todos.steer.clear();
     this.uiChannel.dispose();
     this.unsubscribe();
     try {
@@ -736,9 +819,10 @@ export class PiSessionRuntime implements SessionRuntime {
   }
 
   /**
-   * `_zu/ask/*`：模型发起的结构化提问（协议 §4.3）。推送不在这里——问题以
-   * `zu.ask` 自定义条目经原生 `entry_appended` 到页面（Q35）；这里只提供
-   * 「拉取待答」与「回答」两条命令。
+   * `_zu/*` 命令：ask 的提问信箱（协议 §4.3）与 todos 的计划面板。ask 的
+   * 推送不在这里——问题以 `zu.ask` 自定义条目经原生 `entry_appended` 到页面
+   * （Q35）；这里只提供「拉取待答」与「回答」。todos 的推送同样走原生事件：
+   * 用户编辑经 `zu.plan.note` 消息进入对话并唤醒模型。
    */
   private async dispatchZu(
     type: string,
@@ -766,6 +850,30 @@ export class PiSessionRuntime implements SessionRuntime {
         }
         const delivered = await this.answers.answer(toolCallId, command.response);
         this.reply(commandId, type, delivered);
+        return;
+      }
+      case "_zu/todos/list": {
+        this.reply(commandId, type, {
+          enabled: this.todos.enabled,
+          plan: readPlan(this.id, todosRoot(this.todos.stateDir)),
+        });
+        return;
+      }
+      case "_zu/todos/write": {
+        // 面板是这条命令的唯一调用方：每次成功写入都是一次用户编辑，除
+        // 写入文件外还要反向引导模型（工具启用时）。失败时把 core 的原因码
+        // 直接作为 error 回——与工具错误共用同一套词汇。
+        const root = todosRoot(this.todos.stateDir);
+        const before = readPlan(this.id, root);
+        const result = applyTodoOp(this.id, root, command.op);
+        if (!result.ok) {
+          this.reply(commandId, type, result.reason, false);
+          return;
+        }
+        if (this.todos.enabled) {
+          void this.todos.steer.afterEdit(planEditFacts(command.op, before));
+        }
+        this.reply(commandId, type, { plan: result.file });
         return;
       }
       default:

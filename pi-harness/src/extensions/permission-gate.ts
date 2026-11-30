@@ -17,6 +17,7 @@
  */
 
 import type { ExtensionAPI, ExtensionUIContext, ToolCallEvent, ToolCallEventResult } from "@earendil-works/pi-coding-agent";
+import { TODO_TOOL_NAMES } from "../todos/tools";
 
 /** 审批卡三选项，顺序即语义：允许一次 / 始终允许 / 拒绝。 */
 export const APPROVAL_ALLOW_ONCE = "Allow once";
@@ -26,8 +27,8 @@ export const APPROVAL_REJECT = "Reject";
 export const APPROVAL_OPTIONS = [APPROVAL_ALLOW_ONCE, APPROVAL_ALLOW_ALWAYS, APPROVAL_REJECT] as const;
 
 /**
- * 只读工具白名单：不写工作区、不起命令、不碰网络。todos 还没搬（P2），先按
- * 工具名列全；搬过来后改成从工具表取，判断保持一致。
+ * 只读工具白名单：不写工作区、不起命令、不碰网络。计划工具的名字从
+ * `TODO_TOOL_NAMES` 取，改名不会在这里漂移。
  */
 export const READ_ONLY_TOOLS: ReadonlySet<string> = new Set([
   "read",
@@ -39,13 +40,9 @@ export const READ_ONLY_TOOLS: ReadonlySet<string> = new Set([
   "view",
   // 提问只读用户意图，不写工作区、不起命令、不碰网络。
   "ask_user_question",
-  // 计划工具只写会话自己的状态文件（~/.pi/zu/todos/），永不写工作区。
-  "todo_list",
-  "todo_add",
-  "todo_update",
-  "todo_promote",
-  "todo_remove",
-  "todo_write",
+  // 计划工具只写会话自己的状态文件（<状态根>/todos/，即应用注入
+  // STEER_STATE_DIR 时的隔离目录），永不写工作区。
+  ...TODO_TOOL_NAMES,
 ]);
 
 /** 审批卡标题里可以引用的参数键，按显著性排序。 */
