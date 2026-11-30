@@ -46,7 +46,9 @@ const writer = new LineWriter();
 
 const mux = new Mux({
   factory: (id: string, cwd: string, out: (line: string) => void): Promise<SessionRuntime> =>
-    PiSessionRuntime.attach({ id, cwd, out, log }),
+    // 生产路径有宿主页面：需要判定项目信任时经 confirm 问用户（在装配期间
+    // 发出，复用器会在 open 应答之前把它送到页面）。
+    PiSessionRuntime.attach({ id, cwd, out, log, askProjectTrust: true }),
   emit: (framedLine: string) => writer.write(framedLine),
   log,
   piVersion: PI_SDK_VERSION,

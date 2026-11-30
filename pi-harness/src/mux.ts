@@ -28,6 +28,7 @@ import {
   type OpenControlResponse,
   type RpcResponse,
 } from "@steer/pi-contracts";
+import { deliverAttachUIResponse } from "./ui-channel";
 
 /** 每会话 runtime 的最小接口（真实实现见 runtime.ts，测试用假实现） */
 export interface SessionRuntime {
@@ -310,6 +311,10 @@ export class Mux {
       return;
     }
     if (entry?.attaching) {
+      // 附着期间发出的界面请求（项目信任的 confirm）等应答才能继续；应答
+      // 必须先直投给登记中的通道，否则 attach 等应答、应答在队列里等
+      // attach，互锁。其余信纸照旧排队。
+      if (deliverAttachUIResponse(id, letter)) return;
       // 正在重新附着：信纸排队，附着完成后按序处理
       entry.queuedLetters.push(letter);
       return;

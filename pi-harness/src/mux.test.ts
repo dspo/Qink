@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { DEFAULT_SESSION_ID, PROCESS_ROUTE, sessionRoute } from "@steer/pi-contracts";
 import { Mux, type RuntimeFactory, type SessionRuntime } from "./mux";
+import { UIDialogChannel, registerAttachChannel } from "./ui-channel";
 
 /** 假 runtime：记录信纸与释放次数，出站原样回声（复用器加前缀后可断言归属） */
 class FakeRuntime implements SessionRuntime {
@@ -534,5 +535,55 @@ describe("环境变量覆盖（STEER_PI_IDLE_MS / STEER_PI_EXIT_MS）", () => {
       if (previousExit === undefined) delete process.env.STEER_PI_EXIT_MS;
       else process.env.STEER_PI_EXIT_MS = previousExit;
     }
+  });
+});
+
+describe("附着期间的界面应答（项目信任）", () => {
+  test("附着期间发出的 confirm，应答直投给登记通道；open 等判定完才应答", async () => {
+    const emitted: string[] = [];
+    let confirmed: boolean | undefined;
+    let answered = false;
+    const mux = new Mux({
+      factory: async (id, cwd, out) => {
+        const channel = new UIDialogChannel(out, () => {}, `runtime ${id}`);
+        const unregister = registerAttachChannel(id, channel);
+        try {
+          // 模拟装配期的信任询问：attach 在等服务装配，应答不来就往前走不了。
+          const response = await channel.dialog("confirm", { title: "项目信任", message: `信任 ${cwd}？` });
+          confirmed = response.cancelled !== true && response.confirmed === true;
+          answered = true;
+        } finally {
+          unregister();
+        }
+        return new FakeRuntime(id, cwd, out);
+      },
+      emit: (line) => emitted.push(line),
+      log: () => {},
+      piVersion: "test",
+      idleSleepMs: 120_000,
+      exitIdleMs: 120_000,
+    });
+
+    mux.handleLine('/process {"op":"open","id":"trust","cwd":"/tmp/proj"}');
+    await settle();
+    // 请求先到页面，open 应答还没发；attach 卡在 confirm 上。
+    expect(answered).toBe(false);
+    const requestLine = emitted.find((line) => line.includes('"method":"confirm"'));
+    expect(requestLine).toBeDefined();
+    expect(emitted.some((line) => line.startsWith(PROCESS_ROUTE + " ") && line.includes('"op":"open"'))).toBe(false);
+
+    const request = JSON.parse(
+      requestLine!.slice(sessionRoute("trust").length + 1),
+    ) as Record<string, unknown>;
+    mux.handleLine(
+      sessionRoute("trust") + " " + JSON.stringify({ type: "extension_ui_response", id: request.id, confirmed: true }),
+    );
+    await settle();
+    expect(answered).toBe(true);
+    expect(confirmed).toBe(true);
+    expect(emitted).toContain('/process {"op":"open","id":"trust","ok":true}');
+    // 应答被通道吞下，没有排进附着完成后才处理的信纸队列（假 runtime 会回声）。
+    expect(emitted.every((line) => !line.includes('"echo"'))).toBe(true);
+    mux.stopTimer();
   });
 });

@@ -39,7 +39,18 @@ import { join } from "node:path";
 import { hostExtensionsFirst } from "./host-extensions";
 import type { SessionRuntime } from "./mux";
 import { OFFICIAL_BUILTIN_EXTENSIONS } from "./official";
-import { resolveProjectTrust } from "./trust";
+import { askExtensionEntry, type AskExtensionHost } from "./extensions/ask";
+import { PermissionGate } from "./extensions/permission-gate";
+import {
+  AnswerRegistry,
+  INTERACTIVE_TOOLS,
+  TOOL_RESPONSE_TYPE,
+  repairDanglingInteractiveCalls,
+} from "./interactions";
+import { composeExtensions, ZU_EXTENSIONS } from "./registry";
+import { readZuSettings } from "./settings";
+import { resolveProjectTrust, type TrustConfirm } from "./trust";
+import { UIDialogChannel, registerAttachChannel } from "./ui-channel";
 
 /** 应答里 disposition 的取值：SDK 类型契约有定义，但没从根入口导出，这里照抄字面量 */
 type WireQueuedDisposition = "handled" | "queued";
@@ -60,6 +71,14 @@ export interface PiRuntimeOptions {
   agentDir?: string;
   /** 显式给定信任时不做判定（测试用）；默认走判定流程，需要询问而无通道时按未信任 */
   trusted?: boolean;
+  /**
+   * 允许在需要判定时经界面确认项目信任。生产入口（main.ts）打开：信任询问
+   * 在会话建立之前发出，宿主页面经 confirm 对话框应答。测试与独立运行不传，
+   * 保持  的无界面行为（按未信任）。
+   */
+  askProjectTrust?: boolean;
+  /** 信任询问通道；`assembleServices` 直接消费（attach 注入，测试可给假实现） */
+  trustConfirm?: TrustConfirm;
   /**
    * 本会话的宿主 inline 工厂，排在官方内置之后。ask/todos 这类带
    * per-session 状态的扩展由调用方组装（`composeExtensions().factories`）；
@@ -157,6 +176,7 @@ export async function assembleServices(options: PiRuntimeOptions): Promise<Agent
                 cwd: options.cwd,
                 agentDir,
                 ...(extensionsResult ? { extensionsResult } : {}),
+                ...(options.trustConfirm ? { confirm: options.trustConfirm } : {}),
                 log: options.log,
               });
               if (decision.required && !decision.trusted) {
@@ -240,13 +260,24 @@ export function toWireEvent(event: AgentSessionEvent): JsonAgentSessionEvent {
 
 // ── runtime 本体 ───────────────────────────────────────────────────
 
-/** 未决界面请求：等宿主应答（或超时/中止） */
-interface PendingUIDialog {
-  request: Record<string, unknown>;
-  resolve: (response: Record<string, unknown>) => void;
-  timer?: ReturnType<typeof setTimeout>;
-  signal?: AbortSignal;
-  onAbort?: () => void;
+/**
+ * 迟答案注入钩子：作为一条独立的自定义消息进入对话，并唤醒模型去处理答案。
+ * attach 与测试共用，形状（customType/content/display/details）是信箱的契约。
+ */
+export function lateAnswerInjector(
+  session: Pick<AgentSession, "sendCustomMessage">,
+): (text: string, meta: { toolCallId: string; response: unknown }) => Promise<void> {
+  return async (text, meta) => {
+    await session.sendCustomMessage(
+      {
+        customType: TOOL_RESPONSE_TYPE,
+        content: [{ type: "text", text }],
+        display: true,
+        details: meta,
+      },
+      { triggerTurn: true },
+    );
+  };
 }
 
 export class PiSessionRuntime implements SessionRuntime {
@@ -256,8 +287,8 @@ export class PiSessionRuntime implements SessionRuntime {
   private readonly log: (line: string) => void;
   private readonly services: AgentSessionServices;
   private readonly session: AgentSession;
-  private readonly pendingUI = new Map<string, PendingUIDialog>();
-  private uiSeq = 0;
+  private readonly uiChannel: UIDialogChannel;
+  private readonly answers?: AnswerRegistry;
   private disposed = false;
   private readonly unsubscribe: () => void;
   // 在途一轮的事件行缓存（B2：页面重载后重建流式中的消息）。turnRecording
@@ -272,6 +303,8 @@ export class PiSessionRuntime implements SessionRuntime {
     services: AgentSessionServices,
     session: AgentSession,
     options: PiRuntimeOptions,
+    uiChannel?: UIDialogChannel,
+    answers?: AnswerRegistry,
   ) {
     this.id = options.id;
     this.cwd = options.cwd;
@@ -279,6 +312,8 @@ export class PiSessionRuntime implements SessionRuntime {
     this.log = options.log;
     this.services = services;
     this.session = session;
+    this.uiChannel = uiChannel ?? new UIDialogChannel(options.out, options.log, `runtime ${options.id}`);
+    this.answers = answers;
     // 事件：每个事件一行，经线上形式转换后从本会话的输出口出去；
     // 同时记进在途一轮的缓存，供页面重载后的 open 重放
     this.unsubscribe = session.subscribe((event: AgentSessionEvent) => {
@@ -291,53 +326,112 @@ export class PiSessionRuntime implements SessionRuntime {
   /** 建立或附着：有会话文件就附着，没有就按同一个 id 新建 */
   static async attach(options: PiRuntimeOptions): Promise<PiSessionRuntime> {
     const agentDir = options.agentDir ?? getAgentDir();
-    const services = await assembleServices({ ...options, agentDir });
-    // Pi 在首条消息之前不落盘：附着一个空会话会失败，这时按同一个 id 新建
-    const existing = findPiSessionFile(options.id, agentDir);
-    let manager: SessionManager;
-    if (existing) {
-      try {
-        manager = SessionManager.open(existing, undefined, options.cwd);
-      } catch (error) {
-        options.log(`附着 ${options.id} 失败（${String(error)}），按同一 id 新建`);
+    // 信任询问发生在 assembleServices 期间、会话对象建立之前，所以通道先于
+    // 装配就位，并让复用器在附着期间把应答直投进来（ui-channel.ts）。
+    const uiChannel = new UIDialogChannel(options.out, options.log, `runtime ${options.id}`);
+    const unregister = registerAttachChannel(options.id, uiChannel);
+    try {
+      // 扩展开关每个会话读一次；关掉的扩展连同技能一起不装
+      const zuSettings = await readZuSettings(agentDir);
+      // 审批门常开，不进扩展注册表；ask 的宿主引用在装载扩展前就位（扩展
+      // 工厂在资源装配时就执行，早于语义桥）。
+      const gate = new PermissionGate(options.log);
+      const askBridge: AskExtensionHost = { current: null, appendEntry: null };
+      const composed = composeExtensions([...ZU_EXTENSIONS, askExtensionEntry(askBridge)], zuSettings);
+      const services = await assembleServices({
+        ...options,
+        agentDir,
+        ...(options.askProjectTrust
+          ? {
+              trustConfirm: (request) =>
+                uiChannel
+                  .dialog("confirm", { title: "项目信任", message: request.message })
+                  .then((response) => response.cancelled !== true && response.confirmed === true),
+            }
+          : {}),
+        // 门先绑（它要看每个工具调用），再是组合出来的宿主扩展，最后是调用方
+        // 追加的工厂；assembleServices 再把整簇 inline 前移到用户包之前
+        extensionFactories: [gate.extension(), ...composed.factories, ...(options.extensionFactories ?? [])],
+        ...(composed.skillDirs.length > 0 || (options.additionalSkillPaths?.length ?? 0) > 0
+          ? { additionalSkillPaths: [...composed.skillDirs, ...(options.additionalSkillPaths ?? [])] }
+          : {}),
+      });
+      // Pi 在首条消息之前不落盘：附着一个空会话会失败，这时按同一个 id 新建
+      const existing = findPiSessionFile(options.id, agentDir);
+      let manager: SessionManager;
+      if (existing) {
+        try {
+          manager = SessionManager.open(existing, undefined, options.cwd);
+        } catch (error) {
+          options.log(`附着 ${options.id} 失败（${String(error)}），按同一 id 新建`);
+          manager = SessionManager.create(options.cwd, undefined, { id: options.id });
+        }
+      } else {
         manager = SessionManager.create(options.cwd, undefined, { id: options.id });
       }
-    } else {
-      manager = SessionManager.create(options.cwd, undefined, { id: options.id });
-    }
-    const created = await createAgentSessionFromServices({
-      services,
-      sessionManager: manager,
-    });
-    const runtime = new PiSessionRuntime(services, created.session, options);
-    try {
-      await created.session.bindExtensions({
-        mode: "rpc",
-        uiContext: runtime.uiContext(),
-        abortHandler: () => {
-          void created.session.abort();
-        },
-        onError: (failure) => {
-          runtime.log(`extension error in ${runtime.id}: ${failure.event}: ${String(failure.error)}`);
-        },
+      // 修复要在会话从文件建出来之前完成：进程在等待交互工具时死掉，
+      // 活跃尾会留下没有 toolResult 的调用。新建的会话没有历史，repair 是
+      // 空转，但只在附着路径上跑（ 的语义）。
+      if (existing) {
+        const repaired = repairDanglingInteractiveCalls(manager, INTERACTIVE_TOOLS);
+        if (repaired > 0) options.log(`repaired ${repaired} dangling interactive call(s) in session ${options.id}`);
+      }
+      const created = await createAgentSessionFromServices({
+        services,
+        sessionManager: manager,
       });
-    } catch (error) {
-      runtime.log(`bindExtensions failed for ${runtime.id}: ${error instanceof Error ? error.message : String(error)}`);
+      const answers = new AnswerRegistry(manager, INTERACTIVE_TOOLS, {
+        inject: lateAnswerInjector(created.session),
+        // 条目经扩展的 pi.appendEntry 写才会发 entry_appended 给页面；扩展
+        // 装载时把写入口放进宿主引用。没有（测试/未装载）就退回直写。
+        append: (customType, data) => {
+          if (askBridge.appendEntry) askBridge.appendEntry(customType, data);
+          else manager.appendCustomEntry(customType, data);
+        },
+        log: options.log,
+      });
+      const runtime = new PiSessionRuntime(services, created.session, options, uiChannel, answers);
+      // ask 的等待 = 信箱公告 + 活等待者；推送不另造命令（Q35）：公告条目
+      // 经原生 entry_appended 到页面，答案从 `_zu/ask/answer` 或 supersede 回。
+      askBridge.current = {
+        ask: (request) =>
+          new Promise((resolve) => {
+            answers.announce(request.toolCallId, { questions: request.questions }, resolve);
+          }),
+      };
+      try {
+        await created.session.bindExtensions({
+          mode: "rpc",
+          uiContext: runtime.uiContext(),
+          abortHandler: () => {
+            void created.session.abort();
+          },
+          onError: (failure) => {
+            runtime.log(`extension error in ${runtime.id}: ${failure.event}: ${String(failure.error)}`);
+          },
+        });
+      } catch (error) {
+        runtime.log(`bindExtensions failed for ${runtime.id}: ${error instanceof Error ? error.message : String(error)}`);
+      }
+      return runtime;
+    } finally {
+      unregister();
     }
-    return runtime;
   }
 
   /**
    * 测试入口：用给定的（假）session 构造 runtime。不做文件、模型、扩展
-   * 绑定与信任判定；services 缺省时模型类命令会走失败应答。
+   * 绑定与信任判定；services 缺省时模型类命令会走失败应答。`answers` 可注入
+   * 一个用假 manager 建好的信箱，测 `_zu/ask/*`。
    */
   static fromSession(
     session: AgentSession,
     options: PiRuntimeOptions,
     services?: AgentSessionServices,
+    answers?: AnswerRegistry,
   ): PiSessionRuntime {
     const resolvedServices = services ?? ({ agentDir: options.agentDir ?? getAgentDir() } as AgentSessionServices);
-    return new PiSessionRuntime(resolvedServices, session, options);
+    return new PiSessionRuntime(resolvedServices, session, options, undefined, answers);
   }
 
   get sleepable(): boolean {
@@ -346,13 +440,13 @@ export class PiSessionRuntime implements SessionRuntime {
       this.session.isIdle &&
       !this.session.isCompacting &&
       !this.session.isBashRunning &&
-      this.pendingUI.size === 0
+      this.uiChannel.pendingCount === 0
     );
   }
 
   /** 未决的对话类界面请求（open 幂等时重发，页面重载后找回） */
   pendingUIRequests(): unknown[] {
-    return [...this.pendingUI.values()].map((pending) => pending.request);
+    return this.uiChannel.pendingRequests();
   }
 
   /** 在途一轮已发出的事件行（按序、原样）。一轮不在跑或超限放弃缓存时为空 */
@@ -396,13 +490,7 @@ export class PiSessionRuntime implements SessionRuntime {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
-    for (const pending of this.pendingUI.values()) {
-      this.clearPendingTimeout(pending);
-      if (pending.signal && pending.onAbort) {
-        pending.signal.removeEventListener("abort", pending.onAbort);
-      }
-    }
-    this.pendingUI.clear();
+    this.uiChannel.dispose();
     this.unsubscribe();
     try {
       this.session.dispose();
@@ -453,9 +541,18 @@ export class PiSessionRuntime implements SessionRuntime {
         this.reply(commandId, type, "未实现（本阶段范围外）", false);
         return;
       }
+      // `_zu/*` 是明确标记的扩展层（Q12/Q18），形状沿用 RpcCommand/RpcResponse，
+      // 但不属于 Pi 的 RpcCommand 联合类型。
+      if (type.startsWith("_zu/")) {
+        await this.dispatchZu(type, command as unknown as Record<string, unknown>, commandId);
+        return;
+      }
       switch (type) {
         // ── 对话 ──
         case "prompt": {
+          // 用户敲了自己的下一句：每个待答交互工具以 supersede 哨兵结算（工具
+          // 回 pending ack），这条消息接管本轮。
+          this.answers?.supersedeAll();
           // 应答时机与 Pi 自带 RPC 一致：受理（preflight）时立刻回成功，
           // 不等 prompt() 的 Promise——整轮跑完它才 resolve，流式内容经事件
           // 到达。同一条命令只应答一次；受理前抛错才回失败。
@@ -638,6 +735,44 @@ export class PiSessionRuntime implements SessionRuntime {
     }
   }
 
+  /**
+   * `_zu/ask/*`：模型发起的结构化提问（协议 §4.3）。推送不在这里——问题以
+   * `zu.ask` 自定义条目经原生 `entry_appended` 到页面（Q35）；这里只提供
+   * 「拉取待答」与「回答」两条命令。
+   */
+  private async dispatchZu(
+    type: string,
+    command: Record<string, unknown>,
+    commandId: string | undefined,
+  ): Promise<void> {
+    switch (type) {
+      case "_zu/ask/pending": {
+        if (!this.answers) {
+          this.reply(commandId, type, "ask mailbox unavailable", false);
+          return;
+        }
+        this.reply(commandId, type, { asks: this.answers.pending() });
+        return;
+      }
+      case "_zu/ask/answer": {
+        if (!this.answers) {
+          this.reply(commandId, type, "ask mailbox unavailable", false);
+          return;
+        }
+        const toolCallId = typeof command.toolCallId === "string" ? command.toolCallId : "";
+        if (!toolCallId) {
+          this.reply(commandId, type, "toolCallId is required", false);
+          return;
+        }
+        const delivered = await this.answers.answer(toolCallId, command.response);
+        this.reply(commandId, type, delivered);
+        return;
+      }
+      default:
+        this.reply(commandId, type || "unknown", `unknown command: ${type}`, false);
+    }
+  }
+
   /** 组一条应答并写出去；没有 data 时省略 data 字段 */
   private reply(
     commandId: string | undefined,
@@ -657,63 +792,9 @@ export class PiSessionRuntime implements SessionRuntime {
   }
 
   // ── 扩展界面请求 ─────────────────────────────────────────────────
-
-  /** 发一条对话类界面请求并等应答；timeout/signal 到点按取消结算 */
-  private uiDialog(
-    method: string,
-    params: Record<string, unknown>,
-    opts?: { timeout?: number; signal?: AbortSignal },
-  ): Promise<Record<string, unknown>> {
-    return new Promise((resolve) => {
-      const id = `ui-${++this.uiSeq}`;
-      // 调用方传了 timeout 就写进请求：Pi 自带 RPC 模式也这么做（rpc-mode.js
-      // 把 opts.timeout 放进 select/confirm/input 请求，类型定义里可选），
-      // 页面重载后靠它知道这枚请求还剩多长寿命；没传就不带，负载一个字段不改
-      const request = {
-        type: "extension_ui_request",
-        id,
-        method,
-        ...params,
-        ...(opts?.timeout !== undefined ? { timeout: opts.timeout } : {}),
-      };
-      const pending: PendingUIDialog = { request, resolve, ...(opts?.signal ? { signal: opts.signal } : {}) };
-      const cancel = () => this.settleUI(id, { type: "extension_ui_response", id, cancelled: true });
-      if (opts?.timeout !== undefined && opts.timeout > 0) {
-        pending.timer = setTimeout(cancel, opts.timeout);
-      }
-      if (opts?.signal) {
-        if (opts.signal.aborted) {
-          resolve({ type: "extension_ui_response", id, cancelled: true });
-          return;
-        }
-        pending.onAbort = cancel;
-        opts.signal.addEventListener("abort", cancel, { once: true });
-      }
-      this.pendingUI.set(id, pending);
-      this.out(JSON.stringify(request));
-    });
-  }
-
-  /** 通知类界面请求：不需要应答，但线上类型要求带 id */
-  private uiNotify(method: string, params: Record<string, unknown>): void {
-    const id = `ui-${++this.uiSeq}`;
-    this.out(JSON.stringify({ type: "extension_ui_request", id, method, ...params }));
-  }
-
-  private settleUI(id: string, response: Record<string, unknown>): void {
-    const pending = this.pendingUI.get(id);
-    if (!pending) return; // 已结算过（超时/中止/晚到）
-    this.clearPendingTimeout(pending);
-    if (pending.signal && pending.onAbort) {
-      pending.signal.removeEventListener("abort", pending.onAbort);
-    }
-    this.pendingUI.delete(id);
-    pending.resolve(response);
-  }
-
-  private clearPendingTimeout(pending: PendingUIDialog): void {
-    if (pending.timer) clearTimeout(pending.timer);
-  }
+  //
+  // 收发都在 UIDialogChannel（ui-channel.ts）：它在 attach 一开始就存在，
+  // 这样装配期间的项目信任询问也能走同一条通道。
 
   private handleUIResponse(letter: string): void {
     let response: Record<string, unknown>;
@@ -728,7 +809,7 @@ export class PiSessionRuntime implements SessionRuntime {
       this.log(`[runtime ${this.id}] extension_ui_response 缺少 id`);
       return;
     }
-    this.settleUI(id, response);
+    this.uiChannel.settle(id, response);
   }
 
   /** 交互模式专属成员的首次调用记一条 stderr，避免刷屏 */
@@ -748,34 +829,34 @@ export class PiSessionRuntime implements SessionRuntime {
     const context = {
       // ── 对话类：上电线，等 extension_ui_response ──
       select: (title: string, options: string[], opts?: { timeout?: number; signal?: AbortSignal }) =>
-        this.uiDialog("select", { title, options }, dialogOpts(opts)).then(
+        this.uiChannel.dialog("select", { title, options }, dialogOpts(opts)).then(
           (r) => (r.cancelled ? undefined : (r.value as string | undefined)),
         ),
       confirm: (title: string, message: string, opts?: { timeout?: number; signal?: AbortSignal }) =>
-        this.uiDialog("confirm", { title, message }, dialogOpts(opts)).then(
+        this.uiChannel.dialog("confirm", { title, message }, dialogOpts(opts)).then(
           (r) => (r.cancelled ? false : Boolean(r.confirmed)),
         ),
       input: (title: string, placeholder?: string, opts?: { timeout?: number; signal?: AbortSignal }) =>
-        this.uiDialog("input", { title, ...(placeholder !== undefined ? { placeholder } : {}) }, dialogOpts(opts)).then(
+        this.uiChannel.dialog("input", { title, ...(placeholder !== undefined ? { placeholder } : {}) }, dialogOpts(opts)).then(
           (r) => (r.cancelled ? undefined : (r.value as string | undefined)),
         ),
       editor: (title: string, prefill?: string) =>
-        this.uiDialog("editor", { title, ...(prefill !== undefined ? { prefill } : {}) }).then(
+        this.uiChannel.dialog("editor", { title, ...(prefill !== undefined ? { prefill } : {}) }).then(
           (r) => (r.cancelled ? undefined : (r.value as string | undefined)),
         ),
       // ── 通知类：上电线，不等应答 ──
       notify: (message: string, type?: "info" | "warning" | "error") =>
-        this.uiNotify("notify", { message, ...(type ? { notifyType: type } : {}) }),
+        this.uiChannel.notify("notify", { message, ...(type ? { notifyType: type } : {}) }),
       setStatus: (key: string, text: string | undefined) =>
-        this.uiNotify("setStatus", { statusKey: key, statusText: text }),
-      setTitle: (title: string) => this.uiNotify("setTitle", { title }),
+        this.uiChannel.notify("setStatus", { statusKey: key, statusText: text }),
+      setTitle: (title: string) => this.uiChannel.notify("setTitle", { title }),
       setWidget: (key: string, content: string[] | undefined, options?: { placement?: "aboveEditor" | "belowEditor" }) =>
-        this.uiNotify("setWidget", {
+        this.uiChannel.notify("setWidget", {
           widgetKey: key,
           widgetLines: content,
           ...(options?.placement ? { widgetPlacement: options.placement } : {}),
         }),
-      setEditorText: (text: string) => this.uiNotify("set_editor_text", { text }),
+      setEditorText: (text: string) => this.uiChannel.notify("set_editor_text", { text }),
       // ── 交互模式专属：显式 no-op ──
       onTerminalInput: (_handler: unknown): (() => void) => {
         this.unsupportedUI("onTerminalInput");
