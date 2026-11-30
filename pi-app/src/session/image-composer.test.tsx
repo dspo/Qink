@@ -6,6 +6,7 @@
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
+import { EditorView } from "@codemirror/view";
 import { FakeSessionBridge } from "../bridge/fake";
 import { ChatComposer } from "./composer";
 import { bindBridge, resetStore, stagingFor } from "../store/sessions";
@@ -95,6 +96,21 @@ async function mount(input: string[] = ["text", "image"], prepare: (file: Blob) 
     await tick();
   });
   return { bridge, page, input: page.queryByTestId("session-input")! };
+}
+
+/** 模拟打字（CM6 doc 为草稿真源；userEvent 对齐真实输入归类） */
+function type(page: ReturnType<typeof render>, text: string): void {
+  const host = page.queryByTestId("session-editor-host")!;
+  const view = EditorView.findFromDOM(host.firstElementChild as HTMLElement)!;
+  act(() => view.dispatch({ ...view.state.replaceSelection(text), userEvent: "input.type", scrollIntoView: true }));
+}
+
+/** 草稿现值（doc 全文；逐 .cm-line 行拼接还原换行，剔除 placeholder 装饰） */
+function draftOf(page: ReturnType<typeof render>): string {
+  const content = page.queryByTestId("session-input")!.cloneNode(true) as HTMLElement;
+  content.querySelectorAll(".cm-placeholder").forEach((node) => node.remove());
+  const lines = content.querySelectorAll(".cm-line");
+  return Array.from(lines, (line) => line.textContent ?? "").join("\n");
 }
 
 beforeEach(() => {
@@ -194,17 +210,20 @@ describe("composer 图片粘贴", () => {
     expect(page.queryByTestId("session-attachment-image:2")!.querySelector("img")).not.toBeNull();
   });
 
-  test("表格三表示同时在（制表符文本 + 表格 HTML + PNG）：不拦默认，不进附件条", async () => {
+  test("表格三表示同时在（制表符文本 + 表格 HTML + PNG）：不进附件管线，表格文本落编辑器", async () => {
     const { page, input } = await mount();
-    const clipboard = paste(input, [imageFile(1)], {
+    paste(input, [imageFile(1)], {
       plain: "姓名\t年龄\n张三\t30",
       html: '<table><tr><td>姓名</td><td>年龄</td></tr></table>',
     });
     await act(async () => {
       await tick();
     });
-    expect(clipboard.defaultPrevented).toBe(false);
+    // 有表格文本证据：不拦进附件管线；文本由编辑器自己的粘贴道落进 doc
+    // （CM 的粘贴 handler 插文本后 preventDefault，与 textarea 的浏览器默认同效）
     expect(page.queryByTestId("session-attachments")).toBeNull();
+    expect(page.queryByTestId("session-image-notice")).toBeNull();
+    expect(draftOf(page)).toBe("姓名\t年龄\n张三\t30");
   });
 
   test("图片 + 无表格证据的普通文本：仍进附件管线", async () => {
@@ -297,7 +316,7 @@ describe("composer 图片粘贴", () => {
     });
     // 只有失败图时发送位仍禁用（没有可发的文字/图片）
     expect(page.queryByTestId("session-send")!.getAttribute("aria-disabled")).toBe("true");
-    act(() => fireEvent.change(input, { target: { value: "只看文字" } }));
+    type(page, "只看文字");
     expect(page.queryByTestId("session-send")!.getAttribute("aria-disabled")).toBeNull();
     act(() => fireEvent.click(page.queryByTestId("session-send")!));
     const prompts = bridge.sent.map((line) => JSON.parse(line)).filter((message) => message.type === "prompt");
@@ -318,7 +337,7 @@ describe("composer 图片粘贴", () => {
       return fakePrepare(file);
     };
     const { bridge, page, input } = await mount(["text", "image"], prepare);
-    act(() => fireEvent.change(input, { target: { value: "图先到" } }));
+    type(page, "图先到");
     paste(input, [imageFile(1)]);
     // 在途：发送位禁用；立刻回车只记下这次发送，不发一条没有图的消息
     expect(page.queryByTestId("session-send")!.getAttribute("aria-disabled")).toBe("true");
@@ -345,7 +364,7 @@ describe("composer 图片粘贴", () => {
     await act(async () => {
       await tick();
     });
-    act(() => fireEvent.change(input, { target: { value: "附一张图" } }));
+    type(page, "附一张图");
     act(() => fireEvent.keyDown(input, { key: "Enter" }));
     // 纯客户端暂存：不立即发 RPC，附件随条目保留
     const sent = bridge.sent.map((line) => JSON.parse(line));

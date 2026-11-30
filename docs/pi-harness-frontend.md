@@ -157,7 +157,7 @@ agent_start → turn_start
 - **页面恒等于 sheet 尺寸。**【实测】高度链锁到视口（html/body/#root 100%），`body overflow: hidden`——滚动只属于页内 List。否则绝对定位的弹出层溢出视口会把文档撑出双向滚动条，浏览器还会自动滚动去「显示」弹出层，看起来像布局不跟手。
 - **弹出层在视口内碰撞避让，且随视口变化重算。** 页面画不出 WebEngineView 的矩形（独立渲染进程，合成按 item 裁剪，Qt 原生兄弟按 z-order 遮挡），所以菜单不追求「画出 view」。菜单行为交给 Radix UI DropdownMenu（portal 到 body，不受祖先 overflow 裁剪——早先手搓版二级菜单画在 Scroll 里被裁，点 provider 没反应）：floating-ui 避让在 resize/scroll 时自动重算（User 批注要求）。菜单内不出现滚动条。对话框卡 `max-height: calc(100vh - 32px)` 内滚。自检 SC 组断言菜单整体在视口内且文档滚动区恒等于视口。
 - **UI 以  为参考但允许偏离**（User 决定）：观感更好的成熟组件优先（菜单即 Radix + shadcn 观感、本仓库令牌样式）。
-- **菜单非模态。**【实测】Radix 菜单默认 modal，打开期间页面其余部分 `pointer-events: none`，点另一个触发器的那一下只被用来关旧菜单——「要点两次」。`modal={false}` 后同一次 pointerdown 既关旧菜单又被目标触发器处理。菜单开着时点发送、审批按钮、工具卡都一次生效。斜杠候选弹层同样补了「点外面关闭」且不吞那次点击。
+- **菜单非模态。**【实测】Radix 菜单默认 modal，打开期间页面其余部分 `pointer-events: none`，点另一个触发器的那一下只被用来关旧菜单——「要点两次」。`modal={false}` 后同一次 pointerdown 既关旧菜单又被目标触发器处理。菜单开着时点发送、审批按钮、工具卡都一次生效。斜杠候选弹层（CM6 suggest widget）的「点外面关闭」由 CM6 `closeOnBlur` 承担：失焦收起、草稿保留，点外那一下点击照常落地。
 - **菜单宽度随内容、内容截断有提示。** `w-max` 加上下限（一级 10–20rem、子菜单 12–16rem，且不越过视口），`collisionPadding` 8px。内容被视口截断时在可滚方向渲染渐隐覆盖层（`data-scroll-more`），滚动条不出现。
 - **不画滚动条，不画聚焦描边。**【实测】用户讨厌滚动条与任何「框」的感觉：全局 `scrollbar-width: none`（滚动能力完整保留），输入框与所有元素 `outline: none`；键盘焦点改用底色高亮（`[role=button]:focus-visible`）或链接加粗下划线。那圈「丑陋的亮色边框」是浏览器 UA 对 `:focus-visible` 的默认 outline，不是输入框的 border。
 - **有意的偏差**：`Each` 的属性名 `key` 被 React 保留，写成 `keyOf`；nsh 组件里读 `.value` 自动订阅，这里先调一次 `useReactive()`（signals-react 的自动订阅依赖 Babel transform，`bun test` 与构建管线都没挂，两边一致的做法是显式订阅）。

@@ -1,17 +1,26 @@
 /**
- * Composer 与审批面的组件测试：发送/停止两态、斜杠候选、审批卡三选一与
- * 扩展对话框的应答；扩展旁路界面请求（set_editor_text 预填、setStatus 状态行、
- * setWidget 工作指示）与斜杠描述的 locale 时序。经假桥走完整链路（store 的
- * 动作真的发线）。
+ * Composer 与审批面的组件测试：发送/停止两态、斜杠补全（CM6 autocomplete）、
+ * 审批卡三选一与扩展对话框的应答；扩展旁路界面请求（set_editor_text 预填、
+ * setStatus 状态行、setWidget 工作指示）与斜杠描述的 locale 时序。经假桥走
+ * 完整链路（store 的动作真的发线）。
+ *
+ * 输入驱动（CM6 迁移后）：草稿真源是 doc，打字经
+ * view.dispatch({changes, userEvent:"input.type"})；键事件经 contentDOM 的
+ * dispatchEvent 走 keymap（untrusted 也进 handler）。happy-dom 的平台嗅探
+ * 判为 linux → 键道的 Mod=Ctrl（真机 mac 是 ⌘，由 CM 的平台归一负责）。补全
+ * 激活有 activateOnTypingDelay（75ms）debounce、accept 有 interactionDelay
+ * （75ms）守卫——断言前 settle()。
  */
-import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
+import { EditorView } from "@codemirror/view";
+import { completionStatus, currentCompletions, selectedCompletion, selectedCompletionIndex } from "@codemirror/autocomplete";
 import { FakeSessionBridge } from "../bridge/fake";
 import { ChatComposer } from "./composer";
 import { ApprovalCard, ElicitationDialog } from "./approvals";
 import { bindBridge, resetStore, stagingFor, usageFor, viewFor, views } from "../store/sessions";
 import { setLocale } from "../ui/i18n";
-import { slashCandidates } from "./slash";
+import { slashCommands } from "./slash";
 
 const SESSION = "test-session";
 
@@ -23,6 +32,13 @@ let shellCloses = 0;
 
 async function tick(): Promise<void> {
   await new Promise((resolve) => setTimeout(resolve, 0));
+}
+
+/** 补全激活/收起的异步窗口（75ms debounce + 75ms accept 守卫 + 余量） */
+async function settle(ms = 250): Promise<void> {
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, ms));
+  });
 }
 
 function respond(bridge: FakeSessionBridge, commandType: string, data: unknown): void {
@@ -66,7 +82,77 @@ const MODELS_DATA = {
   ],
 };
 
-/** 快照 + 模型目录 + 档位梯都就绪：三个菜单的触发器全部可交互 */
+/** 斜杠参数补全的目录夹具：同名模型跨两个 provider（glm-5. 全名候选的形状） */
+const GLM_MODELS_DATA = {
+  models: [
+    { id: "glm-5.3", name: "GLM 5.3", api: "a", provider: "opencode", baseUrl: "x", input: ["text"], cost: {}, contextWindow: 200000, maxTokens: 8192, reasoning: true },
+    { id: "glm-5.3-flash", name: "GLM 5.3 Flash", api: "a", provider: "opencode", baseUrl: "x", input: ["text"], cost: {}, contextWindow: 128000, maxTokens: 8192, reasoning: false },
+    { id: "glm-5.3", name: "GLM 5.3", api: "a", provider: "bigmodel", baseUrl: "x", input: ["text"], cost: {}, contextWindow: 200000, maxTokens: 8192, reasoning: true },
+  ],
+};
+
+// --- CM6 编辑器的取用与驱动 ------------------------------------------------------
+
+/** 草稿输入框（CM6 contentDOM；testID 经 contentAttributes 落在它身上） */
+function inputOf(page: ReturnType<typeof render>): HTMLElement {
+  const input = page.queryByTestId("session-input");
+  if (!input) throw new Error("找不到 session-input（CM contentDOM）");
+  return input as HTMLElement;
+}
+
+/** 挂载点下的 EditorView（草稿真源的宿主） */
+function viewOf(page: ReturnType<typeof render>): EditorView {
+  const host = page.queryByTestId("session-editor-host");
+  const view = host ? EditorView.findFromDOM(host.firstElementChild as HTMLElement) : null;
+  if (!view) throw new Error("找不到 CM6 EditorView");
+  return view;
+}
+
+/** 模拟打字（替换当前选区；userEvent 对齐真实输入归类） */
+function type(page: ReturnType<typeof render>, text: string): void {
+  const view = viewOf(page);
+  act(() => view.dispatch({ ...view.state.replaceSelection(text), userEvent: "input.type", scrollIntoView: true }));
+}
+
+/** 整篇替换草稿（带 userEvent：走 activateOnTyping 的路径） */
+function replace(page: ReturnType<typeof render>, text: string): void {
+  const view = viewOf(page);
+  act(() =>
+    view.dispatch({
+      changes: { from: 0, to: view.state.doc.length, insert: text },
+      selection: { anchor: text.length },
+      userEvent: "input.type",
+    }),
+  );
+}
+
+/** 键事件走 contentDOM 的 keymap（CM 对 untrusted 事件同样进 handler） */
+function pressKey(page: ReturnType<typeof render>, key: string, modifiers: KeyboardEventInit = {}): void {
+  const input = inputOf(page);
+  act(() => input.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...modifiers })));
+}
+
+/** 草稿现值（doc 全文；逐 .cm-line 行拼接还原换行，剔除 placeholder 装饰） */
+function draftOf(page: ReturnType<typeof render>): string {
+  const clone = inputOf(page).cloneNode(true) as HTMLElement;
+  clone.querySelectorAll(".cm-placeholder").forEach((node) => node.remove());
+  return Array.from(clone.querySelectorAll(".cm-line"), (line) => line.textContent ?? "").join("\n");
+}
+
+/** 补全弹层（CM tooltip 挂在编辑器 DOM 内；null 即收起） */
+function tooltipOf(page: ReturnType<typeof render>): HTMLElement | null {
+  return page.queryByTestId("session-editor-host")!.querySelector(".cm-tooltip-autocomplete");
+}
+
+/** 弹层里的一条候选（按 label 前缀找） */
+function optionRow(page: ReturnType<typeof render>, label: string): HTMLElement | null {
+  const rows = page.queryByTestId("session-editor-host")!.querySelectorAll(".cm-tooltip-autocomplete li[role=option]");
+  for (const row of rows) if ((row.textContent ?? "").startsWith(label)) return row as HTMLElement;
+  return null;
+}
+
+// --- 挂载夹具 --------------------------------------------------------------------
+
 async function mountWithMenus() {
   const mounted = await mount();
   respond(mounted.bridge, "get_available_models", MODELS_DATA);
@@ -115,15 +201,14 @@ describe("Composer", () => {
     const { bridge, page } = await mount();
     const send = page.queryByTestId("session-send")!;
     expect(send.getAttribute("aria-disabled")).toBe("true");
-    const input = page.queryByTestId("session-input")!;
-    act(() => fireEvent.change(input, { target: { value: "你好" } }));
+    type(page, "你好");
     expect(page.queryByTestId("session-send")!.getAttribute("aria-disabled")).toBeNull();
     act(() => fireEvent.click(page.queryByTestId("session-send")!));
     const prompts = bridge.sent.map((line) => JSON.parse(line)).filter((m) => m.type === "prompt");
     expect(prompts.length).toBe(1);
     expect(prompts[0].message).toBe("你好");
-    // 草稿清空
-    expect((page.queryByTestId("session-input") as HTMLTextAreaElement).value).toBe("");
+    // 草稿清空（doc 真源被 setText("") 清掉）
+    expect(draftOf(page)).toBe("");
   });
 
   test("流式中发送位变停止；停止发 abort，不被草稿门控", async () => {
@@ -142,61 +227,58 @@ describe("Composer", () => {
   test("流式中 Enter 走客户端暂存（排队），不立即发 RPC；split 发送位出现", async () => {
     const { bridge, page } = await mount();
     act(() => event(bridge, { type: "agent_start" }));
-    const input = page.queryByTestId("session-input")!;
-    act(() => fireEvent.change(input, { target: { value: "插一句" } }));
+    type(page, "插一句");
     // 有草稿：split 发送位（主位＋caret）出现，停止位消失
     expect(page.queryByTestId("session-send")).not.toBeNull();
     expect(page.queryByTestId("session-send-caret")).not.toBeNull();
     expect(page.queryByTestId("session-stop")).toBeNull();
-    act(() => fireEvent.keyDown(input, { key: "Enter" }));
+    pressKey(page, "Enter");
     const sent = bridge.sent.map((line) => JSON.parse(line));
     expect(sent.filter((m) => m.type === "follow_up" || m.type === "prompt")).toHaveLength(0);
     expect(stagingFor(SESSION).entries[0]).toMatchObject({ text: "插一句", steer: false });
-    expect((input as HTMLTextAreaElement).value).toBe("");
+    expect(draftOf(page)).toBe("");
   });
 
   test("流式中 ⌘Enter 走引导（steer RPC）；⇧⌘Enter 走打断（_zu/interrupt）", async () => {
     const { bridge, page } = await mount();
     act(() => event(bridge, { type: "agent_start" }));
-    const input = page.queryByTestId("session-input")!;
-    act(() => fireEvent.change(input, { target: { value: "引导一句" } }));
-    // meta+ctrl 同置：mod 在 mac（⌘）与 Win/Linux（Ctrl）任一判定下都成立
-    act(() => fireEvent.keyDown(input, { key: "Enter", metaKey: true, ctrlKey: true }));
+    type(page, "引导一句");
+    // happy-dom 平台嗅探为 linux → Mod=Ctrl（真机 mac 是 ⌘，CM 归一）
+    pressKey(page, "Enter", { ctrlKey: true });
     const steers = bridge.sent.map((line) => JSON.parse(line)).filter((m) => m.type === "steer");
     expect(steers.length).toBe(1);
     expect(steers[0].message).toBe("引导一句");
     expect(stagingFor(SESSION).entries[0]).toMatchObject({ text: "引导一句", steer: true });
 
-    act(() => fireEvent.change(input, { target: { value: "打断一句" } }));
-    act(() => fireEvent.keyDown(input, { key: "Enter", metaKey: true, ctrlKey: true, shiftKey: true }));
+    type(page, "打断一句");
+    pressKey(page, "Enter", { ctrlKey: true, shiftKey: true });
     const interrupts = bridge.sent.map((line) => JSON.parse(line)).filter((m) => m.type === "_zu/interrupt");
     expect(interrupts.length).toBe(1);
     expect(interrupts[0].message).toBe("打断一句");
   });
 
-  test("弹层开着时 ⌘Enter 绕过候选选中：草稿经 runSlash 原样进 prompt（修饰 Enter 不选中）", async () => {
+  test("补全激活时 ⌘Enter 不被劫持：草稿经 runSlash 原样进 prompt（修饰 Enter 不选中）", async () => {
     const { bridge, page } = await mount();
     act(() => event(bridge, { type: "agent_start" }));
-    const input = page.queryByTestId("session-input")!;
-    act(() => fireEvent.change(input, { target: { value: "/mo" } }));
-    expect(page.queryByTestId("session-slash")).not.toBeNull();
-    act(() => fireEvent.keyDown(input, { key: "Enter", metaKey: true, ctrlKey: true }));
-    // 修饰 Enter 不选中 /model 候选（否则开模型菜单且不上 prompt）；落回既有
-    // 提交纪律：斜杠草稿经 runSlash，残缺命令原样进 prompt（与 main 零变化）
+    type(page, "/mo");
+    await settle();
+    expect(completionStatus(viewOf(page).state)).toBe("active");
+    pressKey(page, "Enter", { ctrlKey: true });
+    // 修饰 Enter 不 accept 候选（否则插成 /model）；落回既有提交纪律：斜杠草稿
+    // 经 runSlash，残缺命令原样进 prompt（与 main 零变化）
     const sent = bridge.sent.map((line) => JSON.parse(line));
     expect(sent.filter((m) => m.type === "steer")).toHaveLength(0);
     const prompts = sent.filter((m) => m.type === "prompt");
     expect(prompts.length).toBe(1);
     expect(prompts[0].message).toBe("/mo");
-    expect((input as HTMLTextAreaElement).value).toBe("");
-    expect(page.queryByTestId("session-slash")).toBeNull();
+    expect(draftOf(page)).toBe("");
+    expect(completionStatus(viewOf(page).state)).not.toBe("active");
   });
 
   test("运行中＋有草稿但不可提交（等待应答）：回落停止按钮，停止不被门控", async () => {
     const { bridge, page } = await mount();
     act(() => event(bridge, { type: "agent_start" }));
-    const input = page.queryByTestId("session-input")!;
-    act(() => fireEvent.change(input, { target: { value: "有草稿" } }));
+    type(page, "有草稿");
     // 挂一张待答提问卡 → waiting_user，canSubmit 为假
     act(() => event(bridge, {
       type: "entry_appended",
@@ -216,18 +298,24 @@ describe("Composer", () => {
     expect(bridge.sent.map((line) => JSON.parse(line)).some((m) => m.type === "abort")).toBe(true);
   });
 
-  test("斜杠草稿出候选；点 /model 开模型菜单", async () => {
+  test("斜杠草稿出候选；点 /model 行插入命令文本，再 Enter 执行开模型菜单", async () => {
     const { page } = await mount();
-    const input = page.queryByTestId("session-input")!;
-    act(() => fireEvent.change(input, { target: { value: "/mo" } }));
-    expect(page.queryByTestId("session-slash")).not.toBeNull();
-    expect(page.queryByTestId("slash-model")).not.toBeNull();
-    act(() => fireEvent.click(page.queryByTestId("slash-model")!));
+    type(page, "/mo");
+    await settle();
+    expect(completionStatus(viewOf(page).state)).toBe("active");
+    expect(optionRow(page, "/model")).not.toBeNull();
+    // 点行 = CM 原生 accept：插入命令文本（IDE 语义），不直接执行
+    act(() => fireEvent.mouseDown(optionRow(page, "/model")!));
+    expect(draftOf(page)).toBe("/model");
+    await settle(50);
+    // 再 Enter：无激活补全 → 提交道 → runSlash(/model) 开模型菜单、清草稿
+    pressKey(page, "Enter");
     await act(async () => {
       await tick();
     });
     // 模型菜单开着（Radix trigger 的 aria-expanded）
     expect(page.queryByTestId("model-picker")!.getAttribute("aria-expanded")).toBe("true");
+    expect(draftOf(page)).toBe("");
   });
 
   test("/quit 精确匹配：候选在列，发送经外壳通道关本 sheet，不进 prompt", async () => {
@@ -240,9 +328,9 @@ describe("Composer", () => {
         shellCloses++;
       },
     };
-    const input = page.queryByTestId("session-input")!;
-    act(() => fireEvent.change(input, { target: { value: "/quit" } }));
-    expect(page.queryByTestId("slash-quit")).not.toBeNull();
+    type(page, "/quit");
+    await settle();
+    expect(optionRow(page, "/quit")).not.toBeNull();
     await act(async () => {
       fireEvent.click(page.queryByTestId("session-send")!);
       await tick();
@@ -250,7 +338,7 @@ describe("Composer", () => {
     expect(shellCloses).toBe(1);
     expect(bridge.sent.map((line) => JSON.parse(line)).some((m) => m.type === "prompt")).toBe(false);
     // 草稿清空（runDraft 的本地命令路径）
-    expect((page.queryByTestId("session-input") as HTMLTextAreaElement).value).toBe("");
+    expect(draftOf(page)).toBe("");
   });
 
   test("/quit 带参数或大小写不同：不关 sheet，原样进 prompt（与 Pi TUI 一致）", async () => {
@@ -263,8 +351,7 @@ describe("Composer", () => {
         shellCloses++;
       },
     };
-    const input = page.queryByTestId("session-input")!;
-    act(() => fireEvent.change(input, { target: { value: "/quit 现在" } }));
+    type(page, "/quit 现在");
     await act(async () => {
       fireEvent.click(page.queryByTestId("session-send")!);
       await tick();
@@ -272,7 +359,7 @@ describe("Composer", () => {
     expect(shellCloses).toBe(0);
     // prompt 乐观置 streaming（发送位变停止）：收场一轮再发第二条
     act(() => event(bridge, { type: "agent_settled" }));
-    act(() => fireEvent.change(input, { target: { value: "/QUIT" } }));
+    type(page, "/QUIT");
     await act(async () => {
       fireEvent.click(page.queryByTestId("session-send")!);
       await tick();
@@ -286,10 +373,10 @@ describe("Composer", () => {
 
   test("/rename 带名字：候选在列，set_session_name 上桥，不进 prompt", async () => {
     const { bridge, page } = await mount();
-    const input = page.queryByTestId("session-input")!;
-    act(() => fireEvent.change(input, { target: { value: "/rename" } }));
-    expect(page.queryByTestId("slash-rename")).not.toBeNull();
-    act(() => fireEvent.change(input, { target: { value: "/rename 我的会话" } }));
+    type(page, "/rename");
+    await settle();
+    expect(optionRow(page, "/rename")).not.toBeNull();
+    type(page, " 我的会话");
     await act(async () => {
       fireEvent.click(page.queryByTestId("session-send")!);
       await tick();
@@ -298,13 +385,12 @@ describe("Composer", () => {
     if (!line) throw new Error("桥上没有发出过 set_session_name");
     expect(JSON.parse(line)).toMatchObject({ type: "set_session_name", name: "我的会话" });
     expect(bridge.sent.map((l) => JSON.parse(l)).some((m) => m.type === "prompt")).toBe(false);
-    expect((page.queryByTestId("session-input") as HTMLTextAreaElement).value).toBe("");
+    expect(draftOf(page)).toBe("");
   });
 
   test("/rename 失败应答：落一条失败 note，输入不凭空消失", async () => {
     const { bridge, page } = await mount();
-    const input = page.queryByTestId("session-input")!;
-    act(() => fireEvent.change(input, { target: { value: "/rename 新名字" } }));
+    type(page, "/rename 新名字");
     await act(async () => {
       fireEvent.click(page.queryByTestId("session-send")!);
       await tick();
@@ -321,8 +407,7 @@ describe("Composer", () => {
 
   test("/rename 没名字：用法提示进转录，不上桥不进 prompt", async () => {
     const { bridge, page } = await mount();
-    const input = page.queryByTestId("session-input")!;
-    act(() => fireEvent.change(input, { target: { value: "/rename" } }));
+    type(page, "/rename");
     await act(async () => {
       fireEvent.click(page.queryByTestId("session-send")!);
       await tick();
@@ -378,8 +463,7 @@ describe("Composer", () => {
       await tick();
     });
     expect(page.queryByTestId("model-picker")!.getAttribute("aria-expanded")).toBe("true");
-    const input = page.queryByTestId("session-input")!;
-    act(() => fireEvent.change(input, { target: { value: "你好" } }));
+    type(page, "你好");
     // 一次点击 = pointerdown + click：菜单合上、prompt 发出
     act(() => {
       fireEvent.pointerDown(page.queryByTestId("session-send")!);
@@ -394,32 +478,27 @@ describe("Composer", () => {
     expect(page.queryByTestId("model-picker")!.getAttribute("aria-expanded")).toBe("false");
   });
 
-  test("斜杠弹层：点弹层与输入框之外收起且不吞那次点击；点弹层内/输入框不收", async () => {
+  test("补全开着时失焦收起（CM 原生 blur），草稿保留、随后的点击照常落地", async () => {
     const { bridge, page } = await mountWithMenus();
-    const input = page.queryByTestId("session-input")!;
-    act(() => fireEvent.change(input, { target: { value: "/mo" } }));
-    expect(page.queryByTestId("session-slash")).not.toBeNull();
-    // 外部 pointerdown 收起候选，草稿保留
-    act(() => fireEvent.pointerDown(document.body));
-    await act(async () => {
-      await tick();
-    });
-    expect(page.queryByTestId("session-slash")).toBeNull();
-    expect((input as HTMLTextAreaElement).value).toBe("/mo");
-    // 收起后那一次点击照常落地：改打普通文本再点发送，prompt 直发出
-    act(() => fireEvent.change(input, { target: { value: "普通消息" } }));
+    type(page, "/mo");
+    await settle();
+    expect(tooltipOf(page)).not.toBeNull();
+    // 失焦收起（CM 的 closeOnBlur），草稿保留
+    act(() => fireEvent.blur(inputOf(page)));
+    await settle(60);
+    expect(tooltipOf(page)).toBeNull();
+    expect(draftOf(page)).toBe("/mo");
+    // 收起后的点击照常落地：改打普通文本再点发送，prompt 直发出
+    replace(page, "普通消息");
     act(() => fireEvent.click(page.queryByTestId("session-send")!));
     await act(async () => {
       await tick();
     });
     expect(bridge.sent.map((line) => JSON.parse(line)).some((m) => m.type === "prompt")).toBe(true);
-    // 再输入候选复开；点候选行与输入框都不收
-    act(() => fireEvent.change(input, { target: { value: "/mo" } }));
-    expect(page.queryByTestId("session-slash")).not.toBeNull();
-    act(() => fireEvent.pointerDown(page.queryByTestId("slash-model")!));
-    expect(page.queryByTestId("session-slash")).not.toBeNull();
-    act(() => fireEvent.pointerDown(input));
-    expect(page.queryByTestId("session-slash")).not.toBeNull();
+    // 再输入候选复开
+    type(page, "/mo");
+    await settle();
+    expect(tooltipOf(page)).not.toBeNull();
   });
 
   test("Esc 关闭模型菜单，焦点回到触发器", async () => {
@@ -475,40 +554,42 @@ describe("Composer", () => {
     expect(usageFor(SESSION)!.contextUsage?.percent).toBe(10);
   });
 
-  // --- 斜杠弹层的键盘导航（有意行为变更：Enter/Tab 选中 active 候选）-----------
+  // --- 斜杠补全的键盘语义（CM6 原生 autocomplete）-------------------------------
 
-  test("弹层开着 Enter 选中 active 候选：/mo → /model 开模型菜单并清草稿；Tab 同选中", async () => {
+  test("补全激活时 Enter/Tab 是插入（accept）：/mo → /model 进 doc；再 Enter 执行", async () => {
     const { page } = await mount();
-    const input = page.queryByTestId("session-input") as HTMLTextAreaElement;
-    act(() => fireEvent.change(input, { target: { value: "/mo" } }));
-    expect(page.queryByTestId("session-slash")).not.toBeNull();
-    act(() => fireEvent.keyDown(input, { key: "Enter" }));
-    await act(async () => {
-      await tick();
-    });
-    // 选中 = 点行同路：runSlash(/model) 开模型菜单，草稿清空
-    expect(page.queryByTestId("model-picker")!.getAttribute("aria-expanded")).toBe("true");
-    expect(input.value).toBe("");
-    // Tab 同道
-    act(() => fireEvent.change(input, { target: { value: "/mo" } }));
-    act(() => fireEvent.keyDown(input, { key: "Tab" }));
+    type(page, "/mo");
+    await settle();
+    expect(completionStatus(viewOf(page).state)).toBe("active");
+    pressKey(page, "Enter");
+    // accept = 插入命令文本（IDE 语义），补全收起
+    expect(draftOf(page)).toBe("/model");
+    expect(completionStatus(viewOf(page).state)).not.toBe("active");
+    await settle(50);
+    // 再 Enter：runSlash(/model) 开模型菜单、清草稿
+    pressKey(page, "Enter");
     await act(async () => {
       await tick();
     });
     expect(page.queryByTestId("model-picker")!.getAttribute("aria-expanded")).toBe("true");
-    expect(input.value).toBe("");
+    expect(draftOf(page)).toBe("");
+    // Tab 同 accept
+    type(page, "/mo");
+    await settle();
+    pressKey(page, "Tab");
+    expect(draftOf(page)).toBe("/model");
   });
 
   test("Esc 收起后 Enter 恢复原样发送：/mo 不选中，原样进 prompt", async () => {
     const { bridge, page } = await mount();
-    const input = page.queryByTestId("session-input") as HTMLTextAreaElement;
-    act(() => fireEvent.change(input, { target: { value: "/mo" } }));
-    expect(page.queryByTestId("session-slash")).not.toBeNull();
-    act(() => fireEvent.keyDown(input, { key: "Escape" }));
-    // 收起（走 slashDismissed）：候选没了，草稿保留
-    expect(page.queryByTestId("session-slash")).toBeNull();
-    expect(input.value).toBe("/mo");
-    act(() => fireEvent.keyDown(input, { key: "Enter" }));
+    type(page, "/mo");
+    await settle();
+    expect(tooltipOf(page)).not.toBeNull();
+    pressKey(page, "Escape");
+    // 收起（completionKeymap 原生 closeCompletion）：候选没了，草稿保留
+    expect(tooltipOf(page)).toBeNull();
+    expect(draftOf(page)).toBe("/mo");
+    pressKey(page, "Enter");
     await act(async () => {
       await tick();
     });
@@ -518,148 +599,232 @@ describe("Composer", () => {
     expect(page.queryByTestId("model-picker")!.getAttribute("aria-expanded")).toBe("false");
   });
 
-  test("键盘导航：listbox/option/selected/activedescendant 语义，↑/↓ 循环，hover 同步游标，Enter 选中游标", async () => {
-    const { bridge, page } = await mount();
-    const input = page.queryByTestId("session-input") as HTMLTextAreaElement;
-    act(() => fireEvent.change(input, { target: { value: "/" } }));
-    const menu = page.queryByTestId("session-slash")!;
-    expect(menu.getAttribute("role")).toBe("listbox");
-    expect(menu.getAttribute("aria-activedescendant")).toBe("slash-option-0");
-    expect(page.queryByTestId("slash-model")!.getAttribute("aria-selected")).toBe("true");
-    expect(page.queryByTestId("slash-thinking")!.getAttribute("aria-selected")).toBe("false");
-    // ↓×2：游标到 compact（index 2）
-    act(() => fireEvent.keyDown(input, { key: "ArrowDown" }));
-    act(() => fireEvent.keyDown(input, { key: "ArrowDown" }));
-    expect(menu.getAttribute("aria-activedescendant")).toBe("slash-option-2");
-    expect(page.queryByTestId("slash-compact")!.getAttribute("aria-selected")).toBe("true");
-    // hover 同步游标：指到 thinking（index 1）
-    act(() => fireEvent.pointerEnter(page.queryByTestId("slash-thinking")!));
-    expect(menu.getAttribute("aria-activedescendant")).toBe("slash-option-1");
-    // ↑ 从 0 环绕到末位（rename，index 4）
-    act(() => fireEvent.keyDown(input, { key: "ArrowUp" }));
-    act(() => fireEvent.keyDown(input, { key: "ArrowUp" }));
-    expect(menu.getAttribute("aria-activedescendant")).toBe("slash-option-4");
-    expect(page.queryByTestId("slash-rename")!.getAttribute("aria-selected")).toBe("true");
-    // Enter 选中游标（rename 无参数）：用法提示进转录，不进 prompt，草稿清空
-    act(() => fireEvent.keyDown(input, { key: "Enter" }));
-    await act(async () => {
-      await tick();
-    });
-    expect(bridge.sent.map((line) => JSON.parse(line)).some((m) => m.type === "prompt")).toBe(false);
-    const notes = viewFor(SESSION)!.transcript.entries.filter((entry) => entry.kind === "note");
-    expect(notes.length).toBe(1);
-    expect(input.value).toBe("");
+  test("键盘导航：listbox/option/selected 语义，↑↓ 循环移动游标（CM 原生环绕，同旧菜单），Enter 选中项 accept", async () => {
+    const { page } = await mount();
+    type(page, "/");
+    await settle();
+    const view = viewOf(page);
+    const host = page.queryByTestId("session-editor-host")!;
+    const listbox = host.querySelector(".cm-tooltip-autocomplete ul[role=listbox]")!;
+    expect(listbox).not.toBeNull();
+    const options = listbox.querySelectorAll("li[role=option]");
+    expect(options.length).toBe(slashCommands(SESSION).length);
+    expect(selectedCompletionIndex(view.state)).toBe(0);
+    expect(options[0]!.getAttribute("aria-selected")).toBe("true");
+    expect(options[1]!.getAttribute("aria-selected")).not.toBe("true");
+    // ↓×2：游标到第 3 项（空 term 的字母序：compact/model/quit…）
+    pressKey(page, "ArrowDown");
+    pressKey(page, "ArrowDown");
+    expect(selectedCompletionIndex(view.state)).toBe(2);
+    expect(options[2]!.getAttribute("aria-selected")).toBe("true");
+    // ↑ 从 0 环绕到末位（CM 6.20 的 moveCompletionSelection 原生环绕，同旧菜单）
+    pressKey(page, "ArrowUp");
+    pressKey(page, "ArrowUp");
+    pressKey(page, "ArrowUp");
+    expect(selectedCompletionIndex(view.state)).toBe(options.length - 1);
+    expect(options[options.length - 1]!.getAttribute("aria-selected")).toBe("true");
+    // Enter 选中项 accept：插到 doc（不直接执行）
+    const picked = selectedCompletion(view.state)!.label;
+    pressKey(page, "Enter");
+    expect(draftOf(page)).toBe(picked);
   });
 
-  test("候选名单内容变化才归零游标；无关的 views patch 不扰动", async () => {
+  test("候选随输入收敛（CM 词界加权的模糊匹配）；无关的 views patch 不扰动游标", async () => {
     const { bridge, page } = await mount();
-    const input = page.queryByTestId("session-input") as HTMLTextAreaElement;
-    act(() => fireEvent.change(input, { target: { value: "/" } }));
-    // 全部候选，游标 0；↓×2 到 compact（index 2）
-    act(() => fireEvent.keyDown(input, { key: "ArrowDown" }));
-    act(() => fireEvent.keyDown(input, { key: "ArrowDown" }));
-    expect(page.queryByTestId("session-slash")!.getAttribute("aria-activedescendant")).toBe("slash-option-2");
-    // 名单没变的无关事件（一条 status 行会换 views 的身份）：effect 重跑但键同，游标不动
+    type(page, "/");
+    await settle();
+    const view = viewOf(page);
+    pressKey(page, "ArrowDown");
+    pressKey(page, "ArrowDown");
+    expect(selectedCompletionIndex(view.state)).toBe(2);
+    // 名单没变的无关事件（一条 status 行会换 views 的身份）：游标不动
     act(() => event(bridge, { type: "extension_ui_request", id: "ui-n1", method: "setStatus", statusKey: "x", statusText: "忙" }));
-    expect(page.queryByTestId("session-slash")!.getAttribute("aria-activedescendant")).toBe("slash-option-2");
-    // 名单真变（/t → thinking/compact/quit 三条）：游标归零
-    act(() => fireEvent.change(input, { target: { value: "/t" } }));
-    expect(page.queryByTestId("session-slash")!.getAttribute("aria-activedescendant")).toBe("slash-option-0");
-    expect(page.queryByTestId("slash-thinking")!.getAttribute("aria-selected")).toBe("true");
+    expect(selectedCompletionIndex(view.state)).toBe(2);
+    // 名单真变：CM 的 FuzzyMatcher 按词界加权（比旧手搓子序列严格）——"/t" 只剩
+    // /thinking（t 紧跟词界），原选中项被滤掉后游标落新名单首位
+    type(page, "t");
+    await settle(50);
+    const labels = currentCompletions(view.state).map((option) => option.label);
+    expect(labels.length).toBeLessThan(slashCommands(SESSION).length);
+    expect(labels[0]).toBe("/thinking");
+    expect(selectedCompletion(view.state)!.label).toBe("/thinking");
   });
 
-  test("点外收起监听器只挂一次：菜单开着期间打字不拆挂重挂", async () => {
-    const { bridge, page } = await mount();
-    const addSpy = spyOn(document, "addEventListener");
-    const removeSpy = spyOn(document, "removeEventListener");
-    try {
-      const input = page.queryByTestId("session-input") as HTMLTextAreaElement;
-      act(() => fireEvent.change(input, { target: { value: "/mo" } }));
-      expect(page.queryByTestId("session-slash")).not.toBeNull();
-      const adds = () => addSpy.mock.calls.filter(([type]) => type === "pointerdown").length;
-      const removes = () => removeSpy.mock.calls.filter(([type]) => type === "pointerdown").length;
-      expect(adds()).toBe(1);
-      expect(removes()).toBe(0);
-      // 菜单开着期间继续打字：候选在变，监听器不拆挂
-      act(() => fireEvent.change(input, { target: { value: "/mod" } }));
-      act(() => fireEvent.change(input, { target: { value: "/mo" } }));
-      expect(adds()).toBe(1);
-      expect(removes()).toBe(0);
-      // 点外收起：拆挂一次；再输入（值要变化，受控输入同值不触发 onChange）
-      // 恢复候选：再挂一次
-      act(() => fireEvent.pointerDown(document.body));
-      await act(async () => {
-        await tick();
-      });
-      expect(removes()).toBe(1);
-      act(() => fireEvent.change(input, { target: { value: "/mod" } }));
-      expect(page.queryByTestId("session-slash")).not.toBeNull();
-      expect(adds()).toBe(2);
-    } finally {
-      addSpy.mockRestore();
-      removeSpy.mockRestore();
-    }
-  });
+  // --- 斜杠参数补全与带参执行（连续 suggest 语义）-------------------------------
 
-  // --- IME 组合门控 -------------------------------------------------------------
-
-  test("IME 组合期间候选冻结在组合开始名单；组合中 Enter 不选中不发送；end 后恢复重算", async () => {
+  test("/model 参数补全：候选是 provider/id 全名（跨 provider 模糊）；accept 只替换参数 token；再 Enter 直调 set_model", async () => {
     const { bridge, page } = await mount();
-    const input = page.queryByTestId("session-input") as HTMLTextAreaElement;
-    act(() => fireEvent.change(input, { target: { value: "/mo" } }));
-    expect(page.queryByTestId("slash-model")).not.toBeNull();
-    // 组合开始：候选冻结在 [model]；拼音中间串（/mo型）不重算——若重算会无匹配收起
-    act(() => fireEvent.compositionStart(input, { data: "型" }));
-    act(() => fireEvent.change(input, { target: { value: "/mo型" } }));
-    expect(page.queryByTestId("session-slash")).not.toBeNull();
-    expect(page.queryByTestId("slash-model")).not.toBeNull();
-    // 组合中的 Enter 是选字：不选中候选（模型菜单不开）、不发送、草稿原样
-    act(() => fireEvent.keyDown(input, { key: "Enter" }));
+    respond(bridge, "get_available_models", GLM_MODELS_DATA);
     await act(async () => {
       await tick();
     });
-    expect(page.queryByTestId("model-picker")!.getAttribute("aria-expanded")).toBe("false");
-    expect(bridge.sent.map((line) => JSON.parse(line)).some((m) => m.type === "prompt")).toBe(false);
-    expect(input.value).toBe("/mo型");
-    // 组合结束：恢复现算——最终串 /模型 无匹配收起；再敲 /mo 候选复开
-    act(() => fireEvent.compositionEnd(input, { data: "型" }));
-    act(() => fireEvent.change(input, { target: { value: "/模型" } }));
-    expect(page.queryByTestId("session-slash")).toBeNull();
-    act(() => fireEvent.change(input, { target: { value: "/mo" } }));
-    expect(page.queryByTestId("slash-model")).not.toBeNull();
+    type(page, "/model glm");
+    await settle();
+    const view = viewOf(page);
+    const labels = currentCompletions(view.state).map((option) => option.label);
+    expect(labels).toContain("opencode/glm-5.3");
+    expect(labels).toContain("opencode/glm-5.3-flash");
+    expect(labels).toContain("bigmodel/glm-5.3");
+    // 分区词条（模型）
+    const section = page.queryByTestId("session-editor-host")!.querySelector("completion-section");
+    expect(section?.textContent).toBe("模型");
+    // accept：插全名，命令名原样（只替换参数 token）
+    const picked = selectedCompletion(view.state)!.label;
+    pressKey(page, "Enter");
+    expect(draftOf(page)).toBe(`/model ${picked}`);
+    expect(completionStatus(view.state)).not.toBe("active");
+    await settle(50);
+    // 再 Enter：提交道 → runSlash → provider/id 拆参直调 set_model
+    pressKey(page, "Enter");
+    await act(async () => {
+      await tick();
+    });
+    const set = bridge.sent.map((line) => JSON.parse(line)).filter((m) => m.type === "set_model");
+    expect(set.length).toBe(1);
+    const [provider, modelId] = picked.split("/");
+    expect(set[0]).toMatchObject({ provider, modelId });
+    expect(draftOf(page)).toBe("");
   });
 
+  test("/thinking 参数补全：档位梯候选（configOptions 优先）；accept 后提交走 set_thinking_level", async () => {
+    const { bridge, page } = await mountWithMenus();
+    type(page, "/thinking lo");
+    await settle();
+    const view = viewOf(page);
+    // mountWithMenus 的梯是 ["off","low","medium","high"]：fuzzy "lo" 只剩 low
+    expect(currentCompletions(view.state).map((option) => option.label)).toEqual(["low"]);
+    const section = page.queryByTestId("session-editor-host")!.querySelector("completion-section");
+    expect(section?.textContent).toBe("思考档位");
+    pressKey(page, "Enter");
+    expect(draftOf(page)).toBe("/thinking low");
+    await settle(50);
+    pressKey(page, "Enter");
+    await act(async () => {
+      await tick();
+    });
+    const sets = bridge.sent.map((line) => JSON.parse(line)).filter((m) => m.type === "set_thinking_level");
+    expect(sets.length).toBe(1);
+    expect(sets[0].level).toBe("low");
+    expect(bridge.sent.map((line) => JSON.parse(line)).some((m) => m.type === "prompt")).toBe(false);
+  });
+
+  test("/thinking 非法档位：用法注记进转录（带当前梯），不上 RPC 不进 prompt", async () => {
+    const { bridge, page } = await mountWithMenus();
+    type(page, "/thinking ultra");
+    await settle();
+    // 梯里没有 ultra：Esc 收起（残缺参数恢复提交道），Enter 走 runSlash 校验
+    pressKey(page, "Escape");
+    await settle(60);
+    pressKey(page, "Enter");
+    await act(async () => {
+      await tick();
+    });
+    expect(bridge.sent.map((line) => JSON.parse(line)).some((m) => m.type === "set_thinking_level" || m.type === "prompt")).toBe(false);
+    const notes = viewFor(SESSION)!.transcript.entries.filter((entry) => entry.kind === "note");
+    expect(notes.some((entry) => entry.text.includes("/thinking") && entry.text.includes("off / low / medium / high"))).toBe(true);
+  });
+
+  test("/model 参数不是 provider/id 全名：用法注记，不上 set_model 不进 prompt", async () => {
+    const { bridge, page } = await mount();
+    type(page, "/model glm-5.3");
+    await settle();
+    pressKey(page, "Escape");
+    await settle(60);
+    pressKey(page, "Enter");
+    await act(async () => {
+      await tick();
+    });
+    expect(bridge.sent.map((line) => JSON.parse(line)).some((m) => m.type === "set_model" || m.type === "prompt")).toBe(false);
+    const notes = viewFor(SESSION)!.transcript.entries.filter((entry) => entry.kind === "note");
+    expect(notes.some((entry) => entry.text.includes("/model"))).toBe(true);
+    expect(draftOf(page)).toBe("");
+  });
+
+  // --- IME 组合（CM6 原生门控：组合期 Enter 吞掉、组合串即时过滤）-----------------
+
+  test("空参数位不出候选：/model␣ + Enter 落回提交道开菜单（不静默换模型）", async () => {
+    const { bridge, page } = await mount();
+    respond(bridge, "get_available_models", GLM_MODELS_DATA);
+    await act(async () => {
+      await tick();
+    });
+    type(page, "/model ");
+    await settle();
+    const view = viewOf(page);
+    expect(currentCompletions(view.state)).toHaveLength(0);
+    pressKey(page, "Enter");
+    await act(async () => {
+      await tick();
+    });
+    expect(page.queryByTestId("model-picker")!.getAttribute("aria-expanded")).toBe("true");
+    expect(bridge.sent.map((line) => JSON.parse(line)).some((m) => m.type === "set_model")).toBe(false);
+  });
+
+  test("IME 组合期间候选冻结（CM 原生 disabled）且 Enter 不提交不选中；end 后恢复提交道", async () => {
+    const { bridge, page } = await mount();
+    type(page, "/mo");
+    await settle();
+    expect(optionRow(page, "/model")).not.toBeNull();
+    const input = inputOf(page);
+    // 组合开始：后续打字是拼音过渡串
+    act(() => fireEvent.compositionStart(input, { data: "型" }));
+    type(page, "型");
+    await settle(60);
+    // 组合串 /mo型 无匹配 → CM 原生把弹层冻结禁用（stale 名单保留、不可交互），
+    // 与旧手搓菜单的「组合期冻结候选」同一语义
+    const tooltip = tooltipOf(page)!;
+    expect(tooltip.className).toContain("cm-tooltip-autocomplete-disabled");
+    expect(optionRow(page, "/model")).not.toBeNull();
+    // 组合中的 Enter 是选字：不 accept（弹层 disabled）、不提交、不换行、草稿原样
+    pressKey(page, "Enter");
+    await act(async () => {
+      await tick();
+    });
+    expect(bridge.sent.map((line) => JSON.parse(line)).some((m) => m.type === "prompt")).toBe(false);
+    expect(page.queryByTestId("model-picker")!.getAttribute("aria-expanded")).toBe("false");
+    expect(draftOf(page)).toBe("/mo型");
+    // 组合结束：CM 会在 end 后约 20ms 做一次补全重查询（pending 窗口），等它
+    // 收敛再按 Enter——残缺命令原样进 prompt
+    act(() => fireEvent.compositionEnd(input, { data: "型" }));
+    await settle();
+    pressKey(page, "Enter");
+    await act(async () => {
+      await tick();
+    });
+    const prompts = bridge.sent.map((line) => JSON.parse(line)).filter((m) => m.type === "prompt");
+    expect(prompts.length).toBe(1);
+    expect(prompts[0].message).toBe("/mo型");
+  });
 });
 
 describe("扩展旁路界面请求与斜杠 locale", () => {
   test("set_editor_text 是命令：到达即预填并聚焦，取走即清；同一值重复到达会再次预填；空串清空", async () => {
     const { bridge, page } = await mount();
-    const settle = async () => {
+    const settle0 = async () => {
       await act(async () => {
         await tick();
       });
     };
     act(() => event(bridge, { type: "extension_ui_request", id: "ui-edit-1", method: "set_editor_text", text: "预填的文本" }));
-    await settle();
-    const input = page.queryByTestId("session-input") as HTMLTextAreaElement;
-    expect(input.value).toBe("预填的文本");
-    // 预填后聚焦输入框
-    expect(document.activeElement).toBe(input);
+    await settle0();
+    expect(draftOf(page)).toBe("预填的文本");
+    // 预填后聚焦输入框（CM contentDOM）
+    expect(document.activeElement).toBe(inputOf(page));
     // 取走即清：store 里不留历史值（组件重挂不会再把这段贴回来）
     expect(viewFor(SESSION)?.editorText).toBeUndefined();
     // 用户随后编辑；同一值再次到达仍会应用——命令语义是「此刻替换编辑框内容」
-    act(() => fireEvent.change(input, { target: { value: "预填的文本，我又补了一句" } }));
+    replace(page, "预填的文本，我又补了一句");
     act(() => event(bridge, { type: "extension_ui_request", id: "ui-edit-2", method: "set_editor_text", text: "预填的文本" }));
-    await settle();
-    expect(input.value).toBe("预填的文本");
+    await settle0();
+    expect(draftOf(page)).toBe("预填的文本");
     // 换一个值同样是预填：覆盖
     act(() => event(bridge, { type: "extension_ui_request", id: "ui-edit-3", method: "set_editor_text", text: "新的预填" }));
-    await settle();
-    expect(input.value).toBe("新的预填");
+    await settle0();
+    expect(draftOf(page)).toBe("新的预填");
     // 空串是合法命令：清空编辑框
     act(() => event(bridge, { type: "extension_ui_request", id: "ui-edit-4", method: "set_editor_text", text: "" }));
-    await settle();
-    expect(input.value).toBe("");
+    await settle0();
+    expect(draftOf(page)).toBe("");
     expect(viewFor(SESSION)?.editorText).toBeUndefined();
   });
 
@@ -679,7 +844,7 @@ describe("扩展旁路界面请求与斜杠 locale", () => {
 
   test("setWidget 默认在输入框上方；belowEditor 落到输入框与页脚之间；清空后消失", async () => {
     const { bridge, page } = await mount();
-    const input = page.queryByTestId("session-input")!;
+    const input = inputOf(page);
     act(() => event(bridge, { type: "extension_ui_request", id: "ui-w1", method: "setWidget", widgetKey: "plan", widgetLines: ["step 1", "step 2"] }));
     // 单块用 session-widget，位于输入框之前
     const block = page.queryByTestId("session-widget")!;
@@ -713,24 +878,28 @@ describe("扩展旁路界面请求与斜杠 locale", () => {
 
   test("斜杠本地命令的描述按当前语言现取（模块加载时不再冻结）", () => {
     setLocale("en");
-    expect(slashCandidates("/model").find((command) => command.name === "model")!.description).toBe("Open the model menu and switch");
-    expect(slashCandidates("/thinking").find((command) => command.name === "thinking")!.description).toBe("Cycle the thinking level");
-    expect(slashCandidates("/compact").find((command) => command.name === "compact")!.description).toBe("Compact this session's context");
-    expect(slashCandidates("/quit").find((command) => command.name === "quit")!.description).toBe("Close this tab (session kept)");
+    expect(slashCommands().find((command) => command.name === "model")!.description).toBe("Open the model menu and switch");
+    expect(slashCommands().find((command) => command.name === "thinking")!.description).toBe("Cycle the thinking level");
+    expect(slashCommands().find((command) => command.name === "compact")!.description).toBe("Compact this session's context");
+    expect(slashCommands().find((command) => command.name === "quit")!.description).toBe("Close this tab (session kept)");
     setLocale("zh-CN");
-    expect(slashCandidates("/model").find((command) => command.name === "model")!.description).toBe("打开模型菜单并切换");
-    expect(slashCandidates("/quit").find((command) => command.name === "quit")!.description).toBe("关闭本页签（会话保留）");
+    expect(slashCommands().find((command) => command.name === "model")!.description).toBe("打开模型菜单并切换");
+    expect(slashCommands().find((command) => command.name === "quit")!.description).toBe("关闭本页签（会话保留）");
     setLocale("zh-CN");
   });
 
-  test("斜杠弹层的描述跟随 locale 切换", async () => {
+  test("补全候选的描述跟随 locale（重查询时现取）", async () => {
     setLocale("en");
     const { page } = await mount();
-    const input = page.queryByTestId("session-input")!;
-    act(() => fireEvent.change(input, { target: { value: "/mo" } }));
-    expect(page.queryByTestId("slash-model")!.textContent).toContain("Open the model menu and switch");
+    type(page, "/mo");
+    await settle();
+    expect(optionRow(page, "/model")!.textContent).toContain("Open the model menu and switch");
+    // 收起后换 locale，重查询（下一键激活）拿新语言的描述
+    pressKey(page, "Escape");
     act(() => setLocale("zh-CN"));
-    expect(page.queryByTestId("slash-model")!.textContent).toContain("打开模型菜单并切换");
+    type(page, "d");
+    await settle();
+    expect(optionRow(page, "/model")!.textContent).toContain("打开模型菜单并切换");
     setLocale("zh-CN");
   });
 });

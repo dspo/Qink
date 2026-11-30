@@ -1,0 +1,503 @@
+/**
+ * Chat composer 的 CodeMirror 6 最小内核：裸 textarea + 手搓斜杠菜单升级为
+ * CM6 编辑器 + 原生 autocomplete（IDE suggest widget 体验）。本模块不认识
+ * React——composer.tsx 经 createComposerView 工厂拿一个 EditorView 挂进 DOM，
+ * 草稿真源从此是 CM6 doc（draft signal 只是它的单向投影）。
+ *
+ * 分工：模糊匹配、键盘导航（↑↓/Enter accept/Esc）、IME 组合期间的门控、
+ * 弹层定位与失焦收起全部由 CM6 原生机制承担；本文件只提供四样东西——
+ *  1. slashCompletionSource：仅文档前导 `/` 触发的补全源（options 来自
+ *     slash.ts 的全量清单：宿主本地五个 + 会话广告的命令）；
+ *  2. slashArgumentSource：`/命令␣` 之后的参数补全源（连续 suggest 同款：
+ *     候选由 resolve 按命令现取，accept 只替换参数 token，名单随参数键入
+ *     经 validFor 存活、敲第二个空格自然收起）；
+ *  3. placeCompletionInfo：info 面板定位纯函数。CM6 默认 defaultPositionInfo
+ *     在窄视口进 narrow 模式会故意叠在列表上——这里改为右够放右、左够放左、
+ *     都不够放整个弹层上/下，永不叠列表；
+ *  4. 键道：completionKeymap 原生接管 Enter(激活时 accept)/↑↓/Esc
+ *     （autocompletion 的 defaultKeymap 挂在 Prec.highest，天然先于本文件的
+ *     Prec.high 键道），后者只管「无激活补全」的提交道（Enter/⌘Enter/⇧⌘Enter
+ *     三发送道、Shift-Enter 换行、Tab accept）。组合期间（compositionStarted）
+ *     Enter 家族一律吞掉——拼音选字不是提交，也不许在组合串里插换行。
+ *
+ * 测试注记（happy-dom 下已验证）：输入经 view.dispatch({changes, selection,
+ * userEvent:"input.type"}) 驱动；激活有 activateOnTypingDelay（75ms）debounce、
+ * accept 有 interactionDelay（75ms）守卫，断言前 await ~250ms。keymap 的 Mod
+ * 按 CM 的平台嗅探展开（happy-dom 的 UA 判为 linux → Mod=Ctrl；真机 mac 是
+ * ⌘）。键事件走 contentDOM.dispatchEvent(new KeyboardEvent(...))，untrusted
+ * 也进 handler。
+ */
+import { Compartment, EditorState, Prec } from "@codemirror/state";
+import { EditorView, keymap, placeholder } from "@codemirror/view";
+import {
+  acceptCompletion,
+  autocompletion,
+  completionStatus,
+  type Completion,
+  type CompletionContext,
+  type CompletionResult,
+  type CompletionSource,
+} from "@codemirror/autocomplete";
+import { defaultKeymap, history, historyKeymap, insertNewlineAndIndent } from "@codemirror/commands";
+import type { SubmitModifiers } from "../ui/input";
+import type { SlashCommand } from "./slash";
+import { K, t } from "../ui/i18n";
+import { token } from "../ui/tokens";
+
+// --- info 面板定位（纯函数，positionInfo 单测直接打这里）---------------------
+
+/** 矩形（happy-dom 的 getBoundingClientRect 全零，纯函数收形状数据） */
+export interface Rect {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+}
+
+/** 视口可用区（CM6 传入的 space：编辑器可视区与视口的交集） */
+export type InfoSpace = Rect;
+
+/** CM6 autocomplete 的 positionInfo 返回形状：内联样式 + 附加类 */
+export interface InfoPlacement {
+  style: string;
+  class: string;
+}
+
+/**
+ * info 面板定位：右够放贴列表右（对齐选中行），左够放贴列表左；两边都放不下
+ * 时贴**整个弹层**的下面/上面（按剩余空间选侧，gap 6px，宽 min(400, 可用)），
+ * 自定义类把 info 左缘对齐列表——任何视口都不叠列表。垂直位置与 CM6 默认公式
+ * 同款：跟随选中行、clamp 进可视区。
+ */
+export function placeCompletionInfo(list: Rect, option: Rect, info: Rect, space: InfoSpace): InfoPlacement {
+  const gap = 6;
+  const infoW = info.right - info.left;
+  const infoH = info.bottom - info.top;
+  // 垂直：跟随选中行，超出可视区就 clamp（同 CM 默认），坐标折算成相对列表顶
+  const top = Math.max(space.top, Math.min(option.top, space.bottom - infoH)) - list.top;
+  const rightSpace = space.right - list.right;
+  const leftSpace = list.left - space.left;
+  if (rightSpace >= infoW + gap)
+    return { style: `top: ${top}px; left: 100%; max-width: ${Math.min(400, rightSpace - gap)}px`, class: "cm-completionInfo-right" };
+  if (leftSpace >= infoW + gap)
+    return { style: `top: ${top}px; right: 100%; max-width: ${Math.min(400, leftSpace - gap)}px`, class: "cm-completionInfo-left" };
+  // 窄视口：放整个弹层（列表）下方/上方，左缘对齐列表（class 里 left:0）
+  const width = Math.min(400, space.right - list.left - gap);
+  const height = list.bottom - list.top;
+  const belowSpace = space.bottom - list.bottom;
+  const aboveSpace = list.top - space.top;
+  if (belowSpace >= infoH + gap || belowSpace >= aboveSpace)
+    return { style: `top: ${height + gap}px; left: 0; max-width: ${width}px`, class: "cm-completionInfo-steer-below" };
+  return { style: `bottom: ${height + gap}px; left: 0; max-width: ${width}px`, class: "cm-completionInfo-steer-above" };
+}
+
+/** positionInfo 适配器：CM6 的签名直接转发纯函数 */
+function positionCompletionInfo(
+  _view: EditorView,
+  list: Rect,
+  option: Rect,
+  info: Rect,
+  space: InfoSpace,
+): InfoPlacement {
+  return placeCompletionInfo(list, option, info, space);
+}
+
+// --- 斜杠补全源 ---------------------------------------------------------------
+
+/** 命令行的行内图标（补全行 label 前的小小终端符，随行文字着色） */
+const COMMAND_ICON =
+  '<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5.5l3 2.5-3 2.5"/><path d="M8.5 10.5h3.5"/></svg>';
+
+/**
+ * info 面板的内容：标题 + 描述 + 键位提示（DOM 渲染，文本全是自己的）。
+ * 命令候选与参数候选共用这套三层排版——命令候选的标题是命令名，参数候选
+ * （模型全名等）的标题是候选全名本身。
+ */
+export function candidateInfoNode(title: string, description: string): Node {
+  const wrap = document.createElement("div");
+  wrap.className = "steer-cmd-info";
+  const head = document.createElement("div");
+  head.className = "steer-cmd-info-title";
+  head.textContent = title;
+  const desc = document.createElement("div");
+  desc.className = "steer-cmd-info-desc";
+  desc.textContent = description;
+  const hint = document.createElement("div");
+  hint.className = "steer-cmd-info-hint";
+  hint.textContent = t(K.slash.hint);
+  wrap.append(head, desc, hint);
+  return wrap;
+}
+
+/** SlashCommand → CM Completion：label 带 `/`，本地命令 boost 压过散命中 */
+function toCompletion(command: SlashCommand): Completion {
+  return {
+    label: `/${command.name}`,
+    detail: command.description,
+    type: "command",
+    section: { name: t(K.slash.section) },
+    boost: command.kind === "local" ? 3 : 0,
+    info: () => candidateInfoNode(`/${command.name}`, command.description),
+  };
+}
+
+/**
+ * 斜杠补全源（命令 + 参数合一，连续补全/IDE suggest 语义）：按光标前缀形状分支——
+ *  - 命令领地（前导 `/`、尚无空白）：命令候选，from 0，validFor /^\/[\w-]*$/
+ *    让名单随输入存活（内核就地过滤，不重查询）；
+ *  - 参数领地（`/命令␣` 之后）：resolve 按命令现取候选，from 即参数 token 起点
+ *    （accept 只替换参数 token、命令名原样），validFor /^\S*$/ 随参数键入存活；
+ *    再敲空格（下一参数位）形状破掉 → 重查询，单参数命令名单自然收起；
+ *  - 空参数位：空名单 + validFor /^$/（评审收口：「/model␣ + Enter 想开菜单」
+ *    不该被默认选中第一项的 accept 劫持成静默换模型；Enter 落回提交道走无参
+ *    纪律）。/^$/ 只在仍为空时成立——键入首字符即失活重查询，无死区。
+ * 合一而非双源：CM6 在任一源 pending 期间 disable 既有弹层，双源会让名单每键
+ * 闪空；单源按形状分支则命令领地的结果始终 settled，IME 组合期原生冻结也保留。
+ * 光标须在第一行——斜杠草稿只此一行。resolve 返回 null 的命令（/rename 自由
+ * 文本、广告命令）不出候选；async resolve 直接返回 Promise，CM6 原生接住。
+ */
+export function slashCompletionSource(
+  getCommands: () => SlashCommand[],
+  resolveArguments?: (command: string) => Completion[] | Promise<Completion[]> | null,
+): CompletionSource {
+  return (context: CompletionContext): CompletionResult | null | Promise<CompletionResult | null> => {
+    const line = context.state.doc.lineAt(context.pos);
+    if (line.number !== 1) return null;
+    const prefix = context.state.sliceDoc(line.from, context.pos);
+    // 命令名 + 恰一段空白 + 参数 token（可空）：`/model `、`/model glm` 命中；
+    // `/mod`（命令 token 内）、`/model glm `（第二个空格）、`/model  glm`（双空格）不命中
+    const head = resolveArguments ? /^\/(\S+)[ \t](\S*)$/.exec(prefix) : null;
+    if (head) {
+      // argToken 而非 token：模块级 import 的 token() 令牌助手不被遮蔽
+      const argToken = context.matchBefore(/\S*$/);
+      if (!argToken) return null;
+      const empty: CompletionResult = { from: argToken.from, options: [], validFor: /^$/ };
+      if (!argToken.text) return empty;
+      const options = resolveArguments!(head[1]!.toLowerCase());
+      // Promise（async resolve，如 model 的目录加载）原样上抛——CM6 原生接住
+      if (options instanceof Promise)
+        return options.then((list) => (list.length ? { from: argToken.from, options: list, validFor: /^\S*$/ } : empty));
+      if (!options || options.length === 0) return empty;
+      return { from: argToken.from, options, validFor: /^\S*$/ };
+    }
+    const match = context.matchBefore(/^\/[\w-]*/);
+    if (!match || match.from !== 0) return null;
+    return { from: 0, options: getCommands().map(toCompletion), validFor: /^\/[\w-]*$/ };
+  };
+}
+
+/** 参数领地面（测试与复用入口）：命令清单置空的合一源 */
+export function slashArgumentSource(
+  resolve: (command: string) => Completion[] | Promise<Completion[]> | null,
+): CompletionSource {
+  return slashCompletionSource(() => [], resolve);
+}
+
+// --- 键道 ---------------------------------------------------------------------
+
+/**
+ * 提交道键映射。completionKeymap（defaultKeymap:true，Prec.highest）先行：
+ * Enter 在补全激活时被原生 accept 消费，↑↓/Esc 同理原生接管；落到这里的
+ * Enter 都是无激活补全的——走提交回调。组合期间（compositionStarted，公开
+ * getter）Enter 家族一律吞掉（return true）——拼音选字既不是提交也不是换行。
+ */
+function composerKeymap(onSubmit: (modifiers: SubmitModifiers) => void) {
+  // 组合期间（compositionStarted 是公开 getter，覆盖 compositionstart→end）：
+  // Enter 家族一律吞掉（return true）——拼音选字的 Enter 既不是提交也不是换行；
+  // 不吞的话会落到 defaultKeymap 的 Enter，在组合串里插进一个换行。吞掉的
+  // keydown 不影响 IME 的确认（Chromium 的组合提交不可被 keydown cancel）。
+  const composing = (view: EditorView) => view.composing || view.compositionStarted;
+  return Prec.high(
+    keymap.of([
+      {
+        key: "Enter",
+        run: (view) => {
+          if (composing(view)) return true;
+          // pending＝补全 debounce 在途（75ms 内的连续键入）。只有斜杠草稿值得
+          // 等：名单马上到，吞掉这一下，别把残缺的 /mo 当消息发出去。普通文本
+          // 不等——快速打完直接 Enter 必须即时提交（激活 debounce 不拦发送）。
+          if (completionStatus(view.state) === "pending" && view.state.sliceDoc(0, 1) === "/") return true;
+          onSubmit({ mod: false, shift: false, alt: false });
+          return true;
+        },
+      },
+      { key: "Shift-Enter", run: (view) => (composing(view) ? true : insertNewlineAndIndent(view)) },
+      { key: "Alt-Enter", run: (view) => (composing(view) ? true : insertNewlineAndIndent(view)) },
+      {
+        key: "Mod-Enter",
+        run: (view) => {
+          if (composing(view)) return true;
+          onSubmit({ mod: true, shift: false, alt: false });
+          return true;
+        },
+      },
+      {
+        key: "Shift-Mod-Enter",
+        run: (view) => {
+          if (composing(view)) return true;
+          onSubmit({ mod: true, shift: true, alt: false });
+          return true;
+        },
+      },
+      // Tab：激活时 accept（interactionDelay 守卫期内可能 false，落回默认焦点
+      // 行为）；无补全不接管——Tab 继续走它自己的焦点移动
+      { key: "Tab", run: (view) => (completionStatus(view.state) === "active" ? acceptCompletion(view) : false) },
+    ]),
+  );
+}
+
+// --- 主题（pi-app 令牌，明暗跟随 CSS 变量）------------------------------------
+
+/**
+ * 编辑器与补全弹层的主题。全部吃 pi-app 的 CSS 变量，明暗主题即换即随。
+ * 选择器用 `.cm-tooltip.cm-tooltip-autocomplete` 双类前缀压过 baseTheme 的
+ * `&light …` 规则（theme 规则挂载在后，特异性打平或更高即赢）。tooltip 容器
+ * 不设 overflow:hidden——info 面板是它 left:100% 的子元素，窄视口还要伸出弹层。
+ */
+const composerTheme = EditorView.theme({
+  "&": {
+    fontSize: "14px",
+    maxHeight: "240px",
+    minHeight: "48px",
+    backgroundColor: "transparent",
+    color: token("foreground"),
+    width: "100%",
+  },
+  ".cm-scroller": { overflowY: "auto", fontFamily: "inherit", lineHeight: "21px" },
+  ".cm-content": { padding: "4px 2px", caretColor: token("primary") },
+  ".cm-line": { padding: "0", "&::selection": { backgroundColor: token("brand") } },
+  "&.cm-focused": { outline: "none" },
+  ".cm-placeholder": { color: token("faint") },
+  // 弹层壳：popover 视觉（与 ui/dropdown 同一语言）
+  ".cm-tooltip.cm-tooltip-autocomplete": {
+    backgroundColor: token("popover"),
+    color: token("popover-foreground"),
+    border: `1px solid ${token("border")}`,
+    borderRadius: token("radius"),
+    boxShadow: `0 12px 32px ${token("shadow")}`,
+    padding: "4px",
+    overflow: "visible",
+  },
+  ".cm-tooltip.cm-tooltip-autocomplete > ul": {
+    fontFamily: "inherit",
+    maxHeight: "280px",
+    maxWidth: "min(560px, 92vw)",
+    minWidth: "360px",
+    height: "auto",
+    padding: "0",
+  },
+  ".cm-tooltip.cm-tooltip-autocomplete > ul > li": {
+    display: "flex",
+    alignItems: "center",
+    gap: "10px",
+    padding: "6px 10px",
+    borderRadius: "6px",
+    cursor: "pointer",
+  },
+  ".cm-tooltip.cm-tooltip-autocomplete > ul > li:hover": {
+    backgroundColor: token("hover"),
+  },
+  ".cm-tooltip.cm-tooltip-autocomplete > ul > li[aria-selected]": {
+    backgroundColor: token("accent"),
+    color: token("accent-foreground"),
+  },
+  ".cm-tooltip.cm-tooltip-autocomplete > ul > completion-section": {
+    display: "block",
+    padding: "6px 10px 5px",
+    fontSize: "11px",
+    fontWeight: "600",
+    letterSpacing: "0.06em",
+    color: token("faint"),
+    opacity: "1",
+  },
+  ".cm-completionLabel": {
+    flex: "0 0 auto",
+    fontFamily: "var(--sheet-font-mono)",
+    fontSize: "12.5px",
+  },
+  ".cm-completionMatchedText": { color: token("brand"), fontWeight: "600", textDecoration: "none" },
+  ".cm-completionDetail": {
+    marginLeft: "0",
+    flex: "1 1 auto",
+    minWidth: "0",
+    fontStyle: "normal",
+    fontSize: "12px",
+    color: token("faint"),
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+  },
+  ".steer-cmd-icon": { display: "inline-flex", flex: "0 0 auto", color: token("faint") },
+  ".cm-completionInfo": {
+    backgroundColor: token("popover"),
+    color: token("popover-foreground"),
+    border: `1px solid ${token("border")}`,
+    borderRadius: token("radius"),
+    boxShadow: `0 12px 32px ${token("shadow")}`,
+    padding: "0",
+    whiteSpace: "normal",
+  },
+  // 窄视口（放整个弹层上/下）：左缘对齐列表，不叠列表
+  ".cm-completionInfo.cm-completionInfo-steer-above, .cm-completionInfo.cm-completionInfo-steer-below": {
+    left: "0",
+  },
+  // info 面板内容三层：命令名（等宽加重）/ 描述 / 键位提示（分隔线压脚）
+  ".steer-cmd-info": {
+    display: "flex",
+    flexDirection: "column",
+    gap: "8px",
+    padding: "10px 12px",
+    fontSize: "12px",
+    lineHeight: "1.65",
+  },
+  ".steer-cmd-info-title": {
+    fontFamily: "var(--sheet-font-mono)",
+    fontSize: "12.5px",
+    fontWeight: "600",
+    color: token("popover-foreground"),
+  },
+  ".steer-cmd-info-desc": {
+    fontSize: "12px",
+    color: token("muted-foreground"),
+    whiteSpace: "pre-line",
+  },
+  ".steer-cmd-info-hint": {
+    borderTop: `1px solid ${token("line")}`,
+    paddingTop: "8px",
+    fontSize: "11px",
+    color: token("faint"),
+  },
+  ".cm-tooltip.cm-tooltip-autocomplete > ul > li[aria-selected] .steer-cmd-icon": {
+    color: token("accent-foreground"),
+  },
+});
+
+// --- 工厂 ---------------------------------------------------------------------
+
+/** createComposerView 的命令式句柄：composer.tsx 拿它做程序化读写 */
+export interface ComposerEditor {
+  readonly view: EditorView;
+  /** 草稿现值（CM6 doc 全文） */
+  getText(): string;
+  /**
+   * 程序化整篇替换（set_editor_text 预填、发送清空、appendDraft 追加）。
+   * 写前与 doc 比对——相同即无操作，updateListener 不再回写 draft（防回环）。
+   */
+  setText(text: string): void;
+  focus(): void;
+  setPlaceholder(text: string): void;
+  destroy(): void;
+}
+
+export function createComposerView(options: {
+  parent: HTMLElement;
+  /** 补全源的全量命令清单（现取：会话广告的命令与 locale 描述都会变） */
+  commands: () => SlashCommand[];
+  /**
+   * 斜杠参数的候选解析（slashArgumentSource 消费，按命令名现取）：model 给
+   * 模型目录全名、thinking 给档位梯，其余命令 null。可返回 Promise（async
+   * 目录加载）。不给即没有任何命令有参数候选。
+   */
+  resolveArguments?: (command: string) => Completion[] | Promise<Completion[]> | null;
+  /** doc 变了（含用户打字与原生 accept）：单向同步 draft signal */
+  onDraftChange: (text: string) => void;
+  /** 无激活补全时的提交道（Enter/⌘Enter/⇧⌘Enter 的 modifiers 已归一） */
+  onSubmit: (modifiers: SubmitModifiers) => void;
+  /** 粘贴仲裁：返回 true 表示已消费（preventDefault 过），CM 不再走默认插入 */
+  onPaste?: (event: ClipboardEvent) => boolean;
+  placeholder: string;
+}): ComposerEditor {
+  const placeholderCompartment = new Compartment();
+  const view = new EditorView({
+    parent: options.parent,
+    state: EditorState.create({
+      doc: "",
+      extensions: [
+        history(),
+        keymap.of([...defaultKeymap, ...historyKeymap]),
+        composerKeymap(options.onSubmit),
+        // 粘贴仲裁挂在 contentDOM 的用户级 handler：先于 CM 内建粘贴道，consume
+        // 即 preventDefault，截图/文件粘贴进附件管线、文本粘贴放行默认
+        EditorView.domEventHandlers({
+          paste: (event) => (options.onPaste ? options.onPaste(event) : false),
+        }),
+        autocompletion({
+          // 单源按形状分支（命令领地 / 参数领地）：双源会因任一源 pending
+          // disable 既有弹层致名单每键闪空，见 slashCompletionSource 注记
+          override: [slashCompletionSource(options.commands, options.resolveArguments)],
+          // 聊天 composer 的补全只许出现在输入上方（User 决定，不同于通用
+          // 编辑器 suggest 的上下翻面）：aboveCursor 首选上方；CM6 默认
+          // aboveCursor:false 是下方优先、下方不够才翻上——正是「偶现在光标
+          // 下方」的根源。再配合 updateListener 的高度帽（见下），上方空间
+          // 不足时列表变矮而不是翻面，翻下条件永不成立。
+          aboveCursor: true,
+          defaultKeymap: true,
+          icons: false,
+          addToOptions: [
+            {
+              position: 20,
+              render: () => {
+                const icon = document.createElement("span");
+                icon.className = "steer-cmd-icon";
+                icon.innerHTML = COMMAND_ICON;
+                return icon;
+              },
+            },
+          ],
+          positionInfo: positionCompletionInfo,
+          maxRenderedOptions: 60,
+          tooltipClass: () => "steer-tooltip",
+          optionClass: () => "steer-option",
+        }),
+        EditorView.lineWrapping,
+        placeholderCompartment.of(placeholder(options.placeholder)),
+        EditorView.updateListener.of((update) => {
+          if (update.docChanged) options.onDraftChange(update.state.doc.toString());
+          // 高度帽：列表 max-height 钉到「编辑器顶到视口顶」的可用空间内
+          // （上限仍 280、下限 80 保证可用）。CM6 只在上方放不下时才翻面到
+          // 下方——帽住高度即永不翻面。弹层在激活 debounce（75ms）结果落地
+          // 后的 measure 周期才创建，故每次 update 都帽一次，帽不到就 rAF
+          // 重试至多 10 帧（覆盖 debounce + measure），弹层关了自然停。
+          const cap = () => {
+            const ul = update.view.dom.querySelector(".cm-tooltip-autocomplete ul") as HTMLElement | null;
+            if (!ul) return false;
+            const above = update.view.dom.getBoundingClientRect().top;
+            ul.style.maxHeight = `${Math.max(80, Math.min(280, above - 12))}px`;
+            return true;
+          };
+          if (!cap()) {
+            let tries = 0;
+            const retry = () => {
+              if (cap() || ++tries > 10) return;
+              requestAnimationFrame(retry);
+            };
+            requestAnimationFrame(retry);
+          }
+        }),
+        EditorView.contentAttributes.of({
+          "data-testid": "session-input",
+          "aria-label": t(K.session.placeholder),
+        }),
+        composerTheme,
+      ],
+    }),
+  });
+  return {
+    view,
+    getText: () => view.state.doc.toString(),
+    setText: (text: string) => {
+      if (view.state.doc.toString() === text) return;
+      view.dispatch({
+        changes: { from: 0, to: view.state.doc.length, insert: text },
+        // 程序化写入的两个语义（set_editor_text 预填、appendDraft 追加）都要
+        // 「光标到末尾接着输入」；清空后的位置无所谓
+        selection: { anchor: text.length },
+      });
+    },
+    focus: () => view.focus(),
+    setPlaceholder: (text: string) => {
+      view.dispatch({ effects: placeholderCompartment.reconfigure(placeholder(text)) });
+    },
+    destroy: () => view.destroy(),
+  };
+}

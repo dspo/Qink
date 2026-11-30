@@ -39,7 +39,8 @@ pi-app/
    ├─ ui/theme.css            设计令牌（ theme.json 原值）+ Tailwind @theme inline
    ├─ ui/tokens.ts            token("name") 助手（→ var(--name)，联合类型保拼写）
    ├─ session/                对话界面（照  移植）：chat-view / entry-row / tool-block /
-   │                          thinking-block / composer / approvals / slash / copy-button /
+   │                          thinking-block / composer / composer-editor（CM6 内核工厂）/
+   │                          approvals / slash / copy-button /
    │                          session-banner / history-loading / tool-cards（注册表）
    ├─ ui/nsh.tsx              DOM 原语：View / Text / Scroll / If / Each
    ├─ ui/list.tsx             List：虚拟化转录列表（动态行高、贴底跟随、窗口化纯函数）
@@ -430,6 +431,10 @@ cd pi-app && bun run typecheck && bun run build && bun run check:dist
 | katex | 0.19.1 | MIT | TeX 排版（MathML 输出，不带字体） |
 | dompurify | 3.5.0 | Apache-2.0 OR MPL-2.0 | 消毒（双许可取 Apache-2.0） |
 | @radix-ui/react-dropdown-menu | 2.2.1 | MIT | 菜单行为（portal、碰撞避让、键盘漫游）；样式自写 |
+| @codemirror/autocomplete | 6.20.3 | MIT | composer 补全（suggest widget、键盘道） |
+| @codemirror/commands | 6.11.1 | MIT | defaultKeymap / history / insertNewlineAndIndent |
+| @codemirror/state | 6.7.6 | MIT | EditorState / Compartment / Prec |
+| @codemirror/view | 6.43.14 | MIT | EditorView / theme / domEventHandlers |
 | shiki | 4.6.0 | MIT | 代码高亮（shiki/core 细粒度、动态加载） |
 | mermaid | 12.3.0 | MIT | 图（动态加载） |
 | vite | 8.4.0 | MIT | 构建 |

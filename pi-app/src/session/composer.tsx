@@ -16,12 +16,12 @@
  * faint 小字、无卡片、不拦截点击。发送三态（排队/引导/打断）与 stop 作用于绑定
  * 会话（桥即地址）。nsh 的 authSource 行这条线上没有来源数据，不画。
  */
-import { useComputed, useSignal, useSignalEffect } from "@preact/signals-react";
-import { useEffect, useImperativeHandle, useRef, type KeyboardEvent, type Profiler, type Ref } from "react";
+import { useSignal, useSignalEffect } from "@preact/signals-react";
+import { useEffect, useImperativeHandle, useRef, type Ref } from "react";
 import { If, Text, View } from "../ui/nsh";
-import { Input, isMacPlatform, type InputHandle, type SubmitModifiers } from "../ui/input";
+import { isMacPlatform, type SubmitModifiers } from "../ui/input";
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, DropdownMenuSub, DropdownMenuSubTrigger, DropdownMenuSubContent, DropdownMenuNote } from "../ui/dropdown";
-import { Glyph, motionStyle, reduceMotion, shadowRaised, type GlyphName } from "../ui/glyphs";
+import { Glyph, motionStyle, reduceMotion, type GlyphName } from "../ui/glyphs";
 import { token } from "../ui/tokens";
 import { K, t } from "../ui/i18n";
 import { useReactive } from "../ui/reactive";
@@ -57,7 +57,9 @@ import {
   type PreparedResult,
 } from "./attachments";
 import type { RpcImageContent } from "@steer/pi-contracts";
-import { openModelMenuRequest, runSlash, slashCandidates, type SlashCommand } from "./slash";
+import type { Completion } from "@codemirror/autocomplete";
+import { openModelMenuRequest, runSlash, slashCommands, thinkingLevels } from "./slash";
+import { candidateInfoNode, createComposerView, type ComposerEditor } from "./composer-editor";
 
 /** `12.3k`、`1M`、`840`：一眼的 token 数 */
 function formatTokens(tokens: number): string {
@@ -593,8 +595,9 @@ export function ChatComposer(props: {
   useReactive();
   props.renderProbe?.();
   const draft = useSignal("");
-  const inputRef = useRef<InputHandle | null>(null);
-  const rootRef = useRef<HTMLDivElement | null>(null);
+  /** CM6 编辑器句柄（草稿真源的宿主）与挂载点 */
+  const editorRef = useRef<ComposerEditor | null>(null);
+  const hostRef = useRef<HTMLDivElement | null>(null);
   // 附件活在 composer 里（不进 store）：发送即清空就绪的，失败的留着可重试
   const attached = useSignal<AttachmentEntry[]>([]);
   /** 安静的图片提示（模型不收、超过张数）：4 秒后自己消失 */
@@ -623,16 +626,90 @@ export function ChatComposer(props: {
   useEffect(() => () => {
     if (noticeTimer.current) clearTimeout(noticeTimer.current);
   }, []);
+  // CM6 编辑器只装一次：回调现写进 ref（submitRef 同款），避免闭包过期。
+  // 草稿真源是 doc；draft signal 是它的单向投影（docChanged → draft.value，
+  // signals 同值赋值不触发订阅者），程序化写入走 setText（写前比对，防回环）。
+  // sessionId 也经 ref 现取（app.tsx 的 ChatView 不带 key，同实例可能换 id）
+  const sessionIdRef = useRef(props.sessionId);
+  sessionIdRef.current = props.sessionId;
+  /**
+   * 斜杠参数的候选解析器（composer-editor 的 slashArgumentSource 消费）：
+   * model → 模型目录展平成 provider/id 全名（await loadSessionModels，
+   * force=false 就绪即缓存命中；async resolve 由 CM6 原生接住）；thinking →
+   * 会话档位梯（configOptions 优先，缺省固定梯）；其余命令 null（/rename
+   * 自由文本、广告命令都无参数规格）。只读 store 现值与 ref，不经渲染闭包。
+   */
+  const resolveSlashArguments = (command: string): Completion[] | Promise<Completion[]> | null => {
+    const sessionId = sessionIdRef.current;
+    if (command === "model") {
+      return loadSessionModels(sessionId).then(() => {
+        const providers = sessionModels.value[sessionId]?.data?.providers ?? [];
+        return providers.flatMap((provider) =>
+          provider.models.map((model): Completion => {
+            const label = `${model.provider}/${model.id}`;
+            const detail = [model.name, model.contextWindow ? formatTokens(model.contextWindow) : ""].filter(Boolean).join(" · ");
+            return {
+              label,
+              detail,
+              type: "model",
+              section: { name: t(K.slash.sectionModels) },
+              info: () => candidateInfoNode(label, detail),
+            };
+          }),
+        );
+      });
+    }
+    if (command === "thinking") {
+      return thinkingLevels(sessionId).map((level): Completion => ({
+        label: level,
+        section: { name: t(K.slash.sectionThinking) },
+      }));
+    }
+    return null;
+  };
+  useEffect(() => {
+    const host = hostRef.current;
+    if (!host) return;
+    const editor = createComposerView({
+      parent: host,
+      commands: () => slashCommands(sessionIdRef.current),
+      resolveArguments: resolveSlashArguments,
+      onDraftChange: (text) => (draft.value = text),
+      onSubmit: (modifiers) => submitRef.current(modifiers),
+      // 粘贴仲裁贴在 CM contentDOM 的用户级 handler（先于 CM 内建粘贴道）：
+      // 剪贴板常常同时有多个表示——有表格文本证据时放行默认（文本落输入框），
+      // 没证据的截图/图片复制才拦下来进附件管线。拖拽由 pane 的 drop 面接管。
+      onPaste: (event) => {
+        const decision = arbitratePaste(event.clipboardData);
+        if (decision.kind !== "attach") return false;
+        event.preventDefault();
+        intakeRef.current(decision.files);
+        return true;
+      },
+      placeholder: t(K.session.placeholder),
+    });
+    editorRef.current = editor;
+    if (props.autofocus) editor.focus();
+    return () => {
+      editorRef.current = null;
+      editor.destroy();
+    };
+    // 挂载效应只此一次；回调经 ref 现取，依赖为空是有意的
+  }, []);
+  // 流式占位文案跟随 streaming（Compartment 重配，不动草稿）
+  useSignalEffect(() => {
+    const streamingNow = (viewFor(props.sessionId)?.streaming ?? false) === true;
+    editorRef.current?.setPlaceholder(streamingNow ? t(K.session.placeholderStreaming) : t(K.session.placeholder));
+  });
   // set_editor_text 是命令（「此刻替换编辑框内容」）：预填从 store 取走即清，
   // 所以同一值重复到达会再次预填，组件重挂也不会把过期的预填再贴回来
   useSignalEffect(() => {
     if (viewFor(props.sessionId)?.editorText === undefined) return;
-    draft.value = takeEditorText(props.sessionId) ?? "";
-    inputRef.current?.focus();
+    const text = takeEditorText(props.sessionId) ?? "";
+    draft.value = text;
+    editorRef.current?.setText(text);
+    editorRef.current?.focus();
   });
-  // 斜杠弹层的显式收起（User 决定：点弹层与输入框之外即收）：草稿保留，
-  // 再输入即恢复候选
-  const slashDismissed = useSignal(false);
   const view = () => viewFor(props.sessionId);
   const streaming = () => view()?.streaming ?? false;
   const models = () => sessionModels.value[props.sessionId];
@@ -662,6 +739,9 @@ export function ChatComposer(props: {
   const take = () => {
     const text = draft.value;
     draft.value = "";
+    // doc 是草稿真源：signal 清零的同时必须清编辑器（setText 空串经
+    // updateListener 回写 ""，同值无扰动）
+    editorRef.current?.setText("");
     return text;
   };
   /** intake 结束（含重试）：在途归零，把排队的那次发送补上 */
@@ -749,9 +829,8 @@ export function ChatComposer(props: {
       });
       attached.value = [...attached.value, ...restored];
     }
-    slashDismissed.value = false;
-    inputRef.current?.focus();
-    inputRef.current?.setSelection(draft.value.length, draft.value.length);
+    editorRef.current?.setText(draft.value);
+    editorRef.current?.focus();
   };
   useImperativeHandle(
     props.ref,
@@ -761,22 +840,6 @@ export function ChatComposer(props: {
     }),
     [],
   );
-  // 粘贴走 clipboardData.items（用户手势自带授权，不碰 navigator.clipboard）。
-  // 剪贴板常常同时有多个表示：Excel/Numbers 复制单元格 = 制表符文本 + 表格 HTML
-  // + 合成 PNG。有表格文本证据时放行默认（文本落输入框），没证据的截图/图片
-  // 复制才拦下来进附件管线。拖拽由 pane 的 drop 面接管，不在这里注册。
-  useEffect(() => {
-    const node = rootRef.current;
-    if (!node) return;
-    const onPaste = (event: ClipboardEvent) => {
-      const decision = arbitratePaste(event.clipboardData);
-      if (decision.kind !== "attach") return;
-      event.preventDefault();
-      intakeRef.current(decision.files);
-    };
-    node.addEventListener("paste", onPaste);
-    return () => node.removeEventListener("paste", onPaste);
-  }, []);
   const currentEffort = () => !!(view()?.thinkingLevel ?? view()?.configOptions.find((option) => option.id === "thought_level"));
   // 扩展旁路界面请求（setStatus / setWidget）：安静一行——faint 小字，没有就不画
   const statusText = () =>
@@ -788,65 +851,20 @@ export function ChatComposer(props: {
     widgetEntries().filter(([, widget]) => (widget.placement ?? "aboveEditor") === placement);
   // 只有一块时叫 session-widget；多块带键名区分
   const widgetTestID = (key: string) => (widgetEntries().length > 1 ? `session-widget-${key}` : "session-widget");
-  // 斜杠弹层：草稿是斜杠草稿时开着，按它过滤。IME 组合期间（compositionstart→
-  // end）冻结在组合开始那一刻的名单——拼音/假名的过渡串不算数，候选不随它
-  // 抖动，end 后恢复现算（草稿的受控回写不受影响）
-  const composing = useSignal(false);
-  const compositionCandidates = useRef<SlashCommand[]>([]);
+  // 斜杠草稿的判定与执行纪律不变：前导 `/` 的草稿进 runSlash（本地命令直执、
+  // 其余原样进 prompt）。候选名单、模糊过滤、键盘导航与 IME 组合门控全部交给
+  // CM6 autocomplete 原生机制（见 composer-editor.ts），这里不再维护手搓弹层。
   const slashDraft = () => {
     const text = draft.value.trimStart();
     return text.startsWith("/") ? text : "";
   };
-  const candidates = () => {
-    if (composing.value) return compositionCandidates.current;
-    const text = slashDraft();
-    return !slashDismissed.value && text ? slashCandidates(text, props.sessionId) : [];
-  };
-  // 开闭的布尔投影：点外收起的 document 监听器以它为依赖只挂一次（handler 里
-  // peek 现取，见下），菜单开着期间打字不再拆挂重挂
-  const slashShown = useComputed(() => candidates().length > 0);
-  // 一次渲染只算一遍候选（listbox 的 aria 与行映射共用）；事件 handler 里另现取
-  const slashList = candidates();
-  // 键盘导航游标：候选名单内容级变化才归零——无关的 views patch（流式的
-  // status/name……）不扰动游标
-  const activeIndex = useSignal(0);
-  const lastSlashKey = useRef("");
-  useSignalEffect(() => {
-    const key = candidates()
-      .map((command) => command.name)
-      .join("\n");
-    if (key === lastSlashKey.current) return;
-    lastSlashKey.current = key;
-    activeIndex.value = 0;
-  });
-  // 高亮行跟手：游标动了就把那一行滚进可视区（已在可视区是无操作）
-  useSignalEffect(() => {
-    if (!slashShown.value) return;
-    const row = rootRef.current?.querySelector(`[data-slash-index="${activeIndex.value}"]`);
-    row?.scrollIntoView?.({ block: "nearest" });
-  });
   const runDraft = () => {
     const text = slashDraft();
     if (!text) return false;
     void runSlash(props.sessionId, text);
     draft.value = "";
+    editorRef.current?.setText("");
     return true;
-  };
-  /** 选中一条候选：与点行同一条路（runSlash + 清草稿） */
-  const runCandidate = (index: number) => {
-    const command = candidates()[index];
-    if (!command) return false;
-    void runSlash(props.sessionId, `/${command.name}`);
-    draft.value = "";
-    activeIndex.value = 0;
-    return true;
-  };
-  /** 弹层开着时 Enter/Tab 的选中道（active 游标，越界防御到末位）；关着不动 */
-  const runSelected = () => {
-    if (composing.value) return false;
-    const list = candidates();
-    if (list.length === 0) return false;
-    return runCandidate(Math.min(activeIndex.value, list.length - 1));
   };
   /** 有可发的内容（草稿或就绪附件）——split 按钮与停止的形态分界。 */
   const hasContent = () => draft.value.trim().length > 0 || readyAttachments(attached.value).length > 0;
@@ -871,6 +889,13 @@ export function ChatComposer(props: {
     else if (lane === "steer") steerMessage(text, images);
     else queueMessage(text, images);
   };
+  /**
+   * 键盘 Enter 的提交道（CM6 键道回调，composer-editor 归一的 modifiers）。
+   * 补全激活时 Enter 已被 completionKeymap 原生 accept 消费（插入命令文本，
+   * 再按一次执行）；落到这里的都是无激活补全的提交——斜杠草稿经 runSlash，
+   * 其余走三发送道，与既有纪律零变化。⌘/⇧⌘ 修饰道不被补全劫持（键道先于
+   * accept 判定）。按钮不经这里：点「发送」始终是发送这个草稿（runDraft）。
+   */
   const submit = (modifiers?: SubmitModifiers) => {
     if (runDraft()) return;
     // 图还在降采样：把这一下记下来，落地后自动发（草稿与附件原样留着）
@@ -893,66 +918,11 @@ export function ChatComposer(props: {
       else queueMessage(text, images);
     } else send(text, images);
   };
-  /**
-   * 键盘 Enter 的提交道：无修饰的 Enter 在弹层开着时先选 active 候选（与点行
-   * 同路；残缺斜杠不再原样进 prompt——有意的行为变更，Esc 收起后候选为空落回
-   * 原样发送）。修饰 Enter（⌘/⇧⌘）绕过候选选中——IDE 补全语义里修饰 Enter
-   * 是强制发送；落回既有提交纪律（斜杠草稿经 runSlash，其余走三发送道），
-   * 弹层开着时也零变化。按钮不经这里：点「发送」始终是发送这个草稿（runDraft）。
-   */
-  const submitFromKey = (modifiers?: SubmitModifiers) => {
-    if (!modifiers?.mod && runSelected()) return;
-    submit(modifiers);
-  };
-  // intake 的 finally 在异步回调里调它：现写 ref，拿到的总是本次渲染的 submit
+  // intake 的 finally 与 CM6 键道都在异步路径上调它：现写 ref，拿到的总是
+  // 本次渲染的 submit
   submitRef.current = submit;
-  // 弹层的键盘导航：↑/↓ 循环移动游标、Tab 同 Enter（选中 active）、Esc 收起
-  // （走 slashDismissed）。只在弹层开着且不在 IME 组合中接管——组合中的方向
-  // 键是选字板自己的。Enter 不在这里接管：它走 Input 的提交道进 submitFromKey
-  // （组合拦截与修饰键分道都在 Input），无修饰且弹层开着时先选候选
-  const handleSlashKeyDown = (event: KeyboardEvent<HTMLTextAreaElement | HTMLInputElement>) => {
-    if (composing.value) return;
-    const list = candidates();
-    if (list.length === 0) return;
-    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-      event.preventDefault();
-      const delta = event.key === "ArrowDown" ? 1 : -1;
-      activeIndex.value = (activeIndex.value + delta + list.length) % list.length;
-    } else if (event.key === "Tab") {
-      event.preventDefault();
-      runSelected();
-    } else if (event.key === "Escape") {
-      event.preventDefault();
-      slashDismissed.value = true;
-    }
-  };
-  // IME 组合门控：组合开始那一刻冻结候选（此刻 composing 还没置位，取的是现算
-  // 名单），结束清掉快照恢复现算
-  const handleCompositionChange = ({ composing: on }: { composing: boolean; text: string }) => {
-    if (on && !composing.value) compositionCandidates.current = candidates();
-    composing.value = on;
-    if (!on) compositionCandidates.current = [];
-  };
-  // 斜杠弹层的点外面关闭：弹层与输入框之外的 pointerdown 收起候选；只收起
-  // 不拦截——那一次点击照常落到它落的地方（开另一个菜单、点发送……）。
-  // 监听器以「弹层开着」布尔为依赖只挂一次：菜单开着期间打字不再拆挂重挂，
-  // handler 里 peek 现取开闭态（effect 拆除前到达的点击也不误收）
-  useSignalEffect(() => {
-    if (!slashShown.value) return;
-    const onPointerDown = (event: PointerEvent) => {
-      if (!slashShown.peek()) return;
-      const target = event.target;
-      if (!(target instanceof Element)) return;
-      if (target.closest('[data-testid="session-slash"]')) return;
-      if (target.closest('[data-testid="session-input"]')) return;
-      slashDismissed.value = true;
-    };
-    document.addEventListener("pointerdown", onPointerDown);
-    return () => document.removeEventListener("pointerdown", onPointerDown);
-  });
   return (
     <View
-      ref={rootRef}
       testID="session-composer"
       style={{
         width: "100%",
@@ -1000,75 +970,18 @@ export function ChatComposer(props: {
       {widgetsAt("aboveEditor").map(([key, widget]) => (
         <WidgetBlock key={key} testID={widgetTestID(key)} lines={widget.lines ?? []} />
       ))}
-      {/* 斜杠候选：映射自己的行，按草稿过滤。listbox 语义——焦点留在输入框，
-          aria-activedescendant 指向高亮行（行不用 tabIndex，键盘路径全在输入框
-          里）；行用裸 div：View 不透传 aria-selected/id/pointerEnter，选项行也
-          不需要 View 的 role=button 按压机件。testID 沿用（harness 剧本依赖） */}
-      <If when={slashShown.value}>
-        <div
-          data-testid="session-slash"
-          role="listbox"
-          aria-activedescendant={`slash-option-${Math.min(activeIndex.value, slashList.length - 1)}`}
-          className="absolute left-0 right-0 z-10 rounded-xl border border-border bg-popover p-1"
-          style={{ bottom: "100%", marginBottom: 4, boxShadow: shadowRaised() }}
-        >
-          {slashList.map((command, index) => {
-            const active = index === Math.min(activeIndex.value, slashList.length - 1);
-            return (
-              <div
-                key={command.name}
-                id={`slash-option-${index}`}
-                role="option"
-                aria-selected={active ? "true" : "false"}
-                data-slash-index={index}
-                data-testid={`slash-${command.name}`}
-                className={`flex-row items-center gap-2 rounded-lg px-2.5 py-1.5 ${active ? "bg-accent" : "hover:bg-hover"}`}
-                onPointerEnter={() => (activeIndex.value = index)}
-                onClick={() => runCandidate(index)}
-              >
-                <Text class="text-[12px] font-medium text-foreground">{`/${command.name}`}</Text>
-                <Text class="min-w-0 flex-1 text-[11px] text-faint" style={{ numberOfLines: 1 }}>
-                  {command.description}
-                </Text>
-              </div>
-            );
-          })}
-        </div>
-      </If>
       <AttachmentStrip
         entries={attached.value}
         onRemove={(id) => (attached.value = removeAttachmentEntry(attached.value, id))}
         onRetry={(id) => void retry(id)}
       />
-      <Input
-        ref={inputRef}
-        testID="session-input"
-        value={draft.value}
-        onChange={({ value }) => {
-          slashDismissed.value = false;
-          draft.value = value;
-        }}
-        multiline
-        submitBehavior="submit"
-        autoFocus={props.autofocus ?? false}
-        placeholder={streaming() ? t(K.session.placeholderStreaming) : t(K.session.placeholder)}
-        onKeyDown={handleSlashKeyDown}
-        onCompositionChange={handleCompositionChange}
-        onSubmit={(event) => submitFromKey(event.modifiers)}
-        style={{
-          minHeight: 48,
-          paddingHorizontal: 2,
-          paddingVertical: 4,
-          fontSize: 14,
-          lineHeight: 21,
-          color: token("foreground"),
-          placeholderColor: token("faint"),
-          caretColor: token("primary"),
-          selectionColor: token("brand"),
-          backgroundColor: "transparent",
-          borderWidth: 0,
-        }}
-      />
+      {/* CM6 编辑器的挂载点。testID=session-input 落在 CM 的 contentDOM 上
+          （composer-editor 的 contentAttributes）；斜杠候选弹层由 CM 的
+          autocomplete tooltip 承担（role=listbox 的 ul，挂在编辑器 DOM 内），
+          不再是 composer JSX 的一部分 */}
+      {/* 输入框无边框是既有 User 决定（input.tsx 注记同款）：挂载点不加任何
+          边框/底色/焦点环，视觉升级只落在补全弹层自身 */}
+      <div ref={hostRef} data-testid="session-editor-host" />
       {/* placement 为 belowEditor 的工作指示：输入框与页脚之间 */}
       {widgetsAt("belowEditor").map(([key, widget]) => (
         <WidgetBlock key={key} testID={widgetTestID(key)} lines={widget.lines ?? []} />

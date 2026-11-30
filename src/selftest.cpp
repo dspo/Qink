@@ -44,6 +44,43 @@
 
 namespace SteerSelfTest {
 
+// session-input 双轨注入/读值（CM6 迁移后是 contenteditable div，textarea 原型
+// setter 对其 call 会 Illegal invocation）：textarea 走旧 setter + input 事件；
+// contenteditable 走 Selection 全选/落尾 + execCommand insertText（CM6 的
+// beforeinput 道接收）。读值 contenteditable 取 .cm-line 文本拼接（placeholder
+// 装饰节点不算草稿）。定义幂等，随每次注入自带。
+static const char *kComposerHelpersJs = R"JS(
+window.__steerType = (el, text, append) => {
+  if (!el) return 'missing';
+  if (el.isContentEditable) {
+    el.focus();
+    const sel = window.getSelection();
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    if (append) range.collapse(false);
+    sel.removeAllRanges(); sel.addRange(range);
+    document.execCommand('insertText', false, text);
+    return 'ok';
+  }
+  const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set;
+  setter.call(el, text);
+  el.dispatchEvent(new Event('input', { bubbles: true })); el.focus(); return 'ok';
+};
+window.__steerVal = (el) => {
+  if (!el) return '';
+  if (el.isContentEditable) {
+    const tile = el.cmTile;
+    if (tile && tile.root && tile.root.view) return tile.root.view.state.doc.toString();
+    return Array.from(el.querySelectorAll('.cm-line')).map((n) => {
+      const c = n.cloneNode(true);
+      c.querySelectorAll('.cm-placeholder').forEach((p) => p.remove());
+      return c.textContent;
+    }).join('\n');
+  }
+  return el.value;
+};
+)JS";
+
 static int s_failures = 0;
 
 static void check(bool ok, const QString &what)
@@ -2251,12 +2288,9 @@ int run(QQmlApplicationEngine *engine)
             }, 10000);
             // 视图先拿焦点（offscreen 下剪贴板与点击都要求文档聚焦）
             sView->forceActiveFocus();
-            const QString typedResult = pageEval(QStringLiteral(
+            const QString typedResult = pageEval(QLatin1String(kComposerHelpersJs) + QStringLiteral(
                 "(() => { const el = document.querySelector('[data-testid=session-input]');"
-                " if (!el) return 'missing';"
-                " const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set;"
-                " setter.call(el, 'text:打字');"
-                " el.dispatchEvent(new Event('input', { bubbles: true })); el.focus(); return 'ok'; })()"));
+                " return window.__steerType(el, 'text:打字', false); })()"));
             const bool typed = typedResult == QLatin1String("ok");
             const int beforeTyped = sLines.size();
             const bool clickedSend = clickTestID(QStringLiteral("session-send"));
@@ -2280,7 +2314,7 @@ int run(QQmlApplicationEngine *engine)
             if (!(typed && clickedSend && typedPrompt && userRow))
                 qDebug().noquote() << "    [SC6 诊断] idle =" << idleAgain << "composerBack =" << composerBack << "typedResult =" << typedResult
                                    << "rect =" << lastRect << "clicked =" << clickedSend
-                                   << "inputValue =" << pageEval(QStringLiteral("(document.querySelector('[data-testid=session-input]') || {}).value || ''"))
+                                   << "inputValue =" << pageEval(QLatin1String(kComposerHelpersJs) + QStringLiteral("window.__steerVal(document.querySelector('[data-testid=session-input]'))"))
                                    << "sendExists =" << pageEval(QStringLiteral("!!document.querySelector('[data-testid=session-send]') ? 'true' : 'false'"))
                                    << "stopExists =" << pageEval(QStringLiteral("!!document.querySelector('[data-testid=session-stop]') ? 'true' : 'false'"))
                                    << "footerHtml =" << pageEval(QStringLiteral("(() => { const c = document.querySelector('[data-testid=session-composer]'); return c ? c.innerHTML.slice(-400) : 'none'; })()"))
@@ -2524,12 +2558,9 @@ int run(QQmlApplicationEngine *engine)
             const QString imageDims = pageEval(QStringLiteral("window.__steerImageDims || ''"));
             const bool imageReencoded = imageChipSrc.startsWith(QStringLiteral("data:image/webp"))
                 || imageChipSrc.startsWith(QStringLiteral("data:image/jpeg"));
-            const QString typedImageResult = pageEval(QStringLiteral(
+            const QString typedImageResult = pageEval(QLatin1String(kComposerHelpersJs) + QStringLiteral(
                 "(() => { const el = document.querySelector('[data-testid=session-input]');"
-                " if (!el) return 'missing';"
-                " const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set;"
-                " setter.call(el, 'text:图片粘贴');"
-                " el.dispatchEvent(new Event('input', { bubbles: true })); el.focus(); return 'ok'; })()"));
+                " return window.__steerType(el, 'text:图片粘贴', false); })()"));
             const int beforeImagePrompt = sLines.size();
             const bool clickedImageSend = clickTestID(QStringLiteral("session-send"));
             const bool imagePromptAnswered = waitUntil([&] {
@@ -2634,7 +2665,7 @@ int run(QQmlApplicationEngine *engine)
             // (c) 看图面——真鼠标点缩略图打开、合成滚轮缩放改变 transform、
             //     点空白关闭、焦点回到缩略图。
             sView->forceActiveFocus();
-            pageEval(QStringLiteral(
+            pageEval(QLatin1String(kComposerHelpersJs) + QStringLiteral(
                 "window.__steerTable = 'pending'; (() => {"
                 " const canvas = document.createElement('canvas');"
                 " canvas.width = 40; canvas.height = 40;"
@@ -2658,7 +2689,7 @@ int run(QQmlApplicationEngine *engine)
                 "   setTimeout(() => {"
                 "     const chips = document.querySelectorAll("
                 "       '[data-testid=session-attachments] > [data-testid^=session-attachment-]').length;"
-                "     window.__steerTable = JSON.stringify({ prevented: prevented, chips: chips, value: input.value });"
+                "     window.__steerTable = JSON.stringify({ prevented: prevented, chips: chips, value: window.__steerVal(input) });"
                 "   }, 400);"
                 " }, 'image/png');"
                 " return 'ok'; })()"));
@@ -2668,15 +2699,15 @@ int run(QQmlApplicationEngine *engine)
             }, 5000);
             const QJsonObject tableResult =
                 QJsonDocument::fromJson(pageEval(QStringLiteral("window.__steerTable || ''")).toUtf8()).object();
-            const bool tableOk = !tableResult.value("prevented").toBool()
-                && tableResult.value("chips").toInt() == 0
+            // 「不拦成图片」的语义判据 = 无附件 chip 且表格文本落草稿。CM6 的
+            // 内建粘贴道插入文本时自己 preventDefault，prevented 不再等于
+            // 「被仲裁拦下」（textarea 时代无人 preventDefault 的旧判据退役）
+            const bool tableOk = tableResult.value("chips").toInt() == 0
                 && tableResult.value("value").toString().contains(QLatin1Char('\t'));
             // 清掉模拟落字的草稿，别把表格文字带进后面的 drop 场景
-            pageEval(QStringLiteral(
+            pageEval(QLatin1String(kComposerHelpersJs) + QStringLiteral(
                 "(() => { const el = document.querySelector('[data-testid=session-input]');"
-                " if (!el) return 'missing';"
-                " const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set;"
-                " setter.call(el, ''); el.dispatchEvent(new Event('input', { bubbles: true })); return 'ok'; })()"));
+                " return window.__steerType(el, '', false); })()"));
 
             pageEval(QStringLiteral(
                 "window.__steerDrop = 'pending'; (() => {"
@@ -3024,12 +3055,9 @@ int run(QQmlApplicationEngine *engine)
                 return false;
             }, 20000);
             sView->forceActiveFocus();
-            const QString typedRename = pageEval(QStringLiteral(
+            const QString typedRename = pageEval(QLatin1String(kComposerHelpersJs) + QStringLiteral(
                 "(() => { const el = document.querySelector('[data-testid=session-input]');"
-                " if (!el) return 'missing';"
-                " const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set;"
-                " setter.call(el, '/rename 自检改名');"
-                " el.dispatchEvent(new Event('input', { bubbles: true })); el.focus(); return 'ok'; })()"));
+                " return window.__steerType(el, '/rename 自检改名', false); })()"));
             const bool clickedRenameSend = clickTestID(QStringLiteral("session-send"));
             const bool renameApplied = waitPaper([](const QJsonObject &o) {
                 return o.value("type").toString() == QLatin1String("response")
@@ -3217,21 +3245,22 @@ int run(QQmlApplicationEngine *engine)
                 // 先原生 setter + input 事件让受控 textarea 认领草稿（同 SC6），
                 // 泵一下让 React 落定，再单独发 keydown——同一同步块里 input 与
                 // keydown 连发时草稿还没认领，回车会按空草稿处理。
-                const QString setJs = QStringLiteral(
+                const QString setJs = QLatin1String(kComposerHelpersJs) + QStringLiteral(
                     "(() => { const el = document.querySelector('[data-testid=session-input]');"
-                    " if (!el) return 'no-input';"
-                    " const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set;"
-                    " setter.call(el, %1);"
-                    " el.dispatchEvent(new Event('input', { bubbles: true })); el.focus(); return 'ok'; })()")
+                    " return window.__steerType(el, %1, false); })()")
                     .arg(QLatin1String("\"%1\"").arg(text));
                 if (pageEval(setJs) != QLatin1String("ok"))
                     return false;
                 pump(60);
+                // CM6 keymap 按精确修饰键组合匹配（Mod 在 mac 展开 Meta、其余
+                // Ctrl）：meta+ctrl 同置会拼出 Ctrl-Meta-Enter 落空——按页面
+                // 平台只置其一（旧 Input 是平台 OR 判定，才允许同置）
                 const QString keyJs = QStringLiteral(
                     "(() => { const el = document.querySelector('[data-testid=session-input]');"
                     " if (!el) return 'no-input';"
+                    " const mac = /Mac/.test(navigator.platform);"
                     " el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true,"
-                    " metaKey: %1, ctrlKey: %1, shiftKey: %2 })); return 'ok'; })()")
+                    " metaKey: mac ? %1 : false, ctrlKey: mac ? false : %1, shiftKey: %2 })); return 'ok'; })()")
                     .arg(mod ? QLatin1String("true") : QLatin1String("false"))
                     .arg(shift ? QLatin1String("true") : QLatin1String("false"));
                 return pageEval(keyJs) == QLatin1String("ok");
@@ -3243,8 +3272,8 @@ int run(QQmlApplicationEngine *engine)
             };
             // 排队：Enter → 客户端暂存（停靠区出现），不立即发 prompt
             const bool typedQueue = typeEnter(QStringLiteral("排队一句"), false, false);
-            const QString queueInputVal = pageEval(QStringLiteral(
-                "(() => { const el = document.querySelector('[data-testid=session-input]'); return el ? el.value : 'no-el'; })()"));
+            const QString queueInputVal = pageEval(QLatin1String(kComposerHelpersJs) + QStringLiteral(
+                "(() => { const el = document.querySelector('[data-testid=session-input]'); return el ? window.__steerVal(el) : 'no-el'; })()"));
             const bool dockShown = waitUntil([&] { return hasTestID(QStringLiteral("session-staging")); }, 8000);
             const bool queueEntryShown = waitUntil([&] {
                 return pageEval(QStringLiteral(
@@ -3517,12 +3546,9 @@ int run(QQmlApplicationEngine *engine)
             }, 10000);
             if (sView)
                 sView->forceActiveFocus();
-            const QString quitTyped = pageEval(QStringLiteral(
+            const QString quitTyped = pageEval(QLatin1String(kComposerHelpersJs) + QStringLiteral(
                 "(() => { const el = document.querySelector('[data-testid=session-input]');"
-                " if (!el) return 'missing';"
-                " const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set;"
-                " setter.call(el, '/quit');"
-                " el.dispatchEvent(new Event('input', { bubbles: true })); el.focus(); return 'ok'; })()"));
+                " return window.__steerType(el, '/quit', false); })()"));
             const bool quitClickedSend = clickTestID(QStringLiteral("session-send"));
             const bool quitSheetGone = waitUntil([&] {
                 return !call(selfTest, "openSheetIdsJson").toString().contains(sId);

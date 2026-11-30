@@ -235,6 +235,14 @@ export const K = {
     rename: "app.slash.rename",
     renameUsage: "app.slash.renameUsage",
     renameFailed: "app.slash.renameFailed",
+    section: "app.slash.section",
+    hint: "app.slash.hint",
+    /** 斜杠参数补全（参数候选的分区标题与带参执行失败/用法的注记） */
+    sectionModels: "app.slash.sectionModels",
+    sectionThinking: "app.slash.sectionThinking",
+    modelUsage: "app.slash.modelUsage",
+    modelFailed: "app.slash.modelFailed",
+    thinkingUsage: "app.slash.thinkingUsage",
   },
   dialog: {
     confirm: "app.dialog.confirm",
