@@ -8,16 +8,28 @@
 #include <QVariantMap>
 #include <QtQml/qqml.h>
 
+// vendored 1.0.2 的 key/mouse 模块头漏了 extern "C" 包裹（其余头都有，库符号
+// 本身是纯 C——链接器报「possibly missing extern "C"」实证）。vendored 安装树
+// 不动，在消费侧包一层；上游修复后可拆掉这层。
+// allocator.h 同病（无包裹），且 render/terminal 等头把它 include 在各自
+// guard 之外——本块必须排在所有 vendored 头之前，借 include guard 让全 TU
+// 拿到 C 链接声明（PR4b 的 ghostty_free 消费首次暴露）
+extern "C" {
+#include <ghostty/vt/allocator.h>
+#include <ghostty/vt/key.h>
+#include <ghostty/vt/mouse.h>
+// 选区/格式化/粘贴模块头自带 extern "C" 包裹，直接 include
+// （选区手势/文本提取/bracketed paste 的 API 面，PR4b 消费）
+#include <ghostty/vt/formatter.h>
+#include <ghostty/vt/paste.h>
+#include <ghostty/vt/point.h>
+#include <ghostty/vt/selection.h>
+}
+
 #include <ghostty/vt/render.h>
 #include <ghostty/vt/terminal.h>
 
-// vendored 1.0.2 的 key/mouse 模块头漏了 extern "C" 包裹（其余头都有，库符号
-// 本身是纯 C——链接器报「possibly missing extern "C"」实证）。vendored 安装树
-// 不动，在消费侧包一层；上游修复后可拆掉这层
-extern "C" {
-#include <ghostty/vt/key.h>
-#include <ghostty/vt/mouse.h>
-}
+class Pty;
 
 class Pty;
 
@@ -34,6 +46,11 @@ class Pty;
 //   4. render-state 暴露给渲染层（PR4）：frameReady() 通知 + renderState()
 //      访问器，TerminalItem 在 synchronize()（GUI 线程阻塞）里读快照建行
 //      缓冲，画完整帧后 markFrameConsumed() 消脏。
+//   5. 选区/粘贴（PR4b）：ghostty_selection_gesture_* 解释左键手势（单击
+//      cell 拖拽、双击词、三击行），formatter 提取选区文本供 Cmd+C 复制，
+//      ghostty_terminal_paste 承担 Cmd+V（bracketed paste/危险文本清洗由
+//      vt 层按当前模式处理）；滚轮优先按鼠标事件编码（TUI 跟踪模式），
+//      无跟踪才落本地滚回。
 // 不做渲染、不做 sheet 生命周期——依赖方向单向
 // （TerminalSheet → TerminalItem → TerminalSession → Pty）。
 class TerminalSession : public QObject {
@@ -80,6 +97,52 @@ public:
     // 立即可读；repaint 由发起滚动的调用方（PR4）自己触发，不依赖 frameReady。
     Q_INVOKABLE void scrollViewport(int delta);
 
+    // ---- 选区 / 剪贴板（PR4b）----
+
+    // 是否有活动选区（GHOSTTY_TERMINAL_DATA_SELECTION 有值即有）。
+    Q_INVOKABLE bool hasSelection() const;
+
+    // 选区文本提取：formatter（plain + unwrap + trim）按库文档取「与 Ghostty
+    // 复制到剪贴板相同的文本」。无选区返回空串。仅 C++ 消费（PR4b Cmd+C）。
+    Q_INVOKABLE QString selectionText() const;
+
+    // 清除活动选区（普通击键时调用，主流终端语义）。内部刷新一次快照；
+    // repaint 由调用方触发。
+    Q_INVOKABLE void clearSelection();
+
+    // 选词 / 选行 / 全选：按 viewport 格坐标定位（双击/三击/Cmd+A 的语义入口；
+    // 结果安装为 terminal 的活动选区并刷快照）。
+    Q_INVOKABLE void selectWordAt(int col, int row);
+    Q_INVOKABLE void selectLineAt(int col, int row);
+    Q_INVOKABLE void selectAll();
+
+    // 选区手势（左键按下/拖拽/释放，docs/terminal-architecture.md §5.1）。
+    // 内部经 ghostty_selection_gesture_* 维护点击序列状态：press 携带事件
+    // 时间戳与重复点击距离/间隔阈值，同一位置的连击由手势识别为双击（词
+    // 行为）/三击（行行为），单击为 cell 粒度拖拽。产生的选区快照安装为
+    // terminal 活动选区并刷快照；release 只更新手势状态不产生选区。
+    // col/row 为 viewport 格坐标（越界自动钳到网格内），posPx 为 surface
+    // 设备像素位置，timeMs 为事件时间戳（QMouseEvent::timestamp()）。
+    void selectionPress(int col, int row, qint64 timeMs, const QPointF &posPx);
+    void selectionDrag(int col, int row, qint64 timeMs, const QPointF &posPx,
+                       qreal surfaceWidthPx, qreal surfaceHeightPx);
+    void selectionRelease(int col, int row);
+
+    // 剪贴板文本 → ghostty_terminal_paste（bracketed paste 框架、危险文本
+    // 转义清洗、Kitty paste 事件分流都由 vt 层按当前模式处理）。返回是否
+    // 真有内容写进 Pty。
+    bool pasteText(const QString &text);
+
+    // 滚轮：优先按鼠标事件编码（TUI 跟踪模式下 wheel = button 4/5 的
+    // press+release 对）。tracking NONE 时编码器零输出 → 返回 false，调用
+    // 方落本地滚回（scrollViewport）；有输出返回 true（已写 Pty）。
+    bool sendMouseWheel(bool up, GhosttyMods mods, const QPointF &surfacePos,
+                        const QSizeF &surfaceSize, const QSizeF &cellSize);
+
+    // vt terminal 句柄（选区手势 free 时要传最近一次用的 terminal——
+    // selection.h 的手势释放契约；仅析构编排用）
+    GhosttyTerminal terminalHandle() const { return m_terminal; }
+
     // 按 §4.4 顺序销毁子进程（透传 Pty::terminate；graceMs=0 立即强释）。
     Q_INVOKABLE void terminate(int graceMs);
 
@@ -122,6 +185,15 @@ private:
                                    const uint8_t *data, size_t len);
     static void trampolineTitleChanged(GhosttyTerminal terminal, void *userdata);
     static void trampolinePwdChanged(GhosttyTerminal terminal, void *userdata);
+    // ghostty_terminal_paste 的 MIME 读取回调与它的借用上下文（仅 paste
+    // 调用栈内存活：data 指向 pasteText 栈上的 QByteArray，pos 是已读游标）
+    struct PasteContextView
+    {
+        const QByteArray *data = nullptr;
+        size_t pos = 0;
+    };
+    static bool trampolineMimeRead(void *userdata, GhosttyString mime,
+                                   GhosttyWriter writer);
     void handleWritePty(const QByteArray &data);
     void handleTitleChanged();
     void handlePwdChanged();
@@ -132,11 +204,23 @@ private Q_SLOTS:
 
 private:
     // 一轮消费：按 kFeedChunkBytes 一块喂 vt_write，最多 kFeedRoundChunks 块，
-    // 超预算把剩余排队让出事件循环（键鼠/关闭事件插进来），落定才刷快照
+    // 超预算把剩余排队让出事件循环（键鼠/关闭插队），落定才刷快照
     void consumeFeed();
     // ghostty_render_state_update + 读 dirty；!=FALSE 时 emit frameReady。
     // 只在 GUI 线程调（§8：渲染线程只 synchronize 读快照，不 update）。
     void updateRenderState();
+    // 鼠标事件编码为转义序列（sendMouse / sendMouseWheel 共用；零输出 =
+    // 跟踪模式不上报，调用方据此区分）
+    QByteArray encodeMouse(GhosttyMouseAction action, GhosttyMouseButton button,
+                           GhosttyMods mods, const QPointF &surfacePos,
+                           const QSizeF &surfaceSize, const QSizeF &cellSize);
+    // viewport 格坐标 → grid ref（越界钳到网格；terminal 未就绪返回零 ref，
+    // 选区 API 对零 ref 一律回 GHOSTTY_INVALID_VALUE，天然安全）
+    GhosttyGridRef makeGridRef(int col, int row) const;
+    // 选区快照安装为 terminal 活动选区 + 刷快照（手势与 select* 共用收尾）
+    void installSelection(const GhosttySelection &selection);
+    // 选区手势句柄惰性创建（press 首次触达才分配，纯查看不付构造成本）
+    void ensureSelectionGesture();
 
     Pty *m_pty = nullptr;                   // 子对象：析构由 QObject 层收尸
     GhosttyTerminal m_terminal = nullptr;   // vt 仿真状态机（opaque 句柄）
@@ -147,6 +231,12 @@ private:
     GhosttyMouseEncoder m_mouseEncoder = nullptr;
     GhosttyMouseEvent m_mouseEvent = nullptr;
 
+    // 选区手势与三类事件（事件类型在建对象时定型，press/drag/release 各一）
+    GhosttySelectionGesture m_selectionGesture = nullptr;
+    GhosttySelectionGestureEvent m_gesturePressEvent = nullptr;
+    GhosttySelectionGestureEvent m_gestureDragEvent = nullptr;
+    GhosttySelectionGestureEvent m_gestureReleaseEvent = nullptr;
+
     // 待喂 vt 的字节缓冲与消费游标（GUI 线程私有；游标避免逐块 remove 的
     // O(n²) 搬移，一轮结束统一压实一次）
     QByteArray m_feed;
@@ -154,6 +244,8 @@ private:
 
     int m_cellWidthPx = 0;
     int m_cellHeightPx = 0;
+    int m_cols = 0; // 最近一次 resize/start 的网格尺寸（选区坐标钳制用）
+    int m_rows = 0;
     bool m_startCalled = false;
     bool m_mouseAnyPressed = false; // encoder ANY_BUTTON_PRESSED 选项的本地追踪
 };

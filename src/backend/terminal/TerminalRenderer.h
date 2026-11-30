@@ -59,30 +59,61 @@ struct TerminalFrameData
         int x = 0;           // 光标列（viewport 格坐标）
         int y = 0;
         bool wideTail = false; // 光标停在宽字符尾格（光标块实际横跨头尾两格）
+        bool blinking = false; // vt 模式要求闪烁（CSI ?12h / DECSCUSR blink 位）
+        GhosttyCursorStyle style = GHOSTTY_CURSOR_STYLE_BLOCK; // DECSCUSR 样式
     };
     Cursor cursor;
     QColor cursorColor;      // 光标填充色（无显式光标色时 = fgColor）
     QVector<TerminalCellInstance> instances;
 };
 
+// IME preedit overlay 描述（PR4b，§6.4）：组合中文本在光标处叠画，不进
+// vt 状态。文本由 TerminalItem（GUI 线程）持有，建帧时传入；坐标是光标
+// 所在 cell（viewport 格坐标），preedit 从该格起横排铺开。
+struct TerminalPreedit
+{
+    bool visible = false;
+    int cursorX = 0;
+    int cursorY = 0;
+    QString text;
+};
+
+// 建帧时的调用方附加状态（默认值即「无 preedit、闪烁相位可见」——既有
+// 调用点零改动）
+struct TerminalFrameOptions
+{
+    TerminalPreedit preedit;
+    bool cursorBlinkOn = true; // blinking 光标的当前相位；false = 半周期 off，
+                               // 光标整体隐藏（TerminalItem 的 500ms 计时器）
+};
+
 // 从 render-state 快照构建一帧（含经 atlas 光栅化取得字形 UV——miss 时光栅化，
 // 因此必须在 GUI 线程调用；行/格数据只在下一次 render_state_update 前有效，
 // 读完即走）。state 为空或 atlas 未 configure 时返回 false。
-bool buildTerminalFrame(GhosttyRenderState state, GlyphAtlas *atlas, TerminalFrameData *out);
+bool buildTerminalFrame(GhosttyRenderState state, GlyphAtlas *atlas,
+                        TerminalFrameData *out,
+                        const TerminalFrameOptions &options = {});
 
-// 渲染器（PR4a，docs/terminal-architecture.md §6.1）：
+// 光标样式 → 相对光标块原点的 quad 矩形列表（设备像素；宽字符头尾合并成块）。
+// BLOCK 走「整格背景反色」路径（复用格子实例，无独立 quad），返回空表；
+// BAR = 左缘竖条、UNDERLINE = 底缘横条、BLOCK_HOLLOW = 四边描边（4 条）。
+// 纯函数，headless 测试直接断言几何。
+QVector<QRectF> terminalCursorQuads(const TerminalFrameData::Cursor &cursor,
+                                    const QSize &cellPx);
+
+// 渲染器（PR4a 渲染核心 + PR4b 输入与视觉，docs/terminal-architecture.md §6.1）：
 //   * QQuickRhiItemRenderer 子类——框架路径：synchronize（GUI 阻塞期）从
-//     TerminalItem 读快照建帧 + 收 atlas 增量，render 在渲染线程两趟实例化
-//     draw（背景不透明趟 + 字形 blending 趟）。
+//     TerminalItem 读快照建帧（携带 preedit overlay 与闪烁相位）+ 收 atlas
+//     增量，render 在渲染线程两趟实例化 draw（背景不透明趟 + 字形 blending 趟）。
 //   * 同时暴露解耦 draw 核心 prepareForTarget + drawFrame（接收显式 QRhi /
 //     QRhiCommandBuffer / QRhiRenderTarget + 帧数据）——headless 测试绕过
 //     QML 窗口直接驱动并读回像素，不依赖 QQuickRhiItem。
 //   * dirty 策略 v1 = FULL：每次 synchronize 全量重建实例缓冲（PARTIAL 的
-//     逐行增量留 PR4b，接口面 render-state 已给 row dirty/next_dirty）。
+//     逐行增量留后续，接口面 render-state 已给 row dirty/next_dirty）。
 //   * QRhi 半私有：链接 Qt6::GuiPrivate、include <rhi/qrhi.h>；本类与其
 //     shader 是唯一直接触点，隔离在 terminal 子目录（§6.3）。
-//   * v1 范围：光标 block（bar/underline/hollow/闪烁 PR4b）、无选区、无
-//     下划线/删除线、无 preedit overlay、无 kitty 图片。
+//   * v1 范围：光标 block/bar/underline/hollow + 闪烁相位、选区反色高亮、
+//     preedit overlay；无下划线/删除线样式、无 kitty 图片。
 class TerminalRenderer final : public QQuickRhiItemRenderer
 {
 public:

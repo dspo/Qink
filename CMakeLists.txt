@@ -76,11 +76,12 @@ qt_add_qml_module(Steer
         # 依赖 ghostty-vt::ghostty-vt（Steer 顶层已链接）；渲染/sheet 在后续 PR
         src/backend/terminal/TerminalSession.h
         src/backend/terminal/TerminalSession.cpp
-        # 集成终端渲染核心（PR4a）：GlyphAtlas（QTextLayout/HarfBuzz shaping +
-        # QImage 光栅化 + atlas 缓存，GUI 线程）+ TerminalRenderer（QQuickRhiItem
-        # 渲染器，GPU 实例化两趟 draw；QRhi 半私有，链接 Qt6::GuiPrivate，
-        # 隔离在 terminal 子目录，§6.3）+ TerminalItem（QQuickRhiItem 入口 item，
-        # 键盘 sendKey；IME 接口预留 PR4b）
+        # 集成终端渲染核心（PR4a）+ 输入与视觉（PR4b）：GlyphAtlas
+        # （QTextLayout/HarfBuzz shaping + QImage 光栅化 + atlas 缓存，GUI 线程）
+        # + TerminalRenderer（QQuickRhiItem 渲染器，GPU 实例化两趟 draw；选区
+        # 反色/光标四样式/闪烁相位/preedit overlay；QRhi 半私有，链接
+        # Qt6::GuiPrivate，隔离在 terminal 子目录，§6.3）+ TerminalItem
+        # （QQuickRhiItem 入口 item，键盘/鼠标/滚轮/IME/选区手势/剪贴板接线）
         src/backend/terminal/GlyphAtlas.h
         src/backend/terminal/GlyphAtlas.cpp
         src/backend/terminal/TerminalRenderer.h

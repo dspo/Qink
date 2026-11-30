@@ -4,9 +4,14 @@
 #include "TerminalSession.h"
 
 #include <QByteArray>
+#include <QClipboard>
 #include <QFontDatabase>
+#include <QGuiApplication>
+#include <QHoverEvent>
 #include <QKeyEvent>
+#include <QMouseEvent>
 #include <QQuickWindow>
+#include <QWheelEvent>
 
 namespace {
 #if defined(Q_OS_WIN)
@@ -14,6 +19,13 @@ constexpr char kFallbackShell[] = "cmd.exe";
 #else
 constexpr char kFallbackShell[] = "/bin/sh";
 #endif
+
+// 光标闪烁半周期（ms）。vt 只报「该不该闪」（blinking 位），节奏由渲染
+// 侧自定：500ms 与主流终端一致（亮 500 灭 500）
+constexpr int kCursorBlinkHalfMs = 500;
+
+// 滚轮一档（angleDelta 120）对应的滚回行数，与 xterm 保守值一致
+constexpr qreal kWheelLinesPerNotch = 3.0;
 } // namespace
 
 // ---- Qt::Key → GhosttyKey（物理键位）映射 ----
@@ -138,11 +150,14 @@ GhosttyMods TerminalItem::mapModifiers(Qt::KeyboardModifiers modifiers)
 TerminalItem::TerminalItem(QQuickItem *parent)
     : QQuickRhiItem(parent)
 {
-    // IME：接口先开（PR4b 完整接线 ImCursorRectangle/preedit，见头文件注释）
+    // IME：候选框跟随 + preedit overlay（inputMethodQuery/Event，§6.4）
     setFlag(ItemAcceptsInputMethod, true);
     setFocusPolicy(Qt::FocusPolicy(int(Qt::ClickFocus) | int(Qt::TabFocus)));
     setActiveFocusOnTab(true);
-    setAcceptedMouseButtons(Qt::LeftButton); // 点击获焦；鼠标编码 PR4b 接 sendMouse
+    setAcceptedMouseButtons(Qt::LeftButton); // 左键：点击获焦 + 选区手势 + 鼠标编码
+    // TUI any-event 跟踪（vim/htop 的无按键移动上报）；有按键拖拽走
+    // mouseMoveEvent，按下期间 Quick 不投 hover，不会双发
+    setAcceptHoverEvents(true);
 
     m_session = new TerminalSession(this);
     connect(m_session, &TerminalSession::titleChanged, this, [this](const QString &title) {
@@ -152,6 +167,14 @@ TerminalItem::TerminalItem(QQuickItem *parent)
         emit titleChanged();
     });
     connect(m_session, &TerminalSession::frameReady, this, &QQuickItem::update);
+
+    // 光标闪烁计时（vt 报 blinking 才跑，consumeFrame 同步开关）
+    m_blinkTimer = new QTimer(this);
+    m_blinkTimer->setInterval(kCursorBlinkHalfMs);
+    connect(m_blinkTimer, &QTimer::timeout, this, [this] {
+        m_cursorBlinkOn = !m_cursorBlinkOn;
+        update();
+    });
 
     // DPR 感知：window 就位（含 effectiveDevicePixelRatio）后重配字形度量；
     // software 后备检测挂在 sceneGraph 初始化之后（graphicsApi 此时才定型）
@@ -170,9 +193,39 @@ TerminalItem::TerminalItem(QQuickItem *parent)
 
 TerminalItem::~TerminalItem() = default;
 
-void TerminalItem::consumeFrame()
+void TerminalItem::consumeFrame(const TerminalFrameData &frame)
 {
     m_session->markFrameConsumed();
+    const int lastX = m_lastCursor.x;
+    const int lastY = m_lastCursor.y;
+    m_lastCursor = frame.cursor;
+    // 闪烁模式跟随 vt（CSI ?12h / DECSCUSR blink 位）：开则起计时器并重置
+    // 到亮半周期，关则常亮
+    if (frame.cursor.blinking != m_cursorBlinking) {
+        m_cursorBlinking = frame.cursor.blinking;
+        m_cursorBlinkOn = true;
+        if (m_cursorBlinking)
+            m_blinkTimer->start();
+        else
+            m_blinkTimer->stop();
+    }
+    if (lastX != m_lastCursor.x || lastY != m_lastCursor.y)
+        updateInputMethod(); // ImCursorRectangle 跟手（候选框重定位）
+}
+
+TerminalFrameOptions TerminalItem::frameOptions() const
+{
+    TerminalFrameOptions options;
+    options.cursorBlinkOn = m_cursorBlinkOn;
+    if (!m_preeditText.isEmpty()) {
+        options.preedit.visible = true;
+        // 锚定光标头格（光标停在宽字符尾格时块含头格，preedit 从块头起）
+        options.preedit.cursorX =
+            m_lastCursor.wideTail ? qMax(0, m_lastCursor.x - 1) : m_lastCursor.x;
+        options.preedit.cursorY = m_lastCursor.y;
+        options.preedit.text = m_preeditText;
+    }
+    return options;
 }
 
 void TerminalItem::setFontSize(qreal pointSize)
@@ -262,10 +315,113 @@ void TerminalItem::checkSoftwareBackend()
     emit softwareFallbackChanged();
 }
 
+// ---- 几何折算（item 逻辑坐标 ↔ surface 设备像素 ↔ 格子）----
+
+qreal TerminalItem::devicePixelRatio() const
+{
+    const qreal dpr = window() ? window()->effectiveDevicePixelRatio() : 1.0;
+    return dpr > 0.0 ? dpr : 1.0;
+}
+
+QPointF TerminalItem::devicePos(const QPointF &itemPos) const
+{
+    const qreal dpr = devicePixelRatio();
+    return QPointF(itemPos.x() * dpr, itemPos.y() * dpr);
+}
+
+QSizeF TerminalItem::surfacePixelSize() const
+{
+    const qreal dpr = devicePixelRatio();
+    return QSizeF(width() * dpr, height() * dpr);
+}
+
+QSizeF TerminalItem::cellPixelSize() const
+{
+    return QSizeF(m_atlas.cellWidth(), m_atlas.cellHeight());
+}
+
+QPoint TerminalItem::cellAt(const QPointF &itemPos) const
+{
+    const QSizeF cell = cellPixelSize();
+    if (cell.width() <= 0 || cell.height() <= 0)
+        return QPoint(0, 0);
+    const QPointF p = devicePos(itemPos);
+    return QPoint(qBound(0, int(p.x() / cell.width()), qMax(0, m_cols - 1)),
+                  qBound(0, int(p.y() / cell.height()), qMax(0, m_rows - 1)));
+}
+
+void TerminalItem::restartCursorBlink()
+{
+    if (!m_cursorBlinking)
+        return;
+    // 击键即「用户在看」：亮起并重新计时（半周期从现在起算）
+    m_cursorBlinkOn = true;
+    m_blinkTimer->start();
+}
+
 // ---- 键盘 ----
+
+namespace {
+bool isModifierKey(Qt::Key key)
+{
+    switch (key) {
+    case Qt::Key_Shift:
+    case Qt::Key_Control:
+    case Qt::Key_Alt:
+    case Qt::Key_Meta:
+    case Qt::Key_AltGr:
+    case Qt::Key_CapsLock:
+    case Qt::Key_NumLock:
+        return true;
+    default:
+        return false;
+    }
+}
+} // namespace
 
 void TerminalItem::keyPressEvent(QKeyEvent *event)
 {
+    // 剪贴板快捷路径：macOS Cmd+C/Cmd+V；其余平台 Ctrl+Shift+C/V（Ctrl+C
+    // 是 SIGINT 不能吞）。复制只在有选区时接管，否则回落普通编码
+    const Qt::KeyboardModifiers mods = event->modifiers();
+#if defined(Q_OS_MACOS)
+    const bool shortcutBase = mods.testFlag(Qt::MetaModifier);
+#else
+    const bool shortcutBase = mods.testFlag(Qt::ControlModifier)
+        && mods.testFlag(Qt::ShiftModifier);
+#endif
+    if (shortcutBase && event->key() == Qt::Key_C) {
+        if (m_session->hasSelection()) {
+            // 有选区：复制选区文本（复制后选区保留，主流终端语义）
+            QGuiApplication::clipboard()->setText(m_session->selectionText());
+            restartCursorBlink();
+            event->accept();
+            return;
+        }
+#if defined(Q_OS_MACOS)
+        // 无选区：Cmd+C 按「复制快捷键落到终端」约定发 Ctrl+C（SIGINT），
+        // 不把 super+c 传给程序（主流 macOS 终端同款）；非 macOS 平台的
+        // Ctrl+Shift+C 是合法终端输入，走下方普通编码
+        m_session->sendKey(GHOSTTY_KEY_ACTION_PRESS, GHOSTTY_KEY_C, GHOSTTY_MODS_CTRL);
+        restartCursorBlink();
+        event->accept();
+        return;
+#endif
+    }
+    if (shortcutBase && event->key() == Qt::Key_V) {
+        const QString clipboard = QGuiApplication::clipboard()->text();
+        if (!clipboard.isEmpty())
+            m_session->pasteText(clipboard);
+        restartCursorBlink();
+        event->accept();
+        return;
+    }
+
+    // 普通击键清选区（主流终端语义）；纯修饰键不清——组合键里的修饰键
+    // 按下不该把刚选好的内容擦掉
+    if (!isModifierKey(static_cast<Qt::Key>(event->key())))
+        m_session->clearSelection();
+    restartCursorBlink();
     sendKeyEvent(event->isAutoRepeat() ? GHOSTTY_KEY_ACTION_REPEAT : GHOSTTY_KEY_ACTION_PRESS,
                  event);
     event->accept();
@@ -293,7 +449,99 @@ void TerminalItem::sendKeyEvent(GhosttyKeyAction action, QKeyEvent *event)
     m_session->sendKey(action, key, mods, utf8);
 }
 
-// ---- IME 接口预留（PR4b 完整实现，§6.4）----
+// ---- 鼠标 / 滚轮（sendMouse 编码 + 选区手势，PR4b）----
+
+void TerminalItem::mousePressEvent(QMouseEvent *event)
+{
+    if (event->button() != Qt::LeftButton) {
+        event->accept();
+        return;
+    }
+    forceActiveFocus(); // 左键点击获焦（焦点策略语义的显式兜底）
+    const QPointF pos = event->position();
+    const QPointF device = devicePos(pos);
+    const QPoint cell = cellAt(pos);
+    // TUI 跟踪模式编码（跟踪关闭时编码器零输出，静默无害）
+    m_session->sendMouse(GHOSTTY_MOUSE_ACTION_PRESS, GHOSTTY_MOUSE_BUTTON_LEFT,
+                         mapModifiers(event->modifiers()), device,
+                         surfacePixelSize(), cellPixelSize());
+    // 选区手势：press 建锚点（同一位置连击由手势识别为双击词/三击行）
+    m_session->selectionPress(cell.x(), cell.y(), qint64(event->timestamp()), device);
+    event->accept();
+}
+
+void TerminalItem::mouseReleaseEvent(QMouseEvent *event)
+{
+    if (event->button() != Qt::LeftButton) {
+        event->accept();
+        return;
+    }
+    const QPointF pos = event->position();
+    const QPointF device = devicePos(pos);
+    const QPoint cell = cellAt(pos);
+    m_session->sendMouse(GHOSTTY_MOUSE_ACTION_RELEASE, GHOSTTY_MOUSE_BUTTON_LEFT,
+                         mapModifiers(event->modifiers()), device,
+                         surfacePixelSize(), cellPixelSize());
+    m_session->selectionRelease(cell.x(), cell.y());
+    event->accept();
+}
+
+void TerminalItem::mouseMoveEvent(QMouseEvent *event)
+{
+    if (!(event->buttons() & Qt::LeftButton)) {
+        event->accept();
+        return;
+    }
+    const QPointF pos = event->position();
+    const QPointF device = devicePos(pos);
+    const QPoint cell = cellAt(pos);
+    const QSizeF surface = surfacePixelSize();
+    // 拖拽 motion：按键状态由 ANY_BUTTON_PRESSED 携带（press 已置位）
+    m_session->sendMouse(GHOSTTY_MOUSE_ACTION_MOTION, GHOSTTY_MOUSE_BUTTON_UNKNOWN,
+                         mapModifiers(event->modifiers()), device, surface,
+                         cellPixelSize());
+    m_session->selectionDrag(cell.x(), cell.y(), qint64(event->timestamp()), device,
+                             surface.width(), surface.height());
+    event->accept();
+}
+
+void TerminalItem::hoverMoveEvent(QHoverEvent *event)
+{
+    // TUI any-event 跟踪：无按键移动也上报
+    m_session->sendMouse(GHOSTTY_MOUSE_ACTION_MOTION, GHOSTTY_MOUSE_BUTTON_UNKNOWN,
+                         mapModifiers(event->modifiers()), devicePos(event->position()),
+                         surfacePixelSize(), cellPixelSize());
+    event->accept();
+}
+
+void TerminalItem::wheelEvent(QWheelEvent *event)
+{
+    const int angleY = event->angleDelta().y();
+    if (angleY == 0) {
+        event->accept();
+        return;
+    }
+    // 优先 TUI 跟踪模式（wheel → button 4/5 的 press+release 对）；编码
+    // 零输出（tracking NONE）才落本地滚回
+    if (m_session->sendMouseWheel(angleY > 0, mapModifiers(event->modifiers()),
+                                  devicePos(event->position()), surfacePixelSize(),
+                                  cellPixelSize())) {
+        event->accept();
+        return;
+    }
+    // 本地滚回：一档滚轮（angleDelta 120）≈ 3 行；trackpad 细粒度角度累计
+    // 成整行再滚（余数留下次）。scrollViewport 语义：负值向上
+    m_scrollRemainder += -qreal(angleY) / 120.0 * kWheelLinesPerNotch;
+    const int rows = int(m_scrollRemainder); // 截断向零，两向对称
+    if (rows != 0) {
+        m_scrollRemainder -= qreal(rows);
+        m_session->scrollViewport(rows);
+        update(); // 滚动多半 dirty=FALSE，frameReady 不代劳，主动重画
+    }
+    event->accept();
+}
+
+// ---- IME（§6.4：候选框跟随光标 + preedit overlay）----
 
 QVariant TerminalItem::inputMethodQuery(Qt::InputMethodQuery query) const
 {
@@ -301,9 +549,23 @@ QVariant TerminalItem::inputMethodQuery(Qt::InputMethodQuery query) const
     case Qt::ImEnabled:
         return true;
     case Qt::ImHints:
-        return int(Qt::ImhNone);
-    // TODO(PR4b): ImCursorRectangle 返回当前光标 cell 相对 item 的矩形，
-    // 候选框跟随终端光标；preedit 光标位置同期落地
+        // 终端输入：关自动大写与输入联想替换（shell 命令行不是文本编辑框）
+        return int(Qt::ImhNoAutoUppercase | Qt::ImhNoPredictiveText);
+    case Qt::ImCursorRectangle: {
+        // 候选框跟随终端光标：光标 cell × 格子设备像素，折回 item 逻辑坐标
+        //（Qt Quick 契约：inputMethodQuery 返回 item 本地坐标，场景变换由
+        // 画布统一处理）
+        if (!m_lastCursor.inViewport || m_atlas.cellWidth() <= 0
+            || m_atlas.cellHeight() <= 0)
+            return QRectF();
+        const qreal dpr = devicePixelRatio();
+        const qreal cw = qreal(m_atlas.cellWidth()) / dpr;
+        const qreal ch = qreal(m_atlas.cellHeight()) / dpr;
+        // 宽字符尾格锚定头格（光标块含头格，候选框对齐块头）
+        const int x =
+            m_lastCursor.wideTail ? qMax(0, m_lastCursor.x - 1) : m_lastCursor.x;
+        return QRectF(x * cw, m_lastCursor.y * ch, cw, ch);
+    }
     default:
         return QQuickRhiItem::inputMethodQuery(query);
     }
@@ -311,13 +573,21 @@ QVariant TerminalItem::inputMethodQuery(Qt::InputMethodQuery query) const
 
 void TerminalItem::inputMethodEvent(QInputMethodEvent *event)
 {
-    // TODO(PR4b): preedit（组合中文本）在光标处 overlay 渲染，不进 vt 状态。
-    // PR4a 最小可用：commit 串直接经键盘同路径写 Pty（文本事件由
-    // ghostty_key_encoder 按 utf8 文本编码），保证 CJK commit 先能落屏
+    // commit 串经键盘同路径写 Pty（文本事件由 ghostty_key_encoder 按 utf8
+    // 文本编码）；preedit（组合中文本）留在 item 侧 overlay 渲染、不进 vt
+    // 状态——preedit 变化触发重绘（synchronize 经 frameOptions 读到）
     if (!event->commitString().isEmpty()) {
         const QByteArray utf8 = event->commitString().toUtf8();
-        if (m_session && !utf8.isEmpty())
-            m_session->sendKey(GHOSTTY_KEY_ACTION_PRESS, GHOSTTY_KEY_UNIDENTIFIED, 0, utf8);
+        if (m_session && !utf8.isEmpty()) {
+            m_session->clearSelection();
+            m_session->sendKey(GHOSTTY_KEY_ACTION_PRESS, GHOSTTY_KEY_UNIDENTIFIED, 0,
+                               utf8);
+            restartCursorBlink();
+        }
+    }
+    if (m_preeditText != event->preeditString()) {
+        m_preeditText = event->preeditString();
+        update();
     }
     event->accept();
 }

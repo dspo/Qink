@@ -32,7 +32,101 @@ QColor toQColor(const GhosttyColorRgb &rgb)
 
 // ---- 帧构建（GUI 线程；render-state 快照读出 + atlas 光栅化）----
 
-bool buildTerminalFrame(GhosttyRenderState state, GlyphAtlas *atlas, TerminalFrameData *out)
+QVector<QRectF> terminalCursorQuads(const TerminalFrameData::Cursor &cursor,
+                                    const QSize &cellPx)
+{
+    QVector<QRectF> quads;
+    if (!cursor.visible || !cursor.inViewport || cellPx.isEmpty())
+        return quads;
+    const qreal cw = cellPx.width();
+    const qreal ch = cellPx.height();
+    // 光标块原点：停在宽字符尾格时块含头格（光标覆盖整字）
+    const int headX = cursor.wideTail ? qMax(0, cursor.x - 1) : cursor.x;
+    const int blockCells = cursor.wideTail ? 2 : 1;
+    const QRectF block(headX * cw, cursor.y * ch, blockCells * cw, ch);
+    // 线宽基准：格短边 1/8，至少 2px（dpr1 下 8px 格的可用最小可辨宽度）
+    const qreal t = qMax<qreal>(2.0, qMin(cw, ch) / 8.0);
+
+    switch (cursor.style) {
+    case GHOSTTY_CURSOR_STYLE_BAR:
+        // 左缘竖条（插入点指示）
+        quads.append(QRectF(block.left(), block.top(), t, block.height()));
+        break;
+    case GHOSTTY_CURSOR_STYLE_UNDERLINE:
+        // 底缘横条（QRectF 连续坐标：bottom = top + height，quad 取最后 t
+        // 像素行 [height-t, height]）
+        quads.append(QRectF(block.left(), block.top() + block.height() - t,
+                            block.width(), t));
+        break;
+    case GHOSTTY_CURSOR_STYLE_BLOCK_HOLLOW: {
+        // 四边描边（失焦指示）：上下左右四条
+        quads.append(QRectF(block.left(), block.top(), block.width(), t));
+        quads.append(QRectF(block.left(), block.top() + block.height() - t,
+                            block.width(), t));
+        quads.append(QRectF(block.left(), block.top(), t, block.height()));
+        quads.append(QRectF(block.left() + block.width() - t, block.top(),
+                            t, block.height()));
+        break;
+    }
+    case GHOSTTY_CURSOR_STYLE_BLOCK:
+    case GHOSTTY_CURSOR_STYLE_MAX_VALUE:
+        break; // block 整格反色在格子实例里就地完成，无独立 quad
+    }
+    return quads;
+}
+
+namespace {
+// preedit 逐字素铺格的东象形宽度判定（wcwidth 广义范围表；IME 组合文本以
+// CJK 为主，这个保守表覆盖汉字/假名/全角形式，组合用拉丁字符走单格）
+bool isEastAsianWide(char32_t uc)
+{
+    return (uc >= 0x1100 && uc <= 0x115F)   // Hangul Jamo
+        || (uc >= 0x2E80 && uc <= 0x303E)   // CJK 部首 / 康熙部首 / 假名
+        || (uc >= 0x3041 && uc <= 0x33FF)
+        || (uc >= 0x3400 && uc <= 0x4DBF)
+        || (uc >= 0x4E00 && uc <= 0x9FFF)   // CJK 统一表意
+        || (uc >= 0xF900 && uc <= 0xFAFF)   // CJK 兼容表意
+        || (uc >= 0xFE30 && uc <= 0xFE4F)   // CJK 兼容形式
+        || (uc >= 0xFF00 && uc <= 0xFF60)   // 全角形式
+        || (uc >= 0xFFE0 && uc <= 0xFFE6)
+        || (uc >= 0x20000 && uc <= 0x3FFFD); // CJK 扩展 B+
+}
+
+// 一个 preedit 簇的前向宽度（cell 数）：QChar 逐个 + 代理对合一。IME 组合
+// 串里的 ZWJ emoji 链按 v1 边界拆开画，接受
+qsizetype preeditClusterLength(const QString &text, qsizetype i, bool *wide)
+{
+    const QChar lead = text[i];
+    if (lead.isHighSurrogate() && i + 1 < text.size() && text[i + 1].isLowSurrogate()) {
+        const char32_t uc = QChar::surrogateToUcs4(lead, text[i + 1]);
+        *wide = isEastAsianWide(uc);
+        return 2;
+    }
+    *wide = isEastAsianWide(lead.unicode());
+    return 1;
+}
+
+// 光标 quad 追加成 bg 实例（fg alpha 0——字形趟画空，背景趟实心）
+void appendSolidQuads(QVector<TerminalCellInstance> *instances,
+                      const QVector<QRectF> &quads, const QColor &color)
+{
+    for (const QRectF &quad : quads) {
+        TerminalCellInstance inst;
+        inst.x = float(quad.x());
+        inst.y = float(quad.y());
+        inst.w = float(quad.width());
+        inst.h = float(quad.height());
+        inst.bg[0] = float(color.redF());
+        inst.bg[1] = float(color.greenF());
+        inst.bg[2] = float(color.blueF());
+        inst.bg[3] = 1.0f;
+        instances->append(inst);
+    }
+}
+} // namespace
+
+bool buildTerminalFrame(GhosttyRenderState state, GlyphAtlas *atlas,
+                        TerminalFrameData *out, const TerminalFrameOptions &options)
 {
     if (!state || !atlas || !out || atlas->cellWidth() <= 0 || atlas->cellHeight() <= 0)
         return false;
@@ -69,6 +163,11 @@ bool buildTerminalFrame(GhosttyRenderState state, GlyphAtlas *atlas, TerminalFra
     out->cursor.x = cursor.viewport_x;
     out->cursor.y = cursor.viewport_y;
     out->cursor.wideTail = cursor.wide_tail;
+    out->cursor.blinking = cursor.blinking;
+    out->cursor.style = cursor.visual_style;
+    // 闪烁 off 相位：光标整体隐藏（样式 quad 与反色覆盖都不画）
+    const bool drawCursor = out->cursor.visible && out->cursor.inViewport
+        && options.cursorBlinkOn;
 
     const float cw = float(atlas->cellWidth());
     const float ch = float(atlas->cellHeight());
@@ -89,19 +188,29 @@ bool buildTerminalFrame(GhosttyRenderState state, GlyphAtlas *atlas, TerminalFra
     // ROW_ITERATOR / CELLS 的 out 都是指向句柄的指针（句柄本身是 opaque 指针）
     ghostty_render_state_get(state, GHOSTTY_RENDER_STATE_DATA_ROW_ITERATOR, &rowIt);
 
+    bool cursorHeadIsWide = false;
     int row = 0;
     while (row < out->rows && ghostty_render_state_row_iterator_next(rowIt)) {
         if (ghostty_render_state_row_get(rowIt, GHOSTTY_RENDER_STATE_ROW_DATA_CELLS, &cells)
             == GHOSTTY_SUCCESS) {
+            // 本行选区范围（GhosttyRenderStateRowSelection，无选区返回
+            // NO_VALUE）；渲染策略（反色）按经典终端语义由渲染器自定
+            GhosttyRenderStateRowSelection rowSelection =
+                GHOSTTY_INIT_SIZED(GhosttyRenderStateRowSelection);
+            const bool rowHasSelection =
+                ghostty_render_state_row_get(rowIt,
+                    GHOSTTY_RENDER_STATE_ROW_DATA_SELECTION, &rowSelection)
+                == GHOSTTY_SUCCESS;
+
             int col = 0;
-            bool cursorHeadIsWide = false;
             while (col < out->cols && ghostty_render_state_row_cells_next(cells)) {
                 const float px = float(col) * cw;
                 const float py = float(row) * ch;
 
-                // 光标覆盖（block；宽字符头格连着尾格一起盖）：块内字形用
-                // 该格背景色画（经典反色块），块本身用光标色
-                const bool cursorCovered = out->cursor.visible && out->cursor.inViewport
+                // 光标覆盖：仅 block 样式整格反色（宽字符头格连着尾格一起
+                // 盖）；bar/underline/hollow 走独立 quad，格子保持本色
+                const bool cursorBlockCovered = drawCursor
+                    && out->cursor.style == GHOSTTY_CURSOR_STYLE_BLOCK
                     && row == out->cursor.y
                     && (col == cursorHeadX
                         || (col == cursorHeadX + 1 && cursorHeadIsWide));
@@ -129,7 +238,7 @@ bool buildTerminalFrame(GhosttyRenderState state, GlyphAtlas *atlas, TerminalFra
                 const bool isWide = wide == GHOSTTY_CELL_WIDE_WIDE;
                 const bool isSpacer = wide == GHOSTTY_CELL_WIDE_SPACER_HEAD
                     || wide == GHOSTTY_CELL_WIDE_SPACER_TAIL;
-                if (col == cursorHeadX)
+                if (row == out->cursor.y && col == cursorHeadX)
                     cursorHeadIsWide = isWide;
 
                 // 样式旗标
@@ -143,7 +252,7 @@ bool buildTerminalFrame(GhosttyRenderState state, GlyphAtlas *atlas, TerminalFra
                 const bool faint = style.flags & GHOSTTY_STYLE_FLAG_FAINT;
 
                 // 色：cells 已解析（palette/rgb 直通），无则用终端默认。
-                // 粗体提亮/下划线/删除线/选区 PR4b
+                // 粗体提亮/下划线/删除线样式留 v2
                 GhosttyColorRgb cellFg = {};
                 GhosttyColorRgb cellBg = {};
                 const bool hasFg =
@@ -159,18 +268,28 @@ bool buildTerminalFrame(GhosttyRenderState state, GlyphAtlas *atlas, TerminalFra
                 if (inverse)
                     std::swap(fgColor, bgColor);
 
+                // 选区反色高亮（经典反转语义；与 inverse 叠加即二次反转还原，
+                // 光标块优先于选区——光标所在格永远光标语义）
+                const bool colSelected = rowHasSelection
+                    && col >= int(rowSelection.start_x)
+                    && col <= int(rowSelection.end_x);
+                if (colSelected && !cursorBlockCovered)
+                    std::swap(fgColor, bgColor);
+
                 float fgAlpha = 1.0f;
                 if (invisible)
                     fgAlpha = 0.0f;
                 else if (faint)
                     fgAlpha = 0.45f;
 
-                const QColor instanceBg = cursorCovered ? out->cursorColor : bgColor;
-                const QColor instanceFg = cursorCovered ? bgColor : fgColor;
+                const QColor instanceBg = cursorBlockCovered ? out->cursorColor : bgColor;
+                const QColor instanceFg = cursorBlockCovered ? bgColor : fgColor;
 
-                // 空白格 + 默认背景 + 无光标：整格跳过（clear color 已是背景）
-                const bool cellIsEmpty = text.isEmpty() && !cursorCovered && !hasBg
-                    && !inverse && instanceBg == out->bgColor;
+                // 空白格 + 默认背景 + 无光标 + 无选区：整格跳过（clear color
+                // 已是背景）；选区内的空格也要画（fg 色块背景）
+                const bool cellIsEmpty = text.isEmpty() && !cursorBlockCovered
+                    && !hasBg && !inverse && !colSelected
+                    && instanceBg == out->bgColor;
                 if (!cellIsEmpty) {
                     // 空白簇（含纯空格文本）与 spacer 都落保留透明区：quad 按
                     // 整格画，字形槽只有真字形才决定宽度（blank 槽仅 2px）
@@ -203,6 +322,94 @@ bool buildTerminalFrame(GhosttyRenderState state, GlyphAtlas *atlas, TerminalFra
     }
     ghostty_render_state_row_cells_free(cells);
     ghostty_render_state_row_iterator_free(rowIt);
+
+    // 光标样式 quad（bar/underline/hollow）：独立 bg 实例，盖在格子之上
+    // （实例顺序即绘制顺序，opaque 趟后画者胜）
+    if (drawCursor) {
+        appendSolidQuads(&out->instances,
+                         terminalCursorQuads(out->cursor, out->cellPx),
+                         out->cursorColor);
+    }
+
+    // IME preedit overlay（§6.4）：组合中文本从光标 cell 起横排铺开，不进
+    // vt 状态。每簇三实例——底（擦掉底下内容）、字形、下划线（组合中文本
+    // 的通用区分标记）；超出行宽折行，超出视口行数截断
+    if (options.preedit.visible && !options.preedit.text.isEmpty()
+        && options.preedit.cursorY >= 0 && options.preedit.cursorY < out->rows) {
+        const QColor &eraseBg = out->bgColor;
+        const QColor &inkFg = out->fgColor;
+        const qreal underlineHeight = qMax<qreal>(2.0, ch / 12.0);
+        int px = qBound(0, options.preedit.cursorX, out->cols - 1);
+        int py = options.preedit.cursorY;
+        qsizetype i = 0;
+        const QString &text = options.preedit.text;
+        while (i < text.size() && py < out->rows) {
+            bool wide = false;
+            const qsizetype charLen = preeditClusterLength(text, i, &wide);
+            const QString cluster = text.mid(i, charLen);
+            const int cells = wide ? 2 : 1;
+            if (px + cells > out->cols) {
+                // 折行（行尾放不下）
+                px = 0;
+                ++py;
+                if (py >= out->rows)
+                    break;
+            }
+            const float qx = float(px) * cw;
+            const float qy = float(py) * ch;
+            const float qCellsW = float(cells) * cw;
+
+            // 底：整块擦成默认背景（preedit 是 overlay，压住底下格子）。
+            // 注意实例顺序：bg 趟不透明、后画者胜——字形实例的 bg 也填擦除
+            // 色（不透明趟无法跳过实例），下划线必须最后追加才不被盖掉
+            TerminalCellInstance base;
+            base.x = qx;
+            base.y = qy;
+            base.w = qCellsW;
+            base.h = ch;
+            base.bg[0] = float(eraseBg.redF());
+            base.bg[1] = float(eraseBg.greenF());
+            base.bg[2] = float(eraseBg.blueF());
+            base.bg[3] = 1.0f;
+            out->instances.append(base);
+
+            // 字形：atlas 光栅化（GUI 线程=调用线程）
+            const GlyphAtlas::Rect slot = atlas->glyph(cluster, false, false, wide);
+            TerminalCellInstance glyphInst;
+            glyphInst.x = qx;
+            glyphInst.y = qy;
+            glyphInst.w = float(slot.w);
+            glyphInst.h = ch;
+            glyphInst.u0 = float(slot.x) / atlasW;
+            glyphInst.v0 = float(slot.y) / atlasH;
+            glyphInst.u1 = float(slot.x + slot.w) / atlasW;
+            glyphInst.v1 = float(slot.y + slot.h) / atlasH;
+            glyphInst.fg[0] = float(inkFg.redF());
+            glyphInst.fg[1] = float(inkFg.greenF());
+            glyphInst.fg[2] = float(inkFg.blueF());
+            glyphInst.fg[3] = 1.0f;
+            glyphInst.bg[0] = base.bg[0]; // bg 趟按擦除色重画（视觉 = base）
+            glyphInst.bg[1] = base.bg[1];
+            glyphInst.bg[2] = base.bg[2];
+            glyphInst.bg[3] = 1.0f;
+            out->instances.append(glyphInst);
+
+            // 下划线：块底缘细条（fg 色），最后追加保证可见
+            TerminalCellInstance underline;
+            underline.x = qx;
+            underline.y = qy + ch - float(underlineHeight);
+            underline.w = qCellsW;
+            underline.h = float(underlineHeight);
+            underline.bg[0] = float(inkFg.redF());
+            underline.bg[1] = float(inkFg.greenF());
+            underline.bg[2] = float(inkFg.blueF());
+            underline.bg[3] = 1.0f;
+            out->instances.append(underline);
+
+            px += cells;
+            i += charLen;
+        }
+    }
     return true;
 }
 
@@ -488,14 +695,17 @@ void TerminalRenderer::synchronize(QQuickRhiItem *rhiItem)
 {
     auto *item = static_cast<TerminalItem *>(rhiItem);
     m_atlas = item->glyphAtlas();
-    if (!buildTerminalFrame(item->session()->renderState(), m_atlas, &m_frame)) {
+    // PR4b：建帧携带 item 侧输入状态（IME preedit overlay + 光标闪烁相位）
+    if (!buildTerminalFrame(item->session()->renderState(), m_atlas, &m_frame,
+                            item->frameOptions())) {
         m_hasFrame = false;
         return;
     }
     m_hasFrame = true;
     // 完整一帧已从快照建出：消脏只能在这里（markFrameConsumed 是 GUI 线程
-    // 私有 API，synchronize 在 GUI 阻塞期执行，唯一合法时机）
-    item->consumeFrame();
+    // 私有 API，synchronize 在 GUI 阻塞期执行，唯一合法时机）。帧回传给
+    // item 同步光标状态（ImCursorRectangle 定位 + 闪烁计时跟随 vt 模式）
+    item->consumeFrame(m_frame);
     collectAtlasUpdates();
 }
 

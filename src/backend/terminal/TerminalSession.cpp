@@ -53,7 +53,22 @@ TerminalSession::TerminalSession(QObject *parent)
 TerminalSession::~TerminalSession()
 {
     // 释放顺序无耦合：render state / terminal / 编码器互不引用；free 后句柄
-    // 置空防散落的 queued consumeFeed 落进来再摸尸
+    // 置空防散落的 queued consumeFeed 落进来再摸尸。
+    // 选区手势要先于 terminal 释放并带上 terminal（手势内部持有指向本
+    // terminal 的 tracked refs，selection.h 的释放契约——传 NULL 只在
+    // terminal 已释放时才允许）
+    if (m_selectionGesture)
+        ghostty_selection_gesture_free(m_selectionGesture, m_terminal);
+    if (m_gesturePressEvent)
+        ghostty_selection_gesture_event_free(m_gesturePressEvent);
+    if (m_gestureDragEvent)
+        ghostty_selection_gesture_event_free(m_gestureDragEvent);
+    if (m_gestureReleaseEvent)
+        ghostty_selection_gesture_event_free(m_gestureReleaseEvent);
+    m_selectionGesture = nullptr;
+    m_gesturePressEvent = nullptr;
+    m_gestureDragEvent = nullptr;
+    m_gestureReleaseEvent = nullptr;
     if (m_keyEvent)
         ghostty_key_event_free(m_keyEvent);
     if (m_keyEncoder)
@@ -89,6 +104,8 @@ void TerminalSession::start(const QString &shellPath, const QString &cwd,
         emit failed(QStringLiteral("非法格子尺寸 %1x%2").arg(cols).arg(rows));
         return;
     }
+    m_cols = cols;
+    m_rows = rows;
 
     // vt 状态机：默认 allocator（NULL），格子尺寸即 Pty 初始 winsize
     GhosttyTerminal terminal = nullptr;
@@ -146,6 +163,8 @@ void TerminalSession::resize(int cols, int rows)
 {
     if (!m_terminal || cols <= 0 || rows <= 0)
         return;
+    m_cols = cols;
+    m_rows = rows;
     // vt 侧 resize（reflow + FULL dirty）；整数去重在 Pty 侧（§4.6 第一道闸）
     ghostty_terminal_resize(m_terminal, uint16_t(cols), uint16_t(rows),
         uint32_t(m_cellWidthPx), uint32_t(m_cellHeightPx));
@@ -201,10 +220,23 @@ void TerminalSession::sendMouse(GhosttyMouseAction action,
                                 const QPointF &surfacePos,
                                 const QSizeF &surfaceSize, const QSizeF &cellSize)
 {
+    const QByteArray encoded =
+        encodeMouse(action, button, mods, surfacePos, surfaceSize, cellSize);
+    if (!encoded.isEmpty())
+        handleWritePty(encoded);
+}
+
+QByteArray TerminalSession::encodeMouse(GhosttyMouseAction action,
+                                        GhosttyMouseButton button,
+                                        GhosttyMods mods,
+                                        const QPointF &surfacePos,
+                                        const QSizeF &surfaceSize,
+                                        const QSizeF &cellSize)
+{
     if (!m_terminal || !m_mouseEncoder || !m_mouseEvent)
-        return;
+        return {};
     if (cellSize.width() <= 0 || cellSize.height() <= 0)
-        return; // 几何未就绪（PR4 尚未设置字形度量），编码不了格子坐标
+        return {}; // 几何未就绪（字形度量未设置），编码不了格子坐标
 
     // 跟随终端跟踪模式（X10/normal/button/any）与输出格式（SGR 等）
     ghostty_mouse_encoder_set_from_terminal(m_mouseEncoder, m_terminal);
@@ -242,15 +274,39 @@ void TerminalSession::sendMouse(GhosttyMouseAction action,
     };
     ghostty_mouse_event_set_position(m_mouseEvent, position);
 
-    // 128B 覆盖一切鼠标序列（头文件同款建议）；无输出事件静默
+    // 128B 覆盖一切鼠标序列（头文件同款建议）；无输出事件返回空字节串，
+    // 调用方（sendMouse 静默 / sendMouseWheel 落本地滚回）各自处置
     uint8_t buf[128];
     size_t written = 0;
     if (ghostty_mouse_encoder_encode(m_mouseEncoder, m_mouseEvent, buf,
                 sizeof(buf), &written) == GHOSTTY_SUCCESS
             && written > 0) {
-        handleWritePty(QByteArray(reinterpret_cast<const char *>(buf),
-            int(written)));
+        return QByteArray(reinterpret_cast<const char *>(buf), int(written));
     }
+    return {};
+}
+
+bool TerminalSession::sendMouseWheel(bool up, GhosttyMods mods,
+                                     const QPointF &surfacePos,
+                                     const QSizeF &surfaceSize,
+                                     const QSizeF &cellSize)
+{
+    // wheel 约定映射：button 4 = 向上、button 5 = 向下（xterm 语义，编码器
+    // 同款）。press+release 成对（SGR 协议要求成对报告）；release 编码要
+    // 无条件跑——encodeMouse 在 PRESS 后把 anyPressed 置 true，提前返回会
+    // 把状态残留成「按着」，后续 motion 事件全部带错位标记
+    const GhosttyMouseButton wheelButton =
+        up ? GHOSTTY_MOUSE_BUTTON_FOUR : GHOSTTY_MOUSE_BUTTON_FIVE;
+    const QByteArray press = encodeMouse(GHOSTTY_MOUSE_ACTION_PRESS, wheelButton,
+        mods, surfacePos, surfaceSize, cellSize);
+    const QByteArray release = encodeMouse(GHOSTTY_MOUSE_ACTION_RELEASE,
+        wheelButton, mods, surfacePos, surfaceSize, cellSize);
+    if (press.isEmpty())
+        return false; // tracking NONE：终端没要鼠标，调用方落本地滚回
+    handleWritePty(press);
+    if (!release.isEmpty())
+        handleWritePty(release);
+    return true;
 }
 
 void TerminalSession::scrollViewport(int delta)
@@ -264,6 +320,290 @@ void TerminalSession::scrollViewport(int delta)
     // 视口换了行集合与行身份，快照立即跟上；repaint 由发起滚动的 PR4 自己
     // 触发（滚动不弄脏格子，dirty 多半是 FALSE，frameReady 不会代劳）
     updateRenderState();
+}
+
+// ---- 选区 / 剪贴板（PR4b）----
+
+GhosttyGridRef TerminalSession::makeGridRef(int col, int row) const
+{
+    // viewport 坐标系（跟手势/鼠标事件同一坐标语义）；越界钳到网格内，
+    // 防 resize 竞态下的越界 ref
+    const int c = qBound(0, col, qMax(0, m_cols - 1));
+    const int r = qBound(0, row, qMax(0, m_rows - 1));
+    GhosttyGridRef ref = {};
+    GhosttyPoint point = {};
+    point.tag = GHOSTTY_POINT_TAG_VIEWPORT;
+    point.value.coordinate.x = uint16_t(c);
+    point.value.coordinate.y = uint32_t(r);
+    if (m_terminal)
+        ghostty_terminal_grid_ref(m_terminal, point, &ref);
+    return ref;
+}
+
+void TerminalSession::ensureSelectionGesture()
+{
+    if (m_selectionGesture)
+        return;
+    if (ghostty_selection_gesture_new(nullptr, &m_selectionGesture)
+            != GHOSTTY_SUCCESS) {
+        m_selectionGesture = nullptr;
+        return;
+    }
+    // 事件对象类型建对象时定型：press/drag/release 各一，反复 set 选项复用
+    ghostty_selection_gesture_event_new(nullptr, &m_gesturePressEvent,
+        GHOSTTY_SELECTION_GESTURE_EVENT_TYPE_PRESS);
+    ghostty_selection_gesture_event_new(nullptr, &m_gestureDragEvent,
+        GHOSTTY_SELECTION_GESTURE_EVENT_TYPE_DRAG);
+    ghostty_selection_gesture_event_new(nullptr, &m_gestureReleaseEvent,
+        GHOSTTY_SELECTION_GESTURE_EVENT_TYPE_RELEASE);
+}
+
+void TerminalSession::installSelection(const GhosttySelection &selection)
+{
+    ghostty_terminal_set(m_terminal, GHOSTTY_TERMINAL_OPT_SELECTION, &selection);
+    // 选区不弄脏格子（多半 dirty=FALSE），快照里的 ROW_DATA_SELECTION 必须
+    // 立即可读——渲染层与测试都直接建帧，不等 frameReady
+    updateRenderState();
+}
+
+void TerminalSession::selectionPress(int col, int row, qint64 timeMs,
+                                     const QPointF &posPx)
+{
+    if (!m_terminal)
+        return;
+    ensureSelectionGesture();
+    if (!m_selectionGesture || !m_gesturePressEvent)
+        return;
+    const GhosttyGridRef ref = makeGridRef(col, row);
+    ghostty_selection_gesture_event_set(m_gesturePressEvent,
+        GHOSTTY_SELECTION_GESTURE_EVENT_OPT_REF, &ref);
+    // 连击识别：同一位置的按下在间隔阈值内计数 +1，手势按
+    // 单击=cell/双击=word/三击=line 的默认行为表选语义（头文件默认表）。
+    // 重复点击距离取一格宽（按错一两格不算连击的宽容量）
+    const uint64_t timeNs = uint64_t(timeMs) * 1000000ull;
+    const uint64_t repeatIntervalNs = 400'000'000ull; // 400ms 双击窗口
+    const double repeatDistancePx =
+        double(qMax(m_cellWidthPx, 1));
+    ghostty_selection_gesture_event_set(m_gesturePressEvent,
+        GHOSTTY_SELECTION_GESTURE_EVENT_OPT_TIME_NS, &timeNs);
+    ghostty_selection_gesture_event_set(m_gesturePressEvent,
+        GHOSTTY_SELECTION_GESTURE_EVENT_OPT_REPEAT_INTERVAL_NS,
+        &repeatIntervalNs);
+    ghostty_selection_gesture_event_set(m_gesturePressEvent,
+        GHOSTTY_SELECTION_GESTURE_EVENT_OPT_REPEAT_DISTANCE,
+        &repeatDistancePx);
+    const GhosttySurfacePosition position = { double(posPx.x()), double(posPx.y()) };
+    ghostty_selection_gesture_event_set(m_gesturePressEvent,
+        GHOSTTY_SELECTION_GESTURE_EVENT_OPT_POSITION, &position);
+
+    GhosttySelection selection = {};
+    if (ghostty_selection_gesture_event(m_selectionGesture, m_terminal,
+                m_gesturePressEvent, &selection) == GHOSTTY_SUCCESS) {
+        installSelection(selection);
+    }
+}
+
+void TerminalSession::selectionDrag(int col, int row, qint64 timeMs,
+                                    const QPointF &posPx, qreal surfaceWidthPx,
+                                    qreal surfaceHeightPx)
+{
+    if (!m_terminal)
+        return;
+    ensureSelectionGesture();
+    if (!m_selectionGesture || !m_gestureDragEvent)
+        return;
+    // DRAG 必需 REF + GEOMETRY（selection.h 契约）；position 可选，供
+    // 手势内部做拖拽方向/autoscroll 判定
+    const GhosttyGridRef ref = makeGridRef(col, row);
+    ghostty_selection_gesture_event_set(m_gestureDragEvent,
+        GHOSTTY_SELECTION_GESTURE_EVENT_OPT_REF, &ref);
+    GhosttySelectionGestureGeometry geometry = {};
+    geometry.columns = uint32_t(qMax(1, m_cols));
+    geometry.cell_width = uint32_t(qMax(1, m_cellWidthPx));
+    geometry.padding_left = 0; // 视口原点即格子原点
+    geometry.screen_height = uint32_t(qMax(0.0, surfaceHeightPx));
+    ghostty_selection_gesture_event_set(m_gestureDragEvent,
+        GHOSTTY_SELECTION_GESTURE_EVENT_OPT_GEOMETRY, &geometry);
+    const GhosttySurfacePosition position = { double(posPx.x()), double(posPx.y()) };
+    ghostty_selection_gesture_event_set(m_gestureDragEvent,
+        GHOSTTY_SELECTION_GESTURE_EVENT_OPT_POSITION, &position);
+    const uint64_t timeNs = uint64_t(timeMs) * 1000000ull;
+    ghostty_selection_gesture_event_set(m_gestureDragEvent,
+        GHOSTTY_SELECTION_GESTURE_EVENT_OPT_TIME_NS, &timeNs);
+
+    GhosttySelection selection = {};
+    if (ghostty_selection_gesture_event(m_selectionGesture, m_terminal,
+                m_gestureDragEvent, &selection) == GHOSTTY_SUCCESS) {
+        installSelection(selection);
+    }
+}
+
+void TerminalSession::selectionRelease(int col, int row)
+{
+    if (!m_terminal)
+        return;
+    ensureSelectionGesture();
+    if (!m_selectionGesture || !m_gestureReleaseEvent)
+        return;
+    // RELEASE 的 REF 可选（selection.h：未设则记「指针不在有效格」）；
+    // release 不产生选区（返回 NO_VALUE），只结束拖拽/连击序列
+    const GhosttyGridRef ref = makeGridRef(col, row);
+    ghostty_selection_gesture_event_set(m_gestureReleaseEvent,
+        GHOSTTY_SELECTION_GESTURE_EVENT_OPT_REF, &ref);
+    ghostty_selection_gesture_event(m_selectionGesture, m_terminal,
+                                    m_gestureReleaseEvent, nullptr);
+}
+
+bool TerminalSession::hasSelection() const
+{
+    if (!m_terminal)
+        return false;
+    GhosttySelection selection = {};
+    return ghostty_terminal_get(m_terminal, GHOSTTY_TERMINAL_DATA_SELECTION,
+                                &selection)
+        == GHOSTTY_SUCCESS;
+}
+
+QString TerminalSession::selectionText() const
+{
+    if (!m_terminal)
+        return {};
+    GhosttySelection selection = {};
+    if (ghostty_terminal_get(m_terminal, GHOSTTY_TERMINAL_DATA_SELECTION,
+                             &selection)
+            != GHOSTTY_SUCCESS)
+        return {};
+    // formatter 按库文档取「与 Ghostty 复制到剪贴板相同的文本」：plain
+    // 输出 + unwrap（软换行行拼接）+ trim（行尾空白去除）
+    GhosttyFormatter formatter = nullptr;
+    if (ghostty_formatter_terminal_new(nullptr, &formatter, m_terminal)
+            != GHOSTTY_SUCCESS)
+        return {};
+    const bool unwrap = true;
+    const bool trim = true;
+    ghostty_formatter_set(formatter, GHOSTTY_FORMATTER_OPT_UNWRAP, &unwrap);
+    ghostty_formatter_set(formatter, GHOSTTY_FORMATTER_OPT_TRIM, &trim);
+    ghostty_formatter_set(formatter, GHOSTTY_FORMATTER_OPT_SELECTION, &selection);
+
+    QString text;
+    uint8_t *buffer = nullptr;
+    size_t len = 0;
+    if (ghostty_formatter_format_alloc(formatter, nullptr, &buffer, &len)
+            == GHOSTTY_SUCCESS
+        && buffer) {
+        text = QString::fromUtf8(reinterpret_cast<const char *>(buffer),
+                                 qsizetype(len));
+        ghostty_free(nullptr, buffer, len);
+    }
+    ghostty_formatter_free(formatter);
+    return text;
+}
+
+void TerminalSession::clearSelection()
+{
+    if (!m_terminal)
+        return;
+    // NULL = 清除活动选区（OPT_SELECTION 契约）
+    ghostty_terminal_set(m_terminal, GHOSTTY_TERMINAL_OPT_SELECTION, nullptr);
+    updateRenderState();
+}
+
+void TerminalSession::selectWordAt(int col, int row)
+{
+    if (!m_terminal)
+        return;
+    GhosttyTerminalSelectWordOptions options =
+        GHOSTTY_INIT_SIZED(GhosttyTerminalSelectWordOptions);
+    options.ref = makeGridRef(col, row);
+    GhosttySelection selection = {};
+    if (ghostty_terminal_select_word(m_terminal, &options, &selection)
+            == GHOSTTY_SUCCESS)
+        installSelection(selection);
+}
+
+void TerminalSession::selectLineAt(int col, int row)
+{
+    if (!m_terminal)
+        return;
+    GhosttyTerminalSelectLineOptions options =
+        GHOSTTY_INIT_SIZED(GhosttyTerminalSelectLineOptions);
+    options.ref = makeGridRef(col, row);
+    GhosttySelection selection = {};
+    if (ghostty_terminal_select_line(m_terminal, &options, &selection)
+            == GHOSTTY_SUCCESS)
+        installSelection(selection);
+}
+
+void TerminalSession::selectAll()
+{
+    if (!m_terminal)
+        return;
+    GhosttySelection selection = {};
+    if (ghostty_terminal_select_all(m_terminal, &selection) == GHOSTTY_SUCCESS)
+        installSelection(selection);
+}
+
+bool TerminalSession::pasteText(const QString &text)
+{
+    if (!m_terminal || text.isEmpty())
+        return false;
+    const QByteArray utf8 = text.toUtf8();
+    if (utf8.isEmpty())
+        return false;
+
+    // MIME 回调的借用上下文：仅 ghostty_terminal_paste 调用栈内存活
+    PasteContextView context{ &utf8, 0 };
+
+    // mime 串约定：GhosttyString 按精确字节匹配、不含 NUL（离屏探针实证：
+    // len=9 截断串 / len=11 带 NUL 都不匹配 → pasted=false；len=10 精确
+    // "text/plain" 才命中）。与 title 等「读出的」GhosttyString 同一套约定，
+    // 长度用 qstrlen 现算防手数错
+    static const char kTextPlainMime[] = "text/plain";
+    GhosttyString mime = {
+        reinterpret_cast<const uint8_t *>(kTextPlainMime),
+        qstrlen(kTextPlainMime),
+    };
+    const GhosttyString mimes[1] = { mime };
+    GhosttyPaste paste = GHOSTTY_INIT_SIZED(GhosttyPaste);
+    paste.location = GHOSTTY_CLIPBOARD_LOCATION_STANDARD;
+    paste.source = GHOSTTY_PASTE_SOURCE_CLIPBOARD;
+    paste.mimes = mimes;
+    paste.mimes_len = 1;
+    paste.reader.read = &TerminalSession::trampolineMimeRead;
+    paste.reader.userdata = &context;
+    // v1 无确认 UI：危险文本（可注入命令）直接放行。保护不靠这条——
+    // bracketed paste 模式与转义清洗由 vt 层按当前模式处理（paste.h 契约），
+    // 与主流终端默认行为一致；确认对话框留 sheet 集成期再议
+    paste.allow_unsafe = true;
+
+    bool pasted = false;
+    const GhosttyResult result =
+        ghostty_terminal_paste(m_terminal, &paste, &pasted);
+    if (result != GHOSTTY_SUCCESS) {
+        qWarning() << "TerminalSession::pasteText 失败 result=" << int(result)
+                   << "（REJECTED=" << int(GHOSTTY_REJECTED)
+                   << " INVALID_VALUE=" << int(GHOSTTY_INVALID_VALUE) << "）";
+        return false;
+    }
+    return pasted;
+}
+
+bool TerminalSession::trampolineMimeRead(void *userdata, GhosttyString mime,
+                                         GhosttyWriter writer)
+{
+    Q_UNUSED(mime); // 只登记了 text/plain 一种表示，按字节直通
+    auto *context = static_cast<TerminalSession::PasteContextView *>(userdata);
+    if (!context || !context->data)
+        return false;
+    const qsizetype remaining = context->data->size() - qsizetype(context->pos);
+    if (remaining > 0) {
+        const uint8_t *bytes = reinterpret_cast<const uint8_t *>(
+            context->data->constData() + context->pos);
+        if (!writer.write(writer.userdata, bytes, size_t(remaining)))
+            return false;
+        context->pos += size_t(remaining);
+    }
+    return true;
 }
 
 void TerminalSession::terminate(int graceMs)

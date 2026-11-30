@@ -3,7 +3,11 @@
 #include <QtQuick/QQuickItem>
 #include <QtQuick/QQuickRhiItem>
 
+#include <QElapsedTimer>
+#include <QTimer>
+
 #include "GlyphAtlas.h"
+#include "TerminalRenderer.h"
 
 // vendored key.h 同样漏了 extern "C" 包裹（TerminalSession.h 顶部注释同款
 // 问题）——消费侧包装；若本类先于 TerminalSession.h 被包含，裸 include 会让
@@ -13,10 +17,13 @@ extern "C" {
 }
 
 class QKeyEvent;
+class QMouseEvent;
+class QWheelEvent;
 class TerminalRenderer;
 class TerminalSession;
 
-// 集成终端渲染入口 item（PR4a，docs/terminal-architecture.md §6/§8）：
+// 集成终端渲染入口 item（PR4a 渲染核心 + PR4b 输入与视觉，
+// docs/terminal-architecture.md §6/§6.4/§8）：
 //   * QQuickRhiItem 子类（GUI 线程，QML_ELEMENT），createRenderer() 给出
 //     TerminalRenderer；几何变化按字形度量折算 cols/rows → session.resize +
 //     setCellPixelSize；session.frameReady → update()。
@@ -25,10 +32,16 @@ class TerminalSession;
 //     消脏，其余时刻绝不触碰。
 //   * 键盘：KeyPress/KeyRelease → mapKey/mapModifiers → session.sendKey
 //     （Qt::Key 是布局相关逻辑键，GhosttyKey 是物理键——映射表覆盖 US 布局
-//     主键位，非常规键位 fallback UNIDENTIFIED + 平台文本兜底）。
-//   * IME：ItemAcceptsInputMethod 已开；inputMethodQuery/Event 只留最小
-//     stub（ImEnabled/ImHints），ImCursorRectangle 候选框跟随 + preedit
-//     overlay 是 PR4b 完整实现（§6.4）。
+//     主键位，非常规键位 fallback UNIDENTIFIED + 平台文本兜底）；macOS
+//     Cmd+C/Cmd+V（其余平台 Ctrl+Shift+C/V）走剪贴板复制/粘贴快捷路径。
+//   * IME（§6.4）：ItemAcceptsInputMethod + ImCursorRectangle 返回光标 cell
+//     相对 item 的矩形（候选框跟随终端光标）；inputMethodEvent 的 commit 串
+//     走键盘同路径，preedit（组合中文本）在光标处 overlay 渲染、不进 vt。
+//   * 鼠标：左键 press/motion/release → session.sendMouse（TUI 跟踪模式
+//     编码）+ session 选区手势（拖拽/双击词/三击行）；滚轮优先 wheel 编码
+//     （跟踪模式），无跟踪落本地滚回。
+//   * 光标闪烁：vt 报 blinking 时 QTimer 500ms 半周期翻转，相位经
+//     frameOptions 进渲染器；击键重置相位（用户在看即常亮）。
 //   * software 后备：QQuickRhiItem 在 QT_QUICK_BACKEND=software 下不工作
 //     （§6.3）——检测到即置 softwareFallback 标记并告警，PR5 落占位 UI。
 class TerminalItem : public QQuickRhiItem
@@ -51,10 +64,20 @@ public:
     // ---- 渲染器协作（synchronize 的 GUI 阻塞期调用）----
     TerminalSession *session() const { return m_session; }
     GlyphAtlas *glyphAtlas() { return &m_atlas; }
-    void consumeFrame(); // markFrameConsumed 转发（TerminalSession 前置声明）
+    // 完整一帧画完：消脏 + 用帧回传同步光标状态（ImCursorRectangle 定位、
+    // 闪烁计时跟随 vt 的 blinking 模式）
+    void consumeFrame(const TerminalFrameData &frame);
+    // 建帧附加状态：preedit overlay + 闪烁相位（synchronize 期调用）
+    TerminalFrameOptions frameOptions() const;
+    // 光标闪烁相位（blinking 光标「亮半周期」为 true）
+    bool cursorBlinkOn() const { return m_cursorBlinkOn; }
 
     // 起 shell（cols/rows 就绪前调用会挂起到首帧网格就位后执行）
     Q_INVOKABLE void start(const QString &shellPath, const QString &cwd = {});
+
+    // IME 查询（QQuickItem 声明为 protected virtual，此处提为 public——
+    // QQuickTextInput 同款先例；headless 测试直调断言 ImCursorRectangle）
+    QVariant inputMethodQuery(Qt::InputMethodQuery query) const override;
 
     // ---- 属性 ----
     int cols() const { return m_cols; }
@@ -83,8 +106,12 @@ protected:
     void geometryChange(const QRectF &newGeometry, const QRectF &oldGeometry) override;
     void keyPressEvent(QKeyEvent *event) override;
     void keyReleaseEvent(QKeyEvent *event) override;
-    // IME 接口预留（PR4b 完整实现，见类注释）
-    QVariant inputMethodQuery(Qt::InputMethodQuery query) const override;
+    void mousePressEvent(QMouseEvent *event) override;
+    void mouseReleaseEvent(QMouseEvent *event) override;
+    void mouseMoveEvent(QMouseEvent *event) override;
+    void hoverMoveEvent(QHoverEvent *event) override;
+    void wheelEvent(QWheelEvent *event) override;
+    // IME（§6.4）：preedit overlay 事件入口（查询接口已提为 public）
     void inputMethodEvent(QInputMethodEvent *event) override;
 
 private:
@@ -92,6 +119,14 @@ private:
     void syncGridSize();      // 几何 × 字形度量 → cols/rows → session resize
     void sendKeyEvent(GhosttyKeyAction action, QKeyEvent *event);
     void checkSoftwareBackend();
+    // item 逻辑坐标 → surface 设备像素（鼠标/滚轮事件的编码坐标系）
+    qreal devicePixelRatio() const;
+    QPointF devicePos(const QPointF &itemPos) const;
+    QSizeF surfacePixelSize() const;
+    QSizeF cellPixelSize() const;
+    // item 逻辑坐标 → viewport 格坐标（越界钳到网格内）
+    QPoint cellAt(const QPointF &itemPos) const;
+    void restartCursorBlink(); // 击键重置闪烁相位（亮起并重新计时）
 
     GlyphAtlas m_atlas;
     TerminalSession *m_session = nullptr; // 子对象：析构由 QObject 层收尸
@@ -104,4 +139,12 @@ private:
     QString m_pendingShellPath;
     QString m_pendingCwd;
     bool m_startRequested = false;
+
+    // ---- PR4b：IME / 光标闪烁 / 滚动累计 ----
+    QString m_preeditText; // 组合中文本（overlay 渲染源，不进 vt）
+    TerminalFrameData::Cursor m_lastCursor; // consumeFrame 从帧快照同步
+    bool m_cursorBlinking = false; // vt 报的 blinking 模式（计时器开关）
+    bool m_cursorBlinkOn = true;   // 当前相位（true = 亮半周期）
+    QTimer *m_blinkTimer = nullptr; // 500ms 半周期翻转
+    qreal m_scrollRemainder = 0.0;  // 滚轮角度余数（trackpad 细粒度累计成整行）
 };
