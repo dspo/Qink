@@ -26,7 +26,7 @@ Item {
             readonly property bool heavy: hosting === "web" || hosting === "web-app"
             // 恢复门控（docs/canvas-persistence.md）：装载恢复的 manual 策略 sheet
             // 先落 RestoreGateSheet，liftGate 解除后 Loader 换真 body；qml 承载
-            // 不挂门（未实现 kind 的占位本身无需真装载）
+            // 不挂门（终端 restore never 本就不恢复；未实现 kind 的占位无需真装载）
             readonly property bool gated: hosting !== "qml" && ShellStore.isGated(frame.sheetId)
             // 恢复种子：描述符 params 注入给 body（web 用 url 起航等）
             readonly property var seed: {
@@ -101,7 +101,9 @@ Item {
                 asynchronous: frame.heavy
                 sourceComponent: frame.gated ? gateC
                     : frame.hosting === "web-app" ? sessionC
-                    : frame.hosting === "web" ? webC : placeholderC
+                    : frame.hosting === "web" ? webC
+                    : frame.hosting === "qml" && frame.handle.kind === "terminal" ? terminalC
+                    : placeholderC
             }
 
             Component {
@@ -125,6 +127,18 @@ Item {
             Component {
                 id: sessionC
                 PiSessionSheet {
+                    sheetId: frame.sheetId
+                    shown: frame.proj.shown
+                    handle: frame.handle
+                    lifecycle: frame.lifecycle
+                }
+            }
+
+            // 集成终端：sheetId 与是否正被显示由宿主注入；cwd/shell 由
+            // TerminalSheet 按 sheetId 查容器与描述符得到（docs/terminal-architecture.md §7.2）
+            Component {
+                id: terminalC
+                TerminalSheet {
                     sheetId: frame.sheetId
                     shown: frame.proj.shown
                     handle: frame.handle

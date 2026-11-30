@@ -14,7 +14,7 @@
 | [sheet-handle-protocol.md](sheet-handle-protocol.md) | 页签标题等表现元数据从哪来，body 怎么上报（属性上报协议） |
 | [sheet-termination-protocol.md](sheet-termination-protocol.md) | sheet 关闭/归档/退出时怎么体面收尾（终止契约与两相 drain） |
 | [canvas-persistence.md](canvas-persistence.md) | 画布布局怎么落盘、重开怎么按 restore 策略还原（持久化协议） |
-| [terminal-architecture.md](terminal-architecture.md) | 集成终端分几层、PTY/VT 仿真/渲染各怎么做、sheet 怎么接（目标状态，未落地） |
+| [terminal-architecture.md](terminal-architecture.md) | 集成终端分几层、PTY/VT 仿真/渲染各怎么做、sheet 怎么接（已落地） |
 
 ## 落地位置
 
@@ -32,6 +32,7 @@
 | 终止契约与编排（SheetLifecycle、drain、确认对话框） | `Steer/SheetLifecycle.qml`、`Steer/ContainerDrain.qml`、`Steer/TerminationDialog.qml`、`Steer/SheetRegistry.qml` |
 | 自检标题夹具（W 组的离线页面） | `src/web/selftest-title/` |
 | 画布布局持久化与恢复（v1 格式、restore 策略） | `src/backend/Workspaces.{h,cpp}`、`Steer/ShellStore.qml`、`Steer/RestoreGateSheet.qml` |
+| 集成终端（PTY / VT 仿真 / GPU 渲染 / sheet 集成） | `src/backend/terminal/`、`Steer/TerminalSheet.qml`、`Steer/SheetHost.qml`、`Steer/SheetRegistry.qml` |
 
 ```sh
 bun test && bun run typecheck && bun run smoke:dist   # 后端

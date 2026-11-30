@@ -146,6 +146,9 @@ public:
     // 按 §4.4 顺序销毁子进程（透传 Pty::terminate；graceMs=0 立即强释）。
     Q_INVOKABLE void terminate(int graceMs);
 
+    // 子进程 pid（透传 Pty；未起时 -1。诊断/自检探针用）
+    qint64 pid() const;
+
     // ---- render-state 暴露（PR4 TerminalItem::synchronize 消费）----
 
     // 当前帧快照句柄（GUI 线程持有，synchronize 同在 GUI 线程所以直读安全；

@@ -283,6 +283,12 @@ Rectangle {
             onTriggered: ShellStore.createContainerWithPage(
                 sidebarRoot.headerPlusAnchorPath, "session")
         }
+        StyledMenuItem {
+            objectName: "newSheetMenu.sidebar.terminal"
+            text: qsTr("终端")
+            onTriggered: ShellStore.createContainerWithPage(
+                sidebarRoot.headerPlusAnchorPath, "terminal")
+        }
     }
 
     // ---- 列表 ----

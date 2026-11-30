@@ -10,7 +10,7 @@
 flowchart LR
     subgraph Bodies["实现侧：各 sheet 的 body"]
         Session["PiSessionSheet（graceful，已落地）"]
-        Future["其余 graceful body（未实现）"]
+        Term["TerminalSheet（graceful，已落地）"]
         Web["WebSheet（immediate，可不实现）"]
     end
     LC["SheetLifecycle：每 sheet 一个<br/>ShellStore 铸、SheetHost 注入"]
@@ -18,7 +18,7 @@ flowchart LR
     Dialog["TerminationDialog：宿主所有<br/>批量渲染 askUser 理由"]
     Fin["消费方：归档 / 摘页签 / 放行退出"]
     Session --> LC
-    Future --> LC
+    Term --> LC
     Web --> LC
     LC --> Drain
     Drain --> Dialog
@@ -77,6 +77,7 @@ flowchart LR
 | kind | termination | graceMs | 裁决与后事 |
 |---|---|---|---|
 | session | `graceful` | 10000 | status 查询裁决（§5.1） |
+| terminal | `graceful` | 5000 | 不查前台作业不问用户：needsTime → `Pty.terminate(graceMs)`，exited 即 done（terminal-architecture.md §7.3） |
 | web / wasm | `immediate` | 0 | 无运行时资源，页签摘除即终点（渲染进程随 body 销毁） |
 | 未登记 kind（qml 承载） | `immediate` | 0 | 兜底 immediate：不认识的内容物不做 graceful 决定 |
 
@@ -100,7 +101,7 @@ flowchart LR
 
 - **busy 让路**：drain 在跑时，新的关闭/归档请求被忽略（不是排队）——一次只有一个终止在跑，避免两套裁决互相踩。退出例外：`prepareQuit` 在 drain busy 时直接放行关窗，不阻塞退出。
 - quit 的对象是**全部常驻 sheet**：活动容器 + 被搁置 LRU 画布的 sheet，按 id 去重。
-- **逐出走捷径**：LRU 逐出时句柄与契约对象即将销毁、且不该打扰用户，所以不走 drain——ShellStore 直接 `PiSessionLink.close(id, 2000)` 优雅释放（宽限内 abort+落定，修掉逐出硬杀打断在途 turn 的老问题）；显式关闭已由 drain 优雅释放过，此处对已关会话是幂等空操作。契约里的 evict 分支（graceFor、sheet 侧不问用户）为将来经编排的逐出预留。
+- **逐出走捷径**：LRU 逐出时句柄与契约对象即将销毁、且不该打扰用户，所以不走 drain——ShellStore 直接按 kind 优雅释放：session `PiSessionLink.close(id, 2000)`（宽限内 abort+落定，修掉逐出硬杀打断在途 turn 的老问题）；terminal `TerminalSheet.terminateSession(2000)`（运行时权威在 body，ShellStore 经 body 注册表触达）。显式关闭已由 drain 优雅释放过，此处对已关会话是幂等空操作。契约里的 evict 分支（graceFor、sheet 侧不问用户）为将来经编排的逐出预留。
 
 ## 7. 空容器自动归档与 unarchive
 
@@ -120,6 +121,8 @@ flowchart LR
 ## 9. 自检
 
 T 组（`STEER_SELFTEST_TERMINATE=1`，`make selftest-all` 的组合 5）：脚本化桩后端按 sheet id 前缀注入行为（`busy-` 在跑、`nostatus-` status 不应答、`neverclose-` close 不应答），覆盖六个用例——空闲会话归档（无询问、registry 置位、桥注销）、在跑会话归档进询问相、继续后优雅关闭并归档、取消后容器原样、unarchive 原布局回来、status 超时按 busy 询问（failure-safe）、close 无应答宽限到点强释后仍归档。
+
+终端的同类覆盖在 TERMINAL_SHEET 组（`STEER_SELFTEST_TERMINAL_SHEET=1`，offscreen，组合 7/8）：入口探针、注册语义、graceful close 闭环、forceHook 兜底（trap 脚本吞 SIGHUP/TERM）、evict 捷径、restore never 滤除——见 terminal-architecture.md §12。
 
 ## 10. 定案记录
 

@@ -17,11 +17,15 @@ selftest:
 # 一条命令跑全部自检组合，任何一种退出码非 0 即失败：
 #   1) 仅桩；2) 桩 + STEER_SELFTEST_QUIT_OPEN=1；3) 脚本化后端驱动真实页面；
 #   4) 桩 + STEER_SELFTEST_RESTORE=1（持久化重启环）；5) 真实后端；
-#   6) 真实后端 + QUIT_OPEN。
+#   6) 真实后端 + QUIT_OPEN；
+#   7) 终端 sheet 集成（STEER_SELFTEST_TERMINAL_SHEET=1，offscreen）；
+#   8) 同 7 且 QT_QUICK_BACKEND=software——software 后备下 session 照常跑、
+#      占位叠显随标记翻转（终端组不落 WebEngine，software 下安全）。
 # T 组（STEER_SELFTEST_QUIT_OPEN=1）开着会话页走正常退出，判据除 PASS/FAIL 外
 # 还包括进程退出码：引擎销毁阶段若崩溃，进程以信号退出（如 139），
 # PASS 行全绿也判失败。后两种组合需要先有 pi-harness/dist/pi-harness。
-# 自检会显示真实的窗口。不想让它弹出来（比如正在用这台机器），前面加
+# 终端两组（7/8）是纯 headless 生命周期组，恒以 offscreen 前缀跑；其余组合
+# 会显示真实的窗口。不想让它弹出来（比如正在用这台机器），前面加
 # QT_QPA_PLATFORM=offscreen：不显示窗口，其余照常。
 # 另有 STEER_SELFTEST_SHOT_DIR=<目录>：在切页签的瞬间抓帧序存进该目录
 # （QQuickWindow::grabWindow 读回渲染帧，offscreen 下也能用），用来目检
@@ -34,6 +38,8 @@ selftest-all:
 	STEER_SELFTEST=1 STEER_SELFTEST_SCRIPTED_HARNESS=1 ./$(APP_BIN)
 	STEER_SELFTEST=1 STEER_SELFTEST_RESTORE=1 ./$(APP_BIN)
 	STEER_SELFTEST=1 STEER_SELFTEST_TERMINATE=1 ./$(APP_BIN)
+	QT_QPA_PLATFORM=offscreen STEER_SELFTEST=1 STEER_SELFTEST_TERMINAL_SHEET=1 ./$(APP_BIN)
+	QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software STEER_SELFTEST=1 STEER_SELFTEST_TERMINAL_SHEET=1 ./$(APP_BIN)
 	STEER_SELFTEST=1 STEER_SELFTEST_REAL_HARNESS=1 ./$(APP_BIN)
 	STEER_SELFTEST=1 STEER_SELFTEST_REAL_HARNESS=1 STEER_SELFTEST_QUIT_OPEN=1 ./$(APP_BIN)
 

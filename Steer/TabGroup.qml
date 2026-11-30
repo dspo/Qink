@@ -284,5 +284,10 @@ Item {
             text: qsTr("对话")
             onTriggered: ShellStore.instantiate("session", groupRoot.node.nid)
         }
+        StyledMenuItem {
+            objectName: "newSheetMenu.tabGroup.terminal"
+            text: qsTr("终端")
+            onTriggered: ShellStore.instantiate("terminal", groupRoot.node.nid)
+        }
     }
 }

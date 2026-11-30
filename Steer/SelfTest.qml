@@ -145,4 +145,48 @@ Item {
         ShellStore.activeContainerId = saved
         return id
     }
+
+    // ---- 终端 sheet 用例（src/selftest.cpp 的 TERMINAL_SHEET 组）----
+
+    // 铸一个无初始页的容器：终端组夹具不落 WebEngine（QT_QUICK_BACKEND=software
+    // 组合下 WebEngineView 不参与，terminal-architecture.md §6.3），只走产品
+    // 路径——Workspaces 铸持久容器、内存行 + 空布局、openContainer 打开
+    function setupTerminalContainer() {
+        var rec = Workspaces.createContainer("", "")
+        if (!rec || rec.error)
+            return ""
+        ShellStore.containersModel.append({
+            id: rec.id, projectId: "", name: "", title: "", cwd: "",
+            branch: "", updatedAt: rec.updatedAt || Date.now(), sheetCount: 0,
+            panelsJson: "[]", layoutActive: 0
+        })
+        var l = Object.assign({}, ShellStore.layouts)
+        l[rec.id] = { zoom: "", root: null, sheets: {} }
+        ShellStore.layouts = l
+        ShellStore.openContainer(rec.id)
+        return rec.id
+    }
+
+    // 经入口同款路径（instantiate）实例化终端，返回新 sheet id；shell 非空时
+    // 作描述符 params.shell 种子（body 创建时读取——夹具注 trap 脚本用）
+    function setupTerminal(shell) {
+        var params = shell ? { shell: String(shell) } : {}
+        return ShellStore.instantiate("terminal", ShellStore.activeNodeNid, params)
+    }
+
+    // kind 注册元数据探针（hosting/restore/termination/graceMs 断言）
+    function sheetSpecJson(kind) { return JSON.stringify(SheetRegistry.spec(kind)) }
+
+    // 终止契约义务探针：forceHook 是否已登记（graceful kind 必须登记）
+    function terminalForceHooked(sheetId) {
+        var lc = ShellStore.lifecycleFor(sheetId)
+        return lc && lc.forceHook !== null && lc.forceHook !== undefined
+    }
+
+    function hasOpenSheet(id) {
+        for (var i = 0; i < ShellStore.openSheetsModel.count; i++)
+            if (ShellStore.openSheetsModel.get(i).sheetId === id)
+                return true
+        return false
+    }
 }

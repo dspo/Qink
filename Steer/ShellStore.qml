@@ -76,8 +76,25 @@ QtObject {
 
     readonly property var kindSpecs: ({
         web: { base: qsTr("Web 浏览器"), glyph: "globe" },
-        session: { base: qsTr("对话"), glyph: "chat" }
+        session: { base: qsTr("对话"), glyph: "chat" },
+        terminal: { base: qsTr("终端"), glyph: "terminal" }
     })
+
+    // 终端 body 注册表（id → TerminalSheet）：终端运行时权威在 body 内的
+    // TerminalItem（session kind 的对应物是 C++ 侧 PiSessionLink），LRU 逐出
+    // 捷径按此触达优雅释放（docs/terminal-architecture.md §7.4——逐出即终点，
+    // 没有后台保活语义）。body 常驻层注册、随 body 销毁注销
+    property var terminalBodies: ({})
+    function registerTerminalBody(id, body) {
+        terminalBodies = Object.assign({}, terminalBodies, {[id]: body})
+    }
+    function unregisterTerminalBody(id) {
+        if (terminalBodies[id] === undefined)
+            return
+        var m = Object.assign({}, terminalBodies)
+        delete m[id]
+        terminalBodies = m
+    }
 
     // ---- nid / 树工具 ----
     function newNid() {
@@ -312,8 +329,9 @@ QtObject {
     }
 
     // 新建 sheet 的描述符登记（描述符表 ≡ 树可达的创建侧半边；摘除侧由
-    // persistContainer 按树可达收集 GC，无需簿记）
-    function addSheetDescriptor(cid, id, kind, title) {
+    // persistContainer 按树可达收集 GC，无需簿记）。params 是持久化还原合同
+    // 的种子（web 的 url、终端的 shell 覆盖等，形状归各 kind 自释义）
+    function addSheetDescriptor(cid, id, kind, title, params) {
         var l = Object.assign({}, layouts)
         var entry = l[cid] || { zoom: "", root: null, sheets: {} }
         var sheets = Object.assign({}, entry.sheets || {})
@@ -321,7 +339,7 @@ QtObject {
             kind: kind,
             restore: SheetRegistry.spec(kind).restore,
             titleCache: title,
-            params: {}
+            params: params || {}
         }
         entry = Object.assign({}, entry, { sheets: sheets })
         l[cid] = entry
@@ -819,10 +837,15 @@ QtObject {
         while (i < openSheetsModel.count) {
             var cur = openSheetsModel.get(i).sheetId
             if (uniq.indexOf(cur) < 0) {
-                // 会话 sheet 被逐出（显式关闭已由 drain 优雅释放，此处幂等空操作）：
-                // 优雅释放而非硬杀——宽限内 abort+落定，修掉逐出打断在途 turn
-                if (handleFor(cur).kind === "session")
+                // 逐出走捷径（不经 drain：无用户交互、契约对象即将销毁）——
+                // session：优雅 close 修掉逐出打断在途 turn 的老问题（显式关闭
+                // 已由 drain 优雅释放过，此处幂等空操作）；
+                // terminal：terminate(2000) 同款优雅释放（逐出即终点，§7.4）
+                var evictKind = handleFor(cur).kind
+                if (evictKind === "session")
                     PiSessionLink.close(String(cur).substring("session:".length), 2000)
+                else if (evictKind === "terminal" && terminalBodies[cur] !== undefined)
+                    terminalBodies[cur].terminateSession(2000)
                 openSheetsModel.remove(i)
                 // body 卸载后销毁句柄：同一生命周期终点（docs/sheet-handle-protocol.md §3）
                 var gone = sheetHandles[cur]
@@ -995,15 +1018,17 @@ QtObject {
         return n
     }
 
-    // 页面实例化：kind → 新 sheet 追加到目标 tabs 节点并显示（每次按下都新建实例）
-    function instantiate(kind, nodeNid) {
+    // 页面实例化：kind → 新 sheet 追加到目标 tabs 节点并显示（每次按下都新建
+    // 实例）。extraParams 作描述符 params 种子（终端的 shell 覆盖等）；返回新
+    // sheet id（菜单与自检的探针落点）
+    function instantiate(kind, nodeNid, extraParams) {
         var cid = activeContainerId
         var spec = kindSpecs[kind] || { base: kind, glyph: "file" }
         var id = castSheetId(kind, cid)
         var n = kindCountInContainer(kind, cid)
         var title = qsTr("%1 %2").arg(spec.base, String(n + 1))
         ensureSheet(id, kind, title, spec.glyph, cid)
-        addSheetDescriptor(cid, id, kind, title)
+        addSheetDescriptor(cid, id, kind, title, extraParams || {})
 
         if (!nodeNid || !nodeByNid(nodeNid)) {
             // 无目标节点（空容器）：新 sheet 成为根
@@ -1018,6 +1043,7 @@ QtObject {
         }
         updateCounts()
         flushPersist()   // 实例化是明确意图：立即落盘
+        return id
     }
 
     // 外壳通道（Q37）的落点：在活动容器的活动组新开一个浏览器页并装载 url。

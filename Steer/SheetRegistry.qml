@@ -12,7 +12,7 @@ import QtQuick
 // 描述符里的实例字段初值取自这里：
 //  - "auto"  ：容器装载即后台重建 body（session——会话 id 是持久身份）
 //  - "manual"：恢复为占位（RestoreGateSheet），用户手动重新打开或关闭（web）
-//  - "never" ：保存投影时滤除，不恢复（未来的集成终端）
+//  - "never" ：保存投影时滤除，不恢复（集成终端——PTY 进程状态不可序列化）
 // 未登记 kind 的兜底是 qml + manual：不认识的内容物不做 auto 决定。
 // termination：终止契约（docs/sheet-termination-protocol.md）的 kind 注册元数据：
 //  - "immediate"：无运行时资源，可不实现终止处理器，宿主按 ready 立即拆除
@@ -27,6 +27,10 @@ QtObject {
             return { kind: kind, hosting: "web", restore: "manual", termination: "immediate", graceMs: 0 }
         case "session":
             return { kind: kind, hosting: "web-app", restore: "auto", termination: "graceful", graceMs: 10000 }
+        case "terminal":
+            // 集成终端：qml 承载（TerminalSheet body），PTY 进程状态不可序列化
+            // 故 restore never；持有在跑子进程故 graceful（docs/terminal-architecture.md §7）
+            return { kind: kind, hosting: "qml", restore: "never", termination: "graceful", graceMs: 5000 }
         default:
             return { kind: kind, hosting: "qml", restore: "manual", termination: "immediate", graceMs: 0 }
         }

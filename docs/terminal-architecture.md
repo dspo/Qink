@@ -239,7 +239,7 @@ ResumeThread(pi.hThread)
 ### 6.3 已知边界
 
 - **QRhi 家族是「有限兼容保证」API**：需链接 `Qt6::GuiPrivate`，无跨版本源码/二进制兼容承诺【文档】。缓解：渲染器隔离在 terminal 子目录单模块、锁定 Qt minor 升级节奏。这是 Qt 6 自定义渲染的既定现实，不是本方案独有缺陷。
-- **软件渲染后备下 QQuickRhiItem 不工作**（`QT_QUICK_BACKEND=software`）【文档】。决策：检测到时 body 落 PlaceholderSheet 并明示「终端需要 GPU 渲染」，不做 QPainter 软绘后备（双渲染器维护成本不值）。
+- **软件渲染后备下 QQuickRhiItem 不工作**（`QT_QUICK_BACKEND=software`）【文档】。落地：TerminalSheet 检测到 software 后备（rendererInterface 报 Software——`QQuickWindow::graphicsApi()` 静态预判不把 scene graph 后端算进去，不能用作判据）即叠占位提示「终端需要 GPU 渲染」，但 session 照常跑（lifecycle/自检不依赖渲染）；不做 QPainter 软绘后备（双渲染器维护成本不值）。
 - kitty graphics 图片协议：vt 层会解析，**v1 渲染器不画图片**（占位或忽略），v2 再接。
 
 ### 6.4 输入法（IME）与焦点接线
@@ -321,20 +321,20 @@ v2 再加「前台作业在跑 → askUser」：Unix 可 `tcgetpgrp(master)` 判
 | Zig 工具链进 CI | 一次性成本 | 签名 tarball + 离线 deps，产物 vendored |
 | shaping 正确性（字素簇/宽字符） | 自研厚度 | PR4 夹具：录制字节流 + 期望格子断言 |
 
-## 11. 分阶段落地（每阶段独立 worktree + PR）
+## 11. 分阶段落地（每阶段独立 worktree + PR，已全部合入）
 
 | PR | 内容 | 验收 |
 |---|---|---|
 | 1 | vendored libghostty-vt + CMake 接线 + LICENSE 文本 | 三平台 configure/build 过；smoke 打印 headers/library 版本一致 |
-| 2 | Pty 层（posix_spawn + ConPTY + Job Object + 销毁顺序） | macOS ctty/SIGINT 已 spike 验，固化回归；Linux 实机 + ConPTY 销毁 spike；loopback 单测（echo/resize/terminate）；P 组 |
-| 3 | TerminalSession vt 接线（GUI 线程仿真 + 队列投递 + OSC） | 录制字节流确定性单测；profiling 报告 |
-| 4 | GlyphAtlas + TerminalRenderer + TerminalItem | 视觉自检：ASCII/CJK/emoji/选区/光标/滚动；满屏滚动帧时间达标 |
-| 5 | Sheet 集成（registry/host/lifecycle/入口）+ 文档入册 | T 组扩展 terminal 用例；`make lint && make selftest-all` 绿 |
+| 2 | Pty 层（posix_spawn + ConPTY + Job Object + 销毁顺序） | macOS ctty/SIGINT 已 spike 验，固化回归；Linux 实机 + ConPTY 销毁 spike；loopback 单测（echo/resize/terminate）；pty_test |
+| 3 | TerminalSession vt 接线（GUI 线程仿真 + 队列投递 + OSC） | 录制字节流确定性单测（session_test）；profiling 报告 |
+| 4 | GlyphAtlas + TerminalRenderer + TerminalItem | 视觉自检（render_test 像素断言）：ASCII/CJK/emoji/选区/光标/滚动；输入与 IME 在 PR4b |
+| 5 | Sheet 集成（registry/host/lifecycle/入口）+ 文档入册 | TERMINAL_SHEET 组（注册/lifecycle/入口/持久化/software 后备）；`make lint && make selftest-all` 绿 |
 
 ## 12. 自检与目视验收
 
-- **单测**：vt 字节流夹具（确定性，不依赖真实 shell）；Pty loopback（`/bin/sh -c` / `cmd /c`）；ctty 绑定 + SIGINT 投递回归（macOS spike 已验，PR2 固化）。
-- **自检新组**（`STEER_SELFTEST_TERMINAL=1`，并入 `make selftest-all`）：开终端 sheet → 跑 `echo` → 经调试钩子断言 render-state 格子内容 → resize → close 走 drain → forceHook 兜底。
+- **单测**：vt 字节流夹具（确定性，不依赖真实 shell，session_test）；Pty loopback（`/bin/sh -c` / `cmd /c`，pty_test）；ctty 绑定 + SIGINT 投递回归（macOS spike 已验，PR2 固化）；渲染像素断言走自建 QRhi 离屏帧读回（render_test 路径 A，窗口链路径 B）。
+- **自检新组**（`STEER_SELFTEST_TERMINAL_SHEET=1`，并入 `make selftest-all`，offscreen）：聚焦注册/lifecycle/入口/持久化语义——三处入口 objectName 探针、经入口 instantiate 断言 kind/hosting/restore/forceHook、graceful close 走 drain（needsTime → proceed → terminate → exited → done → 摘页签 → 自动归档）、forceHook 兜底（trap 脚本吞 SIGHUP/TERM，宽限到点强释 + SIGKILL 清场）、evict 捷径优雅释放（LRU 挤出后 pid 断言无残留）、restore never 投影滤除（落盘文件无 terminal 描述符）；Makefile 另以 `QT_QUICK_BACKEND=software` 重跑本组（software 后备下 session 照常跑、占位叠显）。格子内容的像素验证归 render_test/session_test，不在本组。
 - **目视验收**（PR4/5 交付时附）：`make dev` → 侧栏项目「+」→ 终端；验收点：vim/htop 全功能、中文退格不半个字、拖拽 resize 不闪、关页签不残留进程（`ps` 验证）、切容器回来会话还在。
 
 ## 13. 定案记录

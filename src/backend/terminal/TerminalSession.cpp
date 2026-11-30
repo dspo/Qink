@@ -611,6 +611,11 @@ void TerminalSession::terminate(int graceMs)
     m_pty->terminate(graceMs);
 }
 
+qint64 TerminalSession::pid() const
+{
+    return m_pty ? m_pty->pid() : -1;
+}
+
 QString TerminalSession::title() const
 {
     GhosttyString s = {};

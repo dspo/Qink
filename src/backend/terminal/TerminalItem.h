@@ -43,7 +43,8 @@ class TerminalSession;
 //   * 光标闪烁：vt 报 blinking 时 QTimer 500ms 半周期翻转，相位经
 //     frameOptions 进渲染器；击键重置相位（用户在看即常亮）。
 //   * software 后备：QQuickRhiItem 在 QT_QUICK_BACKEND=software 下不工作
-//     （§6.3）——检测到即置 softwareFallback 标记并告警，PR5 落占位 UI。
+//     （§6.3）——检测到即置 softwareFallback 标记并告警；占位 UI 在
+//     TerminalSheet 叠显（session 照常跑，lifecycle 不依赖渲染）。
 class TerminalItem : public QQuickRhiItem
 {
     Q_OBJECT
@@ -75,6 +76,13 @@ public:
     // 起 shell（cols/rows 就绪前调用会挂起到首帧网格就位后执行）
     Q_INVOKABLE void start(const QString &shellPath, const QString &cwd = {});
 
+    // ---- sheet 集成接线（TerminalSheet 消费，PR5）----
+    // 按 §4.4 销毁子进程（透传 session → Pty；graceMs=0 立即强释，契约的
+    // forceHook 语义）。终止契约的编排见 Steer/TerminalSheet.qml
+    Q_INVOKABLE void terminate(int graceMs);
+    // 子进程 pid（诊断/自检：evict 优雅释放断言的锚；未起时 -1）
+    Q_INVOKABLE qint64 pid() const;
+
     // IME 查询（QQuickItem 声明为 protected virtual，此处提为 public——
     // QQuickTextInput 同款先例；headless 测试直调断言 ImCursorRectangle）
     QVariant inputMethodQuery(Qt::InputMethodQuery query) const override;
@@ -100,6 +108,10 @@ signals:
     void fontSizeChanged();
     void titleChanged();
     void softwareFallbackChanged();
+    // session 信号透传（QML 消费）：started 供 body 取 pid 探针 / 自检等起跑；
+    // exited 是终止契约 done() 的前置（proceed → terminate → exited → done）
+    void started();
+    void exited(int code);
 
 protected:
     QQuickRhiItemRenderer *createRenderer() override;

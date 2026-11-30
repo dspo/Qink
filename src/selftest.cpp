@@ -19,8 +19,10 @@
 #include <QQmlApplicationEngine>
 #include <QQuickItem>
 #include <QQuickWindow>
+#include <QSGRendererInterface>
 #include <QStandardPaths>
 #include <QMouseEvent>
+#include <QPointer>
 #include <QSet>
 #include <QEventLoop>
 #include <QTimer>
@@ -29,7 +31,13 @@
 #include <QJsonArray>
 #include <QDebug>
 
+#include <cerrno>
 #include <functional>
+
+#if defined(Q_OS_UNIX)
+#include <signal.h>
+#include <sys/types.h>
+#endif
 
 #include "PiSessionBridge.h"
 #include "PiSessionLink.h"
@@ -230,6 +238,65 @@ static bool waitTabsSettled(QQuickWindow *window, int expectedCount, int timeout
 static QJsonObject layout(QQuickItem *selfTest)
 {
     return QJsonDocument::fromJson(call(selfTest, "layoutJson").toString().toUtf8()).object();
+}
+
+// ---- TERMINAL_SHEET 组辅助 ----
+
+// 递归找 objectName：QObject 孩子链（Menu/条目等 Popup 系的归属）与
+// childItems 视觉树（Repeater 委托只有视觉父子、QObject 父为空）都走——
+// 两棵树都覆盖才不漏。条目内联声明，菜单未打开时也已构造
+static QObject *findNamedObject(QObject *root, const QString &name)
+{
+    if (root->objectName() == name)
+        return root;
+    const auto children = root->children();
+    for (QObject *child : children) {
+        if (QObject *hit = findNamedObject(child, name))
+            return hit;
+    }
+    if (QQuickItem *item = qobject_cast<QQuickItem *>(root)) {
+        const auto items = item->childItems();
+        for (QQuickItem *child : items) {
+            if (QObject *hit = findNamedObject(child, name))
+                return hit;
+        }
+    }
+    return nullptr;
+}
+
+// 在常驻 body 层按 objectName + handle.sheetId 精确定位某 sheet 的 body
+// （W 组同款：常驻层可能有前序容器的同名 body，找到第一个不算数）
+static QQuickItem *findSheetBody(QQuickWindow *window, const QString &name,
+                                 const QString &sheetId)
+{
+    QQuickItem *found = nullptr;
+    std::function<void(QQuickItem *)> collect = [&](QQuickItem *item) {
+        if (found)
+            return;
+        if (item->objectName() == name) {
+            const QObject *h = item->property("handle").value<QObject *>();
+            if (h && h->property("sheetId").toString() == sheetId)
+                found = item;
+        }
+        for (QQuickItem *child : item->childItems())
+            collect(child);
+    };
+    collect(window->contentItem());
+    return found;
+}
+
+// 子进程已退出（收尸完成）：evict/close 的「无残留进程」断言。Windows 不做
+// 存活断言（句柄语义不同，pty_test 覆盖），恒真放行
+static bool processGone(qint64 pid)
+{
+#if defined(Q_OS_UNIX)
+    if (pid <= 0)
+        return true;
+    return ::kill(static_cast<pid_t>(pid), 0) != 0 && errno == ESRCH;
+#else
+    Q_UNUSED(pid)
+    return true;
+#endif
 }
 
 static QJsonObject layoutBefore(const QString &json)
@@ -660,6 +727,169 @@ int run(QQmlApplicationEngine *engine)
             waitUntil([&] { return !link->running(); }, 3000);
         }
         QDir(stateRoot).removeRecursively();
+        qDebug().noquote() << (s_failures == 0 ? "SELFTEST OK" : "SELFTEST FAILED");
+        return s_failures == 0 ? 0 : 1;
+    }
+
+    // ---- TERMINAL_SHEET. 终端 sheet 集成（STEER_SELFTEST_TERMINAL_SHEET=1）：
+    // 入口三处探针、注册语义（qml 承载 / restore never / graceful(5000)）、
+    // graceful 终止闭环（drain → needsTime → proceed → terminate → exited →
+    // done → 摘页签）、forceHook 强释兜底（trap 脚本吞 SIGHUP/TERM 模拟
+    // terminate 不应答）、evict 捷径优雅释放、restore never 投影滤除。
+    // 像素不在自检（render_test 已覆盖）；Makefile 另以 QT_QUICK_BACKEND=
+    // software 重跑本组，验证 software 后备下 session 照常跑、占位随标记叠显。
+    // 本组不触 Pi 后端（夹具容器不带 WebEngine 页），早于基础场景返回
+    if (qEnvironmentVariableIsSet("STEER_SELFTEST_TERMINAL_SHEET")) {
+        const bool softwareExpected = window->rendererInterface()->graphicsApi()
+            == QSGRendererInterface::GraphicsApi::Software;
+        auto bodyOf = [&](const QString &id) {
+            return findSheetBody(window, QStringLiteral("terminalSheet"), id);
+        };
+
+        // TS0. 夹具：无初始页容器（终端组不落 WebEngine）
+        const QString cid = call(selfTest, "setupTerminalContainer").toString();
+        check(!cid.isEmpty(), "TERMINAL 夹具：无初始页容器铸好");
+
+        // TS1. 入口探针（objectName 以 newSheetMenu 开头，逐个查）
+        check(findNamedObject(window, QStringLiteral("newSheetMenu.sidebar.terminal")) != nullptr,
+              "入口：侧栏项目「+」菜单有「终端」项");
+        check(findNamedObject(window, QStringLiteral("newSheetMenu.emptyState.terminal")) != nullptr,
+              "入口：空容器页有「新建终端」按钮");
+
+        // TS2. 经入口同款路径实例化：注册语义
+        const QString termId = call(selfTest, "setupTerminal", QVariant(), {}, 1).toString();
+        check(call(selfTest, "sheetKind", termId, {}, 1).toString() == QLatin1String("terminal"),
+              "注册：kind terminal 登记（handle）");
+        const QJsonObject spec = QJsonDocument::fromJson(
+            call(selfTest, "sheetSpecJson", QStringLiteral("terminal"), {}, 1)
+                .toString().toUtf8()).object();
+        check(spec["hosting"].toString() == QLatin1String("qml")
+                  && spec["restore"].toString() == QLatin1String("never")
+                  && spec["termination"].toString() == QLatin1String("graceful")
+                  && spec["graceMs"].toInt() == 5000,
+              "注册：qml 承载 / restore never / graceful(5000)");
+        check(call(selfTest, "hasOpenSheet", termId, {}, 1).toBool(),
+              "注册：常驻层登记（openSheetsModel）");
+        check(call(selfTest, "terminalForceHooked", termId, {}, 1).toBool(),
+              "契约：forceHook 已登记（graceful 义务）");
+        check(findNamedObject(window, QStringLiteral("newSheetMenu.tabGroup.terminal")) != nullptr,
+              "入口：页签组「+」菜单有「终端」项（tabs 节点就位后可达）");
+
+        // TS3. body 就位 + session 起跑（software 后备下照常跑——lifecycle
+        // 不依赖渲染）
+        QPointer<QQuickItem> body = bodyOf(termId);
+        const bool bodyReady = body
+            || waitUntil([&] { body = bodyOf(termId); return body != nullptr; });
+        check(bodyReady && body, "body 就位（terminalSheet）");
+        const bool startedOk = body && waitUntil([&] {
+            return body->property("sessionStarted").toBool();
+        }, 10000);
+        check(startedOk, "session 起跑（software 后备下照常）");
+        const qint64 pid = body ? body->property("sessionPid").toLongLong() : -1;
+        check(pid > 0, "子进程可探（pid 锚定）");
+
+        // software 后备：占位层随 softwareFallback 翻转。GPU 后端（offscreen
+        // 默认 RHI）恒隐；QT_QUICK_BACKEND=software 组合下真叠显
+        QQuickItem *overlay = body ? findItem(body.data(), QStringLiteral("terminalSoftwareFallback"))
+                                   : nullptr;
+        check(overlay != nullptr, "software 后备：占位层就位");
+        if (softwareExpected) {
+            const bool shown = overlay && waitUntil([&] { return overlay->isVisible(); }, 5000);
+            check(shown, "software 后备：占位叠显（「终端需要 GPU 渲染」，session 仍跑）");
+        } else {
+            check(overlay && !overlay->isVisible(), "GPU 后端：占位不显示");
+        }
+
+        // TS4. restore never：保存投影滤除——落盘文件树折叠、描述符表无 terminal
+        pump(120);   // instantiate 已 flushPersist 立即落盘，让写盘事件落定
+        const QJsonObject persisted = QJsonDocument::fromJson(
+            call(selfTest, "persistedLayoutJson", cid, {}, 1).toString().toUtf8()).object();
+        check(persisted["v"].toInt() == 1
+                  && !persisted["sheets"].toObject().contains(termId)
+                  && persisted["root"].isNull(),
+              "restore never：落盘投影滤除 terminal（树折叠为空、无描述符）");
+
+        // TS5. graceful close：closeTab 走 drain → needsTime → proceed(5000) →
+        // terminate → exited → done → 摘页签；末页签关闭随后自动归档
+        call(selfTest, "closeOnlySheet");
+        const bool exitedSeen = waitUntil([&] {
+            return !body || body->property("sessionExited").toBool();
+        }, 10000);
+        check(exitedSeen, "close：terminate 后 exited 上报（done 的前置）");
+        const bool tabGone = waitUntil([&] {
+            return !call(selfTest, "hasOpenSheet", termId, {}, 1).toBool();
+        }, 8000);
+        check(tabGone, "close：drain 完成、常驻层摘除");
+        check(processGone(pid), "close：子进程退出（SIGHUP 优雅路径，无残留）");
+        check(call(selfTest, "isArchived", cid, {}, 1).toBool(),
+              "close：末页签关闭触发自动归档（容器可逆归档）");
+
+        // TS6. forceHook 兜底：trap 脚本吞 SIGHUP/TERM（terminate 不应答），
+        // 宽限到点宿主调 forceHook → terminate(0) 两级 0ms 升级 = 组 SIGKILL
+        const QString trapPath = QDir::tempPath()
+            + QStringLiteral("/steer-selftest-stubborn-shell-%1.sh")
+                  .arg(QCoreApplication::applicationPid());
+        {
+            QFile trap(trapPath);
+            if (trap.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+                trap.write("#!/bin/sh\n"
+                           "trap '' HUP TERM INT QUIT\n"
+                           "while :; do sleep 3600; done\n");
+                trap.setPermissions(QFile::ReadOwner | QFile::WriteOwner
+                                    | QFile::ExeOwner | QFile::ExeGroup
+                                    | QFile::ExeOther);
+            }
+        }
+        const QString cid2 = call(selfTest, "setupTerminalContainer").toString();
+        const QString stubId = call(selfTest, "setupTerminal", trapPath, {}, 1).toString();
+        QPointer<QQuickItem> stubBody;
+        const bool stubReady = waitUntil([&] {
+            stubBody = bodyOf(stubId);
+            return stubBody != nullptr;
+        })
+            && waitUntil([&] { return stubBody && stubBody->property("sessionStarted").toBool(); },
+                         10000);
+        check(stubReady, "forceHook 夹具：trap shell 起跑（吞 SIGHUP/TERM）");
+        const qint64 stubPid = stubBody ? stubBody->property("sessionPid").toLongLong() : -1;
+        call(selfTest, "archiveContainer", cid2, {}, 1);
+        // 终端无 askUser：declare 同步 needsTime → cleanup proceed(5000)，
+        // 5s 宽限到点 forceHook 强释 → settled → 归档
+        const bool forced = waitUntil([&] {
+            return call(selfTest, "drainPhase").toString() == QLatin1String("idle")
+                && call(selfTest, "isArchived", cid2, {}, 1).toBool()
+                && !call(selfTest, "hasOpenSheet", stubId, {}, 1).toBool();
+        }, 15000);
+        check(forced, "forceHook：terminate 不应答宽限到点强释、归档完成");
+        check(waitUntil([&] { return processGone(stubPid); }, 8000),
+              "forceHook：强释后子进程清场（SIGKILL，无残留）");
+        QFile::remove(trapPath);
+
+        // TS7. evict 捷径：LRU 逐出不走 drain，ShellStore 直呼
+        // terminateSession(2000)（同 session 的 PiSessionLink.close 捷径）——
+        // 常驻 body 摘除、子进程无残留。再开 5 个容器把它挤出 parkedOrder（容量 4）
+        const QString cid3 = call(selfTest, "setupTerminalContainer").toString();
+        const QString evictId = call(selfTest, "setupTerminal", QVariant(), {}, 1).toString();
+        QPointer<QQuickItem> evictBody;
+        const bool evictReady = waitUntil([&] {
+            evictBody = bodyOf(evictId);
+            return evictBody != nullptr;
+        })
+            && waitUntil([&] { return evictBody && evictBody->property("sessionStarted").toBool(); },
+                         10000);
+        check(evictReady, "evict 夹具：终端起跑");
+        const qint64 evictPid = evictBody ? evictBody->property("sessionPid").toLongLong() : -1;
+        for (int i = 0; i < 5; i++)
+            call(selfTest, "setupTerminalContainer");
+        check(waitUntil([&] { return !call(selfTest, "hasOpenSheet", evictId, {}, 1).toBool(); },
+                        10000),
+              "evict：LRU 逐出、常驻 body 摘除");
+        check(waitUntil([&] { return evictBody.isNull(); }, 5000),
+              "evict：body 销毁（句柄/契约同终点）");
+        check(waitUntil([&] { return processGone(evictPid); }, 8000),
+              "evict：捷径 terminate(2000) 优雅释放（无残留进程）");
+        Q_UNUSED(cid3)
+
+        QDir(qEnvironmentVariable("STEER_STATE_ROOT")).removeRecursively();
         qDebug().noquote() << (s_failures == 0 ? "SELFTEST OK" : "SELFTEST FAILED");
         return s_failures == 0 ? 0 : 1;
     }

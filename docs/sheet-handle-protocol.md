@@ -10,7 +10,7 @@
 flowchart LR
     subgraph Writers["写侧：各 sheet 的 body"]
         Web["WebSheet（title 标签）"]
-        Term["TerminalSheet（cwd / OSC 序列，未实现）"]
+        Term["TerminalSheet（cwd / OSC 序列）"]
         Session["PiSessionSheet（标题权威条目 → reportTitle）"]
         Qml["QML 原生 body（Binding / onXChanged）"]
     end
@@ -60,7 +60,7 @@ body 与 handle 同以 `openSheetsModel` 移除为生命周期终点，同一触
 | web 浏览器 | 页面的 title 标签（`WebEngineView.title`，【文档】read-only，反映 `<title>` 内容） | `onTitleChanged` 赋值 | 空则维持上一值 | 已落地（示范） |
 | web 承载的编辑器/应用（Monaco 等） | body 自己的文档模型（页面的 `<title>` 常是无意义固定串） | 属性变化赋值 | 文件名 → 初值 | 未实现 |
 | 对话（session） | harness 标题权威（`zu.session_title` 条目：first_input 截断 / generated sidecar / custom 改名），原生 sessionName 镜像 | 页面 store 投影 → 桥 `reportTitle` → `onTitleChanged` 赋值 | 初值（「对话 N」）；空/坏标题不覆盖真值 | 已落地 |
-| 集成终端 | host 侧 cwd、job 表，或进程内的 OSC 序列 | PTY 事件赋值 | cwd → 初值 | 未实现 |
+| 集成终端 | host 侧 cwd、job 表，或进程内的 OSC 序列 | PTY 事件赋值 | cwd → 初值 | 已落地（OSC 0/2 → handle.title，空值维持上一值） |
 | QML 原生 | body 自己派生 | `Binding { target: handle }` 或 `onXChanged` | 初值 | 未实现 |
 | 占位 sheet（未实现 kind） | 无 | 不上报 | 静态初值 | 已落地 |
 

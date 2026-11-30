@@ -328,5 +328,13 @@ Item {
             label: qsTr("新建对话")
             onActivated: ShellStore.instantiate("session", ShellStore.activeNodeNid)
         }
+        ActionButton {
+            // 空容器页的「新建终端」；自检按这个名字查入口有没有漏
+            objectName: "newSheetMenu.emptyState.terminal"
+            visible: ShellStore.activeContainerId !== ""
+            anchors.horizontalCenter: parent.horizontalCenter
+            label: qsTr("新建终端")
+            onActivated: ShellStore.instantiate("terminal", ShellStore.activeNodeNid)
+        }
     }
 }

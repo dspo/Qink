@@ -160,6 +160,9 @@ TerminalItem::TerminalItem(QQuickItem *parent)
     setAcceptHoverEvents(true);
 
     m_session = new TerminalSession(this);
+    // sheet 终止契约与自检探针的透传通道（exited 是 done() 的前置）
+    connect(m_session, &TerminalSession::started, this, &TerminalItem::started);
+    connect(m_session, &TerminalSession::exited, this, &TerminalItem::exited);
     connect(m_session, &TerminalSession::titleChanged, this, [this](const QString &title) {
         if (m_title == title)
             return;
@@ -250,6 +253,17 @@ void TerminalItem::start(const QString &shellPath, const QString &cwd)
     syncGridSize(); // 网格已就绪则立即起，否则挂起到首帧网格就位
 }
 
+void TerminalItem::terminate(int graceMs)
+{
+    if (m_session)
+        m_session->terminate(graceMs);
+}
+
+qint64 TerminalItem::pid() const
+{
+    return m_session ? m_session->pid() : -1;
+}
+
 void TerminalItem::applyFontMetrics()
 {
     QFont font = QFontDatabase::systemFont(QFontDatabase::FixedFont);
@@ -304,11 +318,16 @@ void TerminalItem::checkSoftwareBackend()
 {
     if (!window())
         return;
-    // QQuickRhiItem 在 software 后备下不工作（§6.3）：标记 + 告警，
-    // 占位 UI 由 PR5 的 Sheet 集成落
-    const bool software = window()->graphicsApi() == QSGRendererInterface::GraphicsApi::Software;
+    // QQuickRhiItem 在 software 后备下不工作（§6.3）：标记 + 告警，占位在
+    // TerminalSheet 叠显（session 照常跑）。权威查询是 rendererInterface——
+    // QQuickWindow::graphicsApi() 是静态预判，文档明言「不把 scene graph
+    // 后端算进去」：QT_QUICK_BACKEND=software 下它仍报 Metal，靠它检测会把
+    // software 后备误判成可用（PR5 自检实锤；SG 未初始化时 rendererInterface
+    // 报 Unknown，初检保守落 false，sceneGraphInitialized 回调重判）
+    const bool software = window()->rendererInterface()->graphicsApi()
+        == QSGRendererInterface::GraphicsApi::Software;
     if (software)
-        qWarning() << "TerminalItem: software 渲染后备，集成终端无法渲染（PR5 落占位）";
+        qWarning() << "TerminalItem: software 渲染后备，集成终端无法渲染（占位叠显）";
     if (software == m_softwareFallback)
         return;
     m_softwareFallback = software;

@@ -118,6 +118,9 @@ qt_add_qml_module(Steer
         Steer/WebSheet.qml
         Steer/PiSessionProfile.qml
         Steer/PiSessionSheet.qml
+        # 集成终端 sheet body（PR5）：TerminalItem + handle/lifecycle 接线 +
+        # software 后备占位（docs/terminal-architecture.md §7）
+        Steer/TerminalSheet.qml
         Steer/ProjectDialog.qml
         Steer/PlaceholderSheet.qml
         Steer/RestoreGateSheet.qml
