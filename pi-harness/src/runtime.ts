@@ -26,6 +26,7 @@ import {
   type AgentSessionEvent,
   type AgentSessionServices,
   type ExtensionUIContext,
+  type InlineExtension,
   type InputSource,
   type JsonAgentSessionEvent,
   type RpcCommand,
@@ -35,7 +36,9 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { hostExtensionsFirst } from "./host-extensions";
 import type { SessionRuntime } from "./mux";
+import { OFFICIAL_BUILTIN_EXTENSIONS } from "./official";
 import { resolveProjectTrust } from "./trust";
 
 /** 应答里 disposition 的取值：SDK 类型契约有定义，但没从根入口导出，这里照抄字面量 */
@@ -57,6 +60,14 @@ export interface PiRuntimeOptions {
   agentDir?: string;
   /** 显式给定信任时不做判定（测试用）；默认走判定流程，需要询问而无通道时按未信任 */
   trusted?: boolean;
+  /**
+   * 本会话的宿主 inline 工厂，排在官方内置之后。ask/todos 这类带
+   * per-session 状态的扩展由调用方组装（`composeExtensions().factories`）；
+   * 静态注册表目前为空，装配点先就绪。
+   */
+  extensionFactories?: InlineExtension[];
+  /** 宿主扩展随行的技能根（`composeExtensions().skillDirs`） */
+  additionalSkillPaths?: string[];
 }
 
 /** 本阶段明确不做的命令：一律回失败应答「未实现」 */
@@ -85,7 +96,15 @@ const NOT_IMPLEMENTED: ReadonlySet<string> = new Set([
  */
 const MAX_TURN_BUFFER_BYTES = 8 * 1024 * 1024;
 
-// ── 装配（搬自  的 services.ts，剪去 zu 扩展与 MCP） ────────────
+// ── 装配（搬自  的 services.ts，去掉 ACP 直供通道） ─────────────
+//
+// 装配序与 CLI 一致：设置 → 资源装载器（带信任判定）→ 扩展工厂注册 →
+// 模型刷新。官方内置扩展（codemode / tool-search / mcp）用 `builtin: true`
+// 复刻 CLI 语义；宿主 inline 工厂排在内置之后，再由 `hostExtensionsFirst`
+// 整体前移，压过 `~/.pi` 里的用户包（同名工具先注册者赢）。
+//
+// MCP 不搬  的 ACP `mcpServers` 直供通道：官方 `mcp` 扩展自行发现
+// `mcp.json` 并按项目信任门控加载。
 
 /** 一个 agent 目录一个 ModelRuntime，全进程共享鉴权与模型表 */
 const sharedRuntimes = new Map<string, Promise<ModelRuntime | undefined>>();
@@ -104,7 +123,11 @@ function sharedModelRuntime(agentDir: string, log: (line: string) => void): Prom
   return created;
 }
 
-async function assembleServices(options: PiRuntimeOptions): Promise<AgentSessionServices> {
+/**
+ * 装配一个会话跑在其上的 services。导出供 `precedence.test.ts` 用真装载器
+ * 验证优先级，生产路径只经 `PiSessionRuntime.attach` 调用。
+ */
+export async function assembleServices(options: PiRuntimeOptions): Promise<AgentSessionServices> {
   const agentDir = options.agentDir ?? getAgentDir();
   // 信任的判定在装载器发现项目资源后（resourceLoaderReloadOptions）进行，
   // 这样扩展的 project_trust 处理器也能参与；见 trust.ts 的判定顺序
@@ -117,6 +140,15 @@ async function assembleServices(options: PiRuntimeOptions): Promise<AgentSession
     agentDir,
     settingsManager,
     ...(modelRuntime ? { modelRuntime } : {}),
+    resourceLoaderOptions: {
+      // 官方内置在前，宿主工厂随后；重排只动 inline（宿主）这一簇，
+      // 内置条目的 builtin 语义不受影响
+      extensionFactories: [...OFFICIAL_BUILTIN_EXTENSIONS, ...(options.extensionFactories ?? [])],
+      extensionsOverride: hostExtensionsFirst,
+      ...(options.additionalSkillPaths && options.additionalSkillPaths.length > 0
+        ? { additionalSkillPaths: options.additionalSkillPaths }
+        : {}),
+    },
     ...(options.trusted === undefined
       ? {
           resourceLoaderReloadOptions: {
