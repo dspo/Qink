@@ -82,9 +82,12 @@
     "Liberation Mono", monospace;
 
   /* 浅色（theme.json cssVars.light） */
+  /* 正文墨阶（压白底反白度）：foreground 100%、muted-foreground 60%
+     （0.4×255=0x66 再 +5 冷蓝）、faint 45%（现为 45.5% #8b，差 1 阶，
+     对齐是另一处视觉改动，不随墨色对照处理） */
   --background: #ffffff;
   --web-page: #ffffff;
-  --foreground: #1d1d1f;
+  --foreground: #000000;
   --card: #ffffff;
   --card-foreground: var(--foreground);
   --popover: #ffffff;
@@ -94,9 +97,9 @@
   --secondary: var(--raised);
   --secondary-foreground: var(--foreground);
   --muted: #f2f2f4;
-  --muted-foreground: #6e6e73;
+  --muted-foreground: #66666b;
   --accent: #f1eefc;
-  --accent-foreground: #1d1d1f;
+  --accent-foreground: #1d1d1f; /* 强调芯片（--accent 底）的文字墨，刻意不跟 --foreground：纯黑在淡紫底过重；深色对应 #f2f1f7 也≠深色 foreground，勿改 var() */
   --destructive: #d93848;
   --border: #dedee3;
   --input: #d7d7dc;

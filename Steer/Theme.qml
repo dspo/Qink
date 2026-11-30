@@ -14,8 +14,10 @@ QtObject {
     readonly property color sidebar: dark ? "#171719" : "#fafafd"
     readonly property color inset: dark ? "#101013" : "#f7f7f9"
     readonly property color popover: dark ? "#1e1e23" : "#ffffff"
-    readonly property color foreground: dark ? "#e8e8ea" : "#1d1d1f"
-    readonly property color mutedForeground: dark ? "#a0a0a8" : "#6e6e73"
+    // 正文墨阶（浅色压白底反白度）：foreground 100%、mutedForeground 60%
+    // 墨（0x66）+5 冷蓝、faint 45%（现为 45.5% #8b，差 1 阶，对齐另行处理）
+    readonly property color foreground: dark ? "#e8e8ea" : "#000000"
+    readonly property color mutedForeground: dark ? "#a0a0a8" : "#66666b"
     readonly property color faint: dark ? "#6f6f78" : "#8b8b91"
     readonly property color borderColor: dark ? "#2d2d33" : "#dedee3"
     readonly property color line: dark ? "#26262b" : "#e4e4e8"
