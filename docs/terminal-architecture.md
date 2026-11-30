@@ -1,0 +1,354 @@
+# 集成终端架构（Terminal Sheet）
+
+## 1. 一句话
+
+集成终端 = 自持薄 PTY 层（clean-room）+ libghostty-vt（VT 仿真）+ QQuickRhiItem GPU 实例化渲染，三层解耦、三线程分工；以 kind `terminal` 注册进 SheetRegistry（qml 承载、restore never、termination graceful），复用 SheetHost 常驻、属性上报与终止契约，不另起炉灶。
+
+## 2. 选型结论
+
+| 层 | 选型 | 判定 | 依据 |
+|---|---|---|---|
+| PTY | 自持薄抽象（POSIX + ConPTY） | ✅ | Qt 生态无社区认可的在维护库：ptyqt MIT 但 2022-04 停更、52 star、vcpkg port 依赖 **qt5-base**、WinPty 优先【源码】vcpkg.json；其余候选 0 star 或 GPL-3.0-only（红线）。主流终端均自持 PTY 层【先例】 |
+| VT 仿真 | libghostty-vt 1.0.x | ✅ | MIT；独立 semver + SONAME + ABI golden CI；render-state API 专为「自带渲染器」设计；预编译覆盖三平台【文档】PACKAGING-LIBGHOSTTY.md |
+| 渲染 | QQuickRhiItem + 实例化管线 | ✅ | Qt 6.7+ 公共 API（本项目 6.8 满足），Metal/D3D11/Vulkan/GL 一套代码；item/renderer 线程分离契约与终端管线同形【文档】Qt docs |
+| PTY 备选 | ptyqt / qtermwidget / vnm_terminal | ❌ | 停更且 Qt5 / GPL / GPL-3.0-only |
+| 渲染备选 | QSGRenderNode 裸用 / QQuickFramebufferObject | ❌ | 前者无公共稳定契约；后者绑死 OpenGL |
+| Unix 启动 | forkpty / fork+posix_openpt | ❌ | 多线程 fork 锁继承风险；posix_openpt 换名不换 fork，不解决问题（§4.2） |
+
+libghostty-vt 内置第三方：simdutf（Apache-2.0 OR MIT）、Highway（Apache-2.0 OR BSD-3-Clause），均宽松许可；上游 `deps/libghostty-vt-third-party.json` 逐条列 SPDX，合规审计现成【文档】。分发随附 LICENSE 文本。
+
+## 3. 分层与仓库布局
+
+```mermaid
+flowchart TB
+    subgraph GUI["GUI 线程"]
+        Sheet["TerminalSheet.qml<br/>（body，SheetHost 常驻）"]
+        Item["TerminalItem : QQuickRhiItem<br/>（QML_ELEMENT）"]
+        Session["TerminalSession<br/>vt 仿真 + IO 编排 + OSC 标题"]
+        Atlas["GlyphAtlas<br/>shaping + 光栅化"]
+    end
+    subgraph RT["渲染线程"]
+        Renderer["TerminalRenderer<br/>实例化管线，1~2 次 draw"]
+    end
+    subgraph IO["每 PTY 一个读线程"]
+        Reader["阻塞 read(master / pipe)"]
+    end
+    Pty["Pty（POSIX / ConPTY）"]
+    VT["libghostty-vt（C 库）"]
+    Shell["shell / TUI 子进程"]
+
+    Sheet --> Item
+    Item -->|"synchronize(): 快照 + atlas 增量"| Renderer
+    Session --> VT
+    Session --> Pty
+    Pty --> Shell
+    Shell -->|字节流| Reader
+    Reader -->|"queued invokeMethod"| Session
+    Session -->|"帧节拍 render_state_update"| Item
+    Atlas --> Item
+```
+
+```
+src/backend/terminal/
+    Pty.h / Pty.cpp             平台无关接口（QObject，信号驱动）
+    PtyPosix.cpp                macOS / Linux：posix_spawn
+    PtyConPty.cpp               Windows 11：ConPTY + Job Object
+    TerminalSession.h/.cpp      vt 接线、IO 编排、OSC 标题、终止裁决
+    TerminalItem.h/.cpp         QQuickRhiItem 子类（QML_ELEMENT）
+    TerminalRenderer.h/.cpp     QQuickRhiItemRenderer：实例化管线
+    GlyphAtlas.h/.cpp           shaping + 光栅化 + atlas 纹理管理
+Steer/TerminalSheet.qml         body：TerminalItem + handle/lifecycle 接线
+third_party/ghostty-vt/         vendored 安装树（按平台），find_package(ghostty-vt)
+```
+
+依赖方向单向：TerminalSheet → TerminalItem → TerminalSession → Pty；渲染器只消费快照，不反向调用仿真。终端是渲染/运行时子系统，归 `src/backend/terminal/` 子目录，仍在「业务逻辑在 C++」约定伞下。
+
+## 4. PTY 层（clean-room，依据 POSIX man pages 与 Microsoft ConPTY 文档）
+
+### 4.1 接口
+
+`Pty : QObject`，每终端一个实例：
+
+| 成员 | 语义 |
+|---|---|
+| `start(shellPath, cwd, env, cols, rows)` | 铸 PTY + 起子进程；`started()` / `failed(reason)` |
+| `write(QByteArray)` | 用户输入 → master / 输入管道 |
+| `resize(cols, rows)` | 仅整数格子变化时调用（§4.6） |
+| `terminate(graceMs)` | 按 §4.4 顺序销毁；`exited(code)` 信号收尾 |
+| `readyRead(QByteArray)` | 读线程经队列投递的输出字节 |
+
+env 注入复用 pi-harness 已有的登录 shell 环境解析（Dock 启动也能拿到用户 PATH），不另写一套。
+
+### 4.2 Unix：posix_spawn，彻底绕开 fork
+
+**多线程 fork 的锁继承是真坑**：子进程只继承调用线程，其他线程持有的 malloc/Qt/dyld 锁永久锁死；fork↔exec 之间只允许 async-signal-safe 调用【文档】POSIX。但 `forkpty` = openpty + fork + login_tty，换成 `posix_openpt + grantpt + unlockpt + ptsname` **仍然要 fork**——风险来自 fork 本身，与打开 PTY 的 API 正交。正解是 `posix_spawn`：glibc 走 `clone(CLONE_VM|CLONE_VFORK)`、macOS 内核辅助，不在调用者地址空间复制线程状态【文档】。
+
+配方（父进程内完成全部准备，子进程路径由 spawn 辅助执行）：
+
+```c
+int master = posix_openpt(O_RDWR | O_NOCTTY | O_CLOEXEC);
+grantpt(master); unlockpt(master);
+const char *slave_name = ptsname(master);
+
+// 临时打开 slave 设 termios / winsize（O_NOCTTY：父进程不抢控制终端）
+int slave = open(slave_name, O_RDWR | O_NOCTTY);
+struct termios tio; tcgetattr(slave, &tio);
+tio.c_iflag |= IUTF8;                 // 退格按 UTF-8 字素边界擦除
+tio.c_cc[VERASE] = 0x7f;              // 现代终端发 DEL，不是 0x08
+tcsetattr(slave, TCSANOW, &tio);
+struct winsize ws = { rows, cols, 0, 0 };
+ioctl(slave, TIOCSWINSZ, &ws);
+close(slave);
+
+posix_spawn_file_actions_t fa; posix_spawn_file_actions_init(&fa);
+// 关键：让子进程自己 open slave（不带 O_NOCTTY）——会话首进程 open tty
+// 时自动获得控制终端。父进程先 open 再 dup2 传 fd 不会触发获取（Linux）。
+posix_spawn_file_actions_addopen(&fa, 0, slave_name, O_RDWR, 0);
+posix_spawn_file_actions_adddup2(&fa, 0, 1);
+posix_spawn_file_actions_adddup2(&fa, 0, 2);
+
+posix_spawnattr_t attr; posix_spawnattr_init(&attr);
+sigset_t all; sigfillset(&all);
+posix_spawnattr_setsigdefault(&attr, &all);   // SIGPIPE/SIGINT 等恢复默认
+sigset_t empty; sigemptyset(&empty);
+posix_spawnattr_setsigmask(&attr, &empty);    // 解除 Qt 可能阻塞的信号
+posix_spawnattr_setflags(&attr,
+    POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSID);
+
+posix_spawn(&pid, shell_path, &fa, &attr, argv, envp);
+```
+
+- `POSIX_SPAWN_SETSID`：macOS SDK `sys/spawn.h` 有（0x0400）【实测】；glibc ≥ 2.29 有【文档】。setsid 在 file actions 之前生效，addopen 时子进程已是会话首进程。
+- **macOS ctty 自动获取已实测**：spike 用上述配方起 `/bin/sh`，`ps -o pid,tty,stat` 显示 `ttysNNN` + `Rs+`（`+` = 控制终端前台进程组）；向 master 写 `\x03`，子进程被 SIGINT 终止——ctty 绑定与信号路径全通【实测】。xnu 与 Linux 一样对会话首进程的 open 自动分配 ctty，**不需要**显式 `TIOCSCTTY`，更不需要 helper binary；fork+setsid+TIOCSCTTY 仅作对照验证，不是 macOS 必需分支。PR2 补 Linux 实机与交互式 Ctrl+Z / vim 挂起恢复验证。
+- `IUTF8`：macOS SDK 确认存在（`0x00004000 /* maintain state for UTF-8 VERASE */`）【实测】，Linux 同有【文档】。
+- argv/envp 全部在父进程构建完毕再 spawn；spawn 后父进程只持 master。
+- 读线程阻塞 `read(master)`；master 关闭后读到 EOF/EIO 即退出。
+
+### 4.3 Windows 11：ConPTY
+
+```
+CreatePipe(&in_read, &in_write)      // 应用写 → ConPTY 读
+CreatePipe(&out_read, &out_write)    // ConPTY 写 → 应用读
+CreatePseudoConsole({cols, rows}, in_read, out_write, 0, &hPC)
+CloseHandle(in_read); CloseHandle(out_write)   // ConPTY 已持有副本
+STARTUPINFOEX + InitializeProcThreadAttributeList(1)
+UpdateProcThreadAttribute(PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, hPC)
+CreateProcessW(..., EXTENDED_STARTUPINFO_PRESENT, ..., &si, &pi)
+```
+
+- 只走 ConPTY，不引入 WinPty（遗留方案，要随包分发 winpty.dll + agent）。
+- 子进程绑 **Job Object**（`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`）：终端关闭连带清理孙进程（构建脚本、dev server）。子进程自身要用 job 时依赖 Win8+ 嵌套 job 或 `SILENT_BREAKAWAY_OK`【文档】。
+- 读线程阻塞 `ReadFile(out_read)`，`ERROR_BROKEN_PIPE` 即退出。匿名管道不做 OVERLAPPED/IOCP——ConPTY 官方示例与 Windows Terminal 都走专用阻塞读线程【先例】。
+
+### 4.4 销毁顺序（防死锁，两平台各一套）
+
+**ConPTY**：`ClosePseudoConsole` 阻塞等输出管道 drain，顺序写反主线程卡死【先例】：
+
+1. `CloseHandle(in_write)` —— 关**应用持有的写端**，子进程输入侧见 EOF；
+2. `ClosePseudoConsole(hPC)` —— 内部副本关闭，等 drain 返回；
+3. `CloseHandle(out_write)` —— **应用自己的写端副本必须显式关**，否则读端永远等不到 EOF（ClosePseudoConsole 不替你关）；
+4. 读线程见 `ERROR_BROKEN_PIPE` 退出 → 宽限内等进程退出，到点 `TerminateProcess`；
+5. `CloseHandle(hProcess/hThread)` → `DeleteProcThreadAttributeList` → `CloseHandle(job)`（触发杀树）。
+
+**Unix**：
+
+1. `kill(pid, SIGHUP)`（会话首进程）；
+2. 读线程 drain master 至 EOF/EIO；
+3. 宽限内 `waitpid`；到点未退 → `kill(-pid, SIGTERM)`，再宽限 → `SIGKILL`（setsid 后子进程自成进程组，-pid 覆盖孙进程）；
+4. `close(master)`。
+
+### 4.5 进程树清理的平台不对称（显式决策）
+
+| 平台 | 机制 | 残留风险 |
+|---|---|---|
+| Windows | Job Object KILL_ON_JOB_CLOSE，关句柄即杀树 | 嵌套 job breakaway 的孙进程可能漏 |
+| Unix | SIGHUP + kill(-pgid) 兜底 | 脱离进程组的 daemon 化孙进程杀不到 |
+
+接受「daemon 化孙进程可能残留」，不做 cgroup/进程追踪器（过度设计）；与主流终端行为一致【先例】。
+
+### 4.6 resize 防抖
+
+- **只在 cols/rows 整数变化时**触发系统调用（像素级 resize 绝大多数不改格子数，天然滤掉大部分事件）；再加 ~80ms trailing debounce 兜底连续拖拽。
+- Unix：`ioctl(TIOCSWINSZ)` + `kill(pid, SIGWINCH)`；Windows：`ResizePseudoConsole`。
+- **ConPTY resize 会从输出管道注入 VT 重绘序列**【文档】——vt 层正常消化，渲染器对「resize 后画面重排」有预期，不是 bug。
+- debounce 期间渲染器用旧格子数 + 新像素尺寸做 letterbox/裁剪，不等 resize 完成才画。
+- 防抖的真正代价不是 SIGWINCH（便宜），是 ConPTY 整屏重排与 TUI 程序全量重绘。
+
+### 4.7 环境与 TERM
+
+- 子进程环境块显式注入 **`TERM=xterm-256color` + `COLORTERM=truecolor`**（三平台都设，不只 Windows）：前者是 terminfo 普遍存在的保守值（不另装 terminfo），后者是现代 CLI（Neovim / Starship 等）启用 24 位色的约定。libghostty-vt 兼容 xterm-256color 并支持 truecolor。
+- env 基底：Unix 复用登录 shell 环境解析（§4.1）；Windows 取 `GetEnvironmentStrings` 合并注入项，`CreateProcessW` 的 `lpEnvironment` 显式构建。
+- **Windows UTF-8 的准确边界**：ConPTY 终端侧输出流恒为 UTF-8（conhost 把子进程控制台 API 的 UTF-16 翻译成 UTF-8 VT）；直接写 UTF-8 字节到管道的现代工具天然正确。遗留控制台程序的 OEM 代码页行为是子进程自己的事，与 Windows Terminal 行为一致——**v1 不做 `chcp 65001` 注入之类的 hack**，不承诺修复遗留代码页问题。
+
+## 5. VT 仿真层（libghostty-vt）
+
+### 5.1 接线
+
+| 用途 | C API（已核实头文件）【源码】 |
+|---|---|
+| 生命周期 | `ghostty_terminal_new / free / reset` |
+| 输出字节 → 状态 | `ghostty_terminal_vt_write` |
+| 尺寸 | `ghostty_terminal_resize` |
+| 帧快照 | `ghostty_render_state_update / get`（dirty 三态、row identity、overscan、光标、调色板） |
+| 键盘/鼠标编码 | `ghostty_key_encoder_* / ghostty_mouse_encoder_*`（`set_from_terminal` 跟随终端模式） |
+| 滚回滚动 | `ghostty_terminal_scroll_viewport` |
+| 选区 | `ghostty_terminal_select_word / line / all`、`ghostty_selection_gesture_*` |
+| 粘贴 | `ghostty_terminal_paste`（bracketed paste 由 vt 处理） |
+| 标题（OSC 0/2） | `ghostty_osc_next / command_type / command_data` → SheetHandle.title |
+
+### 5.2 线程归属：默认 GUI 线程仿真
+
+`ghostty_terminal_vt_write` 是纯内存操作（SIMD 加速解析），GUI 线程吃得下【推断，PR3 profiling 验证】。只有 profiling 证明仿真阻塞 GUI 时才拆独立仿真线程。
+
+**背压合并（防事件队列洪泛）**：`yes` / `cat` 大文件时读线程毫秒级产出海量字节，若每块都投一个 queued invokeMethod，QMetaCallEvent 队列无界积压会饿死输入事件（Ctrl+C、关窗）并涨内存。因此读线程与仿真之间做**源端合并**：
+
+- 读线程：`read` 到的字节追加进互斥锁保护的 `QByteArray` 累积缓冲；仅当「无在途通知」标志 false→true 时投**一次** `invokeMethod(session, drain, Qt::QueuedConnection)`。
+- GUI 槽 `drain()`：`std::exchange` 一次取走全部积压，按 **≤64KB 一块**喂 `vt_write`；单轮消费到预算上限即让出事件循环（剩余再投一次 queued drain），让键鼠/关闭事件插得进来。64KB 是初始预算，PR3 压测调。
+- 通知仍走 Qt 事件队列（receiver 销毁后投递自动失效，生命周期安全）；合并的是**数据**不是通知机制——这不是裸锁环形缓冲，是「累积缓冲 + 单飞通知」。
+
+帧节拍：drain 落定后做一次 `render_state_update`（不是每块一次）；dirty=FALSE 跳过渲染，PARTIAL 按 row identity 增量更新实例缓冲，FULL 全量重建。
+
+### 5.3 构建与 vendoring
+
+- 锁定 `vt-1.0.x`（当前 1.0.2）；semver + SONAME 纪律，minor/patch 升级无需重链【文档】。
+- CI 从签名源码 tarball + 离线 deps tarball 构建（minisign 验签）， pinned Zig 版本（1.0.x 要 0.17.x）；产物按平台 vendored 进 `third_party/ghostty-vt/<platform>/` 安装树。**日常开发不碰 Zig**。
+- CMake：`find_package(ghostty-vt 1.0 REQUIRED)` + `target_link_libraries(Steer PRIVATE ghostty-vt::ghostty-vt)`，`CMAKE_PREFIX_PATH` 指向 vendored 树。
+- macOS：dylib 进 bundle Frameworks，`@rpath` 安装名修正；Windows：gnu ABI 构建的 `ghostty-vt.dll` + import lib，**MSVC 经 import library 链接，上游 CI 验证过**【文档】；Linux：`libghostty-vt.so.1`。
+- Windows **aarch64 是 Tier 2**（构建未测试）【文档】——若 Win11 arm64 进支持矩阵需自测。
+
+## 6. 渲染层（QQuickRhiItem + 实例化）
+
+### 6.1 管线
+
+- `TerminalItem : QQuickRhiItem`（QML_ELEMENT，GUI 线程）+ `TerminalRenderer : QQuickRhiItemRenderer`（渲染线程），官方强制分离，`synchronize()` 在 GUI 阻塞时交换快照与 atlas 增量。
+- 实例化：单位 quad 顶点缓冲（Immutable）+ 每 cell 一个实例（Dynamic 缓冲：格子坐标、atlas UV 矩形、fg/bg RGBA、宽字符/反色等 flag）。背景与字形两趟 draw（背景不透明趟 + 字形 blending 趟），全屏一次提交。QRhi 实例化经 vertex input binding 的 Instance 分类 + drawCall instanceCount【文档】。
+- shader 经 `qt_add_shaders()` 产 .qsb（Vulkan 风格 GLSL 440），跨后端一套。
+- `alphaBlending: false`（终端背景不透明）；DPR 感知：color buffer 默认跟随 item 尺寸 × devicePixelRatio。
+
+### 6.2 GlyphAtlas（自研最厚的一层）
+
+- shaping 走 Qt 文本栈：`QTextLayout` / `QRawFont`（内置 HarfBuzz）→ `QGlyphRun` → `QImage` 光栅化 → atlas 纹理上传。**光栅化在 GUI 线程**（QFont/QImage 非渲染线程安全）。
+- atlas：DPR 感知、LRU 逐出、按需扩容；粗体/斜体变体独立 glyph 槽。
+- v1 覆盖：等宽 ASCII、CJK 宽字符（双格）、emoji/组合字素簇（fallback 字体链）。**ligature 不做**（等宽终端 ligature 是体验加分项不是正确项，v2）。
+- 字体：v1 用 `QFontDatabase::systemFont(FixedFont)`，用户配置 UI 后到。
+
+### 6.3 已知边界
+
+- **QRhi 家族是「有限兼容保证」API**：需链接 `Qt6::GuiPrivate`，无跨版本源码/二进制兼容承诺【文档】。缓解：渲染器隔离在 terminal 子目录单模块、锁定 Qt minor 升级节奏。这是 Qt 6 自定义渲染的既定现实，不是本方案独有缺陷。
+- **软件渲染后备下 QQuickRhiItem 不工作**（`QT_QUICK_BACKEND=software`）【文档】。决策：检测到时 body 落 PlaceholderSheet 并明示「终端需要 GPU 渲染」，不做 QPainter 软绘后备（双渲染器维护成本不值）。
+- kitty graphics 图片协议：vt 层会解析，**v1 渲染器不画图片**（占位或忽略），v2 再接。
+
+### 6.4 输入法（IME）与焦点接线
+
+CJK 是核心用户群，IME 是 v1 必做项，不是 v2：
+
+- `TerminalItem` 开 `setFlag(ItemAcceptsInputMethod, true)` + 焦点策略（点击/Tab 获焦）；KeyPress/KeyRelease 经 `ghostty_key_encoder` 编码写 PTY。
+- `inputMethodQuery(Qt::ImCursorRectangle)`：返回**当前光标 cell 相对 item 的坐标矩形**——候选框跟随终端光标，不漂到屏幕左上角。`ImEnabled` / `ImHints`（关自动大写等）一并实现。
+- `inputMethodEvent`：commit 串 → UTF-8 → `Pty.write`；preedit（组合中）文本 v1 在光标处做 overlay 渲染（渲染器叠加层），不进 vt 状态。
+- IME 事件在 GUI 线程到达 TerminalItem，转发 session → pty，与键鼠同路径。
+
+## 7. Sheet 集成
+
+### 7.1 注册表（SheetRegistry.spec 加 case）
+
+```qml
+case "terminal":
+    return { kind: kind, hosting: "qml", restore: "never",
+             termination: "graceful", graceMs: 5000 }
+```
+
+- **restore never**：PTY 进程状态不可序列化，auto 后台重建语义不成立；注册表注释已预留此定位【源码】SheetRegistry.qml:15。保存侧投影滤除，跨启动不恢复。
+- **termination graceful**：持有在跑子进程，必须实现终止处理器并登记 forceHook（自检断言）。
+- qml 承载不挂恢复门（never 本就不恢复）。
+
+### 7.2 SheetHost 接线
+
+body 选择链加一路：`hosting === "qml" && handle.kind === "terminal"` → `terminalC`（TerminalSheet），注入 sheetId / handle / lifecycle / shown，与 sessionC 同款。其余 qml kind 仍落 placeholderC。
+
+### 7.3 终止策略（TerminalSheet）
+
+| reason | 裁决 | 后事 |
+|---|---|---|
+| close / archive / quit | `needsTime()`（v1 不查前台作业、不问用户） | proceed → `Pty.terminate(graceMs)`，exited 即 `done()` |
+| evict | 不走 drain（捷径同款 session）：直接 `terminate(2000)` | 逐出不打扰用户 |
+| forceHook | — | `Pty.terminate(0)` 立即强释 |
+
+v2 再加「前台作业在跑 → askUser」：Unix 可 `tcgetpgrp(master)` 判前台进程组，Windows 无对等廉价查询，需另设计——v1 不做，failure-safe 语义不受影响（needsTime 本身即保守表态）。
+
+### 7.4 常驻与搁置
+
+- SheetHost 按 sheetId 常驻：切容器/切页签不销毁终端，子进程继续跑；`shown=false` 时停 `update()`，dirty 三态保证后台零渲染开销。
+- LRU 逐出 → 终止契约释放子进程（终端没有「会话 id 持久身份」，逐出即终点，与 session 的后台保活语义不同）。
+
+### 7.5 入口与标题
+
+- 入口三处 + 空容器按钮，与「对话」并列（newSheetMenu 同款 objectName 惯例，自检逐个查）。
+- cwd = 容器所属项目目录（与 session 同款查询）；params 形状 `{ cwd?, shell? }`，kind 自释义。
+- 标题：OSC 0/2 → `handle.title`（属性上报协议，last-writer-wins）；缺省「终端」。
+
+## 8. 线程模型总览
+
+| 线程 | 职责 | 不做 |
+|---|---|---|
+| 读线程（每 PTY 一个） | 阻塞 read，字节经 queued invokeMethod 投递 | 不碰 vt、不碰 QML |
+| GUI 线程 | vt write / render_state_update / atlas 光栅化 / 终止编排 / OSC 标题 | 不做阻塞 IO |
+| 渲染线程 | synchronize 收快照 → 实例化 draw | 不读终端状态、不碰 QFont |
+
+与 QQuickRhiItem 官方契约（item 在 GUI、renderer 在渲染线程、synchronize 交换）严丝合缝，不发明新线程模型。
+
+## 9. v1 范围
+
+**做**：文本渲染（ASCII/CJK/emoji fallback）、光标（block/bar/underline + 闪烁）、选区 + 复制、滚回滚动、resize、OSC 标题、bracketed paste、键鼠编码、**IME（commit + 候选框跟随 + preedit overlay）**、graceful 终止、三平台 PTY、TERM/COLORTERM 环境注入。
+
+**不做（v2+）**：kitty graphics 图片、ligature、终端内搜索 UI、关闭时前台作业询问、字体配置 UI、URL 检测点击、实例级 restore 覆盖。
+
+## 10. 风险与未验证
+
+| 项 | 状态 | 缓解 |
+|---|---|---|
+| posix_spawn 子进程 ctty 获取 | 【实测】macOS 已验（ctty 绑定 + SIGINT 全通） | PR2 补 Linux 实机 + 交互式 Ctrl+Z / vim 挂起恢复 |
+| ConPTY 销毁顺序与 drain 行为 | 【先例】未本机验证 | PR2 spike：起 `ping -t` 类持续输出进程验证关闭不卡死 |
+| GUI 事件队列洪泛（yes/cat） | 设计已防（§5.2） | 源端合并 + 单飞通知 + 64KB 让出；PR3 压测验证输入不饿死 |
+| GUI 线程仿真吞吐 | 【推断】 | PR3 profiling：`yes` / 大文件 cat 压测，阻塞再拆线程 |
+| IME 候选框定位 / preedit | v1 必做（§6.4） | ImCursorRectangle + overlay；PR4 中文输入目视验收 |
+| QRhi API 跨 Qt minor 漂移 | 【文档】 | 渲染器单模块隔离 + 锁 Qt minor |
+| Windows arm64（Tier 2） | 【文档】 | 进支持矩阵时自测 |
+| atlas 性能（4K + DPR2） | 【推断】 | PR4 压测：满屏滚动帧时间 |
+| Zig 工具链进 CI | 一次性成本 | 签名 tarball + 离线 deps，产物 vendored |
+| shaping 正确性（字素簇/宽字符） | 自研厚度 | PR4 夹具：录制字节流 + 期望格子断言 |
+
+## 11. 分阶段落地（每阶段独立 worktree + PR）
+
+| PR | 内容 | 验收 |
+|---|---|---|
+| 1 | vendored libghostty-vt + CMake 接线 + LICENSE 文本 | 三平台 configure/build 过；smoke 打印 headers/library 版本一致 |
+| 2 | Pty 层（posix_spawn + ConPTY + Job Object + 销毁顺序） | macOS ctty/SIGINT 已 spike 验，固化回归；Linux 实机 + ConPTY 销毁 spike；loopback 单测（echo/resize/terminate）；P 组 |
+| 3 | TerminalSession vt 接线（GUI 线程仿真 + 队列投递 + OSC） | 录制字节流确定性单测；profiling 报告 |
+| 4 | GlyphAtlas + TerminalRenderer + TerminalItem | 视觉自检：ASCII/CJK/emoji/选区/光标/滚动；满屏滚动帧时间达标 |
+| 5 | Sheet 集成（registry/host/lifecycle/入口）+ 文档入册 | T 组扩展 terminal 用例；`make lint && make selftest-all` 绿 |
+
+## 12. 自检与目视验收
+
+- **单测**：vt 字节流夹具（确定性，不依赖真实 shell）；Pty loopback（`/bin/sh -c` / `cmd /c`）；ctty 绑定 + SIGINT 投递回归（macOS spike 已验，PR2 固化）。
+- **自检新组**（`STEER_SELFTEST_TERMINAL=1`，并入 `make selftest-all`）：开终端 sheet → 跑 `echo` → 经调试钩子断言 render-state 格子内容 → resize → close 走 drain → forceHook 兜底。
+- **目视验收**（PR4/5 交付时附）：`make dev` → 侧栏项目「+」→ 终端；验收点：vim/htop 全功能、中文退格不半个字、拖拽 resize 不闪、关页签不残留进程（`ps` 验证）、切容器回来会话还在。
+
+## 13. 定案记录
+
+- 三层解耦：PTY / VT 仿真 / 渲染各自可替换；仿真是状态机不是「内核」，渲染器只消费快照。
+- PTY 自持 clean-room，否 ptyqt（停更 + Qt5 + WinPty 优先）与一切 GPL 候选。
+- Unix 启动用 posix_spawn，否 forkpty 与 fork+posix_openpt（换名不换 fork，不解决锁继承）；ctty 靠子进程 addopen 获取，不靠父进程 dup2。
+- IUTF8 + VERASE=0x7f；termios/winsize 在 spawn 前设好。
+- macOS ctty 自动获取已实测（posix_spawn SETSID + addopen，无需 TIOCSCTTY / helper binary）；SIGINT 路径同验。
+- 读线程→仿真做源端背压合并：累积缓冲 + 单飞通知 + 64KB 让出，防 QMetaCallEvent 洪泛饿死输入。
+- IME v1 必做：ItemAcceptsInputMethod + ImCursorRectangle 候选框跟随 + preedit overlay。
+- 子进程环境注入 TERM=xterm-256color + COLORTERM=truecolor（三平台）；Windows UTF-8 终端侧恒成立，遗留代码页不做 hack。
+- ConPTY 销毁五步，显式关应用自己的输出写端副本；Job Object 杀树。
+- Unix 杀树靠 SIGHUP + kill(-pgid) 兜底；接受 daemon 化孙进程残留（平台不对称显式决策）。
+- resize 仅整数格子变化 + trailing debounce；ConPTY resize 注入重绘序列是预期行为。
+- 仿真默认 GUI 线程，读线程只搬字节（Qt 事件队列投递）；profiling 后再拆。
+- 渲染入口 QQuickRhiItem（公共 API），接受 QRhi 半私有现实（GuiPrivate + 锁 minor）；软件后备落占位不做软绘。
+- vendored 预编译 + CI 签名构建，日常开发不碰 Zig；锁 vt-1.0.x。
+- kind terminal：qml 承载 / restore never / termination graceful(5000)；evict 走捷径 terminate(2000)。
+- v1 不做：kitty graphics、ligature、搜索 UI、前台作业询问、字体配置。
+- 搁置终端保进程停渲染；逐出即终点（无持久会话身份）。

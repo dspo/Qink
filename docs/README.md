@@ -14,6 +14,7 @@
 | [sheet-handle-protocol.md](sheet-handle-protocol.md) | 页签标题等表现元数据从哪来，body 怎么上报（属性上报协议） |
 | [sheet-termination-protocol.md](sheet-termination-protocol.md) | sheet 关闭/归档/退出时怎么体面收尾（终止契约与两相 drain） |
 | [canvas-persistence.md](canvas-persistence.md) | 画布布局怎么落盘、重开怎么按 restore 策略还原（持久化协议） |
+| [terminal-architecture.md](terminal-architecture.md) | 集成终端分几层、PTY/VT 仿真/渲染各怎么做、sheet 怎么接（目标状态，未落地） |
 
 ## 落地位置
 
@@ -68,3 +69,8 @@ make lint && make selftest-all                        # 宿主，自检的分层
 | ACP | Agent Client Protocol。不采用 |
 | AG-UI | Agent-User Interaction Protocol，事件流协议。不采用 |
 | A2UI | Agent-to-User Interface，声明式界面协议。它与 AG-UI 是两个协议 |
+| 终端 sheet | kind `terminal` 的 sheet：qml 承载、restore never、termination graceful。见 [terminal-architecture.md](terminal-architecture.md) |
+| PTY | 操作系统伪终端设施。Unix 是 POSIX PTY，Windows 11 是 ConPTY（pseudoconsole），两套 API；本项目自持薄封装层 |
+| VT 仿真 | 字节流 → 屏幕状态的状态机（libghostty-vt），不含渲染也不含 PTY。不叫「终端内核」 |
+| render snapshot | libghostty-vt render-state API 产出的一帧渲染所需全部状态的快照，渲染与仿真解耦的交换物 |
+| glyph atlas | 字形光栅化缓存纹理：shaping 产物按 glyph 入 atlas，渲染器实例化采样 |
