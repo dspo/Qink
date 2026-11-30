@@ -10,8 +10,8 @@
  *
  * 数据面照实：本线的 toolKind/diffs/locations/exitCode/截断信息由 Store 从
  * Pi 原生 details 派生（deriveToolFacts），与 nsh 的 ToolEntry 同形。
- * nsh 的「在编辑器打开」「打开完整输出」依赖外壳通道（前端文档 §5.3），
- * 这条线上不画；复制保留。
+ * 「打开文件」走外壳通道（src/bridge/shell.ts，read/edit/write 卡）；「打开
+ * 完整输出」仍依赖外壳的编辑器 sheet，这条线上不画；复制保留。
  */
 import { signal, useSignal, useSignalEffect } from "@preact/signals-react";
 import { If, Scroll, Text, View } from "../ui/nsh";
@@ -21,6 +21,7 @@ import { token } from "../ui/tokens";
 import { K, t } from "../ui/i18n";
 import { useReactive } from "../ui/reactive";
 import { CopyButton } from "./copy-button";
+import { openFile } from "../bridge/shell";
 import { toolCardFor, type ToolCardProps } from "./tool-cards";
 import type { DiffBlock, ToolEntry } from "../store/transcript";
 
@@ -136,6 +137,9 @@ function Footer(props: { entry: () => ToolEntry }) {
           </Text>
         )}
       </If>
+      <If when={!!openFileTarget(entry())}>
+        {() => <OpenFileButton path={openFileTarget(entry())!} />}
+      </If>
       <If when={!!copy()}>
         {() => (
           <CopyButton
@@ -147,6 +151,32 @@ function Footer(props: { entry: () => ToolEntry }) {
         )}
       </If>
       <View style={{ flex: 1 }} />
+    </View>
+  );
+}
+
+/** read/edit/write 的「打开文件」：路径取自工具参数（模型可控，只交给外壳的
+ * token 校验，不进 DOM）；执行中文件还没落地，不画 */
+function openFileTarget(entry: ToolEntry): string | undefined {
+  const kind = entry.toolKind;
+  if (kind !== "read" && kind !== "edit" && kind !== "write") return undefined;
+  if (entry.status === "pending" || entry.status === "in_progress") return undefined;
+  return pathOf(entry);
+}
+
+/** 一个图标：与复制同款排布，动作交给外壳通道 */
+function OpenFileButton(props: { path: string }) {
+  const label = t(K.tool.openFile);
+  return (
+    <View
+      role="button"
+      testID="tool-open-file"
+      accessibilityLabel={label}
+      tooltip={label}
+      class="h-5 w-5 items-center justify-center rounded self-start hover:bg-hover active:opacity-70 focus-visible:bg-hover"
+      onPress={() => void openFile(props.path)}
+    >
+      <Glyph name="file" size={10} tint={token("muted-foreground")} />
     </View>
   );
 }

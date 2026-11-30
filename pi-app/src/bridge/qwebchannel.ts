@@ -86,19 +86,37 @@ function adaptQtBridge(raw: QtBridgeObject): SessionBridge {
   };
 }
 
+let channel: Promise<Record<string, unknown>> | null = null;
+
+/**
+ * 连上宿主注入的 QWebChannel，返回通道里的对象表。同一 transport 只能建一个
+ * QWebChannel，会话桥与外壳桥共用这次连接；连接失败（不在 Qt 宿主里、脚本
+ * 加载失败）清空缓存，调用方可重试。
+ */
+export function connectChannel(): Promise<Record<string, unknown>> {
+  channel ??= (async () => {
+    await loadQWebChannelScript();
+    const transport = window.qt?.webChannelTransport;
+    if (!transport) throw new Error("qt.webChannelTransport 不存在（不在 Qt 宿主里）");
+    const connected = await new Promise<unknown>((resolve, reject) => {
+      try {
+        window.QWebChannel!(transport, resolve);
+      } catch (failure) {
+        reject(failure instanceof Error ? failure : new Error(String(failure)));
+      }
+    });
+    return (connected as { objects?: Record<string, unknown> }).objects ?? {};
+  })().catch((failure) => {
+    channel = null;
+    throw failure;
+  });
+  return channel;
+}
+
 /** 连接宿主注入的桥。不在 Qt 宿主里时 reject，调用方自行决定降级展示。 */
 export async function connectSessionBridge(): Promise<SessionBridge> {
-  await loadQWebChannelScript();
-  const transport = window.qt?.webChannelTransport;
-  if (!transport) throw new Error("qt.webChannelTransport 不存在（不在 Qt 宿主里）");
-  const channel = (await new Promise<unknown>((resolve, reject) => {
-    try {
-      window.QWebChannel!(transport, resolve);
-    } catch (failure) {
-      reject(failure instanceof Error ? failure : new Error(String(failure)));
-    }
-  })) as { objects?: Record<string, unknown> };
-  const raw = channel.objects?.piSession;
+  const objects = await connectChannel();
+  const raw = objects.piSession;
   if (!raw) throw new Error("通道里没有 piSession 对象");
   return adaptQtBridge(raw as QtBridgeObject);
 }

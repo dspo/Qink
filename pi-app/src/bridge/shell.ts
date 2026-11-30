@@ -1,0 +1,69 @@
+/**
+ * 外壳通道：页面 → 外壳的动作（打开外部链接、用系统应用打开文件、新开浏览器
+ * sheet）。宿主侧是 ShellBridge（src/backend/ShellBridge.{h,cpp}），经 QWebChannel
+ * 注册在对象名 shell 下；威胁模型见其头注释——页面受信、只响应显式点击，桥不
+ * 执行 shell 命令。
+ *
+ * 探测不到 shell 对象时（浏览器开发夹具 / 旧宿主）降级：openExternal 与
+ * openBrowserSheet 走 window.open，openFile 无操作并留一行 console.info——
+ * 浏览器里没有系统默认应用可调。
+ */
+import { connectChannel } from "./qwebchannel";
+
+/** 宿主 ShellBridge 的 QWebChannel 形状（方法名与 Q_INVOKABLE 一一对应） */
+interface QtShellObject {
+  openExternal(url: string): void;
+  openFile(path: string): void;
+  openBrowserSheet(url: string): void;
+}
+
+let probing: Promise<QtShellObject | null> | null = null;
+
+/** 探测外壳通道：连接失败或通道里没有 shell 对象都算没有（只探一次） */
+function shell(): Promise<QtShellObject | null> {
+  probing ??= connectChannel()
+    .then((objects) => {
+      const raw = objects.shell as Partial<QtShellObject> | undefined;
+      if (
+        !raw ||
+        typeof raw.openExternal !== "function" ||
+        typeof raw.openFile !== "function" ||
+        typeof raw.openBrowserSheet !== "function"
+      ) {
+        return null;
+      }
+      return raw as QtShellObject;
+    })
+    .catch(() => null);
+  return probing;
+}
+
+/** 用系统默认浏览器/邮件客户端打开链接；无外壳通道时退回 window.open */
+export async function openExternal(url: string): Promise<void> {
+  const host = await shell();
+  if (host) {
+    host.openExternal(url);
+    return;
+  }
+  window.open(url, "_blank", "noopener");
+}
+
+/** 用系统默认应用打开文件（相对路径由宿主按会话 cwd 解析）；无桥时无操作 */
+export async function openFile(path: string): Promise<void> {
+  const host = await shell();
+  if (host) {
+    host.openFile(path);
+    return;
+  }
+  console.info("[shell] 没有外壳通道，忽略打开文件：", path);
+}
+
+/** 请外壳新开一个浏览器 sheet 装载链接；无桥时退回 window.open */
+export async function openBrowserSheet(url: string): Promise<void> {
+  const host = await shell();
+  if (host) {
+    host.openBrowserSheet(url);
+    return;
+  }
+  window.open(url, "_blank", "noopener");
+}
