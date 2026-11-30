@@ -1,0 +1,188 @@
+name: ci
+
+# GitHub 承接静态复核与跨平台验证（ /  同款编排：多腿并行 +
+# checks_pass fan-in 作唯一 required check + 独立的 no-coauthor.yml 提交卫生）。
+# CI 跑的就是本地门禁那几条命令（make selftest-all / make lint / bun test），
+# 拆成两条互补的腿 + 一条 fan-in：
+#
+#   verify (linux amd64, ubuntu-24.04):  bun install → typecheck → bun test →
+#                                        构建原生 app → qmllint → 自检（桩 /
+#                                        桩+QUIT_OPEN / 脚本化后端 / RESTORE，
+#                                        offscreen + 软件渲染 + WebEngine 关沙箱）
+#     bun 侧测试与类型检查只跑这条腿（纯 Node 语义，跑两遍是浪费）；
+#     Linux 独有价值是 glibc / GCC / apt 的 Qt WebEngine 运行时链接面。
+#   verify (macOS arm64, macos-26):      产 sidecar（bun --compile darwin-arm64
+#                                        + 随包技能）→ smoke:dist → make
+#                                        selftest-all（六种组合全跑，含真实后端）
+#     REAL_HARNESS 自检与 smoke:dist 只能跑这条腿：pi-harness 的编译目标硬编码
+#     bun-darwin-arm64（sidecar 就该以 darwin 产物验证），Linux 腿拿到也执行不了。
+#
+# 不进 CI 的（刻意的裁剪，不是留白）：
+#   - Windows 腿：自检桩靠 shebang 拉起（Windows 无此语义）、sidecar 无 windows
+#     编译目标、也没有 bundle 脚本——运行时接线未落地，编译腿是没人能本地复现的
+#     孤岛；随 Windows 打包工作一起进。
+#   - bundle-mac 打包：还没有发布管线，产物冒烟由 smoke:dist 覆盖；发布管线落地
+#     时另接 release workflow（ 的 release.yml 同款思路）。
+#
+# 版本 pin（AGENTS.md「喜新厌旧」：能 pin 的显式 pin，浮动的注明浮动来源）：
+#   bun 1.3.14  = bun.lock 的写出者（本地 `bun --version` 同值）
+#   Qt 6.12.1   = Qt 官方开源二进制最新稳定（aqt 官方源；ubuntu-24.04 仓库里的
+#                 Qt 6.4 不满足 CMakeLists 的 REQUIRES 6.8，所以 Linux 腿不用 apt）
+#   mac Qt      = brew formula qt（README 开发环境同款，跟随上游漂浮，≥6.8 由
+#                 CMakeLists 兜底）
+#   Node        = runner 镜像自带（自检桩以 `#!/usr/bin/env node` 拉起）
+#
+# checks_pass 是分支保护要求的 check 之一：always() fan-in，skipped 算绿，
+# 之后加腿、拆腿、改名都不用动仓库设置。另一条 required check 是独立的
+# no-coauthor.yml（事件集不同，见它的头注释）。
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  # 不推 commit 就地测量一次 CI 改动。
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# PR 的过时 push 留着一个没人读结果的 runner；main push 是大家真正读的。
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  verify_linux:
+    name: verify (linux amd64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      # 无头自检三件套：offscreen 平台、Quick 软件渲染（不赌 runner 的 GL 栈）、
+      # WebEngine 关沙箱（runner 无 userns/apparmor 放行，chromium 沙箱起不来）。
+      QT_QPA_PLATFORM: offscreen
+      QT_QUICK_BACKEND: software
+      QTWEBENGINE_CHROMIUM_FLAGS: "--no-sandbox --disable-gpu --disable-dev-shm-usage"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Install bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.3.14"
+
+      # setup-bun 默认按 bun.lock 缓存安装缓存；锁文件不变时安装是秒级。
+      - name: bun install
+        run: bun install --frozen-lockfile
+
+      # 便宜的纯 Node 门禁先走：写错类型或测试挂了，不必等 Qt 下载与原生构建。
+      - name: typecheck (contracts + pi-harness + pi-app)
+        run: bun run typecheck
+
+      - name: bun test (pi-harness + contracts + script + pi-app)
+        run: bun run test
+
+      - name: Install system dependencies
+        # aqt 的 Qt 自带 Qt 库本身，缺的是 WebEngine(Chromium) 的系统运行时：
+        # NSS 是硬依赖，ALSA/X11 扩展是 Chromium 的链接面；ubuntu-24.04 镜像
+        # 已带 mesa/GL 与基础 X11 栈。索引过期才 update（镜像自带索引基本够用）。
+        run: |
+          pkgs=(
+            libnss3 libnspr4 libasound2t64
+            libxcomposite1 libxdamage1 libxrandr2 libxtst6 libxkbcommon0 libgbm1
+          )
+          if ! sudo apt-get -o Acquire::Retries=3 install -y -qq --no-install-recommends "${pkgs[@]}"; then
+            sudo apt-get update -qq
+            sudo apt-get -o Acquire::Retries=3 install -y -qq --no-install-recommends "${pkgs[@]}"
+          fi
+
+      - name: Install Qt 6.12.1
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: "6.12.1"
+          # WebEngine 在 desktop 基础包内（不在 addon 模块清单里），无需 modules。
+          cache: true
+          cache-key-prefix: "qt-6.12.1-linux"
+
+      - name: Configure (cmake)
+        run: cmake -B build -G Ninja
+
+      - name: Build
+        run: cmake --build build
+
+      - name: qmllint
+        # 与 make lint 同源：需要一次完整构建产出的 qmldir/qmltypes 才能解析
+        # singleton 成员，所以排在 Build 之后。
+        run: sh script/lint.sh
+
+      - name: Selftest (stub / stub+QUIT_OPEN / scripted / RESTORE)
+        # make selftest-all 的前四种组合；REAL_HARNESS 两种要 darwin 的 sidecar，
+        # 归 macOS 腿。app 是 Linux 裸二进制（MACOSX_BUNDLE 只在 mac 生效），
+        # 所以不经 make（它的 APP_BIN 是 mac bundle 路径）。
+        run: |
+          set -euo pipefail
+          ./build/Steer
+          STEER_SELFTEST=1 STEER_SELFTEST_QUIT_OPEN=1 ./build/Steer
+          STEER_SELFTEST=1 STEER_SELFTEST_SCRIPTED_HARNESS=1 ./build/Steer
+          STEER_SELFTEST=1 STEER_SELFTEST_RESTORE=1 ./build/Steer
+
+  verify_macos:
+    name: verify (macOS arm64)
+    runs-on: macos-26
+    timeout-minutes: 45
+    env:
+      # 不让自检窗口弹到 runner 的 GUI 会话上；Makefile 明确 offscreen 可用，
+      # grabWindow 抓帧也不受影响。
+      QT_QPA_PLATFORM: offscreen
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Install build tools (qt / ninja / cmake)
+        # README 开发环境同款三件套；镜像可能已带其中若干，brew 幂等。
+        run: brew install qt ninja cmake
+
+      - name: Install bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.3.14"
+
+      - name: bun install
+        run: bun install --frozen-lockfile
+
+      - name: Point cmake at Homebrew Qt
+        # brew 的 qt 是 keg-only：CMakeLists 不写死前缀，靠环境变量喂
+        # （本地 configure 的 CMAKE_PREFIX_PATH 也是这个来源）。
+        run: echo "CMAKE_PREFIX_PATH=$(brew --prefix qt)" >> "$GITHUB_ENV"
+
+      # sidecar 是 macOS 应用真正 spawn 的东西，按它的发布形态构建并冒烟；
+      # copy-skills / check-version 的断言都在这一步生效。
+      - name: Build pi-harness sidecar (darwin-arm64)
+        run: bun run build
+
+      - name: smoke:dist
+        run: bun run smoke:dist
+
+      # 六种组合一条命令（含 REAL_HARNESS 与 RESTORE 重启环，判据含退出码）；
+      # make 会先 configure + build（CMAKE_PREFIX_PATH 已在环境里）。
+      - name: Selftest (all six combinations)
+        run: make selftest-all
+
+  # 唯一的 required check：always() 保证上游失败/取消时也红；skipped 算绿。
+  # 用 toJSON(needs) 遍历而不是点名，以后加腿不会被静默漏掉。
+  checks_pass:
+    name: checks_pass
+    needs: [verify_linux, verify_macos]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Every leg succeeded or was skipped
+        shell: bash
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          set -euo pipefail
+          echo "${NEEDS}" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
+          echo "${NEEDS}" | jq -e \
+            'to_entries | all(.value.result == "success" or .value.result == "skipped")'

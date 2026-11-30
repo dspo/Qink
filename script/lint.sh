@@ -4,6 +4,8 @@
 # 原理：qmllint 只有在「模块目录里有 qmldir」时才能正确解析 singleton 成员。
 # 构建产物的 qmldir 指向 qrc，因此这里在 build/lint/Steer 生成一份
 # 指向源码拷贝的 lint 副本（qmldir + qmltypes + 全部 QML 源文件）。
+# 可移植：qmllint 从 PATH 找（macOS Homebrew 与 CI 的 Qt 安装目录都在 PATH），
+# qmldir 改写用「sed 重定向 + mv」而不是 sed -i（BSD/GNU 语法不兼容）。
 set -e
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
@@ -17,9 +19,10 @@ cp build/Steer/Steer.qmltypes "$LINT_DIR/Steer.qmltypes"
 cp Steer/*.qml "$LINT_DIR/"
 
 # 源码路径改写：去掉版本号与 Steer/ 前缀（保留 typeinfo，它声明 C++ singleton）
-sed -i '' -e '/^prefer /d' -e 's/ 1\.0 / /' -e 's| Steer/| |g' "$LINT_DIR/qmldir"
+sed -e '/^prefer /d' -e 's/ 1\.0 / /' -e 's| Steer/| |g' "$LINT_DIR/qmldir" > "$LINT_DIR/qmldir.tmp"
+mv "$LINT_DIR/qmldir.tmp" "$LINT_DIR/qmldir"
 
-OUT=$(/opt/homebrew/bin/qmllint -i "$LINT_DIR/qmldir" "$LINT_DIR"/*.qml)
+OUT=$(qmllint -i "$LINT_DIR/qmldir" "$LINT_DIR"/*.qml)
 if [ -n "$OUT" ]; then
     echo "$OUT"
     exit 1
