@@ -1502,4 +1502,63 @@ describe("scripted-pi-harness", () => {
     expect(reply.payload.data.sessionId).toBe("default");
     await harness.close();
   });
+
+  test("_zu/interrupt：中止在跑的剧本再起新 run（原子接管）", async () => {
+    const harness = startHarness();
+    await openSession(harness, "s1");
+    const onS1 = onSession("s1");
+    harness.letter("s1", { id: "p", type: "prompt", message: "long:被打断的" });
+    await harness.next((f) => onS1(f) && f.payload.type === "agent_start", "长剧本 agent_start");
+    harness.letter("s1", { id: "i", type: "_zu/interrupt", message: "新的一句" });
+    // 被打断的 run 先以 aborted 落定（interrupt 等落定后才应答），再收应答
+    await harness.next(
+      (f) => onS1(f) && f.payload.type === "agent_settled" && f.payload.aborted === true,
+      "中止落定",
+    );
+    const reply = await harness.nextResponse("i");
+    expect(reply.payload).toMatchObject({ command: "_zu/interrupt", success: true, data: { disposition: "started" } });
+    // 新 run 起来，用户消息是打断的那句
+    const userMsg = await harness.next(
+      (f) => onS1(f) && f.payload.type === "message_end" && f.payload.message?.role === "user"
+        && JSON.stringify(f.payload.message.content).includes("新的一句"),
+      "打断消息进转录",
+    );
+    expect(userMsg).toBeTruthy();
+    await harness.close();
+  });
+
+  test("_zu/interrupt 空消息回失败", async () => {
+    const harness = startHarness();
+    await openSession(harness, "s1");
+    harness.letter("s1", { id: "i", type: "_zu/interrupt", message: "  " });
+    const reply = await harness.nextResponse("i");
+    expect(reply.payload.success).toBe(false);
+    await harness.close();
+  });
+
+  test("_zu/queue/rebuild：引导队列做成恰好这份列表", async () => {
+    const harness = startHarness();
+    await openSession(harness, "s1");
+    const onS1 = onSession("s1");
+    harness.letter("s1", { id: "a", type: "steer", message: "甲" });
+    await harness.nextResponse("a");
+    harness.letter("s1", { id: "b", type: "steer", message: "乙" });
+    await harness.nextResponse("b");
+    harness.letter("s1", { id: "r", type: "_zu/queue/rebuild", entries: [{ text: "丙" }] });
+    const reply = await harness.nextResponse("r");
+    expect(reply.payload).toMatchObject({ command: "_zu/queue/rebuild", success: true, data: { steering: ["丙"] } });
+    // 最终 queue_update 只剩丙
+    const lastQueue = harness.frameAll((f) => onS1(f) && f.payload.type === "queue_update").at(-1);
+    expect(lastQueue.payload.steering).toEqual(["丙"]);
+    await harness.close();
+  });
+
+  test("_zu/queue/rebuild 形状不对回失败", async () => {
+    const harness = startHarness();
+    await openSession(harness, "s1");
+    harness.letter("s1", { id: "r", type: "_zu/queue/rebuild", entries: [{ noText: 1 }] });
+    const reply = await harness.nextResponse("r");
+    expect(reply.payload.success).toBe(false);
+    await harness.close();
+  });
 });

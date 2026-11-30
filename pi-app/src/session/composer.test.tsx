@@ -9,7 +9,7 @@ import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { FakeSessionBridge } from "../bridge/fake";
 import { ChatComposer } from "./composer";
 import { ApprovalCard, ElicitationDialog } from "./approvals";
-import { bindBridge, resetStore, viewFor } from "../store/sessions";
+import { bindBridge, resetStore, stagingFor, viewFor } from "../store/sessions";
 import { setLocale } from "../ui/i18n";
 import { slashCandidates } from "./slash";
 
@@ -139,15 +139,63 @@ describe("Composer", () => {
     expect(bridge.sent.map((line) => JSON.parse(line)).some((m) => m.type === "abort")).toBe(true);
   });
 
-  test("流式中 Enter 走排队（follow_up）", async () => {
+  test("流式中 Enter 走客户端暂存（排队），不立即发 RPC；split 发送位出现", async () => {
     const { bridge, page } = await mount();
     act(() => event(bridge, { type: "agent_start" }));
     const input = page.queryByTestId("session-input")!;
     act(() => fireEvent.change(input, { target: { value: "插一句" } }));
+    // 有草稿：split 发送位（主位＋caret）出现，停止位消失
+    expect(page.queryByTestId("session-send")).not.toBeNull();
+    expect(page.queryByTestId("session-send-caret")).not.toBeNull();
+    expect(page.queryByTestId("session-stop")).toBeNull();
     act(() => fireEvent.keyDown(input, { key: "Enter" }));
-    const queued = bridge.sent.map((line) => JSON.parse(line)).filter((m) => m.type === "follow_up");
-    expect(queued.length).toBe(1);
-    expect(queued[0].message).toBe("插一句");
+    const sent = bridge.sent.map((line) => JSON.parse(line));
+    expect(sent.filter((m) => m.type === "follow_up" || m.type === "prompt")).toHaveLength(0);
+    expect(stagingFor(SESSION).entries[0]).toMatchObject({ text: "插一句", steer: false });
+    expect((input as HTMLTextAreaElement).value).toBe("");
+  });
+
+  test("流式中 ⌘Enter 走引导（steer RPC）；⇧⌘Enter 走打断（_zu/interrupt）", async () => {
+    const { bridge, page } = await mount();
+    act(() => event(bridge, { type: "agent_start" }));
+    const input = page.queryByTestId("session-input")!;
+    act(() => fireEvent.change(input, { target: { value: "引导一句" } }));
+    // meta+ctrl 同置：mod 在 mac（⌘）与 Win/Linux（Ctrl）任一判定下都成立
+    act(() => fireEvent.keyDown(input, { key: "Enter", metaKey: true, ctrlKey: true }));
+    const steers = bridge.sent.map((line) => JSON.parse(line)).filter((m) => m.type === "steer");
+    expect(steers.length).toBe(1);
+    expect(steers[0].message).toBe("引导一句");
+    expect(stagingFor(SESSION).entries[0]).toMatchObject({ text: "引导一句", steer: true });
+
+    act(() => fireEvent.change(input, { target: { value: "打断一句" } }));
+    act(() => fireEvent.keyDown(input, { key: "Enter", metaKey: true, ctrlKey: true, shiftKey: true }));
+    const interrupts = bridge.sent.map((line) => JSON.parse(line)).filter((m) => m.type === "_zu/interrupt");
+    expect(interrupts.length).toBe(1);
+    expect(interrupts[0].message).toBe("打断一句");
+  });
+
+  test("运行中＋有草稿但不可提交（等待应答）：回落停止按钮，停止不被门控", async () => {
+    const { bridge, page } = await mount();
+    act(() => event(bridge, { type: "agent_start" }));
+    const input = page.queryByTestId("session-input")!;
+    act(() => fireEvent.change(input, { target: { value: "有草稿" } }));
+    // 挂一张待答提问卡 → waiting_user，canSubmit 为假
+    act(() => event(bridge, {
+      type: "entry_appended",
+      entry: {
+        type: "custom", id: "ask-1", parentId: null, timestamp: "2026-11-30T00:00:01.000Z",
+        customType: "zu.ask",
+        data: { toolCallId: "tc-1", args: { questions: [{ question: "?", header: "h", multiSelect: false, options: [{ label: "a", description: "d" }] }] } },
+      },
+    }));
+    // 有草稿但不可提交：形态回落停止（而非 disabled 的 split），这一轮仍能停
+    expect(page.queryByTestId("session-stop")).not.toBeNull();
+    expect(page.queryByTestId("session-send")).toBeNull();
+    act(() => fireEvent.click(page.queryByTestId("session-stop")!));
+    await act(async () => {
+      await tick();
+    });
+    expect(bridge.sent.map((line) => JSON.parse(line)).some((m) => m.type === "abort")).toBe(true);
   });
 
   test("斜杠草稿出候选；点 /model 开模型菜单", async () => {

@@ -51,6 +51,13 @@ import {
 import { askExtensionEntry, type AskExtensionHost } from "./extensions/ask";
 import { artifactsExtension, ARTIFACTS_RULE } from "./extensions/artifacts";
 import { PermissionGate } from "./extensions/permission-gate";
+import {
+  queueExtensionEntry,
+  queueSurfaceFor,
+  type QueueExtensionHost,
+  type QueueSteerEntry,
+  type QueueSurface,
+} from "./extensions/queue";
 import { titleExtensionEntry } from "./extensions/title";
 import { todosExtensionEntry } from "./extensions/todos";
 import { SessionTitleSurface, type TitleExtensionHost } from "./title/surface";
@@ -382,6 +389,20 @@ function todosSurfaceFor(
   };
 }
 
+/** `_zu/queue/rebuild` 的 entries 校验：{text, images?} 数组；形状不对回 null。 */
+function parseQueueEntries(value: unknown): QueueSteerEntry[] | null {
+  if (!Array.isArray(value)) return null;
+  const entries: QueueSteerEntry[] = [];
+  for (const item of value) {
+    if (typeof item !== "object" || item === null) return null;
+    const text = (item as { text?: unknown }).text;
+    if (typeof text !== "string") return null;
+    const images = (item as { images?: unknown }).images;
+    entries.push({ text, ...(Array.isArray(images) ? { images: images as QueueSteerEntry["images"] } : {}) });
+  }
+  return entries;
+}
+
 export class PiSessionRuntime implements SessionRuntime {
   readonly id: string;
   readonly cwd: string;
@@ -393,6 +414,7 @@ export class PiSessionRuntime implements SessionRuntime {
   private readonly answers?: AnswerRegistry;
   private readonly todos: TodosSurface;
   private readonly subagents?: SubagentsSurface;
+  private readonly queue?: QueueSurface;
   private readonly title?: SessionTitleSurface;
   private disposed = false;
   private readonly unsubscribe: () => void;
@@ -412,6 +434,7 @@ export class PiSessionRuntime implements SessionRuntime {
     answers?: AnswerRegistry,
     todos?: TodosSurface,
     subagents?: SubagentsSurface,
+    queue?: QueueSurface,
     title?: SessionTitleSurface,
   ) {
     this.id = options.id;
@@ -424,6 +447,7 @@ export class PiSessionRuntime implements SessionRuntime {
     this.answers = answers;
     this.todos = todos ?? todosSurfaceFor(session, options, zuStateDir(options.agentDir ?? getAgentDir()), true);
     this.subagents = subagents;
+    this.queue = queue;
     // 无写面 = title 扩展被关（或测试直构）：自动命名整体不在，改名回落原生
     this.title = title;
     // 事件：每个事件一行，经线上形式转换后从本会话的输出口出去；
@@ -497,15 +521,19 @@ export class PiSessionRuntime implements SessionRuntime {
       // 工厂在资源装配时就执行，早于语义桥）。
       const gate = new PermissionGate(options.log);
       const askBridge: AskExtensionHost = { current: null, appendEntry: null };
+      const queueHost: QueueExtensionHost = { current: null };
       const titleBridge: TitleExtensionHost = { appendEntry: null };
       const composed = composeExtensions(
-        [...ZU_EXTENSIONS, askExtensionEntry(askBridge), titleExtensionEntry(titleBridge), todosExtensionEntry(options.id, stateDir)],
+        [...ZU_EXTENSIONS, askExtensionEntry(askBridge), titleExtensionEntry(titleBridge), todosExtensionEntry(options.id, stateDir), queueExtensionEntry(queueHost)],
         zuSettings,
       );
       // 组合结果就是开关的事实：关掉 todos 后工具、技能与提示节都不在，
       // 但 `_zu/todos/*` 通道仍可用（面板编辑与扩展无关）。
       const todosEnabled = composed.factories.some(
         (factory) => (factory as { name?: string }).name === "zu:todos",
+      );
+      const queueEnabled = composed.factories.some(
+        (factory) => (factory as { name?: string }).name === "zu:queue",
       );
       // 每个会话独立装载（User 定案：用户视角里每个对话都装载自己的资源，
       // 后端的进程复用与目录缓存不泄漏到呈现）——models 阶段先走：
@@ -585,6 +613,9 @@ export class PiSessionRuntime implements SessionRuntime {
         },
         log: options.log,
       });
+      // 引导账本（SDK 缺口的扩展实现）：关掉 queue 扩展时不建，rebuild 回失败。
+      const queueSurface = queueEnabled ? queueSurfaceFor(created.session, options.log) : undefined;
+      queueHost.current = queueSurface?.ledger ?? null;
       // 标题写面：尊重扩展开关——关掉则不建写面、不跑 sidecar（不花用户
       // 的钱），改名回落原生。启用时权威从会话条目恢复；写入口优先扩展
       // appendEntry（才发 entry_appended），镜像原生 sessionName。
@@ -623,6 +654,7 @@ export class PiSessionRuntime implements SessionRuntime {
         answers,
         todosSurfaceFor(created.session, options, stateDir, todosEnabled),
         { manager: subagentManager },
+        queueSurface,
         title,
       );
       // ask 的等待 = 信箱公告 + 活等待者；推送不另造命令（Q35）：公告条目
@@ -658,7 +690,8 @@ export class PiSessionRuntime implements SessionRuntime {
    * 绑定与信任判定；services 缺省时模型类命令会走失败应答。`answers` 可注入
    * 一个用假 manager 建好的信箱，测 `_zu/ask/*`；`todos` 可注入计划面板的
    * 会话面（存储根与引导端口），测 `_zu/todos/*` 与反向引导；`subagents`
-   * 可注入子代理管理器，测 `_zu/subagents/*` 与空闲判定。
+   * 可注入子代理管理器，测 `_zu/subagents/*` 与空闲判定；`queue` 可注入引导
+   * 账本，测 `_zu/queue/rebuild` 与 `_zu/interrupt`。
    */
   static fromSession(
     session: AgentSession,
@@ -667,10 +700,11 @@ export class PiSessionRuntime implements SessionRuntime {
     answers?: AnswerRegistry,
     todos?: TodosSurface,
     subagents?: SubagentsSurface,
+    queue?: QueueSurface,
     title?: SessionTitleSurface,
   ): PiSessionRuntime {
     const resolvedServices = services ?? ({ agentDir: options.agentDir ?? getAgentDir() } as AgentSessionServices);
-    return new PiSessionRuntime(resolvedServices, session, options, undefined, answers, todos, subagents, title);
+    return new PiSessionRuntime(resolvedServices, session, options, undefined, answers, todos, subagents, queue, title);
   }
 
   // ── 活动状态分量（终止谓词）：sleepable 由它们组合，行为与拆分前一致 ──
@@ -919,6 +953,8 @@ export class PiSessionRuntime implements SessionRuntime {
           const disposition: WireQueuedDisposition = await this.session.steer(command.message, command.images, {
             source: "rpc" as InputSource,
           });
+          // 引导账本记入这条（带图片），供后续单条移除/改道时重建。
+          this.queue?.ledger.track({ text: command.message, ...(command.images ? { images: command.images } : {}) });
           this.reply(commandId, type, { disposition });
           return;
         }
@@ -1200,6 +1236,58 @@ export class PiSessionRuntime implements SessionRuntime {
         }
         await this.subagents.manager.abort(runId);
         this.reply(commandId, type, { runId, status: this.subagents.manager.run(runId)?.status ?? "unknown" });
+        return;
+      }
+      case "_zu/interrupt": {
+        // 打断＝原子接管：abort（内部已 waitForIdle）→ prompt。待答交互与
+        // prompt 同样以 supersede 结算；受理时机照 prompt（preflight 即应答）。
+        const message = typeof command.message === "string" ? command.message : "";
+        if (!message.trim()) {
+          this.reply(commandId, type, "message is required", false);
+          return;
+        }
+        const images = command.images as Extract<RpcCommand, { type: "prompt" }>["images"];
+        this.answers?.supersedeAll();
+        await this.session.abort();
+        let answered = false;
+        try {
+          await this.session.prompt(message, {
+            source: "rpc" as InputSource,
+            ...(images ? { images } : {}),
+            preflightResult: (value: WirePromptDisposition) => {
+              if (answered) return;
+              answered = true;
+              this.reply(commandId, type, { disposition: value });
+            },
+          });
+          if (!answered) {
+            answered = true;
+            this.reply(commandId, type, "interrupt 未被受理", false);
+          }
+        } catch (error) {
+          const msg = error instanceof Error ? error.message : String(error);
+          if (!answered) {
+            this.reply(commandId, type, msg, false);
+            return;
+          }
+          this.log(`[runtime ${this.id}] interrupt turn failed after acceptance: ${msg}`);
+        }
+        return;
+      }
+      case "_zu/queue/rebuild": {
+        // 引导道的单条移除/改道：把后端引导队列做成恰好这份列表（扩展账本
+        // 补图片）。关掉 queue 扩展时回失败，页面降级。
+        if (!this.queue) {
+          this.reply(commandId, type, "queue extension unavailable", false);
+          return;
+        }
+        const entries = parseQueueEntries(command.entries);
+        if (!entries) {
+          this.reply(commandId, type, "entries must be an array of { text: string, images? }", false);
+          return;
+        }
+        const result = await this.queue.ledger.rebuild(entries);
+        this.reply(commandId, type, result);
         return;
       }
       default:

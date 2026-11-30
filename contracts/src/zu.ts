@@ -1,20 +1,28 @@
 /**
  * 扩展层 `_zu/*` 的线上类型（docs/pi-harness-protocol.md §4.3）。
  *
- * 两个通道：模型发起的结构化提问（`_zu/ask/pending` 拉取待答、
- * `_zu/ask/answer` 投递答案——推送不造命令，问题以 `zu.ask` 自定义条目经
- * 原生 `entry_appended` 到达页面，Q35）；会话的共享 TODO 计划
- * （`_zu/todos/list` 取初始、`_zu/todos/write` 应用面板编辑，模型的
- * `todo_*` 工具结果自带 details.plan 做第三条刷新源）。
+ * 模型发起的结构化提问：`_zu/ask/pending` 拉取待答、`_zu/ask/answer`
+ * 投递答案。推送不造命令——问题以 `zu.ask` 自定义条目经原生
+ * `entry_appended` 到达页面（Q35），所以这里没有「创建提问」。
+ *
+ * 运行中发送三态（打断/引导/排队）的后端面：`_zu/interrupt` 原子接管
+ * （abort→waitForIdle→prompt），`_zu/queue/rebuild` 把后端引导队列做成恰好
+ * 一份列表（SDK 无单条移除，由 zu:queue 扩展账本补图片）。排队道纯客户端
+ * 暂存，不经后端命令。
+ *
+ * 会话的共享 TODO 计划（`_zu/todos/list` 取初始、`_zu/todos/write` 应用面板
+ * 编辑，模型的 `todo_*` 工具结果自带 details.plan 做第三条刷新源）。
  *
  * 会话标题不走命令：权威是 `zu.session_title` 自定义条目（带 source），
  * 经原生 `entry_appended` 推送、`get_entries` 快照恢复；用户改名复用 Pi
  * 原生 `set_session_name` 命令（harness 路由为 custom 来源）。
  *
- * 形状与 pi-harness/src/extensions/ask.ts、pi-harness/src/todos/core.ts、
+ * 形状与 pi-harness/src/extensions/{ask,queue}.ts、pi-harness/src/todos/core.ts、
  * pi-harness/src/title/core.ts 逐字段对齐；本包只看不依赖 harness，照 Pi
  * 信纸的转出风格手写镜像。
  */
+
+import type { RpcImageContent } from "./rpc";
 
 /** 一个选项：按钮文字、一行说明、可选的推荐理由 */
 export interface AskOption {
@@ -63,6 +71,27 @@ export interface AskAnswerCommand {
   response: AskResponse;
 }
 
+/** `_zu/interrupt` 命令：打断当前一轮并立即发送（原子）；`id` 由 RpcClient 补 */
+export interface InterruptCommand {
+  type: "_zu/interrupt";
+  id?: string;
+  message: string;
+  images?: RpcImageContent[];
+}
+
+/** 重建引导队列的一条：文本 + 随附图片（账本补图片，SDK clearQueue 只回文本） */
+export interface QueueSteerEntry {
+  text: string;
+  images?: RpcImageContent[];
+}
+
+/** `_zu/queue/rebuild` 命令：后端引导队列做成恰好这份列表；`id` 由 RpcClient 补 */
+export interface QueueRebuildCommand {
+  type: "_zu/queue/rebuild";
+  id?: string;
+  entries: QueueSteerEntry[];
+}
+
 /** `_zu/ask/pending` 应答的 data */
 export interface AskPendingData {
   asks: PendingAskRecord[];
@@ -74,6 +103,16 @@ export type AskDelivery = "live" | "late" | "none";
 /** `_zu/ask/answer` 应答的 data */
 export interface AskAnswerData {
   delivered: AskDelivery;
+}
+
+/** `_zu/interrupt` 应答的 data：受理时机照 prompt（started/queued/handled） */
+export interface InterruptData {
+  disposition: "started" | "queued" | "handled";
+}
+
+/** `_zu/queue/rebuild` 应答的 data：重放后的后端引导文本，供页面对账 */
+export interface QueueRebuildData {
+  steering: string[];
 }
 
 // ── 共享 TODO 计划（_zu/todos/*，镜像 pi-harness/src/todos/core.ts） ────────
@@ -170,7 +209,13 @@ export interface TodosWriteCommand {
 }
 
 /** 前端可能发出的 `_zu/*` 命令 */
-export type ZuCommand = AskPendingCommand | AskAnswerCommand | TodosListCommand | TodosWriteCommand;
+export type ZuCommand =
+  | AskPendingCommand
+  | AskAnswerCommand
+  | InterruptCommand
+  | QueueRebuildCommand
+  | TodosListCommand
+  | TodosWriteCommand;
 
 /** `_zu/todos/list` 应答的 data；enabled 是 todos 扩展是否装载（关掉后通道仍在） */
 export interface TodosListData {

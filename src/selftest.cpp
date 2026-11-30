@@ -2856,6 +2856,91 @@ int run(QQmlApplicationEngine *engine)
                                    << "handleTitle =" << call(selfTest, "sheetTitle", sId, {}, 1).toString();
             check(titleOk, "SCRIPTED：会话标题 first_input/generated 依次收敛上页签，/rename 的 custom 永远赢，隐藏切回快照恢复标题");
 
+            // SC16c. 运行中发送三态（打断/引导/排队）：长剧本在跑时，真实键入
+            // 草稿并按 Enter（排队，纯客户端暂存）/ ⌘Enter（引导，steer RPC）/
+            // ⇧⌘Enter（打断，_zu/interrupt）；停靠区出现、空草稿主位变停止且
+            // 停止后队列暂停。须在 SC17（/quit 退休本 sheet）之前跑。
+            const int beforeLanes = sLines.size();
+            sSend(QStringLiteral("{\"id\":\"s16c\",\"type\":\"prompt\",\"message\":\"long:发送三态\"}"));
+            const bool lanesRunning = waitPaper([](const QJsonObject &o) {
+                return o.value("type").toString() == QLatin1String("agent_start");
+            }, 10000);
+            // 键入草稿并按回车（原生 setter + input 事件让受控 textarea 认领，
+            // 再发 keydown；meta+ctrl 同置使 mod 在任一平台判定下成立）
+            auto typeEnter = [&](const QString &text, bool mod, bool shift) {
+                // 先原生 setter + input 事件让受控 textarea 认领草稿（同 SC6），
+                // 泵一下让 React 落定，再单独发 keydown——同一同步块里 input 与
+                // keydown 连发时草稿还没认领，回车会按空草稿处理。
+                const QString setJs = QStringLiteral(
+                    "(() => { const el = document.querySelector('[data-testid=session-input]');"
+                    " if (!el) return 'no-input';"
+                    " const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set;"
+                    " setter.call(el, %1);"
+                    " el.dispatchEvent(new Event('input', { bubbles: true })); el.focus(); return 'ok'; })()")
+                    .arg(QLatin1String("\"%1\"").arg(text));
+                if (pageEval(setJs) != QLatin1String("ok"))
+                    return false;
+                pump(60);
+                const QString keyJs = QStringLiteral(
+                    "(() => { const el = document.querySelector('[data-testid=session-input]');"
+                    " if (!el) return 'no-input';"
+                    " el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true,"
+                    " metaKey: %1, ctrlKey: %1, shiftKey: %2 })); return 'ok'; })()")
+                    .arg(mod ? QLatin1String("true") : QLatin1String("false"))
+                    .arg(shift ? QLatin1String("true") : QLatin1String("false"));
+                return pageEval(keyJs) == QLatin1String("ok");
+            };
+            auto hasTestID = [&](const QString &testID) {
+                return pageEval(QStringLiteral(
+                    "!!document.querySelector('[data-testid=%1]') ? 'true' : 'false'").arg(testID))
+                    == QLatin1String("true");
+            };
+            // 排队：Enter → 客户端暂存（停靠区出现），不立即发 prompt
+            const bool typedQueue = typeEnter(QStringLiteral("排队一句"), false, false);
+            const QString queueInputVal = pageEval(QStringLiteral(
+                "(() => { const el = document.querySelector('[data-testid=session-input]'); return el ? el.value : 'no-el'; })()"));
+            const bool dockShown = waitUntil([&] { return hasTestID(QStringLiteral("session-staging")); }, 8000);
+            const bool queueEntryShown = waitUntil([&] {
+                return pageEval(QStringLiteral(
+                    "(() => { const el = document.querySelector('[data-testid^=session-staging-entry-]');"
+                    " return el && el.textContent.includes('排队一句') ? 'true' : 'false'; })()"))
+                    == QLatin1String("true");
+            }, 8000);
+            // 引导：⌘Enter → steer RPC（后端收到）
+            const bool typedSteer = typeEnter(QStringLiteral("引导一句"), true, false);
+            const bool steerSent = waitPaper([](const QJsonObject &o) {
+                return o.value("type").toString() == QLatin1String("response")
+                    && o.value("command").toString() == QLatin1String("steer")
+                    && o.value("success").toBool();
+            }, 8000);
+            // 打断：⇧⌘Enter → _zu/interrupt（后端收到），队列保留
+            const bool typedInterrupt = typeEnter(QStringLiteral("打断一句"), true, true);
+            const bool interruptSent = waitPaper([](const QJsonObject &o) {
+                return o.value("type").toString() == QLatin1String("response")
+                    && o.value("command").toString() == QLatin1String("_zu/interrupt")
+                    && o.value("success").toBool();
+            }, 10000);
+            // 打断后队列里仍有「排队一句」（保留），清空草稿后主位变停止
+            const bool queueSurvives = waitUntil([&] {
+                return pageEval(QStringLiteral(
+                    "(() => { const el = document.querySelector('[data-testid^=session-staging-entry-]');"
+                    " return el && el.textContent.includes('排队一句') ? 'true' : 'false'; })()"))
+                    == QLatin1String("true");
+            }, 8000);
+            const bool stopShown = waitUntil([&] { return hasTestID(QStringLiteral("session-stop")); }, 8000);
+            const bool clickedStop = clickTestID(QStringLiteral("session-stop"));
+            const bool pausedShown = waitUntil([&] { return hasTestID(QStringLiteral("session-staging-paused")); }, 8000);
+            const bool lanesOk = lanesRunning && typedQueue && dockShown && queueEntryShown && typedSteer
+                && steerSent && typedInterrupt && interruptSent && queueSurvives && stopShown && clickedStop && pausedShown;
+            if (!lanesOk)
+                qDebug().noquote() << "    [SC16c 诊断] running =" << lanesRunning << "typedQueue =" << typedQueue
+                                   << "inputVal =" << queueInputVal
+                                   << "dock =" << dockShown << "queueEntry =" << queueEntryShown << "typedSteer =" << typedSteer
+                                   << "steer =" << steerSent << "typedInterrupt =" << typedInterrupt << "interrupt =" << interruptSent
+                                   << "survives =" << queueSurvives << "stop =" << stopShown << clickedStop << "paused =" << pausedShown
+                                   << "body =" << pageEval(QStringLiteral("document.body.innerText.slice(0, 300)"));
+            check(lanesOk, "SCRIPTED：运行中三态发送（排队暂存/引导 steer/打断 interrupt），停靠区与暂停徽标就位");
+
             // SC17. /quit 斜杠命令（与 Pi TUI 同款精确匹配）：composer 打字
             // /quit + 真实点击发送 → 页面经外壳通道（ShellBridge 信号，不带 id）
             // 请外壳关本 sheet → closeTab 产品路径（终止 drain，空闲即 settled）

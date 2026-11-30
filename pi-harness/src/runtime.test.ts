@@ -398,6 +398,7 @@ describe("会话标题接线", () => {
       undefined,
       undefined,
       undefined,
+      undefined,
       title,
     );
     return { runtime, appended, mirrored };

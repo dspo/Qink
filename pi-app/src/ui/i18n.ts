@@ -155,7 +155,15 @@ export const K = {
     approvalTitle: "app.session.approvalTitle",
     elicitationTitle: "app.session.elicitationTitle",
     waitingApproval: "app.session.waitingApproval",
-    queued: "app.session.queued",
+    /** 暂存停靠（运行中发送三态的客户端队列，本仓库补的键） */
+    staging: "app.session.staging",
+    stagingPaused: "app.session.stagingPaused",
+    stagingClear: "app.session.stagingClear",
+    stagingSendNow: "app.session.stagingSendNow",
+    stagingEdit: "app.session.stagingEdit",
+    stagingRemove: "app.session.stagingRemove",
+    stagingNext: "app.session.stagingNext",
+    stagingQueued: "app.session.stagingQueued",
     /** 单条上限（本仓库补的键， 没有）：超长助手文本只渲染开头 */
     entryClipNote: "app.session.entryClipNote",
     entryShowAll: "app.session.entryShowAll",

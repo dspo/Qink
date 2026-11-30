@@ -51,6 +51,9 @@ const CONTENT_CLASS =
  */
 const CONTENT_WIDTH_CLASS =
   "w-max min-w-[10rem] max-w-[min(20rem,var(--radix-dropdown-menu-content-available-width))]";
+/** 纯内容自适应（无下限）：短菜单（如发送道）按最宽条目收身，不撑 10rem 地板 */
+const FIT_WIDTH_CLASS =
+  "w-max min-w-0 max-w-[min(20rem,var(--radix-dropdown-menu-content-available-width))]";
 const SUB_WIDTH_CLASS =
   "w-max min-w-[12rem] max-w-[min(16rem,var(--radix-dropdown-menu-content-available-width))]";
 
@@ -136,10 +139,14 @@ function ScrollFade(props: { edge: "top" | "bottom" }) {
   );
 }
 
-type ContentProps = ComponentPropsWithoutRef<typeof Primitive.Content> & { testID?: string };
+type ContentProps = ComponentPropsWithoutRef<typeof Primitive.Content> & {
+  testID?: string;
+  /** 宽度纯随内容（无 10rem 下限）：短菜单按最宽条目收身 */
+  fitContent?: boolean;
+};
 
 export const DropdownMenuContent = forwardRef<HTMLDivElement, ContentProps>(function DropdownMenuContent(
-  { className, style, children, sideOffset = 6, collisionPadding = 8, testID, ...props },
+  { className, style, children, sideOffset = 6, collisionPadding = 8, testID, fitContent = false, ...props },
   ref,
 ) {
   const [node, setNode] = useState<HTMLDivElement | null>(null);
@@ -152,7 +159,7 @@ export const DropdownMenuContent = forwardRef<HTMLDivElement, ContentProps>(func
         data-scroll-more={more}
         sideOffset={sideOffset}
         collisionPadding={collisionPadding}
-        className={`${CONTENT_CLASS} ${CONTENT_WIDTH_CLASS} ${className ?? ""}`}
+        className={`${CONTENT_CLASS} ${fitContent ? FIT_WIDTH_CLASS : CONTENT_WIDTH_CLASS} ${className ?? ""}`}
         style={{ maxHeight: "var(--radix-dropdown-menu-content-available-height)", ...style }}
         {...props}
       >

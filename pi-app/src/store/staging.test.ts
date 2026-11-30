@@ -1,0 +1,423 @@
+/**
+ * 运行中发送三态的客户端暂存状态机单测：排队自动投递、手动停止暂停/恢复、
+ * 引导注入道对账、转换/删除/编辑/立即发送/fast-track，经假桥走完整链路。
+ */
+import { beforeEach, describe, expect, test } from "bun:test";
+import { FakeSessionBridge } from "../bridge/fake";
+import {
+  bindBridge,
+  clearStaging,
+  fastTrackFirst,
+  interruptMessage,
+  queueMessage,
+  removeEntry,
+  resetStore,
+  send,
+  sendEntryNow,
+  stagingFor,
+  steerMessage,
+  stop,
+  takeEntryForEdit,
+  toggleEntrySteer,
+  unbind,
+  viewFor,
+} from "./sessions";
+
+const SESSION = "staging-session";
+
+const STATE_DATA = {
+  model: { id: "claude-x", name: "Claude X", api: "anthropic-messages", provider: "anthropic", baseUrl: "https://example.invalid", input: ["text"], cost: {}, contextWindow: 200000, maxTokens: 8192, reasoning: true },
+  thinkingLevel: "medium",
+  isStreaming: false,
+  isCompacting: false,
+  steeringMode: "all",
+  followUpMode: "all",
+  sessionId: SESSION,
+  autoCompactionEnabled: true,
+  messageCount: 0,
+  pendingMessageCount: 0,
+};
+
+function tick(): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, 0));
+}
+
+function sentTypes(bridge: FakeSessionBridge): string[] {
+  return bridge.sent.map((line) => (JSON.parse(line) as { type: string }).type);
+}
+
+function sentOf(bridge: FakeSessionBridge, type: string): Array<Record<string, unknown>> {
+  return bridge.sent.map((line) => JSON.parse(line) as Record<string, unknown>).filter((m) => m.type === type);
+}
+
+/** 对最近一条某类命令回应答（success 可置 false 模拟失败） */
+function respond(bridge: FakeSessionBridge, type: string, data: unknown, success = true): void {
+  const line = bridge.sent.findLast((candidate) => (JSON.parse(candidate) as { type: string }).type === type);
+  if (!line) throw new Error(`桥上没有发出过 ${type}`);
+  const command = JSON.parse(line) as { id?: string };
+  bridge.pushLine(JSON.stringify({ id: command.id, type: "response", command: type, success, ...(success ? { data } : { error: "failed" }) }));
+}
+
+async function mountStreaming(): Promise<FakeSessionBridge> {
+  const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+  bindBridge(bridge);
+  bridge.pushLine(JSON.stringify({ id: "s", type: "response", command: "get_state", success: true, data: STATE_DATA }));
+  bridge.pushLine(JSON.stringify({ id: "e", type: "response", command: "get_entries", success: true, data: { entries: [], leafId: null } }));
+  await tick();
+  bridge.pushLine(JSON.stringify({ type: "agent_start" }));
+  return bridge;
+}
+
+beforeEach(() => resetStore());
+
+describe("排队道：客户端暂存与自动投递", () => {
+  test("运行中排队纯暂存（不发 RPC）；turn 正常落定自动投递队首", async () => {
+    const bridge = await mountStreaming();
+    queueMessage("第一句");
+    queueMessage("第二句");
+    expect(sentOf(bridge, "prompt")).toHaveLength(0);
+    expect(stagingFor(SESSION).entries.map((e) => e.text)).toEqual(["第一句", "第二句"]);
+    bridge.pushLine(JSON.stringify({ type: "agent_settled", aborted: false }));
+    await tick();
+    const prompts = sentOf(bridge, "prompt");
+    expect(prompts).toHaveLength(1);
+    expect(prompts[0].message).toBe("第一句");
+    expect(stagingFor(SESSION).entries.map((e) => e.text)).toEqual(["第二句"]);
+  });
+
+  test("空闲时排队降级为普通发送", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    bindBridge(bridge);
+    bridge.pushLine(JSON.stringify({ id: "s", type: "response", command: "get_state", success: true, data: STATE_DATA }));
+    bridge.pushLine(JSON.stringify({ id: "e", type: "response", command: "get_entries", success: true, data: { entries: [], leafId: null } }));
+    await tick();
+    queueMessage("直接发");
+    expect(sentOf(bridge, "prompt")[0].message).toBe("直接发");
+    expect(stagingFor(SESSION).entries).toHaveLength(0);
+  });
+
+  test("被中止的落定不自动投递", async () => {
+    const bridge = await mountStreaming();
+    queueMessage("留着");
+    bridge.pushLine(JSON.stringify({ type: "agent_settled", aborted: true }));
+    await tick();
+    expect(sentOf(bridge, "prompt")).toHaveLength(0);
+    expect(stagingFor(SESSION).entries).toHaveLength(1);
+  });
+});
+
+describe("手动停止：暂停与恢复", () => {
+  test("停止暂停队列（条目保留）；落定不投递；再入队恢复并投递", async () => {
+    const bridge = await mountStreaming();
+    queueMessage("暂停后保留");
+    void stop(); // 暂停旗标同步置位；abort 应答由假桥缺省挂起，不 await
+    await tick();
+    expect(stagingFor(SESSION).paused).toBe(true);
+    expect(sentOf(bridge, "abort")).toHaveLength(1);
+    bridge.pushLine(JSON.stringify({ type: "agent_settled", aborted: true }));
+    await tick();
+    expect(sentOf(bridge, "prompt")).toHaveLength(0);
+    expect(stagingFor(SESSION).entries).toHaveLength(1);
+    // 再入队＝重新参与：解除暂停
+    bridge.pushLine(JSON.stringify({ type: "agent_start" }));
+    queueMessage("新的一句");
+    expect(stagingFor(SESSION).paused).toBe(false);
+    bridge.pushLine(JSON.stringify({ type: "agent_settled", aborted: false }));
+    await tick();
+    expect(sentOf(bridge, "prompt")[0].message).toBe("暂停后保留");
+  });
+});
+
+describe("引导道：steer RPC 与 queue_update 对账", () => {
+  test("引导入队即发 steer；queue_update 先确认收录、注入后退休", async () => {
+    const bridge = await mountStreaming();
+    steerMessage("引导一句");
+    expect(sentOf(bridge, "steer")[0].message).toBe("引导一句");
+    expect(stagingFor(SESSION).entries[0]).toMatchObject({ text: "引导一句", steer: true, steerAck: false });
+    // 后端确认收录
+    bridge.pushLine(JSON.stringify({ type: "queue_update", steering: ["引导一句"], followUp: [] }));
+    expect(stagingFor(SESSION).entries[0].steerAck).toBe(true);
+    // 注入落地：后端队列空了 → 退休
+    bridge.pushLine(JSON.stringify({ type: "queue_update", steering: [], followUp: [] }));
+    expect(stagingFor(SESSION).entries).toHaveLength(0);
+  });
+
+  test("刚发 steer 还没收录时不被误判已投递", async () => {
+    const bridge = await mountStreaming();
+    steerMessage("尚未收录");
+    // 一条不含该文本的 queue_update（别的原因触发）：未确认的条目不动
+    bridge.pushLine(JSON.stringify({ type: "queue_update", steering: [], followUp: [] }));
+    expect(stagingFor(SESSION).entries).toHaveLength(1);
+    expect(stagingFor(SESSION).entries[0].steerAck).toBe(false);
+  });
+});
+
+describe("停靠区动作：转换/删除/编辑/立即发送/fast-track", () => {
+  test("排队→引导发 steer；引导→排队经 _zu/queue/rebuild 摘走", async () => {
+    const bridge = await mountStreaming();
+    queueMessage("可转换");
+    const id = stagingFor(SESSION).entries[0].id;
+    toggleEntrySteer(id);
+    expect(sentOf(bridge, "steer")[0].message).toBe("可转换");
+    expect(stagingFor(SESSION).entries[0].steer).toBe(true);
+    // 确认收录后切回排队 → rebuild
+    bridge.pushLine(JSON.stringify({ type: "queue_update", steering: ["可转换"], followUp: [] }));
+    toggleEntrySteer(id);
+    expect(stagingFor(SESSION).entries[0].steer).toBe(false);
+    expect(sentOf(bridge, "_zu/queue/rebuild")).toHaveLength(1);
+    expect(sentOf(bridge, "_zu/queue/rebuild")[0].entries).toEqual([]);
+  });
+
+  test("删除已收录的引导条目经 rebuild 摘走", async () => {
+    const bridge = await mountStreaming();
+    steerMessage("要删的");
+    bridge.pushLine(JSON.stringify({ type: "queue_update", steering: ["要删的"], followUp: [] }));
+    const id = stagingFor(SESSION).entries[0].id;
+    removeEntry(id);
+    expect(stagingFor(SESSION).entries).toHaveLength(0);
+    expect(sentOf(bridge, "_zu/queue/rebuild")[0].entries).toEqual([]);
+  });
+
+  test("编辑取走文本与图片并移除条目", async () => {
+    const bridge = await mountStreaming();
+    queueMessage("要编辑的", [{ type: "image", data: "QUJD", mimeType: "image/png" }]);
+    const id = stagingFor(SESSION).entries[0].id;
+    const taken = takeEntryForEdit(id);
+    expect(taken).toEqual({ text: "要编辑的", images: [{ type: "image", data: "QUJD", mimeType: "image/png" }] });
+    expect(stagingFor(SESSION).entries).toHaveLength(0);
+  });
+
+  test("运行中立即发送＝打断（_zu/interrupt）；空闲＝普通发送", async () => {
+    const bridge = await mountStreaming();
+    queueMessage("立即发");
+    const id = stagingFor(SESSION).entries[0].id;
+    sendEntryNow(id);
+    expect(sentOf(bridge, "_zu/interrupt")[0].message).toBe("立即发");
+    expect(stagingFor(SESSION).entries).toHaveLength(0);
+  });
+
+  test("fast-track 立即发队首", async () => {
+    const bridge = await mountStreaming();
+    queueMessage("队首");
+    queueMessage("队尾");
+    fastTrackFirst();
+    expect(sentOf(bridge, "_zu/interrupt")[0].message).toBe("队首");
+    expect(stagingFor(SESSION).entries.map((e) => e.text)).toEqual(["队尾"]);
+  });
+
+  test("清空暂存：已收录引导经 rebuild 清空", async () => {
+    const bridge = await mountStreaming();
+    steerMessage("引导");
+    bridge.pushLine(JSON.stringify({ type: "queue_update", steering: ["引导"], followUp: [] }));
+    queueMessage("排队");
+    clearStaging();
+    expect(stagingFor(SESSION).entries).toHaveLength(0);
+    expect(sentOf(bridge, "_zu/queue/rebuild")[0].entries).toEqual([]);
+  });
+});
+
+describe("打断与解绑", () => {
+  test("打断保留队列并恢复暂停", async () => {
+    const bridge = await mountStreaming();
+    queueMessage("打断后还要发");
+    void stop();
+    await tick();
+    expect(stagingFor(SESSION).paused).toBe(true);
+    bridge.pushLine(JSON.stringify({ type: "agent_start" }));
+    interruptMessage("打断一句");
+    expect(stagingFor(SESSION).paused).toBe(false);
+    expect(stagingFor(SESSION).entries).toHaveLength(1);
+    expect(sentOf(bridge, "_zu/interrupt")[0].message).toBe("打断一句");
+  });
+
+  test("解绑撤下暂存", async () => {
+    const bridge = await mountStreaming();
+    queueMessage("解绑即清");
+    expect(stagingFor(SESSION).entries).toHaveLength(1);
+    unbind();
+    expect(stagingFor(SESSION).entries).toHaveLength(0);
+  });
+});
+
+describe("评审回归", () => {
+  test("①rebuild 在途的中间 queue_update 不误判已确认引导退休；应答后对齐", async () => {
+    const bridge = await mountStreaming();
+    steerMessage("甲");
+    steerMessage("乙");
+    steerMessage("丙");
+    bridge.pushLine(JSON.stringify({ type: "queue_update", steering: ["甲", "乙", "丙"], followUp: [] }));
+    expect(stagingFor(SESSION).entries.every((e) => e.steerAck)).toBe(true);
+    // 删甲 → rebuild 重放 [乙,丙]，在途标记置位
+    const id甲 = stagingFor(SESSION).entries[0]!.id;
+    removeEntry(id甲);
+    expect(sentOf(bridge, "_zu/queue/rebuild")).toHaveLength(1);
+    // 重放中间表 [乙]：丙暂不在表里，但在途期间不得判退休
+    bridge.pushLine(JSON.stringify({ type: "queue_update", steering: ["乙"], followUp: [] }));
+    expect(stagingFor(SESSION).entries.map((e) => e.text)).toEqual(["乙", "丙"]);
+    // 应答带最终队列 [乙,丙]：对齐后两条都在，标记清除
+    respond(bridge, "_zu/queue/rebuild", { steering: ["乙", "丙"] });
+    await tick();
+    expect(stagingFor(SESSION).entries.map((e) => e.text)).toEqual(["乙", "丙"]);
+    // 标记已清：此后的 queue_update 照常对账（丙注入退休）
+    bridge.pushLine(JSON.stringify({ type: "queue_update", steering: ["乙"], followUp: [] }));
+    expect(stagingFor(SESSION).entries.map((e) => e.text)).toEqual(["乙"]);
+  });
+
+  test("②引导 RPC 失败标回排队，可经排队道投递，不堵住后续排队", async () => {
+    const bridge = await mountStreaming();
+    steerMessage("失败的引导");
+    expect(stagingFor(SESSION).entries[0]).toMatchObject({ steer: true, steerAck: false });
+    // steer 命令失败 → 条目标回排队
+    respond(bridge, "steer", undefined, false);
+    await tick();
+    expect(stagingFor(SESSION).entries[0]).toMatchObject({ text: "失败的引导", steer: false, steerAck: false });
+    queueMessage("排队在后");
+    // 落定：队首（已标回排队）先投递，不再因引导早退而停摆
+    bridge.pushLine(JSON.stringify({ type: "agent_settled", aborted: false }));
+    await tick();
+    expect(sentOf(bridge, "prompt")[0].message).toBe("失败的引导");
+    bridge.pushLine(JSON.stringify({ type: "agent_settled", aborted: false }));
+    await tick();
+    expect(sentOf(bridge, "prompt")[1].message).toBe("排队在后");
+  });
+
+  test("①连续删除叠发 rebuild：任一在途都守住对账，末次应答才对齐", async () => {
+    const bridge = await mountStreaming();
+    steerMessage("甲");
+    steerMessage("乙");
+    steerMessage("丙");
+    bridge.pushLine(JSON.stringify({ type: "queue_update", steering: ["甲", "乙", "丙"], followUp: [] }));
+    const id甲 = stagingFor(SESSION).entries[0]!.id;
+    const id乙 = stagingFor(SESSION).entries[1]!.id;
+    removeEntry(id甲); // rebuild1（重放 [乙,丙]）
+    removeEntry(id乙); // rebuild2（重放 [丙]），计数 2
+    const rebuilds = sentOf(bridge, "_zu/queue/rebuild");
+    expect(rebuilds).toHaveLength(2);
+    // 两次重放的中间表（含空表）都不得退休丙
+    bridge.pushLine(JSON.stringify({ type: "queue_update", steering: ["丙"], followUp: [] }));
+    bridge.pushLine(JSON.stringify({ type: "queue_update", steering: [], followUp: [] }));
+    expect(stagingFor(SESSION).entries.map((e) => e.text)).toEqual(["丙"]);
+    // 按 id 依次应答：rebuild1 结算计数 1（不对齐），rebuild2 结算计数 0 对齐 [丙]
+    const reply = (id: unknown, steering: string[]) =>
+      bridge.pushLine(JSON.stringify({ id, type: "response", command: "_zu/queue/rebuild", success: true, data: { steering } }));
+    reply(rebuilds[0].id, ["乙", "丙"]);
+    await tick();
+    expect(stagingFor(SESSION).entries.map((e) => e.text)).toEqual(["丙"]);
+    reply(rebuilds[1].id, ["丙"]);
+    await tick();
+    expect(stagingFor(SESSION).entries.map((e) => e.text)).toEqual(["丙"]);
+    // 计数归零后对账恢复：丙注入退休
+    bridge.pushLine(JSON.stringify({ type: "queue_update", steering: [], followUp: [] }));
+    expect(stagingFor(SESSION).entries).toHaveLength(0);
+  });
+
+  test("②已确认的引导队首仍由后端投递，autoDeliver 不重复发", async () => {
+    const bridge = await mountStreaming();
+    steerMessage("已确认引导");
+    bridge.pushLine(JSON.stringify({ type: "queue_update", steering: ["已确认引导"], followUp: [] }));
+    queueMessage("排队在后");
+    bridge.pushLine(JSON.stringify({ type: "agent_settled", aborted: false }));
+    await tick();
+    // 队首是已确认引导：跳过，不发 prompt（后端注入道负责）
+    expect(sentOf(bridge, "prompt")).toHaveLength(0);
+    expect(stagingFor(SESSION).entries.map((e) => e.text)).toEqual(["已确认引导", "排队在后"]);
+  });
+});
+
+describe("第二轮评审回归", () => {
+  test("N1 打断乐观行标 queued：旧回复的流式行插在它前面，不劈开旧回复", async () => {
+    const bridge = await mountStreaming();
+    interruptMessage("打断一句");
+    const rows = viewFor(SESSION)!.transcript.entries;
+    const interruptRow = rows.find((row) => row.kind === "user" && row.text === "打断一句");
+    expect(interruptRow).toMatchObject({ kind: "user", queued: true });
+  });
+
+  test("N2 纯图片引导（空文本）落排队道，不发 steer、不成幽灵条目", async () => {
+    const bridge = await mountStreaming();
+    steerMessage("", [{ type: "image", data: "QUJD", mimeType: "image/png" }]);
+    expect(sentOf(bridge, "steer")).toHaveLength(0);
+    expect(stagingFor(SESSION).entries[0]).toMatchObject({ text: "", steer: false });
+    // 落定后经排队道投递（prompt 支持纯图片）
+    bridge.pushLine(JSON.stringify({ type: "agent_settled", aborted: false }));
+    await tick();
+    expect(sentOf(bridge, "prompt")).toHaveLength(1);
+  });
+
+  test("N2 纯图片条目不可转引导（toggle 守卫）", async () => {
+    const bridge = await mountStreaming();
+    queueMessage("", [{ type: "image", data: "QUJD", mimeType: "image/png" }]);
+    const id = stagingFor(SESSION).entries[0]!.id;
+    toggleEntrySteer(id);
+    expect(stagingFor(SESSION).entries[0].steer).toBe(false);
+    expect(sentOf(bridge, "steer")).toHaveLength(0);
+  });
+
+  test("N3 rebuild 失败：转回排队的条目回滚 steer+steerAck 并挂错误", async () => {
+    const bridge = await mountStreaming();
+    steerMessage("甲");
+    bridge.pushLine(JSON.stringify({ type: "queue_update", steering: ["甲"], followUp: [] }));
+    const id = stagingFor(SESSION).entries[0]!.id;
+    toggleEntrySteer(id); // 转回排队 → rebuild
+    expect(stagingFor(SESSION).entries[0].steer).toBe(false);
+    respond(bridge, "_zu/queue/rebuild", undefined, false); // 扩展被关/后端死
+    await tick();
+    expect(stagingFor(SESSION).entries[0]).toMatchObject({ text: "甲", steer: true, steerAck: true });
+    expect(viewFor(SESSION)!.error).toBeTruthy();
+  });
+
+  test("N3 rebuild 失败：删除的条目补回（后端仍持有，不静默双送）", async () => {
+    const bridge = await mountStreaming();
+    steerMessage("要删的");
+    bridge.pushLine(JSON.stringify({ type: "queue_update", steering: ["要删的"], followUp: [] }));
+    const id = stagingFor(SESSION).entries[0]!.id;
+    removeEntry(id);
+    expect(stagingFor(SESSION).entries).toHaveLength(0);
+    respond(bridge, "_zu/queue/rebuild", undefined, false);
+    await tick();
+    expect(stagingFor(SESSION).entries[0]).toMatchObject({ text: "要删的", steer: true, steerAck: true });
+  });
+
+  test("M3 叠发 rebuild 全失败：rollback 并集统一回滚，两条都补回", async () => {
+    const bridge = await mountStreaming();
+    steerMessage("甲");
+    steerMessage("乙");
+    bridge.pushLine(JSON.stringify({ type: "queue_update", steering: ["甲", "乙"], followUp: [] }));
+    const id甲 = stagingFor(SESSION).entries[0]!.id;
+    const id乙 = stagingFor(SESSION).entries[1]!.id;
+    removeEntry(id甲); // rebuild1
+    removeEntry(id乙); // rebuild2
+    expect(stagingFor(SESSION).entries).toHaveLength(0);
+    const rebuilds = sentOf(bridge, "_zu/queue/rebuild");
+    expect(rebuilds).toHaveLength(2);
+    const reply = (id: unknown) =>
+      bridge.pushLine(JSON.stringify({ id, type: "response", command: "_zu/queue/rebuild", success: false, error: "queue extension unavailable" }));
+    reply(rebuilds[0].id);
+    await tick();
+    // 第一次失败但链未归零：先不回滚（等末次）
+    expect(stagingFor(SESSION).entries).toHaveLength(0);
+    reply(rebuilds[1].id);
+    await tick();
+    // 归零且全失败：并集回滚，甲乙都补回 steer+steerAck
+    expect(stagingFor(SESSION).entries.map((e) => e.text).sort()).toEqual(["甲", "乙"].sort());
+    expect(stagingFor(SESSION).entries.every((e) => e.steer && e.steerAck)).toBe(true);
+  });
+
+  test("M3 前败后成：末次成功走 align，不回滚（成功 rebuild 是权威全量）", async () => {
+    const bridge = await mountStreaming();
+    steerMessage("甲");
+    steerMessage("乙");
+    bridge.pushLine(JSON.stringify({ type: "queue_update", steering: ["甲", "乙"], followUp: [] }));
+    const id甲 = stagingFor(SESSION).entries[0]!.id;
+    const id乙 = stagingFor(SESSION).entries[1]!.id;
+    removeEntry(id甲); // rebuild1（失败）
+    removeEntry(id乙); // rebuild2（成功，重放 []）
+    const rebuilds = sentOf(bridge, "_zu/queue/rebuild");
+    bridge.pushLine(JSON.stringify({ id: rebuilds[0].id, type: "response", command: "_zu/queue/rebuild", success: false, error: "x" }));
+    await tick();
+    bridge.pushLine(JSON.stringify({ id: rebuilds[1].id, type: "response", command: "_zu/queue/rebuild", success: true, data: { steering: [] } }));
+    await tick();
+    // 末次成功 align 到 []：甲乙都已摘走，不回滚补回
+    expect(stagingFor(SESSION).entries).toHaveLength(0);
+  });
+});

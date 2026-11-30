@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { FakeSessionBridge } from "../bridge/fake";
 import { ChatComposer } from "./composer";
-import { bindBridge, resetStore } from "../store/sessions";
+import { bindBridge, resetStore, stagingFor } from "../store/sessions";
 import { setLocale } from "../ui/i18n";
 import type { PreparedResult } from "./attachments";
 
@@ -338,7 +338,7 @@ describe("composer 图片粘贴", () => {
     expect(page.queryByTestId("session-attachments")).toBeNull();
   });
 
-  test("运行中发送走 follow_up 也带附件", async () => {
+  test("运行中 Enter 走客户端暂存（排队）也带附件", async () => {
     const { bridge, page, input } = await mount();
     act(() => event(bridge, { type: "agent_start" }));
     paste(input, [imageFile(1)]);
@@ -347,9 +347,11 @@ describe("composer 图片粘贴", () => {
     });
     act(() => fireEvent.change(input, { target: { value: "附一张图" } }));
     act(() => fireEvent.keyDown(input, { key: "Enter" }));
-    const queued = bridge.sent.map((line) => JSON.parse(line)).filter((message) => message.type === "follow_up");
-    expect(queued.length).toBe(1);
-    expect(queued[0].message).toBe("附一张图");
-    expect(queued[0].images).toEqual([{ type: "image", data: "QUJD1", mimeType: "image/png" }]);
+    // 纯客户端暂存：不立即发 RPC，附件随条目保留
+    const sent = bridge.sent.map((line) => JSON.parse(line));
+    expect(sent.filter((message) => message.type === "follow_up" || message.type === "prompt")).toHaveLength(0);
+    const entry = stagingFor(SESSION).entries[0];
+    expect(entry).toMatchObject({ text: "附一张图", steer: false });
+    expect(entry.images).toEqual([{ type: "image", data: "QUJD1", mimeType: "image/png" }]);
   });
 });

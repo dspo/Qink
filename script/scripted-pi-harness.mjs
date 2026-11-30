@@ -1735,6 +1735,8 @@ const IMPLEMENTED = new Set([
   "clear_queue",
   "_zu/ask/pending",
   "_zu/ask/answer",
+  "_zu/interrupt",
+  "_zu/queue/rebuild",
   "_zu/todos/list",
   "_zu/todos/write",
 ]);
@@ -1892,6 +1894,34 @@ async function handleCommand(session, command, commandId, type) {
         }
         const delivered = session.answerAsk(toolCallId, command.response);
         session.outPayload(successResponse(commandId, type, { delivered }));
+        return;
+      }
+      case "_zu/interrupt": {
+        // 原子接管：abort 在跑的剧本 → 等落定 → 起新 run。与真实 runtime 的
+        // abort（内部 waitForIdle）→ prompt 同序。
+        const message = typeof command.message === "string" ? command.message : "";
+        if (!message.trim()) {
+          session.outPayload(errorResponse(commandId, type, "message is required"));
+          return;
+        }
+        session.abortRequested = true;
+        for (const resolve of session.uiResolvers.values()) resolve({ type: "extension_ui_response", cancelled: true });
+        const deadline = Date.now() + 5000;
+        while (session.streaming && Date.now() < deadline) await sleep(10);
+        session.outPayload(successResponse(commandId, type, { disposition: "started" }));
+        void runScript(session, message, command.images ?? []);
+        return;
+      }
+      case "_zu/queue/rebuild": {
+        // 引导队列做成恰好这份列表（clearQueue + 按序重放），与 zu:queue 扩展同义。
+        const entries = Array.isArray(command.entries) ? command.entries : null;
+        if (!entries || entries.some((entry) => typeof entry?.text !== "string")) {
+          session.outPayload(errorResponse(commandId, type, "entries must be an array of { text: string }"));
+          return;
+        }
+        session.clearQueues();
+        for (const entry of entries) session.enqueue("steer", entry.text);
+        session.outPayload(successResponse(commandId, type, { steering: [...session.steering] }));
         return;
       }
       case "_zu/todos/list": {

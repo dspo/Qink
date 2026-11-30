@@ -33,6 +33,7 @@ import { EntryRow, Caret } from "./entry-row";
 import { ChatComposer, type ChatComposerHandle } from "./composer";
 import { ApprovalCard, ElicitationDialog } from "./approvals";
 import { AskCard } from "./ask-card";
+import { QueueDock } from "./queue-dock";
 import { PlanBanner } from "./plan-banner";
 import { PlanPanel } from "./plan-panel";
 import { SessionBanner } from "./session-banner";
@@ -239,6 +240,7 @@ export function Conversation(props: { id: string }) {
         <PlanBanner sessionId={props.id} />
         <AskCard sessionId={props.id} />
         <ApprovalCard sessionId={props.id} />
+        <QueueDock sessionId={props.id} onEdit={(text, images) => composerRef.current?.appendDraft(text, images)} />
         <ChatComposer ref={composerRef} sessionId={props.id} autofocus />
       </View>
       {/* pane 级 drop 反馈：整个对话面都是投放目标，悬停时一条安静的虚线提示 */}

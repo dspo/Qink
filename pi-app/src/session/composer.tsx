@@ -3,24 +3,23 @@
  * 发丝线是 composer 自己的、正好它自己宽；消息区与 composer 共享页面背景——
  * 没有卡片、气泡或投影。
  *
- * 页脚点名会话的模型、思考档位与上下文，然后是动作：空闲是一枚 accent 发送；
- * 一轮在跑时同一个位置是停止（绝对——不被草稿门控）。模型菜单只有提供方→
- * 模型两级（审批策略已按产品决定移除）；`⋯` 菜单 carrying 运行中的一轮的
- * lanes。
+ * 页脚点名会话的模型、思考档位与上下文，然后是动作（ 同款圆形图标按钮）：
+ * 空闲是一枚品牌实心圆发送；一轮在跑＋可提交是 split 胶囊（左半箭头默认排队，
+ * 右半 caret 拉出排队/引导/打断三道），不可提交时回落中性圆停止（绝对——不被
+ * 草稿门控）。模型菜单只有提供方→模型两级（审批策略已按产品决定移除）。
  *
  * 数据层照实适配（本线是 Pi 原生 RPC，不是 ACP）：模型目录读 store 的
  * sessionModels（没有 reason 码：空目录就是「没有模型」，error 状态带原因）；
  * 思考档位读 configOptions 的 thought_level 选择器。扩展的三种旁路界面请求
  * 在停靠区落地：set_editor_text 是命令，到达即预填草稿并聚焦（预填从 store
  * 取走即清），setStatus 的状态行与 setWidget 的工作指示按「安静一行」画——
- * faint 小字、无卡片、不拦截点击。send/followUp/stop 作用于绑定会话（桥即
- * 地址）。nsh 的 authSource 行这条线上没有来源数据，不画。
+ * faint 小字、无卡片、不拦截点击。发送三态（排队/引导/打断）与 stop 作用于绑定
+ * 会话（桥即地址）。nsh 的 authSource 行这条线上没有来源数据，不画。
  */
 import { useSignal, useSignalEffect } from "@preact/signals-react";
 import { useEffect, useImperativeHandle, useRef, type Ref } from "react";
-import { signal } from "@preact/signals-core";
 import { If, Text, View } from "../ui/nsh";
-import { Input, type InputHandle } from "../ui/input";
+import { Input, isMacPlatform, type InputHandle, type SubmitModifiers } from "../ui/input";
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, DropdownMenuSub, DropdownMenuSubTrigger, DropdownMenuSubContent, DropdownMenuNote } from "../ui/dropdown";
 import { Glyph, motionStyle, reduceMotion, shadowRaised, type GlyphName } from "../ui/glyphs";
 import { token } from "../ui/tokens";
@@ -28,12 +27,15 @@ import { K, t } from "../ui/i18n";
 import { useReactive } from "../ui/reactive";
 import {
   chooseSessionModel,
-  followUp,
+  fastTrackFirst,
+  interruptMessage,
   loadSessionModels,
+  queueMessage,
   send,
   sessionModels,
   setThinkingLevel,
-  steer,
+  stagingFor,
+  steerMessage,
   stop,
   takeEditorText,
   viewFor,
@@ -53,6 +55,7 @@ import {
   type AttachmentEntry,
   type PreparedResult,
 } from "./attachments";
+import type { RpcImageContent } from "@steer/pi-contracts";
 import { openModelMenuRequest, runSlash, slashCandidates } from "./slash";
 
 /** `12.3k`、`1M`、`840`：一眼的 token 数 */
@@ -438,58 +441,106 @@ function AttachmentStrip(props: {
   );
 }
 
-/** 运行中提交走哪条道：排队（follow_up）或引导（steer），⋯ 菜单里切 */
-const lane = signal<"followUp" | "steer">("followUp");
+/** 发送道的快捷键标注（平台归一：mac ⌘/⇧，Win/Linux Ctrl/Shift）。 */
+function laneKeys(): { queue: string; steer: string; interrupt: string } {
+  return isMacPlatform()
+    ? { queue: "Enter", steer: "⌘ Enter", interrupt: "⇧ ⌘ Enter" }
+    : { queue: "Enter", steer: "Ctrl Enter", interrupt: "Shift Ctrl Enter" };
+}
 
-/** `⋯` 菜单：运行中的一轮的 lanes（排队/引导切换提交道，中断即 stop） */
-function ComposerMore() {
+/**
+ * 页脚的圆形图标动作（ 同款几何：24px 实心圆、纯图标、无文字）。
+ * primary＝品牌实心（发送）；neutral＝中性实心（停止，红色留给破坏性动作）。
+ */
+function RoundAction(props: {
+  testID: string;
+  label: string;
+  glyph: GlyphName;
+  variant: "primary" | "neutral";
+  disabled?: boolean;
+  onPress: () => void;
+}) {
+  const disabled = props.disabled ?? false;
+  const look = disabled
+    ? "bg-muted opacity-50"
+    : props.variant === "primary"
+      ? "bg-primary hover:bg-primary/90"
+      : "bg-muted hover:bg-hover";
+  const tint = disabled ? token("faint") : props.variant === "primary" ? token("primary-foreground") : token("foreground");
+  return (
+    <View
+      role="button"
+      testID={props.testID}
+      accessibilityLabel={props.label}
+      tooltip={props.label}
+      disabled={disabled}
+      class={`h-6 w-6 items-center justify-center rounded-full active:opacity-80 focus-visible:bg-accent ${look}`}
+      style={{ ...motionStyle("fast") }}
+      onPress={() => {
+        if (!disabled) props.onPress();
+      }}
+    >
+      <Glyph name={props.glyph} size={14} tint={tint} />
+    </View>
+  );
+}
+
+/**
+ * 运行中＋可提交时的 split 发送：品牌实心胶囊，左半向上箭头＝默认排队，右半
+ * 弱化 caret 拉出三条道（排队/引导/打断）各带快捷键；菜单宽度纯随内容。
+ * 不可提交时回落中性圆形停止（见 ChatComposer 页脚）。
+ */
+function SendSplitButton(props: { onQueue: () => void; onSteer: () => void; onInterrupt: () => void }) {
   useReactive();
   const open = useSignal(false);
+  const keys = laneKeys();
+  const items: Array<{ testID: string; label: string; keys: string; run: () => void }> = [
+    { testID: "session-lane-queue", label: t(K.session.queue), keys: keys.queue, run: props.onQueue },
+    { testID: "session-lane-steer", label: t(K.session.steer), keys: keys.steer, run: props.onSteer },
+    { testID: "session-lane-interrupt", label: t(K.session.interrupt), keys: keys.interrupt, run: props.onInterrupt },
+  ];
   return (
-    <DropdownMenu open={open.value} onOpenChange={(next) => (open.value = next)}>
-      <DropdownMenuTrigger
-        testID="session-more"
-        aria-label={t(K.session.more)}
-        className="flex h-6 w-6 items-center justify-center rounded-md hover:bg-hover active:opacity-70 focus-visible:bg-accent data-[state=open]:bg-accent"
+    <View class="flex-row items-stretch overflow-hidden rounded-full bg-primary" style={{ height: 24 }}>
+      <View
+        role="button"
+        testID="session-send"
+        accessibilityLabel={`${t(K.session.send)} · ${t(K.session.queue)}`}
+        tooltip={`${t(K.session.send)} · ${t(K.session.queue)} (${keys.queue})`}
+        class="items-center justify-center pl-2.5 pr-1.5 hover:bg-primary/90 active:opacity-80 focus-visible:bg-accent"
         style={{ ...motionStyle("fast") }}
+        onPress={props.onQueue}
       >
-        <Glyph name="more" size={12} tint={token("muted-foreground")} />
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="end">
-        <DropdownMenuItem
-          testID="session-queue"
-          checked={lane.value === "followUp"}
-          onSelect={() => {
-            lane.value = "followUp";
-          }}
+        <Glyph name="arrow-up" size={14} tint={token("primary-foreground")} />
+      </View>
+      <DropdownMenu open={open.value} onOpenChange={(next) => (open.value = next)}>
+        <DropdownMenuTrigger
+          testID="session-send-caret"
+          aria-label={t(K.session.more)}
+          className="flex items-center justify-center border-l border-primary-foreground/25 pr-2 pl-1 hover:bg-primary/90 active:opacity-80 focus-visible:bg-accent data-[state=open]:bg-primary/90"
+          style={{ ...motionStyle("fast") }}
         >
-          <Text class="text-[12px] text-foreground">{t(K.session.queue)}</Text>
-        </DropdownMenuItem>
-        <DropdownMenuItem
-          testID="session-steer"
-          checked={lane.value === "steer"}
-          onSelect={() => {
-            lane.value = "steer";
-          }}
-        >
-          <Text class="text-[12px] text-foreground">{t(K.session.steer)}</Text>
-        </DropdownMenuItem>
-        <DropdownMenuItem
-          testID="session-interrupt"
-          onSelect={() => {
-            void stop();
-          }}
-        >
-          <Text class="text-[12px] text-foreground">{t(K.session.interrupt)}</Text>
-        </DropdownMenuItem>
-      </DropdownMenuContent>
-    </DropdownMenu>
+          <Glyph name="caret-down" size={9} tint={token("primary-foreground")} />
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end" fitContent>
+          {items.map((item) => (
+            <DropdownMenuItem key={item.testID} testID={item.testID} onSelect={() => item.run()}>
+              <Text class="flex-1 text-[12px] text-foreground">{item.label}</Text>
+              <Text class="text-[10px] tracking-wide text-faint" style={{ fontFamily: "var(--sheet-font-mono)" }}>
+                {item.keys}
+              </Text>
+            </DropdownMenuItem>
+          ))}
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </View>
   );
 }
 
 /** ChatComposer 的命令式入口：对话 pane 的 drop 面把文件交到这里 */
 export interface ChatComposerHandle {
   addFiles: (files: File[]) => void;
+  /** 暂存条目编辑：文本追加进草稿、图片回挂就绪附件，并聚焦（dock 经此移回） */
+  appendDraft: (text: string, images: RpcImageContent[]) => void;
 }
 
 /**
@@ -525,7 +576,8 @@ export function ChatComposer(props: {
    */
   const intakeBusy = useSignal(0);
   const pendingSubmit = useRef(false);
-  const submitRef = useRef<() => void>(() => {});
+  const pendingModifiers = useRef<SubmitModifiers | undefined>(undefined);
+  const submitRef = useRef<(modifiers?: SubmitModifiers) => void>(() => {});
   const attachmentSeq = useRef(0);
   const prepare = props.prepareImage ?? prepareImageAttachment;
   // 监听器只装一次：回调现写进 ref，避免每次渲染重挂 native 监听
@@ -557,7 +609,6 @@ export function ChatComposer(props: {
   /** 这台机器没有模型可点名：目录就绪但空 */
   const modelsUnavailable = () => models()?.status === "ready" && (models()?.data?.providers.length ?? 0) === 0;
   const waiting = () => view()?.sessionState === "waiting_user";
-  const queued = () => view()?.queued ?? 0;
   // 失败的附件不算消息的一部分：既不挡发送，也不进 images
   const canSubmit = () =>
     (draft.value.trim().length > 0 || readyAttachments(attached.value).length > 0) &&
@@ -588,8 +639,10 @@ export function ChatComposer(props: {
     intakeBusy.value -= 1;
     if (intakeBusy.value === 0 && pendingSubmit.current) {
       pendingSubmit.current = false;
-      // 走完整的 submit（斜杠草稿等门控与用户按下时一致）
-      submitRef.current();
+      // 走完整的 submit（斜杠草稿等门控与用户按下时一致），修饰键原样带上
+      const modifiers = pendingModifiers.current;
+      pendingModifiers.current = undefined;
+      submitRef.current(modifiers);
     }
   };
   /** 一张图落地：成功换成就绪缩略图，失败换成带重试的 chip（File 留着） */
@@ -648,7 +701,36 @@ export function ChatComposer(props: {
     }
   };
   intakeRef.current = (files) => void intake(files);
-  useImperativeHandle(props.ref, () => ({ addFiles: (files: File[]) => intakeRef.current(files) }), []);
+  // 暂存编辑移回：文本追加（有草稿则空两行接在后）、图片回挂就绪附件、聚焦。
+  // 图片已是归一化的 base64，直接成就绪 chip（尺寸事实缺失不影响渲染与再发）。
+  const appendDraftRef = useRef<(text: string, images: RpcImageContent[]) => void>(() => {});
+  appendDraftRef.current = (text, images) => {
+    draft.value = draft.value.trim() ? `${draft.value}\n\n${text}` : text;
+    if (images.length > 0) {
+      const restored: AttachmentEntry[] = images.map((image) => {
+        attachmentSeq.current += 1;
+        const id = `image:${attachmentSeq.current}`;
+        return {
+          id,
+          status: "ready",
+          file: new File([], id),
+          image: { id, mimeType: image.mimeType, data: image.data, byteLength: image.data.length, width: 0, height: 0 },
+        };
+      });
+      attached.value = [...attached.value, ...restored];
+    }
+    slashDismissed.value = false;
+    inputRef.current?.focus();
+    inputRef.current?.setSelection(draft.value.length, draft.value.length);
+  };
+  useImperativeHandle(
+    props.ref,
+    () => ({
+      addFiles: (files: File[]) => intakeRef.current(files),
+      appendDraft: (text: string, images: RpcImageContent[]) => appendDraftRef.current(text, images),
+    }),
+    [],
+  );
   // 粘贴走 clipboardData.items（用户手势自带授权，不碰 navigator.clipboard）。
   // 剪贴板常常同时有多个表示：Excel/Numbers 复制单元格 = 制表符文本 + 表格 HTML
   // + 合成 PNG。有表格文本证据时放行默认（文本落输入框），没证据的截图/图片
@@ -690,23 +772,49 @@ export function ChatComposer(props: {
     draft.value = "";
     return true;
   };
-  const submit = () => {
+  /** 有可发的内容（草稿或就绪附件）——split 按钮与停止的形态分界。 */
+  const hasContent = () => draft.value.trim().length > 0 || readyAttachments(attached.value).length > 0;
+  /** 取走草稿与就绪附件（失败的留下可重试）。 */
+  const takePayload = () => {
+    const text = take();
+    const images = toRpcImagesFromEntries(attached.value);
+    if (images.length > 0) attached.value = attached.value.filter((entry) => entry.status === "failed");
+    return { text, images };
+  };
+  /** 按钮/菜单的直接发送道（取当前草稿）；空闲时各道都降级为普通发送。 */
+  const sendVia = (lane: "queue" | "steer" | "interrupt") => {
+    if (runDraft()) return;
+    if (intakeBusy.value > 0) {
+      pendingSubmit.current = true;
+      pendingModifiers.current = lane === "interrupt" ? { mod: true, shift: true, alt: false } : lane === "steer" ? { mod: true, shift: false, alt: false } : undefined;
+      return;
+    }
+    if (!hasContent() || !view() || modelsUnavailable()) return;
+    const { text, images } = takePayload();
+    if (lane === "interrupt") interruptMessage(text, images);
+    else if (lane === "steer") steerMessage(text, images);
+    else queueMessage(text, images);
+  };
+  const submit = (modifiers?: SubmitModifiers) => {
     if (runDraft()) return;
     // 图还在降采样：把这一下记下来，落地后自动发（草稿与附件原样留着）
     if (intakeBusy.value > 0) {
       pendingSubmit.current = true;
+      pendingModifiers.current = modifiers;
+      return;
+    }
+    // 运行中＋空草稿＋有暂存： plain Enter 立即发队首（fast-track）
+    if (streaming() && !hasContent() && !modifiers?.mod && stagingFor(props.sessionId).entries.length > 0) {
+      fastTrackFirst();
       return;
     }
     if (!canSubmit()) return;
-    const text = take();
-    // 附件随消息一起走：就绪的进了 images 之后清空；失败的留着（不在消息里，
-    // 用户还可以重试或移除）
-    const images = toRpcImagesFromEntries(attached.value);
-    if (images.length > 0) attached.value = attached.value.filter((entry) => entry.status === "failed");
-    // 一轮在跑时 Enter 是礼貌道：消息等它的回合（lanes 见 ⋯ 菜单）
+    const { text, images } = takePayload();
+    // 运行中三态：⇧⌘Enter 打断、⌘Enter 引导、Enter 排队；空闲直接发送。
     if (streaming()) {
-      if (lane.value === "steer") steer(text, images);
-      else followUp(text, images);
+      if (modifiers?.mod && modifiers.shift) interruptMessage(text, images);
+      else if (modifiers?.mod) steerMessage(text, images);
+      else queueMessage(text, images);
     } else send(text, images);
   };
   // intake 的 finally 在异步回调里调它：现写 ref，拿到的总是本次渲染的 submit
@@ -758,11 +866,6 @@ export function ChatComposer(props: {
           <Glyph name="alert" size={10} tint={token("warn")} />
           <Text class="text-[11px] text-warn">{t(K.session.waitingApproval)}</Text>
         </View>
-      </If>
-      <If when={queued() > 0}>
-        <Text testID="session-queued" class="text-[11px] text-faint">
-          {t(K.session.queued, { count: queued() })}
-        </Text>
       </If>
       {/* 图片的安静提示：模型不收、超过张数——faint 一行，4 秒自散 */}
       <If when={!!imageNotice.value}>
@@ -823,7 +926,7 @@ export function ChatComposer(props: {
         submitBehavior="submit"
         autoFocus={props.autofocus ?? false}
         placeholder={streaming() ? t(K.session.placeholderStreaming) : t(K.session.placeholder)}
-        onSubmit={submit}
+        onSubmit={(event) => submit(event.modifiers)}
         style={{
           minHeight: 48,
           paddingHorizontal: 2,
@@ -859,17 +962,27 @@ export function ChatComposer(props: {
             </Text>
           </>
         </If>
-        <If when={streaming()}>
-          <ComposerMore />
-        </If>
+        {/* 空闲＝圆形发送；运行中＋可提交＝split 发送（默认排队）；运行中＋不可
+            提交（空草稿、等待应答、降采样在途、无模型）＝中性圆形停止。形态判据
+            用 canSubmit 而非 hasContent：停止是绝对的，任何门控下都能从 UI 停。 */}
         <If
           when={streaming()}
           else={
-            <ComposerChip testID="session-send" label={t(K.session.send)} glyph="send" primary disabled={!canSubmit()} onPress={submit} />
+            <RoundAction testID="session-send" label={`${t(K.session.send)} (Enter)`} glyph="arrow-up" variant="primary" disabled={!canSubmit()} onPress={() => submit()} />
           }
         >
-          {/* 停止是绝对的：不被草稿门控 */}
-          <ComposerChip testID="session-stop" label={t(K.session.stop)} glyph="stop" danger disabled={false} onPress={() => void stop()} />
+          <If
+            when={canSubmit()}
+            else={
+              <RoundAction testID="session-stop" label={t(K.session.stop)} glyph="stop" variant="neutral" onPress={() => void stop()} />
+            }
+          >
+            <SendSplitButton
+              onQueue={() => sendVia("queue")}
+              onSteer={() => sendVia("steer")}
+              onInterrupt={() => sendVia("interrupt")}
+            />
+          </If>
         </If>
       </View>
     </View>

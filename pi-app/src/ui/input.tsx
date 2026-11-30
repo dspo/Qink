@@ -62,8 +62,11 @@ export interface InputProps {
   style?: InputStyleObject;
   /** 文本变了（受控回写） */
   onChange?: (event: { value: string }) => void;
-  /** 回车提交（submitBehavior 允许时） */
-  onSubmit?: (event: { text: string }) => void;
+  /**
+   * 回车提交（submitBehavior 允许时）。modifiers 带平台归一的 mod（mac＝⌘，
+   * Win/Linux＝Ctrl）与 shift/alt，供调用方区分发送道（Enter/⌘Enter/⇧⌘Enter）。
+   */
+  onSubmit?: (event: { text: string; modifiers?: SubmitModifiers }) => void;
   /** 按键（文本变化前；Backspace、Enter、字符） */
   onKeyPress?: (event: { key: string }) => void;
   /** IME 组合的开始/进行/结束（text 为组合中的串，结束时空） */
@@ -76,6 +79,19 @@ export interface InputHandle {
   focus(): void;
   blur(): void;
   setSelection(start: number, end?: number): void;
+}
+
+/** 提交回车携带的修饰键：mod 已按平台归一（mac＝metaKey，其余＝ctrlKey）。 */
+export interface SubmitModifiers {
+  mod: boolean;
+  shift: boolean;
+  alt: boolean;
+}
+
+/** 主修饰键是否 mac（⌘）：决定 mod 取 metaKey 还是 ctrlKey。 */
+export function isMacPlatform(): boolean {
+  if (typeof navigator === "undefined") return false;
+  return /Mac|iPhone|iPad|iPod/.test(navigator.platform ?? "");
 }
 
 // --- 样式展开复用 nsh.tsx 的 expandStyle（数字落 px、时长落 ms 同一套）---------
@@ -146,10 +162,15 @@ export function Input(props: InputProps) {
     // newline 只对 multiline 有意义（声明如此）；单行写了 newline 按 blurAndSubmit
     const effective = behavior === "newline" && !props.multiline ? "blurAndSubmit" : behavior;
     if (effective === "newline") return; // textarea 默认插入换行
-    // 多行提交时 Shift+Return / Option(Alt)+Return 仍是换行（声明如此）
-    if (props.multiline && (event.shiftKey || event.altKey || event.metaKey)) return;
+    const mod = isMacPlatform() ? event.metaKey : event.ctrlKey;
+    // 多行提交时 Shift+Return / Option(Alt)+Return（不带主修饰键）仍是换行；
+    // 主修饰键（⌘/Ctrl）与 ⇧主修饰键 走提交并带修饰键，供调用方分发送道。
+    if (props.multiline && (event.shiftKey || event.altKey) && !mod) return;
     event.preventDefault();
-    props.onSubmit?.({ text: event.currentTarget.value });
+    props.onSubmit?.({
+      text: event.currentTarget.value,
+      modifiers: { mod, shift: event.shiftKey, alt: event.altKey },
+    });
     if (effective === "blurAndSubmit") event.currentTarget.blur();
   };
 

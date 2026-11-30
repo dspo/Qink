@@ -16,6 +16,7 @@ import type {
   AskResponse,
   JsonAgentSessionEvent,
   PendingAskRecord,
+  QueueRebuildData,
   RpcCommand,
   RpcExtensionUIRequest,
   RpcExtensionUIResponse,
@@ -130,10 +131,33 @@ export interface PendingAsk {
   /**
    * 重启后经 `_zu/ask/pending` 种下的卡：进程里没有活等待者。用户直接打字
    * 取代它时，必须经 `_zu/ask/answer` 的 supersede 哨兵让后端写收据；
-   * 活卡由 prompt 的 supersedeAll 结算（steer / follow_up 两条道没有这个
-   * 结算，所以在那里两种卡都补发哨兵）。
+   * 活卡由 prompt 的 supersedeAll 结算（引导 steer 道没有这个结算，所以在那里
+   * 两种卡都补发哨兵；排队道纯客户端暂存，投递时才经 prompt 结算）。
    */
   seeded: boolean;
+}
+
+/**
+ * 暂存停靠的一条消息（运行中发送三态的客户端队列）。排队道纯客户端暂存，
+ * turn 落定后自动投递；引导道入队即发 steer RPC 进后端注入道，steerAck 标记
+ * 「后端队列已确认收录」，注入退休经 queue_update 对账（见 reconcileSteer）。
+ */
+export interface StagingEntry {
+  id: string;
+  text: string;
+  images: RpcImageContent[];
+  /** true＝引导（下一安全点注入本轮）；false＝排队（本轮结束后投递） */
+  steer: boolean;
+  /** 引导条目是否已被后端队列确认收录（对账用，防误判已投递） */
+  steerAck: boolean;
+}
+
+/** 一个会话的暂存队列状态：条目、暂停旗标、停靠展开旗标。 */
+export interface StagingState {
+  entries: StagingEntry[];
+  /** 手动停止后置 true：条目保留但不自动投递，直到再发/再入队恢复 */
+  paused: boolean;
+  expanded: boolean;
 }
 
 /**
@@ -407,6 +431,40 @@ export function viewFor(id: string | null | undefined): SessionView | undefined 
   return id ? views.value[id] : undefined;
 }
 
+/** 每个会话的暂存队列（运行中发送三态的客户端侧），按会话 id */
+export const staging = signal<Record<string, StagingState>>({});
+
+const BLANK_STAGING: StagingState = { entries: [], paused: false, expanded: true };
+
+/** 一个会话的暂存状态；没有则给空态（不写回，读侧免判空） */
+export function stagingFor(id: string | null | undefined): StagingState {
+  return (id ? staging.value[id] : undefined) ?? BLANK_STAGING;
+}
+
+function patchStaging(id: string, patch: Partial<StagingState>): void {
+  const current = staging.value[id] ?? BLANK_STAGING;
+  staging.value = { ...staging.value, [id]: { ...current, ...patch } };
+}
+
+function setStagingEntries(id: string, entries: StagingEntry[]): void {
+  patchStaging(id, { entries });
+}
+
+/**
+ * 重建在途计数（按会话）：rebuild 逐条重放会连发多次 queue_update（clearQueue
+ * 的空表、每条 steer 的中间表），其间若照常对账，已确认的引导条目会被中间表
+ * 误判成「已注入」而退休。在途期间 reconcileSteer 放行，待 rebuild 应答用
+ * data.steering 一次性对齐后再清。用计数而非布尔：连续删除会叠发多次 rebuild，
+ * 任一在途都要守住对账，最后一次应答才对齐。
+ */
+const rebuilding = new Map<string, number>();
+
+/** 叠发 rebuild 链的累积态：失败 rollback 并集（按 id）＋末次结果（成功 steering/失败标记）。 */
+const rebuildChain = new Map<
+  string,
+  { rollback: Map<string, StagingEntry>; failed: boolean; steering: readonly string[] | undefined }
+>();
+
 /**
  * 取走 set_editor_text 的预填（读即清）。它是命令——「此刻替换编辑框内容」，
  * 不是状态：每到达一次就该应用一次，应用完不该再被贴回来（组件重挂、切走
@@ -580,8 +638,19 @@ export function unbind(): void {
   clearAllUiRequestTimers();
   if (previous) dropPendingUi(previous.id);
   previous?.unsubscribe();
+  // 暂存是客户端侧状态，随桥断开撤下（重载后不复活，与 Zed 的队列同语义）。
+  if (previous && staging.value[previous.id]) {
+    const next = { ...staging.value };
+    delete next[previous.id];
+    staging.value = next;
+  }
+  if (previous) {
+    rebuilding.delete(previous.id);
+    rebuildChain.delete(previous.id);
+  }
   binding = null;
 }
+
 
 function clientOf(): RpcClient | null {
   return binding?.client ?? null;
@@ -745,6 +814,9 @@ function handleEvent(id: string, event: JsonAgentSessionEvent): void {
         streaming: false,
         sessionState: waitingUser(id) ? "waiting_user" : "ready",
       });
+      // 正常落定才自动投递队首；被中止的落定（停止/打断）不投递——停止已暂停
+      // 队列，打断的新 turn 由其 prompt 起，落定后再续投递。
+      if (!event.aborted) autoDeliverStaging(id);
       break;
     case "message_update": {
       // usage 线上可能缺省（界面上事件只带增量）——缺省就不动上一次的读数
@@ -756,6 +828,7 @@ function handleEvent(id: string, event: JsonAgentSessionEvent): void {
     }
     case "queue_update":
       patchView(id, { queued: event.steering.length + event.followUp.length });
+      reconcileSteer(id, event.steering);
       break;
     case "session_info_changed":
       if (event.name) patchView(id, { name: event.name });
@@ -1037,9 +1110,9 @@ async function loadPendingAsks(id: string): Promise<void> {
 
 /**
  * 用户敲了自己的下一句：本地卡片立即退休，后端补一条幂等的 supersede 哨兵。
- * prompt 由后端自己 supersedeAll 结算活等待；steer / follow_up 没有这个结算，
- * 种子卡又永远没有活等待者——这两种情况页面必须补哨兵，否则旧提问会挂到
- * 下次打开（收据是重启时唯一的退休凭据）。
+ * prompt 由后端自己 supersedeAll 结算活等待；引导 steer 没有这个结算，种子卡
+ * 又永远没有活等待者——这两种情况页面必须补哨兵，否则旧提问会挂到下次打开
+ * （收据是重启时唯一的退休凭据）。排队道暂存不调这里，投递经 prompt 结算。
  */
 function retireAsksForUserTurn(id: string, command: "prompt" | "steer" | "follow_up"): void {
   const current = views.value[id];
@@ -1215,6 +1288,7 @@ function resumeAfterAnswer(id: string): void {
 
 /** 发一条 prompt：运行中的一轮由 Pi 自己决定排队或立即注入（应答带 disposition） */
 export function send(text: string, images: RpcImageContent[] = []): void {
+  resumeStaging();
   turnCommand("prompt", text, images);
 }
 
@@ -1229,14 +1303,347 @@ export async function compactSession(id: string): Promise<void> {
   }
 }
 
-/** 运行中插话（steer）：在下一个安全点递给模型 */
-export function steer(text: string, images: RpcImageContent[] = []): void {
-  turnCommand("steer", text, images);
+// --- 运行中发送三态：客户端暂存队列 ------------------------------------------
+//
+// 排队（默认）纯客户端暂存，turn 落定且未暂停时自动投递队首；引导入队即发
+// steer RPC 进后端注入道（下一安全点注入本轮），经 queue_update 对账退休；
+// 打断走 _zu/interrupt 原子接管。停靠区的转换/编辑/删除/立即发送都在这层。
+
+let stagingSeq = 0;
+
+/** 再发/再入队即「重新参与」：解除手动停止留下的暂停（Zed 的 resume 语义）。 */
+function resumeStaging(): void {
+  const id = boundId.value;
+  if (id && staging.value[id]?.paused) patchStaging(id, { paused: false });
 }
 
-/** 排队下一轮（follow_up）：这一轮停下之后跑 */
-export function followUp(text: string, images: RpcImageContent[] = []): void {
-  turnCommand("follow_up", text, images);
+/** 排队道：运行中暂存客户端（不落转录、不发 RPC），空闲则直接发送。 */
+export function queueMessage(text: string, images: RpcImageContent[] = []): void {
+  const id = boundId.value;
+  const trimmed = text.trim();
+  if (!id || (!trimmed && images.length === 0)) return;
+  if (!views.value[id]?.streaming) {
+    send(trimmed, images);
+    return;
+  }
+  stagingSeq += 1;
+  const entry: StagingEntry = { id: `stg:${stagingSeq}`, text: trimmed, images, steer: false, steerAck: false };
+  batch(() => {
+    setStagingEntries(id, [...stagingFor(id).entries, entry]);
+    patchStaging(id, { paused: false });
+  });
+}
+
+/**
+ * 引导道：运行中暂存并发 steer RPC（下一安全点注入）；空闲则直接发送。
+ * 引导要求非空文本：SDK 注入按文本认领（空串跳过），纯图片引导会成永不退休的
+ * 幽灵条目堵住排队道——空文本一律落排队道（prompt 支持纯图片）。
+ */
+export function steerMessage(text: string, images: RpcImageContent[] = []): void {
+  const id = boundId.value;
+  const trimmed = text.trim();
+  if (!id || (!trimmed && images.length === 0)) return;
+  if (!trimmed) {
+    queueMessage(text, images);
+    return;
+  }
+  if (!views.value[id]?.streaming) {
+    send(trimmed, images);
+    return;
+  }
+  stagingSeq += 1;
+  const entry: StagingEntry = { id: `stg:${stagingSeq}`, text: trimmed, images, steer: true, steerAck: false };
+  batch(() => {
+    setStagingEntries(id, [...stagingFor(id).entries, entry]);
+    patchStaging(id, { paused: false });
+  });
+  steerRpc(id, entry.id, trimmed, images);
+}
+
+/** 打断道：_zu/interrupt 原子接管（abort→waitForIdle→prompt）；队列保留且恢复。 */
+export function interruptMessage(text: string, images: RpcImageContent[] = []): void {
+  const id = boundId.value;
+  const trimmed = text.trim();
+  const client = clientOf();
+  if (!id || (!trimmed && images.length === 0) || !client || !views.value[id]) return;
+  if (!views.value[id].streaming) {
+    send(trimmed, images);
+    return;
+  }
+  retireAsksForUserTurn(id, "prompt");
+  batch(() => {
+    resumeStaging();
+    // 打断时旧一轮还在跑：乐观行标 queued（同 turnCommand 口径），让旧回复的
+    // 流式草稿与定稿行插到它前面——打断消息在模型上下文里本就位于完整旧回复之后。
+    optimisticUser(id, trimmed, true, images);
+    patchView(id, { streaming: true, interrupted: false, error: undefined, sessionState: "streaming" });
+  });
+  client
+    .request({ type: "_zu/interrupt", message: trimmed, ...(images.length > 0 ? { images } : {}) })
+    .catch((failure: unknown) => {
+      patchView(id, { streaming: false, interrupted: true, error: messageOf(failure), sessionState: "interrupted" });
+    });
+}
+
+/**
+ * 引导 RPC（不落乐观行——停靠区即其可见存在）。失败把条目标回排队：它既没进
+ * 后端注入道，就不能留在引导态——否则 rebuild 的 steer&&steerAck 过滤摘不走它、
+ * autoDeliver 又因引导队首早退而堵住整条排队道。标回排队后可经排队道投递或重建
+ * 摘除，错误同时挂上视图。
+ */
+function steerRpc(id: string, entryId: string, text: string, images: RpcImageContent[]): void {
+  const client = clientOf();
+  if (!client) return;
+  retireAsksForUserTurn(id, "steer");
+  client
+    .request({ type: "steer", message: text, ...(images.length > 0 ? { images } : {}) })
+    .catch((failure: unknown) => {
+      setStagingEntries(
+        id,
+        stagingFor(id).entries.map((entry) =>
+          entry.id === entryId ? { ...entry, steer: false, steerAck: false } : entry,
+        ),
+      );
+      patchView(id, { error: messageOf(failure) });
+    });
+}
+
+/**
+ * 把后端引导队列重建成「当前暂存里仍标记引导且已确认收录」的那些条目。
+ * `before` 是调用方改动暂存**之前**的快照：失败（扩展被关/后端死）时据此回滚——
+ * 把本次想摘走或改道的条目恢复为 steer+steerAck（与后端实际持有的一致）并挂错误。
+ * 否则页面以为摘走了、后端仍持有，注入后对账不认领、落定后 autoDeliver 把同一段话
+ * 再发一遍（静默双送）。
+ */
+function rebuildSteerQueue(id: string, before: readonly StagingEntry[]): void {
+  const client = clientOf();
+  if (!client) return;
+  const entries = stagingFor(id)
+    .entries.filter((entry) => entry.steer && entry.steerAck)
+    .map((entry) => ({ text: entry.text, ...(entry.images.length > 0 ? { images: entry.images } : {}) }));
+  // 回滚集合：改动前已确认收录、改动后不再 steer+steerAck 的条目（被转回排队/
+  // 删除/编辑取走/清空）。失败时恢复它们，保持「页面 == 后端」的对账闭环。
+  const after = stagingFor(id).entries;
+  const rollback = before.filter(
+    (prev) =>
+      prev.steer &&
+      prev.steerAck &&
+      !after.some((entry) => entry.id === prev.id && entry.steer && entry.steerAck),
+  );
+  // 在途计数：重放的中间 queue_update 不对账（见 rebuilding 注释），归零时结算。
+  rebuilding.set(id, (rebuilding.get(id) ?? 0) + 1);
+  // 叠发链：累积各次失败 rebuild 的 rollback 并集与末次结果。全失败时统一回滚
+  // 并集（否则只有末次生效，前一条被客户端删掉而后端持有 → 幽灵注入）；末次成功
+  // 则走 align（成功的 rebuild 已 clearQueue+重放，是权威全量，前败被它覆盖）。
+  const chain = rebuildChain.get(id) ?? { rollback: new Map<string, StagingEntry>(), failed: false, steering: undefined };
+  rebuildChain.set(id, chain);
+  const settle = (steering: readonly string[] | undefined, failed: boolean) => {
+    if (failed) {
+      chain.failed = true;
+      for (const entry of rollback) chain.rollback.set(entry.id, entry);
+    } else {
+      chain.failed = false;
+      chain.steering = steering;
+    }
+    const left = (rebuilding.get(id) ?? 1) - 1;
+    if (left > 0) {
+      rebuilding.set(id, left);
+      return;
+    }
+    rebuilding.delete(id);
+    rebuildChain.delete(id);
+    if (chain.failed) {
+      rollbackSteerEntries(id, [...chain.rollback.values()]);
+      return;
+    }
+    if (chain.steering) alignSteerAfterRebuild(id, chain.steering);
+  };
+  client
+    .request({ type: "_zu/queue/rebuild", entries })
+    .then((reply) => {
+      if (reply.success) settle(dataOf<QueueRebuildData>(reply)?.steering, false);
+      else {
+        patchView(id, { error: messageOf(reply.error) });
+        settle(undefined, true);
+      }
+    })
+    .catch((failure: unknown) => {
+      patchView(id, { error: messageOf(failure) });
+      settle(undefined, true);
+    });
+}
+
+/** rebuild 失败回滚：把受影响条目恢复为 steer+steerAck（按 id 认领；已取走的补回）。 */
+function rollbackSteerEntries(id: string, rollback: StagingEntry[]): void {
+  if (rollback.length === 0) return;
+  const state = staging.value[id];
+  if (!state) return;
+  const byId = new Map(rollback.map((entry) => [entry.id, entry]));
+  const entries = state.entries.map((entry) => {
+    const prev = byId.get(entry.id);
+    if (!prev) return entry;
+    byId.delete(entry.id);
+    return { ...entry, steer: true, steerAck: true };
+  });
+  // 已被删除/编辑取走的条目不在暂存里：补回（仍是后端持有的引导）。
+  for (const entry of byId.values()) entries.push({ ...entry, steer: true, steerAck: true });
+  setStagingEntries(id, entries);
+}
+
+/** rebuild 应答后一次性对齐：已确认的引导条目按后端最终队列退休/保留。 */
+function alignSteerAfterRebuild(id: string, steeringTexts: readonly string[]): void {
+  const state = staging.value[id];
+  if (!state || state.entries.length === 0) return;
+  const remaining = [...steeringTexts];
+  let changed = false;
+  const entries: StagingEntry[] = [];
+  for (const entry of state.entries) {
+    if (entry.steer && entry.steerAck) {
+      const index = remaining.indexOf(entry.text);
+      if (index === -1) {
+        changed = true; // 后端最终队列里没有＝已注入：退休
+        continue;
+      }
+      remaining.splice(index, 1);
+    }
+    entries.push(entry);
+  }
+  if (changed) setStagingEntries(id, entries);
+}
+
+/** 立即发送某条（Send Now / 空草稿 fast-track）：运行中等同打断。 */
+export function sendEntryNow(entryId: string): void {
+  const id = boundId.value;
+  if (!id) return;
+  const before = stagingFor(id).entries;
+  const entry = before.find((candidate) => candidate.id === entryId);
+  if (!entry) return;
+  const wasSteer = entry.steer && entry.steerAck;
+  setStagingEntries(id, before.filter((candidate) => candidate.id !== entryId));
+  if (wasSteer) rebuildSteerQueue(id, before);
+  if (views.value[id]?.streaming) interruptMessage(entry.text, entry.images);
+  else send(entry.text, entry.images);
+}
+
+/**
+ * 空草稿 Enter 的 fast-track：立即发队首（Zed 的 try_fast_track）。
+ * 等待应答（提问卡/审批挂起）时不触发：Enter 语义上不像「放弃回答并打断」。
+ */
+export function fastTrackFirst(): void {
+  const id = boundId.value;
+  if (!id || waitingUser(id)) return;
+  const first = stagingFor(id).entries[0];
+  if (first) sendEntryNow(first.id);
+}
+
+/** 引导↔排队双向转换：转引导发 steer RPC；转回排队经扩展重建摘走后端那条。 */
+export function toggleEntrySteer(entryId: string): void {
+  const id = boundId.value;
+  if (!id) return;
+  const entries = stagingFor(id).entries;
+  const entry = entries.find((candidate) => candidate.id === entryId);
+  if (!entry) return;
+  const nextSteer = !entry.steer;
+  // 引导要求非空文本（同 steerMessage）：纯图片条目不可转引导，留在排队道。
+  if (nextSteer && !entry.text.trim()) return;
+  setStagingEntries(
+    id,
+    entries.map((candidate) =>
+      candidate.id === entryId ? { ...candidate, steer: nextSteer, steerAck: false } : candidate,
+    ),
+  );
+  if (nextSteer) steerRpc(id, entry.id, entry.text, entry.images);
+  else rebuildSteerQueue(id, entries);
+}
+
+/** 单条删除：引导且已收录的经扩展重建摘走。 */
+export function removeEntry(entryId: string): void {
+  const id = boundId.value;
+  if (!id) return;
+  const before = stagingFor(id).entries;
+  const entry = before.find((candidate) => candidate.id === entryId);
+  if (!entry) return;
+  const wasSteer = entry.steer && entry.steerAck;
+  setStagingEntries(id, before.filter((candidate) => candidate.id !== entryId));
+  if (wasSteer) rebuildSteerQueue(id, before);
+}
+
+/** 编辑：取走条目（文本与图片）交回 composer，引导且已收录的经扩展重建摘走。 */
+export function takeEntryForEdit(entryId: string): { text: string; images: RpcImageContent[] } | null {
+  const id = boundId.value;
+  if (!id) return null;
+  const before = stagingFor(id).entries;
+  const entry = before.find((candidate) => candidate.id === entryId);
+  if (!entry) return null;
+  const wasSteer = entry.steer && entry.steerAck;
+  setStagingEntries(id, before.filter((candidate) => candidate.id !== entryId));
+  if (wasSteer) rebuildSteerQueue(id, before);
+  return { text: entry.text, images: entry.images };
+}
+
+/** 清空暂存：引导且已收录的经扩展重建清空后端。 */
+export function clearStaging(): void {
+  const id = boundId.value;
+  if (!id) return;
+  const before = stagingFor(id).entries;
+  const hadSteer = before.some((entry) => entry.steer && entry.steerAck);
+  setStagingEntries(id, []);
+  if (hadSteer) rebuildSteerQueue(id, before);
+}
+
+/** 停靠区展开/收起。 */
+export function setStagingExpanded(expanded: boolean): void {
+  const id = boundId.value;
+  if (id) patchStaging(id, { expanded });
+}
+
+/**
+ * 引导对账（queue_update）：后端引导文本是权威。已确认收录（steerAck）的条目
+ * 若不再在后端队列里＝已注入退休；未确认的若出现在后端队列里＝补确认。
+ * 先补确认再退休，避免「刚发 steer 还没收录」被误判成已投递。
+ */
+function reconcileSteer(id: string, steeringTexts: readonly string[]): void {
+  // 重建在途：中间 queue_update 不是权威，放行（应答后 alignSteerAfterRebuild 对齐）
+  if ((rebuilding.get(id) ?? 0) > 0) return;
+  const state = staging.value[id];
+  if (!state || state.entries.length === 0) return;
+  const remaining = [...steeringTexts];
+  let changed = false;
+  const entries: StagingEntry[] = [];
+  for (const entry of state.entries) {
+    if (!entry.steer) {
+      entries.push(entry);
+      continue;
+    }
+    const index = remaining.indexOf(entry.text);
+    if (entry.steerAck) {
+      if (index === -1) {
+        changed = true; // 已注入：退休
+        continue;
+      }
+      remaining.splice(index, 1);
+      entries.push(entry);
+    } else if (index !== -1) {
+      remaining.splice(index, 1);
+      entries.push({ ...entry, steerAck: true });
+      changed = true;
+    } else {
+      entries.push(entry);
+    }
+  }
+  if (changed) setStagingEntries(id, entries);
+}
+
+/** turn 落定后的自动投递：未暂停且有暂存则发队首（引导条目留给后端注入道）。 */
+function autoDeliverStaging(id: string): void {
+  const state = staging.value[id];
+  if (!state || state.paused || state.entries.length === 0) return;
+  const head = state.entries[0];
+  // 只跳过已确认收录的引导条目（它在后端注入道，由后端投递，重复发会双送）；
+  // 未确认的引导（失败已标回排队、或尚未收录）不在此列，照常投递，免得堵住排队道。
+  if (head.steer && head.steerAck) return;
+  setStagingEntries(id, state.entries.slice(1));
+  send(head.text, head.images);
 }
 
 /**
@@ -1272,11 +1679,15 @@ function turnCommand(type: "prompt" | "steer" | "follow_up", text: string, image
     });
 }
 
-/** 停止当前一轮（abort）；被中止的 prompt 以 agent_settled(aborted) 收场 */
+/**
+ * 停止当前一轮（abort）；被中止的 prompt 以 agent_settled(aborted) 收场。
+ * 手动停止把暂存队列暂停（条目保留、不自动投递），直到再发/再入队恢复。
+ */
 export async function stop(): Promise<void> {
   const id = boundId.value;
   const client = clientOf();
   if (!id || !client) return;
+  if (stagingFor(id).entries.length > 0) patchStaging(id, { paused: true });
   try {
     await client.request({ type: "abort" });
   } catch (failure) {

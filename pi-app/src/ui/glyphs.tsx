@@ -22,6 +22,10 @@ export type GlyphName =
   | "gear"
   | "plus"
   | "send"
+  | "arrow-up"
+  | "pencil"
+  | "bolt"
+  | "steer"
   | "file"
   | "check"
   | "caret-right"
@@ -57,6 +61,11 @@ const STROKES: Partial<Record<GlyphName, string>> = {
   terminal: "M6 8 L8.5 10 L6 12 M10 12.5 H14",
   plus: "M10 5 V15 M5 10 H15",
   send: "M5 11 L10 6 L15 11",
+  // 发送（ 同款竖直向上箭头）；编辑铅笔；立即发送闪电；引导＝拐入方向的箭头
+  "arrow-up": "M10 15.5 V5 M5.5 9.5 L10 5 L14.5 9.5",
+  pencil: "M4.5 15.5 L5.5 12.5 L12.5 5.5 L14.5 7.5 L7.5 14.5 Z M11 7 L13 9",
+  bolt: "M10.8 3 L5 11 H9.2 L8.2 17 L15 8.5 H10.5 Z",
+  steer: "M5 15.5 V10 A4 4 0 0 1 9 6 H14.5 M11.5 3 L14.5 6 L11.5 9",
   file: "M5 3 H12 L15.5 6.5 V17 H5 Z M12 3 V6.5 H15.5",
   check: "M5 10.5 L8.5 14 L15 6.5",
   copy: "M12.5 4.5 H4.5 V12.5",

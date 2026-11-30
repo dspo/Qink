@@ -13,11 +13,15 @@ import {
   boundId,
   dark,
   chooseSessionModel,
+  clearStaging,
   customEntries,
   extensionEvents,
-  followUp,
+  fastTrackFirst,
+  interruptMessage,
   loadSessionModels,
   pendingUi,
+  queueMessage,
+  removeEntry,
   planCurrentItem,
   planErrorOf,
   planFor,
@@ -26,10 +30,14 @@ import {
   resetStore,
   retrySession,
   send,
+  sendEntryNow,
   sessionModels,
   setThinkingLevel,
-  steer,
+  stagingFor,
+  steerMessage,
   stop,
+  takeEntryForEdit,
+  toggleEntrySteer,
   unbind,
   viewFor,
   views,
@@ -1039,27 +1047,26 @@ describe("结构化提问（ask_user_question）", () => {
     });
   });
 
-  test("steer / follow_up 对活卡也补 supersede（这两条道没有后端结算）", async () => {
+  test("引导（运行中）对活卡补 supersede；排队纯暂存不立即结算（投递时才结算）", async () => {
     const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
     bindBridge(bridge);
     await loadSnapshot(bridge, [], null);
+    bridge.pushLine(JSON.stringify({ type: "agent_start" })); // 进入 streaming
     pushEntry(bridge, announce("tc-steer"));
-    steer("换个做法");
+    steerMessage("换个做法");
     expect(viewFor(SESSION)!.pendingAsks).toEqual([]);
     expect(askCommands(bridge).at(-1)).toMatchObject({
       type: "_zu/ask/answer",
       toolCallId: "tc-steer",
       response: { action: "supersede" },
     });
+    expect(stagingFor(SESSION).entries[0]).toMatchObject({ text: "换个做法", steer: true });
 
-    pushEntry(bridge, announce("tc-follow"));
-    followUp("下一轮再说");
-    expect(viewFor(SESSION)!.pendingAsks).toEqual([]);
-    expect(askCommands(bridge).at(-1)).toMatchObject({
-      type: "_zu/ask/answer",
-      toolCallId: "tc-follow",
-      response: { action: "supersede" },
-    });
+    pushEntry(bridge, announce("tc-queue"));
+    queueMessage("下一轮再说");
+    // 排队纯客户端暂存：卡片仍在，等 turn 落定投递时才结算
+    expect(viewFor(SESSION)!.pendingAsks).toHaveLength(1);
+    expect(stagingFor(SESSION).entries[1]).toMatchObject({ text: "下一轮再说", steer: false });
   });
 });
 
