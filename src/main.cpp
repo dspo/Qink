@@ -1,5 +1,6 @@
+#include <QApplication>
 #include <QDir>
-#include <QGuiApplication>
+#include <QIcon>
 #include <QQmlApplicationEngine>
 #include <QQuickStyle>
 #include <QtQml/qqml.h>
@@ -14,7 +15,22 @@ int main(int argc, char *argv[])
     // 跨端一致的控件外观
     QQuickStyle::setStyle("Basic");
 
-    QGuiApplication app(argc, argv);
+    // QApplication（而非 QGuiApplication）：Qt.labs.platform 托盘在无原生实现
+    // 的平台走 Widgets 回退，Qt 文档要求使用该模块的应用以 QApplication 起步
+    QApplication app(argc, argv);
+
+    // Linux 桌面集成：Wayland 的窗口归属靠 app_id ↔ desktop 文件名（app.steer），
+    // 对上桌面入口运行中的窗口才显示品牌图标；macOS/Windows 上无副作用。
+    QGuiApplication::setDesktopFileName(QStringLiteral("app.steer"));
+
+    // 窗口/任务栏图标仅服务 Windows/Linux。macOS 上 setWindowIcon 会在运行时
+    // 覆盖应用图标（Dock/Cmd+Tab 走 NSApp icon），盖掉 bundle icns——且这里的
+    // PNG 是满幅母版（Windows/Linux 惯例），会把 Apple 网格留白版顶掉。
+#ifndef Q_OS_MACOS
+    QIcon appIcon(QStringLiteral(":/steer/brand/app-icon.png"));
+    appIcon.addFile(QStringLiteral(":/steer/brand/app-icon@2x.png"), QSize(256, 256));
+    app.setWindowIcon(appIcon);
+#endif
 
     QQmlApplicationEngine engine;
     QObject::connect(

@@ -50,6 +50,8 @@
 
 | Q42 | 用户消息导航 rail 参考  ConversationTurnNavigator | Clean-room 参数对齐：独立 agent 只提取行为规格（左 12/宽 24、10px 槽、山形 2.6/1.7/1.25/1 渲染夹 2、120/80ms 气泡宽限、320 宽两段预览 220 字两段、864px 宽度门、align-start 跳转、scroll-spy 取离视口顶最近提问），实现按本仓库原语/令牌/虚拟化 List 从头写，不搬参考源码；hover/focus 两源分离、List contentInset 口径是本线自增 | User 指示参考  设计实现（截图 + 仓库）。照 Q34 先例（mermaid 参考  strict）记参数对齐依据；规格提取与实现分离符合技术红线 Clean Room 条款。评审补记：pointer 触发的 focus 不算 focus 源（否则点过一次山形钉死、气泡关不掉）；tick 底色走 class 保 :focus-visible 高亮生效。[前端](pi-harness-frontend.md) §5.4 |
 
+| Q43 | 品牌 tray 与桌面集成的产品语义 | macOS 应用图标一律走 bundle icns（Apple 网格 824/1024 留白，`script/gen-brand-icons.sh` 再生成），运行时禁用 `setWindowIcon`——Qt 在 macOS 会经 NSApp icon 覆盖 Dock/Cmd+Tab 图标，满幅 PNG 会顶掉网格留白版（main.cpp 已 `#ifndef Q_OS_MACOS` 限到 Windows/Linux）；tray 随窗口退出，不做菜单栏常驻——应用保持 quit on last window closed，关窗即退、托盘随之消失，「显示 Steer」只覆盖最小化/被遮挡两场景；常驻菜单栏需 `setQuitOnLastWindowClosed(false)` + 关窗改 hide，属行为变更，产品拍板前不做 | 评审 r2 nit 1。探针实证 setWindowIcon 前后 NSApp.applicationIconImage 变化（评审 r1 #1）；tray 寿命两轮评审确认非缺陷而是产品拍板项（评审 r2 #7），落册防再次追问 |
+
 ## 2. 被否掉的路径
 
 ### 2.1 CopilotKit

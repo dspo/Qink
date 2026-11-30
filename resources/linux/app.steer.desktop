@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Steer
+GenericName=Development Workspace
+Comment=Zu 外壳：多 agent 协作的多页签工作台
+Exec=Steer
+# X11 窗口归属：与 main.cpp 的 setDesktopFileName(app.steer) 成对，
+# 运行中窗口才能按 desktop 文件名取到品牌图标
+StartupWMClass=Steer
+Icon=app.steer.desktop
+Terminal=false
+Categories=Development;

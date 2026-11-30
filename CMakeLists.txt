@@ -5,17 +5,45 @@ project(Steer VERSION 0.1.0 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-find_package(Qt6 6.8 REQUIRED COMPONENTS Quick QuickControls2 WebEngineQuick WebChannel)
+# Widgets：Qt.labs.platform（托盘）在无原生托盘实现的平台走 Widgets 回退，
+# Qt 文档要求使用该模块的应用链接 QtWidgets 并以 QApplication 起步
+find_package(Qt6 6.8 REQUIRED COMPONENTS Quick QuickControls2 WebEngineQuick WebChannel Widgets)
 
 qt_standard_project_setup(REQUIRES 6.8)
+
+# install 段的 CMAKE_INSTALL_BINDIR/DATADIR 依赖它；显式 include 不依赖
+# qt_standard_project_setup 顺手 include 的巧合（评审 r2 nit 2）
+include(GNUInstallDirs)
 
 set_source_files_properties(Steer/Theme.qml Steer/ShellStore.qml Steer/SheetRegistry.qml Steer/PiSessionProfile.qml PROPERTIES
     QT_QML_SINGLETON_TYPE TRUE
 )
 
+# ---- 品牌图标（resources/brand/，复用  crates/steer-app/resources 同品牌资产）----
+# 应用图标是平台元数据而非 qrc 资源：
+#   macOS：icns 进 bundle Resources + MACOSX_BUNDLE_ICON_FILE（plist 模板已引用该变量）；
+#   Windows：ico 经 .rc 编进 exe；Linux：hicolor 安装规则见文末。
+# 运行时图标（托盘/窗口）另行走 qt_add_resources。资产再生成入口
+# script/gen-brand-icons.sh（icns 按 Apple 网格 824/1024 留白、ico 满幅多尺寸）。
+set(MACOSX_BUNDLE_ICON_FILE app-icon.icns)
+set(STEER_ICON_MACOS "${CMAKE_CURRENT_SOURCE_DIR}/resources/brand/app-icon.icns")
+set_source_files_properties(${STEER_ICON_MACOS} PROPERTIES
+    MACOSX_PACKAGE_LOCATION "Resources")
+
+# rc.exe 以构建目录为工作目录解析 .rc 里的相对路径，能否回落 .rc 所在目录
+# 是版本行为——configure_file 注入 ico 绝对路径，不赌 rc 版本
+set(STEER_ICON_WINDOWS "")
+if(WIN32)
+    set(STEER_APP_ICON_ICO "${CMAKE_CURRENT_SOURCE_DIR}/resources/brand/app-icon.ico")
+    set(STEER_ICON_WINDOWS "${CMAKE_CURRENT_BINARY_DIR}/app-icon.rc")
+    configure_file(resources/brand/app-icon.rc.in ${STEER_ICON_WINDOWS} @ONLY)
+endif()
+
 qt_add_executable(Steer
     src/main.cpp
     src/selftest.cpp
+    ${STEER_ICON_MACOS}
+    ${STEER_ICON_WINDOWS}
 )
 
 qt_add_qml_module(Steer
@@ -167,6 +195,16 @@ qt_add_resources(Steer "selftest-title-page"
     FILES src/web/selftest-title/index.html
 )
 
+# 运行时品牌图标：托盘（Main.qml SystemTrayIcon）与窗口图标（main.cpp setWindowIcon）
+qt_add_resources(Steer "brand-icons"
+    PREFIX "/steer/brand"
+    BASE resources/brand
+    FILES
+        resources/brand/tray-icon.png
+        resources/brand/app-icon.png
+        resources/brand/app-icon@2x.png
+)
+
 set_target_properties(Steer PROPERTIES
     MACOSX_BUNDLE TRUE
     WIN32_EXECUTABLE TRUE
@@ -191,4 +229,26 @@ target_link_libraries(Steer PRIVATE
     Qt6::WebChannel
     # QDesktopServices（ShellBridge 的外壳动作）
     Qt6::Gui
+    # Qt.labs.platform 托盘的 Widgets 回退
+    Qt6::Widgets
 )
+
+# 可执行/bundle 安装：Linux 上 app.steer.desktop 的 Exec=Steer 指向它，
+# 没有这条 cmake --install 产出的桌面入口悬空。注意本段不构成可分发包：
+# sidecar（pi-harness/dist）与随包技能目录没有安装规则，Linux 打包归
+#  bundle-deb，不要把 cmake --install 当发布路径
+install(TARGETS Steer
+    BUNDLE DESTINATION .
+    RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+
+# ---- Linux 桌面集成：hicolor 图标 + .desktop（安装/打包时生效，非目标源）----
+if(UNIX AND NOT APPLE)
+    install(FILES resources/brand/app-icon.png
+        RENAME app.steer.desktop.png
+        DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/128x128/apps)
+    install(FILES resources/brand/app-icon@2x.png
+        RENAME app.steer.desktop.png
+        DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/256x256/apps)
+    install(FILES resources/linux/app.steer.desktop
+        DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
+endif()

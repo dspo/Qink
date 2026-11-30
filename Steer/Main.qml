@@ -1,6 +1,8 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls
+// as Labs：Menu/MenuItem 与 QtQuick.Controls 同名，限定命名空间避免类型歧义
+import Qt.labs.platform as Labs
 
 // Zu 外壳：全窗 sidebar 底色，顶栏与侧栏同材质，内容区是内嵌白色圆角卡片
 ApplicationWindow {
@@ -44,6 +46,44 @@ ApplicationWindow {
         onActivated: ShellStore.projectDialogOpen = true
     }
 
+    // ---- 品牌 tray（Qt.labs.platform，托盘 icon 复用  同款）----
+    // icon.mask 让 macOS 按 template image 处理（只用 alpha 通道、系统按浅色/深色
+    // 菜单栏着色），与  的 with_icon_as_template(true) 行为一致。
+    // 行为也对齐 ：macOS 单击图标弹菜单（Trigger 不发）；Win/Linux 左键
+    // 唤起主窗（只 show/raise，绝不 hide）。菜单退出走 appWin.close()，与关窗
+    // 按钮同一条 prepareQuit 优雅退出路径。
+    // 无 tray 的平台（如自检的 offscreen）available=false 不显示，自检照旧。
+    Labs.SystemTrayIcon {
+        id: tray
+
+        visible: available
+        tooltip: "Steer"
+        icon.mask: true
+        icon.source: "qrc:/steer/brand/tray-icon.png"
+
+        function showWindow() {
+            appWin.show()
+            appWin.raise()
+            appWin.requestActivate()
+        }
+
+        onActivated: function(reason) {
+            if (reason === Labs.SystemTrayIcon.Trigger)
+                showWindow()
+        }
+
+        menu: Labs.Menu {
+            Labs.MenuItem {
+                text: qsTr("显示 Steer")
+                onTriggered: tray.showWindow()
+            }
+            Labs.MenuSeparator {}
+            Labs.MenuItem {
+                text: qsTr("退出 Steer")
+                onTriggered: appWin.close()
+            }
+        }
+    }
 
     // ---- 全窗底色（sidebar） ----
     Rectangle {
