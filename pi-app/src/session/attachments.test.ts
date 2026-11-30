@@ -8,15 +8,24 @@ import {
   MAX_ATTACHMENTS,
   MAX_IMAGE_EDGE,
   addAttachment,
+  arbitratePaste,
+  attachmentSlotsUsed,
   base64Of,
+  beginAttachment,
   fitWithin,
+  hasTableTextEvidence,
   imageDataUri,
   imageFilesFromClipboard,
   imageFilesFromDrop,
   planImage,
   prepareImageAttachment,
+  readyAttachments,
   removeAttachment,
+  removeAttachmentEntry,
+  retryAttachment,
+  settleAttachment,
   toRpcImages,
+  toRpcImagesFromEntries,
   type Attachment,
   type ImageCodec,
 } from "./attachments";
@@ -142,6 +151,96 @@ describe("粘贴与拖拽的取文件", () => {
   test("拖拽只挑图片文件", () => {
     expect(imageFilesFromDrop({ files: [file, text] } as unknown as DataTransfer)).toEqual([file]);
     expect(imageFilesFromDrop(undefined)).toEqual([]);
+  });
+});
+
+describe("剪贴板多表示仲裁", () => {
+  const image = new File([new Uint8Array([1])], "shot.png", { type: "image/png" });
+
+  /** 合成剪贴板：文件项 + text/plain/text/html 两个表示 */
+  function clipboard(files: File[], text: { plain?: string; html?: string } = {}): DataTransfer {
+    return {
+      items: files.map((item) => ({ kind: "file", type: item.type, getAsFile: () => item })),
+      files,
+      getData: (type: string) =>
+        type === "text/plain" ? text.plain ?? "" : type === "text/html" ? text.html ?? "" : "",
+    } as unknown as DataTransfer;
+  }
+
+  test("表格的三种表示同时在：文本优先，不拦默认", () => {
+    const data = clipboard([image], {
+      plain: "姓名\t年龄\n张三\t30",
+      html: '<table><tr><td>姓名</td><td>年龄</td></tr></table>',
+    });
+    expect(hasTableTextEvidence("姓名\t年龄", "")).toBe(true);
+    expect(arbitratePaste(data)).toEqual({ kind: "text" });
+  });
+
+  test("只有表格 HTML（拿不到制表符文本）也算表格证据", () => {
+    expect(hasTableTextEvidence("", '<table class="x"><tr></tr></table>')).toBe(true);
+    expect(hasTableTextEvidence("", '<meta name="ProgId" content="Excel.Sheet">')).toBe(false);
+    expect(
+      hasTableTextEvidence(
+        "",
+        '<html xmlns:x="urn:schemas-microsoft-com:office:excel"><body></body></html>',
+      ),
+    ).toBe(true);
+    expect(arbitratePaste(clipboard([image], { html: "<table><tr></tr></table>" }))).toEqual({ kind: "text" });
+  });
+
+  test("纯截图（无文本表示）：拦默认进附件管线", () => {
+    expect(arbitratePaste(clipboard([image]))).toEqual({ kind: "attach", files: [image] });
+  });
+
+  test("图片 + 无表格证据的普通文本：图片优先", () => {
+    const data = clipboard([image], { plain: "一段普通文字", html: '<p>一段普通文字</p><img src="x.png">' });
+    expect(arbitratePaste(data)).toEqual({ kind: "attach", files: [image] });
+  });
+
+  test("没有图片文件：与图片无关，什么都不做", () => {
+    expect(arbitratePaste(clipboard([], { plain: "a\tb" }))).toEqual({ kind: "ignore" });
+    expect(arbitratePaste(null)).toEqual({ kind: "ignore" });
+  });
+});
+
+describe("附件条目（占位/就绪/失败）", () => {
+  const file = new File([new Uint8Array([1])], "shot.png", { type: "image/png" });
+  const prepared = { ok: true as const, image: { mimeType: "image/png", data: "AAAA", byteLength: 3, width: 8, height: 8 } };
+
+  test("先挂占位；成功换就绪缩略图（同一 id）", () => {
+    const begun = beginAttachment([], "image:1", file);
+    expect(begun.rejected).toBeNull();
+    expect(begun.list).toEqual([{ id: "image:1", status: "preparing", file }]);
+    const settled = settleAttachment(begun.list, "image:1", prepared, file);
+    expect(settled).toEqual([
+      { id: "image:1", status: "ready", file, image: { id: "image:1", ...prepared.image } },
+    ]);
+    expect(toRpcImagesFromEntries(settled)).toEqual([{ type: "image", data: "AAAA", mimeType: "image/png" }]);
+  });
+
+  test("失败换 failed（原因留着）；重试回到占位且 File 还在；再成功就绪", () => {
+    const failed = settleAttachment(beginAttachment([], "image:1", file).list, "image:1", { ok: false, reason: "unreadable" }, file);
+    expect(failed).toEqual([{ id: "image:1", status: "failed", file, reason: "unreadable" }]);
+    // 失败不算附件：不进 images，也不占名额
+    expect(toRpcImagesFromEntries(failed)).toEqual([]);
+    expect(attachmentSlotsUsed(failed)).toBe(0);
+    const retried = retryAttachment(failed, "image:1");
+    expect(retried).toEqual([{ id: "image:1", status: "preparing", file }]);
+    const ready = settleAttachment(retried, "image:1", prepared, file);
+    expect(readyAttachments(ready).map((item) => item.id)).toEqual(["image:1"]);
+  });
+
+  test("失败可移除；占位与就绪占名额、满额拒绝新占位", () => {
+    const failed = settleAttachment(beginAttachment([], "image:0", file).list, "image:0", { ok: false, reason: "invalid" }, file);
+    expect(removeAttachmentEntry(failed, "image:0")).toEqual([]);
+    let list = failed;
+    for (let index = 1; index <= MAX_ATTACHMENTS; index += 1) {
+      list = beginAttachment(list, `image:${index}`, file).list;
+    }
+    expect(attachmentSlotsUsed(list)).toBe(MAX_ATTACHMENTS);
+    const overflow = beginAttachment(list, "image:overflow", file);
+    expect(overflow.rejected).toBe("full");
+    expect(overflow.list.some((entry) => entry.id === "image:overflow")).toBe(false);
   });
 });
 

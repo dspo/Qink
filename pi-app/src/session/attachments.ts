@@ -116,6 +116,72 @@ export function toRpcImages(list: readonly Attachment[]): RpcImageContent[] {
   return list.map((attachment) => ({ type: "image", data: attachment.data, mimeType: attachment.mimeType }));
 }
 
+// --- 附件条目（composer 的可见状态） -----------------------------------------
+
+/** 一张图失败的原因（与 PreparedResult 的失败分支同集） */
+export type AttachmentFailure = "unsupported" | "invalid" | "unreadable";
+
+/**
+ * composer 里一张图在管线中的样子：先把占位挂出来（preparing），成功换成就绪
+ * 缩略图（ready），失败留在条上等重试或移除（failed）。原始 File 一直留着，
+ * 重试不必回剪贴板。
+ */
+export type AttachmentEntry =
+  | { id: string; status: "preparing"; file: File }
+  | { id: string; status: "ready"; file: File; image: Attachment }
+  | { id: string; status: "failed"; file: File; reason: AttachmentFailure };
+
+/** 占位与就绪都占名额；失败的不算（不阻塞发送，也不挡后面再加图） */
+export function attachmentSlotsUsed(list: readonly AttachmentEntry[]): number {
+  return list.filter((entry) => entry.status !== "failed").length;
+}
+
+/** 在途的一张图先挂占位；名额满时返回原表与 rejected */
+export function beginAttachment(
+  list: readonly AttachmentEntry[],
+  id: string,
+  file: File,
+): { list: AttachmentEntry[]; rejected: "full" | null } {
+  if (attachmentSlotsUsed(list) >= MAX_ATTACHMENTS) return { list: [...list], rejected: "full" };
+  return { list: [...list, { id, status: "preparing", file }], rejected: null };
+}
+
+/** 管线落地：占位换成就绪缩略图，或换成带原因的失败条目（File 留着供重试） */
+export function settleAttachment(
+  list: readonly AttachmentEntry[],
+  id: string,
+  result: PreparedResult,
+  file: File,
+): AttachmentEntry[] {
+  return list.map((entry) => {
+    if (entry.id !== id) return entry;
+    if (result.ok) return { id, status: "ready", file, image: { id, ...result.image } };
+    return { id, status: "failed", file, reason: result.reason };
+  });
+}
+
+/** 失败的条目回到占位（同一 id、同一个 File） */
+export function retryAttachment(list: readonly AttachmentEntry[], id: string): AttachmentEntry[] {
+  return list.map((entry) =>
+    entry.id === id && entry.status === "failed" ? { id, status: "preparing" as const, file: entry.file } : entry,
+  );
+}
+
+/** 条目表移除一张（按 id，任何状态都可移除） */
+export function removeAttachmentEntry(list: readonly AttachmentEntry[], id: string): AttachmentEntry[] {
+  return list.filter((entry) => entry.id !== id);
+}
+
+/** 就绪的那些（发送用；占位在途时发送位本来就被 intakeBusy 挡着） */
+export function readyAttachments(list: readonly AttachmentEntry[]): Attachment[] {
+  return list.flatMap((entry) => (entry.status === "ready" ? [entry.image] : []));
+}
+
+/** 条目表 → 线上 images 字段：失败与占位都不进消息 */
+export function toRpcImagesFromEntries(list: readonly AttachmentEntry[]): RpcImageContent[] {
+  return toRpcImages(readyAttachments(list));
+}
+
 // --- 剪贴板与拖拽 ------------------------------------------------------------
 
 /** 粘贴事件里 kind 为 file 且 MIME 以 image/ 开头的项；文本粘贴不受影响 */
@@ -134,6 +200,47 @@ export function imageFilesFromClipboard(data: DataTransfer | null | undefined): 
 export function imageFilesFromDrop(data: DataTransfer | null | undefined): File[] {
   if (!data) return [];
   return Array.from(data.files ?? []).filter((file) => file.type.startsWith("image/"));
+}
+
+// --- 剪贴板多表示仲裁 --------------------------------------------------------
+
+/**
+ * 表格类复制（Excel / Numbers / 网页表格）会同时写三种表示：制表符分隔的
+ * text/plain、表格 HTML、以及一张合成 PNG。HTML 里的这些标记是「这是表格」
+ * 的证据（大小写不敏感比较，Excel 的命名空间与 <table 都算）。
+ */
+const TABLE_HTML_MARKERS = ["urn:schemas-microsoft-com:office:excel", "<table"] as const;
+
+/** 文本里有没有表格证据：制表符分隔的文本，或带表格标记的 HTML */
+export function hasTableTextEvidence(text: string | null | undefined, html: string | null | undefined): boolean {
+  if (text && text.includes("\t")) return true;
+  if (!html) return false;
+  const lower = html.toLowerCase();
+  return TABLE_HTML_MARKERS.some((marker) => lower.includes(marker));
+}
+
+/**
+ * 粘贴事件的仲裁结果：`attach` 拦默认并进图片管线；`text` 放行文本；`ignore`
+ * 与图片无关（没有图片文件，什么都不做）。
+ */
+export type PasteDecision = { kind: "ignore" } | { kind: "attach"; files: File[] } | { kind: "text" };
+
+/**
+ * 剪贴板里同时有图片与表格文本时，文本优先：把表格粘贴成图片是错的。
+ * 截图/图片复制没有表格证据，照旧进附件管线。
+ */
+export function arbitratePaste(data: DataTransfer | null | undefined): PasteDecision {
+  const files = imageFilesFromClipboard(data);
+  if (files.length === 0) return { kind: "ignore" };
+  const read = (type: string): string => {
+    try {
+      return data?.getData(type) ?? "";
+    } catch {
+      return "";
+    }
+  };
+  if (hasTableTextEvidence(read("text/plain"), read("text/html"))) return { kind: "text" };
+  return { kind: "attach", files };
 }
 
 // --- 浏览器编解码（单测用假的 codec，真引擎用这一份） -------------------------

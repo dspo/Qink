@@ -1,7 +1,8 @@
 /**
- * composer 的图片链路（Q40）：粘贴捕获 → 附件缩略图条 → 发送随行 → 清空；
- * 模型 input 不含 image 时不挂附件、给一条安静提示；运行中走 steer/follow_up
- * 也带附件。图片归一化用假实现（真 canvas 路径在浏览器夹具/真引擎验）。
+ * composer 的图片链路（Q40）：粘贴捕获（含剪贴板多表示仲裁）→ 附件条目
+ * （占位→就绪/失败→重试或移除）→ 发送随行 → 清空；模型 input 不含 image
+ * 时不挂附件、给一条安静提示；运行中走 steer/follow_up 也带附件。图片归一化
+ * 用假实现（真 canvas 路径在浏览器夹具/真引擎验）。
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
@@ -64,17 +65,19 @@ function fakePrepare(file: Blob): Promise<PreparedResult> {
   });
 }
 
-/** 在输入框上派发一次粘贴（原生 listener 读 clipboardData.items） */
-function paste(input: HTMLElement, files: File[]): void {
+/** 在输入框上派发一次粘贴（原生 listener 读 clipboardData.items 与文本表示） */
+function paste(input: HTMLElement, files: File[], text: { plain?: string; html?: string } = {}): Event {
   const data = {
     items: files.map((file) => ({ kind: "file", type: file.type, getAsFile: () => file })),
     files,
+    getData: (type: string) => (type === "text/plain" ? text.plain ?? "" : type === "text/html" ? text.html ?? "" : ""),
   } as unknown as DataTransfer;
   const clipboard = new Event("paste", { bubbles: true, cancelable: true });
   Object.defineProperty(clipboard, "clipboardData", { value: data });
   act(() => {
     input.dispatchEvent(clipboard);
   });
+  return clipboard;
 }
 
 function imageFile(index: number): File {
@@ -165,7 +168,7 @@ describe("composer 图片粘贴", () => {
     expect(page.queryByTestId("session-image-notice")!.textContent).toContain("当前模型不接受图片");
   });
 
-  test("读不出来的图只提示并跳过，不影响同批的其他图", async () => {
+  test("读不出来的图留在条上可重试/移除，不影响同批的其他图", async () => {
     const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
     bindBridge(bridge);
     respond(bridge, "get_state", stateData(["text", "image"]));
@@ -183,8 +186,125 @@ describe("composer 图片粘贴", () => {
     paste(input, [new File([new Uint8Array([0])], "bad.png", { type: "image/png" }), imageFile(2)]);
     await act(async () => {
       await tick();
+      await tick();
     });
-    expect(page.queryByTestId("session-image-notice")!.textContent).toContain("读不出来");
+    const failed = page.queryByTestId("session-attachment-image:1")!;
+    expect(failed.querySelector("[role=alert]")!.getAttribute("aria-label")).toBe("图片读取失败");
+    expect(page.queryByTestId("session-attachment-retry-image:1")).not.toBeNull();
+    expect(page.queryByTestId("session-attachment-image:2")!.querySelector("img")).not.toBeNull();
+  });
+
+  test("表格三表示同时在（制表符文本 + 表格 HTML + PNG）：不拦默认，不进附件条", async () => {
+    const { page, input } = await mount();
+    const clipboard = paste(input, [imageFile(1)], {
+      plain: "姓名\t年龄\n张三\t30",
+      html: '<table><tr><td>姓名</td><td>年龄</td></tr></table>',
+    });
+    await act(async () => {
+      await tick();
+    });
+    expect(clipboard.defaultPrevented).toBe(false);
+    expect(page.queryByTestId("session-attachments")).toBeNull();
+  });
+
+  test("图片 + 无表格证据的普通文本：仍进附件管线", async () => {
+    const { page, input } = await mount();
+    const clipboard = paste(input, [imageFile(1)], { plain: "一段普通文字" });
+    await act(async () => {
+      await tick();
+    });
+    expect(clipboard.defaultPrevented).toBe(true);
+    expect(page.queryByTestId("session-attachment-image:1")).not.toBeNull();
+  });
+
+  test("管线在途挂占位 chip（role=status），落地换就绪缩略图", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const prepare = async (file: Blob) => {
+      await gate;
+      return fakePrepare(file);
+    };
+    const { page, input } = await mount(["text", "image"], prepare);
+    paste(input, [imageFile(1)]);
+    const preparing = page.queryByTestId("session-attachment-image:1")!;
+    expect(preparing.querySelector("[role=status]")!.getAttribute("aria-label")).toBe("正在准备图片");
+    expect(preparing.querySelector("img")).toBeNull();
+    // 在途期间发送位禁用
+    expect(page.queryByTestId("session-send")!.getAttribute("aria-disabled")).toBe("true");
+    await act(async () => {
+      release();
+      await tick();
+      await tick();
+    });
+    const ready = page.queryByTestId("session-attachment-image:1")!;
+    expect(ready.querySelector("img")!.getAttribute("src")).toBe("data:image/png;base64,QUJD1");
+    expect(ready.querySelector("[role=status]")).toBeNull();
+    expect(page.queryByTestId("session-send")!.getAttribute("aria-disabled")).toBeNull();
+  });
+
+  test("失败 → 重试回到占位 → 同一份 File 再走管线成功 → 就绪", async () => {
+    let releaseRetry!: () => void;
+    const retryGate = new Promise<void>((resolve) => {
+      releaseRetry = resolve;
+    });
+    let attempts = 0;
+    const prepare = async (file: Blob): Promise<PreparedResult> => {
+      attempts += 1;
+      if (attempts === 1) return { ok: false, reason: "unreadable" };
+      await retryGate;
+      return fakePrepare(file);
+    };
+    const { page, input } = await mount(["text", "image"], prepare);
+    paste(input, [imageFile(1)]);
+    await act(async () => {
+      await tick();
+      await tick();
+    });
+    expect(page.queryByTestId("session-attachment-image:1")!.querySelector("[role=alert]")).not.toBeNull();
+    act(() => fireEvent.click(page.queryByTestId("session-attachment-retry-image:1")!));
+    expect(page.queryByTestId("session-attachment-image:1")!.querySelector("[role=status]")).not.toBeNull();
+    await act(async () => {
+      releaseRetry();
+      await tick();
+      await tick();
+    });
+    expect(page.queryByTestId("session-attachment-image:1")!.querySelector("img")).not.toBeNull();
+    expect(attempts).toBe(2);
+  });
+
+  test("失败条目可以移除（条空了就收起）", async () => {
+    const prepare = async (): Promise<PreparedResult> => ({ ok: false, reason: "invalid" });
+    const { page, input } = await mount(["text", "image"], prepare);
+    paste(input, [imageFile(1)]);
+    await act(async () => {
+      await tick();
+      await tick();
+    });
+    expect(page.queryByTestId("session-attachments")).not.toBeNull();
+    act(() => fireEvent.click(page.queryByTestId("session-attachment-remove-image:1")!));
+    expect(page.queryByTestId("session-attachments")).toBeNull();
+  });
+
+  test("失败不算附件：不阻塞发送，也不进 images", async () => {
+    const prepare = async (): Promise<PreparedResult> => ({ ok: false, reason: "unreadable" });
+    const { bridge, page, input } = await mount(["text", "image"], prepare);
+    paste(input, [imageFile(1)]);
+    await act(async () => {
+      await tick();
+      await tick();
+    });
+    // 只有失败图时发送位仍禁用（没有可发的文字/图片）
+    expect(page.queryByTestId("session-send")!.getAttribute("aria-disabled")).toBe("true");
+    act(() => fireEvent.change(input, { target: { value: "只看文字" } }));
+    expect(page.queryByTestId("session-send")!.getAttribute("aria-disabled")).toBeNull();
+    act(() => fireEvent.click(page.queryByTestId("session-send")!));
+    const prompts = bridge.sent.map((line) => JSON.parse(line)).filter((message) => message.type === "prompt");
+    expect(prompts.length).toBe(1);
+    expect(prompts[0].message).toBe("只看文字");
+    expect(prompts[0].images).toBeUndefined();
+    // 失败的条目留着，用户还能重试或移除
     expect(page.queryByTestId("session-attachment-image:1")).not.toBeNull();
   });
 

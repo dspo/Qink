@@ -17,12 +17,12 @@
  * 地址）。nsh 的 authSource 行这条线上没有来源数据，不画。
  */
 import { useSignal, useSignalEffect } from "@preact/signals-react";
-import { useEffect, useRef } from "react";
+import { useEffect, useImperativeHandle, useRef, type Ref } from "react";
 import { signal } from "@preact/signals-core";
 import { If, Text, View } from "../ui/nsh";
 import { Input, type InputHandle } from "../ui/input";
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, DropdownMenuSub, DropdownMenuSubTrigger, DropdownMenuSubContent, DropdownMenuNote } from "../ui/dropdown";
-import { Glyph, motionStyle, shadowRaised, type GlyphName } from "../ui/glyphs";
+import { Glyph, motionStyle, reduceMotion, shadowRaised, type GlyphName } from "../ui/glyphs";
 import { token } from "../ui/tokens";
 import { K, t } from "../ui/i18n";
 import { useReactive } from "../ui/reactive";
@@ -41,14 +41,16 @@ import {
 } from "../store/sessions";
 import {
   MAX_ATTACHMENTS,
-  addAttachment,
+  arbitratePaste,
+  beginAttachment,
   imageDataUri,
-  imageFilesFromClipboard,
-  imageFilesFromDrop,
   prepareImageAttachment,
-  removeAttachment,
-  toRpcImages,
-  type Attachment,
+  readyAttachments,
+  removeAttachmentEntry,
+  retryAttachment,
+  settleAttachment,
+  toRpcImagesFromEntries,
+  type AttachmentEntry,
   type PreparedResult,
 } from "./attachments";
 import { openModelMenuRequest, runSlash, slashCandidates } from "./slash";
@@ -324,35 +326,113 @@ function EffortControl(props: { sessionId: string }) {
 }
 
 /**
- * 附件缩略图条：composer 上方的一排小图，单张右上角移除（多张并列）。
- * 缩略图直接吃内存里的 data URI——不出网，和转录里的用户横幅同一份数据。
+ * 附件缩略图条：composer 上方的一排小图。每张图从进入管线起就有可见的存在：
+ * 占位是安静的 braille spinner（role=status），就绪换成缩略图，失败留在条上
+ * （role=alert）带重试与移除。缩略图直接吃内存里的 data URI——不出网，和转录
+ * 里的用户横幅同一份数据。
  */
-function AttachmentStrip(props: { images: Attachment[]; onRemove: (id: string) => void }) {
-  const visible = props.images.filter((image) => imageDataUri(image));
-  if (visible.length === 0) return null;
-  return (
-    <View testID="session-attachments" class="flex flex-row flex-wrap items-center gap-1.5">
-      {visible.map((image) => (
-        <View key={image.id} testID={`session-attachment-${image.id}`} class="relative">
-          <View class="overflow-hidden rounded-md border border-line bg-muted" style={{ width: 64, height: 64 }}>
-            <img
-              src={imageDataUri(image)}
-              alt={t(K.session.imageAttachment)}
-              style={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }}
-            />
+const BRAILLE = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+
+/** 占位 chip 的 braille 点阵 spinner（与工具卡页脚同一个 TUI 惯例） */
+function BrailleSpinner() {
+  const spin = useSignal(0);
+  useSignalEffect(() => {
+    if (reduceMotion()) return;
+    const timer = setInterval(() => (spin.value = (spin.value + 1) % BRAILLE.length), 80);
+    return () => clearInterval(timer);
+  });
+  return <Text class="text-[12px] leading-[12px] text-muted-foreground">{BRAILLE[spin.value]}</Text>;
+}
+
+/** 一个附件槽位：占位 / 就绪 / 失败三种样子，同一个 testID 便于断言 */
+function AttachmentChip(props: {
+  entry: AttachmentEntry;
+  onRemove: (id: string) => void;
+  onRetry: (id: string) => void;
+}) {
+  const entry = props.entry;
+  const frame = "items-center justify-center rounded-md border border-line bg-muted";
+  const body =
+    entry.status === "preparing" ? (
+      <View
+        role="status"
+        accessibilityLabel={t(K.session.imagePreparing)}
+        class={frame}
+        style={{ width: 64, height: 64 }}
+      >
+        <BrailleSpinner />
+      </View>
+    ) : entry.status === "ready" ? (
+      <View class="overflow-hidden rounded-md border border-line bg-muted" style={{ width: 64, height: 64 }}>
+        <img
+          src={imageDataUri(entry.image)}
+          alt={t(K.session.imageAttachment)}
+          style={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }}
+        />
+      </View>
+    ) : (
+      <View
+        role="alert"
+        accessibilityLabel={t(K.session.imageFailed)}
+        class={`${frame} gap-0.5`}
+        style={{ width: 64, height: 64 }}
+      >
+        <Glyph name="alert" size={12} tint={token("destructive")} />
+        <View class="flex-row items-center gap-1">
+          <View
+            role="button"
+            testID={`session-attachment-retry-${entry.id}`}
+            accessibilityLabel={t(K.engine.retry)}
+            tooltip={t(K.engine.retry)}
+            class="h-4 w-4 items-center justify-center rounded hover:bg-hover active:opacity-70 focus-visible:bg-accent"
+            onPress={() => props.onRetry(entry.id)}
+          >
+            <Glyph name="reload" size={8} tint={token("muted-foreground")} />
           </View>
           <View
             role="button"
-            testID={`session-attachment-remove-${image.id}`}
+            testID={`session-attachment-remove-${entry.id}`}
             accessibilityLabel={t(K.session.imageRemove)}
             tooltip={t(K.session.imageRemove)}
-            class="absolute flex h-4 w-4 items-center justify-center rounded-full border border-line bg-popover hover:bg-hover active:opacity-70"
-            style={{ top: -5, right: -5 }}
-            onPress={() => props.onRemove(image.id)}
+            class="h-4 w-4 items-center justify-center rounded hover:bg-hover active:opacity-70 focus-visible:bg-accent"
+            onPress={() => props.onRemove(entry.id)}
           >
             <Glyph name="close" size={8} tint={token("muted-foreground")} />
           </View>
         </View>
+      </View>
+    );
+  return (
+    <View testID={`session-attachment-${entry.id}`} class="relative">
+      {body}
+      {/* 就绪的移除按钮挂右上角（失败的自带移除，不重复画） */}
+      {entry.status === "ready" ? (
+        <View
+          role="button"
+          testID={`session-attachment-remove-${entry.id}`}
+          accessibilityLabel={t(K.session.imageRemove)}
+          tooltip={t(K.session.imageRemove)}
+          class="absolute flex h-4 w-4 items-center justify-center rounded-full border border-line bg-popover hover:bg-hover active:opacity-70"
+          style={{ top: -5, right: -5 }}
+          onPress={() => props.onRemove(entry.id)}
+        >
+          <Glyph name="close" size={8} tint={token("muted-foreground")} />
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
+function AttachmentStrip(props: {
+  entries: AttachmentEntry[];
+  onRemove: (id: string) => void;
+  onRetry: (id: string) => void;
+}) {
+  if (props.entries.length === 0) return null;
+  return (
+    <View testID="session-attachments" class="flex flex-row flex-wrap items-center gap-1.5">
+      {props.entries.map((entry) => (
+        <AttachmentChip key={entry.id} entry={entry} onRemove={props.onRemove} onRetry={props.onRetry} />
       ))}
     </View>
   );
@@ -407,31 +487,38 @@ function ComposerMore() {
   );
 }
 
+/** ChatComposer 的命令式入口：对话 pane 的 drop 面把文件交到这里 */
+export interface ChatComposerHandle {
+  addFiles: (files: File[]) => void;
+}
+
 /**
  * 会话 composer：输入加一行全右对齐的页脚。
  *
- * 图片：输入区（整个 composer 根）捕获粘贴与拖拽，图片先经 attachments.ts
- * 的降采样管线变成附件，挂在输入框上方的缩略图条里；发送时随 prompt/steer/
- * follow_up 的 images 字段一起走。当前模型的 input 不接受 image 时，粘贴不
- * 挂附件，只留一条安静提示（不打断输入）。
+ * 图片：粘贴在输入区捕获（clipboardData.items）；文件拖拽由对话 pane 的根
+ * 统一接管后经 ref 调 addFiles（composer 不再单独注册 drop，见 chat-view）。
+ * 图片先经 attachments.ts 的降采样管线：从进入管线起就有可见占位，落地换成
+ * 缩略图，失败的留在条上可重试；发送时随 prompt/steer/follow_up 的 images
+ * 字段一起走。当前模型的 input 不接受 image 时，粘贴不挂附件，只留一条安静
+ * 提示（不打断输入）。
  */
 export function ChatComposer(props: {
   sessionId: string;
   autofocus?: boolean;
   /** 图片归一化的注入点（单测给假实现；生产走 attachments.ts 的真管线） */
   prepareImage?: (file: Blob) => Promise<PreparedResult>;
+  /** 对话 pane 的 drop 面经这里把文件交进来（附件状态仍住 composer） */
+  ref?: Ref<ChatComposerHandle>;
 }) {
   useReactive();
   const draft = useSignal("");
   const inputRef = useRef<InputHandle | null>(null);
   const rootRef = useRef<HTMLDivElement | null>(null);
-  // 附件活在 composer 里（不进 store）：发送即清空，草稿与附件互不牵制
-  const attached = useSignal<Attachment[]>([]);
-  /** 安静的图片提示（模型不收、读不出来、超过张数）：4 秒后自己消失 */
+  // 附件活在 composer 里（不进 store）：发送即清空就绪的，失败的留着可重试
+  const attached = useSignal<AttachmentEntry[]>([]);
+  /** 安静的图片提示（模型不收、超过张数）：4 秒后自己消失 */
   const imageNotice = useSignal("");
   const noticeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  /** 拖拽悬停在 composer 上：给一条「松开以添加图片」的提示 */
-  const dropActive = useSignal(false);
   /**
    * 降采样在途张数。非 0 时发送位禁用；此时按下的发送记进 pendingSubmit，
    * 等在途的图全部落地后自动发出——图与人按下的那一下都不悄悄丢。
@@ -471,7 +558,13 @@ export function ChatComposer(props: {
   const modelsUnavailable = () => models()?.status === "ready" && (models()?.data?.providers.length ?? 0) === 0;
   const waiting = () => view()?.sessionState === "waiting_user";
   const queued = () => view()?.queued ?? 0;
-  const canSubmit = () => (draft.value.trim().length > 0 || attached.value.length > 0) && !!view() && !modelsUnavailable() && !waiting() && intakeBusy.value === 0;
+  // 失败的附件不算消息的一部分：既不挡发送，也不进 images
+  const canSubmit = () =>
+    (draft.value.trim().length > 0 || readyAttachments(attached.value).length > 0) &&
+    !!view() &&
+    !modelsUnavailable() &&
+    !waiting() &&
+    intakeBusy.value === 0;
   // 模型能力门控：input 里没有 image 就不挂附件（目录没给 input 时不拦——
   // 未知不等于不支持，后端 SDK 仍会按模型归一化）。切换模型后立即生效。
   const acceptsImages = () => {
@@ -490,88 +583,87 @@ export function ChatComposer(props: {
     draft.value = "";
     return text;
   };
-  // 粘贴/拖拽进来的文件：先验模型能力，再逐张走降采样管线。任何一张读不出来
-  // 只提示并跳过，不把坏图挂到消息上；超过张数上限的也只要一条提示。
+  /** intake 结束（含重试）：在途归零，把排队的那次发送补上 */
+  const finishIntake = () => {
+    intakeBusy.value -= 1;
+    if (intakeBusy.value === 0 && pendingSubmit.current) {
+      pendingSubmit.current = false;
+      // 走完整的 submit（斜杠草稿等门控与用户按下时一致）
+      submitRef.current();
+    }
+  };
+  /** 一张图落地：成功换成就绪缩略图，失败换成带重试的 chip（File 留着） */
+  const runPrepare = async (id: string, file: File) => {
+    let result: PreparedResult;
+    try {
+      result = await prepare(file);
+    } catch {
+      result = { ok: false, reason: "unreadable" };
+    }
+    attached.value = settleAttachment(attached.value, id, result, file);
+  };
+  // 粘贴/拖拽进来的文件：先验模型能力，再逐张走降采样管线。每张图在管线开始
+  // 时就挂占位（preparing）——在途可见，落地可见，失败也可见（带重试/移除）。
   const intake = async (files: File[]) => {
     if (files.length === 0) return;
     if (!acceptsImages()) {
       showNotice(t(K.session.imageUnsupported));
       return;
     }
+    const accepted: Array<{ id: string; file: File }> = [];
+    let list = attached.value;
+    let full = false;
+    for (const file of files) {
+      attachmentSeq.current += 1;
+      const id = `image:${attachmentSeq.current}`;
+      const next = beginAttachment(list, id, file);
+      list = next.list;
+      if (next.rejected) {
+        full = true;
+        continue;
+      }
+      accepted.push({ id, file });
+    }
+    attached.value = list;
+    if (full) showNotice(t(K.session.imageLimit, { count: MAX_ATTACHMENTS }));
+    if (accepted.length === 0) return;
     // 在途期间发送位禁用；已按下的发送排到全部落地之后（不丢图、不丢话）
     intakeBusy.value += 1;
     try {
-      let unreadable = false;
-      const prepared: Attachment[] = [];
-      for (const file of files) {
-        const result = await prepare(file);
-        if (!result.ok) {
-          unreadable = true;
-          continue;
-        }
-        attachmentSeq.current += 1;
-        prepared.push({ id: `image:${attachmentSeq.current}`, ...result.image });
-      }
-      if (unreadable) showNotice(t(K.session.imageUnreadable));
-      let list = attached.value;
-      let full = false;
-      for (const image of prepared) {
-        const next = addAttachment(list, image);
-        list = next.list;
-        if (next.rejected) full = true;
-      }
-      attached.value = list;
-      if (full) showNotice(t(K.session.imageLimit, { count: MAX_ATTACHMENTS }));
+      for (const item of accepted) await runPrepare(item.id, item.file);
     } finally {
-      intakeBusy.value -= 1;
-      if (intakeBusy.value === 0 && pendingSubmit.current) {
-        pendingSubmit.current = false;
-        // 走完整的 submit（斜杠草稿等门控与用户按下时一致）
-        submitRef.current();
-      }
+      finishIntake();
+    }
+  };
+  /** 失败 chip 的重试：回到占位，同一份 File 再走一遍管线 */
+  const retry = async (id: string) => {
+    const entry = attached.value.find((candidate) => candidate.id === id);
+    if (!entry || entry.status !== "failed") return;
+    attached.value = retryAttachment(attached.value, id);
+    intakeBusy.value += 1;
+    try {
+      await runPrepare(id, entry.file);
+    } finally {
+      finishIntake();
     }
   };
   intakeRef.current = (files) => void intake(files);
-  // 粘贴走 clipboardData.items（用户手势自带授权，不碰 navigator.clipboard）；
-  // 只有图片时才拦默认，文本粘贴仍落输入框。拖拽同一根管线。
+  useImperativeHandle(props.ref, () => ({ addFiles: (files: File[]) => intakeRef.current(files) }), []);
+  // 粘贴走 clipboardData.items（用户手势自带授权，不碰 navigator.clipboard）。
+  // 剪贴板常常同时有多个表示：Excel/Numbers 复制单元格 = 制表符文本 + 表格 HTML
+  // + 合成 PNG。有表格文本证据时放行默认（文本落输入框），没证据的截图/图片
+  // 复制才拦下来进附件管线。拖拽由 pane 的 drop 面接管，不在这里注册。
   useEffect(() => {
     const node = rootRef.current;
     if (!node) return;
     const onPaste = (event: ClipboardEvent) => {
-      const files = imageFilesFromClipboard(event.clipboardData);
-      if (files.length === 0) return;
+      const decision = arbitratePaste(event.clipboardData);
+      if (decision.kind !== "attach") return;
       event.preventDefault();
-      intakeRef.current(files);
-    };
-    const onDragOver = (event: DragEvent) => {
-      if (!event.dataTransfer || !Array.from(event.dataTransfer.types).includes("Files")) return;
-      event.preventDefault();
-      dropActive.value = true;
-    };
-    const onDragLeave = (event: DragEvent) => {
-      const next = event.relatedTarget;
-      if (next instanceof Node && node.contains(next)) return;
-      dropActive.value = false;
-    };
-    const onDrop = (event: DragEvent) => {
-      dropActive.value = false;
-      // 拖进来的任何文件都不让浏览器接管（否则它会把文件当导航打开）；
-      // 只有图片进附件管线
-      if ((event.dataTransfer?.files.length ?? 0) > 0) event.preventDefault();
-      const files = imageFilesFromDrop(event.dataTransfer);
-      if (files.length === 0) return;
-      intakeRef.current(files);
+      intakeRef.current(decision.files);
     };
     node.addEventListener("paste", onPaste);
-    node.addEventListener("dragover", onDragOver);
-    node.addEventListener("dragleave", onDragLeave);
-    node.addEventListener("drop", onDrop);
-    return () => {
-      node.removeEventListener("paste", onPaste);
-      node.removeEventListener("dragover", onDragOver);
-      node.removeEventListener("dragleave", onDragLeave);
-      node.removeEventListener("drop", onDrop);
-    };
+    return () => node.removeEventListener("paste", onPaste);
   }, []);
   const currentEffort = () => !!(view()?.thinkingLevel ?? view()?.configOptions.find((option) => option.id === "thought_level"));
   const context = () => contextLine(view()?.contextUsage);
@@ -607,9 +699,10 @@ export function ChatComposer(props: {
     }
     if (!canSubmit()) return;
     const text = take();
-    // 附件随消息一起走：发送即清空（失败时乐观行仍留着图片与文字）
-    const images = toRpcImages(attached.value);
-    if (images.length > 0) attached.value = [];
+    // 附件随消息一起走：就绪的进了 images 之后清空；失败的留着（不在消息里，
+    // 用户还可以重试或移除）
+    const images = toRpcImagesFromEntries(attached.value);
+    if (images.length > 0) attached.value = attached.value.filter((entry) => entry.status === "failed");
     // 一轮在跑时 Enter 是礼貌道：消息等它的回合（lanes 见 ⋯ 菜单）
     if (streaming()) {
       if (lane.value === "steer") steer(text, images);
@@ -671,18 +764,12 @@ export function ChatComposer(props: {
           {t(K.session.queued, { count: queued() })}
         </Text>
       </If>
-      {/* 图片的安静提示：模型不收、读不出来、超过张数——faint 一行，4 秒自散 */}
+      {/* 图片的安静提示：模型不收、超过张数——faint 一行，4 秒自散 */}
       <If when={!!imageNotice.value}>
         <View testID="session-image-notice" class="flex-row items-center gap-1.5">
           <Glyph name="alert" size={10} tint={token("faint")} />
           <Text class="text-[11px] leading-[16px] text-faint">{imageNotice.value}</Text>
         </View>
-      </If>
-      {/* 拖拽悬停：只给一条「松开以添加图片」的提示，不画框 */}
-      <If when={dropActive.value}>
-        <Text testID="session-image-drop" class="text-[11px] leading-[16px] text-faint">
-          {t(K.session.imageDrop)}
-        </Text>
       </If>
       {/* 扩展的旁路界面请求：状态行（多键「 · 」连接）与输入框上方的工作指示 */}
       <If when={statusText()}>
@@ -719,7 +806,11 @@ export function ChatComposer(props: {
           ))}
         </View>
       </If>
-      <AttachmentStrip images={attached.value} onRemove={(id) => (attached.value = removeAttachment(attached.value, id))} />
+      <AttachmentStrip
+        entries={attached.value}
+        onRemove={(id) => (attached.value = removeAttachmentEntry(attached.value, id))}
+        onRetry={(id) => void retry(id)}
+      />
       <Input
         ref={inputRef}
         testID="session-input"
