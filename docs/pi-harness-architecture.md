@@ -72,7 +72,7 @@ Steer.app/
 | 部分 | 行数 | 处理 |
 |---|---|---|
 | `acp/pi-session.ts`：Pi 粘合 | 1334 | 保留，去掉对 ACP 类型的依赖 |
-| `acp/subagents.ts`：子代理 | 904 | 保留，`_zu/subagents/*` 方法接到新入口 |
+| `acp/subagents.ts`：子代理 | 904 | 保留，`_zu/subagents/*` 方法接到新入口；mux 空闲判定须计入 live 子代理运行（Q36） |
 | `pi/services.ts`、`pi/trust.ts`、`pi/mcp.ts`、`pi/official.ts`：装配、信任、MCP | 470 | 保留 |
 | `extensions/`：ask、todos、artifacts、visualize、prompt-section、registry | 905 | 保留，`_zu/*` 方法接到新入口 |
 | `todos/`、`interactions.ts`、`settings.ts` | 1388 | 保留 |

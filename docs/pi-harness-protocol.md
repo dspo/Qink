@@ -146,9 +146,11 @@ Pi 的扩展调用 `ctx.ui.confirm` 这类接口时，请求经这条通道到�
 |---|---|
 | `_zu/subagents/list`、`transcript`、`dispatch`、`abort` | 子代理的名册、转录、派发、中止 |
 | `_zu/todos/list`、`write` | 待办计划的读写 |
-| `_zu/ask/create`、`pending`、`answer` | 模型发起的结构化提问 |
+| `_zu/ask/pending`、`answer` | 模型发起的结构化提问：拉取待答、回答 |
 
 形状沿用 `RpcCommand` / `RpcResponse`。核心对话仍是纯 Pi；`_zu/*` 是唯一非 Pi 基础词汇的部分，是刻意保留的扩展，不是 ACP。
+
+提问的**推送**不造新命令：ask 扩展把问题写成 `zu.ask` 自定义条目，页面经原生 `entry_appended` 事件收到并挂卡（Q35）。 的 `_zu/ask/create` 是 ACP 的 server→client 请求，Pi 原生 RPC 没有对应物，随之移除；待答状态本就落会话文件，重载后由快照或 `_zu/ask/pending` 找回。
 
 ### 4.4 审批用 Pi 的 select
 
