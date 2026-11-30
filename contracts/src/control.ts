@@ -112,9 +112,66 @@ export interface StatusErrorControlResponse {
 
 export type StatusControlResponse = StatusOkControlResponse | StatusErrorControlResponse;
 
-/** 后端 → 宿主的控制应答 */
+/** 一条技能诊断：出错技能的 SKILL.md 路径（缺失时缺省）+ 原话 */
+export interface SkillWarning {
+  path?: string;
+  message: string;
+}
+
+/** models 阶段：LLM 目录就绪（provider 目录与鉴权表建好，全部来自本地缓存，不走网络） */
+export interface ModelsBootData {
+  /** provider id 列表 */
+  providers: string[];
+  /** 模型总数 */
+  models: number;
+}
+
+/** resources 阶段：上下文 + 技能 + 扩展装载完成。SDK 一次 reload 装完三者，无法更细 */
+export interface ResourcesBootData {
+  /** 上下文文件路径（AGENTS.md 一类，含全局与祖先链） */
+  contextFiles: string[];
+  /** 技能名 */
+  skills: string[];
+  /** 技能诊断（加载失败、名字非法等，对应 Pi TUI 的 Skill warnings），带出处 */
+  skillWarnings: SkillWarning[];
+  /** 扩展路径（hidden 除外） */
+  extensions: string[];
+  /** 扩展装载错误 */
+  extensionErrors: string[];
+  /** 项目信任判定结果；false = 未信任，项目本地设置/扩展/技能未装载 */
+  trusted: boolean;
+}
+
+/**
+ * 会话装载进度通知（后端 → 宿主 → 页面）：attach 各阶段完成即发，先于同会话
+ * 的 open 应答（同一条 stdout，顺序天然成立）。仅真实 attach 发——命中活
+ * runtime 的幂等 open 不发（那种 open 只重放与重发，没有装载发生）。
+ *
+ * **每个会话独立装载**（User 定案）：新建与历史会话一律发 models + resources，
+ * 页面一律画播报清单 + 横幅明细——用户视角里每个对话都独立装载自己的资源，
+ * 后端的进程复用与模型目录缓存是实现细节，不泄漏到协议（没有 kind 字段）。
+ *
+ * 宿主既消费也转发：经对应桥的 bootState 属性/信号投给页面。
+ * 载荷字段平铺在消息顶层（不套 data 信封）：字段少，宿主的 QJsonDocument 直读。
+ */
+export type BootProgressControlMessage =
+  | ({ op: "progress"; id: string; phase: "models"; elapsedMs: number } & ModelsBootData)
+  | ({ op: "progress"; id: string; phase: "resources"; elapsedMs: number } & ResourcesBootData);
+
+/** 后端 → 宿主的控制应答。progress 是通知不是应答：不配对请求，宿主消费后转发页面 */
 export type ControlResponse =
   | HelloControlResponse
   | OpenControlResponse
   | CloseControlResponse
-  | StatusControlResponse;
+  | StatusControlResponse
+  | BootProgressControlMessage;
+
+/** 附着进度消息的构造：phase 与它的载荷字段平铺在同一层，宿主按 phase 取字段 */
+export function bootProgress(
+  id: string,
+  phase: "models" | "resources",
+  elapsedMs: number,
+  data: ModelsBootData | ResourcesBootData,
+): BootProgressControlMessage {
+  return { op: "progress", id, phase, elapsedMs, ...data } as BootProgressControlMessage;
+}

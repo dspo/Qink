@@ -2,12 +2,13 @@
  * 测试用的假桥：接口与真桥相同（SessionBridge），不经过 Qt。
  * 单测用它推线上行、发失败信号，并检查页面发出去的行。
  */
-import type { SessionBridge } from "./types";
+import type { BootState, SessionBridge } from "./types";
 
 type LineHandler = (jsonLine: string) => void;
 type ExitHandler = (exitCode: number) => void;
 type ReasonHandler = (reason: string) => void;
 type NotifyHandler = () => void;
+type BootHandler = (state: BootState | null) => void;
 
 export class FakeSessionBridge implements SessionBridge {
   readonly lineHandlers: LineHandler[] = [];
@@ -15,12 +16,15 @@ export class FakeSessionBridge implements SessionBridge {
   readonly openFailedHandlers: ReasonHandler[] = [];
   readonly pendingDroppedHandlers: NotifyHandler[] = [];
   readonly darkChangedHandlers: ((dark: boolean) => void)[] = [];
+  readonly bootHandlers: BootHandler[] = [];
   /** 页面发出去的每一行，按序保留 */
   readonly sent: string[] = [];
   /** 页面上报的会话标题，按序保留 */
   readonly titles: string[] = [];
   /** 外壳主题（测试里直接改再 emitDarkChanged） */
   dark = false;
+  /** 附着进度现值（测试里经 emitBootProgress 推） */
+  bootState: BootState | null = null;
 
   constructor(
     readonly sessionId = "test-session",
@@ -48,6 +52,19 @@ export class FakeSessionBridge implements SessionBridge {
   /** 测试推一次主题切换 */
   emitDarkChanged(): void {
     for (const handler of [...this.darkChangedHandlers]) handler(this.dark);
+  }
+
+  onBootProgress(handler: BootHandler): () => void {
+    this.bootHandlers.push(handler);
+    // 与真桥同语义：订阅即得现值
+    handler(this.bootState);
+    return () => this.bootHandlers.splice(this.bootHandlers.indexOf(handler), 1);
+  }
+
+  /** 测试推一次附着进度（null = 清空，对应宿主 open ok 后的 clearBootState） */
+  emitBootProgress(state: BootState | null): void {
+    this.bootState = state;
+    for (const handler of [...this.bootHandlers]) handler(state);
   }
 
   onBackendExited(handler: ExitHandler): () => void {

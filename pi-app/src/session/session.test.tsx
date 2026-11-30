@@ -257,6 +257,67 @@ describe("会话横幅与加载面", () => {
     expect(page.queryByTestId("session-banner")).toBeNull();
   });
 
+  test("会话横幅带已装载清单（新建对话，对齐 Pi TUI 启动横幅）", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    bindBridge(bridge);
+    act(() => {
+      bridge.emitBootProgress({
+        phase: "resources",
+        contextFiles: ["/tmp/workdir/AGENTS.md"],
+        skills: ["alpha", "beta"],
+        skillWarnings: [
+          { path: "/tmp/workdir/.agents/skills/bad/SKILL.md", message: "name contains invalid characters" },
+        ],
+        extensions: ["echo.ts"],
+        extensionErrors: [],
+        trusted: true,
+        elapsedMs: 5,
+      });
+    });
+    respond(bridge, "get_state", STATE_DATA);
+    respond(bridge, "get_entries", { entries: [], leafId: null });
+    await tick();
+    const page = render(<ChatView id={SESSION} />);
+    await act(async () => {
+      await tick();
+    });
+    // 明细默认展开：上下文/技能/扩展名单照 TUI 输出，警告带出处（哪个技能），
+    // 摘要有紧凑计数
+    const detail = page.getByTestId("session-banner-detail");
+    expect(detail.textContent).toContain("AGENTS.md");
+    expect(detail.textContent).toContain("alpha · beta");
+    expect(detail.textContent).toContain("echo.ts");
+    expect(detail.textContent).toContain("bad/SKILL.md");
+    expect(detail.textContent).toContain("name contains invalid characters");
+    expect(page.getByTestId("session-banner").textContent).toContain("2 个技能");
+  });
+
+  test("resume 历史会话同样播报并显示已装载清单（每会话独立，无复用）", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    bindBridge(bridge);
+    act(() => {
+      bridge.emitBootProgress({
+        phase: "resources",
+        contextFiles: ["/tmp/workdir/AGENTS.md"],
+        skills: ["alpha"],
+        skillWarnings: [],
+        extensions: ["echo.ts"],
+        extensionErrors: [],
+        trusted: true,
+        elapsedMs: 5,
+      });
+    });
+    respond(bridge, "get_state", STATE_DATA);
+    respond(bridge, "get_entries", { entries: [], leafId: null });
+    await tick();
+    const page = render(<ChatView id={SESSION} />);
+    await act(async () => {
+      await tick();
+    });
+    // resume 的装载走同一套：横幅明细在；快照落地时播报清单已随加载屏退场
+    expect(page.getByTestId("session-banner-detail").textContent).toContain("alpha");
+  });
+
   test("加载面是像素猫鼬的 HistoryLoading", async () => {
     const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
     bindBridge(bridge);
@@ -264,6 +325,69 @@ describe("会话横幅与加载面", () => {
     expect(page.queryByTestId("session-loading")).not.toBeNull();
     expect(page.queryByTestId("session-loading-sprite")).not.toBeNull();
     expect(page.queryByTestId("session-transcript")).toBeNull();
+    // 没有进度到达就没有播报清单（快路径 attach 不闪）
+    expect(page.queryByTestId("boot-checklist")).toBeNull();
+  });
+
+  test("加载屏播报附着进度：阶段勾选与已加载内容", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    bindBridge(bridge);
+    const page = render(<ChatView id={SESSION} />);
+    act(() => {
+      bridge.emitBootProgress({ phase: "starting" });
+      bridge.emitBootProgress({ phase: "models", providers: ["anthropic", "openai"], models: 42, elapsedMs: 320 });
+    });
+    expect(page.queryByTestId("boot-checklist")).not.toBeNull();
+    // starting 行在模型目录就绪后退场；models 行带摘要数字
+    expect(page.queryByTestId("boot-phase-starting")).toBeNull();
+    expect(page.getByTestId("boot-phase-models").textContent).toContain("42");
+    expect(page.getByTestId("boot-phase-skills").textContent).not.toContain("42");
+    // resources 到达：技能与扩展名单、上下文文件、警告数都输出
+    act(() => {
+      bridge.emitBootProgress({
+        phase: "resources",
+        contextFiles: ["/tmp/workdir/AGENTS.md"],
+        skills: ["alpha", "beta"],
+        skillWarnings: [
+          { path: "/tmp/workdir/.agents/skills/bad/SKILL.md", message: "name contains invalid characters" },
+        ],
+        extensions: ["echo.ts"],
+        extensionErrors: [],
+        trusted: true,
+        elapsedMs: 800,
+      });
+    });
+    const text = page.getByTestId("boot-checklist").textContent;
+    expect(text).toContain("alpha · beta");
+    expect(text).toContain("echo.ts");
+    expect(text).toContain("AGENTS.md");
+    expect(text).toContain("警告 1");
+    // 快照落定后加载屏整页卸载（含清单）——转录取代之
+    respond(bridge, "get_state", STATE_DATA);
+    respond(bridge, "get_entries", { entries: [], leafId: null });
+    await act(async () => {
+      await tick();
+    });
+    expect(page.queryByTestId("boot-checklist")).toBeNull();
+  });
+
+  test("未信任项目的播报带提示行", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    bindBridge(bridge);
+    const page = render(<ChatView id={SESSION} />);
+    act(() => {
+      bridge.emitBootProgress({
+        phase: "resources",
+        contextFiles: [],
+        skills: [],
+        skillWarnings: [],
+        extensions: [],
+        extensionErrors: [],
+        trusted: false,
+        elapsedMs: 5,
+      });
+    });
+    expect(page.getByTestId("boot-checklist").textContent).toContain("项目未信任");
   });
 });
 

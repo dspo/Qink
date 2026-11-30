@@ -16,7 +16,7 @@
  *              （仅开发夹具如此；生产页面只读桥的 dark，纪律不变）
  *   ?reset=1   连上夹具先发 {"op":"reset"}，换一个干净的后端
  */
-import type { SessionBridge } from "./types";
+import type { BootState, SessionBridge } from "./types";
 
 /** 夹具的 WS 地址（bun run dev:harness 监听处；端口可用 STEER_DEV_HARNESS_PORT 改，页面侧同步改这里） */
 const DEV_HARNESS_URL = "ws://127.0.0.1:5179";
@@ -25,12 +25,14 @@ type LineHandler = (jsonLine: string) => void;
 type ExitHandler = (exitCode: number) => void;
 type ReasonHandler = (reason: string) => void;
 type DarkHandler = (dark: boolean) => void;
+type BootHandler = (state: BootState | null) => void;
 
 type DevServerMessage =
   | { op: "ready" }
   | { op: "line"; line: string }
   | { op: "openFailed"; reason: string }
-  | { op: "backendExited"; exitCode: number };
+  | { op: "backendExited"; exitCode: number }
+  | { op: "bootProgress"; state: BootState };
 
 /** 连上开发夹具并绑定会话。连不上（没起 dev:harness）时 reject，错误信息写明怎么起。 */
 export function connectDevBridge(): Promise<SessionBridge> {
@@ -76,6 +78,10 @@ function wireBridge(
   const exitHandlers: ExitHandler[] = [];
   const openFailedHandlers: ReasonHandler[] = [];
   const darkHandlers: DarkHandler[] = [];
+  const bootHandlers: BootHandler[] = [];
+  // 附着进度现值：夹具转发控制面 progress；open ok（ready）即清空——
+  // 与 PiSessionBridge 的 bootState 属性语义一致
+  let bootState: BootState | null = null;
 
   if (options.reset) socket.send(JSON.stringify({ op: "reset" }));
   socket.send(JSON.stringify({ op: "bind", sessionId: options.sessionId, cwd: options.cwd }));
@@ -97,8 +103,17 @@ function wireBridge(
       case "backendExited":
         for (const handler of [...exitHandlers]) handler(Number(message.exitCode));
         return;
+      case "bootProgress":
+        bootState = message.state;
+        for (const handler of [...bootHandlers]) handler(bootState);
+        return;
       default:
-        return; // ready 只对夹具有意义（桥在 open 后才可用由排队保证）
+        // ready = open ok：会话就绪，播报退场（与宿主的 clearBootState 同义）
+        if (message?.op === "ready" && bootState !== null) {
+          bootState = null;
+          for (const handler of [...bootHandlers]) handler(null);
+        }
+        return;
     }
   };
   // 建立后 WS 断开＝夹具进程没了：按宿主语义报启动失败（-1），页面转「中断」态
@@ -133,6 +148,9 @@ function wireBridge(
     get dark() {
       return dark();
     },
+    get bootState() {
+      return bootState;
+    },
     send: (jsonLine) => {
       // 断开后（已报 backendExited）静默丢弃；排队是夹具侧的事
       if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ op: "send", line: jsonLine }));
@@ -147,6 +165,12 @@ function wireBridge(
         unsubscribe(darkHandlers, handler);
         if (darkHandlers.length === 0) offMedia?.();
       };
+    },
+    // 订阅即得现值：与 QWebChannel 属性语义一致，晚连不丢
+    onBootProgress: (handler) => {
+      bootHandlers.push(handler);
+      handler(bootState);
+      return () => unsubscribe(bootHandlers, handler);
     },
     onBackendExited: (handler) => {
       exitHandlers.push(handler);

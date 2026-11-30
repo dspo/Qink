@@ -25,8 +25,8 @@ const PORT = Number(process.env.STEER_DEV_HARNESS_PORT) || 5179;
 const HOSTNAME = "127.0.0.1";
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const HARNESS_SCRIPT = path.join(REPO_ROOT, "script", "scripted-pi-harness.mjs");
-/** 与 contracts/src/frame.ts 的 PROTOCOL_VERSION、后端脚本的值一致 */
-const EXPECTED_PROTOCOL_VERSION = 1;
+/** 与 contracts/src/frame.ts 的 PROTOCOL_VERSION、后端脚本的值一致（2 = 附着进度通知） */
+const EXPECTED_PROTOCOL_VERSION = 2;
 
 // ── 后端状态（跨连接保活）───────────────────────────────────────────
 
@@ -184,11 +184,19 @@ function handleBackendLine(line) {
       }
       return;
     }
+    // 附着进度（协议 §4.2）：转发给页面（op:"bootProgress"），页面画加载播报；
+    // 唤醒重附着的进度照发——转录已就绪的页面无处渲染它，自然静默
+    if (message.op === "progress") {
+      const { op: _op, id: _id, ...state } = message;
+      sendPage({ op: "bootProgress", state });
+      return;
+    }
     if (message.op === "open") {
       if (message.ok === true) {
         ready = true;
         const queued = outQueue;
         outQueue = [];
+        // ready 同时是「会话就绪」：页面据此撤下播报（与宿主 clearBootState 同义）
         sendPage({ op: "ready" });
         for (const pending of queued) writeProc(`/sessions/${wantBind.sessionId} ${pending}`);
       } else {

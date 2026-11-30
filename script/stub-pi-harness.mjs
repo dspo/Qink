@@ -65,7 +65,7 @@ function handle(route, paper) {
           op: "hello",
           ok: true,
           piVersion: "stub-0.0.1",
-          protocolVersion: Number(process.env.STUB_PROTOCOL_VERSION) || 1,
+          protocolVersion: Number(process.env.STUB_PROTOCOL_VERSION) || 2,
         });
         return;
       case "open":
@@ -76,6 +76,29 @@ function handle(route, paper) {
           return;
         }
         log("open", msg.id, "cwd:", msg.cwd);
+        // 附着进度（协议 §4.2）：先发两阶段，再应答 open——自检的 C++ 转发路径
+        // （progress → 桥 bootState）靠这两行驱动；载荷确定性。与真实 harness
+        // 同语义：每个会话独立装载，每次 open 都发 models + resources
+        emit(route, {
+          op: "progress",
+          id: msg.id,
+          phase: "models",
+          elapsedMs: 1,
+          providers: ["stub"],
+          models: 1,
+        });
+        emit(route, {
+          op: "progress",
+          id: msg.id,
+          phase: "resources",
+          elapsedMs: 2,
+          contextFiles: [`${msg.cwd}/AGENTS.md`],
+          skills: ["stub-skill"],
+          skillWarnings: [],
+          extensions: [],
+          extensionErrors: [],
+          trusted: true,
+        });
         emit(route, { op: "open", id: msg.id, ok: true });
         return;
       case "close":

@@ -20,12 +20,15 @@ import {
   DEFAULT_SESSION_ID,
   PROCESS_ROUTE,
   SESSION_ROUTE_PREFIX,
+  bootProgress,
   frameLine,
   helloResponse,
   parseFrame,
   sessionRoute,
   type ControlRequest,
+  type ModelsBootData,
   type OpenControlResponse,
+  type ResourcesBootData,
   type RpcResponse,
   type SessionActivity,
   type StatusControlResponse,
@@ -56,11 +59,23 @@ export interface SessionRuntime {
   turnReplayLines(): string[];
 }
 
+/**
+ * 附着进度上报回调（contracts 的 BootProgressControlMessage 词汇）：runtime 在
+ * 模型目录与资源装载两个阶段各调一次（每个会话独立装载，新建与 resume 一样），
+ * 复用器盖 elapsedMs 时间戳后以 op:"progress" 发到 /process。
+ */
+export type BootProgressReporter = (
+  phase: "models" | "resources",
+  data: ModelsBootData | ResourcesBootData,
+) => void;
+
 /** runtime 的创建工厂：复用器不知道 Pi，只认这个接口 */
 export type RuntimeFactory = (
   id: string,
   cwd: string,
   out: (line: string) => void,
+  /** 附着进度上报：复用器盖时间戳后以 op:"progress" 发到 /process */
+  onProgress: BootProgressReporter,
 ) => Promise<SessionRuntime>;
 
 export interface MuxOptions {
@@ -462,7 +477,13 @@ export class Mux {
       entry.lastActivityAt = this.now();
       this.emit(frameLine(sessionRoute(id), line));
     };
-    const attaching = this.factory(id, cwd, out)
+    // 附着进度：只发生在真实 attach（活 runtime 命中在上面就短路了），
+    // 各阶段行先于本会话的 open 应答出去（同一条 emit，顺序天然成立）
+    const attachStartedAt = this.now();
+    const onProgress: BootProgressReporter = (phase, data) => {
+      this.emit(frameLine(PROCESS_ROUTE, JSON.stringify(bootProgress(id, phase, this.now() - attachStartedAt, data))));
+    };
+    const attaching = this.factory(id, cwd, out, onProgress)
       .then((runtime) => {
         entry.runtime = runtime;
         entry.attaching = null;

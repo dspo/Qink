@@ -123,7 +123,7 @@ describe("控制面 /process", () => {
     const h = setup({ piVersion: "1.5.0" });
     h.mux.handleLine('/process {"op":"hello"}');
     expect(h.emitted).toEqual([
-      '/process {"op":"hello","ok":true,"piVersion":"1.5.0","protocolVersion":1}',
+      '/process {"op":"hello","ok":true,"piVersion":"1.5.0","protocolVersion":2}',
     ]);
     expect(h.emitted[0].startsWith(PROCESS_ROUTE + " ")).toBe(true);
   });
@@ -234,6 +234,62 @@ describe("终止控制面：status 与优雅 close", () => {
     releaseGrace();
     await settle();
     expect(h.emitted).toContain('/process {"op":"close","id":"s1","ok":true}');
+  });
+});
+
+describe("附着进度 op:progress", () => {
+  /** 带可注入工厂的极简装配：进度测试只关心 /process 出站序列 */
+  function setupWithFactory(factory: RuntimeFactory): { emitted: string[]; mux: Mux } {
+    const emitted: string[] = [];
+    const mux = new Mux({
+      factory,
+      emit: (line) => emitted.push(line),
+      log: () => {},
+      piVersion: "test",
+      now: () => 1_000_000,
+    });
+    return { emitted, mux };
+  }
+
+  test("真实 attach 发 models + resources 两阶段，先于 open 应答，带耗时", async () => {
+    const { emitted, mux } = setupWithFactory(async (id, cwd, out, onProgress) => {
+      onProgress("models", { providers: ["anthropic"], models: 42 });
+      onProgress("resources", {
+        contextFiles: ["/tmp/proj/AGENTS.md"],
+        skills: ["one", "two"],
+        skillWarnings: [],
+        extensions: [],
+        extensionErrors: [],
+        trusted: true,
+      });
+      return new FakeRuntime(id, cwd, out);
+    });
+    mux.handleLine('/process {"op":"open","id":"s1","cwd":"/tmp/proj"}');
+    await settle();
+    const parsed = emitted.map((line) => JSON.parse(line.slice(PROCESS_ROUTE.length + 1)) as Record<string, unknown>);
+    const openIndex = parsed.findIndex((m) => m.op === "open");
+    const modelsIndex = parsed.findIndex((m) => m.op === "progress" && m.phase === "models");
+    const resourcesIndex = parsed.findIndex((m) => m.op === "progress" && m.phase === "resources");
+    expect(modelsIndex).toBeGreaterThanOrEqual(0);
+    expect(resourcesIndex).toBe(modelsIndex + 1);
+    expect(openIndex).toBeGreaterThan(resourcesIndex);
+    expect(parsed[modelsIndex]).toMatchObject({ op: "progress", id: "s1", phase: "models", providers: ["anthropic"], models: 42 });
+    expect(parsed[resourcesIndex]).toMatchObject({ op: "progress", id: "s1", phase: "resources", skills: ["one", "two"], trusted: true });
+    expect(typeof parsed[modelsIndex]!.elapsedMs).toBe("number");
+  });
+
+  test("幂等 open（命中活 runtime）不发 progress", async () => {
+    const { emitted, mux } = setupWithFactory(async (id, cwd, out, onProgress) => {
+      onProgress("models", { providers: [], models: 0 });
+      return new FakeRuntime(id, cwd, out);
+    });
+    mux.handleLine('/process {"op":"open","id":"s1","cwd":"/tmp/proj"}');
+    await settle();
+    const progressCountAfterFirst = emitted.filter((line) => line.includes('"op":"progress"')).length;
+    expect(progressCountAfterFirst).toBe(1);
+    mux.handleLine('/process {"op":"open","id":"s1","cwd":"/tmp/proj"}');
+    await settle();
+    expect(emitted.filter((line) => line.includes('"op":"progress"')).length).toBe(progressCountAfterFirst);
   });
 });
 

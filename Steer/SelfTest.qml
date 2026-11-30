@@ -48,6 +48,16 @@ Item {
     }
     function failBridge() { return openFailBridge }
 
+    // 附着进度转发路径的夹具：id「boot-xyz」的桥，不进任何 WebChannel——独立
+    // 探针桥的记录器只看本桥信号，与页面会话的断言互不干扰（桩对每次 open 都
+    // 回 progress，幂等早退除外）。只为验证 progress → bootState → open ok 后保留现值
+    PiSessionBridge {
+        id: bootProbeBridge
+        sessionId: "boot-xyz"
+        cwd: "/tmp"
+    }
+    function bootBridge() { return bootProbeBridge }
+
     // 常驻 body 层当前持有的 sheetId 列表
     function openSheetIdsJson() {
         var ids = []

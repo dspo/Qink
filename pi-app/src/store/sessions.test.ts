@@ -9,6 +9,7 @@ import {
   answerAsk,
   answerSelect,
   bindBridge,
+  bootPhases,
   boundId,
   dark,
   chooseSessionModel,
@@ -137,8 +138,13 @@ describe("快照加载与当前分支", () => {
   test("get_state 与 get_entries 的快照折进视图，分支路径成行", async () => {
     const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
     bindBridge(bridge);
-    // 启动顺序：连上通道先发 get_state 与 get_entries
-    expect(bridge.sent.map((line) => JSON.parse(line).type)).toEqual(["get_state", "get_entries"]);
+    // 启动顺序：模型目录排最前（应答按序回来，目录先于 loaded 翻转落进
+    // store，composer 挂载时已在，首点 picker 零等待），快照两连发跟后
+    expect(bridge.sent.map((line) => JSON.parse(line).type)).toEqual([
+      "get_available_models",
+      "get_state",
+      "get_entries",
+    ]);
     const root = messageEntry("user", "问题", null);
     const reply = messageEntry("assistant", [{ type: "text", text: "答复" }], root.id);
     await loadSnapshot(bridge, [root, reply], reply.id);
@@ -203,8 +209,13 @@ describe("快照命令的超时（后端活着但不回应答）", () => {
     expect(view.loading).toBe(false);
     expect(view.sessionState).toBe("interrupted");
     expect(view.error).toContain("无应答");
-    // 超时路径不拉档位与命令清单（它们等快照成功后才发）
-    expect(bridge.sent.map((line) => JSON.parse(line).type)).toEqual(["get_state", "get_entries"]);
+    // 超时路径不拉档位与命令清单（它们等快照成功后才发）；模型目录是绑定即发的
+    // 预取且排最前，不依赖快照
+    expect(bridge.sent.map((line) => JSON.parse(line).type)).toEqual([
+      "get_available_models",
+      "get_state",
+      "get_entries",
+    ]);
     jest.useRealTimers();
     // 重试在现有连接上重发两条快照命令；这次回得正常
     const retrying = retrySession(SESSION);
@@ -795,12 +806,36 @@ describe("configOptions（档位选择器）", () => {
   });
 });
 
+describe("附着进度（bootPhases，协议 §4.2 经桥 bootState 转发）", () => {
+  test("onBootProgress 按到达序累积；重新绑定清零", () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    bindBridge(bridge);
+    bridge.emitBootProgress({ phase: "starting" });
+    bridge.emitBootProgress({ phase: "models", providers: ["anthropic"], models: 3, elapsedMs: 12 });
+    expect(bootPhases.value.map((phase) => phase.phase)).toEqual(["starting", "models"]);
+    // null = 宿主 open ok 清空：不算阶段
+    bridge.emitBootProgress(null);
+    expect(bootPhases.value.map((phase) => phase.phase)).toEqual(["starting", "models"]);
+    // 换绑（页面重载）：清零重来；但新桥已有现值时（attach 中段重载）要保留——
+    // 订阅即得现值发生在清零之后
+    const second = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    second.bootState = { phase: "models", providers: [], models: 0, elapsedMs: 4 };
+    bindBridge(second);
+    expect(bootPhases.value.map((phase) => phase.phase)).toEqual(["models"]);
+  });
+});
+
 describe("斜杠命令清单（get_commands）", () => {
   test("快照落定后才拉；应答折进 view.commands（slash 补全的数据源）", async () => {
     const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
     bindBridge(bridge);
-    // 启动顺序：快照应答之前不发（此前清单从未被拉过，斜杠候选只剩本地三条）
-    expect(bridge.sent.map((line) => JSON.parse(line).type)).toEqual(["get_state", "get_entries"]);
+    // 启动顺序：命令清单快照应答之前不发（此前清单从未被拉过，斜杠候选只剩
+    // 本地三条）；模型目录预取排最前
+    expect(bridge.sent.map((line) => JSON.parse(line).type)).toEqual([
+      "get_available_models",
+      "get_state",
+      "get_entries",
+    ]);
     await loadSnapshot(bridge, [], null);
     expect(bridge.sent.some((line) => JSON.parse(line).type === "get_commands")).toBe(true);
     respond(bridge, "get_commands", {

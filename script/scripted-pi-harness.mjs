@@ -78,8 +78,8 @@ function historyEnabled() {
   return process.env.STEER_SCRIPT_HISTORY === "1";
 }
 
-/** 协议版本：与 contracts/src/frame.ts 的 PROTOCOL_VERSION 一致 */
-const PROTOCOL_VERSION = 1;
+/** 协议版本：与 contracts/src/frame.ts 的 PROTOCOL_VERSION 一致（2 = 附着进度通知） */
+const PROTOCOL_VERSION = 2;
 
 /** 在途一轮事件行缓存的上限（与 pi-harness/src/runtime.ts 一致），超限放弃重放 */
 const MAX_TURN_BUFFER_BYTES = 8 * 1024 * 1024;
@@ -1893,6 +1893,35 @@ function handleControl(emitLine, letter, sessions) {
         return;
       }
       sessions.set(id, new ScriptedSession(id, cwd, emitLine));
+      // 附着进度（协议 §4.2）：与真实 harness 同语义——每个会话独立装载，新建
+      // 与重开一律 models + resources 两阶段先于 open 应答；载荷确定性（耗时用
+      // 固定值，与自检桩一致），SC 组可断言加载屏播报与横幅的内容
+      emitLine(PROCESS_ROUTE, JSON.stringify({
+        op: "progress",
+        id,
+        phase: "models",
+        elapsedMs: 1,
+        providers: ["scripted"],
+        models: 3,
+      }));
+      emitLine(PROCESS_ROUTE, JSON.stringify({
+        op: "progress",
+        id,
+        phase: "resources",
+        elapsedMs: 2,
+        contextFiles: [`${cwd}/AGENTS.md`],
+        skills: ["alpha", "beta"],
+        // 一条带出处的技能警告：横幅的警告段要能答「是哪个技能」（User）
+        skillWarnings: [
+          {
+            path: `${cwd}/.agents/skills/surge/SKILL.md`,
+            message: "name contains invalid characters (must be lowercase a-z, 0-9, hyphens only)",
+          },
+        ],
+        extensions: ["scripted-echo"],
+        extensionErrors: [],
+        trusted: true,
+      }));
       emitLine(PROCESS_ROUTE, JSON.stringify({ op: "open", id, ok: true }));
       return;
     }

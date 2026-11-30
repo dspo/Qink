@@ -36,9 +36,9 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
-import type { SessionActivity } from "@steer/pi-contracts";
+import type { ModelsBootData, ResourcesBootData, SessionActivity } from "@steer/pi-contracts";
 import { hostExtensionsFirst } from "./host-extensions";
-import type { SessionRuntime } from "./mux";
+import type { BootProgressReporter, SessionRuntime } from "./mux";
 import { OFFICIAL_BUILTIN_EXTENSIONS } from "./official";
 import { DISPATCH_RULE, promptSectionExtension } from "./prompt-section";
 import {
@@ -100,6 +100,8 @@ export interface PiRuntimeOptions {
   extensionFactories?: InlineExtension[];
   /** 宿主扩展随行的技能根（`composeExtensions().skillDirs`） */
   additionalSkillPaths?: string[];
+  /** 附着进度上报（mux 注入）：models 与 resources 两阶段，见 BootProgressReporter */
+  onProgress?: BootProgressReporter;
 }
 
 /** 本阶段明确不做的命令：一律回失败应答「未实现」 */
@@ -158,11 +160,18 @@ function sharedModelRuntime(agentDir: string, log: (line: string) => void): Prom
 /**
  * 装配一个会话跑在其上的 services。导出供 `precedence.test.ts` 用真装载器
  * 验证优先级，生产路径只经 `PiSessionRuntime.attach` 调用。
+ * `onResourcesLoaded`：资源装载完成的回调（清单在装载器手里，装配内部发出，
+ * attach 把它桥接为 onProgress 的 resources 阶段），测试不传即无副作用。
  */
-export async function assembleServices(options: PiRuntimeOptions): Promise<AgentSessionServices> {
+export async function assembleServices(
+  options: PiRuntimeOptions,
+  onResourcesLoaded?: (data: ResourcesBootData) => void,
+): Promise<AgentSessionServices> {
   const agentDir = options.agentDir ?? getAgentDir();
   // 信任的判定在装载器发现项目资源后（resourceLoaderReloadOptions）进行，
-  // 这样扩展的 project_trust 处理器也能参与；见 trust.ts 的判定顺序
+  // 这样扩展的 project_trust 处理器也能参与；见 trust.ts 的判定顺序。
+  // 判定没跑（显式信任或项目无资源）时按「没有需要信任的资源」= 信任
+  let trusted = options.trusted ?? true;
   const settingsManager = SettingsManager.create(options.cwd, agentDir, {
     projectTrusted: options.trusted ?? false,
   });
@@ -195,6 +204,7 @@ export async function assembleServices(options: PiRuntimeOptions): Promise<Agent
               if (decision.required && !decision.trusted) {
                 options.log(`project ${options.cwd} 未信任：本地 .pi 设置、扩展、技能与 MCP 服务器未加载`);
               }
+              trusted = decision.trusted;
               return decision.trusted;
             },
           },
@@ -204,6 +214,24 @@ export async function assembleServices(options: PiRuntimeOptions): Promise<Agent
   for (const diagnostic of services.diagnostics) {
     options.log(`${diagnostic.type}: ${diagnostic.message}`);
   }
+  // resources 阶段（上下文 + 技能 + 扩展，SDK 一次 reload 装完，无法更细）：
+  // 清单从装载器读，警告与错误今天只走 stderr，这里顺带带给页面
+  const extensionsResult = services.resourceLoader.getExtensions();
+  onResourcesLoaded?.({
+    contextFiles: services.resourceLoader.getAgentsFiles().agentsFiles.map((file) => file.path),
+    skills: services.resourceLoader.getSkills().skills.map((skill) => skill.name),
+    // 诊断带出处（path = 出错技能的 SKILL.md）：压扁成纯字符串就答不了
+    // 「是哪个技能」——Pi TUI 的 Skill warnings 也是连 path 一起显示的
+    skillWarnings: services.resourceLoader.getSkills().diagnostics.map((diagnostic) => ({
+      ...(diagnostic.path ? { path: diagnostic.path } : {}),
+      message: diagnostic.message,
+    })),
+    extensions: extensionsResult.extensions
+      .filter((extension) => !extension.hidden)
+      .map((extension) => extension.path),
+    extensionErrors: extensionsResult.errors.map((failure) => `${failure.path}: ${failure.error}`),
+    trusted,
+  });
   return services;
 }
 
@@ -472,6 +500,18 @@ export class PiSessionRuntime implements SessionRuntime {
       const todosEnabled = composed.factories.some(
         (factory) => (factory as { name?: string }).name === "zu:todos",
       );
+      // 每个会话独立装载（User 定案：用户视角里每个对话都装载自己的资源，
+      // 后端的进程复用与目录缓存不泄漏到呈现）——models 阶段先走：
+      // sharedModelRuntime 按进程缓存 promise，warm 进程里是毫秒级命中，
+      // 耗时如实显示，不因「进程已装过」而跳过阶段
+      const modelRuntime = await sharedModelRuntime(agentDir, options.log);
+      if (modelRuntime) {
+        const available = modelRuntime.getAvailableSnapshot();
+        options.onProgress?.("models", {
+          providers: [...new Set(available.map((model) => model.provider))],
+          models: available.length,
+        });
+      }
       const services = await assembleServices({
         ...options,
         agentDir,
@@ -500,7 +540,7 @@ export class PiSessionRuntime implements SessionRuntime {
         ...(composed.skillDirs.length > 0 || (options.additionalSkillPaths?.length ?? 0) > 0
           ? { additionalSkillPaths: [...composed.skillDirs, ...(options.additionalSkillPaths ?? [])] }
           : {}),
-      });
+      }, options.onProgress ? (data) => options.onProgress!("resources", data) : undefined);
       servicesRef.services = services;
       // Pi 在首条消息之前不落盘：附着一个空会话会失败，这时按同一个 id 新建
       const existing = findPiSessionFile(options.id, agentDir);
@@ -513,6 +553,7 @@ export class PiSessionRuntime implements SessionRuntime {
           manager = SessionManager.create(options.cwd, undefined, { id: options.id });
         }
       } else {
+
         manager = SessionManager.create(options.cwd, undefined, { id: options.id });
       }
       // 修复要在会话从文件建出来之前完成：进程在等待交互工具时死掉，

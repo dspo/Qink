@@ -1410,7 +1410,7 @@ int run(QQmlApplicationEngine *engine)
                     return true;
             return false;
         }, 15000);
-        check(helloOk && link->piVersion() == "stub-0.0.1" && link->protocolVersion() == 1,
+        check(helloOk && link->piVersion() == "stub-0.0.1" && link->protocolVersion() == 2,
               "控制应答由 PiSessionLink 处理：hello ok 且 piVersion 已暴露");
 
         // B1. 登录 shell 的环境整份盖到后端的环境上（对标 VS Code）。桩把它看到
@@ -1468,6 +1468,31 @@ int run(QQmlApplicationEngine *engine)
                 return false;
             });
             check(roundTrip, "桩回信：桥收到纯 Pi JSON 应答（无 /sessions/ 前缀，id 原样带回）");
+
+            // 附着进度经桥转发（协议 §4.2）：用新鲜 id 的探针桥（boot-xyz），与
+            // 上面 P 组页面会话的信号互不串扰（桩对每次 open 都回 progress，
+            // 独立探针让记录器只看本桥）。bootState 应依次经历 models 与
+            // resources；open ok 后**保留现值**，页面晚连（warm 进程里 attach
+            // 早于连接）也读得到，下一次 attach 才覆盖
+            if (auto *bootBridge = qobject_cast<PiSessionBridge *>(
+                    call(selfTest, "bootBridge").value<QObject *>())) {
+                QStringList bootPhases;
+                const ScopedConnection bootGuard(QObject::connect(
+                    bootBridge, &PiSessionBridge::bootStateChanged, selfTest,
+                    [&bootPhases, bootBridge] {
+                        bootPhases.append(bootBridge->bootState().value("phase").toString());
+                    }));
+                QMetaObject::invokeMethod(bootBridge, "send",
+                                          Q_ARG(QString, QStringLiteral(
+                                              "{\"id\":\"77\",\"type\":\"get_state\"}")));
+                const bool bootOk = waitUntil([&] {
+                    return bootPhases.contains(QStringLiteral("models"))
+                        && bootPhases.contains(QStringLiteral("resources"))
+                        && bootBridge->bootState().value("phase").toString() == QStringLiteral("resources");
+                }, 8000);
+                check(bootOk,
+                      "附着进度经桥转发：models 与 resources 依次到达 bootState，open ok 后保留现值");
+            }
 
             // 桩发来未知 id 的行（/sessions/nope）：不崩溃、被丢弃、管道不失步
             const int leakedBefore = gotLines.size();
@@ -1635,7 +1660,7 @@ int run(QQmlApplicationEngine *engine)
 
             // B3. 握手版本校验：STUB_PROTOCOL_VERSION 改写应答版本 → 不匹配时
             // 告警、关停、backendExited(-1) 通知桥，且本次运行不再自动重启
-            qputenv("STUB_PROTOCOL_VERSION", QByteArrayLiteral("2"));
+            qputenv("STUB_PROTOCOL_VERSION", QByteArrayLiteral("3"));
             auto *failBridge3 = qobject_cast<PiSessionBridge *>(
                 call(selfTest, "failBridge").value<QObject *>());
             int bridgeExitCode = -999;
@@ -1742,6 +1767,17 @@ int run(QQmlApplicationEngine *engine)
             // 元素中心 → 窗口坐标 → 真实鼠标点击
             QString lastRect;
             QString lastHit;
+            // SC0. 附着进度走桥（协议 §4.2）：脚本化后端在 open ok 前发两阶段
+            // progress，宿主转发进 bootState；会话就绪后宿主**保留现值**（warm
+            // 进程里页面晚连也读得到，下一次 attach 才覆盖）。播报的 DOM 呈现是
+            // 加载屏里的瞬态，组件测试（session.test.tsx）已覆盖，这里断言确定性
+            // 的一半：桥确实依次收到两阶段、终态停在 resources
+            QStringList sBootPhases;
+            const ScopedConnection sBootRecorder(QObject::connect(
+                sBridge, &PiSessionBridge::bootStateChanged, selfTest,
+                [&sBootPhases, sBridge] {
+                    sBootPhases.append(sBridge->bootState().value("phase").toString());
+                }));
             auto clickTestID = [&](const QString &testID) -> bool {
                 QString rect = pageEval(QStringLiteral(
                     "(() => { const el = document.querySelector('[data-testid=%1]');"
@@ -1793,6 +1829,9 @@ int run(QQmlApplicationEngine *engine)
                     == QLatin1String("true");
             }, 10000);
             check(sConversation, "SCRIPTED：页面经桥与脚本化后端走到对话态");
+            check(sBootPhases.contains(QStringLiteral("models")) && sBootPhases.contains(QStringLiteral("resources"))
+                      && sBridge->bootState().value("phase").toString() == QStringLiteral("resources"),
+                  "SCRIPTED：附着进度经桥转发（models 与 resources 依次到达，会话就绪后保留现值）");
 
             // SC2. 完整一轮：桥发 prompt，事件序列照真实时序，增量拼出全文
             const int beforeText = sLines.size();

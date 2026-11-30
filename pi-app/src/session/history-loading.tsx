@@ -7,14 +7,13 @@
  * 令牌（meerkat-*，theme.css 里浅色/深色各一套），跟随明暗主题；
  * reduceMotion() 为真时停在 idle 帧。帧数据照原样搬运。
  */
-import { useSignalEffect } from "@preact/signals-react";
-import { signal } from "@preact/signals-core";
-import { Text, View } from "../ui/nsh";
+import { signal, useSignal, useSignalEffect } from "@preact/signals-react";
+import { If, Text, View } from "../ui/nsh";
 import { SHEET_FONT, SHEET_MONO } from "../ui/fonts";
-import { reduceMotion } from "../ui/glyphs";
+import { Glyph, reduceMotion } from "../ui/glyphs";
 import { K, t } from "../ui/i18n";
 import { token, type TokenName } from "../ui/tokens";
-import { viewFor } from "../store/sessions";
+import { bootPhases, viewFor } from "../store/sessions";
 import { useReactive } from "../ui/reactive";
 
 const GRID_W = 12;
@@ -161,6 +160,154 @@ export function HistoryLoading(props: { id: string }) {
           {sessionTitle(props.id)}
         </Text>
       </View>
+      {/* 附着进度播报：只有 arrived 的阶段才渲染（bootPhases 非空时才有内容，
+          快路径的 attach 不闪清单） */}
+      <BootChecklist />
+    </View>
+  );
+}
+
+// ── 附着进度播报（协议 §4.2 的 op:"progress" → 桥 bootState → store.bootPhases）──
+//
+// 冷启动链（登录环境解析 → 进程拉起 → attach：模型目录 / 资源装载）在页面侧
+// 原本完全无感，只有一行「正在加载对话」。这里把到达的每个阶段播报出来并带上
+// 已加载内容（Pi TUI 启动横幅的对应物）。两挂点各得其所：冷启动嵌本加载屏；
+// 唤醒重附着时转录已就绪、本屏不挂载，播报自然静默（User 定案）。
+
+const BOOT_BRAILLE = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+
+/** 阶段在跑：Braille 点阵（与工具卡同款，TUI 的进度 glyph） */
+function BootSpinner() {
+  const spin = useSignal(0);
+  useSignalEffect(() => {
+    if (reduceMotion()) return;
+    const timer = setInterval(() => (spin.value = (spin.value + 1) % BOOT_BRAILLE.length), 80);
+    return () => clearInterval(timer);
+  });
+  return (
+    <Text class="text-[13px] leading-[18px] text-muted-foreground" style={{ fontFamily: SHEET_MONO, width: 16 }}>
+      {BOOT_BRAILLE[spin.value]}
+    </Text>
+  );
+}
+
+/** 播报一行：左列 spinner/勾，右列标签 + 摘要——字号/字族跟正文块同一套 */
+function BootRow(props: { label: string; done: boolean; detail?: string; testID?: string }) {
+  return (
+    <View testID={props.testID} class="flex-row items-center" style={{ gap: 6 }}>
+      <If when={props.done}>
+        <Glyph name="check" size={13} tint={token("muted-foreground")} />
+      </If>
+      <If when={!props.done}>
+        <BootSpinner />
+      </If>
+      <Text
+        class={props.done ? "text-[13px] leading-[18px] text-foreground" : "text-[13px] leading-[18px] text-muted-foreground"}
+        style={{ fontFamily: SHEET_FONT }}
+      >
+        {props.label}
+      </Text>
+      <If when={!!props.detail}>
+        <Text
+          class="text-[13px] leading-[18px] text-faint"
+          style={{ fontFamily: SHEET_FONT, numberOfLines: 1, maxWidth: 330 }}
+        >
+          {props.detail}
+        </Text>
+      </If>
+    </View>
+  );
+}
+
+/** 摘要里的耗时尾巴（attach 开始到本阶段的毫秒） */
+function formatElapsed(ms: number): string {
+  return ms >= 1000 ? `${(ms / 1000).toFixed(1)}s` : `${Math.max(1, Math.round(ms))}ms`;
+}
+
+/** 路径的 basename（AGENTS.md 一类）；空表返回 undefined */
+function basenames(paths: string[]): string | undefined {
+  if (paths.length === 0) return undefined;
+  return paths.map((path) => path.split("/").pop() ?? path).join(" · ");
+}
+
+/**
+ * 播报清单：启动 → 模型目录 → 上下文 → 技能 → 扩展，每个阶段到达即勾选并
+ * 摘要其内容（技能/扩展名单照 Pi TUI 的启动横幅输出）。每个会话独立装载、
+ * 独立播报——新建与历史会话同一套，用户视角没有复用的资源（User 定案）。
+ */
+function BootChecklist() {
+  useReactive();
+  const phases = bootPhases.value;
+  if (phases.length === 0) return null;
+  const models = phases.findLast((phase) => phase.phase === "models");
+  const resources = phases.findLast((phase) => phase.phase === "resources");
+  const starting = phases.some((phase) => phase.phase === "starting");
+  const skillsDone = !!resources;
+  const skills = resources?.skills ?? [];
+  const extensions = resources?.extensions ?? [];
+  const modelProviders = models?.providers ?? [];
+  return (
+    <View testID="boot-checklist" style={{ width: 440, gap: 7 }}>
+      <If when={starting && !models}>
+        <BootRow label={t(K.session.startPhaseProcess)} done={false} testID="boot-phase-starting" />
+      </If>
+      <BootRow
+        testID="boot-phase-models"
+        label={t(K.session.bootLlms)}
+        done={!!models}
+        detail={
+          models
+            ? `${t(K.session.bootLlmsDetail, { providers: modelProviders.length, models: models.models })}（${formatElapsed(models.elapsedMs)}）`
+            : undefined
+        }
+      />
+      <BootRow
+        testID="boot-phase-context"
+        label={t(K.session.bootContext)}
+        done={!!resources}
+        detail={
+          resources
+            ? `${basenames(resources.contextFiles) ?? t(K.session.bootNone)}（${formatElapsed(resources.elapsedMs)}）`
+            : undefined
+        }
+      />
+      <BootRow
+        testID="boot-phase-skills"
+        label={t(K.session.bootSkills)}
+        done={skillsDone}
+        detail={
+          resources
+            ? `${t(K.session.bootSkillsDetail, { count: skills.length })}${resources.skillWarnings.length > 0 ? ` · ${t(K.session.bootWarnings, { count: resources.skillWarnings.length })}` : ""}`
+            : undefined
+        }
+      />
+      <BootRow
+        testID="boot-phase-extensions"
+        label={t(K.session.bootExtensions)}
+        done={!!resources}
+        detail={
+          resources
+            ? `${t(K.session.bootExtensionsDetail, { count: extensions.length })}${resources.extensionErrors.length > 0 ? ` · ${t(K.session.bootErrors, { count: resources.extensionErrors.length })}` : ""}`
+            : undefined
+        }
+      />
+      {/* 已加载内容：技能与扩展的名单照 Pi TUI 的启动横幅输出（dim 小字换行，
+          字号/字族跟正文块同一套）。只在有内容时渲染，名单超长由换行自然收纳 */}
+      <If when={!!resources && skills.length > 0}>
+        <Text class="text-[13px] leading-[18px] text-faint" style={{ fontFamily: SHEET_FONT, fontWeight: 300 }}>
+          {skills.join(" · ")}
+        </Text>
+      </If>
+      <If when={!!resources && extensions.length > 0}>
+        <Text class="text-[13px] leading-[18px] text-faint" style={{ fontFamily: SHEET_FONT, fontWeight: 300 }}>
+          {extensions.join(" · ")}
+        </Text>
+      </If>
+      <If when={!!resources && !resources.trusted}>
+        <Text class="text-[13px] leading-[18px] text-destructive" style={{ fontFamily: SHEET_FONT }}>
+          {t(K.session.bootUntrusted)}
+        </Text>
+      </If>
     </View>
   );
 }

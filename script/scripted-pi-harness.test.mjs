@@ -221,13 +221,37 @@ describe("scripted-pi-harness", () => {
     const harness = startHarness();
     harness.control({ op: "hello" });
     const hello = await harness.next((f) => f.route === "/process" && f.payload.op === "hello", "hello 应答");
-    expect(hello.payload).toEqual({ op: "hello", ok: true, piVersion: "scripted", protocolVersion: 1 });
+    expect(hello.payload).toEqual({ op: "hello", ok: true, piVersion: "scripted", protocolVersion: 2 });
 
-    expect(await openSession(harness, "s1", "/work/proj")).toEqual({ op: "open", id: "s1", ok: true });
+    // open 应答前有两阶段装载进度（与真实 harness 同序）
+    harness.control({ op: "open", id: "s1", cwd: "/work/proj" });
+    const models = await harness.next((f) => f.route === "/process" && f.payload.op === "progress" && f.payload.phase === "models", "models 进度");
+    expect(models.payload).toMatchObject({ op: "progress", id: "s1", phase: "models", providers: ["scripted"], models: 3 });
+    const resources = await harness.next((f) => f.route === "/process" && f.payload.op === "progress" && f.payload.phase === "resources", "resources 进度");
+    expect(resources.payload).toMatchObject({
+      op: "progress",
+      id: "s1",
+      phase: "resources",
+      contextFiles: ["/work/proj/AGENTS.md"],
+      skills: ["alpha", "beta"],
+      extensions: ["scripted-echo"],
+      trusted: true,
+    });
+    const openReply = await harness.next((f) => f.route === "/process" && f.payload.op === "open" && f.payload.id === "s1", "open 应答");
+    expect(openReply.payload).toEqual({ op: "open", id: "s1", ok: true });
 
     harness.control({ op: "close", id: "s1" });
     const close = await harness.next((f) => f.route === "/process" && f.payload.op === "close", "close 应答");
     expect(close.payload).toEqual({ op: "close", id: "s1", ok: true });
+
+    // close 后再 open = 重开会话：每个会话独立装载，同样 models + resources
+    harness.control({ op: "open", id: "s1", cwd: "/work/proj" });
+    const reopenModels = await harness.next((f) => f.route === "/process" && f.payload.op === "progress" && f.payload.phase === "models", "重开 models 进度");
+    expect(reopenModels.payload).toMatchObject({ op: "progress", id: "s1", phase: "models", providers: ["scripted"], models: 3 });
+    const reopenResources = await harness.next((f) => f.route === "/process" && f.payload.op === "progress" && f.payload.phase === "resources", "重开 resources 进度");
+    expect(reopenResources.payload).toMatchObject({ op: "progress", id: "s1", phase: "resources", skills: ["alpha", "beta"] });
+    const reopenReply = await harness.next((f) => f.route === "/process" && f.payload.op === "open" && f.payload.id === "s1", "重开应答");
+    expect(reopenReply.payload).toEqual({ op: "open", id: "s1", ok: true });
 
     await harness.close();
   });

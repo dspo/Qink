@@ -68,7 +68,7 @@ try {
 }
 expect(hello.op === "hello" && hello.ok === true, "hello ok:true");
 expect(hello.piVersion === PI_SDK_VERSION, `piVersion === ${PI_SDK_VERSION}（实际 ${String(hello.piVersion)}）`);
-expect(hello.protocolVersion === 1, "protocolVersion === 1");
+expect(hello.protocolVersion === 2, "protocolVersion === 2");
 expect(
   lines[1] === '/sessions/never-opened {"id":"9","type":"response","command":"get_state","success":false,"error":"session not opened"}',
   "未打开的会话回失败应答",

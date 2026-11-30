@@ -3,6 +3,7 @@
 #include <QObject>
 #include <QPointer>
 #include <QString>
+#include <QVariantMap>
 #include <QtQml/qqml.h>
 
 class PiSessionLink;
@@ -29,6 +30,12 @@ class PiSessionBridge : public QObject {
     // 自己的 SheetHandle（docs/sheet-handle-protocol.md）。宿主不解析信纸——
     // 标题是页面主动报的元数据，盲透传纪律不破
     Q_PROPERTY(QString title READ title WRITE setTitle NOTIFY titleChanged)
+    // 会话附着进度（宿主 → 页面，控制面 op:"progress" 的转发，协议 §4.2）：
+    // { phase: "starting"|"models"|"resources", ...各阶段载荷 }。QWebChannel
+    // 属性：页面晚连上通道也能读到现值；bootStateChanged 驱动增量。现值保留
+    // 到下一次 attach 覆盖（warm 进程里 attach 早于页面连接，open ok 就清空
+    // 会让页面永远读不到装载清单）；后端退出/open 失败时清空
+    Q_PROPERTY(QVariantMap bootState READ bootState NOTIFY bootStateChanged)
 
 public:
     explicit PiSessionBridge(QObject *parent = nullptr);
@@ -42,6 +49,7 @@ public:
     void setDark(bool dark);
     QString title() const { return m_title; }
     void setTitle(const QString &title);
+    QVariantMap bootState() const { return m_bootState; }
 
     // 页面 → 宿主：发出前确保该会话已经 open 过（至少发过一次，必要时拉起进程）
     Q_INVOKABLE void send(const QString &jsonLine);
@@ -55,6 +63,12 @@ public:
     // 再发 openFailed——这样页面重发命令时桥会重新 open
     void notifyOpenFailed(const QString &reason);
 
+    // 附着进度（PiSessionLink 转发控制面 progress 行；宿主先盖 elapsedMs 与 id，
+    // 这里只透传）。等值不重发：QWebChannel 属性写每条一次 IPC，省无谓往返
+    void notifyBootProgress(const QVariantMap &state);
+    // open ok 到达由 PiSessionLink 调用：会话就绪，播报退场
+    void clearBootState();
+
 signals:
     // 宿主 → 页面：去掉路由前缀的信纸（纯 Pi JSON 行）
     void lineReceived(const QString &jsonLine);
@@ -66,6 +80,8 @@ signals:
     // 进程退出时启动队列里还有本会话未写出的命令：这些命令的应答永远不会来，
     // 页面据此把在途命令标失败（对应宿主侧的告警）
     void pendingDropped();
+    // 附着进度变化（bootState 属性的 NOTIFY）
+    void bootStateChanged();
     void sessionIdChanged();
     void cwdChanged();
     void darkChanged();
@@ -82,6 +98,7 @@ private:
     QString m_cwd;
     bool m_dark = false;
     QString m_title;
+    QVariantMap m_bootState; // 附着进度现值（notifyBootProgress 写入，open ok/失败清空）
     bool m_attached = false;
     bool m_openSent = false; // 是否已对该会话发过 open（pageLoaded/backendExited/openFailed 复位）
 };

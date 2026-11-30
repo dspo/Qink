@@ -15,8 +15,8 @@ export const DEFAULT_SESSION_ID = "default";
 /** 单行上限：32 MiB */
 export const MAX_FRAME_BYTES = 32 * 1024 * 1024;
 
-/** 控制协议版本（hello 应答里的 protocolVersion） */
-export const PROTOCOL_VERSION = 1;
+/** 控制协议版本（hello 应答里的 protocolVersion）。2 = 新增附着进度通知 op:"progress" */
+export const PROTOCOL_VERSION = 2;
 
 /** 会话 id 的路由形式 */
 export function sessionRoute(id: string): string {

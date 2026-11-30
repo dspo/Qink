@@ -46,6 +46,7 @@
 | Q38 | 与  共用状态目录 | 沿用共享（`~/.pi` 登录态本就刻意复用）； 路线已放弃，双写风险随其退役消失 | User 拍板（按推荐） |
 | Q39 | 搬运期间的 SDK 版本 | 保持 1.5.0 锁版，搬运完成后统一评估升级（重申 Q14） | User 拍板（按推荐）。official.ts 的漂移门禁测试就是为升级时刻准备的 |
 | Q40 | composer 粘贴图片并发送 | 纳入首版。这是新增能力而非移植： 明确拒绝图片块（`promptCapabilities.image=false`）。发送走 Pi 原生 `prompt`/`steer`/`follow_up` 的 `images` 字段（本线 runtime 已透传）；前端粘贴捕获、客户端降采样、附件 chips、转录图片渲染为新写 | User 提出。SDK `processImage` 按模型 `inputLimits.images.resize` 归一化（photon wasm 已随包）；图片 base64 落会话文件，重放经 `get_entries` 原生回读；模型 `input` 能力可做附件门控 |
+| Q41 | 会话装载的加载播报 | 控制面新增装载进度通知（`op:"progress"`，先于 open 应答）；宿主经桥的 `bootState` 属性转发。**每个会话独立装载**：每次 attach 一律发 models + resources 两阶段，加载屏画播报清单（启动/模型目录/上下文/技能/扩展，带名单与耗时），会话横幅显示已装载清单（上下文/技能/警告/扩展名单默认展开，对齐 Pi TUI 启动横幅）——用户视角里每个对话都装载自己的资源，后端复用不泄漏到协议与 UI（无 new/resume 之分）。bootState 现值保留到下一次 attach 覆盖（warm 进程里 attach 早于页面连接，清空会让横幅永远空白）。模型目录预取从 composer 挂载提前到绑定。协议版本 1→2。**修订一（User 纠正初版）**：播报不挂在会话装载上——初版进入历史对话也播「Loading Skills…」被否。**修订二（User 对齐 Pi TUI）**：接受「Pi 的 resume 本来就重装载资源」后，resume 也显示已装载清单。**修订三（User：每会话独立装载）**：撤销 new/resume 区分（kind 字段移除）——从用户视角每个对话都是独立的、没有复用的资源，后端多路复用用户不关心 | User 拍板 + 三次演进。SDK 的 attach 是纯 await 链没有进度事件，插桩点在 harness 的 await 边界；启动语义归控制面（Pi 信纸保持纯净）。被否：`_zu/*` 事件行（破信纸纯净）、复用 setStatus/setWidget（语义错位）、resume 差异化呈现（User 最终定案：无复用）。[线协议](pi-harness-protocol.md) §4.2、[前端](pi-harness-frontend.md) §4.5 |
 
 ## 2. 被否掉的路径
 

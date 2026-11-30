@@ -31,7 +31,8 @@ constexpr int kQuitWaitMs = 2000;
 // 也别让后端跑在一个缺 PATH、缺代理、缺凭据的环境里。超时告警后沿用当前环境
 constexpr int kEnvProbeTimeoutMs = 10000;
 // 期望的线协议版本，与 contracts/src/frame.ts 的 PROTOCOL_VERSION 对应
-constexpr int kExpectedProtocolVersion = 1;
+//（2 = 新增装载进度通知 op:"progress" 与 status 查询）
+constexpr int kExpectedProtocolVersion = 2;
 // status 查询的超时兜底：到点没应答按 busy 结算（failure-safe）。查询是本地
 // 管道往返，正常毫秒级；须短于 drain 的声明窗口（2s），sheet 才来得及在窗口内
 // 表态 askUser，不被编排侧当未表态强释
@@ -655,10 +656,21 @@ void PiSessionLink::handleControlLine(const QString &paper)
             finishProcess(-1);
             return;
         }
+    } else if (op == QLatin1String("progress")) {
+        // 附着进度（协议 §4.2）：宿主消费后转发——progress 是通知不是应答，
+        // 不投信纸，按 id 投给对应桥的 bootState，页面据此在加载屏画播报清单。
+        // 唤醒重附着的进度照发：转录已就绪的页面无处渲染它，自然静默
+        const QString id = obj.value(QLatin1String("id")).toString();
+        if (const QPointer<PiSessionBridge> bridge = m_bridges.value(id))
+            bridge->notifyBootProgress(QJsonObject(obj).toVariantMap());
     } else if (op == QLatin1String("open") && !obj.value(QLatin1String("ok")).toBool()) {
         // open 失败（如 Pi 首条消息前不落盘、附着空会话失败）：控制应答归宿主、
         // 不投信纸，故经对应桥的 openFailed 信号通知页面（而非合成 Pi 失败应答），
-        // 页面据此把等待中的一轮标失败并提示重试
+        // 页面据此把等待中的一轮标失败并提示重试。
+        // open **成功**时 bootState 不清空：warm 进程里 attach（几十毫秒）远早于
+        // 页面连上 QWebChannel（约 1 秒），清空了页面就读不到本次装载的清单，
+        // 横幅明细永远空白。保留最近一次装载的阶段，下一次 attach 自然覆盖，
+        // 页面晚连/切页签重连都拿得到（协议 §4.2）
         const QString id = obj.value(QLatin1String("id")).toString();
         qWarning().noquote() << "PiSessionLink: open 失败，id =" << id
                              << "error =" << obj.value(QLatin1String("error")).toString();

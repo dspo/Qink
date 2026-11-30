@@ -31,7 +31,7 @@ import type {
   TodosWriteData,
 } from "@steer/pi-contracts";
 import { connectSessionBridge } from "../bridge/qwebchannel";
-import type { SessionBridge } from "../bridge/types";
+import type { BootState, SessionBridge } from "../bridge/types";
 import { RpcClient, RpcFailure } from "../rpc/client";
 import {
   emptyTranscript,
@@ -366,6 +366,12 @@ export const sessionModels = signal<Record<string, SessionModelsState>>({});
 export const pendingUi = signal<Record<string, PendingUiRequest>>({});
 /** 扩展事件流：未知 method 的界面请求与未知 type 的行都进这里（按序保留） */
 export const extensionEvents = signal<ExtensionEvent[]>([]);
+/**
+ * 当前绑定会话的附着进度（协议 §4.2 的 op:"progress"，经桥 bootState 转发）。
+ * 按到达顺序累积，绑定即清零；加载屏（HistoryLoading）据此画播报清单。
+ * 唤醒重附着的进度照收，但那时转录已就绪、加载屏不挂载，自然静默。
+ */
+export const bootPhases = signal<BootState[]>([]);
 
 /** 扩展事件环的上限：保留最近 N 条（评审 nit 6），防长寿命 sheet 无界增长 */
 const EXTENSION_EVENTS_CAP = 500;
@@ -487,6 +493,9 @@ export function bindBridge(bridge: SessionBridge): void {
   unbind();
   const id = bridge.sessionId;
   boundId.value = id;
+  // 先清播报再接信号：onBootProgress 订阅即得现值（页面重载时桥可能已在
+  // attach 中段），顺序反了会把刚拿到的阶段立刻抹掉
+  bootPhases.value = [];
   if (!views.value[id]) views.value = { ...views.value, [id]: blankView(id, bridge.cwd) };
   patchView(id, { cwd: bridge.cwd, loading: true, sessionState: "starting" });
   const client = new RpcClient(
@@ -501,6 +510,13 @@ export function bindBridge(bridge: SessionBridge): void {
     bridge.onBackendExited((exitCode) => batch(() => handleBackendExited(id, exitCode, client))),
     bridge.onOpenFailed((reason) => batch(() => handleOpenFailed(id, reason, client))),
     bridge.onPendingDropped(() => batch(() => handlePendingDropped(id, client))),
+    // 附着进度（协议 §4.2）：订阅即得现值（onBootProgress 保证），之后按到达
+    // 顺序累积——null（宿主 open ok 清空）不算阶段，只把终态记成「就绪」。
+    // 加载屏读 bootPhases 画播报清单；唤醒重附着时加载屏不挂载，静默
+    bridge.onBootProgress((state) => {
+      if (!state) return;
+      bootPhases.value = [...bootPhases.value, state];
+    }),
     // 外壳主题跟随桥：绑定即初值，NOTIFY 信号驱动切换（不读 prefers-color-scheme）
     bridge.onDarkChanged((value) => (dark.value = value)),
     // 会话名上报给宿主（页签句柄）：快照的 sessionName 与扩展 setTitle 都落
@@ -520,6 +536,13 @@ export function bindBridge(bridge: SessionBridge): void {
   ];
   dark.value = bridge.dark;
   binding = { bridge, client, id, unsubscribe: () => unsubs.forEach((off) => off()) };
+  // 模型目录**排最前**（预取提前到绑定，原在 composer 挂载时问，而挂载以快照
+  // 落定为前提）：attach 完成后应答按发送序回来——目录先落 store，get_state/
+  // get_entries 才翻转 loaded 挂载 composer，首点模型 picker 时目录必然已在，
+  // 没有可见目录还没应用的缝（大目录在慢渲染器里 parse 的那几十毫秒恰好就是
+  // 「首点迟钝」的体感来源）。空列表不缓存的规则不变；composer 挂载时的预取
+  // 保留（共享在途，不重复发）
+  void loadSessionModels(id);
   void loadSnapshot(id, client);
 }
 
@@ -1406,5 +1429,6 @@ export function resetStore(): void {
   sessionPlans.value = {};
   pendingUi.value = {};
   extensionEvents.value = [];
+  bootPhases.value = [];
   optimisticSeq = 0;
 }

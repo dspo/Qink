@@ -2,9 +2,39 @@
  * 桥的页面侧接口：真桥（QWebChannel）与测试假桥同形。
  * 成员以 src/backend/PiSessionBridge.h 为准（docs/pi-harness-transport.md §3.1）：
  * 方法 send(jsonLine)；信号 lineReceived(jsonLine)、backendExited(exitCode)、
- * openFailed(reason)、pendingDropped()；属性 sessionId、cwd。
- * 页面发的、收的都是纯 Pi JSON 行——地址全在宿主侧的路由信封上。
+ * openFailed(reason)、pendingDropped()、bootStateChanged()；属性 sessionId、cwd、
+ * bootState。页面发的、收的都是纯 Pi JSON 行——地址全在宿主侧的路由信封上。
  */
+
+/**
+ * 会话装载进度现值（控制面 op:"progress" 的转发，协议 §4.2；bootState 属性）。
+ * 每个会话独立装载（新建与历史一样，用户视角无复用）：
+ * phase: starting = 宿主在拉起后端（登录环境解析 + 进程冷启）；
+ * models = LLM 目录就绪；resources = 上下文 + 技能 + 扩展就绪。
+ * elapsedMs 各阶段都有；open ok 后宿主保留现值（下一次 attach 才覆盖）。
+ */
+export type BootState = {
+  phase: "starting";
+} | {
+  phase: "models";
+  providers: string[];
+  models: number;
+  elapsedMs: number;
+} | {
+  phase: "resources";
+  contextFiles: string[];
+  skills: string[];
+  /** 技能诊断带出处（path = 出错技能的 SKILL.md，缺失时缺省） */
+  skillWarnings: Array<{ path?: string; message: string }>;
+  extensions: string[];
+  extensionErrors: string[];
+  trusted: boolean;
+  elapsedMs: number;
+};
+
+/** resources 阶段的载荷（会话横幅的已装载清单数据源） */
+export type ResourcesBootState = Extract<BootState, { phase: "resources" }>;
+
 export interface SessionBridge {
   /** Pi 会话 id（uuid，不含 session: 前缀） */
   readonly sessionId: string;
@@ -12,12 +42,16 @@ export interface SessionBridge {
   readonly cwd: string;
   /** 外壳主题是否为深色（宿主同步，见 PiSessionBridge.h 的 dark 属性） */
   readonly dark: boolean;
+  /** 会话附着进度现值（宿主转发控制面 progress；空对象 = 无播报） */
+  readonly bootState: BootState | null;
   /** 页面 → 宿主：一条纯 Pi JSON 行 */
   send(jsonLine: string): void;
   /** 宿主 → 页面：去掉路由前缀的信纸（纯 Pi JSON 行） */
   onLine(handler: (jsonLine: string) => void): () => void;
   /** 外壳主题切换（dark 属性的 NOTIFY） */
   onDarkChanged(handler: (dark: boolean) => void): () => void;
+  /** 附着进度变化（bootState 属性的 NOTIFY）；订阅即得现值，晚连不丢 */
+  onBootProgress(handler: (state: BootState | null) => void): () => void;
   /** 页面 → 宿主：会话标题（写桥的 title 属性，sheet 上报给页签句柄） */
   reportTitle(title: string): void;
   /** 后端进程退出/启动失败；0 是空闲回收，大于 0 是退出码或信号号，-1 是启动失败 */

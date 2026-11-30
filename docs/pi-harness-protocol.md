@@ -130,8 +130,9 @@ Pi 的扩展调用 `ctx.ui.confirm` 这类接口时，请求经这条通道到�
 | `open` | `{ op: "open", id, cwd }` | 按客户端铸的 id 建立或附着会话 runtime。幂等：对已存在的会话再次 `open` 不重建，先按序重放在途一轮的事件行（从最近的 `agent_start` 到 `agent_settled`；缓存上限 8 MiB，超限放弃且不重放），再重发该会话未决的界面请求，最后应答 `open`。页面重载后靠它重建流式中的那条消息、找回待审批的 `select` |
 | `close` | `{ op: "close", id, graceMs? }` | 释放会话 runtime，内存归还，会话文件保留。也就是「休眠」。graceMs 省略或 0 立即释放；大于 0 且会话 busy 时走优雅路径（终止契约，docs/sheet-termination-protocol.md）：先置 closing 拒新命令，再 abort 在途 turn、级联打断子代理，宽限内等落定才释放，应答在完成后发出——宿主以这条应答为「后事办完」的凭据 |
 | `status` | `{ op: "status", id }` | 查询会话活动状态（终止裁决用，docs/sheet-termination-protocol.md）。应答是复用器自己的生命周期元数据 `SessionActivity`：`running` 是各分量的折叠（turn / 后台 bash / 压缩 / 未决界面请求 / 未决提问 / 子代理），另带拼好的人话 `summary` 供询问对话框直接用。休眠会话不在跑；未知 id 回失败。status 是控制面元数据，不破盲透传——宿主没有因此解释任何 Pi 负载 |
+| `progress`（通知） | `{ op: "progress", id, phase, elapsedMs, …载荷 }` | **装载进度**：attach 的各阶段完成即发，先于本会话的 open 应答。**每个会话独立装载**（User 定案：用户视角里每个对话都装载自己的资源，后端的进程复用与模型目录缓存是实现细节，不泄漏到协议——没有 new/resume 之分）——每次 attach 发 `models`（LLM 目录就绪；载荷 `providers`、`models`）与 `resources`（上下文 + 技能 + 扩展一次装完；载荷 `contextFiles`、`skills`、`skillWarnings`（结构化，带出错技能的 SKILL.md 路径）、`extensions`、`extensionErrors`、`trusted`），页面在加载屏画播报清单、会话横幅显示已装载清单（对齐 Pi TUI 启动横幅）。命中活 runtime 的幂等 open 不发（那种 open 只重放与重发，没有装载发生）。宿主消费后按 id 转发给对应 sheet 的桥（`bootState` 属性，现值保留到下一次 attach 覆盖） |
 
-控制应答由宿主自己处理，不投给任何 sheet。`open` 要处理 Pi 的一个行为：Pi 在首条消息之前不落盘，附着一个空会话会失败，这时按同一个 id 新建。
+控制应答由宿主自己处理，不投给任何 sheet。`progress` 是唯一的例外形态：**通知而非应答**，不配对请求——宿主消费（留现值）也转发（页面播报）。`open` 要处理 Pi 的一个行为：Pi 在首条消息之前不落盘，附着一个空会话会失败，这时按同一个 id 新建。
 
 宿主每次拉起后端都先发 `hello`，并校验 `protocolVersion`；不匹配时关停进程，本次运行内不再自动重启，见[传输](pi-harness-transport.md) §6。宿主只对运行中的进程发 `close`：后端按需启动，不为「释放」把它拉起来。
 

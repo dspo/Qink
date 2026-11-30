@@ -9,7 +9,7 @@
  */
 
 import { expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { VERSION } from "@earendil-works/pi-coding-agent";
@@ -82,7 +82,8 @@ test("真实 runtime 冒烟：hello → open → 状态/命令/条目/档位 →
   const route = sessionRoute(SESSION_ID);
   const processLines = run.stdoutLines.filter((line) => line.startsWith(PROCESS_ROUTE + " "));
   const sessionLines = run.stdoutLines.filter((line) => line.startsWith(route + " "));
-  expect(processLines).toHaveLength(2);
+  // hello → progress(models) → progress(resources) → open ok：附着进度先于 open 应答
+  expect(processLines).toHaveLength(4);
   expect(sessionLines).toHaveLength(6);
   expect(run.stdoutLines.every((line) => line.startsWith(PROCESS_ROUTE + " ") || line.startsWith(route + " "))).toBe(
     true,
@@ -90,11 +91,31 @@ test("真实 runtime 冒烟：hello → open → 状态/命令/条目/档位 →
 
   // 1. hello：SDK 版本与协议版本
   const hello = JSON.parse(processLines[0]!.slice(PROCESS_ROUTE.length + 1)) as Record<string, unknown>;
-  expect(hello).toMatchObject({ op: "hello", ok: true, protocolVersion: 1 });
+  expect(hello).toMatchObject({ op: "hello", ok: true, protocolVersion: 2 });
   expect(hello.piVersion).toBe(VERSION);
 
-  // 2. open
-  const open = JSON.parse(processLines[1]!.slice(PROCESS_ROUTE.length + 1)) as Record<string, unknown>;
+  // 2-3. 装载进度：隔离 agent 目录没有凭据与外部资源，模型目录为空；resources
+  // 阶段已装载常开扩展族（审批门/提示节/artifacts 守卫/派发/todos/ask 以
+  // inline 工厂进清单）与随包技能 todos
+  const models = JSON.parse(processLines[1]!.slice(PROCESS_ROUTE.length + 1)) as Record<string, unknown>;
+  expect(models).toMatchObject({ op: "progress", id: SESSION_ID, phase: "models", providers: [], models: 0 });
+  expect(typeof models.elapsedMs).toBe("number");
+  const resources = JSON.parse(processLines[2]!.slice(PROCESS_ROUTE.length + 1)) as Record<string, unknown>;
+  expect(resources).toMatchObject({
+    op: "progress",
+    id: SESSION_ID,
+    phase: "resources",
+    contextFiles: [],
+    skills: ["todos"],
+    skillWarnings: [],
+    extensionErrors: [],
+    trusted: true,
+  });
+  expect(Array.isArray(resources.extensions)).toBe(true);
+  expect((resources.extensions as string[]).length).toBeGreaterThan(0);
+
+  // 4. open
+  const open = JSON.parse(processLines[3]!.slice(PROCESS_ROUTE.length + 1)) as Record<string, unknown>;
   expect(open).toMatchObject({ op: "open", id: SESSION_ID, ok: true });
 
   // 3-8. 会话应答按序（同一路由 FIFO）
@@ -148,3 +169,66 @@ test("真实 runtime 冒烟：hello → open → 状态/命令/条目/档位 →
   // EOF 收尾打了日志（日志只在 stderr）
   expect(run.stderrText).toContain("stdin EOF");
 }, 120_000);
+
+/**
+ * 每个会话独立装载（协议 §4.2，User 定案：用户视角无复用）：手植一份会话
+ * 文件（首行 session 头 = 历史会话），重开同一 id 同样发 models + resources
+ * 两阶段——新建与历史会话同一套装载呈现。
+ */
+test("历史会话重开同样发两阶段装载进度（每会话独立装载）", async () => {
+  const home = mkdtempSync(join(tmpdir(), "pi-harness-home-"));
+  const agentDir = join(home, ".pi", "agent");
+  const sessionsDir = join(agentDir, "sessions");
+  mkdirSync(sessionsDir, { recursive: true });
+  const cwd = mkdtempSync(join(tmpdir(), "pi-harness-cwd-"));
+  const sessionId = "history-gate-session";
+  // 手植会话文件：真实文件的首行 session 头（v3），findPiSessionFile 按
+  // 后缀 `_<id>.jsonl` 找到它，SessionManager.open 附着空会话
+  const timestamp = "2026-07-13T08-55-15-712Z";
+  const header = JSON.stringify({
+    type: "session",
+    version: 3,
+    id: sessionId,
+    timestamp: "2026-07-13T08:55:15.714Z",
+    cwd,
+  });
+  writeFileSync(join(sessionsDir, `${timestamp}_${sessionId}.jsonl`), header + "\n");
+
+  const proc = Bun.spawn([process.execPath, ENTRY], {
+    stdin: "pipe",
+    stdout: "pipe",
+    stderr: "pipe",
+    env: {
+      ...process.env,
+      HOME: home,
+      PI_CODING_AGENT_DIR: agentDir,
+      STEER_PI_IDLE_MS: "120000",
+      STEER_PI_EXIT_MS: "120000",
+    },
+  });
+  const stdoutTextPromise = new Response(proc.stdout).text();
+  const route = sessionRoute(sessionId);
+  proc.stdin.write(`${PROCESS_ROUTE} ${JSON.stringify({ op: "hello" })}\n`);
+  proc.stdin.write(`${PROCESS_ROUTE} ${JSON.stringify({ op: "open", id: sessionId, cwd })}\n`);
+  proc.stdin.write(`${route} ${JSON.stringify({ id: "1", type: "get_state" })}\n`);
+  proc.stdin.end();
+  const exitCode = await proc.exited;
+  const stdoutLines = (await stdoutTextPromise).split("\n").filter((line) => line.length > 0);
+  const stderrText = await new Response(proc.stderr).text();
+  rmSync(home, { recursive: true, force: true });
+  rmSync(cwd, { recursive: true, force: true });
+
+  expect(exitCode).toBe(0);
+  // hello 应答 + models + resources + open ok：历史会话重开与新建同一套
+  const processLines = stdoutLines.filter((line) => line.startsWith(PROCESS_ROUTE + " "));
+  expect(processLines).toHaveLength(4);
+  const models = JSON.parse(processLines[1]!.slice(PROCESS_ROUTE.length + 1)) as Record<string, unknown>;
+  expect(models).toMatchObject({ op: "progress", id: sessionId, phase: "models" });
+  const resources = JSON.parse(processLines[2]!.slice(PROCESS_ROUTE.length + 1)) as Record<string, unknown>;
+  expect(resources).toMatchObject({ op: "progress", id: sessionId, phase: "resources", trusted: true });
+  expect(resources.skills).toEqual(["todos"]);
+  const open = JSON.parse(processLines[3]!.slice(PROCESS_ROUTE.length + 1)) as Record<string, unknown>;
+  expect(open).toMatchObject({ op: "open", id: sessionId, ok: true });
+  expect(stdoutLines.every((line) => !line.includes('"kind"'))).toBe(true);
+  expect(stderrText).toContain("stdin EOF");
+}, 60_000);

@@ -3,7 +3,7 @@
  * qwebchannel.js 由宿主资源提供（qrc:///qtwebchannel/qwebchannel.js），
  * 页面与产物都由宿主打进 qrc（pi-app/dist，前缀 /steer/pi-app）。
  */
-import type { SessionBridge } from "./types";
+import type { BootState, SessionBridge } from "./types";
 
 declare global {
   interface Window {
@@ -49,17 +49,27 @@ interface QtBridgeObject {
   cwd?: unknown;
   dark?: unknown;
   title?: unknown;
+  bootState?: unknown;
   send(jsonLine: string): void;
   lineReceived: QtSignal;
   darkChanged: QtSignal;
   backendExited: QtSignal;
   openFailed: QtSignal;
   pendingDropped: QtSignal;
+  bootStateChanged: QtSignal;
 }
 
 interface QtSignal {
   connect(fn: (...args: unknown[]) => void): void;
   disconnect(fn: (...args: unknown[]) => void): void;
+}
+
+/** bootState 属性是 QVariantMap → JS 对象（QWebChannel 已转换），轻验形状后交给 Store */
+function readBootState(raw: unknown): BootState | null {
+  if (!raw || typeof raw !== "object") return null;
+  const state = raw as Record<string, unknown>;
+  if (typeof state.phase !== "string") return null;
+  return state as BootState;
 }
 
 function adaptQtBridge(raw: QtBridgeObject): SessionBridge {
@@ -73,6 +83,9 @@ function adaptQtBridge(raw: QtBridgeObject): SessionBridge {
     get dark() {
       return raw.dark === true;
     },
+    get bootState() {
+      return readBootState(raw.bootState);
+    },
     send: (jsonLine) => raw.send(jsonLine),
     // 带 WRITE 的属性：QWebChannel 客户端赋值即写回宿主
     reportTitle: (title) => {
@@ -80,6 +93,13 @@ function adaptQtBridge(raw: QtBridgeObject): SessionBridge {
     },
     onLine: (handler) => subscribe(raw.lineReceived, (first) => handler(String(first))),
     onDarkChanged: (handler) => subscribe(raw.darkChanged, (first) => handler(first === true)),
+    // 订阅即得现值：bootState 是带 NOTIFY 的属性，晚连的页面读属性就有；
+    // 之后 NOTIFY 驱动增量
+    onBootProgress: (handler) => {
+      const off = subscribe(raw.bootStateChanged, () => handler(readBootState(raw.bootState)));
+      handler(readBootState(raw.bootState));
+      return off;
+    },
     onBackendExited: (handler) => subscribe(raw.backendExited, (first) => handler(Number(first))),
     onOpenFailed: (handler) => subscribe(raw.openFailed, (first) => handler(String(first))),
     onPendingDropped: (handler) => subscribe(raw.pendingDropped, () => handler()),

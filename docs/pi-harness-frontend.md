@@ -135,6 +135,8 @@ agent_start → turn_start
 
 页面重载后，宿主让页面接上通道后的第一条命令去触发 `open`，后端在 `open` 上重放在途一轮的全部事件行、重发未决的界面请求，页面的快照应答在其后才到。Store 按 `mergeSnapshot` 合并：快照从分支重建，按（role, timestamp）与 `toolCallId` 对回重放建出的实时行，沿用实时行的 id、补 `entryId`；实时层（草稿、未消化的乐观行、执行中的卡、快照里还没有的定稿行）带回来。界面不需要关心这个先后。
 
+**附着进度更早。** **每个会话独立装载**（User 定案：用户视角里每个对话都装载自己的资源，新建与历史会话同一套呈现，后端的进程复用与模型目录缓存不泄漏到 UI）：每次 attach 后端在 open 应答之前发两阶段 `progress`（协议 §4.2），经桥的 `bootState` 属性/信号投给 Store 的 `bootPhases`（订阅即得现值，晚连不丢）；快照落定前加载屏（HistoryLoading）把它们画成播报清单——启动、模型目录、上下文、技能、扩展逐行勾选，技能与扩展的名单照 Pi TUI 启动横幅输出；会话横幅显示已装载清单——上下文/技能/警告/扩展的名单默认展开、可折叠，对齐 Pi TUI 的启动横幅。bootState 现值保留到下一次 attach 才覆盖（open ok 不清空）：warm 进程里 attach（几十毫秒）远早于页面连上 QWebChannel（约 1 秒），清空会让页面永远读不到装载清单；也因此横幅明细跨页签切换/页面重连都可恢复（桥常驻、重连即读现值），后端退出或 open 失败才清空。唤醒重附着发生在转录已就绪的会话里，没有加载屏、清单不出现，只有横幅明细刷新。模型目录的预取也从 composer 挂载提前到绑定：`get_available_models` 跟着快照命令进 attach 期间的队列，open ok 一放行就应答，用户首点模型 picker 时目录多半已在。
+
 ### 4.6 应答是不可信输入
 
 后端应答里的 `data` 先验形状再读。形状不对按失败处理，走的是 `success: false` 那条路，不让页面抛未捕获异常。【实测】测试桩曾对一切命令回 `data: { stub: true }`，页面在 `get_entries` 上崩，而当时的自检只看「页面连上了通道」，照样通过。现在自检多了一条「JS 控制台无错误」。
@@ -172,7 +174,7 @@ agent_start → turn_start
 
 |  的界面 | 依赖 | 这里的处理 |
 |---|---|---|
-| 会话横幅的 `pi <版本>`、skills、extensions、warnings 计数 | distro 的 `_zu/session_banner` | 只画模型与思考档位 |
+| 会话横幅的 `pi <版本>`、skills、extensions、warnings 计数 | distro 的 `_zu/session_banner` | skills/extensions/warnings 计数与明细由附着进度承载（协议 §4.2 的 progress，见 §4.5）——新建对话与 resume 都画，对齐 Pi TUI 启动横幅；`pi <版本>` 前缀仍不画（版本号在宿主消费的 hello 应答里，缝留在这） |
 | 计划面板与计划横幅 | `_zu/todos/*` | 不画，留缝 |
 | ask 卡 | `_zu/ask/*` | 不画，留缝 |
 | 子代理名册 | 子代理协议 | 不画 |

@@ -78,6 +78,11 @@ void PiSessionBridge::send(const QString &jsonLine)
         return;
     if (!m_openSent) {
         m_openSent = true;
+        // 附着播报起点：进程冷启时，从这里到 open ok 之间是登录环境解析 +
+        // 进程拉起（约 1.5 秒），页面先把「正在启动」画出来，progress 行
+        // 逐阶段覆盖（协议 §4.2）；进程已在跑则 attach 很快，不值得闪一行
+        if (!link->running())
+            notifyBootProgress(QVariantMap { { "phase", QStringLiteral("starting") } });
         link->open(m_sessionId, m_cwd);
     }
     link->send(m_sessionId, jsonLine);
@@ -87,6 +92,7 @@ void PiSessionBridge::handleBackendExited(int exitCode)
 {
     // 进程没了：下一条命令到达时按同一 id 重新 open（事件仍带原 id，路由不受影响）
     m_openSent = false;
+    clearBootState();
     emit backendExited(exitCode);
 }
 
@@ -95,7 +101,24 @@ void PiSessionBridge::notifyOpenFailed(const QString &reason)
     // 这次建立没成：下一条命令到达时重新 open。不复位的话，重试的命令会被直接
     // 发到一个没打开的会话上，换回的永远是「会话未打开」
     m_openSent = false;
+    clearBootState();
     emit openFailed(reason);
+}
+
+void PiSessionBridge::notifyBootProgress(const QVariantMap &state)
+{
+    if (m_bootState == state)
+        return;
+    m_bootState = state;
+    emit bootStateChanged();
+}
+
+void PiSessionBridge::clearBootState()
+{
+    if (m_bootState.isEmpty())
+        return;
+    m_bootState.clear();
+    emit bootStateChanged();
 }
 
 void PiSessionBridge::pageLoaded()

@@ -77,8 +77,8 @@ describe("常量", () => {
   test("单行上限 32 MiB", () => {
     expect(MAX_FRAME_BYTES).toBe(32 * 1024 * 1024);
   });
-  test("协议版本为 1", () => {
-    expect(PROTOCOL_VERSION).toBe(1);
-    expect(helloResponse("1.5.0").protocolVersion).toBe(1);
+  test("协议版本为 2（1→2：新增附着进度通知 op:progress）", () => {
+    expect(PROTOCOL_VERSION).toBe(2);
+    expect(helloResponse("1.5.0").protocolVersion).toBe(2);
   });
 });
