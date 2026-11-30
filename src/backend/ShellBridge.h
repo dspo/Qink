@@ -51,6 +51,11 @@ public:
     // 桥只发 closeSheetRequested（延迟一拍——关闭会销毁桥自己，见实现），
     // 不碰画布。返回请求是否发出
     Q_INVOKABLE bool closeSheet();
+    // 应用内浏览器 sheet 打开工作区文件：路径解析同 openFile（相对路径按会话
+    // cwd 拼绝对路径、须是存在的文件），再转成 file:// URL 复用 openBrowserSheet
+    // 的白名单与信号（file 允许，校验一处收口）。visualize 卡的 web 可渲染
+    // 交付物（html/图片/pdf）走这里
+    Q_INVOKABLE bool openFileInBrowser(const QString &path);
 
 signals:
     // 外壳侧监听（PiSessionSheet.qml）：新开浏览器 sheet。用信号而不是在

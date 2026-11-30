@@ -240,6 +240,7 @@ export const K = {
   visualize: {
     open: "app.visualize.open",
     compare: "app.visualize.compare",
+    openBefore: "app.visualize.openBefore",
     localScripts: "app.visualize.localScripts",
   },
   sheet: {

@@ -154,6 +154,7 @@ export const zhCN: Record<string, string> = {
   "app.editor.hover": "悬停信息",
   "app.visualize.open": "打开",
   "app.visualize.compare": "对比",
+  "app.visualize.openBefore": "打开上一版",
   "app.visualize.localScripts": "本地文件；脚本会运行",
   "app.sheet.session.title": "Pi 会话",
   "app.sheet.plan.title": "计划",

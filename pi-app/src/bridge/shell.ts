@@ -4,9 +4,9 @@
  * 经 QWebChannel 注册在对象名 shell 下；威胁模型见其头注释——页面受信、只响应
  * 显式点击，桥不执行 shell 命令。
  *
- * 探测不到 shell 对象时（浏览器开发夹具 / 旧宿主）降级：openExternal 与
- * openBrowserSheet 走 window.open，openFile 与 closeSheet 无操作并留一行
- * console.info——浏览器里没有系统默认应用可调，也没有页签可关。
+ * 探测不到 shell 对象时（浏览器开发夹具 / 旧宿主）降级：openExternal、
+ * openBrowserSheet 与 openFileInBrowser 走 window.open，openFile 与 closeSheet
+ * 无操作并留一行 console.info——浏览器里没有系统默认应用可调，也没有页签可关。
  *
  * 每次动作都现取一次 shell 对象：通道连接在 qwebchannel.ts 里缓存，这里多一次
  * 属性读取的代价可以忽略；不缓存「没有 shell」是给降级环境留后路（宿主晚补）
@@ -14,15 +14,18 @@
  */
 import { connectChannel } from "./qwebchannel";
 
-/** 宿主 ShellBridge 的 QWebChannel 形状（方法名与 Q_INVOKABLE 一一对应） */
+/** 宿主 ShellBridge 的 QWebChannel 形状（方法名与 Q_INVOKABLE 一一对应）；
+ * openFileInBrowser 后到（visualize 卡才用），旧宿主可以没有 */
 interface QtShellObject {
   openExternal(url: string): void;
   openFile(path: string): void;
   openBrowserSheet(url: string): void;
   closeSheet(): void;
+  openFileInBrowser?(path: string): void;
 }
 
-/** 取外壳通道对象：连接失败或通道里没有形状完整的 shell 对象都算没有 */
+/** 取外壳通道对象：连接失败或通道里没有形状完整的 shell 对象都算没有。
+ * 必须的三个方法是通道原有的；可选成员不在判据里——旧宿主的通道照常可用 */
 async function shell(): Promise<QtShellObject | null> {
   try {
     const objects = await connectChannel();
@@ -81,4 +84,19 @@ export async function closeSheet(): Promise<void> {
     return;
   }
   console.info("[shell] 没有外壳通道，忽略关闭页签请求");
+}
+
+/**
+ * 在应用内浏览器 sheet 打开工作区文件（visualize 卡的 web 可渲染交付物）：
+ * 相对路径由宿主按会话 cwd 解析成 file:// 再走 openBrowserSheet 的白名单。
+ * 旧宿主没有这个入口时，页面自己拼 file://（cwd 只有宿主知道，这里只能按
+ * 根拼出意图）；都没有时退回 window.open。
+ */
+export async function openFileInBrowser(path: string): Promise<void> {
+  const host = await shell();
+  if (host?.openFileInBrowser) {
+    host.openFileInBrowser(path);
+    return;
+  }
+  window.open(new URL(path.replace(/^\/+/, ""), "file:///").href, "_blank", "noopener");
 }

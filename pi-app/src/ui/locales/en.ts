@@ -149,6 +149,7 @@ export const en: Record<string, string> = {
   "app.editor.hover": "Hover details",
   "app.visualize.open": "Open",
   "app.visualize.compare": "Compare",
+  "app.visualize.openBefore": "Open previous",
   "app.visualize.localScripts": "Local file; scripts will run",
   "app.sheet.session.title": "Pi Session",
   "app.sheet.plan.title": "Plan",

@@ -1,10 +1,12 @@
 /**
  * 外壳通道的降级与转发：不在 Qt 宿主里、或通道里没有 shell 对象时，
- * openExternal/openBrowserSheet 退回 window.open、openFile/closeSheet 只留一行
- * 日志；有 shell 对象时四个动作按参原样转发给宿主。
+ * openExternal/openBrowserSheet/openFileInBrowser 退回 window.open、openFile/
+ * closeSheet 只留一行日志；有 shell 对象时各动作按参原样转发给宿主。
+ * openFileInBrowser 是通道后到的可选成员：旧宿主（三个方法的形状）不整体降级，
+ * 只它自己走 window.open 的 file://。
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { closeSheet, openBrowserSheet, openExternal, openFile } from "./shell";
+import { closeSheet, openBrowserSheet, openExternal, openFile, openFileInBrowser } from "./shell";
 
 /** 通道里的对象表：每个用例按需放 shell（连接由 qwebchannel.ts 缓存，表本身不变） */
 const objects: Record<string, unknown> = {};
@@ -12,6 +14,9 @@ let opened: unknown[][] = [];
 let infos: unknown[][] = [];
 const realOpen = window.open;
 const realInfo = console.info;
+// bun 同进程并行跑测试文件、共享全局 window：离开本文件时把通道现场还原，
+// 不让这里的 mock 泄漏给别的文件（visualize-card 的测试就吃到过）
+const realQWebChannel = window.QWebChannel;
 
 beforeEach(() => {
   delete objects.shell;
@@ -34,6 +39,8 @@ beforeEach(() => {
 afterEach(() => {
   window.open = realOpen;
   console.info = realInfo;
+  if (realQWebChannel) window.QWebChannel = realQWebChannel;
+  else delete window.QWebChannel;
   delete window.qt;
 });
 
@@ -84,5 +91,38 @@ describe("外壳通道降级", () => {
     ]);
     expect(opened).toHaveLength(0);
     expect(infos).toHaveLength(0);
+  });
+
+  test("openFileInBrowser：无桥时按根拼 file:// 走 window.open", async () => {
+    await openFileInBrowser(".zu/artifacts/report.html");
+    expect(opened).toEqual([["file:///.zu/artifacts/report.html", "_blank", "noopener"]]);
+  });
+
+  test("openFileInBrowser：旧宿主（形状没有它）不整体降级，只它走 window.open", async () => {
+    window.qt = { webChannelTransport: {} };
+    const calls: string[] = [];
+    objects.shell = {
+      openExternal: (url: string) => calls.push(url),
+      openFile: (path: string) => calls.push(path),
+      openBrowserSheet: (url: string) => calls.push(url),
+    };
+    await openFileInBrowser("preview.html");
+    await openExternal("https://example.com/old-host");
+    expect(opened).toEqual([["file:///preview.html", "_blank", "noopener"]]);
+    expect(calls).toEqual(["https://example.com/old-host"]);
+  });
+
+  test("openFileInBrowser：新宿主按参转发，不再走 window.open", async () => {
+    window.qt = { webChannelTransport: {} };
+    const calls: Array<[string, string]> = [];
+    objects.shell = {
+      openExternal: (url: string) => calls.push(["openExternal", url]),
+      openFile: (path: string) => calls.push(["openFile", path]),
+      openBrowserSheet: (url: string) => calls.push(["openBrowserSheet", url]),
+      openFileInBrowser: (path: string) => calls.push(["openFileInBrowser", path]),
+    };
+    await openFileInBrowser(".zu/artifacts/preview.html");
+    expect(calls).toEqual([["openFileInBrowser", ".zu/artifacts/preview.html"]]);
+    expect(opened).toHaveLength(0);
   });
 });

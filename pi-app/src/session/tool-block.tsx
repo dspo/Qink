@@ -23,6 +23,8 @@ import { useReactive } from "../ui/reactive";
 import { CopyButton } from "./copy-button";
 import { openFile } from "../bridge/shell";
 import { toolCardFor, type ToolCardProps } from "./tool-cards";
+// 装配期注册的卡（visualize-card 自注册进注册表）：不引它，注册表永远空
+import "./visualize-card";
 import type { DiffBlock, ToolEntry } from "../store/transcript";
 
 /** 每个 toolCallId 一个开合位（issue #20 §10.1）：状态活在模块表里，不活在

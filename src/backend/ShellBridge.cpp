@@ -101,4 +101,27 @@ bool ShellBridge::closeSheet()
     // 随 QObject 销毁自动取消
     QMetaObject::invokeMethod(this, [this] { emit closeSheetRequested(); }, Qt::QueuedConnection);
     return true;
+bool ShellBridge::openFileInBrowser(const QString &path)
+{
+    const QString trimmed = path.trimmed();
+    if (trimmed.isEmpty()) {
+        qWarning().noquote() << "ShellBridge: openFileInBrowser 路径为空";
+        return false;
+    }
+    // 解析规则与 openFile 一致：绝对路径清理收下，相对路径必须有 cwd 可拼
+    QString absolute;
+    if (QDir::isAbsolutePath(trimmed)) {
+        absolute = QDir::cleanPath(trimmed);
+    } else {
+        if (m_cwd.isEmpty()) {
+            qWarning().noquote() << "ShellBridge: openFileInBrowser 拿到相对路径但会话 cwd 为空" << trimmed;
+            return false;
+        }
+        absolute = QDir(m_cwd).absoluteFilePath(trimmed);
+    }
+    if (absolute.isEmpty() || !QFileInfo::exists(absolute)) {
+        qWarning().noquote() << "ShellBridge: openFileInBrowser 解析不到文件" << absolute;
+        return false;
+    }
+    return openBrowserSheet(QUrl::fromLocalFile(absolute).toString());
 }
