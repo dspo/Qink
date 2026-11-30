@@ -44,11 +44,20 @@ QtObject {
     // 句柄工厂：父到 store（QtObject 非视觉 Item，singleton 作父不违反
     // 「不往 singleton 挂 Item」红线），杜绝动态对象被 GC
     property Component handleComp: Component { SheetHandle {} }
+
+    // sheet 终止契约注册表：id → SheetLifecycle（控制通道，与表现句柄分离——
+    // docs/sheet-termination-protocol.md）。所有权/注入/销毁与 handle 同款
+    property var sheetLifecycles: ({})
+    // 兜底契约：未登记 id 返回它（信号无人接，编排侧按 immediate 处理），不按需创建
+    readonly property SheetLifecycle missingLifecycle: SheetLifecycle { sheetId: "" }
+    property Component lifecycleComp: Component { SheetLifecycle {} }
     // 活动容器的 dock 树根（null = 空画布）
     property var layout: null
     // 侧栏真实数据
     property ListModel projectsModel: ListModel {}
     property ListModel containersModel: ListModel {}
+    // 已归档容器（侧栏「已归档」分组，可恢复）：归档可逆的读侧
+    property ListModel archivedModel: ListModel {}
 
     // cid → { zoom, root, sheets: {sheetId → 描述符} }
     // 描述符 { kind, restore, titleCache, params } 是持久化还原合同（v1），
@@ -57,6 +66,10 @@ QtObject {
     // 恢复门控：装载时按 manual 策略挂上的 sheetId 集合（运行时态，liftGate
     // 解除、sheet 摘除时消亡；不持久化——策略每次装载重新裁决）
     property var restoredGates: ({})
+
+    // 终止编排（docs/sheet-termination-protocol.md）：archive/close/quit 共用，
+    // kind-blind 两相 drain。Main.qml 以 Loader 绑 drain.phase 挂确认对话框
+    property ContainerDrain drain: ContainerDrain {}
 
     // 计数器（本轮创建的对象均不持久化）
     property int nidCounter: 1
@@ -167,6 +180,11 @@ QtObject {
         return h !== undefined ? h : missingHandle
     }
 
+    function lifecycleFor(id) {
+        var l = sheetLifecycles[id]
+        return l !== undefined ? l : missingLifecycle
+    }
+
     // SheetHandle.title 上报的派生回调：重算侧栏容器行等读侧派生量
     function handleTitleChanged(sheetId) {
         updateCounts()
@@ -186,6 +204,9 @@ QtObject {
             sheetId: id, kind: String(kind), title: String(title), glyph: String(glyph)
         })
         sheetHandles = Object.assign({}, sheetHandles, {[id]: h})
+        // 终止契约对象与句柄同生（同一生命周期终点销毁）
+        var l = lifecycleComp.createObject(store, { sheetId: id })
+        sheetLifecycles = Object.assign({}, sheetLifecycles, {[id]: l})
         sheetContainer = Object.assign({}, sheetContainer, {[id]: containerId || ""})
     }
 
@@ -202,6 +223,36 @@ QtObject {
         return i >= 0 ? containersModel.get(i)
             : { id: "", projectId: "", title: "", cwd: "", updatedAt: 0, sheetCount: 0,
                 panelsJson: "[]", layoutActive: 0 }
+    }
+
+    function archivedIndexOf(cid) {
+        for (var i = 0; i < archivedModel.count; i++) {
+            if (archivedModel.get(i).id === cid)
+                return i
+        }
+        return -1
+    }
+
+    // 取消归档：registry 清位（C++），重 append 活动行并打开（loadLayout 从磁盘
+    // 重建原布局），摘已归档行。归档时布局文件保留，故恢复即原样
+    function unarchiveContainer(cid) {
+        var ai = archivedIndexOf(cid)
+        var row = ai >= 0 ? archivedModel.get(ai) : null
+        var rec = Workspaces.unarchiveContainer(cid)
+        if (!rec || rec.error)
+            return
+        if (ai >= 0)
+            archivedModel.remove(ai)
+        if (containerIndexOf(cid) < 0) {
+            containersModel.append({
+                id: cid, projectId: row ? row.projectId : "", name: row ? row.title : "",
+                title: row ? row.title : "", cwd: row ? row.cwd : "", branch: "",
+                updatedAt: Date.now(), sheetCount: row ? row.sheetCount : 0,
+                panelsJson: "[]", layoutActive: 0
+            })
+        }
+        openContainer(cid)
+        updateCounts()
     }
 
     // ---- 真实数据装载（异步，随 Workspaces.stateReady 流入；按 id 增量合并）----
@@ -224,6 +275,13 @@ QtObject {
                     id: c.id, projectId: c.projectId || "", name: c.title, title: c.title,
                     cwd: c.cwd, branch: "", updatedAt: c.updatedAt, sheetCount: c.sheetCount,
                     panelsJson: c.panelsJson || "[]", layoutActive: c.layoutActive || 0
+                })
+        })
+        ;(state.archivedContainers || []).forEach(function(c) {
+            if (archivedIndexOf(c.id) < 0)
+                archivedModel.append({
+                    id: c.id, projectId: c.projectId || "", name: c.title, title: c.title,
+                    cwd: c.cwd, updatedAt: c.updatedAt, sheetCount: c.sheetCount
                 })
         })
         updateCounts()
@@ -624,17 +682,38 @@ QtObject {
     }
 
     // ---- 归档容器 ----
+    // 先对容器内常驻 sheet 走终止 drain（优雅退出，busy 时询问用户），全部 settled
+    // 后再 finalizeArchive 置位摘内存。被 LRU 逐出的 sheet 句柄已销毁（handleFor
+    // 落兜底 kind=file → immediate），其会话也已在逐出时释放，drain 按立即处理。
+    function archiveContainer(cid) {
+        var c = containerOf(cid)
+        var name = c.title || c.name || c.cwd
+        var title = qsTr("归档“%1”？").arg(name)
+        // drain busy（已有终止在跑）时忽略本次请求；空容器 drain 平凡，直接 finalize
+        drain.start(collectSheetsOf(cid), "archive", title, function() {
+            finalizeArchive(cid)
+        })
+    }
+
     // registry 置位（C++ 写回），客户端摘列表行/搁置画布/内存布局；
     // layouts/<cid>.json 保留（归档可逆）。归档的是活动容器 → 切到下一个或空
-    function archiveContainer(cid) {
+    function finalizeArchive(cid) {
         var rec = Workspaces.archiveContainer(cid)
         if (!rec || rec.error)
             return
         // 先落盘再摘内存：归档可逆，取消归档要原样回来，不能丢尾沿变更
         persistContainer(cid)
         var i = containerIndexOf(cid)
-        if (i >= 0)
+        if (i >= 0) {
+            // 移入「已归档」分组（可恢复）：摘活动行前先收下行数据
+            var c = containersModel.get(i)
+            if (archivedIndexOf(cid) < 0)
+                archivedModel.append({
+                    id: cid, projectId: c.projectId, name: c.title, title: c.title,
+                    cwd: c.cwd, updatedAt: Date.now(), sheetCount: c.sheetCount
+                })
             containersModel.remove(i)
+        }
         parkedOrder = parkedOrder.filter(function(x) { return x !== cid })
         var l = Object.assign({}, layouts)
         delete l[cid]
@@ -662,6 +741,22 @@ QtObject {
         }
         if (changed)
             restoredGates = gates
+    }
+
+    // ---- 退出 drain ----
+    // 关窗前对全部常驻 sheet（活动 + 搁置 LRU）走 quit 终止（短宽限，busy 时询问），
+    // settled 后调 cb（落盘 + 放行关窗）。drain busy 时直接 cb（不阻塞退出）
+    function prepareQuit(cb) {
+        var ids = []
+        if (activeContainerId !== "")
+            ids = ids.concat(collectSheetsOf(activeContainerId))
+        parkedOrder.forEach(function(pc) { ids = ids.concat(collectSheetsOf(pc)) })
+        var seen = {}, uniq = []
+        ids.forEach(function(id) {
+            if (!seen[id]) { seen[id] = true; uniq.push(id) }
+        })
+        if (!drain.start(uniq, "quit", qsTr("退出 Steer？"), cb))
+            cb()
     }
 
     // ---- 计数与标题派生 ----
@@ -724,9 +819,10 @@ QtObject {
         while (i < openSheetsModel.count) {
             var cur = openSheetsModel.get(i).sheetId
             if (uniq.indexOf(cur) < 0) {
-                // 会话 sheet 被用户显式关闭/逐出：立即向后端释放会话（协议 §4.2）
+                // 会话 sheet 被逐出（显式关闭已由 drain 优雅释放，此处幂等空操作）：
+                // 优雅释放而非硬杀——宽限内 abort+落定，修掉逐出打断在途 turn
                 if (handleFor(cur).kind === "session")
-                    PiSessionLink.close(String(cur).substring("session:".length))
+                    PiSessionLink.close(String(cur).substring("session:".length), 2000)
                 openSheetsModel.remove(i)
                 // body 卸载后销毁句柄：同一生命周期终点（docs/sheet-handle-protocol.md §3）
                 var gone = sheetHandles[cur]
@@ -735,6 +831,14 @@ QtObject {
                     delete m[cur]
                     sheetHandles = m
                     gone.destroy()
+                }
+                // 终止契约对象与句柄同终点销毁
+                var goneLc = sheetLifecycles[cur]
+                if (goneLc) {
+                    var lm = Object.assign({}, sheetLifecycles)
+                    delete lm[cur]
+                    sheetLifecycles = lm
+                    goneLc.destroy()
                 }
                 // 门条目只在 sheet 被真正关闭时消亡；LRU 逐出保留——回场时
                 // reRegisterSheets 补回句柄，仍挂的门靠条目原样补回门体，
@@ -787,7 +891,33 @@ QtObject {
     }
 
     // ---- sheet 操作（结构变更走 mutateTree）----
+    // 关闭页签先走终止 drain（在跑时询问用户），settled 后再按 id 摘除。
+    // drain busy 时忽略本次关闭（已有终止在跑）
     function closeTab(nid, idx) {
+        var node = nodeByNid(nid)
+        if (!node || idx < 0 || idx >= node.sheets.length)
+            return
+        var id = node.sheets[idx]
+        var title = qsTr("关闭“%1”？").arg(handleFor(id).title)
+        drain.start([id], "close", title, function() { removeSheetById(id) })
+    }
+
+    // 按稳定 id 重定位摘除（异步 drain 期间下标可能漂移）；摘除后活动容器树变空
+    // 即自动归档（可逆，配 unarchive 入口）。仅 closeTab 路径触发自动归档
+    function removeSheetById(id) {
+        var found = null
+        walkTree(layout, function(node) {
+            var idx = node.sheets.indexOf(id)
+            if (idx >= 0)
+                found = { nid: node.nid, idx: idx }
+        })
+        if (found)
+            spliceTab(found.nid, found.idx)
+        if (layout === null && activeContainerId !== "")
+            archiveContainer(activeContainerId)
+    }
+
+    function spliceTab(nid, idx) {
         var node = nodeByNid(nid)
         if (!node || idx < 0 || idx >= node.sheets.length)
             return
@@ -817,13 +947,24 @@ QtObject {
         var node = nodeByNid(nid)
         if (!node || idx < 0 || idx >= node.sheets.length)
             return
-        mutateTree(function(t) {
-            var n = nodeByNidIn(t, nid)
-            n.sheets = [n.sheets[idx]]
+        var keep = node.sheets[idx]
+        var removed = node.sheets.filter(function(s) { return s !== keep })
+        drain.start(removed, "close", qsTr("关闭其他页签？"), function() {
+            var found = null
+            walkTree(layout, function(n) {
+                var i = n.sheets.indexOf(keep)
+                if (i >= 0)
+                    found = { nid: n.nid, idx: i }
+            })
+            if (!found)
+                return
+            mutateTree(function(t) {
+                nodeByNidIn(t, found.nid).sheets = [keep]
+            })
+            setActive(found.nid, 0)
+            updateCounts()
+            flushPersist()
         })
-        setActive(nid, 0)
-        updateCounts()
-        flushPersist()
     }
 
     // 铸 sheet id：session 用「session:<uuid>」（uuid 由客户端先铸，是持久身份，
@@ -979,7 +1120,7 @@ QtObject {
     // 项目行「+」菜单：先经 C++ 铸持久容器（registry + membership 落盘），
     // 再在其中实例化页面。「聊天」分组在侧栏里的伪 id 是 "__chats__"，
     // 落 registry 时回归「membership 缺席即聊天」的约定
-    function createContainerWithPage(projectId, kind) {
+    function createContainerWithPage(projectId, kind, sheetIdOverride) {
         var pid = projectId === "__chats__" ? "" : projectId
         var cwd = "~/.steer/__chat__"
         for (var i = 0; i < projectsModel.count; i++) {
@@ -993,9 +1134,9 @@ QtObject {
         var cid = rec.id
 
         var spec = kindSpecs[kind] || { base: kind, glyph: "file" }
-        var sid = kind === "session"
+        var sid = sheetIdOverride || (kind === "session"
             ? castSheetId(kind, cid)
-            : kind + ":" + cid + "-1"
+            : kind + ":" + cid + "-1")
         ensureSheet(sid, kind, spec.base, spec.glyph, cid)
 
         containersModel.append({

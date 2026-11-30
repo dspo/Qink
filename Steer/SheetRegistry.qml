@@ -14,17 +14,21 @@ import QtQuick
 //  - "manual"：恢复为占位（RestoreGateSheet），用户手动重新打开或关闭（web）
 //  - "never" ：保存投影时滤除，不恢复（未来的集成终端）
 // 未登记 kind 的兜底是 qml + manual：不认识的内容物不做 auto 决定。
+// termination：终止契约（docs/sheet-termination-protocol.md）的 kind 注册元数据：
+//  - "immediate"：无运行时资源，可不实现终止处理器，宿主按 ready 立即拆除
+//  - "graceful" ：持有运行时资源，必须实现终止处理器并登记 forceHook（自检断言）
+// graceMs：graceful kind 的默认宽限预算（drain 按 reason 可覆盖，如 quit 更短）。
 // 后续接入真实面板时，只需在 spec 里登记对应 kind 的承载方式与入口。
 QtObject {
     function spec(kind) {
         switch (kind) {
         case "web":
         case "wasm":
-            return { kind: kind, hosting: "web", restore: "manual" }
+            return { kind: kind, hosting: "web", restore: "manual", termination: "immediate", graceMs: 0 }
         case "session":
-            return { kind: kind, hosting: "web-app", restore: "auto" }
+            return { kind: kind, hosting: "web-app", restore: "auto", termination: "graceful", graceMs: 10000 }
         default:
-            return { kind: kind, hosting: "qml", restore: "manual" }
+            return { kind: kind, hosting: "qml", restore: "manual", termination: "immediate", graceMs: 0 }
         }
     }
 }

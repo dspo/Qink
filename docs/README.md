@@ -12,6 +12,7 @@
 | [pi-harness-frontend.md](pi-harness-frontend.md) | 会话 sheet 的前端怎么做 |
 | [pi-harness-pitfalls.md](pi-harness-pitfalls.md) | 已确认的坑、已排除的担心、还没验证的事 |
 | [sheet-handle-protocol.md](sheet-handle-protocol.md) | 页签标题等表现元数据从哪来，body 怎么上报（属性上报协议） |
+| [sheet-termination-protocol.md](sheet-termination-protocol.md) | sheet 关闭/归档/退出时怎么体面收尾（终止契约与两相 drain） |
 | [canvas-persistence.md](canvas-persistence.md) | 画布布局怎么落盘、重开怎么按 restore 策略还原（持久化协议） |
 
 ## 落地位置
@@ -27,6 +28,7 @@
 | 会话页前端（React 应用）与它的构建接线 | `pi-app/`、`CMakeLists.txt`（前端产物打进 qrc） |
 | 测试桩、脚本化测试后端与自检 | `script/stub-pi-harness.mjs`、`script/scripted-pi-harness.mjs`、`src/selftest.cpp` |
 | SheetHandle 与首个上报方（web 浏览器） | `Steer/SheetHandle.qml`、`Steer/ShellStore.qml`、`Steer/WebSheet.qml` |
+| 终止契约与编排（SheetLifecycle、drain、确认对话框） | `Steer/SheetLifecycle.qml`、`Steer/ContainerDrain.qml`、`Steer/TerminationDialog.qml`、`Steer/SheetRegistry.qml` |
 | 自检标题夹具（W 组的离线页面） | `src/web/selftest-title/` |
 | 画布布局持久化与恢复（v1 格式、restore 策略） | `src/backend/Workspaces.{h,cpp}`、`Steer/ShellStore.qml`、`Steer/RestoreGateSheet.qml` |
 
@@ -47,6 +49,8 @@ make lint && make selftest-all                        # 宿主，自检的分层
 |---|---|
 | sheet | 画布上的内容物，按 sheetId 常驻，归 SheetHost 所有 |
 | SheetHandle | sheet 的运行时表现句柄：body 按属性上报协议写入（标题先行），读侧只读。见 [sheet-handle-protocol.md](sheet-handle-protocol.md) |
+| SheetLifecycle | sheet 的终止契约对象：宿主与 sheet 间的控制信号通道（requested/proceed/aborted ⇄ ready/needsTime/askUser/done）。见 [sheet-termination-protocol.md](sheet-termination-protocol.md) |
+| drain | 容器/sheet 终止的两相编排：先收齐表态（含至多一次批量询问），再按宽限预算等后事办完 |
 | 页签 | 页签组里指向某个 sheet 的标签，与 sheet 是两个对象 |
 | 会话 | Pi 的一个 session。持久权威是 `~/.pi` 下的会话文件 |
 | turn | 从用户发出一条消息，到 agent 停下为止的一轮 |

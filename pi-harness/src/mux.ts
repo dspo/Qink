@@ -27,6 +27,8 @@ import {
   type ControlRequest,
   type OpenControlResponse,
   type RpcResponse,
+  type SessionActivity,
+  type StatusControlResponse,
 } from "@steer/pi-contracts";
 import { deliverAttachUIResponse } from "./ui-channel";
 
@@ -38,8 +40,12 @@ export interface SessionRuntime {
   handleLetter(letter: string): void;
   /** 释放底层资源（Pi 会话、事件订阅） */
   dispose(): void | Promise<void>;
-  /** 休眠前提：没有 turn 在跑、没有未决界面请求、没有后台 bash */
+  /** 休眠前提：没有 turn 在跑、没有未决界面请求、没有后台 bash、没有 live 子代理 */
   readonly sleepable: boolean;
+  /** 终止裁决用的活动状态（控制面 status）：各分量与折叠后的 running */
+  status(): SessionActivity;
+  /** 优雅释放：abort 在途 turn + 级联子代理，宽限内等落定再 dispose */
+  gracefulDispose(graceMs: number): Promise<void>;
   /** 页面重载后找回未决的界面请求（如待审批的 select） */
   pendingUIRequests(): unknown[];
   /**
@@ -94,6 +100,8 @@ interface SessionEntry {
   attaching: Promise<SessionRuntime> | null;
   /** 附着完成前到达的信纸 */
   queuedLetters: string[];
+  /** 优雅关闭进行中：拒新命令，防 abort 诱导的唤醒在已关闭的会话下复活工作 */
+  closing?: boolean;
 }
 
 function envNumber(value: string | undefined, fallback: number): number {
@@ -183,10 +191,12 @@ export class Mux {
       if (attaching.length === 0) break;
       await Promise.allSettled(attaching);
     }
+    // 优雅释放：abort 在途 turn + 级联子代理、宽限内等落定，会话文件正常收尾
+    // （unarchive/重启可续聊）。宽限须落在宿主关 stdin 后的等待窗口内（kQuitWaitMs=2s）
     const jobs: Promise<void>[] = [];
     for (const entry of this.entries.values()) {
       if (entry.runtime) {
-        jobs.push(this.disposeRuntime(entry));
+        jobs.push(this.disposeRuntime(entry, 1500));
       }
     }
     await Promise.all(jobs);
@@ -229,7 +239,10 @@ export class Mux {
         void this.handleOpen(request.id, request.cwd);
         return;
       case "close":
-        this.handleClose(request.id);
+        void this.handleClose(request.id, request.graceMs ?? 0);
+        return;
+      case "status":
+        this.handleStatus(request.id);
         return;
       default:
         this.log(`[mux] 未知控制操作：${letter.slice(0, 200)}`);
@@ -292,19 +305,54 @@ export class Mux {
     }
   }
 
-  /** close：立即释放 runtime，会话文件保留（= 休眠，id 与 cwd 留在表里） */
-  private handleClose(id: string): void {
+  /**
+   * close：释放 runtime，会话文件保留（= 休眠，id 与 cwd 留在表里）。
+   * graceMs>0 且会话 busy 时走优雅路径：先置 closing 拒新命令（防 abort 诱导的
+   * 唤醒复活工作），abort+级联子代理、宽限内等落定再释放，完成后才应答——
+   * 宿主以这条应答为「后事办完」。空闲或 graceMs=0 即立即释放（沿用旧语义）。
+   */
+  private async handleClose(id: string, graceMs: number): Promise<void> {
     const entry = this.entries.get(id);
     if (entry?.runtime) {
-      void this.disposeRuntime(entry);
+      if (graceMs > 0 && !atIdleBoundary(entry.runtime)) {
+        entry.closing = true;
+        await this.disposeRuntime(entry, graceMs);
+        entry.closing = false;
+      } else {
+        void this.disposeRuntime(entry);
+      }
     }
     this.emit(frameLine(PROCESS_ROUTE, JSON.stringify({ op: "close", id, ok: true })));
+  }
+
+  /** status：终止裁决用的活动状态。休眠会话不在跑；未知 id 回失败 */
+  private handleStatus(id: string): void {
+    const entry = this.entries.get(id);
+    let response: StatusControlResponse;
+    if (!entry) {
+      response = { op: "status", id, ok: false, error: "session not opened" };
+    } else if (entry.runtime) {
+      response = { op: "status", id, ok: true, ...entry.runtime.status() };
+    } else {
+      // 已休眠（或正在附着）：没有活着的 runtime，不在跑
+      response = {
+        op: "status", id, ok: true,
+        running: false, turnRunning: false, bashRunning: false, compacting: false,
+        pendingUICount: 0, pendingAskCount: 0, subagentRunning: false,
+      };
+    }
+    this.emit(frameLine(PROCESS_ROUTE, JSON.stringify(response)));
   }
 
   // ── 会话路由 /sessions/<id> ────────────────────────────────────────
 
   private dispatchSession(id: string, letter: string): void {
     const entry = this.entries.get(id);
+    if (entry?.closing) {
+      // 优雅关闭进行中：拒新命令，不重新附着（防复活正准备取消的工作）
+      this.replySessionFailure(id, letter, "session closing");
+      return;
+    }
     if (entry?.runtime) {
       entry.lastActivityAt = this.now();
       entry.runtime.handleLetter(letter);
@@ -433,14 +481,15 @@ export class Mux {
     return attaching;
   }
 
-  private async disposeRuntime(entry: SessionEntry): Promise<void> {
+  private async disposeRuntime(entry: SessionEntry, graceMs = 0): Promise<void> {
     const runtime = entry.runtime;
     entry.runtime = null;
     if (!runtime) return;
     // 空闲计时的锚点：表变空的时刻（休眠/关闭都经这里）
     if (this.liveRuntimeCount === 0) this.lastLiveRuntimeAt = this.now();
     try {
-      await runtime.dispose();
+      if (graceMs > 0) await runtime.gracefulDispose(graceMs);
+      else await runtime.dispose();
     } catch (error) {
       this.log(`[mux] 释放 ${entry.id} 出错：${String(error)}`);
     }

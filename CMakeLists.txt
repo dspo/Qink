@@ -36,6 +36,9 @@ qt_add_qml_module(Steer
         Steer/ShellStore.qml
         Steer/SheetRegistry.qml
         Steer/SheetHandle.qml
+        Steer/SheetLifecycle.qml
+        Steer/ContainerDrain.qml
+        Steer/TerminationDialog.qml
         Steer/Glyph.qml
         Steer/IconButton.qml
         Steer/ActionButton.qml

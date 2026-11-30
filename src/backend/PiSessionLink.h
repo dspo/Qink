@@ -6,6 +6,7 @@
 #include <QObject>
 #include <QPointer>
 #include <QProcess>
+#include <QSet>
 #include <QString>
 #include <QStringList>
 #include <QVariantMap>
@@ -56,7 +57,14 @@ public:
     // 「释放」把后端拉起来；进程没跑就无事可做，正在启动则把该会话
     // 排队的 open 摘掉（close 取消这次尚未发出的建立）。
     Q_INVOKABLE void open(const QString &sessionId, const QString &cwd);
-    Q_INVOKABLE void close(const QString &sessionId);
+    // close 释放会话。graceMs>0 且会话 busy 时后端走优雅路径（abort+级联子代理、
+    // 宽限内等落定再释放），完成经 controlReply（op=="close"）回来；graceMs=0
+    // 立即释放。只对运行中的进程发（按需启动原则，不为释放拉起后端）。
+    Q_INVOKABLE void close(const QString &sessionId, int graceMs = 0);
+    // 查询会话活动状态（终止裁决用，docs/sheet-termination-protocol.md）。
+    // 应答经 statusReply 信号回来；进程没跑即空闲（不拉起）；超时按 busy
+    // 兜底（failure-safe：宁可询问也不静默归档）。
+    Q_INVOKABLE void status(const QString &sessionId);
     // 进程握手。每次拉起后端都会自动先写一行 hello（必须是写出的第一行，
     // 应答即「进程就绪」信号，版本不匹配按握手失败处理）；此方法供诊断/自检再发
     Q_INVOKABLE void hello();
@@ -94,6 +102,10 @@ signals:
     // /process 应答，归宿主自己处理，不投给任何 sheet：
     // { op, ok, id?, piVersion?, protocolVersion?, error? }
     void controlReply(const QVariantMap &reply);
+    // status 应答（终止裁决用）：{ ok, running, turnRunning, bashRunning,
+    // compacting, pendingUICount, pendingAskCount, subagentRunning, summary? }。
+    // 超时/失败时 running=true（failure-safe）。按 sessionId 过滤归属。
+    void statusReply(const QString &sessionId, const QVariantMap &status);
 
 private:
     void ensureProcess();
@@ -117,6 +129,8 @@ private:
     QByteArray m_outBuf;             // stdout 分帧缓冲
     QList<QByteArray> m_outQueue;    // 启动完成前到达的待写行（含路由前缀）
     QHash<QString, QPointer<PiSessionBridge>> m_bridges;
+    // 待应答的 status 查询（按 id 去重）：应答或超时先到者结算并摘除
+    QSet<QString> m_pendingStatus;
     QStringList m_stderrTail;
     QString m_piVersion;
     int m_protocolVersion = 0;

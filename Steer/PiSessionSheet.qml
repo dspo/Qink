@@ -24,6 +24,8 @@ Item {
     property bool shown: true
     // 属性上报协议句柄（docs/sheet-handle-protocol.md）；会话名上报待接桥层元数据
     required property SheetHandle handle
+    // 终止契约对象（docs/sheet-termination-protocol.md）：graceful kind，必须实现
+    required property SheetLifecycle lifecycle
 
     readonly property string sessionId: sheetId.startsWith("session:") ? sheetId.substring(8) : sheetId
     // 会话 cwd：取所属容器的 cwd（~ 由 PiSessionLink 展开），拿不到容器时回退
@@ -192,8 +194,55 @@ Item {
         return JSON.stringify(ids)
     }
 
+    // ---- 终止契约（graceful，docs/sheet-termination-protocol.md）----
+    // 状态权威在后端：隐藏页签的页面已卸载，桥缓存不可信，故走控制面 status
+    // 查询裁决（复用器元数据，不破盲透传）。在跑 → 问用户；空闲 → 处理后事。
+    // proceed 后优雅 close（abort+级联子代理+落定），close 应答即 done。
+    property string pendingReason: ""
+
+    Connections {
+        target: root.lifecycle
+        function onRequested(reason) {
+            root.pendingReason = reason
+            if (reason === "evict") {
+                root.lifecycle.needsTime()   // 逐出：优雅关，不打扰用户
+                return
+            }
+            PiSessionLink.status(root.sessionId)
+        }
+        function onProceed(graceMs) {
+            PiSessionLink.close(root.sessionId, graceMs)
+        }
+        function onAborted() {
+            root.pendingReason = ""   // 尚未动手，原样恢复
+        }
+    }
+
+    Connections {
+        target: PiSessionLink
+        function onStatusReply(id, status) {
+            if (id !== root.sessionId || root.pendingReason === "")
+                return
+            // failure-safe：status 超时/失败时宿主回 running=true，据此询问
+            if (status.running)
+                root.lifecycle.askUser(status.summary || qsTr("会话仍在运行"))
+            else
+                root.lifecycle.needsTime()
+        }
+        function onControlReply(reply) {
+            if (root.pendingReason === "" || reply.op !== "close" || reply.id !== root.sessionId)
+                return
+            root.pendingReason = ""
+            root.lifecycle.done()
+        }
+    }
+
     // auto 恢复：body 常驻即 open（幂等），不等视图加载——容器装载时即便页签
     // 不在第一屏，会话 runtime 也在后台建立（docs/canvas-persistence.md）；
     // 视图本身保持懒加载（每个 WebEngineView 是独立渲染进程）
-    Component.onCompleted: PiSessionLink.open(root.sessionId, root.sessionCwd)
+    Component.onCompleted: {
+        PiSessionLink.open(root.sessionId, root.sessionCwd)
+        // 强制兜底：宽限到点宿主调用，立即释放（mux 立即 dispose，级联清子代理）
+        root.lifecycle.forceHook = function() { PiSessionLink.close(root.sessionId, 0) }
+    }
 }

@@ -120,7 +120,8 @@ QVariantList loadProjects(const QJsonObject &projectsFile)
 // 的旧版扁平 center.panels，再退 registry 的 sheetOrder
 QVariantList loadContainers(const QString &root,
                             const QJsonObject &registryFile,
-                            const QJsonObject &projectsFile)
+                            const QJsonObject &projectsFile,
+                            bool wantArchived = false)
 {
     const QJsonObject membership = projectsFile.value("membership").toObject();
 
@@ -129,7 +130,7 @@ QVariantList loadContainers(const QString &root,
     for (const QJsonValue &cv : containers) {
         const QJsonObject c = cv.toObject();
         const QString id = c.value("id").toString();
-        if (id.isEmpty() || c.value("archived").toBool())
+        if (id.isEmpty() || c.value("archived").toBool() != wantArchived)
             continue;
 
         int sheetCount = 0;
@@ -211,6 +212,7 @@ Workspaces::Workspaces(QObject *parent)
                  return QVariantMap{
                      {"projects", loadProjects(projectsFile)},
                      {"containers", loadContainers(root, registryFile, projectsFile)},
+                     {"archivedContainers", loadContainers(root, registryFile, projectsFile, true)},
                      {"activeContainerId", registryFile.value("activeContainerId").toString()},
                  };
              },
@@ -325,6 +327,27 @@ QVariantMap Workspaces::archiveContainer(const QString &containerId)
         return QVariantMap{{"error", QString("无法写入 registry.json")}};
 
     // 布局文件保留：归档可逆，取消归档后原布局原样回来
+    return QVariantMap{{"ok", true}, {"id", containerId}};
+}
+
+QVariantMap Workspaces::unarchiveContainer(const QString &containerId)
+{
+    const QDir dir(m_root);
+    QJsonObject registryFile = readJson(dir.filePath("registry.json"));
+    QJsonArray containers = registryFile.value("containers").toArray();
+    const int at = indexOfContainer(containers, containerId);
+    if (at < 0)
+        return QVariantMap{{"error", QString("容器不存在：%1").arg(containerId)}};
+
+    QJsonObject container = containers.at(at).toObject();
+    container["archived"] = false;
+    container["updatedAt"] = double(QDateTime::currentMSecsSinceEpoch());
+    containers.replace(at, container);
+    registryFile["containers"] = containers;
+    if (!writeJson(dir.filePath("registry.json"), registryFile))
+        return QVariantMap{{"error", QString("无法写入 registry.json")}};
+
+    // 布局文件归档时保留，恢复即原样回来（QML 侧 openContainer 从磁盘重建）
     return QVariantMap{{"ok", true}, {"id", containerId}};
 }
 

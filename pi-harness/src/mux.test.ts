@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { DEFAULT_SESSION_ID, PROCESS_ROUTE, sessionRoute } from "@steer/pi-contracts";
+import { DEFAULT_SESSION_ID, PROCESS_ROUTE, sessionRoute, type SessionActivity } from "@steer/pi-contracts";
 import { Mux, type RuntimeFactory, type SessionRuntime } from "./mux";
 import { UIDialogChannel, registerAttachChannel } from "./ui-channel";
 
@@ -7,7 +7,9 @@ import { UIDialogChannel, registerAttachChannel } from "./ui-channel";
 class FakeRuntime implements SessionRuntime {
   readonly letters: string[] = [];
   disposedCount = 0;
+  gracefulCount = 0;
   sleepableOverride: boolean | null = null;
+  statusOverride: SessionActivity | null = null;
   pending: unknown[] = [];
   /** 在途一轮的事件行（真实实现见 runtime.ts 的本轮缓存） */
   replay: string[] = [];
@@ -29,6 +31,25 @@ class FakeRuntime implements SessionRuntime {
 
   get sleepable(): boolean {
     return this.sleepableOverride ?? true;
+  }
+
+  status(): SessionActivity {
+    return (
+      this.statusOverride ?? {
+        running: !this.sleepable,
+        turnRunning: !this.sleepable,
+        bashRunning: false,
+        compacting: false,
+        pendingUICount: this.pending.length,
+        pendingAskCount: 0,
+        subagentRunning: false,
+      }
+    );
+  }
+
+  async gracefulDispose(_graceMs: number): Promise<void> {
+    this.gracefulCount += 1;
+    this.dispose();
   }
 
   pendingUIRequests(): unknown[] {
@@ -139,6 +160,80 @@ describe("控制面 /process", () => {
     const h = setup();
     h.mux.handleLine('/process {"op":"nope"}');
     expect(h.emitted[0]).toBe('/process {"op":"nope","ok":false,"error":"unknown op"}');
+  });
+});
+
+describe("终止控制面：status 与优雅 close", () => {
+  test("status 活着的空闲会话不在跑", async () => {
+    const h = setup();
+    h.mux.handleLine('/process {"op":"open","id":"s1","cwd":"/tmp/proj"}');
+    await settle();
+    h.mux.handleLine('/process {"op":"status","id":"s1"}');
+    expect(h.emitted).toContain(
+      '/process {"op":"status","id":"s1","ok":true,"running":false,"turnRunning":false,"bashRunning":false,"compacting":false,"pendingUICount":0,"pendingAskCount":0,"subagentRunning":false}',
+    );
+  });
+
+  test("status busy 会话在跑", async () => {
+    const h = setup();
+    h.mux.handleLine('/process {"op":"open","id":"s1","cwd":"/tmp/proj"}');
+    await settle();
+    h.runtimes[0].sleepableOverride = false;
+    h.mux.handleLine('/process {"op":"status","id":"s1"}');
+    expect(h.emitted.some((l) => l.startsWith('/process {"op":"status","id":"s1","ok":true,"running":true'))).toBe(true);
+  });
+
+  test("status 休眠会话不在跑；未知 id 回失败", async () => {
+    const h = setup();
+    h.mux.handleLine('/process {"op":"open","id":"s1","cwd":"/tmp/proj"}');
+    await settle();
+    h.mux.handleLine('/process {"op":"close","id":"s1"}');
+    await settle();
+    h.mux.handleLine('/process {"op":"status","id":"s1"}');
+    expect(h.emitted.some((l) => l.startsWith('/process {"op":"status","id":"s1","ok":true,"running":false'))).toBe(true);
+    h.mux.handleLine('/process {"op":"status","id":"nope"}');
+    expect(h.emitted).toContain('/process {"op":"status","id":"nope","ok":false,"error":"session not opened"}');
+  });
+
+  test("close graceMs=0 立即释放（不走优雅路径）", async () => {
+    const h = setup();
+    h.mux.handleLine('/process {"op":"open","id":"s1","cwd":"/tmp/proj"}');
+    await settle();
+    h.runtimes[0].sleepableOverride = false;
+    h.mux.handleLine('/process {"op":"close","id":"s1","graceMs":0}');
+    await settle();
+    expect(h.runtimes[0].gracefulCount).toBe(0);
+    expect(h.runtimes[0].disposedCount).toBe(1);
+  });
+
+  test("close graceMs>0 且 busy 走优雅路径，落定后才应答", async () => {
+    const h = setup();
+    h.mux.handleLine('/process {"op":"open","id":"s1","cwd":"/tmp/proj"}');
+    await settle();
+    h.runtimes[0].sleepableOverride = false;
+    h.mux.handleLine('/process {"op":"close","id":"s1","graceMs":5000}');
+    await settle();
+    expect(h.runtimes[0].gracefulCount).toBe(1);
+    expect(h.emitted).toContain('/process {"op":"close","id":"s1","ok":true}');
+  });
+
+  test("优雅关闭进行中拒新命令（closing），不重新附着", async () => {
+    const h = setup();
+    h.mux.handleLine('/process {"op":"open","id":"s1","cwd":"/tmp/proj"}');
+    await settle();
+    h.runtimes[0].sleepableOverride = false;
+    let releaseGrace!: () => void;
+    h.runtimes[0].gracefulDispose = () => new Promise<void>((r) => (releaseGrace = r));
+    h.mux.handleLine('/process {"op":"close","id":"s1","graceMs":5000}');
+    await settle();
+    // 宽限窗口内到达的命令被拒，不复活正准备取消的工作
+    h.mux.handleLine('/sessions/s1 {"id":"9","type":"prompt"}');
+    await settle();
+    expect(h.emitted.some((l) => l.includes("session closing"))).toBe(true);
+    expect(h.emitted).not.toContain('/process {"op":"close","id":"s1","ok":true}');
+    releaseGrace();
+    await settle();
+    expect(h.emitted).toContain('/process {"op":"close","id":"s1","ok":true}');
   });
 });
 

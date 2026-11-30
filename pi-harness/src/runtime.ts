@@ -36,6 +36,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
+import type { SessionActivity } from "@steer/pi-contracts";
 import { hostExtensionsFirst } from "./host-extensions";
 import type { SessionRuntime } from "./mux";
 import { OFFICIAL_BUILTIN_EXTENSIONS } from "./official";
@@ -592,16 +593,75 @@ export class PiSessionRuntime implements SessionRuntime {
     return new PiSessionRuntime(resolvedServices, session, options, undefined, answers, todos, subagents);
   }
 
+  // ── 活动状态分量（终止谓词）：sleepable 由它们组合，行为与拆分前一致 ──
+  /** 主会话不空闲（在途 turn 或压缩） */
+  private get turnRunning(): boolean {
+    return !this.session.isIdle;
+  }
+  private get bashRunning(): boolean {
+    return this.session.isBashRunning;
+  }
+  private get compacting(): boolean {
+    return this.session.isCompacting;
+  }
+  private get pendingUICount(): number {
+    return this.uiChannel.pendingCount;
+  }
+  private get subagentRunning(): boolean {
+    return this.subagents?.manager.hasLiveRuns() ?? false;
+  }
+  private get pendingAskCount(): number {
+    return this.answers?.pending().length ?? 0;
+  }
+
   get sleepable(): boolean {
     return (
       !this.disposed &&
-      this.session.isIdle &&
-      !this.session.isCompacting &&
-      !this.session.isBashRunning &&
-      this.uiChannel.pendingCount === 0 &&
+      !this.turnRunning &&
+      !this.compacting &&
+      !this.bashRunning &&
+      this.pendingUICount === 0 &&
       // Q36：主会话空闲但子代理还在跑时不算空闲——休眠/回收不能误杀
-      (this.subagents === undefined || !this.subagents.manager.hasLiveRuns())
+      !this.subagentRunning
     );
+  }
+
+  /**
+   * 终止裁决用的活动状态（控制面 status，docs/sheet-termination-protocol.md）。
+   * running 是各分量的折叠；sheet 实现者据此决定立即退出 / 处理后事 / 问用户。
+   * summary 是活跃分量拼成的人话，询问对话框直接用。
+   */
+  status(): SessionActivity {
+    const turnRunning = this.turnRunning;
+    const bashRunning = this.bashRunning;
+    const compacting = this.compacting;
+    const pendingUICount = this.pendingUICount;
+    const pendingAskCount = this.pendingAskCount;
+    const subagentRunning = this.subagentRunning;
+    const running =
+      turnRunning ||
+      bashRunning ||
+      compacting ||
+      pendingUICount > 0 ||
+      pendingAskCount > 0 ||
+      subagentRunning;
+    const parts: string[] = [];
+    if (turnRunning && !compacting) parts.push("正在运行 turn");
+    if (compacting) parts.push("正在压缩上下文");
+    if (bashRunning) parts.push("后台命令执行中");
+    if (subagentRunning) parts.push("子代理运行中");
+    if (pendingUICount > 0) parts.push(`${pendingUICount} 个待应答请求`);
+    if (pendingAskCount > 0) parts.push(`${pendingAskCount} 个待答提问`);
+    return {
+      running,
+      turnRunning,
+      bashRunning,
+      compacting,
+      pendingUICount,
+      pendingAskCount,
+      subagentRunning,
+      summary: parts.length > 0 ? parts.join(" · ") : undefined,
+    };
   }
 
   /** 未决的对话类界面请求（open 幂等时重发，页面重载后找回） */
@@ -662,6 +722,27 @@ export class PiSessionRuntime implements SessionRuntime {
     } catch {
       // 已释放
     }
+  }
+
+  /**
+   * 优雅释放（终止契约）：先 abort 在途 turn 并级联打断子代理（archiveCaptain：
+   * 落定标 interrupted、抑止完成唤醒），宽限内等落定再 dispose。dispose 必须
+   * 达到静止而非仅请求静止——宽限到点仍未落定就 dispose 兜底强释
+   * （manager.dispose 级联清理）。会话文件保留，unarchive 可续聊。
+   */
+  async gracefulDispose(graceMs: number): Promise<void> {
+    if (this.disposed) return;
+    if (graceMs > 0) {
+      const settle = Promise.all([
+        this.session.abort().catch(() => {}),
+        this.subagents?.manager.archiveCaptain(this.id).catch(() => {}),
+      ]);
+      await Promise.race([
+        settle,
+        new Promise<void>((resolve) => setTimeout(resolve, graceMs)),
+      ]);
+    }
+    this.dispose();
   }
 
   // ── 信纸进来 ─────────────────────────────────────────────────────

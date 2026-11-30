@@ -112,6 +112,16 @@ Item {
     function activeContainerId() { return ShellStore.activeContainerId }
     function openContainerById(cid) { ShellStore.openContainer(cid) }
 
+    // ---- 终止契约用例（src/selftest.cpp 的 TERMINATE 组）----
+    // 指定 sheet id 建会话容器（busy-/nostatus-/neverclose- 前缀驱动桩探针）
+    function setupSessionId(sid) { ShellStore.createContainerWithPage("", "session", sid) }
+    function drainPhase() { return ShellStore.drain.phase }
+    function drainContinue() { ShellStore.drain.continueDrain() }
+    function drainCancel() { ShellStore.drain.cancelDrain() }
+    function archivedCount() { return ShellStore.archivedModel.count }
+    function isArchived(cid) { return ShellStore.archivedIndexOf(cid) >= 0 }
+    function unarchive(cid) { ShellStore.unarchiveContainer(cid) }
+
     // ---- 外壳通道用例（src/selftest.cpp 的 V 组）----
 
     // 新开浏览器页走产品路径；返回新 sheet id（"" 表示没有活动容器）

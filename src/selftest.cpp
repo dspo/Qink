@@ -540,10 +540,11 @@ int run(QQmlApplicationEngine *engine)
         pump(100);
         const QJsonObject persisted2 = QJsonDocument::fromJson(
             call(selfTest, "persistedLayoutJson", cid2, {}, 1).toString().toUtf8()).object();
+        // 会话是 cid 的末页签，关闭即自动归档 cid（可逆），故此刻活动容器只剩 0 个
         check(persisted2["v"].toInt() == 1
                   && persisted2["root"].toObject()["sheets"].toArray().size() == 1
                   && persisted2["sheets"].toObject().contains(web2Id)
-                  && call(selfTest, "containerCount").toInt() == 1,
+                  && call(selfTest, "containerCount").toInt() == 0,
               "RESTORE：归档从未打开的容器——磁盘布局原样保留（不被抹成空画布）");
 
         // 归档活动容器：registry 置 archived 位、activeContainerId 清空，侧栏清空、
@@ -574,6 +575,91 @@ int run(QQmlApplicationEngine *engine)
         }
         QDir(stateRoot).removeRecursively();
 
+        qDebug().noquote() << (s_failures == 0 ? "SELFTEST OK" : "SELFTEST FAILED");
+        return s_failures == 0 ? 0 : 1;
+    }
+
+    // ---- TERMINATE. 终止契约（STEER_SELFTEST_TERMINATE=1）：drain 两相、询问继续/
+    // 取消、failure-safe、强制拆除、自动归档与 unarchive。桩探针由 sheet id 前缀驱动
+    // （busy- 在跑 / nostatus- status 不应答 / neverclose- close 不应答）
+    if (qEnvironmentVariableIsSet("STEER_SELFTEST_TERMINATE")) {
+        PiSessionLink *link = qobject_cast<PiSessionLink *>(
+            call(selfTest, "piLink").value<QObject *>());
+        const QString stateRoot = qEnvironmentVariable("STEER_STATE_ROOT");
+        // 等会话 body 就绪（桥登记）：lifecycle 的终止 Connections 随 body 实例化
+        // 才接上，早于此时 archive 会让 requested 无人应答、被声明窗口强释
+        auto waitSession = [&](const QString &id) {
+            return link && waitUntil([&] {
+                return link->bridgeFor(id) != nullptr && link->running();
+            }, 10000);
+        };
+        auto phase = [&] { return call(selfTest, "drainPhase").toString(); };
+        auto archived = [&](const QString &cid) {
+            return call(selfTest, "isArchived", cid, {}, 1).toBool();
+        };
+
+        // T1. 空闲会话归档：无询问，drain 直接完成，registry 置位、运行时释放
+        call(selfTest, "setupSessionId", QStringLiteral("session:idle-1"), {}, 1);
+        waitSession(QStringLiteral("idle-1"));
+        const QString t1cid = call(selfTest, "activeContainerId").toString();
+        call(selfTest, "archiveContainer", t1cid, {}, 1);
+        const bool t1done = waitUntil([&] { return phase() == QLatin1String("idle") && archived(t1cid); }, 8000);
+        check(t1done, "TERMINATE：空闲会话归档——无询问、drain 完成、registry 置位");
+        check(!link || waitUntil([&] { return link->bridgeFor(QStringLiteral("idle-1")) == nullptr; }, 5000),
+              "TERMINATE：空闲会话归档释放运行时（桥注销）");
+
+        // T2. 在跑会话归档：进入询问相，继续后优雅关闭并归档
+        call(selfTest, "setupSessionId", QStringLiteral("session:busy-1"), {}, 1);
+        waitSession(QStringLiteral("busy-1"));
+        const QString t2cid = call(selfTest, "activeContainerId").toString();
+        call(selfTest, "archiveContainer", t2cid, {}, 1);
+        const bool t2ask = waitUntil([&] { return phase() == QLatin1String("adjudicate"); }, 8000);
+        check(t2ask, "TERMINATE：在跑会话归档——进入询问相（adjudicate）");
+        call(selfTest, "drainContinue");
+        const bool t2done = waitUntil([&] { return phase() == QLatin1String("idle") && archived(t2cid); }, 8000);
+        check(t2done, "TERMINATE：询问继续——优雅关闭后归档");
+
+        // T3. 在跑会话归档取消：容器原样（不归档、仍是活动容器）
+        call(selfTest, "setupSessionId", QStringLiteral("session:busy-2"), {}, 1);
+        waitSession(QStringLiteral("busy-2"));
+        const QString t3cid = call(selfTest, "activeContainerId").toString();
+        call(selfTest, "archiveContainer", t3cid, {}, 1);
+        waitUntil([&] { return phase() == QLatin1String("adjudicate"); }, 8000);
+        call(selfTest, "drainCancel");
+        pump(200);
+        check(phase() == QLatin1String("idle") && !archived(t3cid)
+                  && call(selfTest, "activeContainerId").toString() == t3cid,
+              "TERMINATE：询问取消——容器原样不归档");
+
+        // T4. unarchive：恢复 T1 容器，重新成为活动容器、摘已归档行
+        call(selfTest, "unarchive", t1cid, {}, 1);
+        pump(200);
+        check(call(selfTest, "activeContainerId").toString() == t1cid && !archived(t1cid),
+              "TERMINATE：unarchive 恢复容器（原布局回来）");
+
+        // T5. status 超时 failure-safe：nostatus- 桩不应答 → 宿主按 busy 兜底 → 询问相
+        call(selfTest, "setupSessionId", QStringLiteral("session:nostatus-1"), {}, 1);
+        waitSession(QStringLiteral("nostatus-1"));
+        const QString t5cid = call(selfTest, "activeContainerId").toString();
+        call(selfTest, "archiveContainer", t5cid, {}, 1);
+        const bool t5ask = waitUntil([&] { return phase() == QLatin1String("adjudicate"); }, 8000);
+        check(t5ask, "TERMINATE：status 超时 failure-safe——按 busy 询问而非静默归档");
+        call(selfTest, "drainCancel");
+        pump(200);
+
+        // T6. 强制拆除：neverclose- 桩 close 不应答 → 宽限到点 forceHook → 仍归档
+        call(selfTest, "setupSessionId", QStringLiteral("session:neverclose-1"), {}, 1);
+        waitSession(QStringLiteral("neverclose-1"));
+        const QString t6cid = call(selfTest, "activeContainerId").toString();
+        call(selfTest, "archiveContainer", t6cid, {}, 1);
+        const bool t6done = waitUntil([&] { return phase() == QLatin1String("idle") && archived(t6cid); }, 15000);
+        check(t6done, "TERMINATE：close 无应答——宽限到点强制拆除后归档");
+
+        if (link) {
+            link->stopBackend();
+            waitUntil([&] { return !link->running(); }, 3000);
+        }
+        QDir(stateRoot).removeRecursively();
         qDebug().noquote() << (s_failures == 0 ? "SELFTEST OK" : "SELFTEST FAILED");
         return s_failures == 0 ? 0 : 1;
     }
@@ -1012,22 +1098,25 @@ int run(QQmlApplicationEngine *engine)
         check(vDescriptor["kind"].toString() == QLatin1String("web") && vPersistedUrl == vUrl,
               "V2 外壳通道：描述符 kind=web 且 params.url 落盘可回读");
 
-        // V3. 空画布（无活动组）：新 sheet 成为根，落盘同样是单页签根
+        // V3. 关末页签 → 容器自动归档（可逆）：registry 置 archived 位、不再是活动
+        // 容器（空画布成为瞬态，自动归档取代了旧的「空画布上 openBrowserWithUrl」场景）
         call(selfTest, "setupOneWeb");
+        const QString vAutoCid = call(selfTest, "activeContainerId").toString();
         call(selfTest, "closeOnlySheet");
-        const QString vEmptyCid = call(selfTest, "activeContainerId").toString();
-        const bool vEmptyBefore = call(selfTest, "layoutJson").toString() == QLatin1String("null");
-        const QString vRootUrl = QStringLiteral("https://example.com/shell-root");
-        const QString vRootSheet = call(selfTest, "openBrowserWithUrl", vRootUrl, {}, 1).toString();
-        const QJsonObject vRoot = layout(selfTest);
-        const QJsonArray vRootSheets = vRoot["sheets"].toArray();
-        const QJsonObject vRootPersisted = QJsonDocument::fromJson(
-            call(selfTest, "persistedLayoutJson", vEmptyCid, {}, 1).toString().toUtf8()).object();
-        const QJsonArray vPersistedRoot = vRootPersisted["root"].toObject()["sheets"].toArray();
-        check(vEmptyBefore && vRoot["type"].toString() == QLatin1String("tabs")
-                  && vRootSheets.size() == 1 && vRootSheets.at(0).toString() == vRootSheet
-                  && vPersistedRoot.size() == 1 && vPersistedRoot.at(0).toString() == vRootSheet,
-              "V3 外壳通道：空画布上新 sheet 成为根并落盘");
+        pump(200);
+        QJsonObject vRegistry;
+        {
+            QFile regFile(QDir(qEnvironmentVariable("STEER_STATE_ROOT"))
+                              .filePath(QStringLiteral("registry.json")));
+            if (regFile.open(QIODevice::ReadOnly))
+                vRegistry = QJsonDocument::fromJson(regFile.readAll()).object();
+        }
+        bool vAutoArchived = false;
+        for (const QJsonValue &cv : vRegistry["containers"].toArray())
+            if (cv.toObject()["id"].toString() == vAutoCid)
+                vAutoArchived = cv.toObject()["archived"].toBool();
+        check(vAutoArchived && call(selfTest, "activeContainerId").toString() != vAutoCid,
+              "V3 关末页签：容器自动归档（registry 置位、不再是活动容器）");
 
         // V4. 无活动容器：无操作（不铸 sheet、不动布局）
         call(selfTest, "setupOneWeb");

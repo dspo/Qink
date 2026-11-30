@@ -144,6 +144,21 @@ Rectangle {
                         { title: c.title, cwd: c.cwd, sheetCount: c.sheetCount, containerId: c.id }))
                 })
         }
+
+        // 已归档分组（归档可逆的读侧）：点击/按钮恢复，原布局回来
+        var archivedHits = []
+        for (i = 0; i < ShellStore.archivedModel.count; i++) {
+            c = ShellStore.archivedModel.get(i)
+            if (matches(c, sidebarRoot.projectNameOf(c.projectId)))
+                archivedHits.push(c)
+        }
+        if (archivedHits.length > 0) {
+            out.push(sidebarRoot.row("section", { label: qsTr("已归档"), count: archivedHits.length }))
+            archivedHits.forEach(function(c) {
+                out.push(sidebarRoot.row("container",
+                    { title: c.title, cwd: c.cwd, sheetCount: c.sheetCount, containerId: c.id, archived: true }))
+            })
+        }
         return out
     }
 
@@ -153,7 +168,7 @@ Rectangle {
             type: type,
             name: "", count: 0, open: false, path: "", isChats: false,
             title: "", cwd: "", sheetCount: 0, containerId: "",
-            label: "", detail: ""
+            label: "", detail: "", archived: false
         }, extra)
     }
 

@@ -40,6 +40,10 @@ public:
     // 回来）。返回 {ok: true}，容器不存在时 {error}。
     Q_INVOKABLE QVariantMap archiveContainer(const QString &containerId);
 
+    // 取消归档：registry 清 archived 位。布局文件归档时保留，恢复即原样回来。
+    // 返回 {ok: true}，容器不存在时 {error}。
+    Q_INVOKABLE QVariantMap unarchiveContainer(const QString &containerId);
+
     // 容器开合写穿：registry 的 updatedAt 与 activeContainerId 一次写出
     Q_INVOKABLE void touchContainer(const QString &containerId);
 

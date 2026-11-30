@@ -22,9 +22,22 @@ ApplicationWindow {
             showMaximized()
     }
 
-    // 关窗前同步落盘活动容器布局（红绿灯/关窗路径；Cmd+Q 与程序性退出由
-    // main.cpp 的 aboutToQuit 直调 flushPersist 兜底）
-    onClosing: ShellStore.flushPersist()
+    // 关窗前先走 quit 终止 drain（在跑时询问用户），settled 后落盘并放行关窗。
+    // Cmd+Q 与程序性退出由 main.cpp 的 aboutToQuit 直调 flushPersist 兜底，
+    // 后端 stdin-EOF 的 disposeAll 亦优雅释放（宽限落在 2s 等待窗口内）
+    property bool quitConfirmed: false
+    onClosing: function(close) {
+        if (quitConfirmed) {
+            ShellStore.flushPersist()
+            return
+        }
+        close.accepted = false
+        ShellStore.prepareQuit(function() {
+            appWin.quitConfirmed = true
+            ShellStore.flushPersist()
+            appWin.close()
+        })
+    }
 
     Shortcut {
         sequence: "Ctrl+N, Meta+N"
@@ -124,6 +137,21 @@ ApplicationWindow {
             ShellStore.projectsModel.append(
                 { id: rec.id, name: rec.name, path: rec.path, count: 0 })
             ShellStore.updateCounts()
+        }
+    }
+
+    // 终止确认对话框：drain 进入 ADJUDICATE 相时挂载（宿主所有、批量渲染各 sheet
+    // 上报的理由）；裁决回 drain.continueDrain/cancelDrain
+    Loader {
+        anchors.fill: parent
+        active: ShellStore.drain.phase === "adjudicate"
+        sourceComponent: Component {
+            TerminationDialog {
+                title: ShellStore.drain.dialogTitle
+                reasons: ShellStore.drain.dialogReasons
+                onContinueRequested: ShellStore.drain.continueDrain()
+                onCancelRequested: ShellStore.drain.cancelDrain()
+            }
         }
     }
 

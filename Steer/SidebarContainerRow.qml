@@ -9,8 +9,10 @@ Item {
     required property string cwd
     required property int sheetCount
     required property string containerId
+    // 已归档行：点击恢复（unarchive）而非打开，按钮是恢复而非归档
+    required property bool archived
 
-    readonly property bool selected: ShellStore.activeContainerId === rowRoot.containerId
+    readonly property bool selected: !archived && ShellStore.activeContainerId === rowRoot.containerId
     // HoverHandler 与子项 MouseArea 不抢 hover：整行悬浮时归档按钮保持可见可点
     HoverHandler { id: rowHover }
 
@@ -66,7 +68,8 @@ ctx.fillRect(0, 0, 3, h)
         hoverEnabled: true
         cursorShape: Qt.PointingHandCursor
         opacity: pressed ? 0.85 : 1
-        onClicked: ShellStore.openContainer(rowRoot.containerId)
+        onClicked: rowRoot.archived ? ShellStore.unarchiveContainer(rowRoot.containerId)
+                                    : ShellStore.openContainer(rowRoot.containerId)
     }
 
     Column {
@@ -106,18 +109,19 @@ ctx.fillRect(0, 0, 3, h)
         return parts.slice(-2).join("/")
     }
 
-    // 归档按钮（hover 才显形）：registry 置 archived 位，容器从侧栏消失；
-    // 布局文件保留（归档可逆）
+    // 归档/恢复按钮（hover 才显形）：活动行归档（registry 置位，移入已归档分组）；
+    // 已归档行恢复（registry 清位，原布局回来）。布局文件始终保留（归档可逆）
     IconButton {
         anchors.right: parent.right
         anchors.rightMargin: 6
         anchors.verticalCenter: parent.verticalCenter
         width: 20
         baseSize: 24
-        name: "archive"
+        name: rowRoot.archived ? "reload" : "archive"
         iconSize: 11
         opacity: rowHover.hovered ? 1 : 0
         Behavior on opacity { NumberAnimation { duration: Theme.motionFast } }
-        onActivated: ShellStore.archiveContainer(rowRoot.containerId)
+        onActivated: rowRoot.archived ? ShellStore.unarchiveContainer(rowRoot.containerId)
+                                      : ShellStore.archiveContainer(rowRoot.containerId)
     }
 }

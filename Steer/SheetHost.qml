@@ -20,6 +20,8 @@ Item {
             readonly property var proj: host.canvas.projectionFor(frame.sheetId)
             // 运行时表现句柄（属性上报协议），注入给 body；承载方式由注册表按 kind 给出
             readonly property SheetHandle handle: ShellStore.handleFor(frame.sheetId)
+            // 终止契约对象（控制通道），注入给 body——docs/sheet-termination-protocol.md
+            readonly property SheetLifecycle lifecycle: ShellStore.lifecycleFor(frame.sheetId)
             readonly property string hosting: SheetRegistry.spec(handle.kind).hosting
             readonly property bool heavy: hosting === "web" || hosting === "web-app"
             // 恢复门控（docs/canvas-persistence.md）：装载恢复的 manual 策略 sheet
@@ -126,6 +128,7 @@ Item {
                     sheetId: frame.sheetId
                     shown: frame.proj.shown
                     handle: frame.handle
+                    lifecycle: frame.lifecycle
                 }
             }
 

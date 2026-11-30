@@ -79,8 +79,44 @@ function handle(route, paper) {
         emit(route, { op: "open", id: msg.id, ok: true });
         return;
       case "close":
-        log("close", msg.id);
+        log("close", msg.id, "graceMs:", msg.graceMs ?? 0);
+        // neverclose- 开头：故意不应答（宿主宽限到点强制拆除兜底的测试探针）
+        if (String(msg.id).startsWith("neverclose-")) {
+          log("close silent (induced)", msg.id);
+          return;
+        }
+        // busy- 开头且带宽限：模拟 abort→落定耗时，宽限内 delayed 应答
+        if (String(msg.id).startsWith("busy-") && Number(msg.graceMs) > 0) {
+          setTimeout(() => emit(route, { op: "close", id: msg.id, ok: true }), 30);
+          return;
+        }
         emit(route, { op: "close", id: msg.id, ok: true });
+        return;
+      case "status":
+        // busy- 开头：在跑（询问路径探针）；nostatus- 开头：故意不应答
+        // （宿主 status 超时 failure-safe 探针）；fail- 开头：失败应答
+        if (String(msg.id).startsWith("nostatus-")) {
+          log("status silent (induced)", msg.id);
+          return;
+        }
+        if (String(msg.id).startsWith("fail-")) {
+          emit(route, { op: "status", id: msg.id, ok: false, error: "stub: induced status failure" });
+          return;
+        }
+        if (String(msg.id).startsWith("busy-")) {
+          emit(route, {
+            op: "status", id: msg.id, ok: true,
+            running: true, turnRunning: true, bashRunning: false, compacting: false,
+            pendingUICount: 0, pendingAskCount: 0, subagentRunning: false,
+            summary: "正在运行 turn（stub）",
+          });
+          return;
+        }
+        emit(route, {
+          op: "status", id: msg.id, ok: true,
+          running: false, turnRunning: false, bashRunning: false, compacting: false,
+          pendingUICount: 0, pendingAskCount: 0, subagentRunning: false,
+        });
         return;
       default:
         log("unknown control op:", msg.op);

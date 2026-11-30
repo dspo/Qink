@@ -32,6 +32,25 @@ constexpr int kQuitWaitMs = 2000;
 constexpr int kEnvProbeTimeoutMs = 10000;
 // 期望的线协议版本，与 contracts/src/frame.ts 的 PROTOCOL_VERSION 对应
 constexpr int kExpectedProtocolVersion = 1;
+// status 查询的超时兜底：到点没应答按 busy 结算（failure-safe）。查询是本地
+// 管道往返，正常毫秒级；须短于 drain 的声明窗口（2s），sheet 才来得及在窗口内
+// 表态 askUser，不被编排侧当未表态强释
+constexpr int kStatusTimeoutMs = 1500;
+
+// 空闲活动状态（status 的零值）：进程没跑或会话休眠时用
+QVariantMap idleStatus()
+{
+    return QVariantMap{
+        {QLatin1String("ok"), true},
+        {QLatin1String("running"), false},
+        {QLatin1String("turnRunning"), false},
+        {QLatin1String("bashRunning"), false},
+        {QLatin1String("compacting"), false},
+        {QLatin1String("pendingUICount"), 0},
+        {QLatin1String("pendingAskCount"), 0},
+        {QLatin1String("subagentRunning"), false},
+    };
+}
 
 // 设为 1 就不解析登录 shell 环境，后端只用应用继承到的环境。对标 VS Code 的
 // --force-disable-user-env；自检接真实后端时靠它隔离，不让 shell 配置里的
@@ -468,7 +487,7 @@ void PiSessionLink::open(const QString &sessionId, const QString &cwd)
                 QString::fromUtf8(QJsonDocument(req).toJson(QJsonDocument::Compact)));
 }
 
-void PiSessionLink::close(const QString &sessionId)
+void PiSessionLink::close(const QString &sessionId, int graceMs)
 {
     if (sessionId.isEmpty()) {
         qWarning() << "PiSessionLink: close 缺会话 id";
@@ -479,12 +498,50 @@ void PiSessionLink::close(const QString &sessionId)
         // 正在启动（或登录环境解析推迟了启动）时把该会话排队的 open 摘掉——
         // close 取消这次尚未发出的建立
         dropQueuedOpens(sessionId);
+        // 进程没跑即会话不在跑：回一条 close ok，终止 drain 的 sheet 据此 done
+        // （否则懒启动竞态下 sheet 等不到应答，drain 卡死）
+        emit controlReply(QVariantMap{{QLatin1String("op"), QLatin1String("close")},
+                                      {QLatin1String("id"), sessionId},
+                                      {QLatin1String("ok"), true}});
         return;
     }
-    const QJsonObject req{{QLatin1String("op"), QLatin1String("close")},
+    QJsonObject req{{QLatin1String("op"), QLatin1String("close")},
+                    {QLatin1String("id"), sessionId}};
+    if (graceMs > 0)
+        req.insert(QLatin1String("graceMs"), graceMs);
+    writeRouted(QLatin1String("/process"),
+                QString::fromUtf8(QJsonDocument(req).toJson(QJsonDocument::Compact)));
+}
+
+void PiSessionLink::status(const QString &sessionId)
+{
+    if (sessionId.isEmpty()) {
+        qWarning() << "PiSessionLink: status 缺会话 id";
+        return;
+    }
+    if (!m_running) {
+        // 进程没跑就没有会话在跑：直接回空闲，不为查询拉起后端
+        emit statusReply(sessionId, idleStatus());
+        return;
+    }
+    if (m_pendingStatus.contains(sessionId))
+        return; // 同一 id 已有在途查询，等它结算
+    m_pendingStatus.insert(sessionId);
+    const QJsonObject req{{QLatin1String("op"), QLatin1String("status")},
                           {QLatin1String("id"), sessionId}};
     writeRouted(QLatin1String("/process"),
                 QString::fromUtf8(QJsonDocument(req).toJson(QJsonDocument::Compact)));
+    // failure-safe 兜底：到点没应答就按 busy 结算（宁可询问也不静默归档）
+    QTimer::singleShot(kStatusTimeoutMs, this, [this, sessionId]() {
+        if (m_pendingStatus.remove(sessionId)) {
+            qWarning() << "PiSessionLink: status 超时，按 busy 兜底，id =" << sessionId;
+            QVariantMap busy = idleStatus();
+            busy.insert(QLatin1String("ok"), false);
+            busy.insert(QLatin1String("running"), true);
+            busy.insert(QLatin1String("error"), QLatin1String("status timeout"));
+            emit statusReply(sessionId, busy);
+        }
+    });
 }
 
 // 从启动队列里摘掉该会话的 open 帧（帧形如「/process {json}\n」，控制帧数量少，逐帧解析）
@@ -607,6 +664,12 @@ void PiSessionLink::handleControlLine(const QString &paper)
                              << "error =" << obj.value(QLatin1String("error")).toString();
         if (const QPointer<PiSessionBridge> bridge = m_bridges.value(id))
             bridge->notifyOpenFailed(obj.value(QLatin1String("error")).toString());
+    } else if (op == QLatin1String("status")) {
+        // status 应答：摘除在途标记（超时兜底随之失效），经 statusReply 投给
+        // 查询的 sheet。controlReply 照发，供自检录制
+        const QString id = obj.value(QLatin1String("id")).toString();
+        if (m_pendingStatus.remove(id))
+            emit statusReply(id, QJsonObject(obj).toVariantMap());
     }
     emit controlReply(QJsonObject(obj).toVariantMap());
 }

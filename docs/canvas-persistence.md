@@ -57,7 +57,9 @@
 ## 6. 容器与项目的写回
 
 - `createContainer`：C++ 铸持久 id（`c-<时间36>-<随机36>`），写 registry.json + membership；「聊天」分组（侧栏伪 id `__chats__`）落 registry 时 projectId 为空（membership 缺席即聊天）。`local:` 内存计数器退役。
-- `archiveContainer`：registry 置 archived 位；**布局文件保留**（归档可逆，取消归档原样回来）；客户端摘列表行 / 搁置画布 / 内存布局，归档的是活动容器则切到下一个或空。
+- `archiveContainer`：先经终止 drain（容器内 sheet 优雅退出，docs/sheet-termination-protocol.md；在跑的会话经 status 裁决、busy 时询问用户），全部 settled 再 registry 置 archived 位；**布局文件保留**（归档可逆，取消归档原样回来）；客户端摘列表行 / 搁置画布 / 内存布局，归档的是活动容器则切到下一个或空。置位后先 `persistContainer` 落盘、再摘内存——不能丢尾沿变更。
+- **自动归档**：末页签关闭（closeTab 路径）摘完树空 → 容器自动归档，空画布成瞬态；侧栏行进「已归档」分组。拖拽摘空不触发——落子有明确去向，归档是武断的。
+- `unarchiveContainer`：registry 清位（C++），「已归档」分组摘行、活动列表补行并打开——布局文件归档时保留，装载走磁盘 v1 原样回来（描述符 / titleCache / 激活态，恢复门按 §3 策略重新裁决）。「已归档」分组的数据来自 `loadContainers` 的 `archivedContainers`。
 - `touchContainer`：容器开合写穿 registry 的 updatedAt 与 activeContainerId。
 - 项目已有 `createProject` 写 projects.json（此前唯一写路径）。
 - 侧栏未装载容器的行标题：`loadContainers` 读 v1 文件里首个 sheet 的 titleCache，缺省退 cwd 尾段。
