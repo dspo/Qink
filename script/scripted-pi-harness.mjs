@@ -48,6 +48,8 @@
 //   confirm: / input:  回答前先发一条 confirm / input 界面请求
 //   custom:          用户消息之后、助手消息之前发一条真实的 entry_appended
 //                    （扩展自定义条目，形状照 appendCustomEntry），其余与默认剧本一致
+//   ask:             模型发起结构化提问（zu.ask 公告经 entry_appended 推卡），
+//                    停车等 _zu/ask/answer，落定后写 zu.ask.answer 收据再收尾
 //   fail:            以 stopReason "error" 结束并带 errorMessage
 //   long:            持续流出约 20 秒，用来测中止
 //   bulk:            一轮里落 45 对 user/assistant 消息（无流式延迟），填充长转录
@@ -352,6 +354,55 @@ export const CUSTOM_ENTRY_DATA = {
   ],
 };
 
+/**
+ * ask: 剧本——模型发起结构化提问，工具停车等页面作答。形状照真实
+ * ask_user_question（pi-harness/src/extensions/ask.ts）：1–4 题、每题 1–4 个
+ * 选项；公告以 `zu.ask` 自定义条目经 entry_appended 推到页面（Q35），答案
+ * 从 `_zu/ask/answer` 回来，落定后写 `zu.ask.answer` 收据退休卡片。
+ */
+export const ASK_TOOL_CALL_ID = "toolcall-scripted-ask-1";
+export const ASK_QUESTIONS = [
+  {
+    question: "用哪个数据库？",
+    header: "数据库",
+    multiSelect: false,
+    options: [
+      { label: "SQLite", description: "零运维，适合本地会话" },
+      { label: "Postgres", description: "更强，需要服务端", recommendedReason: "并发写入更稳" },
+    ],
+  },
+  {
+    question: "要不要加缓存？",
+    header: "缓存",
+    multiSelect: true,
+    options: [
+      { label: "Redis", description: "外部缓存，多实例共享" },
+      { label: "不加", description: "先保持简单" },
+    ],
+  },
+];
+export const ASK_CANCELLED_TEXT = "The user dismissed the question. Continue without an answer.";
+export const ASK_ACK_TEXT = "The user has not answered yet. Continue without it; the answer will arrive as its own message.";
+export const ASK_CLOSING_TEXT = "已收到你的选择，这是提问剧本的收尾文本。";
+
+/** 收据里保留的答案（selftest 据此断言后端真的收到了 accept 与答案） */
+function askEnvelopeText(questions, answers) {
+  const lines = questions.map((q, i) => {
+    const answer = answers[i];
+    if (!answer) return `- ${q.question}: (no answer)`;
+    if (answer.kind === "option") {
+      if (answer.labels.length === 0) return `- ${q.question}: ${answer.text?.trim() ? answer.text : "(no answer)"}`;
+      const picked = answer.labels.join(", ");
+      return `- ${q.question}: ${answer.text?.trim() ? `${picked} — additionally: ${answer.text}` : picked}`;
+    }
+    if (answer.kind === "custom") return `- ${q.question}: ${answer.text}`;
+    const notes = String(answer.notes ?? "").trim();
+    const leaning = answer.labels && answer.labels.length > 0 ? ` Leaning toward: ${answer.labels.join(", ")}.` : "";
+    return `- ${q.question}: wants to discuss${notes ? `: ${notes}` : ""}.${leaning} Do not guess; ask again in a later round.`;
+  });
+  return `User has answered your questions:\n${lines.join("\n")}\nYou can now continue with the user's answers in mind.`;
+}
+
 /** fail 剧本 */
 const FAIL_TEXT = "这次回复将以错误结束。";
 const FAIL_ERROR_MESSAGE = "模拟的模型错误（fail 剧本）";
@@ -586,6 +637,8 @@ class ScriptedSession {
     this.pendingUI = new Map();
     /** 界面应答的结算器：uiId → resolve */
     this.uiResolvers = new Map();
+    /** 停车的结构化提问：toolCallId → { toolCallId, args, resolve } */
+    this.asks = new Map();
     // 在途一轮的事件行缓存（对照 runtime.ts 的 turnLines）：窗口从最近的
     // agent_start 起、到 agent_settled 止；超限后置 turnCapped，放弃缓存不再重放
     this.turnLines = [];
@@ -767,12 +820,56 @@ class ScriptedSession {
     resolve(response);
   }
 
-  /** 会话释放：未决的界面请求按取消结算，run 的步骤检查 closed 后自停 */
+  /** 会话释放：未决的界面请求与停车提问按取消结算，run 的步骤检查 closed 后自停 */
   dispose() {
     this.closed = true;
     for (const resolve of this.uiResolvers.values()) resolve({ type: "extension_ui_response", cancelled: true });
     this.uiResolvers.clear();
     this.pendingUI.clear();
+    for (const ask of this.asks.values()) ask.resolve({ action: "cancel" });
+    this.asks.clear();
+  }
+
+  // ── 结构化提问（ask_user_question） ───────────────────────────────
+
+  /**
+   * 停车：先落 `zu.ask` 公告条目（entry_appended 推给页面），再登记等待。
+   * 与真实信箱一致——公告条目就是页面挂卡的唯一推送通道（Q35）。
+   */
+  parkAsk(toolCallId, questions) {
+    return new Promise((resolve) => {
+      const args = { questions };
+      this.asks.set(toolCallId, { toolCallId, args, resolve });
+      this.appendCustomEntry("zu.ask", { toolCallId, args });
+    });
+  }
+
+  /** `_zu/ask/pending` 的信箱扫描：只列还没落定的停车提问 */
+  pendingAskRecords() {
+    return [...this.asks.values()].map(({ toolCallId, args }) => ({ toolCallId, args }));
+  }
+
+  /** 收据是否已写（重复投递的幂等凭据） */
+  hasAskReceipt(toolCallId) {
+    return this.entries.some(
+      (entry) => entry.type === "custom" && entry.customType === "zu.ask.answer" && entry.data?.toolCallId === toolCallId,
+    );
+  }
+
+  /**
+   * `_zu/ask/answer`：有活等待者就结算并写收据（live）；已有收据回 late；
+   * 其余 none。与 AnswerRegistry 同一判定顺序，supersede 哨兵不交给模型。
+   */
+  answerAsk(toolCallId, response) {
+    const pending = this.asks.get(toolCallId);
+    if (pending) {
+      this.asks.delete(toolCallId);
+      this.appendCustomEntry("zu.ask.answer", { toolCallId, response });
+      pending.resolve(response);
+      return "live";
+    }
+    if (this.hasAskReceipt(toolCallId)) return "late";
+    return "none";
   }
 
   // ── 队列 ─────────────────────────────────────────────────────────
@@ -890,6 +987,8 @@ async function runTurn(session, text, runMessages, images = []) {
       return await dialogBody(session, opts, "input");
     case "custom":
       return await customBody(session, opts);
+    case "ask":
+      return await askBody(session, opts);
     case "tools":
     case "bash-fail":
     case "bash-truncated":
@@ -1016,6 +1115,72 @@ async function thinkingBody(session, opts) {
 async function customBody(session, opts) {
   session.appendCustomEntry(CUSTOM_ENTRY_CUSTOMTYPE, CUSTOM_ENTRY_DATA);
   return await textBody(session, opts, { text: DEFAULT_REPLY_TEXT });
+}
+
+/**
+ * ask: 正文：助手发起 ask_user_question 工具调用 → 公告停车等页面作答 →
+ * 收到答案后回工具结果与收据 → 第二轮收尾文本。中止/取消也以一条合法
+ * toolResult 收束，绝不让页面或后端卡在等待里。
+ */
+async function askBody(session, opts) {
+  const { runMessages, model, stopRequested, markAborted } = opts;
+  const toolCall = {
+    type: "toolCall",
+    id: ASK_TOOL_CALL_ID,
+    name: "ask_user_question",
+    arguments: { questions: ASK_QUESTIONS },
+  };
+
+  // ── turn 1：工具调用 → 公告 → 等答案 ──
+  session.outEvent({ type: "message_start", message: pendingAssistant(model) });
+  session.outUpdate({ type: "toolcall_start", contentIndex: 0, id: toolCall.id, toolName: toolCall.name });
+  session.outUpdate({ type: "toolcall_end", contentIndex: 0, toolCall });
+  const callMessage = assistantMessage(model, [toolCall], "toolUse");
+  session.outEvent({ type: "message_end", message: callMessage });
+  session.appendMessageEntry(callMessage);
+  runMessages.push(callMessage);
+
+  session.outEvent({
+    type: "tool_execution_start",
+    toolCallId: toolCall.id,
+    toolName: toolCall.name,
+    args: { questions: ASK_QUESTIONS },
+  });
+  const response = await session.parkAsk(toolCall.id, ASK_QUESTIONS);
+  if (stopRequested()) markAborted();
+
+  const accepted = response?.action === "accept" && Array.isArray(response.answers);
+  const superseded = response?.action === "supersede";
+  const resultText = accepted
+    ? askEnvelopeText(ASK_QUESTIONS, response.answers)
+    : superseded
+      ? ASK_ACK_TEXT
+      : ASK_CANCELLED_TEXT;
+  const details = accepted ? { kind: "answers", answers: response.answers } : superseded ? { kind: "ack" } : { kind: "cancelled" };
+
+  session.outEvent({
+    type: "tool_execution_end",
+    toolCallId: toolCall.id,
+    toolName: toolCall.name,
+    result: { content: [{ type: "text", text: resultText }], details },
+    isError: false,
+    durationMs: 1,
+  });
+  const resultMessage = toolResultMessage(toolCall.id, toolCall.name, [{ type: "text", text: resultText }], details, false, 1);
+  session.outEvent({ type: "message_start", message: resultMessage });
+  session.outEvent({ type: "message_end", message: resultMessage });
+  session.appendMessageEntry(resultMessage);
+  runMessages.push(resultMessage);
+  session.outEvent({ type: "turn_end", message: callMessage, toolResults: [resultMessage] });
+
+  // 中止或用户打字取代：没有第二轮，run 收束
+  if (stopRequested() || superseded) return { aborted: superseded || session.abortRequested };
+
+  // ── turn 2：收尾文本 ──
+  session.outEvent({ type: "turn_start" });
+  const closing = await streamAssistantText(session, opts, chunkText(accepted ? ASK_CLOSING_TEXT : CANCEL_TEXT));
+  session.outEvent({ type: "turn_end", message: closing, toolResults: [] });
+  return { aborted: closing.stopReason === "aborted" };
 }
 
 /** mermaid 剧本的回复：围栏里的 themeCSS 指令带一个信标地址——图渲染时
@@ -1245,6 +1410,7 @@ export function scriptFor(message) {
   if (message.startsWith("confirm:")) return { kind: "confirm" };
   if (message.startsWith("input:")) return { kind: "input" };
   if (message.startsWith("custom:")) return { kind: "custom" };
+  if (message.startsWith("ask:")) return { kind: "ask" };
   if (message.startsWith("fail:")) return { kind: "fail" };
   if (message.startsWith("long:")) return { kind: "long" };
   if (message.startsWith("bulk:")) return { kind: "bulk" };
@@ -1269,6 +1435,8 @@ const IMPLEMENTED = new Set([
   "follow_up",
   "abort",
   "clear_queue",
+  "_zu/ask/pending",
+  "_zu/ask/answer",
 ]);
 
 function dispatchLetter(session, letter) {
@@ -1398,6 +1566,21 @@ async function handleCommand(session, command, commandId, type) {
       }
       case "clear_queue": {
         session.outPayload(successResponse(commandId, type, session.clearQueues()));
+        return;
+      }
+      // ── 扩展层 `_zu/*`（协议 §4.3）──
+      case "_zu/ask/pending": {
+        session.outPayload(successResponse(commandId, type, { asks: session.pendingAskRecords() }));
+        return;
+      }
+      case "_zu/ask/answer": {
+        const toolCallId = typeof command.toolCallId === "string" ? command.toolCallId : "";
+        if (!toolCallId) {
+          session.outPayload(errorResponse(commandId, type, "toolCallId is required"));
+          return;
+        }
+        const delivered = session.answerAsk(toolCallId, command.response);
+        session.outPayload(successResponse(commandId, type, { delivered }));
         return;
       }
       default: {

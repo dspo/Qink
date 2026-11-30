@@ -2417,6 +2417,84 @@ int run(QQmlApplicationEngine *engine)
                                    << "closed =" << lightboxClosed << "focus =" << focusReturned;
             check(imageUxOk, "SCRIPTED：表格多表示不拦成图片；转录区 drop 进附件条；看图面滚轮缩放与点空白关闭、焦点归还");
 
+            // SC15. 结构化提问（ask_user_question）：脚本后端发 zu.ask 公告
+            // 条目（entry_appended）→ 页面挂卡 → 真实点击选项、翻页、Submit →
+            // 脚本后端收到 accept 与逐题答案并写收据 → 收据条目退休卡片。
+            const int beforeAsk = sLines.size();
+            sSend(QStringLiteral("{\"id\":\"s15\",\"type\":\"prompt\",\"message\":\"ask:提问\"}"));
+            const bool askCardShown = waitUntil([&] {
+                return pageEval(QStringLiteral(
+                    "!!document.querySelector('[data-testid=ask-card]') ? 'true' : 'false'"))
+                    == QLatin1String("true");
+            }, 15000);
+            const QString askProgress = pageEval(QStringLiteral(
+                "(() => { const el = document.querySelector('[data-testid=ask-progress]');"
+                " return el ? el.textContent : 'missing'; })()"));
+            const bool askProgressOk = askProgress.contains(QLatin1Char('1')) && askProgress.contains(QLatin1Char('2'));
+            const bool clickedAskDb = clickTestID(QStringLiteral("ask-option-0"));
+            const bool clickedAskNext = clickTestID(QStringLiteral("ask-next"));
+            const bool clickedAskCache = clickTestID(QStringLiteral("ask-option-1"));
+            const bool clickedAskSubmit = clickTestID(QStringLiteral("ask-submit"));
+            // 脚本后端对 _zu/ask/answer 的应答：delivered "live" 证明命令真的到了
+            const bool askAnswered = waitPaper([](const QJsonObject &o) {
+                return o.value("type").toString() == QLatin1String("response")
+                    && o.value("command").toString() == QLatin1String("_zu/ask/answer")
+                    && o.value("success").toBool()
+                    && o.value("data").toObject().value("delivered").toString() == QLatin1String("live");
+            }, 10000);
+            // 收据条目里保留着 accept 与逐题答案（后端收到的就是这些）
+            QString askReceiptDiag;
+            const bool askReceiptOk = waitPaper([&](const QJsonObject &o) {
+                if (o.value("type").toString() != QLatin1String("entry_appended"))
+                    return false;
+                const QJsonObject entry = o.value("entry").toObject();
+                if (entry.value("customType").toString() != QLatin1String("zu.ask.answer"))
+                    return false;
+                const QJsonObject data = entry.value("data").toObject();
+                askReceiptDiag = QString::fromUtf8(QJsonDocument(data).toJson(QJsonDocument::Compact));
+                if (data.value("toolCallId").toString() != QLatin1String("toolcall-scripted-ask-1"))
+                    return false;
+                const QJsonObject response = data.value("response").toObject();
+                if (response.value("action").toString() != QLatin1String("accept"))
+                    return false;
+                const QJsonArray answers = response.value("answers").toArray();
+                if (answers.size() != 2)
+                    return false;
+                const QJsonArray first = answers.at(0).toObject().value("labels").toArray();
+                const QJsonArray second = answers.at(1).toObject().value("labels").toArray();
+                askReceiptDiag += QStringLiteral(" [n=%1 f=%2/%3 s=%4/%5]")
+                                      .arg(answers.size())
+                                      .arg(first.size())
+                                      .arg(first.at(0).toString())
+                                      .arg(second.size())
+                                      .arg(second.at(0).toString());
+                return first.size() == 1 && first.at(0).toString() == QLatin1String("SQLite")
+                    && second.size() == 1 && second.at(0).toString() == QString::fromUtf8("不加");
+            }, 10000);
+            const bool askRetired = waitUntil([&] {
+                return pageEval(QStringLiteral(
+                    "!document.querySelector('[data-testid=ask-card]') ? 'true' : 'false'"))
+                    == QLatin1String("true");
+            }, 8000);
+            const bool askSettled = waitUntil([&] {
+                for (int i = beforeAsk; i < sLines.size(); i++) {
+                    const QJsonObject o = QJsonDocument::fromJson(sLines.at(i).toUtf8()).object();
+                    if (o.value("type").toString() == QLatin1String("agent_settled"))
+                        return true;
+                }
+                return false;
+            }, 15000);
+            const bool askOk = askCardShown && askProgressOk && clickedAskDb && clickedAskNext
+                && clickedAskCache && clickedAskSubmit && askAnswered && askReceiptOk && askRetired && askSettled;
+            if (!askOk)
+                qDebug().noquote() << "    [SC15 诊断] card =" << askCardShown << "progress =" << askProgress
+                                   << "clicks =" << clickedAskDb << clickedAskNext << clickedAskCache << clickedAskSubmit
+                                   << "answered =" << askAnswered << "receipt =" << askReceiptOk
+                                   << "receiptData =" << askReceiptDiag
+                                   << "retired =" << askRetired << "settled =" << askSettled
+                                   << "body =" << pageEval(QStringLiteral("document.body.innerText.slice(0, 300)"));
+            check(askOk, "SCRIPTED：ask 卡片出现、真实选题并提交，后端收到 accept 与答案，收据退休卡片");
+
             // SC10. 全程页面 JS 控制台无错误：计数跨 attach 累计（P 组的实例、
             // SC5 切回重建的实例都在内），断言的是累计量
             const int sJsErrors = selfTest->property("jsErrorCount").toInt();

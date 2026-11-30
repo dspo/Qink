@@ -4,6 +4,8 @@ import { describe, test, expect, afterEach } from "bun:test";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import {
+  ASK_QUESTIONS,
+  ASK_TOOL_CALL_ID,
   BULK_PAIRS,
   MERMAID_REPLY_TEXT,
   BASH_COMMAND,
@@ -1117,6 +1119,53 @@ describe("scripted-pi-harness", () => {
     expect(entries[1].parentId).toBe(entries[0].id);
     expect(entries[2].parentId).toBe(entries[1].id);
     expect(reply.payload.data.leafId).toBe(entries[2].id);
+    await harness.close();
+  });
+
+  test("ask: 剧本：公告挂卡、pending 列出待答、answer 落定并写收据", async () => {
+    const harness = startHarness();
+    await openSession(harness, "s1");
+    harness.letter("s1", { id: "1", type: "prompt", message: "ask:提问" });
+    await harness.nextResponse("1");
+
+    const announce = await harness.next(
+      (f) => f.payload.type === "entry_appended" && f.payload.entry.customType === "zu.ask",
+      "zu.ask 公告",
+    );
+    expect(announce.payload.entry.data).toEqual({ toolCallId: ASK_TOOL_CALL_ID, args: { questions: ASK_QUESTIONS } });
+
+    // 信箱扫描：停车期间列出同一条；工具执行还没结束
+    harness.letter("s1", { id: "2", type: "_zu/ask/pending" });
+    expect((await harness.nextResponse("2")).payload.data).toEqual({
+      asks: [{ toolCallId: ASK_TOOL_CALL_ID, args: { questions: ASK_QUESTIONS } }],
+    });
+    expect(harness.frameAll((f) => f.payload.type === "tool_execution_end").length).toBe(0);
+
+    const response = {
+      action: "accept",
+      answers: [
+        { kind: "option", labels: ["SQLite"] },
+        { kind: "option", labels: ["Redis", "不加"] },
+      ],
+    };
+    harness.letter("s1", { id: "3", type: "_zu/ask/answer", toolCallId: ASK_TOOL_CALL_ID, response });
+    // 收据先于应答：入口先 appendCustomEntry 再回 _zu/ask/answer
+    const receipt = await harness.next(
+      (f) => f.payload.type === "entry_appended" && f.payload.entry.customType === "zu.ask.answer",
+      "zu.ask.answer 收据",
+    );
+    expect(receipt.payload.entry.data).toEqual({ toolCallId: ASK_TOOL_CALL_ID, response });
+    expect((await harness.nextResponse("3")).payload.data).toEqual({ delivered: "live" });
+
+    await harness.next((f) => f.payload.type === "agent_settled", "agent_settled");
+    const end = harness.frames.find((f) => f.payload.type === "tool_execution_end" && f.payload.toolCallId === ASK_TOOL_CALL_ID);
+    expect(end).toBeDefined();
+    expect(String(end.payload.result.content[0].text)).toContain("SQLite");
+    expect(end.payload.result.details).toEqual({ kind: "answers", answers: response.answers });
+
+    // 落定后再扫：空表
+    harness.letter("s1", { id: "4", type: "_zu/ask/pending" });
+    expect((await harness.nextResponse("4")).payload.data).toEqual({ asks: [] });
     await harness.close();
   });
 
