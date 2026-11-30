@@ -924,7 +924,66 @@ int run(QQmlApplicationEngine *engine)
               "evict：body 销毁（句柄/契约同终点）");
         check(waitUntil([&] { return processGone(evictPid); }, 8000),
               "evict：捷径 terminate(2000) 优雅释放（无残留进程）");
-        Q_UNUSED(cid3)
+        // 收尾：把逐出后的 cid3 归档收走。逐出只摘 openSheetsModel 与句柄，
+        // 布局树仍挂着 evictId 描述符——若不收走，TS8 末页签自动归档的「切到
+        // 下一个」会落在 cid3 上，ensureSheet 把已逐出的终端 sheet 复活成新
+        // 会话（回场语义，session kind 有持久身份属正常；terminal 复活是新
+        // 话题，归 ShellStore 所有）。归档 drain 对已销毁句柄按兜底 immediate
+        // 即刻落定，不触任何进程
+        call(selfTest, "archiveContainer", cid3, {}, 1);
+        check(waitUntil([&] { return call(selfTest, "isArchived", cid3, {}, 1).toBool(); },
+                        8000),
+              "evict 收尾：逐出后的容器归档（布局树不再挂着已逐出 sheet）");
+
+        // TS8. 自然退出关页签（TerminalSheet onExited，#4）：脚本自行 exit 7
+        //（非零退出码——任何退出码都关），不经 terminate、drain 不在场（相态
+        // idle）→ body 自动走 closeSheetById 产品路径 → drain 闭环（此刻
+        // sessionExited 已 true，proceed 一到即 done）→ 摘页签 + 末页签自动
+        // 归档 + 子进程消亡。drain 在场的退出（TS5 close、TS6 forceHook）不
+        // 重复 close：相态非 idle 时 onExited 只走 finishRelease
+        const QString exitShellPath = QDir::tempPath()
+            + QStringLiteral("/steer-selftest-exit-shell-%1.sh")
+                  .arg(QCoreApplication::applicationPid());
+        {
+            QFile exitShell(exitShellPath);
+            if (exitShell.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+                exitShell.write("#!/bin/sh\n"
+                                "printf 'bye\\n'\n"
+                                "exit 7\n");
+                exitShell.setPermissions(QFile::ReadOwner | QFile::WriteOwner
+                                         | QFile::ExeOwner | QFile::ExeGroup
+                                         | QFile::ExeOther);
+            }
+        }
+        const QString cid4 = call(selfTest, "setupTerminalContainer").toString();
+        const QString exitId = call(selfTest, "setupTerminal", exitShellPath, {}, 1).toString();
+        QPointer<QQuickItem> exitBody;
+        const bool exitFixtureReady = waitUntil([&] {
+            exitBody = bodyOf(exitId);
+            return exitBody != nullptr;
+        })
+            && waitUntil([&] { return exitBody && exitBody->property("sessionStarted").toBool(); },
+                         10000);
+        check(exitFixtureReady, "自然退出夹具：终端起跑");
+        const qint64 exitPid = exitBody ? exitBody->property("sessionPid").toLongLong() : -1;
+        check(waitUntil([&] {
+                  // body 先亡也算过：页签摘除只能由 onExited → closeSheetById
+                  // 触达，sessionExited 必先于摘除置位（closeSheetById 走 drain，
+                  // 摘除发生在 done 之后）
+                  return !exitBody || exitBody->property("sessionExited").toBool();
+              }, 10000),
+              "自然退出：脚本自行 exit（不经 terminate，onExited 上报）");
+        check(waitUntil([&] { return !call(selfTest, "hasOpenSheet", exitId, {}, 1).toBool(); },
+                        10000),
+              "自然退出：页签自动摘除（非零退出码 7 同样关，closeSheetById 路径）");
+        check(!exitBody || exitBody->property("exitCode").toInt() == 7,
+              "自然退出：退出码 7 原样上报（body 存续窗口内可见）");
+        check(waitUntil([&] { return call(selfTest, "isArchived", cid4, {}, 1).toBool(); },
+                        8000),
+              "自然退出：末页签关闭触发自动归档");
+        check(waitUntil([&] { return processGone(exitPid); }, 8000),
+              "自然退出：子进程消亡（资源回收，无残留）");
+        QFile::remove(exitShellPath);
 
         QDir(qEnvironmentVariable("STEER_STATE_ROOT")).removeRecursively();
         qDebug().noquote() << (s_failures == 0 ? "SELFTEST OK" : "SELFTEST FAILED");

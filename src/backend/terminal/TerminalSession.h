@@ -26,6 +26,8 @@ extern "C" {
 #include <ghostty/vt/paste.h>
 #include <ghostty/vt/point.h>
 #include <ghostty/vt/selection.h>
+// 颜色解析/默认调色板（同样自带 extern "C" 包裹；Paper 默认主题的铸入面）
+#include <ghostty/vt/color.h>
 }
 
 #include <ghostty/vt/render.h>
@@ -236,6 +238,15 @@ private:
     void installSelection(const GhosttySelection &selection);
     // 选区手势句柄惰性创建（press 首次触达才分配，纯查看不付构造成本）
     void ensureSelectionGesture();
+    // Paper 默认主题（#8）：铸 vt 后立即经 OPT_COLOR_FOREGROUND/BACKGROUND/
+    // PALETTE 设配色（16 色 ANSI 调色板 + 近黑前景 + 暖纸白背景；256 色高位
+    // 保持 vt 内建默认）。先于 Pty 起跑调用，任何早期输出都按 Paper 渲染；
+    // 渲染层读 render-state DATA_COLOR_* 自动画 Paper，零渲染改动
+    void applyPaperColors();
+    // 选中即拷贝（#1，默认开无开关）：拖拽/双击/三击形成选区后自动写系统
+    // 剪贴板。无选区或无 GUI 应用（headless 测试进程）时静默跳过；Cmd+C
+    // 原有路径（TerminalItem 键盘快捷路径）保留共存
+    void copySelectionIfAny();
 
     // Pty.start 的就绪侧：基底（应用继承环境 ⊕ 探针结果）→ locale 兜底 →
     // 登录态 argv（args 为空时，§4.7）→ Pty.start（TERM/COLORTERM 仍由 Pty

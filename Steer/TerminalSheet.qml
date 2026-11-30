@@ -8,7 +8,9 @@ import QtQuick
 //     空值维持上一值，docs/sheet-handle-protocol.md §4）。
 //   - 终止契约（graceful，v1 不查前台作业不问用户，§7.3）：requested 一律
 //     needsTime；proceed → item.terminate(graceMs)，exited 即 done；aborted
-//     原样复位；forceHook = terminate(0) 宽限到点强释兜底。
+//     原样复位；forceHook = terminate(0) 宽限到点强释兜底。自然退出（用户
+//     敲 exit，#4）页签同样回收：exited 时相态 idle → closeSheetById 走
+//     产品关闭路径，任何退出码都关。
 //   - 常驻：切容器/切页签不销毁——session 继续跑；shown=false 时 frame 不可
 //     见，QQuickRhiItem 零渲染开销（§7.4），body 自身不随隐藏卸载。
 //   - software 渲染后备（§6.3）：QQuickRhiItem 在 QT_QUICK_BACKEND=software
@@ -63,8 +65,15 @@ Item {
         onExited: function(code) {
             root.sessionExited = true
             root.exitCode = code
-            // proceed 之后的退出即后事办完；自然退出（用户敲 exit）时相态是
-            // idle，finishRelease 幂等跳过——契约只在 drain 里发言
+            // 自然退出（用户敲 exit / 子进程自行消亡，#4 任何退出码）：相态
+            // idle = 没有终止编排在场，body 自己走产品关闭路径——closeSheetById
+            // → drain（requested → needsTime → proceed；此刻 sessionExited 已
+            // true，proceed 一到即 finishRelease 发 done）→ 摘页签 + 末页签
+            // 自动归档，子进程资源随之回收。drain 在场（declaring/releasing/
+            // released）的退出不重复 close：在场的 close/archive 本就会收敛，
+            // finishRelease 幂等收尾；退出码不进裁决，非零退出同样关页签
+            if (root.lifecyclePhase === "idle")
+                ShellStore.closeSheetById(root.sheetId)
             root.finishRelease()
         }
         // 标题上报（属性上报协议）：OSC 0/2 → handle.title；空值维持上一值

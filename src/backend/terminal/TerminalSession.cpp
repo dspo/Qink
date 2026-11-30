@@ -13,6 +13,8 @@
 
 #include <QDebug>
 #include <QFileInfo>
+#include <QGuiApplication>
+#include <QClipboard>
 #include <QProcessEnvironment>
 
 namespace {
@@ -26,6 +28,27 @@ constexpr int kFeedRoundChunks = 16;
 // 文档：默认 10,000 字节向上取整到一页），桌面终端给 64 MiB——按压缩页后的
 // resident 字节计，量级与主流终端相当
 constexpr size_t kScrollbackMaxBytes = size_t(64) * 1024 * 1024;
+
+// ---- Paper 默认主题（#8）：唯一主题、无配置入口 ----
+// 色值是本仓库的主题事实数据：取自 Otty Paper 主题的 RGB 取值（clean-room
+// 协作——只采集色值事实与观感目标，不参考、不移植任何主题实现代码）。
+// 前景近黑、背景暖纸白；16 色 ANSI 调色板按同族低饱和度重调。256 色高位
+// （16–255）保持 vt 内建默认（标准 xterm 扩展色，见 applyPaperColors）；
+// 光标色不单独设（缺省即跟前景）。经 vt 选项铸入，渲染层读 render-state
+// DATA_COLOR_* 自动画 Paper，零渲染改动
+constexpr char kPaperForegroundHex[] = "#1A1A1A";
+constexpr char kPaperBackgroundHex[] = "#FCFBF9";
+struct PaperPaletteEntry
+{
+    int index;
+    const char *hex;
+};
+constexpr PaperPaletteEntry kPaperPalette[16] = {
+    {0, "#1A1A1A"},  {1, "#A33A3A"},  {2, "#2B5A38"},  {3, "#A85A20"},
+    {4, "#4A7A8A"},  {5, "#4A3A6A"},  {6, "#3A7A6A"},  {7, "#474646"},
+    {8, "#8C8A80"},  {9, "#C36A6A"},  {10, "#6B9A78"}, {11, "#C88A50"},
+    {12, "#7A9AAA"}, {13, "#8A7A9A"}, {14, "#6ABAAA"}, {15, "#2F2E2E"},
+};
 
 } // namespace
 
@@ -130,6 +153,10 @@ void TerminalSession::start(const QString &shellPath, const QString &cwd,
         GHOSTTY_TERMINAL_OPT_RESIZE_PULL_SCROLLBACK, &pullScrollback);
 #endif
 
+    // Paper 默认主题（#8）：铸 vt 后立即设 fg/bg/16 色 palette，先于 Pty 起
+    // 跑——任何早期输出都按 Paper 渲染
+    applyPaperColors();
+
     // 回调接线：USERDATA 先设（后续回调都经它路由回实例），WRITE_PTY 承担
     // DA/光标报告等终端应答回写；TITLE/PWD_CHANGED 对应 OSC 0/2、OSC 7
     ghostty_terminal_set(m_terminal, GHOSTTY_TERMINAL_OPT_USERDATA, this);
@@ -204,6 +231,36 @@ void TerminalSession::launchShell(const QMap<QString, QString> &base,
     }
 #endif
     m_pty->start(shellPath, cwd, env, m_cols, m_rows, spawnArgs);
+}
+
+// Paper 默认主题铸入（#8）。palette 是整体替换的（OPT_COLOR_PALETTE 契约：
+// 256 项整组设入、NULL 才回内建默认），「只设 0–15、高位保持 vt 默认」因此
+// 先取 ghostty_color_palette_default（头文件文档：写的正是内建默认调色板
+// ——base16 默认 + xterm 6×6×6 cube + 灰阶），再覆写 0–15 为 Paper 色。
+// 光标色不设 OPT_COLOR_CURSOR：缺省即跟前景（#1A1A1A），render-state 的
+// COLOR_CURSOR 因此保持无显式值
+void TerminalSession::applyPaperColors()
+{
+    if (!m_terminal)
+        return;
+    auto parseColor = [](const char *hex, GhosttyColorRgb *out) {
+        return ghostty_color_parse(hex, qstrlen(hex), out) == GHOSTTY_SUCCESS;
+    };
+    GhosttyColorRgb fg = {};
+    if (parseColor(kPaperForegroundHex, &fg))
+        ghostty_terminal_set(m_terminal, GHOSTTY_TERMINAL_OPT_COLOR_FOREGROUND, &fg);
+    GhosttyColorRgb bg = {};
+    if (parseColor(kPaperBackgroundHex, &bg))
+        ghostty_terminal_set(m_terminal, GHOSTTY_TERMINAL_OPT_COLOR_BACKGROUND, &bg);
+
+    GhosttyColorRgb palette[256];
+    ghostty_color_palette_default(palette);
+    for (const PaperPaletteEntry &entry : kPaperPalette) {
+        GhosttyColorRgb rgb = {};
+        if (parseColor(entry.hex, &rgb))
+            palette[entry.index] = rgb;
+    }
+    ghostty_terminal_set(m_terminal, GHOSTTY_TERMINAL_OPT_COLOR_PALETTE, palette);
 }
 
 void TerminalSession::setCellPixelSize(int widthPx, int heightPx)
@@ -507,6 +564,9 @@ void TerminalSession::selectionRelease(int col, int row)
         GHOSTTY_SELECTION_GESTURE_EVENT_OPT_REF, &ref);
     ghostty_selection_gesture_event(m_selectionGesture, m_terminal,
                                     m_gestureReleaseEvent, nullptr);
+    // 选中即拷贝（#1）：选区在 drag 期间已形成，release 后 hasSelection
+    // 反映拖拽结果——拖拽结束即拷，不必再按 Cmd+C
+    copySelectionIfAny();
 }
 
 bool TerminalSession::hasSelection() const
@@ -563,6 +623,20 @@ void TerminalSession::clearSelection()
     updateRenderState();
 }
 
+// 选中即拷贝（#1）的共用收尾：有非空选区才写剪贴板（文本按 formatter 的
+// unwrap+trim 形态，与 Cmd+C 复制的内容一致）。无 GUI 应用（headless 测试
+// 进程）没有剪贴板可写，跳过——不给纯 QCoreApplication 测试埋雷
+void TerminalSession::copySelectionIfAny()
+{
+    if (!qobject_cast<QGuiApplication *>(QCoreApplication::instance()))
+        return;
+    if (!hasSelection())
+        return;
+    const QString text = selectionText();
+    if (!text.isEmpty())
+        QGuiApplication::clipboard()->setText(text);
+}
+
 void TerminalSession::selectWordAt(int col, int row)
 {
     if (!m_terminal)
@@ -572,8 +646,10 @@ void TerminalSession::selectWordAt(int col, int row)
     options.ref = makeGridRef(col, row);
     GhosttySelection selection = {};
     if (ghostty_terminal_select_word(m_terminal, &options, &selection)
-            == GHOSTTY_SUCCESS)
+            == GHOSTTY_SUCCESS) {
         installSelection(selection);
+        copySelectionIfAny(); // 选中即拷贝（#1）：双击选词落定即拷
+    }
 }
 
 void TerminalSession::selectLineAt(int col, int row)
@@ -585,8 +661,10 @@ void TerminalSession::selectLineAt(int col, int row)
     options.ref = makeGridRef(col, row);
     GhosttySelection selection = {};
     if (ghostty_terminal_select_line(m_terminal, &options, &selection)
-            == GHOSTTY_SUCCESS)
+            == GHOSTTY_SUCCESS) {
         installSelection(selection);
+        copySelectionIfAny(); // 选中即拷贝（#1）：三击选行落定即拷
+    }
 }
 
 void TerminalSession::selectAll()

@@ -336,6 +336,9 @@ qt_add_executable(session_test
 target_include_directories(session_test PRIVATE src/backend)
 target_link_libraries(session_test PRIVATE
     Qt6::Core
+    # TerminalSession 的选中即拷贝钩子经 QGuiApplication/QClipboard 写剪贴板
+    # （体验批 B #1）——头文件依赖 QtGui
+    Qt6::Gui
     # QML_ELEMENT 注解需要 QtQml 头（同 pty_test）
     Qt6::Qml
     # vt 仿真（TerminalSession 的接线对象）
@@ -361,12 +364,44 @@ qt_add_executable(env_test
 target_include_directories(env_test PRIVATE src/backend)
 target_link_libraries(env_test PRIVATE
     Qt6::Core
+    # TerminalSession 的选中即拷贝钩子经 QGuiApplication/QClipboard 写剪贴板
+    # （体验批 B #1）——头文件依赖 QtGui（同 session_test）
+    Qt6::Gui
     # QML_ELEMENT 注解需要 QtQml 头（同 pty_test/session_test）
     Qt6::Qml
     # vt 仿真（TerminalSession 的接线对象）
     ghostty-vt::ghostty-vt
 )
 set_target_properties(env_test PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+)
+
+# ---- experience_test：终端体验批 B headless 回归（Paper 默认主题 #8 + 选中
+# 即拷贝 #1）----
+# QGuiApplication + offscreen（绝不打开窗口；#1 的剪贴板断言需要 QClipboard，
+# 纯 QCoreApplication 没有平台剪贴板）。与 Steer/session_test 共用同一份
+# TerminalSession/Pty 源码 + vendored 静态库。验证命令：
+# cmake --build build && ./build/experience_test（逐条 PASS/FAIL，退出码非 0
+# 即失败）
+qt_add_executable(experience_test
+    src/backend/terminal/experience_test.cpp
+    src/backend/LoginShellEnv.cpp
+    src/backend/terminal/TerminalSession.cpp
+    src/backend/terminal/Pty.cpp
+    src/backend/terminal/PtyPosix.cpp
+    src/backend/terminal/PtyConPty.cpp
+)
+target_include_directories(experience_test PRIVATE src/backend)
+target_link_libraries(experience_test PRIVATE
+    # QGuiApplication/QClipboard（offscreen 平台的进程内剪贴板）
+    Qt6::Gui
+    Qt6::Core
+    # QML_ELEMENT 注解需要 QtQml 头（同 pty_test/session_test）
+    Qt6::Qml
+    # vt 仿真（TerminalSession 的接线对象）
+    ghostty-vt::ghostty-vt
+)
+set_target_properties(experience_test PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
 )
 

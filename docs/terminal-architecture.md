@@ -195,6 +195,7 @@ ResumeThread(pi.hThread)
 | 输出字节 → 状态 | `ghostty_terminal_vt_write` |
 | 尺寸 | `ghostty_terminal_resize` |
 | 帧快照 | `ghostty_render_state_update / get`（dirty 三态、row identity、overscan、光标、调色板） |
+| 配色（Paper 默认主题） | `ghostty_terminal_set OPT_COLOR_FOREGROUND/BACKGROUND/PALETTE` + `ghostty_color_parse` / `ghostty_color_palette_default`（铸 vt 后即设，渲染层读 render-state 自动生效） |
 | 键盘/鼠标编码 | `ghostty_key_encoder_* / ghostty_mouse_encoder_*`（`set_from_terminal` 跟随终端模式） |
 | 滚回滚动 | `ghostty_terminal_scroll_viewport` |
 | 选区 | `ghostty_terminal_select_word / line / all`、`ghostty_selection_gesture_*` |
@@ -277,6 +278,7 @@ body 选择链加一路：`hosting === "qml" && handle.kind === "terminal"` → 
 | close / archive / quit | `needsTime()`（v1 不查前台作业、不问用户） | proceed → `Pty.terminate(graceMs)`，exited 即 `done()` |
 | evict | 不走 drain（捷径同款 session）：直接 `terminate(2000)` | 逐出不打扰用户 |
 | forceHook | — | `Pty.terminate(0)` 立即强释 |
+| 自然退出（用户敲 exit） | drain 不在场（相态 idle）→ body 自动 `ShellStore.closeSheetById` 走产品关闭路径；**任何退出码都关**，drain 在场时只走 finishRelease 不重复 close | drain 闭环 → 摘页签 + 末页签自动归档，资源回收 |
 
 v2 再加「前台作业在跑 → askUser」：Unix 可 `tcgetpgrp(master)` 判前台进程组，Windows 无对等廉价查询，需另设计——v1 不做，failure-safe 语义不受影响（needsTime 本身即保守表态）。
 
@@ -355,5 +357,8 @@ v2 再加「前台作业在跑 → askUser」：Unix 可 `tcgetpgrp(master)` 判
 - 渲染入口 QQuickRhiItem（公共 API），接受 QRhi 半私有现实（GuiPrivate + 锁 minor）；软件后备落占位不做软绘。
 - vendored 预编译 + CI 签名构建，日常开发不碰 Zig；锁 vt-1.0.x。
 - kind terminal：qml 承载 / restore never / termination graceful(5000)；evict 走捷径 terminate(2000)。
+- Paper 是唯一默认主题（#8，无配置入口）：色值取自 Otty Paper 的 RGB 事实数据（clean-room），铸 vt 后经 OPT_COLOR_FOREGROUND/BACKGROUND/PALETTE 设入（palette 先取 `ghostty_color_palette_default` 再覆写 0–15，256 色高位保持标准 xterm 扩展色；光标不设显式色、缺省跟前景）——渲染层零改动自动生效。
+- 选中即拷贝默认开（#1，无开关）：钩子只在选区完成处（拖拽 release / 双击选词 / 三击选行）写剪贴板；Cmd+A 与 Cmd+C 原有路径保留共存。
+- 自然退出关页签（#4）：用户敲 exit（任何退出码）时 body 相态 idle → closeSheetById 走产品关闭路径，drain 闭环回收资源；drain 在场的退出不重复 close。
 - v1 不做：kitty graphics、ligature、搜索 UI、前台作业询问、字体配置。
 - 搁置终端保进程停渲染；逐出即终点（无持久会话身份）。
