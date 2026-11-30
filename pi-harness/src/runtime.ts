@@ -48,6 +48,7 @@ import {
   type SubagentNoteSink,
 } from "./subagents";
 import { askExtensionEntry, type AskExtensionHost } from "./extensions/ask";
+import { artifactsExtension, ARTIFACTS_RULE } from "./extensions/artifacts";
 import { PermissionGate } from "./extensions/permission-gate";
 import { todosExtensionEntry } from "./extensions/todos";
 import {
@@ -481,12 +482,16 @@ export class PiSessionRuntime implements SessionRuntime {
                   .then((response) => response.cancelled !== true && response.confirmed === true),
             }
           : {}),
-        // 门先绑（它要看每个工具调用），再是字节稳定的提示节与派发工具，
-        // 最后是组合出来的宿主扩展与调用方追加的工厂；assembleServices 再把
+        // 门先绑（它要看每个工具调用），再是字节稳定的提示节，然后是
+        // artifacts 守卫（与门并列的 tool_call 处理器，常开不进注册表），
+        // 之后是派发工具、组合出来的宿主扩展（visualize 在其中，可被
+        // disabledExtensions 关掉）与调用方追加的工厂；assembleServices 再把
         // 整簇 inline 前移到用户包之前
         extensionFactories: [
           gate.extension(),
           promptSectionExtension("zu-dispatch", DISPATCH_RULE, options.log),
+          promptSectionExtension("zu-artifacts", ARTIFACTS_RULE, options.log),
+          artifactsExtension(options.log),
           dispatchExtension(subagentManager, options.id, () => sessionRef.session?.isIdle ?? true, subagentNotes),
           ...composed.factories,
           ...(options.extensionFactories ?? []),
