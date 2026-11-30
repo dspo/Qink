@@ -55,6 +55,8 @@
 //   title:           会话标题生命周期（对照 pi-harness/src/title/）：首个 prompt
 //                    写 first_input 截断条目，turn 期间 sidecar 桩落 generated
 //                    条目（确定性文本）；set_session_name 全局可用（custom 永远赢）
+//   visualize:       模型把交付物写进工作区后调 visualize，工具只回有界引用
+//                    details:{kind:"file",path,before,caption}（before 分支）
 //   fail:            以 stopReason "error" 结束并带 errorMessage
 //   long:            持续流出约 20 秒，用来测中止
 //   bulk:            一轮里落 45 对 user/assistant 消息（无流式延迟），填充长转录
@@ -272,6 +274,22 @@ export const WRITE_PATH = "src/generated.config.ts";
 export const WRITE_CONTENT = 'export const generated = { source: "scripted-pi-harness" };\n';
 export const WRITE_RESULT_TEXT = `Successfully wrote to ${WRITE_PATH}`;
 export const WRITE_CLOSING_TEXT = "文件已写入，这是收尾文本。";
+
+// ── visualize（extensions/visualize.ts）：工具只回有界引用 details，path/before
+//    是工作区相对路径（指向夹具临时工作区里真实存在的小文件——自检 SC17 在
+//    会话 cwd 下现建现删）；before 分支的正文是 `Diff: <before> → <path>` ──
+export const VISUALIZE_TOOL_CALL_ID = "toolcall-scripted-visualize-1";
+export const VISUALIZE_PATH = ".zu/artifacts/preview.html";
+export const VISUALIZE_BEFORE_PATH = ".zu/artifacts/preview.before.html";
+export const VISUALIZE_CAPTION = "自检交付物：落地页改版";
+export const VISUALIZE_RESULT_TEXT = `Diff: ${VISUALIZE_BEFORE_PATH} → ${VISUALIZE_PATH}`;
+export const VISUALIZE_DETAILS = {
+  kind: "file",
+  path: VISUALIZE_PATH,
+  before: VISUALIZE_BEFORE_PATH,
+  caption: VISUALIZE_CAPTION,
+};
+export const VISUALIZE_CLOSING_TEXT = "交付物已展示，这是产出物剧本的收尾文本。";
 
 /** 场景 → 收尾文本 */
 const TOOL_CLOSING_TEXTS = {
@@ -1220,6 +1238,8 @@ async function runTurn(session, text, runMessages, images = []) {
       return await todosBody(session, opts);
     case "title":
       return await textBody(session, opts, { text: "好的，这个会话的名字我来定。" });
+    case "visualize":
+      return await visualizeBody(session, opts);
     case "tools":
     case "bash-fail":
     case "bash-truncated":
@@ -1478,6 +1498,46 @@ async function todosBody(session, opts) {
   return { aborted: closing.stopReason === "aborted" };
 }
 
+/**
+ * visualize 正文：模型把交付物写进工作区后调 visualize（单 turn，照 todoToolCall
+ * 的骨架）——工具只回有界引用 details:{kind:"file",path,before,caption}，正文是
+ * visualizeResult 的 before 分支文本（`Diff: <before> → <path>`）。path/before
+ * 指向的小文件由 SC17 在会话 cwd 下现建现删（协议面不校验存在性）。
+ */
+async function visualizeBody(session, opts) {
+  const { model, runMessages } = opts;
+  const toolCallId = VISUALIZE_TOOL_CALL_ID;
+  const toolArgs = { type: "file", path: VISUALIZE_PATH, before: VISUALIZE_BEFORE_PATH, caption: VISUALIZE_CAPTION };
+  session.outEvent({ type: "message_start", message: pendingAssistant(model) });
+  session.outUpdate({ type: "toolcall_start", contentIndex: 0, id: toolCallId, toolName: "visualize" });
+  const toolCall = { type: "toolCall", id: toolCallId, name: "visualize", arguments: { ...toolArgs } };
+  session.outUpdate({ type: "toolcall_end", contentIndex: 0, toolCall });
+  const callMessage = assistantMessage(model, [toolCall], "toolUse");
+  session.outEvent({ type: "message_end", message: callMessage });
+  session.appendMessageEntry(callMessage);
+  runMessages.push(callMessage);
+  session.outEvent({ type: "tool_execution_start", toolCallId, toolName: "visualize", args: { ...toolArgs } });
+
+  const endResult = {
+    content: [{ type: "text", text: VISUALIZE_RESULT_TEXT }],
+    details: { ...VISUALIZE_DETAILS },
+    isError: false,
+  };
+  session.outEvent({ type: "tool_execution_end", toolCallId, toolName: "visualize", result: endResult, isError: false, durationMs: 1 });
+  const resultMessage = toolResultMessage(toolCallId, "visualize", endResult.content, endResult.details, false, 1);
+  session.outEvent({ type: "message_start", message: resultMessage });
+  session.outEvent({ type: "message_end", message: resultMessage });
+  session.appendMessageEntry(resultMessage);
+  runMessages.push(resultMessage);
+  session.outEvent({ type: "turn_end", message: callMessage, toolResults: [resultMessage] });
+
+  // ── 收尾文本 ──
+  session.outEvent({ type: "turn_start" });
+  const closing = await streamAssistantText(session, opts, chunkText(VISUALIZE_CLOSING_TEXT));
+  session.outEvent({ type: "turn_end", message: closing, toolResults: [] });
+  return { aborted: closing.stopReason === "aborted" };
+}
+
 /** mermaid 剧本的回复：围栏里的 themeCSS 指令带一个信标地址——图渲染时
  * 它不得变成网络请求（页面侧 performance 资源条目断言，selftest SC12） */
 export const MERMAID_REPLY_TEXT = [
@@ -1708,6 +1768,7 @@ export function scriptFor(message) {
   if (message.startsWith("ask:")) return { kind: "ask" };
   if (message.startsWith("todos:")) return { kind: "todos" };
   if (message.startsWith("title:")) return { kind: "title" };
+  if (message.startsWith("visualize:")) return { kind: "visualize" };
   if (message.startsWith("fail:")) return { kind: "fail" };
   if (message.startsWith("long:")) return { kind: "long" };
   if (message.startsWith("bulk:")) return { kind: "bulk" };

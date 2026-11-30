@@ -101,6 +101,8 @@ bool ShellBridge::closeSheet()
     // 随 QObject 销毁自动取消
     QMetaObject::invokeMethod(this, [this] { emit closeSheetRequested(); }, Qt::QueuedConnection);
     return true;
+}
+
 bool ShellBridge::openFileInBrowser(const QString &path)
 {
     const QString trimmed = path.trimmed();

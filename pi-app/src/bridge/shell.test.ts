@@ -105,6 +105,7 @@ describe("外壳通道降级", () => {
       openExternal: (url: string) => calls.push(url),
       openFile: (path: string) => calls.push(path),
       openBrowserSheet: (url: string) => calls.push(url),
+      closeSheet: () => calls.push("closeSheet"),
     };
     await openFileInBrowser("preview.html");
     await openExternal("https://example.com/old-host");
@@ -119,6 +120,7 @@ describe("外壳通道降级", () => {
       openExternal: (url: string) => calls.push(["openExternal", url]),
       openFile: (path: string) => calls.push(["openFile", path]),
       openBrowserSheet: (url: string) => calls.push(["openBrowserSheet", url]),
+      closeSheet: () => calls.push(["closeSheet", ""]),
       openFileInBrowser: (path: string) => calls.push(["openFileInBrowser", path]),
     };
     await openFileInBrowser(".zu/artifacts/preview.html");

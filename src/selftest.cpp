@@ -3057,6 +3057,98 @@ int run(QQmlApplicationEngine *engine)
                                    << "body =" << pageEval(QStringLiteral("document.body.innerText.slice(0, 300)"));
             check(lanesOk, "SCRIPTED：运行中三态发送（排队暂存/引导 steer/打断 interrupt），停靠区与暂停徽标就位");
 
+            // visualize 点「打开」会切到浏览器页签、卸载会话视图；先记下会话
+            // 页签的节点与下标，visualize 之后恢复，/quit（SC17）需要会话视图活着
+            const QString vizNid = call(selfTest, "activeNid").toString();
+            const QJsonObject vizActiveMap = QJsonDocument::fromJson(
+                call(selfTest, "activeMapJson").toString().toUtf8()).object();
+            const int vizSessionIdx = vizActiveMap.value(vizNid).toInt();
+            // SC16d. visualize 卡（工具卡注册表的第一个消费者）：visualize 剧本回
+            // details 引用 → 页面渲染注册卡（tool-card 包裹只在注册表命中时渲染，
+            // 「其他」紧凑块没有这个包裹），caption/路径/Diff 行/两个打开动作与
+            // HTML 提示就位；真实点击「打开」不崩。宿主侧的打开效果（应用内
+            // 浏览器 sheet）由外壳通道 V 组与 ShellBridge 的白名单背书，这里不追。
+            // details 指向的小文件在会话 cwd 下现建现删（.zu/artifacts/ 是
+            // ARTIFACTS_RULE 的交付物去处；cwd 可能带 ~，先展开）
+            const int beforeViz = sLines.size();
+            QString vizCwd = sBridge ? sBridge->property("cwd").toString() : QString();
+            if (vizCwd.startsWith(QLatin1String("~/")))
+                vizCwd = QDir::homePath() + vizCwd.mid(1);
+            const QString vizDir = vizCwd + QStringLiteral("/.zu/artifacts");
+            QDir().mkpath(vizDir);
+            const QString vizFiles[2] = { vizDir + QStringLiteral("/preview.html"),
+                                          vizDir + QStringLiteral("/preview.before.html") };
+            const QByteArray vizBody = QByteArrayLiteral(
+                "<!doctype html><html><body><h1>steer selftest preview</h1></body></html>\n");
+            for (const QString &name : vizFiles) {
+                QFile fixture(name);
+                if (fixture.open(QIODevice::WriteOnly | QIODevice::Truncate))
+                    fixture.write(vizBody);
+            }
+            sSend(QStringLiteral("{\"id\":\"s19\",\"type\":\"prompt\",\"message\":\"visualize:看交付物\"}"));
+            const bool vizSettled = waitUntil([&] {
+                for (int i = beforeViz; i < sLines.size(); i++) {
+                    const QJsonObject o = QJsonDocument::fromJson(sLines.at(i).toUtf8()).object();
+                    if (o.value("type").toString() == QLatin1String("agent_settled"))
+                        return true;
+                }
+                return false;
+            }, 20000);
+            // SC11 把列表留在了转录中部；visualize 卡是最后一行，虚拟化窗口外
+            // 不挂载——先滚到底再等卡挂载（照 SC11 的滚底手法）
+            pageEval(QStringLiteral(
+                "(() => { const el = document.querySelector('[data-testid=session-transcript]');"
+                " if (el) el.scrollTop = el.scrollHeight; return 'ok'; })()"));
+            const bool cardShown = waitUntil([&] {
+                pageEval(QStringLiteral(
+                    "(() => { const el = document.querySelector('[data-testid=session-transcript]');"
+                    " if (el) el.scrollTop = el.scrollHeight; return 'ok'; })()"));
+                return pageEval(QStringLiteral(
+                    "!!document.querySelector('[data-testid=tool-card] [data-testid=visualize-card]') ? 'true' : 'false'"))
+                    == QLatin1String("true");
+            }, 10000);
+            auto vizText = [&](const QString &testID) {
+                return pageEval(QStringLiteral(
+                    "(() => { const el = document.querySelector('[data-testid=%1]');"
+                    " return el ? el.textContent : ''; })()").arg(testID));
+            };
+            const bool captionOk = vizText(QStringLiteral("visualize-filename"))
+                                       .contains(QString::fromUtf8("自检交付物"));
+            const bool pathOk = vizText(QStringLiteral("visualize-path")) == QLatin1String(".zu/artifacts/preview.html");
+            const bool diffOk = vizText(QStringLiteral("visualize-diff-note")).contains(QString::fromUtf8(
+                "Diff: .zu/artifacts/preview.before.html → .zu/artifacts/preview.html"));
+            const bool buttonsOk = pageEval(QStringLiteral(
+                "!!document.querySelector('[data-testid=visualize-open]')"
+                " && !!document.querySelector('[data-testid=visualize-open-before]') ? 'true' : 'false'"))
+                == QLatin1String("true");
+            const bool hintOk = vizText(QStringLiteral("visualize-scripts-note"))
+                                    .contains(QString::fromUtf8("本地文件；脚本会运行"));
+            // 真实点击「打开」：web 可渲染类型走应用内浏览器 sheet（宿主按 cwd
+            // 解析夹具文件成 file://）。点击后新 web 页签接管，会话视图可能随之
+            // 卸载——「不崩」由自检进程活着走到后续断言背书，页面求值不再可信
+            scrollToCenter(QStringLiteral("visualize-open"));
+            const bool clickedOpen = clickTestID(QStringLiteral("visualize-open"));
+            pump(400);
+            for (const QString &name : vizFiles)
+                QFile::remove(name);
+            const bool vizOk = vizSettled && cardShown && captionOk && pathOk && diffOk && buttonsOk && hintOk
+                && clickedOpen;
+            if (!vizOk)
+                qDebug().noquote() << "    [SC16d 诊断] settled =" << vizSettled << "card =" << cardShown
+                                   << "caption =" << captionOk << "path =" << pathOk << "diff =" << diffOk
+                                   << "buttons =" << buttonsOk << "hint =" << hintOk << "click =" << clickedOpen
+                                   << "lastRect =" << lastRect << "lastHit =" << lastHit
+                                   << "list =" << pageEval(QStringLiteral(
+                                       "(() => { const sc = document.querySelector('[data-testid=session-transcript]');"
+                                       " return JSON.stringify({ cards: document.querySelectorAll('[data-testid=tool-card]').length,"
+                                       " compacts: document.querySelectorAll('[data-testid=tool-call]').length,"
+                                       " viz: document.querySelectorAll('[data-testid=visualize-card]').length,"
+                                       " st: sc ? Math.round(sc.scrollTop) : -1, sh: sc ? sc.scrollHeight : -1 }); })()"))
+                                   << "body =" << pageEval(QStringLiteral("document.body.innerText.slice(0, 400)"));
+            check(vizOk, "SCRIPTED：visualize 卡渲染注册卡（caption/路径/Diff 行/双打开动作/HTML 提示），真实点击「打开」不崩");
+            // 恢复会话页签（visualize 的浏览器页签接管后），供 /quit 使用
+            call(selfTest, "activateTab", vizNid, vizSessionIdx, 2);
+            pump(300);
             // SC17. /quit 斜杠命令（与 Pi TUI 同款精确匹配）：composer 打字
             // /quit + 真实点击发送 → 页面经外壳通道（ShellBridge 信号，不带 id）
             // 请外壳关本 sheet → closeTab 产品路径（终止 drain，空闲即 settled）

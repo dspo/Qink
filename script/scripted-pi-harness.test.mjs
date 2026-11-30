@@ -48,6 +48,13 @@ import {
   TODO_SCRIPT_ADD_TITLE,
   TODO_SCRIPT_CLOSING_TEXT,
   TODO_SCRIPT_UPDATE_ID,
+  VISUALIZE_BEFORE_PATH,
+  VISUALIZE_CAPTION,
+  VISUALIZE_CLOSING_TEXT,
+  VISUALIZE_DETAILS,
+  VISUALIZE_PATH,
+  VISUALIZE_RESULT_TEXT,
+  VISUALIZE_TOOL_CALL_ID,
   WRITE_CLOSING_TEXT,
   WRITE_CONTENT,
   WRITE_PATH,
@@ -1395,6 +1402,55 @@ describe("scripted-pi-harness", () => {
     );
     expect(first.payload.entry.data.title).toBe(`title:${"🚀".repeat(51)}...`);
     await harness.nextResponse("1");
+    await harness.close();
+  });
+
+  test("visualize: 剧本：工具只回有界引用 details（before 分支），结果消息与快照同源", async () => {
+    const harness = startHarness();
+    await openSession(harness, "s1");
+    harness.letter("s1", { id: "1", type: "prompt", message: "visualize:看交付物" });
+    await harness.nextResponse("1");
+    await harness.next((f) => f.payload.type === "agent_settled", "agent_settled");
+
+    // 调用与参数：type file + 工作区相对路径 + before + caption
+    const start = harness.frameAll((f) => f.payload.type === "tool_execution_start");
+    expect(start.map((f) => f.payload.toolName)).toEqual(["visualize"]);
+    expect(start[0].payload.args).toEqual({
+      type: "file",
+      path: VISUALIZE_PATH,
+      before: VISUALIZE_BEFORE_PATH,
+      caption: VISUALIZE_CAPTION,
+    });
+
+    // 权威回：正文是 visualizeResult 的 before 分支文本，details 只带引用
+    const end = harness.frameAll((f) => f.payload.type === "tool_execution_end");
+    expect(end.map((f) => f.payload.toolCallId)).toEqual([VISUALIZE_TOOL_CALL_ID]);
+    expect(end[0].payload.result).toEqual({
+      content: [{ type: "text", text: VISUALIZE_RESULT_TEXT }],
+      details: VISUALIZE_DETAILS,
+      isError: false,
+    });
+    expect(end[0].payload.isError).toBe(false);
+
+    // 结果消息与 end 的 content/details 逐字段一致（createToolResultMessage）；
+    // 快照重放里同一条消息原样在场（整条落会话文件）
+    const resultMessages = harness.frameAll(
+      (f) => f.payload.type === "message_end" && f.payload.message.role === "toolResult",
+    );
+    expect(resultMessages).toHaveLength(1);
+    expect(resultMessages[0].payload.message.content).toEqual(end[0].payload.result.content);
+    expect(resultMessages[0].payload.message.details).toEqual(VISUALIZE_DETAILS);
+    expect(resultMessages[0].payload.message.isError).toBe(false);
+    harness.letter("s1", { id: "2", type: "get_entries" });
+    const entries = (await harness.nextResponse("2")).payload.data.entries;
+    const snapshot = entries.map((e) => e.message).find((m) => m?.role === "toolResult" && m.toolCallId === VISUALIZE_TOOL_CALL_ID);
+    expect(snapshot.details).toEqual(VISUALIZE_DETAILS);
+
+    // 收尾文本在最后
+    const assistantEnds = harness
+      .frameAll((f) => f.payload.type === "message_end" && f.payload.message.role === "assistant")
+      .map((f) => f.payload.message);
+    expect(assistantEnds[assistantEnds.length - 1].content[0].text).toBe(VISUALIZE_CLOSING_TEXT);
     await harness.close();
   });
 
