@@ -1305,6 +1305,99 @@ describe("scripted-pi-harness", () => {
     await harness.close();
   });
 
+  test("title: 剧本：first_input 立即上屏、generated 异步落、custom 改名永远赢、漂移不重生成", async () => {
+    const harness = startHarness();
+    await openSession(harness, "s1");
+    harness.letter("s1", { id: "1", type: "prompt", message: "title:修复登录超时的问题" });
+    // first_input 在受理时即写（先于应答与 turn 事件，对照真实 runtime）
+    const first = await harness.next(
+      (f) => f.payload.type === "entry_appended" && f.payload.entry.customType === "zu.session_title" && f.payload.entry.data.source === "first_input",
+      "first_input 条目",
+    );
+    expect(first.payload.entry.data).toEqual({ v: 1, title: "title:修复登录超时的问题", source: "first_input" });
+    const mirror = await harness.next((f) => f.payload.type === "session_info_changed", "session_info_changed 镜像");
+    expect(mirror.payload.name).toBe("title:修复登录超时的问题");
+    await harness.nextResponse("1");
+    await harness.next((f) => f.payload.type === "agent_settled", "第一轮 agent_settled");
+    // sidecar 桩：generated 异步落（delay 2ms 时 turn 先收），覆盖 first_input
+    const gen = await harness.next(
+      (f) => f.payload.type === "entry_appended" && f.payload.entry.customType === "zu.session_title" && f.payload.entry.data.source === "generated",
+      "generated 条目",
+    );
+    expect(gen.payload.entry.data.title).toBe("会话速写：title:修复登录超时的问题");
+    // get_state 的 sessionName 镜像与 get_entries 快照
+    harness.letter("s1", { id: "2", type: "get_state" });
+    expect((await harness.nextResponse("2")).payload.data.sessionName).toBe("会话速写：title:修复登录超时的问题");
+    harness.letter("s1", { id: "3", type: "get_entries" });
+    const snapshot = (await harness.nextResponse("3")).payload.data.entries.filter((e) => e.customType === "zu.session_title");
+    expect(snapshot.map((e) => e.data.source)).toEqual(["first_input", "generated"]);
+    // 用户改名：custom 永远赢（条目先于应答，与真实 writeTitle 时序一致）
+    harness.letter("s1", { id: "4", type: "set_session_name", name: "  我的会话  " });
+    const custom = await harness.next(
+      (f) => f.payload.type === "entry_appended" && f.payload.entry.customType === "zu.session_title" && f.payload.entry.data.source === "custom",
+      "custom 条目",
+    );
+    expect(custom.payload.entry.data.title).toBe("我的会话");
+    expect((await harness.nextResponse("4")).payload.success).toBe(true);
+    // 空白名拒绝
+    harness.letter("s1", { id: "5", type: "set_session_name", name: "   " });
+    expect((await harness.nextResponse("5")).payload.success).toBe(false);
+    // 第二个 prompt 话题漂移：标题窗口不再开
+    harness.letter("s1", { id: "6", type: "prompt", message: "title:完全不同的新话题" });
+    await harness.nextResponse("6");
+    await harness.next((f) => f.payload.type === "agent_settled", "第二轮 agent_settled");
+    const all = harness.frameAll(
+      (f) => f.payload.type === "entry_appended" && f.payload.entry.customType === "zu.session_title",
+    );
+    expect(all.map((f) => f.payload.entry.data.source)).toEqual(["first_input", "generated", "custom"]);
+    await harness.close();
+  });
+
+  test("title: sidecar 在途时改名——generated 写回被 CAS 抑制", async () => {
+    const harness = startHarness();
+    await openSession(harness, "s1");
+    harness.letter("s1", { id: "1", type: "prompt", message: "title:original topic" });
+    await harness.nextResponse("1");
+    // 立刻改名（generated 桩 40ms 后才落）
+    harness.letter("s1", { id: "2", type: "set_session_name", name: "抢先改名" });
+    await harness.nextResponse("2");
+    await harness.next((f) => f.payload.type === "agent_settled", "agent_settled");
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    const titles = harness.frameAll(
+      (f) => f.payload.type === "entry_appended" && f.payload.entry.customType === "zu.session_title",
+    );
+    expect(titles.map((f) => f.payload.entry.data.source)).toEqual(["first_input", "custom"]);
+    await harness.close();
+  });
+
+  test("title: 超长首条消息截断到 57+省略号", async () => {
+    const harness = startHarness();
+    await openSession(harness, "s1");
+    const message = `title:${"长".repeat(100)}`;
+    harness.letter("s1", { id: "1", type: "prompt", message });
+    const first = await harness.next(
+      (f) => f.payload.type === "entry_appended" && f.payload.entry.customType === "zu.session_title" && f.payload.entry.data.source === "first_input",
+      "first_input 条目",
+    );
+    expect(first.payload.entry.data.title).toBe(`${message.slice(0, 57)}...`);
+    await harness.nextResponse("1");
+    await harness.close();
+  });
+
+  test("title: emoji 首条消息按 code point 截断，不切代理对", async () => {
+    const harness = startHarness();
+    await openSession(harness, "s1");
+    const message = `title:${"🚀".repeat(61)}`;
+    harness.letter("s1", { id: "1", type: "prompt", message });
+    const first = await harness.next(
+      (f) => f.payload.type === "entry_appended" && f.payload.entry.customType === "zu.session_title" && f.payload.entry.data.source === "first_input",
+      "first_input 条目",
+    );
+    expect(first.payload.entry.data.title).toBe(`title:${"🚀".repeat(51)}...`);
+    await harness.nextResponse("1");
+    await harness.close();
+  });
+
   test("bulk: 剧本：BULK_PAIRS 对 user/assistant，时间戳逐一递增，无 entry_appended", async () => {
     const harness = startHarness();
     await openSession(harness, "s1");

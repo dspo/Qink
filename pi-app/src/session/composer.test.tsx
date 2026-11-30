@@ -218,6 +218,54 @@ describe("Composer", () => {
     expect(prompts[1].message).toBe("/QUIT");
   });
 
+  test("/rename 带名字：候选在列，set_session_name 上桥，不进 prompt", async () => {
+    const { bridge, page } = await mount();
+    const input = page.queryByTestId("session-input")!;
+    act(() => fireEvent.change(input, { target: { value: "/rename" } }));
+    expect(page.queryByTestId("slash-rename")).not.toBeNull();
+    act(() => fireEvent.change(input, { target: { value: "/rename 我的会话" } }));
+    await act(async () => {
+      fireEvent.click(page.queryByTestId("session-send")!);
+      await tick();
+    });
+    const line = bridge.sent.findLast((candidate) => JSON.parse(candidate).type === "set_session_name");
+    if (!line) throw new Error("桥上没有发出过 set_session_name");
+    expect(JSON.parse(line)).toMatchObject({ type: "set_session_name", name: "我的会话" });
+    expect(bridge.sent.map((l) => JSON.parse(l)).some((m) => m.type === "prompt")).toBe(false);
+    expect((page.queryByTestId("session-input") as HTMLTextAreaElement).value).toBe("");
+  });
+
+  test("/rename 失败应答：落一条失败 note，输入不凭空消失", async () => {
+    const { bridge, page } = await mount();
+    const input = page.queryByTestId("session-input")!;
+    act(() => fireEvent.change(input, { target: { value: "/rename 新名字" } }));
+    await act(async () => {
+      fireEvent.click(page.queryByTestId("session-send")!);
+      await tick();
+    });
+    const line = bridge.sent.findLast((candidate) => JSON.parse(candidate).type === "set_session_name");
+    if (!line) throw new Error("桥上没有发出过 set_session_name");
+    bridge.pushLine(JSON.stringify({ id: JSON.parse(line).id, type: "response", command: "set_session_name", success: false, error: "backend gone" }));
+    await act(async () => {
+      await tick();
+    });
+    const notes = viewFor(SESSION)!.transcript.entries.filter((entry) => entry.kind === "note");
+    expect(notes.length).toBe(1);
+  });
+
+  test("/rename 没名字：用法提示进转录，不上桥不进 prompt", async () => {
+    const { bridge, page } = await mount();
+    const input = page.queryByTestId("session-input")!;
+    act(() => fireEvent.change(input, { target: { value: "/rename" } }));
+    await act(async () => {
+      fireEvent.click(page.queryByTestId("session-send")!);
+      await tick();
+    });
+    expect(bridge.sent.map((l) => JSON.parse(l)).some((m) => m.type === "set_session_name" || m.type === "prompt")).toBe(false);
+    const notes = viewFor(SESSION)!.transcript.entries.filter((entry) => entry.kind === "note");
+    expect(notes.some((entry) => entry.kind === "note" && entry.text.includes("/rename"))).toBe(true);
+  });
+
   test("模型菜单：目录按提供方分组，选模型发 set_model", async () => {
     const { bridge, page } = await mount();
     // Radix 的 trigger 在 pointerdown 开菜单（合成 click 不带 pointer 事件）

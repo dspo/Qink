@@ -11,7 +11,7 @@ flowchart LR
     subgraph Writers["写侧：各 sheet 的 body"]
         Web["WebSheet（title 标签）"]
         Term["TerminalSheet（cwd / OSC 序列，未实现）"]
-        Session["PiSessionSheet（桥层元数据，未接入）"]
+        Session["PiSessionSheet（标题权威条目 → reportTitle）"]
         Qml["QML 原生 body（Binding / onXChanged）"]
     end
     H["SheetHandle：每 sheet 一个<br/>ShellStore 所有，SheetHost 注入"]
@@ -59,7 +59,7 @@ body 与 handle 同以 `openSheetsModel` 移除为生命周期终点，同一触
 |---|---|---|---|---|
 | web 浏览器 | 页面的 title 标签（`WebEngineView.title`，【文档】read-only，反映 `<title>` 内容） | `onTitleChanged` 赋值 | 空则维持上一值 | 已落地（示范） |
 | web 承载的编辑器/应用（Monaco 等） | body 自己的文档模型（页面的 `<title>` 常是无意义固定串） | 属性变化赋值 | 文件名 → 初值 | 未实现 |
-| 对话（session） | 桥层会话元数据（会话名 / 首条消息摘要） | 桥事件赋值 | 初值（「对话」） | 未接入 |
+| 对话（session） | harness 标题权威（`zu.session_title` 条目：first_input 截断 / generated sidecar / custom 改名），原生 sessionName 镜像 | 页面 store 投影 → 桥 `reportTitle` → `onTitleChanged` 赋值 | 初值（「对话 N」）；空/坏标题不覆盖真值 | 已落地 |
 | 集成终端 | host 侧 cwd、job 表，或进程内的 OSC 序列 | PTY 事件赋值 | cwd → 初值 | 未实现 |
 | QML 原生 | body 自己派生 | `Binding { target: handle }` 或 `onXChanged` | 初值 | 未实现 |
 | 占位 sheet（未实现 kind） | 无 | 不上报 | 静态初值 | 已落地 |
@@ -82,5 +82,5 @@ onSomeStateChanged: handle.title = …
 
 - **读侧组合优先级（定案未落地）**：`busy` > `icon` > `glyph`，页签统一应用、不按 kind 特判。
 - **集成终端**：VT 解析提取 OSC 0/2 → 上报 title；`OSC 9;4` 进度状态 → `busy`（页签画原生 spinner，不透传 TUI 动画帧——nerd font 字形是终端内容区里的文本，与页签图标无关）；`OSC 1337` 内联图 → `icon`（届时配一个喂字节的小 image provider）。循环 printf 式高频改标题的节流是写侧责任。若走原生集成，选 VT 解析库须过 license 红线（qtermwidget 系 Konsole 血统，届时核验）；若走 xterm.js-in-WebEngine，其 `onTitleChange` 事件直接可绑，落 §6 第二行。
-- **session**：PiSessionBridge 把会话名/摘要推给 PiSessionSheet → 上报 title。品牌标走 glyph 线稿（`claude`/`codex`/`copilot` 已在 Glyph 库）或 qrc 位图走 `icon`，不捆绑 nerd font（字体补丁 MIT 但基底字体各有 license，核验成本高于自绘）。
+- **session（已落地）**：标题是持久的会话身份状态， 同款（权威状态条目 + 派生投影）——harness 单写者，权威以 `zu.session_title` 自定义条目（带 source）落会话文件，优先级链 `custom > generated > first_input > default`：首条用户消息截断立即上屏，首轮并发的 sidecar 小请求精炼（一次会话一次，写回 CAS），用户 `/rename`（Pi 原生 `set_session_name`）永远赢并短路自动生成；中途话题漂移不重生成，老会话（有历史、无条目）不补写。页面 store 从条目派生 `view.name`（快照与增量同一条推导，占位不覆盖真值），经既有 `reportTitle → 桥 title → handle` 链上页签与侧栏。OSC 带内标题不用于 session（那是 §8 集成终端的通道）。品牌标走 glyph 线稿（`claude`/`codex`/`copilot` 已在 Glyph 库）或 qrc 位图走 `icon`，不捆绑 nerd font（字体补丁 MIT 但基底字体各有 license，核验成本高于自绘）。
 - **窗口标题**：活动 sheet 的 `handle.title` 直读即可，无需新机制。

@@ -2760,6 +2760,102 @@ int run(QQmlApplicationEngine *engine)
                                    << "body =" << pageEval(QStringLiteral("document.body.innerText.slice(0, 400)"));
             check(todosOk, "SCRIPTED：计划横幅显示当前项，真实点击开非模态面板（无遮罩、composer 可聚焦、面板不压停靠栈），添加与勾选经 _zu/todos/write 落到脚本后端并按应答回画");
 
+            // SC16b. 会话标题（权威状态条目 + 派生投影）：title 剧本的
+            // first_input 截断立即上屏 → generated sidecar 桩异步收敛 →
+            // composer 打字 /rename 走 set_session_name（custom 永远赢）→
+            // 隐藏卸载再切回，快照从权威条目恢复标题。页签标题读壳侧 handle
+            // （页面 reportTitle → 桥 title 属性 → sheet 转写），全链路与
+            // SC-W 的 web 标题上报同缝。编号照 SC2b 先例：须在 SC17（/quit
+            // 退休本 sheet）之前跑。
+            const int beforeTitle = sLines.size();
+            sSend(QStringLiteral("{\"id\":\"s18\",\"type\":\"prompt\",\"message\":\"title:会话标题自检\"}"));
+            auto titleEntry = [](const QJsonObject &o, const QString &source) {
+                if (o.value("type").toString() != QLatin1String("entry_appended"))
+                    return false;
+                const QJsonObject entry = o.value("entry").toObject();
+                return entry.value("customType").toString() == QLatin1String("zu.session_title")
+                    && entry.value("data").toObject().value("source").toString() == source;
+            };
+            const bool firstInputEntry = waitPaper([&](const QJsonObject &o) { return titleEntry(o, QLatin1String("first_input")); });
+            const bool firstInputTab = waitUntil([&] {
+                return call(selfTest, "sheetTitle", sId, {}, 1).toString() == QString::fromUtf8("title:会话标题自检");
+            }, 10000);
+            const bool generatedEntry = waitPaper([&](const QJsonObject &o) { return titleEntry(o, QLatin1String("generated")); }, 10000);
+            const bool generatedTab = waitUntil([&] {
+                return call(selfTest, "sheetTitle", sId, {}, 1).toString() == QString::fromUtf8("会话速写：title:会话标题自检");
+            }, 10000);
+            // 本轮收场再打字（发送位回 send）
+            const bool titleSettled = waitUntil([&] {
+                for (int i = beforeTitle; i < sLines.size(); i++) {
+                    const QJsonObject o = QJsonDocument::fromJson(sLines.at(i).toUtf8()).object();
+                    if (o.value("type").toString() == QLatin1String("agent_settled"))
+                        return true;
+                }
+                return false;
+            }, 20000);
+            sView->forceActiveFocus();
+            const QString typedRename = pageEval(QStringLiteral(
+                "(() => { const el = document.querySelector('[data-testid=session-input]');"
+                " if (!el) return 'missing';"
+                " const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set;"
+                " setter.call(el, '/rename 自检改名');"
+                " el.dispatchEvent(new Event('input', { bubbles: true })); el.focus(); return 'ok'; })()"));
+            const bool clickedRenameSend = clickTestID(QStringLiteral("session-send"));
+            const bool renameApplied = waitPaper([](const QJsonObject &o) {
+                return o.value("type").toString() == QLatin1String("response")
+                    && o.value("command").toString() == QLatin1String("set_session_name")
+                    && o.value("success").toBool();
+            }, 10000);
+            const bool customEntry = waitPaper([&](const QJsonObject &o) { return titleEntry(o, QLatin1String("custom")); });
+            const bool customTab = waitUntil([&] {
+                return call(selfTest, "sheetTitle", sId, {}, 1).toString() == QString::fromUtf8("自检改名");
+            }, 10000);
+            // 隐藏卸载再切回：标题从快照的权威条目恢复（页面重投影再上报）
+            const QString tNid = call(selfTest, "activeNid").toString();
+            call(selfTest, "addSheetTo", tNid, QVariant(), 1);
+            call(selfTest, "activateTab", tNid, 1, 2);
+            const bool titleUnloaded = waitUntil([&] {
+                return findItem(window->contentItem(), "piSessionWebView") == nullptr;
+            });
+            call(selfTest, "activateTab", tNid, 0, 2);
+            const bool titleReloaded = waitUntil([&] {
+                return findItem(window->contentItem(), "piSessionWebView") != nullptr;
+            });
+            sView = findItem(window->contentItem(), "piSessionWebView");
+            if (sView)
+                call(selfTest, "attachJsProbe", QVariant::fromValue<QObject *>(sView), {}, 1);
+            const bool snapshotRestored = waitPaper([](const QJsonObject &o) {
+                if (o.value("type").toString() != QLatin1String("response")
+                    || o.value("command").toString() != QLatin1String("get_entries")
+                    || !o.value("success").toBool())
+                    return false;
+                const QJsonArray entries = o.value("data").toObject().value("entries").toArray();
+                for (const QJsonValue &v : entries) {
+                    const QJsonObject e = v.toObject();
+                    if (e.value("customType").toString() == QLatin1String("zu.session_title")
+                        && e.value("data").toObject().value("source").toString() == QLatin1String("custom"))
+                        return true;
+                }
+                return false;
+            }, 15000);
+            const bool titleSurvived = waitUntil([&] {
+                return call(selfTest, "sheetTitle", sId, {}, 1).toString() == QString::fromUtf8("自检改名");
+            }, 10000);
+            const bool titleOk = firstInputEntry && firstInputTab && generatedEntry && generatedTab
+                && titleSettled && typedRename == QLatin1String("ok") && clickedRenameSend
+                && renameApplied && customEntry && customTab
+                && titleUnloaded && titleReloaded && snapshotRestored && titleSurvived;
+            if (!titleOk)
+                qDebug().noquote() << "    [SC16b 诊断] firstEntry =" << firstInputEntry << "firstTab =" << firstInputTab
+                                   << "genEntry =" << generatedEntry << "genTab =" << generatedTab
+                                   << "settled =" << titleSettled << "typed =" << typedRename
+                                   << "sendClick =" << clickedRenameSend << "renameApplied =" << renameApplied
+                                   << "customEntry =" << customEntry << "customTab =" << customTab
+                                   << "unloaded =" << titleUnloaded << "reloaded =" << titleReloaded
+                                   << "snapshot =" << snapshotRestored << "survived =" << titleSurvived
+                                   << "handleTitle =" << call(selfTest, "sheetTitle", sId, {}, 1).toString();
+            check(titleOk, "SCRIPTED：会话标题 first_input/generated 依次收敛上页签，/rename 的 custom 永远赢，隐藏切回快照恢复标题");
+
             // SC17. /quit 斜杠命令（与 Pi TUI 同款精确匹配）：composer 打字
             // /quit + 真实点击发送 → 页面经外壳通道（ShellBridge 信号，不带 id）
             // 请外壳关本 sheet → closeTab 产品路径（终止 drain，空闲即 settled）

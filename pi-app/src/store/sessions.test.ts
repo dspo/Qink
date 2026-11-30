@@ -22,6 +22,7 @@ import {
   planErrorOf,
   planFor,
   planGroupStatus,
+  renameSession,
   resetStore,
   retrySession,
   send,
@@ -1348,5 +1349,93 @@ describe("共享 TODO 计划（todos）", () => {
     respond(bridge, "_zu/todos/list", { enabled: true, plan: { v: 1, todos: [{ id: "t-9", title: "好的" }], groups: [] } });
     await tick();
     expect(planFor(SESSION)!.plan.todos[0]).toEqual({ id: "t-9", title: "好的", status: "pending", origin: "agent" });
+  });
+});
+
+describe("会话标题（zu.session_title 权威条目）", () => {
+  const titleEntry = (id: string, data: unknown, parentId: string | null = null) => ({
+    type: "custom",
+    id,
+    parentId,
+    timestamp: "2026-11-30T00:00:00.000Z",
+    customType: "zu.session_title",
+    data,
+  });
+  const appendedLine = (entry: Record<string, unknown>) => JSON.stringify({ type: "entry_appended", entry });
+
+  test("增量权威条目驱动投影与上报", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    bindBridge(bridge);
+    await loadSnapshot(bridge, [], null);
+    expect(bridge.titles).toEqual(["测试会话"]);
+    bridge.pushLine(appendedLine(titleEntry("t1", { v: 1, title: "登录超时修复", source: "generated" })));
+    expect(viewFor(SESSION)!.name).toBe("登录超时修复");
+    expect(bridge.titles).toEqual(["测试会话", "登录超时修复"]);
+  });
+
+  test("快照恢复标题：最后一条合法权威条目赢", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    bindBridge(bridge);
+    await loadSnapshot(
+      bridge,
+      [
+        titleEntry("t1", { v: 1, title: "首条截断", source: "first_input" }),
+        titleEntry("t2", { v: 1, title: "用户改名", source: "custom" }, "t1"),
+      ],
+      "t2",
+    );
+    expect(viewFor(SESSION)!.name).toBe("用户改名");
+    expect(bridge.titles).toContain("用户改名");
+  });
+
+  test("坏形状与空标题不动 name（占位不覆盖真值）", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    bindBridge(bridge);
+    await loadSnapshot(bridge, [titleEntry("t1", { v: 1, title: "真标题", source: "custom" })], "t1");
+    const before = bridge.titles.length;
+    bridge.pushLine(appendedLine(titleEntry("t2", { v: 2, title: "坏版本", source: "custom" }, "t1")));
+    bridge.pushLine(appendedLine(titleEntry("t3", { v: 1, title: "   ", source: "custom" }, "t1")));
+    bridge.pushLine(appendedLine(titleEntry("t4", { v: 1, title: "x", source: "bogus" }, "t1")));
+    expect(viewFor(SESSION)!.name).toBe("真标题");
+    expect(bridge.titles.length).toBe(before);
+  });
+
+  test("renameSession：命令原样上桥，应答驱动回画（无乐观补丁）", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    bindBridge(bridge);
+    await loadSnapshot(bridge, [], null);
+    const sending = renameSession(SESSION, "  我的会话  ");
+    const line = bridge.sent.findLast((candidate) => JSON.parse(candidate).type === "set_session_name");
+    if (!line) throw new Error("桥上没有发出过 set_session_name");
+    expect(JSON.parse(line)).toMatchObject({ type: "set_session_name", name: "我的会话" });
+    // 应答前不动投影
+    expect(viewFor(SESSION)!.name).toBe("测试会话");
+    respond(bridge, "set_session_name", undefined);
+    bridge.pushLine(appendedLine(titleEntry("t1", { v: 1, title: "我的会话", source: "custom" })));
+    expect(await sending).toBe(true);
+    expect(viewFor(SESSION)!.name).toBe("我的会话");
+    expect(bridge.titles).toContain("我的会话");
+  });
+
+  test("renameSession：空白名页面侧先拒；未绑定会话拒绝", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    bindBridge(bridge);
+    await loadSnapshot(bridge, [], null);
+    const sentBefore = bridge.sent.length;
+    expect(await renameSession(SESSION, "   ")).toBe(false);
+    expect(await renameSession("not-bound", "名字")).toBe(false);
+    expect(bridge.sent.length).toBe(sentBefore);
+  });
+
+  test("renameSession 失败应答回 false，投影不动", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    bindBridge(bridge);
+    await loadSnapshot(bridge, [], null);
+    const sending = renameSession(SESSION, "新名字");
+    const line = bridge.sent.findLast((candidate) => JSON.parse(candidate).type === "set_session_name");
+    if (!line) throw new Error("桥上没有发出过 set_session_name");
+    bridge.pushLine(JSON.stringify({ id: JSON.parse(line).id, type: "response", command: "set_session_name", success: false, error: "name is required" }));
+    expect(await sending).toBe(false);
+    expect(viewFor(SESSION)!.name).toBe("测试会话");
   });
 });

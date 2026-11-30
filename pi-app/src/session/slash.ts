@@ -1,8 +1,9 @@
 /**
  *  slash.ts 的移植：composer 的斜杠命令。命令表的大头在会话自己
  * 广告的命令（get_commands，扩展/模板/技能）；宿主本地执行的只留这条线上
- * 做得到的四个：/model（开模型菜单）、/thinking（循环档位）、/compact
- * （Pi 原生 compact 命令）、/quit（经外壳通道关本 sheet）。nsh 的 /clear、
+ * 做得到的五个：/model（开模型菜单）、/thinking（循环档位）、/compact
+ * （Pi 原生 compact 命令）、/quit（经外壳通道关本 sheet）、/rename
+ * （Pi 原生 set_session_name，harness 路由为 custom 标题来源）。nsh 的 /clear、
  * /new、/resume 依赖外壳的视图与搜索通道（docs/pi-harness-frontend.md §5.3），
  * 这条线上不画。
  * 其余一律原样进 prompt，由 Pi 自己的分发器决定。本地命令的描述不在模块求值
@@ -12,7 +13,7 @@
 import { signal } from "@preact/signals-core";
 import { closeSheet } from "../bridge/shell";
 import { K, t } from "../ui/i18n";
-import { compactSession, send, setThinkingLevel, viewFor, type SessionThinkingLevel } from "../store/sessions";
+import { compactSession, noteSession, renameSession, send, setThinkingLevel, viewFor, type SessionThinkingLevel } from "../store/sessions";
 
 /** `/model` 命令落到模型菜单：开一次，然后清掉请求 */
 export const openModelMenuRequest = signal<string | null>(null);
@@ -47,6 +48,7 @@ const LOCAL_COMMANDS: Array<{ name: string; kind: "local" }> = [
   { name: "thinking", kind: "local" },
   { name: "compact", kind: "local" },
   { name: "quit", kind: "local" },
+  { name: "rename", kind: "local" },
 ];
 
 /** 本地命令的一条，描述按当前语言现取 */
@@ -57,6 +59,7 @@ function localCommand(name: string): SlashCommand {
       name === "model" ? t(K.slash.model)
       : name === "thinking" ? t(K.slash.thinking)
       : name === "quit" ? t(K.slash.quit)
+      : name === "rename" ? t(K.slash.rename)
       : t(K.slash.compact),
     kind: "local",
   };
@@ -91,6 +94,19 @@ export async function runSlash(sessionId: string, draft: string): Promise<SlashO
       await closeSheet();
       return { kind: "local" };
     }
+  } else if (name === "rename") {
+    // 改名需要名字：有名字走 set_session_name（应答驱动回画）；没名字
+    // 给用法提示，不进 prompt——残缺命令不该喂给模型。失败（后端死/
+    // 拒绝）也落一条 note，别让用户的输入凭空消失
+    const arg = text.replace(/^\/rename\s*/i, "").trim();
+    if (arg) {
+      void renameSession(sessionId, arg).then((ok) => {
+        if (!ok) noteSession(sessionId, t(K.slash.renameFailed));
+      });
+    } else {
+      noteSession(sessionId, t(K.slash.renameUsage));
+    }
+    return { kind: "local" };
   } else if (LOCAL_COMMANDS.some((command) => command.name === name)) {
     await runLocal(sessionId, name);
     return { kind: "local" };

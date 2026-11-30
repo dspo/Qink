@@ -42,6 +42,7 @@ async function waitFor(predicate: () => boolean, label: string, timeoutMs = 8000
 
 /** 最小假 session：订阅、空闲、释放；需要时记录自定义消息。 */
 class FakeSession {
+  messages: unknown[] = [];
   readonly customMessages: Array<{ message: Record<string, unknown>; options?: Record<string, unknown> }> = [];
 
   subscribe(): () => void {

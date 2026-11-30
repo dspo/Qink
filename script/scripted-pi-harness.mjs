@@ -52,6 +52,9 @@
 //                    停车等 _zu/ask/answer，落定后写 zu.ask.answer 收据再收尾
 //   todos:           模型经 todo_add / todo_update 建共享计划（工具结果原生带
 //                    details.plan），_zu/todos/list|write 服务计划面板的读写
+//   title:           会话标题生命周期（对照 pi-harness/src/title/）：首个 prompt
+//                    写 first_input 截断条目，turn 期间 sidecar 桩落 generated
+//                    条目（确定性文本）；set_session_name 全局可用（custom 永远赢）
 //   fail:            以 stopReason "error" 结束并带 errorMessage
 //   long:            持续流出约 20 秒，用来测中止
 //   bulk:            一轮里落 45 对 user/assistant 消息（无流式延迟），填充长转录
@@ -791,6 +794,8 @@ class ScriptedSession {
     this.followUpMode = "all";
     this.streaming = false;
     this.closed = false;
+    /** 标题权威状态（zu.session_title 条目的内存镜像）：{title, source} 或 null */
+    this.titleState = null;
     /** 中止旗标：run 的每个步骤之间检查，避免 timers 继续跑 */
     this.abortRequested = false;
     /** 排队的消息：steering / followUp 各一列，存用户文本 */
@@ -938,6 +943,48 @@ class ScriptedSession {
     const entry = this.appendEntry({ type: "custom", customType, data });
     this.outEvent({ type: "entry_appended", entry });
     return entry;
+  }
+
+  /**
+   * 标题权威写入（对照 pi-harness/src/title/core.ts 的 CAS）：custom 永远赢；
+   * first_input 只在尚无标题时；generated 只覆盖 default/first_input。
+   * 条目经 appendCustomEntry 广播，原生 sessionName 镜像经 session_info_changed。
+   */
+  writeTitle(title, source) {
+    const current = this.titleState;
+    const acceptable =
+      source === "custom" ||
+      (source === "first_input" && current === null) ||
+      (source === "generated" && (current === null || current.source === "first_input"));
+    if (!acceptable) return false;
+    this.titleState = { title, source };
+    this.appendCustomEntry("zu.session_title", { v: 1, title, source });
+    this.outEvent({ type: "session_info_changed", name: title });
+    return true;
+  }
+
+  /** 首个 prompt 的标题窗口：first_input 截断立即上屏，sidecar 桩与 turn 并发 */
+  noteFirstPrompt(message) {
+    if (this.titleState !== null) return;
+    const collapsed = String(message).trim().replace(/\s+/g, " ");
+    if (!collapsed) return;
+    // 按 code point 计数（对照 core.ts）：UTF-16 slice 会切断代理对
+    const chars = Array.from(collapsed);
+    const title = chars.length <= 60 ? collapsed : `${chars.slice(0, 57).join("")}...`;
+    if (!this.writeTitle(title, "first_input")) return;
+    // sidecar 桩：确定性文本（真实后端是 LLM 小请求）；写回前重查 CAS——
+    // 在途期间用户改名（custom）永远赢
+    setTimeout(() => {
+      if (this.closed) return;
+      this.writeTitle(`会话速写：${chars.slice(0, 24).join("")}`, "generated");
+    }, 40);
+  }
+
+  /** 用户改名（set_session_name）：空白拒绝，custom 落定后自动生成短路 */
+  renameTitle(name) {
+    const title = String(name ?? "").trim().replace(/\s+/g, " ");
+    if (!title) return false;
+    return this.writeTitle(title, "custom");
   }
 
   /**
@@ -1171,6 +1218,8 @@ async function runTurn(session, text, runMessages, images = []) {
       return await askBody(session, opts);
     case "todos":
       return await todosBody(session, opts);
+    case "title":
+      return await textBody(session, opts, { text: "好的，这个会话的名字我来定。" });
     case "tools":
     case "bash-fail":
     case "bash-truncated":
@@ -1658,6 +1707,7 @@ export function scriptFor(message) {
   if (message.startsWith("custom:")) return { kind: "custom" };
   if (message.startsWith("ask:")) return { kind: "ask" };
   if (message.startsWith("todos:")) return { kind: "todos" };
+  if (message.startsWith("title:")) return { kind: "title" };
   if (message.startsWith("fail:")) return { kind: "fail" };
   if (message.startsWith("long:")) return { kind: "long" };
   if (message.startsWith("bulk:")) return { kind: "bulk" };
@@ -1677,6 +1727,7 @@ const IMPLEMENTED = new Set([
   "get_available_thinking_levels",
   "set_model",
   "set_thinking_level",
+  "set_session_name",
   "prompt",
   "steer",
   "follow_up",
@@ -1726,6 +1777,7 @@ async function handleCommand(session, command, commandId, type) {
             steeringMode: session.steeringMode,
             followUpMode: session.followUpMode,
             sessionId: session.id,
+            ...(session.titleState ? { sessionName: session.titleState.title } : {}),
             autoCompactionEnabled: true,
             messageCount: session.messageCount,
             pendingMessageCount: session.pendingMessageCount,
@@ -1790,8 +1842,18 @@ async function handleCommand(session, command, commandId, type) {
           session.outPayload(successResponse(commandId, type, { disposition: "queued" }));
           return;
         }
+        // 标题窗口在受理前开（对照真实 runtime：onPrompt 先于 session.prompt）
+        if (scriptFor(command.message).kind === "title") session.noteFirstPrompt(command.message);
         session.outPayload(successResponse(commandId, type, { disposition: "started" }));
         void runScript(session, command.message, command.images ?? []);
+        return;
+      }
+      case "set_session_name": {
+        if (!session.renameTitle(command.name)) {
+          session.outPayload(errorResponse(commandId, type, "name is required"));
+          return;
+        }
+        session.outPayload(successResponse(commandId, type));
         return;
       }
       case "steer": {

@@ -23,6 +23,7 @@ import type {
   RpcResponse,
   RpcSessionState,
   RpcSlashCommand,
+  SessionTitleEntryData,
   Todo,
   TodoFile,
   TodoGroup,
@@ -274,6 +275,31 @@ export async function writeTodo(id: string, op: TodoOp): Promise<boolean> {
     if (current) patchPlan(id, { ...current, error: messageOf(failure) });
     return false;
   }
+}
+
+/**
+ * 用户改名（Pi 原生 `set_session_name`，harness 路由为 custom 来源）。
+ * 不做乐观补丁：权威条目经 entry_appended 回来才上屏——与 writeTodo 同
+ * 纪律。custom 落定后自动生成永久短路；空白名页面侧先拒。
+ */
+export async function renameSession(id: string, name: string): Promise<boolean> {
+  const client = clientOf();
+  if (!client || boundId.value !== id) return false;
+  const trimmed = name.trim();
+  if (!trimmed) return false;
+  try {
+    const reply = await client.request({ type: "set_session_name", name: trimmed });
+    return reply.success;
+  } catch {
+    // 后端死/已断：下一次装载会给回诚实结果
+    return false;
+  }
+}
+
+/** 本地提示进转录作一条 note（残缺斜杠命令的用法等）；不上桥、不落会话文件。 */
+export function noteSession(id: string, text: string): void {
+  if (!views.value[id]) return;
+  patchTranscript(id, (state) => insertNote(state, { text, severity: "info" }));
 }
 
 /**
@@ -688,6 +714,8 @@ function applyEntries(id: string, response: RpcResponse): string | null {
   const snapshotIds = new Set(snapshotCustom.map((entry) => entry.id));
   const liveOnly = (current?.customEntries ?? []).filter((entry) => !snapshotIds.has(entry.id));
   patchView(id, { transcript, customEntries: [...snapshotCustom, ...liveOnly] });
+  // 标题权威条目随快照恢复：重载/重启后页签名字从这里来
+  projectTitle(id);
   return null;
 }
 
@@ -750,6 +778,8 @@ function handleEvent(id: string, event: JsonAgentSessionEvent): void {
         appendCustomEntry(id, event.entry);
         // ask 的两条特殊条目都落在这里：公告挂卡，收据退休（Q35 的推送通道）
         handleAskEntry(id, event.entry);
+        // 标题权威条目：到达即派生投影（与快照同一条推导）
+        projectTitle(id);
       }
       break;
     default:
@@ -851,6 +881,41 @@ function appendCustomEntry(id: string, entry: CustomEntry): void {
 export function customEntries(id: string, customType?: string): CustomEntry[] {
   const all = views.value[id]?.customEntries ?? [];
   return customType ? all.filter((entry) => entry.customType === customType) : all;
+}
+
+// --- 会话标题（zu.session_title 权威条目） -----------------------------------
+
+/** 权威条目的 customType（镜像 pi-harness/src/title/core.ts） */
+const TITLE_ENTRY_TYPE = "zu.session_title";
+
+const TITLE_SOURCES = new Set(["default", "first_input", "generated", "custom"]);
+
+/** 不可信 data 先验形状：v:1 + 非空标题 + source 在词汇内；宁缺毋投影。 */
+function titleEntryOf(data: unknown): SessionTitleEntryData | null {
+  if (!isRecord(data) || data.v !== 1) return null;
+  const { title, source } = data;
+  if (typeof title !== "string" || !title.trim()) return null;
+  if (typeof source !== "string" || !TITLE_SOURCES.has(source)) return null;
+  return { v: 1, title, source: source as SessionTitleEntryData["source"] };
+}
+
+/**
+ * 从自定义条目派生标题投影：最后一条形状合法的权威条目赢。快照与增量
+ * 两条路都汇到这里（applyEntries / entry_appended），空/坏条目不动 name
+ * ——占位不覆盖真值。原生 sessionName 镜像（get_state/session_info_changed）
+ * 与条目同值，等值守卫挡住重复上报。
+ */
+function projectTitle(id: string): void {
+  const entries = views.value[id]?.customEntries ?? [];
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const entry = entries[i];
+    if (entry.customType !== TITLE_ENTRY_TYPE) continue;
+    const data = titleEntryOf(entry.data);
+    if (data) {
+      patchView(id, { name: data.title });
+      return;
+    }
+  }
 }
 
 // --- 结构化提问（ask_user_question） -----------------------------------------

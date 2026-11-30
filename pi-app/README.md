@@ -384,8 +384,9 @@ cd pi-app && bun run typecheck && bun run build && bun run check:dist
   打开文件通道（尚未有）；截断事实行保留总行数。
 - **`⋯` 菜单的三条 lanes 做成真的**：排队/引导切换下一次提交走 follow_up 还是
   steer，中断即 stop（nsh 源码里这三条只合菜单）。
-- **斜杠本地命令只留 /model、/thinking、/compact**（Pi 原生 compact 命令）；
-  /clear、/new、/resume 依赖外壳通道，不画。
+- **斜杠本地命令只留 /model、/thinking、/compact、/quit、/rename**（Pi 原生
+  compact 命令；/quit 经外壳通道关本 sheet；/rename 经 set_session_name 改
+  会话标题）；/clear、/new、/resume 依赖外壳通道，不画。
 - **会话横幅只画模型与思考档位**：`pi <版本>`、skills/extensions/warnings 计数
   这条线上没有数据源。
 - **审批卡选项来自请求本身**（Pi 的 select 三选项），已知三个选项保留 nsh 的

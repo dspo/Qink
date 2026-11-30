@@ -211,6 +211,9 @@ export const K = {
     thinking: "app.slash.thinking",
     compact: "app.slash.compact",
     quit: "app.slash.quit",
+    rename: "app.slash.rename",
+    renameUsage: "app.slash.renameUsage",
+    renameFailed: "app.slash.renameFailed",
   },
   dialog: {
     confirm: "app.dialog.confirm",

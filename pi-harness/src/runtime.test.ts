@@ -1,9 +1,13 @@
 import { describe, expect, test } from "bun:test";
 import type { AgentSession, ExtensionUIContext } from "@earendil-works/pi-coding-agent";
 import { PiSessionRuntime } from "./runtime";
+import { TITLE_ENTRY_TYPE } from "./title/core";
+import { SessionTitleSurface } from "./title/surface";
 
 /** 假 session：prompt() 一直挂起，由测试显式受理/放行/拒绝 */
 class FakePromptSession {
+  messages: unknown[] = [];
+  names: string[] = [];
   lastOptions: { preflightResult?: (d: "started" | "handled" | "queued") => void } | null = null;
   private resolvers: Array<() => void> = [];
   private rejecters: Array<(error: unknown) => void> = [];
@@ -23,6 +27,10 @@ class FakePromptSession {
   /** 测试触发受理钩子（对应 SDK 内部接受 prompt 的时机） */
   accept(disposition: "started" | "handled" | "queued" = "started"): void {
     this.lastOptions?.preflightResult?.(disposition);
+  }
+
+  setSessionName(name: string): void {
+    this.names.push(name);
   }
 
   settlePrompt(): void {
@@ -370,5 +378,99 @@ describe("在途一轮的事件行缓存（B2）", () => {
     const afterEnd = rebuildFrom([{ id: "m1", role: "assistant", text: "你好世界" }], replay);
     expect(afterEnd.assistantText).toBe("你好世界");
     expect([...afterEnd.entries.keys()]).toEqual(["m1"]);
+  });
+});
+
+describe("会话标题接线", () => {
+  function makeTitleRuntime(session: unknown, emitted: string[]) {
+    const appended: { customType: string; data: unknown }[] = [];
+    const mirrored: string[] = [];
+    const title = new SessionTitleSurface({
+      entries: [],
+      append: (customType, data) => appended.push({ customType, data }),
+      mirrorName: (name) => mirrored.push(name),
+      log: () => {},
+    });
+    const runtime = PiSessionRuntime.fromSession(
+      session as AgentSession,
+      { id: "t1", cwd: "/tmp", out: (line) => emitted.push(line), log: () => {} },
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      title,
+    );
+    return { runtime, appended, mirrored };
+  }
+
+  test("首个 prompt 写 first_input 截断并镜像原生会话名", async () => {
+    const session = new FakePromptSession();
+    const emitted: string[] = [];
+    const { runtime, appended, mirrored } = makeTitleRuntime(session, emitted);
+    runtime.handleLetter('{"id":"1","type":"prompt","message":"  修复   登录超时  "}');
+    await settle();
+    session.accept();
+    session.settlePrompt();
+    await settle();
+    expect(appended).toEqual([
+      { customType: TITLE_ENTRY_TYPE, data: { v: 1, title: "修复 登录超时", source: "first_input" } },
+    ]);
+    expect(mirrored).toEqual(["修复 登录超时"]);
+    runtime.dispose();
+  });
+
+  test("有历史后的 prompt 不再开标题窗口", async () => {
+    const session = new FakePromptSession();
+    const emitted: string[] = [];
+    const { runtime, appended } = makeTitleRuntime(session, emitted);
+    runtime.handleLetter('{"id":"1","type":"prompt","message":"first"}');
+    await settle();
+    session.accept();
+    session.settlePrompt();
+    await settle();
+    session.messages.push({ role: "user" });
+    runtime.handleLetter('{"id":"2","type":"prompt","message":"a different topic"}');
+    await settle();
+    session.accept();
+    session.settlePrompt();
+    await settle();
+    expect(appended).toHaveLength(1);
+    runtime.dispose();
+  });
+
+  test("无标题写面（扩展被关/直构）：set_session_name 回落原生，不谎报", async () => {
+    const session = new FakePromptSession();
+    const emitted: string[] = [];
+    const runtime = makeRuntime(session, emitted);
+    runtime.handleLetter('{"id":"1","type":"set_session_name","name":"原生改名"}');
+    await settle();
+    expect(JSON.parse(emitted[0])).toMatchObject({ command: "set_session_name", success: true });
+    expect(session.names).toEqual(["原生改名"]);
+    // 无写面时 prompt 不开标题窗口（不抛、无条目）
+    runtime.handleLetter('{"id":"2","type":"prompt","message":"hi"}');
+    await settle();
+    session.accept();
+    session.settlePrompt();
+    await settle();
+    expect(emitted.some((line) => line.includes("zu.session_title"))).toBe(false);
+    runtime.dispose();
+  });
+
+  test("set_session_name 走 custom 改名；空白名回失败", async () => {
+    const session = new FakePromptSession();
+    const emitted: string[] = [];
+    const { runtime, appended, mirrored } = makeTitleRuntime(session, emitted);
+    runtime.handleLetter('{"id":"1","type":"set_session_name","name":"  我的会话  "}');
+    await settle();
+    expect(JSON.parse(emitted[0])).toMatchObject({ command: "set_session_name", success: true });
+    expect(appended).toEqual([
+      { customType: TITLE_ENTRY_TYPE, data: { v: 1, title: "我的会话", source: "custom" } },
+    ]);
+    expect(mirrored).toEqual(["我的会话"]);
+    runtime.handleLetter('{"id":"2","type":"set_session_name","name":"   "}');
+    await settle();
+    expect(JSON.parse(emitted[1])).toMatchObject({ command: "set_session_name", success: false });
+    expect(appended).toHaveLength(1);
+    runtime.dispose();
   });
 });

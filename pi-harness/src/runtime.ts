@@ -51,7 +51,9 @@ import {
 import { askExtensionEntry, type AskExtensionHost } from "./extensions/ask";
 import { artifactsExtension, ARTIFACTS_RULE } from "./extensions/artifacts";
 import { PermissionGate } from "./extensions/permission-gate";
+import { titleExtensionEntry } from "./extensions/title";
 import { todosExtensionEntry } from "./extensions/todos";
+import { SessionTitleSurface, type TitleExtensionHost } from "./title/surface";
 import {
   AnswerRegistry,
   INTERACTIVE_TOOLS,
@@ -391,6 +393,7 @@ export class PiSessionRuntime implements SessionRuntime {
   private readonly answers?: AnswerRegistry;
   private readonly todos: TodosSurface;
   private readonly subagents?: SubagentsSurface;
+  private readonly title?: SessionTitleSurface;
   private disposed = false;
   private readonly unsubscribe: () => void;
   // 在途一轮的事件行缓存（B2：页面重载后重建流式中的消息）。turnRecording
@@ -409,6 +412,7 @@ export class PiSessionRuntime implements SessionRuntime {
     answers?: AnswerRegistry,
     todos?: TodosSurface,
     subagents?: SubagentsSurface,
+    title?: SessionTitleSurface,
   ) {
     this.id = options.id;
     this.cwd = options.cwd;
@@ -420,6 +424,8 @@ export class PiSessionRuntime implements SessionRuntime {
     this.answers = answers;
     this.todos = todos ?? todosSurfaceFor(session, options, zuStateDir(options.agentDir ?? getAgentDir()), true);
     this.subagents = subagents;
+    // 无写面 = title 扩展被关（或测试直构）：自动命名整体不在，改名回落原生
+    this.title = title;
     // 事件：每个事件一行，经线上形式转换后从本会话的输出口出去；
     // 同时记进在途一轮的缓存，供页面重载后的 open 重放
     this.unsubscribe = session.subscribe((event: AgentSessionEvent) => {
@@ -491,8 +497,9 @@ export class PiSessionRuntime implements SessionRuntime {
       // 工厂在资源装配时就执行，早于语义桥）。
       const gate = new PermissionGate(options.log);
       const askBridge: AskExtensionHost = { current: null, appendEntry: null };
+      const titleBridge: TitleExtensionHost = { appendEntry: null };
       const composed = composeExtensions(
-        [...ZU_EXTENSIONS, askExtensionEntry(askBridge), todosExtensionEntry(options.id, stateDir)],
+        [...ZU_EXTENSIONS, askExtensionEntry(askBridge), titleExtensionEntry(titleBridge), todosExtensionEntry(options.id, stateDir)],
         zuSettings,
       );
       // 组合结果就是开关的事实：关掉 todos 后工具、技能与提示节都不在，
@@ -578,6 +585,35 @@ export class PiSessionRuntime implements SessionRuntime {
         },
         log: options.log,
       });
+      // 标题写面：尊重扩展开关——关掉则不建写面、不跑 sidecar（不花用户
+      // 的钱），改名回落原生。启用时权威从会话条目恢复；写入口优先扩展
+      // appendEntry（才发 entry_appended），镜像原生 sessionName。
+      const titleEnabled = composed.factories.some(
+        (factory) => (factory as { name?: string }).name === "zu:title",
+      );
+      const modelRuntime = created.session.modelRuntime;
+      const title = titleEnabled
+        ? new SessionTitleSurface({
+            entries: manager.getEntries(),
+            append: (customType, data) => {
+              if (titleBridge.appendEntry) titleBridge.appendEntry(customType, data);
+              else manager.appendCustomEntry(customType, data);
+            },
+            mirrorName: (name) => created.session.setSessionName(name),
+            ...(modelRuntime
+              ? {
+                  complete: (context: Parameters<typeof modelRuntime.completeSimple>[1], options?: { signal?: AbortSignal }) => {
+                    const model = created.session.model;
+                    // 无模型（未配置/切换中）：空应答 → 解析回 null，保留 first_input
+                    if (!model) return Promise.resolve({ content: [] });
+                    // 标题是装饰性小请求：限输出上限、思考压到最低档，压成本
+                    return modelRuntime.completeSimple(model, context, { ...options, maxTokens: 256, reasoning: "minimal" });
+                  },
+                }
+              : {}),
+            log: options.log,
+          })
+        : undefined;
       const runtime = new PiSessionRuntime(
         services,
         created.session,
@@ -586,6 +622,7 @@ export class PiSessionRuntime implements SessionRuntime {
         answers,
         todosSurfaceFor(created.session, options, stateDir, todosEnabled),
         { manager: subagentManager },
+        title,
       );
       // ask 的等待 = 信箱公告 + 活等待者；推送不另造命令（Q35）：公告条目
       // 经原生 entry_appended 到页面，答案从 `_zu/ask/answer` 或 supersede 回。
@@ -629,9 +666,10 @@ export class PiSessionRuntime implements SessionRuntime {
     answers?: AnswerRegistry,
     todos?: TodosSurface,
     subagents?: SubagentsSurface,
+    title?: SessionTitleSurface,
   ): PiSessionRuntime {
     const resolvedServices = services ?? ({ agentDir: options.agentDir ?? getAgentDir() } as AgentSessionServices);
-    return new PiSessionRuntime(resolvedServices, session, options, undefined, answers, todos, subagents);
+    return new PiSessionRuntime(resolvedServices, session, options, undefined, answers, todos, subagents, title);
   }
 
   // ── 活动状态分量（终止谓词）：sleepable 由它们组合，行为与拆分前一致 ──
@@ -753,6 +791,8 @@ export class PiSessionRuntime implements SessionRuntime {
     this.disposed = true;
     // 未发出的计划备注随会话释放丢弃：已经没有会话可提醒。
     this.todos.steer.clear();
+    // 在途标题 sidecar 随会话中止：写回 CAS 之前先查 disposed。
+    this.title?.dispose();
     // 子代理级联：活运行标记 interrupted 并释放子会话；内存里的运行随
     // 会话一起消失，落定的仍在 index.json 与转录文件里。
     this.subagents?.manager.dispose();
@@ -840,6 +880,9 @@ export class PiSessionRuntime implements SessionRuntime {
           // 用户敲了自己的下一句：每个待答交互工具以 supersede 哨兵结算（工具
           // 回 pending ack），这条消息接管本轮。
           this.answers?.supersedeAll();
+          // 首条用户消息：标题的 first_input 窗口（无历史才开）。截断立即
+          // 上屏，sidecar 与本轮并发——不等 turn 完成。扩展被关则无写面。
+          if (this.title && this.session.messages.length === 0) this.title.onPrompt(command.message);
           // 应答时机与 Pi 自带 RPC 一致：受理（preflight）时立刻回成功，
           // 不等 prompt() 的 Promise——整轮跑完它才 resolve，流式内容经事件
           // 到达。同一条命令只应答一次；受理前抛错才回失败。
@@ -1008,7 +1051,17 @@ export class PiSessionRuntime implements SessionRuntime {
           return;
         }
         case "set_session_name": {
-          this.session.setSessionName(command.name);
+          // 有写面：custom 来源永远赢，此后自动生成短路，原生 sessionName
+          // 由写面镜像。扩展被关：回落 Pi 原生调用——开关只关自动命名，
+          // 不剥夺用户改名（与 registry「关掉 = 功能不在」的契约一致）。
+          if (this.title) {
+            if (!this.title.rename(command.name)) {
+              this.reply(commandId, type, "name is required", false);
+              return;
+            }
+          } else {
+            this.session.setSessionName(command.name);
+          }
           this.reply(commandId, type);
           return;
         }

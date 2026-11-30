@@ -154,6 +154,10 @@ Pi 的扩展调用 `ctx.ui.confirm` 这类接口时，请求经这条通道到�
 
 提问的**推送**不造新命令：ask 扩展把问题写成 `zu.ask` 自定义条目，页面经原生 `entry_appended` 事件收到并挂卡（Q35）。 的 `_zu/ask/create` 是 ACP 的 server→client 请求，Pi 原生 RPC 没有对应物，随之移除；待答状态本就落会话文件，重载后由快照或 `_zu/ask/pending` 找回。
 
+**会话标题**同样不造新命令（ 同款：权威状态条目 + 派生投影，`pi-harness/src/title/`）：权威是 `zu.session_title` 自定义条目，data `{v:1, title, source}`，source 词汇 `default | first_input | generated | custom`，优先级链 `custom > generated > first_input > default`（default = 尚无条目）。harness 单写者：首个 prompt 写 first_input（trim + 空白折叠 + 60 字符截断，按 code point 计数不切代理对），首轮并发的 sidecar 小请求写 generated（一次会话一次，写回 CAS 只许覆盖 default/first_input，在途改名抑制），Pi 原生 `set_session_name` 路由为 custom（永远赢，此后自动生成短路）；中途话题漂移不重生成。推送经原生 `entry_appended`，原生 sessionName 镜像经 `session_info_changed` 与 `get_state.sessionName`；重载恢复经 `get_entries` 快照（页面取最后一条形状合法的权威条目）。形状镜像在 `contracts/src/zu.ts`（`SessionTitleSource` / `SessionTitleEntryData`）。
+
+**条目是唯一权威**：扩展直接调 `pi.setSessionName()` 只动镜像，重载后会被条目盖回——扩展要改名请走 `set_session_name` 命令。**老会话不补写**：有历史、无条目的会话保持「对话 N」初值（标题 = 会话第一印象的持久快照，与  同语义），改名走 `/rename`。**成本与开关**：sidecar 限输出 256 token、思考压到最低档（minimal）；设置 `disabledExtensions: ["title"]` 整体关闭自动命名（不建写面、不跑 sidecar，不花用户的钱），`set_session_name` 回落 Pi 原生调用。
+
 ### 4.4 审批用 Pi 的 select
 
 不引入 ACP 的权限请求。审批就用 Pi 自带的 `select`：

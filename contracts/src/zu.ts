@@ -7,8 +7,13 @@
  * （`_zu/todos/list` 取初始、`_zu/todos/write` 应用面板编辑，模型的
  * `todo_*` 工具结果自带 details.plan 做第三条刷新源）。
  *
- * 形状与 pi-harness/src/extensions/ask.ts、pi-harness/src/todos/core.ts
- * 逐字段对齐；本包只看不依赖 harness，照 Pi 信纸的转出风格手写镜像。
+ * 会话标题不走命令：权威是 `zu.session_title` 自定义条目（带 source），
+ * 经原生 `entry_appended` 推送、`get_entries` 快照恢复；用户改名复用 Pi
+ * 原生 `set_session_name` 命令（harness 路由为 custom 来源）。
+ *
+ * 形状与 pi-harness/src/extensions/ask.ts、pi-harness/src/todos/core.ts、
+ * pi-harness/src/title/core.ts 逐字段对齐；本包只看不依赖 harness，照 Pi
+ * 信纸的转出风格手写镜像。
  */
 
 /** 一个选项：按钮文字、一行说明、可选的推荐理由 */
@@ -176,4 +181,19 @@ export interface TodosListData {
 /** `_zu/todos/write` 成功应答的 data；失败时 error 是 TodoOpReason 原因码 */
 export interface TodosWriteData {
   plan: TodoFile;
+}
+
+// ── 会话标题（zu.session_title 权威条目） ─────────────────────────
+
+/**
+ * 标题来源，一条优先级链：custom > generated > first_input > default
+ * （default = 尚无条目）。中途话题漂移不重生成；改名永远赢。
+ */
+export type SessionTitleSource = "default" | "first_input" | "generated" | "custom";
+
+/** `zu.session_title` 自定义条目的 data（镜像 title/core.ts 的 SessionTitleEntryData） */
+export interface SessionTitleEntryData {
+  v: 1;
+  title: string;
+  source: SessionTitleSource;
 }
