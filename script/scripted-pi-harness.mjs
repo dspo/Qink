@@ -57,6 +57,11 @@
 //                    条目（确定性文本）；set_session_name 全局可用（custom 永远赢）
 //   visualize:       模型把交付物写进工作区后调 visualize，工具只回有界引用
 //                    details:{kind:"file",path,before,caption}（before 分支）
+//   subagents:       种入 running+settled 两份子代理运行（zu.dispatch/zu.delivery
+//                    条目经 entry_appended 触发页面名册刷新），完成结果走
+//                    zu.subagent.completion 自定义消息（message_end 到页面、
+//                    custom_message 条目落快照，同文），_zu/subagents/* 读写
+//                    同一份内存事实
 //   fail:            以 stopReason "error" 结束并带 errorMessage
 //   long:            持续流出约 20 秒，用来测中止
 //   bulk:            一轮里落 45 对 user/assistant 消息（无流式延迟），填充长转录
@@ -429,6 +434,19 @@ function askEnvelopeText(questions, answers) {
 /** fail 剧本 */
 const FAIL_TEXT = "这次回复将以错误结束。";
 const FAIL_ERROR_MESSAGE = "模拟的模型错误（fail 剧本）";
+
+// ── 子代理名册（subagents: 剧本与 _zu/subagents/*）──────────────────────
+// 形状照 pi-harness/src/subagents.ts（SubagentRun/PlainMessage）；
+// 这里是内存事实（真实后端：在飞的在管理器内存里，已落盘的在全局索引里）。
+
+export const SUBAGENTS_RUN_RUNNING = "run-selftest-running";
+export const SUBAGENTS_RUN_SETTLED = "run-selftest-settled";
+export const SUBAGENTS_TASK_RUNNING = "找一下名册的入口";
+export const SUBAGENTS_TASK_SETTLED = "改一下装订线";
+export const SUBAGENTS_OUTPUT = "改完了 `src/app.ts` 的装订线。";
+/** 完成消息（formatCompletionBatch 的单运行形状）：进对话上下文的那一条 */
+export const SUBAGENTS_COMPLETION_TEXT = `Subagent results:\n\n## ${SUBAGENTS_RUN_SETTLED} · worker · settled\nTask: ${SUBAGENTS_TASK_SETTLED}\nOutput:\n${SUBAGENTS_OUTPUT}`;
+export const SUBAGENTS_CLOSING_TEXT = "名册已同步，这是子代理剧本的收尾文本。";
 
 // ── 共享 TODO 计划（todos: 剧本与 _zu/todos/*）──────────────────────
 // 形状照 pi-harness/src/todos/core.ts（TodoFile/Todo/TodoOp 与失败原因码）；
@@ -827,6 +845,9 @@ class ScriptedSession {
     this.asks = new Map();
     /** 共享 TODO 计划（todos: 剧本与 _zu/todos/* 的内存事实；真实后端落文件） */
     this.plan = { v: 1, todos: [], groups: [] };
+    /** 子代理名册（subagents: 剧本与 _zu/subagents/* 的内存事实；真实后端在管理器内存 + 全局索引） */
+    this.subagentRuns = [];
+    this.subagentSeq = 0;
     // 在途一轮的事件行缓存（对照 runtime.ts 的 turnLines）：窗口从最近的
     // agent_start 起、到 agent_settled 止；超限后置 turnCapped，放弃缓存不再重放
     this.turnLines = [];
@@ -1117,6 +1138,77 @@ class ScriptedSession {
     return { ok: true, plan: structuredClone(this.plan) };
   }
 
+  // ── 子代理名册（_zu/subagents/* 与 subagents: 剧本共用同一份内存事实） ──
+
+  /**
+   * subagents: 剧本的种子（幂等）：running + settled 各一份。派发/交付条目
+   * 照 pi-harness 的 appendCaptainNote 经 appendCustomEntry 广播 entry_appended
+   * ——页面的名册刷新信号，不轮询。
+   */
+  seedSubagents() {
+    if (this.subagentRuns.length > 0) return;
+    const now = Date.now();
+    this.subagentRuns = [
+      { runId: SUBAGENTS_RUN_RUNNING, captainId: this.id, agent: "scout", task: SUBAGENTS_TASK_RUNNING, status: "running", startedAt: now },
+      {
+        runId: SUBAGENTS_RUN_SETTLED,
+        captainId: this.id,
+        agent: "worker",
+        task: SUBAGENTS_TASK_SETTLED,
+        status: "settled",
+        startedAt: now - 1000,
+        settledAt: now - 500,
+        verdict: "completed",
+        output: SUBAGENTS_OUTPUT,
+        collected: true,
+      },
+    ];
+    this.appendCustomEntry("zu.dispatch", { runId: SUBAGENTS_RUN_RUNNING, agent: "scout", task: SUBAGENTS_TASK_RUNNING });
+    this.appendCustomEntry("zu.delivery", { runId: SUBAGENTS_RUN_SETTLED, status: "settled", verdict: "completed", summary: SUBAGENTS_OUTPUT.slice(0, 2000) });
+  }
+
+  /** 一个运行的转录；找不到回 null——空转录不会被误当一次成功读取（照 manager.transcript） */
+  subagentTranscriptData(runId) {
+    const run = this.subagentRuns.find((candidate) => candidate.runId === runId);
+    if (!run) return null;
+    const messages = [
+      { role: "user", text: run.task, at: run.startedAt },
+      ...(run.output ? [{ role: "assistant", text: run.output, at: run.settledAt }] : []),
+    ];
+    return { run: structuredClone(run), messages };
+  }
+
+  /** 中止：running/queued 落定为 aborted 并写交付条目；终态运行幂等不动 */
+  subagentAbort(runId) {
+    const run = this.subagentRuns.find((candidate) => candidate.runId === runId);
+    if (!run) return null;
+    if (run.status === "queued" || run.status === "running") {
+      run.status = "aborted";
+      run.settledAt = Date.now();
+      run.verdict = "aborted";
+      run.output = "cancelled by user";
+      this.appendCustomEntry("zu.delivery", { runId, status: "aborted", verdict: "aborted", summary: "cancelled by user" });
+    }
+    return structuredClone(run);
+  }
+
+  /** 手动派发（与模型的 dispatch 工具同一份事实）：新运行 queued + 派发条目 */
+  subagentDispatch(agent, task) {
+    this.subagentSeq += 1;
+    const run = {
+      runId: `run-selftest-${this.subagentSeq}`,
+      captainId: this.id,
+      agent,
+      task,
+      status: "queued",
+      startedAt: Date.now(),
+      collected: false,
+    };
+    this.subagentRuns.push(run);
+    this.appendCustomEntry("zu.dispatch", { runId: run.runId, agent, task });
+    return structuredClone(run);
+  }
+
   // ── 队列 ─────────────────────────────────────────────────────────
 
   enqueue(kind, text) {
@@ -1240,6 +1332,8 @@ async function runTurn(session, text, runMessages, images = []) {
       return await textBody(session, opts, { text: "好的，这个会话的名字我来定。" });
     case "visualize":
       return await visualizeBody(session, opts);
+    case "subagents":
+      return await subagentsBody(session, opts);
     case "tools":
     case "bash-fail":
     case "bash-truncated":
@@ -1538,6 +1632,37 @@ async function visualizeBody(session, opts) {
   return { aborted: closing.stopReason === "aborted" };
 }
 
+/**
+ * subagents: 正文：种入 running+settled 两份运行（zu.dispatch/zu.delivery 条目
+ * 经 entry_appended 触发页面名册刷新——不轮询）。完成结果照真实后端走
+ * zu.subagent.completion 自定义消息：message_end 到页面（role custom，通知
+ * 泳道渲染），custom_message 条目经 appendEntry 落账（真实 Pi 的 custom_message
+ * 不发 entry_appended，快照恢复时同一事实）。随后收尾文本。
+ */
+async function subagentsBody(session, opts) {
+  session.seedSubagents();
+  const completionMessage = {
+    role: "custom",
+    customType: "zu.subagent.completion",
+    content: [{ type: "text", text: SUBAGENTS_COMPLETION_TEXT }],
+    display: true,
+    timestamp: Date.now(),
+  };
+  session.outEvent({ type: "message_start", message: completionMessage });
+  session.outEvent({ type: "message_end", message: completionMessage });
+  session.appendEntry({
+    type: "custom_message",
+    customType: "zu.subagent.completion",
+    content: [{ type: "text", text: SUBAGENTS_COMPLETION_TEXT }],
+    display: true,
+    details: { runs: [SUBAGENTS_RUN_SETTLED] },
+  });
+  session.outEvent({ type: "turn_start" });
+  const closing = await streamAssistantText(session, opts, chunkText(SUBAGENTS_CLOSING_TEXT));
+  session.outEvent({ type: "turn_end", message: closing, toolResults: [] });
+  return { aborted: closing.stopReason === "aborted" };
+}
+
 /** mermaid 剧本的回复：围栏里的 themeCSS 指令带一个信标地址——图渲染时
  * 它不得变成网络请求（页面侧 performance 资源条目断言，selftest SC12） */
 export const MERMAID_REPLY_TEXT = [
@@ -1769,6 +1894,7 @@ export function scriptFor(message) {
   if (message.startsWith("todos:")) return { kind: "todos" };
   if (message.startsWith("title:")) return { kind: "title" };
   if (message.startsWith("visualize:")) return { kind: "visualize" };
+  if (message.startsWith("subagents:")) return { kind: "subagents" };
   if (message.startsWith("fail:")) return { kind: "fail" };
   if (message.startsWith("long:")) return { kind: "long" };
   if (message.startsWith("bulk:")) return { kind: "bulk" };
@@ -1800,6 +1926,10 @@ const IMPLEMENTED = new Set([
   "_zu/queue/rebuild",
   "_zu/todos/list",
   "_zu/todos/write",
+  "_zu/subagents/list",
+  "_zu/subagents/transcript",
+  "_zu/subagents/dispatch",
+  "_zu/subagents/abort",
 ]);
 
 function dispatchLetter(session, letter) {
@@ -1997,6 +2127,49 @@ async function handleCommand(session, command, commandId, type) {
           return;
         }
         session.outPayload(successResponse(commandId, type, { plan: written.plan }));
+        return;
+      }
+      case "_zu/subagents/list": {
+        session.outPayload(successResponse(commandId, type, { runs: structuredClone(session.subagentRuns) }));
+        return;
+      }
+      case "_zu/subagents/transcript": {
+        const runId = typeof command.runId === "string" ? command.runId : "";
+        if (!runId) {
+          session.outPayload(errorResponse(commandId, type, "runId is required"));
+          return;
+        }
+        const data = session.subagentTranscriptData(runId);
+        if (!data) {
+          session.outPayload(errorResponse(commandId, type, `run ${runId} not found`));
+          return;
+        }
+        session.outPayload(successResponse(commandId, type, data));
+        return;
+      }
+      case "_zu/subagents/dispatch": {
+        // 面板的手动派发：与真实 runtime 一样只受理 agent+task（wait 页面不用）
+        const agent = typeof command.agent === "string" ? command.agent : "";
+        const task = typeof command.task === "string" ? command.task : "";
+        if (!agent || !task) {
+          session.outPayload(errorResponse(commandId, type, "agent and task are required"));
+          return;
+        }
+        session.outPayload(successResponse(commandId, type, { run: session.subagentDispatch(agent, task) }));
+        return;
+      }
+      case "_zu/subagents/abort": {
+        const runId = typeof command.runId === "string" ? command.runId : "";
+        if (!runId) {
+          session.outPayload(errorResponse(commandId, type, "runId is required"));
+          return;
+        }
+        const run = session.subagentAbort(runId);
+        if (!run) {
+          session.outPayload(errorResponse(commandId, type, `run ${runId} not found`));
+          return;
+        }
+        session.outPayload(successResponse(commandId, type, { runId, status: run.status }));
         return;
       }
       default: {

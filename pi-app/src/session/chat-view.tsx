@@ -36,6 +36,7 @@ import { AskCard } from "./ask-card";
 import { QueueDock } from "./queue-dock";
 import { PlanBanner } from "./plan-banner";
 import { PlanPanel } from "./plan-panel";
+import { SubagentBanner, SubagentRoster } from "./subagent-roster";
 import { MessageRail } from "./message-rail";
 import { SessionBanner } from "./session-banner";
 import { HistoryLoading } from "./history-loading";
@@ -207,9 +208,10 @@ export function Conversation(props: { id: string }) {
       style={{ minHeight: 0, position: "relative" }}
     >
       <View testID="transcript" class="flex-1 bg-background" style={{ minHeight: 0, position: "relative" }}>
-        {/* 计划面板是非模态覆盖层（inspector 形态）：挂在转录容器里，纵向被
-            它约束——底部不压 composer 上方的停靠栈；开着不影响对话交互 */}
+        {/* 计划面板与非模态的子代理名册（inspector 形态）：挂在转录容器里，纵向
+            被它约束——底部不压 composer 上方的停靠栈；开着不影响对话交互 */}
         <PlanPanel sessionId={props.id} />
+        <SubagentRoster sessionId={props.id} />
         <MessageRail
           entries={entries}
           streaming={streaming}
@@ -250,8 +252,10 @@ export function Conversation(props: { id: string }) {
       <View testID="composer" class="bg-background" style={{ paddingHorizontal: 24, paddingTop: 8, paddingBottom: 10, gap: 8 }}>
         {/* nsh 的固定停靠顺序是 PlanBanner → AskCard → ApprovalCard →
             ChatComposer（计划是上下文、ask 阻塞模型、审批门控模型）；横幅
-            无计划不画，面板本体在 ChatView 的抽屉里 */}
+            无计划不画，面板本体在 ChatView 的抽屉里。子代理名册的入口加了
+            同一条件——有运行才画（上下文的上下文，排在计划之后） */}
         <PlanBanner sessionId={props.id} />
+        <SubagentBanner sessionId={props.id} />
         <AskCard sessionId={props.id} />
         <ApprovalCard sessionId={props.id} />
         <QueueDock sessionId={props.id} onEdit={(text, images) => composerRef.current?.appendDraft(text, images)} />

@@ -258,9 +258,18 @@ export function mergeSnapshot(live: TranscriptState, branch: SessionEntry[]): Tr
     }
     entries.push(row);
   }
-  // 快照覆盖不了的实时层，按原相对顺序带回来
+  // 快照覆盖不了的实时层，按原相对顺序带回来。通知行例外：同文的行不再带回
+  // ——custom 消息的两条路（在途一轮重放的 message_end 与快照的 custom_message
+  // 条目）没有共同的身份键（条目不带消息的数值 timestamp），同文即同一条，
+  // 带回来就是重复的完成通知。
+  const rebuiltNoteTexts = new Set(
+    rebuilt.entries.filter((row) => row.kind === "note").map((row) => (row as { text: string }).text),
+  );
   for (const row of live.entries) {
-    if (!used.has(row)) entries.push(row);
+    if (!used.has(row)) {
+      if (row.kind === "note" && rebuiltNoteTexts.has(row.text)) continue;
+      entries.push(row);
+    }
   }
   return {
     entries,
@@ -769,7 +778,9 @@ function reduceMessageUpdate(state: TranscriptState, event: { type: string; delt
  * message_end 即定稿（对照 Pi 1.5.0：agent-session.js 的 _handleAgentEvent 在
  * message_end 里先 _emit 再 appendMessage 落盘，之后没有 entry_appended）。
  * 助手消息用完整消息落定稿行 assistant:<timestamp>（重复到达按同 id 幂等替换）；
- * 用户消息认领最老的未认领乐观行；工具结果消息定稿工具卡。
+ * 用户消息认领最老的未认领乐观行；工具结果消息定稿工具卡；custom 消息
+ * （扩展 sendMessage 的自定义消息，如 zu.subagent.completion 的完成结果）走
+ * 通知泳道——快照条目路径（custom_message）同一条渲染惯例。
  */
 function reduceMessageEnd(state: TranscriptState, message: unknown): TranscriptState {
   const typed = message as { role?: string } | null;
@@ -784,6 +795,19 @@ function reduceMessageEnd(state: TranscriptState, message: unknown): TranscriptS
     });
   }
   if (typed.role === "toolResult") return reduceToolResultMessage(state, typed as unknown as Parameters<typeof reduceToolResultMessage>[1]);
+  if (typed.role === "custom") {
+    const custom = typed as { customType?: unknown; content?: unknown; display?: unknown; timestamp?: unknown };
+    // display: false 的不渲染（Pi 的 TUI 同一约定，快照条目路径同款）
+    if (custom.display === false) return state;
+    const text = textOfContent(custom.content);
+    if (!text) return state;
+    const customType = typeof custom.customType === "string" ? custom.customType : "custom";
+    const at = typeof custom.timestamp === "number" && Number.isFinite(custom.timestamp) ? custom.timestamp : state.seq + 1;
+    const id = `custom:${customType}:${at}`;
+    // 同一条消息重复到达（重放/双送）：按 id 幂等
+    if (state.entries.some((row) => row.id === id)) return state;
+    return insertNote(state, { id, text });
+  }
   return state;
 }
 

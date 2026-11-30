@@ -243,6 +243,62 @@ describe("快照与当前分支", () => {
     expect(state.entries.map((row) => row.kind)).toEqual(["note", "note"]);
     expect((state.entries[0] as unknown as { kind: "note"; text: string }).text).toBe("记得喝水");
   });
+
+  test("role custom 的 message_end（如 zu.subagent.completion）成 note 行；display:false 与空文本不成行", () => {
+    // 完成结果是扩展 sendMessage 的自定义消息：message_start/message_end 到达
+    //（对照 agent-session.js 的 _appendCustomMessage），不经 entry_appended
+    const message = {
+      role: "custom",
+      customType: "zu.subagent.completion",
+      content: [{ type: "text", text: "Subagent results:\n\n## run-1 · scout · settled" }],
+      display: true,
+      timestamp: 1764200123456,
+    };
+    let state = reduceEvent(emptyTranscript(), { type: "message_end", message } as JsonAgentSessionEvent);
+    expect(state.entries.length).toBe(1);
+    const row = state.entries[0] as unknown as { kind: "note"; id: string; text: string };
+    expect(row.kind).toBe("note");
+    expect(row.text).toContain("run-1 · scout · settled");
+    expect(row.id).toBe("custom:zu.subagent.completion:1764200123456");
+    // 同一条消息重复到达（重放）：按 id 幂等
+    state = reduceEvent(state, { type: "message_end", message } as JsonAgentSessionEvent);
+    expect(state.entries.length).toBe(1);
+    // display:false 与空文本不渲染（快照条目路径同款约定）
+    const quiet = reduceEvent(emptyTranscript(), {
+      type: "message_end",
+      message: { ...message, display: false },
+    } as JsonAgentSessionEvent);
+    expect(quiet.entries.length).toBe(0);
+    const empty = reduceEvent(emptyTranscript(), {
+      type: "message_end",
+      message: { ...message, content: [] },
+    } as JsonAgentSessionEvent);
+    expect(empty.entries.length).toBe(0);
+  });
+
+  test("重载合并：重放过的 custom 消息 note 与快照的 custom_message 条目同文不翻倍", () => {
+    // 在途一轮重放的 message_end（role custom）→ 实时 note（本地 id）；
+    // 快照的 custom_message 条目（entry id）→ 同一事实的另一行。两条路没有
+    // 共同的身份键（条目不带消息的数值 timestamp），合并按同文去重
+    const completionText = "Subagent results:\n\n## run-1 · scout · settled";
+    let live = emptyTranscript();
+    live = reduceEvent(live, {
+      type: "message_end",
+      message: { role: "custom", customType: "zu.subagent.completion", content: [{ type: "text", text: completionText }], display: true, timestamp: 1764200123456 },
+    } as JsonAgentSessionEvent);
+    const entry: SessionEntry = {
+      type: "custom_message",
+      id: entryId(),
+      parentId: null,
+      timestamp: "2026-11-27T00:00:00.000Z",
+      customType: "zu.subagent.completion",
+      content: [{ type: "text", text: completionText }],
+      display: true,
+    } as unknown as SessionEntry;
+    const merged = mergeSnapshot(live, visibleBranch([entry], entry.id));
+    const notes = merged.entries.filter((row) => row.kind === "note");
+    expect(notes.length).toBe(1);
+  });
 });
 
 // --- 事件流 ------------------------------------------------------------------

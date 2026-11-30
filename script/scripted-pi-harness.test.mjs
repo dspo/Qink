@@ -40,6 +40,12 @@ import {
   READ_TRUNCATION,
   SCRIPTED_MODELS,
   SELECT_OPTIONS,
+  SUBAGENTS_COMPLETION_TEXT,
+  SUBAGENTS_CLOSING_TEXT,
+  SUBAGENTS_OUTPUT,
+  SUBAGENTS_RUN_RUNNING,
+  SUBAGENTS_RUN_SETTLED,
+  SUBAGENTS_TASK_SETTLED,
   TOOL_CALL_ID,
   TOOL_DENY_RESULT,
   TOOL_DENY_TEXT,
@@ -1309,6 +1315,101 @@ describe("scripted-pi-harness", () => {
     expect(failed.payload.error).toBe("unknown-id");
     harness.letter("s1", { id: "8", type: "_zu/todos/list" });
     expect((await harness.nextResponse("8")).payload.data.plan).toEqual(promoted.payload.data.plan);
+    await harness.close();
+  });
+
+  test("subagents: 剧本：running+settled 种入名册，完成消息双路同文，_zu/subagents/* 读写同一份事实", async () => {
+    const harness = startHarness();
+    await openSession(harness, "s1");
+    harness.letter("s1", { id: "1", type: "prompt", message: "subagents:派个活" });
+    await harness.nextResponse("1");
+    await harness.next((f) => f.payload.type === "agent_settled", "agent_settled");
+
+    // 两条刷新信号条目（派发在前、交付在后）：页面的名册刷新源，不轮询
+    const signals = harness.frameAll(
+      (f) =>
+        f.payload.type === "entry_appended" &&
+        (f.payload.entry.customType === "zu.dispatch" || f.payload.entry.customType === "zu.delivery"),
+    );
+    expect(signals.map((f) => f.payload.entry.customType)).toEqual(["zu.dispatch", "zu.delivery"]);
+    expect(signals[0].payload.entry.data).toMatchObject({ runId: SUBAGENTS_RUN_RUNNING, agent: "scout" });
+    expect(signals[1].payload.entry.data).toMatchObject({ runId: SUBAGENTS_RUN_SETTLED, status: "settled" });
+
+    // 完成消息：message_end（role custom）到页面，custom_message 条目落快照，同文
+    const completions = harness.frameAll(
+      (f) => f.payload.type === "message_end" && f.payload.message.role === "custom",
+    );
+    expect(completions).toHaveLength(1);
+    expect(completions[0].payload.message.customType).toBe("zu.subagent.completion");
+    expect(completions[0].payload.message.display).toBe(true);
+    expect(completions[0].payload.message.content[0].text).toBe(SUBAGENTS_COMPLETION_TEXT);
+    harness.letter("s1", { id: "2", type: "get_entries" });
+    const snapshot = (await harness.nextResponse("2")).payload.data.entries.filter(
+      (e) => e.type === "custom_message" && e.customType === "zu.subagent.completion",
+    );
+    expect(snapshot).toHaveLength(1);
+    expect(snapshot[0].content[0].text).toBe(SUBAGENTS_COMPLETION_TEXT);
+    // 收尾文本在最后
+    const assistantEnds = harness
+      .frameAll((f) => f.payload.type === "message_end" && f.payload.message.role === "assistant")
+      .map((f) => f.payload.message);
+    expect(assistantEnds[assistantEnds.length - 1].content[0].text).toBe(SUBAGENTS_CLOSING_TEXT);
+
+    // list：running + settled 各一份（后进先出照 startedAt 倒序不强制，脚本按种子顺序）
+    harness.letter("s1", { id: "3", type: "_zu/subagents/list" });
+    const list = await harness.nextResponse("3");
+    expect(list.payload.data.runs.map((run) => [run.runId, run.status])).toEqual([
+      [SUBAGENTS_RUN_RUNNING, "running"],
+      [SUBAGENTS_RUN_SETTLED, "settled"],
+    ]);
+    expect(list.payload.data.runs[1]).toMatchObject({
+      task: SUBAGENTS_TASK_SETTLED,
+      verdict: "completed",
+      output: SUBAGENTS_OUTPUT,
+      collected: true,
+    });
+
+    // transcript：settled 的转录是 task + output；未知 run 显式失败
+    harness.letter("s1", { id: "4", type: "_zu/subagents/transcript", runId: SUBAGENTS_RUN_SETTLED });
+    const transcript = await harness.nextResponse("4");
+    expect(transcript.payload.data.run.runId).toBe(SUBAGENTS_RUN_SETTLED);
+    expect(transcript.payload.data.messages).toEqual([
+      { role: "user", text: SUBAGENTS_TASK_SETTLED, at: transcript.payload.data.run.startedAt },
+      { role: "assistant", text: SUBAGENTS_OUTPUT, at: transcript.payload.data.run.settledAt },
+    ]);
+    harness.letter("s1", { id: "5", type: "_zu/subagents/transcript", runId: "run-404" });
+    expect((await harness.nextResponse("5")).payload.success).toBe(false);
+
+    // abort：running 落定 aborted + 交付条目再广播（条目先于应答发出，frameAll 认领）
+    harness.letter("s1", { id: "6", type: "_zu/subagents/abort", runId: SUBAGENTS_RUN_RUNNING });
+    const aborted = await harness.nextResponse("6");
+    expect(aborted.payload.data).toEqual({ runId: SUBAGENTS_RUN_RUNNING, status: "aborted" });
+    const abortSignal = harness.frameAll(
+      (f) =>
+        f.payload.type === "entry_appended" &&
+        f.payload.entry.customType === "zu.delivery" &&
+        f.payload.entry.data.runId === SUBAGENTS_RUN_RUNNING,
+    );
+    expect(abortSignal).toHaveLength(1);
+    harness.letter("s1", { id: "7", type: "_zu/subagents/list" });
+    expect((await harness.nextResponse("7")).payload.data.runs.find((run) => run.runId === SUBAGENTS_RUN_RUNNING)).toMatchObject({
+      status: "aborted",
+      verdict: "aborted",
+    });
+
+    // dispatch：新运行 queued + 派发条目；缺字段显式失败
+    harness.letter("s1", { id: "8", type: "_zu/subagents/dispatch", agent: "planner", task: "排个计划" });
+    const dispatched = await harness.nextResponse("8");
+    expect(dispatched.payload.data.run).toMatchObject({ agent: "planner", task: "排个计划", status: "queued" });
+    const dispatchSignal = harness.frameAll(
+      (f) =>
+        f.payload.type === "entry_appended" &&
+        f.payload.entry.customType === "zu.dispatch" &&
+        f.payload.entry.data.agent === "planner",
+    );
+    expect(dispatchSignal).toHaveLength(1);
+    harness.letter("s1", { id: "9", type: "_zu/subagents/dispatch", agent: "planner" });
+    expect((await harness.nextResponse("9")).payload.success).toBe(false);
     await harness.close();
   });
 

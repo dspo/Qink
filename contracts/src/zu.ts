@@ -17,9 +17,14 @@
  * 经原生 `entry_appended` 推送、`get_entries` 快照恢复；用户改名复用 Pi
  * 原生 `set_session_name` 命令（harness 路由为 custom 来源）。
  *
+ * 子代理名册：`_zu/subagents/list|transcript|dispatch|abort` 读写在飞的与
+ * 已落盘的运行。名册刷新不造命令——派发/交付以 `zu.dispatch`/`zu.delivery`
+ * 自定义条目经原生 `entry_appended` 到达页面；完成结果是进对话上下文的
+ * `zu.subagent.completion` 自定义消息（转录里渲染，不经这里）。
+ *
  * 形状与 pi-harness/src/extensions/{ask,queue}.ts、pi-harness/src/todos/core.ts、
- * pi-harness/src/title/core.ts 逐字段对齐；本包只看不依赖 harness，照 Pi
- * 信纸的转出风格手写镜像。
+ * pi-harness/src/title/core.ts、pi-harness/src/subagents.ts 逐字段对齐；本包
+ * 只看不依赖 harness，照 Pi 信纸的转出风格手写镜像。
  */
 
 import type { RpcImageContent } from "./rpc";
@@ -208,6 +213,91 @@ export interface TodosWriteCommand {
   op: TodoOp;
 }
 
+// ── 子代理名册（_zu/subagents/*，镜像 pi-harness/src/subagents.ts） ────────────
+
+/** 一个运行的状态（SubagentStatus 原样镜像） */
+export type SubagentStatus = "queued" | "running" | "settled" | "failed" | "aborted" | "interrupted";
+
+/** 转录里的一条最小消息视图（页面只需角色、文本与时间） */
+export interface PlainMessage {
+  role: string;
+  text: string;
+  at?: number;
+}
+
+/**
+ * 一次子代理运行：在飞的（管理器内存）与已落盘的（全局索引）同形。
+ * `collected` 是「结果已交付给（或被）主会话的模型读过」。
+ */
+export interface SubagentRun {
+  runId: string;
+  captainId: string;
+  agent: string;
+  task: string;
+  status: SubagentStatus;
+  startedAt: number;
+  settledAt?: number;
+  verdict?: string;
+  output?: string;
+  sessionPath?: string;
+  collected?: boolean;
+}
+
+/** `_zu/subagents/transcript` 应答的 data（SubagentTranscriptData 原样镜像） */
+export interface SubagentTranscriptData {
+  run?: SubagentRun;
+  messages: PlainMessage[];
+}
+
+/** `_zu/subagents/list` 命令；`id` 由 RpcClient 补 */
+export interface SubagentsListCommand {
+  type: "_zu/subagents/list";
+  id?: string;
+}
+
+/** `_zu/subagents/transcript` 命令；`id` 由 RpcClient 补 */
+export interface SubagentsTranscriptCommand {
+  type: "_zu/subagents/transcript";
+  id?: string;
+  runId: string;
+}
+
+/**
+ * `_zu/subagents/dispatch` 命令：面板的手动派发，与模型的 `dispatch` 工具走
+ * 同一个管理器（四个并发槽、FIFO 队列同一套）。`wait` 页面不用（挂起一个
+ * RPC 等落定没意义）；`id` 由 RpcClient 补。
+ */
+export interface SubagentsDispatchCommand {
+  type: "_zu/subagents/dispatch";
+  id?: string;
+  agent: string;
+  task: string;
+  wait?: boolean;
+}
+
+/** `_zu/subagents/abort` 命令；`id` 由 RpcClient 补 */
+export interface SubagentsAbortCommand {
+  type: "_zu/subagents/abort";
+  id?: string;
+  runId: string;
+}
+
+/** `_zu/subagents/list` 应答的 data */
+export interface SubagentsListData {
+  runs: SubagentRun[];
+}
+
+/** `_zu/subagents/dispatch` 应答的 data */
+export interface SubagentsDispatchData {
+  run: SubagentRun;
+}
+
+/** `_zu/subagents/abort` 应答的 data：中止受理后该运行的当前状态 */
+export interface SubagentsAbortData {
+  runId: string;
+  status: string;
+}
+
 /** 前端可能发出的 `_zu/*` 命令 */
 export type ZuCommand =
   | AskPendingCommand
@@ -215,7 +305,11 @@ export type ZuCommand =
   | InterruptCommand
   | QueueRebuildCommand
   | TodosListCommand
-  | TodosWriteCommand;
+  | TodosWriteCommand
+  | SubagentsListCommand
+  | SubagentsTranscriptCommand
+  | SubagentsDispatchCommand
+  | SubagentsAbortCommand;
 
 /** `_zu/todos/list` 应答的 data；enabled 是 todos 扩展是否装载（关掉后通道仍在） */
 export interface TodosListData {

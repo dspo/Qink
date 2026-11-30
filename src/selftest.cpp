@@ -3149,6 +3149,127 @@ int run(QQmlApplicationEngine *engine)
             // 恢复会话页签（visualize 的浏览器页签接管后），供 /quit 使用
             call(selfTest, "activateTab", vizNid, vizSessionIdx, 2);
             pump(300);
+            // SC16e. 子代理名册：subagents 剧本种入 running+settled 两份运行
+            //（zu.dispatch / zu.delivery 条目经 entry_appended 触发名册刷新——
+            // 不轮询），完成消息（zu.subagent.completion 自定义消息）进转录的
+            // 通知泳道；横幅点击开非模态面板（无遮罩、composer 可聚焦、面板底
+            // 不压停靠栈，同 SC16 的三条断言），运行行的 status chip 文字与
+            // aria-label 一致（不只靠颜色；文案随 locale，断言只锁结构）、
+            // settled 行展开 output 的 Markdown，真实点击中止 → 后端收到
+            // _zu/subagents/abort，名册按交付条目回画（chip 变化）。编号照
+            // SC2b 先例：须在 SC17（/quit 退休本 sheet）之前跑；全程不切页签
+            //（面板在会话视图内），提示 id 取 s20（main 已用 s16/s16c/s18/s19）。
+            const int beforeSubagents = sLines.size();
+            sSend(QStringLiteral("{\"id\":\"s20\",\"type\":\"prompt\",\"message\":\"subagents:派个活\"}"));
+            const bool subagentsSettled = waitUntil([&] {
+                for (int i = beforeSubagents; i < sLines.size(); i++) {
+                    const QJsonObject o = QJsonDocument::fromJson(sLines.at(i).toUtf8()).object();
+                    if (o.value("type").toString() == QLatin1String("agent_settled"))
+                        return true;
+                }
+                return false;
+            }, 20000);
+            // 名册刷新（zu.delivery 条目到达）→ 停靠区横幅出现并计数
+            const bool rosterBannerShown = waitUntil([&] {
+                return pageEval(QStringLiteral(
+                    "(() => { const el = document.querySelector('[data-testid=subagent-banner]');"
+                    " return el && el.textContent.includes('2') ? 'true' : 'false'; })()"))
+                    == QLatin1String("true");
+            }, 10000);
+            const bool rosterClickedBanner = clickTestID(QStringLiteral("subagent-banner"));
+            const bool rosterPanelOpen = waitUntil([&] {
+                return pageEval(QStringLiteral(
+                    "!!document.querySelector('[data-testid=subagent-panel]') ? 'true' : 'false'"))
+                    == QLatin1String("true");
+            }, 5000);
+            // 完成消息进转录的通知泳道（zu.subagent.completion 的 message_end）
+            const bool completionShown = waitUntil([&] {
+                return pageEval(QStringLiteral(
+                    "(() => { const rows = document.querySelectorAll('[data-testid=session-note]');"
+                    " for (const row of rows) if (row.textContent.includes('Subagent results')) return 'true';"
+                    " return 'false'; })()"))
+                    == QLatin1String("true");
+            }, 8000);
+            // 运行行与 chip：aria-label 非空且与行内文字一致（不只靠颜色），两行状态不同
+            const QString chipRunningLabel = pageEval(QStringLiteral(
+                "(() => { const el = document.querySelector('[data-testid=subagent-chip-run-selftest-running]');"
+                " if (!el) return 'no-el'; const label = el.getAttribute('aria-label') || '';"
+                " return JSON.stringify({ label, matches: label !== '' && el.textContent.includes(label) }); })()"));
+            const QString chipSettledLabel = pageEval(QStringLiteral(
+                "(() => { const el = document.querySelector('[data-testid=subagent-chip-run-selftest-settled]');"
+                " if (!el) return 'no-el'; const label = el.getAttribute('aria-label') || '';"
+                " return JSON.stringify({ label, matches: label !== '' && el.textContent.includes(label) }); })()"));
+            const bool chipsOk = chipRunningLabel.contains(QLatin1String("\"matches\":true"))
+                && chipSettledLabel.contains(QLatin1String("\"matches\":true"))
+                && chipRunningLabel != chipSettledLabel;
+            const QString runningStatusLabel = QJsonDocument::fromJson(chipRunningLabel.toUtf8())
+                                                   .object()
+                                                   .value("label")
+                                                   .toString();
+            // 非模态：没有遮罩/背板元素；composer 输入框仍可聚焦（真实点击）
+            const bool rosterNoScrim = pageEval(QStringLiteral(
+                "!document.querySelector('[data-testid=subagent-backdrop]') ? 'true' : 'false'"))
+                == QLatin1String("true");
+            const bool rosterClickedComposer = clickTestID(QStringLiteral("session-input"));
+            const bool rosterComposerFocusable = pageEval(QStringLiteral(
+                "(() => { const el = document.querySelector('[data-testid=session-input]');"
+                " return el && document.activeElement === el ? 'true' : 'false'; })()"))
+                == QLatin1String("true");
+            // 几何约束：面板只占转录区纵向空间——底部不压 composer 上方的停靠栈
+            const QString rosterGeometry = pageEval(QStringLiteral(
+                "(() => { const p = document.querySelector('[data-testid=subagent-panel]');"
+                " const c = document.querySelector('[data-testid=composer]');"
+                " if (!p || !c) return 'missing';"
+                " const pr = p.getBoundingClientRect(); const cr = c.getBoundingClientRect();"
+                " return pr.bottom <= cr.top + 0.5 && pr.top >= 0 ? 'true' : 'false:' + JSON.stringify({ pb: pr.bottom, ct: cr.top, pt: pr.top }); })()"));
+            const bool rosterGeometryOk = rosterGeometry == QLatin1String("true");
+            // 展开 settled 行：output 的 Markdown 就位（名单里的运行对象自带，不等转录应答）
+            const bool clickedSettledHead = clickTestID(QStringLiteral("subagent-head-run-selftest-settled"));
+            const bool outputShown = waitUntil([&] {
+                return pageEval(QStringLiteral(
+                    "(() => { const el = document.querySelector('[data-testid=subagent-output-run-selftest-settled]');"
+                    " return el && el.textContent.includes('app.ts') ? 'true' : 'false'; })()"))
+                    == QLatin1String("true");
+            }, 8000);
+            // 真实点击中止：后端收到 _zu/subagents/abort（success true）
+            const bool clickedAbort = clickTestID(QStringLiteral("subagent-abort-run-selftest-running"));
+            const bool abortReceived = waitPaper([](const QJsonObject &o) {
+                return o.value("type").toString() == QLatin1String("response")
+                    && o.value("command").toString() == QLatin1String("_zu/subagents/abort")
+                    && o.value("success").toBool();
+            }, 8000);
+            // 名册按交付条目回画：running 行的 chip 变化（zu.delivery → 重拉 → 重渲染）
+            const bool abortRepainted = waitUntil([&] {
+                return pageEval(QStringLiteral(
+                    "(() => { const el = document.querySelector('[data-testid=subagent-chip-run-selftest-running]');"
+                    " if (!el) return 'false';"
+                    " return el.getAttribute('aria-label') !== '%1' ? 'true' : 'false'; })()")
+                    .arg(runningStatusLabel))
+                    == QLatin1String("true");
+            }, 8000);
+            const bool clickedRosterClose = clickTestID(QStringLiteral("subagent-close"));
+            const bool rosterClosed = waitUntil([&] {
+                return pageEval(QStringLiteral(
+                    "!document.querySelector('[data-testid=subagent-panel]') ? 'true' : 'false'"))
+                    == QLatin1String("true");
+            }, 5000);
+            const bool subagentsOk = subagentsSettled && rosterBannerShown && rosterClickedBanner && rosterPanelOpen && completionShown
+                && chipsOk && rosterNoScrim && rosterClickedComposer && rosterComposerFocusable && rosterGeometryOk
+                && clickedSettledHead && outputShown && clickedAbort && abortReceived && abortRepainted
+                && clickedRosterClose && rosterClosed;
+            if (!subagentsOk)
+                qDebug().noquote() << "    [SC16e 诊断] settled =" << subagentsSettled << "banner =" << rosterBannerShown
+                                   << "openClick =" << rosterClickedBanner << "panel =" << rosterPanelOpen
+                                   << "completion =" << completionShown << "chips =" << chipsOk
+                                   << chipRunningLabel << chipSettledLabel
+                                   << "noScrim =" << rosterNoScrim << "composerClick =" << rosterClickedComposer
+                                   << "composerFocus =" << rosterComposerFocusable << "geometry =" << rosterGeometry
+                                   << "headClick =" << clickedSettledHead << "output =" << outputShown
+                                   << "abortClick =" << clickedAbort << "abortRcvd =" << abortReceived
+                                   << "repaint =" << abortRepainted << "closeClick =" << clickedRosterClose
+                                   << "closed =" << rosterClosed
+                                   << "body =" << pageEval(QStringLiteral("document.body.innerText.slice(0, 400)"));
+            check(subagentsOk, "SCRIPTED：子代理名册横幅开非模态面板（无遮罩/composer 可聚焦/面板不压停靠栈），chip 文字与 aria-label 一致，settled 行展开 output，完成消息进通知泳道，真实点击中止→后端收到 abort 且名册回画");
             // SC17. /quit 斜杠命令（与 Pi TUI 同款精确匹配）：composer 打字
             // /quit + 真实点击发送 → 页面经外壳通道（ShellBridge 信号，不带 id）
             // 请外壳关本 sheet → closeTab 产品路径（终止 drain，空闲即 settled）
