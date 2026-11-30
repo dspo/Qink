@@ -1,19 +1,22 @@
 /**
  * 编译产物的冒烟脚本：驱动 dist/pi-harness，隔离 HOME 与 agent 目录，
  * 不调模型。断言 hello 的 piVersion 等于锁定的 SDK 版本、stdin EOF 后
- * 以退出码 0 退出。
+ * 以退出码 0 退出，以及随包技能落在可执行文件旁（skillsBase 的编译布局）。
  *
  * 用法：先 `bun run build`，再 `bun run smoke:dist`。
  */
 
 import { spawn } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { PI_SDK_VERSION } from "../src/version";
 
-const distBinary = join(fileURLToPath(new URL("..", import.meta.url)), "dist", "pi-harness");
+const distDir = join(fileURLToPath(new URL("..", import.meta.url)), "dist");
+const distBinary = join(distDir, "pi-harness");
+// skillsBase 在编译布局里取 `dirname(process.execPath)/skills`，即 dist/skills。
+const distSkill = join(distDir, "skills", "todos", "SKILL.md");
 
 const home = mkdtempSync(join(tmpdir(), "pi-harness-dist-smoke-"));
 const agentDir = join(home, ".pi", "agent");
@@ -72,6 +75,16 @@ expect(
 );
 expect(code === 0, `退出码 0（实际 ${String(code)}）`);
 expect(stderr.includes("stdin EOF"), "EOF 收尾日志在 stderr");
+
+// 首个随包技能：没有它，编译产物的 todos 扩展就宣传了一个不存在的技能。
+expect(existsSync(distSkill), "dist/skills/todos/SKILL.md 随包");
+let skillBody = "";
+try {
+  skillBody = readFileSync(distSkill, "utf8");
+} catch {
+  // 缺失已由上面的断言记败
+}
+expect(skillBody.startsWith("---\n") && skillBody.includes("name: todos"), "技能文件带 frontmatter 且名为 todos");
 
 rmSync(home, { recursive: true, force: true });
 if (failures > 0) {

@@ -10,8 +10,9 @@
   "scripts": {
     "dev": "bun run src/main.ts",
     "check-version": "bun scripts/check-version.mjs",
-    "build": "bun run check-version && bun build --compile --target=bun-darwin-arm64 src/main.ts --outfile dist/pi-harness && bun run copy-wasm",
+    "build": "bun run check-version && bun build --compile --target=bun-darwin-arm64 src/main.ts --outfile dist/pi-harness && bun run copy-wasm && bun run copy-skills",
     "copy-wasm": "bun ./scripts/copy-wasm.mjs",
+    "copy-skills": "bun ./scripts/copy-skills.mjs",
     "smoke:dist": "bun scripts/smoke-dist.ts",
     "test": "bun test",
     "typecheck": "tsc --noEmit"

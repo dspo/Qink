@@ -92,6 +92,11 @@ for wasm in photon_rs_bg.wasm quickjs.wasm; do
         exit 1
     fi
 done
+# 随包技能与 harness 本体同源：缺了它，扩展会宣传一个不存在的技能。
+if [ ! -f "$ROOT/pi-harness/dist/skills/todos/SKILL.md" ]; then
+    echo "error: pi-harness/dist/skills 缺失（copy-skills 没跑？）" >&2
+    exit 1
+fi
 
 echo "→ app（Release，从头构建，不动 dev 的 build/）"
 # 构建树全清：旧 CMakeCache 可能指向别的 Qt，旧目标文件也不留
@@ -167,6 +172,9 @@ cp "$ROOT/pi-harness/dist/pi-harness" "$HELPERS/pi-harness"
 for wasm in photon_rs_bg.wasm quickjs.wasm; do
     cp "$ROOT/pi-harness/dist/$wasm" "$HELPERS/$wasm"
 done
+# 技能放在可执行文件旁：registry.ts 的 skillsBase() 在编译布局里读
+# dirname(process.execPath)/skills。
+ditto "$ROOT/pi-harness/dist/skills" "$HELPERS/skills"
 
 # ---- 自包含审计 ----------------------------------------------------------
 # bundle 里每个 Mach-O 的每条依赖必须在 bundle 内可解析（或是系统库）。
