@@ -5,7 +5,7 @@
 //
 // 与真实实现（pi-harness/src/mux.ts、runtime.ts）的行为对照：
 //   - 一行一帧：「路由 + 空格 + JSON」，UTF-8；stdout 只有协议，日志走 stderr；
-//   - 控制面 /process：hello / open / close。open 幂等：先按序重放在途一轮的
+//   - 控制面 /process：hello / open / close / status。open 幂等：先按序重放在途一轮的
 //     事件行（agent_start 起记、agent_settled 止清空，8 MiB 上限，对照
 //     runtime.ts 的 recordTurnLine/turnReplayLines），再重发未决界面请求，
 //     最后应答 open；
@@ -1904,6 +1904,21 @@ function handleControl(emitLine, letter, sessions) {
         sessions.delete(id);
       }
       emitLine(PROCESS_ROUTE, JSON.stringify({ op: "close", id, ok: true }));
+      return;
+    }
+    case "status": {
+      // 终止 drain 的裁决数据（docs/sheet-termination-protocol.md）：running
+      // 权威是会话的 streaming 旗标；已释放/不认识的 id 按空闲（mux 同形）
+      const { id } = request;
+      const existing = sessions.get(id);
+      const running = !!existing && existing.streaming;
+      emitLine(PROCESS_ROUTE, JSON.stringify({
+        op: "status", id, ok: true,
+        running, turnRunning: running, bashRunning: false, compacting: false,
+        pendingUICount: existing ? existing.pendingUI.size : 0,
+        pendingAskCount: 0, subagentRunning: false,
+        ...(running ? { summary: "脚本化一轮在跑" } : {}),
+      }));
       return;
     }
     default: {

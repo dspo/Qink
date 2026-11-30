@@ -197,6 +197,7 @@ export const K = {
     model: "app.slash.model",
     thinking: "app.slash.thinking",
     compact: "app.slash.compact",
+    quit: "app.slash.quit",
   },
   dialog: {
     confirm: "app.dialog.confirm",

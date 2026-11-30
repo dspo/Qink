@@ -179,6 +179,15 @@ agent_start → turn_start
 | 工具卡的「打开文件」「打开完整输出」 | 外壳的编辑器 sheet | 等外壳给 sheet 应用提供打开 sheet 的通道 |
 | `/new`、`/clear`、`/resume` | 外壳的会话与搜索 | 同上 |
 
+例外是 `/quit`：已映射为 composer 本地命令（`session/slash.ts`）。与 Pi TUI 同款精确
+匹配——trim 后恰好 `/quit` 才触发，带参数或大小写不同原样进 prompt。触发后经外壳通道
+（`bridge/shell.ts` 的 `closeSheet` → ShellBridge 的 `closeSheetRequested` 信号，不带 id，
+外壳只关桥自己所属的 sheet）走 `closeTab` 产品路径（终止 drain：空闲即 settled、在跑
+问用户——与页签 X 同路；settled 后摘除并立即持久化），runtime 由 drain 优雅释放
+（控制面 `close`），会话文件保留。注意当前没有重开的 UI 通路：session sheet id 永远由
+`castSheetId` 新铸，侧栏搜索只过滤容器名——重开入口随上表的会话搜索通道（`/resume`）
+落地。这是外壳通道上第一个「关自己」的动作。
+
 ## 6. Markdown
 
 `Markdown` 组件（`markdown/index.tsx`）的属性面对齐 nsh 的 `TextView`：`markdown`、`options.streaming`、`selectable`、按部件的 `classes` 与 `styles`、`streamingCaret`、链接只上报（`onLinkPress`）。

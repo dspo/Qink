@@ -69,11 +69,17 @@ Item {
         WebChannel.id: "shell"
     }
 
-    // 外壳请求：桥不碰画布，新浏览器 sheet 走 ShellStore 现有的创建路径
+    // 外壳请求：桥不碰画布，新浏览器 sheet 走 ShellStore 现有的创建路径；
+    // 关本 sheet（/quit）走 closeSheetById → closeTab 产品路径（终止 drain：
+    // 空闲即 settled、在跑问用户——与页签 X 同路；settled 后摘除并立即持久化，
+    // runtime 由 drain 优雅释放）。id 闭包自己的——页面递不出别的 sheet
     Connections {
         target: shellBridge
         function onBrowserSheetRequested(url) {
             ShellStore.openBrowserWithUrl(url)
+        }
+        function onCloseSheetRequested() {
+            ShellStore.closeSheetById(root.sheetId)
         }
     }
 

@@ -83,6 +83,7 @@ export const en: Record<string, string> = {
   "app.slash.model": "Open the model menu and switch",
   "app.slash.thinking": "Cycle the thinking level",
   "app.slash.compact": "Compact this session's context",
+  "app.slash.quit": "Close this tab (session kept)",
   "app.session.approvalTitle": "Needs your approval",
   "app.session.elicitationTitle": "An extension asks for input",
   "app.session.waitingApproval": "Waiting for your confirmation",

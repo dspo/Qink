@@ -1,14 +1,16 @@
 /**
  *  slash.ts 的移植：composer 的斜杠命令。命令表的大头在会话自己
  * 广告的命令（get_commands，扩展/模板/技能）；宿主本地执行的只留这条线上
- * 做得到的三个：/model（开模型菜单）、/thinking（循环档位）、/compact
- * （Pi 原生 compact 命令）。nsh 的 /clear、/new、/resume 依赖外壳的视图与
- * 搜索通道（docs/pi-harness-frontend.md §5.3），这条线上不画。
+ * 做得到的四个：/model（开模型菜单）、/thinking（循环档位）、/compact
+ * （Pi 原生 compact 命令）、/quit（经外壳通道关本 sheet）。nsh 的 /clear、
+ * /new、/resume 依赖外壳的视图与搜索通道（docs/pi-harness-frontend.md §5.3），
+ * 这条线上不画。
  * 其余一律原样进 prompt，由 Pi 自己的分发器决定。本地命令的描述不在模块求值
  * 时取——那时 main.tsx 的 followSystemLocale() 还没跑，非中文系统会拿到中文；
  * 在 slashCandidates() 调用时按当前语言现取，切换 locale 即生效。
  */
 import { signal } from "@preact/signals-core";
+import { closeSheet } from "../bridge/shell";
 import { K, t } from "../ui/i18n";
 import { compactSession, send, setThinkingLevel, viewFor, type SessionThinkingLevel } from "../store/sessions";
 
@@ -44,13 +46,18 @@ const LOCAL_COMMANDS: Array<{ name: string; kind: "local" }> = [
   { name: "model", kind: "local" },
   { name: "thinking", kind: "local" },
   { name: "compact", kind: "local" },
+  { name: "quit", kind: "local" },
 ];
 
 /** 本地命令的一条，描述按当前语言现取 */
 function localCommand(name: string): SlashCommand {
   return {
     name,
-    description: name === "model" ? t(K.slash.model) : name === "thinking" ? t(K.slash.thinking) : t(K.slash.compact),
+    description:
+      name === "model" ? t(K.slash.model)
+      : name === "thinking" ? t(K.slash.thinking)
+      : name === "quit" ? t(K.slash.quit)
+      : t(K.slash.compact),
     kind: "local",
   };
 }
@@ -75,7 +82,16 @@ export async function runSlash(sessionId: string, draft: string): Promise<SlashO
   const text = draft.trim();
   const name = text.slice(1).split(/\s+/)[0]?.toLowerCase() ?? "";
   if (!name) return { kind: "prompt" };
-  if (LOCAL_COMMANDS.some((command) => command.name === name)) {
+  // /quit 与 Pi TUI 同款精确匹配（trim 后恰好 /quit 才触发）：关本 sheet，
+  // 外壳的关闭路径随即释放会话 runtime（会话文件保留）。带参数或大小写不同
+  // （/quit foo、/QUIT）不触发，落到末尾统一的 prompt 出口——Pi TUI 里它们
+  // 也是落进 session.prompt，Pi SDK 不认识 quit，与其余未知斜杠同路
+  if (name === "quit") {
+    if (text === "/quit") {
+      await closeSheet();
+      return { kind: "local" };
+    }
+  } else if (LOCAL_COMMANDS.some((command) => command.name === name)) {
     await runLocal(sessionId, name);
     return { kind: "local" };
   }

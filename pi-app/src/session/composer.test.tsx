@@ -15,6 +15,12 @@ import { slashCandidates } from "./slash";
 
 const SESSION = "test-session";
 
+/** /quit 的外壳通道夹具（与 shell.test.ts 同款）：transport 每用例新铸（连接
+ * 按 transport 缓存，跨文件不串对象表），用例按需放 shell；closeSheet 不带参，
+ * 记次数即可 */
+const shellObjects: Record<string, unknown> = {};
+let shellCloses = 0;
+
 async function tick(): Promise<void> {
   await new Promise((resolve) => setTimeout(resolve, 0));
 }
@@ -90,8 +96,19 @@ async function mount() {
   return { bridge, page };
 }
 
-beforeEach(() => resetStore());
-afterEach(() => cleanup());
+beforeEach(() => {
+  resetStore();
+  shellCloses = 0;
+  delete shellObjects.shell;
+  window.qt = { webChannelTransport: {} };
+  window.QWebChannel = (_transport, onReady) => {
+    onReady({ objects: shellObjects });
+  };
+});
+afterEach(() => {
+  cleanup();
+  delete window.qt;
+});
 
 describe("Composer", () => {
   test("空草稿发送禁用；打字后可发送，prompt 经桥发出", async () => {
@@ -145,6 +162,60 @@ describe("Composer", () => {
     });
     // 模型菜单开着（Radix trigger 的 aria-expanded）
     expect(page.queryByTestId("model-picker")!.getAttribute("aria-expanded")).toBe("true");
+  });
+
+  test("/quit 精确匹配：候选在列，发送经外壳通道关本 sheet，不进 prompt", async () => {
+    const { bridge, page } = await mount();
+    shellObjects.shell = {
+      openExternal: () => {},
+      openFile: () => {},
+      openBrowserSheet: () => {},
+      closeSheet: () => {
+        shellCloses++;
+      },
+    };
+    const input = page.queryByTestId("session-input")!;
+    act(() => fireEvent.change(input, { target: { value: "/quit" } }));
+    expect(page.queryByTestId("slash-quit")).not.toBeNull();
+    await act(async () => {
+      fireEvent.click(page.queryByTestId("session-send")!);
+      await tick();
+    });
+    expect(shellCloses).toBe(1);
+    expect(bridge.sent.map((line) => JSON.parse(line)).some((m) => m.type === "prompt")).toBe(false);
+    // 草稿清空（runDraft 的本地命令路径）
+    expect((page.queryByTestId("session-input") as HTMLTextAreaElement).value).toBe("");
+  });
+
+  test("/quit 带参数或大小写不同：不关 sheet，原样进 prompt（与 Pi TUI 一致）", async () => {
+    const { bridge, page } = await mount();
+    shellObjects.shell = {
+      openExternal: () => {},
+      openFile: () => {},
+      openBrowserSheet: () => {},
+      closeSheet: () => {
+        shellCloses++;
+      },
+    };
+    const input = page.queryByTestId("session-input")!;
+    act(() => fireEvent.change(input, { target: { value: "/quit 现在" } }));
+    await act(async () => {
+      fireEvent.click(page.queryByTestId("session-send")!);
+      await tick();
+    });
+    expect(shellCloses).toBe(0);
+    // prompt 乐观置 streaming（发送位变停止）：收场一轮再发第二条
+    act(() => event(bridge, { type: "agent_settled" }));
+    act(() => fireEvent.change(input, { target: { value: "/QUIT" } }));
+    await act(async () => {
+      fireEvent.click(page.queryByTestId("session-send")!);
+      await tick();
+    });
+    expect(shellCloses).toBe(0);
+    const prompts = bridge.sent.map((line) => JSON.parse(line)).filter((m) => m.type === "prompt");
+    expect(prompts.length).toBe(2);
+    expect(prompts[0].message).toBe("/quit 现在");
+    expect(prompts[1].message).toBe("/QUIT");
   });
 
   test("模型菜单：目录按提供方分组，选模型发 set_model", async () => {
@@ -340,8 +411,10 @@ describe("扩展旁路界面请求与斜杠 locale", () => {
     expect(slashCandidates("/model").find((command) => command.name === "model")!.description).toBe("Open the model menu and switch");
     expect(slashCandidates("/thinking").find((command) => command.name === "thinking")!.description).toBe("Cycle the thinking level");
     expect(slashCandidates("/compact").find((command) => command.name === "compact")!.description).toBe("Compact this session's context");
+    expect(slashCandidates("/quit").find((command) => command.name === "quit")!.description).toBe("Close this tab (session kept)");
     setLocale("zh-CN");
     expect(slashCandidates("/model").find((command) => command.name === "model")!.description).toBe("打开模型菜单并切换");
+    expect(slashCandidates("/quit").find((command) => command.name === "quit")!.description).toBe("关闭本页签（会话保留）");
     setLocale("zh-CN");
   });
 

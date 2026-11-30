@@ -42,7 +42,7 @@
 | Q34 | 围栏渲染器的信任模型与 SVG 的嵌入方式 | 渲染器产物是受信内容，走槽位（不进待消毒字符串，消毒与图片过滤之后放回）；`svg` 围栏按图片嵌入（`<img>` + data URL，平台级沙箱）；mermaid 产物直接内联，依赖库的 strict 级别，不再套第二层 SVG 消毒；渲染串行、失败退回代码 | 评审发现 svg 围栏被二次消毒成空；【实测】DOMPurify 的 SVG profile 剥掉 `<foreignObject>`，mermaid 节点标签全丢；参考  的做法（`securityLevel: strict` + 内联 + 串行队列 + 失败退回纯文本），User 指示对齐参考实现 |
 | Q35 | ask 提问的推送通道 | 走 Pi 原生 `entry_appended`（ask 扩展把问题写成 `zu.ask` 自定义条目）；协议 §4.3 的 `_zu/ask/create` 移除，保留 `pending`/`answer` 命令 | User 拍板（按推荐）。Pi RPC 没有 server→client 命令通道，按 Q13 不发明词汇；announce 本就落会话文件，与「文件是事实」一致 |
 | Q36 | 子代理形态 | 保留  的进程内子 AgentSession 方案；mux 的空闲判定必须把 live 子代理运行计入 busy | User 拍板（按推荐）。官方示例的子进程方案与单进程 mux 的内存模型冲突；现谓词只看 `sleepable` + 未决界面请求，captain 空闲但子代理在跑时会被 45s 休眠误杀 |
-| Q37 | 外壳通道（sheet 请外壳做事）的时机 | 提前，与扩展移植的交互阶段并行落地 | User 拍板（按推荐）。一处通道解锁多处功能：visualize 卡片的打开/对比、工具卡「打开文件」、`/new` `/clear` `/resume`、Markdown 链接 |
+| Q37 | 外壳通道（sheet 请外壳做事）的时机 | 提前，与扩展移植的交互阶段并行落地 | User 拍板（按推荐）。一处通道解锁多处功能：visualize 卡片的打开/对比、工具卡「打开文件」、`/new` `/clear` `/resume`、Markdown 链接。首个落地：`/quit` 关本 sheet（信号不带 id，页面只能说「关我」；会话文件保留） |
 | Q38 | 与  共用状态目录 | 沿用共享（`~/.pi` 登录态本就刻意复用）； 路线已放弃，双写风险随其退役消失 | User 拍板（按推荐） |
 | Q39 | 搬运期间的 SDK 版本 | 保持 1.5.0 锁版，搬运完成后统一评估升级（重申 Q14） | User 拍板（按推荐）。official.ts 的漂移门禁测试就是为升级时刻准备的 |
 | Q40 | composer 粘贴图片并发送 | 纳入首版。这是新增能力而非移植： 明确拒绝图片块（`promptCapabilities.image=false`）。发送走 Pi 原生 `prompt`/`steer`/`follow_up` 的 `images` 字段（本线 runtime 已透传）；前端粘贴捕获、客户端降采样、附件 chips、转录图片渲染为新写 | User 提出。SDK `processImage` 按模型 `inputLimits.images.resize` 归一化（photon wasm 已随包）；图片 base64 落会话文件，重放经 `get_entries` 原生回读；模型 `input` 能力可做附件门控 |

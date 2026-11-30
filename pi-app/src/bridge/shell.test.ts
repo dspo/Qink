@@ -1,10 +1,10 @@
 /**
  * 外壳通道的降级与转发：不在 Qt 宿主里、或通道里没有 shell 对象时，
- * openExternal/openBrowserSheet 退回 window.open、openFile 只留一行日志；
- * 有 shell 对象时三个动作按参原样转发给宿主。
+ * openExternal/openBrowserSheet 退回 window.open、openFile/closeSheet 只留一行
+ * 日志；有 shell 对象时四个动作按参原样转发给宿主。
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { openBrowserSheet, openExternal, openFile } from "./shell";
+import { closeSheet, openBrowserSheet, openExternal, openFile } from "./shell";
 
 /** 通道里的对象表：每个用例按需放 shell（连接由 qwebchannel.ts 缓存，表本身不变） */
 const objects: Record<string, unknown> = {};
@@ -38,42 +38,49 @@ afterEach(() => {
 });
 
 describe("外壳通道降级", () => {
-  test("不在 Qt 宿主里（没有 transport）：链接与新 sheet 走 window.open，打开文件只留日志", async () => {
+  test("不在 Qt 宿主里（没有 transport）：链接与新 sheet 走 window.open，打开文件与关页签只留日志", async () => {
     await openExternal("https://example.com/a");
     await openBrowserSheet("https://example.com/b");
     await openFile("src/a.ts");
+    await closeSheet();
     expect(opened).toEqual([
       ["https://example.com/a", "_blank", "noopener"],
       ["https://example.com/b", "_blank", "noopener"],
     ]);
-    expect(infos).toHaveLength(1);
+    expect(infos).toHaveLength(2);
     expect(infos[0]![1]).toBe("src/a.ts");
+    expect(infos[1]![0]).toContain("没有外壳通道");
   });
 
   test("通道里没有 shell（旧宿主）：同样降级", async () => {
     window.qt = { webChannelTransport: {} };
     await openExternal("https://example.com/c");
     await openFile("/tmp/a.ts");
+    await closeSheet();
     expect(opened).toEqual([["https://example.com/c", "_blank", "noopener"]]);
-    expect(infos).toHaveLength(1);
+    expect(infos).toHaveLength(2);
     expect(infos[0]![1]).toBe("/tmp/a.ts");
+    expect(infos[1]![0]).toContain("没有外壳通道");
   });
 
-  test("有 shell 对象：三个动作按参转发，不再走 window.open", async () => {
+  test("有 shell 对象：四个动作按参转发，不再走 window.open", async () => {
     window.qt = { webChannelTransport: {} };
     const calls: Array<[string, string]> = [];
     objects.shell = {
       openExternal: (url: string) => calls.push(["openExternal", url]),
       openFile: (path: string) => calls.push(["openFile", path]),
       openBrowserSheet: (url: string) => calls.push(["openBrowserSheet", url]),
+      closeSheet: () => calls.push(["closeSheet", ""]),
     };
     await openExternal("https://example.com/d");
     await openFile("src/b.ts");
     await openBrowserSheet("https://example.com/e");
+    await closeSheet();
     expect(calls).toEqual([
       ["openExternal", "https://example.com/d"],
       ["openFile", "src/b.ts"],
       ["openBrowserSheet", "https://example.com/e"],
+      ["closeSheet", ""],
     ]);
     expect(opened).toHaveLength(0);
     expect(infos).toHaveLength(0);

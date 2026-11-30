@@ -2721,6 +2721,54 @@ int run(QQmlApplicationEngine *engine)
                                    << "body =" << pageEval(QStringLiteral("document.body.innerText.slice(0, 400)"));
             check(todosOk, "SCRIPTED：计划横幅显示当前项，真实点击开非模态面板（无遮罩、composer 可聚焦、面板不压停靠栈），添加与勾选经 _zu/todos/write 落到脚本后端并按应答回画");
 
+            // SC17. /quit 斜杠命令（与 Pi TUI 同款精确匹配）：composer 打字
+            // /quit + 真实点击发送 → 页面经外壳通道（ShellBridge 信号，不带 id）
+            // 请外壳关本 sheet → closeTab 产品路径（终止 drain，空闲即 settled）
+            // → 优雅 close 释放 runtime（会话文件保留）。sheet 从常驻 body 层
+            // 退休。放在 SC10 之前：
+            // 此后视图卸载，pageEval 有空守卫，SC10 只读累计计数不受影响
+            QVariantList quitReplies;
+            const ScopedConnection quitRepliesGuard(QObject::connect(
+                link, &PiSessionLink::controlReply, selfTest,
+                [&quitReplies](const QVariantMap &reply) { quitReplies.append(reply); }));
+            const bool quitComposerReady = waitUntil([&] {
+                return pageEval(QStringLiteral(
+                    "!!document.querySelector('[data-testid=session-input]') ? 'true' : 'false'"))
+                    == QLatin1String("true");
+            }, 10000);
+            if (sView)
+                sView->forceActiveFocus();
+            const QString quitTyped = pageEval(QStringLiteral(
+                "(() => { const el = document.querySelector('[data-testid=session-input]');"
+                " if (!el) return 'missing';"
+                " const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set;"
+                " setter.call(el, '/quit');"
+                " el.dispatchEvent(new Event('input', { bubbles: true })); el.focus(); return 'ok'; })()"));
+            const bool quitClickedSend = clickTestID(QStringLiteral("session-send"));
+            const bool quitSheetGone = waitUntil([&] {
+                return !call(selfTest, "openSheetIdsJson").toString().contains(sId);
+            }, 10000);
+            // sheet 已关，视图随之销毁：sView 置空，不让悬垂指针留到 SC17 之后
+            //（pageEval 会自己重找且有空守卫；将来谁直接用 sView 会明白地失败）
+            sView = nullptr;
+            const bool quitClosedOk = waitUntil([&] {
+                for (const QVariant &v : std::as_const(quitReplies)) {
+                    const QVariantMap m = v.toMap();
+                    if (m.value("op").toString() == "close" && m.value("ok").toBool()
+                        && m.value("id").toString() == sSid)
+                        return true;
+                }
+                return false;
+            }, 10000);
+            const bool quitOk = quitComposerReady && quitTyped == QLatin1String("ok")
+                && quitClickedSend && quitSheetGone && quitClosedOk;
+            if (!quitOk)
+                qDebug().noquote() << "    [SC17 诊断] composer =" << quitComposerReady << "typed =" << quitTyped
+                                   << "clicked =" << quitClickedSend << "rect =" << lastRect
+                                   << "sheetGone =" << quitSheetGone << "closedOk =" << quitClosedOk
+                                   << "openSheets =" << call(selfTest, "openSheetIdsJson").toString();
+            check(quitOk, "SCRIPTED：/quit 经外壳通道关本 sheet，后端收到 close 应答 ok");
+
             // SC10. 全程页面 JS 控制台无错误：计数跨 attach 累计（P 组的实例、
             // SC5 切回重建的实例都在内），断言的是累计量
             const int sJsErrors = selfTest->property("jsErrorCount").toInt();

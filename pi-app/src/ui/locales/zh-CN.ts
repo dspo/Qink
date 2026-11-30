@@ -88,6 +88,7 @@ export const zhCN: Record<string, string> = {
   "app.slash.model": "打开模型菜单并切换",
   "app.slash.thinking": "循环切换思考档位",
   "app.slash.compact": "压缩当前会话的上下文",
+  "app.slash.quit": "关闭本页签（会话保留）",
   "app.session.approvalTitle": "需要你的批准",
   "app.session.elicitationTitle": "扩展请求输入",
   "app.session.waitingApproval": "等待你的确认",

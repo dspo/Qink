@@ -232,6 +232,40 @@ describe("scripted-pi-harness", () => {
     await harness.close();
   });
 
+  test("status 三态：空闲 / 在跑 / 已释放（终止 drain 的裁决数据）", async () => {
+    const harness = startHarness({ STEER_SCRIPT_DELAY_MS: "5" });
+    await openSession(harness, "s1");
+    const statusOf = (id) => harness.next((f) => f.route === "/process" && f.payload.op === "status" && f.payload.id === id, "status 应答");
+
+    // 空闲：刚 open，没有在跑的一轮
+    harness.control({ op: "status", id: "s1" });
+    expect((await statusOf("s1")).payload).toMatchObject({ ok: true, running: false, turnRunning: false });
+
+    // 在跑：long 剧本流出增量后查询，running 为真且带人话 summary
+    harness.letter("s1", { id: "2", type: "prompt", message: "long:" });
+    await harness.nextResponse("2");
+    await harness.next((f) => f.payload.type === "message_update", "第一个增量");
+    harness.control({ op: "status", id: "s1" });
+    const busy = (await statusOf("s1")).payload;
+    expect(busy).toMatchObject({ ok: true, running: true, turnRunning: true });
+    expect(typeof busy.summary).toBe("string");
+
+    // 收尾后回空闲
+    harness.letter("s1", { id: "3", type: "abort" });
+    await harness.nextResponse("3");
+    await harness.next((f) => f.payload.type === "agent_settled", "agent_settled");
+    harness.control({ op: "status", id: "s1" });
+    expect((await statusOf("s1")).payload).toMatchObject({ ok: true, running: false });
+
+    // 已释放：close 之后按空闲应答（mux 同形，不报错）
+    harness.control({ op: "close", id: "s1" });
+    await harness.next((f) => f.route === "/process" && f.payload.op === "close", "close 应答");
+    harness.control({ op: "status", id: "s1" });
+    expect((await statusOf("s1")).payload).toMatchObject({ ok: true, running: false });
+
+    await harness.close();
+  });
+
   test("未 open 的会话得到 Pi 形状的失败应答", async () => {
     const harness = startHarness();
     harness.letter("nope", { id: "9", type: "get_state" });

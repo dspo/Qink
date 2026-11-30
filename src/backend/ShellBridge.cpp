@@ -91,3 +91,14 @@ bool ShellBridge::openBrowserSheet(const QString &url)
     emit browserSheetRequested(target.toString());
     return true;
 }
+
+bool ShellBridge::closeSheet()
+{
+    // 无参可校验：关哪个 sheet 由外壳侧处理器决定（桥所属的那个），页面
+    // 递不出 id。关 sheet 会销毁桥自己（body 是 SheetHost Repeater 的委托）：
+    // 信号延迟一拍发，让本次 Q_INVOKABLE 先返回——QWebChannel 的应答路径
+    // 不踩已释放的对象。桥若先被别的路径销毁（同拍点了页签 X），排队调用
+    // 随 QObject 销毁自动取消
+    QMetaObject::invokeMethod(this, [this] { emit closeSheetRequested(); }, Qt::QueuedConnection);
+    return true;
+}

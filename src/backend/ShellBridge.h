@@ -8,9 +8,11 @@
 // 与 PiSessionBridge 并列注册进同一个 QWebChannel（对象名 shell）。
 //
 // 威胁模型：页面是受信的 qrc 应用，模型输出不能直接调桥——动作只来自显式
-// UI 点击（工具卡的「打开文件」等）；桥不执行任何 shell 命令，只做三件白名单
-// 内的外壳动作（外部链接、系统默认应用、新浏览器 sheet）。链接与文件路径来自
-// 模型可控的工具参数，因此每个入口都校验 scheme / 解析结果，越界即拒绝并记日志。
+// UI 点击（工具卡的「打开文件」等）或用户亲手发出的命令（/quit）；桥不执行
+// 任何 shell 命令，只做四件白名单内的外壳动作（外部链接、系统默认应用、新
+// 浏览器 sheet、关本 sheet）。链接与文件路径来自模型可控的工具参数，因此每个
+// 入口都校验 scheme / 解析结果，越界即拒绝并记日志。关 sheet 不带 id：桥是
+// per-sheet 的，外壳侧处理器闭包自己的 sheetId，页面说不出别的 sheet。
 //
 // 必须 QML 可创建（QML_ELEMENT，不是单例）：QWebChannel 只能注册带 WebChannel.id
 // 附加属性的对象，与 PiSessionBridge 同因（docs/pi-harness-transport.md §3.3）。
@@ -43,10 +45,19 @@ public:
     // 不碰画布与持久化
     Q_INVOKABLE bool openBrowserSheet(const QString &url);
 
+    // 请外壳关闭本桥所属的会话 sheet（composer 的 /quit）。不带 id——页面
+    // 只能说「关我」；关闭与持久化归 ShellStore 现有路径（closeTab → 终止
+    // drain），会话 runtime 由 drain 优雅释放（控制面 close，会话文件保留）。
+    // 桥只发 closeSheetRequested（延迟一拍——关闭会销毁桥自己，见实现），
+    // 不碰画布。返回请求是否发出
+    Q_INVOKABLE bool closeSheet();
+
 signals:
     // 外壳侧监听（PiSessionSheet.qml）：新开浏览器 sheet。用信号而不是在
     // C++ 里反向取 QML 单例——桥不该知道画布
     void browserSheetRequested(const QString &url);
+    // 关闭本桥所属的 sheet（/quit）：处理器闭包自己的 sheetId，见上
+    void closeSheetRequested();
     void cwdChanged();
 
 private:
