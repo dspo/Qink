@@ -298,6 +298,12 @@ void Pty::teardownConPty(int graceMs)
         CloseHandle(static_cast<HANDLE>(m_outWrite));
         m_outWrite = nullptr;
     }
+    { // ④（前半）前置：读线程可能睡在「缓冲超软上限」的条件变量上（appendOutput
+      // 的背压等待），锁内置停旗 + 唤醒后才能 join——否则 join 等一个睡着的人
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_stop.store(true);
+    }
+    m_spaceCondition.notify_all();
     if (m_reader.joinable()) // ④（前半）：读线程退场后才动它的句柄
         m_reader.join();
     int code = 1;
@@ -366,6 +372,11 @@ void Pty::shutdownSync()
         teardownConPty(0);
         return;
     }
+    { // 读线程可能仍睡在缓冲软上限的条件变量上（GUI 久堵后的兜底路径），先唤醒再 join
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_stop.store(true);
+    }
+    m_spaceCondition.notify_all();
     if (m_reader.joinable())
         m_reader.join();
 }

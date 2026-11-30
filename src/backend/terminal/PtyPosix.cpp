@@ -294,7 +294,13 @@ void Pty::closeMaster()
 // 一拍退出）→ SIGHUP → 有限收尸 → 未退则组 SIGKILL 再有限收尸 → 关 master。
 void Pty::shutdownSync()
 {
-    m_stop.store(true);
+    {
+        // 停旗要在锁内置位再唤醒：读线程可能正睡在「缓冲超软上限」的条件
+        // 变量上（appendOutput），锁内握手避免唤醒丢失，join 不能等睡着的人
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_stop.store(true);
+    }
+    m_spaceCondition.notify_all();
     if (m_reader.joinable())
         m_reader.join();
     if (!m_exitPosted.load() && m_pid > 0) {

@@ -8,6 +8,15 @@
 // 本文件刻意只写三平台一致的部分：生命周期编排、背压合并（§5.2）、
 // terminate 的宽限升级状态机（§4.4）与退出码约定。
 
+namespace {
+
+// 累积缓冲软上限（背压第二道闸，LCY-5）：GUI 线程被长时间阻塞时，读线程
+// append 到这个量就不再读、在条件变量上等 pumpOutput 腾空间——有界缓冲
+// 换有界时延，子进程往 PTY 写会在内核缓冲满后自然阻塞（这正是 PTY 流控）
+constexpr qint64 kPendingSoftCapBytes = 4 * 1024 * 1024;
+
+} // namespace
+
 Pty::Pty(QObject *parent) : QObject(parent)
 {
 #if defined(Q_OS_WIN)
@@ -129,11 +138,15 @@ void Pty::terminate(int graceMs)
 #endif
 }
 
-// ---- 背压合并（§5.2）：累积缓冲 + 单飞通知 ----
+// ---- 背压合并（§5.2）：累积缓冲 + 单飞通知 + 软上限等待 ----
 // 读线程每读一块就 append；仅当「无在途通知」标志 false→true 时投一次
 // queued invokeMethod。GUI drain 用 std::exchange 一次取走全部积压再复位
 // 标志。数据只会多不会丢：drain 持锁期间读线程进不来，drain 放锁后读到
 // 的新字节会重新触发一次通知。
+// 软上限（LCY-5）：append 后缓冲超 kPendingSoftCapBytes，读线程在条件变量
+// 上等 pumpOutput 腾空间（notify_all 唤醒）再继续读。等待前必须先把通知
+// 投出去——顺序反了会出现「标志已翻、invokeMethod 未发」的窗口，读线程
+// 睡着而 GUI 永不知情，双双挂死。
 void Pty::appendOutput(const char *data, qint64 len)
 {
     bool needInvoke = false;
@@ -147,6 +160,15 @@ void Pty::appendOutput(const char *data, qint64 len)
     }
     if (needInvoke)
         QMetaObject::invokeMethod(this, &Pty::pumpOutput, Qt::QueuedConnection);
+    {
+        // predicate 含 m_stop：shutdownSync/teardown 置位后必须能唤醒收尸，
+        // 缓冲超没超上限都得放行（join 不能等一个睡着的读线程）
+        std::unique_lock<std::mutex> lock(m_mutex);
+        m_spaceCondition.wait(lock, [this] {
+            return m_stop.load(std::memory_order_relaxed)
+                || m_pending.size() <= kPendingSoftCapBytes;
+        });
+    }
 }
 
 void Pty::pumpOutput()
@@ -157,6 +179,8 @@ void Pty::pumpOutput()
         batch = std::exchange(m_pending, QByteArray{});
         m_notifyQueued = false;
     }
+    // 放锁后再唤醒：等空间的读线程醒来重抢锁不与 drain 互顶
+    m_spaceCondition.notify_all();
     if (!batch.isEmpty())
         emit readyRead(batch);
 }

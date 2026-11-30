@@ -69,6 +69,10 @@ qt_add_qml_module(Steer
         src/backend/terminal/Pty.cpp
         src/backend/terminal/PtyPosix.cpp
         src/backend/terminal/PtyConPty.cpp
+        # 集成终端仿真编排层（PR3）：vt 接线 + 背压消费 + render-state 暴露，
+        # 依赖 ghostty-vt::ghostty-vt（Steer 顶层已链接）；渲染/sheet 在后续 PR
+        src/backend/terminal/TerminalSession.h
+        src/backend/terminal/TerminalSession.cpp
     QML_FILES
         Steer/Main.qml
         Steer/Theme.qml
@@ -275,6 +279,28 @@ target_link_libraries(pty_test PRIVATE
 # 输出目录固定到构建根：子目录目标的默认输出随目录层级落位，
 # 验证命令按 ./build/pty_test 约定（同 ghostty_vt_smoke）
 set_target_properties(pty_test PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+)
+
+# ---- session_test：TerminalSession vt 编排 headless 回归（PR3）----
+# 纯控制台 QCoreApplication，绝不打开 GUI；与 Steer 共用同一份
+# Pty/TerminalSession 源码 + vendored 静态库。验证命令：
+# cmake --build build && ./build/session_test（逐条 PASS/FAIL，退出码非 0 即失败）
+qt_add_executable(session_test
+    src/backend/terminal/session_test.cpp
+    src/backend/terminal/TerminalSession.cpp
+    src/backend/terminal/Pty.cpp
+    src/backend/terminal/PtyPosix.cpp
+    src/backend/terminal/PtyConPty.cpp
+)
+target_link_libraries(session_test PRIVATE
+    Qt6::Core
+    # QML_ELEMENT 注解需要 QtQml 头（同 pty_test）
+    Qt6::Qml
+    # vt 仿真（TerminalSession 的接线对象）
+    ghostty-vt::ghostty-vt
+)
+set_target_properties(session_test PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
 )
 

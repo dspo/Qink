@@ -8,6 +8,7 @@
 #include <QtQml/qqml.h>
 
 #include <atomic>
+#include <condition_variable>
 #include <mutex>
 #include <thread>
 
@@ -91,7 +92,9 @@ private:
     void teardownConPty(int graceMs); // Windows 五步销毁（顺序即防死锁）
     void pollProcessExit();           // Windows 自然退出轮询
 
-    // 读线程 → GUI 线程：追加进累积缓冲；「无在途通知」false→true 时投一次 drain
+    // 读线程 → GUI 线程：追加进累积缓冲；「无在途通知」false→true 时投一次
+    // drain；缓冲超软上限（kPendingSoftCapBytes，4MB）则读线程在条件变量上
+    // 等 pumpOutput 取走积压再继续读——GUI 线程被长时间卡住时内存不再无界涨
     void appendOutput(const char *data, qint64 len);
 
 private Q_SLOTS:
@@ -107,7 +110,8 @@ private:
     std::atomic_bool m_stop{false};       // 析构兜底的停机旗（读线程轮询）
     std::atomic_bool m_exitPosted{false}; // exited 只发一次的闸
     mutable std::mutex m_mutex;           // 保护下面两项（读线程 ↔ GUI drain）
-    QByteArray m_pending;                 // 累积缓冲（互斥锁保护）
+    QByteArray m_pending;                 // 累积缓冲（互斥锁保护；软上限见 appendOutput）
+    std::condition_variable m_spaceCondition; // 缓冲超软上限时读线程在此等 pumpOutput 腾空间（背压第二道闸）
     bool m_notifyQueued = false;          // 「无在途通知」标志（§5.2 单飞）
 
     // 以下仅 GUI 线程触达，无锁
