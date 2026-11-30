@@ -1,13 +1,13 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 
-// 36pt 顶栏：左红绿灯 + 侧栏开关，其余全是窗口拖拽区
+// 28pt 顶栏（= macOS 原生标题栏高）：左红绿灯 + 侧栏开关，其余全是窗口拖拽区
 Rectangle {
     id: bar
 
     required property var win
 
-    height: 36
+    height: 28
     color: "transparent"
 
     // ---- 窗口拖拽区（垫底，不遮控件；QQuickWindow 未暴露 startSystemMove，手动拖动）----
@@ -100,7 +100,7 @@ Rectangle {
     IconButton {
         x: 16 + 3 * 12 + 2 * 8 + 14
         anchors.verticalCenter: parent.verticalCenter
-        baseSize: 26
+        baseSize: 24
         name: "sidebar"
         iconSize: 15
         tint: ShellStore.sidebarVisible ? Theme.foreground : Theme.mutedForeground
