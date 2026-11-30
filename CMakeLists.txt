@@ -28,6 +28,8 @@ qt_add_qml_module(Steer
         src/backend/PiSessionLink.cpp
         src/backend/PiSessionBridge.h
         src/backend/PiSessionBridge.cpp
+        src/backend/ShellBridge.h
+        src/backend/ShellBridge.cpp
     QML_FILES
         Steer/Main.qml
         Steer/Theme.qml
@@ -184,4 +186,6 @@ target_link_libraries(Steer PRIVATE
     Qt6::QuickControls2
     Qt6::WebEngineQuick
     Qt6::WebChannel
+    # QDesktopServices（ShellBridge 的外壳动作）
+    Qt6::Gui
 )

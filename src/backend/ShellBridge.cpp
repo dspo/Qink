@@ -1,0 +1,93 @@
+#include "ShellBridge.h"
+
+#include <QDesktopServices>
+#include <QDir>
+#include <QFileInfo>
+#include <QUrl>
+
+namespace {
+
+// 外部链接的白名单：只放行浏览器与邮件客户端能安全消费的 scheme
+bool isAllowedExternalUrl(const QUrl &url)
+{
+    if (!url.isValid())
+        return false;
+    const QString scheme = url.scheme().toLower();
+    if (scheme == QLatin1String("http") || scheme == QLatin1String("https"))
+        return !url.host().isEmpty();
+    if (scheme == QLatin1String("mailto"))
+        return !url.path().isEmpty();
+    return false;
+}
+
+// 浏览器 sheet 的白名单：网页与本地文件
+bool isAllowedSheetUrl(const QUrl &url)
+{
+    const QString scheme = url.scheme().toLower();
+    if (scheme == QLatin1String("http") || scheme == QLatin1String("https"))
+        return url.isValid() && !url.host().isEmpty();
+    if (scheme == QLatin1String("file"))
+        return url.isLocalFile() && !url.path().isEmpty();
+    return false;
+}
+
+} // namespace
+
+ShellBridge::ShellBridge(QObject *parent)
+    : QObject(parent)
+{
+}
+
+void ShellBridge::setCwd(const QString &cwd)
+{
+    if (m_cwd == cwd)
+        return;
+    m_cwd = cwd;
+    emit cwdChanged();
+}
+
+bool ShellBridge::openExternal(const QString &url)
+{
+    const QUrl target(url.trimmed(), QUrl::StrictMode);
+    if (!isAllowedExternalUrl(target)) {
+        qWarning().noquote() << "ShellBridge: 拒绝打开非白名单链接" << url.left(200);
+        return false;
+    }
+    return QDesktopServices::openUrl(target);
+}
+
+bool ShellBridge::openFile(const QString &path)
+{
+    const QString trimmed = path.trimmed();
+    if (trimmed.isEmpty()) {
+        qWarning().noquote() << "ShellBridge: openFile 路径为空";
+        return false;
+    }
+    QString absolute;
+    if (QDir::isAbsolutePath(trimmed)) {
+        absolute = QDir::cleanPath(trimmed);
+    } else {
+        // 相对路径没有 cwd 可解析：拒绝，不拿进程当前目录顶替
+        if (m_cwd.isEmpty()) {
+            qWarning().noquote() << "ShellBridge: openFile 拿到相对路径但会话 cwd 为空" << trimmed;
+            return false;
+        }
+        absolute = QDir(m_cwd).absoluteFilePath(trimmed);
+    }
+    if (absolute.isEmpty() || !QFileInfo::exists(absolute)) {
+        qWarning().noquote() << "ShellBridge: openFile 解析不到文件" << absolute;
+        return false;
+    }
+    return QDesktopServices::openUrl(QUrl::fromLocalFile(absolute));
+}
+
+bool ShellBridge::openBrowserSheet(const QString &url)
+{
+    const QUrl target(url.trimmed());
+    if (!isAllowedSheetUrl(target)) {
+        qWarning().noquote() << "ShellBridge: 拒绝新开浏览器 sheet" << url.left(200);
+        return false;
+    }
+    emit browserSheetRequested(target.toString());
+    return true;
+}

@@ -879,6 +879,37 @@ QtObject {
         flushPersist()   // 实例化是明确意图：立即落盘
     }
 
+    // 外壳通道（Q37）的落点：在活动容器的活动组新开一个浏览器页并装载 url。
+    // 创建路径与 instantiate 相同（铸 id、登记描述符、入树、激活、立即落盘），
+    // 只多一步把 url 写进描述符 params——恢复时 WebSheet.initialUrl 读它。
+    // scheme 白名单在 ShellBridge 一处收口，这里原样收下
+    function openBrowserWithUrl(url) {
+        if (activeContainerId === "")
+            return ""
+        var cid = activeContainerId
+        var spec = kindSpecs.web
+        var id = castSheetId("web", cid)
+        var n = kindCountInContainer("web", cid)
+        var title = qsTr("%1 %2").arg(spec.base, String(n + 1))
+        ensureSheet(id, "web", title, spec.glyph, cid)
+        addSheetDescriptor(cid, id, "web", title)
+        updateSheetParams(id, { url: String(url) })
+
+        if (!activeNodeNid || !nodeByNid(activeNodeNid)) {
+            // 无目标节点（空容器）：新 sheet 成为根
+            layout = { type: "tabs", nid: newNid(), sheets: [id], active: 0 }
+            setActive(layout.nid, 0)
+        } else {
+            mutateTree(function(t) {
+                nodeByNidIn(t, activeNodeNid).sheets.push(id)
+            })
+            setActive(activeNodeNid, nodeByNid(activeNodeNid).sheets.length - 1)
+        }
+        updateCounts()
+        flushPersist()   // 打开浏览器页是明确意图：立即落盘
+        return id
+    }
+
     // 分隔柄拖完：把最终份额写回树（flex 语义，读取端归一化）
     function commitSplitSizes(nid, arr) {
         if (!arr)

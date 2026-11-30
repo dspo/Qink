@@ -55,6 +55,23 @@ Item {
         }
     }
 
+    // 外壳通道桥（Q37）：与 piSession 并列注册（对象名 shell）。cwd 供 openFile
+    // 解析相对路径；桥只发请求，浏览器 sheet 的创建归 ShellStore（见下方
+    // Connections）
+    ShellBridge {
+        id: shellBridge
+        cwd: root.sessionCwd
+        WebChannel.id: "shell"
+    }
+
+    // 外壳请求：桥不碰画布，新浏览器 sheet 走 ShellStore 现有的创建路径
+    Connections {
+        target: shellBridge
+        function onBrowserSheetRequested(url) {
+            ShellStore.openBrowserWithUrl(url)
+        }
+    }
+
     // 视图：隐藏即卸载
     Loader {
         anchors.fill: parent
@@ -155,10 +172,11 @@ Item {
         }
     }
 
-    // 每 sheet 一个 QML WebChannel（WebEngineView.webChannel 只接受 QML 的 WebChannel）
+    // 每 sheet 一个 QML WebChannel（WebEngineView.webChannel 只接受 QML 的 WebChannel）；
+    // piSession 是路由的落点，shell 是页面向外壳请事的通道
     WebChannel {
         id: sessionChannel
-        registeredObjects: [bridge]
+        registeredObjects: [bridge, shellBridge]
     }
 
     // auto 恢复：body 常驻即 open（幂等），不等视图加载——容器装载时即便页签
