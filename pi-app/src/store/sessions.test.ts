@@ -3,7 +3,7 @@
  * 审批请求的配对与应答、三个失败信号、未知的行不报错。
  */
 import { afterEach, beforeEach, describe, expect, jest, test } from "bun:test";
-import type { AskResponse } from "@steer/pi-contracts";
+import type { AskResponse, TodoFile } from "@steer/pi-contracts";
 import { FakeSessionBridge } from "../bridge/fake";
 import {
   answerAsk,
@@ -17,6 +17,10 @@ import {
   followUp,
   loadSessionModels,
   pendingUi,
+  planCurrentItem,
+  planErrorOf,
+  planFor,
+  planGroupStatus,
   resetStore,
   retrySession,
   send,
@@ -27,6 +31,7 @@ import {
   unbind,
   viewFor,
   views,
+  writeTodo,
   type SessionView,
 } from "./sessions";
 import { transcriptRows } from "./transcript";
@@ -1169,5 +1174,144 @@ describe("title 上报的等值守卫与审批配对", () => {
     answerSelect("req1", "允许");
     bridge.pushLine(select("req3"));
     expect(pendingUi.value["req3"]?.toolCallId).toBe("t2");
+  });
+});
+
+describe("共享 TODO 计划（todos）", () => {
+  const PLAN: TodoFile = {
+    v: 1,
+    todos: [
+      { id: "t-1", title: "想清楚", status: "done", origin: "agent", summary: "想完了" },
+      { id: "t-2", title: "写计划面板", status: "in_progress", origin: "user", note: "照  移植" },
+      { id: "t-3", title: "散件草稿", status: "pending", origin: "user" },
+    ],
+    groups: [{ id: "g-1", title: "交付", todos: [{ id: "t-4", title: "评审", status: "pending", origin: "agent" }] }],
+  };
+
+  /** 装载快照并把 list 的初始应答喂进来 */
+  async function bindWithPlan(bridge: FakeSessionBridge, plan: TodoFile = PLAN, enabled = true): Promise<void> {
+    bindBridge(bridge);
+    await loadSnapshot(bridge, [], null);
+    respond(bridge, "_zu/todos/list", { enabled, plan });
+    await tick();
+  }
+
+  test("装载时 _zu/todos/list 取初始：enabled 与 plan 落投影，当前项与组状态推导", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    // 首答之前投影不存在（enabled unknown，横幅不画）
+    bindBridge(bridge);
+    await loadSnapshot(bridge, [], null);
+    expect(planFor(SESSION)).toBeUndefined();
+    respond(bridge, "_zu/todos/list", { enabled: true, plan: PLAN });
+    await tick();
+
+    const record = planFor(SESSION)!;
+    expect(record.enabled).toBe(true);
+    expect(record.plan).toEqual(PLAN);
+    // 当前项：进行中的一步优先
+    expect(planCurrentItem(record.plan)).toEqual({ title: "写计划面板", active: true });
+    // 组状态：有未完成的步骤且无进行中 → pending
+    expect(planGroupStatus(record.plan.groups[0]!)).toBe("pending");
+  });
+
+  test("enabled:false（todos 扩展被关）也落投影：通道保留，面板仍可编辑", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    await bindWithPlan(bridge, PLAN, false);
+    expect(planFor(SESSION)!.enabled).toBe(false);
+    expect(planFor(SESSION)!.plan).toEqual(PLAN);
+  });
+
+  test("todo_* 工具结束：result.details.plan 换投影；别的工具的 details 不看", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    await bindWithPlan(bridge);
+    const after = {
+      ...PLAN,
+      groups: [{ id: "g-1", title: "交付", todos: [{ ...PLAN.groups[0]!.todos[0]!, status: "done" as const, verification: "看过" }] }],
+    };
+    bridge.pushLine(
+      JSON.stringify({
+        type: "tool_execution_end",
+        toolCallId: "tc-todo",
+        toolName: "todo_update",
+        result: { content: [{ type: "text", text: "[x] t-4 评审" }], details: { plan: after } },
+        isError: false,
+        durationMs: 1,
+      }),
+    );
+    expect(planFor(SESSION)!.plan.groups[0]!.todos[0]!.status).toBe("done");
+    // 读计划的工具失败（isError）也带现状：投影照换，错误清掉
+    bridge.pushLine(
+      JSON.stringify({
+        type: "tool_execution_end",
+        toolCallId: "tc-todo2",
+        toolName: "todo_list",
+        result: { content: [{ type: "text", text: "boom" }], details: { plan: PLAN, reason: "unknown-id" } },
+        isError: true,
+        durationMs: 1,
+      }),
+    );
+    expect(planFor(SESSION)!.plan).toEqual(PLAN);
+    // 非 todo_* 工具就算带了 plan 形状的 details 也不动投影
+    bridge.pushLine(
+      JSON.stringify({
+        type: "tool_execution_end",
+        toolCallId: "tc-read",
+        toolName: "read",
+        result: { content: [{ type: "text", text: "x" }], details: { plan: after } },
+        isError: false,
+        durationMs: 1,
+      }),
+    );
+    expect(planFor(SESSION)!.plan).toEqual(PLAN);
+  });
+
+  test("writeTodo 应用 op：命令原样上桥，应答的 plan 更新投影（无乐观补丁）", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    await bindWithPlan(bridge);
+    const after = {
+      ...PLAN,
+      groups: [{ id: "g-1", title: "交付", todos: [{ ...PLAN.groups[0]!.todos[0]!, status: "done" as const, verification: "看过" }] }],
+    };
+    const op = { kind: "update", id: "t-4", status: "done", verification: "看过" } as const;
+    const sending = writeTodo(SESSION, op);
+    // 发出时尚未更新（应答驱动，不做乐观补丁）
+    expect(planFor(SESSION)!.plan).toEqual(PLAN);
+    const line = bridge.sent.findLast((candidate) => JSON.parse(candidate).type === "_zu/todos/write");
+    if (!line) throw new Error("桥上没有发出过 _zu/todos/write");
+    expect(JSON.parse(line)).toMatchObject({ type: "_zu/todos/write", op });
+    respond(bridge, "_zu/todos/write", { plan: after });
+    expect(await sending).toBe(true);
+    expect(planFor(SESSION)!.plan).toEqual(after);
+    expect(planErrorOf(SESSION)).toBeUndefined();
+  });
+
+  test("writeTodo 失败：error 上的原因码落投影安静展示，计划保持后端现状", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    await bindWithPlan(bridge);
+    const sending = writeTodo(SESSION, { kind: "promote", id: "t-404" });
+    const line = bridge.sent.findLast((candidate) => JSON.parse(candidate).type === "_zu/todos/write");
+    if (!line) throw new Error("桥上没有发出过 _zu/todos/write");
+    bridge.pushLine(JSON.stringify({ id: JSON.parse(line).id, type: "response", command: "_zu/todos/write", success: false, error: "unknown-id" }));
+    expect(await sending).toBe(false);
+    expect(planErrorOf(SESSION)).toBe("unknown-id");
+    expect(planFor(SESSION)!.plan).toEqual(PLAN);
+  });
+
+  test("形状不对的 plan 宁可不投影（不可信输入的纪律）", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    bindBridge(bridge);
+    await loadSnapshot(bridge, [], null);
+    respond(bridge, "_zu/todos/list", { enabled: true, plan: { v: 2, todos: [], groups: [] } });
+    await tick();
+    expect(planFor(SESSION)).toBeUndefined();
+  });
+
+  test("条目缺 status/origin 按默认补齐，不整体丢弃", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    bindBridge(bridge);
+    await loadSnapshot(bridge, [], null);
+    respond(bridge, "_zu/todos/list", { enabled: true, plan: { v: 1, todos: [{ id: "t-9", title: "好的" }], groups: [] } });
+    await tick();
+    expect(planFor(SESSION)!.plan.todos[0]).toEqual({ id: "t-9", title: "好的", status: "pending", origin: "agent" });
   });
 });

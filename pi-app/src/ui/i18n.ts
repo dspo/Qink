@@ -88,6 +88,12 @@ export const K = {
     groupPending: "app.plan.groupPending",
     groupActive: "app.plan.groupActive",
     groupDone: "app.plan.groupDone",
+    /** 本仓库补的键：扩展关掉时横幅的 faint 提示与写失败的安静行 */
+    disabled: "app.plan.disabled",
+    opFailed: "app.plan.opFailed",
+    /** 本仓库补的键：面板里 user 来源条目的轻量标记 */
+    byYou: "app.plan.byYou",
+    close: "app.plan.close",
   },
   external: {
     pi: "app.external.pi",

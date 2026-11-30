@@ -23,6 +23,12 @@ import type {
   RpcResponse,
   RpcSessionState,
   RpcSlashCommand,
+  Todo,
+  TodoFile,
+  TodoGroup,
+  TodoOp,
+  TodosListData,
+  TodosWriteData,
 } from "@steer/pi-contracts";
 import { connectSessionBridge } from "../bridge/qwebchannel";
 import type { SessionBridge } from "../bridge/types";
@@ -127,6 +133,175 @@ export interface PendingAsk {
    * 结算，所以在那里两种卡都补发哨兵）。
    */
   seeded: boolean;
+}
+
+/**
+ * 一个会话的共享 TODO 计划（`_zu/todos/*` 通道与 `todo_*` 工具事件共同维持
+ * 的投影；权威在后端与计划文件）。三个刷新源：会话装载时 `_zu/todos/list`
+ * 取初始；`todo_*` 工具的 tool_execution_end 原生带 details.plan；
+ * `_zu/todos/write` 的应答带写后的计划。刷新是事件驱动——不轮询。
+ */
+export interface SessionPlan {
+  /**
+   * todos 扩展是否装载，首次 list 应答定值；此前 unknown（横幅不画，避免
+   * mount 与首答之间的闪烁）。false（扩展被关）时面板仍可编辑——通道保留。
+   */
+  enabled?: boolean;
+  /** 后端最近一次给出的计划 */
+  plan: TodoFile;
+  /** 最近一次写失败的原因码（TodoOpReason）或传输失败文案；成功即清 */
+  error?: string;
+}
+
+/** 每个会话的计划投影，按 pi 会话 id */
+export const sessionPlans = signal<Record<string, SessionPlan>>({});
+
+/** 一个会话的计划；还没有任何应答时 undefined */
+export function planFor(id: string | null | undefined): SessionPlan | undefined {
+  return id ? sessionPlans.value[id] : undefined;
+}
+
+/** `todo_*` 工具名：tool_execution_end 认这六个名字消费 details.plan
+ * （镜像 pi-harness/src/todos/tools.ts 的 TODO_TOOL_NAMES） */
+const TODO_TOOL_NAMES: ReadonlySet<string> = new Set([
+  "todo_list",
+  "todo_add",
+  "todo_update",
+  "todo_promote",
+  "todo_remove",
+  "todo_write",
+]);
+
+const TODO_STATUSES: ReadonlySet<string> = new Set(["pending", "in_progress", "done"]);
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
+}
+
+/**
+ * 线上的计划是后端送来的不可信输入：读之前先验形状（同 dataOf 的纪律）。
+ * 形状不对的条目丢掉、整体不对返回 null——宁缺毋错，不让组件对缺字段抛异常。
+ */
+function todoOf(raw: unknown): Todo | null {
+  if (!isRecord(raw)) return null;
+  const id = typeof raw.id === "string" ? raw.id : "";
+  const title = typeof raw.title === "string" ? raw.title : "";
+  if (!id || !title) return null;
+  const status = TODO_STATUSES.has(raw.status as string) ? (raw.status as Todo["status"]) : "pending";
+  const origin = raw.origin === "user" ? ("user" as const) : ("agent" as const);
+  const todo: Todo = { id, title, status, origin };
+  for (const field of ["note", "summary", "verification", "commitSubject"] as const) {
+    const value = raw[field];
+    if (typeof value === "string" && value !== "") todo[field] = value;
+  }
+  return todo;
+}
+
+function planOf(raw: unknown): TodoFile | null {
+  if (!isRecord(raw) || raw.v !== 1 || !Array.isArray(raw.todos) || !Array.isArray(raw.groups)) return null;
+  const todos = raw.todos.map(todoOf).filter((todo): todo is Todo => todo !== null);
+  const groups: TodoGroup[] = [];
+  for (const entry of raw.groups) {
+    if (!isRecord(entry)) continue;
+    const id = typeof entry.id === "string" ? entry.id : "";
+    const title = typeof entry.title === "string" ? entry.title : "";
+    if (!id || !title || !Array.isArray(entry.todos)) continue;
+    groups.push({ id, title, todos: entry.todos.map(todoOf).filter((todo): todo is Todo => todo !== null) });
+  }
+  return { v: 1, todos, groups };
+}
+
+/** 组的推导状态（镜像 pi-harness/src/todos/core.ts 的 groupStatus）：不存储，读时现算 */
+export function planGroupStatus(group: TodoGroup): "pending" | "active" | "done" {
+  if (group.todos.length === 0) return "pending";
+  if (group.todos.every((todo) => todo.status === "done")) return "done";
+  if (group.todos.some((todo) => todo.status === "in_progress")) return "active";
+  return "pending";
+}
+
+/** 计划此刻的当前项：进行中的一步；没有则在组的下一步、散件的下一步里找 */
+export function planCurrentItem(file: TodoFile): { title: string; active: boolean } | null {
+  const active = [...file.todos, ...file.groups.flatMap((group) => group.todos)].find(
+    (todo) => todo.status === "in_progress",
+  );
+  if (active) return { title: active.title, active: true };
+  for (const group of file.groups) {
+    const next = group.todos.find((todo) => todo.status === "pending");
+    if (next) return { title: next.title, active: false };
+  }
+  const next = file.todos.find((todo) => todo.status === "pending");
+  return next ? { title: next.title, active: false } : null;
+}
+
+function patchPlan(id: string, next: SessionPlan): void {
+  sessionPlans.value = { ...sessionPlans.value, [id]: next };
+}
+
+/** 一个会话的计划非空：横幅与面板的「有没有东西」判据 */
+export function planHasItems(plan: TodoFile): boolean {
+  return plan.todos.length > 0 || plan.groups.length > 0;
+}
+
+/** 一个会话的计划的写失败原因码（安静展示用）；没有失败时 undefined */
+export function planErrorOf(id: string): string | undefined {
+  return sessionPlans.value[id]?.error;
+}
+
+/**
+ * 把用户的一次面板编辑送回后端（`_zu/todos/write`）。成功以应答的 plan 更新
+ * 投影——不做乐观补丁，后端是权威；失败把原因码放上投影安静展示，返回 false。
+ */
+export async function writeTodo(id: string, op: TodoOp): Promise<boolean> {
+  const client = clientOf();
+  if (!client || boundId.value !== id) return false;
+  try {
+    const reply = await client.request({ type: "_zu/todos/write", op });
+    if (!reply.success) {
+      // 失败的 error 就是 core 的 TodoOpReason 原因码，原样给视图
+      const reason = (reply as { error?: unknown }).error;
+      const current = sessionPlans.value[id];
+      if (current) patchPlan(id, { ...current, error: typeof reason === "string" ? reason : "write failed" });
+      return false;
+    }
+    const plan = planOf(dataOf<TodosWriteData>(reply)?.plan);
+    if (!plan) return false;
+    const current = sessionPlans.value[id];
+    patchPlan(id, { ...(current ?? {}), plan, error: undefined });
+    return true;
+  } catch (failure) {
+    // 后端死/已断：失败上视图，下一次工具事件或装载会给回诚实结果
+    const current = sessionPlans.value[id];
+    if (current) patchPlan(id, { ...current, error: messageOf(failure) });
+    return false;
+  }
+}
+
+/**
+ * 会话装载的初始计划（`_zu/todos/list`）。拿不到（旧后端、进程刚死）就不建
+ * 投影——没有横幅就是诚实的结果；面板打开时若仍没有，画空态。
+ */
+async function loadPlan(id: string): Promise<void> {
+  const client = clientOf();
+  if (!client || !views.value[id]) return;
+  try {
+    const response = await client.request({ type: "_zu/todos/list" });
+    if (!response.success) return;
+    const data = dataOf<TodosListData>(response);
+    const plan = data ? planOf(data.plan) : null;
+    if (!plan) return;
+    patchPlan(id, { enabled: data?.enabled === true, plan });
+  } catch {
+    // 未决命令被作废等：留待下一次装载或工具事件
+  }
+}
+
+/** `todo_*` 工具结束：结果里的 details.plan 是权威回，直接换投影 */
+function applyToolPlan(id: string, details: unknown): void {
+  if (!isRecord(details)) return;
+  const plan = planOf(details.plan);
+  if (!plan) return;
+  const current = sessionPlans.value[id];
+  patchPlan(id, { ...(current ?? {}), plan, error: undefined });
 }
 
 /** 一个会话的投影（ 的 SessionView 同形，差异见 README） */
@@ -434,6 +609,8 @@ async function loadSnapshot(id: string, client: RpcClient): Promise<void> {
     void loadCommands(id);
     // 重启后仍待答的提问不在常规快照行里，靠信箱扫描找回（Q35）
     void loadPendingAsks(id);
+    // 计划的初始装载：enabled 定值之前横幅不画，面板打开也只在有投影后画内容
+    void loadPlan(id);
     if (stateUsable) void loadThinkingLevels(id);
   });
 }
@@ -536,6 +713,12 @@ function handleEvent(id: string, event: JsonAgentSessionEvent): void {
       patchView(id, { thinkingLevel: event.level });
       patchThoughtConfig(id, event.level);
       break;
+    case "tool_execution_end": {
+      // 计划的第二个刷新源：todo_* 工具的结果原生带 details.plan（工具写后
+      // 的权威计划，失败时是现状）。别的工具的 details 不看。
+      if (TODO_TOOL_NAMES.has(event.toolName)) applyToolPlan(id, event.result?.details);
+      break;
+    }
     case "entry_appended":
       if (event.entry.type === "session_info" && event.entry.name) {
         patchView(id, { name: event.entry.name });
@@ -1220,6 +1403,7 @@ export function resetStore(): void {
   dark.value = false;
   views.value = {};
   sessionModels.value = {};
+  sessionPlans.value = {};
   pendingUi.value = {};
   extensionEvents.value = [];
   optimisticSeq = 0;
