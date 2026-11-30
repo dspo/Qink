@@ -294,7 +294,7 @@ void PiSessionLink::startBackend(const QString &program)
             env.insert(it.key(), it.value());
     }
     // 这两个键由宿主定，最后写，不被登录环境改写（STEER_PI_AGENT_DIR 供测试隔离）
-    env.insert(QLatin1String("ZU_STATE_DIR"), stateRoot());
+    env.insert(QLatin1String("STEER_STATE_DIR"), stateRoot());
     const QString piAgentDir = qEnvironmentVariable("STEER_PI_AGENT_DIR");
     env.insert(QLatin1String("PI_CODING_AGENT_DIR"),
                piAgentDir.isEmpty() ? QDir(home).filePath(QLatin1String(".pi/agent"))

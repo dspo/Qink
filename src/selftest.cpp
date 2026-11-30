@@ -1037,7 +1037,7 @@ int run(QQmlApplicationEngine *engine)
                                    "export STEER_FIXTURE_BOTH=\"from-login-shell\"\n"
                                    // 这些不该被登录环境改写
                                    "export PI_CODING_AGENT_DIR=\"/fixture/agent-must-not-apply\"\n"
-                                   "export ZU_STATE_DIR=\"/fixture/state-must-not-apply\"\n"
+                                   "export STEER_STATE_DIR=\"/fixture/state-must-not-apply\"\n"
                                    "export XDG_RUNTIME_DIR=\"/fixture/xdg-must-not-apply\"\n")
                                    .arg(zdir + QStringLiteral("/fixture-bin"))
                                    .toUtf8());
@@ -1272,7 +1272,7 @@ int run(QQmlApplicationEngine *engine)
         const QString home = QStandardPaths::writableLocation(QStandardPaths::HomeLocation);
         const bool hostKeysWin =
             envLine(QStringLiteral("PI_CODING_AGENT_DIR=%1/.pi/agent").arg(home))
-            && envLine(QStringLiteral("ZU_STATE_DIR=%1/.steer").arg(home))
+            && envLine(QStringLiteral("STEER_STATE_DIR=%1/.steer").arg(home))
             && !link->stderrTail().contains(QLatin1String("-must-not-apply"));
         check(hostKeysWin,
               "宿主自定的两个目录键不被登录环境改写；XDG_RUNTIME_DIR 不从登录 shell 采信");

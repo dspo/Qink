@@ -31,7 +31,7 @@ function reportEnv() {
     "ALL_PROXY",
     "NO_PROXY",
     "PI_CODING_AGENT_DIR",
-    "ZU_STATE_DIR",
+    "STEER_STATE_DIR",
     "XDG_RUNTIME_DIR",
   ];
   const line = (k) => process.stderr.write(`[stub-env] ${k}=${process.env[k]}\n`);

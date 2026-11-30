@@ -124,7 +124,7 @@ Pi 把会话的全部条目常驻内存，压缩只裁模型上下文，不释�
 宿主在第一次拉起后端之前解析一次登录 shell 的环境，把它整个盖到后端继承的环境上。规则对标 VS Code 的 shell environment resolution。【源码】
 
 - **合并**：后端的环境是应用当前的环境叠上登录 shell 的环境，两边都有的变量以登录 shell 为准。VS Code 的写法是 `{ ...process.env, ...shellEnv }`。
-- **宿主自定的键最后写**：`ZU_STATE_DIR` 和 `PI_CODING_AGENT_DIR` 不被登录环境改写（`STEER_PI_AGENT_DIR` 可以覆盖后者，供测试隔离）。VS Code 同样把它自家的变量恢复成原值。
+- **宿主自定的键最后写**：`STEER_STATE_DIR` 和 `PI_CODING_AGENT_DIR` 不被登录环境改写（`STEER_PI_AGENT_DIR` 可以覆盖后者，供测试隔离）。VS Code 同样把它自家的变量恢复成原值。
 - **不采信 `XDG_RUNTIME_DIR`**：登录 shell 报的这个值可能指向不存在的目录。VS Code 也剔除它。
 - **开关**：`STEER_PI_NO_LOGIN_ENV=1` 关掉解析，后端只用应用继承到的环境。对标 VS Code 的 `--force-disable-user-env`。
 
