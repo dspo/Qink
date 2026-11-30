@@ -99,20 +99,31 @@ export interface ListScrollEvent {
   contentSize: { width: number; height: number };
 }
 
-/** nsh 的 ListRef 子集（转录界面用到与声明对齐的方法面） */
+/** nsh 的 ListRef 子集（转录界面用到与声明对齐的方法面）。
+ * 坐标口径：scrollToOffset / scrollToIndex / measureScrollPosition 都是
+ * **行区相对**（内部补 inset，即 header+内边距前缀），三者自洽——
+ * scrollToOffset(offsets[i] + measureScrollPosition().offset) 回到原位；
+ * scrollTo / scrollToEnd 是裸 scrollTop（内容全量口径）。 */
 export interface ListRef {
   scrollTo(options: { x?: number; y?: number; animated?: boolean }): void;
+  /** 行区相对偏移（内部补 inset，与 scrollToIndex 同口径） */
   scrollToOffset(options: { offset: number; animated?: boolean }): void;
   scrollToIndex(options: { index: number; animated?: boolean; viewPosition?: number; viewOffset?: number }): void;
   scrollToEnd(options?: { animated?: boolean }): void;
   /** 视口起点落在哪一行、过了那行起点多远（读阅读位置用） */
   measureScrollPosition(): { index: number; offset: number } | null;
+  /** 行区布局快照：inset 是 header+内边距占掉的滚动内容前缀，offsets 是行起点前缀表，viewport 是视口高（导航 rail 的 scroll-spy 用） */
+  measureLayout(): { inset: number; offsets: number[]; viewport: number } | null;
+  /** 行的挂载锚（窗口化外的行不在 DOM 里，返回 null；跳转前判 mounting 用） */
+  rowElement(index: number): HTMLElement | null;
 }
 
 /** 测试注入点：happy-dom 没有布局，注入视口高度与已测行高来驱动窗口化 */
 export interface ListTestHooks {
   viewportHeight?: number;
   rowHeights?: Record<string, number>;
+  /** header+内边距的滚动内容前缀（真实布局里量行区 rect 差，测试注入） */
+  contentInset?: number;
 }
 
 export interface ListProps<T> {
@@ -193,8 +204,25 @@ export function List<T>(props: ListProps<T>) {
   offsetsRef.current = offsets;
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const rowsRef = useRef<HTMLDivElement | null>(null);
   const viewportOf = useCallback((): number => {
     return props.testHooks?.viewportHeight ?? scrollRef.current?.clientHeight ?? 0;
+  }, [props.testHooks]);
+  // 行区起点在滚动内容里的前缀（header + contentStyle 上内边距）。偏移表是
+  // 行区相对的，scrollToIndex/measureScrollPosition 拿 scrollTop 直接对表会
+  // 差这一段——导航 rail 是第一个消费方，跳转要 align-start 精确落顶。
+  // 调用时现量（rect 差 + scrollTop），header 高度变化也不会过期；无布局
+  // 环境（happy-dom）rect 全 0，退化为 0，与注入的 contentInset 二选一。
+  const contentInsetOf = useCallback((): number => {
+    if (props.testHooks?.contentInset !== undefined) return props.testHooks.contentInset;
+    const el = scrollRef.current;
+    const rows = rowsRef.current;
+    if (!el || !rows) return 0;
+    const elRect = el.getBoundingClientRect();
+    const rowsRect = rows.getBoundingClientRect();
+    // 无布局环境（happy-dom）rect 全 0：公式会把 scrollTop 漏进 inset，退化为 0
+    if (elRect.height === 0 && rowsRect.height === 0) return 0;
+    return rowsRect.top - elRect.top + el.scrollTop;
   }, [props.testHooks]);
 
   // 当前挂载区间：滚动跨出行区间或视口尺寸变化时才重渲染（流式期间每帧
@@ -237,14 +265,14 @@ export function List<T>(props: ListProps<T>) {
     };
     return {
       scrollTo: (options) => jump(options.y ?? 0, options.animated),
-      scrollToOffset: (options) => jump(options.offset, options.animated),
+      scrollToOffset: (options) => jump(contentInsetOf() + options.offset, options.animated),
       scrollToIndex: (options) => {
         const top = offsets[options.index];
         if (top === undefined) return;
         const height = offsets[options.index + 1] - offsets[options.index];
         const view = viewportOf();
         const position = options.viewPosition ?? 0;
-        jump(Math.max(0, top - position * Math.max(0, view - height) - (options.viewOffset ?? 0)), options.animated);
+        jump(Math.max(0, contentInsetOf() + top - position * Math.max(0, view - height) - (options.viewOffset ?? 0)), options.animated);
       },
       scrollToEnd: (options) => {
         const el = scrollRef.current;
@@ -255,14 +283,22 @@ export function List<T>(props: ListProps<T>) {
       measureScrollPosition: () => {
         const el = scrollRef.current;
         if (!el || count === 0) return null;
-        const top = el.scrollTop;
+        const top = el.scrollTop - contentInsetOf();
         let index = 0;
         while (index < count - 1 && offsets[index + 1] <= top) index += 1;
         return { index, offset: top - offsets[index] };
       },
+      measureLayout: () => {
+        if (!scrollRef.current) return null;
+        return { inset: contentInsetOf(), offsets, viewport: viewportOf() };
+      },
+      rowElement: (index) => {
+        const key = keyOf(index);
+        return rowsRef.current?.querySelector<HTMLElement>(`[data-list-key="${CSS.escape(key)}"]`) ?? null;
+      },
     };
     // offsets 变了，滚动目标也变；api 每次重算
-  }, [offsets, count, viewportOf]);
+  }, [offsets, count, viewportOf, contentInsetOf, keyOf]);
 
   useLayoutEffect(() => {
     if (typeof props.ref === "function") props.ref(api);
@@ -332,7 +368,7 @@ export function List<T>(props: ListProps<T>) {
           <>
             {props.header ? <Slot>{props.header}</Slot> : null}
             {count > 0 ? (
-              <div style={{ position: "relative", height: totalHeight, flexShrink: 0 }}>
+              <div ref={rowsRef} style={{ position: "relative", height: totalHeight, flexShrink: 0 }}>
                 {visible.map((index) => {
                   const item = each[index];
                   const key = keyOf(index);

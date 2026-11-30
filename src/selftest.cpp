@@ -2855,6 +2855,122 @@ int run(QQmlApplicationEngine *engine)
                                    << "snapshot =" << snapshotRestored << "survived =" << titleSurvived
                                    << "handleTitle =" << call(selfTest, "sheetTitle", sId, {}, 1).toString();
             check(titleOk, "SCRIPTED：会话标题 first_input/generated 依次收敛上页签，/rename 的 custom 永远赢，隐藏切回快照恢复标题");
+            // SC18. 用户消息导航 rail：bulk 长转录一条提问一个刻度（左缘
+            // 12/宽 24），滚回顶 active 落第一刻度，真实 hover 出两段预览
+            // 气泡，真实点击刻度 align-start 跳转且 scroll-spy 加深，focus
+            // 也开气泡，窄容器整体隐藏。几何与交互全走真实鼠标/布局。
+            const QSize railOldSize = window->size();
+            window->resize(1400, 900);
+            pump(120);
+            const bool railShown = waitUntil([&] {
+                return pageEval(QStringLiteral(
+                    "(() => { const el = document.querySelector('[data-testid=message-rail]');"
+                    " return el && getComputedStyle(el).visibility === 'visible' ? 'true' : 'false'; })()"))
+                    == QLatin1String("true");
+            }, 5000);
+            const QString railMetrics = pageEval(QStringLiteral(
+                "(() => { const el = document.querySelector('[data-testid=message-rail]');"
+                " const host = el && el.parentElement;"
+                " if (!el || !host) return 'missing';"
+                " const r = el.getBoundingClientRect(); const h = host.getBoundingClientRect();"
+                " return JSON.stringify({ left: r.left - h.left, width: r.width, setsize: Number(el.getAttribute('data-setsize')) }); })()"));
+            const QJsonObject railM = QJsonDocument::fromJson(railMetrics.toUtf8()).object();
+            // 刻度总数与剧本解耦：比对线上真实收到的 user message_end（到此刻
+            // 各 SC 发过的全部 prompt），不写死场景常量。按 timestamp 去重——
+            // 隐藏再切回会重放在途一轮的事件，同一条 message_end 会到两次
+            QSet<double> userTs;
+            for (const QJsonObject &o : papers())
+                if (o.value("type").toString() == QLatin1String("message_end")
+                    && o.value("message").toObject().value("role").toString() == QLatin1String("user"))
+                    userTs.insert(o.value("message").toObject().value("timestamp").toDouble());
+            const int userEnds = userTs.size();
+            const bool railGeometry = railM.value("left").toDouble() >= 11.5 && railM.value("left").toDouble() <= 12.5
+                && railM.value("width").toDouble() == 24 && userEnds >= 2 && railM.value("setsize").toInt() == userEnds;
+            // 滚回顶：active 落第一刻度，rail 自滚到顶保证 tick-0 挂载
+            pageEval(QStringLiteral(
+                "(() => { const el = document.querySelector('[data-testid=session-transcript]');"
+                " if (el) el.scrollTop = 0; return 'ok'; })()"));
+            const bool activeFirst = waitUntil([&] {
+                return pageEval(QStringLiteral(
+                    "(() => { const t = document.querySelector('[data-testid=message-rail-tick-0]');"
+                    " return t && t.getAttribute('data-active') === 'true' ? 'true' : 'false'; })()"))
+                    == QLatin1String("true");
+            }, 5000);
+            // 真实 hover：移到 tick-0 中心，120ms 后气泡带首问预览
+            auto hoverTestID = [&](const QString &testID) {
+                const QString rect = pageEval(QStringLiteral(
+                    "(() => { const el = document.querySelector('[data-testid=%1]');"
+                    " if (!el) return ''; const r = el.getBoundingClientRect();"
+                    " return JSON.stringify({ x: r.x + r.width / 2, y: r.y + r.height / 2 }); })()")
+                    .arg(testID));
+                if (rect.isEmpty() || !sView)
+                    return;
+                const QJsonObject r = QJsonDocument::fromJson(rect.toUtf8()).object();
+                mouseMove(window, sView->mapToScene(QPointF(r.value("x").toDouble(), r.value("y").toDouble())));
+            };
+            hoverTestID(QStringLiteral("message-rail-tick-0"));
+            const bool hoverPopover = waitUntil([&] {
+                return pageEval(QStringLiteral(
+                    "(() => { const p = document.querySelector('[data-testid=message-rail-popover]');"
+                    " return p && p.textContent.includes('text:你好') ? 'true' : 'false'; })()"))
+                    == QLatin1String("true");
+            }, 3000);
+            // 移开收起气泡，再真实点击 tick-2：align-start 落顶 + spy 加深
+            mouseMove(window, sView ? sView->mapToScene(QPointF(700, 450)) : QPointF(700, 450));
+            pump(150);
+            const bool clickedTick = clickTestID(QStringLiteral("message-rail-tick-2"));
+            const bool jumpAligned = waitUntil([&] {
+                return pageEval(QStringLiteral(
+                    "(() => { const sc = document.querySelector('[data-testid=session-transcript]');"
+                    " if (!sc) return 'false'; const sr = sc.getBoundingClientRect();"
+                    " const us = Array.from(sc.querySelectorAll('[data-testid=user-message]'));"
+                    " return us.some((u) => Math.abs(u.getBoundingClientRect().top - sr.top) <= 2) ? 'true' : 'false'; })()"))
+                    == QLatin1String("true");
+            }, 5000);
+            const bool activeFollows = waitUntil([&] {
+                return pageEval(QStringLiteral(
+                    "(() => { const t = document.querySelector('[data-testid=message-rail-tick-2]');"
+                    " return t && t.getAttribute('data-active') === 'true' ? 'true' : 'false'; })()"))
+                    == QLatin1String("true");
+            }, 5000);
+            // 键盘可达：focus 当前 active 刻度也开气泡。真实点击已把焦点落在
+            // 它上面，再 focus 是 no-op 不发事件——先 blur 再 focus 走完整路径
+            pageEval(QStringLiteral(
+                "(() => { const t = document.querySelector('[data-testid=message-rail-tick-2]');"
+                " if (t) { t.blur(); t.focus(); } return 'ok'; })()"));
+            const bool focusPopover = waitUntil([&] {
+                return pageEval(QStringLiteral(
+                    "!!document.querySelector('[data-testid=message-rail-popover]') ? 'true' : 'false'"))
+                    == QLatin1String("true");
+            }, 5000);
+            // 窄容器门：760 宽 sheet 必 <864 → 隐藏；恢复再现
+            window->resize(760, 800);
+            pump(120);
+            const bool narrowHidden = waitUntil([&] {
+                return pageEval(QStringLiteral(
+                    "(() => { const el = document.querySelector('[data-testid=message-rail]');"
+                    " return el && getComputedStyle(el).visibility === 'hidden' ? 'true' : 'false'; })()"))
+                    == QLatin1String("true");
+            }, 3000);
+            window->resize(1400, 900);
+            pump(120);
+            const bool wideBack = waitUntil([&] {
+                return pageEval(QStringLiteral(
+                    "(() => { const el = document.querySelector('[data-testid=message-rail]');"
+                    " return el && getComputedStyle(el).visibility === 'visible' ? 'true' : 'false'; })()"))
+                    == QLatin1String("true");
+            }, 3000);
+            window->resize(railOldSize);
+            const bool railOk = railShown && railGeometry && activeFirst && hoverPopover
+                && clickedTick && jumpAligned && activeFollows && focusPopover && narrowHidden && wideBack;
+            if (!railOk)
+                qDebug().noquote() << "    [SC18 诊断] shown =" << railShown << "geometry =" << railMetrics << "userEnds =" << userEnds
+                                   << "activeFirst =" << activeFirst << "hover =" << hoverPopover
+                                   << "tickClick =" << clickedTick << "aligned =" << jumpAligned
+                                   << "activeFollows =" << activeFollows << "focus =" << focusPopover
+                                   << "narrow =" << narrowHidden << "wideBack =" << wideBack
+                                   << "rect =" << lastRect << "hit =" << lastHit;
+            check(railOk, "SCRIPTED：导航 rail 一条提问一个刻度（左 12/宽 24），hover/focus 出预览气泡，点击 align-start 跳转且 spy 加深，窄容器隐藏");
 
             // SC16c. 运行中发送三态（打断/引导/排队）：长剧本在跑时，真实键入
             // 草稿并按 Enter（排队，纯客户端暂存）/ ⌘Enter（引导，steer RPC）/

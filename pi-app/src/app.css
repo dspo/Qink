@@ -1,3 +1,4 @@
 @import "tailwindcss";
 @import "./ui/theme.css";
 @import "./markdown/markdown.css";
+@import "./session/message-rail.css";

@@ -190,6 +190,40 @@ agent_start → turn_start
 `castSheetId` 新铸，侧栏搜索只过滤容器名——重开入口随上表的会话搜索通道（`/resume`）
 落地。这是外壳通道上第一个「关自己」的动作。
 
+### 5.4 用户消息导航 rail
+
+转录区左缘的刻度尺（`session/message-rail.tsx`）：一条 user 行一个刻度，hover/focus
+出预览气泡，点击跳过去，scroll-spy 加深离视口顶最近的提问。行为规格对照  的
+ConversationTurnNavigator（clean-room：参数对齐、实现走本仓库原语与令牌）：
+
+- **几何与门。** 左 12、宽 24；刻度槽 10px，序列复用虚拟化 `List`（长转录 rail 自己
+  也窗口化），垂直居中、上下共留 96。少于 2 条提问或容器宽 <864 隐藏（150ms 淡出）；
+  启用时转录内容左内边距 24→36，文字不滑到刻度下。
+- **刻度态。** 交互（hover/focus）中心起山形梯度：scaleX 2.6/1.7/1.25/1（渲染夹 2）、
+  不透明度 1/0.86/0.72/0.58，origin-left 向右长；无交互时 scroll-active 刻度加深
+  （foreground @0.9、不拉长）；running 刻度不透明度下限 0.72。淡墨是 foreground 的
+  alpha 混合（浅 40% / 深 30%，`message-rail.css` 随主题切换）。
+- **气泡。** 开 120ms / 关 80ms 宽限，rail 右 8、宽 320，align-start 纵向夹进转录容器；
+  纯文本两段：用户的话 2 行 + 本轮助手回复 3 行（空给兜底文案）；预览 220 字、两段、
+  空白折单空格。可移入气泡（宽限内不关）；rail 自己滚动时收起。交互位分 hover/focus
+  两源、各清各的：rail 自滚后静止指针可能落在别的刻度上，mountain 过渡改变 hit-test
+  发的 pointerleave 只清 hover 源——否则鼠标边界事件会把键盘 focus 刚开的气泡清掉。
+  **pointer 触发的 focus 不算 focus 源**（pointerdown 标记、focus 消费；Chromium 点
+  button 必落焦点，记进去会让点过一次后山形钉死、气泡关不掉）；键盘 Tab 无
+  pointerdown 前置，照旧。离开时待开定时器归位剩余源。tick 的 idle 底色走 class
+  （内联 background 会压过 :focus-visible 的底色高亮）。纯图片消息气泡给「N 张图片」。
+- **跳转与 spy。** 点击 align-start（smooth，reduceMotion 即 instant）；窗口外的行先
+  instant 落估高、等挂载（≤12 帧）再精确落顶。spy 每次滚动事件现读布局：视口内挑起点
+  离顶最近的 user 行，无重叠取顶之上最后一条（`resolveActiveUserIndex` 纯函数）。
+  刻度是原生 button：aria-label/current（posinset/setsize 对裸 button 不合法，不写），
+  focus 开同款气泡。
+- **List 的增补。** 偏移表是行区相对的，header+上内边距占一段滚动前缀（inset）：
+  `scrollToOffset`/`scrollToIndex`/`measureScrollPosition` 同口径计入它（rail 是第一个
+  消费方，跳转要精确落顶；三者自洽，读出的位置写回去不动），调用时现量 rect 差、
+  无布局环境退化 0；`measureLayout`/`rowElement` 是 spy 与跳转的读面。spy 的布局读
+  在滚动驱动的 effect 里（render 期读 rect 是强同步布局）。测试经
+  `testHooks.contentInset` 注入。
+
 ## 6. Markdown
 
 `Markdown` 组件（`markdown/index.tsx`）的属性面对齐 nsh 的 `TextView`：`markdown`、`options.streaming`、`selectable`、按部件的 `classes` 与 `styles`、`streamingCaret`、链接只上报（`onLinkPress`）。
@@ -249,6 +283,12 @@ agent_start → turn_start
 `STEER_SELFTEST_SCRIPTED_HARNESS=1`（已入 `make selftest-all`）：脚本化后端驱动真实页面，桥层断言事件序列（条目紧跟各自 `message_end`）、中止、审批门阻塞与放行、隐藏再切回的重放；DOM 层断言 composer 打字 + 真实鼠标发送、工具卡展开、剪贴板写入、错误行、全程 JS 控制台无错误。合成鼠标走标准 item 交付；打字经原生 value setter + input 事件（React 受控输入认这个）。
 
 虚拟化列表的两个实测坑：窗口外的行不挂载，滚到目标要逐屏搜索再收敛；行高测量沉降期的瞬态重叠会让真实点击落到邻行——SC 组以工具卡折叠柄断言真实命中，复制按钮用 DOM click 触发（权限与写入仍走真实路径）。List 的偏移表必须在测量后重算（memo 依赖带 version），否则高于估算的行永久重叠。
+
+SC18 导航 rail（§5.4）：刻度几何（左 12/宽 24）、刻度总数与线上 user `message_end`
+按 timestamp 去重后的计数比对（与剧本常量解耦；隐藏切回重放会让同一条事件到两次）、
+滚回顶 active 落首刻度、真实 hover 与 focus 出预览气泡、真实点击刻度 align-start 落顶
+且 spy 加深、窄容器隐藏再恢复。
+focus 用例先 blur 再 focus——真实点击已落焦点，重复 focus 是 no-op 不发事件。
 
 ## 10. 未验证
 

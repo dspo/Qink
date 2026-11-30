@@ -20,6 +20,7 @@ const OWNED_SESSION_FILES = [
   "approvals.tsx",
   "history-loading.tsx",
   "copy-button.tsx",
+  "message-rail.tsx",
 ];
 
 /** 去空白后的样式表文本：断言规则形状，不受排版影响 */

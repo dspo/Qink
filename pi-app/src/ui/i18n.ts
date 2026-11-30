@@ -190,6 +190,13 @@ export const K = {
     bootWarnings: "app.session.bootWarnings",
     bootErrors: "app.session.bootErrors",
     bootUntrusted: "app.session.bootUntrusted",
+    /** 用户消息导航 rail（本仓库补的键）：rail 名、跳转标签、预览兜底文案 */
+    navLabel: "app.session.navLabel",
+    navJump: "app.session.navJump",
+    navUserFallback: "app.session.navUserFallback",
+    navNoAssistant: "app.session.navNoAssistant",
+    navRunning: "app.session.navRunning",
+    navImages: "app.session.navImages",
   },
   banner: {
     context: "app.banner.context",

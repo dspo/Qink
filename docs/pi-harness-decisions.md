@@ -48,6 +48,8 @@
 | Q40 | composer 粘贴图片并发送 | 纳入首版。这是新增能力而非移植： 明确拒绝图片块（`promptCapabilities.image=false`）。发送走 Pi 原生 `prompt`/`steer`/`follow_up` 的 `images` 字段（本线 runtime 已透传）；前端粘贴捕获、客户端降采样、附件 chips、转录图片渲染为新写 | User 提出。SDK `processImage` 按模型 `inputLimits.images.resize` 归一化（photon wasm 已随包）；图片 base64 落会话文件，重放经 `get_entries` 原生回读；模型 `input` 能力可做附件门控 |
 | Q41 | 会话装载的加载播报 | 控制面新增装载进度通知（`op:"progress"`，先于 open 应答）；宿主经桥的 `bootState` 属性转发。**每个会话独立装载**：每次 attach 一律发 models + resources 两阶段，加载屏画播报清单（启动/模型目录/上下文/技能/扩展，带名单与耗时），会话横幅显示已装载清单（上下文/技能/警告/扩展名单默认展开，对齐 Pi TUI 启动横幅）——用户视角里每个对话都装载自己的资源，后端复用不泄漏到协议与 UI（无 new/resume 之分）。bootState 现值保留到下一次 attach 覆盖（warm 进程里 attach 早于页面连接，清空会让横幅永远空白）。模型目录预取从 composer 挂载提前到绑定。协议版本 1→2。**修订一（User 纠正初版）**：播报不挂在会话装载上——初版进入历史对话也播「Loading Skills…」被否。**修订二（User 对齐 Pi TUI）**：接受「Pi 的 resume 本来就重装载资源」后，resume 也显示已装载清单。**修订三（User：每会话独立装载）**：撤销 new/resume 区分（kind 字段移除）——从用户视角每个对话都是独立的、没有复用的资源，后端多路复用用户不关心 | User 拍板 + 三次演进。SDK 的 attach 是纯 await 链没有进度事件，插桩点在 harness 的 await 边界；启动语义归控制面（Pi 信纸保持纯净）。被否：`_zu/*` 事件行（破信纸纯净）、复用 setStatus/setWidget（语义错位）、resume 差异化呈现（User 最终定案：无复用）。[线协议](pi-harness-protocol.md) §4.2、[前端](pi-harness-frontend.md) §4.5 |
 
+| Q42 | 用户消息导航 rail 参考  ConversationTurnNavigator | Clean-room 参数对齐：独立 agent 只提取行为规格（左 12/宽 24、10px 槽、山形 2.6/1.7/1.25/1 渲染夹 2、120/80ms 气泡宽限、320 宽两段预览 220 字两段、864px 宽度门、align-start 跳转、scroll-spy 取离视口顶最近提问），实现按本仓库原语/令牌/虚拟化 List 从头写，不搬参考源码；hover/focus 两源分离、List contentInset 口径是本线自增 | User 指示参考  设计实现（截图 + 仓库）。照 Q34 先例（mermaid 参考  strict）记参数对齐依据；规格提取与实现分离符合技术红线 Clean Room 条款。评审补记：pointer 触发的 focus 不算 focus 源（否则点过一次山形钉死、气泡关不掉）；tick 底色走 class 保 :focus-visible 高亮生效。[前端](pi-harness-frontend.md) §5.4 |
+
 ## 2. 被否掉的路径
 
 ### 2.1 CopilotKit

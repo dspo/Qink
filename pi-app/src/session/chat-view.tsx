@@ -26,7 +26,7 @@ import { Glyph } from "../ui/glyphs";
 import { SHEET_FONT } from "../ui/fonts";
 import { K, t } from "../ui/i18n";
 import { token } from "../ui/tokens";
-import { List, type ListRef, isFollowingBottom } from "../ui/list";
+import { List, type ListRef, type ListScrollEvent, isFollowingBottom } from "../ui/list";
 import { retrySession, viewFor } from "../store/sessions";
 import { transcriptRows, type Entry } from "../store/transcript";
 import { EntryRow, Caret } from "./entry-row";
@@ -36,6 +36,7 @@ import { AskCard } from "./ask-card";
 import { QueueDock } from "./queue-dock";
 import { PlanBanner } from "./plan-banner";
 import { PlanPanel } from "./plan-panel";
+import { MessageRail } from "./message-rail";
 import { SessionBanner } from "./session-banner";
 import { HistoryLoading } from "./history-loading";
 import { imageFilesFromDrop } from "./attachments";
@@ -110,6 +111,9 @@ export function Conversation(props: { id: string }) {
   let list: ListRef | null = null;
   // 视口是否贴底：贴着，新内容就跟着走。上滑——滚轮或拖拽——立即解除；回到底部恢复跟随
   const following = useSignal(true);
+  // 导航 rail：滚动事件喂它的 scroll-spy；启用位回来时内容左内边距让出 12px
+  const railScroll = useSignal<ListScrollEvent | null>(null);
+  const railOn = useSignal(false);
   // 文件 drop 的唯一入口是对话 pane 的根：转录区、空态、composer 同一 drop
   // surface。附件状态仍住 composer，经它的命令式入口交进去
   const paneRef = useRef<HTMLDivElement | null>(null);
@@ -206,6 +210,15 @@ export function Conversation(props: { id: string }) {
         {/* 计划面板是非模态覆盖层（inspector 形态）：挂在转录容器里，纵向被
             它约束——底部不压 composer 上方的停靠栈；开着不影响对话交互 */}
         <PlanPanel sessionId={props.id} />
+        <MessageRail
+          entries={entries}
+          streaming={streaming}
+          list={() => list}
+          scroll={() => railScroll.value}
+          onEnabled={(on) => {
+            railOn.value = on;
+          }}
+        />
         <List
           testID="session-transcript"
           ref={(node) => {
@@ -215,13 +228,14 @@ export function Conversation(props: { id: string }) {
           keyExtractor={(entry: Entry) => entry.id}
           estimatedItemSize={72}
           style={{ flex: 1 }}
-          contentStyle={{ paddingHorizontal: 24, paddingVertical: 20, gap: 10 }}
+          contentStyle={{ paddingHorizontal: 24, paddingLeft: railOn.value ? 36 : 24, paddingVertical: 20, gap: 10 }}
           header={<SessionBanner sessionId={props.id} />}
           footer={footer}
           onScroll={(event) => {
             // 任何滚动——滚轮、触控板或拖拽——都更新跟随位。旧的 dragging 门
             // 无视滚轮，流式一轮会把视图硬拉到底，用户想往上看都看不成了。
             following.value = isFollowingBottom(event.offset.y, event.size.height, event.contentSize.height);
+            railScroll.value = event;
           }}
         >
           {(entry, index) => (

@@ -132,6 +132,109 @@ describe("List 组件（注入视口与测量）", () => {
   });
 });
 
+describe("内容前缀 inset：scrollToIndex / measureScrollPosition / measureLayout", () => {
+  const ITEMS = Array.from({ length: 40 }, (_, i) => ({ id: `row-${i}` }));
+  const HOOKS = { viewportHeight: 200, contentInset: 60 };
+
+  test("scrollToIndex 落在 inset + 行起点（align-start 精确落顶）", () => {
+    let api: import("./list").ListRef | null = null;
+    const view = render(
+      <List
+        each={ITEMS}
+        keyExtractor={(item) => item.id}
+        estimatedItemSize={72}
+        testHooks={HOOKS}
+        ref={(node) => {
+          api = node;
+        }}
+      >
+        {(item) => <div data-testid={item().id} />}
+      </List>,
+    );
+    const scroller = view.container.firstElementChild as HTMLElement;
+    expect(scroller.style.overflowY).toBe("auto");
+    act(() => api!.scrollToIndex({ index: 5 }));
+    // inset 60 + 5 × 72 = 420；旧语义会落在 360（差一个 header+padding）
+    expect(scroller.scrollTop).toBe(420);
+    // viewPosition 1：行底对齐视口底 → 60 + 360 - (200 - 72) = 292
+    act(() => api!.scrollToIndex({ index: 5, viewPosition: 1 }));
+    expect(scroller.scrollTop).toBe(292);
+  });
+
+  test("scrollToOffset 行区相对：内部补 inset，与 measureScrollPosition 自洽", () => {
+    let api: import("./list").ListRef | null = null;
+    const view = render(
+      <List
+        each={ITEMS}
+        keyExtractor={(item) => item.id}
+        estimatedItemSize={72}
+        testHooks={HOOKS}
+        ref={(node) => {
+          api = node;
+        }}
+      >
+        {(item) => <div data-testid={item().id} />}
+      </List>,
+    );
+    const scroller = view.container.firstElementChild as HTMLElement;
+    act(() => api!.scrollToOffset({ offset: 100 }));
+    expect(scroller.scrollTop).toBe(160);
+    // 往返自洽：读出的行区位置写回去不动
+    const pos = api!.measureScrollPosition()!;
+    const back = api!.measureLayout()!.offsets[pos.index] + pos.offset;
+    act(() => api!.scrollToOffset({ offset: back }));
+    expect(scroller.scrollTop).toBe(160);
+  });
+
+  test("measureScrollPosition 扣掉 inset：视口顶在行区内才算行偏移", () => {
+    let api: import("./list").ListRef | null = null;
+    const view = render(
+      <List
+        each={ITEMS}
+        keyExtractor={(item) => item.id}
+        estimatedItemSize={72}
+        testHooks={HOOKS}
+        ref={(node) => {
+          api = node;
+        }}
+      >
+        {(item) => <div data-testid={item().id} />}
+      </List>,
+    );
+    const scroller = view.container.firstElementChild as HTMLElement;
+    // scrollTop 60 + 2×72 + 10：视口顶落在第 2 行内 10px
+    scroller.scrollTop = 214;
+    expect(api!.measureScrollPosition()).toEqual({ index: 2, offset: 10 });
+    // 视口顶还在 header/padding 里：第 0 行、负偏移（调用方自己夹）
+    scroller.scrollTop = 30;
+    expect(api!.measureScrollPosition()).toEqual({ index: 0, offset: -30 });
+  });
+
+  test("measureLayout 带 inset 与偏移表；rowElement 只认挂载行", () => {
+    let api: import("./list").ListRef | null = null;
+    const view = render(
+      <List
+        each={ITEMS}
+        keyExtractor={(item) => item.id}
+        estimatedItemSize={72}
+        testHooks={HOOKS}
+        ref={(node) => {
+          api = node;
+        }}
+      >
+        {(item) => <div data-testid={item().id} />}
+      </List>,
+    );
+    const layout = api!.measureLayout()!;
+    expect(layout.inset).toBe(60);
+    expect(layout.offsets[3]).toBe(216);
+    // 视口 200 + overscan 8：row-0 挂载、row-39 在窗口外
+    expect(api!.rowElement(0)).not.toBeNull();
+    expect(api!.rowElement(0)!.dataset.listKey).toBe("row-0");
+    expect(api!.rowElement(39)).toBeNull();
+  });
+});
+
 describe("ResizeObserver：卸载行解除观察、行高实测记账（含 0）", () => {
   /** happy-dom 没有 ResizeObserver：注入一个可手动触发的桩 */
   class FakeResizeObserver {

@@ -1,0 +1,20 @@
+/*
+ * 用户消息导航 rail 的组件级样式（markdown.css 同形态：app.css 引入）。
+ * 刻度淡墨是 foreground 的 alpha 混合，浅 40% / 深 30%（行为规格同口径），
+ * 随 [data-theme] 切换；focus/active 的浓墨由组件内联 var(--foreground) 盖。
+ * 键盘聚焦不画描边（全局纪律）：底色高亮替代，[role=button] 那条管不到
+ * 原生 button，这里补同款。
+ */
+.rail-tick-line {
+  background: color-mix(in srgb, var(--foreground) 40%, transparent);
+}
+[data-theme="dark"] .rail-tick-line {
+  background: color-mix(in srgb, var(--foreground) 30%, transparent);
+}
+/* idle 底色走 class：内联 background 会压过下面 :focus-visible 的底色高亮 */
+.rail-tick {
+  background: transparent;
+}
+.rail-tick:focus-visible {
+  background-color: var(--hover);
+}
