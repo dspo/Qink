@@ -12,7 +12,7 @@
     "build:pi-harness": "cd pi-harness && bun run build",
     "build:pi-app": "cd pi-app && bun run build",
     "smoke:dist": "cd pi-harness && bun run smoke:dist",
-    "test": "bun test ./pi-harness ./contracts ./script && bun run test:pi-app",
+    "test": "bun test \"$PWD/pi-harness\" \"$PWD/contracts\" \"$PWD/script\" && bun run test:pi-app",
     "test:pi-app": "cd pi-app && bun test",
     "typecheck": "cd contracts && bun run typecheck && cd ../pi-harness && bun run typecheck && cd ../pi-app && bun run typecheck",
     "dev:pi-app": "cd pi-app && bun run dev:all"

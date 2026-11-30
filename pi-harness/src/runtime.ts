@@ -591,7 +591,8 @@ export class PiSessionRuntime implements SessionRuntime {
       const titleEnabled = composed.factories.some(
         (factory) => (factory as { name?: string }).name === "zu:title",
       );
-      const modelRuntime = created.session.modelRuntime;
+      // 会话自己的模型运行时（boot progress 的 models 阶段另有共享同名变量）
+      const titleModelRuntime = created.session.modelRuntime;
       const title = titleEnabled
         ? new SessionTitleSurface({
             entries: manager.getEntries(),
@@ -600,14 +601,14 @@ export class PiSessionRuntime implements SessionRuntime {
               else manager.appendCustomEntry(customType, data);
             },
             mirrorName: (name) => created.session.setSessionName(name),
-            ...(modelRuntime
+            ...(titleModelRuntime
               ? {
-                  complete: (context: Parameters<typeof modelRuntime.completeSimple>[1], options?: { signal?: AbortSignal }) => {
+                  complete: (context: Parameters<typeof titleModelRuntime.completeSimple>[1], options?: { signal?: AbortSignal }) => {
                     const model = created.session.model;
                     // 无模型（未配置/切换中）：空应答 → 解析回 null，保留 first_input
                     if (!model) return Promise.resolve({ content: [] });
                     // 标题是装饰性小请求：限输出上限、思考压到最低档，压成本
-                    return modelRuntime.completeSimple(model, context, { ...options, maxTokens: 256, reasoning: "minimal" });
+                    return titleModelRuntime.completeSimple(model, context, { ...options, maxTokens: 256, reasoning: "minimal" });
                   },
                 }
               : {}),
