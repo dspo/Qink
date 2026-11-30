@@ -7,7 +7,10 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 # Widgets：Qt.labs.platform（托盘）在无原生托盘实现的平台走 Widgets 回退，
 # Qt 文档要求使用该模块的应用链接 QtWidgets 并以 QApplication 起步
-find_package(Qt6 6.8 REQUIRED COMPONENTS Quick QuickControls2 WebEngineQuick WebChannel Widgets)
+# ShaderTools：集成终端渲染管线的 .qsb（qt_add_shaders，PR4）
+# GuiPrivate：集成终端渲染核心要 GuiPrivate（QRhi，§6.3）——private target
+# 是独立组件包，必须显式 find
+find_package(Qt6 6.8 REQUIRED COMPONENTS Quick QuickControls2 WebEngineQuick WebChannel Widgets ShaderTools Gui GuiPrivate)
 
 qt_standard_project_setup(REQUIRES 6.8)
 
@@ -73,6 +76,17 @@ qt_add_qml_module(Steer
         # 依赖 ghostty-vt::ghostty-vt（Steer 顶层已链接）；渲染/sheet 在后续 PR
         src/backend/terminal/TerminalSession.h
         src/backend/terminal/TerminalSession.cpp
+        # 集成终端渲染核心（PR4a）：GlyphAtlas（QTextLayout/HarfBuzz shaping +
+        # QImage 光栅化 + atlas 缓存，GUI 线程）+ TerminalRenderer（QQuickRhiItem
+        # 渲染器，GPU 实例化两趟 draw；QRhi 半私有，链接 Qt6::GuiPrivate，
+        # 隔离在 terminal 子目录，§6.3）+ TerminalItem（QQuickRhiItem 入口 item，
+        # 键盘 sendKey；IME 接口预留 PR4b）
+        src/backend/terminal/GlyphAtlas.h
+        src/backend/terminal/GlyphAtlas.cpp
+        src/backend/terminal/TerminalRenderer.h
+        src/backend/terminal/TerminalRenderer.cpp
+        src/backend/terminal/TerminalItem.h
+        src/backend/terminal/TerminalItem.cpp
     QML_FILES
         Steer/Main.qml
         Steer/Theme.qml
@@ -107,6 +121,20 @@ qt_add_qml_module(Steer
         Steer/PlaceholderSheet.qml
         Steer/RestoreGateSheet.qml
         Steer/SelfTest.qml
+)
+
+# 集成终端渲染 shader（PR4a）：Vulkan 风格 GLSL 440 经 qsb 产 .qsb，跨后端
+# 一套（§6.1）。BASE 使资源名与源文件名解绑：运行时按
+# :/terminal-render/<name>.qsb 加载（TerminalRenderer::loadShader 同一约定）
+qt_add_shaders(Steer "terminal-render-shaders"
+    PREFIX
+        "/terminal-render"
+    BASE
+        src/backend/terminal/shaders
+    FILES
+        src/backend/terminal/shaders/terminal.vert
+        src/backend/terminal/shaders/terminal_bg.frag
+        src/backend/terminal/shaders/terminal_glyph.frag
 )
 
 # ---- pi-app 前端接线：前端产物是原生应用的构建输入 ----
@@ -246,6 +274,9 @@ target_link_libraries(Steer PRIVATE
     Qt6::WebChannel
     # QDesktopServices（ShellBridge 的外壳动作）
     Qt6::Gui
+    # 集成终端渲染核心（PR4a）：QRhi 家族是「有限兼容保证」API（§6.3），
+    # GuiPrivate 仅供 terminal 子目录的 TerminalRenderer 使用
+    Qt6::GuiPrivate
     # Qt.labs.platform 托盘的 Widgets 回退
     Qt6::Widgets
     # 集成终端 VT 仿真（vendored 预编译静态库，PR1 仅接线；
@@ -301,6 +332,51 @@ target_link_libraries(session_test PRIVATE
     ghostty-vt::ghostty-vt
 )
 set_target_properties(session_test PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+)
+
+# ---- render_test：渲染核心 headless 像素回归（PR4a）----
+# 纯离屏，绝不打开桌面窗口（QT_QPA_PLATFORM 未设时测试进程内强制 offscreen）。
+# 双验证路径：
+#   A（主验）：自建 QRhi + 离屏 render target，直接调 TerminalRenderer 的解耦
+#     draw 核心（与 QQuickRhiItem 框架路径同一份代码），beginOffscreenFrame
+#     保证帧末读回就绪 → QRhiReadbackResult 像素断言；
+#   B（窗口链）：QQuickWindow 直挂 TerminalItem，grabWindow() 读回同一组断言。
+# 后端默认 macOS Metal / 其余 OpenGL，STEER_RENDER_TEST_BACKEND 可覆盖。
+# 验证命令：cmake --build build && ./build/render_test（逐条 PASS/FAIL，退出码
+# 非 0 即失败）
+qt_add_executable(render_test
+    src/backend/terminal/render_test.cpp
+    src/backend/terminal/GlyphAtlas.cpp
+    src/backend/terminal/TerminalRenderer.cpp
+    src/backend/terminal/TerminalItem.cpp
+    src/backend/terminal/TerminalSession.cpp
+    src/backend/terminal/Pty.cpp
+    src/backend/terminal/PtyPosix.cpp
+    src/backend/terminal/PtyConPty.cpp
+)
+qt_add_shaders(render_test "terminal-render-shaders"
+    PREFIX
+        "/terminal-render"
+    BASE
+        src/backend/terminal/shaders
+    FILES
+        src/backend/terminal/shaders/terminal.vert
+        src/backend/terminal/shaders/terminal_bg.frag
+        src/backend/terminal/shaders/terminal_glyph.frag
+)
+target_link_libraries(render_test PRIVATE
+    # QQuickRhiItem/QQuickWindow（渲染器基类 + 窗口链验证路径）
+    Qt6::Quick
+    # QRhi（有限兼容保证 API，§6.3——与 Steer 同款约束，仅测试进程内使用）
+    Qt6::GuiPrivate
+    Qt6::Gui
+    # QML_ELEMENT 注解需要 QtQml 头（同 pty_test/session_test）
+    Qt6::Qml
+    # vt 仿真（TerminalSession 的接线对象）
+    ghostty-vt::ghostty-vt
+)
+set_target_properties(render_test PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
 )
 
