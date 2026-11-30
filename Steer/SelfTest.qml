@@ -111,4 +111,18 @@ Item {
     function setupOneWeb() { ShellStore.createContainerWithPage("", "web") }
     function activeContainerId() { return ShellStore.activeContainerId }
     function openContainerById(cid) { ShellStore.openContainer(cid) }
+
+    // ---- 外壳通道用例（src/selftest.cpp 的 V 组）----
+
+    // 新开浏览器页走产品路径；返回新 sheet id（"" 表示没有活动容器）
+    function openBrowserWithUrl(url) { return ShellStore.openBrowserWithUrl(url) }
+
+    // 无活动容器路径的夹具：临时收走活动容器，调用后原样还原（不碰持久化）
+    function openBrowserWithoutContainer(url) {
+        var saved = ShellStore.activeContainerId
+        ShellStore.activeContainerId = ""
+        var id = ShellStore.openBrowserWithUrl(url)
+        ShellStore.activeContainerId = saved
+        return id
+    }
 }

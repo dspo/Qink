@@ -15,6 +15,9 @@ import QtWebEngine
 Item {
     id: root
 
+    // 自检按名字定位本 body（V/P 组读 WebChannel 登记探针）
+    objectName: "piSessionSheet"
+
     // SheetHost 注入
     required property string sheetId
     // 是否正被显示（投影 place === 0）：false 时卸载视图
@@ -177,6 +180,16 @@ Item {
     WebChannel {
         id: sessionChannel
         registeredObjects: [bridge, shellBridge]
+    }
+
+    // 自检探针：本页 WebChannel 登记的 WebChannel.id 列表（附件属性只在 QML
+    // 侧读取，C++ 不碰私有实现）
+    function registeredChannelIds() {
+        var ids = []
+        var objects = sessionChannel.registeredObjects
+        for (var i = 0; i < objects.length; i++)
+            ids.push(String(objects[i].WebChannel.id))
+        return JSON.stringify(ids)
     }
 
     // auto 恢复：body 常驻即 open（幂等），不等视图加载——容器装载时即便页签

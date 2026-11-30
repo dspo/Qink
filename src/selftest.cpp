@@ -986,6 +986,60 @@ int run(QQmlApplicationEngine *engine)
         }
     }
 
+    // ---- V. 外壳通道（Q37）：openBrowserWithUrl 复用现有的创建与持久化路径 ----
+    {
+        // V1/V2. 活动组：新 web sheet 入树、成为活动页签，描述符 params.url 落盘可回读
+        call(selfTest, "setupOneWeb");
+        const QString vCid = call(selfTest, "activeContainerId").toString();
+        const QString vRootNid = layout(selfTest)["nid"].toString();
+        const QString vUrl = QStringLiteral("https://example.com/shell-channel?a=1");
+        const QString vSheet = call(selfTest, "openBrowserWithUrl", vUrl, {}, 1).toString();
+        const QJsonObject vLayout = layout(selfTest);
+        const QJsonArray vSheets = vLayout["sheets"].toArray();
+        bool vInTree = false;
+        for (const QJsonValue &value : vSheets)
+            if (value.toString() == vSheet)
+                vInTree = true;
+        const QJsonObject vActive = QJsonDocument::fromJson(
+            call(selfTest, "activeMapJson").toString().toUtf8()).object();
+        const bool vActiveOk = vActive[vRootNid].toInt() == vSheets.size() - 1;
+        const QJsonObject vPersisted = QJsonDocument::fromJson(
+            call(selfTest, "persistedLayoutJson", vCid, {}, 1).toString().toUtf8()).object();
+        const QJsonObject vDescriptor = vPersisted["sheets"].toObject().value(vSheet).toObject();
+        const QString vPersistedUrl = vDescriptor["params"].toObject().value("url").toString();
+        check(!vSheet.isEmpty() && vInTree && vActiveOk,
+              "V1 外壳通道：新浏览器 sheet 入树并成为活动页签");
+        check(vDescriptor["kind"].toString() == QLatin1String("web") && vPersistedUrl == vUrl,
+              "V2 外壳通道：描述符 kind=web 且 params.url 落盘可回读");
+
+        // V3. 空画布（无活动组）：新 sheet 成为根，落盘同样是单页签根
+        call(selfTest, "setupOneWeb");
+        call(selfTest, "closeOnlySheet");
+        const QString vEmptyCid = call(selfTest, "activeContainerId").toString();
+        const bool vEmptyBefore = call(selfTest, "layoutJson").toString() == QLatin1String("null");
+        const QString vRootUrl = QStringLiteral("https://example.com/shell-root");
+        const QString vRootSheet = call(selfTest, "openBrowserWithUrl", vRootUrl, {}, 1).toString();
+        const QJsonObject vRoot = layout(selfTest);
+        const QJsonArray vRootSheets = vRoot["sheets"].toArray();
+        const QJsonObject vRootPersisted = QJsonDocument::fromJson(
+            call(selfTest, "persistedLayoutJson", vEmptyCid, {}, 1).toString().toUtf8()).object();
+        const QJsonArray vPersistedRoot = vRootPersisted["root"].toObject()["sheets"].toArray();
+        check(vEmptyBefore && vRoot["type"].toString() == QLatin1String("tabs")
+                  && vRootSheets.size() == 1 && vRootSheets.at(0).toString() == vRootSheet
+                  && vPersistedRoot.size() == 1 && vPersistedRoot.at(0).toString() == vRootSheet,
+              "V3 外壳通道：空画布上新 sheet 成为根并落盘");
+
+        // V4. 无活动容器：无操作（不铸 sheet、不动布局）
+        call(selfTest, "setupOneWeb");
+        const QString vBefore = call(selfTest, "layoutJson").toString();
+        const QString vNoContainer = call(selfTest, "openBrowserWithoutContainer",
+                                          QStringLiteral("https://example.com/none"), {}, 1)
+                                         .toString();
+        const QString vAfter = call(selfTest, "layoutJson").toString();
+        check(vNoContainer.isEmpty() && vBefore == vAfter,
+              "V4 外壳通道：无活动容器时 openBrowserWithUrl 无操作");
+    }
+
     // ---- P. Pi 会话桥：经真实管道（宿主 ↔ 测试桩）验证路由与控制面 ----
     // 可选的 T 组（退出路径）：STEER_SELFTEST_QUIT_OPEN=1 时，最后一组的末尾不关
     // 会话页，带着它走正常退出，见 quitWithSheetOpen()。同设真实后端时留给 R 组
@@ -1151,6 +1205,35 @@ int run(QQmlApplicationEngine *engine)
             openIds << v.toString();
         check(frameReady && bridge != nullptr && openIds.contains(sheetId),
               "SheetHost 常驻层出现会话 sheet，桥已登记路由表");
+
+        // 外壳通道：同一个 WebChannel 里除 piSession 外还要登记 shell（Q37）。
+        // 探针在 PiSessionSheet.qml 里读 registeredObjects 的 WebChannel.id
+        //（附件属性只在 QML 侧合法）；页面侧没有把 channel 实例暴露给脚本，
+        // 所以这里不做 channel.objects.shell 的页面断言——缺口见交付报告
+        QQuickItem *sheetBody = nullptr;
+        const bool shellChannelReady = waitUntil([&] {
+            std::function<void(QQuickItem *)> collect = [&](QQuickItem *item) {
+                if (item->objectName() == QLatin1String("piSessionSheet")
+                    && item->property("sheetId").toString() == sheetId)
+                    sheetBody = item;
+                for (QQuickItem *child : item->childItems())
+                    collect(child);
+            };
+            collect(window->contentItem());
+            return sheetBody != nullptr;
+        });
+        QStringList channelIds;
+        if (shellChannelReady) {
+            const QJsonArray ids = QJsonDocument::fromJson(
+                call(sheetBody, "registeredChannelIds").toString().toUtf8()).array();
+            for (const QJsonValue &id : ids)
+                channelIds << id.toString();
+        }
+        qDebug().noquote() << "  [V] channelReady=" << shellChannelReady
+                           << "ids=" << channelIds;
+        check(shellChannelReady && channelIds.contains(QLatin1String("piSession"))
+                  && channelIds.contains(QLatin1String("shell")),
+              "外壳通道：WebChannel 同时登记 piSession 与 shell（WebChannel.id 探针）");
 
         // 入口：能新建页面的地方共三处——侧栏项目行的「+」、页签条的「+」、空容器页
         // ——每一处都要有「对话」。页签条的「+」要已有页签才显示，只靠它等于没有
