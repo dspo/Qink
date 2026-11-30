@@ -81,13 +81,13 @@ function imageFile(index: number): File {
   return new File([new Uint8Array([index])], `shot${index}.png`, { type: "image/png" });
 }
 
-async function mount(input: string[] = ["text", "image"]) {
+async function mount(input: string[] = ["text", "image"], prepare: (file: Blob) => Promise<PreparedResult> = fakePrepare) {
   const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
   bindBridge(bridge);
   respond(bridge, "get_state", stateData(input));
   respond(bridge, "get_entries", { entries: [], leafId: null });
   await tick();
-  const page = render(<ChatComposer sessionId={SESSION} prepareImage={fakePrepare} />);
+  const page = render(<ChatComposer sessionId={SESSION} prepareImage={prepare} />);
   await act(async () => {
     await tick();
   });
@@ -186,6 +186,36 @@ describe("composer 图片粘贴", () => {
     });
     expect(page.queryByTestId("session-image-notice")!.textContent).toContain("读不出来");
     expect(page.queryByTestId("session-attachment-image:1")).not.toBeNull();
+  });
+
+  test("粘贴后立刻回车：发送排队等在途降采样落地，图片不丢", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const prepare = async (file: Blob) => {
+      await gate;
+      return fakePrepare(file);
+    };
+    const { bridge, page, input } = await mount(["text", "image"], prepare);
+    act(() => fireEvent.change(input, { target: { value: "图先到" } }));
+    paste(input, [imageFile(1)]);
+    // 在途：发送位禁用；立刻回车只记下这次发送，不发一条没有图的消息
+    expect(page.queryByTestId("session-send")!.getAttribute("aria-disabled")).toBe("true");
+    act(() => fireEvent.keyDown(input, { key: "Enter" }));
+    const promptsBefore = bridge.sent.map((line) => JSON.parse(line)).filter((message) => message.type === "prompt");
+    expect(promptsBefore.length).toBe(0);
+    // 降采样落地：排队的那一次自动发出，附件随行并清空
+    await act(async () => {
+      release();
+      await tick();
+      await tick();
+    });
+    const prompts = bridge.sent.map((line) => JSON.parse(line)).filter((message) => message.type === "prompt");
+    expect(prompts.length).toBe(1);
+    expect(prompts[0].message).toBe("图先到");
+    expect(prompts[0].images).toEqual([{ type: "image", data: "QUJD1", mimeType: "image/png" }]);
+    expect(page.queryByTestId("session-attachments")).toBeNull();
   });
 
   test("运行中发送走 follow_up 也带附件", async () => {

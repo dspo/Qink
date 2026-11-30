@@ -432,6 +432,13 @@ export function ChatComposer(props: {
   const noticeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   /** 拖拽悬停在 composer 上：给一条「松开以添加图片」的提示 */
   const dropActive = useSignal(false);
+  /**
+   * 降采样在途张数。非 0 时发送位禁用；此时按下的发送记进 pendingSubmit，
+   * 等在途的图全部落地后自动发出——图与人按下的那一下都不悄悄丢。
+   */
+  const intakeBusy = useSignal(0);
+  const pendingSubmit = useRef(false);
+  const submitRef = useRef<() => void>(() => {});
   const attachmentSeq = useRef(0);
   const prepare = props.prepareImage ?? prepareImageAttachment;
   // 监听器只装一次：回调现写进 ref，避免每次渲染重挂 native 监听
@@ -464,7 +471,7 @@ export function ChatComposer(props: {
   const modelsUnavailable = () => models()?.status === "ready" && (models()?.data?.providers.length ?? 0) === 0;
   const waiting = () => view()?.sessionState === "waiting_user";
   const queued = () => view()?.queued ?? 0;
-  const canSubmit = () => (draft.value.trim().length > 0 || attached.value.length > 0) && !!view() && !modelsUnavailable() && !waiting();
+  const canSubmit = () => (draft.value.trim().length > 0 || attached.value.length > 0) && !!view() && !modelsUnavailable() && !waiting() && intakeBusy.value === 0;
   // 模型能力门控：input 里没有 image 就不挂附件（目录没给 input 时不拦——
   // 未知不等于不支持，后端 SDK 仍会按模型归一化）。切换模型后立即生效。
   const acceptsImages = () => {
@@ -491,27 +498,38 @@ export function ChatComposer(props: {
       showNotice(t(K.session.imageUnsupported));
       return;
     }
-    let unreadable = false;
-    const prepared: Attachment[] = [];
-    for (const file of files) {
-      const result = await prepare(file);
-      if (!result.ok) {
-        unreadable = true;
-        continue;
+    // 在途期间发送位禁用；已按下的发送排到全部落地之后（不丢图、不丢话）
+    intakeBusy.value += 1;
+    try {
+      let unreadable = false;
+      const prepared: Attachment[] = [];
+      for (const file of files) {
+        const result = await prepare(file);
+        if (!result.ok) {
+          unreadable = true;
+          continue;
+        }
+        attachmentSeq.current += 1;
+        prepared.push({ id: `image:${attachmentSeq.current}`, ...result.image });
       }
-      attachmentSeq.current += 1;
-      prepared.push({ id: `image:${attachmentSeq.current}`, ...result.image });
+      if (unreadable) showNotice(t(K.session.imageUnreadable));
+      let list = attached.value;
+      let full = false;
+      for (const image of prepared) {
+        const next = addAttachment(list, image);
+        list = next.list;
+        if (next.rejected) full = true;
+      }
+      attached.value = list;
+      if (full) showNotice(t(K.session.imageLimit, { count: MAX_ATTACHMENTS }));
+    } finally {
+      intakeBusy.value -= 1;
+      if (intakeBusy.value === 0 && pendingSubmit.current) {
+        pendingSubmit.current = false;
+        // 走完整的 submit（斜杠草稿等门控与用户按下时一致）
+        submitRef.current();
+      }
     }
-    if (unreadable) showNotice(t(K.session.imageUnreadable));
-    let list = attached.value;
-    let full = false;
-    for (const image of prepared) {
-      const next = addAttachment(list, image);
-      list = next.list;
-      if (next.rejected) full = true;
-    }
-    attached.value = list;
-    if (full) showNotice(t(K.session.imageLimit, { count: MAX_ATTACHMENTS }));
   };
   intakeRef.current = (files) => void intake(files);
   // 粘贴走 clipboardData.items（用户手势自带授权，不碰 navigator.clipboard）；
@@ -582,6 +600,11 @@ export function ChatComposer(props: {
   };
   const submit = () => {
     if (runDraft()) return;
+    // 图还在降采样：把这一下记下来，落地后自动发（草稿与附件原样留着）
+    if (intakeBusy.value > 0) {
+      pendingSubmit.current = true;
+      return;
+    }
     if (!canSubmit()) return;
     const text = take();
     // 附件随消息一起走：发送即清空（失败时乐观行仍留着图片与文字）
@@ -593,6 +616,8 @@ export function ChatComposer(props: {
       else followUp(text, images);
     } else send(text, images);
   };
+  // intake 的 finally 在异步回调里调它：现写 ref，拿到的总是本次渲染的 submit
+  submitRef.current = submit;
   // 斜杠弹层的点外面关闭：弹层与输入框之外的 pointerdown 收起候选；只收起
   // 不拦截——那一次点击照常落到它落的地方（开另一个菜单、点发送……）
   useSignalEffect(() => {
