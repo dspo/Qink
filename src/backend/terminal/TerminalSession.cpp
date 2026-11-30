@@ -8,9 +8,12 @@
 // WRITE_PTY → Pty.write 是纯字节搬运，TITLE/PWD_CHANGED → Qt 信号同样安全。
 #include "TerminalSession.h"
 
+#include "LoginShellEnv.h"
 #include "Pty.h"
 
 #include <QDebug>
+#include <QFileInfo>
+#include <QProcessEnvironment>
 
 namespace {
 
@@ -147,8 +150,60 @@ void TerminalSession::start(const QString &shellPath, const QString &cwd,
     }
     m_renderState = state;
 
-    // Pty 注入 TERM/COLORTERM（§4.7）；started/failed 透传
-    m_pty->start(shellPath, cwd, env, cols, rows, args);
+    // 环境解析策略（§4.1）：env 与 args 都为空 = TerminalItem 的真实终端场景，
+    // 先异步解析登录 shell 环境（GUI 线程不等它，started 随之异步），就绪再起；
+    // 其余组合（脚手架/测试）同步起，行为与 PR3 之前一致
+    if (env.isEmpty() && args.isEmpty()) {
+        m_pendingShellPath = shellPath;
+        m_pendingCwd = cwd;
+        m_pendingArgs = args;
+        LoginShellEnv::requestEnvironment(this, [this](const QMap<QString, QString> &probed) {
+            launchShell(probed, m_pendingShellPath, m_pendingCwd, m_pendingArgs);
+        });
+        return;
+    }
+
+    QMap<QString, QString> base;
+    for (auto it = env.cbegin(); it != env.cend(); ++it)
+        base.insert(it.key(), it.value().toString());
+    launchShell(base, shellPath, cwd, args);
+}
+
+// Pty.start 的就绪侧（§4.7）。基底 = 应用继承环境 ⊕ 登录 shell 环境（两边都
+// 有的变量以登录 shell 为准，对齐 VS Code 的 { ...process.env, ...shellEnv }）；
+// base 为空（探针失败/超时/禁用，或脚手架没传 env）时只剩继承环境。
+// locale 全缺时 LANG=en_US.UTF-8 兜底（zsh 进多字节模式是 CJK 交互的前提）；
+// args 为空的真实终端以登录 shell 起（zsh/bash 有 tty 自动进交互，加 -l 即可；
+// csh/tcsh 无单独登录参数，用 -i）。TERM/COLORTERM 仍由 Pty 注入盖写
+void TerminalSession::launchShell(const QMap<QString, QString> &base,
+                                  const QString &shellPath, const QString &cwd,
+                                  const QStringList &args)
+{
+    const QProcessEnvironment inherited = QProcessEnvironment::systemEnvironment();
+    // 先在 QString 映射上合并 + locale 兜底，再转 QVariantMap 喂 Pty
+    QMap<QString, QString> merged;
+    const QStringList keys = inherited.keys();
+    for (const QString &k : keys)
+        merged.insert(k, inherited.value(k));
+    for (auto it = base.cbegin(); it != base.cend(); ++it)
+        merged.insert(it.key(), it.value());
+    LoginShellEnv::ensureLocale(merged);
+
+    QVariantMap env;
+    for (auto it = merged.cbegin(); it != merged.cend(); ++it)
+        env.insert(it.key(), it.value());
+
+    QStringList spawnArgs = args;
+#ifdef Q_OS_UNIX
+    if (spawnArgs.isEmpty()) {
+        const QString baseName = QFileInfo(shellPath).fileName();
+        if (baseName == QLatin1String("csh") || baseName == QLatin1String("tcsh"))
+            spawnArgs << QLatin1String("-i");
+        else
+            spawnArgs << QLatin1String("-l");
+    }
+#endif
+    m_pty->start(shellPath, cwd, env, m_cols, m_rows, spawnArgs);
 }
 
 void TerminalSession::setCellPixelSize(int widthPx, int heightPx)

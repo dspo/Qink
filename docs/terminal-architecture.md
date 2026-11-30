@@ -77,7 +77,7 @@ third_party/ghostty-vt/         vendored 安装树（按平台），find_package
 | `terminate(graceMs)` | 按 §4.4 顺序销毁；`exited(code)` 信号收尾 |
 | `readyRead(QByteArray)` | 读线程经队列投递的输出字节 |
 
-env 注入复用 pi-harness 已有的登录 shell 环境解析（Dock 启动也能拿到用户 PATH），不另写一套。
+env 注入复用登录 shell 环境解析（Dock 启动也能拿到用户 PATH）。解析机制收敛在共享 helper `LoginShellEnv`（src/backend/LoginShellEnv.h/.cpp），PiSessionLink 与 TerminalSession 消费同一份，不另写一套；`env` 与 `args` 都为空（真实终端场景）才异步探针，显式传 env / args 的脚手架与测试保持同步启动。
 
 ### 4.2 Unix：posix_spawn，彻底绕开 fork
 
@@ -181,7 +181,8 @@ ResumeThread(pi.hThread)
 ### 4.7 环境与 TERM
 
 - 子进程环境块显式注入 **`TERM=xterm-256color` + `COLORTERM=truecolor`**（三平台都设，不只 Windows）：前者是 terminfo 普遍存在的保守值（不另装 terminfo），后者是现代 CLI（Neovim / Starship 等）启用 24 位色的约定。libghostty-vt 兼容 xterm-256color 并支持 truecolor。
-- env 基底：Unix 复用登录 shell 环境解析（§4.1）；Windows 取 `GetEnvironmentStrings` 合并注入项，`CreateProcessW` 的 `lpEnvironment` 显式构建。
+- env 基底：Unix 复用登录 shell 环境解析（§4.1），应用继承环境打底、探针结果盖写，探针失败/超时/`STEER_PI_NO_LOGIN_ENV=1` 沿用继承环境；Windows 取 `GetEnvironmentStrings` 合并注入项，`CreateProcessW` 的 `lpEnvironment` 显式构建。
+- 登录态与 locale：`args` 为空的真实终端以登录 shell 起（argv 追加 `-l`，csh/tcsh 用 `-i`），.zprofile/.zshrc 正常加载；LANG/LC_ALL/LC_CTYPE 全缺时设 `LANG=en_US.UTF-8` 兜底——zsh 依 locale 进多字节模式，这是 CJK 交互的前提。
 - **Windows UTF-8 的准确边界**：ConPTY 终端侧输出流恒为 UTF-8（conhost 把子进程控制台 API 的 UTF-16 翻译成 UTF-8 VT）；直接写 UTF-8 字节到管道的现代工具天然正确。遗留控制台程序的 OEM 代码页行为是子进程自己的事，与 Windows Terminal 行为一致——**v1 不做 `chcp 65001` 注入之类的 hack**，不承诺修复遗留代码页问题。
 
 ## 5. VT 仿真层（libghostty-vt）

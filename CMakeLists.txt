@@ -64,6 +64,10 @@ qt_add_qml_module(Steer
         src/backend/PiSessionLink.cpp
         src/backend/PiSessionBridge.h
         src/backend/PiSessionBridge.cpp
+        # 登录 shell 环境解析（PiSessionLink 与集成终端共用的自由函数 helper，
+        # 终端子进程缺 PATH/HOME/locale 修复的共享基座，docs/terminal-architecture.md §4.1/§4.7）
+        src/backend/LoginShellEnv.h
+        src/backend/LoginShellEnv.cpp
         src/backend/ShellBridge.h
         src/backend/ShellBridge.cpp
         # 集成终端 PTY 层（PR2，clean-room）：平台分册以 #ifdef 隔离，
@@ -323,11 +327,13 @@ set_target_properties(pty_test PROPERTIES
 # cmake --build build && ./build/session_test（逐条 PASS/FAIL，退出码非 0 即失败）
 qt_add_executable(session_test
     src/backend/terminal/session_test.cpp
+    src/backend/LoginShellEnv.cpp
     src/backend/terminal/TerminalSession.cpp
     src/backend/terminal/Pty.cpp
     src/backend/terminal/PtyPosix.cpp
     src/backend/terminal/PtyConPty.cpp
 )
+target_include_directories(session_test PRIVATE src/backend)
 target_link_libraries(session_test PRIVATE
     Qt6::Core
     # QML_ELEMENT 注解需要 QtQml 头（同 pty_test）
@@ -336,6 +342,31 @@ target_link_libraries(session_test PRIVATE
     ghostty-vt::ghostty-vt
 )
 set_target_properties(session_test PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+)
+
+# ---- env_test：登录 shell 环境 + 登录态 headless 回归（终端子进程环境修复）----
+# 纯控制台 QCoreApplication，绝不打开 GUI；覆盖 LoginShellEnv（探针解析共享
+# helper）与 TerminalSession 真实终端路径（异步探针 → 登录 shell → env/locale
+# 兜底）。与 Steer 共用同一份源码。验证命令：
+# cmake --build build && ./build/env_test（逐条 PASS/FAIL，退出码非 0 即失败）
+qt_add_executable(env_test
+    src/backend/terminal/env_test.cpp
+    src/backend/LoginShellEnv.cpp
+    src/backend/terminal/TerminalSession.cpp
+    src/backend/terminal/Pty.cpp
+    src/backend/terminal/PtyPosix.cpp
+    src/backend/terminal/PtyConPty.cpp
+)
+target_include_directories(env_test PRIVATE src/backend)
+target_link_libraries(env_test PRIVATE
+    Qt6::Core
+    # QML_ELEMENT 注解需要 QtQml 头（同 pty_test/session_test）
+    Qt6::Qml
+    # vt 仿真（TerminalSession 的接线对象）
+    ghostty-vt::ghostty-vt
+)
+set_target_properties(env_test PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
 )
 
@@ -351,6 +382,7 @@ set_target_properties(session_test PROPERTIES
 # 非 0 即失败）
 qt_add_executable(render_test
     src/backend/terminal/render_test.cpp
+    src/backend/LoginShellEnv.cpp
     src/backend/terminal/GlyphAtlas.cpp
     src/backend/terminal/TerminalRenderer.cpp
     src/backend/terminal/TerminalItem.cpp
@@ -359,6 +391,7 @@ qt_add_executable(render_test
     src/backend/terminal/PtyPosix.cpp
     src/backend/terminal/PtyConPty.cpp
 )
+target_include_directories(render_test PRIVATE src/backend)
 qt_add_shaders(render_test "terminal-render-shaders"
     PREFIX
         "/terminal-render"

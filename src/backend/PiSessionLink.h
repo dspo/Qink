@@ -138,9 +138,10 @@ private:
     // 命令重启一次）；换了程序路径（env 指向别的后端）则允许再试
     QString m_handshakeFailedPath;
     // 登录 shell 环境（macOS / Linux）：异步解析（GUI 线程不阻塞），完成或
-    // 超时后再拉起后端；解析结果存这里，startBackend 把它盖在后端的继承
-    // 环境上。变量值可能带凭据，不要打印它
-    QProcess *m_envProbe = nullptr;
+    // 超时后再拉起后端；解析机制在共享 helper LoginShellEnv（与集成终端共用），
+    // 这里只存结果。startBackend 把它盖在后端的继承环境上。变量值可能带凭据，
+    // 不要打印它
+    bool m_envProbePending = false; // 探测在途：挡住探测期间的重复启动
     bool m_envProbed = false;
     QMap<QString, QString> m_probedEnv;
 };

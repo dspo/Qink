@@ -1,5 +1,6 @@
 #include "PiSessionLink.h"
 
+#include "LoginShellEnv.h"
 #include "PiSessionBridge.h"
 
 #include <QCoreApplication>
@@ -13,7 +14,6 @@
 #include <QUuid>
 
 #ifdef Q_OS_UNIX
-#include <pwd.h>
 #include <signal.h>
 #include <unistd.h>
 #endif
@@ -26,10 +26,6 @@ namespace {
 constexpr int kStderrTailLines = 200;
 // 应用退出：关 stdin 后最多等 2 秒，超时再终止
 constexpr int kQuitWaitMs = 2000;
-// 登录 shell 环境解析的超时。交互式 shell（-i）要读 .zshrc，本机实测约 1.2 秒。
-// 取 10 秒是对齐 VS Code 的默认值：用户的 shell 配置可能很慢，宁可多等一会儿，
-// 也别让后端跑在一个缺 PATH、缺代理、缺凭据的环境里。超时告警后沿用当前环境
-constexpr int kEnvProbeTimeoutMs = 10000;
 // 期望的线协议版本，与 contracts/src/frame.ts 的 PROTOCOL_VERSION 对应
 //（2 = 新增装载进度通知 op:"progress" 与 status 查询）
 constexpr int kExpectedProtocolVersion = 2;
@@ -52,62 +48,6 @@ QVariantMap idleStatus()
         {QLatin1String("subagentRunning"), false},
     };
 }
-
-// 设为 1 就不解析登录 shell 环境，后端只用应用继承到的环境。对标 VS Code 的
-// --force-disable-user-env；自检接真实后端时靠它隔离，不让 shell 配置里的
-// 凭据流进被测进程
-constexpr char kNoLoginEnv[] = "STEER_PI_NO_LOGIN_ENV";
-bool loginEnvEnabled()
-{
-    return qEnvironmentVariableIntValue(kNoLoginEnv) != 1;
-}
-
-// 探测输出的解析。输出形如「标记␀键=值␀键=值␀…␀标记␀」：变量之间用 NUL 分隔
-//（env -0），值里有换行、等号、中文都不会错位；两个随机标记把 shell 配置打印的
-// 噪声夹在外面。缺任何一个标记都算解析失败，返回空表。
-QMap<QString, QString> parseProbedEnv(const QByteArray &out, const QByteArray &marker)
-{
-    QMap<QString, QString> result;
-    const QByteArray framed = marker + '\0';
-    const int begin = out.indexOf(framed);
-    if (begin < 0)
-        return result;
-    const int from = begin + framed.size();
-    const int end = out.indexOf(framed, from);
-    if (end < 0)
-        return result;
-    const QList<QByteArray> records = out.mid(from, end - from).split('\0');
-    for (const QByteArray &record : records) {
-        const int eq = record.indexOf('=');
-        // 没有键名的记录跳过
-        if (eq <= 0)
-            continue;
-        const QString key = QString::fromUtf8(record.left(eq));
-        // 登录 shell 报的 XDG_RUNTIME_DIR 可能指向不存在的目录，不采信。
-        // VS Code 同样剔除它，见其 shellEnv.ts 引的 microsoft/vscode#22593
-        if (key == QLatin1String("XDG_RUNTIME_DIR"))
-            continue;
-        result.insert(key, QString::fromUtf8(record.mid(eq + 1)));
-    }
-    return result;
-}
-
-#ifdef Q_OS_UNIX
-// 用户的登录 shell，规则对齐 VS Code 的 getSystemShellUnixLike：先看 $SHELL，
-// 没设就查系统里的登录 shell，再不行用 sh；/bin/false 换成 bash
-QString loginShellPath()
-{
-    const auto unusable = [](const QString &path) {
-        return path.isEmpty() || path == QLatin1String("/bin/false");
-    };
-    QString shell = qEnvironmentVariable("SHELL");
-    if (unusable(shell)) {
-        if (const passwd *entry = ::getpwuid(::getuid()))
-            shell = QString::fromLocal8Bit(entry->pw_shell);
-    }
-    return unusable(shell) ? QStringLiteral("/bin/sh") : shell;
-}
-#endif
 
 QString stateRoot()
 {
@@ -210,90 +150,30 @@ void PiSessionLink::ensureProcess()
     // 照旧排队，完成或超时后回到这里真正启动
     if (!m_envProbed) {
         m_envProbed = true;
-        if (loginEnvEnabled())
+        if (LoginShellEnv::loginEnvEnabled())
             startEnvProbe();
         else
             startBackend(program);
         return;
     }
-    if (m_envProbe)
+    if (m_envProbePending)
         return; // 探测仍在进行（m_proc 为空，靠这里挡住重复启动）
 
     startBackend(program);
 }
 
-// 解析登录 shell 的环境，做法对齐 VS Code 的 shell environment resolution
-//（microsoft/vscode 的 src/vs/platform/shell/node/shellEnv.ts）：用登录加交互的
-// shell 跑一条命令，把整个环境打印出来，之后盖在后端的继承环境上。从 Finder
-// 或 Dock 启动时应用的环境只有系统给的那一份，用户的 PATH、代理、凭据都在
-// shell 配置里；只加 -l 读不到 .zshrc，所以要带 -i。
-// 异步执行，独立超时兜底，不阻塞 GUI 线程；启动不了、失败、超时、解析不出
-// 结果都沿用当前环境。Windows 不做，VS Code 也跳过。
+// 解析登录 shell 环境的机制（探针脚本、解析、超时兜底）已抽到 LoginShellEnv，
+// 与集成终端共用一份（docs/terminal-architecture.md §4.1）。这里只保留编排：
+// 探测期间挂起启动（m_envProbePending），结果回来（成功或失败）再真正拉起。
+// 空结果 = 解析失败/超时，沿用当前环境——语义与原内联实现一致
 void PiSessionLink::startEnvProbe()
 {
-#ifdef Q_OS_UNIX
-    const QString shell = loginShellPath();
-    // csh / tcsh 没有单独的登录参数，用 -ic；其余 shell 都是 -i -l -c
-    const QString baseName = QFileInfo(shell).fileName();
-    QStringList args{QLatin1String("-i")};
-    if (baseName == QLatin1String("csh") || baseName == QLatin1String("tcsh")) {
-        args << QLatin1String("-c");
-    } else {
-        args << QLatin1String("-l") << QLatin1String("-c");
-    }
-    // 标记每次随机生成，前后各一个，都用 NUL 收尾，和 env -0 的分隔一致。
-    // 只取两个标记之间的内容，shell 配置打印的噪声落在外面
-    const QString mark = QStringLiteral("STEER_ENV_PROBE_")
-        + QUuid::createUuid().toString(QUuid::WithoutBraces);
-    const QString script = QStringLiteral("printf '%1\\0' %2; env -0; printf '%1\\0' %2")
-                               .arg(QStringLiteral("%s"), mark);
-
-    m_envProbe = new QProcess(this);
-    // stdin 接 /dev/null：shell 配置里要是有读输入的命令，不至于挂到超时
-    m_envProbe->setStandardInputFile(QProcess::nullDevice());
-    connect(m_envProbe, &QProcess::errorOccurred, this, [this, shell](QProcess::ProcessError error) {
-        // 启动不了登录 shell 时 finished 不会来：这里收尾，否则第一条命令永远排着
-        if (error != QProcess::FailedToStart || !m_envProbe)
-            return;
-        qWarning().noquote() << "PiSessionLink: 启动不了登录 shell，沿用当前环境，shell =" << shell;
-        m_envProbe->deleteLater();
-        m_envProbe = nullptr;
+    m_envProbePending = true;
+    LoginShellEnv::requestEnvironment(this, [this](const QMap<QString, QString> &env) {
+        m_probedEnv = env;
+        m_envProbePending = false;
         ensureProcess();
     });
-    connect(m_envProbe, &QProcess::finished, this,
-            [this, mark, shell](int exitCode, QProcess::ExitStatus st) {
-                m_probedEnv.clear();
-                if (st == QProcess::NormalExit && exitCode == 0) {
-                    m_probedEnv = parseProbedEnv(m_envProbe->readAllStandardOutput(),
-                                                 mark.toUtf8());
-                }
-                // 变量值可能带凭据，只记个数，不记内容
-                if (!m_probedEnv.isEmpty()) {
-                    qInfo().noquote() << "PiSessionLink: 已取得登录 shell 环境，"
-                                      << m_probedEnv.size() << "个变量，shell =" << shell;
-                } else if (st == QProcess::NormalExit && exitCode == 0) {
-                    qWarning().noquote()
-                            << "PiSessionLink: 登录 shell 环境解析失败（输出里找不到标记），沿用当前环境";
-                } else if (st == QProcess::NormalExit) {
-                    qWarning().noquote() << "PiSessionLink: 登录 shell 环境解析失败（exitCode ="
-                                         << exitCode << "），沿用当前环境";
-                }
-                // 被信号终止（超时 kill）已在超时处告警
-                m_envProbe->deleteLater();
-                m_envProbe = nullptr;
-                ensureProcess();
-            });
-    QTimer::singleShot(kEnvProbeTimeoutMs, this, [this] {
-        if (m_envProbe && m_envProbe->state() != QProcess::NotRunning) {
-            qWarning().noquote() << "PiSessionLink: 登录 shell 环境解析超时（"
-                                 << kEnvProbeTimeoutMs << "ms），沿用当前环境";
-            m_envProbe->kill(); // 超时：杀探测，finished 分支照常收尾
-        }
-    });
-    m_envProbe->start(shell, args << script);
-#else
-    QTimer::singleShot(0, this, [this] { ensureProcess(); });
-#endif
 }
 
 void PiSessionLink::startBackend(const QString &program)
@@ -309,7 +189,7 @@ void PiSessionLink::startBackend(const QString &program)
     // 就只剩应用自己的环境
     const QString home = QStandardPaths::writableLocation(QStandardPaths::HomeLocation);
     QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
-    if (loginEnvEnabled()) {
+    if (LoginShellEnv::loginEnvEnabled()) {
         for (auto it = m_probedEnv.cbegin(); it != m_probedEnv.cend(); ++it)
             env.insert(it.key(), it.value());
     }

@@ -1,10 +1,12 @@
 #pragma once
 
 #include <QByteArray>
+#include <QMap>
 #include <QObject>
 #include <QPointF>
 #include <QSizeF>
 #include <QString>
+#include <QStringList>
 #include <QVariantMap>
 #include <QtQml/qqml.h>
 
@@ -66,6 +68,16 @@ public:
     // env 是子进程环境基底（TERM/COLORTERM 由 Pty 注入）；args 供
     // `sh -c "…"` 脚手架与测试用。成功发 started()，失败发 failed(reason)。
     // 每实例只 start 一次（sheet 生命周期一页一实例，重启由上层新建）。
+    //
+    // 环境与登录态（§4.1/§4.7，复用 LoginShellEnv 共享 helper）：
+    //   * env 为空且 args 为空（TerminalItem 的真实终端场景）：先异步解析
+    //     登录 shell 环境（不阻塞 GUI），就绪后再起；基底 = 应用继承环境 ⊕
+    //     探针结果（用户 PATH/HOME/LANG），探针失败/超时/禁用沿用继承环境；
+    //     argv 追加 -l 以登录 shell 起（csh/tcsh 用 -i）——.zprofile/.zshrc
+    //     正常加载；locale 全缺时 LANG=en_US.UTF-8 兜底（zsh 多字节模式前提）。
+    //     此时 started() 异步发出
+    //   * 其余组合（显式 env 或 args 非空的脚手架/测试）：同步起，env 原样
+    //     为基底（env 为空则用继承环境），不改 argv
     Q_INVOKABLE void start(const QString &shellPath, const QString &cwd,
                            const QVariantMap &env, int cols, int rows,
                            const QStringList &args = {});
@@ -225,6 +237,12 @@ private:
     // 选区手势句柄惰性创建（press 首次触达才分配，纯查看不付构造成本）
     void ensureSelectionGesture();
 
+    // Pty.start 的就绪侧：基底（应用继承环境 ⊕ 探针结果）→ locale 兜底 →
+    // 登录态 argv（args 为空时，§4.7）→ Pty.start（TERM/COLORTERM 仍由 Pty
+    // 注入）。探针路径在 start 之后回调，start 参数暂存于下面 pending 组
+    void launchShell(const QMap<QString, QString> &base, const QString &shellPath,
+                     const QString &cwd, const QStringList &args);
+
     Pty *m_pty = nullptr;                   // 子对象：析构由 QObject 层收尸
     GhosttyTerminal m_terminal = nullptr;   // vt 仿真状态机（opaque 句柄）
     GhosttyRenderState m_renderState = nullptr; // 帧快照（GUI 线程私有）
@@ -251,4 +269,9 @@ private:
     int m_rows = 0;
     bool m_startCalled = false;
     bool m_mouseAnyPressed = false; // encoder ANY_BUTTON_PRESSED 选项的本地追踪
+
+    // start 参数暂存（探针路径）：登录 shell 环境解析就绪后 launchShell 用
+    QString m_pendingShellPath;
+    QString m_pendingCwd;
+    QStringList m_pendingArgs;
 };
