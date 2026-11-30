@@ -63,6 +63,12 @@ qt_add_qml_module(Steer
         src/backend/PiSessionBridge.cpp
         src/backend/ShellBridge.h
         src/backend/ShellBridge.cpp
+        # 集成终端 PTY 层（PR2，clean-room）：平台分册以 #ifdef 隔离，
+        # 三平台全量编译同一份文件；不依赖也不使用 libghostty-vt
+        src/backend/terminal/Pty.h
+        src/backend/terminal/Pty.cpp
+        src/backend/terminal/PtyPosix.cpp
+        src/backend/terminal/PtyConPty.cpp
     QML_FILES
         Steer/Main.qml
         Steer/Theme.qml
@@ -219,7 +225,9 @@ set_target_properties(Steer PROPERTIES
     MACOSX_BUNDLE_SHORT_VERSION_STRING ${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR}
 )
 
-target_include_directories(Steer PRIVATE src/backend)
+# terminal/ 也要进 include 路径：qmltyperegistration 生成的注册代码按
+# <Pty.h> 角括号找头文件（与其余 backend 头同等待遇）
+target_include_directories(Steer PRIVATE src/backend src/backend/terminal)
 
 # 开发态后端路径与源码树路径（自检据此定位测试桩；STEER_PI_HARNESS 可覆盖）
 target_compile_definitions(Steer PRIVATE
@@ -248,6 +256,27 @@ target_link_libraries(Steer PRIVATE
 install(TARGETS Steer
     BUNDLE DESTINATION .
     RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+
+# ---- pty_test：PTY 层 headless 回归（PR2）----
+# 纯控制台 QCoreApplication，绝不打开 GUI；与 Steer 共用同一份 Pty 源码
+# （平台分册以 #ifdef 隔离，任何平台都全量编译四个文件）。验证命令：
+# cmake --build build && ./build/pty_test（逐条 PASS/FAIL，退出码非 0 即失败）
+qt_add_executable(pty_test
+    src/backend/terminal/pty_test.cpp
+    src/backend/terminal/Pty.cpp
+    src/backend/terminal/PtyPosix.cpp
+    src/backend/terminal/PtyConPty.cpp
+)
+target_link_libraries(pty_test PRIVATE
+    Qt6::Core
+    # Pty.h 的 QML_ELEMENT 注解需要 QtQml 头
+    Qt6::Qml
+)
+# 输出目录固定到构建根：子目录目标的默认输出随目录层级落位，
+# 验证命令按 ./build/pty_test 约定（同 ghostty_vt_smoke）
+set_target_properties(pty_test PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+)
 
 # ---- Linux 桌面集成：hicolor 图标 + .desktop（安装/打包时生效，非目标源）----
 if(UNIX AND NOT APPLE)

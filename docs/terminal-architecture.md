@@ -130,12 +130,16 @@ posix_spawn(&pid, shell_path, &fa, &attr, argv, envp);
 CreatePipe(&in_read, &in_write)      // 应用写 → ConPTY 读
 CreatePipe(&out_read, &out_write)    // ConPTY 写 → 应用读
 CreatePseudoConsole({cols, rows}, in_read, out_write, 0, &hPC)
-CloseHandle(in_read); CloseHandle(out_write)   // ConPTY 已持有副本
+CloseHandle(in_read)                 // ConPTY 已复制持有；out_write 应用副本留到销毁③
 STARTUPINFOEX + InitializeProcThreadAttributeList(1)
 UpdateProcThreadAttribute(PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, hPC)
-CreateProcessW(..., EXTENDED_STARTUPINFO_PRESENT, ..., &si, &pi)
+CreateProcessW(..., EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED, ..., &si, &pi)
+AssignProcessToJobObject(pi.hProcess, job)   // 先绑 job 再 resume，防孙进程抢跑逃逸
+ResumeThread(pi.hThread)
 ```
 
+- **句柄所有权模型（与 §4.4 自洽）**：`CreatePseudoConsole` 复制持有 in_read/out_write。应用侧 in_read 启动即关；**out_write 的应用副本刻意保留到销毁第③步**才关——这样 `ClosePseudoConsole`（关 ConPTY 内部副本）后读端仍不见 EOF，直到第③步关掉应用副本才触发 `ERROR_BROKEN_PIPE`。另一种 equally-valid 模型是启动即关 out_write 副本（MS EchoCon 示例做法），则销毁无需第③步；本方案取前者，§4.3 与 §4.4 必须配套，不可混用。
+- `CREATE_SUSPENDED` 下先绑 Job Object 再 `ResumeThread`：防子进程抢在绑定前派生逃逸的孙进程。
 - 只走 ConPTY，不引入 WinPty（遗留方案，要随包分发 winpty.dll + agent）。
 - 子进程绑 **Job Object**（`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`）：终端关闭连带清理孙进程（构建脚本、dev server）。子进程自身要用 job 时依赖 Win8+ 嵌套 job 或 `SILENT_BREAKAWAY_OK`【文档】。
 - 读线程阻塞 `ReadFile(out_read)`，`ERROR_BROKEN_PIPE` 即退出。匿名管道不做 OVERLAPPED/IOCP——ConPTY 官方示例与 Windows Terminal 都走专用阻塞读线程【先例】。
