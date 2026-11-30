@@ -14,6 +14,7 @@ import type {
   RpcCommand,
   RpcExtensionUIRequest,
   RpcExtensionUIResponse,
+  RpcImageContent,
   RpcResponse,
   RpcSessionState,
   RpcSlashCommand,
@@ -59,6 +60,8 @@ export interface SessionModelInfo {
   name: string;
   contextWindow?: number;
   reasoning?: boolean;
+  /** 模型接受的输入模态（Pi Model.input，"text" / "image"）；缺省表示目录没给 */
+  input?: string[];
 }
 
 /** pi 的思考档位（与  的 SessionThinkingLevel 同一词表） */
@@ -750,8 +753,8 @@ function resumeAfterAnswer(id: string): void {
 // --- 动作 --------------------------------------------------------------------
 
 /** 发一条 prompt：运行中的一轮由 Pi 自己决定排队或立即注入（应答带 disposition） */
-export function send(text: string): void {
-  turnCommand("prompt", text);
+export function send(text: string, images: RpcImageContent[] = []): void {
+  turnCommand("prompt", text, images);
 }
 
 /** 压缩上下文（Pi 原生 compact 命令）；失败把原因放上视图 */
@@ -766,29 +769,34 @@ export async function compactSession(id: string): Promise<void> {
 }
 
 /** 运行中插话（steer）：在下一个安全点递给模型 */
-export function steer(text: string): void {
-  turnCommand("steer", text);
+export function steer(text: string, images: RpcImageContent[] = []): void {
+  turnCommand("steer", text, images);
 }
 
 /** 排队下一轮（follow_up）：这一轮停下之后跑 */
-export function followUp(text: string): void {
-  turnCommand("follow_up", text);
+export function followUp(text: string, images: RpcImageContent[] = []): void {
+  turnCommand("follow_up", text, images);
 }
 
-function turnCommand(type: "prompt" | "steer" | "follow_up", text: string): void {
+/**
+ * 三条道共用的一条发送：文本可空（只发图片是合法的 prompt），但文本与图片
+ * 不能同时为空。images 进 Pi 原生命令的 images 字段，本线 runtime 已透传；
+ * SDK 侧 processImage 会按模型归一化，前端只管传。
+ */
+function turnCommand(type: "prompt" | "steer" | "follow_up", text: string, images: RpcImageContent[] = []): void {
   const id = boundId.value;
   const trimmed = text.trim();
   const client = clientOf();
-  if (!id || !trimmed || !client || !views.value[id]) return;
+  if (!id || (!trimmed && images.length === 0) || !client || !views.value[id]) return;
   // 流式中发出（steer、follow_up、流式期间的 prompt）才排队：乐观行标 queued，
   // 本轮产出的行都插在它前面。空闲时的首条消息不标——它不会被助手行越过。
   const queued = views.value[id].streaming ?? false;
   batch(() => {
-    optimisticUser(id, trimmed, queued);
+    optimisticUser(id, trimmed, queued, images);
     patchView(id, { streaming: true, interrupted: false, error: undefined, sessionState: "streaming" });
   });
   client
-    .request({ type, message: trimmed })
+    .request({ type, message: trimmed, ...(images.length > 0 ? { images } : {}) })
     .catch((failure: unknown) => {
       batch(() => {
         patchView(id, {
@@ -819,11 +827,17 @@ export async function stop(): Promise<void> {
  * 流式中发出的行标 queued（appendAt 让本轮产出排在它前面）。请求失败也不删
  * 行——话不能悄悄丢——错误挂在视图上安静展示。
  */
-function optimisticUser(id: string, text: string, queued: boolean): void {
+function optimisticUser(id: string, text: string, queued: boolean, images: RpcImageContent[] = []): void {
   const current = views.value[id];
   if (!current) return;
   optimisticSeq += 1;
-  const row: UserEntry = { kind: "user", id: `pending:${optimisticSeq}`, text, ...(queued ? { queued: true } : {}) };
+  const row: UserEntry = {
+    kind: "user",
+    id: `pending:${optimisticSeq}`,
+    text,
+    ...(images.length > 0 ? { images } : {}),
+    ...(queued ? { queued: true } : {}),
+  };
   patchView(id, {
     transcript: { ...current.transcript, entries: [...current.transcript.entries, row] },
   });
@@ -838,6 +852,7 @@ function modelInfoOfModel(model: NonNullable<RpcSessionState["model"]>): Session
     name: model.name,
     contextWindow: model.contextWindow,
     reasoning: model.reasoning,
+    ...(Array.isArray(model.input) ? { input: [...model.input] } : {}),
   };
 }
 
@@ -885,6 +900,7 @@ export async function loadSessionModels(id = boundId.value, force = false): Prom
         name: model.name,
         contextWindow: model.contextWindow,
         reasoning: model.reasoning,
+        ...(Array.isArray(model.input) ? { input: [...model.input] } : {}),
       });
     }
     const viewData = views.value[id];

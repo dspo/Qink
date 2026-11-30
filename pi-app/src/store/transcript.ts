@@ -20,7 +20,7 @@
  * 对 type:"message" 的条目 1.5.0 不会发；若到了——未来 SDK 或脚本化夹具——
  * 按 entryId 幂等确认，只补 pi.entryId，绝不产生重复行）。
  */
-import type { JsonAgentSessionEvent, RpcResponse } from "@steer/pi-contracts";
+import type { JsonAgentSessionEvent, RpcImageContent, RpcResponse } from "@steer/pi-contracts";
 
 /** get_entries 应答里的条目与叶 id——线上类型的唯一定义在 @steer/pi-contracts */
 type GetEntriesData = Extract<RpcResponse, { command: "get_entries"; success: true }>["data"];
@@ -66,6 +66,12 @@ export interface UserEntry {
   kind: "user";
   id: string;
   text: string;
+  /**
+   * 随消息发出的图片（Pi 的 ImageContent 原样：type/image、base64 data、mimeType）。
+   * 发送时来自 composer 的附件；快照重放时来自会话条目的用户消息内容块。
+   * 文本与图片同一个出口（§4.2）：实时 message_end 与 get_entries 快照都落这里。
+   */
+  images?: RpcImageContent[];
   /**
    * 流式中发出的乐观行（steer、follow_up、流式期间的 prompt）排队在本轮产出之后：
    * appendAt 只让过带这个标记的行。空闲时发出的首条消息不标——无论事件顺序如何
@@ -337,7 +343,13 @@ type MessageEntry = Extract<SessionEntry, { type: "message" }>;
 
 function reduceMessageEntry(state: TranscriptState, entry: MessageEntry): TranscriptState {
   const message = entry.message;
-  if (message.role === "user") return settleUserRow(state, { text: textOfContent(message.content), at: message.timestamp, entryId: entry.id });
+  if (message.role === "user")
+    return settleUserRow(state, {
+      text: textOfContent(message.content),
+      images: imagesOfContent(message.content),
+      at: message.timestamp,
+      entryId: entry.id,
+    });
   if (message.role === "assistant") return reduceAssistantEntry(state, entry, message);
   if (message.role === "toolResult") return reduceToolResultMessage(state, message);
   return state;
@@ -348,13 +360,15 @@ function reduceMessageEntry(state: TranscriptState, entry: MessageEntry): Transc
  * 文本相同的优先；没有相同的（Pi 会把 `/` 输入展开后落盘）就收养最老的那条、
  * 以消息文本为准。认领后重键为规范 id `user:<timestamp>`，settled 即真；
  * pi.entryId 此刻未知（条目路径才带），留给 entry_appended/快照补。
+ * 只有图片没有文字的消息（粘贴图片直接发）也是合法的一条：判空看文本与图片。
  */
 function settleUserRow(
   state: TranscriptState,
-  facts: { text: string; at?: number; entryId?: string },
+  facts: { text: string; images?: RpcImageContent[]; at?: number; entryId?: string },
 ): TranscriptState {
   const text = facts.text;
-  if (!text) return state;
+  const images = facts.images ?? [];
+  if (!text && images.length === 0) return state;
   const at = typeof facts.at === "number" && Number.isFinite(facts.at) ? facts.at : undefined;
   // 同一条目（entryId）已经收进来过：幂等去重
   if (
@@ -393,12 +407,20 @@ function settleUserRow(
     if (index >= 0) {
       const next = [...base.entries];
       if (target.action === "claim") {
-        next[index] = { kind: "user", id, text, pi };
+        next[index] = { kind: "user", id, text, ...(images.length > 0 ? { images } : {}), pi };
         return { ...base, entries: next };
       }
       const row = target.row;
-      if (facts.entryId && row.pi?.entryId !== facts.entryId) {
-        next[index] = { ...row, pi: { ...(row.pi ?? {}), entryId: facts.entryId } };
+      const nextEntryId = facts.entryId && row.pi?.entryId !== facts.entryId ? facts.entryId : undefined;
+      // 事件路径可能先落了行（message_end 带图片），条目路径再补 entryId；
+      // 图片以任一路径到达的为准，不因快照先到而被抹掉
+      const nextImages = images.length > 0 && !row.images?.length ? images : undefined;
+      if (nextEntryId || nextImages) {
+        next[index] = {
+          ...row,
+          ...(nextImages ? { images: nextImages } : {}),
+          pi: { ...(row.pi ?? {}), ...(nextEntryId ? { entryId: nextEntryId } : {}) },
+        };
         return { ...base, entries: next };
       }
       return base;
@@ -406,7 +428,7 @@ function settleUserRow(
   }
   // 全新的一条（重放路径、或没等来乐观行的消息）：直接成行
   const next = [...base.entries];
-  next.splice(appendAt(next), 0, { kind: "user", id, text, pi });
+  next.splice(appendAt(next), 0, { kind: "user", id, text, ...(images.length > 0 ? { images } : {}), pi });
   return { ...base, entries: next };
 }
 
@@ -755,7 +777,11 @@ function reduceMessageEnd(state: TranscriptState, message: unknown): TranscriptS
   if (typed.role === "assistant") return finalizeAssistantRow(state, typed as unknown as AssistantLike);
   if (typed.role === "user") {
     const user = typed as { content?: unknown; timestamp?: number };
-    return settleUserRow(state, { text: textOfContent(user.content), at: user.timestamp });
+    return settleUserRow(state, {
+      text: textOfContent(user.content),
+      images: imagesOfContent(user.content),
+      at: user.timestamp,
+    });
   }
   if (typed.role === "toolResult") return reduceToolResultMessage(state, typed as unknown as Parameters<typeof reduceToolResultMessage>[1]);
   return state;
@@ -1038,6 +1064,26 @@ export function draftEntry(draft: TranscriptDraft): AssistantEntry {
 export function textOfContent(content: unknown): string {
   if (typeof content === "string") return content;
   return textOfBlocks(content);
+}
+
+/**
+ * 消息内容里的图片块（Pi 的 ImageContent 原样）。会话文件是本地受控输入，
+ * 但仍按形状验：type 必须是 image、data 非空、mimeType 以 image/ 开头——
+ * 拼 data URI 渲染之前就只留下能安全交给 `<img>` 的东西。
+ */
+export function imagesOfContent(content: unknown): RpcImageContent[] {
+  if (!Array.isArray(content)) return [];
+  const images: RpcImageContent[] = [];
+  for (const block of content) {
+    if (!block || typeof block !== "object") continue;
+    const candidate = block as { type?: unknown; data?: unknown; mimeType?: unknown };
+    if (candidate.type !== "image" || typeof candidate.data !== "string" || !candidate.data) continue;
+    if (typeof candidate.mimeType !== "string" || !candidate.mimeType.startsWith("image/")) continue;
+    // SVG 是文档不是位图：不进 <img>（与 Markdown 的 svg 围栏走图片沙箱同一纪律）
+    if (/^image\/svg/i.test(candidate.mimeType)) continue;
+    images.push({ type: "image", data: candidate.data, mimeType: candidate.mimeType });
+  }
+  return images;
 }
 
 function textOfBlocks(content: unknown): string {

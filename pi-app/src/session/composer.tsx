@@ -17,7 +17,7 @@
  * 地址）。nsh 的 authSource 行这条线上没有来源数据，不画。
  */
 import { useSignal, useSignalEffect } from "@preact/signals-react";
-import { useRef } from "react";
+import { useEffect, useRef } from "react";
 import { signal } from "@preact/signals-core";
 import { If, Text, View } from "../ui/nsh";
 import { Input, type InputHandle } from "../ui/input";
@@ -39,6 +39,18 @@ import {
   viewFor,
   type SessionThinkingLevel,
 } from "../store/sessions";
+import {
+  MAX_ATTACHMENTS,
+  addAttachment,
+  imageDataUri,
+  imageFilesFromClipboard,
+  imageFilesFromDrop,
+  prepareImageAttachment,
+  removeAttachment,
+  toRpcImages,
+  type Attachment,
+  type PreparedResult,
+} from "./attachments";
 import { openModelMenuRequest, runSlash, slashCandidates } from "./slash";
 
 /** `12.3k`、`1M`、`840`：一眼的 token 数 */
@@ -311,6 +323,41 @@ function EffortControl(props: { sessionId: string }) {
   );
 }
 
+/**
+ * 附件缩略图条：composer 上方的一排小图，单张右上角移除（多张并列）。
+ * 缩略图直接吃内存里的 data URI——不出网，和转录里的用户横幅同一份数据。
+ */
+function AttachmentStrip(props: { images: Attachment[]; onRemove: (id: string) => void }) {
+  const visible = props.images.filter((image) => imageDataUri(image));
+  if (visible.length === 0) return null;
+  return (
+    <View testID="session-attachments" class="flex flex-row flex-wrap items-center gap-1.5">
+      {visible.map((image) => (
+        <View key={image.id} testID={`session-attachment-${image.id}`} class="relative">
+          <View class="overflow-hidden rounded-md border border-line bg-muted" style={{ width: 64, height: 64 }}>
+            <img
+              src={imageDataUri(image)}
+              alt={t(K.session.imageAttachment)}
+              style={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }}
+            />
+          </View>
+          <View
+            role="button"
+            testID={`session-attachment-remove-${image.id}`}
+            accessibilityLabel={t(K.session.imageRemove)}
+            tooltip={t(K.session.imageRemove)}
+            class="absolute flex h-4 w-4 items-center justify-center rounded-full border border-line bg-popover hover:bg-hover active:opacity-70"
+            style={{ top: -5, right: -5 }}
+            onPress={() => props.onRemove(image.id)}
+          >
+            <Glyph name="close" size={8} tint={token("muted-foreground")} />
+          </View>
+        </View>
+      ))}
+    </View>
+  );
+}
+
 /** 运行中提交走哪条道：排队（follow_up）或引导（steer），⋯ 菜单里切 */
 const lane = signal<"followUp" | "steer">("followUp");
 
@@ -360,11 +407,46 @@ function ComposerMore() {
   );
 }
 
-/** 会话 composer：输入加一行全右对齐的页脚 */
-export function ChatComposer(props: { sessionId: string; autofocus?: boolean }) {
+/**
+ * 会话 composer：输入加一行全右对齐的页脚。
+ *
+ * 图片：输入区（整个 composer 根）捕获粘贴与拖拽，图片先经 attachments.ts
+ * 的降采样管线变成附件，挂在输入框上方的缩略图条里；发送时随 prompt/steer/
+ * follow_up 的 images 字段一起走。当前模型的 input 不接受 image 时，粘贴不
+ * 挂附件，只留一条安静提示（不打断输入）。
+ */
+export function ChatComposer(props: {
+  sessionId: string;
+  autofocus?: boolean;
+  /** 图片归一化的注入点（单测给假实现；生产走 attachments.ts 的真管线） */
+  prepareImage?: (file: Blob) => Promise<PreparedResult>;
+}) {
   useReactive();
   const draft = useSignal("");
   const inputRef = useRef<InputHandle | null>(null);
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  // 附件活在 composer 里（不进 store）：发送即清空，草稿与附件互不牵制
+  const attached = useSignal<Attachment[]>([]);
+  /** 安静的图片提示（模型不收、读不出来、超过张数）：4 秒后自己消失 */
+  const imageNotice = useSignal("");
+  const noticeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  /** 拖拽悬停在 composer 上：给一条「松开以添加图片」的提示 */
+  const dropActive = useSignal(false);
+  const attachmentSeq = useRef(0);
+  const prepare = props.prepareImage ?? prepareImageAttachment;
+  // 监听器只装一次：回调现写进 ref，避免每次渲染重挂 native 监听
+  const intakeRef = useRef<(files: File[]) => void>(() => {});
+  const showNotice = (text: string) => {
+    imageNotice.value = text;
+    if (noticeTimer.current) clearTimeout(noticeTimer.current);
+    noticeTimer.current = setTimeout(() => {
+      imageNotice.value = "";
+      noticeTimer.current = null;
+    }, 4_000);
+  };
+  useEffect(() => () => {
+    if (noticeTimer.current) clearTimeout(noticeTimer.current);
+  }, []);
   // set_editor_text 是命令（「此刻替换编辑框内容」）：预填从 store 取走即清，
   // 所以同一值重复到达会再次预填，组件重挂也不会把过期的预填再贴回来
   useSignalEffect(() => {
@@ -382,7 +464,13 @@ export function ChatComposer(props: { sessionId: string; autofocus?: boolean }) 
   const modelsUnavailable = () => models()?.status === "ready" && (models()?.data?.providers.length ?? 0) === 0;
   const waiting = () => view()?.sessionState === "waiting_user";
   const queued = () => view()?.queued ?? 0;
-  const canSubmit = () => draft.value.trim().length > 0 && !!view() && !modelsUnavailable() && !waiting();
+  const canSubmit = () => (draft.value.trim().length > 0 || attached.value.length > 0) && !!view() && !modelsUnavailable() && !waiting();
+  // 模型能力门控：input 里没有 image 就不挂附件（目录没给 input 时不拦——
+  // 未知不等于不支持，后端 SDK 仍会按模型归一化）。切换模型后立即生效。
+  const acceptsImages = () => {
+    const input = view()?.model?.input;
+    return !input || input.includes("image");
+  };
   // 一个 composer 问一次模型目录，空态才知道原因；重试是回去的路
   const asked = useSignal(false);
   useSignalEffect(() => {
@@ -395,6 +483,78 @@ export function ChatComposer(props: { sessionId: string; autofocus?: boolean }) 
     draft.value = "";
     return text;
   };
+  // 粘贴/拖拽进来的文件：先验模型能力，再逐张走降采样管线。任何一张读不出来
+  // 只提示并跳过，不把坏图挂到消息上；超过张数上限的也只要一条提示。
+  const intake = async (files: File[]) => {
+    if (files.length === 0) return;
+    if (!acceptsImages()) {
+      showNotice(t(K.session.imageUnsupported));
+      return;
+    }
+    let unreadable = false;
+    const prepared: Attachment[] = [];
+    for (const file of files) {
+      const result = await prepare(file);
+      if (!result.ok) {
+        unreadable = true;
+        continue;
+      }
+      attachmentSeq.current += 1;
+      prepared.push({ id: `image:${attachmentSeq.current}`, ...result.image });
+    }
+    if (unreadable) showNotice(t(K.session.imageUnreadable));
+    let list = attached.value;
+    let full = false;
+    for (const image of prepared) {
+      const next = addAttachment(list, image);
+      list = next.list;
+      if (next.rejected) full = true;
+    }
+    attached.value = list;
+    if (full) showNotice(t(K.session.imageLimit, { count: MAX_ATTACHMENTS }));
+  };
+  intakeRef.current = (files) => void intake(files);
+  // 粘贴走 clipboardData.items（用户手势自带授权，不碰 navigator.clipboard）；
+  // 只有图片时才拦默认，文本粘贴仍落输入框。拖拽同一根管线。
+  useEffect(() => {
+    const node = rootRef.current;
+    if (!node) return;
+    const onPaste = (event: ClipboardEvent) => {
+      const files = imageFilesFromClipboard(event.clipboardData);
+      if (files.length === 0) return;
+      event.preventDefault();
+      intakeRef.current(files);
+    };
+    const onDragOver = (event: DragEvent) => {
+      if (!event.dataTransfer || !Array.from(event.dataTransfer.types).includes("Files")) return;
+      event.preventDefault();
+      dropActive.value = true;
+    };
+    const onDragLeave = (event: DragEvent) => {
+      const next = event.relatedTarget;
+      if (next instanceof Node && node.contains(next)) return;
+      dropActive.value = false;
+    };
+    const onDrop = (event: DragEvent) => {
+      dropActive.value = false;
+      // 拖进来的任何文件都不让浏览器接管（否则它会把文件当导航打开）；
+      // 只有图片进附件管线
+      if ((event.dataTransfer?.files.length ?? 0) > 0) event.preventDefault();
+      const files = imageFilesFromDrop(event.dataTransfer);
+      if (files.length === 0) return;
+      intakeRef.current(files);
+    };
+    node.addEventListener("paste", onPaste);
+    node.addEventListener("dragover", onDragOver);
+    node.addEventListener("dragleave", onDragLeave);
+    node.addEventListener("drop", onDrop);
+    return () => {
+      node.removeEventListener("paste", onPaste);
+      node.removeEventListener("dragover", onDragOver);
+      node.removeEventListener("dragleave", onDragLeave);
+      node.removeEventListener("drop", onDrop);
+    };
+  }, []);
   const currentEffort = () => !!(view()?.thinkingLevel ?? view()?.configOptions.find((option) => option.id === "thought_level"));
   const context = () => contextLine(view()?.contextUsage);
   // 扩展旁路界面请求（setStatus / setWidget）：安静一行——faint 小字，没有就不画
@@ -424,11 +584,14 @@ export function ChatComposer(props: { sessionId: string; autofocus?: boolean }) 
     if (runDraft()) return;
     if (!canSubmit()) return;
     const text = take();
+    // 附件随消息一起走：发送即清空（失败时乐观行仍留着图片与文字）
+    const images = toRpcImages(attached.value);
+    if (images.length > 0) attached.value = [];
     // 一轮在跑时 Enter 是礼貌道：消息等它的回合（lanes 见 ⋯ 菜单）
     if (streaming()) {
-      if (lane.value === "steer") steer(text);
-      else followUp(text);
-    } else send(text);
+      if (lane.value === "steer") steer(text, images);
+      else followUp(text, images);
+    } else send(text, images);
   };
   // 斜杠弹层的点外面关闭：弹层与输入框之外的 pointerdown 收起候选；只收起
   // 不拦截——那一次点击照常落到它落的地方（开另一个菜单、点发送……）
@@ -446,6 +609,7 @@ export function ChatComposer(props: { sessionId: string; autofocus?: boolean }) 
   });
   return (
     <View
+      ref={rootRef}
       testID="session-composer"
       style={{
         width: "100%",
@@ -480,6 +644,19 @@ export function ChatComposer(props: { sessionId: string; autofocus?: boolean }) 
       <If when={queued() > 0}>
         <Text testID="session-queued" class="text-[11px] text-faint">
           {t(K.session.queued, { count: queued() })}
+        </Text>
+      </If>
+      {/* 图片的安静提示：模型不收、读不出来、超过张数——faint 一行，4 秒自散 */}
+      <If when={!!imageNotice.value}>
+        <View testID="session-image-notice" class="flex-row items-center gap-1.5">
+          <Glyph name="alert" size={10} tint={token("faint")} />
+          <Text class="text-[11px] leading-[16px] text-faint">{imageNotice.value}</Text>
+        </View>
+      </If>
+      {/* 拖拽悬停：只给一条「松开以添加图片」的提示，不画框 */}
+      <If when={dropActive.value}>
+        <Text testID="session-image-drop" class="text-[11px] leading-[16px] text-faint">
+          {t(K.session.imageDrop)}
         </Text>
       </If>
       {/* 扩展的旁路界面请求：状态行（多键「 · 」连接）与输入框上方的工作指示 */}
@@ -517,6 +694,7 @@ export function ChatComposer(props: { sessionId: string; autofocus?: boolean }) 
           ))}
         </View>
       </If>
+      <AttachmentStrip images={attached.value} onRemove={(id) => (attached.value = removeAttachment(attached.value, id))} />
       <Input
         ref={inputRef}
         testID="session-input"

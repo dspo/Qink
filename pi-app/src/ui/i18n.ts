@@ -153,6 +153,14 @@ export const K = {
     /** 单条上限（本仓库补的键， 没有）：超长助手文本只渲染开头 */
     entryClipNote: "app.session.entryClipNote",
     entryShowAll: "app.session.entryShowAll",
+    /** 图片附件（本仓库补的键）：composer 的粘贴/拖拽与用户横幅的图片渲染 */
+    imageAttachment: "app.session.imageAttachment",
+    imageRemove: "app.session.imageRemove",
+    imageUnsupported: "app.session.imageUnsupported",
+    imageUnreadable: "app.session.imageUnreadable",
+    imageLimit: "app.session.imageLimit",
+    imageDrop: "app.session.imageDrop",
+    imageClose: "app.session.imageClose",
   },
   banner: {
     skills: "app.banner.skills",

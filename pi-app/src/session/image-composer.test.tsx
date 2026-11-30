@@ -1,0 +1,205 @@
+/**
+ * composer 的图片链路（Q40）：粘贴捕获 → 附件缩略图条 → 发送随行 → 清空；
+ * 模型 input 不含 image 时不挂附件、给一条安静提示；运行中走 steer/follow_up
+ * 也带附件。图片归一化用假实现（真 canvas 路径在浏览器夹具/真引擎验）。
+ */
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { act, cleanup, fireEvent, render } from "@testing-library/react";
+import { FakeSessionBridge } from "../bridge/fake";
+import { ChatComposer } from "./composer";
+import { bindBridge, resetStore } from "../store/sessions";
+import { setLocale } from "../ui/i18n";
+import type { PreparedResult } from "./attachments";
+
+const SESSION = "test-session";
+
+async function tick(): Promise<void> {
+  await new Promise((resolve) => setTimeout(resolve, 0));
+}
+
+function respond(bridge: FakeSessionBridge, commandType: string, data: unknown): void {
+  const line = bridge.sent.findLast((candidate) => JSON.parse(candidate).type === commandType);
+  if (!line) throw new Error(`桥上没有发出过 ${commandType}`);
+  const command = JSON.parse(line);
+  bridge.pushLine(JSON.stringify({ id: command.id, type: "response", command: commandType, success: true, data }));
+}
+
+function event(bridge: FakeSessionBridge, payload: Record<string, unknown>): void {
+  bridge.pushLine(JSON.stringify(payload));
+}
+
+function stateData(input: string[]) {
+  return {
+    model: {
+      id: "claude-x",
+      name: "Claude X",
+      api: "anthropic-messages",
+      provider: "anthropic",
+      baseUrl: "https://example.invalid",
+      input,
+      cost: {},
+      contextWindow: 200000,
+      maxTokens: 8192,
+      reasoning: true,
+    },
+    thinkingLevel: "medium",
+    isStreaming: false,
+    isCompacting: false,
+    steeringMode: "all",
+    followUpMode: "all",
+    sessionId: SESSION,
+    autoCompactionEnabled: true,
+    messageCount: 0,
+    pendingMessageCount: 0,
+  };
+}
+
+/** 假归一化：文件名里带数字的给不同 data，其余固定 */
+function fakePrepare(file: Blob): Promise<PreparedResult> {
+  const name = file instanceof File ? file.name : "";
+  const seed = name.replace(/[^\d]/g, "") || "1";
+  return Promise.resolve({
+    ok: true,
+    image: { mimeType: "image/png", data: `QUJD${seed}`, byteLength: 3, width: 10, height: 10 },
+  });
+}
+
+/** 在输入框上派发一次粘贴（原生 listener 读 clipboardData.items） */
+function paste(input: HTMLElement, files: File[]): void {
+  const data = {
+    items: files.map((file) => ({ kind: "file", type: file.type, getAsFile: () => file })),
+    files,
+  } as unknown as DataTransfer;
+  const clipboard = new Event("paste", { bubbles: true, cancelable: true });
+  Object.defineProperty(clipboard, "clipboardData", { value: data });
+  act(() => {
+    input.dispatchEvent(clipboard);
+  });
+}
+
+function imageFile(index: number): File {
+  return new File([new Uint8Array([index])], `shot${index}.png`, { type: "image/png" });
+}
+
+async function mount(input: string[] = ["text", "image"]) {
+  const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+  bindBridge(bridge);
+  respond(bridge, "get_state", stateData(input));
+  respond(bridge, "get_entries", { entries: [], leafId: null });
+  await tick();
+  const page = render(<ChatComposer sessionId={SESSION} prepareImage={fakePrepare} />);
+  await act(async () => {
+    await tick();
+  });
+  return { bridge, page, input: page.queryByTestId("session-input")! };
+}
+
+beforeEach(() => {
+  setLocale("zh-CN");
+  resetStore();
+});
+afterEach(() => cleanup());
+
+describe("composer 图片粘贴", () => {
+  test("粘贴出附件缩略图；无文字也能发送；prompt 带 images；发送后清空", async () => {
+    const { bridge, page, input } = await mount();
+    paste(input, [imageFile(1)]);
+    await act(async () => {
+      await tick();
+    });
+    expect(page.queryByTestId("session-attachments")).not.toBeNull();
+    const thumb = page.queryByTestId("session-attachment-image:1");
+    expect(thumb).not.toBeNull();
+    expect(thumb!.querySelector("img")!.getAttribute("src")).toBe("data:image/png;base64,QUJD1");
+    // 只有图片，发送位可用
+    expect(page.queryByTestId("session-send")!.getAttribute("aria-disabled")).toBeNull();
+    act(() => fireEvent.click(page.queryByTestId("session-send")!));
+    const prompts = bridge.sent.map((line) => JSON.parse(line)).filter((message) => message.type === "prompt");
+    expect(prompts.length).toBe(1);
+    expect(prompts[0].message).toBe("");
+    expect(prompts[0].images).toEqual([{ type: "image", data: "QUJD1", mimeType: "image/png" }]);
+    // 附件条清空
+    expect(page.queryByTestId("session-attachments")).toBeNull();
+  });
+
+  test("多张并列；单张移除只影响那一张", async () => {
+    const { page, input } = await mount();
+    paste(input, [imageFile(1), imageFile(2)]);
+    await act(async () => {
+      await tick();
+    });
+    expect(page.queryByTestId("session-attachment-image:1")).not.toBeNull();
+    expect(page.queryByTestId("session-attachment-image:2")).not.toBeNull();
+    act(() => fireEvent.click(page.queryByTestId("session-attachment-remove-image:1")!));
+    expect(page.queryByTestId("session-attachment-image:1")).toBeNull();
+    expect(page.queryByTestId("session-attachment-image:2")).not.toBeNull();
+  });
+
+  test("文本粘贴不拦默认：没有图片项时什么都不发生", async () => {
+    const { page, input } = await mount();
+    const data = {
+      items: [{ kind: "string", type: "text/plain", getAsFile: () => null }],
+      files: [],
+    } as unknown as DataTransfer;
+    const clipboard = new Event("paste", { bubbles: true, cancelable: true });
+    Object.defineProperty(clipboard, "clipboardData", { value: data });
+    let prevented = false;
+    act(() => {
+      input.dispatchEvent(clipboard);
+      prevented = clipboard.defaultPrevented;
+    });
+    await act(async () => {
+      await tick();
+    });
+    expect(page.queryByTestId("session-attachments")).toBeNull();
+    expect(prevented).toBe(false);
+  });
+
+  test("模型 input 不含 image：不挂附件，只留一条安静提示", async () => {
+    const { page, input } = await mount(["text"]);
+    paste(input, [imageFile(1)]);
+    await act(async () => {
+      await tick();
+    });
+    expect(page.queryByTestId("session-attachments")).toBeNull();
+    expect(page.queryByTestId("session-image-notice")!.textContent).toContain("当前模型不接受图片");
+  });
+
+  test("读不出来的图只提示并跳过，不影响同批的其他图", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    bindBridge(bridge);
+    respond(bridge, "get_state", stateData(["text", "image"]));
+    respond(bridge, "get_entries", { entries: [], leafId: null });
+    await tick();
+    const prepare = async (file: Blob): Promise<PreparedResult> =>
+      file instanceof File && file.name.includes("bad")
+        ? { ok: false, reason: "unreadable" }
+        : fakePrepare(file);
+    const page = render(<ChatComposer sessionId={SESSION} prepareImage={prepare} />);
+    await act(async () => {
+      await tick();
+    });
+    const input = page.queryByTestId("session-input")!;
+    paste(input, [new File([new Uint8Array([0])], "bad.png", { type: "image/png" }), imageFile(2)]);
+    await act(async () => {
+      await tick();
+    });
+    expect(page.queryByTestId("session-image-notice")!.textContent).toContain("读不出来");
+    expect(page.queryByTestId("session-attachment-image:1")).not.toBeNull();
+  });
+
+  test("运行中发送走 follow_up 也带附件", async () => {
+    const { bridge, page, input } = await mount();
+    act(() => event(bridge, { type: "agent_start" }));
+    paste(input, [imageFile(1)]);
+    await act(async () => {
+      await tick();
+    });
+    act(() => fireEvent.change(input, { target: { value: "附一张图" } }));
+    act(() => fireEvent.keyDown(input, { key: "Enter" }));
+    const queued = bridge.sent.map((line) => JSON.parse(line)).filter((message) => message.type === "follow_up");
+    expect(queued.length).toBe(1);
+    expect(queued[0].message).toBe("附一张图");
+    expect(queued[0].images).toEqual([{ type: "image", data: "QUJD1", mimeType: "image/png" }]);
+  });
+});
