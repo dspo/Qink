@@ -46,7 +46,9 @@ class Pty;
 //      插得进来；drain 落定才做一次 render_state_update，不是每块一次；
 //   3. 回调接线：WRITE_PTY（终端应答写回 Pty，回调在 vt_write 期间触发，
 //      绝不在回调里再 vt_write 同一 terminal——头文件明言不可重入）；
-//      TITLE_CHANGED / PWD_CHANGED（OSC 0/2、OSC 7）转 Qt 信号；
+//      TITLE_CHANGED / PWD_CHANGED（OSC 0/2、OSC 7）转 Qt 信号。标题
+//      双源合成（#5）：OSC 源 + Pty 前台命令追踪源，有效标题=运行命令>
+//      OSC，合成结果变才发 titleChanged（Windows 无追踪源即纯 OSC）；
 //   4. render-state 暴露给渲染层（PR4）：frameReady() 通知 + renderState()
 //      访问器，TerminalItem 在 synchronize()（GUI 线程阻塞）里读快照建行
 //      缓冲，画完整帧后 markFrameConsumed() 消脏。
@@ -177,15 +179,18 @@ public:
     // 单格像素尺寸（PR4 拿到字形度量后设置；resize 用它喂 vt 层的像素尺寸）。
     void setCellPixelSize(int widthPx, int heightPx);
 
-    // 当前标题 / 工作目录（OSC 0/2、OSC 7 路径原样；缺省为空串）。变化经
-    // titleChanged / pwdChanged 信号上报，读接口供 sheet 初始化兜底用。
+    // 当前有效标题（#5 合成：运行命令 > OSC 0/2 > 空串兜底，缺省「终端」
+    // 由 sheet 侧给）与工作目录（OSC 7 路径原样）。变化经 titleChanged /
+    // pwdChanged 信号上报，读接口供 sheet 初始化兜底用（与上报同源）。
     Q_INVOKABLE QString title() const;
     Q_INVOKABLE QString pwd() const;
 
 signals:
     void started();
     void failed(const QString &reason);
-    // OSC 0/2 标题变化（vt 回调 → get DATA_TITLE → 本信号）
+    // 有效标题变化（#5：双源合成——Pty 前台命令追踪（仅 Unix）+ vt OSC
+    // 0/2 回调；任一来源变化且合成结果变才发。命令跑起来盖 OSC，命令结束
+    // 回退 OSC，终端 body 据此写 handle.title（last-writer-wins 不变））
     void titleChanged(const QString &title);
     // OSC 7 / OSC 9 / OSC 1337 工作目录变化（路径原样，可能是 file:// URI）
     void pwdChanged(const QString &pwd);
@@ -214,6 +219,9 @@ private:
     void handleWritePty(const QByteArray &data);
     void handleTitleChanged();
     void handlePwdChanged();
+    // 标题合成（#5）：有效标题 = m_foregroundCommand 非空 ? 它 : m_oscTitle；
+    // 合成结果变化才 emit titleChanged（两个来源共用这一个出口）
+    void publishTitleIfChanged();
 
 private Q_SLOTS:
     // Pty::readyRead 批次入口：并入待喂缓冲后跑一轮消费
@@ -285,4 +293,11 @@ private:
     QString m_pendingShellPath;
     QString m_pendingCwd;
     QStringList m_pendingArgs;
+
+    // 标题双源（#5，全 GUI 线程）：OSC 0/2 原样值（handleTitleChanged 更新）、
+    // Pty 前台命令追踪值（Windows 恒空）。m_effectiveTitle 是上次上报的合成
+    // 结果（title() 与 titleChanged 同源）
+    QString m_oscTitle;
+    QString m_foregroundCommand;
+    QString m_effectiveTitle;
 };

@@ -405,6 +405,35 @@ set_target_properties(experience_test PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
 )
 
+# ---- title_test：运行命令即标题（终端批 C #5）headless 回归 ----
+# 纯控制台 QCoreApplication，绝不打开 GUI；覆盖 Pty 前台进程组追踪（Unix
+# tcgetpgrp + 进程名 basename，交互 shell 夹具）与 TerminalSession 标题
+# 合成（运行命令 > OSC 0/2）。与 Steer/session_test 共用同一份源码。验证
+# 命令：cmake --build build && ./build/title_test（逐条 PASS/FAIL，退出码
+# 非 0 即失败）
+qt_add_executable(title_test
+    src/backend/terminal/title_test.cpp
+    src/backend/LoginShellEnv.cpp
+    src/backend/terminal/TerminalSession.cpp
+    src/backend/terminal/Pty.cpp
+    src/backend/terminal/PtyPosix.cpp
+    src/backend/terminal/PtyConPty.cpp
+)
+target_include_directories(title_test PRIVATE src/backend)
+target_link_libraries(title_test PRIVATE
+    Qt6::Core
+    # TerminalSession 的选中即拷贝钩子经 QGuiApplication/QClipboard 头文件
+    # 依赖 QtGui（同 session_test）
+    Qt6::Gui
+    # QML_ELEMENT 注解需要 QtQml 头（同 pty_test/session_test）
+    Qt6::Qml
+    # vt 仿真（TerminalSession 的接线对象）
+    ghostty-vt::ghostty-vt
+)
+set_target_properties(title_test PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+)
+
 # ---- render_test：渲染核心 headless 像素回归（PR4a）----
 # 纯离屏，绝不打开桌面窗口（QT_QPA_PLATFORM 未设时测试进程内强制 offscreen）。
 # 双验证路径：

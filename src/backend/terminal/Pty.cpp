@@ -15,6 +15,11 @@ namespace {
 // 换有界时延，子进程往 PTY 写会在内核缓冲满后自然阻塞（这正是 PTY 流控）
 constexpr qint64 kPendingSoftCapBytes = 4 * 1024 * 1024;
 
+// 前台命令追踪（#5）轮询周期：300ms 是「标题更新手感」（敲下命令半秒内
+// 页签换名）与常驻开销（一拍一次 tcgetpgrp ioctl + 偶发一次 /proc 或
+// proc_pidpath 读）的折中。GUI 线程 QTimer 调度，仅 running 时在跑
+constexpr int kForegroundPollMs = 300;
+
 } // namespace
 
 Pty::Pty(QObject *parent) : QObject(parent)
@@ -25,6 +30,11 @@ Pty::Pty(QObject *parent) : QObject(parent)
     m_exitPoll = new QTimer(this);
     m_exitPoll->setInterval(50);
     connect(m_exitPoll, &QTimer::timeout, this, [this] { pollProcessExit(); });
+#else
+    // 前台命令追踪（#5，Unix）：一拍一查 tty 前台进程组，变化才上报
+    m_foregroundPoll = new QTimer(this);
+    m_foregroundPoll->setInterval(kForegroundPollMs);
+    connect(m_foregroundPoll, &QTimer::timeout, this, &Pty::pollForegroundCommand);
 #endif
 }
 
@@ -35,6 +45,12 @@ Pty::~Pty()
         m_exitPoll->stop();
         delete m_exitPoll;
         m_exitPoll = nullptr;
+    }
+#else
+    // 停表先行：shutdownSync 的 join/强杀期间不再有轮询拍进来
+    if (m_foregroundPoll) {
+        m_foregroundPoll->stop();
+        m_foregroundPoll = nullptr;
     }
 #endif
     // 平台分册兜底：join 读线程 + 有界强杀 + 关 master/句柄。
@@ -88,6 +104,10 @@ void Pty::start(const QString &shellPath, const QString &cwd,
 
 #if defined(Q_OS_WIN)
     m_exitPoll->start();
+#else
+    // 前台追踪随会话起跑；上一世的残留名先清（正常路径 deliverExit 已清）
+    m_foregroundCommand.clear();
+    m_foregroundPoll->start();
 #endif
 }
 
@@ -195,6 +215,15 @@ void Pty::deliverExit(int code)
 #if defined(Q_OS_WIN)
     if (m_exitPoll)
         m_exitPoll->stop();
+#else
+    // 前台追踪随会话终止：停表 + 补一发空闲（若有命令在跑），上层标题
+    // 合成回退 OSC。先于 closeMaster——停表后轮询不再摸 master fd
+    if (m_foregroundPoll)
+        m_foregroundPoll->stop();
+    if (!m_foregroundCommand.isEmpty()) {
+        m_foregroundCommand.clear();
+        emit foregroundChanged(QString());
+    }
 #endif
     m_running = false;
     m_terminating = false;

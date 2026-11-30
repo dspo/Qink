@@ -2,6 +2,9 @@
 
 #if defined(Q_OS_UNIX) // 平台分册：macOS / Linux
 
+#include <QFile>
+#include <QFileInfo>
+
 #include <cerrno>
 #include <cstring>
 #include <vector>
@@ -16,6 +19,42 @@
 #include <termios.h>
 #include <time.h>
 #include <unistd.h>
+
+#if defined(__APPLE__)
+#include <libproc.h> // proc_pidpath：前台命令全路径（#5 进程名获取）
+#endif
+
+namespace {
+
+// 前台命令名（#5）：取进程组首进程（作业控制 shell 建前台作业时以组内首个
+// 进程为组长，pid==pgid）的可执行名 basename。
+//   macOS：proc_pidpath 全路径 → basename；
+//   Linux：/proc/<pgid>/cmdline 的 argv[0] → basename（comm 被内核截到
+//          15 字节，只作 cmdline 不可读时的兜底）。
+// 拿不到（组长刚退出等竞态）返回空串，调用方按空闲上报
+QString foregroundProcessName(pid_t pgid)
+{
+#if defined(__APPLE__)
+    std::vector<char> buf(4 * 1024, '\0');
+    if (::proc_pidpath(pgid, buf.data(), static_cast<uint32_t>(buf.size())) > 0)
+        return QFileInfo(QString::fromLocal8Bit(buf.data())).fileName();
+#else
+    QFile cmd(QStringLiteral("/proc/%1/cmdline").arg(qint64(pgid)));
+    if (cmd.open(QIODevice::ReadOnly)) {
+        const QByteArray all = cmd.readAll();
+        const qsizetype nul = all.indexOf('\0');
+        const QByteArray argv0 = nul >= 0 ? all.left(nul) : all;
+        if (!argv0.isEmpty())
+            return QFileInfo(QString::fromLocal8Bit(argv0)).fileName();
+    }
+    QFile comm(QStringLiteral("/proc/%1/comm").arg(qint64(pgid)));
+    if (comm.open(QIODevice::ReadOnly))
+        return QString::fromLocal8Bit(comm.readAll().trimmed());
+#endif
+    return QString();
+}
+
+} // namespace
 
 // ---------------------------------------------------------------------------
 // 启动：docs/terminal-architecture.md §4.2 配方原样。
@@ -288,6 +327,33 @@ void Pty::closeMaster()
         ::close(m_masterFd);
         m_masterFd = -1;
     }
+}
+
+// ---------------------------------------------------------------------------
+// 前台命令追踪一拍（#5，GUI 线程 300ms 一拍）：
+//   * tcgetpgrp(m_masterFd) 取 tty 前台进程组。交互 shell（作业控制开启）
+//     把前台命令放进独立进程组并 tcsetpgrp 置前台，所以组 id != shell pid
+//     （setsid 后 m_pid 即组 id）即「有命令在跑」；== shell pid 即空闲。
+//   * tcgetpgrp 失败（EIO：对端全关、macOS 关页签常见）按空闲。
+//   * tcgetpgrp 是对 master fd 的只读查询，与读线程的 poll/read 并发安全；
+//     本函数只摸 m_masterFd/m_pid/m_running/m_foregroundCommand——全 GUI
+//     线程成员，读线程不碰（§8 线程纪律）。
+//   * 名字变化才 emit（重复上报会以 300ms 节拍刷事件队列）。
+// ---------------------------------------------------------------------------
+void Pty::pollForegroundCommand()
+{
+    if (!m_running || m_masterFd < 0)
+        return;
+    pid_t fg = ::tcgetpgrp(m_masterFd);
+    if (fg < 0)
+        fg = 0; // 对端已关等：按空闲
+    QString name;
+    if (fg > 0 && fg != static_cast<pid_t>(m_pid))
+        name = foregroundProcessName(fg);
+    if (name == m_foregroundCommand)
+        return;
+    m_foregroundCommand = name;
+    emit foregroundChanged(name);
 }
 
 // 析构兜底（§4.4 同步压缩版，不 emit）：停旗 → join 读线程（poll 最迟

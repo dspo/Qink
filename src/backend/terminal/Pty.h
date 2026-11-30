@@ -25,7 +25,12 @@ class QTimer;
 //   3. 按防死锁顺序销毁（§4.4）——Unix：SIGHUP → drain → kill(-pgid)
 //      升级兜底（setsid 后子进程自成进程组，-pid 覆盖孙进程）；Windows
 //      五步：关应用写端 → ClosePseudoConsole → 显式关 out_write 应用副本
-//      → 收进程 → 关 Job 句柄触发杀树。
+//      → 收进程 → 关 Job 句柄触发杀树；
+//   4. 前台命令追踪（#5，仅 Unix）——GUI 线程低频轮询 tcgetpgrp(master)，
+//      交互 shell 把前台命令放进独立进程组，组 != shell pid 即「有命令在
+//      跑」，此时取组首进程名发 foregroundChanged；Windows 无 tcgetpgrp
+//      对等物，恒不发（标题合成回退纯 OSC）。轮询只读 master fd，与读
+//      线程并发安全；读写线程纪律不变（读线程不碰任何 GUI 态）。
 // 不做 VT 仿真、不做渲染、不了解 sheet——依赖方向单向
 // （TerminalSheet → TerminalItem → TerminalSession → Pty）。
 // exitCode 约定与 PiSessionLink 一致：0 正常退出；大于 0 是退出码或终止
@@ -75,6 +80,10 @@ signals:
     // 进程退出确认（exitCode 约定见类注释）
     void exited(int code);
     void runningChanged();
+    // 前台命令名变化（#5，仅 Unix 发）：命令跑起来发进程名 basename，命令
+    // 结束/会话终止发空串。Windows 无 tcgetpgrp 对等物恒不发——上层标题
+    // 合成自动回退 OSC
+    void foregroundChanged(const QString &command);
 
 private:
     // 平台实现分册：PtyPosix.cpp（Q_OS_UNIX）/ PtyConPty.cpp（Q_OS_WIN）。
@@ -87,6 +96,7 @@ private:
     void readerLoop();        // 读线程主体：阻塞读 → appendOutput
     void reapAndPostExit();   // 读线程收尾：等进程退出 → deliverExit
     void escalate(int stage); // Unix 终止升级：0=SIGHUP 1=组TERM 2=组KILL
+    void pollForegroundCommand(); // Unix 前台追踪一拍（PtyPosix.cpp；Windows 分册空实现）
     void closeMaster();
     void shutdownSync();              // 析构兜底：join 读线程 + 有界强杀
     void teardownConPty(int graceMs); // Windows 五步销毁（顺序即防死锁）
@@ -135,5 +145,9 @@ private:
     QTimer *m_exitPoll = nullptr;
 #else
     int m_masterFd = -1; // pty master（CLOEXEC；读线程 poll，销毁时关）
+    // 前台命令追踪（#5，仅 Unix）：GUI 线程低频轮询表 + 最近一次上报的
+    // 命令名（变化才发信号，300ms 一拍不刷队列）。仅 running 时跑
+    QTimer *m_foregroundPoll = nullptr;
+    QString m_foregroundCommand;
 #endif
 };

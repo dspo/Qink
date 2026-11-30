@@ -61,6 +61,13 @@ TerminalSession::TerminalSession(QObject *parent)
     connect(m_pty, &Pty::started, this, &TerminalSession::started);
     connect(m_pty, &Pty::failed, this, &TerminalSession::failed);
     connect(m_pty, &Pty::readyRead, this, &TerminalSession::drainOutput);
+    // 前台命令追踪（#5）：Unix 有信号（命令名/空串），Windows 恒不发——
+    // 两种路径在标题合成里自然收敛，见 publishTitleIfChanged
+    connect(m_pty, &Pty::foregroundChanged, this,
+        [this](const QString &command) {
+            m_foregroundCommand = command;
+            publishTitleIfChanged();
+        });
     connect(m_pty, &Pty::exited, this, [this](int code) {
         // Pty 保证最后一批 readyRead 经队列先于 exited 到达（同一 GUI 队列
         // 保序），此处 feed 必已落定；补一次快照让渲染层画到子进程的最后画面
@@ -751,13 +758,9 @@ qint64 TerminalSession::pid() const
 
 QString TerminalSession::title() const
 {
-    GhosttyString s = {};
-    if (!m_terminal
-            || ghostty_terminal_get(m_terminal, GHOSTTY_TERMINAL_DATA_TITLE, &s)
-                != GHOSTTY_SUCCESS)
-        return QString();
-    return QString::fromUtf8(reinterpret_cast<const char *>(s.ptr),
-        qsizetype(s.len));
+    // 有效标题（#5 合成）：与 titleChanged 上报同源（sheet 初始化兜底读的
+    // 就是这个值，不再单独读 vt DATA_TITLE——那是合成的一个输入而非结果）
+    return m_effectiveTitle;
 }
 
 QString TerminalSession::pwd() const
@@ -807,13 +810,30 @@ void TerminalSession::handleWritePty(const QByteArray &data)
 
 void TerminalSession::handleTitleChanged()
 {
-    // 回调内 get DATA_TITLE 读新值（借用串，只在本次调用有效——立即转 QString）
+    // 回调内 get DATA_TITLE 读新值（借用串，只在本次调用有效——立即转
+    // QString）。存为 OSC 源后走合成出口（#5）——OSC 只是一个输入，前台
+    // 命令在跑时它不直接外显
     GhosttyString s = {};
     if (ghostty_terminal_get(m_terminal, GHOSTTY_TERMINAL_DATA_TITLE, &s)
             != GHOSTTY_SUCCESS)
         return;
-    emit titleChanged(QString::fromUtf8(reinterpret_cast<const char *>(s.ptr),
-        qsizetype(s.len)));
+    m_oscTitle = QString::fromUtf8(reinterpret_cast<const char *>(s.ptr),
+        qsizetype(s.len));
+    publishTitleIfChanged();
+}
+
+// 标题合成（#5）：运行命令 > OSC 0/2 > 空串。优先级仲裁是 body 内部策略
+// （sheet-handle-protocol.md §4：handle.title 仍 last-writer-wins，本类是
+// 唯一写者）。命令跑起来盖 OSC、命令结束（前台空）回退 OSC，两向都经这里
+// 出口且结果变化才发——信号序列与 handle.title 可见状态严格一致
+void TerminalSession::publishTitleIfChanged()
+{
+    const QString effective =
+        m_foregroundCommand.isEmpty() ? m_oscTitle : m_foregroundCommand;
+    if (effective == m_effectiveTitle)
+        return;
+    m_effectiveTitle = effective;
+    emit titleChanged(effective);
 }
 
 void TerminalSession::handlePwdChanged()

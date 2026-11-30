@@ -359,6 +359,14 @@ void Pty::escalate(int)
     // Unix 专用升级链；Windows 的宽限语义在 teardown 第④步兑现
 }
 
+void Pty::pollForegroundCommand()
+{
+    // 前台命令追踪（#5）Unix 专用：Windows 无 tcgetpgrp 对等物（ConPTY
+    // 下前台进程组概念不外露，GetConsoleProcessList 廉价语义也不同），
+    // 不建轮询表、不发 foregroundChanged——TerminalSession 标题合成自动
+    // 回退纯 OSC，平台不对称是显式决策（§7.2 同款）
+}
+
 void Pty::closeMaster()
 {
     // master 概念归 Unix；Windows 句柄统一在 teardownConPty 释放
