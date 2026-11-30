@@ -54,6 +54,8 @@
 //                    供虚拟化滚动回归（时间戳逐一递增，身份键不撞）
 //   mermaid:         助手回复含 mermaid 围栏，图源夹带 themeCSS 信标指令，
 //                    供「图渲染不出网」断言
+//   thinking:        思考流式段（段落与紧列表交替的 Markdown）后同消息文本
+//                    收尾，供思考泳道排版验收（列表条目继承根部基调）
 // 工具场景的 result/details 逐字段对照 Pi 1.5.0 内置工具源码
 // （dist/core/tools 的 bash.js / read.js / edit.js / edit-diff.js / write.js）。
 
@@ -353,6 +355,30 @@ export const CUSTOM_ENTRY_DATA = {
 /** fail 剧本 */
 const FAIL_TEXT = "这次回复将以错误结束。";
 const FAIL_ERROR_MESSAGE = "模拟的模型错误（fail 剧本）";
+
+/**
+ * thinking 剧本的思考正文：段落与紧列表交替、加粗与行内代码混排、末尾一个
+ * 围栏代码块——思考泳道 Markdown 渲染的目标形状（紧列表条目不包 <p>，靠
+ * 根部基调继承，不跳字号字重）。首行是触发条，其余进正文。
+ */
+export const THINKING_THOUGHTS_TEXT = [
+  "先核对渲染分支，再给出结论。",
+  "",
+  "第一段：普通段落，观察字号与字重。",
+  "",
+  "- 列表条目一",
+  "- **加粗** 的列表条目二",
+  "- 带行内代码 `render.ts` 的条目三",
+  "",
+  "收尾段落：与列表相邻，字号不应跳动。",
+  "",
+  "```js",
+  'console.log("思考里的围栏代码");',
+  "```",
+].join("\n");
+
+/** thinking 剧本的收尾文本（思考之后的同消息正文） */
+export const THINKING_REPLY_TEXT = "思考结束，这是收尾文本。";
 
 /** long 剧本：持续约 20 秒（delay 决定增量数），用来测中止 */
 const LONG_DURATION_MS = 20_000;
@@ -848,6 +874,8 @@ async function runTurn(session, text, runMessages) {
       return await bulkBody(session, opts);
     case "mermaid":
       return await textBody(session, opts, { text: MERMAID_REPLY_TEXT });
+    case "thinking":
+      return await thinkingBody(session, opts);
     case "confirm":
       return await dialogBody(session, opts, "confirm");
     case "input":
@@ -920,6 +948,62 @@ async function streamAssistantText(session, opts, chunks, payload = {}) {
 /** 纯文本正文（默认/fail）：turn_end 空 toolResults 收束 */
 async function textBody(session, opts, payload) {
   const message = await streamAssistantText(session, opts, chunkText(payload.text), payload);
+  session.outEvent({ type: "turn_end", message, toolResults: [] });
+  return { aborted: message.stopReason === "aborted" };
+}
+
+/**
+ * thinking 正文：思考流式段（thinking_start → 若干 thinking_delta → thinking_end，
+ * contentIndex 0）之后同一条助手消息里接文本收尾（contentIndex 1）——时序照
+ * 真实源码：思考与文本是同一条助手消息的两个内容块，message_end 的 content
+ * 两个块都在（前端据此定稿思考行与正文行）。中止以已流出的部分收束。
+ */
+async function thinkingBody(session, opts) {
+  const { model, runMessages, stopRequested, markAborted } = opts;
+  session.outEvent({ type: "message_start", message: pendingAssistant(model) });
+
+  let thoughts = "";
+  session.outUpdate({ type: "thinking_start", contentIndex: 0 });
+  for (const chunk of chunkText(THINKING_THOUGHTS_TEXT)) {
+    if (stopRequested()) {
+      markAborted();
+      break;
+    }
+    thoughts += chunk;
+    session.outUpdate({ type: "thinking_delta", contentIndex: 0, delta: chunk });
+    await sleep(scriptDelayMs());
+  }
+  session.outUpdate({ type: "thinking_end", contentIndex: 0, content: thoughts });
+
+  let text = "";
+  session.outUpdate({ type: "text_start", contentIndex: 1 });
+  for (const chunk of chunkText(THINKING_REPLY_TEXT)) {
+    if (stopRequested()) {
+      markAborted();
+      break;
+    }
+    text += chunk;
+    session.outUpdate({ type: "text_delta", contentIndex: 1, delta: chunk });
+    await sleep(scriptDelayMs());
+  }
+  session.outUpdate({ type: "text_end", contentIndex: 1, content: text });
+
+  let finalStopReason = "stop";
+  if (stopRequested()) {
+    markAborted();
+    finalStopReason = "aborted";
+  }
+  const message = assistantMessage(
+    model,
+    [
+      { type: "thinking", thinking: thoughts },
+      { type: "text", text },
+    ],
+    finalStopReason,
+  );
+  session.outEvent({ type: "message_end", message });
+  session.appendMessageEntry(message);
+  runMessages.push(message);
   session.outEvent({ type: "turn_end", message, toolResults: [] });
   return { aborted: message.stopReason === "aborted" };
 }
@@ -1168,6 +1252,7 @@ export function scriptFor(message) {
   if (message.startsWith("long:")) return { kind: "long" };
   if (message.startsWith("bulk:")) return { kind: "bulk" };
   if (message.startsWith("mermaid:")) return { kind: "mermaid" };
+  if (message.startsWith("thinking:")) return { kind: "thinking" };
   return { kind: "text" };
 }
 

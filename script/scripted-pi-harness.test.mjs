@@ -41,6 +41,8 @@ import {
   TOOL_CALL_ID,
   TOOL_DENY_RESULT,
   TOOL_DENY_TEXT,
+  THINKING_REPLY_TEXT,
+  THINKING_THOUGHTS_TEXT,
   WRITE_CLOSING_TEXT,
   WRITE_CONTENT,
   WRITE_PATH,
@@ -343,6 +345,55 @@ describe("scripted-pi-harness", () => {
     const agentEnd = runFrames.map((f) => f.payload).find((p) => p.type === "agent_end");
     expect(agentEnd.messages.map((m) => m.role)).toEqual(["user", "assistant"]);
 
+    await harness.close();
+  });
+
+  test("thinking 剧本：思考流式段与收尾文本同一条助手消息，思考全文是紧列表 Markdown", async () => {
+    const harness = startHarness();
+    await openSession(harness, "s1");
+    harness.letter("s1", { id: "2", type: "prompt", message: "thinking:验收" });
+    await harness.nextResponse("2");
+    await harness.next((f) => f.payload.type === "agent_settled", "agent_settled");
+
+    const startIndex = harness.frames.findIndex((f) => f.payload.id === "2" && f.payload.type === "response");
+    const runFrames = harness.frames.slice(startIndex + 1);
+    const updates = runFrames.map((f) => f.payload).filter((p) => p.type === "message_update");
+    const kinds = updates.map((u) => u.assistantMessageEvent.type);
+    // 思考在前、文本在后：thinking_start 打头，text_end 收尾
+    expect(kinds[0]).toBe("thinking_start");
+    expect(kinds.lastIndexOf("thinking_end")).toBeLessThan(kinds.indexOf("text_start"));
+    expect(kinds[kinds.length - 1]).toBe("text_end");
+    // 增量拼接等于全文
+    const thoughts = updates
+      .filter((u) => u.assistantMessageEvent.type === "thinking_delta")
+      .map((u) => u.assistantMessageEvent.delta)
+      .join("");
+    expect(thoughts).toBe(THINKING_THOUGHTS_TEXT);
+    const text = updates
+      .filter((u) => u.assistantMessageEvent.type === "text_delta")
+      .map((u) => u.assistantMessageEvent.delta)
+      .join("");
+    expect(text).toBe(THINKING_REPLY_TEXT);
+    // 思考正文覆盖思考泳道的目标形状：紧列表、行内代码、围栏代码块
+    expect(THINKING_THOUGHTS_TEXT).toContain("\n- ");
+    expect(THINKING_THOUGHTS_TEXT).toContain("`render.ts`");
+    expect(THINKING_THOUGHTS_TEXT).toContain("```");
+
+    // 助手 message_end 是权威全文：content 是 thinking + text 两个块
+    const assistantEnd = runFrames
+      .map((f) => f.payload)
+      .find((p) => p.type === "message_end" && p.message.role === "assistant");
+    expect(assistantEnd.message.content).toEqual([
+      { type: "thinking", thinking: THINKING_THOUGHTS_TEXT },
+      { type: "text", text: THINKING_REPLY_TEXT },
+    ]);
+    expect(assistantEnd.message.stopReason).toBe("stop");
+    // 会话记录里同一条消息（条目与线上一致）
+    harness.letter("s1", { id: "3", type: "get_entries" });
+    const entriesReply = await harness.nextResponse("3");
+    const entries = entriesReply.payload.data.entries;
+    expect(entries.map((e) => e.message.role)).toEqual(["user", "assistant"]);
+    expect(entries[1].message.content).toEqual(assistantEnd.message.content);
     await harness.close();
   });
 
