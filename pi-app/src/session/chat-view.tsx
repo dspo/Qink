@@ -18,6 +18,7 @@
  * （composer.tsx）都是完整实现。
  */
 import { useSignal, useSignalEffect } from "@preact/signals-react";
+import { useEffect, useRef } from "react";
 import { If, Text, View } from "../ui/nsh";
 import { Glyph } from "../ui/glyphs";
 import { SHEET_FONT } from "../ui/fonts";
@@ -27,10 +28,11 @@ import { List, type ListRef, isFollowingBottom } from "../ui/list";
 import { retrySession, viewFor } from "../store/sessions";
 import { transcriptRows, type Entry } from "../store/transcript";
 import { EntryRow, Caret } from "./entry-row";
-import { ChatComposer } from "./composer";
+import { ChatComposer, type ChatComposerHandle } from "./composer";
 import { ApprovalCard, ElicitationDialog } from "./approvals";
 import { SessionBanner } from "./session-banner";
 import { HistoryLoading } from "./history-loading";
+import { imageFilesFromDrop } from "./attachments";
 import { useReactive } from "../ui/reactive";
 
 /**
@@ -102,6 +104,56 @@ export function Conversation(props: { id: string }) {
   let list: ListRef | null = null;
   // 视口是否贴底：贴着，新内容就跟着走。上滑——滚轮或拖拽——立即解除；回到底部恢复跟随
   const following = useSignal(true);
+  // 文件 drop 的唯一入口是对话 pane 的根：转录区、空态、composer 同一 drop
+  // surface。附件状态仍住 composer，经它的命令式入口交进去
+  const paneRef = useRef<HTMLDivElement | null>(null);
+  const composerRef = useRef<ChatComposerHandle | null>(null);
+  const dropActive = useSignal(false);
+  useEffect(() => {
+    const node = paneRef.current;
+    if (!node) return;
+    const hasFiles = (data: DataTransfer | null) => !!data && Array.from(data.types).includes("Files");
+    const onDragOver = (event: DragEvent) => {
+      if (!hasFiles(event.dataTransfer)) return;
+      event.preventDefault();
+      // 复制而非移动：拖进来的文件不从来源处消失
+      if (event.dataTransfer) event.dataTransfer.dropEffect = "copy";
+      dropActive.value = true;
+    };
+    const onDragLeave = (event: DragEvent) => {
+      const next = event.relatedTarget;
+      if (next instanceof Node && node.contains(next)) return;
+      dropActive.value = false;
+    };
+    const onDrop = (event: DragEvent) => {
+      dropActive.value = false;
+      // 任何文件都不让浏览器接管（否则它会把文件当导航打开）；只有图片进管线
+      if ((event.dataTransfer?.files.length ?? 0) > 0) event.preventDefault();
+      const files = imageFilesFromDrop(event.dataTransfer);
+      if (files.length > 0) composerRef.current?.addFiles(files);
+    };
+    // 拖出窗口的三路兜底，杜绝悬停提示残留：离开文档（relatedTarget 为空）、
+    // 窗口失焦、拖拽本身结束（源节点被移除时不会补 dragleave）
+    const onDocumentDragLeave = (event: DragEvent) => {
+      if (!event.relatedTarget) dropActive.value = false;
+    };
+    const onBlur = () => (dropActive.value = false);
+    const onDragEnd = () => (dropActive.value = false);
+    node.addEventListener("dragover", onDragOver);
+    node.addEventListener("dragleave", onDragLeave);
+    node.addEventListener("drop", onDrop);
+    document.addEventListener("dragleave", onDocumentDragLeave);
+    window.addEventListener("blur", onBlur);
+    window.addEventListener("dragend", onDragEnd);
+    return () => {
+      node.removeEventListener("dragover", onDragOver);
+      node.removeEventListener("dragleave", onDragLeave);
+      node.removeEventListener("drop", onDrop);
+      document.removeEventListener("dragleave", onDocumentDragLeave);
+      window.removeEventListener("blur", onBlur);
+      window.removeEventListener("dragend", onDragEnd);
+    };
+  }, []);
 
   // 虚拟化列表：只有视口附近的行存在，长转录的成本是可见高度而不是全部历史。
   // 用户停在底部时列表跟着流式走。
@@ -138,7 +190,12 @@ export function Conversation(props: { id: string }) {
   );
 
   return (
-    <View class="flex-1 bg-background" style={{ minHeight: 0 }}>
+    <View
+      ref={paneRef}
+      testID="session-pane"
+      class="flex-1 bg-background"
+      style={{ minHeight: 0, position: "relative" }}
+    >
       <View testID="transcript" class="flex-1 bg-background" style={{ minHeight: 0 }}>
         <List
           testID="session-transcript"
@@ -172,8 +229,20 @@ export function Conversation(props: { id: string }) {
             ChatComposer；计划与 ask 这条线上没有数据源（缝见文件头），
             审批卡与 composer 是完整实现 */}
         <ApprovalCard sessionId={props.id} />
-        <ChatComposer sessionId={props.id} autofocus />
+        <ChatComposer ref={composerRef} sessionId={props.id} autofocus />
       </View>
+      {/* pane 级 drop 反馈：整个对话面都是投放目标，悬停时一条安静的虚线提示 */}
+      <If when={dropActive.value}>
+        <View
+          testID="session-image-drop"
+          class="absolute items-center justify-center rounded-lg border border-dashed border-line"
+          style={{ inset: 0, pointerEvents: "none", zIndex: 20 }}
+        >
+          <View class="rounded-md border border-line bg-background px-2.5 py-1">
+            <Text class="text-[11px] leading-[16px] text-faint">{t(K.session.imageDrop)}</Text>
+          </View>
+        </View>
+      </If>
     </View>
   );
 }
