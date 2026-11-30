@@ -2263,6 +2263,160 @@ int run(QQmlApplicationEngine *engine)
                                    << "reloaded =" << imageReloaded << "snapshot =" << snapshotImage;
             check(imageOk, "SCRIPTED：真引擎粘贴图片 → 降采样附件 → 发送带 images → 后端回显 → 横幅与快照都渲染");
 
+            // SC14. 图片交互打磨（Q40 后续）：
+            // (a) 剪贴板多表示仲裁——Excel/Numbers 复制单元格时同时有制表符文本、
+            //     表格 HTML 与合成 PNG。应用必须放行文本（不拦默认、不挂 chip），
+            //     否则表格会被粘贴成图片。合成 paste 不执行浏览器默认插入，确认
+            //     没被拦后用输入命令模拟默认落字。
+            // (b) pane 级 drop——文件落在转录区（不是 composer）也进附件条；
+            //     dropEffect 是 copy，悬停提示在 drop 后消失。真引擎里合成拖拽
+            //     不进入 drag 事件的数据集市（Chromium 对 new DataTransfer() 的
+            //     dropEffect 赋值是 no-op），所以用可观察的垫片记应用写入的值；
+            //     应用读的是 files/types，形状与真 DataTransfer 一致。
+            // (c) 看图面——真鼠标点缩略图打开、合成滚轮缩放改变 transform、
+            //     点空白关闭、焦点回到缩略图。
+            sView->forceActiveFocus();
+            pageEval(QStringLiteral(
+                "window.__steerTable = 'pending'; (() => {"
+                " const canvas = document.createElement('canvas');"
+                " canvas.width = 40; canvas.height = 40;"
+                " canvas.getContext('2d').fillRect(0, 0, 40, 40);"
+                " canvas.toBlob((blob) => {"
+                "   if (!blob) { window.__steerTable = 'no-blob'; return; }"
+                "   const file = new File([blob], 'table.png', { type: 'image/png' });"
+                "   const dt = new DataTransfer(); dt.items.add(file);"
+                "   dt.setData('text/plain', '姓名\\t年龄\\n张三\\t30');"
+                "   dt.setData('text/html', '<table><tr><td>姓名</td><td>年龄</td></tr></table>');"
+                "   const input = document.querySelector('[data-testid=session-input]');"
+                "   if (!input) { window.__steerTable = 'no-input'; return; }"
+                "   input.focus();"
+                "   let ev;"
+                "   try { ev = new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: dt }); }"
+                "   catch (e) { ev = new Event('paste', { bubbles: true, cancelable: true }); }"
+                "   if (!ev.clipboardData) Object.defineProperty(ev, 'clipboardData', { value: dt });"
+                "   input.dispatchEvent(ev);"
+                "   const prevented = ev.defaultPrevented;"
+                "   if (!prevented) document.execCommand('insertText', false, '姓名\\t年龄');"
+                "   setTimeout(() => {"
+                "     const chips = document.querySelectorAll("
+                "       '[data-testid=session-attachments] > [data-testid^=session-attachment-]').length;"
+                "     window.__steerTable = JSON.stringify({ prevented: prevented, chips: chips, value: input.value });"
+                "   }, 400);"
+                " }, 'image/png');"
+                " return 'ok'; })()"));
+            waitUntil([&] {
+                const QString state = pageEval(QStringLiteral("window.__steerTable || ''"));
+                return !state.isEmpty() && state != QLatin1String("pending");
+            }, 5000);
+            const QJsonObject tableResult =
+                QJsonDocument::fromJson(pageEval(QStringLiteral("window.__steerTable || ''")).toUtf8()).object();
+            const bool tableOk = !tableResult.value("prevented").toBool()
+                && tableResult.value("chips").toInt() == 0
+                && tableResult.value("value").toString().contains(QLatin1Char('\t'));
+            // 清掉模拟落字的草稿，别把表格文字带进后面的 drop 场景
+            pageEval(QStringLiteral(
+                "(() => { const el = document.querySelector('[data-testid=session-input]');"
+                " if (!el) return 'missing';"
+                " const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set;"
+                " setter.call(el, ''); el.dispatchEvent(new Event('input', { bubbles: true })); return 'ok'; })()"));
+
+            pageEval(QStringLiteral(
+                "window.__steerDrop = 'pending'; (() => {"
+                " const canvas = document.createElement('canvas');"
+                " canvas.width = 64; canvas.height = 64;"
+                " canvas.getContext('2d').fillRect(0, 0, 64, 64);"
+                " canvas.toBlob((blob) => {"
+                "   if (!blob) { window.__steerDrop = 'no-blob'; return; }"
+                "   const file = new File([blob], 'pane-drop.png', { type: 'image/png' });"
+                "   const dt = { files: [file], types: ['Files'], _dropEffect: 'none',"
+                "     get dropEffect() { return this._dropEffect; },"
+                "     set dropEffect(v) { this._dropEffect = v; } };"
+                "   const target = document.querySelector('[data-testid=transcript]');"
+                "   if (!target) { window.__steerDrop = 'no-target'; return; }"
+                "   const over = new Event('dragover', { bubbles: true, cancelable: true });"
+                "   Object.defineProperty(over, 'dataTransfer', { value: dt });"
+                "   target.dispatchEvent(over);"
+                "   const drop = new Event('drop', { bubbles: true, cancelable: true });"
+                "   Object.defineProperty(drop, 'dataTransfer', { value: dt });"
+                "   target.dispatchEvent(drop);"
+                "   setTimeout(() => {"
+                "     const chips = document.querySelectorAll("
+                "       '[data-testid=session-attachments] > [data-testid^=session-attachment-]').length;"
+                "     const hint = !!document.querySelector('[data-testid=session-image-drop]');"
+                "     window.__steerDrop = JSON.stringify({ chips: chips, effect: dt.dropEffect,"
+                "       prevented: drop.defaultPrevented, hint: hint });"
+                "   }, 800);"
+                " }, 'image/png');"
+                " return 'ok'; })()"));
+            waitUntil([&] {
+                const QString state = pageEval(QStringLiteral("window.__steerDrop || ''"));
+                return !state.isEmpty() && state != QLatin1String("pending");
+            }, 5000);
+            const QJsonObject dropResult =
+                QJsonDocument::fromJson(pageEval(QStringLiteral("window.__steerDrop || ''")).toUtf8()).object();
+            const bool dropOk = dropResult.value("chips").toInt() == 1
+                && dropResult.value("effect").toString() == QLatin1String("copy")
+                && dropResult.value("prevented").toBool()
+                && !dropResult.value("hint").toBool();
+            // 收起拖进来的那张，看图场景从干净状态开始
+            pageEval(QStringLiteral(
+                "(() => { const chip = document.querySelector('[data-testid^=session-attachment-remove-]');"
+                " if (chip) chip.click(); return 'ok'; })()"));
+            waitUntil([&] {
+                return pageEval(QStringLiteral(
+                    "!document.querySelector('[data-testid=session-attachments]') ? 'true' : 'false'"))
+                    == QLatin1String("true");
+            }, 3000);
+
+            scrollToCenter(QStringLiteral("user-image-0"));
+            const bool clickedThumb = clickTestID(QStringLiteral("user-image-0"));
+            const bool lightboxOpen = waitUntil([&] {
+                return pageEval(QStringLiteral(
+                    "!!document.querySelector('[data-testid=image-lightbox]') ? 'true' : 'false'"))
+                    == QLatin1String("true");
+            }, 5000);
+            const QString wheelStart = pageEval(QStringLiteral(
+                "(() => { const stage = document.querySelector('[data-testid=image-lightbox-stage]');"
+                " const img = document.querySelector('[data-testid=image-lightbox-image]');"
+                " if (!stage || !img) return 'missing';"
+                " const r = stage.getBoundingClientRect();"
+                " stage.dispatchEvent(new WheelEvent('wheel', { bubbles: true, cancelable: true,"
+                "   deltaY: -240, clientX: r.x + r.width * 0.7, clientY: r.y + r.height * 0.4 }));"
+                " return img.getAttribute('data-zoom') || ''; })()"));
+            const bool zoomed = waitUntil([&] {
+                return pageEval(QStringLiteral(
+                    "(() => { const img = document.querySelector('[data-testid=image-lightbox-image]');"
+                    " return img && img.getAttribute('data-zoom') !== '1' ? 'true' : 'false'; })()"))
+                    == QLatin1String("true");
+            }, 3000);
+            const QString zoomTransform = pageEval(QStringLiteral(
+                "(() => { const img = document.querySelector('[data-testid=image-lightbox-image]');"
+                " return img ? img.style.transform : 'missing'; })()"));
+            const QString blankClose = pageEval(QStringLiteral(
+                "(() => { const stage = document.querySelector('[data-testid=image-lightbox-stage]');"
+                " if (!stage) return 'missing';"
+                " stage.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true })); return 'ok'; })()"));
+            const bool lightboxClosed = waitUntil([&] {
+                return pageEval(QStringLiteral(
+                    "!document.querySelector('[data-testid=image-lightbox]') ? 'true' : 'false'"))
+                    == QLatin1String("true");
+            }, 3000);
+            const bool focusReturned = pageEval(QStringLiteral(
+                "(() => { const thumb = document.querySelector('[data-testid=user-image-0]');"
+                " return thumb && document.activeElement === thumb ? 'true' : 'false'; })()"))
+                == QLatin1String("true");
+            const bool imageUxOk = tableOk && dropOk && clickedThumb && lightboxOpen
+                && wheelStart != QLatin1String("missing") && zoomed
+                && zoomTransform.contains(QLatin1String("scale(")) && blankClose == QLatin1String("ok")
+                && lightboxClosed && focusReturned;
+            if (!imageUxOk)
+                qDebug().noquote() << "    [SC14 诊断] table =" << tableResult << "drop =" << dropResult
+                                   << "clicked =" << clickedThumb << "open =" << lightboxOpen
+                                   << "wheel =" << wheelStart << "zoomed =" << zoomed
+                                   << "transform =" << zoomTransform << "close =" << blankClose
+                                   << "closed =" << lightboxClosed << "focus =" << focusReturned;
+            check(imageUxOk, "SCRIPTED：表格多表示不拦成图片；转录区 drop 进附件条；看图面滚轮缩放与点空白关闭、焦点归还");
+
             // SC10. 全程页面 JS 控制台无错误：计数跨 attach 累计（P 组的实例、
             // SC5 切回重建的实例都在内），断言的是累计量
             const int sJsErrors = selfTest->property("jsErrorCount").toInt();
