@@ -18,10 +18,10 @@ describe("贴底判定 isFollowingBottom", () => {
 });
 
 describe("偏移表 rowOffsets", () => {
-  test("测量值优先、估算值兜底、行间垫 gap", () => {
-    const offsets = rowOffsets(4, 72, { b: 200 }, 10, (i) => ["a", "b", "c", "d"][i] ?? "");
-    // a=72, b=200（实测），c=72, d=72；gap 10 只垫在行间
-    expect(offsets).toEqual([0, 82, 292, 374, 446]);
+  test("测量值优先（实测 0 也是实测）、估算值兜底、行间垫 gap", () => {
+    const offsets = rowOffsets(4, 72, { a: 0, b: 200 }, 10, (i) => ["a", "b", "c", "d"][i] ?? "");
+    // a=0（实测空行，不落回估算），b=200（实测），c=72, d=72；gap 10 只垫在行间
+    expect(offsets).toEqual([0, 10, 220, 302, 374]);
   });
 
   test("count 为 0 时只有末项 0", () => {
@@ -132,7 +132,7 @@ describe("List 组件（注入视口与测量）", () => {
   });
 });
 
-describe("ResizeObserver：卸载行解除观察、0 高度不污染偏移表", () => {
+describe("ResizeObserver：卸载行解除观察、行高实测记账（含 0）", () => {
   /** happy-dom 没有 ResizeObserver：注入一个可手动触发的桩 */
   class FakeResizeObserver {
     static instances: FakeResizeObserver[] = [];
@@ -173,7 +173,7 @@ describe("ResizeObserver：卸载行解除观察、0 高度不污染偏移表", 
     expect(observer.targets.size).toBe(0);
   });
 
-  test("断开节点的 0 高度回调不进偏移表；正高度照常测量", () => {
+  test("在文档里的 0 高行按 0 记账：空行不留估高空白带", () => {
     const view = render(
       <List each={[{ id: "a" }, { id: "b" }]} keyExtractor={(item) => item.id} estimatedItemSize={72} testHooks={{ viewportHeight: 400 }}>
         {(item) => <div data-testid={item().id} />}
@@ -183,15 +183,38 @@ describe("ResizeObserver：卸载行解除观察、0 高度不污染偏移表", 
     // 结构：rowsLayer > rowWrapper（ref、data-list-key）> div[data-testid]
     const wrapper = view.container.querySelector("[data-testid=a]")!.parentElement as HTMLElement;
     const layer = wrapper.parentElement as HTMLElement;
-    const heightBefore = layer.style.height;
-    // 卸载行的最后一次回调：offsetHeight 0，不得写入
+    // 两行都还没实测：72 × 2
+    expect(layer.style.height).toBe("144px");
+    // 空助手行（只有 toolCall 的消息）实测 0 高：照实进偏移表，不落回估高
     Object.defineProperty(wrapper, "offsetHeight", { value: 0, configurable: true });
     act(() => observer.emit(wrapper));
-    expect(layer.style.height).toBe(heightBefore);
-    // 正高度照常进偏移表
+    expect(layer.style.height).toBe("72px");
+    expect((layer.children[1] as HTMLElement).style.top).toBe("0px");
+  });
+
+  test("脱离文档的行回调不进偏移表（isConnected 过滤）；正高度照常测量", () => {
+    const view = render(
+      <List each={[{ id: "a" }, { id: "b" }]} keyExtractor={(item) => item.id} estimatedItemSize={72} testHooks={{ viewportHeight: 400 }}>
+        {(item) => <div data-testid={item().id} />}
+      </List>,
+    );
+    const observer = FakeResizeObserver.instances[0]!;
+    const wrapper = view.container.querySelector("[data-testid=a]")!.parentElement as HTMLElement;
+    const layer = wrapper.parentElement as HTMLElement;
+    // 先实测 500 进表
     Object.defineProperty(wrapper, "offsetHeight", { value: 500, configurable: true });
     act(() => observer.emit(wrapper));
-    const second = layer.children[1] as HTMLElement;
-    expect(second.style.top).toBe("500px");
+    expect((layer.children[1] as HTMLElement).style.top).toBe("500px");
+    const heightAfter = layer.style.height;
+    // 卸载行的最后一次回调带着 0 高来：观察器按 isConnected 挡下，不得写表
+    // （否则窗口外的行集体按 0 计高，totalHeight 塌陷、往上翻历史翻不动）
+    wrapper.remove();
+    Object.defineProperty(wrapper, "offsetHeight", { value: 0, configurable: true });
+    act(() => observer.emit(wrapper));
+    expect(layer.style.height).toBe(heightAfter);
+    // a 的实测高度没被 0 覆盖：b 的 top 仍由 a 的 500 决定（手工摘除的节点
+    // 不触发 React 卸载，layer 里只剩 b 一个孩子）
+    const wrapperB = layer.querySelector("[data-testid=b]")!.parentElement as HTMLElement;
+    expect(wrapperB.style.top).toBe("500px");
   });
 });

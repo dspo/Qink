@@ -159,9 +159,14 @@ export function List<T>(props: ListProps<T>) {
   // version 进 offsets 的依赖：measuredRef 是可变容器、引用不变，靠它触发重算
   const [version, bump] = useReducer((c: number) => c + 1, 0);
   const measure = useCallback((key: string, height: number) => {
-    // 脱离文档的行会再回调一次 0 高度（评审①实测）：0 不进偏移表，否则
-    // 窗口外的行集体按 0 计高，totalHeight 塌陷、往上翻历史翻不动
-    if (height <= 0) return;
+    // 0 高度照实记账：能走到这里的回调都来自观察器的 isConnected 过滤之后
+    // （见 observeRow），在文档里的行量出 0 是真实测量——空助手行（只有
+    // toolCall 的消息，无 thinking 无文本）渲染出来就是 0，不记的话它永远
+    // 按 estimatedItemSize 估高占位，转录里两卡之间留一条空白带。曾在这里
+    // 拒收 0（评审①）防「卸载行的最后一次回调带 0 进表、窗口外行集体塌
+    // 成 0、翻不动历史」，那层担忧的真正防线是 isConnected 过滤：窗口外
+    // 的行已卸载，根本不会回调；拒收反而把合法的 0 高行钉在估高上。
+    // 记了 0 的行后来长出内容，ResizeObserver 的下一次回调照常覆盖
     if (measuredRef.current[key] === height) return;
     measuredRef.current[key] = height;
     bump();
