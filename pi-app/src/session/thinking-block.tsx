@@ -5,7 +5,11 @@
  * 开合状态按条目 id 存在模块 signal 里（窗口化会回收行，状态不活在行里）。
  *
  * 正文走 Markdown 管线（breaks：单换行即换行——思考是一行一行的，软换行
- * 按空格会糊成一段），流式期间 streaming 补全半开语法。观感保持斜体轻字重。
+ * 按空格会糊成一段），流式期间 streaming 补全半开语法。观感保持斜体轻字重：
+ * 基调定在根上（root 的 13/18、300、斜体、muted-foreground），部件只做例外。
+ * 不逐部件补是为列表——CommonMark 的紧列表条目内容不包 <p>，文本直接落在
+ * <li> 上，部件级样式盖不住它；补了 listItem，下一个未覆盖的部件还会再漏。
+ * 根级继承一次定死，与 entry-row 正文同一策略。
  * 首行触发条仍是纯文本：正文渲染的是「其余行」，首行被摘出去当触发条——
  * 首行恰是围栏/列表开头这类跨行语法时正文的解析会差一点，已知取舍。
  * 点击折叠与拖选文本是两种交互：nsh 的 onPress 在选区落在本块内时不触发。
@@ -64,7 +68,9 @@ export function ThinkingBlock(props: { entry: () => AssistantEntry; streaming: (
                   selectable
                   style={{ gap: 4 }}
                   styles={{
-                    paragraph: {
+                    // 基调只在根部：p、li（紧列表不包 p）等全部继承，行内排版
+                    // 不随块类型跳字号/字重；与 entry-row 的 root 用法一致
+                    root: {
                       fontFamily: SHEET_FONT,
                       fontSize: 13,
                       lineHeight: "18px",

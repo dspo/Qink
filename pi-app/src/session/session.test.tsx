@@ -287,6 +287,38 @@ describe("四个桩", () => {
   });
 });
 
+describe("思考正文的排版", () => {
+  /** 内联 style 属性的规范化（happy-dom 的序列化带空格；只比声明本身） */
+  const inline = (el: Element): string => (el.getAttribute("style") ?? "").replace(/\s+/g, "");
+
+  test("列表继承根部基调：root 带 13/18/斜体/300，li 无部件覆盖", async () => {
+    const { bridge, page } = await mountLoaded("问", "答", false);
+    // agent_start 置 streaming，思考块随之展开、正文才渲染
+    act(() => {
+      event(bridge, { type: "agent_start" });
+      event(bridge, { type: "message_start", message: { role: "assistant", content: [] } });
+      event(bridge, {
+        type: "message_update",
+        assistantMessageEvent: { type: "thinking_delta", delta: "想一想\n\n- 列表条目一\n- **粗体** 条目二" },
+      });
+    });
+    const body = page.getByTestId("thinking-body");
+    const root = body.querySelector(".md-root");
+    expect(root).not.toBeNull();
+    // 基调在根部：紧列表的 li 不包 p，只能靠根级继承
+    expect(inline(root!)).toContain("font-size:13px");
+    expect(inline(root!)).toContain("font-style:italic");
+    expect(inline(root!)).toContain("font-weight:300");
+    const items = Array.from(body.querySelectorAll("li"));
+    expect(items.length).toBe(2);
+    for (const item of items) {
+      // 没有部件级覆盖：字号字重不随 li 跳，全部继承 root
+      expect(inline(item)).not.toContain("font-size");
+      expect(inline(item)).not.toContain("font-style");
+    }
+  });
+});
+
 describe("Store 的行模型接线", () => {
   test("transcriptRows 与视图一致（装配读的是同一份信号）", async () => {
     await mountLoaded();

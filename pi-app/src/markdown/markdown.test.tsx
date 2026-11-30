@@ -68,6 +68,19 @@ describe("部件样式", () => {
     expect(root.style.fontSize).toBe("13px");
   });
 
+  test("styles.root 落在根元素，紧列表的 li 不挂部件样式（靠继承）", () => {
+    const { container } = render(
+      <Markdown markdown={"- 条目一\n- **粗体** 条目二"} styles={{ root: { fontSize: 13, fontStyle: "italic" } }} />,
+    );
+    const root = container.firstElementChild as HTMLElement;
+    expect(root.style.fontSize).toBe("13px");
+    expect(root.style.fontStyle).toBe("italic");
+    const items = Array.from(container.querySelectorAll("li"));
+    expect(items.length).toBe(2);
+    // 未传 listItem：li 不出现内联样式，字号字重全部从 root 继承
+    for (const item of items) expect(item.getAttribute("style")).toBeNull();
+  });
+
   test("selectable 打开文本选择", () => {
     const { container } = render(<Markdown markdown="正文" selectable />);
     expect((container.firstElementChild as HTMLElement).style.userSelect).toBe("text");
