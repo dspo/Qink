@@ -291,7 +291,7 @@ describe("思考正文的排版", () => {
   /** 内联 style 属性的规范化（happy-dom 的序列化带空格；只比声明本身） */
   const inline = (el: Element): string => (el.getAttribute("style") ?? "").replace(/\s+/g, "");
 
-  test("列表继承根部基调：root 带 13/18/斜体/300，li 无部件覆盖", async () => {
+  test("root 定基调（13/18/斜体/300），li 继承；围栏正体、粗体 500 是例外", async () => {
     const { bridge, page } = await mountLoaded("问", "答", false);
     // agent_start 置 streaming，思考块随之展开、正文才渲染
     act(() => {
@@ -299,7 +299,10 @@ describe("思考正文的排版", () => {
       event(bridge, { type: "message_start", message: { role: "assistant", content: [] } });
       event(bridge, {
         type: "message_update",
-        assistantMessageEvent: { type: "thinking_delta", delta: "想一想\n\n- 列表条目一\n- **粗体** 条目二" },
+        assistantMessageEvent: {
+          type: "thinking_delta",
+          delta: "想一想\n\n- 列表条目一\n- **粗体** 条目二\n\n```js\nconst n = 1;\n```",
+        },
       });
     });
     const body = page.getByTestId("thinking-body");
@@ -307,6 +310,7 @@ describe("思考正文的排版", () => {
     expect(root).not.toBeNull();
     // 基调在根部：紧列表的 li 不包 p，只能靠根级继承
     expect(inline(root!)).toContain("font-size:13px");
+    expect(inline(root!)).toContain("line-height:18px");
     expect(inline(root!)).toContain("font-style:italic");
     expect(inline(root!)).toContain("font-weight:300");
     const items = Array.from(body.querySelectorAll("li"));
@@ -316,6 +320,15 @@ describe("思考正文的排版", () => {
       expect(inline(item)).not.toContain("font-size");
       expect(inline(item)).not.toContain("font-style");
     }
+    // 围栏代码块回到正体/常规字重（Geist Mono 无真斜体，整段合成伪斜体不可读）
+    const pre = body.querySelector("pre");
+    expect(pre).not.toBeNull();
+    expect(inline(pre!)).toContain("font-style:normal");
+    expect(inline(pre!)).toContain("font-weight:400");
+    // 300 基调下 bolder 只到 400 看不出加粗：strong 显式抬到 500
+    const strong = body.querySelector("strong");
+    expect(strong).not.toBeNull();
+    expect(inline(strong!)).toContain("font-weight:500");
   });
 });
 

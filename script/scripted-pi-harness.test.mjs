@@ -397,6 +397,37 @@ describe("scripted-pi-harness", () => {
     await harness.close();
   });
 
+  test("thinking 剧本中止在思考段：文本段不创建，message_end 只有 thinking", async () => {
+    // 思考段要足够长才能把 abort 卡在段中：延迟提到 30ms（12 chunk ≈ 360ms），100ms 时中止
+    const harness = startHarness({ STEER_SCRIPT_DELAY_MS: "30" });
+    await openSession(harness, "s1");
+    harness.letter("s1", { id: "2", type: "prompt", message: "thinking:中止" });
+    await harness.nextResponse("2");
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    harness.letter("s1", { id: "3", type: "abort" });
+    await harness.nextResponse("3");
+    await harness.next((f) => f.payload.type === "agent_settled", "agent_settled");
+
+    const startIndex = harness.frames.findIndex((f) => f.payload.id === "2" && f.payload.type === "response");
+    const runFrames = harness.frames.slice(startIndex + 1);
+    const kinds = runFrames
+      .map((f) => f.payload)
+      .filter((p) => p.type === "message_update")
+      .map((u) => u.assistantMessageEvent.type);
+    expect(kinds[0]).toBe("thinking_start");
+    expect(kinds).not.toContain("text_start");
+    // message_end：只有 thinking 块（真实 Pi 中止在思考段不会创建文本块），
+    // 已流出的是全文前缀
+    const assistantEnd = runFrames
+      .map((f) => f.payload)
+      .find((p) => p.type === "message_end" && p.message.role === "assistant");
+    expect(assistantEnd.message.stopReason).toBe("aborted");
+    expect(assistantEnd.message.content).toHaveLength(1);
+    expect(assistantEnd.message.content[0].type).toBe("thinking");
+    expect(THINKING_THOUGHTS_TEXT.startsWith(assistantEnd.message.content[0].thinking)).toBe(true);
+    await harness.close();
+  });
+
   // ── 工具场景共用断言 ──────────────────────────────────────────────
 
   /** 滤掉 message_update 后的事件类型序列（真实时序 1-13）、无条目广播、agent_end 消息 */

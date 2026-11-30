@@ -546,14 +546,33 @@ export function sanitizeHtml(html: string): string {
 
 // --- 装饰（部件类 + 部件样式 + 图片来源过滤） -------------------------------------
 
-/** style 对象 → 内联 CSS 文本（数字落 px，transitionDuration 落 ms） */
+/** 数值不落 px 的属性（React 的 unitless 清单里本管线用得到的子集）：部件
+ * 内联样式走的是 styleToCss 而非 React 的 style path，fontWeight 这类属性
+ * 若被 px 化会产出 `font-weight:400px` 的非法声明、被浏览器静默丢弃——
+ * 字重例外（如思考块的 strong 500、围栏 400）全靠它可用 */
+const UNITLESS_NUMBERS = new Set([
+  "fontWeight",
+  "lineHeight",
+  "opacity",
+  "zIndex",
+  "flex",
+  "flexGrow",
+  "flexShrink",
+  "order",
+]);
+
+/** style 对象 → 内联 CSS 文本（数字落 px，transitionDuration 落 ms，unitless 集合除外） */
 function styleToCss(style: CSSProperties): string {
   return Object.entries(style)
     .filter(([, value]) => value !== undefined && value !== null && value !== "")
     .map(([key, value]) => {
       const kebab = key.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`);
       const text =
-        typeof value === "number" ? `${value}${key === "transitionDuration" ? "ms" : "px"}` : String(value);
+        typeof value === "number"
+          ? UNITLESS_NUMBERS.has(key)
+            ? `${value}`
+            : `${value}${key === "transitionDuration" ? "ms" : "px"}`
+          : String(value);
       return `${kebab}:${text}`;
     })
     .join(";");

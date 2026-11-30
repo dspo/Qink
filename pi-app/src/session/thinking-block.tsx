@@ -9,7 +9,9 @@
  * 基调定在根上（root 的 13/18、300、斜体、muted-foreground），部件只做例外。
  * 不逐部件补是为列表——CommonMark 的紧列表条目内容不包 <p>，文本直接落在
  * <li> 上，部件级样式盖不住它；补了 listItem，下一个未覆盖的部件还会再漏。
- * 根级继承一次定死，与 entry-row 正文同一策略。
+ * 根级继承一次定死，与 entry-row 正文同一策略。例外共三处，理由见下方各
+ * 注释：围栏代码块回正体（合成伪斜体不可读）、粗体抬 500（300 下 bolder
+ * 只到 400 看不出）、行内代码保斜体（维持行的节奏）。
  * 首行触发条仍是纯文本：正文渲染的是「其余行」，首行被摘出去当触发条——
  * 首行恰是围栏/列表开头这类跨行语法时正文的解析会差一点，已知取舍。
  * 点击折叠与拖选文本是两种交互：nsh 的 onPress 在选区落在本块内时不触发。
@@ -78,6 +80,14 @@ export function ThinkingBlock(props: { entry: () => AssistantEntry; streaming: (
                       fontWeight: 300,
                       color: token("muted-foreground"),
                     },
+                    // 围栏代码块回到正体/常规字重：Geist Mono 没有真斜体，基
+                    // 调继承会让整段单等宽代码被合成伪斜体拉斜（评审 R1 真
+                    // 浏览器实测）。设在 pre 上，pre>code 与 shiki 的 span 靠
+                    // 继承跟上；行内 code 是刻意保留的斜体，不走这里
+                    codeBlock: { fontStyle: "normal", fontWeight: 400 },
+                    // 300 基调下 bolder 只映射到 400，几乎看不出加粗（评审
+                    // R2）；抬到 500，与轻基调仍协调
+                    strong: { fontWeight: 500 },
                     // 行内代码与周围的斜体轻字重协调：保留 mono 区分代码，但
                     // 继承斜体/300/同字号，去掉正文级 .md-code 的芯片 chrome
                     // （背景/边框/上下内边距）——芯片盒高约 22px 会撑破 18px

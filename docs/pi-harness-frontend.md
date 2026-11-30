@@ -231,7 +231,7 @@ agent_start → turn_start
 
 页面只在 Qt 里才能连上桥。开发夹具让它在 Vite dev server 下也能跑：一个本地服务（`bun run dev:harness`）扮演宿主，spawn 脚本化测试后端（`script/scripted-pi-harness.mjs`），做 hello 握手、`open`、路由信封，经 WebSocket 与页面说话；页面在开发构建里发现不在 Qt 宿主时连它。刷新页面等于「隐藏 sheet 再切回」：后端跨连接保活，再 `open` 时重放在途一轮。生产构建把开发桥整棵摇掉。
 
-剧本按 prompt 的前缀选（`text:`、`tools:`、`bash-fail:`、`bash-truncated:`、`bash-stream:`、`read:`、`edit:`、`write:`、`confirm:`、`input:`、`fail:`、`long:`），载荷逐字段照 Pi 1.5.0 的源码，文本确定。端到端自检与手工验证用同一套。
+剧本按 prompt 的前缀选（`text:`、`tools:`、`bash-fail:`、`bash-truncated:`、`bash-stream:`、`read:`、`edit:`、`write:`、`confirm:`、`input:`、`custom:`、`fail:`、`long:`、`bulk:`、`mermaid:`、`thinking:`），载荷逐字段照 Pi 1.5.0 的源码，文本确定。端到端自检与手工验证用同一套。
 
 ### 9.3 端到端自检（SC 组）
 

@@ -81,6 +81,14 @@ describe("部件样式", () => {
     for (const item of items) expect(item.getAttribute("style")).toBeNull();
   });
 
+  test("部件内联样式的数字字重不落 px：strong 拿到合法的 font-weight", () => {
+    const { container } = render(<Markdown markdown="**粗**" styles={{ strong: { fontWeight: 600 } }} />);
+    const style = container.querySelector("strong")!.getAttribute("style")!;
+    // styleToCss 的 px 化曾产出 font-weight:600px 这种非法声明、被浏览器静默丢弃
+    expect(style).toContain("font-weight:600");
+    expect(style).not.toContain("px");
+  });
+
   test("selectable 打开文本选择", () => {
     const { container } = render(<Markdown markdown="正文" selectable />);
     expect((container.firstElementChild as HTMLElement).style.userSelect).toBe("text");

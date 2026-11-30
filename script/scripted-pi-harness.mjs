@@ -910,6 +910,28 @@ function pendingAssistant(model) {
 }
 
 /**
+ * 一个内容块的流式段：start → 按块发 delta（流中观察到中止即断流并
+ * markAborted）→ end（带累计文本）。返回已流出的文本（中止时是前缀）。
+ * message_end 的组装留在调用方——各正文对 content 块的取舍不同。
+ */
+async function streamContentBlock(session, kind, contentIndex, chunks, opts) {
+  const { stopRequested, markAborted } = opts;
+  let streamed = "";
+  session.outUpdate({ type: `${kind}_start`, contentIndex });
+  for (const chunk of chunks) {
+    if (stopRequested()) {
+      markAborted();
+      break;
+    }
+    streamed += chunk;
+    session.outUpdate({ type: `${kind}_delta`, contentIndex, delta: chunk });
+    await sleep(scriptDelayMs());
+  }
+  session.outUpdate({ type: `${kind}_end`, contentIndex, content: streamed });
+  return streamed;
+}
+
+/**
  * 助手文本消息的流式段：message_start（pending）→ text_start/若干 text_delta/
  * text_end → message_end（条目只落账、不广播）。中止时以已流出的部分文本、
  * stopReason "aborted" 收束。只到 message_end 为止；turn_end 由正文发。
@@ -918,18 +940,7 @@ async function streamAssistantText(session, opts, chunks, payload = {}) {
   const { runMessages, model, stopRequested, markAborted } = opts;
   session.outEvent({ type: "message_start", message: pendingAssistant(model) });
 
-  let streamed = "";
-  session.outUpdate({ type: "text_start", contentIndex: 0 });
-  for (const chunk of chunks) {
-    if (stopRequested()) {
-      markAborted();
-      break;
-    }
-    streamed += chunk;
-    session.outUpdate({ type: "text_delta", contentIndex: 0, delta: chunk });
-    await sleep(scriptDelayMs());
-  }
-  session.outUpdate({ type: "text_end", contentIndex: 0, content: streamed });
+  const streamed = await streamContentBlock(session, "text", 0, chunks, opts);
 
   let finalStopReason = payload.stopReason ?? "stop";
   if (stopRequested()) {
@@ -956,38 +967,19 @@ async function textBody(session, opts, payload) {
  * thinking 正文：思考流式段（thinking_start → 若干 thinking_delta → thinking_end，
  * contentIndex 0）之后同一条助手消息里接文本收尾（contentIndex 1）——时序照
  * 真实源码：思考与文本是同一条助手消息的两个内容块，message_end 的 content
- * 两个块都在（前端据此定稿思考行与正文行）。中止以已流出的部分收束。
+ * 两个块都在（前端据此定稿思考行与正文行）。中止以已流出的部分收束；中止
+ * 落在思考段时文本段整段跳过、不创建文本块（真实 Pi 的行为，评审 N3）。
  */
 async function thinkingBody(session, opts) {
   const { model, runMessages, stopRequested, markAborted } = opts;
   session.outEvent({ type: "message_start", message: pendingAssistant(model) });
 
-  let thoughts = "";
-  session.outUpdate({ type: "thinking_start", contentIndex: 0 });
-  for (const chunk of chunkText(THINKING_THOUGHTS_TEXT)) {
-    if (stopRequested()) {
-      markAborted();
-      break;
-    }
-    thoughts += chunk;
-    session.outUpdate({ type: "thinking_delta", contentIndex: 0, delta: chunk });
-    await sleep(scriptDelayMs());
-  }
-  session.outUpdate({ type: "thinking_end", contentIndex: 0, content: thoughts });
+  const thoughts = await streamContentBlock(session, "thinking", 0, chunkText(THINKING_THOUGHTS_TEXT), opts);
 
-  let text = "";
-  session.outUpdate({ type: "text_start", contentIndex: 1 });
-  for (const chunk of chunkText(THINKING_REPLY_TEXT)) {
-    if (stopRequested()) {
-      markAborted();
-      break;
-    }
-    text += chunk;
-    session.outUpdate({ type: "text_delta", contentIndex: 1, delta: chunk });
-    await sleep(scriptDelayMs());
+  let text;
+  if (!stopRequested()) {
+    text = await streamContentBlock(session, "text", 1, chunkText(THINKING_REPLY_TEXT), opts);
   }
-  session.outUpdate({ type: "text_end", contentIndex: 1, content: text });
-
   let finalStopReason = "stop";
   if (stopRequested()) {
     markAborted();
@@ -997,7 +989,7 @@ async function thinkingBody(session, opts) {
     model,
     [
       { type: "thinking", thinking: thoughts },
-      { type: "text", text },
+      ...(text !== undefined ? [{ type: "text", text }] : []),
     ],
     finalStopReason,
   );
@@ -1121,10 +1113,7 @@ async function toolBody(session, opts, scenarioKey) {
   // ── turn 1：思考 + 工具调用 ──
   session.outEvent({ type: "message_start", message: pendingAssistant(model) });
 
-  session.outUpdate({ type: "thinking_start", contentIndex: 0 });
-  session.outUpdate({ type: "thinking_delta", contentIndex: 0, delta: TOOL_THINKING_TEXT });
-  await sleep(scriptDelayMs());
-  session.outUpdate({ type: "thinking_end", contentIndex: 0, content: TOOL_THINKING_TEXT });
+  await streamContentBlock(session, "thinking", 0, chunkText(TOOL_THINKING_TEXT), opts);
 
   const toolCall = { type: "toolCall", id: TOOL_CALL_ID, name: invocation.name, arguments: { ...invocation.args } };
   // 线上 toolcall_start 补 id 与 toolName（toJsonEvent 的行为）
