@@ -3,8 +3,10 @@
  * 审批请求的配对与应答、三个失败信号、未知的行不报错。
  */
 import { afterEach, beforeEach, describe, expect, jest, test } from "bun:test";
+import type { AskResponse } from "@steer/pi-contracts";
 import { FakeSessionBridge } from "../bridge/fake";
 import {
+  answerAsk,
   answerSelect,
   bindBridge,
   boundId,
@@ -12,6 +14,7 @@ import {
   chooseSessionModel,
   customEntries,
   extensionEvents,
+  followUp,
   loadSessionModels,
   pendingUi,
   resetStore,
@@ -19,6 +22,7 @@ import {
   send,
   sessionModels,
   setThinkingLevel,
+  steer,
   stop,
   unbind,
   viewFor,
@@ -841,6 +845,180 @@ describe("模型选择器", () => {
     expect(models.data?.providers.map((provider) => provider.id)).toEqual(["anthropic", "openai"]);
     expect(models.data?.current?.id).toBe("claude-x");
     expect(models.data?.thinkingLevel).toBe("medium");
+  });
+});
+
+describe("结构化提问（ask_user_question）", () => {
+  const QUESTIONS = [
+    {
+      question: "用哪个数据库？",
+      header: "数据库",
+      multiSelect: false,
+      options: [
+        { label: "SQLite", description: "零运维" },
+        { label: "Postgres", description: "更强" },
+      ],
+    },
+  ];
+
+  function announce(toolCallId: string, questions = QUESTIONS): Record<string, unknown> {
+    return {
+      type: "custom",
+      id: `ask-announce-${toolCallId}`,
+      parentId: null,
+      timestamp: "2026-11-27T00:00:01.000Z",
+      customType: "zu.ask",
+      data: { toolCallId, args: { questions } },
+    };
+  }
+
+  function receipt(toolCallId: string, response: unknown): Record<string, unknown> {
+    return {
+      type: "custom",
+      id: `ask-receipt-${toolCallId}`,
+      parentId: null,
+      timestamp: "2026-11-27T00:00:02.000Z",
+      customType: "zu.ask.answer",
+      data: { toolCallId, response },
+    };
+  }
+
+  function pushEntry(bridge: FakeSessionBridge, entry: Record<string, unknown>): void {
+    bridge.pushLine(JSON.stringify({ type: "entry_appended", entry }));
+  }
+
+  function askCommands(bridge: FakeSessionBridge): Array<Record<string, unknown>> {
+    return bridge.sent
+      .map((line) => JSON.parse(line) as Record<string, unknown>)
+      .filter((command) => command.type === "_zu/ask/answer");
+  }
+
+  test("entry_appended 的 zu.ask 挂卡；收据到达即退休", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    bindBridge(bridge);
+    await loadSnapshot(bridge, [], null);
+
+    pushEntry(bridge, announce("tc-live"));
+    let view = viewFor(SESSION)!;
+    expect(view.pendingAsks).toHaveLength(1);
+    expect(view.pendingAsks[0]).toMatchObject({ toolCallId: "tc-live", seeded: false, questions: QUESTIONS });
+    expect(view.sessionState).toBe("waiting_user");
+
+    pushEntry(bridge, receipt("tc-live", { action: "accept", answers: [{ kind: "option", labels: ["SQLite"] }] }));
+    view = viewFor(SESSION)!;
+    expect(view.pendingAsks).toEqual([]);
+    expect(view.sessionState).toBe("ready");
+  });
+
+  test("快照落定后 _zu/ask/pending 种卡（seeded）；已在推送里挂上的不降级", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    bindBridge(bridge);
+    await loadSnapshot(bridge, [], null);
+    // 推送先到（活等待者），随后信箱扫描也会列出同一条：按 toolCallId 去重
+    pushEntry(bridge, announce("tc-live"));
+    respond(bridge, "_zu/ask/pending", {
+      asks: [
+        { toolCallId: "tc-live", args: { questions: QUESTIONS } },
+        { toolCallId: "tc-seed", args: { questions: QUESTIONS } },
+      ],
+    });
+    await tick();
+
+    const view = viewFor(SESSION)!;
+    expect(view.pendingAsks.map((ask) => [ask.toolCallId, ask.seeded])).toEqual([
+      ["tc-live", false],
+      ["tc-seed", true],
+    ]);
+    expect(view.sessionState).toBe("waiting_user");
+
+    // 有收据的旧提问不再种回来
+    pushEntry(bridge, receipt("tc-seed", { action: "cancel" }));
+    respond(bridge, "_zu/ask/pending", { asks: [{ toolCallId: "tc-seed", args: { questions: QUESTIONS } }] });
+    await tick();
+    expect(viewFor(SESSION)!.pendingAsks.map((ask) => ask.toolCallId)).toEqual(["tc-live"]);
+  });
+
+  test("answerAsk 把结构化答案送上 _zu/ask/answer；卡片等收据退休", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    bindBridge(bridge);
+    await loadSnapshot(bridge, [], null);
+    pushEntry(bridge, announce("tc-1"));
+
+    const answer: AskResponse = { action: "accept", answers: [{ kind: "option", labels: ["SQLite"], text: "先用着" }] };
+    const sending = answerAsk(SESSION, "tc-1", answer);
+    const sent = askCommands(bridge);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatchObject({ type: "_zu/ask/answer", toolCallId: "tc-1", response: answer });
+    respond(bridge, "_zu/ask/answer", { delivered: "live" });
+    await sending;
+    // 应答本身不撤卡：收据（entry_appended）才是退休凭据
+    expect(viewFor(SESSION)!.pendingAsks).toHaveLength(1);
+
+    pushEntry(bridge, receipt("tc-1", answer));
+    expect(viewFor(SESSION)!.pendingAsks).toEqual([]);
+  });
+
+  test("delivered:none 的答案撤下孤儿卡", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    bindBridge(bridge);
+    await loadSnapshot(bridge, [], null);
+    pushEntry(bridge, announce("tc-orphan"));
+
+    const sending = answerAsk(SESSION, "tc-orphan", { action: "cancel" });
+    respond(bridge, "_zu/ask/answer", { delivered: "none" });
+    await sending;
+    expect(viewFor(SESSION)!.pendingAsks).toEqual([]);
+    expect(viewFor(SESSION)!.sessionState).toBe("ready");
+  });
+
+  test("send 退休活卡由后端 supersedeAll 结算；seeded 卡补发 supersede 哨兵", async () => {
+    const live = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    bindBridge(live);
+    await loadSnapshot(live, [], null);
+    pushEntry(live, announce("tc-live"));
+    send("继续");
+    expect(viewFor(SESSION)!.pendingAsks).toEqual([]);
+    expect(askCommands(live)).toHaveLength(0);
+    expect(live.sent.map((line) => JSON.parse(line).type)).toContain("prompt");
+    unbind();
+
+    const seeded = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    bindBridge(seeded);
+    await loadSnapshot(seeded, [], null);
+    respond(seeded, "_zu/ask/pending", { asks: [{ toolCallId: "tc-seed", args: { questions: QUESTIONS } }] });
+    await tick();
+    expect(viewFor(SESSION)!.pendingAsks[0]!.seeded).toBe(true);
+    send("继续");
+    expect(viewFor(SESSION)!.pendingAsks).toEqual([]);
+    expect(askCommands(seeded)).toHaveLength(1);
+    expect(askCommands(seeded)[0]).toMatchObject({
+      type: "_zu/ask/answer",
+      toolCallId: "tc-seed",
+      response: { action: "supersede" },
+    });
+  });
+
+  test("steer / follow_up 对活卡也补 supersede（这两条道没有后端结算）", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    bindBridge(bridge);
+    await loadSnapshot(bridge, [], null);
+    pushEntry(bridge, announce("tc-steer"));
+    steer("换个做法");
+    expect(viewFor(SESSION)!.pendingAsks).toEqual([]);
+    expect(askCommands(bridge).at(-1)).toMatchObject({
+      type: "_zu/ask/answer",
+      toolCallId: "tc-steer",
+      response: { action: "supersede" },
+    });
+
+    pushEntry(bridge, announce("tc-follow"));
+    followUp("下一轮再说");
+    expect(viewFor(SESSION)!.pendingAsks).toEqual([]);
+    expect(askCommands(bridge).at(-1)).toMatchObject({
+      type: "_zu/ask/answer",
+      toolCallId: "tc-follow",
+      response: { action: "supersede" },
+    });
   });
 });
 

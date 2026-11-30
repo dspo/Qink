@@ -10,7 +10,12 @@
  */
 import { batch, effect, signal } from "@preact/signals-core";
 import type {
+  AskAnswerData,
+  AskPendingData,
+  AskQuestion,
+  AskResponse,
   JsonAgentSessionEvent,
+  PendingAskRecord,
   RpcCommand,
   RpcExtensionUIRequest,
   RpcExtensionUIResponse,
@@ -108,6 +113,22 @@ export interface PendingUiRequest {
   toolCallId?: string;
 }
 
+/**
+ * 一个待答的结构化提问（ask_user_question 的停车调用）。卡片一次显示一条；
+ * 列表按到达顺序保留同会话的多条。
+ */
+export interface PendingAsk {
+  toolCallId: string;
+  questions: AskQuestion[];
+  /**
+   * 重启后经 `_zu/ask/pending` 种下的卡：进程里没有活等待者。用户直接打字
+   * 取代它时，必须经 `_zu/ask/answer` 的 supersede 哨兵让后端写收据；
+   * 活卡由 prompt 的 supersedeAll 结算（steer / follow_up 两条道没有这个
+   * 结算，所以在那里两种卡都补发哨兵）。
+   */
+  seeded: boolean;
+}
+
 /** 一个会话的投影（ 的 SessionView 同形，差异见 README） */
 export type SessionView = {
   id: string;
@@ -133,6 +154,8 @@ export type SessionView = {
   configOptions: readonly SessionConfigOption[];
   /** 斜杠命令（get_commands 的应答） */
   commands: RpcSlashCommand[];
+  /** 待答的结构化提问（zu.ask 公告 / _zu/ask/pending 种卡），按 toolCallId 去重 */
+  pendingAsks: readonly PendingAsk[];
   /** 排在运行中一轮后面的条数（queue_update） */
   queued: number;
   sessionState: "starting" | "ready" | "streaming" | "waiting_user" | "interrupted" | "dead";
@@ -214,6 +237,7 @@ function blankView(id: string, cwd = ""): SessionView {
     loading: false,
     configOptions: [],
     commands: [],
+    pendingAsks: [],
     usage: null,
     queued: 0,
     sessionState: "starting",
@@ -408,6 +432,8 @@ async function loadSnapshot(id: string, client: RpcClient): Promise<void> {
     // 斜杠命令清单与 get_state 无依赖，快照落定（loaded 置位）即拉；
     // 拿不到不影响对话，slash 补全按空清单渲染
     void loadCommands(id);
+    // 重启后仍待答的提问不在常规快照行里，靠信箱扫描找回（Q35）
+    void loadPendingAsks(id);
     if (stateUsable) void loadThinkingLevels(id);
   });
 }
@@ -516,6 +542,8 @@ function handleEvent(id: string, event: JsonAgentSessionEvent): void {
       }
       if (event.entry.type === "custom") {
         appendCustomEntry(id, event.entry);
+        // ask 的两条特殊条目都落在这里：公告挂卡，收据退休（Q35 的推送通道）
+        handleAskEntry(id, event.entry);
       }
       break;
     default:
@@ -619,8 +647,170 @@ export function customEntries(id: string, customType?: string): CustomEntry[] {
   return customType ? all.filter((entry) => entry.customType === customType) : all;
 }
 
+// --- 结构化提问（ask_user_question） -----------------------------------------
+
+/** 公告条目：提问停车时由 ask 扩展写入，经原生 entry_appended 到页面（Q35） */
+const ASK_ANNOUNCE_TYPE = "zu.ask";
+/** 收据条目：答案落定（live / late / supersede）后写入；到达即退休对应卡片 */
+const ASK_ANSWER_TYPE = "zu.ask.answer";
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
+}
+
+/**
+ * 公告里的参数是后端送来的不可信输入：只认形状完整的题目与选项，画不出来
+ * 的条目宁可不挂卡，也不让组件对缺字段抛异常。
+ */
+function questionsOfAskArgs(args: unknown): AskQuestion[] | null {
+  if (!isObject(args)) return null;
+  const raw = args.questions;
+  if (!Array.isArray(raw) || raw.length === 0) return null;
+  const questions: AskQuestion[] = [];
+  for (const item of raw) {
+    if (!isObject(item)) continue;
+    const question = typeof item.question === "string" ? item.question : "";
+    const optionsRaw = Array.isArray(item.options) ? item.options : [];
+    const options = optionsRaw
+      .filter(isObject)
+      .map((option) => {
+        const label = typeof option.label === "string" ? option.label : "";
+        const description = typeof option.description === "string" ? option.description : "";
+        const recommendedReason = typeof option.recommendedReason === "string" ? option.recommendedReason : undefined;
+        return { label, description, ...(recommendedReason === undefined ? {} : { recommendedReason }) };
+      })
+      .filter((option) => option.label.length > 0);
+    if (question.length === 0 || options.length === 0) continue;
+    questions.push({
+      question,
+      header: typeof item.header === "string" ? item.header : "",
+      multiSelect: item.multiSelect === true,
+      options,
+    });
+  }
+  return questions.length > 0 ? questions : null;
+}
+
+function toolCallIdOf(data: unknown): string {
+  if (!isObject(data) || typeof data.toolCallId !== "string") return "";
+  return data.toolCallId;
+}
+
+/** 同一提问的收据已到：公告晚到（快照合并等）也不该再把卡片种回来 */
+function hasAskReceipt(id: string, toolCallId: string): boolean {
+  return (views.value[id]?.customEntries ?? []).some(
+    (entry) => entry.customType === ASK_ANSWER_TYPE && toolCallIdOf(entry.data) === toolCallId,
+  );
+}
+
+function mountAsk(id: string, ask: PendingAsk): void {
+  const current = views.value[id];
+  if (!current) return;
+  if (current.pendingAsks.some((existing) => existing.toolCallId === ask.toolCallId)) return;
+  patchView(id, {
+    pendingAsks: [...current.pendingAsks, ask],
+    // 提问停车期间模型在等用户：会话态跟着卡片走（与审批同一词表）
+    sessionState: "waiting_user",
+  });
+}
+
+function retireAsk(id: string, toolCallId: string): void {
+  const current = views.value[id];
+  if (!current) return;
+  const next = current.pendingAsks.filter((ask) => ask.toolCallId !== toolCallId);
+  if (next.length === current.pendingAsks.length) return;
+  patchView(id, { pendingAsks: next });
+  resumeAfterAnswer(id);
+}
+
+function handleAskEntry(id: string, entry: CustomEntry): void {
+  if (entry.customType === ASK_ANNOUNCE_TYPE) {
+    const toolCallId = toolCallIdOf(entry.data);
+    const questions = questionsOfAskArgs(isObject(entry.data) ? entry.data.args : undefined);
+    if (!toolCallId || !questions) return;
+    if (hasAskReceipt(id, toolCallId)) return;
+    mountAsk(id, { toolCallId, questions, seeded: false });
+    return;
+  }
+  if (entry.customType === ASK_ANSWER_TYPE) {
+    const toolCallId = toolCallIdOf(entry.data);
+    if (toolCallId) retireAsk(id, toolCallId);
+  }
+}
+
+/**
+ * 重启侧的待答（Q35）：问题条目落过会话文件，但进程里的活等待者已经没了。
+ * 后端做信箱扫描（`_zu/ask/pending`），页面只把结果种成卡片；进程里仍有
+ * 活等待者的卡已在推送里挂上，按 toolCallId 去重、不降级成 seeded。
+ */
+async function loadPendingAsks(id: string): Promise<void> {
+  const client = clientOf();
+  if (!client || !views.value[id]) return;
+  try {
+    const response = await client.request({ type: "_zu/ask/pending" });
+    if (!response.success) return;
+    const asks = dataOf<AskPendingData>(response)?.asks;
+    if (!Array.isArray(asks)) return;
+    for (const record of asks as PendingAskRecord[]) {
+      if (!isObject(record)) continue;
+      const toolCallId = typeof record.toolCallId === "string" ? record.toolCallId : "";
+      const questions = questionsOfAskArgs(record.args);
+      if (!toolCallId || !questions) continue;
+      if (hasAskReceipt(id, toolCallId)) continue;
+      mountAsk(id, { toolCallId, questions, seeded: true });
+    }
+  } catch {
+    // 旧后端没有这条命令、或进程刚死：没有卡片就是诚实的结果
+  }
+}
+
+/**
+ * 用户敲了自己的下一句：本地卡片立即退休，后端补一条幂等的 supersede 哨兵。
+ * prompt 由后端自己 supersedeAll 结算活等待；steer / follow_up 没有这个结算，
+ * 种子卡又永远没有活等待者——这两种情况页面必须补哨兵，否则旧提问会挂到
+ * 下次打开（收据是重启时唯一的退休凭据）。
+ */
+function retireAsksForUserTurn(id: string, command: "prompt" | "steer" | "follow_up"): void {
+  const current = views.value[id];
+  const asks = current?.pendingAsks ?? [];
+  if (!current || asks.length === 0) return;
+  const client = clientOf();
+  patchView(id, { pendingAsks: [] });
+  if (client) {
+    for (const ask of asks) {
+      if (!ask.seeded && command === "prompt") continue;
+      client
+        .request({ type: "_zu/ask/answer", toolCallId: ask.toolCallId, response: { action: "supersede" } })
+        .catch(() => {
+          // 后端已死/已结算：收据或下一次种卡会给出诚实结果
+        });
+    }
+  }
+  resumeAfterAnswer(id);
+}
+
+/**
+ * 把用户答案送回后端（`_zu/ask/answer`）。卡片不在本地立刻消失：收据条目
+ * 经 entry_appended 回来才退休（live 与 late 都写收据）。后端说没有这条
+ * 停车提问（`delivered: "none"`）时本地卡已是孤儿，直接撤下。
+ */
+export async function answerAsk(id: string, toolCallId: string, response: AskResponse): Promise<void> {
+  const client = clientOf();
+  if (!client || boundId.value !== id) return;
+  try {
+    const reply = await client.request({ type: "_zu/ask/answer", toolCallId, response });
+    if (!reply.success) return;
+    if (dataOf<AskAnswerData>(reply)?.delivered === "none") retireAsk(id, toolCallId);
+  } catch (failure) {
+    patchView(id, { error: messageOf(failure) });
+  }
+}
+
 function waitingUser(id: string): boolean {
-  return Object.values(pendingUi.value).some((entry) => entry.sessionId === id);
+  return (
+    Object.values(pendingUi.value).some((entry) => entry.sessionId === id) ||
+    (views.value[id]?.pendingAsks.length ?? 0) > 0
+  );
 }
 
 function dropPendingUi(id: string): void {
@@ -788,6 +978,8 @@ function turnCommand(type: "prompt" | "steer" | "follow_up", text: string, image
   const trimmed = text.trim();
   const client = clientOf();
   if (!id || (!trimmed && images.length === 0) || !client || !views.value[id]) return;
+  // 用户自己的话取代任何待答卡片：本地先退休，后端补幂等哨兵
+  retireAsksForUserTurn(id, type);
   // 流式中发出（steer、follow_up、流式期间的 prompt）才排队：乐观行标 queued，
   // 本轮产出的行都插在它前面。空闲时的首条消息不标——它不会被助手行越过。
   const queued = views.value[id].streaming ?? false;

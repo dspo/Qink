@@ -15,6 +15,7 @@ import type {
   RpcExtensionUIRequest,
   RpcExtensionUIResponse,
   RpcResponse,
+  ZuCommand,
 } from "@steer/pi-contracts";
 
 export interface RpcTransport {
@@ -54,8 +55,9 @@ export class RpcClient {
     private readonly hooks: RpcClientHooks,
   ) {}
 
-  /** 发命令：补上配对 id，应答原样带回（docs/pi-harness-protocol.md §5） */
-  request(command: RpcCommand): Promise<RpcResponse> {
+  /** 发命令：补上配对 id，应答原样带回（docs/pi-harness-protocol.md §5）。
+   * `_zu/*` 扩展命令与 Pi 信纸走同一条桥（§4.3），所以都收。 */
+  request(command: RpcCommand | ZuCommand): Promise<RpcResponse> {
     const id = command.id ?? String(++this.seq);
     return new Promise<RpcResponse>((resolve, reject) => {
       this.pending.set(id, { resolve, reject });
