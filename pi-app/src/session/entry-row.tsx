@@ -8,15 +8,16 @@
  */
 import { useSignal } from "@preact/signals-react";
 import { signal } from "@preact/signals-core";
+import { useRef } from "react";
 import { If, Text, View } from "../ui/nsh";
-import { Glyph, reduceMotion, shadowDialog } from "../ui/glyphs";
+import { Glyph, reduceMotion } from "../ui/glyphs";
 import { SHEET_FONT, SHEET_MONO } from "../ui/fonts";
 import { K, t } from "../ui/i18n";
 import { token } from "../ui/tokens";
-import { Dialog } from "../ui/dialog";
 import { Markdown } from "../markdown";
 import { entryText, type Entry } from "../store/transcript";
 import { imageDataUri } from "./attachments";
+import { ImageLightbox } from "./image-lightbox";
 import { CopyButton } from "./copy-button";
 import { ThinkingBlock } from "./thinking-block";
 import { ToolBlock } from "./tool-block";
@@ -77,17 +78,14 @@ export function EntryRow(props: { entry: () => Entry; streaming: () => boolean }
 /**
  * 用户自己的话：整宽横幅 + vivid 左竖条——对 Pi TUI 的 `❯` 前缀有意做的
  * GUI 偏离（§4.3）。随消息发出的图片在文字上方按原比例缩略排开；点一张
- * 用现有的 Dialog 原语放大。图片只吃内存里的 base64 data URI（不出网），
- * 也不进 Markdown/DOMPurify 管线——它本来就是受信的本地字节。
+ * 打开看图面（image-lightbox.tsx：缩放、平移、多图切换）。图片只吃内存里
+ * 的 base64 data URI（不出网），也不进 Markdown/DOMPurify 管线——它本来
+ * 就是受信的本地字节。
  */
 function UserBanner(props: { entry: () => Entry & { kind: "user" } }) {
   const entry = () => props.entry();
   const images = () => (entry().images ?? []).filter((image) => imageDataUri(image));
   const enlarged = useSignal<number | null>(null);
-  const enlargedImage = () => {
-    const index = enlarged.value;
-    return index === null ? undefined : images()[index];
-  };
   return (
     <View
       testID="user-message"
@@ -105,23 +103,13 @@ function UserBanner(props: { entry: () => Entry & { kind: "user" } }) {
       <If when={images().length > 0}>
         <View testID="user-images" class="flex flex-row flex-wrap items-start gap-1.5">
           {images().map((image, index) => (
-            <View
+            <ImageThumb
               key={`${image.mimeType}:${index}`}
-              role="button"
               testID={`user-image-${index}`}
-              accessibilityLabel={t(K.session.imageAttachment)}
-              tooltip={t(K.session.imageAttachment)}
-              class="overflow-hidden rounded-md border border-line bg-background"
-              style={{ maxWidth: 240, maxHeight: 180 }}
-              onPress={() => (enlarged.value = index)}
-            >
-              <img
-                // 固定键：数据变了才换节点；行回收/重排不丢加载
-                src={imageDataUri(image)}
-                alt={t(K.session.imageAttachment)}
-                style={{ display: "block", maxWidth: 240, maxHeight: 180, objectFit: "contain" }}
-              />
-            </View>
+              src={imageDataUri(image)}
+              label={t(K.session.imageAttachment)}
+              onOpen={() => (enlarged.value = index)}
+            />
           ))}
         </View>
       </If>
@@ -143,35 +131,45 @@ function UserBanner(props: { entry: () => Entry & { kind: "user" } }) {
           offset={-2}
         />
       </If>
-      <If when={!!enlargedImage()}>
+      <If when={enlarged.value !== null}>
         {() => (
-          <Dialog
-            testID="image-lightbox"
-            open
-            animation="fade"
-            class="relative m-auto rounded-xl border border-border bg-card p-2"
-            style={{ boxShadow: shadowDialog() }}
-            backdropClass="bg-scrim"
-            accessibilityLabel={t(K.session.imageAttachment)}
-            onCancel={() => (enlarged.value = null)}
-          >
-            <img
-              src={imageDataUri(enlargedImage()!)}
-              alt={t(K.session.imageAttachment)}
-              style={{ display: "block", maxWidth: "calc(90vw - 16px)", maxHeight: "calc(90vh - 16px)", objectFit: "contain" }}
-            />
-            <View
-              role="button"
-              testID="image-lightbox-close"
-              accessibilityLabel={t(K.session.imageClose)}
-              class="absolute right-2 top-2 flex h-6 w-6 items-center justify-center rounded-full border border-line bg-popover hover:bg-hover active:opacity-70"
-              onPress={() => (enlarged.value = null)}
-            >
-              <Glyph name="close" size={10} tint={token("muted-foreground")} />
-            </View>
-          </Dialog>
+          <ImageLightbox
+            images={images()}
+            index={enlarged.value ?? 0}
+            onIndexChange={(index) => (enlarged.value = index)}
+            onClose={() => (enlarged.value = null)}
+          />
         )}
       </If>
+    </View>
+  );
+}
+
+/**
+ * 用户横幅里的一张缩略图。按下先聚焦自己：看图面关闭时 Dialog 把焦点还原到
+ * 打开它的元素——就是这张缩略图（键盘用户不会掉到文档开头）。
+ */
+function ImageThumb(props: { testID: string; src: string; label: string; onOpen: () => void }) {
+  const ref = useRef<HTMLDivElement | null>(null);
+  return (
+    <View
+      ref={ref}
+      role="button"
+      testID={props.testID}
+      accessibilityLabel={props.label}
+      tooltip={props.label}
+      class="overflow-hidden rounded-md border border-line bg-background"
+      style={{ maxWidth: 240, maxHeight: 180 }}
+      onPress={() => {
+        ref.current?.focus();
+        props.onOpen();
+      }}
+    >
+      <img
+        src={props.src}
+        alt={props.label}
+        style={{ display: "block", maxWidth: 240, maxHeight: 180, objectFit: "contain" }}
+      />
     </View>
   );
 }
