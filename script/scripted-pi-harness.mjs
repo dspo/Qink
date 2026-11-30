@@ -433,7 +433,7 @@ export const SCRIPTED_MODELS = [
     api: "pi-messages",
     provider: "scripted",
     baseUrl: "https://scripted.invalid/v1",
-    input: ["text"],
+    input: ["text", "image"],
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     reasoning: true,
     contextWindow: 128_000,
@@ -446,7 +446,7 @@ export const SCRIPTED_MODELS = [
     api: "pi-messages",
     provider: "scripted",
     baseUrl: "https://scripted.invalid/v1",
-    input: ["text"],
+    input: ["text", "image"],
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     reasoning: true,
     contextWindow: 200_000,
@@ -515,9 +515,14 @@ function letterIdentity(letter) {
   }
 }
 
-/** 用户消息（UserMessage 形状：content 为纯文本时就是字符串） */
-function userMessage(text) {
-  return { role: "user", content: text, timestamp: Date.now() };
+/**
+ * 用户消息（UserMessage 形状）。没有图片时 content 是字符串；带了 images 就是
+ * 真实 SDK 的 [{type:"text"}, ...images]——这也让自检能经 message_end/条目
+ * 断言「脚本后端确实收到了几张图」。
+ */
+function userMessage(text, images = []) {
+  const content = images.length > 0 ? [{ type: "text", text }, ...images] : text;
+  return { role: "user", content, timestamp: Date.now() };
 }
 
 /** 助手消息（AssistantMessage 形状的脚本化版本） */
@@ -814,7 +819,7 @@ class ScriptedSession {
  * streaming 的窗口覆盖整个队列消化：排队的消息在本轮收尾后逐条续跑
  * （非中止时）——窗口若中途放开，流式期间到达的 prompt 会被误判成 started。
  */
-async function runScript(session, firstText) {
+async function runScript(session, firstText, firstImages = []) {
   if (session.streaming) return;
   session.streaming = true;
   try {
@@ -824,14 +829,17 @@ async function runScript(session, firstText) {
     let aborted = false;
     session.outEvent({ type: "agent_start" });
     let current = firstText;
+    // 图片只属于首条 prompt；队列里的 steer/follow_up 目前只排文本（自检不覆盖）
+    let currentImages = Array.isArray(firstImages) ? firstImages : [];
     while (current !== undefined && !session.closed) {
-      const outcome = await runTurn(session, current, runMessages);
+      const outcome = await runTurn(session, current, runMessages, currentImages);
       if (outcome.aborted) {
         // 中止的 run 不续跑（与真实 Pi 一致：中止即停，不自动开新一轮）
         aborted = true;
         break;
       }
       if (session.closed) break;
+      currentImages = [];
       current = session.dequeueNext();
     }
     session.outEvent({ type: "agent_end", messages: runMessages, willRetry: false });
@@ -846,7 +854,7 @@ async function runScript(session, firstText) {
  * 一个 turn：turn_start → 用户消息（message_start → message_end）→ 剧本正文
  * （正文自己以 turn_end 收束，tools 含第二个 turn）。
  */
-async function runTurn(session, text, runMessages) {
+async function runTurn(session, text, runMessages, images = []) {
   const model = session.model;
   let aborted = false;
   const stopRequested = () => session.closed || session.abortRequested;
@@ -858,7 +866,7 @@ async function runTurn(session, text, runMessages) {
   session.outEvent({ type: "turn_start" });
 
   // 用户消息与真实 loop 一致：message_start → message_end；条目只落账不广播
-  const userMsg = userMessage(text);
+  const userMsg = userMessage(text, images);
   session.outEvent({ type: "message_start", message: userMsg });
   session.outEvent({ type: "message_end", message: userMsg });
   session.appendMessageEntry(userMsg);
@@ -1366,7 +1374,7 @@ async function handleCommand(session, command, commandId, type) {
           return;
         }
         session.outPayload(successResponse(commandId, type, { disposition: "started" }));
-        void runScript(session, command.message);
+        void runScript(session, command.message, command.images ?? []);
         return;
       }
       case "steer": {

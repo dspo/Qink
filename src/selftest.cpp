@@ -2110,6 +2110,159 @@ int run(QQmlApplicationEngine *engine)
                 qDebug().noquote() << "    [SC12 诊断] settled =" << mermaidSettled << "rendered =" << mermaidRendered;
             check(mermaidSettled && mermaidRendered, "SCRIPTED：mermaid 图渲染出来且节点标签可见");
 
+            // SC13. 图片粘贴（Q40）：真引擎里合成 ClipboardEvent（DataTransfer +
+            // 由 canvas 现场生成的 3000×1500 PNG），走页面自己的粘贴捕获 → 客户端
+            // 降采样（长边 2048，WebP/JPEG）→ 附件条 → 真实点击发送 → 脚本后端
+            // 回显 image 块 → 用户横幅渲染 → 切走再切回，快照里仍有图片。
+            // 这条同时是 Q28 的真引擎验证：canvas/createImageBitmap/ClipboardEvent
+            // 全在 Qt WebEngine 里跑一遍，而不是只在单测的 happy-dom 里。
+            scrollTo(QStringLiteral("el.scrollHeight"));
+            sView->forceActiveFocus();
+            const int beforeImage = sLines.size();
+            const QString imagePasteStart = pageEval(QStringLiteral(
+                "(() => {"
+                " const canvas = document.createElement('canvas');"
+                " canvas.width = 3000; canvas.height = 1500;"
+                " const ctx = canvas.getContext('2d');"
+                " ctx.fillStyle = '#3366ff'; ctx.fillRect(0, 0, 3000, 1500);"
+                " ctx.fillStyle = '#ffffff'; ctx.font = '160px sans-serif';"
+                " ctx.fillText('SELFTEST IMAGE', 120, 820);"
+                " canvas.toBlob((blob) => {"
+                "   if (!blob) return;"
+                "   const file = new File([blob], 'selftest.png', { type: 'image/png' });"
+                "   const dt = new DataTransfer(); dt.items.add(file);"
+                "   const input = document.querySelector('[data-testid=session-input]');"
+                "   if (!input) return; input.focus();"
+                "   let ev;"
+                "   try { ev = new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: dt }); }"
+                "   catch (e) { ev = new Event('paste', { bubbles: true, cancelable: true }); }"
+                "   if (!ev.clipboardData)"
+                "     Object.defineProperty(ev, 'clipboardData', { value: dt });"
+                "   input.dispatchEvent(ev);"
+                " }, 'image/png');"
+                " return 'ok'; })()"));
+            const bool imageChips = waitUntil([&] {
+                return pageEval(QStringLiteral(
+                    "(() => { const strip = document.querySelector('[data-testid=session-attachments]');"
+                    " return strip && strip.querySelectorAll('img').length === 1 ? 'true' : 'false'; })()"))
+                    == QLatin1String("true");
+            }, 20000);
+            // 原始是 PNG；缩略图必须是降采样后的 WebP/JPEG（还是 PNG 说明管线没走）
+            const QString imageChipSrc = pageEval(QStringLiteral(
+                "(() => { const img = document.querySelector('[data-testid=session-attachments] img');"
+                " return img ? img.src.slice(0, 24) : 'none'; })()"));
+            // 解码缩略图量尺寸：3000×1500 等比缩到长边 2048 → 2048×1024
+            pageEval(QStringLiteral(
+                "window.__steerImageDims = 'pending'; (() => {"
+                " const img = document.querySelector('[data-testid=session-attachments] img');"
+                " if (!img) { window.__steerImageDims = 'missing'; return 'missing'; }"
+                " const probe = new Image();"
+                " probe.onload = () => { window.__steerImageDims = probe.naturalWidth + 'x' + probe.naturalHeight; };"
+                " probe.onerror = () => { window.__steerImageDims = 'error'; };"
+                " probe.src = img.src; return 'ok'; })()"));
+            waitUntil([&] {
+                return pageEval(QStringLiteral("window.__steerImageDims || ''")).contains(QLatin1Char('x'));
+            }, 5000);
+            const QString imageDims = pageEval(QStringLiteral("window.__steerImageDims || ''"));
+            const bool imageReencoded = imageChipSrc.startsWith(QStringLiteral("data:image/webp"))
+                || imageChipSrc.startsWith(QStringLiteral("data:image/jpeg"));
+            const QString typedImageResult = pageEval(QStringLiteral(
+                "(() => { const el = document.querySelector('[data-testid=session-input]');"
+                " if (!el) return 'missing';"
+                " const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set;"
+                " setter.call(el, 'text:图片粘贴');"
+                " el.dispatchEvent(new Event('input', { bubbles: true })); el.focus(); return 'ok'; })()"));
+            const int beforeImagePrompt = sLines.size();
+            const bool clickedImageSend = clickTestID(QStringLiteral("session-send"));
+            const bool imagePromptAnswered = waitUntil([&] {
+                for (int i = beforeImagePrompt; i < sLines.size(); i++) {
+                    const QJsonObject o = QJsonDocument::fromJson(sLines.at(i).toUtf8()).object();
+                    if (o.value("type").toString() == QLatin1String("response")
+                        && o.value("command").toString() == QLatin1String("prompt")
+                        && o.value("success").toBool())
+                        return true;
+                }
+                return false;
+            }, 10000);
+            // 脚本后端收到的图片数（用户消息 message_end 的 content 里回显的 image 块）
+            int echoedImages = 0;
+            QString echoedMime;
+            const bool imageEchoed = waitUntil([&] {
+                echoedImages = 0;
+                echoedMime.clear();
+                for (int i = beforeImagePrompt; i < sLines.size(); i++) {
+                    const QJsonObject o = QJsonDocument::fromJson(sLines.at(i).toUtf8()).object();
+                    if (o.value("type").toString() != QLatin1String("message_end"))
+                        continue;
+                    const QJsonObject message = o.value("message").toObject();
+                    if (message.value("role").toString() != QLatin1String("user"))
+                        continue;
+                    const QJsonArray blocks = message.value("content").toArray();
+                    for (const QJsonValue &block : blocks) {
+                        const QJsonObject b = block.toObject();
+                        if (b.value("type").toString() != QLatin1String("image"))
+                            continue;
+                        echoedImages += 1;
+                        echoedMime = b.value("mimeType").toString();
+                    }
+                }
+                return echoedImages == 1;
+            }, 10000);
+            // 一轮收场（发送位回到空闲）再把转录滚到底看用户横幅
+            const bool imageSettled = waitUntil([&] {
+                return pageEval(QStringLiteral(
+                    "!!document.querySelector('[data-testid=session-send]') ? 'true' : 'false'"))
+                    == QLatin1String("true");
+            }, 15000);
+            scrollTo(QStringLiteral("el.scrollHeight"));
+            const bool imageBanner = waitUntil([&] {
+                scrollTo(QStringLiteral("el.scrollHeight"));
+                return pageEval(QStringLiteral(
+                    "(() => { const img = document.querySelector('[data-testid=user-images] img');"
+                    " return img && img.src.indexOf('data:image/') === 0 ? 'true' : 'false'; })()"))
+                    == QLatin1String("true");
+            }, 15000);
+            const bool attachmentsCleared = pageEval(QStringLiteral(
+                "!document.querySelector('[data-testid=session-attachments]') ? 'true' : 'false'"))
+                == QLatin1String("true");
+            // 快照路径：切走（视图卸载）再切回（重建），get_entries 里仍有图片
+            const QString imageNid = call(selfTest, "activeNid").toString();
+            call(selfTest, "addSheetTo", imageNid, QVariant(), 1);
+            call(selfTest, "activateTab", imageNid, 1, 2);
+            const bool imageUnloaded = waitUntil([&] {
+                return findItem(window->contentItem(), "piSessionWebView") == nullptr;
+            });
+            call(selfTest, "activateTab", imageNid, 0, 2);
+            const bool imageReloaded = waitUntil([&] {
+                return findItem(window->contentItem(), "piSessionWebView") != nullptr;
+            });
+            sView = findItem(window->contentItem(), "piSessionWebView");
+            if (sView)
+                call(selfTest, "attachJsProbe", QVariant::fromValue<QObject *>(sView), {}, 1);
+            const bool snapshotImage = waitUntil([&] {
+                scrollTo(QStringLiteral("el.scrollHeight"));
+                return pageEval(QStringLiteral(
+                    "(() => { const img = document.querySelector('[data-testid=user-images] img');"
+                    " return img && img.src.indexOf('data:image/') === 0 ? 'true' : 'false'; })()"))
+                    == QLatin1String("true");
+            }, 15000);
+            const bool imageOk = imagePasteStart == QLatin1String("ok") && imageChips && imageReencoded
+                && imageDims == QLatin1String("2048x1024") && typedImageResult == QLatin1String("ok")
+                && clickedImageSend && imagePromptAnswered && imageEchoed && echoedImages == 1
+                && echoedMime.startsWith(QStringLiteral("image/")) && echoedMime != QLatin1String("image/png")
+                && imageSettled && imageBanner && attachmentsCleared && imageUnloaded && imageReloaded
+                && snapshotImage;
+            if (!imageOk)
+                qDebug().noquote() << "    [SC13 诊断] start =" << imagePasteStart << "chips =" << imageChips
+                                   << "src =" << imageChipSrc << "dims =" << imageDims
+                                   << "typed =" << typedImageResult << "clicked =" << clickedImageSend
+                                   << "answered =" << imagePromptAnswered << "echoed =" << imageEchoed
+                                   << "count =" << echoedImages << "mime =" << echoedMime
+                                   << "settled =" << imageSettled << "banner =" << imageBanner
+                                   << "cleared =" << attachmentsCleared << "unloaded =" << imageUnloaded
+                                   << "reloaded =" << imageReloaded << "snapshot =" << snapshotImage;
+            check(imageOk, "SCRIPTED：真引擎粘贴图片 → 降采样附件 → 发送带 images → 后端回显 → 横幅与快照都渲染");
+
             // SC10. 全程页面 JS 控制台无错误：计数跨 attach 累计（P 组的实例、
             // SC5 切回重建的实例都在内），断言的是累计量
             const int sJsErrors = selfTest->property("jsErrorCount").toInt();
