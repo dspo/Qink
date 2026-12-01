@@ -31,10 +31,17 @@ void GlyphAtlas::configure(const QFont &baseFont, qreal devicePixelRatio)
     m_baseFont = baseFont;
     m_dpr = devicePixelRatio > 0 ? devicePixelRatio : 1.0;
 
-    // 终端字体按像素尺寸定死（点制在跨平台/DPR 下漂移）：点值 × dpr 折算
-    // 像素，四舍五入后 setPixelSize——度量与光栅化随之全为设备像素
-    const qreal pointSize = baseFont.pointSizeF() > 0 ? baseFont.pointSizeF() : 12.0;
-    const int pixelSize = qMax(1, qRound(pointSize * m_dpr * 96.0 / 72.0));
+    // 终端字体按像素尺寸定死（点制在跨平台/DPR 下漂移）：字号 × dpr 折算
+    // 设备像素，四舍五入后 setPixelSize——度量与光栅化随之全为设备像素。
+    // 字号语义两种都吃：pixelSize（逻辑像素，终端字体的首选，#8 的 13px）
+    // 优先；否则 pointSizeF 按 96dpi 折算（兼容 systemFont(FixedFont) 等旧
+    // 调用点）
+    const int pixelSize = [&] {
+        if (baseFont.pixelSize() > 0)
+            return qMax(1, qRound(baseFont.pixelSize() * m_dpr));
+        const qreal pointSize = baseFont.pointSizeF() > 0 ? baseFont.pointSizeF() : 12.0;
+        return qMax(1, qRound(pointSize * m_dpr * 96.0 / 72.0));
+    }();
     for (int bold = 0; bold < 2; ++bold) {
         for (int italic = 0; italic < 2; ++italic) {
             QFont f = m_baseFont;

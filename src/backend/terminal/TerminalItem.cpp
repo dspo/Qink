@@ -1,17 +1,19 @@
 #include "TerminalItem.h"
 
+#include "TerminalFont.h"
 #include "TerminalRenderer.h"
 #include "TerminalSession.h"
 
 #include <QByteArray>
 #include <QClipboard>
-#include <QFontDatabase>
 #include <QGuiApplication>
 #include <QHoverEvent>
 #include <QKeyEvent>
+#include <QKeySequence>
 #include <QMouseEvent>
 #include <QQuickWindow>
 #include <QWheelEvent>
+#include <QWindow>
 
 namespace {
 #if defined(Q_OS_WIN)
@@ -181,12 +183,18 @@ TerminalItem::TerminalItem(QQuickItem *parent)
     });
 
     // DPR 感知：window 就位（含 effectiveDevicePixelRatio）后重配字形度量；
-    // software 后备检测挂在 sceneGraph 初始化之后（graphicsApi 此时才定型）
+    // 跨屏/显示缩放变化另行经 window::screenChanged 与
+    // ItemDevicePixelRatioHasChanged 兜住（#8）。software 后备检测挂在
+    // sceneGraph 初始化之后（graphicsApi 此时才定型）
     connect(this, &QQuickItem::windowChanged, this, [this](QQuickWindow *window) {
         if (!window)
             return;
         applyFontMetrics();
         checkSoftwareBackend();
+        // 跨屏 DPR 变化（#8）：Qt::UniqueConnection 不支持 lambda 槽，这里
+        // 每次换 window 只对新 window 建一条连接（windowChanged 语义），
+        // applyFontMetrics 自带「度量未变即返回」去重
+        connect(window, &QWindow::screenChanged, this, [this] { applyFontMetrics(); });
         connect(window, &QQuickWindow::sceneGraphInitialized, this,
                 &TerminalItem::checkSoftwareBackend, Qt::UniqueConnection);
     });
@@ -233,11 +241,11 @@ TerminalFrameOptions TerminalItem::frameOptions() const
     return options;
 }
 
-void TerminalItem::setFontSize(qreal pointSize)
+void TerminalItem::setFontSize(qreal logicalPixelSize)
 {
-    if (pointSize <= 0 || qFuzzyCompare(pointSize, m_fontSize))
+    if (logicalPixelSize <= 0 || qFuzzyCompare(logicalPixelSize, m_fontSize))
         return;
-    m_fontSize = pointSize;
+    m_fontSize = logicalPixelSize;
     emit fontSizeChanged();
     applyFontMetrics();
 }
@@ -286,11 +294,24 @@ qint64 TerminalItem::pid() const
     return m_session ? m_session->pid() : -1;
 }
 
-void TerminalItem::applyFontMetrics()
+void TerminalItem::applyFontMetrics(qreal dprOverride)
 {
-    QFont font = QFontDatabase::systemFont(QFontDatabase::FixedFont);
-    font.setPointSizeF(m_fontSize);
-    const qreal dpr = window() ? window()->effectiveDevicePixelRatio() : 1.0;
+    // 没有权威覆盖值时读窗口当前 DPR（windowChanged/screenChanged 路径）；
+    // 读窗口而不读 devicePixelRatio()——后者返回的是「已生效 DPR」，会
+    // 让屏幕 DPR 变化永远看不出差异
+    const qreal windowDpr = window() ? window()->effectiveDevicePixelRatio() : 1.0;
+    const qreal dpr = dprOverride > 0 ? dprOverride : (windowDpr > 0 ? windowDpr : 1.0);
+    // windowChanged / screenChanged / ItemDevicePixelRatioHasChanged 会重叠
+    // 触发：度量没变就不重置 atlas 缓存（configure 是全量清空）
+    if (qFuzzyCompare(m_appliedDpr, dpr)
+        && qFuzzyCompare(m_appliedFontSize, m_fontSize))
+        return;
+    m_appliedDpr = dpr;
+    m_appliedFontSize = m_fontSize;
+
+    // #8：内嵌 JetBrains Mono（family 回退 Menlo/monospace），字号逻辑像素；
+    // 行高/基线全取 QFontMetrics，不猜 adjust-cell-height
+    const QFont font = TerminalFont::create(m_fontSize);
     const int oldWidth = m_atlas.cellWidth();
     const int oldHeight = m_atlas.cellHeight();
     m_atlas.configure(font, dpr);
@@ -338,6 +359,16 @@ void TerminalItem::geometryChange(const QRectF &newGeometry, const QRectF &oldGe
         syncGridSize();
 }
 
+void TerminalItem::itemChange(ItemChange change, const ItemChangeData &value)
+{
+    QQuickItem::itemChange(change, value);
+    // #8：窗口跨屏或系统显示缩放变化时 Qt 先更新 item 的 DPR 再发本变更；
+    // 重配字形度量（像素字号 × 新 DPR、格子列行随度量重折算）。DPR 用
+    // ItemChangeData::realValue（Qt 报告的权威值），不赌窗口属性已刷新
+    if (change == ItemDevicePixelRatioHasChanged)
+        applyFontMetrics(value.realValue);
+}
+
 void TerminalItem::checkSoftwareBackend()
 {
     if (!window())
@@ -362,6 +393,10 @@ void TerminalItem::checkSoftwareBackend()
 
 qreal TerminalItem::devicePixelRatio() const
 {
+    // 已生效 DPR 优先（atlas/渲染目标/网格全部按它折算，鼠标/IME 映射
+    // 必须同一坐标系）；尚未配置时退回窗口 DPR
+    if (m_appliedDpr > 0)
+        return m_appliedDpr;
     const qreal dpr = window() ? window()->effectiveDevicePixelRatio() : 1.0;
     return dpr > 0.0 ? dpr : 1.0;
 }
@@ -445,44 +480,90 @@ bool isModifierKey(Qt::Key key)
 }
 } // namespace
 
+TerminalItem::ClipboardShortcut TerminalItem::matchClipboardShortcut(const QKeyEvent &event)
+{
+#if defined(Q_OS_MACOS)
+    // macOS（#11 根因）：Qt 默认交换物理 Ctrl/Cmd——物理 ⌘ 报
+    // Qt::ControlModifier、物理 ⌃ 报 Qt::MetaModifier。按 MetaModifier 猜
+    // ⌘ 会把 ⌘V 漏进普通编码（shell 回显 ^V）、把 ⌘C 编码成 Ctrl+C（有选区
+    // 时实际发 SIGINT）。QKeySequence 标准键封装了这层平台映射：⌘C/⌘V/⌘A
+    // 命中，物理 ⌃V/⌃C 不命中（⌃C 继续走普通编码送 SIGINT）。
+    // 键名一并钉住：Qt 的 macOS 主题还给 Paste 挂了 Meta+Y 等别名，终端
+    // 只接管「复制/粘贴/全选」三键本身
+    if (event.key() == Qt::Key_C && event.matches(QKeySequence::Copy))
+        return ClipboardShortcut::Copy;
+    if (event.key() == Qt::Key_V && event.matches(QKeySequence::Paste))
+        return ClipboardShortcut::Paste;
+    if (event.key() == Qt::Key_A && event.matches(QKeySequence::SelectAll))
+        return ClipboardShortcut::SelectAll;
+#else
+    // 非 macOS：Ctrl+C 是 SIGINT 不能吞，剪贴板走 Ctrl+Shift+C/V（显式
+    // 匹配，避免 QKeySequence::Copy 在 X11/Wayland 上落到 Ctrl+C）
+    const Qt::KeyboardModifiers mods = event.modifiers();
+    const Qt::KeyboardModifiers ctrlShift =
+        Qt::ControlModifier | Qt::ShiftModifier;
+    if (mods == ctrlShift) {
+        if (event.key() == Qt::Key_C)
+            return ClipboardShortcut::Copy;
+        if (event.key() == Qt::Key_V)
+            return ClipboardShortcut::Paste;
+    }
+#endif
+    // Shift+Insert：粘贴别名（三平台终端惯例；macOS 上 QKeySequence::Paste
+    // 不含该绑定，需要显式兜住）
+    if (event.key() == Qt::Key_Insert && event.modifiers() == Qt::ShiftModifier)
+        return ClipboardShortcut::Paste;
+    return ClipboardShortcut::None;
+}
+
 void TerminalItem::keyPressEvent(QKeyEvent *event)
 {
-    // 剪贴板快捷路径：macOS Cmd+C/Cmd+V；其余平台 Ctrl+Shift+C/V（Ctrl+C
-    // 是 SIGINT 不能吞）。复制只在有选区时接管，否则回落普通编码
-    const Qt::KeyboardModifiers mods = event->modifiers();
-#if defined(Q_OS_MACOS)
-    const bool shortcutBase = mods.testFlag(Qt::MetaModifier);
-#else
-    const bool shortcutBase = mods.testFlag(Qt::ControlModifier)
-        && mods.testFlag(Qt::ShiftModifier);
-#endif
-    if (shortcutBase && event->key() == Qt::Key_C) {
+    // 剪贴板快捷路径（#11）：macOS ⌘C/⌘V/⌘A，其余平台 Ctrl+Shift+C/V +
+    // Shift+Insert。复制只在有选区时接管；macOS ⌘C 无选区按约定回落
+    // Ctrl+C（SIGINT）；非 macOS 的 Ctrl+Shift+C 无选区是合法终端输入
+    const ClipboardShortcut shortcut = matchClipboardShortcut(*event);
+    switch (shortcut) {
+    case ClipboardShortcut::Copy:
         if (m_session->hasSelection()) {
             // 有选区：复制选区文本（复制后选区保留，主流终端语义）
             QGuiApplication::clipboard()->setText(m_session->selectionText());
             restartCursorBlink();
+            m_consumedShortcut = shortcut;
             event->accept();
             return;
         }
 #if defined(Q_OS_MACOS)
-        // 无选区：Cmd+C 按「复制快捷键落到终端」约定发 Ctrl+C（SIGINT），
-        // 不把 super+c 传给程序（主流 macOS 终端同款）；非 macOS 平台的
-        // Ctrl+Shift+C 是合法终端输入，走下方普通编码
+        // ⌘C 无选区：发 Ctrl+C（SIGINT），不把 super+c 传给程序（主流
+        // macOS 终端同款）
         m_session->sendKey(GHOSTTY_KEY_ACTION_PRESS, GHOSTTY_KEY_C, GHOSTTY_MODS_CTRL);
         restartCursorBlink();
+        m_consumedShortcut = shortcut;
         event->accept();
         return;
+#else
+        // 非 macOS：Ctrl+Shift+C 无选区不接管，回落普通编码
+        break;
 #endif
-    }
-    if (shortcutBase && event->key() == Qt::Key_V) {
+    case ClipboardShortcut::Paste: {
         const QString clipboard = QGuiApplication::clipboard()->text();
         if (!clipboard.isEmpty())
             m_session->pasteText(clipboard);
         restartCursorBlink();
+        m_consumedShortcut = shortcut;
         event->accept();
         return;
     }
+    case ClipboardShortcut::SelectAll:
+        m_session->selectAll();
+        restartCursorBlink();
+        m_consumedShortcut = shortcut;
+        event->accept();
+        return;
+    case ClipboardShortcut::None:
+        break;
+    }
 
+    m_consumedShortcut = ClipboardShortcut::None;
     // 普通击键清选区（主流终端语义）；纯修饰键不清——组合键里的修饰键
     // 按下不该把刚选好的内容擦掉
     if (!isModifierKey(static_cast<Qt::Key>(event->key())))
@@ -495,6 +576,17 @@ void TerminalItem::keyPressEvent(QKeyEvent *event)
 
 void TerminalItem::keyReleaseEvent(QKeyEvent *event)
 {
+    // 快捷键 release 与 press 对称吞掉（#11）：press 被剪贴板路径吃掉的键
+    // 不能再把 release 半截送进编码器（TUI 会看到按下/抬起不配对）。只在
+    // 「本次 press 确实被吞」时拦截——非 macOS 的 Ctrl+Shift+C 无选区走了
+    // 普通编码，它的 release 也必须照常投递
+    const ClipboardShortcut shortcut = matchClipboardShortcut(*event);
+    if (shortcut != ClipboardShortcut::None && shortcut == m_consumedShortcut) {
+        m_consumedShortcut = ClipboardShortcut::None;
+        event->accept();
+        return;
+    }
+    m_consumedShortcut = ClipboardShortcut::None;
     sendKeyEvent(GHOSTTY_KEY_ACTION_RELEASE, event);
     event->accept();
 }

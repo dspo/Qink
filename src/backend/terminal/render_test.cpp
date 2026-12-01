@@ -20,18 +20,21 @@
 // 逐条 PASS/FAIL，任一失败退出码非 0。环境变量：
 //   STEER_RENDER_TEST_SKIP_PIXELS = 1（跳过像素组，用于无 GL 的 CI）
 #include "GlyphAtlas.h"
+#include "TerminalFont.h"
 #include "TerminalItem.h"
 #include "TerminalRenderer.h"
 #include "TerminalSession.h"
 
+#include <QClipboard>
 #include <QColor>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QEventLoop>
-#include <QFontDatabase>
+#include <QFontInfo>
 #include <QGuiApplication>
 #include <QImage>
 #include <QInputMethodEvent>
+#include <QKeyEvent>
 #include <QOpenGLContext>
 #include <QOpenGLFunctions>
 #include <QOffscreenSurface>
@@ -418,6 +421,64 @@ void runKeyMapTests()
               == (GHOSTTY_MODS_CTRL | GHOSTTY_MODS_ALT),
           "mapModifiers Ctrl|Alt");
     check(TerminalItem::mapModifiers(Qt::NoModifier) == 0, "mapModifiers 无修饰");
+}
+
+// ---- 剪贴板快捷键平台映射（#11，纯函数，headless）----
+// 断言按「Qt 事件里实际出现的修饰位」写：macOS 物理 ⌘ 报 ControlModifier、
+// 物理 ⌃ 报 MetaModifier（Qt 默认交换）；非 macOS 物理 Ctrl 即 ControlModifier。
+void runClipboardShortcutTests()
+{
+    using CS = TerminalItem::ClipboardShortcut;
+    auto key = [](Qt::Key k, Qt::KeyboardModifiers mods) {
+        return QKeyEvent(QEvent::KeyPress, k, mods);
+    };
+    check(TerminalItem::matchClipboardShortcut(key(Qt::Key_Insert, Qt::ShiftModifier))
+              == CS::Paste,
+          "快捷键：Shift+Insert 粘贴别名");
+    check(TerminalItem::matchClipboardShortcut(
+              key(Qt::Key_Insert, Qt::ControlModifier | Qt::ShiftModifier))
+              == CS::None,
+          "快捷键：Ctrl+Shift+Insert 不误触（别名只认 Shift+Insert）");
+
+#if defined(Q_OS_MACOS)
+    check(TerminalItem::matchClipboardShortcut(key(Qt::Key_C, Qt::ControlModifier))
+              == CS::Copy,
+          "快捷键：物理 ⌘C（Qt::ControlModifier）→ 复制（#11 回归）");
+    check(TerminalItem::matchClipboardShortcut(key(Qt::Key_V, Qt::ControlModifier))
+              == CS::Paste,
+          "快捷键：物理 ⌘V（Qt::ControlModifier）→ 粘贴（#11 回归）");
+    check(TerminalItem::matchClipboardShortcut(key(Qt::Key_A, Qt::ControlModifier))
+              == CS::SelectAll,
+          "快捷键：物理 ⌘A → 全选");
+    check(TerminalItem::matchClipboardShortcut(key(Qt::Key_V, Qt::MetaModifier))
+              == CS::None,
+          "快捷键：物理 ⌃V（Qt::MetaModifier）不是粘贴");
+    check(TerminalItem::matchClipboardShortcut(key(Qt::Key_C, Qt::MetaModifier))
+              == CS::None,
+          "快捷键：物理 ⌃C（Qt::MetaModifier）不是复制（继续送 SIGINT）");
+    check(TerminalItem::matchClipboardShortcut(
+              key(Qt::Key_C, Qt::ControlModifier | Qt::ShiftModifier))
+              == CS::None,
+          "快捷键：⌘⇧C 不误触复制");
+#else
+    check(TerminalItem::matchClipboardShortcut(
+              key(Qt::Key_C, Qt::ControlModifier | Qt::ShiftModifier))
+              == CS::Copy,
+          "快捷键：Ctrl+Shift+C → 复制");
+    check(TerminalItem::matchClipboardShortcut(
+              key(Qt::Key_V, Qt::ControlModifier | Qt::ShiftModifier))
+              == CS::Paste,
+          "快捷键：Ctrl+Shift+V → 粘贴");
+    check(TerminalItem::matchClipboardShortcut(key(Qt::Key_C, Qt::ControlModifier))
+              == CS::None,
+          "快捷键：Ctrl+C 不拦截（必须继续送 SIGINT）");
+    check(TerminalItem::matchClipboardShortcut(key(Qt::Key_V, Qt::ControlModifier))
+              == CS::None,
+          "快捷键：Ctrl+V 不拦截（物理 Ctrl+V 不误触粘贴）");
+    check(TerminalItem::matchClipboardShortcut(key(Qt::Key_A, Qt::ControlModifier))
+              == CS::None,
+          "快捷键：Ctrl+A 不拦截（shell 行首）");
+#endif
 }
 
 // ---- 光标样式 quad 几何（纯函数，无 GPU）----
@@ -926,6 +987,110 @@ void runInputMethodItemTests()
           "IME：光标不在视口 → ImCursorRectangle 空");
 }
 
+// ---- #11：剪贴板快捷键端到端（offscreen 平台，进程内剪贴板）----
+// 只在 offscreen 平台跑：macOS 的 cocoa 平台下 QClipboard 是系统剪贴板，
+// 测试写入会覆盖用户内容（像素组用 cocoa 跑，这里显式 SKIP）。
+void runClipboardShortcutIntegration(const QString &cwd)
+{
+    if (QGuiApplication::platformName() != QLatin1String("offscreen")) {
+        std::printf("SKIP 快捷键集成（平台 %s 用系统剪贴板，不触碰）\n",
+                    qPrintable(QGuiApplication::platformName()));
+        return;
+    }
+
+    TerminalItem item;
+    item.setSize(QSizeF(640, 400));
+    bool started = false;
+    QString failed;
+    QObject::connect(item.session(), &TerminalSession::started, [&started] { started = true; });
+    QObject::connect(item.session(), &TerminalSession::failed,
+                     [&failed](const QString &reason) { failed = reason; });
+    item.session()->start(QStringLiteral("/bin/sh"), cwd, {}, item.cols(), item.rows(),
+                          { QStringLiteral("-c"), QStringLiteral("printf 'HELLO'; cat") });
+    check(started, "快捷键：夹具会话启动", failed);
+    if (!started)
+        return;
+    check(waitForRowText(item.session(), QStringLiteral("HELLO")), "快捷键：HELLO 就绪");
+
+#if defined(Q_OS_MACOS)
+    const Qt::KeyboardModifiers copyMods = Qt::ControlModifier;    // 物理 ⌘
+    const Qt::KeyboardModifiers pasteMods = Qt::ControlModifier;   // 物理 ⌘
+    const Qt::KeyboardModifiers selectAllMods = Qt::ControlModifier;
+    const Qt::KeyboardModifiers physicalCtrlV = Qt::MetaModifier;  // 物理 ⌃
+#else
+    const Qt::KeyboardModifiers copyMods =
+        Qt::ControlModifier | Qt::ShiftModifier;
+    const Qt::KeyboardModifiers pasteMods =
+        Qt::ControlModifier | Qt::ShiftModifier;
+    const Qt::KeyboardModifiers physicalCtrlV = Qt::ControlModifier;
+#endif
+
+    auto sendShortcut = [&item](Qt::Key key, Qt::KeyboardModifiers mods) {
+        QKeyEvent press(QEvent::KeyPress, key, mods);
+        QCoreApplication::sendEvent(&item, &press);
+        QKeyEvent release(QEvent::KeyRelease, key, mods);
+        QCoreApplication::sendEvent(&item, &release);
+    };
+
+    // 粘贴：快捷键 → ghostty paste → Pty → cat 回显
+    QGuiApplication::clipboard()->setText(QStringLiteral("PASTED42"));
+    sendShortcut(Qt::Key_V, pasteMods);
+    check(waitForRowText(item.session(), QStringLiteral("PASTED42")),
+          "快捷键：粘贴快捷键把剪贴板写进 Pty（cat 回显 PASTED42）");
+
+    // 物理 Ctrl+V 不得误触粘贴（#11 根因回归）：剪贴板内容不能出现在 vt
+    QGuiApplication::clipboard()->setText(QStringLiteral("PHYSCTRLV"));
+    sendShortcut(Qt::Key_V, physicalCtrlV);
+    QElapsedTimer probeTimer;
+    probeTimer.start();
+    bool leaked = false;
+    while (probeTimer.elapsed() < 400) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+        const QStringList rows = readRows(item.session()->renderState());
+        leaked = leaked || rows.join(QLatin1Char('\n')).contains(QStringLiteral("PHYSCTRLV"));
+        QThread::msleep(10);
+    }
+    check(!leaked, "快捷键：物理 Ctrl+V 不触发粘贴（#11 回归）");
+#if !defined(Q_OS_MACOS)
+    // 非 macOS 的物理 Ctrl+V 已作为终端输入进 tty（canonical literal-next），
+    // 发一个普通字符消费它，避免把后面的 Ctrl+C 也当成被引用的字面量
+    item.session()->sendKey(GHOSTTY_KEY_ACTION_PRESS, GHOSTTY_KEY_X, 0, QByteArray("x"));
+#endif
+
+#if defined(Q_OS_MACOS)
+    // ⌘A 全选 → ⌘C 有选区复制
+    sendShortcut(Qt::Key_A, selectAllMods);
+    check(item.session()->hasSelection(), "快捷键：⌘A 全选（selectAll）");
+#else
+    // 非 macOS 没有全选快捷键（Ctrl+A 是 shell 行首），直接建选区验证复制
+    item.session()->selectAll();
+#endif
+    QGuiApplication::clipboard()->setText(QString());
+    sendShortcut(Qt::Key_C, copyMods);
+    check(QGuiApplication::clipboard()->text().contains(QStringLiteral("HELLO")),
+          "快捷键：复制快捷键把有选区文本写进剪贴板",
+          QGuiApplication::clipboard()->text());
+
+    // 无选区复制快捷键仍走 SIGINT：macOS ⌘C 无选区直接送 Ctrl+C；非 macOS
+    // 用物理 Ctrl+C（Ctrl+Shift+C 无选区按约定回落普通编码）
+    item.session()->clearSelection();
+    bool exited = false;
+    QObject::connect(item.session(), &TerminalSession::exited,
+                     [&exited](int) { exited = true; });
+#if defined(Q_OS_MACOS)
+    sendShortcut(Qt::Key_C, copyMods);
+#else
+    sendShortcut(Qt::Key_C, Qt::ControlModifier);
+#endif
+    QElapsedTimer exitTimer;
+    exitTimer.start();
+    while (!exited && exitTimer.elapsed() < kWaitTimeoutMs) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+        QThread::msleep(10);
+    }
+    check(exited, "快捷键：无选区复制快捷键仍送 Ctrl+C（SIGINT，cat 退出）");
+}
+
 // ---- 像素断言（QQuickRenderControl + OpenGL，全公开 API）----
 
 void runPixelTests(GlyphAtlas *atlas, const QString &cwd)
@@ -1280,21 +1445,44 @@ int main(int argc, char **argv)
     QDir().mkpath(cwd);
 
     GlyphAtlas atlas;
-    atlas.configure(QFontDatabase::systemFont(QFontDatabase::FixedFont), 1.0);
+    // #8：终端字体走内嵌 JetBrains Mono（13 逻辑像素）；先断言注册成功，
+    // 后续帧逻辑/像素组都在这份字体上跑
+    check(TerminalFont::bundledRegistered(), "字体：内嵌 JetBrains Mono 注册成功");
+    const QFont terminalFont = TerminalFont::create(TerminalFont::kDefaultPixelSize);
+    check(terminalFont.pixelSize() == 13, "字体：默认字号 13 逻辑像素",
+          QString::number(terminalFont.pixelSize()));
+    check(terminalFont.families().value(0) == QLatin1String("JetBrains Mono")
+              && terminalFont.families().value(1) == QLatin1String("Menlo"),
+          "字体：family 链 JetBrains Mono → Menlo → monospace",
+          terminalFont.families().join(QLatin1String(",")));
+    check(QFontInfo(terminalFont).family() == QLatin1String("JetBrains Mono"),
+          "字体：解析到内嵌 JetBrains Mono（非系统回退）",
+          QFontInfo(terminalFont).family());
+    atlas.configure(terminalFont, 1.0);
     check(atlas.cellWidth() > 0 && atlas.cellHeight() > 0, "atlas 度量");
     {
         // atlas 单元：同键二次命中复用槽位
         const GlyphAtlas::Rect first = atlas.glyph(QStringLiteral("A"), false, false, false);
         const GlyphAtlas::Rect second = atlas.glyph(QStringLiteral("A"), false, false, false);
         check(first.x == second.x && first.y == second.y, "atlas 同键命中复用");
+        const GlyphAtlas::Rect bold = atlas.glyph(QStringLiteral("A"), true, false, false);
+        const GlyphAtlas::Rect italic = atlas.glyph(QStringLiteral("A"), false, true, false);
+        check(bold.w == first.w && bold.h == first.h
+                  && (bold.x != first.x || bold.y != first.y),
+              "字体：粗体变体独立槽位");
+        check(italic.w == first.w && italic.h == first.h
+                  && (italic.x != first.x || italic.y != first.y),
+              "字体：斜体变体独立槽位");
         const GlyphAtlas::Rect blank = atlas.glyph(QStringLiteral("  "), false, false, false);
         check(blank.x == 0 && blank.y == 0 && blank.w <= 2, "atlas 空白簇落保留透明区");
     }
 
     runKeyMapTests();
+    runClipboardShortcutTests();
     runCursorQuadsTests();
     runFrameLogicTests(&atlas, cwd);
     runInputMethodItemTests();
+    runClipboardShortcutIntegration(cwd);
 
     if (qEnvironmentVariableIsSet("STEER_RENDER_TEST_SKIP_PIXELS"))
         std::printf("SKIP 像素组（STEER_RENDER_TEST_SKIP_PIXELS=1）\n");

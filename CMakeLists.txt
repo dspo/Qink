@@ -41,6 +41,12 @@ set(STEER_ICON_MACOS "${CMAKE_CURRENT_SOURCE_DIR}/resources/brand/app-icon.icns"
 set_source_files_properties(${STEER_ICON_MACOS} PROPERTIES
     MACOSX_PACKAGE_LOCATION "Resources")
 
+# 终端内嵌字体目录（#8，资产来源/许可见目录内 README.md）：定义得早，
+# qt_add_executable 要把 OFL.txt 作为 bundle 资源源文件收进来
+set(STEER_TERMINAL_FONT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/resources/fonts/jetbrains-mono")
+set_source_files_properties("${STEER_TERMINAL_FONT_DIR}/OFL.txt" PROPERTIES
+    MACOSX_PACKAGE_LOCATION "Resources")
+
 # rc.exe 以构建目录为工作目录解析 .rc 里的相对路径，能否回落 .rc 所在目录
 # 是版本行为——configure_file 注入 ico 绝对路径，不赌 rc 版本
 set(STEER_ICON_WINDOWS "")
@@ -55,6 +61,8 @@ qt_add_executable(Steer
     src/selftest.cpp
     ${STEER_ICON_MACOS}
     ${STEER_ICON_WINDOWS}
+    # OFL-1.1 要求随字体分发许可文本（macOS 进 bundle Resources）
+    "${STEER_TERMINAL_FONT_DIR}/OFL.txt"
 )
 
 qt_add_qml_module(Steer
@@ -102,6 +110,10 @@ qt_add_qml_module(Steer
         src/backend/terminal/TerminalRenderer.cpp
         src/backend/terminal/TerminalItem.h
         src/backend/terminal/TerminalItem.cpp
+        # 终端字体（#8）：内嵌 JetBrains Mono v2.304 四静态字面（OFL-1.1），
+        # 运行期注册一次；family 回退 Menlo/monospace，字号按逻辑像素
+        src/backend/terminal/TerminalFont.h
+        src/backend/terminal/TerminalFont.cpp
     QML_FILES
         Steer/Main.qml
         Steer/Theme.qml
@@ -298,6 +310,24 @@ qt_add_resources(Steer "brand-icons"
         resources/brand/app-icon@2x.png
 )
 
+# ---- 终端内嵌字体（#8）：JetBrains Mono v2.304 四静态字面（OFL-1.1）----
+# 来源/版本/许可见 resources/fonts/jetbrains-mono/README.md。qrc 资源名与
+# TerminalFont.cpp 的注册路径一一对应；渲染测试目标复用同一份清单（测试
+# 也会构造 TerminalItem，不能只嵌进主应用）。OFL.txt 一并进 qrc，保证所有
+# 分发形态（含没有单独 Resources 目录的便携包）都随字体携带许可文本。
+set(STEER_TERMINAL_FONT_FILES
+    ${STEER_TERMINAL_FONT_DIR}/JetBrainsMono-Regular.ttf
+    ${STEER_TERMINAL_FONT_DIR}/JetBrainsMono-Bold.ttf
+    ${STEER_TERMINAL_FONT_DIR}/JetBrainsMono-Italic.ttf
+    ${STEER_TERMINAL_FONT_DIR}/JetBrainsMono-BoldItalic.ttf
+    ${STEER_TERMINAL_FONT_DIR}/OFL.txt
+)
+qt_add_resources(Steer "terminal-fonts"
+    PREFIX "/steer/fonts/jetbrains-mono"
+    BASE "${STEER_TERMINAL_FONT_DIR}"
+    FILES ${STEER_TERMINAL_FONT_FILES}
+)
+
 set_target_properties(Steer PROPERTIES
     MACOSX_BUNDLE TRUE
     WIN32_EXECUTABLE TRUE
@@ -490,12 +520,19 @@ qt_add_executable(render_test
     src/backend/terminal/GlyphAtlas.cpp
     src/backend/terminal/TerminalRenderer.cpp
     src/backend/terminal/TerminalItem.cpp
+    src/backend/terminal/TerminalFont.cpp
     src/backend/terminal/TerminalSession.cpp
     src/backend/terminal/Pty.cpp
     src/backend/terminal/PtyPosix.cpp
     src/backend/terminal/PtyConPty.cpp
 )
 target_include_directories(render_test PRIVATE src/backend)
+# 字体注册/度量/变体断言需要内嵌字面与主应用同一份 qrc 资源
+qt_add_resources(render_test "terminal-fonts"
+    PREFIX "/steer/fonts/jetbrains-mono"
+    BASE "${STEER_TERMINAL_FONT_DIR}"
+    FILES ${STEER_TERMINAL_FONT_FILES}
+)
 qt_add_shaders(render_test "terminal-render-shaders"
     BATCHABLE
     PREFIX
@@ -568,4 +605,11 @@ if(UNIX AND NOT APPLE)
         DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/256x256/apps)
     install(FILES resources/linux/app.steer.desktop
         DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
+endif()
+
+# OFL-1.1 许可文本随字体分发（macOS 走上面的 bundle Resources；Unix 安装
+# 落共享文档目录。Windows 便携包打包时同样应随包携带本文件）
+if(UNIX)
+    install(FILES "${STEER_TERMINAL_FONT_DIR}/OFL.txt"
+        DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/steer/licenses)
 endif()

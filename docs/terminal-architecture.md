@@ -239,7 +239,7 @@ ResumeThread(pi.hThread)
 - shaping 走 Qt 文本栈：`QTextLayout` / `QRawFont`（内置 HarfBuzz）→ `QGlyphRun` → `QImage` 光栅化 → atlas 纹理上传。**光栅化在 GUI 线程**（QFont/QImage 非渲染线程安全）。
 - atlas：DPR 感知、LRU 逐出、按需扩容；粗体/斜体变体独立 glyph 槽。
 - v1 覆盖：等宽 ASCII、CJK 宽字符（双格）、emoji/组合字素簇（fallback 字体链）。**ligature 不做**（等宽终端 ligature 是体验加分项不是正确项，v2）。
-- 字体：v1 用 `QFontDatabase::systemFont(FixedFont)`，用户配置 UI 后到。
+- 字体（#8）：随包内嵌 **JetBrains Mono v2.304** 静态四字面（Regular/Bold/Italic/BoldItalic，OFL-1.1；资源 `resources/fonts/jetbrains-mono/`，qrc 前缀 `/steer/fonts/jetbrains-mono`，来源与校验和见目录内 README）。`TerminalFont` helper 经 `QFontDatabase::addApplicationFont` 注册一次（幂等；注册失败回落系统等宽），family 链 **JetBrains Mono → Menlo → monospace**（macOS 字体表里不写 `monospace` 这个缺失族名——Qt 会在首次 CJK 回退时扫全表建别名，实测 +120ms；改用 `StyleHint(Monospace)` 表达系统等宽终极回落）；字号默认 **13 逻辑像素**（Paper 有效值，`QFont::pixelSize` × DPR 折算设备像素），regular 400 / bold 700、italic 由 Italic 实例（`GlyphAtlas` 的 bold/italic 变体共用同一 family 的对应字面）。行高/基线取 `QFontMetrics`，**不猜 adjust-cell-height**（Paper 未定义）。窗口跨屏或显示缩放变化（`ItemDevicePixelRatioHasChanged` + `window::screenChanged`）时重配度量并重折算网格。
 
 ### 6.3 已知边界
 
@@ -339,7 +339,7 @@ v2 再加「前台作业在跑 → askUser」：Unix 可 `tcgetpgrp(master)` 判
 
 ## 12. 自检与目视验收
 
-- **单测**：vt 字节流夹具（确定性，不依赖真实 shell，session_test）；Pty loopback（`/bin/sh -c` / `cmd /c`，pty_test）；ctty 绑定 + SIGINT 投递回归（macOS spike 已验，PR2 固化）；渲染像素断言走 QQuickRenderControl + OpenGL 离屏 FBO 读回（render_test 像素组，全程公开 API）。
+- **单测**：vt 字节流夹具（确定性，不依赖真实 shell，session_test）；Pty loopback（`/bin/sh -c` / `cmd /c`，pty_test）；ctty 绑定 + SIGINT 投递回归（macOS spike 已验，PR2 固化）；渲染像素断言走 QQuickRenderControl + OpenGL 离屏 FBO 读回（render_test 像素组，全程公开 API）。剪贴板快捷键（#11）在 render_test 断言平台映射（macOS ⌘C/⌘V/⌘A 由 `QKeySequence` 标准键识别，物理 ⌃V 不误触、⌃C 继续送 SIGINT；非 macOS Ctrl+Shift+C/V + Shift+Insert），并在 offscreen 平台跑端到端（进程内剪贴板，不碰系统剪贴板）。
 - **自检新组**（`STEER_SELFTEST_TERMINAL_SHEET=1`，并入 `make selftest-all`，offscreen）：聚焦注册/lifecycle/入口/持久化语义——三处入口 objectName 探针、经入口 instantiate 断言 kind/hosting/restore/forceHook、graceful close 走 drain（needsTime → proceed → terminate → exited → done → 摘页签 → 自动归档）、forceHook 兜底（trap 脚本吞 SIGHUP/TERM，宽限到点强释 + SIGKILL 清场）、evict 捷径优雅释放（LRU 挤出后 pid 断言无残留）、restore never 投影滤除（落盘文件无 terminal 描述符）；Makefile 另以 `QT_QUICK_BACKEND=software` 重跑本组（software 后备下 session 照常跑、占位叠显）。格子内容的像素验证归 render_test/session_test，不在本组。
 - **目视验收**（PR4/5 交付时附）：`make dev` → 侧栏项目「+」→ 终端；验收点：vim/htop 全功能、中文退格不半个字、拖拽 resize 不闪、关页签不残留进程（`ps` 验证）、切容器回来会话还在。
 
@@ -361,6 +361,8 @@ v2 再加「前台作业在跑 → askUser」：Unix 可 `tcgetpgrp(master)` 判
 - vendored 预编译 + CI 签名构建，日常开发不碰 Zig；锁 vt-1.0.x。
 - kind terminal：qml 承载 / restore never / termination graceful(5000)；evict 走捷径 terminate(2000)。
 - Paper 是唯一默认主题（#8，无配置入口）：色值取自 Otty Paper 的 RGB 事实数据（clean-room），铸 vt 后经 OPT_COLOR_FOREGROUND/BACKGROUND/PALETTE 设入（palette 先取 `ghostty_color_palette_default` 再覆写 0–15，256 色高位保持标准 xterm 扩展色；光标不设显式色、缺省跟前景）——渲染层零改动自动生效。
+- 终端字体（#8）：内嵌 JetBrains Mono v2.304 四静态字面（OFL-1.1，上游官方发布，不从任何应用包提取），13 逻辑像素，family 回退 Menlo/monospace；行高取 QFontMetrics，不做 adjust-cell-height；跨屏 DPR 变化重配度量。
+- 剪贴板快捷键（#11）：macOS 用 `QKeySequence` 平台标准键（物理 ⌘ 在 Qt 中报 ControlModifier，不能按 MetaModifier 判断）；非 macOS 保留 Ctrl+Shift+C/V，Ctrl+C 恒为 SIGINT；Shift+Insert 是粘贴别名；press/release 对称吞掉已接管的快捷键。
 - 选中即拷贝默认开（#1，无开关）：钩子只在选区完成处（拖拽 release / 双击选词 / 三击选行）写剪贴板；Cmd+A 与 Cmd+C 原有路径保留共存。
 - 自然退出关页签（#4）：用户敲 exit（任何退出码）时 body 相态 idle → closeSheetById 走产品关闭路径，drain 闭环回收资源；drain 在场的退出不重复 close。
 - v1 不做：kitty graphics、ligature、搜索 UI、前台作业询问、字体配置。

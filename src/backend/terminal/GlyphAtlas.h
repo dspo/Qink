@@ -39,7 +39,8 @@ public:
     GlyphAtlas();
 
     // 换字体/DPR：全量重置（格子度量变化本来就要重排，缓存清空是正确语义）。
-    // baseFont 传 QFontDatabase::systemFont(FixedFont)（v1 无字体配置 UI）。
+    // baseFont 用 TerminalFont::create（内嵌 JetBrains Mono，逻辑像素字号，
+    // #8）；也接受 systemFont(FixedFont) 这类点制字体（按 96dpi 折算）。
     void configure(const QFont &baseFont, qreal devicePixelRatio);
 
     // ---- 度量（configure 后有效；设备像素）----

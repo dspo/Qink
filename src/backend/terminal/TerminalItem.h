@@ -6,6 +6,7 @@
 #include <QTimer>
 
 #include "GlyphAtlas.h"
+#include "TerminalFont.h"
 #include "TerminalRenderer.h"
 
 // vendored key.h 同样漏了 extern "C" 包裹（TerminalSession.h 顶部注释同款
@@ -35,8 +36,10 @@ class TerminalSession;
 //     （自定义 QSGMaterial，GuiPrivate 归零，§6.3）。
 //   * 键盘：KeyPress/KeyRelease → mapKey/mapModifiers → session.sendKey
 //     （Qt::Key 是布局相关逻辑键，GhosttyKey 是物理键——映射表覆盖 US 布局
-//     主键位，非常规键位 fallback UNIDENTIFIED + 平台文本兜底）；macOS
-//     Cmd+C/Cmd+V（其余平台 Ctrl+Shift+C/V）走剪贴板复制/粘贴快捷路径。
+//     主键位，非常规键位 fallback UNIDENTIFIED + 平台文本兜底）；剪贴板快捷
+//     路径按「Qt 平台标准键」识别（macOS ⌘C/⌘V/⌘A，由 QKeySequence 封装
+//     Qt 在 macOS 上 Ctrl/Cmd 的位交换；其余平台 Ctrl+Shift+C/V + Shift+Insert
+//     粘贴别名），物理 ⌃V / ⌃C 不会被误当成剪贴板快捷键（#11）。
 //   * IME（§6.4）：ItemAcceptsInputMethod + ImCursorRectangle 返回光标 cell
 //     相对 item 的矩形（候选框跟随终端光标）；inputMethodEvent 的 commit 串
 //     走键盘同路径，preedit（组合中文本）在光标处 overlay 渲染、不进 vt。
@@ -57,6 +60,8 @@ class TerminalItem : public QQuickItem
     Q_PROPERTY(int rows READ rows NOTIFY rowsChanged)
     Q_PROPERTY(int cellWidth READ cellWidth NOTIFY cellMetricsChanged)
     Q_PROPERTY(int cellHeight READ cellHeight NOTIFY cellMetricsChanged)
+    // 字号单位是逻辑像素（#8：Paper 有效值 13px，不是点制）；DPR 由渲染层
+    // 折算设备像素，1×/2× 屏观感一致
     Q_PROPERTY(qreal fontSize READ fontSize WRITE setFontSize NOTIFY fontSizeChanged)
     // 网格相对 item 边缘的内缩（逻辑像素，DPR 感知折设备像素参与折算）：
     // 底色满幅延伸到边、文字内缩，边缘字符更易点选（#6）。默认 7px——
@@ -114,6 +119,19 @@ public:
     static GhosttyKey mapKey(Qt::Key key);
     static GhosttyMods mapModifiers(Qt::KeyboardModifiers modifiers);
 
+    // 剪贴板快捷键分类（#11；纯函数，headless 测试直接断言）：
+    // macOS 走 QKeySequence 标准键（⌘C/⌘V/⌘A——Qt 在 macOS 上把物理 ⌘ 报成
+    // Qt::ControlModifier、物理 ⌃ 报成 Qt::MetaModifier，靠 MetaModifier 猜
+    // ⌘ 必然落空）；其余平台 Ctrl+Shift+C/V（Ctrl+C 必须继续送 SIGINT），
+    // Shift+Insert 作粘贴别名（三平台）。
+    enum class ClipboardShortcut {
+        None,
+        Copy,
+        Paste,
+        SelectAll,
+    };
+    static ClipboardShortcut matchClipboardShortcut(const QKeyEvent &event);
+
 signals:
     void colsChanged();
     void rowsChanged();
@@ -131,6 +149,7 @@ protected:
     // 渲染帧入口（渲染线程、GUI 阻塞期）：建帧 + 消脏 + 交给 TerminalFrameNode
     QSGNode *updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *data) override;
     void geometryChange(const QRectF &newGeometry, const QRectF &oldGeometry) override;
+    void itemChange(ItemChange change, const ItemChangeData &value) override;
     void keyPressEvent(QKeyEvent *event) override;
     void keyReleaseEvent(QKeyEvent *event) override;
     void mousePressEvent(QMouseEvent *event) override;
@@ -140,7 +159,10 @@ protected:
     void wheelEvent(QWheelEvent *event) override;
 
 private:
-    void applyFontMetrics();  // atlas.configure（含 DPR 折算）
+    // atlas.configure（含 DPR 折算）。dprOverride 供
+    // ItemDevicePixelRatioHasChanged 传入 Qt 报告的新 DPR（窗口属性可能
+    // 尚未刷新）；其余调用点按 window()->effectiveDevicePixelRatio() 取
+    void applyFontMetrics(qreal dprOverride = -1.0);
     void syncGridSize();      // 几何 × 字形度量 → cols/rows → session resize
     void sendKeyEvent(GhosttyKeyAction action, QKeyEvent *event);
     void checkSoftwareBackend();
@@ -161,11 +183,20 @@ private:
     GlyphAtlas m_atlas;
     TerminalSession *m_session = nullptr; // 子对象：析构由 QObject 层收尸
     QString m_title;
-    qreal m_fontSize = 12.0;
+    qreal m_fontSize = TerminalFont::kDefaultPixelSize; // 逻辑像素（#8：Paper 13px）
     qreal m_padding = kDefaultPadding; // 逻辑像素（渲染/折算时按 DPR 转设备像素）
+    // 最近一次 applyFontMetrics 实际生效的 (DPR, 字号)：windowChanged /
+    // screenChanged / ItemDevicePixelRatioHasChanged 可能重复触发，度量未变
+    // 时不重置 atlas 缓存
+    qreal m_appliedDpr = -1.0;
+    qreal m_appliedFontSize = -1.0;
     int m_cols = 0;
     int m_rows = 0;
     bool m_softwareFallback = false;
+    // 剪贴板快捷键的 press 归属（#11）：press 被快捷键路径吞掉时记下分类，
+    // release 对称吞掉，避免半截 key-up 进编码器；非 macOS 的
+    // Ctrl+Shift+C 无选区会回落普通编码（记 None），其 release 也照常投递
+    ClipboardShortcut m_consumedShortcut = ClipboardShortcut::None;
     // start 前网格未就绪的挂起参数（QML Component.onCompleted 早于布局时）
     QString m_pendingShellPath;
     QString m_pendingCwd;
