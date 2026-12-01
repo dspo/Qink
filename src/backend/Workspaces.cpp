@@ -64,6 +64,15 @@ int indexOfContainer(const QJsonArray &containers, const QString &id)
     return -1;
 }
 
+int indexOfProject(const QJsonArray &projects, const QString &id)
+{
+    for (int i = 0; i < projects.size(); i++) {
+        if (projects.at(i).toObject().value("id").toString() == id)
+            return i;
+    }
+    return -1;
+}
+
 // v1 布局树按序收集 tabs 节点的 sheet（投影树保证 tabs 不空），顺带取首个
 // sheet 的 titleCache——侧栏容器行在容器未装载进本轮会话时也有真标题可显
 void walkV1Sheets(const QJsonObject &node, QStringList &sheets,
@@ -107,6 +116,9 @@ QVariantList loadProjects(const QJsonObject &projectsFile)
             {"name", p.value("name").toString()},
             {"path", primary},
             {"position", p.value("position").toInt()},
+            // 软删除标记：Sidebar 不渲染已删除项目，归档数据仍可回溯到它
+            {"deleted", p.value("deleted").toBool()},
+            {"deletedAt", p.value("deletedAt").toVariant().toLongLong()},
         });
     }
     std::stable_sort(rows.begin(), rows.end(), [](const QVariant &a, const QVariant &b) {
@@ -266,6 +278,61 @@ QVariantMap Workspaces::createProject(const QString &name, const QString &rootPa
         {"name", project["name"].toString()},
         {"path", rootPath},
     };
+}
+
+QVariantMap Workspaces::deleteProject(const QString &projectId)
+{
+    const QDir dir(m_root);
+    QJsonObject projectsFile = readJson(dir.filePath("projects.json"));
+    const QJsonArray projectsBefore = projectsFile.value("projects").toArray();
+    const int projectAt = indexOfProject(projectsBefore, projectId);
+    if (projectAt < 0)
+        return QVariantMap{{"error", QString("项目不存在：%1").arg(projectId)}};
+
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+
+    // 1) registry 先行：归档该项目下全部容器（已归档的重复置位幂等）。布局
+    //    文件保留——归档数据可回溯，彻底删除留给设置页。
+    const QJsonObject registryBefore = readJson(dir.filePath("registry.json"));
+    QJsonArray containers = registryBefore.value("containers").toArray();
+    const QJsonObject membership = projectsFile.value("membership").toObject();
+    QVariantList archivedIds;
+    bool registryChanged = false;
+    for (int i = 0; i < containers.size(); i++) {
+        QJsonObject container = containers.at(i).toObject();
+        const QString cid = container.value("id").toString();
+        if (cid.isEmpty() || membership.value(cid).toString() != projectId)
+            continue;
+        container["archived"] = true;
+        container["updatedAt"] = double(now);
+        containers.replace(i, container);
+        archivedIds.append(cid);
+        registryChanged = true;
+    }
+    if (registryChanged) {
+        QJsonObject registryOut = registryBefore;
+        registryOut["containers"] = containers;
+        if (!writeJson(dir.filePath("registry.json"), registryOut))
+            return QVariantMap{{"error", QString("无法写入 registry.json")}};
+    }
+
+    // 2) projects 后行：软删除标记。membership 原样保留（容器归属不受影响）。
+    //    这里失败要把 registry 回滚，避免「容器已归档、项目仍在」的半截态。
+    QJsonObject project = projectsBefore.at(projectAt).toObject();
+    project["deleted"] = true;
+    project["deletedAt"] = double(now);
+    project["updatedAt"] = double(now);
+    QJsonArray projects = projectsBefore;
+    projects.replace(projectAt, project);
+    QJsonObject projectsOut = projectsFile;
+    projectsOut["projects"] = projects;
+    if (!writeJson(dir.filePath("projects.json"), projectsOut)) {
+        if (registryChanged)
+            writeJson(dir.filePath("registry.json"), registryBefore);
+        return QVariantMap{{"error", QString("无法写入 projects.json")}};
+    }
+
+    return QVariantMap{{"ok", true}, {"archivedContainerIds", archivedIds}};
 }
 
 QVariantMap Workspaces::createContainer(const QString &projectId, const QString &cwd)

@@ -56,8 +56,12 @@ QtObject {
     // 侧栏真实数据
     property ListModel projectsModel: ListModel {}
     property ListModel containersModel: ListModel {}
-    // 已归档容器（侧栏「已归档」分组，可恢复）：归档可逆的读侧
+    // 已归档容器（归档可逆的读侧；侧栏当前不渲染「已归档」分组，数据留给设置页）
     property ListModel archivedModel: ListModel {}
+
+    // 项目软删除：待确认请求（null = 无）与失败报告（非空时宿主渲染错误对话框）
+    property var pendingProjectRemoval: null
+    property string projectRemovalError: ""
 
     // cid → { zoom, root, sheets: {sheetId → 描述符} }
     // 描述符 { kind, restore, titleCache, params } 是持久化还原合同（v1），
@@ -284,7 +288,10 @@ QtObject {
     function applyState(state) {
         state.projects.forEach(function(p) {
             if (projectIndexOf(p.id) < 0)
-                projectsModel.append({ id: p.id, name: p.name, path: p.path, count: 0 })
+                projectsModel.append({
+                    id: p.id, name: p.name, path: p.path, count: 0,
+                    deleted: p.deleted === true, deletedAt: p.deletedAt || 0
+                })
         })
         state.containers.forEach(function(c) {
             if (containerIndexOf(c.id) < 0)
@@ -723,7 +730,7 @@ QtObject {
         persistContainer(cid)
         let i = containerIndexOf(cid)
         if (i >= 0) {
-            // 移入「已归档」分组（可恢复）：摘活动行前先收下行数据
+            // 移入归档数据（可恢复；侧栏当前不渲染该分组）：摘活动行前先收下行数据
             let c = containersModel.get(i)
             if (archivedIndexOf(cid) < 0)
                 archivedModel.append({
@@ -761,6 +768,134 @@ QtObject {
             restoredGates = gates
     }
 
+    // ---- 项目软删除（侧栏项目头右键「移除项目…」）----
+    // 语义：archive 该项目下全部容器（各自 kind 的终止契约回收运行时），
+    // registry 归档 + projects.json 标记 deleted；membership 与布局文件保留，
+    // 归档数据进 archivedModel 供未来设置页。确认框在 drain 之前——用户没确认
+    // 不动任何资源；drain 已忙时忽略请求（一次只有一个终止在跑）。
+    function projectContainerIds(pid) {
+        let ids = []
+        for (let i = 0; i < containersModel.count; i++) {
+            let c = containersModel.get(i)
+            if (c.projectId === pid)
+                ids.push(c.id)
+        }
+        return ids
+    }
+
+    function removeProject(pid) {
+        if (drain.phase !== "idle")
+            return
+        let pi = projectIndexOf(pid)
+        if (pi < 0)
+            return
+        let p = projectsModel.get(pi)
+        if (p.deleted === true)
+            return
+        let cids = projectContainerIds(pid)
+        let ids = []
+        cids.forEach(function(cid) {
+            ids = ids.concat(collectSheetsOf(cid))
+        })
+        let seen = {}, uniq = []
+        ids.forEach(function(id) {
+            if (!seen[id]) {
+                seen[id] = true
+                uniq.push(id)
+            }
+        })
+        pendingProjectRemoval = {
+            id: pid, name: p.name, path: p.path,
+            containerIds: cids, sheetIds: uniq
+        }
+    }
+
+    function cancelProjectRemoval() {
+        pendingProjectRemoval = null
+    }
+
+    function dismissProjectRemovalError() {
+        projectRemovalError = ""
+    }
+
+    // 确认后才开始 drain：一次覆盖项目内全部常驻 sheet，reason 进各 sheet 的
+    // 终止策略（session 问到在跑的 turn 时仍走批量确认框）
+    function confirmProjectRemoval() {
+        let req = pendingProjectRemoval
+        pendingProjectRemoval = null
+        if (!req)
+            return
+        let started = drain.start(req.sheetIds, "project-removal",
+            qsTr("移除项目“%1”？").arg(req.name), function() {
+                finalizeProjectRemoval(req)
+            })
+        if (!started)
+            pendingProjectRemoval = req   // drain 忙：保留请求，让用户稍后重试
+    }
+
+    // 全部 settled 后：逐容器落盘（布局保留可回溯）→ 后端软删除 → 本地摘行/
+    // 归档数据补行/恢复门清算/活动容器一次性切换。后端失败则 UI 原样并报错。
+    function finalizeProjectRemoval(req) {
+        req.containerIds.forEach(function(cid) {
+            persistContainer(cid)
+        })
+        let rec = Workspaces.deleteProject(req.id)
+        if (!rec || rec.error) {
+            projectRemovalError = rec && rec.error
+                ? String(rec.error) : qsTr("无法移除项目。")
+            return
+        }
+        let wasActive = req.containerIds.indexOf(activeContainerId) >= 0
+        let l = Object.assign({}, layouts)
+        let gates = Object.assign({}, restoredGates)
+        let gatesChanged = false
+        req.containerIds.forEach(function(cid) {
+            let ci = containerIndexOf(cid)
+            if (ci >= 0) {
+                let c = containersModel.get(ci)
+                if (archivedIndexOf(cid) < 0)
+                    archivedModel.append({
+                        id: cid, projectId: c.projectId, name: c.title, title: c.title,
+                        cwd: c.cwd, updatedAt: Date.now(), sheetCount: c.sheetCount
+                    })
+                containersModel.remove(ci)
+            }
+            delete l[cid]
+            parkedOrder = parkedOrder.filter(function(x) { return x !== cid })
+            // 门条目清算：容器已归档，其 sheet 的门没有未来（syncOpenSheets
+            // 会按「逐出」保留条目，这里显式摘掉）
+            for (let sid in gates) {
+                if (sheetContainer[sid] === cid) {
+                    delete gates[sid]
+                    gatesChanged = true
+                }
+            }
+        })
+        layouts = l
+        if (gatesChanged)
+            restoredGates = gates
+        if (wasActive) {
+            activeContainerId = ""
+            layout = null
+            zoomedNid = ""
+            activeNodeNid = ""
+            let next = containersModel.count > 0 ? containersModel.get(0).id : ""
+            if (next !== "")
+                openContainer(next)
+            else
+                Workspaces.setActiveContainer("")
+        }
+        let pi = projectIndexOf(req.id)
+        if (pi >= 0) {
+            projectsModel.setProperty(pi, "deleted", true)
+            projectsModel.setProperty(pi, "deletedAt", Date.now())
+            projectsModel.setProperty(pi, "count", 0)
+        }
+        // OpenIDEA 顶层窗是项目级资源：随项目移除一并关闭
+        OpenIdeaWindows.closeProject(req.path)
+        updateCounts()
+    }
+
     // ---- 退出 drain ----
     // 关窗前对全部常驻 sheet（活动 + 搁置 LRU）走 quit 终止（短宽限，busy 时询问），
     // settled 后调 cb（落盘 + 放行关窗）。drain busy 时直接 cb（不阻塞退出）
@@ -795,6 +930,11 @@ QtObject {
         }
         for (let j = 0; j < projectsModel.count; j++) {
             let p = projectsModel.get(j)
+            // 已软删除的项目不参与展示计数（Sidebar 也不渲染它）
+            if (p.deleted === true) {
+                projectsModel.setProperty(j, "count", 0)
+                continue
+            }
             let pc = 0
             for (let k = 0; k < containersModel.count; k++) {
                 if (containersModel.get(k).projectId === p.id)

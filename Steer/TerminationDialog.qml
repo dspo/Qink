@@ -86,7 +86,7 @@ Rectangle {
             }
 
             Text {
-                text: qsTr("会话记录会保留，归档后可从「已归档」恢复。")
+                text: qsTr("会话记录与布局会保留。")
                 font.pixelSize: 11
                 color: Theme.faint
                 width: parent.width

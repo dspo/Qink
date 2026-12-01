@@ -31,6 +31,13 @@ public:
     // （{id, name, path, ...}），失败时返回 {error: "..."}。
     Q_INVOKABLE QVariantMap createProject(const QString &name, const QString &rootPath);
 
+    // 移除项目（软删除）：registry 先归档该项目下全部容器（archived=true、
+    // updatedAt），再在 projects.json 记 deleted/deletedAt。membership 与
+    // layouts/<cid>.json 保留（归档数据供未来设置页查看/彻底删除）；随后仍可
+    // 创建同名、同目录项目（id 追加，不做唯一校验）。返回
+    // {ok: true, archivedContainerIds: [...]}，失败时 {error}。
+    Q_INVOKABLE QVariantMap deleteProject(const QString &projectId);
+
     // 新建 SessionContainer：铸持久 id，写 registry.json 与 membership
     // （projectId 为空串即「聊天」，membership 缺席）。返回记录
     // {id, projectId, cwd, createdAt, updatedAt}，失败时 {error}。

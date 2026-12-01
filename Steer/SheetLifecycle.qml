@@ -19,7 +19,7 @@ QtObject {
     required property string sheetId
 
     // ── 宿主 → sheet ──
-    // reason: "close" | "archive" | "evict" | "quit"
+    // reason: "close" | "archive" | "evict" | "quit" | "project-removal"
     signal requested(string reason)
     // 裁决通过（或无人要问）：可以开始后事；graceMs 是宽限预算
     signal proceed(int graceMs)

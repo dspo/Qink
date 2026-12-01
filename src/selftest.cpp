@@ -29,6 +29,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonArray>
+#include <QJSValue>
 #include <QDebug>
 
 #include <cerrno>
@@ -130,6 +131,18 @@ static QVariant call(QQuickItem *obj, const QString &method,
         QMetaObject::invokeMethod(obj, method.toUtf8().constData(), Q_RETURN_ARG(QVariant, ret),
                                   Q_ARG(QVariant, a0), Q_ARG(QVariant, a1));
     return ret;
+}
+
+// 调返回 JS 数组的 QML 函数：QML 数组经 Q_RETURN_ARG(QVariant) 回来时是
+// QJSValue，需先 toVariant() 才转成 QVariantList（直接 toList() 为空）
+static QVariantList callList(QQuickItem *obj, const QString &method)
+{
+    QVariant ret;
+    if (!QMetaObject::invokeMethod(obj, method.toUtf8().constData(), Q_RETURN_ARG(QVariant, ret)))
+        return {};
+    if (ret.metaType() == QMetaType::fromType<QJSValue>())
+        return ret.value<QJSValue>().toVariant().toList();
+    return ret.toList();
 }
 
 // 连接守卫：出作用域即断开。这里的信号连接都以长寿命的 selfTest 为上下文，
@@ -1453,6 +1466,148 @@ int run(QQmlApplicationEngine *engine)
         const QString vAfter = call(selfTest, "layoutJson").toString();
         check(vNoContainer.isEmpty() && vBefore == vAfter,
               "V4 外壳通道：无活动容器时 openBrowserWithUrl 无操作");
+    }
+
+    // ---- PJ. 项目软删除（issue #1）：确认前不动资源，确认后对项目内全部 sheet
+    // 走一次 kind-blind 终止 drain → registry 归档容器 + projects 标记 deleted；
+    // membership/布局保留，侧栏不再渲染（issue #9），同名同目录可再建
+    {
+        const QString stateRoot = qEnvironmentVariable("STEER_STATE_ROOT");
+        const QString projDir = QDir(stateRoot).filePath(QStringLiteral("pj-fixture"));
+        QDir().mkpath(projDir);
+
+        const auto readObj = [](const QString &path) {
+            QFile file(path);
+            if (!file.open(QIODevice::ReadOnly))
+                return QJsonObject{};
+            return QJsonDocument::fromJson(file.readAll()).object();
+        };
+        const auto liveIds = [&](const QString &projectId) {
+            QStringList ids;
+            const QJsonArray arr = QJsonDocument::fromJson(
+                call(selfTest, "projectLiveContainerIdsJson", projectId, {}, 1)
+                    .toString().toUtf8()).array();
+            for (const QJsonValue &v : arr)
+                ids << v.toString();
+            return ids;
+        };
+        const auto sidebarRows = [&]() {
+            QQuickItem *sidebar = findItem(window->contentItem(), QStringLiteral("sidebar"));
+            return sidebar ? callList(sidebar, QStringLiteral("buildRows")) : QVariantList{};
+        };
+        const auto hasProjectRow = [&](const QString &projectId) {
+            for (const QVariant &row : sidebarRows()) {
+                const QVariantMap m = row.toMap();
+                if (m.value("type").toString() == QLatin1String("project")
+                    && m.value("path").toString() == projectId)
+                    return true;
+            }
+            return false;
+        };
+
+        const QJsonObject created = QJsonDocument::fromJson(
+            call(selfTest, "createProject", QStringLiteral("PJ 夹具项目"), projDir, 2)
+                .toString().toUtf8()).object();
+        const QString pid = created["id"].toString();
+        check(!pid.isEmpty() && created["error"].toString().isEmpty(),
+              "PJ1：创建项目");
+
+        call(selfTest, "createContainerWithPage", pid, QStringLiteral("web"), 2);
+        call(selfTest, "createContainerWithPage", pid, QStringLiteral("web"), 2);
+        const QStringList cids = liveIds(pid);
+        check(cids.size() == 2, "PJ2：项目下两个容器（侧栏活动列表）");
+
+        // 先走一遍取消：确认框只是待决请求，不发起 drain、不动容器
+        call(selfTest, "removeProject", pid, {}, 1);
+        const QJsonObject pending = QJsonDocument::fromJson(
+            call(selfTest, "pendingProjectRemovalJson").toString().toUtf8()).object();
+        check(pending["id"].toString() == pid
+                  && pending["containerIds"].toArray().size() == 2
+                  && pending["sheetIds"].toArray().size() == 2,
+              "PJ3：移除先弹项目级确认（项目名 + 容器数 + sheet 集合）");
+        call(selfTest, "cancelProjectRemoval");
+        const QJsonObject beforeRow = QJsonDocument::fromJson(
+            call(selfTest, "projectRowJson", pid, {}, 1).toString().toUtf8()).object();
+        check(liveIds(pid).size() == 2 && !beforeRow["deleted"].toBool(),
+              "PJ3b：取消确认后容器与项目原样");
+
+        call(selfTest, "removeProject", pid, {}, 1);
+        call(selfTest, "confirmProjectRemoval");
+        pump(100);
+
+        const QJsonObject afterRow = QJsonDocument::fromJson(
+            call(selfTest, "projectRowJson", pid, {}, 1).toString().toUtf8()).object();
+        check(liveIds(pid).isEmpty()
+                  && call(selfTest, "isArchived", cids.value(0), {}, 1).toBool()
+                  && call(selfTest, "isArchived", cids.value(1), {}, 1).toBool(),
+              "PJ4：确认后容器级联归档（活动列表摘行、归档数据补行）");
+        check(afterRow["deleted"].toBool()
+                  && afterRow["deletedAt"].toVariant().toLongLong() > 0,
+              "PJ5：项目行带 deleted/deletedAt 角色");
+
+        const QJsonObject registry = readObj(QDir(stateRoot).filePath(QStringLiteral("registry.json")));
+        bool registryArchived = true;
+        for (const QString &cid : cids) {
+            bool found = false;
+            for (const QJsonValue &cv : registry["containers"].toArray()) {
+                const QJsonObject c = cv.toObject();
+                if (c["id"].toString() == cid) {
+                    found = true;
+                    registryArchived = registryArchived && c["archived"].toBool();
+                }
+            }
+            registryArchived = registryArchived && found;
+        }
+        check(registryArchived, "PJ6：registry 归档该项目全部容器");
+
+        const QJsonObject projectsFile = readObj(
+            QDir(stateRoot).filePath(QStringLiteral("projects.json")));
+        const QJsonObject membership = projectsFile["membership"].toObject();
+        bool membershipKept = true;
+        for (const QString &cid : cids)
+            membershipKept = membershipKept && membership.value(cid).toString() == pid;
+        bool projectDeleted = false;
+        for (const QJsonValue &pv : projectsFile["projects"].toArray()) {
+            const QJsonObject p = pv.toObject();
+            if (p["id"].toString() == pid)
+                projectDeleted = p["deleted"].toBool();
+        }
+        bool layoutsKept = true;
+        for (const QString &cid : cids) {
+            layoutsKept = layoutsKept
+                && QFileInfo::exists(QDir(stateRoot).filePath(
+                    QStringLiteral("layouts/") + cid + QStringLiteral(".json")));
+        }
+        check(projectDeleted && membershipKept && layoutsKept,
+              "PJ7：projects.json 标记 deleted，membership 与布局文件保留");
+
+        bool projectRowVisible = false;
+        bool archivedRowVisible = false;
+        for (const QVariant &row : sidebarRows()) {
+            const QVariantMap m = row.toMap();
+            if (m.value("type").toString() == QLatin1String("project")
+                && m.value("path").toString() == pid)
+                projectRowVisible = true;
+            if (m.value("type").toString() == QLatin1String("container")
+                && cids.contains(m.value("containerId").toString()))
+                archivedRowVisible = true;
+        }
+        check(!projectRowVisible && !archivedRowVisible,
+              "PJ8：Sidebar 不渲染已删除项目与已归档容器（issue #9）");
+
+        // 同名同目录再建：id 追加、不冲突；新项目照常渲染并可挂容器
+        const QJsonObject recreated = QJsonDocument::fromJson(
+            call(selfTest, "createProject", QStringLiteral("PJ 夹具项目"), projDir, 2)
+                .toString().toUtf8()).object();
+        const QString pid2 = recreated["id"].toString();
+        if (!pid2.isEmpty())
+            call(selfTest, "createContainerWithPage", pid2, QStringLiteral("web"), 2);
+        check(!pid2.isEmpty() && pid2 != pid && recreated["error"].toString().isEmpty()
+                  && hasProjectRow(pid2) && !hasProjectRow(pid)
+                  && liveIds(pid2).size() == 1,
+              "PJ9：同名同目录可再建（新 id、侧栏渲染新项目）");
+        check(call(selfTest, "isArchived", cids.value(0), {}, 1).toBool(),
+              "PJ10：旧项目容器保持归档（可回溯，不因再建而复活）");
     }
 
     // ---- P. Pi 会话桥：经真实管道（宿主 ↔ 测试桩）验证路由与控制面 ----

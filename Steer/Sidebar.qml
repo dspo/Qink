@@ -7,6 +7,7 @@ import QtQml.Models
 // 两个大委托抽为 SidebarProjectHeader / SidebarContainerRow。
 Rectangle {
     id: sidebarRoot
+    objectName: "sidebar"
 
     color: "transparent"
 
@@ -83,7 +84,7 @@ Rectangle {
                     + (projectName || "")).toLowerCase().indexOf(q) >= 0
         }
         let all = []
-        let i, c, p, k
+        let i, p
         for (i = 0; i < ShellStore.containersModel.count; i++)
             all.push(ShellStore.containersModel.get(i))
 
@@ -114,6 +115,9 @@ Rectangle {
 
         for (i = 0; i < ShellStore.projectsModel.count; i++) {
             p = ShellStore.projectsModel.get(i)
+            // 软删除的项目不渲染（归档数据仍在 archivedModel，留给设置页）
+            if (p.deleted === true)
+                continue
             let list = all.filter(function(c) { return c.projectId === p.id && matches(c, p.name) })
             if (q !== "" && list.length === 0)
                 continue
@@ -145,20 +149,8 @@ Rectangle {
                 })
         }
 
-        // 已归档分组（归档可逆的读侧）：点击/按钮恢复，原布局回来
-        let archivedHits = []
-        for (i = 0; i < ShellStore.archivedModel.count; i++) {
-            c = ShellStore.archivedModel.get(i)
-            if (matches(c, sidebarRoot.projectNameOf(c.projectId)))
-                archivedHits.push(c)
-        }
-        if (archivedHits.length > 0) {
-            out.push(sidebarRoot.row("section", { label: qsTr("已归档"), count: archivedHits.length }))
-            archivedHits.forEach(function(c) {
-                out.push(sidebarRoot.row("container",
-                    { title: c.title, cwd: c.cwd, sheetCount: c.sheetCount, containerId: c.id, archived: true }))
-            })
-        }
+        // 已归档容器不再进侧栏（issue #9）：数据仍在 ShellStore.archivedModel，
+        // 留给未来的设置页做归档资源查看/恢复/彻底删除
         return out
     }
 
@@ -307,6 +299,14 @@ Rectangle {
                     OpenIdeaWindows.openProject(ShellStore.projectsModel.get(i).path)
             }
         }
+        StyledMenuSeparator {
+            visible: OpenIdeaWindows.available
+        }
+        StyledMenuItem {
+            objectName: "projectActionsMenu.sidebar.remove"
+            text: qsTr("移除项目…")
+            onTriggered: ShellStore.removeProject(sidebarRoot.projectActionsAnchorPath)
+        }
     }
 
     // ---- 列表 ----
@@ -335,8 +335,8 @@ Rectangle {
                         headerPlusMenu.popupBelowRightEdgeOf(anchor, 6)
                     }
                     onActionsRequested: function(anchor, path) {
-                        if (!OpenIdeaWindows.available)
-                            return   // 无可动作时不弹空菜单
+                        if (path === "__chats__")
+                            return   // 「聊天」不是真实项目：没有可动作项
                         sidebarRoot.projectActionsAnchorPath = path
                         projectActionsMenu.popupBelowRightEdgeOf(anchor, 6)
                     }

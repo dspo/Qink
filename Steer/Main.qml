@@ -182,9 +182,37 @@ ApplicationWindow {
         visible: ShellStore.projectDialogOpen
         onCreated: function(rec) {
             ShellStore.projectsModel.append(
-                { id: rec.id, name: rec.name, path: rec.path, count: 0 })
+                { id: rec.id, name: rec.name, path: rec.path, count: 0,
+                  deleted: false, deletedAt: 0 })
             ShellStore.updateCounts()
         }
+    }
+
+    // 项目移除确认：用户确认后才开始 drain（显示项目名与容器数）
+    ConfirmDialog {
+        objectName: "projectRemoveConfirmDialog"
+        visible: ShellStore.pendingProjectRemoval !== null
+        title: qsTr("移除项目“%1”？").arg(
+            ShellStore.pendingProjectRemoval ? ShellStore.pendingProjectRemoval.name : "")
+        message: ShellStore.pendingProjectRemoval
+            ? qsTr("该项目下的 %1 个容器将归档，运行中的会话会先被安全终止。\n布局与会话记录会保留；该项目已打开的 OpenIDEA 窗口会一并关闭。")
+                  .arg(ShellStore.pendingProjectRemoval.containerIds.length)
+            : ""
+        confirmText: qsTr("移除项目")
+        onConfirmed: ShellStore.confirmProjectRemoval()
+        onCancelled: ShellStore.cancelProjectRemoval()
+    }
+
+    // 项目移除失败：UI 原样保留，只报告后端/落盘错误
+    ConfirmDialog {
+        objectName: "projectRemovalErrorDialog"
+        visible: ShellStore.projectRemovalError !== ""
+        title: qsTr("无法移除项目")
+        message: ShellStore.projectRemovalError
+        confirmText: qsTr("知道了")
+        cancelVisible: false
+        onConfirmed: ShellStore.dismissProjectRemovalError()
+        onCancelled: ShellStore.dismissProjectRemovalError()
     }
 
     // 终止确认对话框：drain 进入 ADJUDICATE 相时挂载（宿主所有、批量渲染各 sheet

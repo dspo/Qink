@@ -132,6 +132,37 @@ Item {
     function isArchived(cid) { return ShellStore.archivedIndexOf(cid) >= 0 }
     function unarchive(cid) { ShellStore.unarchiveContainer(cid) }
 
+    // ---- 项目软删除用例（src/selftest.cpp 的 PJ 组）----
+    // 与 ProjectDialog.onCreated 同款：后端写盘成功后补内存行（产品路径）
+    function createProject(name, dir) {
+        const rec = Workspaces.createProject(name, dir)
+        if (!rec.error)
+            ShellStore.projectsModel.append({
+                id: rec.id, name: rec.name, path: rec.path, count: 0,
+                deleted: false, deletedAt: 0
+            })
+        return JSON.stringify(rec)
+    }
+    function createContainerWithPage(pid, kind) { ShellStore.createContainerWithPage(pid, kind) }
+    function projectRowJson(pid) {
+        const i = ShellStore.projectIndexOf(pid)
+        return i >= 0 ? JSON.stringify(ShellStore.projectsModel.get(i)) : "{}"
+    }
+    function projectLiveContainerIdsJson(pid) {
+        let ids = []
+        for (let i = 0; i < ShellStore.containersModel.count; i++) {
+            const c = ShellStore.containersModel.get(i)
+            if (c.projectId === pid)
+                ids.push(c.id)
+        }
+        return JSON.stringify(ids)
+    }
+    function pendingProjectRemovalJson() { return JSON.stringify(ShellStore.pendingProjectRemoval) }
+    function removeProject(pid) { ShellStore.removeProject(pid) }
+    function cancelProjectRemoval() { ShellStore.cancelProjectRemoval() }
+    function confirmProjectRemoval() { ShellStore.confirmProjectRemoval() }
+    function projectRemovalError() { return ShellStore.projectRemovalError }
+
     // ---- 外壳通道用例（src/selftest.cpp 的 V 组）----
 
     // 新开浏览器页走产品路径；返回新 sheet id（"" 表示没有活动容器）

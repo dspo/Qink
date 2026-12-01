@@ -31,7 +31,7 @@ flowchart LR
 
 ## 3. SheetLifecycle：终止契约对象
 
-`Steer/SheetLifecycle.qml`，QtObject。信号双向，reason 词汇固定四个：`close | archive | evict | quit`（§6）。
+`Steer/SheetLifecycle.qml`，QtObject。信号双向，reason 词汇固定五个：`close | archive | evict | quit | project-removal`（§6）。
 
 | 方向 | 信号 | 语义 |
 |---|---|---|
@@ -90,7 +90,7 @@ flowchart LR
 
 ## 6. 消费方与 reason 矩阵
 
-四条消费路径共用同一个 drain 实例（ShellStore 持有）：
+五条消费路径共用同一个 drain 实例（ShellStore 持有）：
 
 | reason | 触发 | finalizeCb（全部 settled 后） | 宽限 |
 |---|---|---|---|
@@ -98,6 +98,7 @@ flowchart LR
 | `archive` | 侧栏归档操作；末页签关闭触发的自动归档 | finalizeArchive：registry 置位、摘列表行、切容器（§7） | spec.graceMs |
 | `quit` | 退出：关窗红绿灯走 Main.qml `onClosing`，Cmd+Q 与程序性退出由 main.cpp `aboutToQuit` 兜底落盘 | flushPersist + 放行关窗 | 3000 |
 | `evict` | LRU 逐出（**不经 drain**，见下） | — | 2000 |
+| `project-removal` | 项目头右键「移除项目…」，用户经通用确认框确认后 | 逐容器 persistContainer → `Workspaces.deleteProject`（registry 归档 + projects deleted）→ 本地摘行/归档数据补行/恢复门清算/活动容器切换 | spec.graceMs |
 
 - **busy 让路**：drain 在跑时，新的关闭/归档请求被忽略（不是排队）——一次只有一个终止在跑，避免两套裁决互相踩。退出例外：`prepareQuit` 在 drain busy 时直接放行关窗，不阻塞退出。
 - quit 的对象是**全部常驻 sheet**：活动容器 + 被搁置 LRU 画布的 sheet，按 id 去重。
@@ -105,9 +106,9 @@ flowchart LR
 
 ## 7. 空容器自动归档与 unarchive
 
-- **末页签关闭 → 容器自动归档**：`removeSheetById` 摘除后树空（`layout === null`）且容器活动 → 原地发起 archiveContainer（reason=archive，同款询问裁决）。空画布因此是瞬态：容器从侧栏活动列表进「已归档」分组，画布清空。只有 closeTab 路径触发（拖走最后一个页签不触发——落子有明确的去向，归档是武断的）。
+- **末页签关闭 → 容器自动归档**：`removeSheetById` 摘除后树空（`layout === null`）且容器活动 → 原地发起 archiveContainer（reason=archive，同款询问裁决）。空画布因此是瞬态：容器从侧栏活动列表消失（归档数据进 `archivedModel`，当前侧栏不渲染），画布清空。只有 closeTab 路径触发（拖走最后一个页签不触发——落子有明确的去向，归档是武断的）。
 - **归档可逆**：finalizeArchive 里 registry 置 `archived` 位（C++ 写回），**布局文件保留**；先 `persistContainer` 落盘再摘内存——取消归档要原样回来，不能丢尾沿变更。归档的是活动容器则切到下一个或空。
-- **unarchive**：registry 清位（C++）→ 摘「已归档」行、活动列表补行 → `openContainer` 从磁盘 v1 原样重建（描述符、titleCache、激活态都在，恢复门按策略重新挂）。侧栏「已归档」分组的数据来自 `loadContainers(wantArchived=true)`（stateReady 的 `archivedContainers`）。
+- **unarchive**：registry 清位（C++）→ 归档数据摘行、活动列表补行 → `openContainer` 从磁盘 v1 原样重建（描述符、titleCache、激活态都在，恢复门按策略重新挂）。归档数据来自 `loadContainers(wantArchived=true)`（stateReady 的 `archivedContainers`，落在 `archivedModel`）；当前侧栏不渲染「已归档」分组，数据留给未来的设置页。
 - 被归档容器的恢复门条目显式清算：容器已归档，其 sheet 的门没有未来。
 
 ## 8. 范式对标（clean-room，只取范式）
@@ -130,7 +131,7 @@ T 组（`STEER_SELFTEST_TERMINATE=1`，`make selftest-all` 的组合 5）：脚�
 - 编排 kind-blind：策略（要不要问、怎么收尾）全部在 sheet 侧；宿主只有骨架与兜底。
 - 唯一可取消点是用户询问；DECLARE 窗口到点未表态按强释处理，不静默放行。
 - status 超时按 busy 上报（failure-safe）：宁可错问，不可误杀。
-- reason 词汇固定四个：close / archive / evict / quit；宽限按 reason 覆盖 kind 默认（quit=3000、evict=2000）。
+- reason 词汇固定五个：close / archive / evict / quit / project-removal；宽限按 reason 覆盖 kind 默认（quit=3000、evict=2000）。
 - 逐出不经 drain（直接 close(id,2000)）：逐出无用户交互、契约对象即将销毁；evict 契约分支为将来经编排的逐出预留。
 - 末页签关闭触发自动归档，仅 closeTab 路径；拖拽摘空不触发。
 - 归档保留布局文件，先落盘再摘内存；unarchive 原样回来。

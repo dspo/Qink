@@ -1,0 +1,126 @@
+pragma ComponentBehavior: Bound
+import QtQuick
+
+// 通用确认对话框：标题 + 正文 + 取消/确认。破坏性操作（如移除项目）用
+// destructive 传达代价；调用点负责在确认后才开始真正的操作。
+Rectangle {
+    id: dialogRoot
+
+    anchors.fill: parent
+    color: Theme.scrim
+    z: 500
+
+    property string title: ""
+    property string message: ""
+    property string confirmText: qsTr("确定")
+    // 破坏性操作：确认按钮用破坏色
+    property bool destructive: true
+    // 单按钮信息框（如错误报告）隐藏取消
+    property bool cancelVisible: true
+
+    signal confirmed()
+    signal cancelled()
+
+    // 点击遮罩 = 取消
+    MouseArea {
+        anchors.fill: parent
+        onClicked: dialogRoot.cancelled()
+    }
+
+    Rectangle {
+        id: card
+        anchors.centerIn: parent
+        width: 460
+        height: cardColumn.implicitHeight + 40
+        radius: 12
+        color: Theme.card
+        border.width: 1
+        border.color: Theme.borderColor
+
+        MouseArea { anchors.fill: parent }   // 阻断透传
+
+        Column {
+            id: cardColumn
+            anchors.fill: parent
+            anchors.margins: 20
+            spacing: 10
+
+            Text {
+                text: dialogRoot.title !== "" ? dialogRoot.title : qsTr("确认操作")
+                font.pixelSize: 15
+                font.weight: Font.DemiBold
+                color: Theme.foreground
+                width: parent.width
+                wrapMode: Text.WordWrap
+            }
+
+            Text {
+                visible: dialogRoot.message !== ""
+                text: dialogRoot.message
+                font.pixelSize: 12
+                color: Theme.mutedForeground
+                width: parent.width
+                wrapMode: Text.WordWrap
+            }
+
+            Row {
+                anchors.right: parent.right
+                spacing: 8
+
+                Rectangle {
+                    visible: dialogRoot.cancelVisible
+                    width: cancelLabel.implicitWidth + 24
+                    height: 32
+                    radius: 8
+                    color: cancelMouse.containsMouse ? Theme.hover : Theme.hoverOff
+                    border.width: 1
+                    border.color: Theme.line
+                    Behavior on color { ColorAnimation { duration: Theme.motionFast } }
+
+                    Text {
+                        id: cancelLabel
+                        anchors.centerIn: parent
+                        text: qsTr("取消")
+                        font.pixelSize: 12
+                        font.weight: Font.Medium
+                        color: Theme.foreground
+                    }
+                    MouseArea {
+                        id: cancelMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: dialogRoot.cancelled()
+                    }
+                }
+
+                Rectangle {
+                    width: confirmLabel.implicitWidth + 24
+                    height: 32
+                    radius: 8
+                    color: {
+                        const base = dialogRoot.destructive ? Theme.destructive : Theme.primary
+                        return confirmMouse.pressed ? Qt.darker(base, 1.1) : base
+                    }
+                    Behavior on color { ColorAnimation { duration: Theme.motionFast } }
+
+                    Text {
+                        id: confirmLabel
+                        anchors.centerIn: parent
+                        text: dialogRoot.confirmText
+                        font.pixelSize: 12
+                        font.weight: Font.Medium
+                        color: Theme.primaryForeground
+                    }
+                    MouseArea {
+                        id: confirmMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: dialogRoot.confirmed()
+                    }
+                }
+            }
+        }
+    }
+}

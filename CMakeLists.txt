@@ -139,6 +139,7 @@ qt_add_qml_module(Steer
         Steer/OpenIdeaWindow.qml
         Steer/OpenIdeaWindows.qml
         Steer/ProjectDialog.qml
+        Steer/ConfirmDialog.qml
         Steer/PlaceholderSheet.qml
         Steer/RestoreGateSheet.qml
         Steer/SelfTest.qml

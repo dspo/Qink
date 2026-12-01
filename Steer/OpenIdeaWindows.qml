@@ -69,6 +69,21 @@ QtObject {
         ShellStore.prepareQuit(function() { root.finishQuit() })
     }
 
+    // 项目移除：项目级资源随项目一起回收——关掉该项目已开的窗口。项目已被
+    // 用户确认移除，跳过页面未保存守卫（与退出同款强制关窗），不留下指向已删
+    // 项目的窗口
+    function closeProject(projectPath: string): void {
+        if (projectPath === "")
+            return
+        for (const label in root.windows) {
+            const win = root.windows[label]
+            if (win && win.projectPath === projectPath) {
+                win.forceClose = true
+                win.close()
+            }
+        }
+    }
+
     function forget(label: string): void {
         delete root.windows[label]
     }

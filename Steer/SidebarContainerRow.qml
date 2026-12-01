@@ -109,8 +109,8 @@ ctx.fillRect(0, 0, 3, h)
         return parts.slice(-2).join("/")
     }
 
-    // 归档/恢复按钮（hover 才显形）：活动行归档（registry 置位，移入已归档分组）；
-    // 已归档行恢复（registry 清位，原布局回来）。布局文件始终保留（归档可逆）
+    // 归档/恢复按钮（hover 才显形）：活动行归档（registry 置位，进归档数据；
+    // 侧栏当前不渲染归档分组）。布局文件始终保留（归档可逆）
     IconButton {
         anchors.right: parent.right
         anchors.rightMargin: 6
