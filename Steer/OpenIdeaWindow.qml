@@ -312,5 +312,10 @@ ApplicationWindow {
         onTriggered: webView.runJavaScript(OpenIdeaLink.probeJs)
     }
 
+    Component.onCompleted: {
+        show()
+        requestActivate()
+    }
+
     Component.onDestruction: OpenIdeaWindows.forget(root.label)
 }

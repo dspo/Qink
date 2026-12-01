@@ -15,5 +15,5 @@ WebEngineProfile {
     // locale 对齐系统语言（独立安装的 OpenIDEA 走 WKWebView 的 OS locale；
     // WebEngine 的 navigator.language 跟 httpAcceptLanguage，默认 en-US 会
     // 使页面落英文）
-    httpAcceptLanguage: Qt.locale().bcp47Name
+    httpAcceptLanguage: OpenIdeaLink.systemLocale
 }

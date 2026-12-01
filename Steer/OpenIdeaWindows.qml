@@ -53,8 +53,8 @@ QtObject {
             return
         }
         root.windows[label] = win
-        win.show()
-        win.requestActivate()
+        // show/activate 由窗口自身 Component.onCompleted 做（root 有类型；
+        // createObject 返回 QObject，工厂侧碰 Window 成员会报 missing-property）
     }
 
     // 退出收尾单点：落盘 → 关 IDE 窗 → quit（Main 的 quitConfirmed 分支同源调用）

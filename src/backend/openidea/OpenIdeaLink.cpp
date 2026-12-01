@@ -8,6 +8,7 @@
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QJsonDocument>
+#include <QLocale>
 #include <QJsonObject>
 #include <QStandardPaths>
 #include <QTimer>
@@ -66,6 +67,11 @@ QObject *OpenIdeaLink::create(QQmlEngine *qmlEngine, QJSEngine *jsEngine)
     Q_UNUSED(qmlEngine)
     Q_UNUSED(jsEngine)
     return new OpenIdeaLink();
+}
+
+QString OpenIdeaLink::systemLocale() const
+{
+    return QLocale::system().bcp47Name();
 }
 
 bool OpenIdeaLink::pageAvailable() const

@@ -45,6 +45,9 @@ class OpenIdeaLink : public QObject {
     Q_PROPERTY(int protocolVersion READ protocolVersion NOTIFY serverVersionChanged)
     // OpenIDEA 前端产物是否已打进 qrc（未 fetch/构建时为 false，UI 入口据此隐藏）
     Q_PROPERTY(bool pageAvailable READ pageAvailable CONSTANT)
+    // 系统 locale 的 BCP 47 名（profile httpAcceptLanguage 用；Qt.locale() 是
+    // qmllint 误报源，改由 C++ 侧 QLocale::system() 提供）
+    Q_PROPERTY(QString systemLocale READ systemLocale CONSTANT)
     // sidecar 程序是否可解析（dist 在而 sidecar 没构建时入口也应隐藏/窗口报错误态）
     Q_PROPERTY(bool serverAvailable READ serverAvailable NOTIFY serverAvailableChanged)
     // 开发/联调钩子：STEER_OPENIDEA_AUTO_OPEN=<目录> 时启动即开该项目的 OpenIDEA 窗口
@@ -98,6 +101,7 @@ public:
     int protocolVersion() const { return m_protocolVersion; }
     bool pageAvailable() const;
     bool serverAvailable() const { return !resolveBackendPath().isEmpty(); }
+    QString systemLocale() const;
     QString autoOpenPath() const { return qEnvironmentVariable("STEER_OPENIDEA_AUTO_OPEN"); }
     bool probeDialog() const { return qEnvironmentVariableIntValue("STEER_OPENIDEA_PROBE_DIALOG") == 1; }
     QString probeJs() const { return qEnvironmentVariable("STEER_OPENIDEA_PROBE_JS"); }
