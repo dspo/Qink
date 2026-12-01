@@ -11,7 +11,7 @@
 #include <QKeyEvent>
 #include <QMouseEvent>
 #include <QQuickWindow>
-#include <QWheelEvent>>
+#include <QWheelEvent>
 
 namespace {
 #if defined(Q_OS_WIN)
@@ -221,6 +221,7 @@ TerminalFrameOptions TerminalItem::frameOptions() const
 {
     TerminalFrameOptions options;
     options.cursorBlinkOn = m_cursorBlinkOn;
+    options.paddingPx = paddingPx(); // 建帧格原点 = item 左上角 + padding
     if (!m_preeditText.isEmpty()) {
         options.preedit.visible = true;
         // 锚定光标头格（光标停在宽字符尾格时块含头格，preedit 从块头起）
@@ -239,6 +240,17 @@ void TerminalItem::setFontSize(qreal pointSize)
     m_fontSize = pointSize;
     emit fontSizeChanged();
     applyFontMetrics();
+}
+
+void TerminalItem::setPadding(qreal logicalPx)
+{
+    const qreal clamped = qMax(0.0, logicalPx);
+    if (qFuzzyCompare(clamped, m_padding))
+        return;
+    m_padding = clamped;
+    emit paddingChanged();
+    syncGridSize(); // 可用网格区变了 → cols/rows 重折算
+    update();
 }
 
 QSGNode *TerminalItem::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *)
@@ -295,8 +307,10 @@ void TerminalItem::syncGridSize()
     if (m_atlas.cellWidth() <= 0 || m_atlas.cellHeight() <= 0)
         return;
     const qreal dpr = window() ? window()->effectiveDevicePixelRatio() : 1.0;
-    const int cols = qMax(1, int(width() * dpr / m_atlas.cellWidth()));
-    const int rows = qMax(1, int(height() * dpr / m_atlas.cellHeight()));
+    // 可用网格区 = item 全区 − 两侧 padding（#6：文字内缩、底色满幅兜底）
+    const qreal padPx = m_padding * dpr;
+    const int cols = qMax(1, int((width() * dpr - 2 * padPx) / m_atlas.cellWidth()));
+    const int rows = qMax(1, int((height() * dpr - 2 * padPx) / m_atlas.cellHeight()));
     if (cols != m_cols || rows != m_rows) {
         m_cols = cols;
         m_rows = rows;
@@ -364,6 +378,29 @@ QSizeF TerminalItem::surfacePixelSize() const
     return QSizeF(width() * dpr, height() * dpr);
 }
 
+qreal TerminalItem::paddingPx() const
+{
+    return m_padding * devicePixelRatio();
+}
+
+QPointF TerminalItem::gridDevicePos(const QPointF &itemPos) const
+{
+    // item 设备像素 → 格原点坐标系（减 padding；padding 区落负值，消费侧
+    // cellAt 钳回网格内）
+    const qreal pad = paddingPx();
+    return devicePos(itemPos) - QPointF(pad, pad);
+}
+
+QSizeF TerminalItem::gridSurfaceSize() const
+{
+    // 格原点坐标系的视口尺寸（encoder/gesture 的坐标语义是「原点即格子
+    // 原点」，见 TerminalSession::encodeMouse 注释）
+    const qreal pad = paddingPx();
+    const QSizeF surface = surfacePixelSize();
+    return QSizeF(qMax<qreal>(0.0, surface.width() - 2 * pad),
+                  qMax<qreal>(0.0, surface.height() - 2 * pad));
+}
+
 QSizeF TerminalItem::cellPixelSize() const
 {
     return QSizeF(m_atlas.cellWidth(), m_atlas.cellHeight());
@@ -374,7 +411,7 @@ QPoint TerminalItem::cellAt(const QPointF &itemPos) const
     const QSizeF cell = cellPixelSize();
     if (cell.width() <= 0 || cell.height() <= 0)
         return QPoint(0, 0);
-    const QPointF p = devicePos(itemPos);
+    const QPointF p = gridDevicePos(itemPos);
     return QPoint(qBound(0, int(p.x() / cell.width()), qMax(0, m_cols - 1)),
                   qBound(0, int(p.y() / cell.height()), qMax(0, m_rows - 1)));
 }
@@ -488,12 +525,13 @@ void TerminalItem::mousePressEvent(QMouseEvent *event)
     }
     forceActiveFocus(); // 左键点击获焦（焦点策略语义的显式兜底）
     const QPointF pos = event->position();
-    const QPointF device = devicePos(pos);
+    const QPointF device = gridDevicePos(pos);
     const QPoint cell = cellAt(pos);
-    // TUI 跟踪模式编码（跟踪关闭时编码器零输出，静默无害）
+    // TUI 跟踪模式编码（跟踪关闭时编码器零输出，静默无害）；坐标一律
+    // 格原点系（减 padding）
     m_session->sendMouse(GHOSTTY_MOUSE_ACTION_PRESS, GHOSTTY_MOUSE_BUTTON_LEFT,
                          mapModifiers(event->modifiers()), device,
-                         surfacePixelSize(), cellPixelSize());
+                         gridSurfaceSize(), cellPixelSize());
     // 选区手势：press 建锚点（同一位置连击由手势识别为双击词/三击行）
     m_session->selectionPress(cell.x(), cell.y(), qint64(event->timestamp()), device);
     event->accept();
@@ -506,11 +544,11 @@ void TerminalItem::mouseReleaseEvent(QMouseEvent *event)
         return;
     }
     const QPointF pos = event->position();
-    const QPointF device = devicePos(pos);
+    const QPointF device = gridDevicePos(pos);
     const QPoint cell = cellAt(pos);
     m_session->sendMouse(GHOSTTY_MOUSE_ACTION_RELEASE, GHOSTTY_MOUSE_BUTTON_LEFT,
                          mapModifiers(event->modifiers()), device,
-                         surfacePixelSize(), cellPixelSize());
+                         gridSurfaceSize(), cellPixelSize());
     m_session->selectionRelease(cell.x(), cell.y());
     event->accept();
 }
@@ -522,9 +560,9 @@ void TerminalItem::mouseMoveEvent(QMouseEvent *event)
         return;
     }
     const QPointF pos = event->position();
-    const QPointF device = devicePos(pos);
+    const QPointF device = gridDevicePos(pos);
     const QPoint cell = cellAt(pos);
-    const QSizeF surface = surfacePixelSize();
+    const QSizeF surface = gridSurfaceSize();
     // 拖拽 motion：按键状态由 ANY_BUTTON_PRESSED 携带（press 已置位）
     m_session->sendMouse(GHOSTTY_MOUSE_ACTION_MOTION, GHOSTTY_MOUSE_BUTTON_UNKNOWN,
                          mapModifiers(event->modifiers()), device, surface,
@@ -536,10 +574,10 @@ void TerminalItem::mouseMoveEvent(QMouseEvent *event)
 
 void TerminalItem::hoverMoveEvent(QHoverEvent *event)
 {
-    // TUI any-event 跟踪：无按键移动也上报
+    // TUI any-event 跟踪：无按键移动也上报（格原点系，减 padding）
     m_session->sendMouse(GHOSTTY_MOUSE_ACTION_MOTION, GHOSTTY_MOUSE_BUTTON_UNKNOWN,
-                         mapModifiers(event->modifiers()), devicePos(event->position()),
-                         surfacePixelSize(), cellPixelSize());
+                         mapModifiers(event->modifiers()), gridDevicePos(event->position()),
+                         gridSurfaceSize(), cellPixelSize());
     event->accept();
 }
 
@@ -553,7 +591,7 @@ void TerminalItem::wheelEvent(QWheelEvent *event)
     // 优先 TUI 跟踪模式（wheel → button 4/5 的 press+release 对）；编码
     // 零输出（tracking NONE）才落本地滚回
     if (m_session->sendMouseWheel(angleY > 0, mapModifiers(event->modifiers()),
-                                  devicePos(event->position()), surfacePixelSize(),
+                                  gridDevicePos(event->position()), gridSurfaceSize(),
                                   cellPixelSize())) {
         event->accept();
         return;
@@ -583,7 +621,7 @@ QVariant TerminalItem::inputMethodQuery(Qt::InputMethodQuery query) const
     case Qt::ImCursorRectangle: {
         // 候选框跟随终端光标：光标 cell × 格子设备像素，折回 item 逻辑坐标
         //（Qt Quick 契约：inputMethodQuery 返回 item 本地坐标，场景变换由
-        // 画布统一处理）
+        // 画布统一处理）；加 padding 偏移与渲染格原点对齐（候选框贴住光标格）
         if (!m_lastCursor.inViewport || m_atlas.cellWidth() <= 0
             || m_atlas.cellHeight() <= 0)
             return QRectF();
@@ -593,7 +631,7 @@ QVariant TerminalItem::inputMethodQuery(Qt::InputMethodQuery query) const
         // 宽字符尾格锚定头格（光标块含头格，候选框对齐块头）
         const int x =
             m_lastCursor.wideTail ? qMax(0, m_lastCursor.x - 1) : m_lastCursor.x;
-        return QRectF(x * cw, m_lastCursor.y * ch, cw, ch);
+        return QRectF(m_padding + x * cw, m_padding + m_lastCursor.y * ch, cw, ch);
     }
     default:
         return QQuickItem::inputMethodQuery(query);

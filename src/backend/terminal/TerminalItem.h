@@ -26,7 +26,9 @@ class TerminalSession;
 //   * QQuickItem 子类（GUI 线程，QML_ELEMENT，ItemHasContents），
 //     updatePaintNode 在 GUI 阻塞期建帧 + 交给 TerminalFrameNode；几何变化
 //     按字形度量折算 cols/rows → session.resize + setCellPixelSize；
-//     session.frameReady → update()。
+//     session.frameReady → update()。网格相对 item 边缘内缩 padding（#6：
+//     底色满幅、文字内缩，边缘字符易点选）——折算/建帧/输入映射/IME 矩形
+//     四处共用同一 padding。
 //   * 拥有 GlyphAtlas（GUI 线程光栅化）与 TerminalSession（子对象）；渲染
 //     侧只在 updatePaintNode（GUI 阻塞期）经 renderState() 建帧 +
 //     consumeFrame 消脏，其余时刻绝不触碰。渲染走公共 Scene Graph API
@@ -56,6 +58,11 @@ class TerminalItem : public QQuickItem
     Q_PROPERTY(int cellWidth READ cellWidth NOTIFY cellMetricsChanged)
     Q_PROPERTY(int cellHeight READ cellHeight NOTIFY cellMetricsChanged)
     Q_PROPERTY(qreal fontSize READ fontSize WRITE setFontSize NOTIFY fontSizeChanged)
+    // 网格相对 item 边缘的内缩（逻辑像素，DPR 感知折设备像素参与折算）：
+    // 底色满幅延伸到边、文字内缩，边缘字符更易点选（#6）。默认 7px——
+    // Theme 目前只有色彩/圆角/动效 token，没有 spacing 刻度，先落常量
+    // kDefaultPadding，Theme 扩出 spacing 后 QML 侧可覆盖
+    Q_PROPERTY(qreal padding READ padding WRITE setPadding NOTIFY paddingChanged)
     Q_PROPERTY(QString title READ title NOTIFY titleChanged)
     Q_PROPERTY(bool softwareFallback READ softwareFallback NOTIFY softwareFallbackChanged)
 
@@ -91,12 +98,15 @@ public:
     void inputMethodEvent(QInputMethodEvent *event) override;
 
     // ---- 属性 ----
+    static constexpr qreal kDefaultPadding = 7.0; // 逻辑像素（见 Q_PROPERTY 注）
     int cols() const { return m_cols; }
     int rows() const { return m_rows; }
     int cellWidth() const { return m_atlas.cellWidth(); }
     int cellHeight() const { return m_atlas.cellHeight(); }
     qreal fontSize() const { return m_fontSize; }
     void setFontSize(qreal pointSize);
+    qreal padding() const { return m_padding; }
+    void setPadding(qreal logicalPx);
     QString title() const { return m_title; }
     bool softwareFallback() const { return m_softwareFallback; }
 
@@ -109,6 +119,7 @@ signals:
     void rowsChanged();
     void cellMetricsChanged();
     void fontSizeChanged();
+    void paddingChanged();
     void titleChanged();
     void softwareFallbackChanged();
     // session 信号透传（QML 消费）：started 供 body 取 pid 探针 / 自检等起跑；
@@ -137,6 +148,11 @@ private:
     qreal devicePixelRatio() const;
     QPointF devicePos(const QPointF &itemPos) const;
     QSizeF surfacePixelSize() const;
+    // padding 折设备像素；grid* 系把 item 坐标平移进格原点坐标系（网格
+    // 相对 item 边缘内缩 padding，鼠标/选区手势/滚轮编码都用格原点坐标）
+    qreal paddingPx() const;
+    QPointF gridDevicePos(const QPointF &itemPos) const;
+    QSizeF gridSurfaceSize() const;
     QSizeF cellPixelSize() const;
     // item 逻辑坐标 → viewport 格坐标（越界钳到网格内）
     QPoint cellAt(const QPointF &itemPos) const;
@@ -146,6 +162,7 @@ private:
     TerminalSession *m_session = nullptr; // 子对象：析构由 QObject 层收尸
     QString m_title;
     qreal m_fontSize = 12.0;
+    qreal m_padding = kDefaultPadding; // 逻辑像素（渲染/折算时按 DPR 转设备像素）
     int m_cols = 0;
     int m_rows = 0;
     bool m_softwareFallback = false;

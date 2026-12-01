@@ -15,7 +15,8 @@
 //     里驱动真实管线的离屏途径是 render control：自备 QOpenGLContext +
 //     纹理 render target，帧末 glReadPixels 读回断言。OpenGL 三大桌面都在。
 //     场景图配置关闭 2D 深度缓冲（纹理渲染目标没有深度附件，深度读值在
-//     Metal-GL 上未定义），渲染按提交顺序画家算法进行。
+//     Metal-GL 上未定义），渲染按提交顺序画家算法进行。断言含 #6 padding
+//     内缩：边缘留白 ≥ padding、底色满幅、边缘格鼠标映射（坐标 +pad 取样）。
 // 逐条 PASS/FAIL，任一失败退出码非 0。环境变量：
 //   STEER_RENDER_TEST_SKIP_PIXELS = 1（跳过像素组，用于无 GL 的 CI）
 #include "GlyphAtlas.h"
@@ -336,7 +337,7 @@ struct GlHarness {
         gl->doneCurrent();
         // GL 读回原点在左下 → 翻回 UI 坐标（顶行在前）；镜像/翻转回归由
         // 「HELLO 落左上 + 红块落已知格」的非对称落点断言兜住
-        return image.mirrored(false, true);
+        return image.flipped(Qt::Orientation::Vertical);
     }
 
     void destroy()
@@ -859,6 +860,8 @@ void runInputMethodItemTests()
     check(item.cellWidth() > 0 && item.cellHeight() > 0, "IME item：默认字体度量就绪");
     const qreal cw = item.cellWidth(); // 无窗口 → dpr 1，逻辑坐标=设备像素
     const qreal ch = item.cellHeight();
+    check(item.padding() == TerminalItem::kDefaultPadding && item.padding() > 0,
+          "padding：默认内缩就位（逻辑像素）", QString::number(item.padding()));
 
     check(item.inputMethodQuery(Qt::ImEnabled).toBool(), "IME：ImEnabled");
     check(item.inputMethodQuery(Qt::ImHints).toInt()
@@ -877,7 +880,8 @@ void runInputMethodItemTests()
     frame.cursor.blinking = true;
     item.consumeFrame(frame);
     const QRectF rect = item.inputMethodQuery(Qt::ImCursorRectangle).toRectF();
-    check(rect == QRectF(5 * cw, 2 * ch, cw, ch), "IME：ImCursorRectangle = 光标 cell 矩形",
+    check(rect == QRectF(item.padding() + 5 * cw, item.padding() + 2 * ch, cw, ch),
+          "IME：ImCursorRectangle = padding 偏移 + 光标 cell 矩形",
           QStringLiteral("实际 %1,%2 %3x%4")
               .arg(rect.x())
               .arg(rect.y())
@@ -967,6 +971,10 @@ void runPixelTests(GlyphAtlas *atlas, const QString &cwd)
               "像素：buildTerminalFrame");
         const float cw = cellW(frame);
         const float ch = cellH(frame);
+        // padding 折设备像素（#6）：网格相对 item 边缘内缩，像素取样一律
+        // 以「格原点 = pad」计；底色满幅不受影响
+        const int pad = int(item->padding() * harness.window->effectiveDevicePixelRatio());
+        check(pad > 0, "像素：padding 折设备像素就位", QString::number(pad));
 
         const QImage grab = snap("Stage A 基板");
     grab.save(QStringLiteral("/tmp/stageA.png"));
@@ -978,9 +986,23 @@ void runPixelTests(GlyphAtlas *atlas, const QString &cwd)
                   "像素：背景精确（右下角）——整幅背景 quad 覆盖全区");
             check(!colorNear(frame.fgColor, frame.bgColor, 16), "像素：默认 fg/bg 可区分");
 
-            // 字形墨水落左上；右下 1/4 区干净（防翻转/镜像回潮）
-            const int ink = countInkPixels(grab, QRect(0, 0, int(5 * cw), int(ch)), frame.bgColor);
-            check(ink > 30, "像素：字形墨水存在（HELLO 落左上）", QString::number(ink));
+            // 边缘留白 ≥ padding（#6 核心断言）：四条边带内零墨水——文字
+            // 内缩、底色满幅，边缘字符不贴 item 边
+            check(countInkPixels(grab, QRect(0, 0, pad, grab.height()), frame.bgColor) == 0,
+                  "像素：左缘留白 ≥ padding（边带零墨水）");
+            check(countInkPixels(grab, QRect(0, 0, grab.width(), pad), frame.bgColor) == 0,
+                  "像素：顶缘留白 ≥ padding（边带零墨水）");
+            check(countInkPixels(grab, QRect(grab.width() - pad, 0, pad, grab.height()),
+                                 frame.bgColor) == 0,
+                  "像素：右缘留白 ≥ padding（边带零墨水）");
+            check(countInkPixels(grab, QRect(0, grab.height() - pad, grab.width(), pad),
+                                 frame.bgColor) == 0,
+                  "像素：底缘留白 ≥ padding（边带零墨水）");
+
+            // 字形墨水落首行（格原点 = pad）；右下区干净（防翻转/镜像回潮）
+            const int ink = countInkPixels(grab, QRect(pad, pad, int(5 * cw), int(ch)),
+                                           frame.bgColor);
+            check(ink > 30, "像素：字形墨水存在（HELLO 落首行）", QString::number(ink));
             const int bottomInk =
                 countInkPixels(grab,
                                QRect(grab.width() - int(4 * cw), grab.height() - int(4 * ch),
@@ -988,12 +1010,12 @@ void runPixelTests(GlyphAtlas *atlas, const QString &cwd)
                                frame.bgColor);
             check(bottomInk == 0, "像素：右下区干净（无翻转/镜像）", QString::number(bottomInk));
 
-            // ANSI 红块落 (5,0)-(6,0)：GL 读回翻转正确 + 几何无镜像。
-            // SGR 41 走 vt 调色板红（#CC6666 类柔和红，非纯红），按「红主导」
-            // 判定（r 显著高于 g/b）
+            // ANSI 红块落 (5,0)-(6,0)（+pad 偏移）：GL 读回翻转正确 + 几何无
+            // 镜像。SGR 41 走 vt 调色板红（#CC6666 类柔和红，非纯红），按
+            // 「红主导」判定（r 显著高于 g/b）
             int redCount = 0;
-            for (int y = 0; y < int(ch); ++y)
-                for (int x = int(5 * cw); x < int(7 * cw); ++x) {
+            for (int y = pad; y < pad + int(ch); ++y)
+                for (int x = pad + int(5 * cw); x < pad + int(7 * cw); ++x) {
                     const QColor px = grab.pixelColor(x, y);
                     if (px.red() > 120 && px.red() > px.green() + 50
                         && px.red() > px.blue() + 50)
@@ -1004,7 +1026,8 @@ void runPixelTests(GlyphAtlas *atlas, const QString &cwd)
 
             // 光标块：shell 停在 col 7，中心 = 光标色（默认 = fg）
             check(frame.cursor.x == 7, "像素：光标位置 (7,0)", QString::number(frame.cursor.x));
-            const QColor cursorCenter = grab.pixelColor(int(7 * cw + cw / 2), int(ch / 2));
+            const QColor cursorCenter =
+                grab.pixelColor(pad + int(7 * cw + cw / 2), pad + int(ch / 2));
             check(colorNear(cursorCenter, frame.cursorColor), "像素：光标块存在",
                   QStringLiteral("读回 %1 vs 期望 %2")
                       .arg(cursorCenter.name(), frame.cursorColor.name()));
@@ -1018,7 +1041,8 @@ void runPixelTests(GlyphAtlas *atlas, const QString &cwd)
         if (typed) {
             const QImage typedGrab = snap("键入 'a'");
             if (!typedGrab.isNull()) {
-                const int aInk = countInkPixels(typedGrab, QRect(int(7 * cw), 0, int(cw), int(ch)),
+                const int aInk = countInkPixels(typedGrab,
+                                                QRect(pad + int(7 * cw), pad, int(cw), int(ch)),
                                                 frame.bgColor);
                 check(aInk > 12, "像素：'a' 墨水进入光标格", QString::number(aInk));
             }
@@ -1032,7 +1056,8 @@ void runPixelTests(GlyphAtlas *atlas, const QString &cwd)
             if (!afterGrab.isNull()) {
                 TerminalFrameData afterFrame;
                 buildTerminalFrame(item->session()->renderState(), item->glyphAtlas(), &afterFrame);
-                const QColor center = afterGrab.pixelColor(int(7 * cw + cw / 2), int(ch / 2));
+                const QColor center = afterGrab.pixelColor(pad + int(7 * cw + cw / 2),
+                                                           pad + int(ch / 2));
                 check(colorNear(center, afterFrame.cursorColor),
                       "像素：退格后光标块仍在原位");
             }
@@ -1046,11 +1071,12 @@ void runPixelTests(GlyphAtlas *atlas, const QString &cwd)
             if (!selGrab.isNull()) {
                 TerminalFrameData selFrame;
                 buildTerminalFrame(item->session()->renderState(), item->glyphAtlas(), &selFrame);
-                const QRect rowRegion(0, 0, int(7 * cw), int(ch));
+                const QRect rowRegion(pad, pad, int(7 * cw), int(ch));
                 const int fgPixels = countColorPixels(selGrab, rowRegion, selFrame.fgColor);
                 check(fgPixels > int(5 * cw * ch / 4),
                       "像素：选区高亮（选中行 fg 实底块）", QString::number(fgPixels));
-                const QColor untouched = selGrab.pixelColor(int(14 * cw + cw / 2), int(ch / 2));
+                const QColor untouched = selGrab.pixelColor(pad + int(14 * cw + cw / 2),
+                                                            pad + int(ch / 2));
                 check(colorNear(untouched, selFrame.bgColor), "像素：未选中格保持默认背景");
             }
         }
@@ -1063,15 +1089,17 @@ void runPixelTests(GlyphAtlas *atlas, const QString &cwd)
             const QImage preGrab = snap("preedit");
             if (!preGrab.isNull()) {
                 const int ink = countInkPixels(preGrab,
-                                               QRect(int(7 * cw), 0, int(3 * cw), int(ch)),
+                                               QRect(pad + int(7 * cw), pad, int(3 * cw), int(ch)),
                                                frame.bgColor);
                 check(ink > 30, "像素：preedit overlay 墨水（中a 区域）", QString::number(ink));
-                const QColor underline = preGrab.pixelColor(int(7 * cw + cw / 2), int(ch) - 1);
+                const QColor underline = preGrab.pixelColor(pad + int(7 * cw + cw / 2),
+                                                            pad + int(ch) - 1);
                 check(colorNear(underline, frame.fgColor), "像素：preedit 下划线（底缘 fg）",
                       QStringLiteral("读回 %1 vs fg %2")
                           .arg(underline.name(), frame.fgColor.name()));
                 // overlay 擦除底：'a' 之后无字形区应为背景（压住底下内容）
-                const QColor erased = preGrab.pixelColor(int(10 * cw + cw / 2), int(ch / 2));
+                const QColor erased = preGrab.pixelColor(pad + int(10 * cw + cw / 2),
+                                                         pad + int(ch / 2));
                 check(colorNear(erased, frame.bgColor), "像素：preedit 底擦除");
             }
             QInputMethodEvent clearPreedit({}, {});
@@ -1096,12 +1124,16 @@ void runPixelTests(GlyphAtlas *atlas, const QString &cwd)
             if (!barGrab.isNull()) {
                 const float cw = cellW(barFrame);
                 const float ch = cellH(barFrame);
-                const QColor barEdge = barGrab.pixelColor(int(3 * cw) + 1, int(ch / 2));
+                const int pad =
+                    int(item->padding() * harness.window->effectiveDevicePixelRatio());
+                const QColor barEdge = barGrab.pixelColor(pad + int(3 * cw) + 1,
+                                                          pad + int(ch / 2));
                 check(colorNear(barEdge, barFrame.cursorColor),
                       "像素：bar 竖条（左缘 = 光标色）",
                       QStringLiteral("读回 %1 vs 光标 %2")
                           .arg(barEdge.name(), barFrame.cursorColor.name()));
-                const QColor barCenter = barGrab.pixelColor(int(3 * cw + cw / 2), int(ch / 2));
+                const QColor barCenter = barGrab.pixelColor(pad + int(3 * cw + cw / 2),
+                                                            pad + int(ch / 2));
                 check(colorNear(barCenter, barFrame.bgColor), "像素：bar 不填满格（中部=背景）");
             }
         }
@@ -1124,11 +1156,15 @@ void runPixelTests(GlyphAtlas *atlas, const QString &cwd)
             if (!ulGrab.isNull()) {
                 const float cw = cellW(ulFrame);
                 const float ch = cellH(ulFrame);
-                const QColor ulBottom = ulGrab.pixelColor(int(1 * cw + cw / 2), int(ch) - 1);
+                const int pad =
+                    int(item->padding() * harness.window->effectiveDevicePixelRatio());
+                const QColor ulBottom = ulGrab.pixelColor(pad + int(1 * cw + cw / 2),
+                                                          pad + int(ch) - 1);
                 check(colorNear(ulBottom, ulFrame.cursorColor), "像素：underline 底缘",
                       QStringLiteral("读回 %1 vs 光标 %2")
                           .arg(ulBottom.name(), ulFrame.cursorColor.name()));
-                const QColor ulCenter = ulGrab.pixelColor(int(1 * cw + cw / 2), int(ch / 3));
+                const QColor ulCenter = ulGrab.pixelColor(pad + int(1 * cw + cw / 2),
+                                                          pad + int(ch / 3));
                 check(colorNear(ulCenter, ulFrame.bgColor), "像素：underline 不填满格");
             }
         }
@@ -1148,13 +1184,71 @@ void runPixelTests(GlyphAtlas *atlas, const QString &cwd)
                   "像素：CJK 帧构建");
             const float cw = cellW(cjkFrame);
             const float ch = cellH(cjkFrame);
+            const int pad =
+                int(item->padding() * harness.window->effectiveDevicePixelRatio());
             const QImage cjkGrab = snap("CJK");
             if (!cjkGrab.isNull()) {
-                const int ink = countInkPixels(cjkGrab, QRect(0, 0, int(4 * cw), int(ch)),
+                const int ink = countInkPixels(cjkGrab, QRect(pad, pad, int(4 * cw), int(ch)),
                                                cjkFrame.bgColor);
                 check(ink > 30, "像素：CJK 墨水存在（世界 双格区域）", QString::number(ink));
             }
         }
+    }
+
+    // ---- Stage E：padding 鼠标映射（#6：边缘格点选闭环，合成鼠标事件走
+    // TerminalItem 真实事件路径——cellAt 减 padding 折算）----
+    {
+        bool ok = true;
+        TerminalItem *item = spawnStageItem(harness, "printf 'HELLO'; cat", cwd, &ok);
+        if (!ok || !item)
+            return;
+        check(waitForRowText(item->session(), QStringLiteral("HELLO")),
+              "像素：鼠标映射夹具 HELLO 就绪");
+        const qreal dpr = harness.window->effectiveDevicePixelRatio();
+        const qreal padL = item->padding();          // 逻辑像素
+        const qreal cwL = item->cellWidth() / dpr;   // 格宽（逻辑）
+        const qreal chL = item->cellHeight() / dpr;  // 格高（逻辑）
+        auto mouseEvent = [&](QEvent::Type type, const QPointF &pos, Qt::MouseButtons buttons,
+                              quint64 timeMs) {
+            // button 语义：press/release 都携带左键（item 按 button 过滤），
+            // motion 无键（Qt 约定）；buttons 是全键状态。item 本地坐标即
+            // 全局坐标（合成事件不跨窗口）
+            QMouseEvent ev(type, pos, pos, type == QEvent::MouseMove
+                                               ? Qt::NoButton
+                                               : Qt::LeftButton,
+                           buttons, Qt::NoModifier);
+            ev.setTimestamp(timeMs);
+            QCoreApplication::sendEvent(item, &ev);
+        };
+        // 拖拽 (0,0)→(2,0)：位置按「格原点 = padding」取格子中心起拖、终点
+        // 深入格子 0.75（手势库半格精度：终点落格子中线不算入该格，与既有
+        // session 级拖拽测试同款）——选区必须精确等于 HEL（若漏减 padding，
+        // 采样点会整体右移约一格，选区变 ELL）
+        mouseEvent(QEvent::MouseButtonPress,
+                   QPointF(padL + 0.5 * cwL, padL + 0.5 * chL), Qt::LeftButton, 1000);
+        mouseEvent(QEvent::MouseMove,
+                   QPointF(padL + 2.75 * cwL, padL + 0.5 * chL), Qt::LeftButton, 1100);
+        check(item->session()->hasSelection()
+                  && item->session()->selectionText().trimmed() == QLatin1String("HEL"),
+              "像素：padding 鼠标映射拖拽 (0,0)→(2,0) = HEL",
+              item->session()->selectionText());
+        mouseEvent(QEvent::MouseButtonRelease,
+                   QPointF(padL + 2.75 * cwL, padL + 0.5 * chL), Qt::NoButton, 1200);
+        check(item->session()->hasSelection(), "像素：release 不清选区");
+        item->session()->clearSelection();
+
+        // padding 区点击（x < padding）：钳回格 (0,0)，拖到 (1,0) = HE
+        mouseEvent(QEvent::MouseButtonPress, QPointF(padL / 2, padL + 0.5 * chL),
+                   Qt::LeftButton, 3000);
+        mouseEvent(QEvent::MouseMove, QPointF(padL + 1.75 * cwL, padL + 0.5 * chL),
+                   Qt::LeftButton, 3100);
+        check(item->session()->hasSelection()
+                  && item->session()->selectionText().trimmed() == QLatin1String("HE"),
+              "像素：padding 区点击钳回格 0（拖拽 (0,0)→(1,0) = HE）",
+              item->session()->selectionText());
+        mouseEvent(QEvent::MouseButtonRelease,
+                   QPointF(padL + 1.75 * cwL, padL + 0.5 * chL), Qt::NoButton, 3200);
+        item->session()->clearSelection();
     }
 
     harness.destroy();

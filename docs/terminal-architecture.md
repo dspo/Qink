@@ -232,6 +232,7 @@ ResumeThread(pi.hThread)
 - **结构红线（本机实证）**：全屏背景 quad 与 cells 同批时，深度启用路径上合批优化会吞掉后续 quad——背景必须独立成节点；三个节点各持独立材质实例（一个 QSGMaterial 挂多节点是 UB）；atlas 纹理上传由材质侧 `commitTextureOperations` 主动触发，漏调则纹理恒黑。
 - shader 经 `qt_add_shaders()` 产 .qsb（Vulkan 风格 GLSL 440），跨后端一套。
 - `alphaBlending: false`（终端背景不透明）；DPR 感知：color buffer 默认跟随 item 尺寸 × devicePixelRatio。
+- **内缩 padding（#6）**：网格相对 item 边缘内缩 `TerminalItem.padding`（默认 7 逻辑像素；Theme 尚无 spacing 刻度，先落常量）——底色满幅延伸到边，格子/光标 quad/preedit/选区高亮按 `TerminalFrameOptions::paddingPx` 内缩；cols/rows 折算减两侧 padding，鼠标/选区手势/滚轮编码与 IME 候选框同偏移（item 侧把坐标平移进格原点系，session 层「原点即格子原点」的坐标语义不变）。
 
 ### 6.2 GlyphAtlas（自研最厚的一层）
 

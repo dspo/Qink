@@ -69,13 +69,19 @@ struct TerminalPreedit
     QString text;
 };
 
-// 建帧时的调用方附加状态（默认值即「无 preedit、闪烁相位可见」——既有
-// 调用点零改动）
+// 建帧时的调用方附加状态（默认值即「无 preedit、无内缩、闪烁相位可见」
+// ——既有直调点零改动）
 struct TerminalFrameOptions
 {
     TerminalPreedit preedit;
     bool cursorBlinkOn = true; // blinking 光标的当前相位；false = 半周期 off，
                                // 光标整体隐藏（TerminalItem 的 500ms 计时器）
+    // 网格相对 item 左上角的内缩 padding（设备像素，TerminalItem 按 DPR
+    // 折算）。帧内所有实例坐标（格子/光标 quad/preedit overlay/选区反色）
+    // 都以「格原点 = padding」产出；整幅背景 quad 不在此列——TerminalFrameNode
+    // 恒画满 item（底色满幅延伸到边）。默认 0 = 无内缩（session 级直调帧
+    // 与既有测试的坐标语义不变）
+    qreal paddingPx = 0;
 };
 
 // 从 render-state 快照构建一帧（含经 atlas 光栅化取得字形 UV——miss 时光栅化，
@@ -85,7 +91,9 @@ bool buildTerminalFrame(GhosttyRenderState state, GlyphAtlas *atlas,
                         TerminalFrameData *out,
                         const TerminalFrameOptions &options = {});
 
-// 光标样式 → 相对光标块原点的 quad 矩形列表（设备像素；宽字符头尾合并成块）。
+// 光标样式 → 相对光标块原点的 quad 矩形列表（设备像素、格原点坐标系
+// ——不含 padding 偏移，调用方按 TerminalFrameOptions::paddingPx 平移；
+// 宽字符头尾合并成块）。
 // BLOCK 走「整格背景反色」路径（复用格子实例，无独立 quad），返回空表；
 // BAR = 左缘竖条、UNDERLINE = 底缘横条、BLOCK_HOLLOW = 四边描边（4 条）。
 // 纯函数，headless 测试直接断言几何。

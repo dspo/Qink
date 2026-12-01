@@ -224,14 +224,16 @@ qsizetype preeditClusterLength(const QString &text, qsizetype i, bool *wide)
     return 1;
 }
 
-// 光标 quad 追加成 bg 实例（fg alpha 0——字形趟画空，背景趟实心）
+// 光标 quad 追加成 bg 实例（fg alpha 0——字形趟画空，背景趟实心）。
+// quads 是格原点坐标系，按 padX/padY（终端内缩 padding，设备像素）平移
 void appendSolidQuads(QVector<TerminalCellInstance> *instances,
-                      const QVector<QRectF> &quads, const QColor &color)
+                      const QVector<QRectF> &quads, const QColor &color,
+                      float padX = 0, float padY = 0)
 {
     for (const QRectF &quad : quads) {
         TerminalCellInstance inst;
-        inst.x = float(quad.x());
-        inst.y = float(quad.y());
+        inst.x = padX + float(quad.x());
+        inst.y = padY + float(quad.y());
         inst.w = float(quad.width());
         inst.h = float(quad.height());
         inst.bg[0] = float(color.redF());
@@ -289,6 +291,10 @@ bool buildTerminalFrame(GhosttyRenderState state, GlyphAtlas *atlas,
 
     const float cw = float(atlas->cellWidth());
     const float ch = float(atlas->cellHeight());
+    // 网格内缩 padding（设备像素）：格原点 = item 左上角 + padding（底色由
+    // TerminalFrameNode 的整幅背景 quad 满幅兜底，不随 cells 内缩）
+    const float padX = float(options.paddingPx);
+    const float padY = padX;
     const float atlasW = float(atlas->atlasSize().width());
     const float atlasH = float(atlas->atlasSize().height());
     const GlyphAtlas::Rect blank = atlas->blankRect();
@@ -322,8 +328,8 @@ bool buildTerminalFrame(GhosttyRenderState state, GlyphAtlas *atlas,
 
             int col = 0;
             while (col < out->cols && ghostty_render_state_row_cells_next(cells)) {
-                const float px = float(col) * cw;
-                const float py = float(row) * ch;
+                const float px = padX + float(col) * cw;
+                const float py = padY + float(row) * ch;
 
                 // 光标覆盖：仅 block 样式整格反色（宽字符头格连着尾格一起
                 // 盖）；bar/underline/hollow 走独立 quad，格子保持本色
@@ -446,7 +452,7 @@ bool buildTerminalFrame(GhosttyRenderState state, GlyphAtlas *atlas,
     if (drawCursor) {
         appendSolidQuads(&out->instances,
                          terminalCursorQuads(out->cursor, out->cellPx),
-                         out->cursorColor);
+                         out->cursorColor, padX, padY);
     }
 
     // IME preedit overlay（§6.4）：组合中文本从光标 cell 起横排铺开，不进
@@ -473,8 +479,8 @@ bool buildTerminalFrame(GhosttyRenderState state, GlyphAtlas *atlas,
                 if (py >= out->rows)
                     break;
             }
-            const float qx = float(px) * cw;
-            const float qy = float(py) * ch;
+            const float qx = padX + float(px) * cw;
+            const float qy = padY + float(py) * ch;
             const float qCellsW = float(cells) * cw;
 
             // 底：整块擦成默认背景（preedit 是 overlay，压住底下格子）。
