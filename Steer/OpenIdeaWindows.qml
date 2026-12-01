@@ -53,6 +53,7 @@ QtObject {
             return
         }
         root.windows[label] = win
+        OpenIdeaLink.openWindowCount = Object.keys(root.windows).length
         // show/activate 由窗口自身 Component.onCompleted 做（root 有类型；
         // createObject 返回 QObject，工厂侧碰 Window 成员会报 missing-property）
     }
@@ -66,6 +67,7 @@ QtObject {
 
     // app_quit / 关主窗同源优雅退出：prepareQuit（在跑时询问）→ finishQuit
     function quitApp(): void {
+        OpenIdeaLink.quitting = true
         ShellStore.prepareQuit(function() { root.finishQuit() })
     }
 
@@ -86,6 +88,7 @@ QtObject {
 
     function forget(label: string): void {
         delete root.windows[label]
+        OpenIdeaLink.openWindowCount = Object.keys(root.windows).length
     }
 
     // 应用退出：强制关所有 OpenIDEA 窗口（跳过页面守卫，后端由

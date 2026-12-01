@@ -194,6 +194,11 @@ void OpenIdeaLink::startBackend(const QString &program)
     connect(m_proc, &QProcess::readyReadStandardError, this, [this] {
         const QStringList lines =
             QString::fromUtf8(m_proc->readAllStandardError()).split(u'\n', Qt::SkipEmptyParts);
+        // 诊断门控：OPENIDEA_LOG 在设时把 sidecar 日志转宿主 stdout（wire trace 可见）
+        if (qEnvironmentVariableIsSet("OPENIDEA_LOG")) {
+            for (const QString &line : lines)
+                qInfo().noquote() << "[openidea-server]" << line;
+        }
         m_stderrTail.append(lines);
         while (m_stderrTail.size() > kStderrTailLines)
             m_stderrTail.removeFirst();
@@ -454,6 +459,27 @@ void OpenIdeaLink::setBackendOverride(const QString &program, const QStringList 
 {
     m_overrideProgram = program;
     m_overrideArgs = args;
+}
+
+QString OpenIdeaLink::serverHome() const
+{
+    return QDir(stateRoot()).filePath(QLatin1String("openidea"));
+}
+
+void OpenIdeaLink::setOpenWindowCount(int n)
+{
+    if (m_openWindowCount == n)
+        return;
+    m_openWindowCount = n;
+    emit openWindowCountChanged();
+}
+
+void OpenIdeaLink::setQuitting(bool q)
+{
+    if (m_quitting == q)
+        return;
+    m_quitting = q;
+    emit quittingChanged();
 }
 
 void OpenIdeaLink::retryBackend()

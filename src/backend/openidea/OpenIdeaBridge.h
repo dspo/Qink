@@ -98,6 +98,8 @@ public:
     Q_INVOKABLE void windowDestroy();
     // window_open_project(inNew) / window_new：请工厂另开一扇窗（空路径 = 欢迎页）
     Q_INVOKABLE void openProjectWindow(const QString &path);
+    // window_close_context 的 host 真值（CloseContext 形状见上游 bindings）
+    Q_INVOKABLE QVariantMap closeContext();
     // 原生菜单栏条目 → 页面动作注册表（executeAction）
     Q_INVOKABLE void runAction(const QString &id);
     // app_quit：转 quitRequested，QML 走与关主窗同源的 prepareQuit 优雅路径

@@ -301,6 +301,17 @@ void OpenIdeaBridge::quitApp()
     emit quitRequested();
 }
 
+QVariantMap OpenIdeaBridge::closeContext()
+{
+    OpenIdeaLink *link = ensureLink();
+    return QVariantMap{
+        {QStringLiteral("quitting"), link ? link->quitting() : false},
+        {QStringLiteral("windows"), link ? link->openWindowCount() : 1},
+        {QStringLiteral("hasDocumentWindows"), false},
+        {QStringLiteral("batch"), false},
+    };
+}
+
 void OpenIdeaBridge::runAction(const QString &id)
 {
     emit actionRequested(id);

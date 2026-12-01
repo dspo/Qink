@@ -78,6 +78,12 @@ public:
     Q_INVOKABLE void setLaunch(const QString &label, const QVariantMap &launch);
     Q_INVOKABLE QVariantMap takeLaunch(const QString &label);
 
+    // 窗口计数与 quit 态（工厂维护）：window_close_context 的 host 真值
+    Q_PROPERTY(int openWindowCount READ openWindowCount WRITE setOpenWindowCount NOTIFY openWindowCountChanged)
+    Q_PROPERTY(bool quitting READ quitting WRITE setQuitting NOTIFY quittingChanged)
+    // sidecar 状态目录（首启对齐标记按它键控：localStorage 在 WebEngine profile，
+    // 不随 STEER_STATE_ROOT 重置，标记必须跟 settings 同生命周期）
+    Q_PROPERTY(QString serverHome READ serverHome CONSTANT)
     // 诊断/测试：主动结束后端（关 stdin 优雅退出，超时杀进程组）
     Q_INVOKABLE void stopBackend();
     // 窗口错误态重试：清握手失败标记，下一条 send 重新拉起
@@ -104,11 +110,18 @@ public:
     QString systemLocale() const;
     QString autoOpenPath() const { return qEnvironmentVariable("STEER_OPENIDEA_AUTO_OPEN"); }
     bool probeDialog() const { return qEnvironmentVariableIntValue("STEER_OPENIDEA_PROBE_DIALOG") == 1; }
+    int openWindowCount() const { return m_openWindowCount; }
+    void setOpenWindowCount(int n);
+    bool quitting() const { return m_quitting; }
+    QString serverHome() const;
+    void setQuitting(bool q);
     QString probeJs() const { return qEnvironmentVariable("STEER_OPENIDEA_PROBE_JS"); }
 
 signals:
     void runningChanged();
     void serverAvailableChanged();
+    void openWindowCountChanged();
+    void quittingChanged();
     void stderrTailChanged();
     void serverVersionChanged();
     // 后端进程退出或异常（exitCode 约定同 PiSessionLink：0 正常；大于 0 是
@@ -136,6 +149,8 @@ private:
     QHash<QString, QPointer<OpenIdeaBridge>> m_bridges;
     QHash<QString, int> m_slots;            // label → 窗口 slot（id 基址用）
     int m_nextSlot = 0;
+    int m_openWindowCount = 0;
+    bool m_quitting = false;
     QHash<qint64, QString> m_pending;       // 客户端请求 id → 窗口 label
     QHash<qint64, QString> m_channels;      // 流式通道 id → 窗口 label
     QString m_overrideProgram;              // headless seam

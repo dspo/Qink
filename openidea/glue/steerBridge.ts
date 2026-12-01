@@ -107,6 +107,8 @@ interface SteerBridgeObject {
   windowDestroy(): void;
   openProjectWindow(path: string): void;
   quitApp(): void;
+  closeContext(): Record<string, unknown>;
+  serverHome?: unknown;
   messageReceived: QtSignal;
   backendExited: QtSignal;
   closeRequested: QtSignal;
@@ -349,6 +351,17 @@ function handleDesktopCommand(cmd: string, args: Record<string, unknown>): unkno
       return { status: "ok", data: null };
     case "window_ready_to_close":
       return true;
+    // close 流命令（用户日志实锤的关窗阻塞点）：host 真值/安全 no-op
+    case "window_close_context":
+      return b.closeContext();
+    case "window_group_cancel_close":
+    case "app_cancel_quit":
+      return null;
+    case "show_system_notification":
+    case "window_group_restore":
+    case "window_group_close":
+    case "window_group_close_tabs":
+      return { status: "ok", data: null };
     case "window_set_titlebar_height":
       // 原生标题栏形态无需宿主定位：no-op 收掉服务端缺口
       return { status: "ok", data: null };
@@ -738,15 +751,19 @@ export async function initSteerRuntime(): Promise<boolean> {
   // 标记，之后手动选择不再干预）。SettingsChanged 事件驱动 i18n live 切换。
   void (async () => {
     try {
-      if (localStorage.getItem("steer.localeAligned")) return;
+      const alignKey = "steer.aligned:" + String(bridge.serverHome ?? "");
+      if (localStorage.getItem(alignKey)) return;
       const sys = (navigator.language || "en").toLowerCase().split(/[-_]/)[0];
       if (sys === "en") return;
       const r = (await invoke("settings_get_global", {})) as { appearance?: { locale?: string } } | null;
       if ((r?.appearance?.locale ?? "en") !== "en") return;
       await invoke("settings_set", { scope: "global", key: "appearance.locale", value: JSON.stringify("system") });
+      // 上游关最后一扇项目窗回 Welcome（returnsToWelcome）；本集成里关窗即关窗，
+      // 首启对齐 closeWithoutWelcome=true（与 locale 同批，手动改回不再干预）
+      await invoke("settings_set", { scope: "global", key: "general.closeWithoutWelcome", value: JSON.stringify("true") });
       // locale 只在 workbenchBoot 与设置 UI 变更时应用：运行时写完主动生效
       await setLocale("system");
-      localStorage.setItem("steer.localeAligned", "1");
+      localStorage.setItem(alignKey, "1");
     } catch (e) {
       console.warn("[steer-bridge] locale 对齐失败", e);
     }
