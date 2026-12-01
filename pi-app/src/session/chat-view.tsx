@@ -22,7 +22,7 @@
 import { useSignal, useSignalEffect } from "@preact/signals-react";
 import { useEffect, useRef } from "react";
 import { If, Text, View } from "../ui/nsh";
-import { Glyph } from "../ui/glyphs";
+import { Glyph, shadowRaised } from "../ui/glyphs";
 import { SHEET_FONT } from "../ui/fonts";
 import { K, t } from "../ui/i18n";
 import { token } from "../ui/tokens";
@@ -42,6 +42,10 @@ import { SessionBanner } from "./session-banner";
 import { HistoryLoading } from "./history-loading";
 import { imageFilesFromDrop } from "./attachments";
 import { useReactive } from "../ui/reactive";
+
+/** 回底滚动意图的寿命上限（ms）：正常由落底那一帧的 onScroll 提前清掉；
+ * 只是兜底，不能让意图粘住、吞掉用户真实的上滚 */
+const BOTTOM_SCROLL_INTENT_MS = 600;
 
 /**
  * 转录活得比它久的状态的一行安静话：中断的一轮或失败的请求。没有横幅、没有
@@ -112,6 +116,30 @@ export function Conversation(props: { id: string }) {
   let list: ListRef | null = null;
   // 视口是否贴底：贴着，新内容就跟着走。上滑——滚轮或拖拽——立即解除；回到底部恢复跟随
   const following = useSignal(true);
+  // 程序化回底的滚动意图：smooth 滚动途中会连发几帧「还没到底」的 onScroll，
+  // 不能把它们当成用户上滚（否则跟随刚置位又被自己打回 false）。落底事件
+  // 或短寿命兜底清掉意图，用户真实的上滚仍照常解除跟随。
+  const scrollIntent = useRef(false);
+  const intentTimer = useRef<number | null>(null);
+  const clearScrollIntent = () => {
+    scrollIntent.current = false;
+    if (intentTimer.current !== null) {
+      window.clearTimeout(intentTimer.current);
+      intentTimer.current = null;
+    }
+  };
+  /** 发起一次回底滚动（follow 时空闲发送/点浮标都走这里） */
+  const backToBottom = (follow: boolean) => {
+    if (follow) following.value = true;
+    scrollIntent.current = true;
+    if (intentTimer.current !== null) window.clearTimeout(intentTimer.current);
+    intentTimer.current = window.setTimeout(() => {
+      intentTimer.current = null;
+      scrollIntent.current = false;
+    }, BOTTOM_SCROLL_INTENT_MS);
+    queueMicrotask(() => list?.scrollToEnd({ animated: true }));
+  };
+  useEffect(() => clearScrollIntent, []);
   // 导航 rail：滚动事件喂它的 scroll-spy；启用位回来时内容左内边距让出 12px
   const railScroll = useSignal<ListScrollEvent | null>(null);
   const railOn = useSignal(false);
@@ -236,7 +264,13 @@ export function Conversation(props: { id: string }) {
           onScroll={(event) => {
             // 任何滚动——滚轮、触控板或拖拽——都更新跟随位。旧的 dragging 门
             // 无视滚轮，流式一轮会把视图硬拉到底，用户想往上看都看不成了。
-            following.value = isFollowingBottom(event.offset.y, event.size.height, event.contentSize.height);
+            if (isFollowingBottom(event.offset.y, event.size.height, event.contentSize.height)) {
+              following.value = true;
+              // 程序化回底走完：意图到此结束（跟随位由这一帧的真实落底恢复）
+              clearScrollIntent();
+            } else if (!scrollIntent.current) {
+              following.value = false;
+            }
             railScroll.value = event;
           }}
         >
@@ -247,6 +281,22 @@ export function Conversation(props: { id: string }) {
             />
           )}
         </List>
+        {/* 回到底部浮标（issue #7）：只在有内容且脱离贴底时出现。点它只发起
+            滚底，跟随位由落底那一帧的 onScroll 自然恢复；浮在转录容器内，
+            不压 composer（composer 是转录容器的兄弟，不在覆盖范围内） */}
+        <If when={!following.value && entries().length > 0}>
+          <View
+            role="button"
+            testID="session-back-to-bottom"
+            accessibilityLabel={t(K.session.backToBottom)}
+            tooltip={t(K.session.backToBottom)}
+            class="absolute items-center justify-center rounded-full border border-line bg-popover hover:bg-hover active:opacity-70"
+            style={{ bottom: 14, left: "50%", marginLeft: -14, width: 28, height: 28, zIndex: 20, boxShadow: shadowRaised() }}
+            onPress={() => backToBottom(false)}
+          >
+            <Glyph name="caret-down" size={11} tint={token("faint")} />
+          </View>
+        </If>
       </View>
       {/* composer 自己画发丝线，正好是它自己的宽度 */}
       <View testID="composer" class="bg-background" style={{ paddingHorizontal: 24, paddingTop: 8, paddingBottom: 10, gap: 8 }}>
@@ -258,7 +308,7 @@ export function Conversation(props: { id: string }) {
         <SubagentBanner sessionId={props.id} />
         <AskCard sessionId={props.id} />
         <QueueDock sessionId={props.id} onEdit={(text, images) => composerRef.current?.appendDraft(text, images)} />
-        <ChatComposer ref={composerRef} sessionId={props.id} autofocus />
+        <ChatComposer ref={composerRef} sessionId={props.id} autofocus onSubmitted={() => backToBottom(true)} />
       </View>
       {/* pane 级 drop 反馈：整个对话面都是投放目标，悬停时一条安静的虚线提示 */}
       <If when={dropActive.value}>

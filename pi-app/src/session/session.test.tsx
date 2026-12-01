@@ -5,6 +5,7 @@
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
+import { EditorView } from "@codemirror/view";
 import { FakeSessionBridge } from "../bridge/fake";
 import { ChatView } from "./chat-view";
 import { bindBridge, resetStore, retrySession, send, viewFor } from "../store/sessions";
@@ -26,6 +27,26 @@ function respond(bridge: FakeSessionBridge, commandType: string, data: unknown):
 
 function event(bridge: FakeSessionBridge, payload: Record<string, unknown>): void {
   bridge.pushLine(JSON.stringify(payload));
+}
+
+/** ChatView 里 composer 的 CM6 视图（草稿真源，与 composer.test 同款取用） */
+function composerView(page: ReturnType<typeof render>): EditorView {
+  const host = page.queryByTestId("session-editor-host");
+  const view = host ? EditorView.findFromDOM(host.firstElementChild as HTMLElement) : null;
+  if (!view) throw new Error("找不到 CM6 EditorView");
+  return view;
+}
+
+/** 整篇替换 composer 草稿 */
+function typeDraft(page: ReturnType<typeof render>, text: string): void {
+  const view = composerView(page);
+  act(() =>
+    view.dispatch({
+      changes: { from: 0, to: view.state.doc.length, insert: text },
+      selection: { anchor: text.length },
+      userEvent: "input.type",
+    }),
+  );
 }
 
 let entrySeq = 0;
@@ -145,6 +166,86 @@ describe("转录行", () => {
     // 草稿行与 settle 行同用 assistant-markdown 这个 testID（nsh 同款），取全部
     const bodies = page.queryAllByTestId("assistant-markdown");
     expect(bodies.some((body) => body.textContent?.includes("正在出词"))).toBe(true);
+  });
+});
+
+describe("用户消息的 Markdown（issue #3）", () => {
+  test("多行纯文本保留单换行（breaks: true）", async () => {
+    const { page } = await mountLoaded("第一行\n第二行", "答复", false);
+    const banner = page.getByTestId("user-message");
+    // 两行都在，且单换行落成 <br>（不是被 CommonMark 的软换行折成空格）
+    expect(banner.textContent).toContain("第一行");
+    expect(banner.textContent).toContain("第二行");
+    expect(banner.querySelector("br")).not.toBeNull();
+  });
+
+  test("代码围栏按代码块渲染", async () => {
+    const { page } = await mountLoaded("看这段：\n\n```js\nconst n = 1;\n```", "答复", false);
+    const code = page.getByTestId("user-message").querySelector("pre code");
+    expect(code).not.toBeNull();
+    expect(code!.textContent).toContain("const n = 1;");
+  });
+
+  test("原始 HTML 只显示文本（html:false + 消毒管线不被绕过）", async () => {
+    const { page } = await mountLoaded("<b>粗</b> 不是标签", "答复", false);
+    const banner = page.getByTestId("user-message");
+    expect(banner.querySelector("b")).toBeNull();
+    expect(banner.textContent).toContain("<b>粗</b>");
+  });
+});
+
+describe("回到底部（issue #7）", () => {
+  /** happy-dom 没有布局：contentSize 恒 0 会把任何滚动都判成贴底，这里注入视口与内容高 */
+  function withLayout(scroller: HTMLElement): void {
+    Object.defineProperty(scroller, "clientHeight", { value: 400, configurable: true });
+    Object.defineProperty(scroller, "scrollHeight", { value: 1200, configurable: true });
+  }
+
+  async function scrollTo(scroller: HTMLElement, top: number): Promise<void> {
+    await act(async () => {
+      scroller.scrollTop = top;
+      fireEvent.scroll(scroller);
+      await tick();
+    });
+  }
+
+  test("上滚解除跟随、浮标出现；空闲发送恢复跟随（回底途中的中间态不被打回）", async () => {
+    const { bridge, page } = await mountLoaded("问题", "答复", false);
+    const scroller = page.queryByTestId("session-transcript")!;
+    withLayout(scroller);
+    expect(page.queryByTestId("session-back-to-bottom")).toBeNull();
+    // 上滚：视口 400、内容 1200、顶 0 → 脱离贴底，浮标出现
+    await scrollTo(scroller, 0);
+    expect(page.queryByTestId("session-back-to-bottom")).not.toBeNull();
+
+    // 空闲直发（send，不是排队/引导）：跟随恢复，浮标退场
+    typeDraft(page, "继续");
+    await act(async () => {
+      fireEvent.click(page.queryByTestId("session-send")!);
+      await tick();
+    });
+    const prompts = bridge.sent.map((line) => JSON.parse(line)).filter((line) => line.type === "prompt");
+    expect(prompts.length).toBe(1);
+    expect(page.queryByTestId("session-back-to-bottom")).toBeNull();
+    // 程序化滚底的中间态（还没到底）不能把刚恢复的跟随又打回 false
+    await scrollTo(scroller, 300);
+    expect(page.queryByTestId("session-back-to-bottom")).toBeNull();
+  });
+
+  test("点浮标发起滚底；落底那一帧的 onScroll 恢复跟随", async () => {
+    const { page } = await mountLoaded("问题", "答复", false);
+    const scroller = page.queryByTestId("session-transcript")!;
+    withLayout(scroller);
+    await scrollTo(scroller, 0);
+    const button = page.queryByTestId("session-back-to-bottom")!;
+    await act(async () => {
+      fireEvent.click(button);
+      await tick();
+    });
+    // 只发起滚动，跟随位等真实落底那一帧的 onScroll
+    expect(page.queryByTestId("session-back-to-bottom")).not.toBeNull();
+    await scrollTo(scroller, 800); // 800 + 400 >= 1200 - 40
+    expect(page.queryByTestId("session-back-to-bottom")).toBeNull();
   });
 });
 
@@ -318,6 +419,38 @@ describe("会话横幅与加载面", () => {
     expect(page.getByTestId("session-banner-detail").textContent).toContain("alpha");
   });
 
+  test("横幅扩展明细归一：匿名 inline 占位不出现，内置/命名 inline/文件路径可读（issue #12）", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    bindBridge(bridge);
+    act(() => {
+      bridge.emitBootProgress({
+        phase: "resources",
+        contextFiles: [],
+        skills: [],
+        skillWarnings: [],
+        extensions: ["builtin:codemode", "<inline:3>", "<inline:zu:visualize>", "/tmp/workdir/exts/echo.ts"],
+        extensionErrors: [],
+        trusted: true,
+        elapsedMs: 5,
+      });
+    });
+    respond(bridge, "get_state", STATE_DATA);
+    respond(bridge, "get_entries", { entries: [], leafId: null });
+    await tick();
+    const page = render(<ChatView id={SESSION} />);
+    await act(async () => {
+      await tick();
+    });
+    const detail = page.getByTestId("session-banner-detail");
+    expect(detail.textContent).toContain("codemode");
+    expect(detail.textContent).toContain("visualize");
+    expect(detail.textContent).toContain("echo.ts");
+    expect(detail.textContent).not.toContain("<inline:3>");
+    expect(detail.textContent).not.toContain("builtin:codemode");
+    // 计数与名单同口径：3 个可读扩展（匿名占位不计）
+    expect(page.getByTestId("session-banner").textContent).toContain("3 个扩展");
+  });
+
   test("加载面是像素猫鼬的 HistoryLoading", async () => {
     const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
     bindBridge(bridge);
@@ -351,7 +484,7 @@ describe("会话横幅与加载面", () => {
         skillWarnings: [
           { path: "/tmp/workdir/.agents/skills/bad/SKILL.md", message: "name contains invalid characters" },
         ],
-        extensions: ["echo.ts"],
+        extensions: ["builtin:codemode", "<inline:3>", "<inline:zu:visualize>", "/tmp/workdir/exts/echo.ts"],
         extensionErrors: [],
         trusted: true,
         elapsedMs: 800,
@@ -360,6 +493,11 @@ describe("会话横幅与加载面", () => {
     const text = page.getByTestId("boot-checklist").textContent;
     expect(text).toContain("alpha · beta");
     expect(text).toContain("echo.ts");
+    // 扩展名单归一（issue #12）：内置与命名 inline 可读，匿名占位不出现
+    expect(text).toContain("codemode");
+    expect(text).toContain("visualize");
+    expect(text).not.toContain("<inline:3>");
+    expect(text).not.toContain("builtin:codemode");
     expect(text).toContain("AGENTS.md");
     expect(text).toContain("警告 1");
     // 快照落定后加载屏整页卸载（含清单）——转录取代之

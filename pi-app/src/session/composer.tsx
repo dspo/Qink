@@ -589,6 +589,8 @@ export function ChatComposer(props: {
   prepareImage?: (file: Blob) => Promise<PreparedResult>;
   /** 渲染计数探针（渲染隔离回归用）：composer 函数体每被 React 调起一次计一次 */
   renderProbe?: () => void;
+  /** 空闲直发成功（走 send，不是排队/引导）时上报：ChatView 据此滚底并恢复跟随 */
+  onSubmitted?: () => void;
   /** 对话 pane 的 drop 面经这里把文件交进来（附件状态仍住 composer） */
   ref?: Ref<ChatComposerHandle>;
 }) {
@@ -861,7 +863,12 @@ export function ChatComposer(props: {
   const runDraft = () => {
     const text = slashDraft();
     if (!text) return false;
-    void runSlash(props.sessionId, text);
+    // 斜杠草稿原样进 prompt 也是一次空闲直发（slash.runSlash 走 send）：与
+    // 普通发送同样回到跟随最新；本地命令、运行中的草稿都不动视图
+    const idle = !streaming();
+    void runSlash(props.sessionId, text).then((outcome) => {
+      if (outcome.kind === "prompt" && idle) props.onSubmitted?.();
+    });
     draft.value = "";
     editorRef.current?.setText("");
     return true;
@@ -916,7 +923,12 @@ export function ChatComposer(props: {
       if (modifiers?.mod && modifiers.shift) interruptMessage(text, images);
       else if (modifiers?.mod) steerMessage(text, images);
       else queueMessage(text, images);
-    } else send(text, images);
+    } else {
+      send(text, images);
+      // 空闲直发：回到「跟随最新」——queue/steer 是在用户阅读位置排队，
+      // 不按用户要求强行跳底
+      props.onSubmitted?.();
+    }
   };
   // intake 的 finally 与 CM6 键道都在异步路径上调它：现写 ref，拿到的总是
   // 本次渲染的 submit

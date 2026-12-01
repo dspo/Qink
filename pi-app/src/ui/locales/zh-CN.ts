@@ -144,6 +144,7 @@ export const zhCN: Record<string, string> = {
   "app.session.navNoAssistant": "还没有助手回复",
   "app.session.navRunning": "助手还在写",
   "app.session.navImages": "%{count} 张图片",
+  "app.session.backToBottom": "回到底部",
   "app.banner.skills": "%{count} 个技能",
   "app.banner.extensions": "%{count} 个扩展",
   "app.banner.warnings": "%{count} 条警告",

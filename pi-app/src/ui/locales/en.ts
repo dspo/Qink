@@ -139,6 +139,7 @@ export const en: Record<string, string> = {
   "app.session.navNoAssistant": "No assistant text yet",
   "app.session.navRunning": "Assistant is still working",
   "app.session.navImages": "%{count} images",
+  "app.session.backToBottom": "Back to bottom",
   "app.banner.skills": "%{count} skills",
   "app.banner.extensions": "%{count} extensions",
   "app.banner.warnings": "%{count} warnings",

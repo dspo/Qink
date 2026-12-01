@@ -202,6 +202,8 @@ export const K = {
     navNoAssistant: "app.session.navNoAssistant",
     navRunning: "app.session.navRunning",
     navImages: "app.session.navImages",
+    /** 回到底部浮标（本仓库补的键）：上滚后恢复贴底跟随 */
+    backToBottom: "app.session.backToBottom",
   },
   banner: {
     context: "app.banner.context",

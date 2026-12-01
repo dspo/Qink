@@ -197,7 +197,7 @@ describe("气泡避让与 rail 自滚", () => {
 });
 
 describe("rail 装配与交互", () => {
-  test("少于两条提问不画 rail；三条画且刻度数/aria 就位", async () => {
+  test("单条提问也画 rail（issue #10）；没有提问不画；三条的刻度数/aria 就位", async () => {
     const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
     bindBridge(bridge);
     respond(bridge, "get_state", STATE_DATA);
@@ -210,7 +210,28 @@ describe("rail 装配与交互", () => {
     await act(async () => {
       await tick();
     });
-    expect(single.queryByTestId("message-rail")).toBeNull();
+    // 一条提问也画：刻度标出这一问在转录里的位置（版式代价：内容左移 12px）
+    const singleRail = single.queryByTestId("message-rail");
+    expect(singleRail).not.toBeNull();
+    expect(singleRail!.getAttribute("data-setsize")).toBe("1");
+    expect(single.queryAllByTestId(/^message-rail-tick-/).length).toBe(1);
+    const singleContent = single.queryByTestId("session-transcript")!.firstElementChild as HTMLElement;
+    expect(singleContent.style.paddingLeft).toBe("36px");
+    cleanup();
+
+    // 没有提问就没有刻度（零刻度没有可指的东西）；换一个会话 id，避免上一条
+    // 快照的行被 mergeSnapshot 的实时层语义带回来
+    const emptyId = "rail-empty";
+    const emptyBridge = new FakeSessionBridge(emptyId, "/tmp/workdir");
+    bindBridge(emptyBridge);
+    respond(emptyBridge, "get_state", STATE_DATA);
+    respond(emptyBridge, "get_entries", { entries: [], leafId: null });
+    await tick();
+    const empty = render(<ChatView id={emptyId} />);
+    await act(async () => {
+      await tick();
+    });
+    expect(empty.queryByTestId("message-rail")).toBeNull();
     cleanup();
 
     const { page } = await mountThreePairs();

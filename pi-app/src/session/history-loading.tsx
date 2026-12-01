@@ -15,6 +15,7 @@ import { K, t } from "../ui/i18n";
 import { token, type TokenName } from "../ui/tokens";
 import { bootPhases, viewFor } from "../store/sessions";
 import { useReactive } from "../ui/reactive";
+import { extensionLabels } from "./extension-names";
 
 const GRID_W = 12;
 const GRID_H = 14;
@@ -244,7 +245,9 @@ function BootChecklist() {
   const starting = phases.some((phase) => phase.phase === "starting");
   const skillsDone = !!resources;
   const skills = resources?.skills ?? [];
-  const extensions = resources?.extensions ?? [];
+  // 扩展名单取可读名（issue #12）：匿名 inline 占位不进清单，内置/命名 inline/
+  // 文件路径归一成语义名；计数与名单同口径——看到的数字就是看到的名字数
+  const extensions = extensionLabels(resources?.extensions ?? []);
   const modelProviders = models?.providers ?? [];
   return (
     <View testID="boot-checklist" style={{ width: 440, gap: 7 }}>

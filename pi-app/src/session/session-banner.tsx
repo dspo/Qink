@@ -18,6 +18,7 @@ import { K, t } from "../ui/i18n";
 import { bootPhases, viewFor } from "../store/sessions";
 import type { ResourcesBootState } from "../bridge/types";
 import { useReactive } from "../ui/reactive";
+import { extensionLabels } from "./extension-names";
 
 /** 每个 session id 一个开合位（List 的 header 也会被窗口化，状态不放在行里） */
 const open = signal<Record<string, boolean>>({});
@@ -59,6 +60,9 @@ export function SessionBanner(props: { sessionId: string; banner?: () => undefin
   const model = () => live()?.model;
   const thinking = () => live()?.thinkingLevel;
   const boot = () => bootResources();
+  // 扩展明细只画可读名（issue #12）：匿名 inline 占位过滤掉，内置/命名 inline/
+  // 文件路径归一成语义名。计数、展开门与名单同口径——看到几个名字就计几个扩展
+  const extensions = () => extensionLabels(boot()?.extensions ?? []);
   const summary = () => {
     const parts: string[] = [];
     if (model()) parts.push(model()!.id || model()!.name || "");
@@ -72,7 +76,7 @@ export function SessionBanner(props: { sessionId: string; banner?: () => undefin
     return (
       bootNow.contextFiles.length > 0 ||
       bootNow.skills.length > 0 ||
-      bootNow.extensions.length > 0 ||
+      extensions().length > 0 ||
       bootNow.skillWarnings.length > 0 ||
       !bootNow.trusted
     );
@@ -87,7 +91,7 @@ export function SessionBanner(props: { sessionId: string; banner?: () => undefin
     if (!bootNow) return "";
     const parts = [
       t(K.banner.skills, { count: bootNow.skills.length }),
-      t(K.banner.extensions, { count: bootNow.extensions.length }),
+      t(K.banner.extensions, { count: extensions().length }),
     ];
     if (bootNow.skillWarnings.length > 0) parts.push(t(K.banner.warnings, { count: bootNow.skillWarnings.length }));
     return parts.join(" · ");
@@ -150,8 +154,8 @@ export function SessionBanner(props: { sessionId: string; banner?: () => undefin
                     .join("\n")}
                 />
               </If>
-              <If when={bootNow.extensions.length > 0}>
-                <BannerSection label={t(K.banner.extensions, { count: bootNow.extensions.length })} body={bootNow.extensions.join(" · ")} />
+              <If when={extensions().length > 0}>
+                <BannerSection label={t(K.banner.extensions, { count: extensions().length })} body={extensions().join(" · ")} />
               </If>
               <If when={!bootNow.trusted}>
                 <Text class="text-[13px] leading-[18px] text-destructive" style={{ fontFamily: SHEET_FONT }}>

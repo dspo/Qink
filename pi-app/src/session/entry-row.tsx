@@ -14,7 +14,7 @@ import { Glyph, reduceMotion } from "../ui/glyphs";
 import { SHEET_FONT, SHEET_MONO } from "../ui/fonts";
 import { K, t } from "../ui/i18n";
 import { token } from "../ui/tokens";
-import { Markdown } from "../markdown";
+import { Markdown, type MarkdownStyles } from "../markdown";
 import { entryText, type Entry } from "../store/transcript";
 import { imageDataUri } from "./attachments";
 import { ImageLightbox } from "./image-lightbox";
@@ -76,8 +76,25 @@ export function EntryRow(props: { entry: () => Entry; streaming: () => boolean }
 // --- user -------------------------------------------------------------------
 
 /**
+ * 正文的 Markdown 排版（用户消息与助手回复同一套，issue #3）：Pi TUI 的终端
+ * 字号 13/18、300 字重，标题比文档排法更紧。用户消息也走 Markdown 管线后，
+ * 两边的观感必须一致；装饰按值比较，常量共享不会让块缓存作废。
+ */
+const BODY_STYLES: MarkdownStyles = {
+  root: { gap: 10, fontSize: 13, lineHeight: "18px", fontFamily: SHEET_FONT, fontWeight: 300, color: token("foreground") },
+  heading1: { fontSize: 17, lineHeight: "22px" },
+  heading2: { fontSize: 15, lineHeight: "20px" },
+  heading3: { fontSize: 13, lineHeight: "18px" },
+  code: { color: token("code"), fontFamily: SHEET_MONO },
+  codeBlockCode: { color: token("code"), fontFamily: SHEET_MONO },
+  link: { color: token("brand") },
+};
+
+/**
  * 用户自己的话：整宽横幅 + vivid 左竖条——对 Pi TUI 的 `❯` 前缀有意做的
- * GUI 偏离（§4.3）。随消息发出的图片在文字上方按原比例缩略排开；点一张
+ * GUI 偏离（§4.3）。文字与助手回复走同一条 Markdown 管线（原始 HTML 关闭、
+ * DOMPurify 消毒不绕过），breaks 保留用户自己敲的单换行；复制按钮仍复制
+ * 原始文本（issue #3）。随消息发出的图片在文字上方按原比例缩略排开；点一张
  * 打开看图面（image-lightbox.tsx：缩放、平移、多图切换）。图片只吃内存里
  * 的 base64 data URI（不出网），也不进 Markdown/DOMPurify 管线——它本来
  * 就是受信的本地字节。
@@ -114,12 +131,14 @@ function UserBanner(props: { entry: () => Entry & { kind: "user" } }) {
         </View>
       </If>
       <If when={!!entry().text}>
-        <Text
-          class="text-[13px] leading-[18px] text-foreground"
-          style={{ fontFamily: SHEET_FONT, fontWeight: 300, userSelect: "text" }}
-        >
-          {entry().text}
-        </Text>
+        <Markdown
+          markdown={entry().text}
+          // 用户的话保留自己敲的换行（breaks）：单换行即换行，不做 CommonMark 的软换行折叠
+          options={{ breaks: true }}
+          selectable
+          codeBlockScrollbar={false}
+          styles={BODY_STYLES}
+        />
       </If>
       {/* 纯图片的消息没有可复制的文字：复制按钮不画 */}
       <If when={!!entry().text}>
@@ -211,16 +230,7 @@ function AssistantRow(props: {
           selectable
           codeBlockScrollbar={false}
           streamingCaret={props.streaming() && !settled() ? <Caret /> : undefined}
-          styles={{
-            // Pi TUI 的终端字号：13/18，标题比文档排法更紧
-            root: { gap: 10, fontSize: 13, lineHeight: "18px", fontFamily: SHEET_FONT, fontWeight: 300, color: token("foreground") },
-            heading1: { fontSize: 17, lineHeight: "22px" },
-            heading2: { fontSize: 15, lineHeight: "20px" },
-            heading3: { fontSize: 13, lineHeight: "18px" },
-            code: { color: token("code"), fontFamily: SHEET_MONO },
-            codeBlockCode: { color: token("code"), fontFamily: SHEET_MONO },
-            link: { color: token("brand") },
-          }}
+          styles={BODY_STYLES}
         />
       </If>
       <If when={capped()}>

@@ -4,7 +4,7 @@
  * （用户的话 2 行 + 本轮助手回复 3 行），点击 align-start 跳过去，
  * scroll-spy 把离视口顶最近的提问刻度加深。行为规格对照  的
  * ConversationTurnNavigator（10px 槽、2×12 刻度、120/80ms 气泡延迟、
- * 220 字两段预览、<2 条或容器 <864px 隐藏），实现走本仓库原语与令牌：
+ * 220 字两段预览、没有提问或容器 <864px 隐藏），实现走本仓库原语与令牌：
  * 刻度序列复用虚拟化 List（长转录 rail 自己也窗口化），scroll-spy 与
  * 预览截断是纯函数，跳转经 List 的偏移表（窗口外的行不需要 DOM 锚）。
  *
@@ -256,7 +256,9 @@ export function MessageRail(props: {
 }) {
   useReactive();
   const items = buildRailItems(props.entries(), props.streaming());
-  const hasTicks = items.length >= 2;
+  // 单条提问也画（issue #10）：刻度的作用不只是「多条之间导航」，还标出这一问
+  // 在转录里的位置。版式代价：内容左内边距 24→36，单条时文字也左移 12px。
+  const hasTicks = items.length >= 1;
 
   // 容器宽度门：<864 隐藏。ResizeObserver 缺席（happy-dom/隐藏页签）退化为
   // 恒宽（与 List 无布局全渲染同一纪律）；注入宽度优先
