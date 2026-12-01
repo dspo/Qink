@@ -132,7 +132,11 @@ void requestEnvironment(QObject *receiver, const EnvCallback &onDone)
                 probe->deleteLater();
                 onDone(env);
             });
-    QTimer::singleShot(kProbeTimeoutMs, receiver, [probe] {
+    // 超时定时器的上下文必须是 probe 而非 receiver：finished/errorOccurred 收尾会
+    // deleteLater(probe)，而 receiver（会话对象）通常还在。定时器若挂 receiver 上，
+    // probe 先删、10s 定时器后发，就会对悬空指针调 state()（use-after-free 段错误）。
+    // 挂 probe 上：probe 一销毁定时器即自动取消，回调只在 probe 存活时触发
+    QTimer::singleShot(kProbeTimeoutMs, probe, [probe] {
         if (probe->state() != QProcess::NotRunning) {
             qWarning().noquote() << "LoginShellEnv: 登录 shell 环境解析超时（"
                                  << kProbeTimeoutMs << "ms），沿用当前环境";
