@@ -1,8 +1,8 @@
 /**
- * Composer 与审批面的组件测试：发送/停止两态、斜杠补全（CM6 autocomplete）、
- * 审批卡三选一与扩展对话框的应答；扩展旁路界面请求（set_editor_text 预填、
- * setStatus 状态行、setWidget 工作指示）与斜杠描述的 locale 时序。经假桥走
- * 完整链路（store 的动作真的发线）。
+ * Composer 与扩展对话框的组件测试：发送/停止两态、斜杠补全（CM6 autocomplete）、
+ * 扩展对话框（confirm/input/select）的应答；扩展旁路界面请求（set_editor_text
+ * 预填、setStatus 状态行、setWidget 工作指示）与斜杠描述的 locale 时序。经假桥
+ * 走完整链路（store 的动作真的发线）。
  *
  * 输入驱动（CM6 迁移后）：草稿真源是 doc，打字经
  * view.dispatch({changes, userEvent:"input.type"})；键事件经 contentDOM 的
@@ -17,7 +17,7 @@ import { EditorView } from "@codemirror/view";
 import { completionStatus, currentCompletions, selectedCompletion, selectedCompletionIndex } from "@codemirror/autocomplete";
 import { FakeSessionBridge } from "../bridge/fake";
 import { ChatComposer } from "./composer";
-import { ApprovalCard, ElicitationDialog } from "./approvals";
+import { ElicitationDialog } from "./elicitation";
 import { bindBridge, resetStore, stagingFor, usageFor, viewFor, views } from "../store/sessions";
 import { setLocale } from "../ui/i18n";
 import { slashCommands } from "./slash";
@@ -171,7 +171,6 @@ async function mount() {
   await tick();
   const page = render(
     <>
-      <ApprovalCard sessionId={SESSION} />
       <ChatComposer sessionId={SESSION} />
       <ElicitationDialog sessionId={SESSION} />
     </>,
@@ -904,35 +903,19 @@ describe("扩展旁路界面请求与斜杠 locale", () => {
   });
 });
 
-describe("审批卡与扩展对话框", () => {
-  /** select 请求要对到执行中的工具卡：先推 tool_execution_start */
-  function pushApproval(bridge: FakeSessionBridge) {
-    act(() => {
-      event(bridge, { type: "tool_execution_start", toolCallId: "toolu_1", toolName: "bash", args: { command: "rm x" } });
-      event(bridge, { type: "extension_ui_request", id: "ui-1", method: "select", title: "允许运行 bash？", options: ["允许一次", "始终允许", "拒绝"] });
-    });
-  }
-
-  test("审批卡三选一；允许一次的应答送回 extension_ui_response", async () => {
+describe("扩展对话框", () => {
+  test("select 对话框：选项来自请求，选中的字符串应答送回", async () => {
     const { bridge, page } = await mount();
-    pushApproval(bridge);
-    const card = page.queryByTestId("session-approval")!;
-    expect(card.textContent).toContain("允许运行 bash？");
+    act(() => event(bridge, { type: "extension_ui_request", id: "ui-0", method: "select", title: "选一个", options: ["甲", "乙"] }));
+    expect(page.queryByTestId("session-elicitation")).not.toBeNull();
     // composer 的等待行
     expect(page.queryByTestId("session-waiting")).not.toBeNull();
-    act(() => fireEvent.click(page.queryByTestId("approval-allow-once")!));
+    act(() => fireEvent.click(page.queryByTestId("elicit-option-乙")!));
+    act(() => fireEvent.click(page.queryByTestId("elicit-accept")!));
     const responses = bridge.sent.map((line) => JSON.parse(line)).filter((m) => m.type === "extension_ui_response");
     expect(responses.length).toBe(1);
-    expect(responses[0]).toMatchObject({ id: "ui-1", value: "允许一次" });
-    expect(page.queryByTestId("session-approval")).toBeNull();
-  });
-
-  test("拒绝也是应答；卡撤下", async () => {
-    const { bridge, page } = await mount();
-    pushApproval(bridge);
-    act(() => fireEvent.click(page.queryByTestId("approval-reject")!));
-    const responses = bridge.sent.map((line) => JSON.parse(line)).filter((m) => m.type === "extension_ui_response");
-    expect(responses[0]).toMatchObject({ id: "ui-1", value: "拒绝" });
+    expect(responses[0]).toMatchObject({ id: "ui-0", value: "乙" });
+    expect(page.queryByTestId("session-elicitation")).toBeNull();
   });
 
   test("confirm 对话框：是/否都应答，Esc 走取消", async () => {

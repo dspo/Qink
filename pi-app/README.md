@@ -2,7 +2,7 @@
 
 会话 sheet 的 React 应用。内核层（桥适配、RPC 客户端、Store）、界面地基
 （设计令牌、DOM 原语、markdown 管线）与对话界面（转录列表、工具卡、
-Composer、审批卡、菜单/对话框、斜杠、复制按钮等）都已就位——照  的
+Composer、扩展对话框、菜单、斜杠、复制按钮等）都已就位——照  的
 界面近乎原样移植，本包的 Store 产出的视图模型与  同形，组件直接读
 这里的 signals。
 
@@ -16,7 +16,7 @@ RPC 客户端（命令 id 配对、按形状分流）    src/rpc/
 Store（signals；归约成视图模型）          src/store/
   ↓ views / sessionModels / pendingUi / extensionEvents / dark
 界面地基（令牌 / 原语 / Markdown / 骨架）  src/ui/、src/markdown/、src/app.tsx
-对话界面（转录 / 工具卡 / Composer / 审批卡）  src/session/
+对话界面（转录 / 工具卡 / Composer / 扩展对话框）  src/session/
 ```
 
 ## 目录结构
@@ -35,12 +35,12 @@ pi-app/
    ├─ bridge/fake.ts          测试假桥
    ├─ rpc/client.ts           RpcClient：命令补 id、应答配对、按形状分流
    ├─ store/transcript.ts     转录行模型与纯归约（ 的 transcript.ts 同构）
-   ├─ store/sessions.ts       会话 store（signals）：视图、动作、审批、扩展缝、dark
+   ├─ store/sessions.ts       会话 store（signals）：视图、动作、挂起请求、扩展缝、dark
    ├─ ui/theme.css            设计令牌（ theme.json 原值）+ Tailwind @theme inline
    ├─ ui/tokens.ts            token("name") 助手（→ var(--name)，联合类型保拼写）
    ├─ session/                对话界面（照  移植）：chat-view / entry-row / tool-block /
    │                          thinking-block / composer / composer-editor（CM6 内核工厂）/
-   │                          approvals / slash / copy-button /
+   │                          elicitation / slash / copy-button /
    │                          session-banner / history-loading / tool-cards（注册表）
    ├─ ui/nsh.tsx              DOM 原语：View / Text / Scroll / If / Each
    ├─ ui/list.tsx             List：虚拟化转录列表（动态行高、贴底跟随、窗口化纯函数）
@@ -266,7 +266,7 @@ agent_start → turn_start
 两条超时都在页面侧结算：
 
 - **界面请求**：`select`/`confirm`/`input` 带 `timeout`（毫秒）时，到点把该请求
-  从 `pendingUi` 撤下、重算会话态（审批门等阻塞位解除），**不发应答**——Pi
+  从 `pendingUi` 撤下、重算会话态（挂起请求等阻塞位解除），**不发应答**——Pi
   侧的 runtime 自己到点按取消结算，页面再回 `cancelled` 反而与它的结算相撞。
 - **快照**：`get_state`/`get_entries` 在 15 秒内没回来按失败处理
   （`sessionState` 落 `"interrupted"` + 原因），失败面与页脚错误行都能重试。
@@ -394,8 +394,6 @@ cd pi-app && bun run typecheck && bun run build && bun run check:dist
   会话标题）；/clear、/new、/resume 依赖外壳通道，不画。
 - **会话横幅只画模型与思考档位**：`pi <版本>`、skills/extensions/warnings 计数
   这条线上没有数据源。
-- **审批卡选项来自请求本身**（Pi 的 select 三选项），已知三个选项保留 nsh 的
-  稳定 testID（approval-allow-once/allow-always/reject）。
 - **composer 的扩展请求落点**：`set_editor_text` 是命令，到达即预填草稿并
   聚焦（预填从 store 取走即清）；`setStatus` 渲染成停靠区一行安静状态文字（`session-status`，多键
   「 · 」连接）；`setWidget` 渲染成只读文本行（`session-widget`），默认在
@@ -406,7 +404,7 @@ cd pi-app && bun run typecheck && bun run build && bun run check:dist
 ## 端到端自检（SC 组）与浏览器开发夹具
 
 - 自检 SC 组（`STEER_SELFTEST_SCRIPTED_HARNESS=1`，已入 `make selftest-all`）：
-  脚本化后端驱动真实页面——事件序列、中止、审批门、隐藏再切回的重放、
+  脚本化后端驱动真实页面——事件序列、中止、隐藏再切回的重放、
   composer 打字 + 真实鼠标发送、剪贴板写入、错误行、全程 JS 控制台无错误。
   真实鼠标命中虚拟化列表由工具卡折叠柄断言；复制按钮用 DOM click 触发
   （行高沉降期的瞬态重叠会让真实点击落空），权限放行与 writeText 仍走真实路径。

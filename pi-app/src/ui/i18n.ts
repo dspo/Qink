@@ -55,7 +55,7 @@ export function t(key: string, options: { locale?: string; [name: string]: unkno
 
 /**
  * 键常量：与  同一扁平键（app.*.*），分组结构照它的 K。键集是 Pi 模块
- * （modules/pi/*.tsx）与 ui/*.tsx 实际引用到的全集——Composer / 工具卡 / 审批
+ * （modules/pi/*.tsx）与 ui/*.tsx 实际引用到的全集——Composer / 工具卡 / 对话框
  * 等后续任务只消费、不再改这张表。
  */
 export const K = {
@@ -158,9 +158,8 @@ export const K = {
     authKey: "app.session.authKey",
     authCommand: "app.session.authCommand",
     authNone: "app.session.authNone",
-    approvalTitle: "app.session.approvalTitle",
     elicitationTitle: "app.session.elicitationTitle",
-    waitingApproval: "app.session.waitingApproval",
+    waitingConfirmation: "app.session.waitingConfirmation",
     /** 暂存停靠（运行中发送三态的客户端队列，本仓库补的键） */
     staging: "app.session.staging",
     stagingPaused: "app.session.stagingPaused",

@@ -49,7 +49,7 @@ export interface SessionRuntime {
   status(): SessionActivity;
   /** 优雅释放：abort 在途 turn + 级联子代理，宽限内等落定再 dispose */
   gracefulDispose(graceMs: number): Promise<void>;
-  /** 页面重载后找回未决的界面请求（如待审批的 select） */
+  /** 页面重载后找回未决的界面请求（如待应答的表单） */
   pendingUIRequests(): unknown[];
   /**
    * 在途一轮已发出的线上事件行（按序、原样），页面重载后由幂等 open 重放，

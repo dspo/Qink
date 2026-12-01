@@ -4,7 +4,7 @@
  * `submitBehavior` 提交（`onSubmit({text})`），IME 组合期间的回车是选字、
  * 不提交。语义按 nsh 声明核实（/app/.nsh/types 的 InputHostProps、
  * InputStyle：`placeholderColor`/`caretColor`/`selectionColor`）；属性名照
- * nsh，透传与 ui/nsh.tsx 现有原语一致。composer.tsx / approvals.tsx 的
+ * nsh，透传与 ui/nsh.tsx 现有原语一致。composer.tsx / elicitation.tsx 的
  * 用法是目标形状：value + onChange + multiline + submitBehavior + style
  * （color/placeholderColor/caretColor/…）。
  *

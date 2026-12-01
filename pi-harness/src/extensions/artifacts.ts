@@ -104,7 +104,7 @@ export function ensureArtifactsDir(cwd: string): void {
 /**
  * 引导扩展：`write` 工具上的一个 `tool_call` 处理器，**只做便利副作用、绝不
  * 拦截**。写入落在 `.zu/artifacts/` 下时惰性建树（唯一的副作用，幂等）；其余
- * 一切（含系统 temp 的新文件）原样通过。审批门是独立的处理器，互不影响。
+ * 一切（含系统 temp 的新文件）原样通过。守卫只引导，不拦工具调用。
  */
 export function artifactsExtension(log?: (line: string) => void) {
   return (pi: ExtensionAPI): void => {

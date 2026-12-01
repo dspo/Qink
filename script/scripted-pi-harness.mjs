@@ -33,12 +33,11 @@
 //   - 会话状态只在内存：close 即丢弃（真实 mux 保留 id/cwd 供休眠后重新附着）；
 //   - 无会话文件落盘，get_state 不返回 sessionFile；
 //   - confirm / input 剧本的界面请求发在助手消息之前、不包在工具执行里：真实
-//     后端的这两类请求来自工具执行期间的扩展（tools 剧本的 select 照实包在
-//     tool_execution_start / end 之间）。
+//     后端的这类请求来自工具执行期间的扩展。
 //
 // 剧本按 prompt 的 message 前缀选择，文本完全确定（不含随机）：
 //   默认 / text:     纯文本一轮（标题、列表、表格、围栏代码块、行内代码）
-//   tools:           真实 bash 工具（echo build ok）+ select 审批门
+//   tools:           真实 bash 工具（echo build ok）
 //   bash-fail:       bash 非零退出（isError + appendStatus 的退出码文本）
 //   bash-truncated:  bash 输出被截断（details.truncation + fullOutputPath + 提示行）
 //   bash-stream:     执行期间发 tool_execution_update 累计快照
@@ -131,11 +130,8 @@ export const DEFAULT_REPLY_TEXT = [
  * truncate.js）。导出给测试做全文比对。edit 的 diff/patch 用真实
  * generateDiffString / generateUnifiedPatch 的产物嵌入。
  */
-export const SELECT_OPTIONS = ["允许一次", "始终允许", "拒绝"];
 export const TOOL_CALL_ID = "toolcall-scripted-1";
 const TOOL_THINKING_TEXT = "按用户要求调用工具，拿到结果后汇总。";
-export const TOOL_DENY_TEXT = "工具调用被拒绝，本轮到此为止。";
-export const TOOL_DENY_RESULT = "用户拒绝了本次工具调用";
 
 // ── bash（bash.js）：schema { command, timeout? }；非零退出是 appendStatus
 //    拼的 `Command exited with code N`；未截断时 details 不带 ──
@@ -349,13 +345,13 @@ const TOOL_RESULTS = {
 
 /** 场景 → 工具与参数（bash.js/read.js/edit.js/write.js 的 schema） */
 const TOOL_INVOCATIONS = {
-  tools: { name: "bash", args: { command: BASH_COMMAND }, gate: true, updates: [] },
-  "bash-fail": { name: "bash", args: { command: BASH_FAIL_COMMAND }, gate: false, updates: [] },
-  "bash-truncated": { name: "bash", args: { command: BASH_TRUNCATED_COMMAND }, gate: false, updates: [] },
-  "bash-stream": { name: "bash", args: { command: BASH_STREAM_COMMAND }, gate: false, updates: BASH_STREAM_SNAPSHOTS },
-  read: { name: "read", args: { path: READ_PATH }, gate: false, updates: [] },
-  edit: { name: "edit", args: { path: EDIT_ARGS.path, edits: EDIT_ARGS.edits }, gate: false, updates: [] },
-  write: { name: "write", args: { path: WRITE_PATH, content: WRITE_CONTENT }, gate: false, updates: [] },
+  tools: { name: "bash", args: { command: BASH_COMMAND }, updates: [] },
+  "bash-fail": { name: "bash", args: { command: BASH_FAIL_COMMAND }, updates: [] },
+  "bash-truncated": { name: "bash", args: { command: BASH_TRUNCATED_COMMAND }, updates: [] },
+  "bash-stream": { name: "bash", args: { command: BASH_STREAM_COMMAND }, updates: BASH_STREAM_SNAPSHOTS },
+  read: { name: "read", args: { path: READ_PATH }, updates: [] },
+  edit: { name: "edit", args: { path: EDIT_ARGS.path, edits: EDIT_ARGS.edits }, updates: [] },
+  write: { name: "write", args: { path: WRITE_PATH, content: WRITE_CONTENT }, updates: [] },
 };
 
 /** confirm / input 剧本 */
@@ -1754,9 +1750,7 @@ async function abortedTurn(session, opts) {
  * edit / write 共用同一骨架），跨两个 turn：turn 1 是「助手（思考+工具调用）
  * → 工具执行 → 工具结果消息」，turn 2 是收尾文本。工具结果消息也走
  * message_start/message_end（条目只落账，对照 agent-loop 的
- * emitToolResultMessage）。tools 保留 select 审批门（夹在
- * tool_execution_start 与 tool_execution_end 之间），审批未过时
- * tool_execution_end 带 isError。
+ * emitToolResultMessage）。
  */
 async function toolBody(session, opts, scenarioKey) {
   const invocation = TOOL_INVOCATIONS[scenarioKey];
@@ -1812,32 +1806,18 @@ async function toolBody(session, opts, scenarioKey) {
     });
   }
 
-  // ── 审批门：tool_execution_start 之后、tool_execution_end 之前 ──
-  let denied = false;
-  if (invocation.gate) {
-    const response = await session.uiDialog("select", { title: `允许运行 ${toolCall.name}？`, options: [...SELECT_OPTIONS] });
-    denied =
-      session.abortRequested ||
-      session.closed ||
-      response?.cancelled === true ||
-      typeof response?.value !== "string" ||
-      response.value === "拒绝";
-  }
-
-  // durationMs：执行耗时（含等审批/流式的时间），真实事件在工具跑过之后才带
+  // durationMs：执行耗时（含流式更新的时间），真实事件在工具跑过之后才带
   const durationMs = Math.max(1, Date.now() - toolStartedAt);
-  // 被拒绝时工具没执行，换固定的拒绝结果；其余场景 end 的 result 与
-  // 工具结果消息的 content/details 逐字段一致（structuredContent 只在
-  // end 事件上，不进结果消息——对照 createToolResultMessage）
-  const endResult = denied
-    ? { content: [{ type: "text", text: TOOL_DENY_RESULT }], isError: true }
-    : {
-        content: scenarioResult.content,
-        ...(scenarioResult.details !== undefined ? { details: scenarioResult.details } : {}),
-        ...(scenarioResult.structuredContent !== undefined ? { structuredContent: scenarioResult.structuredContent } : {}),
-        isError: scenarioResult.isError,
-      };
-  const finalIsError = denied || scenarioResult.isError;
+  // end 的 result 与工具结果消息的 content/details 逐字段一致
+  // （structuredContent 只在 end 事件上，不进结果消息——对照
+  // createToolResultMessage）
+  const endResult = {
+    content: scenarioResult.content,
+    ...(scenarioResult.details !== undefined ? { details: scenarioResult.details } : {}),
+    ...(scenarioResult.structuredContent !== undefined ? { structuredContent: scenarioResult.structuredContent } : {}),
+    isError: scenarioResult.isError,
+  };
+  const finalIsError = scenarioResult.isError;
   session.outEvent({
     type: "tool_execution_end",
     toolCallId: toolCall.id,
@@ -1860,7 +1840,7 @@ async function toolBody(session, opts, scenarioKey) {
   runMessages.push(resultMessage);
   session.outEvent({ type: "turn_end", message: callMessage, toolResults: [resultMessage] });
 
-  // 中止发生在门上：工具按取消结算、turn_end 带上结果后，run 直接收束，
+  // 中止发生在工具执行后：turn_end 带上结果后，run 直接收束，
   // 不再有第二个 turn（真实 loop：工具完成后循环自然结束）
   if (session.abortRequested || session.closed) {
     markAborted();
@@ -1869,8 +1849,7 @@ async function toolBody(session, opts, scenarioKey) {
 
   // ── turn 2：收尾文本 ──
   session.outEvent({ type: "turn_start" });
-  const closingText = denied ? TOOL_DENY_TEXT : TOOL_CLOSING_TEXTS[scenarioKey];
-  const closing = await streamAssistantText(session, opts, chunkText(closingText));
+  const closing = await streamAssistantText(session, opts, chunkText(TOOL_CLOSING_TEXTS[scenarioKey]));
   session.outEvent({ type: "turn_end", message: closing, toolResults: [] });
   return { aborted: closing.stopReason === "aborted" };
 }
@@ -2063,7 +2042,7 @@ async function handleCommand(session, command, commandId, type) {
       case "abort": {
         // 立即应答；在跑的剧本在下个步骤间隙观察到旗标后以 aborted 收尾
         session.abortRequested = true;
-        // 审批门若正等着，按取消结算，让剧本走拒绝分支收束
+        // 挂起的界面请求若正等着，按取消结算，让剧本走取消分支收束
         for (const resolve of session.uiResolvers.values()) resolve({ type: "extension_ui_response", cancelled: true });
         session.outPayload(successResponse(commandId, type));
         return;

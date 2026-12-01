@@ -204,7 +204,7 @@ export function todosTools(context: TodosContext) {
   };
 }
 
-/** `todo_*` 工具名，供审批门的只读名单与测试引用。 */
+/** `todo_*` 工具名，供测试引用。 */
 export const TODO_TOOL_NAMES = [
   "todo_list",
   "todo_add",

@@ -6,7 +6,7 @@
  * 页脚点名会话的模型、思考档位与上下文，然后是动作（ 同款圆形图标按钮）：
  * 空闲是一枚品牌实心圆发送；一轮在跑＋可提交是 split 胶囊（左半箭头默认排队，
  * 右半 caret 拉出排队/引导/打断三道），不可提交时回落中性圆停止（绝对——不被
- * 草稿门控）。模型菜单只有提供方→模型两级（审批策略已按产品决定移除）。
+ * 草稿门控）。模型菜单只有提供方→模型两级。
  *
  * 数据层照实适配（本线是 Pi 原生 RPC，不是 ACP）：模型目录读 store 的
  * sessionModels（没有 reason 码：空目录就是「没有模型」，error 状态带原因）；
@@ -951,7 +951,7 @@ export function ChatComposer(props: {
       <If when={waiting()}>
         <View testID="session-waiting" class="flex-row items-center gap-1.5">
           <Glyph name="alert" size={10} tint={token("warn")} />
-          <Text class="text-[11px] text-warn">{t(K.session.waitingApproval)}</Text>
+          <Text class="text-[11px] text-warn">{t(K.session.waitingConfirmation)}</Text>
         </View>
       </If>
       {/* 图片的安静提示：模型不收、超过张数——faint 一行，4 秒自散 */}

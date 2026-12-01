@@ -1,16 +1,14 @@
 /**
- *  approvals.tsx 的移植：两条「服务端 → 客户端」请求面。本线的形状是
- * Pi 的 extension_ui_request（不是 ACP 的 permission/elicitation）：
- * - 工具审批是一条 method 为 select 的请求，Store 已把它对到执行中的工具卡
- *   （pendingUi 带 toolCallId）——内联卡在 composer 上方，选项来自请求本身；
- * - 扩展的 confirm/input/editor/无工具归属的 select 是对话框。
- * 两者都不阻塞应用的其余部分；composer 显示「等待你的确认」。
+ *  approvals.tsx 的移植（审批卡一条已随审批门整体移除，本文件只剩扩展
+ * 对话框一条）：「服务端 → 客户端」请求面的形状是 Pi 的 extension_ui_request
+ * （不是 ACP 的 permission/elicitation）——扩展的 confirm/input/editor/select
+ * 是对话框。不阻塞应用的其余部分；composer 显示「等待你的确认」。
  */
 import { useSignal, useSignalEffect } from "@preact/signals-react";
 import { If, Text, View } from "../ui/nsh";
 import { Input } from "../ui/input";
 import { Dialog } from "../ui/dialog";
-import { Glyph, motionStyle, shadowDialog, shadowRaised } from "../ui/glyphs";
+import { shadowDialog } from "../ui/glyphs";
 import { token } from "../ui/tokens";
 import { K, t } from "../ui/i18n";
 import { useReactive } from "../ui/reactive";
@@ -20,62 +18,7 @@ function firstFor(sessionId: string, match: (entry: PendingUiRequest) => boolean
   return Object.values(pendingUi.value).find((entry) => entry.sessionId === sessionId && match(entry)) ?? null;
 }
 
-/** composer 上方的内联审批卡 */
-export function ApprovalCard(props: { sessionId: string }) {
-  useReactive();
-  const pending = () => firstFor(props.sessionId, (entry) => entry.request.method === "select" && !!entry.toolCallId);
-  const count = () =>
-    Object.values(pendingUi.value).filter((entry) => entry.sessionId === props.sessionId && entry.request.method === "select" && !!entry.toolCallId)
-      .length;
-  const request = () => pending()?.request;
-  const options = () => {
-    const req = request();
-    return req?.method === "select" ? req.options : [];
-  };
-  return (
-    <If when={!!pending()}>
-      <View
-        testID="session-approval"
-        class="rounded-xl border border-warn bg-card"
-        style={{ gap: 8, paddingHorizontal: 12, paddingVertical: 10, ...motionStyle("fast"), boxShadow: shadowRaised() }}
-      >
-        <View class="flex-row items-center gap-2">
-          <Glyph name="alert" size={12} tint={token("warn")} />
-          <Text class="text-[11.5px] font-semibold text-foreground">{t(K.session.approvalTitle)}</Text>
-          <View style={{ flex: 1 }} />
-          <If when={count() > 1}>
-            <Text class="text-[10.5px] text-faint">{`1/${count()}`}</Text>
-          </If>
-        </View>
-        <Text class="text-[12px] text-foreground" style={{ numberOfLines: 3 }}>
-          {(() => {
-            const req = request();
-            return req?.method === "select" ? req.title : "tool call";
-          })()}
-        </Text>
-        <View class="flex-row items-center gap-2">
-          {options().map((option, index) => (
-            <ApprovalButton
-              key={option}
-              testID={options().length === 3 ? APPROVAL_TESTIDS_BY_INDEX[index]! : `approval-option-${index}`}
-              label={option}
-              primary={index === 0}
-              destructive={index === options().length - 1 && options().length > 1}
-              onPress={() => pending() && answerSelect(pending()!.request.id, option)}
-            />
-          ))}
-        </View>
-      </View>
-    </If>
-  );
-}
-
-/** 三选项审批的稳定 testID 按「下标 + 顺序约定」键（允许一次 / 始终允许 /
- * 拒绝），不依赖选项字面量——真实 Pi 给英文选项时同样成立（评审 nit 8）。
- * 顺序约定与 primary=首项 / destructive=末项 一致；非三选项按序号兜底 */
-const APPROVAL_TESTIDS_BY_INDEX = ["approval-allow-once", "approval-allow-always", "approval-reject"];
-
-function ApprovalButton(props: { testID: string; label: string; primary?: boolean; destructive?: boolean; onPress: () => void }) {
+function DialogButton(props: { testID: string; label: string; primary?: boolean; onPress: () => void }) {
   return (
     <View
       role="button"
@@ -92,9 +35,7 @@ function ApprovalButton(props: { testID: string; label: string; primary?: boolea
         class={
           props.primary
             ? "text-[11.5px] font-medium text-primary-foreground"
-            : props.destructive
-              ? "text-[11.5px] font-medium text-destructive"
-              : "text-[11.5px] font-medium text-foreground"
+            : "text-[11.5px] font-medium text-foreground"
         }
       >
         {props.label}
@@ -103,7 +44,7 @@ function ApprovalButton(props: { testID: string; label: string; primary?: boolea
   );
 }
 
-/** 扩展的表单对话框（confirm / input / editor / 无工具归属的 select） */
+/** 扩展的表单对话框（confirm / input / editor / select） */
 export function ElicitationDialog(props: { sessionId: string }) {
   useReactive();
   const pending = () =>
@@ -113,7 +54,7 @@ export function ElicitationDialog(props: { sessionId: string }) {
         entry.request.method === "confirm" ||
         entry.request.method === "input" ||
         entry.request.method === "editor" ||
-        (entry.request.method === "select" && !entry.toolCallId),
+        entry.request.method === "select",
     );
   const request = () => pending()?.request;
   const draft = useSignal("");
@@ -165,7 +106,7 @@ export function ElicitationDialog(props: { sessionId: string }) {
       </Text>
       <If when={method() === "confirm"}>
         <View class="flex-row items-center gap-2">
-          <ApprovalButton
+          <DialogButton
             testID="elicit-yes"
             label={t(K.dialog.confirm)}
             primary
@@ -174,7 +115,7 @@ export function ElicitationDialog(props: { sessionId: string }) {
               if (current) respondUi(current.request.id, () => ({ type: "extension_ui_response", id: current.request.id, confirmed: true }));
             }}
           />
-          <ApprovalButton
+          <DialogButton
             testID="elicit-no"
             label={t(K.dialog.cancel)}
             onPress={() => {
@@ -225,8 +166,8 @@ export function ElicitationDialog(props: { sessionId: string }) {
       </If>
       <If when={method() !== "confirm"}>
         <View class="flex-row justify-end gap-2">
-          <ApprovalButton testID="elicit-decline" label={t(K.dialog.cancel)} onPress={close} />
-          <ApprovalButton testID="elicit-accept" label={t(K.dialog.confirm)} primary onPress={accept} />
+          <DialogButton testID="elicit-decline" label={t(K.dialog.cancel)} onPress={close} />
+          <DialogButton testID="elicit-accept" label={t(K.dialog.confirm)} primary onPress={accept} />
         </View>
       </If>
     </Dialog>

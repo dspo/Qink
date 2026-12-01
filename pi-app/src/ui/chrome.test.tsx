@@ -17,7 +17,7 @@ const OWNED_SESSION_FILES = [
   "session-banner.tsx",
   "entry-row.tsx",
   "chat-view.tsx",
-  "approvals.tsx",
+  "elicitation.tsx",
   "history-loading.tsx",
   "copy-button.tsx",
   "message-rail.tsx",

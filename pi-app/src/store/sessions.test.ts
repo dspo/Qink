@@ -1,6 +1,6 @@
 /**
  * 会话 store 的单测：经假桥走完整链路——快照加载与当前分支、
- * 审批请求的配对与应答、三个失败信号、未知的行不报错。
+ * 挂起界面请求的应答、三个失败信号、未知的行不报错。
  */
 import { afterEach, beforeEach, describe, expect, jest, test } from "bun:test";
 import type { AskResponse, SubagentRun, TodoFile } from "@steer/pi-contracts";
@@ -473,34 +473,29 @@ describe("发送与去重", () => {
   });
 });
 
-describe("工具调用与审批", () => {
-  test("select 请求对到已开始执行的工具卡，应答送回 extension_ui_response", async () => {
+describe("工具调用与挂起的界面请求", () => {
+  test("select 请求挂起等应答，应答送回 extension_ui_response", async () => {
     const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
     bindBridge(bridge);
     await loadSnapshot(bridge, [], null);
 
-    bridge.pushLine(JSON.stringify({ type: "tool_execution_start", toolCallId: "toolu_1", toolName: "write", args: { path: "/a" } }));
     bridge.pushLine(
       JSON.stringify({
         type: "extension_ui_request",
         id: "req_1",
         method: "select",
-        title: "允许写入 /a 吗？",
-        options: ["允许一次", "始终允许", "拒绝"],
+        title: "选一个",
+        options: ["甲", "乙"],
       }),
     );
     const pending = Object.values(pendingUi.value)[0]!;
     expect(pending.request.id).toBe("req_1");
-    expect(pending.toolCallId).toBe("toolu_1");
     const view = viewFor(SESSION)!;
     expect(view.sessionState).toBe("waiting_user");
-    const card = view.transcript.entries.find((row) => row.kind === "tool") as { toolCallId: string; status: string };
-    expect(card.toolCallId).toBe("toolu_1");
-    expect(card.status).toBe("in_progress");
 
-    answerSelect("req_1", "允许一次");
+    answerSelect("req_1", "甲");
     const response = JSON.parse(bridge.sent[bridge.sent.length - 1]!);
-    expect(response).toEqual({ type: "extension_ui_response", id: "req_1", value: "允许一次" });
+    expect(response).toEqual({ type: "extension_ui_response", id: "req_1", value: "甲" });
     expect(Object.keys(pendingUi.value).length).toBe(0);
     expect(viewFor(SESSION)!.sessionState).toBe("ready");
   });
@@ -528,8 +523,8 @@ describe("界面请求的 timeout（页面侧计时）", () => {
       type: "extension_ui_request",
       id,
       method: "select",
-      title: "允许执行吗？",
-      options: ["允许一次", "始终允许", "拒绝"],
+      title: "选一个",
+      options: ["甲", "乙"],
       ...(timeout !== undefined ? { timeout } : {}),
     });
   }
@@ -1191,7 +1186,7 @@ describe("主题", () => {
   });
 });
 
-describe("title 上报的等值守卫与审批配对", () => {
+describe("title 上报的等值守卫", () => {
   test("同名不重报：流式期间 views 反复变化，reportTitle 只走一次 IPC", async () => {
     const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
     bindBridge(bridge);
@@ -1206,23 +1201,6 @@ describe("title 上报的等值守卫与审批配对", () => {
     // 改名才再报
     bridge.pushLine(JSON.stringify({ type: "extension_ui_request", id: "t1", method: "setTitle", title: "新名字" }));
     expect(bridge.titles).toEqual(["测试会话", "新名字"]);
-  });
-
-  test("并行工具调用：两个 select 各配各的卡，不都配到最后一张", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
-    bindBridge(bridge);
-    await loadSnapshot(bridge, [], null);
-    bridge.pushLine(JSON.stringify({ type: "tool_execution_start", toolCallId: "t1", toolName: "bash", args: { command: "a" } }));
-    bridge.pushLine(JSON.stringify({ type: "tool_execution_start", toolCallId: "t2", toolName: "bash", args: { command: "b" } }));
-    const select = (id: string) => JSON.stringify({ type: "extension_ui_request", id, method: "select", title: "允许吗", options: ["允许", "拒绝"] });
-    bridge.pushLine(select("req1"));
-    bridge.pushLine(select("req2"));
-    expect(pendingUi.value["req1"]?.toolCallId).toBe("t2");
-    expect(pendingUi.value["req2"]?.toolCallId).toBe("t1");
-    // 应答释放认领：后来的请求又能配到 t2
-    answerSelect("req1", "允许");
-    bridge.pushLine(select("req3"));
-    expect(pendingUi.value["req3"]?.toolCallId).toBe("t2");
   });
 });
 

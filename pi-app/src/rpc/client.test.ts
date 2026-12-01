@@ -85,10 +85,10 @@ describe("按形状分流", () => {
     const { transport, client, events, uiRequests } = harness();
     client.handleLine(JSON.stringify({ type: "turn_start" }));
     client.handleLine(
-      JSON.stringify({ type: "extension_ui_request", id: "u1", method: "select", title: "审批", options: ["允许一次", "始终允许", "拒绝"] }),
+      JSON.stringify({ type: "extension_ui_request", id: "u1", method: "select", title: "选一个", options: ["甲", "乙"] }),
     );
     expect(events).toEqual([{ type: "turn_start" }]);
-    expect(uiRequests).toEqual([{ type: "extension_ui_request", id: "u1", method: "select", title: "审批", options: ["允许一次", "始终允许", "拒绝"] }]);
+    expect(uiRequests).toEqual([{ type: "extension_ui_request", id: "u1", method: "select", title: "选一个", options: ["甲", "乙"] }]);
     expect(transport.lines.length).toBe(0);
   });
 

@@ -4,9 +4,8 @@
  * - visualize 工具随注册表装载、details 形状就位、可被 disabledExtensions
  *   单独关掉；
  * - `zu-dispatch` 与 `zu-artifacts` 两节提示经真实 before_agent_start 到位；
- * - artifacts 引导经真实 ExtensionRunner 的 tool_call 通道**放行** temp 新文件
- *   （审批门先问、允许之后引导处理器不拦），`.zu/artifacts/` 写入惰性建出
- *   自忽略树。
+ * - artifacts 引导经真实 ExtensionRunner 的 tool_call 通道**只引导不拦**：
+ *   temp 新文件与 `.zu/artifacts/` 写入都放行，后者惰性建出自忽略树。
  */
 
 import { afterEach, describe, expect, test } from "bun:test";
@@ -14,7 +13,6 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { join } from "node:path";
 import type { AgentSession, ToolCallEvent } from "@earendil-works/pi-coding-agent";
 import { artifactsDir, ARTIFACTS_RULE } from "./extensions/artifacts";
-import { APPROVAL_ALLOW_ONCE } from "./extensions/permission-gate";
 import { DISPATCH_RULE } from "./prompt-section";
 import { PiSessionRuntime } from "./runtime";
 import { ZU_SETTINGS_FILE, zuStateDir } from "./settings";
@@ -54,15 +52,6 @@ function sessionOf(runtime: PiSessionRuntime): AgentSession {
   return (runtime as unknown as { session: AgentSession }).session;
 }
 
-async function waitFor(predicate: () => boolean, label: string, timeoutMs = 8000): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    if (predicate()) return;
-    await new Promise((resolve) => setTimeout(resolve, 10));
-  }
-  throw new Error(`timed out waiting for ${label}`);
-}
-
 type LooseExecute = (id: string, params: unknown, signal?: undefined, onUpdate?: undefined, ctx?: unknown) => Promise<{
   content?: Array<{ type: string; text: string }>;
   details?: Record<string, unknown>;
@@ -73,16 +62,6 @@ type LooseExecute = (id: string, params: unknown, signal?: undefined, onUpdate?:
 async function promptSections(session: AgentSession, cwd: string): Promise<Record<string, string>> {
   const combined = await session.extensionRunner.emitBeforeAgentStart({ messageType: "user", prompt: "probe" }, { cwd });
   return combined.systemPromptOptions.sections;
-}
-
-/** 应答最新一条未决的 select 请求（审批卡）。 */
-function answerLatestSelect(emitted: string[], runtime: PiSessionRuntime): void {
-  const line = emitted
-    .filter((candidate) => candidate.includes('"method":"select"'))
-    .at(-1);
-  if (!line) throw new Error("no select request on the wire");
-  const request = JSON.parse(line) as { id: string };
-  runtime.handleLetter(JSON.stringify({ type: "extension_ui_response", id: request.id, value: APPROVAL_ALLOW_ONCE }));
 }
 
 describe("真 SDK：visualize 与 artifacts 守卫", () => {
@@ -131,8 +110,8 @@ describe("真 SDK：visualize 与 artifacts 守卫", () => {
     const runtime = await attach("vis-guard-1", cwd, agentDir, emitted);
     const runner = sessionOf(runtime).extensionRunner;
 
-    // temp 下的新文件：审批门先问（write 是危险工具），允许之后**引导处理器
-    // 放行**（return undefined，绝不 block）——User 需要写临时文件。
+    // temp 下的新文件：**引导处理器放行**（return undefined，绝不 block）——
+    // User 需要写临时文件。
     const target = join(tempRoot, "report.md");
     const tempWrite = runner.emitToolCall({
       type: "tool_call",
@@ -140,19 +119,15 @@ describe("真 SDK：visualize 与 artifacts 守卫", () => {
       toolName: "write",
       input: { path: target, content: "x" },
     } as ToolCallEvent);
-    await waitFor(() => emitted.some((line) => line.includes('"method":"select"')), "first select");
-    answerLatestSelect(emitted, runtime);
     expect(await tempWrite).toBeUndefined();
 
-    // `.zu/artifacts/` 下的写入：允许之后放行，并惰性建出两份 `*\n` 自忽略文件。
+    // `.zu/artifacts/` 下的写入：放行，并惰性建出两份 `*\n` 自忽略文件。
     const passing = runner.emitToolCall({
       type: "tool_call",
       toolCallId: "tc-2",
       toolName: "write",
       input: { path: join(artifactsDir(cwd), "report.md"), content: "# report" },
     } as ToolCallEvent);
-    await waitFor(() => emitted.filter((line) => line.includes('"method":"select"')).length >= 2, "second select");
-    answerLatestSelect(emitted, runtime);
     expect(await passing).toBeUndefined();
     expect(readFileSync(join(cwd, ".zu", ".gitignore"), "utf8")).toBe("*\n");
     expect(readFileSync(join(artifactsDir(cwd), ".gitignore"), "utf8")).toBe("*\n");

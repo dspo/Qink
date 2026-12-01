@@ -127,7 +127,7 @@ Pi 的扩展调用 `ctx.ui.confirm` 这类接口时，请求经这条通道到�
 | 操作 | 负载 | 说明 |
 |---|---|---|
 | `hello` | `{ op: "hello" }` | 返回 Pi 版本与协议版本。应答同时是「进程就绪」信号 |
-| `open` | `{ op: "open", id, cwd }` | 按客户端铸的 id 建立或附着会话 runtime。幂等：对已存在的会话再次 `open` 不重建，先按序重放在途一轮的事件行（从最近的 `agent_start` 到 `agent_settled`；缓存上限 8 MiB，超限放弃且不重放），再重发该会话未决的界面请求，最后应答 `open`。页面重载后靠它重建流式中的那条消息、找回待审批的 `select` |
+| `open` | `{ op: "open", id, cwd }` | 按客户端铸的 id 建立或附着会话 runtime。幂等：对已存在的会话再次 `open` 不重建，先按序重放在途一轮的事件行（从最近的 `agent_start` 到 `agent_settled`；缓存上限 8 MiB，超限放弃且不重放），再重发该会话未决的界面请求，最后应答 `open`。页面重载后靠它重建流式中的那条消息、找回待应答的表单请求 |
 | `close` | `{ op: "close", id, graceMs? }` | 释放会话 runtime，内存归还，会话文件保留。也就是「休眠」。graceMs 省略或 0 立即释放；大于 0 且会话 busy 时走优雅路径（终止契约，docs/sheet-termination-protocol.md）：先置 closing 拒新命令，再 abort 在途 turn、级联打断子代理，宽限内等落定才释放，应答在完成后发出——宿主以这条应答为「后事办完」的凭据 |
 | `status` | `{ op: "status", id }` | 查询会话活动状态（终止裁决用，docs/sheet-termination-protocol.md）。应答是复用器自己的生命周期元数据 `SessionActivity`：`running` 是各分量的折叠（turn / 后台 bash / 压缩 / 未决界面请求 / 未决提问 / 子代理），另带拼好的人话 `summary` 供询问对话框直接用。休眠会话不在跑；未知 id 回失败。status 是控制面元数据，不破盲透传——宿主没有因此解释任何 Pi 负载 |
 | `progress`（通知） | `{ op: "progress", id, phase, elapsedMs, …载荷 }` | **装载进度**：attach 的各阶段完成即发，先于本会话的 open 应答。**每个会话独立装载**（User 定案：用户视角里每个对话都装载自己的资源，后端的进程复用与模型目录缓存是实现细节，不泄漏到协议——没有 new/resume 之分）——每次 attach 发 `models`（LLM 目录就绪；载荷 `providers`、`models`）与 `resources`（上下文 + 技能 + 扩展一次装完；载荷 `contextFiles`、`skills`、`skillWarnings`（结构化，带出错技能的 SKILL.md 路径）、`extensions`、`extensionErrors`、`trusted`），页面在加载屏画播报清单、会话横幅显示已装载清单（对齐 Pi TUI 启动横幅）。命中活 runtime 的幂等 open 不发（那种 open 只重放与重发，没有装载发生）。宿主消费后按 id 转发给对应 sheet 的桥（`bootState` 属性，现值保留到下一次 attach 覆盖） |
@@ -158,20 +158,13 @@ Pi 的扩展调用 `ctx.ui.confirm` 这类接口时，请求经这条通道到�
 
 **条目是唯一权威**：扩展直接调 `pi.setSessionName()` 只动镜像，重载后会被条目盖回——扩展要改名请走 `set_session_name` 命令。**老会话不补写**：有历史、无条目的会话保持「对话 N」初值（标题 = 会话第一印象的持久快照，与  同语义），改名走 `/rename`。**成本与开关**：sidecar 限输出 256 token、思考压到最低档（minimal）；设置 `disabledExtensions: ["title"]` 整体关闭自动命名（不建写面、不跑 sidecar，不花用户的钱），`set_session_name` 回落 Pi 原生调用。
 
-### 4.4 审批用 Pi 的 select
+### 4.4 扩展界面请求原样透传（工具审批线已移除）
 
-不引入 ACP 的权限请求。审批就用 Pi 自带的 `select`：
-
-- 权限门是一个 Pi 扩展，挂在 `tool_call` 钩子上。需要审批时它调用 `ctx.ui.select`，产生一条标准的 `extension_ui_request`（`method` 为 `select`），选项是「允许一次」「始终允许」「拒绝」。
-- 页面把它渲染成审批卡。用户选择后经 `extension_ui_response`（`value` 为选中的字符串）送回，扩展继续。
-- 「始终允许」按工具记在权限门内部，不上线。
-- 页面把审批卡对到那个已发出 `tool_execution_start`、还没 `tool_execution_end` 的工具调用。Pi 先发 `tool_execution_start`，再进入工具准备（权限门在这一步），所以审批到达时工具调用部件已经在。【源码】
-
- 的权限门实际就是三个选项，这里保持一致。
+工具审批（ 的权限门：`tool_call` 钩子上的 `select` 三选项 + composer 上方的审批卡）曾按 Q30 落地，后按 Q44 整体移除：harness 不再挂任何审批门，非只读工具直接执行。扩展的 confirm/input/editor/select 界面请求仍原样透传，页面渲染成对话框（§4.2、frontend 文档 §7）。
 
 ### 4.5 应用级通知不另造消息
 
-状态文字、工作指示、标题、提示这类通知，走 Pi 扩展界面请求里现成的 `notify`、`setStatus`、`setWidget`、`setTitle`、`set_editor_text`。所以不需要新造一种后端到页面的通知消息。（审批策略这条线不做：Pi 原生没有 approval policy，见决策记录 Q30；审批门是 Pi 扩展挂在 `tool_call` 上的 `select`，见 §4.4。）
+状态文字、工作指示、标题、提示这类通知，走 Pi 扩展界面请求里现成的 `notify`、`setStatus`、`setWidget`、`setTitle`、`set_editor_text`。所以不需要新造一种后端到页面的通知消息。（Pi 原生没有 approval policy，工具审批线已整体移除，见决策记录 Q30、Q44。）
 
 ## 5. 规则
 
@@ -193,7 +186,7 @@ Pi 的扩展调用 `ctx.ui.confirm` 这类接口时，请求经这条通道到�
 | 寻址 | 无（单会话） | 路由层信封，负载不含地址 |
 | 会话开/关、握手 | 无 | 控制路由 `/process` |
 | 命令的 `id` | 可选 | 需要应答的命令必填 |
-| 审批 | `select` / `confirm` | `select`，三个选项 |
+| 扩展界面请求（select/confirm 等） | 原样发给客户端 | 同左，原样透传；无自建审批门（Q44） |
 | 扩展操作 | 没有 | `_zu/*` |
 
 ## 7. 示意

@@ -11,12 +11,12 @@
  * - interrupted / error（快照都没拿到的）：加载失败面 + retrySession；
  * - loaded 之后的 interrupted / error：转录的页脚 QuietLine（转录活得比它久）。
  *
- * 停靠区：nsh 是 PlanBanner + AskCard + ApprovalCard + ChatComposer 的固定
- * 顺序（计划是上下文、ask 阻塞模型、审批门控模型）。PlanBanner（plan-banner.tsx）
- * 读会话的计划投影（`_zu/todos/*` 通道），点击开计划面板——面板本体
- * （plan-panel.tsx）是非模态覆盖层，挂在转录容器里（inspector 形态，不占
- * 停靠缝也不盖停靠栈）；AskCard（ask-card.tsx）读待答的结构化提问，
- * ApprovalCard / ElicitationDialog（approvals.tsx）与 ChatComposer
+ * 停靠区：nsh 是 PlanBanner + AskCard + ChatComposer 的固定顺序（计划是
+ * 上下文、ask 阻塞模型；工具审批卡一条已随审批门整体移除）。PlanBanner
+ * （plan-banner.tsx）读会话的计划投影（`_zu/todos/*` 通道），点击开计划
+ * 面板——面板本体（plan-panel.tsx）是非模态覆盖层，挂在转录容器里
+ * （inspector 形态，不占停靠缝也不盖停靠栈）；AskCard（ask-card.tsx）读
+ * 待答的结构化提问，ElicitationDialog（elicitation.tsx）与 ChatComposer
  * （composer.tsx）都是完整实现。
  */
 import { useSignal, useSignalEffect } from "@preact/signals-react";
@@ -31,7 +31,7 @@ import { retrySession, viewFor } from "../store/sessions";
 import { transcriptRows, type Entry } from "../store/transcript";
 import { EntryRow, Caret } from "./entry-row";
 import { ChatComposer, type ChatComposerHandle } from "./composer";
-import { ApprovalCard, ElicitationDialog } from "./approvals";
+import { ElicitationDialog } from "./elicitation";
 import { AskCard } from "./ask-card";
 import { QueueDock } from "./queue-dock";
 import { PlanBanner } from "./plan-banner";
@@ -250,14 +250,13 @@ export function Conversation(props: { id: string }) {
       </View>
       {/* composer 自己画发丝线，正好是它自己的宽度 */}
       <View testID="composer" class="bg-background" style={{ paddingHorizontal: 24, paddingTop: 8, paddingBottom: 10, gap: 8 }}>
-        {/* nsh 的固定停靠顺序是 PlanBanner → AskCard → ApprovalCard →
-            ChatComposer（计划是上下文、ask 阻塞模型、审批门控模型）；横幅
-            无计划不画，面板本体在 ChatView 的抽屉里。子代理名册的入口加了
-            同一条件——有运行才画（上下文的上下文，排在计划之后） */}
+        {/* nsh 的固定停靠顺序是 PlanBanner → AskCard → ChatComposer（计划
+            是上下文、ask 阻塞模型；审批卡一条已随审批门移除）；横幅无计划
+            不画，面板本体在 ChatView 的抽屉里。子代理名册的入口加了同一
+            条件——有运行才画（上下文的上下文，排在计划之后） */}
         <PlanBanner sessionId={props.id} />
         <SubagentBanner sessionId={props.id} />
         <AskCard sessionId={props.id} />
-        <ApprovalCard sessionId={props.id} />
         <QueueDock sessionId={props.id} onEdit={(text, images) => composerRef.current?.appendDraft(text, images)} />
         <ChatComposer ref={composerRef} sessionId={props.id} autofocus />
       </View>

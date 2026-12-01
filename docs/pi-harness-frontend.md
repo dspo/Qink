@@ -43,7 +43,7 @@
 
 - **一个 sheet 一个视图，一个 React 应用实例。** 一个视图对应一个渲染进程。
 - **分层。** 桥适配（`bridge/`）把 QWebChannel 对象包成 `SessionBridge` 接口，RPC 客户端（`rpc/`）给命令配 id、按形状分流，Store（`store/`）归约，界面组件（`ui/` 原语、`session/` 对话界面、`markdown/`）只读 signals、只调动作。页面发的、收的都是纯 Pi JSON 行，地址在宿主侧的路由信封上。
-- **对话界面照  移植。** `session/` 下 chat-view、entry-row、tool-block、thinking-block、composer、approvals、slash、copy-button、session-banner、history-loading，结构、类名、testID、文案键保留；数据层照实适配 Pi 原生 RPC。有意偏差清单在 `pi-app/README.md`（打开文件按钮、⋯ lanes、斜杠本地命令、横幅事实、单条上限）。
+- **对话界面照  移植。** `session/` 下 chat-view、entry-row、tool-block、thinking-block、composer、elicitation、slash、copy-button、session-banner、history-loading，结构、类名、testID、文案键保留；数据层照实适配 Pi 原生 RPC。有意偏差清单在 `pi-app/README.md`（打开文件按钮、⋯ lanes、斜杠本地命令、横幅事实、单条上限）。
 - **桥即地址。** 页面在功能上不依赖路由参数。hash 路由（`/containers/<容器 id>/pi-sessions/<会话 id>`）只是宿主留下的定位方式，视图的键是桥的 `sessionId` 属性。
 - **Store 是投影。** 页面任何时候都可以丢弃，重建时先连通道，发 `get_state` 与 `get_entries` 取快照；实时内容靠 agent 事件流（常规消息落盘不发 `entry_appended`，见 §4.2）。
 - **消息列表是线性的。** Pi 的会话是树（分支、切换、上下文压缩），首版只呈现当前分支。
@@ -120,7 +120,7 @@ agent_start → turn_start
 
 ### 4.4 会话视图
 
-`SessionView` 与  的 `viewFor` 同形的字段：`transcript`、`streaming`、`interrupted`、`loaded`、`loading`、`model`、`thinkingLevel`、`configOptions`、`commands`、`queued`、`sessionState`、`error`。模型、思考档位、队列这些不进消息列表，放进这里，供 composer 的菜单和状态条使用。例外：`usage` 与 `contextUsage` 走用量专线 `sessionUsage`（`usageFor(id)` 读），不进 SessionView——流式的高频 usage patch 只换那条 signal，不整体替换 views（composer 与对话树不随 token 读数抖动）。审批策略不在这条线上：Pi 原生没有 approval policy 的概念，User 决定不实现，相关 UI 与 Store 动作已移除。
+`SessionView` 与  的 `viewFor` 同形的字段：`transcript`、`streaming`、`interrupted`、`loaded`、`loading`、`model`、`thinkingLevel`、`configOptions`、`commands`、`queued`、`sessionState`、`error`。模型、思考档位、队列这些不进消息列表，放进这里，供 composer 的菜单和状态条使用。例外：`usage` 与 `contextUsage` 走用量专线 `sessionUsage`（`usageFor(id)` 读），不进 SessionView——流式的高频 usage patch 只换那条 signal，不整体替换 views（composer 与对话树不随 token 读数抖动）。
 
 这条线上自定的部分：
 
@@ -143,7 +143,7 @@ agent_start → turn_start
 
 ### 4.7 页面侧的超时
 
-两条超时都在页面侧结算：界面请求带 `timeout`（毫秒）时，到点把请求撤下、重算会话态（审批门等阻塞位解除），**不发应答**——runtime 自己到点按取消结算，页面再回 `cancelled` 会与它相撞；快照（`get_state`/`get_entries`）15 秒没回来按失败处理（`interrupted` + 原因），可重试。
+两条超时都在页面侧结算：界面请求带 `timeout`（毫秒）时，到点把请求撤下、重算会话态（挂起请求等阻塞位解除），**不发应答**——runtime 自己到点按取消结算，页面再回 `cancelled` 会与它相撞；快照（`get_state`/`get_entries`）15 秒没回来按失败处理（`interrupted` + 原因），可重试。
 
 ## 5. 界面移植
 
@@ -157,7 +157,7 @@ agent_start → turn_start
 - **页面恒等于 sheet 尺寸。**【实测】高度链锁到视口（html/body/#root 100%），`body overflow: hidden`——滚动只属于页内 List。否则绝对定位的弹出层溢出视口会把文档撑出双向滚动条，浏览器还会自动滚动去「显示」弹出层，看起来像布局不跟手。
 - **弹出层在视口内碰撞避让，且随视口变化重算。** 页面画不出 WebEngineView 的矩形（独立渲染进程，合成按 item 裁剪，Qt 原生兄弟按 z-order 遮挡），所以菜单不追求「画出 view」。菜单行为交给 Radix UI DropdownMenu（portal 到 body，不受祖先 overflow 裁剪——早先手搓版二级菜单画在 Scroll 里被裁，点 provider 没反应）：floating-ui 避让在 resize/scroll 时自动重算（User 批注要求）。菜单内不出现滚动条。对话框卡 `max-height: calc(100vh - 32px)` 内滚。自检 SC 组断言菜单整体在视口内且文档滚动区恒等于视口。
 - **UI 以  为参考但允许偏离**（User 决定）：观感更好的成熟组件优先（菜单即 Radix + shadcn 观感、本仓库令牌样式）。
-- **菜单非模态。**【实测】Radix 菜单默认 modal，打开期间页面其余部分 `pointer-events: none`，点另一个触发器的那一下只被用来关旧菜单——「要点两次」。`modal={false}` 后同一次 pointerdown 既关旧菜单又被目标触发器处理。菜单开着时点发送、审批按钮、工具卡都一次生效。斜杠候选弹层（CM6 suggest widget）的「点外面关闭」由 CM6 `closeOnBlur` 承担：失焦收起、草稿保留，点外那一下点击照常落地。
+- **菜单非模态。**【实测】Radix 菜单默认 modal，打开期间页面其余部分 `pointer-events: none`，点另一个触发器的那一下只被用来关旧菜单——「要点两次」。`modal={false}` 后同一次 pointerdown 既关旧菜单又被目标触发器处理。菜单开着时点发送、对话框按钮、工具卡都一次生效。斜杠候选弹层（CM6 suggest widget）的「点外面关闭」由 CM6 `closeOnBlur` 承担：失焦收起、草稿保留，点外那一下点击照常落地。
 - **菜单宽度随内容、内容截断有提示。** `w-max` 加上下限（一级 10–20rem、子菜单 12–16rem，且不越过视口），`collisionPadding` 8px。内容被视口截断时在可滚方向渲染渐隐覆盖层（`data-scroll-more`），滚动条不出现。
 - **不画滚动条，不画聚焦描边。**【实测】用户讨厌滚动条与任何「框」的感觉：全局 `scrollbar-width: none`（滚动能力完整保留），输入框与所有元素 `outline: none`；键盘焦点改用底色高亮（`[role=button]:focus-visible`）或链接加粗下划线。那圈「丑陋的亮色边框」是浏览器 UA 对 `:focus-visible` 的默认 outline，不是输入框的 border。
 - **有意的偏差**：`Each` 的属性名 `key` 被 React 保留，写成 `keyOf`；nsh 组件里读 `.value` 自动订阅，这里先调一次 `useReactive()`（signals-react 的自动订阅依赖 Babel transform，`bun test` 与构建管线都没挂，两边一致的做法是显式订阅）。
@@ -236,14 +236,13 @@ ConversationTurnNavigator（clean-room：参数对齐、实现走本仓库原语
 
 **A2UI 的接缝**三处：Markdown 的围栏注册表；Store 的 `customEntries(id, customType)` 与 `extensionEvents`（不认识的扩展消息原样保留）；`EntryKinds` 的行种类扩展。
 
-## 7. 审批与扩展界面请求
+## 7. 扩展界面请求
 
 后端发来一条 `extension_ui_request`：
 
 | `method` | 界面 | 应答 |
 |---|---|---|
-| `select`，且对得上一个已开始执行、还没结束的工具调用 | Composer 上方的审批卡，选项来自请求 | 选中的字符串 |
-| `select`，对不上工具调用 | 对话框 | 选中的字符串 |
+| `select` | 对话框 | 选中的字符串 |
 | `confirm`、`input`、`editor` | 对话框 | `confirmed`、`value` |
 | `notify` | 转录里的一行通知，不等应答 | 无 |
 | `set_editor_text` | composer 草稿预填并聚焦；命令语义，预填取走即清（`takeEditorText`），重挂不重现 | 无 |
@@ -251,7 +250,7 @@ ConversationTurnNavigator（clean-room：参数对齐、实现走本仓库原语
 | `setWidget` | 只读文本行（`session-widget`）：默认输入框上方，`placement: "belowEditor"` 时在输入框与页脚之间 | 无 |
 | `setTitle` | 经桥的 title 属性上报给宿主（sheet 标题与会话名） | 无 |
 
-请求带 `timeout`（毫秒）时页面侧计时，到点撤卡、重算会话态、不发应答（§4.7）。请求负载里没有 `toolCallId`，Store 对工具卡是**启发式**配对：从后往前找「已发出 `tool_execution_start`、还没 `tool_execution_end`」的卡，跳过已被别的挂起请求认领的（并行工具调用时各配各的）；认领记在挂起条目上，应答/过期/撤下时释放。应答经 `extension_ui_response` 送回，后端放行，这一轮继续。Pi 那边这是一个阻塞调用：页面关闭或重建时后端重发未决的请求，重试就是重发命令。审批由 sheet 里的应用自己持有，外壳不管。
+请求带 `timeout`（毫秒）时页面侧计时，到点撤卡、重算会话态、不发应答（§4.7）。应答经 `extension_ui_response` 送回，这一轮继续。Pi 那边这是一个阻塞调用：页面关闭或重建时后端重发未决的请求，重试就是重发命令。挂起的请求由 sheet 里的应用自己持有，外壳不管。工具审批卡与它的启发式工具卡配对曾在此节，已随审批门整体移除（Q44）。
 
 ## 8. 生命周期与安全
 
@@ -280,7 +279,7 @@ ConversationTurnNavigator（clean-room：参数对齐、实现走本仓库原语
 
 ### 9.3 端到端自检（SC 组）
 
-`STEER_SELFTEST_SCRIPTED_HARNESS=1`（已入 `make selftest-all`）：脚本化后端驱动真实页面，桥层断言事件序列（条目紧跟各自 `message_end`）、中止、审批门阻塞与放行、隐藏再切回的重放；DOM 层断言 composer 打字 + 真实鼠标发送、工具卡展开、剪贴板写入、错误行、全程 JS 控制台无错误。合成鼠标走标准 item 交付；打字经原生 value setter + input 事件（React 受控输入认这个）。
+`STEER_SELFTEST_SCRIPTED_HARNESS=1`（已入 `make selftest-all`）：脚本化后端驱动真实页面，桥层断言事件序列（条目紧跟各自 `message_end`）、中止、界面请求的重发与重放、隐藏再切回的重放；DOM 层断言 composer 打字 + 真实鼠标发送、工具卡展开、剪贴板写入、错误行、全程 JS 控制台无错误。合成鼠标走标准 item 交付；打字经原生 value setter + input 事件（React 受控输入认这个）。
 
 虚拟化列表的两个实测坑：窗口外的行不挂载，滚到目标要逐屏搜索再收敛；行高测量沉降期的瞬态重叠会让真实点击落到邻行——SC 组以工具卡折叠柄断言真实命中，复制按钮用 DOM click 触发（权限与写入仍走真实路径）。List 的偏移表必须在测量后重算（memo 依赖带 version），否则高于估算的行永久重叠。
 

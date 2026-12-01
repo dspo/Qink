@@ -119,11 +119,10 @@ export type SessionModelsState = {
   error?: string;
 };
 
-/** 一个绑定中的界面请求：select 对到已开始执行、还没结束的工具调用（审批） */
+/** 一个绑定中的界面请求（扩展的 confirm / input / editor / select 表单） */
 export interface PendingUiRequest {
   sessionId: string;
   request: RpcExtensionUIRequest;
-  toolCallId?: string;
 }
 
 /**
@@ -1124,7 +1123,7 @@ function handleUiRequest(id: string, request: RpcExtensionUIRequest): void {
       // 页面计时到点撤下（后端到点自行取消，不发应答）
       pendingUi.value = {
         ...pendingUi.value,
-        [request.id]: { sessionId: id, request, toolCallId: pairOpenToolCall(id) },
+        [request.id]: { sessionId: id, request },
       };
       patchView(id, { sessionState: "waiting_user" });
       armUiRequestTimer(id, request);
@@ -1135,27 +1134,6 @@ function handleUiRequest(id: string, request: RpcExtensionUIRequest): void {
       pushExtensionEvent(id, "uiRequest", request);
     }
   }
-}
-
-/** 审批卡对到的工具调用：已发出 tool_execution_start、还没 tool_execution_end 的那张卡 */
-/**
- * 审批卡配哪张工具卡：启发式——请求负载里没有 toolCallId，做不到精确配对。
- * 从后往前找执行中的卡，跳过已被别的挂起请求认领的（并行工具调用时两个
- * select 各配各的，不会都配到最后一张）。认领记在 PendingUiRequest.toolCallId，
- * 应答/过期/撤下时随条目释放。
- */
-function pairOpenToolCall(id: string): string | undefined {
-  const claimed = new Set(
-    Object.values(pendingUi.value)
-      .filter((entry) => entry.sessionId === id && entry.toolCallId !== undefined)
-      .map((entry) => entry.toolCallId!),
-  );
-  const entries = views.value[id]?.transcript.entries ?? [];
-  for (let index = entries.length - 1; index >= 0; index -= 1) {
-    const row = entries[index];
-    if (row.kind === "tool" && row.status === "in_progress" && !claimed.has(row.toolCallId)) return row.toolCallId;
-  }
-  return undefined;
 }
 
 function pushExtensionEvent(sessionId: string, kind: ExtensionEvent["kind"], payload: unknown): void {
@@ -1276,7 +1254,7 @@ function mountAsk(id: string, ask: PendingAsk): void {
   if (current.pendingAsks.some((existing) => existing.toolCallId === ask.toolCallId)) return;
   patchView(id, {
     pendingAsks: [...current.pendingAsks, ask],
-    // 提问停车期间模型在等用户：会话态跟着卡片走（与审批同一词表）
+    // 提问停车期间模型在等用户：会话态跟着卡片走（与挂起表单同一词表）
     sessionState: "waiting_user",
   });
 }
@@ -1491,7 +1469,7 @@ export function respondUi(requestId: string, build: (request: RpcExtensionUIRequ
   resumeAfterAnswer(entry.sessionId);
 }
 
-/** select 的应答：选中的字符串（审批卡的「允许一次/始终允许/拒绝」） */
+/** select 的应答：选中的字符串（选项来自请求本身） */
 export function answerSelect(requestId: string, value: string): void {
   respondUi(requestId, () => ({ type: "extension_ui_response", id: requestId, value }));
 }
@@ -1750,7 +1728,7 @@ export function sendEntryNow(entryId: string): void {
 
 /**
  * 空草稿 Enter 的 fast-track：立即发队首（Zed 的 try_fast_track）。
- * 等待应答（提问卡/审批挂起）时不触发：Enter 语义上不像「放弃回答并打断」。
+ * 等待应答（提问卡/挂起表单）时不触发：Enter 语义上不像「放弃回答并打断」。
  */
 export function fastTrackFirst(): void {
   const id = boundId.value;

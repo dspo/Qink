@@ -95,7 +95,7 @@ test("真实 runtime 冒烟：hello → open → 状态/命令/条目/档位 →
   expect(hello.piVersion).toBe(VERSION);
 
   // 2-3. 装载进度：隔离 agent 目录没有凭据与外部资源，模型目录为空；resources
-  // 阶段已装载常开扩展族（审批门/提示节/artifacts 守卫/派发/todos/ask 以
+  // 阶段已装载常开扩展族（提示节/artifacts 守卫/派发/todos/ask 以
   // inline 工厂进清单）与随包技能 todos
   const models = JSON.parse(processLines[1]!.slice(PROCESS_ROUTE.length + 1)) as Record<string, unknown>;
   expect(models).toMatchObject({ op: "progress", id: SESSION_ID, phase: "models", providers: [], models: 0 });

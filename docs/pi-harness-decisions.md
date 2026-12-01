@@ -35,7 +35,7 @@
 | Q27 | 工具卡的事实从哪来 | Store 从 Pi 自己的数据派生：`result.details`、参数、Pi 追加的状态行；实时与快照同一个出口 |  的这些事实由 distro 提供，这条线上在 Pi 的原生数据里都有，整条消息落进会话文件所以重放也有。[前端](pi-harness-frontend.md) §4.3 |
 | Q28 | 前端怎么验证 | 单测用 bun test；自检 P 组冒烟页面装载；浏览器开发夹具看界面；端到端自检用脚本化后端驱动真实页面 | bun 的测试环境与打包产物对 CommonJS 的互操作不一致，单测全绿也可能在真实引擎里启动即崩，必须在引擎里也验一次。[前端](pi-harness-frontend.md) §9 |
 | Q29 | 正文字体 | Geist / Geist Mono 可变字体随包（SIL OFL 1.1，许可证同包），与  的 sheet 字面一致 |  DESIGN §3.4；OFL 允许随包分发。两个 woff2 共约 141 kB |
-| Q30 | 审批策略（approval policy） | 不实现：Pi 原生没有这个概念，User 决定不做；前端相关 UI 与 Store 动作移除。审批门本身保留（Pi 原生 select） | User 决定 |
+| Q30 | 审批策略（approval policy） | 不实现：Pi 原生没有这个概念，User 决定不做；前端相关 UI 与 Store 动作移除。审批门本身保留（Pi 原生 select；Q44 已撤销） | User 决定 |
 | Q31 | 菜单组件 | Radix UI DropdownMenu（MIT）+ 本仓库令牌样式；UI 以  为参考但允许偏离 | User 决定「可以偏离  的 UI」；手搓菜单二级被祖先 overflow 裁剪、观感差 |
 | Q32 | 滚动条与聚焦描边 | 全局不画滚动条（滚动能力保留）；任何元素不画聚焦 outline，键盘焦点用底色/下划线高亮 | User 决定「我讨厌滚动条」「永远不要让用户感受到这里有个边框」 |
 | Q33 | 菜单交互 | 非模态（一次点击即切换）、宽度随内容自适应、内容截断时渐隐提示 | User 要求按成熟 web 实践；Radix 默认 modal 导致「要点两次」【实测】 |
@@ -51,6 +51,7 @@
 | Q42 | 用户消息导航 rail 参考  ConversationTurnNavigator | Clean-room 参数对齐：独立 agent 只提取行为规格（左 12/宽 24、10px 槽、山形 2.6/1.7/1.25/1 渲染夹 2、120/80ms 气泡宽限、320 宽两段预览 220 字两段、864px 宽度门、align-start 跳转、scroll-spy 取离视口顶最近提问），实现按本仓库原语/令牌/虚拟化 List 从头写，不搬参考源码；hover/focus 两源分离、List contentInset 口径是本线自增 | User 指示参考  设计实现（截图 + 仓库）。照 Q34 先例（mermaid 参考  strict）记参数对齐依据；规格提取与实现分离符合技术红线 Clean Room 条款。评审补记：pointer 触发的 focus 不算 focus 源（否则点过一次山形钉死、气泡关不掉）；tick 底色走 class 保 :focus-visible 高亮生效。[前端](pi-harness-frontend.md) §5.4 |
 
 | Q43 | 品牌 tray 与桌面集成的产品语义 | macOS 应用图标一律走 bundle icns（Apple 网格 824/1024 留白，`script/gen-brand-icons.sh` 再生成），运行时禁用 `setWindowIcon`——Qt 在 macOS 会经 NSApp icon 覆盖 Dock/Cmd+Tab 图标，满幅 PNG 会顶掉网格留白版（main.cpp 已 `#ifndef Q_OS_MACOS` 限到 Windows/Linux）；tray 随窗口退出，不做菜单栏常驻——应用保持 quit on last window closed，关窗即退、托盘随之消失，「显示 Steer」只覆盖最小化/被遮挡两场景；常驻菜单栏需 `setQuitOnLastWindowClosed(false)` + 关窗改 hide，属行为变更，产品拍板前不做 | 评审 r2 nit 1。探针实证 setWindowIcon 前后 NSApp.applicationIconImage 变化（评审 r1 #1）；tray 寿命两轮评审确认非缺陷而是产品拍板项（评审 r2 #7），落册防再次追问 |
+| Q44 | 工具审批门整体移除 | 撤销 Q30 的「审批门本身保留」：harness 不再挂 PermissionGate（`tool_call` 钩子上的三选项 select 门），非只读工具直接执行；pi-app 删审批卡（ApprovalCard）与工具卡启发式配对，扩展界面请求只剩对话框（confirm/input/editor/select）。依据：Pi 原生没有审批能力（官方 security.md：不在工具调用前征求批准），门是自建的应用层策略；产品决定不要这层 | User 指示（2026-12-01）。[线协议](pi-harness-protocol.md) §4.4、[前端](pi-harness-frontend.md) §7 随改 |
 
 ## 2. 被否掉的路径
 
@@ -82,7 +83,7 @@ AG-UI 本身没有问题：1.0.5，MIT，31 种事件，审批是一等语义。
 
 核对 Pi 1.5.0 的发布包时发现，Pi 自带的 RPC 模式本身就是 stdin 与 stdout 上的 JSON 行协议：34 种命令、带 `id` 的应答、事件的线上形式、扩展界面的请求与应答，都有定义。既然 Pi 自己的词汇够用，按 Q13 就不再引入 ACP。
 
-ACP 的结构化权限请求比 Pi 的宽。按 Q15 不引入它：审批用 Pi 的 `select`，三个选项，见[线协议](pi-harness-protocol.md) §4.4。
+ACP 的结构化权限请求比 Pi 的宽。按 Q15 不引入它。Q30 曾以 Pi 的 `select` 三选项自建审批门，Q44 已整体移除，见[线协议](pi-harness-protocol.md) §4.4。
 
 ### 2.5 其他
 
@@ -108,7 +109,6 @@ ACP 的结构化权限请求比 Pi 的宽。按 Q15 不引入它：审批用 Pi 
 | 问题 | 默认 |
 |---|---|
 | 仓库布局 | 根目录 `pi-app/`、`pi-harness/`、`contracts/` 三个目录，理由见[架构](pi-harness-architecture.md) §4 |
-| 审批 | 用 Pi 的 `select`，三个选项：允许一次、始终允许、拒绝 |
 | 与 Pi 自带 `RpcClient` 的兼容 | 无路由前缀的行落到默认会话 |
 | 休眠与回收的数值 | 45 秒、60 秒、512 MB |
 | 大块内容的读取通道 | 首版不做，保留为预案 |

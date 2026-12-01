@@ -5,7 +5,7 @@
  * 放行才补 `onOpenChange({open:false,reason})` + `onClose`——open 由应用持有。
  * 焦点：打开时移入对话框、Tab 圈在里头、关闭后回到原处；`aria-modal`。
  * 语义按 nsh 声明核实（DialogProps/DialogHostProps、DialogChangeReason）；
- * approvals.tsx 的用法是目标形状（class 卡片样式 + backdropClass + onCancel）。
+ * elicitation.tsx 的用法是目标形状（class 卡片样式 + backdropClass + onCancel）。
  *
  * 有意简化/不移植：进场动画只有 fade/slide 的 CSS 关键帧、退场即刻（nsh 的
  * 演示动画走原生布局动画）；`closeOnSwipe`（手机浏览器的下滑）不实现；

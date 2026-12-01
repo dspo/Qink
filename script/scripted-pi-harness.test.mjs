@@ -39,7 +39,6 @@ import {
   READ_TEXT,
   READ_TRUNCATION,
   SCRIPTED_MODELS,
-  SELECT_OPTIONS,
   SUBAGENTS_COMPLETION_TEXT,
   SUBAGENTS_CLOSING_TEXT,
   SUBAGENTS_OUTPUT,
@@ -47,8 +46,6 @@ import {
   SUBAGENTS_RUN_SETTLED,
   SUBAGENTS_TASK_SETTLED,
   TOOL_CALL_ID,
-  TOOL_DENY_RESULT,
-  TOOL_DENY_TEXT,
   THINKING_REPLY_TEXT,
   THINKING_THOUGHTS_TEXT,
   TODO_SCRIPT_ADD_TITLE,
@@ -550,7 +547,7 @@ describe("scripted-pi-harness", () => {
     expect(agentEnd.messages.map((m) => m.role)).toEqual(["user", "assistant", "toolResult", "assistant"]);
   }
 
-  /** 无审批门场景的跑法：发出 prompt，等整轮结束 */
+  /** 一轮到底的跑法：发出 prompt，等整轮结束 */
   async function runScenario(message) {
     const harness = startHarness();
     await openSession(harness, "s1");
@@ -575,7 +572,7 @@ describe("scripted-pi-harness", () => {
     };
   }
 
-  test("tools 剧本（真实 bash）：select 阻塞，允许后成功且 result 与结果消息一致", async () => {
+  test("tools 剧本（真实 bash）：工具成功且 result 与结果消息一致", async () => {
     const harness = startHarness();
     await openSession(harness, "s1");
 
@@ -599,15 +596,6 @@ describe("scripted-pi-harness", () => {
       toolName: "bash",
     });
 
-    const select = await harness.next(
-      (f) => f.payload.type === "extension_ui_request" && f.payload.method === "select",
-      "select 审批请求",
-    );
-    expect(select.payload.options).toEqual(SELECT_OPTIONS);
-    expect(select.payload.title).toBe("允许运行 bash？");
-    await harness.expectNone((f) => f.payload.type === "tool_execution_end", "提前出现的 tool_execution_end");
-
-    harness.letter("s1", { type: "extension_ui_response", id: select.payload.id, value: "允许一次" });
     const toolEnd = await harness.next((f) => f.payload.type === "tool_execution_end", "tool_execution_end");
     expect(toolEnd.payload.isError).toBe(false);
     expect(toolEnd.payload.durationMs).toBeGreaterThan(0);
@@ -620,14 +608,7 @@ describe("scripted-pi-harness", () => {
 
     await harness.next((f) => f.payload.type === "agent_settled", "agent_settled");
     assertToolSequence(harness, "2");
-    // 审批请求夹在 tool_execution_start 与 tool_execution_end 之间
     const frames = harness.frames;
-    expect(frames.findIndex((f) => f.payload.type === "extension_ui_request")).toBeGreaterThan(
-      frames.findIndex((f) => f.payload.type === "tool_execution_start"),
-    );
-    expect(frames.findIndex((f) => f.payload.type === "tool_execution_end")).toBeGreaterThan(
-      frames.findIndex((f) => f.payload.type === "extension_ui_request"),
-    );
 
     const { resultMessage, resultEntry } = await toolFrames(harness, "4");
     expect(resultMessage.content).toEqual([{ type: "text", text: BASH_OUTPUT }]);
@@ -783,96 +764,56 @@ describe("scripted-pi-harness", () => {
     await harness.close();
   });
 
-  test("tools 剧本：拒绝后 tool_execution_end 带 isError", async () => {
+  test("confirm 剧本：cancelled 的应答走取消收尾", async () => {
     const harness = startHarness();
     await openSession(harness, "s1");
-    harness.letter("s1", { id: "2", type: "prompt", message: "tools:演示" });
+    harness.letter("s1", { id: "2", type: "prompt", message: "confirm:演示" });
     await harness.nextResponse("2");
-    const select = await harness.next(
-      (f) => f.payload.type === "extension_ui_request" && f.payload.method === "select",
-      "select 审批请求",
+    const confirm = await harness.next(
+      (f) => f.payload.type === "extension_ui_request" && f.payload.method === "confirm",
+      "confirm 界面请求",
     );
-    harness.letter("s1", { type: "extension_ui_response", id: select.payload.id, value: "拒绝" });
-
-    const toolEnd = await harness.next(
-      (f) => onSession("s1")(f) && f.payload.type === "tool_execution_end",
-      "tool_execution_end",
+    harness.letter("s1", { type: "extension_ui_response", id: confirm.payload.id, cancelled: true });
+    const settled = await harness.next(
+      (f) => onSession("s1")(f) && f.payload.type === "agent_settled",
+      "agent_settled",
     );
-    expect(toolEnd.payload.isError).toBe(true);
-    // 被拒绝时工具没执行：result 换成固定的拒绝文本
-    expect(toolEnd.payload.result).toEqual({ content: [{ type: "text", text: TOOL_DENY_RESULT }], isError: true });
-
-    // 拒绝后仍有收尾文本（下一个 turn 的助手消息）
-    const closing = await harness.next(
-      (f) =>
-        onSession("s1")(f) &&
-        f.payload.type === "message_end" &&
-        f.payload.message.role === "assistant" &&
-        f.payload.message.content[0]?.type === "text",
-      "拒绝后的收尾消息",
-    );
-    expect(closing.payload.message.content[0].text).toBe(TOOL_DENY_TEXT);
-
-    // turn 1 的 turn_end 带上 isError 的工具结果
-    const turnEnds = harness.frameAll((f) => onSession("s1")(f) && f.payload.type === "turn_end");
-    expect(turnEnds.some((f) => f.payload.toolResults?.[0]?.isError === true)).toBe(true);
-    await harness.close();
-  });
-
-  test("tools 剧本：cancelled 的应答也算拒绝", async () => {
-    const harness = startHarness();
-    await openSession(harness, "s1");
-    harness.letter("s1", { id: "2", type: "prompt", message: "tools:演示" });
-    await harness.nextResponse("2");
-    const select = await harness.next(
-      (f) => f.payload.type === "extension_ui_request" && f.payload.method === "select",
-      "select 审批请求",
-    );
-    harness.letter("s1", { type: "extension_ui_response", id: select.payload.id, cancelled: true });
-    const toolEnd = await harness.next(
-      (f) => onSession("s1")(f) && f.payload.type === "tool_execution_end",
-      "tool_execution_end",
-    );
-    expect(toolEnd.payload.isError).toBe(true);
+    expect(settled.payload.aborted).toBe(false);
     await harness.close();
   });
 
   test("open 幂等：会话活着时重发未决的界面请求", async () => {
     const harness = startHarness();
     await openSession(harness, "s1");
-    harness.letter("s1", { id: "2", type: "prompt", message: "tools:演示" });
-    const select = await harness.next(
-      (f) => f.payload.type === "extension_ui_request" && f.payload.method === "select",
-      "select 审批请求",
+    harness.letter("s1", { id: "2", type: "prompt", message: "confirm:演示" });
+    const confirm = await harness.next(
+      (f) => f.payload.type === "extension_ui_request" && f.payload.method === "confirm",
+      "confirm 界面请求",
     );
 
-    // 页面重载场景：再 open 一次，未决的 select 应原样重发（同一条请求、同一个 id）
+    // 页面重载场景：再 open 一次，未决的 confirm 应原样重发（同一条请求、同一个 id）
     await openSession(harness, "s1");
-    const selectFrames = harness.frames.filter(
-      (f) => f.payload.type === "extension_ui_request" && f.payload.method === "select",
+    const confirmFrames = harness.frames.filter(
+      (f) => f.payload.type === "extension_ui_request" && f.payload.method === "confirm",
     );
-    expect(selectFrames.length).toBe(2);
-    expect(selectFrames[1].payload).toEqual(selectFrames[0].payload);
+    expect(confirmFrames.length).toBe(2);
+    expect(confirmFrames[1].payload).toEqual(confirmFrames[0].payload);
 
     // 用同一个 id 应答：阻塞中的剧本继续走
-    harness.letter("s1", { type: "extension_ui_response", id: select.payload.id, value: "始终允许" });
-    const toolEnd = await harness.next(
-      (f) => onSession("s1")(f) && f.payload.type === "tool_execution_end",
-      "tool_execution_end",
-    );
-    expect(toolEnd.payload.isError).toBe(false);
+    harness.letter("s1", { type: "extension_ui_response", id: confirm.payload.id, confirmed: true });
+    await harness.next((f) => onSession("s1")(f) && f.payload.type === "agent_settled", "agent_settled");
     await harness.close();
   });
 
   test("open 幂等：流式中先重放在途一轮的事件行，再应答 open；一轮结束后不重放", async () => {
     const harness = startHarness({ STEER_SCRIPT_DELAY_MS: "10" });
     await openSession(harness, "s1");
-    // tools 剧本会阻塞在审批门上：流停住，重放段因此完全确定
-    harness.letter("s1", { id: "1", type: "prompt", message: "tools:演示" });
+    // confirm 剧本会阻塞在界面请求上：流停住，重放段因此完全确定
+    harness.letter("s1", { id: "1", type: "prompt", message: "confirm:演示" });
     expect((await harness.nextResponse("1")).payload.data).toEqual({ disposition: "started" });
     await harness.next(
-      (f) => f.payload.type === "extension_ui_request" && f.payload.method === "select",
-      "select 审批请求",
+      (f) => f.payload.type === "extension_ui_request" && f.payload.method === "confirm",
+      "confirm 界面请求",
     );
     const runStart = harness.frames.findIndex((f) => f.payload.type === "agent_start");
     expect(runStart).toBeGreaterThanOrEqual(0);
@@ -885,12 +826,12 @@ describe("scripted-pi-harness", () => {
       "重放后的 open 应答",
     );
     const reopenIndex = harness.frames.indexOf(reopen);
-    // 未决的 select 请求重发在重放之后、应答之前
-    const selectFrames = harness.frames.filter(
-      (f) => f.payload.type === "extension_ui_request" && f.payload.method === "select",
+    // 未决的 confirm 请求重发在重放之后、应答之前
+    const confirmFrames = harness.frames.filter(
+      (f) => f.payload.type === "extension_ui_request" && f.payload.method === "confirm",
     );
-    const reSelectIndex = harness.frames.indexOf(selectFrames[1]);
-    expect(selectFrames.length).toBe(2);
+    const reSelectIndex = harness.frames.indexOf(confirmFrames[1]);
+    expect(confirmFrames.length).toBe(2);
     const replay = harness.frames.slice(buffered, reSelectIndex);
 
     // 重放从「最近的 agent_start」起、到阻塞前最后一条事件行为止（界面请求
@@ -908,8 +849,8 @@ describe("scripted-pi-harness", () => {
     expect(replay.some((f) => f.route === "/process")).toBe(false);
     expect(reSelectIndex).toBeLessThan(reopenIndex);
 
-    // 用同一个 id 应答重发的 select：阻塞中的剧本继续走完
-    harness.letter("s1", { type: "extension_ui_response", id: selectFrames[1].payload.id, value: "允许一次" });
+    // 用同一个 id 应答重发的 confirm：阻塞中的剧本继续走完
+    harness.letter("s1", { type: "extension_ui_response", id: confirmFrames[1].payload.id, confirmed: true });
     await harness.next((f) => f.payload.type === "agent_settled", "agent_settled");
 
     // 一轮结束（agent_settled）后缓存即弃：再 open 不重放

@@ -2241,48 +2241,26 @@ int run(QQmlApplicationEngine *engine)
             });
             check(longStarted && aborted, "SCRIPTED：流式中 abort 以 aborted 收场");
 
-            // SC4. 审批门：select 夹在执行 start/end 之间；应答后放行并跑第二轮
+            // SC4（审批卡）已随审批门整体移除：脚本化后端不再有 tools 的 select 门，
+            // 扩展界面请求的对话框面由 pi-app 的组件测试覆盖。工具卡折叠柄的点击面
+            // （原先由 SC4 的 tools 一轮顺手留在转录里）改由这里自己起一轮。
             const int beforeTools = sLines.size();
             sSend(QStringLiteral("{\"id\":\"s4\",\"type\":\"prompt\",\"message\":\"tools:演示\"}"));
-            const bool selectArrived = waitPaper([](const QJsonObject &o) {
-                return o.value("type").toString() == QLatin1String("extension_ui_request")
-                    && o.value("method").toString() == QLatin1String("select");
+            const bool toolsSettled = waitUntil([&] {
+                for (int i = beforeTools; i < sLines.size(); i++) {
+                    const QJsonObject o = QJsonDocument::fromJson(sLines.at(i).toUtf8()).object();
+                    if (o.value("type").toString() == QLatin1String("agent_settled") && !o.value("aborted").toBool())
+                        return true;
+                }
+                return false;
             });
-            bool endBeforeSelect = false;
-            for (int i = beforeTools; i < sLines.size(); i++) {
-                const QJsonObject o = QJsonDocument::fromJson(sLines.at(i).toUtf8()).object();
-                if (o.value("type").toString() == QLatin1String("tool_execution_end"))
-                    endBeforeSelect = true;
-            }
-            check(selectArrived && !endBeforeSelect, "SCRIPTED：审批门真的阻塞（select 之前没有执行 end）");
-            const bool approvalDom = waitUntil([&] {
+            // 工具卡真的进转录（SC7a 的 tool-toggle 点击依赖它，这里把依赖变显式）
+            const bool toolCardInTranscript = waitUntil([&] {
                 return pageEval(QStringLiteral(
-                    "!!document.querySelector('[data-testid=session-approval]') ? 'true' : 'false'"))
+                    "!!document.querySelector('[data-testid=tool-toggle]') ? 'true' : 'false'"))
                     == QLatin1String("true");
             });
-            if (!approvalDom)
-                qDebug().noquote() << "    [SC4 诊断] waiting ="
-                                   << pageEval(QStringLiteral("!!document.querySelector('[data-testid=session-waiting]') ? 'true' : 'false'"))
-                                   << "body =" << pageEval(QStringLiteral("document.body.innerText.slice(0, 300)"));
-            check(approvalDom, "SCRIPTED：审批卡出现在 composer 上方");
-            // 真实鼠标点「允许一次」
-            const bool clickedAllow = clickTestID(QStringLiteral("approval-allow-once"));
-            const bool allowedEnd = waitPaper([](const QJsonObject &o) {
-                return o.value("type").toString() == QLatin1String("tool_execution_end")
-                    && !o.value("isError").toBool();
-            });
-            const bool toolsSettled = waitPaper([](const QJsonObject &o) {
-                return o.value("type").toString() == QLatin1String("agent_settled")
-                    && !o.value("aborted").toBool();
-            });
-            int turnStarts = 0;
-            for (int i = beforeTools; i < sLines.size(); i++) {
-                const QJsonObject o = QJsonDocument::fromJson(sLines.at(i).toUtf8()).object();
-                if (o.value("type").toString() == QLatin1String("turn_start"))
-                    turnStarts += 1;
-            }
-            check(clickedAllow && allowedEnd && toolsSettled && turnStarts == 2,
-                  "SCRIPTED：点允许一次经桥应答，工具放行并跑收尾第二轮");
+            check(toolsSettled && toolCardInTranscript, "SCRIPTED：tools 剧本一轮收场，工具卡进转录");
 
             // SC5. 隐藏再切回：流式中切走（视图卸载）再切回，open 重放在途一轮
             const QString sNid = call(selfTest, "activeNid").toString();
@@ -2995,7 +2973,7 @@ int run(QQmlApplicationEngine *engine)
                 " return el && document.activeElement === el ? 'true' : 'false'; })()"))
                 == QLatin1String("true");
             // 几何约束：面板只占转录区纵向空间——底部不压 composer 上方的停靠栈
-            // （statusText/queued/notice/横幅/ask 卡/审批卡/composer 都在
+            // （statusText/queued/notice/横幅/ask 卡/composer 都在
             // testID=composer 的容器里，它的上缘就是停靠栈顶）
             const QString panelGeometry = pageEval(QStringLiteral(
                 "(() => { const p = document.querySelector('[data-testid=plan-panel]');"

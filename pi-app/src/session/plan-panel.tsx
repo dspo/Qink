@@ -4,7 +4,7 @@
  * 焦点陷阱，面板开着时对话转录仍可滚动、composer 与停靠栈仍可交互，两者
  * 同层共存。挂载点在 chat-view 的转录容器（position relative）里，所以纵向
  * 永远被约束在转录区内——底部不会压到 composer 上方的停靠栈（statusText/
- * queued/notice/横幅/ask 卡/审批卡）；横向靠右，给对话留出可见区域。内容
+ * queued/notice/横幅/ask 卡）；横向靠右，给对话留出可见区域。内容
  * 超高在面板内部滚（Q32 全局不画滚动条）。
  *
  * 画会话的共享 TODO 计划——散件道在上、任务组在下。勾选在 done/pending 之间
