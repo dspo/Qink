@@ -100,6 +100,24 @@ function handle(route, paper) {
           trusted: true,
         });
         emit(route, { op: "open", id: msg.id, ok: true });
+        // 容器行活态（协议 §4.2）：open 后发一条 activity 通知。boot-/busy-
+        // 前缀驱动 running=true（宿主 activity 属性转发与 QML 聚合的自检探针），
+        // 其余空闲；lastActiveAt 取当前毫秒，判据只要求 > 0
+        const activityRunning = String(msg.id).startsWith("boot-")
+          || String(msg.id).startsWith("busy-");
+        emit(route, {
+          op: "activity",
+          id: msg.id,
+          running: activityRunning,
+          turnRunning: activityRunning,
+          bashRunning: false,
+          compacting: false,
+          pendingUICount: 0,
+          pendingAskCount: 0,
+          subagentRunning: false,
+          lastTurnFailed: false,
+          lastActiveAt: Date.now(),
+        });
         return;
       case "close":
         log("close", msg.id, "graceMs:", msg.graceMs ?? 0);

@@ -9,15 +9,22 @@ Item {
     required property string cwd
     required property int sheetCount
     required property string containerId
+    // 容器内 sheet 的活态聚合（ShellStore.updateStatusCounts 写入行角色）
+    required property int runningCount
+    required property int unreadCount
+    required property int errorCount
+    required property real lastActiveAt
     // 已归档行：点击恢复（unarchive）而非打开，按钮是恢复而非归档
     required property bool archived
 
     readonly property bool selected: !archived && ShellStore.activeContainerId === rowRoot.containerId
+    // 第三行只在有非零计数时出现：没有状态行时保持 46 的原行高
+    readonly property bool hasStatusLine: runningCount > 0 || unreadCount > 0 || errorCount > 0
     // HoverHandler 与子项 MouseArea 不抢 hover：整行悬浮时归档按钮保持可见可点
     HoverHandler { id: rowHover }
 
     width: ListView.view ? ListView.view.width - 16 : 0
-    height: 46
+    height: rowRoot.hasStatusLine ? 62 : 46
     x: 8
 
     // 复用时重绘左缘描边（Canvas 内容不随委托复用自动刷新）
@@ -100,6 +107,71 @@ ctx.fillRect(0, 0, 3, h)
                 text: qsTr("%1 个面板").arg(rowRoot.sheetCount)
                 font.pixelSize: 11
                 color: Theme.faint
+            }
+        }
+
+        // 状态行：Spinner + N（物理在跑）、蓝点 + N（未读）、红点 + N（失败）。
+        // 有非零计数才出现；三类可同时亮（running 与 unread 不互斥）
+        Row {
+            visible: rowRoot.hasStatusLine
+            spacing: 10
+            height: visible ? 13 : 0
+
+            Row {
+                visible: rowRoot.runningCount > 0
+                height: 13
+                spacing: 4
+                Spinner {
+                    anchors.verticalCenter: parent.verticalCenter
+                    size: 11
+                    running: rowRoot.visible && rowRoot.runningCount > 0
+                }
+                Text {
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: qsTr("+ %1").arg(rowRoot.runningCount)
+                    font.pixelSize: 11
+                    color: Theme.faint
+                }
+            }
+
+            Row {
+                visible: rowRoot.unreadCount > 0
+                height: 13
+                spacing: 4
+                Rectangle {
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: 6
+                    height: 6
+                    radius: 3
+                    color: Theme.info
+                    Accessible.ignored: true
+                }
+                Text {
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: qsTr("+ %1").arg(rowRoot.unreadCount)
+                    font.pixelSize: 11
+                    color: Theme.faint
+                }
+            }
+
+            Row {
+                visible: rowRoot.errorCount > 0
+                height: 13
+                spacing: 4
+                Rectangle {
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: 6
+                    height: 6
+                    radius: 3
+                    color: Theme.destructive
+                    Accessible.ignored: true
+                }
+                Text {
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: qsTr("+ %1").arg(rowRoot.errorCount)
+                    font.pixelSize: 11
+                    color: Theme.faint
+                }
             }
         }
     }

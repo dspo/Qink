@@ -434,6 +434,25 @@ void Workspaces::touchContainer(const QString &containerId)
     writeJson(dir.filePath("registry.json"), registryFile);
 }
 
+void Workspaces::touchActivity(const QString &containerId)
+{
+    if (containerId.isEmpty())
+        return;
+    const QDir dir(m_root);
+    QJsonObject registryFile = readJson(dir.filePath("registry.json"));
+    QJsonArray containers = registryFile.value("containers").toArray();
+    const int at = indexOfContainer(containers, containerId);
+    if (at < 0)
+        return;
+    QJsonObject container = containers.at(at).toObject();
+    container["updatedAt"] = double(QDateTime::currentMSecsSinceEpoch());
+    containers.replace(at, container);
+    registryFile["containers"] = containers;
+    // 只推进 updatedAt：activeContainerId 原样保留（不复用 touchContainer，
+    // 否则后台容器的活动会把前台容器抢走）
+    writeJson(dir.filePath("registry.json"), registryFile);
+}
+
 void Workspaces::setActiveContainer(const QString &containerId)
 {
     const QDir dir(m_root);

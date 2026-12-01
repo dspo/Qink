@@ -543,6 +543,13 @@ void PiSessionLink::handleControlLine(const QString &paper)
         const QString id = obj.value(QLatin1String("id")).toString();
         if (const QPointer<PiSessionBridge> bridge = m_bridges.value(id))
             bridge->notifyBootProgress(QJsonObject(obj).toVariantMap());
+    } else if (op == QLatin1String("activity")) {
+        // 容器行活态（协议 §4.2）：通知而非应答，不投信纸。按 id 投给对应桥的
+        // activity 属性，页面据此画 running / unread / error；transport 级失败
+        // 由既有的 backendExited/openFailed 信号表达，不走这条通道
+        const QString id = obj.value(QLatin1String("id")).toString();
+        if (const QPointer<PiSessionBridge> bridge = m_bridges.value(id))
+            bridge->notifyActivity(QJsonObject(obj).toVariantMap());
     } else if (op == QLatin1String("open") && !obj.value(QLatin1String("ok")).toBool()) {
         // open 失败（如 Pi 首条消息前不落盘、附着空会话失败）：控制应答归宿主、
         // 不投信纸，故经对应桥的 openFailed 信号通知页面（而非合成 Pi 失败应答），

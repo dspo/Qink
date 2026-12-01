@@ -24,7 +24,7 @@ flowchart LR
 ```
 
 - 依赖单向：body → handle → 读侧。没有 UI-to-UI 依赖，也没有按 hosting 类型内建标题规则的特判；连 sheet 的承载方式（原生 QML 还是 WebEngine）都不影响页签侧协议。
-- `SheetHandle` 是 QtObject（`Steer/SheetHandle.qml`），字段：`sheetId`、`kind`、`title`、`glyph`、`icon`（图像 URL）；`busy` / `badge` 是预留扩展位（状态通道，定案见 §8）。
+- `SheetHandle` 是 QtObject（`Steer/SheetHandle.qml`），字段：`sheetId`、`kind`、`title`、`glyph`、`icon`（图像 URL）、`busy` / `unread` / `failed` / `lastActiveAt`（状态通道，§9）；`badge` 是预留扩展位。
 - 曾经的方案（页签经 `ShellStore.sheetInfo()` 取 ListModel 条目）废弃：`ListModel.get()` 返回的对象【文档】明确「不保证保持有效，不该用于属性绑定或跨修改存储」，标题一旦动态化该路径即失效。现在唯一注册表是 `ShellStore.sheetHandles`（id → handle），`handleFor(id)` 供宿主与读侧查表。
 
 ## 3. 所有权与生命周期
@@ -64,7 +64,7 @@ body 与 handle 同以 `openSheetsModel` 移除为生命周期终点，同一触
 | QML 原生 | body 自己派生 | `Binding { target: handle }` 或 `onXChanged` | 初值 | 未实现 |
 | 占位 sheet（未实现 kind） | 无 | 不上报 | 静态初值 | 已落地 |
 
-**图标通道（`icon`，图像 URL）现状**：web 浏览器已落地——上报 `WebEngineView.icon`（Qt favicon provider 的内部 URL【文档】；读侧 `Image` 必须设 `sourceSize`，provider 按请求尺寸缩放，不设则给最大分辨率），空则维持上一值。favicon 是真彩品牌资产，不吃主题 tint（有意区别于 Glyph 的 monochrome）。其余 body 不上报，读侧回退 `glyph`；`icon` 不限网络图，body 可上报任意 url（含 qrc 本地资产）。`busy`（状态通道，页签画原生 spinner）已讨论定案未落地。
+**图标通道（`icon`，图像 URL）现状**：web 浏览器已落地——上报 `WebEngineView.icon`（Qt favicon provider 的内部 URL【文档】；读侧 `Image` 必须设 `sourceSize`，provider 按请求尺寸缩放，不设则给最大分辨率），空则维持上一值。favicon 是真彩品牌资产，不吃主题 tint（有意区别于 Glyph 的 monochrome）。其余 body 不上报，读侧回退 `glyph`；`icon` 不限网络图，body 可上报任意 url（含 qrc 本地资产）。`busy` / `unread` / `failed` / `lastActiveAt` 状态通道已落地（§9），页签条本轮只读标题/图标，容器行是首个消费方。
 
 ## 7. QML 原生 body 的两种等价写法
 
@@ -84,3 +84,18 @@ onSomeStateChanged: handle.title = …
 - **集成终端**：VT 解析提取 OSC 0/2 → 上报 title；`OSC 9;4` 进度状态 → `busy`（页签画原生 spinner，不透传 TUI 动画帧——nerd font 字形是终端内容区里的文本，与页签图标无关）；`OSC 1337` 内联图 → `icon`（届时配一个喂字节的小 image provider）。循环 printf 式高频改标题的节流是写侧责任。若走原生集成，选 VT 解析库须过 license 红线（qtermwidget 系 Konsole 血统，届时核验）；若走 xterm.js-in-WebEngine，其 `onTitleChange` 事件直接可绑，落 §6 第二行。
 - **session（已落地）**：标题是持久的会话身份状态， 同款（权威状态条目 + 派生投影）——harness 单写者，权威以 `zu.session_title` 自定义条目（带 source）落会话文件，优先级链 `custom > generated > first_input > default`：首条用户消息截断立即上屏，首轮并发的 sidecar 小请求精炼（一次会话一次，写回 CAS），用户 `/rename`（Pi 原生 `set_session_name`）永远赢并短路自动生成；中途话题漂移不重生成，老会话（有历史、无条目）不补写。页面 store 从条目派生 `view.name`（快照与增量同一条推导，占位不覆盖真值），经既有 `reportTitle → 桥 title → handle` 链上页签与侧栏。OSC 带内标题不用于 session（那是 §8 集成终端的通道）。品牌标走 glyph 线稿（`claude`/`codex`/`copilot` 已在 Glyph 库）或 qrc 位图走 `icon`，不捆绑 nerd font（字体补丁 MIT 但基底字体各有 license，核验成本高于自绘）。
 - **窗口标题**：活动 sheet 的 `handle.title` 直读即可，无需新机制。
+
+## 9. 状态通道（busy / unread / failed / lastActiveAt）
+
+会话页是首个写侧（issue #2）。数据源是 harness 控制面的 `activity` 通知（[pi-harness-protocol.md](pi-harness-protocol.md) §4.2），桥把它转成 `PiSessionBridge.activity`，`PiSessionSheet` 做展示侧裁决后写入自己的 handle：
+
+| 字段 | 语义 | 写侧口径 |
+|---|---|---|
+| `busy` | 物理在跑 | `turnRunning \|\| bashRunning \|\| compacting \|\| subagentRunning`；pending 界面请求与待答提问不算（它们是「等人」，走 unread） |
+| `unread` | 用户还没看到的新动静 | 主 agent `turnRunning` 由 true→false，或 `pendingAskCount > 0`，且当前不是「sheet 可见 + 窗口活跃」时置位；变为可见+活跃、或用户开新一轮时清除。与 `busy` 可同时亮 |
+| `failed` | 需要用户看一眼的失败 | 主 agent 最后一轮以 `stopReason === "error"` 结束（assistant `message_end` 以最后一条为准，`agent_start` 清位）；transport 级失败（open 失败、后端启动失败/异常退出、未写出的命令作废）也进同一个红点，open ok 是可靠恢复信号 |
+| `lastActiveAt` | 最近活动时刻（epoch ms） | 每个 Pi 事件刷新；后台子代理长跑没有主事件时，后端每 30s 心跳续期。`real` 承载毫秒时间戳（int 不够） |
+
+读侧（侧栏容器行）按容器树汇总四个计数：`runningCount` / `unreadCount` / `errorCount` / `lastActiveAt`，写入 `containersModel` 行角色；第三行只在有非零计数时出现（行高 46 → 62）。状态不是布局：聚合**不**触发 layouts 落盘，也不走 `schedulePersist`；`lastActiveAt` 前进时只按容器节流（≥10s）调用 `Workspaces.touchActivity` 推进 registry 的 `updatedAt`（保留 `activeContainerId`）。侧栏刷新分两档：计数变化即时（`statusVersion`），`lastActiveAt` 只以 ≥30s 低频驱动「最近」分组的排序刷新（`activityVersion`），避免运行中每秒重建列表。
+
+页签条（TabGroup）本轮不同步 spinner，保持现状；§8 的读侧组合优先级仍是后续接入项。

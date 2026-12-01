@@ -82,25 +82,35 @@ test("真实 runtime 冒烟：hello → open → 状态/命令/条目/档位 →
   const route = sessionRoute(SESSION_ID);
   const processLines = run.stdoutLines.filter((line) => line.startsWith(PROCESS_ROUTE + " "));
   const sessionLines = run.stdoutLines.filter((line) => line.startsWith(route + " "));
+  // activity 是 1s reconcile 的活态通知，出现位置随计时器/释放时机浮动：
+  // 单独摘出来断言，控制应答的既有序列按固定顺序检查
+  const processPayloads = processLines.map(
+    (line) => JSON.parse(line.slice(PROCESS_ROUTE.length + 1)) as Record<string, unknown>,
+  );
+  const activityLines = processPayloads.filter((msg) => msg.op === "activity");
+  const controlLines = processLines.filter((_, i) => processPayloads[i]!.op !== "activity");
   // hello → progress(models) → progress(resources) → open ok：附着进度先于 open 应答
-  expect(processLines).toHaveLength(4);
+  expect(controlLines).toHaveLength(4);
   expect(sessionLines).toHaveLength(6);
   expect(run.stdoutLines.every((line) => line.startsWith(PROCESS_ROUTE + " ") || line.startsWith(route + " "))).toBe(
     true,
   );
+  // 容器行活态：会话释放时至少一条收口快照（活动全灭）
+  expect(activityLines.length).toBeGreaterThanOrEqual(1);
+  expect(activityLines[activityLines.length - 1]).toMatchObject({ op: "activity", id: SESSION_ID, running: false });
 
   // 1. hello：SDK 版本与协议版本
-  const hello = JSON.parse(processLines[0]!.slice(PROCESS_ROUTE.length + 1)) as Record<string, unknown>;
+  const hello = JSON.parse(controlLines[0]!.slice(PROCESS_ROUTE.length + 1)) as Record<string, unknown>;
   expect(hello).toMatchObject({ op: "hello", ok: true, protocolVersion: 2 });
   expect(hello.piVersion).toBe(VERSION);
 
   // 2-3. 装载进度：隔离 agent 目录没有凭据与外部资源，模型目录为空；resources
   // 阶段已装载常开扩展族（提示节/artifacts 守卫/派发/todos/ask 以
   // inline 工厂进清单）与随包技能 todos
-  const models = JSON.parse(processLines[1]!.slice(PROCESS_ROUTE.length + 1)) as Record<string, unknown>;
+  const models = JSON.parse(controlLines[1]!.slice(PROCESS_ROUTE.length + 1)) as Record<string, unknown>;
   expect(models).toMatchObject({ op: "progress", id: SESSION_ID, phase: "models", providers: [], models: 0 });
   expect(typeof models.elapsedMs).toBe("number");
-  const resources = JSON.parse(processLines[2]!.slice(PROCESS_ROUTE.length + 1)) as Record<string, unknown>;
+  const resources = JSON.parse(controlLines[2]!.slice(PROCESS_ROUTE.length + 1)) as Record<string, unknown>;
   expect(resources).toMatchObject({
     op: "progress",
     id: SESSION_ID,
@@ -115,7 +125,7 @@ test("真实 runtime 冒烟：hello → open → 状态/命令/条目/档位 →
   expect((resources.extensions as string[]).length).toBeGreaterThan(0);
 
   // 4. open
-  const open = JSON.parse(processLines[3]!.slice(PROCESS_ROUTE.length + 1)) as Record<string, unknown>;
+  const open = JSON.parse(controlLines[3]!.slice(PROCESS_ROUTE.length + 1)) as Record<string, unknown>;
   expect(open).toMatchObject({ op: "open", id: SESSION_ID, ok: true });
 
   // 3-8. 会话应答按序（同一路由 FIFO）
@@ -219,8 +229,14 @@ test("历史会话重开同样发两阶段装载进度（每会话独立装载�
   rmSync(cwd, { recursive: true, force: true });
 
   expect(exitCode).toBe(0);
-  // hello 应答 + models + resources + open ok：历史会话重开与新建同一套
-  const processLines = stdoutLines.filter((line) => line.startsWith(PROCESS_ROUTE + " "));
+  // hello 应答 + models + resources + open ok：历史会话重开与新建同一套。
+  // activity 通知位置随计时器/释放时机浮动，单独摘出（见上文冒烟用例）
+  const processLines = stdoutLines
+    .filter((line) => line.startsWith(PROCESS_ROUTE + " "))
+    .filter((line) => {
+      const msg = JSON.parse(line.slice(PROCESS_ROUTE.length + 1)) as Record<string, unknown>;
+      return msg.op !== "activity";
+    });
   expect(processLines).toHaveLength(4);
   const models = JSON.parse(processLines[1]!.slice(PROCESS_ROUTE.length + 1)) as Record<string, unknown>;
   expect(models).toMatchObject({ op: "progress", id: sessionId, phase: "models" });

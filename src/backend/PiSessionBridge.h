@@ -36,6 +36,12 @@ class PiSessionBridge : public QObject {
     // 到下一次 attach 覆盖（warm 进程里 attach 早于页面连接，open ok 就清空
     // 会让页面永远读不到装载清单）；后端退出/open 失败时清空
     Q_PROPERTY(QVariantMap bootState READ bootState NOTIFY bootStateChanged)
+    // 会话活态（宿主 → 页面，控制面 op:"activity" 的转发，协议 §4.2）：
+    // { running, turnRunning, bashRunning, compacting, pendingUICount,
+    //   pendingAskCount, subagentRunning, lastTurnFailed, lastErrorMessage?,
+    //   lastActiveAt }。容器行画 running / unread / error 的运行时事实；
+    // 与 bootState 同款 QWebChannel 属性（晚连也能读到现值），等值不重发
+    Q_PROPERTY(QVariantMap activity READ activity NOTIFY activityChanged)
 
 public:
     explicit PiSessionBridge(QObject *parent = nullptr);
@@ -50,6 +56,7 @@ public:
     QString title() const { return m_title; }
     void setTitle(const QString &title);
     QVariantMap bootState() const { return m_bootState; }
+    QVariantMap activity() const { return m_activity; }
 
     // 页面 → 宿主：发出前确保该会话已经 open 过（至少发过一次，必要时拉起进程）
     Q_INVOKABLE void send(const QString &jsonLine);
@@ -68,6 +75,8 @@ public:
     void notifyBootProgress(const QVariantMap &state);
     // open ok 到达由 PiSessionLink 调用：会话就绪，播报退场
     void clearBootState();
+    // 会话活态（PiSessionLink 转发控制面 activity 行）：等值不重发，同 bootState
+    void notifyActivity(const QVariantMap &state);
 
 signals:
     // 宿主 → 页面：去掉路由前缀的信纸（纯 Pi JSON 行）
@@ -82,6 +91,8 @@ signals:
     void pendingDropped();
     // 附着进度变化（bootState 属性的 NOTIFY）
     void bootStateChanged();
+    // 会话活态变化（activity 属性的 NOTIFY）
+    void activityChanged();
     void sessionIdChanged();
     void cwdChanged();
     void darkChanged();
@@ -99,6 +110,7 @@ private:
     bool m_dark = false;
     QString m_title;
     QVariantMap m_bootState; // 附着进度现值（notifyBootProgress 写入，open ok/失败清空）
+    QVariantMap m_activity;  // 会话活态现值（notifyActivity 写入；后端退出不清，等下一次覆盖）
     bool m_attached = false;
     bool m_openSent = false; // 是否已对该会话发过 open（pageLoaded/backendExited/openFailed 复位）
 };

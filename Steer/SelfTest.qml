@@ -189,7 +189,8 @@ Item {
         ShellStore.containersModel.append({
             id: rec.id, projectId: "", name: "", title: "", cwd: "",
             branch: "", updatedAt: rec.updatedAt || Date.now(), sheetCount: 0,
-            panelsJson: "[]", layoutActive: 0
+            panelsJson: "[]", layoutActive: 0,
+            runningCount: 0, unreadCount: 0, errorCount: 0, lastActiveAt: 0
         })
         let l = Object.assign({}, ShellStore.layouts)
         l[rec.id] = { zoom: "", root: null, sheets: {} }
@@ -219,5 +220,78 @@ Item {
             if (ShellStore.openSheetsModel.get(i).sheetId === id)
                 return true
         return false
+    }
+
+    // ---- 容器行活态用例（src/selftest.cpp 的 STATUS 探针）----
+
+    // 指定容器树里的第一个 sheet（聚合用例的写入目标）
+    function firstSheetOfContainer(cid) {
+        const ids = ShellStore.collectSheetsOf(cid)
+        return ids.length > 0 ? ids[0] : ""
+    }
+
+    // 直接写 handle 的状态通道（不经 PiSessionSheet/后端）：聚合与展开的纯 QML 探针
+    function setSheetStatus(sheetId, statusJson) {
+        const s = JSON.parse(statusJson)
+        const h = ShellStore.handleFor(sheetId)
+        h.busy = s.busy === true
+        h.unread = s.unread === true
+        h.failed = s.failed === true
+        h.lastActiveAt = Number(s.lastActiveAt) || 0
+    }
+
+    // 容器行的四列快照（ShellStore.updateStatusCounts 的产物）
+    function containerStatusJson(cid) {
+        const i = ShellStore.containerIndexOf(cid)
+        if (i < 0)
+            return "{}"
+        const c = ShellStore.containersModel.get(i)
+        return JSON.stringify({
+            runningCount: c.runningCount, unreadCount: c.unreadCount,
+            errorCount: c.errorCount, lastActiveAt: c.lastActiveAt
+        })
+    }
+
+    // 单个 sheet 的状态通道快照（activity → 桥 → PiSessionSheet → handle 的端到端探针）
+    function sheetStatusJson(sheetId) {
+        const h = ShellStore.handleFor(sheetId)
+        return JSON.stringify({
+            busy: h.busy, unread: h.unread, failed: h.failed, lastActiveAt: h.lastActiveAt
+        })
+    }
+
+    // 第三行展开的独立探针：不依赖侧栏 ListView 是否创建了容器行委托
+    Item {
+        visible: false
+        width: 220
+        height: 90
+
+        SidebarContainerRow {
+            id: statusProbeRow
+            width: 200
+            title: "probe"
+            cwd: "/tmp/probe"
+            sheetCount: 1
+            containerId: "probe"
+            archived: false
+            runningCount: 0
+            unreadCount: 0
+            errorCount: 0
+            lastActiveAt: 0
+        }
+    }
+
+    function setStatusProbe(statusJson) {
+        const s = JSON.parse(statusJson)
+        statusProbeRow.runningCount = Number(s.running) || 0
+        statusProbeRow.unreadCount = Number(s.unread) || 0
+        statusProbeRow.errorCount = Number(s.error) || 0
+    }
+
+    function statusProbeJson() {
+        return JSON.stringify({
+            height: statusProbeRow.height,
+            hasStatusLine: statusProbeRow.hasStatusLine
+        })
     }
 }

@@ -1,5 +1,11 @@
 import { describe, expect, test } from "bun:test";
-import { DEFAULT_SESSION_ID, PROCESS_ROUTE, sessionRoute, type SessionActivity } from "@steer/pi-contracts";
+import {
+  DEFAULT_SESSION_ID,
+  PROCESS_ROUTE,
+  sessionRoute,
+  type SessionActivity,
+  type SessionLiveState,
+} from "@steer/pi-contracts";
 import { Mux, type RuntimeFactory, type SessionRuntime } from "./mux";
 import { UIDialogChannel, registerAttachChannel } from "./ui-channel";
 
@@ -10,6 +16,9 @@ class FakeRuntime implements SessionRuntime {
   gracefulCount = 0;
   sleepableOverride: boolean | null = null;
   statusOverride: SessionActivity | null = null;
+  liveOverride: SessionLiveState | null = null;
+  activeMarks = 0;
+  clock: (() => number) | null = null;
   pending: unknown[] = [];
   /** 在途一轮的事件行（真实实现见 runtime.ts 的本轮缓存） */
   replay: string[] = [];
@@ -47,6 +56,27 @@ class FakeRuntime implements SessionRuntime {
     );
   }
 
+  liveState(): SessionLiveState {
+    if (this.liveOverride) return this.liveOverride;
+    return {
+      running: !this.sleepable,
+      turnRunning: !this.sleepable,
+      bashRunning: false,
+      compacting: false,
+      pendingUICount: this.pending.length,
+      pendingAskCount: 0,
+      subagentRunning: false,
+      lastTurnFailed: false,
+      lastActiveAt: 1_000_000,
+    };
+  }
+
+  markActive(): void {
+    this.activeMarks += 1;
+    if (this.liveOverride)
+      this.liveOverride = { ...this.liveOverride, lastActiveAt: this.clock ? this.clock() : 1_000_000 };
+  }
+
   async gracefulDispose(_graceMs: number): Promise<void> {
     this.gracefulCount += 1;
     this.dispose();
@@ -73,7 +103,13 @@ interface Harness {
 }
 
 function setup(
-  options: { idleSleepMs?: number; exitIdleMs?: number; piVersion?: string; recycleMemoryMB?: number } = {},
+  options: {
+    idleSleepMs?: number;
+    exitIdleMs?: number;
+    piVersion?: string;
+    recycleMemoryMB?: number;
+    activityHeartbeatMs?: number;
+  } = {},
 ): Harness {
   const emitted: string[] = [];
   const runtimes: FakeRuntime[] = [];
@@ -85,6 +121,7 @@ function setup(
   const factory: RuntimeFactory = async (id, cwd, out) => {
     if (failAttachments) throw new Error("attach exploded");
     const runtime = new FakeRuntime(id, cwd, out);
+    runtime.clock = () => clock.value;
     runtimes.push(runtime);
     return runtime;
   };
@@ -96,6 +133,7 @@ function setup(
     idleSleepMs: options.idleSleepMs,
     exitIdleMs: options.exitIdleMs,
     recycleMemoryMB: options.recycleMemoryMB,
+    activityHeartbeatMs: options.activityHeartbeatMs,
     readMemoryMB: () => (memory.readings.length > 0 ? (memory.readings.shift() as number) : memory.value),
     onQuit: () => {
       quits += 1;
@@ -736,5 +774,143 @@ describe("附着期间的界面应答（项目信任）", () => {
     // 应答被通道吞下，没有排进附着完成后才处理的信纸队列（假 runtime 会回声）。
     expect(emitted.every((line) => !line.includes('"echo"'))).toBe(true);
     mux.stopTimer();
+  });
+});
+
+describe("容器行活态 op:activity", () => {
+  const activityLines = (emitted: string[]) =>
+    emitted
+      .filter((line) => line.startsWith(PROCESS_ROUTE + " "))
+      .map((line) => JSON.parse(line.slice(PROCESS_ROUTE.length + 1)) as Record<string, unknown>)
+      .filter((msg) => msg.op === "activity");
+
+  test("活态快照变化才推 activity；等值不重发", async () => {
+    const h = setup({ activityHeartbeatMs: 1_000_000 });
+    h.mux.handleLine('/process {"op":"open","id":"s1","cwd":"/tmp/proj"}');
+    await settle();
+    const runtime = h.runtimes[0]!;
+
+    // 初始空闲快照：running=false，lastActiveAt 原样带出
+    h.mux.tickActivity();
+    const first = activityLines(h.emitted);
+    expect(first).toHaveLength(1);
+    expect(first[0]).toMatchObject({
+      op: "activity",
+      id: "s1",
+      running: false,
+      turnRunning: false,
+      lastTurnFailed: false,
+      lastActiveAt: 1_000_000,
+    });
+
+    // 快照没变：不重发
+    h.mux.tickActivity();
+    expect(activityLines(h.emitted)).toHaveLength(1);
+
+    // 打开 turn：running 折叠为 true，变化即发
+    runtime.liveOverride = {
+      running: true,
+      turnRunning: true,
+      bashRunning: false,
+      compacting: false,
+      pendingUICount: 0,
+      pendingAskCount: 0,
+      subagentRunning: false,
+      lastTurnFailed: false,
+      lastActiveAt: 1_000_100,
+    };
+    h.mux.tickActivity();
+    const afterRunning = activityLines(h.emitted);
+    expect(afterRunning).toHaveLength(2);
+    expect(afterRunning[1]).toMatchObject({ id: "s1", running: true, turnRunning: true });
+
+    // pending 不计入 running（与 status 的终止谓词分开）
+    runtime.liveOverride = {
+      ...runtime.liveOverride,
+      running: false,
+      turnRunning: false,
+      pendingUICount: 1,
+      pendingAskCount: 1,
+      lastActiveAt: 1_000_200,
+    };
+    h.mux.tickActivity();
+    const afterPending = activityLines(h.emitted);
+    expect(afterPending).toHaveLength(3);
+    expect(afterPending[2]).toMatchObject({
+      running: false,
+      pendingUICount: 1,
+      pendingAskCount: 1,
+    });
+    h.mux.stopTimer();
+  });
+
+  test("running 时超过心跳间隔刷新 lastActiveAt 并重发", async () => {
+    const h = setup({ activityHeartbeatMs: 30_000 });
+    h.mux.handleLine('/process {"op":"open","id":"s1","cwd":"/tmp/proj"}');
+    await settle();
+    const runtime = h.runtimes[0]!;
+    runtime.liveOverride = {
+      running: true,
+      turnRunning: true,
+      bashRunning: false,
+      compacting: false,
+      pendingUICount: 0,
+      pendingAskCount: 0,
+      subagentRunning: true,
+      lastTurnFailed: false,
+      lastActiveAt: 1_000_000,
+    };
+    h.mux.tickActivity();
+    expect(activityLines(h.emitted)).toHaveLength(1);
+    expect(runtime.activeMarks).toBe(1); // 首次推送即视为心跳起点
+
+    // 未到心跳间隔：快照没变就不发，也不调 markActive
+    h.clock.value += 10_000;
+    h.mux.tickActivity();
+    expect(activityLines(h.emitted)).toHaveLength(1);
+    expect(runtime.activeMarks).toBe(1);
+
+    // 到点：markActive 把 lastActiveAt 推到注入时钟，快照变化触发重发
+    h.clock.value += 20_000;
+    h.mux.tickActivity();
+    const lines = activityLines(h.emitted);
+    expect(lines).toHaveLength(2);
+    expect(runtime.activeMarks).toBe(2);
+    expect(lines[1]).toMatchObject({ running: true, lastActiveAt: 1_030_000 });
+    h.mux.stopTimer();
+  });
+
+  test("runtime 释放后推收口快照：活动全灭，失败与最后活动保留", async () => {
+    const h = setup({ activityHeartbeatMs: 5_000_000 });
+    h.mux.handleLine('/process {"op":"open","id":"s1","cwd":"/tmp/proj"}');
+    await settle();
+    const runtime = h.runtimes[0]!;
+    runtime.liveOverride = {
+      running: true,
+      turnRunning: true,
+      bashRunning: false,
+      compacting: false,
+      pendingUICount: 0,
+      pendingAskCount: 0,
+      subagentRunning: false,
+      lastTurnFailed: true,
+      lastErrorMessage: "provider exploded",
+      lastActiveAt: 1_000_500,
+    };
+    h.mux.tickActivity();
+    h.mux.handleLine('/process {"op":"close","id":"s1"}');
+    await settle();
+    const lines = activityLines(h.emitted);
+    const last = lines[lines.length - 1]!;
+    expect(last).toMatchObject({
+      op: "activity",
+      id: "s1",
+      running: false,
+      turnRunning: false,
+      lastTurnFailed: true,
+      lastErrorMessage: "provider exploded",
+      lastActiveAt: 1_000_500,
+    });
+    h.mux.stopTimer();
   });
 });

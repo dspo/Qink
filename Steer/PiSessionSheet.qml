@@ -1,5 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
+import QtQuick.Window
 import QtWebChannel
 import QtWebEngine
 
@@ -28,6 +29,17 @@ Item {
     required property SheetLifecycle lifecycle
 
     readonly property string sessionId: sheetId.startsWith("session:") ? sheetId.substring(8) : sheetId
+    // 「sheet 可见 + 窗口活跃」：unread 的唯一抑制条件（不可见时要留下未读，
+    // 回来才清）。Window.window 在 body 尚未挂上窗口时为空，按不可见处理
+    readonly property var hostWindow: Window.window
+    readonly property bool visibleActive: root.shown && root.hostWindow !== null
+        && root.hostWindow.active
+    // transport 级失败（open 失败、后端退出/启动失败、未写出的命令作废）：
+    // 与「最后一轮以 error 结束」合并成同一个 failed 红点。open ok 是唯一可靠的
+    // 恢复信号（pageLoaded 只说明 WebEngine 加载成功，不代表后端可达）
+    property bool transportFailed: false
+    // 上一份 activity 的主 turn 状态：true→false 是 unread 的事件沿
+    property bool prevTurnRunning: false
     // 会话 cwd：取所属容器的 cwd（~ 由 PiSessionLink 展开），拿不到容器时回退
     readonly property string sessionCwd: {
         const cid = ShellStore.sheetContainer[sheetId] || ""
@@ -58,6 +70,8 @@ Item {
             if (bridge.title !== "")
                 root.handle.title = bridge.title
         }
+        // 容器行活态（控制面 activity 转发）：桥收到后端快照即映射到 handle
+        onActivityChanged: root.applyActivity()
     }
 
     // 外壳通道桥（Q37）：与 piSession 并列注册（对象名 shell）。cwd 供 openFile
@@ -203,6 +217,81 @@ Item {
         return JSON.stringify(ids)
     }
 
+    // ---- 容器行活态（handle 的 busy / unread / failed / lastActiveAt）----
+    // 后端 activity 快照是运行时事实，这里只做展示侧裁决：哪些算 unread、
+    // transport 失败怎么并进 failed。running 与 unread 可同时亮。
+    function applyActivity() {
+        const a = bridge.activity
+        if (a.running === undefined)
+            return
+        const turnRunning = a.turnRunning === true
+        const pendingAsk = Number(a.pendingAskCount) || 0
+        // turn 收尾：不在「可见 + 活跃」时留下未读
+        if (root.prevTurnRunning && !turnRunning && !root.visibleActive)
+            root.handle.unread = true
+        // 提问到达：人不在跟前也算未读
+        if (pendingAsk > 0 && !root.visibleActive)
+            root.handle.unread = true
+        if (root.visibleActive)
+            root.handle.unread = false
+        // 新一轮开跑（用户发消息/自动续跑）：上一轮的未读已被这次操作取代
+        if (!root.prevTurnRunning && turnRunning)
+            root.handle.unread = false
+        root.prevTurnRunning = turnRunning
+
+        root.handle.busy = !root.transportFailed && a.running === true
+        root.handle.failed = root.transportFailed || a.lastTurnFailed === true
+        root.handle.lastActiveAt = Number(a.lastActiveAt) || Date.now()
+    }
+
+    // 可见 + 活跃时清未读；window.active 变化与 shown 变化都走这里
+    function clearUnreadWhenVisible() {
+        if (root.visibleActive)
+            root.handle.unread = false
+    }
+
+    // transport 级失败：活动立刻收口，未读按「turn 在跑时出事」补上
+    function markTransportFailed() {
+        root.transportFailed = true
+        root.handle.failed = true
+        root.handle.busy = false
+        if (root.prevTurnRunning && !root.visibleActive)
+            root.handle.unread = true
+        root.prevTurnRunning = false
+    }
+
+    // 后端恢复（open ok）后按最后一轮的失败重新裁决红点
+    function refreshFailed() {
+        root.handle.failed = root.transportFailed || bridge.activity.lastTurnFailed === true
+    }
+
+    onShownChanged: root.clearUnreadWhenVisible()
+
+    Connections {
+        target: root.hostWindow
+        function onActiveChanged() {
+            root.clearUnreadWhenVisible()
+        }
+    }
+
+    Connections {
+        target: bridge
+        function onBackendExited(exitCode) {
+            // 空闲进程正常退出（exitCode 0 且没有在跑的 turn）不是失败——后端
+            // 休眠后会自己退出，不能给所有会话点红点；崩溃/启动失败才是
+            const wasRunning = root.prevTurnRunning || bridge.activity.running === true
+            root.handle.busy = false
+            if (exitCode !== 0 || wasRunning)
+                root.markTransportFailed()
+        }
+        function onOpenFailed(reason) {
+            root.markTransportFailed()
+        }
+        function onPendingDropped() {
+            root.markTransportFailed()
+        }
+    }
+
     // ---- 终止契约（graceful，docs/sheet-termination-protocol.md）----
     // 状态权威在后端：隐藏页签的页面已卸载，桥缓存不可信，故走控制面 status
     // 查询裁决（复用器元数据，不破盲透传）。在跑 → 问用户；空闲 → 处理后事。
@@ -239,6 +328,12 @@ Item {
                 root.lifecycle.needsTime()
         }
         function onControlReply(reply) {
+            // open ok 是后端可达的唯一可靠凭据：清掉 transport 失败并按最后一轮
+            // 的 stopReason 重新裁决红点（pageLoaded 不代表后端可达，不清）
+            if (reply.op === "open" && reply.id === root.sessionId && reply.ok === true) {
+                root.transportFailed = false
+                root.refreshFailed()
+            }
             if (root.pendingReason === "" || reply.op !== "close" || reply.id !== root.sessionId)
                 return
             root.pendingReason = ""

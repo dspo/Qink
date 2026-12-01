@@ -95,6 +95,45 @@ export interface SessionActivity {
   summary?: string;
 }
 
+/**
+ * 会话活态快照（控制面 activity 通知）：容器行画 running / unread / error
+ * 的运行时事实，不是终止谓词。
+ *
+ * 与 SessionActivity 的区别是刻意的：
+ * - `running` 只折叠**物理在跑**的分量（主 turn / 后台 bash / 压缩 / live
+ *   子代理），不含 pending 界面请求与待答提问——「在算」与「等人」是两回事，
+ *   后者在容器行上走 unread 通道；终止谓词仍然保守地把 pending 算进在跑。
+ * - `lastTurnFailed` 只看最后一轮主 agent：以最后一条 assistant `message_end`
+ *   的 `stopReason === "error"` 为准（error 置位、其余清位），`agent_start` 清位；
+ *   aborted / length 与工具报错都不算。
+ * - `lastActiveAt` 是事件驱动的最近活动时刻（epoch ms）；后台子代理长跑没有
+ *   主事件时，复用器用低频心跳（`markActive()`）续上。
+ */
+export interface SessionLiveState {
+  /** 物理活动折叠：turnRunning || bashRunning || compacting || subagentRunning */
+  running: boolean;
+  turnRunning: boolean;
+  bashRunning: boolean;
+  compacting: boolean;
+  pendingUICount: number;
+  pendingAskCount: number;
+  subagentRunning: boolean;
+  lastTurnFailed: boolean;
+  /** 最后一轮错误的人话（assistant message.errorMessage，无则省略） */
+  lastErrorMessage?: string;
+  lastActiveAt: number;
+}
+
+/** 会话活动通知（后端 → 宿主 → 页面）：通知而非应答，不配对请求（仿 progress） */
+export interface ActivityControlMessage extends SessionLiveState {
+  op: "activity";
+  id: string;
+}
+
+export function sessionActivity(id: string, state: SessionLiveState): ActivityControlMessage {
+  return { op: "activity", id, ...state };
+}
+
 /** status 成功：带回活动状态 */
 export interface StatusOkControlResponse extends SessionActivity {
   op: "status";
@@ -158,13 +197,14 @@ export type BootProgressControlMessage =
   | ({ op: "progress"; id: string; phase: "models"; elapsedMs: number } & ModelsBootData)
   | ({ op: "progress"; id: string; phase: "resources"; elapsedMs: number } & ResourcesBootData);
 
-/** 后端 → 宿主的控制应答。progress 是通知不是应答：不配对请求，宿主消费后转发页面 */
+/** 后端 → 宿主的控制应答。progress / activity 是通知不是应答：不配对请求，宿主消费后转发页面 */
 export type ControlResponse =
   | HelloControlResponse
   | OpenControlResponse
   | CloseControlResponse
   | StatusControlResponse
-  | BootProgressControlMessage;
+  | BootProgressControlMessage
+  | ActivityControlMessage;
 
 /** 附着进度消息的构造：phase 与它的载荷字段平铺在同一层，宿主按 phase 取字段 */
 export function bootProgress(

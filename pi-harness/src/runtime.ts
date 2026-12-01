@@ -36,7 +36,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
-import type { ModelsBootData, ResourcesBootData, SessionActivity } from "@steer/pi-contracts";
+import type { ModelsBootData, ResourcesBootData, SessionActivity, SessionLiveState } from "@steer/pi-contracts";
 import { hostExtensionsFirst } from "./host-extensions";
 import type { BootProgressReporter, SessionRuntime } from "./mux";
 import { OFFICIAL_BUILTIN_EXTENSIONS } from "./official";
@@ -110,6 +110,8 @@ export interface PiRuntimeOptions {
   additionalSkillPaths?: string[];
   /** 附着进度上报（mux 注入）：models 与 resources 两阶段，见 BootProgressReporter */
   onProgress?: BootProgressReporter;
+  /** 测试可注入时钟（lastActiveAt 用）；默认 Date.now */
+  now?: () => number;
 }
 
 /** 本阶段明确不做的命令：一律回失败应答「未实现」 */
@@ -416,8 +418,16 @@ export class PiSessionRuntime implements SessionRuntime {
   private readonly subagents?: SubagentsSurface;
   private readonly queue?: QueueSurface;
   private readonly title?: SessionTitleSurface;
+  private readonly now: () => number;
   private disposed = false;
   private readonly unsubscribe: () => void;
+  // 容器行活态（控制面 activity 通知）：最后一轮主 agent 是否以 error 结束，
+  // 与最近一次事件的活动时刻。lastTurnFailed 以最后一条 assistant message_end
+  // 的 stopReason 重算（error 置位、其余清位），agent_start 清位；
+  // aborted / length / 工具报错都不算。
+  private lastTurnFailed = false;
+  private lastErrorMessage: string | undefined;
+  private lastActiveAt: number;
   // 在途一轮的事件行缓存（B2：页面重载后重建流式中的消息）。turnRecording
   // 标记窗口：从最近的 agent_start 起，到 agent_settled 止；超限后置 turnCapped，
   // 本轮不再缓存也不再重放
@@ -450,11 +460,14 @@ export class PiSessionRuntime implements SessionRuntime {
     this.queue = queue;
     // 无写面 = title 扩展被关（或测试直构）：自动命名整体不在，改名回落原生
     this.title = title;
+    this.now = options.now ?? (() => Date.now());
+    this.lastActiveAt = this.now();
     // 事件：每个事件一行，经线上形式转换后从本会话的输出口出去；
     // 同时记进在途一轮的缓存，供页面重载后的 open 重放
     this.unsubscribe = session.subscribe((event: AgentSessionEvent) => {
       const line = JSON.stringify(toWireEvent(event));
       this.recordTurnLine(line, event.type);
+      this.trackActivity(event);
       this.out(line);
       if (event.type === "agent_settled") {
         // 回合落定：运行中排队的计划备注现在发出。用户自己 abort 的落定
@@ -778,6 +791,55 @@ export class PiSessionRuntime implements SessionRuntime {
   /** 未决的对话类界面请求（open 幂等时重发，页面重载后找回） */
   pendingUIRequests(): unknown[] {
     return this.uiChannel.pendingRequests();
+  }
+
+  // ── 容器行活态（控制面 activity 通知）──
+  /** 事件驱动的活态跟踪：每个事件刷新 lastActiveAt；错误判定只看主 agent 的 message_end */
+  private trackActivity(event: AgentSessionEvent): void {
+    this.lastActiveAt = this.now();
+    if (event.type === "agent_start") {
+      // 新一轮开跑：上一轮的失败红点由新一轮接管
+      this.lastTurnFailed = false;
+      this.lastErrorMessage = undefined;
+      return;
+    }
+    if (event.type !== "message_end") return;
+    const message = (event as { message?: { role?: string; stopReason?: string; errorMessage?: string } })
+      .message;
+    if (message?.role === "assistant") {
+      // 一轮可能有多个 assistant 消息（工具调用之间各一条），以最后一条的
+      // stopReason 为准重算：error 置位，其余（stop / length / aborted / toolUse）
+      // 清位——「以 error 结束」指的是本轮的收尾消息，不是曾经出现过错误消息
+      this.lastTurnFailed = message.stopReason === "error";
+      this.lastErrorMessage = this.lastTurnFailed ? message.errorMessage || undefined : undefined;
+    }
+  }
+
+  /**
+   * 容器行活态快照（mux 的 activity 通知用）：running 只折叠物理在跑的分量，
+   * 与 status() 的终止谓词（pending 也算在跑）刻意不同。
+   */
+  liveState(): SessionLiveState {
+    const turnRunning = this.turnRunning;
+    const bashRunning = this.bashRunning;
+    const compacting = this.compacting;
+    return {
+      running: turnRunning || bashRunning || compacting || this.subagentRunning,
+      turnRunning,
+      bashRunning,
+      compacting,
+      pendingUICount: this.pendingUICount,
+      pendingAskCount: this.pendingAskCount,
+      subagentRunning: this.subagentRunning,
+      lastTurnFailed: this.lastTurnFailed,
+      ...(this.lastErrorMessage !== undefined ? { lastErrorMessage: this.lastErrorMessage } : {}),
+      lastActiveAt: this.lastActiveAt,
+    };
+  }
+
+  /** 心跳：后台子代理长跑没有主事件时，由复用器低频续上最近活动时刻 */
+  markActive(): void {
+    this.lastActiveAt = this.now();
   }
 
   /** 在途一轮已发出的事件行（按序、原样）。一轮不在跑或超限放弃缓存时为空 */

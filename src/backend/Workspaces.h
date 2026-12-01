@@ -54,6 +54,11 @@ public:
     // 容器开合写穿：registry 的 updatedAt 与 activeContainerId 一次写出
     Q_INVOKABLE void touchContainer(const QString &containerId);
 
+    // 容器活态心跳：只推进 registry 的 updatedAt，保留 activeContainerId。
+    // 会话活动由 ShellStore 按容器节流调用；不要复用 touchContainer——那个
+    // 会顺手把 activeContainerId 改成这个容器
+    Q_INVOKABLE void touchActivity(const QString &containerId);
+
     // 只改 activeContainerId（容器全部归档时的兜底路径用）
     Q_INVOKABLE void setActiveContainer(const QString &containerId);
 

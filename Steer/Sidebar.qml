@@ -24,6 +24,16 @@ Rectangle {
     // 数据/状态变化 → 重建行模型
     readonly property int _dataVersion: ShellStore.dataVersion
     on_DataVersionChanged: sidebarRoot.rebuildRows()
+    // 容器行活态（busy/unread/failed/lastActiveAt）单独走 statusVersion：
+    // 不借 dataVersion 触动画布几何重算
+    readonly property int _statusVersion: ShellStore.statusVersion
+    on_StatusVersionChanged: sidebarRoot.rebuildRows()
+    // lastActiveAt 每秒在动，只以 ≥30s 的低频驱动「最近」分组的排序刷新
+    readonly property int _activityVersion: ShellStore.activityVersion
+    on_ActivityVersionChanged: {
+        if (sidebarRoot.grouping === "recent")
+            sidebarRoot.rebuildRows()
+    }
     onGroupingChanged: sidebarRoot.rebuildRows()
     onQueryChanged: sidebarRoot.rebuildRows()
     onSearchOpenChanged: sidebarRoot.rebuildRows()
@@ -74,6 +84,15 @@ Rectangle {
         return true
     }
 
+    // 容器行角色：活态四列一并带上（SidebarContainerRow 的 required 属性）
+    function containerRowExtra(c) {
+        return {
+            title: c.title, cwd: c.cwd, sheetCount: c.sheetCount, containerId: c.id,
+            runningCount: c.runningCount || 0, unreadCount: c.unreadCount || 0,
+            errorCount: c.errorCount || 0, lastActiveAt: c.lastActiveAt || 0
+        }
+    }
+
     function buildRows() {
         let out = []
         let q = query.toLowerCase()
@@ -93,8 +112,7 @@ Rectangle {
             if (hits.length > 0) {
                 out.push(sidebarRoot.row("section", { label: qsTr("容器"), count: hits.length }))
                 hits.forEach(function(c) {
-                    out.push(sidebarRoot.row("container",
-                        { title: c.title, cwd: c.cwd, sheetCount: c.sheetCount, containerId: c.id }))
+                    out.push(sidebarRoot.row("container", sidebarRoot.containerRowExtra(c)))
                 })
             } else {
                 out.push(sidebarRoot.row("noresult", {}))
@@ -103,12 +121,13 @@ Rectangle {
         }
 
         if (sidebarRoot.grouping === "recent") {
-            let rec = all.slice().sort(function(a, b) { return b.updatedAt - a.updatedAt })
+            let rec = all.slice().sort(function(a, b) {
+                return (b.lastActiveAt || b.updatedAt) - (a.lastActiveAt || a.updatedAt)
+            })
             let recHits = rec.filter(function(c) { return matches(c, sidebarRoot.projectNameOf(c.projectId)) })
             out.push(sidebarRoot.row("recenthead", { count: recHits.length }))
             recHits.forEach(function(c) {
-                out.push(sidebarRoot.row("container",
-                    { title: c.title, cwd: c.cwd, sheetCount: c.sheetCount, containerId: c.id }))
+                out.push(sidebarRoot.row("container", sidebarRoot.containerRowExtra(c)))
             })
             return out
         }
@@ -129,8 +148,7 @@ Rectangle {
                     out.push(sidebarRoot.row("empty", { detail: qsTr("这个项目还没有容器。") }))
                 else
                     list.forEach(function(c) {
-                        out.push(sidebarRoot.row("container",
-                            { title: c.title, cwd: c.cwd, sheetCount: c.sheetCount, containerId: c.id }))
+                        out.push(sidebarRoot.row("container", sidebarRoot.containerRowExtra(c)))
                     })
             }
         }
@@ -144,8 +162,7 @@ Rectangle {
                 out.push(sidebarRoot.row("empty", { detail: qsTr("这个项目还没有容器。") }))
             else
                 chats.forEach(function(c) {
-                    out.push(sidebarRoot.row("container",
-                        { title: c.title, cwd: c.cwd, sheetCount: c.sheetCount, containerId: c.id }))
+                    out.push(sidebarRoot.row("container", sidebarRoot.containerRowExtra(c)))
                 })
         }
 
@@ -160,7 +177,8 @@ Rectangle {
             type: type,
             name: "", count: 0, open: false, path: "", isChats: false,
             title: "", cwd: "", sheetCount: 0, containerId: "",
-            label: "", detail: "", archived: false
+            label: "", detail: "", archived: false,
+            runningCount: 0, unreadCount: 0, errorCount: 0, lastActiveAt: 0
         }, extra)
     }
 

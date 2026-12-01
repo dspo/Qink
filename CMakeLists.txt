@@ -127,6 +127,7 @@ qt_add_qml_module(Steer
         Steer/IconButton.qml
         Steer/ActionButton.qml
         Steer/CountBadge.qml
+        Steer/Spinner.qml
         Steer/StyledMenu.qml
         Steer/StyledMenuItem.qml
         Steer/StyledMenuSeparator.qml

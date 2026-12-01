@@ -31,6 +31,7 @@
 #include <QJsonArray>
 #include <QJSValue>
 #include <QDebug>
+#include <QDateTime>
 
 #include <cerrno>
 #include <functional>
@@ -728,6 +729,15 @@ int run(QQmlApplicationEngine *engine)
         // T2. 在跑会话归档：进入询问相，继续后优雅关闭并归档
         call(selfTest, "setupSessionId", QStringLiteral("session:busy-1"), {}, 1);
         waitSession(QStringLiteral("busy-1"));
+        // activity 端到端（协议 §4.2）：桩对 busy- 前缀发 running=true，
+        // 桥转发 → PiSessionSheet 写 handle.busy（容器行 spinner 的数据源）
+        const bool t2busy = waitUntil([&] {
+            const QJsonObject st = QJsonDocument::fromJson(
+                call(selfTest, "sheetStatusJson", QStringLiteral("session:busy-1"), {}, 1)
+                    .toString().toUtf8()).object();
+            return st["busy"].toBool() && st["failed"].toBool() == false;
+        }, 5000);
+        check(t2busy, "TERMINATE/activity：后端 running=true 经桥写到 handle.busy");
         const QString t2cid = call(selfTest, "activeContainerId").toString();
         call(selfTest, "archiveContainer", t2cid, {}, 1);
         const bool t2ask = waitUntil([&] { return phase() == QLatin1String("adjudicate"); }, 8000);
@@ -1468,6 +1478,57 @@ int run(QQmlApplicationEngine *engine)
               "V4 外壳通道：无活动容器时 openBrowserWithUrl 无操作");
     }
 
+    // ---- STATUS. 容器行活态（issue #2）：SheetHandle 状态通道 → 侧栏容器行
+    // 四列聚合 → 第三行展开。纯 QML 探针：直接写 handle 状态，不依赖后端事件
+    // （activity 协议与后端推送的语义由 pi-harness 的 bun test 覆盖）
+    {
+        call(selfTest, "setupOneWeb");
+        const QString cid = call(selfTest, "activeContainerId").toString();
+        const QString sid = call(selfTest, "firstSheetOfContainer", cid, {}, 1).toString();
+        check(!cid.isEmpty() && !sid.isEmpty(), "STATUS：夹具容器与 sheet 就位");
+
+        const QString persistedBefore =
+            call(selfTest, "persistedLayoutJson", cid, {}, 1).toString();
+        const qint64 stamp = QDateTime::currentMSecsSinceEpoch();
+        const QJsonObject active{{"busy", true}, {"unread", true}, {"failed", true},
+                                 {"lastActiveAt", double(stamp)}};
+        call(selfTest, "setSheetStatus", sid,
+             QString::fromUtf8(QJsonDocument(active).toJson(QJsonDocument::Compact)), 2);
+        pump(50);
+        const QJsonObject counts = QJsonDocument::fromJson(
+            call(selfTest, "containerStatusJson", cid, {}, 1).toString().toUtf8()).object();
+        check(counts["runningCount"].toInt() == 1 && counts["unreadCount"].toInt() == 1
+                  && counts["errorCount"].toInt() == 1
+                  && qint64(counts["lastActiveAt"].toDouble()) == stamp,
+              "STATUS：容器行四列聚合 busy/unread/failed/lastActiveAt");
+        const QString persistedAfter =
+            call(selfTest, "persistedLayoutJson", cid, {}, 1).toString();
+        check(persistedBefore == persistedAfter,
+              "STATUS：状态聚合不触发 layouts 落盘");
+
+        // 第三行展开：有非零计数 62，无计数回到 46（SidebarContainerRow 独立探针）
+        call(selfTest, "setStatusProbe",
+             QStringLiteral("{\"running\":1,\"unread\":1,\"error\":1}"), {}, 1);
+        pump(20);
+        const QJsonObject expanded = QJsonDocument::fromJson(
+            call(selfTest, "statusProbeJson").toString().toUtf8()).object();
+        check(expanded["hasStatusLine"].toBool() && expanded["height"].toInt() == 62,
+              "STATUS：有非零计数时第三行展开（行高 62）");
+        call(selfTest, "setStatusProbe",
+             QStringLiteral("{\"running\":0,\"unread\":0,\"error\":0}"), {}, 1);
+        pump(20);
+        const QJsonObject collapsed = QJsonDocument::fromJson(
+            call(selfTest, "statusProbeJson").toString().toUtf8()).object();
+        check(!collapsed["hasStatusLine"].toBool() && collapsed["height"].toInt() == 46,
+              "STATUS：无计数时第三行收起（行高 46）");
+
+        // 复位 handle，避免复活后的容器带着红点/未读进入后续用例
+        call(selfTest, "setSheetStatus", sid,
+             QStringLiteral("{\"busy\":false,\"unread\":false,\"failed\":false,\"lastActiveAt\":0}"),
+             2);
+        pump(20);
+    }
+
     // ---- PJ. 项目软删除（issue #1）：确认前不动资源，确认后对项目内全部 sheet
     // 走一次 kind-blind 终止 drain → registry 归档容器 + projects 标记 deleted；
     // membership/布局保留，侧栏不再渲染（issue #9），同名同目录可再建
@@ -1973,6 +2034,20 @@ int run(QQmlApplicationEngine *engine)
                 }, 8000);
                 check(bootOk,
                       "附着进度经桥转发：models 与 resources 依次到达 bootState，open ok 后保留现值");
+
+                // 容器行活态经桥转发（协议 §4.2）：activity 是通知，桥只留现值
+                // （等值不重发）。桩对 boot- 前缀回 running=true，判据取字段齐全
+                const bool activityOk = waitUntil([&] {
+                    const QVariantMap a = bootBridge->activity();
+                    return a.value("op").toString() == QStringLiteral("activity")
+                        && a.value("id").toString() == QStringLiteral("boot-xyz")
+                        && a.value("running").toBool()
+                        && a.value("turnRunning").toBool()
+                        && a.value("pendingAskCount").toInt() == 0
+                        && a.value("lastActiveAt").toLongLong() > 0;
+                }, 3000);
+                check(activityOk,
+                      "容器行活态经桥转发：op:activity 到达 activity 属性（running/turnRunning/lastActiveAt）");
             }
 
             // 桩发来未知 id 的行（/sessions/nope）：不崩溃、被丢弃、管道不失步

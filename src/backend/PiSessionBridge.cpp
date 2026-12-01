@@ -121,6 +121,14 @@ void PiSessionBridge::clearBootState()
     emit bootStateChanged();
 }
 
+void PiSessionBridge::notifyActivity(const QVariantMap &state)
+{
+    if (m_activity == state)
+        return;
+    m_activity = state;
+    emit activityChanged();
+}
+
 void PiSessionBridge::pageLoaded()
 {
     // 页面重载：把「已发过 open」复位，页面接上通道后的第一条命令再触发一次

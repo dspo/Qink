@@ -211,6 +211,12 @@ QtObject {
         updateCounts()
     }
 
+    // SheetHandle 状态上报（busy/unread/failed/lastActiveAt）的派生回调：
+    // 只重算容器行四列，不碰布局（状态不是持久化布局的一部分）
+    function handleStatusChanged(sheetId) {
+        updateStatusCounts()
+    }
+
     // sheet → container 归属（SheetHost 投影需要）
     property var sheetContainer: ({})
     // 常驻 body 层的打开 sheet 列表（增量同步，保 body 不重生）
@@ -243,7 +249,8 @@ QtObject {
         let i = containerIndexOf(cid)
         return i >= 0 ? containersModel.get(i)
             : { id: "", projectId: "", title: "", cwd: "", updatedAt: 0, sheetCount: 0,
-                panelsJson: "[]", layoutActive: 0 }
+                panelsJson: "[]", layoutActive: 0,
+                runningCount: 0, unreadCount: 0, errorCount: 0, lastActiveAt: 0 }
     }
 
     function archivedIndexOf(cid) {
@@ -269,7 +276,8 @@ QtObject {
                 id: cid, projectId: row ? row.projectId : "", name: row ? row.title : "",
                 title: row ? row.title : "", cwd: row ? row.cwd : "", branch: "",
                 updatedAt: Date.now(), sheetCount: row ? row.sheetCount : 0,
-                panelsJson: "[]", layoutActive: 0
+                panelsJson: "[]", layoutActive: 0,
+                runningCount: 0, unreadCount: 0, errorCount: 0, lastActiveAt: 0
             })
         }
         openContainer(cid)
@@ -298,7 +306,8 @@ QtObject {
                 containersModel.append({
                     id: c.id, projectId: c.projectId || "", name: c.title, title: c.title,
                     cwd: c.cwd, branch: "", updatedAt: c.updatedAt, sheetCount: c.sheetCount,
-                    panelsJson: c.panelsJson || "[]", layoutActive: c.layoutActive || 0
+                    panelsJson: c.panelsJson || "[]", layoutActive: c.layoutActive || 0,
+                    runningCount: 0, unreadCount: 0, errorCount: 0, lastActiveAt: 0
                 })
         })
         ;(state.archivedContainers || []).forEach(function(c) {
@@ -945,9 +954,91 @@ QtObject {
         dataVersion++
         syncOpenSheets()
         schedulePersist()
+        updateStatusCounts()
     }
 
     property int dataVersion: 0
+
+    // ---- 容器行活态四列（busy/unread/failed/lastActiveAt 的聚合）----
+    // 写侧是各 sheet 的 body（SheetHandle 状态通道）；这里只读 handle、按容器汇总。
+    // 聚合只影响读侧：不 schedulePersist（状态不是布局的一部分），用 statusVersion
+    // 驱动侧栏行重建，避免借 dataVersion 触发画布几何重算。
+    // 两个版本号刻意分开：计数（spinner/未读/红点）变化即时刷；lastActiveAt 是
+    // 每秒都在动的活态时间，若也即时重建侧栏会每秒重置一遍列表——它只写行数据，
+    // 另用 activityVersion 以 ≥30s 的低频驱动「最近」分组的排序刷新。
+    property int statusVersion: 0
+    property int activityVersion: 0
+    property real activityVersionAt: 0
+    // lastActiveAt 前进时按容器节流写 registry 的 updatedAt（低频心跳；不复用
+    // touchContainer——它会顺手改 activeContainerId）
+    property var activityTouchAt: ({})     // cid → 上次写盘时刻
+    property var activityTouchStamp: ({})  // cid → 上次写盘覆盖的 lastActiveAt
+
+    function maybeTouchActivity(cid, lastActiveAt) {
+        if (cid === "" || lastActiveAt <= 0)
+            return
+        if (lastActiveAt <= (activityTouchStamp[cid] || 0))
+            return
+        const now = Date.now()
+        if (now - (activityTouchAt[cid] || 0) < 10000)
+            return
+        activityTouchAt = Object.assign({}, activityTouchAt, {[cid]: now})
+        activityTouchStamp = Object.assign({}, activityTouchStamp, {[cid]: lastActiveAt})
+        Workspaces.touchActivity(cid)
+    }
+
+    function updateStatusCounts() {
+        let countsDirty = false
+        let activityChanged = false
+        for (let i = 0; i < containersModel.count; i++) {
+            const c = containersModel.get(i)
+            const tree = (c.id === activeContainerId) ? layout : ((layouts[c.id] || {}).root || null)
+            let running = 0, unread = 0, error = 0
+            // lastActiveAt 只增不减：句柄被 LRU 回收后行仍保留最近活动，供
+            // recent 排序使用（真正的活动会以更大的时间戳重新覆盖）
+            let last = c.lastActiveAt || 0
+            walkTree(tree, function(node) {
+                node.sheets.forEach(function(sid) {
+                    const h = handleFor(sid)
+                    if (h.busy)
+                        running++
+                    if (h.unread)
+                        unread++
+                    if (h.failed)
+                        error++
+                    if (h.lastActiveAt > last)
+                        last = h.lastActiveAt
+                })
+            })
+            if (c.runningCount !== running) {
+                containersModel.setProperty(i, "runningCount", running)
+                countsDirty = true
+            }
+            if (c.unreadCount !== unread) {
+                containersModel.setProperty(i, "unreadCount", unread)
+                countsDirty = true
+            }
+            if (c.errorCount !== error) {
+                containersModel.setProperty(i, "errorCount", error)
+                countsDirty = true
+            }
+            if (c.lastActiveAt !== last) {
+                containersModel.setProperty(i, "lastActiveAt", last)
+                activityChanged = true
+            }
+            maybeTouchActivity(c.id, last)
+        }
+        if (countsDirty)
+            statusVersion++
+        if (activityChanged) {
+            const now = Date.now()
+            // 首次活动立即刷一次；之后 ≤30s 一次，只在「最近」分组里有意义
+            if (now - activityVersionAt >= 30000) {
+                activityVersionAt = now
+                activityVersion++
+            }
+        }
+    }
 
     // 常驻 body 集合 = 活动画布 + 被搁置画布（LRU）的全部 sheet；增量同步保 body
     function collectSheetsOf(cid) {
@@ -1308,7 +1399,8 @@ QtObject {
         containersModel.append({
             id: cid, projectId: pid, name: "", title: "",
             cwd: cwd, branch: "", updatedAt: rec.updatedAt || Date.now(), sheetCount: 1,
-            panelsJson: "[]", layoutActive: 0
+            panelsJson: "[]", layoutActive: 0,
+            runningCount: 0, unreadCount: 0, errorCount: 0, lastActiveAt: 0
         })
 
         let l = Object.assign({}, layouts)

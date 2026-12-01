@@ -31,6 +31,7 @@ import {
   type ResourcesBootData,
   type RpcResponse,
   type SessionActivity,
+  type SessionLiveState,
   type StatusControlResponse,
 } from "@steer/pi-contracts";
 import { deliverAttachUIResponse } from "./ui-channel";
@@ -47,6 +48,13 @@ export interface SessionRuntime {
   readonly sleepable: boolean;
   /** 终止裁决用的活动状态（控制面 status）：各分量与折叠后的 running */
   status(): SessionActivity;
+  /**
+   * 容器行活态快照（控制面 activity 通知）：running 只折叠物理在跑的分量，
+   * 另带最后一轮失败与最近活动时刻
+   */
+  liveState(): SessionLiveState;
+  /** 心跳：刷新 lastActiveAt（后台子代理长跑无主事件时由复用器低频调用） */
+  markActive(): void;
   /** 优雅释放：abort 在途 turn + 级联子代理，宽限内等落定再 dispose */
   gracefulDispose(graceMs: number): Promise<void>;
   /** 页面重载后找回未决的界面请求（如待应答的表单） */
@@ -102,6 +110,10 @@ export interface MuxOptions {
   onQuit?: () => void;
   /** 测试可注入时钟 */
   now?: () => number;
+  /** activity 通知的 reconcile 周期（默认 1 秒） */
+  activityIntervalMs?: number;
+  /** running 时 activity 心跳刷新 lastActiveAt 的间隔（默认 30 秒） */
+  activityHeartbeatMs?: number;
 }
 
 interface SessionEntry {
@@ -117,6 +129,13 @@ interface SessionEntry {
   queuedLetters: string[];
   /** 优雅关闭进行中：拒新命令，防 abort 诱导的唤醒在已关闭的会话下复活工作 */
   closing?: boolean;
+  /**
+   * 最近一次推给宿主的 activity 快照：跨 runtime 休眠保留（失败红点与最近
+   * 活动不因释放 runtime 丢失），也是「等值不重发」的比较基准
+   */
+  lastActivity?: SessionLiveState;
+  /** 最近一次 activity 推送的时刻（running 心跳节流的基准） */
+  lastActivitySentAt?: number;
 }
 
 function envNumber(value: string | undefined, fallback: number): number {
@@ -153,9 +172,12 @@ export class Mux {
   private readonly readMemoryMB: () => number;
   private readonly onQuit?: () => void;
   private readonly now: () => number;
+  private readonly activityIntervalMs: number;
+  private readonly activityHeartbeatMs: number;
   private lastLiveRuntimeAt: number;
   private quitRequested = false;
   private ticker: ReturnType<typeof setInterval> | null = null;
+  private activityTicker: ReturnType<typeof setInterval> | null = null;
 
   constructor(options: MuxOptions) {
     this.factory = options.factory;
@@ -168,11 +190,17 @@ export class Mux {
     this.readMemoryMB = options.readMemoryMB ?? defaultReadMemoryMB;
     this.onQuit = options.onQuit;
     this.now = options.now ?? (() => Date.now());
+    this.activityIntervalMs = options.activityIntervalMs ?? 1_000;
+    this.activityHeartbeatMs = options.activityHeartbeatMs ?? 30_000;
     this.lastLiveRuntimeAt = this.now();
     // 空转计时：一个低频定时器同时盯休眠、回收与退出
     const step = Math.max(50, Math.min(this.idleSleepMs, this.exitIdleMs) / 4);
     this.ticker = setInterval(() => this.tick(), step);
     this.ticker.unref?.();
+    // 容器行活态：1s reconcile（事件流很密，推送按快照变化合并），
+    // running 时每 30s 心跳一次 lastActiveAt 兼顾后台子代理长跑
+    this.activityTicker = setInterval(() => this.tickActivity(), this.activityIntervalMs);
+    this.activityTicker.unref?.();
   }
 
   /** 停掉定时器（测试收尾用） */
@@ -180,6 +208,10 @@ export class Mux {
     if (this.ticker) {
       clearInterval(this.ticker);
       this.ticker = null;
+    }
+    if (this.activityTicker) {
+      clearInterval(this.activityTicker);
+      this.activityTicker = null;
     }
   }
 
@@ -359,6 +391,56 @@ export class Mux {
     this.emit(frameLine(PROCESS_ROUTE, JSON.stringify(response)));
   }
 
+  // ── 容器行活态：activity 通知（/process，通知而非应答）────────────
+
+  /**
+   * 定时器的一跳：对每个活 runtime 取活态快照，与上次推给宿主的比较，变化即发。
+   * running 时每 activityHeartbeatMs 调一次 markActive()，让 lastActiveAt 在
+   * 后台子代理长跑（没有主事件）时也保持新鲜；快照因此变化，自然落到下面的推送。
+   * 测试用注入时钟直接调它，不等真实定时器。
+   */
+  tickActivity(): void {
+    const now = this.now();
+    for (const entry of this.entries.values()) {
+      const runtime = entry.runtime;
+      if (!runtime) continue;
+      if (
+        runtime.liveState().running &&
+        now - (entry.lastActivitySentAt ?? 0) >= this.activityHeartbeatMs
+      ) {
+        runtime.markActive();
+      }
+      this.pushActivity(entry, runtime.liveState(), now);
+    }
+  }
+
+  /** 快照变化才发（等值不重发）；最后活动时刻/失败状态也随快照走 */
+  private pushActivity(entry: SessionEntry, state: SessionLiveState, now: number): void {
+    if (entry.lastActivity && sameLiveState(entry.lastActivity, state)) return;
+    entry.lastActivity = state;
+    entry.lastActivitySentAt = now;
+    this.emit(
+      frameLine(PROCESS_ROUTE, JSON.stringify({ op: "activity", id: entry.id, ...state })),
+    );
+  }
+
+  /** runtime 释放后的收口快照：物理活动全灭，失败与最后活动保留 */
+  private finalActivity(entry: SessionEntry, snapshot: SessionLiveState | null): SessionLiveState {
+    const base = snapshot ?? entry.lastActivity;
+    return {
+      running: false,
+      turnRunning: false,
+      bashRunning: false,
+      compacting: false,
+      pendingUICount: 0,
+      pendingAskCount: 0,
+      subagentRunning: false,
+      lastTurnFailed: base?.lastTurnFailed ?? false,
+      ...(base?.lastErrorMessage !== undefined ? { lastErrorMessage: base.lastErrorMessage } : {}),
+      lastActiveAt: base?.lastActiveAt ?? this.now(),
+    };
+  }
+
   // ── 会话路由 /sessions/<id> ────────────────────────────────────────
 
   private dispatchSession(id: string, letter: string): void {
@@ -508,12 +590,15 @@ export class Mux {
     if (!runtime) return;
     // 空闲计时的锚点：表变空的时刻（休眠/关闭都经这里）
     if (this.liveRuntimeCount === 0) this.lastLiveRuntimeAt = this.now();
+    // 释放前取一次收口快照：活动全灭，最后一轮的失败红点保留给容器行
+    const snapshot = runtime.liveState();
     try {
       if (graceMs > 0) await runtime.gracefulDispose(graceMs);
       else await runtime.dispose();
     } catch (error) {
       this.log(`[mux] 释放 ${entry.id} 出错：${String(error)}`);
     }
+    this.pushActivity(entry, this.finalActivity(entry, snapshot), this.now());
   }
 
   // ── 休眠、回收与退出计时 ───────────────────────────────────────────
@@ -580,6 +665,22 @@ export class Mux {
  */
 function atIdleBoundary(runtime: SessionRuntime): boolean {
   return runtime.sleepable && runtime.pendingUIRequests().length === 0;
+}
+
+/** 活态快照等值比较（推送去重；字段少，逐项比，不赌 JSON 键序） */
+function sameLiveState(a: SessionLiveState, b: SessionLiveState): boolean {
+  return (
+    a.running === b.running &&
+    a.turnRunning === b.turnRunning &&
+    a.bashRunning === b.bashRunning &&
+    a.compacting === b.compacting &&
+    a.pendingUICount === b.pendingUICount &&
+    a.pendingAskCount === b.pendingAskCount &&
+    a.subagentRunning === b.subagentRunning &&
+    a.lastTurnFailed === b.lastTurnFailed &&
+    a.lastErrorMessage === b.lastErrorMessage &&
+    a.lastActiveAt === b.lastActiveAt
+  );
 }
 
 /** 路由前缀常量再出口，mux 的测试不必再从 contracts 拿 */
