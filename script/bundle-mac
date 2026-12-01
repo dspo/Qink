@@ -98,6 +98,21 @@ if [ ! -f "$ROOT/pi-harness/dist/skills/todos/SKILL.md" ]; then
     exit 1
 fi
 
+echo "→ OpenIDEA dist + sidecar（tag-fetch，与 app 同源）"
+# CMake 在 configure 期按 build/openidea-src/dist 嵌 qrc、按 .cargo-out 注入
+# sidecar 开发路径：必须先于 configure 完成。fetch 幂等（tag 已在则快进），
+# build 增量（cargo 未变则秒过）；首建 cargo 约 10 分钟。
+sh "$ROOT/script/fetch-openidea.sh"
+sh "$ROOT/script/build-openidea.sh"
+if [ ! -f "$ROOT/build/openidea-src/dist/index.html" ]; then
+    echo "error: OpenIDEA dist 缺失（script/build-openidea.sh 的前端段失败？）" >&2
+    exit 1
+fi
+if [ ! -x "$ROOT/build/openidea-src/.cargo-out/release/openidea-server" ]; then
+    echo "error: OpenIDEA sidecar 缺失（script/build-openidea.sh 的 cargo 段失败？）" >&2
+    exit 1
+fi
+
 echo "→ app（Release，从头构建，不动 dev 的 build/）"
 # 构建树全清：旧 CMakeCache 可能指向别的 Qt，旧目标文件也不留
 rm -rf "$BUILD_DIR"
@@ -175,6 +190,8 @@ done
 # 技能放在可执行文件旁：registry.ts 的 skillsBase() 在编译布局里读
 # dirname(process.execPath)/skills。
 ditto "$ROOT/pi-harness/dist/skills" "$HELPERS/skills"
+# OpenIDEA sidecar：OpenIdeaLink 的 bundle 候选路径 ../Helpers/openidea-server
+cp "$ROOT/build/openidea-src/.cargo-out/release/openidea-server" "$HELPERS/openidea-server"
 
 # ---- 自包含审计 ----------------------------------------------------------
 # bundle 里每个 Mach-O 的每条依赖必须在 bundle 内可解析（或是系统库）。
@@ -300,6 +317,7 @@ echo "  审计通过：所有依赖 bundle 内可解析"
 
 echo "→ ad-hoc 签名（先 sidecar，再整包，最后校验）"
 codesign --force --sign - "$HELPERS/pi-harness"
+codesign --force --sign - "$HELPERS/openidea-server"
 codesign --force --deep --sign - "$APP"
 codesign --verify --deep --strict "$APP"
 

@@ -154,6 +154,8 @@ function loadQWebChannelScript(): Promise<void> {
 
 interface PendingCall {
   cmd: string;
+  args?: Record<string, unknown>;
+  retried?: boolean;
   resolve: (value: unknown) => void;
   reject: (reason: unknown) => void;
 }
@@ -285,20 +287,26 @@ function sessionBegin(edges: number): void {
   window.addEventListener("blur", sessionEnd);
 }
 
-// ---- 伪 save 错误静默 ----
-// blur/pagehide 的自动 saveAll 会在「项目尚未开完」（启动瞬间）或「项目已关」
-// （关窗流程先 closeProject 再毁窗/回 Welcome）时失败，页面弹「Could not save
-// all files」。启动窗口期不可能有真脏文档，关窗期存盘也无意义：这两段时间的
-// save 类错误静默结算；其余时间/其余命令的错误照旧 surface。无项目 notFound
-// 在任何时间都静默（无物可存）。
-const bootAt = Date.now();
-let closing = false;
+// ---- save 错误的两类正确处置 ----
+// 1) 无项目可存（启动瞬间 blur 自动 save / 关窗后 pagehide）：notFound
+//    「no project」静默结算——无物可存，不是错误。
+// 2) 文件已不在磁盘（本机清理进程误删等）：doc_save 报 notFound 文件缺失。
+//    静默吞掉会丢缓冲区（数据损失），照旧 surface 则关窗被永久挡住。正确做法：
+//    用协议自带 fs_create_file 重建文件再重试 doc_save——数据落盘、关窗继续。
+//    重建失败则 surface 原错误（用户仍可用询问框的 Don't Save 退出）。
+// 其余错误（permissionDenied 等）照旧 surface：上游 ask 提供 Don't Save 出口。
+// 曾用的「关窗/启动窗口期一律静默」会掩真错误且静默丢数据，已撤。
+function saveErrorPath(error: unknown): string | null {
+  const e = error as { kind?: string; message?: string } | null;
+  if (e?.kind !== "notFound") return null;
+  const m = /^(.*?)(?: \(os error 2\)|: No such file or directory.*)$/.exec(e?.message ?? "");
+  return m && m[1]!.startsWith("/") ? m[1]! : null;
+}
 
-function isSpuriousSaveMiss(cmd: string, error: unknown): boolean {
+function isNoProjectSaveMiss(cmd: string, error: unknown): boolean {
   if (cmd !== "doc_save" && cmd !== "doc_save_all") return false;
   const e = error as { kind?: string; message?: string } | null;
-  if (e?.kind === "notFound" && /no project/i.test(e?.message ?? "")) return true;
-  return closing || Date.now() - bootAt < 8000;
+  return e?.kind === "notFound" && /no project/i.test(e?.message ?? "");
 }
 
 // ---- 对话框请求结算（非模态异步）----
@@ -444,8 +452,6 @@ function handlePluginCommand(cmd: string, args: Record<string, unknown>): unknow
       b?.windowClose();
       return null;
     case "plugin:window|destroy":
-      closing = true;
-      setTimeout(() => { closing = false; }, 5000);
       b?.windowDestroy();
       return null;
     case "plugin:path|resolve_directory":
@@ -533,7 +539,7 @@ function invoke(cmd: string, rawArgs?: Record<string, unknown>): Promise<unknown
     bridge.registerChannel(cid);
   }
   return new Promise((resolve, reject) => {
-    pending.set(id, { cmd, resolve, reject });
+    pending.set(id, { cmd, args: encoded as Record<string, unknown>, resolve, reject });
     try {
       bridge!.send(
         JSON.stringify({ jsonrpc: "2.0", id, method: "invoke", params: { window: label, cmd, args: encoded } }),
@@ -562,21 +568,38 @@ function onServerMessage(raw: string): void {
     if ("result" in msg) {
       const r = msg.result as { status?: string; error?: unknown } | null;
       if (r && typeof r === "object" && r.status === "error") {
-        if (isSpuriousSaveMiss(call.cmd, r.error)) {
+        console.warn("[steer-bridge] 命令信封错误", call.cmd, JSON.stringify(r.error));
+        if (isNoProjectSaveMiss(call.cmd, r.error)) {
           call.resolve({ status: "ok", data: null });
           return;
         }
-        console.warn("[steer-bridge] 命令信封错误 id=", id, JSON.stringify(r.error));
+        const path = call.cmd === "doc_save" ? saveErrorPath(r.error) : null;
+        if (path && !call.retried) {
+          call.retried = true;
+          // 重建被删文件再重试保存：数据落盘，关窗不被永久挡住
+          void invoke("fs_create_file", { path }).then(
+            () => {
+              const retryId = nextInvokeId++;
+              pending.set(retryId, call);
+              bridge?.send(JSON.stringify({
+                jsonrpc: "2.0", id: retryId, method: "invoke",
+                params: { window: label, cmd: call.cmd, args: call.args },
+              }));
+            },
+            () => call.resolve(msg.result ?? null),
+          );
+          return;
+        }
       }
       call.resolve(msg.result ?? null);
     }
     else {
       const error = errorFromReply(msg.error as { message?: string } | undefined);
-      if (isSpuriousSaveMiss(call.cmd, error)) {
+      console.warn("[steer-bridge] invoke 失败", call.cmd, JSON.stringify(error));
+      if (isNoProjectSaveMiss(call.cmd, error)) {
         call.resolve(null);
         return;
       }
-      console.warn("[steer-bridge] invoke 失败", call.cmd, JSON.stringify(error));
       call.reject(error);
     }
     return;
@@ -759,8 +782,6 @@ export async function initSteerRuntime(): Promise<boolean> {
   });
   // 原生关窗（OS 关窗/应用退出路径）：给页面守卫机会；无监听者直接销毁
   bridge.closeRequested.connect(() => {
-    closing = true;
-    setTimeout(() => { closing = false; }, 5000);
     const listeners = eventListeners.get("tauri://close-requested");
     if (!listeners || listeners.size === 0) {
       bridge?.windowDestroy();

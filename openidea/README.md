@@ -27,7 +27,13 @@ make openidea-smoke    # 协议级冒烟 + commands 覆盖 diff + 终端吞吐
 ```
 
 dist 未构建时 Steer 照常构建，「在 OpenIDEA 中打开」入口隐藏
-（`OpenIdeaLink.pageAvailable`）。`make clean` 会连 checkout 与 cargo target 一起删。
+（`OpenIdeaLink.pageAvailable && serverAvailable`）。`make clean` 会连 checkout
+与 cargo 输出一起删。
+
+**打包/安装**：`script/bundle-mac [-i] [-o]` 已接 OpenIDEA：configure 前自动
+fetch+build（首建 cargo 约 10 分钟），sidecar 进 `Contents/Helpers/openidea-server`
+并单独 ad-hoc 签名（整包签名前）。入口在**项目头右键**菜单（「+」菜单语义是
+新建 sheet，开独立顶层窗不属于它，复审 S5）。`-i` 安装到 /Applications。
 
 ## 架构
 
