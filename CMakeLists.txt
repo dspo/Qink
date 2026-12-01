@@ -2,7 +2,8 @@ cmake_minimum_required(VERSION 3.24)
 
 project(Steer VERSION 0.1.0 LANGUAGES CXX)
 
-set(CMAKE_CXX_STANDARD 17)
+# C++20：三平台工具链（Apple Clang / GCC 13+ / MSVC 2022）完整支持的最新稳定标准
+set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 # Widgets：Qt.labs.platform（托盘）在无原生托盘实现的平台走 Widgets 回退，
@@ -10,9 +11,10 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 # ShaderTools：集成终端渲染管线的 .qsb（qt_add_shaders，PR4）
 # 注：终端渲染核心走 Qt Quick 公共 Scene Graph API（自定义 QSGMaterial，
 # §6.3），全程不触碰 GuiPrivate——不引入私有模块的版本绑定警告
-find_package(Qt6 6.8 REQUIRED COMPONENTS Quick QuickControls2 WebEngineQuick WebChannel Widgets ShaderTools Gui)
+# 下限与实际开发/CI 的 Qt 对齐（pi-harness-pitfalls §5：下限低于开发版本会踩 API 漂移）
+find_package(Qt6 6.12 REQUIRED COMPONENTS Quick QuickControls2 WebEngineQuick WebChannel Widgets ShaderTools Gui)
 
-qt_standard_project_setup(REQUIRES 6.8)
+qt_standard_project_setup(REQUIRES 6.12)
 
 # install 段的 CMAKE_INSTALL_BINDIR/DATADIR 依赖它；显式 include 不依赖
 # qt_standard_project_setup 顺手 include 的巧合（评审 r2 nit 2）

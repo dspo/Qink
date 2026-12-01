@@ -25,10 +25,10 @@ name: ci
 #     时另接 release workflow（ 的 release.yml 同款思路）。
 #
 # 版本 pin（AGENTS.md「喜新厌旧」：能 pin 的显式 pin，浮动的注明浮动来源）：
-#   bun 1.3.14  = bun.lock 的写出者（本地 `bun --version` 同值）
+#   bun 1.4.5   = bun.lock 的写出者（本地 `bun --version` 同值）
 #   Qt 6.12.1   = Qt 官方开源二进制最新稳定（aqt 官方源；ubuntu-24.04 仓库里的
-#                 Qt 6.4 不满足 CMakeLists 的 REQUIRES 6.8，所以 Linux 腿不用 apt）
-#   mac Qt      = brew formula qt（README 开发环境同款，跟随上游漂浮，≥6.8 由
+#                 Qt 6.4 不满足 CMakeLists 的 REQUIRES 6.12，所以 Linux 腿不用 apt）
+#   mac Qt      = brew formula qt（README 开发环境同款，跟随上游漂浮，≥6.12 由
 #                 CMakeLists 兜底）
 #   Node        = runner 镜像自带（自检桩以 `#!/usr/bin/env node` 拉起）
 #
@@ -64,12 +64,12 @@ jobs:
       QTWEBENGINE_CHROMIUM_FLAGS: "--no-sandbox --disable-gpu --disable-dev-shm-usage"
     steps:
       - name: Checkout
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
 
       - name: Install bun
         uses: oven-sh/setup-bun@v2
         with:
-          bun-version: "1.3.14"
+          bun-version: "1.4.5"
 
       # setup-bun 默认按 bun.lock 缓存安装缓存；锁文件不变时安装是秒级。
       - name: bun install
@@ -136,7 +136,7 @@ jobs:
       QT_QPA_PLATFORM: offscreen
     steps:
       - name: Checkout
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
 
       - name: Install build tools (qt / ninja / cmake)
         # README 开发环境同款三件套；镜像可能已带其中若干，brew 幂等。
@@ -145,7 +145,7 @@ jobs:
       - name: Install bun
         uses: oven-sh/setup-bun@v2
         with:
-          bun-version: "1.3.14"
+          bun-version: "1.4.5"
 
       - name: bun install
         run: bun install --frozen-lockfile
