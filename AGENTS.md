@@ -25,6 +25,7 @@
 ## 集成约定
 
 - **以 PR 为目标的编码必须在独立 git worktree 中进行**。惯例：`PWD=$(pwd) git worktree add $PWD.worktrees/pr_topic -b feat/pr_topic origin/main`；PR 合并后主动回收 origin 与本地对应的 branch、worktree。
+- **分支同步方向**：开发分支进入 main 用 **squash merge**（`git merge --squash <dev>` 再 commit）；main 进入开发分支用 **rebase**（`git rebase main`，**不用 merge**）——避免开发分支混入 merge commit，保持线性历史，squash 进 main 时才干净。同步 main 的最新改动到开发分支一律 rebase。
 - **尽早交付 PR**：提出 PR 后不要傻等远端 CI，应当尽早交付给用户——让用户的静态 review 与工具链检查并行，节省开发者时间。
 - **review 时别重复劳动**：线上 CI 一般能跑完整验证，所以一般来说没必要在 review 时再在本地跑一遍工具链验证，但某些必须跑工具链检查的问题除外。
 - **review 必须给结论**：除了意见，明确三选一——`approve` / `approve with changes`（address comments and self-merge）/ `request changes`。与之相对的，得到 approve 时，可以自主推进合并；得到 approve with changes 或 address comments and self-merge 时，可以解决问题和 nits 后自主推进合并；得到 request changes 时，必须修掉问题，等待复审，不可自行合并。
