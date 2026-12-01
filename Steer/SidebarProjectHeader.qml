@@ -12,6 +12,7 @@ Rectangle {
     required property bool isChats
     signal toggled(string path, bool wasOpen)
     signal menuRequested(Item anchor, string path)
+    signal actionsRequested(Item anchor, string path)
 
     // HoverHandler 与子项 MouseArea 不抢 hover：悬浮整行时「+」保持可见可点
     HoverHandler { id: headerHover }
@@ -28,7 +29,13 @@ Rectangle {
         anchors.fill: parent
         hoverEnabled: true
         cursorShape: Qt.PointingHandCursor
-        onClicked: headerRoot.toggled(headerRoot.path, headerRoot.open)
+        acceptedButtons: Qt.LeftButton | Qt.RightButton
+        onClicked: function(mouse) {
+            if (mouse.button === Qt.RightButton)
+                headerRoot.actionsRequested(headerRoot, headerRoot.path)
+            else
+                headerRoot.toggled(headerRoot.path, headerRoot.open)
+        }
     }
 
     Row {

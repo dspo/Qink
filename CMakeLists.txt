@@ -25,7 +25,8 @@ include(GNUInstallDirs)
 # 在子目录里定义；版本/来源/sha256/许可见 third_party/ghostty-vt/README.md
 add_subdirectory(third_party/ghostty-vt)
 
-set_source_files_properties(Steer/Theme.qml Steer/ShellStore.qml Steer/SheetRegistry.qml Steer/PiSessionProfile.qml PROPERTIES
+set_source_files_properties(Steer/Theme.qml Steer/ShellStore.qml Steer/SheetRegistry.qml Steer/PiSessionProfile.qml
+    Steer/OpenIdeaProfile.qml Steer/OpenIdeaWindows.qml PROPERTIES
     QT_QML_SINGLETON_TYPE TRUE
 )
 
@@ -72,6 +73,12 @@ qt_add_qml_module(Steer
         src/backend/LoginShellEnv.cpp
         src/backend/ShellBridge.h
         src/backend/ShellBridge.cpp
+        # OpenIDEA 集成（P0）：openidea-server sidecar 中继 + 每窗口桥。
+        # 上游源码按 tag fetch 构建（script/fetch-openidea.sh），不 vendor
+        src/backend/openidea/OpenIdeaLink.h
+        src/backend/openidea/OpenIdeaLink.cpp
+        src/backend/openidea/OpenIdeaBridge.h
+        src/backend/openidea/OpenIdeaBridge.cpp
         # 集成终端 PTY 层（PR2，clean-room）：平台分册以 #ifdef 隔离，
         # 三平台全量编译同一份文件；不依赖也不使用 libghostty-vt
         src/backend/terminal/Pty.h
@@ -128,6 +135,9 @@ qt_add_qml_module(Steer
         # 集成终端 sheet body（PR5）：TerminalItem + handle/lifecycle 接线 +
         # software 后备占位（docs/terminal-architecture.md §7）
         Steer/TerminalSheet.qml
+        Steer/OpenIdeaProfile.qml
+        Steer/OpenIdeaWindow.qml
+        Steer/OpenIdeaWindows.qml
         Steer/ProjectDialog.qml
         Steer/PlaceholderSheet.qml
         Steer/RestoreGateSheet.qml
@@ -245,6 +255,31 @@ qt_add_resources(Steer "pi-app-page"
     FILES ${STEER_PI_APP_FILES}
 )
 
+# ---- OpenIDEA 集成接线（P0 spike）：上游按 tag fetch 的构建产物，不 vendor ----
+# 源码在 build/openidea-src（script/fetch-openidea.sh，OPENIDEA_TAG 指定 tag），
+# 前端 dist 与 sidecar 由 script/build-openidea.sh 构建。产物不存在时跳过嵌入，
+# UI 入口经 OpenIdeaLink.pageAvailable 隐藏——不影响主应用构建。
+if(DEFINED ENV{OPENIDEA_SRC})
+    set(STEER_OPENIDEA_SRC "$ENV{OPENIDEA_SRC}")
+else()
+    set(STEER_OPENIDEA_SRC "${CMAKE_CURRENT_SOURCE_DIR}/build/openidea-src")
+endif()
+set(STEER_OPENIDEA_DIST "${STEER_OPENIDEA_SRC}/dist")
+if(EXISTS "${STEER_OPENIDEA_DIST}/index.html")
+    file(GLOB_RECURSE STEER_OPENIDEA_FILES CONFIGURE_DEPENDS "${STEER_OPENIDEA_DIST}/*")
+    qt_add_resources(Steer "openidea-page"
+        PREFIX "/steer/openidea"
+        BASE "${STEER_OPENIDEA_DIST}"
+        FILES ${STEER_OPENIDEA_FILES}
+    )
+    target_compile_definitions(Steer PRIVATE
+        "STEER_OPENIDEA_SERVER_DEV_PATH=\"${STEER_OPENIDEA_SRC}/.cargo-out/release/openidea-server\""
+    )
+    message(STATUS "OpenIDEA 集成：dist 已嵌入 qrc，sidecar 开发路径已注入")
+else()
+    message(STATUS "OpenIDEA 集成：dist 未构建（script/fetch-openidea.sh + script/build-openidea.sh），入口隐藏")
+endif()
+
 # 自检 W 组（属性上报协议）的离线夹具：确定的 <title> 与内联 favicon
 qt_add_resources(Steer "selftest-title-page"
     PREFIX "/steer/selftest-title"
@@ -273,7 +308,7 @@ set_target_properties(Steer PROPERTIES
 
 # terminal/ 也要进 include 路径：qmltyperegistration 生成的注册代码按
 # <Pty.h> 角括号找头文件（与其余 backend 头同等待遇）
-target_include_directories(Steer PRIVATE src/backend src/backend/terminal)
+target_include_directories(Steer PRIVATE src/backend src/backend/terminal src/backend/openidea)
 
 # 开发态后端路径与源码树路径（自检据此定位测试桩；STEER_PI_HARNESS 可覆盖）
 target_compile_definitions(Steer PRIVATE
@@ -481,6 +516,44 @@ target_link_libraries(render_test PRIVATE
     ghostty-vt::ghostty-vt
 )
 set_target_properties(render_test PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+)
+
+# ---- link_test：OpenIDEA sidecar 中继层 headless 回归（评审阻塞项 B3）----
+# 纯控制台 QCoreApplication，绝不打开 GUI。被测 OpenIdeaLink/OpenIdeaBridge
+# 与主应用共用同一份源码；后端用线协议桩 script/stub-openidea-server.mjs
+# （Content-Length 帧 JSON-RPC 2.0，协议 v4），经 setBackendOverride seam 注入
+# 「解释器 + 桩脚本」argv——不依赖真实 sidecar 二进制。验证命令：
+# cmake --build build --target link_test && ./build/link_test
+#（逐条 PASS/FAIL，退出码非 0 即失败；make link-test 一条龙）
+find_program(STEER_OPENIDEA_JS_INTERPRETER_EXE bun)
+if(STEER_OPENIDEA_JS_INTERPRETER_EXE)
+    # 编译期钉住 bun（运行时缺席则回退 QStandardPaths 找 bun → node）
+    set(STEER_OPENIDEA_JS_INTERPRETER_DEFINE
+        STEER_OPENIDEA_JS_INTERPRETER="${STEER_OPENIDEA_JS_INTERPRETER_EXE}")
+endif()
+qt_add_executable(link_test
+    src/backend/openidea/link_test.cpp
+    src/backend/openidea/OpenIdeaLink.cpp
+    src/backend/openidea/OpenIdeaBridge.cpp
+)
+target_include_directories(link_test PRIVATE src/backend/openidea)
+target_compile_definitions(link_test PRIVATE
+    # 桩脚本绝对路径（源树随源码走，不经 resolveBackendPath 的探测链）
+    STEER_OPENIDEA_STUB_PATH="${CMAKE_CURRENT_SOURCE_DIR}/script/stub-openidea-server.mjs"
+    ${STEER_OPENIDEA_JS_INTERPRETER_DEFINE}
+)
+target_link_libraries(link_test PRIVATE
+    Qt6::Core
+    # QML_ELEMENT 注解与桥的 ensureLink（qmlEngine）需要 QtQml 头（同 session_test）
+    Qt6::Qml
+    # QGuiApplication（OpenIdeaLink 构造挂 aboutToQuit）/QDesktopServices（opener）
+    Qt6::Gui
+    # 桥的桌面专属服务编译面：QFileDialog/QMessageBox/QPushButton（headless
+    # 只链接不实例化，弹窗路径不在本测试矩阵内）
+    Qt6::Widgets
+)
+set_target_properties(link_test PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
 )
 

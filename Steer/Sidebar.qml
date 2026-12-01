@@ -16,6 +16,7 @@ Rectangle {
     property string query: ""
     property var collapsed: ({})
     property string headerPlusAnchorPath: ""
+    property string projectActionsAnchorPath: ""
 
     property ListModel rowsModel: ListModel {}
 
@@ -290,6 +291,24 @@ Rectangle {
         }
     }
 
+    // OpenIDEA 入口是开独立顶层窗口，不是新建 sheet——不进 newSheetMenu（S5），
+    // 挂项目头右键菜单；objectName 同 newSheetMenu.* 约定供自检定位
+    StyledMenu {
+        id: projectActionsMenu
+        objectName: "projectActionsMenu.sidebar"
+
+        StyledMenuItem {
+            objectName: "projectActionsMenu.sidebar.openidea"
+            text: qsTr("在 OpenIDEA 中打开")
+            visible: OpenIdeaWindows.available
+            onTriggered: {
+                const i = ShellStore.projectIndexOf(sidebarRoot.projectActionsAnchorPath)
+                if (i >= 0)
+                    OpenIdeaWindows.openProject(ShellStore.projectsModel.get(i).path)
+            }
+        }
+    }
+
     // ---- 列表 ----
     ListView {
         id: list
@@ -314,6 +333,12 @@ Rectangle {
                     onMenuRequested: function(anchor, path) {
                         sidebarRoot.headerPlusAnchorPath = path
                         headerPlusMenu.popupBelowRightEdgeOf(anchor, 6)
+                    }
+                    onActionsRequested: function(anchor, path) {
+                        if (!OpenIdeaWindows.available)
+                            return   // 无可动作时不弹空菜单
+                        sidebarRoot.projectActionsAnchorPath = path
+                        projectActionsMenu.popupBelowRightEdgeOf(anchor, 6)
                     }
                     onToggled: function(path, wasOpen) {
                         let c = Object.assign({}, sidebarRoot.collapsed)

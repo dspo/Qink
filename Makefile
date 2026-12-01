@@ -1,7 +1,7 @@
 BUILD_DIR := build
 APP_BIN   := $(BUILD_DIR)/Steer.app/Contents/MacOS/Steer
 
-.PHONY: dev selftest selftest-all lint clean
+.PHONY: dev selftest selftest-all link-test lint clean openidea-fetch openidea-build openidea-smoke
 
 dev:
 	@[ -f $(BUILD_DIR)/CMakeCache.txt ] || cmake -B $(BUILD_DIR) -G Ninja
@@ -43,8 +43,28 @@ selftest-all:
 	STEER_SELFTEST=1 STEER_SELFTEST_REAL_HARNESS=1 ./$(APP_BIN)
 	STEER_SELFTEST=1 STEER_SELFTEST_REAL_HARNESS=1 STEER_SELFTEST_QUIT_OPEN=1 ./$(APP_BIN)
 
+# OpenIDEA sidecar 中继层 headless 回归（评审阻塞项 B3）：线协议桩
+# （script/stub-openidea-server.mjs）驱动 OpenIdeaLink/OpenIdeaBridge 路由，
+# 纯 QCoreApplication 绝不开 GUI，不依赖真实 sidecar 二进制。
+# 逐条 PASS/FAIL，退出码非 0 即失败
+link-test:
+	@[ -f $(BUILD_DIR)/CMakeCache.txt ] || cmake -B $(BUILD_DIR) -G Ninja
+	cmake --build $(BUILD_DIR) --target link_test
+	./$(BUILD_DIR)/link_test
+
 lint:
 	sh script/lint.sh
+
+# ---- OpenIDEA 集成（P0）：上游按 tag fetch 构建，不 fork 不 vendor ----
+# 详见 openidea/README.md。注意 clean 会连 checkout 与 cargo target 一起删。
+openidea-fetch:
+	bash script/fetch-openidea.sh
+
+openidea-build:
+	bash script/build-openidea.sh
+
+openidea-smoke:
+	bun script/openidea-smoke.mjs
 
 clean:
 	rm -rf $(BUILD_DIR)

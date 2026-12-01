@@ -110,6 +110,10 @@ jobs:
       - name: Build
         run: cmake --build build
 
+      - name: link_test (OpenIDEA 中继 headless 回归)
+        # 复审 M3：只编译不执行等于没门禁。桩走 bun（Linux 腿已装）。
+        run: ./build/link_test
+
       - name: qmllint
         # 与 make lint 同源：需要一次完整构建产出的 qmldir/qmltypes 才能解析
         # singleton 成员，所以排在 Build 之后。

@@ -24,13 +24,20 @@ ApplicationWindow {
             showMaximized()
     }
 
+    // 开发/联调钩子：STEER_OPENIDEA_AUTO_OPEN=<目录> 启动即开 OpenIDEA 窗口
+    Component.onCompleted: {
+        if (OpenIdeaLink.autoOpenPath !== "")
+            OpenIdeaWindows.openProject(OpenIdeaLink.autoOpenPath)
+    }
+
     // 关窗前先走 quit 终止 drain（在跑时询问用户），settled 后落盘并放行关窗。
     // Cmd+Q 与程序性退出由 main.cpp 的 aboutToQuit 直调 flushPersist 兜底，
     // 后端 stdin-EOF 的 disposeAll 亦优雅释放（宽限落在 2s 等待窗口内）
     property bool quitConfirmed: false
     onClosing: function(close) {
         if (quitConfirmed) {
-            ShellStore.flushPersist()
+            // S1：OpenIDEA 窗活着时关主窗不得变隐式常驻——一并优雅关闭后真退出
+            OpenIdeaWindows.finishQuit()
             return
         }
         close.accepted = false
