@@ -109,6 +109,8 @@ interface SteerBridgeObject {
   quitApp(): void;
   closeContext(): Record<string, unknown>;
   serverHome?: unknown;
+  alignedMarkerTaken(): boolean;
+  setAlignedMarker(): void;
   messageReceived: QtSignal;
   backendExited: QtSignal;
   closeRequested: QtSignal;
@@ -751,19 +753,23 @@ export async function initSteerRuntime(): Promise<boolean> {
   // 标记，之后手动选择不再干预）。SettingsChanged 事件驱动 i18n live 切换。
   void (async () => {
     try {
-      const alignKey = "steer.aligned:" + String(bridge.serverHome ?? "");
-      if (localStorage.getItem(alignKey)) return;
+      // 标记存 sidecar 状态目录（bridge 文件标记），随 state 重置；localStorage
+      // 在 WebEngine profile 跨 state 共享，重复运行同路径 state 会误跳过对齐
+      if (await bridge.alignedMarkerTaken()) return;
       const sys = (navigator.language || "en").toLowerCase().split(/[-_]/)[0];
       if (sys === "en") return;
       const r = (await invoke("settings_get_global", {})) as { appearance?: { locale?: string } } | null;
       if ((r?.appearance?.locale ?? "en") !== "en") return;
       await invoke("settings_set", { scope: "global", key: "appearance.locale", value: JSON.stringify("system") });
       // 上游关最后一扇项目窗回 Welcome（returnsToWelcome）；本集成里关窗即关窗，
-      // 首启对齐 closeWithoutWelcome=true（与 locale 同批，手动改回不再干预）
-      await invoke("settings_set", { scope: "global", key: "general.closeWithoutWelcome", value: JSON.stringify("true") });
+      // 首启对齐 closeWithoutWelcome=true（与 locale 同批，手动改回不再干预）。
+      // settings_set 的 value 是「JSON 文本」：string settings 用 JSON 字符串
+      // （如 locale 的 "system"），bool settings 必须用 JSON bool——写成字符串
+      // 会被 sidecar 以 invalid type 拒绝，整批对齐失败、关窗又退回 Welcome。
+      await invoke("settings_set", { scope: "global", key: "general.closeWithoutWelcome", value: JSON.stringify(true) });
       // locale 只在 workbenchBoot 与设置 UI 变更时应用：运行时写完主动生效
       await setLocale("system");
-      localStorage.setItem(alignKey, "1");
+      bridge.setAlignedMarker();
     } catch (e) {
       console.warn("[steer-bridge] locale 对齐失败", e);
     }

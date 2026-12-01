@@ -84,6 +84,10 @@ public:
     // sidecar 状态目录（首启对齐标记按它键控：localStorage 在 WebEngine profile，
     // 不随 STEER_STATE_ROOT 重置，标记必须跟 settings 同生命周期）
     Q_PROPERTY(QString serverHome READ serverHome CONSTANT)
+    // 首启对齐标记：存 sidecar 状态目录内文件（随 state 重置）；localStorage 在
+    // WebEngine profile 跨 state 共享，曾致重复运行同路径 state 时对齐被跳过
+    Q_INVOKABLE bool alignedMarkerTaken();
+    Q_INVOKABLE void setAlignedMarker();
     // 诊断/测试：主动结束后端（关 stdin 优雅退出，超时杀进程组）
     Q_INVOKABLE void stopBackend();
     // 窗口错误态重试：清握手失败标记，下一条 send 重新拉起

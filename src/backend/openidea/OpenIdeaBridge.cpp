@@ -301,6 +301,18 @@ void OpenIdeaBridge::quitApp()
     emit quitRequested();
 }
 
+bool OpenIdeaBridge::alignedMarkerTaken()
+{
+    OpenIdeaLink *link = ensureLink();
+    return link ? link->alignedMarkerTaken() : false;
+}
+
+void OpenIdeaBridge::setAlignedMarker()
+{
+    if (OpenIdeaLink *link = ensureLink())
+        link->setAlignedMarker();
+}
+
 QVariantMap OpenIdeaBridge::closeContext()
 {
     OpenIdeaLink *link = ensureLink();

@@ -84,8 +84,11 @@ ApplicationWindow {
         }
         function onFocusRequested() { root.requestActivate() }
         function onDestroyRequested() {
+            // 页面守卫放行的是「关窗」不是「隐藏」：动态 createObject 的窗口必须
+            // destroy。close() 只把 visible 置 false——对象还在，工厂 forget 不跑、
+            // WebEngine 页面存活，僵尸条目会让同目录再次打开被去重吞掉。
             root.forceClose = true
-            root.close()
+            root.destroy()
         }
         function onQuitRequested() { OpenIdeaWindows.quitApp() }
         function onOpenProjectRequested(path) {

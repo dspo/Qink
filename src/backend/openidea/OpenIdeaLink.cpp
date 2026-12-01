@@ -466,6 +466,19 @@ QString OpenIdeaLink::serverHome() const
     return QDir(stateRoot()).filePath(QLatin1String("openidea"));
 }
 
+bool OpenIdeaLink::alignedMarkerTaken()
+{
+    return QFile::exists(QDir(stateRoot()).filePath(QLatin1String("openidea/.steer-aligned")));
+}
+
+void OpenIdeaLink::setAlignedMarker()
+{
+    QDir().mkpath(QDir(stateRoot()).filePath(QLatin1String("openidea")));
+    QFile f(QDir(stateRoot()).filePath(QLatin1String("openidea/.steer-aligned")));
+    if (f.open(QIODevice::WriteOnly))
+        f.write("1");
+}
+
 void OpenIdeaLink::setOpenWindowCount(int n)
 {
     if (m_openWindowCount == n)

@@ -80,8 +80,10 @@ QtObject {
         for (const label in root.windows) {
             const win = root.windows[label]
             if (win && win.projectPath === projectPath) {
+                // 评审必修2：close() 只隐藏不销毁（同 onDestroyRequested 的坑）：
+                // 僵尸条目会让移除项目后重开同目录被去重命中隐藏窗
                 win.forceClose = true
-                win.close()
+                win.destroy()
             }
         }
     }
@@ -98,7 +100,7 @@ QtObject {
             const win = root.windows[label]
             if (win) {
                 win.forceClose = true
-                win.close()
+                win.destroy()
             }
         }
     }

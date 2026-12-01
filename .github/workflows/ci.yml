@@ -172,6 +172,20 @@ jobs:
       - name: Selftest (all six combinations)
         run: make selftest-all
 
+      # OpenIDEA 兼容面门禁：dist/sidecar 就位后重 configure 嵌 qrc，再跑 GUI
+      # 契约套件与清单漂移检查（清单即验收标准，漂移=上游触达面变化未跟进）。
+      - name: OpenIDEA dist + sidecar (tag-fetch)
+        run: make openidea-fetch openidea-build
+
+      - name: Rebuild app with OpenIDEA dist embedded
+        run: cmake -B build -G Ninja && cmake --build build
+
+      - name: OpenIDEA conformance (GUI contract suite)
+        run: QT_QPA_PLATFORM=offscreen bun script/openidea-conformance.mjs
+
+      - name: OpenIDEA compat surface drift check
+        run: bun script/openidea-surface.mjs --check
+
   # 唯一的 required check：always() 保证上游失败/取消时也红；skipped 算绿。
   # 用 toJSON(needs) 遍历而不是点名，以后加腿不会被静默漏掉。
   checks_pass:

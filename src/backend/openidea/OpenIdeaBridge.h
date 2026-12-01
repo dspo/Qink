@@ -98,6 +98,9 @@ public:
     Q_INVOKABLE void windowDestroy();
     // window_open_project(inNew) / window_new：请工厂另开一扇窗（空路径 = 欢迎页）
     Q_INVOKABLE void openProjectWindow(const QString &path);
+    // 首启对齐标记转发（真值在 Link 单例的状态目录文件）
+    Q_INVOKABLE bool alignedMarkerTaken();
+    Q_INVOKABLE void setAlignedMarker();
     // window_close_context 的 host 真值（CloseContext 形状见上游 bindings）
     Q_INVOKABLE QVariantMap closeContext();
     // 原生菜单栏条目 → 页面动作注册表（executeAction）

@@ -131,12 +131,22 @@ vite 构建/冒烟会 loudly 失败，按 `src/platform/webBridge.ts` 新形状�
   里无条件 setState 会无限递归爆栈——先比较再 set。
 - macOS 无父窗模态对话框 = 不可见面板 + 模态循环吞事件 = 整应用假死（采样主线程
   可见卡在模态 run loop）；对话框一律非模态异步。
+- **QML 动态 Window 的 close() 只隐藏不销毁**：Component.onDestruction 不跑、
+  工厂 forget 不清 → 隐藏僵尸窗被去重命中「关了再开打不开」。页面放行后须
+  root.destroy()（onDestroyRequested）。
+- **首启对齐标记存 sidecar 状态目录文件**（`.steer-aligned`）：localStorage 在
+  WebEngine profile 跨 state 共享，重复运行同路径 state 会误判「已对齐」跳过。
+  且 QWebChannel 带返回值 Q_INVOKABLE 返回 **Promise**，标记查询须 await。
+- **offscreen QPA 不读 -AppleLocale**（仅 cocoa 生效）：QLocale::system() 走 LANG
+  env；契约套件 darwin 也须设 LANG/LC_ALL，否则系统 locale 恒 en、对齐契约跳过。
 - **伪 save 错误静默**：blur/pagehide 自动 saveAll 在「项目未开完」（启动瞬间）
   或「项目已关」（关窗先 closeProject）时失败弹「Could not save all files」。
   启动 8s 窗口期/关窗期的 save 类错误与任何时间的 no-project notFound 静默结算；
   其余错误照旧 surface。
-- `settings_set` 的 value 是 **JSON 编码字符串**（`JSON.stringify("system")`），
-  裸字符串报 invalidInput「expected value at line 1 column 1」。
+- `settings_set` 的 value 是 **JSON 编码值**：string settings 用 JSON 字符串
+  （`JSON.stringify("system")`），**bool settings 用 JSON bool**（`JSON.stringify(true)`）；
+  裸字符串报 invalidInput，bool 传 JSON 字符串报 invalid type（曾致
+  closeWithoutWelcome 对齐静默失败 → 关窗回 Welcome）。
 
 ## P0 已知边界（后续 PR）
 

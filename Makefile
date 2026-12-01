@@ -1,7 +1,7 @@
 BUILD_DIR := build
 APP_BIN   := $(BUILD_DIR)/Steer.app/Contents/MacOS/Steer
 
-.PHONY: dev selftest selftest-all link-test lint clean openidea-fetch openidea-build openidea-smoke
+.PHONY: dev selftest selftest-all link-test lint clean openidea-fetch openidea-build openidea-smoke openidea-conformance
 
 dev:
 	@[ -f $(BUILD_DIR)/CMakeCache.txt ] || cmake -B $(BUILD_DIR) -G Ninja
@@ -65,6 +65,16 @@ openidea-build:
 
 openidea-smoke:
 	bun script/openidea-smoke.mjs
+
+# OpenIDEA GUI 契约一致性（6 case，每 case 独立 app 进程）：首启对齐/命令面、
+# 关窗×dirty×保存成功、保存真失败、被删文件重建、双窗路由、对话框非模态。
+# 缺省 offscreen 不弹窗（脚本内设），bun 优先、node 回退，无第三方依赖。
+openidea-conformance:
+	@if command -v bun >/dev/null 2>&1; then \
+		bun script/openidea-conformance.mjs; \
+	else \
+		node script/openidea-conformance.mjs; \
+	fi
 
 clean:
 	rm -rf $(BUILD_DIR)
