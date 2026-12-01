@@ -83,10 +83,10 @@ if [ ! -x "$ROOT/pi-harness/dist/pi-harness" ]; then
     echo "error: pi-harness/dist/pi-harness 缺失或不可执行" >&2
     exit 1
 fi
-# 两个 wasm（图片处理 / codemode）与 harness 本体一样是 app 的一部分：
-# 缺任何一个就拒绝出包，不出功能残缺的 bundle。检查放在构建阶段之前，
-# 不浪费后面的 CMake 构建
-for wasm in photon_rs_bg.wasm quickjs.wasm; do
+# 图片处理用的 photon wasm 与 harness 本体一样是 app 的一部分：缺了就拒绝
+# 出包，不出功能残缺的 bundle（codemode 不支持，quickjs.wasm 不再随包）。
+# 检查放在构建阶段之前，不浪费后面的 CMake 构建
+for wasm in photon_rs_bg.wasm; do
     if [ ! -f "$ROOT/pi-harness/dist/$wasm" ]; then
         echo "error: pi-harness/dist/$wasm 缺失（copy-wasm 没找到？检查 bun install 是否完整）" >&2
         exit 1
@@ -169,7 +169,7 @@ done
 echo "→ sidecar 进 Contents/Helpers（PiSessionLink 的 bundle 候选路径）"
 mkdir -p "$HELPERS"
 cp "$ROOT/pi-harness/dist/pi-harness" "$HELPERS/pi-harness"
-for wasm in photon_rs_bg.wasm quickjs.wasm; do
+for wasm in photon_rs_bg.wasm; do
     cp "$ROOT/pi-harness/dist/$wasm" "$HELPERS/$wasm"
 done
 # 技能放在可执行文件旁：registry.ts 的 skillsBase() 在编译布局里读

@@ -141,9 +141,10 @@ const MAX_TURN_BUFFER_BYTES = 8 * 1024 * 1024;
 // ── 装配（搬自  的 services.ts，去掉 ACP 直供通道） ─────────────
 //
 // 装配序与 CLI 一致：设置 → 资源装载器（带信任判定）→ 扩展工厂注册 →
-// 模型刷新。官方内置扩展（codemode / tool-search / mcp）用 `builtin: true`
-// 复刻 CLI 语义；宿主 inline 工厂排在内置之后，再由 `hostExtensionsFirst`
-// 整体前移，压过 `~/.pi` 里的用户包（同名工具先注册者赢）。
+// 模型刷新。官方内置扩展（tool-search / mcp）用 `builtin: true` 复刻 CLI
+// 语义；codemode 需要 worker/wasm 打包 seam，本发行版不注册（official.ts）。
+// 宿主 inline 工厂排在内置之后，再由 `hostExtensionsFirst` 整体前移，压过
+// `~/.pi` 里的用户包（同名工具先注册者赢）。
 //
 // MCP 不搬  的 ACP `mcpServers` 直供通道：官方 `mcp` 扩展自行发现
 // `mcp.json` 并按项目信任门控加载。

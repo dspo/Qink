@@ -103,7 +103,7 @@ Steer.app/
 ## 7. 构建与分发
 
 - **前端**：Vite 构建，产物经 `qt_add_resources` 进资源，`WebEngineView` 从资源加载。
-- **后端**：在 `pi-harness/` 里由 `bun build --compile` 产出单文件，两个 wasm 资产与二进制同目录。需要 darwin-arm64、darwin-x64、linux-x64、linux-arm64、windows-x64 五个目标。
+- **后端**：在 `pi-harness/` 里由 `bun build --compile` 产出单文件，图片处理用的 photon wasm 资产与二进制同目录（codemode 不随包，见[决策 §2.6](pi-harness-decisions.md#26-codemode-不支持)）。需要 darwin-arm64、darwin-x64、linux-x64、linux-arm64、windows-x64 五个目标。
 - **脚本**：根目录的 `package.json` 串起前端的构建、后端的构建与测试，`Makefile` 调用它。
 - **Qt 依赖**：`CMakeLists.txt` 需要增加 `WebChannel` 组件。
 

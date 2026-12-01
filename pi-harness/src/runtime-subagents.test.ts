@@ -486,8 +486,9 @@ describe("真 SDK 子会话", () => {
       expect(capture.child!.getToolDefinition("list_agents")).toBeUndefined();
       expect(capture.child!.getToolDefinition("todo_list")).toBeUndefined();
       expect(capture.child!.getToolDefinition("ask_user_question")).toBeUndefined();
-      // 官方内置扩展（codemode / tool_search）也不随子会话装载：这是
-      // `noExtensions` 路径的直接证据（主会话的官方装载见 extensions-smoke）。
+      // 官方内置扩展（tool_search）也不随子会话装载：这是 `noExtensions`
+      // 路径的直接证据（主会话的官方装载见 extensions-smoke）。codemode
+      // 本来就不注册，这里顺带确认它没有被别处装进来。
       expect(capture.child!.getToolDefinition("codemode")).toBeUndefined();
       expect(capture.child!.getToolDefinition("tool_search")).toBeUndefined();
       expect(capture.child!.getToolDefinition("read")).toBeDefined();

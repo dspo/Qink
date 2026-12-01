@@ -94,6 +94,14 @@ ACP 的结构化权限请求比 Pi 的宽。按 Q15 不引入它。Q30 曾以 Pi
 | 一会话一进程、常驻 | 不采用 | 内存随打开的会话数线性增长 |
 | HTTP 或 WebSocket | 不采用 | 与「仅 IPC」的约束冲突 |
 
+### 2.6 codemode 不支持
+
+**原因。** codemode 不是普通扩展：它要在 QuickJS worker 里执行模型生成的脚本，运行时依赖 `quickjs.wasm`，还需要一条把 worker 入口与 wasm 一起打进宿主的打包 seam。pi 只在自家 CLI 的产物里准备这条路径：发布包里的 `bun-binary` worker specifier 指向 `src/extensions/codemode/worker.ts`，而该源码不在 npm 发布物中；上游 1.7.0 仍未导出 `setEmbeddedQuickJSWasmPath`，第三方 SDK / Bun 单文件宿主没有公开途径指定 wasm 路径与 worker 入口。同类宿主同样不加载 codemode，Steer 取同一结论。
+
+**现状。** `official.ts` 不注册 codemode（`KNOWN_UNPACKAGED_BUILTINS`），构建不拷贝 `quickjs.wasm`，会话的工具清单与系统提示都不会出现 codemode。用户在 `~/.pi/agent/settings.json` 的 `defaultTools` 里写 `+codemode` 时，Pi 的装载器会把未知工具名静默丢弃：会话照常建立，模型既看不到也不可调用。
+
+**复查条件。** 上游导出 wasm 路径注入，并给出第三方宿主可用的 worker 入口与打包方案后再评估接回；只导出 wasm 路径而 worker specifier 仍指向未发布源码不算可用。升级 SDK 时 `pi-harness/src/official.test.ts` 的漂移门禁会提醒重看这份登记。
+
 ## 3. 仍然待定
 
 | 问题 | 现状 |
