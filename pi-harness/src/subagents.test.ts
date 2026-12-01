@@ -8,11 +8,17 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { convertToLlm, SessionManager, type AgentSession } from "@earendil-works/pi-coding-agent";
+import {
+  convertToLlm,
+  SessionManager,
+  type AgentSession,
+  type ExtensionAPI,
+} from "@earendil-works/pi-coding-agent";
 import {
   createSubagentRunner,
   deriveSubagentSessionFile,
   discoverAgents,
+  dispatchExtension,
   formatCompletionBatch,
   readSettledRuns,
   saveSettledRun,
@@ -126,6 +132,75 @@ describe("agent definitions", () => {
     const agents = discoverAgents(root, agentDir, false);
     expect(agents.find((agent) => agent.name === "bad")?.maxTurns).toBeUndefined();
     expect(agents.find((agent) => agent.name === "worse")?.maxTurns).toBeUndefined();
+  });
+});
+
+/** 假 ExtensionAPI：只收集 registerTool 的条目，事件注册空转。 */
+function fakeExtensionPi() {
+  const tools = new Map<
+    string,
+    {
+      description?: string;
+      promptSnippet?: string;
+      execute: (
+        toolCallId: string,
+        params: Record<string, unknown>,
+      ) => Promise<{ content: Array<{ text: string }>; isError?: boolean }>;
+    }
+  >();
+  const pi = {
+    on: () => () => {},
+    registerTool: (tool: { name: string }) => {
+      tools.set(tool.name, tool as never);
+    },
+    appendEntry: () => {},
+  };
+  return { pi: pi as unknown as ExtensionAPI, tools };
+}
+
+describe("dispatch tool contract", () => {
+  test("the description names every builtin agent and where more names come from", () => {
+    const root = workspace();
+    const manager = new SubagentManager(testHost(root), holdRunner().runner);
+    const { pi, tools } = fakeExtensionPi();
+    dispatchExtension(manager, "cap-1")(pi);
+
+    const dispatch = tools.get("dispatch")!;
+    for (const name of ["worker", "scout", "planner", "reviewer"]) {
+      expect(dispatch.description).toContain(name);
+    }
+    expect(dispatch.description).toContain(".pi/agents");
+    expect(dispatch.description).toContain(".agents/agents");
+  });
+
+  test("an unknown agent reports every available name, project agents included", async () => {
+    const root = workspace();
+    writeAgent(join(root, ".pi", "agents"), "extra.md", "name: extra\n", "project extra");
+    const manager = new SubagentManager(testHost(root), holdRunner().runner);
+    const { pi, tools } = fakeExtensionPi();
+    dispatchExtension(manager, "cap-1")(pi);
+
+    const result = await tools.get("dispatch")!.execute("tc-1", { agent: "nobody", task: "t" });
+    expect(result.isError).toBe(true);
+    expect(result.content[0]!.text).toBe(
+      "unknown agent: nobody; available: worker, scout, planner, reviewer, extra",
+    );
+  });
+
+  test("names match case-insensitively after trimming; the run records the canonical name", async () => {
+    const root = workspace();
+    const manager = new SubagentManager(testHost(root), {
+      async run(input) {
+        return { output: "ok", aborted: false, sessionPath: join(root, `${input.run.runId}.jsonl`) };
+      },
+    });
+    const scout = manager.spawn("cap-1", "  SCOUT  ", "look");
+    expect(scout.agent).toBe("scout");
+    expect((await manager.wait(scout.runId))?.status).toBe("settled");
+
+    const worker = manager.spawn("cap-1", "Worker", "work");
+    expect(worker.agent).toBe("worker");
+    expect((await manager.wait(worker.runId))?.status).toBe("settled");
   });
 });
 

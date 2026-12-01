@@ -485,12 +485,26 @@ export class SubagentManager {
     return `run-${Date.now().toString(36)}-${++this.seq}`;
   }
 
-  private definitionFor(captain: SubagentCaptain, name: string): AgentDefinition | null {
-    return (
-      discoverAgents(captain.cwd, this.host.agentDir, this.host.projectTrusted(captain.cwd), (line) =>
-        this.host.log(line),
-      ).find((agent) => agent.name === name) ?? null
+  private agentsFor(captain: SubagentCaptain): AgentDefinition[] {
+    return discoverAgents(captain.cwd, this.host.agentDir, this.host.projectTrusted(captain.cwd), (line) =>
+      this.host.log(line),
     );
+  }
+
+  /**
+   * 大小写不敏感、忽略首尾空白；不做模糊或别名匹配，避免误派。命中时返回
+   * 定义本身，运行记录的 `agent` 因此总是规范名。
+   */
+  private definitionFor(agents: AgentDefinition[], name: string): AgentDefinition | null {
+    const wanted = name.trim().toLowerCase();
+    if (!wanted) return null;
+    return agents.find((agent) => agent.name.toLowerCase() === wanted) ?? null;
+  }
+
+  /** 未命中时把当前可用的名字（含项目 agent）一并告诉模型。 */
+  private unknownAgent(name: string, agents: AgentDefinition[]): Error {
+    const available = agents.map((agent) => agent.name).join(", ");
+    return new Error(`unknown agent: ${name}; available: ${available || "(none)"}`);
   }
 
   list(filter: { captainId?: string } = {}): SubagentRun[] {
@@ -561,8 +575,9 @@ export class SubagentManager {
   spawn(captainId: string, agentName: string, task: string): SubagentRun {
     const captain = this.host.captainFor(captainId);
     if (!captain) throw new Error("captain session is not open");
-    const definition = this.definitionFor(captain, agentName);
-    if (!definition) throw new Error(`unknown agent: ${agentName}`);
+    const agents = this.agentsFor(captain);
+    const definition = this.definitionFor(agents, agentName);
+    if (!definition) throw this.unknownAgent(agentName, agents);
     const run: SubagentRun = {
       runId: this.nextRunId(),
       captainId,
@@ -583,8 +598,9 @@ export class SubagentManager {
     if (this.live.has(runId)) throw new Error("run is still live");
     const previous = this.host.settledRuns().find((run) => run.runId === runId);
     if (!previous?.sessionPath) throw new Error("settled run has no session file");
-    const definition = this.definitionFor(captain, previous.agent);
-    if (!definition) throw new Error(`unknown agent: ${previous.agent}`);
+    const agents = this.agentsFor(captain);
+    const definition = this.definitionFor(agents, previous.agent);
+    if (!definition) throw this.unknownAgent(previous.agent, agents);
     const run: SubagentRun = {
       ...previous,
       task,
@@ -902,8 +918,8 @@ export function dispatchExtension(
       name: "dispatch",
       label: "Dispatch subagent",
       description:
-        "Dispatch a subagent run in an isolated context. Without a runId, spawn `agent` with `task`. With a settled runId and a task, resume it. action=inject sends a message to a live run; action=abort stops it. Returns the run id immediately unless wait=true. At most four runs execute per captain; the rest queue. Read a result with wait=true or list_agents — both claim it so it is delivered only once.",
-      promptSnippet: "dispatch a subagent run / resume / inject / abort",
+        "Dispatch a subagent run in an isolated context. Without a runId, spawn `agent` with `task`. Builtin agents: worker, scout, planner, reviewer. Projects can add names in .pi/agents or .agents/agents; personal definitions live in the agent directory's agents/ folder. With a settled runId and a task, resume it. action=inject sends a message to a live run; action=abort stops it. Returns the run id immediately unless wait=true. At most four runs execute per captain; the rest queue. Read a result with wait=true or list_agents — both claim it so it is delivered only once.",
+      promptSnippet: "dispatch a subagent run (worker, scout, planner, reviewer) / resume / inject / abort",
       parameters: Type.Object({
         action: Type.Optional(
           Type.Union([
