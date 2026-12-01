@@ -17,9 +17,9 @@ Menu {
 
     // 菜单宽随内容收放：最宽条目 + 自身衬距（条目行高由 StyledMenuItem 自管）
     implicitWidth: {
-        var w = 0
-        for (var i = 0; i < count; i++) {
-            var it = itemAt(i)
+        let w = 0
+        for (let i = 0; i < count; i++) {
+            let it = itemAt(i)
             if (it)
                 w = Math.max(w, it.implicitWidth)
         }

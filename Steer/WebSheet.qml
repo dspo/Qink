@@ -23,7 +23,7 @@ Item {
     property string currentUrl: initialUrl !== "" ? initialUrl : "https://www.qt.io"
 
     function navigate(target) {
-        var t = String(target).trim()
+        let t = String(target).trim()
         if (t === "")
             return
         if (t.indexOf("://") < 0 && t.indexOf("about:") < 0)

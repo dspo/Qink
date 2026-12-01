@@ -20,7 +20,7 @@ QtObject {
     property url icon: ""
 
     onTitleChanged: {
-        var clean = _sanitize(title)
+        const clean = _sanitize(title)
         if (clean !== title)
             title = clean
         else
@@ -29,7 +29,7 @@ QtObject {
 
     // 卫生：控制字符剥离、去首尾空白、超长截断
     function _sanitize(t) {
-        var s = String(t).replace(/[\u0000-\u001f\u007f]/g, "").trim()
+        let s = String(t).replace(/[\u0000-\u001f\u007f]/g, "").trim()
         if (s.length > 200)
             s = s.substring(0, 200)
         return s

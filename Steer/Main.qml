@@ -153,7 +153,7 @@ ApplicationWindow {
                 onPositionChanged: function(mouse) {
                     if (!pressed)
                         return
-                    var now = mapToItem(body, mouse.x, 0).x
+                    const now = mapToItem(body, mouse.x, 0).x
                     let w = Math.round(startWidth + now - startX)
                     ShellStore.sidebarWidth = Math.max(ShellStore.sidebarMin, Math.min(ShellStore.sidebarMax, w))
                 }

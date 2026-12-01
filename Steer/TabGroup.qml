@@ -21,8 +21,8 @@ Item {
             return -1
         if (canvas.dropSpec.mode !== "bar" || canvas.dropSpec.nid !== node.nid)
             return -1
-        var g = canvas.dropSpec.index
-        var d = canvas.drag
+        let g = canvas.dropSpec.index
+        const d = canvas.drag
         if (d.fromNid === node.nid && g > d.fromIdx)
             g--
         return g
@@ -30,8 +30,8 @@ Item {
 
     // 页签 i 的显示槽：源页签摘走后收紧，落点活口之后让位右移
     function slotFor(i) {
-        var s = i
-        var d = canvas.drag
+        let s = i
+        const d = canvas.drag
         if (d && d.fromNid === node.nid && i > d.fromIdx)
             s--
         if (gapSlot >= 0 && s >= gapSlot)
@@ -152,7 +152,7 @@ Item {
                         groupRoot.canvas.dragPos = p0
                         groupRoot.canvas.dropSpec = groupRoot.canvas.computeDrop(p0.x, p0.y)
                     }
-                    var p = tabMouse.mapToItem(groupRoot.canvas, mouse.x, mouse.y)
+                    const p = tabMouse.mapToItem(groupRoot.canvas, mouse.x, mouse.y)
                     groupRoot.canvas.dragPos = p
                     groupRoot.canvas.dropSpec = groupRoot.canvas.computeDrop(p.x, p.y)
                 }

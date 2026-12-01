@@ -45,11 +45,11 @@ onVisibleChanged: requestPaint()
 onHeightChanged: requestPaint()
 Component.onCompleted: requestPaint()
 onPaint: {
-var ctx = getContext("2d")
+const ctx = getContext("2d")
 ctx.reset()
 // 裁剪到行的圆角轮廓，再填左缘 3pt 竖条
 ctx.beginPath()
-var r = 10, w = width, h = height
+const r = 10, w = width, h = height
 ctx.moveTo(r, 0)
 ctx.arcTo(w, 0, w, h, r)
 ctx.arcTo(w, h, 0, h, r)
@@ -105,7 +105,7 @@ ctx.fillRect(0, 0, 3, h)
     }
 
     function shortPath(p) {
-        var parts = String(p).split("/").filter(function(s) { return s !== "" })
+        const parts = String(p).split("/").filter(function(s) { return s !== "" })
         return parts.slice(-2).join("/")
     }
 

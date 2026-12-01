@@ -29,13 +29,13 @@ Item {
     readonly property var flat: buildFlat()
 
     function buildFlat() {
-        var nodes = [], seps = []
+        let nodes = [], seps = []
         function walk(node) {
             if (node.type === "tabs") {
                 nodes.push({ nid: node.nid, node: node })
                 return
             }
-            for (var i = 0; i < node.children.length; i++) {
+            for (let i = 0; i < node.children.length; i++) {
                 walk(node.children[i])
                 if (i < node.children.length - 1)
                     seps.push({ nid: node.nid, axis: node.axis, child: i })
@@ -48,21 +48,21 @@ Item {
 
     // ---- 几何（按 nid 求矩形；读取 sizeOverrides/layout/尺寸，绑定随动）----
     function nodeGeom(nid) {
-        var res = { x: 0, y: 0, w: 0, h: 0 }
-        var dataVersion = ShellStore.dataVersion
-        var overrides = sizeOverrides
-        var W = width
-        var H = height
-        var r = root
+        let res = { x: 0, y: 0, w: 0, h: 0 }
+        let dataVersion = ShellStore.dataVersion
+        let overrides = sizeOverrides
+        let W = width
+        let H = height
+        let r = root
         function walk(node, x, y, w, h) {
             if (node.nid === nid) {
                 res = { x: x, y: y, w: w, h: h }
                 return true
             }
             if (node.type === "split") {
-                var sizes = sizesFor(node)
-                for (var i = 0; i < node.children.length; i++) {
-                    var cg = childGeom(node, i, x, y, w, h, sizes)
+                let sizes = sizesFor(node)
+                for (let i = 0; i < node.children.length; i++) {
+                    let cg = childGeom(node, i, x, y, w, h, sizes)
                     if (walk(node.children[i], cg.x, cg.y, cg.w, cg.h))
                         return true
                 }
@@ -80,12 +80,12 @@ Item {
     function nodeH(nid) { return nodeGeom(nid).h }
 
     function childGeom(node, index, nx, ny, nw, nh, sizes) {
-        var n = node.children.length
-        var total = (node.axis === "h" ? nw : nh) - (n - 1) * 1
-        var off = 0
-        for (var i = 0; i < index; i++)
+        let n = node.children.length
+        let total = (node.axis === "h" ? nw : nh) - (n - 1) * 1
+        let off = 0
+        for (let i = 0; i < index; i++)
             off += total * sizes[i] + 1
-        var s = total * sizes[index]
+        let s = total * sizes[index]
         return node.axis === "h"
             ? { x: nx + off, y: ny, w: s, h: nh }
             : { x: nx, y: ny + off, w: nw, h: s }
@@ -94,27 +94,27 @@ Item {
     // sizes 按 Zed flex 语义消费：只作相对权重，读取时归一化——
     // N 元增删成员后残留份额自动摊平，不再依赖调用方维护归一
     function normalized(arr) {
-        var sum = 0
-        for (var i = 0; i < arr.length; i++)
+        let sum = 0
+        for (let i = 0; i < arr.length; i++)
             sum += arr[i]
         if (sum <= 0)
             return equalSizes(arr.length)
-        var out = []
-        for (var j = 0; j < arr.length; j++)
+        let out = []
+        for (let j = 0; j < arr.length; j++)
             out.push(arr[j] / sum)
         return out
     }
 
     function equalSizes(n) {
-        var eq = []
-        var each = 1 / n
-        for (var i = 0; i < n; i++)
+        let eq = []
+        let each = 1 / n
+        for (let i = 0; i < n; i++)
             eq.push(each)
         return eq
     }
 
     function sizesFor(node) {
-        var o = sizeOverrides[node.nid]
+        let o = sizeOverrides[node.nid]
         if (o && o.length === node.children.length)
             return normalized(o)
         if (node.sizes && node.sizes.length === node.children.length)
@@ -134,7 +134,7 @@ Item {
         if (!arr)
             return
         ShellStore.commitSplitSizes(nid, arr)
-        var o = Object.assign({}, sizeOverrides)
+        let o = Object.assign({}, sizeOverrides)
         delete o[nid]
         sizeOverrides = o
     }
@@ -145,21 +145,21 @@ Item {
 
     // 页签宽度：均分、上限 240、下限 72（自左排布）
     function tabWidthFor(trackW, n) {
-        var inner = trackW - 2 * Theme.swContentInset - Theme.swPlus
-        var w = Math.max(Theme.swMinTab, (inner - Theme.swGap * Math.max(0, n - 1)) / Math.max(1, n))
+        let inner = trackW - 2 * Theme.swContentInset - Theme.swPlus
+        let w = Math.max(Theme.swMinTab, (inner - Theme.swGap * Math.max(0, n - 1)) / Math.max(1, n))
         return Math.min(w, 240)
     }
 
     // ---- 拖拽落点计算 ----
     // fromIdx ≥ 0 表示同组拖拽：插入槽按“摘走源页签后的活口”显示
     function barIndexAt(hit, node, fromIdx) {
-        var n = node.sheets.length
-        var tw = tabWidthFor(hit.w - Theme.swMargin, n)
-        var rel = hit.px - hit.x - tabBaseX
-        var slot = tw + Theme.swGap
-        var i = Math.floor((rel + Theme.swGap / 2) / slot + 0.5)
+        let n = node.sheets.length
+        let tw = tabWidthFor(hit.w - Theme.swMargin, n)
+        let rel = hit.px - hit.x - tabBaseX
+        let slot = tw + Theme.swGap
+        let i = Math.floor((rel + Theme.swGap / 2) / slot + 0.5)
         i = Math.max(0, Math.min(n, i))
-        var hole = (fromIdx >= 0 && i > fromIdx) ? i - 1 : i
+        let hole = (fromIdx >= 0 && i > fromIdx) ? i - 1 : i
         return { index: i,
                  lineX: hit.x + tabBaseX + hole * slot - Theme.swGap / 2 - 1 }
     }
@@ -169,15 +169,15 @@ Item {
         if (node.type === "tabs")
             return (px >= x && px <= x + w && py >= y && py <= y + h)
                 ? { nid: node.nid, x: x, y: y, w: w, h: h, px: px, py: py } : null
-        var sizes = sizesFor(node)
-        for (var i = 0; i < node.children.length; i++) {
-            var r = childGeom(node, i, x, y, w, h, sizes)
-            var inX = px >= r.x - 0.5 && px <= r.x + r.w + 0.5
-            var inY = py >= r.y - 0.5 && py <= r.y + r.h + 0.5
-            var hitChild = node.axis === "h" ? (inX && py >= y && py <= y + h)
+        let sizes = sizesFor(node)
+        for (let i = 0; i < node.children.length; i++) {
+            let r = childGeom(node, i, x, y, w, h, sizes)
+            let inX = px >= r.x - 0.5 && px <= r.x + r.w + 0.5
+            let inY = py >= r.y - 0.5 && py <= r.y + r.h + 0.5
+            let hitChild = node.axis === "h" ? (inX && py >= y && py <= y + h)
                 : (inY && px >= x && px <= x + w)
             if (hitChild) {
-                var res = hitTabs(node.children[i], r.x, r.y, r.w, r.h, px, py)
+                let res = hitTabs(node.children[i], r.x, r.y, r.w, r.h, px, py)
                 if (res)
                     return res
             }
@@ -190,21 +190,21 @@ Item {
             return null
         if (!hasContent)
             return null
-        var hit = hitTabs(root, 0, 0, width, height, px, py)
+        let hit = hitTabs(root, 0, 0, width, height, px, py)
         if (!hit)
             return null
         if (py < hit.y + 38) {
-            var node = ShellStore.nodeByNid(hit.nid)
-            var fi = (drag != null && drag.fromNid === hit.nid) ? drag.fromIdx : -1
-            var b = barIndexAt(hit, node, fi)
-            var spec = { mode: "bar", nid: hit.nid, index: b.index, rect: hit }
+            let node = ShellStore.nodeByNid(hit.nid)
+            let fi = (drag != null && drag.fromNid === hit.nid) ? drag.fromIdx : -1
+            let b = barIndexAt(hit, node, fi)
+            let spec = { mode: "bar", nid: hit.nid, index: b.index, rect: hit }
             spec.lineX = b.lineX
             return spec
         }
         // 悬停组四缘 25% 区域即触发停靠（方案 A，nsh/VS Code 语义）；页签条
         // （顶部 38pt）优先按 bar 插入处理，故纵向热区从条底起算
-        var ex = hit.w * 0.25
-        var ey = (hit.h - 38) * 0.25
+        let ex = hit.w * 0.25
+        let ey = (hit.h - 38) * 0.25
         if (px - hit.x < ex)
             return { mode: "split", side: "left", nid: hit.nid, rect: hit }
         if (hit.x + hit.w - px < ex)
@@ -261,16 +261,16 @@ Item {
         if (!node)
             return null
         if (node.type === "tabs") {
-            var idx = node.sheets.indexOf(sheetId)
+            let idx = node.sheets.indexOf(sheetId)
             if (idx < 0)
                 return null
-            var place = idx - ShellStore.activeFor(node.nid)
+            let place = idx - ShellStore.activeFor(node.nid)
             return { x: x, y: y, w: w, h: h, place: place }
         }
-        var sizes = sizesFor(node)
-        for (var i = 0; i < node.children.length; i++) {
-            var r = childGeom(node, i, x, y, w, h, sizes)
-            var res = findSheetProj(node.children[i], r.x, r.y, r.w, r.h, sheetId)
+        let sizes = sizesFor(node)
+        for (let i = 0; i < node.children.length; i++) {
+            let r = childGeom(node, i, x, y, w, h, sizes)
+            let res = findSheetProj(node.children[i], r.x, r.y, r.w, r.h, sheetId)
             if (res)
                 return res
         }
@@ -278,10 +278,10 @@ Item {
     }
 
     function projectionFor(sheetId) {
-        var cid = ShellStore.sheetContainer[sheetId] || ""
+        let cid = ShellStore.sheetContainer[sheetId] || ""
         if (cid !== ShellStore.activeContainerId)
             return { x: 0, y: 0, w: width, h: height, offset: 0, place: 0, near: false, shown: false, live: false }
-        var found = findSheetProj(root, 0, 0, width, height, sheetId)
+        let found = findSheetProj(root, 0, 0, width, height, sheetId)
         if (!found)
             return { x: 0, y: 0, w: width, h: height, offset: 0, place: 0, near: false, shown: false, live: false }
         return {

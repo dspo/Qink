@@ -31,7 +31,7 @@ Rectangle {
         visible = false
     }
     function urlToPath(u) {
-        var s = String(u)
+        let s = String(u)
         if (s.indexOf("file://") === 0) {
             s = decodeURIComponent(s.slice(7))
             while (s.length > 1 && s.charAt(s.length - 1) === "/")
@@ -41,22 +41,22 @@ Rectangle {
     }
 
     function addRoot(path) {
-        for (var i = 0; i < rootsDraft.length; i++)
+        for (let i = 0; i < rootsDraft.length; i++)
             if (rootsDraft[i].path === path)
                 return
-        var list = rootsDraft.slice()
+        let list = rootsDraft.slice()
         list.push({ path: path, primary: list.length === 0 })
         rootsDraft = list
     }
     function setPrimary(path) {
-        var list = []
-        for (var i = 0; i < rootsDraft.length; i++)
+        let list = []
+        for (let i = 0; i < rootsDraft.length; i++)
             list.push({ path: rootsDraft[i].path, primary: rootsDraft[i].path === path })
         rootsDraft = list
     }
     function removeRoot(path) {
-        var list = []
-        for (var i = 0; i < rootsDraft.length; i++)
+        let list = []
+        for (let i = 0; i < rootsDraft.length; i++)
             if (rootsDraft[i].path !== path)
                 list.push({ path: rootsDraft[i].path, primary: false })
         if (list.length > 0)
@@ -70,7 +70,7 @@ Rectangle {
             errorText = qsTr("还没有根目录；至少选择一个文件夹。")
             return
         }
-        var rec = Workspaces.createProject(nameDraft, rootsDraft[0].path)
+        let rec = Workspaces.createProject(nameDraft, rootsDraft[0].path)
         if (rec.error !== undefined) {
             errorText = rec.error
             return
@@ -238,7 +238,7 @@ Rectangle {
 
                         Text {
                             text: {
-                                var parts = String(rootRow.modelData.path).split("/").filter(function(s) { return s !== "" })
+                                let parts = String(rootRow.modelData.path).split("/").filter(function(s) { return s !== "" })
                                 return parts.length ? parts[parts.length - 1] : rootRow.modelData.path
                             }
                             font.pixelSize: 12

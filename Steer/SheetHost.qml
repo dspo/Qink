@@ -30,7 +30,7 @@ Item {
             readonly property bool gated: hosting !== "qml" && ShellStore.isGated(frame.sheetId)
             // 恢复种子：描述符 params 注入给 body（web 用 url 起航等）
             readonly property var seed: {
-                var d = ShellStore.descriptorFor(frame.sheetId)
+                const d = ShellStore.descriptorFor(frame.sheetId)
                 return (d && d.params) ? d.params : {}
             }
 
@@ -163,18 +163,18 @@ Item {
                     // body.item 是动态装载的，qmllint 无法识别装载组件的成员；
                     // pageView 约定由两个 web body（PiSessionSheet / WebSheet）暴露
                     // qmllint disable missing-property
-                    var v = body.item ? body.item["pageView"] : null
+                    const v = body.item ? body.item["pageView"] : null
                     // qmllint enable missing-property
                     if (!v)
                         return
-                    var round = probeRound
+                    const round = probeRound
                     v.runJavaScript(
                         "JSON.stringify({iw: window.innerWidth, dpr: window.devicePixelRatio})",
                         function(result) {
                             if (round !== probeRound || result === undefined)
                                 return
-                            var page = JSON.parse(String(result))
-                            var dpr = Screen.devicePixelRatio
+                            const page = JSON.parse(String(result))
+                            const dpr = Screen.devicePixelRatio
                             if (Math.abs(page.iw - body.baseW) <= 1 && Math.abs(page.dpr - dpr) < 0.01)
                                 return
                             if (round >= maxProbeRounds) {

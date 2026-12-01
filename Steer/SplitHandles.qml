@@ -32,24 +32,24 @@ Item {
             readonly property int lineThickness: pressed ? 3 : (containsMouse ? 2 : 1)
 
             function childGeomAt(childIndex) {
-                var sizes = handles.canvasRef.sizesFor(splitNode)
-                var span = horizontal ? nodeRect.w : nodeRect.h
-                var total = span - (splitNode.children.length - 1)
-                var off = 0
-                for (var i = 0; i < childIndex; i++)
+                let sizes = handles.canvasRef.sizesFor(splitNode)
+                let span = horizontal ? nodeRect.w : nodeRect.h
+                let total = span - (splitNode.children.length - 1)
+                let off = 0
+                for (let i = 0; i < childIndex; i++)
                     off += total * sizes[i] + 1
-                var s = total * sizes[childIndex]
+                let s = total * sizes[childIndex]
                 return horizontal
                     ? { x: nodeRect.x + off, y: nodeRect.y, w: s, h: nodeRect.h }
                     : { x: nodeRect.x, y: nodeRect.y + off, w: nodeRect.w, h: s }
             }
 
             x: {
-                var before = childGeomAt(sep.child)
+                let before = childGeomAt(sep.child)
                 return horizontal ? before.x + before.w : nodeRect.x
             }
             y: {
-                var before = childGeomAt(sep.child)
+                let before = childGeomAt(sep.child)
                 return horizontal ? nodeRect.y : before.y + before.h
             }
             width: horizontal ? 8 : nodeRect.w
@@ -83,25 +83,25 @@ Item {
                 handles.canvasRef.sepDragging = true
                 // 光标必须映射到画布坐标系再记增量：柄自身会随应用结果移动，
                 // 用柄本地坐标会形成反馈环——柄只以约半速跟随、且随事件振荡
-                var c = mapToItem(handles.canvasRef, mouse.x, mouse.y)
+                let c = mapToItem(handles.canvasRef, mouse.x, mouse.y)
                 pressCursor = horizontal ? c.x : c.y
-                var before = childGeomAt(child)
+                let before = childGeomAt(child)
                 pressBoundary = horizontal ? before.x + before.w : before.y + before.h
                 pressSizes = handles.canvasRef.sizesFor(splitNode).slice()
             }
             onPositionChanged: function(mouse) {
                 if (!pressed)
                     return
-                var c = mapToItem(handles.canvasRef, mouse.x, mouse.y)
-                var cursor = horizontal ? c.x : c.y
-                var span = horizontal ? nodeRect.w : nodeRect.h
-                var total = span - (splitNode.children.length - 1)
-                var off = 0
-                for (var i = 0; i < child; i++)
+                let c = mapToItem(handles.canvasRef, mouse.x, mouse.y)
+                let cursor = horizontal ? c.x : c.y
+                let span = horizontal ? nodeRect.w : nodeRect.h
+                let total = span - (splitNode.children.length - 1)
+                let off = 0
+                for (let i = 0; i < child; i++)
                     off += total * pressSizes[i] + 1
-                var target = pressBoundary + (cursor - pressCursor)
-                var a = Math.max(0.12, Math.min(0.88, (target - off) / total))
-                var pair = pressSizes.slice()
+                let target = pressBoundary + (cursor - pressCursor)
+                let a = Math.max(0.12, Math.min(0.88, (target - off) / total))
+                let pair = pressSizes.slice()
                 pair[child] = a
                 pair[child + 1] = pressSizes[child] + pressSizes[child + 1] - a
                 if (pair[child + 1] < 0.12) {

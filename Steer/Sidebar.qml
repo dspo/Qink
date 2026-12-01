@@ -1,6 +1,5 @@
 pragma ComponentBehavior: Bound
 import QtQuick
-import QtQuick.Controls
 import QtQml.Models
 
 // 侧栏：会话头部（新建/分组/搜索）+ 项目分组的容器列表 + 过滤。
@@ -32,8 +31,8 @@ Rectangle {
     function projectNameOf(path) {
         if (!path)
             return qsTr("聊天")
-        for (var i = 0; i < ShellStore.projectsModel.count; i++) {
-            var p = ShellStore.projectsModel.get(i)
+        for (let i = 0; i < ShellStore.projectsModel.count; i++) {
+            let p = ShellStore.projectsModel.get(i)
             if (p.id === path)
                 return p.name
         }
@@ -42,14 +41,14 @@ Rectangle {
 
     function rebuildRows() {
         // 先构建目标行集，再就地同步（避免整表 clear+append 造成委托全重建/闪烁）
-        var next = buildRows()
-        var i = 0
+        let next = buildRows()
+        let i = 0
         while (i < next.length && i < rowsModel.count) {
-            var cur = rowsModel.get(i)
-            var n = next[i]
+            let cur = rowsModel.get(i)
+            let n = next[i]
             if (!sameIdentity(cur, n))
                 break
-            for (var key in n) {
+            for (let key in n) {
                 if (cur[key] !== n[key])
                     rowsModel.setProperty(i, key, n[key])
             }
@@ -58,7 +57,7 @@ Rectangle {
         if (i < rowsModel.count || i < next.length) {
             if (rowsModel.count > i)
                 rowsModel.remove(i, rowsModel.count - i)
-            for (var j = i; j < next.length; j++)
+            for (let j = i; j < next.length; j++)
                 rowsModel.append(next[j])
         }
     }
@@ -74,21 +73,21 @@ Rectangle {
     }
 
     function buildRows() {
-        var out = []
-        var q = query.toLowerCase()
-        var matches = function(c, projectName) {
+        let out = []
+        let q = query.toLowerCase()
+        let matches = function(c, projectName) {
             if (!q)
                 return true
             return ((c.title || "") + " " + (c.cwd || "") + " " + (c.branch || "") + " "
                     + (projectName || "")).toLowerCase().indexOf(q) >= 0
         }
-        var all = []
-        var i, c, p, k
+        let all = []
+        let i, c, p, k
         for (i = 0; i < ShellStore.containersModel.count; i++)
             all.push(ShellStore.containersModel.get(i))
 
         if (sidebarRoot.searchOpen && q !== "") {
-            var hits = all.filter(function(c) { return matches(c, sidebarRoot.projectNameOf(c.projectId)) })
+            let hits = all.filter(function(c) { return matches(c, sidebarRoot.projectNameOf(c.projectId)) })
             if (hits.length > 0) {
                 out.push(sidebarRoot.row("section", { label: qsTr("容器"), count: hits.length }))
                 hits.forEach(function(c) {
@@ -102,8 +101,8 @@ Rectangle {
         }
 
         if (sidebarRoot.grouping === "recent") {
-            var rec = all.slice().sort(function(a, b) { return b.updatedAt - a.updatedAt })
-            var recHits = rec.filter(function(c) { return matches(c, sidebarRoot.projectNameOf(c.projectId)) })
+            let rec = all.slice().sort(function(a, b) { return b.updatedAt - a.updatedAt })
+            let recHits = rec.filter(function(c) { return matches(c, sidebarRoot.projectNameOf(c.projectId)) })
             out.push(sidebarRoot.row("recenthead", { count: recHits.length }))
             recHits.forEach(function(c) {
                 out.push(sidebarRoot.row("container",
@@ -114,10 +113,10 @@ Rectangle {
 
         for (i = 0; i < ShellStore.projectsModel.count; i++) {
             p = ShellStore.projectsModel.get(i)
-            var list = all.filter(function(c) { return c.projectId === p.id && matches(c, p.name) })
+            let list = all.filter(function(c) { return c.projectId === p.id && matches(c, p.name) })
             if (q !== "" && list.length === 0)
                 continue
-            var isOpen = !sidebarRoot.collapsed[p.id]
+            let isOpen = !sidebarRoot.collapsed[p.id]
             out.push(sidebarRoot.row("project",
                 { name: p.name, count: list.length, open: isOpen, path: p.id }))
             if (isOpen) {
@@ -131,8 +130,8 @@ Rectangle {
             }
         }
 
-        var chats = all.filter(function(c) { return c.projectId === "" && matches(c, qsTr("聊天")) })
-        var chatsOpen = !sidebarRoot.collapsed["__chats__"]
+        let chats = all.filter(function(c) { return c.projectId === "" && matches(c, qsTr("聊天")) })
+        let chatsOpen = !sidebarRoot.collapsed["__chats__"]
         out.push(sidebarRoot.row("project",
             { name: qsTr("聊天"), count: chats.length, open: chatsOpen, isChats: true, path: "__chats__" }))
         if (chatsOpen) {
@@ -146,7 +145,7 @@ Rectangle {
         }
 
         // 已归档分组（归档可逆的读侧）：点击/按钮恢复，原布局回来
-        var archivedHits = []
+        let archivedHits = []
         for (i = 0; i < ShellStore.archivedModel.count; i++) {
             c = ShellStore.archivedModel.get(i)
             if (matches(c, sidebarRoot.projectNameOf(c.projectId)))
@@ -317,7 +316,7 @@ Rectangle {
                         headerPlusMenu.popupBelowRightEdgeOf(anchor, 6)
                     }
                     onToggled: function(path, wasOpen) {
-                        var c = Object.assign({}, sidebarRoot.collapsed)
+                        let c = Object.assign({}, sidebarRoot.collapsed)
                         c[path] = wasOpen
                         sidebarRoot.collapsed = c
                     }

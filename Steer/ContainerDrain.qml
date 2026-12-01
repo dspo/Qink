@@ -69,16 +69,16 @@ QtObject {
         drain.reason = reason
         drain.dialogTitle = dialogTitle
         drain.finalizeCb = finalizeCb
-        var map = {}
-        var graceful = []
+        let map = {}
+        let graceful = []
         ids.forEach(function(id) {
-            var spec = SheetRegistry.spec(ShellStore.handleFor(id).kind)
+            let spec = SheetRegistry.spec(ShellStore.handleFor(id).kind)
             if (spec.termination !== "graceful") {
                 map[id] = { state: "settled" }   // immediate：无资源，立即完成
                 return
             }
-            var lc = ShellStore.lifecycleFor(id)
-            var conn = connComp.createObject(drain, { target: lc, sheetId: id, drainRef: drain })
+            let lc = ShellStore.lifecycleFor(id)
+            let conn = connComp.createObject(drain, { target: lc, sheetId: id, drainRef: drain })
             map[id] = {
                 state: "declaring", lc: lc, conn: conn,
                 graceMs: graceFor(reason, spec), deadline: 0, reason: ""
@@ -92,7 +92,7 @@ QtObject {
             return true
         }
         phase = "declare"
-        var now = Date.now()
+        let now = Date.now()
         declareDeadline = now + declareWindowMs
         globalDeadline = now + globalCapMs
         pulse.start()
@@ -121,8 +121,8 @@ QtObject {
     function checkDeclareComplete() {
         if (phase !== "declare")
             return
-        for (var i = 0; i < order.length; i++) {
-            var st = sheets[order[i]].state
+        for (let i = 0; i < order.length; i++) {
+            let st = sheets[order[i]].state
             if (st === "declaring")
                 return
         }
@@ -131,7 +131,7 @@ QtObject {
 
     // ── ADJUDICATE ──
     function adjudicate() {
-        var reasons = []
+        let reasons = []
         order.forEach(function(id) {
             if (sheets[id].state === "askUser")
                 reasons.push(sheets[id].reason)
@@ -151,7 +151,7 @@ QtObject {
         if (phase !== "adjudicate")
             return
         order.forEach(function(id) {
-            var s = sheets[id]
+            let s = sheets[id]
             if (s.lc && s.state !== "settled")
                 s.lc.aborted()
         })
@@ -162,9 +162,9 @@ QtObject {
     function proceedAll() {
         phase = "cleanup"
         dialogReasons = []
-        var now = Date.now()
+        let now = Date.now()
         order.forEach(function(id) {
-            var s = sheets[id]
+            let s = sheets[id]
             if (s.state === "needsTime" || s.state === "askUser") {
                 s.state = "cleaning"
                 s.deadline = now + s.graceMs
@@ -181,7 +181,7 @@ QtObject {
     function checkAllSettled() {
         if (phase !== "cleanup")
             return
-        for (var i = 0; i < order.length; i++) {
+        for (let i = 0; i < order.length; i++) {
             if (sheets[order[i]].state !== "settled")
                 return
         }
@@ -190,7 +190,7 @@ QtObject {
 
     // ── 脉冲：扫 deadline ──
     function tick() {
-        var now = Date.now()
+        let now = Date.now()
         if (phase === "declare") {
             if (now > declareDeadline) {
                 order.forEach(function(id) {
@@ -201,7 +201,7 @@ QtObject {
             }
         } else if (phase === "cleanup") {
             order.forEach(function(id) {
-                var s = sheets[id]
+                let s = sheets[id]
                 if (s.state === "cleaning" && now > s.deadline)
                     forceSheet(id)
             })
@@ -216,7 +216,7 @@ QtObject {
     }
 
     function forceSheet(id) {
-        var s = sheets[id]
+        let s = sheets[id]
         if (!s) return
         if (s.lc && s.lc.forceHook)
             s.lc.forceHook()
@@ -225,7 +225,7 @@ QtObject {
 
     // ── FINALIZE ──
     function finalize() {
-        var cb = finalizeCb
+        let cb = finalizeCb
         cleanup()
         if (cb)
             cb()

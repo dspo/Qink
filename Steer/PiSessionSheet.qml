@@ -196,9 +196,9 @@ Item {
     // 自检探针：本页 WebChannel 登记的 WebChannel.id 列表（附件属性只在 QML
     // 侧读取，C++ 不碰私有实现）
     function registeredChannelIds() {
-        var ids = []
-        var objects = sessionChannel.registeredObjects
-        for (var i = 0; i < objects.length; i++)
+        let ids = []
+        let objects = sessionChannel.registeredObjects
+        for (let i = 0; i < objects.length; i++)
             ids.push(String(objects[i].WebChannel.id))
         return JSON.stringify(ids)
     }

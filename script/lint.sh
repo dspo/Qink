@@ -22,8 +22,18 @@ cp Steer/*.qml "$LINT_DIR/"
 sed -e '/^prefer /d' -e 's/ 1\.0 / /' -e 's| Steer/| |g' "$LINT_DIR/qmldir" > "$LINT_DIR/qmldir.tmp"
 mv "$LINT_DIR/qmldir.tmp" "$LINT_DIR/qmldir"
 
-OUT=$(qmllint -i "$LINT_DIR/qmldir" "$LINT_DIR"/*.qml)
+# qmllint 诊断走 stderr，门槛必须既看退出码也留诊断：
+# - 诊断 2>&1 并入（qmllint 诊断不上 stdout，只抓 stdout 的旧写法 warning
+#   一律放行，「确定性门槛」形同虚设）
+# - set -e 下命令替换非零退出会先于 echo 把诊断连同脚本一起吞掉（error 级
+#   语法/导入错就此静默），必须先 || rc=$? 接住退出码再输出
+# - .qmllint.ini 定档：MaxWarnings=0 让告警参与退出码；OnlyExplicitCategories=
+#   true 锁定类别清单，brew 浮动升级 Qt 冒出的新告警类别不偷袭门槛
+rc=0
+OUT=$(qmllint -i "$LINT_DIR/qmldir" "$LINT_DIR"/*.qml 2>&1) || rc=$?
 if [ -n "$OUT" ]; then
     echo "$OUT"
-    exit 1
+elif [ "$rc" -ne 0 ]; then
+    echo "qmllint 退出码 $rc（无诊断输出）" >&2
 fi
+[ "$rc" -eq 0 ] || exit 1

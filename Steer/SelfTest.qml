@@ -60,8 +60,8 @@ Item {
 
     // 常驻 body 层当前持有的 sheetId 列表
     function openSheetIdsJson() {
-        var ids = []
-        for (var i = 0; i < ShellStore.openSheetsModel.count; i++)
+        let ids = []
+        for (let i = 0; i < ShellStore.openSheetsModel.count; i++)
             ids.push(ShellStore.openSheetsModel.get(i).sheetId)
         return JSON.stringify(ids)
     }
@@ -139,9 +139,9 @@ Item {
 
     // 无活动容器路径的夹具：临时收走活动容器，调用后原样还原（不碰持久化）
     function openBrowserWithoutContainer(url) {
-        var saved = ShellStore.activeContainerId
+        let saved = ShellStore.activeContainerId
         ShellStore.activeContainerId = ""
-        var id = ShellStore.openBrowserWithUrl(url)
+        let id = ShellStore.openBrowserWithUrl(url)
         ShellStore.activeContainerId = saved
         return id
     }
@@ -152,7 +152,7 @@ Item {
     // 组合下 WebEngineView 不参与，terminal-architecture.md §6.3），只走产品
     // 路径——Workspaces 铸持久容器、内存行 + 空布局、openContainer 打开
     function setupTerminalContainer() {
-        var rec = Workspaces.createContainer("", "")
+        let rec = Workspaces.createContainer("", "")
         if (!rec || rec.error)
             return ""
         ShellStore.containersModel.append({
@@ -160,7 +160,7 @@ Item {
             branch: "", updatedAt: rec.updatedAt || Date.now(), sheetCount: 0,
             panelsJson: "[]", layoutActive: 0
         })
-        var l = Object.assign({}, ShellStore.layouts)
+        let l = Object.assign({}, ShellStore.layouts)
         l[rec.id] = { zoom: "", root: null, sheets: {} }
         ShellStore.layouts = l
         ShellStore.openContainer(rec.id)
@@ -170,7 +170,7 @@ Item {
     // 经入口同款路径（instantiate）实例化终端，返回新 sheet id；shell 非空时
     // 作描述符 params.shell 种子（body 创建时读取——夹具注 trap 脚本用）
     function setupTerminal(shell) {
-        var params = shell ? { shell: String(shell) } : {}
+        let params = shell ? { shell: String(shell) } : {}
         return ShellStore.instantiate("terminal", ShellStore.activeNodeNid, params)
     }
 
@@ -179,12 +179,12 @@ Item {
 
     // 终止契约义务探针：forceHook 是否已登记（graceful kind 必须登记）
     function terminalForceHooked(sheetId) {
-        var lc = ShellStore.lifecycleFor(sheetId)
+        let lc = ShellStore.lifecycleFor(sheetId)
         return lc && lc.forceHook !== null && lc.forceHook !== undefined
     }
 
     function hasOpenSheet(id) {
-        for (var i = 0; i < ShellStore.openSheetsModel.count; i++)
+        for (let i = 0; i < ShellStore.openSheetsModel.count; i++)
             if (ShellStore.openSheetsModel.get(i).sheetId === id)
                 return true
         return false

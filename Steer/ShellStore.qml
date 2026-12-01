@@ -91,14 +91,14 @@ QtObject {
     function unregisterTerminalBody(id) {
         if (terminalBodies[id] === undefined)
             return
-        var m = Object.assign({}, terminalBodies)
+        let m = Object.assign({}, terminalBodies)
         delete m[id]
         terminalBodies = m
     }
 
     // ---- nid / 树工具 ----
     function newNid() {
-        var id = "n" + nidCounter
+        let id = "n" + nidCounter
         nidCounter++
         return id
     }
@@ -113,8 +113,8 @@ QtObject {
         if (tree.nid === nid)
             return tree
         if (tree.type === "split") {
-            for (var i = 0; i < tree.children.length; i++) {
-                var found = nodeByNidIn(tree.children[i], nid)
+            for (let i = 0; i < tree.children.length; i++) {
+                let found = nodeByNidIn(tree.children[i], nid)
                 if (found)
                     return found
             }
@@ -132,8 +132,8 @@ QtObject {
         if (tree.nid === nid)
             return []
         if (tree.type === "split") {
-            for (var i = 0; i < tree.children.length; i++) {
-                var sub = findPathIn(tree.children[i], nid)
+            for (let i = 0; i < tree.children.length; i++) {
+                let sub = findPathIn(tree.children[i], nid)
                 if (sub)
                     return [i].concat(sub)
             }
@@ -142,8 +142,8 @@ QtObject {
     }
 
     function nodeByPath(tree, path) {
-        var n = tree
-        for (var i = 0; i < path.length; i++)
+        let n = tree
+        for (let i = 0; i < path.length; i++)
             n = n.children[path[i]]
         return n
     }
@@ -151,8 +151,8 @@ QtObject {
     // 结构变更：整树深拷贝后原地修改，再重赋值触发渲染更新。
     // fn 可返回替换整棵树的根（如根级 split/置空），返回 undefined 表示仅原地修改。
     function mutateTree(fn) {
-        var t = cloneTree(layout)
-        var replacement = fn(t)
+        let t = cloneTree(layout)
+        let replacement = fn(t)
         layout = replacement !== undefined ? replacement : t
     }
 
@@ -164,7 +164,7 @@ QtObject {
             fn(tree)
             return
         }
-        for (var i = 0; i < tree.children.length; i++)
+        for (let i = 0; i < tree.children.length; i++)
             walkTree(tree.children[i], fn)
     }
 
@@ -173,18 +173,18 @@ QtObject {
     // 孩子数不变，折叠到此为止）。返回新根（根被替身时）/ undefined（根不变）
     // / null（整树置空）。
     function removeEmptyGroupIn(t, nid) {
-        var p = findPathIn(t, nid)
+        let p = findPathIn(t, nid)
         if (!p)
             return undefined
         if (p.length === 0)
             return null
-        var parent = nodeByPath(t, p.slice(0, -1))
+        let parent = nodeByPath(t, p.slice(0, -1))
         parent.children.splice(p[p.length - 1], 1)
         if (parent.sizes)
             parent.sizes.splice(p[p.length - 1], 1)
         if (parent.children.length !== 1)
             return parent.children.length === 0 ? null : undefined
-        var only = parent.children[0]
+        let only = parent.children[0]
         if (p.length === 1)
             return only
         nodeByPath(t, p.slice(0, -2)).children[p[p.length - 2]] = only
@@ -193,12 +193,12 @@ QtObject {
 
     // ---- sheet 注册表 ----
     function handleFor(id) {
-        var h = sheetHandles[id]
+        let h = sheetHandles[id]
         return h !== undefined ? h : missingHandle
     }
 
     function lifecycleFor(id) {
-        var l = sheetLifecycles[id]
+        let l = sheetLifecycles[id]
         return l !== undefined ? l : missingLifecycle
     }
 
@@ -217,18 +217,18 @@ QtObject {
     function ensureSheet(id, kind, title, glyph, containerId) {
         if (sheetHandles[id])
             return
-        var h = handleComp.createObject(store, {
+        let h = handleComp.createObject(store, {
             sheetId: id, kind: String(kind), title: String(title), glyph: String(glyph)
         })
         sheetHandles = Object.assign({}, sheetHandles, {[id]: h})
         // 终止契约对象与句柄同生（同一生命周期终点销毁）
-        var l = lifecycleComp.createObject(store, { sheetId: id })
+        let l = lifecycleComp.createObject(store, { sheetId: id })
         sheetLifecycles = Object.assign({}, sheetLifecycles, {[id]: l})
         sheetContainer = Object.assign({}, sheetContainer, {[id]: containerId || ""})
     }
 
     function containerIndexOf(cid) {
-        for (var i = 0; i < containersModel.count; i++) {
+        for (let i = 0; i < containersModel.count; i++) {
             if (containersModel.get(i).id === cid)
                 return i
         }
@@ -236,14 +236,14 @@ QtObject {
     }
 
     function containerOf(cid) {
-        var i = containerIndexOf(cid)
+        let i = containerIndexOf(cid)
         return i >= 0 ? containersModel.get(i)
             : { id: "", projectId: "", title: "", cwd: "", updatedAt: 0, sheetCount: 0,
                 panelsJson: "[]", layoutActive: 0 }
     }
 
     function archivedIndexOf(cid) {
-        for (var i = 0; i < archivedModel.count; i++) {
+        for (let i = 0; i < archivedModel.count; i++) {
             if (archivedModel.get(i).id === cid)
                 return i
         }
@@ -253,9 +253,9 @@ QtObject {
     // 取消归档：registry 清位（C++），重 append 活动行并打开（loadLayout 从磁盘
     // 重建原布局），摘已归档行。归档时布局文件保留，故恢复即原样
     function unarchiveContainer(cid) {
-        var ai = archivedIndexOf(cid)
-        var row = ai >= 0 ? archivedModel.get(ai) : null
-        var rec = Workspaces.unarchiveContainer(cid)
+        let ai = archivedIndexOf(cid)
+        let row = ai >= 0 ? archivedModel.get(ai) : null
+        let rec = Workspaces.unarchiveContainer(cid)
         if (!rec || rec.error)
             return
         if (ai >= 0)
@@ -274,7 +274,7 @@ QtObject {
 
     // ---- 真实数据装载（异步，随 Workspaces.stateReady 流入；按 id 增量合并）----
     function projectIndexOf(pid) {
-        for (var i = 0; i < projectsModel.count; i++) {
+        for (let i = 0; i < projectsModel.count; i++) {
             if (projectsModel.get(i).id === pid)
                 return i
         }
@@ -303,7 +303,7 @@ QtObject {
         })
         updateCounts()
         if (activeContainerId === "") {
-            var target = state.activeContainerId
+            let target = state.activeContainerId
             if (containerIndexOf(target) < 0)
                 target = containersModel.count > 0 ? containersModel.get(0).id : ""
             openContainer(target)
@@ -323,8 +323,8 @@ QtObject {
     // 描述符唯一来源：layouts[cid].sheets[id]；body 经 updateSheetParams 回写
     // 参数，SheetHost 经此取恢复种子。未装载/未知 id 返回 null
     function descriptorFor(id) {
-        var cid = sheetContainer[id]
-        var entry = cid !== undefined && cid !== "" ? layouts[cid] : null
+        let cid = sheetContainer[id]
+        let entry = cid !== undefined && cid !== "" ? layouts[cid] : null
         return entry && entry.sheets ? (entry.sheets[id] || null) : null
     }
 
@@ -332,9 +332,9 @@ QtObject {
     // persistContainer 按树可达收集 GC，无需簿记）。params 是持久化还原合同
     // 的种子（web 的 url、终端的 shell 覆盖等，形状归各 kind 自释义）
     function addSheetDescriptor(cid, id, kind, title, params) {
-        var l = Object.assign({}, layouts)
-        var entry = l[cid] || { zoom: "", root: null, sheets: {} }
-        var sheets = Object.assign({}, entry.sheets || {})
+        let l = Object.assign({}, layouts)
+        let entry = l[cid] || { zoom: "", root: null, sheets: {} }
+        let sheets = Object.assign({}, entry.sheets || {})
         sheets[id] = {
             kind: kind,
             restore: SheetRegistry.spec(kind).restore,
@@ -349,9 +349,9 @@ QtObject {
     // 描述符补齐字段：实例 restore 缺失/非法时落 kind 默认（未登记 kind 的
     // 兜底 manual 来自 SheetRegistry——不认识的内容物不做 auto 决定）
     function normalizeDescriptor(d, id) {
-        var kind = d.kind || String(id).split(":")[0]
-        var legal = ["auto", "manual", "never"]
-        var base = kindSpecs[kind] ? kindSpecs[kind].base : String(id).split(":")[0]
+        let kind = d.kind || String(id).split(":")[0]
+        let legal = ["auto", "manual", "never"]
+        let base = kindSpecs[kind] ? kindSpecs[kind].base : String(id).split(":")[0]
         return {
             kind: kind,
             restore: legal.indexOf(d.restore) >= 0 ? d.restore : SheetRegistry.spec(kind).restore,
@@ -362,8 +362,8 @@ QtObject {
 
     // 树里有而描述符缺（旧版文件/手改）：kind 从 id 前缀推，策略取 kind 默认
     function synthesizeDescriptor(id, fallbackTitle) {
-        var kind = String(id).split(":")[0]
-        var base = kindSpecs[kind] ? kindSpecs[kind].base : String(id).split(":")[0]
+        let kind = String(id).split(":")[0]
+        let base = kindSpecs[kind] ? kindSpecs[kind].base : String(id).split(":")[0]
         return {
             kind: kind,
             restore: SheetRegistry.spec(kind).restore,
@@ -376,14 +376,14 @@ QtObject {
     // 按上报协议覆盖）；manual 恢复挂门（RestoreGateSheet 承载，liftGate
     // 解除），auto 不挂门、body 直接真装载
     function registerSheets(cid) {
-        var entry = layouts[cid]
-        var gates = {}
+        let entry = layouts[cid]
+        let gates = {}
         walkTree(layout, function(node) {
             node.sheets.forEach(function(id) {
-                var d = (entry && entry.sheets && entry.sheets[id])
+                let d = (entry && entry.sheets && entry.sheets[id])
                     || synthesizeDescriptor(id, "")
-                var spec = SheetRegistry.spec(d.kind)
-                var gl = kindSpecs[d.kind] ? kindSpecs[d.kind].glyph : "file"
+                let spec = SheetRegistry.spec(d.kind)
+                let gl = kindSpecs[d.kind] ? kindSpecs[d.kind].glyph : "file"
                 ensureSheet(id, d.kind, d.titleCache, gl, cid)
                 if (d.restore === "manual" && spec.hosting !== "qml")
                     gates[id] = true
@@ -397,12 +397,12 @@ QtObject {
     // 占位 body、会话不重建、门体不渲染）。只补句柄不新挂门——门挂状态以
     // restoredGates 条目为准（逐出保留、关闭消亡），已解除的不会误挂
     function reRegisterSheets(cid) {
-        var entry = layouts[cid]
+        let entry = layouts[cid]
         walkTree(layout, function(node) {
             node.sheets.forEach(function(id) {
-                var d = (entry && entry.sheets && entry.sheets[id])
+                let d = (entry && entry.sheets && entry.sheets[id])
                     || synthesizeDescriptor(id, "")
-                var gl = kindSpecs[d.kind] ? kindSpecs[d.kind].glyph : "file"
+                let gl = kindSpecs[d.kind] ? kindSpecs[d.kind].glyph : "file"
                 ensureSheet(id, d.kind, d.titleCache, gl, cid)
             })
         })
@@ -416,16 +416,16 @@ QtObject {
     function liftGate(id) {
         if (restoredGates[id] !== true)
             return
-        var g = Object.assign({}, restoredGates)
+        let g = Object.assign({}, restoredGates)
         delete g[id]
         restoredGates = g
     }
 
     // 恢复占位上的「关闭」：定位 sheet 所在组后走产品路径 closeTab（含立即持久化）
     function closeSheetById(id) {
-        var found = null
+        let found = null
         walkTree(layout, function(node) {
-            var idx = node.sheets.indexOf(id)
+            let idx = node.sheets.indexOf(id)
             if (idx >= 0)
                 found = { nid: node.nid, idx: idx }
         })
@@ -436,12 +436,12 @@ QtObject {
     // body → 描述符的状态回写（浅合并）：web 的导航地址等。params 形状归各
     // kind 自释义；落盘跟随常规写点（标题上报/切容器/退出 flush）
     function updateSheetParams(id, patch) {
-        var cid = sheetContainer[id]
-        var entry = cid !== undefined && cid !== "" ? layouts[cid] : null
+        let cid = sheetContainer[id]
+        let entry = cid !== undefined && cid !== "" ? layouts[cid] : null
         if (!entry || !entry.sheets || !entry.sheets[id])
             return
-        var d = entry.sheets[id]
-        var sheets = Object.assign({}, entry.sheets)
+        let d = entry.sheets[id]
+        let sheets = Object.assign({}, entry.sheets)
         sheets[id] = Object.assign({}, d, { params: Object.assign({}, d.params || {}, patch) })
         layouts = Object.assign({}, layouts, {[cid]: Object.assign({}, entry, { sheets: sheets })})
     }
@@ -476,29 +476,29 @@ QtObject {
     function persistContainer(cid) {
         if (cid === undefined || cid === "")
             return
-        var entry = layouts[cid]
+        let entry = layouts[cid]
         // 从未装载且非活动的容器没有内存态可投影——此时落盘会把磁盘上真实的
         // 布局抹成空画布（如归档一个本轮从未打开的容器），必须拒绝
         if (cid !== activeContainerId && !entry)
             return
-        var rootTree = (cid === activeContainerId) ? layout : (entry.root || null)
+        let rootTree = (cid === activeContainerId) ? layout : (entry.root || null)
         // 空画布也要写：root null 的 v1 是合法态——全关后重启不得复活旧布局
-        var projected = rootTree ? projectTree(rootTree) : null
-        var active = {}
-        var sheets = {}
+        let projected = rootTree ? projectTree(rootTree) : null
+        let active = {}
+        let sheets = {}
         walkTree(projected, function(node) {
             if (node.sheets.length === 0)
                 return
             if (activeMap[node.nid] !== undefined)
                 active[node.nid] = Math.min(activeMap[node.nid], node.sheets.length - 1)
             node.sheets.forEach(function(id) {
-                var d = (entry && entry.sheets && entry.sheets[id]) || synthesizeDescriptor(id, "")
+                let d = (entry && entry.sheets && entry.sheets[id]) || synthesizeDescriptor(id, "")
                 if (sheetHandles[id])
                     d = Object.assign({}, d, { titleCache: sheetHandles[id].title })
                 sheets[id] = d
             })
         })
-        var zoom = (cid === activeContainerId) ? zoomedNid : (entry ? entry.zoom : "")
+        let zoom = (cid === activeContainerId) ? zoomedNid : (entry ? entry.zoom : "")
         if (zoom !== "" && (!projected || !nodeByNidIn(projected, zoom)))
             zoom = ""
         Workspaces.saveContainerLayout(cid, {
@@ -509,18 +509,18 @@ QtObject {
     // 持久化投影树：滤 never 策略 sheet；空组折叠、单孩退化 split 替身
     function projectTree(node) {
         if (node.type === "tabs") {
-            var sheets = []
+            let sheets = []
             node.sheets.forEach(function(id) {
-                var d = descriptorFor(id)
+                let d = descriptorFor(id)
                 if (!d || d.restore !== "never")
                     sheets.push(id)
             })
             return sheets.length > 0 ? { type: "tabs", nid: node.nid, sheets: sheets } : null
         }
-        var children = []
-        var sizes = []
-        for (var i = 0; i < node.children.length; i++) {
-            var c = projectTree(node.children[i])
+        let children = []
+        let sizes = []
+        for (let i = 0; i < node.children.length; i++) {
+            let c = projectTree(node.children[i])
             if (c) {
                 children.push(c)
                 if (node.sizes && i < node.sizes.length)
@@ -538,8 +538,8 @@ QtObject {
     // 内存快照：切容器时把活树收进 layouts（搁置画布回场保 body 不重生，与
     // 磁盘投影互不相干——快照是未投影的活树）
     function saveLayout(cid) {
-        var l = Object.assign({}, layouts)
-        var prev = l[cid] || {}
+        let l = Object.assign({}, layouts)
+        let prev = l[cid] || {}
         l[cid] = { zoom: zoomedNid, root: layout, sheets: prev.sheets || {} }
         layouts = l
     }
@@ -547,7 +547,7 @@ QtObject {
     function loadLayout(cid) {
         // 1) 本轮内存快照：搁置画布回场（恢复门状态原样保留，已解除的不再挂；
         // 被 LRU 逐出过的容器在此补登记句柄）
-        var entry = layouts[cid]
+        let entry = layouts[cid]
         if (entry) {
             layout = entry.root ? cloneTree(entry.root) : null
             zoomedNid = (entry.zoom && nodeByNid(entry.zoom)) ? entry.zoom : ""
@@ -556,27 +556,27 @@ QtObject {
             return
         }
         // 2) 磁盘 v1：投影树 + 描述符（restore 策略在这里裁决形态）
-        var payload = Workspaces.loadContainerLayout(cid)
+        let payload = Workspaces.loadContainerLayout(cid)
         if (payload && payload.v === 1) {
             adoptLayout(cid, payload)
             return
         }
         // 3) 旧版扁平 panels（Zu/）：单组重建 + 合成描述符，首次保存即升级 v1
-        var ci = containerIndexOf(cid)
-        var c = ci >= 0 ? containersModel.get(ci) : null
-        var panels = c && c.panelsJson ? JSON.parse(c.panelsJson) : []
+        let ci = containerIndexOf(cid)
+        let c = ci >= 0 ? containersModel.get(ci) : null
+        let panels = c && c.panelsJson ? JSON.parse(c.panelsJson) : []
         if (panels.length > 0) {
-            var sheets = {}
+            let sheets = {}
             panels.forEach(function(id) {
                 sheets[id] = synthesizeDescriptor(id, "")
             })
             layout = { type: "tabs", nid: newNid(), sheets: panels, active: 0 }
-            var active = {}
+            let active = {}
             active[layout.nid] = Math.min(c.layoutActive || 0, panels.length - 1)
             activeMap = Object.assign({}, activeMap, active)
             zoomedNid = ""
             activeNodeNid = layout.nid
-            var l = Object.assign({}, layouts)
+            let l = Object.assign({}, layouts)
             l[cid] = { zoom: zoomedNid, root: layout, sheets: sheets }
             layouts = l
             registerSheets(cid)
@@ -592,16 +592,16 @@ QtObject {
     // active/zoom 按旧→新映射跟着走；描述符缺的 sheet 当场合成兜底；
     // 手改/外部工具写出的畸形节点按空节点处理（返回 null），装载不崩
     function adoptLayout(cid, payload) {
-        var nidMap = {}
-        var sheets = {}
+        let nidMap = {}
+        let sheets = {}
         // QVariantMap→JS 转换里嵌套的 QVariantList 不是真 Array（Array.isArray
         // 为 false），但支持 length 与下标——按鸭子类型复制成真数组；字符串
         // 也有 length，排除掉（手改文件把数组写成串时不拆成单字符伪 sheet）
         function asArray(v) {
             if (!v || typeof v === "string" || v.length === undefined)
                 return []
-            var out = []
-            for (var i = 0; i < v.length; i++)
+            let out = []
+            for (let i = 0; i < v.length; i++)
                 out.push(v[i])
             return out
         }
@@ -609,22 +609,22 @@ QtObject {
             if (!node || typeof node !== "object")
                 return null
             if (node.type === "tabs") {
-                var fresh = { type: "tabs", nid: newNid(), sheets: asArray(node.sheets) }
+                let fresh = { type: "tabs", nid: newNid(), sheets: asArray(node.sheets) }
                 nidMap[node.nid] = fresh.nid
                 fresh.sheets.forEach(function(id) {
-                    var d = payload.sheets ? payload.sheets[id] : null
+                    let d = payload.sheets ? payload.sheets[id] : null
                     sheets[id] = d ? normalizeDescriptor(d, id) : synthesizeDescriptor(id, "")
                 })
                 return fresh
             }
             if (node.type !== "split")
                 return null
-            var children = []
-            var sizes = []
-            var src = asArray(node.sizes)
-            var kids = asArray(node.children)
-            for (var i = 0; i < kids.length; i++) {
-                var c = adopt(kids[i])
+            let children = []
+            let sizes = []
+            let src = asArray(node.sizes)
+            let kids = asArray(node.children)
+            for (let i = 0; i < kids.length; i++) {
+                let c = adopt(kids[i])
                 if (c) {
                     children.push(c)
                     if (i < src.length)
@@ -637,18 +637,18 @@ QtObject {
                 return children[0]
             return { type: "split", nid: newNid(), axis: node.axis, sizes: sizes, children: children }
         }
-        var rootTree = adopt(payload.root)
-        var active = {}
-        var srcActive = payload.active || {}
-        for (var oldNid in srcActive) {
+        let rootTree = adopt(payload.root)
+        let active = {}
+        let srcActive = payload.active || {}
+        for (let oldNid in srcActive) {
             if (nidMap[oldNid] !== undefined)
                 active[nidMap[oldNid]] = srcActive[oldNid]
         }
-        var zoom = (payload.zoom && nidMap[payload.zoom] !== undefined) ? nidMap[payload.zoom] : ""
+        let zoom = (payload.zoom && nidMap[payload.zoom] !== undefined) ? nidMap[payload.zoom] : ""
         layout = rootTree
         zoomedNid = zoom !== "" && nodeByNid(zoom) ? zoom : ""
         activeMap = Object.assign({}, activeMap, active)
-        var l = Object.assign({}, layouts)
+        let l = Object.assign({}, layouts)
         l[cid] = { zoom: zoomedNid, root: layout, sheets: sheets }
         layouts = l
         activeNodeNid = ""
@@ -660,7 +660,7 @@ QtObject {
     function syncActiveNodeNid() {
         if (activeNodeNid && nodeByNid(activeNodeNid))
             return
-        var first = null
+        let first = null
         walkTree(layout, function(n) {
             if (!first)
                 first = n.nid
@@ -671,7 +671,7 @@ QtObject {
     function markParked(cid) {
         if (cid === "")
             return
-        var arr = parkedOrder.filter(function(x) { return x !== cid })
+        let arr = parkedOrder.filter(function(x) { return x !== cid })
         arr.push(cid)
         while (arr.length > 4)
             arr.shift()
@@ -690,7 +690,7 @@ QtObject {
         }
         loadLayout(cid)
         activeContainerId = cid
-        var i = containerIndexOf(cid)
+        let i = containerIndexOf(cid)
         if (i >= 0) {
             containersModel.setProperty(i, "updatedAt", Date.now())
             // 开合写穿：registry 的 updatedAt 与 activeContainerId 一次写出
@@ -704,9 +704,9 @@ QtObject {
     // 后再 finalizeArchive 置位摘内存。被 LRU 逐出的 sheet 句柄已销毁（handleFor
     // 落兜底 kind=file → immediate），其会话也已在逐出时释放，drain 按立即处理。
     function archiveContainer(cid) {
-        var c = containerOf(cid)
-        var name = c.title || c.name || c.cwd
-        var title = qsTr("归档“%1”？").arg(name)
+        let c = containerOf(cid)
+        let name = c.title || c.name || c.cwd
+        let title = qsTr("归档“%1”？").arg(name)
         // drain busy（已有终止在跑）时忽略本次请求；空容器 drain 平凡，直接 finalize
         drain.start(collectSheetsOf(cid), "archive", title, function() {
             finalizeArchive(cid)
@@ -716,15 +716,15 @@ QtObject {
     // registry 置位（C++ 写回），客户端摘列表行/搁置画布/内存布局；
     // layouts/<cid>.json 保留（归档可逆）。归档的是活动容器 → 切到下一个或空
     function finalizeArchive(cid) {
-        var rec = Workspaces.archiveContainer(cid)
+        let rec = Workspaces.archiveContainer(cid)
         if (!rec || rec.error)
             return
         // 先落盘再摘内存：归档可逆，取消归档要原样回来，不能丢尾沿变更
         persistContainer(cid)
-        var i = containerIndexOf(cid)
+        let i = containerIndexOf(cid)
         if (i >= 0) {
             // 移入「已归档」分组（可恢复）：摘活动行前先收下行数据
-            var c = containersModel.get(i)
+            let c = containersModel.get(i)
             if (archivedIndexOf(cid) < 0)
                 archivedModel.append({
                     id: cid, projectId: c.projectId, name: c.title, title: c.title,
@@ -733,14 +733,14 @@ QtObject {
             containersModel.remove(i)
         }
         parkedOrder = parkedOrder.filter(function(x) { return x !== cid })
-        var l = Object.assign({}, layouts)
+        let l = Object.assign({}, layouts)
         delete l[cid]
         layouts = l
         if (activeContainerId === cid) {
             activeContainerId = ""
             layout = null
             zoomedNid = ""
-            var next = containersModel.count > 0 ? containersModel.get(0).id : ""
+            let next = containersModel.count > 0 ? containersModel.get(0).id : ""
             if (next !== "")
                 openContainer(next)
             else
@@ -749,9 +749,9 @@ QtObject {
         updateCounts()
         // 门条目清算：容器已归档，其 sheet 的门没有未来（updateCounts 的
         // syncOpenSheets 会把它们当「逐出」保留条目，这里显式摘掉）
-        var gates = Object.assign({}, restoredGates)
-        var changed = false
-        for (var sid in gates) {
+        let gates = Object.assign({}, restoredGates)
+        let changed = false
+        for (let sid in gates) {
             if (sheetContainer[sid] === cid) {
                 delete gates[sid]
                 changed = true
@@ -765,11 +765,11 @@ QtObject {
     // 关窗前对全部常驻 sheet（活动 + 搁置 LRU）走 quit 终止（短宽限，busy 时询问），
     // settled 后调 cb（落盘 + 放行关窗）。drain busy 时直接 cb（不阻塞退出）
     function prepareQuit(cb) {
-        var ids = []
+        let ids = []
         if (activeContainerId !== "")
             ids = ids.concat(collectSheetsOf(activeContainerId))
         parkedOrder.forEach(function(pc) { ids = ids.concat(collectSheetsOf(pc)) })
-        var seen = {}, uniq = []
+        let seen = {}, uniq = []
         ids.forEach(function(id) {
             if (!seen[id]) { seen[id] = true; uniq.push(id) }
         })
@@ -779,10 +779,10 @@ QtObject {
 
     // ---- 计数与标题派生 ----
     function updateCounts() {
-        for (var i = 0; i < containersModel.count; i++) {
-            var c = containersModel.get(i)
-            var tree = (c.id === activeContainerId) ? layout : ((layouts[c.id] || {}).root || null)
-            var n = 0, t = ""
+        for (let i = 0; i < containersModel.count; i++) {
+            let c = containersModel.get(i)
+            let tree = (c.id === activeContainerId) ? layout : ((layouts[c.id] || {}).root || null)
+            let n = 0, t = ""
             walkTree(tree, function(node) {
                 node.sheets.forEach(function(s) {
                     n++
@@ -793,10 +793,10 @@ QtObject {
             containersModel.setProperty(i, "sheetCount", n)
             containersModel.setProperty(i, "title", t || c.name)
         }
-        for (var j = 0; j < projectsModel.count; j++) {
-            var p = projectsModel.get(j)
-            var pc = 0
-            for (var k = 0; k < containersModel.count; k++) {
+        for (let j = 0; j < projectsModel.count; j++) {
+            let p = projectsModel.get(j)
+            let pc = 0
+            for (let k = 0; k < containersModel.count; k++) {
                 if (containersModel.get(k).projectId === p.id)
                     pc++
             }
@@ -811,8 +811,8 @@ QtObject {
 
     // 常驻 body 集合 = 活动画布 + 被搁置画布（LRU）的全部 sheet；增量同步保 body
     function collectSheetsOf(cid) {
-        var tree = cid === activeContainerId ? layout : ((layouts[cid] || {}).root || null)
-        var ids = []
+        let tree = cid === activeContainerId ? layout : ((layouts[cid] || {}).root || null)
+        let ids = []
         walkTree(tree, function(node) {
             node.sheets.forEach(function(s) { ids.push(s) })
         })
@@ -820,45 +820,45 @@ QtObject {
     }
 
     function syncOpenSheets() {
-        var want = []
+        let want = []
         if (activeContainerId !== "")
             want = want.concat(collectSheetsOf(activeContainerId))
         parkedOrder.forEach(function(pc) {
             want = want.concat(collectSheetsOf(pc))
         })
-        var seen = {}, uniq = []
+        let seen = {}, uniq = []
         want.forEach(function(id) {
             if (!seen[id]) {
                 seen[id] = true
                 uniq.push(id)
             }
         })
-        var i = 0
+        let i = 0
         while (i < openSheetsModel.count) {
-            var cur = openSheetsModel.get(i).sheetId
+            let cur = openSheetsModel.get(i).sheetId
             if (uniq.indexOf(cur) < 0) {
                 // 逐出走捷径（不经 drain：无用户交互、契约对象即将销毁）——
                 // session：优雅 close 修掉逐出打断在途 turn 的老问题（显式关闭
                 // 已由 drain 优雅释放过，此处幂等空操作）；
                 // terminal：terminate(2000) 同款优雅释放（逐出即终点，§7.4）
-                var evictKind = handleFor(cur).kind
+                let evictKind = handleFor(cur).kind
                 if (evictKind === "session")
                     PiSessionLink.close(String(cur).substring("session:".length), 2000)
                 else if (evictKind === "terminal" && terminalBodies[cur] !== undefined)
                     terminalBodies[cur].terminateSession(2000)
                 openSheetsModel.remove(i)
                 // body 卸载后销毁句柄：同一生命周期终点（docs/sheet-handle-protocol.md §3）
-                var gone = sheetHandles[cur]
+                let gone = sheetHandles[cur]
                 if (gone) {
-                    var m = Object.assign({}, sheetHandles)
+                    let m = Object.assign({}, sheetHandles)
                     delete m[cur]
                     sheetHandles = m
                     gone.destroy()
                 }
                 // 终止契约对象与句柄同终点销毁
-                var goneLc = sheetLifecycles[cur]
+                let goneLc = sheetLifecycles[cur]
                 if (goneLc) {
-                    var lm = Object.assign({}, sheetLifecycles)
+                    let lm = Object.assign({}, sheetLifecycles)
                     delete lm[cur]
                     sheetLifecycles = lm
                     goneLc.destroy()
@@ -866,11 +866,11 @@ QtObject {
                 // 门条目只在 sheet 被真正关闭时消亡；LRU 逐出保留——回场时
                 // reRegisterSheets 补回句柄，仍挂的门靠条目原样补回门体，
                 // 已解除的（条目已删）不会误挂
-                var ownCid = String(sheetContainer[cur] || "")
-                var evicted = ownCid !== "" && ownCid !== activeContainerId
+                let ownCid = String(sheetContainer[cur] || "")
+                let evicted = ownCid !== "" && ownCid !== activeContainerId
                     && parkedOrder.indexOf(ownCid) < 0
                 if (restoredGates[cur] !== undefined && !evicted) {
-                    var g = Object.assign({}, restoredGates)
+                    let g = Object.assign({}, restoredGates)
                     delete g[cur]
                     restoredGates = g
                 }
@@ -879,8 +879,8 @@ QtObject {
             i++
         }
         uniq.forEach(function(id) {
-            var found = false
-            for (var r = 0; r < openSheetsModel.count; r++)
+            let found = false
+            for (let r = 0; r < openSheetsModel.count; r++)
                 if (openSheetsModel.get(r).sheetId === id) {
                     found = true
                     break
@@ -902,7 +902,7 @@ QtObject {
     }
 
     function activateTab(nid, idx) {
-        var node = nodeByNid(nid)
+        let node = nodeByNid(nid)
         if (!node || idx < 0 || idx >= node.sheets.length)
             return
         setActive(nid, idx)
@@ -917,20 +917,20 @@ QtObject {
     // 关闭页签先走终止 drain（在跑时询问用户），settled 后再按 id 摘除。
     // drain busy 时忽略本次关闭（已有终止在跑）
     function closeTab(nid, idx) {
-        var node = nodeByNid(nid)
+        let node = nodeByNid(nid)
         if (!node || idx < 0 || idx >= node.sheets.length)
             return
-        var id = node.sheets[idx]
-        var title = qsTr("关闭“%1”？").arg(handleFor(id).title)
+        let id = node.sheets[idx]
+        let title = qsTr("关闭“%1”？").arg(handleFor(id).title)
         drain.start([id], "close", title, function() { removeSheetById(id) })
     }
 
     // 按稳定 id 重定位摘除（异步 drain 期间下标可能漂移）；摘除后活动容器树变空
     // 即自动归档（可逆，配 unarchive 入口）。仅 closeTab 路径触发自动归档
     function removeSheetById(id) {
-        var found = null
+        let found = null
         walkTree(layout, function(node) {
-            var idx = node.sheets.indexOf(id)
+            let idx = node.sheets.indexOf(id)
             if (idx >= 0)
                 found = { nid: node.nid, idx: idx }
         })
@@ -941,16 +941,16 @@ QtObject {
     }
 
     function spliceTab(nid, idx) {
-        var node = nodeByNid(nid)
+        let node = nodeByNid(nid)
         if (!node || idx < 0 || idx >= node.sheets.length)
             return
         mutateTree(function(t) {
-            var n = nodeByNidIn(t, nid)
-            var arr = n.sheets
+            let n = nodeByNidIn(t, nid)
+            let arr = n.sheets
             arr.splice(idx, 1)
             if (arr.length > 0) {
                 n.sheets = arr
-                var a = activeMap[nid] || 0
+                let a = activeMap[nid] || 0
                 if (a >= arr.length)
                     a = arr.length - 1
                 setActive(nid, a)
@@ -967,15 +967,15 @@ QtObject {
     }
 
     function closeOtherTabs(nid, idx) {
-        var node = nodeByNid(nid)
+        let node = nodeByNid(nid)
         if (!node || idx < 0 || idx >= node.sheets.length)
             return
-        var keep = node.sheets[idx]
-        var removed = node.sheets.filter(function(s) { return s !== keep })
+        let keep = node.sheets[idx]
+        let removed = node.sheets.filter(function(s) { return s !== keep })
         drain.start(removed, "close", qsTr("关闭其他页签？"), function() {
-            var found = null
+            let found = null
             walkTree(layout, function(n) {
-                var i = n.sheets.indexOf(keep)
+                let i = n.sheets.indexOf(keep)
                 if (i >= 0)
                     found = { nid: n.nid, idx: i }
             })
@@ -996,10 +996,10 @@ QtObject {
     function castSheetId(kind, cid) {
         if (kind === "session")
             return "session:" + PiSessionLink.newSessionId()
-        var n = 0
-        var ids = Object.keys(sheetHandles)
-        for (var i = 0; i < ids.length; i++) {
-            var e = sheetHandles[ids[i]]
+        let n = 0
+        let ids = Object.keys(sheetHandles)
+        for (let i = 0; i < ids.length; i++) {
+            let e = sheetHandles[ids[i]]
             if (e.kind === kind && ids[i].indexOf(":" + cid + "-") > 0)
                 n++
         }
@@ -1008,10 +1008,10 @@ QtObject {
 
     // kind 在容器内的现有 sheet 数（铸标题用；session 的 id 不带容器号，按归属表数）
     function kindCountInContainer(kind, cid) {
-        var n = 0
-        var ids = Object.keys(sheetHandles)
-        for (var i = 0; i < ids.length; i++) {
-            var e = sheetHandles[ids[i]]
+        let n = 0
+        let ids = Object.keys(sheetHandles)
+        for (let i = 0; i < ids.length; i++) {
+            let e = sheetHandles[ids[i]]
             if (e.kind === kind && sheetContainer[ids[i]] === cid)
                 n++
         }
@@ -1022,11 +1022,11 @@ QtObject {
     // 实例）。extraParams 作描述符 params 种子（终端的 shell 覆盖等）；返回新
     // sheet id（菜单与自检的探针落点）
     function instantiate(kind, nodeNid, extraParams) {
-        var cid = activeContainerId
-        var spec = kindSpecs[kind] || { base: kind, glyph: "file" }
-        var id = castSheetId(kind, cid)
-        var n = kindCountInContainer(kind, cid)
-        var title = qsTr("%1 %2").arg(spec.base, String(n + 1))
+        let cid = activeContainerId
+        let spec = kindSpecs[kind] || { base: kind, glyph: "file" }
+        let id = castSheetId(kind, cid)
+        let n = kindCountInContainer(kind, cid)
+        let title = qsTr("%1 %2").arg(spec.base, String(n + 1))
         ensureSheet(id, kind, title, spec.glyph, cid)
         addSheetDescriptor(cid, id, kind, title, extraParams || {})
 
@@ -1036,7 +1036,7 @@ QtObject {
             setActive(layout.nid, 0)
         } else {
             mutateTree(function(t) {
-                var node = nodeByNidIn(t, nodeNid)
+                let node = nodeByNidIn(t, nodeNid)
                 node.sheets.push(id)
             })
             setActive(nodeNid, nodeByNid(nodeNid).sheets.length - 1)
@@ -1053,11 +1053,11 @@ QtObject {
     function openBrowserWithUrl(url) {
         if (activeContainerId === "")
             return ""
-        var cid = activeContainerId
-        var spec = kindSpecs.web
-        var id = castSheetId("web", cid)
-        var n = kindCountInContainer("web", cid)
-        var title = qsTr("%1 %2").arg(spec.base, String(n + 1))
+        let cid = activeContainerId
+        let spec = kindSpecs.web
+        let id = castSheetId("web", cid)
+        let n = kindCountInContainer("web", cid)
+        let title = qsTr("%1 %2").arg(spec.base, String(n + 1))
         ensureSheet(id, "web", title, spec.glyph, cid)
         addSheetDescriptor(cid, id, "web", title)
         updateSheetParams(id, { url: String(url) })
@@ -1082,7 +1082,7 @@ QtObject {
         if (!arr)
             return
         mutateTree(function(t) {
-            var node = nodeByNidIn(t, nid)
+            let node = nodeByNidIn(t, nid)
             if (node)
                 node.sizes = arr.slice()
         })
@@ -1091,14 +1091,14 @@ QtObject {
 
     // 页签右键「向右拆分」：新 split 组实例化 Web 浏览器
     function splitWithNew(nid, side, kind) {
-        var cid = activeContainerId
-        var spec = kindSpecs[kind] || { base: kind, glyph: "file" }
-        var id = castSheetId(kind, cid)
-        var n = kindCountInContainer(kind, cid)
-        var title = qsTr("%1 %2").arg(spec.base, String(n + 1))
+        let cid = activeContainerId
+        let spec = kindSpecs[kind] || { base: kind, glyph: "file" }
+        let id = castSheetId(kind, cid)
+        let n = kindCountInContainer(kind, cid)
+        let title = qsTr("%1 %2").arg(spec.base, String(n + 1))
         ensureSheet(id, kind, title, spec.glyph, cid)
         addSheetDescriptor(cid, id, kind, title)
-        var nn = splitNode(nid, side)
+        let nn = splitNode(nid, side)
         if (nn) {
             mutateTree(function(t) {
                 nodeByNidIn(t, nn).sheets.push(id)
@@ -1114,27 +1114,27 @@ QtObject {
     // 异轴（或目标是根）→ 包一层二元 split。返回新组 nid（""=未变）。
     // 新组为空，由调用方搬入页签——split 先于 move，源组回收后空间按份额均摊。
     function splitNode(nid, side) {
-        var created = ""
+        let created = ""
         mutateTree(function(t) {
-            var path = findPathIn(t, nid)
+            let path = findPathIn(t, nid)
             if (!path)
                 return
-            var axis = (side === "left" || side === "right") ? "h" : "v"
-            var increasing = (side === "right" || side === "bottom")
-            var newNode = { type: "tabs", nid: newNid(), sheets: [], active: 0 }
+            let axis = (side === "left" || side === "right") ? "h" : "v"
+            let increasing = (side === "right" || side === "bottom")
+            let newNode = { type: "tabs", nid: newNid(), sheets: [], active: 0 }
             created = newNode.nid
-            var anchorParent = path.length > 0 ? nodeByPath(t, path.slice(0, -1)) : t
+            let anchorParent = path.length > 0 ? nodeByPath(t, path.slice(0, -1)) : t
             if (anchorParent.type === "split" && anchorParent.axis === axis) {
-                var at = (path.length > 0 ? path[path.length - 1] : 0) + (increasing ? 1 : 0)
+                let at = (path.length > 0 ? path[path.length - 1] : 0) + (increasing ? 1 : 0)
                 anchorParent.children.splice(at, 0, newNode)
-                var eq = []
-                for (var i = 0; i < anchorParent.children.length; i++)
+                let eq = []
+                for (let i = 0; i < anchorParent.children.length; i++)
                     eq.push(1 / anchorParent.children.length)
                 anchorParent.sizes = eq
                 return
             }
-            var node = nodeByPath(t, path)
-            var split = { type: "split", nid: newNid(), axis: axis, sizes: [0.5, 0.5],
+            let node = nodeByPath(t, path)
+            let split = { type: "split", nid: newNid(), axis: axis, sizes: [0.5, 0.5],
                           children: increasing ? [node, newNode] : [newNode, node] }
             if (path.length === 0)
                 return split
@@ -1147,20 +1147,20 @@ QtObject {
     // 再在其中实例化页面。「聊天」分组在侧栏里的伪 id 是 "__chats__"，
     // 落 registry 时回归「membership 缺席即聊天」的约定
     function createContainerWithPage(projectId, kind, sheetIdOverride) {
-        var pid = projectId === "__chats__" ? "" : projectId
-        var cwd = "~/.steer/__chat__"
-        for (var i = 0; i < projectsModel.count; i++) {
-            var p = projectsModel.get(i)
+        let pid = projectId === "__chats__" ? "" : projectId
+        let cwd = "~/.steer/__chat__"
+        for (let i = 0; i < projectsModel.count; i++) {
+            let p = projectsModel.get(i)
             if (p.id === pid)
                 cwd = p.path
         }
-        var rec = Workspaces.createContainer(pid, cwd)
+        let rec = Workspaces.createContainer(pid, cwd)
         if (!rec || rec.error)
             return
-        var cid = rec.id
+        let cid = rec.id
 
-        var spec = kindSpecs[kind] || { base: kind, glyph: "file" }
-        var sid = sheetIdOverride || (kind === "session"
+        let spec = kindSpecs[kind] || { base: kind, glyph: "file" }
+        let sid = sheetIdOverride || (kind === "session"
             ? castSheetId(kind, cid)
             : kind + ":" + cid + "-1")
         ensureSheet(sid, kind, spec.base, spec.glyph, cid)
@@ -1171,8 +1171,8 @@ QtObject {
             panelsJson: "[]", layoutActive: 0
         })
 
-        var l = Object.assign({}, layouts)
-        var entry = { zoom: "", root: { type: "tabs", nid: newNid(), sheets: [sid], active: 0 }, sheets: {} }
+        let l = Object.assign({}, layouts)
+        let entry = { zoom: "", root: { type: "tabs", nid: newNid(), sheets: [sid], active: 0 }, sheets: {} }
         entry.sheets[sid] = {
             kind: kind, restore: SheetRegistry.spec(kind).restore,
             titleCache: spec.base, params: {}
@@ -1187,17 +1187,17 @@ QtObject {
     // ---- 页签拖拽停靠 ----
     // 从 nid 节点摘下第 idx 个 sheet；空组连同退化父 split 一并折叠；返回 sheetId（""=未取到）
     function takeTab(nid, idx) {
-        var id = ""
+        let id = ""
         mutateTree(function(t) {
-            var path = findPathIn(t, nid)
+            let path = findPathIn(t, nid)
             if (!path)
                 return
-            var node = nodeByPath(t, path)
+            let node = nodeByPath(t, path)
             if (idx < 0 || idx >= node.sheets.length)
                 return
             id = node.sheets.splice(idx, 1)[0]
             if (node.sheets.length > 0) {
-                var a = activeMap[nid] || 0
+                let a = activeMap[nid] || 0
                 if (a >= node.sheets.length)
                     a = node.sheets.length - 1
                 setActive(nid, a)
@@ -1217,16 +1217,16 @@ QtObject {
     function performDrop(fromNid, fromIdx, spec) {
         // 唯一页签落回自身组：组会随摘除而消散，一律取消落子（页签原地不动，
         // 其余面板不受扰——曾经的兜底会在此重建单页签根，清空整个画布）
-        var fromNode = nodeByNid(fromNid)
+        let fromNode = nodeByNid(fromNid)
         if (fromNode && fromNode.sheets.length === 1 && spec.nid === fromNid)
             return
-        var target = ""
+        let target = ""
         if (spec.mode === "split") {
             target = splitNode(spec.nid, spec.side)
             if (!target)
                 return
         }
-        var id = takeTab(fromNid, fromIdx)
+        let id = takeTab(fromNid, fromIdx)
         if (!id) {
             if (target) {
                 // 无页签可搬：撤掉刚插的空组
@@ -1242,11 +1242,11 @@ QtObject {
             })
             setActive(target, 0)
         } else if (spec.mode === "bar") {
-            var idx = spec.index
+            let idx = spec.index
             if (spec.nid === fromNid && idx > fromIdx)
                 idx--
             mutateTree(function(t) {
-                var node = nodeByNidIn(t, spec.nid)
+                let node = nodeByNidIn(t, spec.nid)
                 idx = Math.max(0, Math.min(idx, node.sheets.length))
                 node.sheets.splice(idx, 0, id)
             })
@@ -1255,8 +1255,8 @@ QtObject {
             if (spec.nid === fromNid) {
                 // 落回源组中央：按原下标放回原位（组尾跳变是误拖感的主要来源）
                 mutateTree(function(t) {
-                    var node = nodeByNidIn(t, spec.nid)
-                    var back = Math.max(0, Math.min(fromIdx, node.sheets.length))
+                    let node = nodeByNidIn(t, spec.nid)
+                    let back = Math.max(0, Math.min(fromIdx, node.sheets.length))
                     node.sheets.splice(back, 0, id)
                 })
                 setActive(spec.nid, fromIdx)
