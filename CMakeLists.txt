@@ -8,9 +8,9 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 # Widgets：Qt.labs.platform（托盘）在无原生托盘实现的平台走 Widgets 回退，
 # Qt 文档要求使用该模块的应用链接 QtWidgets 并以 QApplication 起步
 # ShaderTools：集成终端渲染管线的 .qsb（qt_add_shaders，PR4）
-# GuiPrivate：集成终端渲染核心要 GuiPrivate（QRhi，§6.3）——private target
-# 是独立组件包，必须显式 find
-find_package(Qt6 6.8 REQUIRED COMPONENTS Quick QuickControls2 WebEngineQuick WebChannel Widgets ShaderTools Gui GuiPrivate)
+# 注：终端渲染核心走 Qt Quick 公共 Scene Graph API（自定义 QSGMaterial，
+# §6.3），全程不触碰 GuiPrivate——不引入私有模块的版本绑定警告
+find_package(Qt6 6.8 REQUIRED COMPONENTS Quick QuickControls2 WebEngineQuick WebChannel Widgets ShaderTools Gui)
 
 qt_standard_project_setup(REQUIRES 6.8)
 
@@ -82,12 +82,13 @@ qt_add_qml_module(Steer
         src/backend/terminal/TerminalSession.cpp
         # 集成终端渲染核心（PR4a）+ 输入与视觉（PR4b）：GlyphAtlas
         # （QTextLayout/HarfBuzz shaping + QImage 光栅化 + atlas 缓存，GUI 线程）
-        # + TerminalRenderer（QQuickRhiItem 渲染器，GPU 实例化两趟 draw；选区
-        # 反色/光标四样式/闪烁相位/preedit overlay；QRhi 半私有，链接
-        # Qt6::GuiPrivate，隔离在 terminal 子目录，§6.3）+ TerminalItem
-        # （QQuickRhiItem 入口 item，键盘/鼠标/滚轮/IME/选区手势/剪贴板接线）
+        # + TerminalRenderer（TerminalFrameNode 场景图节点，CPU 展开 + 双 QSGGeometryNode
+        # 两趟 draw；选区反色/光标四样式/闪烁相位/preedit overlay；公共 Scene
+        # Graph API，无私有依赖，隔离在 terminal 子目录，§6.3）+ TerminalItem
+        # （QQuickItem 入口 item，键盘/鼠标/滚轮/IME/选区手势/剪贴板接线）
         src/backend/terminal/GlyphAtlas.h
         src/backend/terminal/GlyphAtlas.cpp
+        # 渲染核心走公共 Scene Graph（QSGMaterial/QSGGeometryNode，无私有依赖）
         src/backend/terminal/TerminalRenderer.h
         src/backend/terminal/TerminalRenderer.cpp
         src/backend/terminal/TerminalItem.h
@@ -135,6 +136,9 @@ qt_add_qml_module(Steer
 # 一套（§6.1）。BASE 使资源名与源文件名解绑：运行时按
 # :/terminal-render/<name>.qsb 加载（TerminalRenderer::loadShader 同一约定）
 qt_add_shaders(Steer "terminal-render-shaders"
+    # Scene Graph 批渲染器的 GL 后端要求顶点着色器带 batchable 变体
+    #（自定义 QSGMaterial 必需；QRhi 直连时代不需要，迁移后补上）
+    BATCHABLE
     PREFIX
         "/terminal-render"
     BASE
@@ -280,11 +284,9 @@ target_link_libraries(Steer PRIVATE
     Qt6::QuickControls2
     Qt6::WebEngineQuick
     Qt6::WebChannel
-    # QDesktopServices（ShellBridge 的外壳动作）
+    # QDesktopServices（ShellBridge 的外壳动作）+ 终端渲染核心（PR4a，
+    # 公共 Scene Graph API，§6.3——无私有模块依赖）
     Qt6::Gui
-    # 集成终端渲染核心（PR4a）：QRhi 家族是「有限兼容保证」API（§6.3），
-    # GuiPrivate 仅供 terminal 子目录的 TerminalRenderer 使用
-    Qt6::GuiPrivate
     # Qt.labs.platform 托盘的 Widgets 回退
     Qt6::Widgets
     # 集成终端 VT 仿真（vendored 预编译静态库，PR1 仅接线；
@@ -437,11 +439,11 @@ set_target_properties(title_test PROPERTIES
 # ---- render_test：渲染核心 headless 像素回归（PR4a）----
 # 纯离屏，绝不打开桌面窗口（QT_QPA_PLATFORM 未设时测试进程内强制 offscreen）。
 # 双验证路径：
-#   A（主验）：自建 QRhi + 离屏 render target，直接调 TerminalRenderer 的解耦
-#     draw 核心（与 QQuickRhiItem 框架路径同一份代码），beginOffscreenFrame
-#     保证帧末读回就绪 → QRhiReadbackResult 像素断言；
-#   B（窗口链）：QQuickWindow 直挂 TerminalItem，grabWindow() 读回同一组断言。
-# 后端默认 macOS Metal / 其余 OpenGL，STEER_RENDER_TEST_BACKEND 可覆盖。
+#   帧逻辑（主验）：buildTerminalFrame 纯函数 + 实例级断言，无 GPU；
+#   像素（窗口链）：QQuickRenderControl + OpenGL 离屏 FBO（公开 API，无
+#     GuiPrivate），glReadPixels 读回断言——offscreen 平台的默认场景图是
+#     software（自定义 QSGMaterial 不可渲染），必须走 render control 自备
+#     GL 环境才能驱动真实管线。
 # 验证命令：cmake --build build && ./build/render_test（逐条 PASS/FAIL，退出码
 # 非 0 即失败）
 qt_add_executable(render_test
@@ -457,6 +459,7 @@ qt_add_executable(render_test
 )
 target_include_directories(render_test PRIVATE src/backend)
 qt_add_shaders(render_test "terminal-render-shaders"
+    BATCHABLE
     PREFIX
         "/terminal-render"
     BASE
@@ -467,10 +470,8 @@ qt_add_shaders(render_test "terminal-render-shaders"
         src/backend/terminal/shaders/terminal_glyph.frag
 )
 target_link_libraries(render_test PRIVATE
-    # QQuickRhiItem/QQuickWindow（渲染器基类 + 窗口链验证路径）
+    # QQuickItem/QQuickWindow/QQuickRenderControl（渲染验证路径）
     Qt6::Quick
-    # QRhi（有限兼容保证 API，§6.3——与 Steer 同款约束，仅测试进程内使用）
-    Qt6::GuiPrivate
     Qt6::Gui
     # QML_ELEMENT 注解需要 QtQml 头（同 pty_test/session_test）
     Qt6::Qml

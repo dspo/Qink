@@ -2,7 +2,7 @@
 
 ## 1. 一句话
 
-集成终端 = 自持薄 PTY 层（clean-room）+ libghostty-vt（VT 仿真）+ QQuickRhiItem GPU 实例化渲染，三层解耦、三线程分工；以 kind `terminal` 注册进 SheetRegistry（qml 承载、restore never、termination graceful），复用 SheetHost 常驻、属性上报与终止契约，不另起炉灶。
+集成终端 = 自持薄 PTY 层（clean-room）+ libghostty-vt（VT 仿真）+ Qt Quick 公共 Scene Graph 自定义材质 GPU 渲染（QSGGeometryNode + QSGMaterial，无私有依赖），三层解耦、三线程分工；以 kind `terminal` 注册进 SheetRegistry（qml 承载、restore never、termination graceful），复用 SheetHost 常驻、属性上报与终止契约，不另起炉灶。
 
 ## 2. 选型结论
 
@@ -10,7 +10,7 @@
 |---|---|---|---|
 | PTY | 自持薄抽象（POSIX + ConPTY） | ✅ | Qt 生态无社区认可的在维护库：ptyqt MIT 但 2022-04 停更、52 star、vcpkg port 依赖 **qt5-base**、WinPty 优先【源码】vcpkg.json；其余候选 0 star 或 GPL-3.0-only（红线）。主流终端均自持 PTY 层【先例】 |
 | VT 仿真 | libghostty-vt 1.0.x | ✅ | MIT；独立 semver + SONAME + ABI golden CI；render-state API 专为「自带渲染器」设计；预编译覆盖三平台【文档】PACKAGING-LIBGHOSTTY.md |
-| 渲染 | QQuickRhiItem + 实例化管线 | ✅ | Qt 6.7+ 公共 API（本项目 6.8 满足），Metal/D3D11/Vulkan/GL 一套代码；item/renderer 线程分离契约与终端管线同形【文档】Qt docs |
+| 渲染 | QQuickItem + 自定义 QSGMaterial/QSGGeometryNode | ✅ | Qt 6 公共 Scene Graph API（全程无私有模块依赖），Metal/D3D11/Vulkan/GL 一套代码；GUI 线程建帧、渲染线程消费的同形契约经 updatePaintNode（GUI 阻塞期）保持【文档】Qt docs |
 | PTY 备选 | ptyqt / qtermwidget / vnm_terminal | ❌ | 停更且 Qt5 / GPL / GPL-3.0-only |
 | 渲染备选 | QSGRenderNode 裸用 / QQuickFramebufferObject | ❌ | 前者无公共稳定契约；后者绑死 OpenGL |
 | Unix 启动 | forkpty / fork+posix_openpt | ❌ | 多线程 fork 锁继承风险；posix_openpt 换名不换 fork，不解决问题（§4.2） |
@@ -23,7 +23,7 @@ libghostty-vt 内置第三方：simdutf（Apache-2.0 OR MIT）、Highway（Apach
 flowchart TB
     subgraph GUI["GUI 线程"]
         Sheet["TerminalSheet.qml<br/>（body，SheetHost 常驻）"]
-        Item["TerminalItem : QQuickRhiItem<br/>（QML_ELEMENT）"]
+        Item["TerminalItem : QQuickItem<br/>（QML_ELEMENT，ItemHasContents）"]
         Session["TerminalSession<br/>vt 仿真 + IO 编排 + OSC 标题"]
         Atlas["GlyphAtlas<br/>shaping + 光栅化"]
     end
@@ -54,8 +54,8 @@ src/backend/terminal/
     PtyPosix.cpp                macOS / Linux：posix_spawn
     PtyConPty.cpp               Windows 11：ConPTY + Job Object
     TerminalSession.h/.cpp      vt 接线、IO 编排、OSC 标题、终止裁决
-    TerminalItem.h/.cpp         QQuickRhiItem 子类（QML_ELEMENT）
-    TerminalRenderer.h/.cpp     QQuickRhiItemRenderer：实例化管线
+    TerminalItem.h/.cpp         QQuickItem 子类（QML_ELEMENT，ItemHasContents）
+    TerminalRenderer.h/.cpp     TerminalFrameNode：QSGGeometryNode×2 + 自定义 QSGMaterial
     GlyphAtlas.h/.cpp           shaping + 光栅化 + atlas 纹理管理
 Steer/TerminalSheet.qml         body：TerminalItem + handle/lifecycle 接线
 third_party/ghostty-vt/         vendored 安装树（按平台），find_package(ghostty-vt)
@@ -222,12 +222,14 @@ ResumeThread(pi.hThread)
 - macOS：dylib 进 bundle Frameworks，`@rpath` 安装名修正；Windows：gnu ABI 构建的 `ghostty-vt.dll` + import lib，**MSVC 经 import library 链接，上游 CI 验证过**【文档】；Linux：`libghostty-vt.so.1`。
 - Windows **aarch64 是 Tier 2**（构建未测试）【文档】——若 Win11 arm64 进支持矩阵需自测。
 
-## 6. 渲染层（QQuickRhiItem + 实例化）
+## 6. 渲染层（Qt Quick 公共 Scene Graph + 自定义材质）
 
 ### 6.1 管线
 
-- `TerminalItem : QQuickRhiItem`（QML_ELEMENT，GUI 线程）+ `TerminalRenderer : QQuickRhiItemRenderer`（渲染线程），官方强制分离，`synchronize()` 在 GUI 阻塞时交换快照与 atlas 增量。
-- 实例化：单位 quad 顶点缓冲（Immutable）+ 每 cell 一个实例（Dynamic 缓冲：格子坐标、atlas UV 矩形、fg/bg RGBA、宽字符/反色等 flag）。背景与字形两趟 draw（背景不透明趟 + 字形 blending 趟），全屏一次提交。QRhi 实例化经 vertex input binding 的 Instance 分类 + drawCall instanceCount【文档】。
+- `TerminalItem : QQuickItem`（QML_ELEMENT，GUI 线程，ItemHasContents）+ `TerminalFrameNode : QSGNode`（updatePaintNode 在 GUI 阻塞期建帧并展开顶点）。
+- 绘制形态：公共 Scene Graph 无 instancing，CPU 把每 cell 实例展开为 6 顶点（两三角形；pos/uv/fg/bg 共 48B/顶点）；三个 QSGGeometryNode——整幅背景（独立节点，见下）+ 背景 cells 趟（不透明）+ 字形趟（blending）。
+- 自定义 `TerminalBgMaterial`/`TerminalGlyphMaterial` + `TerminalBgShader`/`TerminalGlyphShader`：着色器经 qsb 烘焙（**BATCHABLE**，Scene Graph 材质必需）；uniform 走场景图供给的 qt_Matrix（binding 0）；字形趟输出 premultiplied alpha（场景图 blending 约定）。
+- **结构红线（本机实证）**：全屏背景 quad 与 cells 同批时，深度启用路径上合批优化会吞掉后续 quad——背景必须独立成节点；三个节点各持独立材质实例（一个 QSGMaterial 挂多节点是 UB）；atlas 纹理上传由材质侧 `commitTextureOperations` 主动触发，漏调则纹理恒黑。
 - shader 经 `qt_add_shaders()` 产 .qsb（Vulkan 风格 GLSL 440），跨后端一套。
 - `alphaBlending: false`（终端背景不透明）；DPR 感知：color buffer 默认跟随 item 尺寸 × devicePixelRatio。
 
@@ -240,8 +242,8 @@ ResumeThread(pi.hThread)
 
 ### 6.3 已知边界
 
-- **QRhi 家族是「有限兼容保证」API**：需链接 `Qt6::GuiPrivate`，无跨版本源码/二进制兼容承诺【文档】。缓解：渲染器隔离在 terminal 子目录单模块、锁定 Qt minor 升级节奏。这是 Qt 6 自定义渲染的既定现实，不是本方案独有缺陷。
-- **软件渲染后备下 QQuickRhiItem 不工作**（`QT_QUICK_BACKEND=software`）【文档】。落地：TerminalSheet 检测到 software 后备（rendererInterface 报 Software——`QQuickWindow::graphicsApi()` 静态预判不把 scene graph 后端算进去，不能用作判据）即叠占位提示「终端需要 GPU 渲染」，但 session 照常跑（lifecycle/自检不依赖渲染）；不做 QPainter 软绘后备（双渲染器维护成本不值）。
+- **全程公共 API，零 GuiPrivate**：渲染核心只用 QQuickItem/QSGGeometryNode/QSGMaterial/QSGMaterialShader（+ qsb 烘焙的 .qsb），configure 时不再出现私有模块版本绑定警告；跟随 Qt 升级无私有 ABI 风险。代价：无 GPU 实例化（CPU 逐顶点展开，cells ≤ 数万顶点，代价可控）。
+- **软件渲染后备下自定义 QSGMaterial 不可渲染**（`QT_QUICK_BACKEND=software`）【文档】。落地：TerminalSheet 检测到 software 后备（rendererInterface 报 Software——`QQuickWindow::graphicsApi()` 静态预判不把 scene graph 后端算进去，不能用作判据）即叠占位提示「终端需要 GPU 渲染」，但 session 照常跑（lifecycle/自检不依赖渲染）；不做 QPainter 软绘后备（双渲染器维护成本不值）。
 - kitty graphics 图片协议：vt 层会解析，**v1 渲染器不画图片**（占位或忽略），v2 再接。
 
 ### 6.4 输入法（IME）与焦点接线
@@ -301,7 +303,7 @@ v2 再加「前台作业在跑 → askUser」：Unix 可 `tcgetpgrp(master)` 判
 | GUI 线程 | vt write / render_state_update / atlas 光栅化 / 终止编排 / OSC 标题 | 不做阻塞 IO |
 | 渲染线程 | synchronize 收快照 → 实例化 draw | 不读终端状态、不碰 QFont |
 
-与 QQuickRhiItem 官方契约（item 在 GUI、renderer 在渲染线程、synchronize 交换）严丝合缝，不发明新线程模型。
+与 Qt Quick Scene Graph 官方契约（item 在 GUI、updatePaintNode 在渲染侧且 GUI 阻塞）严丝合缝，不发明新线程模型。
 
 ## 9. v1 范围
 
@@ -318,7 +320,7 @@ v2 再加「前台作业在跑 → askUser」：Unix 可 `tcgetpgrp(master)` 判
 | GUI 事件队列洪泛（yes/cat） | 设计已防（§5.2） | 源端合并 + 单飞通知 + 64KB 让出；PR3 压测验证输入不饿死 |
 | GUI 线程仿真吞吐 | 【推断】 | PR3 profiling：`yes` / 大文件 cat 压测，阻塞再拆线程 |
 | IME 候选框定位 / preedit | v1 必做（§6.4） | ImCursorRectangle + overlay；PR4 中文输入目视验收 |
-| QRhi API 跨 Qt minor 漂移 | 【文档】 | 渲染器单模块隔离 + 锁 Qt minor |
+| 自定义 QSGMaterial 依赖场景图批渲染契约（合批/zorder） | 【文档+实证】 | 渲染器单模块隔离；BATCHABLE 烘焙；深度路径/画家算法模式均实证 |
 | Windows arm64（Tier 2） | 【文档】 | 进支持矩阵时自测 |
 | atlas 性能（4K + DPR2） | 【推断】 | PR4 压测：满屏滚动帧时间 |
 | Zig 工具链进 CI | 一次性成本 | 签名 tarball + 离线 deps，产物 vendored |
@@ -336,7 +338,7 @@ v2 再加「前台作业在跑 → askUser」：Unix 可 `tcgetpgrp(master)` 判
 
 ## 12. 自检与目视验收
 
-- **单测**：vt 字节流夹具（确定性，不依赖真实 shell，session_test）；Pty loopback（`/bin/sh -c` / `cmd /c`，pty_test）；ctty 绑定 + SIGINT 投递回归（macOS spike 已验，PR2 固化）；渲染像素断言走自建 QRhi 离屏帧读回（render_test 路径 A，窗口链路径 B）。
+- **单测**：vt 字节流夹具（确定性，不依赖真实 shell，session_test）；Pty loopback（`/bin/sh -c` / `cmd /c`，pty_test）；ctty 绑定 + SIGINT 投递回归（macOS spike 已验，PR2 固化）；渲染像素断言走 QQuickRenderControl + OpenGL 离屏 FBO 读回（render_test 像素组，全程公开 API）。
 - **自检新组**（`STEER_SELFTEST_TERMINAL_SHEET=1`，并入 `make selftest-all`，offscreen）：聚焦注册/lifecycle/入口/持久化语义——三处入口 objectName 探针、经入口 instantiate 断言 kind/hosting/restore/forceHook、graceful close 走 drain（needsTime → proceed → terminate → exited → done → 摘页签 → 自动归档）、forceHook 兜底（trap 脚本吞 SIGHUP/TERM，宽限到点强释 + SIGKILL 清场）、evict 捷径优雅释放（LRU 挤出后 pid 断言无残留）、restore never 投影滤除（落盘文件无 terminal 描述符）；Makefile 另以 `QT_QUICK_BACKEND=software` 重跑本组（software 后备下 session 照常跑、占位叠显）。格子内容的像素验证归 render_test/session_test，不在本组。
 - **目视验收**（PR4/5 交付时附）：`make dev` → 侧栏项目「+」→ 终端；验收点：vim/htop 全功能、中文退格不半个字、拖拽 resize 不闪、关页签不残留进程（`ps` 验证）、切容器回来会话还在。
 
@@ -354,7 +356,7 @@ v2 再加「前台作业在跑 → askUser」：Unix 可 `tcgetpgrp(master)` 判
 - Unix 杀树靠 SIGHUP + kill(-pgid) 兜底；接受 daemon 化孙进程残留（平台不对称显式决策）。
 - resize 仅整数格子变化 + trailing debounce；ConPTY resize 注入重绘序列是预期行为。
 - 仿真默认 GUI 线程，读线程只搬字节（Qt 事件队列投递）；profiling 后再拆。
-- 渲染入口 QQuickRhiItem（公共 API），接受 QRhi 半私有现实（GuiPrivate + 锁 minor）；软件后备落占位不做软绘。
+- 渲染入口 QQuickItem + 公共 Scene Graph 材质（零私有依赖）；软件后备落占位不做软绘。
 - vendored 预编译 + CI 签名构建，日常开发不碰 Zig；锁 vt-1.0.x。
 - kind terminal：qml 承载 / restore never / termination graceful(5000)；evict 走捷径 terminate(2000)。
 - Paper 是唯一默认主题（#8，无配置入口）：色值取自 Otty Paper 的 RGB 事实数据（clean-room），铸 vt 后经 OPT_COLOR_FOREGROUND/BACKGROUND/PALETTE 设入（palette 先取 `ghostty_color_palette_default` 再覆写 0–15，256 色高位保持标准 xterm 扩展色；光标不设显式色、缺省跟前景）——渲染层零改动自动生效。

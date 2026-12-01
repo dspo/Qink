@@ -1,7 +1,6 @@
 #pragma once
 
 #include <QtQuick/QQuickItem>
-#include <QtQuick/QQuickRhiItem>
 
 #include <QElapsedTimer>
 #include <QTimer>
@@ -16,20 +15,22 @@ extern "C" {
 #include <ghostty/vt/key.h>
 }
 
+class QSGNode;
 class QKeyEvent;
 class QMouseEvent;
 class QWheelEvent;
-class TerminalRenderer;
 class TerminalSession;
 
 // 集成终端渲染入口 item（PR4a 渲染核心 + PR4b 输入与视觉，
 // docs/terminal-architecture.md §6/§6.4/§8）：
-//   * QQuickRhiItem 子类（GUI 线程，QML_ELEMENT），createRenderer() 给出
-//     TerminalRenderer；几何变化按字形度量折算 cols/rows → session.resize +
-//     setCellPixelSize；session.frameReady → update()。
+//   * QQuickItem 子类（GUI 线程，QML_ELEMENT，ItemHasContents），
+//     updatePaintNode 在 GUI 阻塞期建帧 + 交给 TerminalFrameNode；几何变化
+//     按字形度量折算 cols/rows → session.resize + setCellPixelSize；
+//     session.frameReady → update()。
 //   * 拥有 GlyphAtlas（GUI 线程光栅化）与 TerminalSession（子对象）；渲染
-//     线程只在 synchronize（GUI 阻塞期）经 renderState() 建帧 + consumeFrame
-//     消脏，其余时刻绝不触碰。
+//     侧只在 updatePaintNode（GUI 阻塞期）经 renderState() 建帧 +
+//     consumeFrame 消脏，其余时刻绝不触碰。渲染走公共 Scene Graph API
+//     （自定义 QSGMaterial，GuiPrivate 归零，§6.3）。
 //   * 键盘：KeyPress/KeyRelease → mapKey/mapModifiers → session.sendKey
 //     （Qt::Key 是布局相关逻辑键，GhosttyKey 是物理键——映射表覆盖 US 布局
 //     主键位，非常规键位 fallback UNIDENTIFIED + 平台文本兜底）；macOS
@@ -41,11 +42,11 @@ class TerminalSession;
 //     编码）+ session 选区手势（拖拽/双击词/三击行）；滚轮优先 wheel 编码
 //     （跟踪模式），无跟踪落本地滚回。
 //   * 光标闪烁：vt 报 blinking 时 QTimer 500ms 半周期翻转，相位经
-//     frameOptions 进渲染器；击键重置相位（用户在看即常亮）。
-//   * software 后备：QQuickRhiItem 在 QT_QUICK_BACKEND=software 下不工作
-//     （§6.3）——检测到即置 softwareFallback 标记并告警；占位 UI 在
-//     TerminalSheet 叠显（session 照常跑，lifecycle 不依赖渲染）。
-class TerminalItem : public QQuickRhiItem
+//     frameOptions 进建帧；击键重置相位（用户在看即常亮）。
+//   * software 后备：自定义 QSGMaterial 在 QT_QUICK_BACKEND=software 下
+//     不可渲染（§6.3）——检测到即置 softwareFallback 标记并告警；占位 UI
+//     在 TerminalSheet 叠显（session 照常跑，lifecycle 不依赖渲染）。
+class TerminalItem : public QQuickItem
 {
     Q_OBJECT
     QML_ELEMENT
@@ -86,6 +87,8 @@ public:
     // IME 查询（QQuickItem 声明为 protected virtual，此处提为 public——
     // QQuickTextInput 同款先例；headless 测试直调断言 ImCursorRectangle）
     QVariant inputMethodQuery(Qt::InputMethodQuery query) const override;
+    // IME 事件入口同上提为 public：headless 像素测试模拟 preedit 事件直调
+    void inputMethodEvent(QInputMethodEvent *event) override;
 
     // ---- 属性 ----
     int cols() const { return m_cols; }
@@ -114,7 +117,8 @@ signals:
     void exited(int code);
 
 protected:
-    QQuickRhiItemRenderer *createRenderer() override;
+    // 渲染帧入口（渲染线程、GUI 阻塞期）：建帧 + 消脏 + 交给 TerminalFrameNode
+    QSGNode *updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *data) override;
     void geometryChange(const QRectF &newGeometry, const QRectF &oldGeometry) override;
     void keyPressEvent(QKeyEvent *event) override;
     void keyReleaseEvent(QKeyEvent *event) override;
@@ -123,8 +127,6 @@ protected:
     void mouseMoveEvent(QMouseEvent *event) override;
     void hoverMoveEvent(QHoverEvent *event) override;
     void wheelEvent(QWheelEvent *event) override;
-    // IME（§6.4）：preedit overlay 事件入口（查询接口已提为 public）
-    void inputMethodEvent(QInputMethodEvent *event) override;
 
 private:
     void applyFontMetrics();  // atlas.configure（含 DPR 折算）

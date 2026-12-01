@@ -11,7 +11,7 @@
 #include <QKeyEvent>
 #include <QMouseEvent>
 #include <QQuickWindow>
-#include <QWheelEvent>
+#include <QWheelEvent>>
 
 namespace {
 #if defined(Q_OS_WIN)
@@ -148,8 +148,10 @@ GhosttyMods TerminalItem::mapModifiers(Qt::KeyboardModifiers modifiers)
 // ---- item ----
 
 TerminalItem::TerminalItem(QQuickItem *parent)
-    : QQuickRhiItem(parent)
+    : QQuickItem(parent)
 {
+    // 渲染入口：updatePaintNode 产出 TerminalFrameNode（§6.1）
+    setFlag(ItemHasContents, true);
     // IME：候选框跟随 + preedit overlay（inputMethodQuery/Event，§6.4）
     setFlag(ItemAcceptsInputMethod, true);
     setFocusPolicy(Qt::FocusPolicy(int(Qt::ClickFocus) | int(Qt::TabFocus)));
@@ -171,7 +173,6 @@ TerminalItem::TerminalItem(QQuickItem *parent)
     });
     connect(m_session, &TerminalSession::frameReady, this, &QQuickItem::update);
 
-    // 光标闪烁计时（vt 报 blinking 才跑，consumeFrame 同步开关）
     m_blinkTimer = new QTimer(this);
     m_blinkTimer->setInterval(kCursorBlinkHalfMs);
     connect(m_blinkTimer, &QTimer::timeout, this, [this] {
@@ -240,9 +241,18 @@ void TerminalItem::setFontSize(qreal pointSize)
     applyFontMetrics();
 }
 
-QQuickRhiItemRenderer *TerminalItem::createRenderer()
+QSGNode *TerminalItem::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *)
 {
-    return new TerminalRenderer();
+    auto *node = static_cast<TerminalFrameNode *>(oldNode);
+    if (!node)
+        node = new TerminalFrameNode;
+    // 建帧（atlas 光栅化）与消脏都要求 GUI 线程私有窗口——updatePaintNode
+    // 在 GUI 阻塞期执行，是唯一合法时机。帧为空（session 未就绪）时只画整幅背景
+    TerminalFrameData frame;
+    if (buildTerminalFrame(m_session->renderState(), &m_atlas, &frame, frameOptions()))
+        consumeFrame(frame); // markFrameConsumed + 光标状态回传（ImCursorRectangle/闪烁）
+    node->setFrame(frame, window(), &m_atlas, QSizeF(width(), height()));
+    return node;
 }
 
 void TerminalItem::start(const QString &shellPath, const QString &cwd)
@@ -309,7 +319,7 @@ void TerminalItem::syncGridSize()
 
 void TerminalItem::geometryChange(const QRectF &newGeometry, const QRectF &oldGeometry)
 {
-    QQuickRhiItem::geometryChange(newGeometry, oldGeometry);
+    QQuickItem::geometryChange(newGeometry, oldGeometry);
     if (newGeometry.size() != oldGeometry.size())
         syncGridSize();
 }
@@ -318,7 +328,7 @@ void TerminalItem::checkSoftwareBackend()
 {
     if (!window())
         return;
-    // QQuickRhiItem 在 software 后备下不工作（§6.3）：标记 + 告警，占位在
+    // 自定义 QSGMaterial 在 software 后备下不可渲染（§6.3）：标记 + 告警，占位在
     // TerminalSheet 叠显（session 照常跑）。权威查询是 rendererInterface——
     // QQuickWindow::graphicsApi() 是静态预判，文档明言「不把 scene graph
     // 后端算进去」：QT_QUICK_BACKEND=software 下它仍报 Metal，靠它检测会把
@@ -586,7 +596,7 @@ QVariant TerminalItem::inputMethodQuery(Qt::InputMethodQuery query) const
         return QRectF(x * cw, m_lastCursor.y * ch, cw, ch);
     }
     default:
-        return QQuickRhiItem::inputMethodQuery(query);
+        return QQuickItem::inputMethodQuery(query);
     }
 }
 

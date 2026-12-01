@@ -1,34 +1,25 @@
 #pragma once
 
-#include <QtQuick/QQuickRhiItem>
+#include <QtQuick/QSGNode>
 
 #include <QColor>
-#include <QMatrix4x4>
 #include <QRect>
 #include <QSize>
 #include <QVector>
 
-#include <memory>
-
 #include "GlyphAtlas.h"
 #include <ghostty/vt/render.h>
 
-class QRhi;
-class QRhiBuffer;
-class QRhiCommandBuffer;
-class QRhiGraphicsPipeline;
-class QRhiRenderTarget;
-class QRhiSampler;
-class QRhiShaderResourceBindings;
-class QRhiTexture;
+class QQuickWindow;
+class QSGGeometryNode;
+class QSGMaterial;
+class QSGTexture;
 
-// ---- 帧数据（GUI 线程产出，渲染线程/直接 QRhi 消费）----
+// ---- 帧数据（GUI 线程产出，渲染线程消费）----
 
-// 每 cell 一个实例，64 字节定长。顶点输入布局见 shaders/terminal.vert：
-//   binding 0（PerVertex）：aPos          Float2, offset 0
-//   binding 1（PerInstance，stepRate 1）：
-//     aInstPos Float2 offset 0 / aInstSize Float2 offset 8
-//     aInstUv  Float4 offset 16 / aInstFg Float4 offset 32 / aInstBg Float4 offset 48
+// 每 cell 一个实例，64 字节定长。这是 CPU 侧的中间表示：TerminalFrameNode
+// 把它展开成逐顶点数据（QSG 公共 API 无 instancing）。语义字段见
+// shaders/terminal.vert 注释。
 struct TerminalCellInstance
 {
     float x = 0;         // quad 左上角 x（设备像素）
@@ -42,16 +33,16 @@ struct TerminalCellInstance
     float fg[4] = {0, 0, 0, 1};  // 前景（字形趟 tint；alpha 0 = 无字形）
     float bg[4] = {0, 0, 0, 1};  // 背景（背景趟实心填充）
 };
-static_assert(sizeof(TerminalCellInstance) == 64, "实例布局与 shaders/terminal.vert 顶点输入偏移必须一致");
+static_assert(sizeof(TerminalCellInstance) == 64, "实例布局与展开逻辑约定必须一致");
 
 // 一帧快照：由 buildTerminalFrame 从 GhosttyRenderState 读出（GUI 线程、
-// synchronize 期），此后与 vt 状态解耦，可安全在渲染线程/直接 QRhi 消费。
+// updatePaintNode 期），此后与 vt 状态解耦，可安全在渲染线程消费。
 struct TerminalFrameData
 {
     int cols = 0;
     int rows = 0;
     QSize cellPx;            // 单格像素尺寸（设备像素）
-    QColor bgColor;          // 终端默认背景（clear color）
+    QColor bgColor;          // 终端默认背景（整幅背景 quad 的填充色）
     QColor fgColor;          // 终端默认前景（缺省字形色）
     struct Cursor {
         bool visible = false;
@@ -101,81 +92,67 @@ bool buildTerminalFrame(GhosttyRenderState state, GlyphAtlas *atlas,
 QVector<QRectF> terminalCursorQuads(const TerminalFrameData::Cursor &cursor,
                                     const QSize &cellPx);
 
-// 渲染器（PR4a 渲染核心 + PR4b 输入与视觉，docs/terminal-architecture.md §6.1）：
-//   * QQuickRhiItemRenderer 子类——框架路径：synchronize（GUI 阻塞期）从
-//     TerminalItem 读快照建帧（携带 preedit overlay 与闪烁相位）+ 收 atlas
-//     增量，render 在渲染线程两趟实例化 draw（背景不透明趟 + 字形 blending 趟）。
-//   * 同时暴露解耦 draw 核心 prepareForTarget + drawFrame（接收显式 QRhi /
-//     QRhiCommandBuffer / QRhiRenderTarget + 帧数据）——headless 测试绕过
-//     QML 窗口直接驱动并读回像素，不依赖 QQuickRhiItem。
-//   * dirty 策略 v1 = FULL：每次 synchronize 全量重建实例缓冲（PARTIAL 的
-//     逐行增量留后续，接口面 render-state 已给 row dirty/next_dirty）。
-//   * QRhi 半私有：链接 Qt6::GuiPrivate、include <rhi/qrhi.h>；本类与其
-//     shader 是唯一直接触点，隔离在 terminal 子目录（§6.3）。
-//   * v1 范围：光标 block/bar/underline/hollow + 闪烁相位、选区反色高亮、
-//     preedit overlay；无下划线/删除线样式、无 kitty 图片。
-class TerminalRenderer final : public QQuickRhiItemRenderer
+// ---- render_test 最小复现辅助（仅测试链接；生产代码勿用）----
+// 暴露顶点布局与背景材质的最小构造面，使 render_test 能在 TerminalFrameNode
+// 之外以同款材质/几何做隔离诊断
+struct TerminalTestVertex
+{
+    float x, y;
+    float u, v;
+    float fg[4];
+    float bg[4];
+};
+Q_QUICK_EXPORT const QSGGeometry::AttributeSet &terminalCellAttributeSet();
+// 背景材质工厂（测试诊断用；调用方拥有返回值）
+Q_QUICK_EXPORT QSGMaterial *terminalCreateBgMaterial();
+
+// 渲染器（渲染核心迁移公共 Scene Graph API，docs/terminal-architecture.md
+// §6.1/§6.3——GuiPrivate 归零）：
+//   * TerminalFrameNode（QSGNode 根）挂两个 QSGGeometryNode：背景趟（不透明
+//     材质）+ 字形趟（Blending 材质），提交顺序保证背景在下、字形在上。
+//   * QSG 公共 API 无 instancing：CPU 把每个 cell 实例展开为 4 个
+//     TriangleStrip 顶点（pos2/uv2/fg4/bg4，48B）。dirty 策略 v1 = FULL 同前：
+//     每帧全量重建顶点数据（网格 ≤ 数万顶点，两趟两个批，代价可控）。
+//   * atlas 纹理：代数变化即整幅重建（createTextureFromImage 快照；公共 API
+//     没有子图更新面）。全量上传代价有界（atlas ≤ 数 MB，仅在键入造成
+//     rasterize 的帧发生），见 §6.3 的权衡记录。
+//   * 坐标系：帧数据是设备像素（y 向下），÷ dpr 折成 item 逻辑坐标再进
+//     QSGGeometry（QSG 顶点是 item 本地坐标）；整幅背景 quad 取代 QRhi
+//     路径的 clear color（视觉等价：原 clear 覆盖的目标区即 item 全区）。
+//   * blending：字形趟按场景图约定输出 premultiplied alpha（着色器内 rgb×a），
+//     视觉与 QRhi 路径的 SrcAlpha 混合一致。
+//   * v1 范围同前：光标 block/bar/underline/hollow + 闪烁相位、选区反色
+//     高亮、preedit overlay；无下划线/删除线样式、无 kitty 图片。
+class TerminalFrameNode final : public QSGNode
 {
 public:
-    // 构造/析构都落 cpp：成员里有 QRhi 前置声明类型的 unique_ptr，内联的
-    // 特殊成员函数会在头文件实例化删除器（要求完整类型）
-    TerminalRenderer();
-    ~TerminalRenderer() override;
+    ~TerminalFrameNode() override;
 
-    // ---- 解耦 draw 核心（headless 测试与 QQuickRhiItem 框架共用）----
-
-    // 帧消费方拿到的 atlas（框架路径由 synchronize 设置；headless 直接 set）
-    void setAtlas(GlyphAtlas *atlas) { m_atlas = atlas; }
-
-    // RHI / render target 变更时重建整族 GPU 资源（幂等）
-    void prepareForTarget(QRhi *rhi, QRhiRenderTarget *rt);
-
-    // 完整一帧：atlas/实例/均匀缓冲上传 → beginPass（clear = 帧背景色）→
-    // 背景趟 → 字形趟 → endPass。headless 直接调；框架路径 render() 转发。
-    void drawFrame(QRhi *rhi, QRhiCommandBuffer *cb, QRhiRenderTarget *rt,
-                   const TerminalFrameData &frame);
-
-    // 收 atlas 增量（脏区子图拷贝，拷贝发生在调用线程）。必须在 GUI 线程
-    // 被阻塞的窗口（synchronize 或 headless 主线程）调用——QImage/QFont
-    // 契约。render() 侧只消费已收集的拷贝，不碰 atlas 本体。
-    void collectAtlasUpdates();
-
-    // 框架路径：由 synchronize 填帧（headless 路径测试自建帧后直接 drawFrame）
-    void setFrame(TerminalFrameData frame);
-
-protected:
-    void initialize(QRhiCommandBuffer *cb) override;
-    void synchronize(QQuickRhiItem *item) override;
-    void render(QRhiCommandBuffer *cb) override;
+    // 完整一帧（渲染线程、GUI 阻塞期执行——atlas 光栅化/GUI 对象只读访问
+    // 都在合法窗口内）。frame 可为空帧（session 未就绪）：只画整幅背景。
+    // itemPx：item 逻辑尺寸（整幅背景 quad + dpr 折算输入）。
+    void setFrame(const TerminalFrameData &frame, QQuickWindow *window,
+                  GlyphAtlas *atlas, const QSizeF &itemPx);
 
 private:
-    void releaseGpuResources();
-    void ensureGpuResources();
-    bool syncAtlasTexture();     // atlas 扩容 → 纹理重建 + srb 重建
-    void rebuildShaderResourceBindings();
-    void appendAtlasUploads(class QRhiResourceUpdateBatch *batch);
-    bool ensureInstanceCapacity(qsizetype instanceCount);
-    static QMatrix4x4 frameMvp(const QSize &pixelSize, QRhi *rhi);
+    void ensureNodes();
+    void syncAtlasTexture(QQuickWindow *window, GlyphAtlas *atlas);
+    static void buildCellGeometry(QSGGeometryNode *node,
+                                  const QVector<TerminalCellInstance> &instances,
+                                  float invDpr);
 
-    GlyphAtlas *m_atlas = nullptr;
-    TerminalFrameData m_frame;
-    bool m_hasFrame = false;
-
-    // GPU 资源全部跟随 (m_rhi, m_rt) 对；任一变化即整体重建（v1 简单可靠）
-    QRhi *m_rhi = nullptr;
-    QRhiRenderTarget *m_rt = nullptr;
-    std::unique_ptr<QRhiBuffer> m_quadVbuf;
-    bool m_quadUploaded = false;
-    std::unique_ptr<QRhiBuffer> m_ubuf;
-    std::unique_ptr<QRhiBuffer> m_instanceVbuf;
-    qsizetype m_instanceCapacity = 0;
-    std::unique_ptr<QRhiSampler> m_sampler;
-    std::unique_ptr<QRhiTexture> m_atlasTexture;
-    bool m_atlasTextureNeedsFullUpload = false;
-    std::unique_ptr<QRhiShaderResourceBindings> m_bgSrb;
-    std::unique_ptr<QRhiShaderResourceBindings> m_glyphSrb;
-    std::unique_ptr<QRhiGraphicsPipeline> m_bgPipeline;
-    std::unique_ptr<QRhiGraphicsPipeline> m_glyphPipeline;
-    QList<GlyphAtlas::Region> m_pendingAtlasUploads;
-    quint64 m_atlasVersion = 0;
+    // 三子节点：整幅背景（取代 clear color）→ 背景趟 → 字形趟。
+    // 背景必须独立成节点：与 cells 同批时，「首 quad 覆盖全 item」会触发
+    // 合批渲染器的边界优化分支，吞掉后续所有 quad（本机 GL 实证）
+    QSGGeometryNode *m_backdropNode = nullptr;
+    QSGGeometryNode *m_bgNode = nullptr;
+    QSGGeometryNode *m_glyphNode = nullptr;
+    // 材质不被节点持有（OwnsMaterial 默认关）：由本类析构释放
+    QSGMaterial *m_backdropMaterial = nullptr;
+    QSGMaterial *m_bgMaterial = nullptr;
+    QSGMaterial *m_glyphMaterial = nullptr;
+    // atlas 纹理归本节点：代数变化即整幅重建，旧纹理 deleteLater（场景图
+    // 线程删除语义）
+    QSGTexture *m_atlasTexture = nullptr;
+    quint64 m_atlasVersion = 0; // 上次见到的 atlas 代数
 };

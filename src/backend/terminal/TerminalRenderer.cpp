@@ -1,27 +1,135 @@
 #include "TerminalRenderer.h"
 
-#include "TerminalItem.h"
-#include "TerminalSession.h"
-
-#include <QFile>
-#include <rhi/qrhi.h>
+#include <QtQuick/QSGGeometry>
+#include <QtQuick/QSGGeometryNode>
+#include <QtQuick/QSGMaterial>
+#include <QtQuick/QSGMaterialShader>
+#include <QtQuick/QSGTexture>
+#include <QtQuick/QQuickWindow>
 
 #include <algorithm>
 
 namespace {
-// 单位 quad（TriangleStrip 四角，PerVertex binding 0）
-constexpr float kQuadVerts[8] = {0, 0, 1, 0, 0, 1, 1, 1};
-// 实例缓冲起步容量（cells 数）：24×100 级别终端一帧内不重分配
-constexpr qsizetype kInitialInstanceCapacity = 4096;
-
-QShader loadShader(const char *name)
+// 顶点布局：pos2 uv2 fg4 bg4（12 floats，48B）——与 shaders/terminal.vert
+// 的 location 0..3 输入一一对应
+struct CellVertex
 {
-    QFile f(QStringLiteral(":/terminal-render/") + QLatin1String(name) + QLatin1String(".qsb"));
-    if (!f.open(QIODevice::ReadOnly)) {
-        qWarning("TerminalRenderer: shader 资源缺失 %s", qPrintable(f.fileName()));
-        return QShader();
+    float x, y;
+    float u, v;
+    float fg[4];
+    float bg[4];
+};
+static_assert(sizeof(CellVertex) == 48, "顶点布局与 shaders/terminal.vert 输入偏移必须一致");
+
+// QSGGeometry 自定义属性集：location 0 必须是顶点坐标（isVertexCoordinate，
+// 批处理用它做剔除/包围），其余自定义属性按 location 与着色器输入对齐
+const QSGGeometry::AttributeSet &cellAttributeSet()
+{
+    static const QSGGeometry::Attribute kAttrs[] = {
+        QSGGeometry::Attribute::create(0, 2, QSGGeometry::FloatType, true),
+        QSGGeometry::Attribute::create(1, 2, QSGGeometry::FloatType, false),
+        QSGGeometry::Attribute::create(2, 4, QSGGeometry::FloatType, false),
+        QSGGeometry::Attribute::create(3, 4, QSGGeometry::FloatType, false),
+    };
+    static const QSGGeometry::AttributeSet kSet = {4, int(sizeof(CellVertex)), kAttrs};
+    return kSet;
+}
+
+// 材质类型单例（批处理器按 type 聚合同材质节点；静态存储期）
+QSGMaterialType terminalBgType;
+QSGMaterialType terminalGlyphType;
+
+// updateUniformData 共用体：场景图反射出 uniform 块（qt_Matrix，64B），
+// 矩阵脏时按偏移 0 写入 combinedMatrix
+bool updateCombinedMatrix(QSGMaterialShader::RenderState &state)
+{
+    if (!state.isMatrixDirty())
+        return false;
+    QByteArray *buf = state.uniformData();
+    std::memcpy(buf->data(), state.combinedMatrix().constData(), 64);
+    return true;
+}
+
+// 材质先于着色器定义：着色器的 updateSampledImage 需要访问材质成员
+class TerminalBgMaterial final : public QSGMaterial
+{
+public:
+    TerminalBgMaterial() { setFlag(Blending, false); }
+
+    QSGMaterialType *type() const override { return &terminalBgType; }
+    QSGMaterialShader *createShader(QSGRendererInterface::RenderMode mode) const override;
+    // 无状态：compare 恒等（批处理器可任意聚合）
+    int compare(const QSGMaterial *) const override { return 0; }
+};
+
+class TerminalGlyphMaterial final : public QSGMaterial
+{
+public:
+    TerminalGlyphMaterial() { setFlag(Blending, true); }
+
+    QSGMaterialType *type() const override { return &terminalGlyphType; }
+    QSGMaterialShader *createShader(QSGRendererInterface::RenderMode mode) const override;
+    // 状态 = atlas 纹理指针：compare 用于批排序/失效
+    int compare(const QSGMaterial *other) const override
+    {
+        return static_cast<const TerminalGlyphMaterial *>(other)->texture == texture ? 0 : 1;
     }
-    return QShader::fromSerialized(f.readAll());
+
+    QSGTexture *texture = nullptr;
+};
+
+class TerminalBgShader final : public QSGMaterialShader
+{
+public:
+    TerminalBgShader()
+    {
+        setShaderFileName(VertexStage, QStringLiteral(":/terminal-render/terminal.vert.qsb"));
+        setShaderFileName(FragmentStage, QStringLiteral(":/terminal-render/terminal_bg.frag.qsb"));
+    }
+
+    bool updateUniformData(RenderState &state, QSGMaterial *, QSGMaterial *) override
+    {
+        return updateCombinedMatrix(state);
+    }
+};
+
+class TerminalGlyphShader final : public QSGMaterialShader
+{
+public:
+    TerminalGlyphShader()
+    {
+        setShaderFileName(VertexStage, QStringLiteral(":/terminal-render/terminal.vert.qsb"));
+        setShaderFileName(FragmentStage,
+                          QStringLiteral(":/terminal-render/terminal_glyph.frag.qsb"));
+    }
+
+    bool updateUniformData(RenderState &state, QSGMaterial *, QSGMaterial *) override
+    {
+        return updateCombinedMatrix(state);
+    }
+
+    // 纹理数据入队上传由材质侧触发（文档契约：commitTextureOperations；
+    // 漏调则纹理永不上传，采样恒黑——本机实证）
+    void updateSampledImage(RenderState &state, int binding, QSGTexture **texture,
+                            QSGMaterial *newMaterial, QSGMaterial *) override
+    {
+        if (binding == 1) {
+            *texture = static_cast<TerminalGlyphMaterial *>(newMaterial)->texture;
+            if (*texture)
+                (*texture)->commitTextureOperations(state.rhi(), state.resourceUpdateBatch());
+        }
+    }
+};
+
+// createShader 的 out-of-line 定义（材质先于着色器，着色器类此处才可见）
+inline QSGMaterialShader *TerminalBgMaterial::createShader(QSGRendererInterface::RenderMode) const
+{
+    return new TerminalBgShader;
+}
+
+inline QSGMaterialShader *TerminalGlyphMaterial::createShader(QSGRendererInterface::RenderMode) const
+{
+    return new TerminalGlyphShader;
 }
 
 QColor toQColor(const GhosttyColorRgb &rgb)
@@ -29,6 +137,16 @@ QColor toQColor(const GhosttyColorRgb &rgb)
     return QColor(rgb.r, rgb.g, rgb.b);
 }
 } // namespace
+
+const QSGGeometry::AttributeSet &terminalCellAttributeSet()
+{
+    return cellAttributeSet();
+}
+
+QSGMaterial *terminalCreateBgMaterial()
+{
+    return new TerminalBgMaterial;
+}
 
 // ---- 帧构建（GUI 线程；render-state 快照读出 + atlas 光栅化）----
 
@@ -285,8 +403,8 @@ bool buildTerminalFrame(GhosttyRenderState state, GlyphAtlas *atlas,
                 const QColor instanceBg = cursorBlockCovered ? out->cursorColor : bgColor;
                 const QColor instanceFg = cursorBlockCovered ? bgColor : fgColor;
 
-                // 空白格 + 默认背景 + 无光标 + 无选区：整格跳过（clear color
-                // 已是背景）；选区内的空格也要画（fg 色块背景）
+                // 空白格 + 默认背景 + 无光标 + 无选区：整格跳过（整幅背景
+                // quad 已是背景色）；选区内的空格也要画（fg 色块背景）
                 const bool cellIsEmpty = text.isEmpty() && !cursorBlockCovered
                     && !hasBg && !inverse && !colSelected
                     && instanceBg == out->bgColor;
@@ -413,309 +531,145 @@ bool buildTerminalFrame(GhosttyRenderState state, GlyphAtlas *atlas,
     return true;
 }
 
-// ---- 渲染器 ----
+// ---- 场景图节点 ----
 
-TerminalRenderer::TerminalRenderer() = default;
-
-TerminalRenderer::~TerminalRenderer()
+TerminalFrameNode::~TerminalFrameNode()
 {
-    releaseGpuResources();
+    // 子节点由 QSGNode 基类析构统一回收；材质不受节点持有，手动释放；
+    // 纹理按场景图约定走 deleteLater（跨线程安全的延迟删除）
+    delete m_backdropMaterial;
+    delete m_bgMaterial;
+    delete m_glyphMaterial;
+    if (m_atlasTexture)
+        m_atlasTexture->deleteLater();
 }
 
-void TerminalRenderer::setFrame(TerminalFrameData frame)
+void TerminalFrameNode::ensureNodes()
 {
-    m_frame = std::move(frame);
-    m_hasFrame = true;
-}
-
-void TerminalRenderer::collectAtlasUpdates()
-{
-    if (!m_atlas || m_atlas->version() == m_atlasVersion)
+    if (m_bgNode)
         return;
-    m_pendingAtlasUploads.append(m_atlas->takeDirtyRegions());
-    m_atlasVersion = m_atlas->version();
+    // 每节点一份材质实例：一个 QSGMaterial 同时挂多个节点是未定义行为
+    // （渲染器按材质实例维护激活状态）；同类型多实例可正常合批
+    m_backdropMaterial = new TerminalBgMaterial;
+    m_bgMaterial = new TerminalBgMaterial;
+    m_glyphMaterial = new TerminalGlyphMaterial;
+
+    // geometry 由节点持有（OwnsGeometry 显式开）；材质由本类持有
+    m_backdropNode = new QSGGeometryNode;
+    m_backdropNode->setMaterial(m_backdropMaterial);
+    m_backdropNode->setFlag(QSGNode::OwnsGeometry, true);
+    appendChildNode(m_backdropNode);
+
+    m_bgNode = new QSGGeometryNode;
+    m_bgNode->setMaterial(m_bgMaterial);
+    m_bgNode->setFlag(QSGNode::OwnsGeometry, true);
+    appendChildNode(m_bgNode);
+
+    m_glyphNode = new QSGGeometryNode;
+    m_glyphNode->setMaterial(m_glyphMaterial);
+    m_glyphNode->setFlag(QSGNode::OwnsGeometry, true);
+    appendChildNode(m_glyphNode); // 后挂者后画：字形叠在背景上
 }
 
-void TerminalRenderer::releaseGpuResources()
+void TerminalFrameNode::syncAtlasTexture(QQuickWindow *window, GlyphAtlas *atlas)
 {
-    m_bgPipeline.reset();
-    m_glyphPipeline.reset();
-    m_bgSrb.reset();
-    m_glyphSrb.reset();
-    m_atlasTexture.reset();
-    m_sampler.reset();
-    m_instanceVbuf.reset();
-    m_instanceCapacity = 0;
-    m_ubuf.reset();
-    m_quadVbuf.reset();
-    m_quadUploaded = false;
-}
-
-bool TerminalRenderer::syncAtlasTexture()
-{
-    if (!m_rhi)
-        return false;
-    QSize want = m_atlas ? m_atlas->image().size() : QSize(1, 1);
-    if (want.isEmpty())
-        want = QSize(1, 1);
-    if (m_atlasTexture && m_atlasTexture->pixelSize() == want)
-        return false;
-    // UsedAsTransferSource：QImage 上传路径要求
-    m_atlasTexture.reset(m_rhi->newTexture(QRhiTexture::RGBA8, want, 1,
-                                           QRhiTexture::UsedAsTransferSource));
-    m_atlasTexture->create();
-    m_atlasTextureNeedsFullUpload = true;
-    // srb/pipeline 都以纹理对象为输入：纹理换新，全部跟着重建（atlas 扩容
-    // 才会发生，频次极低）
-    m_bgSrb.reset();
-    m_glyphSrb.reset();
-    m_bgPipeline.reset();
-    m_glyphPipeline.reset();
-    return true;
-}
-
-void TerminalRenderer::rebuildShaderResourceBindings()
-{
-    m_bgSrb.reset(m_rhi->newShaderResourceBindings());
-    m_bgSrb->setBindings({
-        QRhiShaderResourceBinding::uniformBuffer(0, QRhiShaderResourceBinding::VertexStage,
-                                                m_ubuf.get()),
-    });
-    m_bgSrb->create();
-
-    const QRhiShaderResourceBinding::TextureAndSampler texSampler{
-        m_atlasTexture.get(), m_sampler.get()};
-    m_glyphSrb.reset(m_rhi->newShaderResourceBindings());
-    m_glyphSrb->setBindings({
-        QRhiShaderResourceBinding::uniformBuffer(0, QRhiShaderResourceBinding::VertexStage,
-                                                m_ubuf.get()),
-        QRhiShaderResourceBinding::sampledTextures(1, QRhiShaderResourceBinding::FragmentStage,
-                                                   1, &texSampler),
-    });
-    m_glyphSrb->create();
-}
-
-void TerminalRenderer::ensureGpuResources()
-{
-    if (!m_rhi || !m_rt)
+    if (!window || !atlas || atlas->image().isNull()
+        || atlas->version() == m_atlasVersion)
         return;
-    if (!m_quadVbuf) {
-        m_quadVbuf.reset(m_rhi->newBuffer(QRhiBuffer::Immutable, QRhiBuffer::VertexBuffer,
-                                          sizeof(kQuadVerts)));
-        m_quadVbuf->create();
-        m_quadUploaded = false;
-    }
-    if (!m_ubuf) {
-        m_ubuf.reset(m_rhi->newBuffer(QRhiBuffer::Dynamic, QRhiBuffer::UniformBuffer, 64));
-        m_ubuf->create();
-    }
-    if (!m_sampler) {
-        m_sampler.reset(m_rhi->newSampler(QRhiSampler::Linear, QRhiSampler::Linear,
-                                          QRhiSampler::None, QRhiSampler::ClampToEdge,
-                                          QRhiSampler::ClampToEdge, QRhiSampler::ClampToEdge));
-        m_sampler->create();
-    }
-    syncAtlasTexture();
-    if (!m_bgSrb || !m_glyphSrb)
-        rebuildShaderResourceBindings();
-    if (!m_bgPipeline || !m_glyphPipeline) {
-        QRhiVertexInputLayout inputLayout;
-        inputLayout.setBindings({
-            // 单位 quad：2 个 float/顶点（PerVertex）
-            QRhiVertexInputBinding(2 * sizeof(float), QRhiVertexInputBinding::PerVertex),
-            // 每 cell 一实例，64B 定长步进（PerInstance，stepRate 1）
-            QRhiVertexInputBinding(sizeof(TerminalCellInstance),
-                                   QRhiVertexInputBinding::PerInstance, 1),
-        });
-        inputLayout.setAttributes({
-            {0, 0, QRhiVertexInputAttribute::Float2, 0},
-            {1, 1, QRhiVertexInputAttribute::Float2, 0},
-            {1, 2, QRhiVertexInputAttribute::Float2, 8},
-            {1, 3, QRhiVertexInputAttribute::Float4, 16},
-            {1, 4, QRhiVertexInputAttribute::Float4, 32},
-            {1, 5, QRhiVertexInputAttribute::Float4, 48},
-        });
-
-        const QRhiShaderStage vert(QRhiShaderStage::Vertex, loadShader("terminal.vert"));
-        const QRhiShaderStage bgFrag(QRhiShaderStage::Fragment, loadShader("terminal_bg.frag"));
-        const QRhiShaderStage glyphFrag(QRhiShaderStage::Fragment,
-                                        loadShader("terminal_glyph.frag"));
-
-        QRhiGraphicsPipeline::TargetBlend opaque;
-        QRhiGraphicsPipeline::TargetBlend alphaBlend;
-        alphaBlend.enable = true;
-        alphaBlend.srcColor = QRhiGraphicsPipeline::SrcAlpha;
-        alphaBlend.dstColor = QRhiGraphicsPipeline::OneMinusSrcAlpha;
-        alphaBlend.srcAlpha = QRhiGraphicsPipeline::SrcAlpha;
-        alphaBlend.dstAlpha = QRhiGraphicsPipeline::OneMinusSrcAlpha;
-
-        m_bgPipeline.reset(m_rhi->newGraphicsPipeline());
-        m_bgPipeline->setShaderStages({vert, bgFrag});
-        m_bgPipeline->setVertexInputLayout(inputLayout);
-        m_bgPipeline->setShaderResourceBindings(m_bgSrb.get());
-        m_bgPipeline->setTopology(QRhiGraphicsPipeline::TriangleStrip);
-        m_bgPipeline->setTargetBlends({opaque});
-        m_bgPipeline->setSampleCount(m_rt->sampleCount());
-        m_bgPipeline->setRenderPassDescriptor(m_rt->renderPassDescriptor());
-        if (!m_bgPipeline->create())
-            qWarning("TerminalRenderer: 背景管线创建失败");
-
-        m_glyphPipeline.reset(m_rhi->newGraphicsPipeline());
-        m_glyphPipeline->setShaderStages({vert, glyphFrag});
-        m_glyphPipeline->setVertexInputLayout(inputLayout);
-        m_glyphPipeline->setShaderResourceBindings(m_glyphSrb.get());
-        m_glyphPipeline->setTopology(QRhiGraphicsPipeline::TriangleStrip);
-        m_glyphPipeline->setTargetBlends({alphaBlend});
-        m_glyphPipeline->setSampleCount(m_rt->sampleCount());
-        m_glyphPipeline->setRenderPassDescriptor(m_rt->renderPassDescriptor());
-        if (!m_glyphPipeline->create())
-            qWarning("TerminalRenderer: 字形管线创建失败");
-    }
-}
-
-bool TerminalRenderer::ensureInstanceCapacity(qsizetype instanceCount)
-{
-    const qsizetype needBytes = instanceCount * qsizetype(sizeof(TerminalCellInstance));
-    if (m_instanceVbuf && needBytes <= m_instanceCapacity)
-        return false;
-    const qsizetype cap = qMax(needBytes, kInitialInstanceCapacity);
-    m_instanceVbuf.reset(m_rhi->newBuffer(QRhiBuffer::Dynamic, QRhiBuffer::VertexBuffer, cap));
-    m_instanceVbuf->create();
-    m_instanceCapacity = cap;
-    return true;
-}
-
-void TerminalRenderer::appendAtlasUploads(QRhiResourceUpdateBatch *batch)
-{
-    if (!m_atlasTexture || !m_atlas)
+    m_atlasVersion = atlas->version();
+    // 快照语义：QImage 是 COW 共享，此后 GUI 线程继续光栅化 atlas 会让
+    // atlas 侧 detach，这里留下的共享位就是当前帧的稳定快照；公共 API 没有
+    // 子图更新面（QSGPlainTexture::setImage 私有），代数变化即整幅重建——
+    // 全量上传代价有界（atlas ≤ 数 MB，仅键入产生新字形的帧发生），§6.3
+    // 权衡记录
+    QSGTexture *fresh = window->createTextureFromImage(atlas->image());
+    if (!fresh)
         return;
-    if (m_atlasTextureNeedsFullUpload) {
-        batch->uploadTexture(m_atlasTexture.get(), m_atlas->image());
-        m_atlasTextureNeedsFullUpload = false;
-        m_pendingAtlasUploads.clear();
-        return;
-    }
-    if (m_pendingAtlasUploads.isEmpty())
-        return;
-    QList<QRhiTextureUploadEntry> entries;
-    entries.reserve(m_pendingAtlasUploads.size());
-    for (const GlyphAtlas::Region &region : std::as_const(m_pendingAtlasUploads)) {
-        QRhiTextureSubresourceUploadDescription sub(region.image);
-        sub.setDestinationTopLeft(region.rect.topLeft());
-        entries.append(QRhiTextureUploadEntry(0, 0, sub));
-    }
-    QRhiTextureUploadDescription desc;
-    desc.setEntries(entries.cbegin(), entries.cend());
-    batch->uploadTexture(m_atlasTexture.get(), desc);
-    m_pendingAtlasUploads.clear();
+    if (m_atlasTexture)
+        m_atlasTexture->deleteLater();
+    m_atlasTexture = fresh;
+    static_cast<TerminalGlyphMaterial *>(m_glyphMaterial)->texture = m_atlasTexture;
+    m_glyphNode->markDirty(QSGNode::DirtyMaterial); // 材质状态变化 → 重新批排序
 }
 
-QMatrix4x4 TerminalRenderer::frameMvp(const QSize &pixelSize, QRhi *rhi)
+void TerminalFrameNode::buildCellGeometry(QSGGeometryNode *node,
+                                          const QVector<TerminalCellInstance> &instances,
+                                          float invDpr)
 {
-    // 像素坐标（y 向下）→ NDC：QMatrix4x4::ortho(QRectF) 的 top/bottom 取
-    // QRectF 语义（top=0 → NDC +1），本身就是「y 向下」约定，不再手动翻 y；
-    // 后端差异（Vulkan/D3D 的 y-down NDC）由 clipSpaceCorrMatrix 统一修正
-    QMatrix4x4 ortho;
-    ortho.ortho(QRectF(0, 0, pixelSize.width(), pixelSize.height()));
-    return rhi->clipSpaceCorrMatrix() * ortho;
+    const qsizetype instanceCount = instances.size();
+    const int vertexCount = int(instanceCount) * 6;
+    QSGGeometry *geometry = node->geometry();
+    if (!geometry || geometry->vertexCount() != vertexCount) {
+        // 网格规模变化才重建（同一会话内实例数稳定，稳态零分配；QSGGeometry
+        // 交给节点释放）。DrawTriangles：批渲染器对 TriangleStrip 的合批
+        // 处理在本机实证不可靠（只出首 quad），三角列表无歧义
+        geometry = new QSGGeometry(cellAttributeSet(), vertexCount);
+        geometry->setDrawingMode(QSGGeometry::DrawTriangles);
+        node->setGeometry(geometry);
+    }
+    // 顶点数据脏标记必须无条件打：节点级 DirtyGeometry 只触发批重建，
+    // GPU 缓冲重传由 markVertexDataDirty 驱动——漏标则 GPU 一直用旧缓冲
+    //（实证：首帧 6 顶点被后续 54 顶点几何复用，越界钳制成全屏重复）
+    geometry->markVertexDataDirty();
+
+    // 实例 → 6 顶点展开（两三角形）。设备像素 ÷ dpr 落 item 逻辑坐标
+    //（QSG 顶点 = item 本地坐标，矩阵由场景图供给）
+    CellVertex *vertices = static_cast<CellVertex *>(geometry->vertexData());
+    for (qsizetype i = 0; i < instanceCount; ++i) {
+        const TerminalCellInstance &inst = instances[i];
+        const float x = inst.x * invDpr;
+        const float y = inst.y * invDpr;
+        const float x1 = x + inst.w * invDpr;
+        const float y1 = y + inst.h * invDpr;
+        const float u0 = inst.u0;
+        const float v0 = inst.v0;
+        const float u1 = inst.u1;
+        const float v1 = inst.v1;
+        const float fgr[4] = {inst.fg[0], inst.fg[1], inst.fg[2], inst.fg[3]};
+        const float bgr[4] = {inst.bg[0], inst.bg[1], inst.bg[2], inst.bg[3]};
+        CellVertex *v = vertices + 6 * i;
+        v[0] = {x, y, u0, v0, {fgr[0], fgr[1], fgr[2], fgr[3]},
+                {bgr[0], bgr[1], bgr[2], bgr[3]}};
+        v[1] = {x1, y, u1, v0, {fgr[0], fgr[1], fgr[2], fgr[3]},
+                {bgr[0], bgr[1], bgr[2], bgr[3]}};
+        v[2] = {x, y1, u0, v1, {fgr[0], fgr[1], fgr[2], fgr[3]},
+                {bgr[0], bgr[1], bgr[2], bgr[3]}};
+        v[3] = {x, y1, u0, v1, {fgr[0], fgr[1], fgr[2], fgr[3]},
+                {bgr[0], bgr[1], bgr[2], bgr[3]}};
+        v[4] = {x1, y, u1, v0, {fgr[0], fgr[1], fgr[2], fgr[3]},
+                {bgr[0], bgr[1], bgr[2], bgr[3]}};
+        v[5] = {x1, y1, u1, v1, {fgr[0], fgr[1], fgr[2], fgr[3]},
+                {bgr[0], bgr[1], bgr[2], bgr[3]}};
+    }
+    node->markDirty(QSGNode::DirtyGeometry);
 }
 
-void TerminalRenderer::prepareForTarget(QRhi *rhi, QRhiRenderTarget *rt)
+void TerminalFrameNode::setFrame(const TerminalFrameData &frame, QQuickWindow *window,
+                                 GlyphAtlas *atlas, const QSizeF &itemPx)
 {
-    if (m_rhi == rhi && m_rt == rt)
-        return;
-    releaseGpuResources();
-    m_rhi = rhi;
-    m_rt = rt;
-    ensureGpuResources();
-}
+    ensureNodes();
+    syncAtlasTexture(window, atlas);
 
-void TerminalRenderer::drawFrame(QRhi *rhi, QRhiCommandBuffer *cb, QRhiRenderTarget *rt,
-                                 const TerminalFrameData &frame)
-{
-    if (!rhi || !cb || !rt)
-        return;
-    prepareForTarget(rhi, rt);
-    ensureGpuResources(); // atlas 扩容后纹理/管线补建（幂等）
-    if (!m_bgPipeline || !m_glyphPipeline)
-        return; // shader 资源缺失（qsb 未打包），防御
+    qreal dpr = window ? window->effectiveDevicePixelRatio() : 1.0;
+    if (dpr <= 0.0)
+        dpr = 1.0;
+    const float invDpr = float(1.0 / dpr);
 
-    QRhiResourceUpdateBatch *u = rhi->nextResourceUpdateBatch();
-    if (!m_quadUploaded) {
-        u->uploadStaticBuffer(m_quadVbuf.get(), kQuadVerts);
-        m_quadUploaded = true;
-    }
-    appendAtlasUploads(u);
-    const QSize pixelSize = rt->pixelSize();
-    const QMatrix4x4 mvp = frameMvp(pixelSize, rhi);
-    u->updateDynamicBuffer(m_ubuf.get(), 0, 64, mvp.constData());
-
-    const qsizetype instanceCount = frame.instances.size();
-    if (instanceCount > 0) {
-        // 实例缓冲按需扩容（重建不触碰 srb——顶点输入不在 srb 里）
-        ensureInstanceCapacity(instanceCount);
-        u->updateDynamicBuffer(m_instanceVbuf.get(), 0,
-                               quint32(instanceCount * qsizetype(sizeof(TerminalCellInstance))),
-                               frame.instances.constData());
-    }
-
-    // 两趟 draw：背景（不透明）→ 字形（blending）。v1 背景趟把所有实例都
-    // 画一遍（含默认背景格），clear color 已是背景，正确性无碍，增量优化
-    // 与 PARTIAL dirty 一起留 PR4b
-    cb->beginPass(rt, frame.bgColor, QRhiDepthStencilClearValue(1.0f, 0), u);
-    cb->setViewport(QRhiViewport(0, 0, float(pixelSize.width()), float(pixelSize.height())));
-    if (instanceCount > 0) {
-        const QRhiCommandBuffer::VertexInput bindings[2] = {
-            {m_quadVbuf.get(), 0}, {m_instanceVbuf.get(), 0}};
-        cb->setGraphicsPipeline(m_bgPipeline.get());
-        cb->setShaderResources(m_bgSrb.get());
-        cb->setVertexInput(0, 2, bindings);
-        cb->draw(4, quint32(instanceCount));
-
-        cb->setGraphicsPipeline(m_glyphPipeline.get());
-        cb->setShaderResources(m_glyphSrb.get());
-        cb->setVertexInput(0, 2, bindings);
-        cb->draw(4, quint32(instanceCount));
-    }
-    cb->endPass();
-}
-
-// ---- QQuickRhiItemRenderer 框架接线 ----
-
-void TerminalRenderer::initialize(QRhiCommandBuffer *cb)
-{
-    prepareForTarget(rhi(), renderTarget());
-    ensureGpuResources();
-    // quad 静态上传 / atlas 全量上传都并入首个 drawFrame 的资源批次，
-    // initialize 无需自备批次
-    Q_UNUSED(cb);
-}
-
-void TerminalRenderer::synchronize(QQuickRhiItem *rhiItem)
-{
-    auto *item = static_cast<TerminalItem *>(rhiItem);
-    m_atlas = item->glyphAtlas();
-    // PR4b：建帧携带 item 侧输入状态（IME preedit overlay + 光标闪烁相位）
-    if (!buildTerminalFrame(item->session()->renderState(), m_atlas, &m_frame,
-                            item->frameOptions())) {
-        m_hasFrame = false;
-        return;
-    }
-    m_hasFrame = true;
-    // 完整一帧已从快照建出：消脏只能在这里（markFrameConsumed 是 GUI 线程
-    // 私有 API，synchronize 在 GUI 阻塞期执行，唯一合法时机）。帧回传给
-    // item 同步光标状态（ImCursorRectangle 定位 + 闪烁计时跟随 vt 模式）
-    item->consumeFrame(m_frame);
-    collectAtlasUpdates();
-}
-
-void TerminalRenderer::render(QRhiCommandBuffer *cb)
-{
-    if (!m_hasFrame) {
-        // session 未就绪/无快照：只清屏等下一帧
-        cb->beginPass(renderTarget(), QColor(0, 0, 0), QRhiDepthStencilClearValue(1.0f, 0));
-        cb->endPass();
-        return;
-    }
-    drawFrame(rhi(), cb, renderTarget(), m_frame);
+    // 整幅背景 quad（取代 QRhi 路径的 clear color，覆盖 item 全区含网格
+    // 折算的零头）独立成节点；cells 进背景/字形两趟节点。背景必须独立成
+    // 节点：与 cells 同批时，「首 quad 覆盖全 item」在深度启用路径上会吞掉
+    // 后续 quad（合批渲染器的边界优化分支，本机 GL 实证）
+    const QColor bgColor = frame.bgColor.isValid() ? frame.bgColor : QColor(0, 0, 0);
+    QVector<TerminalCellInstance> backdrop(1);
+    (*backdrop.data()).x = 0;
+    (*backdrop.data()).y = 0;
+    (*backdrop.data()).w = float(itemPx.width() * dpr);
+    (*backdrop.data()).h = float(itemPx.height() * dpr);
+    (*backdrop.data()).bg[0] = float(bgColor.redF());
+    (*backdrop.data()).bg[1] = float(bgColor.greenF());
+    (*backdrop.data()).bg[2] = float(bgColor.blueF());
+    (*backdrop.data()).bg[3] = 1.0f;
+    buildCellGeometry(m_backdropNode, backdrop, invDpr);
+    buildCellGeometry(m_bgNode, frame.instances, invDpr);
+    buildCellGeometry(m_glyphNode, frame.instances, invDpr);
 }
