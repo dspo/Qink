@@ -6,12 +6,16 @@
  */
 import type { ReactNode } from "react";
 
-/** 卡渲染器收到什么：工具、它的 details、它的状态 */
+/** 卡渲染器收到什么：工具、它的参数、它的 details、它的状态与位置 */
 export interface ToolCardProps {
   name: string;
   entryId?: string;
+  /** 工具调用的参数（Pi 的 rawInput 原样；模型可控，卡自己验形状） */
+  rawInput?: unknown;
   details: unknown;
   state: "running" | "done" | "failed";
+  /** 这一行是不是转录的最后一行：ask 结果卡据此默认展开、随后自动折叠 */
+  isLast: boolean;
 }
 
 export type ToolCardRenderer = (props: ToolCardProps) => ReactNode;

@@ -48,11 +48,12 @@ export function Caret() {
 }
 
 /**
- * 一条转录行（issue #20 §4）。`streaming` 标记本轮还在写的尾行。List 的行
+ * 一条转录行（issue #20 §4）。`streaming` 标记本轮还在写的尾行；`isLast`
+ * 标记它是转录的最后一行（ask 结果卡据此默认展开、之后自动折叠）。List 的行
  * 会在条目间回收（窗口化重挂），行的种类是响应式的 `If` 分支，绝不在组件体
  * 里对种类做一次性快照。
  */
-export function EntryRow(props: { entry: () => Entry; streaming: () => boolean }) {
+export function EntryRow(props: { entry: () => Entry; streaming: () => boolean; isLast: () => boolean }) {
   useReactive();
   const entry = () => props.entry();
   return (
@@ -61,7 +62,7 @@ export function EntryRow(props: { entry: () => Entry; streaming: () => boolean }
         <UserBanner entry={entry as () => Entry & { kind: "user" }} />
       </If>
       <If when={entry().kind === "tool"}>
-        <ToolBlock entry={entry as () => Entry & { kind: "tool" }} />
+        <ToolBlock entry={entry as () => Entry & { kind: "tool" }} isLast={props.isLast} />
       </If>
       <If when={entry().kind === "note"}>
         <NoteRow entry={entry as () => Entry & { kind: "note" }} />

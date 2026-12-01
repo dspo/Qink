@@ -227,6 +227,15 @@ export const K = {
     back: "app.ask.back",
     next: "app.ask.next",
     cancel: "app.ask.cancel",
+    /** 本仓库补的键：ask_user_question 的结果卡（转录里的问答回执） */
+    resultCount: "app.ask.result.count",
+    resultSummary: "app.ask.result.summary",
+    resultUnanswered: "app.ask.result.unanswered",
+    resultDiscuss: "app.ask.result.discuss",
+    resultSkipped: "app.ask.result.skipped",
+    resultSuperseded: "app.ask.result.superseded",
+    resultFailed: "app.ask.result.failed",
+    resultNoQuestions: "app.ask.result.noQuestions",
   },
   slash: {
     model: "app.slash.model",

@@ -145,7 +145,7 @@ describe("visualize 卡渲染与动作", () => {
   const base = { kind: "file", path: ".zu/artifacts/report.html" };
 
   test("caption 无则标题是文件名；路径行、打开按钮就位；无 before 没有 Diff 行", () => {
-    const page = render(<VisualizeCard name="visualize" details={base} state="done" />);
+    const page = render(<VisualizeCard name="visualize" details={base} state="done" isLast={false} />);
     expect(page.getByTestId("visualize-card")).not.toBeNull();
     expect(page.getByTestId("visualize-filename")!.textContent).toBe("report.html");
     expect(page.getByTestId("visualize-path")!.textContent).toBe(".zu/artifacts/report.html");
@@ -160,6 +160,7 @@ describe("visualize 卡渲染与动作", () => {
         name="visualize"
         details={{ ...base, path: "out/page.html", before: "out/page.before.html", caption: "改版后的落地页" }}
         state="done"
+        isLast={false}
       />,
     );
     expect(page.getByTestId("visualize-filename")!.textContent).toBe("改版后的落地页");
@@ -170,7 +171,7 @@ describe("visualize 卡渲染与动作", () => {
 
   test("details 里的逃逸路径：卡照画，真按钮点下去什么都不发生（二次校验兜底）", () => {
     const page = render(
-      <VisualizeCard name="visualize" details={{ kind: "file", path: "../secret.html" }} state="done" />,
+      <VisualizeCard name="visualize" details={{ kind: "file", path: "../secret.html" }} state="done" isLast={false} />,
     );
     expect(page.getByTestId("visualize-card")).not.toBeNull();
     act(() => fireEvent.click(page.getByTestId("visualize-open")));
@@ -178,22 +179,22 @@ describe("visualize 卡渲染与动作", () => {
   });
 
   test("html 交付物带「本地文件；脚本会运行」提示；before 是 html 也提示；md 不提示", () => {
-    const html = render(<VisualizeCard name="visualize" details={base} state="done" />);
+    const html = render(<VisualizeCard name="visualize" details={base} state="done" isLast={false} />);
     expect(html.getByTestId("visualize-scripts-note")!.textContent).toBe("本地文件；脚本会运行");
     cleanup();
     const beforeHtml = render(
-      <VisualizeCard name="visualize" details={{ kind: "file", path: "out/x.md", before: "out/y.html" }} state="done" />,
+      <VisualizeCard name="visualize" details={{ kind: "file", path: "out/x.md", before: "out/y.html" }} state="done" isLast={false} />,
     );
     expect(beforeHtml.getByTestId("visualize-scripts-note")).not.toBeNull();
     cleanup();
     const plain = render(
-      <VisualizeCard name="visualize" details={{ kind: "file", path: "notes/report.md" }} state="done" />,
+      <VisualizeCard name="visualize" details={{ kind: "file", path: "notes/report.md" }} state="done" isLast={false} />,
     );
     expect(plain.queryByTestId("visualize-scripts-note")).toBeNull();
   });
 
   test("形状不对的 details 渲染成空（走不了卡体）", () => {
-    const page = render(<VisualizeCard name="visualize" details={{ kind: "error" }} state="done" />);
+    const page = render(<VisualizeCard name="visualize" details={{ kind: "error" }} state="done" isLast={false} />);
     expect(page.queryByTestId("visualize-card")).toBeNull();
   });
 

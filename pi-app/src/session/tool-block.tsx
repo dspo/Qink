@@ -23,8 +23,9 @@ import { useReactive } from "../ui/reactive";
 import { CopyButton } from "./copy-button";
 import { openFile } from "../bridge/shell";
 import { toolCardFor, type ToolCardProps } from "./tool-cards";
-// 装配期注册的卡（visualize-card 自注册进注册表）：不引它，注册表永远空
+// 装配期注册的卡（visualize-card / ask-result-card 自注册进注册表）：不引它，注册表永远空
 import "./visualize-card";
+import "./ask-result-card";
 import type { DiffBlock, ToolEntry } from "../store/transcript";
 
 /** 每个 toolCallId 一个开合位（issue #20 §10.1）：状态活在模块表里，不活在
@@ -53,7 +54,7 @@ function formatDuration(ms: number): string {
 const KINDS = ["execute", "read", "edit", "write", "search"];
 
 /** 一行工具：有注册卡且结果带 details 时走卡，否则紧凑块 */
-export function ToolBlock(props: { entry: () => ToolEntry }) {
+export function ToolBlock(props: { entry: () => ToolEntry; isLast: () => boolean }) {
   useReactive();
   const entry = () => props.entry();
   const details = () => entry().meta?.details;
@@ -68,7 +69,14 @@ export function ToolBlock(props: { entry: () => ToolEntry }) {
         const Card = renderer();
         return (
           <View testID="tool-card">
-            <Card name={entry().name ?? entry().title} entryId={entry().id} details={details()} state={state()} />
+            <Card
+              name={entry().name ?? entry().title}
+              entryId={entry().id}
+              rawInput={entry().rawInput}
+              details={details()}
+              state={state()}
+              isLast={props.isLast()}
+            />
           </View>
         );
       }}

@@ -278,6 +278,7 @@ export function Conversation(props: { id: string }) {
             <EntryRow
               entry={entry}
               streaming={() => streaming() && index() === entries().length - 1 && entry().kind === "assistant"}
+              isLast={() => index() === entries().length - 1}
             />
           )}
         </List>
