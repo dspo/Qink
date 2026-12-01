@@ -83,12 +83,15 @@ Item {
         }
     }
 
-    // 视图：隐藏即卸载
+    // 视图：隐藏即卸载。pageView 暴露给 SheetHost 的视口重同步探针（innerWidth
+    // 对账），隐藏未装载时为 null
     Loader {
+        id: viewLoader
         anchors.fill: parent
         active: root.shown
         sourceComponent: viewComponent
     }
+    readonly property var pageView: viewLoader.item
 
     Component {
         id: viewComponent

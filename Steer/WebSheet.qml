@@ -13,6 +13,9 @@ Item {
     // SheetHost 注入：属性上报协议句柄（docs/sheet-handle-protocol.md）
     required property SheetHandle handle
 
+    // 暴露给 SheetHost 的视口重同步探针（innerWidth 对账）
+    readonly property var pageView: webView
+
     // 恢复种子（SheetHost 从描述符 params 注入）：装载恢复时从最后地址起航
     property string initialUrl: ""
 
