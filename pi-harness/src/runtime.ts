@@ -1293,8 +1293,16 @@ export class PiSessionRuntime implements SessionRuntime {
           this.reply(commandId, type, "runId is required", false);
           return;
         }
-        await this.subagents.manager.abort(runId);
-        this.reply(commandId, type, { runId, status: this.subagents.manager.run(runId)?.status ?? "unknown" });
+        // 世代透传（Q45）：页面从 stopControl 带来期望执行。不匹配时管理器
+        // 不中止、不改状态，只回原因；照本文件既有的错误应答风格回
+        // success:false + error（页面把它进名册的安静失败行）。
+        const execution = typeof command.execution === "string" && command.execution ? command.execution : undefined;
+        const result = await this.subagents.manager.abort(runId, execution);
+        if (result.reason) {
+          this.reply(commandId, type, result.reason, false);
+          return;
+        }
+        this.reply(commandId, type, { runId: result.runId, status: result.status });
         return;
       }
       case "_zu/interrupt": {

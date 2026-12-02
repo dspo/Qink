@@ -1310,6 +1310,14 @@ describe("scripted-pi-harness", () => {
       collected: true,
     });
 
+    // Q45 世代与能力位：在飞且可停的 running 行两样都带；落定行只带世代（能力位
+    // 是投影字段，不落记录）——页面据 stopControl 画不画 Stop 钮
+    const [runningRow, settledRow] = list.payload.data.runs;
+    expect(runningRow.execution).toMatch(/^exec-/);
+    expect(runningRow.stopControl).toEqual({ runId: SUBAGENTS_RUN_RUNNING, execution: runningRow.execution });
+    expect(settledRow.execution).toMatch(/^exec-/);
+    expect("stopControl" in settledRow).toBe(false);
+
     // transcript：settled 的转录是 task + output；未知 run 显式失败
     harness.letter("s1", { id: "4", type: "_zu/subagents/transcript", runId: SUBAGENTS_RUN_SETTLED });
     const transcript = await harness.nextResponse("4");
@@ -1321,22 +1329,51 @@ describe("scripted-pi-harness", () => {
     harness.letter("s1", { id: "5", type: "_zu/subagents/transcript", runId: "run-404" });
     expect((await harness.nextResponse("5")).payload.success).toBe(false);
 
-    // abort：running 落定 aborted + 交付条目再广播（条目先于应答发出，frameAll 认领）
+    // abort（Q45）：带了过期的期望世代——不停、不改状态、不写条目，只回原因原话
+    //（措辞逐字照 pi-harness/src/subagents.ts 的 staleExecutionMessage）
+    harness.letter("s1", { id: "6s", type: "_zu/subagents/abort", runId: SUBAGENTS_RUN_RUNNING, execution: "exec-stale" });
+    const staleAbort = await harness.nextResponse("6s");
+    expect(staleAbort.payload.success).toBe(false);
+    expect(staleAbort.payload.error).toBe(
+      `stale execution for run ${SUBAGENTS_RUN_RUNNING}: expected exec-stale, live ${runningRow.execution}`,
+    );
+    expect(staleAbort.payload.data).toBeUndefined();
+    // 被拒的那一行事实不变：仍 running、仍带着可停的能力位（没被顺手收回）
+    harness.letter("s1", { id: "6l", type: "_zu/subagents/list" });
+    const afterStale = (await harness.nextResponse("6l")).payload.data.runs.find((run) => run.runId === SUBAGENTS_RUN_RUNNING);
+    expect(afterStale).toMatchObject({ status: "running" });
+    expect(afterStale.stopControl).toEqual({ runId: SUBAGENTS_RUN_RUNNING, execution: runningRow.execution });
+
+    // abort（Q45，与真后端同构）：running = 已 started，受理不等于落定——应答 status
+    // 仍是 running（终态等 runner 返回），且不当场写交付条目
+    const deliveryOfRunning = () =>
+      harness.frameAll(
+        (f) =>
+          f.payload.type === "entry_appended" &&
+          f.payload.entry.customType === "zu.delivery" &&
+          f.payload.entry.data.runId === SUBAGENTS_RUN_RUNNING,
+      );
     harness.letter("s1", { id: "6", type: "_zu/subagents/abort", runId: SUBAGENTS_RUN_RUNNING });
     const aborted = await harness.nextResponse("6");
-    expect(aborted.payload.data).toEqual({ runId: SUBAGENTS_RUN_RUNNING, status: "aborted" });
-    const abortSignal = harness.frameAll(
-      (f) =>
-        f.payload.type === "entry_appended" &&
-        f.payload.entry.customType === "zu.delivery" &&
-        f.payload.entry.data.runId === SUBAGENTS_RUN_RUNNING,
-    );
-    expect(abortSignal).toHaveLength(1);
+    expect(aborted.payload.success).toBe(true);
+    expect(aborted.payload.data).toEqual({ runId: SUBAGENTS_RUN_RUNNING, status: "running" });
+    expect(deliveryOfRunning()).toHaveLength(0);
+    // 下一次名册读取即结算（假后端的「runner 回了话」就装在这里）：status 变
+    // aborted、settledAt/verdict 补上、能力位不再给，终态与交付条目同笔写
     harness.letter("s1", { id: "7", type: "_zu/subagents/list" });
-    expect((await harness.nextResponse("7")).payload.data.runs.find((run) => run.runId === SUBAGENTS_RUN_RUNNING)).toMatchObject({
+    const settledRunning = (await harness.nextResponse("7")).payload.data.runs.find((run) => run.runId === SUBAGENTS_RUN_RUNNING);
+    expect(settledRunning).toMatchObject({ status: "aborted", verdict: "aborted" });
+    expect(typeof settledRunning.settledAt).toBe("number");
+    expect("stopControl" in settledRunning).toBe(false);
+    expect(deliveryOfRunning()).toHaveLength(1);
+    // 再读不重发条目、不二次结算（已不是 running）：名册读取可幂等重入
+    harness.letter("s1", { id: "7b", type: "_zu/subagents/list" });
+    expect((await harness.nextResponse("7b")).payload.data.runs.find((run) => run.runId === SUBAGENTS_RUN_RUNNING)).toMatchObject({
       status: "aborted",
       verdict: "aborted",
+      settledAt: settledRunning.settledAt,
     });
+    expect(deliveryOfRunning()).toHaveLength(1);
 
     // dispatch：新运行 queued + 派发条目；缺字段显式失败
     harness.letter("s1", { id: "8", type: "_zu/subagents/dispatch", agent: "planner", task: "排个计划" });
@@ -1351,6 +1388,33 @@ describe("scripted-pi-harness", () => {
     expect(dispatchSignal).toHaveLength(1);
     harness.letter("s1", { id: "9", type: "_zu/subagents/dispatch", agent: "planner" });
     expect((await harness.nextResponse("9")).payload.success).toBe(false);
+
+    // Q45：dispatch 的应答是记录本身（带世代、不带能力位，照 manager.spawn）；
+    // 随后的 list 投影给 queued 行能力位——未 started 的排队运行同样可停
+    harness.letter("s1", { id: "10", type: "_zu/subagents/list" });
+    const queuedRow = (await harness.nextResponse("10")).payload.data.runs.find((run) => run.agent === "planner");
+    expect(queuedRow).toMatchObject({ status: "queued" });
+    expect(queuedRow.execution).toMatch(/^exec-/);
+    expect(queuedRow.stopControl).toEqual({ runId: queuedRow.runId, execution: queuedRow.execution });
+    expect("stopControl" in dispatched.payload.data.run).toBe(false);
+    // queued（未 started）带匹配世代的 abort：照 manager 的 !entry.started 分支——
+    // 取消它就是落定，同步写终态与交付条目，应答直接是 aborted（与 running 行相反）
+    harness.letter("s1", { id: "11", type: "_zu/subagents/abort", runId: queuedRow.runId, execution: queuedRow.execution });
+    const queuedAbort = await harness.nextResponse("11");
+    expect(queuedAbort.payload.success).toBe(true);
+    expect(queuedAbort.payload.data).toEqual({ runId: queuedRow.runId, status: "aborted" });
+    // 落定的行不再带能力位：同一个世代不需要第二个 Stop
+    harness.letter("s1", { id: "12", type: "_zu/subagents/list" });
+    const reclaimed = (await harness.nextResponse("12")).payload.data.runs.find((run) => run.runId === queuedRow.runId);
+    expect(reclaimed.status).toBe("aborted");
+    expect("stopControl" in reclaimed).toBe(false);
+    // 再拿已落定的世代来停：不匹配（live (none)），不会停到后来者
+    harness.letter("s1", { id: "13", type: "_zu/subagents/abort", runId: queuedRow.runId, execution: queuedRow.execution });
+    const lateAbort = await harness.nextResponse("13");
+    expect(lateAbort.payload.success).toBe(false);
+    expect(lateAbort.payload.error).toBe(
+      `stale execution for run ${queuedRow.runId}: expected ${queuedRow.execution}, live (none)`,
+    );
     await harness.close();
   });
 

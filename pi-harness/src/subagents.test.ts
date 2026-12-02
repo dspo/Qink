@@ -20,6 +20,7 @@ import {
   discoverAgents,
   dispatchExtension,
   formatCompletionBatch,
+  nextExecutionId,
   readSettledRuns,
   saveSettledRun,
   SubagentManager,
@@ -84,6 +85,140 @@ function holdRunner(): { runner: SubagentRunner; calls: SubagentRunnerInput[]; r
   return { runner, calls, releases };
 }
 
+/**
+ * 立刻落定的 runner；交出会话路径，`resume` 才认这条落定记录（它要求索引里有
+ * sessionPath 才肯重开）。
+ */
+function immediateRunner(output = "the result"): SubagentRunner {
+  return {
+    async run(input) {
+      return { output, aborted: false, sessionPath: join(tmpdir(), `${input.run.runId}.jsonl`) };
+    },
+  };
+}
+
+/**
+ * 可控 runner（世代用例的地基，Q45）：每次执行 attach 一个假子会话（abort 计数、
+ * inject 收信），并把终态交回测试放行。世代场景要造「老一代的 runner 还在途时，
+ * 新一代占住同一 runId」这种交错，只有测试掌握释放时机才造得出来。
+ */
+interface HeldChild {
+  input: SubagentRunnerInput;
+  /** 子会话被要求中止的次数（世代不匹配时必须是 0）。 */
+  aborts: number;
+  /** 打进这个子会话的消息（inject 的落点）。 */
+  injected: string[];
+  session: AgentSession;
+  /** 测试可改写中止动作：顺手放行终态、或把中止挂起等测试发落。 */
+  onAbort: () => void | Promise<void>;
+  finish: (output?: string) => void;
+  fail: (error?: unknown) => void;
+}
+
+function controlledRunner(): { runner: SubagentRunner; children: HeldChild[] } {
+  const children: HeldChild[] = [];
+  const runner: SubagentRunner = {
+    async run(input) {
+      let release: (output: string) => void = () => {};
+      let refuse: (error: unknown) => void = () => {};
+      const gate = new Promise<string>((resolve, reject) => {
+        release = resolve;
+        refuse = reject;
+      });
+      const child: HeldChild = {
+        input,
+        aborts: 0,
+        injected: [],
+        onAbort: () => {},
+        session: {
+          abort: async () => {
+            child.aborts += 1;
+            await child.onAbort();
+          },
+          sendUserMessage: async (message: string) => {
+            child.injected.push(message);
+            return true;
+          },
+          dispose: () => {},
+          state: { messages: [] },
+        } as unknown as AgentSession,
+        finish: (output = `done ${input.task}`) => release(output),
+        fail: (error: unknown = new Error("runner exploded")) => refuse(error),
+      };
+      input.attach(child.session);
+      children.push(child);
+      return { output: await gate, aborted: false, sessionPath: join(tmpdir(), `${input.run.runId}.jsonl`) };
+    },
+  };
+  return { runner, children };
+}
+
+/** 观察点齐全的宿主：日志、名册条目、索引写入与索引本身都可断言。 */
+interface SpyHost {
+  host: SubagentHost;
+  settled: SubagentRun[];
+  logs: string[];
+  notes: Array<{ kind: string; text: string; data: Record<string, unknown> }>;
+  saves: SubagentRun[];
+}
+
+function spyHost(root: string): SpyHost {
+  const settled: SubagentRun[] = [];
+  const logs: string[] = [];
+  const notes: SpyHost["notes"] = [];
+  const saves: SubagentRun[] = [];
+  const host: SubagentHost = {
+    agentDir: join(root, "agent"),
+    log: (message) => {
+      logs.push(message);
+    },
+    captainFor: (id) => (id === "cap-1" ? captain(root, id) : undefined),
+    settledRuns: () => settled,
+    saveSettled: (run) => {
+      saves.push({ ...run });
+      const index = settled.findIndex((entry) => entry.runId === run.runId);
+      if (index >= 0) settled[index] = { ...run };
+      else settled.push({ ...run });
+    },
+    appendCaptainNote: (kind, text, data) => {
+      notes.push({ kind, text, data: data as Record<string, unknown> });
+    },
+    projectTrusted: () => true,
+  };
+  return { host, settled, logs, notes, saves };
+}
+
+/** runner 的续体排在 abort 的 await 之后，断言前先放行若干宏任务。 */
+const tick = async (): Promise<void> => {
+  for (let index = 0; index < 8; index++) await Bun.sleep(0);
+};
+
+/**
+ * 造出 Q45 的主场景：spawn 后归档（此时 runner 还在途，于是这一代由 archive 级联
+ * 落定），再 resume 用同一个 runId 开新一代。返回两代的世代值、两个在途 child，
+ * 供「迟到的控制命令」与「迟到的终态」两类断言共用。
+ */
+async function supersededRun(root: string): Promise<{
+  manager: SubagentManager;
+  spies: SpyHost;
+  children: HeldChild[];
+  runId: string;
+  staleExecution: string;
+  freshExecution: string;
+}> {
+  const spies = spyHost(root);
+  const { runner, children } = controlledRunner();
+  const manager = new SubagentManager(spies.host, runner);
+  const first = manager.spawn("cap-1", "scout", "first pass");
+  const runId = first.runId;
+  const staleExecution = first.execution!;
+  // 归档这一代拿不到 sessionPath（runner 还在途），补一个才有会话文件可重开。
+  first.sessionPath = join(root, `${runId}.jsonl`);
+  await manager.archiveCaptain("cap-1");
+  const second = manager.resume("cap-1", runId, "second pass");
+  return { manager, spies, children, runId, staleExecution, freshExecution: second.execution! };
+}
+
 function writeAgent(dir: string, file: string, frontmatter: string, body: string): void {
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, file), `---\n${frontmatter}---\n${body}\n`);
@@ -145,7 +280,7 @@ function fakeExtensionPi() {
       execute: (
         toolCallId: string,
         params: Record<string, unknown>,
-      ) => Promise<{ content: Array<{ text: string }>; isError?: boolean }>;
+      ) => Promise<{ content: Array<{ text: string }>; details?: unknown; isError?: boolean }>;
     }
   >();
   const pi = {
@@ -296,6 +431,454 @@ describe("scheduling", () => {
   });
 });
 
+/**
+ * 执行世代（Q45）：`runId` 在 resume 时沿用，所以它答不出「哪一代执行」。
+ * 这一组钉住三件事：控制面按世代严格比对、终态面的迟到闸门、投影面的
+ * `stopControl` 能力位。交错场景由 `supersededRun` / `controlledRunner` 搭。
+ */
+describe("execution generation", () => {
+  test("spawn and resume each mint a fresh execution under the same runId", async () => {
+    const root = workspace();
+    const spies = spyHost(root);
+    const manager = new SubagentManager(spies.host, immediateRunner());
+
+    const first = manager.spawn("cap-1", "scout", "first pass");
+    await manager.wait(first.runId);
+    const second = manager.resume("cap-1", first.runId, "second pass");
+    await manager.wait(second.runId);
+
+    expect(first.execution).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-/);
+    expect(second.runId).toBe(first.runId);
+    expect(second.execution).toBeTruthy();
+    expect(second.execution).not.toBe(first.execution);
+    // begin 的两条入口都铸得到：spawn 与 resume 各写一条 dispatch 条目，带自己的世代。
+    const dispatches = spies.notes.filter((note) => note.kind === "dispatch");
+    expect(dispatches.map((note) => note.text)).toEqual([
+      `Dispatched scout · ${first.runId}`,
+      `Resumed scout · ${first.runId}`,
+    ]);
+    expect(dispatches.map((note) => note.data.execution)).toEqual([first.execution, second.execution]);
+    // 落定记录承载「产生这条终态的那一代」：同 runId 覆盖写，索引里不会留着老世代。
+    expect(spies.settled).toHaveLength(1);
+    expect(spies.settled[0]!.execution).toBe(second.execution);
+  });
+
+  test("the execution id is freshly minted, not derived from the run id", () => {
+    // 钉住「每次执行一个新值」这个契约本身：runId 派生的值看着也能区分两代，
+    // 但同一条 runId 的两次 resume 就会撞车。
+    const ids = new Set([nextExecutionId(), nextExecutionId(), nextExecutionId()]);
+    expect(ids.size).toBe(3);
+  });
+
+  test("abort with a stale execution is refused and never touches the live generation", async () => {
+    const root = workspace();
+    const { manager, spies, children, runId, staleExecution, freshExecution } = await supersededRun(root);
+    // 老一代的子会话已被归档级联停过（那是它落定的原因），所以只能看「有没有再被碰」。
+    const staleAborts = children[0]!.aborts;
+
+    const refused = await manager.abort(runId, staleExecution);
+    expect(refused.reason).toBe(`stale execution for run ${runId}: expected ${staleExecution}, live ${freshExecution}`);
+    expect(refused.status).toBe("running");
+    expect(manager.hasLiveRuns()).toBe(true);
+    expect(manager.run(runId)?.execution).toBe(freshExecution);
+    // 迟到的老命令谁也没停掉：老一代不再被碰，新一代一次也没被中止。
+    expect(children[0]!.aborts).toBe(staleAborts);
+    expect(children[1]!.aborts).toBe(0);
+    // 能力位仍然指向新一代（拒受理不改投影）。
+    expect(manager.list({ captainId: "cap-1" })[0]!.stopControl).toEqual({ runId, execution: freshExecution });
+
+    // 带对世代就受理：同一个钮的第二次点击按得动。
+    const accepted = await manager.abort(runId, freshExecution);
+    expect(accepted.reason).toBeUndefined();
+    expect(children[1]!.aborts).toBe(1);
+    children[1]!.finish("resumed result");
+    expect((await manager.wait(runId))?.status).toBe("aborted");
+
+    // 老一代的终态此刻才到，落在闸门上被丢掉。
+    children[0]!.finish("late result");
+    await tick();
+    expect(spies.logs).toContain(
+      `subagent terminal dropped: runner result for run ${runId} execution ${staleExecution} is superseded`,
+    );
+  });
+
+  test("abort with an execution but no live entry is refused", async () => {
+    const root = workspace();
+    const spies = spyHost(root);
+    const manager = new SubagentManager(spies.host, immediateRunner());
+    const run = manager.spawn("cap-1", "scout", "already settled");
+    await manager.wait(run.runId);
+
+    // 要停的那一代已经不在：不能顺手停掉后来者，也不改已有终态。
+    const refused = await manager.abort(run.runId, "execution-that-is-gone");
+    expect(refused.reason).toBe(
+      `stale execution for run ${run.runId}: expected execution-that-is-gone, live (none)`,
+    );
+    expect(refused.status).toBe("settled");
+    // 不带世代的旧调用面对已落定的运行仍是静默无操作（兼容面）。
+    const legacy = await manager.abort(run.runId);
+    expect(legacy.reason).toBeUndefined();
+    expect(legacy.status).toBe("settled");
+    expect(spies.saves).toHaveLength(1);
+  });
+
+  test("abort with no execution stops whichever generation holds the runId", async () => {
+    const root = workspace();
+    const { manager, children, runId } = await supersededRun(root);
+    const staleAborts = children[0]!.aborts;
+
+    const accepted = await manager.abort(runId);
+    expect(accepted.reason).toBeUndefined();
+    expect(accepted.runId).toBe(runId);
+    // 不带世代照旧行：中止记在当前占着 runId 的那一代身上，老一代不再被碰。
+    expect(children[0]!.aborts).toBe(staleAborts);
+    expect(children[1]!.aborts).toBe(1);
+    children[1]!.finish("resumed result");
+    expect((await manager.wait(runId))?.status).toBe("aborted");
+    children[0]!.finish("late result");
+    await tick();
+  });
+
+  test("a late runner result is dropped instead of overwriting the new execution", async () => {
+    const root = workspace();
+    const { manager, spies, children, runId, staleExecution, freshExecution } = await supersededRun(root);
+    const sent: SubagentRun[][] = [];
+    manager.setDelivery({ send: (batch) => (sent.push(batch), true), isIdle: () => false });
+    const savesBefore = spies.saves.length;
+    const deliveriesBefore = spies.notes.filter((note) => note.kind === "delivery").length;
+
+    children[0]!.finish("late result from the old generation");
+    await tick();
+
+    expect(spies.logs).toContain(
+      `subagent terminal dropped: runner result for run ${runId} execution ${staleExecution} is superseded`,
+    );
+    const live = manager.run(runId)!;
+    expect(live.status).toBe("running");
+    expect(live.execution).toBe(freshExecution);
+    expect(live.output).not.toBe("late result from the old generation");
+    expect(live.settledAt).toBeUndefined();
+    // 迟到终态不入册、不发交付条目、不进 pending。
+    expect(spies.saves).toHaveLength(savesBefore);
+    expect(spies.notes.filter((note) => note.kind === "delivery")).toHaveLength(deliveriesBefore);
+    manager.flushCompletions({ triggerTurn: false });
+    expect(sent).toHaveLength(0);
+
+    // 新一代自己落定时照常写自己的世代（闸门不是把门焊死）。
+    children[1]!.finish("fresh result");
+    const settled = await manager.wait(runId);
+    expect(settled?.status).toBe("settled");
+    expect(settled?.output).toBe("fresh result");
+    expect(spies.settled[0]!.execution).toBe(freshExecution);
+  });
+
+  test("a late runner failure is dropped instead of failing the new execution", async () => {
+    const root = workspace();
+    const { manager, spies, children, runId, staleExecution, freshExecution } = await supersededRun(root);
+
+    children[0]!.fail(new Error("boom in the old generation"));
+    await tick();
+
+    expect(spies.logs).toContain(
+      `subagent terminal dropped: runner failure for run ${runId} execution ${staleExecution} is superseded`,
+    );
+    expect(manager.run(runId)?.status).toBe("running");
+    expect(manager.run(runId)?.execution).toBe(freshExecution);
+    // 老世代的错误既没写状态也没入册：索引里仍是归档那一次落的 interrupted。
+    expect(spies.saves).toHaveLength(1);
+    expect(spies.settled.every((run) => run.status !== "failed")).toBe(true);
+
+    children[1]!.finish("fresh result");
+    await manager.wait(runId);
+  });
+
+  test("the gate compares entry identity, so a same-value re-mint is still superseded", async () => {
+    const root = workspace();
+    const { manager, spies, children, runId, staleExecution } = await supersededRun(root);
+    // 把新一代条目的世代值改回老值（同值重铸）。只有条目引用能认出这是换代：
+    // 按世代值比的话，老一代的终态会写在新执行身上。这是引用比对与值比对
+    // 的唯一可观察差异，所以直接摸 live 表（照 runtime 用例的同类白盒写法）。
+    const fresh = (manager as unknown as { live: Map<string, { execution: string }> }).live.get(runId)!;
+    fresh.execution = staleExecution;
+
+    children[0]!.finish("late result");
+    await tick();
+
+    expect(spies.logs).toContain(
+      `subagent terminal dropped: runner result for run ${runId} execution ${staleExecution} is superseded`,
+    );
+    expect(manager.run(runId)?.status).toBe("running");
+    expect(spies.saves).toHaveLength(1);
+
+    children[1]!.finish("fresh result");
+    await manager.wait(runId);
+  });
+
+  test("archive re-checks the generation after awaiting the child abort", async () => {
+    const root = workspace();
+    const spies = spyHost(root);
+    const { runner, children } = controlledRunner();
+    const manager = new SubagentManager(spies.host, runner);
+    const first = manager.spawn("cap-1", "scout", "archived while in flight");
+    first.sessionPath = join(root, `${first.runId}.jsonl`);
+    const child = children[0]!;
+    let openGate: () => void = () => {};
+    const held = new Promise<void>((resolve) => {
+      openGate = resolve;
+    });
+    // 子会话中止时这一代自己落定了（runner 返回），归档的级联因此必须重新认世代。
+    child.onAbort = async () => {
+      child.finish("stopped by session");
+      await held;
+    };
+
+    const archiving = manager.archiveCaptain("cap-1");
+    await tick();
+    expect(manager.hasLiveRuns()).toBe(false);
+    const resumed = manager.resume("cap-1", first.runId, "second pass");
+    openGate();
+    await archiving;
+
+    // 级联没有再补一次 settle：一次落定 = 一次入册 + 一条交付条目。
+    expect(spies.saves.filter((run) => run.status === "interrupted")).toHaveLength(1);
+    expect(spies.notes.filter((note) => note.kind === "delivery")).toHaveLength(1);
+    // 也没走到 settle 的闸门（复查在进门前就短路了）。
+    expect(spies.logs.some((line) => line.includes("terminal dropped"))).toBe(false);
+    // 新一代完全不受影响：不被标 interrupted，也不被停掉。
+    expect(resumed.status).toBe("running");
+    expect(manager.run(first.runId)?.status).toBe("running");
+    expect(children[1]!.aborts).toBe(0);
+    expect(manager.list({ captainId: "cap-1" })[0]!.stopControl?.execution).toBe(resumed.execution);
+
+    children[1]!.finish("fresh result");
+    const settled = await manager.wait(first.runId);
+    expect(settled?.status).toBe("settled");
+    expect(spies.settled[0]!.execution).toBe(resumed.execution);
+  });
+
+  test("dispose drops the terminal of an in-flight run it already cleared", async () => {
+    const root = workspace();
+    const spies = spyHost(root);
+    const { runner, children } = controlledRunner();
+    const manager = new SubagentManager(spies.host, runner);
+    const first = manager.spawn("cap-1", "scout", "in flight at dispose");
+    const second = manager.spawn("cap-1", "scout", "also in flight");
+    const executions = [first.execution!, second.execution!];
+
+    manager.dispose();
+    // dispose 先清空 live：随后到达的终态（成功与抛错两条路）必然被丢掉。
+    children[0]!.finish("too late");
+    children[1]!.fail(new Error("too late too"));
+    await tick();
+
+    expect(spies.logs).toContain(
+      `subagent terminal dropped: runner result for run ${first.runId} execution ${executions[0]} is superseded`,
+    );
+    expect(spies.logs).toContain(
+      `subagent terminal dropped: runner failure for run ${second.runId} execution ${executions[1]} is superseded`,
+    );
+    expect(spies.saves).toHaveLength(0);
+    expect(spies.notes.filter((note) => note.kind === "delivery")).toHaveLength(0);
+    expect(manager.list({ captainId: "cap-1" })).toHaveLength(0);
+  });
+
+  test("list gives stopControl only to a live run that can still be stopped", async () => {
+    const root = workspace();
+    const spies = spyHost(root);
+    const { runner, children } = controlledRunner();
+    const manager = new SubagentManager(spies.host, runner);
+    const run = manager.spawn("cap-1", "scout", "live");
+    const execution = run.execution!;
+
+    // live 且还能停：给能力位，指向这一代。
+    const projection = manager.list({ captainId: "cap-1" })[0]!;
+    expect(projection.stopControl).toEqual({ runId: run.runId, execution });
+    // 投影是拷贝，不是管理器的内部对象：改它不会动在飞的事实。
+    projection.status = "failed";
+    expect(manager.run(run.runId)?.status).toBe("running");
+
+    // aborted 旗标已置上（会话中止在途）就不再给第二个 Stop。
+    await manager.abort(run.runId);
+    const stopping = manager.list({ captainId: "cap-1" })[0]!;
+    expect(stopping.stopControl).toBeUndefined();
+    expect(stopping.execution).toBe(execution);
+
+    // 落定行永远不带。
+    children[0]!.finish("done");
+    const settled = await manager.wait(run.runId);
+    expect(settled?.stopControl).toBeUndefined();
+    expect(manager.list({ captainId: "cap-1" })[0]!.stopControl).toBeUndefined();
+  });
+
+  test("list strips a stopControl that leaked into the settled index", () => {
+    const root = workspace();
+    const spies = spyHost(root);
+    // 别的写入方或旧版本在索引里塞了能力位：投影必须剥掉，不能画出一个
+    // 语义不确定的钮（这条记录的 status 还是 running 形状）。
+    spies.host.saveSettled({
+      runId: "run-dirty",
+      captainId: "cap-1",
+      agent: "scout",
+      task: "stale index row",
+      status: "running",
+      startedAt: 1,
+      stopControl: { runId: "run-dirty", execution: "execution-from-the-index" },
+    });
+    const manager = new SubagentManager(spies.host, {
+      async run() {
+        throw new Error("unused");
+      },
+    });
+
+    const row = manager.list({ captainId: "cap-1" }).find((run) => run.runId === "run-dirty")!;
+    expect(row.stopControl).toBeUndefined();
+    expect(row.status).toBe("running");
+    // 能力位不属于记录：投影也不反写入索引。
+    expect(spies.settled[0]!.stopControl).toEqual({ runId: "run-dirty", execution: "execution-from-the-index" });
+  });
+
+  test("inject refuses a stale execution and reaches the current one", async () => {
+    const root = workspace();
+    const { manager, children, runId, staleExecution, freshExecution } = await supersededRun(root);
+
+    await expect(manager.inject(runId, "message for the old run", staleExecution)).rejects.toThrow(
+      /stale execution/,
+    );
+    expect(children[1]!.injected).toEqual([]);
+
+    await manager.inject(runId, "message for the current run", freshExecution);
+    expect(children[1]!.injected).toEqual(["message for the current run"]);
+
+    // 不带世代的旧调用面照旧打进当前会话。
+    await manager.inject(runId, "legacy steer");
+    expect(children[1]!.injected).toEqual(["message for the current run", "legacy steer"]);
+
+    children[1]!.finish("fresh result");
+    children[0]!.finish("late result");
+    await tick();
+  });
+
+  test("the delivery note carries the execution that produced the terminal", async () => {
+    const root = workspace();
+    const spies = spyHost(root);
+    const manager = new SubagentManager(spies.host, immediateRunner("the result"));
+    const first = manager.spawn("cap-1", "scout", "find it");
+    await manager.wait(first.runId);
+
+    const deliveries = () => spies.notes.filter((note) => note.kind === "delivery");
+    expect(deliveries()[0]!.data).toMatchObject({
+      runId: first.runId,
+      status: "settled",
+      summary: "the result",
+      execution: first.execution,
+    });
+
+    const second = manager.resume("cap-1", first.runId, "again");
+    await manager.wait(second.runId);
+    expect(deliveries()).toHaveLength(2);
+    // 页面据此不会把新一代当成已落定：终态条目说的是哪一代就写哪一代。
+    expect(deliveries()[1]!.data.execution).toBe(second.execution);
+    expect(deliveries()[1]!.data.execution).not.toBe(first.execution);
+  });
+
+  test("dispatch action=abort refuses a stale execution and says why", async () => {
+    const root = workspace();
+    const { manager, children, runId, staleExecution, freshExecution } = await supersededRun(root);
+    const staleAborts = children[0]!.aborts;
+    const { pi, tools } = fakeExtensionPi();
+    dispatchExtension(manager, "cap-1")(pi);
+
+    const refused = await tools.get("dispatch")!.execute("tc-1", {
+      action: "abort",
+      runId,
+      execution: staleExecution,
+    });
+    // 拒受理的原因必须让模型看见（isError + 正文就是那句理由）。
+    expect(refused.isError).toBe(true);
+    expect(refused.content[0]!.text).toBe(
+      `stale execution for run ${runId}: expected ${staleExecution}, live ${freshExecution}`,
+    );
+    expect(refused.details).toMatchObject({
+      runId,
+      status: "running",
+      reason: expect.stringContaining("stale execution"),
+    });
+    expect(children[0]!.aborts).toBe(staleAborts);
+    expect(children[1]!.aborts).toBe(0);
+
+    const accepted = await tools.get("dispatch")!.execute("tc-2", {
+      action: "abort",
+      runId,
+      execution: freshExecution,
+    });
+    expect(accepted.isError).toBeUndefined();
+    expect(accepted.content[0]!.text).toBe(`aborted ${runId}`);
+    expect(children[1]!.aborts).toBe(1);
+
+    // inject 同一道校验：世代不对就是错，不会打进重开的新一代话。
+    const injected = await tools.get("dispatch")!.execute("tc-3", {
+      action: "inject",
+      runId,
+      message: "old steer",
+      execution: staleExecution,
+    });
+    expect(injected.isError).toBe(true);
+    expect(injected.content[0]!.text).toContain("stale execution");
+    expect(children[1]!.injected).toEqual([]);
+
+    children[1]!.finish("fresh result");
+    children[0]!.finish("late result");
+    await tick();
+  });
+
+  test("list_agents prints each execution and marks only stoppable rows", async () => {
+    const root = workspace();
+    const spies = spyHost(root);
+    const { runner, children } = controlledRunner();
+    const manager = new SubagentManager(spies.host, runner);
+    const { pi, tools } = fakeExtensionPi();
+    dispatchExtension(manager, "cap-1")(pi);
+    const list = async (): Promise<string> => (await tools.get("list_agents")!.execute("tc", {})).content[0]!.text;
+    const lineFor = (text: string, runId: string): string =>
+      text.split("\n").find((line) => line.startsWith(runId)) ?? "";
+
+    // 索引里一条没有世代的旧记录（重启前的落定行）。
+    spies.host.saveSettled({
+      runId: "run-legacy",
+      captainId: "cap-1",
+      agent: "scout",
+      task: "legacy row",
+      status: "settled",
+      startedAt: 1,
+    });
+    const run = manager.spawn("cap-1", "scout", "find it");
+
+    const liveText = await list();
+    const liveLine = lineFor(liveText, run.runId);
+    expect(liveLine).toContain(`execution=${run.execution}`);
+    expect(liveLine).toContain(" [stoppable]");
+    expect(liveText).toContain("run-legacy scout settled execution=unknown");
+    expect(lineFor(liveText, "run-legacy")).not.toContain("[stoppable]");
+
+    // 落定行：还报世代，但不再可停。
+    children[0]!.finish("done");
+    await manager.wait(run.runId);
+    const settledLine = lineFor(await list(), run.runId);
+    expect(settledLine).toContain(`execution=${run.execution}`);
+    expect(settledLine).not.toContain("[stoppable]");
+  });
+
+  test("the dispatch tool description teaches the model about the generation", () => {
+    const root = workspace();
+    const manager = new SubagentManager(spyHost(root).host, immediateRunner());
+    const { pi, tools } = fakeExtensionPi();
+    dispatchExtension(manager, "cap-1")(pi);
+    expect(tools.get("dispatch")!.description).toContain("execution");
+    expect(tools.get("list_agents")!.description).toContain("execution");
+    expect(tools.get("list_agents")!.description).toContain("[stoppable]");
+  });
+});
+
 describe("turn cap", () => {
   test("a max_turns run is steered once at the cap and aborted on the next turn", async () => {
     const root = workspace();
@@ -358,14 +941,6 @@ describe("turn cap", () => {
 });
 
 describe("completion delivery", () => {
-  function immediateRunner(output = "the result"): SubagentRunner {
-    return {
-      async run(input) {
-        return { output, aborted: false, sessionPath: join(tmpdir(), `${input.run.runId}.jsonl`) };
-      },
-    };
-  }
-
   test("a settle is pushed once at the next turn boundary and then claimed", async () => {
     const root = workspace();
     const manager = new SubagentManager(testHost(root), immediateRunner());

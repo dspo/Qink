@@ -8,8 +8,12 @@
  *
  * 画 captain 会话委派的子代理运行（`_zu/subagents/*` 通道）：每行一个运行
  * ——status chip（queued/running/settled/failed/aborted/interrupted 六态，色点
- * 之外必带文字与 aria-label）、代理名、任务、运行 id；running/queued 的行有
- * 中止钮（点行头展开只读转录；settled 的行先给 output/verdict 的 Markdown）。
+ * 之外必带文字与 aria-label）、代理名、任务、运行 id；**带停止能力位
+ * （`run.stopControl`）的行才有中止钮**（Q45）：能力位是后端确认「这一代此刻真
+ * 可停」才给的投影字段，页面不再按 status 字符串猜能不能停（重启遗留的在飞形状、
+ * 已请求过停止的行都不再给出一个按下去语义不确定的钮）。中止请求在途时该行
+ * 禁用降级（`abortInFlight`）；点行头展开只读转录；settled 的行先给
+ * output/verdict 的 Markdown。
  * 底部是手动派发表单（代理名 + 任务），与模型的 dispatch 工具走同一个管理器。
  * 数据是事件驱动的投影（store 的 sessionSubagents，刷新源见 sessions.ts），
  * 这里没有轮询。
@@ -25,6 +29,7 @@ import { useReactive } from "../ui/reactive";
 import { Markdown } from "../markdown";
 import { SHEET_FONT } from "../ui/fonts";
 import {
+  abortInFlight,
   abortSubagentRun,
   dispatchSubagentRun,
   selectSubagentRun,
@@ -78,11 +83,6 @@ function statusTint(status: SubagentStatus): string {
     case "interrupted":
       return token("warn");
   }
-}
-
-/** queued / running 可中止（与后端 manager.abort 的受理面一致） */
-function abortable(status: SubagentStatus): boolean {
-  return status === "queued" || status === "running";
 }
 
 /**
@@ -150,11 +150,19 @@ function TranscriptMessage(props: { message: PlainMessage }) {
 
 /**
  * 一行运行。行头（chip + 代理名 + 任务 + id）是展开/收起的点击区；中止钮是
- * 它的**兄弟**而不是子项——点击互不冒泡，中止不会顺手把行收起来。
+ * 它的**兄弟**而不是子项——点击互不冒泡，中止不会顺手把行收起来。钮的存在与
+ * 可用性都来自后端（存在 = `stopControl` 能力位，可用 = 不在途），status 只负
+ * 责画 chip，不参与「能不能停」的判断（Q45）。
  */
 function RunRow(props: { sessionId: string; run: SubagentRun; expanded: boolean; onToggle: () => void }) {
   useReactive();
   const run = props.run;
+  // 停止能力位（Q45）：只有后端现算现给过的那一代执行才画钮；store 已保证拿到
+  // 的就是两键齐备的形状（半残的整字段丢了）。
+  const stop = run.stopControl;
+  // 在途门：同名册行的重复/迟到点击不再发第二发 abort（禁用表达照 RoundAction
+  // 与 CardButton：View 的 disabled 落 aria-disabled，灰化按 prop 拼类名）。
+  const pending = abortInFlight(props.sessionId, run.runId, stop?.execution);
   const transcript = subagentTranscripts.value[run.runId];
   const showOutput = !!run.output && (run.status === "settled" || run.status === "failed");
   const messages = () => (transcript?.status === "ready" ? transcript.messages.filter((message) => message.text) : []);
@@ -188,15 +196,22 @@ function RunRow(props: { sessionId: string; run: SubagentRun; expanded: boolean;
             {run.runId}
           </Text>
         </View>
-        <If when={abortable(run.status)}>
+        <If when={stop !== undefined}>
           <View
             role="button"
             testID={`subagent-abort-${run.runId}`}
             accessibilityLabel={t(K.subagents.abort)}
-            class="mt-0.5 h-6 w-6 items-center justify-center rounded-lg border border-line hover:bg-hover active:opacity-70"
-            onPress={() => void abortSubagentRun(props.sessionId, run.runId)}
+            disabled={pending}
+            class={
+              "mt-0.5 h-6 w-6 items-center justify-center rounded-lg border border-line hover:bg-hover active:opacity-70" +
+              (pending ? " opacity-40" : "")
+            }
+            // runId 与 execution 都用能力位里的（页面两处带上，后端严格比对）
+            onPress={() => {
+              if (stop) void abortSubagentRun(props.sessionId, stop.runId, stop.execution);
+            }}
           >
-            <Glyph name="stop" size={10} tint={token("destructive")} />
+            <Glyph name="stop" size={10} tint={pending ? token("faint") : token("destructive")} />
           </View>
         </If>
       </View>

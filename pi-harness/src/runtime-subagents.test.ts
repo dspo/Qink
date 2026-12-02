@@ -173,6 +173,19 @@ function responseFor(emitted: string[], command: string): Record<string, unknown
   return replyOf(line);
 }
 
+/** 按请求 id 取应答：同一命令有多条应答时（abort 先拒后受）responseFor 只回第一条。 */
+function replyById(emitted: string[], id: string): Record<string, unknown> {
+  const line = emitted.find((candidate) => {
+    try {
+      const parsed = JSON.parse(candidate) as { type?: string; command?: string; id?: string };
+      return parsed.type === "response" && parsed.id === id;
+    } catch {
+      return false;
+    }
+  });
+  return replyOf(line);
+}
+
 describe("_zu/subagents 命令", () => {
   test("没有管理器时四条命令都回失败（fromSession 的普通形状）", async () => {
     const emitted: string[] = [];
@@ -273,6 +286,76 @@ describe("_zu/subagents 命令", () => {
     expect(session.disposed).toBe(1);
     expect(manager.hasLiveRuns()).toBe(false);
     for (const release of releases) release();
+  });
+  test("abort 透传 execution：不匹配的世代拒受理（success:false + 原因），匹配的世代照旧受理", async () => {
+    const root = tempDir("zu-subs-stale-");
+    const emitted: string[] = [];
+    const releases: Array<() => void> = [];
+    let calls = 0;
+    // 第一代立刻落定（才谈得上 resume），第二代卡在途里，abort 才有活条目可校。
+    const runner: SubagentRunner = {
+      async run(input) {
+        calls += 1;
+        if (calls > 1) await new Promise<void>((resolve) => releases.push(resolve));
+        return { output: `done ${input.task}`, aborted: false, sessionPath: join(tmpdir(), `${input.run.runId}.jsonl`) };
+      },
+    };
+    const manager = managerFor(root, new FakeSession(), runner);
+    const runtime = makeRuntime(new FakeSession(), "subs-stale", emitted, manager);
+
+    runtime.handleLetter('{"id":"1","type":"_zu/subagents/dispatch","agent":"scout","task":"first"}');
+    await settle();
+    const firstRun = (replyById(emitted, "1").data as { run: SubagentRun }).run;
+    const staleExecution = firstRun.execution!;
+    expect(staleExecution).toBeTruthy();
+
+    // 同一 runId 开新一代（命令面的 dispatch 只能 spawn，世代交错由测试直推管理器）。
+    const resumed = manager.resume("subs-stale", firstRun.runId, "second");
+    await settle();
+    const freshExecution = resumed.execution!;
+    expect(freshExecution).toBeTruthy();
+    expect(freshExecution).not.toBe(staleExecution);
+
+    // 页面拿到的就是能力位里的世代（D 节的 Stop 钮带着它发命令）。
+    runtime.handleLetter('{"id":"2","type":"_zu/subagents/list"}');
+    await settle();
+    const rows = (replyById(emitted, "2").data as { runs: SubagentRun[] }).runs;
+    const row = rows.find((entry) => entry.runId === firstRun.runId)!;
+    expect(row.status).toBe("running");
+    expect(row.stopControl).toEqual({ runId: firstRun.runId, execution: freshExecution });
+
+    // 迟到的老世代：不中止、不改状态，照本仓库错误应答风格回 success:false + 原因原话。
+    runtime.handleLetter(
+      `{"id":"3","type":"_zu/subagents/abort","runId":"${firstRun.runId}","execution":"${staleExecution}"}`,
+    );
+    await settle();
+    const refused = replyById(emitted, "3");
+    expect(refused).toMatchObject({ id: "3", command: "_zu/subagents/abort", success: false });
+    expect(String(refused.error)).toBe(
+      `stale execution for run ${firstRun.runId}: expected ${staleExecution}, live ${freshExecution}`,
+    );
+    expect(manager.run(firstRun.runId)?.status).toBe("running");
+
+    // 带对世代：受理。应答形状与不带世代的旧用例一致（data 只有 runId/status）。
+    runtime.handleLetter(
+      `{"id":"4","type":"_zu/subagents/abort","runId":"${firstRun.runId}","execution":"${freshExecution}"}`,
+    );
+    await settle();
+    const accepted = replyById(emitted, "4");
+    expect(accepted).toMatchObject({ id: "4", command: "_zu/subagents/abort", success: true });
+    expect(accepted.data).toMatchObject({ runId: firstRun.runId, status: "running" });
+    expect(Object.keys(accepted.data as Record<string, unknown>).sort()).toEqual(["runId", "status"]);
+
+    // Stop 已受理，能力位收回：页面不会再留下一按就坏的钮。
+    runtime.handleLetter('{"id":"5","type":"_zu/subagents/list"}');
+    await settle();
+    const after = (replyById(emitted, "5").data as { runs: SubagentRun[] }).runs.find(
+      (entry) => entry.runId === firstRun.runId,
+    )!;
+    expect(after.stopControl).toBeUndefined();
+
+    for (const release of releases) release();
+    runtime.dispose();
   });
 });
 

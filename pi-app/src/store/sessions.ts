@@ -398,9 +398,14 @@ function patchSubagents(id: string, next: SessionSubagents): void {
 }
 
 /**
- * 线上的运行是后端送来的不可信输入：读之前先验形状（同 todoOf 的纪律）。
- * 身份四件套（runId/agent/task/status）缺一即丢；可选字段形状不对不带——
- * 宁缺毋错，不让组件对缺字段抛异常。
+ * 线上的运行是后端送来的不可信输入：读之前先验形状（同 todoOf 的纪律）。这个函数就
+ * 是「先验形状、宁缺毋错」的守门件：身份四件套（runId/agent/task/status）缺一即
+ * 丢；可选字段形状不对不带，不让组件对缺字段抛异常。
+ *
+ * Q45 的两把校验同属这条纪律：`execution` 世代非空串才收；`stopControl` 能力位必须
+ * `{ runId, execution } 两键齐备、且 runId 与本行同指`，否则**整个字段丢掉**——半残的
+ * 能力位会画出一个按下去语义不确定的钮，错位的 runId 更会把中止打向**另一条运行**，
+ * 两者都是这个字段要消灭的东西，不能因为投影留了半截而复活。
  */
 function subagentRunOf(raw: unknown): SubagentRun | null {
   if (!isRecord(raw)) return null;
@@ -418,6 +423,16 @@ function subagentRunOf(raw: unknown): SubagentRun | null {
     if (typeof value === "string" && value !== "") run[field] = value;
   }
   if (raw.collected === true) run.collected = true;
+  // 世代身份（Q45）：空串等价于「没带」——带上线会让 abort 的严格比对比出一个
+  // 永远不匹配的期望世代，反而把可停的行锁死。
+  if (typeof raw.execution === "string" && raw.execution !== "") run.execution = raw.execution;
+  // 停止能力位（Q45）：两键齐备且与本行 runId 同指才收，否则整字段丢（见上方注释）。
+  // 等值校验不是洁癖：abort 命令的 runId 取的是能力位里那把，错位投影会把中止打在
+  // 别的运行上——正是世代身份要消灭的「停错目标」。（非串的 runId 天然不等于 runId。）
+  const control = isRecord(raw.stopControl) ? raw.stopControl : null;
+  if (control && control.runId === runId && typeof control.execution === "string" && control.execution !== "") {
+    run.stopControl = { runId, execution: control.execution };
+  }
   return run;
 }
 
@@ -458,14 +473,46 @@ function patchSubagentsError(id: string, failure: unknown): void {
 }
 
 /**
+ * 中止请求在途的运行：会话 id → runId → 期望世代（未带世代时空串占位）。
+ * 在途期间该行 Stop 禁用；解锁以权威重拉为准，UI 不提前删行（Q45）。
+ */
+export const subagentAbortPending = signal<Record<string, Record<string, string>>>({});
+
+/**
+ * 该行的中止请求是否还在路上（Q45）。为什么要有这道门：名册的一次刷新不是原子
+ * 的——迟到或重复点击会在同一条行上打出两发 abort。第二发按能力位虽然会被后端
+ * 拒掉（世代已变或已请求过停止），但界面必须**当场**就不给按：让用户看到一条拒
+ * 受理的失败行，等于把「我们本可以在本地挡住」的竞态推给后端解释。
+ *
+ * 一行一槽：同 runId 只记最后一次期望世代（不排队、不计数）。取这个取舍是因为门的
+ * 目的只是「同一行的同一目标不重发」；刷新后拿到新一代是另一个合法中止目标，不该被
+ * 旧请求锁住。
+ */
+export function abortInFlight(sessionId: string, runId: string, execution?: string): boolean {
+  return subagentAbortPending.value[sessionId]?.[runId] === (execution ?? "");
+}
+
+/**
  * 中止一个运行（`_zu/subagents/abort`）。不做乐观改状态——后端是权威，
  * 名册由 abort 之后的重拉（或随后到达的 zu.delivery 条目）更新。
+ *
+ * `execution` 是从该行 `stopControl` 带来的期望世代（Q45）：后端与在飞条目严格
+ * 比对，不匹配就回 success:false + 原因原话（落名册的安静失败行）。**缺省时不带
+ * 这个键**（照本仓库「可选就不带」的惯例，也兼容不认世代的旧后端）。带了也不
+ * 假设立刻落定：abort 一个已 started 的运行，应答里的 status 仍是 running，终态
+ * 要等 runner 返回才写——所以成功路径只有重拉，没有本地改状态。
  */
-export async function abortSubagentRun(id: string, runId: string): Promise<boolean> {
+export async function abortSubagentRun(id: string, runId: string, execution?: string): Promise<boolean> {
   const client = clientOf();
   if (!client || boundId.value !== id) return false;
+  if (abortInFlight(id, runId, execution)) return false;
+  const key = execution ?? "";
+  subagentAbortPending.value = {
+    ...subagentAbortPending.value,
+    [id]: { ...subagentAbortPending.value[id], [runId]: key },
+  };
   try {
-    const reply = await client.request({ type: "_zu/subagents/abort", runId });
+    const reply = await client.request({ type: "_zu/subagents/abort", runId, ...(execution ? { execution } : {}) });
     if (!reply.success) {
       patchSubagentsError(id, (reply as { error?: unknown }).error ?? "abort failed");
       return false;
@@ -475,6 +522,15 @@ export async function abortSubagentRun(id: string, runId: string): Promise<boole
   } catch (failure) {
     patchSubagentsError(id, failure);
     return false;
+  } finally {
+    // 摘除在途位：解锁时机是「这次请求有了结论」，行的画法仍由权威重拉决定。
+    // （finally 里不写 return：那会顶掉 try 的返回值。一行一个槽：同 runId 的新
+    // 一代覆盖旧记录，因为新一代本身就是合法的新一轮中止目标。）
+    const perSession = subagentAbortPending.value[id];
+    if (perSession) {
+      const { [runId]: _settled, ...rest } = perSession;
+      subagentAbortPending.value = { ...subagentAbortPending.value, [id]: rest };
+    }
   }
 }
 
@@ -2106,6 +2162,7 @@ export function resetStore(): void {
   sessionModels.value = {};
   sessionPlans.value = {};
   sessionSubagents.value = {};
+  subagentAbortPending.value = {};
   subagentTranscripts.value = {};
   pendingUi.value = {};
   extensionEvents.value = [];

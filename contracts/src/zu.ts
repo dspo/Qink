@@ -20,7 +20,9 @@
  * 子代理名册：`_zu/subagents/list|transcript|dispatch|abort` 读写在飞的与
  * 已落盘的运行。名册刷新不造命令——派发/交付以 `zu.dispatch`/`zu.delivery`
  * 自定义条目经原生 `entry_appended` 到达页面；完成结果是进对话上下文的
- * `zu.subagent.completion` 自定义消息（转录里渲染，不经这里）。
+ * `zu.subagent.completion` 自定义消息（转录里渲染，不经这里）。每次执行
+ *（spawn 与 resume 各算一次）带一个 `execution` 世代身份（Q45）：中止与注入
+ * 按它严格比对，`stopControl` 是后端确认「这一代当前可停」的能力位。
  *
  * 形状与 pi-harness/src/extensions/{ask,queue}.ts、pi-harness/src/todos/core.ts、
  * pi-harness/src/title/core.ts、pi-harness/src/subagents.ts 逐字段对齐；本包
@@ -226,6 +228,22 @@ export interface PlainMessage {
 }
 
 /**
+ * 停止能力位：后端确认「这一代执行此刻可被单项停止」才带（照  的
+ * stopControl 语义，Clean Room 自行实现）。
+ *
+ * 它是**投影字段而不是持久字段**：只由 `_zu/subagents/list` 在 live 行上现
+ * 算现给，绝不落进 `subagents/index.json`。页面据此画不画 Stop 钮，不再靠
+ * status 字符串猜（已中断/重启遗留的终态行 status 可能仍是 running 形状，
+ * 猜出来的钮按下去语义不确定）。
+ */
+export interface SubagentStopControl {
+  /** 目标运行；与所在行的 runId 一致（页面两值都带上，后端严格比对） */
+  runId: string;
+  /** 可停的那一代执行（与 `SubagentRun.execution` 同值） */
+  execution: string;
+}
+
+/**
  * 一次子代理运行：在飞的（管理器内存）与已落盘的（全局索引）同形。
  * `collected` 是「结果已交付给（或被）主会话的模型读过」。
  */
@@ -241,6 +259,19 @@ export interface SubagentRun {
   output?: string;
   sessionPath?: string;
   collected?: boolean;
+  /**
+   * 本次执行的世代身份（Q45）：spawn 与 resume 各铸一个新 `execution`，
+   * 挂在该执行的生命周期上。`runId` 在 resume 时**沿用**（同一个子代理
+   * 会话文件的重开），所以只有 `execution` 能区分「哪一代执行」。
+   *
+   * 落定后随 run 一起持久化进 `subagents/index.json`，承载的是「产生这条
+   * 终态的那一代」——resume 之后索引里的旧记录会被同 runId 的新终态覆盖，
+   * `execution` 因此总是指向最近一次执行。控制命令（abort/inject）带它做
+   * 严格比对，不匹配即拒受理，绝不停错世代；终态写入带它做迟到闸门。
+   */
+  execution?: string;
+  /** 停止能力位（投影字段，缺省 = 不可停）：见 `SubagentStopControl` */
+  stopControl?: SubagentStopControl;
 }
 
 /** `_zu/subagents/transcript` 应答的 data（SubagentTranscriptData 原样镜像） */
@@ -275,11 +306,19 @@ export interface SubagentsDispatchCommand {
   wait?: boolean;
 }
 
-/** `_zu/subagents/abort` 命令；`id` 由 RpcClient 补 */
+/**
+ * `_zu/subagents/abort` 命令；`id` 由 RpcClient 补。
+ *
+ * `execution` 是期望世代（页面从 `stopControl.execution` 带来，模型从
+ * `list_agents` 的文本里读来）。给了就与 live 条目的世代**严格比对**，不匹
+ * 配即拒绝受理（Q45）；不带则保持旧行为——兼容旧页面/旧模型的调用，中止
+ * 当时占着该 runId 的那一代。
+ */
 export interface SubagentsAbortCommand {
   type: "_zu/subagents/abort";
   id?: string;
   runId: string;
+  execution?: string;
 }
 
 /** `_zu/subagents/list` 应答的 data */
@@ -292,10 +331,19 @@ export interface SubagentsDispatchData {
   run: SubagentRun;
 }
 
-/** `_zu/subagents/abort` 应答的 data：中止受理后该运行的当前状态 */
+/**
+ * `_zu/subagents/abort` 应答的 data：中止受理后该运行的当前状态。
+ *
+ * 拒绝受理（世代不匹配等）走本仓库既有的错误应答风格：`success: false` +
+ * `error` 为原因原话（失败应答不带 data，见 runtime 的 `reply`）。`reason`
+ * 是同一原因在 data 上的类型位，供 ok 应答携带（后端可在受理但没停到东西时
+ * 附一句）；页面两条路都读——见 `sessions.ts` 的 `abortSubagentRun`。
+ */
 export interface SubagentsAbortData {
   runId: string;
   status: string;
+  /** 拒绝/未生效的原因原话（如 `stale execution: ...`） */
+  reason?: string;
 }
 
 /** 前端可能发出的 `_zu/*` 命令 */

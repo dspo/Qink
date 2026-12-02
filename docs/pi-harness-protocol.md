@@ -147,7 +147,7 @@ Pi 的扩展调用 `ctx.ui.confirm` 这类接口时，请求经这条通道到�
 
 | 命令 | 用途 |
 |---|---|
-| `_zu/subagents/list`、`transcript`、`dispatch`、`abort` | 子代理的名册、转录、派发、中止 |
+| `_zu/subagents/list`、`transcript`、`dispatch`、`abort` | 子代理的名册、转录、派发、中止。**每次执行有自己的 `execution` 世代（Q45）**：`runId` 在 resume 时沿用，所以 `abort` 可选带 `execution`（取自 `list` 的 `stopControl`）——不匹配则不中止、不改状态，按本仓库错误应答风格回 `success: false` + 原因原话（`stale execution for run <runId>: expected <期望值>, live <现值>`）；不带则保持旧行为（兼容旧页面）。`list` 的 live 行只给「这一代此刻可停」的 `stopControl{runId, execution}` 能力位：它是**投影字段不是持久字段**（现算于 live 表，绝不落 `subagents/index.json`，落定行一律不带），页面据它画不画 Stop 钮并把两个值带回 `abort`。名册刷新仍不造命令（`zu.dispatch`/`zu.delivery` 条目，两者的 data 都带 `execution`） |
 | `_zu/todos/list`、`write` | 待办计划的读写 |
 | `_zu/ask/pending`、`answer` | 模型发起的结构化提问：拉取待答、回答 |
 

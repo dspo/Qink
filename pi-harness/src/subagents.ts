@@ -10,8 +10,16 @@
  * 每个主会话的运行为 FIFO 队列、四个并发槽；每个运行可用 agent 定义里的
  * `max_turns` 限轮。结果恰好交付一次：落定的运行进入主会话的下一个可交付
  * 点，除非模型已经通过 `list_agents` 或 `dispatch(wait:true)` 读过它。
+ *
+ * **执行世代（Q45）**：`runId` 在 `resume` 时沿用（同一个子代理会话文件的重
+ * 开），所以它不能回答「哪一代执行」。每次执行另铸一个 `execution`，绑在
+ * 该执行的 live 条目上不可变：控制面（`abort`/`inject`）带它做严格比对、不
+ * 匹配就拒受理，终态面（`settle`）拿它做迟到闸门，投影面（`list`）只对当前
+ * 真可停的执行给 `stopControl` 能力位。设计参考  的 stopControl /
+ * expectedExecutionId，按 Clean Room 红线自行实现（只借设计，不抄代码）。
  */
 
+import { randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Type } from "typebox";
@@ -49,6 +57,34 @@ export interface SubagentRun {
   sessionPath?: string;
   /** 结果已经交付给（或被）主会话的模型读过。 */
   collected?: boolean;
+  /**
+   * 本次执行的世代身份（Q45），由 `begin()` 铸造：spawn 与 resume 各一个新
+   * 值。落定后随 run 一起持久化进 `subagents/index.json`，承载「产生这条终
+   * 态的那一代」。控制命令与终态闸门都以它为准，`runId` 不再单独够用。
+   */
+  execution?: string;
+  /**
+   * 停止能力位：只由 `list()` 在 live 且当前可停的行上现算现给，**不落索
+   * 引**（`settle()` 只写 run 对象，能力位另存投影副本）。
+   */
+  stopControl?: SubagentStopControl;
+}
+
+/** `SubagentRun.stopControl` 的形状（镜像 contracts 的同名类型）。 */
+export interface SubagentStopControl {
+  runId: string;
+  execution: string;
+}
+
+/**
+ * `abort` 的受理结果（镜像 contracts 的 `SubagentsAbortData`：`status` 上线
+ * 上是宽类型 `string`，这里收紧到实际取值）。
+ */
+export interface SubagentAbortResult {
+  runId: string;
+  status: SubagentStatus | "unknown";
+  /** 拒绝受理的原因（世代不匹配等）；受理时缺省 */
+  reason?: string;
 }
 
 export interface SubagentTranscriptData {
@@ -134,6 +170,12 @@ interface LiveRun {
   aborted: boolean;
   /** 已经占住并发槽（排队的运行还没有）。 */
   started: boolean;
+  /**
+   * 本条目的世代，建条目时铸定、此后不可变（Q45）。不靠 `run.execution`：
+   * run 对象会被 `list()`/`claim()`/runner 共享改动，世代身份必须钉在条目上
+   * 才能作为迟到终态与控制命令的比对基准。
+   */
+  readonly execution: string;
   abortReason?: "user" | "archive" | "dispose";
   done: Promise<void>;
   release: () => void;
@@ -454,6 +496,43 @@ export function createSubagentRunner(
 }
 
 /**
+ * 一次执行的世代身份（Q45）：spawn 与 resume 都算新执行，各铸一个新值。
+ * 用 `node:crypto` 的 UUID（不依赖 SDK，也不多一个包）。
+ */
+export function nextExecutionId(): string {
+  return randomUUID();
+}
+
+/** 世代不匹配的拒受理原因。措辞进应答 error 与模型可见的工具结果，保持稳定可断言。 */
+function staleExecutionMessage(runId: string, expected: string, live: string | undefined): string {
+  return `stale execution for run ${runId}: expected ${expected}, live ${live ?? "(none)"}`;
+}
+
+/** 该 live 条目此刻是否真可停：与 `abort()` 的受理面一致，不猜 status。 */
+function isStoppable(entry: LiveRun): boolean {
+  // 已经请求过停止的（aborted 旗标置上、会话中止在途）不再给能力位：同一个
+  // 世代不需要第二个 Stop。
+  return !entry.aborted;
+}
+
+/** 落定副本去能力位（投影字段不属于记录）。 */
+function stripStopControl(run: SubagentRun): SubagentRun {
+  if (!run.stopControl) return run;
+  const { stopControl: _dropped, ...rest } = run;
+  return rest;
+}
+
+/**
+ * live 行的投影副本：总拷贝，不把管理器的内部对象递出（否则调用方改一行
+ * 就是改在飞的事实）；可停时附 `stopControl{runId, execution}`。
+ */
+function projectLiveRun(entry: LiveRun): SubagentRun {
+  const { stopControl: _dropped, ...run } = entry.run;
+  if (!isStoppable(entry)) return run;
+  return { ...run, stopControl: { runId: entry.run.runId, execution: entry.execution } };
+}
+
+/**
  * 管理在飞的运行，把落定的运行投影进名册。运行只在内存里（重启不能续上）；
  * 落定的运行保留会话文件在 `zu/subagents/{captainId}/` 下。
  */
@@ -485,6 +564,32 @@ export class SubagentManager {
     return `run-${Date.now().toString(36)}-${++this.seq}`;
   }
 
+  /**
+   * 世代闸门的判据：这次执行是否仍是当前占着该 runId 的那一代（Q45）。
+   *
+   * 为什么需要：`resume` 沿用 runId，于是同一 runId 的两代执行能并存于一条
+   * 异步链上——老一代的 runner promise 还在途时，`archiveCaptain` 已把它落定
+   * 并从 live 表摘掉，resume 又拿同一个 runId 开了新一代。此时老一代的终态
+   * 必须整体丢弃：写状态会覆盖新执行的 status，`saveSettled` 会覆盖新执行的
+   * 索引记录，`zu.delivery` 与 pending 会让主会话的模型读到一份过期结果。
+   * 条目身份（引用）比世代值更严——同值重铸也算换代。
+   */
+  private isCurrent(entry: LiveRun): boolean {
+    return this.live.get(entry.run.runId) === entry;
+  }
+
+  /**
+   * 终态写入的唯一闸门：非当前世代就丢弃并记日志，返回 true 表示调用方
+   * 必须就此为止（不写状态、不入册、不发交付条目、不入 pending）。
+   */
+  private dropStale(entry: LiveRun, from: string): boolean {
+    if (this.isCurrent(entry)) return false;
+    this.host.log(
+      `subagent terminal dropped: ${from} for run ${entry.run.runId} execution ${entry.execution} is superseded`,
+    );
+    return true;
+  }
+
   private agentsFor(captain: SubagentCaptain): AgentDefinition[] {
     return discoverAgents(captain.cwd, this.host.agentDir, this.host.projectTrusted(captain.cwd), (line) =>
       this.host.log(line),
@@ -507,13 +612,18 @@ export class SubagentManager {
     return new Error(`unknown agent: ${name}; available: ${available || "(none)"}`);
   }
 
+  /**
+   * 名册投影：能力位在投影上现算，不写回 live 的 run 对象（写了就会随终态
+   * 落进索引，重启后遗留行便带着一个按不动也按得坏的钮）。
+   */
   list(filter: { captainId?: string } = {}): SubagentRun[] {
-    const live = [...this.live.values()].map((entry) => entry.run);
     const settled = this.host.settledRuns();
     const byId = new Map<string, SubagentRun>();
-    for (const run of settled) byId.set(run.runId, run);
+    // 落定副本一律不带能力位：索引里若混进旧字段（别的写入方或旧版本），
+    // 也不能让它画出一个语义不确定的 Stop。
+    for (const run of settled) byId.set(run.runId, stripStopControl(run));
     // 活运行比它的落定副本新（resume 沿用了 runId）。
-    for (const run of live) byId.set(run.runId, run);
+    for (const entry of this.live.values()) byId.set(entry.run.runId, projectLiveRun(entry));
     return [...byId.values()]
       .filter((run) => !filter.captainId || run.captainId === filter.captainId)
       .sort((a, b) => b.startedAt - a.startedAt);
@@ -591,7 +701,7 @@ export class SubagentManager {
     return run;
   }
 
-  /** 重开一个落定的子代理会话文件，续跑。 */
+  /** 重开一个落定的子代理会话文件，续跑。runId 沿用、世代新开（`begin` 铸）。 */
   resume(captainId: string, runId: string, task: string): SubagentRun {
     const captain = this.host.captainFor(captainId);
     if (!captain) throw new Error("captain session is not open");
@@ -610,6 +720,8 @@ export class SubagentManager {
       verdict: undefined,
       output: undefined,
       collected: false,
+      // 能力位属于投影不属于记录；execution 由 begin 换成新一代。
+      stopControl: undefined,
     };
     this.begin(captain, definition, run, task, true);
     return run;
@@ -622,10 +734,14 @@ export class SubagentManager {
     task: string,
     resume: boolean,
   ): void {
+    // 每次执行铸一个新世代（spawn 与 resume 都从这里进，两条路天然分开）。
+    const execution = nextExecutionId();
+    run.execution = execution;
     this.host.appendCaptainNote("dispatch", `${resume ? "Resumed" : "Dispatched"} ${run.agent} · ${run.runId}`, {
       runId: run.runId,
       agent: run.agent,
       task,
+      execution,
     });
     let release = () => {};
     const done = new Promise<void>((resolve) => {
@@ -640,6 +756,7 @@ export class SubagentManager {
       session: null,
       aborted: false,
       started: false,
+      execution,
       done,
       release,
     };
@@ -687,17 +804,23 @@ export class SubagentManager {
           if (entry.aborted) void session.abort().catch(() => {});
         },
       });
+      // 迟到终态闸门（Q45）：runner 在途期间这一代可能已被 archive/abort 落定
+      // 并被 resume 重开。那时本次结果属于过期的一代，写下去会覆盖新执行的
+      // 状态/索引记录，所以先于任何字段改动丢掉。
+      if (this.dropStale(entry, "runner result")) return;
       run.sessionPath = result.sessionPath || run.sessionPath;
       const status: SubagentStatus =
         run.status === "interrupted" ? "interrupted" : entry.aborted || result.aborted ? "aborted" : "settled";
       this.settle(
-        run,
+        entry,
         status,
         result.output,
         status === "settled" ? (result.output.match(/verdict:\s*(.+)/i)?.[1] ?? "completed") : status,
       );
     } catch (error) {
-      this.settle(run, "failed", error instanceof Error ? error.message : String(error));
+      // 失败路径同样走闸门：过期一代撞上的错不能盖在新执行身上。
+      if (this.dropStale(entry, "runner failure")) return;
+      this.settle(entry, "failed", error instanceof Error ? error.message : String(error));
     }
   }
 
@@ -724,9 +847,13 @@ export class SubagentManager {
     return "continue";
   }
 
-  private settle(run: SubagentRun, status: SubagentStatus, output: string, verdict: string = status): void {
-    const entry = this.live.get(run.runId);
-    if (!entry) return;
+  /**
+   * 唯一的终态写入点（Q45）：入口就是世代闸门，所以 archive/dispose/abort
+   * 的级联与 runner 的正常落定走同一道门，不会绕过。
+   */
+  private settle(entry: LiveRun, status: SubagentStatus, output: string, verdict: string = status): void {
+    if (this.dropStale(entry, "settle")) return;
+    const run = entry.run;
     this.live.delete(run.runId);
     this.turns.delete(run.runId);
     run.status = status;
@@ -739,6 +866,8 @@ export class SubagentManager {
       status,
       verdict,
       summary: output.slice(0, 2000),
+      // 终态属于那一代：页面据此不会把新一代当成已落定。
+      execution: entry.execution,
     });
     // 用户停掉的运行照常入册，但不能唤醒主会话；dispose/archive 时已经没有
     // 主会话可交付。
@@ -767,23 +896,53 @@ export class SubagentManager {
     return this.run(runId);
   }
 
-  async inject(runId: string, message: string): Promise<void> {
+  async inject(runId: string, message: string, execution?: string): Promise<void> {
     const entry = this.live.get(runId);
+    // 世代校验（Q45）：带了期望世代就必须是当前执行，否则消息会打进一次
+    // 重开的新一代话（调用方看到的还是老名册行）。不带则保持旧行为。
+    if (execution && entry?.execution !== execution) {
+      throw new Error(staleExecutionMessage(runId, execution, entry?.execution));
+    }
     if (!entry?.session) throw new Error("run is not live");
     await entry.session.sendUserMessage(message, { deliverAs: "steer" });
   }
 
-  async abort(runId: string): Promise<void> {
+  /**
+   * 用户/模型的中止。带了 `execution` 就与 live 条目的世代严格比对（Q45）：
+   * 不匹配则不中止、不改状态，只回原因——迟到的老命令不能停掉新一代。
+   * 不带则保持旧行为（兼容旧页面/旧模型），这次中止自然记在本条目的世代上。
+   */
+  async abort(runId: string, execution?: string): Promise<SubagentAbortResult> {
     const entry = this.live.get(runId);
-    if (!entry) return;
+    if (!entry) {
+      // 没有活条目：旧调用面静默无操作（现状）；带世代的调用按不匹配拒受理——
+      // 要停的那一代已经不在，不能顺手停掉后来者。
+      return this.abortResult(
+        runId,
+        execution ? staleExecutionMessage(runId, execution, undefined) : undefined,
+      );
+    }
+    if (execution && execution !== entry.execution) {
+      return this.abortResult(runId, staleExecutionMessage(runId, execution, entry.execution));
+    }
     entry.abortReason = "user";
     entry.aborted = true;
     if (!entry.started) {
       // 排队的运行还没建会话；取消它就是落定。
-      this.settle(entry.run, "aborted", "cancelled before start", "aborted");
-      return;
+      this.settle(entry, "aborted", "cancelled before start", "aborted");
+      return this.abortResult(runId);
     }
     await entry.session?.abort();
+    return this.abortResult(runId);
+  }
+
+  /** abort 的应答体：状态取中止动作之后的事实（无 live 条目则读落定副本）。 */
+  private abortResult(runId: string, reason?: string): SubagentAbortResult {
+    return {
+      runId,
+      status: this.run(runId)?.status ?? "unknown",
+      ...(reason ? { reason } : {}),
+    };
   }
 
   /** 级联：主会话归档时打断它的每个活运行。 */
@@ -797,7 +956,7 @@ export class SubagentManager {
       entry.run.status = "interrupted";
       entry.aborted = true;
       if (!entry.started) {
-        this.settle(entry.run, "interrupted", entry.run.output ?? "", "interrupted");
+        this.settle(entry, "interrupted", entry.run.output ?? "", "interrupted");
         continue;
       }
       try {
@@ -805,8 +964,10 @@ export class SubagentManager {
       } catch {
         // 还没建出会话的运行在下面照常落定。
       }
-      if (this.live.has(entry.run.runId)) {
-        this.settle(entry.run, "interrupted", entry.run.output ?? "", "interrupted");
+      // 世代闸门（Q45）：await 期间这一代可能已被 runner 自己落定，或被 resume
+      // 换成新一代——引用比对比 `live.has(runId)` 严格，不会替新执行写终态。
+      if (this.isCurrent(entry)) {
+        this.settle(entry, "interrupted", entry.run.output ?? "", "interrupted");
       }
     }
   }
@@ -855,6 +1016,8 @@ export class SubagentManager {
       }
       entry.release();
     }
+    // 清空 live 就是换代：下面进度的 runner promise（成功或报错）在 `settle`
+    // 的闸门上会被丢掉（Q45），不会把已释放会话的终态写进索引。
     this.live.clear();
     this.queues.clear();
     this.turns.clear();
@@ -918,7 +1081,7 @@ export function dispatchExtension(
       name: "dispatch",
       label: "Dispatch subagent",
       description:
-        "Dispatch a subagent run in an isolated context. Without a runId, spawn `agent` with `task`. Builtin agents: worker, scout, planner, reviewer. Projects can add names in .pi/agents or .agents/agents; personal definitions live in the agent directory's agents/ folder. With a settled runId and a task, resume it. action=inject sends a message to a live run; action=abort stops it. Returns the run id immediately unless wait=true. At most four runs execute per captain; the rest queue. Read a result with wait=true or list_agents — both claim it so it is delivered only once.",
+        "Dispatch a subagent run in an isolated context. Without a runId, spawn `agent` with `task`. Builtin agents: worker, scout, planner, reviewer. Projects can add names in .pi/agents or .agents/agents; personal definitions live in the agent directory's agents/ folder. With a settled runId and a task, resume it. action=inject sends a message to a live run; action=abort stops it. Every execution carries its own `execution` id (list_agents prints it; a resume mints a new one under the same runId): pass it to abort/inject so a stale command cannot stop or message a newer run — a mismatch is refused. Returns the run id immediately unless wait=true. At most four runs execute per captain; the rest queue. Read a result with wait=true or list_agents — both claim it so it is delivered only once.",
       promptSnippet: "dispatch a subagent run (worker, scout, planner, reviewer) / resume / inject / abort",
       parameters: Type.Object({
         action: Type.Optional(
@@ -932,6 +1095,8 @@ export function dispatchExtension(
         agent: Type.Optional(Type.String()),
         task: Type.Optional(Type.String()),
         runId: Type.Optional(Type.String()),
+        /** 期望世代（abort/inject）：取自 list_agents 的 `execution=`；缺省则照旧行处理。 */
+        execution: Type.Optional(Type.String()),
         message: Type.Optional(Type.String()),
         wait: Type.Optional(Type.Boolean()),
       }),
@@ -939,16 +1104,21 @@ export function dispatchExtension(
         try {
           const action =
             typeof params.action === "string" ? params.action : params.runId ? "resume" : "spawn";
+          const expected = typeof params.execution === "string" && params.execution ? params.execution : undefined;
           if (action === "abort") {
             if (typeof params.runId !== "string") return textResult("runId is required to abort", {}, true);
-            await manager.abort(params.runId);
-            return textResult(`aborted ${params.runId}`, { runId: params.runId });
+            const result = await manager.abort(params.runId, expected);
+            // 世代不匹配：拒绝受理的原因必须让模型看见，不能它以为停成了。
+            if (result.reason) {
+              return textResult(result.reason, { runId: result.runId, status: result.status, reason: result.reason }, true);
+            }
+            return textResult(`aborted ${result.runId}`, { runId: result.runId, status: result.status });
           }
           if (action === "inject") {
             if (typeof params.runId !== "string" || typeof params.message !== "string") {
               return textResult("runId and message are required", {}, true);
             }
-            await manager.inject(params.runId, params.message);
+            await manager.inject(params.runId, params.message, expected);
             return textResult(`injected into ${params.runId}`, { runId: params.runId });
           }
           if (action === "resume") {
@@ -983,7 +1153,7 @@ export function dispatchExtension(
       name: "list_agents",
       label: "List subagents",
       description:
-        "List the captain's subagent runs: live and settled, with status and output. Reading a settled run claims its result.",
+        "List the captain's subagent runs: live and settled, with status, output, and each run's `execution` generation (abort/inject take it as `execution`; a stale one is refused). Live runs that can still be stopped are marked [stoppable]. Reading a settled run claims its result.",
       parameters: Type.Object({}),
       async execute() {
         const runs = manager.list({ captainId });
@@ -994,7 +1164,7 @@ export function dispatchExtension(
             : runs
                 .map(
                   (run) =>
-                    `${run.runId} ${run.agent} ${run.status}${run.verdict ? ` (${run.verdict})` : ""}: ${run.task.slice(0, 120)}${run.output ? `\n  ${run.output.slice(0, 400).replace(/\n/g, "\n  ")}` : ""}`,
+                    `${run.runId} ${run.agent} ${run.status}${run.verdict ? ` (${run.verdict})` : ""} execution=${run.execution ?? "unknown"}${run.stopControl ? " [stoppable]" : ""}: ${run.task.slice(0, 120)}${run.output ? `\n  ${run.output.slice(0, 400).replace(/\n/g, "\n  ")}` : ""}`,
                 )
                 .join("\n"),
           { runs },

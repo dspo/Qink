@@ -19,10 +19,12 @@ import {
   fastTrackFirst,
   interruptMessage,
   loadSessionModels,
+  abortInFlight,
   abortSubagentRun,
   dispatchSubagentRun,
   selectSubagentRun,
   subagentsFor,
+  subagentAbortPending,
   subagentTranscripts,
   pendingUi,
   queueMessage,
@@ -1545,6 +1547,100 @@ describe("子代理名册（_zu/subagents/*）", () => {
     expect(await sending).toBe(false);
     expect(subagentsFor(SESSION)!.error).toBe("run not found");
     expect(await abortSubagentRun("not-bound", "run-1")).toBe(false);
+  });
+
+  test("abortSubagentRun 带期望世代：execution 上桥；缺省时线上不出现 execution 键（Q45）", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    await bindWithRuns(bridge);
+    const abortLines = () => bridge.sent.filter((candidate) => JSON.parse(candidate).type === "_zu/subagents/abort");
+    // 带世代：runId 与 execution 一同上线
+    const sending = abortSubagentRun(SESSION, "run-1", "exec-1");
+    expect(JSON.parse(abortLines()[0]!)).toMatchObject({ type: "_zu/subagents/abort", runId: "run-1", execution: "exec-1" });
+    // 应答不带终态（真后端 abort 一个已 started 的运行，status 仍是 running）：页面只重拉
+    respond(bridge, "_zu/subagents/abort", { runId: "run-1", status: "running" });
+    await tick();
+    respond(bridge, "_zu/subagents/list", { runs: [{ ...RUNS[0], status: "aborted" }, RUNS[1]] });
+    expect(await sending).toBe(true);
+    // 不带世代：键本身不上线（照仓库「可选就不带」的惯例，也兼容不认世代的旧后端）
+    const sendingPlain = abortSubagentRun(SESSION, "run-2");
+    const plain = JSON.parse(abortLines().at(-1)!);
+    expect(plain.runId).toBe("run-2");
+    expect(Object.prototype.hasOwnProperty.call(plain, "execution")).toBe(false);
+    respond(bridge, "_zu/subagents/abort", { runId: "run-2", status: "settled" });
+    await tick();
+    respond(bridge, "_zu/subagents/list", { runs: RUNS });
+    expect(await sendingPlain).toBe(true);
+    expect(abortLines()).toHaveLength(2);
+  });
+
+  test("abortSubagentRun 在途门：未出结论不重发，结论后放开；resetStore 清门（Q45）", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    await bindWithRuns(bridge);
+    const abortLines = () => bridge.sent.filter((candidate) => JSON.parse(candidate).type === "_zu/subagents/abort");
+    const first = abortSubagentRun(SESSION, "run-1", "exec-1");
+    const second = abortSubagentRun(SESSION, "run-1", "exec-1");
+    // 同一行的重复点击：只发一发，第二发当场本地拒掉（不上桥、不走失败行）
+    expect(abortLines()).toHaveLength(1);
+    expect(await second).toBe(false);
+    expect(subagentsFor(SESSION)!.error).toBeUndefined();
+    expect(abortInFlight(SESSION, "run-1", "exec-1")).toBe(true);
+    // 在途位比的是期望世代：新一代是另一个合法中止目标，没被旧请求锁住
+    expect(abortInFlight(SESSION, "run-1", "exec-2")).toBe(false);
+    expect(abortInFlight(SESSION, "run-1")).toBe(false);
+    expect(subagentAbortPending.value[SESSION]!["run-1"]).toBe("exec-1");
+    respond(bridge, "_zu/subagents/abort", { runId: "run-1", status: "running" });
+    await tick();
+    respond(bridge, "_zu/subagents/list", { runs: [{ ...RUNS[0], status: "aborted" }, RUNS[1]] });
+    expect(await first).toBe(true);
+    // 结论已下：门放开，同一行能再发一发
+    expect(abortInFlight(SESSION, "run-1", "exec-1")).toBe(false);
+    const third = abortSubagentRun(SESSION, "run-1", "exec-1");
+    expect(abortLines()).toHaveLength(2);
+    respond(bridge, "_zu/subagents/abort", { runId: "run-1", status: "aborted" });
+    await tick();
+    respond(bridge, "_zu/subagents/list", { runs: RUNS });
+    expect(await third).toBe(true);
+    // resetStore 清门（单测夹具与重绑不留残余在途位）
+    void abortSubagentRun(SESSION, "run-2", "exec-2");
+    expect(abortInFlight(SESSION, "run-2", "exec-2")).toBe(true);
+    resetStore();
+    expect(subagentAbortPending.value).toEqual({});
+  });
+
+  test("execution 与 stopControl 的形状校验：非空串才收、runId 必须与本行同指，否则能力位整字段丢（Q45）", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const base = { captainId: SESSION, agent: "scout", task: "找一下入口", status: "running", startedAt: 100 };
+    const rows = [
+      { ...base, runId: "run-blank-exec", execution: "" },
+      { ...base, runId: "run-number-exec", execution: 42 },
+      { ...base, runId: "run-half", stopControl: { runId: "run-half" } },
+      { ...base, runId: "run-empty-exec", stopControl: { runId: "run-empty-exec", execution: "" } },
+      { ...base, runId: "run-no-runid", stopControl: { execution: "exec-no-runid" } },
+      { ...base, runId: "run-number-runid", stopControl: { runId: 5, execution: "exec-number-runid" } },
+      { ...base, runId: "run-not-record", stopControl: "yes" },
+      // 错位的能力位：两键齐备但 runId 指向另一条运行（abort 会用这把 runId，收下就等于停错目标）
+      { ...base, runId: "run-cross-target", execution: "exec-cross", stopControl: { runId: "run-somebody-else", execution: "exec-cross" } },
+      { ...base, runId: "run-good", execution: "exec-good", stopControl: { runId: "run-good", execution: "exec-good" } },
+    ];
+    await bindWithRuns(bridge, rows);
+    const runs = subagentsFor(SESSION)!.runs;
+    // 字段形状不对不连累整行：九行都在（宁缺毋错只针对可选字段）
+    expect(runs.map((run) => run.runId)).toEqual(rows.map((row) => row.runId));
+    const rowOf = (runId: string) => runs.find((run) => run.runId === runId)!;
+    // execution：非空串才收
+    expect("execution" in rowOf("run-blank-exec")).toBe(false);
+    expect("execution" in rowOf("run-number-exec")).toBe(false);
+    expect(rowOf("run-good").execution).toBe("exec-good");
+    // stopControl：半残的整字段丢（不留键，页面就不会画出按不下去的钮）
+    for (const runId of ["run-half", "run-empty-exec", "run-no-runid", "run-number-runid", "run-not-record"]) {
+      expect("stopControl" in rowOf(runId)).toBe(false);
+    }
+    // runId 不同指：能力位丢，但行本身的世代与状态留着（只废钮，不废行）
+    const cross = rowOf("run-cross-target");
+    expect("stopControl" in cross).toBe(false);
+    expect(cross.execution).toBe("exec-cross");
+    expect(cross.status).toBe("running");
+    expect(rowOf("run-good").stopControl).toEqual({ runId: "run-good", execution: "exec-good" });
   });
 
   test("dispatchSubagentRun：agent/task trim 后上桥，成功重拉名册；空白拒绝", async () => {

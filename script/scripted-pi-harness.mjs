@@ -33,7 +33,10 @@
 //   - 会话状态只在内存：close 即丢弃（真实 mux 保留 id/cwd 供休眠后重新附着）；
 //   - 无会话文件落盘，get_state 不返回 sessionFile；
 //   - confirm / input 剧本的界面请求发在助手消息之前、不包在工具执行里：真实
-//     后端的这类请求来自工具执行期间的扩展。
+//     后端的这类请求来自工具执行期间的扩展；
+//   - 子代理中止的「稍后落定」由名册读取触发（Q45）：真后端由 runner 返回时
+//     `settle()`，这里没有 runner。可观测语义两边同构（已 started 的行受理后应答
+//     仍是 running、能力位当场收回、queued 行同步落定），只是终态写入的时机不同。
 //
 // 剧本按 prompt 的 message 前缀选择，文本完全确定（不含随机）：
 //   默认 / text:     纯文本一轮（标题、列表、表格、围栏代码块、行内代码）
@@ -440,6 +443,14 @@ export const SUBAGENTS_RUN_SETTLED = "run-selftest-settled";
 export const SUBAGENTS_TASK_RUNNING = "找一下名册的入口";
 export const SUBAGENTS_TASK_SETTLED = "改一下装订线";
 export const SUBAGENTS_OUTPUT = "改完了 `src/app.ts` 的装订线。";
+/**
+ * 世代不匹配的拒受理原因（Q45）：逐字照 pi-harness/src/subagents.ts 的
+ * `staleExecutionMessage`——这段文案进应答 error，页面原样落名册的安静失败行，
+ * 假后端不一致就会让自检与真机看到的不是同一回事。
+ */
+function scriptedStaleExecution(runId, expected, live) {
+  return `stale execution for run ${runId}: expected ${expected}, live ${live ?? "(none)"}`;
+}
 /** 完成消息（formatCompletionBatch 的单运行形状）：进对话上下文的那一条 */
 export const SUBAGENTS_COMPLETION_TEXT = `Subagent results:\n\n## ${SUBAGENTS_RUN_SETTLED} · worker · settled\nTask: ${SUBAGENTS_TASK_SETTLED}\nOutput:\n${SUBAGENTS_OUTPUT}`;
 export const SUBAGENTS_CLOSING_TEXT = "名册已同步，这是子代理剧本的收尾文本。";
@@ -844,6 +855,11 @@ class ScriptedSession {
     /** 子代理名册（subagents: 剧本与 _zu/subagents/* 的内存事实；真实后端在管理器内存 + 全局索引） */
     this.subagentRuns = [];
     this.subagentSeq = 0;
+    /** 已受理但终态未写的中止（Q45）：照 manager 的 LiveRun.aborted——能力位当场
+     * 收回；集合里只放「已 started 且还在等落定」的行，名册读取结算时摘除 */
+    this.subagentAbortRequested = new Set();
+    /** 世代序号（Q45）：真后端用 randomUUID，这里用可断言的序号（内容无人解析） */
+    this.subagentExecutionSeq = 0;
     // 在途一轮的事件行缓存（对照 runtime.ts 的 turnLines）：窗口从最近的
     // agent_start 起、到 agent_settled 止；超限后置 turnCapped，放弃缓存不再重放
     this.turnLines = [];
@@ -1139,13 +1155,16 @@ class ScriptedSession {
   /**
    * subagents: 剧本的种子（幂等）：running + settled 各一份。派发/交付条目
    * 照 pi-harness 的 appendCaptainNote 经 appendCustomEntry 广播 entry_appended
-   * ——页面的名册刷新信号，不轮询。
+   * ——页面的名册刷新信号，不轮询。每次执行铸一个 `execution` 世代（Q45）：
+   * settled 那条也带——落定后记录承载的是「产生这条终态的那一代」。
    */
   seedSubagents() {
     if (this.subagentRuns.length > 0) return;
     const now = Date.now();
+    const executionRunning = this.nextExecutionId();
+    const executionSettled = this.nextExecutionId();
     this.subagentRuns = [
-      { runId: SUBAGENTS_RUN_RUNNING, captainId: this.id, agent: "scout", task: SUBAGENTS_TASK_RUNNING, status: "running", startedAt: now },
+      { runId: SUBAGENTS_RUN_RUNNING, captainId: this.id, agent: "scout", task: SUBAGENTS_TASK_RUNNING, status: "running", startedAt: now, execution: executionRunning },
       {
         runId: SUBAGENTS_RUN_SETTLED,
         captainId: this.id,
@@ -1157,10 +1176,62 @@ class ScriptedSession {
         verdict: "completed",
         output: SUBAGENTS_OUTPUT,
         collected: true,
+        execution: executionSettled,
       },
     ];
     this.appendCustomEntry("zu.dispatch", { runId: SUBAGENTS_RUN_RUNNING, agent: "scout", task: SUBAGENTS_TASK_RUNNING });
     this.appendCustomEntry("zu.delivery", { runId: SUBAGENTS_RUN_SETTLED, status: "settled", verdict: "completed", summary: SUBAGENTS_OUTPUT.slice(0, 2000) });
+  }
+
+  /** 新铸一个执行世代（Q45）：照 manager 的 nextExecutionId，一次执行一个。 */
+  nextExecutionId() {
+    this.subagentExecutionSeq += 1;
+    return `exec-${this.subagentExecutionSeq}`;
+  }
+
+  /**
+   * 该行此刻是否还能停（Q45）：照 manager 的 isStoppable——在飞（queued/running）
+   * 且没请求过中止。已请求过停止的不再给能力位：同一个世代不需要第二个 Stop。
+   * 旗标用 `subagentAbortRequested` 而不是看 status：真后端 abort 一个已 started
+   * 的运行后 status 仍是 running（终态等 runner 返回），只有旗标能表达「已受理但未落定」。
+   */
+  subagentStoppable(run) {
+    return (run.status === "queued" || run.status === "running") && !this.subagentAbortRequested.has(run.runId);
+  }
+
+  /**
+   * 把「已受理中止但还没写终态」的行落定（Q45）。真后端的终态由 runner 返回时
+   * `settle()` 落笔（带 zu.delivery 条目），假后端没有 runner，就把这个「稍后」落在
+   * 下一次名册读取上——读取即结算，等价于 runner 那一刻回了话。queued 行不走这里
+   * （manager 的 `!entry.started` 分支在受理时就同步落定）。
+   */
+  subagentDrainAborts() {
+    for (const runId of [...this.subagentAbortRequested]) {
+      const run = this.subagentRuns.find((candidate) => candidate.runId === runId);
+      // 只处理已 started 的：queued 行在受理时就同步落定（不在旗标里）
+      if (!run || run.status !== "running") continue;
+      run.status = "aborted";
+      run.settledAt = Date.now();
+      run.verdict = "aborted";
+      run.output = "cancelled by user";
+      // 终态与交付条目同笔写（照 manager.settle）；旗标同时摘除：重复读取不重发
+      // 条目，而 resume（同 runId 的新世代）走自己的受理路，不会误拿旧终态。
+      this.subagentAbortRequested.delete(runId);
+      this.appendCustomEntry("zu.delivery", { runId, status: "aborted", verdict: "aborted", summary: "cancelled by user" });
+    }
+  }
+
+  /**
+   * 名册投影（Q45）：先结算待落定的中止（见 `subagentDrainAborts`），再现算能力位
+   * （照 manager 的 projectLiveRun）：`execution` 是记录字段，`stopControl` 只给真
+   * 可停的行，落定行与已请求过停止的行一律不带。页面据此决定画不画 Stop 钮，
+   * 不再按 status 字符串猜。
+   */
+  subagentListRuns() {
+    this.subagentDrainAborts();
+    return this.subagentRuns.map((run) =>
+      this.subagentStoppable(run) ? { ...run, stopControl: { runId: run.runId, execution: run.execution } } : { ...run },
+    );
   }
 
   /** 一个运行的转录；找不到回 null——空转录不会被误当一次成功读取（照 manager.transcript） */
@@ -1174,18 +1245,44 @@ class ScriptedSession {
     return { run: structuredClone(run), messages };
   }
 
-  /** 中止：running/queued 落定为 aborted 并写交付条目；终态运行幂等不动 */
-  subagentAbort(runId) {
+  /**
+   * 中止（Q45，与真后端 manager.abort 同构）：带了期望世代就与该行当前在飞的那一代
+   * 严格比对，不匹配则不停、不改状态、不收能力位，只回原因原话。
+   *
+   * 受理后的落定时机分两叉，照 manager 的两条分支：
+   * - queued（未 started）：取消它就是落定——同步写 aborted/verdict/settledAt 与交付
+   *   条目，应答 `status: "aborted"`。
+   * - running（已 started）：只置 aborted 旗标（照 `entry.aborted`），应答 `status` 仍是
+   *   **running**：终态要等 runner 返回才写（假后端在下一次名册读取时结算）。
+   *   旗标当场生效：能力位收回，同一个世代不再给第二个 Stop。
+   *
+   * 前端因此绝不能按这条应答画终态（见 sessions.ts 的 abortSubagentRun：成功只有重拉）。
+   * 已落定的行幂等不动。
+   */
+  subagentAbort(runId, execution) {
     const run = this.subagentRuns.find((candidate) => candidate.runId === runId);
     if (!run) return null;
-    if (run.status === "queued" || run.status === "running") {
-      run.status = "aborted";
-      run.settledAt = Date.now();
-      run.verdict = "aborted";
-      run.output = "cancelled by user";
-      this.appendCustomEntry("zu.delivery", { runId, status: "aborted", verdict: "aborted", summary: "cancelled by user" });
+    if (execution) {
+      // 不在飞（已落定、已请求过中止或终态已写）就没有可比的世代 → live (none)，
+      // 同 manager.abort 对无 live 条目且带世代的调用。
+      const live = this.subagentStoppable(run) ? run.execution : undefined;
+      if (execution !== live) return { reason: scriptedStaleExecution(runId, execution, live) };
     }
-    return structuredClone(run);
+    if (this.subagentStoppable(run)) {
+      if (run.status === "queued") {
+        // 未 started：取消它就是落定（manager 的 !entry.started 分支）——同步写终态与条目。
+        run.status = "aborted";
+        run.settledAt = Date.now();
+        run.verdict = "aborted";
+        run.output = "cancelled by user";
+        this.appendCustomEntry("zu.delivery", { runId, status: "aborted", verdict: "aborted", summary: "cancelled by user" });
+      } else {
+        // 已 started：只置旗标（照 entry.aborted）——能力位当场收回，而终态不在此写：
+        // 它等 runner 返回（假后端由下一次名册读取结算，见 subagentDrainAborts）。
+        this.subagentAbortRequested.add(runId);
+      }
+    }
+    return { run: structuredClone(run) };
   }
 
   /** 手动派发（与模型的 dispatch 工具同一份事实）：新运行 queued + 派发条目 */
@@ -1199,6 +1296,8 @@ class ScriptedSession {
       status: "queued",
       startedAt: Date.now(),
       collected: false,
+      // 照真后端：世代在 begin（spawn/resume 的公共入口）铸，queued 也带。
+      execution: this.nextExecutionId(),
     };
     this.subagentRuns.push(run);
     this.appendCustomEntry("zu.dispatch", { runId: run.runId, agent, task });
@@ -2109,7 +2208,8 @@ async function handleCommand(session, command, commandId, type) {
         return;
       }
       case "_zu/subagents/list": {
-        session.outPayload(successResponse(commandId, type, { runs: structuredClone(session.subagentRuns) }));
+        // 投影面：先结算待落定的中止，再现算能力位（Q45：execution 来自记录，stopControl 不落记录）
+        session.outPayload(successResponse(commandId, type, { runs: session.subagentListRuns() }));
         return;
       }
       case "_zu/subagents/transcript": {
@@ -2143,12 +2243,21 @@ async function handleCommand(session, command, commandId, type) {
           session.outPayload(errorResponse(commandId, type, "runId is required"));
           return;
         }
-        const run = session.subagentAbort(runId);
-        if (!run) {
+        // 世代透传（Q45，照 runtime.ts 的同名 case）：不匹配时不中止、不改状态，
+        // 只回原因；错误应答不带 data。受理也不等于落定：已 started 的行应答
+        // status 仍是 running（真后端要等 runner 返回才写终态），所以 status 只是事实
+        // 快照，不是终态信号——页面必须重拉名册。
+        const execution = typeof command.execution === "string" && command.execution ? command.execution : undefined;
+        const aborted = session.subagentAbort(runId, execution);
+        if (!aborted) {
           session.outPayload(errorResponse(commandId, type, `run ${runId} not found`));
           return;
         }
-        session.outPayload(successResponse(commandId, type, { runId, status: run.status }));
+        if (aborted.reason) {
+          session.outPayload(errorResponse(commandId, type, aborted.reason));
+          return;
+        }
+        session.outPayload(successResponse(commandId, type, { runId, status: aborted.run.status }));
         return;
       }
       default: {
