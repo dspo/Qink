@@ -1,6 +1,6 @@
 /**
  * 预览类型路由单测：text / image / binary / large 判定、base64 解码、
- * 大小格式化、扩展名 → 语言映射。纯函数，无 DOM。
+ * 大小格式化。纯函数，无 DOM。（语言匹配已交给 @codemirror/language-data）
  */
 import { describe, expect, test } from "bun:test";
 import type { TextOk } from "./bridge/types";
@@ -12,7 +12,6 @@ import {
   formatSize,
   isImagePath,
 } from "./preview";
-import { languageForPath } from "./highlight-lang";
 
 const textOk: TextOk = { ok: true, size: 10, text: "hello", encoding: "utf-8" };
 
@@ -83,27 +82,5 @@ describe("formatSize", () => {
     expect(formatSize(2048)).toBe("2.0 KiB");
     expect(formatSize(5 * 1024 * 1024)).toBe("5.0 MiB");
     expect(formatSize(-1)).toBe("未知大小");
-  });
-});
-
-describe("languageForPath", () => {
-  test("扩展名映射到已装 grammar", () => {
-    expect(languageForPath("/r/main.ts")).toBe("typescript");
-    expect(languageForPath("/r/App.tsx")).toBe("tsx");
-    expect(languageForPath("/r/script.py")).toBe("python");
-    expect(languageForPath("/r/CMakeLists.txt")).toBeNull();
-    expect(languageForPath("/r/a.yaml")).toBe("yaml");
-    expect(languageForPath("/r/a.cpp")).toBe("cpp");
-    expect(languageForPath("/r/a.h")).toBe("c");
-  });
-
-  test("未知扩展名 / 无扩展名 → null（普通 <pre>）", () => {
-    expect(languageForPath("/r/data.unknown")).toBeNull();
-    expect(languageForPath("/r/Makefile")).toBeNull();
-    expect(languageForPath("/r/.gitignore")).toBeNull();
-  });
-
-  test("shell rc 文件按名字命中 bash", () => {
-    expect(languageForPath("/home/u/.zshrc")).toBe("bash");
   });
 });

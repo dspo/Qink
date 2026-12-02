@@ -3,6 +3,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QSaveFile>
 #include <QFileSystemWatcher>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -152,6 +153,10 @@ void CodespaceBridge::request(int id, const QString &method, const QString &para
     else if (method == QLatin1String("readRange"))
         doReadRange(id, abs, params.value(QLatin1String("offset")).toVariant().toLongLong(),
                     params.value(QLatin1String("length")).toVariant().toLongLong());
+    else if (method == QLatin1String("writeText"))
+        doWriteText(id, abs, params.value(QLatin1String("text")).toString(),
+                    params.value(QLatin1String("baseMtime")).toVariant().toLongLong(),
+                    params.value(QLatin1String("force")).toBool());
     else
         emitResponse(id, {{"ok", false}, {"error", "unknown method: " + method}});
 }
@@ -237,13 +242,22 @@ void CodespaceBridge::doReadText(int id, const QString &abs)
                     result = {{"ok", false}, {"error", "cannot open"}};
                 } else {
                     QByteArray bytes = f.readAll();
-                    // UTF-8 BOM 剥除；本期统一按 UTF-8 解码（非 UTF-8 手动选编码后置）
-                    if (bytes.startsWith("\xEF\xBB\xBF"))
+                    const bool hasBom = bytes.startsWith("\xEF\xBB\xBF");
+                    if (hasBom)
                         bytes.remove(0, 3);
-                    result = {{"ok", true},
-                              {"text", QString::fromUtf8(bytes)},
-                              {"encoding", "utf-8"},
-                              {"size", size}};
+                    // 严格 UTF-8 校验：有损解码 roundtrip 不符即非 UTF-8（GBK/Latin-1 等），
+                    // 归不可编辑态（binary），杜绝「读→改→存」静默转码破坏原字节（评审问题 1）。
+                    // BOM 在 doWriteText 侧按磁盘现状保留，readText 只管剥除供显示
+                    const QString decoded = QString::fromUtf8(bytes);
+                    if (decoded.toUtf8() != bytes) {
+                        result = {{"ok", true}, {"binary", true}, {"size", size}};
+                    } else {
+                        result = {{"ok", true},
+                                  {"text", decoded},
+                                  {"encoding", "utf-8"},
+                                  {"size", size},
+                                  {"mtime", fi.lastModified().toMSecsSinceEpoch()}};
+                    }
                 }
             }
         }
@@ -301,6 +315,44 @@ void CodespaceBridge::doReadRange(int id, const QString &abs, qint64 offset, qin
                           {"total", total}};
             }
         }
+        return result;
+    });
+}
+
+void CodespaceBridge::doWriteText(int id, const QString &abs, const QString &text, qint64 baseMtime, bool force)
+{
+    runFs(id, [abs, text, baseMtime, force] {
+        QVariantMap result;
+        const QFileInfo fi(abs);
+        // 冲突门：磁盘现 mtime（不存在计 0）与页面读取时的 baseMtime 不符即冲突，
+        // force 跳过（用户选择覆盖）。mtime 粒度受文件系统限制（同秒速改可能漏检，v1 接受）
+        const qint64 currentMtime = fi.exists() ? fi.lastModified().toMSecsSinceEpoch() : 0;
+        if (!force && currentMtime != baseMtime) {
+            result = {{"ok", false}, {"error", "conflict"}, {"mtime", currentMtime}};
+            return result;
+        }
+        // QSaveFile 原子写（temp + rename），保留权限；失败不损原文件
+        QSaveFile f(abs);
+        if (!f.open(QIODevice::WriteOnly)) {
+            result = {{"ok", false}, {"error", "cannot open for write"}};
+            return result;
+        }
+        QByteArray bytes = text.toUtf8();
+        // 保留既有 UTF-8 BOM（读磁盘头 3 字节），避免保存静默丢 BOM（评审问题 1）
+        if (readHead(abs, 3).startsWith("\xEF\xBB\xBF"))
+            bytes.prepend("\xEF\xBB\xBF");
+        if (f.write(bytes) != bytes.size()) {
+            result = {{"ok", false}, {"error", "write failed"}};
+            return result;
+        }
+        if (!f.commit()) {
+            result = {{"ok", false}, {"error", "commit failed"}};
+            return result;
+        }
+        const QFileInfo after(abs);
+        result = {{"ok", true},
+                  {"mtime", after.lastModified().toMSecsSinceEpoch()},
+                  {"size", after.size()}};
         return result;
     });
 }

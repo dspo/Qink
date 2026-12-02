@@ -1,14 +1,15 @@
 /**
  * 代码空间主页面：左树右预览。桥才是地址（root 由宿主注入），无路由。
  * 状态纪律：目录列表懒加载（展开才 readDir）；已展开目录 + 当前预览文件
- * 登记 watch；fsChanged 只刷新受影响的已加载目录与当前预览。
+ * 登记 watch；fsChanged 刷新受影响的已加载目录；当前预览文件的变更由
+ * PreviewSession 自己订阅裁决（干净自刷 / 脏提示 / 自保存对账）。
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 import { connectBridge } from "./bridge/connect";
 import { createRpc, type Rpc } from "./bridge/rpc";
 import type { CodespaceBridge } from "./bridge/types";
 import { createFsApi, type FsApi } from "./fs";
-import { baseName, breadcrumbs, chainFromRoot, dirsToRefresh, parentPath } from "./tree";
+import { baseName, breadcrumbs, chainFromRoot, dirsToRefresh } from "./tree";
 import { TreeView, type DirState } from "./components/Tree";
 import { Preview } from "./components/Preview";
 
@@ -27,12 +28,10 @@ export function App() {
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [selected, setSelected] = useState<string | null>(null);
   const [showHidden, setShowHidden] = useState(false);
-  const [previewNonce, setPreviewNonce] = useState(0);
 
   // 信号回调里读最新状态：refs 与 state 同步（effect 里赋值）
   const sessionRef = useRef<Session | null>(null);
   const dirsRef = useRef(dirs);
-  const selectedRef = useRef(selected);
   const watchedRef = useRef<Set<string>>(new Set());
   // per-path 单调 token：同路径并发 readDir 只接受最新发起的应答（D-201）
   const dirTokensRef = useRef<Map<string, number>>(new Map());
@@ -43,9 +42,6 @@ export function App() {
   useEffect(() => {
     dirsRef.current = dirs;
   }, [dirs]);
-  useEffect(() => {
-    selectedRef.current = selected;
-  }, [selected]);
 
   /** 懒加载一个目录（幂等重入：重复调用就是刷新） */
   const loadDir = useCallback((path: string) => {
@@ -98,11 +94,6 @@ export function App() {
         offs.push(
           bridge.onFsChanged((paths) => {
             for (const dir of dirsToRefresh(paths, [...dirsRef.current.keys()])) loadDir(dir);
-            const previewing = selectedRef.current;
-            // 预览文件本身或其父目录变更（可能被删/重建）：重读预览
-            if (previewing && (paths.includes(previewing) || paths.includes(parentPath(previewing)))) {
-              setPreviewNonce((nonce) => nonce + 1);
-            }
           }),
         );
         bridge.reportTitle(baseName(bridge.root) || bridge.root);
@@ -228,7 +219,7 @@ export function App() {
         </aside>
         <main className="content">
           {selected ? (
-            <Preview api={session.api} path={selected} nonce={previewNonce} root={root} />
+            <Preview api={session.api} bridge={session.bridge} path={selected} root={root} dark={dark} />
           ) : (
             <div className="empty">选择左侧文件以预览</div>
           )}

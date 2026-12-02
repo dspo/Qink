@@ -22,16 +22,26 @@ export interface FsError {
 
 export type DirResult = { ok: true; entries: FsEntry[] } | FsError;
 
-/** readText 成功：文本 / 二进制 / 超大三态（binary / tooLarge 缺省视为 false） */
+/**
+ * readText 成功：文本 / 二进制 / 超大三态（binary / tooLarge 缺省视为 false）。
+ * mtime（毫秒）只在文本分支返回——编辑保存的冲突门基准；binary / tooLarge 不带。
+ */
 export type TextOk = {
   ok: true;
   size: number;
   text?: string;
   encoding?: string;
+  mtime?: number;
   binary?: boolean;
   tooLarge?: boolean;
 };
 export type TextResult = TextOk | FsError;
+
+/** writeText 成功：原子写后的新 mtime（毫秒）与字节数 */
+export type WriteOk = { ok: true; mtime: number; size: number };
+/** writeText 冲突：磁盘 mtime ≠ baseMtime 且非 force（原文件不损），带磁盘现 mtime */
+export type WriteConflict = { ok: false; error: "conflict"; mtime: number };
+export type WriteResult = WriteOk | WriteConflict | FsError;
 
 export type ProbeResult = { ok: true; size: number; binary: boolean; tooLarge: boolean } | FsError;
 
@@ -40,8 +50,8 @@ export type ImageResult = { ok: true; dataUrl: string; mime: string; size: numbe
 /** readRange 成功：data 是 base64，total 是文件总字节数 */
 export type RangeResult = { ok: true; data: string; total: number } | FsError;
 
-/** request 的 method 取值（本期只读五件套） */
-export type FsMethod = "readDir" | "readText" | "probe" | "readImage" | "readRange";
+/** request 的 method 取值（读五件套 + 编辑阶段的 writeText） */
+export type FsMethod = "readDir" | "readText" | "probe" | "readImage" | "readRange" | "writeText";
 
 /**
  * 页面视角的桥：属性读现值，方法发请求，信号订阅返回退订函数。

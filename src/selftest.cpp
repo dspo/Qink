@@ -874,6 +874,53 @@ int run(QQmlApplicationEngine *engine)
 
             const QVariantMap esc = csRpc(3, "readDir", "{\"path\":\"/etc\"}");
             check(!esc["ok"].toBool(), "沙箱：root 越界路径拒绝");
+
+            // 写侧：以 readText 回传的 mtime 为基线原子写，真读盘验证
+            const qint64 baseMtime = txt["mtime"].toLongLong();
+            const QString helloPath = csRoot + "/hello.txt";
+            const QVariantMap wr = csRpc(4, "writeText",
+                QString("{\"path\":\"%1\",\"text\":\"edited\\n\",\"baseMtime\":%2}").arg(helloPath).arg(baseMtime));
+            QFile rf(helloPath);
+            const QString diskAfter = rf.open(QIODevice::ReadOnly) ? QString::fromUtf8(rf.readAll()) : QString();
+            check(wr["ok"].toBool() && diskAfter == QLatin1String("edited\n"),
+                  "writeText 原子写：磁盘内容更新");
+
+            // 冲突门：陈旧 baseMtime（0）与磁盘不符 → 拒绝，不损原文件
+            const QVariantMap cf = csRpc(5, "writeText",
+                QString("{\"path\":\"%1\",\"text\":\"x\",\"baseMtime\":0}").arg(helloPath));
+            QFile rf2(helloPath);
+            const QString diskConflict = rf2.open(QIODevice::ReadOnly) ? QString::fromUtf8(rf2.readAll()) : QString();
+            check(!cf["ok"].toBool() && cf["error"].toString() == QLatin1String("conflict")
+                      && diskConflict == QLatin1String("edited\n"),
+                  "writeText 冲突门：陈旧基线拒绝且原文件不损");
+
+            // force 覆盖：跳过冲突门
+            const QVariantMap fw = csRpc(6, "writeText",
+                QString("{\"path\":\"%1\",\"text\":\"forced\\n\",\"baseMtime\":0,\"force\":true}").arg(helloPath));
+            QFile rf3(helloPath);
+            const QString diskForced = rf3.open(QIODevice::ReadOnly) ? QString::fromUtf8(rf3.readAll()) : QString();
+            check(fw["ok"].toBool() && diskForced == QLatin1String("forced\n"),
+                  "writeText force：跳过冲突门覆盖写");
+
+            // 非 UTF-8（GBK 字节）→ 严格校验归 binary 不可编辑，杜绝静默转码（问题 1）
+            QFile gf(csRoot + "/gbk.txt");
+            if (gf.open(QIODevice::WriteOnly)) { gf.write(QByteArray("\xD6\xD0\xCE\xC4")); gf.close(); }
+            const QVariantMap gbk = csRpc(7, "readText", QString("{\"path\":\"%1/gbk.txt\"}").arg(csRoot));
+            check(gbk["ok"].toBool() && gbk["binary"].toBool(),
+                  "readText 非 UTF-8：归 binary 不可编辑（防静默转码）");
+
+            // BOM 文件：读剥 BOM 显示，写保留 BOM（问题 1）
+            QFile bf(csRoot + "/bom.txt");
+            if (bf.open(QIODevice::WriteOnly)) { bf.write(QByteArray("\xEF\xBB\xBF" "bom content\n")); bf.close(); }
+            const QVariantMap bom = csRpc(8, "readText", QString("{\"path\":\"%1/bom.txt\"}").arg(csRoot));
+            check(bom["ok"].toBool() && bom["text"].toString() == QLatin1String("bom content\n"),
+                  "readText BOM：剥除供显示");
+            const QVariantMap bomWr = csRpc(9, "writeText",
+                QString("{\"path\":\"%1/bom.txt\",\"text\":\"changed\\n\",\"baseMtime\":%2}").arg(csRoot).arg(bom["mtime"].toLongLong()));
+            QFile brf(csRoot + "/bom.txt");
+            const QByteArray bomDisk = brf.open(QIODevice::ReadOnly) ? brf.readAll() : QByteArray();
+            check(bomWr["ok"].toBool() && bomDisk == QByteArray("\xEF\xBB\xBF" "changed\n"),
+                  "writeText BOM：保存保留 BOM 不丢");
         }
 
         QDir(qEnvironmentVariable("STEER_STATE_ROOT")).removeRecursively();

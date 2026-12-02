@@ -8,8 +8,9 @@
  * 清单规则（与 vite.config.ts 的约定一一对应）：
  *   index.html            页面壳
  *   app.js / app.css      入口与样式（宿主硬编码引用）
- *   shiki.js              固定名的高亮器 chunk（动态 import 懒加载）
- *   chunk-*.js            rolldown 的拆分与运行时胶水（文件名已剥哈希）
+ *   codemirror.js         固定名的 CM6 运行时内核 chunk（随主包加载）
+ *   cm-*.js               各语言 grammar 包（按包名派生，动态 import 懒加载）
+ *   chunk-*.js            动态入口 facade 与 rolldown 胶水（文件名已剥哈希/按包名派生）
  * 清单本身落在 script/dist-manifest.json；内容变化时跑
  * `bun run build && node script/check-dist.mjs --write` 重新生成后 review。
  */
@@ -25,7 +26,8 @@ const NAME_RULES = [
   /^index\.html$/,
   /^app\.js$/,
   /^app\.css$/,
-  /^shiki\.js$/,
+  /^codemirror\.js$/,
+  /^cm-[A-Za-z0-9._-]+\.js$/,
   /^chunk-[A-Za-z0-9._-]+\.js$/,
 ];
 

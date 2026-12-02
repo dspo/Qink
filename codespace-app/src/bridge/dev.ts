@@ -20,8 +20,17 @@ interface DevFile {
   mime?: string;
   /** 超大文件：只造 meta，readRange 现生成 */
   tooLarge?: boolean;
+  /** 非 UTF-8（GBK/Latin-1）：宿主严格校验归 binary 不可编辑，镜像同语义（问题 1） */
+  nonUtf8?: boolean;
+  /** 带 UTF-8 BOM：读剥写留，size 计 +3（问题 1） */
+  bom?: boolean;
   size?: number;
+  /** 毫秒 mtime（writeText 单调递增，冲突门对账基准） */
+  mtime: number;
 }
+
+/** 开发夹具的初始 mtime（与 entriesOf 的旧常量一致） */
+const BASE_MTIME = 1_700_000_000_000;
 interface DevDir {
   kind: "dir";
 }
@@ -90,7 +99,8 @@ function bigLogContent(): string {
 function buildFs(): Map<string, DevNode> {
   const fs = new Map<string, DevNode>();
   const dir = (path: string) => fs.set(path, { kind: "dir" });
-  const file = (path: string, node: Omit<DevFile, "kind">) => fs.set(path, { kind: "file", ...node });
+  const file = (path: string, node: Omit<DevFile, "kind" | "mtime">) =>
+    fs.set(path, { kind: "file", mtime: BASE_MTIME, ...node });
   dir(DEV_ROOT);
   file(`${DEV_ROOT}/README.md`, { text: README });
   file(`${DEV_ROOT}/package.json`, { text: PACKAGE_JSON });
@@ -103,6 +113,8 @@ function buildFs(): Map<string, DevNode> {
   file(`${DEV_ROOT}/assets/pixel.png`, { text: null, dataUrl: TINY_PNG, mime: "image/png" });
   dir(`${DEV_ROOT}/data`);
   file(`${DEV_ROOT}/data/blob.bin`, { text: null, size: 4096 });
+  file(`${DEV_ROOT}/data/legacy-gbk.txt`, { text: "ÖÐÎÄ", nonUtf8: true, size: 4 });
+  file(`${DEV_ROOT}/bom.txt`, { text: "bom content\n", bom: true });
   file(`${DEV_ROOT}/big.log`, { text: null, tooLarge: true, size: 5 * 1024 * 1024 });
   return fs;
 }
@@ -123,7 +135,7 @@ function entriesOf(fs: Map<string, DevNode>, path: string): FsEntry[] {
     if (parentOf(nodePath) !== path || nodePath === path) continue;
     const name = baseName(nodePath);
     const size = node.kind === "dir" ? 0 : (node.size ?? new TextEncoder().encode(node.text ?? "").length);
-    out.push({ name, path: nodePath, kind: node.kind, size, mtime: 1_700_000_000_000, hidden: name.startsWith(".") });
+    out.push({ name, path: nodePath, kind: node.kind, size, mtime: node.kind === "dir" ? BASE_MTIME : node.mtime, hidden: name.startsWith(".") });
   }
   out.sort((a, b) => (a.kind === b.kind ? (a.name < b.name ? -1 : a.name > b.name ? 1 : 0) : a.kind === "dir" ? -1 : 1));
   return out;
@@ -147,8 +159,27 @@ function handle(fs: Map<string, DevNode>, method: FsMethod, params: Record<strin
     case "readText": {
       if (node.kind === "dir") return { ok: false, error: `不是文件：${path}` };
       if (node.tooLarge) return { ok: true, tooLarge: true, size: node.size ?? 0 };
-      if (node.text === null) return { ok: true, binary: true, size: node.size ?? 0 };
-      return { ok: true, text: node.text, encoding: "utf-8", size: new TextEncoder().encode(node.text).length };
+      if (node.text === null || node.nonUtf8) return { ok: true, binary: true, size: node.size ?? 0 };
+      return {
+        ok: true,
+        text: node.text,
+        encoding: "utf-8",
+        size: new TextEncoder().encode(node.text).length + (node.bom ? 3 : 0),
+        mtime: node.mtime,
+      };
+    }
+    case "writeText": {
+      if (node.kind === "dir") return { ok: false, error: "不是文件：" + path };
+      // 只接受可编辑文本（binary / 超大文件页面本就不给编辑入口）
+      if (node.text === null || node.tooLarge) return { ok: false, error: "cannot open for write" };
+      const force = params.force === true;
+      const baseMtime = Number(params.baseMtime ?? 0);
+      if (!force && node.mtime !== baseMtime) return { ok: false, error: "conflict", mtime: node.mtime };
+      node.text = String(params.text ?? "");
+      node.size = new TextEncoder().encode(node.text).length + (node.bom ? 3 : 0);
+      // 单调递增：同毫秒连写也能被冲突门 / 自刷对账分辨
+      node.mtime = Math.max(Date.now(), node.mtime + 1);
+      return { ok: true, mtime: node.mtime, size: node.size };
     }
     case "readImage": {
       if (node.kind === "dir" || !node.dataUrl) return { ok: false, error: `不是图片：${path}` };
@@ -178,7 +209,15 @@ export function connectDevBridge(): Promise<CodespaceBridge> {
   fake.request = (id, method, paramsJson) => {
     FakeCodespaceBridge.prototype.request.call(fake, id, method, paramsJson);
     const parsed = JSON.parse(paramsJson) as Record<string, unknown>;
-    setTimeout(() => fake.emitResponse(id, handle(fs, method, parsed)), 30);
+    setTimeout(() => {
+      const result = handle(fs, method, parsed);
+      fake.emitResponse(id, result);
+      // 真宿主的 QFileSystemWatcher 会对自己的写入也发 fsChanged——这里同形
+      // 模拟，验证页面的自刷对账（用保存返回的 mtime 忽略自己的变更）
+      if (method === "writeText" && (result as { ok?: boolean }).ok === true) {
+        setTimeout(() => fake.emitFsChanged([String(parsed.path ?? "")]), 10);
+      }
+    }, 30);
   };
   return Promise.resolve(fake);
 }

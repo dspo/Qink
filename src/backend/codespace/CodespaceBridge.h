@@ -75,6 +75,8 @@ private:
     void doProbe(int id, const QString &abs);
     void doReadImage(int id, const QString &abs);
     void doReadRange(int id, const QString &abs, qint64 offset, qint64 length);
+    // 写侧：QSaveFile 原子写；baseMtime 与磁盘不符且非 force 则报冲突（保存兜底）
+    void doWriteText(int id, const QString &abs, const QString &text, qint64 baseMtime, bool force);
 
     QString m_root;          // canonical 绝对路径
     bool m_dark = false;

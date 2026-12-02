@@ -319,52 +319,68 @@ body {
   text-align: center;
 }
 
-/* --- 代码视图（shiki 与普通 <pre> 同构：code > span.line） -------------------- */
+/* --- 代码编辑器（CM6 外壳 chrome 在 editor.ts 里吃同一套 CSS 变量） ------------- */
 
-.code-view {
+.editor-host {
   flex: 1;
   min-height: 0;
-  overflow: auto;
 }
 
-.code-view pre {
-  margin: 0;
-  padding: 10px 12px;
-  min-width: max-content;
+.editor-host .cm-editor {
+  height: 100%;
+}
+
+.dirty-dot {
+  color: var(--accent);
+}
+
+.save-button {
+  margin-left: auto;
+  flex: none;
+  background: var(--accent);
+  color: var(--bg);
+  border: none;
+  border-radius: 4px;
+  font: inherit;
+  font-size: 12px;
+  padding: 2px 12px;
+  cursor: pointer;
+}
+
+.save-button:disabled {
+  background: var(--hover);
+  color: var(--muted);
+  cursor: default;
+}
+
+.preview-notice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  background: var(--warn-bg);
+  color: var(--warn-fg);
+  border-bottom: 1px solid var(--line);
+  flex: none;
+}
+
+.preview-notice-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.notice-button {
+  flex: none;
   background: var(--bg);
-  font-family: var(--sheet-font-mono);
-  font-size: 12.5px;
-  line-height: 1.6;
-}
-
-.code-view code {
-  display: block;
-  counter-reset: line;
-  font-family: inherit;
-  white-space: pre;
-}
-
-.code-view .line::before {
-  counter-increment: line;
-  content: counter(line);
-  display: inline-block;
-  width: 3.5em;
-  margin-right: 1.5em;
-  text-align: right;
-  color: var(--line-number);
-  user-select: none;
-}
-
-.code-view .code-plain {
   color: var(--fg);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  font: inherit;
+  font-size: 12px;
+  padding: 1px 8px;
+  cursor: pointer;
 }
 
-/* shiki 双主题：深色主题切到 --shiki-dark 变量色（镜像 pi-app markdown.css） */
-[data-theme="dark"] .code-view .shiki,
-[data-theme="dark"] .code-view .shiki span {
-  color: var(--shiki-dark) !important;
-  background-color: transparent !important;
-  font-style: var(--shiki-dark-font-style) !important;
-  font-weight: var(--shiki-dark-font-weight) !important;
-  text-decoration: var(--shiki-dark-text-decoration) !important;
+.notice-button:hover {
+  background: var(--hover);
 }
