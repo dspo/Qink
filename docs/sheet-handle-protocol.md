@@ -98,4 +98,6 @@ onSomeStateChanged: handle.title = …
 
 读侧（侧栏容器行）按容器树汇总四个计数：`runningCount` / `unreadCount` / `errorCount` / `lastActiveAt`，写入 `containersModel` 行角色；第三行只在有非零计数时出现（行高 46 → 62）。状态不是布局：聚合**不**触发 layouts 落盘，也不走 `schedulePersist`；`lastActiveAt` 前进时只按容器节流（≥10s）调用 `Workspaces.touchActivity` 推进 registry 的 `updatedAt`（保留 `activeContainerId`）。侧栏刷新分两档：计数变化即时（`statusVersion`），`lastActiveAt` 只以 ≥30s 低频驱动「最近」分组的排序刷新（`activityVersion`），避免运行中每秒重建列表。
 
+**子代理只读页签（kind `subsession`）的口径差异**：同一 `PiSessionSheet` body 承载，但 `unread` **不适用**——镜像的 `pendingAskCount` 恒 0 且查看器没有「等人」语义，turn 收尾沿也不算新动静（写侧收敛在 `reportUnread()` 一处，对只读页短路）。`busy` 与 `failed` 照镜像活动亮：`running` = 那条 run 在飞，`lastTurnFailed` = run 本身失败（是页签自己的事实，不是 captain 的）。读侧仍不按 kind 特判——上表四个字段对两种页签一律成立。
+
 页签条（TabGroup）本轮不同步 spinner，保持现状；§8 的读侧组合优先级仍是后续接入项。

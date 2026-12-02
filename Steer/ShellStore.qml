@@ -82,7 +82,10 @@ QtObject {
         web: { base: qsTr("Web 浏览器"), glyph: "globe" },
         session: { base: qsTr("对话"), glyph: "chat" },
         terminal: { base: qsTr("终端"), glyph: "terminal" },
-        codespace: { base: qsTr("代码空间"), glyph: "file" }
+        codespace: { base: qsTr("代码空间"), glyph: "file" },
+        // 子代理只读页签：图标沿用名册那一行的 "branch"（Glyph.qml 已有同名图形，
+        // 页签与名册行认得同一件事），无需新画
+        subsession: { base: qsTr("子代理会话"), glyph: "branch" }
     })
 
     // ---- nid / 树工具 ----
@@ -425,6 +428,24 @@ QtObject {
         })
         if (found)
             closeTab(found.nid, found.idx)
+    }
+
+    // 宿主侧的标题写入点：句柄（运行时权威，读侧即刻看到）+ 描述符 titleCache
+    // （恢复初值）。persistContainer 只把 handle 现值写进落盘投影、不回写内存里的
+    // 描述符表，所以内存这一份要在这里自己跟上，两处不再各说各话。
+    // 卫生（控制字符/截断）仍在 SheetHandle 写入口，这里取它处理后的现值
+    function setSheetTitle(id, title) {
+        let h = sheetHandles[id]
+        if (h)
+            h.title = title
+        let clean = h ? h.title : String(title)
+        let cid = String(sheetContainer[id] || "")
+        let entry = cid !== "" ? layouts[cid] : null
+        if (!entry || !entry.sheets || !entry.sheets[id] || entry.sheets[id].titleCache === clean)
+            return
+        let sheets = Object.assign({}, entry.sheets)
+        sheets[id] = Object.assign({}, entry.sheets[id], { titleCache: clean })
+        layouts = Object.assign({}, layouts, {[cid]: Object.assign({}, entry, { sheets: sheets })})
     }
 
     // body → 描述符的状态回写（浅合并）：web 的导航地址等。params 形状归各
@@ -1052,7 +1073,9 @@ QtObject {
             if (uniq.indexOf(cur) < 0) {
                 // 移出常驻集合 = sheet 被真正关闭（页签关闭/容器归档/项目移除）：
                 // 终止已由 drain 优雅释放（busy 询问用户），这里只回收 body 与
-                // 句柄。视图管理（容器切换）永不终止工作——没有逐出捷径
+                // 句柄。视图管理（容器切换）永不终止工作——没有逐出捷径。
+                // subsession 同理：镜像表项只由显式 close 释放（Q46），body 常驻
+                // 不再被逐出，故无需在此补一条 close
                 openSheetsModel.remove(i)
                 // body 卸载后销毁句柄：同一生命周期终点（docs/sheet-handle-protocol.md §3）
                 let gone = sheetHandles[cur]
@@ -1281,6 +1304,95 @@ QtObject {
         }
         updateCounts()
         flushPersist()   // 打开浏览器页是明确意图：立即落盘
+        return id
+    }
+
+    // ---- 子代理只读页签（docs/pi-harness-decisions.md Q46）----
+    // 镜像地址段的合法性：与 pi-harness/src/subagent-mirror.ts 的
+    // parseSubagentMirrorAddress 同一套纪律——非空、不含 ':' '/' 空白、不是 '.'/'..'
+    // （前两者是地址分隔符，空白破「按第一个空格切路由」，后两者会让数据源把
+    // 别处的目录当成某个 captain 的子代理根）。地址由宿主自己拼，分隔符不进页面
+    function subsessionSegmentOk(seg) {
+        if (seg === undefined || seg === null)
+            return false
+        const s = String(seg)
+        if (s === "" || s === "." || s === "..")
+            return false
+        return !/[:/\s]/.test(s)
+    }
+
+    // 打开（或聚焦）一个子代理的只读页签。sheetId 就是镜像地址
+    // `subsession:<captainId>/<runId>`：PiSessionSheet 的派生式对它原样透传，故
+    // id 即路由事实（描述符 params 里的 captainId/runId 只是给 body 的便利种子）。
+    // focus-or-create：同一条 run 恒一个页签——路由表按 id 与桥 1:1，重复附着会被
+    // 告警拒（PiSessionLink::attachBridge）。
+    // 落点：captain 页签所在容器的同一个 tabs 组（查不到归属容器就返回 ""，不猜
+    // 活动容器——查看器开在被查看者旁边才是语义）。返回页签 id（"" = 未打开）
+    function openSubsessionSheet(captainId, runId, title) {
+        if (!subsessionSegmentOk(captainId) || !subsessionSegmentOk(runId))
+            return ""
+        const id = "subsession:" + String(captainId) + "/" + String(runId)
+        const spec = kindSpecs.subsession
+        const caption = String(title === undefined || title === null ? "" : title)
+
+        // 已有页签：激活它（必要时先开它所在容器），不新建
+        if (sheetHandles[id]) {
+            let ownCid = String(sheetContainer[id] || "")
+            if (ownCid !== "" && ownCid !== activeContainerId)
+                openContainer(ownCid)
+            let nid = ""
+            let idx = -1
+            walkTree(layout, function(node) {
+                let at = node.sheets.indexOf(id)
+                if (at >= 0 && nid === "") {
+                    nid = node.nid
+                    idx = at
+                }
+            })
+            if (nid !== "")
+                setActive(nid, idx)
+            // 「最新非空 title 同步」：空值维持上一值（属性上报协议 §4 的写侧语义）
+            if (caption !== "")
+                setSheetTitle(id, caption)
+            updateCounts()
+            flushPersist()   // 与新建同规格：明确意图立即落盘
+            return id
+        }
+
+        // 新建：目标容器 = captain 的容器，目标节点 = 装着 captain 页签的 tabs 组
+        let captainSheetId = "session:" + String(captainId)
+        let cid = String(sheetContainer[captainSheetId] || "")
+        if (cid === "")
+            return ""
+        if (cid !== activeContainerId)
+            openContainer(cid)
+        let targetNid = ""
+        walkTree(layout, function(node) {
+            if (targetNid === "" && node.sheets.indexOf(captainSheetId) >= 0)
+                targetNid = node.nid
+        })
+        if (targetNid === "" || !nodeByNid(targetNid))
+            targetNid = activeNodeNid
+
+        const initialTitle = caption !== "" ? caption : spec.base
+        ensureSheet(id, "subsession", initialTitle, spec.glyph, cid)
+        // params 带两段 id：restore never 使它们不落盘，但运行期内存里仍在（B3 的
+        // 只读形态可直接读 seed.captainId/runId）；权威仍是 id 本身
+        addSheetDescriptor(cid, id, "subsession", initialTitle,
+            { captainId: String(captainId), runId: String(runId) })
+
+        if (!targetNid || !nodeByNid(targetNid)) {
+            // 无目标节点（captain 页签已被拖出内存树）：新 sheet 成为根
+            layout = { type: "tabs", nid: newNid(), sheets: [id], active: 0 }
+            setActive(layout.nid, 0)
+        } else {
+            mutateTree(function(t) {
+                nodeByNidIn(t, targetNid).sheets.push(id)
+            })
+            setActive(targetNid, nodeByNid(targetNid).sheets.length - 1)
+        }
+        updateCounts()
+        flushPersist()   // 开页签是明确意图：照 instantiate 的落盘纪律
         return id
     }
 

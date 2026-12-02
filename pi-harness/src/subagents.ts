@@ -20,8 +20,15 @@
  */
 
 import { randomUUID } from "node:crypto";
-import { mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import {
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+  renameSync,
+  writeFileSync,
+} from "node:fs";
+import { isAbsolute, join, relative, sep } from "node:path";
 import { Type } from "typebox";
 import {
   createAgentSessionFromServices,
@@ -35,8 +42,21 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { abortClassificationExtension } from "./extensions/abort-classification";
 import { zuStateDir } from "./settings";
+import type {
+  SubagentMirrorFace,
+  SubagentMirrorRecord,
+  SubagentMirrorResolution,
+  SubagentMirrorSource,
+} from "./subagent-mirror";
 
-/** 转录里的一条最小消息视图（页面只需角色、文本与时间）。 */
+/**
+ * 一条消息的最小文本视图（角色 + 拼平的 text 块 + 时刻）。
+ *
+ * 来历：它原本是压扁转录通道 `_zu/subagents/transcript` 的应答面（contracts 的同名
+ * 类型），那条通道已整条退役（转录走 `subsession:` 的只读镜像会话面）。类型留下是
+ * 因为它还有另一个消费者：`finalOutput()` 靠它从一轮的消息里挑最后一句助手话作为
+ * 运行结果。**它不再是任何给页面的面**——给页面的一律是原样 Pi 条目。
+ */
 export interface PlainMessage {
   role: string;
   text: string;
@@ -86,11 +106,6 @@ export interface SubagentAbortResult {
   status: SubagentStatus | "unknown";
   /** 拒绝受理的原因（世代不匹配等）；受理时缺省 */
   reason?: string;
-}
-
-export interface SubagentTranscriptData {
-  run?: SubagentRun;
-  messages: PlainMessage[];
 }
 
 /** 主会话的运行视图：runner 与宿主都只依赖这几个成员。 */
@@ -538,6 +553,181 @@ function projectLiveRun(entry: LiveRun): SubagentRun {
   return { ...run, stopControl: { runId: entry.run.runId, execution: entry.execution } };
 }
 
+/** 运行记录 → 镜像的活态字段（`status`/`liveState` 现算用，不读会话文件）。 */
+function mirrorRecordOf(run: SubagentRun): SubagentMirrorRecord {
+  return {
+    status: run.status,
+    startedAt: run.startedAt,
+    ...(run.settledAt !== undefined ? { settledAt: run.settledAt } : {}),
+    ...(run.execution !== undefined ? { execution: run.execution } : {}),
+  };
+}
+
+/**
+ * live 行的镜像会话面：原样子会话的条目、消息与事件订阅。
+ *
+ * 子会话还在建（`entry.session` 为空）时给空快照——那是空读，不是文件丢了
+ * （`mirrorFileResolution` 的空读裁决同此）；`open` 因此仍然成功。调用方会在有
+ * 上一代转录（排队中的 `resume` 行）时先读文件，不会拿空快照去盖掉已有的内容。
+ */
+function liveMirrorFace(entry: LiveRun, session: AgentSession): SubagentMirrorFace {
+  return {
+    execution: entry.execution,
+    entries: () => ({
+      entries: session.sessionManager.getEntries(),
+      leafId: session.sessionManager.getLeafId(),
+    }),
+    messages: () => session.messages as unknown[],
+    facts: () => ({
+      sessionId: session.sessionId,
+      ...(session.sessionFile ? { sessionFile: session.sessionFile } : {}),
+      messageCount: session.messages.length,
+      // 事实字段：live 会话有现值才带，页面据此降级（无事实就不画）
+      ...(session.model ? { model: session.model } : {}),
+      ...(session.thinkingLevel ? { thinkingLevel: session.thinkingLevel } : {}),
+      isStreaming: session.isStreaming,
+    }),
+    subscribe: (listener) => session.subscribe(listener),
+  };
+}
+
+/** 排队中的子会话面：什么都没有，但记录可证（与 `mirrorFileResolution` 的空读同语义）。 */
+function pendingMirrorFace(entry: LiveRun): SubagentMirrorFace {
+  return {
+    execution: entry.execution,
+    entries: () => ({ entries: [], leafId: null }),
+    messages: () => [],
+    facts: () => ({ sessionId: entry.run.runId, messageCount: 0 }),
+  };
+}
+
+/**
+ * 文件源的镜像会话面：只读打开既有转录。
+ *
+ * 每次读都重新 `open`：镜像是查看器，读到文件的当前内容比省一次打开更要紧
+ * （captain 不在而转录仍在增长时，快照要跟着长）。这里绝不 `create`——解析
+ * 不出既有的会话就显式失败。
+ */
+function fileMirrorFace(path: string, run: SubagentRun | undefined): SubagentMirrorFace {
+  return {
+    ...(run?.execution !== undefined ? { execution: run.execution } : {}),
+    entries: () => {
+      const manager = SessionManager.open(path);
+      return { entries: manager.getEntries(), leafId: manager.getLeafId() };
+    },
+    messages: () => SessionManager.open(path).buildSessionContext().messages ?? [],
+    facts: () => {
+      const manager = SessionManager.open(path);
+      return {
+        sessionId: manager.getSessionId(),
+        ...(manager.getSessionFile() ? { sessionFile: manager.getSessionFile() } : {}),
+        messageCount: (manager.buildSessionContext().messages ?? []).length,
+      };
+    },
+  };
+}
+
+/**
+ * captain runtime 不在了（休眠/从未开/进程重启）时的镜像数据源：直接查状态根
+ * 下的名册与转录文件。只读，且与 `SubagentManager.mirrorSource()` 同一条裁决
+ * 纪律——记录丢了就退回 `_{runId}.jsonl` 后缀，仍不可证则显式失败。
+ */
+function detachedMirrorSource(stateDir: string): SubagentMirrorSource {
+  const record = (captainId: string, runId: string): SubagentRun | undefined => {
+    const run = readSettledRuns(stateDir).find((entry) => entry.runId === runId);
+    // 名册是全局的：地址里的 captain 与记录不符就当没有这条 run，
+    // 不能让一个 captain 的镜像读到别人的子会话。
+    return run && run.captainId === captainId ? run : undefined;
+  };
+  return {
+    resolve: (captainId, runId) =>
+      mirrorFileResolution(stateDir, captainId, runId, record(captainId, runId)),
+    record: (captainId, runId) => {
+      const run = record(captainId, runId);
+      return run ? mirrorRecordOf(run) : undefined;
+    },
+  };
+}
+
+/**
+ * 「读文件」这一态的裁决：记录里的 `sessionPath` 优先，索引丢了路径就退回
+ * `_{runId}.jsonl` 后缀（`deriveSubagentSessionFile`）。两条都不成立就是不可证，
+ * 带上原因失败——空快照会被当成一次成功读取。
+ *
+ * 解析出来的路径还要过一道物理闸（`subagentTranscriptInRoot`）：必须在
+ * `subagentsRoot(stateDir)/<captainId>/` 之下。它与「记录里的 captainId 与地址相符」
+ * 是两道独立的闸——一道管磁盘事实，一道管名册事实，不合并。
+ */
+function mirrorFileResolution(
+  stateDir: string,
+  captainId: string,
+  runId: string,
+  run: SubagentRun | undefined,
+): SubagentMirrorResolution {
+  const root = join(subagentsRoot(stateDir), captainId);
+  const path = deriveSubagentSessionFile(captainId, runId, { sessionPath: run?.sessionPath, root });
+  if (!path) {
+    return {
+      ok: false,
+      error: run
+        ? `run ${runId}: its transcript is not recoverable after a restart`
+        : `run ${runId} is not in the roster of captain ${captainId}`,
+    };
+  }
+  const inside = subagentTranscriptInRoot(root, path);
+  if (!inside) {
+    return {
+      ok: false,
+      error: `run ${runId}: its transcript cannot be resolved inside the subagent root of captain ${captainId}`,
+    };
+  }
+  return { ok: true, face: fileMirrorFace(inside, run) };
+}
+
+/**
+ * 物理路径闸：转录文件必须在 `<stateDir>/subagents/<captainId>/` 之下，按
+ * **canonical 路径**判（两侧都 realpath，符号链接算越界），不做字符串前缀比碰运气。
+ *
+ * 为什么要这道闸：`run.sessionPath` 是磁盘上的索引事实，可能陈旧也可能被人手工
+ * 改过；本仓库对不可信的磁盘事实一贯先验形状再信（`readSettledRuns` 的坏文件读成
+ * 空表、`title/core.ts` 的 `titleStateOf` 宁缺毋滥，同一个味）。只读查看一个子代理
+ * 不该变成读任意会话文件的口子。
+ * 解不出（任一侧不存在、无权限）也算越界：不可证就是失败。
+ *
+ * 只有「读文件」这一态需要它：live 态读的是进程内已存在的会话对象，不开任何路径。
+ */
+function subagentTranscriptInRoot(root: string, path: string): string | undefined {
+  let canonicalRoot: string;
+  let canonicalFile: string;
+  try {
+    canonicalRoot = realpathSync(root);
+    canonicalFile = realpathSync(path);
+  } catch {
+    return undefined;
+  }
+  const rel = relative(canonicalRoot, canonicalFile);
+  // 空串 = 同一个路径（这里要的是文件，不算在内）；绝对 = 不同根盘；以 `..` 起头
+  // = 往上跳出了根。三种都是越界。
+  if (rel.length === 0 || isAbsolute(rel) || rel === ".." || rel.startsWith(`..${sep}`)) {
+    return undefined;
+  }
+  return canonicalFile;
+}
+
+/**
+ * 生产用的镜像数据源解析（`subagent-mirror.ts` 的地址 → 数据源）。
+ *
+ * captain runtime 活着就用它的管理器（live 会话面 + 事件流），否则退回状态根
+ * 下的名册与转录（只读快照，无事件流）。**按需启动纪律在调用方**：这里只查询
+ * 已存在的 captain，绝不为「看一眼子代理」拉起它的 runtime。
+ */
+export function createSubagentMirrorResolver(options: {
+  stateDir: () => string;
+  captain: (captainId: string) => SubagentMirrorSource | undefined;
+}): (captainId: string, runId: string) => SubagentMirrorSource | undefined {
+  return (captainId) => options.captain(captainId) ?? detachedMirrorSource(options.stateDir());
+}
+
 /**
  * 管理在飞的运行，把落定的运行投影进名册。运行只在内存里（重启不能续上）；
  * 落定的运行保留会话文件在 `zu/subagents/{captainId}/` 下。
@@ -979,34 +1169,45 @@ export class SubagentManager {
   }
 
   /**
-   * 运行的转录：活的从子会话读，落定的按索引路径读，再退回 `_{runId}.jsonl`
-   * 后缀。找不到就是显式错误——空转录会被误当成一次成功读取。
+   * 只读镜像通道（`subsession:` 地址）的数据源：把一个运行给成**原样的 Pi 会话面**。
+   * 三源裁决（live 会话 / 排队空读 / 落定读文件）就是镜像自己的一条路（见
+   * `mirrorFileResolution`），与退役前的压扁通道 `_zu/subagents/transcript` 同源，
+   * 区别只在于给的是会话条目 + 事件订阅而不是拼平后的纯文本。
+   *
+   * 另一处值得记着的不同：这里不认领结果（不 `claim`）、不写名册、不碰
+   * `collected`——查看一个子代理不该改变它的交付语义。
    */
-  transcript(runId: string): SubagentTranscriptData {
-    const run = this.run(runId);
-    if (!run) throw new Error("run not found");
-    const entry = this.live.get(runId);
-    if (entry?.session) {
-      return { run, messages: (entry.session.state.messages as unknown[]).map(plain) };
-    }
-    // 排队中或子会话还在建的运行没有转录；那是空读，不是文件丢了。
-    if (entry) return { run, messages: [] };
-    const root = join(
-      subagentsRoot(this.host.stateDir ?? zuStateDir(this.host.agentDir)),
-      run.captainId,
-    );
-    const path = deriveSubagentSessionFile(run.captainId, runId, { sessionPath: run.sessionPath, root });
-    if (!path) {
-      throw new Error(`run ${runId}: its transcript is not recoverable after a restart`);
-    }
-    try {
-      const manager = SessionManager.open(path);
-      return { run, messages: (manager.buildSessionContext().messages ?? []).map(plain) };
-    } catch (error) {
-      throw new Error(
-        `run ${runId}: its transcript cannot be read (${error instanceof Error ? error.message : String(error)})`,
-      );
-    }
+  mirrorSource(): SubagentMirrorSource {
+    const stateDir = this.host.stateDir ?? zuStateDir(this.host.agentDir);
+    const record = (captainId: string, runId: string): SubagentRun | undefined => {
+      const live = this.live.get(runId);
+      if (live) return live.run.captainId === captainId ? live.run : undefined;
+      const run = this.host.settledRuns().find((entry) => entry.runId === runId);
+      return run && run.captainId === captainId ? run : undefined;
+    };
+    return {
+      resolve: (captainId, runId) => {
+        const live = this.live.get(runId);
+        if (live) {
+          if (live.run.captainId !== captainId) {
+            return {
+              ok: false,
+              error: `run ${runId} does not belong to captain ${captainId}`,
+            };
+          }
+          if (live.session) return { ok: true, face: liveMirrorFace(live, live.session) };
+          // 排队中：子会话还没建。上一代有转录（被排队重开的 `resume` 行）就读它，
+          // 别让空快照盖掉已有的内容；真没文件才是空读。
+          const file = mirrorFileResolution(stateDir, captainId, runId, live.run);
+          return file.ok ? file : { ok: true, face: pendingMirrorFace(live) };
+        }
+        return mirrorFileResolution(stateDir, captainId, runId, record(captainId, runId));
+      },
+      record: (captainId, runId) => {
+        const run = record(captainId, runId);
+        return run ? mirrorRecordOf(run) : undefined;
+      },
+    };
   }
 
   dispose(): void {

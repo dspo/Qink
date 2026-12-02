@@ -120,6 +120,16 @@ Pi 的扩展调用 `ctx.ui.confirm` 这类接口时，请求经这条通道到�
 
 信封上的会话地址。复用器按 id 把信纸交给对应 runtime；runtime 的出站行由复用器加上这个前缀。会话的开/关不在这里，见 §4.2。
 
+**`subsession:` 前缀是只读镜像地址**：`/sessions/subsession:<captainId>/<runId>` 把一个**子代理运行**当会话来读（`pi-harness/src/subagent-mirror.ts`，决策记录 Q46）。宿主侧零改动——子代理页签的 sheetId 就是这一串，PiSessionSheet 的派生式原样透传，控制面 `open` 的 `id` 同串。判别全在复用器：
+
+- **硬闸**：任何含 `:` 的会话 id 都不许走普通附着路——要么被认成镜像地址，要么 `open` 直接回 `invalid session id`。这条闸门是必需的：普通路找不到会话文件就 `SessionManager.create`，那会在默认会话根下造出一条**根本不存在的空会话**。镜像自己则永不 `create`。
+- **只读**：放行的只有 `get_state`、`get_entries`、`get_messages`；其余（`prompt`、`steer`、`follow_up`、`abort`、`clear_queue`、`set_model`、`set_thinking_level`、`compact`、`set_session_name` 与全部 `_zu/*`）一律回 `success: false` + `error: "read-only subagent session"`。应答形状仍是标准 Pi 应答（带 `id`、`command`）。**`get_state` 诚实**：只带能证实的字段——`sessionId`、`sessionFile`、`messageCount`，只有 live 会话面才可能再带 `model`、`thinkingLevel`、`isStreaming`；文件快照没有这些现值就不带（页面 SessionBanner 的「没有事实就不画」自然降级）。`get_entries` 与写面会话同形：`{ entries, leafId }`，条目是原样的 Pi 会话条目（支持 `since` 游标）；页面的富转录投影因此不用重写。
+- **数据源三态**（`SubagentManager.mirrorSource()` 的三源裁决，给的是**原样会话面**；退役前的压扁通道 `_zu/subagents/transcript` 曾是同一套裁决的另一种投影，现已整条退役）：captain runtime 活着且该 run 有 live 子会话 → 直接读那个子会话并订阅它的事件；captain 不在或 run 已落定 → 按 `sessionPath`（索引丢了就按 `_<runId>.jsonl` 后缀）只读打开转录文件答快照，没有事件流；名册与文件都无证据 → `open` 显式失败并带上原因，绝不回一个空快照冒充成功。
+- **不牵连**：转发的 Pi 事件只走这条镜像自己的出站口（信封上是镜像地址），绝不出现在 captain 的路由上，也不刷新 captain 的活动时刻。镜像的按需启动纪律：它只**查询**已活着的 captain，从不为「看一眼子代理」把 captain 拉起来；captain 休眠后镜像自动退回只读文件态。
+- **世代随挂**：子代理的每次执行有自己的 `execution` 世代（§4.3、决策记录 Q45），`resume` 沿用 runId 换世代。镜像的订阅跟随**当前世代**，检测点搭在复用器每 1s 的活态心跳上（`activity` 那条），不新增计时器：换代后事件流跟着新一代走，run 落定则摘掉已死订阅。重挂即弃旧一代的在途缓存，页面靠 `get_entries` 快照重建。
+- **越界即失败**：解析出的转录文件必须按 canonical 路径落在 `subagentsRoot/<captainId>/` 之下（索引里的 `sessionPath` 可能被改过），越界与不可证一样显式失败；地址段不许是 `.`/`..`。
+- **不回收，但计入活 runtime**：镜像表项不进 45s 空闲休眠与内存回收的候选（它是查看器，没有内存代价，休眠只会让只读页签在子代理长跑时莫名断流），但它**算一个活 runtime**——只要只读页开着，复用器就不自判空闲退出。这是失败安全而非资源偏好：只读页没有再发命令的通路（会话页靠用户下一次 `send` 触发重 open 自动拉起），后端一退，页签就静默搁浅成打开那一刻的快照。释放只由宿主的 `close` 驱动，`close` 也只摘镜像自己的订阅——不影响 captain，也不影响那条 run。
+
 ### 4.2 控制路由 `/process`
 
 会话的建立/释放、进程握手是**复用器自己的事**，不是 Pi 会话操作（Pi RPC 是单会话的，`new_session` 也不接受客户端铸的 id 和 cwd）。它们走一条独立的控制路由，负载是复用器自己的少量控制消息，跟 Pi 数据面分开——就像网络层有自己的控制协议，不混进上层负载。
@@ -127,11 +137,11 @@ Pi 的扩展调用 `ctx.ui.confirm` 这类接口时，请求经这条通道到�
 | 操作 | 负载 | 说明 |
 |---|---|---|
 | `hello` | `{ op: "hello" }` | 返回 Pi 版本与协议版本。应答同时是「进程就绪」信号 |
-| `open` | `{ op: "open", id, cwd }` | 按客户端铸的 id 建立或附着会话 runtime。幂等：对已存在的会话再次 `open` 不重建，先按序重放在途一轮的事件行（从最近的 `agent_start` 到 `agent_settled`；缓存上限 8 MiB，超限放弃且不重放），再重发该会话未决的界面请求，最后应答 `open`。页面重载后靠它重建流式中的那条消息、找回待应答的表单请求 |
-| `close` | `{ op: "close", id, graceMs? }` | 释放会话 runtime，内存归还，会话文件保留。也就是「休眠」。graceMs 省略或 0 立即释放；大于 0 且会话 busy 时走优雅路径（终止契约，docs/sheet-termination-protocol.md）：先置 closing 拒新命令，再 abort 在途 turn、级联打断子代理，宽限内等落定才释放，应答在完成后发出——宿主以这条应答为「后事办完」的凭据 |
-| `status` | `{ op: "status", id }` | 查询会话活动状态（终止裁决用，docs/sheet-termination-protocol.md）。应答是复用器自己的生命周期元数据 `SessionActivity`：`running` 是各分量的折叠（turn / 后台 bash / 压缩 / 未决界面请求 / 未决提问 / 子代理），另带拼好的人话 `summary` 供询问对话框直接用。休眠会话不在跑；未知 id 回失败。status 是控制面元数据，不破盲透传——宿主没有因此解释任何 Pi 负载。**终止谓词与展示谓词分开**：status 的 running 保守地含 pending；容器行画的状态见下面的 `activity` |
+| `open` | `{ op: "open", id, cwd }` | 按客户端铸的 id 建立或附着会话 runtime。幂等：对已存在的会话再次 `open` 不重建，先按序重放在途一轮的事件行（从最近的 `agent_start` 到 `agent_settled`；缓存上限 8 MiB，超限放弃且不重放），再重发该会话未决的界面请求，最后应答 `open`。页面重载后靠它重建流式中的那条消息、找回待应答的表单请求。`id` 为 `subsession:<captainId>/<runId>` 时建立的是**只读镜像会话**（§4.1）：不装配任何东西，因此不发 `progress`；子会话不可证时回 `ok: false` 带原因，含 `:` 但不是这个形状的 id 回 `invalid session id` |
+| `close` | `{ op: "close", id, graceMs? }` | 释放会话 runtime，内存归还，会话文件保留。也就是「休眠」。graceMs 省略或 0 立即释放；大于 0 且会话 busy 时走优雅路径（终止契约，docs/sheet-termination-protocol.md）：先置 closing 拒新命令，再 abort 在途 turn、级联打断子代理，宽限内等落定才释放，应答在完成后发出——宿主以这条应答为「后事办完」的凭据。对 `subsession:` 镜像地址，`close` 只摘镜像自己的订阅（幂等），**永不** abort 或级联那条子代理运行，也永不影响 captain 会话（§4.1） |
+| `status` | `{ op: "status", id }` | 查询会话活动状态（终止裁决用，docs/sheet-termination-protocol.md）。应答是复用器自己的生命周期元数据 `SessionActivity`：`running` 是各分量的折叠（turn / 后台 bash / 压缩 / 未决界面请求 / 未决提问 / 子代理），另带拼好的人话 `summary` 供询问对话框直接用。休眠会话不在跑；未知 id 回失败。status 是控制面元数据，不破盲透传——宿主没有因此解释任何 Pi 负载。**终止谓词与展示谓词分开**：status 的 running 保守地含 pending；容器行画的状态见下面的 `activity`。`subsession:` 镜像地址的分量从**子代理运行记录**现算：`running` = 该 run 在飞（`queued`/`running` 且未落定），`turnRunning` 同义，`bashRunning`/`compacting` 恒 false，`pendingUICount`/`pendingAskCount` 恒 0，`subagentRunning` 恒 false（子会话不能再派发，两级规则） |
 | `progress`（通知） | `{ op: "progress", id, phase, elapsedMs, …载荷 }` | **装载进度**：attach 的各阶段完成即发，先于本会话的 open 应答。**每个会话独立装载**（User 定案：用户视角里每个对话都装载自己的资源，后端的进程复用与模型目录缓存是实现细节，不泄漏到协议——没有 new/resume 之分）——每次 attach 发 `models`（LLM 目录就绪；载荷 `providers`、`models`）与 `resources`（上下文 + 技能 + 扩展一次装完；载荷 `contextFiles`、`skills`、`skillWarnings`（结构化，带出错技能的 SKILL.md 路径）、`extensions`、`extensionErrors`、`trusted`），页面在加载屏画播报清单、会话横幅显示已装载清单（对齐 Pi TUI 启动横幅）。命中活 runtime 的幂等 open 不发（那种 open 只重放与重发，没有装载发生）。宿主消费后按 id 转发给对应 sheet 的桥（`bootState` 属性，现值保留到下一次 attach 覆盖） |
-| `activity`（通知） | `{ op: "activity", id, running, turnRunning, bashRunning, compacting, pendingUICount, pendingAskCount, subagentRunning, lastTurnFailed, lastErrorMessage?, lastActiveAt }` | **容器行活态**：复用器每 1s 对每个活 runtime 取一次快照，与上次推送比较，变化即发；`running` 时每 30s 心跳刷新 `lastActiveAt`（后台子代理长跑没有主事件也不至于显示成停滞）。`running` 只折叠**物理在跑**的分量（turn / 后台 bash / 压缩 / live 子代理），**不含** pending 界面请求与待答提问——那两个是「等人」，在页面侧走 unread 通道，与终止谓词的折叠刻意不同。`lastTurnFailed` 只看主 agent 最后一轮：以最后一条 assistant `message_end` 的 `stopReason === "error"` 为准（error 置位、其余清位），`agent_start` 清位；aborted / length / 工具报错都不算。runtime 释放时补发一条收口快照（活动全灭，失败与最后活动保留）。通知而非应答，不配对请求；宿主按 id 投给对应桥的 `activity` 属性，页面聚合到 `SheetHandle` 的 busy/unread/failed/lastActiveAt |
+| `activity`（通知） | `{ op: "activity", id, running, turnRunning, bashRunning, compacting, pendingUICount, pendingAskCount, subagentRunning, lastTurnFailed, lastErrorMessage?, lastActiveAt }` | **容器行活态**：复用器每 1s 对每个活 runtime 取一次快照，与上次推送比较，变化即发；`running` 时每 30s 心跳刷新 `lastActiveAt`（后台子代理长跑没有主事件也不至于显示成停滞）。`running` 只折叠**物理在跑**的分量（turn / 后台 bash / 压缩 / live 子代理），**不含** pending 界面请求与待答提问——那两个是「等人」，在页面侧走 unread 通道，与终止谓词的折叠刻意不同。`lastTurnFailed` 只看主 agent 最后一轮：以最后一条 assistant `message_end` 的 `stopReason === "error"` 为准（error 置位、其余清位），`agent_start` 清位；aborted / length / 工具报错都不算。runtime 释放时补发一条收口快照（活动全灭，失败与最后活动保留）。通知而非应答，不配对请求；宿主按 id 投给对应桥的 `activity` 属性，页面聚合到 `SheetHandle` 的 busy/unread/failed/lastActiveAt。`subsession:` 镜像地址的快照同样从运行记录现算：`lastTurnFailed` = `run.status === "failed"`，`lastActiveAt` = `settledAt ?? startedAt`（镜像没有自己的事件驱动活动时刻，心跳的 `markActive()` 对它是空操作——查看器开着不等于子代理在动） |
 
 控制应答由宿主自己处理，不投给任何 sheet。`progress` / `activity` 是通知不是应答：不配对请求——宿主消费（留现值）也转发（页面播报/容器行）。`open` 要处理 Pi 的一个行为：Pi 在首条消息之前不落盘，附着一个空会话会失败，这时按同一个 id 新建。
 
@@ -147,7 +157,7 @@ Pi 的扩展调用 `ctx.ui.confirm` 这类接口时，请求经这条通道到�
 
 | 命令 | 用途 |
 |---|---|
-| `_zu/subagents/list`、`transcript`、`dispatch`、`abort` | 子代理的名册、转录、派发、中止。**每次执行有自己的 `execution` 世代（Q45）**：`runId` 在 resume 时沿用，所以 `abort` 可选带 `execution`（取自 `list` 的 `stopControl`）——不匹配则不中止、不改状态，按本仓库错误应答风格回 `success: false` + 原因原话（`stale execution for run <runId>: expected <期望值>, live <现值>`）；不带则保持旧行为（兼容旧页面）。`list` 的 live 行只给「这一代此刻可停」的 `stopControl{runId, execution}` 能力位：它是**投影字段不是持久字段**（现算于 live 表，绝不落 `subagents/index.json`，落定行一律不带），页面据它画不画 Stop 钮并把两个值带回 `abort`。名册刷新仍不造命令（`zu.dispatch`/`zu.delivery` 条目，两者的 data 都带 `execution`） |
+| `_zu/subagents/list`、`dispatch`、`abort` | 子代理的名册、派发、中止。**每次执行有自己的 `execution` 世代（Q45）**：`runId` 在 resume 时沿用，所以 `abort` 可选带 `execution`（取自 `list` 的 `stopControl`）——不匹配则不中止、不改状态，按本仓库错误应答风格回 `success: false` + 原因原话（`stale execution for run <runId>: expected <期望值>, live <现值>`）；不带则保持旧行为（兼容旧页面）。`list` 的 live 行只给「这一代此刻可停」的 `stopControl{runId, execution}` 能力位：它是**投影字段不是持久字段**（现算于 live 表，绝不落 `subagents/index.json`，落定行一律不带），页面据它画不画 Stop 钮并把两个值带回 `abort`。名册刷新仍不造命令（`zu.dispatch`/`zu.delivery` 条目，两者的 data 都带 `execution`） |
 | `_zu/todos/list`、`write` | 待办计划的读写 |
 | `_zu/ask/pending`、`answer` | 模型发起的结构化提问：拉取待答、回答 |
 

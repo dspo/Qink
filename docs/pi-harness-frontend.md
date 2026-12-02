@@ -177,7 +177,7 @@ agent_start → turn_start
 | 会话横幅的 `pi <版本>`、skills、extensions、warnings 计数 | distro 的 `_zu/session_banner` | skills/extensions/warnings 计数与明细由附着进度承载（协议 §4.2 的 progress，见 §4.5）——新建对话与 resume 都画，对齐 Pi TUI 启动横幅；`pi <版本>` 前缀仍不画（版本号在宿主消费的 hello 应答里，缝留在这） |
 | 计划面板与计划横幅 | `_zu/todos/*` | 不画，留缝 |
 | ask 卡 | `_zu/ask/*` | 不画，留缝 |
-| 子代理名册 | 子代理协议 | 不画 |
+| 子代理名册 | `_zu/subagents/list`/`dispatch`/`abort` + zu.dispatch/zu.delivery 条目 | 画：非模态面板（六态 chip、`stopControl` 能力位驱动的 Stop），行头是**直达入口**——点它请宿主开该运行的只读页签；转录详情在页签里，面板不内嵌展开区 |
 | 工具卡的「打开文件」「打开完整输出」 | 外壳的编辑器 sheet | 等外壳给 sheet 应用提供打开 sheet 的通道 |
 | `/new`、`/clear`、`/resume` | 外壳的会话与搜索 | 同上 |
 

@@ -35,11 +35,19 @@ import {
   type StatusControlResponse,
 } from "@steer/pi-contracts";
 import { deliverAttachUIResponse } from "./ui-channel";
+import type { SubagentMirrorSource } from "./subagent-mirror";
 
 /** 每会话 runtime 的最小接口（真实实现见 runtime.ts，测试用假实现） */
 export interface SessionRuntime {
   /** 会话 id（客户端铸造） */
   readonly id: string;
+  /**
+   * 只读镜像通道（`subsession:` 地址）的子代理名册入口。**可选成员**：
+   * 只有挂了子代理面的真实会话有它，测试假 runtime 与无子代理面的会话没有，
+   * 镜像据此显式失败。这是 `import type` 的类型依赖，不是运行期依赖——
+   * 复用器仍然不认识 Pi，也不解释任何 Pi 负载。
+   */
+  readonly subagentMirror?: SubagentMirrorSource;
   /** 信纸进来：纯 Pi RPC 的 JSON 行 */
   handleLetter(letter: string): void;
   /** 释放底层资源（Pi 会话、事件订阅） */
@@ -86,8 +94,27 @@ export type RuntimeFactory = (
   onProgress: BootProgressReporter,
 ) => Promise<SessionRuntime>;
 
+/**
+ * 只读镜像通道的工厂（`subagent-mirror.ts`）：id 带 `:` 的会话不走 runtime
+ * 工厂，先问它。返回 `undefined` = 这不是一个镜像地址（复用器按非法会话 id
+ * 拒掉）；抛错 = 地址对但子会话不可证（open 回该原因）。镜像不产生装载进度：
+ * 它不装配任何东西，没有 models/resources 阶段可播。
+ */
+export type MirrorFactory = (
+  id: string,
+  out: (line: string) => void,
+  /** 镜像侧的接缝：只能**查询**已活着的会话 runtime，不得创建/附着 */
+  ctx: { peek: (id: string) => SessionRuntime | undefined; log: (line: string) => void },
+) => SessionRuntime | undefined;
+
 export interface MuxOptions {
   factory: RuntimeFactory;
+  /**
+   * 只读镜像通道工厂（`subsession:` 一类的带 `:` 地址）。缺省时任何含 `:` 的
+   * id 一律按非法会话 id 拒掉——绝不允许它们落到 runtime 工厂去
+   * `SessionManager.create`，那会在默认会话根下造出一条不存在的空会话。
+   */
+  mirror?: MirrorFactory;
   /** 带信封的出站口：main.ts 里接 stdout（一次一行，带背压） */
   emit: (framedLine: string) => void;
   log: (line: string) => void;
@@ -136,6 +163,12 @@ interface SessionEntry {
   lastActivity?: SessionLiveState;
   /** 最近一次 activity 推送的时刻（running 心跳节流的基准） */
   lastActivitySentAt?: number;
+  /**
+   * 只读镜像表项（`subsession:` 地址）：它是查看器，**不进休眠与回收候选**——
+   * 休眠只会让只读页签在子代理长跑时莫名断流，而它本身没有内存代价（事件订阅
+   * 加一个惰性的文件读）。释放只由宿主的 `close` 驱动。
+   */
+  mirror?: boolean;
 }
 
 function envNumber(value: string | undefined, fallback: number): number {
@@ -163,6 +196,7 @@ function defaultReadMemoryMB(): number {
 export class Mux {
   private readonly entries = new Map<string, SessionEntry>();
   private readonly factory: RuntimeFactory;
+  private readonly mirror?: MirrorFactory;
   private readonly emit: (framedLine: string) => void;
   private readonly log: (line: string) => void;
   private readonly piVersion: string;
@@ -181,6 +215,7 @@ export class Mux {
 
   constructor(options: MuxOptions) {
     this.factory = options.factory;
+    this.mirror = options.mirror;
     this.emit = options.emit;
     this.log = options.log;
     this.piVersion = options.piVersion;
@@ -565,10 +600,18 @@ export class Mux {
     const onProgress: BootProgressReporter = (phase, data) => {
       this.emit(frameLine(PROCESS_ROUTE, JSON.stringify(bootProgress(id, phase, this.now() - attachStartedAt, data))));
     };
-    const attaching = this.factory(id, cwd, out, onProgress)
+    // 带 `:` 的 id 走只读镜像通道，其余走 runtime 工厂。`:` 是镜像地址的判别前缀
+    // (`subsession:<captainId>/<runId>`)，也是普通附着路的硬闸：这种 id 绝不递到
+    // factory 去撞 `SessionManager.create`。
+    const mirrored = id.includes(":");
+    const attaching = (mirrored ? this.attachMirror(id, out) : this.factory(id, cwd, out, onProgress))
       .then((runtime) => {
         entry.runtime = runtime;
         entry.attaching = null;
+        // 镜像表项的标记：只在镜像真得建立成功时置位，后面的休眠/回收遍历据此跳过它。
+        // 失败路径不置位：全新条目会被当残行清掉，带了排队信纸的条目留在表里等下次
+        // open 重走镜像路——两种情形下都不会退回去碰 runtime 工厂。
+        if (mirrored) entry.mirror = true;
         entry.lastActivityAt = this.now();
         return runtime;
       })
@@ -582,6 +625,32 @@ export class Mux {
       });
     entry.attaching = attaching;
     return attaching;
+  }
+
+  /**
+   * 只读镜像的附着：把带 `:` 的会话 id 交给注入的镜像工厂。
+   *
+   * - 工厂返回 `undefined`（不是镜像地址、或根本没接线）或本复用器没接镜像：
+   *   按非法会话 id 拒。这条闸门保证 `subsession:` 与其他带 `:` 的 id 都碰不到
+   *   `SessionManager.create`。
+   * - 工厂抛错：原话上抢，由 `handleOpen` 回 `ok:false` 带原因。
+   * - 只查询已活着的 captain（`peek`），绝不为其拉起 runtime：查看一个子代理
+   *   不该产生「把主会话连同它的模型/技能/扩展全装一遍」这种代价。
+   */
+  private attachMirror(id: string, out: (line: string) => void): Promise<SessionRuntime> {
+    if (!this.mirror) return Promise.reject(new Error("invalid session id"));
+    // 只递「活着」的 runtime：已休眠的 captain 的 entry.runtime 就是 null，这里
+    // 顺手把它归一成 undefined——镜像因此只会**查询**captain，绝不会为看一眼
+    // 子代理而把 captain 重新唤起（按需启动纪律）。
+    const peek = (captainId: string): SessionRuntime | undefined =>
+      this.entries.get(captainId)?.runtime ?? undefined;
+    try {
+      const runtime = this.mirror(id, out, { peek, log: (line: string) => this.log(line) });
+      if (!runtime) return Promise.reject(new Error("invalid session id"));
+      return Promise.resolve(runtime);
+    } catch (error) {
+      return Promise.reject(error instanceof Error ? error : new Error(String(error)));
+    }
   }
 
   private async disposeRuntime(entry: SessionEntry, graceMs = 0): Promise<void> {
@@ -609,6 +678,10 @@ export class Mux {
     for (const entry of this.entries.values()) {
       if (!entry.runtime) continue;
       if (entry.attaching) continue;
+      // 镜像表项不进休眠候选（SessionEntry.mirror 的说明）：它是查看器，没有
+      // 内存代价，45s 空闲休眠只会把只读页签在子代理长跑时掉断；释放只由宿主
+      // 的 `close` 驱动。下面的回收遍历同样跳过它。
+      if (entry.mirror) continue;
       if (atIdleBoundary(entry.runtime) && now - entry.lastActivityAt >= this.idleSleepMs) {
         this.log(`[mux] 会话 ${entry.id} 空闲 ${Math.round((now - entry.lastActivityAt) / 1000)}s，休眠`);
         void this.disposeRuntime(entry);
@@ -620,13 +693,15 @@ export class Mux {
     // 或待应答的请求——busy 的会话直接跳过整轮回收。
     if (this.recycleMemoryMB > 0 && this.liveRuntimeCount > 0 && !this.quitRequested) {
       const entries = [...this.entries.values()];
-      const busy = entries.some((entry) => entry.runtime !== null && !atIdleBoundary(entry.runtime));
+      const busy = entries.some(
+        (entry) => entry.runtime !== null && !entry.mirror && !atIdleBoundary(entry.runtime),
+      );
       if (!busy) {
         const used = this.readMemoryMB();
         if (used > this.recycleMemoryMB) {
           this.log(`[mux] 内存 ${used.toFixed(0)}MB 超过阈值 ${this.recycleMemoryMB}MB 且全部会话空闲，先休眠全部会话`);
           for (const entry of entries) {
-            if (entry.runtime && atIdleBoundary(entry.runtime)) {
+            if (entry.runtime && !entry.mirror && atIdleBoundary(entry.runtime)) {
               this.log(`[mux] 回收：休眠会话 ${entry.id}`);
               void this.disposeRuntime(entry);
             }

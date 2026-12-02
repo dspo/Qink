@@ -6,6 +6,10 @@ import QtWebEngine
 
 // 「对话」sheet 的 body：Pi 会话前端（pi-app 构建产物，qrc:///steer/pi-app/index.html）+
 // 本 sheet 专属的桥（WebChannel.id 为 piSession）。
+// 同一种 body 也承载「子代理只读页签」（kind subsession，地址 subsession:<captainId>/<runId>）：
+// 后端那条是只读镜像通道（pi-harness/src/subagent-mirror.ts，决策记录 Q46），宿主侧
+// 只多三件事——桥的 readOnly 旗标、活态里 unread 不置位、终止不问用户只释表项；其余
+// （open/路由/标题上报）同路。
 //   - 桥对象在视图之外创建：视图因隐藏而卸载时桥仍在——它是路由的落点，
 //     后端仍会向该会话的 id 发行（瞬态事件可丢，切回时 open 会重放在途
 //     一轮的事件行并重发未决的界面请求）。
@@ -29,6 +33,24 @@ Item {
     required property SheetLifecycle lifecycle
 
     readonly property string sessionId: sheetId.startsWith("session:") ? sheetId.substring(8) : sheetId
+    // 子代理只读页签（kind subsession，地址 `subsession:<captainId>/<runId>`）：
+    // 地址就是形态——上面的派生式对它原样透传，故前缀即结论（不加 required 属性、
+    // 不读 seed）。只读页的活态裁决、终止策略与桥的只读旗标都从这一条派生
+    readonly property bool subsession: root.sessionId.startsWith("subsession:")
+    // 镜像地址的两段：只按第一个 '/' 切（与 pi-harness 的 parseSubagentMirrorAddress
+    // 同法，故 runId 段不含 '/'）。解不出合法两段时 valid=false：地址由 ShellStore
+    // 亲铸，解不出意味着落盘文件被手改过
+    readonly property var subsessionParts: {
+        if (!root.subsession)
+            return { valid: false, captainId: "", runId: "" }
+        const rest = root.sessionId.substring("subsession:".length)
+        const at = rest.indexOf("/")
+        const captainId = at > 0 ? rest.substring(0, at) : ""
+        const runId = at > 0 ? rest.substring(at + 1) : ""
+        if (!ShellStore.subsessionSegmentOk(captainId) || !ShellStore.subsessionSegmentOk(runId))
+            return { valid: false, captainId: "", runId: "" }
+        return { valid: true, captainId: captainId, runId: runId }
+    }
     // 「sheet 可见 + 窗口活跃」：unread 的唯一抑制条件（不可见时要留下未读，
     // 回来才清）。Window.window 在 body 尚未挂上窗口时为空，按不可见处理
     readonly property var hostWindow: Window.window
@@ -48,11 +70,24 @@ Item {
     // 页面地址带 hash 路由（/containers/<cid>/pi-sessions/<sid>），定位到所属
     // 容器下的会话；页面在功能上不依赖路由参数（桥才是地址），路由只是给宿主
     // 留的定位方式，拿不到所属容器时退回只带会话 id 的形式（兜底路由同一页）
+    // 只读页签走 /containers/<cid>/subsessions/<captainId>/<runId>：两段各占一个
+    // path segment（不把 runId 拼进单段参数）；解不出合法两段时退回按整个地址
+    // 编码（页面不依赖路由，B3 加匹配的路由）
     readonly property url pageUrl: {
         const cid = ShellStore.sheetContainer[sheetId] || ""
-        const route = cid !== ""
-            ? "/containers/" + cid + "/pi-sessions/" + sessionId
-            : "/" + sessionId
+        const parts = root.subsessionParts
+        let route
+        if (root.subsession) {
+            route = parts.valid
+                ? "/subsessions/" + parts.captainId + "/" + parts.runId
+                : "/" + encodeURIComponent(root.sessionId)
+            if (cid !== "")
+                route = "/containers/" + cid + route
+        } else {
+            route = cid !== ""
+                ? "/containers/" + cid + "/pi-sessions/" + sessionId
+                : "/" + sessionId
+        }
         return "qrc:///steer/pi-app/index.html#" + route
     }
 
@@ -62,6 +97,9 @@ Item {
         sessionId: root.sessionId
         cwd: root.sessionCwd
         dark: Theme.dark
+        // 只读旗标按地址派生（页面不许自己解析地址——「桥才是地址」的延伸）：
+        // B3 的只读形态读它，不必知道 subsession: 前缀的存在
+        readOnly: root.subsession
         WebChannel.id: "piSession"
 
         // 会话名上报（属性上报协议）：页面写桥的 title，这里转写自己的 handle；
@@ -94,6 +132,14 @@ Item {
         }
         function onCloseSheetRequested() {
             ShellStore.closeSheetById(root.sheetId)
+        }
+        // 名册行直达：请外壳开（或聚焦）子代理只读页签。**只有主会话的桥转发动作**
+        // ——名册只在主会话页里，只读页签自己没有可点的行；接了也只会被同一个
+        // 镜像地址重复请事（focus-or-create 幂等，但语义上不归查看器）
+        function onSubagentSheetRequested(captainId, runId, title) {
+            if (root.subsession)
+                return
+            ShellStore.openSubsessionSheet(captainId, runId, title)
         }
     }
 
@@ -220,6 +266,16 @@ Item {
     // ---- 容器行活态（handle 的 busy / unread / failed / lastActiveAt）----
     // 后端 activity 快照是运行时事实，这里只做展示侧裁决：哪些算 unread、
     // transport 失败怎么并进 failed。running 与 unread 可同时亮。
+    // unread 的唯一写入口：只读页签一律短路——User 定案「纯只读：只有转录」的
+    // 连带面。镜像没有「等人」语义（pendingAskCount 恒 0），turn 收尾也不算新
+    // 动静：看的是别人的转录，没有自己错过的东西。集中一处，applyActivity /
+    // clearUnreadWhenVisible / markTransportFailed 都经它
+    function reportUnread(value) {
+        if (root.subsession)
+            return
+        root.handle.unread = value
+    }
+
     function applyActivity() {
         const a = bridge.activity
         if (a.running === undefined)
@@ -228,17 +284,19 @@ Item {
         const pendingAsk = Number(a.pendingAskCount) || 0
         // turn 收尾：不在「可见 + 活跃」时留下未读
         if (root.prevTurnRunning && !turnRunning && !root.visibleActive)
-            root.handle.unread = true
+            root.reportUnread(true)
         // 提问到达：人不在跟前也算未读
         if (pendingAsk > 0 && !root.visibleActive)
-            root.handle.unread = true
+            root.reportUnread(true)
         if (root.visibleActive)
-            root.handle.unread = false
+            root.reportUnread(false)
         // 新一轮开跑（用户发消息/自动续跑）：上一轮的未读已被这次操作取代
         if (!root.prevTurnRunning && turnRunning)
-            root.handle.unread = false
+            root.reportUnread(false)
         root.prevTurnRunning = turnRunning
 
+        // busy / failed 对只读页照镜像亮：running = 那条 run 在飞（Q46 的现算
+        // 口径），lastTurnFailed = run 本身失败——那是页签自己的事实，不是 captain 的
         root.handle.busy = !root.transportFailed && a.running === true
         root.handle.failed = root.transportFailed || a.lastTurnFailed === true
         root.handle.lastActiveAt = Number(a.lastActiveAt) || Date.now()
@@ -247,16 +305,17 @@ Item {
     // 可见 + 活跃时清未读；window.active 变化与 shown 变化都走这里
     function clearUnreadWhenVisible() {
         if (root.visibleActive)
-            root.handle.unread = false
+            root.reportUnread(false)
     }
 
     // transport 级失败：活动立刻收口，未读按「turn 在跑时出事」补上
+    //（只读页经 reportUnread 短路，桥断了只红不未读）
     function markTransportFailed() {
         root.transportFailed = true
         root.handle.failed = true
         root.handle.busy = false
         if (root.prevTurnRunning && !root.visibleActive)
-            root.handle.unread = true
+            root.reportUnread(true)
         root.prevTurnRunning = false
     }
 
@@ -296,12 +355,22 @@ Item {
     // 状态权威在后端：隐藏页签的页面已卸载，桥缓存不可信，故走控制面 status
     // 查询裁决（复用器元数据，不破盲透传）。在跑 → 问用户；空闲 → 处理后事。
     // proceed 后优雅 close（abort+级联子代理+落定），close 应答即 done。
+    // 只读页签（subsession）是例外：不查 status 也不问用户，直接 needsTime →
+    // close（释放镜像表项；为什么不用 status/askUser 见下方分支）。
     property string pendingReason: ""
 
     Connections {
         target: root.lifecycle
         function onRequested(reason) {
             root.pendingReason = reason
+            if (root.subsession) {
+                // 只读页签：不问用户也不查 status——释放一个查看器没有可打断的
+                // 工作（镜像没有在途一轮，那条 run 归 captain 管，Q46「不牵连」）。
+                // status 问的是会话的在途活动，拿它裁决会把「关一个查看器」拖成
+                // 「去问主会话忙不忙」，甚至白等一次 1.5s 超时
+                root.lifecycle.needsTime()
+                return
+            }
             PiSessionLink.status(root.sessionId)
         }
         function onProceed(graceMs) {

@@ -549,6 +549,130 @@ describe("四个桩", () => {
   });
 });
 
+describe("只读形态（子代理转录页签）", () => {
+  /**
+   * 绑一座**只读桥**（bridge.readOnly = true，判据在桥不在地址——页面不许解析
+   * sessionId）并灌镜像形状的快照：get_state 只回事实字段（没有 model/档位/
+   * sessionName），get_entries 回原样 Pi 会话条目。
+   */
+  async function mountReadOnly(entries: Record<string, unknown>[] = []) {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    bridge.readOnly = true;
+    bindBridge(bridge);
+    respond(bridge, "get_state", { sessionId: "run-ro", messageCount: entries.length });
+    respond(bridge, "get_entries", {
+      entries,
+      leafId: entries.length > 0 ? entries[entries.length - 1]!.id : null,
+    });
+    await tick();
+    const page = render(<ChatView id={SESSION} />);
+    await act(async () => {
+      await tick();
+    });
+    return { bridge, page };
+  }
+
+  /** 快照里的一对 user → assistant 条目（镜像的 get_entries 就给这种原样 Pi 条目） */
+  function mirrorEntries(userText = "子任务", assistantText = "子答复"): Record<string, unknown>[] {
+    const user = messageEntry("user", userText, null);
+    const assistant = messageEntry(
+      "assistant",
+      [{ type: "text", text: assistantText }],
+      user.id,
+    );
+    return [user, assistant];
+  }
+
+  test("composer 那一整块不渲染：无输入框、无停靠栈、也不画「只读」横幅", async () => {
+    const { page } = await mountReadOnly(mirrorEntries());
+    // 整块让位（不是 disabled）：composer 容器与它里面的每一样都不存在
+    expect(page.queryByTestId("composer")).toBeNull();
+    expect(page.queryByTestId("session-composer")).toBeNull();
+    expect(page.queryByTestId("session-input")).toBeNull();
+    expect(page.queryByTestId("session-send")).toBeNull();
+    // 也没有拿一句「只读」横幅替代一个坏掉的输入框
+    expect(document.body.textContent?.includes("只读")).toBe(false);
+    // 转录侧在
+    expect(page.queryByTestId("transcript")).not.toBeNull();
+  });
+
+  test("转录侧全留：富投影、复制控件与事件增量照常", async () => {
+    const { bridge, page } = await mountReadOnly(mirrorEntries());
+    expect(page.queryByTestId("user-message")?.textContent).toContain("子任务");
+    expect(page.queryByTestId("assistant-markdown")?.textContent).toContain("子答复");
+    // 文本可选（只读不等于不可复制）
+    expect(page.queryByTestId("user-copy")).not.toBeNull();
+    // 事件增量照进转录：镜像没有写面，但读得到的事件就是页签的全部内容
+    act(() =>
+      event(bridge, { type: "tool_execution_start", toolCallId: "toolu_ro", toolName: "read", args: { path: "/tmp/a" } }),
+    );
+    expect(page.queryByTestId("tool-call")?.textContent).toContain("read");
+  });
+
+  test("只读不发自动请求：快照两条照发，其余预取一条不上桥", async () => {
+    const { bridge } = await mountReadOnly(mirrorEntries());
+    const types = () => bridge.sent.map((line) => JSON.parse(line).type as string);
+    // get_state / get_entries 正是转录的来源
+    expect(types()).toContain("get_state");
+    expect(types()).toContain("get_entries");
+    for (const prefetch of [
+      "get_commands",
+      "get_available_models",
+      "get_available_thinking_levels",
+      "_zu/ask/pending",
+      "_zu/todos/list",
+      "_zu/subagents/list",
+    ]) {
+      expect(types()).not.toContain(prefetch);
+    }
+  });
+
+  test("只读不写标题：页签名归宿主描述符，快照给了 sessionName 也不上报", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    bridge.readOnly = true;
+    bindBridge(bridge);
+    respond(bridge, "get_state", { ...STATE_DATA, sessionName: "子会话旧名" });
+    respond(bridge, "get_entries", { entries: [], leafId: null });
+    await act(async () => {
+      await tick();
+    });
+    expect(bridge.titles).toEqual([]);
+  });
+
+  test("pane 级图片 drop 一并让位：拖文件不亮悬停提示", async () => {
+    const { page } = await mountReadOnly(mirrorEntries());
+    const data = { files: [], types: ["Files"], dropEffect: "none" } as unknown as DataTransfer;
+    const over = new Event("dragover", { bubbles: true, cancelable: true });
+    Object.defineProperty(over, "dataTransfer", { value: data });
+    act(() => {
+      page.getByTestId("session-pane").dispatchEvent(over);
+    });
+    // 没挂监听：既不 preventDefault（不让浏览器把文件当导航），也不出提示
+    expect(over.defaultPrevented).toBe(false);
+    expect(page.queryByTestId("session-image-drop")).toBeNull();
+  });
+
+  test("加载失败面与重试语义不改：只读页同样拿得到重试入口", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    bridge.readOnly = true;
+    bindBridge(bridge);
+    // 快照两条都失败（镜像地址解不出数据源时就是这个形状）
+    const stateCommand = JSON.parse(bridge.sent.find((line) => JSON.parse(line).type === "get_state")!);
+    bridge.pushLine(JSON.stringify({ id: stateCommand.id, type: "response", command: "get_state", success: false, error: "no subagent roster available" }));
+    const entriesCommand = JSON.parse(bridge.sent.find((line) => JSON.parse(line).type === "get_entries")!);
+    bridge.pushLine(JSON.stringify({ id: entriesCommand.id, type: "response", command: "get_entries", success: false, error: "no subagent roster available" }));
+    await act(async () => {
+      await tick();
+    });
+    const page = render(<ChatView id={SESSION} />);
+    await act(async () => {
+      await tick();
+    });
+    expect(page.queryByTestId("session-error")).not.toBeNull();
+    expect(page.queryByTestId("session-retry")).not.toBeNull();
+  });
+});
+
 describe("思考正文的排版", () => {
   /** 内联 style 属性的规范化（happy-dom 的序列化带空格；只比声明本身） */
   const inline = (el: Element): string => (el.getAttribute("style") ?? "").replace(/\s+/g, "");

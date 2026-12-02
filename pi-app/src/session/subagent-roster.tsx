@@ -6,14 +6,17 @@
  * 容器（position relative）里，纵向永远被约束在转录区内——底部不压 composer
  * 上方的停靠栈；内容超高在面板内部滚（Q32 全局不画滚动条）。
  *
- * 画 captain 会话委派的子代理运行（`_zu/subagents/*` 通道）：每行一个运行
- * ——status chip（queued/running/settled/failed/aborted/interrupted 六态，色点
- * 之外必带文字与 aria-label）、代理名、任务、运行 id；**带停止能力位
- * （`run.stopControl`）的行才有中止钮**（Q45）：能力位是后端确认「这一代此刻真
- * 可停」才给的投影字段，页面不再按 status 字符串猜能不能停（重启遗留的在飞形状、
- * 已请求过停止的行都不再给出一个按下去语义不确定的钮）。中止请求在途时该行
- * 禁用降级（`abortInFlight`）；点行头展开只读转录；settled 的行先给
- * output/verdict 的 Markdown。
+ * 画 captain 会话委派的子代理运行（`_zu/subagents/list` 一条只读通道）：面板
+ * 分两区——**运行中**（queued/running，startedAt 升序）在前，**已结束**（其余四态，
+ * 最新在前）在后；空分区连标题不画。每行一个运行——status chip
+ * （queued/running/settled/failed/aborted/interrupted 六态，色点之外必带文字与
+ * aria-label）、代理名、任务、运行 id；**带停止能力位（`run.stopControl`）的行才有
+ * 中止钮**（Q45）：能力位是后端确认「这一代此刻真可停」才给的投影字段，页面不再
+ * 按 status 字符串猜能不能停（重启遗留的在飞形状、已请求过停止的行都不再给出一个
+ * 按下去语义不确定的钮）。中止请求在途时该行禁用降级（`abortInFlight`）。
+ * 行头是**直达入口**：点它请宿主开（或聚焦）那条运行的只读页签，名册自己不再
+ * 展开转录——转录的完整投影（工具卡、思考、图片）属于一个会话面，不属于面板里
+ * 的一块内嵌区域；压扁的 `_zu/subagents/transcript` 通道因此零消费者。
  * 底部是手动派发表单（代理名 + 任务），与模型的 dispatch 工具走同一个管理器。
  * 数据是事件驱动的投影（store 的 sessionSubagents，刷新源见 sessions.ts），
  * 这里没有轮询。
@@ -26,17 +29,10 @@ import { Dot, Glyph, motionStyle, shadowRaised } from "../ui/glyphs";
 import { token } from "../ui/tokens";
 import { K, t } from "../ui/i18n";
 import { useReactive } from "../ui/reactive";
-import { Markdown } from "../markdown";
 import { SHEET_FONT } from "../ui/fonts";
-import {
-  abortInFlight,
-  abortSubagentRun,
-  dispatchSubagentRun,
-  selectSubagentRun,
-  subagentTranscripts,
-  subagentsFor,
-} from "../store/sessions";
-import type { PlainMessage, SubagentRun, SubagentStatus } from "@steer/pi-contracts";
+import { openSubagentSheet } from "../bridge/shell";
+import { abortInFlight, abortSubagentRun, dispatchSubagentRun, subagentsFor } from "../store/sessions";
+import type { SubagentRun, SubagentStatus } from "@steer/pi-contracts";
 
 /** 面板开着的会话 id（一次一个）：横幅是唯一入口，面板自己的关闭钮收起。
  * 非模态——点面板外不关闭，开着不影响对话的任何交互。 */
@@ -104,57 +100,22 @@ function StatusChip(props: { run: SubagentRun }) {
   );
 }
 
-/** 转录里的一条：task 是带底纹的引用块，回复是 Markdown，其余角色紧凑一行 */
-function TranscriptMessage(props: { message: PlainMessage }) {
-  const message = props.message;
-  if (message.role === "user") {
-    return (
-      <View testID="subagent-transcript-user" class="rounded-md border border-line bg-inset px-2 py-1.5">
-        <Text class="text-[12px] leading-[16px] text-foreground" style={{ fontFamily: SHEET_FONT }}>
-          {message.text}
-        </Text>
-      </View>
-    );
-  }
-  if (message.role === "assistant") {
-    return (
-      <If when={!!message.text}>
-        <View testID="subagent-transcript-assistant" style={{ userSelect: "text" }}>
-          <Markdown
-            markdown={message.text}
-            selectable
-            codeBlockScrollbar={false}
-            styles={{
-              // 名册里的排法比主转录再紧一档：12/17
-              root: { gap: 8, fontSize: 12, lineHeight: "17px", fontFamily: SHEET_FONT, fontWeight: 300, color: token("foreground") },
-              heading1: { fontSize: 14, lineHeight: "19px" },
-              heading2: { fontSize: 13, lineHeight: "18px" },
-              code: { color: token("code") },
-              codeBlockCode: { color: token("code") },
-              link: { color: token("brand") },
-            }}
-          />
-        </View>
-      </If>
-    );
-  }
-  // toolResult 等其他角色：紧凑的底纹行（转录的过路事实，不值得整块）
-  return (
-    <If when={!!message.text}>
-      <Text testID="subagent-transcript-other" class="text-[10.5px] text-faint" numberOfLines={3} style={{ fontFamily: SHEET_FONT }}>
-        {`${message.role}: ${message.text}`}
-      </Text>
-    </If>
-  );
-}
+/**
+ * 开页签动作的注入口类型（照 visualize-card 的 openDeliverable）：默认外壳通道。
+ * 组件测试递自己的记录器——bun 同进程并行跑测试文件、共享全局 window，靠 mock
+ * 全局 QWebChannel 现场做断言会吃到竞态。
+ */
+export type OpenSheet = (captainId: string, runId: string, title: string) => void;
 
 /**
- * 一行运行。行头（chip + 代理名 + 任务 + id）是展开/收起的点击区；中止钮是
- * 它的**兄弟**而不是子项——点击互不冒泡，中止不会顺手把行收起来。钮的存在与
- * 可用性都来自后端（存在 = `stopControl` 能力位，可用 = 不在途），status 只负
- * 责画 chip，不参与「能不能停」的判断（Q45）。
+ * 一行运行。行头（chip + 代理名 + 任务 + id）是直达的**按钮**：点它请宿主开（或
+ * 聚焦）那条运行的只读页签，不在面板里展开转录——转录的完整投影（工具卡、思考、
+ * 图片）属于一个会话面，不属于面板的一块内嵌区。中止钮是行头的**兄弟**而不是子项
+ * ——点击互不冒泡，中止不会顺手开页签。钮的存在与可用性都来自后端（存在 =
+ * `stopControl` 能力位，可用 = 不在途），status 只负责画 chip，不参与「能不能停」的
+ * 判断（Q45）。
  */
-function RunRow(props: { sessionId: string; run: SubagentRun; expanded: boolean; onToggle: () => void }) {
+function RunRow(props: { sessionId: string; run: SubagentRun; openSheet: OpenSheet }) {
   useReactive();
   const run = props.run;
   // 停止能力位（Q45）：只有后端现算现给过的那一代执行才画钮；store 已保证拿到
@@ -163,19 +124,19 @@ function RunRow(props: { sessionId: string; run: SubagentRun; expanded: boolean;
   // 在途门：同名册行的重复/迟到点击不再发第二发 abort（禁用表达照 RoundAction
   // 与 CardButton：View 的 disabled 落 aria-disabled，灰化按 prop 拼类名）。
   const pending = abortInFlight(props.sessionId, run.runId, stop?.execution);
-  const transcript = subagentTranscripts.value[run.runId];
-  const showOutput = !!run.output && (run.status === "settled" || run.status === "failed");
-  const messages = () => (transcript?.status === "ready" ? transcript.messages.filter((message) => message.text) : []);
+  // 直达页签：地址两段取自行本身（captainId 是后端给的事实，行里没带时回到本会话
+  // ——两者同指，不会拆出两个页签），标题用任务文本；宿主据此写页签名（focus-or-create
+  // 幂等）。页面不拼地址也不解地址（分隔符进不了页面）
+  const open = () => props.openSheet(run.captainId || props.sessionId, run.runId, run.task);
   return (
     <View testID={`subagent-run-${run.runId}`} class="rounded-lg border border-line bg-background">
       <View class="flex-row items-start gap-2 px-2 pt-1.5 pb-1">
         <View
           role="button"
           testID={`subagent-head-${run.runId}`}
-          accessibilityLabel={`${run.agent} · ${run.runId}`}
-          accessibilityState={{ expanded: props.expanded }}
+          accessibilityLabel={`${run.agent} · ${run.runId} · ${t(K.subagents.openSession)}`}
           class="min-w-0 flex-1 flex-col gap-1"
-          onPress={props.onToggle}
+          onPress={open}
         >
           <View class="flex-row items-center gap-1.5">
             <StatusChip run={run} />
@@ -187,7 +148,6 @@ function RunRow(props: { sessionId: string; run: SubagentRun; expanded: boolean;
                 {run.verdict}
               </Text>
             </If>
-            <Glyph name={props.expanded ? "caret-down" : "caret-right"} size={10} tint={token("faint")} />
           </View>
           <Text class="text-[11px] leading-[15px] text-muted-foreground" numberOfLines={2}>
             {run.task}
@@ -215,46 +175,6 @@ function RunRow(props: { sessionId: string; run: SubagentRun; expanded: boolean;
           </View>
         </If>
       </View>
-      <If when={props.expanded}>
-        <View testID={`subagent-transcript-${run.runId}`} class="flex-col gap-2 border-t border-line px-2 pt-2 pb-2">
-          {/* 落定的结果先给 output/verdict 的 Markdown（名单里的运行对象就有） */}
-          <If when={showOutput}>
-            <View testID={`subagent-output-${run.runId}`} style={{ userSelect: "text" }}>
-              <Markdown
-                markdown={run.output ?? ""}
-                selectable
-                codeBlockScrollbar={false}
-                styles={{
-                  root: { gap: 8, fontSize: 12, lineHeight: "17px", fontFamily: SHEET_FONT, fontWeight: 300, color: token("foreground") },
-                  code: { color: token("code") },
-                  codeBlockCode: { color: token("code") },
-                  link: { color: token("brand") },
-                }}
-              />
-            </View>
-          </If>
-          <If when={transcript === undefined || transcript.status === "loading"}>
-            <Text testID="subagent-transcript-loading" class="text-[11px] text-faint">
-              {t(K.session.loading)}
-            </Text>
-          </If>
-          <If when={transcript?.status === "error"}>
-            <Text testID="subagent-transcript-error" class="text-[11px] text-faint">
-              {transcript?.error ?? ""}
-            </Text>
-          </If>
-          <If when={transcript?.status === "ready"}>
-            <If when={messages().length === 0}>
-              <Text testID="subagent-transcript-empty" class="text-[11px] text-faint">
-                {t(K.subagents.transcript)}
-              </Text>
-            </If>
-            {messages().map((message, index) => (
-              <TranscriptMessage key={message.at ?? index} message={message} />
-            ))}
-          </If>
-        </View>
-      </If>
     </View>
   );
 }
@@ -291,19 +211,24 @@ export function SubagentBanner(props: { sessionId: string }) {
   );
 }
 
-export function SubagentRoster(props: { sessionId: string }) {
+export function SubagentRoster(props: { sessionId: string; openSheet?: OpenSheet }) {
   useReactive();
-  /** 展开转录的运行（一次一个）：行头点击开合，收起不改投影 */
-  const expandedRunId = useSignal<string | null>(null);
+  // 默认交外壳通道（宿主缺席时它自己降级成一行日志）
+  const openSheet: OpenSheet = props.openSheet ?? ((captainId, runId, title) => void openSubagentSheet(captainId, runId, title));
   const agentDraft = useSignal("");
   const taskDraft = useSignal("");
   const record = () => subagentsFor(props.sessionId);
   const runs = () => record()?.runs ?? [];
-  const toggle = (runId: string) => {
-    const next = expandedRunId.value === runId ? null : runId;
-    expandedRunId.value = next;
-    if (next) void selectSubagentRun(props.sessionId, next);
-  };
+  // 分区（User 原话「正在运行的和已停止的」）：按状态的执行阶段分，不按终态类型分。
+  // 在飞 = queued + running；settled/failed/aborted/interrupted 四种都是「已停止」。
+  const isActive = (run: SubagentRun) => run.status === "queued" || run.status === "running";
+  // 运行中：startedAt 升序（先派的最先看到，与开始时间的自然阅读序一致）
+  const activeRuns = () => runs().filter(isActive).sort((a, b) => a.startedAt - b.startedAt);
+  // 已结束：最新在前——落定时刻优先（没有 settledAt 时回到 startedAt）
+  const finishedRuns = () =>
+    runs()
+      .filter((run) => !isActive(run))
+      .sort((a, b) => (b.settledAt ?? b.startedAt) - (a.settledAt ?? a.startedAt));
   const submitDispatch = () => {
     const agent = agentDraft.value.trim();
     const task = taskDraft.value.trim();
@@ -350,7 +275,8 @@ export function SubagentRoster(props: { sessionId: string }) {
             {t(K.subagents.opFailed, { reason: record()?.error ?? "" })}
           </Text>
         </If>
-        {/* 名册：一行一个运行；空态一句安静话 */}
+        {/* 名册：两区排序与分区标题；空分区连标题不画，两区都空（runs 为空）
+            走上方的既有空态 */}
         <If when={runs().length === 0}>
           <View testID="subagent-empty" class="flex-1 items-center justify-center px-3">
             <Text class="text-center text-[11.5px] leading-[17px] text-muted-foreground">{t(K.subagents.empty)}</Text>
@@ -363,15 +289,22 @@ export function SubagentRoster(props: { sessionId: string }) {
             style={{ minHeight: 0, marginTop: 8 }}
             contentStyle={{ paddingBottom: 8, gap: 8, paddingRight: 10 }}
           >
-            {runs().map((run) => (
-              <RunRow
-                key={run.runId}
-                sessionId={props.sessionId}
-                run={run}
-                expanded={expandedRunId.value === run.runId}
-                onToggle={() => toggle(run.runId)}
-              />
-            ))}
+            <If when={activeRuns().length > 0}>
+              <Text testID="subagent-group-running" class="px-3 pb-0.5 pt-1 text-[10.5px] font-medium uppercase text-faint">
+                {t(K.subagents.groupRunning)}
+              </Text>
+              {activeRuns().map((run) => (
+                <RunRow key={run.runId} sessionId={props.sessionId} run={run} openSheet={openSheet} />
+              ))}
+            </If>
+            <If when={finishedRuns().length > 0}>
+              <Text testID="subagent-group-finished" class="px-3 pb-0.5 pt-1 text-[10.5px] font-medium uppercase text-faint">
+                {t(K.subagents.groupFinished)}
+              </Text>
+              {finishedRuns().map((run) => (
+                <RunRow key={run.runId} sessionId={props.sessionId} run={run} openSheet={openSheet} />
+              ))}
+            </If>
           </Scroll>
         </If>
         {/* 手动派发：与模型的 dispatch 工具走同一个管理器；代理名 + 任务 */}

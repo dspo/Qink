@@ -18,6 +18,12 @@ createRoot(document.getElementById("root")!).render(
     <HashRouter>
       <Routes>
         <Route path="/containers/:containerId/pi-sessions/:sessionId" element={<PiSessionPage />} />
+        {/* 子代理只读页签（kind subsession）的路由形状：宿主侧 pageUrl 走两段
+            （/containers/<cid>/subsessions/<captainId>/<runId>，无容器时退回
+            /subsessions/<captainId>/<runId>）；与上面同口径——页面功能不依赖路由
+            参数（桥才是地址，只读形态读桥的 readOnly），这两条只是给宿主的定位式 */}
+        <Route path="/containers/:containerId/subsessions/:captainId/:runId" element={<PiSessionPage />} />
+        <Route path="/subsessions/:captainId/:runId" element={<PiSessionPage />} />
         <Route path="*" element={<PiSessionPage />} />
       </Routes>
     </HashRouter>

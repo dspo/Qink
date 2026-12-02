@@ -1166,7 +1166,7 @@ describe("lineage", () => {
     expect(raw.v).toBe(1);
   });
 
-  test("a settled run with no session file is an explicit error, not an empty list", () => {
+  test("a settled run with no session file is an explicit error, not an empty list", async () => {
     const root = workspace();
     const host = testHost(root);
     const manager = new SubagentManager(host, {
@@ -1182,7 +1182,11 @@ describe("lineage", () => {
       status: "settled",
       startedAt: 1,
     });
-    expect(() => manager.transcript("run-lost")).toThrow(/not recoverable/);
+    // 三源裁决现在住在镜像面（mirrorSource）：压扁的 transcript 命令已退役，
+    // 「不可证就显式失败、不拿空快照冒充成功」这条不变量照旧由它钉住
+    const lost = await manager.mirrorSource().resolve("cap-1", "run-lost");
+    expect(lost.ok).toBe(false);
+    if (!lost.ok) expect(lost.error).toContain("not recoverable");
   });
 
   test("a queued run has an empty transcript, not a missing file", async () => {
@@ -1190,7 +1194,10 @@ describe("lineage", () => {
     const { runner, releases } = holdRunner();
     const manager = new SubagentManager(testHost(root), runner);
     const runs = Array.from({ length: 5 }, (_, index) => manager.spawn("cap-1", "scout", `task ${index}`));
-    expect(manager.transcript(runs[4]!.runId).messages).toEqual([]);
+    // 排队中的行：记录可证、子会话还没建，那是空读而不是文件丢了
+    const pending = await manager.mirrorSource().resolve("cap-1", runs[4]!.runId);
+    expect(pending.ok).toBe(true);
+    if (pending.ok) expect(pending.face.entries().entries).toEqual([]);
     for (const release of releases) release();
   });
 
@@ -1212,10 +1219,31 @@ describe("lineage", () => {
       status: "settled",
       startedAt: 1,
     });
-    const manager = new SubagentManager(host);
-    const data = manager.transcript("run-abc");
-    expect(data.messages.map((message) => message.text)).toEqual(["hello"]);
+    // 索引丢了 sessionPath：按 `_{runId}.jsonl` 后缀兜底解析。压扁的 transcript 命令
+    // 已退役，而镜像面的文件裁决用的就是这个导出件，所以断言落在解析本身 +
+    // 从解出的会话面读到那一条消息
+    const derived = deriveSubagentSessionFile("cap-1", "run-abc", { root: dir });
+    expect(derived).toBeDefined();
+    const messages = SessionManager.open(derived!).buildSessionContext().messages ?? [];
+    expect(messages.length).toBe(1);
+    expect(textOf(messages[0] ?? {})).toBe("hello");
   });
+
+  /** 一条消息的纯文本（拼平面已退役，不再共享类型；这里只服务这条解析断言） */
+  function textOf(message: unknown): string {
+    const content = (message as { content?: unknown }).content;
+    if (typeof content === "string") return content;
+    if (Array.isArray(content)) {
+      return content
+        .map((block) =>
+          block && typeof block === "object" && (block as { type?: unknown }).type === "text"
+            ? String((block as { text?: unknown }).text ?? "")
+            : "",
+        )
+        .join("");
+    }
+    return "";
+  }
 });
 
 describe("depth defence", () => {

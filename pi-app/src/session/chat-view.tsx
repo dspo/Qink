@@ -18,6 +18,12 @@
  * （inspector 形态，不占停靠缝也不盖停靠栈）；AskCard（ask-card.tsx）读
  * 待答的结构化提问，ElicitationDialog（elicitation.tsx）与 ChatComposer
  * （composer.tsx）都是完整实现。
+ *
+ * 只读形态（子代理转录页签，判据是 store 的 sessionReadOnly，即桥的 readOnly）：
+ * composer 那一整块**不渲染**——不是 disabled、不留假输入框、不画「只读」横幅，
+ * 只读性由无法输入本身表达。一并退场的是 elicitation 弹层与 pane 级图片 drop
+ * （两者都汇入 composer 的附件管线）。转录侧全留：富投影、会话横幅、导航 rail、
+ * 回底浮标、QuietLine、跟随滚动、文本选择与复制；加载失败面与重试语义不改。
  */
 import { useSignal, useSignalEffect } from "@preact/signals-react";
 import { useEffect, useRef } from "react";
@@ -27,7 +33,7 @@ import { SHEET_FONT } from "../ui/fonts";
 import { K, t } from "../ui/i18n";
 import { token } from "../ui/tokens";
 import { List, type ListRef, type ListScrollEvent, isFollowingBottom } from "../ui/list";
-import { retrySession, viewFor } from "../store/sessions";
+import { retrySession, sessionReadOnly, viewFor } from "../store/sessions";
 import { transcriptRows, type Entry } from "../store/transcript";
 import { EntryRow, Caret } from "./entry-row";
 import { ChatComposer, type ChatComposerHandle } from "./composer";
@@ -148,9 +154,15 @@ export function Conversation(props: { id: string }) {
   const paneRef = useRef<HTMLDivElement | null>(null);
   const composerRef = useRef<ChatComposerHandle | null>(null);
   const dropActive = useSignal(false);
+  // 只读形态（桥的 readOnly）：composer 那一整块不渲染，pane 级 drop 也一并让位
+  // ——它的唯一出口是 composer 的附件入口，挂着监听只会给用户一个按下去什
+  // 么都不发生的投放面
+  const readOnly = () => sessionReadOnly.value;
   useEffect(() => {
     const node = paneRef.current;
     if (!node) return;
+    // 拖文件进只读页：不留监听、也不亮悬停提示（dropActive 恒 false）
+    if (sessionReadOnly.value) return;
     const hasFiles = (data: DataTransfer | null) => !!data && Array.from(data.types).includes("Files");
     const onDragOver = (event: DragEvent) => {
       if (!hasFiles(event.dataTransfer)) return;
@@ -299,20 +311,25 @@ export function Conversation(props: { id: string }) {
           </View>
         </If>
       </View>
-      {/* composer 自己画发丝线，正好是它自己的宽度 */}
-      <View testID="composer" class="bg-background" style={{ paddingHorizontal: 24, paddingTop: 8, paddingBottom: 10, gap: 8 }}>
-        {/* nsh 的固定停靠顺序是 PlanBanner → AskCard → ChatComposer（计划
-            是上下文、ask 阻塞模型；审批卡一条已随审批门移除）；横幅无计划
-            不画，面板本体在 ChatView 的抽屉里。子代理名册的入口加了同一
-            条件——有运行才画（上下文的上下文，排在计划之后） */}
-        <PlanBanner sessionId={props.id} />
-        <SubagentBanner sessionId={props.id} />
-        <AskCard sessionId={props.id} />
-        <QueueDock sessionId={props.id} onEdit={(text, images) => composerRef.current?.appendDraft(text, images)} />
-        <ChatComposer ref={composerRef} sessionId={props.id} autofocus onSubmitted={() => backToBottom(true)} />
-      </View>
+      {/* composer 自己画发丝线，正好是它自己的宽度。只读形态整块不渲染（
+          定案）：不是 disabled、不留假输入框、不画「只读」横幅——无法输入本身就是
+          结论，多一句横幅只是把一个坏掉的输入框摆在用户面前 */}
+      {readOnly() ? null : (
+        <View testID="composer" class="bg-background" style={{ paddingHorizontal: 24, paddingTop: 8, paddingBottom: 10, gap: 8 }}>
+          {/* nsh 的固定停靠顺序是 PlanBanner → AskCard → ChatComposer（计划
+              是上下文、ask 阻塞模型；审批卡一条已随审批门移除）；横幅无计划
+              不画，面板本体在 ChatView 的抽屉里。子代理名册的入口加了同一
+              条件——有运行才画（上下文的上下文，排在计划之后）。只读形态下
+              整块已在上面让位，名册入口自然也不在 */}
+          <PlanBanner sessionId={props.id} />
+          <SubagentBanner sessionId={props.id} />
+          <AskCard sessionId={props.id} />
+          <QueueDock sessionId={props.id} onEdit={(text, images) => composerRef.current?.appendDraft(text, images)} />
+          <ChatComposer ref={composerRef} sessionId={props.id} autofocus onSubmitted={() => backToBottom(true)} />
+        </View>
+      )}
       {/* pane 级 drop 反馈：整个对话面都是投放目标，悬停时一条安静的虚线提示 */}
-      <If when={dropActive.value}>
+      <If when={dropActive.value && !readOnly()}>
         <View
           testID="session-image-drop"
           class="absolute items-center justify-center rounded-lg border border-dashed border-line"
@@ -352,7 +369,11 @@ export function ChatView(props: { id: string }) {
       <If when={!loadFailed() && !loading()}>
         <Conversation id={props.id} />
       </If>
-      <ElicitationDialog sessionId={props.id} />
+      {/* 扩展的 elicitation 表单是输入面：只读形态不挂（镜像侧的界面请求本来
+          也不会来——写面逐条拒，这里只是不让一个填不进去的表单浮在转录上） */}
+      <If when={!sessionReadOnly.value}>
+        <ElicitationDialog sessionId={props.id} />
+      </If>
     </View>
   );
 }

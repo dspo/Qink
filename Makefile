@@ -22,11 +22,15 @@ selftest:
 #   8) 占位回归（STEER_SELFTEST_PLACEHOLDER=1，offscreen）：切容器中途派生
 #      updateCounts 不得回收已搁置容器的句柄；
 #   8) 同 7 且 QT_QUICK_BACKEND=software——software 后备下 session 照常跑、
-#      占位叠显随标记翻转（终端组不落 WebEngine，software 下安全）。
+#      占位叠显随标记翻转（终端组不落 WebEngine，software 下安全）；
+#   9) 代码空间（STEER_SELFTEST_CODESPACE=1，offscreen）；
+#  10) 子代理只读页签（STEER_SELFTEST_SUBSESSION=1，offscreen）：kind 注册、
+#      镜像地址开页签与幂等、只读桥面、终止不 drain captain、restore never。
 # T 组（STEER_SELFTEST_QUIT_OPEN=1）开着会话页走正常退出，判据除 PASS/FAIL 外
 # 还包括进程退出码：引擎销毁阶段若崩溃，进程以信号退出（如 139），
 # PASS 行全绿也判失败。后两种组合需要先有 pi-harness/dist/pi-harness。
-# 终端两组（7/8）是纯 headless 生命周期组，恒以 offscreen 前缀跑；其余组合
+# 终端两组（7/8）与代码空间、子代理只读页签组是纯 headless 生命周期组，恒以
+# offscreen 前缀跑（断言在模型/桥层，不需要真实屏幕）；其余组合
 # 会显示真实的窗口。不想让它弹出来（比如正在用这台机器），前面加
 # QT_QPA_PLATFORM=offscreen：不显示窗口，其余照常。
 # 另有 STEER_SELFTEST_SHOT_DIR=<目录>：在切页签的瞬间抓帧序存进该目录
@@ -44,6 +48,7 @@ selftest-all:
 	QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software STEER_SELFTEST=1 STEER_SELFTEST_TERMINAL_SHEET=1 ./$(APP_BIN)
 	QT_QPA_PLATFORM=offscreen STEER_SELFTEST=1 STEER_SELFTEST_PLACEHOLDER=1 ./$(APP_BIN)
 	QT_QPA_PLATFORM=offscreen STEER_SELFTEST=1 STEER_SELFTEST_CODESPACE=1 ./$(APP_BIN)
+	QT_QPA_PLATFORM=offscreen STEER_SELFTEST=1 STEER_SELFTEST_SUBSESSION=1 ./$(APP_BIN)
 	STEER_SELFTEST=1 STEER_SELFTEST_REAL_HARNESS=1 ./$(APP_BIN)
 	STEER_SELFTEST=1 STEER_SELFTEST_REAL_HARNESS=1 STEER_SELFTEST_QUIT_OPEN=1 ./$(APP_BIN)
 

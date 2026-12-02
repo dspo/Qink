@@ -54,6 +54,26 @@ QString resolveWorkspaceFile(const QString &path, const QString &cwd)
     return QDir(expand(cwd)).absoluteFilePath(expanded);
 }
 
+// 子代理页签标题的长度封顶（字符）：来源是模型写的任务文本，不是信任边界，但
+// 不能无界（SheetHandle 写入口另做控制字符卫生与 200 截断，这里先按更宽口径收）
+constexpr int kMaxSubagentTitleChars = 400;
+
+// 镜像地址段的合法性：与 pi-harness/src/subagent-mirror.ts 的
+// parseSubagentMirrorAddress 同套纪律——非空、不含 ':' '/' 与空白（前两者是地址
+// 分隔符，空白破「按第一个空格切路由」），也不是 '.'/'..'（会让数据源把别处的
+// 目录当成某个 captain 的子代理根）。路径里绝不能让页面递进分隔符
+bool isMirrorAddressSegment(const QString &segment)
+{
+    const QString part = segment.trimmed();
+    if (part.isEmpty() || part == QLatin1String(".") || part == QLatin1String(".."))
+        return false;
+    for (const QChar c : part) {
+        if (c == QLatin1Char(':') || c == QLatin1Char('/') || c.isSpace())
+            return false;
+    }
+    return true;
+}
+
 } // namespace
 
 ShellBridge::ShellBridge(QObject *parent)
@@ -112,6 +132,25 @@ bool ShellBridge::closeSheet()
     // 不踩已释放的对象。桥若先被别的路径销毁（同拍点了页签 X），排队调用
     // 随 QObject 销毁自动取消
     QMetaObject::invokeMethod(this, [this] { emit closeSheetRequested(); }, Qt::QueuedConnection);
+    return true;
+}
+
+bool ShellBridge::openSubagentSheet(const QString &captainId, const QString &runId,
+                                    const QString &title)
+{
+    if (!isMirrorAddressSegment(captainId) || !isMirrorAddressSegment(runId)) {
+        qWarning().noquote() << "ShellBridge: 拒绝开子代理页签（id 段非法：空、含 : / 空白，或 ./..）"
+                             << "captainId =" << captainId.left(80)
+                             << "runId =" << runId.left(80);
+        return false;
+    }
+    // 标题只封顶长度，不校验语义
+    QString caption = title.trimmed();
+    if (caption.size() > kMaxSubagentTitleChars)
+        caption = caption.left(kMaxSubagentTitleChars);
+    // 直连而不延后一拍：本动作不销毁桥自己（页签创建在 QML 侧），同步交给外壳
+    // 处理器即可——closeSheet 需要队列连接的理由（关掉本 sheet 会销毁桥）在这不成立
+    emit subagentSheetRequested(captainId.trimmed(), runId.trimmed(), caption);
     return true;
 }
 

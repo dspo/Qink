@@ -137,6 +137,18 @@ static QVariant call(QQuickItem *obj, const QString &method,
     return ret;
 }
 
+// 三个参数的版本（SUBSESSION 组用：openSubsessionSheet(captainId, runId, title)）。
+// 不往 call() 上加参数：那里 argc 是第四个位置参，加参会让现有 ~百条调用把实参
+// 绑到 argc 上，整批编译错
+static QVariant call3(QQuickItem *obj, const QString &method,
+                      const QVariant &a0, const QVariant &a1, const QVariant &a2)
+{
+    QVariant ret;
+    QMetaObject::invokeMethod(obj, method.toUtf8().constData(), Q_RETURN_ARG(QVariant, ret),
+                              Q_ARG(QVariant, a0), Q_ARG(QVariant, a1), Q_ARG(QVariant, a2));
+    return ret;
+}
+
 // 调返回 JS 数组的 QML 函数：QML 数组经 Q_RETURN_ARG(QVariant) 回来时是
 // QJSValue，需先 toVariant() 才转成 QVariantList（直接 toList() 为空）
 static QVariantList callList(QQuickItem *obj, const QString &method)
@@ -1317,6 +1329,398 @@ int run(QQmlApplicationEngine *engine)
         QFile::remove(exitShellPath);
 
         QDir(qEnvironmentVariable("STEER_STATE_ROOT")).removeRecursively();
+        qDebug().noquote() << (s_failures == 0 ? "SELFTEST OK" : "SELFTEST FAILED");
+        return s_failures == 0 ? 0 : 1;
+    }
+
+    // ---- SUBSESSION. 子代理只读页签（STEER_SELFTEST_SUBSESSION=1）：kind 注册、
+    // 开页签路径（镜像地址 / focus-or-create 幂等 / 非法入参 / 落点容器）、只读桥面
+    // 与只读活态（unread 永不置位）、终止只释放镜像表项而不 drain captain、
+    // restore never 的落盘滤除。后端走脚本化假后端（含最小镜像面），断言的是真
+    // 线协议往返；文案与 pi-harness/src/subagent-mirror.ts 逐字对齐。
+    // Makefile 恒以 offscreen 跑本组（不弹用户窗口：断言全在模型/桥层）
+    if (qEnvironmentVariableIsSet("STEER_SELFTEST_SUBSESSION")) {
+        qputenv("STEER_PI_HARNESS",
+                QByteArrayLiteral(STEER_SOURCE_DIR) + QByteArrayLiteral("/script/scripted-pi-harness.mjs"));
+        qputenv("STEER_SCRIPT_DELAY_MS", QByteArrayLiteral("10"));
+
+        PiSessionLink *link = qobject_cast<PiSessionLink *>(
+            call(selfTest, "piLink").value<QObject *>());
+        const QString stateRoot = qEnvironmentVariable("STEER_STATE_ROOT");
+        const QString captainId = QStringLiteral("cap-sub");
+        const QString captainSheet = QStringLiteral("session:cap-sub");
+        const QString subId = QStringLiteral("subsession:cap-sub/run-x");
+
+        // 在布局树里按 sheetId 找它所在的 tabs 组
+        auto groupOf = [&](const QString &sid) {
+            QJsonObject found;
+            std::function<void(const QJsonObject &)> walk = [&](const QJsonObject &node) {
+                if (!found.isEmpty())
+                    return;
+                if (node.value(QLatin1String("type")).toString() == QLatin1String("tabs")) {
+                    const QJsonArray sheets = node.value(QLatin1String("sheets")).toArray();
+                    for (const QJsonValue &v : sheets)
+                        if (v.toString() == sid) {
+                            found = node;
+                            return;
+                        }
+                }
+                for (const QJsonValue &k : node.value(QLatin1String("children")).toArray())
+                    walk(k.toObject());
+            };
+            walk(layout(selfTest));
+            return found;
+        };
+        auto activeIndexIn = [&](const QString &nid) {
+            return QJsonDocument::fromJson(call(selfTest, "activeMapJson").toString().toUtf8())
+                .object().value(nid).toInt(-1);
+        };
+        auto openSheetCount = [&] {
+            return QJsonDocument::fromJson(
+                       call(selfTest, "openSheetIdsJson").toString().toUtf8()).array().size();
+        };
+        auto statusOf = [&](const QString &sid) {
+            return QJsonDocument::fromJson(
+                       call(selfTest, "sheetStatusJson", sid, {}, 1).toString().toUtf8()).object();
+        };
+
+        // SUB0. 夹具：captain 会话页（id 写实，镜像地址据此拼）
+        call(selfTest, "setupSessionId", captainSheet, {}, 1);
+        const bool captainReady = link
+            && waitUntil([&] {
+                   return link->bridgeFor(captainId) != nullptr && link->running();
+               }, 25000);
+        check(captainReady, "SUBSESSION 夹具：captain 会话页就位（桥登记、后端在跑）");
+        const QString cid = call(selfTest, "activeContainerId").toString();
+        PiSessionBridge *captainBridge = link ? link->bridgeFor(captainId) : nullptr;
+        check(!cid.isEmpty() && captainBridge && !captainBridge->readOnly(),
+              "SUBSESSION 夹具：容器已开；回归——session kind 的桥 readOnly=false");
+
+        // SUB1. kind 注册逐字段
+        const QJsonObject spec = QJsonDocument::fromJson(
+            call(selfTest, "sheetSpecJson", QStringLiteral("subsession"), {}, 1)
+                .toString().toUtf8()).object();
+        check(spec.value(QLatin1String("hosting")).toString() == QLatin1String("web-app")
+                  && spec.value(QLatin1String("restore")).toString() == QLatin1String("never")
+                  && spec.value(QLatin1String("termination")).toString() == QLatin1String("graceful")
+                  && spec.value(QLatin1String("graceMs")).toInt() == 2000,
+              "注册：web-app 承载 / restore never / graceful(2000)");
+
+        // SUB2. 开页签：id 即镜像地址、kind、落点容器、桥按地址登记
+        const QString openedId = call3(selfTest, "openSubsessionSheet", captainId,
+                                       QStringLiteral("run-x"), QStringLiteral("探勘")).toString();
+        check(openedId == subId,
+              "开页签：sheetId 就是镜像地址 subsession:<captainId>/<runId>");
+        check(call(selfTest, "sheetKind", subId, {}, 1).toString() == QLatin1String("subsession"),
+              "开页签：kind subsession 登记（handle）");
+        check(call(selfTest, "sheetContainerId", subId, {}, 1).toString() == cid,
+              "开页签：落在 captain 所属容器（不猜活动容器）");
+        check(call(selfTest, "sheetTitle", subId, {}, 1).toString() == QStringLiteral("探勘"),
+              "开页签：非空 title 直接作页签标题");
+        // 桥登记：同 id 重复附着会被 attachBridge 告警拒（路由表 1:1），
+        // 故同一条 run 必须 focus-or-create
+        PiSessionBridge *subBridge = nullptr;
+        const bool subBridgeReady = waitUntil([&] {
+            subBridge = link ? link->bridgeFor(subId) : nullptr;
+            return subBridge != nullptr;
+        }, 10000);
+        check(subBridgeReady && subBridge && subBridge->readOnly(),
+              "开页签：桥按镜像地址登记且 readOnly=true");
+        check(call(selfTest, "bridgeReadOnly", subId, {}, 1).toBool(),
+              "只读桥面：QML 侧读到同一属性（页面经 QWebChannel 消费的就是它）");
+        // 落点：captain 那个 tabs 组的尾位并被激活
+        const QJsonObject captainGroup = groupOf(captainSheet);
+        const QJsonArray groupSheets = captainGroup.value(QLatin1String("sheets")).toArray();
+        const QString groupNid = captainGroup.value(QLatin1String("nid")).toString();
+        int subIdx = -1;
+        for (int i = 0; i < groupSheets.size(); i++)
+            if (groupSheets.at(i).toString() == subId)
+                subIdx = i;
+        check(subIdx == groupSheets.size() - 1 && subIdx >= 1 && !groupNid.isEmpty()
+                  && activeIndexIn(groupNid) == subIdx,
+              "开页签：追加在 captain 那一组并激活它");
+        check(call(selfTest, "hasOpenSheet", subId, {}, 1).toBool(),
+              "开页签：常驻 body 层登记（openSheetsModel）");
+
+        // SUB3. focus-or-create 幂等
+        const int countBefore = openSheetCount();
+        // 先切回 captain 页签，再请同一条 run：应聚焦回已有页签而不新建
+        call(selfTest, "activateTab", groupNid, 0, 2);
+        const QString again = call3(selfTest, "openSubsessionSheet", captainId,
+                                    QStringLiteral("run-x"), QStringLiteral("改名")).toString();
+        const bool refocused = again == subId && openSheetCount() == countBefore
+            && activeIndexIn(groupNid) == subIdx;
+        check(refocused, "幂等：重复开同一条 run 不新建页签，激活回它");
+        check(call(selfTest, "sheetTitle", subId, {}, 1).toString() == QStringLiteral("改名"),
+              "幂等：最新非空 title 覆盖（写侧语义）");
+        call3(selfTest, "openSubsessionSheet", captainId, QStringLiteral("run-x"), QString());
+        check(call(selfTest, "sheetTitle", subId, {}, 1).toString() == QStringLiteral("改名"),
+              "幂等：空 title 维持上一值");
+        check(link && link->bridgeFor(subId) == subBridge,
+              "幂等：桥未被重复附着（路由表仍 1:1）");
+
+        // SUB4. 非法入参：零登记、不切容器
+        const int countBeforeBad = openSheetCount();
+        struct BadCase { const char *captain; const char *run; };
+        const QList<BadCase> badCases{
+            {"", "run-bad"},
+            {"cap-sub", ""},
+            {"cap:sub", "run-bad"},
+            {"cap-sub", "run/bad"},
+            {"cap sub", "run-bad"},
+            {".", "run-bad"},
+        };
+        bool allRejected = true;
+        for (const BadCase &badCase : badCases) {
+            const QString got = call3(selfTest, "openSubsessionSheet",
+                                      QString::fromUtf8(badCase.captain),
+                                      QString::fromUtf8(badCase.run),
+                                      QStringLiteral("非法")).toString();
+            if (!got.isEmpty()) {
+                allRejected = false;
+                qDebug().noquote() << "    [SUB4 诊断] 未拒的入参对：" << badCase.captain
+                                   << badCase.run << "→" << got;
+            }
+        }
+        // 段合法但查不到 captain 归属容器：同样拒（不回退活动容器、不新建）
+        const QString orphan = call3(selfTest, "openSubsessionSheet", QStringLiteral("ghost-captain"),
+                                     QStringLiteral("run-y"), QStringLiteral("无主")).toString();
+        pump(60);
+        check(allRejected && orphan.isEmpty()
+                  && openSheetCount() == countBeforeBad
+                  && call(selfTest, "activeContainerId").toString() == cid
+                  && (!link || link->bridgeFor(QStringLiteral("subsession:cap:sub/run-bad")) == nullptr),
+              "非法入参（空 / 含 : / 含 / / 含空白 / . 段 / 无主 captain）：返回 \"\" 且零登记");
+
+        // SUB5. body 就位与只读桥面：WebChannel 登记、路由形状
+        QPointer<QQuickItem> subBody;
+        const bool subBodyReady = waitUntil([&] {
+            subBody = findSheetBody(window, QStringLiteral("piSessionSheet"), subId);
+            return subBody != nullptr;
+        }, 10000);
+        QStringList subChannels;
+        if (subBodyReady) {
+            const QJsonArray ids = QJsonDocument::fromJson(
+                call(subBody, "registeredChannelIds").toString().toUtf8()).array();
+            for (const QJsonValue &v : ids)
+                subChannels << v.toString();
+        }
+        const QString expectedRoute = QStringLiteral("/containers/%1/subsessions/cap-sub/run-x").arg(cid);
+        const QString pageUrl = subBody ? subBody->property("pageUrl").toUrl().toString() : QString();
+        check(subBodyReady && subChannels == QStringList{QLatin1String("piSession"), QLatin1String("shell")},
+              "只读桥面：subsession 页的 WebChannel 照常登记 piSession 与 shell");
+        check(pageUrl.contains(expectedRoute) && !pageUrl.contains(QStringLiteral("pi-sessions")),
+              QStringLiteral("只读桥面：pageUrl 走 /containers/<cid>/subsessions/<captainId>/<runId>（实际 %1）").arg(pageUrl));
+
+        // SUB6. restore never 的落盘滤除（照 TS4：读磁盘文件，不信内存布局）
+        pump(150);   // 开页签已 flushPersist，让写盘事件落定
+        const QByteArray persistedRaw =
+            call(selfTest, "persistedLayoutJson", cid, {}, 1).toString().toUtf8();
+        const QJsonObject persisted = QJsonDocument::fromJson(persistedRaw).object();
+        check(persisted.value(QLatin1String("v")).toInt() == 1
+                  && !persisted.value(QLatin1String("sheets")).toObject().contains(subId)
+                  && persisted.value(QLatin1String("sheets")).toObject().contains(captainSheet)
+                  && !persistedRaw.contains(subId.toUtf8()),
+              "restore never：落盘投影不含 subsession 描述符（captain 描述符照在）");
+
+        // SUB7. 名册事实与只读活态：经 captain 桥跑 subagents: 剧本
+        QList<QVariantMap> captainLines;
+        const ScopedConnection captainRecorder(captainBridge ? QObject::connect(
+            captainBridge, &PiSessionBridge::lineReceived, selfTest,
+            [&captainLines](const QString &line) {
+                const QVariantMap o = QJsonDocument::fromJson(line.toUtf8()).toVariant().toMap();
+                if (!o.isEmpty())
+                    captainLines.append(o);
+            }) : QMetaObject::Connection());
+        const QString runningRun = QStringLiteral("run-selftest-running");
+        const QString busyId = QStringLiteral("subsession:cap-sub/%1").arg(runningRun);
+        QMetaObject::invokeMethod(captainBridge, "send", Q_ARG(QString, QStringLiteral(
+            "{\"id\":\"7001\",\"type\":\"prompt\",\"message\":\"subagents:派个活\"}")));
+        const bool rosterSeeded = waitUntil([&] {
+            for (const QVariantMap &o : std::as_const(captainLines))
+                if (o.value(QLatin1String("type")).toString() == QLatin1String("agent_settled"))
+                    return true;
+            return false;
+        }, 15000);
+        const QString busyOpened = call3(selfTest, "openSubsessionSheet", captainId, runningRun,
+                                         QStringLiteral("在飞")).toString();
+        PiSessionBridge *busyBridge = nullptr;
+        const bool busyAttached = rosterSeeded && busyOpened == busyId
+            && waitUntil([&] {
+                   busyBridge = link ? link->bridgeFor(busyId) : nullptr;
+                   return busyBridge != nullptr;
+               }, 10000);
+        // 镜像不发 progress（attachMirror 不经 onProgress）：bootState 保持空
+        const bool runningSeen = busyAttached && waitUntil([&] {
+            return busyBridge->activity().value(QLatin1String("running")).toBool();
+        }, 10000);
+        const QJsonObject busyStatus = statusOf(busyId);
+        check(busyAttached && runningSeen && busyStatus.value(QLatin1String("busy")).toBool()
+                  && !busyStatus.value(QLatin1String("unread")).toBool()
+                  && !busyStatus.value(QLatin1String("failed")).toBool(),
+              "活态只读：镜像 running=true 亮 busy，未读与红点都不亮");
+        const QVariantMap busyActivity = busyBridge ? busyBridge->activity() : QVariantMap();
+        check(runningSeen && busyActivity.value(QLatin1String("pendingAskCount")).toInt() == 0
+                  && busyActivity.value(QLatin1String("subagentRunning")).toBool() == false
+                  && busyBridge->bootState().isEmpty(),
+              "活态只读：pendingAskCount 恒 0、subagentRunning 恒 false、不发 progress");
+
+        // 镜像面只读：get_entries 回原样 Pi 条目，写命令统一拒（文案逐字同真后端）
+        QList<QVariantMap> mirrorPapers;
+        const ScopedConnection mirrorPaperGuard(busyBridge ? QObject::connect(
+            busyBridge, &PiSessionBridge::lineReceived, selfTest,
+            [&mirrorPapers](const QString &line) {
+                const QVariantMap o = QJsonDocument::fromJson(line.toUtf8()).toVariant().toMap();
+                if (!o.isEmpty())
+                    mirrorPapers.append(o);
+            }) : QMetaObject::Connection());
+        auto waitPaper = [&](const std::function<bool(const QVariantMap &)> &match) {
+            return waitUntil([&] {
+                for (const QVariantMap &o : std::as_const(mirrorPapers))
+                    if (match(o))
+                        return true;
+                return false;
+            }, 8000);
+        };
+        QMetaObject::invokeMethod(busyBridge, "send", Q_ARG(QString, QStringLiteral(
+            "{\"id\":\"7002\",\"type\":\"get_entries\"}")));
+        const bool entriesOk = waitPaper([](const QVariantMap &o) {
+            return o.value(QLatin1String("id")).toString() == QLatin1String("7002")
+                && o.value(QLatin1String("command")).toString() == QLatin1String("get_entries")
+                && o.value(QLatin1String("success")).toBool();
+        });
+        QVariantMap entriesData;
+        for (const QVariantMap &o : std::as_const(mirrorPapers))
+            if (o.value(QLatin1String("id")).toString() == QLatin1String("7002"))
+                entriesData = o.value(QLatin1String("data")).toMap();
+        const QVariantList entryRows = entriesData.value(QLatin1String("entries")).toList();
+        check(entriesOk && !entryRows.isEmpty()
+                  && entriesData.contains(QLatin1String("leafId")),
+              "只读桥面：镜像的 get_entries 回原样 Pi 会话条目（转录可读）");
+        QMetaObject::invokeMethod(busyBridge, "send", Q_ARG(QString, QStringLiteral(
+            "{\"id\":\"7003\",\"type\":\"prompt\",\"message\":\"改一下\"}")));
+        const bool writeRejected = waitPaper([](const QVariantMap &o) {
+            return o.value(QLatin1String("id")).toString() == QLatin1String("7003")
+                && o.value(QLatin1String("success")).toBool() == false;
+        });
+        QString writeError;
+        for (const QVariantMap &o : std::as_const(mirrorPapers))
+            if (o.value(QLatin1String("id")).toString() == QLatin1String("7003"))
+                writeError = o.value(QLatin1String("error")).toString();
+        check(writeRejected && writeError == QLatin1String("read-only subagent session"),
+              QStringLiteral("只读桥面：写命令回「read-only subagent session」（与真后端逐字同）"));
+
+        // 只读页的 turn 沿：把镜像页签藏起来（切回 captain 页签）再让那条 run 落定。
+        // 普通会话页在这一步会留下未读；只读页不置 unread（User 定案「纯只读」的连带面）
+        QPointer<QQuickItem> busyBody;
+        const bool busyBodyReady = waitUntil([&] {
+            busyBody = findSheetBody(window, QStringLiteral("piSessionSheet"), busyId);
+            return busyBody != nullptr;
+        }, 10000);
+        call(selfTest, "activateTab", groupNid, 0, 2);
+        const bool hidden = busyBodyReady && waitUntil([&] {
+            return busyBody && !busyBody->property("visibleActive").toBool();
+        }, 5000);
+        QMetaObject::invokeMethod(captainBridge, "send", Q_ARG(QString, QStringLiteral(
+            "{\"id\":\"7004\",\"type\":\"_zu/subagents/abort\",\"runId\":\"%1\"}").arg(runningRun)));
+        // 假后端的「读取即结算」（Q45）：名册重读把在旗标里的中止落定（真后端由
+        // runner 返回时 settle），镜像心跳随之转到空闲——这就是 turn 收尾沿
+        QMetaObject::invokeMethod(captainBridge, "send", Q_ARG(QString, QStringLiteral(
+            "{\"id\":\"7005\",\"type\":\"_zu/subagents/list\"}")));
+        const bool settledSeen = waitUntil([&] {
+            return busyBridge && busyBridge->activity().value(QLatin1String("running")).toBool() == false
+                && busyBridge->activity().value(QLatin1String("turnRunning")).toBool() == false;
+        }, 10000);
+        const QJsonObject settledStatus = statusOf(busyId);
+        check(hidden && settledSeen && !settledStatus.value(QLatin1String("busy")).toBool()
+                  && !settledStatus.value(QLatin1String("unread")).toBool()
+                  && !settledStatus.value(QLatin1String("failed")).toBool(),
+              "活态只读：隐藏态的 turn 收尾沿不置未读（普通会话页在此会留 unread）");
+
+        // SUB7+. 失败行的红点（补 B2 §4 的断言缺口）：subagent-fail: 剧本往同一份名册
+        // 再种一条 status "failed" 的终态运行（假后端与真后端同构：镜像的
+        // lastTurnFailed 只从运行记录现算，不读会话文件），它的只读页签因此必须
+        // 「红点亮、busy 不亮」。这条之前没有任何地方钉住——failed 是六态里唯一
+        // 既不在飞又不算成功的形状，红点与终止谓词都靠它证伪。
+        const QString failedRun = QStringLiteral("run-selftest-failed");
+        const QString failedId = QStringLiteral("subsession:cap-sub/%1").arg(failedRun);
+        auto countSettled = [&] {
+            int n = 0;
+            for (const QVariantMap &o : std::as_const(captainLines))
+                if (o.value(QLatin1String("type")).toString() == QLatin1String("agent_settled"))
+                    n++;
+            return n;
+        };
+        const int settledBeforeFail = countSettled();
+        QMetaObject::invokeMethod(captainBridge, "send", Q_ARG(QString, QStringLiteral(
+            "{\"id\":\"7006\",\"type\":\"prompt\",\"message\":\"subagent-fail:看看失败行\"}")));
+        const bool failSeeded = waitUntil([&] { return countSettled() > settledBeforeFail; }, 15000);
+        const QString failOpened = call3(selfTest, "openSubsessionSheet", captainId, failedRun,
+                                         QStringLiteral("失败")).toString();
+        PiSessionBridge *failBridge = nullptr;
+        const bool failAttached = failSeeded && failOpened == failedId
+            && waitUntil([&] {
+                   failBridge = link ? link->bridgeFor(failedId) : nullptr;
+                   return failBridge != nullptr;
+               }, 10000);
+        const bool failSeen = failAttached && waitUntil([&] {
+            return failBridge->activity().value(QLatin1String("lastTurnFailed")).toBool()
+                && failBridge->activity().value(QLatin1String("running")).toBool() == false;
+        }, 10000);
+        const QJsonObject failStatus = statusOf(failedId);
+        check(failSeen && failStatus.value(QLatin1String("failed")).toBool()
+                  && !failStatus.value(QLatin1String("busy")).toBool()
+                  && !failStatus.value(QLatin1String("unread")).toBool(),
+              "活态只读：失败行的页签亮红点（lastTurnFailed），busy 与未读都不亮");
+        // 收掉这条页签：SUB8 的断言只该看着 subId 那一条的终止链
+        call(selfTest, "closeSheet", failedId, {}, 1);
+        const bool failClosed = waitUntil([&] {
+            return !call(selfTest, "hasOpenSheet", failedId, {}, 1).toBool()
+                && (!link || link->bridgeFor(failedId) == nullptr);
+        }, 12000);
+        pump(200);
+        check(failClosed, "关闭失败行页签：终态行不在飞，同样只释镜像表项（不打扰用户）");
+
+        // SUB8. 关闭只读页签：完整终止链，且绝不 drain captain
+        QList<QVariantMap> controlReplies;
+        const ScopedConnection controlGuard(QObject::connect(
+            link, &PiSessionLink::controlReply, selfTest,
+            [&controlReplies](const QVariantMap &reply) { controlReplies.append(reply); }));
+        bool askedUser = false;
+        call(selfTest, "closeSheet", subId, {}, 1);   // closeSheetById → 产品路径 closeTab → drain
+        const bool subClosed = waitUntil([&] {
+            if (call(selfTest, "drainPhase").toString() == QLatin1String("adjudicate"))
+                askedUser = true;
+            return !call(selfTest, "hasOpenSheet", subId, {}, 1).toBool();
+        }, 12000);
+        pump(300);   // 收口 activity 与后续应答落定，缺席断言才有意义
+        bool closeReplyOk = false;
+        bool captainClosed = false;
+        bool subStatusQueried = false;
+        for (const QVariantMap &reply : std::as_const(controlReplies)) {
+            const QString op = reply.value(QLatin1String("op")).toString();
+            const QString rid = reply.value(QLatin1String("id")).toString();
+            if (op == QLatin1String("close") && rid == subId && reply.value(QLatin1String("ok")).toBool())
+                closeReplyOk = true;
+            if (op == QLatin1String("close") && rid == captainId)
+                captainClosed = true;
+            if (op == QLatin1String("status") && rid == subId)
+                subStatusQueried = true;
+        }
+        check(subClosed && closeReplyOk && !askedUser && !subStatusQueried,
+              "终止：只读页签 needsTime→proceed→close 应答→done（不问用户、不查 status）");
+        check(!captainClosed && link && link->bridgeFor(captainId) == captainBridge
+                  && !captainBridge->readOnly(),
+              "终止：只释放镜像表项——后端从未收到 captain 的 close，captain 的桥仍在");
+        check(waitUntil([&] { return link && link->bridgeFor(subId) == nullptr; }, 5000)
+                  && !call(selfTest, "hasOpenSheet", subId, {}, 1).toBool(),
+              "终止：页签摘除、镜像桥从路由表注销（订阅不挂到进程退出）");
+
+        if (link) {
+            link->stopBackend();
+            waitUntil([&] { return !link->running(); }, 5000);
+        }
+        QDir(stateRoot).removeRecursively();
         qDebug().noquote() << (s_failures == 0 ? "SELFTEST OK" : "SELFTEST FAILED");
         return s_failures == 0 ? 0 : 1;
     }
@@ -4069,11 +4473,15 @@ int run(QQmlApplicationEngine *engine)
             // 不轮询），完成消息（zu.subagent.completion 自定义消息）进转录的
             // 通知泳道；横幅点击开非模态面板（无遮罩、composer 可聚焦、面板底
             // 不压停靠栈，同 SC16 的三条断言），运行行的 status chip 文字与
-            // aria-label 一致（不只靠颜色；文案随 locale，断言只锁结构）、
-            // settled 行展开 output 的 Markdown，真实点击中止 → 后端收到
+            // aria-label 一致（不只靠颜色；文案随 locale，断言只锁结构）。
+            // 行头是「开只读页签」的整行动作入口（压扁转录通道已退役，转录属于
+            // 页签）：点行 → 子页签激活（captain 视图随之卸载）→ 子页签自己的
+            // 视图上断言无 composer、转录含运行任务 → 关子页签不 drain captain
+            // → captain 视图重载、重开面板 → 真实点击中止 → 后端收到
             // _zu/subagents/abort，名册按交付条目回画（chip 变化）。编号照
-            // SC2b 先例：须在 SC17（/quit 退休本 sheet）之前跑；全程不切页签
-            //（面板在会话视图内），提示 id 取 s20（main 已用 s16/s16c/s18/s19）。
+            // SC2b 先例：须在 SC17（/quit 退休本 sheet）之前跑；中途会切到子页签
+            // 再切回（故 captain 页的断言分两段），提示 id 取 s20（main 已用
+            // s16/s16c/s18/s19）。
             const int beforeSubagents = sLines.size();
             sSend(QStringLiteral("{\"id\":\"s20\",\"type\":\"prompt\",\"message\":\"subagents:派个活\"}"));
             const bool subagentsSettled = waitUntil([&] {
@@ -4138,16 +4546,99 @@ int run(QQmlApplicationEngine *engine)
                 " const pr = p.getBoundingClientRect(); const cr = c.getBoundingClientRect();"
                 " return pr.bottom <= cr.top + 0.5 && pr.top >= 0 ? 'true' : 'false:' + JSON.stringify({ pb: pr.bottom, ct: cr.top, pt: pr.top }); })()"));
             const bool rosterGeometryOk = rosterGeometry == QLatin1String("true");
-            // 展开 settled 行：output 的 Markdown 就位（名单里的运行对象自带，不等转录应答）
-            const bool clickedSettledHead = clickTestID(QStringLiteral("subagent-head-run-selftest-settled"));
-            const bool outputShown = waitUntil([&] {
+            // 直达流：行头整行就是「开只读页签」的动作入口（压扁转录通道已退役，
+            // 转录属于页签不属于面板）。点行会激活子页签、卸载 captain 视图（隐藏
+            // 即卸载），所以子页签的 DOM 断言打在**它自己的视图**上——findSheetBody
+            // 按 handle.sheetId 精确定位，不用全局 findItem（那命中谁取决于谁可见）；
+            // captain 页的后续断言一律排在子页签关掉、视图重载之后。
+            const QString scSubId = QStringLiteral("subsession:%1/run-selftest-running").arg(sSid);
+            const QString scCid = call(selfTest, "sheetContainerId", sId, {}, 1).toString();
+            // 关子页签后要显式切回 captain：本组不止两个页签（SC16d 的 visualize
+            // 浏览器页也在），spliceTab 只把活动下标夹到末位——那未必是 captain。
+            // 先记下 captain 此刻的组与下标（子页签追加在末位，不影响它）。
+            const QString scNid = call(selfTest, "activeNid").toString();
+            const int scCaptainIdx = QJsonDocument::fromJson(
+                                         call(selfTest, "activeMapJson").toString().toUtf8())
+                                         .object().value(scNid).toInt(-1);
+            const bool scRowClicked = clickTestID(QStringLiteral("subagent-head-run-selftest-running"));
+            // 开页签生效：id 即镜像地址、kind subsession、落 captain 容器、桥按整串
+            // 登记且只读（路由表 1:1，故同一条 run 只能 focus-or-create）
+            PiSessionBridge *scSubBridge = nullptr;
+            const bool scSubOpened = scRowClicked && waitUntil([&] {
+                scSubBridge = link ? link->bridgeFor(scSubId) : nullptr;
+                return scSubBridge != nullptr
+                    && call(selfTest, "hasOpenSheet", scSubId, {}, 1).toBool();
+            }, 12000);
+            const bool scSubPlacement = scSubOpened
+                && call(selfTest, "sheetKind", scSubId, {}, 1).toString() == QLatin1String("subsession")
+                && call(selfTest, "sheetContainerId", scSubId, {}, 1).toString() == scCid
+                && call(selfTest, "bridgeReadOnly", scSubId, {}, 1).toBool()
+                && scSubBridge && scSubBridge->readOnly();
+            // 在指定视图上跑 JS（pageEval 绑的是全局首个 webview，子页签面不能用它）
+            auto scEvalOn = [&](QQuickItem *view, const QString &js) -> QString {
+                if (!view)
+                    return QString();
+                call(selfTest, "runJs", QVariant::fromValue<QObject *>(view), QVariant(js), 2);
+                waitUntil([&] { return selfTest->property("jsDone").toBool(); });
+                return selfTest->property("jsResult").toString();
+            };
+            // 子页签 DOM：composer 整块不渲染（只读形态 = 无法输入本身），转录在且
+            // 含镜像 get_entries 给的运行任务文本（假后端 mirrorEntries 的 user 消息
+            // 就是 run.task）。页面装载 + 快照是异步的，等到事实出现为止。
+            QPointer<QQuickItem> scSubBody;
+            const bool scSubBodyReady = waitUntil([&] {
+                scSubBody = findSheetBody(window, QStringLiteral("piSessionSheet"), scSubId);
+                return scSubBody != nullptr && findItem(scSubBody, "piSessionWebView") != nullptr;
+            }, 10000);
+            QString scSubDom = QStringLiteral("no-body");
+            const bool scSubDomOk = scSubBodyReady && waitUntil([&] {
+                scSubDom = scEvalOn(findItem(scSubBody, "piSessionWebView"), QStringLiteral(
+                    "(() => { const t = document.querySelector('[data-testid=transcript]');"
+                    " return JSON.stringify({ composer: !!document.querySelector('[data-testid=composer]'),"
+                    " transcript: !!t, task: !!(t && t.textContent.includes('找一下名册的入口')) }); })()"));
+                const QJsonObject o = QJsonDocument::fromJson(scSubDom.toUtf8()).object();
+                return !o.value(QLatin1String("composer")).toBool()
+                    && o.value(QLatin1String("transcript")).toBool()
+                    && o.value(QLatin1String("task")).toBool();
+            }, 15000);
+            // 关子页签走产品路径（closeSheetById → closeTab → 终止 drain）：captain
+            // 必须无恙——桥仍在、页签仍在、后端从未收到 captain 的 close。
+            // 信纸录制判据照 SUB8：controlReply 按 op/id 比对。
+            QList<QVariantMap> scControlReplies;
+            const ScopedConnection scControlGuard(QObject::connect(
+                link, &PiSessionLink::controlReply, selfTest,
+                [&scControlReplies](const QVariantMap &reply) { scControlReplies.append(reply); }));
+            call(selfTest, "closeSheet", scSubId, {}, 1);
+            const bool scSubClosed = waitUntil([&] {
+                return !call(selfTest, "hasOpenSheet", scSubId, {}, 1).toBool();
+            }, 12000);
+            pump(300);   // 收口 activity 与后续应答落定，缺席断言才有意义
+            bool scCaptainClosed = false;
+            for (const QVariantMap &reply : std::as_const(scControlReplies))
+                if (reply.value(QLatin1String("op")).toString() == QLatin1String("close")
+                    && reply.value(QLatin1String("id")).toString() == sSid)
+                    scCaptainClosed = true;
+            const bool scCaptainIntact = scSubClosed && !scCaptainClosed
+                && call(selfTest, "hasOpenSheet", sId, {}, 1).toBool()
+                && link && link->bridgeFor(sSid) != nullptr;
+            // captain 视图重载过（隐藏即卸载 → 回来重建），名册面板是模块级 signal、
+            // 随页面重载归零：先切回 captain 页签（见上），再重开面板才能继续中止链。
+            call(selfTest, "activateTab", scNid, scCaptainIdx, 2);
+            pump(300);
+            const bool scCaptainBack = scCaptainIntact && waitUntil([&] {
                 return pageEval(QStringLiteral(
-                    "(() => { const el = document.querySelector('[data-testid=subagent-output-run-selftest-settled]');"
-                    " return el && el.textContent.includes('app.ts') ? 'true' : 'false'; })()"))
+                    "!!document.querySelector('[data-testid=subagent-banner]') ? 'true' : 'false'"))
                     == QLatin1String("true");
-            }, 8000);
-            // 真实点击中止：后端收到 _zu/subagents/abort（success true）
-            const bool clickedAbort = clickTestID(QStringLiteral("subagent-abort-run-selftest-running"));
+            }, 15000);
+            const bool scReopenedPanel = scCaptainBack
+                && clickTestID(QStringLiteral("subagent-banner"))
+                && waitUntil([&] {
+                       return pageEval(QStringLiteral(
+                           "!!document.querySelector('[data-testid=subagent-panel]') ? 'true' : 'false'"))
+                           == QLatin1String("true");
+                   }, 5000);
+            const bool clickedAbort = scReopenedPanel
+                && clickTestID(QStringLiteral("subagent-abort-run-selftest-running"));
             const bool abortReceived = waitPaper([](const QJsonObject &o) {
                 return o.value("type").toString() == QLatin1String("response")
                     && o.value("command").toString() == QLatin1String("_zu/subagents/abort")
@@ -4170,7 +4661,8 @@ int run(QQmlApplicationEngine *engine)
             }, 5000);
             const bool subagentsOk = subagentsSettled && rosterBannerShown && rosterClickedBanner && rosterPanelOpen && completionShown
                 && chipsOk && rosterNoScrim && rosterClickedComposer && rosterComposerFocusable && rosterGeometryOk
-                && clickedSettledHead && outputShown && clickedAbort && abortReceived && abortRepainted
+                && scSubPlacement && scSubDomOk && scCaptainIntact
+                && clickedAbort && abortReceived && abortRepainted
                 && clickedRosterClose && rosterClosed;
             if (!subagentsOk)
                 qDebug().noquote() << "    [SC16e 诊断] settled =" << subagentsSettled << "banner =" << rosterBannerShown
@@ -4179,12 +4671,15 @@ int run(QQmlApplicationEngine *engine)
                                    << chipRunningLabel << chipSettledLabel
                                    << "noScrim =" << rosterNoScrim << "composerClick =" << rosterClickedComposer
                                    << "composerFocus =" << rosterComposerFocusable << "geometry =" << rosterGeometry
-                                   << "headClick =" << clickedSettledHead << "output =" << outputShown
+                                   << "rowClick =" << scRowClicked << "subOpened =" << scSubOpened
+                                   << "placement =" << scSubPlacement << "subDom =" << scSubDom
+                                   << "subClosed =" << scSubClosed << "captainIntact =" << scCaptainIntact
+                                   << "captainBack =" << scCaptainBack << "panelReopened =" << scReopenedPanel
                                    << "abortClick =" << clickedAbort << "abortRcvd =" << abortReceived
                                    << "repaint =" << abortRepainted << "closeClick =" << clickedRosterClose
                                    << "closed =" << rosterClosed
                                    << "body =" << pageEval(QStringLiteral("document.body.innerText.slice(0, 400)"));
-            check(subagentsOk, "SCRIPTED：子代理名册横幅开非模态面板（无遮罩/composer 可聚焦/面板不压停靠栈），chip 文字与 aria-label 一致，settled 行展开 output，完成消息进通知泳道，真实点击中止→后端收到 abort 且名册回画");
+            check(subagentsOk, "SCRIPTED：子代理名册横幅开非模态面板（无遮罩/composer 可聚焦/面板不压停靠栈），chip 文字与 aria-label 一致，完成消息进通知泳道；行头直达只读页签（id 即镜像地址/kind/落 captain 容器/桥只读，子页签无 composer 且转录含运行任务），关子页签不 drain captain（桥与页签仍在、后端未收 captain 的 close），重载后重开面板真实点击中止→后端收到 abort 且名册回画");
             // SC17. /quit 斜杠命令（与 Pi TUI 同款精确匹配）：composer 打字
             // /quit + 真实点击发送 → 页面经外壳通道（ShellBridge 信号，不带 id）
             // 请外壳关本 sheet → closeTab 产品路径（终止 drain，空闲即 settled）

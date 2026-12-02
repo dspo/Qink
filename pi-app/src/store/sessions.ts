@@ -16,7 +16,6 @@ import type {
   AskResponse,
   JsonAgentSessionEvent,
   PendingAskRecord,
-  PlainMessage,
   QueueRebuildData,
   RpcCommand,
   RpcExtensionUIRequest,
@@ -28,7 +27,6 @@ import type {
   SessionTitleEntryData,
   SubagentRun,
   SubagentStatus,
-  SubagentTranscriptData,
   SubagentsListData,
   Todo,
   TodoFile,
@@ -312,7 +310,7 @@ export async function writeTodo(id: string, op: TodoOp): Promise<boolean> {
  */
 export async function renameSession(id: string, name: string): Promise<boolean> {
   const client = clientOf();
-  if (!client || boundId.value !== id) return false;
+  if (!client || boundId.value !== id || prefetchBlocked()) return false;
   const trimmed = name.trim();
   if (!trimmed) return false;
   try {
@@ -336,7 +334,7 @@ export function noteSession(id: string, text: string): void {
  */
 async function loadPlan(id: string): Promise<void> {
   const client = clientOf();
-  if (!client || !views.value[id]) return;
+  if (!client || !views.value[id] || prefetchBlocked()) return;
   try {
     const response = await client.request({ type: "_zu/todos/list" });
     if (!response.success) return;
@@ -364,8 +362,10 @@ function applyToolPlan(id: string, details: unknown): void {
 // 里，已落盘的在全局索引里，`_zu/subagents/list` 一次给全。三个刷新源（同计划
 // 的事件驱动纪律，不轮询）：会话装载时的 list；`zu.dispatch`/`zu.delivery`
 // 自定义条目（后端 appendCaptainNote 经原生 entry_appended 到达，派发与落定
-// 各写一条）；中止/手动派发动作完成后的重拉。选中运行的转录单独投影（按
-// runId），点开行时拉——转录是只读的，没有增量通道。
+// 各写一条）；中止/手动派发动作完成后的重拉。
+//
+// 这里**没有**转录投影：名册行是直达入口，转录属于宿主开的只读页签（镜像会话面，
+// Q46），页面不再单独拉一份压扁的按-runId 快照。
 
 const SUBAGENT_ENTRY_TYPES: ReadonlySet<string> = new Set(["zu.dispatch", "zu.delivery"]);
 
@@ -441,20 +441,14 @@ function subagentRunsOf(raw: unknown): SubagentRun[] | null {
   return raw.map(subagentRunOf).filter((run): run is SubagentRun => run !== null);
 }
 
-/** 一条转录消息的形状校验：role 与 text 字段必带（text 允许空串，纯工具调用的一轮） */
-function plainMessageOf(raw: unknown): PlainMessage | null {
-  if (!isRecord(raw)) return null;
-  if (typeof raw.role !== "string" || typeof raw.text !== "string") return null;
-  return { role: raw.role, text: raw.text, ...(typeof raw.at === "number" && Number.isFinite(raw.at) ? { at: raw.at } : {}) };
-}
-
 /**
  * 会话装载的名册初始（`_zu/subagents/list`）。拿不到（旧后端、subagents 面
  * 没装配）就不建投影——没有横幅就是诚实的结果；面板打开时若仍没有，画空态。
  */
 async function loadSubagents(id: string): Promise<void> {
   const client = clientOf();
-  if (!client || !views.value[id]) return;
+  // 只读镜像没有名册面（_zu/subagents/list 会被逐条回绝），预取闸先拦下
+  if (!client || !views.value[id] || prefetchBlocked()) return;
   try {
     const response = await client.request({ type: "_zu/subagents/list" });
     if (!response.success) return;
@@ -559,55 +553,6 @@ export async function dispatchSubagentRun(id: string, agent: string, task: strin
   }
 }
 
-/** 一个运行的只读转录（选中展开时拉的快照；没有增量通道） */
-export interface SubagentTranscriptState {
-  status: "loading" | "ready" | "error";
-  run?: SubagentRun;
-  messages: PlainMessage[];
-  /** error 态的原因（运行找不到、转录文件丢失等后端原话） */
-  error?: string;
-}
-
-/** 选中运行的转录投影，按 runId */
-export const subagentTranscripts = signal<Record<string, SubagentTranscriptState>>({});
-
-function patchTranscriptOf(runId: string, next: SubagentTranscriptState): void {
-  subagentTranscripts.value = { ...subagentTranscripts.value, [runId]: next };
-}
-
-/**
- * 读一个运行的转录（`_zu/subagents/transcript`）。loading 先占位，应答落到
- * ready/error；在途时再点不重发（共享同一次读）。转录是只读快照，但每次展开
- * 行都重读一次——运行落定后转录才有内容，旧快照不能钉在展开态上。
- */
-export async function selectSubagentRun(id: string, runId: string): Promise<void> {
-  const client = clientOf();
-  if (!client || boundId.value !== id) return;
-  if (subagentTranscripts.value[runId]?.status === "loading") return;
-  patchTranscriptOf(runId, { status: "loading", messages: [] });
-  try {
-    const reply = await client.request({ type: "_zu/subagents/transcript", runId });
-    if (!reply.success) {
-      patchTranscriptOf(runId, {
-        status: "error",
-        messages: [],
-        error: messageOf((reply as { error?: unknown }).error ?? "transcript failed"),
-      });
-      return;
-    }
-    const data = dataOf<SubagentTranscriptData>(reply);
-    if (!data || !Array.isArray(data.messages)) {
-      patchTranscriptOf(runId, { status: "error", messages: [], error: "transcript 的应答形状不对（缺 messages）" });
-      return;
-    }
-    const messages = data.messages.map(plainMessageOf).filter((message): message is PlainMessage => message !== null);
-    const run = data.run !== undefined ? subagentRunOf(data.run) : null;
-    patchTranscriptOf(runId, { status: "ready", ...(run ? { run } : {}), messages });
-  } catch (failure) {
-    patchTranscriptOf(runId, { status: "error", messages: [], error: messageOf(failure) });
-  }
-}
-
 /** 一个会话的投影（ 的 SessionView 同形，差异见 README） */
 export type SessionView = {
   id: string;
@@ -684,6 +629,27 @@ function patchUsage(id: string, patch: Partial<SessionUsageState>): void {
 }
 /** 外壳主题是否为深色：绑定时取桥的 dark 属性，onDarkChanged 跟随切换 */
 export const dark = signal<boolean>(false);
+/**
+ * 当前绑定的桥是否只读：绑定时取桥的 readOnly 属性（与 dark 同源同口径），
+ * 解绑/复位回 false。这就是页面侧唯一的只读判据——页面不解析 sessionId、不看
+ * `subsession:` 前缀（「桥才是地址」的延伸）。
+ *
+ * 一座桥一个结论（宿主在附着时按页签 kind 写定，不中途翻转），所以只取绑定时
+ * 的现值，不订阅 NOTIFY。真桥的只读面是后端的只读镜像通道
+ * （pi-harness/src/subagent-mirror.ts）：写命令逐条回绝，页面提前让输入面退场
+ * 只是不让用户去撞那句「read-only subagent session」。
+ */
+export const sessionReadOnly = signal<boolean>(false);
+
+/**
+ * 只读页的自动预取闸（A.3）。绑定的桥是子代理只读镜像时，除 get_state/get_entries
+ * （转录的来源）外一律不发自动请求：镜像对写面与其他命令逐条回
+ * 「read-only subagent session」，发了只是白往返、还把失败落进投影。档位/模型目录、
+ * 斜杠命令、待答提问、计划、名册都是「主会话才有的上下文」，镜像没有这些面。
+ */
+function prefetchBlocked(): boolean {
+  return sessionReadOnly.value;
+}
 /** 模型选择器的加载状态与数据，按会话 id */
 export const sessionModels = signal<Record<string, SessionModelsState>>({});
 /** 等待用户应答的界面请求，按请求 id */
@@ -883,6 +849,10 @@ export function bindBridge(bridge: SessionBridge): void {
     (() => {
       let lastReported: string | undefined;
       return effect(() => {
+        // 只读页不写标题：页签名归宿主的描述符（开页签时已按任务文本给）。镜像的
+        // get_state 只回事实字段，本来也拿不到 sessionName——这道闸把「拿不到」
+        // 变成「不发」，不依赖后端少给一个字段
+        if (bridge.readOnly) return;
         const name = views.value[id]?.name;
         if (name && name !== lastReported) {
           lastReported = name;
@@ -892,6 +862,8 @@ export function bindBridge(bridge: SessionBridge): void {
     })(),
   ];
   dark.value = bridge.dark;
+  // 只读形态先定下来：loadSnapshot 与后续的预取都要按它分流（见 sessionReadOnly 注释）
+  sessionReadOnly.value = bridge.readOnly;
   binding = { bridge, client, id, unsubscribe: () => unsubs.forEach((off) => off()) };
   // 模型目录**排最前**（预取提前到绑定，原在 composer 挂载时问，而挂载以快照
   // 落定为前提）：attach 完成后应答按发送序回来——目录先落 store，get_state/
@@ -921,6 +893,8 @@ export function unbind(): void {
     rebuilding.delete(previous.id);
     rebuildChain.delete(previous.id);
   }
+  // 只读位随桥一起放下：一座桥一个结论，没有绑定就没有形态可判（resetStore 同此）
+  sessionReadOnly.value = false;
   binding = null;
 }
 
@@ -1346,7 +1320,7 @@ function handleAskEntry(id: string, entry: CustomEntry): void {
  */
 async function loadPendingAsks(id: string): Promise<void> {
   const client = clientOf();
-  if (!client || !views.value[id]) return;
+  if (!client || !views.value[id] || prefetchBlocked()) return;
   try {
     const response = await client.request({ type: "_zu/ask/pending" });
     if (!response.success) return;
@@ -2004,6 +1978,8 @@ function patchModels(id: string, next: SessionModelsState): void {
  */
 export async function loadSessionModels(id = boundId.value, force = false): Promise<void> {
   if (!id) return;
+  // 只读页不预取目录（composer 不渲染，没有读目录的界面）：不发请求也不落 error 态
+  if (prefetchBlocked()) return;
   const current = sessionModels.value[id];
   const reusable = current?.status === "ready" && (current.data?.providers.length ?? 0) > 0;
   if (!force && (reusable || current?.status === "loading")) return;
@@ -2093,7 +2069,7 @@ export async function setThinkingLevel(id: string, level: SessionThinkingLevel):
  */
 async function loadThinkingLevels(id: string): Promise<void> {
   const client = clientOf();
-  if (!client || !views.value[id]) return;
+  if (!client || !views.value[id] || prefetchBlocked()) return;
   try {
     const response = await client.request({ type: "get_available_thinking_levels" });
     if (!response.success) return;
@@ -2131,7 +2107,7 @@ function patchThoughtConfig(id: string, currentValue: SessionThinkingLevel): voi
 /** 斜杠命令清单（get_commands），composer 的补全用 */
 export async function loadCommands(id = boundId.value): Promise<void> {
   const client = clientOf();
-  if (!id || !client) return;
+  if (!id || !client || prefetchBlocked()) return;
   try {
     const response = await client.request({ type: "get_commands" });
     if (!response.success) return;
@@ -2157,13 +2133,13 @@ export function resetStore(): void {
   boundId.value = null;
   bridgeError.value = null;
   dark.value = false;
+  sessionReadOnly.value = false;
   views.value = {};
   sessionUsage.value = {};
   sessionModels.value = {};
   sessionPlans.value = {};
   sessionSubagents.value = {};
   subagentAbortPending.value = {};
-  subagentTranscripts.value = {};
   pendingUi.value = {};
   extensionEvents.value = [];
   bootPhases.value = [];

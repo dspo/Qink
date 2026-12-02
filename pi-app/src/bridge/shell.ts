@@ -5,8 +5,9 @@
  * 显式点击，桥不执行 shell 命令。
  *
  * 探测不到 shell 对象时（浏览器开发夹具 / 旧宿主）降级：openExternal、
- * openBrowserSheet 与 openFileInBrowser 走 window.open，openFile 与 closeSheet
- * 无操作并留一行 console.info——浏览器里没有系统默认应用可调，也没有页签可关。
+ * openBrowserSheet 与 openFileInBrowser 走 window.open，openFile、closeSheet 与
+ * openSubagentSheet 无操作并留一行 console.info——浏览器里没有系统默认应用可调，
+ * 也没有页签可开：页签是宿主的概念，window.open 开不出一个只读镜像会话（它不是一个 URL）。
  *
  * 每次动作都现取一次 shell 对象：通道连接在 qwebchannel.ts 里缓存，这里多一次
  * 属性读取的代价可以忽略；不缓存「没有 shell」是给降级环境留后路（宿主晚补）
@@ -15,13 +16,17 @@
 import { connectChannel } from "./qwebchannel";
 
 /** 宿主 ShellBridge 的 QWebChannel 形状（方法名与 Q_INVOKABLE 一一对应）；
- * openFileInBrowser 后到（visualize 卡才用），旧宿主可以没有 */
+ * openFileInBrowser 与 openSubagentSheet 后到（前者 visualize 卡、后者名册行），
+ * 旧宿主可以没有 */
 interface QtShellObject {
   openExternal(url: string): void;
   openFile(path: string): void;
   openBrowserSheet(url: string): void;
   closeSheet(): void;
   openFileInBrowser?(path: string): void;
+  /** 开（或聚焦）一条子代理运行的只读页签：页面只递 captainId / runId 两段与标题，
+   * 镜像地址由宿主自己拼（ShellStore.openSubsessionSheet） */
+  openSubagentSheet?(captainId: string, runId: string, title: string): void;
 }
 
 /** 取外壳通道对象：连接失败或通道里没有形状完整的 shell 对象都算没有。
@@ -84,6 +89,22 @@ export async function closeSheet(): Promise<void> {
     return;
   }
   console.info("[shell] 没有外壳通道，忽略关闭页签请求");
+}
+
+/**
+ * 请外壳开（或聚焦）一条子代理运行的只读页签（名册行的直达入口）。
+ * 页签的创建、镜像地址的拼法与 focus-or-create 幂等全在宿主（ShellStore
+ * .openSubsessionSheet）：页面只递两段 id 与标题，既不拼地址也不解地址。
+ * 宿主缺席时（开发夹具 / 旧宿主）无操作并留一行日志——没有页签可开，
+ * window.open 也开不出一个只读镜像会话。
+ */
+export async function openSubagentSheet(captainId: string, runId: string, title: string): Promise<void> {
+  const host = await shell();
+  if (host?.openSubagentSheet) {
+    host.openSubagentSheet(captainId, runId, title);
+    return;
+  }
+  console.info("[shell] 没有外壳通道，忽略打开子代理页签：", captainId, runId);
 }
 
 /**

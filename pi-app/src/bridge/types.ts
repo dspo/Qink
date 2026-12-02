@@ -42,6 +42,14 @@ export interface SessionBridge {
   readonly cwd: string;
   /** 外壳主题是否为深色（宿主同步，见 PiSessionBridge.h 的 dark 属性） */
   readonly dark: boolean;
+  /**
+   * 本桥是否只读（宿主同步，见 PiSessionBridge.h 的 readOnly 属性，与 dark 同款
+   * 口径）：true = 后端是子代理的只读镜像通道（docs/pi-harness-decisions.md Q46），
+   * 页面据此让输入面整块退场。只读形态一律读这一条，**不许解析 sessionId**——
+   * 「桥才是地址」的延伸：地址的形状是宿主与后端之间的事实。值随桥的生死而定，
+   * 一座桥一个结论（attach 后不会翻转），故不需要 NOTIFY 订阅
+   */
+  readonly readOnly: boolean;
   /** 会话附着进度现值（宿主转发控制面 progress；空对象 = 无播报） */
   readonly bootState: BootState | null;
   /** 页面 → 宿主：一条纯 Pi JSON 行 */

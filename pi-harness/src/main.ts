@@ -6,9 +6,13 @@
  * stdout、以退出码 0 退出。
  */
 
+import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { MAX_FRAME_BYTES } from "@steer/pi-contracts";
 import { Mux, type SessionRuntime } from "./mux";
-import { PiSessionRuntime } from "./runtime";
+import { PiSessionRuntime, toWireEvent } from "./runtime";
+import { parseSubagentMirrorAddress, SubagentMirror } from "./subagent-mirror";
+import { createSubagentMirrorResolver } from "./subagents";
+import { zuStateDir } from "./settings";
 import { PI_SDK_VERSION } from "./version";
 
 const log = (line: string): void => {
@@ -49,6 +53,24 @@ const mux = new Mux({
     // 生产路径有宿主页面：需要判定项目信任时经 confirm 问用户（在装配期间
     // 发出，复用器会在 open 应答之前把它送到页面）。
     PiSessionRuntime.attach({ id, cwd, out, log, askProjectTrust: true, onProgress }),
+  // 只读镜像通道：`subsession:<captainId>/<runId>` 一类的带 `:` 地址（docs/
+  // pi-harness-protocol.md §4.2）。地址不合法就交回复用器的硬闸（invalid
+  // session id），绝不把这种 id 递进 factory——那会在默认会话根下 create 出一条
+  // 不存在的空会话。镜像只查已活着的 captain，不为查看拉起 runtime。
+  mirror: (id, out, ctx) => {
+    if (!parseSubagentMirrorAddress(id)) return undefined;
+    return SubagentMirror.create({
+      id,
+      out,
+      log,
+      toWireEvent,
+      resolve: createSubagentMirrorResolver({
+        // 状态根按次读环境变量，与 runtime.attach 同一口径（STEER_STATE_DIR）
+        stateDir: () => zuStateDir(getAgentDir()),
+        captain: (captainId) => ctx.peek(captainId)?.subagentMirror,
+      }),
+    });
+  },
   emit: (framedLine: string) => writer.write(framedLine),
   log,
   piVersion: PI_SDK_VERSION,

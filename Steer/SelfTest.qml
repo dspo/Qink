@@ -180,6 +180,20 @@ Item {
         return id
     }
 
+    // ---- 子代理只读页签用例（src/selftest.cpp 的 SUBSESSION 组）----
+
+    // 经宿主侧唯一的开页签路径：ShellStore.openSubsessionSheet（B3 的名册行经
+    // ShellBridge.subagentSheetRequested 同达这里）。返回页签 id（"" = 未打开）
+    function openSubsessionSheet(captainId, runId, title) {
+        return ShellStore.openSubsessionSheet(captainId, runId, title)
+    }
+
+    // 桥的只读旗标（QML 视角的探针：页面消费的同一属性）；未登记 id 回 false
+    function bridgeReadOnly(sheetId) {
+        const b = PiSessionLink.bridgeFor(sheetId)
+        return b !== null ? b.readOnly === true : false
+    }
+
     // ---- 终端 sheet 用例（src/selftest.cpp 的 TERMINAL_SHEET 组）----
 
     // 铸一个无初始页的容器：终端组夹具不落 WebEngine（QT_QUICK_BACKEND=software

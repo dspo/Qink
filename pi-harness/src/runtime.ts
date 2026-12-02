@@ -39,6 +39,7 @@ import { join } from "node:path";
 import type { ModelsBootData, ResourcesBootData, SessionActivity, SessionLiveState } from "@steer/pi-contracts";
 import { hostExtensionsFirst } from "./host-extensions";
 import type { BootProgressReporter, SessionRuntime } from "./mux";
+import type { SubagentMirrorSource } from "./subagent-mirror";
 import { OFFICIAL_BUILTIN_EXTENSIONS } from "./official";
 import { DISPATCH_RULE, promptSectionExtension } from "./prompt-section";
 import {
@@ -138,8 +139,11 @@ const NOT_IMPLEMENTED: ReadonlySet<string> = new Set([
  * 在途一轮事件行缓存的上限（8 MiB）。超限就放弃缓存且不再重放：重放半截
  * 只会得到一条永远补不全的消息，不如让页面退回「get_entries 快照 +
  * message_end 恢复」。
+ *
+ * 导出只为防漂移：只读镜像通道（`subagent-mirror.ts`）带一份同值副本（它的模块图
+ * 不许碰 Pi SDK），测试断言两处数值相等——相等是纪律，不同步就是 bug。
  */
-const MAX_TURN_BUFFER_BYTES = 8 * 1024 * 1024;
+export const MAX_TURN_BUFFER_BYTES = 8 * 1024 * 1024;
 
 // ── 装配（搬自  的 services.ts，去掉 ACP 直供通道） ─────────────
 //
@@ -796,6 +800,15 @@ export class PiSessionRuntime implements SessionRuntime {
     return this.uiChannel.pendingRequests();
   }
 
+  /**
+   * 只读镜像通道（`subsession:` 地址）查本子会话子代理名册的入口：复用器经
+   * `SessionRuntime.subagentMirror` 拿到它，**只查询、不拉起**（按需启动纪律）。
+   * 没挂子代理面（测试直构或管理器未建）时为 undefined，镜像据此显式失败。
+   */
+  get subagentMirror(): SubagentMirrorSource | undefined {
+    return this.subagents?.manager.mirrorSource();
+  }
+
   // ── 容器行活态（控制面 activity 通知）──
   /** 事件驱动的活态跟踪：每个事件刷新 lastActiveAt；错误判定只看主 agent 的 message_end */
   private trackActivity(event: AgentSessionEvent): void {
@@ -1240,23 +1253,6 @@ export class PiSessionRuntime implements SessionRuntime {
           return;
         }
         this.reply(commandId, type, { runs: this.subagents.manager.list({ captainId: this.id }) });
-        return;
-      }
-      case "_zu/subagents/transcript": {
-        if (!this.subagents) {
-          this.reply(commandId, type, "subagents unavailable", false);
-          return;
-        }
-        const runId = typeof command.runId === "string" ? command.runId : "";
-        if (!runId) {
-          this.reply(commandId, type, "runId is required", false);
-          return;
-        }
-        try {
-          this.reply(commandId, type, this.subagents.manager.transcript(runId));
-        } catch (error) {
-          this.reply(commandId, type, error instanceof Error ? error.message : String(error), false);
-        }
         return;
       }
       case "_zu/subagents/dispatch": {

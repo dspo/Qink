@@ -148,6 +148,11 @@ function wireBridge(
     get dark() {
       return dark();
     },
+    // 只读形态：开发夹具连的是普通会话（镜像面只有宿主能开），恒 false。
+    // 与生产纪律一致——页面只读桥的属性，不自创判据
+    get readOnly() {
+      return false;
+    },
     get bootState() {
       return bootState;
     },

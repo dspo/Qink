@@ -33,7 +33,7 @@
 |---|---|---|---|---|
 | `auto` | 容器装载即后台重建 body | session | 照常落描述符 | body 真装载；PiSessionSheet 创建即 open（幂等），页签即便不在第一屏、会话 runtime 也在后台建立 |
 | `manual` | 恢复为占位，用户裁决 | web / wasm | 照常落描述符 | 挂恢复门（`restoredGates`），body = RestoreGateSheet，页签标题 = titleCache；「重新打开」→ `liftGate` 换真 body（web 从 `params.url` 起航）；「关闭」→ `closeSheetById` 走产品路径 |
-| `never` | 不恢复 | 集成终端 | 投影滤除 | 看不见它 |
+| `never` | 不恢复 | 集成终端 / 子代理只读页签（subsession） | 投影滤除 | 看不见它 |
 
 - 策略是 kind 的注册元数据；描述符里的实例字段初值取自 kind 默认——将来做「这个网页我要自动恢复」的实例级覆盖零迁移（字段先占位，UI 后到）。
 - 未登记 kind 兜底 manual：不认识的内容物不做 auto 决定。

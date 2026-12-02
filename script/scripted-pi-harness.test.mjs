@@ -39,12 +39,18 @@ import {
   READ_TEXT,
   READ_TRUNCATION,
   SCRIPTED_MODELS,
+  SUBAGENT_MIRROR_READ_ONLY_ERROR,
   SUBAGENTS_COMPLETION_TEXT,
   SUBAGENTS_CLOSING_TEXT,
   SUBAGENTS_OUTPUT,
   SUBAGENTS_RUN_RUNNING,
+  SUBSESSION_ADDRESS_PREFIX,
   SUBAGENTS_RUN_SETTLED,
+  SUBAGENTS_TASK_RUNNING,
   SUBAGENTS_TASK_SETTLED,
+  SUBAGENTS_RUN_FAILED,
+  SUBAGENTS_TASK_FAILED,
+  SUBAGENTS_FAILED_OUTPUT,
   TOOL_CALL_ID,
   THINKING_REPLY_TEXT,
   THINKING_THOUGHTS_TEXT,
@@ -1318,16 +1324,12 @@ describe("scripted-pi-harness", () => {
     expect(settledRow.execution).toMatch(/^exec-/);
     expect("stopControl" in settledRow).toBe(false);
 
-    // transcript：settled 的转录是 task + output；未知 run 显式失败
+    // 压扁转录通道已整条退役：这条命令不再在假后端实现（与真后端的 runtime.ts 同
+    // 步）。转录的唯一来源是只读镜像面的 get_entries（见下方 subsession 镜像面测试）
     harness.letter("s1", { id: "4", type: "_zu/subagents/transcript", runId: SUBAGENTS_RUN_SETTLED });
-    const transcript = await harness.nextResponse("4");
-    expect(transcript.payload.data.run.runId).toBe(SUBAGENTS_RUN_SETTLED);
-    expect(transcript.payload.data.messages).toEqual([
-      { role: "user", text: SUBAGENTS_TASK_SETTLED, at: transcript.payload.data.run.startedAt },
-      { role: "assistant", text: SUBAGENTS_OUTPUT, at: transcript.payload.data.run.settledAt },
-    ]);
-    harness.letter("s1", { id: "5", type: "_zu/subagents/transcript", runId: "run-404" });
-    expect((await harness.nextResponse("5")).payload.success).toBe(false);
+    const retired = await harness.nextResponse("4");
+    expect(retired.payload.success).toBe(false);
+    expect(retired.payload.error).toContain("未实现");
 
     // abort（Q45）：带了过期的期望世代——不停、不改状态、不写条目，只回原因原话
     //（措辞逐字照 pi-harness/src/subagents.ts 的 staleExecutionMessage）
@@ -1721,6 +1723,204 @@ describe("scripted-pi-harness", () => {
     harness.letter("s1", { id: "r", type: "_zu/queue/rebuild", entries: [{ noText: 1 }] });
     const reply = await harness.nextResponse("r");
     expect(reply.payload.success).toBe(false);
+    await harness.close();
+  });
+
+  // 只读镜像面（subsession: 地址）。形状逐条对齐真后端
+  // （pi-harness/src/subagent-mirror.ts + mux.ts 的 attachMirror）：进张、字段名、
+  // 错误文案不许两边各说各话（本仓库自检面的纪律）。
+  test("subsession 镜像面：open 不带 progress、status/activity 从名册现算、写面统一拒、close 不碰 captain", async () => {
+    const harness = startHarness();
+    await openSession(harness, "cap-1");
+    harness.letter("cap-1", { id: "1", type: "prompt", message: "subagents:派个活" });
+    await harness.nextResponse("1");
+    await harness.next((f) => f.payload.type === "agent_settled", "agent_settled");
+
+    const mirrorId = `${SUBSESSION_ADDRESS_PREFIX}cap-1/${SUBAGENTS_RUN_RUNNING}`;
+    harness.control({ op: "open", id: mirrorId, cwd: "/work/proj" });
+    const openReply = await harness.next(
+      (f) => f.route === "/process" && f.payload.op === "open" && f.payload.id === mirrorId,
+      "镜像 open 应答",
+    );
+    // 应答就是「同串的 {op, id, ok:true}」（同 mux）；cwd 只过非空闸，值不被解释
+    expect(openReply.payload).toEqual({ op: "open", id: mirrorId, ok: true });
+    // 镜像**不发 progress**：真 attachMirror 不经 onProgress（协议 §4.2）
+    expect(harness.frameAll((f) => f.payload.op === "progress" && f.payload.id === mirrorId)).toHaveLength(0);
+
+    // 活态从名册记录现算：在飞→running/turnRunning 同真，只读面其余恒否
+    const activity = await harness.next(
+      (f) => f.payload.op === "activity" && f.payload.id === mirrorId,
+      "镜像 activity 通知",
+    );
+    expect(activity.payload).toMatchObject({
+      running: true, turnRunning: true, bashRunning: false, compacting: false,
+      pendingUICount: 0, pendingAskCount: 0, subagentRunning: false, lastTurnFailed: false,
+    });
+    expect(typeof activity.payload.lastActiveAt).toBe("number");
+
+    // status（终止谓词）：同样只给「这条 run 在飞」，summary 是人话
+    harness.control({ op: "status", id: mirrorId });
+    const status = await harness.next(
+      (f) => f.route === "/process" && f.payload.op === "status" && f.payload.id === mirrorId,
+      "镜像 status 应答",
+    );
+    expect(status.payload).toMatchObject({
+      op: "status", id: mirrorId, ok: true, running: true, turnRunning: true,
+      pendingAskCount: 0, subagentRunning: false,
+    });
+
+    // get_entries：给的是**原样 Pi 会话条目**（parentId 链 + leafId），不是压扁面
+    harness.letter(mirrorId, { id: "m1", type: "get_entries" });
+    const entries = await harness.nextResponse("m1");
+    expect(entries.route).toBe(`/sessions/${mirrorId}`);
+    expect(entries.payload).toMatchObject({ type: "response", command: "get_entries", success: true });
+    const rows = entries.payload.data.entries;
+    expect(rows.map((row) => [row.type, row.message.role])).toEqual([["message", "user"]]);
+    expect(rows[0].message.content).toBe(SUBAGENTS_TASK_RUNNING);
+    expect(rows[0].parentId).toBe(null);
+    expect(entries.payload.data.leafId).toBe(rows[0].id);
+
+    // get_state：事实字段（假后端不落盘，故无 sessionFile）
+    harness.letter(mirrorId, { id: "m2", type: "get_state" });
+    expect((await harness.nextResponse("m2")).payload.data).toEqual({
+      sessionId: SUBAGENTS_RUN_RUNNING, messageCount: 1,
+    });
+
+    // 写面逐条统一拒：同一句文案，不假装「这条命令不认识」
+    const writes = [
+      { id: "w1", type: "prompt", message: "改一下" },
+      { id: "w2", type: "steer", message: "拐一下" },
+      { id: "w3", type: "abort" },
+      { id: "w4", type: "set_model", provider: "p", modelId: "m" },
+      { id: "w5", type: "_zu/subagents/abort", runId: SUBAGENTS_RUN_RUNNING },
+    ];
+    for (const write of writes) harness.letter(mirrorId, write);
+    for (const write of writes) {
+      const reply = await harness.nextResponse(write.id);
+      expect(reply.payload).toEqual({
+        id: write.id, type: "response", command: write.type, success: false,
+        error: SUBAGENT_MIRROR_READ_ONLY_ERROR,
+      });
+    }
+
+    // close：同串 ok（镜像表项即刻释放，不看 graceMs：没有在途工作可等）
+    harness.control({ op: "close", id: mirrorId, graceMs: 2000 });
+    const close = await harness.next(
+      (f) => f.route === "/process" && f.payload.op === "close" && f.payload.id === mirrorId,
+      "镜像 close 应答",
+    );
+    expect(close.payload).toEqual({ op: "close", id: mirrorId, ok: true });
+    // 不牵连：captain 的会话面照旧（名册仍可读），镜像表项已摸
+    harness.letter("cap-1", { id: "8", type: "_zu/subagents/list" });
+    const roster = await harness.nextResponse("8");
+    expect(roster.payload.success).toBe(true);
+    expect(roster.payload.data.runs.map((run) => run.runId)).toContain(SUBAGENTS_RUN_RUNNING);
+    harness.letter(mirrorId, { id: "9", type: "get_entries" });
+    const afterClose = await harness.nextResponse("9");
+    expect(afterClose.payload).toMatchObject({ success: false, error: "session not opened" });
+    await harness.close();
+  });
+
+  test("subsession 镜像面：非法地址与不在名册的 run 显式失败（文案逐字同真后端）", async () => {
+    const harness = startHarness();
+    await openSession(harness, "cap-2");
+    harness.letter("cap-2", { id: "1", type: "prompt", message: "subagents:派个活" });
+    await harness.nextResponse("1");
+    await harness.next((f) => f.payload.type === "agent_settled", "agent_settled");
+
+    // 形状不对（runId 段里还有 '/'）：照 SubagentMirror 构造器的抛错原话
+    const badShape = `${SUBSESSION_ADDRESS_PREFIX}cap-2/one/two`;
+    harness.control({ op: "open", id: badShape, cwd: "/work/proj" });
+    expect((await harness.next(
+      (f) => f.payload.op === "open" && f.payload.id === badShape, "非法地址的 open 应答",
+    )).payload).toEqual({ op: "open", id: badShape, ok: false, error: `invalid subagent mirror address: ${badShape}` });
+
+    // 地址合法但名册没这条 run：不创建、不拿空快照冒充成功
+    const unknown = `${SUBSESSION_ADDRESS_PREFIX}cap-2/run-404`;
+    harness.control({ op: "open", id: unknown, cwd: "/work/proj" });
+    expect((await harness.next(
+      (f) => f.payload.op === "open" && f.payload.id === unknown, "未知 run 的 open 应答",
+    )).payload).toEqual({
+      op: "open", id: unknown, ok: false,
+      error: "run run-404 is not in the roster of captain cap-2",
+    });
+
+    // captain 本身不在本机（没有可查的名册）：同样显式失败
+    const noCaptain = `${SUBSESSION_ADDRESS_PREFIX}ghost-9/run-1`;
+    harness.control({ op: "open", id: noCaptain, cwd: "/work/proj" });
+    expect((await harness.next(
+      (f) => f.payload.op === "open" && f.payload.id === noCaptain, "无 captain 的 open 应答",
+    )).payload).toEqual({
+      op: "open", id: noCaptain, ok: false,
+      error: "no subagent roster available for captain ghost-9",
+    });
+
+    // 镜像地址也过 open 的非空闸（mux 同形：缺 cwd 先回既有错误）
+    expect(await openSession(harness, `${SUBSESSION_ADDRESS_PREFIX}cap-2/${SUBAGENTS_RUN_SETTLED}`, "")).toMatchObject({
+      op: "open", ok: false, error: "open requires id and cwd",
+    });
+    await harness.close();
+  });
+  // subagent-fail: 剧本（A.9）：往同一份名册再加一条 status "failed" 的落定运行。
+  // 镜像的 lastTurnFailed 只从运行记录现算（不读会话文件），所以「失败红点」这条
+  // 事实必须有名册里的一条真失败行才钉得住——selftest 的 SUBSESSION 组据此断。
+  test("subagent-fail: 剧本：名册多一条 failed 终态行，镜像 activity 亮 lastTurnFailed、转录以 error 收场", async () => {
+    const harness = startHarness();
+    await openSession(harness, "cap-3");
+    harness.letter("cap-3", { id: "1", type: "prompt", message: "subagents:派个活" });
+    await harness.nextResponse("1");
+    await harness.next((f) => f.payload.type === "agent_settled", "agent_settled");
+    harness.letter("cap-3", { id: "2", type: "prompt", message: "subagent-fail:看看失败行" });
+    await harness.nextResponse("2");
+    await harness.next((f) => f.payload.type === "agent_settled", "agent_settled 2");
+
+    // 两个剧本各自的行都在（幂等按 runId 判，不看数组非空）
+    harness.letter("cap-3", { id: "3", type: "_zu/subagents/list" });
+    const runs = (await harness.nextResponse("3")).payload.data.runs;
+    expect(runs.map((run) => [run.runId, run.status])).toEqual([
+      [SUBAGENTS_RUN_RUNNING, "running"],
+      [SUBAGENTS_RUN_SETTLED, "settled"],
+      [SUBAGENTS_RUN_FAILED, "failed"],
+    ]);
+    const failedRow = runs.find((run) => run.runId === SUBAGENTS_RUN_FAILED);
+    // 终态行不可停：后端不给能力位（页面据此不画 Stop 钮，Q45）
+    expect("stopControl" in failedRow).toBe(false);
+    expect(failedRow.verdict).toBe("failed");
+    // 刷新条目照真后端 appendCaptainNote 同路：failed 行带派发与交付各一条
+    const deliveries = harness.frameAll(
+      (f) =>
+        f.payload.entry?.customType === "zu.delivery" &&
+        f.payload.entry.data.runId === SUBAGENTS_RUN_FAILED,
+    );
+    expect(deliveries).toHaveLength(1);
+    expect(deliveries[0].payload.entry.data).toMatchObject({ status: "failed", verdict: "failed" });
+
+    // 镜像面活态：running 不亮、lastTurnFailed 亮（页签的 busy / failed 红点由此而来）
+    const mirrorId = `${SUBSESSION_ADDRESS_PREFIX}cap-3/${SUBAGENTS_RUN_FAILED}`;
+    expect(await openSession(harness, mirrorId)).toMatchObject({ op: "open", id: mirrorId, ok: true });
+    const activity = await harness.next(
+      (f) => f.payload.op === "activity" && f.payload.id === mirrorId,
+      "失败镜像 activity",
+    );
+    expect(activity.payload).toMatchObject({
+      running: false, turnRunning: false, lastTurnFailed: true,
+    });
+
+    // 转录：user（任务）+ assistant 以 stopReason "error" 收场，errorMessage 是失败原因
+    harness.letter(mirrorId, { id: "m1", type: "get_entries" });
+    const entries = (await harness.nextResponse("m1")).payload.data.entries;
+    expect(entries.map((row) => row.message.role)).toEqual(["user", "assistant"]);
+    expect(entries[0].message.content).toBe(SUBAGENTS_TASK_FAILED);
+    expect(entries[1].message.stopReason).toBe("error");
+    expect(entries[1].message.errorMessage).toBe(SUBAGENTS_FAILED_OUTPUT);
+
+    // 终止谓词：终态行不在飞（关页签即 settled，不问用户）
+    harness.control({ op: "status", id: mirrorId });
+    const status = await harness.next(
+      (f) => f.route === "/process" && f.payload.op === "status" && f.payload.id === mirrorId,
+      "失败镜像 status",
+    );
+    expect(status.payload).toMatchObject({ ok: true, running: false, turnRunning: false });
     await harness.close();
   });
 });

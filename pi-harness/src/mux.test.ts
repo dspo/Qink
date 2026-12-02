@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import type { AgentSessionEvent } from "@earendil-works/pi-coding-agent";
 import {
   DEFAULT_SESSION_ID,
   PROCESS_ROUTE,
@@ -6,8 +7,16 @@ import {
   type SessionActivity,
   type SessionLiveState,
 } from "@steer/pi-contracts";
-import { Mux, type RuntimeFactory, type SessionRuntime } from "./mux";
+import { Mux, type MirrorFactory, type RuntimeFactory, type SessionRuntime } from "./mux";
 import { UIDialogChannel, registerAttachChannel } from "./ui-channel";
+import {
+  parseSubagentMirrorAddress,
+  SubagentMirror,
+  type SubagentMirrorFace,
+  type SubagentMirrorRecord,
+  type SubagentMirrorResolution,
+  type SubagentMirrorSource,
+} from "./subagent-mirror";
 
 /** 假 runtime：记录信纸与释放次数，出站原样回声（复用器加前缀后可断言归属） */
 class FakeRuntime implements SessionRuntime {
@@ -22,6 +31,11 @@ class FakeRuntime implements SessionRuntime {
   pending: unknown[] = [];
   /** 在途一轮的事件行（真实实现见 runtime.ts 的本轮缓存） */
   replay: string[] = [];
+  /**
+   * 只读镜像通道的数据源接缝（真实实现见 runtime.ts 的 `subagentMirror`）：
+   * 镜像测试用它验证「只查询已活着的 captain」这条纪律。
+   */
+  subagentMirror?: SubagentMirrorSource;
 
   constructor(
     readonly id: string,
@@ -109,6 +123,8 @@ function setup(
     piVersion?: string;
     recycleMemoryMB?: number;
     activityHeartbeatMs?: number;
+    /** 只读镜像通道工厂（生产接线见 main.ts） */
+    mirror?: MirrorFactory;
   } = {},
 ): Harness {
   const emitted: string[] = [];
@@ -120,6 +136,10 @@ function setup(
   let failAttachments = false;
   const factory: RuntimeFactory = async (id, cwd, out) => {
     if (failAttachments) throw new Error("attach exploded");
+    if (id.includes(":")) {
+      // 硬闸的地基：带 `:` 的 id 绝不该递到这里（镜像地址由 mirror 工厂接手）
+      throw new Error(`factory must never see a namespaced id: ${id}`);
+    }
     const runtime = new FakeRuntime(id, cwd, out);
     runtime.clock = () => clock.value;
     runtimes.push(runtime);
@@ -127,6 +147,7 @@ function setup(
   };
   const mux = new Mux({
     factory,
+    ...(options.mirror ? { mirror: options.mirror } : {}),
     emit: (line) => emitted.push(line),
     log: () => {},
     piVersion: options.piVersion ?? "test",
@@ -912,5 +933,433 @@ describe("容器行活态 op:activity", () => {
       lastActiveAt: 1_000_500,
     });
     h.mux.stopTimer();
+  });
+});
+
+// ── 只读镜像通道（subsession: 地址）─────────────────────────────────────
+
+const MIRROR_ID = "subsession:cap-1/run-1";
+const MIRROR_ROUTE = `${sessionRoute(MIRROR_ID)} `;
+
+/**
+ * 镜像数据源的假件：三态可配。live 面把订阅 listener 收在 listeners 里，
+ * 测试据此推事件；file 面没有事件流；missing 面显式失败。
+ */
+class FakeMirrorSource implements SubagentMirrorSource {
+  listeners: Array<(event: AgentSessionEvent) => void> = [];
+  subscribes = 0;
+  unsubscribes = 0;
+  /** 当前世代的标识：改它即模拟 live 期间的 `resume` 换代（Q45） */
+  execution = "exec-1";
+  /** false = 退成文件面（记录还在，事件流没了） */
+  streaming = true;
+  runRecord: SubagentMirrorRecord | undefined = { status: "running", startedAt: 1_000, execution: "exec-1" };
+
+  constructor(private readonly kind: "live" | "file" | "missing" = "live") {}
+
+  resolve(): SubagentMirrorResolution {
+    if (this.kind === "missing") {
+      return { ok: false, error: "run run-1: its transcript is not recoverable after a restart" };
+    }
+    const source = this;
+    const face: SubagentMirrorFace = {
+      execution: this.execution,
+      entries: () => ({
+        entries: [{ type: "message", id: "e1", parentId: null, timestamp: "1", message: { role: "user" } }],
+        leafId: "e1",
+      }),
+      messages: () => [],
+      facts: () => ({ sessionId: "run-1", messageCount: 1 }),
+      // file 面没有 subscribe：镜像只有 live 态才有事件流
+      ...(this.kind === "live" && this.streaming
+        ? {
+            subscribe: (listener: (event: AgentSessionEvent) => void) => {
+              source.listeners.push(listener);
+              source.subscribes += 1;
+              return () => {
+                source.unsubscribes += 1;
+                const index = source.listeners.indexOf(listener);
+                if (index >= 0) source.listeners.splice(index, 1);
+              };
+            },
+          }
+        : {}),
+    };
+    return { ok: true, face };
+  }
+
+  record(): SubagentMirrorRecord | undefined {
+    return this.kind === "missing" ? undefined : this.runRecord;
+  }
+
+  emit(event: AgentSessionEvent): void {
+    for (const listener of [...this.listeners]) listener(event);
+  }
+}
+
+/** 只看退出计时的镜像装配：休眠计时极大、退出计时 30s */
+function mirrorExitSetup() {
+  const live = new FakeMirrorSource("live");
+  const mirrors: SubagentMirror[] = [];
+  const h = setup({
+    idleSleepMs: 600_000,
+    exitIdleMs: 30_000,
+    mirror: (id, out) => {
+      if (!parseSubagentMirrorAddress(id)) return undefined;
+      const mirror = SubagentMirror.create({ id, out, log: () => {}, toWireEvent: (event) => event, resolve: () => live });
+      mirrors.push(mirror);
+      return mirror;
+    },
+  });
+  const openMirror = async (): Promise<void> => {
+    h.mux.handleLine(`/process {"op":"open","id":"${MIRROR_ID}","cwd":"/tmp"}`);
+    await settle();
+  };
+  return { ...h, live, mirrors, openMirror };
+}
+
+/**
+ * 镜像的地基接线（与 main.ts 同形）：镜像的数据源来自 `ctx.peek(captainId)`
+ * ——只查询已活着的 captain；查不到就退回只读文件态。
+ */
+function mirrorSetup(options: { live?: FakeMirrorSource; detached?: FakeMirrorSource } = {}) {
+  const live = options.live ?? new FakeMirrorSource("live");
+  const detached = options.detached ?? new FakeMirrorSource("file");
+  const mirrors: SubagentMirror[] = [];
+  const h = setup({
+    idleSleepMs: 45_000,
+    exitIdleMs: 600_000,
+    mirror: (id, out, ctx) => {
+      // 与 main.ts 同一接线：地址不是 `subsession:<captainId>/<runId>` 形状就交回
+      // undefined，由复用器按非法会话 id 拒（这种 id 绝不进 runtime 工厂）
+      if (!parseSubagentMirrorAddress(id)) return undefined;
+      const mirror = SubagentMirror.create({
+        id,
+        out,
+        log: () => {},
+        toWireEvent: (event) => event,
+        resolve: (captainId) => ctx.peek(captainId)?.subagentMirror ?? detached,
+      });
+      mirrors.push(mirror);
+      return mirror;
+    },
+  });
+  const openCaptain = async (): Promise<FakeRuntime> => {
+    h.mux.handleLine('/process {"op":"open","id":"cap-1","cwd":"/tmp"}');
+    await settle();
+    const captain = h.runtimes[h.runtimes.length - 1]!;
+    captain.subagentMirror = live;
+    return captain;
+  };
+  const openMirror = async (): Promise<void> => {
+    h.mux.handleLine(`/process {"op":"open","id":"${MIRROR_ID}","cwd":"/tmp"}`);
+    await settle();
+  };
+  return { ...h, live, detached, mirrors, openCaptain, openMirror };
+}
+
+describe("只读镜像通道：路由与控制面", () => {
+  test("open 镜像：不建 captain runtime，独立表项，应答 ok", async () => {
+    const h = mirrorSetup();
+    await h.openMirror();
+    // 镜像不装会话：runtime 工厂一次都没被调（captain 也没被拉起来）
+    expect(h.runtimes).toHaveLength(0);
+    expect(h.emitted).toContain(`/process {"op":"open","id":"${MIRROR_ID}","ok":true}`);
+    expect(h.mux.entryCount).toBe(1);
+    expect(h.mux.liveRuntimeCount).toBe(1);
+    h.mux.stopTimer();
+  });
+
+  test("镜像的快照走数据源：get_entries 原样条目，get_state 只带事实", async () => {
+    const h = mirrorSetup();
+    await h.openMirror();
+    h.mux.handleLine(`${MIRROR_ROUTE}{"id":"3","type":"get_entries"}`);
+    h.mux.handleLine(`${MIRROR_ROUTE}{"id":"4","type":"get_state"}`);
+    expect(h.emitted).toContain(
+      `${MIRROR_ROUTE}{"id":"3","type":"response","command":"get_entries","success":true,"data":{"entries":[{"type":"message","id":"e1","parentId":null,"timestamp":"1","message":{"role":"user"}}],"leafId":"e1"}}`,
+    );
+    expect(h.emitted).toContain(
+      `${MIRROR_ROUTE}{"id":"4","type":"response","command":"get_state","success":true,"data":{"sessionId":"run-1","messageCount":1}}`,
+    );
+    h.mux.stopTimer();
+  });
+
+  test("镜像的写面命令在复用器层同样只见到只读拒绝，且不惊动 captain", async () => {
+    const h = mirrorSetup();
+    const captain = await h.openCaptain();
+    await h.openMirror();
+    h.emitted.length = 0;
+    h.mux.handleLine(`${MIRROR_ROUTE}{"id":"5","type":"prompt","message":"改一下"}`);
+    expect(h.emitted).toEqual([
+      `${MIRROR_ROUTE}{"id":"5","type":"response","command":"prompt","success":false,"error":"read-only subagent session"}`,
+    ]);
+    expect(captain.letters).toEqual([]);
+    h.mux.stopTimer();
+  });
+
+  test("事件转发只出现在镜像口：captain 口零出现", async () => {
+    const h = mirrorSetup();
+    const captain = await h.openCaptain();
+    await h.openMirror();
+    h.emitted.length = 0;
+    h.live.emit({ type: "agent_start" } as AgentSessionEvent);
+    h.live.emit({ type: "message_update", assistantMessageEvent: { type: "text_delta", delta: "你" } } as AgentSessionEvent);
+    // 两条都在镜像的路由上
+    expect(h.emitted.filter((line) => line.startsWith(MIRROR_ROUTE))).toHaveLength(2);
+    // captain 的信封上一条也不许有（归属靠输出口身份，绝不裸投）
+    expect(h.emitted.filter((line) => line.startsWith(`${sessionRoute("cap-1")} `))).toHaveLength(0);
+    expect(captain.letters).toEqual([]);
+    h.mux.stopTimer();
+  });
+
+  test("镜像转发不 bump captain 的活动：captain 照常休眠，镜像不被休眠", async () => {
+    const h = mirrorSetup();
+    const captain = await h.openCaptain();
+    await h.openMirror();
+    const mirrorDisposes = () => h.detached.unsubscribes + h.live.unsubscribes;
+    // 镜像一直有事件在转，captain 自己完全 idle：满 45s 后 captain 该休眠
+    for (let i = 0; i < 5; i++) {
+      h.live.emit({ type: "message_update", assistantMessageEvent: { type: "text_delta", delta: "字" } } as unknown as AgentSessionEvent);
+    }
+    h.clock.value += 45_000;
+    h.mux.tick();
+    await settle();
+    expect(captain.disposedCount).toBe(1);
+    // 镜像不进休眠候选：它没有内存代价，休眠只会把只读页签掉断
+    expect(mirrorDisposes()).toBe(0);
+    expect(h.mux.liveRuntimeCount).toBe(1);
+    h.mux.handleLine(`${MIRROR_ROUTE}{"id":"6","type":"get_entries"}`);
+    expect(h.emitted.some((line) => line.includes('"command":"get_entries","success":true'))).toBe(true);
+    h.mux.stopTimer();
+  });
+
+  test("回收遍历不把镜像休眠掉：内存超阈值只休眠真会话", async () => {
+    const h = mirrorSetup();
+    const captain = await h.openCaptain();
+    await h.openMirror();
+    h.memory.value = 600;
+    h.mux.tick();
+    await settle();
+    expect(captain.disposedCount).toBe(1);
+    // 镜像仍在表里且未被释放（进程随后退出是另一回事：由宿主重新拉起）
+    expect(h.detached.unsubscribes + h.live.unsubscribes).toBe(0);
+    expect(h.mux.entryCount).toBe(2);
+    h.mux.stopTimer();
+  });
+
+  test("close 幂等：只摘镜像自己的订阅，不影响 captain 的 status 与 activity", async () => {
+    const h = mirrorSetup();
+    const captain = await h.openCaptain();
+    await h.openMirror();
+    h.mux.handleLine(`/process {"op":"close","id":"${MIRROR_ID}"}`);
+    await settle();
+    h.mux.handleLine(`/process {"op":"close","id":"${MIRROR_ID}"}`);
+    await settle();
+    expect(h.emitted.filter((line) => line === `/process {"op":"close","id":"${MIRROR_ID}","ok":true}`)).toHaveLength(2);
+    expect(h.live.unsubscribes).toBe(1);
+    // captain 既没被释放也没被 abort：它自己那条会话照常活着
+    expect(captain.disposedCount).toBe(0);
+    expect(captain.gracefulCount).toBe(0);
+    expect(h.mux.liveRuntimeCount).toBe(1);
+    h.mux.handleLine(`/process {"op":"status","id":"cap-1"}`);
+    expect(h.emitted.some((line) => line.includes('"op":"status"') && line.includes('"id":"cap-1"') && line.includes('"ok":true'))).toBe(true);
+    h.mux.stopTimer();
+  });
+
+  test("close 后再 open：重建一个新镜像（重新订阅）", async () => {
+    const h = mirrorSetup();
+    await h.openCaptain();
+    await h.openMirror();
+    expect(h.mirrors).toHaveLength(1);
+    h.mux.handleLine(`/process {"op":"close","id":"${MIRROR_ID}"}`);
+    await settle();
+    h.mux.handleLine(`/process {"op":"open","id":"${MIRROR_ID}","cwd":"/tmp"}`);
+    await settle();
+    expect(h.mirrors).toHaveLength(2);
+    expect(h.live.unsubscribes).toBe(1);
+    expect(h.live.listeners).toHaveLength(1);
+    h.mux.stopTimer();
+  });
+
+  test("流式中重载 open：先按序重放镜像的事件行，最后应答 open", async () => {
+    const h = mirrorSetup();
+    await h.openCaptain();
+    await h.openMirror();
+    // 在途一轮：agent_start 起缓存（agent_settled 未到）
+    h.live.emit({ type: "agent_start" } as AgentSessionEvent);
+    h.live.emit({ type: "turn_start" } as AgentSessionEvent);
+    h.emitted.length = 0;
+    await h.openMirror();
+    const replayStart = h.emitted.indexOf(`${MIRROR_ROUTE}{"type":"agent_start"}`);
+    const replayTurn = h.emitted.indexOf(`${MIRROR_ROUTE}{"type":"turn_start"}`);
+    const openIdx = h.emitted.lastIndexOf(`/process {"op":"open","id":"${MIRROR_ID}","ok":true}`);
+    expect(replayStart).toBe(0);
+    expect(replayTurn).toBe(1);
+    expect(openIdx).toBeGreaterThan(replayTurn);
+    // 不重建：镜像表项命中活 runtime
+    expect(h.mirrors).toHaveLength(1);
+    h.mux.stopTimer();
+  });
+
+  test("镜像不可证：open 回失败带原因，不留残行", async () => {
+    const h = mirrorSetup({ live: new FakeMirrorSource("missing"), detached: new FakeMirrorSource("missing") });
+    await h.openMirror();
+    expect(h.emitted.some((line) =>
+      line === `/process {"op":"open","id":"${MIRROR_ID}","ok":false,"error":"run run-1: its transcript is not recoverable after a restart"}`,
+    )).toBe(true);
+    // 失败的全新条目不留残行：命令到达时按「会话未打开」拒，绝不落 create
+    expect(h.mux.entryCount).toBe(0);
+    h.mux.stopTimer();
+  });
+
+  test("含 `:` 的普通 id 走 attach 路被硬闸拒：不触工厂、不落 create", async () => {
+    const h = mirrorSetup();
+    h.mux.handleLine('/process {"op":"open","id":"we:ird","cwd":"/tmp"}');
+    await settle();
+    expect(h.emitted).toContain('/process {"op":"open","id":"we:ird","ok":false,"error":"invalid session id"}');
+    expect(h.runtimes).toHaveLength(0);
+    expect(h.mux.entryCount).toBe(0);
+    // 信纸直接来也一样：从未 open 过的 id 不自动新建
+    h.mux.handleLine('/sessions/we:ird {"id":"8","type":"get_state"}');
+    expect(h.emitted).toContain(
+      '/sessions/we:ird {"id":"8","type":"response","command":"get_state","success":false,"error":"session not opened"}',
+    );
+    expect(h.runtimes).toHaveLength(0);
+    h.mux.stopTimer();
+  });
+
+  test("不是镜像形状的带 `:` 地址：工厂交不出东西，同按非法会话 id 拒", async () => {
+    const h = mirrorSetup();
+    h.mux.handleLine('/process {"op":"open","id":"subsession:cap-1-no-slash","cwd":"/tmp"}');
+    await settle();
+    expect(h.emitted).toContain(
+      '/process {"op":"open","id":"subsession:cap-1-no-slash","ok":false,"error":"invalid session id"}',
+    );
+    expect(h.runtimes).toHaveLength(0);
+    h.mux.stopTimer();
+  });
+
+  test("没接镜像工厂时，带 `:` 的 id 一律非法（绝不允许触到 runtime 工厂）", async () => {
+    const h = setup();
+    h.mux.handleLine(`/process {"op":"open","id":"${MIRROR_ID}","cwd":"/tmp"}`);
+    await settle();
+    expect(h.emitted).toContain(`/process {"op":"open","id":"${MIRROR_ID}","ok":false,"error":"invalid session id"}`);
+    expect(h.runtimes).toHaveLength(0);
+    h.mux.stopTimer();
+  });
+
+  test("镜像的 status 与 activity 现算于运行记录：在飞的 run 算在跑", async () => {
+    const h = mirrorSetup();
+    await h.openCaptain();
+    await h.openMirror();
+    h.mux.handleLine(`/process {"op":"status","id":"${MIRROR_ID}"}`);
+    expect(h.emitted).toContain(
+      `/process {"op":"status","id":"${MIRROR_ID}","ok":true,"running":true,"turnRunning":true,"bashRunning":false,"compacting":false,"pendingUICount":0,"pendingAskCount":0,"subagentRunning":false,"summary":"子代理运行中"}`,
+    );
+    h.mux.tickActivity();
+    const activity = h.emitted
+      .filter((line) => line.startsWith(PROCESS_ROUTE + " "))
+      .map((line) => JSON.parse(line.slice(PROCESS_ROUTE.length + 1)) as Record<string, unknown>)
+      .filter((msg) => msg.op === "activity" && msg.id === MIRROR_ID);
+    expect(activity).toHaveLength(1);
+    expect(activity[0]).toMatchObject({ running: true, turnRunning: true, lastTurnFailed: false, lastActiveAt: 1_000 });
+    // 等值不重发：再 tick 一次不添新行
+    h.mux.tickActivity();
+    expect(h.emitted.filter((line) => line.includes(`"activity","id":"${MIRROR_ID}"`))).toHaveLength(1);
+    // 运行落定：activity 跟着翻面，红点来自 run.status
+    h.live.runRecord = { status: "failed", startedAt: 1_000, settledAt: 2_000, execution: "exec-1" };
+    h.mux.tickActivity();
+    const lines = h.emitted
+      .filter((line) => line.startsWith(PROCESS_ROUTE + " "))
+      .map((line) => JSON.parse(line.slice(PROCESS_ROUTE.length + 1)) as Record<string, unknown>)
+      .filter((msg) => msg.op === "activity" && msg.id === MIRROR_ID);
+    expect(lines).toHaveLength(2);
+    expect(lines[1]).toMatchObject({ running: false, lastTurnFailed: true, lastActiveAt: 2_000 });
+    h.mux.stopTimer();
+  });
+
+  test("镜像不发 progress：open 只有一条应答，没有装载阶段播报", async () => {
+    const h = mirrorSetup();
+    await h.openMirror();
+    expect(h.emitted.filter((line) => line.includes('"op":"progress"'))).toHaveLength(0);
+    h.mux.stopTimer();
+  });
+
+  test("换代重挂搭在复用器的活态心跳上：tickActivity 一跳即重挂（不加新计时器）", async () => {
+    const h = mirrorSetup();
+    await h.openCaptain();
+    await h.openMirror();
+    expect(h.live.subscribes).toBe(1);
+    // live 期间 resume 起新一代（Q45）：runId 沿用，execution 新开
+    h.live.execution = "exec-2";
+    h.mux.tickActivity();
+    expect(h.live.subscribes).toBe(2);
+    expect(h.live.unsubscribes).toBe(1);
+    expect(h.live.listeners).toHaveLength(1);
+    // 再拍几跳不抖：订阅不叠加，一条事件不出两行
+    h.mux.tickActivity();
+    h.mux.tickActivity();
+    expect(h.live.subscribes).toBe(2);
+    h.emitted.length = 0;
+    h.live.emit({ type: "agent_start" } as AgentSessionEvent);
+    expect(h.emitted.filter((line) => line.startsWith(MIRROR_ROUTE))).toHaveLength(1);
+    h.mux.stopTimer();
+  });
+
+  test("run 落定退成文件面：镜像把已死的订阅摘掉，captain 不受影响", async () => {
+    const h = mirrorSetup();
+    const captain = await h.openCaptain();
+    await h.openMirror();
+    h.live.streaming = false; // 子会话已 dispose，面退成只读文件
+    h.live.runRecord = { status: "settled", startedAt: 1_000, settledAt: 2_000, execution: "exec-1" };
+    h.mux.tickActivity();
+    expect(h.live.unsubscribes).toBe(1);
+    expect(h.live.listeners).toHaveLength(0);
+    h.mux.tickActivity();
+    expect(h.live.unsubscribes).toBe(1); // 幂等，不反复摘
+    expect(captain.disposedCount).toBe(0);
+    h.mux.stopTimer();
+  });
+
+  test("镜像计入 liveRuntimeCount：只读页开着就不自判空闲退出（失败安全）", async () => {
+    const h = mirrorExitSetup();
+    await h.openMirror();
+    expect(h.mux.liveRuntimeCount).toBe(1);
+    h.clock.value += 31_000;
+    h.mux.tick();
+    // 只读页没有再发命令的通路（会话页靠用户下一次 send 触发重 open 自动拉起）：
+    // 后端一退，那张页签就静默搁浅成打开那一刻的快照，且没有恢复动作。
+    expect(h.quitted()).toBe(0);
+    // close 之后表里不再有活 runtime，退出计时照常生效
+    h.mux.handleLine(`/process {"op":"close","id":"${MIRROR_ID}"}`);
+    await settle();
+    expect(h.mux.liveRuntimeCount).toBe(0);
+    h.clock.value += 31_000;
+    h.mux.tick();
+    expect(h.quitted()).toBe(1);
+    h.mux.stopTimer();
+  });
+
+  test("镜像 open 的 cwd 为空串：按既有的 open requires id and cwd 拒，不建表项", async () => {
+    const h = mirrorSetup();
+    h.mux.handleLine(`/process {"op":"open","id":"${MIRROR_ID}","cwd":""}`);
+    await settle();
+    expect(h.emitted).toContain(
+      `/process {"op":"open","id":"${MIRROR_ID}","ok":false,"error":"open requires id and cwd"}`,
+    );
+    expect(h.mirrors).toHaveLength(0);
+    expect(h.runtimes).toHaveLength(0);
+    expect(h.mux.entryCount).toBe(0);
+    h.mux.stopTimer();
+  });
+
+  test("disposeAll 释放镜像的订阅，不碰 captain 的 runtime 之外的事", async () => {
+    const h = mirrorSetup();
+    const captain = await h.openCaptain();
+    await h.openMirror();
+    await h.mux.disposeAll();
+    expect(captain.disposedCount).toBe(1);
+    expect(h.live.unsubscribes).toBe(1);
+    expect(h.live.listeners).toHaveLength(0);
   });
 });

@@ -9,10 +9,12 @@
 //
 // 威胁模型：页面是受信的 qrc 应用，模型输出不能直接调桥——动作只来自显式
 // UI 点击（工具卡的「打开文件」等）或用户亲手发出的命令（/quit）；桥不执行
-// 任何 shell 命令，只做四件白名单内的外壳动作（外部链接、系统默认应用、新
-// 浏览器 sheet、关本 sheet）。链接与文件路径来自模型可控的工具参数，因此每个
-// 入口都校验 scheme / 解析结果，越界即拒绝并记日志。关 sheet 不带 id：桥是
-// per-sheet 的，外壳侧处理器闭包自己的 sheetId，页面说不出别的 sheet。
+// 任何 shell 命令，只做五件白名单内的外壳动作（外部链接、系统默认应用、新
+// 浏览器 sheet、关本 sheet、开子代理只读页签）。链接与文件路径来自模型可控的
+// 工具参数，因此每个入口都校验 scheme / 解析结果，越界即拒绝并记日志。关 sheet
+// 不带 id：桥是 per-sheet 的，外壳侧处理器闭包自己的 sheetId，页面说不出别的
+// sheet。开子代理页签递的是两段 id（不是拼好的地址）：分隔符由宿主自己拼，
+// 见 openSubagentSheet。
 //
 // 必须 QML 可创建（QML_ELEMENT，不是单例）：QWebChannel 只能注册带 WebChannel.id
 // 附加属性的对象，与 PiSessionBridge 同因（docs/pi-harness-transport.md §3.3）。
@@ -57,12 +59,25 @@ public:
     // 交付物（html/图片/pdf）走这里
     Q_INVOKABLE bool openFileInBrowser(const QString &path);
 
+    // 请外壳打开（或聚焦）一个子代理的只读页签（名册行的直达入口）：页面只递
+    // captainId 与 runId 两段，宿主拼成镜像地址 `subsession:<captainId>/<runId>`
+    // ——分隔符不让页面递进来（pi-harness/src/subagent-mirror.ts 的地址解析纪律，
+    // 决策记录 Q46）。两段 id 非空且不含 ':' '/' 与空白，越界即拒并记日志；title
+    // 不做语义校验（它是模型写的任务文本），只按 kMaxSubagentTitleChars 封顶截断
+    // ——不是信任边界，但不能无界。页签的创建归 QML（ShellStore
+    // .openSubsessionSheet），桥只发信号，不碰画布与持久化
+    Q_INVOKABLE bool openSubagentSheet(const QString &captainId, const QString &runId,
+                                       const QString &title);
+
 signals:
     // 外壳侧监听（PiSessionSheet.qml）：新开浏览器 sheet。用信号而不是在
     // C++ 里反向取 QML 单例——桥不该知道画布
     void browserSheetRequested(const QString &url);
     // 关闭本桥所属的 sheet（/quit）：处理器闭包自己的 sheetId，见上
     void closeSheetRequested();
+    // 开（或聚焦）一个子代理只读页签：参数序与 ShellStore.openSubsessionSheet 一致
+    void subagentSheetRequested(const QString &captainId, const QString &runId,
+                                const QString &title);
     void cwdChanged();
 
 private:

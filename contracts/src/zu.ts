@@ -17,8 +17,8 @@
  * 经原生 `entry_appended` 推送、`get_entries` 快照恢复；用户改名复用 Pi
  * 原生 `set_session_name` 命令（harness 路由为 custom 来源）。
  *
- * 子代理名册：`_zu/subagents/list|transcript|dispatch|abort` 读写在飞的与
- * 已落盘的运行。名册刷新不造命令——派发/交付以 `zu.dispatch`/`zu.delivery`
+ * 子代理名册：`_zu/subagents/list|dispatch|abort` 读写在飞的与已落盘的运行。
+ * 名册刷新不造命令——派发/交付以 `zu.dispatch`/`zu.delivery`
  * 自定义条目经原生 `entry_appended` 到达页面；完成结果是进对话上下文的
  * `zu.subagent.completion` 自定义消息（转录里渲染，不经这里）。每次执行
  *（spawn 与 resume 各算一次）带一个 `execution` 世代身份（Q45）：中止与注入
@@ -220,13 +220,6 @@ export interface TodosWriteCommand {
 /** 一个运行的状态（SubagentStatus 原样镜像） */
 export type SubagentStatus = "queued" | "running" | "settled" | "failed" | "aborted" | "interrupted";
 
-/** 转录里的一条最小消息视图（页面只需角色、文本与时间） */
-export interface PlainMessage {
-  role: string;
-  text: string;
-  at?: number;
-}
-
 /**
  * 停止能力位：后端确认「这一代执行此刻可被单项停止」才带（照  的
  * stopControl 语义，Clean Room 自行实现）。
@@ -274,23 +267,17 @@ export interface SubagentRun {
   stopControl?: SubagentStopControl;
 }
 
-/** `_zu/subagents/transcript` 应答的 data（SubagentTranscriptData 原样镜像） */
-export interface SubagentTranscriptData {
-  run?: SubagentRun;
-  messages: PlainMessage[];
-}
-
-/** `_zu/subagents/list` 命令；`id` 由 RpcClient 补 */
+/**
+ * `_zu/subagents/list` 命令；`id` 由 RpcClient 补。
+ *
+ * 这里**没有** transcript 一条：压扁转录的通道已整条退役——名册行现在是直达入口，
+ * 转录走 `subsession:<captainId>/<runId>` 的只读镜像会话面（原样 Pi 条目与事件，
+ * docs/pi-harness-decisions.md Q46）。`PlainMessage` 随它一起消失：那层「角色 +
+ * 纯文本」的投影只能给出一块内嵌区域，而子代理转录值得一份完整的会话面。
+ */
 export interface SubagentsListCommand {
   type: "_zu/subagents/list";
   id?: string;
-}
-
-/** `_zu/subagents/transcript` 命令；`id` 由 RpcClient 补 */
-export interface SubagentsTranscriptCommand {
-  type: "_zu/subagents/transcript";
-  id?: string;
-  runId: string;
 }
 
 /**
@@ -355,7 +342,6 @@ export type ZuCommand =
   | TodosListCommand
   | TodosWriteCommand
   | SubagentsListCommand
-  | SubagentsTranscriptCommand
   | SubagentsDispatchCommand
   | SubagentsAbortCommand;
 

@@ -22,10 +22,8 @@ import {
   abortInFlight,
   abortSubagentRun,
   dispatchSubagentRun,
-  selectSubagentRun,
   subagentsFor,
   subagentAbortPending,
-  subagentTranscripts,
   pendingUi,
   queueMessage,
   removeEntry,
@@ -39,6 +37,7 @@ import {
   send,
   sendEntryNow,
   sessionModels,
+  sessionReadOnly,
   setThinkingLevel,
   stagingFor,
   steerMessage,
@@ -1188,6 +1187,54 @@ describe("主题", () => {
   });
 });
 
+describe("只读形态（桥的 readOnly 属性）", () => {
+  test("绑定取桥的 readOnly、unbind 与 resetStore 归位；假桥缺省 false", async () => {
+    const writable = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    // 缺省 false：不给旗标的桥就是可写页（与真桥同形）
+    expect(writable.readOnly).toBe(false);
+    bindBridge(writable);
+    expect(sessionReadOnly.value).toBe(false);
+
+    const mirror = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    mirror.readOnly = true;
+    bindBridge(mirror);
+    expect(sessionReadOnly.value).toBe(true);
+
+    // 换绑：bindBridge 先走 unbind，形态不留在上一座桥上
+    bindBridge(writable);
+    expect(sessionReadOnly.value).toBe(false);
+
+    unbind();
+    expect(sessionReadOnly.value).toBe(false);
+    mirror.readOnly = true;
+    bindBridge(mirror);
+    resetStore();
+    expect(sessionReadOnly.value).toBe(false);
+  });
+
+  test("只读不发自动请求、不写标题：预取与 renameSession 都短路，快照只走两条", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    bridge.readOnly = true;
+    bindBridge(bridge);
+    await loadSnapshot(bridge, [], null);
+    const types = bridge.sent.map((line) => JSON.parse(line).type as string);
+    expect(types.filter((type) => type === "get_state" || type === "get_entries")).toHaveLength(2);
+    for (const prefetch of [
+      "get_commands",
+      "get_available_models",
+      "get_available_thinking_levels",
+      "_zu/ask/pending",
+      "_zu/todos/list",
+      "_zu/subagents/list",
+    ])
+      expect(types).not.toContain(prefetch);
+    // 标题：快照的 sessionName 不写桥的 title（页签名归宿主的描述符）
+    expect(bridge.titles).toEqual([]);
+    // 改名路同样短路（只读页没有改名入口，但页面侧不能留一条能发出去的写命令）
+    expect(await renameSession(SESSION, "新名字")).toBe(false);
+  });
+});
+
 describe("title 上报的等值守卫", () => {
   test("同名不重报：流式期间 views 反复变化，reportTitle 只走一次 IPC", async () => {
     const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
@@ -1674,59 +1721,4 @@ describe("子代理名册（_zu/subagents/*）", () => {
     expect(subagentsFor(SESSION)!.runs).toHaveLength(2);
   });
 
-  test("selectSubagentRun：transcript 带 runId，应答的 run/messages 落投影（形状校验）", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
-    await bindWithRuns(bridge);
-    const sending = selectSubagentRun(SESSION, "run-2");
-    // 在途不重发
-    await selectSubagentRun(SESSION, "run-2");
-    const line = bridge.sent.findLast((candidate) => JSON.parse(candidate).type === "_zu/subagents/transcript");
-    if (!line) throw new Error("桥上没有发出过 _zu/subagents/transcript");
-    expect(JSON.parse(line)).toMatchObject({ type: "_zu/subagents/transcript", runId: "run-2" });
-    expect(bridge.sent.filter((candidate) => JSON.parse(candidate).type === "_zu/subagents/transcript")).toHaveLength(1);
-    respond(bridge, "_zu/subagents/transcript", {
-      run: RUNS[1],
-      messages: [
-        { role: "user", text: "改文件", at: 1 },
-        { role: "assistant", text: "改完了" },
-        { role: "bogus" }, // 缺 text：丢
-        "junk", // 非对象：丢
-      ],
-    });
-    await sending;
-    const transcript = subagentTranscripts.value["run-2"]!;
-    expect(transcript.status).toBe("ready");
-    expect(transcript.run).toEqual(RUNS[1]);
-    expect(transcript.messages).toEqual([
-      { role: "user", text: "改文件", at: 1 },
-      { role: "assistant", text: "改完了" },
-    ]);
-  });
-
-  test("selectSubagentRun 失败应答落 error 态", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
-    await bindWithRuns(bridge);
-    const sending = selectSubagentRun(SESSION, "run-2");
-    const line = bridge.sent.findLast((candidate) => JSON.parse(candidate).type === "_zu/subagents/transcript");
-    if (!line) throw new Error("桥上没有发出过 _zu/subagents/transcript");
-    bridge.pushLine(JSON.stringify({ id: JSON.parse(line).id, type: "response", command: "_zu/subagents/transcript", success: false, error: "run not found" }));
-    await sending;
-    expect(subagentTranscripts.value["run-2"]).toMatchObject({ status: "error", messages: [], error: "run not found" });
-  });
-
-  test("selectSubagentRun 再展开重读；应答形状不对落 error", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
-    await bindWithRuns(bridge);
-    const sending = selectSubagentRun(SESSION, "run-2");
-    respond(bridge, "_zu/subagents/transcript", { run: RUNS[1], messages: [] });
-    await sending;
-    expect(subagentTranscripts.value["run-2"]!.status).toBe("ready");
-    // 再展开：重读一次（落定后转录才有内容，旧快照不钉死）
-    const again = selectSubagentRun(SESSION, "run-2");
-    const line = bridge.sent.findLast((candidate) => JSON.parse(candidate).type === "_zu/subagents/transcript");
-    if (!line) throw new Error("桥上没有发出过 _zu/subagents/transcript");
-    bridge.pushLine(JSON.stringify({ id: JSON.parse(line).id, type: "response", command: "_zu/subagents/transcript", success: true, data: { messages: "nope" } }));
-    await again;
-    expect(subagentTranscripts.value["run-2"]).toMatchObject({ status: "error", messages: [] });
-  });
 });

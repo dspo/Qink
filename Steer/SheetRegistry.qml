@@ -35,6 +35,15 @@ QtObject {
             // 集成终端：qml 承载（TerminalSheet body），PTY 进程状态不可序列化
             // 故 restore never；持有在跑子进程故 graceful（docs/terminal-architecture.md §7）
             return { kind: kind, hosting: "qml", restore: "never", termination: "graceful", graceMs: 5000 }
+        case "subsession":
+            // 子代理只读页签：同 web-app 承载（PiSessionSheet body + 桥），地址是
+            // 只读镜像 `subsession:<captainId>/<runId>`（docs/pi-harness-decisions.md Q46）。
+            // restore never 是 User 拍板「参考 ：subagent tabs 只存 renderer 内存，
+            // 不跨刷新恢复」——镜像地址本身随时可以从名册重算，落盘没有意义。
+            // graceful 是因为镜像在后端占一条表项和一个事件订阅：不摘就挂到进程退出。
+            // 但**释放镜像表项绝不等于 drain captain**——close 只摘查看器自己的订阅，
+            // 主会话与那条 run 一概不动（Q46 的「不牵连」「不级联」）。
+            return { kind: kind, hosting: "web-app", restore: "never", termination: "graceful", graceMs: 2000 }
         default:
             return { kind: kind, hosting: "qml", restore: "manual", termination: "immediate", graceMs: 0 }
         }

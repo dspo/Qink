@@ -80,6 +80,14 @@ export const K = {
     failed: "app.subagents.failed",
     aborted: "app.subagents.aborted",
     interrupted: "app.subagents.interrupted",
+    /** 名册的两个分区标题（User 原话「正在运行的和已停止的」）：分区按执行阶段，
+     *  queued+running 进前者，四种终态进后者。中文的「运行中」与 status chip 的
+     * running 同词不同键（ chip 是「这一行现在什么态」，分区是「这些行归哪堆」），
+     * 所以分区标题的 testID 必定单独给（自检按 testID 断言，不按文案） */
+    groupRunning: "app.subagents.groupRunning",
+    groupFinished: "app.subagents.groupFinished",
+    /** 行钮的 aria-label：直达只读页签这个动作本身 */
+    openSession: "app.subagents.openSession",
   },
   plan: {
     add: "app.plan.add",

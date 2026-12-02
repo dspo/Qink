@@ -186,23 +186,50 @@ function replyById(emitted: string[], id: string): Record<string, unknown> {
   return replyOf(line);
 }
 
+/**
+ * 镜像面的消息文本（压扁的 `_zu/subagents/transcript` 已退役，转录的唯一来源是
+ * `SubagentManager.mirrorSource()` 给的原样会话面）。这里只取断言用得到的两件事：
+ * 角色与拼平的 text 块。
+ */
+async function mirrorMessages(
+  manager: SubagentManager,
+  captainId: string,
+  runId: string,
+): Promise<{ role: string; text: string }[]> {
+  const resolved = await manager.mirrorSource().resolve(captainId, runId);
+  if (!resolved.ok) throw new Error(resolved.error);
+  return (resolved.face.messages() as { role?: unknown; content?: unknown }[]).map((message) => ({
+    role: String(message.role ?? ""),
+    text:
+      typeof message.content === "string"
+        ? message.content
+        : Array.isArray(message.content)
+          ? message.content
+              .map((block) =>
+                block && typeof block === "object" && (block as { type?: unknown }).type === "text"
+                  ? String((block as { text?: unknown }).text ?? "")
+                  : "",
+              )
+              .join("")
+          : "",
+  }));
+}
+
 describe("_zu/subagents 命令", () => {
-  test("没有管理器时四条命令都回失败（fromSession 的普通形状）", async () => {
+  test("没有管理器时三条命令都回失败（fromSession 的普通形状）", async () => {
     const emitted: string[] = [];
     const runtime = makeRuntime(new FakeSession(), "subs-off", emitted);
     runtime.handleLetter('{"id":"1","type":"_zu/subagents/list"}');
-    runtime.handleLetter('{"id":"2","type":"_zu/subagents/transcript","runId":"run-x"}');
     runtime.handleLetter('{"id":"3","type":"_zu/subagents/dispatch","agent":"scout","task":"t"}');
     runtime.handleLetter('{"id":"4","type":"_zu/subagents/abort","runId":"run-x"}');
     await settle();
     expect(replyOf(emitted[0])).toMatchObject({ success: false, error: "subagents unavailable" });
     expect(replyOf(emitted[1])).toMatchObject({ success: false, error: "subagents unavailable" });
     expect(replyOf(emitted[2])).toMatchObject({ success: false, error: "subagents unavailable" });
-    expect(replyOf(emitted[3])).toMatchObject({ success: false, error: "subagents unavailable" });
     runtime.dispose();
   });
 
-  test("dispatch 起运行、list 报名册、transcript 对排队运行给空表", async () => {
+  test("dispatch 起运行、list 报名册；转录不在这里（已走镜像会话面）", async () => {
     const root = tempDir("zu-subs-wire-");
     const emitted: string[] = [];
     const { runner, releases } = holdRunner();
@@ -221,10 +248,11 @@ describe("_zu/subagents 命令", () => {
     const listed = (replyOf(emitted[1]).data as { runs: SubagentRun[] }).runs;
     expect(listed.map((entry) => entry.runId)).toEqual([run.runId]);
 
+    // 压扁的 `_zu/subagents/transcript` 已整条退役：runtime 不再认这条命令，
+    // 落到「未知命令」的失败应答（转录的唯一来源是 subsession 镜像面的 get_entries）
     runtime.handleLetter('{"id":"3","type":"_zu/subagents/transcript","runId":"no-such-run"}');
     await settle();
-    expect(replyOf(emitted[2])).toMatchObject({ success: false });
-    expect(String(replyOf(emitted[2]).error)).toContain("run not found");
+    expect(replyOf(emitted[2]).success).toBe(false);
 
     // 缺参数回失败，未知代理也回失败。
     runtime.handleLetter('{"id":"4","type":"_zu/subagents/dispatch","agent":"scout"}');
@@ -585,10 +613,10 @@ describe("真 SDK 子会话", () => {
       manager.flushCompletions({ triggerTurn: false });
       expect(sent).toHaveLength(1);
 
-      // 转录从落定会话读回。
-      const transcript = manager.transcript(run.runId);
-      expect(transcript.messages.some((message) => message.role === "user")).toBe(true);
-      expect(transcript.messages.some((message) => message.text.includes("child-ok"))).toBe(true);
+      // 转录从落定会话读回（压扁的 transcript 命令已退役：走镜像面的原样消息）。
+      const messages = await mirrorMessages(manager, "cap-real", run.runId);
+      expect(messages.some((message) => message.role === "user")).toBe(true);
+      expect(messages.some((message) => message.text.includes("child-ok"))).toBe(true);
     } finally {
       provider.close();
     }
@@ -608,10 +636,8 @@ describe("真 SDK 子会话", () => {
       const settled = await manager.wait(run.runId);
       expect(settled?.status).toBe("aborted");
       // 转录里能看到那一条 steer：收尾指令确实进了子会话。
-      const transcript = manager.transcript(run.runId);
-      expect(
-        transcript.messages.some((message) => message.text.includes("Stop calling tools now")),
-      ).toBe(true);
+      const messages = await mirrorMessages(manager, "cap-real", run.runId);
+      expect(messages.some((message) => message.text.includes("Stop calling tools now"))).toBe(true);
     } finally {
       provider.close();
     }

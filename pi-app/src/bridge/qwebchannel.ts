@@ -48,6 +48,7 @@ interface QtBridgeObject {
   sessionId?: unknown;
   cwd?: unknown;
   dark?: unknown;
+  readOnly?: unknown;
   title?: unknown;
   bootState?: unknown;
   send(jsonLine: string): void;
@@ -82,6 +83,11 @@ function adaptQtBridge(raw: QtBridgeObject): SessionBridge {
     },
     get dark() {
       return raw.dark === true;
+    },
+    // 只读形态：宿主按页签 kind 写死（subsession 才是 true），一座桥一个结论，
+    // 不需要订阅 NOTIFY；旧宿主没有这个属性时按非只读（false）处理
+    get readOnly() {
+      return raw.readOnly === true;
     },
     get bootState() {
       return readBootState(raw.bootState);

@@ -23,6 +23,11 @@ export class FakeSessionBridge implements SessionBridge {
   readonly titles: string[] = [];
   /** 外壳主题（测试里直接改再 emitDarkChanged） */
   dark = false;
+  /**
+   * 只读形态（缺省 false = 可写）：与真桥同形的一个旗标，测试里直接置位再 bindBridge
+   * 即可拿到只读页。只读性由宿主在附着时定死，不会中途翻转，故没有 emitReadOnlyChanged
+   */
+  readOnly = false;
   /** 附着进度现值（测试里经 emitBootProgress 推） */
   bootState: BootState | null = null;
 

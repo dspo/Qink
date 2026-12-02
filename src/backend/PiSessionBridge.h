@@ -26,6 +26,11 @@ class PiSessionBridge : public QObject {
     // 同步给页面，页面据此切换浅色与深色。不走 WebEngine 的 colorScheme 设置——
     // 本机 Qt WebEngine 6.140 的 QML WebEngineSettings 里没有这个属性
     Q_PROPERTY(bool dark READ dark WRITE setDark NOTIFY darkChanged)
+    // 本桥的会话面是否只读（sheet 按地址派生：subsession kind 的桥为 true）：
+    // 页面据此走只读形态，**不许自己解析地址**——「桥才是地址」（
+    // docs/pi-harness-transport.md §3）的连带面。QWebChannel 同步给页面，
+    // 与 dark 同款同步模式（带 NOTIFY 的属性，页面晚连上通道也读到现值）
+    Q_PROPERTY(bool readOnly READ readOnly WRITE setReadOnly NOTIFY readOnlyChanged)
     // 会话标题（页面 → 宿主）：页面把会话名经 QWebChannel 写进来，sheet 上报给
     // 自己的 SheetHandle（docs/sheet-handle-protocol.md）。宿主不解析信纸——
     // 标题是页面主动报的元数据，盲透传纪律不破
@@ -53,6 +58,8 @@ public:
     void setCwd(const QString &cwd);
     bool dark() const { return m_dark; }
     void setDark(bool dark);
+    bool readOnly() const { return m_readOnly; }
+    void setReadOnly(bool readOnly);
     QString title() const { return m_title; }
     void setTitle(const QString &title);
     QVariantMap bootState() const { return m_bootState; }
@@ -96,6 +103,7 @@ signals:
     void sessionIdChanged();
     void cwdChanged();
     void darkChanged();
+    void readOnlyChanged();
     void titleChanged();
 
 private:
@@ -108,6 +116,7 @@ private:
     QString m_sessionId;
     QString m_cwd;
     bool m_dark = false;
+    bool m_readOnly = false;
     QString m_title;
     QVariantMap m_bootState; // 附着进度现值（notifyBootProgress 写入，open ok/失败清空）
     QVariantMap m_activity;  // 会话活态现值（notifyActivity 写入；后端退出不清，等下一次覆盖）

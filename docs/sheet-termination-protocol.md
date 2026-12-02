@@ -77,6 +77,7 @@ flowchart LR
 | kind | termination | graceMs | 裁决与后事 |
 |---|---|---|---|
 | session | `graceful` | 10000 | status 查询裁决（§5.1） |
+| subsession | `graceful` | 2000 | 轻量释放（§5.2）：不查 status、不问用户，needsTime → `close(镜像地址)` |
 | terminal | `graceful` | 5000 | 不查前台作业不问用户：needsTime → `Pty.terminate(graceMs)`，exited 即 done（terminal-architecture.md §7.3） |
 | web / wasm | `immediate` | 0 | 无运行时资源，页签摘除即终点（渲染进程随 body 销毁） |
 | 未登记 kind（qml 承载） | `immediate` | 0 | 兜底 immediate：不认识的内容物不做 graceful 决定 |
@@ -87,6 +88,15 @@ flowchart LR
 - requested → 查 `PiSessionLink.status(id)`；应答 running → `askUser(summary)`（summary 是后端拼的人话，「正在运行 turn · 子代理运行中」这类），空闲 → `needsTime()`。
 - proceed → `close(id, graceMs)`：后端 abort 在途 turn、级联打断子代理、宽限内等落定再释放；close 控制应答到达即 `done()`。
 - forceHook = `close(id, 0)`：立即释放（mux 直接 dispose，级联清子代理）。
+
+### 5.2 subsession 的裁决（同一 body 的只读页签）
+
+子代理只读页签（kind `subsession`，地址 `subsession:<captainId>/<runId>`，决策记录 Q46）持有的是后端一条镜像表项 + 一个事件订阅，**不是**一个在跑的 turn：
+
+- requested → **不查 status 也不问用户**，直接 `needsTime()`。释放一个查看器没有可打断的工作；status 问的是会话的在途活动，拿它裁决会把「关一个查看器」拖成「去问主会话忙不忙」（还白等一次 1.5s 超时）。
+- proceed → `close(镜像地址, graceMs)` → 应答即 `done()`；forceHook = `close(镜像地址, 0)`。
+- **释放绝不等于 drain captain**：后端对镜像的 close 只摸镜像自己的订阅，不碰主会话、不动那条 run（Q46「不级联」「不牵连」）。自检 SUBSESSION 组钉的就是「假后端只收到 `close subsession:…`、从未收到 captain 的 close」。
+- 该 kind 的状态通道里 `unread` 不适用（PiSessionSheet 的 `reportUnread()` 对只读页短路），见 sheet-handle-protocol.md §9。
 
 ## 6. 消费方与 reason 矩阵
 
@@ -126,6 +136,8 @@ flowchart LR
 T 组（`STEER_SELFTEST_TERMINATE=1`，`make selftest-all` 的组合 5）：脚本化桩后端按 sheet id 前缀注入行为（`busy-` 在跑、`nostatus-` status 不应答、`neverclose-` close 不应答），覆盖六个用例——空闲会话归档（无询问、registry 置位、桥注销）、在跑会话归档进询问相、继续后优雅关闭并归档、取消后容器原样、unarchive 原布局回来、status 超时按 busy 询问（failure-safe）、close 无应答宽限到点强释后仍归档。
 
 终端的同类覆盖在 TERMINAL_SHEET 组（`STEER_SELFTEST_TERMINAL_SHEET=1`，offscreen，组合 7/8）：入口探针、注册语义、graceful close 闭环、forceHook 兜底（trap 脚本吞 SIGHUP/TERM）、不驱逐（切换容器终端进程存活）、restore never 滤除——见 terminal-architecture.md §12。
+
+子代理只读页签在 SUBSESSION 组（`STEER_SELFTEST_SUBSESSION=1`，offscreen，组合 9）：kind 注册逐字段与 forceHook 义务、镜像地址开页签与 focus-or-create 幂等、非法入参零登记、只读桥面（`readOnly` / WebChannel / 路由形状 / 写命令拒的文案）、终止走 needsTime→close 应答→done 且**不查 status、不问用户、后端从未收到 captain 的 close**、restore never 落盘滤除。
 
 ## 10. 定案记录
 

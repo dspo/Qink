@@ -166,15 +166,26 @@ describe("SubagentBanner", () => {
 });
 
 describe("SubagentRoster", () => {
-  async function mountOpen(runs: SubagentRun[] = RUNS): Promise<FakeSessionBridge> {
+  /** 挂面板并递一个开页签记录器：外壳通道不靠 mock 全局现场（bun 同进程并行跑
+   *  测试文件、共享全局 window），走组件的 openSheet 注入口 */
+  async function mountOpen(
+    runs: SubagentRun[] = RUNS,
+  ): Promise<{ bridge: FakeSessionBridge; opened: string[][] }> {
+    const opened: string[][] = [];
     const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
     await bind(bridge, runs);
-    render(<SubagentRoster sessionId={SESSION} />);
+    render(
+      <SubagentRoster
+        sessionId={SESSION}
+        openSheet={(captainId, runId, title) => opened.push([captainId, runId, title])}
+      />,
+    );
     act(() => {
       openSubagentPanel(SESSION);
     });
-    return bridge;
+    return { bridge, opened };
   }
+
 
   test("六态 status chip：文字与 aria-label 就位（不只靠颜色）", async () => {
     await mountOpen();
@@ -195,7 +206,7 @@ describe("SubagentRoster", () => {
   });
 
   test("Stop 只跟能力位走：running 无能力位不画钮；点击带 execution 上桥，在途不重发，权威重拉后收回", async () => {
-    const bridge = await mountOpen([...RUNS, RUN_ORPHAN, RUN_CROSS]);
+    const { bridge } = await mountOpen([...RUNS, RUN_ORPHAN, RUN_CROSS]);
     expect(node("subagent-abort-run-q")).not.toBeNull();
     expect(node("subagent-abort-run-r")).not.toBeNull();
     expect(node("subagent-abort-run-s")).toBeNull();
@@ -242,7 +253,7 @@ describe("SubagentRoster", () => {
   });
 
   test("世代不匹配被拒：原因落安静行，不乐观改状态，在途门随结论放开", async () => {
-    const bridge = await mountOpen();
+    const { bridge } = await mountOpen();
     act(() => fireEvent.click(node("subagent-abort-run-r")!));
     const line = bridge.sent.findLast((candidate) => JSON.parse(candidate).type === "_zu/subagents/abort");
     if (!line) throw new Error("桥上没有发出过 _zu/subagents/abort");
@@ -268,56 +279,78 @@ describe("SubagentRoster", () => {
     expect(bridge.sent.filter((candidate) => JSON.parse(candidate).type === "_zu/subagents/abort")).toHaveLength(before + 1);
   });
 
-  test("点行头展开只读转录：发 transcript 命令，应答按 role 渲染", async () => {
-    const bridge = await mountOpen();
+
+  test("行头直达只读页签：递 captainId/runId/任务文本，不在面板里展开转录", async () => {
+    const { bridge, opened } = await mountOpen();
     act(() => fireEvent.click(node("subagent-head-run-r")!));
-    const line = bridge.sent.findLast((candidate) => JSON.parse(candidate).type === "_zu/subagents/transcript");
-    if (!line) throw new Error("桥上没有发出过 _zu/subagents/transcript");
-    expect(JSON.parse(line)).toMatchObject({ type: "_zu/subagents/transcript", runId: "run-r" });
-    // loading 占位
-    expect(node("subagent-transcript-loading")).not.toBeNull();
-    await act(async () => {
-      respond(bridge, "_zu/subagents/transcript", {
-        run: RUNS[1],
-        messages: [
-          { role: "user", text: "查一下入口", at: 1 },
-          { role: "assistant", text: "入口在 **src/app.ts**。" },
-          { role: "toolResult", text: "grep: 3 处命中", at: 2 },
-        ],
-      });
-      await tick();
-    });
-    expect(node("subagent-transcript-loading")).toBeNull();
-    // user 是引用块；assistant 走 Markdown；toolResult 是紧凑行
-    expect(node("subagent-transcript-user")!.textContent).toContain("查一下入口");
-    expect(node("subagent-transcript-assistant")!.textContent).toContain("src/app.ts");
-    expect(node("subagent-transcript-other")!.textContent).toContain("toolResult: grep: 3 处命中");
-    // 再点同一行头：收起
-    act(() => fireEvent.click(node("subagent-head-run-r")!));
+    // 三段参数：captainId 取行上的事实，runId 是地址的另一段，title 是任务文本（宿主据此写页签名）
+    expect(opened).toEqual([[SESSION, "run-r", "查一下入口"]]);
+    // 压扁的转录通道零消费者：行头不再发 _zu/subagents/transcript，也没有展开区
+    expect(bridge.sent.some((line) => JSON.parse(line).type === "_zu/subagents/transcript")).toBe(false);
     expect(node("subagent-transcript-run-r")).toBeNull();
+    // 再点同一行：直达是幂等的（幂等由宿主 focus-or-create 保证），页面只重复递同一请求
+    act(() => fireEvent.click(node("subagent-head-run-r")!));
+    expect(opened).toHaveLength(2);
+    // 行仍是 role=button 且 aria-label 带了「打开子代理会话」这层动作语义
+    const head = node("subagent-head-run-r")!;
+    expect(head.getAttribute("role")).toBe("button");
+    expect(head.getAttribute("aria-label")).toContain("打开子代理会话");
+    expect(head.getAttribute("aria-label")).toContain("run-r");
   });
 
-  test("转录失败的 error 安静一行；settled 行展开给 output 的 Markdown 与 verdict", async () => {
-    const bridge = await mountOpen();
-    // 失败的运行没有转录文件：error 原话安静展示
-    act(() => fireEvent.click(node("subagent-head-run-a")!));
-    await act(async () => {
-      const line = bridge.sent.findLast((candidate) => JSON.parse(candidate).type === "_zu/subagents/transcript");
-      if (!line) throw new Error("桥上没有发出过 _zu/subagents/transcript");
-      bridge.pushLine(JSON.stringify({ id: JSON.parse(line).id, type: "response", command: "_zu/subagents/transcript", success: false, error: "its transcript is not recoverable" }));
-      await tick();
-    });
-    expect(node("subagent-transcript-error")!.textContent).toContain("not recoverable");
-    // settled 的行展开：output/verdict 的 Markdown（名单里的运行对象就有，不等转录应答）
-    act(() => fireEvent.click(node("subagent-head-run-s")!));
-    expect(node("subagent-output-run-s")).not.toBeNull();
-    expect(node("subagent-output-run-s")!.textContent).toContain("docs/plan.md");
-    // verdict 就在行头的状态旁
+  test("行头键盘可达：role=button 的 Enter/Space 机制同样开页签（nsh 的统一做法）", async () => {
+    const { opened } = await mountOpen();
+    const head = node("subagent-head-run-s")!;
+    expect(head.getAttribute("tabindex")).toBe("0");
+    act(() => fireEvent.keyDown(head, { key: "Enter" }));
+    act(() => fireEvent.keyDown(head, { key: " " }));
+    expect(opened).toEqual([
+      [SESSION, "run-s", "查一下入口"],
+      [SESSION, "run-s", "查一下入口"],
+    ]);
+  });
+
+  test("名册分组：运行中在前、startedAt 升序；已结束在后、最新在前；两区标题各就位", async () => {
+    await mountOpen();
+    expect(node("subagent-group-running")!.textContent).toContain("运行中");
+    expect(node("subagent-group-finished")!.textContent).toContain("已结束");
+    // DOM 行序：queued/running 按 startedAt 升序（这里同为 100，按派发序稳定），
+    // 四种终态按 settledAt 倒序
+    const order = Array.from(document.body.querySelectorAll("[data-testid^=subagent-run-]")).map(
+      (el) => el.getAttribute("data-testid")!.replace("subagent-run-", ""),
+    );
+    expect(order).toEqual(["run-q", "run-r", "run-i", "run-a", "run-f", "run-s"]);
+    // 分区标题在行之前
+    const running = node("subagent-group-running")!;
+    const finished = node("subagent-group-finished")!;
+    const firstRow = node("subagent-run-run-q")!;
+    expect(running.compareDocumentPosition(firstRow) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(finished.compareDocumentPosition(node("subagent-run-run-i")!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  test("空分区连标题不画：全在飞时没有「已结束」，全落定时没有「运行中」", async () => {
+    const activeOnly = RUNS.filter((run) => run.status === "queued" || run.status === "running");
+    await mountOpen(activeOnly);
+    expect(node("subagent-group-running")).not.toBeNull();
+    expect(node("subagent-group-finished")).toBeNull();
+    cleanup();
+    await mountOpen(RUNS.filter((run) => run.status !== "queued" && run.status !== "running"));
+    expect(node("subagent-group-running")).toBeNull();
+    expect(node("subagent-group-finished")).not.toBeNull();
+  });
+
+  test("settled 行的 verdict 仍在行头的 status 行内（不新增摘要行）", async () => {
+    await mountOpen();
     expect(node("subagent-run-run-s")!.textContent).toContain("pass");
+    // 任务文本仍在第二行
+    expect(node("subagent-head-run-s")!.textContent).toContain("查一下入口");
+    // 行里没有展开区、也没有 output 的内嵌 Markdown
+    expect(node("subagent-output-run-s")).toBeNull();
+    expect(node("subagent-transcript-run-s")).toBeNull();
   });
 
   test("手动派发：agent/task 原样上桥（trim），成功清空任务草稿；空白不发", async () => {
-    const bridge = await mountOpen();
+    const { bridge } = await mountOpen();
     act(() => fireEvent.change(node("subagent-dispatch-agent")!, { target: { value: "  worker  " } }));
     act(() => fireEvent.change(node("subagent-dispatch-task")!, { target: { value: "  修一下门禁  " } }));
     act(() => fireEvent.click(node("subagent-dispatch-send")!));
