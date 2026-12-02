@@ -1,0 +1,199 @@
+/**
+ * git 纯函数单测：徽标映射、目录聚合、变更分组、分支/相对日期展示、
+ * unified diff 解析（行号推进、meta/hunk/note 分流）。不碰 React / 桥。
+ */
+import { describe, expect, test } from "bun:test";
+import type { GitFile } from "./bridge/types";
+import {
+  branchLabel,
+  dirtyDirs,
+  groupChanges,
+  isWithinRoot,
+  parseUnifiedDiff,
+  relativeDate,
+  shortHash,
+  statusByPath,
+} from "./git";
+
+function file(path: string, status: GitFile["status"], staged = false): GitFile {
+  return { path, status, index: staged ? "M" : " ", worktree: "M", staged };
+}
+
+describe("statusByPath", () => {
+  test("绝对路径 → 状态查表", () => {
+    const map = statusByPath([file("/repo/a.ts", "modified"), file("/repo/b.ts", "untracked")]);
+    expect(map.get("/repo/a.ts")).toBe("modified");
+    expect(map.get("/repo/b.ts")).toBe("untracked");
+    expect(map.get("/repo/c.ts")).toBeUndefined();
+  });
+
+  test("空列表 → 空表（非仓库不显示徽标）", () => {
+    expect(statusByPath([]).size).toBe(0);
+  });
+});
+
+describe("dirtyDirs", () => {
+  test("含改动文件的全部祖先目录（到 / 为止）", () => {
+    const dirs = dirtyDirs([file("/repo/src/deep/a.ts", "modified"), file("/repo/b.ts", "untracked")]);
+    expect(dirs.has("/repo/src/deep")).toBe(true);
+    expect(dirs.has("/repo/src")).toBe(true);
+    expect(dirs.has("/repo")).toBe(true);
+    expect(dirs.has("/")).toBe(true);
+    expect(dirs.has("/repo/other")).toBe(false);
+  });
+
+  test("空列表 → 空集", () => {
+    expect(dirtyDirs([]).size).toBe(0);
+  });
+});
+
+describe("groupChanges", () => {
+  const files = [
+    file("/repo/z.ts", "modified"),
+    file("/repo/a.ts", "modified"),
+    file("/repo/new.ts", "untracked"),
+    file("/repo/conflict.ts", "conflicted", true),
+    file("/repo/staged.ts", "added", true),
+    file("/repo/gone.ts", "deleted"),
+  ];
+
+  test("按状态分组：冲突最前、未跟踪垫底，组内按路径排序", () => {
+    const groups = groupChanges(files, false);
+    expect(groups.map((group) => group.status)).toEqual(["conflicted", "deleted", "modified", "added", "untracked"]);
+    expect(groups[2]!.files.map((one) => one.path)).toEqual(["/repo/a.ts", "/repo/z.ts"]);
+  });
+
+  test("stagedOnly 只留已暂存（untracked 永不入选）", () => {
+    const groups = groupChanges(files, true);
+    expect(groups.map((group) => group.status)).toEqual(["conflicted", "added"]);
+    expect(groups.flatMap((group) => group.files).map((one) => one.path)).toEqual([
+      "/repo/conflict.ts",
+      "/repo/staged.ts",
+    ]);
+  });
+
+  test("空列表 → 空分组", () => {
+    expect(groupChanges([], false)).toEqual([]);
+  });
+});
+
+describe("分支与提交展示", () => {
+  test("branchLabel：detached（空串）显示 (detached)", () => {
+    expect(branchLabel("main")).toBe("main");
+    expect(branchLabel("feat/x")).toBe("feat/x");
+    expect(branchLabel("")).toBe("(detached)");
+  });
+
+  test("shortHash 取前 7 位", () => {
+    expect(shortHash("0123456789abcdef")).toBe("0123456");
+  });
+
+  test("relativeDate：分钟/小时/天/月/年与未来时间", () => {
+    const now = Date.parse("2026-01-15T12:00:00Z");
+    expect(relativeDate("2026-01-15T11:59:30Z", now)).toBe("刚刚");
+    expect(relativeDate("2026-01-15T11:30:00Z", now)).toBe("30 分钟前");
+    expect(relativeDate("2026-01-15T09:00:00Z", now)).toBe("3 小时前");
+    expect(relativeDate("2026-01-13T12:00:00Z", now)).toBe("2 天前");
+    expect(relativeDate("2025-12-01T12:00:00Z", now)).toBe("1 个月前");
+    expect(relativeDate("2025-01-10T12:00:00Z", now)).toBe("1 年前");
+    expect(relativeDate("2026-01-15T13:00:00Z", now)).toBe("刚刚");
+  });
+
+  test("relativeDate：非法日期退回原文前 10 位", () => {
+    expect(relativeDate("not-a-date", 0)).toBe("not-a-date");
+    expect(relativeDate("")).toBe("");
+  });
+});
+
+describe("parseUnifiedDiff", () => {
+  const DIFF = [
+    "diff --git a/a.ts b/a.ts",
+    "index 1111111..2222222 100644",
+    "--- a/a.ts",
+    "+++ b/a.ts",
+    "@@ -2,4 +2,5 @@ export function f() {",
+    "   const a = 1;",
+    "-  const b = 2;",
+    "+  const b = 3;",
+    "+  const c = 4;",
+    "   return a + b;",
+    "@@ -10,2 +11,1 @@",
+    "-old",
+    "\\ No newline at end of file",
+    "+new",
+  ].join("\n");
+
+  test("空 diff → 空行集", () => {
+    expect(parseUnifiedDiff("")).toEqual([]);
+  });
+
+  test("hunk 外的头行归 meta", () => {
+    const lines = parseUnifiedDiff(DIFF);
+    expect(lines.slice(0, 4).map((line) => line.kind)).toEqual(["meta", "meta", "meta", "meta"]);
+    expect(lines[0]!.text).toBe("diff --git a/a.ts b/a.ts");
+  });
+
+  test("hunk 头解析起始行号，行号按 context 双推 / add 推新 / del 推旧", () => {
+    const lines = parseUnifiedDiff(DIFF);
+    expect(lines[4]).toEqual({ kind: "hunk", text: "@@ -2,4 +2,5 @@ export function f() {", oldLine: null, newLine: null });
+    expect(lines[5]).toEqual({ kind: "context", text: "  const a = 1;", oldLine: 2, newLine: 2 });
+    expect(lines[6]).toEqual({ kind: "del", text: "  const b = 2;", oldLine: 3, newLine: null });
+    expect(lines[7]).toEqual({ kind: "add", text: "  const b = 3;", oldLine: null, newLine: 3 });
+    expect(lines[8]).toEqual({ kind: "add", text: "  const c = 4;", oldLine: null, newLine: 4 });
+    expect(lines[9]).toEqual({ kind: "context", text: "  return a + b;", oldLine: 4, newLine: 5 });
+  });
+
+  test("第二个 hunk 重置行号；\\ 注释归 note 不推行号", () => {
+    const lines = parseUnifiedDiff(DIFF);
+    expect(lines[10]!.kind).toBe("hunk");
+    expect(lines[11]).toEqual({ kind: "del", text: "old", oldLine: 10, newLine: null });
+    expect(lines[12]).toEqual({ kind: "note", text: "\\ No newline at end of file", oldLine: null, newLine: null });
+    expect(lines[13]).toEqual({ kind: "add", text: "new", oldLine: null, newLine: 11 });
+  });
+
+  test("hunk 内以 -/+ 开头的内容行不误判为 meta（--- / +++ 只在 hunk 外是 meta）", () => {
+    const diff = ["@@ -1,1 +1,1 @@", "--- something", "+++ other"].join("\n");
+    const lines = parseUnifiedDiff(diff);
+    expect(lines[1]).toEqual({ kind: "del", text: "-- something", oldLine: 1, newLine: null });
+    expect(lines[2]).toEqual({ kind: "add", text: "++ other", oldLine: null, newLine: 1 });
+  });
+
+  test("无 count 的 hunk 头（-1 +1）与新增文件（-0,0）", () => {
+    const lines = parseUnifiedDiff(["@@ -1 +1 @@", "-a", "+b"].join("\n"));
+    expect(lines[1]!.oldLine).toBe(1);
+    expect(lines[2]!.newLine).toBe(1);
+    const added = parseUnifiedDiff(["@@ -0,0 +1,2 @@", "+first", "+second"].join("\n"));
+    expect(added[1]!.newLine).toBe(1);
+    expect(added[2]!.newLine).toBe(2);
+  });
+
+  test("末尾换行不产生多余空行；防御性接受剥了前导空格的空 context 行", () => {
+    const lines = parseUnifiedDiff("@@ -1,1 +1,1 @@\n \n");
+    expect(lines.length).toBe(2);
+    expect(lines[1]).toEqual({ kind: "context", text: "", oldLine: 1, newLine: 1 });
+    const bare = parseUnifiedDiff("@@ -1,1 +1,1 @@\n\n");
+    expect(bare[1]!.kind).toBe("context");
+  });
+
+  test("diff --git 开新文件段：回到 meta 态", () => {
+    const diff = ["diff --git a/x b/x", "@@ -1 +1 @@", "-a", "+b", "diff --git a/y b/y", "--- a/y", "+++ b/y"].join("\n");
+    const lines = parseUnifiedDiff(diff);
+    expect(lines[4]!.kind).toBe("meta");
+    expect(lines[5]!.kind).toBe("meta");
+    expect(lines[6]!.kind).toBe("meta");
+  });
+});
+
+describe("isWithinRoot（D-2 沙箱过滤）", () => {
+  test("root 本身与子树内为真；外部/前缀相似路径为假", () => {
+    expect(isWithinRoot("/repo", "/repo")).toBe(true);
+    expect(isWithinRoot("/repo/a.ts", "/repo")).toBe(true);
+    expect(isWithinRoot("/repo/sub/b.ts", "/repo")).toBe(true);
+    expect(isWithinRoot("/elsewhere/c.ts", "/repo")).toBe(false);
+    expect(isWithinRoot("/repo-extra/x.ts", "/repo")).toBe(false);
+  });
+  test("root 带尾斜杠与空 root 宽容", () => {
+    expect(isWithinRoot("/repo/a.ts", "/repo/")).toBe(true);
+    expect(isWithinRoot("/any/x.ts", "")).toBe(true);
+  });
+});

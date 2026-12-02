@@ -15,6 +15,7 @@
 #include <QCoreApplication>
 #include <QDir>
 #include <QTemporaryDir>
+#include <QProcess>
 #include <QImage>
 #include <QFile>
 #include <QFileInfo>
@@ -921,6 +922,44 @@ int run(QQmlApplicationEngine *engine)
             const QByteArray bomDisk = brf.open(QIODevice::ReadOnly) ? brf.readAll() : QByteArray();
             check(bomWr["ok"].toBool() && bomDisk == QByteArray("\xEF\xBB\xBF" "changed\n"),
                   "writeText BOM：保存保留 BOM 不丢");
+
+            // Git 视图：真临时仓库（init/commit/改/未跟踪），status/diff/log 真跑 git
+            auto git = [&](const QStringList &args) {
+                QProcess p;
+                p.setWorkingDirectory(csRoot);
+                p.start(QStringLiteral("git"), args);
+                p.waitForFinished(8000);
+                return p.exitCode();
+            };
+            git({"init", "-q"});
+            git({"config", "user.email", "t@t"});
+            git({"config", "user.name", "t"});
+            git({"add", "hello.txt"});
+            git({"commit", "-q", "-m", "init"});
+            QFile mf(csRoot + "/hello.txt");
+            if (mf.open(QIODevice::WriteOnly)) { mf.write("modified\n"); mf.close(); }
+            QFile uf(csRoot + "/untracked.txt");
+            if (uf.open(QIODevice::WriteOnly)) { uf.write("new\n"); uf.close(); }
+
+            const QVariantMap st = csRpc(10, "gitStatus", "{}");
+            check(st["ok"].toBool() && st["isRepo"].toBool() && !st["branch"].toString().isEmpty(),
+                  "gitStatus：仓库识别 + 分支名");
+            bool hasModified = false, hasUntracked = false;
+            for (const QVariant &e : st["files"].toList()) {
+                const QVariantMap m = e.toMap();
+                const QString p = m["path"].toString();
+                if (p.endsWith("/hello.txt") && m["status"].toString() == "modified") hasModified = true;
+                if (p.endsWith("/untracked.txt") && m["status"].toString() == "untracked") hasUntracked = true;
+            }
+            check(hasModified && hasUntracked, "gitStatus：修改 + 未跟踪徽标");
+
+            const QVariantMap df = csRpc(11, "gitDiff", QString("{\"path\":\"%1/hello.txt\"}").arg(csRoot));
+            check(df["ok"].toBool() && df["diff"].toString().contains("modified"),
+                  "gitDiff：工作树 diff 真跑");
+
+            const QVariantMap lg = csRpc(12, "gitLog", QString("{\"path\":\"%1/hello.txt\"}").arg(csRoot));
+            check(lg["ok"].toBool() && lg["commits"].toList().size() >= 1,
+                  "gitLog：文件历史真跑");
         }
 
         QDir(qEnvironmentVariable("STEER_STATE_ROOT")).removeRecursively();

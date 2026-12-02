@@ -1,4 +1,5 @@
 #include "CodespaceBridge.h"
+#include "GitService.h"
 
 #include <QDir>
 #include <QFile>
@@ -137,12 +138,28 @@ void CodespaceBridge::request(int id, const QString &method, const QString &para
     const auto doc = QJsonDocument::fromJson(paramsJson.toUtf8());
     const QJsonObject params = doc.isObject() ? doc.object() : QJsonObject{};
     const QString path = params.value(QLatin1String("path")).toString();
+    // git 方法：status 不需 path；log 的 path 可选（空=仓库 log）；diff 需 path
+    if (method == QLatin1String("gitStatus")) {
+        doGitStatus(id, m_root);
+        return;
+    }
+    if (method == QLatin1String("gitLog")) {
+        const QString logPath = path.isEmpty() ? QString() : resolveInside(path);
+        if (!path.isEmpty() && logPath.isEmpty()) {
+            emitResponse(id, {{"ok", false}, {"error", "path outside root or invalid"}});
+            return;
+        }
+        doGitLog(id, m_root, logPath, params.value(QLatin1String("limit")).toInt(50));
+        return;
+    }
     const QString abs = resolveInside(path);
     if (abs.isEmpty()) {
         emitResponse(id, {{"ok", false}, {"error", "path outside root or invalid"}});
         return;
     }
-    if (method == QLatin1String("readDir"))
+    if (method == QLatin1String("gitDiff"))
+        doGitDiff(id, m_root, abs, params.value(QLatin1String("staged")).toBool());
+    else if (method == QLatin1String("readDir"))
         doReadDir(id, abs);
     else if (method == QLatin1String("readText"))
         doReadText(id, abs);
@@ -355,6 +372,21 @@ void CodespaceBridge::doWriteText(int id, const QString &abs, const QString &tex
                   {"size", after.size()}};
         return result;
     });
+}
+
+void CodespaceBridge::doGitStatus(int id, const QString &root)
+{
+    runFs(id, [root] { return GitService::status(root); });
+}
+
+void CodespaceBridge::doGitDiff(int id, const QString &root, const QString &path, bool staged)
+{
+    runFs(id, [root, path, staged] { return GitService::diff(root, path, staged); });
+}
+
+void CodespaceBridge::doGitLog(int id, const QString &root, const QString &path, int limit)
+{
+    runFs(id, [root, path, limit] { return GitService::log(root, path, limit); });
 }
 
 void CodespaceBridge::watch(const QString &pathsJson)

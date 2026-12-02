@@ -1,0 +1,249 @@
+/**
+ * Git 会话控制器单测：状态刷新（防抖合并、token 竞态裁决、stop 作废）、
+ * diff 加载（fsChanged 命中才重载）、历史加载。全部经假桥，不经过 Qt。
+ */
+import { describe, expect, test } from "bun:test";
+import { FakeCodespaceBridge } from "./bridge/fake";
+import { createRpc } from "./bridge/rpc";
+import { createGitApi } from "./git";
+import { DiffSession, GitStatusSession, HistorySession } from "./git-session";
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function setup() {
+  const bridge = new FakeCodespaceBridge("/repo");
+  const rpc = createRpc(bridge, { timeoutMs: 500 });
+  const api = createGitApi(rpc);
+  return { bridge, rpc, api };
+}
+
+const STATUS_OK = {
+  ok: true,
+  isRepo: true,
+  branch: "main",
+  repoTop: "/repo",
+  files: [{ path: "/repo/a.ts", status: "modified", index: " ", worktree: "M", staged: false }],
+};
+
+/** 取第 index 次（0 起）request 的 id 并推应答 */
+function respond(bridge: FakeCodespaceBridge, index: number, result: unknown): void {
+  bridge.emitResponse(bridge.requests[index]!.id, result);
+}
+
+describe("GitStatusSession", () => {
+  test("start 发 gitStatus，应答落账（分支/文件/token）", async () => {
+    const { bridge, rpc, api } = setup();
+    const session = new GitStatusSession(api, bridge, 5);
+    session.start();
+    expect(bridge.requests[0]).toMatchObject({ method: "gitStatus", params: {} });
+    respond(bridge, 0, STATUS_OK);
+    await sleep(0);
+    const snapshot = session.getSnapshot();
+    expect(snapshot.phase).toBe("ready");
+    expect(snapshot.isRepo).toBe(true);
+    expect(snapshot.branch).toBe("main");
+    expect(snapshot.files.length).toBe(1);
+    expect(snapshot.token).toBe(1);
+    session.stop();
+    rpc.dispose();
+  });
+
+  test("仓库根大于 codespace 根：过滤 root 外文件，面板不列打不开项（D-2）", async () => {
+    const { bridge, rpc, api } = setup();
+    const session = new GitStatusSession(api, bridge, 5);
+    session.start();
+    respond(bridge, 0, {
+      ...STATUS_OK,
+      files: [
+        { path: "/repo/a.ts", status: "modified", index: " ", worktree: "M", staged: false },
+        { path: "/repo/sub/b.ts", status: "added", index: "A", worktree: " ", staged: true },
+        { path: "/elsewhere/c.ts", status: "modified", index: " ", worktree: "M", staged: false },
+      ],
+    });
+    await sleep(0);
+    expect(session.getSnapshot().files.map((file) => file.path)).toEqual(["/repo/a.ts", "/repo/sub/b.ts"]);
+    session.stop();
+    rpc.dispose();
+  });
+
+  test("非仓库：isRepo:false 落账，无徽标数据", async () => {
+    const { bridge, rpc, api } = setup();
+    const session = new GitStatusSession(api, bridge, 5);
+    session.start();
+    respond(bridge, 0, { ok: true, isRepo: false });
+    await sleep(0);
+    expect(session.getSnapshot()).toMatchObject({ phase: "ready", isRepo: false, files: [] });
+    session.stop();
+    rpc.dispose();
+  });
+
+  test("ok:false → error 态，保留旧数据供徽标暂旧", async () => {
+    const { bridge, rpc, api } = setup();
+    const session = new GitStatusSession(api, bridge, 5);
+    session.start();
+    respond(bridge, 0, STATUS_OK);
+    await sleep(0);
+    session.refresh();
+    respond(bridge, 1, { ok: false, error: "git timed out" });
+    await sleep(0);
+    const snapshot = session.getSnapshot();
+    expect(snapshot.phase).toBe("error");
+    expect(snapshot.error).toBe("git timed out");
+    expect(snapshot.files.length).toBe(1);
+    session.stop();
+    rpc.dispose();
+  });
+
+  test("fsChanged 防抖：连发多个 burst 只刷新一次", async () => {
+    const { bridge, rpc, api } = setup();
+    const session = new GitStatusSession(api, bridge, 10);
+    session.start();
+    respond(bridge, 0, STATUS_OK);
+    await sleep(0);
+    bridge.emitFsChanged(["/repo/a.ts"]);
+    bridge.emitFsChanged(["/repo/b.ts"]);
+    bridge.emitFsChanged(["/repo/c.ts"]);
+    await sleep(30);
+    expect(bridge.requests.length).toBe(2); // 初始 + 防抖合并后的一次
+    session.stop();
+    rpc.dispose();
+  });
+
+  test("竞态：乱序应答只接受最新发起的（token 裁决）", async () => {
+    const { bridge, rpc, api } = setup();
+    const session = new GitStatusSession(api, bridge, 5);
+    session.start();
+    session.refresh();
+    expect(bridge.requests.length).toBe(2);
+    // 先回第二次（新），再回第一次（旧）——旧的不得覆盖
+    respond(bridge, 1, { ...STATUS_OK, branch: "feat/new" });
+    respond(bridge, 0, { ...STATUS_OK, branch: "old" });
+    await sleep(0);
+    expect(session.getSnapshot().branch).toBe("feat/new");
+    session.stop();
+    rpc.dispose();
+  });
+
+  test("stop 作废在途应答并退订 fsChanged", async () => {
+    const { bridge, rpc, api } = setup();
+    const session = new GitStatusSession(api, bridge, 5);
+    session.start();
+    session.stop();
+    respond(bridge, 0, STATUS_OK);
+    await sleep(0);
+    expect(session.getSnapshot().phase).toBe("loading");
+    bridge.emitFsChanged(["/repo/a.ts"]);
+    await sleep(20);
+    expect(bridge.requests.length).toBe(1);
+    expect(bridge.fsChangedHandlers.length).toBe(0);
+    rpc.dispose();
+  });
+});
+
+describe("DiffSession", () => {
+  test("start 按 (path, staged) 发 gitDiff，diff 文本落账", async () => {
+    const { bridge, rpc, api } = setup();
+    const session = new DiffSession(api, bridge, "/repo/a.ts", true, 5);
+    session.start();
+    expect(bridge.requests[0]).toMatchObject({ method: "gitDiff", params: { path: "/repo/a.ts", staged: true } });
+    respond(bridge, 0, { ok: true, diff: "@@ -1 +1 @@\n-a\n+b" });
+    await sleep(0);
+    expect(session.getSnapshot()).toEqual({ phase: "ready", diff: "@@ -1 +1 @@\n-a\n+b", error: null });
+    session.stop();
+    rpc.dispose();
+  });
+
+  test("未跟踪文件：空 diff 是 ready 态（提示由渲染面给）", async () => {
+    const { bridge, rpc, api } = setup();
+    const session = new DiffSession(api, bridge, "/repo/new.ts", false, 5);
+    session.start();
+    respond(bridge, 0, { ok: true, diff: "" });
+    await sleep(0);
+    expect(session.getSnapshot()).toEqual({ phase: "ready", diff: "", error: null });
+    session.stop();
+    rpc.dispose();
+  });
+
+  test("失败 → error 态", async () => {
+    const { bridge, rpc, api } = setup();
+    const session = new DiffSession(api, bridge, "/repo/a.ts", false, 5);
+    session.start();
+    respond(bridge, 0, { ok: false, error: "path outside repository" });
+    await sleep(0);
+    expect(session.getSnapshot()).toMatchObject({ phase: "error", error: "path outside repository" });
+    session.stop();
+    rpc.dispose();
+  });
+
+  test("fsChanged 命中本文件或父目录才防抖重载；无关路径不触发", async () => {
+    const { bridge, rpc, api } = setup();
+    const session = new DiffSession(api, bridge, "/repo/src/a.ts", false, 10);
+    session.start();
+    respond(bridge, 0, { ok: true, diff: "x" });
+    await sleep(0);
+    bridge.emitFsChanged(["/repo/other/b.ts"]);
+    await sleep(30);
+    expect(bridge.requests.length).toBe(1);
+    bridge.emitFsChanged(["/repo/src/a.ts"]);
+    bridge.emitFsChanged(["/repo/src"]); // 父目录（删/重建）也命中
+    await sleep(30);
+    expect(bridge.requests.length).toBe(2);
+    session.stop();
+    rpc.dispose();
+  });
+
+  test("reload 竞态：旧应答不覆盖新应答", async () => {
+    const { bridge, rpc, api } = setup();
+    const session = new DiffSession(api, bridge, "/repo/a.ts", false, 5);
+    session.start();
+    session.reload();
+    respond(bridge, 1, { ok: true, diff: "new" });
+    respond(bridge, 0, { ok: true, diff: "old" });
+    await sleep(0);
+    expect(session.getSnapshot().diff).toBe("new");
+    session.stop();
+    rpc.dispose();
+  });
+});
+
+describe("HistorySession", () => {
+  test("文件历史：gitLog 带 path/limit，提交列表落账", async () => {
+    const { bridge, rpc, api } = setup();
+    const session = new HistorySession(api, "/repo/a.ts", 50);
+    session.start();
+    expect(bridge.requests[0]).toMatchObject({ method: "gitLog", params: { path: "/repo/a.ts", limit: 50 } });
+    const commits = [{ hash: "0123456789", author: "甲", date: "2026-01-01T00:00:00Z", subject: "init" }];
+    respond(bridge, 0, { ok: true, commits });
+    await sleep(0);
+    expect(session.getSnapshot()).toEqual({ phase: "ready", commits, error: null });
+    session.stop();
+    rpc.dispose();
+  });
+
+  test("仓库历史：path 空串；新仓库无提交 → 空数组 ready", async () => {
+    const { bridge, rpc, api } = setup();
+    const session = new HistorySession(api, "");
+    session.start();
+    expect(bridge.requests[0]).toMatchObject({ method: "gitLog", params: { path: "", limit: 100 } });
+    respond(bridge, 0, { ok: true, commits: [] });
+    await sleep(0);
+    expect(session.getSnapshot()).toMatchObject({ phase: "ready", commits: [] });
+    session.stop();
+    rpc.dispose();
+  });
+
+  test("失败 → error；stop 作废在途应答", async () => {
+    const { bridge, rpc, api } = setup();
+    const session = new HistorySession(api, "/repo/a.ts");
+    session.start();
+    respond(bridge, 0, { ok: false, error: "git failed to start" });
+    await sleep(0);
+    expect(session.getSnapshot()).toMatchObject({ phase: "error", error: "git failed to start" });
+    session.reload();
+    session.stop();
+    respond(bridge, 1, { ok: true, commits: [] });
+    await sleep(0);
+    expect(session.getSnapshot().phase).toBe("error");
+    rpc.dispose();
+  });
+});

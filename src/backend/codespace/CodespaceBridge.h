@@ -77,6 +77,10 @@ private:
     void doReadRange(int id, const QString &abs, qint64 offset, qint64 length);
     // 写侧：QSaveFile 原子写；baseMtime 与磁盘不符且非 force 则报冲突（保存兜底）
     void doWriteText(int id, const QString &abs, const QString &text, qint64 baseMtime, bool force);
+    // Git 只读视图（GitService 静态方法，值捕获）：status/diff/log
+    void doGitStatus(int id, const QString &root);
+    void doGitDiff(int id, const QString &root, const QString &path, bool staged);
+    void doGitLog(int id, const QString &root, const QString &path, int limit);
 
     QString m_root;          // canonical 绝对路径
     bool m_dark = false;

@@ -1,0 +1,223 @@
+/**
+ * Git 只读视图的数据层：GitApi（RPC 之上的类型化封装，与 fs.ts 同纪律）
+ * 与纯函数辅助（徽标映射、目录聚合、变更分组、unified diff 解析、相对日期）。
+ * 纯函数不碰 React / 桥，bun test 直接测。diff 解析是 clean-room 自实现。
+ */
+import type { Rpc } from "./bridge/rpc";
+import type { GitCommit, GitFile, GitFileStatus, GitStatusOk } from "./bridge/types";
+import { parentPath } from "./tree";
+
+// --- GitApi ----------------------------------------------------------------
+
+export interface GitApi {
+  /** 仓库状态；非仓库 resolve {ok:true,isRepo:false}（不是错误） */
+  status(): Promise<GitStatusOk>;
+  /** unified diff 文本；staged=true 走 --cached；未跟踪文件为空串 */
+  diff(path: string, staged: boolean): Promise<string>;
+  /** path 空 = 仓库 log，非空 = 文件历史；新仓库无提交 = 空数组 */
+  log(path: string, limit?: number): Promise<GitCommit[]>;
+}
+
+const GIT_STATUSES: readonly GitFileStatus[] = ["modified", "untracked", "added", "deleted", "renamed", "conflicted"];
+
+/** ok:false 抛 Error；形状不对抛 Error（与 fs.ts 的 checked 同语义） */
+function checked(result: unknown, method: string): Record<string, unknown> {
+  if (!result || typeof result !== "object") throw new Error(`${method}：应答形状不对`);
+  const record = result as Record<string, unknown>;
+  if (record.ok === false) throw new Error(String(record.error ?? "未知错误"));
+  if (record.ok !== true) throw new Error(`${method}：应答缺少 ok 字段`);
+  return record;
+}
+
+export function createGitApi(rpc: Rpc): GitApi {
+  return {
+    async status() {
+      const result = checked(await rpc.request("gitStatus", {}), "gitStatus");
+      if (result.isRepo !== true) return { ok: true, isRepo: false };
+      const files = Array.isArray(result.files)
+        ? (result.files as GitFile[]).filter(
+            (file) => file && typeof file.path === "string" && GIT_STATUSES.includes(file.status),
+          )
+        : [];
+      return {
+        ok: true,
+        isRepo: true,
+        branch: String(result.branch ?? ""),
+        repoTop: String(result.repoTop ?? ""),
+        files,
+      };
+    },
+    async diff(path, staged) {
+      const result = checked(await rpc.request("gitDiff", { path, staged }), "gitDiff");
+      return String(result.diff ?? "");
+    },
+    async log(path, limit = 100) {
+      const result = checked(await rpc.request("gitLog", { path, limit }), "gitLog");
+      return Array.isArray(result.commits) ? (result.commits as GitCommit[]) : [];
+    },
+  };
+}
+
+// --- 徽标与聚合 --------------------------------------------------------------
+
+/** 状态的展示元数据：单字母徽标 + 中文说明（title / aria） */
+export const STATUS_META: Record<GitFileStatus, { letter: string; label: string }> = {
+  modified: { letter: "M", label: "已修改" },
+  untracked: { letter: "U", label: "未跟踪" },
+  added: { letter: "A", label: "已新增" },
+  deleted: { letter: "D", label: "已删除" },
+  renamed: { letter: "R", label: "已重命名" },
+  conflicted: { letter: "!", label: "冲突" },
+};
+
+/** 绝对路径 → 状态（文件树徽标的查表） */
+/** path 是否在 root 子树内（含 root 本身）：git 仓库根可能大于 codespace 根，
+ * 变更面板只列 root 内可 diff 的文件，与宿主 resolveInside 沙箱一致（D-2） */
+export function isWithinRoot(path: string, root: string): boolean {
+  if (!root) return true;
+  const base = root.endsWith("/") ? root : root + "/";
+  return path === root || path.startsWith(base);
+}
+
+export function statusByPath(files: GitFile[]): Map<string, GitFileStatus> {
+  const out = new Map<string, GitFileStatus>();
+  for (const file of files) out.set(file.path, file.status);
+  return out;
+}
+
+/** 含改动文件的全部祖先目录（到 "/" 为止）：目录行的「含改动」聚合标记 */
+export function dirtyDirs(files: GitFile[]): Set<string> {
+  const out = new Set<string>();
+  for (const file of files) {
+    let dir = parentPath(file.path);
+    while (!out.has(dir)) {
+      out.add(dir);
+      if (dir === "/") break;
+      dir = parentPath(dir);
+    }
+  }
+  return out;
+}
+
+// --- 变更分组 ----------------------------------------------------------------
+
+/** 变更面板的分组顺序：冲突最醒目，未跟踪垫底 */
+export const CHANGE_ORDER: readonly GitFileStatus[] = [
+  "conflicted",
+  "deleted",
+  "renamed",
+  "modified",
+  "added",
+  "untracked",
+];
+
+export interface ChangeGroup {
+  status: GitFileStatus;
+  files: GitFile[];
+}
+
+/** 按状态分组（CHANGE_ORDER 序），组内按路径排序；stagedOnly 过滤出已暂存 */
+export function groupChanges(files: GitFile[], stagedOnly: boolean): ChangeGroup[] {
+  const source = stagedOnly ? files.filter((file) => file.staged) : files;
+  const out: ChangeGroup[] = [];
+  for (const status of CHANGE_ORDER) {
+    const group = source.filter((file) => file.status === status).sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+    if (group.length > 0) out.push({ status, files: group });
+  }
+  return out;
+}
+
+// --- 分支 / 提交展示 ----------------------------------------------------------
+
+/** detached HEAD 时宿主给空串 → 显示「(detached)」 */
+export function branchLabel(branch: string): string {
+  return branch || "(detached)";
+}
+
+export function shortHash(hash: string): string {
+  return hash.slice(0, 7);
+}
+
+/** ISO 日期 → 中文相对时间；解析失败退回日期原文（截前 10 位） */
+export function relativeDate(iso: string, now = Date.now()): string {
+  const time = Date.parse(iso);
+  if (Number.isNaN(time)) return iso.slice(0, 10);
+  const seconds = Math.max(0, Math.floor((now - time) / 1000));
+  if (seconds < 60) return "刚刚";
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes} 分钟前`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours} 小时前`;
+  const days = Math.floor(hours / 24);
+  if (days < 30) return `${days} 天前`;
+  const months = Math.floor(days / 30);
+  if (months < 12) return `${months} 个月前`;
+  return `${Math.floor(months / 12)} 年前`;
+}
+
+// --- unified diff 解析（clean-room） ------------------------------------------
+
+export type DiffLineKind = "meta" | "hunk" | "add" | "del" | "context" | "note";
+
+export interface DiffLine {
+  kind: DiffLineKind;
+  /** add/del/context 是剥掉前缀的内容；meta/hunk/note 是原始行 */
+  text: string;
+  /** 旧文件行号（add/meta/hunk/note 为 null） */
+  oldLine: number | null;
+  /** 新文件行号（del/meta/hunk/note 为 null） */
+  newLine: number | null;
+}
+
+const HUNK_HEADER = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/;
+
+/**
+ * 解析 `git diff --no-color` 的 unified diff。hunk 外的一切（diff --git /
+ * index / --- / +++ / mode / rename …）归 meta；hunk 内按首字符分流
+ * +/-/空格/反斜杠（"\ No newline at end of file" 归 note，不推行号）。
+ * 行号从 hunk 头起算：context 双推、add 推新、del 推旧。
+ */
+export function parseUnifiedDiff(diff: string): DiffLine[] {
+  if (!diff) return [];
+  const lines = diff.split("\n");
+  // 末尾换行产生的空尾巴不是 diff 行
+  if (lines[lines.length - 1] === "") lines.pop();
+  const out: DiffLine[] = [];
+  let oldLine = 0;
+  let newLine = 0;
+  let inHunk = false;
+  for (const line of lines) {
+    if (line.startsWith("diff --git ")) {
+      inHunk = false;
+      out.push({ kind: "meta", text: line, oldLine: null, newLine: null });
+      continue;
+    }
+    const hunk = HUNK_HEADER.exec(line);
+    if (hunk) {
+      inHunk = true;
+      oldLine = Number(hunk[1]);
+      newLine = Number(hunk[2]);
+      out.push({ kind: "hunk", text: line, oldLine: null, newLine: null });
+      continue;
+    }
+    if (!inHunk) {
+      out.push({ kind: "meta", text: line, oldLine: null, newLine: null });
+      continue;
+    }
+    if (line.startsWith("+")) {
+      out.push({ kind: "add", text: line.slice(1), oldLine: null, newLine });
+      newLine += 1;
+    } else if (line.startsWith("-")) {
+      out.push({ kind: "del", text: line.slice(1), oldLine, newLine: null });
+      oldLine += 1;
+    } else if (line.startsWith("\\")) {
+      out.push({ kind: "note", text: line, oldLine: null, newLine: null });
+    } else {
+      // context：正常以空格开头；防御性接受空行（有些工具会剥尾随空格）
+      out.push({ kind: "context", text: line.startsWith(" ") ? line.slice(1) : line, oldLine, newLine });
+      oldLine += 1;
+      newLine += 1;
+    }
+  }
+  return out;
+}

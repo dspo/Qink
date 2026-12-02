@@ -50,8 +50,48 @@ export type ImageResult = { ok: true; dataUrl: string; mime: string; size: numbe
 /** readRange 成功：data 是 base64，total 是文件总字节数 */
 export type RangeResult = { ok: true; data: string; total: number } | FsError;
 
-/** request 的 method 取值（读五件套 + 编辑阶段的 writeText） */
-export type FsMethod = "readDir" | "readText" | "probe" | "readImage" | "readRange" | "writeText";
+/** gitStatus 的单文件状态（宿主 GitService 的徽标裁决结果） */
+export type GitFileStatus = "modified" | "untracked" | "added" | "deleted" | "renamed" | "conflicted";
+
+/** gitStatus.files 的一项；path 是绝对路径，index/worktree 是 porcelain v2 的 XY 位 */
+export interface GitFile {
+  path: string;
+  status: GitFileStatus;
+  index: string;
+  worktree: string;
+  staged: boolean;
+}
+
+/** gitStatus 成功：非仓库只有 isRepo:false；detached HEAD 时 branch 为空串 */
+export type GitStatusOk =
+  | { ok: true; isRepo: false }
+  | { ok: true; isRepo: true; branch: string; repoTop: string; files: GitFile[] };
+export type GitStatusResult = GitStatusOk | FsError;
+
+/** gitDiff 成功：unified diff 文本（未跟踪文件为空串） */
+export type GitDiffResult = { ok: true; diff: string } | FsError;
+
+/** gitLog 的一条提交；date 是 ISO 8601 */
+export interface GitCommit {
+  hash: string;
+  author: string;
+  date: string;
+  subject: string;
+}
+/** gitLog 成功：path 空 = 仓库 log；新仓库无提交 = 空数组 */
+export type GitLogResult = { ok: true; commits: GitCommit[] } | FsError;
+
+/** request 的 method 取值（读五件套 + writeText + git 只读三件套） */
+export type FsMethod =
+  | "readDir"
+  | "readText"
+  | "probe"
+  | "readImage"
+  | "readRange"
+  | "writeText"
+  | "gitStatus"
+  | "gitDiff"
+  | "gitLog";
 
 /**
  * 页面视角的桥：属性读现值，方法发请求，信号订阅返回退订函数。

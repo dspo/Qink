@@ -2,7 +2,8 @@
  * 文件树：懒加载渲染。目录行的展开态由 App 持有；这里只按 dirs/expanded
  * 画形。隐藏文件过滤、排序在数据层已完成（fs.readDir / visibleEntries）。
  */
-import type { FsEntry } from "../bridge/types";
+import type { FsEntry, GitFileStatus } from "../bridge/types";
+import { STATUS_META } from "../git";
 import { visibleEntries } from "../tree";
 
 export type DirState =
@@ -19,6 +20,10 @@ interface TreeProps {
   onToggleDir(path: string): void;
   onSelectFile(path: string): void;
   onRetry(path: string): void;
+  /** git 徽标查表（绝对路径 → 状态）；非仓库/未加载时缺省不显示 */
+  gitStatuses?: Map<string, GitFileStatus>;
+  /** 含改动文件的祖先目录集：目录行的聚合标记 */
+  gitDirtyDirs?: Set<string>;
 }
 
 function FolderIcon({ open }: { open: boolean }) {
@@ -90,26 +95,39 @@ function DirChildren(props: ChildrenProps) {
         entry.kind === "dir" ? (
           <DirRow key={entry.path} entry={entry} {...props} depth={depth} />
         ) : (
-          <button
-            key={entry.path}
-            type="button"
-            className={`tree-row tree-file${selected === entry.path ? " selected" : ""}`}
-            style={{ paddingInlineStart: `${depth * 14 + 22}px` }}
-            onClick={() => onSelectFile(entry.path)}
-            title={entry.kind === "symlink" ? `${entry.path}（符号链接）` : entry.path}
-          >
-            <FileIcon symlink={entry.kind === "symlink"} />
-            <span className="tree-name">{entry.name}</span>
-          </button>
+          <FileRow key={entry.path} entry={entry} {...props} depth={depth} />
         ),
       )}
     </>
   );
 }
 
+function FileRow({ entry, ...props }: ChildrenProps & { entry: FsEntry }) {
+  const { depth, selected, onSelectFile, gitStatuses } = props;
+  const status = gitStatuses?.get(entry.path);
+  return (
+    <button
+      type="button"
+      className={`tree-row tree-file${selected === entry.path ? " selected" : ""}`}
+      style={{ paddingInlineStart: `${depth * 14 + 22}px` }}
+      onClick={() => onSelectFile(entry.path)}
+      title={entry.kind === "symlink" ? `${entry.path}（符号链接）` : entry.path}
+    >
+      <FileIcon symlink={entry.kind === "symlink"} />
+      <span className={`tree-name${status ? ` git-${status}` : ""}`}>{entry.name}</span>
+      {status && (
+        <span className={`git-badge git-${status}`} title={STATUS_META[status].label} aria-label={STATUS_META[status].label}>
+          {STATUS_META[status].letter}
+        </span>
+      )}
+    </button>
+  );
+}
+
 function DirRow({ entry, ...props }: ChildrenProps & { entry: FsEntry }) {
-  const { depth, expanded, onToggleDir } = props;
+  const { depth, expanded, onToggleDir, gitDirtyDirs } = props;
   const open = expanded.has(entry.path);
+  const dirty = gitDirtyDirs?.has(entry.path) === true;
   return (
     <>
       <button
@@ -125,6 +143,11 @@ function DirRow({ entry, ...props }: ChildrenProps & { entry: FsEntry }) {
         </span>
         <FolderIcon open={open} />
         <span className="tree-name">{entry.name}</span>
+        {dirty && (
+          <span className="tree-dir-dirty" title="含改动" aria-label="含改动">
+            ●
+          </span>
+        )}
       </button>
       {open && <DirChildren {...props} path={entry.path} depth={depth + 1} />}
     </>

@@ -84,6 +84,8 @@ qt_add_qml_module(Steer
         # 非 sidecar；fs 请求经 QtConcurrent 不阻 GUI 线程
         src/backend/codespace/CodespaceBridge.h
         src/backend/codespace/CodespaceBridge.cpp
+        src/backend/codespace/GitService.h
+        src/backend/codespace/GitService.cpp
         # 集成终端 PTY 层（PR2，clean-room）：平台分册以 #ifdef 隔离，
         # 三平台全量编译同一份文件；不依赖也不使用 libghostty-vt
         src/backend/terminal/Pty.h

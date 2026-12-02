@@ -3,21 +3,35 @@
  * 状态纪律：目录列表懒加载（展开才 readDir）；已展开目录 + 当前预览文件
  * 登记 watch；fsChanged 刷新受影响的已加载目录；当前预览文件的变更由
  * PreviewSession 自己订阅裁决（干净自刷 / 脏提示 / 自保存对账）。
+ * Git 只读视图：侧栏三标签（文件/变更/历史），仓库状态由 GitStatusSession
+ * 防抖刷新；变更点击 → DiffView，历史仅列表（commit diff 留后续 PR）。
  */
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { connectBridge } from "./bridge/connect";
 import { createRpc, type Rpc } from "./bridge/rpc";
 import type { CodespaceBridge } from "./bridge/types";
 import { createFsApi, type FsApi } from "./fs";
+import { createGitApi, dirtyDirs, statusByPath, branchLabel, type GitApi } from "./git";
+import { GitStatusSession, INITIAL_GIT_SNAPSHOT } from "./git-session";
 import { baseName, breadcrumbs, chainFromRoot, dirsToRefresh } from "./tree";
 import { TreeView, type DirState } from "./components/Tree";
 import { Preview } from "./components/Preview";
+import { ChangesPanel } from "./components/ChangesPanel";
+import { DiffView } from "./components/DiffView";
+import { HistoryPanel } from "./components/HistoryPanel";
 
 interface Session {
   bridge: CodespaceBridge;
   rpc: Rpc;
   api: FsApi;
+  git: GitApi;
 }
+
+/** 连桥前的空订阅（useSyncExternalStore 需要稳定的函数身份） */
+const noopSubscribe = () => () => {};
+const initialGitSnapshot = () => INITIAL_GIT_SNAPSHOT;
+
+type SideTab = "files" | "changes" | "history";
 
 export function App() {
   const [session, setSession] = useState<Session | null>(null);
@@ -28,6 +42,10 @@ export function App() {
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [selected, setSelected] = useState<string | null>(null);
   const [showHidden, setShowHidden] = useState(false);
+  const [sideTab, setSideTab] = useState<SideTab>("files");
+  /** 变更视图选中的文件（与 selected 互斥：主区要么 Preview 要么 DiffView） */
+  const [changePath, setChangePath] = useState<string | null>(null);
+  const [stagedView, setStagedView] = useState(false);
 
   // 信号回调里读最新状态：refs 与 state 同步（effect 里赋值）
   const sessionRef = useRef<Session | null>(null);
@@ -71,7 +89,7 @@ export function App() {
       .then((bridge) => {
         if (disposed) return;
         const rpc = createRpc(bridge);
-        const current: Session = { bridge, rpc, api: createFsApi(rpc) };
+        const current: Session = { bridge, rpc, api: createFsApi(rpc), git: createGitApi(rpc) };
         sessionRef.current = current;
         setSession(current);
         setRoot(bridge.root);
@@ -85,6 +103,7 @@ export function App() {
             setDirs(new Map());
             setExpanded(new Set([next]));
             setSelected(null);
+            setChangePath(null);
             watchedRef.current = new Set();
             dirTokensRef.current = new Map();
             bridge.reportTitle(baseName(next) || next);
@@ -112,18 +131,35 @@ export function App() {
     };
   }, [loadDir]);
 
-  // 监听登记：已展开目录 + root + 当前预览文件；差量 watch/unwatch
+  // Git 状态会话：随 session/root 重建（root 切换即重查）；fsChanged 防抖在会话内部
+  const gitSession = useMemo(
+    () => (session && root ? new GitStatusSession(session.git, session.bridge) : null),
+    [session, root],
+  );
+  useEffect(() => {
+    gitSession?.start();
+    return () => gitSession?.stop();
+  }, [gitSession]);
+  const git = useSyncExternalStore(
+    gitSession ? gitSession.subscribe : noopSubscribe,
+    gitSession ? gitSession.getSnapshot : initialGitSnapshot,
+  );
+  const gitStatuses = useMemo(() => statusByPath(git.files), [git.files]);
+  const gitDirty = useMemo(() => dirtyDirs(git.files), [git.files]);
+
+  // 监听登记：已展开目录 + root + 当前预览/变更文件；差量 watch/unwatch
   useEffect(() => {
     if (!session || !root) return;
     const desired = new Set<string>([root, ...expanded]);
     if (selected) desired.add(selected);
+    if (changePath) desired.add(changePath);
     const watched = watchedRef.current;
     const add = [...desired].filter((path) => !watched.has(path));
     const remove = [...watched].filter((path) => !desired.has(path));
     if (add.length > 0) session.bridge.watch(add);
     if (remove.length > 0) session.bridge.unwatch(remove);
     watchedRef.current = desired;
-  }, [session, root, expanded, selected]);
+  }, [session, root, expanded, selected, changePath]);
 
   // 主题：只由桥的 dark 驱动（不读 prefers-color-scheme）
   useEffect(() => {
@@ -151,6 +187,13 @@ export function App() {
 
   const selectFile = useCallback((path: string) => {
     setSelected(path);
+    setChangePath(null);
+    sessionRef.current?.bridge.reportTitle(baseName(path));
+  }, []);
+
+  const selectChange = useCallback((path: string) => {
+    setChangePath(path);
+    setSelected(null);
     sessionRef.current?.bridge.reportTitle(baseName(path));
   }, []);
 
@@ -185,7 +228,8 @@ export function App() {
     );
   }
 
-  const crumbs = breadcrumbs(root, selected ?? root);
+  const activePath = changePath ?? selected;
+  const crumbs = breadcrumbs(root, activePath ?? root);
   return (
     <div className="app">
       <header className="topbar">
@@ -199,26 +243,103 @@ export function App() {
             </span>
           ))}
         </nav>
-        <label className="hidden-toggle">
-          <input type="checkbox" checked={showHidden} onChange={(event) => setShowHidden(event.target.checked)} />
-          显示隐藏文件
-        </label>
+        <div className="topbar-right">
+          {git.isRepo && (
+            <span className="git-branch" title={git.branch ? `当前分支：${git.branch}` : "detached HEAD"}>
+              <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true">
+                <path
+                  d="M5 3.5 V12.5 M5 6.5 C5 9 11 7.5 11 10.5"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.3"
+                  strokeLinecap="round"
+                />
+                <circle cx="5" cy="3" r="1.6" fill="none" stroke="currentColor" strokeWidth="1.3" />
+                <circle cx="5" cy="13" r="1.6" fill="none" stroke="currentColor" strokeWidth="1.3" />
+                <circle cx="11" cy="11.5" r="1.6" fill="none" stroke="currentColor" strokeWidth="1.3" />
+              </svg>
+              {branchLabel(git.branch)}
+            </span>
+          )}
+          <label className="hidden-toggle">
+            <input type="checkbox" checked={showHidden} onChange={(event) => setShowHidden(event.target.checked)} />
+            显示隐藏文件
+          </label>
+        </div>
       </header>
       <div className="body">
         <aside className="sidebar">
-          <TreeView
-            root={root}
-            dirs={dirs}
-            expanded={expanded}
-            selected={selected}
-            showHidden={showHidden}
-            onToggleDir={toggleDir}
-            onSelectFile={selectFile}
-            onRetry={loadDir}
-          />
+          <div className="side-tabs" role="tablist" aria-label="侧栏视图">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={sideTab === "files"}
+              className={`side-tab${sideTab === "files" ? " active" : ""}`}
+              onClick={() => setSideTab("files")}
+            >
+              文件
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={sideTab === "changes"}
+              className={`side-tab${sideTab === "changes" ? " active" : ""}`}
+              onClick={() => setSideTab("changes")}
+            >
+              变更
+              {git.files.length > 0 && <span className="tab-count">{git.files.length}</span>}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={sideTab === "history"}
+              className={`side-tab${sideTab === "history" ? " active" : ""}`}
+              onClick={() => setSideTab("history")}
+            >
+              历史
+            </button>
+          </div>
+          <div className="side-body">
+            {sideTab === "files" && (
+              <TreeView
+                root={root}
+                dirs={dirs}
+                expanded={expanded}
+                selected={selected}
+                showHidden={showHidden}
+                onToggleDir={toggleDir}
+                onSelectFile={selectFile}
+                onRetry={loadDir}
+                gitStatuses={gitStatuses}
+                gitDirtyDirs={gitDirty}
+              />
+            )}
+            {sideTab === "changes" && (
+              <ChangesPanel
+                snapshot={git}
+                root={root}
+                staged={stagedView}
+                selectedPath={changePath}
+                onStagedChange={setStagedView}
+                onSelect={selectChange}
+                onRefresh={() => gitSession?.refresh()}
+              />
+            )}
+            {sideTab === "history" && <HistoryPanel api={session.git} path={selected ?? ""} statusToken={git.token} />}
+          </div>
         </aside>
         <main className="content">
-          {selected ? (
+          {changePath ? (
+            <DiffView
+              api={session.git}
+              bridge={session.bridge}
+              path={changePath}
+              staged={stagedView}
+              root={root}
+              untracked={gitStatuses.get(changePath) === "untracked"}
+              statusToken={git.token}
+            />
+          ) : selected ? (
             <Preview api={session.api} bridge={session.bridge} path={selected} root={root} dark={dark} />
           ) : (
             <div className="empty">选择左侧文件以预览</div>

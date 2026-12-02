@@ -7,7 +7,7 @@
  * URL 参数：?dark=1 强制深色（仅开发夹具；生产页面只读桥的 dark）。
  */
 import { FakeCodespaceBridge } from "./fake";
-import type { CodespaceBridge, FsEntry, FsMethod } from "./types";
+import type { CodespaceBridge, FsEntry, FsMethod, GitFile } from "./types";
 
 const DEV_ROOT = "/demo/project";
 
@@ -87,6 +87,137 @@ const GITIGNORE = `node_modules/
 dist/
 `;
 
+const NOTES_MD = `# 待办（未跟踪演示文件）
+
+- 这个文件不在 git 索引里：树徽标绿色 U，diff 为空。
+`;
+
+const MERGE_TS = `// 冲突演示文件
+<<<<<<< HEAD
+export const mode = "ours";
+=======
+export const mode = "theirs";
+>>>>>>> feature/mode
+`;
+
+// --- 内存 git 夹具（只读视图的演示数据，与宿主 GitService 契约同形） ---------
+
+interface DevCommit {
+  hash: string;
+  author: string;
+  date: string;
+  subject: string;
+  /** 文件历史过滤用：这条提交碰过的仓库相对路径 */
+  paths: string[];
+}
+
+interface DevGit {
+  branch: string;
+  files: GitFile[];
+  /** key = `${staged ? "staged" : "worktree"}:${绝对路径}` */
+  diffs: Map<string, string>;
+  commits: DevCommit[];
+}
+
+function mainDiff(staged: boolean): string {
+  const rel = "src/main.ts";
+  const body = staged
+    ? "@@ -6,7 +6,7 @@ export const greeter: Greeter = {\n   greet(name) {\n-    const message = `你好，${name}！`;\n+    const message = `您好，${name}！`;\n     console.log(message);\n     return message;\n   },\n"
+    : "@@ -6,7 +6,8 @@ export const greeter: Greeter = {\n   greet(name) {\n     const message = `你好，${name}！`;\n     console.log(message);\n+    console.log(\"greeted\", name);\n     return message;\n   },\n";
+  return `diff --git a/${rel} b/${rel}\nindex 1111111..2222222 100644\n--- a/${rel}\n+++ b/${rel}\n${body}`;
+}
+
+function buildGit(): DevGit {
+  const file = (rel: string, status: GitFile["status"], index: string, worktree: string): GitFile => ({
+    path: `${DEV_ROOT}/${rel}`,
+    status,
+    index,
+    worktree,
+    staged: index !== " " && index !== "?",
+  });
+  const diffs = new Map<string, string>();
+  diffs.set(`worktree:${DEV_ROOT}/src/main.ts`, mainDiff(false));
+  diffs.set(`staged:${DEV_ROOT}/src/main.ts`, mainDiff(true));
+  diffs.set(
+    `staged:${DEV_ROOT}/package.json`,
+    `diff --git a/package.json b/package.json\nindex 3333333..4444444 100644\n--- a/package.json\n+++ b/package.json\n@@ -1,5 +1,6 @@\n {\n   \"name\": \"demo-project\",\n+  \"version\": \"0.2.0\",\n   \"private\": true,\n   \"type\": \"module\"\n }\n`,
+  );
+  diffs.set(
+    `worktree:${DEV_ROOT}/data/old.bin`,
+    `diff --git a/data/old.bin b/data/old.bin\ndeleted file mode 100644\nindex 5555555..0000000\n--- a/data/old.bin\n+++ /dev/null\n@@ -1,2 +0,0 @@\n-old line 1\n-old line 2\n`,
+  );
+  const now = Date.now();
+  const iso = (msAgo: number) => new Date(now - msAgo).toISOString();
+  const commits: DevCommit[] = [
+    {
+      hash: "9f8e7d6c5b4a39281706f5e4d3c2b1a098765432",
+      author: "陈开发",
+      date: iso(2 * 60 * 60 * 1000),
+      subject: "feat: greeter 支持多语言问候",
+      paths: ["src/main.ts", "README.md"],
+    },
+    {
+      hash: "1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d",
+      author: "李评审",
+      date: iso(26 * 60 * 60 * 1000),
+      subject: "chore: 整理 package.json 字段",
+      paths: ["package.json"],
+    },
+    {
+      hash: "abcdef0123456789abcdef0123456789abcdef01",
+      author: "陈开发",
+      date: iso(5 * 24 * 60 * 60 * 1000),
+      subject: "fix: sum 空数组返回 0",
+      paths: ["src/util.js"],
+    },
+    {
+      hash: "0123456789abcdef0123456789abcdef01234567",
+      author: "王初始",
+      date: iso(40 * 24 * 60 * 60 * 1000),
+      subject: "init: 演示项目骨架",
+      paths: ["README.md", "package.json", "src/main.ts", "src/util.js", "src/style.css"],
+    },
+  ];
+  return {
+    branch: "main",
+    files: [
+      file("src/main.ts", "modified", " ", "M"),
+      file("package.json", "modified", "M", " "),
+      file("src/util.js", "modified", "M", "M"),
+      file("NOTES.md", "untracked", "?", "?"),
+      file("data/old.bin", "deleted", " ", "D"),
+      file("src/merge.ts", "conflicted", "U", "U"),
+    ],
+    diffs,
+    commits,
+  };
+}
+
+/** git 三件套的内存实现（与宿主 GitService 的结果形状一致） */
+function handleGit(git: DevGit, method: FsMethod, params: Record<string, unknown>): unknown {
+  switch (method) {
+    case "gitStatus":
+      return { ok: true, isRepo: true, branch: git.branch, repoTop: DEV_ROOT, files: git.files };
+    case "gitDiff": {
+      const path = String(params.path ?? "");
+      if (!path.startsWith(`${DEV_ROOT}/`)) return { ok: false, error: "path outside repository" };
+      const staged = params.staged === true;
+      return { ok: true, diff: git.diffs.get(`${staged ? "staged" : "worktree"}:${path}`) ?? "" };
+    }
+    case "gitLog": {
+      const path = String(params.path ?? "");
+      const limit = Math.max(1, Math.min(500, Number(params.limit ?? 100)));
+      const rel = path.startsWith(`${DEV_ROOT}/`) ? path.slice(DEV_ROOT.length + 1) : "";
+      const commits = (rel ? git.commits.filter((commit) => commit.paths.includes(rel)) : git.commits)
+        .slice(0, limit)
+        .map(({ hash, author, date, subject }) => ({ hash, author, date, subject }));
+      return { ok: true, commits };
+    }
+    default:
+      return { ok: false, error: `未知方法：${method}` };
+  }
+}
+
 /** 超大日志的现生成内容（readRange 按字节窗口切） */
 function bigLogContent(): string {
   const lines: string[] = [];
@@ -116,6 +247,8 @@ function buildFs(): Map<string, DevNode> {
   file(`${DEV_ROOT}/data/legacy-gbk.txt`, { text: "ÖÐÎÄ", nonUtf8: true, size: 4 });
   file(`${DEV_ROOT}/bom.txt`, { text: "bom content\n", bom: true });
   file(`${DEV_ROOT}/big.log`, { text: null, tooLarge: true, size: 5 * 1024 * 1024 });
+  file(`${DEV_ROOT}/NOTES.md`, { text: NOTES_MD });
+  file(`${DEV_ROOT}/src/merge.ts`, { text: MERGE_TS });
   return fs;
 }
 
@@ -142,7 +275,8 @@ function entriesOf(fs: Map<string, DevNode>, path: string): FsEntry[] {
 }
 
 /** 处理一次 request，返回结果对象（与宿主契约同形） */
-function handle(fs: Map<string, DevNode>, method: FsMethod, params: Record<string, unknown>): unknown {
+function handle(fs: Map<string, DevNode>, git: DevGit, method: FsMethod, params: Record<string, unknown>): unknown {
+  if (method === "gitStatus" || method === "gitDiff" || method === "gitLog") return handleGit(git, method, params);
   const path = String(params.path ?? "");
   const node = fs.get(path);
   if (!node) return { ok: false, error: `路径不存在：${path}` };
@@ -179,6 +313,10 @@ function handle(fs: Map<string, DevNode>, method: FsMethod, params: Record<strin
       node.size = new TextEncoder().encode(node.text).length + (node.bom ? 3 : 0);
       // 单调递增：同毫秒连写也能被冲突门 / 自刷对账分辨
       node.mtime = Math.max(Date.now(), node.mtime + 1);
+      // 编辑过的文件在内存 git 里标记为工作树已修改（驱动徽标/变更列表演示）
+      if (!git.files.some((one) => one.path === path)) {
+        git.files.push({ path, status: "modified", index: " ", worktree: "M", staged: false });
+      }
       return { ok: true, mtime: node.mtime, size: node.size };
     }
     case "readImage": {
@@ -206,11 +344,12 @@ export function connectDevBridge(): Promise<CodespaceBridge> {
   const params = new URLSearchParams(window.location.search);
   const fake = new FakeCodespaceBridge(DEV_ROOT, params.get("dark") === "1");
   const fs = buildFs();
+  const git = buildGit();
   fake.request = (id, method, paramsJson) => {
     FakeCodespaceBridge.prototype.request.call(fake, id, method, paramsJson);
     const parsed = JSON.parse(paramsJson) as Record<string, unknown>;
     setTimeout(() => {
-      const result = handle(fs, method, parsed);
+      const result = handle(fs, git, method, parsed);
       fake.emitResponse(id, result);
       // 真宿主的 QFileSystemWatcher 会对自己的写入也发 fsChanged——这里同形
       // 模拟，验证页面的自刷对账（用保存返回的 mtime 忽略自己的变更）
