@@ -294,3 +294,14 @@
     opacity: 0.35;
   }
 }
+
+/* 折叠节展开体的淡入（section.tsx）：120ms 与 motion fast 同档；
+ * reduceMotion 时组件侧不挂动画。dock 高度不做补间——只让体自己淡入。 */
+@keyframes dock-body-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}

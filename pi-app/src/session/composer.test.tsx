@@ -16,7 +16,7 @@ import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { EditorView } from "@codemirror/view";
 import { completionStatus, currentCompletions, selectedCompletion, selectedCompletionIndex } from "@codemirror/autocomplete";
 import { FakeSessionBridge } from "../bridge/fake";
-import { ChatComposer } from "./composer";
+import { ChatComposer } from "./composer/input";
 import { ElicitationDialog } from "./elicitation";
 import { bindBridge, resetStore, stagingFor, usageFor, viewFor, views } from "../store/sessions";
 import { setLocale } from "../ui/i18n";

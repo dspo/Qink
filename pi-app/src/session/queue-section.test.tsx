@@ -5,8 +5,9 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { FakeSessionBridge } from "../bridge/fake";
-import { QueueDock } from "./queue-dock";
+import { QueueSection } from "./composer/bars/queue";
 import { bindBridge, queueMessage, resetStore, stagingFor } from "../store/sessions";
+import { composerFor } from "../store/composer";
 import type { RpcImageContent } from "@steer/pi-contracts";
 
 const SESSION = "dock-session";
@@ -15,11 +16,11 @@ function tick(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 0));
 }
 
-async function mountDock(onEdit: (text: string, images: RpcImageContent[]) => void = () => {}) {
+async function mountDock() {
   const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
   bindBridge(bridge);
   bridge.pushLine(JSON.stringify({ type: "agent_start" }));
-  const page = render(<QueueDock sessionId={SESSION} onEdit={onEdit} />);
+  const page = render(<QueueSection sessionId={SESSION} />);
   await act(async () => {
     await tick();
   });
@@ -31,7 +32,7 @@ beforeEach(() => {
   cleanup();
 });
 
-describe("QueueDock", () => {
+describe("QueueSection", () => {
   test("无暂存不渲染；有暂存出摘要与条目", async () => {
     const { page } = await mountDock();
     expect(page.queryByTestId("session-staging")).toBeNull();
@@ -59,15 +60,18 @@ describe("QueueDock", () => {
     expect(stagingFor(SESSION).entries).toHaveLength(0);
   });
 
-  test("编辑移回经 onEdit 交回文本与图片", async () => {
-    const calls: Array<{ text: string; images: unknown[] }> = [];
-    const { page } = await mountDock((text, images) => calls.push({ text, images }));
+  test("编辑移回：store→store 追加草稿与回挂图片（原 onEdit ref 链已删）", async () => {
+    const { page } = await mountDock();
     act(() => queueMessage("要编辑", [{ type: "image", data: "QUJD", mimeType: "image/png" }]));
     const id = stagingFor(SESSION).entries[0]!.id;
     act(() => fireEvent.click(page.queryByTestId(`session-staging-edit-${id}`)!));
-    expect(calls).toHaveLength(1);
-    expect(calls[0].text).toBe("要编辑");
-    expect(calls[0].images).toEqual([{ type: "image", data: "QUJD", mimeType: "image/png" }]);
+    const composer = composerFor(SESSION);
+    expect(composer.draft).toBe("要编辑");
+    expect(composer.attachments).toHaveLength(1);
+    const restored = composer.attachments[0]!;
+    expect(restored.status).toBe("ready");
+    if (restored.status === "ready") expect(restored.image.data).toBe("QUJD");
+    expect(composer.focusSeq).toBeGreaterThan(0);
     expect(stagingFor(SESSION).entries).toHaveLength(0);
   });
 

@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { EditorView } from "@codemirror/view";
 import { FakeSessionBridge } from "../bridge/fake";
-import { ChatComposer } from "./composer";
+import { ChatComposer } from "./composer/input";
 import { bindBridge, resetStore, stagingFor } from "../store/sessions";
 import { setLocale } from "../ui/i18n";
 import type { PreparedResult } from "./attachments";

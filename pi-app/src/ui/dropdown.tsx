@@ -16,10 +16,9 @@
  * 的 onCloseAutoFocus 默认行为，非模态下同样生效）。
  */
 import * as Primitive from "@radix-ui/react-dropdown-menu";
+import { ScrollFade, useScrollMore } from "./scroll-more";
 import {
   forwardRef,
-  useCallback,
-  useLayoutEffect,
   useState,
   type ComponentPropsWithoutRef,
   type ReactNode,
@@ -66,77 +65,6 @@ function mergeRefs<T>(...refs: Array<Ref<T> | undefined>) {
       else ref.current = node;
     }
   };
-}
-
-type ScrollMore = "top" | "bottom" | "both" | "none";
-
-/**
- * 内容被可用高度截断时提示可滚方向：按实测的 scrollTop/clientHeight/
- * scrollHeight 算（挂载后、scroll、窗口 resize、内容尺寸变化时重算），
- * 结果由调用方落到 data-scroll-more 与两端的渐隐覆盖层。
- *
- * Radix 的 Portal 是「先 null 后 body」两段式挂载：内容的 DOM 与 ref 要到
- * container 就位后的那次 commit 才存在，所以 node 用 callback ref 收进
- * state，setup 跟着 node 走——DOM 真正挂上时监听才落（一次性 layout
- * effect 会在 DOM 缺席的那次 commit 空跑）。
- */
-function useScrollMore(node: HTMLDivElement | null): ScrollMore {
-  const [more, setMore] = useState<ScrollMore>("none");
-  const update = useCallback(() => {
-    if (!node) return;
-    const canScrollUp = node.scrollTop > 0;
-    const canScrollDown = node.scrollTop + node.clientHeight < node.scrollHeight - 1;
-    setMore(canScrollUp && canScrollDown ? "both" : canScrollUp ? "top" : canScrollDown ? "bottom" : "none");
-  }, [node]);
-  useLayoutEffect(() => {
-    if (!node) return;
-    update();
-    node.addEventListener("scroll", update, { passive: true });
-    window.addEventListener("resize", update);
-    // 容器或内容（items 增减）尺寸变化都可能改变可滚性；ResizeObserver
-    // observe 本身也会先回调一次，等于兜一次初始测量
-    let observer: ResizeObserver | undefined;
-    if (typeof ResizeObserver === "function") {
-      observer = new ResizeObserver(update);
-      observer.observe(node);
-      if (node.firstElementChild) observer.observe(node.firstElementChild);
-    }
-    return () => {
-      node.removeEventListener("scroll", update);
-      window.removeEventListener("resize", update);
-      observer?.disconnect();
-    };
-  }, [node, update]);
-  return more;
-}
-
-/**
- * 截断方向的渐隐提示层（VS Code / macOS 菜单同款）：sticky 钉在滚动容器
- * 可视边，负 margin 抵消自身高度所以不占内容空间；不接收指针事件，滚动与
- * 键盘漫游都不受阻。
- */
-function ScrollFade(props: { edge: "top" | "bottom" }) {
-  return props.edge === "top" ? (
-    <div
-      aria-hidden="true"
-      data-scroll-fade="top"
-      className="pointer-events-none sticky top-0 z-10 h-6"
-      style={{
-        marginBottom: -24,
-        background: "linear-gradient(to bottom, var(--popover), transparent)",
-      }}
-    />
-  ) : (
-    <div
-      aria-hidden="true"
-      data-scroll-fade="bottom"
-      className="pointer-events-none sticky bottom-0 z-10 h-6"
-      style={{
-        marginTop: -24,
-        background: "linear-gradient(to top, var(--popover), transparent)",
-      }}
-    />
-  );
 }
 
 type ContentProps = ComponentPropsWithoutRef<typeof Primitive.Content> & {

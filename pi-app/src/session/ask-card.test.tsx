@@ -6,7 +6,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { FakeSessionBridge } from "../bridge/fake";
-import { AskCard } from "./ask-card";
+import { AskCard } from "./composer/ask-card";
 import { bindBridge, resetStore } from "../store/sessions";
 
 const SESSION = "test-session";

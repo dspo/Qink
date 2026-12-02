@@ -17,14 +17,14 @@
  * 会话（桥即地址）。nsh 的 authSource 行这条线上没有来源数据，不画。
  */
 import { useSignal, useSignalEffect } from "@preact/signals-react";
-import { useEffect, useImperativeHandle, useRef, type Ref } from "react";
-import { If, Text, View } from "../ui/nsh";
-import { isMacPlatform, type SubmitModifiers } from "../ui/input";
-import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, DropdownMenuSub, DropdownMenuSubTrigger, DropdownMenuSubContent, DropdownMenuNote } from "../ui/dropdown";
-import { Glyph, motionStyle, reduceMotion, type GlyphName } from "../ui/glyphs";
-import { token } from "../ui/tokens";
-import { K, t } from "../ui/i18n";
-import { useReactive } from "../ui/reactive";
+import { useEffect, useRef } from "react";
+import { If, Text, View } from "../../ui/nsh";
+import { isMacPlatform, type SubmitModifiers } from "../../ui/input";
+import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, DropdownMenuSub, DropdownMenuSubTrigger, DropdownMenuSubContent, DropdownMenuNote } from "../../ui/dropdown";
+import { Glyph, motionStyle, reduceMotion, type GlyphName } from "../../ui/glyphs";
+import { token } from "../../ui/tokens";
+import { K, t } from "../../ui/i18n";
+import { useReactive } from "../../ui/reactive";
 import {
   chooseSessionModel,
   fastTrackFirst,
@@ -41,25 +41,29 @@ import {
   usageFor,
   viewFor,
   type SessionThinkingLevel,
-} from "../store/sessions";
+} from "../../store/sessions";
 import {
-  MAX_ATTACHMENTS,
   arbitratePaste,
-  beginAttachment,
   imageDataUri,
   prepareImageAttachment,
   readyAttachments,
-  removeAttachmentEntry,
-  retryAttachment,
-  settleAttachment,
-  toRpcImagesFromEntries,
   type AttachmentEntry,
   type PreparedResult,
-} from "./attachments";
-import type { RpcImageContent } from "@steer/pi-contracts";
+} from "../attachments";
+import {
+  addComposerFiles,
+  clearComposerPendingSubmit,
+  composerFor,
+  removeComposerAttachment,
+  retryComposerAttachment,
+  setComposerDraft,
+  setComposerPendingSubmit,
+  takeComposerPayload,
+} from "../../store/composer";
 import type { Completion } from "@codemirror/autocomplete";
-import { openModelMenuRequest, runSlash, slashCommands, thinkingLevels } from "./slash";
-import { candidateInfoNode, createComposerView, type ComposerEditor } from "./composer-editor";
+import { openModelMenuRequest, runSlash, slashCommands, thinkingLevels } from "../slash";
+import { candidateInfoNode, createComposerView, type ComposerEditor } from "../composer-editor";
+import { AskCard } from "./ask-card";
 
 /** `12.3k`、`1M`、`840`：一眼的 token 数 */
 function formatTokens(tokens: number): string {
@@ -565,22 +569,16 @@ function SendSplitButton(props: { onQueue: () => void; onSteer: () => void; onIn
   );
 }
 
-/** ChatComposer 的命令式入口：对话 pane 的 drop 面把文件交到这里 */
-export interface ChatComposerHandle {
-  addFiles: (files: File[]) => void;
-  /** 暂存条目编辑：文本追加进草稿、图片回挂就绪附件，并聚焦（dock 经此移回） */
-  appendDraft: (text: string, images: RpcImageContent[]) => void;
-}
-
 /**
  * 会话 composer：输入加一行全右对齐的页脚。
  *
  * 图片：粘贴在输入区捕获（clipboardData.items）；文件拖拽由对话 pane 的根
- * 统一接管后经 ref 调 addFiles（composer 不再单独注册 drop，见 chat-view）。
+ * 统一接管后写 store/composer 的 addComposerFiles（不再经 ref）。
  * 图片先经 attachments.ts 的降采样管线：从进入管线起就有可见占位，落地换成
  * 缩略图，失败的留在条上可重试；发送时随 prompt/steer/follow_up 的 images
  * 字段一起走。当前模型的 input 不接受 image 时，粘贴不挂附件，只留一条安静
- * 提示（不打断输入）。
+ * 提示（不打断输入）。草稿/附件状态住 store/composer（per-session），
+ * CM6 是草稿的 view（同步协议见组件内注释）。
  */
 export function ChatComposer(props: {
   sessionId: string;
@@ -591,46 +589,25 @@ export function ChatComposer(props: {
   renderProbe?: () => void;
   /** 空闲直发成功（走 send，不是排队/引导）时上报：ChatView 据此滚底并恢复跟随 */
   onSubmitted?: () => void;
-  /** 对话 pane 的 drop 面经这里把文件交进来（附件状态仍住 composer） */
-  ref?: Ref<ChatComposerHandle>;
 }) {
   useReactive();
   props.renderProbe?.();
-  const draft = useSignal("");
-  /** CM6 编辑器句柄（草稿真源的宿主）与挂载点 */
+  // 草稿/附件/提示/在途/排队发送/节开合全住 store/composer（per-session，
+  // 独立信号根）。CM6 是草稿的 view：doc→store 经 onDraftChange，store→doc
+  // 经下面的同步 effect（setText 写前比对防回环 + IME composing 门）。
+  const composerState = () => composerFor(props.sessionId);
+  /** CM6 编辑器句柄与挂载点 */
   const editorRef = useRef<ComposerEditor | null>(null);
   const hostRef = useRef<HTMLDivElement | null>(null);
-  // 附件活在 composer 里（不进 store）：发送即清空就绪的，失败的留着可重试
-  const attached = useSignal<AttachmentEntry[]>([]);
-  /** 安静的图片提示（模型不收、超过张数）：4 秒后自己消失 */
-  const imageNotice = useSignal("");
-  const noticeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  /**
-   * 降采样在途张数。非 0 时发送位禁用；此时按下的发送记进 pendingSubmit，
-   * 等在途的图全部落地后自动发出——图与人按下的那一下都不悄悄丢。
-   */
-  const intakeBusy = useSignal(0);
-  const pendingSubmit = useRef(false);
-  const pendingModifiers = useRef<SubmitModifiers | undefined>(undefined);
-  const submitRef = useRef<(modifiers?: SubmitModifiers) => void>(() => {});
-  const attachmentSeq = useRef(0);
   const prepare = props.prepareImage ?? prepareImageAttachment;
-  // 监听器只装一次：回调现写进 ref，避免每次渲染重挂 native 监听
-  const intakeRef = useRef<(files: File[]) => void>(() => {});
-  const showNotice = (text: string) => {
-    imageNotice.value = text;
-    if (noticeTimer.current) clearTimeout(noticeTimer.current);
-    noticeTimer.current = setTimeout(() => {
-      imageNotice.value = "";
-      noticeTimer.current = null;
-    }, 4_000);
-  };
-  useEffect(() => () => {
-    if (noticeTimer.current) clearTimeout(noticeTimer.current);
-  }, []);
+  // CM6 键道只装一次：submit 现写 ref 避免闭包过期（组件内部细节，
+  // 不是跨组件脚手架——跨组件的 ChatComposerHandle 已随 store 归位删除）
+  const submitRef = useRef<(modifiers?: SubmitModifiers) => void>(() => {});
+  // store→doc 同步在 IME 组合期间的延后写（compositionend  flush）
+  const pendingWrite = useRef<string | null>(null);
   // CM6 编辑器只装一次：回调现写进 ref（submitRef 同款），避免闭包过期。
-  // 草稿真源是 doc；draft signal 是它的单向投影（docChanged → draft.value，
-  // signals 同值赋值不触发订阅者），程序化写入走 setText（写前比对，防回环）。
+  // 草稿真源是 store/composer；CM6 是它的 view（doc→store 经 onDraftChange，
+  // store→doc 经同步 effect，setText 写前比对防回环）。
   // sessionId 也经 ref 现取（app.tsx 的 ChatView 不带 key，同实例可能换 id）
   const sessionIdRef = useRef(props.sessionId);
   sessionIdRef.current = props.sessionId;
@@ -676,7 +653,7 @@ export function ChatComposer(props: {
       parent: host,
       commands: () => slashCommands(sessionIdRef.current),
       resolveArguments: resolveSlashArguments,
-      onDraftChange: (text) => (draft.value = text),
+      onDraftChange: (text) => setComposerDraft(sessionIdRef.current, text),
       onSubmit: (modifiers) => submitRef.current(modifiers),
       // 粘贴仲裁贴在 CM contentDOM 的用户级 handler（先于 CM 内建粘贴道）：
       // 剪贴板常常同时有多个表示——有表格文本证据时放行默认（文本落输入框），
@@ -685,14 +662,26 @@ export function ChatComposer(props: {
         const decision = arbitratePaste(event.clipboardData);
         if (decision.kind !== "attach") return false;
         event.preventDefault();
-        intakeRef.current(decision.files);
+        void addComposerFiles(sessionIdRef.current, decision.files, {
+          acceptsImages: acceptsImagesRef.current(),
+          prepare,
+        });
         return true;
       },
       placeholder: t(K.session.placeholder),
     });
     editorRef.current = editor;
+    // IME 组合结束的延后写 flush（规格 2）：组合期间 store 写进 pendingWrite，
+    // compositionend 后落进编辑器（写前比对防回环）
+    const onCompositionEnd = () => {
+      const text = pendingWrite.current;
+      pendingWrite.current = null;
+      if (text !== null && editor.getText() !== text) editor.setText(text);
+    };
+    editor.view.contentDOM.addEventListener("compositionend", onCompositionEnd);
     if (props.autofocus) editor.focus();
     return () => {
+      editor.view.contentDOM.removeEventListener("compositionend", onCompositionEnd);
       editorRef.current = null;
       editor.destroy();
     };
@@ -708,9 +697,37 @@ export function ChatComposer(props: {
   useSignalEffect(() => {
     if (viewFor(props.sessionId)?.editorText === undefined) return;
     const text = takeEditorText(props.sessionId) ?? "";
-    draft.value = text;
+    setComposerDraft(props.sessionId, text);
     editorRef.current?.setText(text);
     editorRef.current?.focus();
+  });
+  // store→doc 同步（规格 2/3）：外部写（编辑移回/预填/drop 后的草稿变更）
+  // 经这里落进编辑器；setText 写前比对防回环，IME 组合期间延后到
+  // compositionend（否则替换掉正在拼的组合段）。doc→store 投影在
+  // onDraftChange，同值不写回——两方向同帧收敛，无一帧旧值闪烁。
+  useSignalEffect(() => {
+    const text = composerState().draft;
+    const editor = editorRef.current;
+    if (!editor || editor.getText() === text) return;
+    if (editor.view.composing) {
+      pendingWrite.current = text;
+      return;
+    }
+    editor.setText(text);
+  });
+  // 聚焦请求（编辑移回/预填等 store 侧动作）：计数变化即聚焦
+  useSignalEffect(() => {
+    const seq = composerState().focusSeq;
+    if (seq > 0) editorRef.current?.focus();
+  });
+  // 在途归零＋有排队的发送：补发（原 finishIntake 的 store 版，submit 住 input）
+  useSignalEffect(() => {
+    const state = composerState();
+    if (state.intakeBusy === 0 && state.pendingSubmit) {
+      const { modifiers } = state.pendingSubmit;
+      clearComposerPendingSubmit(props.sessionId);
+      submitRef.current(modifiers);
+    }
   });
   const view = () => viewFor(props.sessionId);
   const streaming = () => view()?.streaming ?? false;
@@ -720,17 +737,20 @@ export function ChatComposer(props: {
   const waiting = () => view()?.sessionState === "waiting_user";
   // 失败的附件不算消息的一部分：既不挡发送，也不进 images
   const canSubmit = () =>
-    (draft.value.trim().length > 0 || readyAttachments(attached.value).length > 0) &&
+    (composerState().draft.trim().length > 0 || readyAttachments(composerState().attachments).length > 0) &&
     !!view() &&
     !modelsUnavailable() &&
     !waiting() &&
-    intakeBusy.value === 0;
+    composerState().intakeBusy === 0;
   // 模型能力门控：input 里没有 image 就不挂附件（目录没给 input 时不拦——
   // 未知不等于不支持，后端 SDK 仍会按模型归一化）。切换模型后立即生效。
   const acceptsImages = () => {
     const input = view()?.model?.input;
     return !input || input.includes("image");
   };
+  // 粘贴监听只装一次：能力门控现取（同 submitRef 的闭包纪律）
+  const acceptsImagesRef = useRef(acceptsImages);
+  acceptsImagesRef.current = acceptsImages;
   // 一个 composer 问一次模型目录，空态才知道原因；重试是回去的路
   const asked = useSignal(false);
   useSignalEffect(() => {
@@ -738,110 +758,13 @@ export function ChatComposer(props: {
     asked.value = true;
     void loadSessionModels(props.sessionId);
   });
-  const take = () => {
-    const text = draft.value;
-    draft.value = "";
-    // doc 是草稿真源：signal 清零的同时必须清编辑器（setText 空串经
-    // updateListener 回写 ""，同值无扰动）
+  /** 取走草稿与就绪附件（失败的留下可重试）；编辑器即时清空（本地镜像，
+   * 不等 effect——发送清框是同一帧的 UX） */
+  const takePayload = () => {
+    const payload = takeComposerPayload(props.sessionId);
     editorRef.current?.setText("");
-    return text;
+    return payload;
   };
-  /** intake 结束（含重试）：在途归零，把排队的那次发送补上 */
-  const finishIntake = () => {
-    intakeBusy.value -= 1;
-    if (intakeBusy.value === 0 && pendingSubmit.current) {
-      pendingSubmit.current = false;
-      // 走完整的 submit（斜杠草稿等门控与用户按下时一致），修饰键原样带上
-      const modifiers = pendingModifiers.current;
-      pendingModifiers.current = undefined;
-      submitRef.current(modifiers);
-    }
-  };
-  /** 一张图落地：成功换成就绪缩略图，失败换成带重试的 chip（File 留着） */
-  const runPrepare = async (id: string, file: File) => {
-    let result: PreparedResult;
-    try {
-      result = await prepare(file);
-    } catch {
-      result = { ok: false, reason: "unreadable" };
-    }
-    attached.value = settleAttachment(attached.value, id, result, file);
-  };
-  // 粘贴/拖拽进来的文件：先验模型能力，再逐张走降采样管线。每张图在管线开始
-  // 时就挂占位（preparing）——在途可见，落地可见，失败也可见（带重试/移除）。
-  const intake = async (files: File[]) => {
-    if (files.length === 0) return;
-    if (!acceptsImages()) {
-      showNotice(t(K.session.imageUnsupported));
-      return;
-    }
-    const accepted: Array<{ id: string; file: File }> = [];
-    let list = attached.value;
-    let full = false;
-    for (const file of files) {
-      attachmentSeq.current += 1;
-      const id = `image:${attachmentSeq.current}`;
-      const next = beginAttachment(list, id, file);
-      list = next.list;
-      if (next.rejected) {
-        full = true;
-        continue;
-      }
-      accepted.push({ id, file });
-    }
-    attached.value = list;
-    if (full) showNotice(t(K.session.imageLimit, { count: MAX_ATTACHMENTS }));
-    if (accepted.length === 0) return;
-    // 在途期间发送位禁用；已按下的发送排到全部落地之后（不丢图、不丢话）
-    intakeBusy.value += 1;
-    try {
-      for (const item of accepted) await runPrepare(item.id, item.file);
-    } finally {
-      finishIntake();
-    }
-  };
-  /** 失败 chip 的重试：回到占位，同一份 File 再走一遍管线 */
-  const retry = async (id: string) => {
-    const entry = attached.value.find((candidate) => candidate.id === id);
-    if (!entry || entry.status !== "failed") return;
-    attached.value = retryAttachment(attached.value, id);
-    intakeBusy.value += 1;
-    try {
-      await runPrepare(id, entry.file);
-    } finally {
-      finishIntake();
-    }
-  };
-  intakeRef.current = (files) => void intake(files);
-  // 暂存编辑移回：文本追加（有草稿则空两行接在后）、图片回挂就绪附件、聚焦。
-  // 图片已是归一化的 base64，直接成就绪 chip（尺寸事实缺失不影响渲染与再发）。
-  const appendDraftRef = useRef<(text: string, images: RpcImageContent[]) => void>(() => {});
-  appendDraftRef.current = (text, images) => {
-    draft.value = draft.value.trim() ? `${draft.value}\n\n${text}` : text;
-    if (images.length > 0) {
-      const restored: AttachmentEntry[] = images.map((image) => {
-        attachmentSeq.current += 1;
-        const id = `image:${attachmentSeq.current}`;
-        return {
-          id,
-          status: "ready",
-          file: new File([], id),
-          image: { id, mimeType: image.mimeType, data: image.data, byteLength: image.data.length, width: 0, height: 0 },
-        };
-      });
-      attached.value = [...attached.value, ...restored];
-    }
-    editorRef.current?.setText(draft.value);
-    editorRef.current?.focus();
-  };
-  useImperativeHandle(
-    props.ref,
-    () => ({
-      addFiles: (files: File[]) => intakeRef.current(files),
-      appendDraft: (text: string, images: RpcImageContent[]) => appendDraftRef.current(text, images),
-    }),
-    [],
-  );
   const currentEffort = () => !!(view()?.thinkingLevel ?? view()?.configOptions.find((option) => option.id === "thought_level"));
   // 扩展旁路界面请求（setStatus / setWidget）：安静一行——faint 小字，没有就不画
   const statusText = () =>
@@ -857,7 +780,7 @@ export function ChatComposer(props: {
   // 其余原样进 prompt）。候选名单、模糊过滤、键盘导航与 IME 组合门控全部交给
   // CM6 autocomplete 原生机制（见 composer-editor.ts），这里不再维护手搓弹层。
   const slashDraft = () => {
-    const text = draft.value.trimStart();
+    const text = composerState().draft.trimStart();
     return text.startsWith("/") ? text : "";
   };
   const runDraft = () => {
@@ -869,25 +792,17 @@ export function ChatComposer(props: {
     void runSlash(props.sessionId, text).then((outcome) => {
       if (outcome.kind === "prompt" && idle) props.onSubmitted?.();
     });
-    draft.value = "";
+    setComposerDraft(props.sessionId, "");
     editorRef.current?.setText("");
     return true;
   };
   /** 有可发的内容（草稿或就绪附件）——split 按钮与停止的形态分界。 */
-  const hasContent = () => draft.value.trim().length > 0 || readyAttachments(attached.value).length > 0;
-  /** 取走草稿与就绪附件（失败的留下可重试）。 */
-  const takePayload = () => {
-    const text = take();
-    const images = toRpcImagesFromEntries(attached.value);
-    if (images.length > 0) attached.value = attached.value.filter((entry) => entry.status === "failed");
-    return { text, images };
-  };
+  const hasContent = () => composerState().draft.trim().length > 0 || readyAttachments(composerState().attachments).length > 0;
   /** 按钮/菜单的直接发送道（取当前草稿）；空闲时各道都降级为普通发送。 */
   const sendVia = (lane: "queue" | "steer" | "interrupt") => {
     if (runDraft()) return;
-    if (intakeBusy.value > 0) {
-      pendingSubmit.current = true;
-      pendingModifiers.current = lane === "interrupt" ? { mod: true, shift: true, alt: false } : lane === "steer" ? { mod: true, shift: false, alt: false } : undefined;
+    if (composerState().intakeBusy > 0) {
+      setComposerPendingSubmit(props.sessionId, lane === "interrupt" ? { mod: true, shift: true, alt: false } : lane === "steer" ? { mod: true, shift: false, alt: false } : undefined);
       return;
     }
     if (!hasContent() || !view() || modelsUnavailable()) return;
@@ -906,9 +821,8 @@ export function ChatComposer(props: {
   const submit = (modifiers?: SubmitModifiers) => {
     if (runDraft()) return;
     // 图还在降采样：把这一下记下来，落地后自动发（草稿与附件原样留着）
-    if (intakeBusy.value > 0) {
-      pendingSubmit.current = true;
-      pendingModifiers.current = modifiers;
+    if (composerState().intakeBusy > 0) {
+      setComposerPendingSubmit(props.sessionId, modifiers);
       return;
     }
     // 运行中＋空草稿＋有暂存： plain Enter 立即发队首（fast-track）
@@ -937,17 +851,19 @@ export function ChatComposer(props: {
     <View
       testID="session-composer"
       style={{
+        // 列宽归 dock（COMPOSER_COLUMN 单一真源）：这里不写 maxWidth/alignSelf
         width: "100%",
-        maxWidth: 820,
-        alignSelf: "center",
         gap: 6,
         position: "relative",
-        // 分隔线是 composer 自己的，正好它自己宽
+        // 分隔线是 composer 自己的，正好列宽
         borderTopWidth: 1,
         borderTopColor: token("line"),
         paddingTop: 8,
       }}
     >
+      {/* AskCard 属于输入道（决策 a）：阻塞作答不是 bar，不折叠——发丝线之下、
+          B 组行（no-model 等）之上。没有待答提问时自渲染为空 */}
+      <AskCard sessionId={props.sessionId} />
       {/* 没有模型不是死 composer：输入还在，发送等着，一行点名原因带自己的重试 */}
       <If when={modelsUnavailable()}>
         <View testID="session-no-model" class="flex-row items-start gap-1.5">
@@ -967,10 +883,10 @@ export function ChatComposer(props: {
         </View>
       </If>
       {/* 图片的安静提示：模型不收、超过张数——faint 一行，4 秒自散 */}
-      <If when={!!imageNotice.value}>
+      <If when={!!composerState().notice}>
         <View testID="session-image-notice" class="flex-row items-center gap-1.5">
           <Glyph name="alert" size={10} tint={token("faint")} />
-          <Text class="text-[11px] leading-[16px] text-faint">{imageNotice.value}</Text>
+          <Text class="text-[11px] leading-[16px] text-faint">{composerState().notice}</Text>
         </View>
       </If>
       {/* 扩展的旁路界面请求：状态行（多键「 · 」连接）与输入框上方的工作指示 */}
@@ -983,9 +899,9 @@ export function ChatComposer(props: {
         <WidgetBlock key={key} testID={widgetTestID(key)} lines={widget.lines ?? []} />
       ))}
       <AttachmentStrip
-        entries={attached.value}
-        onRemove={(id) => (attached.value = removeAttachmentEntry(attached.value, id))}
-        onRetry={(id) => void retry(id)}
+        entries={composerState().attachments}
+        onRemove={(id) => removeComposerAttachment(props.sessionId, id)}
+        onRetry={(id) => void retryComposerAttachment(props.sessionId, id, prepare)}
       />
       {/* CM6 编辑器的挂载点。testID=session-input 落在 CM 的 contentDOM 上
           （composer-editor 的 contentAttributes）；斜杠候选弹层由 CM 的

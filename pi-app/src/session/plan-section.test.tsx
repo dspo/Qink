@@ -1,16 +1,18 @@
 /**
- * 计划横幅与计划面板的组件测试：横幅的当前项、enabled unknown 不闪卡、
- * enabled false 的 faint 提示、点击开面板；面板的勾选/promote/remove/添加
- * 各发各的 op，应答的计划回画（响应驱动，无乐观补丁），写失败的原因码
- * 安静一行。命令断言的是桥上线上的 payload。
+ * 计划节的组件测试（原 plan-panel.test 改写：侧栏退役，深操作内迁展开体）：
+ * 摘要行的当前项、enabled unknown 不闪卡、enabled false 的 faint 提示、点击
+ * 摘要开合展开体；展开体的勾选/promote/remove/添加各发各的 op，应答的计划回画
+ * （响应驱动，无乐观补丁），写失败的原因码安静一行。命令断言的是桥上线上的
+ * payload。能力守恒对照 docs/composer-dock.md §7：原面板能做的每件事展开体都能做。
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
+import { useSignal } from "@preact/signals-react";
 import type { TodoFile } from "@steer/pi-contracts";
 import { FakeSessionBridge } from "../bridge/fake";
-import { PlanBanner } from "./plan-banner";
-import { PlanPanel, openPlanPanel, planPanelSession } from "./plan-panel";
+import { PlanSection } from "./composer/bars/plan";
 import { bindBridge, resetStore } from "../store/sessions";
+import { useReactive } from "../ui/reactive";
 
 const SESSION = "test-session";
 
@@ -100,30 +102,35 @@ function lastWrite(bridge: FakeSessionBridge): Record<string, unknown> {
   return JSON.parse(line);
 }
 
-function panelNode(testID: string): Element | null {
+function node(testID: string): Element | null {
   return document.body.querySelector(`[data-testid=${testID}]`);
+}
+
+/** 开合受控的挂载壳（模拟 dock 的风琴消费方式）：摘要点击真的开合 */
+function Harness(props: { initialOpen?: boolean }) {
+  useReactive();
+  const open = useSignal(props.initialOpen ?? false);
+  return <PlanSection sessionId={SESSION} open={open.value} onToggle={() => (open.value = !open.value)} />;
 }
 
 beforeEach(() => {
   resetStore();
-  planPanelSession.value = null;
 });
 afterEach(() => {
   cleanup();
-  planPanelSession.value = null;
 });
 
-describe("PlanBanner", () => {
+describe("PlanSection 摘要", () => {
   test("当前项：进行中的一步在 spinner 下；首答之前不画（不闪卡）", async () => {
     const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
     bindBridge(bridge);
     respond(bridge, "get_state", STATE_DATA);
     respond(bridge, "get_entries", { entries: [], leafId: null });
-    const page = render(<PlanBanner sessionId={SESSION} />);
+    const page = render(<Harness />);
     await act(async () => {
       await tick();
     });
-    // list 还没答：enabled unknown，横幅不画
+    // list 还没答：enabled unknown，摘要不画
     expect(page.queryByTestId("plan-banner")).toBeNull();
     await act(async () => {
       respond(bridge, "_zu/todos/list", { enabled: true, plan: PLAN });
@@ -137,64 +144,76 @@ describe("PlanBanner", () => {
   test("没有当前项（全部干完）不画；enabled false 给 faint 提示", async () => {
     const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
     await bind(bridge, PLAN_ALL_DONE);
-    const page = render(<PlanBanner sessionId={SESSION} />);
+    const page = render(<Harness />);
     expect(page.queryByTestId("plan-banner")).toBeNull();
     page.unmount();
 
     const disabled = new FakeSessionBridge(SESSION, "/tmp/workdir");
     await bind(disabled, PLAN, false);
-    const page2 = render(<PlanBanner sessionId={SESSION} />);
+    const page2 = render(<Harness />);
     expect(page2.queryByTestId("plan-banner")).not.toBeNull();
     expect(page2.queryByTestId("plan-banner-disabled")!.textContent).toContain("已关");
   });
 
-  test("点击横幅开面板；非模态（无遮罩）、面板自身关闭钮收起", async () => {
+  test("点击摘要开合展开体（原「开面板」语义退役）；再点收起", async () => {
     const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
     await bind(bridge);
-    const page = render(
-      <>
-        <PlanBanner sessionId={SESSION} />
-        <PlanPanel sessionId={SESSION} />
-      </>,
-    );
-    expect(panelNode("plan-panel")).toBeNull();
+    const page = render(<Harness />);
+    // 收起态：步骤列表不在
+    expect(node("plan-item-t-1")).toBeNull();
+    expect(page.queryByTestId("plan-banner")!.getAttribute("aria-expanded")).toBe("false");
     act(() => fireEvent.click(page.queryByTestId("plan-banner")!));
-    expect(panelNode("plan-panel")).not.toBeNull();
-    // 非模态：没有遮罩/背板元素，面板开着不拦别人
-    expect(panelNode("plan-backdrop")).toBeNull();
-    // 组标题与散件道都在
-    expect(panelNode("plan-group-g-1")).not.toBeNull();
+    expect(page.queryByTestId("plan-banner")!.getAttribute("aria-expanded")).toBe("true");
+    // 组标题与散件道都在展开体里；没有遮罩/背板（全内联，无覆盖层）
+    expect(node("plan-group-g-1")).not.toBeNull();
     expect(document.body.textContent).toContain("散件草稿");
+    expect(node("plan-backdrop")).toBeNull();
+    // 底栏 = 添加输入 + 按钮（原面板底部表单内迁）
+    expect(node("plan-add-input")).not.toBeNull();
+    expect(node("plan-add")).not.toBeNull();
+    // 再点摘要：收起
+    act(() => fireEvent.click(page.queryByTestId("plan-banner")!));
+    expect(node("plan-group-g-1")).toBeNull();
+    expect(node("plan-add-input")).toBeNull();
+  });
 
-    act(() => {
-      openPlanPanel(SESSION);
+  test("展开着时全部干完节不消失（原侧栏开着不随横幅退场）；收起后才退场", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    await bind(bridge);
+    const page = render(<Harness initialOpen />);
+    expect(node("plan-item-t-1")).not.toBeNull();
+    // 勾选完成最后一项进行中：write op 上桥、应答带写后计划（真实刷新路径；
+    // 对已落定的 list 命令 id 重复应答会被 store 忽略）
+    act(() => fireEvent.click(node("plan-toggle-t-2")!));
+    await act(async () => {
+      respond(bridge, "_zu/todos/write", { plan: PLAN_ALL_DONE });
+      await tick();
     });
-    expect(panelNode("plan-panel")).not.toBeNull();
-    act(() => fireEvent.click(panelNode("plan-close")!));
-    expect(panelNode("plan-panel")).toBeNull();
+    // 干完的计划仍可勾选重开（能力守恒）
+    expect(node("plan-banner")).not.toBeNull();
+    expect(node("plan-toggle-t-2")).not.toBeNull();
+    act(() => fireEvent.click(page.queryByTestId("plan-banner")!));
+    expect(page.queryByTestId("plan-banner")).toBeNull();
   });
 });
 
-describe("PlanPanel", () => {
+describe("PlanSection 展开体（原 PlanPanel 能力内迁）", () => {
   async function mountOpen(plan: TodoFile = PLAN): Promise<FakeSessionBridge> {
     const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
     await bind(bridge, plan);
-    render(<PlanPanel sessionId={SESSION} />);
-    act(() => {
-      openPlanPanel(SESSION);
-    });
+    render(<Harness initialOpen />);
     return bridge;
   }
 
   test("勾选发 update op；应答的计划回画（无乐观补丁）", async () => {
     const bridge = await mountOpen();
-    act(() => fireEvent.click(panelNode("plan-toggle-t-4")!));
+    act(() => fireEvent.click(node("plan-toggle-t-4")!));
     expect(lastWrite(bridge)).toMatchObject({
       type: "_zu/todos/write",
       op: { kind: "update", id: "t-4", status: "done" },
     });
     // 应答没回来之前不翻本地状态
-    expect(panelNode("plan-toggle-t-4")!.getAttribute("aria-checked")).toBe("false");
+    expect(node("plan-toggle-t-4")!.getAttribute("aria-checked")).toBe("false");
     const after: TodoFile = {
       ...PLAN,
       groups: [{ id: "g-1", title: "交付", todos: [PLAN.groups[0]!.todos[0]!, { ...PLAN.groups[0]!.todos[1]!, status: "done", verification: "看过" }] }],
@@ -203,66 +222,76 @@ describe("PlanPanel", () => {
       respond(bridge, "_zu/todos/write", { plan: after });
       await tick();
     });
-    expect(panelNode("plan-toggle-t-4")!.getAttribute("aria-checked")).toBe("true");
+    expect(node("plan-toggle-t-4")!.getAttribute("aria-checked")).toBe("true");
     // 再点重开：发 pending
-    act(() => fireEvent.click(panelNode("plan-toggle-t-4")!));
+    act(() => fireEvent.click(node("plan-toggle-t-4")!));
     expect(lastWrite(bridge)).toMatchObject({ op: { kind: "update", id: "t-4", status: "pending" } });
   });
 
   test("promote 与 remove 各发各的 op", async () => {
     const bridge = await mountOpen();
-    act(() => fireEvent.click(panelNode("plan-promote-t-3")!));
+    act(() => fireEvent.click(node("plan-promote-t-3")!));
     expect(lastWrite(bridge)).toMatchObject({ op: { kind: "promote", id: "t-3" } });
-    act(() => fireEvent.click(panelNode("plan-remove-t-1")!));
+    act(() => fireEvent.click(node("plan-remove-t-1")!));
     expect(lastWrite(bridge)).toMatchObject({ op: { kind: "remove", id: "t-1" } });
   });
 
   test("添加：按钮与回车都发 add op（origin user），草稿清空", async () => {
     const bridge = await mountOpen();
-    const input = panelNode("plan-add-input") as HTMLInputElement;
+    const input = node("plan-add-input") as HTMLInputElement;
     act(() => fireEvent.change(input, { target: { value: "  新的步骤  " } }));
-    act(() => fireEvent.click(panelNode("plan-add")!));
+    act(() => fireEvent.click(node("plan-add")!));
     expect(lastWrite(bridge)).toMatchObject({ op: { kind: "add", title: "新的步骤", origin: "user" } });
-    expect((panelNode("plan-add-input") as HTMLInputElement).value).toBe("");
+    expect((node("plan-add-input") as HTMLInputElement).value).toBe("");
 
-    act(() => fireEvent.change(panelNode("plan-add-input")!, { target: { value: "回车加的" } }));
-    act(() => fireEvent.keyDown(panelNode("plan-add-input")!, { key: "Enter" }));
+    act(() => fireEvent.change(node("plan-add-input")!, { target: { value: "回车加的" } }));
+    act(() => fireEvent.keyDown(node("plan-add-input")!, { key: "Enter" }));
     expect(lastWrite(bridge)).toMatchObject({ op: { kind: "add", title: "回车加的", origin: "user" } });
   });
 
   test("user 来源的条目带轻量标记；写失败的原因码安静一行，成功即清", async () => {
     const bridge = await mountOpen();
-    expect(panelNode("plan-item-t-3")!.textContent).toContain("你添加的");
-    act(() => fireEvent.click(panelNode("plan-promote-t-3")!));
+    expect(node("plan-item-t-3")!.textContent).toContain("你添加的");
+    act(() => fireEvent.click(node("plan-promote-t-3")!));
     await act(async () => {
       respondFailure(bridge, "_zu/todos/write", "grouped-step");
       await tick();
     });
-    expect(panelNode("plan-op-failed")!.textContent).toContain("grouped-step");
+    expect(node("plan-op-failed")!.textContent).toContain("grouped-step");
     // 下一次成功（新的一次编辑、新的应答）清掉
-    act(() => fireEvent.click(panelNode("plan-promote-t-3")!));
+    act(() => fireEvent.click(node("plan-promote-t-3")!));
     await act(async () => {
       respond(bridge, "_zu/todos/write", { plan: PLAN });
       await tick();
     });
-    expect(panelNode("plan-op-failed")).toBeNull();
+    expect(node("plan-op-failed")).toBeNull();
   });
 
-  test("面板自己的编辑回画：promote 的应答让草稿进组（promote 入口消失）", async () => {
+  test("节自己的编辑回画：promote 的应答让草稿进组（promote 入口消失）", async () => {
     const after: TodoFile = {
       v: 1,
       todos: [PLAN.todos[0]!],
       groups: [...PLAN.groups, { id: "g-2", title: "散件草稿", todos: [{ ...PLAN.todos[1]!, status: "pending" }] }],
     };
     const bridge = await mountOpen();
-    act(() => fireEvent.click(panelNode("plan-promote-t-3")!));
+    act(() => fireEvent.click(node("plan-promote-t-3")!));
     await act(async () => {
       respond(bridge, "_zu/todos/write", { plan: after });
       await tick();
     });
     // 条目还在（promote 保留 id），但 promote 只属于散件道：入口消失，新组在
-    expect(panelNode("plan-item-t-3")).not.toBeNull();
-    expect(panelNode("plan-promote-t-3")).toBeNull();
-    expect(panelNode("plan-group-g-2")).not.toBeNull();
+    expect(node("plan-item-t-3")).not.toBeNull();
+    expect(node("plan-promote-t-3")).toBeNull();
+    expect(node("plan-group-g-2")).not.toBeNull();
+  });
+
+  test("空计划（enabled 但无条目）展开体给空态一句话", async () => {
+    const empty: TodoFile = { v: 1, todos: [], groups: [] };
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    await bind(bridge, empty);
+    // 无当前项：摘要默认不画；受控展开（风琴归 store 后由 when 谓词收口）
+    render(<PlanSection sessionId={SESSION} open onToggle={() => {}} />);
+    expect(node("plan-empty")).not.toBeNull();
+    expect(node("plan-add-input")).not.toBeNull();
   });
 });

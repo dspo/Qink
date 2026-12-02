@@ -1,7 +1,8 @@
 /**
  * ask_user_question 的问题卡（ ask.tsx 的移植，issue 见 plan）。
  *
- * 停靠在 composer 上方：ask 阻塞模型等用户回答。一条卡 =
+ * 归属输入道（composer/input.tsx 发丝线之下）：ask 阻塞模型等用户回答，
+ * 不是 bar、不折叠。一条卡 =
  * 一次工具调用：1–4 道题按页显示一道（`1/n` 进度），单选画圆、多选画方框，
  * 再次点击取消选择。每题一个自定义输入框，带「先聊聊这个」开关：默认输入
  * 的文字是答案，开关打开后是讨论笔记。
@@ -13,13 +14,13 @@
  * Skip 取消整张卡，后端告诉模型「没有答案，继续」。
  */
 import { useSignal, useSignalEffect } from "@preact/signals-react";
-import { If, Text, View } from "../ui/nsh";
-import { Input } from "../ui/input";
-import { Glyph, motionStyle } from "../ui/glyphs";
-import { token } from "../ui/tokens";
-import { K, t } from "../ui/i18n";
-import { useReactive } from "../ui/reactive";
-import { answerAsk, viewFor, type PendingAsk } from "../store/sessions";
+import { If, Text, View } from "../../ui/nsh";
+import { Input } from "../../ui/input";
+import { Glyph, motionStyle } from "../../ui/glyphs";
+import { token } from "../../ui/tokens";
+import { K, t } from "../../ui/i18n";
+import { useReactive } from "../../ui/reactive";
+import { answerAsk, viewFor, type PendingAsk } from "../../store/sessions";
 import type { AskAnswer, AskQuestion, AskResponse } from "@steer/pi-contracts";
 
 function pendingFor(sessionId: string): PendingAsk | undefined {
@@ -137,7 +138,7 @@ export function AskCard(props: { sessionId: string }) {
         <Text class="text-[12px] text-foreground" numberOfLines={3}>
           {question()?.question}
         </Text>
-        <View style={{ gap: 4 }}>
+        <View style={{ gap: 4, maxHeight: 240, overflowY: "auto" }}>
           {(question()?.options ?? []).map((option, optionIndex) => {
             const selected = pickedFor(index()).includes(optionIndex);
             const multi = question()?.multiSelect === true;

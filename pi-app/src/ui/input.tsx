@@ -87,12 +87,10 @@ export interface InputHandle {
   setSelection(start: number, end?: number): void;
 }
 
-/** 提交回车携带的修饰键：mod 已按平台归一（mac＝metaKey，其余＝ctrlKey）。 */
-export interface SubmitModifiers {
-  mod: boolean;
-  shift: boolean;
-  alt: boolean;
-}
+/** 提交回车携带的修饰键：定义住 store/composer（领域状态），这里转出供
+ * UI 消费方沿用旧路径——store 不依赖 UI 基元，方向反过来。 */
+import type { SubmitModifiers } from "../store/composer";
+export type { SubmitModifiers } from "../store/composer";
 
 /** 主修饰键是否 mac（⌘）：决定 mod 取 metaKey 还是 ctrlKey。 */
 export function isMacPlatform(): boolean {

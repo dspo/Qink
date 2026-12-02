@@ -10,7 +10,7 @@ import { join } from "node:path";
 
 const uiDir = import.meta.dir;
 
-/** 本任务拥有的 session 界面文件（composer.tsx 由另一代理处理，不在清单） */
+/** 本任务拥有的 session 界面文件（含 composer/** 模块——列宽/折叠节/输入道都在内） */
 const OWNED_SESSION_FILES = [
   "tool-block.tsx",
   "thinking-block.tsx",
@@ -21,6 +21,13 @@ const OWNED_SESSION_FILES = [
   "history-loading.tsx",
   "copy-button.tsx",
   "message-rail.tsx",
+  "composer/dock.tsx",
+  "composer/section.tsx",
+  "composer/input.tsx",
+  "composer/ask-card.tsx",
+  "composer/bars/plan.tsx",
+  "composer/bars/queue.tsx",
+  "composer/bars/subagents.tsx",
 ];
 
 /** 去空白后的样式表文本：断言规则形状，不受排版影响 */

@@ -51,6 +51,7 @@ import {
   type TranscriptState,
   type UserEntry,
 } from "./transcript";
+import { composerFor, resetComposers, setOpenSection, unbindComposerUi } from "./composer";
 
 /** 会话条目里 type 为 "custom" 的条目（customType + data 原样保留） */
 export type CustomEntry = Extract<SessionEntry, { type: "custom" }>;
@@ -159,7 +160,6 @@ export interface StagingState {
   entries: StagingEntry[];
   /** 手动停止后置 true：条目保留但不自动投递，直到再发/再入队恢复 */
   paused: boolean;
-  expanded: boolean;
 }
 
 /**
@@ -674,7 +674,7 @@ export function viewFor(id: string | null | undefined): SessionView | undefined 
 /** 每个会话的暂存队列（运行中发送三态的客户端侧），按会话 id */
 export const staging = signal<Record<string, StagingState>>({});
 
-const BLANK_STAGING: StagingState = { entries: [], paused: false, expanded: true };
+const BLANK_STAGING: StagingState = { entries: [], paused: false };
 
 /** 一个会话的暂存状态；没有则给空态（不写回，读侧免判空） */
 export function stagingFor(id: string | null | undefined): StagingState {
@@ -688,6 +688,8 @@ function patchStaging(id: string, patch: Partial<StagingState>): void {
 
 function setStagingEntries(id: string, entries: StagingEntry[]): void {
   patchStaging(id, { entries });
+  // 队列空即退场（无残留操作）：开合单值若指向队列则清 null（不动计划/子代理）
+  if (entries.length === 0 && composerFor(id).openSection === "queue") setOpenSection(id, null);
 }
 
 /**
@@ -883,6 +885,9 @@ export function unbind(): void {
   clearAllUiRequestTimers();
   if (previous) dropPendingUi(previous.id);
   previous?.unsubscribe();
+  // composer 的纯 UI 态（开合/排队发送）随桥撤下；草稿/附件/节草稿有意保留
+  // （跨重载存活是好事——队列是投递承诺，草稿是用户未完成的输入，语义不同）
+  if (previous) unbindComposerUi(previous.id);
   // 暂存是客户端侧状态，随桥断开撤下（重载后不复活，与 Zed 的队列同语义）。
   if (previous && staging.value[previous.id]) {
     const next = { ...staging.value };
@@ -1562,6 +1567,8 @@ export function queueMessage(text: string, images: RpcImageContent[] = []): void
   batch(() => {
     setStagingEntries(id, [...stagingFor(id).entries, entry]);
     patchStaging(id, { paused: false });
+    // 入列回执（v3.2）：同一笔写入里展开队列、关其他节（风琴单值）
+    setOpenSection(id, "queue");
   });
 }
 
@@ -1587,6 +1594,7 @@ export function steerMessage(text: string, images: RpcImageContent[] = []): void
   batch(() => {
     setStagingEntries(id, [...stagingFor(id).entries, entry]);
     patchStaging(id, { paused: false });
+    setOpenSection(id, "queue");
   });
   steerRpc(id, entry.id, trimmed, images);
 }
@@ -1820,12 +1828,6 @@ export function clearStaging(): void {
   const hadSteer = before.some((entry) => entry.steer && entry.steerAck);
   setStagingEntries(id, []);
   if (hadSteer) rebuildSteerQueue(id, before);
-}
-
-/** 停靠区展开/收起。 */
-export function setStagingExpanded(expanded: boolean): void {
-  const id = boundId.value;
-  if (id) patchStaging(id, { expanded });
 }
 
 /**
@@ -2141,6 +2143,7 @@ export function resetStore(): void {
   sessionSubagents.value = {};
   subagentAbortPending.value = {};
   pendingUi.value = {};
+  resetComposers();
   extensionEvents.value = [];
   bootPhases.value = [];
   optimisticSeq = 0;

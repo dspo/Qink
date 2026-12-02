@@ -11,13 +11,14 @@
  * - interrupted / error（快照都没拿到的）：加载失败面 + retrySession；
  * - loaded 之后的 interrupted / error：转录的页脚 QuietLine（转录活得比它久）。
  *
- * 停靠区：nsh 是 PlanBanner + AskCard + ChatComposer 的固定顺序（计划是
- * 上下文、ask 阻塞模型；工具审批卡一条已随审批门整体移除）。PlanBanner
- * （plan-banner.tsx）读会话的计划投影（`_zu/todos/*` 通道），点击开计划
- * 面板——面板本体（plan-panel.tsx）是非模态覆盖层，挂在转录容器里
- * （inspector 形态，不占停靠缝也不盖停靠栈）；AskCard（ask-card.tsx）读
- * 待答的结构化提问，ElicitationDialog（elicitation.tsx）与 ChatComposer
- * （composer.tsx）都是完整实现。
+ * 停靠区：归 composer 模块（session/composer/dock.tsx 的 ComposerDock）——
+ * 列宽单一真源 COMPOSER_COLUMN 只在 dock 一处持有，bar 与输入道同列。
+ * 顺序是 proximity 阶梯 + 全内联（本项目决定，不再沿 nsh 现状）：三节统一
+ * 折叠节语法，计划编辑与子代理派发在展开体里；run 行直达只读页签
+ * （openSubagentSheet，转录的完整投影属于一个会话面）；侧栏抽屉已退役
+ * （原 PlanPanel/SubagentRoster 挂载点随抽屉删除）。AskCard 归输入道
+ * （composer/input.tsx 发丝线之下）；ElicitationDialog（elicitation.tsx）
+ * 与 ChatComposer（composer/input.tsx）都是完整实现。
  *
  * 只读形态（子代理转录页签，判据是 store 的 sessionReadOnly，即桥的 readOnly）：
  * composer 那一整块**不渲染**——不是 disabled、不留假输入框、不画「只读」横幅，
@@ -36,13 +37,9 @@ import { List, type ListRef, type ListScrollEvent, isFollowingBottom } from "../
 import { retrySession, sessionReadOnly, viewFor } from "../store/sessions";
 import { transcriptRows, type Entry } from "../store/transcript";
 import { EntryRow, Caret } from "./entry-row";
-import { ChatComposer, type ChatComposerHandle } from "./composer";
+import { ComposerDock } from "./composer/dock";
+import { addComposerFiles } from "../store/composer";
 import { ElicitationDialog } from "./elicitation";
-import { AskCard } from "./ask-card";
-import { QueueDock } from "./queue-dock";
-import { PlanBanner } from "./plan-banner";
-import { PlanPanel } from "./plan-panel";
-import { SubagentBanner, SubagentRoster } from "./subagent-roster";
 import { MessageRail } from "./message-rail";
 import { SessionBanner } from "./session-banner";
 import { HistoryLoading } from "./history-loading";
@@ -150,9 +147,11 @@ export function Conversation(props: { id: string }) {
   const railScroll = useSignal<ListScrollEvent | null>(null);
   const railOn = useSignal(false);
   // 文件 drop 的唯一入口是对话 pane 的根：转录区、空态、composer 同一 drop
-  // surface。附件状态仍住 composer，经它的命令式入口交进去
+  // surface。附件状态住 store/composer，drop 直接写 store（不再经 ref）
   const paneRef = useRef<HTMLDivElement | null>(null);
-  const composerRef = useRef<ChatComposerHandle | null>(null);
+  // drop 监听只装一次：会话 id 现取（同实例可能换 id，bind 过渡）
+  const dropIdRef = useRef(props.id);
+  dropIdRef.current = props.id;
   const dropActive = useSignal(false);
   // 只读形态（桥的 readOnly）：composer 那一整块不渲染，pane 级 drop 也一并让位
   // ——它的唯一出口是 composer 的附件入口，挂着监听只会给用户一个按下去什
@@ -181,7 +180,11 @@ export function Conversation(props: { id: string }) {
       // 任何文件都不让浏览器接管（否则它会把文件当导航打开）；只有图片进管线
       if ((event.dataTransfer?.files.length ?? 0) > 0) event.preventDefault();
       const files = imageFilesFromDrop(event.dataTransfer);
-      if (files.length > 0) composerRef.current?.addFiles(files);
+      if (files.length > 0) {
+        const id = dropIdRef.current;
+        const input = viewFor(id)?.model?.input;
+        void addComposerFiles(id, files, { acceptsImages: !input || input.includes("image") });
+      }
     };
     // 拖出窗口的三路兜底，杜绝悬停提示残留：离开文档（relatedTarget 为空）、
     // 窗口失焦、拖拽本身结束（源节点被移除时不会补 dragleave）
@@ -248,10 +251,6 @@ export function Conversation(props: { id: string }) {
       style={{ minHeight: 0, position: "relative" }}
     >
       <View testID="transcript" class="flex-1 bg-background" style={{ minHeight: 0, position: "relative" }}>
-        {/* 计划面板与非模态的子代理名册（inspector 形态）：挂在转录容器里，纵向
-            被它约束——底部不压 composer 上方的停靠栈；开着不影响对话交互 */}
-        <PlanPanel sessionId={props.id} />
-        <SubagentRoster sessionId={props.id} />
         <MessageRail
           entries={entries}
           streaming={streaming}
@@ -311,22 +310,11 @@ export function Conversation(props: { id: string }) {
           </View>
         </If>
       </View>
-      {/* composer 自己画发丝线，正好是它自己的宽度。只读形态整块不渲染（
-          定案）：不是 disabled、不留假输入框、不画「只读」横幅——无法输入本身就是
-          结论，多一句横幅只是把一个坏掉的输入框摆在用户面前 */}
+      {/* 停靠坞：bar 与输入道同列，列宽真源在 dock；发丝线仍是 composer 自己的
+          borderTop。只读形态整块不渲染（ 定案）：不是 disabled、不留假输入框、
+          不画「只读」横幅——无法输入本身就是结论 */}
       {readOnly() ? null : (
-        <View testID="composer" class="bg-background" style={{ paddingHorizontal: 24, paddingTop: 8, paddingBottom: 10, gap: 8 }}>
-          {/* nsh 的固定停靠顺序是 PlanBanner → AskCard → ChatComposer（计划
-              是上下文、ask 阻塞模型；审批卡一条已随审批门移除）；横幅无计划
-              不画，面板本体在 ChatView 的抽屉里。子代理名册的入口加了同一
-              条件——有运行才画（上下文的上下文，排在计划之后）。只读形态下
-              整块已在上面让位，名册入口自然也不在 */}
-          <PlanBanner sessionId={props.id} />
-          <SubagentBanner sessionId={props.id} />
-          <AskCard sessionId={props.id} />
-          <QueueDock sessionId={props.id} onEdit={(text, images) => composerRef.current?.appendDraft(text, images)} />
-          <ChatComposer ref={composerRef} sessionId={props.id} autofocus onSubmitted={() => backToBottom(true)} />
-        </View>
+        <ComposerDock sessionId={props.id} onSubmitted={() => backToBottom(true)} />
       )}
       {/* pane 级 drop 反馈：整个对话面都是投放目标，悬停时一条安静的虚线提示 */}
       <If when={dropActive.value && !readOnly()}>

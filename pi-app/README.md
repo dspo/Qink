@@ -305,7 +305,7 @@ agent_start → turn_start
 |---|---|
 | `customEntries` | type 为 "custom" 的会话条目原样保留（分支顺序，按条目 id 去重、与快照合并）；A2UI 声明式界面消息大概率落在这 |
 | `editorText` | `set_editor_text` 带来的 composer 预填：一次性信箱，composer 经 `takeEditorText(id)` 取走即清（命令语义：每到达一次应用一次，组件重挂不会重现过期的预填）；应用时写入输入框并聚焦 |
-| `status` | `setStatus` 请求的状态文字，按 statusKey；composer 停靠区一行安静状态文字（`session-status`），多键以「 · 」连接 |
+| `status` | `setStatus` 请求的状态文字，按 statusKey；composer 停靠栈（dock）一行安静状态文字（`session-status`），多键以「 · 」连接 |
 | `widgets` | `setWidget` 请求的只读文本行（`session-widget`）：默认在输入框上方，`placement: "belowEditor"` 时在输入框与页脚之间，按 widgetKey |
 | `configOptions` | 这条线路没有 ACP 选择器，用 Pi 自己的数据合成：快照就绪后发 `get_available_thinking_levels`，产出 id 为 `"thought_level"` 的一项（形状同  的 PiConfigOption：name "Thinking"、options 的 name 即档位字符串、currentValue 跟随 `thinkingLevel`）；`set_thinking_level` 成功与 `thinking_level_changed` 事件刷新现值，换模型后重新拉取。模型选择不走 configOptions（读 `model` 与 `sessionModels`） |
 | `sessionState` | 不产生 `"dead"`（本链路按需拉起进程，失败用 `"interrupted"` 表达）；快照失败也是 `"interrupted"` |
@@ -395,7 +395,7 @@ cd pi-app && bun run typecheck && bun run build && bun run check:dist
 - **会话横幅只画模型与思考档位**：`pi <版本>`、skills/extensions/warnings 计数
   这条线上没有数据源。
 - **composer 的扩展请求落点**：`set_editor_text` 是命令，到达即预填草稿并
-  聚焦（预填从 store 取走即清）；`setStatus` 渲染成停靠区一行安静状态文字（`session-status`，多键
+  聚焦（预填从 store 取走即清）；`setStatus` 渲染成停靠栈（dock）一行安静状态文字（`session-status`，多键
   「 · 」连接）；`setWidget` 渲染成只读文本行（`session-widget`），默认在
   输入框上方、`placement: "belowEditor"` 时在输入框与页脚之间；斜杠命令的
   描述按当前语言懒取（切语言后下次展开候选即新文案）。

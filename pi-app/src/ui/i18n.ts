@@ -69,7 +69,6 @@ export const K = {
     abort: "app.subagents.abort",
     transcript: "app.subagents.transcript",
     /** 本仓库补的键：名册面板的关闭、手动派发表单与动作失败的安静行 */
-    close: "app.subagents.close",
     dispatch: "app.subagents.dispatch",
     dispatchAgent: "app.subagents.dispatchAgent",
     dispatchTask: "app.subagents.dispatchTask",
@@ -107,7 +106,6 @@ export const K = {
     opFailed: "app.plan.opFailed",
     /** 本仓库补的键：面板里 user 来源条目的轻量标记 */
     byYou: "app.plan.byYou",
-    close: "app.plan.close",
   },
   external: {
     pi: "app.external.pi",

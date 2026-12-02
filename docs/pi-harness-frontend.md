@@ -175,9 +175,9 @@ agent_start → turn_start
 |  的界面 | 依赖 | 这里的处理 |
 |---|---|---|
 | 会话横幅的 `pi <版本>`、skills、extensions、warnings 计数 | distro 的 `_zu/session_banner` | skills/extensions/warnings 计数与明细由附着进度承载（协议 §4.2 的 progress，见 §4.5）——新建对话与 resume 都画，对齐 Pi TUI 启动横幅；`pi <版本>` 前缀仍不画（版本号在宿主消费的 hello 应答里，缝留在这） |
-| 计划面板与计划横幅 | `_zu/todos/*` | 不画，留缝 |
-| ask 卡 | `_zu/ask/*` | 不画，留缝 |
-| 子代理名册 | `_zu/subagents/list`/`dispatch`/`abort` + zu.dispatch/zu.delivery 条目 | 画：非模态面板（六态 chip、`stopControl` 能力位驱动的 Stop），行头是**直达入口**——点它请宿主开该运行的只读页签；转录详情在页签里，面板不内嵌展开区 |
+| 计划面板与计划横幅 | `_zu/todos/*` | 统一折叠节（composer/bars/plan.tsx）：摘要行 + 展开体全内联编辑（勾选/提升/移除/添加），侧栏抽屉已退役 |
+| ask 卡 | `_zu/ask/*` | 输入道内的作答卡（composer/ask-card.tsx）：阻塞作答不是 bar，不折叠 |
+| 子代理名册 | `_zu/subagents/list`/`dispatch`/`abort` + zu.dispatch/zu.delivery 条目 | 统一折叠节（composer/bars/subagents.tsx）：run 单行列表（六态 chip、`stopControl` 能力位驱动的 Stop），行头是**直达入口**——点它请宿主开该运行的只读页签；转录详情在页签里，节不内嵌展开区；底栏派发形，侧栏抽屉已退役 |
 | 工具卡的「打开文件」「打开完整输出」 | 外壳的编辑器 sheet | 等外壳给 sheet 应用提供打开 sheet 的通道 |
 | `/new`、`/clear`、`/resume` | 外壳的会话与搜索 | 同上 |
 
@@ -246,8 +246,8 @@ ConversationTurnNavigator（clean-room：参数对齐、实现走本仓库原语
 | `confirm`、`input`、`editor` | 对话框 | `confirmed`、`value` |
 | `notify` | 转录里的一行通知，不等应答 | 无 |
 | `set_editor_text` | composer 草稿预填并聚焦；命令语义，预填取走即清（`takeEditorText`），重挂不重现 | 无 |
-| `setStatus` | 停靠区一行安静状态文字（`session-status`，多键「 · 」连接） | 无 |
-| `setWidget` | 只读文本行（`session-widget`）：默认输入框上方，`placement: "belowEditor"` 时在输入框与页脚之间 | 无 |
+| `setStatus` | composer 停靠栈（dock）一行安静状态文字（`session-status`，多键「 · 」连接） | 无 |
+| `setWidget` | 只读文本行（`session-widget`）：默认输入框上方，`placement: "belowEditor"` 时在输入框与页脚之间。dock 的 proximity 阶梯（layers[]）是**内部预留插槽**：上游 SDK 的 `WidgetPlacement` 是闭合联合（本仓契约层「一个字段不改」），待上游支持后再公开为扩展位 | 无 |
 | `setTitle` | 经桥的 title 属性上报给宿主（sheet 标题与会话名） | 无 |
 
 请求带 `timeout`（毫秒）时页面侧计时，到点撤卡、重算会话态、不发应答（§4.7）。应答经 `extension_ui_response` 送回，这一轮继续。Pi 那边这是一个阻塞调用：页面关闭或重建时后端重发未决的请求，重试就是重发命令。挂起的请求由 sheet 里的应用自己持有，外壳不管。工具审批卡与它的启发式工具卡配对曾在此节，已随审批门整体移除（Q44）。
