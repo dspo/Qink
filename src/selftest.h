@@ -10,4 +10,5 @@ int run(QQmlApplicationEngine *engine);
 // 播进 STEER_STATE_ROOT（registry/projects/layouts），Workspaces 随启动读入。
 // 必须在 engine.load 之前调用——Workspaces 单例构造时读盘
 void seedRestoreFixture();
+void seedPlaceholderFixture();
 }

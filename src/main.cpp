@@ -58,6 +58,8 @@ int main(int argc, char *argv[])
         // 夹具播进状态根，Workspaces 随启动读入，断言按 restore 策略还原
         if (qEnvironmentVariableIsSet("STEER_SELFTEST_RESTORE"))
             SteerSelfTest::seedRestoreFixture();
+        if (qEnvironmentVariableIsSet("STEER_SELFTEST_PLACEHOLDER"))
+            SteerSelfTest::seedPlaceholderFixture();
     }
 
     engine.loadFromModule("Steer", "Main");

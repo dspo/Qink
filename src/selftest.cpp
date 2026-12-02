@@ -529,6 +529,79 @@ void seedRestoreFixture()
     });
 }
 
+// ---- 占位回归夹具（STEER_SELFTEST_PLACEHOLDER=1）：两容器（A 活动单会话、
+// B 双会话分屏）。切容器中途的派生 updateCounts 曾把「已搁置但仍挂 active 名」
+// 的容器按活树读，误回收其句柄——本夹具钉死该中间态不再伤句柄
+void seedPlaceholderFixture()
+{
+    const QString root = qEnvironmentVariable("STEER_STATE_ROOT");
+    if (root.isEmpty()) {
+        qWarning() << "selftest: PH 夹具需要 STEER_STATE_ROOT";
+        return;
+    }
+    QDir().mkpath(root + QStringLiteral("/layouts"));
+    const QString cidA = QStringLiteral("c-ph-a");
+    const QString cidB = QStringLiteral("c-ph-b");
+    const QString sa = QStringLiteral("session:aaaaaaaa-0000-0000-0000-000000000001");
+    const QString sb1 = QStringLiteral("session:bbbbbbbb-0000-0000-0000-000000000001");
+    const QString sb2 = QStringLiteral("session:bbbbbbbb-0000-0000-0000-000000000002");
+    const auto desc = [](const QString &title) {
+        return QJsonObject{
+            {"kind", QStringLiteral("session")},
+            {"restore", QStringLiteral("auto")},
+            {"titleCache", title},
+            {"params", QJsonObject{}},
+        };
+    };
+    const QJsonObject registry{
+        {"containers", QJsonArray{
+            QJsonObject{{"id", cidA}, {"cwd", QStringLiteral("/tmp/steer-ph")},
+                        {"createdAt", 1700000000000.0}, {"updatedAt", 1700000000000.0},
+                        {"archived", false}},
+            QJsonObject{{"id", cidB}, {"cwd", QStringLiteral("/tmp/steer-ph")},
+                        {"createdAt", 1700000000001.0}, {"updatedAt", 1700000000001.0},
+                        {"archived", false}},
+        }},
+        {"activeContainerId", cidA},
+    };
+    const QJsonObject projects{{"v", 1}, {"projects", QJsonArray{}}, {"membership", QJsonObject{}}};
+    const QJsonObject layoutA{
+        {"v", 1},
+        {"root", QJsonObject{{"type", QStringLiteral("tabs")}, {"nid", QStringLiteral("n1")},
+                             {"sheets", QJsonArray{sa}}}},
+        {"active", QJsonObject{{"n1", 0}}}, {"zoom", QStringLiteral("")},
+        {"sheets", QJsonObject{{sa, desc(QStringLiteral("PH 会话 A"))}}},
+    };
+    const QJsonObject layoutB{
+        {"v", 1},
+        {"root", QJsonObject{
+            {"type", QStringLiteral("split")}, {"nid", QStringLiteral("n3")},
+            {"axis", QStringLiteral("h")}, {"sizes", QJsonArray{0.5, 0.5}},
+            {"children", QJsonArray{
+                QJsonObject{{"type", QStringLiteral("tabs")}, {"nid", QStringLiteral("n1")},
+                            {"sheets", QJsonArray{sb1}}},
+                QJsonObject{{"type", QStringLiteral("tabs")}, {"nid", QStringLiteral("n2")},
+                            {"sheets", QJsonArray{sb2}}},
+            }},
+        }},
+        {"active", QJsonObject{{"n1", 0}, {"n2", 0}}}, {"zoom", QStringLiteral("")},
+        {"sheets", QJsonObject{{sb1, desc(QStringLiteral("PH 会话 B1"))},
+                               {sb2, desc(QStringLiteral("PH 会话 B2"))}}},
+    };
+    const auto write = [&root](const QString &name, const QJsonObject &obj) {
+        QFile file(root + QLatin1Char('/') + name);
+        if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+            qWarning() << "selftest: PH 夹具写不进" << name;
+            return;
+        }
+        file.write(QJsonDocument(obj).toJson(QJsonDocument::Compact));
+    };
+    write(QStringLiteral("registry.json"), registry);
+    write(QStringLiteral("projects.json"), projects);
+    write(QStringLiteral("layouts/c-ph-a.json"), layoutA);
+    write(QStringLiteral("layouts/c-ph-b.json"), layoutB);
+}
+
 int run(QQmlApplicationEngine *engine)
 {
     QQuickWindow *window = nullptr;
@@ -548,6 +621,56 @@ int run(QQmlApplicationEngine *engine)
     check(canvas != nullptr, "找到 canvasView");
     if (!canvas)
         return 2;
+
+    // ---- PH. 占位回归（STEER_SELFTEST_PLACEHOLDER=1）：切容器中途的派生
+    // updateCounts 不得回收「已搁置但仍挂 active 名」容器的句柄（占位回归）
+    if (qEnvironmentVariableIsSet("STEER_SELFTEST_PLACEHOLDER")) {
+        const QString cidA = QStringLiteral("c-ph-a");
+        const QString cidB = QStringLiteral("c-ph-b");
+        const QString sa = QStringLiteral("session:aaaaaaaa-0000-0000-0000-000000000001");
+        const QString sb1 = QStringLiteral("session:bbbbbbbb-0000-0000-0000-000000000001");
+        const QString sb2 = QStringLiteral("session:bbbbbbbb-0000-0000-0000-000000000002");
+        auto kindOf = [&](const QString &id) {
+            return call(selfTest, "sheetKind", id, {}, 1).toString();
+        };
+        auto bOk = [&] {
+            return kindOf(sb1) == QLatin1String("session") && kindOf(sb2) == QLatin1String("session");
+        };
+        auto diag = [&] {
+            qDebug().noquote() << "    [PH 诊断] sa =" << kindOf(sa) << "sb1 =" << kindOf(sb1)
+                               << "sb2 =" << kindOf(sb2)
+                               << "open =" << call(selfTest, "openSheetIdsJson").toString()
+                               << "parked =" << call(selfTest, "parkedOrderJson").toString()
+                               << "active =" << call(selfTest, "activeContainerId").toString();
+        };
+        pump(500);
+        // 首访 B：中途派生 updateCounts 发生时 A 已搁置但仍挂 active 名
+        call(selfTest, "openContainerById", cidB, {}, 1);
+        const bool firstVisit = waitUntil(bOk, 5000);
+        if (!firstVisit)
+            diag();
+        check(firstVisit, "PH：首访分屏容器会话句柄为 session（不落占位）");
+        // 回场 A：A 的句柄不得在切走时被误回收
+        call(selfTest, "openContainerById", cidA, {}, 1);
+        const bool aKept = waitUntil([&] { return kindOf(sa) == QLatin1String("session"); }, 5000);
+        if (!aKept)
+            diag();
+        check(aKept, "PH：切走后回场，原活动容器会话句柄仍为 session");
+        // A 加页签再切 B 再回 A：实例化路径的派生回调同款中间态
+        call(selfTest, "instantiateSession");
+        pump(200);
+        call(selfTest, "openContainerById", cidB, {}, 1);
+        pump(200);
+        call(selfTest, "openContainerById", cidA, {}, 1);
+        const bool afterInstantiate = waitUntil([&] {
+            return kindOf(sa) == QLatin1String("session") && bOk();
+        }, 5000);
+        if (!afterInstantiate)
+            diag();
+        check(afterInstantiate, "PH：实例化 + 往返后两侧会话句柄仍为 session");
+        qDebug().noquote() << (s_failures == 0 ? "SELFTEST OK" : "SELFTEST FAILED");
+        return s_failures == 0 ? 0 : 1;
+    }
 
     // ---- X. 持久化重启环（STEER_SELFTEST_RESTORE=1）：夹具已在引擎装载前播入
     // 隔离的状态根（seedRestoreFixture），这里断言 v1 布局按 restore 策略还原、
@@ -2496,8 +2619,12 @@ int run(QQmlApplicationEngine *engine)
                 sView = findItem(window->contentItem(), "piSessionWebView");
                 if (!sView)
                     return QString();
+                // 清陈旧结果 + 超时返回空串：offscreen 负载下 runJavaScript 回调
+                // 偶发超默认宽限，旧写法会把上一次求值结果当本次返回（假阳/假阴）
+                selfTest->setProperty("jsResult", QVariant(QString()));
                 call(selfTest, "runJs", QVariant::fromValue<QObject *>(sView), QVariant(js), 2);
-                waitUntil([&] { return selfTest->property("jsDone").toBool(); });
+                if (!waitUntil([&] { return selfTest->property("jsDone").toBool(); }, 15000))
+                    return QString();
                 return selfTest->property("jsResult").toString();
             };
             auto sSend = [&](const QString &json) {
@@ -2711,7 +2838,9 @@ int run(QQmlApplicationEngine *engine)
             sSend(QStringLiteral(
                 "{\"id\":\"s3b\",\"type\":\"prompt\",\"message\":\"long:忙时切走再切回\"}"));
             const bool busyStarted = waitUntil([&] { return busyDeltas() > 0; });
-            call(selfTest, "setupOneWeb");
+            // 切去终端容器（native body，不新增渲染进程）：语义同款容器切换，
+            // 避免 offscreen 下中途多 spawn 一个 WebEngine 渲染进程加剧争用
+            const QString awayCid = call(selfTest, "setupTerminalContainer").toString();
             call(selfTest, "openContainerById", busyCid, {}, 1);
             // 切回后增量仍到达：被逐出杀掉的 runtime 既不能重放也不能续流，
             // 计数会冻结——这条断言不空转

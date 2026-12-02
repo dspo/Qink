@@ -142,6 +142,7 @@ jobs:
           STEER_SELFTEST=1 STEER_SELFTEST_QUIT_OPEN=1 ./build/Steer
           STEER_SELFTEST=1 STEER_SELFTEST_SCRIPTED_HARNESS=1 ./build/Steer
           STEER_SELFTEST=1 STEER_SELFTEST_RESTORE=1 ./build/Steer
+          QT_QPA_PLATFORM=offscreen STEER_SELFTEST=1 STEER_SELFTEST_PLACEHOLDER=1 ./build/Steer
 
   verify_macos:
     name: verify (macOS arm64)

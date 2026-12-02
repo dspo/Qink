@@ -112,6 +112,7 @@ Item {
     function sheetGated(sheetId) { return ShellStore.isGated(sheetId) }
     function liftGate(sheetId) { return ShellStore.liftGate(sheetId) }
     function closeSheet(sheetId) { return ShellStore.closeSheetById(sheetId) }
+    function instantiateSession() { ShellStore.instantiate("session", ShellStore.activeNodeNid, {}) }
     function archiveContainer(cid) { return ShellStore.archiveContainer(cid) }
     // 磁盘上的 v1 布局读回（落盘断言走它，不经内存布局）
     function persistedLayoutJson(cid) {
@@ -120,6 +121,8 @@ Item {
     // 不驱逐 × 回场用例：新起容器、按 id 回场、读活动容器 id
     function setupOneWeb() { ShellStore.createContainerWithPage("", "web") }
     function activeContainerId() { return ShellStore.activeContainerId }
+    function parkedOrderJson() { return JSON.stringify(ShellStore.parkedOrder) }
+    function layoutsKeysJson() { return JSON.stringify(Object.keys(ShellStore.layouts)) }
     function openContainerById(cid) { ShellStore.openContainer(cid) }
 
     // ---- 终止契约用例（src/selftest.cpp 的 TERMINATE 组）----

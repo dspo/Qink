@@ -206,6 +206,12 @@ QtObject {
     property var sheetContainer: ({})
     // 常驻 body 层的打开 sheet 列表（增量同步，保 body 不重生）
     property ListModel openSheetsModel: ListModel {}
+    // 切容器中间态挂起：openContainer 期间 layout 与 activeContainerId 短暂
+    // 不一致（loadLayout 先换树、后换 active 名），标题上报等派生回调会在此
+    // 窗口触发 updateCounts/persistTimer——syncOpenSheets 会把旧容器 sheet 误判
+    // 移出常驻集合而回收句柄（占位回归），persistContainer 会把新树写进旧容器
+    // 磁盘布局（串布局）。窗口内两者一律挂起，openContainer 收尾统一对账
+    property bool transitioning: false
     // 被搁置画布的访问史（无上限）：访问过的容器 body 常驻，视图管理永不终止
     // 工作（定案见 docs/sheet-termination-protocol.md §6）。harness runtime 按
     // 空闲休眠收敛；session/codespace 渲染按可见性装载，web 页面保活是已接受
@@ -462,6 +468,8 @@ QtObject {
     // 语义，作用在投影上、不动活树）；描述符按树可达收集（关闭/删除的 GC
     // 同步发生），titleCache 从活 handle 刷新。落盘经 Workspaces（QSaveFile 原子写）
     function persistContainer(cid) {
+        if (transitioning)
+            return
         if (cid === undefined || cid === "")
             return
         let entry = layouts[cid]
@@ -673,6 +681,7 @@ QtObject {
             persistContainer(activeContainerId)  // 磁盘投影（切走立即落盘）
             markParked(activeContainerId)
         }
+        transitioning = true
         loadLayout(cid)
         activeContainerId = cid
         let i = containerIndexOf(cid)
@@ -681,6 +690,7 @@ QtObject {
             // 开合写穿：registry 的 updatedAt 与 activeContainerId 一次写出
             Workspaces.touchContainer(cid)
         }
+        transitioning = false
         updateCounts()
     }
 
@@ -1007,7 +1017,9 @@ QtObject {
         }
     }
 
-    // 常驻 body 集合 = 活动画布 + 全部被搁置画布的 sheet；增量同步保 body
+    // 常驻 body 集合 = 活动画布 + 全部被搁置画布的 sheet；增量同步保 body。
+    // 活动容器读活树、搁置容器读快照；切容器中途的中间态由 transitioning
+    // 挂起 syncOpenSheets/persistContainer 免疫（见 openContainer）
     function collectSheetsOf(cid) {
         let tree = cid === activeContainerId ? layout : ((layouts[cid] || {}).root || null)
         let ids = []
@@ -1018,6 +1030,8 @@ QtObject {
     }
 
     function syncOpenSheets() {
+        if (transitioning)
+            return
         const before = openSheetsModel.count
         let want = []
         if (activeContainerId !== "")
