@@ -81,7 +81,21 @@ export interface GitCommit {
 /** gitLog 成功：path 空 = 仓库 log；新仓库无提交 = 空数组 */
 export type GitLogResult = { ok: true; commits: GitCommit[] } | FsError;
 
-/** request 的 method 取值（读五件套 + writeText + git 只读三件套） */
+/** gitBlame 的一行（line 是 1-based）；date 是 ISO 8601，summary 是提交 subject */
+export interface GitBlameLine {
+  line: number;
+  hash: string;
+  author: string;
+  date: string;
+  summary: string;
+}
+/** gitBlame 成功：未跟踪 / 无提交的文件 = 空数组（不是错误） */
+export type GitBlameResult = { ok: true; lines: GitBlameLine[] } | FsError;
+
+/** gitShow 成功：某提交对某文件的 unified diff；非法 hash → ok:false */
+export type GitShowResult = { ok: true; diff: string } | FsError;
+
+/** request 的 method 取值（读五件套 + writeText + git 只读五件套） */
 export type FsMethod =
   | "readDir"
   | "readText"
@@ -91,7 +105,9 @@ export type FsMethod =
   | "writeText"
   | "gitStatus"
   | "gitDiff"
-  | "gitLog";
+  | "gitLog"
+  | "gitBlame"
+  | "gitShow";
 
 /**
  * 页面视角的桥：属性读现值，方法发请求，信号订阅返回退订函数。

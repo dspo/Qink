@@ -17,6 +17,10 @@ public:
     // git log -n limit [-- path] → {ok, commits:[{hash, author, date, subject}]}
     // path 空 = 仓库 log；非空 = 文件历史
     static QVariantMap log(const QString &root, const QString &path, int limit);
+    // git blame --porcelain -- path → {ok, lines:[{line, hash, author, date, summary}]}
+    static QVariantMap blame(const QString &root, const QString &path);
+    // git show --format= <hash> -- path → {ok, diff}（某提交对某文件的 diff）
+    static QVariantMap show(const QString &root, const QString &hash, const QString &path);
 
 private:
     static QString gitExe();

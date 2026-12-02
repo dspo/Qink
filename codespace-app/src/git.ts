@@ -4,7 +4,7 @@
  * 纯函数不碰 React / 桥，bun test 直接测。diff 解析是 clean-room 自实现。
  */
 import type { Rpc } from "./bridge/rpc";
-import type { GitCommit, GitFile, GitFileStatus, GitStatusOk } from "./bridge/types";
+import type { GitBlameLine, GitCommit, GitFile, GitFileStatus, GitStatusOk } from "./bridge/types";
 import { parentPath } from "./tree";
 
 // --- GitApi ----------------------------------------------------------------
@@ -16,6 +16,10 @@ export interface GitApi {
   diff(path: string, staged: boolean): Promise<string>;
   /** path 空 = 仓库 log，非空 = 文件历史；新仓库无提交 = 空数组 */
   log(path: string, limit?: number): Promise<GitCommit[]>;
+  /** 逐行提交信息（1-based）；未跟踪 / 无提交 = 空数组 */
+  blame(path: string): Promise<GitBlameLine[]>;
+  /** 某提交对某文件的 unified diff；非法 hash 抛 Error */
+  show(path: string, hash: string): Promise<string>;
 }
 
 const GIT_STATUSES: readonly GitFileStatus[] = ["modified", "untracked", "added", "deleted", "renamed", "conflicted"];
@@ -54,6 +58,25 @@ export function createGitApi(rpc: Rpc): GitApi {
     async log(path, limit = 100) {
       const result = checked(await rpc.request("gitLog", { path, limit }), "gitLog");
       return Array.isArray(result.commits) ? (result.commits as GitCommit[]) : [];
+    },
+    async blame(path) {
+      const result = checked(await rpc.request("gitBlame", { path }), "gitBlame");
+      if (!Array.isArray(result.lines)) return [];
+      // 防御性过滤：line 必须是 1-based 整数，hash/author/date/summary 是字符串
+      return (result.lines as GitBlameLine[]).filter(
+        (line) =>
+          line &&
+          Number.isInteger(line.line) &&
+          line.line >= 1 &&
+          typeof line.hash === "string" &&
+          typeof line.author === "string" &&
+          typeof line.date === "string" &&
+          typeof line.summary === "string",
+      );
+    },
+    async show(path, hash) {
+      const result = checked(await rpc.request("gitShow", { path, hash }), "gitShow");
+      return String(result.diff ?? "");
     },
   };
 }
@@ -153,6 +176,41 @@ export function relativeDate(iso: string, now = Date.now()): string {
   const months = Math.floor(days / 30);
   if (months < 12) return `${months} 个月前`;
   return `${Math.floor(months / 12)} 年前`;
+}
+
+// --- blame 展示辅助（纯函数，gutter 与测试共用） ------------------------------
+
+/** 未提交行的哨兵 hash（git blame 对 worktree 新增行给全零 hash） */
+export function isUncommittedHash(hash: string): boolean {
+  return /^0+$/.test(hash);
+}
+
+/** 作者缩写（gutter 窄列）：CJK 取姓（首字）；拉丁取前两个词首字母大写；
+ * 单词取前两位；空名给 "?" */
+export function authorAbbr(author: string): string {
+  const name = author.trim();
+  if (!name) return "?";
+  if (/^[\u3400-\u9fff\uf900-\ufaff\u3040-\u30ff\uac00-\ud7af]/.test(name)) return name.charAt(0);
+  const words = name.split(/\s+/).filter(Boolean);
+  if (words.length >= 2) return (words[0]!.charAt(0) + words[1]!.charAt(0)).toUpperCase();
+  return name.slice(0, 2).toUpperCase();
+}
+
+/** blame 行 → 按行号索引的查表（1-based line → 数组下标 line-1）；
+ * 越界 / 非法行号丢弃，重复行号后者胜；缺行（worktree 新增）为 null */
+export function blameByLine(lines: readonly GitBlameLine[], lineCount: number): (GitBlameLine | null)[] {
+  const out: (GitBlameLine | null)[] = new Array<GitBlameLine | null>(Math.max(0, lineCount)).fill(null);
+  for (const line of lines) {
+    if (!Number.isInteger(line.line) || line.line < 1 || line.line > lineCount) continue;
+    out[line.line - 1] = line;
+  }
+  return out;
+}
+
+/** hover tooltip 文本：summary + author + 日期（相对）+ 短 hash；未提交行专门提示 */
+export function blameTooltip(line: GitBlameLine, now = Date.now()): string {
+  if (isUncommittedHash(line.hash)) return "未提交的更改";
+  return `${line.summary}\n${line.author} · ${relativeDate(line.date, now)} · ${shortHash(line.hash)}`;
 }
 
 // --- unified diff 解析（clean-room） ------------------------------------------

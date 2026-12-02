@@ -356,6 +356,8 @@ body {
 
 .editor-host .cm-editor {
   height: 100%;
+  /* blame tooltip 是 view.dom 下的绝对定位子节点，需相对锚点防布局跳动（D-1） */
+  position: relative;
 }
 
 .dirty-dot {
@@ -754,4 +756,139 @@ body {
 .commit-author {
   color: var(--muted);
   font-size: 11px;
+}
+
+/* --- Git：blame 内联 gutter / 提交 diff（PR-5，D-1 补样式） ------------------ */
+
+.cm-blame-gutter {
+  background: var(--inset);
+  border-right: 1px solid var(--line);
+  color: var(--muted);
+  font-family: var(--sheet-font-mono);
+  font-size: 11px;
+  user-select: none;
+}
+
+/* 真实标记：作者缩写窄列 */
+.cm-blame-marker {
+  display: inline-block;
+  min-width: 2ch;
+  padding: 0 6px;
+  text-align: right;
+  color: var(--muted);
+  cursor: default;
+}
+
+/* 占位 spacer：与真实标记类分离，只撑宽不显形（D-1：避免 "WW" 占位文本泄露） */
+.cm-blame-spacer {
+  display: inline-block;
+  min-width: 2ch;
+  padding: 0 6px;
+  visibility: hidden;
+}
+
+/* tooltip 锚在 .cm-editor（position:relative）下，绝对定位不抽布局 */
+.cm-blame-tooltip {
+  position: absolute;
+  z-index: 30;
+  max-width: 360px;
+  padding: 6px 10px;
+  background: var(--bg);
+  color: var(--fg);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.18);
+  font-size: 12px;
+  line-height: 1.5;
+  pointer-events: none;
+  white-space: pre-wrap;
+}
+
+.cm-blame-tooltip-summary {
+  font-weight: 600;
+}
+
+.cm-blame-tooltip-meta {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.blame-toggle {
+  flex: none;
+  background: var(--bg);
+  color: var(--fg);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  font: inherit;
+  font-size: 12px;
+  padding: 1px 8px;
+  cursor: pointer;
+}
+
+.blame-toggle:hover {
+  background: var(--hover);
+}
+
+.blame-toggle.active {
+  background: var(--sel);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.blame-toggle:disabled {
+  background: var(--hover);
+  color: var(--muted);
+  cursor: default;
+}
+
+.blame-note {
+  flex: none;
+  padding: 4px 12px;
+  border-bottom: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.blame-note-error {
+  background: var(--warn-bg);
+  color: var(--warn-fg);
+}
+
+.back-button,
+.commit-button {
+  flex: none;
+  background: var(--bg);
+  color: var(--fg);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  font: inherit;
+  font-size: 12px;
+  padding: 1px 8px;
+  cursor: pointer;
+}
+
+.back-button:hover,
+.commit-button:hover {
+  background: var(--hover);
+}
+
+.commit-diff-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: none;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--line);
+  background: var(--inset);
+}
+
+.commit-diff-subject {
+  font-weight: 600;
+  font-size: 13px;
+}
+
+.commit-diff-meta {
+  color: var(--muted);
+  font-size: 11px;
+  font-family: var(--sheet-font-mono);
 }

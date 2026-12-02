@@ -1105,6 +1105,20 @@ int run(QQmlApplicationEngine *engine)
             const QVariantMap lg = csRpc(12, "gitLog", QString("{\"path\":\"%1/hello.txt\"}").arg(csRoot));
             check(lg["ok"].toBool() && lg["commits"].toList().size() >= 1,
                   "gitLog：文件历史真跑");
+
+            const QVariantMap bl = csRpc(13, "gitBlame", QString("{\"path\":\"%1/hello.txt\"}").arg(csRoot));
+            check(bl["ok"].toBool() && bl["lines"].toList().size() >= 1,
+                  "gitBlame：逐行提交信息真跑");
+
+            const QString initHash = lg["commits"].toList().first().toMap()["hash"].toString();
+            const QVariantMap sh = csRpc(14, "gitShow",
+                QString("{\"path\":\"%1/hello.txt\",\"hash\":\"%2\"}").arg(csRoot, initHash));
+            check(sh["ok"].toBool() && sh["diff"].toString().contains("forced"),
+                  "gitShow：提交对文件的 diff 真跑");
+
+            const QVariantMap badHash = csRpc(15, "gitShow",
+                QString("{\"path\":\"%1/hello.txt\",\"hash\":\"--help\"}").arg(csRoot));
+            check(!badHash["ok"].toBool(), "gitShow：非法 hash 拒绝（防选项注入）");
         }
 
         QDir(qEnvironmentVariable("STEER_STATE_ROOT")).removeRecursively();

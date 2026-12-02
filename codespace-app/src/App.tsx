@@ -4,20 +4,31 @@
  * 登记 watch；fsChanged 刷新受影响的已加载目录；当前预览文件的变更由
  * PreviewSession 自己订阅裁决（干净自刷 / 脏提示 / 自保存对账）。
  * Git 只读视图：侧栏三标签（文件/变更/历史），仓库状态由 GitStatusSession
- * 防抖刷新；变更点击 → DiffView，历史仅列表（commit diff 留后续 PR）。
+ * 防抖刷新；变更点击 → DiffView，文件历史点提交 → CommitDiffView（gitShow）。
+ * 主区三态互斥的路由裁决在 selection.ts（纯函数，bun test 直接测）。
  */
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { connectBridge } from "./bridge/connect";
 import { createRpc, type Rpc } from "./bridge/rpc";
-import type { CodespaceBridge } from "./bridge/types";
+import type { CodespaceBridge, GitCommit } from "./bridge/types";
 import { createFsApi, type FsApi } from "./fs";
-import { createGitApi, dirtyDirs, statusByPath, branchLabel, type GitApi } from "./git";
+import { createGitApi, dirtyDirs, statusByPath, branchLabel, shortHash, type GitApi } from "./git";
 import { GitStatusSession, INITIAL_GIT_SNAPSHOT } from "./git-session";
+import {
+  EMPTY_SELECTION,
+  activePath,
+  clearCommit,
+  mainView,
+  selectChange as routeChange,
+  selectCommit as routeCommit,
+  selectFile as routeFile,
+} from "./selection";
 import { baseName, breadcrumbs, chainFromRoot, dirsToRefresh } from "./tree";
 import { TreeView, type DirState } from "./components/Tree";
 import { Preview } from "./components/Preview";
 import { ChangesPanel } from "./components/ChangesPanel";
 import { DiffView } from "./components/DiffView";
+import { CommitDiffView } from "./components/CommitDiffView";
 import { HistoryPanel } from "./components/HistoryPanel";
 
 interface Session {
@@ -40,11 +51,12 @@ export function App() {
   const [dark, setDark] = useState(false);
   const [dirs, setDirs] = useState<Map<string, DirState>>(new Map());
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
-  const [selected, setSelected] = useState<string | null>(null);
+  /** 主区选择态（文件预览 / 变更 diff / 提交 diff 互斥，纯路由见 selection.ts） */
+  const [selection, setSelection] = useState(EMPTY_SELECTION);
+  const selected = selection.file;
+  const changePath = selection.change;
   const [showHidden, setShowHidden] = useState(false);
   const [sideTab, setSideTab] = useState<SideTab>("files");
-  /** 变更视图选中的文件（与 selected 互斥：主区要么 Preview 要么 DiffView） */
-  const [changePath, setChangePath] = useState<string | null>(null);
   const [stagedView, setStagedView] = useState(false);
 
   // 信号回调里读最新状态：refs 与 state 同步（effect 里赋值）
@@ -102,8 +114,7 @@ export function App() {
             setRoot(next);
             setDirs(new Map());
             setExpanded(new Set([next]));
-            setSelected(null);
-            setChangePath(null);
+            setSelection(EMPTY_SELECTION);
             watchedRef.current = new Set();
             dirTokensRef.current = new Map();
             bridge.reportTitle(baseName(next) || next);
@@ -186,15 +197,19 @@ export function App() {
   );
 
   const selectFile = useCallback((path: string) => {
-    setSelected(path);
-    setChangePath(null);
+    setSelection(routeFile(path));
     sessionRef.current?.bridge.reportTitle(baseName(path));
   }, []);
 
   const selectChange = useCallback((path: string) => {
-    setChangePath(path);
-    setSelected(null);
+    setSelection(routeChange(path));
     sessionRef.current?.bridge.reportTitle(baseName(path));
+  }, []);
+
+  /** 点提交（仅文件历史）：主区看该提交对该文件的 diff；返回即回预览 */
+  const selectCommitFor = useCallback((path: string, commit: GitCommit) => {
+    setSelection(routeCommit(path, commit));
+    sessionRef.current?.bridge.reportTitle(`${shortHash(commit.hash)} · ${baseName(path)}`);
   }, []);
 
   /** 面包屑跳转：展开 root → 目标 的整条链 */
@@ -228,8 +243,9 @@ export function App() {
     );
   }
 
-  const activePath = changePath ?? selected;
-  const crumbs = breadcrumbs(root, activePath ?? root);
+  const active = activePath(selection);
+  const crumbs = breadcrumbs(root, active ?? root);
+  const view = mainView(selection);
   return (
     <div className="app">
       <header className="topbar">
@@ -325,11 +341,29 @@ export function App() {
                 onRefresh={() => gitSession?.refresh()}
               />
             )}
-            {sideTab === "history" && <HistoryPanel api={session.git} path={selected ?? ""} statusToken={git.token} />}
+            {sideTab === "history" && (
+              <HistoryPanel
+                api={session.git}
+                path={selected ?? ""}
+                statusToken={git.token}
+                selectedHash={selection.commit?.commit.hash ?? null}
+                onSelectCommit={(commit) => {
+                  if (selected) selectCommitFor(selected, commit);
+                }}
+              />
+            )}
           </div>
         </aside>
         <main className="content">
-          {changePath ? (
+          {view === "commit" && selection.commit ? (
+            <CommitDiffView
+              api={session.git}
+              path={selection.commit.path}
+              commit={selection.commit.commit}
+              root={root}
+              onBack={() => setSelection((prev) => clearCommit(prev))}
+            />
+          ) : view === "diff" && changePath ? (
             <DiffView
               api={session.git}
               bridge={session.bridge}
@@ -339,8 +373,18 @@ export function App() {
               untracked={gitStatuses.get(changePath) === "untracked"}
               statusToken={git.token}
             />
-          ) : selected ? (
-            <Preview api={session.api} bridge={session.bridge} path={selected} root={root} dark={dark} />
+          ) : view === "preview" && selected ? (
+            <Preview
+              api={session.api}
+              bridge={session.bridge}
+              path={selected}
+              root={root}
+              dark={dark}
+              gitApi={session.git}
+              isRepo={git.isRepo}
+              untracked={gitStatuses.get(selected) === "untracked"}
+              statusToken={git.token}
+            />
           ) : (
             <div className="empty">选择左侧文件以预览</div>
           )}

@@ -15,7 +15,9 @@
  *    主题挂在主题 Compartment 之后——同特异性下后挂载者赢，oneDark 的底色
  *    被 var(--bg) 覆盖，与应用外壳一致；
  *  - 程序化整篇替换 setDoc：写前比对（相同即无操作，防 updateListener 回环），
- *    且 addToHistory:false——重载 / 外部刷新不该被 undo 撤回成脏文档。
+ *    且 addToHistory:false——重载 / 外部刷新不该被 undo 撤回成脏文档；
+ *  - blame 内联 gutter：setBlame 经独立 Compartment 挂载 / 移除 blameGutterExtension
+ *    （数据走 StateEffect 写 StateField），关闭即整体移除不留占位。
  */
 import { Compartment, EditorState, Prec, Transaction, type Extension } from "@codemirror/state";
 import { EditorView, drawSelection, highlightSpecialChars, keymap, lineNumbers } from "@codemirror/view";
@@ -31,6 +33,8 @@ import {
 import { highlightSelectionMatches, searchKeymap } from "@codemirror/search";
 import { languages } from "@codemirror/language-data";
 import { oneDark } from "@codemirror/theme-one-dark";
+import type { GitBlameLine } from "./bridge/types";
+import { blameGutterExtension, hideBlameTooltip, setBlameData } from "./blame-gutter";
 import { baseName } from "./tree";
 
 /** 明暗语法主题（chrome 主题另外静态挂载，见文件头注记） */
@@ -116,12 +120,16 @@ export interface CodeEditor {
   setDoc(text: string): void;
   /** 明暗切换（Compartment 重配，不动文档） */
   setDark(dark: boolean): void;
+  /** blame 内联 gutter：lines 挂载 / 更新数据；null 整体移除 gutter */
+  setBlame(lines: readonly GitBlameLine[] | null): void;
   destroy(): void;
 }
 
 export function createCodeEditor(options: CodeEditorOptions): CodeEditor {
   const themeCompartment = new Compartment();
   const languageCompartment = new Compartment();
+  const blameCompartment = new Compartment();
+  let blameMounted = false;
   let destroyed = false;
   const view = new EditorView({
     parent: options.parent,
@@ -153,6 +161,7 @@ export function createCodeEditor(options: CodeEditorOptions): CodeEditor {
         themeCompartment.of(themeExtensions(options.dark)),
         chromeTheme,
         languageCompartment.of([]),
+        blameCompartment.of([]),
         EditorState.readOnly.of(options.readOnly),
         EditorView.editable.of(!options.readOnly),
         EditorView.updateListener.of((update) => {
@@ -186,6 +195,21 @@ export function createCodeEditor(options: CodeEditorOptions): CodeEditor {
     },
     setDark: (dark: boolean) => {
       view.dispatch({ effects: themeCompartment.reconfigure(themeExtensions(dark)) });
+    },
+    setBlame: (lines: readonly GitBlameLine[] | null) => {
+      if (destroyed) return;
+      if (lines === null) {
+        hideBlameTooltip(view);
+        if (!blameMounted) return;
+        blameMounted = false;
+        view.dispatch({ effects: blameCompartment.reconfigure([]) });
+        return;
+      }
+      // 首次挂载与数据写入同一事务：新 StateField 先 create 再经 update 收效应
+      const effects = blameMounted ? [] : [blameCompartment.reconfigure(blameGutterExtension())];
+      blameMounted = true;
+      hideBlameTooltip(view); // 数据换代：旧 tooltip 可能挂着过期行信息
+      view.dispatch({ effects: [...effects, setBlameData.of(lines)] });
     },
     destroy: () => {
       destroyed = true;

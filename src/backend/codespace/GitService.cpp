@@ -1,9 +1,12 @@
 #include "GitService.h"
 
 #include <QDir>
+#include <QDateTime>
 #include <QFileInfo>
+#include <QHash>
 #include <QProcess>
 #include <QProcessEnvironment>
+#include <QRegularExpression>
 #include <QStandardPaths>
 #include <QStringList>
 #include <algorithm>
@@ -179,4 +182,81 @@ QVariantMap GitService::log(const QString &root, const QString &path, int limit)
         });
     }
     return {{"ok", true}, {"commits", commits}};
+}
+
+QVariantMap GitService::blame(const QString &root, const QString &path)
+{
+    const QVariantMap res = run(root, {QStringLiteral("blame"), QStringLiteral("--porcelain"),
+                                       QStringLiteral("--"), path});
+    if (!res["ok"].toBool()) {
+        const QString err = res["stderr"].toString();
+        // 未跟踪 / 无提交：blame 报 fatal，视为空 blame 而非错误
+        if (err.contains(QLatin1String("no such path")) || err.contains(QLatin1String("does not have"))
+            || err.contains(QLatin1String("not a git repository")))
+            return {{"ok", true}, {"lines", QVariantList{}}};
+        return {{"ok", false}, {"error", err.trimmed()}};
+    }
+    // porcelain：每个组以 «hash origLine finalLine [numLines]» 开头，后随 author/
+    // author-time/summary 等头，以 \t 内容行结束。同 hash 缓存提交信息（重复组复用）
+    static const QRegularExpression header(
+        QStringLiteral("^([0-9a-f]{40}) (\\d+) (\\d+)(?: (\\d+))?$"));
+    QHash<QString, QVariantMap> byHash;
+    QVariantList lines;
+    QString hash, author, summary;
+    qint64 time = 0;
+    int finalLine = 0;
+    const QStringList raw = res["stdout"].toString().split(QLatin1Char('\n'));
+    for (const auto &line : raw) {
+        const auto m = header.match(line);
+        if (m.hasMatch()) {
+            hash = m.captured(1);
+            finalLine = m.captured(3).toInt();
+            const auto it = byHash.constFind(hash);
+            if (it != byHash.constEnd()) {
+                author = it.value()["author"].toString();
+                summary = it.value()["summary"].toString();
+                time = it.value()["time"].toLongLong();
+            } else {
+                author.clear();
+                summary.clear();
+                time = 0;
+            }
+            continue;
+        }
+        if (line.startsWith(QLatin1String("author "))) {
+            author = line.mid(7);
+        } else if (line.startsWith(QLatin1String("author-time "))) {
+            time = line.mid(12).toLongLong();
+        } else if (line.startsWith(QLatin1String("summary "))) {
+            summary = line.mid(8);
+        } else if (line.startsWith(QLatin1Char('\t'))) {
+            if (!byHash.contains(hash))
+                byHash.insert(hash, {{"author", author}, {"summary", summary}, {"time", time}});
+            lines.append(QVariantMap{
+                {"line", finalLine},
+                {"hash", hash},
+                {"author", author},
+                {"date", QDateTime::fromSecsSinceEpoch(time).toString(Qt::ISODate)},
+                {"summary", summary},
+            });
+            ++finalLine;
+        }
+    }
+    return {{"ok", true}, {"lines", lines}};
+}
+
+QVariantMap GitService::show(const QString &root, const QString &hash, const QString &path)
+{
+    // hash 校验：只接受十六进制（防 «--help» 类选项注入；QProcess 无 shell 仍守边界）
+    static const QRegularExpression hex(QStringLiteral("^[0-9a-f]{4,40}$"));
+    if (!hex.match(hash).hasMatch())
+        return {{"ok", false}, {"error", "invalid commit hash"}};
+    QStringList args = {QStringLiteral("show"), QStringLiteral("--format="),
+                        QStringLiteral("--no-color"), hash};
+    if (!path.isEmpty())
+        args << QStringLiteral("--") << path;
+    const QVariantMap res = run(root, args);
+    if (!res["ok"].toBool())
+        return {{"ok", false}, {"error", res["stderr"].toString().trimmed()}};
+    return {{"ok", true}, {"diff", res["stdout"].toString()}};
 }

@@ -6,7 +6,7 @@ import { describe, expect, test } from "bun:test";
 import { FakeCodespaceBridge } from "./bridge/fake";
 import { createRpc } from "./bridge/rpc";
 import { createGitApi } from "./git";
-import { DiffSession, GitStatusSession, HistorySession } from "./git-session";
+import { BlameSession, DiffSession, GitStatusSession, HistorySession } from "./git-session";
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -244,6 +244,39 @@ describe("HistorySession", () => {
     respond(bridge, 1, { ok: true, commits: [] });
     await sleep(0);
     expect(session.getSnapshot().phase).toBe("error");
+    rpc.dispose();
+  });
+});
+
+describe("BlameSession", () => {
+  test("start 发 gitBlame，应答落账（逐行信息）", async () => {
+    const { bridge, rpc, api } = setup();
+    const session = new BlameSession(api, bridge, "/repo/a.ts", 5);
+    session.start();
+    expect(bridge.requests[0]).toMatchObject({ method: "gitBlame", params: { path: "/repo/a.ts" } });
+    respond(bridge, 0, { ok: true, lines: [{ line: 1, hash: "abc1234", author: "A", date: "2024-01-01T00:00:00Z", summary: "init" }] });
+    await sleep(0);
+    const snapshot = session.getSnapshot();
+    expect(snapshot.phase).toBe("ready");
+    expect(snapshot.lines.length).toBe(1);
+    expect(snapshot.lines[0]!.hash).toBe("abc1234");
+    session.stop();
+    rpc.dispose();
+  });
+
+  test("fsChanged 命中本文件防抖重载；无关路径不重载", async () => {
+    const { bridge, rpc, api } = setup();
+    const session = new BlameSession(api, bridge, "/repo/a.ts", 5);
+    session.start();
+    respond(bridge, 0, { ok: true, lines: [] });
+    await sleep(0);
+    bridge.emitFsChanged(["/elsewhere/x.ts"]);
+    await sleep(20);
+    expect(bridge.requests.filter((r) => r.method === "gitBlame").length).toBe(1);
+    bridge.emitFsChanged(["/repo/a.ts"]);
+    await sleep(20);
+    expect(bridge.requests.filter((r) => r.method === "gitBlame").length).toBe(2);
+    session.stop();
     rpc.dispose();
   });
 });

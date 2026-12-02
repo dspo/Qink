@@ -193,8 +193,26 @@ function buildGit(): DevGit {
   };
 }
 
-/** git 三件套的内存实现（与宿主 GitService 的结果形状一致） */
-function handleGit(git: DevGit, method: FsMethod, params: Record<string, unknown>): unknown {
+/** gitShow 的确定性演示 diff：每个 (commit, rel) 合成一段合法 unified diff */
+function showDiff(commit: DevCommit, rel: string): string {
+  const a = commit.hash.slice(0, 7);
+  const b = commit.hash.slice(7, 14);
+  return (
+    `diff --git a/${rel} b/${rel}\n` +
+    `index ${a}..${b} 100644\n` +
+    `--- a/${rel}\n` +
+    `+++ b/${rel}\n` +
+    `@@ -1,3 +1,4 @@\n` +
+    ` // ${rel}\n` +
+    `-// 旧实现\n` +
+    `+// 新实现：${commit.subject}\n` +
+    `+// by ${commit.author}\n` +
+    ` // end\n`
+  );
+}
+
+/** git 五件套的内存实现（与宿主 GitService 的结果形状一致） */
+function handleGit(fs: Map<string, DevNode>, git: DevGit, method: FsMethod, params: Record<string, unknown>): unknown {
   switch (method) {
     case "gitStatus":
       return { ok: true, isRepo: true, branch: git.branch, repoTop: DEV_ROOT, files: git.files };
@@ -212,6 +230,35 @@ function handleGit(git: DevGit, method: FsMethod, params: Record<string, unknown
         .slice(0, limit)
         .map(({ hash, author, date, subject }) => ({ hash, author, date, subject }));
       return { ok: true, commits };
+    }
+    case "gitBlame": {
+      const path = String(params.path ?? "");
+      if (!path.startsWith(`${DEV_ROOT}/`)) return { ok: false, error: "path outside repository" };
+      const rel = path.slice(DEV_ROOT.length + 1);
+      // 未跟踪 / 无提交碰过 / 非文本 → 空 lines（与宿主契约同形）
+      if (git.files.some((file) => file.path === path && file.status === "untracked")) return { ok: true, lines: [] };
+      const touching = git.commits.filter((commit) => commit.paths.includes(rel));
+      const node = fs.get(path);
+      const text = node?.kind === "file" ? node.text : null;
+      if (touching.length === 0 || text === null || text === undefined) return { ok: true, lines: [] };
+      const count = text.replace(/\n$/, "").split("\n").length;
+      const lines = [];
+      for (let line = 1; line <= count; line += 1) {
+        // 确定性分配：逐行轮流归给碰过该文件的提交（演示用，非真实 blame）
+        const commit = touching[(line - 1) % touching.length]!;
+        lines.push({ line, hash: commit.hash, author: commit.author, date: commit.date, summary: commit.subject });
+      }
+      return { ok: true, lines };
+    }
+    case "gitShow": {
+      const path = String(params.path ?? "");
+      const hash = String(params.hash ?? "");
+      const commit = git.commits.find((one) => one.hash === hash);
+      if (!commit) return { ok: false, error: "invalid commit hash" };
+      if (!path.startsWith(`${DEV_ROOT}/`)) return { ok: false, error: "path outside repository" };
+      const rel = path.slice(DEV_ROOT.length + 1);
+      if (!commit.paths.includes(rel)) return { ok: true, diff: "" };
+      return { ok: true, diff: showDiff(commit, rel) };
     }
     default:
       return { ok: false, error: `未知方法：${method}` };
@@ -276,7 +323,8 @@ function entriesOf(fs: Map<string, DevNode>, path: string): FsEntry[] {
 
 /** 处理一次 request，返回结果对象（与宿主契约同形） */
 function handle(fs: Map<string, DevNode>, git: DevGit, method: FsMethod, params: Record<string, unknown>): unknown {
-  if (method === "gitStatus" || method === "gitDiff" || method === "gitLog") return handleGit(git, method, params);
+  if (method === "gitStatus" || method === "gitDiff" || method === "gitLog" || method === "gitBlame" || method === "gitShow")
+    return handleGit(fs, git, method, params);
   const path = String(params.path ?? "");
   const node = fs.get(path);
   if (!node) return { ok: false, error: `路径不存在：${path}` };

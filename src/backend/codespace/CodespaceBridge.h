@@ -81,6 +81,8 @@ private:
     void doGitStatus(int id, const QString &root);
     void doGitDiff(int id, const QString &root, const QString &path, bool staged);
     void doGitLog(int id, const QString &root, const QString &path, int limit);
+    void doGitBlame(int id, const QString &root, const QString &path);
+    void doGitShow(int id, const QString &root, const QString &path, const QString &hash);
 
     QString m_root;          // canonical 绝对路径
     bool m_dark = false;

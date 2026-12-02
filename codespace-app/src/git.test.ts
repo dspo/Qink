@@ -3,11 +3,15 @@
  * unified diff 解析（行号推进、meta/hunk/note 分流）。不碰 React / 桥。
  */
 import { describe, expect, test } from "bun:test";
-import type { GitFile } from "./bridge/types";
+import type { GitBlameLine, GitFile } from "./bridge/types";
 import {
+  authorAbbr,
+  blameByLine,
+  blameTooltip,
   branchLabel,
   dirtyDirs,
   groupChanges,
+  isUncommittedHash,
   isWithinRoot,
   parseUnifiedDiff,
   relativeDate,
@@ -195,5 +199,39 @@ describe("isWithinRoot（D-2 沙箱过滤）", () => {
   test("root 带尾斜杠与空 root 宽容", () => {
     expect(isWithinRoot("/repo/a.ts", "/repo/")).toBe(true);
     expect(isWithinRoot("/any/x.ts", "")).toBe(true);
+  });
+});
+
+describe("blame 展示辅助", () => {
+  const line = (n: number, hash = "abc1234"): GitBlameLine => ({
+    line: n, hash, author: "Ada Lovelace", date: "2024-01-01T00:00:00Z", summary: "init",
+  });
+
+  test("isUncommittedHash：全零哨兵", () => {
+    expect(isUncommittedHash("0000000")).toBe(true);
+    expect(isUncommittedHash("abc1234")).toBe(false);
+  });
+
+  test("authorAbbr：CJK 取姓、拉丁双词首字母、单词前两位、空名 ?", () => {
+    expect(authorAbbr("陈中run")).toBe("陈");
+    expect(authorAbbr("Ada Lovelace")).toBe("AL");
+    expect(authorAbbr("plato")).toBe("PL");
+    expect(authorAbbr("  ")).toBe("?");
+  });
+
+  test("blameByLine：1-based 查表，越界丢弃，缺行 null，重复后者胜", () => {
+    const table = blameByLine([line(1), line(3), line(3, "def5678"), line(9)], 3);
+    expect(table.length).toBe(3);
+    expect(table[0]?.hash).toBe("abc1234");
+    expect(table[1]).toBeNull();
+    expect(table[2]?.hash).toBe("def5678");
+  });
+
+  test("blameTooltip：未提交专门提示；已提交含 summary/author/短 hash", () => {
+    expect(blameTooltip(line(1, "0000000"))).toBe("未提交的更改");
+    const tip = blameTooltip(line(1));
+    expect(tip).toContain("init");
+    expect(tip).toContain("Ada Lovelace");
+    expect(tip).toContain("abc1234".slice(0, 7));
   });
 });

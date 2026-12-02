@@ -6,9 +6,13 @@
  *    父目录时防抖重载；statusToken 变化（暂存区可能变了）由渲染面调 reload。
  *  - HistorySession：一个 path 的提交列表（path 空 = 仓库 log）；加载一次，
  *    渲染面在 statusToken 变化 / 手动刷新时 reload。
+ *  - BlameSession：一个 path 的逐行 blame；fsChanged 命中本文件 / 父目录时
+ *    防抖重载（同 DiffSession）；渲染面在 statusToken 变化时 reload。
+ *  - ShowSession：一个 (path, hash) 的提交 diff；提交内容不可变，加载一次，
+ *    不订 fsChanged（失败由渲染面重试）。
  * 全部经 useSyncExternalStore 订阅快照，bun test 用假桥直接驱动。
  */
-import type { CodespaceBridge, GitCommit, GitFile } from "./bridge/types";
+import type { CodespaceBridge, GitBlameLine, GitCommit, GitFile } from "./bridge/types";
 import { isWithinRoot, type GitApi } from "./git";
 import { parentPath } from "./tree";
 
@@ -285,6 +289,157 @@ export class HistorySession {
   }
 
   private emit(patch: Partial<HistorySnapshot>): void {
+    this.snapshot = { ...this.snapshot, ...patch };
+    for (const listener of [...this.listeners]) listener();
+  }
+}
+
+// --- blame ---------------------------------------------------------------------
+
+export interface BlameSnapshot {
+  phase: "loading" | "ready" | "error";
+  lines: GitBlameLine[];
+  error: string | null;
+}
+
+export const INITIAL_BLAME_SNAPSHOT: BlameSnapshot = { phase: "loading", lines: [], error: null };
+
+/** 一个 path 的逐行 blame：fsChanged 命中本文件/父目录防抖重载；token 裁决 */
+export class BlameSession {
+  private snapshot: BlameSnapshot = INITIAL_BLAME_SNAPSHOT;
+  private readonly listeners = new Set<() => void>();
+  private loadToken = 0;
+  private timer: ReturnType<typeof setTimeout> | null = null;
+  private running = false;
+  private offFsChanged: (() => void) | null = null;
+
+  constructor(
+    private readonly api: GitApi,
+    private readonly bridge: CodespaceBridge,
+    readonly path: string,
+    private readonly debounceMs = DEFAULT_DEBOUNCE_MS,
+  ) {}
+
+  subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  };
+
+  getSnapshot = (): BlameSnapshot => this.snapshot;
+
+  start(): void {
+    if (this.running) return;
+    this.running = true;
+    this.offFsChanged = this.bridge.onFsChanged((paths) => {
+      // 本文件或父目录变更（删/重建）才重载；其余 fsChanged 与这份 blame 无关
+      if (paths.includes(this.path) || paths.includes(parentPath(this.path))) this.schedule();
+    });
+    this.reload();
+  }
+
+  stop(): void {
+    this.running = false;
+    this.loadToken += 1;
+    this.clearTimer();
+    this.offFsChanged?.();
+    this.offFsChanged = null;
+  }
+
+  /** （重）加载：token 作废在途应答，最新发起的裁决 */
+  reload(): void {
+    if (!this.running) return;
+    this.clearTimer();
+    const token = ++this.loadToken;
+    this.api
+      .blame(this.path)
+      .then((lines) => {
+        if (!this.running || token !== this.loadToken) return;
+        this.emit({ phase: "ready", lines, error: null });
+      })
+      .catch((failure: unknown) => {
+        if (!this.running || token !== this.loadToken) return;
+        // 保留旧数据（gutter 宁可暂旧也不闪没），渲染面显示错误 + 重试
+        this.emit({ phase: "error", error: errorMessage(failure) });
+      });
+  }
+
+  private schedule(): void {
+    if (!this.running) return;
+    this.clearTimer();
+    this.timer = setTimeout(() => {
+      this.timer = null;
+      this.reload();
+    }, this.debounceMs);
+  }
+
+  private clearTimer(): void {
+    if (this.timer !== null) {
+      clearTimeout(this.timer);
+      this.timer = null;
+    }
+  }
+
+  private emit(patch: Partial<BlameSnapshot>): void {
+    this.snapshot = { ...this.snapshot, ...patch };
+    for (const listener of [...this.listeners]) listener();
+  }
+}
+
+// --- 提交 diff（gitShow） ---------------------------------------------------------
+
+export interface ShowSnapshot {
+  phase: "loading" | "ready" | "error";
+  diff: string;
+  error: string | null;
+}
+
+/** 一个 (path, hash) 的提交 diff。提交内容不可变：加载一次，不订 fsChanged */
+export class ShowSession {
+  private snapshot: ShowSnapshot = { phase: "loading", diff: "", error: null };
+  private readonly listeners = new Set<() => void>();
+  private loadToken = 0;
+  private running = false;
+
+  constructor(
+    private readonly api: GitApi,
+    readonly path: string,
+    readonly hash: string,
+  ) {}
+
+  subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  };
+
+  getSnapshot = (): ShowSnapshot => this.snapshot;
+
+  start(): void {
+    if (this.running) return;
+    this.running = true;
+    this.reload();
+  }
+
+  stop(): void {
+    this.running = false;
+    this.loadToken += 1;
+  }
+
+  reload(): void {
+    if (!this.running) return;
+    const token = ++this.loadToken;
+    this.api
+      .show(this.path, this.hash)
+      .then((diff) => {
+        if (!this.running || token !== this.loadToken) return;
+        this.emit({ phase: "ready", diff, error: null });
+      })
+      .catch((failure: unknown) => {
+        if (!this.running || token !== this.loadToken) return;
+        this.emit({ phase: "error", diff: "", error: errorMessage(failure) });
+      });
+  }
+
+  private emit(patch: Partial<ShowSnapshot>): void {
     this.snapshot = { ...this.snapshot, ...patch };
     for (const listener of [...this.listeners]) listener();
   }

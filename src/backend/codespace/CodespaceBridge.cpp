@@ -159,6 +159,10 @@ void CodespaceBridge::request(int id, const QString &method, const QString &para
     }
     if (method == QLatin1String("gitDiff"))
         doGitDiff(id, m_root, abs, params.value(QLatin1String("staged")).toBool());
+    else if (method == QLatin1String("gitBlame"))
+        doGitBlame(id, m_root, abs);
+    else if (method == QLatin1String("gitShow"))
+        doGitShow(id, m_root, abs, params.value(QLatin1String("hash")).toString());
     else if (method == QLatin1String("readDir"))
         doReadDir(id, abs);
     else if (method == QLatin1String("readText"))
@@ -387,6 +391,16 @@ void CodespaceBridge::doGitDiff(int id, const QString &root, const QString &path
 void CodespaceBridge::doGitLog(int id, const QString &root, const QString &path, int limit)
 {
     runFs(id, [root, path, limit] { return GitService::log(root, path, limit); });
+}
+
+void CodespaceBridge::doGitBlame(int id, const QString &root, const QString &path)
+{
+    runFs(id, [root, path] { return GitService::blame(root, path); });
+}
+
+void CodespaceBridge::doGitShow(int id, const QString &root, const QString &path, const QString &hash)
+{
+    runFs(id, [root, path, hash] { return GitService::show(root, hash, path); });
 }
 
 void CodespaceBridge::watch(const QString &pathsJson)
