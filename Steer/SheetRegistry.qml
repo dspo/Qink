@@ -27,6 +27,10 @@ QtObject {
             return { kind: kind, hosting: "web", restore: "manual", termination: "immediate", graceMs: 0 }
         case "session":
             return { kind: kind, hosting: "web-app", restore: "auto", termination: "graceful", graceMs: 10000 }
+        case "codespace":
+            // 代码空间：web-app 承载（codespace-app 页面 + 进程内桥），无子进程
+            // 故终止 immediate；跨启动恢复 auto（root 在描述符 params）
+            return { kind: kind, hosting: "web-app", restore: "auto", termination: "immediate", graceMs: 0 }
         case "terminal":
             // 集成终端：qml 承载（TerminalSheet body），PTY 进程状态不可序列化
             // 故 restore never；持有在跑子进程故 graceful（docs/terminal-architecture.md §7）

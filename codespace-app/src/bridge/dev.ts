@@ -1,0 +1,184 @@
+/**
+ * 开发桥：不在 Qt 宿主里时（普通浏览器的 Vite dev server），用一份内存
+ * 假文件系统扮演宿主——接口与真桥、测试假桥同形（CodespaceBridge）。
+ * 只允许在开发构建里进包：connect.ts 在 import.meta.env.DEV 分支动态
+ * import 本模块，生产构建整棵摇掉。
+ *
+ * URL 参数：?dark=1 强制深色（仅开发夹具；生产页面只读桥的 dark）。
+ */
+import { FakeCodespaceBridge } from "./fake";
+import type { CodespaceBridge, FsEntry, FsMethod } from "./types";
+
+const DEV_ROOT = "/demo/project";
+
+interface DevFile {
+  kind: "file";
+  /** 文本内容；binary 文件给 null */
+  text: string | null;
+  /** 图片给 dataUrl */
+  dataUrl?: string;
+  mime?: string;
+  /** 超大文件：只造 meta，readRange 现生成 */
+  tooLarge?: boolean;
+  size?: number;
+}
+interface DevDir {
+  kind: "dir";
+}
+type DevNode = DevFile | DevDir;
+
+/** 1x1 透明 PNG（离线确定，不发网络请求） */
+const TINY_PNG =
+  "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+
+const README = `# 演示项目
+
+这是浏览器开发夹具的内存文件系统——真宿主里由 \`CodespaceBridge\` 读磁盘。
+
+- 左侧文件树懒加载：展开目录才 \`readDir\`
+- 点击文件预览：文本高亮 / 图片 / 二进制 / 超大截断
+- \`?dark=1\` 可强制深色
+`;
+
+const MAIN_TS = `/** 演示 TypeScript 预览 */
+export interface Greeter {
+  greet(name: string): string;
+}
+
+export const greeter: Greeter = {
+  greet(name) {
+    const message = \`你好，\${name}！\`;
+    console.log(message);
+    return message;
+  },
+};
+`;
+
+const UTIL_JS = `// 演示 JavaScript 预览
+export function sum(numbers) {
+  return numbers.reduce((acc, n) => acc + n, 0);
+}
+`;
+
+const PACKAGE_JSON = `{
+  "name": "demo-project",
+  "private": true,
+  "type": "module"
+}
+`;
+
+const STYLE_CSS = `/* 演示 CSS 预览 */
+body {
+  margin: 0;
+  font-family: system-ui, sans-serif;
+}
+`;
+
+const GITIGNORE = `node_modules/
+dist/
+`;
+
+/** 超大日志的现生成内容（readRange 按字节窗口切） */
+function bigLogContent(): string {
+  const lines: string[] = [];
+  for (let i = 0; i < 40_000; i += 1) {
+    lines.push(`2026-01-01T00:00:00Z INFO  line ${i} — 这是一行演示日志，用来撑起超大文件的截断预览。`);
+  }
+  return lines.join("\n");
+}
+
+function buildFs(): Map<string, DevNode> {
+  const fs = new Map<string, DevNode>();
+  const dir = (path: string) => fs.set(path, { kind: "dir" });
+  const file = (path: string, node: Omit<DevFile, "kind">) => fs.set(path, { kind: "file", ...node });
+  dir(DEV_ROOT);
+  file(`${DEV_ROOT}/README.md`, { text: README });
+  file(`${DEV_ROOT}/package.json`, { text: PACKAGE_JSON });
+  file(`${DEV_ROOT}/.gitignore`, { text: GITIGNORE });
+  dir(`${DEV_ROOT}/src`);
+  file(`${DEV_ROOT}/src/main.ts`, { text: MAIN_TS });
+  file(`${DEV_ROOT}/src/util.js`, { text: UTIL_JS });
+  file(`${DEV_ROOT}/src/style.css`, { text: STYLE_CSS });
+  dir(`${DEV_ROOT}/assets`);
+  file(`${DEV_ROOT}/assets/pixel.png`, { text: null, dataUrl: TINY_PNG, mime: "image/png" });
+  dir(`${DEV_ROOT}/data`);
+  file(`${DEV_ROOT}/data/blob.bin`, { text: null, size: 4096 });
+  file(`${DEV_ROOT}/big.log`, { text: null, tooLarge: true, size: 5 * 1024 * 1024 });
+  return fs;
+}
+
+function baseName(path: string): string {
+  const parts = path.split("/");
+  return parts[parts.length - 1] ?? path;
+}
+
+function parentOf(path: string): string {
+  const index = path.lastIndexOf("/");
+  return index <= 0 ? "/" : path.slice(0, index);
+}
+
+function entriesOf(fs: Map<string, DevNode>, path: string): FsEntry[] {
+  const out: FsEntry[] = [];
+  for (const [nodePath, node] of fs) {
+    if (parentOf(nodePath) !== path || nodePath === path) continue;
+    const name = baseName(nodePath);
+    const size = node.kind === "dir" ? 0 : (node.size ?? new TextEncoder().encode(node.text ?? "").length);
+    out.push({ name, path: nodePath, kind: node.kind, size, mtime: 1_700_000_000_000, hidden: name.startsWith(".") });
+  }
+  out.sort((a, b) => (a.kind === b.kind ? (a.name < b.name ? -1 : a.name > b.name ? 1 : 0) : a.kind === "dir" ? -1 : 1));
+  return out;
+}
+
+/** 处理一次 request，返回结果对象（与宿主契约同形） */
+function handle(fs: Map<string, DevNode>, method: FsMethod, params: Record<string, unknown>): unknown {
+  const path = String(params.path ?? "");
+  const node = fs.get(path);
+  if (!node) return { ok: false, error: `路径不存在：${path}` };
+  switch (method) {
+    case "readDir": {
+      if (node.kind !== "dir") return { ok: false, error: `不是目录：${path}` };
+      return { ok: true, entries: entriesOf(fs, path) };
+    }
+    case "probe": {
+      if (node.kind === "dir") return { ok: false, error: `不是文件：${path}` };
+      const size = node.size ?? new TextEncoder().encode(node.text ?? "").length;
+      return { ok: true, size, binary: node.text === null && !node.dataUrl, tooLarge: node.tooLarge === true };
+    }
+    case "readText": {
+      if (node.kind === "dir") return { ok: false, error: `不是文件：${path}` };
+      if (node.tooLarge) return { ok: true, tooLarge: true, size: node.size ?? 0 };
+      if (node.text === null) return { ok: true, binary: true, size: node.size ?? 0 };
+      return { ok: true, text: node.text, encoding: "utf-8", size: new TextEncoder().encode(node.text).length };
+    }
+    case "readImage": {
+      if (node.kind === "dir" || !node.dataUrl) return { ok: false, error: `不是图片：${path}` };
+      return { ok: true, dataUrl: node.dataUrl, mime: node.mime ?? "image/png", size: node.size ?? 68 };
+    }
+    case "readRange": {
+      if (node.kind === "dir") return { ok: false, error: `不是文件：${path}` };
+      const content = node.tooLarge ? bigLogContent() : (node.text ?? "");
+      const bytes = new TextEncoder().encode(content);
+      const offset = Math.max(0, Number(params.offset ?? 0));
+      const length = Math.max(0, Number(params.length ?? 0));
+      const slice = bytes.slice(offset, offset + length);
+      let binary = "";
+      for (const byte of slice) binary += String.fromCharCode(byte);
+      return { ok: true, data: btoa(binary), total: node.tooLarge ? (node.size ?? bytes.length) : bytes.length };
+    }
+    default:
+      return { ok: false, error: `未知方法：${method}` };
+  }
+}
+
+/** 连上开发夹具（内存文件系统）。异步应答（setTimeout）模拟宿主的线程往返。 */
+export function connectDevBridge(): Promise<CodespaceBridge> {
+  const params = new URLSearchParams(window.location.search);
+  const fake = new FakeCodespaceBridge(DEV_ROOT, params.get("dark") === "1");
+  const fs = buildFs();
+  fake.request = (id, method, paramsJson) => {
+    FakeCodespaceBridge.prototype.request.call(fake, id, method, paramsJson);
+    const parsed = JSON.parse(paramsJson) as Record<string, unknown>;
+    setTimeout(() => fake.emitResponse(id, handle(fs, method, parsed)), 30);
+  };
+  return Promise.resolve(fake);
+}

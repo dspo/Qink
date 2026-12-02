@@ -9,6 +9,22 @@
         "typescript": "7.0.2",
       },
     },
+    "codespace-app": {
+      "name": "@steer/codespace-app",
+      "dependencies": {
+        "react": "19.3.1",
+        "react-dom": "19.3.1",
+        "shiki": "^4.6.0",
+      },
+      "devDependencies": {
+        "@types/bun": "1.4.5",
+        "@types/react": "19.3.3",
+        "@types/react-dom": "19.3.0",
+        "@vitejs/plugin-react": "6.3.0",
+        "typescript": "7.0.2",
+        "vite": "8.4.0",
+      },
+    },
     "contracts": {
       "name": "@steer/pi-contracts",
       "dependencies": {
@@ -335,6 +351,8 @@
     "@smithy/types": ["@smithy/types@4.20.0", "", { "dependencies": { "tslib": "^2.6.2" } }, "sha512-lCA6QG22dPk9ecHbv91jDQZsmtPUjdS1aE2Il6NNPqe7DrYc0dZQi6DhcESk2KYXH2sp5xbAcGdYMZDFnuzA2A=="],
 
     "@stablelib/base64": ["@stablelib/base64@1.0.1", "", {}, "sha512-1bnPQqSxSuc3Ii6MhBysoWCg58j97aUjuCSZrGSmDxNqtytIi0k8utUenAwTZN4V5mXXYGsVUI9zeBqy+jBOSQ=="],
+
+    "@steer/codespace-app": ["@steer/codespace-app@workspace:codespace-app"],
 
     "@steer/pi-app": ["@steer/pi-app@workspace:pi-app"],
 

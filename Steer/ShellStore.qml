@@ -81,7 +81,8 @@ QtObject {
     readonly property var kindSpecs: ({
         web: { base: qsTr("Web 浏览器"), glyph: "globe" },
         session: { base: qsTr("对话"), glyph: "chat" },
-        terminal: { base: qsTr("终端"), glyph: "terminal" }
+        terminal: { base: qsTr("终端"), glyph: "terminal" },
+        codespace: { base: qsTr("代码空间"), glyph: "file" }
     })
 
     // 终端 body 注册表（id → TerminalSheet）：终端运行时权威在 body 内的
@@ -1405,7 +1406,7 @@ QtObject {
         let entry = { zoom: "", root: { type: "tabs", nid: newNid(), sheets: [sid], active: 0 }, sheets: {} }
         entry.sheets[sid] = {
             kind: kind, restore: SheetRegistry.spec(kind).restore,
-            titleCache: spec.base, params: {}
+            titleCache: spec.base, params: kind === "codespace" ? { root: cwd } : {}
         }
         l[cid] = entry
         layouts = l

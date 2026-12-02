@@ -206,6 +206,12 @@ Item {
         return ShellStore.instantiate("terminal", ShellStore.activeNodeNid, params)
     }
 
+    // 代码空间夹具：空容器 + 指定 root 的 codespace sheet（自检驱动真桥读盘）
+    function setupCodespace(root) {
+        setupTerminalContainer()
+        return ShellStore.instantiate("codespace", ShellStore.activeNodeNid, { root: String(root) })
+    }
+
     // kind 注册元数据探针（hosting/restore/termination/graceMs 断言）
     function sheetSpecJson(kind) { return JSON.stringify(SheetRegistry.spec(kind)) }
 

@@ -1,0 +1,333 @@
+#include "CodespaceBridge.h"
+
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QFileSystemWatcher>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QMimeDatabase>
+#include <QTimer>
+#include <QFutureWatcher>
+#include <QtConcurrent>
+#include <algorithm>
+
+namespace {
+// 文本预览上限：超过即 tooLarge，页面改用 readRange 看头部（对齐上游 fs_probe 语义）
+constexpr qint64 kTextLimit = 2 * 1024 * 1024;
+// 图片预览上限：base64 经 QWebChannel 投回，过大撑爆 IPC
+constexpr qint64 kImageLimit = 32 * 1024 * 1024;
+// 二进制启发式：前 8KB 含 NUL 即视为二进制（与上游 text loading 同启发式）
+constexpr qint64 kBinarySniff = 8192;
+
+bool looksBinary(const QByteArray &head)
+{
+    return head.contains('\0');
+}
+
+QByteArray readHead(const QString &abs, qint64 n)
+{
+    QFile f(abs);
+    if (!f.open(QIODevice::ReadOnly))
+        return {};
+    return f.read(n);
+}
+
+QString toJson(const QVariantMap &map)
+{
+    return QString::fromUtf8(QJsonDocument(QJsonObject::fromVariantMap(map)).toJson(QJsonDocument::Compact));
+}
+
+QStringList parsePaths(const QString &json)
+{
+    QStringList out;
+    const auto doc = QJsonDocument::fromJson(json.toUtf8());
+    if (!doc.isArray())
+        return out;
+    for (const auto &v : doc.array()) {
+        if (v.isString())
+            out << v.toString();
+    }
+    return out;
+}
+} // namespace
+
+CodespaceBridge::CodespaceBridge(QObject *parent)
+    : QObject(parent)
+{
+    m_watcher = new QFileSystemWatcher(this);
+    m_debounce = new QTimer(this);
+    m_debounce->setSingleShot(true);
+    m_debounce->setInterval(150);
+    connect(m_debounce, &QTimer::timeout, this, [this] {
+        if (m_pendingChanges.isEmpty())
+            return;
+        m_pendingChanges.removeDuplicates();
+        const QStringList changed = m_pendingChanges;
+        m_pendingChanges.clear();
+        QJsonArray arr;
+        for (const auto &p : changed)
+            arr.append(p);
+        emit fsChanged(QString::fromUtf8(QJsonDocument(arr).toJson(QJsonDocument::Compact)));
+    });
+    const auto onChange = [this](const QString &path) {
+        m_pendingChanges << path;
+        m_debounce->start();
+    };
+    connect(m_watcher, &QFileSystemWatcher::directoryChanged, this, onChange);
+    connect(m_watcher, &QFileSystemWatcher::fileChanged, this, onChange);
+}
+
+CodespaceBridge::~CodespaceBridge() = default;
+
+void CodespaceBridge::setRoot(const QString &root)
+{
+    QString expanded = root;
+    if (expanded.startsWith(QLatin1String("~/")))
+        expanded = QDir::homePath() + expanded.mid(1);
+    const QString canonical = QDir(expanded).canonicalPath();
+    const QString next = canonical.isEmpty() ? QDir::cleanPath(expanded) : canonical;
+    if (m_root == next)
+        return;
+    m_root = next;
+    emit rootChanged();
+}
+
+void CodespaceBridge::setDark(bool dark)
+{
+    if (m_dark == dark)
+        return;
+    m_dark = dark;
+    emit darkChanged();
+}
+
+void CodespaceBridge::setTitle(const QString &title)
+{
+    if (m_title == title)
+        return;
+    m_title = title;
+    emit titleChanged();
+}
+
+QString CodespaceBridge::resolveInside(const QString &path) const
+{
+    if (m_root.isEmpty() || path.isEmpty())
+        return {};
+    QString abs = QDir::isAbsolutePath(path) ? path : m_root + QLatin1Char('/') + path;
+    abs = QDir::cleanPath(abs);
+    // 存在的路径取 canonical（解析符号链接），防 symlink 逃逸；不存在取 clean 绝对路径
+    const QFileInfo fi(abs);
+    const QString real = fi.exists() ? fi.canonicalFilePath() : abs;
+    if (real == m_root)
+        return real;
+    if (!real.startsWith(m_root + QLatin1Char('/')))
+        return {};
+    return real;
+}
+
+void CodespaceBridge::emitResponse(int id, const QVariantMap &result)
+{
+    emit response(id, toJson(result));
+}
+
+void CodespaceBridge::request(int id, const QString &method, const QString &paramsJson)
+{
+    const auto doc = QJsonDocument::fromJson(paramsJson.toUtf8());
+    const QJsonObject params = doc.isObject() ? doc.object() : QJsonObject{};
+    const QString path = params.value(QLatin1String("path")).toString();
+    const QString abs = resolveInside(path);
+    if (abs.isEmpty()) {
+        emitResponse(id, {{"ok", false}, {"error", "path outside root or invalid"}});
+        return;
+    }
+    if (method == QLatin1String("readDir"))
+        doReadDir(id, abs);
+    else if (method == QLatin1String("readText"))
+        doReadText(id, abs);
+    else if (method == QLatin1String("probe"))
+        doProbe(id, abs);
+    else if (method == QLatin1String("readImage"))
+        doReadImage(id, abs);
+    else if (method == QLatin1String("readRange"))
+        doReadRange(id, abs, params.value(QLatin1String("offset")).toVariant().toLongLong(),
+                    params.value(QLatin1String("length")).toVariant().toLongLong());
+    else
+        emitResponse(id, {{"ok", false}, {"error", "unknown method: " + method}});
+}
+
+void CodespaceBridge::runFs(int id, const std::function<QVariantMap()> &work)
+{
+    // 任务只捕值、不触达 this；QFutureWatcher 是桥的子对象，随桥析构销毁并
+    // 自动断连——桥亡后在跑任务的结果无人接收，不触达悬空 this（D-101）。
+    auto *watcher = new QFutureWatcher<QVariantMap>(this);
+    connect(watcher, &QFutureWatcher<QVariantMap>::finished, this,
+            [this, watcher, id] {
+                emitResponse(id, watcher->result());
+                watcher->deleteLater();
+            });
+    watcher->setFuture(QtConcurrent::run(work));
+}
+
+void CodespaceBridge::doReadDir(int id, const QString &abs)
+{
+    runFs(id, [abs] {
+        QVariantMap result;
+        QDir dir(abs);
+        if (!dir.exists()) {
+            result = {{"ok", false}, {"error", "not a directory"}};
+        } else {
+            QVariantList entries;
+            const auto infos = dir.entryInfoList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden,
+                                                 QDir::DirsFirst | QDir::Name | QDir::IgnoreCase);
+            for (const auto &fi : infos) {
+                QString kind = fi.isSymLink() ? QStringLiteral("symlink")
+                    : fi.isDir()              ? QStringLiteral("dir")
+                                              : QStringLiteral("file");
+                entries.append(QVariantMap{
+                    {"name", fi.fileName()},
+                    {"path", fi.absoluteFilePath()},
+                    {"kind", kind},
+                    {"size", fi.size()},
+                    {"mtime", fi.lastModified().toMSecsSinceEpoch()},
+                    {"hidden", fi.isHidden()},
+                });
+            }
+            result = {{"ok", true}, {"entries", entries}};
+        }
+        return result;
+    });
+}
+
+void CodespaceBridge::doProbe(int id, const QString &abs)
+{
+    runFs(id, [abs] {
+        const QFileInfo fi(abs);
+        QVariantMap result;
+        if (!fi.exists() || !fi.isFile()) {
+            result = {{"ok", false}, {"error", "not a file"}};
+        } else {
+            const qint64 size = fi.size();
+            result = {{"ok", true},
+                      {"size", size},
+                      {"binary", looksBinary(readHead(abs, kBinarySniff))},
+                      {"tooLarge", size > kTextLimit}};
+        }
+        return result;
+    });
+}
+
+void CodespaceBridge::doReadText(int id, const QString &abs)
+{
+    runFs(id, [abs] {
+        const QFileInfo fi(abs);
+        QVariantMap result;
+        if (!fi.exists() || !fi.isFile()) {
+            result = {{"ok", false}, {"error", "not a file"}};
+        } else {
+            const qint64 size = fi.size();
+            if (size > kTextLimit) {
+                result = {{"ok", true}, {"tooLarge", true}, {"size", size}};
+            } else if (looksBinary(readHead(abs, kBinarySniff))) {
+                result = {{"ok", true}, {"binary", true}, {"size", size}};
+            } else {
+                QFile f(abs);
+                if (!f.open(QIODevice::ReadOnly)) {
+                    // exists→open 窗口（权限/TOCTOU 被删）当错误上报，不当空内容成功（D-102）
+                    result = {{"ok", false}, {"error", "cannot open"}};
+                } else {
+                    QByteArray bytes = f.readAll();
+                    // UTF-8 BOM 剥除；本期统一按 UTF-8 解码（非 UTF-8 手动选编码后置）
+                    if (bytes.startsWith("\xEF\xBB\xBF"))
+                        bytes.remove(0, 3);
+                    result = {{"ok", true},
+                              {"text", QString::fromUtf8(bytes)},
+                              {"encoding", "utf-8"},
+                              {"size", size}};
+                }
+            }
+        }
+        return result;
+    });
+}
+
+void CodespaceBridge::doReadImage(int id, const QString &abs)
+{
+    runFs(id, [abs] {
+        const QFileInfo fi(abs);
+        QVariantMap result;
+        if (!fi.exists() || !fi.isFile()) {
+            result = {{"ok", false}, {"error", "not a file"}};
+        } else if (fi.size() > kImageLimit) {
+            result = {{"ok", false}, {"error", "image too large"}};
+        } else {
+            QFile f(abs);
+            if (!f.open(QIODevice::ReadOnly)) {
+                result = {{"ok", false}, {"error", "cannot open"}};
+            } else {
+                const QByteArray bytes = f.readAll();
+                const QString mime = QMimeDatabase().mimeTypeForFile(abs).name();
+                if (!mime.startsWith(QLatin1String("image/"))) {
+                    result = {{"ok", false}, {"error", "not an image"}};
+                } else {
+                    const QString dataUrl = QLatin1String("data:") + mime + QLatin1String(";base64,")
+                        + QString::fromLatin1(bytes.toBase64());
+                    result = {{"ok", true}, {"dataUrl", dataUrl}, {"mime", mime}, {"size", fi.size()}};
+                }
+            }
+        }
+        return result;
+    });
+}
+
+void CodespaceBridge::doReadRange(int id, const QString &abs, qint64 offset, qint64 length)
+{
+    runFs(id, [abs, offset, length] {
+        const QFileInfo fi(abs);
+        QVariantMap result;
+        if (!fi.exists() || !fi.isFile()) {
+            result = {{"ok", false}, {"error", "not a file"}};
+        } else {
+            QFile f(abs);
+            const qint64 total = fi.size();
+            if (!f.open(QIODevice::ReadOnly)) {
+                result = {{"ok", false}, {"error", "cannot open"}};
+            } else {
+                QByteArray bytes;
+                if (f.seek(std::clamp(offset, qint64(0), total)))
+                    bytes = f.read(std::clamp(length, qint64(0), qint64(1024 * 1024)));
+                result = {{"ok", true},
+                          {"data", QString::fromLatin1(bytes.toBase64())},
+                          {"total", total}};
+            }
+        }
+        return result;
+    });
+}
+
+void CodespaceBridge::watch(const QString &pathsJson)
+{
+    const QStringList paths = parsePaths(pathsJson);
+    QStringList toAdd;
+    for (const auto &p : paths) {
+        const QString abs = resolveInside(p);
+        if (!abs.isEmpty() && QFileInfo::exists(abs) && !m_watcher->files().contains(abs)
+            && !m_watcher->directories().contains(abs))
+            toAdd << abs;
+    }
+    if (!toAdd.isEmpty())
+        m_watcher->addPaths(toAdd);
+}
+
+void CodespaceBridge::unwatch(const QString &pathsJson)
+{
+    const QStringList paths = parsePaths(pathsJson);
+    QStringList toRemove;
+    for (const auto &p : paths) {
+        const QString abs = resolveInside(p);
+        if (!abs.isEmpty())
+            toRemove << abs;
+    }
+    if (!toRemove.isEmpty())
+        m_watcher->removePaths(toRemove);
+}

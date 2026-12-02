@@ -1,0 +1,68 @@
+/**
+ * 代码空间桥的接口与 fs 结果类型。真桥（QWebChannel）、开发桥（浏览器假
+ * 文件系统）、测试假桥三方同形（CodespaceBridge），页面只依赖这个接口。
+ * 契约对应宿主 src/backend/codespace/CodespaceBridge.h（WebChannel.id = codespace）。
+ */
+
+/** readDir 的一个条目；path 是绝对路径，宿主已按 dirs 在前、按名排序 */
+export interface FsEntry {
+  name: string;
+  path: string;
+  kind: "dir" | "file" | "symlink";
+  size: number;
+  mtime: number;
+  hidden: boolean;
+}
+
+/** 失败统一形状 */
+export interface FsError {
+  ok: false;
+  error: string;
+}
+
+export type DirResult = { ok: true; entries: FsEntry[] } | FsError;
+
+/** readText 成功：文本 / 二进制 / 超大三态（binary / tooLarge 缺省视为 false） */
+export type TextOk = {
+  ok: true;
+  size: number;
+  text?: string;
+  encoding?: string;
+  binary?: boolean;
+  tooLarge?: boolean;
+};
+export type TextResult = TextOk | FsError;
+
+export type ProbeResult = { ok: true; size: number; binary: boolean; tooLarge: boolean } | FsError;
+
+export type ImageResult = { ok: true; dataUrl: string; mime: string; size: number } | FsError;
+
+/** readRange 成功：data 是 base64，total 是文件总字节数 */
+export type RangeResult = { ok: true; data: string; total: number } | FsError;
+
+/** request 的 method 取值（本期只读五件套） */
+export type FsMethod = "readDir" | "readText" | "probe" | "readImage" | "readRange";
+
+/**
+ * 页面视角的桥：属性读现值，方法发请求，信号订阅返回退订函数。
+ * 与 pi-app 的 SessionBridge 同一纪律——订阅即得现值的语义由实现方保证。
+ */
+export interface CodespaceBridge {
+  /** 沙箱根绝对路径（只读） */
+  readonly root: string;
+  /** 外壳主题是否深色（宿主同步；页面不读 prefers-color-scheme） */
+  readonly dark: boolean;
+  /** 页面 → 宿主：页签标题（当前预览文件名或目录名） */
+  reportTitle(title: string): void;
+  /** 页面 → 宿主：一次 fs 请求；结果经 onResponse 以同 id 投回 */
+  request(id: number, method: FsMethod, paramsJson: string): void;
+  /** 登记要监听的绝对路径（已展开目录 + 当前预览文件） */
+  watch(paths: string[]): void;
+  unwatch(paths: string[]): void;
+  /** 宿主 → 页面：request 的应答（id 对账） */
+  onResponse(handler: (id: number, resultJson: string) => void): () => void;
+  /** 宿主 → 页面：防抖后的变更绝对路径数组 */
+  onFsChanged(handler: (paths: string[]) => void): () => void;
+  onDarkChanged(handler: (dark: boolean) => void): () => void;
+  onRootChanged(handler: (root: string) => void): () => void;
+}

@@ -1,0 +1,370 @@
+/* 代码空间：纯 CSS，浅/深双主题由 [data-theme] 驱动（桥的 dark 同步）。
+ * 等宽字体用系统 monospace，不随包字体。 */
+
+:root {
+  --bg: #ffffff;
+  --fg: #1f2328;
+  --muted: #6e7781;
+  --line: #d8dee4;
+  --inset: #f6f8fa;
+  --hover: #eef1f4;
+  --accent: #6d5ae0;
+  --sel: #ece9fb;
+  --danger: #c0392b;
+  --warn-bg: #fff6e0;
+  --warn-fg: #7a5b00;
+  --line-number: #a6adb8;
+  --sheet-font-mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  color-scheme: light;
+}
+
+:root[data-theme="dark"] {
+  --bg: #1c1e24;
+  --fg: #d7dae0;
+  --muted: #8b919c;
+  --line: #34383f;
+  --inset: #23262d;
+  --hover: #2a2e36;
+  --accent: #9d8fff;
+  --sel: #322e52;
+  --danger: #e57368;
+  --warn-bg: #3a3120;
+  --warn-fg: #d9b64a;
+  --line-number: #565c66;
+  color-scheme: dark;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  font-size: 13px;
+}
+
+/* --- 布局 ---------------------------------------------------------------- */
+
+.app {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+.topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--line);
+  flex: none;
+}
+
+.body {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+
+.sidebar {
+  width: 280px;
+  flex: none;
+  overflow: auto;
+  border-right: 1px solid var(--line);
+  padding: 6px 0;
+}
+
+.content {
+  flex: 1;
+  min-width: 0;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+}
+
+/* --- 面包屑与开关 ---------------------------------------------------------- */
+
+.breadcrumbs {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.crumb-wrap {
+  display: inline-flex;
+  align-items: center;
+}
+
+.crumb-sep {
+  color: var(--muted);
+  padding: 0 2px;
+}
+
+.crumb {
+  background: none;
+  border: none;
+  padding: 2px 4px;
+  border-radius: 4px;
+  color: var(--fg);
+  font: inherit;
+  cursor: pointer;
+}
+
+.crumb:hover {
+  background: var(--hover);
+  color: var(--accent);
+}
+
+.hidden-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--muted);
+  white-space: nowrap;
+  cursor: pointer;
+  user-select: none;
+}
+
+.hidden-toggle input {
+  accent-color: var(--accent);
+}
+
+/* --- 文件树 ---------------------------------------------------------------- */
+
+.tree-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 3px 8px;
+  background: none;
+  border: none;
+  color: var(--fg);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.tree-row:hover {
+  background: var(--hover);
+}
+
+.tree-row.selected {
+  background: var(--sel);
+  color: var(--accent);
+}
+
+.tree-arrow {
+  display: inline-block;
+  width: 10px;
+  color: var(--muted);
+  font-size: 10px;
+  transition: transform 0.12s ease;
+}
+
+.tree-arrow.open {
+  transform: rotate(90deg);
+}
+
+.tree-icon {
+  flex: none;
+  color: var(--muted);
+}
+
+.tree-row.selected .tree-icon {
+  color: var(--accent);
+}
+
+.tree-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tree-note {
+  padding: 3px 8px;
+  color: var(--muted);
+}
+
+.tree-error {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--danger);
+}
+
+.tree-error-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tree-retry {
+  flex: none;
+  background: none;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  color: var(--fg);
+  font: inherit;
+  font-size: 12px;
+  padding: 0 6px;
+  cursor: pointer;
+}
+
+.tree-retry:hover {
+  background: var(--hover);
+}
+
+/* --- 预览 ---------------------------------------------------------------- */
+
+.preview {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+
+.preview-meta {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--line);
+  color: var(--muted);
+  flex: none;
+}
+
+.preview-path {
+  font-family: var(--sheet-font-mono);
+  font-size: 12px;
+  color: var(--fg);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.preview-note {
+  padding: 24px;
+  color: var(--muted);
+}
+
+.preview-note-title {
+  margin: 0 0 6px;
+  font-size: 15px;
+  color: var(--fg);
+}
+
+.preview-error {
+  color: var(--danger);
+}
+
+.preview-truncated {
+  padding: 6px 12px;
+  background: var(--warn-bg);
+  color: var(--warn-fg);
+  border-bottom: 1px solid var(--line);
+  flex: none;
+}
+
+.preview-image-wrap {
+  flex: 1;
+  overflow: auto;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  background: var(--inset);
+}
+
+.preview-image {
+  max-width: 100%;
+  height: auto;
+}
+
+.empty {
+  margin: auto;
+  color: var(--muted);
+}
+
+/* --- 启动/错误页 ----------------------------------------------------------- */
+
+.boot {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+
+.boot-title {
+  margin: 0;
+  font-size: 15px;
+}
+
+.boot-detail {
+  margin: 0;
+  color: var(--muted);
+  max-width: 480px;
+  text-align: center;
+}
+
+/* --- 代码视图（shiki 与普通 <pre> 同构：code > span.line） -------------------- */
+
+.code-view {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
+.code-view pre {
+  margin: 0;
+  padding: 10px 12px;
+  min-width: max-content;
+  background: var(--bg);
+  font-family: var(--sheet-font-mono);
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+
+.code-view code {
+  display: block;
+  counter-reset: line;
+  font-family: inherit;
+  white-space: pre;
+}
+
+.code-view .line::before {
+  counter-increment: line;
+  content: counter(line);
+  display: inline-block;
+  width: 3.5em;
+  margin-right: 1.5em;
+  text-align: right;
+  color: var(--line-number);
+  user-select: none;
+}
+
+.code-view .code-plain {
+  color: var(--fg);
+}
+
+/* shiki 双主题：深色主题切到 --shiki-dark 变量色（镜像 pi-app markdown.css） */
+[data-theme="dark"] .code-view .shiki,
+[data-theme="dark"] .code-view .shiki span {
+  color: var(--shiki-dark) !important;
+  background-color: transparent !important;
+  font-style: var(--shiki-dark-font-style) !important;
+  font-weight: var(--shiki-dark-font-weight) !important;
+  text-decoration: var(--shiki-dark-text-decoration) !important;
+}

@@ -289,5 +289,11 @@ Item {
             text: qsTr("终端")
             onTriggered: ShellStore.instantiate("terminal", groupRoot.node.nid)
         }
+        StyledMenuItem {
+            objectName: "newSheetMenu.tabGroup.codespace"
+            text: qsTr("代码空间")
+            onTriggered: ShellStore.instantiate("codespace", groupRoot.node.nid,
+                { root: ShellStore.containerOf(ShellStore.activeContainerId).cwd })
+        }
     }
 }

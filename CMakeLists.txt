@@ -12,7 +12,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 # 注：终端渲染核心走 Qt Quick 公共 Scene Graph API（自定义 QSGMaterial，
 # §6.3），全程不触碰 GuiPrivate——不引入私有模块的版本绑定警告
 # 下限与实际开发/CI 的 Qt 对齐（pi-harness-pitfalls §5：下限低于开发版本会踩 API 漂移）
-find_package(Qt6 6.12 REQUIRED COMPONENTS Quick QuickControls2 WebEngineQuick WebChannel Widgets ShaderTools Gui)
+find_package(Qt6 6.12 REQUIRED COMPONENTS Quick QuickControls2 WebEngineQuick WebChannel Widgets ShaderTools Gui Concurrent)
 
 qt_standard_project_setup(REQUIRES 6.12)
 
@@ -26,7 +26,7 @@ include(GNUInstallDirs)
 add_subdirectory(third_party/ghostty-vt)
 
 set_source_files_properties(Steer/Theme.qml Steer/ShellStore.qml Steer/SheetRegistry.qml Steer/PiSessionProfile.qml
-    PROPERTIES QT_QML_SINGLETON_TYPE TRUE
+    Steer/CodespaceProfile.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE
 )
 
 # ---- 品牌图标（resources/brand/，复用  crates/steer-app/resources 同品牌资产）----
@@ -80,6 +80,10 @@ qt_add_qml_module(Steer
         src/backend/LoginShellEnv.cpp
         src/backend/ShellBridge.h
         src/backend/ShellBridge.cpp
+        # 代码空间桥（本期只读预览）：进程内 QDir/QFile/QFileSystemWatcher，
+        # 非 sidecar；fs 请求经 QtConcurrent 不阻 GUI 线程
+        src/backend/codespace/CodespaceBridge.h
+        src/backend/codespace/CodespaceBridge.cpp
         # 集成终端 PTY 层（PR2，clean-room）：平台分册以 #ifdef 隔离，
         # 三平台全量编译同一份文件；不依赖也不使用 libghostty-vt
         src/backend/terminal/Pty.h
@@ -138,6 +142,9 @@ qt_add_qml_module(Steer
         Steer/WebSheet.qml
         Steer/PiSessionProfile.qml
         Steer/PiSessionSheet.qml
+        # 代码空间 sheet body 与 profile（本期只读预览）
+        Steer/CodespaceProfile.qml
+        Steer/CodespaceSheet.qml
         # 集成终端 sheet body（PR5）：TerminalItem + handle/lifecycle 接线 +
         # software 后备占位（docs/terminal-architecture.md §7）
         Steer/TerminalSheet.qml
@@ -259,6 +266,56 @@ qt_add_resources(Steer "pi-app-page"
     FILES ${STEER_PI_APP_FILES}
 )
 
+# ---- codespace-app 前端接线（镜像 pi-app）：产物打进 qrc，页面经进程内桥读 fs ----
+set(STEER_CODESPACE_DIST "${CMAKE_CURRENT_SOURCE_DIR}/codespace-app/dist")
+set(STEER_CODESPACE_FRESH_BUILD OFF)
+if(NOT EXISTS "${STEER_CODESPACE_DIST}/index.html")
+    message(STATUS "codespace-app/dist 不存在，先构建一次前端（bun run build:codespace）")
+    execute_process(
+        COMMAND "${STEER_BUN_EXECUTABLE}" run build:codespace
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+        RESULT_VARIABLE STEER_CODESPACE_BUILD_RESULT
+    )
+    if(NOT STEER_CODESPACE_BUILD_RESULT EQUAL 0)
+        message(FATAL_ERROR
+            "codespace-app 前端构建失败（bun run build:codespace 退出码 "
+            "${STEER_CODESPACE_BUILD_RESULT}）。")
+    endif()
+    set(STEER_CODESPACE_FRESH_BUILD ON)
+endif()
+file(GLOB_RECURSE STEER_CODESPACE_FILES CONFIGURE_DEPENDS "${STEER_CODESPACE_DIST}/*")
+if(NOT STEER_CODESPACE_FILES)
+    message(FATAL_ERROR "codespace-app/dist 为空。请先 bun run build:codespace。")
+endif()
+set(STEER_CODESPACE_STAMP "${CMAKE_CURRENT_BINARY_DIR}/codespace-build.stamp")
+file(GLOB_RECURSE STEER_CODESPACE_INPUTS CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/codespace-app/src/*"
+)
+list(APPEND STEER_CODESPACE_INPUTS
+    "${CMAKE_CURRENT_SOURCE_DIR}/codespace-app/index.html"
+    "${CMAKE_CURRENT_SOURCE_DIR}/codespace-app/vite.config.ts"
+    "${CMAKE_CURRENT_SOURCE_DIR}/codespace-app/package.json"
+)
+add_custom_command(
+    OUTPUT "${STEER_CODESPACE_STAMP}" ${STEER_CODESPACE_FILES}
+    COMMAND "${STEER_BUN_EXECUTABLE}" run build:codespace
+    COMMAND "${CMAKE_COMMAND}" -E touch "${STEER_CODESPACE_STAMP}"
+    DEPENDS ${STEER_CODESPACE_INPUTS}
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+    COMMENT "codespace-app 前端构建（bun run build:codespace）"
+    VERBATIM
+)
+if(STEER_CODESPACE_FRESH_BUILD AND NOT EXISTS "${STEER_CODESPACE_STAMP}")
+    execute_process(COMMAND "${CMAKE_COMMAND}" -E touch "${STEER_CODESPACE_STAMP}")
+endif()
+add_custom_target(codespace-build DEPENDS "${STEER_CODESPACE_STAMP}")
+add_dependencies(Steer codespace-build)
+qt_add_resources(Steer "codespace-page"
+    PREFIX "/steer/codespace-app"
+    BASE "${STEER_CODESPACE_DIST}"
+    FILES ${STEER_CODESPACE_FILES}
+)
+
 # 自检 W 组（属性上报协议）的离线夹具：确定的 <title> 与内联 favicon
 qt_add_resources(Steer "selftest-title-page"
     PREFIX "/steer/selftest-title"
@@ -305,7 +362,7 @@ set_target_properties(Steer PROPERTIES
 
 # terminal/ 也要进 include 路径：qmltyperegistration 生成的注册代码按
 # <Pty.h> 角括号找头文件（与其余 backend 头同等待遇）
-target_include_directories(Steer PRIVATE src/backend src/backend/terminal)
+target_include_directories(Steer PRIVATE src/backend src/backend/terminal src/backend/codespace)
 
 # 开发态后端路径与源码树路径（自检据此定位测试桩；STEER_PI_HARNESS 可覆盖）
 target_compile_definitions(Steer PRIVATE
@@ -318,6 +375,8 @@ target_link_libraries(Steer PRIVATE
     Qt6::QuickControls2
     Qt6::WebEngineQuick
     Qt6::WebChannel
+    # 代码空间桥 fs 任务走 QtConcurrent + QFutureWatcher，不阻 GUI 线程
+    Qt6::Concurrent
     # QDesktopServices（ShellBridge 的外壳动作）+ 终端渲染核心（PR4a，
     # 公共 Scene Graph API，§6.3——无私有模块依赖）
     Qt6::Gui

@@ -299,6 +299,12 @@ Rectangle {
             onTriggered: ShellStore.createContainerWithPage(
                 sidebarRoot.headerPlusAnchorPath, "terminal")
         }
+        StyledMenuItem {
+            objectName: "newSheetMenu.sidebar.codespace"
+            text: qsTr("代码空间")
+            onTriggered: ShellStore.createContainerWithPage(
+                sidebarRoot.headerPlusAnchorPath, "codespace")
+        }
     }
 
     // 项目头右键菜单；objectName 沿用 newSheetMenu.* 约定

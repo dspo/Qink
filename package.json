@@ -5,16 +5,19 @@
   "workspaces": [
     "contracts",
     "pi-harness",
-    "pi-app"
+    "pi-app",
+    "codespace-app"
   ],
   "scripts": {
-    "build": "bun run build:pi-harness && bun run build:pi-app",
+    "build": "bun run build:pi-harness && bun run build:pi-app && bun run build:codespace",
     "build:pi-harness": "cd pi-harness && bun run build",
     "build:pi-app": "cd pi-app && bun run build",
+    "build:codespace": "cd codespace-app && bun run build",
     "smoke:dist": "cd pi-harness && bun run smoke:dist",
-    "test": "bun test \"$PWD/pi-harness\" \"$PWD/contracts\" \"$PWD/script\" && bun run test:pi-app",
+    "test": "bun test \"$PWD/pi-harness\" \"$PWD/contracts\" \"$PWD/script\" && bun run test:pi-app && bun run test:codespace",
     "test:pi-app": "cd pi-app && bun test",
-    "typecheck": "cd contracts && bun run typecheck && cd ../pi-harness && bun run typecheck && cd ../pi-app && bun run typecheck",
+    "test:codespace": "cd codespace-app && bun test",
+    "typecheck": "cd contracts && bun run typecheck && cd ../pi-harness && bun run typecheck && cd ../pi-app && bun run typecheck && cd ../codespace-app && bun run typecheck",
     "dev:pi-app": "cd pi-app && bun run dev:all"
   },
   "devDependencies": {

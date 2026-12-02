@@ -115,7 +115,7 @@ Item {
                 height: baseH
                 asynchronous: frame.heavy
                 sourceComponent: frame.gated ? gateC
-                    : frame.hosting === "web-app" ? sessionC
+                    : frame.hosting === "web-app" ? (frame.handle.kind === "codespace" ? codespaceC : sessionC)
                     : frame.hosting === "web" ? webC
                     : frame.hosting === "qml" && frame.handle.kind === "terminal" ? terminalC
                     : placeholderC
@@ -237,6 +237,17 @@ Item {
                     shown: frame.proj.shown
                     handle: frame.handle
                     lifecycle: frame.lifecycle
+                }
+            }
+
+            // 代码空间：sheetId/shown/root 由宿主注入（root 取描述符 params.root）
+            Component {
+                id: codespaceC
+                CodespaceSheet {
+                    sheetId: frame.sheetId
+                    shown: frame.proj.shown
+                    handle: frame.handle
+                    root: frame.seed.root || ""
                 }
             }
 

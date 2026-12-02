@@ -8,11 +8,13 @@
 // X 组（STEER_SELFTEST_RESTORE=1）：持久化重启环——夹具在引擎装载前播入
 // 隔离的状态根，断言 v1 布局按 restore 策略还原、关闭/归档立即持久化。
 #include "selftest.h"
+#include "CodespaceBridge.h"
 
 #include <QGuiApplication>
 #include <QClipboard>
 #include <QCoreApplication>
 #include <QDir>
+#include <QTemporaryDir>
 #include <QImage>
 #include <QFile>
 #include <QFileInfo>
@@ -787,6 +789,94 @@ int run(QQmlApplicationEngine *engine)
             waitUntil([&] { return !link->running(); }, 3000);
         }
         QDir(stateRoot).removeRecursively();
+        qDebug().noquote() << (s_failures == 0 ? "SELFTEST OK" : "SELFTEST FAILED");
+        return s_failures == 0 ? 0 : 1;
+    }
+
+    // ---- CODESPACE. 代码空间 sheet 集成（STEER_SELFTEST_CODESPACE=1）：
+    // 注册语义（web-app/auto/immediate）、body 就位、WebChannel 登记 codespace、
+    // 真实临时目录驱动 C++ 桥（readDir/readText 真读盘 + 越界拒绝）。直接驱动桥
+    //（不依赖 WebEngine 页面时序），确定性；offscreen 跑。
+    if (qEnvironmentVariableIsSet("STEER_SELFTEST_CODESPACE")) {
+        QTemporaryDir tmp;
+        check(tmp.isValid(), "CODESPACE 夹具：临时目录铸好");
+        const QString csRoot = tmp.path();
+        QDir(csRoot).mkpath("sub");
+        QFile hf(csRoot + "/hello.txt");
+        if (hf.open(QIODevice::WriteOnly)) { hf.write("hello codespace\n"); hf.close(); }
+
+        const QString csId = call(selfTest, "setupCodespace", csRoot, {}, 1).toString();
+        check(!csId.isEmpty()
+                  && call(selfTest, "sheetKind", csId, {}, 1).toString() == QLatin1String("codespace"),
+              "注册：kind codespace 登记");
+        // 测试代码容忍：fromJson 解析失败退化为空对象，下游 check 响亮失败（ERR-2）
+        const QJsonObject csSpec = QJsonDocument::fromJson(
+            call(selfTest, "sheetSpecJson", QStringLiteral("codespace"), {}, 1).toString().toUtf8()).object();
+        check(csSpec["hosting"].toString() == QLatin1String("web-app")
+                  && csSpec["restore"].toString() == QLatin1String("auto")
+                  && csSpec["termination"].toString() == QLatin1String("immediate"),
+              "注册：web-app 承载 / restore auto / immediate");
+
+        QQuickItem *csBody = nullptr;
+        const bool csBodyReady = waitUntil([&] {
+            csBody = findSheetBody(window, QStringLiteral("codespaceSheet"), csId);
+            return csBody != nullptr;
+        });
+        check(csBodyReady && csBody, "body 就位（codespaceSheet）");
+
+        QStringList csChannelIds;
+        if (csBody) {
+            const QJsonArray arr = QJsonDocument::fromJson(
+                call(csBody, "registeredChannelIds").toString().toUtf8()).array();
+            for (const QJsonValue &v : arr) csChannelIds << v.toString();
+        }
+        check(csChannelIds.contains(QLatin1String("codespace")), "WebChannel 登记 codespace");
+
+        CodespaceBridge *csBridge = nullptr;
+        if (csBody) {
+            for (QObject *o : csBody->findChildren<QObject *>()) {
+                if (qstrcmp(o->metaObject()->className(), "CodespaceBridge") == 0)
+                    csBridge = qobject_cast<CodespaceBridge *>(o);
+            }
+        }
+        check(csBridge != nullptr, "桥就位（CodespaceBridge）");
+
+        auto csRpc = [&](int id, const QString &method, const QString &params) -> QVariantMap {
+            QVariantMap got;
+            bool done = false;
+            QMetaObject::Connection conn = QObject::connect(
+                csBridge, &CodespaceBridge::response,
+                [&](int rid, const QString &json) {
+                    if (rid == id) {
+                        got = QJsonDocument::fromJson(json.toUtf8()).object().toVariantMap();
+                        done = true;
+                    }
+                });
+            csBridge->request(id, method, params);
+            waitUntil([&] { return done; }, 3000);
+            QObject::disconnect(conn);
+            return got;
+        };
+
+        if (csBridge) {
+            const QVariantMap dir = csRpc(1, "readDir", QString("{\"path\":\"%1\"}").arg(csRoot));
+            bool hasFile = false, hasDir = false;
+            for (const QVariant &e : dir["entries"].toList()) {
+                const QVariantMap m = e.toMap();
+                if (m["name"].toString() == "hello.txt" && m["kind"].toString() == "file") hasFile = true;
+                if (m["name"].toString() == "sub" && m["kind"].toString() == "dir") hasDir = true;
+            }
+            check(dir["ok"].toBool() && hasFile && hasDir, "readDir 真读盘：文件与子目录就位");
+
+            const QVariantMap txt = csRpc(2, "readText", QString("{\"path\":\"%1/hello.txt\"}").arg(csRoot));
+            check(txt["ok"].toBool() && txt["text"].toString() == QLatin1String("hello codespace\n"),
+                  "readText 真读盘：内容逐字一致");
+
+            const QVariantMap esc = csRpc(3, "readDir", "{\"path\":\"/etc\"}");
+            check(!esc["ok"].toBool(), "沙箱：root 越界路径拒绝");
+        }
+
+        QDir(qEnvironmentVariable("STEER_STATE_ROOT")).removeRecursively();
         qDebug().noquote() << (s_failures == 0 ? "SELFTEST OK" : "SELFTEST FAILED");
         return s_failures == 0 ? 0 : 1;
     }
