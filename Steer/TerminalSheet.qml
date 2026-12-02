@@ -11,8 +11,9 @@ import QtQuick
 //     原样复位；forceHook = terminate(0) 宽限到点强释兜底。自然退出（用户
 //     敲 exit，#4）页签同样回收：exited 时相态 idle → closeSheetById 走
 //     产品关闭路径，任何退出码都关。
-//   - 常驻：切容器/切页签不销毁——session 继续跑；shown=false 时 frame 不可
-//     见，QQuickRhiItem 零渲染开销（§7.4），body 自身不随隐藏卸载。
+//   - 常驻：切容器/切页签不销毁——session 继续跑；隐藏时 frame 不可见，
+//     Qt Quick 跳过不可见 item 的渲染，但 TerminalItem 不按 shown 门控
+//     update()（shown 目前仅注入留档），body 自身不随隐藏卸载。
 //   - software 渲染后备（§6.3）：QQuickRhiItem 在 QT_QUICK_BACKEND=software
 //     下不工作——叠占位提示，session 照常跑（lifecycle/自检不依赖渲染）。
 Item {
@@ -51,7 +52,7 @@ Item {
     property bool sessionStarted: false
     property bool sessionExited: false
     property int exitCode: 0
-    // 子进程 pid（started 时取样；evict 优雅释放断言的锚）
+    // 子进程 pid（started 时取样；显式关闭优雅释放断言的锚）
     property int sessionPid: -1
 
     TerminalItem {
@@ -126,17 +127,11 @@ Item {
         root.lifecycle.done()
     }
 
-    // 终止捷径（evict 不经 drain，docs/sheet-termination-protocol.md §6）：
-    // ShellStore 逐出时直呼，与 session 的 PiSessionLink.close 捷径同位
-    function terminateSession(graceMs) {
-        term.terminate(graceMs)
-    }
-
     Connections {
         target: root.lifecycle
         function onRequested(reason) {
             // v1 不查前台作业不问用户（§7.3）：保守表态「给时间处理后事」。
-            // reason 不进裁决（evict 常规走捷径，到不了这里）
+            // reason 不进裁决
             root.lifecyclePhase = "declaring"
             root.lifecycle.needsTime()
         }
@@ -155,19 +150,11 @@ Item {
     }
 
     Component.onCompleted: {
-        // evict 捷径的触达点：终端运行时权威在 body 内的 TerminalItem
-        // （session kind 的对应物是 C++ 侧 PiSessionLink），ShellStore 逐出
-        // 按此优雅释放；随 body 销毁注销
-        ShellStore.registerTerminalBody(root.sheetId, root)
         // 网格未就绪时 start 挂起到首帧（TerminalItem 内部处理）
         term.start(root.shellPath, root.cwd)
         // 强释兜底：宽限到点宿主调用，立即销毁（§7.3 forceHook）
         root.lifecycle.forceHook = function() {
             term.terminate(0)
         }
-    }
-
-    Component.onDestruction: {
-        ShellStore.unregisterTerminalBody(root.sheetId)
     }
 }

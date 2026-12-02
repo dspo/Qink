@@ -33,7 +33,7 @@ flowchart LR
 |---|---|
 | 创建 | `ShellStore.ensureSheet` 创建 handle 并登记（初始 title/glyph 来自 kindSpecs 的静态串，即实例化时的「Web 浏览器 1」） |
 | 注入 | `SheetHost` 把 handle 注入给每个 body（与 sheetId/shown 同款注入惯例），body 写自己的 handle，不查表 |
-| 销毁 | sheet 被关闭或被 LRU 逐出（`syncOpenSheets` 移出 `openSheetsModel`）时销毁 |
+| 销毁 | sheet 被真正关闭（页签关闭/容器归档/项目移除，`syncOpenSheets` 移出 `openSheetsModel`）时销毁；容器切换不销毁（不驱逐） |
 | 未知 id | `ShellStore.handleFor(id)` 对未登记 id 返回共享兜底句柄（空标题、file 字形），不抛错、不按需创建 |
 
 body 与 handle 同以 `openSheetsModel` 移除为生命周期终点，同一触发点销毁，不存在「body 向已销毁 handle 写」的悬挂窗口。

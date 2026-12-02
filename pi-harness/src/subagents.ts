@@ -33,6 +33,7 @@ import {
   type AgentSessionServices,
   type ExtensionAPI,
 } from "@earendil-works/pi-coding-agent";
+import { abortClassificationExtension } from "./extensions/abort-classification";
 import { zuStateDir } from "./settings";
 
 /** 转录里的一条最小消息视图（页面只需角色、文本与时间）。 */
@@ -435,6 +436,8 @@ export function createSubagentRunner(
               parentSession: parent || undefined,
             });
       const shared = captain.services;
+      // 分类守卫的会话引用：工厂在装配期执行，handler 在 message_end 才读
+      const childRef: { session: AgentSession | null } = { session: null };
       const built = await makeServices({
         cwd: captain.cwd,
         agentDir: host.agentDir,
@@ -442,6 +445,8 @@ export function createSubagentRunner(
         resourceLoaderOptions: {
           noExtensions: true,
           appendSystemPrompt: [definition.systemPrompt],
+          // noExtensions 只挡发现的用户包，inline 工厂照常装载
+          extensionFactories: [abortClassificationExtension(() => childRef.session)],
         },
       });
       let model = captain.session.model;
@@ -459,6 +464,7 @@ export function createSubagentRunner(
         excludeTools: ["dispatch", "list_agents"],
       });
       const session = created.session;
+      childRef.session = session;
       input.attach(session);
       const unsubscribe = definition.maxTurns
         ? session.subscribe((event) => {

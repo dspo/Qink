@@ -279,7 +279,6 @@ body 选择链加一路：`hosting === "qml" && handle.kind === "terminal"` → 
 | reason | 裁决 | 后事 |
 |---|---|---|
 | close / archive / quit | `needsTime()`（v1 不查前台作业、不问用户） | proceed → `Pty.terminate(graceMs)`，exited 即 `done()` |
-| evict | 不走 drain（捷径同款 session）：直接 `terminate(2000)` | 逐出不打扰用户 |
 | forceHook | — | `Pty.terminate(0)` 立即强释 |
 | 自然退出（用户敲 exit） | drain 不在场（相态 idle）→ body 自动 `ShellStore.closeSheetById` 走产品关闭路径；**任何退出码都关**，drain 在场时只走 finishRelease 不重复 close | drain 闭环 → 摘页签 + 末页签自动归档，资源回收 |
 
@@ -287,8 +286,8 @@ v2 再加「前台作业在跑 → askUser」：Unix 可 `tcgetpgrp(master)` 判
 
 ### 7.4 常驻与搁置
 
-- SheetHost 按 sheetId 常驻：切容器/切页签不销毁终端，子进程继续跑；`shown=false` 时停 `update()`，dirty 三态保证后台零渲染开销。
-- LRU 逐出 → 终止契约释放子进程（终端没有「会话 id 持久身份」，逐出即终点，与 session 的后台保活语义不同）。
+- SheetHost 按 sheetId 常驻：切容器/切页签不销毁终端，子进程继续跑。隐藏时 frame 不可见，Qt Quick 跳过不可见 item 的渲染；但 TerminalItem **不按 shown 门控 `update()`**（shown 目前仅注入留档，PTY 输出照常驱动重绘调度）——「后台零渲染开销」不成立，成立的是「不可见即不渲染」。
+- 不驱逐（定案，与 session 同款）：容器切换永不终止终端进程，body 常驻无数量上限；终端进程的终点只有显式关闭/归档/退出（drain）与自然退出。终端进程是用户自有进程，保活成本由用户掌控。
 
 ### 7.5 入口与标题
 
@@ -340,7 +339,7 @@ v2 再加「前台作业在跑 → askUser」：Unix 可 `tcgetpgrp(master)` 判
 ## 12. 自检与目视验收
 
 - **单测**：vt 字节流夹具（确定性，不依赖真实 shell，session_test）；Pty loopback（`/bin/sh -c` / `cmd /c`，pty_test）；ctty 绑定 + SIGINT 投递回归（macOS spike 已验，PR2 固化）；渲染像素断言走 QQuickRenderControl + OpenGL 离屏 FBO 读回（render_test 像素组，全程公开 API）。剪贴板快捷键（#11）在 render_test 断言平台映射（macOS ⌘C/⌘V/⌘A 由 `QKeySequence` 标准键识别，物理 ⌃V 不误触、⌃C 继续送 SIGINT；非 macOS Ctrl+Shift+C/V + Shift+Insert），并在 offscreen 平台跑端到端（进程内剪贴板，不碰系统剪贴板）。
-- **自检新组**（`STEER_SELFTEST_TERMINAL_SHEET=1`，并入 `make selftest-all`，offscreen）：聚焦注册/lifecycle/入口/持久化语义——三处入口 objectName 探针、经入口 instantiate 断言 kind/hosting/restore/forceHook、graceful close 走 drain（needsTime → proceed → terminate → exited → done → 摘页签 → 自动归档）、forceHook 兜底（trap 脚本吞 SIGHUP/TERM，宽限到点强释 + SIGKILL 清场）、evict 捷径优雅释放（LRU 挤出后 pid 断言无残留）、restore never 投影滤除（落盘文件无 terminal 描述符）；Makefile 另以 `QT_QUICK_BACKEND=software` 重跑本组（software 后备下 session 照常跑、占位叠显）。格子内容的像素验证归 render_test/session_test，不在本组。
+- **自检新组**（`STEER_SELFTEST_TERMINAL_SHEET=1`，并入 `make selftest-all`，offscreen）：聚焦注册/lifecycle/入口/持久化语义——三处入口 objectName 探针、经入口 instantiate 断言 kind/hosting/restore/forceHook、graceful close 走 drain（needsTime → proceed → terminate → exited → done → 摘页签 → 自动归档）、forceHook 兜底（trap 脚本吞 SIGHUP/TERM，宽限到点强释 + SIGKILL 清场）、不驱逐（再开 5 个容器切换后 pid 断言存活；显式归档后无残留）、restore never 投影滤除（落盘文件无 terminal 描述符）；Makefile 另以 `QT_QUICK_BACKEND=software` 重跑本组（software 后备下 session 照常跑、占位叠显）。格子内容的像素验证归 render_test/session_test，不在本组。
 - **目视验收**（PR4/5 交付时附）：`make dev` → 侧栏项目「+」→ 终端；验收点：vim/htop 全功能、中文退格不半个字、拖拽 resize 不闪、关页签不残留进程（`ps` 验证）、切容器回来会话还在。
 
 ## 13. 定案记录
@@ -359,11 +358,11 @@ v2 再加「前台作业在跑 → askUser」：Unix 可 `tcgetpgrp(master)` 判
 - 仿真默认 GUI 线程，读线程只搬字节（Qt 事件队列投递）；profiling 后再拆。
 - 渲染入口 QQuickItem + 公共 Scene Graph 材质（零私有依赖）；软件后备落占位不做软绘。
 - vendored 预编译 + CI 签名构建，日常开发不碰 Zig；锁 vt-1.0.x。
-- kind terminal：qml 承载 / restore never / termination graceful(5000)；evict 走捷径 terminate(2000)。
+- kind terminal：qml 承载 / restore never / termination graceful(5000)；不驱逐——容器切换永不终止终端进程，终点只有显式关闭/归档/退出与自然退出。
 - Paper 是唯一默认主题（#8，无配置入口）：色值取自 Otty Paper 的 RGB 事实数据（clean-room），铸 vt 后经 OPT_COLOR_FOREGROUND/BACKGROUND/PALETTE 设入（palette 先取 `ghostty_color_palette_default` 再覆写 0–15，256 色高位保持标准 xterm 扩展色；光标不设显式色、缺省跟前景）——渲染层零改动自动生效。
 - 终端字体（#8）：内嵌 JetBrains Mono v2.304 四静态字面（OFL-1.1，上游官方发布，不从任何应用包提取），13 逻辑像素，family 回退 Menlo/monospace；行高取 QFontMetrics，不做 adjust-cell-height；跨屏 DPR 变化重配度量。
 - 剪贴板快捷键（#11）：macOS 用 `QKeySequence` 平台标准键（物理 ⌘ 在 Qt 中报 ControlModifier，不能按 MetaModifier 判断）；非 macOS 保留 Ctrl+Shift+C/V，Ctrl+C 恒为 SIGINT；Shift+Insert 是粘贴别名；press/release 对称吞掉已接管的快捷键。
 - 选中即拷贝默认开（#1，无开关）：钩子只在选区完成处（拖拽 release / 双击选词 / 三击选行）写剪贴板；Cmd+A 与 Cmd+C 原有路径保留共存。
 - 自然退出关页签（#4）：用户敲 exit（任何退出码）时 body 相态 idle → closeSheetById 走产品关闭路径，drain 闭环回收资源；drain 在场的退出不重复 close。
 - v1 不做：kitty graphics、ligature、搜索 UI、前台作业询问、字体配置。
-- 搁置终端保进程停渲染；逐出即终点（无持久会话身份）。
+- 搁置终端保进程停渲染；不驱逐（与 session 同款定案：视图管理永不终止工作，body 常驻无上限）。

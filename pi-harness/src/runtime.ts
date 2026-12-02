@@ -49,6 +49,7 @@ import {
   type SubagentNoteSink,
 } from "./subagents";
 import { askExtensionEntry, type AskExtensionHost } from "./extensions/ask";
+import { abortClassificationExtension } from "./extensions/abort-classification";
 import { artifactsExtension, ARTIFACTS_RULE } from "./extensions/artifacts";
 import {
   queueExtensionEntry,
@@ -578,6 +579,8 @@ export class PiSessionRuntime implements SessionRuntime {
           promptSectionExtension("zu-dispatch", DISPATCH_RULE, options.log),
           promptSectionExtension("zu-artifacts", ARTIFACTS_RULE, options.log),
           artifactsExtension(options.log),
+          // 正确性守卫（常开不进注册表）：setup 窗口 abort 的 error 收口改判
+          abortClassificationExtension(() => sessionRef.session),
           dispatchExtension(subagentManager, options.id, () => sessionRef.session?.isIdle ?? true, subagentNotes),
           ...composed.factories,
           ...(options.extensionFactories ?? []),

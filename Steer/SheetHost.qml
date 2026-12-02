@@ -3,8 +3,8 @@ import QtQuick
 
 // SheetHost：sheet body 的持久层（nsh sheet-host 架构的移植）。
 // body 归注册表所有、按 sheetId 常驻；画布只决定它放在哪、是否显示。
-// 切容器/切页签只改投影矩形与可见性——Web 页不重载、状态不丢；
-// 被关闭或被 LRU 逐出的 sheet 才卸载。
+// 切容器/切页签只改投影矩形与可见性——Web 页不重载、状态不丢、工作不终止；
+// 只有被真正关闭（页签关闭/容器归档/项目移除）的 sheet 才卸载。
 Item {
     id: host
 

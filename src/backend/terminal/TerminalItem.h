@@ -93,7 +93,7 @@ public:
     // 按 §4.4 销毁子进程（透传 session → Pty；graceMs=0 立即强释，契约的
     // forceHook 语义）。终止契约的编排见 Steer/TerminalSheet.qml
     Q_INVOKABLE void terminate(int graceMs);
-    // 子进程 pid（诊断/自检：evict 优雅释放断言的锚；未起时 -1）
+    // 子进程 pid（诊断/自检：显式关闭优雅释放断言的锚；未起时 -1）
     Q_INVOKABLE qint64 pid() const;
 
     // IME 查询（QQuickItem 声明为 protected virtual，此处提为 public——

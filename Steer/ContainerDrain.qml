@@ -56,8 +56,6 @@ QtObject {
     function graceFor(reason, spec) {
         if (reason === "quit")
             return 3000
-        if (reason === "evict")
-            return 2000
         return spec.graceMs
     }
 

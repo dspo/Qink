@@ -138,7 +138,8 @@ docs/                设计文档：pi-harness 集成（入口 docs/README.md）
   manual 落 RestoreGateSheet、never 保存侧滤除）。
 - sheet 内容物经 `SheetRegistry` 抽象：`qml`（原生）、`web`（Qt WebEngine 页面）、
   `wasm`（WebEngine 承载 wasm 宿主，与 web 同通道）——后续接真实面板时只改注册表。
-- sheet body 归注册表所有、按 sheetId 常驻于 SheetHost 扁平层（LRU 4 个搁置画布）；
+- sheet body 归注册表所有、按 sheetId 常驻于 SheetHost 扁平层（不驱逐：访问过的容器
+  body 全部常驻，视图管理永不终止工作）；
   画布只是投影。Web 页 url 命令式管理，`newWindowRequested` 回本视图打开。
 - 无边框窗口的拖动/缩放为手动实现（QQuickWindow 未暴露 startSystemMove/Resize，
   且 macOS frameless 下系统拖动不可靠）。

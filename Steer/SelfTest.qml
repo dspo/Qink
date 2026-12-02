@@ -117,7 +117,7 @@ Item {
     function persistedLayoutJson(cid) {
         return JSON.stringify(Workspaces.loadContainerLayout(cid))
     }
-    // LRU 逐出 × 回场用例：新起容器、按 id 回场、读活动容器 id
+    // 不驱逐 × 回场用例：新起容器、按 id 回场、读活动容器 id
     function setupOneWeb() { ShellStore.createContainerWithPage("", "web") }
     function activeContainerId() { return ShellStore.activeContainerId }
     function openContainerById(cid) { ShellStore.openContainer(cid) }

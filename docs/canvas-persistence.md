@@ -37,7 +37,7 @@
 
 - 策略是 kind 的注册元数据；描述符里的实例字段初值取自 kind 默认——将来做「这个网页我要自动恢复」的实例级覆盖零迁移（字段先占位，UI 后到）。
 - 未登记 kind 兜底 manual：不认识的内容物不做 auto 决定。
-- 门控是运行时态：`liftGate` 解除后本轮会话内不再挂（切容器回场不重挂）；跨启动按策略重新裁决——reload 后直接杀进程，下次仍是占位，这是策略语义的自然结果。门条目的消亡规则：sheet 被真正关闭时消亡；LRU 逐出保留——回场时补回句柄，仍挂的门原样补回门体，已解除的不会误挂。
+- 门控是运行时态：`liftGate` 解除后本轮会话内不再挂（切容器回场不重挂）；跨启动按策略重新裁决——reload 后直接杀进程，下次仍是占位，这是策略语义的自然结果。门条目的消亡规则：sheet 被真正关闭时消亡（容器切换不销毁 body，门状态原样保留）。
 - qml 承载不挂门：未实现 kind 的占位本身无需真装载，PlaceholderSheet 即终点。
 
 ## 4. 标题（titleCache）与上报协议的关系
@@ -67,7 +67,7 @@
 
 ## 7. 装载路径（loadLayout 四路）
 
-1. **本轮内存快照**（layouts[cid]，切容器时存的是未投影活树）：搁置画布回场，body 不重生，恢复门状态原样保留（已解除的不再挂）。被 LRU 逐出过的容器，句柄已随 body 销毁，回场经 reRegisterSheets 补登记——否则全部落到兜底句柄（占位 body、会话不重建、门体不渲染）。
+1. **本轮内存快照**（layouts[cid]，切容器时存的是未投影活树）：搁置画布回场，body 与句柄常驻不重生，恢复门状态原样保留（已解除的不再挂）。容器切换不驱逐：访问过的容器 body 全部常驻，无数量上限（视图管理永不终止工作，见 sheet-termination-protocol.md §6）。
 2. **磁盘 v1**：adoptLayout——nid 重铸、active/zoom 随映射、描述符补齐字段、registerSheets 按 restore 裁决。
 3. **旧版扁平 panels**（Zu/ 格式 `layout.center.panels`）：单组重建 + 合成描述符（kind 从 id 前缀推、策略取 kind 默认），首次保存即升级 v1。
 4. **无持久布局**：空画布。
@@ -86,7 +86,7 @@
 
 - **主链隔离**：STEER_SELFTEST 下 main.cpp 把 STEER_STATE_ROOT 指向临时目录（自检从只读变写盘后，不能碰真实 ~/.steer）；PiSessionLink 在后端启动时另行读环境，P 组拉起前 unset 的时序不受影响。
 - **X 组**（STEER_SELFTEST_RESTORE=1）：引擎装载前 `seedRestoreFixture` 播夹具（活动容器分屏两组：session auto + web manual 带 titleCache/params.url；另有从未打开的容器 fixture-2），断言树与激活态还原、桥登记（后台真实装载）、挂门、titleCache → 页签、占位页就位；liftGate 换真 body 且 url 种子生效；关闭立即持久化（web 摘除、分屏折叠为单组）；归档从未打开的容器磁盘布局原样保留（N1 回归）；归档活动容器置位且布局文件保留。`make selftest-all` 的组合 3。
-- **Y 组**（主链内）：LRU 逐出 × 快照回场——6 个容器把首个挤出 parkedOrder 后回场，断言句柄补登记（kind 恢复 web、不落占位）、未挂门的页签不误挂门。
+- **Y 组**（主链内）：不驱逐 × 快照回场——7 个容器（1 会话 + 6 web）全部常驻，往返回场断言句柄持续登记（kind 不落占位）、会话桥持续登记（body 从未销毁）、未挂门的页签不误挂门。
 - 夹具安全：自检状态下状态根**强制**隔离到临时目录（无视外部导出的 STEER_STATE_ROOT——RESTORE 夹具会覆盖并删除状态根）。
 
 ## 11. 定案记录

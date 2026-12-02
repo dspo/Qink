@@ -85,22 +85,6 @@ QtObject {
         codespace: { base: qsTr("代码空间"), glyph: "file" }
     })
 
-    // 终端 body 注册表（id → TerminalSheet）：终端运行时权威在 body 内的
-    // TerminalItem（session kind 的对应物是 C++ 侧 PiSessionLink），LRU 逐出
-    // 捷径按此触达优雅释放（docs/terminal-architecture.md §7.4——逐出即终点，
-    // 没有后台保活语义）。body 常驻层注册、随 body 销毁注销
-    property var terminalBodies: ({})
-    function registerTerminalBody(id, body) {
-        terminalBodies = Object.assign({}, terminalBodies, {[id]: body})
-    }
-    function unregisterTerminalBody(id) {
-        if (terminalBodies[id] === undefined)
-            return
-        let m = Object.assign({}, terminalBodies)
-        delete m[id]
-        terminalBodies = m
-    }
-
     // ---- nid / 树工具 ----
     function newNid() {
         let id = "n" + nidCounter
@@ -222,7 +206,10 @@ QtObject {
     property var sheetContainer: ({})
     // 常驻 body 层的打开 sheet 列表（增量同步，保 body 不重生）
     property ListModel openSheetsModel: ListModel {}
-    // 被搁置画布的 LRU（nsh PARKED_CANVASES = 4）
+    // 被搁置画布的访问史（无上限）：访问过的容器 body 常驻，视图管理永不终止
+    // 工作（定案见 docs/sheet-termination-protocol.md §6）。harness runtime 按
+    // 空闲休眠收敛；session/codespace 渲染按可见性装载，web 页面保活是已接受
+    // 的代价——不靠数量上限
     property var parkedOrder: []
 
     function ensureSheet(id, kind, title, glyph, containerId) {
@@ -409,22 +396,6 @@ QtObject {
         restoredGates = Object.assign({}, restoredGates, gates)
     }
 
-    // 快照回场补登记：LRU 逐出时句柄随 body 一起销毁，回场走内存快照路径，
-    // 常驻层重新收编的 sheet 须补回句柄，否则全部落到兜底句柄（kind=file →
-    // 占位 body、会话不重建、门体不渲染）。只补句柄不新挂门——门挂状态以
-    // restoredGates 条目为准（逐出保留、关闭消亡），已解除的不会误挂
-    function reRegisterSheets(cid) {
-        let entry = layouts[cid]
-        walkTree(layout, function(node) {
-            node.sheets.forEach(function(id) {
-                let d = (entry && entry.sheets && entry.sheets[id])
-                    || synthesizeDescriptor(id, "")
-                let gl = kindSpecs[d.kind] ? kindSpecs[d.kind].glyph : "file"
-                ensureSheet(id, d.kind, d.titleCache, gl, cid)
-            })
-        })
-    }
-
     // ---- 恢复门控（manual 策略的占位与解除）----
     function isGated(id) {
         return restoredGates[id] === true
@@ -562,14 +533,13 @@ QtObject {
     }
 
     function loadLayout(cid) {
-        // 1) 本轮内存快照：搁置画布回场（恢复门状态原样保留，已解除的不再挂；
-        // 被 LRU 逐出过的容器在此补登记句柄）
+        // 1) 本轮内存快照：搁置画布回场（body 与句柄常驻不重生，恢复门状态
+        // 原样保留，已解除的不再挂）
         let entry = layouts[cid]
         if (entry) {
             layout = entry.root ? cloneTree(entry.root) : null
             zoomedNid = (entry.zoom && nodeByNid(entry.zoom)) ? entry.zoom : ""
             syncActiveNodeNid()
-            reRegisterSheets(cid)
             return
         }
         // 2) 磁盘 v1：投影树 + 描述符（restore 策略在这里裁决形态）
@@ -690,8 +660,6 @@ QtObject {
             return
         let arr = parkedOrder.filter(function(x) { return x !== cid })
         arr.push(cid)
-        while (arr.length > 4)
-            arr.shift()
         parkedOrder = arr
     }
 
@@ -718,8 +686,8 @@ QtObject {
 
     // ---- 归档容器 ----
     // 先对容器内常驻 sheet 走终止 drain（优雅退出，busy 时询问用户），全部 settled
-    // 后再 finalizeArchive 置位摘内存。被 LRU 逐出的 sheet 句柄已销毁（handleFor
-    // 落兜底 kind=file → immediate），其会话也已在逐出时释放，drain 按立即处理。
+    // 后再 finalizeArchive 置位摘内存。body 常驻无逐出，归档是这些 sheet 的唯一
+    // 非显式关闭终点，drain 按各自 kind 的契约裁决。
     function archiveContainer(cid) {
         let c = containerOf(cid)
         let name = c.title || c.name || c.cwd
@@ -764,8 +732,8 @@ QtObject {
                 Workspaces.setActiveContainer("")
         }
         updateCounts()
-        // 门条目清算：容器已归档，其 sheet 的门没有未来（updateCounts 的
-        // syncOpenSheets 会把它们当「逐出」保留条目，这里显式摘掉）
+        // 门条目清算：容器已归档，其 sheet 的门没有未来（syncOpenSheets 摘
+        // body 时也会清门，这里先行显式摘掉）
         let gates = Object.assign({}, restoredGates)
         let changed = false
         for (let sid in gates) {
@@ -873,7 +841,7 @@ QtObject {
             delete l[cid]
             parkedOrder = parkedOrder.filter(function(x) { return x !== cid })
             // 门条目清算：容器已归档，其 sheet 的门没有未来（syncOpenSheets
-            // 会按「逐出」保留条目，这里显式摘掉）
+            // 摘 body 时也会清门，这里先行显式摘掉）
             for (let sid in gates) {
                 if (sheetContainer[sid] === cid) {
                     delete gates[sid]
@@ -905,7 +873,7 @@ QtObject {
     }
 
     // ---- 退出 drain ----
-    // 关窗前对全部常驻 sheet（活动 + 搁置 LRU）走 quit 终止（短宽限，busy 时询问），
+    // 关窗前对全部常驻 sheet（活动 + 全部搁置）走 quit 终止（短宽限，busy 时询问），
     // settled 后调 cb（落盘 + 放行关窗）。drain busy 时直接 cb（不阻塞退出）
     function prepareQuit(cb) {
         let ids = []
@@ -993,8 +961,8 @@ QtObject {
             const c = containersModel.get(i)
             const tree = (c.id === activeContainerId) ? layout : ((layouts[c.id] || {}).root || null)
             let running = 0, unread = 0, error = 0
-            // lastActiveAt 只增不减：句柄被 LRU 回收后行仍保留最近活动，供
-            // recent 排序使用（真正的活动会以更大的时间戳重新覆盖）
+            // lastActiveAt 只增不减：行保留最近活动供 recent 排序（真正的活动
+            // 会以更大的时间戳重新覆盖）
             let last = c.lastActiveAt || 0
             walkTree(tree, function(node) {
                 node.sheets.forEach(function(sid) {
@@ -1039,7 +1007,7 @@ QtObject {
         }
     }
 
-    // 常驻 body 集合 = 活动画布 + 被搁置画布（LRU）的全部 sheet；增量同步保 body
+    // 常驻 body 集合 = 活动画布 + 全部被搁置画布的 sheet；增量同步保 body
     function collectSheetsOf(cid) {
         let tree = cid === activeContainerId ? layout : ((layouts[cid] || {}).root || null)
         let ids = []
@@ -1050,6 +1018,7 @@ QtObject {
     }
 
     function syncOpenSheets() {
+        const before = openSheetsModel.count
         let want = []
         if (activeContainerId !== "")
             want = want.concat(collectSheetsOf(activeContainerId))
@@ -1067,15 +1036,9 @@ QtObject {
         while (i < openSheetsModel.count) {
             let cur = openSheetsModel.get(i).sheetId
             if (uniq.indexOf(cur) < 0) {
-                // 逐出走捷径（不经 drain：无用户交互、契约对象即将销毁）——
-                // session：优雅 close 修掉逐出打断在途 turn 的老问题（显式关闭
-                // 已由 drain 优雅释放过，此处幂等空操作）；
-                // terminal：terminate(2000) 同款优雅释放（逐出即终点，§7.4）
-                let evictKind = handleFor(cur).kind
-                if (evictKind === "session")
-                    PiSessionLink.close(String(cur).substring("session:".length), 2000)
-                else if (evictKind === "terminal" && terminalBodies[cur] !== undefined)
-                    terminalBodies[cur].terminateSession(2000)
+                // 移出常驻集合 = sheet 被真正关闭（页签关闭/容器归档/项目移除）：
+                // 终止已由 drain 优雅释放（busy 询问用户），这里只回收 body 与
+                // 句柄。视图管理（容器切换）永不终止工作——没有逐出捷径
                 openSheetsModel.remove(i)
                 // body 卸载后销毁句柄：同一生命周期终点（docs/sheet-handle-protocol.md §3）
                 let gone = sheetHandles[cur]
@@ -1093,13 +1056,9 @@ QtObject {
                     sheetLifecycles = lm
                     goneLc.destroy()
                 }
-                // 门条目只在 sheet 被真正关闭时消亡；LRU 逐出保留——回场时
-                // reRegisterSheets 补回句柄，仍挂的门靠条目原样补回门体，
-                // 已解除的（条目已删）不会误挂
-                let ownCid = String(sheetContainer[cur] || "")
-                let evicted = ownCid !== "" && ownCid !== activeContainerId
-                    && parkedOrder.indexOf(ownCid) < 0
-                if (restoredGates[cur] !== undefined && !evicted) {
+                // 门条目随真关闭消亡（仍挂的门靠条目原样补回门体，已解除的
+                // 条目已删，不会误挂）
+                if (restoredGates[cur] !== undefined) {
                     let g = Object.assign({}, restoredGates)
                     delete g[cur]
                     restoredGates = g
@@ -1118,6 +1077,10 @@ QtObject {
             if (!found)
                 openSheetsModel.append({ sheetId: id })
         })
+        // 内存观测（轻量诊断）：常驻 body 无上限增长，harness runtime 按空闲
+        // 休眠收敛；真出现压力时再引入压力驱动的视图回收（只丢视图不丢工作）
+        if (openSheetsModel.count > before)
+            console.debug("SheetHost 常驻 body:", openSheetsModel.count, "（容器", containersModel.count, "）")
     }
 
     // ---- 页签激活（不改树结构，保住滑动动画）----

@@ -302,10 +302,6 @@ Item {
         target: root.lifecycle
         function onRequested(reason) {
             root.pendingReason = reason
-            if (reason === "evict") {
-                root.lifecycle.needsTime()   // 逐出：优雅关，不打扰用户
-                return
-            }
             PiSessionLink.status(root.sessionId)
         }
         function onProceed(graceMs) {

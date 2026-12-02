@@ -339,7 +339,7 @@ static QQuickItem *findSheetBody(QQuickWindow *window, const QString &name,
     return found;
 }
 
-// 子进程已退出（收尸完成）：evict/close 的「无残留进程」断言。Windows 不做
+// 子进程已退出（收尸完成）：close/archive 的「无残留进程」断言。Windows 不做
 // 存活断言（句柄语义不同，pty_test 覆盖），恒真放行
 static bool processGone(qint64 pid)
 {
@@ -352,6 +352,16 @@ static bool processGone(qint64 pid)
     return true;
 #endif
 }
+
+// 子进程仍存活：「不驱逐」的存活断言（processGone 的反向）。只在 Unix 定义——
+// Windows 不做存活断言（句柄语义不同，pty_test 覆盖），调用点以 Q_OS_UNIX
+// 门控跳过该条 check，不能复用恒真的 processGone 取反
+#if defined(Q_OS_UNIX)
+static bool processAlive(qint64 pid)
+{
+    return pid > 0 && ::kill(static_cast<pid_t>(pid), 0) == 0;
+}
+#endif
 
 static QJsonObject layoutBefore(const QString &json)
 {
@@ -971,7 +981,7 @@ int run(QQmlApplicationEngine *engine)
     // 入口三处探针、注册语义（qml 承载 / restore never / graceful(5000)）、
     // graceful 终止闭环（drain → needsTime → proceed → terminate → exited →
     // done → 摘页签）、forceHook 强释兜底（trap 脚本吞 SIGHUP/TERM 模拟
-    // terminate 不应答）、evict 捷径优雅释放、restore never 投影滤除。
+    // terminate 不应答）、不驱逐（切换容器终端进程存活）、restore never 投影滤除。
     // 像素不在自检（render_test 已覆盖）；Makefile 另以 QT_QUICK_BACKEND=
     // software 重跑本组，验证 software 后备下 session 照常跑、占位随标记叠显。
     // 本组不触 Pi 后端（夹具容器不带 WebEngine 页），早于基础场景返回
@@ -1100,39 +1110,38 @@ int run(QQmlApplicationEngine *engine)
               "forceHook：强释后子进程清场（SIGKILL，无残留）");
         QFile::remove(trapPath);
 
-        // TS7. evict 捷径：LRU 逐出不走 drain，ShellStore 直呼
-        // terminateSession(2000)（同 session 的 PiSessionLink.close 捷径）——
-        // 常驻 body 摘除、子进程无残留。再开 5 个容器把它挤出 parkedOrder（容量 4）
+        // TS7. 不驱逐：容器切换永不终止终端进程——再开 5 个容器，原终端
+        // body 常驻、子进程存活；显式归档仍走 drain 优雅释放（无残留）
         const QString cid3 = call(selfTest, "setupTerminalContainer").toString();
-        const QString evictId = call(selfTest, "setupTerminal", QVariant(), {}, 1).toString();
-        QPointer<QQuickItem> evictBody;
-        const bool evictReady = waitUntil([&] {
-            evictBody = bodyOf(evictId);
-            return evictBody != nullptr;
+        const QString keepId = call(selfTest, "setupTerminal", QVariant(), {}, 1).toString();
+        QPointer<QQuickItem> keepBody;
+        const bool keepReady = waitUntil([&] {
+            keepBody = bodyOf(keepId);
+            return keepBody != nullptr;
         })
-            && waitUntil([&] { return evictBody && evictBody->property("sessionStarted").toBool(); },
+            && waitUntil([&] { return keepBody && keepBody->property("sessionStarted").toBool(); },
                          10000);
-        check(evictReady, "evict 夹具：终端起跑");
-        const qint64 evictPid = evictBody ? evictBody->property("sessionPid").toLongLong() : -1;
+        check(keepReady, "不驱逐夹具：终端起跑");
+        const qint64 keepPid = keepBody ? keepBody->property("sessionPid").toLongLong() : -1;
         for (int i = 0; i < 5; i++)
             call(selfTest, "setupTerminalContainer");
-        check(waitUntil([&] { return !call(selfTest, "hasOpenSheet", evictId, {}, 1).toBool(); },
-                        10000),
-              "evict：LRU 逐出、常驻 body 摘除");
-        check(waitUntil([&] { return evictBody.isNull(); }, 5000),
-              "evict：body 销毁（句柄/契约同终点）");
-        check(waitUntil([&] { return processGone(evictPid); }, 8000),
-              "evict：捷径 terminate(2000) 优雅释放（无残留进程）");
-        // 收尾：把逐出后的 cid3 归档收走。逐出只摘 openSheetsModel 与句柄，
-        // 布局树仍挂着 evictId 描述符——若不收走，TS8 末页签自动归档的「切到
-        // 下一个」会落在 cid3 上，ensureSheet 把已逐出的终端 sheet 复活成新
-        // 会话（回场语义，session kind 有持久身份属正常；terminal 复活是新
-        // 话题，归 ShellStore 所有）。归档 drain 对已销毁句柄按兜底 immediate
-        // 即刻落定，不触任何进程
+        // 给旧逐出路径一个暴露窗口：切换后 body 仍常驻、进程仍存活
+        pump(500);
+        check(call(selfTest, "hasOpenSheet", keepId, {}, 1).toBool(),
+              "不驱逐：切换容器后终端 body 仍常驻");
+        check(!keepBody.isNull(),
+              "不驱逐：body 不销毁（句柄/契约同终点）");
+#if defined(Q_OS_UNIX)
+        check(processAlive(keepPid),
+              "不驱逐：容器切换不终止终端子进程");
+#endif
+        // 显式归档仍走 drain 优雅释放：子进程无残留
         call(selfTest, "archiveContainer", cid3, {}, 1);
         check(waitUntil([&] { return call(selfTest, "isArchived", cid3, {}, 1).toBool(); },
                         8000),
-              "evict 收尾：逐出后的容器归档（布局树不再挂着已逐出 sheet）");
+              "显式归档：drain 优雅释放完成");
+        check(waitUntil([&] { return processGone(keepPid); }, 8000),
+              "显式归档：子进程清场（无残留）");
 
         // TS8. 自然退出关页签（TerminalSheet onExited，#4）：脚本自行 exit 7
         //（非零退出码——任何退出码都关），不经 terminate、drain 不在场（相态
@@ -1914,9 +1923,10 @@ int run(QQmlApplicationEngine *engine)
         qputenv("https_proxy", "http://app-preset:8888");
         qputenv("STEER_FIXTURE_BOTH", "from-app");
 
-    // ---- Y. LRU 逐出 × 快照回场：逐出时句柄随 body 一起销毁，回场走内存
-    // 快照路径须补登记——web 页签不落占位（kind 恢复）、auto 会话重建（桥
-    // 重新登记），本会话内从未挂门的页签不因回场误挂门
+    // ---- Y. 不驱逐 × 快照回场：容器切换永不终止工作、永不卸载 body——
+    // 7 个容器（1 auto 会话 + 6 web）全部常驻；往返回场 web 页签 kind 不落
+    // 占位、会话桥持续登记（body 从未销毁，无需重新 open），未挂门的页签
+    // 不因回场误挂门
     {
         QString sessCid, sessSheet, webCid, webSheet;
         for (int i = 0; i < 7; i++) {
@@ -1932,29 +1942,44 @@ int run(QQmlApplicationEngine *engine)
                 webSheet = layout(selfTest)["sheets"].toArray().at(0).toString();
             }
         }
-        // 第 7 个容器入列后，1、2 滑出 parkedOrder（LRU = 4），句柄已销毁
-        const bool evicted = waitUntil([&] {
+        // 第 7 个容器入列后，前两个容器的 body 仍常驻（无逐出）
+        const bool kept = waitUntil([&] {
             const QJsonArray openArr = QJsonDocument::fromJson(
                 call(selfTest, "openSheetIdsJson").toString().toUtf8()).array();
-            return !openArr.contains(sessSheet) && !openArr.contains(webSheet);
+            return openArr.contains(sessSheet) && openArr.contains(webSheet);
         });
-        check(evicted, "Y 组夹具：前两个容器已被 LRU 逐出（body 层不再持有）");
-        // 回场 1：web 页签补登记——kind 恢复（不落兜底占位）、未挂门的不误挂
+        check(kept, "Y 组夹具：7 容器，前两个容器 body 仍常驻（不驱逐）");
+        // 会话桥基线：记下实例指针，回场后断言同一实例（body 从未销毁的强证据）
+        PiSessionLink *linkY = qobject_cast<PiSessionLink *>(
+            call(selfTest, "piLink").value<QObject *>());
+        const QString sessSid = sessSheet.mid(qstrlen("session:"));
+        PiSessionBridge *bridgeBefore = nullptr;
+        const bool bridgeUp = linkY && waitUntil([&] {
+            bridgeBefore = linkY->bridgeFor(sessSid);
+            return bridgeBefore != nullptr;
+        });
+        check(bridgeUp, "Y 组夹具：会话桥已登记");
+        // 回场 1：web 页签句柄持续登记——kind 不落兜底占位、未挂门的不误挂
         call(selfTest, "openContainerById", webCid, {}, 1);
         const bool webBack = waitUntil([&] {
             return call(selfTest, "sheetKind", webSheet, {}, 1).toString()
                 == QLatin1String("web");
         });
         check(webBack && call(selfTest, "sheetGated", webSheet, {}, 1) == QVariant(false),
-              "LRU 逐出回场：句柄补登记（kind 恢复 web、不落占位），未挂门的页签不误挂门");
-        // 回场 2：auto 会话重建——body 重建即 open，桥重新登记
+              "不驱逐回场：web 句柄持续登记（kind 不落占位），未挂门的页签不误挂门");
+        // 回场 2：会话桥同一实例持续登记——body 从未销毁，桥无需重新登记
         call(selfTest, "openContainerById", sessCid, {}, 1);
-        PiSessionLink *linkY = qobject_cast<PiSessionLink *>(
-            call(selfTest, "piLink").value<QObject *>());
-        const bool sessBack = linkY && waitUntil([&] {
-            return linkY->bridgeFor(sessSheet.mid(qstrlen("session:"))) != nullptr;
-        }, 10000);
-        check(sessBack, "LRU 逐出回场：auto 会话重建（桥重新登记）");
+        const bool sessKept = linkY && linkY->bridgeFor(sessSid) == bridgeBefore;
+        check(sessKept, "不驱逐回场：会话桥同一实例持续登记（body 从未销毁）");
+        // 再往返一次：body 仍全部常驻
+        call(selfTest, "openContainerById", webCid, {}, 1);
+        call(selfTest, "openContainerById", sessCid, {}, 1);
+        const bool stillKept = waitUntil([&] {
+            const QJsonArray openArr = QJsonDocument::fromJson(
+                call(selfTest, "openSheetIdsJson").toString().toUtf8()).array();
+            return openArr.contains(sessSheet) && openArr.contains(webSheet);
+        });
+        check(stillKept, "不驱逐：往返切换，body 仍全部常驻");
     }
 
         // P0. auto 装载即建立会话：PiSessionSheet 在 body 创建时直调 open（幂等），
@@ -2646,6 +2671,65 @@ int run(QQmlApplicationEngine *engine)
                     && o.value("aborted").toBool();
             });
             check(longStarted && aborted, "SCRIPTED：流式中 abort 以 aborted 收场");
+
+            // SC3b. 忙时存活：容器切换永不终止在途 turn——long 剧本（20 秒确定性
+            // 窗口）流式中切去新容器再切回，增量持续到达（runtime 活着：重放与
+            // 实时增量都只能来自活 runtime），全程没有 close 控制帧；随后用户
+            // abort 干净收场。回归：旧 LRU 逐出会在切走时 close(graceMs) 杀掉
+            // 在途 turn。两点设计约束：不改 STEER_SCRIPT_DELAY_MS（后端是先启动
+            // 的长寿子进程，环境在启动时快照，宿主 qputenv 到不了它）；不等长轮
+            // 自然收场（delay 10ms 下 long 是 2000 段流，跑满会加载页面、拖垮
+            // 下游检查），存活由「切回后增量仍到达」直接断言，收场路径由 abort 钉
+            const QString busyCid = call(selfTest, "activeContainerId").toString();
+            QStringList busyCloses;
+            const ScopedConnection busyCloseRecorder(QObject::connect(
+                link, &PiSessionLink::controlReply, selfTest,
+                [&busyCloses](const QVariantMap &reply) {
+                    if (reply.value("op").toString() == QLatin1String("close"))
+                        busyCloses << reply.value("id").toString();
+                }));
+            const int busyBefore = sLines.size();
+            auto busyPaper = [&](const std::function<bool(const QJsonObject &)> &match) {
+                for (int i = busyBefore; i < sLines.size(); i++) {
+                    const QJsonObject o = QJsonDocument::fromJson(sLines.at(i).toUtf8()).object();
+                    if (!o.isEmpty() && match(o))
+                        return true;
+                }
+                return false;
+            };
+            auto busyDeltas = [&]() {
+                int n = 0;
+                for (int i = busyBefore; i < sLines.size(); i++) {
+                    const QJsonObject o = QJsonDocument::fromJson(sLines.at(i).toUtf8()).object();
+                    if (o.value("type").toString() == QLatin1String("message_update")
+                        && o.value("assistantMessageEvent").toObject().value("type").toString()
+                            == QLatin1String("text_delta"))
+                        n++;
+                }
+                return n;
+            };
+            sSend(QStringLiteral(
+                "{\"id\":\"s3b\",\"type\":\"prompt\",\"message\":\"long:忙时切走再切回\"}"));
+            const bool busyStarted = waitUntil([&] { return busyDeltas() > 0; });
+            call(selfTest, "setupOneWeb");
+            call(selfTest, "openContainerById", busyCid, {}, 1);
+            // 切回后增量仍到达：被逐出杀掉的 runtime 既不能重放也不能续流，
+            // 计数会冻结——这条断言不空转
+            const int deltasAtBack = busyDeltas();
+            const bool busySurvived = waitUntil([&] { return busyDeltas() > deltasAtBack; }, 10000);
+            check(busyStarted && busySurvived,
+                  "SCRIPTED：turn 中途切换容器不终止工作（切回后增量持续到达）");
+            check(busyCloses.isEmpty(),
+                  "SCRIPTED：容器切换不发 close 控制帧（视图管理永不终止工作）");
+            // 用户 abort 仍干净收场（停止路径不被切换破坏），也收掉长轮负载
+            sSend(QStringLiteral("{\"id\":\"s3c\",\"type\":\"abort\"}"));
+            const bool busyAborted = waitUntil([&] {
+                return busyPaper([](const QJsonObject &o) {
+                    return o.value("type").toString() == QLatin1String("agent_settled")
+                        && o.value("aborted").toBool();
+                });
+            }, 10000);
+            check(busyAborted, "SCRIPTED：忙时存活后用户 abort 仍以 aborted 干净收场");
 
             // SC4（审批卡）已随审批门整体移除：脚本化后端不再有 tools 的 select 门，
             // 扩展界面请求的对话框面由 pi-app 的组件测试覆盖。工具卡折叠柄的点击面

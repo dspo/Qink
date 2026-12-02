@@ -1219,7 +1219,7 @@ describe("lineage", () => {
 });
 
 describe("depth defence", () => {
-  test("the real runner excludes dispatch and list_agents and loads no extensions", async () => {
+  test("the real runner excludes dispatch and list_agents and loads only the abort guard", async () => {
     const root = workspace();
     const captured: Array<Record<string, unknown>> = [];
     const serviceOptions: Array<Record<string, unknown>> = [];
@@ -1265,10 +1265,16 @@ describe("depth defence", () => {
       attach: () => {},
     });
     expect(captured[0]!.excludeTools).toEqual(["dispatch", "list_agents"]);
-    expect(serviceOptions[0]!.resourceLoaderOptions).toEqual({
-      noExtensions: true,
-      appendSystemPrompt: ["you are a worker"],
-    });
+    // 用户包仍全挡（noExtensions）；inline 只带常开的 abort 分类守卫
+    const loaderOptions = serviceOptions[0]!.resourceLoaderOptions as {
+      noExtensions?: boolean;
+      appendSystemPrompt?: string[];
+      extensionFactories?: unknown[];
+    };
+    expect(loaderOptions.noExtensions).toBe(true);
+    expect(loaderOptions.appendSystemPrompt).toEqual(["you are a worker"]);
+    expect(loaderOptions.extensionFactories).toHaveLength(1);
+    expect(typeof loaderOptions.extensionFactories![0]).toBe("function");
     // 真实工具面（无 dispatch/list_agents/todo_* 等宿主扩展工具）由
     // runtime-subagents.test.ts 的真 SDK 用例实证。
     expect(captured[0]!.services).toEqual({});

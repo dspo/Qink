@@ -3,7 +3,8 @@ import QtQuick
 
 // SheetHandle：sheet 的运行时表现元数据句柄，属性上报协议的汇聚点
 // （docs/sheet-handle-protocol.md）。
-//   - 所有权：ShellStore 按 ensureSheet 创建、随 openSheetsModel 逐出销毁；
+//   - 所有权：ShellStore 按 ensureSheet 创建、随 openSheetsModel 移除销毁
+//     （移除即真关闭，容器切换不销毁）；
 //     SheetHost 注入给 body，body 写、读侧只读，依赖单向 body → handle → UI。
 //   - 写侧规则：last-writer-wins；来源/兜底/节流是各 body 的语义，留给自己；
 //     卫生（控制字符剥离、截断）集中在本对象写入口。

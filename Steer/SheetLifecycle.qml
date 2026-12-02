@@ -3,8 +3,8 @@ import QtQuick
 
 // SheetLifecycle：sheet 的终止契约对象（docs/sheet-termination-protocol.md）。
 // 与 SheetHandle 同款所有权/注入/销毁惯例（ShellStore 铸、SheetHost 注入、
-// 随 openSheetsModel 逐出销毁），但独立成对象——handle 是表现元数据，终止是
-// 控制通道，两个协议各自身份干净。信号双向，编排侧（ContainerDrain）kind-blind：
+// 随 openSheetsModel 移除销毁——移除即真关闭，容器切换不销毁），但独立成
+// 对象——handle 是表现元数据，终止是控制通道，两个协议各自身份干净。信号双向，编排侧（ContainerDrain）kind-blind：
 //   宿主 → sheet：requested(reason) / proceed(graceMs) / aborted()
 //   sheet → 宿主：ready() / needsTime() / askUser(reason) / done()
 //   sheet 登记：forceHook（宽限到点宿主调用，立即释放）
@@ -19,7 +19,7 @@ QtObject {
     required property string sheetId
 
     // ── 宿主 → sheet ──
-    // reason: "close" | "archive" | "evict" | "quit" | "project-removal"
+    // reason: "close" | "archive" | "quit" | "project-removal"
     signal requested(string reason)
     // 裁决通过（或无人要问）：可以开始后事；graceMs 是宽限预算
     signal proceed(int graceMs)
