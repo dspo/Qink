@@ -1,0 +1,42 @@
+@PACKAGE_INIT@
+
+# thinking.js 安装态包配置：find_package(thinkingjs) 后提供
+#   thinkingjs::harness               静态库（宿主直接链接）
+#   thinkingjs::harness_plugin_common 插件 IPC 公共层（harness 已传递依赖）
+#
+# 传递依赖：harness 的公共头直接 include quickjs.h / uv.h，静态链接还需要
+# qjs / libuv / simdjson / xxHash / libcurl。
+#   - add_subdirectory / FetchContent 消费（首选）：依赖由本仓内联 FetchContent
+#     构建，不使用本文件。
+#   - 安装态消费：要求同一安装前缀内存在各依赖自带的 CMake 包；本仓根
+#     CMakeLists 的 install 段会把它们随前缀一并安装（quickjs 的 qjsConfig.cmake、
+#     libuv 的 libuvConfig.cmake、simdjson 与 xxHash 的 config）。libcurl 例外：
+#     始终使用宿主系统库（find_dependency(CURL)）。
+include(CMakeFindDependencyMacro)
+
+# 同前缀优先：宿主可能通过 thinkingjs_DIR 而非 CMAKE_PREFIX_PATH 找到本包，
+# 依赖包与 thinkingjs 同前缀，显式加入后 find_dependency 才能命中。
+list(PREPEND CMAKE_PREFIX_PATH "${PACKAGE_PREFIX_DIR}")
+
+find_dependency(CURL)
+find_dependency(qjs CONFIG)
+find_dependency(libuv CONFIG)
+find_dependency(simdjson CONFIG)
+find_dependency(xxHash CONFIG)
+
+# 依赖包可能因版本/命名差异提供不同的目标名；thinkingjs-targets.cmake 按
+# 构建树同名目标导出，这里提前给出可诊断的失败信息。
+foreach(_thinkingjs_dep_target
+        qjs libuv::uv_a simdjson::simdjson xxHash::xxhash CURL::libcurl)
+    if(NOT TARGET ${_thinkingjs_dep_target})
+        message(FATAL_ERROR
+            "thinkingjs: 依赖目标 ${_thinkingjs_dep_target} 未定义。"
+            "安装态消费需要同一前缀内的依赖包（或改用 add_subdirectory / "
+            "FetchContent 形态，依赖由 thinking.js 内联构建）。")
+    endif()
+endforeach()
+unset(_thinkingjs_dep_target)
+
+include("${CMAKE_CURRENT_LIST_DIR}/thinkingjs-targets.cmake")
+
+check_required_components(thinkingjs)

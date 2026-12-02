@@ -16,6 +16,9 @@ brew install qt ninja cmake
 ## 构建
 
 ```sh
+# thinking 引擎（src/thinking）是独立 bun 包，不在根 workspaces；首次克隆需单独装依赖，
+# 否则 configure 期 esbuild 守卫会 FATAL_ERROR（业务层 TS 构建需要 esbuild）。
+(cd src/thinking && bun install --frozen-lockfile)
 make dev        # 增量构建并直接运行开发态应用（首次会自动 configure）
 ```
 

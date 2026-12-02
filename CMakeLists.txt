@@ -2,8 +2,9 @@ cmake_minimum_required(VERSION 3.24)
 
 project(Steer VERSION 0.1.0 LANGUAGES CXX)
 
-# C++20：三平台工具链（Apple Clang / GCC 13+ / MSVC 2022）完整支持的最新稳定标准
-set(CMAKE_CXX_STANDARD 20)
+# C++23：engine/harness 公开头用 std::expected，其 PUBLIC cxx_std_23 会传播给
+# 消费者；三平台工具链（Apple Clang / GCC 13+ / MSVC 2022）完整支持
+set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 # Widgets：Qt.labs.platform（托盘）在无原生托盘实现的平台走 Widgets 回退，
@@ -24,6 +25,23 @@ include(GNUInstallDirs)
 # 预编译静态库的 imported target（ghostty-vt::ghostty-vt）与 smoke 校验目标
 # 在子目录里定义；版本/来源/sha256/许可见 third_party/ghostty-vt/README.md
 add_subdirectory(third_party/ghostty-vt)
+
+# ---- thinking.js 引擎（src/thinking，git subtree 吸收，保留上游历史）----
+# 「引擎 = C++ 机制原语，业务 = JS 策略」：harness 静态库不依赖 Qt，进程内链入。
+# 选项在 add_subdirectory 前以 CACHE 变量给默认值（子目录 option() 不再改写）；
+# 不用 FORCE——首次默认 ON，开发者可 -DHARNESS_BUILD_TESTS=OFF 等覆写退出全量构建：
+#   BUSINESS/TOOLS：业务 JS（business/*.js）与 plugin_host/qbc_compile，运行时需要；
+#   TESTS：把 thinking 的 51 套回归并入 Steer ctest；
+#   CLI：thinking CMake 的硬约束「TESTS=ON 需要 CLI=ON」——其 JS 自测由
+#        harness_cli 直驱。CLI 仅作构建期测试入口，不链接进 Steer、不随包分发。
+set(HARNESS_BUILD_BUSINESS ON CACHE BOOL "thinking 业务层 TS（business/*.js）")
+set(HARNESS_BUILD_TOOLS ON CACHE BOOL "thinking 工具（plugin_host / qbc_compile）")
+set(HARNESS_BUILD_TESTS ON CACHE BOOL "thinking 51 套回归并入 Steer ctest")
+set(HARNESS_BUILD_CLI ON CACHE BOOL "thinking CLI（构建期测试 runner，不分发）")
+# ctest 根入口：enable_testing() 若只在子目录调用，构建根不会生成
+# CTestTestfile.cmake，`ctest` 在 build/ 下找不到 thinking 的测试
+enable_testing()
+add_subdirectory(src/thinking)
 
 set_source_files_properties(Steer/Theme.qml Steer/ShellStore.qml Steer/SheetRegistry.qml Steer/PiSessionProfile.qml
     Steer/CodespaceProfile.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE
@@ -387,6 +405,10 @@ target_link_libraries(Steer PRIVATE
     # 集成终端 VT 仿真（vendored 预编译静态库，PR1 仅接线；
     # PTY/渲染/sheet 在后续 PR 接入）
     ghostty-vt::ghostty-vt
+    # thinking.js 引擎（src/thinking）：headless harness 静态库，经 M17 seam
+    # 注入宿主能力；其 PUBLIC 头/依赖（quickjs/libuv/simdjson/xxhash/libcurl）
+    # 随目标传播，见 src/thinking/CMakeLists.txt
+    thinkingjs::harness
 )
 
 # 可执行/bundle 安装：Linux 上 app.steer.desktop 的 Exec=Steer 指向它，

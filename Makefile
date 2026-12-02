@@ -45,6 +45,7 @@ selftest-all:
 	STEER_SELFTEST=1 STEER_SELFTEST_REAL_HARNESS=1 STEER_SELFTEST_QUIT_OPEN=1 ./$(APP_BIN)
 
 lint:
+	sh script/check-thinking-boundary.sh
 	sh script/lint.sh
 
 clean:

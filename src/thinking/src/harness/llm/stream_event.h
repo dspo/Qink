@@ -1,0 +1,40 @@
+// 统一流式事件模型（architecture.md §15.7）。与 pi AssistantMessageEvent 同构（附录 C）。
+// MVP 仅 Anthropic Messages 适配器产出这些事件；C++ 解析，JS 消费。
+#pragma once
+
+#include <cstdint>
+#include <string>
+
+namespace harness::llm {
+
+enum class StreamEventType {
+    MessageStart,     // message_start（含输入 token）
+    TextDelta,        // content_block_delta: text_delta
+    ThinkingDelta,    // content_block_delta: thinking_delta
+    ToolCallStart,    // content_block_start: tool_use（id/name）
+    ToolCallDelta,    // content_block_delta: input_json_delta（arguments 碎片）
+    ToolCallEnd,      // content_block_stop（tool_use 块结束）
+    Usage,            // message_delta（输出 token / stop_reason）
+    Done,             // message_stop
+    Error,            // error 事件 / 传输失败
+};
+
+struct StreamEvent {
+    StreamEventType type = StreamEventType::Done;
+    int contentIndex = -1;       // content block 索引
+    std::string text;            // delta 文本 / thinking / tool arguments 碎片
+    std::string toolCallId;      // ToolCallStart
+    std::string toolName;        // ToolCallStart
+    std::string stopReason;      // Usage / Done
+    std::string error;           // Error
+    std::string raw;             // 原始帧 JSON 透传（逃生舱，§15.7）
+    int64_t inputTokens = 0;     // MessageStart
+    int64_t outputTokens = 0;    // Usage
+    int64_t cacheReadTokens = 0;     // prompt cache 命中（read）tokens
+    int64_t cacheWriteTokens = 0;    // 写入 prompt cache（creation）的 tokens
+    int64_t cacheWrite1hTokens = 0;  // cache creation 中 1h TTL 桶（Anthropic 扩展保留）
+};
+
+const char* StreamEventTypeName(StreamEventType t);
+
+}  // namespace harness::llm

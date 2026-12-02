@@ -1,0 +1,139 @@
+// LLM 韧性纯函数（业务层，M11；architecture.md §20.3「retry / 流恢复」「重放字节一致前缀」）。
+// 错误分类 / 有界重试退避 / 上下文溢出探测：无引擎依赖、无副作用，便于单测与复用。
+//
+// 重试的前提（§20 硬不变量）：请求体必须**逐字节一致**才能命中 prompt-cache 前缀。
+// 本模块只回答「该不该重试、隔多久重试」；请求体构造仍是确定性的 buildBody（不含
+// 时间戳/尝试计数），重发同一 body 由 agent loop 负责。
+
+/** LLM 错误三分类：可重试（瞬态）/ 上下文溢出（需上层恢复）/ 致命（不重试）。 */
+export type ErrorClass = "retryable" | "overflow" | "fatal";
+
+/** 有界重试策略（attempt 为 1-based 的重试序号）。 */
+export interface RetryPolicy {
+  /** 首次失败后最多重试次数（0 = 不重试）。 */
+  maxRetries: number;
+  /** 首次重试基准延迟（毫秒）。 */
+  baseDelayMs: number;
+  /** 单次延迟上限（毫秒）。 */
+  maxDelayMs: number;
+  /** 是否叠加抖动（避免重试风暴同步）。 */
+  jitter: boolean;
+}
+
+/** 缺省策略：最多 5 次重试，指数退避 1s→30s 上限，带抖动。 */
+export const DEFAULT_RETRY_POLICY: RetryPolicy = {
+  maxRetries: 5,
+  baseDelayMs: 1000,
+  maxDelayMs: 30000,
+  jitter: true,
+};
+
+// 上下文窗口溢出信号（厂商文案各异，一律归 overflow；恢复策略属上层）。
+const OVERFLOW_PATTERNS: readonly RegExp[] = [
+  /context[ _-]?(?:window|length)/i,
+  /maximum context/i,
+  /prompt is too long/i,
+  /prompt[ _-]?too[ _-]?long/i,
+  /context[ _-]?length[ _-]?exceeded/i,
+  /token limit (?:exceeded|reached)/i,
+  /too many tokens/i,
+  /\bcontext\b[^.]{0,40}\b(?:exceed(?:ed|s)?|limit|too long|overflow)\b/i,
+  /\b(?:exceed(?:ed|s)?|limit|too long|overflow)\b[^.]{0,40}\bcontext\b/i,
+];
+
+// 配额/计费/余额类信号：即使是 429 也属致命（重试不会恢复额度）。
+const QUOTA_PATTERNS: readonly RegExp[] = [
+  /insufficient[ _-]?(?:quota|credits?|balance|funds)/i,
+  /\bquota\b/i,
+  /\bbilling\b/i,
+  /credit balance/i,
+  /out of credits?/i,
+  /\b(?:spending|spend|usage)[ _-]?limit\b/i,
+  /payment required/i,
+];
+
+// 瞬态错误文案（网络/服务端过载/限流）。
+const RETRYABLE_PATTERNS: readonly RegExp[] = [
+  /\boverload(?:ed)?\b/i,
+  /rate[ _-]?limit/i,
+  /\btry again\b/i,
+  /\btimeout\b/i,
+  /\btimed out\b/i,
+  /\bECONNRESET\b/i,
+  /\bECONNREFUSED\b/i,
+  /\bETIMEDOUT\b/i,
+  /\bsocket\b/i,
+  /connection (?:reset|closed|refused|aborted)/i,
+  /\btemporar(?:y|ily)\b/i,
+  /service unavailable/i,
+  /internal server error/i,
+  /bad gateway/i,
+  /gateway timeout/i,
+  /\bupstream error\b/i,
+];
+
+// 可重试 HTTP 状态：请求超时 / 冲突 / 限流 / 服务端过载（Anthropic 529 = overloaded）。
+const RETRYABLE_STATUS: ReadonlySet<number> = new Set([408, 409, 429, 500, 502, 503, 529]);
+
+// 明确的不可重试状态：鉴权失败 / 无效请求 / 不存在（400 的 overflow 文案已在前面捕获）。
+const FATAL_STATUS: ReadonlySet<number> = new Set([400, 401, 403, 404]);
+
+// engine:llm 的 HTTP 错误文案形如 "HTTP 503: {body}"；同时兼容 status/status_code 前缀。
+const STATUS_IN_MESSAGE = /\b(?:HTTP|status(?:_code)?)\s*[:=]?\s*(\d{3})\b/i;
+
+/** 从错误文案中提取 HTTP 状态码（无则 undefined）。 */
+function statusFromMessage(message: string): number | undefined {
+  const m = STATUS_IN_MESSAGE.exec(message);
+  if (!m) return undefined;
+  const code = Number(m[1]);
+  return Number.isInteger(code) && code >= 100 && code <= 599 ? code : undefined;
+}
+
+/**
+ * 错误分类（pattern-based；status 优先，缺失时尝试从文案解析 "HTTP 503" 形态）。
+ * 判定顺序：overflow → 配额/计费 fatal → 明确 fatal 状态 → 可重试状态/文案 → fatal。
+ */
+export function classifyError(message: string, status?: number): ErrorClass {
+  const text = message ?? "";
+  if (OVERFLOW_PATTERNS.some((re) => re.test(text))) return "overflow";
+  if (QUOTA_PATTERNS.some((re) => re.test(text))) return "fatal";
+  const code = status ?? statusFromMessage(text);
+  if (code !== undefined && FATAL_STATUS.has(code)) return "fatal";
+  if (code !== undefined && RETRYABLE_STATUS.has(code)) return "retryable";
+  if (RETRYABLE_PATTERNS.some((re) => re.test(text))) return "retryable";
+  return "fatal";
+}
+
+/**
+ * 重试延迟：指数退避 baseDelayMs * 2^(attempt-1)，上限 maxDelayMs；jitter 时取
+ * 50%–100% 的抖动区间（下界不低于 retryAfter 请求值，仍受 maxDelayMs 约束）。
+ * attempt 为 1-based 重试序号（首次重试用 1 → baseDelayMs）。
+ */
+export function retryDelayMs(attempt: number, policy: RetryPolicy, retryAfterMs?: number): number {
+  const n = Number.isFinite(attempt) ? Math.max(1, Math.floor(attempt)) : 1;
+  const exponential = policy.baseDelayMs * 2 ** (n - 1);
+  const capped = Math.min(policy.maxDelayMs, exponential);
+  // 全抖动偏保守：只向下抖动（0.5x–1.0x），保证不超过上限。
+  let delay = policy.jitter ? capped * (0.5 + Math.random() * 0.5) : capped;
+  if (retryAfterMs !== undefined && Number.isFinite(retryAfterMs) && retryAfterMs > 0) {
+    // 服务端 Retry-After 作为下界；超过 maxDelayMs 的极端值按上限截断（cap 仍有意义）。
+    delay = Math.max(delay, Math.min(retryAfterMs, policy.maxDelayMs));
+  }
+  return Math.max(0, Math.round(delay));
+}
+
+/**
+ * 上下文溢出探测：错误文案命中 overflow，或（静默溢出）本次请求用量已越过上下文窗口。
+ * usage 取本次请求的 input + cacheRead（cacheWrite 属本请求新写入，不计入已占前缀）。
+ */
+export function isContextOverflow(
+  message: string,
+  usage?: { input: number; cacheRead: number },
+  contextWindow?: number,
+): boolean {
+  if (classifyError(message) === "overflow") return true;
+  if (usage !== undefined && contextWindow !== undefined && contextWindow > 0) {
+    return usage.input + usage.cacheRead > contextWindow;
+  }
+  return false;
+}

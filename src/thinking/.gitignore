@@ -1,0 +1,33 @@
+# 构建产物
+/build/
+/build-*/
+/dist/
+
+# 业务层编译产物（business/src/*.ts 经 esbuild 生成；源 .ts / engine.d.ts 仍跟踪）
+business/*.js
+business/tools/*.js
+business/providers/*.js
+
+# 交付态字节码（HARNESS_DELIVERY=ON 由 business/*.js 生成；与引擎版本强绑定，CI 重编）
+business/*.qbc
+business/tools/*.qbc
+business/providers/*.qbc
+
+# 依赖（FetchContent 拉取于 build/_deps）
+node_modules/
+
+# Python 缓存
+__pycache__/
+*.pyc
+
+# 编辑器/系统
+.openidea/
+.DS_Store
+*.swp
+.idea/
+.vscode/
+compile_commands.json
+.cache/
+
+# 运行时会话产物
+sessions/

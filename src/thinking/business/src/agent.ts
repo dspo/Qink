@@ -1,0 +1,1286 @@
+// 真实 Agent 业务（第一方，ESM，可插拔）。architecture.md §18 C 组。
+// 经 engine:llm 调 Anthropic Messages（流式），工具循环，./session.js 落盘/恢复（pi 格式在 JS）。
+// M3-b1 起 loop 带 agent-loop 生命周期钩子（契约见 ./agent_hooks.js，总线见 ./hooks.js）：
+// 无 hooks 注册时行为与 M3-a 逐位一致（向后兼容）。
+// M3-b2 起 turn 内 tool_calls 经 ./scheduler.js 的 runBatch 批次调度（冲突 DAG + per-file
+// 变异锁；结果恒模型序），单调用批次行为与逐个 dispatch 逐位一致。
+// M13-b 控制流：每 run 一个 AbortSignal 贯穿 stream（cancel 传输）/ tools（engine:process
+// kill 进程组）/ hooks（扩展经 currentRunScope() 取消）；steering/follow-up 双队列只做
+// 尾部追加（§20.3 缓存不变量）；固定 6 turn 上限移除（改 cfg.maxTurns，缺省 200）+
+// doom-loop 重复工具批守卫。
+// M14-b 上下文卫生：system prompt 由命名 section 装配（每 run 一次，system 前缀字节稳定）；
+// 动态运行时信息（日期/cwd）作为尾部 meta-user 消息，不进 system；工具装载变更经
+// ToolStateTracker 检测，tools 数组恒取 initialTools，增删以 append-only delta 块追加尾部，
+// 并落盘 system entry（toolsAdded/toolsRemoved，M10 格式）。
+// M15-c provider 路由/降级：虚拟模型（cfg.virtualModels）解析到物理 route，失败按
+// fallback 链切换（emit model_fallback + router-state custom entry 落盘）。模型切换是
+// sanctioned 缓存重置（§20.3：不同模型不同缓存键）；同一模型的 retry 仍重发逐字节一致
+// 请求体（M11），切换后以新物理 model 重建请求。
+// 换掉本文件即换业务，无需改 C++（可插拔证明）。
+import { clearTimeout, emit, exit, now, setTimeout, sleep, traceId } from "engine:runtime";
+import type { AbortSignal } from "engine:runtime";
+import { startSpan, endSpan, gauge, inc } from "engine:obs";
+import { chat } from "engine:llm";
+import * as session from "./session.js";
+import type { ChatMessage, ContentBlock, SystemAgentMessage } from "./session.js";
+import { buildAnthropicBody } from "./providers/anthropic.js";
+import type { CacheRetention } from "./providers/anthropic.js";
+import { UsageAccumulator, cacheHitRate } from "./usage.js";
+import type { Usage } from "./usage.js";
+import {
+  CACHE_WARMING_MAX_AGE_MS,
+  CACHE_WARMING_MAX_IDLE_AGE_MS,
+  evaluateCacheWarming,
+  getCacheWarmingDelayMs,
+  isCacheWarmingReplayable,
+  parseTokenPrices,
+  replayWarming,
+} from "./warming.js";
+import type { CacheWarmingEvaluation, CacheWarmingPhase } from "./warming.js";
+import { DEFAULT_RETRY_POLICY, classifyError, retryDelayMs } from "./resilience.js";
+import type { RetryPolicy } from "./resilience.js";
+import {
+  ProviderRouter,
+  loadRouterState,
+  parseFallbackModels,
+  parseRoutes,
+  saveRouterState,
+} from "./router.js";
+import type { ModelRoute } from "./router.js";
+import {
+  compactSession,
+  estimateContextTokens,
+  microcompact,
+  shouldCompact,
+} from "./compaction.js";
+import type { CompactionOptions } from "./compaction.js";
+import { hooks } from "./hooks.js";
+import {
+  HOOK_LLM_STREAM,
+  HOOK_PRE_STEP,
+  HOOK_REQUEST_ERROR,
+  HOOK_TURN_END,
+  HOOK_TURN_START,
+  HOOK_TURN_STOPPING,
+} from "./agent_hooks.js";
+import type {
+  LlmStreamDecision,
+  LlmStreamEvent,
+  PreStepDecision,
+  PreStepEvent,
+  RequestErrorDecision,
+  RequestErrorEvent,
+  TurnStoppingDecision,
+  TurnStoppingEvent,
+} from "./agent_hooks.js";
+import { assembleSystemPrompt, buildRuntimeContextMessage, defaultSections } from "./prompt.js";
+import { ToolStateTracker, buildToolDeltaMessage } from "./toolstate.js";
+import {
+  DEFAULT_TOOL_OUTPUT_MAX_CHARS,
+  allTools,
+  defineTool,
+  setToolOutputBudget,
+  toolResultContent,
+} from "./tools.js";
+import type { AnthropicTool, ToolResult } from "./tools.js";
+import { runBatch } from "./scheduler.js";
+import { parseToolArgs } from "./stream-json.js";
+import type { ToolArgsParse } from "./stream-json.js";
+import { DoomLoopGuard, RunScope, setCurrentRunScope } from "./control.js";
+import { loadPluginTools } from "./plugins.js"; // 第三方插件工具（M7-c；缺省不加载）
+import { closeMcpServers, loadMcpServers } from "./mcp.js"; // MCP 客户端（M15-b；缺省不加载）
+import type { McpServerConfig } from "./mcp.js";
+import "./tools/fs.js"; // 内置 FS 工具（side-effect 注册）
+import "./tools/bash.js"; // Bash 工具（side-effect 注册；execution_mode: Sequential）
+import "./tools/codemode.js"; // Codemode 工具（side-effect 注册；沙箱脚本编排其余工具）
+import "./tools/image.js"; // read-image 工具（side-effect 注册；图像 rich content，M16-c）
+import "./tools/spill.js"; // spill_read 工具（side-effect 注册；取回上下文外全文，M19）
+import "./tools/todo.js"; // todo_write 工具（side-effect 注册；会话级 todo 清单，M24）
+import { buildTodoReminder, configureTodoSession, readTodos, todoRevision } from "./todo.js"; // M24 清单持久化/reminder
+import {
+  configureSubagentLlm,
+  configureSubagentParentHistory,
+} from "./subagent.js"; // task 工具（side-effect 注册，M16-b）+ 物理 route / 父历史（M22）注入
+import { DEFAULT_SPILL_MAX_INLINE_CHARS, configureSpill } from "./spill.js"; // M19 spill 存储/预算
+
+const cfg: Record<string, string | undefined> = globalThis.__config || {};
+if ((cfg.wire || "anthropic-messages") !== "anthropic-messages") {
+  throw new Error("MVP only supports --wire-api anthropic-messages");
+}
+const cfgSessionPath = cfg.sessionPath;
+if (!cfgSessionPath) throw new Error("agent.js requires cfg.sessionPath (host session file)");
+const spath: string = cfgSessionPath;
+// M24：todo 清单持久化目标（todo_write 在 execute 时读取；整表替换、latest-wins）。
+configureTodoSession(spath);
+const MODEL: string = cfg.model || "claude-sonnet-4-5";
+const BASE: string = cfg.baseUrl || "https://api.anthropic.com";
+
+// endpoint 可能已含 /v1（如 https://opencode.ai/zen/go/v1）→ 智能拼接 messages 路径
+function messagesUrl(base: string): string {
+  base = base.replace(/\/+$/, "");
+  return base.endsWith("/v1") ? base + "/messages" : base + "/v1/messages";
+}
+
+// ---- Provider 路由/降级（M15-c）----
+// cfg.virtualModels = RouterConfig.routes JSON（虚拟模型 → 物理 route）；
+// cfg.fallbackModels = 逗号分隔或 JSON 数组的有序降级链。缺省皆空 → identity 路由、
+// 无降级，请求体/行为与 M15-b 逐位一致。
+const router = new ProviderRouter({
+  routes: parseRoutes(cfg.virtualModels),
+  fallbacks: parseFallbackModels(cfg.fallbackModels),
+});
+
+// route 缺省字段继承全局 cfg（baseUrl/apiKey）——路由只覆盖需要改写的部分。
+function routeUrl(route: ModelRoute): string {
+  return messagesUrl(route.baseUrl || BASE);
+}
+
+// 请求头（正常 turn / 降级 turn / summarization 同源；route.apiKey 缺省继承 cfg.apiKey）。
+function llmHeaders(route: ModelRoute): string[] {
+  return [
+    "content-type: application/json",
+    "x-api-key: " + (route.apiKey || cfg.apiKey || ""),
+    "anthropic-version: 2023-06-01",
+  ];
+}
+
+// 子 agent 缺省 LLM 配置（M16-b）：与父当前物理 route 同源——虚拟模型已解析、降级切换后
+// 同步更新；子 agent 缓存独立，但 model/baseUrl/apiKey 与父一致（同一 provider 路由）。
+function subagentLlmConfig(route: ModelRoute): {
+  model: string;
+  baseUrl: string;
+  apiKey: string;
+} {
+  return {
+    model: route.model,
+    baseUrl: route.baseUrl || BASE,
+    apiKey: route.apiKey || cfg.apiKey || "",
+  };
+}
+
+// MVP 只支持 anthropic-messages：route.wire 是预留方言字段，配错即报错（不静默降级）。
+function assertSupportedRoute(route: ModelRoute): void {
+  if (route.wire !== undefined && route.wire !== "anthropic-messages") {
+    throw new Error("agent.js: unsupported route wire: " + route.wire);
+  }
+}
+
+// 当前选中模型（虚拟名/物理名）+ 物理 route：降级切换时成对更新；请求体、事件、落盘
+// 都以此为准（main() 启动时按持久化路由态恢复）。
+let activeModel: string = MODEL;
+let activeRoute: ModelRoute = router.resolve(MODEL);
+// task 工具在父 loop 内可能随时执行：模块装载即注入可用缺省（main 恢复路由态后会再同步）。
+configureSubagentLlm(subagentLlmConfig(activeRoute));
+
+// reasoning-effort → Anthropic extended thinking budget（厂商方言可后续在 JS 层调整）
+const EFFORT_BUDGET: Record<string, number> = { low: 2048, medium: 8192, high: 16384 };
+
+// prompt-cache 断点保留级别（provider 方言；§20.2）。缺省 short，未知值回落 short。
+const CACHE_RETENTION: CacheRetention =
+  cfg.cacheRetention === "long" || cfg.cacheRetention === "none" ? cfg.cacheRetention : "short";
+
+// 有界重试策略（M11）：缺省 maxRetries=5；cfg.maxRetries 可覆盖（非负整数，非法回落缺省）。
+// 其余参数（base/max/jitter）取 DEFAULT_RETRY_POLICY——退避曲线属机制，不做业务旋钮。
+function parseMaxRetries(raw: string | undefined): number {
+  const text = (raw ?? "").trim();
+  if (text === "") return DEFAULT_RETRY_POLICY.maxRetries;
+  const n = Number(text);
+  return Number.isInteger(n) && n >= 0 ? n : DEFAULT_RETRY_POLICY.maxRetries;
+}
+const RETRY_POLICY: RetryPolicy = {
+  ...DEFAULT_RETRY_POLICY,
+  maxRetries: parseMaxRetries(cfg.maxRetries),
+};
+
+// 上下文管理（M12）：窗口 / 输出预留 / 保留段预算 / 压缩开关。非法值回落缺省
+// （配置面容错，不因坏参数改变行为）。
+function parseIntCfg(raw: string | undefined, def: number, min: number): number {
+  const text = (raw ?? "").trim();
+  if (text === "") return def;
+  const n = Number(text);
+  return Number.isInteger(n) && n >= min ? n : def;
+}
+
+function parseEnabledCfg(raw: string | undefined): boolean {
+  const text = (raw ?? "").trim().toLowerCase();
+  if (text === "") return true;
+  const disabled = text === "0" || text === "off" || text === "false" || text === "no" || text === "disabled";
+  return !disabled;
+}
+
+// 显式 opt-in（缺省关）：空值也视为关——warming 会花钱，不能因未配置而自行开启。
+function parseOptInCfg(raw: string | undefined): boolean {
+  const text = (raw ?? "").trim().toLowerCase();
+  return (
+    text === "1" ||
+    text === "on" ||
+    text === "true" ||
+    text === "yes" ||
+    text === "enabled"
+  );
+}
+
+const CONTEXT_WINDOW = parseIntCfg(cfg.contextWindow, 200000, 1);
+// 阈值 = window − reserve；reserve 不小于 window 会让阈值恒真 → 夹到 [0, window-1]。
+const RESERVE_TOKENS = Math.min(parseIntCfg(cfg.reserveTokens, 16384, 0), CONTEXT_WINDOW - 1);
+const KEEP_RECENT_TOKENS = parseIntCfg(cfg.keepRecentTokens, 20000, 0);
+const COMPACTION_ENABLED = parseEnabledCfg(cfg.compaction);
+// 安全轮数上限（M13-b）：缺省 200；0 = 不限（数据驱动停止 / abort / doom-loop 仍是主约束，
+// 上限只兜底病态循环——绝不因固定轮数截断正常长任务）。
+const MAX_TURNS = parseIntCfg(cfg.maxTurns, 200, 0);
+
+// 工具输出预算 + spill（M14-a / M19）：缺省 30000 字符内联；超预算全文落到会话旁
+// `<sessionPath>.spill/`（内容寻址），模型看到预览 + spill:// locator，可经 spill_read
+// 取回。spill 缺省开启（cfg.spill=off 关闭）；spillInlineChars 夹到输出预算以内，
+// 保证内联预览不撑破上下文。
+const TOOL_OUTPUT_MAX_CHARS = parseIntCfg(
+  cfg.toolOutputMaxChars,
+  DEFAULT_TOOL_OUTPUT_MAX_CHARS,
+  1,
+);
+setToolOutputBudget(TOOL_OUTPUT_MAX_CHARS);
+const SPILL_INLINE_CHARS = Math.min(
+  parseIntCfg(cfg.spillInlineChars, DEFAULT_SPILL_MAX_INLINE_CHARS, 1),
+  TOOL_OUTPUT_MAX_CHARS,
+);
+configureSpill({
+  spillDir: cfg.spillDir || spath + ".spill",
+  maxInlineChars: SPILL_INLINE_CHARS,
+  enabled: parseEnabledCfg(cfg.spill),
+});
+
+// prompt-cache warming（M16-a，§20.3）：缺省关。只有长活会话（宿主进程跨空闲存活）
+// 才有意义——CLI 单次 run 结束即 exit，定时器在 exit 前取消，不持有 drain。
+// TTL 缺省 5m（与 cacheRetention short 对齐；long 1h 可配 cacheTtlMs）；价格可配
+// JSON，非法字段回落缺省（配置面容错，不因坏参数改变行为）。
+const CACHE_WARMING_ENABLED = parseOptInCfg(cfg.cacheWarming);
+const CACHE_TTL_MS = parseIntCfg(cfg.cacheTtlMs, 300_000, 1);
+const CACHE_PRICES = parseTokenPrices(cfg.cacheWarmingPrices);
+
+// 默认 system sections（顺序固定：preamble → 可选 tools）；装配经 system-prompt/assemble。
+const SYSTEM_SECTIONS = defaultSections();
+// 运行时日期在 run 启动时固定一次（不逐 turn 取当前时间 → 尾部 meta 消息字节稳定）。
+const RUN_DATE = new Date().toISOString().slice(0, 10);
+
+// ---- 工具系统（JS 定义，M2-a2 起走 ./tools.js 框架）：内置 FS 工具 + demo get_weather ----
+defineTool({
+  name: "get_weather",
+  description: "Get current weather for a city.",
+  input_schema: { type: "object", properties: { city: { type: "string" } }, required: ["city"] },
+  execute: async (args: { city: string }) => ({
+    output: JSON.stringify({ city: args.city, tempC: 21, condition: "sunny" }),
+  }),
+});
+
+// 第三方插件（M7-c）：cfg.plugins 为 manifest 路径列表（逗号分隔，或 JSON 数组文本）。
+// 缺省为空 → 不加载任何插件，工具清单与既有行为逐位一致。插件工具命名/执行见
+// ./plugins.js；插件函数在隔离子进程内执行（engine:plugin.callPlugin，async）。
+function pluginManifestPaths(raw: string | undefined): string[] {
+  const text = (raw ?? "").trim();
+  if (text === "") return [];
+  if (text.startsWith("[")) {
+    try {
+      const parsed: unknown = JSON.parse(text);
+      if (Array.isArray(parsed))
+        return parsed.filter((p): p is string => typeof p === "string" && p !== "");
+    } catch {
+      // 非 JSON：按逗号分隔路径列表处理（配置面容错，不因格式猜测失败）
+    }
+  }
+  return text.split(",").map((p) => p.trim()).filter((p) => p !== "");
+}
+const pluginManifests = pluginManifestPaths(cfg.plugins);
+if (pluginManifests.length > 0) loadPluginTools(pluginManifests);
+
+// MCP server（M15-b）：cfg.mcpServers 为 McpServerConfig JSON 数组文本（name + command/args/env
+// 或 url）。缺省为空 → 不连接任何 server，工具清单与既有行为逐位一致。装载在工具清单快照
+// 之前完成：MCP 工具进入 initialTools（首请求即稳定前缀，不触发 M14-b delta）。
+// 单个 server 失败由 loadMcpServers 隔离（emit + log，不阻断 agent 启动）。
+function mcpServerConfigs(raw: string | undefined): McpServerConfig[] {
+  const text = (raw ?? "").trim();
+  if (text === "") return [];
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch (e) {
+    throw new Error("agent.js: cfg.mcpServers is not valid JSON: " + String(e));
+  }
+  if (!Array.isArray(parsed)) throw new Error("agent.js: cfg.mcpServers must be a JSON array");
+  return parsed as McpServerConfig[];
+}
+const mcpServers = mcpServerConfigs(cfg.mcpServers);
+if (mcpServers.length > 0) await loadMcpServers(mcpServers);
+
+const tools: AnthropicTool[] = allTools(); // → Anthropic tool shape { name, description, input_schema }
+
+// assistant wire 消息（pi entry 承载；model/stopReason 随消息落盘）
+interface AssistantMessage extends ChatMessage {
+  role: "assistant";
+  content: ContentBlock[];
+  model?: string;
+  stopReason?: string;
+}
+
+// 请求体构造器（provider 方言，M9-b）：每请求调用一次并序列化为同一字符串供重试重放。
+// route 由调用方传入（虚拟模型已解析为物理 route），构造器不得读取尝试计数/时间戳。
+type BodyBuilder = (messages: ChatMessage[], route: ModelRoute) => Record<string, unknown>;
+
+// ---- 单轮流式：消费 engine:llm AsyncIterator，聚合 assistant 消息 ----
+
+interface ToolCallAcc {
+  id: string;
+  name: string;
+  argsJson: string;
+}
+
+// 流结束后的参数解析结果（M20）：tool_use 参数是 assistant 内容（非请求前缀），
+// 累积串在流收束时统一交给 stream-json 容错层——严格解析 → 尾部修复 → 拒绝。
+// args.ok=false 即 malformed：该调用绝不进入 execute（合成失败 tool_result 保持配对）。
+interface FinalizedToolCall extends ToolCallAcc {
+  args: ToolArgsParse;
+}
+
+// 输出长度截断（stop_reason=max_tokens/length）：salvage 出来的 tool_use 参数可能残缺，
+// 一律不执行；合成失败结果保证 assistant tool_use ↔ user tool_result 仍成对（对话 well-formed）。
+const TRUNCATED_TOOL_OUTPUT = "tool call truncated by output limit; not executed";
+
+// 参数不可修复（M20）：同样不执行，tool_result 携带模型可见的稳定错误文案。
+const MALFORMED_TOOL_OUTPUT = "malformed tool arguments";
+
+function isTruncationStop(stopReason: string | undefined): boolean {
+  return stopReason === "max_tokens" || stopReason === "length";
+}
+
+function errorMessage(e: unknown): string {
+  return e instanceof Error ? e.message : String(e);
+}
+
+// ---- prompt-cache warming（M16-a，§20.3）----
+// 最后一次成功请求的快照：warming 必须重放**同一** system/tools/messages 前缀
+//（逐字节），因此保留构造后的 body 对象本身，而不是从历史重建。
+interface LastRequestSnapshot {
+  url: string;
+  headers: string[];
+  body: Record<string, unknown>;
+  model: string;
+  /** 请求成功时刻（engine:runtime.now，毫秒）：用于最老可暖年龄/空闲上限判定。 */
+  at: number;
+}
+
+let lastRequest: LastRequestSnapshot | null = null;
+
+// 已评估为划算的 warming 计划（无计划 = null）。idleSince 是 run 落定时刻：
+// 续暖链持续到空闲上限（CACHE_WARMING_MAX_IDLE_AGE_MS）即停，避免为弃用会话烧钱。
+interface WarmingContext {
+  request: LastRequestSnapshot;
+  promptTokens: number;
+  evaluation: CacheWarmingEvaluation;
+  idleSince: number;
+  /** run 取消信号：空闲期 abort（长活宿主主动取消）中断在途 warming 并撤掉定时器。 */
+  signal: AbortSignal;
+}
+
+let warmingContext: WarmingContext | null = null;
+/** 在途定时器句柄；null = 未武装。 */
+let warmingTimer: number | null = null;
+/** 最近一次武装的延迟（取消后仍保留，供观测/集成读取）。 */
+let warmingDelayMs: number | null = null;
+
+// body.thinking → isCacheWarmingReplayable 的入参形状（非法形状按无 thinking 处理）。
+function thinkingOf(
+  body: Record<string, unknown>,
+): { type: string; budget_tokens?: number } | undefined {
+  const raw = body.thinking;
+  if (typeof raw !== "object" || raw === null) return undefined;
+  const record = raw as Record<string, unknown>;
+  if (typeof record.type !== "string") return undefined;
+  const out: { type: string; budget_tokens?: number } = { type: record.type };
+  if (typeof record.budget_tokens === "number") out.budget_tokens = record.budget_tokens;
+  return out;
+}
+
+// prompt 前缀 token 数 = 本轮全部 prompt token（未命中输入 + cache read + cache write）。
+// cacheWrite1h 是 cacheWrite 的子集（Anthropic 扩展），不重复计。
+function promptTokensOf(usage: Usage): number {
+  return usage.input + usage.cacheRead + usage.cacheWrite;
+}
+
+function cancelCacheWarmingTimer(): void {
+  if (warmingTimer === null) return;
+  clearTimeout(warmingTimer);
+  warmingTimer = null;
+}
+
+/**
+ * 取消在途 warming 定时器（幂等）。exit/abort 前调用：定时器参与会话 drain，
+ * 若不取消会让单次 CLI run 一直等到 TTL 临近才退出。已评估的 warming 计划保留
+ *（triggerCacheWarming 可显式执行；长活宿主也可重启调度）。
+ */
+export function cancelCacheWarmingSchedule(): void {
+  cancelCacheWarmingTimer();
+}
+
+/** warming 调度/计划的观测面（探针与长活宿主集成用；纯读取）。 */
+export interface CacheWarmingStatus {
+  enabled: boolean;
+  /** 最后请求的 thinking 形态是否可重放（budget-based thinking → false）。 */
+  replayable: boolean;
+  /** 是否已有划算的 warming 计划（economics 达标且可重放）。 */
+  planned: boolean;
+  /** 定时器是否在途（exit 取消后为 false，但计划仍在）。 */
+  timerArmed: boolean;
+  /** 最近一次武装的延迟毫秒；未计划/过早 ttl 为 null。 */
+  delayMs: number | null;
+  /** 计划对应的 prompt 前缀 token 数；无计划为 0。 */
+  promptTokens: number;
+  /** 计划对应的期望净收益；无计划为 null。 */
+  expectedSavings: number | null;
+  /** 计划对应的经济学建议；无计划为 null。 */
+  action: "warm" | "stop" | null;
+}
+
+export function cacheWarmingStatus(): CacheWarmingStatus {
+  const request = lastRequest;
+  const replayable =
+    request !== null &&
+    CACHE_RETENTION !== "none" &&
+    isCacheWarmingReplayable({ thinking: thinkingOf(request.body) });
+  const context = warmingContext;
+  return {
+    enabled: CACHE_WARMING_ENABLED,
+    replayable,
+    planned: context !== null,
+    timerArmed: warmingTimer !== null,
+    delayMs: warmingDelayMs,
+    promptTokens: context !== null ? context.promptTokens : 0,
+    expectedSavings: context !== null ? context.evaluation.expectedSavings : null,
+    action: context !== null ? context.evaluation.action : null,
+  };
+}
+
+function armWarmingTimer(delayMs: number): void {
+  cancelCacheWarmingTimer();
+  warmingDelayMs = delayMs;
+  warmingTimer = setTimeout(() => {
+    warmingTimer = null;
+    void runScheduledWarming();
+  }, delayMs);
+}
+
+/**
+ * run 落定后启动 warming 计划（agent loop 内部调用；默认关时 no-op）。
+ * 门槛依次为：显式开启 / 有 cache 断点 / 最后请求可重放 / 经济学达标 / TTL 足够长。
+ */
+function startCacheWarming(lastUsage: Usage | undefined, signal: AbortSignal): void {
+  cancelCacheWarmingTimer();
+  warmingContext = null;
+  warmingDelayMs = null;
+  if (!CACHE_WARMING_ENABLED || CACHE_RETENTION === "none" || lastRequest === null) return;
+  if (lastUsage === undefined || signal.aborted) return;
+  if (!isCacheWarmingReplayable({ thinking: thinkingOf(lastRequest.body) })) return;
+  const promptTokens = promptTokensOf(lastUsage);
+  // 空闲态评估：run 已结束，只有用户回来的概率（0.15）摊薄收益。
+  const phase: CacheWarmingPhase = "idle";
+  const evaluation = evaluateCacheWarming(promptTokens, phase, CACHE_PRICES);
+  if (!evaluation.economicsAvailable || evaluation.action !== "warm") return;
+  const delayMs = getCacheWarmingDelayMs(CACHE_TTL_MS);
+  if (delayMs === undefined) return;
+  warmingContext = {
+    request: lastRequest,
+    promptTokens,
+    evaluation,
+    idleSince: now(),
+    signal,
+  };
+  // 空闲期取消：撤掉定时器（在途 warming 由 replayWarming 的 signal 中断）。
+  signal.addEventListener("abort", () => {
+    cancelCacheWarmingTimer();
+  });
+  armWarmingTimer(delayMs);
+}
+
+// 定时器触发：先做年龄守卫（过期请求不再暖），成功后按空闲上限决定是否续暖。
+async function runScheduledWarming(): Promise<void> {
+  const context = warmingContext;
+  if (context === null) return;
+  if (context.signal.aborted) return;
+  if (now() - context.request.at > CACHE_WARMING_MAX_AGE_MS) return;
+  const result = await performCacheWarming();
+  if (result === null) return;
+  const current = warmingContext;
+  if (current === null || current.signal.aborted) return;
+  // 空闲过久：放弃续暖（缓存自然过期；用户回来时按普通 miss 处理）。
+  if (now() - current.idleSince >= CACHE_WARMING_MAX_IDLE_AGE_MS) return;
+  const nextDelayMs = getCacheWarmingDelayMs(CACHE_TTL_MS);
+  if (nextDelayMs === undefined) return;
+  armWarmingTimer(nextDelayMs);
+}
+
+/** warming 执行结果（trigger 返回值与 cache_warm 事件同源）。 */
+export interface CacheWarmResult {
+  usage: Usage;
+  promptTokens: number;
+  expectedSavings: number;
+}
+
+// 执行一次重放：不重试；成功落盘 usage（kind:"cache_warm"）并 emit 观察事件。
+// 失败只 emit cache_warm_error（暖缓存是尽力而为，绝不影响主 run）。
+async function performCacheWarming(): Promise<CacheWarmResult | null> {
+  const context = warmingContext;
+  if (context === null) return null;
+  if (context.signal.aborted) return null;
+  if (now() - context.request.at > CACHE_WARMING_MAX_AGE_MS) return null;
+  try {
+    const { usage } = await replayWarming(
+      context.request.url,
+      context.request.headers,
+      context.request.body,
+      { signal: context.signal },
+    );
+    session.appendUsage(spath, {
+      kind: "cache_warm",
+      provider: "anthropic",
+      model: context.request.model,
+      usage,
+    });
+    emit("cache_warm", {
+      promptTokens: context.promptTokens,
+      expectedSavings: context.evaluation.expectedSavings,
+      usage,
+    });
+    return {
+      usage,
+      promptTokens: context.promptTokens,
+      expectedSavings: context.evaluation.expectedSavings,
+    };
+  } catch (e) {
+    emit("cache_warm_error", { message: errorMessage(e) });
+    return null;
+  }
+}
+
+/**
+ * 显式触发一次 warming（探针/长活宿主集成面）：取消在途定时器后立即重放。
+ * 无计划（未开启 / 不可重放 / 经济学不达标）→ null，不发任何请求。
+ * 不自动续排定时器——手动触发是一次性的，避免探针退出时被新定时器持有 drain。
+ */
+export async function triggerCacheWarming(): Promise<CacheWarmResult | null> {
+  cancelCacheWarmingTimer();
+  return performCacheWarming();
+}
+
+// tool_use 参数解析（M20）：流收束后统一走容错层（严格 → 修复 → 拒绝）。截断 turn 与
+// malformed 都不执行，但参数仍用于观察面/落盘展示：可解析则给出（截断可能已修复），
+// 否则回落空对象——assistant tool_use 的 input 必须是合法 JSON 形状。
+function displayedToolInput(parsed: ToolArgsParse): unknown {
+  return parsed.ok ? parsed.value : {};
+}
+
+async function streamTurn(
+  messages: ChatMessage[],
+  usage: UsageAccumulator,
+  scope: RunScope,
+  turn: number,
+  buildBody: BodyBuilder,
+  route: ModelRoute,
+): Promise<{
+  assistant: AssistantMessage;
+  toolCalls: FinalizedToolCall[];
+}> {
+  // 请求体只构造一次：重试重发同一字符串 → 前缀逐字节一致（§20.3 缓存硬不变量）。
+  // 构造器确定性（无时间戳/随机数/尝试计数），messages 在尝试间不得变更。
+  // 降级切换是新的 streamTurn 调用：新模型 → 新 body（sanctioned 缓存重置）。
+  const requestBody = buildBody(messages, route);
+  const body = JSON.stringify(requestBody);
+
+  for (let attempt = 1; ; attempt++) {
+    let text = "";
+    const toolCalls: ToolCallAcc[] = [];
+    let cur: ToolCallAcc | null = null;
+    let stopReason = "end_turn";
+    emit("message_start", { role: "assistant" });
+    let unregisterAbort: (() => void) | null = null;
+    try {
+      const stream = chat({
+        url: routeUrl(route),
+        headerList: llmHeaders(route),
+        body,
+      });
+      // run 取消 → 显式中断在途传输（挂起的 next() reject "aborted"；已结束的流幂等无害）。
+      // retry 之间解绑，监听不随尝试次数累积（引擎 signal 只有注册面，无 remove）。
+      unregisterAbort = scope.onAbort(() => {
+        stream.cancel();
+      });
+      for await (const rawEvent of stream) {
+        // llm/stream（waterfall，M14-b）：逐事件观察/变换；无注册 → 原事件直通。
+        const streamDecision = await hooks.waterfall<
+          LlmStreamEvent,
+          LlmStreamDecision | undefined
+        >(HOOK_LLM_STREAM, { event: rawEvent }, () => undefined);
+        const ev = streamDecision !== undefined ? streamDecision.event : rawEvent;
+        if (cfg.debug) emit("raw_event", { type: ev.type, raw: ev.raw });
+        usage.observe(ev);
+        if (ev.type === "text_delta") {
+          text += ev.text || "";
+          emit("message_update", { delta: ev.text || "" });
+        } else if (ev.type === "thinking_delta") {
+          emit("reasoning_update", { delta: ev.text || "" });
+        } else if (ev.type === "toolcall_start") {
+          // engine:llm 在 toolcall_start 恒携带 toolCallId/toolName（adapter 恒填，EventToJS 非空才写）
+          cur = { id: ev.toolCallId as string, name: ev.toolName as string, argsJson: "" };
+        } else if (ev.type === "toolcall_delta") {
+          if (cur) cur.argsJson += ev.text || "";
+        } else if (ev.type === "toolcall_end") {
+          if (cur) { toolCalls.push(cur); cur = null; }
+        } else if (ev.type === "usage") {
+          if (ev.stopReason) stopReason = ev.stopReason;
+        } else if (ev.type === "error") {
+          throw new Error(ev.error || "llm stream error");
+        }
+      }
+      emit("message_end", { role: "assistant", stopReason, text });
+
+      // M20：流收束后统一解析参数（严格 → 尾部修复 → 拒绝）。修复成功的调用可执行；
+      // malformed 由 agent loop 合成失败 tool_result（不执行）。assistant content 的
+      // tool_use.input 必须是合法 JSON：不可救时落 {}（错误面在 tool_result）。
+      const finalized = toolCalls.map(
+        (tc): FinalizedToolCall => ({ ...tc, args: parseToolArgs(tc.argsJson) }),
+      );
+      const content: ContentBlock[] = [];
+      if (text) content.push({ type: "text", text });
+      for (const tc of finalized) {
+        content.push({
+          type: "tool_use",
+          id: tc.id,
+          name: tc.name,
+          input: displayedToolInput(tc.args),
+        });
+      }
+      // 成功一次请求 = 该前缀已进入缓存：留作 warming 的字节一致重放源（M16-a）。
+      // 只记成功响应：失败/降级尝试的 body 可能未建缓存，重放无意义。
+      lastRequest = {
+        url: routeUrl(route),
+        headers: llmHeaders(route),
+        body: requestBody,
+        model: route.model,
+        at: now(),
+      };
+      // assistant 消息记录**物理模型**（route.model，虚拟名已解析）——resume/审计可见
+      // 该响应实际由哪个模型产生。
+      return {
+        assistant: { role: "assistant", content, model: route.model, stopReason },
+        toolCalls: finalized,
+      };
+    } catch (e) {
+      // 取消：不归类、不重试——交给 agent loop 走 aborted 收尾（signal 是唯一判据）。
+      if (scope.aborted) throw e;
+      // 流错误 / transport 错误统一分类（engine:llm 的 HTTP 错误形如 "HTTP 503: {...}"）。
+      const message = errorMessage(e);
+      // agent/request-error（waterfall，M14-b）：listener 可覆盖 retry/abort/throw；
+      // 无注册 → undefined → 沿用 M11 默认分类（行为逐位一致）。
+      const errorDecision = await hooks.waterfall<
+        RequestErrorEvent,
+        RequestErrorDecision | undefined
+      >(HOOK_REQUEST_ERROR, { error: message, attempt, turn }, () => undefined);
+      const action = errorDecision !== undefined ? errorDecision.action : undefined;
+      if (action === "abort") {
+        scope.abort(); // 交给 loop 走 aborted 优雅收尾（不归类、不重试）
+        throw e;
+      }
+      if (action === "throw") throw e;
+      if (action === "retry") {
+        // listener 要求重试：仍受 maxRetries 约束（不给出无限重试面）；耗尽后上抛原错误。
+        if (attempt > RETRY_POLICY.maxRetries) throw e;
+        const delayMs = retryDelayMs(attempt, RETRY_POLICY);
+        emit("retry", { attempt, reason: message, delayMs });
+        usage.discardTurn(); // 失败尝试的半截用量不计入 turn（成功尝试从头累计）
+        await sleep(delayMs);
+        if (scope.aborted) throw new Error("aborted"); // 退避期间取消：不再重发
+        continue; // 同一 body 重发；text/toolCalls/stopReason 为新尝试的局部状态
+      }
+      const cls = classifyError(message);
+      if (cls === "overflow") {
+        // 溢出重试无意义：交给上层上下文恢复（后续里程碑）；此处以可辨识错误终止本 turn。
+        emit("context_overflow", { message });
+        throw new Error("context_overflow: " + message);
+      }
+      if (cls === "retryable" && attempt <= RETRY_POLICY.maxRetries) {
+        const delayMs = retryDelayMs(attempt, RETRY_POLICY);
+        emit("retry", { attempt, reason: message, delayMs });
+        usage.discardTurn(); // 失败尝试的半截用量不计入 turn（成功尝试从头累计）
+        await sleep(delayMs);
+        // 退避 sleep 本身无取消面（引擎 sleep 是单次定时器）；醒来立即检查，取消后绝不重发。
+        if (scope.aborted) throw new Error("aborted"); // 退避期间取消：不再重发
+        continue; // 同一 body 重发；text/toolCalls/stopReason 为新尝试的局部状态
+      }
+      throw e; // fatal 或重试耗尽：沿用既有致命路径
+    } finally {
+      if (unregisterAbort !== null) unregisterAbort();
+    }
+  }
+}
+
+// 单 turn 的模型降级（M15-c）：streamTurn 在重试耗尽（retryable）或 fatal 后，若降级链
+// 还有未尝试模型，则切换 active route 并以新物理 model 重建请求重放本 turn。
+//   - overflow 走 compaction（M12），不是降级；run 取消由 agent loop 收尾。
+//   - tried 单调累积 → 每个模型每 run 最多尝试一次，降级有界无环。
+//   - 模型切换是 sanctioned 缓存重置（§20.3）：emit model_fallback 并落盘路由态；
+//     同一模型内部的 retry 仍由 streamTurn 重发字节一致 body（M11）。
+async function streamTurnWithFallback(
+  messages: ChatMessage[],
+  usage: UsageAccumulator,
+  scope: RunScope,
+  turn: number,
+  buildBody: BodyBuilder,
+): Promise<{ assistant: AssistantMessage; toolCalls: FinalizedToolCall[] }> {
+  for (;;) {
+    try {
+      return await streamTurn(messages, usage, scope, turn, buildBody, activeRoute);
+    } catch (e) {
+      if (scope.aborted) throw e; // 取消：不归类、不降级
+      const message = errorMessage(e);
+      // 溢出不是降级信号（M12 compact-and-retry 处理）；streamTurn 的 overflow 前缀
+      // 与 classifyError 双保险。
+      if (classifyError(message) === "overflow" || isContextOverflowError(e)) throw e;
+      const next = router.nextFallback(activeModel, router.triedModels());
+      if (next === null) throw e; // 降级链耗尽（或未配置）：上抛原错误走 fatal 路径
+      const nextRoute = router.resolve(next);
+      assertSupportedRoute(nextRoute); // 配错的 route 立即暴露（不静默重试）
+      const from = activeModel;
+      router.markTried(from);
+      router.setActive(next);
+      activeModel = next;
+      activeRoute = nextRoute;
+      configureSubagentLlm(subagentLlmConfig(nextRoute)); // task 工具跟随降级后的物理 route
+      // 降级跨重试窗口保持有界：先落盘状态（latest 即当前），再发观察事件。
+      saveRouterState(spath, router.state());
+      emit("model_fallback", { from, to: next, reason: message });
+      usage.discardTurn(); // 失败模型的半截用量不计入 turn（新模型从头累计）
+    }
+  }
+}
+
+// 每 turn 用量核算落点（§20.4）：usage AgentEvent（业务观测面）+ engine:obs 指标
+// （进程级 counter/gauge；usage entry 落盘延后到 M10）。
+function recordUsage(turn: number, usage: UsageAccumulator): Usage {
+  const turnUsage = usage.endTurn();
+  const total = usage.total;
+  const turnHitRate = cacheHitRate(turnUsage);
+  emit("usage", {
+    turn,
+    ...turnUsage,
+    hitRate: turnHitRate,
+    total: { ...total, hitRate: cacheHitRate(total) },
+  });
+  inc("llm.input_tokens", turnUsage.input);
+  inc("llm.output_tokens", turnUsage.output);
+  inc("llm.cache_read_tokens", turnUsage.cacheRead);
+  inc("llm.cache_write_tokens", turnUsage.cacheWrite);
+  gauge("llm.cache_hit_rate", turnHitRate);
+  return turnUsage;
+}
+
+// ---- 上下文管理（M12）：阈值压缩 / 溢出恢复（§20.3 compaction = sanctioned 前缀重写）----
+
+function compactionOptions(reason: string, route: ModelRoute, lastUsage?: Usage): CompactionOptions {
+  const options: CompactionOptions = {
+    keepRecentTokens: KEEP_RECENT_TOKENS,
+    model: route.model,
+    url: routeUrl(route),
+    headerList: llmHeaders(route),
+    reason,
+  };
+  if (lastUsage !== undefined) options.lastUsage = lastUsage;
+  return options;
+}
+
+// 执行一次压缩并重载活跃消息；未压缩/失败 → undefined（失败以观测事件留痕，不抛——
+// 调用方决定降级：阈值路径继续本 turn，溢出路径保留原错误）。
+async function compactAndReload(
+  reason: string,
+  route: ModelRoute,
+  lastUsage?: Usage,
+): Promise<ChatMessage[] | undefined> {
+  try {
+    const result = await compactSession(spath, compactionOptions(reason, route, lastUsage));
+    if (!result.compacted) return undefined;
+    emit("compaction", {
+      reason,
+      tokensBefore: result.tokensBefore,
+      firstKeptEntryId: result.firstKeptEntryId,
+    });
+    return session.loadContext(spath);
+  } catch (e) {
+    emit("compaction_error", { reason, message: errorMessage(e) });
+    return undefined;
+  }
+}
+
+// 溢出信号：streamTurn 对 M11 分类为 overflow 的错误统一抛 "context_overflow: ..."。
+function isContextOverflowError(e: unknown): boolean {
+  return errorMessage(e).startsWith("context_overflow:");
+}
+
+async function main(): Promise<void> {
+  const sid = session.meta(spath)?.id ?? "";
+  emit("agent_start", { traceId: traceId(), session: sid });
+  // M8-a observability：agent loop 根 span（父 = 引擎会话根 session）→ 每 turn 一个
+  // agent.turn span；工具批次的 tool.execute span 显式挂 turn（并发下仍为兄弟），
+  // llm.chat span 由 C++ 引擎在 chat() 内开启（隐式父 = 当前活动 span）。
+  const loopSpan = startSpan("js.agentLoop", { session: sid });
+  const usage = new UsageAccumulator(); // turn/session 用量核算（§20.4）
+  // M13-b 控制流作用域：signal 贯穿 stream / tools / hooks；extensions 经 control.js 的
+  // currentRunScope() 拿到同一队列与 controller（hook 内可 abort）。
+  const scope = new RunScope();
+  setCurrentRunScope(scope);
+  const pending = scope.pending;
+  const doomGuard = new DoomLoopGuard();
+  let loopOk = true;
+  try {
+    // 路由态恢复（M15-c）：同一会话续跑沿用上次选中模型（含降级后的模型）；缺失/坏数据
+    // → 从 cfg.model 起步。tried 按 run 重置：降级有界性不跨 run 锁死已尝试模型。
+    router.restore(loadRouterState(spath));
+    activeModel = router.activeModel ?? MODEL;
+    router.resetTried();
+    activeRoute = router.resolve(activeModel);
+    assertSupportedRoute(activeRoute);
+    configureSubagentLlm(subagentLlmConfig(activeRoute)); // resume 路由态同步到 task 工具
+
+    let messages = session.loadContext(spath); // resume：从盘恢复活跃分支
+    // history-seeded 子 agent（M22）：task(inherit_history:true) 经该读取器拿父活序列快照
+    //（compaction/pre-step 替换 messages 后闭包仍读到最新绑定）；run 结束清空。
+    configureSubagentParentHistory(() => messages);
+    // todo reminder（M24）：与运行时上下文同属**尾部 meta-user** 注入（§20：动态内容绝不
+    // 进 system/tools 前缀）。in-memory、不落盘——resume 时从 custom entry 重读重建。
+    // 同一清单内容只注入一次（reminder 字节确定性 → 去重）；清单更新后只把新 reminder
+    // 追加到尾部（append-only），已提交前缀逐字节不变 → prompt cache 不 churn。
+    // 双条件去重：内容与上次注入相同，且该消息仍在活序列里（pre-step 可能整体替换
+    // messages，compaction 会从盘重建活序列——此时需重新注入到新尾部）。
+    // 磁盘读门控：清单只在本进程 todo_write 成功时变化（todoRevision），未变则复用
+    // run 启动快照；避免长会话每 turn 全量解析会话 JSONL。
+    let todoItems = readTodos(spath);
+    let todoRevisionSeen = todoRevision();
+    let todoReminderKey = "";
+    const injectTodoReminder = (): void => {
+      if (todoRevision() !== todoRevisionSeen) {
+        todoItems = readTodos(spath);
+        todoRevisionSeen = todoRevision();
+      }
+      const reminder = buildTodoReminder(todoItems);
+      if (reminder === null) {
+        todoReminderKey = ""; // 清单清空：允许同内容清单日后重新注入
+        return;
+      }
+      const content = String(reminder.content);
+      if (
+        content === todoReminderKey &&
+        messages.some((m) => m.role === "user" && m.content === content)
+      ) {
+        return;
+      }
+      messages.push(reminder);
+      todoReminderKey = content;
+    };
+    // 最后一次成功 turn 的用量（阈值估算的已计量前缀基；压缩后清空）。
+    let lastTurnUsage: Usage | undefined;
+    // 溢出恢复每 run 只用一次（M12：compact-and-retry 一次为限）。
+    let overflowRecoveryAttempted = false;
+    if (cfg.input) {
+      const user: ChatMessage = { role: "user", content: cfg.input };
+      session.appendMessage(spath, user);
+      messages.push(user);
+    }
+    // 运行时上下文（M14-b）：动态内容（日期/cwd）只进**尾部 meta-user 消息**，不进 system
+    // 前缀（§20.2）。date 在 run 启动时固定（RUN_DATE），且每 run 只注入一次（in-memory，
+    // 不落盘），因此本 run 的后续 turn 前缀逐字节稳定、system 缓存永不 churn。
+    messages.push(
+      buildRuntimeContextMessage({ date: RUN_DATE, cwd: session.meta(spath)?.cwd ?? "" }),
+    );
+    // 启动即注入当前 todo 清单（resume / compaction 后由 latest custom entry 恢复）；
+    // 本 run 内清单变化时，turn loop 在下次请求前把新 reminder 追加到尾部。
+    injectTodoReminder();
+
+    // system prompt 每 run 装配一次（system-prompt/assemble waterfall → buildSystemPrompt）；
+    // 跨 turn 复用同一字符串，system 前缀恒字节稳定（§20 硬不变量）。
+    const systemPrompt = await assembleSystemPrompt(SYSTEM_SECTIONS);
+
+    // 工具装载态（M14-b）：initialTools = 本 run 首个请求的 tools 数组（缓存前缀，永不改变）；
+    // 后续增删以 append-only delta 表达。pendingToolDelta 只在下一次请求体构造时消费一次
+    // （重试重放已序列化的同一 body 字符串）。
+    const toolTracker = new ToolStateTracker(tools);
+    let pendingToolDelta: { additions: AnthropicTool[]; removals: string[] } | null = null;
+    const buildBody: BodyBuilder = (currentMessages, route) => {
+      const deltaNotice = pendingToolDelta;
+      pendingToolDelta = null;
+      const budget = EFFORT_BUDGET[cfg.reasoningEffort ?? ""];
+      const deltas =
+        toolTracker.diverged || deltaNotice !== null
+          ? {
+              initialTools: [...toolTracker.initialTools],
+              additions: deltaNotice !== null ? deltaNotice.additions : [],
+              removals: deltaNotice !== null ? deltaNotice.removals : [],
+            }
+          : undefined;
+      const options: Parameters<typeof buildAnthropicBody>[0] = {
+        model: route.model, // 物理模型（虚拟名已由 router.resolve 解析）
+        messages: currentMessages,
+        system: systemPrompt,
+        tools: [...toolTracker.currentTools],
+        // Anthropic 要求 max_tokens > thinking.budget_tokens
+        maxTokens: budget !== undefined ? budget + 4096 : undefined,
+        thinking: budget !== undefined ? { type: "enabled", budget_tokens: budget } : undefined,
+        cacheRetention: CACHE_RETENTION,
+      };
+      if (deltas !== undefined) options.toolDeltas = deltas;
+      return buildAnthropicBody(options);
+    };
+
+    // 落盘 + 进活跃序列（assistant / tool_result / steering / follow-up 共用）。
+    const appendPersisted = (message: ChatMessage): void => {
+      session.appendMessage(spath, message);
+      messages.push(message);
+    };
+    // steering drain：只在安全边界调用——完整工具批结果已落盘之后的下一次模型请求前，
+    // 或自然停止点（无待配对 tool_calls）。纯尾部追加，绝不插在 assistant tool_calls 与
+    // tool_result 之间（§20.3 缓存不变量）。
+    const drainSteering = (): number => {
+      const queued = pending.drainSteering();
+      for (const message of queued) appendPersisted(message);
+      return queued.length;
+    };
+    // follow-up drain：只在自然停止点调用；非空 → loop 继续（用户「再说一句」语义）。
+    const drainFollowUp = (): number => {
+      const queued = pending.drainFollowUp();
+      for (const message of queued) appendPersisted(message);
+      return queued.length;
+    };
+    let abortEmitted = false;
+    // aborted 事件恰一次（loop 边界与 stream/tool 收尾可能都观察到同一取消）。
+    const emitAborted = (turn: number, phase: string): void => {
+      if (abortEmitted) return;
+      abortEmitted = true;
+      emit("aborted", { turn, phase });
+    };
+
+    // 数据驱动循环（M13-b）：不再有固定 6 turn 上限。停止条件：
+    //   1) 无 tool_calls 且 steering/follow-up 队列已空（自然停止）；
+    //   2) abort（每 run 一个 AbortSignal）；
+    //   3) doom-loop（连续相同工具批）；
+    //   4) 安全上限 cfg.maxTurns（缺省 200；0 = 不限）。
+    let turn = 1;
+    for (; ; turn++) {
+      if (scope.aborted) {
+        emitAborted(turn, "loop_boundary");
+        break;
+      }
+      if (MAX_TURNS > 0 && turn > MAX_TURNS) {
+        emit("max_turns", { turn: turn - 1, maxTurns: MAX_TURNS });
+        break;
+      }
+      // pre-step（waterfall，M3-b1）：listener 可改写 messages（决策的 messages 即本 turn
+      // 请求体 + loop 活跃序列；transcript 不回写）或 reject 优雅停；无注册 → enter 直通
+      // （行为与 M3-a 逐位一致）。
+      const pre = await hooks.waterfall<PreStepEvent, PreStepDecision>(
+        HOOK_PRE_STEP,
+        { messages, turn },
+        () => ({ kind: "enter", messages }),
+      );
+      if (pre.kind === "reject") break; // 优雅停：本 turn 不发请求，循环外 agent_end 照常
+      messages = pre.messages;
+      if (scope.aborted) {
+        emitAborted(turn, "pre_step");
+        break;
+      }
+
+      // 阈值压缩（M12）：工具批结果落盘后的下一 turn 请求前判定（本 run 至少有一次成功
+      // turn 的 usage 才判定——不把刚追加的用户输入在首次请求前就摘要掉）。压缩是
+      // sanctioned 前缀重写（摘要请求 cacheRetention:none，不污染正常 turn 的 prompt
+      // cache）；小上下文不触发 → 正常 turn 的请求体逐字节不变（§20 缓存不变量）。
+      if (
+        COMPACTION_ENABLED &&
+        lastTurnUsage !== undefined &&
+        shouldCompact(estimateContextTokens(messages, lastTurnUsage), CONTEXT_WINDOW, RESERVE_TOKENS)
+      ) {
+        const reloaded = await compactAndReload("threshold", activeRoute, lastTurnUsage);
+        if (reloaded !== undefined) {
+          messages = reloaded;
+          lastTurnUsage = undefined; // 旧 usage 计量的是压缩前前缀，不再作已计量基
+          // 保守 microcompact：压缩后仍贴近容量时清旧工具结果（append-only，通常 no-op）。
+          const cleared = microcompact(spath, { contextWindow: CONTEXT_WINDOW });
+          if (cleared > 0) emit("microcompact", { cleared });
+        }
+      }
+      if (scope.aborted) {
+        emitAborted(turn, "compaction");
+        break;
+      }
+
+      // 工具装载变更（M14-b，§20.2）：请求前重算活跃工具集；变化时——
+      //   1) 落盘 custom_message（wire 可见的 append-only delta 块，resume/compaction 后仍在
+      //      历史里）+ system entry（toolsAdded/toolsRemoved，M10 结构化工具态）；
+      //   2) 把 delta 消息追加到活跃序列尾部（此刻尾部必为尚未发送的新 user 内容：工具批
+      //      结果 / steering / 用户输入，归一后仍是同一尾部 user 消息 → 已缓存前缀不动）；
+      //   3) 下一次请求体 /tools 恒取 initialTools，增删只以尾部块表达。
+      const toolDelta = toolTracker.update(allTools());
+      if (toolDelta.changed) {
+        const notice = buildToolDeltaMessage(toolDelta.added, toolDelta.removed);
+        if (notice !== null) {
+          session.appendCustomMessage(spath, { customType: "tool_delta", content: notice.content });
+          messages.push(notice);
+        }
+        const systemEntry: SystemAgentMessage = {
+          role: "system",
+          content: "",
+          toolsRemoved: toolDelta.removed.map((name) => ({ name })),
+          toolsAdded: toolDelta.added.map((tool) => ({
+            name: tool.name,
+            description: tool.description,
+            input_schema: tool.input_schema,
+          })),
+        };
+        session.appendMessage(spath, systemEntry);
+        pendingToolDelta = { additions: toolDelta.added, removals: toolDelta.removed };
+        emit("tool_loadout_changed", {
+          added: toolDelta.added.map((tool) => tool.name),
+          removed: toolDelta.removed,
+        });
+      }
+
+      // todo reminder（M24）：读取会话最新清单；与上次注入不同（或活序列已被
+      // pre-step/compaction 替换）才在**尾部**追加。纯尾部追加 → 缓存前缀字节不变。
+      injectTodoReminder();
+
+      const turnSpan = startSpan("agent.turn", { turn });
+      let turnOk = true;
+      try {
+        emit("turn_start", { turn });
+        await hooks.emit(HOOK_TURN_START, { turn });
+        if (scope.aborted) {
+          turnOk = false;
+          emitAborted(turn, "turn_start");
+          break;
+        }
+        let outcome: Awaited<ReturnType<typeof streamTurn>>;
+        try {
+          // 降级封装（M15-c）：retryable 耗尽 / fatal 且有 fallback → 切模型重放本 turn。
+          outcome = await streamTurnWithFallback(messages, usage, scope, turn, buildBody);
+        } catch (e) {
+          // 取消：不重试、不归类；part 用量作废，agent 以 aborted 事件优雅收尾。
+          if (scope.aborted) {
+            usage.discardTurn();
+            turnOk = false;
+            emitAborted(turn, "stream");
+            break;
+          }
+          // 溢出恢复（一次为限）：compact-and-retry。压缩失败/二次溢出 → 原错误路径。
+          if (!COMPACTION_ENABLED || overflowRecoveryAttempted || !isContextOverflowError(e)) throw e;
+          overflowRecoveryAttempted = true;
+          const reloaded = await compactAndReload("overflow", activeRoute, lastTurnUsage);
+          if (reloaded === undefined) throw e;
+          if (scope.aborted) {
+            usage.discardTurn();
+            turnOk = false;
+            emitAborted(turn, "overflow_recovery");
+            break;
+          }
+          messages = reloaded;
+          lastTurnUsage = undefined;
+          // 活序列已从盘重建（旧 in-memory reminder 不在其中）→ 重新尾部注入。
+          injectTodoReminder();
+          usage.discardTurn(); // 失败尝试的半截用量不计入 turn
+          try {
+            outcome = await streamTurnWithFallback(messages, usage, scope, turn, buildBody);
+          } catch (retryError) {
+            // 重试流同样可取消：不得落到 fatal 路径。
+            if (scope.aborted) {
+              usage.discardTurn();
+              turnOk = false;
+              emitAborted(turn, "stream");
+              break;
+            }
+            throw retryError;
+          }
+        }
+        const { assistant, toolCalls } = outcome;
+        lastTurnUsage = recordUsage(turn, usage);
+        session.appendMessage(spath, assistant);
+        messages.push(assistant);
+
+        if (toolCalls.length === 0) {
+          doomGuard.reset(); // 无工具 turn 打断「连续相同批」计数
+          emit("turn_end", { turn });
+          await hooks.emit(HOOK_TURN_END, { turn });
+          // turn-stopping（serial，M3-b1）：{continue:true}（steer）→ 继续下一 turn；
+          // undefined/无表态 → 数据驱动停止（既有行为）。
+          const stop = await hooks.serial<TurnStoppingEvent, TurnStoppingDecision | undefined>(
+            HOOK_TURN_STOPPING,
+            { turn, messages },
+          );
+          if (scope.aborted) {
+            turnOk = false;
+            emitAborted(turn, "turn_stopping");
+            break;
+          }
+          // 自然停止点是安全边界（无待配对 tool_calls）：steering 与 follow-up 都只做尾部
+          // 追加。队列非空 / hook 要求继续 → 再跑一 turn；否则真正结束。
+          const steered = drainSteering();
+          const followed = drainFollowUp();
+          if ((stop && stop.continue === true) || steered > 0 || followed > 0) continue;
+          break;
+        }
+
+        // 截断安全（M11）：输出触顶且带 tool_use 时，salvage 参数可能被静默截断，不执行任何
+        // 工具；改为合成失败 tool_result（仍发 tool_execution_start/end 观察事件），保证
+        // assistant tool_use ↔ user tool_result 成对，模型可在下一 turn 基于错误面重试。
+        if (isTruncationStop(assistant.stopReason)) {
+          const truncatedCalls = toolCalls.map((tc) => ({
+            id: tc.id,
+            name: tc.name,
+            args: displayedToolInput(tc.args),
+          }));
+          for (const c of truncatedCalls) {
+            emit("tool_execution_start", { toolCallId: c.id, toolName: c.name, args: c.args });
+            emit("tool_execution_end", {
+              toolCallId: c.id,
+              toolName: c.name,
+              result: { output: TRUNCATED_TOOL_OUTPUT, isError: true },
+              isError: true,
+            });
+          }
+          const truncatedResults: session.ToolResultBlock[] = truncatedCalls.map((c) => ({
+            type: "tool_result",
+            tool_use_id: c.id,
+            content: TRUNCATED_TOOL_OUTPUT,
+            is_error: true,
+          }));
+          const truncatedMsg: ChatMessage = { role: "user", content: truncatedResults };
+          session.appendMessage(spath, truncatedMsg);
+          messages.push(truncatedMsg);
+          emit("turn_end", { turn });
+          await hooks.emit(HOOK_TURN_END, { turn });
+          if (scope.aborted) {
+            turnOk = false;
+            emitAborted(turn, "truncated_batch");
+            break;
+          }
+          // 合成批也是完整工具批（tool_use ↔ tool_result 已配对）：可安全 drain steering。
+          const doom = doomGuard.observe(truncatedCalls);
+          if (doom.doom) {
+            emit("doom_loop", { signature: doom.signature, streak: doom.streak });
+            break;
+          }
+          drainSteering();
+          continue;
+        }
+
+        // 工具批次（M3-b2）：runBatch 按 hints DAG 调度——无冲突调用并发（有界滚动池），
+        // 冲突调用串行；结果恒按模型调用序收敛。per-call 事件经回调在实际起跑/终态时发
+        // （并发下 start/end 交错，per-call 配对不变）；tool_result 落盘仍单条 user 消息、
+        // 模型序（持久化形状不变）。单调用批次退化为一次 dispatch（行为与串行逐位一致）。
+        // M13-b：signal 下传每调用（Bash 中途 abort 整组 kill；未启动调用立即 aborted 结算）。
+        // M20：args.ok=false（malformed 且修复不可救）的调用不进入 dispatch/execute——先按
+        // 模型序合成失败结果并成对发 start/end 观察事件；有效调用照常进入批次调度，
+        // 完成后把两路结果按模型序拼回（tool_use ↔ tool_result 恒成对且同序）。
+        const calls = toolCalls.map((tc) => ({
+          id: tc.id,
+          name: tc.name,
+          args: displayedToolInput(tc.args),
+        }));
+        const results: ToolResult[] = new Array(toolCalls.length);
+        const executable: Array<{ id: string; name: string; args: unknown }> = [];
+        const executableIndex: number[] = [];
+        for (let i = 0; i < toolCalls.length; i++) {
+          const tc = toolCalls[i];
+          if (tc.args.ok) {
+            executable.push(calls[i]);
+            executableIndex.push(i);
+            continue;
+          }
+          const malformed: ToolResult = { output: MALFORMED_TOOL_OUTPUT, isError: true };
+          emit("tool_execution_start", { toolCallId: tc.id, toolName: tc.name, args: {} });
+          emit("tool_execution_end", {
+            toolCallId: tc.id,
+            toolName: tc.name,
+            result: malformed,
+            isError: true,
+          });
+          results[i] = malformed;
+        }
+        const batchResults = await runBatch(executable, {
+          spanParentId: turnSpan,
+          signal: scope.signal,
+          onCallStart: (c) => {
+            emit("tool_execution_start", { toolCallId: c.id, toolName: c.name, args: c.args });
+          },
+          onCallEnd: (c, result) => {
+            emit("tool_execution_end", { toolCallId: c.id, toolName: c.name, result, isError: result.isError });
+          },
+        });
+        for (let k = 0; k < executableIndex.length; k++) results[executableIndex[k]] = batchResults[k];
+        const toolResults: session.ToolResultBlock[] = toolCalls.map((tc, i) => ({
+          type: "tool_result",
+          tool_use_id: tc.id,
+          // 普通工具 = 纯文本 output（既有形状）；rich content（如 image）= text + 图像块数组。
+          content: toolResultContent(results[i]),
+          is_error: results[i].isError,
+        }));
+        const toolMsg: ChatMessage = { role: "user", content: toolResults };
+        session.appendMessage(spath, toolMsg);
+        messages.push(toolMsg);
+        emit("turn_end", { turn });
+        await hooks.emit(HOOK_TURN_END, { turn });
+        // 取消：本批（可能含合成的 aborted 结果）已落盘 → tool_use ↔ tool_result 配对完整，
+        // 已持久化前缀零改写；直接优雅收尾。
+        if (scope.aborted) {
+          turnOk = false;
+          emitAborted(turn, "tool_batch");
+          break;
+        }
+        // doom-loop（M13-b）：第 N 次相同批**执行完**（结果已落盘）才停——保证配对完整、
+        // 已缓存前缀不动；模型已陷入重复调用，再请一次也无意义。
+        const doom = doomGuard.observe(calls);
+        if (doom.doom) {
+          emit("doom_loop", { signature: doom.signature, streak: doom.streak });
+          break;
+        }
+        // 完整工具批 → 下一次模型请求前 drain steering（中途改道的唯一插入点，永远在尾部）。
+        drainSteering();
+      } catch (e) {
+        turnOk = false;
+        throw e;
+      } finally {
+        endSpan(turnSpan, {}, turnOk ? "ok" : "error");
+      }
+    }
+    // 收尾前最终检查：取消可能恰落在最后一个 turn 的收尾窗口（自然停止 / doom 判定后）。
+    if (scope.aborted) emitAborted(turn, "run_end");
+    emit("agent_end", { messages: messages.length });
+    // run 落定后的空闲 warming 计划（M16-a）：仅显式开启 + 可重放 + 经济学达标才武装
+    // 定时器；abort 结束的 run 不暖（前缀未必完整/用户已离开）。定时器参与 drain，
+    // 单次 CLI run 由顶层 exit 前取消（长活宿主自行决定保活）。
+    if (!scope.aborted) startCacheWarming(lastTurnUsage, scope.signal);
+  } catch (e) {
+    loopOk = false;
+    throw e;
+  } finally {
+    // MCP 传输回收（M15-b）：stdio 子进程 kill + reap（HTTP 无长活资源）；幂等，失败已内部记录。
+    await closeMcpServers();
+    setCurrentRunScope(undefined); // run 结束：扩展拿不到已死作用域
+    configureSubagentParentHistory(null); // M22：父历史读取器不跨 run 残留
+    endSpan(loopSpan, {}, loopOk ? "ok" : "error");
+  }
+}
+
+// exit() 只标记会话结束（不中断 JS 执行）：单一出口，避免 fatal 路径的 exit(1)
+// 又被末尾 exit(0) 覆盖（进程退出码必须反映失败）。
+let failed = false;
+try {
+  await main();
+} catch (e) {
+  failed = true;
+  emit("fatal", { message: String(e), stack: (e as Error).stack });
+}
+// CLI demo 单 run 即退出：warming 定时器不得持有 drain（否则进程要等到 TTL 临近）。
+// 长活宿主（sidecar）应在自己的生命周期内调度，而不是依赖本入口的 exit 收尾。
+cancelCacheWarmingSchedule();
+exit(failed ? 1 : 0);

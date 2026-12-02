@@ -1,0 +1,174 @@
+// 流式工具参数 JSON 容错层纯函数自测（M20）：repairPartialJson 闭合残缺尾部/丢弃垃圾/
+// 合法输入原样返回；parseToolArgs 严格优先 → 修复回退 → 不可救拒绝（空输入 → {}）。
+// 经 `harness run tests/stream_json_selftest.js` 执行（ctest stream_json）；
+// 结果以 {"kind":"selftest","suite":"stream-json",...} raw JSON 写 stdout。
+// 纯函数无引擎依赖：本文件只做断言，失败退出码非零（ctest 直接可见）。
+import { exit, print } from "engine:runtime";
+import { parseToolArgs, repairPartialJson } from "../business/stream-json.js";
+
+const failures = [];
+const checks = {};
+function check(name, cond) {
+  checks[name] = cond === true;
+  if (!checks[name]) failures.push(name);
+}
+
+// ---- 1. repairPartialJson：已合法输入原样返回（含空白/数字写法）----
+
+check("balanced_object_unchanged", repairPartialJson('{"a":1}') === '{"a":1}');
+check(
+  "balanced_nested_unchanged",
+  repairPartialJson('{"a":[1,{"b":"x"}],"c":true}') === '{"a":[1,{"b":"x"}],"c":true}',
+);
+check("balanced_whitespace_unchanged", repairPartialJson(' { "a" : 1 } ') === ' { "a" : 1 } ');
+check("balanced_scalar_unchanged", repairPartialJson("123") === "123");
+check("empty_unchanged", repairPartialJson("") === "");
+
+// ---- 2. repairPartialJson：闭合未完成的字符串 / 数组 / 对象（含嵌套逆序闭合）----
+
+check("close_object", repairPartialJson('{"a":1') === '{"a":1}');
+check("close_array", repairPartialJson("[1,2") === "[1,2]");
+check("close_nested_reverse", repairPartialJson('{"a":[1,{"b":2') === '{"a":[1,{"b":2}]}');
+check("close_string_value", repairPartialJson('{"path":"/tmp/x') === '{"path":"/tmp/x"}');
+check("close_string_inside_array", repairPartialJson('["a","b') === '["a","b"]');
+// 转义引号不是终止符；EOF 悬空反斜杠/半截 \uXXXX 丢弃后闭合
+check("escaped_quote_not_terminator", repairPartialJson('{"s":"a\\"b') === '{"s":"a\\"b"}');
+check("trailing_backslash_dropped", repairPartialJson('{"s":"x\\') === '{"s":"x"}');
+check("incomplete_unicode_escape_dropped", repairPartialJson('{"s":"x\\u12') === '{"s":"x"}');
+check("invalid_escape_truncated", repairPartialJson('{"s":"x\\q","t":1}') === '{"s":"x"}');
+
+// ---- 3. repairPartialJson：丢弃尾部垃圾（悬空逗号 / 半截键 / 无值键值对 / 裸垃圾）----
+
+check("dangling_comma_object", repairPartialJson('{"a":1,') === '{"a":1}');
+check("dangling_comma_array", repairPartialJson("[1,2,") === "[1,2]");
+check("trailing_comma_closed_object", repairPartialJson('{"a":1,}') === '{"a":1}');
+check("trailing_comma_closed_array", repairPartialJson("[1,]") === "[1]");
+check("half_key_dropped", repairPartialJson('{"a":1,"b') === '{"a":1}');
+check("key_without_colon_dropped", repairPartialJson('{"a":1,"b"') === '{"a":1}');
+check("key_without_value_dropped", repairPartialJson('{"a":1,"b":') === '{"a":1}');
+check("garbage_value_dropped", repairPartialJson('{"a":1,"b":???') === '{"a":1}');
+check("trailing_garbage_after_value", repairPartialJson('{"a":1}x') === '{"a":1}');
+check("partial_literal_completed", repairPartialJson('{"a":tru') === '{"a":true}');
+check("partial_fraction_dropped", repairPartialJson('{"a":12.') === '{"a":12}');
+check("partial_exponent_dropped", repairPartialJson('{"a":1e+') === '{"a":1}');
+
+// ---- 4. repairPartialJson：不可救 / 确定性 / 永不抛 ----
+
+check("garbage_only_unrecoverable", repairPartialJson("not json at all") === "");
+check("bare_symbol_unrecoverable", repairPartialJson("@@@") === "");
+// 修复结果只要非空就必须是可解析 JSON（结构补全的正确性总断言）
+const repairable = [
+  '{"a":1',
+  "[1,2",
+  '{"a":[1,{"b":2',
+  '{"path":"/tmp/x',
+  '{"s":"a\\"b',
+  '{"a":1,',
+  '{"a":1,"b',
+  '{"a":1,"b":',
+  '{"a":tru',
+  '{"a":12.',
+  '{"a":1}x',
+  '{"a":1,}',
+  "[1,]",
+];
+let repairedParses = true;
+for (const input of repairable) {
+  const repaired = repairPartialJson(input);
+  try {
+    JSON.parse(repaired);
+  } catch {
+    repairedParses = false;
+    failures.push("repaired_not_parseable:" + input);
+  }
+}
+check("repaired_outputs_parseable", repairedParses);
+check(
+  "repair_deterministic",
+  repairable.every((input) => repairPartialJson(input) === repairPartialJson(input)),
+);
+// 恶意/畸形输入：容错层自身绝不上抛
+const hostile = [
+  '{"a":"\\',
+  '{"a":"\\u',
+  '{"a":"\\uD800',
+  "[[[[[[[[[[",
+  "{{{{{{{{{{",
+  '{"a":',
+  '{"a":',
+  "[}",
+  "{]",
+  "truex",
+  "-",
+  "-.",
+  "1e",
+  "\u0000\u0001",
+  '{"a":"\u0001"}',
+  "[".repeat(4096),
+  "{".repeat(4096),
+];
+let neverThrows = true;
+for (const input of hostile) {
+  try {
+    repairPartialJson(input);
+  } catch {
+    neverThrows = false;
+    failures.push("repair_threw:" + JSON.stringify(input.slice(0, 16)));
+  }
+}
+check("repair_never_throws", neverThrows);
+
+// ---- 5. parseToolArgs：空输入 / 严格路径 / 修复路径 / 拒绝路径 ----
+
+function deepEqual(a, b) {
+  return JSON.stringify(a) === JSON.stringify(b);
+}
+
+check("empty_args_empty_object", deepEqual(parseToolArgs(""), { ok: true, value: {} }));
+check("whitespace_args_empty_object", deepEqual(parseToolArgs("  \n\t "), { ok: true, value: {} }));
+
+const strict = parseToolArgs('{"city":"Paris","n":2,"ok":true,"none":null}');
+check(
+  "strict_path_value",
+  strict.ok === true &&
+    deepEqual(strict.value, { city: "Paris", n: 2, ok: true, none: null }),
+);
+
+const repairedArray = parseToolArgs('{"a":[1,2');
+check("repair_path_array", repairedArray.ok === true && deepEqual(repairedArray.value, { a: [1, 2] }));
+
+const repairedString = parseToolArgs('{"path":"/tmp/x');
+check(
+  "repair_path_truncated_string",
+  repairedString.ok === true && deepEqual(repairedString.value, { path: "/tmp/x" }),
+);
+
+const repairedComma = parseToolArgs('{"a":1,"b":2,');
+check(
+  "repair_path_dangling_comma",
+  repairedComma.ok === true && deepEqual(repairedComma.value, { a: 1, b: 2 }),
+);
+
+const rejectedText = parseToolArgs("not json at all");
+check("reject_garbage", rejectedText.ok === false);
+check("reject_garbage_error_nonempty", rejectedText.ok === false && rejectedText.error.length > 0);
+check("reject_garbage_no_value", rejectedText.ok === false && !("value" in rejectedText));
+
+const rejectedSymbols = parseToolArgs("@@@");
+check("reject_symbols", rejectedSymbols.ok === false);
+check(
+  "strict_result_not_mutated",
+  parseToolArgs('{"a":1}').ok === true && deepEqual(parseToolArgs('{"a":1}').value, { a: 1 }),
+);
+
+const ok = failures.length === 0;
+print(
+  JSON.stringify({
+    kind: "selftest",
+    suite: "stream-json",
+    ok,
+    failures,
+    ...checks,
+  }),
+);
+exit(ok ? 0 : 1);

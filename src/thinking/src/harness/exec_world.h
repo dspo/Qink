@@ -1,0 +1,74 @@
+// ExecutionWorld（M17）：fs + process（含 Sandbox 写围栏）执行世界的 Service Definition。
+//
+// Consumer（engine:fs / engine:process 绑定，以及未来工具）只依赖本抽象接口；Provider
+// 可整体替换——默认 LocalExecutionWorld 直接委派既有 fs:: / process:: 机制原语
+//（行为与 M17 前逐位一致），未来远程 Provider（Steer 集成）可把读写/枚举/执行统一切到
+// 远端，而无需改动任何绑定或工具代码。
+//
+// 方法签名与既有机制原语一一对应（std::expected 错误面）；所有方法须线程安全：
+// 同一个 provider 实例会被多个 Worker 与后台 exec 线程并发调用。Confinement 不单独
+// 暴露方法，Sandbox 写围栏属于 Exec 的 ExecOptions::writable_roots（与现行为一致）。
+#pragma once
+
+#include "harness/io/fs_ops.h"
+#include "harness/process/process.h"
+#include "harness/process/spawn.h"
+#include "harness/seam.h"
+
+#include <cstddef>
+#include <cstdint>
+#include <expected>
+#include <memory>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace harness {
+
+class ExecutionWorld {
+public:
+    ExecutionWorld() = default;
+    virtual ~ExecutionWorld() = default;
+    ExecutionWorld(const ExecutionWorld&) = delete;
+    ExecutionWorld& operator=(const ExecutionWorld&) = delete;
+    ExecutionWorld(ExecutionWorld&&) = delete;
+    ExecutionWorld& operator=(ExecutionWorld&&) = delete;
+
+    // ---- fs（语义/错误文案见 fs_ops.h）----
+    [[nodiscard]] virtual std::expected<std::string, std::string> ReadFile(
+        const std::string& path, std::int64_t offset = 0, std::int64_t limit = 0) = 0;
+
+    [[nodiscard]] virtual std::expected<std::vector<std::uint8_t>, std::string> ReadBytes(
+        const std::string& path, std::size_t max_bytes = fs::kDefaultMaxReadBytes) = 0;
+
+    [[nodiscard]] virtual std::expected<void, std::string> WriteFile(
+        const std::string& path, std::string_view content) = 0;
+
+    [[nodiscard]] virtual std::expected<fs::FileInfo, std::string> FileInfoOf(
+        const std::string& path) = 0;
+
+    [[nodiscard]] virtual std::expected<std::vector<fs::DirEntry>, std::string> ListDir(
+        const std::string& path) = 0;
+
+    [[nodiscard]] virtual std::expected<bool, std::string> CreateDir(
+        const std::string& path) = 0;
+
+    [[nodiscard]] virtual std::expected<void, std::string> Remove(const std::string& path) = 0;
+
+    [[nodiscard]] virtual std::expected<std::string, std::string> AbsolutePath(
+        const std::string& path) = 0;
+
+    // ---- process（语义/错误文案见 process.h / spawn.h）----
+    // 阻塞执行 /bin/sh -c；返回结果含 timed_out / aborted 语义。
+    [[nodiscard]] virtual std::expected<process::ExecResult, std::string> Exec(
+        const std::string& command, const process::ExecOptions& options = {}) = 0;
+
+    // 长活子进程（stdin/stdout 管道 + 独立进程组）；句柄所有权交由调用方 shared_ptr。
+    [[nodiscard]] virtual std::expected<std::shared_ptr<process::SpawnedProcess>, std::string>
+    Spawn(const std::string& command, const process::SpawnOptions& options = {}) = 0;
+};
+
+// Seam 句柄：ExecutionWorld 的进程级身份 + 诊断名（见 seam.h 的三元组说明）。
+inline constexpr seam::Seam<ExecutionWorld> kExecutionWorld{"execution-world"};
+
+}  // namespace harness

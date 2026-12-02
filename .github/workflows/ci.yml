@@ -2,13 +2,14 @@ name: ci
 
 # GitHub 承接静态复核与跨平台验证（ /  同款编排：多腿并行 +
 # checks_pass fan-in 作唯一 required check + 独立的 no-coauthor.yml 提交卫生）。
-# CI 跑的就是本地门禁那几条命令（make selftest-all / make lint / bun test），
+# CI 跑的就是本地门禁那几条命令（make selftest-all / make lint / ctest / bun test），
 # 拆成两条互补的腿 + 一条 fan-in：
 #
-#   verify (linux amd64, ubuntu-24.04):  bun install → typecheck → bun test →
-#                                        构建原生 app → qmllint → 自检（桩 /
-#                                        桩+QUIT_OPEN / 脚本化后端 / RESTORE，
-#                                        offscreen + 软件渲染 + WebEngine 关沙箱）
+#   verify (linux amd64, ubuntu-24.04):  boundary guard → bun install → typecheck →
+#                                        bun test → 构建原生 app → ctest（含 thinking
+#                                        51 套回归）→ qmllint → 自检（桩 / 桩+
+#                                        QUIT_OPEN / 脚本化后端 / RESTORE，offscreen +
+#                                        软件渲染 + WebEngine 关沙箱）
 #     bun 侧测试与类型检查只跑这条腿（纯 Node 语义，跑两遍是浪费）；
 #     Linux 独有价值是 glibc / GCC / apt 的 Qt WebEngine 运行时链接面。
 #   verify (macOS arm64, macos-26):      产 sidecar（bun --compile darwin-arm64
@@ -66,6 +67,11 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
 
+      - name: Thinking boundary guard
+        # 防腐化：thinking 引擎零 Qt/Steer 依赖，Steer 只经 harness/ 公开头引用。
+        # 纯源码 grep，放在最前面失败得最快（同源 make lint）。
+        run: sh script/check-thinking-boundary.sh
+
       - name: Install bun
         uses: oven-sh/setup-bun@v2
         with:
@@ -73,7 +79,11 @@ jobs:
 
       # setup-bun 默认按 bun.lock 缓存安装缓存；锁文件不变时安装是秒级。
       - name: bun install
-        run: bun install --frozen-lockfile
+        run: |
+          bun install --frozen-lockfile
+          # src/thinking 是吸收进来的独立包（自带 bun.lock，不在根 workspaces）：
+          # HARNESS_BUILD_BUSINESS 要它的 node_modules/esbuild 编业务 JS。
+          cd src/thinking && bun install --frozen-lockfile
 
       # 便宜的纯 Node 门禁先走：写错类型或测试挂了，不必等 Qt 下载与原生构建。
       - name: typecheck (contracts + pi-harness + pi-app)
@@ -90,6 +100,8 @@ jobs:
           pkgs=(
             libnss3 libnspr4 libasound2t64
             libxcomposite1 libxdamage1 libxrandr2 libxtst6 libxkbcommon0 libgbm1
+            # thinking.js harness 走系统 libcurl（macOS 自带；Linux 要显式装）
+            libcurl4-openssl-dev
           )
           if ! sudo apt-get -o Acquire::Retries=3 install -y -qq --no-install-recommends "${pkgs[@]}"; then
             sudo apt-get update -qq
@@ -109,6 +121,11 @@ jobs:
 
       - name: Build
         run: cmake --build build
+
+      - name: ctest (Steer + thinking 回归)
+        # thinking 以 HARNESS_BUILD_TESTS=ON 并入根 ctest（51 套，CLI 直驱）；
+        # Steer 自身暂无 add_test，自检走下面的 Selftest 步骤。
+        run: ctest --test-dir build --output-on-failure
 
       - name: qmllint
         # 与 make lint 同源：需要一次完整构建产出的 qmldir/qmltypes 才能解析
@@ -138,6 +155,10 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
 
+      - name: Thinking boundary guard
+        # 同 Linux 腿（make lint 同源）；纯 grep，先走
+        run: sh script/check-thinking-boundary.sh
+
       - name: Install build tools (qt / ninja / cmake)
         # README 开发环境同款三件套；镜像可能已带其中若干，brew 幂等。
         run: brew install qt ninja cmake
@@ -148,7 +169,9 @@ jobs:
           bun-version: "1.4.5"
 
       - name: bun install
-        run: bun install --frozen-lockfile
+        run: |
+          bun install --frozen-lockfile
+          cd src/thinking && bun install --frozen-lockfile
 
       - name: Point cmake at Homebrew Qt
         # brew 的 qt 是 keg-only：CMakeLists 不写死前缀，靠环境变量喂
@@ -167,6 +190,11 @@ jobs:
       # make 会先 configure + build（CMAKE_PREFIX_PATH 已在环境里）。
       - name: Selftest (all six combinations)
         run: make selftest-all
+
+      - name: ctest (Steer + thinking 回归)
+        # 同 Linux 腿：thinking 以 HARNESS_BUILD_TESTS=ON 并入根 ctest（51 套）。
+        # make selftest-all 已 configure + build，build/ 就绪，此处直接跑回归。
+        run: ctest --test-dir build --output-on-failure
 
   # 唯一的 required check：always() 保证上游失败/取消时也红；skipped 算绿。
   # 用 toJSON(needs) 遍历而不是点名，以后加腿不会被静默漏掉。

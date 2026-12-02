@@ -1,0 +1,419 @@
+#include "harness/llm/openai.h"
+
+#include "simdjson.h"
+
+namespace harness::llm {
+
+namespace {
+simdjson::dom::parser& Parser() {
+    static simdjson::dom::parser p;
+    return p;
+}
+// 子对象取值：显式 get()（不抛异常）后再访问；缺失/类型不符时返回 false。
+// 注意不可返回默认构造的 element：simdjson debug 版对空 tape 的访问会断言。
+bool GetChild(simdjson::dom::element el, const char* key, simdjson::dom::element& out) {
+    return el[key].get(out) == simdjson::SUCCESS;
+}
+std::string GetStr(simdjson::dom::element el, const char* key) {
+    std::string_view v;
+    if (el[key].get(v) == simdjson::SUCCESS) return std::string(v);
+    return {};
+}
+int64_t GetInt(simdjson::dom::element el, const char* key) {
+    int64_t v = 0;
+    if (el[key].get(v) == simdjson::SUCCESS) return v;
+    return 0;
+}
+// 二级取值（el[obj_key][key]），中间层缺失时安全返回空值。
+std::string GetStrAt(simdjson::dom::element el, const char* obj_key, const char* key) {
+    simdjson::dom::element inner;
+    if (!GetChild(el, obj_key, inner)) return {};
+    return GetStr(inner, key);
+}
+int64_t GetIntAt(simdjson::dom::element el, const char* obj_key, const char* key) {
+    simdjson::dom::element inner;
+    if (!GetChild(el, obj_key, inner)) return 0;
+    return GetInt(inner, key);
+}
+// 自动前缀缓存命中数：chat 为 usage.prompt_tokens_details.cached_tokens，
+// Responses 为 usage.input_tokens_details.cached_tokens；缺失安全归零（无 cache-write 计数）。
+int64_t GetCachedTokens(simdjson::dom::element usage, const char* details_key) {
+    return GetIntAt(usage, details_key, "cached_tokens");
+}
+// OpenAI finish_reason / Responses status → Anthropic 词汇（统一 StreamEvent 的 stopReason 面）。
+std::string MapStopReason(std::string_view reason) {
+    if (reason == "stop" || reason == "end" || reason == "completed") return "end_turn";
+    if (reason == "tool_calls" || reason == "function_call") return "tool_use";
+    if (reason == "length" || reason == "max_output_tokens") return "max_tokens";
+    return std::string(reason);
+}
+StreamEvent ErrorEvent(std::string msg, const std::string& raw) {
+    StreamEvent e;
+    e.type = StreamEventType::Error;
+    e.error = std::move(msg);
+    e.raw = raw;
+    return e;
+}
+}  // namespace
+
+// ---- OpenAI Chat Completions ----
+
+void OpenAIChatAdapter::CloseToolCalls(std::vector<StreamEvent>& out) {
+    for (auto& [idx, st] : tools_) {
+        if (!st.started) {
+            if (st.pending.empty()) continue;  // 从未见到 id/name/参数：无内容可上报
+            // 非合规网关：只给了参数碎片。仍以空 id/name 开块，参数不静默丢弃。
+            StreamEvent start;
+            start.type = StreamEventType::ToolCallStart;
+            start.contentIndex = st.content_index;
+            out.push_back(std::move(start));
+            StreamEvent delta;
+            delta.type = StreamEventType::ToolCallDelta;
+            delta.contentIndex = st.content_index;
+            delta.text = std::move(st.pending);
+            out.push_back(std::move(delta));
+            st.pending.clear();
+        }
+        StreamEvent end;
+        end.type = StreamEventType::ToolCallEnd;
+        end.contentIndex = st.content_index;
+        out.push_back(std::move(end));
+    }
+    tools_.clear();
+}
+
+void OpenAIChatAdapter::OnFrame(const SseFrame& frame, std::vector<StreamEvent>& out) {
+    if (frame.data.empty()) return;  // 空帧 / keepalive，跳过
+    if (frame.data == "[DONE]") {
+        CloseToolCalls(out);  // 未收到 finish_reason 的流：收尾未闭合的工具块
+        StreamEvent e;
+        e.type = StreamEventType::Done;
+        e.raw = frame.data;
+        out.push_back(std::move(e));
+        return;
+    }
+    auto doc = Parser().parse(frame.data.data(), frame.data.size());
+    if (doc.error()) {
+        out.push_back(ErrorEvent(std::string("sse json parse: ") + simdjson::error_message(doc.error()),
+                                 frame.data));
+        return;
+    }
+    simdjson::dom::element d = doc.value();
+
+    // 网关把错误塞进 data JSON（无 choices）：{"error":{"message":...}}
+    simdjson::dom::element err;
+    if (GetChild(d, "error", err) && err.is_object()) {
+        std::string msg = GetStr(err, "message");
+        if (msg.empty()) msg = "openai error";
+        out.push_back(ErrorEvent(std::move(msg), frame.data));
+        return;
+    }
+
+    // usage 帧（OpenAI 流式末尾单独一帧，choices 为空）。
+    simdjson::dom::element usage;
+    int64_t in_tok = 0;
+    int64_t out_tok = 0;
+    int64_t cached_tok = 0;
+    bool has_usage = false;
+    if (GetChild(d, "usage", usage) && usage.is_object()) {
+        has_usage = true;
+        in_tok = GetInt(usage, "prompt_tokens");
+        out_tok = GetInt(usage, "completion_tokens");
+        cached_tok = GetCachedTokens(usage, "prompt_tokens_details");
+    }
+
+    simdjson::dom::element choice;
+    if (d["choices"].at(0).get(choice) != simdjson::SUCCESS) {
+        if (has_usage) {
+            StreamEvent e;
+            e.type = StreamEventType::Usage;
+            e.inputTokens = in_tok;
+            e.outputTokens = out_tok;
+            e.cacheReadTokens = cached_tok;
+            e.raw = frame.data;
+            out.push_back(std::move(e));
+        }
+        return;  // 无 choices（usage-only 帧已处理；其余忽略）
+    }
+    // 非标实现（Moonshot 等）把 usage 放在 choice 内：顶层缺省时回退。
+    if (!has_usage && GetChild(choice, "usage", usage) && usage.is_object()) {
+        has_usage = true;
+        in_tok = GetInt(usage, "prompt_tokens");
+        out_tok = GetInt(usage, "completion_tokens");
+        cached_tok = GetCachedTokens(usage, "prompt_tokens_details");
+    }
+
+    simdjson::dom::element delta;
+    if (GetChild(choice, "delta", delta) && delta.is_object()) {
+        // thinking 方言（DeepSeek/llama.cpp 等 OpenAI 兼容端点）：优先 reasoning_content，
+        // 退化 reasoning —— 取首个非空字段，避免同一份思考被重复上报。
+        for (const char* key : {"reasoning_content", "reasoning"}) {
+            std::string thinking = GetStr(delta, key);
+            if (thinking.empty()) continue;
+            StreamEvent e;
+            e.type = StreamEventType::ThinkingDelta;
+            e.text = std::move(thinking);
+            e.raw = frame.data;
+            out.push_back(std::move(e));
+            break;
+        }
+
+        std::string content = GetStr(delta, "content");
+        if (!content.empty()) {
+            // Chat 的文本 delta 无块 index（provider 不提供）：contentIndex 留空，
+            // 工具块才用 tool_calls[i].index 作为块身份。
+            StreamEvent e;
+            e.type = StreamEventType::TextDelta;
+            e.text = std::move(content);
+            e.raw = frame.data;
+            out.push_back(std::move(e));
+        }
+
+        simdjson::dom::array calls;
+        if (delta["tool_calls"].get(calls) == simdjson::SUCCESS) {
+            for (simdjson::dom::element tc : calls) {
+                int idx = static_cast<int>(GetInt(tc, "index"));
+                auto [it, fresh] = tools_.try_emplace(idx);
+                ToolState& st = it->second;
+                if (fresh) st.content_index = idx;  // 工具 index 即块身份（与 Anthropic block index 同角色）
+                // id/name 只在首片出现；后至实现（非合规）也接受（start 前暂存参数）。
+                std::string id = GetStr(tc, "id");
+                if (!id.empty()) st.id = std::move(id);
+                std::string name = GetStrAt(tc, "function", "name");
+                if (!name.empty()) st.name = std::move(name);
+
+                if (!st.started && (!st.id.empty() || !st.name.empty())) {
+                    StreamEvent start;
+                    start.type = StreamEventType::ToolCallStart;
+                    start.contentIndex = st.content_index;
+                    start.toolCallId = st.id;
+                    start.toolName = st.name;
+                    start.raw = frame.data;
+                    out.push_back(std::move(start));
+                    st.started = true;
+                    if (!st.pending.empty()) {
+                        StreamEvent pending;
+                        pending.type = StreamEventType::ToolCallDelta;
+                        pending.contentIndex = st.content_index;
+                        pending.text = std::move(st.pending);
+                        out.push_back(std::move(pending));
+                        st.pending.clear();
+                    }
+                }
+                std::string args = GetStrAt(tc, "function", "arguments");
+                if (args.empty()) continue;  // 首片 arguments 常为空串，跳过（避免噪声 delta）
+                if (st.started) {
+                    StreamEvent d_ev;
+                    d_ev.type = StreamEventType::ToolCallDelta;
+                    d_ev.contentIndex = st.content_index;
+                    d_ev.text = std::move(args);
+                    d_ev.raw = frame.data;
+                    out.push_back(std::move(d_ev));
+                } else {
+                    st.pending += args;
+                }
+            }
+        }
+    }
+
+    std::string finish = GetStr(choice, "finish_reason");
+    if (!finish.empty() || has_usage) {
+        // finish_reason 到达即工具块收尾（之后仅剩 usage / [DONE]）。
+        if (!finish.empty()) CloseToolCalls(out);
+        StreamEvent e;
+        e.type = StreamEventType::Usage;
+        e.inputTokens = in_tok;
+        e.outputTokens = out_tok;
+        e.cacheReadTokens = cached_tok;
+        e.stopReason = MapStopReason(finish);
+        e.raw = frame.data;
+        out.push_back(std::move(e));
+    }
+}
+
+// ---- OpenAI Responses ----
+
+void OpenAIResponsesAdapter::CloseToolCalls(std::vector<StreamEvent>& out) {
+    for (auto& [idx, st] : tools_) {
+        StreamEvent end;
+        end.type = StreamEventType::ToolCallEnd;
+        end.contentIndex = st.content_index;
+        out.push_back(std::move(end));
+    }
+    tools_.clear();
+}
+
+void OpenAIResponsesAdapter::OnFrame(const SseFrame& frame, std::vector<StreamEvent>& out) {
+    if (frame.data.empty()) return;  // 空帧 / keepalive，跳过
+    if (frame.data == "[DONE]") {    // Responses 本无此终止符；网关可能补一层兼容
+        CloseToolCalls(out);
+        StreamEvent e;
+        e.type = StreamEventType::Done;
+        e.raw = frame.data;
+        out.push_back(std::move(e));
+        return;
+    }
+    auto doc = Parser().parse(frame.data.data(), frame.data.size());
+    if (doc.error()) {
+        out.push_back(ErrorEvent(std::string("sse json parse: ") + simdjson::error_message(doc.error()),
+                                 frame.data));
+        return;
+    }
+    simdjson::dom::element d = doc.value();
+
+    // event: 行优先；缺失/缺省 message 时回退 data.type（部分网关省略 event 行）。
+    std::string ev = frame.event;
+    if (ev.empty() || ev == "message") ev = GetStr(d, "type");
+    if (ev.empty()) return;
+
+    if (ev == "error") {
+        std::string msg = GetStr(d, "message");
+        if (msg.empty()) msg = GetStrAt(d, "error", "message");
+        if (msg.empty()) msg = "openai responses error";
+        out.push_back(ErrorEvent(std::move(msg), frame.data));
+        return;
+    }
+    if (ev == "response.failed") {
+        std::string msg;
+        simdjson::dom::element response;
+        if (GetChild(d, "response", response)) {
+            msg = GetStrAt(response, "error", "message");
+            if (msg.empty()) msg = GetStrAt(response, "incomplete_details", "reason");
+        }
+        if (msg.empty()) msg = "response failed";
+        out.push_back(ErrorEvent(std::move(msg), frame.data));
+        return;
+    }
+
+    if (ev == "response.output_text.delta" || ev == "response.refusal.delta") {
+        StreamEvent e;
+        e.type = StreamEventType::TextDelta;
+        e.contentIndex = static_cast<int>(GetInt(d, "output_index"));
+        e.text = GetStr(d, "delta");
+        e.raw = frame.data;
+        out.push_back(std::move(e));
+    } else if (ev == "response.reasoning_summary_text.delta" || ev == "response.reasoning_text.delta") {
+        StreamEvent e;
+        e.type = StreamEventType::ThinkingDelta;
+        e.contentIndex = static_cast<int>(GetInt(d, "output_index"));
+        e.text = GetStr(d, "delta");
+        e.raw = frame.data;
+        out.push_back(std::move(e));
+    } else if (ev == "response.reasoning_summary_part.done") {
+        // 摘要分段边界：与 pi 一致补 "\n\n"，多段摘要不粘连。
+        StreamEvent e;
+        e.type = StreamEventType::ThinkingDelta;
+        e.contentIndex = static_cast<int>(GetInt(d, "output_index"));
+        e.text = "\n\n";
+        e.raw = frame.data;
+        out.push_back(std::move(e));
+    } else if (ev == "response.output_item.added") {
+        simdjson::dom::element item;
+        if (!GetChild(d, "item", item)) return;
+        if (GetStr(item, "type") != "function_call") return;  // message/reasoning 块由 delta 驱动
+        int idx = static_cast<int>(GetInt(d, "output_index"));
+        auto [it, fresh] = tools_.try_emplace(idx);
+        if (!fresh) return;  // 重复 added 帧：块已开，忽略
+        ToolState& st = it->second;
+        st.content_index = idx;
+        saw_tool_call_ = true;
+        StreamEvent start;
+        start.type = StreamEventType::ToolCallStart;
+        start.contentIndex = idx;
+        start.toolCallId = GetStr(item, "call_id");
+        if (start.toolCallId.empty()) start.toolCallId = GetStr(item, "id");
+        start.toolName = GetStr(item, "name");
+        start.raw = frame.data;
+        out.push_back(std::move(start));
+        // added 帧偶尔带初始 arguments（通常空串）：作为首个参数碎片下发。
+        std::string args = GetStr(item, "arguments");
+        if (!args.empty()) {
+            st.saw_arguments = true;
+            StreamEvent delta;
+            delta.type = StreamEventType::ToolCallDelta;
+            delta.contentIndex = idx;
+            delta.text = std::move(args);
+            out.push_back(std::move(delta));
+        }
+    } else if (ev == "response.function_call_arguments.delta") {
+        int idx = static_cast<int>(GetInt(d, "output_index"));
+        auto it = tools_.find(idx);
+        if (it == tools_.end()) return;  // 无对应 function_call item：跳过未知块
+        std::string args = GetStr(d, "delta");
+        if (args.empty()) return;
+        it->second.saw_arguments = true;
+        StreamEvent e;
+        e.type = StreamEventType::ToolCallDelta;
+        e.contentIndex = idx;
+        e.text = std::move(args);
+        e.raw = frame.data;
+        out.push_back(std::move(e));
+    } else if (ev == "response.function_call_arguments.done") {
+        int idx = static_cast<int>(GetInt(d, "output_index"));
+        auto it = tools_.find(idx);
+        if (it == tools_.end() || it->second.saw_arguments) return;  // 已流式下发：不重复
+        // 非合规实现只给 done 帧完整 arguments：补发一次参数碎片。
+        std::string args = GetStr(d, "arguments");
+        if (args.empty()) return;
+        it->second.saw_arguments = true;
+        StreamEvent e;
+        e.type = StreamEventType::ToolCallDelta;
+        e.contentIndex = idx;
+        e.text = std::move(args);
+        e.raw = frame.data;
+        out.push_back(std::move(e));
+    } else if (ev == "response.output_item.done") {
+        simdjson::dom::element item;
+        if (!GetChild(d, "item", item)) return;
+        if (GetStr(item, "type") != "function_call") return;
+        int idx = static_cast<int>(GetInt(d, "output_index"));
+        auto it = tools_.find(idx);
+        if (it != tools_.end() && !it->second.saw_arguments) {
+            std::string args = GetStr(item, "arguments");
+            if (!args.empty()) {
+                it->second.saw_arguments = true;
+                StreamEvent delta;
+                delta.type = StreamEventType::ToolCallDelta;
+                delta.contentIndex = idx;
+                delta.text = std::move(args);
+                out.push_back(std::move(delta));
+            }
+        }
+        StreamEvent end;
+        end.type = StreamEventType::ToolCallEnd;
+        end.contentIndex = idx;
+        end.raw = frame.data;
+        out.push_back(std::move(end));
+        tools_.erase(idx);
+    } else if (ev == "response.completed" || ev == "response.incomplete") {
+        CloseToolCalls(out);  // 非合规实现漏发 output_item.done：终态统一收尾
+        simdjson::dom::element response;
+        const bool has_response = GetChild(d, "response", response);
+        StreamEvent usage;
+        usage.type = StreamEventType::Usage;
+        if (has_response) {
+            usage.inputTokens = GetIntAt(response, "usage", "input_tokens");
+            usage.outputTokens = GetIntAt(response, "usage", "output_tokens");
+            simdjson::dom::element usage_el;
+            if (GetChild(response, "usage", usage_el))
+                usage.cacheReadTokens = GetCachedTokens(usage_el, "input_tokens_details");
+        }
+        std::string incomplete = has_response ? GetStrAt(response, "incomplete_details", "reason") : "";
+        if (!incomplete.empty()) {
+            usage.stopReason = MapStopReason(incomplete);
+        } else if (saw_tool_call_) {
+            usage.stopReason = "tool_use";
+        } else {
+            usage.stopReason = "end_turn";
+        }
+        usage.raw = frame.data;
+        out.push_back(std::move(usage));
+        StreamEvent done;
+        done.type = StreamEventType::Done;
+        done.raw = frame.data;
+        out.push_back(std::move(done));
+    }
+    // 其余响应事件（created/in_progress/text.done 等）忽略：不影响统一词汇。
+}
+
+}  // namespace harness::llm

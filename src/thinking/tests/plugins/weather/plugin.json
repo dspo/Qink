@@ -1,0 +1,27 @@
+{
+  "id": "weather",
+  "version": "0.1.0",
+  "entry": "index.js",
+  "permissions": {
+    "capabilities": ["engine:runtime.emit"]
+  },
+  "quotas": {
+    "memoryMB": 64,
+    "wallMs": 5000
+  },
+  "tools": {
+    "get_weather": {
+      "description": "Look up current weather for a city (sample third-party plugin).",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "city": { "type": "string", "description": "City name" }
+        },
+        "required": ["city"]
+      }
+    },
+    "ping": {
+      "description": "Plugin health check; returns \"pong\"."
+    }
+  }
+}
