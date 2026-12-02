@@ -301,25 +301,11 @@ Rectangle {
         }
     }
 
-    // OpenIDEA 入口是开独立顶层窗口，不是新建 sheet——不进 newSheetMenu（S5），
-    // 挂项目头右键菜单；objectName 同 newSheetMenu.* 约定供自检定位
+    // 项目头右键菜单；objectName 沿用 newSheetMenu.* 约定
     StyledMenu {
         id: projectActionsMenu
         objectName: "projectActionsMenu.sidebar"
 
-        StyledMenuItem {
-            objectName: "projectActionsMenu.sidebar.openidea"
-            text: qsTr("在 OpenIDEA 中打开")
-            visible: OpenIdeaWindows.available
-            onTriggered: {
-                const i = ShellStore.projectIndexOf(sidebarRoot.projectActionsAnchorPath)
-                if (i >= 0)
-                    OpenIdeaWindows.openProject(ShellStore.projectsModel.get(i).path)
-            }
-        }
-        StyledMenuSeparator {
-            visible: OpenIdeaWindows.available
-        }
         StyledMenuItem {
             objectName: "projectActionsMenu.sidebar.remove"
             text: qsTr("移除项目…")

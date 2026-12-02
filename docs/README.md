@@ -15,7 +15,7 @@
 | [sheet-termination-protocol.md](sheet-termination-protocol.md) | sheet 关闭/归档/退出时怎么体面收尾（终止契约与两相 drain） |
 | [canvas-persistence.md](canvas-persistence.md) | 画布布局怎么落盘、重开怎么按 restore 策略还原（持久化协议） |
 | [terminal-architecture.md](terminal-architecture.md) | 集成终端分几层、PTY/VT 仿真/渲染各怎么做、sheet 怎么接（已落地） |
-| [../openidea/README.md](../openidea/README.md) | OpenIDEA 集成：tag-fetch 不 vendor、stdio 薄中继、独立顶层窗口、chrome/locale 对齐（已落地 P0） |
+| [openidea-removal.md](openidea-removal.md) | OpenIDEA 集成全量移除的决策记录：为什么删、实测事实归档、用户自配 IDE MCP 配方 |
 
 ## 落地位置
 
@@ -34,7 +34,6 @@
 | 自检标题夹具（W 组的离线页面） | `src/web/selftest-title/` |
 | 画布布局持久化与恢复（v1 格式、restore 策略） | `src/backend/Workspaces.{h,cpp}`、`Steer/ShellStore.qml`、`Steer/RestoreGateSheet.qml` |
 | 集成终端（PTY / VT 仿真 / GPU 渲染 / sheet 集成） | `src/backend/terminal/`、`Steer/TerminalSheet.qml`、`Steer/SheetHost.qml`、`Steer/SheetRegistry.qml` |
-| OpenIDEA 集成（sidecar 中继 / 顶层窗口 / 前端胶水 / 回归） | `src/backend/openidea/`、`Steer/OpenIdea*.qml`、`openidea/`、`script/openidea-smoke.mjs`、`src/backend/openidea/link_test.cpp` |
 
 ```sh
 bun test && bun run typecheck && bun run smoke:dist   # 后端

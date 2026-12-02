@@ -14,9 +14,8 @@
     "smoke:dist": "cd pi-harness && bun run smoke:dist",
     "test": "bun test \"$PWD/pi-harness\" \"$PWD/contracts\" \"$PWD/script\" && bun run test:pi-app",
     "test:pi-app": "cd pi-app && bun test",
-    "typecheck": "cd contracts && bun run typecheck && cd ../pi-harness && bun run typecheck && cd ../pi-app && bun run typecheck && cd .. && bun run typecheck:openidea",
-    "dev:pi-app": "cd pi-app && bun run dev:all",
-    "typecheck:openidea": "tsc --noEmit -p openidea/glue/tsconfig.json"
+    "typecheck": "cd contracts && bun run typecheck && cd ../pi-harness && bun run typecheck && cd ../pi-app && bun run typecheck",
+    "dev:pi-app": "cd pi-app && bun run dev:all"
   },
   "devDependencies": {
     "@types/bun": "1.4.5",

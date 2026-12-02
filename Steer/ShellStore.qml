@@ -900,8 +900,6 @@ QtObject {
             projectsModel.setProperty(pi, "deletedAt", Date.now())
             projectsModel.setProperty(pi, "count", 0)
         }
-        // OpenIDEA 顶层窗是项目级资源：随项目移除一并关闭
-        OpenIdeaWindows.closeProject(req.path)
         updateCounts()
     }
 

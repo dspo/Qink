@@ -127,15 +127,14 @@ ACP 的结构化权限请求比 Pi 的宽。按 Q15 不引入它。Q30 曾以 Pi
 | 远程图片 | 模型输出的 `<img>` 默认不发网络请求：远程地址可以当追踪信标。[前端](pi-harness-frontend.md) §6 |
 | 模型内容不出网的强制性保证 | 目前靠各处过滤（`<img>` 来源、svg 围栏的图片沙箱）。mermaid 图源里的 CSS 指令仍能让页面发请求（[坑清单](pi-harness-pitfalls.md) §1 第 11 条）。候选方案是给会话页加 CSP，要先确认 qrc 来源下 `'self'` 的匹配与开发模式的差异，待决策 |
 
-## 4. OpenIDEA 集成决策（P0，feat/openidea_p0）
+## 4. OpenIDEA 集成：已全量移除（feat/pr_remove_openidea）
 
-| 决策 | 理由 |
-|---|---|
-| 上游按 `OPENIDEA_TAG` fetch 到构建目录，不 fork 不 vendor | 上游迭代快（v0.1.x 密集 tag）；胶水只做 transport 层，升级摩擦最小；Apache-2.0 合规随产物保留 LICENSE/NOTICE |
-| QWebChannel + stdio JSON-RPC 薄中继，不选上游 `--web`（HTTP+WS） | 本仓库 transport 教义（pi-harness-transport.md）：无 localhost 网络、无 token、无 Qt 6.10+ WebEngine 本地网络权限问题；宿主只解析路由信封（盲透传） |
-| 一项目一扇顶层窗 + 单 sidecar 多路复用 | 协议 `{window,cmd,args}` 天生多路复用，同桌面版单 Host 多 project 模型；窗口工厂铸 label + pending Launch，上游 consumeLaunch 原样领取 |
-| invoke/channel id 用宿主 slot 做窗口基址（shim 侧铸 id） | 回程帧只有 id 无第二维度；每窗各自从 1 起会跨窗串台（评审 B2）。基址由构造保证唯一，宿主不重写 payload；宿主对异窗同 id 另有防御告警 |
-| macOS 用 Qt 原生 Overlay 等价 flags（ExpandedClientAreaHint + NoTitleBarBackgroundHint）+ 原生菜单栏 | 对齐独立安装版（Tauri titleBarStyle Overlay）；safe-area padding 清零消双层栏；原生标题置空防压页面徽标；Win/Linux frameless 页面自画 chrome |
-| locale 首启对齐 system + profile httpAcceptLanguage 跟系统 | 上游默认 en；独立版常已配置；首启写一次 appearance.locale（value 须 JSON 编码字符串）+ 主动 setLocale |
-| 对话框非模态异步 + 启动/关窗期伪 save 静默 | macOS 无父窗模态面板不可见吞事件=整应用假死；blur/pagehide 自动 saveAll 撞项目未开完/已关属伪错误 |
-| glue 独立 tsc 门禁（ambient 声明定型上游依赖面）+ link_test headless 回归 | CI 不 fetch 上游；胶水 shape 变化与中继路由（含双窗串台）都要有门禁（评审 B3） |
+P0 曾以「独立顶层窗口承载上游 workbench + openidea-server sidecar 薄中继」形态集成 OpenIDEA。
+经多轮迭代后决定**全量移除**（前端、后端、中继、构建/打包/门禁脚本一个不留）：
+窗口形态与 Steer 自身的 sheet/画布体系重复，最贵的胶水全在为整窗 chrome 服务；
+人看的代码界面改走自建 workspace sheet（纯原生 fs + 客户端 CM6/shiki），
+IDEA 式 Git 视图以 clean-room 方式重新实现；agent 的 IDE 级语义工具（LSP/索引/诊断）
+不内置——pi 本身支持 MCP，用户可在自己环境配置（OpenIDEA 自带 `--mcp-stdio` 无头 MCP 服务）。
+
+决策全过程、实测事实与知识归档见 [openidea-removal.md](openidea-removal.md)。
+

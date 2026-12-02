@@ -2,12 +2,6 @@
 
 基于 QML / Qt Quick / Qt WebEngine 的跨端桌面应用，目标平台：macOS、Linux、Windows 11。
 
-## OpenIDEA 集成
-
-侧栏项目右键「在 OpenIDEA 中打开」：独立顶层窗口承载上游 OpenIDEA（按 tag fetch，不 fork 不 vendor），
-后端 `openidea-server --stdio` sidecar + QWebChannel 薄中继。构建与坑记录见 [openidea/README.md](openidea/README.md)，
-决策见 [docs/pi-harness-decisions.md](docs/pi-harness-decisions.md) §4。
-
 ## 技术栈与许可
 
 - Qt 6（LGPL v3 开源授权，动态链接使用；禁止引入 GPL v3 传染性模块，如 GPL-only 的 Qt Charts / Qt Data Visualization 等）
