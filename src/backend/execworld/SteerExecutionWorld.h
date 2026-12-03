@@ -20,6 +20,20 @@
 // 保护，调用方取快照后做围栏判定，canonicalization（fs I/O）在锁外。委派对象
 // LocalExecutionWorld 无状态纯转发，天然可并发共享。
 //
+// 多会话 root 路由（P0c，接线方案 §3「多活会话」）：kExecutionWorld 是进程级 seam
+//（seam.h：一个 seam 同时刻只有一个 active provider，契约要求 provider 无会话
+// 状态）。多会话不同 workspaceRoot 并存时，provider 内部按如下策略路由，绝不静默
+// 串 root：
+//  1. fs 路径原语 / Spawn / AbsolutePath——thinking 在会话专属 Worker loop 线程调用
+//    （一会话一线程，线程身份稳定）：按「调用线程 → root」绑定表路由。宿主在
+//     StartEntry 返回后 BindThreadRoot 登记，会话收尾 UnbindThreadRoot 解除。
+//  2. Exec——process 模块把 provider 快照交给临时 exec 线程跑（无线程身份）：按
+//     options.cwd 锚定会话——canonical cwd 落在哪个绑定 root 内即按该 root 围栏
+//    （业务 cwd 恒为会话 workspaceRoot，cwd 是 Exec 的天然会话锚）。cwd 在全部
+//     root 之外 → 拒绝（fail-closed）。
+//  3. 无任何依据（未绑定线程且 cwd 缺省）→ default root_（最近一次 SetWorkspaceRoot；
+//     单会话场景与 P0b-2 行为一致）。
+//
 // 不做 seam Install（P0b-2 ThinkingLink 的事）；Provider 独立可测。
 
 #include "harness/exec_world.h"
@@ -29,10 +43,12 @@
 #include <cstdint>
 #include <expected>
 #include <filesystem>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 class SteerExecutionWorld final : public harness::ExecutionWorld {
@@ -42,10 +58,19 @@ public:
     SteerExecutionWorld(std::filesystem::path workspace_root,
                         std::vector<std::filesystem::path> whitelist = {});
 
-    // 配置面（mutex 保护）：后续 ThinkingLink（P0b-2）可按会话重定向 workspace。
-    // 传入路径在入口 canonicalize 后整体替换。
+    // 配置面（mutex 保护）：default root（路由策略第 3 条的兜底；单会话场景即会话
+    // root）。传入路径在入口 canonicalize 后整体替换。
     void SetWorkspaceRoot(std::filesystem::path root);
     void SetWhitelist(std::vector<std::filesystem::path> roots);
+
+    // ---- 多会话 root 路由（P0c，见文件头路由策略）----
+    // 绑定表（bind_mu_ 保护）：调用线程 → canonical root。root 在入口 canonicalize。
+    void BindThreadRoot(std::thread::id thread, std::filesystem::path root);
+    void UnbindThreadRoot(std::thread::id thread);
+    // 全表解除（Engine 级停机回收后调用：worker 线程已全部退出，绑定键不再有意义）。
+    void UnbindAllThreadRoots();
+    // 诊断/测试观测面：当前绑定表条数。
+    [[nodiscard]] std::size_t BoundThreadCount() const;
 
     // 围栏判定：canonicalize 后落在 root 或任一白名单根内 → canonical 路径；
     // 越界 → unexpected（"access <path>: outside workspace <root>"）。
@@ -98,9 +123,18 @@ private:
     // canon 的完整前缀（按 path 分量，非字符串前缀）→ true。
     static bool IsWithin(const std::filesystem::path& canon, const std::filesystem::path& root);
 
+    // 本调用的围栏 root（路由策略 1/3）：绑定表按调用线程命中优先，退 default root_。
+    [[nodiscard]] std::filesystem::path RootForCallingThread() const;
+    // Exec/Spawn 围栏 root（路由策略 2）：cwd 可锚定（落在某绑定 root 内）→ 该 root；
+    // 否则退 RootForCallingThread()。
+    [[nodiscard]] std::filesystem::path RootForExecCwd(
+        const std::filesystem::path& canon_cwd) const;
+
     mutable std::mutex mu_;
     std::filesystem::path root_;                     // canonical（mu_ 保护）
     std::vector<std::filesystem::path> whitelist_;   // canonical（mu_ 保护）
+    mutable std::mutex bind_mu_;                     // 绑定表（路由策略 1）
+    std::map<std::thread::id, std::filesystem::path> thread_roots_;  // canonical 值
     // Spawn 台账（spawns_mu_ 保护）：weak 观察不延长句柄寿命；调用方（JS finalizer）
     // 正常收尾后条目自然过期，force 时只剩仍活的。
     mutable std::mutex spawns_mu_;

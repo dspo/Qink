@@ -42,6 +42,50 @@ void SteerExecutionWorld::SetWhitelist(std::vector<std::filesystem::path> roots)
     whitelist_ = std::move(canon);
 }
 
+void SteerExecutionWorld::BindThreadRoot(std::thread::id thread, std::filesystem::path root) {
+    std::filesystem::path canon = Canonical(root).value_or(std::filesystem::path());
+    const std::scoped_lock lock(bind_mu_);
+    thread_roots_[thread] = std::move(canon);
+}
+
+void SteerExecutionWorld::UnbindThreadRoot(std::thread::id thread) {
+    const std::scoped_lock lock(bind_mu_);
+    thread_roots_.erase(thread);
+}
+
+void SteerExecutionWorld::UnbindAllThreadRoots() {
+    const std::scoped_lock lock(bind_mu_);
+    thread_roots_.clear();
+}
+
+std::size_t SteerExecutionWorld::BoundThreadCount() const {
+    const std::scoped_lock lock(bind_mu_);
+    return thread_roots_.size();
+}
+
+std::filesystem::path SteerExecutionWorld::RootForCallingThread() const {
+    {
+        const std::scoped_lock lock(bind_mu_);
+        if (const auto it = thread_roots_.find(std::this_thread::get_id());
+            it != thread_roots_.end() && !it->second.empty())
+            return it->second;
+    }
+    const std::scoped_lock lock(mu_);
+    return root_;
+}
+
+std::filesystem::path SteerExecutionWorld::RootForExecCwd(
+    const std::filesystem::path& canon_cwd) const {
+    // exec 临时线程无绑定；cwd 锚定（路由策略 2）：canonical cwd 落在哪个绑定 root
+    // 内即用该 root。绑定遍历在 bind_mu_ 内做纯内存前缀比较，不触 fs。
+    {
+        const std::scoped_lock lock(bind_mu_);
+        for (const auto& [tid, root] : thread_roots_)
+            if (!root.empty() && IsWithin(canon_cwd, root)) return root;
+    }
+    return RootForCallingThread();
+}
+
 bool SteerExecutionWorld::IsWithin(const std::filesystem::path& canon,
                                    const std::filesystem::path& root) {
     auto c = canon.begin();
@@ -53,14 +97,14 @@ bool SteerExecutionWorld::IsWithin(const std::filesystem::path& canon,
 
 std::expected<std::filesystem::path, std::string> SteerExecutionWorld::Confine(
     const std::string& path) const {
-    // canonicalization 在锁外（fs I/O 不持锁）；配置面取快照后判定。
+    // canonicalization 在锁外（fs I/O 不持锁）；配置面取快照后判定。围栏 root 按调用
+    // 线程路由（P0c 多会话策略：worker loop 线程绑定表优先，退 default root_）。
     std::expected<std::filesystem::path, std::string> canon = Canonical(path);
     if (!canon) return canon;
-    std::filesystem::path root;
+    const std::filesystem::path root = RootForCallingThread();
     std::vector<std::filesystem::path> whitelist;
     {
         const std::scoped_lock lock(mu_);
-        root = root_;
         whitelist = whitelist_;
     }
     const bool within = IsWithin(*canon, root) ||
@@ -132,24 +176,47 @@ std::expected<std::string, std::string> SteerExecutionWorld::AbsolutePath(
 
 std::expected<harness::process::ExecResult, std::string> SteerExecutionWorld::Exec(
     const std::string& command, const harness::process::ExecOptions& options) {
-    // 围栏经既有字段注入：cwd 必须在围栏内（替换为 canonical 形态）；
-    // writable_roots 有值时逐项必须在围栏内（越界拒绝，fail-closed——围栏原语按
-    // root 放写权限，越界 root 等于把写权限开出 workspace）；nullopt 原样透传。
+    // 本方法跑在 process 模块的临时 exec 线程（无线程身份，P0c 路由策略 2）：cwd 可
+    // 锚定会话 root（业务 cwd 恒为 workspaceRoot）；cwd 在全部绑定 root 之外 → 拒绝
+    //（fail-closed，绝不静默串 root）。cwd 缺省退 RootForCallingThread（default）。
+    // writable_roots 有值时逐项必须在锚定 root 内（越界拒绝——围栏原语按 root 放写
+    // 权限，越界 root 等于把写权限开出 workspace）；nullopt 原样透传。
     harness::process::ExecOptions confined;
     confined.timeout = options.timeout;
     confined.abort_flag = options.abort_flag;
+    std::filesystem::path anchor;  // cwd 锚定的会话 root（canonical；空 = 未锚定）
+    std::vector<std::filesystem::path> whitelist;
+    {
+        const std::scoped_lock lock(mu_);
+        whitelist = whitelist_;
+    }
     if (!options.cwd.empty()) {
-        std::expected<std::filesystem::path, std::string> fenced = Confine(options.cwd);
-        if (!fenced) return std::unexpected(fenced.error());
-        confined.cwd = fenced->string();
+        std::expected<std::filesystem::path, std::string> canon = Canonical(options.cwd);
+        if (!canon) return std::unexpected(canon.error());
+        anchor = RootForExecCwd(*canon);
+        if (anchor.empty() || !IsWithin(*canon, anchor))
+            return std::unexpected(std::format("exec {}: outside workspace (no session root anchor)",
+                                               options.cwd));
+        confined.cwd = canon->string();
     }
     if (options.writable_roots.has_value()) {
         std::vector<std::string> roots;
         roots.reserve(options.writable_roots->size());
         for (const std::string& root : *options.writable_roots) {
-            std::expected<std::filesystem::path, std::string> fenced = Confine(root);
-            if (!fenced) return std::unexpected(fenced.error());
-            roots.push_back(fenced->string());
+            // writable root 必须落在 cwd 锚定的会话围栏内（cwd 缺省时退调用线程路由）；
+            // 显式白名单（如临时目录）照旧放行——与 Confine 同一放行面。
+            std::expected<std::filesystem::path, std::string> canon = Canonical(root);
+            if (!canon) return std::unexpected(canon.error());
+            const std::filesystem::path fence = anchor.empty() ? RootForCallingThread() : anchor;
+            const bool within = IsWithin(*canon, fence) ||
+                                std::any_of(whitelist.begin(), whitelist.end(),
+                                            [&canon](const std::filesystem::path& w) {
+                                                return IsWithin(*canon, w);
+                                            });
+            if (!within)
+                return std::unexpected(std::format("exec writable root {}: outside workspace",
+                                                   root));
+            roots.push_back(canon->string());
         }
         confined.writable_roots = std::move(roots);
     }

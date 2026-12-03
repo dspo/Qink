@@ -670,6 +670,43 @@ set_target_properties(thinking_channel_test PROPERTIES
 )
 add_test(NAME thinking_channel COMMAND thinking_channel_test)
 
+# ---- thinking_link_test：ThinkingLink 全链 headless 回归（P0c，方案 §3/§6/§7/§8.2/§11）----
+# QCoreApplication 纯控制台（pty_test 同款，绝不打开 GUI）。覆盖：多活会话与
+# kExecutionWorld 进程级 seam 的 root 路由（围栏端到端）、requestFiles 异步化与
+# 取消代际、JSONL 快照恢复 append-only、背压 resync、HotReload drain（自然/强释）、
+# 业务 get_commands 广告命令面（真实 business/agent.js，零网络）、.qbc 双态事件
+# 序列对照（fixture 经 harness_qbc_compile 编译）。验证：ctest -R thinking_link。
+set(THINKING_FIXTURE_SRC "${CMAKE_CURRENT_SOURCE_DIR}/src/backend/thinking_tests/fixtures")
+set(THINKING_FIXTURE_OUT "${CMAKE_BINARY_DIR}/thinking_fixtures")
+file(MAKE_DIRECTORY "${THINKING_FIXTURE_OUT}")
+add_custom_command(
+    OUTPUT "${THINKING_FIXTURE_OUT}/echo.qbc"
+    COMMAND harness_qbc_compile -o "${THINKING_FIXTURE_OUT}/echo.qbc"
+            -n "thinking_echo" -m "${THINKING_FIXTURE_SRC}/echo.js"
+    DEPENDS "${THINKING_FIXTURE_SRC}/echo.js"
+    VERBATIM)
+add_custom_target(thinking_fixture_echo_qbc
+    DEPENDS "${THINKING_FIXTURE_OUT}/echo.qbc"
+)
+add_dependencies(thinking_fixture_echo_qbc harness_qbc_compile)
+add_executable(thinking_link_test
+    src/backend/thinking_link_test.cpp
+    src/backend/ThinkingLink.cpp
+    src/backend/execworld/SteerExecutionWorld.cpp
+)
+add_dependencies(thinking_link_test thinking_fixture_echo_qbc business-build)
+target_include_directories(thinking_link_test PRIVATE src/backend)
+target_compile_definitions(thinking_link_test PRIVATE
+    "STEER_SOURCE_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}\""
+    "STEER_THINKING_BUSINESS_ENTRY=\"${CMAKE_CURRENT_SOURCE_DIR}/src/thinking/business/agent.js\""
+)
+target_link_libraries(thinking_link_test PRIVATE Qt6::Core Qt6::Concurrent thinkingjs::harness)
+set_target_properties(thinking_link_test PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+    AUTOMOC ON
+)
+add_test(NAME thinking_link COMMAND thinking_link_test)
+
 # ---- Linux 桌面集成：hicolor 图标 + .desktop（安装/打包时生效，非目标源）----
 if(UNIX AND NOT APPLE)
     install(FILES resources/brand/app-icon.png

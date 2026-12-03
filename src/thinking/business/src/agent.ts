@@ -1335,9 +1335,18 @@ if (cfg.interactive === "1") {
   const closed = new Promise<void>((res) => {
     closeResolve = res;
   });
+  // 业务广告命令面（P0c，dispatch.ts get_commands 接线）：只声明有业务模块支撑的
+  // 能力（compaction / router 模型路由 / session 分支），不假装更多；执行命令化接线
+  // 归后续 PR，宿主 ThinkingLink 与本地内建合并出 suggest `/` 清单。
+  const advertisedCommands = [
+    { name: "compact", detail: "压缩上下文（compaction）" },
+    { name: "model", detail: "切换模型（router/providers）" },
+    { name: "fork", detail: "分叉会话（session 分支）" },
+  ];
   __interactiveRoutes = {
     startTurn: (text: string, quotes?: unknown) => runTurn(text, quotes),
     close: () => closeResolve(),
+    getCommands: () => emit("commands", { items: advertisedCommands }),
   };
   // 宿主命令通道（engine:host）：SessionHandle::PostCommand 注入，worker 线程串行
   // 到达；dispatch 只入队，安全边界 drain 语义全在既有 loop。

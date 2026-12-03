@@ -96,6 +96,21 @@ check("close_without_route_rejected", closeNoHook.ok === false);
 setCurrentRunScope(undefined); // agent loop 结束时的清理动作（agent.ts 同款）
 check("cleared_back_to_idle", currentRunScope() === undefined);
 
+// ---- 5. get_commands：业务广告命令面（P0c）——只声明不执行，无接线拒绝 ----
+
+const gcNoRoute = handleCommand('{"cmd":"get_commands"}');
+check("gc_without_route_rejected", gcNoRoute.ok === false && gcNoRoute.error === "idle_no_getCommands");
+let gcAsked = false;
+const gcRoutes = { getCommands: () => (gcAsked = true) };
+const gc = handleCommand('{"cmd":"get_commands"}', gcRoutes);
+check("gc_ok_commands", gc.ok === true && gc.queued === "commands");
+check("gc_route_invoked", gcAsked === true);
+// 运行态同样可达（广告命令面与 run 状态正交）
+setCurrentRunScope(createRunScope());
+const gcRunning = handleCommand('{"cmd":"get_commands"}', gcRoutes);
+check("gc_running_state_ok", gcRunning.ok === true && gcRunning.queued === "commands");
+setCurrentRunScope(undefined);
+
 // ---- 汇总 ----
 
 const ok = failures.length === 0;

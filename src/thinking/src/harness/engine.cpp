@@ -417,6 +417,10 @@ bool SessionHandle::entry_settled() const {
     return settled_;
 }
 
+std::thread::id SessionHandle::worker_thread_id() const {
+    return worker_->thread_id();
+}
+
 void SessionHandle::NotifySettled() {
     {
         std::scoped_lock lk(mu_);

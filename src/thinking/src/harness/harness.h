@@ -383,6 +383,9 @@ public:
     }
     // 入口 promise 是否已落定（会话结束判据；与 state() 正交：落定后 ctx 仍存活至句柄销毁）。
     [[nodiscard]] bool entry_settled() const;
+    // 会话专属 Worker 常驻线程 id（P0c：宿主多会话 root 路由的绑键——fs/Spawn 原语
+    // 恒在该线程调用，一线程一会话；线程启动失败不产生句柄，此处必有值）。
+    [[nodiscard]] std::thread::id worker_thread_id() const;
 
     // 注入控制命令（方案 §3.2）：JSON 文本投递到 worker 线程，转交业务经
     // engine:host 注册的 onCommand 处理器（业务 control dispatcher 消费，只入队、

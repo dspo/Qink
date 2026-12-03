@@ -2,7 +2,7 @@
 // JSON 命令 → 既有 steering/follow-up 双队列与 RunScope（agent loop 的 drain 语义
 // 完全复用 control.ts，本模块**只入队、不直插安全边界**，不新造队列）。
 //
-// 命令集：{cmd:"user_message"|"steer"|"follow_up"|"abort"|"close", ...}
+// 命令集：{cmd:"user_message"|"steer"|"follow_up"|"abort"|"close"|"get_commands", ...}
 //   - user_message：空闲态（无活动 run）→ routes.startTurn 开新 turn；运行态按 pi
 //     语义入 follow-up 队列（非打断；自然停止点 drain 后继续跑）。
 //   - steer：运行态入 steering 队列（下一次模型请求边界 drain，中途改道）；空闲态
@@ -13,6 +13,9 @@
 //     既有守卫）；空闲态为幂等 no-op。
 //   - close：交互式会话收尾（routes.close 由交互式入口接线；非方案必选命令，P0a
 //     为测试/宿主接缝保留）。
+//   - get_commands：业务广告命令面（P0c，pi get_commands 等价）——routes.getCommands
+//     由交互式入口接线（emit("commands", {items}) 回流宿主 ThinkingLink，与本地
+//     内建合并出 suggest `/` 清单）；无接线拒绝（ok:false），不假装有命令面。
 //
 // 空闲判定复用 control.ts 的 currentRunScope()：agent loop 进入时设置、结束即清空
 // （agent.ts run 结束处 setCurrentRunScope(undefined)），无额外状态。
@@ -34,15 +37,17 @@ export interface HostCommand {
 /** 分发结果（业务面板/测试观测用；ok=false 时 error 说明原因）。 */
 export interface DispatchResult {
   ok: boolean;
-  /** 落点：steering / follow_up 队列、开新 turn、取消、幂等 no-op、会话收尾。 */
-  queued?: "steering" | "follow_up" | "turn_start" | "abort" | "noop" | "close";
+  /** 落点：steering / follow_up 队列、开新 turn、取消、幂等 no-op、会话收尾、命令面。 */
+  queued?: "steering" | "follow_up" | "turn_start" | "abort" | "noop" | "close" | "commands";
   error?: string;
 }
 
-/** 交互式宿主接线（空闲态开 turn / 会话收尾由交互式入口提供）。 */
+/** 交互式宿主接线（空闲态开 turn / 会话收尾 / 广告命令面由交互式入口提供）。 */
 export interface DispatchRoutes {
   startTurn?: (text: string, quotes?: unknown) => void;
   close?: () => void;
+  /** get_commands 应答接线（P0c）：入口 emit("commands", {items}) 回流宿主。 */
+  getCommands?: () => void;
 }
 
 // 命令文本 → user 消息（steering / follow-up 队列元素；与 agent loop 落盘路径同构）。
@@ -113,6 +118,13 @@ export function handleCommand(json: string, routes: DispatchRoutes = {}): Dispat
       if (routes.close === undefined) return { ok: false, error: "idle_no_close" };
       routes.close();
       return { ok: true, queued: "close" };
+    }
+    case "get_commands": {
+      // 广告命令面（P0c）：只声明能力，不执行——宿主 suggest `/` 清单源；执行命令
+      // 仍走 user_message 文本（`/compact` 等）或后续命令化接线。
+      if (routes.getCommands === undefined) return { ok: false, error: "idle_no_getCommands" };
+      routes.getCommands();
+      return { ok: true, queued: "commands" };
     }
     default:
       return { ok: false, error: "unknown_cmd" };

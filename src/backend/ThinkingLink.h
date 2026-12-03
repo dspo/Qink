@@ -1,6 +1,6 @@
 #pragma once
 
-// ThinkingLink（P0b-2，接线方案 §2/§3.2/§5/§7/§11）：进程内 thinking 会话的 QML
+// ThinkingLink（P0c，接线方案 §2/§3.2/§5/§7/§11）：进程内 thinking 会话的 QML
 // 单例链路，API 表面逐字符合冻结契约（ThinkingPort，UI 篇 §10）——总装时 UI 的
 // mock 实现委派到本单例，API 不变。
 //
@@ -8,23 +8,34 @@
 //         stateChanged(busy,unread,failed) / commandsReady(list) / filesReady(query,list)
 //   方法：open(sessionId,workspaceRoot) / sendUser(text,quotes) / steer / followUp /
 //         abort(reason) / approve(id,decision)（P3a 前 no-op）/
-//         requestCommands() / requestFiles(query) / close()
+//         requestCommands() / requestFiles(query) / close() / forceClose()
+//   运维面（非契约，P0c）：reloadEntry(entryPath)——排空在途会话后 HotReload 切换
+//         业务入口代际（方案 §8.2 双态 / harness HotReload drain 语义）。
 //
-// 线程模型（方案 §7）：EventSink 在 worker 线程同步回调 → ThinkingChannel::FrameBuffer
-//（mutex MPSC + 背压帽 4096）→ 主线程 40ms QTimer 合帧 → queued 信号发射。sink 契约
-//（harness.h ①②③）在 push 路径成立：只入队 + 一次 queued 唤醒，立即返回。
+// 线程模型（方案 §7）：EventSink 在 worker 线程同步回调 → 每会话独立
+// FrameBuffer（mutex MPSC + 背压帽 4096）→ 主线程 40ms QTimer 合帧 → queued 信号
+// 发射。sink 契约（harness.h ①②③）在 push 路径成立：只入队 + 一次 queued 唤醒。
 //
-// 会话驱动：harness::Engine::StartEntry 启动 business/agent.js（interactive=1 可重入
-// 入口，P0b-2 §5），SessionHandle 句柄非拥有观察（Engine 持有）；命令注入走
-// PostCommand → business dispatch（user_message/steer/follow_up/abort/close/approve）。
+// 多活会话（P0c，方案 §3）：map<sessionId, SessionSlot> 并存，一会话一专属
+// Worker（harness StartSession 语义）。信号面无 sessionId 字段（冻结契约）——
+// event/stateChanged/snapshotReady 只外发**活跃槽位**（最后 open 的会话，即当前
+// sheet）；后台会话照常跑：事件进各自缓冲、主线程 tick 静默应用状态（busy/unread）
+// 后丢弃（落盘 JSONL 权威；在途 delta 由 message_end 全文收敛，方案 §7 背压同源
+// 语义）。重绑定（断档 resync / 换页返回）= 缓冲丢弃 + snapshotReady 重取。
 //
-// 执行世界：首次 open 时 harness::seam::kExecutionWorld ← SteerExecutionWorld（诊断名
-// "steer-workspace"，方案 §4）；后续 open 按会话 SetWorkspaceRoot 重定向。Spawn 台账
-// 由 Provider 记录，forceClose 统一 kill 进程组。
+// root 路由（P0c，kExecutionWorld 是进程级 seam）：多会话不同 workspaceRoot 的
+// 围栏路由在 SteerExecutionWorld 内解决——fs/Spawn 按会话 Worker 线程绑定
+//（BindThreadRoot，StartEntry 返回后登记；收尾解除），Exec 按 cwd 锚定，兜底
+// default root = 最近一次 open（详见 SteerExecutionWorld.h 路由策略）。本层职责：
+// open 时 SetWorkspaceRoot（default）+ StartEntry 后 BindThreadRoot（会话级）。
 //
 // 快照（方案 §6/§11）：open(既有 sessionId) 读 JSONL v3（<root>/.steer/thinking/
 // sessions/<id>.jsonl）→ SnapshotEntriesOf（行序确定）→ snapshotReady；断档 resync =
 // UI 重 open。blockId = rowId + ":" + seq 的「消息内块序」重建归 UI 归约器。
+//
+// requestFiles（P0c 异步化）：QtConcurrent 全局池递归遍历（限深 8、帽 200 不变），
+// 结果 queued 回主线程；取消 = 代际取代（新 query ++gen，旧结果到达即弃）——
+// 世界围栏对象按 shared_ptr 快照捕获，遍历线程安全（world 内部 mutex）。
 
 #include "ThinkingChannel.h"
 
@@ -38,6 +49,7 @@
 #include <QtQml/qqmlengine.h>
 
 #include <atomic>
+#include <map>
 #include <memory>
 #include <string>
 
@@ -64,7 +76,9 @@ public:
     ThinkingLink &operator=(const ThinkingLink &) = delete;
 
     // ---- 冻结契约：方法面 ----
-    // sessionId 为空 = 新会话（铸 id 并落 JSONL）；非空 = 既有会话（先发快照再续跑）。
+    // sessionId 为空 = 新会话（铸 id 并落 JSONL）；非空 = 既有会话。会话已在途 →
+    // 重绑定（resync：缓冲弃 + 快照重取，不重启入口）；已落定/不存在 → 快照 + 重启
+    // 入口（恢复演练，append-only 续写同一 JSONL）。
     Q_INVOKABLE void open(const QString &sessionId, const QString &workspaceRoot);
     // quotes：UI 篇 §10 schema 数组 [{text, comment, source{rowId, blockId, start, end}, anchors?}]，
     // 随 user_message 原样注入业务（dispatch.ts 透传，引用块格式归业务装配）。
@@ -75,24 +89,28 @@ public:
     Q_INVOKABLE void abort(const QString &reason);
     // P3a 审批通道前的 no-op（围栏内自动放行，UI 须明示徽标——不假装有人工审批）。
     Q_INVOKABLE void approve(const QString &id, const QString &decision);
-    // suggest `/` 源：本地五条内建 + PostCommand get_commands（业务广告命令，P0b-2 期
-    // 业务侧尚无该面，回执 unknown_cmd 无害——总装期对齐）。
+    // suggest `/` 源：本地五条内建立即回（契约保留），另发 get_commands 到业务——
+    // 业务广告命令面（dispatch.ts get_commands → commands 事件）回流后与本地合并
+    // 去重，再发一次 commandsReady（UI 取并集即可）。
     Q_INVOKABLE void requestCommands();
-    // suggest `@` 源：kExecutionWorld ListDir 自 workspaceRoot 递归（限深 8、帽 200），
-    // 名含 query（大小写不敏感）子串命中。
+    // suggest `@` 源：QtConcurrent 池按 active 会话 workspaceRoot 递归遍历（限深 8、
+    // 帽 200），filesReady queued 回主线程；新 query 取代旧 query（代际取消）。
     Q_INVOKABLE void requestFiles(const QString &query);
-    // 会话收尾：RequestAbort("sheet_close") + close 命令（业务响应后入口落定，
-    // Wait/graceMs 归 QML 终止编排；恢复期以同一 sessionId 重 open 走快照续跑）。
+    // 会话收尾（active）：RequestAbort("sheet_close") + close 命令（业务响应后入口
+    // 落定，slot 由 tick 扫除；恢复期以同一 sessionId 重 open 走快照续跑）。
     Q_INVOKABLE void close();
     // 强释兜底（SheetLifecycle.forceHook，宽限到点宿主调用）：Spawn 台账统一 kill
-    // 进程组 + Engine 级停机回收（drain 超时强制取消，harness 回收语义，有界阻塞）。
+    // 进程组 + 全部会话 Engine 级停机回收（drain 超时强制取消，有界阻塞）。
     Q_INVOKABLE void forceClose();
     // 可见性注入（body 按 proj.shown 喂）：unread = 后台（不可见）期间 turn 收尾。
     Q_INVOKABLE void notifyShown(bool shown);
+    // P0c 运维面：排空全部在途会话（abort + close 命令，逐会话有界 Wait；超时槽位
+    // 走 Engine 级强释兜底）→ Engine::HotReload 切换入口代际；新 open 用新入口。
+    Q_INVOKABLE void reloadEntry(const QString &entryPath);
 
     // ---- 冻结契约：信号面 ----
 signals:
-    // Pi 事件词汇（§0 表），已合帧（40ms，delta 每 tick 每行单事件）。
+    // Pi 事件词汇（§0 表），已合帧（40ms，delta 每 tick 每行单事件）；仅 active 会话。
     void event(const QString &type, const QVariant &payload);
     // JSONL 回放快照（entries：解析后的行对象 + rowSeq；blockId 重建归 UI 归约器）。
     void snapshotReady(const QString &sessionId, const QVariant &entries);
@@ -100,33 +118,50 @@ signals:
     void commandsReady(const QVariantList &list);
     void filesReady(const QString &query, const QVariantList &list);
 
+    // ---- 测试/诊断面（非契约）----
+public:
+    // 在途会话数（测试等落定扫除用）。
+    Q_INVOKABLE int activeSessions() const { return static_cast<int>(m_sessions.size()); }
+
 private:
+    // 一会话一槽位：独立句柄观察、独立帧缓冲、独立状态。handle 由 Engine 持有
+    //（非拥有观察）；sink 回调线程安全全靠 frame.Push 与 kick 原子位。
+    struct SessionSlot {
+        QString id;
+        QString workspaceRoot;
+        QString jsonlPath;
+        harness::SessionHandle *handle = nullptr;
+        steer::thinking::FrameBuffer frame;
+        bool busy = false;
+        bool unread = false;
+        bool failed = false;
+        quint64 droppedReported = 0;  // 已告警的丢弃计数（背压只告警一次增量）
+    };
+
     void ensureEngine();
     void ensureWorld(const QString &workspaceRoot);
-    void startSession(const QString &sessionId, const QString &workspaceRoot);
-    void emitSnapshot(const QString &sessionId);
-    QString sessionPathOf(const QString &sessionId) const;
+    void startSession(SessionSlot &slot);
+    void emitSnapshot(const QString &sessionId, const QString &jsonlPath);
+    void closeSlot(SessionSlot &slot);
+    void sweepSettled();
     QString mintSessionId() const;
     QString resolveEntryPath() const;
     void pushCommand(const QString &json);
     void drainFrame();
-    void applyState(const QString &type);
+    static void applyState(SessionSlot &slot, const QString &type, bool active, bool shown);
     void emitStateChanged();
+    void emitCommandsMerged(const std::string &payload);
 
-    // 帧缓冲（先于 engine 声明：析构逆序——engine 先停机回收，sink 不再回调后
-    // frame 才随对象析构，teardown 竞态对齐 harness tearing_down 语义）。
-    steer::thinking::FrameBuffer m_frame;
-    std::unique_ptr<harness::Engine> m_engine;
-    harness::SessionHandle *m_handle = nullptr;  // Engine 持有所有权，非拥有观察
-    std::shared_ptr<SteerExecutionWorld> m_world;
-    QTimer *m_tick = nullptr;                    // 40ms 合帧 tick（open 启动，close 停）
+    // 生命周期与析构序：Engine 停机回收（join 全部 worker，sink 不再回调）必须先于
+    // 槽位析构（FrameBuffer 不得在 sink 在途时销毁）——forceClose/dtor 显式先
+    // m_engine.reset() 再清 m_sessions；成员声明序（sessions 先于 engine）作双保险。
+    QTimer *m_tick = nullptr;                    // 40ms 合帧 tick（有会话即跑）
     std::atomic<bool> m_kickPending{false};      // queued 唤醒去重（sink 高频回调）
-    QString m_sessionId;
-    QString m_sessionPath;
-    QString m_workspaceRoot;
-    bool m_busy = false;
-    bool m_unread = false;
-    bool m_failed = false;
+    std::map<QString, std::unique_ptr<SessionSlot>> m_sessions;
+    SessionSlot *m_active = nullptr;             // 信号外发绑定（最后 open 的会话）
+    std::unique_ptr<harness::Engine> m_engine;
+    std::shared_ptr<SteerExecutionWorld> m_world;
     bool m_shown = true;
-    quint64 m_droppedReported = 0;               // 已告警的丢弃计数（背压只告警一次增量）
+    quint64 m_filesGen = 0;                      // requestFiles 取消代际（仅主线程访问）
+    QVariantList m_localCommands;                // 本地五条内建（契约保留）
 };

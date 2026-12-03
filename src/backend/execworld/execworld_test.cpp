@@ -277,6 +277,68 @@ int main() {
         Check(ledger.LiveSpawns() == 0, "ledger.expired_pruned_on_terminate");
     }
 
+    // ---- 多会话 root 路由（P0c）：线程绑定表 + Exec cwd 锚定，互不串 root ----
+    {
+        const std::string rootA = MakeTempDir("steer-exec-route-a");
+        const std::string rootB = MakeTempDir("steer-exec-route-b");
+        WriteRaw(rootA + "/in_a.txt", "a");
+        WriteRaw(rootB + "/in_b.txt", "b");
+        SteerExecutionWorld routed(rootA);
+
+        // 线程绑定：线程 A 绑 rootA、线程 B 绑 rootB——fs 围栏各按绑定 root。
+        std::atomic<bool> ok_a{false}, ok_b{false}, deny_cross{true};
+        std::thread ta([&] {
+            routed.BindThreadRoot(std::this_thread::get_id(), rootA);
+            ok_a = static_cast<bool>(routed.ReadFile(rootA + "/in_a.txt"));
+            if (routed.ReadFile(rootB + "/in_b.txt").has_value()) deny_cross = false;
+            routed.UnbindThreadRoot(std::this_thread::get_id());
+        });
+        std::thread tb([&] {
+            routed.BindThreadRoot(std::this_thread::get_id(), rootB);
+            ok_b = static_cast<bool>(routed.ReadFile(rootB + "/in_b.txt"));
+            if (routed.ReadFile(rootA + "/in_a.txt").has_value()) deny_cross = false;
+            routed.UnbindThreadRoot(std::this_thread::get_id());
+        });
+        ta.join();
+        tb.join();
+        Check(ok_a && ok_b, "route.thread_binding_per_root");
+        Check(deny_cross, "route.thread_binding_denies_cross_root");
+        Check(routed.BoundThreadCount() == 0, "route.unbind_clears_table");
+
+        // Exec cwd 锚定（临时 exec 线程无线程身份）：cwd 在绑定 rootB 内 → 放行且
+        // 隔离；cwd 在全部 root 外 → 拒绝（fail-closed）。default root（rootA）不因
+        // rootB 会话的 exec 串围栏。
+        // cwd 锚定需要 rootB 在绑定表内：keeper 线程持 rootB 绑定（模拟第二会话），
+        // 主线程（绑 rootA）以 cwd=rootB 发 exec——exec 跑在临时线程（无线程身份），
+        // 围栏必须按 cwd 锚到 rootB，绝不落回主线程绑定/default。
+        routed.BindThreadRoot(std::this_thread::get_id(), rootA);
+        std::atomic<bool> bound_b{false};
+        std::thread keeper([&] {
+            routed.BindThreadRoot(std::this_thread::get_id(), rootB);
+            bound_b = true;
+            std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        });
+        while (!bound_b) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        ExecOptions inB;
+        inB.cwd = rootB;
+        const auto execB = routed.Exec("true", inB);
+        Check(execB.has_value(), "route.exec_anchored_to_bound_root");
+        ExecOptions out;
+        out.cwd = rootB + "/../outside-epoch";
+        const auto execOut = routed.Exec("true", out);
+        Check(!execOut.has_value(), "route.exec_rejects_outside_all_roots");
+        ExecOptions noCwd;
+        const auto execDefault = routed.Exec("true", noCwd);
+        Check(execDefault.has_value(), "route.exec_no_cwd_falls_back_to_default");
+        keeper.join();
+        routed.UnbindThreadRoot(std::this_thread::get_id());
+        routed.UnbindAllThreadRoots();
+
+        std::error_code rec;
+        fs::remove_all(rootA, rec);
+        fs::remove_all(rootB, rec);
+    }
+
     // 清理夹具（符号链接/文件一并递归删）
     std::error_code ec;
     fs::remove_all(root, ec);
