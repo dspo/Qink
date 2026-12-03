@@ -133,7 +133,7 @@ interface DevGit {
   /** key = `${staged ? "staged" : "worktree"}:${绝对路径}` */
   diffs: Map<string, string>;
   commits: DevCommit[];
-  /** gitCommit 的确定性 hash 序号（递增，十六进制补齐 40 位） */
+  /** gitCommit / gitCommitPaths 共用的确定性 hash 序号（递增，十六进制补齐 40 位） */
   commitSeq: number;
 }
 
@@ -389,8 +389,27 @@ function handleStageHunk(git: DevGit, params: Record<string, unknown>): unknown 
   return { ok: true };
 }
 
-/** git 九件套的内存实现（与宿主 GitService 的结果形状一致）：读五件套 +
- * 写四件套（stage/stageHunk/unstage/commit，仅暂存区与提交，无 amend/force） */
+/** 新提交落账（gitCommit / gitCommitPaths 共用）：确定性 hash、父接旧 head、
+ * HEAD 装饰前移（旧 head 只留分支/标签装饰）；返回新 hash */
+function recordCommit(git: DevGit, message: string, rels: string[]): string {
+  git.commitSeq += 1;
+  const hash = git.commitSeq.toString(16).padStart(40, "0");
+  const head = git.commits[0];
+  if (head) head.refs = head.refs.split(", ").filter((one) => !one.startsWith("HEAD")).join(", ");
+  git.commits.unshift({
+    hash,
+    author: "开发演示",
+    date: new Date().toISOString(),
+    subject: message.split("\n")[0]!,
+    parents: head ? [head.hash] : [],
+    refs: `HEAD -> ${git.branch}`,
+    paths: rels,
+  });
+  return hash;
+}
+
+/** git 十件套的内存实现（与宿主 GitService 的结果形状一致）：读五件套 +
+ * 写五件套（stage/stageHunk/unstage/commit/commitPaths，仅暂存区与提交，无 amend/force） */
 function handleGit(fs: Map<string, DevNode>, git: DevGit, method: FsMethod, params: Record<string, unknown>): unknown {
   switch (method) {
     case "gitStage":
@@ -404,20 +423,7 @@ function handleGit(fs: Map<string, DevNode>, git: DevGit, method: FsMethod, para
       if (!message) return { ok: false, error: "提交信息不能为空" };
       const staged = git.files.filter((one) => one.staged);
       if (staged.length === 0) return { ok: false, error: "没有已暂存的改动" };
-      git.commitSeq += 1;
-      const hash = git.commitSeq.toString(16).padStart(40, "0");
-      const head = git.commits[0];
-      // HEAD 装饰随新提交前移（旧 head 只留分支/标签装饰）
-      if (head) head.refs = head.refs.split(", ").filter((one) => !one.startsWith("HEAD")).join(", ");
-      git.commits.unshift({
-        hash,
-        author: "开发演示",
-        date: new Date().toISOString(),
-        subject: message.split("\n")[0]!,
-        parents: head ? [head.hash] : [],
-        refs: `HEAD -> ${git.branch}`,
-        paths: staged.map((one) => one.path.slice(DEV_ROOT.length + 1)),
-      });
+      const hash = recordCommit(git, message, staged.map((one) => one.path.slice(DEV_ROOT.length + 1)));
       for (const file of staged) {
         git.diffs.delete(`staged:${file.path}`);
         const node = fs.get(file.path);
@@ -430,6 +436,36 @@ function handleGit(fs: Map<string, DevNode>, git: DevGit, method: FsMethod, para
           file.index = " ";
           file.staged = false;
         }
+      }
+      return { ok: true, hash };
+    }
+    case "gitCommitPaths": {
+      // 部分提交（git commit -m message -- paths）：仅提交指定路径的工作树
+      // 内容，其余已暂存改动保留（严格隔离，按组提交用）
+      const message = String(params.message ?? "").trim();
+      if (!message) return { ok: false, error: "提交信息不能为空" };
+      const paths = [
+        ...new Set(
+          Array.isArray(params.paths)
+            ? (params.paths as unknown[]).filter((one): one is string => typeof one === "string")
+            : [],
+        ),
+      ];
+      if (paths.length === 0) return { ok: false, error: "paths 不能为空" };
+      if (paths.some((one) => !one.startsWith(`${DEV_ROOT}/`))) return { ok: false, error: "path outside repository" };
+      const files = paths.map((one) => git.files.find((file) => file.path === one));
+      const missing = paths.find((_, index) => !files[index]);
+      if (missing) return { ok: false, error: `pathspec 未命中任何变更：${missing}` };
+      const hash = recordCommit(git, message, paths.map((one) => one.slice(DEV_ROOT.length + 1)));
+      for (const file of files) {
+        if (!file) continue;
+        // 取工作树内容进提交：两侧 diff 一并清除，文件离开变更列表；
+        // 不在 paths 里的文件（含已暂存的）一律不碰
+        git.diffs.delete(`staged:${file.path}`);
+        git.diffs.delete(`worktree:${file.path}`);
+        const node = fs.get(file.path);
+        if (node?.kind === "file") node.mtime = Math.max(Date.now(), node.mtime + 1);
+        git.files.splice(git.files.indexOf(file), 1);
       }
       return { ok: true, hash };
     }
@@ -660,7 +696,8 @@ export function handle(
     method === "gitStage" ||
     method === "gitStageHunk" ||
     method === "gitUnstage" ||
-    method === "gitCommit"
+    method === "gitCommit" ||
+    method === "gitCommitPaths"
   )
     return handleGit(fs, git, method, params);
   if (method === "search") return handleSearch(fs, params);

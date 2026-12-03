@@ -7,9 +7,10 @@
  * （message 多行输入 + 提交按钮，仅提交已暂存）。动作经 CommitSession 走
  * 宿主 gitStage/gitUnstage/gitCommit；启用条件是 git.ts 的纯函数。
  * changelists 侧：「新建分组」、组头菜单（重命名/删除，default 禁删）、
- * 文件行归类菜单（含 default「取消归类」）、每组提交入口（先 stage 该组
- * 未暂存文件再 gitCommit，经 ChangelistCommitSession）。分组元数据动作经
- * ChangelistSession；启用条件/分组重组是 changelist.ts 的纯函数。
+ * 文件行归类菜单（含 default「取消归类」）、每组提交入口（gitCommitPaths
+ * 仅提交本组文件，其他组已暂存改动保留——严格隔离，经
+ * ChangelistCommitSession）。分组元数据动作经 ChangelistSession；
+ * 启用条件/分组重组是 changelist.ts 的纯函数。
  * 不做 hunk 级部分提交 / amend / 丢弃工作树改动 / 拖拽排序（安全边界）。
  */
 import { useState } from "react";
@@ -271,7 +272,7 @@ export function ChangesPanel(props: ChangesPanelProps) {
                     <button
                       type="button"
                       className="tool-button changelist-commit-toggle"
-                      title={`提交分组 ${group.name}（自动暂存该组未暂存文件）`}
+                      title={`提交分组 ${group.name}（仅提交本组文件，其他暂存改动保留）`}
                       aria-expanded={commitOpenId === group.id}
                       disabled={group.files.length === 0}
                       onClick={() => setCommitOpenId(commitOpenId === group.id ? null : group.id)}
@@ -359,12 +360,12 @@ export function ChangesPanel(props: ChangesPanelProps) {
                     onChange={(event) => onGroupMessageChange(group.id, event.target.value)}
                   />
                   <div className="commit-actions">
-                    <span className="commit-count">{group.files.length} 个变更 · 未暂存将自动暂存</span>
+                    <span className="commit-count">仅提交本组 {group.files.length} 个文件</span>
                     <button
                       type="button"
                       className="commit-submit"
                       disabled={!groupCommittable}
-                      title={draft.message.trim() ? `暂存并提交分组 ${group.name}` : "提交信息必填"}
+                      title={draft.message.trim() ? `仅提交分组 ${group.name} 的 ${group.files.length} 个文件` : "提交信息必填"}
                       onClick={() => onGroupCommit(group.id)}
                     >
                       提交

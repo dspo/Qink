@@ -283,7 +283,7 @@ describe("BlameSession", () => {
   });
 });
 
-describe("GitApi 写三件套", () => {
+describe("GitApi 写五件套", () => {
   test("stage/unstage 发 gitStage/gitUnstage（paths 原样透传），ok:true 静默 resolve", async () => {
     const { bridge, rpc, api } = setup();
     const staging = api.stage(["/repo/a.ts", "/repo/b.ts"]);
@@ -314,6 +314,29 @@ describe("GitApi 写三件套", () => {
     const committing = api.commit("feat: x");
     respond(bridge, 0, { ok: true });
     await expect(committing).rejects.toThrow("gitCommit：应答缺少 hash");
+    rpc.dispose();
+  });
+
+  test("commitPaths 发 gitCommitPaths（message/paths 原样透传），返回新 hash；ok:false 抛 Error", async () => {
+    const { bridge, rpc, api } = setup();
+    const committing = api.commitPaths("feat: x", ["/repo/a.ts", "/repo/b.ts"]);
+    expect(bridge.requests[0]).toMatchObject({
+      method: "gitCommitPaths",
+      params: { message: "feat: x", paths: ["/repo/a.ts", "/repo/b.ts"] },
+    });
+    respond(bridge, 0, { ok: true, hash: "abc1234" });
+    expect(await committing).toBe("abc1234");
+    const failing = api.commitPaths("feat: y", ["/repo/a.ts"]);
+    respond(bridge, 1, { ok: false, error: "paths 不能为空" });
+    await expect(failing).rejects.toThrow("paths 不能为空");
+    rpc.dispose();
+  });
+
+  test("commitPaths 应答缺 hash → 抛 Error（契约防御）", async () => {
+    const { bridge, rpc, api } = setup();
+    const committing = api.commitPaths("feat: x", ["/repo/a.ts"]);
+    respond(bridge, 0, { ok: true });
+    await expect(committing).rejects.toThrow("gitCommitPaths：应答缺少 hash");
     rpc.dispose();
   });
 

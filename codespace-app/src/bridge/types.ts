@@ -117,6 +117,11 @@ export type GitStageHunkResult = GitWriteResult;
  * 空 message / 无暂存改动 → ok:false */
 export type GitCommitResult = { ok: true; hash: string } | FsError;
 
+/** gitCommitPaths 成功：新提交 hash。部分提交（git commit -m message -- paths）：
+ * 仅提交指定路径的工作树内容，其余已暂存改动保留（严格隔离，按组提交用）。
+ * params {message, paths}；空 message / 空 paths → ok:false */
+export type GitCommitPathsResult = GitCommitResult;
+
 /** changelist 分组（应用层变更组织元数据，非 git）；default（id="default"）恒在，
  * 未归类文件归 default。跨会话持久化由宿主 ChangelistStore 负责（per-project JSON） */
 export interface Changelist {
@@ -149,7 +154,7 @@ export interface SearchMatch {
  * 命中数超 limit → truncated:true */
 export type SearchResult = { ok: true; matches: SearchMatch[]; truncated: boolean } | FsError;
 
-/** request 的 method 取值（读五件套 + writeText + git 只读五件套 + git 写四件套
+/** request 的 method 取值（读五件套 + writeText + git 只读五件套 + git 写五件套
  * + changelists 五件套 + search） */
 export type FsMethod =
   | "readDir"
@@ -167,6 +172,7 @@ export type FsMethod =
   | "gitStageHunk"
   | "gitUnstage"
   | "gitCommit"
+  | "gitCommitPaths"
   | "changelists"
   | "changelistCreate"
   | "changelistRename"

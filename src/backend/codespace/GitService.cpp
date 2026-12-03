@@ -315,6 +315,30 @@ QVariantMap GitService::commit(const QString &root, const QString &message)
     return {{"ok", true}, {"hash", head["stdout"].toString().trimmed()}};
 }
 
+QVariantMap GitService::commitPaths(const QString &root, const QString &message, const QStringList &paths)
+{
+    const QString msg = message.trimmed();
+    if (msg.isEmpty())
+        return {{"ok", false}, {"error", "empty commit message"}};
+    if (paths.isEmpty())
+        return {{"ok", false}, {"error", "no paths"}};
+    // 先 add 指定路径：未跟踪文件须先入索引（git commit -- <untracked> 会拒
+    // pathspec did not match）；add 仅动指定路径，其余暂存改动不受影响
+    QStringList addArgs = {QStringLiteral("add"), QStringLiteral("--")};
+    addArgs << paths;
+    const QVariantMap addRes = run(root, addArgs);
+    if (!addRes["ok"].toBool())
+        return {{"ok", false}, {"error", addRes["stderr"].toString().trimmed()}};
+    // 部分提交：仅提交指定路径的工作树内容，其余暂存改动保留（严格隔离）
+    QStringList args = {QStringLiteral("commit"), QStringLiteral("-m"), msg, QStringLiteral("--")};
+    args << paths;
+    const QVariantMap res = run(root, args);
+    if (!res["ok"].toBool())
+        return {{"ok", false}, {"error", res["stderr"].toString().trimmed()}};
+    const QVariantMap head = run(root, {QStringLiteral("rev-parse"), QStringLiteral("HEAD")});
+    return {{"ok", true}, {"hash", head["stdout"].toString().trimmed()}};
+}
+
 QVariantMap GitService::stageHunk(const QString &root, const QString &path, const QString &hunkText, bool reverse)
 {
     if (hunkText.trimmed().isEmpty())

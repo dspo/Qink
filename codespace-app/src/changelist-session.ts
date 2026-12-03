@@ -5,10 +5,10 @@
  *    generation 作废在途（stop / 会话重建），成功后 refresh 重读元数据。
  *    不订 fsChanged——元数据只经本会话的动作变化，git 状态刷新不影响它。
  *  - ChangelistCommitSession：按组提交草稿（每组独立 message/error/lastHash，
- *    busy 全组共用——暂存区是仓库级的，跨组防重入）。提交顺序：先 gitStage
- *    该组全部未暂存文件，再 gitCommit(message)（已暂存的其他文件也会进提交，
- *    契约如此）；成功后刷新 GitStatusSession + ChangelistSession，失败保留
- *    message 供修改重试。
+ *    busy 全组共用——部分提交仍动仓库，跨组防重入）。提交走
+ *    gitCommitPaths(message, 该组全部文件路径)：仅提交本组文件的工作树
+ *    内容，其他组已暂存改动保留（严格隔离）；成功后刷新
+ *    GitStatusSession + ChangelistSession，失败保留 message 供修改重试。
  * 全部经 useSyncExternalStore 订阅快照，bun test 用假桥直接驱动。
  */
 import type { Changelist } from "./bridge/types";
@@ -19,7 +19,7 @@ import {
   groupByChangelist,
   type ChangelistApi,
 } from "./changelist";
-import { unstagedPaths, type GitApi } from "./git";
+import type { GitApi } from "./git";
 import type { GitStatusSession } from "./git-session";
 
 function errorMessage(failure: unknown): string {
@@ -174,18 +174,18 @@ export const EMPTY_CHANGELIST_DRAFT: ChangelistCommitDraft = { message: "", erro
 export interface ChangelistCommitSnapshot {
   /** 每组提交草稿（key = changelist id；无键的组用 EMPTY_CHANGELIST_DRAFT） */
   drafts: Record<string, ChangelistCommitDraft>;
-  /** 提交在途（stage→commit 全程；全组共用——暂存区是仓库级的，跨组防重入） */
+  /** 提交在途（全组共用——部分提交仍动仓库，跨组防重入） */
   busy: boolean;
 }
 
 export const INITIAL_CL_COMMIT_SNAPSHOT: ChangelistCommitSnapshot = { drafts: {}, busy: false };
 
 /**
- * 按组提交会话：不订 fsChanged（写操作由用户显式发起）。提交顺序纪律：
- * 先 gitStage 该组全部未暂存文件（全已暂存则跳过 stage），再 gitCommit。
- * 注意暂存区是仓库级的——其他组已暂存的改动也会一并进提交（宿主契约无
- * 部分提交，本期边界）。成功后刷新 GitStatusSession + ChangelistSession
- * （提交掉的文件从变更列表消失，分组面板重组）；失败保留 message。
+ * 按组提交会话：不订 fsChanged（写操作由用户显式发起）。提交走
+ * gitCommitPaths(message, 该组全部文件路径)：部分提交仅提交本组文件的
+ * 工作树内容（不预先暂存），其他组已暂存改动保留（严格隔离）。
+ * 成功后刷新 GitStatusSession + ChangelistSession（提交掉的文件从变更
+ * 列表消失，分组面板重组）；失败保留 message。
  * stop 作废在途应答（root 切换 / 卸载），草稿随会话一起丢弃。
  */
 export class ChangelistCommitSession {
@@ -234,10 +234,12 @@ export class ChangelistCommitSession {
       drafts: { ...this.snapshot.drafts, [changelistId]: { ...draft, error: null, lastHash: null } },
     });
     try {
-      // 顺序纪律：先补齐该组的暂存（只 stage 未暂存文件），再提交
-      const paths = unstagedPaths(files);
-      if (paths.length > 0) await this.api.stage(paths);
-      const hash = await this.api.commit(message);
+      // 严格隔离：部分提交只带本组全部文件路径，不预先暂存、
+      // 不碰其他组已暂存的改动（它们留在暂存区）
+      const hash = await this.api.commitPaths(
+        message,
+        files.map((file) => file.path),
+      );
       if (generation !== this.generation) return;
       this.emit({
         busy: false,

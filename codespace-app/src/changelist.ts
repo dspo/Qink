@@ -133,9 +133,9 @@ export function groupByChangelist(
   }));
 }
 
-/** 按组提交启用条件：该组有文件 AND message trim 非空。
- * 提交时先 stage 该组全部未暂存文件再 gitCommit（暂存区是仓库级的，
- * 已暂存的其他文件也会进提交——契约如此，见 ChangelistCommitSession） */
+/** 按组提交启用条件：该组有文件 AND message trim 非空（不要求暂存）。
+ * 提交走 gitCommitPaths(message, 该组全部文件路径)：仅提交本组文件的
+ * 工作树内容，其他组已暂存改动保留（严格隔离，见 ChangelistCommitSession） */
 export function canCommitChangelist(files: readonly GitFile[], message: string): boolean {
   return files.length > 0 && message.trim().length > 0;
 }

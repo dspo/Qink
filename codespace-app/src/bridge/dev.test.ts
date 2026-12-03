@@ -1,7 +1,8 @@
 /**
  * 开发夹具写侧单测：gitStage/gitUnstage 的暂存态翻转、gitStageHunk 的
- * hunk 迁移（部分暂存/取消暂存）、gitCommit 的新提交/清暂存/mtime 递增，
- * 以及安全边界（空 message / 无暂存 / 越界 / hunk 不匹配拒绝）；
+ * hunk 迁移（部分暂存/取消暂存）、gitCommit 的新提交/清暂存/mtime 递增、
+ * gitCommitPaths 的部分提交严格隔离（仅指定路径进提交，其余暂存保留），
+ * 以及安全边界（空 message / 空 paths / 无暂存 / 越界 / hunk 不匹配拒绝）；
  * changelists 五件套的分组元数据模拟（CRUD/归类/持久化）。
  * 直接驱动内存夹具（handle + buildFs/buildGit/buildChangelists），不经过 window / Qt。
  */
@@ -205,6 +206,80 @@ describe("gitCommit（夹具）", () => {
     expect(result.ok).toBe(true);
     expect(git.commits[0]!.paths).toEqual(["src/main.ts"]);
     expect(git.files.some((one) => one.path === `${ROOT}/src/main.ts`)).toBe(false);
+  });
+});
+
+describe("gitCommitPaths（夹具）", () => {
+  test("空 message / 纯空白 / 空 paths / 非数组 paths 拒绝（DAG 不变）", () => {
+    const { fs, git } = setup();
+    const paths = [`${ROOT}/src/main.ts`];
+    expect(handle(fs, git, "gitCommitPaths", { message: "", paths })).toMatchObject({ ok: false });
+    expect(handle(fs, git, "gitCommitPaths", { message: " \n ", paths })).toMatchObject({ ok: false });
+    expect(handle(fs, git, "gitCommitPaths", { message: "feat: x", paths: [] })).toMatchObject({ ok: false });
+    expect(handle(fs, git, "gitCommitPaths", { message: "feat: x" })).toMatchObject({ ok: false });
+    expect(git.commits.length).toBe(7); // 夹具初始 DAG 不变
+  });
+
+  test("越界 / 未命中拒绝（不落任何账）", () => {
+    const { fs, git } = setup();
+    expect(handle(fs, git, "gitCommitPaths", { message: "feat: x", paths: ["/elsewhere/x.ts"] })).toMatchObject({
+      ok: false,
+    });
+    expect(handle(fs, git, "gitCommitPaths", { message: "feat: x", paths: [`${ROOT}/clean.ts`] })).toMatchObject({
+      ok: false,
+    });
+    expect(git.commits.length).toBe(7);
+    expect(fileOf(git, "package.json").staged).toBe(true); // 拒绝不碰暂存区
+  });
+
+  test("严格隔离：仅指定路径进提交（未暂存也取工作树内容），其余暂存保留", () => {
+    const { fs, git } = setup();
+    const oldHead = git.commits[0]!;
+    const result = handle(fs, git, "gitCommitPaths", {
+      message: "feat: 部分提交\n\n正文",
+      paths: [`${ROOT}/src/main.ts`],
+    }) as { ok: boolean; hash?: string };
+    expect(result.ok).toBe(true);
+    expect(result.hash ?? "").toMatch(/^[0-9a-f]{40}$/);
+    const head = git.commits[0]!;
+    expect(head.hash).toBe(result.hash ?? "");
+    expect(head.subject).toBe("feat: 部分提交");
+    expect(head.parents).toEqual([oldHead.hash]);
+    expect(head.refs).toBe("HEAD -> main");
+    expect(head.paths).toEqual(["src/main.ts"]);
+    expect(oldHead.refs).toBe("origin/main"); // HEAD 装饰从旧 head 摘走
+    // 指定路径取工作树内容：离开变更列表，两侧 diff 清除
+    expect(git.files.some((one) => one.path === `${ROOT}/src/main.ts`)).toBe(false);
+    expect(git.diffs.has(`worktree:${ROOT}/src/main.ts`)).toBe(false);
+    // 其余暂存保留：package.json 仍暂存、util.js 双侧不动
+    expect(fileOf(git, "package.json")).toMatchObject({ staged: true, index: "M", worktree: " " });
+    expect(fileOf(git, "src/util.js")).toMatchObject({ staged: true, index: "M", worktree: "M" });
+    expect(git.diffs.has(`staged:${ROOT}/package.json`)).toBe(true);
+  });
+
+  test("双侧改动文件：工作树内容整体进提交（两侧都清）；mtime 递增", () => {
+    const { fs, git } = setup();
+    const node = fs.get(`${ROOT}/src/util.js`);
+    const mtimeBefore = node?.kind === "file" ? node.mtime : 0;
+    expect(
+      handle(fs, git, "gitCommitPaths", { message: "fix: util", paths: [`${ROOT}/src/util.js`] }),
+    ).toMatchObject({ ok: true });
+    expect(git.files.some((one) => one.path === `${ROOT}/src/util.js`)).toBe(false);
+    expect(git.diffs.has(`staged:${ROOT}/src/util.js`)).toBe(false);
+    expect(git.diffs.has(`worktree:${ROOT}/src/util.js`)).toBe(false);
+    expect(node?.kind === "file" && node.mtime).toBeGreaterThan(mtimeBefore);
+    expect(fileOf(git, "package.json").staged).toBe(true); // 其他暂存不动
+  });
+
+  test("未跟踪文件可进部分提交；重复路径去重（只记一次）", () => {
+    const { fs, git } = setup();
+    const result = handle(fs, git, "gitCommitPaths", {
+      message: "docs: notes",
+      paths: [`${ROOT}/NOTES.md`, `${ROOT}/NOTES.md`],
+    }) as { ok: boolean };
+    expect(result.ok).toBe(true);
+    expect(git.commits[0]!.paths).toEqual(["NOTES.md"]);
+    expect(git.files.some((one) => one.path === `${ROOT}/NOTES.md`)).toBe(false);
   });
 });
 

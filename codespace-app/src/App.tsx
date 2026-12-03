@@ -10,8 +10,8 @@
  * （DiffView 的 hunk 头按钮），成功后刷新状态 → statusToken 递增，
  * DiffView / HistoryPanel 按既有纪律自动重载（新提交进 log 图）。
  * Changelists（IDEA 式变更分组）：分组元数据经 ChangelistSession（CRUD/
- * 归类），按组提交经 ChangelistCommitSession（先 stage 该组未暂存再 commit，
- * 成功后同时刷新 gitStatus + changelists）。
+ * 归类），按组提交经 ChangelistCommitSession（gitCommitPaths 仅提交本组
+ * 文件，其他组已暂存改动保留；成功后同时刷新 gitStatus + changelists）。
  * 跨文件搜索：SearchSession（防抖 + generation 作废）驻 App 层，切标签
  * 不丢查询与结果；点结果行 → 打开文件 + focusLine（token 递增）跳转，
  * 文件未加载时 Preview 先加载再跳；树/变更/提交的常规选择不带跳转。

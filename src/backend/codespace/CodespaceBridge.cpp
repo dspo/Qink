@@ -187,6 +187,20 @@ void CodespaceBridge::request(int id, const QString &method, const QString &para
         doGitCommit(id, m_root, params.value(QLatin1String("message")).toString());
         return;
     }
+    if (method == QLatin1String("gitCommitPaths")) {
+        QStringList abs;
+        const QJsonArray arr = params.value(QLatin1String("paths")).toArray();
+        for (const auto &v : arr) {
+            const QString a = resolveInside(v.toString());
+            if (a.isEmpty()) {
+                emitResponse(id, {{"ok", false}, {"error", "path outside root or invalid"}});
+                return;
+            }
+            abs << a;
+        }
+        doGitCommitPaths(id, m_root, params.value(QLatin1String("message")).toString(), abs);
+        return;
+    }
     // changelists（应用层变更分组元数据，非 git）：list/create/rename/delete 不需 path；
     // assign 需 path 沙箱校验
     if (method == QLatin1String("changelists")) {
@@ -489,6 +503,11 @@ void CodespaceBridge::doGitUnstage(int id, const QString &root, const QStringLis
 void CodespaceBridge::doGitCommit(int id, const QString &root, const QString &message)
 {
     runFs(id, [root, message] { return GitService::commit(root, message); });
+}
+
+void CodespaceBridge::doGitCommitPaths(int id, const QString &root, const QString &message, const QStringList &paths)
+{
+    runFs(id, [root, message, paths] { return GitService::commitPaths(root, message, paths); });
 }
 
 void CodespaceBridge::doGitStageHunk(int id, const QString &root, const QString &path, const QString &hunk, bool reverse)

@@ -1,11 +1,13 @@
 /**
  * Changelist 会话控制器单测：元数据加载（token 竞态裁决、stop 作废、失败
  * 保留旧数据）、CRUD/归类（busy 防重入、trim/default 前端把关、成功重读、
- * 失败落错误）、按组提交（stage→commit 顺序、全已暂存跳过 stage、跨组
- * busy 防重入、失败保留 message、成功刷新 gitStatus + changelists）。
+ * 失败落错误）、按组提交（gitCommitPaths 严格隔离——仅本组路径进提交、
+ * 不预先暂存、跨组 busy 防重入、失败保留 message、成功刷新
+ * gitStatus + changelists；另经 dev 夹具端到端验证其他组暂存保留）。
  * 全部经假桥，不经过 Qt。
  */
 import { describe, expect, test } from "bun:test";
+import { buildChangelists, buildFs, buildGit, handle } from "./bridge/dev";
 import { FakeCodespaceBridge } from "./bridge/fake";
 import { createRpc } from "./bridge/rpc";
 import { createGitApi } from "./git";
@@ -283,27 +285,29 @@ describe("ChangelistCommitSession", () => {
     return { bridge, rpc, status, changelists, session };
   }
 
-  test("按组提交：先 gitStage 该组未暂存文件，再 gitCommit；成功清 message 记 lastHash", async () => {
+  test("按组提交：gitCommitPaths 带该组全部文件路径（不预先暂存）；成功清 message 记 lastHash", async () => {
     const { bridge, rpc, status, changelists, session } = await commitSetup();
     session.setMessage("cl-1", "feat: 任务 A");
     const statusToken = status.getSnapshot().token;
     const clToken = changelists.getSnapshot().token;
     const committing = session.commit("cl-1");
     expect(session.getSnapshot().busy).toBe(true);
-    // 顺序纪律：stage 先行，只含该组未暂存文件（状态序 a 在前 c 在后）
-    expect(bridge.requests[2]).toMatchObject({ method: "gitStage", params: { paths: ["/repo/a.ts", "/repo/c.ts"] } });
-    respond(bridge, 2, { ok: true });
-    await sleep(0);
-    expect(bridge.requests[3]).toMatchObject({ method: "gitCommit", params: { message: "feat: 任务 A" } });
-    respond(bridge, 3, { ok: true, hash: "abc1234" });
+    // 严格隔离：只发 gitCommitPaths，paths = 该组全部文件（状态序 a 在前 c 在后），
+    // 不预先 gitStage、不走 gitCommit（那会提交整个暂存区）
+    expect(bridge.requests[2]).toMatchObject({
+      method: "gitCommitPaths",
+      params: { message: "feat: 任务 A", paths: ["/repo/a.ts", "/repo/c.ts"] },
+    });
+    expect(bridge.requests.filter((one) => one.method === "gitStage" || one.method === "gitCommit").length).toBe(0);
+    respond(bridge, 2, { ok: true, hash: "abc1234" });
     await committing;
     expect(session.getSnapshot().busy).toBe(false);
     expect(session.getSnapshot().drafts["cl-1"]).toEqual({ message: "", error: null, lastHash: "abc1234" });
     // 成功刷新 gitStatus + changelists
-    expect(bridge.requests[4]).toMatchObject({ method: "gitStatus" });
-    expect(bridge.requests[5]).toMatchObject({ method: "changelists" });
-    respond(bridge, 4, { ...STATUS_OK, files: [STATUS_OK.files[1]] });
-    respond(bridge, 5, { ...LIST_OK, assignments: {} });
+    expect(bridge.requests[3]).toMatchObject({ method: "gitStatus" });
+    expect(bridge.requests[4]).toMatchObject({ method: "changelists" });
+    respond(bridge, 3, { ...STATUS_OK, files: [STATUS_OK.files[1]] });
+    respond(bridge, 4, { ...LIST_OK, assignments: {} });
     await sleep(0);
     expect(status.getSnapshot().token).toBe(statusToken + 1);
     expect(changelists.getSnapshot().token).toBe(clToken + 1);
@@ -313,14 +317,17 @@ describe("ChangelistCommitSession", () => {
     rpc.dispose();
   });
 
-  test("全已暂存的组：跳过 gitStage 直接 gitCommit", async () => {
+  test("全已暂存的组：同样走 gitCommitPaths（仅本组路径，不动整个暂存区）", async () => {
     const { bridge, rpc, status, changelists, session } = await commitSetup();
     session.setMessage("default", "fix: b");
     const committing = session.commit("default");
-    expect(bridge.requests[2]).toMatchObject({ method: "gitCommit", params: { message: "fix: b" } });
+    expect(bridge.requests[2]).toMatchObject({
+      method: "gitCommitPaths",
+      params: { message: "fix: b", paths: ["/repo/b.ts"] },
+    });
     respond(bridge, 2, { ok: true, hash: "def5678" });
     await committing;
-    expect(bridge.requests.filter((one) => one.method === "gitStage").length).toBe(0);
+    expect(bridge.requests.filter((one) => one.method === "gitStage" || one.method === "gitCommit").length).toBe(0);
     expect(session.getSnapshot().drafts["default"]).toMatchObject({ message: "", lastHash: "def5678" });
     session.stop();
     changelists.stop();
@@ -368,57 +375,33 @@ describe("ChangelistCommitSession", () => {
     rpc.dispose();
   });
 
-  test("stage 失败：错误落账、message 保留，不发 gitCommit、不刷新", async () => {
+  test("commitPaths 失败：错误落账、message 保留供修改重试，不刷新", async () => {
     const { bridge, rpc, status, changelists, session } = await commitSetup();
     session.setMessage("cl-1", "feat: A");
     const committing = session.commit("cl-1");
-    respond(bridge, 2, { ok: false, error: "path outside repository" });
+    respond(bridge, 2, { ok: false, error: "git commit failed" });
     await committing;
     expect(session.getSnapshot()).toMatchObject({ busy: false });
-    expect(session.getSnapshot().drafts["cl-1"]).toEqual({
-      message: "feat: A",
-      error: "path outside repository",
-      lastHash: null,
-    });
-    expect(bridge.requests.filter((one) => one.method === "gitCommit").length).toBe(0);
-    expect(bridge.requests.length).toBe(3); // 无刷新
-    session.stop();
-    changelists.stop();
-    status.stop();
-    rpc.dispose();
-  });
-
-  test("commit 失败：错误落账、message 保留供修改重试（stage 已发生不回滚）", async () => {
-    const { bridge, rpc, status, changelists, session } = await commitSetup();
-    session.setMessage("cl-1", "feat: A");
-    const committing = session.commit("cl-1");
-    respond(bridge, 2, { ok: true });
-    await sleep(0);
-    respond(bridge, 3, { ok: false, error: "git commit failed" });
-    await committing;
     expect(session.getSnapshot().drafts["cl-1"]).toEqual({
       message: "feat: A",
       error: "git commit failed",
       lastHash: null,
     });
-    expect(bridge.requests.length).toBe(4); // 失败不刷新
+    expect(bridge.requests.length).toBe(3); // 失败不刷新
     session.stop();
     changelists.stop();
     status.stop();
     rpc.dispose();
   });
 
-  test("busy 跨组防重入：在途时别组提交被忽略（暂存区是仓库级的）", async () => {
+  test("busy 跨组防重入：在途时别组提交被忽略（部分提交仍动仓库）", async () => {
     const { bridge, rpc, status, changelists, session } = await commitSetup();
     session.setMessage("cl-1", "feat: A");
     session.setMessage("default", "fix: B");
     const committing = session.commit("cl-1");
     await session.commit("default");
-    expect(bridge.requests.filter((one) => one.method === "gitStage").length).toBe(1);
-    expect(bridge.requests.filter((one) => one.method === "gitCommit").length).toBe(0);
-    respond(bridge, 2, { ok: true });
-    await sleep(0);
-    respond(bridge, 3, { ok: true, hash: "abc1234" });
+    expect(bridge.requests.filter((one) => one.method === "gitCommitPaths").length).toBe(1);
+    respond(bridge, 2, { ok: true, hash: "abc1234" });
     await committing;
     expect(session.getSnapshot().drafts["default"]!.message).toBe("fix: B"); // 别组草稿未动
     session.stop();
@@ -431,13 +414,58 @@ describe("ChangelistCommitSession", () => {
     const { bridge, rpc, status, changelists, session } = await commitSetup();
     session.setMessage("cl-1", "feat: A");
     const committing = session.commit("cl-1");
-    respond(bridge, 2, { ok: true });
-    await sleep(0);
     session.stop();
-    respond(bridge, 3, { ok: true, hash: "abc1234" });
+    respond(bridge, 2, { ok: true, hash: "abc1234" });
     await committing;
     expect(session.getSnapshot().drafts["cl-1"]!.message).toBe("feat: A");
-    expect(bridge.requests.length).toBe(4); // 无 gitStatus / changelists 刷新
+    expect(bridge.requests.length).toBe(3); // 无 gitStatus / changelists 刷新
+    changelists.stop();
+    status.stop();
+    rpc.dispose();
+  });
+
+  test("严格隔离（dev 夹具端到端）：仅本组文件进提交，其他组已暂存改动保留", async () => {
+    const fs = buildFs();
+    const git = buildGit();
+    const cls = buildChangelists();
+    // 分组 cl-1：src/main.ts（未暂存）+ NOTES.md（未跟踪）；
+    // default 留 package.json（已暂存）、src/util.js（双侧）等
+    handle(fs, git, "changelistCreate", { name: "任务 A" }, cls);
+    handle(fs, git, "changelistAssign", { path: "/demo/project/src/main.ts", changelistId: "cl-1" }, cls);
+    handle(fs, git, "changelistAssign", { path: "/demo/project/NOTES.md", changelistId: "cl-1" }, cls);
+    const bridge = new FakeCodespaceBridge("/demo/project");
+    const rpc = createRpc(bridge, { timeoutMs: 500 });
+    bridge.request = (id, method, paramsJson) => {
+      FakeCodespaceBridge.prototype.request.call(bridge, id, method, paramsJson);
+      const result = handle(fs, git, method, JSON.parse(paramsJson) as Record<string, unknown>, cls);
+      setTimeout(() => bridge.emitResponse(id, result), 0);
+    };
+    const api = createGitApi(rpc);
+    const status = new GitStatusSession(api, bridge, 5);
+    status.start();
+    const changelists = new ChangelistSession(createChangelistApi(rpc));
+    changelists.start();
+    await sleep(10);
+    const session = new ChangelistCommitSession(api, status, changelists);
+    session.setMessage("cl-1", "feat: 任务 A");
+    await session.commit("cl-1");
+    await sleep(10);
+    // 仅本组两个文件进提交（状态序 modified 在前 untracked 在后）
+    expect(git.commits[0]!.paths).toEqual(["src/main.ts", "NOTES.md"]);
+    expect(git.files.some((one) => one.path === "/demo/project/src/main.ts")).toBe(false);
+    expect(git.files.some((one) => one.path === "/demo/project/NOTES.md")).toBe(false);
+    // 其他组已暂存改动保留（严格隔离）：package.json 仍暂存，util.js 双侧不动
+    expect(git.files.find((one) => one.path === "/demo/project/package.json")).toMatchObject({ staged: true, index: "M" });
+    expect(git.files.find((one) => one.path === "/demo/project/src/util.js")).toMatchObject({
+      staged: true,
+      index: "M",
+      worktree: "M",
+    });
+    expect(git.diffs.has("staged:/demo/project/package.json")).toBe(true);
+    // 成功刷新：状态快照里本组文件已消失，提交草稿落账
+    expect(status.getSnapshot().files.some((one) => one.path === "/demo/project/src/main.ts")).toBe(false);
+    expect(session.getSnapshot().drafts["cl-1"]).toMatchObject({ message: "", error: null });
+    session.stop();
     changelists.stop();
     status.stop();
     rpc.dispose();

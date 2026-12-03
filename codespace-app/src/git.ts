@@ -1,8 +1,8 @@
 /**
  * Git 视图的数据层：GitApi（RPC 之上的类型化封装，与 fs.ts 同纪律）
  * 与纯函数辅助（徽标映射、目录聚合、变更分组、unified diff 解析、raw hunk
- * 提取、相对日期、暂存/提交启用条件）。读五件套 + 写四件套（stage/
- * stageHunk/unstage/commit，仅暂存区与提交，不丢弃工作树改动）。
+ * 提取、相对日期、暂存/提交启用条件）。读五件套 + 写五件套（stage/
+ * stageHunk/unstage/commit/commitPaths，仅暂存区与提交，不丢弃工作树改动）。
  * 纯函数不碰 React / 桥，bun test 直接测。
  * diff 解析是 clean-room 自实现。
  */
@@ -33,6 +33,10 @@ export interface GitApi {
   unstage(paths: string[]): Promise<void>;
   /** 提交已暂存改动，返回新提交 hash；空 message / 无暂存宿主拒绝（抛 Error） */
   commit(message: string): Promise<string>;
+  /** 部分提交（git commit -m message -- paths）：仅提交指定路径的工作树内容，
+   * 其余已暂存改动保留（严格隔离，按组提交用），返回新提交 hash；
+   * 空 message / 空 paths 宿主拒绝（抛 Error） */
+  commitPaths(message: string, paths: string[]): Promise<string>;
 }
 
 const GIT_STATUSES: readonly GitFileStatus[] = ["modified", "untracked", "added", "deleted", "renamed", "conflicted"];
@@ -110,6 +114,11 @@ export function createGitApi(rpc: Rpc): GitApi {
     async commit(message) {
       const result = checked(await rpc.request("gitCommit", { message }), "gitCommit");
       if (typeof result.hash !== "string" || !result.hash) throw new Error("gitCommit：应答缺少 hash");
+      return result.hash;
+    },
+    async commitPaths(message, paths) {
+      const result = checked(await rpc.request("gitCommitPaths", { message, paths }), "gitCommitPaths");
+      if (typeof result.hash !== "string" || !result.hash) throw new Error("gitCommitPaths：应答缺少 hash");
       return result.hash;
     },
   };

@@ -27,6 +27,9 @@ public:
     static QVariantMap unstage(const QString &root, const QStringList &paths);
     // git commit -m message（仅提交已暂存）→ {ok, hash}；空 message/无暂存拒绝
     static QVariantMap commit(const QString &root, const QString &message);
+    // 部分提交：git commit -m message -- paths（仅提交指定路径的工作树内容，
+    // 其余暂存改动保留）→ {ok, hash}。changelist 按组严格隔离提交用
+    static QVariantMap commitPaths(const QString &root, const QString &message, const QStringList &paths);
     // hunk 级部分暂存：单 hunk 补丁 git apply --cached --recount [--reverse]
     // （仅暂存区，原子失败不损）；hunkText 含 @@ 头与原始 +/-/空格 前缀行
     static QVariantMap stageHunk(const QString &root, const QString &path, const QString &hunkText, bool reverse);

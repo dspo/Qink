@@ -1463,6 +1463,38 @@ int run(QQmlApplicationEngine *engine)
             const QVariantMap srEmpty = csRpc(39, "search", "{\"query\":\"   \"}");
             check(srEmpty["ok"].toBool() && srEmpty["matches"].toList().isEmpty(), "search：空查询空列表");
 
+            // 严格隔离提交：git commit -- paths 仅提交指定路径，其余暂存保留
+            QFile ia(csRoot + "/iso-a.txt");
+            if (ia.open(QIODevice::WriteOnly)) { ia.write("a\n"); ia.close(); }
+            QFile ib(csRoot + "/iso-b.txt");
+            if (ib.open(QIODevice::WriteOnly)) { ib.write("b\n"); ib.close(); }
+            git({"add", "iso-a.txt", "iso-b.txt"});
+            git({"commit", "-q", "-m", "iso base"});
+            if (ia.open(QIODevice::WriteOnly)) { ia.write("a2\n"); ia.close(); }
+            if (ib.open(QIODevice::WriteOnly)) { ib.write("b2\n"); ib.close(); }
+            git({"add", "iso-b.txt"});
+            const QVariantMap isoCommit = csRpc(50, "gitCommitPaths",
+                QString("{\"message\":\"only a\",\"paths\":[\"%1/iso-a.txt\"]}").arg(csRoot));
+            check(isoCommit["ok"].toBool() && !isoCommit["hash"].toString().isEmpty(), "gitCommitPaths：部分提交返回 hash");
+            const QVariantMap isoSt = csRpc(51, "gitStatus", "{}");
+            bool aStillChanged = false, bStaged = false;
+            for (const QVariant &e : isoSt["files"].toList()) {
+                const QVariantMap m = e.toMap();
+                if (m["path"].toString().endsWith("/iso-a.txt")) aStillChanged = true;
+                if (m["path"].toString().endsWith("/iso-b.txt") && m["staged"].toBool()) bStaged = true;
+            }
+            check(!aStillChanged && bStaged, "gitCommitPaths：仅提交 a，b 暂存保留（严格隔离）");
+            // 未跟踪文件亦可部分提交（先 add 入索引）
+            QFile ic(csRoot + "/iso-c.txt");
+            if (ic.open(QIODevice::WriteOnly)) { ic.write("c\n"); ic.close(); }
+            const QVariantMap isoUntracked = csRpc(52, "gitCommitPaths",
+                QString("{\"message\":\"add c\",\"paths\":[\"%1/iso-c.txt\"]}").arg(csRoot));
+            const QVariantMap isoSt2 = csRpc(53, "gitStatus", "{}");
+            bool cStillThere = false;
+            for (const QVariant &e : isoSt2["files"].toList())
+                if (e.toMap()["path"].toString().endsWith("/iso-c.txt")) cStillThere = true;
+            check(isoUntracked["ok"].toBool() && !cStillThere, "gitCommitPaths：未跟踪文件部分提交");
+
             // 合并冲突解决流：造真冲突 → readText 含标记 → writeText 解决 + stage → 不再 conflicted
             QFile cfile(csRoot + "/conflict.txt");
             if (cfile.open(QIODevice::WriteOnly)) { cfile.write("base\n"); cfile.close(); }

@@ -92,6 +92,7 @@ private:
     void doGitStage(int id, const QString &root, const QStringList &paths);
     void doGitUnstage(int id, const QString &root, const QStringList &paths);
     void doGitCommit(int id, const QString &root, const QString &message);
+    void doGitCommitPaths(int id, const QString &root, const QString &message, const QStringList &paths);
     void doGitStageHunk(int id, const QString &root, const QString &path, const QString &hunk, bool reverse);
     void doChangelists(int id, const QString &root);
     void doChangelistCreate(int id, const QString &root, const QString &name);
