@@ -97,7 +97,7 @@ Rectangle {
     Component {
         id: outputBody
 
-        AnsiBlock {
+        AnsiOutput {
             width: bodyLoader.width
             output: root.output !== "" ? root.output : qsTr("（无输出）")
             streaming: root.streaming
@@ -118,46 +118,11 @@ Rectangle {
                 color: Theme.faint
                 font.pixelSize: 11
             }
-            // diff 泳道（P1 过渡）：unified 文本逐行着色（+绿 -红 @@蓝），P2 换
-            // clean-room unified 解析的红绿双行号 renderer
-            Text {
-                id: diffView
+            // diff 泳道（P2 生产化）：clean-room unified 解析的红绿双行号 renderer
+            DiffBlock {
                 width: bodyLoader.width
-                height: implicitHeight
-                text: diffHtml()
-                textFormat: Text.RichText
-                color: Theme.code
-                font.family: Theme.monoFont
-                font.pixelSize: 12
-                wrapMode: Text.NoWrap
-                lineHeight: 1.35
-                lineHeightMode: Text.ProportionalHeight
-
-                function diffHtml() {
-                    const esc = (s) => root.escapeRich(s)
-                    const out = []
-                    const rows = root.diffText.split("\n")
-                    for (let i = 0; i < rows.length; i++) {
-                        const line = rows[i]
-                        let color = ""
-                        if (line.indexOf("---") === 0 || line.indexOf("+++") === 0)
-                            color = Theme.faint
-                        else if (line.indexOf("@@") === 0)
-                            color = Theme.info
-                        else if (line.indexOf("-") === 0)
-                            color = Theme.destructive
-                        else if (line.indexOf("+") === 0)
-                            color = Theme.up
-                        const safe = esc(line).replace(/ /g, "&nbsp;").replace(/\t/g, "    ")
-                        out.push(color !== "" ? '<span style="color:' + color + '">' + safe + "</span>" : safe)
-                    }
-                    return out.join("<br/>")
-                }
+                diffText: root.diffText
             }
         }
-    }
-
-    function escapeRich(s) {
-        return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
     }
 }

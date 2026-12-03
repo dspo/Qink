@@ -1,6 +1,7 @@
 cmake_minimum_required(VERSION 3.24)
 
-project(Steer VERSION 0.1.0 LANGUAGES CXX)
+# C：tree-sitter 语法库 parser.c/scanner.c（P2，§3.2）随根工程编译
+project(Steer VERSION 0.1.0 LANGUAGES C CXX)
 
 # C++23：engine/harness 公开头用 std::expected，其 PUBLIC cxx_std_23 会传播给
 # 消费者；三平台工具链（Apple Clang / GCC 13+ / MSVC 2022）完整支持
@@ -26,6 +27,177 @@ include(GNUInstallDirs)
 # 预编译静态库的 imported target（ghostty-vt::ghostty-vt）与 smoke 校验目标
 # 在子目录里定义；版本/来源/sha256/许可见 third_party/ghostty-vt/README.md
 add_subdirectory(third_party/ghostty-vt)
+
+# ---- tree-sitter 语法高亮（P2，thinking sheet UI 方案 §3.2）：核心 + 语法库白名单 ----
+# 许可实证（逐仓 tag LICENSE 核验，全 MIT；核心内嵌 Unicode 数据为 Unicode-DFS-2016
+# 宽松许可、非 copyleft，SPDX 清单如实披露）：
+#   tree-sitter v0.27.2 / javascript v0.25.0 / python v0.25.0 / cpp v0.23.4 /
+#   c v0.24.1 / bash v0.25.1 / json v0.24.8（P1 实验全链实证）+
+#   rust v0.24.2 / go v0.25.0 / markdown v0.5.4 / typescript(+tsx) v0.23.2（P2 扩，
+#   LICENSE 逐个实证 MIT 后纳入）。
+# URL+SHA256 固定 tag tarball（本机 git 传输会卡死，实验已证）；SOURCE_SUBDIR 指向
+# 不存在的目录 = 只解包不执行上游 CMakeLists（上游要 tree-sitter CLI 重生成
+# parser.c，这里直接编译仓库内已生成的 parser.c/scanner.c）。
+include(FetchContent)
+set(FETCHCONTENT_QUIET OFF)
+set(TREE_SITTER_FEATURE_WASM OFF CACHE BOOL "" FORCE)
+# 全局共享变量按值保存恢复，只在本段 FetchContent configure 期间生效
+#（lab 的 CACHE FORCE 写法在多子目录工程会波及 thinking/ghostty 的构建形态）
+set(STEER_BUILD_SHARED_LIBS_SAVED "${BUILD_SHARED_LIBS}")
+set(STEER_BUILD_TESTING_SAVED "${BUILD_TESTING}")
+set(BUILD_SHARED_LIBS OFF)
+set(BUILD_TESTING OFF)
+
+FetchContent_Declare(tree_sitter
+    URL https://github.com/tree-sitter/tree-sitter/archive/refs/tags/v0.27.2.tar.gz
+    URL_HASH SHA256=356528363bf7fbad12a2cfeb5a2678c0118ef886a4d69ad9a379db5fdef0735f
+    DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+    EXCLUDE_FROM_ALL
+)
+FetchContent_Declare(ts_javascript
+    URL https://github.com/tree-sitter/tree-sitter-javascript/archive/refs/tags/v0.25.0.tar.gz
+    URL_HASH SHA256=9712fc283d3dc01d996d20b6392143445d05867a7aad76fdd723824468428b86
+    DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+    SOURCE_SUBDIR _upstream_cmake_not_used
+)
+FetchContent_Declare(ts_python
+    URL https://github.com/tree-sitter/tree-sitter-python/archive/refs/tags/v0.25.0.tar.gz
+    URL_HASH SHA256=4609a3665a620e117acf795ff01b9e965880f81745f287a16336f4ca86cf270c
+    DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+    SOURCE_SUBDIR _upstream_cmake_not_used
+)
+FetchContent_Declare(ts_cpp
+    URL https://github.com/tree-sitter/tree-sitter-cpp/archive/refs/tags/v0.23.4.tar.gz
+    URL_HASH SHA256=7a2c55afe3028f4105f25762ea58cc16537d1f5a1dcd9cca90410b3cd5d46051
+    DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+    SOURCE_SUBDIR _upstream_cmake_not_used
+)
+# tree-sitter-c 仅为查询叠加引入（不编译其 parser）：cpp 上游 highlights.scm
+# 只有 70 行 C++ 增量节点，不含 comment/number/preproc，生态惯例是叠加 C query
+FetchContent_Declare(ts_c
+    URL https://github.com/tree-sitter/tree-sitter-c/archive/refs/tags/v0.24.1.tar.gz
+    URL_HASH SHA256=25dd4bb3dec770769a407e0fc803f424ce02c494a56ce95fedc525316dcf9b48
+    DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+    SOURCE_SUBDIR _upstream_cmake_not_used
+)
+FetchContent_Declare(ts_bash
+    URL https://github.com/tree-sitter/tree-sitter-bash/archive/refs/tags/v0.25.1.tar.gz
+    URL_HASH SHA256=2e785a761225b6c433410ef9c7b63cfb0a4e83a35a19e0f2aec140b42c06b52d
+    DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+    SOURCE_SUBDIR _upstream_cmake_not_used
+)
+FetchContent_Declare(ts_json
+    URL https://github.com/tree-sitter/tree-sitter-json/archive/refs/tags/v0.24.8.tar.gz
+    URL_HASH SHA256=acf6e8362457e819ed8b613f2ad9a0e1b621a77556c296f3abea58f7880a9213
+    DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+    SOURCE_SUBDIR _upstream_cmake_not_used
+)
+FetchContent_Declare(ts_rust
+    URL https://github.com/tree-sitter/tree-sitter-rust/archive/refs/tags/v0.24.2.tar.gz
+    URL_HASH SHA256=061e90a539a55a6aa65dceb0ad6425c50ab1a6e3e6d4ba430e2795ed4550f10e
+    DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+    SOURCE_SUBDIR _upstream_cmake_not_used
+)
+FetchContent_Declare(ts_go
+    URL https://github.com/tree-sitter/tree-sitter-go/archive/refs/tags/v0.25.0.tar.gz
+    URL_HASH SHA256=2dc241b97872c53195e01b86542b411a3c1a6201d9c946c78d5c60c063bba1ef
+    DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+    SOURCE_SUBDIR _upstream_cmake_not_used
+)
+# markdown 只纳 block 语法（inline 是独立语言，走 injections 组合本期不做——
+# 残差记录：md 块内行内代码/强调以词法器回退观感为准）
+FetchContent_Declare(ts_markdown
+    URL https://github.com/tree-sitter-grammars/tree-sitter-markdown/archive/refs/tags/v0.5.4.tar.gz
+    URL_HASH SHA256=481ce2c1cce7b1130bc8455c186052bd0fa461f1ff488666994c6a3da7fca2ac
+    DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+    SOURCE_SUBDIR _upstream_cmake_not_used
+)
+# typescript 仓库双语法：typescript/ 与 tsx/ 各有 parser.c+scanner.c，
+# 查询共用根目录 queries/highlights.scm
+FetchContent_Declare(ts_typescript
+    URL https://github.com/tree-sitter/tree-sitter-typescript/archive/refs/tags/v0.23.2.tar.gz
+    URL_HASH SHA256=2c4ce711ae8d1218a3b2f899189298159d672870b5b34dff5d937bed2f3e8983
+    DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+    SOURCE_SUBDIR _upstream_cmake_not_used
+)
+FetchContent_MakeAvailable(tree_sitter
+    ts_javascript ts_python ts_cpp ts_c ts_bash ts_json ts_rust ts_go ts_markdown ts_typescript)
+
+set(BUILD_SHARED_LIBS "${STEER_BUILD_SHARED_LIBS_SAVED}")
+set(BUILD_TESTING "${STEER_BUILD_TESTING_SAVED}")
+
+# 每个语法库编译为独立静态库；parser.c/scanner.c 是仓库内已生成产物，不经 CLI
+function(ts_add_grammar target source_dir)
+    add_library(${target} STATIC "${source_dir}/src/parser.c")
+    if(EXISTS "${source_dir}/src/scanner.c")
+        target_sources(${target} PRIVATE "${source_dir}/src/scanner.c")
+    endif()
+    target_include_directories(${target} PRIVATE "${source_dir}/src")
+    set_target_properties(${target} PROPERTIES
+        POSITION_INDEPENDENT_CODE ON
+        C_STANDARD 11
+        C_STANDARD_REQUIRED ON
+    )
+endfunction()
+
+ts_add_grammar(ts_grammar_javascript "${ts_javascript_SOURCE_DIR}")
+ts_add_grammar(ts_grammar_python "${ts_python_SOURCE_DIR}")
+ts_add_grammar(ts_grammar_cpp "${ts_cpp_SOURCE_DIR}")
+ts_add_grammar(ts_grammar_bash "${ts_bash_SOURCE_DIR}")
+ts_add_grammar(ts_grammar_json "${ts_json_SOURCE_DIR}")
+ts_add_grammar(ts_grammar_rust "${ts_rust_SOURCE_DIR}")
+ts_add_grammar(ts_grammar_go "${ts_go_SOURCE_DIR}")
+ts_add_grammar(ts_grammar_markdown "${ts_markdown_SOURCE_DIR}/tree-sitter-markdown")
+ts_add_grammar(ts_grammar_typescript "${ts_typescript_SOURCE_DIR}/typescript")
+ts_add_grammar(ts_grammar_tsx "${ts_typescript_SOURCE_DIR}/tsx")
+
+set(TS_GRAMMAR_LIBS
+    tree-sitter
+    ts_grammar_javascript
+    ts_grammar_python
+    ts_grammar_cpp
+    ts_grammar_bash
+    ts_grammar_json
+    ts_grammar_rust
+    ts_grammar_go
+    ts_grammar_markdown
+    ts_grammar_typescript
+    ts_grammar_tsx
+)
+
+# highlights.scm 查询随上游 MIT 仓库进 qrc（TsHighlighter 运行期按语言加载）
+set(TS_QUERY_FILES
+    "${ts_javascript_SOURCE_DIR}/queries/highlights.scm"
+    "${ts_python_SOURCE_DIR}/queries/highlights.scm"
+    "${ts_cpp_SOURCE_DIR}/queries/highlights.scm"
+    "${ts_c_SOURCE_DIR}/queries/highlights.scm"
+    "${ts_bash_SOURCE_DIR}/queries/highlights.scm"
+    "${ts_json_SOURCE_DIR}/queries/highlights.scm"
+    "${ts_rust_SOURCE_DIR}/queries/highlights.scm"
+    "${ts_go_SOURCE_DIR}/queries/highlights.scm"
+    "${ts_markdown_SOURCE_DIR}/tree-sitter-markdown/queries/highlights.scm"
+    "${ts_typescript_SOURCE_DIR}/queries/highlights.scm"
+)
+set(TS_QUERY_ALIASES javascript.scm python.scm cpp.scm c.scm bash.scm json.scm
+    rust.scm go.scm markdown.scm typescript.scm)
+list(LENGTH TS_QUERY_FILES ts_query_count)
+math(EXPR ts_query_last "${ts_query_count} - 1")
+foreach(ts_i RANGE 0 ${ts_query_last})
+    list(GET TS_QUERY_FILES ${ts_i} ts_file)
+    list(GET TS_QUERY_ALIASES ${ts_i} ts_alias)
+    set_source_files_properties("${ts_file}" PROPERTIES QT_RESOURCE_ALIAS "${ts_alias}")
+    list(APPEND TS_QUERY_ALIAS_FILES "${ts_file}")
+endforeach()
+
+# ---- thinking 高亮 C++ 类型（hl/）：TsHighlighter（tree-sitter）与 AnsiHighlighter
+#（ghostty-vt SGR 解析）——同组源码被三个目标复用（Steer 主应用 / hl_test 回归 /
+# ts_shots 截图台架），清单收敛为变量
+set(STEER_HL_SOURCES
+    Steer/thinking/hl/TsHighlighter.h
+    Steer/thinking/hl/TsHighlighter.cpp
+    Steer/thinking/hl/AnsiHighlighter.h
+    Steer/thinking/hl/AnsiHighlighter.cpp
+)
 
 # ---- thinking.js 引擎（src/thinking，git subtree 吸收，保留上游历史）----
 # 「引擎 = C++ 机制原语，业务 = JS 策略」：harness 静态库不依赖 Qt，进程内链入。
@@ -147,6 +319,11 @@ qt_add_qml_module(Steer
         # 运行期注册一次；family 回退 Menlo/monospace，字号按逻辑像素
         src/backend/terminal/TerminalFont.h
         src/backend/terminal/TerminalFont.cpp
+        # thinking 高亮 C++ 类型（P2）：TsHighlighter = tree-sitter 解析 +
+        # highlights.scm 谓词求值（#eq?/#match?/#any-of? 自实现）→ Theme token
+        # 彩色 span HTML，按 (hash, lang, theme) 缓存（U1 词法器缓存键同构）；
+        # AnsiHighlighter = ghostty-vt SGR 解析 → 彩色 span（AnsiGrid 语义升级）
+        ${STEER_HL_SOURCES}
     QML_FILES
         Steer/Main.qml
         Steer/Theme.qml
@@ -198,7 +375,10 @@ qt_add_qml_module(Steer
         Steer/thinking/MarkdownBlocks.qml
         Steer/thinking/CodeCard.qml
         Steer/thinking/ToolCard.qml
-        Steer/thinking/AnsiBlock.qml
+        # P2：diff 红绿块（双行号 gutter，clean-room unified 解析行为移植）+
+        # 工具输出泳道升级（AnsiBlock → AnsiOutput，ghostty-vt SGR 全集解析）
+        Steer/thinking/DiffBlock.qml
+        Steer/thinking/AnsiOutput.qml
         Steer/thinking/ThinkingCard.qml
         Steer/thinking/UserBubble.qml
         Steer/thinking/Composer.qml
@@ -459,6 +639,12 @@ qt_add_resources(Steer "math-fonts"
     FILES ${STEER_MATH_FONT_FILES}
 )
 
+# tree-sitter highlights.scm 查询（P2）：TsHighlighter 按 :/ts-queries/<lang>.scm 加载
+qt_add_resources(Steer "ts-queries"
+    PREFIX "/ts-queries"
+    FILES ${TS_QUERY_ALIAS_FILES}
+)
+
 set_target_properties(Steer PROPERTIES
     MACOSX_BUNDLE TRUE
     WIN32_EXECUTABLE TRUE
@@ -469,8 +655,16 @@ set_target_properties(Steer PROPERTIES
 )
 
 # terminal/ 也要进 include 路径：qmltyperegistration 生成的注册代码按
-# <Pty.h> 角括号找头文件（与其余 backend 头同等待遇）
-target_include_directories(Steer PRIVATE src/backend src/backend/terminal src/backend/codespace)
+# <Pty.h> 角括号找头文件（与其余 backend 头同等待遇）；hl/ 同理
+# （<TsHighlighter.h>/<AnsiHighlighter.h>）
+target_include_directories(Steer PRIVATE src/backend src/backend/terminal src/backend/codespace
+    Steer/thinking/hl)
+
+# tree-sitter 核心 + 语法库静态表（P2，方案 §3.2：+~5.6MB 量级静态成本，
+# 白名单 10 语言全 MIT 实证；queries 已按上文名单进 qrc）
+target_link_libraries(Steer PRIVATE
+    ${TS_GRAMMAR_LIBS}
+)
 
 # 开发态后端路径与源码树路径（自检据此定位测试桩；STEER_PI_HARNESS 可覆盖）
 # STEER_THINKING_BUSINESS_ENTRY：thinking 业务入口（business/agent.js，构建产物在
@@ -765,6 +959,65 @@ set_target_properties(thinking_link_test PROPERTIES
     AUTOMOC ON
 )
 add_test(NAME thinking_link COMMAND thinking_link_test)
+
+# ---- hl_test：thinking 高亮 C++ 类型 headless 回归（P2）----
+# 纯控制台 QCoreApplication，绝不打开 GUI。覆盖：tree-sitter 谓词求值
+#（#eq?/#match?/#any-of? 不再把 identifier 误涂常量色）、capture→token 映射、
+# (hash, lang, theme) 缓存命中、分段与整块一致性、ANSI（SGR 8/256/RGB 色、
+# 加粗/斜体/下划线、OSC/CSI 剔除）、HTML 空白实体化。验证：
+# ctest -R hl_test 或 ./build/hl_test（逐条 PASS/FAIL，退出码非 0 即失败）
+qt_add_executable(hl_test
+    Steer/thinking/hl/hl_test.cpp
+    ${STEER_HL_SOURCES}
+)
+target_include_directories(hl_test PRIVATE Steer/thinking/hl)
+qt_add_resources(hl_test "ts-queries"
+    PREFIX "/ts-queries"
+    FILES ${TS_QUERY_ALIAS_FILES}
+)
+target_link_libraries(hl_test PRIVATE
+    Qt6::Core
+    # AnsiHighlighter 的 QColor（Qt6::Gui 头）+ QML_ELEMENT 注解需要 QtQml 头
+    Qt6::Gui
+    Qt6::Qml
+    # AnsiHighlighter 经 ghostty-vt SGR 解析器（sgr.h）产彩色 span
+    ghostty-vt::ghostty-vt
+    ${TS_GRAMMAR_LIBS}
+)
+set_target_properties(hl_test PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+)
+add_test(NAME hl_test COMMAND hl_test)
+
+# ---- ts_shots：高亮对照截图台架（P2 验收，offscreen 不弹窗）----
+# TsHighlighter(tree-sitter) 与词法器回退同码对照，深/浅各一张，落
+# build/shots/ts/；同时输出 1000 行性能数字。与 hl_test 共用 hl/ 源码与查询
+# 资源；不注册进 ctest（产物型台架）。运行：./build/ts_shots --out build/shots/ts
+qt_add_executable(ts_shots
+    script/ts/ts_shots_main.cpp
+    ${STEER_HL_SOURCES}
+)
+qt_add_resources(ts_shots "ts-queries"
+    PREFIX "/ts-queries"
+    FILES ${TS_QUERY_ALIAS_FILES}
+)
+set_source_files_properties(script/ts/TsShotsView.qml PROPERTIES
+    QT_QML_SKIP_CACHEGEN TRUE)
+target_compile_definitions(ts_shots PRIVATE
+    "TS_SHOTS_VIEW=\"${CMAKE_CURRENT_SOURCE_DIR}/script/ts/TsShotsView.qml\""
+)
+target_include_directories(ts_shots PRIVATE Steer/thinking/hl)
+target_link_libraries(ts_shots PRIVATE
+    Qt6::Quick
+    # QML_ELEMENT 注解需要 QtQml 头
+    Qt6::Qml
+    # AnsiHighlighter 经 ghostty-vt SGR 解析器产彩色 span
+    ghostty-vt::ghostty-vt
+    ${TS_GRAMMAR_LIBS}
+)
+set_target_properties(ts_shots PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+)
 
 # ---- Linux 桌面集成：hicolor 图标 + .desktop（安装/打包时生效，非目标源）----
 if(UNIX AND NOT APPLE)
