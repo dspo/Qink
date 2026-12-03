@@ -298,6 +298,17 @@ qt_add_qml_module(Steer
         src/backend/terminal/Pty.cpp
         src/backend/terminal/PtyPosix.cpp
         src/backend/terminal/PtyConPty.cpp
+        # mermaid 全语法服务（P2 wave2 泳道 Q）：进程内独立 quickjs-ng
+        # JSRuntime（不经 thinking harness——边界守卫），lazy init + 按
+        # source hash 缓存 SVG；宿主脚本/mermaid/happy-dom 在下方
+        # mermaid-host 资源段
+        src/backend/mermaid/MermaidService.h
+        src/backend/mermaid/MermaidService.cpp
+        # 行内数学文档引擎（P2 wave2 泳道 Q，机制 B 生产化）：自定义文本
+        # 对象绘制/固有尺寸 + 选区重建 $tex$ + 按需渲染登记（与 math QML
+        # 同目录同模块）
+        Steer/thinking/math/MathDoc.h
+        Steer/thinking/math/MathDoc.cpp
         # 集成终端仿真编排层（PR3）：vt 接线 + 背压消费 + render-state 暴露，
         # 依赖 ghostty-vt::ghostty-vt（Steer 顶层已链接）；渲染/sheet 在后续 PR
         src/backend/terminal/TerminalSession.h
@@ -417,11 +428,17 @@ qt_add_qml_module(Steer
         Steer/thinking/math/vendor/katex-qml.js
         Steer/thinking/math/vendor/fontMetrics.js
         Steer/thinking/math/vendor/metrics-lookup.js
-        # mermaid flowchart 子集原生渲染（P2）：自研 Shapes；全语法 QuickJS
-        # 服务归 wave2
+        # mermaid flowchart 子集原生渲染（P2）：自研 Shapes；其余图类型走
+        # MermaidService SVG（wave2 泳道 Q 混合分派）
         Steer/thinking/mermaid/MermaidBlock.qml
         Steer/thinking/mermaid/mermaid-parse.js
         Steer/thinking/mermaid/mermaid-layout.js
+        # 行内数学机制 B（P2 wave2 泳道 Q）：QTextObjectInterface +
+        # ObjectReplacementCharacter 经 textDocument 嵌入；copy/Cut 钩子
+        # 重建 $tex$；按需离屏渲染缓存（MathDoc C++ 单例 + QML 三件套）
+        Steer/thinking/math/MathRichText.qml
+        Steer/thinking/math/MathRenderItem.qml
+        Steer/thinking/math/MathCache.qml
 )
 
 # 集成终端渲染 shader（PR4a）：Vulkan 风格 GLSL 440 经 qsb 产 .qsb，跨后端
@@ -665,7 +682,7 @@ set_target_properties(Steer PROPERTIES
 # <Pty.h> 角括号找头文件（与其余 backend 头同等待遇）；hl/ 同理
 # （<TsHighlighter.h>/<AnsiHighlighter.h>）
 target_include_directories(Steer PRIVATE src/backend src/backend/terminal src/backend/codespace
-    Steer/thinking/hl)
+    src/backend/mermaid Steer/thinking/math Steer/thinking/hl)
 
 # tree-sitter 核心 + 语法库静态表（P2，方案 §3.2：+~5.6MB 量级静态成本，
 # 白名单 10 语言全 MIT 实证；queries 已按上文名单进 qrc）
@@ -704,6 +721,25 @@ target_link_libraries(Steer PRIVATE
     # 注入宿主能力；其 PUBLIC 头/依赖（quickjs/libuv/simdjson/xxhash/libcurl）
     # 随目标传播，见 src/thinking/CMakeLists.txt
     thinkingjs::harness
+    # mermaid 全语法服务（泳道 Q）直链 quickjs-ng 库目标 qjs：只复用该
+    # 静态库代码，MermaidService 自建 JSRuntime/JSContext，不经 thinking
+    # harness 的任何 seam/宿主能力（边界：不 include harness 头，
+    # check-thinking-boundary.sh 硬断言）
+    qjs
+)
+
+# ---- mermaid 宿主资源（泳道 Q）：宿主脚本 + mermaid + happy-dom 打包版 ----
+# 三者均 MIT；mermaid.min.js 为 mermaid@11 dist 产物（版本见 vendor/README），
+# happy.sandbox.js 是 pi-app node_modules happy-dom 的 esbuild 单文件打包
+# （暴露 __hostCreateWindow）。qrc 前缀 /mermaid 与 host.js 内 __hostRead
+# 路径（qrc:///mermaid/...）一致，两处必须同步改。
+qt_add_resources(Steer "mermaid-host"
+    PREFIX "/mermaid"
+    BASE "${CMAKE_CURRENT_SOURCE_DIR}/src/backend/mermaid"
+    FILES
+        src/backend/mermaid/host/host.js
+        src/backend/mermaid/vendor/mermaid.min.js
+        src/backend/mermaid/vendor/happy.sandbox.js
 )
 
 # 可执行/bundle 安装：Linux 上 app.steer.desktop 的 Exec=Steer 指向它，
@@ -1023,6 +1059,152 @@ target_link_libraries(ts_shots PRIVATE
     ${TS_GRAMMAR_LIBS}
 )
 set_target_properties(ts_shots PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+)
+
+# ---- mermaid_service_test：全语法服务 headless 回归（P2 wave2 泳道 Q）----
+# QGuiApplication（宿主 QFontMetricsF 度量注入需要字体系统），ctest 环境
+# offscreen 不弹窗。覆盖：图类型识别、懒初始化、sequence/class/gantt 渲染、
+# tspan/foreignObject 扁平化、按 source hash 缓存命中、失败错误路径。
+# 验证：QT_QPA_PLATFORM=offscreen ./build/mermaid_service_test
+qt_add_executable(mermaid_service_test
+    src/backend/mermaid/mermaid_service_test.cpp
+    src/backend/mermaid/MermaidService.cpp
+)
+qt_add_resources(mermaid_service_test "mermaid-host"
+    PREFIX "/mermaid"
+    BASE "${CMAKE_CURRENT_SOURCE_DIR}/src/backend/mermaid"
+    FILES
+        src/backend/mermaid/host/host.js
+        src/backend/mermaid/vendor/mermaid.min.js
+        src/backend/mermaid/vendor/happy.sandbox.js
+)
+target_link_libraries(mermaid_service_test PRIVATE
+    Qt6::Core
+    # QFontMetricsF 度量与 QGuiApplication 字体系统
+    Qt6::Gui
+    # QML_ELEMENT/QML_SINGLETON 注解需要 QtQml 头
+    Qt6::Qml
+    qjs
+)
+set_target_properties(mermaid_service_test PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+)
+add_test(NAME mermaid_service
+    COMMAND mermaid_service_test)
+# offscreen：headless 回归不弹窗（AGENTS 约定）
+set_tests_properties(mermaid_service PROPERTIES
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+# ---- math_doc_test：行内数学机制 B headless 回归（P2 wave2 泳道 Q）----
+# QGuiApplication（QFont/文档布局需要），ctest 环境 offscreen 不弹窗。
+# 覆盖：字号 0.5px 量化、span→ORC 对象嵌入、选区重建 $tex$/$$tex$$、
+# 黑图回退等比缩放、cut 删除。验证：
+#   QT_QPA_PLATFORM=offscreen ./build/math_doc_test
+qt_add_executable(math_doc_test
+    Steer/thinking/math/math_doc_test.cpp
+    Steer/thinking/math/MathDoc.cpp
+    Steer/thinking/math/MathDoc.h
+)
+target_link_libraries(math_doc_test PRIVATE
+    Qt6::Core
+    Qt6::Gui
+    # QQuickTextDocument 薄包装（QML 面）的实现符号在 Quick
+    Qt6::Quick
+    # 剪贴板（copySelectionDoc 延迟覆盖路径）
+    Qt6::Qml
+)
+set_target_properties(math_doc_test PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+)
+add_test(NAME math_doc
+    COMMAND math_doc_test)
+set_tests_properties(math_doc PROPERTIES
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+# ---- render2_shots：泳道 Q 验收截图台架（offscreen 不弹窗，产物型不进
+# ctest）。同款 URI=Steer 的独立 QML 模块副本（bench 页 + math/mermaid
+# 子树 + 服务 C++），与主应用互不影响。产物落 build/shots/render2/。
+# 运行：QT_QPA_PLATFORM=offscreen ./build/render2_shots（worktree 根执行）
+qt_add_executable(render2_shots
+    script/render2/render2_shots_main.cpp
+)
+# bench 页挂模块根下的 render2/（主程序按 qrc:/qt/qml/Steer/render2/ 装载）；
+# set_source_files_properties 必须先于 qt_add_qml_module
+set_source_files_properties(script/render2/Render2Shots.qml PROPERTIES
+    QT_RESOURCE_ALIAS "render2/Render2Shots.qml"
+)
+qt_add_qml_module(render2_shots
+    URI Steer
+    VERSION 1.0
+    # 模块产物目录独占：与主目标 Steer 的 build/Steer 错开，也不能与
+    # 同名可执行输出（build/render2_shots）撞车
+    OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/render2_shots-qml/Steer"
+    QML_FILES
+        script/render2/Render2Shots.qml
+        Steer/Theme.qml
+        Steer/thinking/mermaid/MermaidBlock.qml
+        Steer/thinking/mermaid/mermaid-parse.js
+        Steer/thinking/mermaid/mermaid-layout.js
+        Steer/thinking/math/MathRichText.qml
+        Steer/thinking/math/MathCache.qml
+        Steer/thinking/math/MathRenderItem.qml
+        Steer/thinking/math/MathBlock.qml
+        Steer/thinking/math/MathNode.qml
+        Steer/thinking/math/MathLeaf.qml
+        Steer/thinking/math/MathRow.qml
+        Steer/thinking/math/MathScript.qml
+        Steer/thinking/math/MathFrac.qml
+        Steer/thinking/math/MathSqrt.qml
+        Steer/thinking/math/MathRoot.qml
+        Steer/thinking/math/MathFence.qml
+        Steer/thinking/math/MathTable.qml
+        Steer/thinking/math/MathUnderOver.qml
+        Steer/thinking/math/mathml-parse.js
+        Steer/thinking/math/vendor/katex-qml.js
+        Steer/thinking/math/vendor/fontMetrics.js
+        Steer/thinking/math/vendor/metrics-lookup.js
+    SOURCES
+        src/backend/mermaid/MermaidService.h
+        src/backend/mermaid/MermaidService.cpp
+        Steer/thinking/math/MathDoc.h
+        Steer/thinking/math/MathDoc.cpp
+)
+set_source_files_properties(Steer/Theme.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
+qt_add_resources(render2_shots "mermaid-host"
+    PREFIX "/mermaid"
+    BASE "${CMAKE_CURRENT_SOURCE_DIR}/src/backend/mermaid"
+    FILES
+        src/backend/mermaid/host/host.js
+        src/backend/mermaid/vendor/mermaid.min.js
+        src/backend/mermaid/vendor/happy.sandbox.js
+)
+qt_add_resources(render2_shots "math-fonts"
+    PREFIX "/qt/qml/Steer/thinking/math/fonts"
+    BASE "${STEER_MATH_FONT_DIR}"
+    FILES ${STEER_MATH_FONT_FILES}
+)
+# bench 模块的 QML_FILES 保留 Steer/ 源相对路径（/qt/qml/Steer/Steer/...），
+# 与主应用模块（/qt/qml/Steer/thinking/...）差一层：FontLoader "fonts/…"
+# 按自身 qrc 位置解析，同内容再打一份双前缀即可，不动共享源
+qt_add_resources(render2_shots "math-fonts-bench"
+    PREFIX "/qt/qml/Steer/Steer/thinking/math/fonts"
+    BASE "${STEER_MATH_FONT_DIR}"
+    FILES ${STEER_MATH_FONT_FILES}
+)
+target_link_libraries(render2_shots PRIVATE
+    Qt6::Quick
+    Qt6::Qml
+    Qt6::Gui
+    qjs
+)
+# qmltyperegistrations 以裸文件名 include C++ 类型头（<MermaidService.h> 等）
+target_include_directories(render2_shots PRIVATE
+    src/backend
+    src/backend/mermaid
+    Steer/thinking/math
+)
+set_target_properties(render2_shots PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
 )
 

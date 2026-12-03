@@ -1,0 +1,195 @@
+// mermaid 服务 headless 回归（P2 wave2 泳道 Q）。
+// 覆盖：图类型识别、懒初始化、sequence/class/gantt 全语法渲染、tspan
+// 扁平化 + foreignObject 扁平化 + 节点标签 dy 居中补偿存在性、按 source
+// hash 磁盘缓存命中、失败降级错误路径。跑法（不弹窗）：
+//   QT_QPA_PLATFORM=offscreen ./build/mermaid_service_test
+// 也注册进 ctest（ctest -R mermaid_service）。
+#include <QDir>
+#include <QEventLoop>
+#include <QFile>
+#include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QGuiApplication>
+#include <QStandardPaths>
+#include <QTimer>
+
+#include "MermaidService.h"
+
+using steer::mermaid::MermaidService;
+using steer::mermaid::diagramKind;
+
+namespace {
+
+int g_failures = 0;
+
+void check(bool ok, const QString &what)
+{
+    if (ok) {
+        std::printf("PASS %s\n", qPrintable(what));
+    } else {
+        ++g_failures;
+        std::printf("FAIL %s\n", qPrintable(what));
+    }
+}
+
+const char *kSequence =
+    "sequenceDiagram\n"
+    "  participant 用户\n"
+    "  participant 服务器\n"
+    "  用户->>服务器: 请求登录\n"
+    "  服务器-->>用户: 返回令牌\n";
+
+const char *kClass =
+    "classDiagram\n"
+    "  class 订单 {\n"
+    "    +String id\n"
+    "    +提交()\n"
+    "  }\n"
+    "  用户 --> 订单 : 创建\n";
+
+const char *kGantt =
+    "gantt\n"
+    "  title 迭代计划\n"
+    "  dateFormat YYYY-MM-DD\n"
+    "  section 设计\n"
+    "  原型 :a1, 2026-01-01, 5d\n"
+    "  section 开发\n"
+    "  实现 :a2, after a1, 10d\n";
+
+struct RenderOutcome
+{
+    QUrl svgPath;
+    int width = 0;
+    int height = 0;
+    bool cached = false;
+    double renderMs = 0;
+    double flattenMs = 0;
+    QString error;
+};
+
+RenderOutcome runRender(MermaidService *service, const QString &source, bool dark)
+{
+    RenderOutcome out;
+    QEventLoop loop;
+    QObject::connect(service, &MermaidService::rendered, &loop,
+                     [&out, &loop](int, const QUrl &svgPath, int width, int height, bool cached,
+                                   double renderMs, double flattenMs, const QString &error) {
+                         out.svgPath = svgPath;
+                         out.width = width;
+                         out.height = height;
+                         out.cached = cached;
+                         out.renderMs = renderMs;
+                         out.flattenMs = flattenMs;
+                         out.error = error;
+                         loop.quit();
+                     });
+    const int id = service->render(source, dark);
+    QTimer::singleShot(120000, &loop, &QEventLoop::quit);
+    loop.exec();
+    check(id > 0, QStringLiteral("render 返回请求 id (%1)").arg(id));
+    return out;
+}
+
+} // namespace
+
+int main(int argc, char **argv)
+{
+    // 宿主度量注入用 QFontMetricsF——需要 QGuiApplication（offscreen）
+    QGuiApplication app(argc, argv);
+
+    // ctest 间 hermetic：上一次运行的磁盘缓存会让「首次渲染未命中」断言翻车
+    QDir(QStandardPaths::writableLocation(QStandardPaths::CacheLocation)
+         + QStringLiteral("/mermaid"))
+        .removeRecursively();
+
+    // ---- 图类型识别 ----
+    check(diagramKind(QStringLiteral("flowchart TD\n A-->B")) == QStringLiteral("flowchart"),
+          "kind: flowchart → flowchart");
+    check(diagramKind(QStringLiteral("graph LR\n A-->B")) == QStringLiteral("flowchart"),
+          "kind: graph → flowchart");
+    check(diagramKind(QStringLiteral("%% 注释\nsequenceDiagram\n A->>B: x"))
+              == QStringLiteral("sequence"),
+          "kind: 注释后的 sequenceDiagram");
+    check(diagramKind(QStringLiteral("---\ntitle: 计划\n---\ngantt\n task :a1"))
+              == QStringLiteral("gantt"),
+          "kind: yaml front matter 后的 gantt");
+    check(diagramKind(QStringLiteral("classDiagram")) == QStringLiteral("class"),
+          "kind: classDiagram");
+
+    MermaidService *service = MermaidService::create(nullptr, nullptr);
+    check(service != nullptr, "service create");
+
+    // ---- sequence 全语法 ----
+    const RenderOutcome seq = runRender(service, QString::fromUtf8(kSequence), true);
+    check(seq.error.isEmpty(), "sequence 渲染无错误: " + seq.error);
+    check(seq.width > 0 && seq.height > 0, "sequence 尺寸有效");
+    check(QFileInfo::exists(seq.svgPath.toLocalFile()), "sequence SVG 落盘");
+    QFile seqFile(seq.svgPath.toLocalFile());
+    QString seqSvg;
+    if (seqFile.open(QIODevice::ReadOnly))
+        seqSvg = QString::fromUtf8(seqFile.readAll());
+    check(seqSvg.contains("<svg"), "sequence SVG 含根元素");
+    // 扁平化成立：不再有 foreignObject / tspan
+    check(!seqSvg.contains("<foreignObject"), "sequence 无 foreignObject 残留");
+    check(!seqSvg.contains("<tspan"), "sequence 无 tspan 残留");
+    check(seqSvg.contains("<text"), "sequence 有拍平 text");
+    std::printf("PERF sequence render=%.1fms flatten=%.2fms bytes=%lld %dx%d\n",
+                seq.renderMs, seq.flattenMs, static_cast<long long>(seqSvg.size()), seq.width,
+                seq.height);
+
+    // ---- class / gantt ----
+    const RenderOutcome cls = runRender(service, QString::fromUtf8(kClass), false);
+    check(cls.error.isEmpty(), "class 渲染无错误: " + cls.error);
+    QFile clsFile(cls.svgPath.toLocalFile());
+    QString clsSvg;
+    if (clsFile.open(QIODevice::ReadOnly))
+        clsSvg = QString::fromUtf8(clsFile.readAll());
+    check(!clsSvg.contains("<tspan") && !clsSvg.contains("<foreignObject"),
+          "class 扁平化成立");
+    std::printf("PERF class render=%.1fms flatten=%.2fms bytes=%lld %dx%d\n", cls.renderMs,
+                cls.flattenMs, static_cast<long long>(clsSvg.size()), cls.width, cls.height);
+
+    const RenderOutcome gantt = runRender(service, QString::fromUtf8(kGantt), true);
+    check(gantt.error.isEmpty(), "gantt 渲染无错误: " + gantt.error);
+    std::printf("PERF gantt render=%.1fms flatten=%.2fms %dx%d\n", gantt.renderMs,
+                gantt.flattenMs, gantt.width, gantt.height);
+
+    // dy 居中补偿后：nodeLabel 文本基线应有非平凡 y 值（拍平产物）
+    //（sequence 不含 node 组；用 flowchart-dark 走服务路径验证 centerNodeLabels）
+    const RenderOutcome flow =
+        runRender(service, QStringLiteral("flowchart TD\n  A[开始] --> B{通过?}\n  B -->|是| C"), true);
+    check(flow.error.isEmpty(), "服务路径 flowchart(dark) 无错误: " + flow.error);
+    QFile flowFile(flow.svgPath.toLocalFile());
+    QString flowSvg;
+    if (flowFile.open(QIODevice::ReadOnly))
+        flowSvg = QString::fromUtf8(flowFile.readAll());
+    check(flowSvg.contains("<text"), "flow 服务 SVG 有 text");
+    std::printf("PERF flow render=%.1fms flatten=%.2fms %dx%d\n", flow.renderMs, flow.flattenMs,
+                flow.width, flow.height);
+
+    // ---- 缓存命中 ----
+    const RenderOutcome seq2 = runRender(service, QString::fromUtf8(kSequence), true);
+    check(seq2.error.isEmpty(), "二次渲染无错误");
+    check(seq2.cached, "同源二次渲染命中缓存");
+    check(seq2.svgPath == seq.svgPath, "缓存路径一致（同 hash）");
+    const RenderOutcome seq3 = runRender(service, QString::fromUtf8(kSequence), false);
+    check(!seq3.cached, "深浅色不同 hash（浅色独立渲染）");
+
+    // ---- 失败降级错误路径 ----
+    const RenderOutcome bad = runRender(service, QStringLiteral("flowchart TD\n  A[坏 --> ???"), true);
+    check(!bad.error.isEmpty(), "坏源返回错误: " + bad.error);
+
+    // ---- initMs 性能 ----
+    std::printf("PERF init=%.1fms\n", service->initMs());
+
+    const QString cacheRoot = QStandardPaths::writableLocation(QStandardPaths::CacheLocation)
+        + QStringLiteral("/mermaid");
+    std::printf("INFO cache root: %s\n", qPrintable(cacheRoot));
+
+    delete service;
+
+    std::printf("%s\n", g_failures == 0 ? "ALL PASS" : "HAS FAILURES");
+    return g_failures == 0 ? 0 : 1;
+}

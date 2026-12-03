@@ -5,10 +5,10 @@ import Steer
 import "mermaid-parse.js" as MermaidParse
 import "mermaid-layout.js" as MermaidLayout
 
-// 纯 Qt Quick 的 mermaid flowchart 渲染器（无 WebEngine；P2 泳道，来源
-// pr_qml_ui_lab lab/mermaid 6 用例验收版生产化移植）。解析与布局在 JS 中
-// 完成，这里只做测量与绘制。全语法（sequence/gantt 等）走独立 QuickJS
-// 服务（wave2），本块对不支持图类型降级徽标 + 原文。
+// mermaid 混合分派块（P2 wave2 泳道 Q）：flowchart/graph 子集走自研
+// Shapes（矢量、主题原生），其余图类型走 MermaidService 全语法 SVG
+// （进程内独立 quickjs-ng；按 source hash 缓存；Image sourceSize 2x）。
+// 服务失败或图类型不支持时降级徽标 + 原文。
 Item {
     id: root
 
@@ -30,17 +30,40 @@ Item {
     readonly property color warnColor: dark ? "#ffb547" : "#b26a00"
     readonly property color codeColor: dark ? "#d9dde3" : "#41424a"
 
+    // 混合分派：flowchart/graph 自研，其余交服务
+    readonly property bool nativeFlowchart: {
+        const kind = MermaidService.kind(root.source)
+        return kind === "flowchart" || kind === ""
+    }
+    readonly property bool serviceMode: !root.nativeFlowchart
+
     property var parsedData: null
     property var layoutData: null
     property bool ready: false
 
+    // 服务态：pending 占位 / 成功 SVG / 失败降级
+    property int serviceRequestId: 0
+    property bool servicePending: false
+    property url serviceSvgUrl: ""
+    property string serviceError: ""
+    property size serviceSize: Qt.size(0, 0)
+
     readonly property var diagnostics: parsedData !== null ? parsedData.ignored : []
-    readonly property bool hasDiagram: parsedData !== null && parsedData.ok === true && layoutData !== null
-    readonly property string fallbackBadge: parsedData !== null && parsedData.reason === "unsupported-type"
-        ? qsTr("暂不支持的图类型")
-        : qsTr("解析失败")
+    readonly property bool hasDiagram: !root.serviceMode
+        && parsedData !== null && parsedData.ok === true && layoutData !== null
+    readonly property bool serviceHasSvg: root.serviceMode
+        && root.serviceSvgUrl !== "" && root.serviceError === ""
+    readonly property string fallbackBadge: root.serviceMode
+        ? (root.serviceError !== "" ? qsTr("全语法渲染失败") : qsTr("暂不支持的图类型"))
+        : (parsedData !== null && parsedData.reason === "unsupported-type"
+           ? qsTr("暂不支持的图类型") : qsTr("解析失败"))
 
     readonly property real fitScale: {
+        if (root.serviceMode) {
+            if (root.serviceSize.width <= 0 || maxLayoutWidth <= 0)
+                return 1
+            return Math.min(1, (maxLayoutWidth - padding * 2) / root.serviceSize.width)
+        }
         if (!hasDiagram || maxLayoutWidth <= 0)
             return 1
         const available = maxLayoutWidth - padding * 2
@@ -49,12 +72,20 @@ Item {
         return Math.min(1, available / layoutData.width)
     }
 
-    implicitWidth: hasDiagram
-        ? Math.ceil(layoutData.width * fitScale + padding * 2)
-        : (maxLayoutWidth > 0 ? maxLayoutWidth : 420)
-    implicitHeight: hasDiagram
-        ? Math.ceil(layoutData.height * fitScale + padding * 2)
-        : fallbackColumn.implicitHeight + padding * 2
+    implicitWidth: root.serviceMode
+        ? (root.serviceHasSvg
+           ? Math.ceil(root.serviceSize.width * root.fitScale + padding * 2)
+           : (maxLayoutWidth > 0 ? maxLayoutWidth : 420))
+        : (hasDiagram
+           ? Math.ceil(layoutData.width * fitScale + padding * 2)
+           : (maxLayoutWidth > 0 ? maxLayoutWidth : 420))
+    implicitHeight: root.serviceMode
+        ? (root.serviceHasSvg
+           ? Math.ceil(root.serviceSize.height * root.fitScale + padding * 2)
+           : Math.max(120, fallbackColumn.implicitHeight + padding * 2))
+        : (hasDiagram
+           ? Math.ceil(layoutData.height * fitScale + padding * 2)
+           : fallbackColumn.implicitHeight + padding * 2)
 
     function measureText(metrics, text) {
         metrics.text = text
@@ -81,21 +112,55 @@ Item {
         root.layoutData = MermaidLayout.layout(parsed, nodeSizes, labelSizes)
     }
 
-    function toPoints(list) {
-        const points = []
-        for (let i = 0; i < list.length; i++)
-            points.push(Qt.point(list[i].x, list[i].y))
-        return points
+    function requestServiceRender() {
+        if (!root.serviceMode)
+            return
+        root.serviceRequestId = MermaidService.render(root.source, root.dark)
+        root.servicePending = true
+        root.serviceSvgUrl = ""
+        root.serviceError = ""
+    }
+
+    onServiceRequestIdChanged: {
+        if (root.serviceRequestId > 0)
+            root.servicePending = true
+    }
+
+    Connections {
+        target: MermaidService
+
+        function onRendered(requestId, svgPath, width, height, cached, renderMs, flattenMs, error) {
+            if (requestId !== root.serviceRequestId)
+                return
+            root.servicePending = false
+            root.serviceError = error
+            if (error === "") {
+                root.serviceSvgUrl = svgPath
+                root.serviceSize = Qt.size(width, height)
+            } else {
+                root.serviceSvgUrl = ""
+            }
+        }
     }
 
     onSourceChanged: {
-        if (root.ready)
+        if (!root.ready)
+            return
+        if (root.serviceMode) {
             root.relayout()
+            root.requestServiceRender()
+        } else {
+            root.relayout()
+        }
     }
+
+    onDarkChanged: if (root.ready && root.serviceMode) root.requestServiceRender()
 
     Component.onCompleted: {
         root.ready = true
         root.relayout()
+        if (root.serviceMode)
+            root.requestServiceRender()
     }
 
     TextMetrics {
@@ -106,6 +171,13 @@ Item {
     TextMetrics {
         id: labelMetrics
         font.pixelSize: 11
+    }
+
+    function toPoints(list) {
+        const points = []
+        for (let i = 0; i < list.length; i++)
+            points.push(Qt.point(list[i].x, list[i].y))
+        return points
     }
 
     Rectangle {
@@ -249,9 +321,77 @@ Item {
         }
     }
 
+    // 服务 SVG（全语法）：Image sourceSize 2x 抗 hidpi 模糊
+    Item {
+        id: serviceArea
+        visible: root.serviceHasSvg
+        x: root.padding
+        y: root.padding
+        width: Math.max(0, root.width - root.padding * 2)
+        height: Math.max(0, root.height - root.padding * 2)
+
+        Image {
+            anchors.horizontalCenter: parent.horizontalCenter
+            y: 0
+            width: root.serviceSize.width > 0
+                ? Math.min(root.serviceSize.width * root.fitScale, serviceArea.width)
+                : 0
+            height: root.serviceSize.height > 0
+                ? root.serviceSize.height * (width / root.serviceSize.width)
+                : 0
+            source: root.serviceSvgUrl
+            sourceSize: root.serviceSize.width > 0
+                ? Qt.size(root.serviceSize.width * 2, root.serviceSize.height * 2)
+                : Qt.size(0, 0)
+            fillMode: Image.PreserveAspectFit
+            mipmap: true
+            cache: false
+            asynchronous: true
+        }
+    }
+
+    // 服务 pending 占位（首载 happy-dom + mermaid 期间）
+    Item {
+        id: servicePendingArea
+        visible: root.serviceMode && root.servicePending && !root.serviceHasSvg
+        anchors.fill: parent
+
+        Row {
+            anchors.centerIn: parent
+            spacing: 8
+
+            Rectangle {
+                id: spinner
+
+                anchors.verticalCenter: parent.verticalCenter
+                width: 14
+                height: 14
+                radius: 7
+                color: "transparent"
+                border.width: 2
+                border.color: root.edgeColor
+
+                RotationAnimation on rotation {
+                    from: 0
+                    to: 360
+                    duration: 900
+                    loops: Animation.Infinite
+                    running: servicePendingArea.visible
+                }
+            }
+            Text {
+                anchors.verticalCenter: parent.verticalCenter
+                text: qsTr("图表渲染中…")
+                color: root.mutedForegroundColor
+                font.pixelSize: 12
+            }
+        }
+    }
+
     Column {
         id: fallbackColumn
-        visible: !root.hasDiagram
+        visible: !root.hasDiagram && !root.serviceHasSvg
+            && !(root.serviceMode && root.servicePending)
         x: root.padding
         y: root.padding
         width: Math.max(0, root.width - root.padding * 2)
@@ -277,8 +417,11 @@ Item {
 
         Text {
             width: parent.width
-            visible: root.parsedData !== null && root.parsedData.detail !== ""
-            text: root.parsedData !== null ? root.parsedData.detail : ""
+            readonly property string serviceDetail: root.serviceMode && root.serviceError !== ""
+                ? root.serviceError : ""
+            readonly property string parseDetail: root.parsedData !== null ? root.parsedData.detail : ""
+            visible: serviceDetail !== "" || (!root.serviceMode && parseDetail !== "")
+            text: serviceDetail !== "" ? serviceDetail : parseDetail
             color: root.mutedForegroundColor
             font.pixelSize: 12
             wrapMode: Text.Wrap
