@@ -3990,7 +3990,8 @@ int run(QQmlApplicationEngine *engine)
             const bool clickedBanner = clickTestID(QStringLiteral("plan-banner"));
             const bool panelOpen = waitUntil([&] {
                 return pageEval(QStringLiteral(
-                    "!!document.querySelector('[data-testid=plan-panel]') ? 'true' : 'false'"))
+                    "(() => { const b = document.querySelector('[data-testid=plan-banner]');"
+                    " return b && b.getAttribute('aria-expanded') === 'true' ? 'true' : 'false'; })()"))
                     == QLatin1String("true");
             }, 5000);
             const bool panelHasItem = waitUntil([&] {
@@ -4009,15 +4010,16 @@ int run(QQmlApplicationEngine *engine)
                 "(() => { const el = document.querySelector('[data-testid=session-input]');"
                 " return el && document.activeElement === el ? 'true' : 'false'; })()"))
                 == QLatin1String("true");
-            // 几何约束：面板只占转录区纵向空间——底部不压 composer 上方的停靠栈
-            // （statusText/queued/notice/横幅/ask 卡/composer 都在
-            // testID=composer 的容器里，它的上缘就是停靠栈顶）
+            // 几何约束（composer dock 架构）：计划节是停靠栈内的折叠节，摘要行
+            // 在 composer dock 内、输入道上方（bar 堆在发丝线上方，docs/composer-dock.md §2）
             const QString panelGeometry = pageEval(QStringLiteral(
-                "(() => { const p = document.querySelector('[data-testid=plan-panel]');"
+                "(() => { const p = document.querySelector('[data-testid=plan-banner]');"
                 " const c = document.querySelector('[data-testid=composer]');"
-                " if (!p || !c) return 'missing';"
-                " const pr = p.getBoundingClientRect(); const cr = c.getBoundingClientRect();"
-                " return pr.bottom <= cr.top + 0.5 && pr.top >= 0 ? 'true' : 'false:' + JSON.stringify({ pb: pr.bottom, ct: cr.top, pt: pr.top }); })()"));
+                " const i = document.querySelector('[data-testid=session-input]');"
+                " if (!p || !c || !i) return 'missing';"
+                " if (!c.contains(p)) return 'false:not-in-dock';"
+                " const pr = p.getBoundingClientRect(); const ir = i.getBoundingClientRect();"
+                " return pr.bottom <= ir.top + 0.5 && pr.top >= 0 ? 'true' : 'false:' + JSON.stringify({ pb: pr.bottom, it: ir.top, pt: pr.top }); })()"));
             const bool geometryOk = panelGeometry == QLatin1String("true");
             // 添加：React 受控输入走原生 setter + input 事件（照 SC6 的手法），
             // 再真实点击添加钮。分步 try/catch：抛错时带回栈，诊断不再猜
@@ -4093,7 +4095,7 @@ int run(QQmlApplicationEngine *engine)
                                    << "errs =" << pageEval(QStringLiteral("JSON.stringify(window.__sc16errs || [])"))
                                    << "typed =" << typedAdd << "typedJson =" << typedAddJson
                                    << "body =" << pageEval(QStringLiteral("document.body.innerText.slice(0, 400)"));
-            check(todosOk, "SCRIPTED：计划横幅显示当前项，真实点击开非模态面板（无遮罩、composer 可聚焦、面板不压停靠栈），添加与勾选经 _zu/todos/write 落到脚本后端并按应答回画");
+            check(todosOk, "SCRIPTED：计划横幅显示当前项，真实点击开合折叠节（无遮罩、composer 可聚焦、节在停靠栈内输入上方），添加与勾选经 _zu/todos/write 落到脚本后端并按应答回画");
 
             // SC16b. 会话标题（权威状态条目 + 派生投影）：title 剧本的
             // first_input 截断立即上屏 → generated sidecar 桩异步收敛 →
@@ -4516,7 +4518,7 @@ int run(QQmlApplicationEngine *engine)
             const bool rosterClickedBanner = clickTestID(QStringLiteral("subagent-banner"));
             const bool rosterPanelOpen = waitUntil([&] {
                 return pageEval(QStringLiteral(
-                    "!!document.querySelector('[data-testid=subagent-panel]') ? 'true' : 'false'"))
+                    "!!document.querySelector('[data-testid=subagent-list]') ? 'true' : 'false'"))
                     == QLatin1String("true");
             }, 5000);
             // 完成消息进转录的通知泳道（zu.subagent.completion 的 message_end）
@@ -4552,13 +4554,16 @@ int run(QQmlApplicationEngine *engine)
                 "(() => { const el = document.querySelector('[data-testid=session-input]');"
                 " return el && document.activeElement === el ? 'true' : 'false'; })()"))
                 == QLatin1String("true");
-            // 几何约束：面板只占转录区纵向空间——底部不压 composer 上方的停靠栈
+            // 几何约束（composer dock 架构）：名册节是停靠栈内的折叠节，摘要行
+            // 在 composer dock 内、输入道上方（docs/composer-dock.md §2）
             const QString rosterGeometry = pageEval(QStringLiteral(
-                "(() => { const p = document.querySelector('[data-testid=subagent-panel]');"
+                "(() => { const p = document.querySelector('[data-testid=subagent-banner]');"
                 " const c = document.querySelector('[data-testid=composer]');"
-                " if (!p || !c) return 'missing';"
-                " const pr = p.getBoundingClientRect(); const cr = c.getBoundingClientRect();"
-                " return pr.bottom <= cr.top + 0.5 && pr.top >= 0 ? 'true' : 'false:' + JSON.stringify({ pb: pr.bottom, ct: cr.top, pt: pr.top }); })()"));
+                " const i = document.querySelector('[data-testid=session-input]');"
+                " if (!p || !c || !i) return 'missing';"
+                " if (!c.contains(p)) return 'false:not-in-dock';"
+                " const pr = p.getBoundingClientRect(); const ir = i.getBoundingClientRect();"
+                " return pr.bottom <= ir.top + 0.5 && pr.top >= 0 ? 'true' : 'false:' + JSON.stringify({ pb: pr.bottom, it: ir.top, pt: pr.top }); })()"));
             const bool rosterGeometryOk = rosterGeometry == QLatin1String("true");
             // 直达流：行头整行就是「开只读页签」的动作入口（压扁转录通道已退役，
             // 转录属于页签不属于面板）。点行会激活子页签、卸载 captain 视图（隐藏
@@ -4648,7 +4653,7 @@ int run(QQmlApplicationEngine *engine)
                 && clickTestID(QStringLiteral("subagent-banner"))
                 && waitUntil([&] {
                        return pageEval(QStringLiteral(
-                           "!!document.querySelector('[data-testid=subagent-panel]') ? 'true' : 'false'"))
+                           "!!document.querySelector('[data-testid=subagent-list]') ? 'true' : 'false'"))
                            == QLatin1String("true");
                    }, 5000);
             const bool clickedAbort = scReopenedPanel
@@ -4667,10 +4672,11 @@ int run(QQmlApplicationEngine *engine)
                     .arg(runningStatusLabel))
                     == QLatin1String("true");
             }, 8000);
-            const bool clickedRosterClose = clickTestID(QStringLiteral("subagent-close"));
+            // 收起：再点摘要行开合（折叠节无独立关闭钮，docs/composer-dock.md §4）
+            const bool clickedRosterClose = clickTestID(QStringLiteral("subagent-banner"));
             const bool rosterClosed = waitUntil([&] {
                 return pageEval(QStringLiteral(
-                    "!document.querySelector('[data-testid=subagent-panel]') ? 'true' : 'false'"))
+                    "!document.querySelector('[data-testid=subagent-list]') ? 'true' : 'false'"))
                     == QLatin1String("true");
             }, 5000);
             const bool subagentsOk = subagentsSettled && rosterBannerShown && rosterClickedBanner && rosterPanelOpen && completionShown
@@ -4693,7 +4699,7 @@ int run(QQmlApplicationEngine *engine)
                                    << "repaint =" << abortRepainted << "closeClick =" << clickedRosterClose
                                    << "closed =" << rosterClosed
                                    << "body =" << pageEval(QStringLiteral("document.body.innerText.slice(0, 400)"));
-            check(subagentsOk, "SCRIPTED：子代理名册横幅开非模态面板（无遮罩/composer 可聚焦/面板不压停靠栈），chip 文字与 aria-label 一致，完成消息进通知泳道；行头直达只读页签（id 即镜像地址/kind/落 captain 容器/桥只读，子页签无 composer 且转录含运行任务），关子页签不 drain captain（桥与页签仍在、后端未收 captain 的 close），重载后重开面板真实点击中止→后端收到 abort 且名册回画");
+            check(subagentsOk, "SCRIPTED：子代理名册横幅开合折叠节（无遮罩/composer 可聚焦/节在停靠栈内输入上方），chip 文字与 aria-label 一致，完成消息进通知泳道；行头直达只读页签（id 即镜像地址/kind/落 captain 容器/桥只读，子页签无 composer 且转录含运行任务），关子页签不 drain captain（桥与页签仍在、后端未收 captain 的 close），重载后重开节真实点击中止→后端收到 abort 且名册回画");
             // SC17. /quit 斜杠命令（与 Pi TUI 同款精确匹配）：composer 打字
             // /quit + 真实点击发送 → 页面经外壳通道（ShellBridge 信号，不带 id）
             // 请外壳关本 sheet → closeTab 产品路径（终止 drain，空闲即 settled）
