@@ -1,0 +1,47 @@
+#!/bin/sh
+# thinking sheet P1 验收截图（offscreen 四场景 + 浅色对照 + 顶部视图 + 流式帧采样）。
+# 用法：script/thinking-shots.sh（需先完成一次 cmake 构建）
+# 原理：ThinkingPort 单例 + ThinkingSheet body 经 build/bench/Steer 的源码副本
+# 布局由 qml 工具直跑（不弹真窗）；QT_QPA_PLATFORM=offscreen 不骚扰用户。
+# 产物落 build/shots/thinking/：tour / tour-light / tour-top / snapshot-stream /
+# stress / long（stdout 报 stream 帧采样 p95）。
+set -e
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+cd "$ROOT"
+
+BENCH_DIR=build/bench
+SHOTS_DIR=build/shots/thinking
+mkdir -p "$BENCH_DIR/Steer/thinking" "$SHOTS_DIR"
+
+cp build/Steer/qmldir "$BENCH_DIR/Steer/qmldir"
+cp build/Steer/Steer.qmltypes "$BENCH_DIR/Steer/Steer.qmltypes"
+cp Steer/*.qml "$BENCH_DIR/Steer/"
+cp Steer/thinking/*.qml Steer/thinking/*.js "$BENCH_DIR/Steer/thinking/"
+sed -e '/^prefer /d' -e 's/ 1\.0 / /' -e 's| Steer/| |g' "$BENCH_DIR/Steer/qmldir" > "$BENCH_DIR/Steer/qmldir.tmp"
+mv "$BENCH_DIR/Steer/qmldir.tmp" "$BENCH_DIR/Steer/qmldir"
+
+QML_BIN=${QML_BIN:-qml}
+
+run() {
+    scenario=$1
+    shot=$2
+    light=$3
+    perf=$4
+    top=$5
+    echo "== $scenario -> $shot (light=$light perf=$perf top=$top)"
+    printf '{"scenario":"%s","shot":"%s","light":%s,"perf":%s,"top":%s}\n' \
+        "$scenario" "$ROOT/$SHOTS_DIR/$shot" "$light" "$perf" "$top" \
+        > "$ROOT/$BENCH_DIR/bench-config.json"
+    QT_QPA_PLATFORM=offscreen QT_QUICK_CONTROLS_STYLE=Basic QML_XHR_ALLOW_FILE_READ=1 \
+        $QML_BIN -I "$ROOT/$BENCH_DIR" script/ThinkingBench.qml 2>&1 | grep -Ev "^$|Populating font" || true
+}
+
+run tour tour.png false false false
+run tour tour-light.png true false false
+run tour tour-top.png false false true
+run snapshot-stream snapshot-stream.png false false false
+run stress stress.png false false false
+run long long.png false false false
+run stream stream.png false true false
+
+ls -la "$SHOTS_DIR"

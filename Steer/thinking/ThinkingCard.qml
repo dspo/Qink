@@ -1,0 +1,72 @@
+pragma ComponentBehavior: Bound
+import QtQuick
+import Steer
+
+// 思考卡：流式期间自动展开、message_end 后自动收起；用户手动开合后以手动为准。
+Item {
+    id: root
+
+    required property string thoughts
+    required property bool streaming
+
+    // 手动开合记忆：一旦用户点过，自动开合让位（ 行为口径）
+    property bool userToggled: false
+    property bool open: streaming
+
+    onStreamingChanged: {
+        if (!userToggled)
+            open = streaming
+    }
+
+    implicitWidth: 400
+    implicitHeight: head.height + (open ? body.implicitHeight + 6 : 0)
+
+    Row {
+        id: head
+        height: 24
+        spacing: 6
+
+        Text {
+            text: "✦"
+            color: Theme.primary
+            font.pixelSize: 12
+            anchors.verticalCenter: parent.verticalCenter
+        }
+        Text {
+            text: root.streaming ? qsTr("思考中…") : qsTr("思考过程")
+            color: Theme.faint
+            font.pixelSize: 12
+            anchors.verticalCenter: parent.verticalCenter
+        }
+        Text {
+            text: root.open ? "▾" : "▸"
+            color: Theme.faint
+            font.pixelSize: 10
+            anchors.verticalCenter: parent.verticalCenter
+        }
+    }
+
+    // 开合命中区：盖在 Row 上（Row 子项不能用 anchors，故作兄弟层）
+    MouseArea {
+        anchors.fill: head
+        cursorShape: Qt.PointingHandCursor
+        onClicked: {
+            root.userToggled = true
+            root.open = !root.open
+        }
+    }
+
+    Text {
+        id: body
+        y: head.height + 4
+        width: parent.width
+        visible: root.open
+        text: root.thoughts
+        color: Theme.mutedForeground
+        font.pixelSize: 13
+        font.italic: true
+        wrapMode: Text.Wrap
+        lineHeight: 1.45
+        lineHeightMode: Text.ProportionalHeight
+    }
+}

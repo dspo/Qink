@@ -44,7 +44,7 @@ enable_testing()
 add_subdirectory(src/thinking)
 
 set_source_files_properties(Steer/Theme.qml Steer/ShellStore.qml Steer/SheetRegistry.qml Steer/PiSessionProfile.qml
-    Steer/CodespaceProfile.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE
+    Steer/CodespaceProfile.qml Steer/thinking/ThinkingPort.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE
 )
 
 # ---- 品牌图标（resources/brand/，复用  crates/steer-app/resources 同品牌资产）----
@@ -186,6 +186,24 @@ qt_add_qml_module(Steer
         Steer/PlaceholderSheet.qml
         Steer/RestoreGateSheet.qml
         Steer/SelfTest.qml
+        # thinking sheet（P1）：冻结 ThinkingPort API 单例 + mock 后端 +
+        # 原生转录 body（shell 登记归总装，body 侧零改动互换；契约见
+        # thinking sheet UI 方案 §10 / thinkingjs 接线方案 §11）
+        Steer/thinking/ThinkingPort.qml
+        Steer/thinking/ThinkingSheet.qml
+        Steer/thinking/TranscriptView.qml
+        Steer/thinking/MarkdownBlocks.qml
+        Steer/thinking/CodeCard.qml
+        Steer/thinking/ToolCard.qml
+        Steer/thinking/AnsiBlock.qml
+        Steer/thinking/ThinkingCard.qml
+        Steer/thinking/UserBubble.qml
+        Steer/thinking/Composer.qml
+        Steer/thinking/PerfMeter.qml
+        Steer/thinking/MockAgent.js
+        Steer/thinking/TranscriptStore.js
+        Steer/thinking/MarkdownSplit.js
+        Steer/thinking/Highlight.js
 )
 
 # 集成终端渲染 shader（PR4a）：Vulkan 风格 GLSL 440 经 qsb 产 .qsb，跨后端
