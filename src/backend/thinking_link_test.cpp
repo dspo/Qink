@@ -152,11 +152,14 @@ QString SessionPath(const QString &root, const QString &id) {
 void MakeTree(const QString &root) {
     QDir().mkpath(root + QStringLiteral("/sub"));
     QFile a1(root + QStringLiteral("/a1.txt"));
-    a1.open(QIODevice::WriteOnly | QIODevice::Truncate);
+    if (!a1.open(QIODevice::WriteOnly | QIODevice::Truncate))
+        qFatal("MakeTree: open a1 failed");
     QFile a2(root + QStringLiteral("/a2.txt"));
-    a2.open(QIODevice::WriteOnly | QIODevice::Truncate);
+    if (!a2.open(QIODevice::WriteOnly | QIODevice::Truncate))
+        qFatal("MakeTree: open a2 failed");
     QFile b1(root + QStringLiteral("/sub/b1.txt"));
-    b1.open(QIODevice::WriteOnly | QIODevice::Truncate);
+    if (!b1.open(QIODevice::WriteOnly | QIODevice::Truncate))
+        qFatal("MakeTree: open b1 failed");
 }
 
 // ① echo 一轮 + 恢复演练（item 6）：close → 同 id 重 open → 快照与 JSONL 逐行一致；

@@ -425,9 +425,9 @@ qt_add_qml_module(Steer
         Steer/thinking/math/MathTable.qml
         Steer/thinking/math/MathUnderOver.qml
         Steer/thinking/math/mathml-parse.js
-        Steer/thinking/math/vendor/katex-qml.js
-        Steer/thinking/math/vendor/fontMetrics.js
-        Steer/thinking/math/vendor/metrics-lookup.js
+        # vendor JS 不走 QML_FILES/qmlcachegen（压缩 bundle 触发 usedbeforedeclared
+        # 静态告警且 cachegen 收益为负）：走下方 math-vendor-js 纯 qrc 段，
+        # 相对 import 按 qrc 路径解析不变。
         # mermaid flowchart 子集原生渲染（P2）：自研 Shapes；其余图类型走
         # MermaidService SVG（wave2 泳道 Q 混合分派）
         Steer/thinking/mermaid/MermaidBlock.qml
@@ -661,6 +661,16 @@ qt_add_resources(Steer "math-fonts"
     PREFIX "/qt/qml/Steer/thinking/math/fonts"
     BASE "${STEER_MATH_FONT_DIR}"
     FILES ${STEER_MATH_FONT_FILES}
+)
+
+# vendor JS（KaTeX 包装 + fontMetrics）：纯 qrc，不进 qmlcachegen（见上注）。
+qt_add_resources(Steer "math-vendor-js"
+    PREFIX "/qt/qml/Steer/thinking/math/vendor"
+    BASE "${CMAKE_CURRENT_SOURCE_DIR}/Steer/thinking/math/vendor"
+    FILES
+        ${CMAKE_CURRENT_SOURCE_DIR}/Steer/thinking/math/vendor/katex-qml.js
+        ${CMAKE_CURRENT_SOURCE_DIR}/Steer/thinking/math/vendor/fontMetrics.js
+        ${CMAKE_CURRENT_SOURCE_DIR}/Steer/thinking/math/vendor/metrics-lookup.js
 )
 
 # tree-sitter highlights.scm 查询（P2）：TsHighlighter 按 :/ts-queries/<lang>.scm 加载
@@ -1161,9 +1171,9 @@ qt_add_qml_module(render2_shots
         Steer/thinking/math/MathTable.qml
         Steer/thinking/math/MathUnderOver.qml
         Steer/thinking/math/mathml-parse.js
-        Steer/thinking/math/vendor/katex-qml.js
-        Steer/thinking/math/vendor/fontMetrics.js
-        Steer/thinking/math/vendor/metrics-lookup.js
+        # vendor JS 不走 QML_FILES/qmlcachegen（压缩 bundle 触发 usedbeforedeclared
+        # 静态告警且 cachegen 收益为负）：走下方 math-vendor-js 纯 qrc 段，
+        # 相对 import 按 qrc 路径解析不变。
     SOURCES
         src/backend/mermaid/MermaidService.h
         src/backend/mermaid/MermaidService.cpp

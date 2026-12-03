@@ -46,6 +46,7 @@
 #include <QVariant>
 #include <QVariantList>
 #include <QtQml/qqml.h>
+#include <QtQml/qqmlregistration.h>
 #include <QtQml/qqmlengine.h>
 
 #include <atomic>
