@@ -98,6 +98,11 @@ qt_add_qml_module(Steer
         src/backend/LoginShellEnv.cpp
         src/backend/ShellBridge.h
         src/backend/ShellBridge.cpp
+        # thinking harness ExecutionWorld seam 的 Steer workspace Provider（P0b-1）：
+        # 围栏（canonicalize 后必须落在 workspace root/白名单）+ 组合委派
+        # LocalExecutionWorld，线程安全（配置面 mutex）；seam 安装归 P0b-2 ThinkingLink
+        src/backend/execworld/SteerExecutionWorld.h
+        src/backend/execworld/SteerExecutionWorld.cpp
         # 代码空间桥（本期只读预览）：进程内 QDir/QFile/QFileSystemWatcher，
         # 非 sidecar；fs 请求经 QtConcurrent 不阻 GUI 线程
         src/backend/codespace/CodespaceBridge.h
@@ -605,6 +610,22 @@ target_link_libraries(render_test PRIVATE
 set_target_properties(render_test PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
 )
+
+# ---- execworld_test：SteerExecutionWorld 围栏 headless 回归（P0b-1）----
+# 纯控制台进程，零 Qt 依赖（直链 thinking harness 静态库，SteerExecutionWorld
+# 源码与主应用共用一份）。四类用例：围栏越界拒绝 / 白名单放行 / 并发安全 /
+# Exec abort 透传。验证命令：cmake --build build && ./build/execworld_test
+# （逐条 PASS/FAIL，退出码非 0 即失败）；也注册进 ctest（ctest -R execworld）
+add_executable(execworld_test
+    src/backend/execworld/execworld_test.cpp
+    src/backend/execworld/SteerExecutionWorld.cpp
+)
+target_include_directories(execworld_test PRIVATE src/backend)
+target_link_libraries(execworld_test PRIVATE thinkingjs::harness)
+set_target_properties(execworld_test PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+)
+add_test(NAME execworld COMMAND execworld_test)
 
 # ---- Linux 桌面集成：hicolor 图标 + .desktop（安装/打包时生效，非目标源）----
 if(UNIX AND NOT APPLE)
