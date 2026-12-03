@@ -1,0 +1,331 @@
+pragma ComponentBehavior: Bound
+import QtQuick
+import Steer
+
+/**
+ * SuggestWidget — 编辑器级 suggest 弹层（生产组件，非 Controls Menu）。
+ *
+ * 参考实现三决策的原生移植（单源形状分支/仅光标上方/高度帽不翻面）：
+ * 1. 单源按形状分支：触发注册表逐项 match，`/` 源内部自分支命令/参数领地，
+ *    同一领地同一源——源异步 pending 时旧列表保留不清（request 的代际号
+ *    丢弃过期应答），双源并发闪空在本结构下不可能发生。光标瞬态复位
+ *    （程序化 set text / IME 重排）的误关由 scheduleClose 延迟一跳化解。
+ * 2. 只出现在光标上方：y 钉死「光标顶边 − 高度」；高度帽 = min(cap, 光标上方
+ *    可用空间，地板 minSpace)，空间不足列表变矮而永不翻面。
+ * 3. defaultKeymap 语义：Up/Down/PageUp/PageDown 移动、Enter/Tab 接受、
+ *    Esc 关闭、续输即过滤；焦点始终留在 TextArea（本组件 focus:false）。
+ *
+ * 视觉 token 取自 Theme 单例（可按宿主覆盖，属性保持可写以供测试探针）。
+ *
+ * 契约：
+ *   editor: TextArea（宿主须 Keys.priority: Keys.BeforeItem 先喂 handleKey）
+ *   triggers: [{ trigger:"/", match(before)->{tokenStart,query,replaceFrom?}|null,
+ *                source:{ query(q, cb) } }]，cb(list) 同步或异步皆可，
+ *               list 行 = {label, rich, detail, icon, apply?}
+ *   accepted(entry): 接受后发射；替换 [replaceFrom ?? tokenStart, cursor) 为
+ *               entry.apply ? entry.apply(label) : label
+ * 无障碍：ListView 取 List 角色，行取 ListItem 角色 + selected 表达
+ *   activeDescendant 语义（Qt Accessible 无 activedescendant 直映）。
+ */
+Item {
+    id: suggest
+
+    property var editor: null
+    property var triggers: [] // 触发注册表（`#` 等预留位以 match:null 项占位）
+
+    // 视觉 token：默认接 Theme（深浅双套随 Theme.dark 切换），宿主可覆盖
+    property color cBackground: Theme.popover
+    property color cBorder: Theme.borderColor
+    property color cText: Theme.foreground
+    property color cDetail: Theme.mutedForeground
+    property color cHover: Theme.hover
+    property color cSelected: Theme.accent
+    property color cIcon: Theme.brand
+
+    property int maxHeightCap: 280 // 参考实现高度帽上限
+    property int minSpaceFloor: 80 // 参考实现下限：空间再小也保 80 可用
+    property int rowHeight: 28
+    property int popupGap: 2 // 弹层底边与光标顶边的缝
+
+    readonly property bool open: tokenStart >= 0 && items.length > 0
+    readonly property alias listView: list // 宿主探针/测试用（滚轮、滚动采样）
+    property var items: []
+    property int currentIndex: 0
+    property int hoverIndex: -1 // 鼠标通道高亮（不夺键盘选择；驱动亦可注入）
+    property int tokenStart: -1
+    property int replaceFrom: -1 // 接受替换起点（参数领地在参数词首，保留 "/cmd "）
+    property string query: ""
+    property var activeTrigger: null
+    property int gen: 0 // 代际号：过期应答丢弃（防串话/防闪空）
+
+    signal accepted(var entry)
+
+    // 锚定唯一来源：cursorRectangle。定位在 parent 系（x/y 相对宿主），上方
+    // 空间按场景系（弹层是 drop-up，悬于转录区上，不受宿主自身高度挤压）。
+    // mapToItem 是 C++ 调用，QML 声明式依赖追踪捕不到其内部读取——绑定会吃
+    // 陈旧值（实验版靠绑定环检测侥幸收敛）——生产版以显式 syncAnchor 消除：
+    // 光标/文本/宿主几何任一变化即重测，映射目标恒非自身（无自指环）。
+    property point cursorLocal: Qt.point(0, 0) // 光标顶边（parent 系）
+    property real spaceAbove: 0 // 光标上方整窗可用空间（scene 系测）
+
+    /** 重测锚定（同步、无环）：须在光标/文本/宿主几何变化点显式调用 */
+    function syncAnchor() {
+        if (!editor || !parent) return
+        const scene = editor.mapToItem(null, editor.cursorRectangle.x, editor.cursorRectangle.y)
+        const origin = parent.mapToItem(null, 0, 0)
+        cursorLocal = Qt.point(scene.x - origin.x, scene.y - origin.y)
+        spaceAbove = Math.max(0, scene.y - popupGap - 8)
+    }
+    onEditorChanged: syncAnchor()
+    Component.onCompleted: Qt.callLater(syncAnchor)
+
+    visible: open
+    enabled: open
+    focus: false // 焦点始终留 TextArea
+    width: Math.min(480, parent ? parent.width : 480)
+    // 高度帽：内容高与上方空间取小；小列表按内容高（不撑空壳），
+    // 空间不足时地板 minSpaceFloor —— 变矮不翻面
+    height: open
+        ? Math.min(Math.min(maxHeightCap, items.length * rowHeight + 8),
+                   Math.max(Math.min(minSpaceFloor, items.length * rowHeight + 8), spaceAbove))
+        : 0
+    x: parent ? Math.max(4, Math.min(cursorLocal.x, parent.width - width - 4)) : 0
+    // 允许负 y：drop-up 升出宿主顶界（悬于转录区上）；高度帽已保证弹层
+    // 顶边不越窗（height ≤ 光标上方整窗空间），故不做 0 下夹
+    y: parent ? cursorLocal.y - height - popupGap : 0
+
+    Accessible.role: Accessible.List
+    Accessible.name: qsTr("候选列表")
+    Accessible.ignored: !open
+
+    function close() {
+        tokenStart = -1
+        replaceFrom = -1
+        items = []
+        query = ""
+        activeTrigger = null
+        currentIndex = 0
+        hoverIndex = -1
+        gen++
+    }
+
+    // —— 防瞬态误关（防闪空的第二半）：程序化 set text / IME 重排会把
+    // cursorPosition 瞬时复位，紧随的 evaluate 误判「光标离域」走 close，
+    // 把 pending 中旧列表清掉（异步源即闪空）。关闭决策延迟一跳：同一
+    // JS 轮内随后的光标修正会先命中并取消它；Esc/失焦仍走立即 close。
+    property var pendingClose: null
+
+    function scheduleClose() {
+        if (pendingClose !== null) return
+        pendingClose = () => {
+            pendingClose = null
+            if (!editor || editor.inputMethodComposing) return
+            const before = editor.text.slice(0, editor.cursorPosition)
+            for (let i = 0; i < triggers.length; i++) {
+                if (triggers[i].match(before) !== null) return // 已复活，别关
+            }
+            close()
+        }
+        Qt.callLater(pendingClose)
+    }
+
+    /** 逐键评估：形状分支 → 同 token 同 query 则跳过 → 发源查询 */
+    function evaluate() {
+        if (!editor) return
+        if (!editor.activeFocus) { close(); return }
+        if (editor.inputMethodComposing) return // IME 组合态：不触发、不动旧状态
+        const before = editor.text.slice(0, editor.cursorPosition)
+        let hit = null
+        for (let i = 0; i < triggers.length; i++) {
+            const m = triggers[i].match(before)
+            if (m) { hit = { entry: triggers[i], tokenStart: m.tokenStart, query: m.query }; break }
+        }
+        if (!hit) { scheduleClose(); return }
+        pendingClose = null // 命中即取消延迟关闭
+        if (activeTrigger !== null && hit.tokenStart === tokenStart && hit.query === query
+                && hit.entry.trigger === activeTrigger.trigger) return // 同 token：无操作
+        tokenStart = hit.tokenStart
+        replaceFrom = hit.replaceFrom !== undefined ? hit.replaceFrom : hit.tokenStart
+        query = hit.query
+        activeTrigger = hit.entry
+        hoverIndex = -1
+        request(hit.entry.source, hit.query)
+    }
+
+    /** 发源查询：cb 未回前 items 原样保留（pending 不清空）；过期代际丢弃 */
+    function request(source, q) {
+        gen++
+        const g = gen
+        source.query(q, function (result) {
+            // 只看 token 是否仍激活 + 代际：不依赖 items 非空（空列表态的
+            // 新结果也必须能落地上屏，否则永不弹层）
+            if (g !== gen || tokenStart < 0) return
+            items = result
+            currentIndex = 0
+            hoverIndex = -1
+            // 新结果集总是回顶。不能同步赋值：模型刚换、布局未跑，contentY
+            // 会被随后的布局/fixup 用旧值覆盖（残留滚动深处→整屏空白），
+            // 必须 polish 之后再回顶
+            Qt.callLater(function () {
+                if (g !== gen) return
+                list.contentY = 0
+                list.positionViewAtIndex(0, ListView.Beginning)
+            })
+        })
+    }
+
+    function move(delta) {
+        if (items.length === 0) return
+        currentIndex = Math.max(0, Math.min(items.length - 1, currentIndex + delta))
+        list.positionViewAtIndex(currentIndex, ListView.Contain)
+    }
+
+    function acceptAt(i) {
+        if (i < 0 || i >= items.length || !editor) return
+        const entry = items[i]
+        const inserted = entry.apply ? entry.apply(entry.label) : entry.label
+        const from = replaceFrom >= 0 ? replaceFrom : tokenStart
+        const after = editor.cursorPosition
+        editor.text = editor.text.slice(0, from) + inserted + editor.text.slice(after)
+        editor.cursorPosition = from + inserted.length
+        accepted(entry)
+        // text/cursor 变化驱动 evaluate：命令领地自然过渡到参数领地
+    }
+
+    function acceptCurrent() { acceptAt(currentIndex) }
+
+    /** defaultKeymap 语义；宿主在 Keys.BeforeItem 优先喂入 */
+    function handleKey(event) {
+        if (!open) return false
+        switch (event.key) {
+        case Qt.Key_Up: move(-1); return true
+        case Qt.Key_Down: move(1); return true
+        case Qt.Key_PageUp: move(-6); return true
+        case Qt.Key_PageDown: move(6); return true
+        case Qt.Key_Enter:
+        case Qt.Key_Return:
+        case Qt.Key_Tab: acceptCurrent(); return true
+        case Qt.Key_Escape: close(); return true
+        default: return false // 续输走 textChanged → evaluate 过滤
+        }
+    }
+
+    // 光标移动/文本变化驱动；编辑器失焦关闭（CM6 blur 语义）。
+    // 锚定同步先行：mapToItem 无依赖追踪，必须在这些变化点显式重测
+    Connections {
+        target: suggest.editor
+        function onCursorPositionChanged() { suggest.syncAnchor(); suggest.evaluate() }
+        function onTextChanged() { suggest.syncAnchor(); suggest.evaluate() }
+        function onWidthChanged() { suggest.syncAnchor() }
+        function onHeightChanged() { suggest.syncAnchor() }
+        function onActiveFocusChanged() {
+            if (suggest.editor && !suggest.editor.activeFocus) suggest.close()
+        }
+    }
+
+    // 宿主随 sheet 布局移动/缩放时重测（弹层钉在光标顶边，跟手不漂移）
+    Connections {
+        target: suggest.parent
+        function onXChanged() { suggest.syncAnchor() }
+        function onYChanged() { suggest.syncAnchor() }
+        function onWidthChanged() { suggest.syncAnchor() }
+        function onHeightChanged() { suggest.syncAnchor() }
+    }
+
+    Rectangle {
+        anchors.fill: parent
+        color: suggest.cBackground
+        border.color: suggest.cBorder
+        radius: 8
+
+        ListView {
+            id: list
+
+            anchors.fill: parent
+            anchors.margins: 4
+            clip: true
+            // 虚拟化靠 ListView 惰性实例化（200 行仅可见行实例化）。
+            // 不开 reuseItems：本 Qt 构建（6.12.1）滚动中模型骤缩时回收池
+            // 出池委托会出现整屏空白（实验复现），生产行数 ≤200 回收无收益
+            interactive: false // 滚轮走 WheelHandler，不夺 TextArea 焦点
+            keyNavigationEnabled: false
+            model: suggest.items
+            currentIndex: suggest.currentIndex
+            Accessible.role: Accessible.List
+
+            WheelHandler {
+                target: null // 只消费事件手动滚 contentY，不经 Flickable 自动道
+                acceptedModifiers: Qt.NoModifier
+                onWheel: (ev) => {
+                    const d = ev.angleDelta.y > 0 ? -3 : 3
+                    list.contentY = Math.max(0, Math.min(list.contentHeight - list.height, list.contentY + d))
+                }
+            }
+
+            delegate: Item {
+                id: row
+
+                required property var modelData
+                required property int index
+
+                width: list.width
+                height: suggest.rowHeight
+                Accessible.role: Accessible.ListItem
+                Accessible.name: modelData ? modelData.label + (modelData.detail !== "" ? " — " + modelData.detail : "") : ""
+                Accessible.selectable: true
+                Accessible.selected: ListView.isCurrentItem
+
+                HoverHandler {
+                    onHoveredChanged: suggest.hoverIndex = hovered ? row.index : -1
+                    cursorShape: Qt.PointingHandCursor
+                }
+                TapHandler {
+                    onTapped: suggest.acceptAt(row.index) // 点击接受，焦点不离开 TextArea
+                }
+
+                Rectangle {
+                    anchors.fill: parent
+                    radius: 6
+                    color: row.ListView.isCurrentItem ? suggest.cSelected
+                        : (suggest.hoverIndex === row.index ? suggest.cHover : "transparent")
+                    border.color: row.ListView.isCurrentItem ? suggest.cBorder : "transparent"
+                }
+                Text {
+                    id: icon
+                    x: 8
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: 18
+                    text: row.modelData ? row.modelData.icon : ""
+                    color: suggest.cIcon
+                    font.pixelSize: 12
+                    Accessible.ignored: true
+                }
+                Text {
+                    id: label
+                    anchors.verticalCenter: parent.verticalCenter
+                    x: 28
+                    width: parent.width - 28 - detail.width - 16
+                    text: row.modelData ? row.modelData.rich : ""
+                    textFormat: Text.StyledText
+                    color: suggest.cText
+                    font.pixelSize: 13
+                    elide: Text.ElideRight
+                    Accessible.ignored: true
+                }
+                Text {
+                    id: detail
+                    anchors.verticalCenter: parent.verticalCenter
+                    anchors.right: parent.right
+                    anchors.rightMargin: 8
+                    width: Math.min(implicitWidth, parent.width * 0.45)
+                    text: row.modelData ? row.modelData.detail : ""
+                    color: suggest.cDetail
+                    font.pixelSize: 12
+                    elide: Text.ElideMiddle
+                    horizontalAlignment: Text.AlignRight
+                    Accessible.ignored: true
+                }
+            }
+        }
+    }
+}

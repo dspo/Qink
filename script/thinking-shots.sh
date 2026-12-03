@@ -11,12 +11,13 @@ cd "$ROOT"
 
 BENCH_DIR=build/bench
 SHOTS_DIR=build/shots/thinking
-mkdir -p "$BENCH_DIR/Steer/thinking" "$SHOTS_DIR"
+mkdir -p "$BENCH_DIR/Steer/thinking/suggest" "$SHOTS_DIR"
 
 cp build/Steer/qmldir "$BENCH_DIR/Steer/qmldir"
 cp build/Steer/Steer.qmltypes "$BENCH_DIR/Steer/Steer.qmltypes"
 cp Steer/*.qml "$BENCH_DIR/Steer/"
 cp Steer/thinking/*.qml Steer/thinking/*.js "$BENCH_DIR/Steer/thinking/"
+cp Steer/thinking/suggest/*.qml Steer/thinking/suggest/*.js "$BENCH_DIR/Steer/thinking/suggest/"
 sed -e '/^prefer /d' -e 's/ 1\.0 / /' -e 's| Steer/| |g' "$BENCH_DIR/Steer/qmldir" > "$BENCH_DIR/Steer/qmldir.tmp"
 mv "$BENCH_DIR/Steer/qmldir.tmp" "$BENCH_DIR/Steer/qmldir"
 

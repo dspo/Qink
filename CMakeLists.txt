@@ -201,6 +201,11 @@ qt_add_qml_module(Steer
         Steer/thinking/ThinkingCard.qml
         Steer/thinking/UserBubble.qml
         Steer/thinking/Composer.qml
+        # Composer suggest widget（P2 泳道 S）：编辑器级补全弹层（/ 命令 ·
+        # @ 文件 · # 预留），行为基线见 thinking sheet UI 方案 §5.1
+        Steer/thinking/suggest/SuggestWidget.qml
+        Steer/thinking/suggest/SuggestTriggers.qml
+        Steer/thinking/suggest/SuggestSources.js
         Steer/thinking/PerfMeter.qml
         Steer/thinking/MockAgent.js
         Steer/thinking/TranscriptStore.js

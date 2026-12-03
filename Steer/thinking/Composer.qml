@@ -2,30 +2,61 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls.Basic
 import Steer
+import "suggest"
 
-// 输入区：TextArea 原生（Enter 发送、Shift+Enter 换行）+ 引用 chips 槽。
-// 引用（quotes）来源是 P2 的选区→引用链路；P1 槽位与 payload 通路就绪，
-// chips 为空时槽收起。运行态路由（steer/followUp）由 ThinkingSheet 决定。
+// 输入区：TextArea 原生（Enter 发送、Shift+Enter 换行）+ 引用 chips 槽 +
+// 编辑器级 suggest 弹层（/ 命令 · @ 文件，SuggestWidget 生产集成）。
+//
+// suggest：SuggestWidget 锚定 input.cursorRectangle（只出现在光标上方，高度帽
+// 不翻面）；键盘经 Keys.BeforeItem 优先喂 defaultKeymap——suggest 开启时
+// Up/Down/PageUp/PageDown/Esc/Enter/Tab 全归弹层，Enter 优先接受补全不发送；
+// 关闭时键道原样（Enter 发送、Shift+Enter 换行不变）。焦点始终留在输入框。
+//
+// 引用（quotes）双通道：
+//   内建 quotes 属性 + chips（P1 通路，槽位为 null 时沿用）；
+//   冻结槽位 quoteComposer（Component）：annotate 泳道经 ThinkingSheet 注入
+//   QuoteComposer，非 null 时替换 chips 区渲染；compose(text, quotes) 的
+//   quotes 透传槽位组件的 quotes 属性（组件暴露 clear() 则发送后调用清钩）。
 Rectangle {
     id: root
 
-    // 引用 chips 槽：[{text, comment, source{...}}]，发送后清空
+    // 冻结槽位（annotate 泳道注入点）：Component（QuoteComposer），null = 未注入
+    property var quoteComposer: null
+    // 引用 chips 槽：[{text, comment, source{...}}]，发送后清空（内建通道）
     property var quotes: []
+    // 发送信号（契约面）：quotes 来自 quoteComposer 槽位组件（未注入时内建 quotes）
+    signal compose(string text, var quotes)
+    // 兼容面：ThinkingSheet（他泳道文件）仍接 onSend；annotate 泳道切 onCompose 后移除
     signal send(string text, var quotes)
 
     readonly property bool hasQuotes: quotes !== null && quotes !== undefined && quotes.length > 0
+    // 槽位组件实例（var 中转：QuoteComposer 为他泳道组件，成员动态访问）
+    readonly property var slotItem: quoteSlot.status === Loader.Ready ? quoteSlot.item : null
+    // 发送时的有效引用：槽位组件的 quotes 优先，回退内建 quotes
+    readonly property var activeQuotes: slotItem !== null && slotItem.quotes !== undefined
+        ? slotItem.quotes : quotes
+
+    // 验收面（bench/截图驱动用）：输入框与 suggest 弹层句柄
+    readonly property alias inputArea: input
+    readonly property alias suggestWidget: suggest
 
     implicitWidth: 400
-    implicitHeight: chips.visible ? chips.height + inputWrap.height + 16 : inputWrap.height + 12
+    implicitHeight: col.implicitHeight + 12
     color: Theme.card
 
     function fire() {
         const text = input.text.trim()
-        if (text === "" && !hasQuotes)
+        const q = root.activeQuotes
+        const hasQ = q !== null && q !== undefined && q.length > 0
+        if (text === "" && !hasQ)
             return
-        root.send(text, root.quotes)
+        root.compose(text, q)
+        root.send(text, q) // 兼容面，随 ThinkingSheet 切 onCompose 移除
         input.clear()
         root.quotes = []
+        // 槽位清钩：QuoteComposer 暴露 clear() 才调（annotate 泳道契约）
+        if (root.slotItem !== null && root.slotItem.clear)
+            root.slotItem.clear()
     }
 
     Column {
@@ -34,11 +65,20 @@ Rectangle {
         anchors.margins: 6
         spacing: 6
 
+        // 引用冻结槽位区：quoteComposer 非 null 时渲染于此（chips 区）
+        Loader {
+            id: quoteSlot
+            width: parent.width
+            active: root.quoteComposer !== null
+            sourceComponent: root.quoteComposer
+            visible: active && status === Loader.Ready
+        }
+
         Flow {
             id: chips
             width: parent.width
             spacing: 6
-            visible: root.hasQuotes
+            visible: root.hasQuotes && root.quoteComposer === null
 
             Repeater {
                 model: root.quotes
@@ -101,21 +141,25 @@ Rectangle {
                 y: 8
                 width: parent.width - 16
                 height: parent.height - 16
-                placeholderText: root.hasQuotes ? qsTr("就引用内容说点什么…") : qsTr("给会话发消息…")
+                placeholderText: root.hasQuotes ? qsTr("就引用内容说点什么…") : qsTr("给会话发消息…（/ 命令 · @ 文件）")
                 wrapMode: TextEdit.Wrap
                 font.pixelSize: 14
                 color: Theme.foreground
                 placeholderTextColor: Theme.faint
                 background: null
                 activeFocusOnTab: true
-                Keys.onReturnPressed: (event) => {
-                    if (!(event.modifiers & Qt.ShiftModifier)) {
-                        root.fire()
+
+                // 键道分派（BeforeItem 先于 TextEdit 内建键道）：
+                // suggest 开启 → defaultKeymap 优先（Enter 接受补全不发送）；
+                // 否则 Enter/Return 无 Shift 发送，Shift+Enter 落回 TextEdit 换行
+                Keys.priority: Keys.BeforeItem
+                Keys.onPressed: (event) => {
+                    if (suggest.handleKey(event)) {
                         event.accepted = true
+                        return
                     }
-                }
-                Keys.onEnterPressed: (event) => {
-                    if (!(event.modifiers & Qt.ShiftModifier)) {
+                    if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter)
+                            && !(event.modifiers & Qt.ShiftModifier)) {
                         root.fire()
                         event.accepted = true
                     }
@@ -134,5 +178,18 @@ Rectangle {
                 opacity: input.activeFocus ? 0 : 1
             }
         }
+    }
+
+    // suggest 触发注册表（真源/mock 回退装配见 SuggestTriggers）
+    SuggestTriggers {
+        id: suggestTriggers
+    }
+
+    // suggest 弹层：与 root 同坐标系（widget 自带 x/y/width/height 几何绑定，
+    // 不加 anchors）；声明在最后 = 渲染于最上（含 chips 与输入框之上）
+    SuggestWidget {
+        id: suggest
+        editor: input
+        triggers: suggestTriggers.triggers
     }
 }
