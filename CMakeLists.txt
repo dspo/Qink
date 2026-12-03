@@ -658,14 +658,14 @@ set(STEER_MATH_FONT_FILES
     ${STEER_MATH_FONT_DIR}/OFL.txt
 )
 qt_add_resources(Steer "math-fonts"
-    PREFIX "/qt/qml/Steer/thinking/math/fonts"
+    PREFIX "/qt/qml/Steer/Steer/thinking/math/fonts"
     BASE "${STEER_MATH_FONT_DIR}"
     FILES ${STEER_MATH_FONT_FILES}
 )
 
 # vendor JS（KaTeX 包装 + fontMetrics）：纯 qrc，不进 qmlcachegen（见上注）。
 qt_add_resources(Steer "math-vendor-js"
-    PREFIX "/qt/qml/Steer/thinking/math/vendor"
+    PREFIX "/qt/qml/Steer/Steer/thinking/math/vendor"
     BASE "${CMAKE_CURRENT_SOURCE_DIR}/Steer/thinking/math/vendor"
     FILES
         ${CMAKE_CURRENT_SOURCE_DIR}/Steer/thinking/math/vendor/katex-qml.js
@@ -1147,6 +1147,9 @@ set_source_files_properties(script/render2/Render2Shots.qml PROPERTIES
 qt_add_qml_module(render2_shots
     URI Steer
     VERSION 1.0
+    # qmldir 资源名按 target 消歧：否则与主模块同 URI 共享 qmake_Steer.qrc，
+    # bench 的 qmldir（无 Main）会覆盖主应用嵌入件致启动失败（main 可用性红线）。
+    __QT_INTERNAL_DISAMBIGUATE_QMLDIR_RESOURCE
     # 模块产物目录独占：与主目标 Steer 的 build/Steer 错开，也不能与
     # 同名可执行输出（build/render2_shots）撞车
     OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/render2_shots-qml/Steer"
