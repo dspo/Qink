@@ -75,6 +75,76 @@ Rectangle {
         anchors.margins: 6
         spacing: 6
 
+        // 审批模式工具条（P3 泳道 J，方案 §3.3/§4）：sandbox 自动放行 / ask 逐次
+        // 审批分段切换。即时生效：ThinkingLink.setApprovalMode（运维面）→
+        // PostCommand{cmd:"set_approval"} → 业务 ApprovalGate.setMode，会话存活期
+        // 翻转；徽标（状态色 chip）随 approvalModeChanged 即时联动，状态色+文本
+        // 双 cue（键道/a11y 纪律）。无活跃会话时仅翻转真源（新会话带当前值起跑）。
+        Row {
+            id: approvalBar
+            width: parent.width
+            spacing: 6
+
+            Repeater {
+                model: [
+                    { id: "sandbox", label: qsTr("sandbox 自动放行") },
+                    { id: "ask", label: qsTr("ask 逐次审批") }
+                ]
+
+                delegate: Button {
+                    id: modeBtn
+                    required property var modelData
+                    readonly property bool selected: ThinkingLink.approvalMode === modelData.id
+
+                    text: modelData.label
+                    font.pixelSize: 11
+                    implicitHeight: 22
+                    leftPadding: 8
+                    rightPadding: 8
+                    hoverEnabled: true
+                    background: Rectangle {
+                        radius: Theme.radiusControl
+                        color: modeBtn.selected ? Theme.brandTint
+                              : (modeBtn.hovered ? Theme.hover : "#00000000")
+                        border.width: 1
+                        border.color: modeBtn.selected ? Theme.primary : Theme.borderColor
+                    }
+                    contentItem: Text {
+                        text: modeBtn.text
+                        font.pixelSize: 11
+                        color: modeBtn.selected ? Theme.primary : Theme.mutedForeground
+                        verticalAlignment: Text.AlignVCenter
+                        horizontalAlignment: Text.AlignHCenter
+                    }
+                    Accessible.role: Accessible.Button
+                    Accessible.name: modelData.label
+                        + (modeBtn.selected ? qsTr("（当前模式）") : qsTr(""))
+                    Accessible.onPressAction: modeBtn.forceActiveFocus()
+                    onClicked: ThinkingLink.setApprovalMode(modeBtn.modelData.id)
+                }
+            }
+
+            // 徽标：当前模式明示（sandbox=绿 自动放行 / ask=琥珀 逐次审批），
+            // 绑定 ThinkingLink.approvalMode 翻转即时变色
+            Rectangle {
+                width: badgeText.implicitWidth + 16
+                height: 22
+                radius: 11
+                color: ThinkingLink.approvalMode === "ask" ? "#1fb26a00" : "#1f1a8f5f"
+
+                Text {
+                    id: badgeText
+                    anchors.centerIn: parent
+                    text: ThinkingLink.approvalMode === "ask"
+                          ? qsTr("逐次审批") : qsTr("自动放行")
+                    color: ThinkingLink.approvalMode === "ask" ? Theme.warn : Theme.up
+                    font.pixelSize: 10
+                }
+                Accessible.role: Accessible.StaticText
+                Accessible.name: badgeText.text
+            }
+        }
+
         // 引用冻结槽位区：quoteComposer 非 null 时渲染于此（chips 区）
         Loader {
             id: quoteSlot

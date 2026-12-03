@@ -126,6 +126,10 @@ Item {
         registeredObjects: [bridge]
     }
 
+    // WebEngine 懒初始化（P3 泳道 J）：首个 web sheet 实例化时触发 Chromium 引导
+    //（WebEngineInit 单例幂等；调用先于 Loader 内 WebEngineView 构造成立）。
+    Component.onCompleted: WebEngineInit.ensureInitialized()
+
     // 自检探针：本页 WebChannel 登记的 WebChannel.id 列表
     function registeredChannelIds() {
         let ids = []

@@ -4,7 +4,6 @@
 #include <QQmlApplicationEngine>
 #include <QQuickStyle>
 #include <QtQml/qqml.h>
-#include <QtWebEngineQuick/qtwebenginequickglobal.h>
 #include "selftest.h"
 
 int main(int argc, char *argv[])
@@ -20,8 +19,14 @@ int main(int argc, char *argv[])
                 rules.isEmpty() ? filter : rules + ";" + filter);
     }
 
-    // QtWebEngine 必须在 QGuiApplication 构造之前初始化（浏览器面板后续接线时使用）
-    QtWebEngineQuick::initialize();
+    // QtWebEngine 懒初始化（P3 泳道 J，首帧尾刺杠杆）：eager 的
+    // QtWebEngineQuick::initialize()（Chromium 早期引导）移到
+    // WebEngineInit.ensureInitialized()（首个 web/web-app sheet 实例化时触发）。
+    // 这里保留文档契约的廉价半边：initialize() 与 AA_ShareOpenGLContexts 同效
+    //（Qt 文档原话），该 attribute 必须先于 QGuiApplication/首个
+    // QPlatformOpenGLContext 落定——共享上下文次序不变，只推迟 Chromium 引导。
+    // 采纳纪律：firstframe-probe 真机 A/B 采样 + web sheet 功能回归一票否决。
+    QCoreApplication::setAttribute(Qt::AA_ShareOpenGLContexts);
 
     // 跨端一致的控件外观
     QQuickStyle::setStyle("Basic");

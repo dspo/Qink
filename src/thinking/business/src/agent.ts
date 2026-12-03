@@ -1372,6 +1372,10 @@ if (cfg.interactive === "1") {
     // 审批决策回流（P3a）：宿主 ThinkingLink.approve → PostCommand → dispatch →
     // gate.resolve（命中待决请求结算 promise；未命中 false → dispatcher unknown_request）。
     approve: (id: string, decision: string) => approvalGate.resolve(id, decision),
+    // 审批模式运行期切换（P3 泳道 J）：宿主 ThinkingLink.setApprovalMode →
+    // PostCommand {cmd:"set_approval", mode} → dispatch（已校验合法值）→
+    // gate.setMode——会话存活期即时生效，allow_session 记忆跨切换保留。
+    setApproval: (mode: "sandbox" | "ask") => approvalGate.setMode(mode),
   };
   // 宿主命令通道（engine:host）：SessionHandle::PostCommand 注入，worker 线程串行
   // 到达；dispatch 只入队，安全边界 drain 语义全在既有 loop。

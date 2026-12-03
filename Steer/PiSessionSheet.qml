@@ -410,6 +410,10 @@ Item {
     // 不在第一屏，会话 runtime 也在后台建立（docs/canvas-persistence.md）；
     // 视图本身保持懒加载（每个 WebEngineView 是独立渲染进程）
     Component.onCompleted: {
+        // WebEngine 懒初始化（P3 泳道 J）：首个 web sheet 实例化时触发 Chromium
+        // 引导（WebEngineInit 单例幂等；调用必须先于 Loader 内 WebEngineView
+        // 构造，onCompleted 次序天然成立）。无 web sheet 的启动全程不付此成本。
+        WebEngineInit.ensureInitialized()
         PiSessionLink.open(root.sessionId, root.sessionCwd)
         // 强制兜底：宽限到点宿主调用，立即释放（mux 立即 dispose，级联清子代理）
         root.lifecycle.forceHook = function() { PiSessionLink.close(root.sessionId, 0) }

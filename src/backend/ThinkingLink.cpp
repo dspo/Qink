@@ -111,6 +111,11 @@ ThinkingLink::ThinkingLink(QObject *parent) : QObject(parent) {
     m_localCommands.append(QVariantMap{{"name", "fork"}, {"detail", QStringLiteral("分叉会话")}});
     m_localCommands.append(QVariantMap{{"name", "rename"}, {"detail", QStringLiteral("重命名会话")}});
     m_localCommands.append(QVariantMap{{"name", "export"}, {"detail", QStringLiteral("导出转录")}});
+    // 审批模式初值（P3 泳道 J）：STEER_THINKING_APPROVAL=ask 定初值，缺省/其他值
+    // 一律 sandbox（与 startSession 旧 env 语义同口径）；运行期切换走
+    // setApprovalMode（会话存活期经 set_approval 命令即时生效）。
+    m_approvalMode = qEnvironmentVariable("STEER_THINKING_APPROVAL") == QLatin1String("ask")
+                         ? QStringLiteral("ask") : QStringLiteral("sandbox");
 }
 
 ThinkingLink::~ThinkingLink() {
@@ -239,11 +244,12 @@ void ThinkingLink::startSession(SessionSlot &slot) {
     config["cwd"] = slot.workspaceRoot.toStdString();
     config["interactive"] = "1";
     config["sessionId"] = slot.id.toStdString();
-    // 审批模式（P3a，方案 §3.3）：STEER_THINKING_APPROVAL=ask 启用交互审批（业务
-    // ApprovalGate 发 control_request 经 event 信号外发，approve 命令回流决策）；
-    // 缺省 sandbox 围栏内自动放行（默认模式零行为变化）。open() 冻结契约签名不变。
-    const QString approval = qEnvironmentVariable("STEER_THINKING_APPROVAL");
-    if (!approval.isEmpty()) config["approval"] = approval.toStdString();
+    // 审批模式（P3a，方案 §3.3）：ask 启用交互审批（业务 ApprovalGate 发
+    // control_request 经 event 信号外发，approve 命令回流决策）；缺省 sandbox
+    // 围栏内自动放行（默认模式零行为变化）。open() 冻结契约签名不变。真源为
+    // m_approvalMode（P3 泳道 J 运行期可切换：已存活会话走 set_approval 命令，
+    // 新会话在此读成员拿当前值）。
+    config["approval"] = m_approvalMode.toStdString();
 
     // sink（worker 线程回调，契约见 harness.h EventSink）：只抽取 delta 文本 + 入队 +
     // 一次 queued 唤醒，立即返回。JSON 抽取为小负载解析，符合「尽快返回」。
@@ -483,6 +489,24 @@ void ThinkingLink::requestCommands() {
     // dispatch.ts 接通）回执经 commands 事件 → emitCommandsMerged 合并补发。
     emit commandsReady(m_localCommands);
     pushCommand(QStringLiteral(R"({"cmd":"get_commands"})"));
+}
+
+void ThinkingLink::setApprovalMode(const QString &mode) {
+    // 审批模式运行期切换（P3 泳道 J，方案 §3.3 ApprovalGate）：非法值不静默归一
+    // （与 dispatch set_approval 的校验同口径），保持原值；同值幂等不重发命令。
+    const QString next = mode == QLatin1String("ask") ? QStringLiteral("ask")
+                                                      : QStringLiteral("sandbox");
+    if (next == m_approvalMode) return;
+    m_approvalMode = next;
+    emit approvalModeChanged();
+    // 已存活会话运行期生效：PostCommand{cmd:"set_approval", mode} → 业务 dispatch
+    // → ApprovalGate.setMode（allow_session 记忆跨切换保留）。新 open 的会话经
+    // startSession config["approval"] 读同一成员拿当前值。无活跃会话时仅翻转
+    // 真源（徽标即时联动，下个会话带初值）。
+    QJsonObject cmd;
+    cmd.insert("cmd", QStringLiteral("set_approval"));
+    cmd.insert("mode", m_approvalMode);
+    pushCommand(QString::fromUtf8(QJsonDocument(cmd).toJson(QJsonDocument::Compact)));
 }
 
 void ThinkingLink::requestFiles(const QString &query) {

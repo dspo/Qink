@@ -284,6 +284,11 @@ qt_add_qml_module(Steer
         src/backend/ThinkingLink.h
         src/backend/ThinkingLink.cpp
         src/backend/ThinkingChannel.h
+        # WebEngine 懒初始化单例（P3 泳道 J，首帧尾刺杠杆）：main.cpp 只留
+        # AA_ShareOpenGLContexts（Qt 文档契约的廉价半边，先于 QGuiApplication），
+        # Chromium 引导推迟到首个 web/web-app sheet 实例化（ensureInitialized 幂等）
+        src/backend/WebEngineInit.h
+        src/backend/WebEngineInit.cpp
         # 代码空间桥（本期只读预览）：进程内 QDir/QFile/QFileSystemWatcher，
         # 非 sidecar；fs 请求经 QtConcurrent 不阻 GUI 线程
         src/backend/codespace/CodespaceBridge.h
@@ -1265,4 +1270,34 @@ if(UNIX)
         DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/steer/licenses)
     install(FILES "${STEER_MATH_FONT_DIR}/OFL.txt"
         DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/steer/licenses)
+endif()
+
+# ---- ime_guards_qmltest：IME 组合态守卫注入级回归（P3 泳道 J）----
+# QInputMethodEvent 合成注入（tests/ime/imeinject.h，SteerIme/ImeInject C++
+# 单例）：qmltestrunner 无法注自定义类型，故用自定义 Qt Quick Test 入口
+# （ime_guards_runner）跑 tests/ime/——断言全在 QML 用例（tst_ImeGuards.qml），
+# C++ 只承担注册 + 转发。注入级证据如实口径：合成事件与真机输入法同走
+# TextEdit inputMethodEvent 处理路径，但不经平台 IME 会话（无候选窗/提交键路由）。
+# 目录纪律（实测口径）：qmltestrunner -input 会递归子目录，故本组用例独立在
+# tests/ime/（不入 tests/qml/），stock runner（run-qml-tests.sh）不见它。
+# 模块副本依赖 annotate_selection_qmltest 先建（build/testmod 作 -import）。
+find_package(Qt6 COMPONENTS QuickTest QUIET)
+if(TARGET Qt6::QuickTest AND QMLTESTRUNNER_BIN)
+    qt_add_executable(ime_guards_runner
+        tests/ime/ime_guards_runner_main.cpp
+        # ImeInject 为 Q_OBJECT 头文件单例：列进目标源 AUTOMOC 才生成 moc
+        tests/ime/imeinject.h
+    )
+    target_link_libraries(ime_guards_runner PRIVATE Qt6::QuickTest Qt6::Qml Qt6::Gui)
+    target_include_directories(ime_guards_runner PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/tests/ime")
+    target_compile_definitions(ime_guards_runner PRIVATE
+        IME_TEST_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/ime")
+    add_test(NAME ime_guards_qmltest
+        COMMAND ime_guards_runner
+            -input "${CMAKE_CURRENT_SOURCE_DIR}/tests/ime"
+            -import "${CMAKE_CURRENT_BINARY_DIR}/testmod"
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
+    set_tests_properties(ime_guards_qmltest PROPERTIES
+        DEPENDS annotate_selection_qmltest
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_CONTROLS_STYLE=Basic")
 endif()

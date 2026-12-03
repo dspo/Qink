@@ -20,6 +20,10 @@
 //   - approve（P3a，方案 §3.3）：审批决策回流（UI 审批卡 → ThinkingLink.approve →
 //     PostCommand）——routes.approve 由交互式入口接线到 ApprovalGate.resolve；id 未
 //     命中待决请求或 decision 非法 → ok:false（不静默吞没宿主误投）。
+//   - set_approval（P3 泳道 J）：审批模式运行期切换（UI 审批面 →
+//     ThinkingLink.setApprovalMode → PostCommand）——routes.setApproval 由交互式
+//     入口接线到 ApprovalGate.setMode，会话存活期即时生效（新 open 的会话经
+//     config["approval"] 初值下发，同一成员真源）；mode 非法或接线未挂 → ok:false。
 //
 // 空闲判定复用 control.ts 的 currentRunScope()：agent loop 进入时设置、结束即清空
 // （agent.ts run 结束处 setCurrentRunScope(undefined)），无额外状态。
@@ -62,12 +66,14 @@ export interface HostCommand {
   fromRowId?: string;
   /** rewind_files 的路径过滤（缺省 = 该轮检查点全量恢复）。 */
   paths?: unknown;
+  /** set_approval 的审批模式（P3 泳道 J）：sandbox / ask（其他值分发侧拒绝）。 */
+  mode?: string;
 }
 
 /** 分发结果（业务面板/测试观测用；ok=false 时 error 说明原因）。 */
 export interface DispatchResult {
   ok: boolean;
-  /** 落点：steering / follow_up 队列、开新 turn、取消、幂等 no-op、会话收尾、命令面、审批决策、edit 族。 */
+  /** 落点：steering / follow_up 队列、开新 turn、取消、幂等 no-op、会话收尾、命令面、审批决策、edit 族、模式切换。 */
   queued?:
     | "steering"
     | "follow_up"
@@ -80,7 +86,8 @@ export interface DispatchResult {
     | "edit_user"
     | "retry_turn"
     | "fork_session"
-    | "rewind_files";
+    | "rewind_files"
+    | "set_approval";
   error?: string;
 }
 
@@ -98,6 +105,8 @@ export interface DispatchRoutes {
    * 测试注入收集器覆写。接线面（agent.ts 交互入口）未传 → 自动走缺省，行为一致。
    */
   emitEvent?: (type: string, payload: Record<string, unknown>) => void;
+  /** set_approval 模式接线（P3 泳道 J）：入口接 ApprovalGate.setMode（会话存活期即时生效）。 */
+  setApproval?: (mode: "sandbox" | "ask") => void;
 }
 
 // 命令文本 → user 消息（steering / follow-up 队列元素；与 agent loop 落盘路径同构）。
@@ -570,6 +579,15 @@ export function handleCommand(json: string, routes: DispatchRoutes = {}): Dispat
         skipped: outcome.skipped,
       });
       return { ok: true, queued: "rewind_files" };
+    case "set_approval": {
+      // 审批模式运行期切换（P3 泳道 J）：mode 合法值只有 sandbox / ask（与
+      // ApprovalGate.setMode 的归一同口径，分发侧先拒非法值，不静默归一）；
+      // 接线未挂（非交互会话）→ 拒绝，与 approve 同纪律。
+      if (cmd.mode !== "sandbox" && cmd.mode !== "ask")
+        return { ok: false, error: "invalid_mode" };
+      if (routes.setApproval === undefined) return { ok: false, error: "idle_no_setApproval" };
+      routes.setApproval(cmd.mode);
+      return { ok: true, queued: "set_approval" };
     }
     default:
       return { ok: false, error: "unknown_cmd" };

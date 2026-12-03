@@ -131,6 +131,17 @@ public:
     // 走 Engine 级强释兜底）→ Engine::HotReload 切换入口代际；新 open 用新入口。
     Q_INVOKABLE void reloadEntry(const QString &entryPath);
 
+    // ---- 审批模式面（P3 泳道 J，非契约区块）----
+    // 审批模式（方案 §3.3 ApprovalGate）：sandbox 围栏内自动放行 / ask 逐次审批。
+    // 真源在本成员（构造时读 STEER_THINKING_APPROVAL env 定初值，缺省 sandbox）：
+    // 新 open 的会话经 startSession config["approval"] 下发初值；已存活会话经
+    // setApprovalMode → PostCommand{cmd:"set_approval", mode} 运行期即时生效
+    //（dispatch → ApprovalGate.setMode），UI 切换到会话生效零重启。
+    Q_PROPERTY(QString approvalMode READ approvalMode WRITE setApprovalMode
+                   NOTIFY approvalModeChanged FINAL)
+    Q_INVOKABLE void setApprovalMode(const QString &mode);
+    QString approvalMode() const { return m_approvalMode; }
+
     // ---- 冻结契约：信号面 ----
 signals:
     // Pi 事件词汇（§0 表），已合帧（40ms，delta 每 tick 每行单事件）；仅 active 会话。
@@ -140,6 +151,8 @@ signals:
     void stateChanged(bool busy, bool unread, bool failed);
     void commandsReady(const QVariantList &list);
     void filesReady(const QString &query, const QVariantList &list);
+    // 审批模式翻转（P3 泳道 J，非契约区块）：UI 徽标/切换钮绑定此信号即时联动。
+    void approvalModeChanged();
 
     // ---- 测试/诊断面（非契约）----
 public:
@@ -187,4 +200,5 @@ private:
     bool m_shown = true;
     quint64 m_filesGen = 0;                      // requestFiles 取消代际（仅主线程访问）
     QVariantList m_localCommands;                // 本地五条内建（契约保留）
+    QString m_approvalMode;                      // 审批模式真源（P3 泳道 J，仅主线程访问）
 };
