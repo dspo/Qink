@@ -3,9 +3,11 @@
  * 状态纪律：目录列表懒加载（展开才 readDir）；已展开目录 + 当前预览文件
  * 登记 watch；fsChanged 刷新受影响的已加载目录；当前预览文件的变更由
  * PreviewSession 自己订阅裁决（干净自刷 / 脏提示 / 自保存对账）。
- * Git 只读视图：侧栏三标签（文件/变更/历史），仓库状态由 GitStatusSession
+ * Git 视图：侧栏三标签（文件/变更/历史），仓库状态由 GitStatusSession
  * 防抖刷新；变更点击 → DiffView，历史点提交 → CommitDiffView（gitShow；
- * 仓库级历史是 DAG 泳道图，点提交看全提交 diff）。
+ * 仓库级历史是 DAG 泳道图，点提交看全提交 diff）。写侧：变更面板的
+ * 暂存/取消暂存/提交经 CommitSession，成功后刷新状态 → statusToken 递增，
+ * DiffView / HistoryPanel 按既有纪律自动重载（新提交进 log 图）。
  * 主区三态互斥的路由裁决在 selection.ts（纯函数，bun test 直接测）。
  */
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
@@ -14,7 +16,7 @@ import { createRpc, type Rpc } from "./bridge/rpc";
 import type { CodespaceBridge, GitCommit } from "./bridge/types";
 import { createFsApi, type FsApi } from "./fs";
 import { createGitApi, dirtyDirs, statusByPath, branchLabel, shortHash, type GitApi } from "./git";
-import { GitStatusSession, INITIAL_GIT_SNAPSHOT } from "./git-session";
+import { CommitSession, GitStatusSession, INITIAL_COMMIT_SNAPSHOT, INITIAL_GIT_SNAPSHOT } from "./git-session";
 import {
   EMPTY_SELECTION,
   activePath,
@@ -42,6 +44,7 @@ interface Session {
 /** 连桥前的空订阅（useSyncExternalStore 需要稳定的函数身份） */
 const noopSubscribe = () => () => {};
 const initialGitSnapshot = () => INITIAL_GIT_SNAPSHOT;
+const initialCommitSnapshot = () => INITIAL_COMMIT_SNAPSHOT;
 
 type SideTab = "files" | "changes" | "history";
 
@@ -158,6 +161,21 @@ export function App() {
   );
   const gitStatuses = useMemo(() => statusByPath(git.files), [git.files]);
   const gitDirty = useMemo(() => dirtyDirs(git.files), [git.files]);
+
+  // 提交草稿会话：随状态会话重建（root 切换即弃草稿）；写成功后由它刷新状态
+  const commitSession = useMemo(
+    () => (session && gitSession ? new CommitSession(session.git, gitSession) : null),
+    [session, gitSession],
+  );
+  useEffect(() => () => commitSession?.stop(), [commitSession]);
+  const commit = useSyncExternalStore(
+    commitSession ? commitSession.subscribe : noopSubscribe,
+    commitSession ? commitSession.getSnapshot : initialCommitSnapshot,
+  );
+  const stageFiles = useCallback((paths: string[]) => void commitSession?.stage(paths), [commitSession]);
+  const unstageFiles = useCallback((paths: string[]) => void commitSession?.unstage(paths), [commitSession]);
+  const setCommitMessage = useCallback((message: string) => commitSession?.setMessage(message), [commitSession]);
+  const submitCommit = useCallback(() => void commitSession?.commit(), [commitSession]);
 
   // 监听登记：已展开目录 + root + 当前预览/变更文件；差量 watch/unwatch
   useEffect(() => {
@@ -337,9 +355,14 @@ export function App() {
                 root={root}
                 staged={stagedView}
                 selectedPath={changePath}
+                commit={commit}
                 onStagedChange={setStagedView}
                 onSelect={selectChange}
                 onRefresh={() => gitSession?.refresh()}
+                onStage={stageFiles}
+                onUnstage={unstageFiles}
+                onMessageChange={setCommitMessage}
+                onCommit={submitCommit}
               />
             )}
             {sideTab === "history" && (

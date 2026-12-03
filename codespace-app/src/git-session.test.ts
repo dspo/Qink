@@ -6,7 +6,7 @@ import { describe, expect, test } from "bun:test";
 import { FakeCodespaceBridge } from "./bridge/fake";
 import { createRpc } from "./bridge/rpc";
 import { createGitApi } from "./git";
-import { BlameSession, DiffSession, GitStatusSession, HistorySession } from "./git-session";
+import { BlameSession, CommitSession, DiffSession, GitStatusSession, HistorySession } from "./git-session";
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -279,6 +279,210 @@ describe("BlameSession", () => {
     await sleep(20);
     expect(bridge.requests.filter((r) => r.method === "gitBlame").length).toBe(2);
     session.stop();
+    rpc.dispose();
+  });
+});
+
+describe("GitApi 写三件套", () => {
+  test("stage/unstage 发 gitStage/gitUnstage（paths 原样透传），ok:true 静默 resolve", async () => {
+    const { bridge, rpc, api } = setup();
+    const staging = api.stage(["/repo/a.ts", "/repo/b.ts"]);
+    expect(bridge.requests[0]).toMatchObject({ method: "gitStage", params: { paths: ["/repo/a.ts", "/repo/b.ts"] } });
+    respond(bridge, 0, { ok: true });
+    await staging;
+    const unstaging = api.unstage(["/repo/a.ts"]);
+    expect(bridge.requests[1]).toMatchObject({ method: "gitUnstage", params: { paths: ["/repo/a.ts"] } });
+    respond(bridge, 1, { ok: true });
+    await unstaging;
+    rpc.dispose();
+  });
+
+  test("commit 发 gitCommit（message），返回新 hash；ok:false 抛 Error", async () => {
+    const { bridge, rpc, api } = setup();
+    const committing = api.commit("feat: x");
+    expect(bridge.requests[0]).toMatchObject({ method: "gitCommit", params: { message: "feat: x" } });
+    respond(bridge, 0, { ok: true, hash: "abc1234" });
+    expect(await committing).toBe("abc1234");
+    const failing = api.commit("feat: y");
+    respond(bridge, 1, { ok: false, error: "没有已暂存的改动" });
+    await expect(failing).rejects.toThrow("没有已暂存的改动");
+    rpc.dispose();
+  });
+
+  test("commit 应答缺 hash → 抛 Error（契约防御）", async () => {
+    const { bridge, rpc, api } = setup();
+    const committing = api.commit("feat: x");
+    respond(bridge, 0, { ok: true });
+    await expect(committing).rejects.toThrow("gitCommit：应答缺少 hash");
+    rpc.dispose();
+  });
+});
+
+describe("CommitSession", () => {
+  const STAGED_OK = {
+    ok: true,
+    isRepo: true,
+    branch: "main",
+    repoTop: "/repo",
+    files: [{ path: "/repo/a.ts", status: "modified", index: "M", worktree: " ", staged: true }],
+  };
+
+  async function commitSetup(statusResult: unknown = STAGED_OK) {
+    const { bridge, rpc, api } = setup();
+    const status = new GitStatusSession(api, bridge, 5);
+    status.start();
+    respond(bridge, 0, statusResult);
+    await sleep(0);
+    const session = new CommitSession(api, status);
+    return { bridge, rpc, api, status, session };
+  }
+
+  test("stage 成功：发 gitStage → busy 落回 → 刷新 gitStatus（token 递增）", async () => {
+    const { bridge, rpc, status, session } = await commitSetup(STATUS_OK);
+    const tokenBefore = status.getSnapshot().token;
+    const staging = session.stage(["/repo/a.ts"]);
+    expect(session.getSnapshot().busy).toBe(true);
+    expect(bridge.requests[1]).toMatchObject({ method: "gitStage", params: { paths: ["/repo/a.ts"] } });
+    respond(bridge, 1, { ok: true });
+    await staging;
+    expect(session.getSnapshot()).toMatchObject({ busy: false, error: null });
+    expect(bridge.requests[2]).toMatchObject({ method: "gitStatus" });
+    respond(bridge, 2, STAGED_OK);
+    await sleep(0);
+    expect(status.getSnapshot().token).toBe(tokenBefore + 1);
+    expect(status.getSnapshot().files[0]!.staged).toBe(true);
+    session.stop();
+    status.stop();
+    rpc.dispose();
+  });
+
+  test("unstage 成功：发 gitUnstage → 刷新 gitStatus", async () => {
+    const { bridge, rpc, status, session } = await commitSetup();
+    const unstaging = session.unstage(["/repo/a.ts"]);
+    expect(bridge.requests[1]).toMatchObject({ method: "gitUnstage", params: { paths: ["/repo/a.ts"] } });
+    respond(bridge, 1, { ok: true });
+    await unstaging;
+    expect(bridge.requests[2]).toMatchObject({ method: "gitStatus" });
+    session.stop();
+    status.stop();
+    rpc.dispose();
+  });
+
+  test("stage 失败：错误落账，不刷新状态", async () => {
+    const { bridge, rpc, status, session } = await commitSetup(STATUS_OK);
+    const staging = session.stage(["/repo/a.ts"]);
+    respond(bridge, 1, { ok: false, error: "path outside repository" });
+    await staging;
+    expect(session.getSnapshot()).toMatchObject({ busy: false, error: "path outside repository" });
+    expect(bridge.requests.length).toBe(2); // 初始 gitStatus + gitStage，无刷新
+    session.stop();
+    status.stop();
+    rpc.dispose();
+  });
+
+  test("空 paths：stage/unstage 不发请求", async () => {
+    const { bridge, rpc, status, session } = await commitSetup(STATUS_OK);
+    await session.stage([]);
+    await session.unstage([]);
+    expect(bridge.requests.length).toBe(1);
+    session.stop();
+    status.stop();
+    rpc.dispose();
+  });
+
+  test("commit 成功：清 message、记 lastHash、刷新 gitStatus（历史随 token 重载）", async () => {
+    const { bridge, rpc, status, session } = await commitSetup();
+    session.setMessage("feat: 提交演示");
+    const tokenBefore = status.getSnapshot().token;
+    const committing = session.commit();
+    expect(session.getSnapshot().busy).toBe(true);
+    expect(bridge.requests[1]).toMatchObject({ method: "gitCommit", params: { message: "feat: 提交演示" } });
+    respond(bridge, 1, { ok: true, hash: "fedcba9" });
+    await committing;
+    expect(session.getSnapshot()).toMatchObject({ busy: false, message: "", error: null, lastHash: "fedcba9" });
+    expect(bridge.requests[2]).toMatchObject({ method: "gitStatus" });
+    respond(bridge, 2, STATUS_OK);
+    await sleep(0);
+    expect(status.getSnapshot().token).toBe(tokenBefore + 1);
+    session.stop();
+    status.stop();
+    rpc.dispose();
+  });
+
+  test("commit message trim：首尾空白剥掉后发送", async () => {
+    const { bridge, rpc, status, session } = await commitSetup();
+    session.setMessage("  feat: x\n");
+    const committing = session.commit();
+    expect(bridge.requests[1]).toMatchObject({ method: "gitCommit", params: { message: "feat: x" } });
+    respond(bridge, 1, { ok: true, hash: "abc1234" });
+    await committing;
+    session.stop();
+    status.stop();
+    rpc.dispose();
+  });
+
+  test("空 / 纯空白 message：前端拒绝，不发 RPC，message 保留", async () => {
+    const { bridge, rpc, status, session } = await commitSetup();
+    session.setMessage(" \n\t ");
+    await session.commit();
+    expect(session.getSnapshot().error).toBe("提交信息不能为空");
+    expect(session.getSnapshot().message).toBe(" \n\t ");
+    expect(bridge.requests.length).toBe(1); // 只有初始 gitStatus
+    session.stop();
+    status.stop();
+    rpc.dispose();
+  });
+
+  test("无暂存改动：前端拒绝（先暂存改动），不发 RPC", async () => {
+    const { bridge, rpc, status, session } = await commitSetup(STATUS_OK);
+    session.setMessage("feat: x");
+    await session.commit();
+    expect(session.getSnapshot().error).toBe("先暂存改动");
+    expect(session.getSnapshot().message).toBe("feat: x");
+    expect(bridge.requests.length).toBe(1);
+    session.stop();
+    status.stop();
+    rpc.dispose();
+  });
+
+  test("commit 失败：错误落账，message 保留供修改重试", async () => {
+    const { bridge, rpc, status, session } = await commitSetup();
+    session.setMessage("feat: x");
+    const committing = session.commit();
+    respond(bridge, 1, { ok: false, error: "git commit failed" });
+    await committing;
+    expect(session.getSnapshot()).toMatchObject({ busy: false, error: "git commit failed", message: "feat: x", lastHash: null });
+    expect(bridge.requests.length).toBe(2); // 失败不刷新
+    session.stop();
+    status.stop();
+    rpc.dispose();
+  });
+
+  test("busy 防重入：在途时再发 commit/stage 被忽略", async () => {
+    const { bridge, rpc, status, session } = await commitSetup();
+    session.setMessage("feat: x");
+    const committing = session.commit();
+    await session.commit();
+    await session.stage(["/repo/a.ts"]);
+    expect(bridge.requests.filter((one) => one.method === "gitCommit").length).toBe(1);
+    expect(bridge.requests.filter((one) => one.method === "gitStage").length).toBe(0);
+    respond(bridge, 1, { ok: true, hash: "abc1234" });
+    await committing;
+    session.stop();
+    status.stop();
+    rpc.dispose();
+  });
+
+  test("stop 作废在途应答：不清 message、不刷新状态", async () => {
+    const { bridge, rpc, status, session } = await commitSetup();
+    session.setMessage("feat: x");
+    const committing = session.commit();
+    session.stop();
+    respond(bridge, 1, { ok: true, hash: "abc1234" });
+    await committing;
+    expect(session.getSnapshot().message).toBe("feat: x");
+    expect(bridge.requests.length).toBe(2);
+    status.stop();
     rpc.dispose();
   });
 });

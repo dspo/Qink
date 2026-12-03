@@ -1,7 +1,9 @@
 /**
- * Git 只读视图的数据层：GitApi（RPC 之上的类型化封装，与 fs.ts 同纪律）
- * 与纯函数辅助（徽标映射、目录聚合、变更分组、unified diff 解析、相对日期）。
- * 纯函数不碰 React / 桥，bun test 直接测。diff 解析是 clean-room 自实现。
+ * Git 视图的数据层：GitApi（RPC 之上的类型化封装，与 fs.ts 同纪律）
+ * 与纯函数辅助（徽标映射、目录聚合、变更分组、unified diff 解析、相对日期、
+ * 暂存/提交启用条件）。读五件套 + 写三件套（stage/unstage/commit，仅暂存区
+ * 与提交，不丢弃工作树改动）。纯函数不碰 React / 桥，bun test 直接测。
+ * diff 解析是 clean-room 自实现。
  */
 import type { Rpc } from "./bridge/rpc";
 import type { GitBlameLine, GitCommit, GitFile, GitFileStatus, GitStatusOk } from "./bridge/types";
@@ -20,6 +22,12 @@ export interface GitApi {
   blame(path: string): Promise<GitBlameLine[]>;
   /** 某提交对某文件的 unified diff；非法 hash 抛 Error */
   show(path: string, hash: string): Promise<string>;
+  /** 暂存（git add -- paths）：仅暂存区；失败抛 Error */
+  stage(paths: string[]): Promise<void>;
+  /** 取消暂存（git restore --staged）：不碰工作树内容；失败抛 Error */
+  unstage(paths: string[]): Promise<void>;
+  /** 提交已暂存改动，返回新提交 hash；空 message / 无暂存宿主拒绝（抛 Error） */
+  commit(message: string): Promise<string>;
 }
 
 const GIT_STATUSES: readonly GitFileStatus[] = ["modified", "untracked", "added", "deleted", "renamed", "conflicted"];
@@ -84,6 +92,17 @@ export function createGitApi(rpc: Rpc): GitApi {
     async show(path, hash) {
       const result = checked(await rpc.request("gitShow", { path, hash }), "gitShow");
       return String(result.diff ?? "");
+    },
+    async stage(paths) {
+      checked(await rpc.request("gitStage", { paths }), "gitStage");
+    },
+    async unstage(paths) {
+      checked(await rpc.request("gitUnstage", { paths }), "gitUnstage");
+    },
+    async commit(message) {
+      const result = checked(await rpc.request("gitCommit", { message }), "gitCommit");
+      if (typeof result.hash !== "string" || !result.hash) throw new Error("gitCommit：应答缺少 hash");
+      return result.hash;
     },
   };
 }
@@ -155,6 +174,28 @@ export function groupChanges(files: GitFile[], stagedOnly: boolean): ChangeGroup
     if (group.length > 0) out.push({ status, files: group });
   }
   return out;
+}
+
+// --- 暂存 / 提交（写侧纯函数） ------------------------------------------------
+
+/** 工作树侧是否还有未暂存改动：porcelain Y 位非空（untracked 的 "?" 也算） */
+export function hasWorktreeChange(file: GitFile): boolean {
+  return file.worktree !== " " && file.worktree !== "";
+}
+
+/** 「全部暂存」的目标路径：所有工作树侧有未暂存改动的文件 */
+export function unstagedPaths(files: GitFile[]): string[] {
+  return files.filter(hasWorktreeChange).map((file) => file.path);
+}
+
+/** 已暂存文件数（提交框的「提交 N 个暂存改动」） */
+export function stagedCount(files: GitFile[]): number {
+  return files.filter((file) => file.staged).length;
+}
+
+/** 提交按钮启用条件：有已暂存文件 AND message trim 非空（安全边界） */
+export function canCommit(files: GitFile[], message: string): boolean {
+  return message.trim().length > 0 && files.some((file) => file.staged);
 }
 
 // --- 分支 / 提交展示 ----------------------------------------------------------

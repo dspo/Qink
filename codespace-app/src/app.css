@@ -617,13 +617,150 @@ body {
   align-items: center;
   gap: 6px;
   width: 100%;
-  padding: 3px 10px 3px 16px;
+  padding: 0 10px 0 16px;
+  color: var(--fg);
+}
+
+.change-select {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  padding: 3px 0;
   background: none;
   border: none;
-  color: var(--fg);
+  color: inherit;
   font: inherit;
   text-align: left;
   cursor: pointer;
+}
+
+/* 行内暂存动作（+ 暂存 / − 取消暂存）：仅暂存区操作 */
+.stage-button {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  background: none;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  color: var(--muted);
+  font: inherit;
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.stage-button:hover:not(:disabled) {
+  background: var(--hover);
+  border-color: var(--line);
+  color: var(--accent);
+}
+
+.stage-button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+/* 工具条次要按钮（全部暂存） */
+.tool-button {
+  flex: none;
+  background: none;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  padding: 2px 8px;
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.tool-button:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--fg);
+}
+
+.tool-button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+/* --- 提交区（变更面板顶部，message 必填 + 仅提交已暂存） -------------------- */
+
+.commit-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--line);
+}
+
+.commit-input {
+  width: 100%;
+  min-height: 54px;
+  resize: vertical;
+  background: var(--inset);
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  padding: 6px 8px;
+  color: var(--fg);
+  font: inherit;
+  font-size: 12px;
+}
+
+.commit-input:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.commit-input:disabled {
+  opacity: 0.6;
+}
+
+.commit-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.commit-count {
+  flex: 1;
+  min-width: 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.commit-submit {
+  flex: none;
+  background: var(--accent);
+  border: none;
+  border-radius: 5px;
+  padding: 4px 14px;
+  color: var(--bg);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.commit-submit:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+
+.commit-submit:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.commit-error {
+  color: var(--danger);
+  font-size: 12px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.commit-done {
+  color: var(--git-added);
+  font-size: 12px;
 }
 
 .change-row:hover {

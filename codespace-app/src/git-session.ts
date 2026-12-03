@@ -1,5 +1,5 @@
 /**
- * Git 只读视图的会话控制器（镜像 preview-session 的纪律，不认识 React）：
+ * Git 视图的会话控制器（镜像 preview-session 的纪律，不认识 React）：
  *  - GitStatusSession：仓库级单例。初始加载 + fsChanged 防抖刷新 gitStatus；
  *    单调 token 裁决在途应答（同路径并发只接受最新发起的，D-201 同款）。
  *  - DiffSession：一个 (path, staged) 的 diff 加载；fsChanged 命中本文件或
@@ -10,6 +10,9 @@
  *    防抖重载（同 DiffSession）；渲染面在 statusToken 变化时 reload。
  *  - ShowSession：一个 (path, hash) 的提交 diff；提交内容不可变，加载一次，
  *    不订 fsChanged（失败由渲染面重试）。
+ *  - CommitSession：写侧草稿（message + busy/error）。stage/unstage/commit
+ *    成功后调 GitStatusSession.refresh → token 递增，DiffView / HistoryPanel
+ *    按既有 statusToken 纪律自动重载（新提交进 log 图）；失败保留 message。
  * 全部经 useSyncExternalStore 订阅快照，bun test 用假桥直接驱动。
  */
 import type { CodespaceBridge, GitBlameLine, GitCommit, GitFile } from "./bridge/types";
@@ -380,6 +383,112 @@ export class BlameSession {
   }
 
   private emit(patch: Partial<BlameSnapshot>): void {
+    this.snapshot = { ...this.snapshot, ...patch };
+    for (const listener of [...this.listeners]) listener();
+  }
+}
+
+// --- 暂存 / 提交（写侧草稿） -------------------------------------------------------
+
+export interface CommitSnapshot {
+  /** 提交信息草稿（失败保留，成功清空） */
+  message: string;
+  /** 写操作在途（stage/unstage/commit 共用，防重入） */
+  busy: boolean;
+  /** 最近一次写操作的错误（新动作发起时清除） */
+  error: string | null;
+  /** 最近一次成功提交的新 hash（成功提示；新动作发起时清除） */
+  lastHash: string | null;
+}
+
+export const INITIAL_COMMIT_SNAPSHOT: CommitSnapshot = { message: "", busy: false, error: null, lastHash: null };
+
+/**
+ * 提交草稿会话：不订 fsChanged（写操作由用户显式发起）。成功后刷新
+ * GitStatusSession，历史/diff 的重载交给既有 statusToken 纪律，不在这里
+ * 直接碰 HistorySession。stop 作废在途应答（root 切换 / 卸载）。
+ */
+export class CommitSession {
+  private snapshot: CommitSnapshot = INITIAL_COMMIT_SNAPSHOT;
+  private readonly listeners = new Set<() => void>();
+  private generation = 0;
+
+  constructor(
+    private readonly api: GitApi,
+    private readonly status: GitStatusSession,
+  ) {}
+
+  subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  };
+
+  getSnapshot = (): CommitSnapshot => this.snapshot;
+
+  setMessage(message: string): void {
+    this.emit({ message });
+  }
+
+  /** 暂存（文件级单路径或「全部暂存」多路径）；空 paths 不发请求 */
+  async stage(paths: string[]): Promise<void> {
+    if (paths.length === 0) return;
+    await this.run(() => this.api.stage(paths));
+  }
+
+  /** 取消暂存：仅暂存区，不碰工作树内容 */
+  async unstage(paths: string[]): Promise<void> {
+    if (paths.length === 0) return;
+    await this.run(() => this.api.unstage(paths));
+  }
+
+  /** 提交已暂存改动：空 message / 无暂存在前端就拒绝（不发 RPC）；
+   * 成功清 message + 记 lastHash + 刷新状态；失败保留 message 供修改重试 */
+  async commit(): Promise<void> {
+    if (this.snapshot.busy) return;
+    const message = this.snapshot.message.trim();
+    if (!message) {
+      this.emit({ error: "提交信息不能为空", lastHash: null });
+      return;
+    }
+    if (!this.status.getSnapshot().files.some((file) => file.staged)) {
+      this.emit({ error: "先暂存改动", lastHash: null });
+      return;
+    }
+    const generation = this.generation;
+    this.emit({ busy: true, error: null, lastHash: null });
+    try {
+      const hash = await this.api.commit(message);
+      if (generation !== this.generation) return;
+      this.emit({ busy: false, message: "", lastHash: hash });
+      this.status.refresh();
+    } catch (failure: unknown) {
+      if (generation !== this.generation) return;
+      this.emit({ busy: false, error: errorMessage(failure) });
+    }
+  }
+
+  /** 作废在途应答（会话重建 / 卸载）；草稿随会话一起丢弃 */
+  stop(): void {
+    this.generation += 1;
+  }
+
+  /** stage/unstage 共用跑道：busy 防重入，成功后刷新状态，失败落错误 */
+  private async run(action: () => Promise<void>): Promise<void> {
+    if (this.snapshot.busy) return;
+    const generation = this.generation;
+    this.emit({ busy: true, error: null, lastHash: null });
+    try {
+      await action();
+      if (generation !== this.generation) return;
+      this.emit({ busy: false });
+      this.status.refresh();
+    } catch (failure: unknown) {
+      if (generation !== this.generation) return;
+      this.emit({ busy: false, error: errorMessage(failure) });
+    }
+  }
+
+  private emit(patch: Partial<CommitSnapshot>): void {
     this.snapshot = { ...this.snapshot, ...patch };
     for (const listener of [...this.listeners]) listener();
   }

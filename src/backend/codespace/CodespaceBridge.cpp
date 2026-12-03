@@ -152,6 +152,32 @@ void CodespaceBridge::request(int id, const QString &method, const QString &para
         doGitLog(id, m_root, logPath, params.value(QLatin1String("limit")).toInt(50));
         return;
     }
+    // 提交工作流：stage/unstage 多路径逐个沙箱校验；commit 不需 path
+    if (method == QLatin1String("gitStage") || method == QLatin1String("gitUnstage")) {
+        QStringList abs;
+        const QJsonArray arr = params.value(QLatin1String("paths")).toArray();
+        for (const auto &v : arr) {
+            const QString a = resolveInside(v.toString());
+            if (a.isEmpty()) {
+                emitResponse(id, {{"ok", false}, {"error", "path outside root or invalid"}});
+                return;
+            }
+            abs << a;
+        }
+        if (abs.isEmpty()) {
+            emitResponse(id, {{"ok", false}, {"error", "no paths"}});
+            return;
+        }
+        if (method == QLatin1String("gitStage"))
+            doGitStage(id, m_root, abs);
+        else
+            doGitUnstage(id, m_root, abs);
+        return;
+    }
+    if (method == QLatin1String("gitCommit")) {
+        doGitCommit(id, m_root, params.value(QLatin1String("message")).toString());
+        return;
+    }
     const QString abs = resolveInside(path);
     if (abs.isEmpty()) {
         emitResponse(id, {{"ok", false}, {"error", "path outside root or invalid"}});
@@ -401,6 +427,21 @@ void CodespaceBridge::doGitBlame(int id, const QString &root, const QString &pat
 void CodespaceBridge::doGitShow(int id, const QString &root, const QString &path, const QString &hash)
 {
     runFs(id, [root, path, hash] { return GitService::show(root, hash, path); });
+}
+
+void CodespaceBridge::doGitStage(int id, const QString &root, const QStringList &paths)
+{
+    runFs(id, [root, paths] { return GitService::stage(root, paths); });
+}
+
+void CodespaceBridge::doGitUnstage(int id, const QString &root, const QStringList &paths)
+{
+    runFs(id, [root, paths] { return GitService::unstage(root, paths); });
+}
+
+void CodespaceBridge::doGitCommit(int id, const QString &root, const QString &message)
+{
+    runFs(id, [root, message] { return GitService::commit(root, message); });
 }
 
 void CodespaceBridge::watch(const QString &pathsJson)

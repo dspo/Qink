@@ -21,6 +21,12 @@ public:
     static QVariantMap blame(const QString &root, const QString &path);
     // git show --format= <hash> -- path → {ok, diff}（某提交对某文件的 diff）
     static QVariantMap show(const QString &root, const QString &hash, const QString &path);
+    // 提交工作流（写侧，仅暂存区 + 附加式提交，不碰工作树、无 amend/force）：
+    // git add -- paths → {ok}；git restore --staged -- paths → {ok}
+    static QVariantMap stage(const QString &root, const QStringList &paths);
+    static QVariantMap unstage(const QString &root, const QStringList &paths);
+    // git commit -m message（仅提交已暂存）→ {ok, hash}；空 message/无暂存拒绝
+    static QVariantMap commit(const QString &root, const QString &message);
 
 private:
     static QString gitExe();

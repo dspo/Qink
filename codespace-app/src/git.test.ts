@@ -9,14 +9,18 @@ import {
   blameByLine,
   blameTooltip,
   branchLabel,
+  canCommit,
   dirtyDirs,
   groupChanges,
+  hasWorktreeChange,
   isUncommittedHash,
   isWithinRoot,
   parseUnifiedDiff,
   relativeDate,
   shortHash,
+  stagedCount,
   statusByPath,
+  unstagedPaths,
 } from "./git";
 
 function file(path: string, status: GitFile["status"], staged = false): GitFile {
@@ -233,5 +237,41 @@ describe("blame 展示辅助", () => {
     expect(tip).toContain("init");
     expect(tip).toContain("Ada Lovelace");
     expect(tip).toContain("abc1234".slice(0, 7));
+  });
+});
+
+describe("暂存/提交纯函数", () => {
+  const worktreeOnly: GitFile = { path: "/repo/w.ts", status: "modified", index: " ", worktree: "M", staged: false };
+  const stagedOnly: GitFile = { path: "/repo/s.ts", status: "modified", index: "M", worktree: " ", staged: true };
+  const both: GitFile = { path: "/repo/b.ts", status: "modified", index: "M", worktree: "M", staged: true };
+  const untracked: GitFile = { path: "/repo/n.ts", status: "untracked", index: "?", worktree: "?", staged: false };
+
+  test("hasWorktreeChange：Y 位非空即有未暂存改动（untracked ? 也算）", () => {
+    expect(hasWorktreeChange(worktreeOnly)).toBe(true);
+    expect(hasWorktreeChange(untracked)).toBe(true);
+    expect(hasWorktreeChange(both)).toBe(true);
+    expect(hasWorktreeChange(stagedOnly)).toBe(false);
+  });
+
+  test("unstagedPaths：「全部暂存」目标 = 工作树侧有改动的文件（纯暂存文件不入选）", () => {
+    expect(unstagedPaths([worktreeOnly, stagedOnly, both, untracked])).toEqual([
+      "/repo/w.ts",
+      "/repo/b.ts",
+      "/repo/n.ts",
+    ]);
+    expect(unstagedPaths([])).toEqual([]);
+  });
+
+  test("stagedCount：只数已暂存文件", () => {
+    expect(stagedCount([worktreeOnly, stagedOnly, both, untracked])).toBe(2);
+    expect(stagedCount([])).toBe(0);
+  });
+
+  test("canCommit：有暂存 AND message trim 非空才启用", () => {
+    expect(canCommit([stagedOnly], "feat: x")).toBe(true);
+    expect(canCommit([worktreeOnly, untracked], "feat: x")).toBe(false); // 无暂存
+    expect(canCommit([stagedOnly], "")).toBe(false);
+    expect(canCommit([stagedOnly], " \n\t ")).toBe(false); // 纯空白
+    expect(canCommit([], "feat: x")).toBe(false);
   });
 });

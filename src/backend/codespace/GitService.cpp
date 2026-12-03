@@ -267,3 +267,41 @@ QVariantMap GitService::show(const QString &root, const QString &hash, const QSt
         return {{"ok", false}, {"error", res["stderr"].toString().trimmed()}};
     return {{"ok", true}, {"diff", res["stdout"].toString()}};
 }
+
+QVariantMap GitService::stage(const QString &root, const QStringList &paths)
+{
+    if (paths.isEmpty())
+        return {{"ok", false}, {"error", "no paths"}};
+    QStringList args = {QStringLiteral("add"), QStringLiteral("--")};
+    args << paths;
+    const QVariantMap res = run(root, args);
+    if (!res["ok"].toBool())
+        return {{"ok", false}, {"error", res["stderr"].toString().trimmed()}};
+    return {{"ok", true}};
+}
+
+QVariantMap GitService::unstage(const QString &root, const QStringList &paths)
+{
+    if (paths.isEmpty())
+        return {{"ok", false}, {"error", "no paths"}};
+    // restore --staged 仅动暂存区，不碰工作树（安全取消暂存）
+    QStringList args = {QStringLiteral("restore"), QStringLiteral("--staged"), QStringLiteral("--")};
+    args << paths;
+    const QVariantMap res = run(root, args);
+    if (!res["ok"].toBool())
+        return {{"ok", false}, {"error", res["stderr"].toString().trimmed()}};
+    return {{"ok", true}};
+}
+
+QVariantMap GitService::commit(const QString &root, const QString &message)
+{
+    const QString msg = message.trimmed();
+    if (msg.isEmpty())
+        return {{"ok", false}, {"error", "empty commit message"}};
+    // 仅提交已暂存（无 -a/--amend/force）；message 经 -m arg 传递（无 shell）
+    const QVariantMap res = run(root, {QStringLiteral("commit"), QStringLiteral("-m"), msg});
+    if (!res["ok"].toBool())
+        return {{"ok", false}, {"error", res["stderr"].toString().trimmed()}};
+    const QVariantMap head = run(root, {QStringLiteral("rev-parse"), QStringLiteral("HEAD")});
+    return {{"ok", true}, {"hash", head["stdout"].toString().trimmed()}};
+}

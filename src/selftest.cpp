@@ -1136,6 +1136,26 @@ int run(QQmlApplicationEngine *engine)
                 if (!m["refs"].toString().isEmpty()) hasRefs = true;
             }
             check(hasParentLink && hasRefs, "gitLog 图：parents 边 + refs 标签就位");
+
+            // 提交工作流：暂存→提交→空 message 拒绝→取消暂存→越界拒绝（真仓库）
+            const QVariantMap stg = csRpc(17, "gitStage", QString("{\"paths\":[\"%1/hello.txt\"]}").arg(csRoot));
+            check(stg["ok"].toBool(), "gitStage：暂存文件");
+            const QVariantMap stAfter = csRpc(18, "gitStatus", "{}");
+            bool helloStaged = false;
+            for (const QVariant &e : stAfter["files"].toList()) {
+                const QVariantMap m = e.toMap();
+                if (m["path"].toString().endsWith("/hello.txt") && m["staged"].toBool()) helloStaged = true;
+            }
+            check(helloStaged, "gitStage：status 标记 staged");
+            const QVariantMap cmt = csRpc(19, "gitCommit", "{\"message\":\"selftest commit\"}");
+            check(cmt["ok"].toBool() && !cmt["hash"].toString().isEmpty(), "gitCommit：提交已暂存返回新 hash");
+            const QVariantMap emptyMsg = csRpc(20, "gitCommit", "{\"message\":\"   \"}");
+            check(!emptyMsg["ok"].toBool(), "gitCommit：空 message 拒绝");
+            csRpc(21, "gitStage", QString("{\"paths\":[\"%1/untracked.txt\"]}").arg(csRoot));
+            const QVariantMap unstg = csRpc(22, "gitUnstage", QString("{\"paths\":[\"%1/untracked.txt\"]}").arg(csRoot));
+            check(unstg["ok"].toBool(), "gitUnstage：取消暂存");
+            const QVariantMap escStage = csRpc(23, "gitStage", "{\"paths\":[\"/etc/passwd\"]}");
+            check(!escStage["ok"].toBool(), "gitStage：越界路径拒绝");
         }
 
         QDir(qEnvironmentVariable("STEER_STATE_ROOT")).removeRecursively();

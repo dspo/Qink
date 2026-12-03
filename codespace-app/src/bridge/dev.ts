@@ -100,7 +100,7 @@ export const mode = "theirs";
 >>>>>>> feature/mode
 `;
 
-// --- 内存 git 夹具（只读视图的演示数据，与宿主 GitService 契约同形） ---------
+// --- 内存 git 夹具（读视图演示数据 + 写侧暂存/提交模拟，与宿主 GitService 契约同形） ---------
 
 export interface DevCommit {
   hash: string;
@@ -121,6 +121,8 @@ interface DevGit {
   /** key = `${staged ? "staged" : "worktree"}:${绝对路径}` */
   diffs: Map<string, string>;
   commits: DevCommit[];
+  /** gitCommit 的确定性 hash 序号（递增，十六进制补齐 40 位） */
+  commitSeq: number;
 }
 
 function mainDiff(staged: boolean): string {
@@ -131,7 +133,7 @@ function mainDiff(staged: boolean): string {
   return `diff --git a/${rel} b/${rel}\nindex 1111111..2222222 100644\n--- a/${rel}\n+++ b/${rel}\n${body}`;
 }
 
-function buildGit(): DevGit {
+export function buildGit(): DevGit {
   const file = (rel: string, status: GitFile["status"], index: string, worktree: string): GitFile => ({
     path: `${DEV_ROOT}/${rel}`,
     status,
@@ -153,6 +155,7 @@ function buildGit(): DevGit {
   const commits = devCommits();
   return {
     branch: "main",
+    commitSeq: 0,
     files: [
       file("src/main.ts", "modified", " ", "M"),
       file("package.json", "modified", "M", " "),
@@ -272,9 +275,102 @@ function showDiff(commit: DevCommit, rel: string): string {
   );
 }
 
-/** git 五件套的内存实现（与宿主 GitService 的结果形状一致） */
+/** 暂存时的新 index 位：untracked "?" → A，冲突 "U" → M（add 即解决），
+ * 工作树无改动时保持现有 index（纯暂存文件重复 add 是 no-op） */
+function stagedIndex(file: GitFile): string {
+  if (file.worktree === "?") return "A";
+  if (file.worktree === "U") return "M";
+  if (file.worktree === " ") return file.index;
+  return file.worktree;
+}
+
+/** gitStage / gitUnstage 共用：路径校验（沙箱 + pathspec 命中）后翻转暂存态。
+ * 只动暂存区与 diffs 归属，不碰工作树文件内容（与宿主安全边界一致） */
+function handleStage(git: DevGit, staging: boolean, params: Record<string, unknown>): unknown {
+  const paths = Array.isArray(params.paths)
+    ? (params.paths as unknown[]).filter((one): one is string => typeof one === "string")
+    : [];
+  if (paths.length === 0) return { ok: false, error: "paths 不能为空" };
+  if (paths.some((one) => !one.startsWith(`${DEV_ROOT}/`))) return { ok: false, error: "path outside repository" };
+  const files = paths.map((one) => git.files.find((file) => file.path === one));
+  const missing = paths.find((_, index) => !files[index]);
+  if (missing) return { ok: false, error: `pathspec 未命中任何变更：${missing}` };
+  for (const file of files) {
+    if (!file) continue;
+    if (staging) {
+      file.index = stagedIndex(file);
+      file.worktree = " ";
+      file.staged = true;
+      if (file.status === "untracked") file.status = "added";
+      else if (file.status === "conflicted") file.status = "modified";
+      const worktreeDiff = git.diffs.get(`worktree:${file.path}`);
+      if (worktreeDiff !== undefined) {
+        git.diffs.set(`staged:${file.path}`, worktreeDiff);
+        git.diffs.delete(`worktree:${file.path}`);
+      }
+    } else if (file.staged) {
+      if (file.status === "added") {
+        // 夹具里的 added 都来自 untracked：取消暂存回到未跟踪
+        file.status = "untracked";
+        file.index = "?";
+        file.worktree = "?";
+      } else {
+        file.worktree = file.index;
+        file.index = " ";
+      }
+      file.staged = false;
+      const stagedDiff = git.diffs.get(`staged:${file.path}`);
+      if (stagedDiff !== undefined) {
+        git.diffs.set(`worktree:${file.path}`, stagedDiff);
+        git.diffs.delete(`staged:${file.path}`);
+      }
+    }
+  }
+  return { ok: true };
+}
+
+/** git 八件套的内存实现（与宿主 GitService 的结果形状一致）：读五件套 +
+ * 写三件套（stage/unstage/commit，仅暂存区与提交，无 amend/force） */
 function handleGit(fs: Map<string, DevNode>, git: DevGit, method: FsMethod, params: Record<string, unknown>): unknown {
   switch (method) {
+    case "gitStage":
+      return handleStage(git, true, params);
+    case "gitUnstage":
+      return handleStage(git, false, params);
+    case "gitCommit": {
+      const message = String(params.message ?? "").trim();
+      if (!message) return { ok: false, error: "提交信息不能为空" };
+      const staged = git.files.filter((one) => one.staged);
+      if (staged.length === 0) return { ok: false, error: "没有已暂存的改动" };
+      git.commitSeq += 1;
+      const hash = git.commitSeq.toString(16).padStart(40, "0");
+      const head = git.commits[0];
+      // HEAD 装饰随新提交前移（旧 head 只留分支/标签装饰）
+      if (head) head.refs = head.refs.split(", ").filter((one) => !one.startsWith("HEAD")).join(", ");
+      git.commits.unshift({
+        hash,
+        author: "开发演示",
+        date: new Date().toISOString(),
+        subject: message.split("\n")[0]!,
+        parents: head ? [head.hash] : [],
+        refs: `HEAD -> ${git.branch}`,
+        paths: staged.map((one) => one.path.slice(DEV_ROOT.length + 1)),
+      });
+      for (const file of staged) {
+        git.diffs.delete(`staged:${file.path}`);
+        const node = fs.get(file.path);
+        if (node?.kind === "file") node.mtime = Math.max(Date.now(), node.mtime + 1);
+        if (file.worktree === " ") {
+          // 改动全部进提交：从变更列表移除
+          git.files.splice(git.files.indexOf(file), 1);
+        } else {
+          // 双侧改动：只清暂存侧，工作树改动保留
+          file.index = " ";
+          file.staged = false;
+        }
+      }
+      return { ok: true, hash };
+    }
     case "gitStatus":
       return { ok: true, isRepo: true, branch: git.branch, repoTop: DEV_ROOT, files: git.files };
     case "gitDiff": {
@@ -337,7 +433,7 @@ function bigLogContent(): string {
   return lines.join("\n");
 }
 
-function buildFs(): Map<string, DevNode> {
+export function buildFs(): Map<string, DevNode> {
   const fs = new Map<string, DevNode>();
   const dir = (path: string) => fs.set(path, { kind: "dir" });
   const file = (path: string, node: Omit<DevFile, "kind" | "mtime">) =>
@@ -384,9 +480,19 @@ function entriesOf(fs: Map<string, DevNode>, path: string): FsEntry[] {
   return out;
 }
 
-/** 处理一次 request，返回结果对象（与宿主契约同形） */
-function handle(fs: Map<string, DevNode>, git: DevGit, method: FsMethod, params: Record<string, unknown>): unknown {
-  if (method === "gitStatus" || method === "gitDiff" || method === "gitLog" || method === "gitBlame" || method === "gitShow")
+/** 处理一次 request，返回结果对象（与宿主契约同形）。导出供 bun test
+ * 直接驱动内存夹具（buildFs / buildGit 同此） */
+export function handle(fs: Map<string, DevNode>, git: DevGit, method: FsMethod, params: Record<string, unknown>): unknown {
+  if (
+    method === "gitStatus" ||
+    method === "gitDiff" ||
+    method === "gitLog" ||
+    method === "gitBlame" ||
+    method === "gitShow" ||
+    method === "gitStage" ||
+    method === "gitUnstage" ||
+    method === "gitCommit"
+  )
     return handleGit(fs, git, method, params);
   const path = String(params.path ?? "");
   const node = fs.get(path);

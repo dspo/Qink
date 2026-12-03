@@ -101,7 +101,15 @@ export type GitBlameResult = { ok: true; lines: GitBlameLine[] } | FsError;
 /** gitShow 成功：某提交对某文件的 unified diff；非法 hash → ok:false */
 export type GitShowResult = { ok: true; diff: string } | FsError;
 
-/** request 的 method 取值（读五件套 + writeText + git 只读五件套） */
+/** gitStage / gitUnstage 成功：仅暂存区操作（add -- / restore --staged），
+ * 不丢弃工作树内容；路径经宿主沙箱校验，越界 / 空 paths → ok:false */
+export type GitWriteResult = { ok: true } | FsError;
+
+/** gitCommit 成功：新提交 hash。仅提交已暂存（无 -a/amend/force）；
+ * 空 message / 无暂存改动 → ok:false */
+export type GitCommitResult = { ok: true; hash: string } | FsError;
+
+/** request 的 method 取值（读五件套 + writeText + git 只读五件套 + git 写三件套） */
 export type FsMethod =
   | "readDir"
   | "readText"
@@ -113,7 +121,10 @@ export type FsMethod =
   | "gitDiff"
   | "gitLog"
   | "gitBlame"
-  | "gitShow";
+  | "gitShow"
+  | "gitStage"
+  | "gitUnstage"
+  | "gitCommit";
 
 /**
  * 页面视角的桥：属性读现值，方法发请求，信号订阅返回退订函数。
