@@ -89,7 +89,7 @@ import type { AnthropicTool, ToolResult } from "./tools.js";
 import { runBatch } from "./scheduler.js";
 import { parseToolArgs } from "./stream-json.js";
 import type { ToolArgsParse } from "./stream-json.js";
-import { DoomLoopGuard, RunScope, setCurrentRunScope } from "./control.js";
+import { ApprovalGate, DoomLoopGuard, RunScope, setCurrentApprovalGate, setCurrentRunScope } from "./control.js";
 import { loadPluginTools } from "./plugins.js"; // 第三方插件工具（M7-c；缺省不加载）
 import { closeMcpServers, loadMcpServers } from "./mcp.js"; // MCP 客户端（M15-b；缺省不加载）
 import type { McpServerConfig } from "./mcp.js";
@@ -115,6 +115,18 @@ if (!cfgSessionPath) throw new Error("agent.js requires cfg.sessionPath (host se
 const spath: string = cfgSessionPath;
 // M24：todo 清单持久化目标（todo_write 在 execute 时读取；整表替换、latest-wins）。
 configureTodoSession(spath);
+// ---- 审批通道（P3a，方案 §3.3 G6）----
+// 默认 sandbox（围栏内自动放行，UI 明示徽标）：默认模式零行为变化。cfg.approval ===
+// "ask" 且交互式会话才启用交互审批——CLI 单 run 没有宿主决策面（approve 无人回），
+// ask 会永久悬挂，不假装有通道。gate 即会话级状态（一个入口实例一个 worker realm）：
+// allow_session 记忆跨 turn 存活。tools.dispatch 经 currentApprovalGate() 取用。
+const approvalGate = new ApprovalGate(emit);
+if (cfg.interactive === "1" && cfg.approval === "ask") approvalGate.setMode("ask");
+setCurrentApprovalGate(approvalGate);
+// tool_execution_start 载荷在 ask 模式附 approval:"ask"（UI 审批卡据此隐藏「sandbox
+// 自动放行」徽标）；默认模式空展开——事件字节面逐位不变。
+const approvalEventField = (): Record<string, string> =>
+  approvalGate.approvalMode === "ask" ? { approval: "ask" } : {};
 const MODEL: string = cfg.model || "claude-sonnet-4-5";
 const BASE: string = cfg.baseUrl || "https://api.anthropic.com";
 
@@ -1161,7 +1173,12 @@ async function main(input?: string, quotes?: unknown): Promise<void> {
             args: displayedToolInput(tc.args),
           }));
           for (const c of truncatedCalls) {
-            emit("tool_execution_start", { toolCallId: c.id, toolName: c.name, args: c.args });
+            emit("tool_execution_start", {
+              toolCallId: c.id,
+              toolName: c.name,
+              args: c.args,
+              ...approvalEventField(),
+            });
             emit("tool_execution_end", {
               toolCallId: c.id,
               toolName: c.name,
@@ -1219,7 +1236,7 @@ async function main(input?: string, quotes?: unknown): Promise<void> {
             continue;
           }
           const malformed: ToolResult = { output: MALFORMED_TOOL_OUTPUT, isError: true };
-          emit("tool_execution_start", { toolCallId: tc.id, toolName: tc.name, args: {} });
+          emit("tool_execution_start", { toolCallId: tc.id, toolName: tc.name, args: {}, ...approvalEventField() });
           emit("tool_execution_end", {
             toolCallId: tc.id,
             toolName: tc.name,
@@ -1232,7 +1249,12 @@ async function main(input?: string, quotes?: unknown): Promise<void> {
           spanParentId: turnSpan,
           signal: scope.signal,
           onCallStart: (c) => {
-            emit("tool_execution_start", { toolCallId: c.id, toolName: c.name, args: c.args });
+            emit("tool_execution_start", {
+              toolCallId: c.id,
+              toolName: c.name,
+              args: c.args,
+              ...approvalEventField(),
+            });
           },
           onCallEnd: (c, result) => {
             emit("tool_execution_end", { toolCallId: c.id, toolName: c.name, result, isError: result.isError });
@@ -1347,6 +1369,9 @@ if (cfg.interactive === "1") {
     startTurn: (text: string, quotes?: unknown) => runTurn(text, quotes),
     close: () => closeResolve(),
     getCommands: () => emit("commands", { items: advertisedCommands }),
+    // 审批决策回流（P3a）：宿主 ThinkingLink.approve → PostCommand → dispatch →
+    // gate.resolve（命中待决请求结算 promise；未命中 false → dispatcher unknown_request）。
+    approve: (id: string, decision: string) => approvalGate.resolve(id, decision),
   };
   // 宿主命令通道（engine:host）：SessionHandle::PostCommand 注入，worker 线程串行
   // 到达；dispatch 只入队，安全边界 drain 语义全在既有 loop。

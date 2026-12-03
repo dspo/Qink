@@ -260,3 +260,175 @@ export function currentRunController(): AbortController | undefined {
 export function currentRunSignal(): AbortSignal | undefined {
   return activeScope?.signal;
 }
+
+// ---- 审批 gate（P3a，方案 §3.3 G6）----
+
+/**
+ * 工具执行的交互式审批通道。默认 `sandbox` 模式（围栏内自动放行）零行为变化；
+ * `ask` 模式下每次（未被会话记忆放行的）工具执行前发
+ * `control_request{kind:"permission", id, tool, summary}` 经 emit/sink → UI 审批卡，
+ * 并 await 宿主 `PostCommand{cmd:"approve", id, decision}` 的决策 promise：
+ *   - allow：放行本次（一次性，不记忆）；
+ *   - allow_session：放行并加入会话级记忆（同工具后续调用免问）；
+ *   - deny：拒绝（工具结果按 error 分类收敛）。
+ *
+ * 生命周期：一个交互式会话 = 一个入口实例 = 一个 worker 模块 realm，实例字段
+ * 即会话级状态（allow_session 记忆跨 run/turn 存活）；pending promise 只挂本实例，
+ * run abort 时由 signal 立即结算（aborted 错误面），不留悬挂。
+ */
+export type ApprovalMode = "sandbox" | "ask";
+
+/** 宿主审批决策（approve 命令 decision 字段；未知值按 deny 收敛）。 */
+export type ApprovalDecision = "allow" | "deny" | "allow_session";
+
+/** request() 的结算面：deny = 用户拒绝；aborted = 等待期间 run 被取消。 */
+export type ApprovalOutcome = "allow" | "deny" | "aborted";
+
+/** 控制请求事件面（emit 载荷；kind 固定 "permission"，冻结契约 event 面不改签名）。 */
+export interface PermissionRequest {
+  kind: "permission";
+  id: string;
+  tool: string;
+  /** 输入摘要（单行有界 JSON，审批卡展示用）。 */
+  summary: string;
+}
+
+/** 摘要上限（字符）：审批卡单行可读，超长截断。 */
+const APPROVAL_SUMMARY_MAX = 160;
+
+// 输入摘要：JSON 单行化 + 有界截断（undefined → "{}"；异常 → 占位，绝不抛）。
+function summarizeArgs(args: unknown): string {
+  let text: string;
+  try {
+    text = JSON.stringify(args ?? {}) ?? "{}";
+  } catch {
+    text = "{}";
+  }
+  if (text.length > APPROVAL_SUMMARY_MAX) text = text.slice(0, APPROVAL_SUMMARY_MAX) + "…";
+  return text;
+}
+
+export class ApprovalGate {
+  private mode: ApprovalMode = "sandbox";
+  private readonly sessionAllowed = new Set<string>();
+  private readonly pending = new Map<string, (decision: ApprovalDecision) => void>();
+  private seq = 0;
+
+  /** emit 注入（engine:runtime 的 emit；测试可注入收集器）。 */
+  constructor(private readonly emitFn: (type: string, payload?: unknown) => void) {}
+
+  /** 当前审批模式（sandbox 自动放行 / ask 交互审批）。 */
+  get approvalMode(): ApprovalMode {
+    return this.mode;
+  }
+
+  /** 切换审批模式（入口启动时定版；运行期可再设，测试用）。 */
+  setMode(mode: ApprovalMode): void {
+    this.mode = mode === "ask" ? "ask" : "sandbox";
+  }
+
+  /** 该工具是否已被会话级记忆放行（allow_session 二次免问）。 */
+  isSessionAllowed(tool: string): boolean {
+    return this.sessionAllowed.has(tool);
+  }
+
+  /** 待决策请求数（测试/观测用）。 */
+  get pendingCount(): number {
+    return this.pending.size;
+  }
+
+  /**
+   * 工具执行前询问（dispatch 在 execute 段前调用；sandbox/会话记忆直放行）。
+   * signal 已取消或等待期间取消 → "aborted"（调用方收敛 aborted 错误面）。
+   */
+  async request(
+    tool: string,
+    args: unknown,
+    opts?: { id?: string; signal?: AbortSignal },
+  ): Promise<ApprovalOutcome> {
+    if (this.mode !== "ask") return "allow"; // 默认模式：围栏内自动放行（零行为变化）
+    if (this.sessionAllowed.has(tool)) return "allow"; // 本会话始终允许：二次免问
+    if (opts?.signal?.aborted === true) return "aborted";
+
+    const id = opts?.id !== undefined && opts.id !== "" ? opts.id : "approval:" + ++this.seq;
+    const payload: PermissionRequest = {
+      kind: "permission",
+      id,
+      tool,
+      summary: summarizeArgs(args),
+    };
+    // 事件面冻结契约（不改签名，payload 带 kind）：sink → UI 审批卡。
+    this.emitFn("control_request", payload);
+
+    const result = await new Promise<{ decision: ApprovalDecision; aborted: boolean }>(
+      (resolve) => {
+        // 决策与取消的竞态：先到者结算并置 active=false，后到者 no-op
+        //（引擎 AbortSignal 监听不可解绑——C ABI 契约，同 RunScope.onAbort 模式）。
+        let active = true;
+        const settle = (decision: ApprovalDecision, aborted = false): void => {
+          if (!active) return;
+          active = false;
+          this.pending.delete(id);
+          resolve({ decision, aborted });
+        };
+        this.pending.set(id, (decision) => settle(decision));
+        if (opts?.signal !== undefined) {
+          opts.signal.addEventListener("abort", () => settle("deny", true));
+        }
+      },
+    );
+    // 等待期间取消 → aborted（调用方收敛 aborted 错误面，与取消语义同形，不冒充用户拒绝）。
+    if (result.aborted) return "aborted";
+    if (result.decision === "allow_session") {
+      this.sessionAllowed.add(tool);
+      return "allow";
+    }
+    return result.decision === "allow" ? "allow" : "deny";
+  }
+
+  /**
+   * 宿主 approve 命令入口（dispatch.ts routes 接线；worker 线程串行到达）。
+   * 命中待决请求 → 结算并返回 true；未命中（id 不存在/已结算/未知 decision）→ false，
+   * 不静默吞没宿主误投（dispatcher 以 unknown_request 应答）。
+   */
+  resolve(id: string, decision: string): boolean {
+    const settle = this.pending.get(id);
+    if (settle === undefined) return false;
+    if (decision !== "allow" && decision !== "deny" && decision !== "allow_session") return false;
+    settle(decision);
+    return true;
+  }
+}
+
+/** 创建审批 gate（每交互会话一个；emit 注入便于测试收集）。 */
+export function createApprovalGate(
+  emitFn: (type: string, payload?: unknown) => void,
+): ApprovalGate {
+  return new ApprovalGate(emitFn);
+}
+
+// 活动审批 gate（模块级，同 currentRunScope 惯例）：agent 入口启动时设置；
+// tools.dispatch 的 execute 段前经 requestToolApproval 询问（无 gate → 放行，
+// 保证未接线的调用方/单测零行为变化）。
+let activeGate: ApprovalGate | undefined;
+
+/** 设置活动审批 gate（入口生命周期内；undefined = 清空）。 */
+export function setCurrentApprovalGate(gate: ApprovalGate | undefined): void {
+  activeGate = gate;
+}
+
+/** 活动审批 gate（入口外 → undefined）。 */
+export function currentApprovalGate(): ApprovalGate | undefined {
+  return activeGate;
+}
+
+/** 工具执行前审批询问（便捷面：无活动 gate 或 sandbox 模式恒 "allow"）。 */
+export async function requestToolApproval(
+  tool: string,
+  args: unknown,
+  opts?: { id?: string; signal?: AbortSignal },
+): Promise<ApprovalOutcome> {
+  const gate = activeGate;
+  if (gate === undefined) return "allow";
+  return gate.request(tool, args, opts);
+}

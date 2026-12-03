@@ -111,6 +111,46 @@ const gcRunning = handleCommand('{"cmd":"get_commands"}', gcRoutes);
 check("gc_running_state_ok", gcRunning.ok === true && gcRunning.queued === "commands");
 setCurrentRunScope(undefined);
 
+// ---- 6. approve（P3a，方案 §3.3）：审批决策回流——路由 ApprovalGate.resolve；无接线拒绝 ----
+
+// 无接线（非交互会话）：拒绝，不假装有审批通道。
+const noApprove = handleCommand('{"cmd":"approve","id":"call-1","decision":"allow"}');
+check(
+  "approve_without_route_rejected",
+  noApprove.ok === false && noApprove.error === "idle_no_approve",
+);
+// id/decision 缺失：必备校验先行。
+const approveMissing = handleCommand('{"cmd":"approve"}');
+check(
+  "approve_missing_fields_rejected",
+  approveMissing.ok === false && approveMissing.error === "missing_id_or_decision",
+);
+// 正常回流：id/decision 原样交接线（命中与否的判定在 gate——mock 只认已知 id）。
+let approved = null;
+const approveRoutes = {
+  approve: (id, decision) => {
+    approved = [id, decision];
+    return id === "call-1";
+  },
+};
+const approveOk = handleCommand(
+  '{"cmd":"approve","id":"call-1","decision":"allow_session"}',
+  approveRoutes,
+);
+check("approve_ok_queued", approveOk.ok === true && approveOk.queued === "approve");
+check("approve_args_passed", approved[0] === "call-1" && approved[1] === "allow_session");
+// 未命中待决请求（id 不存在/已结算）：接线 false → unknown_request，不静默吞没误投。
+const approveMiss = handleCommand('{"cmd":"approve","id":"nope","decision":"allow"}', approveRoutes);
+check(
+  "approve_unknown_request_rejected",
+  approveMiss.ok === false && approveMiss.error === "unknown_request",
+);
+// 运行态同样可达（审批决策与 run 状态正交）。
+setCurrentRunScope(createRunScope());
+const approveRunning = handleCommand('{"cmd":"approve","id":"call-1","decision":"deny"}', approveRoutes);
+check("approve_running_state_ok", approveRunning.ok === true && approveRunning.queued === "approve");
+setCurrentRunScope(undefined);
+
 // ---- 汇总 ----
 
 const ok = failures.length === 0;

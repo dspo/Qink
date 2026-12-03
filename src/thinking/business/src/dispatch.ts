@@ -16,6 +16,9 @@
 //   - get_commands：业务广告命令面（P0c，pi get_commands 等价）——routes.getCommands
 //     由交互式入口接线（emit("commands", {items}) 回流宿主 ThinkingLink，与本地
 //     内建合并出 suggest `/` 清单）；无接线拒绝（ok:false），不假装有命令面。
+//   - approve（P3a，方案 §3.3）：审批决策回流（UI 审批卡 → ThinkingLink.approve →
+//     PostCommand）——routes.approve 由交互式入口接线到 ApprovalGate.resolve；id 未
+//     命中待决请求或 decision 非法 → ok:false（不静默吞没宿主误投）。
 //
 // 空闲判定复用 control.ts 的 currentRunScope()：agent loop 进入时设置、结束即清空
 // （agent.ts run 结束处 setCurrentRunScope(undefined)），无额外状态。
@@ -32,22 +35,28 @@ export interface HostCommand {
   reason?: string;
   /** user_message 的引用块（P0b-2，UI 篇 §10 schema；透传业务装配，不强校验）。 */
   quotes?: unknown;
+  /** approve 的待决请求 id（control_request 载荷回传）。 */
+  id?: string;
+  /** approve 的决策：allow / deny / allow_session（未知值 gate 侧拒绝）。 */
+  decision?: string;
 }
 
 /** 分发结果（业务面板/测试观测用；ok=false 时 error 说明原因）。 */
 export interface DispatchResult {
   ok: boolean;
-  /** 落点：steering / follow_up 队列、开新 turn、取消、幂等 no-op、会话收尾、命令面。 */
-  queued?: "steering" | "follow_up" | "turn_start" | "abort" | "noop" | "close" | "commands";
+  /** 落点：steering / follow_up 队列、开新 turn、取消、幂等 no-op、会话收尾、命令面、审批决策。 */
+  queued?: "steering" | "follow_up" | "turn_start" | "abort" | "noop" | "close" | "commands" | "approve";
   error?: string;
 }
 
-/** 交互式宿主接线（空闲态开 turn / 会话收尾 / 广告命令面由交互式入口提供）。 */
+/** 交互式宿主接线（空闲态开 turn / 会话收尾 / 广告命令面 / 审批决策由交互式入口提供）。 */
 export interface DispatchRoutes {
   startTurn?: (text: string, quotes?: unknown) => void;
   close?: () => void;
   /** get_commands 应答接线（P0c）：入口 emit("commands", {items}) 回流宿主。 */
   getCommands?: () => void;
+  /** approve 决策接线（P3a）：入口接 ApprovalGate.resolve（命中返回 true）。 */
+  approve?: (id: string, decision: string) => boolean;
 }
 
 // 命令文本 → user 消息（steering / follow-up 队列元素；与 agent loop 落盘路径同构）。
@@ -125,6 +134,15 @@ export function handleCommand(json: string, routes: DispatchRoutes = {}): Dispat
       if (routes.getCommands === undefined) return { ok: false, error: "idle_no_getCommands" };
       routes.getCommands();
       return { ok: true, queued: "commands" };
+    }
+    case "approve": {
+      // 审批决策回流（P3a）：id/decision 必备；接线未挂（非交互会话）→ 拒绝，
+      // 不假装有审批通道；gate 未命中待决 id → unknown_request（宿主误投可见）。
+      if (typeof cmd.id !== "string" || cmd.id === "" || typeof cmd.decision !== "string")
+        return { ok: false, error: "missing_id_or_decision" };
+      if (routes.approve === undefined) return { ok: false, error: "idle_no_approve" };
+      const resolved = routes.approve(cmd.id, cmd.decision);
+      return resolved ? { ok: true, queued: "approve" } : { ok: false, error: "unknown_request" };
     }
     default:
       return { ok: false, error: "unknown_cmd" };

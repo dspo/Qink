@@ -7,7 +7,7 @@
 //   信号：event(type,payload) / snapshotReady(sessionId,entries) /
 //         stateChanged(busy,unread,failed) / commandsReady(list) / filesReady(query,list)
 //   方法：open(sessionId,workspaceRoot) / sendUser(text,quotes) / steer / followUp /
-//         abort(reason) / approve(id,decision)（P3a 前 no-op）/
+//         abort(reason) / approve(id,decision)（P3a 接线：PostCommand approve）/
 //         requestCommands() / requestFiles(query) / close() / forceClose()
 //   运维面（非契约，P0c）：reloadEntry(entryPath)——排空在途会话后 HotReload 切换
 //         业务入口代际（方案 §8.2 双态 / harness HotReload drain 语义）。
@@ -87,7 +87,9 @@ public:
     Q_INVOKABLE void followUp(const QString &text);
     // 优雅中止：RequestAbort(reason)（分类透传业务 abort 守卫，aborted 事件恰一次）。
     Q_INVOKABLE void abort(const QString &reason);
-    // P3a 审批通道前的 no-op（围栏内自动放行，UI 须明示徽标——不假装有人工审批）。
+    // 审批决策回流（P3a，方案 §3.3）：UI 审批卡三态（allow/deny/allow_session）→
+    // PostCommand{cmd:"approve", id, decision} → 业务 dispatch → ApprovalGate 结算
+    // await 中的工具调用（control_request 事件经 event 信号外发，payload 带 kind）。
     Q_INVOKABLE void approve(const QString &id, const QString &decision);
     // suggest `/` 源：本地五条内建立即回（契约保留），另发 get_commands 到业务——
     // 业务广告命令面（dispatch.ts get_commands → commands 事件）回流后与本地合并

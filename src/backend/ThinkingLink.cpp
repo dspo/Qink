@@ -239,6 +239,11 @@ void ThinkingLink::startSession(SessionSlot &slot) {
     config["cwd"] = slot.workspaceRoot.toStdString();
     config["interactive"] = "1";
     config["sessionId"] = slot.id.toStdString();
+    // 审批模式（P3a，方案 §3.3）：STEER_THINKING_APPROVAL=ask 启用交互审批（业务
+    // ApprovalGate 发 control_request 经 event 信号外发，approve 命令回流决策）；
+    // 缺省 sandbox 围栏内自动放行（默认模式零行为变化）。open() 冻结契约签名不变。
+    const QString approval = qEnvironmentVariable("STEER_THINKING_APPROVAL");
+    if (!approval.isEmpty()) config["approval"] = approval.toStdString();
 
     // sink（worker 线程回调，契约见 harness.h EventSink）：只抽取 delta 文本 + 入队 +
     // 一次 queued 唤醒，立即返回。JSON 抽取为小负载解析，符合「尽快返回」。
@@ -425,9 +430,14 @@ void ThinkingLink::abort(const QString &reason) {
 }
 
 void ThinkingLink::approve(const QString &id, const QString &decision) {
-    // P3a 审批 control 通道（方案 §3.3）前的 no-op：围栏内自动放行，UI 明示徽标。
-    Q_UNUSED(id)
-    Q_UNUSED(decision)
+    // 审批决策回流（P3a，方案 §3.3）：PostCommand{cmd:"approve", id, decision} →
+    // 业务 dispatch → ApprovalGate.resolve 结算 await 中的工具调用（fire-and-forget，
+    // 未命中待决 id 由 dispatcher 以 unknown_request 应答面收敛，不悬空）。
+    QJsonObject cmd;
+    cmd.insert("cmd", QStringLiteral("approve"));
+    cmd.insert("id", id);
+    cmd.insert("decision", decision);
+    pushCommand(QString::fromUtf8(QJsonDocument(cmd).toJson(QJsonDocument::Compact)));
 }
 
 void ThinkingLink::requestCommands() {

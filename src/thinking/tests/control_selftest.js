@@ -8,7 +8,9 @@ import {
   DoomLoopGuard,
   PendingMessageQueue,
   RunScope,
+  createApprovalGate,
   createRunScope,
+  setCurrentApprovalGate,
 } from "../business/control.js";
 import { defineTool, dispatch } from "../business/tools.js";
 import { runBatch } from "../business/scheduler.js";
@@ -202,6 +204,102 @@ check(
     abortedBatch.every((r) => r.output === "aborted" && r.isError === true) &&
     seenSignal === null,
 );
+
+// ---- 5. 审批 gate（P3a，方案 §3.3）：ApprovalGate 三态 + dispatch 执行前询问 ----
+
+// 收集器 emit（gate 注入面）：control_request 事件落表供断言。
+const approvalEvents = [];
+const gate = createApprovalGate((type, payload) => {
+  if (type === "control_request") approvalEvents.push(payload);
+});
+
+// 默认 sandbox：自动放行、零事件（默认模式零行为变化）。
+check("gate_default_sandbox", gate.approvalMode === "sandbox");
+check("gate_sandbox_auto_allow", (await gate.request("any_tool", { a: 1 })) === "allow");
+check("gate_sandbox_zero_events", approvalEvents.length === 0);
+
+// ask 模式：发 control_request（kind permission + 有界摘要）并 await 决策。
+gate.setMode("ask");
+check("gate_mode_ask", gate.approvalMode === "ask");
+const pendingAllow = gate.request("write_file", { path: "a.txt" });
+check(
+  "gate_ask_emits_control_request",
+  approvalEvents.length === 1 &&
+    approvalEvents[0].kind === "permission" &&
+    approvalEvents[0].tool === "write_file" &&
+    typeof approvalEvents[0].id === "string" &&
+    approvalEvents[0].id !== "" &&
+    approvalEvents[0].summary.includes("a.txt"),
+);
+check("gate_pending_count", gate.pendingCount === 1);
+check("gate_resolve_ok", gate.resolve(approvalEvents[0].id, "allow") === true);
+check("gate_allow_outcome", (await pendingAllow) === "allow");
+check("gate_allow_not_memorized", gate.isSessionAllowed("write_file") === false);
+
+// deny：未知 decision / 未命中 id 拒绝（不吞没误投），deny 结算。
+const pendingDeny = gate.request("bash", { cmd: "x" });
+const denyId = approvalEvents[1].id;
+check("gate_resolve_bad_decision_false", gate.resolve(denyId, "explode") === false);
+check("gate_resolve_unknown_id_false", gate.resolve("nope", "allow") === false);
+check("gate_still_pending", gate.pendingCount === 1);
+check("gate_resolve_deny_ok", gate.resolve(denyId, "deny") === true);
+check("gate_deny_outcome", (await pendingDeny) === "deny");
+
+// allow_session：会话级记忆——同工具二次免问（无新 control_request）。
+const pendingSession = gate.request("edit_file", {});
+check("gate_session_first_asks", gate.pendingCount === 1);
+gate.resolve(approvalEvents[2].id, "allow_session");
+check("gate_session_outcome_allow", (await pendingSession) === "allow");
+check("gate_session_memorized", gate.isSessionAllowed("edit_file") === true);
+check("gate_session_second_skips", (await gate.request("edit_file", {})) === "allow");
+check("gate_session_second_zero_events", approvalEvents.length === 3);
+
+// dispatch 集成（真实工具执行前 gate）：callId 作待决 id（UI 卡同 rowId 配对）。
+setCurrentApprovalGate(gate);
+defineTool({
+  name: "approval_probe",
+  description: "test-only probe",
+  input_schema: { type: "object", properties: {} },
+  execute: () => ({ output: "ran" }),
+});
+
+const denyRun = dispatch("approval_probe", {}, undefined, undefined, "call-1");
+check("dispatch_ask_emits_with_call_id", approvalEvents.length === 4 && approvalEvents[3].id === "call-1");
+check("dispatch_resolve_deny", gate.resolve("call-1", "deny") === true);
+const denyResult = await denyRun;
+check(
+  "dispatch_deny_error_face",
+  denyResult.isError === true && denyResult.output.includes("user denied"),
+);
+
+const allowRun = dispatch("approval_probe", { k: 1 }, undefined, undefined, "call-2");
+check("dispatch_resolve_allow", gate.resolve("call-2", "allow") === true);
+const allowResult = await allowRun;
+check("dispatch_allow_executes", allowResult.output === "ran" && allowResult.isError === false);
+
+// sandbox 模式 dispatch：零询问直跑（默认模式零行为变化）。
+gate.setMode("sandbox");
+const sandboxEventsBefore = approvalEvents.length;
+const autoResult = await dispatch("approval_probe", {}, undefined, undefined, "call-3");
+check(
+  "dispatch_sandbox_zero_ask",
+  autoResult.output === "ran" && approvalEvents.length === sandboxEventsBefore,
+);
+
+// 等待审批中 run 取消：gate 立即结算 → dispatch 收敛 aborted 错误面（工具不执行）。
+gate.setMode("ask");
+const cancelScope = createRunScope();
+const cancelRun = dispatch("approval_probe", {}, undefined, cancelScope.signal, "call-4");
+check("dispatch_abort_while_pending_asks", approvalEvents.length === sandboxEventsBefore + 1);
+cancelScope.abort();
+const cancelResult = await cancelRun;
+check(
+  "dispatch_abort_while_pending_aborted",
+  cancelResult.output === "aborted" && cancelResult.isError === true,
+);
+check("gate_pending_drained_after_abort", gate.pendingCount === 0);
+
+setCurrentApprovalGate(undefined); // 入口结束时的清理动作（agent.ts 同款）
 
 // ---- 汇总 ----
 

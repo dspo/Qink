@@ -187,7 +187,8 @@ export async function runBatch(
     void (async (): Promise<ToolResult> => {
       try {
         if (opts?.onCallStart) opts.onCallStart(call);
-        const result = await dispatch(call.name, call.args, opts?.spanParentId, signal);
+        // callId 下传（P3a）：审批待决请求 id 与工具行同源（UI 审批卡按 rowId 配对）。
+        const result = await dispatch(call.name, call.args, opts?.spanParentId, signal, call.id);
         if (opts?.onCallEnd) opts.onCallEnd(call, result);
         return result;
       } catch (e) {

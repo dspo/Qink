@@ -1158,6 +1158,163 @@ int run(QQmlApplicationEngine *engine)
         return s_failures == 0 ? 0 : 1;
     }
 
+    // ---- THINKING_APPROVAL. 审批 control 通道端到端（P3a，接线方案 §3.3；
+    // STEER_SELFTEST_THINKING_APPROVAL=1）：approval fixture（确定性 mock provider，
+    // 零网络零 LLM）+ STEER_THINKING_APPROVAL=ask。control_request 经 sink/event →
+    // ToolCard 审批卡（允许/拒绝/本会话始终允许三按钮）→ 点击 → ThinkingLink.approve
+    // → PostCommand → 业务 gate 结算 await。四态：allow 执行完成 / deny error 行 /
+    // allow_session 会话记忆 / 二次调用免问无卡。截图三态（pending/allowed/denied）。
+    if (qEnvironmentVariableIsSet("STEER_SELFTEST_THINKING_APPROVAL")) {
+        qputenv("STEER_THINKING_ENTRY",
+                QByteArrayLiteral(STEER_SOURCE_DIR)
+                    + QByteArrayLiteral("/src/backend/thinking_tests/fixtures/approval.js"));
+        qputenv("STEER_THINKING_APPROVAL", QByteArrayLiteral("ask"));
+        const QString stateRoot = qEnvironmentVariable("STEER_STATE_ROOT");
+        const QString wsRoot = stateRoot + QStringLiteral("/approval-ws");
+        QDir().mkpath(wsRoot);
+
+        QObject *port = call(selfTest, "thinkingPort").value<QObject *>();
+        check(port != nullptr, "探针：拿到 ThinkingPort 单例");
+        check(port->property("mockMode").toBool() == false,
+              "总装互换：ThinkingPort.mockMode=false（real 委派 ThinkingLink）");
+
+        // 夹具：真目录项目 + thinking 页（与 THINKING_SHEET 组同构）
+        const QString projRec = call(selfTest, "createProject",
+                                     QStringLiteral("approval-ws"), wsRoot, 2).toString();
+        const QString pid = QJsonDocument::fromJson(projRec.toUtf8())
+                                .object().value(QStringLiteral("id")).toString();
+        check(!pid.isEmpty(), "夹具：项目落盘（approval workspaceRoot 用真目录）");
+        const QString sheetId = call(selfTest, "setupThinkingSheetIn", pid, QString(), 2)
+                                    .toString();
+        check(call(selfTest, "sheetKind", sheetId, QVariant(), 1).toString()
+                  == QLatin1String("thinking"),
+              "夹具：kind thinking 登记（handle）");
+        QPointer<QQuickItem> body;
+        check(waitUntil([&] {
+                  body = findSheetBody(window, QStringLiteral("thinkingBody"), sheetId);
+                  return body != nullptr;
+              }, 5000),
+              "夹具：ThinkingSheet body 就位（SheetHost 注入面）");
+
+        auto sendUser = [&](const QString &text) {
+            QMetaObject::invokeMethod(port, "sendUser", Q_ARG(QVariant, QVariant(text)),
+                                      Q_ARG(QVariant, QVariantList{}));
+        };
+        // 待决审批面定位：转录里可能并存多张工具卡（已收起的历史审批面仍在委托树
+        // 中），findItem 首个命中会拿旧卡——必须扫描全部 approvalFace 取当前可见者。
+        auto visibleFace = [&]() -> QQuickItem * {
+            if (!body)
+                return nullptr;
+            QList<QQuickItem *> faces;
+            collectItems(body.data(), QStringLiteral("approvalFace"), faces);
+            for (QQuickItem *face : faces)
+                if (face->isVisible())
+                    return face;
+            return nullptr;
+        };
+        auto faceVisible = [&]() -> bool { return visibleFace() != nullptr; };
+        auto clickButton = [&](const QString &name) -> bool {
+            // 当前可见审批面所属卡内的按钮；ActionButton.activated 信号直发
+            //（MouseArea.onClicked 的等价通路，offscreen 无须合成鼠标事件，确定性）
+            QQuickItem *face = visibleFace();
+            if (face == nullptr || face->parentItem() == nullptr)
+                return false;
+            QQuickItem *btn = findItem(face->parentItem(), name);
+            return btn != nullptr && QMetaObject::invokeMethod(btn, "activated");
+        };
+        auto jsonlLines = [&](const QString &file) {
+            QStringList lines;
+            QFile f(file);
+            if (f.open(QIODevice::ReadOnly | QIODevice::Text)) {
+                const QStringList raw = QString::fromUtf8(f.readAll()).split(QLatin1Char('\n'));
+                for (const QString &line : raw)
+                    if (!line.trimmed().isEmpty())
+                        lines << line.trimmed();
+            }
+            return lines;
+        };
+        auto lastAssistantText = [&]() -> QString {
+            const QStringList lines = jsonlLines(wsRoot + QStringLiteral(
+                "/.steer/thinking/sessions/%1.jsonl").arg(sheetId.mid(9)));
+            for (int i = lines.size() - 1; i >= 0; i--) {
+                const QJsonObject line = QJsonDocument::fromJson(lines.at(i).toUtf8()).object();
+                if (line.value(QStringLiteral("role")).toString() == QLatin1String("assistant"))
+                    return line.value(QStringLiteral("text")).toString();
+            }
+            return QString();
+        };
+        auto shot = [&](const QString &name) {
+            const QString shotDir = qEnvironmentVariable("STEER_SELFTEST_SHOT_DIR");
+            if (shotDir.isEmpty())
+                return true;
+            QDir().mkpath(shotDir);
+            return window->grabWindow().save(shotDir + QLatin1Char('/') + name);
+        };
+
+        // PA1. allow：卡出现（control_request → ToolCard 审批面）→ 点允许 → 工具执行完成
+        sendUser(QStringLiteral("approval-allow"));
+        check(waitUntil(faceVisible, 8000),
+              "allow：审批卡出现（control_request 经 sink/event 到卡，三按钮在座）");
+        {
+            QQuickItem *face = visibleFace();
+            const bool threeButtons = face != nullptr && face->parentItem() != nullptr
+                                      && findItem(face->parentItem(), QStringLiteral("approvalAllow")) != nullptr
+                                      && findItem(face->parentItem(), QStringLiteral("approvalDeny")) != nullptr
+                                      && findItem(face->parentItem(), QStringLiteral("approvalSession")) != nullptr;
+            check(threeButtons, "allow：允许/拒绝/本会话始终允许三按钮齐备");
+        }
+        check(shot(QStringLiteral("approval_pending.png")), "截图：approval_pending.png 落盘");
+        check(clickButton(QStringLiteral("approvalAllow")),
+              "allow：点击「允许」（activated → ThinkingPort.approve）");
+        check(waitUntil([&] { return !faceVisible(); }, 8000),
+              "allow：决策回流（approve → PostCommand → gate 结算），审批面收起");
+        check(waitUntil([&] { return lastAssistantText().contains(QLatin1String("write_file")); },
+                        8000),
+              "allow：工具执行完成（JSONL assistant 行落「完成:write_file」）");
+        check(shot(QStringLiteral("approval_allowed.png")), "截图：approval_allowed.png 落盘");
+
+        // PA2. deny：卡出现 → 点拒绝 → 工具行 error 分类（status failed + isError）
+        sendUser(QStringLiteral("approval-deny"));
+        check(waitUntil(faceVisible, 8000), "deny：审批卡出现");
+        check(clickButton(QStringLiteral("approvalDeny")), "deny：点击「拒绝」");
+        check(waitUntil([&] { return !faceVisible(); }, 8000), "deny：审批面收起（error 结算）");
+        check(waitUntil([&] {
+                  return lastAssistantText().contains(QLatin1String("bash"));
+              }, 8000),
+              "deny：错误分类落盘（assistant 行回执，工具结果 isError）");
+        check(shot(QStringLiteral("approval_denied.png")), "截图：approval_denied.png 落盘");
+
+        // PA3. allow_session：记忆放行 + 同工具二次调用免问（无卡）
+        sendUser(QStringLiteral("approval-session-1"));
+        check(waitUntil(faceVisible, 8000), "session：审批卡出现（edit_file 首次询问）");
+        check(clickButton(QStringLiteral("approvalSession")),
+              "session：点击「本会话始终允许」");
+        check(waitUntil([&] { return !faceVisible(); }, 8000),
+              "session：决策回流（allow_session → 会话记忆 + 执行）");
+        check(waitUntil([&] {
+                  return lastAssistantText().contains(QLatin1String("edit_file"));
+              }, 8000),
+              "session：工具执行完成（JSONL assistant 行落回执）");
+
+        const int rowsBeforeFree = jsonlLines(wsRoot + QStringLiteral(
+            "/.steer/thinking/sessions/%1.jsonl").arg(sheetId.mid(9))).size();
+        sendUser(QStringLiteral("approval-session-2"));
+        check(waitUntil([&] {
+                  // 二次免问判据：turn 完成（JSONL +2 行）且全程无审批卡
+                  const QStringList lines = jsonlLines(wsRoot + QStringLiteral(
+                      "/.steer/thinking/sessions/%1.jsonl").arg(sheetId.mid(9)));
+                  return lines.size() == rowsBeforeFree + 2 && !faceVisible();
+              }, 8000),
+              "session：二次调用免问（无 control_request，不弹卡，直接执行完成）");
+
+        // 收尾：close 让 fixture 入口落定；工作区临时目录即用即删
+        QMetaObject::invokeMethod(port, "close");
+        waitUntil([&] { return call(selfTest, "thinkingActiveSessions").toInt() == 0; }, 10000);
+        QDir(wsRoot).removeRecursively();
+        qDebug().noquote() << (s_failures == 0 ? "SELFTEST OK" : "SELFTEST FAILED");
+        return s_failures == 0 ? 0 : 1;
+    }
+
     // ---- CODESPACE. 代码空间 sheet 集成（STEER_SELFTEST_CODESPACE=1）：
     // 注册语义（web-app/auto/immediate）、body 就位、WebChannel 登记 codespace、
     // 真实临时目录驱动 C++ 桥（readDir/readText 真读盘 + 越界拒绝）。直接驱动桥

@@ -14,6 +14,9 @@ function makeRow(kind, extra) {
         kind: kind, rowId: "", text: "", thoughts: "",
         toolName: "", toolKind: "", toolStatus: "", output: "",
         diffText: "", metaJson: "", childrenJson: "", severity: "",
+        // P3a 审批面：pendingApproval = 待人工决策（审批卡三按钮）；approvalId =
+        // 待决请求 id（决策回传）；approvalMode = "ask" 时工具卡隐藏 sandbox 徽标
+        pendingApproval: false, approvalId: "", approvalMode: "",
         streaming: false, open: false,
         turnId: "", folded: false,
         hit: false, hitSeq: -1,
@@ -184,13 +187,26 @@ function reduce(model, ev) {
         if (idx >= 0) model.setProperty(idx, "streaming", false);
         break;
     }
-    case "tool_execution_start":
+    case "tool_execution_start": {
+        // P3a：审批等待行已占同 rowId（control_request 先到/后到的两种序都收敛为
+        // 同一行）——命中则原行翻回执行态（清审批面），否则照旧新建行。
+        const idx = toolIndex(model, ev.toolCallId);
+        if (idx >= 0) {
+            model.set(idx, {
+                toolName: ev.name || "", toolKind: toolKindOf(ev.name || ""),
+                toolStatus: "in_progress", streaming: true, pendingApproval: false
+            });
+            break;
+        }
         model.append(makeRow("tool", {
             rowId: ev.toolCallId || "t" + Date.now(), text: ev.title || ev.name || "",
             toolName: ev.name || "", toolKind: toolKindOf(ev.name || ""),
-            toolStatus: "in_progress", streaming: true, turnId: lastTurnId(model)
+            toolStatus: "in_progress", streaming: true,
+            approvalMode: ev.approval === "ask" ? "ask" : "",
+            turnId: lastTurnId(model)
         }));
         break;
+    }
     case "tool_execution_update": {
         const idx = toolIndex(model, ev.toolCallId);
         if (idx >= 0)
@@ -200,11 +216,37 @@ function reduce(model, ev) {
     case "tool_execution_end": {
         const idx = toolIndex(model, ev.toolCallId);
         if (idx >= 0) {
-            model.setProperty(idx, "toolStatus", ev.status || "completed");
+            // P3a：显式 status 优先（mock/回放）；业务实时事件按 isError 兜底分类
+            //（deny → error 行直观可见，与 business 错误面同源）
+            const status = ev.status || (ev.isError === true ? "failed" : "completed");
+            model.setProperty(idx, "toolStatus", status);
             model.setProperty(idx, "streaming", false);
+            // P3a：终态必收审批面（正常完成/拒绝错误/取消同形——卡不再等待）
+            model.setProperty(idx, "pendingApproval", false);
             if (ev.output !== undefined) model.setProperty(idx, "output", ev.output);
             if (ev.diffText !== undefined) model.setProperty(idx, "diffText", ev.diffText);
             if (ev.meta) model.setProperty(idx, "metaJson", JSON.stringify(ev.meta));
+        }
+        break;
+    }
+    case "control_request": {
+        // P3a 审批卡（接线篇 §3.3）：control_request{kind:"permission", id, tool,
+        // summary} → 工具行置 pendingApproval（同 id 工具行已存在则原行翻转等待态，
+        // 否则新建等待行；决策经 ToolCard → ThinkingPort.approve 回流）。
+        if (ev.kind !== "permission") break;
+        const idx = toolIndex(model, ev.id);
+        const patch = {
+            toolName: ev.tool || "", toolKind: toolKindOf(ev.tool || ""),
+            toolStatus: "in_progress", streaming: true,
+            pendingApproval: true, approvalId: ev.id || "", approvalMode: "ask"
+        };
+        if (ev.summary) patch.text = ev.summary;
+        if (idx >= 0) {
+            model.set(idx, patch);
+        } else {
+            model.append(makeRow("tool", Object.assign(patch, {
+                rowId: ev.id || "t" + Date.now(), turnId: lastTurnId(model)
+            })));
         }
         break;
     }

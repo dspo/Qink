@@ -26,6 +26,7 @@
 // 均不上 wire）。约束式采样（response_format）属 provider 方言，见 ./providers/*。
 import { hooks } from "./hooks.js";
 import { mutationQueue } from "./scheduler.js";
+import { currentApprovalGate, requestToolApproval } from "./control.js";
 import { compile } from "./schema.js";
 import type { Validator } from "./schema.js";
 import { DEFAULT_MAX_CHARS, truncateText } from "./truncate.js";
@@ -423,16 +424,20 @@ async function finish(name: string, args: unknown, result: ToolResult): Promise<
 // turn）+ tool.calls_total/tool.errors_total；行为面（返回值/hook/锁）逐位不变。
 // M13-b：可选的 run 取消信号原样下传 execute；已取消则不执行（直接收敛为 aborted 错误面，
 // 保证「取消后不再产生副作用」）。
+// P3a（方案 §3.3）：execute 前审批询问（callId 沿调度链下传作待决请求 id——UI 审批卡
+// 与工具行同 rowId 配对）。默认 sandbox gate 无/自动放行，本步零行为变化；ask 模式
+// deny → error 分类、等待中取消 → aborted 错误面（与取消语义同形）。
 export async function dispatch(
   name: string,
   args?: unknown,
   parentSpanId?: string,
   signal?: AbortSignal,
+  callId?: string,
 ): Promise<ToolResult> {
   const spanId = startSpan("tool.execute", { "tool.name": name }, parentSpanId);
   let result: ToolResult;
   try {
-    result = await dispatchImpl(name, args, signal);
+    result = await dispatchImpl(name, args, signal, callId);
   } catch (e) {
     // dispatchImpl 契约上不抛（兜底路径）；异常仍要留下 span/计数痕迹再上抛。
     inc("tool.calls_total");
@@ -454,6 +459,7 @@ async function dispatchImpl(
   name: string,
   args?: unknown,
   signal?: AbortSignal,
+  callId?: string,
 ): Promise<ToolResult> {
   try {
     const tool = registry.get(name);
@@ -482,6 +488,24 @@ async function dispatchImpl(
     }
     if (pre && pre.kind === "cancel") {
       return finish(name, args, { output: "tool call cancelled: " + name, isError: true });
+    }
+
+    // 审批 gate（P3a，方案 §3.3）：execute 前询问（hooks 拦截之后——hook 已 deny 的
+    // 调用不必劳烦用户）。同步快路径先判 ask（无 ask gate 连 await 都不插——默认模式
+    // 逐位不变）；ask 模式 await 宿主决策：deny → error 分类、等待期间取消 → aborted
+    // 错误面（与取消语义同形）。
+    const gate = currentApprovalGate();
+    if (gate !== undefined && gate.approvalMode === "ask") {
+      const approval = await requestToolApproval(name, args, { id: callId, signal });
+      if (approval === "deny") {
+        return finish(name, args, {
+          output: "user denied approval for tool: " + name,
+          isError: true,
+        });
+      }
+      if (approval === "aborted") {
+        return finish(name, args, { output: "aborted", isError: true });
+      }
     }
 
     // execute：异常收敛为 isError（既有契约，hooks 不改变工具自身错误面）；
