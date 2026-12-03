@@ -119,6 +119,14 @@ public:
     // suggest `@` 源：QtConcurrent 池按 active 会话 workspaceRoot 递归遍历（限深 8、
     // 帽 200），filesReady queued 回主线程；新 query 取代旧 query（代际取消）。
     Q_INVOKABLE void requestFiles(const QString &query);
+    // ---- 模型来源（P3 泳道 K，运维面非契约）----
+    // 异步读 Pi 配置真源（~/.pi/agent/{models.json,settings.json}，STEER_PI_AGENT_DIR
+    // 可覆盖）经围栏（read-only roots）→ modelsReady([{provider,id,name,contextWindow,
+    // reasoning,hasKey,current}])。key 材料绝不进清单/日志（hasKey 布尔标注）。
+    Q_INVOKABLE void requestModels();
+    // 模型切换（ModelPicker.select 运维面）：PostCommand{cmd:"set_model",provider,model}
+    // → 业务 dispatch set_model → router-state 落盘 → 下一 run restore 生效。
+    Q_INVOKABLE void setModel(const QString &provider, const QString &modelId);
     // 会话收尾（active）：RequestAbort("sheet_close") + close 命令（业务响应后入口
     // 落定，slot 由 tick 扫除；恢复期以同一 sessionId 重 open 走快照续跑）。
     Q_INVOKABLE void close();
@@ -153,6 +161,8 @@ signals:
     void filesReady(const QString &query, const QVariantList &list);
     // 审批模式翻转（P3 泳道 J，非契约区块）：UI 徽标/切换钮绑定此信号即时联动。
     void approvalModeChanged();
+    // 模型清单（P3 泳道 K 运维面）：requestModels 的围栏读回执；item 形状见 requestModels。
+    void modelsReady(const QVariantList &list);
 
     // ---- 测试/诊断面（非契约）----
 public:
@@ -177,6 +187,11 @@ private:
     void ensureEngine();
     void ensureWorld(const QString &workspaceRoot);
     void startSession(SessionSlot &slot);
+    // Pi 配置目录（P3 泳道 K）：STEER_PI_AGENT_DIR 覆盖，缺省 ~/.pi/agent。
+    [[nodiscard]] static QString resolvePiAgentDir();
+    // 经围栏（read-only roots）读 Pi 配置原文 → StartEntry config 键（piModelsJson/
+    // piAuthJson/piSettingsJson）。key 原文只经 config 通道进业务，绝不入日志。
+    void injectPiConfig(std::map<std::string, std::string> &config) const;
     void emitSnapshot(const QString &sessionId, const QString &jsonlPath);
     void closeSlot(SessionSlot &slot);
     void sweepSettled();
@@ -199,6 +214,8 @@ private:
     std::shared_ptr<SteerExecutionWorld> m_world;
     bool m_shown = true;
     quint64 m_filesGen = 0;                      // requestFiles 取消代际（仅主线程访问）
+    quint64 m_modelsGen = 0;                     // requestModels 取消代际（仅主线程访问）
+    QString m_piAgentDir;                        // Pi 配置目录（canonical 由围栏做）
     QVariantList m_localCommands;                // 本地五条内建（契约保留）
     QString m_approvalMode;                      // 审批模式真源（P3 泳道 J，仅主线程访问）
 };

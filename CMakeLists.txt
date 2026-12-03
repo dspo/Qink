@@ -408,6 +408,10 @@ qt_add_qml_module(Steer
         Steer/thinking/suggest/SuggestTriggers.qml
         Steer/thinking/suggest/SuggestSources.js
         Steer/thinking/PerfMeter.qml
+        # P3 泳道 K：模型来源选择器（冻结组件 API：models/current/select；
+        # 经 ThinkingSheet.modelPickerComp 槽位外挂，ThinkingLink.requestModels
+        # 装填、select → ThinkingLink.setModel 运维面）
+        Steer/thinking/ModelPicker.qml
         # P2 泳道 N：注释全链路 + 轮折叠/导航/查找
         Steer/thinking/TurnNavigator.qml
         Steer/thinking/FindBar.qml

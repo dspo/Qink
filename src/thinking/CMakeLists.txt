@@ -340,6 +340,8 @@ if(HARNESS_BUILD_BUSINESS)
         "${CMAKE_CURRENT_SOURCE_DIR}/business/warming_probe.js"
         "${CMAKE_CURRENT_SOURCE_DIR}/business/dispatch.js"
         "${CMAKE_CURRENT_SOURCE_DIR}/business/dispatch_probe.js"
+        "${CMAKE_CURRENT_SOURCE_DIR}/business/pi-config.js"
+        "${CMAKE_CURRENT_SOURCE_DIR}/business/set_model_probe.js"
         "${CMAKE_CURRENT_SOURCE_DIR}/business/dispatch_abort_probe.js"
         "${CMAKE_CURRENT_SOURCE_DIR}/business/interactive_probe.js")
     set(HARNESS_BUSINESS_STAMP "${CMAKE_CURRENT_BINARY_DIR}/business-build.stamp")
@@ -512,6 +514,10 @@ if(HARNESS_BUILD_TESTS)
     # P0a control dispatcher 自测（命令路由 → 既有双队列/RunScope 复用；harness run 直驱）。
     add_test(NAME dispatcher
              COMMAND harness_cli run ${CMAKE_CURRENT_SOURCE_DIR}/tests/dispatch_selftest.js)
+    # P3 泳道 K：pi-config 模型来源自测（hand-roll，语义 informed by Pi SDK；
+    # 差分一致性另见 tests/pi_config_diff_test.mjs，bun 直跑不进 ctest）。
+    add_test(NAME pi_config
+             COMMAND harness_cli run ${CMAKE_CURRENT_SOURCE_DIR}/tests/pi_config_selftest.js)
     set_tests_properties(dispatcher PROPERTIES TIMEOUT 60)
     # 热更新测试含 drain/回收等待，给足 CTest 超时（正常 < 15s）。
     set_tests_properties(hotreload PROPERTIES TIMEOUT 180)
@@ -727,6 +733,14 @@ if(HARNESS_BUILD_TESTS)
         add_test(NAME interactive_entry
                  COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/interactive_entry_test.py)
         set_tests_properties(interactive_entry PROPERTIES
+            ENVIRONMENT "HARNESS_BIN=$<TARGET_FILE:harness_cli>"
+            TIMEOUT 180)
+
+        # P3 泳道 K：set_model e2e（mock SSE，零网络；pi-config fixture → bootstrap →
+        # 切换下一 run restore 生效 + route 级鉴权随切 + 事件面）。
+        add_test(NAME set_model_e2e
+                 COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/set_model_test.py)
+        set_tests_properties(set_model_e2e PROPERTIES
             ENVIRONMENT "HARNESS_BIN=$<TARGET_FILE:harness_cli>"
             TIMEOUT 180)
 

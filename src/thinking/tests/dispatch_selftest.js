@@ -151,6 +151,63 @@ const approveRunning = handleCommand('{"cmd":"approve","id":"call-1","decision":
 check("approve_running_state_ok", approveRunning.ok === true && approveRunning.queued === "approve");
 setCurrentRunScope(undefined);
 
+// ---- 7. set_model（P3 泳道 K）：pi-config 路由校验 + router-state 落盘（幂等） ----
+//
+// 惰性引导：__config 先于本节注入 piModelsJson（dispatch 模块装载时无 Pi 来源 →
+// set_model 内 getModelSource() 再引导）。router-state 落盘需要真实 session 文件
+//（session.ts append-only 链）；先经 session.ts 铸会话头再投命令。
+
+// 会话夹具：session.ts createSession 铸 v3 头（与 harness new 同源），供
+// saveRouterState append；目录先建（engine:fs create_dir 逐级创建）。
+const sessionMod = await import("../business/session.js");
+const fsMod = await import("engine:fs");
+const tmpDir = "/tmp/pi-dispatch-selftest-" + Date.now();
+fsMod.create_dir(tmpDir);
+const spath = tmpDir + "/s.jsonl";
+sessionMod.createSession(spath, "selftest-session", "/tmp");
+(globalThis).__config = {
+  ...(globalThis).__config,
+  sessionPath: spath,
+  piModelsJson: JSON.stringify({
+    providers: {
+      alpha: {
+        api: "anthropic-messages",
+        baseUrl: "https://alpha.example",
+        models: [{ id: "m-a" }],
+      },
+      beta: {
+        api: "anthropic-messages",
+        baseUrl: "https://beta.example",
+        models: [{ id: "m-b" }],
+      },
+    },
+  }),
+  piAuthJson: JSON.stringify({ alpha: { type: "api", key: "k-a" } }),
+  piSettingsJson: JSON.stringify({ defaultProvider: "alpha", defaultModel: "m-a" }),
+};
+
+const smMissing = handleCommand('{"cmd":"set_model"}');
+check("set_model_missing_model_rejected", smMissing.ok === false && smMissing.error === "missing_model");
+const smUnknown = handleCommand('{"cmd":"set_model","provider":"alpha","model":"nope"}');
+check("set_model_unknown_rejected", smUnknown.ok === false && smUnknown.error === "unknown_model");
+const smOpenai = handleCommand('{"cmd":"set_model","model":"openaiProv/o-1"}');
+check("set_model_unlisted_provider_rejected", smOpenai.ok === false && smOpenai.error === "unknown_model");
+const smOk = handleCommand('{"cmd":"set_model","provider":"beta","model":"m-b"}');
+check("set_model_ok", smOk.ok === true && smOk.queued === "model");
+const routerMod = await import("../business/router.js");
+const state = routerMod.loadRouterState(globalThis.__config.sessionPath);
+check("set_model_persisted_router_state", state !== null && state.model === "beta/m-b");
+const smIdem = handleCommand('{"cmd":"set_model","provider":"beta","model":"m-b"}');
+check("set_model_idempotent_noop", smIdem.ok === true && smIdem.queued === "noop");
+const smNoSession = (() => {
+  const saved = (globalThis).__config.sessionPath;
+  delete (globalThis).__config.sessionPath;
+  const r = handleCommand('{"cmd":"set_model","provider":"alpha","model":"m-a"}');
+  (globalThis).__config.sessionPath = saved;
+  return r;
+})();
+check("set_model_no_session_rejected", smNoSession.ok === false && smNoSession.error === "no_session");
+
 // ---- 汇总 ----
 
 const ok = failures.length === 0;

@@ -42,6 +42,17 @@ void SteerExecutionWorld::SetWhitelist(std::vector<std::filesystem::path> roots)
     whitelist_ = std::move(canon);
 }
 
+void SteerExecutionWorld::SetReadOnlyRoots(std::vector<std::filesystem::path> roots) {
+    std::vector<std::filesystem::path> canon;
+    canon.reserve(roots.size());
+    for (const std::filesystem::path& root : roots) {
+        if (auto c = Canonical(root)) canon.push_back(std::move(*c));
+        // 单项 canonicalize 失败 → 丢弃（少放行；与 SetWhitelist 同 fail-closed 口径）。
+    }
+    const std::scoped_lock lock(mu_);
+    readonly_ = std::move(canon);
+}
+
 void SteerExecutionWorld::BindThreadRoot(std::thread::id thread, std::filesystem::path root) {
     std::filesystem::path canon = Canonical(root).value_or(std::filesystem::path());
     const std::scoped_lock lock(bind_mu_);
@@ -119,17 +130,48 @@ std::expected<std::filesystem::path, std::string> SteerExecutionWorld::Confine(
     return canon;
 }
 
+std::expected<std::filesystem::path, std::string> SteerExecutionWorld::ConfineRead(
+    const std::string& path) const {
+    // 读族围栏（P3 泳道 K）：Confine 的放行面 ∪ 只读根。只读根永不成为写族/Exec
+    // cwd/Spawn cwd 的放行依据（写族仍走 Confine）——Pi 配置目录 read-only。
+    std::expected<std::filesystem::path, std::string> canon = Canonical(path);
+    if (!canon) return canon;
+    std::vector<std::filesystem::path> whitelist;
+    std::vector<std::filesystem::path> readonly_roots;
+    {
+        const std::scoped_lock lock(mu_);
+        whitelist = whitelist_;
+        readonly_roots = readonly_;
+    }
+    const std::filesystem::path root = RootForCallingThread();
+    const bool within = IsWithin(*canon, root) ||
+                        std::any_of(whitelist.begin(), whitelist.end(),
+                                    [&canon](const std::filesystem::path& w) {
+                                        return IsWithin(*canon, w);
+                                    }) ||
+                        std::any_of(readonly_roots.begin(), readonly_roots.end(),
+                                    [&canon](const std::filesystem::path& w) {
+                                        return IsWithin(*canon, w);
+                                    });
+    if (!within) {
+        return std::unexpected(std::format("access {}: outside workspace {}",
+                                           path,
+                                           root.empty() ? std::string("(unset)") : root.string()));
+    }
+    return canon;
+}
+
 std::expected<std::string, std::string> SteerExecutionWorld::ReadFile(const std::string& path,
                                                                       std::int64_t offset,
                                                                       std::int64_t limit) {
-    std::expected<std::filesystem::path, std::string> fenced = Confine(path);
+    std::expected<std::filesystem::path, std::string> fenced = ConfineRead(path);
     if (!fenced) return std::unexpected(fenced.error());
     return local_.ReadFile(fenced->string(), offset, limit);
 }
 
 std::expected<std::vector<std::uint8_t>, std::string> SteerExecutionWorld::ReadBytes(
     const std::string& path, std::size_t max_bytes) {
-    std::expected<std::filesystem::path, std::string> fenced = Confine(path);
+    std::expected<std::filesystem::path, std::string> fenced = ConfineRead(path);
     if (!fenced) return std::unexpected(fenced.error());
     return local_.ReadBytes(fenced->string(), max_bytes);
 }
@@ -143,14 +185,14 @@ std::expected<void, std::string> SteerExecutionWorld::WriteFile(const std::strin
 
 std::expected<harness::fs::FileInfo, std::string> SteerExecutionWorld::FileInfoOf(
     const std::string& path) {
-    std::expected<std::filesystem::path, std::string> fenced = Confine(path);
+    std::expected<std::filesystem::path, std::string> fenced = ConfineRead(path);
     if (!fenced) return std::unexpected(fenced.error());
     return local_.FileInfoOf(fenced->string());
 }
 
 std::expected<std::vector<harness::fs::DirEntry>, std::string> SteerExecutionWorld::ListDir(
     const std::string& path) {
-    std::expected<std::filesystem::path, std::string> fenced = Confine(path);
+    std::expected<std::filesystem::path, std::string> fenced = ConfineRead(path);
     if (!fenced) return std::unexpected(fenced.error());
     return local_.ListDir(fenced->string());
 }
@@ -169,7 +211,8 @@ std::expected<void, std::string> SteerExecutionWorld::Remove(const std::string& 
 
 std::expected<std::string, std::string> SteerExecutionWorld::AbsolutePath(
     const std::string& path) {
-    std::expected<std::filesystem::path, std::string> fenced = Confine(path);
+    // 绝对路径化即围栏判定（读族口径：P3 只读根亦放行——业务拿 canonical 路径只读）。
+    std::expected<std::filesystem::path, std::string> fenced = ConfineRead(path);
     if (!fenced) return std::unexpected(fenced.error());
     return fenced->string();
 }

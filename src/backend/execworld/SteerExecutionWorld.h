@@ -62,6 +62,11 @@ public:
     // root）。传入路径在入口 canonicalize 后整体替换。
     void SetWorkspaceRoot(std::filesystem::path root);
     void SetWhitelist(std::vector<std::filesystem::path> roots);
+    // 只读围栏根（P3 泳道 K，模型来源）：如 ~/.pi/agent。读族（ReadFile/ReadBytes/
+    // ListDir/FileInfoOf/AbsolutePath）经 ConfineRead 放行；写族（WriteFile/Remove/
+    // CreateDir）与 Exec/Spawn cwd 绝不放行（写越围栏 fail-closed——Pi 配置目录
+    // read-only，OAuth refresh 等写面如实拒绝）。canonicalize 失败项丢弃。
+    void SetReadOnlyRoots(std::vector<std::filesystem::path> roots);
 
     // ---- 多会话 root 路由（P0c，见文件头路由策略）----
     // 绑定表（bind_mu_ 保护）：调用线程 → canonical root。root 在入口 canonicalize。
@@ -75,6 +80,10 @@ public:
     // 围栏判定：canonicalize 后落在 root 或任一白名单根内 → canonical 路径；
     // 越界 → unexpected（"access <path>: outside workspace <root>"）。
     [[nodiscard]] std::expected<std::filesystem::path, std::string> Confine(
+        const std::string& path) const;
+
+    // 读族围栏判定（P3）：Confine ∪ 只读根。写族不经此（见 SetReadOnlyRoots）。
+    [[nodiscard]] std::expected<std::filesystem::path, std::string> ConfineRead(
         const std::string& path) const;
 
     // ---- Spawn 台账（P0b-2，方案 §4/§5）----
@@ -133,6 +142,7 @@ private:
     mutable std::mutex mu_;
     std::filesystem::path root_;                     // canonical（mu_ 保护）
     std::vector<std::filesystem::path> whitelist_;   // canonical（mu_ 保护）
+    std::vector<std::filesystem::path> readonly_;    // canonical（mu_ 保护，读族放行面）
     mutable std::mutex bind_mu_;                     // 绑定表（路由策略 1）
     std::map<std::thread::id, std::filesystem::path> thread_roots_;  // canonical 值
     // Spawn 台账（spawns_mu_ 保护）：weak 观察不延长句柄寿命；调用方（JS finalizer）

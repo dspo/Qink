@@ -4,6 +4,9 @@
 //
 // 命令集：{cmd:"user_message"|"steer"|"follow_up"|"abort"|"close"|"get_commands"||
 //          "approve"|"edit_user"|"retry_turn"|"fork_session"|"rewind_files", ...}
+// 命令集：{cmd:"user_message"|"steer"|"follow_up"|"abort"|"close"|"get_commands"|"set_model", ...}
+//   - set_model（P3 泳道 K，文件尾区块）：模型切换——pi-config 路由表校验 +
+//     router-state 落盘（下一 run restore 生效；sanctioned 缓存重置语义不变）。
 //   - user_message：空闲态（无活动 run）→ routes.startTurn 开新 turn；运行态按 pi
 //     语义入 follow-up 队列（非打断；自然停止点 drain 后继续跑）。
 //   - steer：运行态入 steering 队列（下一次模型请求边界 drain，中途改道）；空闲态
@@ -68,12 +71,16 @@ export interface HostCommand {
   paths?: unknown;
   /** set_approval 的审批模式（P3 泳道 J）：sandbox / ask（其他值分发侧拒绝）。 */
   mode?: string;
+  /** set_model 的 provider id（P3 泳道 K；与 model 组成路由键 "provider/modelId"）。 */
+  provider?: string;
+  /** set_model 的模型 id（P3 泳道 K）。 */
+  model?: string;
 }
 
 /** 分发结果（业务面板/测试观测用；ok=false 时 error 说明原因）。 */
 export interface DispatchResult {
   ok: boolean;
-  /** 落点：steering / follow_up 队列、开新 turn、取消、幂等 no-op、会话收尾、命令面、审批决策、edit 族、模式切换。 */
+  /** 落点：队列、开新 turn、取消、no-op、收尾、命令面、审批、edit 族、模式切换、模型切换。 */
   queued?:
     | "steering"
     | "follow_up"
@@ -87,7 +94,8 @@ export interface DispatchResult {
     | "retry_turn"
     | "fork_session"
     | "rewind_files"
-    | "set_approval";
+    | "set_approval"
+    | "model";
   error?: string;
 }
 
@@ -590,7 +598,82 @@ export function handleCommand(json: string, routes: DispatchRoutes = {}): Dispat
       routes.setApproval(cmd.mode);
       return { ok: true, queued: "set_approval" };
     }
+    case "set_model": {
+      // 模型切换（P3 泳道 K）：见文件尾区块注释——路由表校验 → router-state
+      // custom entry 落盘 → 下一 run restore 生效（sanctioned 缓存重置语义在
+      // agent.ts 既有 restore 路径，事件面 model_fallback 不变 + model_switched）。
+      const targetKey = setModelTargetKey(cmd);
+      if (targetKey === null) return { ok: false, error: "missing_model" };
+      const routesTable = modelSourceRoutes();
+      if (routesTable[targetKey] === undefined) return { ok: false, error: "unknown_model" };
+      const sessionPath = typeof (globalThis as { __config?: Record<string, string | undefined> }).__config?.sessionPath === "string"
+        ? (globalThis as { __config: Record<string, string | undefined> }).__config.sessionPath
+        : undefined;
+      if (sessionPath === undefined || sessionPath === "") return { ok: false, error: "no_session" };
+      const from = loadRouterState(sessionPath)?.model ?? getModelSource()?.selected ?? "";
+      if (from === targetKey) return { ok: true, queued: "noop" }; // 幂等
+      saveRouterState(sessionPath, { model: targetKey, tried: [] });
+      emit("model_switched", { from, to: targetKey });
+      return { ok: true, queued: "model" };
+    }
     default:
       return { ok: false, error: "unknown_cmd" };
   }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 模型来源 + set_model 命令族（P3 泳道 K）——append 独立区块，上行命令语义不动。
+//
+// 模型来源引导：宿主 ThinkingLink 经 read-only 围栏读 ~/.pi/agent 的
+// models.json/auth.json/settings.json 原文，随 StartEntry config 注入
+//（piModelsJson/piAuthJson/piSettingsJson）。本模块顶层在 agent.ts 读 cfg 之前
+//（ESM import 先于 importee body）调 pi-config.bootstrapModelSource() 把派生键
+//（model/baseUrl/apiKey/contextWindow/virtualModels/fallbackModels）写回
+// __config——agent.ts 既有 cfg/router 面零改动即接入 Pi 模型真源；错误面经
+// model_source 事件透出（ok:false 带 error），绝不阻断 agent 启动。
+//
+// set_model：ModelPicker 选择 → ThinkingLink.setModel → PostCommand → 本命令。
+// 宿主返回值通道（PostCommand 只回受理 bool）不带业务结果，故本命令自包含：
+// 校验 pi-config 路由表 → saveRouterState 落 router-state custom entry →
+// 下一 run main() 的 loadRouterState restore 恰为 agent.ts 既有 sanctioned
+// 切换语义（assertSupportedRoute + 缓存键重建 + task 工具同步），model_fallback
+// 事件面不变；本命令另发 model_switched {from,to} 供 UI 徽标收敛。
+// （agent.ts 属只读边界，本区块不新增 DispatchRoutes 接线要求。）
+import { bootstrapModelSource } from "./pi-config.js";
+import { loadRouterState, saveRouterState } from "./router.js";
+import { emit } from "engine:runtime";
+
+// 模块装载即引导（__config 此时已由宿主注入；测试/CLI 无 piModelsJson → null no-op）。
+// e2e/探针场景：probe 入口体在 agent.js 动态 import 前注入 fixture 后需再引导——
+// set_model 走 getModelSource()（null 时惰性重试一次），探测/CLI 既有路径零影响。
+let modelSource: ReturnType<typeof bootstrapModelSource> = null;
+let modelSourceEmitted = false;
+
+function getModelSource(): ReturnType<typeof bootstrapModelSource> {
+  if (modelSource === null) modelSource = bootstrapModelSource();
+  if (modelSource !== null && !modelSourceEmitted) {
+    modelSourceEmitted = true;
+    emit("model_source", {
+      ok: modelSource.ok,
+      ...(modelSource.ok ? { selected: modelSource.selected } : {}),
+      error: modelSource.error,
+      providers: modelSource.models.length,
+      skipped: modelSource.skipped,
+    });
+  }
+  return modelSource;
+}
+getModelSource();
+
+// set_model 的目标校验面：路由表来自同一 pi-config 结果（空 = 无模型源 → 拒绝）。
+function modelSourceRoutes(): Record<string, unknown> {
+  return getModelSource()?.routes ?? {};
+}
+
+// 解析 set_model 目标路由键：provider+model 组合或裸键（已含 "/"）。
+function setModelTargetKey(cmd: HostCommand): string | null {
+  const model = typeof cmd.model === "string" ? cmd.model.trim() : "";
+  const provider = typeof cmd.provider === "string" ? cmd.provider.trim() : "";
+  if (model === "") return null;
+  return provider !== "" && !model.includes("/") ? provider + "/" + model : model;
 }

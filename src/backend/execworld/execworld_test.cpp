@@ -339,6 +339,64 @@ int main() {
         fs::remove_all(rootB, rec);
     }
 
+    // ---- 5. 只读围栏根（P3 泳道 K，模型来源）：读族放行、写族/Exec cwd 拒绝 ----
+
+    {
+        const std::string ro = MakeTempDir("steer-execworld-ro");
+        Check(!ro.empty(), "ro.fixture");
+        if (!ro.empty()) {
+            Check(WriteRaw(ro + "/models.json", "{\"providers\":{}}"), "ro.seed_file");
+            (void)fs::create_directory(fs::path(ro) / "sub");
+
+            SteerExecutionWorld roWorld(root, {});  // 会话围栏 = workspace root
+            roWorld.SetReadOnlyRoots({ro});
+
+            // 读族放行：RO 根内 ReadFile/ReadBytes/ListDir/FileInfoOf/AbsolutePath。
+            const auto read = roWorld.ReadFile(ro + "/models.json");
+            Check(read.has_value() && read.value().find("providers") != std::string::npos,
+                  "ro.read_file_allowed");
+            const auto bytes = roWorld.ReadBytes(ro + "/models.json");
+            Check(bytes.has_value() && !bytes.value().empty(), "ro.read_bytes_allowed");
+            const auto list = roWorld.ListDir(ro);
+            Check(list.has_value() && list.value().size() == 2, "ro.list_dir_allowed");
+            const auto info = roWorld.FileInfoOf(ro + "/models.json");
+            Check(info.has_value() && info.value().is_file, "ro.file_info_allowed");
+            const auto abs = roWorld.AbsolutePath(ro + "/models.json");
+            // macOS /tmp 是 /private/tmp 符号链接：返回 canonical 形态，判文件名即可。
+            Check(abs.has_value() && fs::path(abs.value()).filename() == "models.json",
+                  "ro.absolute_path_allowed");
+
+            // 写族拒绝：WriteFile/CreateDir/Remove 全部 fail-closed（Pi 配置目录只读）。
+            const auto write = roWorld.WriteFile(ro + "/auth.json", "{}");
+            Check(!write.has_value(), "ro.write_file_denied");
+            const auto mkdir = roWorld.CreateDir(ro + "/newdir");
+            Check(!mkdir.has_value(), "ro.create_dir_denied");
+            const auto rm = roWorld.Remove(ro + "/models.json");
+            Check(!rm.has_value(), "ro.remove_denied");
+            // 既有行为不回退：workspace 内写仍放行。
+            Check(roWorld.WriteFile(root + "/still-writable.txt", "ok").has_value(),
+                  "ro.workspace_write_still_allowed");
+
+            // Exec cwd 落 RO 根：无会话锚（绑定表不含 RO 根）→ 拒绝。
+            ExecOptions roCwd;
+            roCwd.cwd = ro;
+            const auto execRo = roWorld.Exec("true", roCwd);
+            Check(!execRo.has_value(), "ro.exec_cwd_denied");
+            // Spawn cwd 同口径（Confine 写族面，不含只读根）。
+            SpawnOptions roSpawn;
+            roSpawn.cwd = ro;
+            const auto spawnRo = roWorld.Spawn("true", roSpawn);
+            Check(!spawnRo.has_value(), "ro.spawn_cwd_denied");
+
+            // 兄弟前缀不放行（逐分量比较与主围栏同口径）。
+            const auto sib = roWorld.ReadFile(ro + "-evil/x");
+            Check(!sib.has_value(), "ro.sibling_prefix_denied");
+
+            std::error_code roc;
+            fs::remove_all(ro, roc);
+        }
+    }
+
     // 清理夹具（符号链接/文件一并递归删）
     std::error_code ec;
     fs::remove_all(root, ec);
