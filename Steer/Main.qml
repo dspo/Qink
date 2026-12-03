@@ -270,9 +270,11 @@ ApplicationWindow {
     ProjectDialog {
         visible: ShellStore.projectDialogOpen
         onCreated: function(rec) {
+            // roots 随行携带（[{path, primary}...]）；path 即主根——项目「+」建
+            // 容器的 cwd 快照取它（createContainerWithPage）
             ShellStore.projectsModel.append(
-                { id: rec.id, name: rec.name, path: rec.path, count: 0,
-                  deleted: false, deletedAt: 0 })
+                { id: rec.id, name: rec.name, path: rec.path, roots: rec.roots || [],
+                  count: 0, deleted: false, deletedAt: 0 })
             ShellStore.updateCounts()
         }
     }

@@ -12,6 +12,8 @@
 #include <QDateTime>
 #include <QThreadPool>
 
+#include <optional>
+
 namespace {
 
 QString stateRoot()
@@ -53,6 +55,58 @@ QString mintId(const char *prefix)
         .arg(QLatin1String(prefix),
              QString::number(now, 36),
              QString::number(QRandomGenerator::global()->bounded(46656), 36));
+}
+
+// 多根归一（createProject 入口）：条目可为 {path, primary} 或裸路径字符串。
+// 路径校验存在性（不存在/为空整体拒绝，与旧单根签名同一报错口径）、先到先得
+// 去重、恰一 primary——多声明取先声明者、零声明首根顶上（与对话框
+// setPrimary/removeRoot「删主根第一根顶上」语义闭环）。失败返回 nullopt，
+// error 带面向用户的报错文案。
+std::optional<QJsonArray> normalizeRoots(const QVariantList &rootsIn, QString *primaryPath,
+                                         QString *error)
+{
+    struct Collected
+    {
+        QString path;
+        bool primary = false;
+    };
+    QList<Collected> collected;
+    for (const QVariant &entry : rootsIn) {
+        const QVariantMap entryMap = entry.toMap();
+        const QString path = entryMap.contains("path") ? entryMap.value("path").toString().trimmed()
+                                                       : entry.toString().trimmed();
+        if (path.isEmpty() || !QFileInfo::exists(path)) {
+            *error = QString("根目录不存在：%1").arg(path);
+            return std::nullopt;
+        }
+        bool duplicate = false;
+        for (const Collected &c : collected)
+            duplicate = duplicate || c.path == path;
+        if (duplicate)
+            continue;
+        collected.append({path, entryMap.contains("primary") ? entryMap.value("primary").toBool()
+                                                             : false});
+    }
+    if (collected.isEmpty()) {
+        *error = QStringLiteral("至少需要一个根目录");
+        return std::nullopt;
+    }
+
+    QJsonArray roots;
+    primaryPath->clear();
+    for (const Collected &c : collected) {
+        const bool primary = primaryPath->isEmpty() && c.primary;
+        if (primary)
+            *primaryPath = c.path;
+        roots.append(QJsonObject{{"path", c.path}, {"primary", primary}});
+    }
+    if (primaryPath->isEmpty()) {   // 零声明：首根顶上
+        *primaryPath = collected.front().path;
+        QJsonObject firstRoot = roots.at(0).toObject();
+        firstRoot["primary"] = true;
+        roots.replace(0, firstRoot);
+    }
+    return roots;
 }
 
 int indexOfContainer(const QJsonArray &containers, const QString &id)
@@ -97,24 +151,38 @@ void walkV1Sheets(const QJsonObject &node, QStringList &sheets,
         walkV1Sheets(kv.toObject(), sheets, firstTitle, descriptors);
 }
 
-// 项目：projects.json 的 projects（按 position 排序），path 取 primary root
+// 项目：projects.json 的 projects（按 position 排序）。roots 数组全量投影进
+// 行（[{path, primary}...]），path 取 primary root；旧单根文件（只有 path
+// 字段，Zu 同源）读侧兼容投影成单根 primary
 QVariantList loadProjects(const QJsonObject &projectsFile)
 {
     QVariantList rows;
     const QJsonArray projects = projectsFile.value("projects").toArray();
     for (const QJsonValue &pv : projects) {
         const QJsonObject p = pv.toObject();
+        QVariantList roots;
         QString primary;
-        const QJsonArray roots = p.value("roots").toArray();
-        for (const QJsonValue &rv : roots) {
+        const QJsonArray rootObjs = p.value("roots").toArray();
+        for (const QJsonValue &rv : rootObjs) {
             const QJsonObject r = rv.toObject();
-            if (r.value("primary").toBool() || primary.isEmpty())
-                primary = r.value("path").toString();
+            const QString path = r.value("path").toString();
+            const bool primaryFlag = r.value("primary").toBool();
+            roots.append(QVariantMap{{"path", path}, {"primary", primaryFlag}});
+            if (primaryFlag || primary.isEmpty())
+                primary = path;
+        }
+        if (roots.isEmpty()) {
+            const QString legacy = p.value("path").toString();
+            if (!legacy.isEmpty()) {
+                roots.append(QVariantMap{{"path", legacy}, {"primary", true}});
+                primary = legacy;
+            }
         }
         rows.append(QVariantMap{
             {"id", p.value("id").toString()},
             {"name", p.value("name").toString()},
             {"path", primary},
+            {"roots", roots},
             {"position", p.value("position").toInt()},
             // 软删除标记：Sidebar 不渲染已删除项目，归档数据仍可回溯到它
             {"deleted", p.value("deleted").toBool()},
@@ -240,12 +308,14 @@ QObject *Workspaces::create(QQmlEngine *qmlEngine, QJSEngine *jsEngine)
     return new Workspaces();
 }
 
-QVariantMap Workspaces::createProject(const QString &name, const QString &rootPath)
+QVariantMap Workspaces::createProject(const QString &name, const QVariantList &rootsIn)
 {
     const QDir dir(m_root);
-    if (rootPath.trimmed().isEmpty() || !QFileInfo::exists(rootPath)) {
-        return QVariantMap{{"error", QString("根目录不存在：%1").arg(rootPath)}};
-    }
+    QString primaryPath;
+    QString error;
+    const std::optional<QJsonArray> roots = normalizeRoots(rootsIn, &primaryPath, &error);
+    if (!roots)
+        return QVariantMap{{"error", error}};
 
     const QJsonObject projectsFile = readJson(dir.filePath("projects.json"));
     QJsonArray projects = projectsFile.value("projects").toArray();
@@ -256,11 +326,9 @@ QVariantMap Workspaces::createProject(const QString &name, const QString &rootPa
 
     QJsonObject project;
     project["id"] = id;
-    project["name"] = trimmed.isEmpty() ? QFileInfo(rootPath).fileName() : trimmed;
+    project["name"] = trimmed.isEmpty() ? QFileInfo(primaryPath).fileName() : trimmed;
     project["nameOverridden"] = !trimmed.isEmpty();
-    QJsonArray roots;
-    roots.append(QJsonObject{{"path", rootPath}, {"primary", true}});
-    project["roots"] = roots;
+    project["roots"] = *roots;
     project["position"] = projects.size();
     project["createdAt"] = double(now);
     project["updatedAt"] = double(now);
@@ -276,8 +344,14 @@ QVariantMap Workspaces::createProject(const QString &name, const QString &rootPa
     return QVariantMap{
         {"id", id},
         {"name", project["name"].toString()},
-        {"path", rootPath},
+        {"path", primaryPath},
+        {"roots", roots->toVariantList()},
     };
+}
+
+QVariantMap Workspaces::createProject(const QString &name, const QString &rootPath)
+{
+    return createProject(name, QVariantList{QVariantMap{{"path", rootPath}, {"primary", true}}});
 }
 
 QVariantMap Workspaces::deleteProject(const QString &projectId)

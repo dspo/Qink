@@ -27,8 +27,14 @@ public:
 
     explicit Workspaces(QObject *parent = nullptr);
 
-    // 新建项目（对标 nsh createProject）：写 projects.json，返回新 ProjectRecord
-    // （{id, name, path, ...}），失败时返回 {error: "..."}。
+    // 新建项目（多根，对标 nsh/manox create_project）：roots 条目可为
+    // {path, primary} 或裸路径字符串。落盘 ProjectRecord.roots 数组恰一
+    // primary（用户标了多个取先声明者、一个没标则首根顶上）；路径先到先得
+    // 去重；不存在或为空的路径整体拒绝。返回新 ProjectRecord
+    // （{id, name, path=主根, roots=[{path, primary}...]}），失败 {error}。
+    Q_INVOKABLE QVariantMap createProject(const QString &name, const QVariantList &roots);
+
+    // 旧单根签名（SelfTest 夹具与既有调用沿用）：等价于单根 primary 委派多根版
     Q_INVOKABLE QVariantMap createProject(const QString &name, const QString &rootPath);
 
     // 移除项目（软删除）：registry 先归档该项目下全部容器（archived=true、

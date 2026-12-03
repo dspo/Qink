@@ -300,7 +300,7 @@ QtObject {
         state.projects.forEach(function(p) {
             if (projectIndexOf(p.id) < 0)
                 projectsModel.append({
-                    id: p.id, name: p.name, path: p.path, count: 0,
+                    id: p.id, name: p.name, path: p.path, roots: p.roots || [], count: 0,
                     deleted: p.deleted === true, deletedAt: p.deletedAt || 0
                 })
         })

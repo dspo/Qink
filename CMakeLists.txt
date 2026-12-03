@@ -220,6 +220,16 @@ set_source_files_properties(Steer/Theme.qml Steer/ShellStore.qml Steer/SheetRegi
     Steer/CodespaceProfile.qml Steer/thinking/ThinkingPort.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE
 )
 
+# NativeFolderPicker 的 macOS 分册是 Obj-C++（NSOpenPanel）：.cpp 以
+# objective-c++ 语义编译（工程语言只有 C/C++，.mm 会让非 Apple 平台在
+# project() 阶段找 OBJCXX 编译器而失败）
+if(APPLE)
+    # 列表形式（分号分隔）：整体字符串会被当成单个选项，clang 收到
+    # "-x objective-c++" 连体报 language not recognized
+    set_source_files_properties(src/backend/NativeFolderPicker.cpp PROPERTIES
+        COMPILE_OPTIONS "-x;objective-c++")
+endif()
+
 # ---- 品牌图标（resources/brand/，复用  crates/steer-app/resources 同品牌资产）----
 # 应用图标是平台元数据而非 qrc 资源：
 #   macOS：icns 进 bundle Resources + MACOSX_BUNDLE_ICON_FILE（plist 模板已引用该变量）；
@@ -261,6 +271,11 @@ qt_add_qml_module(Steer
     SOURCES
         src/backend/Workspaces.h
         src/backend/Workspaces.cpp
+        # 原生多选目录面板（PR multi-root，进程内 API）：macOS Obj-C++
+        # NSOpenPanel（异步回调）/ Windows COM IFileOpenDialog / Linux
+        # GTK3(dlopen) → xdg-desktop-portal(QtDBus) → QML FolderDialog 降级
+        src/backend/NativeFolderPicker.h
+        src/backend/NativeFolderPicker.cpp
         src/backend/PiSessionLink.h
         src/backend/PiSessionLink.cpp
         src/backend/PiSessionBridge.h
@@ -852,6 +867,27 @@ target_link_libraries(Steer PRIVATE
     # check-thinking-boundary.sh 硬断言）
     qjs
 )
+
+# NativeFolderPicker 平台分册的链接与能力开关：
+#   Linux portal 降级链走 QtDBus；Qt 缺 DBus 模块时静默关掉该分册（GTK 与
+#   portal 皆缺则 QML FolderDialog 兜底——能力降级而非构建失败）
+find_package(Qt6 COMPONENTS DBus QUIET)
+if(TARGET Qt6::DBus)
+    target_compile_definitions(Steer PRIVATE STEER_HAVE_DBUS)
+    target_link_libraries(Steer PRIVATE Qt6::DBus)
+endif()
+if(APPLE)
+    # NSOpenPanel（AppKit）+ NSURL/NSString（Foundation）
+    target_link_libraries(Steer PRIVATE "-framework AppKit" "-framework Foundation")
+endif()
+if(WIN32)
+    # CoCreateInstance/CoTaskMemFree（IFileOpenDialog）
+    target_link_libraries(Steer PRIVATE ole32)
+endif()
+if(UNIX AND NOT APPLE)
+    # GTK3 分册 dlopen/dlsym
+    target_link_libraries(Steer PRIVATE ${CMAKE_DL_LIBS})
+endif()
 
 # ---- mermaid 宿主资源（泳道 Q）：宿主脚本 + mermaid + happy-dom 打包版 ----
 # 三者均 MIT；mermaid.min.js 为 mermaid@11 dist 产物（版本见 vendor/README），

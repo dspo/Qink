@@ -141,8 +141,19 @@ Item {
         const rec = Workspaces.createProject(name, dir)
         if (!rec.error)
             ShellStore.projectsModel.append({
-                id: rec.id, name: rec.name, path: rec.path, count: 0,
-                deleted: false, deletedAt: 0
+                id: rec.id, name: rec.name, path: rec.path, roots: rec.roots || [],
+                count: 0, deleted: false, deletedAt: 0
+            })
+        return JSON.stringify(rec)
+    }
+    // 多根创建（src/selftest.cpp 的 PJROOTS 组）：与 ProjectDialog.create()
+    // 同款——全 rootsDraft 传后端（rootsJson 是 [{path, primary}...] 的 JSON）
+    function createProjectRoots(name, rootsJson) {
+        const rec = Workspaces.createProject(name, JSON.parse(rootsJson))
+        if (!rec.error)
+            ShellStore.projectsModel.append({
+                id: rec.id, name: rec.name, path: rec.path, roots: rec.roots || [],
+                count: 0, deleted: false, deletedAt: 0
             })
         return JSON.stringify(rec)
     }
@@ -150,6 +161,18 @@ Item {
     function projectRowJson(pid) {
         const i = ShellStore.projectIndexOf(pid)
         return i >= 0 ? JSON.stringify(ShellStore.projectsModel.get(i)) : "{}"
+    }
+    // 项目行全量快照（X 组多根读侧投影断言用）
+    function projectsRowsJson() {
+        let rows = []
+        for (let i = 0; i < ShellStore.projectsModel.count; i++)
+            rows.push(ShellStore.projectsModel.get(i))
+        return JSON.stringify(rows)
+    }
+    // 容器 cwd 快照（PJROOTS 组：新容器 cwd 取主根断言用）
+    function containerCwd(cid) {
+        const i = ShellStore.containerIndexOf(cid)
+        return i >= 0 ? ShellStore.containersModel.get(i).cwd : ""
     }
     function projectLiveContainerIdsJson(pid) {
         let ids = []

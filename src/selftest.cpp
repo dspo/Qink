@@ -472,7 +472,27 @@ void seedRestoreFixture()
     };
     const QJsonObject projects{
         {"v", 1},
-        {"projects", QJsonArray{}},
+        // 项目读侧投影夹具（PR multi-root）：旧单根形状（只有 path 字段，Zu
+        // 同源）兼容投影成单根 primary；多根形状 path 投影主根
+        {"projects", QJsonArray{
+            QJsonObject{
+                {"id", QStringLiteral("p-legacy-1")},
+                {"name", QStringLiteral("旧单根项目")},
+                {"path", QStringLiteral("/tmp/steer-fixture")},
+                {"position", 0},
+            },
+            QJsonObject{
+                {"id", QStringLiteral("p-roots-1")},
+                {"name", QStringLiteral("多根项目")},
+                {"roots", QJsonArray{
+                    QJsonObject{{"path", QStringLiteral("/tmp/steer-fixture")},
+                                {"primary", false}},
+                    QJsonObject{{"path", QStringLiteral("/tmp/steer-fixture-2")},
+                                {"primary", true}},
+                }},
+                {"position", 1},
+            },
+        }},
         {"membership", QJsonObject{}},
     };
     const QJsonObject fixtureLayout{
@@ -703,6 +723,41 @@ int run(QQmlApplicationEngine *engine)
             return call(selfTest, "containerCount").toInt() == 2;
         });
         check(containerIn, "RESTORE：registry 夹具容器流入侧栏");
+
+        // 项目多根读侧投影（PR multi-root，与容器同批 stateReady 流入）：
+        // 旧单根（只有 path 字段）投影成单根 primary；多根投影 path=主根、
+        // roots 原样携带——restore 全链路（loadProjects → applyState → 行）
+        const bool projectsIn = waitUntil([&] {
+            const QJsonArray rows = QJsonDocument::fromJson(
+                call(selfTest, "projectsRowsJson").toString().toUtf8()).array();
+            return rows.size() == 2;
+        });
+        check(projectsIn, "RESTORE：projects 夹具项目流入侧栏");
+        {
+            const QJsonArray rows = QJsonDocument::fromJson(
+                call(selfTest, "projectsRowsJson").toString().toUtf8()).array();
+            bool legacyOk = false;
+            bool rootsOk = false;
+            for (const QJsonValue &rv : rows) {
+                const QJsonObject r = rv.toObject();
+                const QJsonArray roots = r["roots"].toArray();
+                if (r["id"].toString() == QLatin1String("p-legacy-1")) {
+                    legacyOk = r["path"].toString() == QStringLiteral("/tmp/steer-fixture")
+                        && roots.size() == 1
+                        && roots.at(0).toObject()["path"].toString()
+                            == QStringLiteral("/tmp/steer-fixture")
+                        && roots.at(0).toObject()["primary"].toBool();
+                }
+                if (r["id"].toString() == QLatin1String("p-roots-1")) {
+                    rootsOk = r["path"].toString() == QStringLiteral("/tmp/steer-fixture-2")
+                        && roots.size() == 2
+                        && !roots.at(0).toObject()["primary"].toBool()
+                        && roots.at(1).toObject()["primary"].toBool();
+                }
+            }
+            check(legacyOk && rootsOk,
+                  "RESTORE：项目多根读侧投影（旧单根兼容投影、多根主根正确）");
+        }
 
         // 树还原：nid 已重铸，断言结构与页签位次，不断言具体 nid
         const bool treeOk = waitUntil([&] {
@@ -3001,6 +3056,137 @@ int run(QQmlApplicationEngine *engine)
               "PJ9：同名同目录可再建（新 id、侧栏渲染新项目）");
         check(call(selfTest, "isArchived", cids.value(0), {}, 1).toBool(),
               "PJ10：旧项目容器保持归档（可回溯，不因再建而复活）");
+    }
+
+    // ---- PJ-ROOTS. 多根项目（PR multi-root）：createProject 多根签名落盘
+    // roots 数组（恰一 primary、先到先得去重、零声明首根顶上），行投影
+    // path=主根，新容器 cwd 快照取主根。旧单根文件的读侧兼容投影在 X 组
+    {
+        const QString stateRoot = qEnvironmentVariable("STEER_STATE_ROOT");
+        const QString rootA = QDir(stateRoot).filePath(QStringLiteral("roots-fixture-a"));
+        const QString rootB = QDir(stateRoot).filePath(QStringLiteral("roots-fixture-b"));
+        QDir().mkpath(rootA);
+        QDir().mkpath(rootB);
+
+        const auto readObj = [](const QString &path) {
+            QFile file(path);
+            if (!file.open(QIODevice::ReadOnly))
+                return QJsonObject{};
+            return QJsonDocument::fromJson(file.readAll()).object();
+        };
+        // rootsDraft JSON 序列化器（与 ProjectDialog 传给 createProject 的形状一致）
+        const auto rootsJson = [](std::initializer_list<QJsonObject> roots) {
+            QJsonArray arr;
+            for (const QJsonObject &r : roots)
+                arr.append(r);
+            return QString::fromUtf8(QJsonDocument(arr).toJson(QJsonDocument::Compact));
+        };
+
+        // 1) 双根、主根在次位：落盘恰一 primary=次位；返回记录 path=主根
+        const QJsonObject created = QJsonDocument::fromJson(
+            call(selfTest, "createProjectRoots", QStringLiteral("多根夹具"),
+                  rootsJson({
+                      QJsonObject{{"path", rootA}, {"primary", false}},
+                      QJsonObject{{"path", rootB}, {"primary", true}},
+                  }),
+                  2)
+                .toString()
+                .toUtf8())
+                               .object();
+        const QString pid = created["id"].toString();
+        check(!pid.isEmpty() && created["error"].toString().isEmpty(),
+              "PJROOTS1：多根创建落盘");
+        const QJsonArray recRoots = created["roots"].toArray();
+        check(created["path"].toString() == rootB && recRoots.size() == 2
+                  && recRoots.at(0).toObject()["path"].toString() == rootA
+                  && !recRoots.at(0).toObject()["primary"].toBool()
+                  && recRoots.at(1).toObject()["path"].toString() == rootB
+                  && recRoots.at(1).toObject()["primary"].toBool(),
+              "PJROOTS2：记录投影 path=主根（primary 是属性不是列表位置）");
+
+        bool diskOk = false;
+        {
+            const QJsonArray diskProjects = readObj(QDir(stateRoot).filePath(
+                                                        QStringLiteral("projects.json")))
+                                                 ["projects"].toArray();
+            int primaryCount = 0;
+            QString diskPrimaryPath;
+            for (const QJsonValue &pv : diskProjects) {
+                const QJsonObject p = pv.toObject();
+                if (p["id"].toString() != pid)
+                    continue;
+                const QJsonArray roots = p["roots"].toArray();
+                for (const QJsonValue &rv : roots) {
+                    const QJsonObject r = rv.toObject();
+                    if (r["primary"].toBool()) {
+                        primaryCount++;
+                        diskPrimaryPath = r["path"].toString();
+                    }
+                }
+                diskOk = roots.size() == 2 && primaryCount == 1
+                    && diskPrimaryPath == rootB;
+            }
+        }
+        check(diskOk, "PJROOTS3：projects.json roots 数组恰一 primary（次位）");
+
+        const QJsonObject row = QJsonDocument::fromJson(
+            call(selfTest, "projectRowJson", pid, {}, 1).toString().toUtf8()).object();
+        check(row["path"].toString() == rootB
+                  && row["roots"].toArray().size() == 2,
+              "PJROOTS4：侧栏行携带 roots 且 path=主根（restore 链路同款投影）");
+
+        // 2) 容器 cwd 快照取主根
+        call(selfTest, "createContainerWithPage", pid, QStringLiteral("web"), 2);
+        const QJsonArray cidsArr = QJsonDocument::fromJson(
+            call(selfTest, "projectLiveContainerIdsJson", pid, {}, 1)
+                .toString().toUtf8()).array();
+        const QString cid = cidsArr.at(0).toString();
+        check(!cid.isEmpty()
+                  && call(selfTest, "containerCwd", cid, {}, 1).toString() == rootB,
+              "PJROOTS5：新容器 cwd 快照取主根");
+
+        // 3) 去重 + 恰一 primary 收口：重复路径先到先得、多声明取先
+        const QJsonObject deduped = QJsonDocument::fromJson(
+            call(selfTest, "createProjectRoots", QStringLiteral("去重夹具"),
+                  rootsJson({
+                      QJsonObject{{"path", rootA}, {"primary", true}},
+                      QJsonObject{{"path", rootA}, {"primary", false}},
+                      QJsonObject{{"path", rootB}, {"primary", true}},
+                  }),
+                  2)
+                .toString()
+                .toUtf8())
+                                        .object();
+        const QString pid2 = deduped["id"].toString();
+        const QJsonArray dedupRoots = deduped["roots"].toArray();
+        check(!pid2.isEmpty() && deduped["error"].toString().isEmpty()
+                  && dedupRoots.size() == 2
+                  && dedupRoots.at(0).toObject()["path"].toString() == rootA
+                  && dedupRoots.at(0).toObject()["primary"].toBool()
+                  && dedupRoots.at(1).toObject()["primary"].toBool() == false
+                  && deduped["path"].toString() == rootA,
+              "PJROOTS6：重复路径先到先得去重、primary 多声明取先");
+
+        // 4) 全部零声明：首根顶上
+        const QJsonObject noFlags = QJsonDocument::fromJson(
+            call(selfTest, "createProjectRoots", QStringLiteral("零声明夹具"),
+                  rootsJson({
+                      QJsonObject{{"path", rootA}},
+                      QJsonObject{{"path", rootB}},
+                  }),
+                  2)
+                .toString()
+                .toUtf8())
+                                        .object();
+        const QJsonArray noFlagRoots = noFlags["roots"].toArray();
+        check(noFlags["path"].toString() == rootA && noFlagRoots.size() == 2
+                  && noFlagRoots.at(0).toObject()["primary"].toBool()
+                  && !noFlagRoots.at(1).toObject()["primary"].toBool(),
+              "PJROOTS7：primary 零声明首根顶上");
+
+        // 清夹具目录（roots-fixture-* 是空目录，直接删）
+        QDir(stateRoot).rmdir(QStringLiteral("roots-fixture-a"));
+        QDir(stateRoot).rmdir(QStringLiteral("roots-fixture-b"));
     }
 
     // ---- P. Pi 会话桥：经真实管道（宿主 ↔ 测试桩）验证路由与控制面 ----

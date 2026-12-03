@@ -2,8 +2,8 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Dialogs
 
-// 新建项目对话框：名称 + 访达选择的根目录，
-// 无手输路径。创建写 projects.json（Workspaces.createProject）。
+// 新建项目对话框：名称 + 原生多选目录（NativeFolderPicker，一次可选 N 根），
+// 无手输路径。创建写 projects.json（Workspaces.createProject 多根签名）。
 Rectangle {
     id: dialogRoot
 
@@ -75,7 +75,8 @@ Rectangle {
             errorText = qsTr("还没有根目录；至少选择一个文件夹。")
             return
         }
-        let rec = Workspaces.createProject(nameDraft, rootsDraft[0].path)
+        // 全 rootsDraft 传后端（曾经截断 [0] 只落主根，其余根静默丢失）
+        let rec = Workspaces.createProject(nameDraft, rootsDraft)
         if (rec.error !== undefined) {
             errorText = rec.error
             return
@@ -105,7 +106,21 @@ Rectangle {
 
         FolderDialog {
             id: folderDialog
+            // 降级路径：Linux 无 GTK 也无 portal 时单选逐个添加（能力降级不报错）
             onAccepted: dialogRoot.addRoot(dialogRoot.urlToPath(folderDialog.selectedFolder))
+        }
+
+        // 原生多选目录（macOS/Windows/Linux）：一次 N 根按序并入草稿，
+        // 重复选择经 addRoot 去重；全链不可用回退上面的 FolderDialog
+        Connections {
+            target: NativeFolderPicker
+            function onFoldersReady(paths) {
+                for (let i = 0; i < paths.length; i++)
+                    dialogRoot.addRoot(String(paths[i]))
+            }
+            function onNativeUnavailable() {
+                folderDialog.open()
+            }
         }
 
         Column {
@@ -204,7 +219,7 @@ Rectangle {
                         anchors.fill: parent
                         hoverEnabled: true
                         cursorShape: Qt.PointingHandCursor
-                        onClicked: folderDialog.open()
+                        onClicked: NativeFolderPicker.pickFolders(qsTr("选择文件夹"))
                     }
                 }
             }
@@ -314,7 +329,7 @@ Rectangle {
             }
 
             Text {
-                text: qsTr("用访达选择目录；第一次选的目录是主目录。")
+                text: qsTr("一次可选多个文件夹；首个入选为主目录，列表内可改设或移除。")
                 font.pixelSize: 12
                 color: Theme.faint
                 wrapMode: Text.WordWrap
