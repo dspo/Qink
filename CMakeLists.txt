@@ -393,6 +393,10 @@ qt_add_qml_module(Steer
         Steer/thinking/ThinkingCard.qml
         Steer/thinking/UserBubble.qml
         Steer/thinking/Composer.qml
+        # 行级操作面（P3 泳道 I）：edit/retry/fork/rewind 命令组件（H 泳道经
+        # TranscriptView.rowActionsComp 槽位注入；冻结契约 property var row +
+        # signal action；决策经 ThinkingLink 运维面直调，回执走 event 信号）
+        Steer/thinking/RowActions.qml
         # Composer suggest widget（P2 泳道 S）：编辑器级补全弹层（/ 命令 ·
         # @ 文件 · # 预留），行为基线见 thinking sheet UI 方案 §5.1
         Steer/thinking/suggest/SuggestWidget.qml
@@ -1012,6 +1016,13 @@ set_target_properties(thinking_link_test PROPERTIES
     AUTOMOC ON
 )
 add_test(NAME thinking_link COMMAND thinking_link_test)
+
+# ---- editfork_selftest：edit 命令族回归（P3 泳道 I）----
+# harness_cli 直驱（dispatcher 自测同款）：edit_user / retry_turn / fork_session /
+# rewind_files 四链路 + append-only 前缀断言 + 围栏断言（cwd 之外不进检查点、不被
+# 恢复写穿）。mock 路由零网络（startTurn 收集器桩，不触 LLM）。验证：ctest -R editfork。
+add_test(NAME editfork
+         COMMAND harness_cli run ${CMAKE_CURRENT_SOURCE_DIR}/src/backend/thinking_tests/editfork_selftest.js)
 
 # ---- hl_test：thinking 高亮 C++ 类型 headless 回归（P2）----
 # 纯控制台 QCoreApplication，绝不打开 GUI。覆盖：tree-sitter 谓词求值

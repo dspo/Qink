@@ -92,6 +92,26 @@ public:
     // PostCommand{cmd:"approve", id, decision} → 业务 dispatch → ApprovalGate 结算
     // await 中的工具调用（control_request 事件经 event 信号外发，payload 带 kind）。
     Q_INVOKABLE void approve(const QString &id, const QString &decision);
+    // ---- edit/retry/fork/rewind（P3 泳道 I，运维面直调）----
+    // ThinkingPort 冻结契约面无 edit 方法；四动作经本运维面直调（RowActions.qml
+    // 文档化约定），命令经 PostCommand 进业务 dispatch edit 族（session.ts v3 树
+    // append-only 分支语义：navigateTo 切支 + 重跑 / forkSession 新文件 / 检查点
+    // 副本恢复，皆围栏内）。回执经既有 event 信号外发（冻结 event 面不改签名，
+    // payload 携 kind 语义同 control_request 惯例）：
+    //   branch_cut{op,rowId|turnId,abandonedLeaf} —— edit/retry 切支落定（重跑轮次
+    //     经既有 agent_start/turn_start/message_* 词汇自然回流）；
+    //   session_forked{newSessionId,sourceSessionId,fromRowId,path} —— fork 回执携
+    //     新会话 id，UI 决定是否 open(newSessionId)（本层不切活跃会话）；
+    //   files_rewound{turnId,restored,skipped} —— 文件回卷清单。
+    // 用户行编辑：rowId 为行模型冻结形状 "u<rowSeq>"/"a<rowSeq>"（回放确定性 id；
+    // live 行 id 未 resync 前业务解析为 unknown_row，断档 resync 后可编辑）。
+    Q_INVOKABLE void editUserRow(const QString &rowId, const QString &newText);
+    // 轮重试：turnId 为轮定位（"2"/"T2"/"turn:2" 轮序，或轮内 user 行 rowId）。
+    Q_INVOKABLE void retryTurn(const QString &turnId);
+    // 会话分叉：fromRowId 为分支截断点行（空串 = 当前 leaf 全量副本）。
+    Q_INVOKABLE void forkFromRow(const QString &fromRowId);
+    // 文件回卷：turnId 轮定位；paths 为路径过滤数组（null/QVariantList 空 = 全量恢复）。
+    Q_INVOKABLE void rewindFiles(const QString &turnId, const QVariant &paths);
     // suggest `/` 源：本地五条内建立即回（契约保留），另发 get_commands 到业务——
     // 业务广告命令面（dispatch.ts get_commands → commands 事件）回流后与本地合并
     // 去重，再发一次 commandsReady（UI 取并集即可）。

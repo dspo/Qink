@@ -2,7 +2,8 @@
 // JSON 命令 → 既有 steering/follow-up 双队列与 RunScope（agent loop 的 drain 语义
 // 完全复用 control.ts，本模块**只入队、不直插安全边界**，不新造队列）。
 //
-// 命令集：{cmd:"user_message"|"steer"|"follow_up"|"abort"|"close"|"get_commands", ...}
+// 命令集：{cmd:"user_message"|"steer"|"follow_up"|"abort"|"close"|"get_commands"||
+//          "approve"|"edit_user"|"retry_turn"|"fork_session"|"rewind_files", ...}
 //   - user_message：空闲态（无活动 run）→ routes.startTurn 开新 turn；运行态按 pi
 //     语义入 follow-up 队列（非打断；自然停止点 drain 后继续跑）。
 //   - steer：运行态入 steering 队列（下一次模型请求边界 drain，中途改道）；空闲态
@@ -24,7 +25,18 @@
 // （agent.ts run 结束处 setCurrentRunScope(undefined)），无额外状态。
 import { currentRunScope } from "./control.js";
 import type { RunScope } from "./control.js";
-import type { ChatMessage } from "./session.js";
+import { emit } from "engine:runtime";
+import { exists } from "engine:jsonl";
+import {
+  absolute_path,
+  create_dir,
+  list_dir,
+  read_file,
+  write_file,
+} from "engine:fs";
+import type { DirEntry } from "engine:fs";
+import * as session from "./session.js";
+import type { ChatMessage, MessageEntry, SessionEntry } from "./session.js";
 
 /** 宿主命令（PostCommand 注入的 JSON 反序列化形态）。 */
 export interface HostCommand {
@@ -39,13 +51,36 @@ export interface HostCommand {
   id?: string;
   /** approve 的决策：allow / deny / allow_session（未知值 gate 侧拒绝）。 */
   decision?: string;
+  // ---- edit 命令族（P3 泳道 I）----
+  /** edit_user 的目标行（UI 冻结形状 "u<rowSeq>"/"a<rowSeq>"；透传 8-hex entry id 兼容）。 */
+  rowId?: string;
+  /** edit_user 的替换文本（重跑轮的新 user 消息内容）。 */
+  newText?: string;
+  /** retry_turn / rewind_files 的轮定位（轮序 "2"/"T2"/"turn:2"，或轮内 user 行 rowId）。 */
+  turnId?: string;
+  /** fork_session 的分支截断点行（缺省 = 当前 leaf 全量副本）。 */
+  fromRowId?: string;
+  /** rewind_files 的路径过滤（缺省 = 该轮检查点全量恢复）。 */
+  paths?: unknown;
 }
 
 /** 分发结果（业务面板/测试观测用；ok=false 时 error 说明原因）。 */
 export interface DispatchResult {
   ok: boolean;
-  /** 落点：steering / follow_up 队列、开新 turn、取消、幂等 no-op、会话收尾、命令面、审批决策。 */
-  queued?: "steering" | "follow_up" | "turn_start" | "abort" | "noop" | "close" | "commands" | "approve";
+  /** 落点：steering / follow_up 队列、开新 turn、取消、幂等 no-op、会话收尾、命令面、审批决策、edit 族。 */
+  queued?:
+    | "steering"
+    | "follow_up"
+    | "turn_start"
+    | "abort"
+    | "noop"
+    | "close"
+    | "commands"
+    | "approve"
+    | "edit_user"
+    | "retry_turn"
+    | "fork_session"
+    | "rewind_files";
   error?: string;
 }
 
@@ -57,6 +92,12 @@ export interface DispatchRoutes {
   getCommands?: () => void;
   /** approve 决策接线（P3a）：入口接 ApprovalGate.resolve（命中返回 true）。 */
   approve?: (id: string, decision: string) => boolean;
+  /**
+   * edit 命令族回执（P3 泳道 I）：branch_cut / session_forked / files_rewound 事件。
+   * 缺省落 engine:runtime 全局 emit（worker sink → ThinkingLink event 信号 → UI）；
+   * 测试注入收集器覆写。接线面（agent.ts 交互入口）未传 → 自动走缺省，行为一致。
+   */
+  emitEvent?: (type: string, payload: Record<string, unknown>) => void;
 }
 
 // 命令文本 → user 消息（steering / follow-up 队列元素；与 agent loop 落盘路径同构）。
@@ -78,6 +119,286 @@ export function parseCommand(json: string): HostCommand | null {
   return v as HostCommand;
 }
 
+// ---- edit 命令族（P3 泳道 I：用户行 edit / 轮 retry / 会话 fork / 文件 rewind）----
+//
+// 分支语义（session.ts v3 树，append-only 不变量不破）：
+//   - edit_user / retry_turn：分支切 = navigateTo(轮首 user entry 的 parent)（轮首为根
+//     → resetLeaf(null) 新根分支）+ appendBranchSummary 记账被弃 leaf，随后经既有
+//     routes.startTurn 重跑（新 user 消息 parentId = 切点 → 新分支；旧行字节不动）。
+//     仅空闲态（无活动 run）可切——运行中切支会撕裂在途上下文，拒绝不假装。
+//   - fork_session：session.forkSession 复制 root→fromRowId 到**新文件**（新 session
+//     id，header.parentSession = 源路径；entry id/parentId 原样保留），源文件零写入；
+//     回执 session_forked 携 newSessionId，UI 决定是否 open 切换（本层不切活跃会话）。
+//   - rewind_files：轮前检查点恢复。检查点在 edit 族**切支前**与 dispatch 驱动的每轮
+//     turn 起跑前捕获（用户消息先经本分发器 → 起跑点全量可见）：把工作区快照副本写入
+//     cwd/.steer/thinking/checkpoints/<sessionId>/<gen>/，manifest 记 parentEntryId +
+//     preText；rewind 时按「目标轮 user entry 的 parentId + 原文」精确命中（轮序漂移
+//     免疫）。恢复经 engine:fs（ExecutionWorld 围栏内）逐文件副本回写，路径必须在
+//     cwd 之下（围栏双保险断言），**不得越围栏**。
+//
+// 检查点面（最小正确面）：全工作区走树快照（帽内：条目 500 / 单文件 1 MiB / 深 8；
+// 跳过 .git、.steer、node_modules），二进制/超限/不可读文件记 skipped 不阻断。未捕获
+// 到检查点的轮 rewind 报 no_checkpoint（不静默 no-op）。
+//
+// 回执事件（经 emitEvent → worker sink → ThinkingLink event 信号；冻结 event 面
+// 不改签名，payload 携 kind 语义同 control_request 惯例）：
+//   branch_cut{op, rowId|turnId, abandonedLeaf} / session_forked{newSessionId,
+//   sourceSessionId, fromRowId, path} / files_rewound{turnId, restored, skipped}。
+
+// edit 族会话落盘路径：交互入口 realm 里 cfg.sessionPath 即会话 JSONL。agent.ts 本 PR
+// 禁碰（接线零改动），模块级 configureEditOps 供测试/宿主显式注入；缺省回落
+// globalThis.__config.sessionPath（与 agent.ts 的 cfg 同源同值）。
+let editOpsSessionPath: string | null = null;
+
+/** 显式注入 edit 族会话路径（测试/多会话宿主；优先于 __config 回落）。 */
+export function configureEditOps(sessionPath: string): void {
+  editOpsSessionPath = sessionPath;
+}
+
+function editSessionPath(): string | null {
+  if (editOpsSessionPath !== null && editOpsSessionPath !== "") return editOpsSessionPath;
+  const cfg = (globalThis as { __config?: Record<string, string | undefined> }).__config;
+  const p = cfg?.sessionPath;
+  return typeof p === "string" && p !== "" ? p : null;
+}
+
+// 检查点根（cwd 围栏内的稳定路径，会话 JSONL 同族目录约定）。
+const CHECKPOINT_ROOT = "/.steer/thinking/checkpoints/";
+// 走树快照帽：条目总数 / 单文件字节 / 目录深度。
+const CHECKPOINT_MAX_ENTRIES = 500;
+const CHECKPOINT_MAX_FILE_BYTES = 1024 * 1024;
+const CHECKPOINT_MAX_DEPTH = 8;
+// 快照走树跳过的目录名（会话/检查点自身与包管理目录；.git 交给版本控制语义）。
+const CHECKPOINT_SKIP_DIRS = new Set([".git", ".steer", "node_modules"]);
+
+// 运行态守卫：活动 run 存在且未取消 → edit 族一律拒绝（切支/分叉都不假装可中途做）。
+function editFamilyBusy(): boolean {
+  const scope: RunScope | undefined = currentRunScope();
+  return scope !== undefined && !scope.aborted;
+}
+
+/** rowId（UI 冻结形状 "u<rowSeq>"/"a<rowSeq>"，回放确定性 id）→ entry；8-hex entry id 兼容透传。 */
+function resolveRowRef(path: string, rowId: unknown): SessionEntry | null {
+  if (typeof rowId !== "string" || rowId === "") return null;
+  const seq = /^([ua])(\d+)$/.exec(rowId);
+  if (seq !== null) return session.entryAtRow(path, Number(seq[2]));
+  return session.findEntry(path, rowId);
+}
+
+/**
+ * turnId → 轮首 user entry。轮序形态（TranscriptStore turnHeader 的 turnId：
+ * live "1"/"2"…、兜底 "T1"…、回放 "turn:<id>"）= 活跃分支第 n 条 user 消息（1 起）；
+ * 亦接受轮内 user 行 rowId（"u<rowSeq>"）直接定位。未解析/非 user 消息 → null。
+ */
+function resolveTurnStart(path: string, turnId: unknown): MessageEntry | null {
+  const raw = typeof turnId === "string" ? turnId : "";
+  if (raw === "") return null;
+  const seq = /^u(\d+)$/.exec(raw);
+  if (seq !== null) {
+    const e = session.entryAtRow(path, Number(seq[1]));
+    return e !== null && e.type === "message" && e.message.role === "user" ? e : null;
+  }
+  const ordinal = /^(?:[Tt]urn:?)(\d+)$/.exec(raw) ?? (/^\d+$/.test(raw) ? [raw, raw] : null);
+  if (ordinal === null) return null;
+  const users = session.userMessagesOnBranch(path);
+  const at = Number(ordinal[1]) - 1;
+  return at >= 0 && at < users.length ? users[at] : null;
+}
+
+// 围栏双保险：resolved 路径必须落在 cwd 之下（engine:fs 已围栏，此处业务面再断言）。
+function underCwd(cwd: string, p: string): boolean {
+  const base = absolute_path(cwd);
+  const resolved = absolute_path(p);
+  return resolved === base || resolved.startsWith(base.endsWith("/") ? base : base + "/");
+}
+
+// 被弃分支 / 轮前工作区走树快照：返回 {path → 内容}（帽内；不可读文件跳过）。
+function snapshotWorkspace(cwd: string): { files: Map<string, string>; skipped: number } {
+  const files = new Map<string, string>();
+  let skipped = 0;
+  const todo: Array<{ dir: string; depth: number }> = [{ dir: cwd, depth: 0 }];
+  while (todo.length > 0 && files.size < CHECKPOINT_MAX_ENTRIES) {
+    const cur = todo.pop() as { dir: string; depth: number };
+    let entries: DirEntry[];
+    try {
+      entries = list_dir(cur.dir);
+    } catch {
+      skipped++;
+      continue;
+    }
+    for (const e of entries) {
+      if (files.size >= CHECKPOINT_MAX_ENTRIES) break;
+      const full = cur.dir + (cur.dir.endsWith("/") ? "" : "/") + e.name;
+      if (e.isDir) {
+        if (CHECKPOINT_SKIP_DIRS.has(e.name) || cur.depth + 1 >= CHECKPOINT_MAX_DEPTH) continue;
+        todo.push({ dir: full, depth: cur.depth + 1 });
+        continue;
+      }
+      if (e.size > CHECKPOINT_MAX_FILE_BYTES) {
+        skipped++;
+        continue;
+      }
+      try {
+        files.set(full, read_file(full));
+      } catch {
+        skipped++; // 二进制/不可读文件不阻断检查点（最小正确面：文本快照）
+      }
+    }
+  }
+  return { files, skipped };
+}
+
+interface CheckpointManifest {
+  version: 1;
+  sessionId: string;
+  /** 起跑点：即将追加的 user 消息的 parentId（rewind 按它 + preText 精确命中）。 */
+  parentEntryId: string | null;
+  /** 即将发送的轮文本（edit/retry = 新/原文；普通 user_message = 待发文本）。 */
+  preText: string;
+  op: string;
+  at: string;
+  files: Array<{ path: string; file: string }>;
+  skipped: number;
+}
+
+/**
+ * 轮前检查点捕获（edit 族切支前 / dispatch 驱动 turn 起跑前调用）。写入
+ * cwd 下检查点目录：manifest.json + f<i> 副本；cwd 之外路径不进快照（围栏断言）。
+ * 会话无 cwd / 无可快照文件 → no-op（返回 null；rewind 侧如实报 no_checkpoint）。
+ */
+function captureTurnCheckpoint(
+  path: string,
+  parentEntryId: string | null,
+  preText: string,
+  op: string,
+): string | null {
+  const meta = session.meta(path);
+  if (meta === null || typeof meta.cwd !== "string" || meta.cwd === "") return null;
+  const cwd = meta.cwd;
+  const snap = snapshotWorkspace(cwd);
+  if (snap.files.size === 0) return null;
+  const root = cwd + CHECKPOINT_ROOT + (meta.id ?? "unknown");
+  const dir = root + "/" + session.genId();
+  create_dir(dir);
+  const manifest: CheckpointManifest = {
+    version: 1,
+    sessionId: meta.id ?? "unknown",
+    parentEntryId,
+    preText,
+    op,
+    at: new Date().toISOString(),
+    files: [],
+    skipped: snap.skipped,
+  };
+  let i = 0;
+  for (const [p, content] of snap.files) {
+    if (!underCwd(cwd, p)) continue; // 围栏断言：cwd 之外不进快照
+    const name = "f" + i++;
+    write_file(dir + "/" + name, content);
+    manifest.files.push({ path: p, file: name });
+  }
+  if (manifest.files.length === 0) return null;
+  write_file(dir + "/manifest.json", JSON.stringify(manifest));
+  return dir;
+}
+
+/** 读取一个检查点目录的 manifest（坏/缺 → null）。 */
+function readCheckpoint(dir: string): CheckpointManifest | null {
+  try {
+    const parsed: unknown = JSON.parse(read_file(dir + "/manifest.json"));
+    if (
+      typeof parsed === "object" &&
+      parsed !== null &&
+      (parsed as CheckpointManifest).version === 1 &&
+      Array.isArray((parsed as CheckpointManifest).files)
+    ) {
+      return parsed as CheckpointManifest;
+    }
+  } catch {
+    // 坏 manifest 视同无检查点
+  }
+  return null;
+}
+
+/**
+ * rewind_files 落地面：按「轮首 user entry 的 parentId + 原文」命中检查点（同一轮可能
+ * 有多个历史检查点，取 at 最新），恢复 paths 过滤后的文件副本（engine:fs 围栏内回写；
+ * cwd 之外路径拒绝恢复）。返回 {restored, skipped}；无命中 → null（no_checkpoint）。
+ */
+function rewindTurnFiles(
+  path: string,
+  turnStart: MessageEntry,
+  paths: unknown,
+): { restored: string[]; skipped: number } | null {
+  const meta = session.meta(path);
+  if (meta === null || typeof meta.cwd !== "string" || meta.cwd === "") return null;
+  const cwd = meta.cwd;
+  const root = cwd + CHECKPOINT_ROOT + (meta.id ?? "unknown");
+  let dirs: DirEntry[];
+  try {
+    dirs = list_dir(root);
+  } catch {
+    return null;
+  }
+  const wanted = Array.isArray(paths)
+    ? (paths as unknown[]).filter((p): p is string => typeof p === "string")
+    : null;
+  // 命中键：parentEntryId 精确命中（轮未切支时）或 preText 兜底（edit/retry 已切支，
+  // 新轮首 parentId = branch_summary entry，切前检查点按 parent 永不命中——轮文本
+  // 兜底，多检查点同文时 latest-wins）。同文多轮的跨轮误命中由 latest-wins 收敛
+  // （P3 长尾最小正确面，文档化残差）。
+  const turnText = session.messageTextOf(turnStart);
+  let best: CheckpointManifest | null = null;
+  let bestDir = "";
+  for (const d of dirs) {
+    if (!d.isDir) continue;
+    const dir = root + "/" + d.name;
+    const m = readCheckpoint(dir);
+    if (m === null) continue;
+    if (m.parentEntryId !== turnStart.parentId && m.preText !== turnText) continue;
+    if (best === null || m.at > best.at) {
+      best = m;
+      bestDir = dir;
+    }
+  }
+  if (best === null) return null;
+  const restored: string[] = [];
+  let skipped = 0;
+  for (const f of best.files) {
+    if (wanted !== null && !wanted.includes(f.path)) continue;
+    if (!underCwd(cwd, f.path)) {
+      skipped++;
+      continue;
+    }
+    try {
+      write_file(f.path, read_file(bestDir + "/" + f.file));
+      restored.push(f.path);
+    } catch {
+      skipped++;
+    }
+  }
+  return { restored, skipped };
+}
+
+// 分支切（append-only 唯一许可面）：navigateTo 切点 + branch_summary 记账被弃 leaf。
+// 轮首为根（parentId=null）→ resetLeaf(null)：下一次 append 成为新根，旧树整支保留。
+function cutBranchForRerun(path: string, turnStart: MessageEntry, note: string): void {
+  if (turnStart.parentId === null) session.resetLeaf(path, null);
+  else session.navigateTo(path, turnStart.parentId);
+  session.appendBranchSummary(path, { fromId: turnStart.id, summary: note });
+}
+
+// edit 族回执：接线覆写优先（测试收集器），缺省 engine:runtime 全局 emit（worker sink
+// → ThinkingLink event 信号 → UI；冻结契约面不变）。
+function notifyEditEvent(
+  routes: DispatchRoutes,
+  type: string,
+  payload: Record<string, unknown>,
+): void {
+  if (routes.emitEvent !== undefined) routes.emitEvent(type, payload);
+  else emit(type, payload);
+}
+
 /**
  * 分发一条宿主命令到活动 run 的待发队列（或宿主接线回调）。
  * 线程模型：引擎保证 onCommand 回调在会话 worker 线程串行到达；本函数同步执行。
@@ -94,6 +415,13 @@ export function handleCommand(json: string, routes: DispatchRoutes = {}): Dispat
         // 空闲态：开新 turn（宿主接线；无接线 → 拒绝，不静默丢弃）。quotes（UI 篇
         // §10 引用块 schema）随 turn 注入，业务以引用块形式进 prompt。
         if (routes.startTurn === undefined) return { ok: false, error: "idle_no_startTurn" };
+        // 轮前检查点（P3 泳道 I）：起跑点在分发器全量可见——rewind_files 的恢复源
+        // （parentEntryId = 当前 leaf、preText = 待发文本；无会话路径/无可快照文件
+        // → no-op，不影响既有 turn 语义）。
+        const spath0 = editSessionPath();
+        if (spath0 !== null) {
+          captureTurnCheckpoint(spath0, session.leafId(spath0), cmd.text as string, "user_message");
+        }
         routes.startTurn(cmd.text as string, cmd.quotes);
         return { ok: true, queued: "turn_start" };
       }
@@ -143,6 +471,105 @@ export function handleCommand(json: string, routes: DispatchRoutes = {}): Dispat
       if (routes.approve === undefined) return { ok: false, error: "idle_no_approve" };
       const resolved = routes.approve(cmd.id, cmd.decision);
       return resolved ? { ok: true, queued: "approve" } : { ok: false, error: "unknown_request" };
+    }
+    case "edit_user": {
+      // 用户行编辑（P3 泳道 I）：分支切到该行之前 + 新文本重跑。运行态拒绝（切支
+      // 撕裂在途上下文）；rowId 未命中/非 user 消息 → unknown_row；无 startTurn
+      // 接线先拒绝再切支（切支不可逆，不留半做状态）。
+      if (editFamilyBusy()) return { ok: false, error: "busy_run" };
+      const spath = editSessionPath();
+      if (spath === null) return { ok: false, error: "idle_no_session_path" };
+      if (typeof cmd.newText !== "string" || cmd.newText === "")
+        return { ok: false, error: "missing_text" };
+      const row = resolveRowRef(spath, cmd.rowId);
+      if (row === null || row.type !== "message" || row.message.role !== "user")
+        return { ok: false, error: "unknown_row" };
+      if (routes.startTurn === undefined) return { ok: false, error: "idle_no_startTurn" };
+      const abandonedLeaf = session.leafId(spath);
+      captureTurnCheckpoint(spath, row.parentId, cmd.newText, "edit_user");
+      cutBranchForRerun(spath, row, "（用户编辑了此前的消息，重跑后续轮；被弃分支可经 rewind_files 恢复文件）");
+      routes.startTurn(cmd.newText, cmd.quotes);
+      notifyEditEvent(routes, "branch_cut", {
+        op: "edit_user",
+        rowId: cmd.rowId,
+        abandonedLeaf,
+      });
+      return { ok: true, queued: "edit_user" };
+    }
+    case "retry_turn": {
+      // 轮重试（P3 泳道 I）：截断至轮首 + 原文重跑。轮定位语义见 resolveTurnStart。
+      if (editFamilyBusy()) return { ok: false, error: "busy_run" };
+      const spath = editSessionPath();
+      if (spath === null) return { ok: false, error: "idle_no_session_path" };
+      const turnStart = resolveTurnStart(spath, cmd.turnId);
+      if (turnStart === null) return { ok: false, error: "unknown_turn" };
+      const rerunText = session.messageTextOf(turnStart);
+      if (rerunText === "") return { ok: false, error: "unsupported_content" };
+      if (routes.startTurn === undefined) return { ok: false, error: "idle_no_startTurn" };
+      const abandonedLeaf = session.leafId(spath);
+      captureTurnCheckpoint(spath, turnStart.parentId, rerunText, "retry_turn");
+      cutBranchForRerun(spath, turnStart, "（用户重试了此轮，重跑后续；被弃分支可经 rewind_files 恢复文件）");
+      routes.startTurn(rerunText);
+      notifyEditEvent(routes, "branch_cut", {
+        op: "retry_turn",
+        turnId: cmd.turnId,
+        abandonedLeaf,
+      });
+      return { ok: true, queued: "retry_turn" };
+    }
+    case "fork_session": {
+      // 会话分叉（P3 泳道 I）：root→fromRowId 复制到新文件（新 session id），源文件
+      // 零写入（append-only 不变量天然成立）；fromRowId 缺省 = 当前 leaf 全量副本。
+      // 回执 session_forked 携 newSessionId；不切换活跃会话（open 决策归 UI）。
+      if (editFamilyBusy()) return { ok: false, error: "busy_run" };
+      const spath = editSessionPath();
+      if (spath === null) return { ok: false, error: "idle_no_session_path" };
+      let fromEntry: SessionEntry | null = null;
+      if (cmd.fromRowId !== undefined) {
+        fromEntry = resolveRowRef(spath, cmd.fromRowId);
+        if (fromEntry === null) return { ok: false, error: "unknown_row" };
+      }
+      const slash = spath.lastIndexOf("/");
+      if (slash <= 0) return { ok: false, error: "bad_session_path" };
+      const dir = spath.slice(0, slash);
+      let dst = "";
+      let newId = "";
+      for (let attempt = 0; attempt < 8; attempt++) {
+        newId = session.genId();
+        dst = dir + "/" + newId + ".jsonl";
+        if (!exists(dst)) break;
+      }
+      if (dst === "" || exists(dst)) return { ok: false, error: "fork_id_exhausted" };
+      const newSessionId = session.forkSession(
+        spath,
+        dst,
+        fromEntry !== null ? { fromId: fromEntry.id } : undefined,
+      );
+      const sourceSessionId = session.meta(spath)?.id ?? "";
+      notifyEditEvent(routes, "session_forked", {
+        newSessionId,
+        sourceSessionId,
+        fromRowId: cmd.fromRowId ?? null,
+        path: dst,
+      });
+      return { ok: true, queued: "fork_session" };
+    }
+    case "rewind_files": {
+      // 文件回卷（P3 泳道 I）：轮前检查点副本恢复（engine:fs 围栏内，路径必须落
+      // cwd 之下）；无命中检查点 → no_checkpoint（如实拒绝，不静默 no-op）。
+      if (editFamilyBusy()) return { ok: false, error: "busy_run" };
+      const spath = editSessionPath();
+      if (spath === null) return { ok: false, error: "idle_no_session_path" };
+      const turnStart = resolveTurnStart(spath, cmd.turnId);
+      if (turnStart === null) return { ok: false, error: "unknown_turn" };
+      const outcome = rewindTurnFiles(spath, turnStart, cmd.paths);
+      if (outcome === null) return { ok: false, error: "no_checkpoint" };
+      notifyEditEvent(routes, "files_rewound", {
+        turnId: cmd.turnId,
+        restored: outcome.restored,
+        skipped: outcome.skipped,
+      });
+      return { ok: true, queued: "rewind_files" };
     }
     default:
       return { ok: false, error: "unknown_cmd" };

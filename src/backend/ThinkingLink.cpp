@@ -440,6 +440,44 @@ void ThinkingLink::approve(const QString &id, const QString &decision) {
     pushCommand(QString::fromUtf8(QJsonDocument(cmd).toJson(QJsonDocument::Compact)));
 }
 
+// ---- edit/retry/fork/rewind（P3 泳道 I，运维面直调；方法面契约与回执语义见头文件）----
+
+void ThinkingLink::editUserRow(const QString &rowId, const QString &newText) {
+    QJsonObject cmd;
+    cmd.insert("cmd", QStringLiteral("edit_user"));
+    cmd.insert("rowId", rowId);
+    cmd.insert("newText", newText);
+    pushCommand(QString::fromUtf8(QJsonDocument(cmd).toJson(QJsonDocument::Compact)));
+}
+
+void ThinkingLink::retryTurn(const QString &turnId) {
+    QJsonObject cmd;
+    cmd.insert("cmd", QStringLiteral("retry_turn"));
+    cmd.insert("turnId", turnId);
+    pushCommand(QString::fromUtf8(QJsonDocument(cmd).toJson(QJsonDocument::Compact)));
+}
+
+void ThinkingLink::forkFromRow(const QString &fromRowId) {
+    QJsonObject cmd;
+    cmd.insert("cmd", QStringLiteral("fork_session"));
+    cmd.insert("fromRowId", fromRowId);
+    pushCommand(QString::fromUtf8(QJsonDocument(cmd).toJson(QJsonDocument::Compact)));
+}
+
+void ThinkingLink::rewindFiles(const QString &turnId, const QVariant &paths) {
+    QJsonObject cmd;
+    cmd.insert("cmd", QStringLiteral("rewind_files"));
+    cmd.insert("turnId", turnId);
+    if (paths.canConvert<QVariantList>()) {
+        // paths 过滤清单（null/空 = 检查点全量恢复；业务侧按围栏断言逐路径校验）。
+        QJsonArray arr;
+        for (const QVariant &p : paths.toList())
+            arr.append(QJsonValue::fromVariant(p));
+        cmd.insert("paths", arr);
+    }
+    pushCommand(QString::fromUtf8(QJsonDocument(cmd).toJson(QJsonDocument::Compact)));
+}
+
 void ThinkingLink::requestCommands() {
     // 本地五条内建立即回（契约保留）；业务广告命令面（get_commands 等价，P0c 起
     // dispatch.ts 接通）回执经 commands 事件 → emitCommandsMerged 合并补发。

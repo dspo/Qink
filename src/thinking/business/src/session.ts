@@ -511,6 +511,54 @@ export function resetLeaf(path: string, id: string | null): void {
   else leafOverrides.set(path, null);
 }
 
+// ---- 分支读面（P3 泳道 I，edit 命令族的 rowId/turnId 解析与轮定位）----
+// 只读：不触碰 leaf 游标，不改盘上字节；append-only 不变量在这里没有写入面。
+
+/**
+ * 回放 rowSeq → entry。rowSeq 语义与 C++ SnapshotEntriesOf（ThinkingChannel.h）一致：
+ * 非空行 0 起连续编号（含 header 行）。越界 / 命中 header / 行无 id → null
+ * （UI 的 live rowId 是 "u"+Date.now()，解析出超界 rowSeq 自然落 null，不抛异常）。
+ */
+export function entryAtRow(path: string, rowSeq: number): SessionEntry | null {
+  const records = readRecords(path);
+  if (!Number.isInteger(rowSeq) || rowSeq < 0 || rowSeq >= records.length) return null;
+  const record = records[rowSeq];
+  if (record.type === "session" || typeof record.id !== "string") return null;
+  return record as unknown as SessionEntry;
+}
+
+/** 按 id 找 entry（全文件树，不限于活跃分支；未命中 → null）。 */
+export function findEntry(path: string, id: string): SessionEntry | null {
+  const { entries } = readSession(path);
+  return entries.find((e) => e.id === id) ?? null;
+}
+
+/** 活跃分支 entries（root→leaf；调用方在 navigateTo **之前**读 = 被弃分支全量）。 */
+export function activeBranchEntries(path: string): SessionEntry[] {
+  return activeBranch(path);
+}
+
+/** 活跃分支上的 user message entries（root→leaf；轮定位 = 第 n 条 user 消息，1 起）。 */
+export function userMessagesOnBranch(path: string): MessageEntry[] {
+  const out: MessageEntry[] = [];
+  for (const e of activeBranch(path)) {
+    if (e.type === "message" && e.message.role === "user") out.push(e);
+  }
+  return out;
+}
+
+/** message entry 的纯文本投影（string content 直取；块数组取 text 块按序拼接）。 */
+export function messageTextOf(entry: SessionEntry | null): string {
+  if (entry === null || entry.type !== "message") return "";
+  const content = entry.message.content;
+  if (typeof content === "string") return content;
+  const texts: string[] = [];
+  for (const block of content) {
+    if (block.type === "text") texts.push(block.text);
+  }
+  return texts.join("\n");
+}
+
 // ---- 写路径：通用 entry + typed helpers ----
 
 // 追加任意 entry：分配 id，parentId = 当前 leaf，timestamp = now；返回新 id（新 leaf）。
