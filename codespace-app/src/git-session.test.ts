@@ -212,7 +212,9 @@ describe("HistorySession", () => {
     const session = new HistorySession(api, "/repo/a.ts", 50);
     session.start();
     expect(bridge.requests[0]).toMatchObject({ method: "gitLog", params: { path: "/repo/a.ts", limit: 50 } });
-    const commits = [{ hash: "0123456789", author: "甲", date: "2026-01-01T00:00:00Z", subject: "init" }];
+    const commits = [
+      { hash: "0123456789", author: "甲", date: "2026-01-01T00:00:00Z", subject: "init", parents: [], refs: "" },
+    ];
     respond(bridge, 0, { ok: true, commits });
     await sleep(0);
     expect(session.getSnapshot()).toEqual({ phase: "ready", commits, error: null });

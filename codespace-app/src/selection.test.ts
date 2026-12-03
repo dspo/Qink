@@ -14,9 +14,25 @@ import {
   selectFile,
 } from "./selection";
 
-const COMMIT: GitCommit = { hash: "abc1234", author: "A", date: "2024-01-01T00:00:00Z", subject: "s" };
+const COMMIT: GitCommit = {
+  hash: "abc1234",
+  author: "A",
+  date: "2024-01-01T00:00:00Z",
+  subject: "s",
+  parents: [],
+  refs: "",
+};
 
 describe("selection 路由", () => {
+  test("仓库级提交（path 空）：全提交 diff，file 置 null，返回即回空态", () => {
+    const selection = selectCommit("", COMMIT);
+    expect(selection.file).toBeNull();
+    expect(selection.commit).toEqual({ path: "", commit: COMMIT });
+    expect(mainView(selection)).toBe("commit");
+    expect(activePath(selection)).toBe("");
+    expect(mainView(clearCommit(selection))).toBe("empty");
+  });
+
   test("三态互斥：选文件清变更/提交，选变更清文件/提交，选提交保留 file", () => {
     expect(selectFile("/a.ts")).toEqual({ file: "/a.ts", change: null, commit: null });
     expect(selectChange("/b.ts")).toEqual({ file: null, change: "/b.ts", commit: null });

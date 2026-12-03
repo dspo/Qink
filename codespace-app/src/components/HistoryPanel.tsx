@@ -1,25 +1,70 @@
 /**
- * 历史面板：选中文件的提交列表（gitLog(path)）；未选中文件时展示仓库 log。
- * 文件历史的提交可点击 → 主区看该提交对该文件的 diff（gitShow）。
- * 仓库级历史（path 空）本期不可点：gitShow 需要 path，而仓库级提交可能
- * 碰多个文件，收窄为仅文件历史可点（多文件提交视图留后续 PR）。
+ * 历史面板：选中文件 = 该文件的提交列表（gitLog(path)）；未选中文件 =
+ * 仓库级 DAG 泳道图（gitLog("") 走 --all --topo-order，全分支拓扑序）。
+ * 两种模式的提交都可点击 → 主区 CommitDiffView：文件历史看该提交对该
+ * 文件的 diff；仓库级提交 path 传空串，gitShow 展全提交 diff。
+ *
+ * 文件历史保持线性列表：log -- path 经过历史简化，通常近线性，泳道图
+ * 收益小；DAG 图只在仓库级历史渲染（泳道算法见 log-graph.ts，纯函数）。
+ *
+ * 渲染：行仍是 HTML button（固定行高 GRAPH_ROW_HEIGHT），一张绝对定位
+ * 的 SVG 覆盖在左侧图列上画边与节点（pointer-events:none，不挡点击）。
+ * 坐标全部来自 log-graph.ts 的纯几何函数，CSS 行高与常量对齐。
  */
 import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import type { GitApi } from "../git";
 import type { GitCommit } from "../bridge/types";
 import { relativeDate, shortHash } from "../git";
 import { HistorySession } from "../git-session";
+import {
+  GRAPH_NODE_RADIUS,
+  GRAPH_ROW_HEIGHT,
+  assignLanes,
+  edgePoints,
+  graphWidth,
+  laneX,
+  parseRefs,
+  rowY,
+} from "../log-graph";
 import { baseName } from "../tree";
 
 interface HistoryPanelProps {
   api: GitApi;
-  /** 空串 = 仓库级历史（提交不可点，见文件头注记） */
+  /** 空串 = 仓库级历史（DAG 泳道图） */
   path: string;
   statusToken: number;
   /** 当前选中的提交 hash（高亮）；无选择 = null */
   selectedHash: string | null;
-  /** 点提交（仅文件历史触发） */
+  /** 点提交 → 主区提交 diff */
   onSelectCommit(commit: GitCommit): void;
+}
+
+/** refs 芯片组：HEAD（醒目）/ 本地分支 / 远程分支 / tag */
+function RefChips({ refs }: { refs: string }) {
+  const parsed = parseRefs(refs);
+  if (parsed.length === 0) return null;
+  return (
+    <span className="commit-refs">
+      {parsed.map((ref, index) => {
+        const label = ref.kind === "head" && ref.name !== "HEAD" ? `HEAD → ${ref.name}` : ref.name;
+        const title =
+          ref.kind === "head"
+            ? ref.name === "HEAD"
+              ? "detached HEAD"
+              : `当前分支：${ref.name}`
+            : ref.kind === "tag"
+              ? `标签：${ref.name}`
+              : ref.kind === "remote"
+                ? `远程分支：${ref.name}`
+                : `本地分支：${ref.name}`;
+        return (
+          <span key={`${index}:${ref.kind}:${ref.name}`} className={`ref-chip ref-${ref.kind}`} title={title}>
+            {label}
+          </span>
+        );
+      })}
+    </span>
+  );
 }
 
 export function HistoryPanel({ api, path, statusToken, selectedHash, onSelectCommit }: HistoryPanelProps) {
@@ -40,6 +85,10 @@ export function HistoryPanel({ api, path, statusToken, selectedHash, onSelectCom
   }, [session, statusToken]);
 
   const snapshot = useSyncExternalStore(session.subscribe, session.getSnapshot);
+  // 泳道布局只在仓库级历史算（文件历史线性列表不需要）
+  const layout = useMemo(() => (path ? null : assignLanes(snapshot.commits)), [path, snapshot.commits]);
+  const width = layout ? graphWidth(layout.laneCount) : 0;
+
   return (
     <div className="history">
       <div className="changes-toolbar">
@@ -60,26 +109,62 @@ export function HistoryPanel({ api, path, statusToken, selectedHash, onSelectCom
         </div>
       )}
       {snapshot.phase === "ready" && snapshot.commits.length === 0 && <div className="side-note">暂无提交历史</div>}
-      {snapshot.commits.map((commit) => {
-        const body = (
-          <>
-            <div className="commit-head">
-              <code className="commit-hash">{shortHash(commit.hash)}</code>
-              <span className="commit-date">{relativeDate(commit.date)}</span>
-            </div>
-            <div className="commit-subject">{commit.subject}</div>
-            <div className="commit-author">{commit.author}</div>
-          </>
-        );
-        // 仓库级历史不可点（gitShow 需 path，本期收窄：仅文件历史可点）
-        if (!path) {
-          return (
-            <div key={commit.hash} className="commit-row" title={`${commit.hash}\n${commit.date}`}>
-              {body}
-            </div>
-          );
-        }
-        return (
+      {layout && snapshot.commits.length > 0 ? (
+        <div className="history-graph">
+          <svg
+            className="history-graph-svg"
+            width={width}
+            height={snapshot.commits.length * GRAPH_ROW_HEIGHT}
+            aria-hidden="true"
+          >
+            {layout.edges.map((edge, index) => (
+              <polyline
+                key={`e${index}`}
+                points={edgePoints(edge)
+                  .map(([x, y]) => `${x},${y}`)
+                  .join(" ")}
+                fill="none"
+                stroke={`var(--graph-lane-${edge.color})`}
+                strokeWidth={1.5}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                strokeDasharray={edge.open ? "3 3" : undefined}
+              />
+            ))}
+            {layout.nodes.map((node) => (
+              <circle
+                key={node.hash}
+                cx={laneX(node.lane)}
+                cy={rowY(node.row)}
+                r={GRAPH_NODE_RADIUS}
+                fill="var(--bg)"
+                stroke={`var(--graph-lane-${node.color})`}
+                strokeWidth={1.5}
+              />
+            ))}
+          </svg>
+          {snapshot.commits.map((commit) => (
+            <button
+              key={commit.hash}
+              type="button"
+              className={`commit-row commit-button graph-commit-row${selectedHash === commit.hash ? " selected" : ""}`}
+              style={{ height: GRAPH_ROW_HEIGHT, paddingLeft: width + 8 }}
+              title={`${commit.hash}\n${commit.date}\n点击查看该提交的完整 diff`}
+              aria-pressed={selectedHash === commit.hash}
+              onClick={() => onSelectCommit(commit)}
+            >
+              <div className="commit-head">
+                <code className="commit-hash">{shortHash(commit.hash)}</code>
+                <RefChips refs={commit.refs} />
+                <span className="commit-date">{relativeDate(commit.date)}</span>
+              </div>
+              <div className="commit-subject">{commit.subject}</div>
+              <div className="commit-author">{commit.author}</div>
+            </button>
+          ))}
+        </div>
+      ) : (
+        snapshot.commits.map((commit) => (
           <button
             key={commit.hash}
             type="button"
@@ -88,10 +173,15 @@ export function HistoryPanel({ api, path, statusToken, selectedHash, onSelectCom
             aria-pressed={selectedHash === commit.hash}
             onClick={() => onSelectCommit(commit)}
           >
-            {body}
+            <div className="commit-head">
+              <code className="commit-hash">{shortHash(commit.hash)}</code>
+              <span className="commit-date">{relativeDate(commit.date)}</span>
+            </div>
+            <div className="commit-subject">{commit.subject}</div>
+            <div className="commit-author">{commit.author}</div>
           </button>
-        );
-      })}
+        ))
+      )}
     </div>
   );
 }

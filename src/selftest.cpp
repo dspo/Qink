@@ -1119,6 +1119,23 @@ int run(QQmlApplicationEngine *engine)
             const QVariantMap badHash = csRpc(15, "gitShow",
                 QString("{\"path\":\"%1/hello.txt\",\"hash\":\"--help\"}").arg(csRoot));
             check(!badHash["ok"].toBool(), "gitShow：非法 hash 拒绝（防选项注入）");
+
+            // log 图：建分支造 fork，--all 拓扑序返回多提交，parents/refs 字段就位
+            git({"checkout", "-q", "-b", "feature"});
+            QFile ff(csRoot + "/feature.txt");
+            if (ff.open(QIODevice::WriteOnly)) { ff.write("feature\n"); ff.close(); }
+            git({"add", "feature.txt"});
+            git({"commit", "-q", "-m", "feature commit"});
+            const QVariantMap graph = csRpc(16, "gitLog", "{\"limit\":50}");
+            const QVariantList gc = graph["commits"].toList();
+            check(graph["ok"].toBool() && gc.size() >= 2, "gitLog 图：--all 返回多分支提交");
+            bool hasParentLink = false, hasRefs = false;
+            for (const QVariant &c : gc) {
+                const QVariantMap m = c.toMap();
+                if (m["parents"].toList().size() >= 1) hasParentLink = true;
+                if (!m["refs"].toString().isEmpty()) hasRefs = true;
+            }
+            check(hasParentLink && hasRefs, "gitLog 图：parents 边 + refs 标签就位");
         }
 
         QDir(qEnvironmentVariable("STEER_STATE_ROOT")).removeRecursively();

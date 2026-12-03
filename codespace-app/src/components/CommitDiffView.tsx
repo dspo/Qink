@@ -2,6 +2,8 @@
  * 提交 diff 预览：ShowSession（gitShow(path, hash)）的渲染面，复用 DiffBody。
  * 提交内容不可变——加载一次，不随 fsChanged / statusToken 重载；失败给重试。
  * 「返回文件」清除提交选择，主区回到该文件的编辑/预览（App 的 clearCommit）。
+ * path 空串 = 仓库级提交（DAG 图点入）：gitShow(path="") 展全提交 diff，
+ * 无文件可回，「返回」清掉提交选择即回空态。
  */
 import { useEffect, useMemo, useSyncExternalStore } from "react";
 import type { GitApi } from "../git";
@@ -32,11 +34,11 @@ export function CommitDiffView({ api, path, commit, root, onBack }: CommitDiffVi
   return (
     <div className="preview">
       <div className="preview-meta">
-        <button type="button" className="back-button" onClick={onBack} title="返回文件预览">
-          ← 返回文件
+        <button type="button" className="back-button" onClick={onBack} title={path ? "返回文件预览" : "返回仓库历史"}>
+          {path ? "← 返回文件" : "← 返回"}
         </button>
-        <span className="preview-path" title={path}>
-          {relativePath(root, path)}
+        <span className="preview-path" title={path || "全提交（所有文件）"}>
+          {path ? relativePath(root, path) : "全提交（所有文件）"}
         </span>
         <code className="commit-hash" title={commit.hash}>
           {shortHash(commit.hash)}
@@ -60,7 +62,9 @@ export function CommitDiffView({ api, path, commit, root, onBack }: CommitDiffVi
           </button>
         </div>
       )}
-      {snapshot.phase === "ready" && lines.length === 0 && <div className="preview-note">该提交未改动此文件</div>}
+      {snapshot.phase === "ready" && lines.length === 0 && (
+        <div className="preview-note">{path ? "该提交未改动此文件" : "该提交无 diff（空提交）"}</div>
+      )}
       {snapshot.phase === "ready" && lines.length > 0 && <DiffBody lines={lines} />}
     </div>
   );

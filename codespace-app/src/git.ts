@@ -57,7 +57,14 @@ export function createGitApi(rpc: Rpc): GitApi {
     },
     async log(path, limit = 100) {
       const result = checked(await rpc.request("gitLog", { path, limit }), "gitLog");
-      return Array.isArray(result.commits) ? (result.commits as GitCommit[]) : [];
+      const commits = Array.isArray(result.commits) ? (result.commits as GitCommit[]) : [];
+      // 归一化 DAG 字段：旧宿主 / 异常应答缺 parents/refs 时补空值，
+      // 泳道算法与 refs 解析拿到的永远是契约形状
+      return commits.map((commit) => ({
+        ...commit,
+        parents: Array.isArray(commit.parents) ? commit.parents.filter((one) => typeof one === "string") : [],
+        refs: typeof commit.refs === "string" ? commit.refs : "",
+      }));
     },
     async blame(path) {
       const result = checked(await rpc.request("gitBlame", { path }), "gitBlame");

@@ -4,7 +4,8 @@
  * 登记 watch；fsChanged 刷新受影响的已加载目录；当前预览文件的变更由
  * PreviewSession 自己订阅裁决（干净自刷 / 脏提示 / 自保存对账）。
  * Git 只读视图：侧栏三标签（文件/变更/历史），仓库状态由 GitStatusSession
- * 防抖刷新；变更点击 → DiffView，文件历史点提交 → CommitDiffView（gitShow）。
+ * 防抖刷新；变更点击 → DiffView，历史点提交 → CommitDiffView（gitShow；
+ * 仓库级历史是 DAG 泳道图，点提交看全提交 diff）。
  * 主区三态互斥的路由裁决在 selection.ts（纯函数，bun test 直接测）。
  */
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
@@ -206,10 +207,10 @@ export function App() {
     sessionRef.current?.bridge.reportTitle(baseName(path));
   }, []);
 
-  /** 点提交（仅文件历史）：主区看该提交对该文件的 diff；返回即回预览 */
+  /** 点提交：文件历史看该提交对该文件的 diff；仓库级（path 空）看全提交 diff */
   const selectCommitFor = useCallback((path: string, commit: GitCommit) => {
     setSelection(routeCommit(path, commit));
-    sessionRef.current?.bridge.reportTitle(`${shortHash(commit.hash)} · ${baseName(path)}`);
+    sessionRef.current?.bridge.reportTitle(`${shortHash(commit.hash)} · ${path ? baseName(path) : "仓库历史"}`);
   }, []);
 
   /** 面包屑跳转：展开 root → 目标 的整条链 */
@@ -347,9 +348,7 @@ export function App() {
                 path={selected ?? ""}
                 statusToken={git.token}
                 selectedHash={selection.commit?.commit.hash ?? null}
-                onSelectCommit={(commit) => {
-                  if (selected) selectCommitFor(selected, commit);
-                }}
+                onSelectCommit={(commit) => selectCommitFor(selected ?? "", commit)}
               />
             )}
           </div>

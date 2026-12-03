@@ -1,8 +1,8 @@
 /**
  * 主区选择态的纯路由（不认识 React，bun test 直接测）：文件预览 / 变更 diff /
  * 提交 diff 三态互斥。提交选择保留 file（历史面板仍停在该文件；「返回」清掉
- * commit 即回预览）。仓库级历史（无选中文件）本期不可点提交——gitShow 需要
- * path，收窄为仅文件历史可点（见 HistoryPanel）。
+ * commit 即回预览）。仓库级历史（DAG 图）点提交时 path 为空串：gitShow(path="")
+ * 返回全提交 diff，file 置 null（无文件可回，「返回」清掉 commit 即回空态）。
  */
 import type { GitCommit } from "./bridge/types";
 
@@ -32,9 +32,10 @@ export function selectChange(path: string): Selection {
   return { file: null, change: path, commit: null };
 }
 
-/** 点提交（仅文件历史）：主区看该提交对该文件的 diff；file 保留供返回 */
+/** 点提交：主区看该提交对该文件的 diff；file 保留供返回。
+ * path 空串 = 仓库级提交（全提交 diff），file 置 null */
 export function selectCommit(path: string, commit: GitCommit): Selection {
-  return { file: path, change: null, commit: { path, commit } };
+  return { file: path || null, change: null, commit: { path, commit } };
 }
 
 /** 清除提交选择（返回文件预览）；无提交选择时原样返回（引用不变） */
@@ -50,7 +51,8 @@ export function mainView(selection: Selection): "commit" | "diff" | "preview" | 
   return "empty";
 }
 
-/** 面包屑 / 标题用的当前活动路径（提交选择取其文件） */
+/** 面包屑 / 标题用的当前活动路径（提交选择取其文件；仓库级提交返回 ""，
+ * 调用方按 falsy 退回 root） */
 export function activePath(selection: Selection): string | null {
   return selection.commit?.path ?? selection.change ?? selection.file;
 }

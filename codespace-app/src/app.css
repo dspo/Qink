@@ -24,6 +24,13 @@
   --diff-del-bg: #ffebe9;
   --diff-hunk-bg: #ddf4ff;
   --diff-hunk-fg: #0550ae;
+  /* DAG 泳道循环调色板（log-graph.ts 的 LANE_COLOR_COUNT = 6） */
+  --graph-lane-0: #6d5ae0;
+  --graph-lane-1: #0969da;
+  --graph-lane-2: #1a7f37;
+  --graph-lane-3: #9a6700;
+  --graph-lane-4: #cf222e;
+  --graph-lane-5: #bf3989;
   --sheet-font-mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
   color-scheme: light;
 }
@@ -51,6 +58,12 @@
   --diff-del-bg: rgba(248, 81, 73, 0.15);
   --diff-hunk-bg: rgba(56, 139, 253, 0.15);
   --diff-hunk-fg: #6cb6ff;
+  --graph-lane-0: #9d8fff;
+  --graph-lane-1: #6cb6ff;
+  --graph-lane-2: #57ab5a;
+  --graph-lane-3: #d9b64a;
+  --graph-lane-4: #e57368;
+  --graph-lane-5: #e275ad;
   color-scheme: dark;
 }
 
@@ -756,6 +769,84 @@ body {
 .commit-author {
   color: var(--muted);
   font-size: 11px;
+}
+
+/* --- 仓库级历史：DAG 泳道图（PR-6） -------------------------------------- */
+
+.history-graph {
+  position: relative;
+}
+
+/* 边与节点覆盖在左侧图列上：不挡行点击，hover/选中背景透出线条 */
+.history-graph-svg {
+  position: absolute;
+  top: 0;
+  left: 0;
+  pointer-events: none;
+}
+
+/* 固定行高（inline style 与 GRAPH_ROW_HEIGHT 对齐），padding-left 由图宽决定 */
+.graph-commit-row {
+  display: block;
+  width: 100%;
+  overflow: hidden;
+  border: none;
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
+  padding-top: 6px;
+  padding-bottom: 6px;
+  padding-right: 12px;
+  text-align: left;
+}
+
+.commit-button.selected {
+  background: var(--sel);
+}
+
+/* refs 芯片：HEAD 醒目实心，分支/远程/tag 描边色区分 */
+.commit-refs {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.ref-chip {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 120px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 0 6px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  font-size: 10px;
+  line-height: 16px;
+}
+
+.ref-head {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--bg);
+  font-weight: 600;
+}
+
+.ref-branch {
+  color: var(--accent);
+  border-color: currentColor;
+}
+
+.ref-remote {
+  color: var(--muted);
+  border-color: currentColor;
+}
+
+.ref-tag {
+  color: var(--git-modified);
+  border-color: currentColor;
 }
 
 /* --- Git：blame 内联 gutter / 提交 diff（PR-5，D-1 补样式） ------------------ */

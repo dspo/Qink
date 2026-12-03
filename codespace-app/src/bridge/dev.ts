@@ -102,11 +102,15 @@ export const mode = "theirs";
 
 // --- 内存 git 夹具（只读视图的演示数据，与宿主 GitService 契约同形） ---------
 
-interface DevCommit {
+export interface DevCommit {
   hash: string;
   author: string;
   date: string;
   subject: string;
+  /** DAG 边：父哈希（根提交为空） */
+  parents: string[];
+  /** git 装饰原始串（%D）：无装饰为空串 */
+  refs: string;
   /** 文件历史过滤用：这条提交碰过的仓库相对路径 */
   paths: string[];
 }
@@ -146,38 +150,7 @@ function buildGit(): DevGit {
     `worktree:${DEV_ROOT}/data/old.bin`,
     `diff --git a/data/old.bin b/data/old.bin\ndeleted file mode 100644\nindex 5555555..0000000\n--- a/data/old.bin\n+++ /dev/null\n@@ -1,2 +0,0 @@\n-old line 1\n-old line 2\n`,
   );
-  const now = Date.now();
-  const iso = (msAgo: number) => new Date(now - msAgo).toISOString();
-  const commits: DevCommit[] = [
-    {
-      hash: "9f8e7d6c5b4a39281706f5e4d3c2b1a098765432",
-      author: "陈开发",
-      date: iso(2 * 60 * 60 * 1000),
-      subject: "feat: greeter 支持多语言问候",
-      paths: ["src/main.ts", "README.md"],
-    },
-    {
-      hash: "1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d",
-      author: "李评审",
-      date: iso(26 * 60 * 60 * 1000),
-      subject: "chore: 整理 package.json 字段",
-      paths: ["package.json"],
-    },
-    {
-      hash: "abcdef0123456789abcdef0123456789abcdef01",
-      author: "陈开发",
-      date: iso(5 * 24 * 60 * 60 * 1000),
-      subject: "fix: sum 空数组返回 0",
-      paths: ["src/util.js"],
-    },
-    {
-      hash: "0123456789abcdef0123456789abcdef01234567",
-      author: "王初始",
-      date: iso(40 * 24 * 60 * 60 * 1000),
-      subject: "init: 演示项目骨架",
-      paths: ["README.md", "package.json", "src/main.ts", "src/util.js", "src/style.css"],
-    },
-  ];
+  const commits = devCommits();
   return {
     branch: "main",
     files: [
@@ -191,6 +164,94 @@ function buildGit(): DevGit {
     diffs,
     commits,
   };
+}
+
+/**
+ * 开发夹具的提交 DAG（拓扑序，新 → 旧）：含分叉 + merge + 收束，
+ * 供浏览器演示与 bun test 共用。形状（lane 0 = main，lane 1 = feature）：
+ *
+ *   T (HEAD -> main, origin/main)   row 0  lane 0
+ *   M (merge C + F2)                row 1  lane 0 ──┐
+ *   F2 (feature/greet)              row 2  lane 1   │
+ *   F1                              row 3  lane 1   │
+ *   C (tag: v0.2)                   row 4  lane 0 ──┘（C 与 F1 都指向 B）
+ *   B                               row 5  lane 0（两列收束）
+ *   A (tag: v0.1, 根)               row 6  lane 0
+ */
+export function devCommits(now = Date.now()): DevCommit[] {
+  const iso = (msAgo: number) => new Date(now - msAgo).toISOString();
+  const T = "fedcba9876543210fedcba9876543210fedcba98";
+  const M = "2222222222222222222222222222222222222222";
+  const F2 = "9f8e7d6c5b4a39281706f5e4d3c2b1a098765432";
+  const F1 = "3333333333333333333333333333333333333333";
+  const C = "1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d";
+  const B = "abcdef0123456789abcdef0123456789abcdef01";
+  const A = "0123456789abcdef0123456789abcdef01234567";
+  return [
+    {
+      hash: T,
+      author: "陈开发",
+      date: iso(30 * 60 * 1000),
+      subject: "docs: README 补充历史说明",
+      parents: [M],
+      refs: "HEAD -> main, origin/main",
+      paths: ["README.md"],
+    },
+    {
+      hash: M,
+      author: "李评审",
+      date: iso(2 * 60 * 60 * 1000),
+      subject: "merge: feature/greet 合入 main",
+      parents: [C, F2],
+      refs: "",
+      paths: ["src/main.ts", "README.md"],
+    },
+    {
+      hash: F2,
+      author: "陈开发",
+      date: iso(3 * 60 * 60 * 1000),
+      subject: "feat: greeter 支持多语言问候",
+      parents: [F1],
+      refs: "origin/feature/greet, feature/greet",
+      paths: ["src/main.ts"],
+    },
+    {
+      hash: F1,
+      author: "陈开发",
+      date: iso(8 * 60 * 60 * 1000),
+      subject: "feat: greeter 问候草稿",
+      parents: [B],
+      refs: "",
+      paths: ["src/main.ts", "README.md"],
+    },
+    {
+      hash: C,
+      author: "李评审",
+      date: iso(26 * 60 * 60 * 1000),
+      subject: "chore: 整理 package.json 字段",
+      parents: [B],
+      refs: "tag: v0.2",
+      paths: ["package.json"],
+    },
+    {
+      hash: B,
+      author: "陈开发",
+      date: iso(5 * 24 * 60 * 60 * 1000),
+      subject: "fix: sum 空数组返回 0",
+      parents: [A],
+      refs: "",
+      paths: ["src/util.js"],
+    },
+    {
+      hash: A,
+      author: "王初始",
+      date: iso(40 * 24 * 60 * 60 * 1000),
+      subject: "init: 演示项目骨架",
+      parents: [],
+      refs: "tag: v0.1",
+      paths: ["README.md", "package.json", "src/main.ts", "src/util.js", "src/style.css"],
+    },
+  ];
 }
 
 /** gitShow 的确定性演示 diff：每个 (commit, rel) 合成一段合法 unified diff */
@@ -228,7 +289,7 @@ function handleGit(fs: Map<string, DevNode>, git: DevGit, method: FsMethod, para
       const rel = path.startsWith(`${DEV_ROOT}/`) ? path.slice(DEV_ROOT.length + 1) : "";
       const commits = (rel ? git.commits.filter((commit) => commit.paths.includes(rel)) : git.commits)
         .slice(0, limit)
-        .map(({ hash, author, date, subject }) => ({ hash, author, date, subject }));
+        .map(({ hash, author, date, subject, parents, refs }) => ({ hash, author, date, subject, parents, refs }));
       return { ok: true, commits };
     }
     case "gitBlame": {
@@ -255,6 +316,8 @@ function handleGit(fs: Map<string, DevNode>, git: DevGit, method: FsMethod, para
       const hash = String(params.hash ?? "");
       const commit = git.commits.find((one) => one.hash === hash);
       if (!commit) return { ok: false, error: "invalid commit hash" };
+      // path 空 = 全提交 diff（仓库级历史点提交）：拼接碰过的每个文件
+      if (!path) return { ok: true, diff: commit.paths.map((rel) => showDiff(commit, rel)).join("") };
       if (!path.startsWith(`${DEV_ROOT}/`)) return { ok: false, error: "path outside repository" };
       const rel = path.slice(DEV_ROOT.length + 1);
       if (!commit.paths.includes(rel)) return { ok: true, diff: "" };

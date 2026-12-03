@@ -156,9 +156,14 @@ QVariantMap GitService::diff(const QString &root, const QString &path, bool stag
 QVariantMap GitService::log(const QString &root, const QString &path, int limit)
 {
     const int n = std::clamp(limit, 1, 500);
+    // %P 父哈希（DAG 泳道边）+ %D 装饰（HEAD/分支/tag 标签）；--topo-order 保
+    // 拓扑序供泳道分配；仓库 log（path 空）用 --all 展全分支 DAG
     QStringList args = {QStringLiteral("log"), QStringLiteral("-n"), QString::number(n),
-                     QStringLiteral("--format=%H%x00%an%x00%aI%x00%s%x01")};
-    if (!path.isEmpty())
+                     QStringLiteral("--topo-order"),
+                     QStringLiteral("--format=%H%x00%an%x00%aI%x00%s%x00%P%x00%D%x01")};
+    if (path.isEmpty())
+        args << QStringLiteral("--all");
+    else
         args << QStringLiteral("--") << path;
     const QVariantMap res = run(root, args);
     if (!res["ok"].toBool()) {
@@ -172,13 +177,15 @@ QVariantMap GitService::log(const QString &root, const QString &path, int limit)
     const QStringList records = res["stdout"].toString().split(QChar('\x01'), Qt::SkipEmptyParts);
     for (const auto &rec : records) {
         const QStringList fields = rec.split(QChar('\0'));
-        if (fields.size() < 4)
+        if (fields.size() < 6)
             continue;
         commits.append(QVariantMap{
             {"hash", fields[0]},
             {"author", fields[1]},
             {"date", fields[2]},
             {"subject", fields[3]},
+            {"parents", fields[4].split(QLatin1Char(' '), Qt::SkipEmptyParts)},
+            {"refs", fields[5]},
         });
     }
     return {{"ok", true}, {"commits", commits}};

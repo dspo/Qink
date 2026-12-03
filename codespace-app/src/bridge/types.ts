@@ -71,14 +71,20 @@ export type GitStatusResult = GitStatusOk | FsError;
 /** gitDiff 成功：unified diff 文本（未跟踪文件为空串） */
 export type GitDiffResult = { ok: true; diff: string } | FsError;
 
-/** gitLog 的一条提交；date 是 ISO 8601 */
+/** gitLog 的一条提交；date 是 ISO 8601。
+ * parents 是父哈希（DAG 边，根提交为空数组）；refs 是 git 装饰原始串
+ * （如 "HEAD -> main, origin/main, tag: v1.0"，无装饰为空串）。
+ * createGitApi.log 对旧宿主缺字段做归一化（parents=[] / refs=""）。 */
 export interface GitCommit {
   hash: string;
   author: string;
   date: string;
   subject: string;
+  parents: string[];
+  refs: string;
 }
-/** gitLog 成功：path 空 = 仓库 log；新仓库无提交 = 空数组 */
+/** gitLog 成功：path 空 = 仓库 log（--all --topo-order 全分支拓扑序 DAG）；
+ * path 非空 = 该文件提交历史；新仓库无提交 = 空数组 */
 export type GitLogResult = { ok: true; commits: GitCommit[] } | FsError;
 
 /** gitBlame 的一行（line 是 1-based）；date 是 ISO 8601，summary 是提交 subject */
