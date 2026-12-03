@@ -6,7 +6,10 @@
 // 每块带 start（块首字符在全文的偏移）——增量管线靠它做「只重解析尾块」：
 // 上一版尾块起点之前的文本不可能影响之前已出块的拆分结果，故前缀块稳定。
 //
-// 返回 [{ type, text, lang, start }]，type ∈ md|code|quote|hr。
+// 返回 [{ type, text, lang, start }]，type ∈ md|code|math|quote|hr。
+// P2 追加 math：$$ fence 块级数学（text 为 TeX 源），交 MathBlock 渲染；
+// 行内 $…$ 不在此层（行内机制 B 归 wave2）。mermaid 走 ``` fence、lang=mermaid，
+// 由 MarkdownBlocks 按 lang 分派，拆分层不特殊对待。
 function split(text) {
     const blocks = [];
     const lines = String(text).split("\n");
@@ -42,6 +45,25 @@ function split(text) {
                 i++;
             }
             blocks.push({ type: "code", text: buf.join("\n"), lang: lang || "text", start: start });
+            continue;
+        }
+        const mathFence = line.match(/^\$\$\s*$/);
+        if (mathFence) {
+            flushMd();
+            const start = pos;
+            const buf = [];
+            i++;
+            pos += line.length + 1;
+            while (i < lines.length && !/^\$\$\s*$/.test(lines[i])) {
+                buf.push(lines[i]);
+                pos += lines[i].length + 1;
+                i++;
+            }
+            if (i < lines.length) {
+                pos += lines[i].length + 1;
+                i++;
+            }
+            blocks.push({ type: "math", text: buf.join("\n"), lang: "", start: start });
             continue;
         }
         if (/^>\s?/.test(line)) {

@@ -21,6 +21,10 @@ cp Steer/*.qml "$LINT_DIR/"
 cp Steer/thinking/*.qml Steer/thinking/*.js "$LINT_DIR/thinking/"
 # thinking/suggest/ 子目录同构拷贝（Composer 以相对导入 import "suggest" 引用）
 cp Steer/thinking/suggest/*.qml Steer/thinking/suggest/*.js "$LINT_DIR/thinking/suggest/"
+# math/ 与 mermaid/ 子目录整树拷贝（MarkdownBlocks 静态 import "math"/"mermaid"，
+# vendor JS 与字体随目录就位；bench-only 验收页也一并过 lint）
+cp -R Steer/thinking/math "$LINT_DIR/thinking/math"
+cp -R Steer/thinking/mermaid "$LINT_DIR/thinking/mermaid"
 
 # 源码路径改写：去掉版本号与 Steer/ 前缀（保留 typeinfo，它声明 C++ singleton）
 sed -e '/^prefer /d' -e 's/ 1\.0 / /' -e 's| Steer/| |g' "$LINT_DIR/qmldir" > "$LINT_DIR/qmldir.tmp"
@@ -34,7 +38,9 @@ mv "$LINT_DIR/qmldir.tmp" "$LINT_DIR/qmldir"
 # - .qmllint.ini 定档：MaxWarnings=0 让告警参与退出码；OnlyExplicitCategories=
 #   true 锁定类别清单，brew 浮动升级 Qt 冒出的新告警类别不偷袭门槛
 rc=0
-OUT=$(qmllint -i "$LINT_DIR/qmldir" "$LINT_DIR"/*.qml "$LINT_DIR"/thinking/*.qml "$LINT_DIR"/thinking/suggest/*.qml 2>&1) || rc=$?
+OUT=$(qmllint -i "$LINT_DIR/qmldir" "$LINT_DIR"/*.qml "$LINT_DIR"/thinking/*.qml \
+    "$LINT_DIR"/thinking/suggest/*.qml "$LINT_DIR"/thinking/math/*.qml \
+    "$LINT_DIR"/thinking/mermaid/*.qml 2>&1) || rc=$?
 if [ -n "$OUT" ]; then
     echo "$OUT"
 elif [ "$rc" -ne 0 ]; then

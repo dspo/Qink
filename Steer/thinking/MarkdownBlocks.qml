@@ -1,6 +1,8 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import Steer
+import "math"
+import "mermaid"
 import "MarkdownSplit.js" as MarkdownSplit
 
 // 助手消息正文：稳定块 ListModel + 增量管线（profiler 根因修正，P1 必修）。
@@ -17,6 +19,12 @@ Column {
     required property string rowId
     required property string text
     property bool streaming: false
+
+    // 注释模式钩子（冻结契约，annotate 泳道消费）：null 时 md 块保持 Text（零
+    // 行为变化）；非 null 时 md 块切只读 TextEdit.MarkdownText，并把
+    // { rowId, blockId, textEdit } 登记给控制器（registerBlock/unregisterBlock，
+    // 控制器侧同名方法可选实现——此处以 typeof 守卫，任何形状的控制器都安全）。
+    property var selectionController: null
 
     spacing: 10
     width: 400
@@ -75,12 +83,16 @@ Column {
             required property string bType
             required property string bText
             required property string bLang
+            required property string bId
             readonly property bool isTail: index === blocks.count - 1
             width: root.width
-            // 尾块才可能在流式里变化；首选项按种类分派，仅翻种类时才换源组件
-            sourceComponent: bType === "code" ? codeComp
+            // 尾块才可能在流式里变化；首选项按种类分派，仅翻种类时才换源组件。
+            // code+lang=mermaid → MermaidBlock（$$ math 在拆分层已是独立块种类）。
+            sourceComponent: bType === "code" ? (bLang === "mermaid" ? mermaidComp : codeComp)
+                : bType === "math" ? mathComp
                 : bType === "quote" ? quoteComp
-                : bType === "hr" ? hrComp : mdComp
+                : bType === "hr" ? hrComp
+                : root.selectionController !== null ? mdEditComp : mdComp
         }
     }
 
@@ -101,6 +113,77 @@ Column {
             lineHeightMode: Text.ProportionalHeight
             linkColor: Theme.primary
             onLinkActivated: (link) => Qt.openUrlExternally(link)
+        }
+    }
+
+    // 注释模式 md 块：观感与 mdComp 一致，换只读 TextEdit（Qt 6.12 Text 无
+    // select/selectedText/positionAt，选区协调必须 TextEdit）；创建即向控制器
+    // 登记三元组，销毁时撤销。
+    Component {
+        id: mdEditComp
+
+        TextEdit {
+            id: mdEdit
+
+            property var host: parent
+
+            function expose() {
+                const ctl = root.selectionController
+                if (ctl === null || ctl === undefined)
+                    return
+                if (typeof ctl.registerBlock === "function")
+                    ctl.registerBlock({ rowId: root.rowId, blockId: mdEdit.host.bId, textEdit: mdEdit })
+            }
+
+            function retract() {
+                const ctl = root.selectionController
+                if (ctl === null || ctl === undefined)
+                    return
+                if (typeof ctl.unregisterBlock === "function")
+                    ctl.unregisterBlock({ rowId: root.rowId, blockId: mdEdit.host.bId, textEdit: mdEdit })
+            }
+
+            width: parent.width
+            readOnly: true
+            selectByMouse: true
+            text: mdEdit.host.bText
+            textFormat: TextEdit.MarkdownText
+            color: Theme.foreground
+            font.pixelSize: 14
+            wrapMode: TextEdit.Wrap
+            // 无 lineHeight/linkColor——TextEdit 没有这两个属性（Text 专属）；
+            // 注释模式行距缺失观感由 annotate 泳道按方案 §9.8 以 document
+            // defaultStyleSheet 补偿，不在本钩子内越界处理
+            onLinkActivated: (link) => Qt.openUrlExternally(link)
+            Component.onCompleted: mdEdit.expose()
+            Component.onDestruction: mdEdit.retract()
+        }
+    }
+
+    // 块级数学：$$ fence 出块（MarkdownSplit），TeX 源交 KaTeX→MathML→QML 管线。
+    Component {
+        id: mathComp
+
+        MathBlock {
+            property var host: parent
+            width: parent.width
+            tex: host.bText
+            displayMode: true
+            fontSize: 14
+            dark: Theme.dark
+        }
+    }
+
+    // mermaid flowchart 子集原生渲染；不支持的图类型由块内降级徽标 + 原文。
+    Component {
+        id: mermaidComp
+
+        MermaidBlock {
+            property var host: parent
+            width: parent.width
+            source: host.bText
+            maxLayoutWidth: parent.width
+            dark: Theme.dark
         }
     }
 

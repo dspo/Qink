@@ -13,7 +13,8 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 # 注：终端渲染核心走 Qt Quick 公共 Scene Graph API（自定义 QSGMaterial，
 # §6.3），全程不触碰 GuiPrivate——不引入私有模块的版本绑定警告
 # 下限与实际开发/CI 的 Qt 对齐（pi-harness-pitfalls §5：下限低于开发版本会踩 API 漂移）
-find_package(Qt6 6.12 REQUIRED COMPONENTS Quick QuickControls2 WebEngineQuick WebChannel Widgets ShaderTools Gui Concurrent)
+# Shapes：mermaid flowchart 原生渲染（QtQuick.Shapes 矢量节点/边/菱形）
+find_package(Qt6 6.12 REQUIRED COMPONENTS Quick QuickControls2 QuickShapes WebEngineQuick WebChannel Widgets ShaderTools Gui Concurrent)
 
 qt_standard_project_setup(REQUIRES 6.12)
 
@@ -211,6 +212,29 @@ qt_add_qml_module(Steer
         Steer/thinking/TranscriptStore.js
         Steer/thinking/MarkdownSplit.js
         Steer/thinking/Highlight.js
+        # 数学块（P2）：KaTeX(JS, MIT) → MathML → 递归 QML；KaTeX 字体 TTF
+        # 不在此段——走下方 math-fonts 资源段（qrc 前缀与模块一致，相对
+        # FontLoader 路径解析依赖它）
+        Steer/thinking/math/MathBlock.qml
+        Steer/thinking/math/MathNode.qml
+        Steer/thinking/math/MathLeaf.qml
+        Steer/thinking/math/MathRow.qml
+        Steer/thinking/math/MathScript.qml
+        Steer/thinking/math/MathFrac.qml
+        Steer/thinking/math/MathSqrt.qml
+        Steer/thinking/math/MathRoot.qml
+        Steer/thinking/math/MathFence.qml
+        Steer/thinking/math/MathTable.qml
+        Steer/thinking/math/MathUnderOver.qml
+        Steer/thinking/math/mathml-parse.js
+        Steer/thinking/math/vendor/katex-qml.js
+        Steer/thinking/math/vendor/fontMetrics.js
+        Steer/thinking/math/vendor/metrics-lookup.js
+        # mermaid flowchart 子集原生渲染（P2）：自研 Shapes；全语法 QuickJS
+        # 服务归 wave2
+        Steer/thinking/mermaid/MermaidBlock.qml
+        Steer/thinking/mermaid/mermaid-parse.js
+        Steer/thinking/mermaid/mermaid-layout.js
 )
 
 # 集成终端渲染 shader（PR4a）：Vulkan 风格 GLSL 440 经 qsb 产 .qsb，跨后端
@@ -409,6 +433,32 @@ qt_add_resources(Steer "terminal-fonts"
     FILES ${STEER_TERMINAL_FONT_FILES}
 )
 
+# ---- 数学内嵌字体（P2）：KaTeX 11 字面（OFL-1.1，TTF name 表实证）----
+# 来源/版本/许可证门禁证据见 Steer/thinking/math/fonts/README.md。qrc 前缀
+# 与 QML 模块资源前缀（/qt/qml/Steer/...）对齐：MathBlock.qml 的相对
+# FontLoader source（fonts/KaTeX_*.ttf）按其 qrc 位置解析，两处必须一致。
+# OFL-1.1 要求许可文本随字体分发，OFL.txt 一并进 qrc。
+set(STEER_MATH_FONT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/Steer/thinking/math/fonts")
+set(STEER_MATH_FONT_FILES
+    ${STEER_MATH_FONT_DIR}/KaTeX_AMS-Regular.ttf
+    ${STEER_MATH_FONT_DIR}/KaTeX_Main-Bold.ttf
+    ${STEER_MATH_FONT_DIR}/KaTeX_Main-BoldItalic.ttf
+    ${STEER_MATH_FONT_DIR}/KaTeX_Main-Italic.ttf
+    ${STEER_MATH_FONT_DIR}/KaTeX_Main-Regular.ttf
+    ${STEER_MATH_FONT_DIR}/KaTeX_Math-BoldItalic.ttf
+    ${STEER_MATH_FONT_DIR}/KaTeX_Math-Italic.ttf
+    ${STEER_MATH_FONT_DIR}/KaTeX_Size1-Regular.ttf
+    ${STEER_MATH_FONT_DIR}/KaTeX_Size2-Regular.ttf
+    ${STEER_MATH_FONT_DIR}/KaTeX_Size3-Regular.ttf
+    ${STEER_MATH_FONT_DIR}/KaTeX_Size4-Regular.ttf
+    ${STEER_MATH_FONT_DIR}/OFL.txt
+)
+qt_add_resources(Steer "math-fonts"
+    PREFIX "/qt/qml/Steer/thinking/math/fonts"
+    BASE "${STEER_MATH_FONT_DIR}"
+    FILES ${STEER_MATH_FONT_FILES}
+)
+
 set_target_properties(Steer PROPERTIES
     MACOSX_BUNDLE TRUE
     WIN32_EXECUTABLE TRUE
@@ -435,6 +485,8 @@ target_compile_definitions(Steer PRIVATE
 target_link_libraries(Steer PRIVATE
     Qt6::Quick
     Qt6::QuickControls2
+    # mermaid flowchart 原生渲染（QtQuick.Shapes；CMake 组件名 QuickShapes）
+    Qt6::QuickShapes
     Qt6::WebEngineQuick
     Qt6::WebChannel
     # 代码空间桥 fs 任务走 QtConcurrent + QFutureWatcher，不阻 GUI 线程
@@ -727,8 +779,11 @@ if(UNIX AND NOT APPLE)
 endif()
 
 # OFL-1.1 许可文本随字体分发（macOS 走上面的 bundle Resources；Unix 安装
-# 落共享文档目录。Windows 便携包打包时同样应随包携带本文件）
+# 落共享文档目录。Windows 便携包打包时同样应随包携带本文件）。
+# KaTeX 数学字体同款义务：文本也在 qrc 内（math-fonts 资源段）随包携带
 if(UNIX)
     install(FILES "${STEER_TERMINAL_FONT_DIR}/OFL.txt"
+        DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/steer/licenses)
+    install(FILES "${STEER_MATH_FONT_DIR}/OFL.txt"
         DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/steer/licenses)
 endif()
