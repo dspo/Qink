@@ -28,6 +28,8 @@ selftest:
 #      镜像地址开页签与幂等、只读桥面、终止不 drain captain、restore never。
 #  11) thinking sheet 总装端到端（STEER_SELFTEST_THINKING_SHEET=1，offscreen）：
 #      mock→real 互换、echo fixture 两轮转录、busy 真→假、截图、关开恢复演练。
+#  12) thinking 审批三态（STEER_SELFTEST_THINKING_APPROVAL=1，offscreen）：
+#      ask 模式卡出现→允许/拒绝/本会话始终允许→gate 结算与错误行分类。
 # T 组（STEER_SELFTEST_QUIT_OPEN=1）开着会话页走正常退出，判据除 PASS/FAIL 外
 # 还包括进程退出码：引擎销毁阶段若崩溃，进程以信号退出（如 139），
 # PASS 行全绿也判失败。后两种组合需要先有 pi-harness/dist/pi-harness。
@@ -52,6 +54,7 @@ selftest-all:
 	QT_QPA_PLATFORM=offscreen STEER_SELFTEST=1 STEER_SELFTEST_CODESPACE=1 ./$(APP_BIN)
 	QT_QPA_PLATFORM=offscreen STEER_SELFTEST=1 STEER_SELFTEST_SUBSESSION=1 ./$(APP_BIN)
 	QT_QPA_PLATFORM=offscreen STEER_SELFTEST=1 STEER_SELFTEST_THINKING_SHEET=1 ./$(APP_BIN)
+	QT_QPA_PLATFORM=offscreen STEER_SELFTEST=1 STEER_SELFTEST_THINKING_APPROVAL=1 ./$(APP_BIN)
 	STEER_SELFTEST=1 STEER_SELFTEST_REAL_HARNESS=1 ./$(APP_BIN)
 	STEER_SELFTEST=1 STEER_SELFTEST_REAL_HARNESS=1 STEER_SELFTEST_QUIT_OPEN=1 ./$(APP_BIN)
 
