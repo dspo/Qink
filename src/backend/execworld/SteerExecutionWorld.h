@@ -52,6 +52,14 @@ public:
     [[nodiscard]] std::expected<std::filesystem::path, std::string> Confine(
         const std::string& path) const;
 
+    // ---- Spawn 台账（P0b-2，方案 §4/§5）----
+    // 每次 Spawn 成功记 weak_ptr（句柄所有权仍归调用方）；TerminateSpawns 对仍活的
+    // 子进程整组 Kill（SpawnedProcess::Kill 幂等，Kill/reap 串行化兜住 pid 复用），
+    // 已过期条目顺带剪除。sheet 终止 forceHook 由 ThinkingLink 调用。
+    // 返回本次实际 kill 的进程数（测试观测面）。
+    std::size_t TerminateSpawns();
+    [[nodiscard]] std::size_t LiveSpawns() const;
+
     // ---- harness::ExecutionWorld 全接口（先围栏后委派）----
 
     [[nodiscard]] std::expected<std::string, std::string> ReadFile(
@@ -93,5 +101,9 @@ private:
     mutable std::mutex mu_;
     std::filesystem::path root_;                     // canonical（mu_ 保护）
     std::vector<std::filesystem::path> whitelist_;   // canonical（mu_ 保护）
+    // Spawn 台账（spawns_mu_ 保护）：weak 观察不延长句柄寿命；调用方（JS finalizer）
+    // 正常收尾后条目自然过期，force 时只剩仍活的。
+    mutable std::mutex spawns_mu_;
+    std::vector<std::weak_ptr<harness::process::SpawnedProcess>> spawns_;
     harness::LocalExecutionWorld local_;             // 无状态纯转发，可并发共享
 };

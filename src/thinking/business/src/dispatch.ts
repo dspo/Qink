@@ -27,6 +27,8 @@ export interface HostCommand {
   text?: string;
   /** abort 的原因（透传业务分类；引擎侧不作解释）。 */
   reason?: string;
+  /** user_message 的引用块（P0b-2，UI 篇 §10 schema；透传业务装配，不强校验）。 */
+  quotes?: unknown;
 }
 
 /** 分发结果（业务面板/测试观测用；ok=false 时 error 说明原因）。 */
@@ -39,7 +41,7 @@ export interface DispatchResult {
 
 /** 交互式宿主接线（空闲态开 turn / 会话收尾由交互式入口提供）。 */
 export interface DispatchRoutes {
-  startTurn?: (text: string) => void;
+  startTurn?: (text: string, quotes?: unknown) => void;
   close?: () => void;
 }
 
@@ -75,9 +77,10 @@ export function handleCommand(json: string, routes: DispatchRoutes = {}): Dispat
       const message = userMessage(cmd.text);
       if (message === null) return { ok: false, error: "missing_text" };
       if (scope === undefined || scope.aborted) {
-        // 空闲态：开新 turn（宿主接线；无接线 → 拒绝，不静默丢弃）。
+        // 空闲态：开新 turn（宿主接线；无接线 → 拒绝，不静默丢弃）。quotes（UI 篇
+        // §10 引用块 schema）随 turn 注入，业务以引用块形式进 prompt。
         if (routes.startTurn === undefined) return { ok: false, error: "idle_no_startTurn" };
-        routes.startTurn(cmd.text as string);
+        routes.startTurn(cmd.text as string, cmd.quotes);
         return { ok: true, queued: "turn_start" };
       }
       scope.pending.followUp(message); // pi 语义：运行中的用户消息非打断（自然停止点送达）

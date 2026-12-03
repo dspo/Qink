@@ -165,6 +165,35 @@ SteerExecutionWorld::Spawn(const std::string& command,
         if (!fenced) return std::unexpected(fenced.error());
         confined.cwd = fenced->string();
     }
-    // 句柄所有权透传调用方（shared_ptr）；终止清单/kill 进程组归 P0b-2 ThinkingLink。
-    return local_.Spawn(command, confined);
+    // 句柄所有权透传调用方（shared_ptr）；台账记 weak 观察供 force 统一 kill 进程组。
+    auto spawned = local_.Spawn(command, confined);
+    if (spawned.has_value()) {
+        const std::scoped_lock lock(spawns_mu_);
+        spawns_.emplace_back(spawned.value());
+    }
+    return spawned;
+}
+
+std::size_t SteerExecutionWorld::TerminateSpawns() {
+    std::vector<std::shared_ptr<harness::process::SpawnedProcess>> live;
+    {
+        const std::scoped_lock lock(spawns_mu_);
+        live.reserve(spawns_.size());
+        for (auto& weak : spawns_) {
+            if (auto shared = weak.lock()) live.push_back(std::move(shared));
+            // 过期条目（调用方 finalizer 已正常收尾）顺带剪除
+        }
+        spawns_.clear();  // 被杀条目不再记账；此后到达的 kill/收尾与台账无涉
+    }
+    // Kill 在锁外（进程组 SIGKILL 有系统调用开销；句柄自身线程安全）
+    for (auto& proc : live) proc->Kill();
+    return live.size();
+}
+
+std::size_t SteerExecutionWorld::LiveSpawns() const {
+    const std::scoped_lock lock(spawns_mu_);
+    std::size_t n = 0;
+    for (const auto& weak : spawns_)
+        if (!weak.expired()) ++n;
+    return n;
 }

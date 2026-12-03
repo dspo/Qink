@@ -85,7 +85,10 @@ QtObject {
         codespace: { base: qsTr("代码空间"), glyph: "file" },
         // 子代理只读页签：图标沿用名册那一行的 "branch"（Glyph.qml 已有同名图形，
         // 页签与名册行认得同一件事），无需新画
-        subsession: { base: qsTr("子代理会话"), glyph: "branch" }
+        subsession: { base: qsTr("子代理会话"), glyph: "branch" },
+        // thinking 会话（P0b-2）：进程内 harness 会话（ThinkingLink QML 单例），
+        // 身份是描述符 params.sessionId（JSONL v3 持久化）；workspaceRoot 取容器 cwd
+        thinking: { base: qsTr("Thinking"), glyph: "pulse" }
     })
 
     // ---- nid / 树工具 ----
@@ -1495,7 +1498,11 @@ QtObject {
         let entry = { zoom: "", root: { type: "tabs", nid: newNid(), sheets: [sid], active: 0 }, sheets: {} }
         entry.sheets[sid] = {
             kind: kind, restore: SheetRegistry.spec(kind).restore,
-            titleCache: spec.base, params: kind === "codespace" ? { root: cwd } : {}
+            titleCache: spec.base,
+            // thinking：workspaceRoot（容器 cwd）+ sessionId（空 = 新会话；首轮 open
+            // 后由 body 回填为持久身份，restore auto 据此走快照续跑）
+            params: kind === "codespace" ? { root: cwd }
+                : kind === "thinking" ? { workspaceRoot: cwd, sessionId: "" } : {}
         }
         l[cid] = entry
         layouts = l

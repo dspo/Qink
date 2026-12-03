@@ -103,6 +103,14 @@ qt_add_qml_module(Steer
         # LocalExecutionWorld，线程安全（配置面 mutex）；seam 安装归 P0b-2 ThinkingLink
         src/backend/execworld/SteerExecutionWorld.h
         src/backend/execworld/SteerExecutionWorld.cpp
+        # ThinkingLink（P0b-2）：thinking 会话 QML 单例（冻结 ThinkingPort API 契约，
+        # 接线方案 §11）——Engine StartEntry（interactive=1 可重入业务入口）+
+        # EventSink → FrameBuffer（MPSC + 背压帽 4096）→ 40ms 合帧 → queued 信号；
+        # seam Install / JSONL v3 快照 / Spawn 台账 kill。ThinkingChannel.h 为其
+        # Qt 无关核心（合帧/背压/快照行序，thinking_channel_test 直驱）
+        src/backend/ThinkingLink.h
+        src/backend/ThinkingLink.cpp
+        src/backend/ThinkingChannel.h
         # 代码空间桥（本期只读预览）：进程内 QDir/QFile/QFileSystemWatcher，
         # 非 sidecar；fs 请求经 QtConcurrent 不阻 GUI 线程
         src/backend/codespace/CodespaceBridge.h
@@ -390,9 +398,13 @@ set_target_properties(Steer PROPERTIES
 target_include_directories(Steer PRIVATE src/backend src/backend/terminal src/backend/codespace)
 
 # 开发态后端路径与源码树路径（自检据此定位测试桩；STEER_PI_HARNESS 可覆盖）
+# STEER_THINKING_BUSINESS_ENTRY：thinking 业务入口（business/agent.js，构建产物在
+# 源树 business/ 下，gitignore）；运行时可用环境变量 STEER_THINKING_ENTRY 覆盖。
+# 交付态 .qbc 入口切换归 P0c 双态（接线方案 §8.2）。
 target_compile_definitions(Steer PRIVATE
     "STEER_PI_HARNESS_DEV_PATH=\"${CMAKE_CURRENT_SOURCE_DIR}/pi-harness/dist/pi-harness\""
     "STEER_SOURCE_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}\""
+    "STEER_THINKING_BUSINESS_ENTRY=\"${CMAKE_CURRENT_SOURCE_DIR}/src/thinking/business/agent.js\""
 )
 
 target_link_libraries(Steer PRIVATE
@@ -626,6 +638,19 @@ set_target_properties(execworld_test PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
 )
 add_test(NAME execworld COMMAND execworld_test)
+
+# ---- thinking_channel_test：ThinkingLink Qt 无关核心回归（P0b-2，方案 §6/§7）----
+# 纯控制台进程、零依赖：40ms 合帧（连续同类型 delta 每 tick 每行单事件）/ 背压帽
+# 4096（丢 delta 保状态事件 + 计数）/ MPSC 并发守恒 / snapshot 行序确定性。
+# 验证：ctest -R thinking_channel 或 ./build/thinking_channel_test
+add_executable(thinking_channel_test
+    src/backend/thinking_channel_test.cpp
+)
+target_include_directories(thinking_channel_test PRIVATE src/backend)
+set_target_properties(thinking_channel_test PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+)
+add_test(NAME thinking_channel COMMAND thinking_channel_test)
 
 # ---- Linux 桌面集成：hicolor 图标 + .desktop（安装/打包时生效，非目标源）----
 if(UNIX AND NOT APPLE)

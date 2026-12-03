@@ -44,6 +44,13 @@ QtObject {
             // 但**释放镜像表项绝不等于 drain captain**——close 只摘查看器自己的订阅，
             // 主会话与那条 run 一概不动（Q46 的「不牵连」「不级联」）。
             return { kind: kind, hosting: "web-app", restore: "never", termination: "graceful", graceMs: 2000 }
+        case "thinking":
+            // thinking 会话（接线篇 §5）：qml 承载（ThinkingSheet body，进程内
+            // harness 会话）；restore auto——JSONL v3 是持久身份（描述符 params.
+            // sessionId），容器装载即重 open 走快照续跑；graceful + 8s 宽限——
+            // 进程内引擎会话持有 worker 线程与在跑 turn，close 先 abort（sheet_close）
+            // 再等 agent_end 落定，forceHook 统一 kill Spawn 台账进程组。
+            return { kind: kind, hosting: "qml", restore: "auto", termination: "graceful", graceMs: 8000 }
         default:
             return { kind: kind, hosting: "qml", restore: "manual", termination: "immediate", graceMs: 0 }
         }

@@ -249,6 +249,34 @@ int main() {
               "reconfig.after_redirect");
     }
 
+    // ---- 6. Spawn 台账（P0b-2，方案 §4/§5）：登记 → 统一 kill 进程组 ----
+    {
+        SteerExecutionWorld ledger(root);
+        Check(ledger.LiveSpawns() == 0, "ledger.empty");
+        // 长活子进程 ×3：调用方持有句柄（模拟 JS finalizer 未收尾的在跑 spawn）
+        std::vector<std::shared_ptr<SpawnedProcess>> held;
+        for (int i = 0; i < 3; ++i) {
+            auto s = ledger.Spawn("sleep 30");
+            Check(s.has_value(), "ledger.spawn_ok");
+            if (s.has_value()) held.push_back(s.value());
+        }
+        Check(ledger.LiveSpawns() == 3, "ledger.recorded");
+        const std::size_t killed = ledger.TerminateSpawns();
+        Check(killed == 3, "ledger.terminate_count");
+        // Kill 幂等：句柄收尾（WaitForExit）不悬、台账归零
+        bool reaped = true;
+        for (auto& p : held) {
+            (void)p->WaitForExit();
+            reaped = reaped && p->TryReap().has_value();
+        }
+        Check(reaped, "ledger.killed_reaped");
+        Check(ledger.LiveSpawns() == 0, "ledger.pruned_after_terminate");
+        Check(ledger.TerminateSpawns() == 0, "ledger.idempotent");
+        // 句柄全部释放后台账条目自然过期（weak 观察不延长寿命）
+        held.clear();
+        Check(ledger.LiveSpawns() == 0, "ledger.expired_pruned_on_terminate");
+    }
+
     // 清理夹具（符号链接/文件一并递归删）
     std::error_code ec;
     fs::remove_all(root, ec);

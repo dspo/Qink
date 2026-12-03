@@ -103,6 +103,9 @@ static std::map<std::string, std::string> LlmConfig(int argc, char** argv, const
         // 访问模式（M8-b）：Full Access（缺省）| Sandbox + writable roots（逗号分隔或 JSON 数组）。
         {"accessMode", Option(argc, argv, "--access-mode", Env("HARNESS_ACCESS_MODE", ""))},
         {"writableRoots", Option(argc, argv, "--writable-roots", Env("HARNESS_WRITABLE_ROOTS", ""))},
+        // 可重入业务入口（P0b-2）：interactive=1 → agent.js 顶层走交互式长活会话
+        //（onCommand 接 dispatch routes，cfg.input 作首轮种子）；缺省单 run 即退出。
+        {"interactive", Option(argc, argv, "--interactive", Env("HARNESS_INTERACTIVE", ""))},
         {"debug", HasFlag(argc, argv, "--debug") ? "1" : ""},
     };
 }

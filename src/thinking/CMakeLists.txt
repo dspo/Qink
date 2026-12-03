@@ -340,7 +340,8 @@ if(HARNESS_BUILD_BUSINESS)
         "${CMAKE_CURRENT_SOURCE_DIR}/business/warming_probe.js"
         "${CMAKE_CURRENT_SOURCE_DIR}/business/dispatch.js"
         "${CMAKE_CURRENT_SOURCE_DIR}/business/dispatch_probe.js"
-        "${CMAKE_CURRENT_SOURCE_DIR}/business/dispatch_abort_probe.js")
+        "${CMAKE_CURRENT_SOURCE_DIR}/business/dispatch_abort_probe.js"
+        "${CMAKE_CURRENT_SOURCE_DIR}/business/interactive_probe.js")
     set(HARNESS_BUSINESS_STAMP "${CMAKE_CURRENT_BINARY_DIR}/business-build.stamp")
 
     add_custom_command(
@@ -717,6 +718,15 @@ if(HARNESS_BUILD_TESTS)
         add_test(NAME dispatch_e2e
                  COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/dispatch_test.py)
         set_tests_properties(dispatch_e2e PROPERTIES
+            ENVIRONMENT "HARNESS_BIN=$<TARGET_FILE:harness_cli>"
+            TIMEOUT 180)
+
+        # P0b-2 可重入业务入口端到端：interactive=1（StartEntry 语义）下 idle→turn→
+        # 运行态 steer/follow_up→abort→close 全链（mock Anthropic SSE；探针经
+        # globalThis.__postCommand 与宿主 PostCommand 同路径注入）。
+        add_test(NAME interactive_entry
+                 COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/interactive_entry_test.py)
+        set_tests_properties(interactive_entry PROPERTIES
             ENVIRONMENT "HARNESS_BIN=$<TARGET_FILE:harness_cli>"
             TIMEOUT 180)
 

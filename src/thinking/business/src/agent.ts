@@ -55,6 +55,9 @@ import {
 } from "./compaction.js";
 import type { CompactionOptions } from "./compaction.js";
 import { hooks } from "./hooks.js";
+import { onCommand } from "engine:host";
+import { handleCommand } from "./dispatch.js";
+import type { DispatchRoutes } from "./dispatch.js";
 import {
   HOOK_LLM_STREAM,
   HOOK_PRE_STEP,
@@ -821,7 +824,12 @@ function isContextOverflowError(e: unknown): boolean {
   return errorMessage(e).startsWith("context_overflow:");
 }
 
-async function main(): Promise<void> {
+// quotes 元素形状（UI 篇 §10 反向契约；业务只透传装配，不强校验）。
+type QuotePayload = { text?: string; comment?: string; source?: { rowId?: string; blockId?: string; start?: number; end?: number } };
+
+// input/quotes（P0b-2）：可重入入口的 turn 输入（routes.startTurn 注入）；缺省时
+// 回落 cfg.input（CLI 单 run）。run 内语义逐位不变。
+async function main(input?: string, quotes?: unknown): Promise<void> {
   const sid = session.meta(spath)?.id ?? "";
   emit("agent_start", { traceId: traceId(), session: sid });
   // M8-a observability：agent loop 根 span（父 = 引擎会话根 session）→ 每 turn 一个
@@ -885,8 +893,22 @@ async function main(): Promise<void> {
     let lastTurnUsage: Usage | undefined;
     // 溢出恢复每 run 只用一次（M12：compact-and-retry 一次为限）。
     let overflowRecoveryAttempted = false;
-    if (cfg.input) {
-      const user: ChatMessage = { role: "user", content: cfg.input };
+    // turn 输入（P0b-2）：交互式入口经 routes.startTurn(text, quotes) 传入；CLI 单
+    // run 沿用 cfg.input。quotes（UI 篇 §10 schema）以引用块文本追加进同一 user
+    // 消息（conversation_quote 语义：引用文本 + 锚点定位行；精确 prompt 形态归
+    // 总装期对齐）。content 保持 string：落盘/缓存路径与既有形状逐位一致。
+    const turnInput: string | undefined = input ?? cfg.input;
+    if (turnInput) {
+      let content = turnInput;
+      for (const q of (Array.isArray(quotes) ? quotes : []) as QuotePayload[]) {
+        const src = q?.source;
+        const where = src
+          ? `（引用自 ${String(src.rowId ?? "")}:${String(src.blockId ?? "")}[${String(src.start ?? "")},${String(src.end ?? "")}]）`
+          : "";
+        content += "\n<quote>" + String(q?.text ?? "") + where +
+          (q?.comment ? ` — ${q.comment}` : "") + "</quote>";
+      }
+      const user: ChatMessage = { role: "user", content };
       session.appendMessage(spath, user);
       messages.push(user);
     }
@@ -1273,14 +1295,74 @@ async function main(): Promise<void> {
 
 // exit() 只标记会话结束（不中断 JS 执行）：单一出口，避免 fatal 路径的 exit(1)
 // 又被末尾 exit(0) 覆盖（进程退出码必须反映失败）。
-let failed = false;
-try {
-  await main();
-} catch (e) {
-  failed = true;
-  emit("fatal", { message: String(e), stack: (e as Error).stack });
+
+// ---- 可重入业务入口（P0b-2，接线方案 §3.2/§5）----
+// cfg.interactive === "1"（交互式长活会话，宿主 StartEntry）时：onCommand 接
+// control dispatcher 的 routes——空闲 user_message → startTurn 开新 turn（单次 run
+// main 语义逐位不变，turn 间保持存活）；运行态 user_message/steer/follow_up 沿既有
+// 双队列（dispatch.ts 只入队不直插）；abort → RunScope.abort；close → 会话收尾
+// （入口 promise 落定 = 会话结束，恢复期以同一 sessionPath 重开走 JSONL 快照）。
+// 导出 __postCommand 供探针/测试直驱（与 onCommand 同一路径）。
+let __interactiveRoutes: DispatchRoutes | undefined;
+export function __postCommand(json: string): { ok: boolean; queued?: string; error?: string } {
+  if (__interactiveRoutes === undefined) return { ok: false, error: "not_interactive" };
+  return handleCommand(json, __interactiveRoutes);
 }
-// CLI demo 单 run 即退出：warming 定时器不得持有 drain（否则进程要等到 TTL 临近）。
-// 长活宿主（sidecar）应在自己的生命周期内调度，而不是依赖本入口的 exit 收尾。
-cancelCacheWarmingSchedule();
-exit(failed ? 1 : 0);
+
+if (cfg.interactive === "1") {
+  let busy = false;
+  const waiting: Array<{ text: string; quotes?: unknown }> = [];
+  const runTurn = (text: string, quotes?: unknown): void => {
+    // dispatcher 保证空闲态才调用；防御性兜底：极端竞态窗口（run 收尾清 scope 与
+    // busy 复位之间的投递）排队补跑，绝不丢消息。
+    if (busy) {
+      waiting.push({ text, quotes });
+      return;
+    }
+    busy = true;
+    void main(text, quotes)
+      .catch((e: unknown) => {
+        // 单 run 失败不杀会话：fatal 事件透出（failed 分类），回到空闲继续接客。
+        emit("fatal", { message: String(e), stack: (e as Error).stack });
+      })
+      .finally(() => {
+        busy = false;
+        const next = waiting.shift();
+        if (next !== undefined) runTurn(next.text, next.quotes);
+      });
+  };
+  let closeResolve: () => void = () => {};
+  const closed = new Promise<void>((res) => {
+    closeResolve = res;
+  });
+  __interactiveRoutes = {
+    startTurn: (text: string, quotes?: unknown) => runTurn(text, quotes),
+    close: () => closeResolve(),
+  };
+  // 宿主命令通道（engine:host）：SessionHandle::PostCommand 注入，worker 线程串行
+  // 到达；dispatch 只入队，安全边界 drain 语义全在既有 loop。
+  onCommand((json: string) => {
+    handleCommand(json, __interactiveRoutes);
+  });
+  // 探针/测试面：模块在 `await closed` 处长活，importer 顶层拿不到模块绑定——
+  // 挂到 globalThis（cfg.globalThis.__config 同款惯例）供 hook 回调直驱。
+  (globalThis as { __postCommand?: typeof __postCommand }).__postCommand = __postCommand;
+  // 首轮种子：CLI prompt 的 cfg.input（与单 run 入口契约一致）作为第一个 turn。
+  if (cfg.input) runTurn(cfg.input);
+  await closed;
+  // 交互会话收尾：warming 定时器不得持有 drain。
+  cancelCacheWarmingSchedule();
+  exit(0);
+} else {
+  // CLI demo 单 run 即退出：warming 定时器不得持有 drain（否则进程要等到 TTL 临近）。
+  // 长活宿主（sidecar）应在自己的生命周期内调度，而不是依赖本入口的 exit 收尾。
+  let failed = false;
+  try {
+    await main();
+  } catch (e) {
+    failed = true;
+    emit("fatal", { message: String(e), stack: (e as Error).stack });
+  }
+  cancelCacheWarmingSchedule();
+  exit(failed ? 1 : 0);
+}
