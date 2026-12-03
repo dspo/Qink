@@ -1482,3 +1482,215 @@ body {
   color: var(--warn-fg);
   border-radius: 2px;
 }
+
+/* --- 合并编辑器（冲突解决闭环） -------------------------------------------- */
+
+/* 冲突文件行的「解决冲突」入口（变更面板） */
+.merge-resolve-button {
+  flex: none;
+  background: none;
+  border: 1px solid var(--git-conflicted);
+  border-radius: 4px;
+  padding: 1px 7px;
+  color: var(--git-conflicted);
+  font: inherit;
+  font-size: 11px;
+  line-height: 1.4;
+  cursor: pointer;
+}
+
+.merge-resolve-button:hover {
+  background: var(--diff-del-bg);
+}
+
+/* 冲突块列表：上半区滚动，下半区留给解决预览编辑器 */
+.merge-blocks {
+  flex: 0 1 auto;
+  max-height: 45%;
+  overflow: auto;
+  border-bottom: 1px solid var(--line);
+  padding: 6px 0;
+}
+
+/* 非冲突段：原样只读展示（等宽、弱化） */
+.merge-context {
+  margin: 0;
+  padding: 2px 12px;
+  color: var(--muted);
+  font-family: var(--sheet-font-mono);
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.merge-block {
+  margin: 6px 10px;
+  border: 1px solid var(--git-conflicted);
+  border-radius: 6px;
+  overflow: hidden;
+}
+
+.merge-block.resolved {
+  border-color: var(--line);
+}
+
+.merge-block-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 8px;
+  background: var(--inset);
+  border-bottom: 1px solid var(--line);
+}
+
+.merge-block-title {
+  flex: none;
+  color: var(--fg);
+  font-size: 12px;
+}
+
+.merge-block-done {
+  color: var(--git-added);
+}
+
+.merge-choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-left: auto;
+}
+
+.merge-choice {
+  flex: none;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 1px 8px;
+  color: var(--fg);
+  font: inherit;
+  font-size: 11px;
+  line-height: 1.5;
+  cursor: pointer;
+}
+
+.merge-choice:hover:not(:disabled) {
+  background: var(--hover);
+}
+
+.merge-choice.active {
+  background: var(--sel);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.merge-choice:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+/* 三侧文本：等宽 + 着色区分（ours 绿 / theirs 蓝 / base 灰），选中侧描边 */
+.merge-sides {
+  display: flex;
+  flex-direction: column;
+}
+
+.merge-side {
+  border-left: 3px solid transparent;
+}
+
+.merge-side + .merge-side {
+  border-top: 1px solid var(--line);
+}
+
+.merge-side-label {
+  padding: 2px 10px 0;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.merge-side-text {
+  margin: 0;
+  padding: 2px 10px 6px;
+  font-family: var(--sheet-font-mono);
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.merge-ours {
+  background: var(--diff-add-bg);
+}
+
+.merge-ours .merge-side-label {
+  color: var(--git-added);
+}
+
+.merge-theirs {
+  background: var(--diff-hunk-bg);
+}
+
+.merge-theirs .merge-side-label {
+  color: var(--diff-hunk-fg);
+}
+
+.merge-base {
+  background: var(--inset);
+}
+
+.merge-base .merge-side-text {
+  color: var(--muted);
+}
+
+.merge-ours.chosen {
+  border-left-color: var(--git-added);
+}
+
+.merge-theirs.chosen {
+  border-left-color: var(--diff-hunk-fg);
+}
+
+/* 手动编辑该块：等宽 textarea，随主题 */
+.merge-manual {
+  display: block;
+  width: 100%;
+  border: none;
+  padding: 6px 10px;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: var(--sheet-font-mono);
+  font-size: 12px;
+  line-height: 1.5;
+  resize: vertical;
+}
+
+.merge-manual:focus {
+  outline: none;
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+.merge-manual:disabled {
+  opacity: 0.6;
+}
+
+/* 解决预览区头：计数 + 未解决提示 */
+.merge-preview-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+  padding: 4px 12px;
+  border-bottom: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.merge-unresolved {
+  margin-left: auto;
+  color: var(--git-conflicted);
+}
+
+.merge-retry {
+  margin-left: 8px;
+}

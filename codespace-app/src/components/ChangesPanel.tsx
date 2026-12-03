@@ -2,7 +2,7 @@
  * 变更面板：主分组 = changelist（IDEA 式变更组织，default 最前恒定显示），
  * 组内再按 status 分小节（冲突最前）。工作树/暂存切换过滤列表并决定 diff
  * 的 staged 参数（与 changelist 分组正交：暂存视图仍按 staged 过滤）。
- * 点击一项 → 主区 DiffView。
+ * 点击一项 → 主区 DiffView；冲突文件行另有「解决冲突」→ 主区合并编辑器。
  * 写侧（文件级）：行内 +（暂存）/ −（取消暂存）、「全部暂存」、全局提交区
  * （message 多行输入 + 提交按钮，仅提交已暂存）。动作经 CommitSession 走
  * 宿主 gitStage/gitUnstage/gitCommit；启用条件是 git.ts 的纯函数。
@@ -33,6 +33,8 @@ interface ChangesPanelProps {
   groupCommit: ChangelistCommitSnapshot;
   onStagedChange(staged: boolean): void;
   onSelect(path: string): void;
+  /** 冲突文件行「解决冲突」：主区开合并编辑器 */
+  onResolve(path: string): void;
   onRefresh(): void;
   onStage(paths: string[]): void;
   onUnstage(paths: string[]): void;
@@ -49,7 +51,7 @@ interface ChangesPanelProps {
 
 export function ChangesPanel(props: ChangesPanelProps) {
   const { snapshot, root, staged, selectedPath, commit, changelists, groupCommit } = props;
-  const { onStagedChange, onSelect, onRefresh, onStage, onUnstage, onMessageChange, onCommit } = props;
+  const { onStagedChange, onSelect, onResolve, onRefresh, onStage, onUnstage, onMessageChange, onCommit } = props;
   const { onChangelistRefresh, onChangelistCreate, onChangelistRename, onChangelistDelete, onAssign } = props;
   const { onGroupMessageChange, onGroupCommit } = props;
 
@@ -395,6 +397,17 @@ export function ChangesPanel(props: ChangesPanelProps) {
                         <button type="button" className="change-select" title={file.path} onClick={() => onSelect(file.path)}>
                           <span className="change-path">{relativePath(base, file.path)}</span>
                         </button>
+                        {file.status === "conflicted" && (
+                          <button
+                            type="button"
+                            className="merge-resolve-button"
+                            title="打开合并编辑器解决冲突"
+                            aria-label={`解决 ${file.path} 的冲突`}
+                            onClick={() => onResolve(file.path)}
+                          >
+                            解决冲突
+                          </button>
+                        )}
                         {showStage && (
                           <button
                             type="button"

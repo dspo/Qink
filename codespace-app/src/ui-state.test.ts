@@ -5,7 +5,7 @@
  */
 import { describe, expect, test } from "bun:test";
 import type { GitCommit } from "./bridge/types";
-import { EMPTY_SELECTION, selectChange, selectCommit, selectFile } from "./selection";
+import { EMPTY_SELECTION, selectChange, selectCommit, selectFile, selectMerge } from "./selection";
 import {
   createUiStateWriter,
   restoreUiState,
@@ -84,6 +84,12 @@ describe("serializeUiState / restoreUiState 往返", () => {
     expect(restored.sideTab).toBe("history");
   });
 
+  test("合并选择 + changes 标签往返", () => {
+    const selection = selectMerge(`${ROOT}/conflict.ts`);
+    const json = serializeUiState({ root: ROOT, expanded: [ROOT], selection, sideTab: "changes" });
+    expect(restoreUiState(json, ROOT)!.selection).toEqual(selection);
+  });
+
   test("search 标签往返（搜索态本身不寄存，只恢复标签）", () => {
     const json = serializeUiState({ root: ROOT, expanded: [ROOT], selection: EMPTY_SELECTION, sideTab: "search" });
     expect(restoreUiState(json, ROOT)!.sideTab).toBe("search");
@@ -126,7 +132,30 @@ describe("restoreUiState 消毒", () => {
     expect(new Set(restored.expanded)).toEqual(new Set([ROOT, `${ROOT}/src`]));
   });
 
-  test("selection 三态互斥：非法混合按 commit > change > file 取一", () => {
+  test("selection 四态互斥：非法混合按 merge > commit > change > file 取一", () => {
+    const mixed = JSON.stringify({
+      root: ROOT,
+      expanded: [ROOT],
+      selection: {
+        file: `${ROOT}/a.ts`,
+        change: `${ROOT}/b.ts`,
+        commit: { path: `${ROOT}/a.ts`, commit: COMMIT },
+        merge: `${ROOT}/m.ts`,
+      },
+      sideTab: "changes",
+    });
+    expect(restoreUiState(mixed, ROOT)!.selection).toEqual(selectMerge(`${ROOT}/m.ts`));
+    // merge 越界 → 丢弃，回落 commit
+    const outside = JSON.stringify({
+      root: ROOT,
+      expanded: [ROOT],
+      selection: { file: null, change: null, commit: { path: `${ROOT}/a.ts`, commit: COMMIT }, merge: "/etc/x" },
+      sideTab: "changes",
+    });
+    expect(restoreUiState(outside, ROOT)!.selection).toEqual(selectCommit(`${ROOT}/a.ts`, COMMIT));
+  });
+
+  test("selection 混合（无 merge）按 commit > change > file 取一", () => {
     const json = JSON.stringify({
       root: ROOT,
       expanded: [ROOT],

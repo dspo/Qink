@@ -94,12 +94,22 @@ const NOTES_MD = `# 待办（未跟踪演示文件）
 - 这个文件不在 git 索引里：树徽标绿色 U，diff 为空。
 `;
 
-const MERGE_TS = `// 冲突演示文件
+const MERGE_TS = `// 冲突演示文件（合并编辑器夹具：普通冲突 + diff3 base 冲突）
 <<<<<<< HEAD
 export const mode = "ours";
 =======
 export const mode = "theirs";
 >>>>>>> feature/mode
+
+export const shared = true;
+
+<<<<<<< HEAD
+export const limit = 10;
+||||||| merged common ancestors
+export const limit = 5;
+=======
+export const limit = 20;
+>>>>>>> feature/limit
 `;
 
 // --- 内存 git 夹具（读视图演示数据 + 写侧暂存/提交模拟，与宿主 GitService 契约同形） ---------

@@ -6,12 +6,12 @@
  * 状态变更防抖写桥，重载后读回恢复 selection / expanded / sideTab。
  *
  * 消毒纪律（restoreUiState）：寄存串是不可信输入——非法 JSON / root 不符
- * 一律 null（fresh 启动）；expanded 过滤 root 沙箱并去重；selection 三态
- * 互斥按 commit > change > file 优先级取一（commit 缺 hash 丢弃）；
+ * 一律 null（fresh 启动）；expanded 过滤 root 沙箱并去重；selection 四态
+ * 互斥按 merge > commit > change > file 优先级取一（commit 缺 hash 丢弃）；
  * sideTab 非法回 files。恢复结果保证可直接喂给 App 的既有路由。
  */
 import type { GitCommit } from "./bridge/types";
-import { EMPTY_SELECTION, selectChange, selectCommit, selectFile, type Selection } from "./selection";
+import { EMPTY_SELECTION, selectChange, selectCommit, selectFile, selectMerge, type Selection } from "./selection";
 
 export type SideTab = "files" | "changes" | "history" | "search";
 
@@ -79,11 +79,13 @@ function sanitizeCommit(raw: unknown, root: string): { path: string; commit: Git
   return { path, commit };
 }
 
-/** selection 消毒：三态互斥，按主区路由优先级 commit > change > file 取一；
- * 都不合法回空态（经 select* 构造，保证互斥不变量） */
+/** selection 消毒：四态互斥，按主区路由优先级 merge > commit > change > file
+ * 取一；都不合法回空态（经 select* 构造，保证互斥不变量） */
 function sanitizeSelection(raw: unknown, root: string): Selection {
   if (!raw || typeof raw !== "object") return EMPTY_SELECTION;
   const record = raw as Record<string, unknown>;
+  const merge = sandboxPath(record.merge, root);
+  if (merge) return selectMerge(merge);
   const commit = sanitizeCommit(record.commit, root);
   if (commit) return selectCommit(commit.path, commit.commit);
   const change = sandboxPath(record.change, root);

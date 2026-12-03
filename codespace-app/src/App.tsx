@@ -15,7 +15,10 @@
  * 跨文件搜索：SearchSession（防抖 + generation 作废）驻 App 层，切标签
  * 不丢查询与结果；点结果行 → 打开文件 + focusLine（token 递增）跳转，
  * 文件未加载时 Preview 先加载再跳；树/变更/提交的常规选择不带跳转。
- * 主区三态互斥的路由裁决在 selection.ts（纯函数，bun test 直接测）。
+ * 合并编辑器：冲突文件行「解决冲突」→ MergeView（MergeSession 加载冲突
+ * 文本、逐块选择、解决预览；应用 = writeText force + gitStage + 刷新状态，
+ * 成功后路由回该文件的变更 diff）。
+ * 主区四态互斥的路由裁决在 selection.ts（纯函数，bun test 直接测）。
  * 会内 UI 态保留：WebEngineView hide 即卸载、页面重载态归零——桥常驻
  * Loader 外，selection/expanded/sideTab 经 ui-state.ts 防抖写桥的 uiState
  * 属性，连桥时读回恢复（pagehide / hidden / cleanup 三路 flush 兜底）。
@@ -51,6 +54,7 @@ import {
   selectChange as routeChange,
   selectCommit as routeCommit,
   selectFile as routeFile,
+  selectMerge as routeMerge,
 } from "./selection";
 import { baseName, breadcrumbs, chainFromRoot, dirsToRefresh } from "./tree";
 import {
@@ -67,6 +71,7 @@ import { DiffView } from "./components/DiffView";
 import { CommitDiffView } from "./components/CommitDiffView";
 import { HistoryPanel } from "./components/HistoryPanel";
 import { SearchPanel } from "./components/SearchPanel";
+import { MergeView } from "./components/MergeView";
 
 interface Session {
   bridge: CodespaceBridge;
@@ -93,10 +98,11 @@ export function App() {
   const [dark, setDark] = useState(false);
   const [dirs, setDirs] = useState<Map<string, DirState>>(new Map());
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
-  /** 主区选择态（文件预览 / 变更 diff / 提交 diff 互斥，纯路由见 selection.ts） */
+  /** 主区选择态（文件预览 / 变更 diff / 提交 diff / 合并编辑器互斥，纯路由见 selection.ts） */
   const [selection, setSelection] = useState(EMPTY_SELECTION);
   const selected = selection.file;
   const changePath = selection.change;
+  const mergePath = selection.merge;
   const [showHidden, setShowHidden] = useState(false);
   const [sideTab, setSideTab] = useState<SideTab>("files");
   const [stagedView, setStagedView] = useState(false);
@@ -209,7 +215,9 @@ export function App() {
         setExpanded(expandedPaths);
         setSelection(selection);
         setSideTab(restored?.sideTab ?? "files");
-        if (selection.commit) {
+        if (selection.merge) {
+          bridge.reportTitle(`合并 · ${baseName(selection.merge)}`);
+        } else if (selection.commit) {
           const { path, commit } = selection.commit;
           bridge.reportTitle(`${shortHash(commit.hash)} · ${path ? baseName(path) : "仓库历史"}`);
         } else {
@@ -351,13 +359,14 @@ export function App() {
     const desired = new Set<string>([root, ...expanded]);
     if (selected) desired.add(selected);
     if (changePath) desired.add(changePath);
+    if (mergePath) desired.add(mergePath);
     const watched = watchedRef.current;
     const add = [...desired].filter((path) => !watched.has(path));
     const remove = [...watched].filter((path) => !desired.has(path));
     if (add.length > 0) session.bridge.watch(add);
     if (remove.length > 0) session.bridge.unwatch(remove);
     watchedRef.current = desired;
-  }, [session, root, expanded, selected, changePath]);
+  }, [session, root, expanded, selected, changePath, mergePath]);
 
   // 主题：只由桥的 dark 驱动（不读 prefers-color-scheme）
   useEffect(() => {
@@ -400,6 +409,13 @@ export function App() {
     setSelection(routeFile(path));
     setFocusLine((prev) => ({ path, line, token: (prev?.token ?? 0) + 1 }));
     sessionRef.current?.bridge.reportTitle(baseName(path));
+  }, []);
+
+  /** 解决冲突：主区开合并编辑器（与其余三态互斥） */
+  const selectMerge = useCallback((path: string) => {
+    setSelection(routeMerge(path));
+    setFocusLine(null);
+    sessionRef.current?.bridge.reportTitle(`合并 · ${baseName(path)}`);
   }, []);
 
   /** 点提交：文件历史看该提交对该文件的 diff；仓库级（path 空）看全提交 diff */
@@ -548,6 +564,7 @@ export function App() {
                 groupCommit={groupCommit}
                 onStagedChange={setStagedView}
                 onSelect={selectChange}
+                onResolve={selectMerge}
                 onRefresh={() => gitSession?.refresh()}
                 onStage={stageFiles}
                 onUnstage={unstageFiles}
@@ -577,7 +594,22 @@ export function App() {
           </div>
         </aside>
         <main className="content">
-          {view === "commit" && selection.commit ? (
+          {view === "merge" && mergePath && gitSession ? (
+            <MergeView
+              fs={session.api}
+              git={session.git}
+              status={gitSession}
+              path={mergePath}
+              root={root}
+              dark={dark}
+              onApplied={() => {
+                // 应用成功（write + stage 已落账，状态刷新已发起）：回变更视图
+                setSelection(routeChange(mergePath));
+                session.bridge.reportTitle(baseName(mergePath));
+              }}
+              onBack={() => selectChange(mergePath)}
+            />
+          ) : view === "commit" && selection.commit ? (
             <CommitDiffView
               api={session.git}
               path={selection.commit.path}

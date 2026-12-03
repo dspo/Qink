@@ -1462,6 +1462,34 @@ int run(QQmlApplicationEngine *engine)
             check(srNone["ok"].toBool() && srNone["matches"].toList().isEmpty(), "search：无匹配空列表（exit 1 非错误）");
             const QVariantMap srEmpty = csRpc(39, "search", "{\"query\":\"   \"}");
             check(srEmpty["ok"].toBool() && srEmpty["matches"].toList().isEmpty(), "search：空查询空列表");
+
+            // 合并冲突解决流：造真冲突 → readText 含标记 → writeText 解决 + stage → 不再 conflicted
+            QFile cfile(csRoot + "/conflict.txt");
+            if (cfile.open(QIODevice::WriteOnly)) { cfile.write("base\n"); cfile.close(); }
+            git({"add", "conflict.txt"});
+            git({"commit", "-q", "-m", "conflict base"});
+            git({"checkout", "-q", "-b", "conflict-other"});
+            if (cfile.open(QIODevice::WriteOnly)) { cfile.write("THEIRS\n"); cfile.close(); }
+            git({"commit", "-qam", "theirs"});
+            git({"checkout", "-q", "feature"});
+            if (cfile.open(QIODevice::WriteOnly)) { cfile.write("OURS\n"); cfile.close(); }
+            git({"commit", "-qam", "ours"});
+            git({"merge", "conflict-other"});
+            const QVariantMap cr = csRpc(40, "readText", QString("{\"path\":\"%1/conflict.txt\"}").arg(csRoot));
+            const QString crText = cr["text"].toString();
+            check(cr["ok"].toBool() && crText.contains("<<<<<<<") && crText.contains("=======")
+                      && crText.contains(">>>>>>>"),
+                  "冲突：readText 含冲突标记");
+            csRpc(41, "writeText", QString("{\"path\":\"%1/conflict.txt\",\"text\":\"RESOLVED\\n\",\"force\":true}").arg(csRoot));
+            csRpc(42, "gitStage", QString("{\"paths\":[\"%1/conflict.txt\"]}").arg(csRoot));
+            const QVariantMap cst = csRpc(43, "gitStatus", "{}");
+            bool stillConflicted = false;
+            for (const QVariant &e : cst["files"].toList()) {
+                const QVariantMap m = e.toMap();
+                if (m["path"].toString().endsWith("/conflict.txt") && m["status"].toString() == "conflicted")
+                    stillConflicted = true;
+            }
+            check(!stillConflicted, "冲突解决：writeText + stage 后不再 conflicted");
         }
 
         QDir(qEnvironmentVariable("STEER_STATE_ROOT")).removeRecursively();
