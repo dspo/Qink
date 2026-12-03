@@ -35,6 +35,10 @@ Item {
     property bool findOpen: false
     property var _hits: []
     property int _hitCursor: -1
+    // 当前命中游标（delegate 行内染色消费：hit 且 hitSeq===hitCursor）
+    readonly property int hitCursor: _hitCursor
+    // 命中行内染色面（warn 同色低透明度铺底，与命中环同语义）
+    readonly property color hitTint: Qt.rgba(Theme.warn.r, Theme.warn.g, Theme.warn.b, 0.12)
 
     readonly property alias listView: list
 
@@ -412,8 +416,19 @@ Item {
                     id: userGate
                     required property string text
                     required property bool folded
+                    required property bool hit
+                    required property int hitSeq
+                    // 当前查找命中行内染色（随滚动原位移动，命中环不追踪滚动）
+                    readonly property bool hitActive: hit && root.hitCursor === hitSeq
                     width: ListView.view ? ListView.view.width : 0
                     height: folded || !userBubble.visible ? 0 : userBubble.height
+
+                    Rectangle {
+                        anchors.fill: parent
+                        z: -1
+                        visible: userGate.hitActive
+                        color: root.hitTint
+                    }
 
                     // 模型角色 text 按 required 属性名自动注入（DelegateChooser 语义）
                     UserBubble {
@@ -428,64 +443,80 @@ Item {
             DelegateChoice {
                 roleValue: "userQuoted"
 
-                Column {
-                    id: quotedUser
+                // 染色门：Column 定位器不能挂 anchors 铺底矩形，外置 Item 门承载
+                Item {
+                    id: quotedGate
                     required property string text
                     required property string metaJson
                     required property bool folded
+                    required property bool hit
+                    required property int hitSeq
+                    readonly property bool hitActive: hit && root.hitCursor === hitSeq
                     width: ListView.view ? ListView.view.width : 0
-                    height: folded ? 0 : implicitHeight
+                    height: folded ? 0 : quotedUser.implicitHeight
                     visible: !folded
-                    spacing: 6
 
-                    readonly property var quotes: {
-                        try {
-                            const parsed = JSON.parse(quotedUser.metaJson || "[]")
-                            return Array.isArray(parsed) ? parsed : []
-                        } catch (e) {
-                            return []
-                        }
+                    Rectangle {
+                        anchors.fill: parent
+                        z: -1
+                        visible: quotedGate.hitActive
+                        color: root.hitTint
                     }
 
-                    UserBubble {
+                    Column {
+                        id: quotedUser
                         width: parent.width
-                        text: quotedUser.text
-                    }
-
-                    // recap chips（引用摘要槽）：P2 选区→引用链路来源，schema 就绪
-                    Flow {
-                        width: parent.width
-                        layoutDirection: Qt.RightToLeft
                         spacing: 6
-                        visible: quotedUser.quotes.length > 0
 
-                        Repeater {
-                            model: quotedUser.quotes
+                        readonly property var quotes: {
+                            try {
+                                const parsed = JSON.parse(quotedGate.metaJson || "[]")
+                                return Array.isArray(parsed) ? parsed : []
+                            } catch (e) {
+                                return []
+                            }
+                        }
 
-                            Rectangle {
-                                id: recapChip
-                                required property var modelData
-                                readonly property string label: {
-                                    const snippet = String(modelData.text || "").replace(/\s+/g, " ").trim()
-                                    const head = snippet.length > 26 ? snippet.slice(0, 26) + "…" : snippet
-                                    const comment = String(modelData.comment || "").trim()
-                                    return comment ? "❝ " + head + " · " + comment : "❝ " + head
-                                }
-                                width: Math.min(recapText.implicitWidth + 20, quotedUser.width * 0.72)
-                                height: 26
-                                radius: 13
-                                color: Theme.brandTint
-                                border.width: 1
-                                border.color: Theme.primary
+                        UserBubble {
+                            width: parent.width
+                            text: quotedGate.text
+                        }
 
-                                Text {
-                                    id: recapText
-                                    anchors.centerIn: parent
-                                    width: parent.width - 16
-                                    text: recapChip.label
-                                    color: Theme.primary
-                                    font.pixelSize: 11
-                                    elide: Text.ElideRight
+                        // recap chips（引用摘要槽）：P2 选区→引用链路来源，schema 就绪
+                        Flow {
+                            width: parent.width
+                            layoutDirection: Qt.RightToLeft
+                            spacing: 6
+                            visible: quotedUser.quotes.length > 0
+
+                            Repeater {
+                                model: quotedUser.quotes
+
+                                Rectangle {
+                                    id: recapChip
+                                    required property var modelData
+                                    readonly property string label: {
+                                        const snippet = String(modelData.text || "").replace(/\s+/g, " ").trim()
+                                        const head = snippet.length > 26 ? snippet.slice(0, 26) + "…" : snippet
+                                        const comment = String(modelData.comment || "").trim()
+                                        return comment ? "❝ " + head + " · " + comment : "❝ " + head
+                                    }
+                                    width: Math.min(recapText.implicitWidth + 20, quotedGate.width * 0.72)
+                                    height: 26
+                                    radius: 13
+                                    color: Theme.brandTint
+                                    border.width: 1
+                                    border.color: Theme.primary
+
+                                    Text {
+                                        id: recapText
+                                        anchors.centerIn: parent
+                                        width: parent.width - 16
+                                        text: recapChip.label
+                                        color: Theme.primary
+                                        font.pixelSize: 11
+                                        elide: Text.ElideRight
+                                    }
                                 }
                             }
                         }
@@ -496,47 +527,63 @@ Item {
             DelegateChoice {
                 roleValue: "assistant"
 
-                Column {
-                    id: assistantDel
+                // 染色门：Column 定位器不能挂 anchors 铺底矩形，外置 Item 门承载
+                Item {
+                    id: assistantGate
                     required property string rowId
                     required property string text
                     required property string thoughts
                     required property bool streaming
                     required property bool folded
+                    required property bool hit
+                    required property int hitSeq
+                    readonly property bool hitActive: hit && root.hitCursor === hitSeq
                     width: ListView.view ? ListView.view.width : 0
-                    height: folded ? 0 : implicitHeight
+                    height: folded ? 0 : assistantDel.implicitHeight
                     visible: !folded
-                    spacing: 8
 
-                    ThinkingCard {
-                        width: parent.width
-                        visible: assistantDel.thoughts !== ""
-                        thoughts: assistantDel.thoughts
-                        streaming: assistantDel.streaming
-                    }
-                    MarkdownBlocks {
-                        id: mdb
-                        width: parent.width
-                        rowId: assistantDel.rowId
-                        text: assistantDel.text
-                        streaming: assistantDel.streaming
-                        // R2 契约面：selectionController 守卫式注入（属性未落地
-                        // no-op，落地即激活只读 TextEdit 注释模式）
-                        Component.onCompleted: root.attachSelection(mdb)
+                    Rectangle {
+                        anchors.fill: parent
+                        z: -1
+                        visible: assistantGate.hitActive
+                        color: root.hitTint
                     }
 
-                    // 流式光标：▍呼吸（reduced-motion 下静默常显）
-                    Text {
-                        visible: assistantDel.streaming
-                        text: "▍"
-                        color: Theme.primary
-                        font.pixelSize: 14
-                        OpacityAnimator on opacity {
-                            from: 1
-                            to: 0.15
-                            duration: 500
-                            loops: Animation.Infinite
-                            running: assistantDel.streaming
+                    Column {
+                        id: assistantDel
+                        width: parent.width
+                        spacing: 8
+
+                        ThinkingCard {
+                            width: parent.width
+                            visible: assistantGate.thoughts !== ""
+                            thoughts: assistantGate.thoughts
+                            streaming: assistantGate.streaming
+                        }
+                        MarkdownBlocks {
+                            id: mdb
+                            width: parent.width
+                            rowId: assistantGate.rowId
+                            text: assistantGate.text
+                            streaming: assistantGate.streaming
+                            // R2 契约面：selectionController 守卫式注入（属性未落地
+                            // no-op，落地即激活只读 TextEdit 注释模式）
+                            Component.onCompleted: root.attachSelection(mdb)
+                        }
+
+                        // 流式光标：▍呼吸（reduced-motion 下静默常显）
+                        Text {
+                            visible: assistantGate.streaming
+                            text: "▍"
+                            color: Theme.primary
+                            font.pixelSize: 14
+                            OpacityAnimator on opacity {
+                                from: 1
+                                to: 0.15
+                                duration: 500
+                                loops: Animation.Infinite
+                                running: assistantGate.streaming
+                            }
                         }
                     }
                 }
@@ -547,10 +594,22 @@ Item {
 
                 // 全部角色（index/text/toolName/.../streaming）由模型按 required 名注入
                 ToolCard {
+                    id: toolDel
                     required property bool folded
+                    required property bool hit
+                    required property int hitSeq
+                    readonly property bool hitActive: hit && root.hitCursor === hitSeq
                     width: ListView.view ? ListView.view.width : 0
                     height: folded ? 0 : implicitHeight
                     visible: !folded
+
+                    // 当前命中行内染色：z:-1 沉到卡内容之下、卡底色之上
+                    Rectangle {
+                        anchors.fill: parent
+                        z: -1
+                        visible: toolDel.hitActive
+                        color: root.hitTint
+                    }
                 }
             }
 
@@ -562,6 +621,9 @@ Item {
                     required property string text
                     required property string severity
                     required property bool folded
+                    required property bool hit
+                    required property int hitSeq
+                    readonly property bool hitActive: hit && root.hitCursor === hitSeq
                     width: ListView.view ? ListView.view.width : 0
                     height: folded ? 0 : noteText.implicitHeight + 16
                     visible: !folded
@@ -569,6 +631,14 @@ Item {
                     color: Theme.inset
                     border.width: 1
                     border.color: noteDel.severity === "warn" ? Theme.warn : Theme.borderColor
+
+                    Rectangle {
+                        anchors.fill: parent
+                        z: -1
+                        visible: noteDel.hitActive
+                        color: root.hitTint
+                        radius: parent.radius
+                    }
 
                     Text {
                         id: noteText
@@ -592,6 +662,9 @@ Item {
                     required property string toolStatus
                     required property string childrenJson
                     required property bool folded
+                    required property bool hit
+                    required property int hitSeq
+                    readonly property bool hitActive: hit && root.hitCursor === hitSeq
                     width: ListView.view ? ListView.view.width : 0
                     height: folded ? 0 : 32
                     visible: !folded
@@ -599,6 +672,14 @@ Item {
                     color: Theme.card
                     border.width: 1
                     border.color: Theme.borderColor
+
+                    Rectangle {
+                        anchors.fill: parent
+                        z: -1
+                        visible: subDel.hitActive
+                        color: root.hitTint
+                        radius: parent.radius
+                    }
 
                     readonly property var subSteps: {
                         try {
@@ -641,55 +722,72 @@ Item {
             DelegateChoice {
                 roleValue: "workflow"
 
-                Column {
-                    id: wfDel
+                // 染色门：Column 定位器不能挂 anchors 铺底矩形，外置 Item 门承载
+                Item {
+                    id: wfGate
                     required property string text
                     required property string childrenJson
                     required property bool folded
+                    required property bool hit
+                    required property int hitSeq
+                    readonly property bool hitActive: hit && root.hitCursor === hitSeq
                     width: ListView.view ? ListView.view.width : 0
-                    height: folded ? 0 : implicitHeight
+                    height: folded ? 0 : wfDel.implicitHeight
                     visible: !folded
-                    spacing: 4
 
-                    readonly property var nodes: {
-                        try {
-                            const parsed = JSON.parse(wfDel.childrenJson || "[]")
-                            return Array.isArray(parsed) ? parsed : []
-                        } catch (e) {
-                            return []
+                    Rectangle {
+                        anchors.fill: parent
+                        z: -1
+                        visible: wfGate.hitActive
+                        color: root.hitTint
+                    }
+
+                    Column {
+                        id: wfDel
+                        width: parent.width
+                        spacing: 4
+
+                        readonly property var nodes: {
+                            try {
+                                const parsed = JSON.parse(wfGate.childrenJson || "[]")
+                                return Array.isArray(parsed) ? parsed : []
+                            } catch (e) {
+                                return []
+                            }
                         }
-                    }
 
-                    Text {
-                        text: "⌗ " + wfDel.text
-                        color: Theme.foreground
-                        font.pixelSize: 13
-                    }
-                    Row {
-                        spacing: 8
+                        Text {
+                            text: "⌗ " + wfGate.text
+                            color: Theme.foreground
+                            font.pixelSize: 13
+                        }
 
-                        Repeater {
-                            model: wfDel.nodes
+                        Row {
+                            spacing: 8
 
-                            Row {
-                                id: nodeRow
-                                required property var modelData
-                                spacing: 4
+                            Repeater {
+                                model: wfDel.nodes
 
-                                Rectangle {
-                                    width: 8
-                                    height: 8
-                                    radius: 4
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    color: nodeRow.modelData.status === "completed" ? Theme.up
-                                        : nodeRow.modelData.status === "running" ? Theme.info
-                                        : Theme.track
-                                }
-                                Text {
-                                    text: nodeRow.modelData.label
-                                    color: nodeRow.modelData.status === "pending" ? Theme.faint : Theme.foreground
-                                    font.pixelSize: 12
-                                    anchors.verticalCenter: parent.verticalCenter
+                                Row {
+                                    id: nodeRow
+                                    required property var modelData
+                                    spacing: 4
+
+                                    Rectangle {
+                                        width: 8
+                                        height: 8
+                                        radius: 4
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        color: nodeRow.modelData.status === "completed" ? Theme.up
+                                            : nodeRow.modelData.status === "running" ? Theme.info
+                                            : Theme.track
+                                    }
+                                    Text {
+                                        text: nodeRow.modelData.label
+                                        color: nodeRow.modelData.status === "pending" ? Theme.faint : Theme.foreground
+                                        font.pixelSize: 12
+                                        anchors.verticalCenter: parent.verticalCenter
+                                    }
                                 }
                             }
                         }
@@ -704,6 +802,9 @@ Item {
                     required property string kind
                     required property string text
                     required property bool folded
+                    required property bool hit
+                    required property int hitSeq
+                    readonly property bool hitActive: hit && root.hitCursor === hitSeq
                     width: ListView.view ? ListView.view.width : 0
                     height: folded ? 0 : fallbackText.implicitHeight + 16
                     visible: !folded
@@ -711,6 +812,14 @@ Item {
                     color: Theme.inset
                     border.width: 1
                     border.color: Theme.borderColor
+
+                    Rectangle {
+                        anchors.fill: parent
+                        z: -1
+                        visible: fallbackDel.hitActive
+                        color: root.hitTint
+                        radius: parent.radius
+                    }
 
                     Text {
                         id: fallbackText
@@ -769,8 +878,8 @@ Item {
         onJumpRequested: (rowIndex) => root.jumpToRow(rowIndex)
     }
 
-    // 当前命中环：FindBar 虚拟定位跳转后的瞬时高亮（模型侧 hit/hitSeq 角色
-    // 同步写入行模型，delegate 侧可自行消费做行内高亮）
+    // 当前命中环：FindBar 虚拟定位跳转后的外圈高亮（行内铺底染色由各
+    // delegate 消费 hit/hitSeq 完成——环不追踪滚动，行内染色随行原位移动）
     Rectangle {
         id: hitRing
         visible: false
@@ -796,7 +905,10 @@ Item {
         anchors.rightMargin: 8
         visible: root.findOpen
         z: 20
-        onSearchRequested: (q) => root.runFind(q)
+        // query 以 FindBar 输入框实时值为准（signal 形参在 text 变更通知内
+        // 读到滞后旧值——实测 readonly query 绑定此刻尚未重估），计数/跳转
+        // 语义不变
+        onSearchRequested: (_q) => root.runFind(findBar.inputText)
         onNextRequested: root.findNext()
         onPreviousRequested: root.findPrevious()
         onClosed: root.closeFind()

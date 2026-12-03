@@ -39,41 +39,16 @@ Item {
     readonly property alias transcriptView: transcript
 
     Component.onCompleted: {
-        attachQuoteComposer()
+        composer.quoteComposer = quoteComposerComp
         if (root.autoOpen)
             root.begin()
     }
 
-    // S 泳道契约面守卫：Composer 的 quoteComposer 槽位（Component 槽位）未
-    // 落地时 no-op（回退宿主直挂 QuoteComposer 顶上）；落地后注入 annotate/
-    // QuoteComposer 实例 Component，回退宿主随即自动收起（active 条件失效）。
-    // 动态面经 var 形参访问（契约属性由并行泳道交付，静态类型面暂不存在）。
-    function slotDefined(host) {
-        return host !== null && host.quoteComposer !== undefined
-    }
-
-    function attachQuoteComposer() {
-        if (root.slotDefined(composer) && composerQuoteSlot(composer) === null)
-            composerQuoteSlotAssign(composer, quoteComposerComp)
-    }
-
-    function composerQuoteSlot(host) {
-        return host.quoteComposer
-    }
-
-    function composerQuoteSlotAssign(host, comp) {
-        host.quoteComposer = comp
-    }
-
-    // 「引用并批注」落点：info 进 QuoteComposer（回退宿主期直挂实例）；
-    // S 槽位落地后由 Composer 托管实例（访问面由 Composer 暴露，跨泳道对接点）
+    // 「引用并批注」落点：info 经 Composer 托管访问面进 QuoteComposer
+    // （Composer.addQuote 转发槽位 Loader.item；输入框唯一在 Composer，
+    // 托管实例 showInput=false 防双输入）
     function addQuote(info) {
-        if (quoteSlot.active && quoteSlot.item)
-            quoteComposerAdd(quoteSlot.item, info)
-    }
-
-    function quoteComposerAdd(quoteTarget, info) {
-        quoteTarget.addQuote(info)
+        composer.addQuote(info)
     }
 
     // 发送路由（real+mock 同面）：冻结契约 sendUser(text, quotes)；
@@ -191,7 +166,7 @@ Item {
     TranscriptView {
         id: transcript
         anchors.top: parent.top
-        anchors.bottom: quoteSlot.top
+        anchors.bottom: composer.top
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.bottomMargin: 8
@@ -209,29 +184,8 @@ Item {
         coordinateRoot: transcript
     }
 
-    // QuoteComposer 回退宿主：S 泳道 Composer 槽位未落地期间直挂（chips+批注+
-    // 发送链路在本泳道内完整可用）；槽位落地后注入生效，此 Loader 自动收起
-    Loader {
-        id: quoteSlot
-        anchors.left: parent.left
-        anchors.right: parent.right
-        anchors.bottom: composer.top
-        anchors.margins: 12
-        active: !root.slotDefined(composer)
-        sourceComponent: fallbackQuoteComp
-    }
-
-    Component {
-        id: fallbackQuoteComp
-
-        QuoteComposer {
-            showInput: true
-            onCompose: (text, quotes) => root.routeSend(text, quotes)
-        }
-    }
-
-    // 注入 S 泳道 Composer 槽位的 Component（托管模式：消息正文用 Composer
-    // 的输入框，自带输入收起，避免双输入）
+    // 注入 Composer 槽位的 Component（托管模式：消息正文用 Composer 的输入框，
+    // 自带输入收起，避免双输入）
     Component {
         id: quoteComposerComp
 
@@ -247,7 +201,7 @@ Item {
         anchors.right: parent.right
         anchors.bottom: parent.bottom
         anchors.margins: 12
-        onSend: (text, quotes) => root.routeSend(text, quotes)
+        onCompose: (text, quotes) => root.routeSend(text, quotes)
     }
 
     // 活态条：busy 时在 composer 上缘给细进度线（Doherty 400ms 反馈）

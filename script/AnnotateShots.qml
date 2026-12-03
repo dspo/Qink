@@ -1,9 +1,9 @@
 // P2 泳道 N 注释矩阵截图台架（bench 工具，不进应用模块、不过 qmllint 门槛）。
 //
-// 生产组件面：SelectionController / SelectionMenu / QuoteComposer / QuoteChip
-// 全部经 Steer 模块直用生产版。fixture 只替代 MarkdownBlocks 的块暴露面
-// （R2 泳道契约形状：selectableBlock 标记 + {rowId, blockId, textEdit}）——
-// R2 落地合并后，本台架的 fixture 可切到生产 MarkdownBlocks 复拍。
+// 生产组件面：MarkdownBlocks（selectionController 真钩子，注释模式 md 块
+// 注册契约三元组）+ SelectionController / SelectionMenu / QuoteComposer /
+// QuoteChip 全部经 Steer 模块直用生产版。选区由 beginAtMeta/updateAtMeta
+// 程序化驱动（生产注册面，与 in-app 契约同路）。
 //
 // 用法：script/annotate-shots.sh 写 <bench-copy-dir>/annotate-config.json 后
 //   QT_QPA_PLATFORM=offscreen qml -I <bench-copy-dir> script/AnnotateShots.qml
@@ -28,7 +28,7 @@ ApplicationWindow {
     readonly property string step: cfg ? (cfg.step || "") : ""
 
     property string payloadText: ""
-    property string statusText: "fixture 台架：生产 annotate 组件 + R2 契约形状块面"
+    property string statusText: "生产块面台架：MarkdownBlocks（selectionController 真钩子）× 生产 annotate 组件"
 
     title: "annotate bench"
 
@@ -57,17 +57,18 @@ ApplicationWindow {
     }
 
     // cfg 就绪后下一轮事件循环再驱动（绑定落定）
-    // fixture delegate 是懒实例化（offscreen 首帧前 itemAtIndex 为 null）：
-    // 轮询到首个 delegate 挂载后才驱动步骤，否则选区块收集为空
+    // 生产块是懒实例化（offscreen 首帧前未挂载），且注释模式 TextEdit 创建
+    // 即向控制器登记：轮询到首行 delegate 挂载且登记数落定后才驱动步骤
     Timer {
         id: boot
         interval: 100
         repeat: true
         triggeredOnStart: true
         onTriggered: {
-            if (fixtureList.count === 0)
-                win.buildFixture()
-            if (fixtureList.count > 0 && fixtureList.itemAtIndex(0) !== null) {
+            if (rows.count === 0)
+                win.buildRows()
+            if (rows.count > 0 && prodList.itemAtIndex(0) !== null
+                    && selector.registeredCount >= win.expectedBlocks()) {
                 boot.stop()
                 win.runStep()
             }
@@ -92,63 +93,30 @@ ApplicationWindow {
         }
     }
 
-    // fixture 转录：块级行模型（稳定块 ID a1:0..、a2:0..；含表格块验证
-    // 私有区清洗）。锚定演练的流式追加只动文本，不换 rowId/blockId。
+    // 生产转录：每行一个生产 MarkdownBlocks（MarkdownSplit 稳定块 ID
+    // rowId:seq；含表格行验证私有区清洗）。锚定演练只动文本，rowId 不变。
     // ListElement 不吃脚本值，运行时 append 构建。
-    ListModel { id: fixtureRows }
+    ListModel { id: rows }
 
-    function buildFixture() {
-        fixtureRows.append({ rowId: "a1", blockId: "a1:0", blockText: "## 注释矩阵 fixture\n\n第一段：跨 delegate 选区由 SelectionController 协调多个只读 TextEdit 的 select(start,end) 完成。" })
-        fixtureRows.append({ rowId: "a1", blockId: "a1:1", blockText: "第二段：拖过不可选块时按纵向距离吸附最近文本块；松开后菜单贴选区包围盒并集。" })
-        fixtureRows.append({ rowId: "a1", blockId: "a1:2", blockText: "| 列甲 | 列乙 |\n| --- | --- |\n| 清洗前 | 文本含引擎私有区标记 |\n| 清洗后 | 引用只留可见字符 |" })
-        fixtureRows.append({ rowId: "a2", blockId: "a2:0", blockText: "第三段：锚点固化 {rowId, blockId, start, end}，跨块引用保留全部锚点。" })
-        fixtureRows.append({ rowId: "a2", blockId: "a2:1", blockText: "第四段：chips 内文本创建即冻结，流式追加与复用回收不回写。" })
-        fixtureRows.append({ rowId: "a2", blockId: "a2:2", blockText: "第五段：滚动位移使已提交选区作废；已入 composer 的引用不受影响。" })
+    function buildRows() {
+        rows.append({ rowId: "a1", text: "## 注释矩阵（生产块面）\n\n第一段：跨 delegate 选区由 SelectionController 协调多个只读 TextEdit 的 select(start,end) 完成。" })
+        rows.append({ rowId: "a2", text: "第二段：拖过不可选块时按纵向距离吸附最近文本块；松开后菜单贴选区包围盒并集。" })
+        rows.append({ rowId: "a3", text: "| 列甲 | 列乙 |\n| --- | --- |\n| 清洗前 | 文本含引擎私有区标记 |\n| 清洗后 | 引用只留可见字符 |" })
+        rows.append({ rowId: "a4", text: "第三段：锚点固化 {rowId, blockId, start, end}，跨块引用保留全部锚点。" })
+        rows.append({ rowId: "a5", text: "第四段：chips 内文本创建即冻结，流式追加与复用回收不回写。" })
+        rows.append({ rowId: "a6", text: "第五段：滚动位移使已提交选区作废；已入 composer 的引用不受影响。" })
+    }
+
+    // 期望登记数：生产 MarkdownSplit 的 md 块不按空行细分，每行文本
+    // （含标题+段落、表格）各产生 1 个 md 块，无代码/公式分隔块
+    function expectedBlocks() {
+        return rows.count
     }
 
     SelectionController {
         id: selector
-        listView: fixtureList
+        listView: prodList
         coordinateRoot: overlay
-    }
-
-    // R2 契约形状的可选块（fixture；生产为 MarkdownBlocks 只读 TextEdit 模式）
-    Component {
-        id: fixtureRow
-
-        TextEdit {
-            id: blockEdit
-            required property string rowId
-            required property string blockId
-            required property string blockText
-            // 契约暴露面：selectableBlock 标记 + {rowId, blockId, textEdit}
-            property bool selectableBlock: true
-            text: blockText
-            textFormat: TextEdit.MarkdownText
-            readOnly: true
-            selectByMouse: false
-            selectByKeyboard: false
-            activeFocusOnPress: false
-            persistentSelection: true
-            wrapMode: TextEdit.Wrap
-            color: Theme.foreground
-            font.pixelSize: 14
-            width: ListView.view ? ListView.view.width : 0
-            selectionColor: Qt.rgba(Theme.primary.r, Theme.primary.g, Theme.primary.b, 0.45)
-
-            MouseArea {
-                anchors.fill: parent
-                cursorShape: Qt.IBeamCursor
-                acceptedButtons: Qt.LeftButton
-                onPressed: (mouse) => selector.beginFromItem(blockEdit, mouse.x, mouse.y)
-                onPositionChanged: (mouse) => {
-                    if (selector.dragging)
-                        selector.updateFromItem(blockEdit, mouse.x, mouse.y)
-                }
-                onReleased: selector.finishDrag()
-                onCanceled: selector.cancelDrag()
-            }
-        }
     }
 
     Item {
@@ -165,7 +133,7 @@ ApplicationWindow {
                 spacing: 8
 
                 Text {
-                    text: qsTr("注释矩阵（fixture 块面 × 生产 annotate 组件）")
+                    text: qsTr("注释矩阵（生产 MarkdownBlocks 块面 × 生产 annotate 组件）")
                     color: Theme.foreground
                     font.pixelSize: 14
                     font.bold: true
@@ -183,7 +151,7 @@ ApplicationWindow {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
 
-                // 左：fixture 转录（锚定布局，bench 工具求确定性）
+                // 左：生产转录（锚定布局，bench 工具求确定性）
                 Rectangle {
                     id: listPanel
                     anchors.top: parent.top
@@ -195,18 +163,35 @@ ApplicationWindow {
                     border.color: Theme.borderColor
 
                     ListView {
-                        id: fixtureList
+                        id: prodList
                         anchors.fill: parent
                         anchors.margins: 8
                         clip: true
                         spacing: 14
-                        model: fixtureRows
-                        delegate: fixtureRow
+                        model: rows
+                        // 角色门：MarkdownBlocks 是 Bound 组件，作 delegate 根
+                        // 不参与隐式注入——外置 Item 门接角色，显式传给它
+                        // （与 TranscriptView assistantGate 同款模式）
+                        delegate: Item {
+                            id: rowGate
+                            required property string rowId
+                            required property string text
+                            width: ListView.view ? ListView.view.width : 0
+                            height: mdb.implicitHeight
+
+                            MarkdownBlocks {
+                                id: mdb
+                                width: parent.width
+                                rowId: rowGate.rowId
+                                text: rowGate.text
+                                selectionController: selector
+                            }
+                        }
                     }
 
                     // 滚动即清选区（与生产 TranscriptView 同语义）
                     Connections {
-                        target: fixtureList
+                        target: prodList
                         function onContentYChanged() {
                             if (selector.current !== null && !selector.dragging)
                                 selector.clearSelection()
@@ -319,20 +304,20 @@ ApplicationWindow {
     function runStep() {
         const s = win.step
         if (s === "select1") {
-            // 单块内跨行选区 → 菜单（字符 6→200，钳到块尾覆盖多行）
+            // 单块内跨行选区 → 菜单（字符 6→200，钳到块尾覆盖标题+段落多行）
             if (win.buildQuoteForStep("a1", "a1:0", 6, "a1", "a1:0", 200))
                 win.statusText = "单块跨行选区就绪（菜单应贴上方）"
         } else if (s === "select2") {
-            // 跨行跨块选区：a1:1 中部 → a2:2 中部（途经表格块，验证私有区清洗）
-            if (win.buildQuoteForStep("a1", "a1:1", 10, "a2", "a2:2", 20))
-                win.statusText = "跨行跨块选区就绪（2 行 5 块）"
+            // 跨行跨块选区：a1:0 中部 → a4:0 中部（途经表格块，验证私有区清洗）
+            if (win.buildQuoteForStep("a1", "a1:0", 10, "a4", "a4:0", 20))
+                win.statusText = "跨行跨块选区就绪（2 行 4 块，途经表格块）"
         } else if (s === "chips") {
-            if (win.buildQuoteForStep("a1", "a1:1", 10, "a2", "a2:2", 20)) {
+            if (win.buildQuoteForStep("a1", "a1:0", 10, "a4", "a4:0", 20)) {
                 win.commitSelection()
                 composer.setComment(0, "这一段的吸附行为和锚点固化要重点复核")
             }
         } else if (s === "payload") {
-            if (win.buildQuoteForStep("a1", "a1:1", 10, "a2", "a2:2", 20)) {
+            if (win.buildQuoteForStep("a1", "a1:0", 10, "a4", "a4:0", 20)) {
                 win.commitSelection()
                 composer.setComment(0, "跨块引用 payload 形状检查")
                 composer.messageText = "看一下 payload"
@@ -340,15 +325,15 @@ ApplicationWindow {
             }
         } else if (s === "anchor") {
             // 锚定稳定性演练：建引用 → 快照 → 流式追加 → 断言不变
-            if (win.buildQuoteForStep("a1", "a1:0", 0, "a2", "a2:2", 30)) {
+            if (win.buildQuoteForStep("a1", "a1:0", 0, "a6", "a6:0", 20)) {
                 win.commitSelection()
                 const before = JSON.stringify(composer.quotes)
-                // 流式追加：同 rowId/blockId 文本生长 + 追加新块
-                fixtureRows.setProperty(0, "blockText",
-                    fixtureRows.get(0).blockText + " 流式追加的增量文本，锚点不应漂移。")
-                fixtureRows.append({
-                    rowId: "a3", blockId: "a3:0",
-                    blockText: "第六段：流式追加后的新块（复用池重排不影响已固化引用）。"
+                // 流式追加：首行文本生长（尾块原地扩）+ 追加新行
+                rows.setProperty(0, "text",
+                    rows.get(0).text + " 流式追加的增量文本，锚点不应漂移。")
+                rows.append({
+                    rowId: "a7",
+                    text: "第六段：流式追加后的新块（复用池重排不影响已固化引用）。"
                 })
                 const after = JSON.stringify(composer.quotes)
                 const ok = before === after
@@ -356,7 +341,7 @@ ApplicationWindow {
                 win.statusText = ok ? "锚定稳定：引用文本+锚点不变（ANCHOR OK）" : "锚点漂移！"
             }
         } else if (s === "send") {
-            if (win.buildQuoteForStep("a1", "a1:1", 10, "a2", "a2:2", 20)) {
+            if (win.buildQuoteForStep("a1", "a1:0", 10, "a4", "a4:0", 20)) {
                 win.commitSelection()
                 composer.setComment(0, "随消息发送的引用")
                 composer.messageText = "带引用发送（payload 面板即 sendUser 入参）"

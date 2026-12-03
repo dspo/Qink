@@ -1,5 +1,5 @@
 #!/bin/sh
-# P2 泳道 N 验收截图：注释矩阵（fixture 块面 × 生产 annotate 组件）+
+# P2 泳道 N 验收截图：注释矩阵（生产 MarkdownBlocks 块面 × 生产 annotate 组件）+
 # 轮折叠/导航/查找（生产 ThinkingSheet）+ recap chips（生产 tour）。
 # 用法：script/annotate-shots.sh（需先完成一次 cmake 构建）
 # 产物落 build/shots/annotate/：
@@ -20,13 +20,20 @@ cd "$ROOT"
 
 BENCH_DIR=build/bench
 SHOTS_DIR=build/shots/annotate
-mkdir -p "$BENCH_DIR/Steer/thinking/annotate" "$SHOTS_DIR"
+mkdir -p "$BENCH_DIR/Steer/thinking/annotate" "$BENCH_DIR/Steer/thinking/suggest" "$SHOTS_DIR"
 
 cp build/Steer/qmldir "$BENCH_DIR/Steer/qmldir"
 cp build/Steer/Steer.qmltypes "$BENCH_DIR/Steer/Steer.qmltypes"
 cp Steer/*.qml "$BENCH_DIR/Steer/"
 cp Steer/thinking/*.qml Steer/thinking/*.js "$BENCH_DIR/Steer/thinking/"
+# 生产 MarkdownBlocks 静态 import "math"/"mermaid"：子目录整树必须随拷贝
+# （否则 bench 加载 MarkdownBlocks 即失败，同 thinking-shots.sh）
+rm -rf "$BENCH_DIR/Steer/thinking/math" "$BENCH_DIR/Steer/thinking/mermaid"
+cp -R Steer/thinking/math "$BENCH_DIR/Steer/thinking/math"
+cp -R Steer/thinking/mermaid "$BENCH_DIR/Steer/thinking/mermaid"
 cp Steer/thinking/annotate/*.qml "$BENCH_DIR/Steer/thinking/annotate/"
+# Composer 经模块 singleton 加载链拉起 suggest 子树：qml + js 必须随拷贝
+cp Steer/thinking/suggest/*.qml Steer/thinking/suggest/*.js "$BENCH_DIR/Steer/thinking/suggest/"
 sed -e '/^prefer /d' -e 's/ 1\.0 / /' -e 's| Steer/| |g' "$BENCH_DIR/Steer/qmldir" > "$BENCH_DIR/Steer/qmldir.tmp"
 mv "$BENCH_DIR/Steer/qmldir.tmp" "$BENCH_DIR/Steer/qmldir"
 

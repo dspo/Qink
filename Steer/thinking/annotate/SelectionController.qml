@@ -3,10 +3,11 @@ import QtQuick
 
 // 跨 delegate 选区控制器（P2 注释链路生产版）。
 //
-// 消费面（跨泳道契约）：MarkdownBlocks 在 selectionController 非 null 时把 md 块
-// 切成只读 TextEdit，并以 `selectableBlock: true` 标记 + {rowId, blockId, textEdit}
-// 元数据暴露给本控制器（R2 泳道交付；QML Text 无选区 API——Qt 6.12 实测，
-// 跨块真选区只能由多个 TextEdit 的 select(start,end) 协调而成）。
+// 消费面（跨泳道契约，两种块形状合流）：MarkdownBlocks 在 selectionController
+// 非 null 时把 md 块切成只读 TextEdit，创建即调 registerBlock 登记契约三元组
+// {rowId, blockId, textEdit}（生产路径）；bench fixture 块以 `selectableBlock:
+// true` 标记 + 同款元数据挂在块上（遍历路径）。QML Text 无选区 API——Qt 6.12
+// 实测，跨块真选区只能由多个 TextEdit 的 select(start,end) 协调而成。
 //
 // 契约细节：
 //   - 块枚举走 ListView.contentItem 遍历（复用池/delegate 容器不设限），
@@ -31,29 +32,46 @@ QtObject {
     property var selectedItems: []
     // 最近一次完成（鼠标松开）的选区快照：{ text, anchors, rect, blockCount }
     property var current: null
+    // 生产块面登记数（bench/验收轮询：注释模式块注册完成后再驱动选区步骤）
+    readonly property int registeredCount: _registered.length
 
     signal selectionUpdated()
     signal selectionCommitted(var info)
     signal selectionCanceled()
 
+    // 生产块面登记表：MarkdownBlocks 注释模式 TextEdit 创建即注册、销毁即撤销。
+    // fixture 块面走 selectableBlock 遍历，两种形状在 refreshBlocks 合流。
+    property var _registered: []
+
+    // 生产块面注册（契约可选方法——MarkdownBlocks 以 typeof 守卫调用）：
+    // 登记契约三元组 {rowId, blockId, textEdit}。var 数组必须重赋值触发
+    // 变更信号（原地 push/splice 不通知，registeredCount 绑定不重估）。
+    function registerBlock(meta) {
+        if (!meta || !meta.textEdit)
+            return
+        for (let i = 0; i < _registered.length; i++) {
+            if (_registered[i].textEdit === meta.textEdit)
+                return
+        }
+        const next = _registered.slice()
+        next.push(meta)
+        _registered = next
+    }
+
+    function unregisterBlock(meta) {
+        for (let i = _registered.length - 1; i >= 0; i--) {
+            if (_registered[i].textEdit === meta.textEdit) {
+                const next = _registered.slice()
+                next.splice(i, 1)
+                _registered = next
+                return
+            }
+        }
+    }
+
     // Qt 私有区清洗：\uFDD0–\uFDEF（块分隔等内部标记）+ 对象替换/非字符
     function cleanText(s) {
         return String(s).replace(/[\uFDD0-\uFDEF\uFFFC\uFFFE\uFFFF]/g, "")
-    }
-
-    // 从暴露块上解析契约元数据；TextEdit 可能是块自身或块上的 textEdit 槽
-    function _textEditOf(item) {
-        if (item.textEdit !== undefined && item.textEdit !== null)
-            return item.textEdit
-        return item
-    }
-
-    function _blockIdOf(item) {
-        if (item.blockId !== undefined)
-            return String(item.blockId)
-        if (item.blockIndex !== undefined)
-            return String(item.blockIndex)
-        return ""
     }
 
     // ---- 选区块枚举：遍历 ListView.contentItem 下已实例化的 delegate ----
@@ -78,18 +96,28 @@ QtObject {
         const content = listView.contentItem
         const found = []
         collect(content, found)
+        // 生产块面：登记表并入（复用池回收的块不可见，过滤掉）
+        for (let i = 0; i < _registered.length; i++) {
+            const reg = _registered[i]
+            if (reg.textEdit && reg.textEdit.visible)
+                found.push(reg)
+        }
         const out = []
         for (let i = 0; i < found.length; i++) {
-            const item = found[i]
-            const te = _textEditOf(item)
+            const entry = found[i]
+            // 形状合流：遍历块自身即 TextEdit（fixture）；登记三元组的
+            // textEdit 是几何与文本面（生产）
+            const item = entry.textEdit !== undefined && entry.textEdit !== null
+                ? entry.textEdit : entry
+            const te = item
             if (!te || te.length <= 0)
                 continue
             const p = item.mapToItem(content, 0, 0)
             out.push({
                 item: item,
                 te: te,
-                rowId: String(item.rowId === undefined ? "" : item.rowId),
-                blockId: _blockIdOf(item),
+                rowId: String(entry.rowId === undefined ? "" : entry.rowId),
+                blockId: entry.blockId !== undefined ? String(entry.blockId) : "",
                 top: p.y,
                 left: p.x,
                 bottom: p.y + item.height,

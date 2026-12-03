@@ -14,20 +14,18 @@ import "suggest"
 //
 // 引用（quotes）双通道：
 //   内建 quotes 属性 + chips（P1 通路，槽位为 null 时沿用）；
-//   冻结槽位 quoteComposer（Component）：annotate 泳道经 ThinkingSheet 注入
-//   QuoteComposer，非 null 时替换 chips 区渲染；compose(text, quotes) 的
-//   quotes 透传槽位组件的 quotes 属性（组件暴露 clear() 则发送后调用清钩）。
+//   冻结槽位 quoteComposer（Component）：ThinkingSheet 注入 QuoteComposer，
+//   非 null 时替换 chips 区渲染；compose(text, quotes) 的 quotes 透传槽位
+//   组件的 quotes 属性（组件暴露 clear() 则发送后调用清钩）。
 Rectangle {
     id: root
 
-    // 冻结槽位（annotate 泳道注入点）：Component（QuoteComposer），null = 未注入
+    // 冻结槽位（ThinkingSheet 注入点）：Component（QuoteComposer），null = 未注入
     property var quoteComposer: null
     // 引用 chips 槽：[{text, comment, source{...}}]，发送后清空（内建通道）
     property var quotes: []
     // 发送信号（契约面）：quotes 来自 quoteComposer 槽位组件（未注入时内建 quotes）
     signal compose(string text, var quotes)
-    // 兼容面：ThinkingSheet（他泳道文件）仍接 onSend；annotate 泳道切 onCompose 后移除
-    signal send(string text, var quotes)
 
     readonly property bool hasQuotes: quotes !== null && quotes !== undefined && quotes.length > 0
     // 槽位组件实例（var 中转：QuoteComposer 为他泳道组件，成员动态访问）
@@ -51,10 +49,22 @@ Rectangle {
         if (text === "" && !hasQ)
             return
         root.compose(text, q)
-        root.send(text, q) // 兼容面，随 ThinkingSheet 切 onCompose 移除
         input.clear()
         root.quotes = []
         // 槽位清钩：QuoteComposer 暴露 clear() 才调（annotate 泳道契约）
+        if (root.slotItem !== null && root.slotItem.clear)
+            root.slotItem.clear()
+    }
+
+    // 托管 QuoteComposer 访问面（跨泳道对接点）：选区「引用并批注」落点与
+    // 清空入口，转发槽位 Loader.item（QuoteComposer 冻结 API quotes/compose/
+    // clear）；槽位未就绪时 no-op。
+    function addQuote(q) {
+        if (root.slotItem !== null && root.slotItem.addQuote)
+            root.slotItem.addQuote(q)
+    }
+
+    function clearQuotes() {
         if (root.slotItem !== null && root.slotItem.clear)
             root.slotItem.clear()
     }
