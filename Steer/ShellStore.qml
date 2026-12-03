@@ -24,6 +24,8 @@ QtObject {
     readonly property int sidebarMin: 200
     readonly property int sidebarMax: 360
     property bool projectDialogOpen: false
+    // 关于 Steer 对话框（macOS 应用菜单 About 角色项 / 侧栏入口唤起）
+    property bool aboutOpen: false
 
     // ---- 活动画布 ----
     property string activeContainerId: ""

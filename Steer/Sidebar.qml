@@ -263,6 +263,17 @@ Rectangle {
                         sidebarRoot.query = ""
                 }
             }
+
+            // 关于 Steer（非 macOS）：macOS 走应用菜单的 About 角色项（原生惯例），
+            // 此处不必再摆一份
+            IconButton {
+                baseSize: 26
+                name: "info"
+                iconSize: 13
+                visible: Qt.platform.os !== "macos"
+                tint: Theme.mutedForeground
+                onActivated: ShellStore.aboutOpen = true
+            }
         }
     }
 

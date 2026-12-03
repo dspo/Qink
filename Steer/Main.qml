@@ -121,6 +121,27 @@ ApplicationWindow {
         onActivated: ShellStore.projectDialogOpen = true
     }
 
+    // ---- macOS 应用菜单「关于 Steer」 ----
+    // 仅 macOS 创建。原生集成走 Qt.labs.platform（本项目托盘同款 import）：
+    // AboutRole 项由系统合入应用菜单（标题自动取 bundle 名「About Steer」）。
+    // 不用 Qt Quick Controls MenuBar——它自 Qt 6.8 起 macOS 上虽是原生渲染，
+    // 但没有 role API，项进不了应用菜单。探针实证（QCocoaMenuBar 后端）：
+    // AboutRole 项落应用菜单顶部，只含该顶的父菜单被系统整根隐藏，无空菜单残影。
+    // MenuBar 继承 QtObject（无 visible 门控），条件创建用 Loader。
+    Loader {
+        active: Qt.platform.os === "macos"
+        sourceComponent: Labs.MenuBar {
+            Labs.Menu {
+                title: qsTr("Steer")
+                Labs.MenuItem {
+                    role: Labs.MenuItem.AboutRole
+                    text: qsTr("关于 Steer")
+                    onTriggered: ShellStore.aboutOpen = true
+                }
+            }
+        }
+    }
+
     // ---- 品牌 tray（Qt.labs.platform）----
     // icon.mask 让 macOS 按 template image 处理（只用 alpha 通道、系统按浅色/深色
     // 菜单栏着色）。
@@ -281,6 +302,13 @@ ApplicationWindow {
         cancelVisible: false
         onConfirmed: ShellStore.dismissProjectRemovalError()
         onCancelled: ShellStore.dismissProjectRemovalError()
+    }
+
+    // 关于 Steer：macOS 应用菜单 / 侧栏入口（非 macOS）唤起；Escape/点遮罩
+    // 关闭在组件内写回 ShellStore.aboutOpen
+    AboutDialog {
+        objectName: "aboutDialog"
+        visible: ShellStore.aboutOpen
     }
 
     // 终止确认对话框：drain 进入 ADJUDICATE 相时挂载（宿主所有、批量渲染各 sheet

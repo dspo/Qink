@@ -289,6 +289,11 @@ qt_add_qml_module(Steer
         # Chromium 引导推迟到首个 web/web-app sheet 实例化（ensureInitialized 幂等）
         src/backend/WebEngineInit.h
         src/backend/WebEngineInit.cpp
+        # About 窗口的版本事实源单例：编译期事实（版本/commit/Pi SDK pin）经
+        # 上方 compile definition 注入，运行期事实（qVersion / qWebEngine*Version /
+        # QSysInfo）原地取；剪贴板写入也收口在此（About 窗口「复制」）
+        src/backend/AboutInfo.h
+        src/backend/AboutInfo.cpp
         # 代码空间桥（本期只读预览）：进程内 QDir/QFile/QFileSystemWatcher，
         # 非 sidecar；fs 请求经 QtConcurrent 不阻 GUI 线程
         src/backend/codespace/CodespaceBridge.h
@@ -349,6 +354,9 @@ qt_add_qml_module(Steer
         Steer/SheetLifecycle.qml
         Steer/ContainerDrain.qml
         Steer/TerminationDialog.qml
+        # 关于 Steer 对话框（应用菜单/侧栏入口唤起）：图标 + 版本标题行 +
+        # provenance 纵轴 + 复制，事实源 AboutInfo 单例
+        Steer/AboutDialog.qml
         Steer/Glyph.qml
         Steer/IconButton.qml
         Steer/ActionButton.qml
@@ -628,7 +636,8 @@ qt_add_resources(Steer "selftest-title-page"
     FILES src/web/selftest-title/index.html
 )
 
-# 运行时品牌图标：托盘（Main.qml SystemTrayIcon）与窗口图标（main.cpp setWindowIcon）
+# 运行时品牌图标：托盘（Main.qml SystemTrayIcon）与窗口图标（main.cpp setWindowIcon）。
+# app-icon.svg 服务 About 对话框（矢量源任意缩放不糊，64pt 展示位）
 qt_add_resources(Steer "brand-icons"
     PREFIX "/steer/brand"
     BASE resources/brand
@@ -636,6 +645,7 @@ qt_add_resources(Steer "brand-icons"
         resources/brand/tray-icon.png
         resources/brand/app-icon.png
         resources/brand/app-icon@2x.png
+        resources/brand/app-icon.svg
 )
 
 # ---- 终端内嵌字体（#8）：JetBrains Mono v2.304 四静态字面（OFL-1.1）----
@@ -719,6 +729,60 @@ target_link_libraries(Steer PRIVATE
     ${TS_GRAMMAR_LIBS}
 )
 
+# ---- 版本事实源（About 窗口）----
+# 单一出处纪律：
+#   应用版本 = 根 project() 的 VERSION（本文件顶部 project(Steer VERSION 0.1.0)）；
+#   git short/full commit 配置期取（非 git 树 / 无 git 回退空串，标题行退到裸版本）；
+#   Pi SDK 版本配置期读 pi-harness/package.json 的 @earendil-works/pi-coding-agent
+#   pin——与 pi-harness/scripts/check-version.mjs 校验的是同一处 package.json，
+#   读 pin 即同源，configure 期不必再跑一遍校验脚本；
+#   Qt/WebEngine/Chromium/OS/架构不走这里：它们是运行时事实，见 AboutInfo。
+# 已知边界：commit 是 configure 时刻快照，HEAD 前进不会自动重跑 cmake——需要
+# 新 commit 进 About 时重新 configure（cmake -B build）。
+set(STEER_GIT_COMMIT "")
+set(STEER_GIT_COMMIT_FULL "")
+find_package(Git QUIET)
+if(GIT_FOUND)
+    execute_process(
+        COMMAND "${GIT_EXECUTABLE}" rev-parse --short HEAD
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+        OUTPUT_VARIABLE STEER_GIT_COMMIT
+        OUTPUT_STRIP_TRAILING_WHITESPACE
+        ERROR_QUIET
+        RESULT_VARIABLE STEER_GIT_COMMIT_RC
+    )
+    if(NOT STEER_GIT_COMMIT_RC EQUAL 0)
+        set(STEER_GIT_COMMIT "")
+    endif()
+    execute_process(
+        COMMAND "${GIT_EXECUTABLE}" rev-parse HEAD
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+        OUTPUT_VARIABLE STEER_GIT_COMMIT_FULL
+        OUTPUT_STRIP_TRAILING_WHITESPACE
+        ERROR_QUIET
+        RESULT_VARIABLE STEER_GIT_COMMIT_FULL_RC
+    )
+    if(NOT STEER_GIT_COMMIT_FULL_RC EQUAL 0)
+        set(STEER_GIT_COMMIT_FULL "")
+    endif()
+endif()
+
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/pi-harness/package.json")
+    file(READ "${CMAKE_CURRENT_SOURCE_DIR}/pi-harness/package.json" _steer_pi_pkg_json)
+    string(JSON STEER_PI_SDK_VERSION ERROR_VARIABLE _steer_pi_pkg_err
+        GET "${_steer_pi_pkg_json}" "dependencies" "@earendil-works/pi-coding-agent")
+    if(_steer_pi_pkg_err)
+        message(FATAL_ERROR
+            "pi-harness/package.json 读不到 @earendil-works/pi-coding-agent 的 "
+            "版本 pin（${_steer_pi_pkg_err}）。About 窗口的 Pi SDK 版本行需要它，"
+            "若依赖移名请同步本注入段。")
+    endif()
+else()
+    message(FATAL_ERROR
+        "找不到 pi-harness/package.json。About 窗口的 Pi SDK 版本行需要读它的 "
+        "@earendil-works/pi-coding-agent pin。")
+endif()
+
 # 开发态后端路径与源码树路径（自检据此定位测试桩；STEER_PI_HARNESS 可覆盖）
 # STEER_THINKING_BUSINESS_ENTRY：thinking 业务入口（business/agent.js，构建产物在
 # 源树 business/ 下，gitignore）；运行时可用环境变量 STEER_THINKING_ENTRY 覆盖。
@@ -727,6 +791,11 @@ target_compile_definitions(Steer PRIVATE
     "STEER_PI_HARNESS_DEV_PATH=\"${CMAKE_CURRENT_SOURCE_DIR}/pi-harness/dist/pi-harness\""
     "STEER_SOURCE_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}\""
     "STEER_THINKING_BUSINESS_ENTRY=\"${CMAKE_CURRENT_SOURCE_DIR}/src/thinking/business/agent.js\""
+    # 版本事实源（About 窗口，见上方注入段）
+    "STEER_APP_VERSION=\"${PROJECT_VERSION}\""
+    "STEER_GIT_COMMIT=\"${STEER_GIT_COMMIT}\""
+    "STEER_GIT_COMMIT_FULL=\"${STEER_GIT_COMMIT_FULL}\""
+    "STEER_PI_SDK_VERSION=\"${STEER_PI_SDK_VERSION}\""
 )
 
 target_link_libraries(Steer PRIVATE
