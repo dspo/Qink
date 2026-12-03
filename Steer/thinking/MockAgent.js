@@ -8,7 +8,7 @@
 function timeline(scenario) {
     const out = [];
     let t = 0;
-    const push = (ev, gap) => { t += (gap === undefined ? 24 : gap); out.push({ at: t, ev: ev }); };
+    const push = (ev, gap) => { t += (gap === undefined ? 24 : gap); ev.at = t; out.push({ at: t, ev: ev }); };
     const drip = (text, chunk, gap) => {
         for (let i = 0; i < text.length; i += chunk)
             push({ type: "message_update", assistantMessageEvent: { type: "text_delta", delta: text.slice(i, i + chunk) } }, gap);
@@ -19,6 +19,7 @@ function timeline(scenario) {
     };
 
     if (scenario === "tour") {
+        push({ type: "turn_start", id: "T1", label: "渲染管线审查" }, 0);
         push({ type: "user", id: "u1", text: "帮我审查这段渲染管线，顺便画个流程图和求根公式",
             quotesJson: JSON.stringify([{ text: "flush() 与 measure() 的调用顺序决定了滚动是否抖动", comment: "出处？", source: { rowId: "a0", blockId: "a0:3", start: 0, end: 24 } }]) }, 0);
         push({ type: "message_start", id: "a1" }, 300);
@@ -49,7 +50,9 @@ function timeline(scenario) {
             { label: "验收", status: "pending" }
         ] }, 300);
         push({ type: "note", id: "n1", severity: "info", text: "上下文已压缩：保留最近 60 行窗口，历史冻结可回捞。" }, 200);
+        push({ type: "turn_end", id: "T1" }, 0);
     } else if (scenario === "stream") {
+        push({ type: "turn_start", id: "T1", label: "流式长文" }, 0);
         push({ type: "user", id: "u1", text: "慢慢写一篇流式长文，我要观察滚动与重排" }, 0);
         push({ type: "message_start", id: "a1" }, 200);
         const para = "流式渲染的本质是**增量布局**：每一次 delta 都只应触碰 tail 行的文本与高度，其余行的几何必须保持不变。Qt Quick 的 ListView 以 implicitHeight 驱动滚动范围，因此高度变化天然会推动 contentHeight；跟随权状态机要做的，是在内容生长时决定「贴底」还是「原地」。所谓贴底，不是每帧调用 positionViewAtEnd，而是在确认跟随权在手时，把新增高度换算成 contentY 的补偿。用户的一次真实滚轮、一次拖拽，才是夺走跟随权的唯一合法来源；程序化贴底、测高补偿、delegate 复用回收，都不具备这个资格。离底超过 48 像素，「回到底部」按钮浮现；点它，跟随权归还，视图平滑吸底。这段文字会持续生长，用来观察合帧窗口、重排频率与滚动补偿三者是否协调。中日韩混排 English words 与标点，检验断行与字距。";
@@ -58,16 +61,20 @@ function timeline(scenario) {
             if (round === 1) drip("```python\ndef anchor(following, distance, user_intent):\n    if user_intent:\n        return distance <= 48\n    return following  # 程序化移动不夺权\n```\n\n", 5, 24);
         }
         push({ type: "message_end" }, 100);
+        push({ type: "turn_end", id: "T1" }, 0);
     } else if (scenario === "stress") {
         for (let i = 0; i < 60; i++) {
+            push({ type: "turn_start", id: "T" + i, label: "第 " + i + " 轮" }, 0);
             push({ type: "user", id: "u" + i, text: "第 " + i + " 轮：检查模块 " + i + " 的边界条件" }, 0);
             push({ type: "message_start", id: "a" + i }, 0);
             push({ type: "message_update", assistantMessageEvent: { type: "text_delta", delta: "模块 " + i + " 的边界条件已检查：空输入、单元素、满缓存三种路径均覆盖。\n\n```js\nconst edge" + i + " = (n) => n <= 1 ? base(n) : recurse(n - 1);\n```\n" } }, 0);
             push({ type: "message_end" }, 0);
             push({ type: "tool_execution_start", toolCallId: "t" + i, name: "bash", title: "test module " + i }, 0);
             push({ type: "tool_execution_end", toolCallId: "t" + i, status: i % 7 === 0 ? "failed" : "completed", output: "pass " + (i * 3) + " / fail " + (i % 7 === 0 ? 1 : 0) + "\n" }, 0);
+            push({ type: "turn_end", id: "T" + i }, 0);
         }
     } else if (scenario === "long") {
+        push({ type: "turn_start", id: "T1", label: "超长压测" }, 0);
         push({ type: "user", id: "u1", text: "给我一份超长代码与长文，压测单行高度" }, 0);
         push({ type: "message_start", id: "a1" }, 100);
         let code = "```cpp\n";
@@ -79,6 +86,7 @@ function timeline(scenario) {
             prose += "第 " + i + " 段：长文档用于检验单条消息内部的块拆分与高度测量。每一段都足够长，能够触发换行与多行布局，从而让 delegate 的 implicitHeight 显著大于估计值。ListView 的复用池在快速滚动时会回收这些重型 delegate，重新挂载时必须依靠缓存的解析结果避免重复解析 markdown 与重复着色代码块。中日韩混排与 English prose 交替出现，检验字体回退与断行策略在不同书写系统下的一致性。\n\n";
         push({ type: "message_update", assistantMessageEvent: { type: "text_delta", delta: prose + code } }, 0);
         push({ type: "message_end" }, 0);
+        push({ type: "turn_end", id: "T1" }, 0);
     }
     return out;
 }
@@ -97,7 +105,7 @@ function entries(scenario) {
 function replyTurn(text) {
     const out = [];
     let t = 0;
-    const push = (ev, gap) => { t += (gap === undefined ? 24 : gap); out.push({ at: t, ev: ev }); };
+    const push = (ev, gap) => { t += (gap === undefined ? 24 : gap); ev.at = t; out.push({ at: t, ev: ev }); };
     const drip = (body, chunk, gap) => {
         for (let i = 0; i < body.length; i += chunk)
             push({ type: "message_update", assistantMessageEvent: { type: "text_delta", delta: body.slice(i, i + chunk) } }, gap);

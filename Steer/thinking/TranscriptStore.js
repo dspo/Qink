@@ -2,7 +2,10 @@
 
 // Pi 事件词汇 → 转录行归约器（镜像 pi-app transcript.ts 的归约语义，P1 简化版）。
 // 实时事件与回放快照同走这一条 reduce（接线篇 §6：单出口）。
-// 行种类：user / userQuoted / assistant / tool / note / subagent / workflow。
+// 行种类：turnHeader / user / userQuoted / assistant / tool / note / subagent / workflow。
+// P2 轮分组：turn_start/turn_end 事件生成 turnHeader 行（「已工作 {duration}」
+// 折叠头，UI 篇 §4）；其余行经「继承前一行 turnId」挂进当前轮——行上标签非容器。
+// 折叠（folded/open）与查找命中（hit/hitSeq）都是行模型角色，复用池安全。
 // profiler 根因修正之一：每事件对本行至多一次模型更新——文本与思考合并为一次
 // ListModel.set(idx, patch)（ThinkingPort 40ms 合帧把同窗 delta 并成一个事件）。
 
@@ -11,10 +14,79 @@ function makeRow(kind, extra) {
         kind: kind, rowId: "", text: "", thoughts: "",
         toolName: "", toolKind: "", toolStatus: "", output: "",
         diffText: "", metaJson: "", childrenJson: "", severity: "",
-        streaming: false, open: false
+        streaming: false, open: false,
+        turnId: "", folded: false,
+        hit: false, hitSeq: -1,
+        latest: false, startAt: -1, durationMs: -1
     };
     const out = Object.assign(base, extra || {});
     return out;
+}
+
+// 事件时间戳：时间线事件带 at（mock/回放确定性）；实时裸事件用墙钟
+function evAt(ev) {
+    return ev.at !== undefined ? ev.at : Date.now();
+}
+
+// 前一行 turnId（行上标签非容器：普通行继承前一行归属）
+function lastTurnId(model) {
+    if (model.count === 0) return "";
+    return model.get(model.count - 1).turnId || "";
+}
+
+// 打开新轮：显式 turn_start 或 user 行隐式开轮（sendUser 直插场景）。
+// 若已有未收尾的开放轮，先按本次开轮时间补记时长。
+function openTurn(model, ev, label) {
+    _closeOpenTurn(model, evAt(ev));
+    const headers = countHeaders(model);
+    model.append(makeRow("turnHeader", {
+        rowId: "turn:" + (ev.id || ("T" + (headers + 1))),
+        turnId: String(ev.id || ("T" + (headers + 1))),
+        text: label || ev.label || ("轮 " + (headers + 1)),
+        startAt: evAt(ev),
+        open: true,
+        latest: true
+    }));
+    return model.get(model.count - 1).turnId;
+}
+
+// turn_end / 隐式收尾：给最后一个 turnHeader 补 durationMs
+function closeTurn(model, ev, turnId) {
+    const at = evAt(ev);
+    for (let i = model.count - 1; i >= 0; i--) {
+        const r = model.get(i);
+        if (r.kind !== "turnHeader") continue;
+        if (turnId !== undefined && turnId !== null && String(r.turnId) !== String(turnId)) continue;
+        if (r.durationMs < 0) model.setProperty(i, "durationMs", Math.max(0, at - r.startAt));
+        model.setProperty(i, "latest", false);
+        if (turnId !== undefined && turnId !== null) break;
+    }
+}
+
+function _closeOpenTurn(model, at) {
+    for (let i = model.count - 1; i >= 0; i--) {
+        const r = model.get(i);
+        if (r.kind === "turnHeader" && r.durationMs < 0) {
+            model.setProperty(i, "durationMs", Math.max(0, at - r.startAt));
+            model.setProperty(i, "latest", false);
+            return;
+        }
+    }
+}
+
+function countHeaders(model) {
+    let n = 0;
+    for (let i = 0; i < model.count; i++) {
+        if (model.get(i).kind === "turnHeader") n++;
+    }
+    return n;
+}
+
+// 上一行是否已是刚开的空轮头（user 行紧跟 turn_start 时不再隐式开轮）
+function lastRowIsOpenHeader(model) {
+    if (model.count === 0) return false;
+    const r = model.get(model.count - 1);
+    return r.kind === "turnHeader" && r.durationMs < 0;
 }
 
 function toolKindOf(name) {
@@ -44,19 +116,29 @@ function toolIndex(model, id) {
 // 单一入口：ev = { type, ...Pi 事件字段 }。
 function reduce(model, ev) {
     switch (ev.type) {
+    case "turn_start":
+        openTurn(model, ev);
+        break;
+    case "turn_end":
+        closeTurn(model, ev, ev.id);
+        break;
     case "user": {
+        // 轮分组：显式 turn_start 已开轮则挂入；否则隐式开轮（sendUser 直插）
+        if (!lastRowIsOpenHeader(model))
+            openTurn(model, ev);
         let quotes = [];
         try { quotes = JSON.parse(ev.quotesJson || "[]"); } catch (e) { quotes = []; }
         const quoted = Array.isArray(quotes) && quotes.length > 0;
         model.append(makeRow(quoted ? "userQuoted" : "user", {
             rowId: ev.id || ("u" + Date.now()),
             text: ev.text || "",
-            metaJson: quoted ? ev.quotesJson : ""
+            metaJson: quoted ? ev.quotesJson : "",
+            turnId: lastTurnId(model)
         }));
         break;
     }
     case "message_start":
-        model.append(makeRow("assistant", { rowId: ev.id || "a" + Date.now(), streaming: true }));
+        model.append(makeRow("assistant", { rowId: ev.id || "a" + Date.now(), streaming: true, turnId: lastTurnId(model) }));
         break;
     case "message": {
         // JSONL v3 回放行（real 模式快照单出口的原文，ThinkingLink 附 rowSeq）：
@@ -64,9 +146,9 @@ function reduce(model, ev) {
         // 接线篇 §6 单出口）
         const seq = ev.rowSeq !== undefined ? String(ev.rowSeq) : String(Date.now());
         if (ev.role === "user")
-            model.append(makeRow("user", { rowId: "u" + seq, text: ev.text || "" }));
+            model.append(makeRow("user", { rowId: "u" + seq, text: ev.text || "", turnId: lastTurnId(model) }));
         else if (ev.role === "assistant")
-            model.append(makeRow("assistant", { rowId: "a" + seq, text: ev.text || "" }));
+            model.append(makeRow("assistant", { rowId: "a" + seq, text: ev.text || "", turnId: lastTurnId(model) }));
         break;
     }
     case "message_update":
@@ -106,7 +188,7 @@ function reduce(model, ev) {
         model.append(makeRow("tool", {
             rowId: ev.toolCallId || "t" + Date.now(), text: ev.title || ev.name || "",
             toolName: ev.name || "", toolKind: toolKindOf(ev.name || ""),
-            toolStatus: "in_progress", streaming: true
+            toolStatus: "in_progress", streaming: true, turnId: lastTurnId(model)
         }));
         break;
     case "tool_execution_update": {
@@ -130,19 +212,20 @@ function reduce(model, ev) {
         model.append(makeRow("subagent", {
             rowId: ev.id || "s" + Date.now(), text: ev.name || "",
             childrenJson: JSON.stringify(ev.children || []),
-            toolStatus: ev.status || "completed"
+            toolStatus: ev.status || "completed", turnId: lastTurnId(model)
         }));
         break;
     case "workflow":
         model.append(makeRow("workflow", {
             rowId: ev.id || "w" + Date.now(), text: ev.name || "",
-            childrenJson: JSON.stringify(ev.nodes || [])
+            childrenJson: JSON.stringify(ev.nodes || []),
+            turnId: lastTurnId(model)
         }));
         break;
     case "note":
         model.append(makeRow("note", {
             rowId: ev.id || "n" + Date.now(), text: ev.text || "",
-            severity: ev.severity || "info"
+            severity: ev.severity || "info", turnId: lastTurnId(model)
         }));
         break;
     default:

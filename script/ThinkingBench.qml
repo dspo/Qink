@@ -26,6 +26,10 @@ ApplicationWindow {
     readonly property bool perfMode: cfg ? cfg.perf === true : false
     // top=1：截图前回顶（recap chips 等转录头部内容的目视验收）
     readonly property bool topMode: cfg ? cfg.top === true : false
+    // fold=1：截图前折起第一轮（轮折叠头「已工作 {duration}」目视验收）
+    readonly property bool foldMode: cfg ? cfg.fold === true : false
+    // query 非空：截图前按查询开查找（FindBar + 命中环目视验收）
+    readonly property string findQuery: cfg ? (cfg.query || "") : ""
 
     title: "thinking bench"
 
@@ -84,6 +88,17 @@ ApplicationWindow {
             console.log("PERF", win.scenario, s.perfReport())
         if (win.topMode) {
             s.transcriptView.scrollTop()
+            topSettle.restart()
+            return
+        }
+        if (win.foldMode || win.findQuery !== "") {
+            // P2 泳道 N 驱动：折叠第一轮（跳顶目视折叠头）/ 按查询开查找后落定截图
+            if (win.foldMode) {
+                s.transcriptView.toggleTurnAt(0)
+                s.transcriptView.jumpToRow(0)
+            }
+            if (win.findQuery !== "")
+                s.transcriptView.openFind(win.findQuery)
             topSettle.restart()
             return
         }

@@ -388,6 +388,13 @@ qt_add_qml_module(Steer
         Steer/thinking/suggest/SuggestTriggers.qml
         Steer/thinking/suggest/SuggestSources.js
         Steer/thinking/PerfMeter.qml
+        # P2 泳道 N：注释全链路 + 轮折叠/导航/查找
+        Steer/thinking/TurnNavigator.qml
+        Steer/thinking/FindBar.qml
+        Steer/thinking/annotate/SelectionController.qml
+        Steer/thinking/annotate/SelectionMenu.qml
+        Steer/thinking/annotate/QuoteChip.qml
+        Steer/thinking/annotate/QuoteComposer.qml
         Steer/thinking/MockAgent.js
         Steer/thinking/TranscriptStore.js
         Steer/thinking/MarkdownSplit.js

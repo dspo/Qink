@@ -12,7 +12,7 @@ cd "$ROOT"
 
 LINT_DIR=build/lint/Steer
 rm -rf "$LINT_DIR"
-mkdir -p "$LINT_DIR/thinking/suggest"
+mkdir -p "$LINT_DIR/thinking/suggest" "$LINT_DIR/thinking/annotate"
 
 cp build/Steer/qmldir "$LINT_DIR/qmldir"
 cp build/Steer/Steer.qmltypes "$LINT_DIR/Steer.qmltypes"
@@ -25,6 +25,7 @@ cp Steer/thinking/suggest/*.qml Steer/thinking/suggest/*.js "$LINT_DIR/thinking/
 # vendor JS 与字体随目录就位；bench-only 验收页也一并过 lint）
 cp -R Steer/thinking/math "$LINT_DIR/thinking/math"
 cp -R Steer/thinking/mermaid "$LINT_DIR/thinking/mermaid"
+cp Steer/thinking/annotate/*.qml "$LINT_DIR/thinking/annotate/"
 
 # 源码路径改写：去掉版本号与 Steer/ 前缀（保留 typeinfo，它声明 C++ singleton）
 sed -e '/^prefer /d' -e 's/ 1\.0 / /' -e 's| Steer/| |g' "$LINT_DIR/qmldir" > "$LINT_DIR/qmldir.tmp"
