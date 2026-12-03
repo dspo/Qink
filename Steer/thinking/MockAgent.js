@@ -79,21 +79,63 @@ function timeline(scenario) {
         push({ type: "message_start", id: "a1" }, 100);
         let code = "```cpp\n";
         for (let i = 0; i < 250; i++)
-            code += "auto line" + i + "(int n) -> std::expected<int, Error> { if (n < 0) return std::unexpected(Error::range); return n * " + i + "; }\n";
+            code += "auto line" + i + "(int n) -> std::expected<int, Error> { if (n < 0) return std::unexpected(Error::range); return n * " + i + " }\n";
         code += "```\n\n";
         let prose = "";
         for (let i = 0; i < 30; i++)
-            prose += "第 " + i + " 段：长文档用于检验单条消息内部的块拆分与高度测量。每一段都足够长，能够触发换行与多行布局，从而让 delegate 的 implicitHeight 显著大于估计值。ListView 的复用池在快速滚动时会回收这些重型 delegate，重新挂载时必须依靠缓存的解析结果避免重复解析 markdown 与重复着色代码块。中日韩混排与 English prose 交替出现，检验字体回退与断行策略在不同书写系统下的一致性。\n\n";
+            prose += "第 " + i + " 段：长文档用于检验单条消息内部的块拆分与高度测量。每一段都足够长，能够触发换行与多行布局，从而让 delegate 复用池在快速滚动时会回收这些重型 delegate，重新挂载时必须依靠缓存的解析结果避免重复解析 markdown 与重复着色代码块。中日韩混排与 English prose 交替出现，检验字体回退与断行策略在不同书写系统下的一致性。\n\n";
         push({ type: "message_update", assistantMessageEvent: { type: "text_delta", delta: prose + code } }, 0);
         push({ type: "message_end" }, 0);
+        push({ type: "turn_end", id: "T1" }, 0);
+    } else if (scenario === "wave3h") {
+        // P3-H 验收场景：todo 卡三态 + task 工具行配对 + 子会话下钻事件流（业务
+        // 事件词汇：todo_write 的 details 面以 meta.todos 承载 mock；子会话
+        // start/progress/end 携 childSessionId 聚合）
+        push({ type: "turn_start", id: "T1", label: "P3-H 验收" }, 0);
+        push({ type: "user", id: "u1", text: "调研高度缓存方案，把计划列成清单，并派子代理核对引用点" }, 0);
+        push({ type: "message_start", id: "a1" }, 200);
+        drip("先建清单，再派子代理核对 `heightCache` 的引用点，最后汇总结论。\n\n", 6, 20);
+        push({ type: "message_end" }, 100);
+        push({ type: "tool_execution_start", toolCallId: "tw1", name: "todo_write", title: "更新任务清单" }, 200);
+        push({ type: "tool_execution_end", toolCallId: "tw1", status: "completed", meta: { todos: [
+            { content: "列出渲染管线审查要点", status: "completed" },
+            { content: "核对 heightCache 引用点（子代理）", status: "in_progress", activeForm: "正在核对 heightCache 引用点" },
+            { content: "汇总缓存策略建议", status: "pending" }
+        ] } }, 300);
+        push({ type: "tool_execution_start", toolCallId: "tk1", name: "task", title: "委派：核对 heightCache 引用点" }, 200);
+        push({ type: "subagent_start", childSessionId: "child-1", subagentType: "explore",
+            promptChars: 96, promptExcerpt: "在 src/render 下核对 heightCache 的全部引用点，评估无上限 Map 的风险" }, 200);
+        push({ type: "subagent_progress", childSessionId: "child-1", turn: 1,
+            tools: ["grep"], textChars: 0, textExcerpt: "" }, 300);
+        push({ type: "subagent_progress", childSessionId: "child-1", turn: 2,
+            tools: ["read"], textChars: 84,
+            textExcerpt: "找到 3 处引用，均无上限约束；flush 路径每次插入不淘汰，长会话内存线性增长。" }, 300);
+        push({ type: "subagent_end", childSessionId: "child-1", subagentType: "explore",
+            turns: 2, isError: false, usage: { inputTokens: 1200, outputTokens: 210 },
+            summary: "3 处引用均无上限；建议以 turnId 为键做 LRU（4000 上限），flush 路径插入时惰性淘汰。" }, 400);
+        push({ type: "tool_execution_end", toolCallId: "tk1", status: "completed",
+            output: "3 处引用均无上限；建议以 turnId 为键做 LRU（4000 上限）。" }, 200);
         push({ type: "turn_end", id: "T1" }, 0);
     }
     return out;
 }
 
 // 回放快照（接线篇 §6：JSONL entries → 归约器同一 reduce 路径重放）。
-// mock 侧把时间线去掉 at 直接作为 entries 输出。
+// mock 侧把时间线去掉 at 直接作为 entries 输出。todo-restore 特例：模拟 resume 后
+// 的 JSONL 快照（消息行 + todo custom entry），覆盖 P3-H todo 卡的快照恢复路径。
 function entries(scenario) {
+    if (scenario === "todo-restore") {
+        return [
+            { type: "turn_start", id: "T1", label: "恢复的会话", at: 0 },
+            { type: "user", id: "u1", text: "调研高度缓存方案，把计划列成清单", at: 0 },
+            { type: "message", role: "assistant", rowSeq: 3, text: "已把调研计划整理为任务清单。", at: 0 },
+            { type: "custom", customType: "todo", rowSeq: 4, data: { items: [
+                { content: "列出渲染管线审查要点", status: "completed" },
+                { content: "核对 heightCache 引用点（子代理）", status: "in_progress", activeForm: "正在核对 heightCache 引用点" },
+                { content: "汇总缓存策略建议", status: "pending" }
+            ] }, at: 0 }
+        ]
+    }
     const tl = timeline(scenario);
     const out = [];
     for (let i = 0; i < tl.length; i++)

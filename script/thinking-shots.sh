@@ -51,4 +51,29 @@ run stress stress.png false false false
 run long long.png false false false
 run stream stream.png false true false
 
-ls -la "$SHOTS_DIR"
+# ---- P3-H 泳道（queue/steer 面板 + subagent 下钻 + todo 卡）：build/shots/queue/ ----
+# runext：带附加 config 的场景（queue 种子 / queueEdit 编辑态 / open 按类开卡）
+QUEUE_DIR="$ROOT/build/shots/queue"
+mkdir -p "$QUEUE_DIR"
+runext() {
+    scenario=$1
+    shot=$2
+    extra=$3
+    echo "== $scenario -> $shot (extra: $extra)"
+    printf '{"scenario":"%s","shot":"%s","light":false,"perf":false,"top":false%s}\n' \
+        "$scenario" "$shot" "$extra" \
+        > "$ROOT/$BENCH_DIR/bench-config.json"
+    QT_QPA_PLATFORM=offscreen QT_QUICK_CONTROLS_STYLE=Basic QML_XHR_ALLOW_FILE_READ=1 \
+        $QML_BIN -I "$ROOT/$BENCH_DIR" script/ThinkingBench.qml 2>&1 | grep -Ev "^$|Populating font" || true
+}
+# queue 面板编辑态（注入待发队列 + 首条行内编辑）
+runext wave3h "$QUEUE_DIR/queue-edit.png" \
+    ',"queue":["先跑 lint 与 qmllint 再继续","补充 todo 快照恢复用例"],"queueEdit":true'
+# subagent 下钻（task 工具行 agent 泳道 + 子会话行展开）
+runext wave3h "$QUEUE_DIR/subagent-drill.png" ',"open":["agent","subagent"]'
+# todo 卡三态（todo_write 工具行展开 TodoCard：completed / in_progress / pending）
+runext wave3h "$QUEUE_DIR/todo-states.png" ',"open":["todo"]'
+# todo 快照恢复（resume 后 custom entry 回放 → 独立 todo 行）
+runext snapshot-todo-restore "$QUEUE_DIR/todo-restore.png" ''
+
+ls -la "$SHOTS_DIR" "$QUEUE_DIR"

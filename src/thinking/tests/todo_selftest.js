@@ -176,6 +176,13 @@ async function main() {
     { content: "ship M24", status: "in_progress", activeForm: "shipping M24" },
     { content: "review", status: "pending" },
   ]));
+  // P3-H todo 卡：整表随 details 外发（tool_execution_end 载荷 → UI TodoCard
+  // latest-wins 渲染；details 不进模型上下文，tools.ts 契约）。
+  const writtenDetails = written.details;
+  check("tool_details_whole_list", writtenDetails !== undefined && writtenDetails !== null
+    && Array.isArray(writtenDetails.todos) && writtenDetails.todos.length === 2
+    && writtenDetails.todos[0].content === "ship M24"
+    && writtenDetails.todos[0].status === "in_progress");
 
   const beforeBadCalls = todoEntries(path).length;
   const badStatus = await dispatch("todo_write", { todos: [{ content: "x", status: "bogus" }] });

@@ -223,6 +223,16 @@ def main():
         check(probe is not None and probe.get("aborted") is True, "interactive.probe_aborted")
         check(probe is not None and probe.get("closed") is True, "interactive.probe_closed")
 
+        # P3-H queue 面板（契约外运维面）：dispatch 入队/drain 后推待发快照——
+        # 待发时 steer/follow-up 文本可见；run 落定后末份快照空（队列随 run 消亡）。
+        queue_events = [e.get("payload", {}) for e in evs if e.get("type") == "queue"]
+        queued_texts = [str(item.get("text"))
+                        for q in queue_events for item in (q.get("items") or [])]
+        check(any(STEER_TEXT in t for t in queued_texts), "queue.steer_visible_while_pending")
+        check(any(FOLLOWUP_TEXT in t for t in queued_texts), "queue.followup_visible_while_pending")
+        check(len(queue_events) >= 1 and queue_events[-1].get("items") == [],
+              "queue.final_snapshot_empty_after_run")
+
         # 落盘记录（pi 格式 append-only）：user → asst tool_use → toolResult →
         # user(steer) → asst(answer) → user(follow-up)；abort 收敛后无半截 assistant。
         records = session_records(path)

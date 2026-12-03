@@ -30,6 +30,12 @@ ApplicationWindow {
     readonly property bool foldMode: cfg ? cfg.fold === true : false
     // query 非空：截图前按查询开查找（FindBar + 命中环目视验收）
     readonly property string findQuery: cfg ? (cfg.query || "") : ""
+    // P3-H：queue 非空 → 截图前注入 mock 待发队列（queue/steer 面板目视验收）；
+    // queueEdit=1 → 再进首条行内编辑态
+    readonly property var queueSeed: cfg && cfg.queue ? cfg.queue : []
+    readonly property bool queueEditMode: cfg ? cfg.queueEdit === true : false
+    // open 数组：截图前展开第一张匹配卡（"todo" / "agent" / "subagent"，P3-H 泳道目视验收）
+    readonly property var openCards: cfg && cfg.open ? cfg.open : []
 
     title: "thinking bench"
 
@@ -86,6 +92,20 @@ ApplicationWindow {
         }
         if (win.perfMode)
             console.log("PERF", win.scenario, s.perfReport())
+        // P3-H 泳道驱动：queue 注入/编辑态 + 按类开卡（同 400ms 落定截图）
+        if (win.queueSeed.length > 0 || win.openCards.length > 0) {
+            const items = []
+            for (let i = 0; i < win.queueSeed.length; i++)
+                items.push({ id: "mq" + (i + 1), lane: i === 0 ? "steering" : "follow_up", text: win.queueSeed[i] })
+            if (items.length > 0)
+                s.queueItems = items
+            for (let k = 0; k < win.openCards.length; k++)
+                s.transcriptView.openFirstCard(String(win.openCards[k]))
+            if (items.length > 0 && win.queueEditMode)
+                s.queuePanel.beginEdit(items[0].id)
+            topSettle.restart()
+            return
+        }
         if (win.topMode) {
             s.transcriptView.scrollTop()
             topSettle.restart()

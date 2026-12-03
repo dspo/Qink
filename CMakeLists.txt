@@ -388,6 +388,10 @@ qt_add_qml_module(Steer
         Steer/thinking/ThinkingPort.qml
         Steer/thinking/ThinkingSheet.qml
         Steer/thinking/TranscriptView.qml
+        # P3-H 泳道：queue/steer 面板 + subagent 下钻卡 + todo 卡（wave3-H）
+        Steer/thinking/QueuePanel.qml
+        Steer/thinking/SubagentCard.qml
+        Steer/thinking/TodoCard.qml
         Steer/thinking/MarkdownBlocks.qml
         Steer/thinking/CodeCard.qml
         Steer/thinking/ToolCard.qml

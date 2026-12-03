@@ -315,6 +315,27 @@ interface ChildTurnRequest {
 
 const TRUNCATED_TOOL_OUTPUT = "tool call truncated by output limit; not executed";
 
+// ---- 子会话事件面（P3-H 下钻卡）----
+// 子 loop 上下文纯内存、不落盘（M16-b 契约），UI 下钻卡消费的「子事件流」是本模块
+// 发出的观察事件：subagent_start / subagent_progress（每轮一条）/ subagent_end，
+// 全部携带 childSessionId（进程内稳定 id，"child-"+单调序号）供归约器聚合同一行。
+// 摘要字段有界截断（事件负载是 UI 观察面，不进 wire、不进缓存）。
+
+/** 子会话事件摘录上限（字符）：下钻卡单行可读，超长截断。 */
+const SUBAGENT_EXCERPT_MAX = 160;
+
+// 有界摘录（单行化 + 截断；undefined/null → ""）。
+function excerptOf(text: unknown): string {
+  const raw = typeof text === "string" ? text : "";
+  const flat = raw.replace(/\s+/g, " ").trim();
+  return flat.length > SUBAGENT_EXCERPT_MAX
+    ? flat.slice(0, SUBAGENT_EXCERPT_MAX) + "…"
+    : flat;
+}
+
+// 子会话 id（进程内单调；并发子 loop 各持其一，聚合键不串扰）。
+let childSeq = 0;
+
 function isTruncationStop(stopReason: string | undefined): boolean {
   return stopReason === "max_tokens" || stopReason === "length";
 }
@@ -443,17 +464,26 @@ export async function runSubagentWith(
   const usage = new UsageAccumulator();
   let turns = 0;
   const signal = opts.signal;
+  // 子会话 id（P3-H 下钻卡聚合键）：start/progress/end 三面事件同键归约成一行。
+  const childSessionId = "child-" + ++childSeq;
 
-  emit("subagent_start", { subagentType: type, promptChars: prompt.length });
+  emit("subagent_start", {
+    childSessionId,
+    subagentType: type,
+    promptChars: prompt.length,
+    promptExcerpt: excerptOf(prompt),
+  });
 
   const finish = (text: string, isError: boolean): SubagentResult => {
     const result: SubagentResult = { text, usage: usage.total, turns, isError };
     // 子 agent 用量独立核算（自有上下文/缓存）：观察事件归因，不进父 usage/会话总计。
     emit("subagent_end", {
+      childSessionId,
       subagentType: type,
       turns,
       isError,
       usage: result.usage,
+      summary: excerptOf(text), // P3-H：终态摘要（下钻卡末行；isError 时是错误面）
     });
     return result;
   };
@@ -521,6 +551,14 @@ export async function runSubagentWith(
       );
 
       const truncated = isTruncationStop(outcome.stopReason);
+      // 每轮一条 progress（P3-H 下钻卡迷你转录原料）：轮号 + 本批工具名 + 正文摘录。
+      emit("subagent_progress", {
+        childSessionId,
+        turn,
+        tools: outcome.toolCalls.map((tc) => tc.name),
+        textChars: outcome.text.length,
+        textExcerpt: excerptOf(outcome.text),
+      });
       const assistantBlocks: ContentBlock[] = [];
       if (outcome.text) assistantBlocks.push({ type: "text", text: outcome.text });
       for (const tc of outcome.toolCalls) {

@@ -88,6 +88,15 @@ public:
     Q_INVOKABLE void followUp(const QString &text);
     // 优雅中止：RequestAbort(reason)（分类透传业务 abort 守卫，aborted 事件恰一次）。
     Q_INVOKABLE void abort(const QString &reason);
+    // ---- P3-H queue 面板（契约外运维面，冻结契约不因之改动）----
+    // 运行态待发消息（steering / follow-up 双队列，业务只入队、安全边界 drain）的
+    // 观测/编辑面：requestQueue 拉一份快照；queueEdit/queueRemove 按 id 改写/摘除。
+    // 业务 dispatch 在入队/改写/摘除/drain 后主动推 {"type":"queue","items":[...]}，
+    // 经 queueReady(list) 外发（active 会话；后台槽位静默）。items 元素：
+    // {id, lane: "steering"|"follow_up", text}（lane 序 = drain 序）。
+    Q_INVOKABLE void requestQueue();
+    Q_INVOKABLE void queueEdit(const QString &id, const QString &text);
+    Q_INVOKABLE void queueRemove(const QString &id);
     // 审批决策回流（P3a，方案 §3.3）：UI 审批卡三态（allow/deny/allow_session）→
     // PostCommand{cmd:"approve", id, decision} → 业务 dispatch → ApprovalGate 结算
     // await 中的工具调用（control_request 事件经 event 信号外发，payload 带 kind）。
@@ -163,6 +172,9 @@ signals:
     void approvalModeChanged();
     // 模型清单（P3 泳道 K 运维面）：requestModels 的围栏读回执；item 形状见 requestModels。
     void modelsReady(const QVariantList &list);
+    // P3-H queue 面板（契约外运维面）：待发消息快照（requestQueue 拉取 / dispatch
+    // 入队·改写·摘除·drain 后推送；仅 active 会话）。非冻结契约——UI 面板专用。
+    void queueReady(const QVariantList &list);
 
     // ---- 测试/诊断面（非契约）----
 public:

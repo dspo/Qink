@@ -976,16 +976,19 @@ async function main(input?: string, quotes?: unknown): Promise<void> {
     };
     // steering drain：只在安全边界调用——完整工具批结果已落盘之后的下一次模型请求前，
     // 或自然停止点（无待配对 tool_calls）。纯尾部追加，绝不插在 assistant tool_calls 与
-    // tool_result 之间（§20.3 缓存不变量）。
+    // tool_result 之间（§20.3 缓存不变量）。P3-H：drain 后推 queue 快照（面板随 drain
+    // 收敛清空，与 dispatch 入队侧的推送对称）。
     const drainSteering = (): number => {
       const queued = pending.drainSteering();
       for (const message of queued) appendPersisted(message);
+      if (queued.length > 0) emit("queue", { items: pending.listQueued() });
       return queued.length;
     };
     // follow-up drain：只在自然停止点调用；非空 → loop 继续（用户「再说一句」语义）。
     const drainFollowUp = (): number => {
       const queued = pending.drainFollowUp();
       for (const message of queued) appendPersisted(message);
+      if (queued.length > 0) emit("queue", { items: pending.listQueued() });
       return queued.length;
     };
     let abortEmitted = false;
@@ -1298,6 +1301,8 @@ async function main(input?: string, quotes?: unknown): Promise<void> {
     }
     // 收尾前最终检查：取消可能恰落在最后一个 turn 的收尾窗口（自然停止 / doom 判定后）。
     if (scope.aborted) emitAborted(turn, "run_end");
+    // P3-H：run 落定即队列消亡（每 run 一个 PendingMessageQueue）——推空快照收拢面板。
+    emit("queue", { items: pending.listQueued() });
     emit("agent_end", { messages: messages.length });
     // run 落定后的空闲 warming 计划（M16-a）：仅显式开启 + 可重放 + 经济学达标才武装
     // 定时器；abort 结束的 run 不暖（前缀未必完整/用户已离开）。定时器参与 drain，
@@ -1369,6 +1374,9 @@ if (cfg.interactive === "1") {
     startTurn: (text: string, quotes?: unknown) => runTurn(text, quotes),
     close: () => closeResolve(),
     getCommands: () => emit("commands", { items: advertisedCommands }),
+    // P3-H queue 面板（契约外运维面）：dispatch 入队/改写/摘除后推待发快照，
+    // emit("queue", {items}) 回流宿主 ThinkingLink → queueReady 信号。
+    queueList: (items) => emit("queue", { items }),
     // 审批决策回流（P3a）：宿主 ThinkingLink.approve → PostCommand → dispatch →
     // gate.resolve（命中待决请求结算 promise；未命中 false → dispatcher unknown_request）。
     approve: (id: string, decision: string) => approvalGate.resolve(id, decision),

@@ -446,6 +446,31 @@ void ScenarioFilesAsync(const QString &entry) {
     WaitFor([&] { return h.link.activeSessions() == 0; }, 10000);
 }
 
+// ⑧ queue 面板（P3-H，契约外运维面）：requestQueue → dispatch queue_list →
+// queue 事件 → queueReady。空闲态空清单照回（接线端到端打通）；空闲态编辑/摘除
+// 被业务拒绝（idle_no_run），不产生快照、不悬空。
+void ScenarioQueue(const QString &businessEntry) {
+    QTemporaryDir dir;
+    const QString root = dir.path();
+    LinkHarness h;
+    QList<QVariantList> queueLists;
+    QObject::connect(&h.link, &ThinkingLink::queueReady, &h,
+                     [&](const QVariantList &list) { queueLists.append(list); });
+    qunsetenv("STEER_THINKING_ENTRY");  // 落到编译期默认 = business/agent.js
+    Check(QFile::exists(businessEntry), "queue.business_entry_exists");
+    h.link.open(QString(), root);
+    h.link.requestQueue();
+    Check(WaitFor([&] { return queueLists.size() >= 1; }, 15000), "queue.idle_snapshot_reply");
+    if (!queueLists.isEmpty())
+        Check(queueLists.back().isEmpty(), "queue.idle_items_empty");
+    h.link.queueEdit(QStringLiteral("q1"), QStringLiteral("x"));
+    h.link.queueRemove(QStringLiteral("q1"));
+    Settle(800);
+    Check(queueLists.size() == 1, "queue.idle_mutations_rejected_without_snapshot");
+    h.link.close();
+    WaitFor([&] { return h.link.activeSessions() == 0; }, 15000);
+}
+
 }  // namespace
 
 int main(int argc, char **argv) {
@@ -496,6 +521,9 @@ int main(int argc, char **argv) {
     ScenarioMultiSessionRootFence(fenceJs);
     ScenarioHotReloadDrain(echoJs, v2Js, stubbornJs);
     ScenarioCommands(businessEntry);
+
+    // ⑧ queue 面板命令回流（queue_list 空闲回环）。
+    ScenarioQueue(businessEntry);
 
     std::printf("\n%s (%d failure%s)\n", g_fail == 0 ? "ALL PASS" : "FAILED", g_fail,
                 g_fail == 1 ? "" : "s");

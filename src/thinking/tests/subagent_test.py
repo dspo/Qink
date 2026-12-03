@@ -281,12 +281,33 @@ def main():
                   "subagent.child_messages_append_only")
 
             # ---- 用量归因：subagent_end 带子 loop 独立用量 ----
-            ends = [e.get("payload", {}) for e in events(r.stdout)
+            evs = events(r.stdout)
+            ends = [e.get("payload", {}) for e in evs
                     if e.get("type") == "subagent_end"]
             check(len(ends) == 1 and ends[0].get("turns") == 2
                   and ends[0].get("isError") is False
                   and (ends[0].get("usage") or {}).get("output", 0) > 0,
                   "subagent.usage_event_attribution")
+
+            # ---- P3-H 子会话事件面：start/progress/end 携同一 childSessionId 与摘要 ----
+            starts = [e.get("payload", {}) for e in evs
+                      if e.get("type") == "subagent_start"]
+            progress = [e.get("payload", {}) for e in evs
+                        if e.get("type") == "subagent_progress"]
+            check(len(starts) == 1 and isinstance(starts[0].get("childSessionId"), str)
+                  and starts[0]["childSessionId"] != ""
+                  and starts[0].get("promptExcerpt") == "Investigate the weather in Paris",
+                  "subagent.start_carries_child_session_id")
+            check(len(progress) == 2
+                  and progress[0].get("childSessionId") == starts[0].get("childSessionId")
+                  and progress[0].get("turn") == 1
+                  and progress[0].get("tools") == ["get_weather"]
+                  and progress[1].get("turn") == 2 and progress[1].get("tools") == [],
+                  "subagent.progress_per_turn_with_tools")
+            check(len(ends) == 1
+                  and ends[0].get("childSessionId") == starts[0].get("childSessionId")
+                  and CHILD_FINAL in str(ends[0].get("summary", "")),
+                  "subagent.end_pairs_child_session_id_with_summary")
 
         # ---- 剧本二：explore 只读工具池 + 非白名单调用被拒 ----
         sid2 = new_session()

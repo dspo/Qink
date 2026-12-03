@@ -4,7 +4,7 @@
 // 与 M16-d durable 任务图不同：这是模型自己的规划面，durable 是执行器状态机。
 import { defineTool } from "../tools.js";
 import type { ToolResult } from "../tools.js";
-import { todoSessionPath, writeTodos } from "../todo.js";
+import { todoSessionPath, validateTodos, writeTodos } from "../todo.js";
 import type { TodoItem } from "../todo.js";
 
 interface TodoWriteArgs {
@@ -50,8 +50,14 @@ defineTool({
     const sessionPath = todoSessionPath();
     if (sessionPath === null) return err("todo_write: todo session not configured");
     try {
-      writeTodos(sessionPath, args.todos);
-      return { output: "updated todo list (" + args.todos.length + " items)" };
+      const items = validateTodos(args.todos);
+      writeTodos(sessionPath, items);
+      // P3-H todo 卡：整表随 details 外发（tool_execution_end 载荷 → UI TodoCard
+      // latest-wins 渲染）；details 不进模型上下文（tools.ts 契约）。
+      return {
+        output: "updated todo list (" + items.length + " items)",
+        details: { todos: items },
+      };
     } catch (e) {
       return err("todo_write: " + String(e instanceof Error ? e.message : e));
     }

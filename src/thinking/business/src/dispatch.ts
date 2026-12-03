@@ -27,6 +27,11 @@
 //     ThinkingLink.setApprovalMode → PostCommand）——routes.setApproval 由交互式
 //     入口接线到 ApprovalGate.setMode，会话存活期即时生效（新 open 的会话经
 //     config["approval"] 初值下发，同一成员真源）；mode 非法或接线未挂 → ok:false。
+//   - queue_list / queue_edit / queue_remove（P3-H queue 面板，契约外运维面）：待发
+//     消息快照 / 按 id 改写文本 / 按 id 摘除——全部复用既有双队列实例（control.ts
+//     PendingMessageQueue，不新造）；每次入队/改写/摘除后经 routes.queueList 推最新
+//     快照（emit("queue",{items}) → ThinkingLink queueReady）。steer/follow-up 只在
+//     运行态存在，空闲态 edit/remove 拒绝（idle_no_run），list 空清单照回。
 //
 // 空闲判定复用 control.ts 的 currentRunScope()：agent loop 进入时设置、结束即清空
 // （agent.ts run 结束处 setCurrentRunScope(undefined)），无额外状态。
@@ -48,13 +53,13 @@ import type { ChatMessage, MessageEntry, SessionEntry } from "./session.js";
 /** 宿主命令（PostCommand 注入的 JSON 反序列化形态）。 */
 export interface HostCommand {
   cmd: string;
-  /** user_message / steer / follow_up 的文本内容。 */
+  /** user_message / steer / follow_up 的文本内容；queue_edit 的新文本。 */
   text?: string;
   /** abort 的原因（透传业务分类；引擎侧不作解释）。 */
   reason?: string;
   /** user_message 的引用块（P0b-2，UI 篇 §10 schema；透传业务装配，不强校验）。 */
   quotes?: unknown;
-  /** approve 的待决请求 id（control_request 载荷回传）。 */
+  /** approve 的待决请求 id（control_request 载荷回传）；queue_edit / queue_remove 同用。 */
   id?: string;
   /** approve 的决策：allow / deny / allow_session（未知值 gate 侧拒绝）。 */
   decision?: string;
@@ -80,7 +85,7 @@ export interface HostCommand {
 /** 分发结果（业务面板/测试观测用；ok=false 时 error 说明原因）。 */
 export interface DispatchResult {
   ok: boolean;
-  /** 落点：队列、开新 turn、取消、no-op、收尾、命令面、审批、edit 族、模式切换、模型切换。 */
+  /** 落点：队列、开新 turn、取消、no-op、收尾、命令面、审批、edit 族、模式切换、模型切换、队列观测。 */
   queued?:
     | "steering"
     | "follow_up"
@@ -95,11 +100,12 @@ export interface DispatchResult {
     | "fork_session"
     | "rewind_files"
     | "set_approval"
-    | "model";
+    | "model"
+    | "queue";
   error?: string;
 }
 
-/** 交互式宿主接线（空闲态开 turn / 会话收尾 / 广告命令面 / 审批决策由交互式入口提供）。 */
+/** 交互式宿主接线（空闲态开 turn / 会话收尾 / 广告命令面 / 审批决策 / queue 快照由交互式入口提供）。 */
 export interface DispatchRoutes {
   startTurn?: (text: string, quotes?: unknown) => void;
   close?: () => void;
@@ -115,6 +121,12 @@ export interface DispatchRoutes {
   emitEvent?: (type: string, payload: Record<string, unknown>) => void;
   /** set_approval 模式接线（P3 泳道 J）：入口接 ApprovalGate.setMode（会话存活期即时生效）。 */
   setApproval?: (mode: "sandbox" | "ask") => void;
+  /**
+   * queue 快照接线（P3-H）：入口 emit("queue", {items}) 回流宿主（ThinkingLink
+   * queueReady）。入队/改写/摘除后由 dispatcher 主动推一份最新快照——UI 面板
+   * 免轮询；接线未挂（非交互会话）时 queue 族命令拒绝，不假装有面板。
+   */
+  queueList?: (items: readonly { id: string; lane: "steering" | "follow_up"; text: string }[]) => void;
 }
 
 // 命令文本 → user 消息（steering / follow-up 队列元素；与 agent loop 落盘路径同构）。
@@ -443,6 +455,7 @@ export function handleCommand(json: string, routes: DispatchRoutes = {}): Dispat
         return { ok: true, queued: "turn_start" };
       }
       scope.pending.followUp(message); // pi 语义：运行中的用户消息非打断（自然停止点送达）
+      routes.queueList?.(scope.pending.listQueued()); // P3-H：入队后推最新快照（面板免轮询）
       return { ok: true, queued: "follow_up" };
     }
     case "steer": {
@@ -450,6 +463,7 @@ export function handleCommand(json: string, routes: DispatchRoutes = {}): Dispat
       if (message === null) return { ok: false, error: "missing_text" };
       if (scope === undefined || scope.aborted) return { ok: false, error: "idle_no_run" };
       scope.pending.steer(message); // 中途改道：下一次模型请求边界 drain（control.ts 契约）
+      routes.queueList?.(scope.pending.listQueued()); // P3-H：入队后推最新快照
       return { ok: true, queued: "steering" };
     }
     case "follow_up": {
@@ -461,7 +475,33 @@ export function handleCommand(json: string, routes: DispatchRoutes = {}): Dispat
         return { ok: true, queued: "turn_start" };
       }
       scope.pending.followUp(message);
+      routes.queueList?.(scope.pending.listQueued()); // P3-H：入队后推最新快照
       return { ok: true, queued: "follow_up" };
+    }
+    case "queue_list": {
+      // P3-H queue 面板（契约外运维面）：待发快照回流（queueList 接线 → emit
+      // "queue" → ThinkingLink queueReady）。空闲态 = 空清单照回（run 结束即丢，
+      // 面板据此清空）；接线未挂 → 拒绝，不假装有面板。
+      if (routes.queueList === undefined) return { ok: false, error: "idle_no_queueList" };
+      routes.queueList(scope === undefined || scope.aborted ? [] : scope.pending.listQueued());
+      return { ok: true, queued: "queue" };
+    }
+    case "queue_edit": {
+      // P3-H：按 id 改写待发文本（复用既有双队列实例，不新造）；改写后推最新快照。
+      if (typeof cmd.id !== "string" || cmd.id === "" || typeof cmd.text !== "string" || cmd.text === "")
+        return { ok: false, error: "missing_id_or_text" };
+      if (scope === undefined || scope.aborted) return { ok: false, error: "idle_no_run" };
+      if (!scope.pending.editQueued(cmd.id, cmd.text)) return { ok: false, error: "unknown_queue_item" };
+      routes.queueList?.(scope.pending.listQueued());
+      return { ok: true, queued: "queue" };
+    }
+    case "queue_remove": {
+      // P3-H：按 id 摘除一条待发消息；摘除后推最新快照（面板整表替换）。
+      if (typeof cmd.id !== "string" || cmd.id === "") return { ok: false, error: "missing_id" };
+      if (scope === undefined || scope.aborted) return { ok: false, error: "idle_no_run" };
+      if (!scope.pending.removeQueued(cmd.id)) return { ok: false, error: "unknown_queue_item" };
+      routes.queueList?.(scope.pending.listQueued());
+      return { ok: true, queued: "queue" };
     }
     case "abort": {
       if (scope === undefined || scope.aborted) return { ok: true, queued: "noop" }; // 幂等

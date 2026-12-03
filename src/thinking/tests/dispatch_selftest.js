@@ -207,6 +207,66 @@ const smNoSession = (() => {
   return r;
 })();
 check("set_model_no_session_rejected", smNoSession.ok === false && smNoSession.error === "no_session");
+// ---- 7. queue 命令族（P3-H queue 面板，契约外运维面）：list/edit/remove 复用
+//        既有双队列实例（PendingMessageQueue），入队/改写/摘除后推最新快照 ----
+
+// 无接线（非交互会话）：拒绝，不假装有面板。
+const qNoRoute = handleCommand('{"cmd":"queue_list"}');
+check("queue_list_without_route_rejected", qNoRoute.ok === false && qNoRoute.error === "idle_no_queueList");
+// 空闲态 + 接线：空清单照回（run 结束即丢，面板据此收拢）。
+let qSnapshots = [];
+const qRoutes = { queueList: (items) => (qSnapshots.push([...items])) };
+const qIdleList = handleCommand('{"cmd":"queue_list"}', qRoutes);
+check("queue_list_idle_empty_ok", qIdleList.ok === true && qIdleList.queued === "queue"
+  && qSnapshots.length === 1 && qSnapshots[0].length === 0);
+// 空闲态 edit/remove：无处可改（队列随 run 消亡）→ idle_no_run，不静默。
+const qIdleEdit = handleCommand('{"cmd":"queue_edit","id":"q1","text":"x"}', qRoutes);
+const qIdleRemove = handleCommand('{"cmd":"queue_remove","id":"q1"}', qRoutes);
+check("queue_edit_idle_rejected", qIdleEdit.ok === false && qIdleEdit.error === "idle_no_run");
+check("queue_remove_idle_rejected", qIdleRemove.ok === false && qIdleRemove.error === "idle_no_run");
+
+// 运行态：steer/follow_up 入队后各推一份快照（steering 在前 = drain 序）。
+setCurrentRunScope(createRunScope());
+const qScope = currentRunScope();
+const qSteer = handleCommand('{"cmd":"steer","text":"steer-a"}', qRoutes);
+const qFollow = handleCommand('{"cmd":"follow_up","text":"follow-a"}', qRoutes);
+check("queue_enqueue_ok", qSteer.queued === "steering" && qFollow.queued === "follow_up");
+check(
+  "queue_snapshot_after_enqueue",
+  qSnapshots.length === 3
+    && JSON.stringify(qSnapshots[2]) === JSON.stringify([
+      { id: "q1", lane: "steering", text: "steer-a" },
+      { id: "q2", lane: "follow_up", text: "follow-a" },
+    ]),
+);
+// queue_list：显式拉一份同形快照。
+const qList = handleCommand('{"cmd":"queue_list"}', qRoutes);
+check("queue_list_running_same_shape", qList.ok === true
+  && qSnapshots[qSnapshots.length - 1].length === 2
+  && qSnapshots[qSnapshots.length - 1][0].id === "q1");
+// queue_edit：按 id 改写文本（改写后快照反映新文本）；缺参/未知 id 拒绝。
+const qEditBad = handleCommand('{"cmd":"queue_edit","id":"q1"}', qRoutes);
+const qEditUnknown = handleCommand('{"cmd":"queue_edit","id":"zz","text":"x"}', qRoutes);
+const qEditOk = handleCommand('{"cmd":"queue_edit","id":"q2","text":"follow-a2"}', qRoutes);
+check("queue_edit_missing_text_rejected", qEditBad.ok === false && qEditBad.error === "missing_id_or_text");
+check("queue_edit_unknown_id_rejected", qEditUnknown.ok === false && qEditUnknown.error === "unknown_queue_item");
+check("queue_edit_ok_and_snapshot", qEditOk.ok === true && qEditOk.queued === "queue"
+  && qSnapshots[qSnapshots.length - 1][1].text === "follow-a2");
+// 改写直达既有队列实例（drain 后即新文本——dispatch 只入队/改写，不直插安全边界）。
+const drainedEdit = qScope.pending.drainFollowUp();
+check("queue_edit_hits_same_queue_instance", drainedEdit.length === 1
+  && drainedEdit[0].content === "follow-a2");
+// queue_remove：按 id 摘除；drain 清空 id（面板整表替换为空）。
+const qRemoveBad = handleCommand('{"cmd":"queue_remove"}', qRoutes);
+const qRemoveOk = handleCommand('{"cmd":"queue_remove","id":"q1"}', qRoutes);
+const qRemoveUnknown = handleCommand('{"cmd":"queue_remove","id":"q1"}', qRoutes);
+check("queue_remove_missing_id_rejected", qRemoveBad.ok === false && qRemoveBad.error === "missing_id");
+check("queue_remove_ok", qRemoveOk.ok === true
+  && qSnapshots[qSnapshots.length - 1].length === 0);
+check("queue_remove_unknown_after_gone", qRemoveUnknown.ok === false
+  && qRemoveUnknown.error === "unknown_queue_item");
+check("queue_removed_never_drained", qScope.pending.drainSteering().length === 0);
+setCurrentRunScope(undefined);
 
 // ---- 汇总 ----
 

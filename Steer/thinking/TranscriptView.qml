@@ -28,6 +28,12 @@ Item {
     // 「引用并批注」意图上抛：sheet 负责把 info 装进 QuoteComposer
     signal quoteRequested(var info)
 
+    // ---- 行级动作槽位（wave3 冻结契约）----
+    // I 泳道 RowActions.qml 经 ThinkingSheet 注入（用户行 pencil/retry 等动作面）。
+    // null = 本分支无该文件（守卫：delegate 内 Loader 不实例化，零报错）；文件落地
+    // 后 ThinkingSheet 注入即激活，行 delegate 不感知具体动作集。
+    property Component rowActionsComp: null
+
     // ---- 轮折叠/导航（行上标签非容器：turnId 存行模型，开合状态也存行模型）----
     property var turnRows: []
 
@@ -265,6 +271,24 @@ Item {
         list.positionViewAtBeginning()
     }
 
+    // ---- 验收驱动面（P3-H shots）：按类开第一张匹配卡（todo / subagent / agent）----
+    function openFirstCard(cardKind) {
+        for (let i = 0; i < rowsModel.count; i++) {
+            const r = rowsModel.get(i)
+            const matches = cardKind === "todo"
+                ? (r.kind === "tool" && r.toolKind === "todo")
+                : cardKind === "agent"
+                    ? (r.kind === "tool" && r.toolKind === "agent")
+                    : r.kind === cardKind
+            if (matches) {
+                rowsModel.setProperty(i, "open", true)
+                jumpToRow(i)
+                return true
+            }
+        }
+        return false
+    }
+
     Rectangle {
         anchors.fill: parent
         color: Theme.background
@@ -421,7 +445,8 @@ Item {
                     // 当前查找命中行内染色（随滚动原位移动，命中环不追踪滚动）
                     readonly property bool hitActive: hit && root.hitCursor === hitSeq
                     width: ListView.view ? ListView.view.width : 0
-                    height: folded || !userBubble.visible ? 0 : userBubble.height
+                    height: folded || !userBubble.visible
+                        ? 0 : userBubble.height + rowActionsLoader.height
 
                     Rectangle {
                         anchors.fill: parent
@@ -436,6 +461,18 @@ Item {
                         width: userGate.width
                         visible: !userGate.folded
                         text: userGate.text
+                    }
+
+                    // I 泳道行动作注入槽（wave3 冻结契约）：rowActionsComp null（本分支
+                    // 无 RowActions.qml）→ Loader 不实例化、高度 0，零视觉零报错。
+                    // 高度由 Loader 隐式尺寸承接（注入组件须以 implicitHeight 表达）
+                    Loader {
+                        id: rowActionsLoader
+                        objectName: "rowActionsHost"
+                        y: userBubble.height
+                        width: parent.width
+                        active: root.rowActionsComp !== null && !userGate.folded
+                        sourceComponent: root.rowActionsComp
                     }
                 }
             }
@@ -592,23 +629,96 @@ Item {
             DelegateChoice {
                 roleValue: "tool"
 
-                // 全部角色（index/text/toolName/.../streaming）由模型按 required 名注入
-                ToolCard {
-                    id: toolDel
+                // 门套（P3-H）：ToolCard 本体（展开泳道按其内部分派）+ 下方按种类的
+                // 附加泳道——todo→TodoCard（整表清单）、agent→SubagentCard（task 工具行
+                // 与子会话行配对的只读下钻）。泳道数据存行模型 metaJson（归约器落），
+                // delegate 无自由状态，复用池安全。ToolCard 不改（本泳道无权）。
+                Item {
+                    id: toolGate
+                    required property int index
+                    required property string rowId
+                    required property string text
+                    required property string toolName
+                    required property string toolKind
+                    required property string toolStatus
+                    required property string output
+                    required property string diffText
+                    required property string metaJson
+                    required property bool open
+                    required property bool streaming
+                    required property bool pendingApproval
+                    required property string approvalId
+                    required property string approvalMode
                     required property bool folded
                     required property bool hit
                     required property int hitSeq
                     readonly property bool hitActive: hit && root.hitCursor === hitSeq
+                    readonly property var metaObj: {
+                        try {
+                            const parsed = JSON.parse(toolGate.metaJson || "{}")
+                            return parsed !== null && typeof parsed === "object" ? parsed : {}
+                        } catch (e) {
+                            return {}
+                        }
+                    }
+                    readonly property bool todoLane: toolKind === "todo"
+                        && metaObj.todos !== undefined && metaObj.todos !== null
+                    readonly property bool agentLane: toolKind === "agent"
+                        && metaObj.pairSteps !== undefined && metaObj.pairSteps !== null
                     width: ListView.view ? ListView.view.width : 0
-                    height: folded ? 0 : implicitHeight
+                    height: folded ? 0 : toolDel.height
+                        + (todoCard.visible ? todoCard.height + 10 : 0)
+                        + (agentCard.visible ? agentCard.height + 10 : 0)
                     visible: !folded
 
-                    // 当前命中行内染色：z:-1 沉到卡内容之下、卡底色之上
                     Rectangle {
                         anchors.fill: parent
                         z: -1
-                        visible: toolDel.hitActive
+                        visible: toolGate.hitActive
                         color: root.hitTint
+                    }
+
+                    // 全部角色由门套按名绑定传入（DelegateChooser 注入在门套根）
+                    ToolCard {
+                        id: toolDel
+                        width: parent.width
+                        index: toolGate.index
+                        text: toolGate.text
+                        toolName: toolGate.toolName
+                        toolKind: toolGate.toolKind
+                        toolStatus: toolGate.toolStatus
+                        output: toolGate.output
+                        diffText: toolGate.diffText
+                        metaJson: toolGate.metaJson
+                        open: toolGate.open
+                        streaming: toolGate.streaming
+                        pendingApproval: toolGate.pendingApproval
+                        approvalId: toolGate.approvalId
+                        approvalMode: toolGate.approvalMode
+                    }
+
+                    // todo 泳道：整表清单渲染（latest-wins 全量覆盖由归约器完成）
+                    TodoCard {
+                        id: todoCard
+                        x: 12
+                        y: toolDel.height + 10
+                        width: parent.width - 12
+                        visible: toolGate.todoLane
+                        itemsJson: JSON.stringify(toolGate.metaObj.todos || [])
+                    }
+
+                    // agent 泳道：配对子会话的只读迷你转录（终态快照 pairSteps，随
+                    // subagent_end 整表写入；进行中的实时进度看 subagent 汇总行）
+                    SubagentCard {
+                        id: agentCard
+                        x: 12
+                        y: toolDel.height + 10
+                            + (todoCard.visible ? todoCard.height + 10 : 0)
+                        width: parent.width - 12
+                        visible: toolGate.agentLane
+                        stepsJson: JSON.stringify(toolGate.metaObj.pairSteps || [])
+                        status: toolGate.toolStatus
+                        pairLabel: String(toolGate.metaObj.subagentId || "")
                     }
                 }
             }
@@ -656,65 +766,144 @@ Item {
             DelegateChoice {
                 roleValue: "subagent"
 
-                Rectangle {
+                // P3-H 下钻：摘要行（glyph + 任务摘录 + 步数 + 状态）点击展开
+                // SubagentCard 只读迷你转录（子会话事件流 progress 聚合在 childrenJson）
+                Item {
                     id: subDel
+                    required property int index
+                    required property string rowId
                     required property string text
+                    required property string toolName
                     required property string toolStatus
                     required property string childrenJson
+                    required property string metaJson
+                    required property bool open
                     required property bool folded
                     required property bool hit
                     required property int hitSeq
                     readonly property bool hitActive: hit && root.hitCursor === hitSeq
+                    readonly property var metaObj: {
+                        try {
+                            const parsed = JSON.parse(metaJson || "{}")
+                            return parsed !== null && typeof parsed === "object" ? parsed : {}
+                        } catch (e) {
+                            return {}
+                        }
+                    }
+                    readonly property var subSteps: {
+                        try {
+                            const parsed = JSON.parse(childrenJson || "[]")
+                            return Array.isArray(parsed) ? parsed : []
+                        } catch (e) {
+                            return []
+                        }
+                    }
                     width: ListView.view ? ListView.view.width : 0
-                    height: folded ? 0 : 32
+                    height: folded ? 0 : 32 + (open ? drill.height + 10 : 0)
                     visible: !folded
-                    radius: Theme.radiusRow
-                    color: Theme.card
-                    border.width: 1
-                    border.color: Theme.borderColor
 
                     Rectangle {
                         anchors.fill: parent
                         z: -1
                         visible: subDel.hitActive
                         color: root.hitTint
-                        radius: parent.radius
+                        radius: Theme.radiusRow
                     }
 
-                    readonly property var subSteps: {
-                        try {
-                            const parsed = JSON.parse(subDel.childrenJson || "[]")
-                            return Array.isArray(parsed) ? parsed : []
-                        } catch (e) {
-                            return []
+                    Rectangle {
+                        id: subSummary
+                        width: parent.width
+                        height: 32
+                        radius: Theme.radiusRow
+                        color: Theme.card
+                        border.width: 1
+                        border.color: Theme.borderColor
+
+                        Row {
+                            x: 12
+                            anchors.verticalCenter: parent.verticalCenter
+                            spacing: 8
+
+                            Text {
+                                text: subDel.open ? "▾" : "▸"
+                                color: Theme.faint
+                                font.pixelSize: 11
+                                anchors.verticalCenter: parent.verticalCenter
+                            }
+                            Text {
+                                text: "◇"
+                                color: subDel.toolStatus === "completed" ? Theme.up
+                                    : subDel.toolStatus === "failed" ? Theme.destructive : Theme.info
+                                font.pixelSize: 12
+                                anchors.verticalCenter: parent.verticalCenter
+                            }
+                            Text {
+                                text: subDel.text
+                                color: Theme.foreground
+                                font.pixelSize: 13
+                                elide: Text.ElideRight
+                                width: subDel.width - 170
+                                anchors.verticalCenter: parent.verticalCenter
+                            }
+                            Text {
+                                text: qsTr("子代理 · %1 步").arg(subDel.subSteps.length)
+                                color: subDel.toolStatus === "failed" ? Theme.destructive : Theme.faint
+                                font.pixelSize: 11
+                                anchors.verticalCenter: parent.verticalCenter
+                            }
                         }
+
+                        MouseArea {
+                            anchors.fill: parent
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: subDel.ListView.view.model.setProperty(subDel.index, "open", !subDel.open)
+                        }
+                        Accessible.role: Accessible.Button
+                        Accessible.name: qsTr("子代理 %1（%2 步），点击展开下钻转录")
+                            .arg(subDel.text).arg(subDel.subSteps.length)
                     }
 
-                    Row {
+                    SubagentCard {
+                        id: drill
                         x: 12
-                        anchors.verticalCenter: parent.verticalCenter
-                        spacing: 8
+                        y: 42
+                        width: parent.width - 12
+                        visible: subDel.open
+                        stepsJson: subDel.childrenJson
+                        status: subDel.toolStatus
+                        pairLabel: String(subDel.metaObj.pairToolCallId || "")
+                    }
+                }
+            }
 
-                        Text {
-                            text: "◇"
-                            color: subDel.toolStatus === "completed" ? Theme.up : Theme.info
-                            font.pixelSize: 12
-                            anchors.verticalCenter: parent.verticalCenter
-                        }
-                        Text {
-                            text: subDel.text
-                            color: Theme.foreground
-                            font.pixelSize: 13
-                            elide: Text.ElideRight
-                            width: subDel.width - 120
-                            anchors.verticalCenter: parent.verticalCenter
-                        }
-                        Text {
-                            text: qsTr("子代理 · %1 步").arg(subDel.subSteps.length)
-                            color: Theme.faint
-                            font.pixelSize: 11
-                            anchors.verticalCenter: parent.verticalCenter
-                        }
+            // P3-H todo 快照行（readTodos 同源恢复）：resume 后由 custom entry 重建的
+            // 独立清单行，TodoCard 直渲染（整表 latest-wins，恒单行 upsert）
+            DelegateChoice {
+                roleValue: "todo"
+
+                Item {
+                    id: todoGate
+                    required property string childrenJson
+                    required property bool folded
+                    required property bool hit
+                    required property int hitSeq
+                    readonly property bool hitActive: hit && root.hitCursor === hitSeq
+                    width: ListView.view ? ListView.view.width : 0
+                    height: folded ? 0 : todoSnap.height
+                    visible: !folded
+
+                    Rectangle {
+                        anchors.fill: parent
+                        z: -1
+                        visible: todoGate.hitActive
+                        color: root.hitTint
+                        radius: Theme.radiusControl
+                    }
+
+                    TodoCard {
+                        id: todoSnap
+                        width: parent.width
+                        itemsJson: todoGate.childrenJson
                     }
                 }
             }

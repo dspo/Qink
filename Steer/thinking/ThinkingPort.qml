@@ -107,7 +107,8 @@ QtObject {
         close()
         _session = String(sessionId === null ? "" : sessionId)
         _scenario = "tour"
-        const names = ["tour", "stream", "stress", "long"]
+        // P3-H：wave3h / todo-restore 为验收新场景（mock 时间线细节，契约 API 不变）
+        const names = ["tour", "stream", "stress", "long", "wave3h", "todo-restore"]
         for (let i = 0; i < names.length; i++) {
             if (_session.indexOf(names[i]) !== -1) {
                 _scenario = names[i]

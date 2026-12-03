@@ -37,9 +37,35 @@ Item {
 
     // 验收面：转录视图句柄（bench 回顶等目视路径用）
     readonly property alias transcriptView: transcript
+    // 验收面：queue/steer 面板句柄（bench 驱动展开/编辑态截图用）
+    readonly property alias queuePanel: queueStrip
+
+    // ---- queue/steer 面板（P3-H，UI 篇 §4）----
+    // 待发消息快照（[{id, lane, text}]）：real 模式随 ThinkingLink.queueReady 整表
+    // 替换（dispatch 入队/改写/摘除与 agent drain 后业务侧主动推）；busy 落定即
+    // 队列消亡（每 run 一个 PendingMessageQueue）→ 面板收拢清空。mock 模式本地
+    // 镜像（routeSend 入队、面板编辑/删除直改），bench 可直接注入驱动截图。
+    property var queueItems: []
+    property int _mockQueueSeq: 0
+    // real 模式才挂 ThinkingLink（bench 短路：标识符不求值，ThinkingPort 同款惯例）
+    readonly property var _queueLink: ThinkingPort.mockMode ? null : ThinkingLink
+
+    // ---- wave3 冻结契约槽位 ----
+    // I 泳道 RowActions.qml：经 rowActionsComp 注入 TranscriptView 行 delegate
+    // （用户行编辑/重试等动作面）。
+    // K 泳道 ModelPicker.qml：非 null 时 Loader 渲染于 sheet 头部右侧。
+    // 两槽同款守卫注入：本分支无对应文件 → createComponent 得 Error 组件 →
+    // 槽位保持 null（不实例化不报错）；文件落地即自动外挂，本文件零改动。
+    property Component modelPickerComp: null
 
     Component.onCompleted: {
         composer.quoteComposer = quoteComposerComp
+        const rowActions = Qt.createComponent(Qt.resolvedUrl("RowActions.qml"))
+        transcript.rowActionsComp =
+            rowActions !== null && rowActions.status === Component.Ready ? rowActions : null
+        const modelPicker = Qt.createComponent(Qt.resolvedUrl("ModelPicker.qml"))
+        modelPickerComp =
+            modelPicker !== null && modelPicker.status === Component.Ready ? modelPicker : null
         if (root.autoOpen)
             root.begin()
     }
@@ -52,12 +78,48 @@ Item {
     }
 
     // 发送路由（real+mock 同面）：冻结契约 sendUser(text, quotes)；
-    // 运行态按 pi 语义改走 follow-up 队列
+    // 运行态按 pi 语义改走 follow-up 队列。mock 模式入队后本地镜像一份（real 由
+    // 业务 dispatch 推 queue 快照回流）
     function routeSend(text, quotes) {
-        if (root.busy)
+        if (root.busy) {
             ThinkingPort.followUp(text)
-        else
+            if (ThinkingPort.mockMode) {
+                root._mockQueueSeq++
+                root.queueItems = root.queueItems.concat([{
+                    id: "mq" + root._mockQueueSeq, lane: "follow_up", text: text
+                }])
+            }
+        } else {
             ThinkingPort.sendUser(text, quotes)
+        }
+    }
+
+    // queue 面板编辑/删除回流：real → ThinkingLink queue_edit/queue_remove 命令
+    //（业务改队列后推最新快照）；mock → 直改本地镜像（整表替换，同一渲染面）。
+    function queueEdit(id, text) {
+        if (ThinkingPort.mockMode) {
+            const next = []
+            for (let i = 0; i < root.queueItems.length; i++) {
+                const it = root.queueItems[i]
+                next.push(String(it.id) === String(id) ? { id: it.id, lane: it.lane, text: text } : it)
+            }
+            root.queueItems = next
+            return
+        }
+        ThinkingLink.queueEdit(id, text)
+    }
+
+    function queueRemove(id) {
+        if (ThinkingPort.mockMode) {
+            const next = []
+            for (let i = 0; i < root.queueItems.length; i++) {
+                if (String(root.queueItems[i].id) !== String(id))
+                    next.push(root.queueItems[i])
+            }
+            root.queueItems = next
+            return
+        }
+        ThinkingLink.queueRemove(id)
     }
 
     // 显式启动：open 会话 + 登记终止兜底钩。sessionId 约定：sheetId
@@ -105,6 +167,10 @@ Item {
         function onStateChanged(busy, unread, failed) {
             root.busy = busy
             root.failed = failed
+            // P3-H：busy 落定 = 本 run 队列消亡（每 run 一个队列）→ 面板收拢清空
+            //（real 的 agent_end 空快照照推，这里兜 abort/落定双路径；mock 同步收敛）
+            if (!busy)
+                root.queueItems = []
             if (root.handle && root.shellReporting) {
                 root.handle.busy = busy
                 root.handle.failed = failed
@@ -175,6 +241,40 @@ Item {
             root.addQuote(info)
             selector.clearSelection()
         }
+    }
+
+    // P3-H queue 快照回流（real 模式）： ThinkingLink 契约外运维面 queueReady 整表
+    // 注入（target 经 _queueLink 短路——bench 无 C++ 链路时不求值标识符）
+    Connections {
+        target: root._queueLink
+
+        function onQueueReady(list) {
+            root.queueItems = Array.isArray(list) ? list : []
+        }
+    }
+
+    // queue/steer 面板：运行态待发消息（有内容才占位，置于 composer 上缘）
+    QueuePanel {
+        id: queueStrip
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.bottom: composer.top
+        anchors.margins: 12
+        visible: root.queueItems.length > 0
+        items: root.queueItems
+        onEditRequested: (id, text) => root.queueEdit(id, text)
+        onRemoveRequested: (id) => root.queueRemove(id)
+    }
+
+    // K 泳道 ModelPicker 外挂槽（wave3 契约）：modelPickerComp null → 不渲染；
+    // 非 null（K 文件落地自动注入，或宿主显式赋值）→ sheet 头部右侧
+    Loader {
+        anchors.top: parent.top
+        anchors.topMargin: 8
+        anchors.right: parent.right
+        anchors.rightMargin: 44
+        z: 6
+        sourceComponent: root.modelPickerComp
     }
 
     // 选区控制器（P2 注释链路）：坐标根 = 转录视图（菜单贴选区包围盒）

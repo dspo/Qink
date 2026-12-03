@@ -59,6 +59,25 @@ QVariant payloadToVariant(const std::string &payload) {
     return doc.isObject() ? doc.object().toVariantMap() : QVariant{};
 }
 
+// P3-H queue 面板：{"items":[{id,lane,text},...]} → QVariantList
+//（坏 payload → 空清单，不外发垃圾）。
+QVariantList queuePayloadToList(const std::string &payload) {
+    const QJsonDocument doc = QJsonDocument::fromJson(
+        QByteArray::fromRawData(payload.data(), static_cast<qsizetype>(payload.size())));
+    if (!doc.isObject()) return {};
+    QVariantList list;
+    const QJsonArray items = doc.object().value("items").toArray();
+    for (const QJsonValue &item : items) {
+        const QJsonObject o = item.toObject();
+        list.append(QVariantMap{
+            {"id", o.value("id").toString()},
+            {"lane", o.value("lane").toString()},
+            {"text", o.value("text").toString()},
+        });
+    }
+    return list;
+}
+
 // requestFiles 的池线程遍历（QtConcurrent）：与旧同步版同语义——递归 ListDir
 //（限深/限数帽内），名含 query（大小写不敏感）子串命中。world 围栏线程安全
 //（SteerExecutionWorld mutex；调用线程未绑定 → default root，见其头文件路由策略）。
@@ -444,6 +463,14 @@ void ThinkingLink::drainFrame() {
                 emitCommandsMerged(e.payload);
                 continue;
             }
+            if (type == QLatin1String("queue")) {
+                // P3-H queue 面板（契约外运维面）：dispatch.ts 入队/改写/摘除与 agent.ts
+                // drain 后推的待发快照 → queueReady(list)。仅 active 会话外发（多活
+                // 会话语义同 event 信号；后台槽位静默，重绑定走 requestQueue 重拉）。
+                if (active)
+                    emit queueReady(queuePayloadToList(e.payload));
+                continue;
+            }
             if (active)
                 emit event(type, payloadToVariant(e.payload));
             // 非活跃槽位：状态已静默应用（busy/unread），事件不外发——落盘 JSONL
@@ -572,6 +599,28 @@ void ThinkingLink::abort(const QString &reason) {
     QJsonObject cmd;
     cmd.insert("cmd", QStringLiteral("abort"));
     cmd.insert("reason", reason);
+    pushCommand(QString::fromUtf8(QJsonDocument(cmd).toJson(QJsonDocument::Compact)));
+}
+
+// ---- P3-H queue 面板（契约外运维面）----
+
+void ThinkingLink::requestQueue() {
+    // 空闲态业务侧空清单照回（dispatch queue_list）→ 面板收拢；重绑定/换页重拉同此。
+    pushCommand(QStringLiteral(R"({"cmd":"queue_list"})"));
+}
+
+void ThinkingLink::queueEdit(const QString &id, const QString &text) {
+    QJsonObject cmd;
+    cmd.insert("cmd", QStringLiteral("queue_edit"));
+    cmd.insert("id", id);
+    cmd.insert("text", text);
+    pushCommand(QString::fromUtf8(QJsonDocument(cmd).toJson(QJsonDocument::Compact)));
+}
+
+void ThinkingLink::queueRemove(const QString &id) {
+    QJsonObject cmd;
+    cmd.insert("cmd", QStringLiteral("queue_remove"));
+    cmd.insert("id", id);
     pushCommand(QString::fromUtf8(QJsonDocument(cmd).toJson(QJsonDocument::Compact)));
 }
 

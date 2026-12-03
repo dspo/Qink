@@ -7,9 +7,29 @@
 // assistant tool_calls 与其 tool_result 之间。无 steering 的正常 turn 请求体逐字节不变。
 import { createAbortController } from "engine:runtime";
 import type { AbortController, AbortSignal } from "engine:runtime";
-import type { ChatMessage } from "./session.js";
+import type { ChatMessage, ContentBlock } from "./session.js";
 
 // ---- steering / follow-up 待发队列 ----
+
+// content → 观测文本（待发消息恒为 string；块数组兜底单行 JSON，观测面绝不抛）。
+function contentText(content: string | ContentBlock[]): string {
+  if (typeof content === "string") return content;
+  try {
+    return JSON.stringify(content) ?? "";
+  } catch {
+    return "";
+  }
+}
+
+/** 待发条目观测面（P3-H queue 面板：id/泳道/文本；drain 序 = 展示序）。 */
+export interface QueuedEntry {
+  /** 队列内稳定 id（queue_edit / queue_remove 的定位键；"q"+单调序号）。 */
+  id: string;
+  /** 泳道：steering（模型请求边界 drain）在前，follow_up（自然停止点 drain）在后。 */
+  lane: "steering" | "follow_up";
+  /** 消息文本（ChatMessage.content 投影；待发消息恒为文本，块数组兜底序列化）。 */
+  text: string;
+}
 
 /**
  * 双 FIFO 待发队列（每个 run 一个；run 结束即丢弃——不落盘、不跨 run 残留）。
@@ -29,25 +49,89 @@ import type { ChatMessage } from "./session.js";
 export class PendingMessageQueue {
   private steeringQueue: ChatMessage[] = [];
   private followUpQueue: ChatMessage[] = [];
+  // 队列内稳定 id（P3-H queue 面板定位键）：入队时分配、随条目同生命周期；
+  // drain 即随消息一起丢弃（id 不跨 drain 存活，队列面板据此清空）。
+  private readonly steeringIds: string[] = [];
+  private readonly followUpIds: string[] = [];
+  private seq = 0;
 
   /** 入队一条中途 steering 消息（下一次安全模型请求边界 drain）。 */
   steer(message: ChatMessage): void {
     this.steeringQueue.push(message);
+    this.steeringIds.push("q" + ++this.seq);
   }
 
   /** 入队一条 follow-up 消息（自然停止点 drain；非空则继续跑）。 */
   followUp(message: ChatMessage): void {
     this.followUpQueue.push(message);
+    this.followUpIds.push("q" + ++this.seq);
   }
 
   /** 取走全部待发 steering（FIFO；队列清空）。 */
   drainSteering(): ChatMessage[] {
+    this.steeringIds.length = 0;
     return this.steeringQueue.splice(0);
   }
 
   /** 取走全部待发 follow-up（FIFO；队列清空）。 */
   drainFollowUp(): ChatMessage[] {
+    this.followUpIds.length = 0;
     return this.followUpQueue.splice(0);
+  }
+
+  /**
+   * 待发快照（P3-H queue 面板）：steering 在前、follow-up 在后，各自 FIFO——
+   * 与 drain 次序同构（steering 在下一次模型请求边界先走，follow-up 在自然停止点）。
+   */
+  listQueued(): QueuedEntry[] {
+    const out: QueuedEntry[] = [];
+    for (let i = 0; i < this.steeringQueue.length; i++) {
+      out.push({
+        id: this.steeringIds[i],
+        lane: "steering",
+        text: contentText(this.steeringQueue[i].content),
+      });
+    }
+    for (let i = 0; i < this.followUpQueue.length; i++) {
+      out.push({
+        id: this.followUpIds[i],
+        lane: "follow_up",
+        text: contentText(this.followUpQueue[i].content),
+      });
+    }
+    return out;
+  }
+
+  /** 按 id 改写待发文本（P3-H queue_edit；命中改写返回 true，未命中 false）。 */
+  editQueued(id: string, text: string): boolean {
+    const si = this.steeringIds.indexOf(id);
+    if (si >= 0) {
+      this.steeringQueue[si] = { role: this.steeringQueue[si].role, content: text };
+      return true;
+    }
+    const fi = this.followUpIds.indexOf(id);
+    if (fi >= 0) {
+      this.followUpQueue[fi] = { role: this.followUpQueue[fi].role, content: text };
+      return true;
+    }
+    return false;
+  }
+
+  /** 按 id 摘除一条待发消息（P3-H queue_remove；命中摘除返回 true，未命中 false）。 */
+  removeQueued(id: string): boolean {
+    const si = this.steeringIds.indexOf(id);
+    if (si >= 0) {
+      this.steeringIds.splice(si, 1);
+      this.steeringQueue.splice(si, 1);
+      return true;
+    }
+    const fi = this.followUpIds.indexOf(id);
+    if (fi >= 0) {
+      this.followUpIds.splice(fi, 1);
+      this.followUpQueue.splice(fi, 1);
+      return true;
+    }
+    return false;
   }
 
   /** 两个队列都为空（run 可真正结束的判据之一）。 */
