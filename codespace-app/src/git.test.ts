@@ -1,6 +1,7 @@
 /**
  * git 纯函数单测：徽标映射、目录聚合、变更分组、分支/相对日期展示、
- * unified diff 解析（行号推进、meta/hunk/note 分流）。不碰 React / 桥。
+ * unified diff 解析（行号推进、meta/hunk/note 分流）、raw hunk 提取
+ * （行首 @@ 切分、与解析 hunk 对齐）。不碰 React / 桥。
  */
 import { describe, expect, test } from "bun:test";
 import type { GitBlameLine, GitFile } from "./bridge/types";
@@ -11,6 +12,7 @@ import {
   branchLabel,
   canCommit,
   dirtyDirs,
+  extractRawHunks,
   groupChanges,
   hasWorktreeChange,
   isUncommittedHash,
@@ -189,6 +191,60 @@ describe("parseUnifiedDiff", () => {
     expect(lines[4]!.kind).toBe("meta");
     expect(lines[5]!.kind).toBe("meta");
     expect(lines[6]!.kind).toBe("meta");
+  });
+});
+
+describe("extractRawHunks", () => {
+  const HEADER = ["diff --git a/a.ts b/a.ts", "index 1111111..2222222 100644", "--- a/a.ts", "+++ b/a.ts"].join("\n");
+
+  test("空 diff / 只有文件头无 hunk → 空数组", () => {
+    expect(extractRawHunks("")).toEqual([]);
+    expect(extractRawHunks(HEADER + "\n")).toEqual([]);
+  });
+
+  test("单 hunk：返回含头行与全部前缀行的原始文本，文件头不入 hunk", () => {
+    const hunk = "@@ -2,3 +2,4 @@ fn()\n ctx\n-old\n+new\n+extra\n";
+    expect(extractRawHunks(HEADER + "\n" + hunk)).toEqual([hunk]);
+  });
+
+  test("多 hunk：按行首 @@ 切分，头行闭合 @@ 不误切（indexOf 陷阱）", () => {
+    const h1 = "@@ -1,2 +1,2 @@\n-a\n+b\n";
+    const h2 = "@@ -10,1 +10,1 @@ section @@ marker\n-x\n+y\n";
+    const hunks = extractRawHunks(HEADER + "\n" + h1 + h2);
+    expect(hunks).toEqual([h1, h2]);
+  });
+
+  test("内容行含 @@（非行首）不切分：+@@ / -@@ / 空格@@ 都是普通前缀行", () => {
+    const hunk = "@@ -1,3 +1,3 @@\n+@@ -9 +9 @@\n-@@ fake\n @@ context @@\n";
+    expect(extractRawHunks(HEADER + "\n" + hunk)).toEqual([hunk]);
+  });
+
+  test("\\ No newline 标记保留在所属 hunk 内", () => {
+    const h1 = "@@ -1,1 +1,1 @@\n-old\n\\ No newline at end of file\n+new\n\\ No newline at end of file\n";
+    const h2 = "@@ -5,1 +5,1 @@\n-a\n+b\n";
+    expect(extractRawHunks(HEADER + "\n" + h1 + h2)).toEqual([h1, h2]);
+  });
+
+  test("与 parseUnifiedDiff 的 hunk 分组对齐：第 N 段对应第 N 个 hunk 头", () => {
+    const diff =
+      HEADER +
+      "\n@@ -2,4 +2,5 @@ export function f() {\n   const a = 1;\n-  const b = 2;\n+  const b = 3;\n+  const c = 4;\n   return a + b;\n@@ -10,2 +11,1 @@\n-old\n\\ No newline at end of file\n+new\n";
+    const raw = extractRawHunks(diff);
+    const heads = parseUnifiedDiff(diff).filter((line) => line.kind === "hunk");
+    expect(raw.length).toBe(heads.length);
+    raw.forEach((hunk, index) => expect(hunk.split("\n")[0]).toBe(heads[index]!.text));
+  });
+
+  test("多文件段：diff --git 断段，后续文件头不混进上一 hunk", () => {
+    const h1 = "@@ -1 +1 @@\n-a\n+b\n";
+    const h2 = "@@ -1 +1 @@\n-c\n+d\n";
+    const diff = "diff --git a/x b/x\n--- a/x\n+++ b/x\n" + h1 + "diff --git a/y b/y\n--- a/y\n+++ b/y\n" + h2;
+    expect(extractRawHunks(diff)).toEqual([h1, h2]);
+  });
+
+  test("末尾无换行的防御补齐：每段都以 \n 结尾（git apply 要求）", () => {
+    const hunks = extractRawHunks("@@ -1 +1 @@\n-a\n+b");
+    expect(hunks).toEqual(["@@ -1 +1 @@\n-a\n+b\n"]);
   });
 });
 

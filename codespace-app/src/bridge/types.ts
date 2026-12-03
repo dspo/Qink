@@ -105,11 +105,19 @@ export type GitShowResult = { ok: true; diff: string } | FsError;
  * 不丢弃工作树内容；路径经宿主沙箱校验，越界 / 空 paths → ok:false */
 export type GitWriteResult = { ok: true } | FsError;
 
+/** gitStageHunk 成功（结果形状同 GitWriteResult）：hunk 级部分暂存/取消暂存。
+ * params {path, hunk, reverse?}——hunk 是原始 hunk 文本（`@@ -a,b +c,d @@`
+ * 头行 + 后续 +/-/空格 前缀行，保留原始前缀与内容）；宿主构造文件头后
+ * `git apply --cached --recount [--reverse]`，仅暂存区，原子失败不损。
+ * reverse:false 工作树→暂存区；reverse:true 暂存区→工作树。
+ * 仅跟踪文件有 diff 可 hunk 暂存；未跟踪文件走文件级 gitStage。 */
+export type GitStageHunkResult = GitWriteResult;
+
 /** gitCommit 成功：新提交 hash。仅提交已暂存（无 -a/amend/force）；
  * 空 message / 无暂存改动 → ok:false */
 export type GitCommitResult = { ok: true; hash: string } | FsError;
 
-/** request 的 method 取值（读五件套 + writeText + git 只读五件套 + git 写三件套） */
+/** request 的 method 取值（读五件套 + writeText + git 只读五件套 + git 写四件套） */
 export type FsMethod =
   | "readDir"
   | "readText"
@@ -123,6 +131,7 @@ export type FsMethod =
   | "gitBlame"
   | "gitShow"
   | "gitStage"
+  | "gitStageHunk"
   | "gitUnstage"
   | "gitCommit";
 

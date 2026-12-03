@@ -13,6 +13,10 @@
  *  - CommitSession：写侧草稿（message + busy/error）。stage/unstage/commit
  *    成功后调 GitStatusSession.refresh → token 递增，DiffView / HistoryPanel
  *    按既有 statusToken 纪律自动重载（新提交进 log 图）；失败保留 message。
+ *  - HunkStageSession：hunk 级部分暂存/取消暂存（busy/error，同 CommitSession
+ *    跑道纪律）。成功后刷新状态 → statusToken 递增，DiffView 重载后 hunk
+ *    移到另一侧；错误落在 DiffView 展示。提交 diff（ShowSession）是只读
+ *    历史，不走这里。
  * 全部经 useSyncExternalStore 订阅快照，bun test 用假桥直接驱动。
  */
 import type { CodespaceBridge, GitBlameLine, GitCommit, GitFile } from "./bridge/types";
@@ -489,6 +493,67 @@ export class CommitSession {
   }
 
   private emit(patch: Partial<CommitSnapshot>): void {
+    this.snapshot = { ...this.snapshot, ...patch };
+    for (const listener of [...this.listeners]) listener();
+  }
+}
+
+// --- hunk 级部分暂存 -------------------------------------------------------------
+
+export interface HunkStageSnapshot {
+  /** hunk 写操作在途（防重入；DiffView 的 hunk 按钮据此禁用） */
+  busy: boolean;
+  /** 最近一次 hunk 操作的错误（新动作发起时清除；DiffView 展示） */
+  error: string | null;
+}
+
+export const INITIAL_HUNK_SNAPSHOT: HunkStageSnapshot = { busy: false, error: null };
+
+/**
+ * hunk 级暂存会话：不订 fsChanged（写操作由用户显式发起）。成功后刷新
+ * GitStatusSession，DiffView 的重载交给既有 statusToken 纪律（hunk 移到
+ * 另一侧）。stop 作废在途应答（root 切换 / 卸载）。
+ */
+export class HunkStageSession {
+  private snapshot: HunkStageSnapshot = INITIAL_HUNK_SNAPSHOT;
+  private readonly listeners = new Set<() => void>();
+  private generation = 0;
+
+  constructor(
+    private readonly api: GitApi,
+    private readonly status: GitStatusSession,
+  ) {}
+
+  subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  };
+
+  getSnapshot = (): HunkStageSnapshot => this.snapshot;
+
+  /** 暂存/取消暂存一个 hunk：reverse=false 工作树→暂存区，true 反向。
+   * 空 hunk 不发请求；busy 防重入；成功刷新状态，失败落错误（原子不损） */
+  async stageHunk(path: string, hunk: string, reverse: boolean): Promise<void> {
+    if (this.snapshot.busy || !hunk) return;
+    const generation = this.generation;
+    this.emit({ busy: true, error: null });
+    try {
+      await this.api.stageHunk(path, hunk, reverse);
+      if (generation !== this.generation) return;
+      this.emit({ busy: false });
+      this.status.refresh();
+    } catch (failure: unknown) {
+      if (generation !== this.generation) return;
+      this.emit({ busy: false, error: errorMessage(failure) });
+    }
+  }
+
+  /** 作废在途应答（会话重建 / 卸载） */
+  stop(): void {
+    this.generation += 1;
+  }
+
+  private emit(patch: Partial<HunkStageSnapshot>): void {
     this.snapshot = { ...this.snapshot, ...patch };
     for (const listener of [...this.listeners]) listener();
   }

@@ -1,8 +1,9 @@
 /**
  * Git 视图的数据层：GitApi（RPC 之上的类型化封装，与 fs.ts 同纪律）
- * 与纯函数辅助（徽标映射、目录聚合、变更分组、unified diff 解析、相对日期、
- * 暂存/提交启用条件）。读五件套 + 写三件套（stage/unstage/commit，仅暂存区
- * 与提交，不丢弃工作树改动）。纯函数不碰 React / 桥，bun test 直接测。
+ * 与纯函数辅助（徽标映射、目录聚合、变更分组、unified diff 解析、raw hunk
+ * 提取、相对日期、暂存/提交启用条件）。读五件套 + 写四件套（stage/
+ * stageHunk/unstage/commit，仅暂存区与提交，不丢弃工作树改动）。
+ * 纯函数不碰 React / 桥，bun test 直接测。
  * diff 解析是 clean-room 自实现。
  */
 import type { Rpc } from "./bridge/rpc";
@@ -24,6 +25,10 @@ export interface GitApi {
   show(path: string, hash: string): Promise<string>;
   /** 暂存（git add -- paths）：仅暂存区；失败抛 Error */
   stage(paths: string[]): Promise<void>;
+  /** hunk 级部分暂存/取消暂存（宿主 git apply --cached --recount [--reverse]）：
+   * hunk 是原始 hunk 文本（含 @@ 头行与全部前缀行，见 extractRawHunks）；
+   * reverse=false 工作树→暂存区，reverse=true 暂存区→工作树；原子失败抛 Error */
+  stageHunk(path: string, hunk: string, reverse: boolean): Promise<void>;
   /** 取消暂存（git restore --staged）：不碰工作树内容；失败抛 Error */
   unstage(paths: string[]): Promise<void>;
   /** 提交已暂存改动，返回新提交 hash；空 message / 无暂存宿主拒绝（抛 Error） */
@@ -95,6 +100,9 @@ export function createGitApi(rpc: Rpc): GitApi {
     },
     async stage(paths) {
       checked(await rpc.request("gitStage", { paths }), "gitStage");
+    },
+    async stageHunk(path, hunk, reverse) {
+      checked(await rpc.request("gitStageHunk", { path, hunk, reverse }), "gitStageHunk");
     },
     async unstage(paths) {
       checked(await rpc.request("gitUnstage", { paths }), "gitUnstage");
@@ -325,5 +333,43 @@ export function parseUnifiedDiff(diff: string): DiffLine[] {
       newLine += 1;
     }
   }
+  return out;
+}
+
+/**
+ * 从原始 unified diff 提取各 hunk 的原始文本（含 `@@ -a,b +c,d @@` 头行与
+ * 全部 +/-/空格/\\ 前缀行），供 gitStageHunk 原样透传宿主。
+ *
+ * 切分必须按**行首** @@（复用 parseUnifiedDiff 的 HUNK_HEADER，已锚定 ^）：
+ * 头行自身含闭合 @@，内容行也可能含 @@（如 "+@@ …" / " @@ …"），用
+ * indexOf("@@") 会误切。第 N 个 raw hunk 与 parseUnifiedDiff 的第 N 个
+ * kind=="hunk" 行一一对应（同一正则判头，同一 diff --git 断段）。
+ * 每段到下一 hunk 头 / 下一文件段（diff --git）前为止，结尾补 \n
+ * （git apply 要求补丁以换行结束；与原文切片一致，除末尾无换行的防御补齐）。
+ */
+export function extractRawHunks(diff: string): string[] {
+  if (!diff) return [];
+  const lines = diff.split("\n");
+  // 末尾换行产生的空尾巴不是 diff 行（与 parseUnifiedDiff 同纪律）
+  if (lines[lines.length - 1] === "") lines.pop();
+  const out: string[] = [];
+  let current: string[] | null = null;
+  for (const line of lines) {
+    if (line.startsWith("diff --git ")) {
+      // 新文件段：上一 hunk 到此为止，后续 meta 不归任何 hunk
+      if (current) {
+        out.push(current.join("\n") + "\n");
+        current = null;
+      }
+      continue;
+    }
+    if (HUNK_HEADER.test(line)) {
+      if (current) out.push(current.join("\n") + "\n");
+      current = [line];
+      continue;
+    }
+    if (current) current.push(line);
+  }
+  if (current) out.push(current.join("\n") + "\n");
   return out;
 }

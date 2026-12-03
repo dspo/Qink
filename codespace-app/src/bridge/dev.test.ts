@@ -1,9 +1,11 @@
 /**
- * 开发夹具写侧单测：gitStage/gitUnstage 的暂存态翻转、gitCommit 的
- * 新提交/清暂存/mtime 递增，以及安全边界（空 message / 无暂存 / 越界拒绝）。
+ * 开发夹具写侧单测：gitStage/gitUnstage 的暂存态翻转、gitStageHunk 的
+ * hunk 迁移（部分暂存/取消暂存）、gitCommit 的新提交/清暂存/mtime 递增，
+ * 以及安全边界（空 message / 无暂存 / 越界 / hunk 不匹配拒绝）。
  * 直接驱动内存夹具（handle + buildFs/buildGit），不经过 window / Qt。
  */
 import { describe, expect, test } from "bun:test";
+import { extractRawHunks } from "../git";
 import { buildFs, buildGit, handle } from "./dev";
 import type { GitFile } from "./types";
 
@@ -70,6 +72,85 @@ describe("gitUnstage（夹具）", () => {
     const { fs, git } = setup();
     handle(fs, git, "gitUnstage", { paths: [`${ROOT}/src/util.js`] });
     expect(fileOf(git, "src/util.js")).toMatchObject({ staged: false, index: " ", worktree: "M" });
+  });
+});
+
+describe("gitStageHunk（夹具）", () => {
+  /** 给双侧改动的 util.js 注入两段 hunk 的工作树 diff（夹具初始没给它的 diff） */
+  const H1 = "@@ -1,2 +1,2 @@\n // 演示 JavaScript 预览\n-export function sum(numbers) {\n+export function sum(ns) {\n";
+  const H2 = "@@ -3,1 +3,1 @@\n-  return numbers.reduce((acc, n) => acc + n, 0);\n+  return ns.reduce((acc, n) => acc + n, 0);\n";
+  const HEADER = "diff --git a/src/util.js b/src/util.js\nindex 1111111..2222222 100644\n--- a/src/util.js\n+++ b/src/util.js\n";
+  const UTIL = `${ROOT}/src/util.js`;
+
+  function twoHunks() {
+    const { fs, git } = setup();
+    git.diffs.set(`worktree:${UTIL}`, HEADER + H1 + H2);
+    return { fs, git };
+  }
+
+  test("部分暂存：只迁移命中 hunk，两侧都有 diff，XY = M/M", () => {
+    const { fs, git } = twoHunks();
+    const result = handle(fs, git, "gitStageHunk", { path: UTIL, hunk: H1, reverse: false });
+    expect(result).toEqual({ ok: true });
+    expect(git.diffs.get(`staged:${UTIL}`)).toBe(HEADER + H1);
+    expect(git.diffs.get(`worktree:${UTIL}`)).toBe(HEADER + H2);
+    expect(fileOf(git, "src/util.js")).toMatchObject({ staged: true, index: "M", worktree: "M" });
+  });
+
+  test("全部 hunk 暂存后工作树侧清空（Y 位回空格）；再反向迁回一段", () => {
+    const { fs, git } = twoHunks();
+    handle(fs, git, "gitStageHunk", { path: UTIL, hunk: H1, reverse: false });
+    handle(fs, git, "gitStageHunk", { path: UTIL, hunk: H2, reverse: false });
+    expect(git.diffs.has(`worktree:${UTIL}`)).toBe(false);
+    expect(fileOf(git, "src/util.js")).toMatchObject({ staged: true, index: "M", worktree: " " });
+    // 取消暂存第二段：回工作树，暂存侧剩第一段
+    expect(handle(fs, git, "gitStageHunk", { path: UTIL, hunk: H2, reverse: true })).toEqual({ ok: true });
+    expect(git.diffs.get(`worktree:${UTIL}`)).toBe(HEADER + H2);
+    expect(git.diffs.get(`staged:${UTIL}`)).toBe(HEADER + H1);
+    expect(fileOf(git, "src/util.js")).toMatchObject({ staged: true, index: "M", worktree: "M" });
+  });
+
+  test("raw hunk 提取 → 透传全链路：extractRawHunks 的段直接命中", () => {
+    const { fs, git } = twoHunks();
+    const hunks = extractRawHunks(git.diffs.get(`worktree:${UTIL}`)!);
+    expect(hunks).toEqual([H1, H2]);
+    expect(handle(fs, git, "gitStageHunk", { path: UTIL, hunk: hunks[1]!, reverse: false })).toEqual({ ok: true });
+    expect(git.diffs.get(`staged:${UTIL}`)).toBe(HEADER + H2);
+  });
+
+  test("单 hunk 文件（main.ts）：暂存后工作树侧无 diff；reverse 从暂存侧迁回", () => {
+    const { fs, git } = setup();
+    const path = `${ROOT}/src/main.ts`;
+    const hunk = extractRawHunks(git.diffs.get(`worktree:${path}`)!)[0]!;
+    expect(handle(fs, git, "gitStageHunk", { path, hunk, reverse: false })).toEqual({ ok: true });
+    expect(git.diffs.has(`worktree:${path}`)).toBe(false);
+    expect(fileOf(git, "src/main.ts")).toMatchObject({ staged: true, worktree: " " });
+    // 夹具的 staged 侧初始另有一段不同的 diff：反向命中的是刚迁过去的那段
+    expect(handle(fs, git, "gitStageHunk", { path, hunk, reverse: true })).toEqual({ ok: true });
+    expect(git.diffs.get(`worktree:${path}`)).toContain(hunk);
+  });
+
+  test("hunk 不匹配 / 非 @@ 开头 / 无源侧 diff：拒绝且不落账（原子失败）", () => {
+    const { fs, git } = twoHunks();
+    const before = git.diffs.get(`worktree:${UTIL}`);
+    expect(handle(fs, git, "gitStageHunk", { path: UTIL, hunk: "@@ -9,1 +9,1 @@\n-x\n+y\n", reverse: false })).toMatchObject({ ok: false });
+    expect(handle(fs, git, "gitStageHunk", { path: UTIL, hunk: "not a hunk", reverse: false })).toMatchObject({ ok: false });
+    expect(handle(fs, git, "gitStageHunk", { path: UTIL, hunk: H1, reverse: true })).toMatchObject({ ok: false }); // 无暂存侧 diff
+    expect(git.diffs.get(`worktree:${UTIL}`)).toBe(before);
+    expect(git.diffs.has(`staged:${UTIL}`)).toBe(false);
+  });
+
+  test("未跟踪 / 越界 / 未命中拒绝（未跟踪走文件级暂存）", () => {
+    const { fs, git } = setup();
+    const hunk = "@@ -0,0 +1,1 @@\n+x\n";
+    expect(handle(fs, git, "gitStageHunk", { path: `${ROOT}/NOTES.md`, hunk, reverse: false })).toMatchObject({ ok: false });
+    expect(handle(fs, git, "gitStageHunk", { path: "/elsewhere/x.ts", hunk, reverse: false })).toMatchObject({ ok: false });
+    expect(handle(fs, git, "gitStageHunk", { path: `${ROOT}/clean.ts`, hunk, reverse: false })).toMatchObject({ ok: false });
+  });
+
+  test("尾换行宽容：不带 \\n 的 hunk 参数也命中", () => {
+    const { fs, git } = twoHunks();
+    expect(handle(fs, git, "gitStageHunk", { path: UTIL, hunk: H1.replace(/\n$/, ""), reverse: false })).toEqual({ ok: true });
   });
 });
 

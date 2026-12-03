@@ -1156,6 +1156,45 @@ int run(QQmlApplicationEngine *engine)
             check(unstg["ok"].toBool(), "gitUnstage：取消暂存");
             const QVariantMap escStage = csRpc(23, "gitStage", "{\"paths\":[\"/etc/passwd\"]}");
             check(!escStage["ok"].toBool(), "gitStage：越界路径拒绝");
+
+            // hunk 级部分暂存：两 hunk 文件暂存其一（真仓库，git apply --cached）
+            // 30 行远隔两处改动（>6 行间隔）强制 git 拆成两个 hunk
+            QFile hf2(csRoot + "/hunks.txt");
+            if (hf2.open(QIODevice::WriteOnly)) {
+                QByteArray base;
+                for (int i = 1; i <= 30; ++i) base += "l" + QByteArray::number(i) + "\n";
+                hf2.write(base);
+                hf2.close();
+            }
+            git({"add", "hunks.txt"});
+            git({"commit", "-q", "-m", "hunks base"});
+            if (hf2.open(QIODevice::WriteOnly)) {
+                QByteArray mod;
+                for (int i = 1; i <= 30; ++i) {
+                    if (i == 2) mod += "ALPHA\n";
+                    else if (i == 25) mod += "OMEGA\n";
+                    else mod += "l" + QByteArray::number(i) + "\n";
+                }
+                hf2.write(mod);
+                hf2.close();
+            }
+            const QVariantMap hd = csRpc(24, "gitDiff", QString("{\"path\":\"%1/hunks.txt\"}").arg(csRoot));
+            const QString diffText = hd["diff"].toString();
+            const int firstHunk = diffText.indexOf(QStringLiteral("@@"));
+            const int secondHunk = diffText.indexOf(QStringLiteral("\n@@"), firstHunk + 2);
+            check(secondHunk > firstHunk, "gitStageHunk 夹具：diff 确有两个 hunk");
+            const QString hunk1 = diffText.mid(firstHunk, secondHunk - firstHunk);
+            QJsonObject shParams;
+            shParams[QStringLiteral("path")] = csRoot + "/hunks.txt";
+            shParams[QStringLiteral("hunk")] = hunk1;
+            const QVariantMap hunkStage = csRpc(25, "gitStageHunk",
+                QString::fromUtf8(QJsonDocument(shParams).toJson(QJsonDocument::Compact)));
+            check(hunkStage["ok"].toBool(), "gitStageHunk：暂存单个 hunk");
+            const QVariantMap cached = csRpc(26, "gitDiff", QString("{\"path\":\"%1/hunks.txt\",\"staged\":true}").arg(csRoot));
+            const QVariantMap work = csRpc(27, "gitDiff", QString("{\"path\":\"%1/hunks.txt\"}").arg(csRoot));
+            check(cached["diff"].toString().contains("ALPHA") && !cached["diff"].toString().contains("OMEGA"),
+                  "gitStageHunk：暂存区仅含第一 hunk");
+            check(work["diff"].toString().contains("OMEGA"), "gitStageHunk：工作树仍含第二 hunk");
         }
 
         QDir(qEnvironmentVariable("STEER_STATE_ROOT")).removeRecursively();

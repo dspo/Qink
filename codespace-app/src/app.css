@@ -863,6 +863,52 @@ body {
   padding: 0 12px;
 }
 
+/* 带动作的 hunk 头行：头文本通栏 + 右侧「暂存/取消暂存此 hunk」按钮。
+ * 横向滚动时按钮 sticky 靠右保持可见（背景用 hunk 色不透底） */
+.hunk-row {
+  display: flex;
+  align-items: center;
+}
+
+.hunk-row .diff-wide {
+  flex: 1;
+}
+
+.hunk-stage-button {
+  flex: none;
+  position: sticky;
+  right: 8px;
+  margin: 1px 8px;
+  background: var(--diff-hunk-bg);
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  padding: 1px 8px;
+  color: var(--diff-hunk-fg);
+  font: inherit;
+  font-size: 11px;
+  line-height: 1.4;
+  cursor: pointer;
+}
+
+.hunk-stage-button:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--accent);
+}
+
+.hunk-stage-button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+/* hunk 写操作错误（DiffView 顶部，原子失败不损暂存区） */
+.hunk-error {
+  padding: 6px 12px;
+  color: var(--danger);
+  font-size: 12px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
 /* --- 历史面板 -------------------------------------------------------------- */
 
 .history-title {

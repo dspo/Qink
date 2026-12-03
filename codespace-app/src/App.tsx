@@ -6,7 +6,8 @@
  * Git 视图：侧栏三标签（文件/变更/历史），仓库状态由 GitStatusSession
  * 防抖刷新；变更点击 → DiffView，历史点提交 → CommitDiffView（gitShow；
  * 仓库级历史是 DAG 泳道图，点提交看全提交 diff）。写侧：变更面板的
- * 暂存/取消暂存/提交经 CommitSession，成功后刷新状态 → statusToken 递增，
+ * 暂存/取消暂存/提交经 CommitSession，hunk 级部分暂存经 HunkStageSession
+ * （DiffView 的 hunk 头按钮），成功后刷新状态 → statusToken 递增，
  * DiffView / HistoryPanel 按既有纪律自动重载（新提交进 log 图）。
  * 主区三态互斥的路由裁决在 selection.ts（纯函数，bun test 直接测）。
  */
@@ -16,7 +17,14 @@ import { createRpc, type Rpc } from "./bridge/rpc";
 import type { CodespaceBridge, GitCommit } from "./bridge/types";
 import { createFsApi, type FsApi } from "./fs";
 import { createGitApi, dirtyDirs, statusByPath, branchLabel, shortHash, type GitApi } from "./git";
-import { CommitSession, GitStatusSession, INITIAL_COMMIT_SNAPSHOT, INITIAL_GIT_SNAPSHOT } from "./git-session";
+import {
+  CommitSession,
+  GitStatusSession,
+  HunkStageSession,
+  INITIAL_COMMIT_SNAPSHOT,
+  INITIAL_GIT_SNAPSHOT,
+  INITIAL_HUNK_SNAPSHOT,
+} from "./git-session";
 import {
   EMPTY_SELECTION,
   activePath,
@@ -45,6 +53,7 @@ interface Session {
 const noopSubscribe = () => () => {};
 const initialGitSnapshot = () => INITIAL_GIT_SNAPSHOT;
 const initialCommitSnapshot = () => INITIAL_COMMIT_SNAPSHOT;
+const initialHunkSnapshot = () => INITIAL_HUNK_SNAPSHOT;
 
 type SideTab = "files" | "changes" | "history";
 
@@ -176,6 +185,21 @@ export function App() {
   const unstageFiles = useCallback((paths: string[]) => void commitSession?.unstage(paths), [commitSession]);
   const setCommitMessage = useCallback((message: string) => commitSession?.setMessage(message), [commitSession]);
   const submitCommit = useCallback(() => void commitSession?.commit(), [commitSession]);
+
+  // hunk 级暂存会话：随状态会话重建；成功后由它刷新状态，DiffView 随 token 重载
+  const hunkSession = useMemo(
+    () => (session && gitSession ? new HunkStageSession(session.git, gitSession) : null),
+    [session, gitSession],
+  );
+  useEffect(() => () => hunkSession?.stop(), [hunkSession]);
+  const hunkStage = useSyncExternalStore(
+    hunkSession ? hunkSession.subscribe : noopSubscribe,
+    hunkSession ? hunkSession.getSnapshot : initialHunkSnapshot,
+  );
+  const stageHunk = useCallback(
+    (path: string, hunk: string, reverse: boolean) => void hunkSession?.stageHunk(path, hunk, reverse),
+    [hunkSession],
+  );
 
   // 监听登记：已展开目录 + root + 当前预览/变更文件；差量 watch/unwatch
   useEffect(() => {
@@ -394,6 +418,8 @@ export function App() {
               root={root}
               untracked={gitStatuses.get(changePath) === "untracked"}
               statusToken={git.token}
+              hunkStage={hunkStage}
+              onStageHunk={stageHunk}
             />
           ) : view === "preview" && selected ? (
             <Preview

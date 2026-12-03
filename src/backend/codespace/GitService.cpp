@@ -55,6 +55,11 @@ QString GitService::gitExe()
 
 QVariantMap GitService::run(const QString &workDir, const QStringList &args, int timeoutMs)
 {
+    return runWithInput(workDir, args, {}, timeoutMs);
+}
+
+QVariantMap GitService::runWithInput(const QString &workDir, const QStringList &args, const QByteArray &input, int timeoutMs)
+{
     const QString exe = gitExe();
     if (exe.isEmpty())
         return {{"ok", false}, {"error", "git executable not found"}};
@@ -68,6 +73,10 @@ QVariantMap GitService::run(const QString &workDir, const QStringList &args, int
     proc.start(exe, args);
     if (!proc.waitForStarted(timeoutMs))
         return {{"ok", false}, {"error", "git failed to start"}};
+    if (!input.isEmpty()) {
+        proc.write(input);
+        proc.closeWriteChannel();
+    }
     if (!proc.waitForFinished(timeoutMs)) {
         proc.kill();
         proc.waitForFinished(1000);
@@ -304,4 +313,28 @@ QVariantMap GitService::commit(const QString &root, const QString &message)
         return {{"ok", false}, {"error", res["stderr"].toString().trimmed()}};
     const QVariantMap head = run(root, {QStringLiteral("rev-parse"), QStringLiteral("HEAD")});
     return {{"ok", true}, {"hash", head["stdout"].toString().trimmed()}};
+}
+
+QVariantMap GitService::stageHunk(const QString &root, const QString &path, const QString &hunkText, bool reverse)
+{
+    if (hunkText.trimmed().isEmpty())
+        return {{"ok", false}, {"error", "empty hunk"}};
+    const QVariantMap top = run(root, {QStringLiteral("rev-parse"), QStringLiteral("--show-toplevel")});
+    if (!top["ok"].toBool())
+        return {{"ok", false}, {"error", "not a git repository"}};
+    const QString repoTop = top["stdout"].toString().trimmed();
+    const QString rel = QDir(repoTop).relativeFilePath(path);
+    // 单 hunk 补丁：文件头 + 原始 hunk（@@ 头 + +/-/空格 前缀行）；--recount 容行计数偏差
+    QString body = hunkText;
+    if (!body.endsWith(QLatin1Char('\n')))
+        body += QLatin1Char('\n');
+    const QByteArray patch = (QStringLiteral("diff --git a/") + rel + QStringLiteral(" b/") + rel
+        + QStringLiteral("\n--- a/") + rel + QStringLiteral("\n+++ b/") + rel + QStringLiteral("\n") + body).toUtf8();
+    QStringList args = {QStringLiteral("apply"), QStringLiteral("--cached"), QStringLiteral("--recount")};
+    if (reverse)
+        args << QStringLiteral("--reverse");
+    const QVariantMap res = runWithInput(root, args, patch);
+    if (!res["ok"].toBool())
+        return {{"ok", false}, {"error", res["stderr"].toString().trimmed()}};
+    return {{"ok", true}};
 }

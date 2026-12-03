@@ -6,7 +6,7 @@ import { describe, expect, test } from "bun:test";
 import { FakeCodespaceBridge } from "./bridge/fake";
 import { createRpc } from "./bridge/rpc";
 import { createGitApi } from "./git";
-import { BlameSession, CommitSession, DiffSession, GitStatusSession, HistorySession } from "./git-session";
+import { BlameSession, CommitSession, DiffSession, GitStatusSession, HistorySession, HunkStageSession } from "./git-session";
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -314,6 +314,126 @@ describe("GitApi 写三件套", () => {
     const committing = api.commit("feat: x");
     respond(bridge, 0, { ok: true });
     await expect(committing).rejects.toThrow("gitCommit：应答缺少 hash");
+    rpc.dispose();
+  });
+
+  test("stageHunk 发 gitStageHunk（path/hunk/reverse 原样透传）；ok:false 抛 Error", async () => {
+    const { bridge, rpc, api } = setup();
+    const hunk = "@@ -1,2 +1,2 @@\n-a\n+b\n";
+    const staging = api.stageHunk("/repo/a.ts", hunk, false);
+    expect(bridge.requests[0]).toMatchObject({
+      method: "gitStageHunk",
+      params: { path: "/repo/a.ts", hunk, reverse: false },
+    });
+    respond(bridge, 0, { ok: true });
+    await staging;
+    const reversing = api.stageHunk("/repo/a.ts", hunk, true);
+    expect(bridge.requests[1]).toMatchObject({
+      method: "gitStageHunk",
+      params: { path: "/repo/a.ts", hunk, reverse: true },
+    });
+    respond(bridge, 1, { ok: false, error: "patch does not apply" });
+    await expect(reversing).rejects.toThrow("patch does not apply");
+    rpc.dispose();
+  });
+});
+
+describe("HunkStageSession", () => {
+  const HUNK = "@@ -1,2 +1,2 @@\n-a\n+b\n";
+
+  async function hunkSetup() {
+    const { bridge, rpc, api } = setup();
+    const status = new GitStatusSession(api, bridge, 5);
+    status.start();
+    respond(bridge, 0, STATUS_OK);
+    await sleep(0);
+    const session = new HunkStageSession(api, status);
+    return { bridge, rpc, status, session };
+  }
+
+  test("暂存 hunk 成功：reverse=false 透传 → busy 落回 → 刷新 gitStatus（token 递增）", async () => {
+    const { bridge, rpc, status, session } = await hunkSetup();
+    const tokenBefore = status.getSnapshot().token;
+    const staging = session.stageHunk("/repo/a.ts", HUNK, false);
+    expect(session.getSnapshot().busy).toBe(true);
+    expect(bridge.requests[1]).toMatchObject({
+      method: "gitStageHunk",
+      params: { path: "/repo/a.ts", hunk: HUNK, reverse: false },
+    });
+    respond(bridge, 1, { ok: true });
+    await staging;
+    expect(session.getSnapshot()).toEqual({ busy: false, error: null });
+    expect(bridge.requests[2]).toMatchObject({ method: "gitStatus" });
+    respond(bridge, 2, STATUS_OK);
+    await sleep(0);
+    expect(status.getSnapshot().token).toBe(tokenBefore + 1);
+    session.stop();
+    status.stop();
+    rpc.dispose();
+  });
+
+  test("取消暂存 hunk：reverse=true 透传（暂存 diff 侧）", async () => {
+    const { bridge, rpc, status, session } = await hunkSetup();
+    const reversing = session.stageHunk("/repo/a.ts", HUNK, true);
+    expect(bridge.requests[1]).toMatchObject({
+      method: "gitStageHunk",
+      params: { path: "/repo/a.ts", hunk: HUNK, reverse: true },
+    });
+    respond(bridge, 1, { ok: true });
+    await reversing;
+    expect(bridge.requests[2]).toMatchObject({ method: "gitStatus" });
+    session.stop();
+    status.stop();
+    rpc.dispose();
+  });
+
+  test("失败：错误落账（供 DiffView 展示），不刷新状态；新动作发起时清错误", async () => {
+    const { bridge, rpc, status, session } = await hunkSetup();
+    const staging = session.stageHunk("/repo/a.ts", HUNK, false);
+    respond(bridge, 1, { ok: false, error: "patch does not apply" });
+    await staging;
+    expect(session.getSnapshot()).toEqual({ busy: false, error: "patch does not apply" });
+    expect(bridge.requests.length).toBe(2); // 初始 gitStatus + gitStageHunk，无刷新
+    const retry = session.stageHunk("/repo/a.ts", HUNK, false);
+    expect(session.getSnapshot().error).toBeNull();
+    respond(bridge, 2, { ok: true });
+    await retry;
+    session.stop();
+    status.stop();
+    rpc.dispose();
+  });
+
+  test("busy 防重入：在途时再发被忽略", async () => {
+    const { bridge, rpc, status, session } = await hunkSetup();
+    const staging = session.stageHunk("/repo/a.ts", HUNK, false);
+    await session.stageHunk("/repo/a.ts", HUNK, false);
+    await session.stageHunk("/repo/b.ts", HUNK, true);
+    expect(bridge.requests.filter((one) => one.method === "gitStageHunk").length).toBe(1);
+    respond(bridge, 1, { ok: true });
+    await staging;
+    session.stop();
+    status.stop();
+    rpc.dispose();
+  });
+
+  test("空 hunk 不发请求", async () => {
+    const { bridge, rpc, status, session } = await hunkSetup();
+    await session.stageHunk("/repo/a.ts", "", false);
+    expect(bridge.requests.length).toBe(1);
+    session.stop();
+    status.stop();
+    rpc.dispose();
+  });
+
+  test("stop 作废在途应答：不落 busy/错误、不刷新状态", async () => {
+    const { bridge, rpc, status, session } = await hunkSetup();
+    const staging = session.stageHunk("/repo/a.ts", HUNK, false);
+    session.stop();
+    respond(bridge, 1, { ok: true });
+    await staging;
+    expect(session.getSnapshot().busy).toBe(true); // 快照停在在途态，不再落账
+    expect(bridge.requests.length).toBe(2); // 无 gitStatus 刷新
+    status.stop();
     rpc.dispose();
   });
 });

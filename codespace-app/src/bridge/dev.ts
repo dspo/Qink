@@ -6,6 +6,7 @@
  *
  * URL 参数：?dark=1 强制深色（仅开发夹具；生产页面只读桥的 dark）。
  */
+import { extractRawHunks } from "../git";
 import { FakeCodespaceBridge } from "./fake";
 import type { CodespaceBridge, FsEntry, FsMethod, GitFile } from "./types";
 
@@ -329,12 +330,62 @@ function handleStage(git: DevGit, staging: boolean, params: Record<string, unkno
   return { ok: true };
 }
 
-/** git 八件套的内存实现（与宿主 GitService 的结果形状一致）：读五件套 +
- * 写三件套（stage/unstage/commit，仅暂存区与提交，无 amend/force） */
+/** diff 的文件头（首个行首 @@ 之前的 meta 行）：新建另一侧 diff 时复用。
+ * 注意按行首判 @@，不能 indexOf("@@")（头行自身含闭合 @@） */
+function diffHeader(diff: string): string {
+  const lines = diff.split("\n");
+  const first = lines.findIndex((line) => line.startsWith("@@"));
+  return first <= 0 ? "" : lines.slice(0, first).join("\n") + "\n";
+}
+
+/**
+ * gitStageHunk 的夹具模拟（简化，与宿主契约同形）：宿主真实现是
+ * `git apply --cached --recount [--reverse]`；这里只把匹配的 raw hunk 文本
+ * 在 worktree/staged 两侧 diff 间迁移并按剩余 hunk 翻转 XY 位——不重算
+ * 行号、不把改动应用到内存文件正文（演示/测试够用）。hunk 不匹配当前
+ * diff → ok:false（镜像 apply 原子失败，暂存区不损）。
+ */
+function handleStageHunk(git: DevGit, params: Record<string, unknown>): unknown {
+  const path = String(params.path ?? "");
+  const hunk = String(params.hunk ?? "");
+  const reverse = params.reverse === true;
+  if (!path.startsWith(`${DEV_ROOT}/`)) return { ok: false, error: "path outside repository" };
+  if (!hunk.startsWith("@@")) return { ok: false, error: "hunk 须以 @@ 头行开头" };
+  const file = git.files.find((one) => one.path === path);
+  if (!file) return { ok: false, error: `pathspec 未命中任何变更：${path}` };
+  if (file.status === "untracked") return { ok: false, error: "未跟踪文件无 diff（走文件级暂存）" };
+  const from = reverse ? "staged" : "worktree";
+  const to = reverse ? "worktree" : "staged";
+  const sourceDiff = git.diffs.get(`${from}:${path}`);
+  if (!sourceDiff) return { ok: false, error: reverse ? "该文件没有已暂存的差异" : "该文件没有工作树差异" };
+  const hunks = extractRawHunks(sourceDiff);
+  // 尾换行宽容：页面透传的 raw hunk 带 \n，手造参数可能不带
+  const wanted = hunk.replace(/\n+$/, "");
+  const index = hunks.findIndex((one) => one.replace(/\n+$/, "") === wanted);
+  if (index === -1) return { ok: false, error: "hunk 与当前 diff 不匹配（apply 失败，暂存区未变）" };
+  const header = diffHeader(sourceDiff);
+  const remaining = hunks.filter((_, i) => i !== index);
+  if (remaining.length > 0) git.diffs.set(`${from}:${path}`, header + remaining.join(""));
+  else git.diffs.delete(`${from}:${path}`);
+  const targetDiff = git.diffs.get(`${to}:${path}`);
+  git.diffs.set(`${to}:${path}`, (targetDiff ?? header) + hunks[index]!);
+  // XY 位按两侧是否还有 hunk 翻转（added 的 index 保持 A，deleted 保持 D）
+  const worktreeDirty = git.diffs.has(`worktree:${path}`);
+  const stagedDirty = git.diffs.has(`staged:${path}`);
+  file.staged = stagedDirty;
+  file.index = stagedDirty ? (file.status === "added" ? "A" : file.status === "deleted" ? "D" : "M") : " ";
+  file.worktree = worktreeDirty ? (file.status === "deleted" ? "D" : "M") : " ";
+  return { ok: true };
+}
+
+/** git 九件套的内存实现（与宿主 GitService 的结果形状一致）：读五件套 +
+ * 写四件套（stage/stageHunk/unstage/commit，仅暂存区与提交，无 amend/force） */
 function handleGit(fs: Map<string, DevNode>, git: DevGit, method: FsMethod, params: Record<string, unknown>): unknown {
   switch (method) {
     case "gitStage":
       return handleStage(git, true, params);
+    case "gitStageHunk":
+      return handleStageHunk(git, params);
     case "gitUnstage":
       return handleStage(git, false, params);
     case "gitCommit": {
@@ -490,6 +541,7 @@ export function handle(fs: Map<string, DevNode>, git: DevGit, method: FsMethod, 
     method === "gitBlame" ||
     method === "gitShow" ||
     method === "gitStage" ||
+    method === "gitStageHunk" ||
     method === "gitUnstage" ||
     method === "gitCommit"
   )

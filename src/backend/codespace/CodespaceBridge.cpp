@@ -185,6 +185,9 @@ void CodespaceBridge::request(int id, const QString &method, const QString &para
     }
     if (method == QLatin1String("gitDiff"))
         doGitDiff(id, m_root, abs, params.value(QLatin1String("staged")).toBool());
+    else if (method == QLatin1String("gitStageHunk"))
+        doGitStageHunk(id, m_root, abs, params.value(QLatin1String("hunk")).toString(),
+                       params.value(QLatin1String("reverse")).toBool());
     else if (method == QLatin1String("gitBlame"))
         doGitBlame(id, m_root, abs);
     else if (method == QLatin1String("gitShow"))
@@ -442,6 +445,11 @@ void CodespaceBridge::doGitUnstage(int id, const QString &root, const QStringLis
 void CodespaceBridge::doGitCommit(int id, const QString &root, const QString &message)
 {
     runFs(id, [root, message] { return GitService::commit(root, message); });
+}
+
+void CodespaceBridge::doGitStageHunk(int id, const QString &root, const QString &path, const QString &hunk, bool reverse)
+{
+    runFs(id, [root, path, hunk, reverse] { return GitService::stageHunk(root, path, hunk, reverse); });
 }
 
 void CodespaceBridge::watch(const QString &pathsJson)

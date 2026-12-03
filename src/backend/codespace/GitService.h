@@ -27,9 +27,14 @@ public:
     static QVariantMap unstage(const QString &root, const QStringList &paths);
     // git commit -m message（仅提交已暂存）→ {ok, hash}；空 message/无暂存拒绝
     static QVariantMap commit(const QString &root, const QString &message);
+    // hunk 级部分暂存：单 hunk 补丁 git apply --cached --recount [--reverse]
+    // （仅暂存区，原子失败不损）；hunkText 含 @@ 头与原始 +/-/空格 前缀行
+    static QVariantMap stageHunk(const QString &root, const QString &path, const QString &hunkText, bool reverse);
 
 private:
     static QString gitExe();
     // 在 workDir 跑 git args，阻塞等结束（线程池内调用）；{ok, stdout, stderr, exitCode}
     static QVariantMap run(const QString &workDir, const QStringList &args, int timeoutMs = 8000);
+    // 同 run 但经 stdin 喂输入（git apply 补丁）
+    static QVariantMap runWithInput(const QString &workDir, const QStringList &args, const QByteArray &input, int timeoutMs = 8000);
 };
