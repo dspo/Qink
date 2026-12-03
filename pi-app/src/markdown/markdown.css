@@ -38,12 +38,29 @@
   font-size: 0.92em;
   color: var(--muted-foreground);
 }
+/* 列表引导符：Tailwind preflight 把 list-style reset 掉，且 flex 容器会
+   抑制 li 的 ::marker——恢复块级列表并补回引导符；li 间距用 margin 代 gap */
 .md-root ul,
 .md-root ol {
   padding-left: 1.4em;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
+}
+.md-root ul {
+  list-style: disc;
+}
+.md-root ul ul {
+  list-style: circle;
+}
+.md-root ul ul ul {
+  list-style: square;
+}
+.md-root ol {
+  list-style: decimal;
+}
+.md-root li + li {
+  margin-top: 4px;
+}
+.md-root li.task-list-item {
+  list-style: none;
 }
 .md-root li > ul,
 .md-root li > ol {
