@@ -317,4 +317,60 @@ Item {
             hasStatusLine: statusProbeRow.hasStatusLine
         })
     }
+
+    // ---- thinking sheet 用例（src/selftest.cpp 的 THINKING_SHEET 组）----
+
+    // 在指定项目里建 thinking 页（真实入口 createContainerWithPage；sid 可覆写
+    // 供恢复演练同 sheetId 重开），返回 sheetId（默认铸造规则 thinking:<cid>-1）
+    function setupThinkingSheetIn(pid, sid) {
+        ShellStore.createContainerWithPage(pid, "thinking", sid)
+        return sid !== "" && sid !== null && sid !== undefined
+            ? String(sid)
+            : "thinking:" + ShellStore.activeContainerId + "-1"
+    }
+
+    // ThinkingPort 探针（real 委派面，冻结契约单例；mockMode=false 断言用）
+    function thinkingPort() { return ThinkingPort }
+
+    // 活跃 thinking 会话数（C++ 单例；恢复演练的落定探针——槽位扫除完才为零）
+    function thinkingActiveSessions() { return ThinkingLink.activeSessions() }
+
+    // thinking 信号面计数器（THINKING_SHEET 组用）：wrapper 转发的真实信号流。
+    // 连接挂本 Item（常驻自检驱动），C++ 经下面的读值函数轮询——Qt6 没有
+    // 「QMetaMethod 信号 + functor」的 connect 重载，QML 侧记录是最省的探针
+    property int thinkingEventCount: 0
+    property var thinkingEventTypes: []
+    property bool thinkingBusySeen: false
+    property bool thinkingBusyGone: false
+    property var thinkingSnapshotEntries: []
+
+    function thinkingResetBusyProbe() {
+        thinkingBusySeen = false
+        thinkingBusyGone = false
+        return true
+    }
+    function thinkingEventTypesJson() { return JSON.stringify(thinkingEventTypes) }
+    function thinkingBusyJson() {
+        return JSON.stringify({ seen: thinkingBusySeen, gone: thinkingBusyGone })
+    }
+    function thinkingSnapshotJson() { return JSON.stringify(thinkingSnapshotEntries) }
+
+    Connections {
+        target: ThinkingPort
+
+        function onEvent(type, payload) {
+            selfTestRoot.thinkingEventCount++
+            selfTestRoot.thinkingEventTypes =
+                selfTestRoot.thinkingEventTypes.concat([String(type)])
+        }
+        function onSnapshotReady(sessionId, entries) {
+            selfTestRoot.thinkingSnapshotEntries = entries
+        }
+        function onStateChanged(busy, unread, failed) {
+            if (busy)
+                selfTestRoot.thinkingBusySeen = true
+            else if (selfTestRoot.thinkingBusySeen)
+                selfTestRoot.thinkingBusyGone = true
+        }
+    }
 }

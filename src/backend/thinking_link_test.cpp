@@ -244,6 +244,10 @@ void ScenarioResync(const QString &entry) {
     h.link.open(QString(), root);
     const QString sid = h.sessionId;
     h.link.sendUser(QStringLiteral("flood"), QVariant());
+    // 帽触发确定性：阻塞主线程 drain 2.5s，让 worker 洪泛在無消费下积过 4096。
+    // 不阻塞时帽触发依赖 emit 速率 vs 40ms drain 速率（Debug 慢 emit 被 drain
+    // 追平 → 帽永不触发）——跨构建配置的速率敏感是原 flake 根因。
+    QThread::msleep(2500);
     Check(WaitFor([&] { return HasStep(h, "agent_end"); }, 10000), "resync.agent_end_seen");
     // 背压告警到达：5000 delta > 帽 4096，丢增量保状态事件（方案 §7）。
     Check(HasStep(h, "backpressure"), "resync.backpressure_reported");

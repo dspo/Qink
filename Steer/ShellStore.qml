@@ -87,7 +87,8 @@ QtObject {
         // 页签与名册行认得同一件事），无需新画
         subsession: { base: qsTr("子代理会话"), glyph: "branch" },
         // thinking 会话（P0b-2）：进程内 harness 会话（ThinkingLink QML 单例），
-        // 身份是描述符 params.sessionId（JSONL v3 持久化）；workspaceRoot 取容器 cwd
+        // 会话身份是 sheetId 后缀（"thinking:<cid>-n" → JSONL v3 文件名，跨启动
+        // 同 id 走快照续跑）；workspaceRoot 取容器 cwd
         thinking: { base: qsTr("Thinking"), glyph: "pulse" }
     })
 
@@ -326,7 +327,13 @@ QtObject {
         }
     }
 
-    Component.onCompleted: updateCounts()
+    Component.onCompleted: {
+        // 总装互换（接线篇 §11）：app 里 ThinkingPort 委派 C++ ThinkingLink（同一
+        // 冻结契约）。bench（script/ThinkingBench.qml）不实例化本 store，mock
+        // 时间线保留；自检经 Main 装载本 store，同样走 real 委派。
+        ThinkingPort.mockMode = false
+        updateCounts()
+    }
 
     property Connections ws: Connections {
         target: Workspaces
@@ -1499,10 +1506,10 @@ QtObject {
         entry.sheets[sid] = {
             kind: kind, restore: SheetRegistry.spec(kind).restore,
             titleCache: spec.base,
-            // thinking：workspaceRoot（容器 cwd）+ sessionId（空 = 新会话；首轮 open
-            // 后由 body 回填为持久身份，restore auto 据此走快照续跑）
+            // thinking：workspaceRoot（容器 cwd）；会话身份由 body 按 sheetId 后缀
+            // 派生（restore auto 载入同 id 即走快照续跑），此处不再种 sessionId
             params: kind === "codespace" ? { root: cwd }
-                : kind === "thinking" ? { workspaceRoot: cwd, sessionId: "" } : {}
+                : kind === "thinking" ? { workspaceRoot: cwd } : {}
         }
         l[cid] = entry
         layouts = l

@@ -272,83 +272,21 @@ Item {
                 }
             }
 
-            // thinking 会话（P0b-2）：ThinkingLink QML 单例驱动（进程内 harness 会话，
-            // 接线篇 §2/§5）。【总装替换点——U1 并行交付 Steer/thinking/ThinkingSheet.qml
-            // 后，本占位整体换 ThinkingSheet { sheetId/shown/handle/lifecycle }】：接口
-            // 面已在此定形——种子（seed.sessionId/seed.workspaceRoot）→ open，
-            // shown → notifyShown（unread 判定），stateChanged → handle 三态映射，
-            // 终止契约（requested 先表态 needsTime；proceed = RequestAbort("sheet_close")
-            // + close 命令，busy 落定即 done；宽限到点 forceHook 强释：Spawn 台账
-            // kill + 引擎停机回收）。
+            // thinking 会话（P1 总装）：U1 的 ThinkingSheet body 直挂注入面
+            // （thinkingjs 接线篇 §11 的 mock→real 互换在此落点——数据面归
+            // ThinkingPort 单例，real 模式经 ThinkingLink；open/forceHook/表现三态/
+            // 终止编排都在 body 内自带，宿主只注入 sheetId/shown/handle/lifecycle
+            // 与种子 workspaceRoot，与 PiSessionSheet 同款）。objectName 是自检的
+            // UI 探针（转录行数等），不参与任何协议。
             Component {
                 id: thinkingC
-                Item {
-                    id: thinkingBody
-
-                    Component.onCompleted: {
-                        lifecycle.forceHook = () => ThinkingLink.forceClose()
-                        ThinkingLink.open(frame.seed.sessionId || "", frame.seed.workspaceRoot || "")
-                        ThinkingLink.notifyShown(frame.proj.shown)
-                    }
-                    readonly property bool bodyShown: frame.proj.shown
-                    onBodyShownChanged: ThinkingLink.notifyShown(bodyShown)
-
-                    // 表现三态（docs/sheet-handle-protocol.md §9）：busy=agent_start..agent_end、
-                    // unread=后台收尾、failed=error/fatal 分类——ThinkingLink 单出口。
-                    Connections {
-                        target: ThinkingLink
-                        function onStateChanged(busy, unread, failed) {
-                            frame.handle.busy = busy
-                            frame.handle.unread = unread
-                            frame.handle.failed = failed
-                            // 终止编排：proceed 后（draining）busy 落定即后事办完
-                            if (thinkingBody.draining && !busy) {
-                                thinkingBody.draining = false
-                                closeWatch.stop()
-                                lifecycle.done()
-                            }
-                        }
-                    }
-
-                    // 终止契约（docs/sheet-termination-protocol.md）：graceful——不问用户
-                    //（进程内会话，工作落 JSONL 可恢复，没有「误杀外部进程组」的问询面），
-                    // requested 先表态 needsTime；proceed 后 abort+close，宽限兜底到点 done。
-                    property bool draining: false
-                    Connections {
-                        target: lifecycle
-                        function onRequested(reason) {
-                            lifecycle.needsTime()
-                        }
-                        function onProceed(graceMs) {
-                            thinkingBody.draining = true
-                            ThinkingLink.close()
-                            closeWatch.interval = graceMs
-                            closeWatch.restart()
-                        }
-                        function onAborted() {
-                            thinkingBody.draining = false
-                            closeWatch.stop()
-                        }
-                    }
-                    Timer {
-                        id: closeWatch
-                        interval: 8000
-                        onTriggered: {
-                            thinkingBody.draining = false
-                            lifecycle.done()
-                        }
-                    }
-
-                    // 占位可视：U1 ThinkingSheet 交付前的最小内容物（qmllint 干净、无交互）
-                    Rectangle {
-                        anchors.fill: parent
-                        color: "transparent"
-                        Text {
-                            anchors.centerIn: parent
-                            text: qsTr("Thinking 会话（body 待 U1 ThinkingSheet 总装）")
-                            color: Theme.mutedForeground
-                        }
-                    }
+                ThinkingSheet {
+                    objectName: "thinkingBody"
+                    sheetId: frame.sheetId
+                    shown: frame.proj.shown
+                    handle: frame.handle
+                    lifecycle: frame.lifecycle
+                    workspaceRoot: frame.seed.workspaceRoot || ""
                 }
             }
         }

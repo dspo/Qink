@@ -280,7 +280,13 @@ void ThinkingLink::drainFrame() {
         auto events = slot.frame.DrainCoalesced();
         for (auto &e : events) {
             const QString type = QString::fromStdString(e.type);
-            applyState(slot, type, active, m_shown);
+            // 活跃槽位的状态翻转即发 stateChanged（busy=agent_start..agent_end 的
+            // 三态映射是冻结契约信号，UI 活态条/handle 靠它；mock 同语义——按翻转
+            // 发行。总装发现补上：P0c 期 drainFrame 只静默应用，busy 翻转不出信号，
+            // sheet 的 busy 面与 graceful drain 的 busy 落定全断）。后台槽位保持
+            // 静默（头文件「多活会话」节）
+            if (active && applyState(slot, type, active, m_shown))
+                emitStateChanged();
             if (type == QLatin1String("commands")) {
                 // 业务广告命令回执（requestCommands 的 get_commands 应答，dispatch.ts
                 // → agent.ts commands 事件）：与本地五条合并去重后补发 commandsReady。
@@ -305,7 +311,9 @@ void ThinkingLink::drainFrame() {
     sweepSettled();
 }
 
-void ThinkingLink::applyState(SessionSlot &slot, const QString &type, bool active, bool shown) {
+bool ThinkingLink::applyState(SessionSlot &slot, const QString &type, bool active, bool shown) {
+    const bool busyBefore = slot.busy;
+    const bool failedBefore = slot.failed;
     if (type == QLatin1String("agent_start")) {
         slot.busy = true;
         slot.failed = false;
@@ -319,6 +327,7 @@ void ThinkingLink::applyState(SessionSlot &slot, const QString &type, bool activ
         slot.busy = false;
         slot.failed = true;
     }
+    return slot.busy != busyBefore || slot.failed != failedBefore;
 }
 
 void ThinkingLink::sweepSettled() {

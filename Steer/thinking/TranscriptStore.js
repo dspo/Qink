@@ -58,10 +58,31 @@ function reduce(model, ev) {
     case "message_start":
         model.append(makeRow("assistant", { rowId: ev.id || "a" + Date.now(), streaming: true }));
         break;
-    case "message_update": {
+    case "message": {
+        // JSONL v3 回放行（real 模式快照单出口的原文，ThinkingLink 附 rowSeq）：
+        // 全文成行、非流式；rowId 用 rowSeq 保证确定性（回放与实时同走本归约，
+        // 接线篇 §6 单出口）
+        const seq = ev.rowSeq !== undefined ? String(ev.rowSeq) : String(Date.now());
+        if (ev.role === "user")
+            model.append(makeRow("user", { rowId: "u" + seq, text: ev.text || "" }));
+        else if (ev.role === "assistant")
+            model.append(makeRow("assistant", { rowId: "a" + seq, text: ev.text || "" }));
+        break;
+    }
+    case "message_update":
+    case "reasoning_update": {
         const idx = draftIndex(model);
         if (idx < 0) break;
-        const ae = ev.assistantMessageEvent || {};
+        // 线上词汇（接线篇 §0）：message_update{delta} 为正文、reasoning_update{delta}
+        // 为思考——合帧器重造 {"delta":...} 同形（ThinkingChannel 后端半边）。
+        // mock 期形状是 assistantMessageEvent 包装，两形都收（总装互换零改动）
+        const ae = ev.assistantMessageEvent
+            || (ev.delta !== undefined
+                ? {
+                    type: ev.type === "reasoning_update" ? "thinking_delta" : "text_delta",
+                    delta: ev.delta
+                }
+                : {});
         const row = model.get(idx);
         const patch = {};
         if (ae.type === "text_delta") {

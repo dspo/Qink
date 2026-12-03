@@ -20,7 +20,9 @@ onCommand((json) => {
   if (cmd.cmd === "user_message") {
     emit("agent_start", {});
     append(sp, JSON.stringify({ type: "message", role: "user", text: cmd.text }));
-    for (let i = 0; i < 60000; i++) emit("message_update", { delta: "x" });
+    // 5000 > 背压帽 4096 即触发丢增量保状态；量级兼顾 Debug 构建时序（60000 在
+    // unoptimized 下超 10s 等待窗，Release 2s 内——测试鲁棒性修正）。
+    for (let i = 0; i < 5000; i++) emit("message_update", { delta: "x" });
     append(sp, JSON.stringify({ type: "message", role: "assistant", text: "flood" }));
     emit("message_end", { role: "assistant", text: "flood" });
     emit("agent_end", {});

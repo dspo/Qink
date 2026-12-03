@@ -1,6 +1,7 @@
 pragma ComponentBehavior: Bound
 pragma Singleton
 import QtQuick
+import Steer
 import "MockAgent.js" as MockAgent
 
 // ThinkingPort：thinking sheet 与后端之间冻结契约的单例表面（接线篇 §11）。
@@ -27,6 +28,35 @@ QtObject {
     signal stateChanged(bool busy, bool unread, bool failed)
     signal commandsReady(var list)
     signal filesReady(string query, var list)
+
+    // mock→real 总装开关（接线篇 §11）：app 里 ShellStore 就绪即置 false——九方法
+    // 委派 C++ ThinkingLink（同一冻结契约），五信号原样转发，UI 侧零改动互换。
+    // bench（script/ThinkingBench.qml）脱离 shell 独跑、无 ShellStore，保持 true
+    // 用 mock 时间线；表达式短路，bench 里 ThinkingLink 标识符不求值。
+    property bool mockMode: true
+
+    // real 委派的信号转发面：mockMode=false 时把 C++ 单例的五信号重发到本表面
+    // （UI 只认 ThinkingPort）；true 时 target 为 null 不挂接。QtObject 无默认
+    // 子对象属性，按 ShellStore.ws 同款惯例以 property 持有（兼防 GC）
+    property Connections linkForward: Connections {
+        target: port.mockMode ? null : ThinkingLink
+
+        function onEvent(type, payload) {
+            port.event(type, payload)
+        }
+        function onSnapshotReady(sessionId, entries) {
+            port.snapshotReady(sessionId, entries)
+        }
+        function onStateChanged(busy, unread, failed) {
+            port.stateChanged(busy, unread, failed)
+        }
+        function onCommandsReady(list) {
+            port.commandsReady(list)
+        }
+        function onFilesReady(query, list) {
+            port.filesReady(query, list)
+        }
+    }
 
     // ---- mock 内部状态（下划线前缀，非契约面） ----
     property var _tl: []
@@ -68,8 +98,12 @@ QtObject {
         }
     }
 
-    // ---- 冻结契约：方法 ----
+    // ---- 冻结契约：方法（real 模式逐方法委派 ThinkingLink，mock 体不动）----
     function open(sessionId, workspaceRoot) {
+        if (!port.mockMode) {
+            ThinkingLink.open(sessionId, workspaceRoot)
+            return
+        }
         close()
         _session = String(sessionId === null ? "" : sessionId)
         _scenario = "tour"
@@ -93,6 +127,10 @@ QtObject {
     }
 
     function sendUser(text, quotes) {
+        if (!port.mockMode) {
+            ThinkingLink.sendUser(text, quotes)
+            return
+        }
         const quotesJson = JSON.stringify(quotes || [])
         event("user", { id: "u" + Date.now(), text: text, quotesJson: quotesJson })
         if (_busy) {
@@ -109,16 +147,28 @@ QtObject {
     }
 
     function steer(text) {
+        if (!port.mockMode) {
+            ThinkingLink.steer(text)
+            return
+        }
         event("note", { id: "ns" + Date.now(), severity: "info",
             text: qsTr("steering 已入队，工具批落盘后注入（mock）：%1").arg(text) })
     }
 
     function followUp(text) {
+        if (!port.mockMode) {
+            ThinkingLink.followUp(text)
+            return
+        }
         event("note", { id: "nf" + Date.now(), severity: "info",
             text: qsTr("follow-up 已入队，本轮结束后执行（mock）：%1").arg(text) })
     }
 
     function abort(reason) {
+        if (!port.mockMode) {
+            ThinkingLink.abort(reason)
+            return
+        }
         _pump.stop()
         _dropPending()
         event("note", { id: "na" + Date.now(), severity: "warn",
@@ -128,11 +178,19 @@ QtObject {
     }
 
     function approve(id, decision) {
+        if (!port.mockMode) {
+            ThinkingLink.approve(id, decision)
+            return
+        }
         // P3a 前无审批通道：围栏内自动放行。no-op 但保留调用面，
         // UI 期间须以「sandbox 自动放行」徽标明示，不假装有人工审批。
     }
 
     function requestCommands() {
+        if (!port.mockMode) {
+            ThinkingLink.requestCommands()
+            return
+        }
         commandsReady([
             { name: "model", detail: qsTr("切换模型"), args: "" },
             { name: "thinking", detail: qsTr("切换思考档位"), args: "" },
@@ -142,6 +200,10 @@ QtObject {
     }
 
     function requestFiles(query) {
+        if (!port.mockMode) {
+            ThinkingLink.requestFiles(query)
+            return
+        }
         const all = [
             { path: "src/backend/ThinkingLink.h", kind: "file" },
             { path: "src/backend/ThinkingLink.cpp", kind: "file" },
@@ -159,6 +221,10 @@ QtObject {
     }
 
     function close() {
+        if (!port.mockMode) {
+            ThinkingLink.close()
+            return
+        }
         _pump.stop()
         _snapTimer.stop()
         _dropPending()

@@ -148,7 +148,7 @@ private:
     QString resolveEntryPath() const;
     void pushCommand(const QString &json);
     void drainFrame();
-    static void applyState(SessionSlot &slot, const QString &type, bool active, bool shown);
+    static bool applyState(SessionSlot &slot, const QString &type, bool active, bool shown);
     void emitStateChanged();
     void emitCommandsMerged(const std::string &payload);
 

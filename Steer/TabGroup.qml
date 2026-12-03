@@ -295,5 +295,12 @@ Item {
             onTriggered: ShellStore.instantiate("codespace", groupRoot.node.nid,
                 { root: ShellStore.containerOf(ShellStore.activeContainerId).cwd })
         }
+        StyledMenuItem {
+            objectName: "newSheetMenu.tabGroup.thinking"
+            text: qsTr("Thinking")
+            // workspaceRoot 种进描述符（body 的 open 面；对齐 createContainerWithPage）
+            onTriggered: ShellStore.instantiate("thinking", groupRoot.node.nid,
+                { workspaceRoot: ShellStore.containerOf(ShellStore.activeContainerId).cwd })
+        }
     }
 }

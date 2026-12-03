@@ -47,12 +47,20 @@ Item {
     function begin() {
         const sid = sheetId.startsWith("thinking:") ? sheetId.substring(9) : sheetId
         ThinkingPort.open(sid !== "" ? sid : null, workspaceRoot)
+        if (!ThinkingPort.mockMode)
+            ThinkingLink.notifyShown(root.shown)
         // 终止契约（graceful）兜底钩：宽限到点宿主直接调用
         if (root.lifecycle)
             root.lifecycle.forceHook = function() {
                 ThinkingPort.abort("sheet_close")
                 ThinkingPort.close()
             }
+    }
+
+    // 后台收尾 unread 徽标：shown 面经 ThinkingLink 运维面注入（real 模式）。
+    onShownChanged: {
+        if (!ThinkingPort.mockMode)
+            ThinkingLink.notifyShown(root.shown)
     }
 
     Connections {
@@ -85,10 +93,31 @@ Item {
                 if (failed)
                     root.handle.unread = true
             }
+            // 终止编排（draining）：busy 落定 = 后事办完（agent_end/aborted/槽位
+            // 扫除都会归 busy=false），这里发 done；宽限到点由 drainWatch 兜底
+            if (root.draining && !busy) {
+                root.draining = false
+                root.drainWatch.stop()
+                if (root.lifecycle)
+                    root.lifecycle.done()
+            }
         }
     }
 
-    // 终止契约（graceful）：收到 requested 先表态，proceed 后中止会话并收尾
+    // 终止契约（graceful，docs/sheet-termination-protocol.md）：进程内会话、工作落
+    // JSONL 可恢复，无「误杀外部进程组」问询面——requested 先表态 needsTime；
+    // proceed 后 abort+close，等 stateChanged busy=false（真实落定）再 done，
+    // 宽限到点 drainWatch 兜底 done（对齐宿主编排：forceHook 由 begin 登记强释）
+    property bool draining: false
+    property Timer drainWatch: Timer {
+        interval: 8000
+        onTriggered: {
+            root.draining = false
+            if (root.lifecycle)
+                root.lifecycle.done()
+        }
+    }
+
     Connections {
         target: root.lifecycle
 
@@ -97,13 +126,17 @@ Item {
                 root.lifecycle.needsTime()
         }
         function onProceed(graceMs) {
+            root.draining = true
             ThinkingPort.abort("sheet_close")
             ThinkingPort.close()
-            if (root.lifecycle)
-                root.lifecycle.done()
+            if (graceMs > 0)
+                root.drainWatch.interval = graceMs
+            root.drainWatch.restart()
         }
         function onAborted() {
-            // 用户取消：一切照旧
+            // 用户取消：一切照旧，尚未开始的收尾不开始
+            root.draining = false
+            root.drainWatch.stop()
         }
     }
 

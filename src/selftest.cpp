@@ -36,6 +36,7 @@
 #include <QDebug>
 #include <QDateTime>
 
+#include <algorithm>
 #include <cerrno>
 #include <functional>
 
@@ -935,6 +936,224 @@ int run(QQmlApplicationEngine *engine)
             waitUntil([&] { return !link->running(); }, 3000);
         }
         QDir(stateRoot).removeRecursively();
+        qDebug().noquote() << (s_failures == 0 ? "SELFTEST OK" : "SELFTEST FAILED");
+        return s_failures == 0 ? 0 : 1;
+    }
+
+    // ---- THINKING_SHEET. thinking sheet 总装端到端（STEER_SELFTEST_THINKING_SHEET=1）：
+    // mock→real 互换（ShellStore 在场 → mockMode=false）后经冻结契约单例
+    // ThinkingPort 真发 user_message，echo fixture（确定性回声，零网络零 LLM）
+    // 两轮驱动转录 ≥2 行 + busy 真→假；截图；恢复演练：关 sheet（graceful drain：
+    // abort+close → stateChanged busy 落定 → done）→ 同 sheetId 重开 → 快照行数/
+    // 内容与 JSONL 落盘一致。Makefile 恒以 offscreen 跑本组（截图走 grabWindow 读
+    // 渲染帧，D0.5 同款）
+    if (qEnvironmentVariableIsSet("STEER_SELFTEST_THINKING_SHEET")) {
+        qputenv("STEER_THINKING_ENTRY", QByteArrayLiteral(STEER_SOURCE_DIR)
+                                            + QByteArrayLiteral(
+                                                "/src/backend/thinking_tests/fixtures/echo.js"));
+        const QString stateRoot = qEnvironmentVariable("STEER_STATE_ROOT");
+        const QString wsRoot = stateRoot + QStringLiteral("/thinking-ws");
+        QDir().mkpath(wsRoot);
+
+        // 事件/状态探针经自检驱动的 QML 计数器（SelfTest.qml 的 Connections 记录
+        // ThinkingPort 转发信号流；C++ 轮询读值——wrapper 是 QML 单例、无编译期
+        // 类型，Qt6 又没有「QMetaMethod 信号 + functor」重载，QML 侧记录最省）
+        QObject *port = call(selfTest, "thinkingPort").value<QObject *>();
+        check(port != nullptr, "探针：拿到 ThinkingPort 单例");
+        auto busyJson = [&]() {
+            return QJsonDocument::fromJson(
+                call(selfTest, "thinkingBusyJson").toString().toUtf8()).object();
+        };
+        auto eventTypes = [&]() {
+            return QJsonDocument::fromJson(
+                call(selfTest, "thinkingEventTypesJson").toString().toUtf8()).array();
+        };
+        auto snapshotEntries = [&]() {
+            return QJsonDocument::fromJson(
+                call(selfTest, "thinkingSnapshotJson").toString().toUtf8()).array();
+        };
+
+        // TH1. 夹具：真目录项目（workspaceRoot 落 JSONL）+ thinking 页（产品入口）
+        const QString projRec = call(selfTest, "createProject",
+                                     QStringLiteral("thinking-ws"), wsRoot, 2).toString();
+        const QString pid = QJsonDocument::fromJson(projRec.toUtf8())
+                                .object().value(QStringLiteral("id")).toString();
+        check(!pid.isEmpty(), "夹具：项目落盘（thinking workspaceRoot 用真目录）");
+        const QString sheetId = call(selfTest, "setupThinkingSheetIn", pid, QString(), 2)
+                                    .toString();
+        check(call(selfTest, "sheetKind", sheetId, QVariant(), 1).toString()
+                      == QLatin1String("thinking"),
+              "夹具：kind thinking 登记（handle）");
+        check(call(selfTest, "hasOpenSheet", sheetId, QVariant(), 1).toBool(),
+              "夹具：thinking 页入常驻 body 层");
+
+        // TH2. 总装互换：app 里（ShellStore onCompleted 已跑）必须已是 real 委派
+        check(port->property("mockMode").toBool() == false,
+              "总装互换：ThinkingPort.mockMode=false（real 委派 ThinkingLink）");
+        // body 指针用 QPointer：关闭→重开演练中旧 body 随 openSheetsModel 销毁，
+        // 探针必须跟上新实例（悬垂 Item 指针是 UB）
+        QPointer<QQuickItem> body;
+        check(waitUntil([&] {
+                  body = findSheetBody(window, QStringLiteral("thinkingBody"), sheetId);
+                  return body != nullptr;
+              }, 5000),
+              "夹具：ThinkingSheet body 就位（SheetHost 注入面）");
+
+        auto sendUser = [&](const QString &text) {
+            // QML 函数形参在 metaobject 里一律 QVariant，Q_ARG 须同型
+            QMetaObject::invokeMethod(port, "sendUser", Q_ARG(QVariant, QVariant(text)),
+                                      Q_ARG(QVariant, QVariantList{}));
+        };
+        auto rowCount = [&]() -> int {
+            if (!body)
+                return -1;
+            const QObject *view = body->property("transcriptView").value<QObject *>();
+            return view ? view->property("rowCount").toInt() : -1;
+        };
+
+        // TH3. 两轮 echo turn：busy 真→假、转录 ≥2 行（每轮一条 assistant 行；
+        // echo 无 user 事件，user 行归快照面）。旗标逐轮重置：每轮都要看到一次
+        // 完整的 true→false 迁移，不借上一轮的旧迁移充数
+        for (int turn = 1; turn <= 2; turn++) {
+            const int eventsBefore = eventTypes().size();
+            call(selfTest, "thinkingResetBusyProbe");
+            sendUser(turn == 1 ? QStringLiteral("第一轮") : QStringLiteral("第二轮"));
+            check(waitUntil([&] { return busyJson().value(QStringLiteral("seen")).toBool(); },
+                            5000),
+                  QStringLiteral("turn%1：sendUser → agent_start（busy=true）").arg(turn));
+            check(waitUntil([&] { return busyJson().value(QStringLiteral("gone")).toBool(); },
+                            10000),
+                  QStringLiteral("turn%1：echo 回声完成（busy=false，agent_end）").arg(turn));
+            check(waitUntil([&] {
+                      const QJsonArray types = eventTypes();
+                      return types.size() > eventsBefore
+                             && std::any_of(types.cbegin(), types.cend(),
+                                  [](const QJsonValue &v) {
+                                      return v.toString() == QLatin1String("message_end");
+                                  });
+                  },
+                  5000),
+                  QStringLiteral("turn%1：message_end 经 40ms 合帧到 UI").arg(turn));
+        }
+        check(waitUntil([&] { return rowCount() >= 2; }, 5000),
+              "转录：两轮后 rowCount ≥ 2（实时事件归约）");
+        const QJsonObject status = QJsonDocument::fromJson(
+            call(selfTest, "sheetStatusJson", sheetId, QVariant(), 1).toString().toUtf8())
+                                       .object();
+        check(!status.value(QStringLiteral("busy")).toBool()
+                  && !status.value(QStringLiteral("failed")).toBool(),
+              "活态：handle busy/failed 双假（turn 落定后的表现面）");
+
+        // TH4. 权威对账：JSONL 落盘 4 行（2 user + 2 assistant），全文 echo 回声
+        const QString sessionFile = wsRoot + QStringLiteral(
+            "/.steer/thinking/sessions/%1.jsonl").arg(sheetId.mid(9));
+        QStringList jsonlLines;
+        {
+            QFile f(sessionFile);
+            if (f.open(QIODevice::ReadOnly | QIODevice::Text)) {
+                const QStringList raw = QString::fromUtf8(f.readAll()).split(QLatin1Char('\n'));
+                for (const QString &line : raw)
+                    if (line.trimmed() != QLatin1String(""))
+                        jsonlLines << line.trimmed();
+            }
+        }
+        check(jsonlLines.size() == 4,
+              QStringLiteral("落盘：JSONL 4 行（实际 %1，%2）")
+                  .arg(jsonlLines.size()).arg(sessionFile));
+        // 解析比对（不比原始串：业务侧 JSON 序列化器可能转义非 ASCII，键序也不
+        // 属契约）：行序 user→assistant 交替、全文 echo 回声与发送文本一致
+        const QStringList expectRole = {QStringLiteral("user"), QStringLiteral("assistant"),
+                                        QStringLiteral("user"), QStringLiteral("assistant")};
+        const QStringList expectText = {QStringLiteral("第一轮"), QStringLiteral("echo:第一轮"),
+                                        QStringLiteral("第二轮"), QStringLiteral("echo:第二轮")};
+        bool jsonlEcho = jsonlLines.size() == 4;
+        for (int i = 0; jsonlEcho && i < 4; i++) {
+            const QJsonObject line = QJsonDocument::fromJson(jsonlLines.at(i).toUtf8()).object();
+            jsonlEcho = line.value(QStringLiteral("type")).toString() == QLatin1String("message")
+                        && line.value(QStringLiteral("role")).toString() == expectRole.at(i)
+                        && line.value(QStringLiteral("text")).toString() == expectText.at(i);
+        }
+        check(jsonlEcho, "落盘：行序/角色/全文 echo 回声与发送文本一致（解析比对）");
+
+        // TH5. 截图（STEER_SELFTEST_SHOT_DIR 存在时；offscreen grabWindow 读渲染帧）
+        {
+            const QString shotDir = qEnvironmentVariable("STEER_SELFTEST_SHOT_DIR");
+            if (!shotDir.isEmpty()) {
+                QDir().mkpath(shotDir);
+                check(window->grabWindow()
+                          .save(shotDir + QLatin1Char('/') + QStringLiteral("thinking_sheet_live.png")),
+                      "截图：thinking_sheet_live.png 落盘");
+            }
+        }
+
+        // TH6. 恢复演练（接线篇 §5/§6）：关 sheet → graceful drain 走完 → 同
+        // sheetId 重开 → 快照恢复与 JSONL 一致
+        call(selfTest, "closeSheet", sheetId, QVariant(), 1);
+        const bool drained = waitUntil([&] {
+            return call(selfTest, "drainPhase").toString() == QLatin1String("idle")
+                   && !call(selfTest, "hasOpenSheet", sheetId, QVariant(), 1).toBool();
+        }, 15000);
+        check(drained, "关闭：graceful drain 完成（needsTime → proceed → done → 摘除）");
+        check(waitUntil([&] {
+                  return call(selfTest, "thinkingActiveSessions").toInt() == 0;
+              }, 10000),
+              "关闭：ThinkingLink 会话槽位扫除（entry 落定）");
+
+        // 重开前探针里是首开时的空快照（size 0 ≠ 4），下方条件只会在重开的
+        // snapshotReady 到手后才成立，无需显式清旗
+        const QString reopenedId = call(selfTest, "setupThinkingSheetIn", pid, sheetId, 2)
+                                       .toString();
+        check(reopenedId == sheetId, "恢复：同 sheetId 重开（会话身份不变）");
+        check(waitUntil([&] {
+                  body = findSheetBody(window, QStringLiteral("thinkingBody"), sheetId);
+                  return body != nullptr;
+              }, 5000),
+              "恢复：ThinkingSheet body 重新就位");
+        check(waitUntil([&] {
+                  return snapshotEntries().size() == jsonlLines.size() && rowCount() >= 0;
+              }, 10000),
+              "恢复：快照到手（open → snapshotReady，行数与 JSONL 一致）");
+        const QJsonArray entries = snapshotEntries();
+        bool snapshotMatch = entries.size() == jsonlLines.size();
+        if (snapshotMatch) {
+            for (int i = 0; i < entries.size(); i++) {
+                const QJsonObject e = entries.at(i).toObject();
+                const QJsonObject line = QJsonDocument::fromJson(
+                    jsonlLines.at(i).toUtf8()).object();
+                if (e.value(QStringLiteral("type")).toString()
+                        != line.value(QStringLiteral("type")).toString()
+                    || e.value(QStringLiteral("role")).toString()
+                        != line.value(QStringLiteral("role")).toString()
+                    || e.value(QStringLiteral("text")).toString()
+                        != line.value(QStringLiteral("text")).toString()) {
+                    snapshotMatch = false;
+                    break;
+                }
+            }
+        }
+        check(snapshotMatch, "恢复：快照行序/角色/全文与 JSONL 落盘逐行一致");
+        check(waitUntil([&] { return rowCount() == jsonlLines.size(); }, 5000),
+              "恢复：转录按快照重建（rowCount == JSONL 行数）");
+        const QJsonObject statusAfter = QJsonDocument::fromJson(
+            call(selfTest, "sheetStatusJson", sheetId, QVariant(), 1).toString().toUtf8())
+                                           .object();
+        check(!statusAfter.value(QStringLiteral("busy")).toBool()
+                  && !statusAfter.value(QStringLiteral("failed")).toBool(),
+              "恢复：重开即空闲续跑（busy/failed 双假，无重启风暴）");
+        {
+            const QString shotDir = qEnvironmentVariable("STEER_SELFTEST_SHOT_DIR");
+            if (!shotDir.isEmpty()) {
+                check(window->grabWindow()
+                          .save(shotDir + QLatin1Char('/')
+                                + QStringLiteral("thinking_sheet_restored.png")),
+                      "截图：thinking_sheet_restored.png 落盘");
+            }
+        }
+
+        // 收尾：close 让 echo 入口落定（不靠引擎析构硬停）；工作区临时目录即用即删
+        QMetaObject::invokeMethod(port, "close");
+        waitUntil([&] { return call(selfTest, "thinkingActiveSessions").toInt() == 0; }, 10000);
+        QDir(wsRoot).removeRecursively();
         qDebug().noquote() << (s_failures == 0 ? "SELFTEST OK" : "SELFTEST FAILED");
         return s_failures == 0 ? 0 : 1;
     }
@@ -2719,26 +2938,32 @@ int run(QQmlApplicationEngine *engine)
                 }
                 return out;
             };
-            auto offersDialog = [&](QObject *menu) {
+            // 菜单里能按 label 找到一项（text 是 MenuItem、label 是 ActionButton）
+            auto offersLabel = [&](QObject *menu, const QString &label) {
                 for (QObject *item : menu->children()) {
-                    if (item->property("text").toString() == dialog)
+                    if (item->property("text").toString() == label
+                            || item->property("label").toString() == label)
                         return true;
                 }
                 return false;
             };
-            // 每处至少要有一个实例；页签条那处每个页签组各有一份，都要有
+            // 每处至少要有一个实例；页签条那处每个页签组各有一份，都要有。
+            // 逐 kind 覆盖：对话与 thinking 一样三处缺一不可
             bool missing = false;
-            for (const char *suffix : {".sidebar", ".tabGroup"}) {
-                const QList<QObject *> found = menusNamed(QLatin1String(suffix));
-                if (found.isEmpty()) {
-                    missing = true;
-                    qDebug().noquote() << "    [入口诊断] 界面上没有 newSheetMenu" << suffix;
-                }
-                for (QObject *menu : found) {
-                    if (offersDialog(menu))
-                        continue;
-                    missing = true;
-                    qDebug().noquote() << "    [入口诊断]" << menu->objectName() << "里没有「对话」";
+            for (const QString label : {QStringLiteral("对话"), QStringLiteral("Thinking")}) {
+                for (const char *suffix : {".sidebar", ".tabGroup"}) {
+                    const QList<QObject *> found = menusNamed(QLatin1String(suffix));
+                    if (found.isEmpty()) {
+                        missing = true;
+                        qDebug().noquote() << "    [入口诊断] 界面上没有 newSheetMenu" << suffix;
+                    }
+                    for (QObject *menu : found) {
+                        if (offersLabel(menu, label))
+                            continue;
+                        missing = true;
+                        qDebug().noquote() << "    [入口诊断]" << menu->objectName()
+                                           << "里没有「" << label << "」";
+                    }
                 }
             }
             const QList<QObject *> emptyState =
@@ -2746,8 +2971,16 @@ int run(QQmlApplicationEngine *engine)
             const bool emptyStateHasDialog =
                 emptyState.size() == 1
                 && emptyState.first()->property("label").toString() == QStringLiteral("新建对话");
+            const QList<QObject *> emptyStateThinking =
+                window->findChildren<QObject *>(QLatin1String("newSheetMenu.emptyState.thinking"));
+            const bool emptyStateHasThinking =
+                emptyStateThinking.size() == 1
+                && emptyStateThinking.first()->property("label").toString()
+                    == QStringLiteral("新建 Thinking");
             check(!missing && emptyStateHasDialog,
                   "入口：侧栏「+」、页签条「+」、空容器页都能新建「对话」");
+            check(!missing && emptyStateHasThinking,
+                  "入口：侧栏「+」、页签条「+」、空容器页都能新建 Thinking");
         }
 
         QVariantList gotLines;

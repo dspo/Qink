@@ -20,10 +20,13 @@ const closed = new Promise((res) => {
 function turn(text) {
   emit("agent_start", { session: sid });
   append(sp, JSON.stringify({ type: "message", role: "user", text }));
-  emit("message_start", { role: "assistant" });
-  emit("message_update", { delta: "ech" });
-  emit("message_update", { delta: "o" });
   const reply = "echo:" + text;
+  emit("message_start", { role: "assistant" });
+  // 两 delta 拼出全文（线上词汇 message_update{delta}）：实时转录归约出的行文本
+  // 与 JSONL 快照全文一致（合帧后仍是一条 message_update，序列对照不受影响）
+  const half = Math.ceil(reply.length / 2);
+  emit("message_update", { delta: reply.slice(0, half) });
+  emit("message_update", { delta: reply.slice(half) });
   append(sp, JSON.stringify({ type: "message", role: "assistant", text: reply }));
   emit("message_end", { role: "assistant", text: reply });
   emit("agent_end", { session: sid });

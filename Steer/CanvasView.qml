@@ -336,5 +336,15 @@ Item {
             label: qsTr("新建终端")
             onActivated: ShellStore.instantiate("terminal", ShellStore.activeNodeNid)
         }
+        ActionButton {
+            // 空容器页的「新建 Thinking」；自检按这个名字查入口有没有漏。
+            // workspaceRoot 种进描述符（body 的 open 面；对齐 createContainerWithPage）
+            objectName: "newSheetMenu.emptyState.thinking"
+            visible: ShellStore.activeContainerId !== ""
+            anchors.horizontalCenter: parent.horizontalCenter
+            label: qsTr("新建 Thinking")
+            onActivated: ShellStore.instantiate("thinking", ShellStore.activeNodeNid,
+                { workspaceRoot: ShellStore.containerOf(ShellStore.activeContainerId).cwd })
+        }
     }
 }

@@ -305,6 +305,12 @@ Rectangle {
             onTriggered: ShellStore.createContainerWithPage(
                 sidebarRoot.headerPlusAnchorPath, "codespace")
         }
+        StyledMenuItem {
+            objectName: "newSheetMenu.sidebar.thinking"
+            text: qsTr("Thinking")
+            onTriggered: ShellStore.createContainerWithPage(
+                sidebarRoot.headerPlusAnchorPath, "thinking")
+        }
     }
 
     // 项目头右键菜单；objectName 沿用 newSheetMenu.* 约定
