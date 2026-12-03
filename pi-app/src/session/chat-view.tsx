@@ -37,6 +37,7 @@ import { List, type ListRef, type ListScrollEvent, isFollowingBottom } from "../
 import { retrySession, sessionReadOnly, viewFor } from "../store/sessions";
 import { transcriptRows, type Entry } from "../store/transcript";
 import { EntryRow, Caret } from "./entry-row";
+import { SelectionCommentLayer } from "./selection-comments/tooltip";
 import { ComposerDock } from "./composer/dock";
 import { addComposerFiles } from "../store/composer";
 import { ElicitationDialog } from "./elicitation";
@@ -149,6 +150,8 @@ export function Conversation(props: { id: string }) {
   // 文件 drop 的唯一入口是对话 pane 的根：转录区、空态、composer 同一 drop
   // surface。附件状态住 store/composer，drop 直接写 store（不再经 ref）
   const paneRef = useRef<HTMLDivElement | null>(null);
+  // 对话批注编排层的转录根（选区门禁与正文标记都锚在它身上）
+  const transcriptRef = useRef<HTMLDivElement | null>(null);
   // drop 监听只装一次：会话 id 现取（同实例可能换 id，bind 过渡）
   const dropIdRef = useRef(props.id);
   dropIdRef.current = props.id;
@@ -250,7 +253,10 @@ export function Conversation(props: { id: string }) {
       class="flex-1 bg-background"
       style={{ minHeight: 0, position: "relative" }}
     >
-      <View testID="transcript" class="flex-1 bg-background" style={{ minHeight: 0, position: "relative" }}>
+      <View ref={transcriptRef} testID="transcript" class="flex-1 bg-background" style={{ minHeight: 0, position: "relative" }}>
+        {/* 对话批注（selection comment）：选区工具条/编辑卡/正文标记的编排层。
+            只读形态不挂：只读页没有 composer，批注没有发送出口 */}
+        {!readOnly() ? <SelectionCommentLayer sessionId={props.id} rootRef={transcriptRef} entries={entries} /> : null}
         <MessageRail
           entries={entries}
           streaming={streaming}

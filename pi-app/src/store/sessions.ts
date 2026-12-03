@@ -9,33 +9,35 @@
  * 即视图的键。页面发的、收的都是纯 Pi JSON。
  */
 import { batch, effect, signal } from "@preact/signals-core";
-import type {
-  AskAnswerData,
-  AskPendingData,
-  AskQuestion,
-  AskResponse,
-  ContextCompositionData,
-  FilesSuggestData,
-  JsonAgentSessionEvent,
-  PendingAskRecord,
-  QueueRebuildData,
-  RpcCommand,
-  RpcExtensionUIRequest,
-  RpcExtensionUIResponse,
-  RpcImageContent,
-  RpcResponse,
-  RpcSessionState,
-  RpcSlashCommand,
-  SessionTitleEntryData,
-  SubagentRun,
-  SubagentStatus,
-  SubagentsListData,
-  Todo,
-  TodoFile,
-  TodoGroup,
-  TodoOp,
-  TodosListData,
-  TodosWriteData,
+import {
+  appendUserSelectTail,
+  type AskAnswerData,
+  type AskPendingData,
+  type AskQuestion,
+  type AskResponse,
+  type ContextCompositionData,
+  type FilesSuggestData,
+  type JsonAgentSessionEvent,
+  type PendingAskRecord,
+  type QueueRebuildData,
+  type RpcCommand,
+  type RpcExtensionUIRequest,
+  type RpcExtensionUIResponse,
+  type RpcImageContent,
+  type RpcResponse,
+  type RpcSessionState,
+  type RpcSlashCommand,
+  type SessionTitleEntryData,
+  type SubagentRun,
+  type SubagentStatus,
+  type SubagentsListData,
+  type Todo,
+  type TodoFile,
+  type TodoGroup,
+  type TodoOp,
+  type TodosListData,
+  type TodosWriteData,
+  type UserSelectQuote,
 } from "@steer/pi-contracts";
 import { connectSessionBridge } from "../bridge/qwebchannel";
 import type { BootState, SessionBridge } from "../bridge/types";
@@ -55,6 +57,7 @@ import {
 } from "./transcript";
 import { composerFor, resetComposers, setOpenSection, unbindComposerUi } from "./composer";
 import { clearAskDraft, resetAskDrafts } from "./ask-drafts";
+import { restoreSelectionComments, type SelectionCommentItem } from "./selection-comments";
 
 /** 会话条目里 type 为 "custom" 的条目（customType + data 原样保留） */
 export type CustomEntry = Extract<SessionEntry, { type: "custom" }>;
@@ -156,6 +159,19 @@ export interface StagingEntry {
   steer: boolean;
   /** 引导条目是否已被后端队列确认收录（对账用，防误判已投递） */
   steerAck: boolean;
+  /**
+   * 随条目发出的对话批注（可见正文之外的引用，入列时冻结）。整条作用域条目
+   * 原样带走（id/messageId/anchor 都在）：停靠区「编辑移回」时要整表送回
+   * composer 作用域，锚点与身份不能丢。投递时经 appendUserSelectTail 组装进
+   * 线上文本；停靠区列表只显示可见正文。
+   */
+  quotes?: SelectionCommentItem[];
+  /**
+   * 线上文本（可见正文 + userselect 尾块）：只给引导道用——后端注入队列按
+   * 消息全文对账（reconcileSteer 按文本匹配），排队道投递时才组装，停靠区
+   * 与对账两侧都以它为准。无批注时缺省（＝text）。
+   */
+  wire?: string;
 }
 
 /** 一个会话的暂存队列状态：条目、暂停旗标、停靠展开旗标。 */
@@ -1629,10 +1645,11 @@ function resumeAfterAnswer(id: string): void {
 
 // --- 动作 --------------------------------------------------------------------
 
-/** 发一条 prompt：运行中的一轮由 Pi 自己决定排队或立即注入（应答带 disposition） */
-export function send(text: string, images: RpcImageContent[] = []): void {
+/** 发一条 prompt（quotes＝随消息发出的对话批注，可见正文之外走 userselect 尾块）：
+ * 运行中的一轮由 Pi 自己决定排队或立即注入（应答带 disposition） */
+export function send(text: string, images: RpcImageContent[] = [], quotes: readonly SelectionCommentItem[] = []): void {
   resumeStaging();
-  turnCommand("prompt", text, images);
+  turnCommand("prompt", text, images, quotes);
 }
 
 /** 压缩上下文（Pi 原生 compact 命令）；失败把原因放上视图 */
@@ -1660,17 +1677,24 @@ function resumeStaging(): void {
   if (id && staging.value[id]?.paused) patchStaging(id, { paused: false });
 }
 
-/** 排队道：运行中暂存客户端（不落转录、不发 RPC），空闲则直接发送。 */
-export function queueMessage(text: string, images: RpcImageContent[] = []): void {
+/** 排队道（quotes 随条目冻结，投递时组装尾块）：运行中暂存客户端（不落转录、不发 RPC），空闲则直接发送。 */
+export function queueMessage(text: string, images: RpcImageContent[] = [], quotes: readonly SelectionCommentItem[] = []): void {
   const id = boundId.value;
   const trimmed = text.trim();
   if (!id || (!trimmed && images.length === 0)) return;
   if (!views.value[id]?.streaming) {
-    send(trimmed, images);
+    send(trimmed, images, quotes);
     return;
   }
   stagingSeq += 1;
-  const entry: StagingEntry = { id: `stg:${stagingSeq}`, text: trimmed, images, steer: false, steerAck: false };
+  const entry: StagingEntry = {
+    id: `stg:${stagingSeq}`,
+    text: trimmed,
+    images,
+    steer: false,
+    steerAck: false,
+    ...(quotes.length > 0 ? { quotes: [...quotes] } : {}),
+  };
   batch(() => {
     setStagingEntries(id, [...stagingFor(id).entries, entry]);
     patchStaging(id, { paused: false });
@@ -1684,36 +1708,44 @@ export function queueMessage(text: string, images: RpcImageContent[] = []): void
  * 引导要求非空文本：SDK 注入按文本认领（空串跳过），纯图片引导会成永不退休的
  * 幽灵条目堵住排队道——空文本一律落排队道（prompt 支持纯图片）。
  */
-export function steerMessage(text: string, images: RpcImageContent[] = []): void {
+export function steerMessage(text: string, images: RpcImageContent[] = [], quotes: readonly SelectionCommentItem[] = []): void {
   const id = boundId.value;
   const trimmed = text.trim();
   if (!id || (!trimmed && images.length === 0)) return;
   if (!trimmed) {
-    queueMessage(text, images);
+    queueMessage(text, images, quotes);
     return;
   }
   if (!views.value[id]?.streaming) {
-    send(trimmed, images);
+    send(trimmed, images, quotes);
     return;
   }
   stagingSeq += 1;
-  const entry: StagingEntry = { id: `stg:${stagingSeq}`, text: trimmed, images, steer: true, steerAck: false };
+  // 引导条目带 wire（可见正文 + 尾块）：后端注入队列按全文对账，停靠区只显示可见正文
+  const entry: StagingEntry = {
+    id: `stg:${stagingSeq}`,
+    text: trimmed,
+    images,
+    steer: true,
+    steerAck: false,
+    ...(quotes.length > 0 ? { quotes: [...quotes], wire: appendUserSelectTail(trimmed, quotes) } : {}),
+  };
   batch(() => {
     setStagingEntries(id, [...stagingFor(id).entries, entry]);
     patchStaging(id, { paused: false });
     setOpenSection(id, "queue");
   });
-  steerRpc(id, entry.id, trimmed, images);
+  steerRpc(id, entry.id, entry.wire ?? trimmed, images);
 }
 
 /** 打断道：_zu/interrupt 原子接管（abort→waitForIdle→prompt）；队列保留且恢复。 */
-export function interruptMessage(text: string, images: RpcImageContent[] = []): void {
+export function interruptMessage(text: string, images: RpcImageContent[] = [], quotes: readonly SelectionCommentItem[] = []): void {
   const id = boundId.value;
   const trimmed = text.trim();
   const client = clientOf();
   if (!id || (!trimmed && images.length === 0) || !client || !views.value[id]) return;
   if (!views.value[id].streaming) {
-    send(trimmed, images);
+    send(trimmed, images, quotes);
     return;
   }
   retireAsksForUserTurn(id, "prompt");
@@ -1721,11 +1753,15 @@ export function interruptMessage(text: string, images: RpcImageContent[] = []): 
     resumeStaging();
     // 打断时旧一轮还在跑：乐观行标 queued（同 turnCommand 口径），让旧回复的
     // 流式草稿与定稿行插到它前面——打断消息在模型上下文里本就位于完整旧回复之后。
-    optimisticUser(id, trimmed, true, images);
+    optimisticUser(id, trimmed, true, images, quotes);
     patchView(id, { streaming: true, interrupted: false, error: undefined, sessionState: "streaming" });
   });
   client
-    .request({ type: "_zu/interrupt", message: trimmed, ...(images.length > 0 ? { images } : {}) })
+    .request({
+      type: "_zu/interrupt",
+      message: quotes.length > 0 ? appendUserSelectTail(trimmed, quotes) : trimmed,
+      ...(images.length > 0 ? { images } : {}),
+    })
     .catch((failure: unknown) => {
       patchView(id, { streaming: false, interrupted: true, error: messageOf(failure), sessionState: "interrupted" });
     });
@@ -1766,7 +1802,7 @@ function rebuildSteerQueue(id: string, before: readonly StagingEntry[]): void {
   if (!client) return;
   const entries = stagingFor(id)
     .entries.filter((entry) => entry.steer && entry.steerAck)
-    .map((entry) => ({ text: entry.text, ...(entry.images.length > 0 ? { images: entry.images } : {}) }));
+    .map((entry) => ({ text: entry.wire ?? entry.text, ...(entry.images.length > 0 ? { images: entry.images } : {}) }));
   // 回滚集合：改动前已确认收录、改动后不再 steer+steerAck 的条目（被转回排队/
   // 删除/编辑取走/清空）。失败时恢复它们，保持「页面 == 后端」的对账闭环。
   const after = stagingFor(id).entries;
@@ -1845,7 +1881,8 @@ function alignSteerAfterRebuild(id: string, steeringTexts: readonly string[]): v
   const entries: StagingEntry[] = [];
   for (const entry of state.entries) {
     if (entry.steer && entry.steerAck) {
-      const index = remaining.indexOf(entry.text);
+      // 引导按线上全文对账（后端队列存的是 wire；无批注时 wire 缺省＝text）
+      const index = remaining.indexOf(entry.wire ?? entry.text);
       if (index === -1) {
         changed = true; // 后端最终队列里没有＝已注入：退休
         continue;
@@ -1867,8 +1904,8 @@ export function sendEntryNow(entryId: string): void {
   const wasSteer = entry.steer && entry.steerAck;
   setStagingEntries(id, before.filter((candidate) => candidate.id !== entryId));
   if (wasSteer) rebuildSteerQueue(id, before);
-  if (views.value[id]?.streaming) interruptMessage(entry.text, entry.images);
-  else send(entry.text, entry.images);
+  if (views.value[id]?.streaming) interruptMessage(entry.text, entry.images, entry.quotes ?? []);
+  else send(entry.text, entry.images, entry.quotes ?? []);
 }
 
 /**
@@ -1914,7 +1951,8 @@ export function removeEntry(entryId: string): void {
   if (wasSteer) rebuildSteerQueue(id, before);
 }
 
-/** 编辑：取走条目（文本与图片）交回 composer，引导且已收录的经扩展重建摘走。 */
+/** 编辑：取走条目（文本与图片）交回 composer，引导且已收录的经扩展重建摘走；
+ * 条目冻结的批注送回 composer 作用域（编辑移回后 chips 复现，可再改再随消息发）。 */
 export function takeEntryForEdit(entryId: string): { text: string; images: RpcImageContent[] } | null {
   const id = boundId.value;
   if (!id) return null;
@@ -1924,6 +1962,7 @@ export function takeEntryForEdit(entryId: string): { text: string; images: RpcIm
   const wasSteer = entry.steer && entry.steerAck;
   setStagingEntries(id, before.filter((candidate) => candidate.id !== entryId));
   if (wasSteer) rebuildSteerQueue(id, before);
+  if (entry.quotes?.length) restoreSelectionComments(id, entry.quotes);
   return { text: entry.text, images: entry.images };
 }
 
@@ -1955,7 +1994,8 @@ function reconcileSteer(id: string, steeringTexts: readonly string[]): void {
       entries.push(entry);
       continue;
     }
-    const index = remaining.indexOf(entry.text);
+    // 引导按线上全文对账（后端队列存的是 wire；无批注时 wire 缺省＝text）
+    const index = remaining.indexOf(entry.wire ?? entry.text);
     if (entry.steerAck) {
       if (index === -1) {
         changed = true; // 已注入：退休
@@ -1983,7 +2023,7 @@ function autoDeliverStaging(id: string): void {
   // 未确认的引导（失败已标回排队、或尚未收录）不在此列，照常投递，免得堵住排队道。
   if (head.steer && head.steerAck) return;
   setStagingEntries(id, state.entries.slice(1));
-  send(head.text, head.images);
+  send(head.text, head.images, head.quotes ?? []);
 }
 
 /**
@@ -1991,22 +2031,25 @@ function autoDeliverStaging(id: string): void {
  * 不能同时为空。images 进 Pi 原生命令的 images 字段，本线 runtime 已透传；
  * SDK 侧 processImage 会按模型归一化，前端只管传。
  */
-function turnCommand(type: "prompt" | "steer" | "follow_up", text: string, images: RpcImageContent[] = []): void {
+function turnCommand(type: "prompt" | "steer" | "follow_up", text: string, images: RpcImageContent[] = [], quotes: readonly SelectionCommentItem[] = []): void {
   const id = boundId.value;
   const trimmed = text.trim();
   const client = clientOf();
   if (!id || (!trimmed && images.length === 0) || !client || !views.value[id]) return;
   // 用户自己的话取代任何待答卡片：本地先退休，后端补幂等哨兵
   retireAsksForUserTurn(id, type);
+  // 线上文本 = 可见正文 + 对话批注尾块（模型上下文保留结构化可读形式）；
+  // 乐观行只带可见正文与 quotes（结构化渲染，不把 JSON 尾块示人）
+  const wire = quotes.length > 0 ? appendUserSelectTail(trimmed, quotes) : trimmed;
   // 流式中发出（steer、follow_up、流式期间的 prompt）才排队：乐观行标 queued，
   // 本轮产出的行都插在它前面。空闲时的首条消息不标——它不会被助手行越过。
   const queued = views.value[id].streaming ?? false;
   batch(() => {
-    optimisticUser(id, trimmed, queued, images);
+    optimisticUser(id, trimmed, queued, images, quotes);
     patchView(id, { streaming: true, interrupted: false, error: undefined, sessionState: "streaming" });
   });
   client
-    .request({ type, message: trimmed, ...(images.length > 0 ? { images } : {}) })
+    .request({ type, message: wire, ...(images.length > 0 ? { images } : {}) })
     .catch((failure: unknown) => {
       batch(() => {
         patchView(id, {
@@ -2041,7 +2084,13 @@ export async function stop(): Promise<void> {
  * 流式中发出的行标 queued（appendAt 让本轮产出排在它前面）。请求失败也不删
  * 行——话不能悄悄丢——错误挂在视图上安静展示。
  */
-function optimisticUser(id: string, text: string, queued: boolean, images: RpcImageContent[] = []): void {
+function optimisticUser(
+  id: string,
+  text: string,
+  queued: boolean,
+  images: RpcImageContent[] = [],
+  quotes: readonly SelectionCommentItem[] = [],
+): void {
   const current = views.value[id];
   if (!current) return;
   optimisticSeq += 1;
@@ -2050,6 +2099,7 @@ function optimisticUser(id: string, text: string, queued: boolean, images: RpcIm
     id: `pending:${optimisticSeq}`,
     text,
     ...(images.length > 0 ? { images } : {}),
+    ...(quotes.length > 0 ? { quotes: quotes.map(({ text, comment }) => ({ text, ...(comment ? { comment } : {}) })) } : {}),
     ...(queued ? { queued: true } : {}),
   };
   patchView(id, {

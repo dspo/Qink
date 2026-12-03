@@ -68,6 +68,8 @@ import {
 import type { Completion } from "@codemirror/autocomplete";
 import { openModelMenuRequest, runSlash, slashCommands, thinkingLevels } from "../slash";
 import { candidateInfoNode, createComposerView, type ComposerEditor } from "../composer-editor";
+import { takeSelectionComments } from "../../store/selection-comments";
+import { SelectionCommentChipRow } from "../selection-comments/chip-row";
 import { AskCard } from "./ask-card";
 
 /** 上下文表的一行：`12.3k / 1M · 1%` */
@@ -927,9 +929,11 @@ export function ChatComposer(props: {
     }
     if (!hasContent() || !view() || modelsUnavailable()) return;
     const { text, images } = takePayload();
-    if (lane === "interrupt") interruptMessage(text, images);
-    else if (lane === "steer") steerMessage(text, images);
-    else queueMessage(text, images);
+    // 对话批注随这条消息走：整表取走（读+清），作用域回到空
+    const quotes = takeSelectionComments(props.sessionId);
+    if (lane === "interrupt") interruptMessage(text, images, quotes);
+    else if (lane === "steer") steerMessage(text, images, quotes);
+    else queueMessage(text, images, quotes);
   };
   /**
    * 键盘 Enter 的提交道（CM6 键道回调，composer-editor 归一的 modifiers）。
@@ -952,13 +956,15 @@ export function ChatComposer(props: {
     }
     if (!canSubmit()) return;
     const { text, images } = takePayload();
+    // 对话批注随这条消息走：整表取走（读+清），作用域回到空
+    const quotes = takeSelectionComments(props.sessionId);
     // 运行中三态：⇧⌘Enter 打断、⌘Enter 引导、Enter 排队；空闲直接发送。
     if (streaming()) {
-      if (modifiers?.mod && modifiers.shift) interruptMessage(text, images);
-      else if (modifiers?.mod) steerMessage(text, images);
-      else queueMessage(text, images);
+      if (modifiers?.mod && modifiers.shift) interruptMessage(text, images, quotes);
+      else if (modifiers?.mod) steerMessage(text, images, quotes);
+      else queueMessage(text, images, quotes);
     } else {
-      send(text, images);
+      send(text, images, quotes);
       // 空闲直发：回到「跟随最新」——queue/steer 是在用户阅读位置排队，
       // 不按用户要求强行跳底
       props.onSubmitted?.();
@@ -1018,6 +1024,8 @@ export function ChatComposer(props: {
       {widgetsAt("aboveEditor").map(([key, widget]) => (
         <WidgetBlock key={key} testID={widgetTestID(key)} lines={widget.lines ?? []} />
       ))}
+      {/* 对话批注 chip 行（挂载点独立组件，空作用域不渲染）：批注随下一条消息发送 */}
+      <SelectionCommentChipRow sessionId={props.sessionId} />
       <AttachmentStrip
         entries={composerState().attachments}
         onRemove={(id) => removeComposerAttachment(props.sessionId, id)}

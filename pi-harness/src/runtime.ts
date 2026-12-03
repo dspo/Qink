@@ -36,6 +36,7 @@ import {
 import { readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import type { ModelsBootData, ResourcesBootData, SessionActivity, SessionLiveState } from "@steer/pi-contracts";
+import { visiblePromptOf } from "./userselect";
 import { hostExtensionsFirst } from "./host-extensions";
 import { suggestFiles } from "./files";
 import type { BootProgressReporter, SessionRuntime } from "./mux";
@@ -1011,7 +1012,10 @@ export class PiSessionRuntime implements SessionRuntime {
           this.answers?.supersedeAll();
           // 首条用户消息：标题的 first_input 窗口（无历史才开）。截断立即
           // 上屏，sidecar 与本轮并发——不等 turn 完成。扩展被关则无写面。
-          if (this.title && this.session.messages.length === 0) this.title.onPrompt(command.message);
+          // 对话批注尾块（userselect，见 contracts/userselect.ts）不进标题：
+          // 标题取可见正文；消息本体原样进 session.prompt（模型上下文保留
+          // 结构化可读形式），历史渲染由前端解析同一尾块。
+          if (this.title && this.session.messages.length === 0) this.title.onPrompt(visiblePromptOf(command.message));
           // 应答时机与 Pi 自带 RPC 一致：受理（preflight）时立刻回成功，
           // 不等 prompt() 的 Promise——整轮跑完它才 resolve，流式内容经事件
           // 到达。同一条命令只应答一次；受理前抛错才回失败。

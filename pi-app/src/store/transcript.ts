@@ -19,7 +19,7 @@
  * 对 type:"message" 的条目 1.5.0 不会发；若到了——未来 SDK 或脚本化夹具——
  * 按 entryId 幂等确认，只补 pi.entryId，绝不产生重复行）。
  */
-import type { JsonAgentSessionEvent, RpcImageContent, RpcResponse } from "@steer/pi-contracts";
+import { parseUserSelectTail, type JsonAgentSessionEvent, type RpcImageContent, type RpcResponse, type UserSelectQuote } from "@steer/pi-contracts";
 
 /** get_entries 应答里的条目与叶 id——线上类型的唯一定义在 @steer/pi-contracts */
 type GetEntriesData = Extract<RpcResponse, { command: "get_entries"; success: true }>["data"];
@@ -71,6 +71,13 @@ export interface UserEntry {
    * 文本与图片同一个出口（§4.2）：实时 message_end 与 get_entries 快照都落这里。
    */
   images?: RpcImageContent[];
+  /**
+   * 随消息发出的对话批注（对话批注尾块解析出的引用：原文 + 可选评论）。
+   * 发送时来自 composer 的批注作用域；快照重放时从同一条消息的 userselect
+   * 尾块解析（parseUserSelectTail）——两条路同一出口，与 images 同款纪律。
+   * text 字段只存剥掉尾块后的可见正文，引用块由 UserBanner 按 quotes 渲染。
+   */
+  quotes?: UserSelectQuote[];
   /**
    * 流式中发出的乐观行（steer、follow_up、流式期间的 prompt）排队在本轮产出之后：
    * appendAt 只让过带这个标记的行。空闲时发出的首条消息不标——无论事件顺序如何
@@ -374,9 +381,14 @@ function settleUserRow(
   state: TranscriptState,
   facts: { text: string; images?: RpcImageContent[]; at?: number; entryId?: string },
 ): TranscriptState {
-  const text = facts.text;
+  // 对话批注尾块（userselect）在唯一入口剥掉：text 只存可见正文，引用块单独落
+  // quotes——乐观行（可见正文 + quotes）与本条消息（正文 + 尾块）在认领比对时
+  // 因此同口径（parse 在先，row.text === text 才比得上）
+  const parsed = parseUserSelectTail(facts.text);
+  const text = parsed.visible;
+  const quotes = parsed.quotes.length > 0 ? parsed.quotes : undefined;
   const images = facts.images ?? [];
-  if (!text && images.length === 0) return state;
+  if (!text && images.length === 0 && !quotes) return state;
   const at = typeof facts.at === "number" && Number.isFinite(facts.at) ? facts.at : undefined;
   // 同一条目（entryId）已经收进来过：幂等去重
   if (
@@ -415,7 +427,7 @@ function settleUserRow(
     if (index >= 0) {
       const next = [...base.entries];
       if (target.action === "claim") {
-        next[index] = { kind: "user", id, text, ...(images.length > 0 ? { images } : {}), pi };
+        next[index] = { kind: "user", id, text, ...(images.length > 0 ? { images } : {}), ...(quotes ? { quotes } : {}), pi };
         return { ...base, entries: next };
       }
       const row = target.row;
@@ -436,7 +448,14 @@ function settleUserRow(
   }
   // 全新的一条（重放路径、或没等来乐观行的消息）：直接成行
   const next = [...base.entries];
-  next.splice(appendAt(next), 0, { kind: "user", id, text, ...(images.length > 0 ? { images } : {}), pi });
+  next.splice(appendAt(next), 0, {
+    kind: "user",
+    id,
+    text,
+    ...(images.length > 0 ? { images } : {}),
+    ...(quotes ? { quotes } : {}),
+    pi,
+  });
   return { ...base, entries: next };
 }
 

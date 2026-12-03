@@ -15,13 +15,14 @@ import { SHEET_FONT, SHEET_MONO } from "../ui/fonts";
 import { K, t } from "../ui/i18n";
 import { token } from "../ui/tokens";
 import { Markdown, type MarkdownStyles } from "../markdown";
-import { entryText, type Entry } from "../store/transcript";
+import { entryText, type Entry, type UserEntry } from "../store/transcript";
 import { imageDataUri } from "./attachments";
 import { ImageLightbox } from "./image-lightbox";
 import { CopyButton } from "./copy-button";
 import { ThinkingBlock } from "./thinking-block";
 import { ToolBlock } from "./tool-block";
 import { useReactive } from "../ui/reactive";
+import { NumberBadge, annotationVariantOf } from "./selection-comments/number-badge";
 
 /** 流式回复的光标，内联在末块之后 */
 export function Caret() {
@@ -131,6 +132,7 @@ function UserBanner(props: { entry: () => Entry & { kind: "user" } }) {
           ))}
         </View>
       </If>
+      <UserQuotes entry={entry} />
       <If when={!!entry().text}>
         <Markdown
           markdown={entry().text}
@@ -162,6 +164,53 @@ function UserBanner(props: { entry: () => Entry & { kind: "user" } }) {
         )}
       </If>
     </View>
+  );
+}
+
+/**
+ * 用户横幅里的批注引用块（历史渲染惯例与图片同款：附着物在正文上方）：
+ * 编号（=发送时的作用域位置）+ 引用原文 + 评论（用户自己的话，加重）。
+ * 历史只读：编辑只发生在发送前（composer chip 行），历史行不再提供编辑入口。
+ */
+function UserQuotes(props: { entry: () => UserEntry }) {
+  const quotes = () => props.entry().quotes ?? [];
+  return (
+    <If when={quotes().length > 0}>
+      <View testID="user-quotes" class="flex flex-col" style={{ gap: 2 }}>
+        <Text testID="user-quotes-title" class="text-[11px] leading-[16px] text-faint" style={{ fontFamily: SHEET_FONT }}>
+          {t(K.selections.historyTitle)}
+        </Text>
+        {quotes().map((quote, index) => (
+          <View
+            key={`${index}:${quote.text.slice(0, 16)}`}
+            testID={`user-quote-${index + 1}`}
+            class="flex flex-row items-start rounded-md bg-background"
+            style={{ gap: 6, padding: "5px 6px" }}
+          >
+            <NumberBadge value={index + 1} variant={annotationVariantOf(quote.comment)} />
+            <View class="flex min-w-0 flex-1 flex-col" style={{ gap: 2 }}>
+              <Text
+                numberOfLines={3}
+                class="break-words whitespace-pre-wrap text-[11.5px] leading-[16px]"
+                style={{ fontFamily: SHEET_FONT, color: quote.comment ? token("muted-foreground") : token("foreground") }}
+                tooltip={quote.text}
+              >
+                {quote.text}
+              </Text>
+              {quote.comment ? (
+                <Text
+                  numberOfLines={4}
+                  class="break-words whitespace-pre-wrap text-[11.5px] leading-[16px] font-medium text-foreground"
+                  style={{ fontFamily: SHEET_FONT }}
+                >
+                  {quote.comment}
+                </Text>
+              ) : null}
+            </View>
+          </View>
+        ))}
+      </View>
+    </If>
   );
 }
 
