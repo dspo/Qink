@@ -11,11 +11,15 @@
  *  - fsChanged 防抖重搜（结果与磁盘保持新鲜；空查询不重搜）；
  *  - 仓库根可能大于 codespace 根：过滤 root 外命中（D-2 同款，面板不列
  *    打不开的文件）；
- *  - 错误保留旧结果（宁可暂旧也不闪没），面板显示错误 + 重试。
+ *  - 错误保留旧结果（宁可暂旧也不闪没），面板显示错误 + 重试；
+ *  - 替换写侧（replaceAll）：独立 replaceBusy 防重入 + replaceGeneration
+ *    作废在途（与搜索 generation 分开——替换写盘触发的 fsChanged 重搜
+ *    不得误杀在途的替换应答）；成功后重搜 + onReplaced 回调（App 接
+ *    GitStatusSession.refresh）；二次确认在渲染面（SearchPanel）。
  */
 import type { CodespaceBridge, SearchMatch } from "./bridge/types";
 import { isWithinRoot } from "./git";
-import type { SearchApi } from "./search";
+import type { ReplaceOutcome, SearchApi } from "./search";
 
 function errorMessage(failure: unknown): string {
   return failure instanceof Error ? failure.message : String(failure);
@@ -36,6 +40,14 @@ export interface SearchSnapshot {
   matches: SearchMatch[];
   truncated: boolean;
   error: string | null;
+  /** 替换文本草稿（空串合法 = 删除匹配） */
+  replacement: string;
+  /** 替换写操作在途（防重入；与搜索 loading 独立） */
+  replaceBusy: boolean;
+  /** 最近一次替换的错误（新动作发起时清除） */
+  replaceError: string | null;
+  /** 最近一次替换成功的落账（N 文件 M 处；新动作/改草稿时清除） */
+  replaceDone: ReplaceOutcome | null;
 }
 
 export const INITIAL_SEARCH_SNAPSHOT: SearchSnapshot = {
@@ -46,12 +58,17 @@ export const INITIAL_SEARCH_SNAPSHOT: SearchSnapshot = {
   matches: [],
   truncated: false,
   error: null,
+  replacement: "",
+  replaceBusy: false,
+  replaceError: null,
+  replaceDone: null,
 };
 
 export class SearchSession {
   private snapshot: SearchSnapshot = INITIAL_SEARCH_SNAPSHOT;
   private readonly listeners = new Set<() => void>();
   private generation = 0;
+  private replaceGeneration = 0;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private running = false;
   private offFsChanged: (() => void) | null = null;
@@ -61,6 +78,8 @@ export class SearchSession {
     private readonly bridge: CodespaceBridge,
     private readonly debounceMs = DEFAULT_DEBOUNCE_MS,
     private readonly limit = DEFAULT_LIMIT,
+    /** 替换成功后的额外回调（App 接 GitStatusSession.refresh，写侧刷新状态） */
+    private readonly onReplaced?: () => void,
   ) {}
 
   subscribe = (listener: () => void): (() => void) => {
@@ -80,10 +99,11 @@ export class SearchSession {
     });
   }
 
-  /** 卸载：退订 + 清防抖定时器 + 作废在途应答 */
+  /** 卸载：退订 + 清防抖定时器 + 作废在途应答（搜索与替换两路） */
   stop(): void {
     this.running = false;
     this.generation += 1;
+    this.replaceGeneration += 1;
     this.clearTimer();
     this.offFsChanged?.();
     this.offFsChanged = null;
@@ -116,6 +136,36 @@ export class SearchSession {
   /** 手动重搜（刷新按钮 / 错误重试）；空查询 no-op */
   refresh(): void {
     this.run();
+  }
+
+  /** 替换文本草稿：改动即清上次落账/错误（空串合法 = 删除匹配） */
+  setReplacement(replacement: string): void {
+    this.emit({ replacement, replaceError: null, replaceDone: null });
+  }
+
+  /** 替换全部（渲染面二次确认后才调）：空查询前端拒绝；busy 防重入；
+   * 成功记落账 + 重搜 + onReplaced（刷新 git 状态）；失败落错误。
+   * 独立 replaceGeneration：替换写盘触发的 fsChanged 重搜会递增搜索
+   * generation，不得误杀在途的替换应答 */
+  async replaceAll(): Promise<void> {
+    if (!this.running || this.snapshot.replaceBusy) return;
+    const { query, regex, caseSensitive, replacement } = this.snapshot;
+    if (!query.trim()) {
+      this.emit({ replaceError: "搜索关键词不能为空", replaceDone: null });
+      return;
+    }
+    const generation = ++this.replaceGeneration;
+    this.emit({ replaceBusy: true, replaceError: null, replaceDone: null });
+    try {
+      const outcome = await this.api.replace(query, replacement, { regex, caseInsensitive: !caseSensitive });
+      if (!this.running || generation !== this.replaceGeneration) return;
+      this.emit({ replaceBusy: false, replaceDone: outcome });
+      this.run(); // 立即重搜（fsChanged 防抖重搜之外的确定性刷新）
+      this.onReplaced?.();
+    } catch (failure: unknown) {
+      if (!this.running || generation !== this.replaceGeneration) return;
+      this.emit({ replaceBusy: false, replaceError: errorMessage(failure) });
+    }
   }
 
   /** 立即搜索：取消挂起的防抖，generation 裁决在途应答 */

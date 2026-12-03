@@ -7,8 +7,10 @@
 #include <QProcess>
 #include <QProcessEnvironment>
 #include <QRegularExpression>
+#include <QSaveFile>
 #include <QStandardPaths>
 #include <QStringList>
+#include <QTemporaryFile>
 #include <algorithm>
 
 namespace {
@@ -60,6 +62,12 @@ QVariantMap GitService::run(const QString &workDir, const QStringList &args, int
 
 QVariantMap GitService::runWithInput(const QString &workDir, const QStringList &args, const QByteArray &input, int timeoutMs)
 {
+    return runFull(workDir, args, input, {}, timeoutMs);
+}
+
+QVariantMap GitService::runFull(const QString &workDir, const QStringList &args, const QByteArray &input,
+                                const QHash<QString, QString> &extraEnv, int timeoutMs)
+{
     const QString exe = gitExe();
     if (exe.isEmpty())
         return {{"ok", false}, {"error", "git executable not found"}};
@@ -68,6 +76,8 @@ QVariantMap GitService::runWithInput(const QString &workDir, const QStringList &
     // 任何提交」），钉住 C locale 稳定一切 stderr 解析（D-1）
     QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
     env.insert(QStringLiteral("LC_ALL"), QStringLiteral("C"));
+    for (auto it = extraEnv.cbegin(); it != extraEnv.cend(); ++it)
+        env.insert(it.key(), it.value());
     proc.setProcessEnvironment(env);
     proc.setWorkingDirectory(workDir);
     proc.start(exe, args);
@@ -402,4 +412,113 @@ QVariantMap GitService::search(const QString &root, const QString &query, bool r
         });
     }
     return {{"ok", true}, {"matches", matches}, {"truncated", truncated}};
+}
+
+QVariantMap GitService::amend(const QString &root, const QString &message, bool noEdit)
+{
+    QStringList args = {QStringLiteral("commit"), QStringLiteral("--amend")};
+    if (noEdit) {
+        args << QStringLiteral("--no-edit");
+    } else {
+        const QString msg = message.trimmed();
+        if (msg.isEmpty())
+            return {{"ok", false}, {"error", "empty commit message"}};
+        args << QStringLiteral("-m") << msg;
+    }
+    const QVariantMap res = run(root, args);
+    if (!res["ok"].toBool())
+        return {{"ok", false}, {"error", res["stderr"].toString().trimmed()}};
+    const QVariantMap head = run(root, {QStringLiteral("rev-parse"), QStringLiteral("HEAD")});
+    return {{"ok", true}, {"hash", head["stdout"].toString().trimmed()}};
+}
+
+QVariantMap GitService::replace(const QString &root, const QString &query, const QString &replacement,
+                                bool regex, bool caseInsensitive, const QStringList &paths)
+{
+    if (query.isEmpty())
+        return {{"ok", false}, {"error", "empty query"}};
+    QRegularExpression re;
+    if (regex) {
+        re.setPattern(query);
+        if (caseInsensitive)
+            re.setPatternOptions(QRegularExpression::CaseInsensitiveOption);
+        if (!re.isValid())
+            return {{"ok", false}, {"error", "invalid regex: " + re.errorString()}};
+    }
+    QStringList files;
+    if (paths.isEmpty()) {
+        QStringList grepArgs = {QStringLiteral("grep"), QStringLiteral("-l"), QStringLiteral("-I"),
+                                QStringLiteral("--no-color"), QStringLiteral("--untracked")};
+        grepArgs << (regex ? QStringLiteral("-E") : QStringLiteral("-F"));
+        if (caseInsensitive)
+            grepArgs << QStringLiteral("-i");
+        grepArgs << QStringLiteral("-e") << query;
+        const QVariantMap g = run(root, grepArgs);
+        if (g["exitCode"].toInt() > 1)
+            return {{"ok", false}, {"error", g["stderr"].toString().trimmed()}};
+        files = g["stdout"].toString().split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+    } else {
+        files = paths;
+    }
+    const QString repoTop = QDir(root).canonicalPath();
+    const Qt::CaseSensitivity cs = caseInsensitive ? Qt::CaseInsensitive : Qt::CaseSensitive;
+    int filesChanged = 0;
+    int occurrences = 0;
+    for (const auto &rel : files) {
+        const QString abs = paths.isEmpty() ? QDir::cleanPath(repoTop + QLatin1Char('/') + rel) : rel;
+        QFile f(abs);
+        if (!f.open(QIODevice::ReadOnly))
+            continue;
+        const QString text = QString::fromUtf8(f.readAll());
+        f.close();
+        int count = 0;
+        QString newText = text;
+        if (regex) {
+            auto it = re.globalMatch(text);
+            while (it.hasNext()) {
+                it.next();
+                ++count;
+            }
+            newText.replace(re, replacement);
+        } else {
+            count = text.count(query, cs);
+            newText.replace(query, replacement, cs);
+        }
+        if (count == 0)
+            continue;
+        QSaveFile sf(abs);
+        if (!sf.open(QIODevice::WriteOnly))
+            continue;
+        sf.write(newText.toUtf8());
+        if (sf.commit()) {
+            ++filesChanged;
+            occurrences += count;
+        }
+    }
+    return {{"ok", true}, {"filesChanged", filesChanged}, {"occurrences", occurrences}};
+}
+
+QVariantMap GitService::rebase(const QString &root, const QString &base, const QStringList &todo)
+{
+    if (base.trimmed().isEmpty())
+        return {{"ok", false}, {"error", "empty base"}};
+    if (todo.isEmpty())
+        return {{"ok", false}, {"error", "empty todo"}};
+    QTemporaryFile tmp;
+    if (!tmp.open())
+        return {{"ok", false}, {"error", "cannot create todo file"}};
+    tmp.write((todo.join(QLatin1Char('\n')) + QLatin1Char('\n')).toUtf8());
+    tmp.flush();
+    // GIT_SEQUENCE_EDITOR 以 todo 文件为参调用：cp 我们的 todo 覆写生成物；
+    // GIT_EDITOR=true 接受 squash 合并消息（非交互）
+    QHash<QString, QString> env;
+    env.insert(QStringLiteral("GIT_SEQUENCE_EDITOR"), QStringLiteral("cp '") + tmp.fileName() + QLatin1Char('\''));
+    env.insert(QStringLiteral("GIT_EDITOR"), QStringLiteral("true"));
+    const QVariantMap res = runFull(root, {QStringLiteral("rebase"), QStringLiteral("-i"), base}, {}, env, 30000);
+    if (!res["ok"].toBool()) {
+        run(root, {QStringLiteral("rebase"), QStringLiteral("--abort")});
+        const QString err = res["stderr"].toString().trimmed();
+        return {{"ok", false}, {"error", err.isEmpty() ? QStringLiteral("rebase failed (conflict?)") : err}};
+    }
+    return {{"ok", true}};
 }

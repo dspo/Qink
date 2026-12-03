@@ -8,6 +8,7 @@
  */
 import { describe, expect, test } from "bun:test";
 import { extractRawHunks } from "../git";
+import { buildLineSelectionHunk, selectableHunkLines } from "../hunk-select";
 import { buildChangelists, buildFs, buildGit, handle } from "./dev";
 import type { GitFile } from "./types";
 
@@ -447,5 +448,268 @@ describe("search（夹具）", () => {
       expect(lines[match.line - 1]).toBe("");
       expect(match.line).toBeLessThan(lines.length);
     }
+  });
+});
+
+describe("gitAmend（夹具）", () => {
+  test("noEdit 保留原消息：HEAD 换新 hash，父/HEAD 装饰保留，提交数不变", () => {
+    const { fs, git } = setup();
+    const head = git.commits[0]!;
+    const oldSubject = head.subject;
+    const oldParents = head.parents;
+    const result = handle(fs, git, "gitAmend", { message: "", noEdit: true }) as { ok: boolean; hash: string };
+    expect(result.ok).toBe(true);
+    expect(git.commits.length).toBe(7);
+    expect(git.commits[0]!.hash).toBe(result.hash);
+    expect(git.commits[0]!.subject).toBe(oldSubject);
+    expect(git.commits[0]!.parents).toEqual(oldParents);
+    expect(git.commits[0]!.refs).toContain("HEAD -> main");
+  });
+
+  test("改消息：subject 取新消息首行；空 message 且非 noEdit 拒绝", () => {
+    const { fs, git } = setup();
+    expect(handle(fs, git, "gitAmend", { message: "  " })).toMatchObject({ ok: false });
+    const result = handle(fs, git, "gitAmend", { message: "fix: 重写消息\n\nbody" }) as { ok: boolean };
+    expect(result.ok).toBe(true);
+    expect(git.commits[0]!.subject).toBe("fix: 重写消息");
+  });
+
+  test("含已暂存：全部暂存改动并入 HEAD（paths 并集、清暂存、mtime 递增），未暂存文件不动", () => {
+    const { fs, git } = setup();
+    const mtimeBefore = (fs.get(`${ROOT}/src/util.js`) as { mtime: number }).mtime;
+    handle(fs, git, "gitStage", { paths: [`${ROOT}/src/util.js`] }); // 双侧改动文件全部暂存
+    const result = handle(fs, git, "gitAmend", { message: "", noEdit: true }) as { ok: boolean };
+    expect(result.ok).toBe(true);
+    expect(git.commits[0]!.paths).toContain("src/util.js");
+    expect(git.commits[0]!.paths).toContain("package.json"); // 已暂存的一并入 amend
+    // 改动全部进 amend：文件离开变更列表（同 gitCommit 纪律）
+    expect(git.files.some((one) => one.path === `${ROOT}/src/util.js`)).toBe(false);
+    expect(git.files.some((one) => one.path === `${ROOT}/package.json`)).toBe(false);
+    expect(git.diffs.has(`staged:${ROOT}/package.json`)).toBe(false);
+    expect((fs.get(`${ROOT}/src/util.js`) as { mtime: number }).mtime).toBeGreaterThan(mtimeBefore);
+    // 未暂存的工作树改动（main.ts）不碰
+    expect(fileOf(git, "src/main.ts")).toMatchObject({ staged: false, worktree: "M" });
+    expect(git.diffs.has(`worktree:${ROOT}/src/main.ts`)).toBe(true);
+  });
+
+  test("无提交历史拒绝", () => {
+    const { fs, git } = setup();
+    git.commits = [];
+    expect(handle(fs, git, "gitAmend", { message: "", noEdit: true })).toMatchObject({ ok: false });
+  });
+});
+
+describe("gitReplace（夹具）", () => {
+  test("fixed-string 跨文件替换：文本更新、计数落账、文件标记工作树已修改", () => {
+    const { fs, git } = setup();
+    const result = handle(fs, git, "gitReplace", { query: "你好", replacement: "您好" });
+    expect(result).toEqual({ ok: true, filesChanged: 1, occurrences: 1 });
+    const node = fs.get(`${ROOT}/src/main.ts`) as { text: string };
+    expect(node.text).toContain("您好，");
+    expect(node.text).not.toContain("你好，");
+    expect(git.files.some((one) => one.path === `${ROOT}/src/main.ts` && one.worktree === "M")).toBe(true);
+  });
+
+  test("空 replacement = 删除匹配；无匹配 → 0/0（非错误）", () => {
+    const { fs, git } = setup();
+    expect(handle(fs, git, "gitReplace", { query: "demo-project", replacement: "" })).toEqual({
+      ok: true,
+      filesChanged: 1,
+      occurrences: 1,
+    });
+    expect((fs.get(`${ROOT}/package.json`) as { text: string }).text).toContain('"name": ""');
+    expect(handle(fs, git, "gitReplace", { query: "不存在的词", replacement: "x" })).toEqual({
+      ok: true,
+      filesChanged: 0,
+      occurrences: 0,
+    });
+  });
+
+  test("regex 捕获组替换（$1）与 caseInsensitive", () => {
+    const { fs, git } = setup();
+    expect(handle(fs, git, "gitReplace", { query: "(demo)-project", replacement: "$1-app", regex: true })).toEqual({
+      ok: true,
+      filesChanged: 1,
+      occurrences: 1,
+    });
+    expect((fs.get(`${ROOT}/package.json`) as { text: string }).text).toContain('"name": "demo-app"');
+    expect(handle(fs, git, "gitReplace", { query: "DEMO-APP", replacement: "x", caseInsensitive: true })).toMatchObject({
+      ok: true,
+      occurrences: 1,
+    });
+  });
+
+  test("paths 限定范围：只写指定文件；越界拒绝", () => {
+    const { fs, git } = setup();
+    // “演示”在 README 与 NOTES 都有；限定 README 只动它
+    const all = handle(fs, git, "gitReplace", { query: "演示", replacement: "展示", paths: [`${ROOT}/README.md`] });
+    expect(all).toEqual({ ok: true, filesChanged: 1, occurrences: 1 });
+    expect((fs.get(`${ROOT}/NOTES.md`) as { text: string }).text).toContain("演示");
+    expect(handle(fs, git, "gitReplace", { query: "x", replacement: "y", paths: ["/elsewhere/a"] })).toMatchObject({
+      ok: false,
+    });
+  });
+
+  test("空 query / 非法正则拒绝（不落任何账）", () => {
+    const { fs, git } = setup();
+    expect(handle(fs, git, "gitReplace", { query: "  ", replacement: "x" })).toMatchObject({ ok: false });
+    expect(handle(fs, git, "gitReplace", { query: "(", replacement: "x", regex: true })).toMatchObject({ ok: false });
+  });
+});
+
+describe("gitRebase（夹具）", () => {
+  /** 第一父链（新→旧）：T, M, C, B, A；F1/F2 在 feature 分支 */
+  function chainHashes(git: ReturnType<typeof buildGit>) {
+    return {
+      T: git.commits[0]!.hash,
+      M: git.commits[1]!.hash,
+      C: git.commits[4]!.hash,
+      B: git.commits[5]!.hash,
+      A: git.commits[6]!.hash,
+    };
+  }
+
+  test("全 pick：范围提交换新 hash、父链接 base、HEAD 装饰前移、base 之后不动", () => {
+    const { fs, git } = setup();
+    const { T, M, C, B, A } = chainHashes(git);
+    const todo = [`pick ${C} c`, `pick ${M} m`, `pick ${T} t`];
+    expect(handle(fs, git, "gitRebase", { base: "HEAD~3", todo })).toEqual({ ok: true });
+    expect(git.commits.length).toBe(7);
+    const [t2, m2, c2] = git.commits;
+    expect(t2!.subject).toBe("docs: README 补充历史说明");
+    expect(t2!.refs).toContain("HEAD -> main");
+    expect(t2!.parents).toEqual([m2!.hash]);
+    expect(m2!.parents).toEqual([c2!.hash]);
+    expect(c2!.parents).toEqual([B]);
+    expect(git.commits[5]!.hash).toBe(B);
+    expect(git.commits[6]!.hash).toBe(A);
+    expect([t2!.hash, m2!.hash, c2!.hash]).not.toContain(T);
+  });
+
+  test("squash 合并消息 / fixup 弃消息：并入前一保留提交，paths 并集", () => {
+    const { fs, git } = setup();
+    const { T, M, C } = chainHashes(git);
+    expect(
+      handle(fs, git, "gitRebase", { base: "HEAD~3", todo: [`pick ${C} c`, `squash ${M} m`, `pick ${T} t`] }),
+    ).toEqual({ ok: true });
+    expect(git.commits.length).toBe(6);
+    expect(git.commits[1]!.subject).toBe("chore: 整理 package.json 字段 + merge: feature/greet 合入 main");
+    expect(git.commits[1]!.paths).toContain("src/main.ts");
+    // fixup：M 的消息丢弃
+    const fresh = setup();
+    const ids = chainHashes(fresh.git);
+    handle(fresh.fs, fresh.git, "gitRebase", {
+      base: "HEAD~3",
+      todo: [`pick ${ids.C} c`, `fixup ${ids.M} m`, `pick ${ids.T} t`],
+    });
+    expect(fresh.git.commits[1]!.subject).toBe("chore: 整理 package.json 字段");
+  });
+
+  test("drop 丢弃提交；重排改变重放顺序（base 不变）", () => {
+    const { fs, git } = setup();
+    const { T, M, C, B } = chainHashes(git);
+    expect(handle(fs, git, "gitRebase", { base: B, todo: [`pick ${C} c`, `drop ${M} m`, `pick ${T} t`] })).toEqual({
+      ok: true,
+    });
+    expect(git.commits.length).toBe(6);
+    expect(git.commits[0]!.parents).toEqual([git.commits[1]!.hash]);
+    expect(git.commits[1]!.subject).toBe("chore: 整理 package.json 字段");
+    // 重排：M 先于 C 重放
+    const fresh = setup();
+    const ids = chainHashes(fresh.git);
+    handle(fresh.fs, fresh.git, "gitRebase", {
+      base: ids.B,
+      todo: [`pick ${ids.M} m`, `pick ${ids.C} c`, `pick ${ids.T} t`],
+    });
+    expect(fresh.git.commits.slice(0, 3).map((one) => one.subject.slice(0, 4))).toEqual(["docs", "chor", "merg"]);
+  });
+
+  test("校验拒绝（镜像宿主 abort，不落账）：空 base/todo、格式、范围外/未知/重复 hash、首个非 pick、全 drop", () => {
+    const { fs, git } = setup();
+    const { T, M, C, B } = chainHashes(git);
+    const F2 = git.commits[2]!.hash;
+    const before = git.commits.map((one) => one.hash);
+    const bad = [
+      { base: "", todo: [`pick ${C} c`] },
+      { base: B, todo: [] },
+      { base: B, todo: [`reword ${C} c`] },
+      { base: B, todo: [`pick ${F2} f2`] }, // 第二父侧，不在第一父链范围
+      { base: B, todo: [`pick ${"9".repeat(40)} x`] },
+      { base: B, todo: [`pick ${C} c`, `pick ${C} c`] },
+      { base: B, todo: [`squash ${C} c`, `pick ${T} t`] },
+      { base: B, todo: [`drop ${C} c`, `drop ${M} m`, `drop ${T} t`] },
+      { base: "HEAD~99", todo: [`pick ${C} c`] },
+    ];
+    for (const params of bad) {
+      expect(handle(fs, git, "gitRebase", params)).toMatchObject({ ok: false });
+    }
+    expect(git.commits.map((one) => one.hash)).toEqual(before);
+  });
+
+  test("短 hash 与 hash base 都支持", () => {
+    const { fs, git } = setup();
+    const { T, M, C, B } = chainHashes(git);
+    expect(
+      handle(fs, git, "gitRebase", { base: B.slice(0, 7), todo: [`pick ${C.slice(0, 7)} c`, `pick ${M.slice(0, 7)} m`, `pick ${T.slice(0, 7)} t`] }),
+    ).toEqual({ ok: true });
+  });
+});
+
+describe("gitStageHunk 行级选择（夹具）", () => {
+  const TWO_ADDS =
+    "diff --git a/src/util.js b/src/util.js\nindex 111..222 100644\n--- a/src/util.js\n+++ b/src/util.js\n" +
+    "@@ -1,3 +1,5 @@\n l1\n+a1\n+a2\n l2\n l3\n";
+
+  test("选中一行暂存：选中行迁暂存侧，未选行留工作树侧（两侧都有 diff）", () => {
+    const { fs, git } = setup();
+    git.diffs.set(`worktree:${ROOT}/src/util.js`, TWO_ADDS);
+    const raw = extractRawHunks(TWO_ADDS)[0]!;
+    const patch = buildLineSelectionHunk(raw, new Set([1]))!; // 只选 +a1
+    expect(handle(fs, git, "gitStageHunk", { path: `${ROOT}/src/util.js`, hunk: patch })).toEqual({ ok: true });
+    const staged = git.diffs.get(`staged:${ROOT}/src/util.js`)!;
+    const worktree = git.diffs.get(`worktree:${ROOT}/src/util.js`)!;
+    expect(staged).toContain("+a1");
+    expect(staged).not.toContain("+a2");
+    expect(worktree).toContain("+a2");
+    expect(worktree).not.toContain("+a1");
+    expect(fileOf(git, "src/util.js")).toMatchObject({ staged: true, index: "M", worktree: "M" });
+  });
+
+  test("剩余行再全选暂存 → 工作树侧清空；反向（取消暂存选中行）同理", () => {
+    const { fs, git } = setup();
+    git.diffs.set(`worktree:${ROOT}/src/util.js`, TWO_ADDS);
+    const raw = extractRawHunks(TWO_ADDS)[0]!;
+    handle(fs, git, "gitStageHunk", { path: `${ROOT}/src/util.js`, hunk: buildLineSelectionHunk(raw, new Set([1]))! });
+    const rest = extractRawHunks(git.diffs.get(`worktree:${ROOT}/src/util.js`)!)[0]!;
+    handle(fs, git, "gitStageHunk", { path: `${ROOT}/src/util.js`, hunk: buildLineSelectionHunk(rest, new Set([1]))! });
+    expect(git.diffs.has(`worktree:${ROOT}/src/util.js`)).toBe(false);
+    expect(fileOf(git, "src/util.js").worktree).toBe(" ");
+    // 反向：从暂存侧取消暂存其中一行
+    const stagedRaw = extractRawHunks(git.diffs.get(`staged:${ROOT}/src/util.js`)!)[0]!;
+    const reversePatch = buildLineSelectionHunk(stagedRaw, new Set([1]))!;
+    expect(
+      handle(fs, git, "gitStageHunk", { path: `${ROOT}/src/util.js`, hunk: reversePatch, reverse: true }),
+    ).toEqual({ ok: true });
+    expect(git.diffs.has(`worktree:${ROOT}/src/util.js`)).toBe(true);
+  });
+
+  test("单 add hunk（main.ts）行级补丁全链路：选中即整 hunk 迁移", () => {
+    const { fs, git } = setup();
+    const raw = extractRawHunks(git.diffs.get(`worktree:${ROOT}/src/main.ts`)!)[0]!;
+    const selectable = selectableHunkLines(raw);
+    expect(selectable.length).toBe(1);
+    const patch = buildLineSelectionHunk(raw, new Set([selectable[0]!.index]))!;
+    expect(handle(fs, git, "gitStageHunk", { path: `${ROOT}/src/main.ts`, hunk: patch })).toEqual({ ok: true });
+    expect(git.diffs.has(`worktree:${ROOT}/src/main.ts`)).toBe(false);
+    expect(git.diffs.get(`staged:${ROOT}/src/main.ts`)).toContain("+    console.log");
+  });
+
+  test("对不上的行级补丁拒绝（原子失败，两侧 diff 不变）", () => {
+    const { fs, git } = setup();
+    git.diffs.set(`worktree:${ROOT}/src/util.js`, TWO_ADDS);
+    const foreign = "@@ -1,3 +1,4 @@\n l1\n+foreign\n l2\n l3\n";
+    expect(handle(fs, git, "gitStageHunk", { path: `${ROOT}/src/util.js`, hunk: foreign })).toMatchObject({ ok: false });
+    expect(git.diffs.get(`worktree:${ROOT}/src/util.js`)).toBe(TWO_ADDS);
+    expect(git.diffs.has(`staged:${ROOT}/src/util.js`)).toBe(false);
   });
 });

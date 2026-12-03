@@ -210,3 +210,141 @@ describe("SearchSession", () => {
     rpc.dispose();
   });
 });
+
+describe("SearchApi.replace（gitReplace 封装）", () => {
+  test("发 gitReplace（query/replacement/regex/caseInsensitive）；paths 缺省不发；落账数字防御", async () => {
+    const bridge = new FakeCodespaceBridge("/repo");
+    const rpc = createRpc(bridge, { timeoutMs: 500 });
+    const api = createSearchApi(rpc);
+    const pending = api.replace("foo", "bar", { regex: true, caseInsensitive: true });
+    expect(bridge.requests[0]).toMatchObject({
+      method: "gitReplace",
+      params: { query: "foo", replacement: "bar", regex: true, caseInsensitive: true },
+    });
+    expect(bridge.requests[0]!.params.paths).toBeUndefined();
+    respond(bridge, 0, { ok: true, filesChanged: 2, occurrences: 5 });
+    expect(await pending).toEqual({ filesChanged: 2, occurrences: 5 });
+    // paths 给定则透传；缺计数字段防御归 0
+    const scoped = api.replace("foo", "", { regex: false, caseInsensitive: false }, ["/repo/a.ts"]);
+    expect(bridge.requests[1]!.params).toMatchObject({ replacement: "", paths: ["/repo/a.ts"] });
+    respond(bridge, 1, { ok: true });
+    expect(await scoped).toEqual({ filesChanged: 0, occurrences: 0 });
+    const failing = api.replace("foo", "bar", { regex: false, caseInsensitive: false });
+    respond(bridge, 2, { ok: false, error: "非法正则表达式" });
+    await expect(failing).rejects.toThrow("非法正则表达式");
+    rpc.dispose();
+  });
+});
+
+describe("SearchSession 替换", () => {
+  /** 起会话并完成一次搜索（requests[0] = search） */
+  async function replaceSetup(onReplaced?: () => void) {
+    const bridge = new FakeCodespaceBridge("/repo");
+    const rpc = createRpc(bridge, { timeoutMs: 500 });
+    const api = createSearchApi(rpc);
+    const session = new SearchSession(api, bridge, 10, 500, onReplaced);
+    session.start();
+    session.setQuery("foo");
+    await sleep(30);
+    respond(bridge, 0, OK());
+    await sleep(0);
+    return { bridge, rpc, session };
+  }
+
+  test("setReplacement 落草稿（空串合法）；改草稿清上次落账/错误", async () => {
+    const { bridge, rpc, session } = await replaceSetup();
+    session.setReplacement("bar");
+    expect(session.getSnapshot().replacement).toBe("bar");
+    const replacing = session.replaceAll();
+    respond(bridge, 1, { ok: true, filesChanged: 1, occurrences: 2 });
+    await replacing;
+    expect(session.getSnapshot().replaceDone).toEqual({ filesChanged: 1, occurrences: 2 });
+    session.setReplacement("");
+    expect(session.getSnapshot()).toMatchObject({ replacement: "", replaceDone: null, replaceError: null });
+    session.stop();
+    rpc.dispose();
+  });
+
+  test("替换成功：busy 落回 + 落账 + 立即重搜 + onReplaced 回调（刷新 git 状态）", async () => {
+    let replaced = 0;
+    const { bridge, rpc, session } = await replaceSetup(() => {
+      replaced += 1;
+    });
+    session.setReplacement("bar");
+    const replacing = session.replaceAll();
+    expect(session.getSnapshot().replaceBusy).toBe(true);
+    expect(bridge.requests[1]).toMatchObject({
+      method: "gitReplace",
+      params: { query: "foo", replacement: "bar", regex: false, caseInsensitive: true },
+    });
+    respond(bridge, 1, { ok: true, filesChanged: 3, occurrences: 7 });
+    await replacing;
+    expect(session.getSnapshot()).toMatchObject({
+      replaceBusy: false,
+      replaceDone: { filesChanged: 3, occurrences: 7 },
+      replaceError: null,
+    });
+    expect(bridge.requests[2]).toMatchObject({ method: "search" }); // 立即重搜
+    expect(replaced).toBe(1);
+    session.stop();
+    rpc.dispose();
+  });
+
+  test("空查询前端拒绝（不发 RPC）；失败落 replaceError 不重搜", async () => {
+    const { bridge, rpc, session } = await replaceSetup();
+    session.setQuery("");
+    await session.replaceAll();
+    expect(session.getSnapshot().replaceError).toBe("搜索关键词不能为空");
+    expect(bridge.requests.filter((one) => one.method === "gitReplace").length).toBe(0);
+    session.setQuery("foo");
+    await sleep(30);
+    respond(bridge, 1, OK());
+    await sleep(0);
+    const replacing = session.replaceAll();
+    respond(bridge, 2, { ok: false, error: "write failed" });
+    await replacing;
+    expect(session.getSnapshot()).toMatchObject({ replaceBusy: false, replaceError: "write failed", replaceDone: null });
+    expect(bridge.requests.filter((one) => one.method === "search").length).toBe(2); // 无重搜
+    session.stop();
+    rpc.dispose();
+  });
+
+  test("busy 防重入：在途再发被忽略", async () => {
+    const { bridge, rpc, session } = await replaceSetup();
+    const replacing = session.replaceAll();
+    await session.replaceAll();
+    expect(bridge.requests.filter((one) => one.method === "gitReplace").length).toBe(1);
+    respond(bridge, 1, { ok: true, filesChanged: 0, occurrences: 0 });
+    await replacing;
+    session.stop();
+    rpc.dispose();
+  });
+
+  test("替换写盘触发 fsChanged 重搜不误杀在途替换应答（generation 分离）", async () => {
+    const { bridge, rpc, session } = await replaceSetup();
+    const replacing = session.replaceAll();
+    bridge.emitFsChanged(["/repo/a.ts"]); // 写盘信号 → 防抖重搜（搜索 generation 递增）
+    await sleep(30);
+    expect(bridge.requests.some((one, i) => i > 1 && one.method === "search")).toBe(true);
+    respond(bridge, 1, { ok: true, filesChanged: 1, occurrences: 1 });
+    await replacing;
+    expect(session.getSnapshot().replaceDone).toEqual({ filesChanged: 1, occurrences: 1 });
+    session.stop();
+    rpc.dispose();
+  });
+
+  test("stop 作废在途替换应答：不落账、不重搜、不回调", async () => {
+    let replaced = 0;
+    const { bridge, rpc, session } = await replaceSetup(() => {
+      replaced += 1;
+    });
+    const replacing = session.replaceAll();
+    session.stop();
+    respond(bridge, 1, { ok: true, filesChanged: 1, occurrences: 1 });
+    await replacing;
+    expect(session.getSnapshot().replaceDone).toBeNull();
+    expect(replaced).toBe(0);
+    expect(bridge.requests.filter((one) => one.method === "search").length).toBe(1);
+    rpc.dispose();
+  });
+});

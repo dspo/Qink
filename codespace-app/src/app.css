@@ -766,6 +766,30 @@ body {
   font-size: 12px;
 }
 
+/* amend 开关与重写警示（全局提交区） */
+.amend-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 12px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.amend-toggle input {
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+.amend-warning {
+  padding: 4px 8px;
+  border-radius: 5px;
+  background: var(--warn-bg);
+  color: var(--warn-fg);
+  font-size: 11px;
+}
+
 /* --- changelists（变更分组：组头 / CRUD / 归类菜单 / 按组提交） -------------- */
 
 .changelist-group {
@@ -1090,6 +1114,30 @@ body {
   word-break: break-word;
 }
 
+/* 行级选择：任一 hunk 展开时全体行多一列 checkbox 位（对齐不跳）；
+ * context 行空占位，+/- 行可勾选；通栏行（meta/hunk/note）不受影响 */
+.diff-selecting .diff-line {
+  grid-template-columns: 1.6em 3.5em 3.5em 1.4em 1fr;
+}
+
+.diff-check {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  user-select: none;
+}
+
+.diff-check input {
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.diff-check input:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+
 /* --- 历史面板 -------------------------------------------------------------- */
 
 .history-title {
@@ -1098,6 +1146,72 @@ body {
   white-space: nowrap;
   color: var(--fg);
   font-size: 12px;
+}
+
+/* 交互式 rebase 面板（仓库级历史顶部） */
+.rebase-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--line);
+  background: var(--inset);
+}
+
+.rebase-title {
+  color: var(--fg);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.rebase-base {
+  color: var(--muted);
+  font-size: 11px;
+  font-family: var(--sheet-font-mono);
+}
+
+.rebase-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.rebase-action {
+  flex: none;
+  max-width: 9em;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 1px 4px;
+  color: var(--fg);
+  font: inherit;
+  font-size: 11px;
+}
+
+.rebase-action:disabled {
+  opacity: 0.6;
+}
+
+.rebase-subject {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--fg);
+  font-size: 12px;
+}
+
+.rebase-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-top: 2px;
+}
+
+.rebase-note {
+  padding: 2px 0;
 }
 
 .commit-row {
@@ -1405,6 +1519,26 @@ body {
 .search-options .icon-button:disabled {
   opacity: 0.5;
   cursor: default;
+}
+
+/* 替换行：输入框 + 「替换全部」（二次确认复用 changelist-confirm） */
+.search-replace {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.search-replace .search-input {
+  flex: 1;
+  min-width: 0;
+}
+
+.search-replace .tool-button {
+  flex: none;
+}
+
+.search-replace-confirm {
+  border-radius: 5px;
 }
 
 .search-summary {

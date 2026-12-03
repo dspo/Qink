@@ -10,12 +10,30 @@
  * 渲染：行仍是 HTML button（固定行高 GRAPH_ROW_HEIGHT），一张绝对定位
  * 的 SVG 覆盖在左侧图列上画边与节点（pointer-events:none，不挡点击）。
  * 坐标全部来自 log-graph.ts 的纯几何函数，CSS 行高与常量对齐。
+ *
+ * 交互式 rebase（仅仓库级历史，传 onRebase 时给入口）：列出 HEAD 第一父链
+ * 最近 N 条（rebase.ts 纯函数），每行 action 下拉（pick/squash/fixup/drop）
+ * + 上移/下移；base 自动取链上最旧提交的父；「应用 rebase」二次确认
+ * （警示重写历史）→ gitRebase（经 RebaseSession）；成功随 statusToken 重载
+ * log 并收起面板；冲突失败显示错误（宿主已 abort）。
  */
-import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { GitApi } from "../git";
 import type { GitCommit } from "../bridge/types";
 import { relativeDate, shortHash } from "../git";
-import { HistorySession } from "../git-session";
+import { HistorySession, type RebaseSnapshot } from "../git-session";
+import {
+  REBASE_ACTIONS,
+  REBASE_ACTION_LABELS,
+  buildRebaseTodo,
+  headChain,
+  initialRebaseEntries,
+  moveRebaseEntry,
+  rebaseBase,
+  rebaseTodoError,
+  type RebaseAction,
+  type RebaseEntry,
+} from "../rebase";
 import {
   GRAPH_NODE_RADIUS,
   GRAPH_ROW_HEIGHT,
@@ -37,7 +55,14 @@ interface HistoryPanelProps {
   selectedHash: string | null;
   /** 点提交 → 主区提交 diff */
   onSelectCommit(commit: GitCommit): void;
+  /** 交互式 rebase 写侧快照（仅仓库级历史传；不传则无入口） */
+  rebase?: RebaseSnapshot;
+  /** 应用 rebase（二次确认后才调；todo 按执行序，最旧在前） */
+  onRebase?(base: string, todo: string[]): void;
 }
+
+/** 交互式 rebase 面板展开时预取的最近提交数 */
+const REBASE_LIMIT = 10;
 
 /** refs 芯片组：HEAD（醒目）/ 本地分支 / 远程分支 / tag */
 function RefChips({ refs }: { refs: string }) {
@@ -67,7 +92,7 @@ function RefChips({ refs }: { refs: string }) {
   );
 }
 
-export function HistoryPanel({ api, path, statusToken, selectedHash, onSelectCommit }: HistoryPanelProps) {
+export function HistoryPanel({ api, path, statusToken, selectedHash, onSelectCommit, rebase, onRebase }: HistoryPanelProps) {
   const session = useMemo(() => new HistorySession(api, path), [api, path]);
   // gitStatus 刷新可能伴随新提交 → 重载；换会话时 start 已加载，对账基准同步重置
   const lastStatusToken = useRef(statusToken);
@@ -89,6 +114,48 @@ export function HistoryPanel({ api, path, statusToken, selectedHash, onSelectCom
   const layout = useMemo(() => (path ? null : assignLanes(snapshot.commits)), [path, snapshot.commits]);
   const width = layout ? graphWidth(layout.laneCount) : 0;
 
+  // 交互式 rebase 的瞬态 UI（仅仓库级）：展开时从当前 log 初始化行，
+  // 成功（rebase.done）即收起；log 重载（statusToken）后面板若仍开着且
+  // 非 busy，行集已陈旧 → 收起防拿旧 hash 发 todo
+  const [rebaseOpen, setRebaseOpen] = useState(false);
+  const [entries, setEntries] = useState<RebaseEntry[]>([]);
+  const [chain, setChain] = useState<GitCommit[]>([]);
+  const [confirming, setConfirming] = useState(false);
+  const rebaseBusy = rebase?.busy ?? false;
+  useEffect(() => {
+    if (rebase?.done) {
+      setRebaseOpen(false);
+      setConfirming(false);
+    }
+  }, [rebase?.done]);
+  useEffect(() => {
+    if (!rebaseBusy) {
+      setRebaseOpen(false);
+      setConfirming(false);
+    }
+    // 故意只监 log 内容变化（rebaseBusy 不入 deps：失败时 busy 落回不得收起面板，错误要留在屏上）
+  }, [snapshot.commits]); // eslint-disable-line react-hooks/exhaustive-deps
+  const openRebase = () => {
+    const nextChain = headChain(snapshot.commits, REBASE_LIMIT);
+    setChain(nextChain);
+    setEntries(initialRebaseEntries(snapshot.commits, REBASE_LIMIT));
+    setConfirming(false);
+    setRebaseOpen(true);
+  };
+  const closeRebase = () => {
+    setRebaseOpen(false);
+    setConfirming(false);
+  };
+  const baseInfo = rebaseBase(chain);
+  const todoError = rebaseTodoError(entries);
+  const rebaseError = "base" in baseInfo ? todoError : baseInfo.error;
+  const canRebase = !path && onRebase !== undefined && snapshot.phase === "ready" && snapshot.commits.length > 0;
+  const applyRebase = () => {
+    if (!onRebase || rebaseBusy || rebaseError || !("base" in baseInfo)) return;
+    setConfirming(false);
+    onRebase(baseInfo.base, buildRebaseTodo(entries));
+  };
+
   return (
     <div className="history">
       <div className="changes-toolbar">
@@ -98,7 +165,105 @@ export function HistoryPanel({ api, path, statusToken, selectedHash, onSelectCom
         <button type="button" className="icon-button" title="刷新历史" onClick={() => session.reload()}>
           ↻
         </button>
+        {canRebase && !rebaseOpen && (
+          <button
+            type="button"
+            className="tool-button"
+            title="交互式 rebase：重写最近提交的顺序与内容（需二次确认）"
+            onClick={openRebase}
+          >
+            交互式 rebase
+          </button>
+        )}
       </div>
+      {rebaseOpen && (
+        <div className="rebase-panel">
+          <div className="rebase-title">交互式 rebase（自下而上执行，最多 {REBASE_LIMIT} 条）</div>
+          <div className="rebase-base">
+            {"base" in baseInfo ? `base：${shortHash(baseInfo.base)}（链上最旧提交的父）` : baseInfo.error}
+          </div>
+          {entries.map((entry, index) => (
+            <div key={entry.hash} className="rebase-row">
+              <select
+                className="rebase-action"
+                value={entry.action}
+                disabled={rebaseBusy}
+                aria-label={`提交 ${shortHash(entry.hash)} 的动作`}
+                onChange={(event) => {
+                  const action = event.target.value as RebaseAction;
+                  setEntries((prev) => prev.map((one, i) => (i === index ? { ...one, action } : one)));
+                }}
+              >
+                {REBASE_ACTIONS.map((action) => (
+                  <option key={action} value={action}>
+                    {REBASE_ACTION_LABELS[action]}
+                  </option>
+                ))}
+              </select>
+              <code className="commit-hash" title={entry.hash}>
+                {shortHash(entry.hash)}
+              </code>
+              <span className="rebase-subject" title={entry.subject}>
+                {entry.subject}
+              </span>
+              <button
+                type="button"
+                className="stage-button"
+                title="上移（更晚执行）"
+                aria-label={`上移 ${shortHash(entry.hash)}`}
+                disabled={rebaseBusy || index === 0}
+                onClick={() => setEntries((prev) => moveRebaseEntry(prev, index, -1))}
+              >
+                ↑
+              </button>
+              <button
+                type="button"
+                className="stage-button"
+                title="下移（更早执行）"
+                aria-label={`下移 ${shortHash(entry.hash)}`}
+                disabled={rebaseBusy || index === entries.length - 1}
+                onClick={() => setEntries((prev) => moveRebaseEntry(prev, index, 1))}
+              >
+                ↓
+              </button>
+            </div>
+          ))}
+          {rebaseError && <div className="commit-error rebase-note">{rebaseError}</div>}
+          {rebase?.error && (
+            <div className="commit-error rebase-note" role="alert">
+              {rebase.error}（宿主已中止 rebase，仓库状态已还原）
+            </div>
+          )}
+          {confirming ? (
+            <div className="changelist-confirm" role="alertdialog" aria-label="确认应用 rebase">
+              <span className="changelist-confirm-text">
+                将重写最近 {entries.length} 条提交的历史（drop 丢弃、squash/fixup 合并），不可撤销；已推送的提交请勿 rebase。
+              </span>
+              <button type="button" className="tool-button menu-danger" disabled={rebaseBusy} onClick={applyRebase}>
+                应用 rebase
+              </button>
+              <button type="button" className="tool-button" onClick={() => setConfirming(false)}>
+                取消
+              </button>
+            </div>
+          ) : (
+            <div className="rebase-actions">
+              <button
+                type="button"
+                className="commit-submit"
+                disabled={rebaseBusy || rebaseError !== null}
+                title={rebaseError ?? "重写以上提交的历史（需二次确认）"}
+                onClick={() => setConfirming(true)}
+              >
+                {rebaseBusy ? "rebase 中…" : "应用 rebase"}
+              </button>
+              <button type="button" className="tool-button" disabled={rebaseBusy} onClick={closeRebase}>
+                取消
+              </button>
+            </div>
+          )}
+        </div>
+      )}
       {snapshot.phase === "loading" && <div className="side-note">读取提交历史…</div>}
       {snapshot.phase === "error" && (
         <div className="side-note side-error">

@@ -1652,6 +1652,49 @@ int run(QQmlApplicationEngine *engine)
                 if (e.toMap()["path"].toString().endsWith("/iso-c.txt")) cStillThere = true;
             check(isoUntracked["ok"].toBool() && !cStillThere, "gitCommitPaths：未跟踪文件部分提交");
 
+            // amend：stage 改动 + 修改最近提交消息
+            QFile af(csRoot + "/amend.txt");
+            if (af.open(QIODevice::WriteOnly)) { af.write("amend me\n"); af.close(); }
+            git({"add", "amend.txt"});
+            const QVariantMap am = csRpc(60, "gitAmend", "{\"message\":\"amended subject\"}");
+            check(am["ok"].toBool() && !am["hash"].toString().isEmpty(), "gitAmend：返回新 hash");
+
+            // 跨文件替换：foo→baz
+            QFile replf(csRoot + "/replace.txt");
+            if (replf.open(QIODevice::WriteOnly)) { replf.write("foo bar foo\n"); replf.close(); }
+            git({"add", "replace.txt"});
+            git({"commit", "-q", "-m", "replace base"});
+            const QVariantMap rp = csRpc(61, "gitReplace", "{\"query\":\"foo\",\"replacement\":\"baz\"}");
+            check(rp["ok"].toBool() && rp["filesChanged"].toInt() >= 1 && rp["occurrences"].toInt() >= 2,
+                  "gitReplace：替换计数");
+            const QVariantMap rpRead = csRpc(62, "readText", QString("{\"path\":\"%1/replace.txt\"}").arg(csRoot));
+            check(rpRead["text"].toString() == QLatin1String("baz bar baz\n"), "gitReplace：内容已替换");
+
+            // 交互式 rebase：独立分支三提交 drop 中间
+            auto gitOut = [&](const QStringList &args) {
+                QProcess p;
+                p.setWorkingDirectory(csRoot);
+                p.start(QStringLiteral("git"), args);
+                p.waitForFinished(8000);
+                return QString::fromUtf8(p.readAllStandardOutput()).trimmed();
+            };
+            git({"checkout", "-q", "-b", "rebase-test"});
+            git({"add", "-A"});
+            git({"commit", "-q", "-m", "pre-rebase wip"});
+            for (int i = 1; i <= 3; ++i) {
+                QFile ri(csRoot + QString("/r%1.txt").arg(i));
+                if (ri.open(QIODevice::WriteOnly)) { ri.write(QByteArray("r") + QByteArray::number(i) + "\n"); ri.close(); }
+                git({"add", QString("r%1.txt").arg(i)});
+                git({"commit", "-q", "-m", QString("r%1").arg(i)});
+            }
+            const QString r3 = gitOut({"rev-parse", "HEAD"});
+            const QVariantMap rb = csRpc(63, "gitRebase",
+                QString("{\"base\":\"HEAD~2\",\"todo\":[\"pick %1 r3\"]}").arg(r3));
+            check(rb["ok"].toBool(), "gitRebase：drop 中间提交成功");
+            const QString logAfter = gitOut({"log", "--format=%s"});
+            check(logAfter.contains("r3") && !logAfter.contains("r2"), "gitRebase：r2 被 drop");
+            git({"checkout", "-q", "feature"});
+
             // 合并冲突解决流：造真冲突 → readText 含标记 → writeText 解决 + stage → 不再 conflicted
             QFile cfile(csRoot + "/conflict.txt");
             if (cfile.open(QIODevice::WriteOnly)) { cfile.write("base\n"); cfile.close(); }

@@ -6,10 +6,12 @@
 import { describe, expect, test } from "bun:test";
 import type { GitBlameLine, GitFile } from "./bridge/types";
 import {
+  amendPayload,
   authorAbbr,
   blameByLine,
   blameTooltip,
   branchLabel,
+  canAmend,
   canCommit,
   dirtyDirs,
   extractRawHunks,
@@ -329,5 +331,22 @@ describe("暂存/提交纯函数", () => {
     expect(canCommit([stagedOnly], "")).toBe(false);
     expect(canCommit([stagedOnly], " \n\t ")).toBe(false); // 纯空白
     expect(canCommit([], "feat: x")).toBe(false);
+  });
+});
+
+describe("amend 纯函数", () => {
+  const head = { hash: "abc1234", author: "a", date: "2026-01-01T00:00:00Z", subject: "s", parents: [], refs: "" };
+
+  test("canAmend：开关开启且 HEAD 已加载才启用（消息/暂存不参与——空消息走 noEdit）", () => {
+    expect(canAmend(true, head)).toBe(true);
+    expect(canAmend(true, null)).toBe(false);
+    expect(canAmend(false, head)).toBe(false);
+    expect(canAmend(false, null)).toBe(false);
+  });
+
+  test("amendPayload：trim 非空 → 改消息；空/纯空白 → noEdit 保留原消息", () => {
+    expect(amendPayload("  new subject  ")).toEqual({ message: "new subject", noEdit: false });
+    expect(amendPayload("")).toEqual({ message: "", noEdit: true });
+    expect(amendPayload("   \n ")).toEqual({ message: "", noEdit: true });
   });
 });

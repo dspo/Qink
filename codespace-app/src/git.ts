@@ -1,8 +1,9 @@
 /**
  * Git 视图的数据层：GitApi（RPC 之上的类型化封装，与 fs.ts 同纪律）
  * 与纯函数辅助（徽标映射、目录聚合、变更分组、unified diff 解析、raw hunk
- * 提取、相对日期、暂存/提交启用条件）。读五件套 + 写五件套（stage/
- * stageHunk/unstage/commit/commitPaths，仅暂存区与提交，不丢弃工作树改动）。
+ * 提取、相对日期、暂存/提交/amend 启用条件）。读五件套 + 写五件套（stage/
+ * stageHunk/unstage/commit/commitPaths，仅暂存区与提交，不丢弃工作树改动）
+ * + 打磨两件套（amend 重写 HEAD / rebase 重写历史，调用方须二次确认）。
  * 纯函数不碰 React / 桥，bun test 直接测。
  * diff 解析是 clean-room 自实现。
  */
@@ -37,6 +38,13 @@ export interface GitApi {
    * 其余已暂存改动保留（严格隔离，按组提交用），返回新提交 hash；
    * 空 message / 空 paths 宿主拒绝（抛 Error） */
   commitPaths(message: string, paths: string[]): Promise<string>;
+  /** 修改最近提交（git commit --amend，含已暂存），返回重写后的新 hash；
+   * noEdit=true 保留原消息（message 可空）；无 HEAD / 空 message 且非 noEdit
+   * 宿主拒绝（抛 Error）。重写历史，调用方须先二次确认 */
+  amend(message: string, noEdit: boolean): Promise<string>;
+  /** 交互式 rebase：todo 按执行序（最旧在前，"pick <hash> subj" 等）；
+   * base 如 "HEAD~3" 或 hash。失败宿主已自动 abort（仓库状态还原），抛 Error */
+  rebase(base: string, todo: string[]): Promise<void>;
 }
 
 const GIT_STATUSES: readonly GitFileStatus[] = ["modified", "untracked", "added", "deleted", "renamed", "conflicted"];
@@ -120,6 +128,14 @@ export function createGitApi(rpc: Rpc): GitApi {
       const result = checked(await rpc.request("gitCommitPaths", { message, paths }), "gitCommitPaths");
       if (typeof result.hash !== "string" || !result.hash) throw new Error("gitCommitPaths：应答缺少 hash");
       return result.hash;
+    },
+    async amend(message, noEdit) {
+      const result = checked(await rpc.request("gitAmend", { message, noEdit }), "gitAmend");
+      if (typeof result.hash !== "string" || !result.hash) throw new Error("gitAmend：应答缺少 hash");
+      return result.hash;
+    },
+    async rebase(base, todo) {
+      checked(await rpc.request("gitRebase", { base, todo }), "gitRebase");
     },
   };
 }
@@ -215,6 +231,19 @@ export function canCommit(files: GitFile[], message: string): boolean {
   return message.trim().length > 0 && files.some((file) => file.staged);
 }
 
+/** amend 提交按钮启用条件：开关开启且已加载到 HEAD 提交（消息可空——
+ * 空消息走 noEdit 保留原消息；无暂存也可 amend 仅改消息） */
+export function canAmend(amend: boolean, amendHead: GitCommit | null): boolean {
+  return amend && amendHead !== null;
+}
+
+/** amend 请求载荷：message trim 后非空 → 改消息；空/纯空白 → noEdit=true
+ * 保留原提交消息（git commit --amend --no-edit） */
+export function amendPayload(message: string): { message: string; noEdit: boolean } {
+  const trimmed = message.trim();
+  return trimmed ? { message: trimmed, noEdit: false } : { message: "", noEdit: true };
+}
+
 // --- 分支 / 提交展示 ----------------------------------------------------------
 
 /** detached HEAD 时宿主给空串 → 显示「(detached)」 */
@@ -292,7 +321,10 @@ export interface DiffLine {
   newLine: number | null;
 }
 
-const HUNK_HEADER = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/;
+const HUNK_HEADER = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/;
+
+/** hunk 头正则（行首锚定）：hunk-select.ts 的补丁构造复用同一判头纪律 */
+export { HUNK_HEADER };
 
 /**
  * 解析 `git diff --no-color` 的 unified diff。hunk 外的一切（diff --git /
@@ -319,7 +351,7 @@ export function parseUnifiedDiff(diff: string): DiffLine[] {
     if (hunk) {
       inHunk = true;
       oldLine = Number(hunk[1]);
-      newLine = Number(hunk[2]);
+      newLine = Number(hunk[3]);
       out.push({ kind: "hunk", text: line, oldLine: null, newLine: null });
       continue;
     }

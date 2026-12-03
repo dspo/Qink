@@ -7,6 +7,7 @@
  * URL 参数：?dark=1 强制深色（仅开发夹具；生产页面只读桥的 dark）。
  */
 import { extractRawHunks } from "../git";
+import { splitHunk } from "../hunk-select";
 import { searchRegExp } from "../search";
 import { FakeCodespaceBridge } from "./fake";
 import type { CodespaceBridge, FsEntry, FsMethod, GitFile } from "./types";
@@ -351,10 +352,12 @@ function diffHeader(diff: string): string {
 
 /**
  * gitStageHunk 的夹具模拟（简化，与宿主契约同形）：宿主真实现是
- * `git apply --cached --recount [--reverse]`；这里只把匹配的 raw hunk 文本
+ * `git apply --cached --recount [--reverse]`；这里把匹配的 raw hunk 文本
  * 在 worktree/staged 两侧 diff 间迁移并按剩余 hunk 翻转 XY 位——不重算
- * 行号、不把改动应用到内存文件正文（演示/测试够用）。hunk 不匹配当前
- * diff → ok:false（镜像 apply 原子失败，暂存区不损）。
+ * 行号、不把改动应用到内存文件正文（演示/测试够用）。整 hunk 精确匹配
+ * 优先；不匹配时尝试行级选择补丁（buildLineSelectionHunk 的产物）：
+ * 选中行迁到另一侧，未选行留在源侧。都不匹配 → ok:false（镜像 apply
+ * 原子失败，暂存区不损）。
  */
 function handleStageHunk(git: DevGit, params: Record<string, unknown>): unknown {
   const path = String(params.path ?? "");
@@ -373,13 +376,24 @@ function handleStageHunk(git: DevGit, params: Record<string, unknown>): unknown 
   // 尾换行宽容：页面透传的 raw hunk 带 \n，手造参数可能不带
   const wanted = hunk.replace(/\n+$/, "");
   const index = hunks.findIndex((one) => one.replace(/\n+$/, "") === wanted);
-  if (index === -1) return { ok: false, error: "hunk 与当前 diff 不匹配（apply 失败，暂存区未变）" };
   const header = diffHeader(sourceDiff);
-  const remaining = hunks.filter((_, i) => i !== index);
+  let movedHunk: string;
+  let remaining: string[];
+  if (index !== -1) {
+    movedHunk = hunks[index]!;
+    remaining = hunks.filter((_, i) => i !== index);
+  } else {
+    // 行级选择补丁：对齐到某个 raw hunk，选中行迁移、未选行留源侧
+    const match = matchLineSelection(hunks, hunk);
+    if (!match) return { ok: false, error: "hunk 与当前 diff 不匹配（apply 失败，暂存区未变）" };
+    movedHunk = hunk.endsWith("\n") ? hunk : hunk + "\n";
+    remaining = hunks.filter((_, i) => i !== match.hunkIndex);
+    if (match.remainder !== null) remaining.splice(match.hunkIndex, 0, match.remainder);
+  }
   if (remaining.length > 0) git.diffs.set(`${from}:${path}`, header + remaining.join(""));
   else git.diffs.delete(`${from}:${path}`);
   const targetDiff = git.diffs.get(`${to}:${path}`);
-  git.diffs.set(`${to}:${path}`, (targetDiff ?? header) + hunks[index]!);
+  git.diffs.set(`${to}:${path}`, (targetDiff ?? header) + movedHunk);
   // XY 位按两侧是否还有 hunk 翻转（added 的 index 保持 A，deleted 保持 D）
   const worktreeDirty = git.diffs.has(`worktree:${path}`);
   const stagedDirty = git.diffs.has(`staged:${path}`);
@@ -387,6 +401,75 @@ function handleStageHunk(git: DevGit, params: Record<string, unknown>): unknown 
   file.index = stagedDirty ? (file.status === "added" ? "A" : file.status === "deleted" ? "D" : "M") : " ";
   file.worktree = worktreeDirty ? (file.status === "deleted" ? "D" : "M") : " ";
   return { ok: true };
+}
+
+/**
+ * 行级选择补丁的对齐（夹具版 apply）：补丁 body 逐行对齐 raw hunk body——
+ * context 必须命中 context（或未选 - 转成的 context），+/- 命中即选中，
+ * 未命中的 + 视为删除、未命中的 - 视为转 context。对齐成功返回选中集
+ * 与源侧剩余 hunk（未选 +/- 保留、选中行移除、context 保留；无剩余 +/-
+ * → null 即整 hunk 离开源侧）；对不上 → null（原子失败）。
+ */
+function matchLineSelection(
+  hunks: readonly string[],
+  patch: string,
+): { hunkIndex: number; remainder: string | null } | null {
+  const patchSplit = splitHunk(patch);
+  if (!patchSplit) return null;
+  for (let hunkIndex = 0; hunkIndex < hunks.length; hunkIndex += 1) {
+    const rawSplit = splitHunk(hunks[hunkIndex]!);
+    if (!rawSplit) continue;
+    const selected = new Set<number>();
+    let j = 0;
+    let ok = true;
+    for (const line of rawSplit.body) {
+      const next = patchSplit.body[j];
+      if (line.kind === "context") {
+        const normalized = line.raw.startsWith(" ") ? line.raw : ` ${line.raw}`;
+        if (next?.raw !== normalized) {
+          ok = false;
+          break;
+        }
+        j += 1;
+      } else if (line.kind === "add") {
+        if (next?.raw === line.raw) {
+          selected.add(line.index);
+          j += 1;
+        }
+      } else if (line.kind === "del") {
+        if (next?.raw === line.raw) {
+          selected.add(line.index);
+          j += 1;
+        } else if (next?.raw === ` ${line.raw.slice(1)}`) {
+          j += 1;
+        }
+      } else if (next?.raw === line.raw) {
+        // note 行：命中则消费（buildLineSelectionHunk 只保留归属未失真的 note）
+        j += 1;
+      }
+    }
+    if (!ok || j !== patchSplit.body.length || selected.size === 0) continue;
+    return { hunkIndex, remainder: buildRemainderHunk(rawSplit.header, rawSplit.body, selected) };
+  }
+  return null;
+}
+
+/** 源侧剩余 hunk：选中行移除（已进另一侧）、未选 +/- 原样保留、context 保留；
+ * 无剩余 +/- → null（纯 context 不构成 diff）。行数重算，起点沿用原头
+ * （夹具不重算行号，与既有整 hunk 迁移同纪律） */
+function buildRemainderHunk(
+  header: string,
+  body: readonly { index: number; kind: string; raw: string }[],
+  selected: ReadonlySet<number>,
+): string | null {
+  const kept = body.filter((line) => line.kind === "context" || ((line.kind === "add" || line.kind === "del") && !selected.has(line.index)));
+  if (!kept.some((line) => line.kind === "add" || line.kind === "del")) return null;
+  const oldCount = kept.filter((line) => line.kind === "context" || line.kind === "del").length;
+  const newCount = kept.filter((line) => line.kind === "context" || line.kind === "add").length;
+  const match = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@(.*)$/.exec(header);
+  if (!match) return null;
+  const out = `@@ -${match[1]},${oldCount} +${match[2]},${newCount} @@${match[3]}`;
+  return [out, ...kept.map((line) => (line.kind === "context" && !line.raw.startsWith(" ") ? ` ${line.raw}` : line.raw))].join("\n") + "\n";
 }
 
 /** 新提交落账（gitCommit / gitCommitPaths 共用）：确定性 hash、父接旧 head、
@@ -408,8 +491,94 @@ function recordCommit(git: DevGit, message: string, rels: string[]): string {
   return hash;
 }
 
-/** git 十件套的内存实现（与宿主 GitService 的结果形状一致）：读五件套 +
- * 写五件套（stage/stageHunk/unstage/commit/commitPaths，仅暂存区与提交，无 amend/force） */
+/**
+ * gitRebase 的夹具模拟（与宿主契约同形，失败即镜像宿主 abort：不落任何账）：
+ * base 支持 hash（含短 hash）与 HEAD~N；todo 按执行序（最旧在前），每行
+ * "pick|squash|fixup|drop <hash> [subj]"。校验：行格式 / 提交在 HEAD 第一
+ * 父链的 (base, HEAD] 范围内 / 无重复 / 首个保留提交必须 pick。应用：drop
+ * 丢弃、squash/fixup 并入前一保留提交（squash 合并 subject、fixup 弃消息，
+ * paths 并集）、pick 重放为新 hash（确定性递增，父链接 base）；HEAD 装饰
+ * 前移到新头，其余装饰随重写提交迁移（夹具简化）。不碰工作树/暂存区。
+ */
+function handleRebase(git: DevGit, params: Record<string, unknown>): unknown {
+  const base = String(params.base ?? "");
+  const todo = Array.isArray(params.todo)
+    ? (params.todo as unknown[]).filter((one): one is string => typeof one === "string")
+    : [];
+  if (!base) return { ok: false, error: "base 不能为空" };
+  if (todo.length === 0) return { ok: false, error: "todo 不能为空" };
+  const lineRe = /^(pick|squash|fixup|drop) ([0-9a-f]{7,40})(?: .*)?$/;
+  const parsed = todo.map((one) => lineRe.exec(one));
+  if (parsed.some((one) => !one)) return { ok: false, error: "todo 行格式非法" };
+  const head = git.commits[0];
+  if (!head) return { ok: false, error: "没有提交历史" };
+  // base 解析：HEAD~N 沿第一父链回溯；否则按 hash（含短 hash 前缀）查
+  let baseCommit: DevCommit | undefined;
+  const relative = /^HEAD~(\d+)$/.exec(base);
+  if (relative) {
+    let current: DevCommit | undefined = head;
+    for (let step = 0; step < Number(relative[1]); step += 1) {
+      const parent: string | undefined = current?.parents[0];
+      current = parent ? git.commits.find((one) => one.hash === parent) : undefined;
+    }
+    baseCommit = current;
+  } else {
+    baseCommit = git.commits.find((one) => one.hash === base || one.hash.startsWith(base));
+  }
+  if (!baseCommit) return { ok: false, error: `base 未找到：${base}` };
+  // (base, HEAD] 的第一父链范围：todo 里的提交必须全在其中
+  const chain: DevCommit[] = [];
+  let cursor: DevCommit | undefined = head;
+  while (cursor && cursor.hash !== baseCommit.hash) {
+    chain.push(cursor);
+    const parent: string | undefined = cursor.parents[0];
+    cursor = parent ? git.commits.find((one) => one.hash === parent) : undefined;
+  }
+  if (!cursor) return { ok: false, error: "base 不在 HEAD 的第一父链上" };
+  const hashes = parsed.map((one) => one![2]!);
+  if (new Set(hashes).size !== hashes.length) return { ok: false, error: "todo 含重复提交" };
+  const originals = hashes.map((hash) => chain.find((one) => one.hash === hash || one.hash.startsWith(hash)));
+  if (originals.some((one) => !one)) return { ok: false, error: "todo 提交不在 rebase 范围内" };
+  const firstKept = parsed.find((one) => one![1] !== "drop");
+  if (!firstKept) return { ok: false, error: "不能丢弃全部提交" };
+  if (firstKept![1] !== "pick") return { ok: false, error: "首个保留提交必须是 pick" };
+  // 应用（执行序最旧在前）：新 hash 确定性递增，父链接 base；非 HEAD 装饰随迁
+  const rebuilt: DevCommit[] = [];
+  let parent = baseCommit.hash;
+  for (let index = 0; index < parsed.length; index += 1) {
+    const action = parsed[index]![1]!;
+    const original = originals[index]!;
+    if (action === "drop") continue;
+    if (action === "squash" || action === "fixup") {
+      const previous = rebuilt[rebuilt.length - 1]!;
+      if (action === "squash") previous.subject = `${previous.subject} + ${original.subject}`;
+      previous.paths = [...new Set([...previous.paths, ...original.paths])];
+      continue;
+    }
+    git.commitSeq += 1;
+    const hash = git.commitSeq.toString(16).padStart(40, "0");
+    rebuilt.push({
+      ...original,
+      hash,
+      parents: [parent],
+      date: new Date().toISOString(),
+      refs: original.refs.split(", ").filter((one) => one && !one.startsWith("HEAD")).join(", "),
+    });
+    parent = hash;
+  }
+  const newestFirst = rebuilt.reverse();
+  const newHead = newestFirst[0]!;
+  const headRefs = head.refs.split(", ").filter((one) => one.startsWith("HEAD"));
+  newHead.refs = [...new Set([...headRefs, ...newHead.refs.split(", ").filter(Boolean)])].join(", ");
+  // 只替换范围内的链上提交；其余（feature 分支 / base 及更旧）原样保留
+  const rewritten = new Set(chain.map((one) => one.hash));
+  git.commits = [...newestFirst, ...git.commits.filter((one) => !rewritten.has(one.hash))];
+  return { ok: true };
+}
+
+/** git 十三件套的内存实现（与宿主 GitService 的结果形状一致）：读五件套 +
+ * 写五件套（stage/stageHunk/unstage/commit/commitPaths）+ 打磨三件套
+ * （amend 重写 HEAD / replace 跨文件替换 / rebase 重写历史） */
 function handleGit(fs: Map<string, DevNode>, git: DevGit, method: FsMethod, params: Record<string, unknown>): unknown {
   switch (method) {
     case "gitStage":
@@ -469,6 +638,72 @@ function handleGit(fs: Map<string, DevNode>, git: DevGit, method: FsMethod, para
       }
       return { ok: true, hash };
     }
+    case "gitAmend": {
+      // 重写 HEAD（git commit --amend）：含已暂存；noEdit 保留原消息。
+      // 夹具里 HEAD 恒为 commits[0]（newest-first）；新 hash 确定性递增，
+      // 父/分支装饰保留，已暂存改动并入后清暂存（同 gitCommit 纪律）
+      const head = git.commits[0];
+      if (!head) return { ok: false, error: "没有可修改的提交" };
+      const noEdit = params.noEdit === true;
+      const message = String(params.message ?? "").trim();
+      if (!noEdit && !message) return { ok: false, error: "提交信息不能为空" };
+      const staged = git.files.filter((one) => one.staged);
+      git.commitSeq += 1;
+      const hash = git.commitSeq.toString(16).padStart(40, "0");
+      head.hash = hash;
+      if (!noEdit) head.subject = message.split("\n")[0]!;
+      head.date = new Date().toISOString();
+      head.paths = [...new Set([...head.paths, ...staged.map((one) => one.path.slice(DEV_ROOT.length + 1))])];
+      for (const file of staged) {
+        git.diffs.delete(`staged:${file.path}`);
+        const node = fs.get(file.path);
+        if (node?.kind === "file") node.mtime = Math.max(Date.now(), node.mtime + 1);
+        if (file.worktree === " ") {
+          git.files.splice(git.files.indexOf(file), 1);
+        } else {
+          file.index = " ";
+          file.staged = false;
+        }
+      }
+      return { ok: true, hash };
+    }
+    case "gitReplace": {
+      // 跨文件读→替换→原子写（与宿主契约同形）：复用 searchRegExp 两侧
+      // 同一语义；跳过二进制/非 UTF-8/超大；replacement 空串 = 删除匹配；
+      // 零长匹配不计数（病态正则防死循环）；写盘文件标记工作树已修改
+      const query = String(params.query ?? "");
+      if (!query.trim()) return { ok: false, error: "搜索关键词不能为空" };
+      const pattern = searchRegExp(query, params.regex === true, params.caseInsensitive === true);
+      if (!pattern) return { ok: false, error: "非法正则表达式" };
+      const replacement = String(params.replacement ?? "");
+      const paths = Array.isArray(params.paths)
+        ? (params.paths as unknown[]).filter((one): one is string => typeof one === "string")
+        : [];
+      if (paths.some((one) => !one.startsWith(`${DEV_ROOT}/`))) return { ok: false, error: "path outside repository" };
+      let filesChanged = 0;
+      let occurrences = 0;
+      for (const path of [...fs.keys()].sort()) {
+        if (paths.length > 0 && !paths.includes(path)) continue;
+        const node = fs.get(path)!;
+        if (node.kind !== "file" || node.text === null || node.nonUtf8 || node.tooLarge) continue;
+        let hits = 0;
+        for (const found of node.text.matchAll(pattern)) {
+          if (found[0].length > 0) hits += 1;
+        }
+        if (hits === 0) continue;
+        node.text = node.text.replace(pattern, replacement);
+        node.size = new TextEncoder().encode(node.text).length + (node.bom ? 3 : 0);
+        node.mtime = Math.max(Date.now(), node.mtime + 1);
+        if (!git.files.some((one) => one.path === path)) {
+          git.files.push({ path, status: "modified", index: " ", worktree: "M", staged: false });
+        }
+        filesChanged += 1;
+        occurrences += hits;
+      }
+      return { ok: true, filesChanged, occurrences };
+    }
+    case "gitRebase":
+      return handleRebase(git, params);
     case "gitStatus":
       return { ok: true, isRepo: true, branch: git.branch, repoTop: DEV_ROOT, files: git.files };
     case "gitDiff": {
@@ -697,7 +932,10 @@ export function handle(
     method === "gitStageHunk" ||
     method === "gitUnstage" ||
     method === "gitCommit" ||
-    method === "gitCommitPaths"
+    method === "gitCommitPaths" ||
+    method === "gitAmend" ||
+    method === "gitReplace" ||
+    method === "gitRebase"
   )
     return handleGit(fs, git, method, params);
   if (method === "search") return handleSearch(fs, params);
@@ -780,6 +1018,10 @@ export function connectDevBridge(): Promise<CodespaceBridge> {
       // 模拟，验证页面的自刷对账（用保存返回的 mtime 忽略自己的变更）
       if (method === "writeText" && (result as { ok?: boolean }).ok === true) {
         setTimeout(() => fake.emitFsChanged([String(parsed.path ?? "")]), 10);
+      }
+      // gitReplace 写盘同样触发 fsChanged（根目录事件即可驱动状态/重搜防抖）
+      if (method === "gitReplace" && (result as { ok?: boolean }).ok === true) {
+        setTimeout(() => fake.emitFsChanged([DEV_ROOT]), 10);
       }
     }, 30);
   };

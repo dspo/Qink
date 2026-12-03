@@ -6,7 +6,15 @@ import { describe, expect, test } from "bun:test";
 import { FakeCodespaceBridge } from "./bridge/fake";
 import { createRpc } from "./bridge/rpc";
 import { createGitApi } from "./git";
-import { BlameSession, CommitSession, DiffSession, GitStatusSession, HistorySession, HunkStageSession } from "./git-session";
+import {
+  BlameSession,
+  CommitSession,
+  DiffSession,
+  GitStatusSession,
+  HistorySession,
+  HunkStageSession,
+  RebaseSession,
+} from "./git-session";
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -624,6 +632,273 @@ describe("CommitSession", () => {
     respond(bridge, 1, { ok: true, hash: "abc1234" });
     await committing;
     expect(session.getSnapshot().message).toBe("feat: x");
+    expect(bridge.requests.length).toBe(2);
+    status.stop();
+    rpc.dispose();
+  });
+});
+
+describe("GitApi 打磨件（amend/rebase）", () => {
+  test("amend 发 gitAmend（message/noEdit 原样透传），返回新 hash；ok:false 抛 Error", async () => {
+    const { bridge, rpc, api } = setup();
+    const pending = api.amend("new subject", false);
+    expect(bridge.requests[0]).toMatchObject({ method: "gitAmend", params: { message: "new subject", noEdit: false } });
+    respond(bridge, 0, { ok: true, hash: "abc1234" });
+    expect(await pending).toBe("abc1234");
+    const failing = api.amend("", true);
+    respond(bridge, 1, { ok: false, error: "no HEAD" });
+    await expect(failing).rejects.toThrow("no HEAD");
+    rpc.dispose();
+  });
+
+  test("amend 应答缺 hash → 抛 Error（契约防御）", async () => {
+    const { bridge, rpc, api } = setup();
+    const pending = api.amend("m", false);
+    respond(bridge, 0, { ok: true });
+    await expect(pending).rejects.toThrow("gitAmend");
+    rpc.dispose();
+  });
+
+  test("rebase 发 gitRebase（base/todo 原样透传）；ok:false 抛 Error（宿主已 abort）", async () => {
+    const { bridge, rpc, api } = setup();
+    const todo = ["pick aaa subj", "drop bbb subj"];
+    const pending = api.rebase("HEAD~2", todo);
+    expect(bridge.requests[0]).toMatchObject({ method: "gitRebase", params: { base: "HEAD~2", todo } });
+    respond(bridge, 0, { ok: true });
+    await pending;
+    const failing = api.rebase("HEAD~2", todo);
+    respond(bridge, 1, { ok: false, error: "conflict; aborted" });
+    await expect(failing).rejects.toThrow("conflict; aborted");
+    rpc.dispose();
+  });
+});
+
+describe("CommitSession amend", () => {
+  const HEAD_COMMIT = {
+    hash: "abc1234def",
+    author: "a",
+    date: "2026-01-01T00:00:00Z",
+    subject: "feat: 最近提交",
+    parents: [],
+    refs: "HEAD -> main",
+  };
+
+  async function amendSetup() {
+    const { bridge, rpc, api } = setup();
+    const status = new GitStatusSession(api, bridge, 5);
+    status.start();
+    respond(bridge, 0, STATUS_OK); // 无暂存改动也可 amend（仅改消息）
+    await sleep(0);
+    const session = new CommitSession(api, status);
+    return { bridge, rpc, status, session };
+  }
+
+  /** 开启 amend 并推 HEAD 应答（按最新一次 request 对账） */
+  async function enableAmend(env: Awaited<ReturnType<typeof amendSetup>>, commits: unknown[] = [HEAD_COMMIT]) {
+    env.session.setAmend(true);
+    const index = env.bridge.requests.length - 1;
+    expect(env.bridge.requests[index]).toMatchObject({ method: "gitLog", params: { path: "", limit: 1 } });
+    respond(env.bridge, index, { ok: true, commits });
+    await sleep(0);
+  }
+
+  test("开启 amend：gitLog limit 1 加载 HEAD，subject 填入 message", async () => {
+    const env = await amendSetup();
+    await enableAmend(env);
+    expect(env.session.getSnapshot()).toMatchObject({
+      amend: true,
+      amendHead: HEAD_COMMIT,
+      message: "feat: 最近提交",
+      error: null,
+    });
+    env.session.stop();
+    env.status.stop();
+    env.rpc.dispose();
+  });
+
+  test("amend 提交：改消息走 gitAmend noEdit=false；成功清 message、退出 amend、刷新状态", async () => {
+    const env = await amendSetup();
+    await enableAmend(env);
+    env.session.setMessage("feat: 改过的消息");
+    const committing = env.session.commit();
+    expect(env.session.getSnapshot().busy).toBe(true);
+    expect(env.bridge.requests[2]).toMatchObject({
+      method: "gitAmend",
+      params: { message: "feat: 改过的消息", noEdit: false },
+    });
+    respond(env.bridge, 2, { ok: true, hash: "newhash" });
+    await committing;
+    expect(env.session.getSnapshot()).toMatchObject({
+      busy: false,
+      message: "",
+      lastHash: "newhash",
+      amend: false,
+      amendHead: null,
+    });
+    expect(env.bridge.requests[3]).toMatchObject({ method: "gitStatus" });
+    env.session.stop();
+    env.status.stop();
+    env.rpc.dispose();
+  });
+
+  test("空 / 纯空白 message → noEdit=true 保留原消息；无暂存改动也放行", async () => {
+    const env = await amendSetup();
+    await enableAmend(env);
+    env.session.setMessage("   ");
+    const committing = env.session.commit();
+    expect(env.bridge.requests[2]).toMatchObject({ method: "gitAmend", params: { message: "", noEdit: true } });
+    respond(env.bridge, 2, { ok: true, hash: "newhash" });
+    await committing;
+    expect(env.session.getSnapshot().error).toBeNull();
+    env.session.stop();
+    env.status.stop();
+    env.rpc.dispose();
+  });
+
+  test("关闭 amend：恢复开启前的草稿，作废在途 HEAD 加载", async () => {
+    const env = await amendSetup();
+    env.session.setMessage("普通提交草稿");
+    env.session.setAmend(true);
+    env.session.setAmend(false);
+    respond(env.bridge, 1, { ok: true, commits: [HEAD_COMMIT] });
+    await sleep(0);
+    expect(env.session.getSnapshot()).toMatchObject({ amend: false, amendHead: null, message: "普通提交草稿" });
+    env.session.stop();
+    env.status.stop();
+    env.rpc.dispose();
+  });
+
+  test("无 HEAD 提交：错误落账，commit 前端拒绝不发 gitAmend", async () => {
+    const env = await amendSetup();
+    await enableAmend(env, []);
+    expect(env.session.getSnapshot().error).toBe("没有可修改的提交");
+    await env.session.commit();
+    expect(env.bridge.requests.filter((one) => one.method === "gitAmend").length).toBe(0);
+    env.session.stop();
+    env.status.stop();
+    env.rpc.dispose();
+  });
+
+  test("HEAD 加载失败：错误落账；amend 提交失败保留 message 与 amend 态", async () => {
+    const env = await amendSetup();
+    env.session.setAmend(true);
+    respond(env.bridge, 1, { ok: false, error: "git timed out" });
+    await sleep(0);
+    expect(env.session.getSnapshot().error).toBe("git timed out");
+    // 重新开启加载成功后提交失败
+    env.session.setAmend(false);
+    await enableAmend(env);
+    const committing = env.session.commit();
+    respond(env.bridge, 3, { ok: false, error: "amend rejected" });
+    await committing;
+    expect(env.session.getSnapshot()).toMatchObject({
+      busy: false,
+      error: "amend rejected",
+      amend: true,
+      message: "feat: 最近提交",
+    });
+    env.session.stop();
+    env.status.stop();
+    env.rpc.dispose();
+  });
+
+  test("busy 防重入：提交在途时 setAmend / 再 commit 被忽略", async () => {
+    const env = await amendSetup();
+    await enableAmend(env);
+    const committing = env.session.commit();
+    env.session.setAmend(false);
+    await env.session.commit();
+    expect(env.session.getSnapshot().amend).toBe(true);
+    expect(env.bridge.requests.filter((one) => one.method === "gitAmend").length).toBe(1);
+    respond(env.bridge, 2, { ok: true, hash: "newhash" });
+    await committing;
+    env.session.stop();
+    env.status.stop();
+    env.rpc.dispose();
+  });
+
+  test("stop 作废在途 HEAD 加载与 amend 应答", async () => {
+    const env = await amendSetup();
+    env.session.setAmend(true);
+    env.session.stop();
+    respond(env.bridge, 1, { ok: true, commits: [HEAD_COMMIT] });
+    await sleep(0);
+    expect(env.session.getSnapshot().amendHead).toBeNull();
+    expect(env.session.getSnapshot().message).toBe("");
+    env.status.stop();
+    env.rpc.dispose();
+  });
+});
+
+describe("RebaseSession", () => {
+  const TODO = ["pick aaa subj", "squash bbb subj"];
+
+  async function rebaseSetup() {
+    const { bridge, rpc, api } = setup();
+    const status = new GitStatusSession(api, bridge, 5);
+    status.start();
+    respond(bridge, 0, STATUS_OK);
+    await sleep(0);
+    const session = new RebaseSession(api, status);
+    return { bridge, rpc, status, session };
+  }
+
+  test("成功：busy 落回 + done 落账 + 刷新 gitStatus（log 随 token 重载）", async () => {
+    const { bridge, rpc, status, session } = await rebaseSetup();
+    const tokenBefore = status.getSnapshot().token;
+    const rebasing = session.rebase("HEAD~2", TODO);
+    expect(session.getSnapshot().busy).toBe(true);
+    expect(bridge.requests[1]).toMatchObject({ method: "gitRebase", params: { base: "HEAD~2", todo: TODO } });
+    respond(bridge, 1, { ok: true });
+    await rebasing;
+    expect(session.getSnapshot()).toEqual({ busy: false, error: null, done: true });
+    expect(bridge.requests[2]).toMatchObject({ method: "gitStatus" });
+    respond(bridge, 2, STATUS_OK);
+    await sleep(0);
+    expect(status.getSnapshot().token).toBe(tokenBefore + 1);
+    session.stop();
+    status.stop();
+    rpc.dispose();
+  });
+
+  test("失败（宿主已 abort）：错误落账、done 不落、不刷新状态；新动作清错误", async () => {
+    const { bridge, rpc, status, session } = await rebaseSetup();
+    const rebasing = session.rebase("HEAD~2", TODO);
+    respond(bridge, 1, { ok: false, error: "conflict in a.ts" });
+    await rebasing;
+    expect(session.getSnapshot()).toEqual({ busy: false, error: "conflict in a.ts", done: false });
+    expect(bridge.requests.length).toBe(2);
+    const retry = session.rebase("HEAD~2", TODO);
+    expect(session.getSnapshot().error).toBeNull();
+    respond(bridge, 2, { ok: true });
+    await retry;
+    session.stop();
+    status.stop();
+    rpc.dispose();
+  });
+
+  test("busy 防重入；空 base / 空 todo 不发请求", async () => {
+    const { bridge, rpc, status, session } = await rebaseSetup();
+    const rebasing = session.rebase("HEAD~2", TODO);
+    await session.rebase("HEAD~3", TODO);
+    expect(bridge.requests.filter((one) => one.method === "gitRebase").length).toBe(1);
+    respond(bridge, 1, { ok: true });
+    await rebasing;
+    await session.rebase("", TODO);
+    await session.rebase("HEAD~2", []);
+    expect(bridge.requests.filter((one) => one.method === "gitRebase").length).toBe(1);
+    session.stop();
+    status.stop();
+    rpc.dispose();
+  });
+
+  test("stop 作废在途应答：不落 done/错误、不刷新状态", async () => {
+    const { bridge, rpc, status, session } = await rebaseSetup();
+    const rebasing = session.rebase("HEAD~2", TODO);
+    session.stop();
+    respond(bridge, 1, { ok: true });
+    await rebasing;
+    expect(session.getSnapshot()).toEqual({ busy: true, error: null, done: false });
     expect(bridge.requests.length).toBe(2);
     status.stop();
     rpc.dispose();

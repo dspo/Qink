@@ -45,6 +45,8 @@ import {
   INITIAL_COMMIT_SNAPSHOT,
   INITIAL_GIT_SNAPSHOT,
   INITIAL_HUNK_SNAPSHOT,
+  INITIAL_REBASE_SNAPSHOT,
+  RebaseSession,
 } from "./git-session";
 import {
   EMPTY_SELECTION,
@@ -87,6 +89,7 @@ const noopSubscribe = () => () => {};
 const initialGitSnapshot = () => INITIAL_GIT_SNAPSHOT;
 const initialCommitSnapshot = () => INITIAL_COMMIT_SNAPSHOT;
 const initialHunkSnapshot = () => INITIAL_HUNK_SNAPSHOT;
+const initialRebaseSnapshot = () => INITIAL_REBASE_SNAPSHOT;
 const initialChangelistSnapshot = () => INITIAL_CHANGELIST_SNAPSHOT;
 const initialClCommitSnapshot = () => INITIAL_CL_COMMIT_SNAPSHOT;
 const initialSearchSnapshot = () => INITIAL_SEARCH_SNAPSHOT;
@@ -277,6 +280,7 @@ export function App() {
   const unstageFiles = useCallback((paths: string[]) => void commitSession?.unstage(paths), [commitSession]);
   const setCommitMessage = useCallback((message: string) => commitSession?.setMessage(message), [commitSession]);
   const submitCommit = useCallback(() => void commitSession?.commit(), [commitSession]);
+  const setAmend = useCallback((enabled: boolean) => commitSession?.setAmend(enabled), [commitSession]);
 
   // hunk 级暂存会话：随状态会话重建；成功后由它刷新状态，DiffView 随 token 重载
   const hunkSession = useMemo(
@@ -291,6 +295,21 @@ export function App() {
   const stageHunk = useCallback(
     (path: string, hunk: string, reverse: boolean) => void hunkSession?.stageHunk(path, hunk, reverse),
     [hunkSession],
+  );
+
+  // 交互式 rebase 会话：随状态会话重建；成功后由它刷新状态，HistoryPanel 随 token 重载 log
+  const rebaseSession = useMemo(
+    () => (session && gitSession ? new RebaseSession(session.git, gitSession) : null),
+    [session, gitSession],
+  );
+  useEffect(() => () => rebaseSession?.stop(), [rebaseSession]);
+  const rebase = useSyncExternalStore(
+    rebaseSession ? rebaseSession.subscribe : noopSubscribe,
+    rebaseSession ? rebaseSession.getSnapshot : initialRebaseSnapshot,
+  );
+  const runRebase = useCallback(
+    (base: string, todo: string[]) => void rebaseSession?.rebase(base, todo),
+    [rebaseSession],
   );
 
   // changelist 元数据会话：随 session/root 重建（分组是 per-project 持久化，
@@ -333,10 +352,14 @@ export function App() {
     clCommitSession ? clCommitSession.getSnapshot : initialClCommitSnapshot,
   );
   // 搜索会话：随 session/root 重建（root 切换即弃查询与结果）；驻 App 层，
-  // 切侧栏标签不丢状态；防抖 / generation 作废 / fsChanged 重搜在会话内部
+  // 切侧栏标签不丢状态；防抖 / generation 作废 / fsChanged 重搜在会话内部；
+  // 替换成功后经 onReplaced 刷新 git 状态（写侧变更进徽标/变更列表）
   const searchSession = useMemo(
-    () => (session && root ? new SearchSession(session.search, session.bridge) : null),
-    [session, root],
+    () =>
+      session && root
+        ? new SearchSession(session.search, session.bridge, undefined, undefined, () => gitSession?.refresh())
+        : null,
+    [session, root, gitSession],
   );
   useEffect(() => {
     searchSession?.start();
@@ -570,6 +593,7 @@ export function App() {
                 onUnstage={unstageFiles}
                 onMessageChange={setCommitMessage}
                 onCommit={submitCommit}
+                onAmendChange={setAmend}
                 onChangelistRefresh={refreshChangelists}
                 onChangelistCreate={createChangelist}
                 onChangelistRename={renameChangelist}
@@ -586,6 +610,8 @@ export function App() {
                 statusToken={git.token}
                 selectedHash={selection.commit?.commit.hash ?? null}
                 onSelectCommit={(commit) => selectCommitFor(selected ?? "", commit)}
+                rebase={rebase}
+                onRebase={runRebase}
               />
             )}
             {sideTab === "search" && searchSession && (

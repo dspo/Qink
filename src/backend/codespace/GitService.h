@@ -2,6 +2,7 @@
 
 #include <QString>
 #include <QVariantMap>
+#include <QHash>
 
 // Git 只读视图的后端：git CLI 包装（clean-room，权威数据源是 git 本身）。
 // 静态方法、只产出值——供 CodespaceBridge::runFs 的线程池任务值捕获调用，
@@ -36,6 +37,14 @@ public:
     // 跨文件搜索：git grep -n -I --no-color --untracked [-F|-E] [-i] -e query
     // → {ok, matches:[{path(绝对), line, text}], truncated}；exit 1=无匹配（非错误）
     static QVariantMap search(const QString &root, const QString &query, bool regex, bool caseInsensitive, int limit);
+    // 修改最近提交：git commit --amend [-m message | --no-edit]（重写 HEAD，含已暂存）
+    static QVariantMap amend(const QString &root, const QString &message, bool noEdit);
+    // 跨文件替换：对匹配文件读→替换→原子写 → {ok, filesChanged, occurrences}
+    static QVariantMap replace(const QString &root, const QString &query, const QString &replacement,
+                               bool regex, bool caseInsensitive, const QStringList &paths);
+    // 交互式 rebase：git rebase -i base，GIT_SEQUENCE_EDITOR 覆写 todo（pick/squash/fixup/drop）
+    // 失败自动 --abort 还原 → {ok} | {ok:false,error}
+    static QVariantMap rebase(const QString &root, const QString &base, const QStringList &todo);
 
 private:
     static QString gitExe();
@@ -43,4 +52,7 @@ private:
     static QVariantMap run(const QString &workDir, const QStringList &args, int timeoutMs = 8000);
     // 同 run 但经 stdin 喂输入（git apply 补丁）
     static QVariantMap runWithInput(const QString &workDir, const QStringList &args, const QByteArray &input, int timeoutMs = 8000);
+    // 完整跑：stdin 输入 + 额外环境变量（rebase 的 GIT_SEQUENCE_EDITOR/GIT_EDITOR）
+    static QVariantMap runFull(const QString &workDir, const QStringList &args, const QByteArray &input,
+                               const QHash<QString, QString> &extraEnv, int timeoutMs);
 };

@@ -21,10 +21,20 @@ export interface SearchOutcome {
   truncated: boolean;
 }
 
+/** gitReplace 成功落账：实际写盘文件数与替换的匹配总数 */
+export interface ReplaceOutcome {
+  filesChanged: number;
+  occurrences: number;
+}
+
 export interface SearchApi {
   /** 跨文件搜索（跟踪 + 未跟踪，跳过二进制）；空查询 / 无匹配 = 空 matches；
    * 非法正则等真错误抛 Error */
   search(query: string, options: SearchOptions, limit?: number): Promise<SearchOutcome>;
+  /** 跨文件替换（宿主 gitReplace：读→替换→原子写）；replacement 允许空串
+   * （删除匹配）；paths 缺省 = 全仓库匹配文件。空 query / 非法正则抛 Error。
+   * 写侧不可撤销，调用方须先二次确认 */
+  replace(query: string, replacement: string, options: SearchOptions, paths?: string[]): Promise<ReplaceOutcome>;
 }
 
 /** ok:false 抛 Error；形状不对抛 Error（与 git.ts 的 checked 同语义） */
@@ -60,6 +70,21 @@ export function createSearchApi(rpc: Rpc): SearchApi {
           )
         : [];
       return { matches, truncated: result.truncated === true };
+    },
+    async replace(query, replacement, options, paths) {
+      const params: Record<string, unknown> = {
+        query,
+        replacement,
+        regex: options.regex,
+        caseInsensitive: options.caseInsensitive,
+      };
+      // paths 缺省不发（宿主契约：空 = 全仓库匹配文件）
+      if (paths && paths.length > 0) params.paths = paths;
+      const result = checked(await rpc.request("gitReplace", params), "gitReplace");
+      return {
+        filesChanged: typeof result.filesChanged === "number" ? result.filesChanged : 0,
+        occurrences: typeof result.occurrences === "number" ? result.occurrences : 0,
+      };
     },
   };
 }

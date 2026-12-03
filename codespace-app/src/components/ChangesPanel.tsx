@@ -11,14 +11,18 @@
  * 仅提交本组文件，其他组已暂存改动保留——严格隔离，经
  * ChangelistCommitSession）。分组元数据动作经 ChangelistSession；
  * 启用条件/分组重组是 changelist.ts 的纯函数。
- * 不做 hunk 级部分提交 / amend / 丢弃工作树改动 / 拖拽排序（安全边界）。
+ * amend：全局提交区的「修改最近提交」开关（经 CommitSession.setAmend 加载
+ * HEAD 消息填入草稿；提交按钮变「修改提交」走 gitAmend，空消息保留原消息；
+ * 警示重写 HEAD）。仅全局提交区给——按组提交是 gitCommitPaths 部分提交，
+ * 与 amend 语义不兼容。
+ * 不做 hunk 级部分提交 / 丢弃工作树改动 / 拖拽排序（安全边界）。
  */
 import { useState } from "react";
 import type { CommitSnapshot, GitStatusSnapshot } from "../git-session";
 import type { ChangelistCommitSnapshot, ChangelistSnapshot } from "../changelist-session";
 import { EMPTY_CHANGELIST_DRAFT } from "../changelist-session";
 import { DEFAULT_CHANGELIST_ID, canCommitChangelist, changelistIdOf, groupByChangelist } from "../changelist";
-import { STATUS_META, canCommit, groupChanges, hasWorktreeChange, shortHash, stagedCount, unstagedPaths } from "../git";
+import { STATUS_META, canAmend, canCommit, groupChanges, hasWorktreeChange, shortHash, stagedCount, unstagedPaths } from "../git";
 import { relativePath } from "../tree";
 
 interface ChangesPanelProps {
@@ -41,6 +45,8 @@ interface ChangesPanelProps {
   onUnstage(paths: string[]): void;
   onMessageChange(message: string): void;
   onCommit(): void;
+  /** amend 开关（开启时会话加载 HEAD 消息填入草稿） */
+  onAmendChange(enabled: boolean): void;
   onChangelistRefresh(): void;
   onChangelistCreate(name: string): void;
   onChangelistRename(id: string, name: string): void;
@@ -52,7 +58,8 @@ interface ChangesPanelProps {
 
 export function ChangesPanel(props: ChangesPanelProps) {
   const { snapshot, root, staged, selectedPath, commit, changelists, groupCommit } = props;
-  const { onStagedChange, onSelect, onResolve, onRefresh, onStage, onUnstage, onMessageChange, onCommit } = props;
+  const { onStagedChange, onSelect, onResolve, onRefresh, onStage, onUnstage, onMessageChange, onCommit, onAmendChange } =
+    props;
   const { onChangelistRefresh, onChangelistCreate, onChangelistRename, onChangelistDelete, onAssign } = props;
   const { onGroupMessageChange, onGroupCommit } = props;
 
@@ -90,7 +97,9 @@ export function ChangesPanel(props: ChangesPanelProps) {
   const base = root;
   const unstaged = unstagedPaths(snapshot.files);
   const stagedTotal = stagedCount(snapshot.files);
-  const committable = canCommit(snapshot.files, commit.message) && !commit.busy;
+  const committable = commit.amend
+    ? canAmend(commit.amend, commit.amendHead) && !commit.busy
+    : canCommit(snapshot.files, commit.message) && !commit.busy;
   // 归类菜单只在有可去的目标分组时给（只有 default 时归类无意义）
   const canAssign = changelists.changelists.length > 1;
   return (
@@ -184,24 +193,57 @@ export function ChangesPanel(props: ChangesPanelProps) {
           <textarea
             className="commit-input"
             rows={3}
-            placeholder="提交信息（必填）"
+            placeholder={commit.amend ? "提交信息（留空保留原消息）" : "提交信息（必填）"}
             aria-label="提交信息"
             value={commit.message}
             disabled={commit.busy}
             onChange={(event) => onMessageChange(event.target.value)}
           />
+          <label className="amend-toggle" title="重写最近提交（git commit --amend，含已暂存改动）">
+            <input
+              type="checkbox"
+              checked={commit.amend}
+              disabled={commit.busy}
+              onChange={(event) => onAmendChange(event.target.checked)}
+            />
+            修改最近提交（amend）
+          </label>
+          {commit.amend && (
+            <div className="amend-warning" role="note">
+              将重写最近提交
+              {commit.amendHead ? ` ${shortHash(commit.amendHead.hash)}` : ""}，已推送的提交请勿 amend。
+            </div>
+          )}
           <div className="commit-actions">
             <span className="commit-count">
-              {stagedTotal > 0 ? `提交 ${stagedTotal} 个暂存改动` : "先暂存改动"}
+              {commit.amend
+                ? commit.amendHead
+                  ? stagedTotal > 0
+                    ? `重写 HEAD 并并入 ${stagedTotal} 个暂存改动`
+                    : "重写 HEAD（可仅改消息）"
+                  : "加载最近提交…"
+                : stagedTotal > 0
+                  ? `提交 ${stagedTotal} 个暂存改动`
+                  : "先暂存改动"}
             </span>
             <button
               type="button"
               className="commit-submit"
               disabled={!committable}
-              title={stagedTotal === 0 ? "先暂存改动" : commit.message.trim() ? "提交已暂存改动" : "提交信息必填"}
+              title={
+                commit.amend
+                  ? commit.amendHead
+                    ? "重写最近提交（含已暂存改动；留空消息保留原消息）"
+                    : "没有可修改的提交"
+                  : stagedTotal === 0
+                    ? "先暂存改动"
+                    : commit.message.trim()
+                      ? "提交已暂存改动"
+                      : "提交信息必填"
+              }
               onClick={onCommit}
             >
-              提交
+              {commit.amend ? "修改提交" : "提交"}
             </button>
           </div>
           {commit.error && (

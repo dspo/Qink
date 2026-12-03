@@ -100,6 +100,10 @@ private:
     void doChangelistDelete(int id, const QString &root, const QString &clId);
     void doChangelistAssign(int id, const QString &root, const QString &path, const QString &clId);
     void doSearch(int id, const QString &root, const QString &query, bool regex, bool caseInsensitive, int limit);
+    void doGitAmend(int id, const QString &root, const QString &message, bool noEdit);
+    void doGitReplace(int id, const QString &root, const QString &query, const QString &replacement,
+                      bool regex, bool caseInsensitive, const QStringList &paths);
+    void doGitRebase(int id, const QString &root, const QString &base, const QStringList &todo);
 
     QString m_root;          // canonical 绝对路径
     bool m_dark = false;

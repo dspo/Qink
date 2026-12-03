@@ -122,6 +122,25 @@ export type GitCommitResult = { ok: true; hash: string } | FsError;
  * params {message, paths}；空 message / 空 paths → ok:false */
 export type GitCommitPathsResult = GitCommitResult;
 
+/** gitAmend 成功：重写后的 HEAD 新 hash（git commit --amend，含已暂存改动）。
+ * params {message, noEdit?}——noEdit=true 保留原提交消息（message 可空）；
+ * 否则 message trim 非空必填。无 HEAD 提交 / 空 message 且非 noEdit → ok:false。
+ * 警示：重写最近提交（已推送的提交不应 amend），前端二次把关 */
+export type GitAmendResult = GitCommitResult;
+
+/** gitReplace 成功：filesChanged 是实际写盘的文件数，occurrences 是替换的
+ * 匹配总数。params {query, replacement, regex?, caseInsensitive?, paths?}——
+ * 跨文件读→替换→原子写；paths 空/缺省 = 全仓库匹配文件；replacement 允许
+ * 空串（删除匹配）。空 query / 非法正则 → ok:false */
+export type GitReplaceResult = { ok: true; filesChanged: number; occurrences: number } | FsError;
+
+/** gitRebase 成功（结果形状同 GitWriteResult）：交互式 rebase。
+ * params {base, todo}——todo 形如 ["pick <hash> subj", "squash <hash> subj",
+ * "fixup …", "drop …"]，按执行序（最旧在前）；base 如 "HEAD~3" 或 hash。
+ * 失败宿主自动 abort（仓库状态还原），错误经 ok:false 透传。
+ * 警示：重写历史，前端二次确认 */
+export type GitRebaseResult = GitWriteResult;
+
 /** changelist 分组（应用层变更组织元数据，非 git）；default（id="default"）恒在，
  * 未归类文件归 default。跨会话持久化由宿主 ChangelistStore 负责（per-project JSON） */
 export interface Changelist {
@@ -155,7 +174,7 @@ export interface SearchMatch {
 export type SearchResult = { ok: true; matches: SearchMatch[]; truncated: boolean } | FsError;
 
 /** request 的 method 取值（读五件套 + writeText + git 只读五件套 + git 写五件套
- * + changelists 五件套 + search） */
+ * + git 打磨三件套（amend/replace/rebase）+ changelists 五件套 + search） */
 export type FsMethod =
   | "readDir"
   | "readText"
@@ -173,6 +192,9 @@ export type FsMethod =
   | "gitUnstage"
   | "gitCommit"
   | "gitCommitPaths"
+  | "gitAmend"
+  | "gitReplace"
+  | "gitRebase"
   | "changelists"
   | "changelistCreate"
   | "changelistRename"

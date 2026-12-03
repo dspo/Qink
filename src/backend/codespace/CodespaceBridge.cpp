@@ -236,6 +236,36 @@ void CodespaceBridge::request(int id, const QString &method, const QString &para
                  params.value(QLatin1String("limit")).toInt(200));
         return;
     }
+    if (method == QLatin1String("gitAmend")) {
+        doGitAmend(id, m_root, params.value(QLatin1String("message")).toString(),
+                   params.value(QLatin1String("noEdit")).toBool());
+        return;
+    }
+    if (method == QLatin1String("gitReplace")) {
+        QStringList abs;
+        const QJsonArray arr = params.value(QLatin1String("paths")).toArray();
+        for (const auto &v : arr) {
+            const QString a = resolveInside(v.toString());
+            if (a.isEmpty()) {
+                emitResponse(id, {{"ok", false}, {"error", "path outside root or invalid"}});
+                return;
+            }
+            abs << a;
+        }
+        doGitReplace(id, m_root, params.value(QLatin1String("query")).toString(),
+                     params.value(QLatin1String("replacement")).toString(),
+                     params.value(QLatin1String("regex")).toBool(),
+                     params.value(QLatin1String("caseInsensitive")).toBool(), abs);
+        return;
+    }
+    if (method == QLatin1String("gitRebase")) {
+        QStringList todo;
+        const QJsonArray arr = params.value(QLatin1String("todo")).toArray();
+        for (const auto &v : arr)
+            todo << v.toString();
+        doGitRebase(id, m_root, params.value(QLatin1String("base")).toString(), todo);
+        return;
+    }
     const QString abs = resolveInside(path);
     if (abs.isEmpty()) {
         emitResponse(id, {{"ok", false}, {"error", "path outside root or invalid"}});
@@ -545,6 +575,24 @@ void CodespaceBridge::doSearch(int id, const QString &root, const QString &query
     runFs(id, [root, query, regex, caseInsensitive, limit] {
         return GitService::search(root, query, regex, caseInsensitive, limit);
     });
+}
+
+void CodespaceBridge::doGitAmend(int id, const QString &root, const QString &message, bool noEdit)
+{
+    runFs(id, [root, message, noEdit] { return GitService::amend(root, message, noEdit); });
+}
+
+void CodespaceBridge::doGitReplace(int id, const QString &root, const QString &query, const QString &replacement,
+                                   bool regex, bool caseInsensitive, const QStringList &paths)
+{
+    runFs(id, [root, query, replacement, regex, caseInsensitive, paths] {
+        return GitService::replace(root, query, replacement, regex, caseInsensitive, paths);
+    });
+}
+
+void CodespaceBridge::doGitRebase(int id, const QString &root, const QString &base, const QStringList &todo)
+{
+    runFs(id, [root, base, todo] { return GitService::rebase(root, base, todo); });
 }
 
 void CodespaceBridge::watch(const QString &pathsJson)
