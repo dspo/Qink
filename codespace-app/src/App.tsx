@@ -9,6 +9,9 @@
  * 暂存/取消暂存/提交经 CommitSession，hunk 级部分暂存经 HunkStageSession
  * （DiffView 的 hunk 头按钮），成功后刷新状态 → statusToken 递增，
  * DiffView / HistoryPanel 按既有纪律自动重载（新提交进 log 图）。
+ * Changelists（IDEA 式变更分组）：分组元数据经 ChangelistSession（CRUD/
+ * 归类），按组提交经 ChangelistCommitSession（先 stage 该组未暂存再 commit，
+ * 成功后同时刷新 gitStatus + changelists）。
  * 主区三态互斥的路由裁决在 selection.ts（纯函数，bun test 直接测）。
  * 会内 UI 态保留：WebEngineView hide 即卸载、页面重载态归零——桥常驻
  * Loader 外，selection/expanded/sideTab 经 ui-state.ts 防抖写桥的 uiState
@@ -20,6 +23,13 @@ import { createRpc, type Rpc } from "./bridge/rpc";
 import type { CodespaceBridge, GitCommit } from "./bridge/types";
 import { createFsApi, type FsApi } from "./fs";
 import { createGitApi, dirtyDirs, statusByPath, branchLabel, shortHash, type GitApi } from "./git";
+import { createChangelistApi, type ChangelistApi } from "./changelist";
+import {
+  ChangelistCommitSession,
+  ChangelistSession,
+  INITIAL_CHANGELIST_SNAPSHOT,
+  INITIAL_CL_COMMIT_SNAPSHOT,
+} from "./changelist-session";
 import {
   CommitSession,
   GitStatusSession,
@@ -57,6 +67,7 @@ interface Session {
   rpc: Rpc;
   api: FsApi;
   git: GitApi;
+  changelist: ChangelistApi;
 }
 
 /** 连桥前的空订阅（useSyncExternalStore 需要稳定的函数身份） */
@@ -64,6 +75,8 @@ const noopSubscribe = () => () => {};
 const initialGitSnapshot = () => INITIAL_GIT_SNAPSHOT;
 const initialCommitSnapshot = () => INITIAL_COMMIT_SNAPSHOT;
 const initialHunkSnapshot = () => INITIAL_HUNK_SNAPSHOT;
+const initialChangelistSnapshot = () => INITIAL_CHANGELIST_SNAPSHOT;
+const initialClCommitSnapshot = () => INITIAL_CL_COMMIT_SNAPSHOT;
 
 export function App() {
   const [session, setSession] = useState<Session | null>(null);
@@ -125,7 +138,13 @@ export function App() {
       .then((bridge) => {
         if (disposed) return;
         const rpc = createRpc(bridge);
-        const current: Session = { bridge, rpc, api: createFsApi(rpc), git: createGitApi(rpc) };
+        const current: Session = {
+          bridge,
+          rpc,
+          api: createFsApi(rpc),
+          git: createGitApi(rpc),
+          changelist: createChangelistApi(rpc),
+        };
         sessionRef.current = current;
         // 防抖写桥 + 卸载兜底：WebEngineView hide 即卸载，定时器不跑——
         // pagehide / visibilitychange:hidden / effect cleanup 三路 flush 落地最后一批
@@ -253,6 +272,51 @@ export function App() {
     (path: string, hunk: string, reverse: boolean) => void hunkSession?.stageHunk(path, hunk, reverse),
     [hunkSession],
   );
+
+  // changelist 元数据会话：随 session/root 重建（分组是 per-project 持久化，
+  // root 切换即重读）；CRUD/归类成功后由它自己重读元数据
+  const changelistSession = useMemo(
+    () => (session && root ? new ChangelistSession(session.changelist) : null),
+    [session, root],
+  );
+  useEffect(() => {
+    changelistSession?.start();
+    return () => changelistSession?.stop();
+  }, [changelistSession]);
+  const changelists = useSyncExternalStore(
+    changelistSession ? changelistSession.subscribe : noopSubscribe,
+    changelistSession ? changelistSession.getSnapshot : initialChangelistSnapshot,
+  );
+  const refreshChangelists = useCallback(() => changelistSession?.refresh(), [changelistSession]);
+  const createChangelist = useCallback((name: string) => void changelistSession?.create(name), [changelistSession]);
+  const renameChangelist = useCallback(
+    (id: string, name: string) => void changelistSession?.rename(id, name),
+    [changelistSession],
+  );
+  const deleteChangelist = useCallback((id: string) => void changelistSession?.remove(id), [changelistSession]);
+  const assignChangelist = useCallback(
+    (path: string, changelistId: string) => void changelistSession?.assign(path, changelistId),
+    [changelistSession],
+  );
+
+  // 按组提交会话：随状态/元数据会话重建；成功后由它刷新 gitStatus + changelists
+  const clCommitSession = useMemo(
+    () =>
+      session && gitSession && changelistSession
+        ? new ChangelistCommitSession(session.git, gitSession, changelistSession)
+        : null,
+    [session, gitSession, changelistSession],
+  );
+  useEffect(() => () => clCommitSession?.stop(), [clCommitSession]);
+  const groupCommit = useSyncExternalStore(
+    clCommitSession ? clCommitSession.subscribe : noopSubscribe,
+    clCommitSession ? clCommitSession.getSnapshot : initialClCommitSnapshot,
+  );
+  const setGroupMessage = useCallback(
+    (changelistId: string, message: string) => clCommitSession?.setMessage(changelistId, message),
+    [clCommitSession],
+  );
+  const submitGroupCommit = useCallback((changelistId: string) => void clCommitSession?.commit(changelistId), [clCommitSession]);
 
   // 监听登记：已展开目录 + root + 当前预览/变更文件；差量 watch/unwatch
   useEffect(() => {
@@ -433,6 +497,8 @@ export function App() {
                 staged={stagedView}
                 selectedPath={changePath}
                 commit={commit}
+                changelists={changelists}
+                groupCommit={groupCommit}
                 onStagedChange={setStagedView}
                 onSelect={selectChange}
                 onRefresh={() => gitSession?.refresh()}
@@ -440,6 +506,13 @@ export function App() {
                 onUnstage={unstageFiles}
                 onMessageChange={setCommitMessage}
                 onCommit={submitCommit}
+                onChangelistRefresh={refreshChangelists}
+                onChangelistCreate={createChangelist}
+                onChangelistRename={renameChangelist}
+                onChangelistDelete={deleteChangelist}
+                onAssign={assignChangelist}
+                onGroupMessageChange={setGroupMessage}
+                onGroupCommit={submitGroupCommit}
               />
             )}
             {sideTab === "history" && (

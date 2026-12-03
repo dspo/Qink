@@ -1,12 +1,13 @@
 /**
  * 开发夹具写侧单测：gitStage/gitUnstage 的暂存态翻转、gitStageHunk 的
  * hunk 迁移（部分暂存/取消暂存）、gitCommit 的新提交/清暂存/mtime 递增，
- * 以及安全边界（空 message / 无暂存 / 越界 / hunk 不匹配拒绝）。
- * 直接驱动内存夹具（handle + buildFs/buildGit），不经过 window / Qt。
+ * 以及安全边界（空 message / 无暂存 / 越界 / hunk 不匹配拒绝）；
+ * changelists 五件套的分组元数据模拟（CRUD/归类/持久化）。
+ * 直接驱动内存夹具（handle + buildFs/buildGit/buildChangelists），不经过 window / Qt。
  */
 import { describe, expect, test } from "bun:test";
 import { extractRawHunks } from "../git";
-import { buildFs, buildGit, handle } from "./dev";
+import { buildChangelists, buildFs, buildGit, handle } from "./dev";
 import type { GitFile } from "./types";
 
 const ROOT = "/demo/project";
@@ -204,5 +205,87 @@ describe("gitCommit（夹具）", () => {
     expect(result.ok).toBe(true);
     expect(git.commits[0]!.paths).toEqual(["src/main.ts"]);
     expect(git.files.some((one) => one.path === `${ROOT}/src/main.ts`)).toBe(false);
+  });
+});
+
+describe("changelists（夹具）", () => {
+  function clSetup() {
+    return { ...setup(), cls: buildChangelists() };
+  }
+
+  test("load：default 恒在（Changes），assignments 初始为空", () => {
+    const { fs, git, cls } = clSetup();
+    expect(handle(fs, git, "changelists", {}, cls)).toEqual({
+      ok: true,
+      changelists: [{ id: "default", name: "Changes" }],
+      assignments: {},
+    });
+  });
+
+  test("create：trim 名称、确定性 id 递增；空 / 纯空白拒绝", () => {
+    const { fs, git, cls } = clSetup();
+    expect(handle(fs, git, "changelistCreate", { name: "  任务 A \n" }, cls)).toEqual({ ok: true, id: "cl-1" });
+    expect(handle(fs, git, "changelistCreate", { name: "任务 B" }, cls)).toEqual({ ok: true, id: "cl-2" });
+    expect(handle(fs, git, "changelistCreate", { name: " \n " }, cls)).toMatchObject({ ok: false });
+    const loaded = handle(fs, git, "changelists", {}, cls) as { changelists: { id: string; name: string }[] };
+    expect(loaded.changelists).toEqual([
+      { id: "default", name: "Changes" },
+      { id: "cl-1", name: "任务 A" },
+      { id: "cl-2", name: "任务 B" },
+    ]);
+  });
+
+  test("rename：含 default 可改名；空名 / 不存在拒绝", () => {
+    const { fs, git, cls } = clSetup();
+    expect(handle(fs, git, "changelistRename", { id: "default", name: "主变更" }, cls)).toEqual({ ok: true });
+    expect(handle(fs, git, "changelistRename", { id: "default", name: " " }, cls)).toMatchObject({ ok: false });
+    expect(handle(fs, git, "changelistRename", { id: "nope", name: "x" }, cls)).toMatchObject({ ok: false });
+    const loaded = handle(fs, git, "changelists", {}, cls) as { changelists: { id: string; name: string }[] };
+    expect(loaded.changelists[0]).toEqual({ id: "default", name: "主变更" });
+  });
+
+  test("assign：归类 / default 取消归类（删键）；未知分组 / 越界 / 空 path 拒绝", () => {
+    const { fs, git, cls } = clSetup();
+    handle(fs, git, "changelistCreate", { name: "任务 A" }, cls);
+    const path = `${ROOT}/src/main.ts`;
+    expect(handle(fs, git, "changelistAssign", { path, changelistId: "cl-1" }, cls)).toEqual({ ok: true });
+    expect((handle(fs, git, "changelists", {}, cls) as { assignments: Record<string, string> }).assignments).toEqual({
+      [path]: "cl-1",
+    });
+    expect(handle(fs, git, "changelistAssign", { path, changelistId: "default" }, cls)).toEqual({ ok: true });
+    expect((handle(fs, git, "changelists", {}, cls) as { assignments: Record<string, string> }).assignments).toEqual({});
+    expect(handle(fs, git, "changelistAssign", { path, changelistId: "nope" }, cls)).toMatchObject({ ok: false });
+    expect(handle(fs, git, "changelistAssign", { path: "/elsewhere/x.ts", changelistId: "cl-1" }, cls)).toMatchObject({
+      ok: false,
+    });
+    expect(handle(fs, git, "changelistAssign", { path: "", changelistId: "cl-1" }, cls)).toMatchObject({ ok: false });
+  });
+
+  test("delete：default 不可删；不存在拒绝；成功后其文件归 default（归类键清除）", () => {
+    const { fs, git, cls } = clSetup();
+    handle(fs, git, "changelistCreate", { name: "任务 A" }, cls);
+    handle(fs, git, "changelistCreate", { name: "任务 B" }, cls);
+    handle(fs, git, "changelistAssign", { path: `${ROOT}/src/main.ts`, changelistId: "cl-1" }, cls);
+    handle(fs, git, "changelistAssign", { path: `${ROOT}/NOTES.md`, changelistId: "cl-2" }, cls);
+    expect(handle(fs, git, "changelistDelete", { id: "default" }, cls)).toMatchObject({ ok: false });
+    expect(handle(fs, git, "changelistDelete", { id: "nope" }, cls)).toMatchObject({ ok: false });
+    expect(handle(fs, git, "changelistDelete", { id: "cl-1" }, cls)).toEqual({ ok: true });
+    const loaded = handle(fs, git, "changelists", {}, cls) as {
+      changelists: { id: string }[];
+      assignments: Record<string, string>;
+    };
+    expect(loaded.changelists.map((one) => one.id)).toEqual(["default", "cl-2"]);
+    // cl-1 的归类键清除（文件归 default）；cl-2 的不受影响
+    expect(loaded.assignments).toEqual({ [`${ROOT}/NOTES.md`]: "cl-2" });
+  });
+
+  test("跨调用持久化：同一 cls 实例，CRUD/归类结果在后续 load 可见（内存 map 模拟宿主 JSON）", () => {
+    const { fs, git, cls } = clSetup();
+    handle(fs, git, "changelistCreate", { name: "任务 A" }, cls);
+    handle(fs, git, "changelistAssign", { path: `${ROOT}/src/util.js`, changelistId: "cl-1" }, cls);
+    // git 写操作与分组元数据正交：暂存/提交不动 assignments
+    handle(fs, git, "gitStage", { paths: [`${ROOT}/src/util.js`] }, cls);
+    const loaded = handle(fs, git, "changelists", {}, cls) as { assignments: Record<string, string> };
+    expect(loaded.assignments).toEqual({ [`${ROOT}/src/util.js`]: "cl-1" });
   });
 });

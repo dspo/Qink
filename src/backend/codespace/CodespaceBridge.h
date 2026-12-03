@@ -93,6 +93,11 @@ private:
     void doGitUnstage(int id, const QString &root, const QStringList &paths);
     void doGitCommit(int id, const QString &root, const QString &message);
     void doGitStageHunk(int id, const QString &root, const QString &path, const QString &hunk, bool reverse);
+    void doChangelists(int id, const QString &root);
+    void doChangelistCreate(int id, const QString &root, const QString &name);
+    void doChangelistRename(int id, const QString &root, const QString &clId, const QString &name);
+    void doChangelistDelete(int id, const QString &root, const QString &clId);
+    void doChangelistAssign(int id, const QString &root, const QString &path, const QString &clId);
 
     QString m_root;          // canonical 绝对路径
     bool m_dark = false;

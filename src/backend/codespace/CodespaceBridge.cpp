@@ -1,5 +1,6 @@
 #include "CodespaceBridge.h"
 #include "GitService.h"
+#include "ChangelistStore.h"
 
 #include <QDir>
 #include <QFile>
@@ -184,6 +185,34 @@ void CodespaceBridge::request(int id, const QString &method, const QString &para
     }
     if (method == QLatin1String("gitCommit")) {
         doGitCommit(id, m_root, params.value(QLatin1String("message")).toString());
+        return;
+    }
+    // changelists（应用层变更分组元数据，非 git）：list/create/rename/delete 不需 path；
+    // assign 需 path 沙箱校验
+    if (method == QLatin1String("changelists")) {
+        doChangelists(id, m_root);
+        return;
+    }
+    if (method == QLatin1String("changelistCreate")) {
+        doChangelistCreate(id, m_root, params.value(QLatin1String("name")).toString());
+        return;
+    }
+    if (method == QLatin1String("changelistRename")) {
+        doChangelistRename(id, m_root, params.value(QLatin1String("id")).toString(),
+                           params.value(QLatin1String("name")).toString());
+        return;
+    }
+    if (method == QLatin1String("changelistDelete")) {
+        doChangelistDelete(id, m_root, params.value(QLatin1String("id")).toString());
+        return;
+    }
+    if (method == QLatin1String("changelistAssign")) {
+        const QString clPath = resolveInside(params.value(QLatin1String("path")).toString());
+        if (clPath.isEmpty()) {
+            emitResponse(id, {{"ok", false}, {"error", "path outside root or invalid"}});
+            return;
+        }
+        doChangelistAssign(id, m_root, clPath, params.value(QLatin1String("changelistId")).toString());
         return;
     }
     const QString abs = resolveInside(path);
@@ -458,6 +487,31 @@ void CodespaceBridge::doGitCommit(int id, const QString &root, const QString &me
 void CodespaceBridge::doGitStageHunk(int id, const QString &root, const QString &path, const QString &hunk, bool reverse)
 {
     runFs(id, [root, path, hunk, reverse] { return GitService::stageHunk(root, path, hunk, reverse); });
+}
+
+void CodespaceBridge::doChangelists(int id, const QString &root)
+{
+    runFs(id, [root] { return ChangelistStore::load(root); });
+}
+
+void CodespaceBridge::doChangelistCreate(int id, const QString &root, const QString &name)
+{
+    runFs(id, [root, name] { return ChangelistStore::create(root, name); });
+}
+
+void CodespaceBridge::doChangelistRename(int id, const QString &root, const QString &clId, const QString &name)
+{
+    runFs(id, [root, clId, name] { return ChangelistStore::rename(root, clId, name); });
+}
+
+void CodespaceBridge::doChangelistDelete(int id, const QString &root, const QString &clId)
+{
+    runFs(id, [root, clId] { return ChangelistStore::remove(root, clId); });
+}
+
+void CodespaceBridge::doChangelistAssign(int id, const QString &root, const QString &path, const QString &clId)
+{
+    runFs(id, [root, path, clId] { return ChangelistStore::assign(root, path, clId); });
 }
 
 void CodespaceBridge::watch(const QString &pathsJson)

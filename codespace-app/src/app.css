@@ -546,6 +546,7 @@ body {
 
 .changes-toolbar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   padding: 6px 10px;
@@ -554,6 +555,7 @@ body {
 
 .segmented {
   display: inline-flex;
+  flex: none;
   border: 1px solid var(--line);
   border-radius: 5px;
   overflow: hidden;
@@ -566,6 +568,7 @@ body {
   color: var(--muted);
   font: inherit;
   font-size: 12px;
+  white-space: nowrap;
   cursor: pointer;
 }
 
@@ -761,6 +764,184 @@ body {
 .commit-done {
   color: var(--git-added);
   font-size: 12px;
+}
+
+/* --- changelists（变更分组：组头 / CRUD / 归类菜单 / 按组提交） -------------- */
+
+.changelist-group {
+  border-bottom: 1px solid var(--line);
+  padding-bottom: 4px;
+}
+
+.changelist-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px 2px;
+  color: var(--fg);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.changelist-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.changelist-head .change-count {
+  margin-left: 0;
+  color: var(--muted);
+  font-weight: 400;
+}
+
+.changelist-commit-toggle {
+  padding: 1px 8px;
+}
+
+.changelist-menu-button {
+  margin-left: 0;
+  padding: 1px 5px;
+  line-height: 1;
+}
+
+/* 新建/重命名输入行 */
+.changelist-create,
+.changelist-rename {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  align-items: center;
+  gap: 6px;
+}
+
+.changelist-create {
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--line);
+}
+
+.changelist-name-input {
+  flex: 1;
+  min-width: 0;
+  background: var(--inset);
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  padding: 3px 8px;
+  color: var(--fg);
+  font: inherit;
+  font-size: 12px;
+}
+
+.changelist-name-input:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.changelist-name-input:disabled {
+  opacity: 0.6;
+}
+
+/* 删除确认行 */
+.changelist-confirm {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  background: var(--warn-bg);
+  color: var(--warn-fg);
+  font-size: 12px;
+}
+
+.changelist-confirm-text {
+  flex: 1;
+  min-width: 0;
+}
+
+/* 元数据写操作错误（加载错误走 side-error） */
+.changelist-error {
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--line);
+}
+
+/* 按组提交区：复用 commit-box，缩进区分于全局提交区 */
+.changelist-commit-box {
+  margin: 4px 10px;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--inset);
+}
+
+.changelist-empty {
+  padding: 4px 10px 6px 16px;
+  font-size: 12px;
+}
+
+/* 行内下拉菜单（组操作 / 文件归类）：锚在按钮旁，背板点击关闭 */
+.menu-anchor {
+  position: relative;
+  flex: none;
+}
+
+.row-menu {
+  position: absolute;
+  top: 100%;
+  right: 0;
+  z-index: 41;
+  min-width: 140px;
+  max-width: 240px;
+  display: flex;
+  flex-direction: column;
+  padding: 4px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.18);
+}
+
+.menu-item {
+  display: block;
+  width: 100%;
+  padding: 5px 8px;
+  background: none;
+  border: none;
+  border-radius: 4px;
+  color: var(--fg);
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+.menu-item:hover:not(:disabled) {
+  background: var(--hover);
+}
+
+.menu-item:disabled {
+  cursor: default;
+}
+
+.menu-item.current {
+  color: var(--accent);
+}
+
+.menu-danger {
+  color: var(--danger);
+}
+
+.menu-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  padding: 0;
+  background: none;
+  border: none;
+  cursor: default;
 }
 
 .change-row:hover {

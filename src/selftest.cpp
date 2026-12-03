@@ -1419,6 +1419,34 @@ int run(QQmlApplicationEngine *engine)
             csBridge->setUiState(QStringLiteral("{\"selected\":\"/x.ts\",\"sideTab\":\"files\"}"));
             check(csBridge->uiState() == QStringLiteral("{\"selected\":\"/x.ts\",\"sideTab\":\"files\"}"),
                   "uiState：页面态读写往返");
+
+            // changelists：CRUD + 归类 + 持久化往返（应用层元数据，非 git）
+            const QString csCanon = QFileInfo(csRoot).canonicalFilePath();
+            const QString helloAbs = csCanon + "/hello.txt";
+            const QVariantMap cl0 = csRpc(28, "changelists", "{}");
+            bool hasDefault = false;
+            for (const QVariant &c : cl0["changelists"].toList())
+                if (c.toMap()["id"].toString() == "default") hasDefault = true;
+            check(cl0["ok"].toBool() && hasDefault, "changelists：default 恒在");
+            const QVariantMap clCreate = csRpc(29, "changelistCreate", "{\"name\":\"Feature A\"}");
+            const QString clId = clCreate["id"].toString();
+            check(clCreate["ok"].toBool() && !clId.isEmpty(), "changelistCreate：新建返回 id");
+            csRpc(30, "changelistAssign", QString("{\"path\":\"%1\",\"changelistId\":\"%2\"}").arg(helloAbs, clId));
+            const QVariantMap cl1 = csRpc(31, "changelists", "{}");
+            check(cl1["assignments"].toMap().value(helloAbs).toString() == clId, "changelistAssign：归类持久化");
+            csRpc(32, "changelistRename", QString("{\"id\":\"%1\",\"name\":\"Renamed\"}").arg(clId));
+            const QVariantMap cl2 = csRpc(33, "changelists", "{}");
+            bool renamed = false;
+            for (const QVariant &c : cl2["changelists"].toList()) {
+                const QVariantMap m = c.toMap();
+                if (m["id"].toString() == clId && m["name"].toString() == "Renamed") renamed = true;
+            }
+            check(renamed, "changelistRename：重命名持久化");
+            csRpc(34, "changelistDelete", QString("{\"id\":\"%1\"}").arg(clId));
+            const QVariantMap cl3 = csRpc(35, "changelists", "{}");
+            check(!cl3["assignments"].toMap().contains(helloAbs), "changelistDelete：文件归 default");
+            const QVariantMap clDelDef = csRpc(36, "changelistDelete", "{\"id\":\"default\"}");
+            check(!clDelDef["ok"].toBool(), "changelistDelete：default 不可删");
         }
 
         QDir(qEnvironmentVariable("STEER_STATE_ROOT")).removeRecursively();

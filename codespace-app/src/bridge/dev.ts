@@ -475,6 +475,68 @@ function handleGit(fs: Map<string, DevNode>, git: DevGit, method: FsMethod, para
   }
 }
 
+// --- 内存 changelists 夹具（应用层分组元数据，与宿主 ChangelistStore 契约同形） ---------
+
+export interface DevChangelists {
+  changelists: { id: string; name: string }[];
+  /** absPath → clId（未归类无键；删除分组时其归类键一并清除） */
+  assignments: Map<string, string>;
+  /** 新建分组的确定性 id 序号（真宿主用 UUID 截段，夹具递增可预测） */
+  seq: number;
+}
+
+export function buildChangelists(): DevChangelists {
+  return { changelists: [{ id: "default", name: "Changes" }], assignments: new Map(), seq: 0 };
+}
+
+/** changelists 五件套的内存实现（错误文案与宿主 ChangelistStore 一致） */
+function handleChangelists(cls: DevChangelists, method: FsMethod, params: Record<string, unknown>): unknown {
+  switch (method) {
+    case "changelists":
+      return { ok: true, changelists: cls.changelists, assignments: Object.fromEntries(cls.assignments) };
+    case "changelistCreate": {
+      const name = String(params.name ?? "").trim();
+      if (!name) return { ok: false, error: "empty changelist name" };
+      cls.seq += 1;
+      const id = `cl-${cls.seq}`;
+      cls.changelists.push({ id, name });
+      return { ok: true, id };
+    }
+    case "changelistRename": {
+      const name = String(params.name ?? "").trim();
+      if (!name) return { ok: false, error: "empty changelist name" };
+      const cl = cls.changelists.find((one) => one.id === String(params.id ?? ""));
+      if (!cl) return { ok: false, error: "changelist not found" };
+      cl.name = name;
+      return { ok: true };
+    }
+    case "changelistDelete": {
+      const id = String(params.id ?? "");
+      if (id === "default") return { ok: false, error: "cannot remove default changelist" };
+      const index = cls.changelists.findIndex((one) => one.id === id);
+      if (index === -1) return { ok: false, error: "changelist not found" };
+      cls.changelists.splice(index, 1);
+      // 该分组的文件归 default（即取消归类）
+      for (const [path, clId] of [...cls.assignments]) {
+        if (clId === id) cls.assignments.delete(path);
+      }
+      return { ok: true };
+    }
+    case "changelistAssign": {
+      const path = String(params.path ?? "");
+      if (!path) return { ok: false, error: "empty path" };
+      if (!path.startsWith(`${DEV_ROOT}/`)) return { ok: false, error: "path outside root or invalid" };
+      const changelistId = String(params.changelistId ?? "");
+      if (!cls.changelists.some((one) => one.id === changelistId)) return { ok: false, error: "changelist not found" };
+      if (changelistId === "default") cls.assignments.delete(path);
+      else cls.assignments.set(path, changelistId);
+      return { ok: true };
+    }
+    default:
+      return { ok: false, error: `未知方法：${method}` };
+  }
+}
+
 /** 超大日志的现生成内容（readRange 按字节窗口切） */
 function bigLogContent(): string {
   const lines: string[] = [];
@@ -532,8 +594,24 @@ function entriesOf(fs: Map<string, DevNode>, path: string): FsEntry[] {
 }
 
 /** 处理一次 request，返回结果对象（与宿主契约同形）。导出供 bun test
- * 直接驱动内存夹具（buildFs / buildGit 同此） */
-export function handle(fs: Map<string, DevNode>, git: DevGit, method: FsMethod, params: Record<string, unknown>): unknown {
+ * 直接驱动内存夹具（buildFs / buildGit / buildChangelists 同此）。
+ * cls 缺省新建一份（无跨调用持久化）；需要跨调用持久化的调用方
+ * （connectDevBridge / 测试）传入共享实例 */
+export function handle(
+  fs: Map<string, DevNode>,
+  git: DevGit,
+  method: FsMethod,
+  params: Record<string, unknown>,
+  cls: DevChangelists = buildChangelists(),
+): unknown {
+  if (
+    method === "changelists" ||
+    method === "changelistCreate" ||
+    method === "changelistRename" ||
+    method === "changelistDelete" ||
+    method === "changelistAssign"
+  )
+    return handleChangelists(cls, method, params);
   if (
     method === "gitStatus" ||
     method === "gitDiff" ||
@@ -614,11 +692,12 @@ export function connectDevBridge(): Promise<CodespaceBridge> {
   const fake = new FakeCodespaceBridge(DEV_ROOT, params.get("dark") === "1");
   const fs = buildFs();
   const git = buildGit();
+  const cls = buildChangelists();
   fake.request = (id, method, paramsJson) => {
     FakeCodespaceBridge.prototype.request.call(fake, id, method, paramsJson);
     const parsed = JSON.parse(paramsJson) as Record<string, unknown>;
     setTimeout(() => {
-      const result = handle(fs, git, method, parsed);
+      const result = handle(fs, git, method, parsed, cls);
       fake.emitResponse(id, result);
       // 真宿主的 QFileSystemWatcher 会对自己的写入也发 fsChanged——这里同形
       // 模拟，验证页面的自刷对账（用保存返回的 mtime 忽略自己的变更）
