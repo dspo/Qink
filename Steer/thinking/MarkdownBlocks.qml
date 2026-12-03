@@ -118,7 +118,9 @@ Column {
 
     // 注释模式 md 块：观感与 mdComp 一致，换只读 TextEdit（Qt 6.12 Text 无
     // select/selectedText/positionAt，选区协调必须 TextEdit）；创建即向控制器
-    // 登记三元组，销毁时撤销。
+    // 登记三元组，销毁时撤销。块面 MouseArea 承接真鼠标拖选（跨块由控制器
+    // 吸附续选）：拖拽阈值区分点击/拖拽，无拖拽的释放走链接激活保留
+    // linkActivated 语义；IME 组合态按下不进选区生命周期。
     Component {
         id: mdEditComp
 
@@ -126,6 +128,14 @@ Column {
             id: mdEdit
 
             property var host: parent
+            // 链接打开器：默认系统打开；bench/测试可替换（避免回归真开浏览器）
+            property var linkOpener: null
+            // 拖选阈值（区分点击/拖拽）：与平台手势阈值同源。styleHints 在
+            // QML 类型面是 QObject，成员未被 qmltypes 收录——同 SheetHost 的
+            // pageView 惯例局部豁免
+            // qmllint disable missing-property
+            readonly property int dragThreshold: Qt.styleHints.startDragDistance
+            // qmllint enable missing-property
 
             function expose() {
                 const ctl = root.selectionController
@@ -143,9 +153,26 @@ Column {
                     ctl.unregisterBlock({ rowId: root.rowId, blockId: mdEdit.host.bId, textEdit: mdEdit })
             }
 
+            // 链接激活统一入口：MouseArea 点击路径与内置 linkActivated 同路
+            function activateLink(link) {
+                if (link === null || link === undefined || link === "")
+                    return
+                if (mdEdit.linkOpener !== null)
+                    mdEdit.linkOpener(link)
+                else
+                    Qt.openUrlExternally(link)
+            }
+
             width: parent.width
+            objectName: "mdEdit"
             readOnly: true
             selectByMouse: true
+            // 选区由控制器 select() 协调：块面从不持有焦点（activeFocusOnPress
+            // 关掉），persistentSelection 让失焦状态下高亮照常显示
+            activeFocusOnPress: false
+            persistentSelection: true
+            cursorVisible: false
+            selectionColor: Qt.rgba(Theme.primary.r, Theme.primary.g, Theme.primary.b, 0.45)
             text: mdEdit.host.bText
             textFormat: TextEdit.MarkdownText
             color: Theme.foreground
@@ -154,7 +181,78 @@ Column {
             // 无 lineHeight/linkColor——TextEdit 没有这两个属性（Text 专属）；
             // 注释模式行距缺失观感由 annotate 泳道按方案 §9.8 以 document
             // defaultStyleSheet 补偿，不在本钩子内越界处理
-            onLinkActivated: (link) => Qt.openUrlExternally(link)
+            onLinkActivated: (link) => mdEdit.activateLink(link)
+
+            MouseArea {
+                id: selArea
+
+                // 按下时是否已越过拖拽阈值（false 的释放按点击处理）
+                property bool dragged: false
+                property real pressX: 0
+                property real pressY: 0
+
+                anchors.fill: parent
+                cursorShape: Qt.IBeamCursor
+                acceptedButtons: Qt.LeftButton
+                // 跨块拖选要穿过 ListView（Flickable）：越阈值必被夺 grab 使
+                // 选区中途作废——文本面拖拽即选区语义，拒夺；列表滚动仍可从
+                // 非文本面（缝隙/卡片）起拖或滚轮（夺权语义在 TranscriptView）
+                preventStealing: true
+
+                onPressed: (mouse) => {
+                    const ctl = root.selectionController
+                    if (ctl === null || ctl === undefined || typeof ctl.beginFromItem !== "function")
+                        return
+                    // IME 组合态守卫（与 suggest 触发同语义）：组合中文时
+                    // 按下不进选区生命周期，避免组合串落点被误起选
+                    if (mdEdit.inputMethodComposing)
+                        return
+                    selArea.dragged = false
+                    selArea.pressX = mouse.x
+                    selArea.pressY = mouse.y
+                    // 按下即像素命中起选（TextEdit.positionAt）；未越阈值前
+                    // 不续拖，释放时清掉这段零宽生命周期
+                    ctl.beginFromItem(mdEdit, mouse.x, mouse.y)
+                }
+                onPositionChanged: (mouse) => {
+                    const ctl = root.selectionController
+                    if (!selArea.pressed || ctl === null || ctl === undefined
+                            || typeof ctl.updateFromItem !== "function")
+                        return
+                    if (!selArea.dragged) {
+                        const dx = mouse.x - selArea.pressX
+                        const dy = mouse.y - selArea.pressY
+                        if (dx * dx + dy * dy < mdEdit.dragThreshold * mdEdit.dragThreshold)
+                            return
+                        selArea.dragged = true
+                    }
+                    // 越块拖拽：控制器按几何纵向距离吸附最近文本块续选
+                    ctl.updateFromItem(mdEdit, mouse.x, mouse.y)
+                }
+                onReleased: (mouse) => {
+                    const ctl = root.selectionController
+                    if (ctl === null || ctl === undefined)
+                        return
+                    if (selArea.dragged && typeof ctl.finishDrag === "function") {
+                        // 释放 → 菜单（锚点 = 各块矩形并集）
+                        ctl.finishDrag()
+                        return
+                    }
+                    // 点击（未越阈值）：清掉按下起的零宽选区生命周期
+                    if (typeof ctl.cancelDrag === "function")
+                        ctl.cancelDrag()
+                    // 链接点击保留：无拖拽的释放按落点还原链接激活语义
+                    if (typeof mdEdit.linkAt === "function")
+                        mdEdit.activateLink(mdEdit.linkAt(mouse.x, mouse.y))
+                }
+                onCanceled: () => {
+                    const ctl = root.selectionController
+                    if (ctl !== null && ctl !== undefined
+                            && ctl.dragging && typeof ctl.cancelDrag === "function")
+                        ctl.cancelDrag()
+                }
+            }
+
             Component.onCompleted: mdEdit.expose()
             Component.onDestruction: mdEdit.retract()
         }

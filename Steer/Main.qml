@@ -12,7 +12,6 @@ ApplicationWindow {
     height: 800
     minimumWidth: 900
     minimumHeight: 600
-    visible: true
     title: "Steer"
     color: Theme.sidebar
     flags: Qt.Window | Qt.FramelessWindowHint
@@ -37,6 +36,84 @@ ApplicationWindow {
             ShellStore.flushPersist()
             appWin.close()
         })
+    }
+
+    // ---- 首帧采样与 show 前预热（P2 收尾 F，真机数据驱动）----
+    // 探针：`Steer firstframe-probe` 启用时记录前 40 个 frameSwapped 时间戳，
+    // 输出 FIRSTFRAME JSON（首帧时延 ttf、帧间隔 max/p95）后自动退出——
+    // prewarm 候选真机对照采样用；常规启动零开销（一次 indexOf）。静止窗口
+    // 只 swap 落定的一两帧，探不完首显尖刺——0 尺寸矩形旋转动画强制前 ~1s
+    // 持续出帧。
+    // 预热候选 B'：窗口先以 opacity 0 显示（macOS alphaMask 0，用户不可见），
+    // 完整真实渲染路径出首帧（创建 scenegraph、编译 RHI 管线、上传字形图集
+    // ——把首显尖刺的渲染期工作前移到可见之前），首帧 swap 后恢复不透明。
+    // grabWindow() 离屏预热候选被证伪：ApplicationWindow 未向 QML 暴露该方法
+    // （TypeError: not a function）。基线对照以 `no-prewarm` 旁路。
+    readonly property bool firstFrameProbe: Qt.application.arguments.indexOf("firstframe-probe") >= 0
+    readonly property bool prewarmBeforeShow: Qt.application.arguments.indexOf("no-prewarm") < 0
+    property bool warmed: false
+    property real _probeT0: 0
+    property var _frameTimes: []
+    visible: warmed || prewarmBeforeShow
+    // opacity 0 期间窗口完整渲染但不可见；首帧 swap 翻正。兜底：1.5s 无 swap
+    // 也翻正（渲染管线异常时绝不吞启动）
+    opacity: prewarmBeforeShow && !warmed ? 0 : 1
+    Behavior on opacity { NumberAnimation { duration: 120 } }
+
+    Rectangle {
+        width: 0
+        height: 0
+        visible: appWin.firstFrameProbe
+        RotationAnimation on rotation {
+            from: 0
+            to: 360
+            duration: 1000
+            loops: 1
+            running: appWin.firstFrameProbe && appWin._frameTimes.length < 40
+        }
+    }
+
+    Timer {
+        id: prewarmGuard
+        interval: 1500
+        onTriggered: appWin.warmed = true
+    }
+
+    Component.onCompleted: {
+        _probeT0 = Date.now()
+        if (!prewarmBeforeShow) {
+            console.log("PREWARM bypassed (baseline)")
+            warmed = true
+            return
+        }
+        console.log("PREWARM opacity-0 warm frame start", Date.now() - _probeT0, "ms")
+        prewarmGuard.restart()
+    }
+
+    onFrameSwapped: {
+        if (prewarmBeforeShow && !warmed) {
+            console.log("PREWARM warm frame done", Date.now() - _probeT0, "ms")
+            warmed = true
+        }
+        if (!firstFrameProbe)
+            return
+        const times = _frameTimes
+        times.push(Date.now())
+        if (times.length < 40)
+            return
+        const ttf = times[0] - _probeT0
+        const deltas = []
+        for (let i = 1; i < times.length; i++)
+            deltas.push(times[i] - times[i - 1])
+        const sorted = deltas.slice().sort(function(a, b) { return a - b })
+        const max = sorted[sorted.length - 1]
+        const p95 = sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.95))]
+        console.log("FIRSTFRAME " + JSON.stringify({
+            ttf: ttf, maxDelta: max, p95Delta: p95, frames: times.length,
+            prewarm: prewarmBeforeShow
+        }))
+        _frameTimes = []
+        Qt.quit()
     }
 
     Shortcut {

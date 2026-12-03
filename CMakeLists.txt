@@ -1132,6 +1132,19 @@ add_test(NAME math_doc
 set_tests_properties(math_doc PROPERTIES
     ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
+# ---- annotate_selection_qmltest：注释交互式拖选 QtQuick.Test 回归（P2 收尾 F）----
+# qmltestrunner 事件注入级证据（QML 投递管线，非 OS 级真鼠标，用例内如实
+# 披露）：mouseDrag 跨块选区→菜单→引用入 chips 全链、越块吸附中途快照、
+# 无拖拽链接点击保留 linkActivated、纯文本点击不起选。模块副本与截图落盘
+# 在 script/run-qml-tests.sh 内完成（build/testmod + build/shots/finish/）。
+# 需先完成一次主构建（build/Steer/qmldir）。验证：ctest -R annotate_selection_qmltest
+find_program(QMLTESTRUNNER_BIN qmltestrunner)
+if(QMLTESTRUNNER_BIN)
+    add_test(NAME annotate_selection_qmltest
+        COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/script/run-qml-tests.sh"
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
+endif()
+
 # ---- render2_shots：泳道 Q 验收截图台架（offscreen 不弹窗，产物型不进
 # ctest）。同款 URI=Steer 的独立 QML 模块副本（bench 页 + math/mermaid
 # 子树 + 服务 C++），与主应用互不影响。产物落 build/shots/render2/。
