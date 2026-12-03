@@ -9,6 +9,17 @@
 
 int main(int argc, char *argv[])
 {
+    // vendor 压缩 bundle（KaTeX 包装）走运行时 V4 编译（不进 qmlcachegen），
+    // 压缩器变量提升模式触发 usedbeforedeclared 静态告警——语义合法、纯噪声。
+    // 类别级过滤；自有 QML/JS 仍有 qmllint MaxWarnings=0 门槛兜底。用户已设
+    // QT_LOGGING_RULES 时追加而非覆盖。
+    {
+        const QByteArray rules = qgetenv("QT_LOGGING_RULES");
+        const QByteArray filter = "qt.qml.usedbeforedeclared=false";
+        qputenv("QT_LOGGING_RULES",
+                rules.isEmpty() ? filter : rules + ";" + filter);
+    }
+
     // QtWebEngine 必须在 QGuiApplication 构造之前初始化（浏览器面板后续接线时使用）
     QtWebEngineQuick::initialize();
 
