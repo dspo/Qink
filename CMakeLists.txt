@@ -354,6 +354,8 @@ qt_add_qml_module(Steer
         Steer/ActionButton.qml
         Steer/CountBadge.qml
         Steer/Spinner.qml
+        # 像素点阵 spinner（容器行 running 指示，三变体相位锁）
+        Steer/PixelSpinner.qml
         Steer/StyledMenu.qml
         Steer/StyledMenuItem.qml
         Steer/StyledMenuSeparator.qml

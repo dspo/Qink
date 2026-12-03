@@ -283,7 +283,7 @@ Item {
         })
     }
 
-    // 第三行展开的独立探针：不依赖侧栏 ListView 是否创建了容器行委托
+    // 状态行分段的独立探针：不依赖侧栏 ListView 是否创建了容器行委托
     Item {
         visible: false
         width: 220
@@ -314,7 +314,9 @@ Item {
     function statusProbeJson() {
         return JSON.stringify({
             height: statusProbeRow.height,
-            hasStatusLine: statusProbeRow.hasStatusLine
+            runningShown: statusProbeRow.statusRunningShown,
+            unreadShown: statusProbeRow.statusUnreadShown,
+            errorShown: statusProbeRow.statusErrorShown
         })
     }
 

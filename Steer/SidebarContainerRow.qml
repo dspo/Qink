@@ -1,7 +1,10 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 
-// 容器行：选中态（卡片底 + 描边 + 左缘 primary 竖条）+ 标题/cwd/面板数 + hover 归档按钮
+// 容器行：选中态（卡片底 + 描边 + 左缘 primary 竖条）+ 两行布局
+// （标题 / 常显状态行）+ hover 归档按钮。状态行构成：
+// [面板图标] 面板数 [PixelSpinner] 运行数 [蓝点] 未读数 [红点] 错误数——
+// 面板数恒显，运行/未读/错误分段按计数点亮；行高固定两行，不随计数跳变
 Item {
     id: rowRoot
 
@@ -18,13 +21,16 @@ Item {
     required property bool archived
 
     readonly property bool selected: !archived && ShellStore.activeContainerId === rowRoot.containerId
-    // 第三行只在有非零计数时出现：没有状态行时保持 46 的原行高
-    readonly property bool hasStatusLine: runningCount > 0 || unreadCount > 0 || errorCount > 0
+    // 状态行分段可见性（自检探针读取）。不绑分段 .visible——它读的是有效
+    // 可见性，探针行在隐藏夹具里恒 false；这里绑分段 visible 的同款条件
+    readonly property bool statusRunningShown: runningCount > 0
+    readonly property bool statusUnreadShown: unreadCount > 0
+    readonly property bool statusErrorShown: errorCount > 0
     // HoverHandler 与子项 MouseArea 不抢 hover：整行悬浮时归档按钮保持可见可点
     HoverHandler { id: rowHover }
 
     width: ListView.view ? ListView.view.width - 16 : 0
-    height: rowRoot.hasStatusLine ? 62 : 46
+    height: 46
     x: 8
 
     // 复用时重绘左缘描边（Canvas 内容不随委托复用自动刷新）
@@ -96,35 +102,40 @@ ctx.fillRect(0, 0, 3, h)
             width: parent.width
         }
 
+        // 状态行（常显）：面板数恒在；运行/未读/错误三类可同时亮
+        //（running 与 unread 不互斥）
         Row {
-            spacing: 6
-            Text {
-                text: rowRoot.shortPath(rowRoot.cwd)
-                font.pixelSize: 11
-                color: Theme.faint
-            }
-            Text {
-                text: qsTr("%1 个面板").arg(rowRoot.sheetCount)
-                font.pixelSize: 11
-                color: Theme.faint
-            }
-        }
-
-        // 状态行：Spinner + N（物理在跑）、蓝点 + N（未读）、红点 + N（失败）。
-        // 有非零计数才出现；三类可同时亮（running 与 unread 不互斥）
-        Row {
-            visible: rowRoot.hasStatusLine
             spacing: 10
-            height: visible ? 13 : 0
+            height: 13
 
             Row {
+                id: panelSeg
+                height: 13
+                spacing: 4
+                Glyph {
+                    anchors.verticalCenter: parent.verticalCenter
+                    name: "tree"
+                    size: 11
+                    tint: Theme.faint
+                }
+                Text {
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: String(rowRoot.sheetCount)
+                    font.pixelSize: 11
+                    color: Theme.faint
+                }
+            }
+
+            Row {
+                id: runSeg
                 visible: rowRoot.runningCount > 0
                 height: 13
                 spacing: 4
-                Spinner {
+                PixelSpinner {
                     anchors.verticalCenter: parent.verticalCenter
-                    size: 11
-                    running: rowRoot.visible && rowRoot.runningCount > 0
+                    size: 13
+                    variant: "working"
+                    running: rowRoot.runningCount > 0
                 }
                 Text {
                     anchors.verticalCenter: parent.verticalCenter
@@ -135,6 +146,7 @@ ctx.fillRect(0, 0, 3, h)
             }
 
             Row {
+                id: unreadSeg
                 visible: rowRoot.unreadCount > 0
                 height: 13
                 spacing: 4
@@ -155,6 +167,7 @@ ctx.fillRect(0, 0, 3, h)
             }
 
             Row {
+                id: errorSeg
                 visible: rowRoot.errorCount > 0
                 height: 13
                 spacing: 4
@@ -174,11 +187,6 @@ ctx.fillRect(0, 0, 3, h)
                 }
             }
         }
-    }
-
-    function shortPath(p) {
-        const parts = String(p).split("/").filter(function(s) { return s !== "" })
-        return parts.slice(-2).join("/")
     }
 
     // 归档/恢复按钮（hover 才显形）：活动行归档（registry 置位，进归档数据；

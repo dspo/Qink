@@ -2835,21 +2835,24 @@ int run(QQmlApplicationEngine *engine)
         check(persistedBefore == persistedAfter,
               "STATUS：状态聚合不触发 layouts 落盘");
 
-        // 第三行展开：有非零计数 62，无计数回到 46（SidebarContainerRow 独立探针）
+        // 行高固定两行、状态行常显：有计数时分段点亮且行高不变，
+        // 清零后分段熄灭、行高依旧（SidebarContainerRow 独立探针）
         call(selfTest, "setStatusProbe",
              QStringLiteral("{\"running\":1,\"unread\":1,\"error\":1}"), {}, 1);
         pump(20);
         const QJsonObject expanded = QJsonDocument::fromJson(
             call(selfTest, "statusProbeJson").toString().toUtf8()).object();
-        check(expanded["hasStatusLine"].toBool() && expanded["height"].toInt() == 62,
-              "STATUS：有非零计数时第三行展开（行高 62）");
+        check(expanded["height"].toInt() == 46 && expanded["runningShown"].toBool()
+                  && expanded["unreadShown"].toBool() && expanded["errorShown"].toBool(),
+              "STATUS：行高恒两行（46）且计数分段点亮");
         call(selfTest, "setStatusProbe",
              QStringLiteral("{\"running\":0,\"unread\":0,\"error\":0}"), {}, 1);
         pump(20);
         const QJsonObject collapsed = QJsonDocument::fromJson(
             call(selfTest, "statusProbeJson").toString().toUtf8()).object();
-        check(!collapsed["hasStatusLine"].toBool() && collapsed["height"].toInt() == 46,
-              "STATUS：无计数时第三行收起（行高 46）");
+        check(collapsed["height"].toInt() == 46 && !collapsed["runningShown"].toBool()
+                  && !collapsed["unreadShown"].toBool() && !collapsed["errorShown"].toBool(),
+              "STATUS：计数清零后分段熄灭、行高不变");
 
         // 复位 handle，避免复活后的容器带着红点/未读进入后续用例
         call(selfTest, "setSheetStatus", sid,
