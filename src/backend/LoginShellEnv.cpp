@@ -4,6 +4,7 @@
 #include <QFileInfo>
 #include <QPointer>
 #include <QProcess>
+#include <QSet>
 #include <QTimer>
 #include <QUuid>
 
@@ -33,18 +34,32 @@ QMap<QString, QMap<QString, QString>> &cache()
     return c;
 }
 
-// 探针在途旗与并队回调（同一 shell 的并发请求等同一次探针，见注释）。
+// 缓存键 = shell 路径 + shell 初始化环境指纹：探针结果不只取决于 shell 路径——
+// ZDOTDIR/ENV/BASH_ENV/HOME 决定读哪份配置（自检夹具经 ZDOTDIR 注入变量；
+// 只按路径键会让 warmUp 的宿主环境缓存顶掉夹具配置下的新探针）。
+QString probeCacheKey(const QString &shell)
+{
+    return shell + QLatin1Char('\0') + qEnvironmentVariable("HOME")
+        + QLatin1Char('\0') + qEnvironmentVariable("ZDOTDIR")
+        + QLatin1Char('\0') + qEnvironmentVariable("ENV")
+        + QLatin1Char('\0') + qEnvironmentVariable("BASH_ENV");
+}
+
+// 探针在途集与并队回调（同一缓存键的并发请求等同一次探针）。在途按键记：
+// 全局旗会让 warmUp 探宿主 shell 期间，异键（夹具/params 指定）的请求被误递
+// 宿主环境——洗队只认同键的等待者。
 // 回调带 QPointer：receiver 先亡则洗队时跳过
 struct Waiter
 {
     QPointer<QObject> receiver;
+    QString key;
     EnvCallback onDone;
 };
 
-bool &probeInFlight()
+QSet<QString> &probesInFlight()
 {
-    static bool inFlight = false;
-    return inFlight;
+    static QSet<QString> s;
+    return s;
 }
 
 std::vector<Waiter> &waiters()
@@ -110,7 +125,7 @@ QMap<QString, QString> parseProbedEnv(const QByteArray &out, const QByteArray &m
 // 应用根对象而非某个 receiver：探针是多请求共享的，不随任一 receiver 的销毁
 // 走；连接上下文一律用 probe 自身（老实现挂 receiver 的前提是探针私有，缓存
 // 化后不成立——receiver 亡了探针还得把结果递给其余排队者）
-void startProbeForShell(const QString &shell)
+void startProbeForShell(const QString &shell, const QString &cacheKey)
 {
     // csh / tcsh 没有单独的登录参数，用 -ic；其余 shell 都是 -i -l -c
     const QString baseName = QFileInfo(shell).fileName();
@@ -134,11 +149,21 @@ void startProbeForShell(const QString &shell)
     // 收尾：成功才落缓存（失败/超时不缓存，下次请求重试）；洗队逐个回调，
     // receiver 已亡的跳过（QPointer）。singleShot 带上下文投递，保持回调
     // 「不在收尾栈内同步重入」的老约定
-    auto complete = [probe, shell](QMap<QString, QString> env) {
+    auto complete = [probe, shell, cacheKey](QMap<QString, QString> env) {
         if (!env.isEmpty())
-            cache().insert(shell, env);
-        probeInFlight() = false;
-        const auto drained = std::exchange(waiters(), {});
+            cache().insert(cacheKey, env);
+        probesInFlight().remove(cacheKey);
+        // 只洗本键的等待者；异键的请求继续排自己的探针
+        std::vector<Waiter> drained;
+        auto &all = waiters();
+        for (auto it = all.begin(); it != all.end();) {
+            if (it->key == cacheKey) {
+                drained.push_back(std::move(*it));
+                it = all.erase(it);
+            } else {
+                ++it;
+            }
+        }
         for (const Waiter &w : drained) {
             if (!w.receiver)
                 continue;
@@ -205,18 +230,19 @@ void requestEnvironment(QObject *receiver, const EnvCallback &onDone)
     return;
 #else
     const QString shell = loginShellPath();
+    const QString key = probeCacheKey(shell);
     // 缓存命中：下一拍直接回缓存值（保持异步语义——调用方按「回调必来」写）
-    const auto hit = cache().constFind(shell);
+    const auto hit = cache().constFind(key);
     if (hit != cache().cend()) {
         QTimer::singleShot(0, receiver, [onDone, env = hit.value()] { onDone(env); });
         return;
     }
-    // 未命中：并队等待；探针未在途才真起（同一 shell 的并发请求共享一次探针）
-    waiters().push_back({QPointer<QObject>(receiver), onDone});
-    if (probeInFlight())
+    // 未命中：并队等待；本键探针未在途才真起（同键并发共享一次探针）
+    waiters().push_back({QPointer<QObject>(receiver), key, onDone});
+    if (probesInFlight().contains(key))
         return;
-    probeInFlight() = true;
-    startProbeForShell(shell);
+    probesInFlight().insert(key);
+    startProbeForShell(shell, key);
 #endif
 }
 
