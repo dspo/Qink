@@ -37,6 +37,7 @@ import { readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import type { ModelsBootData, ResourcesBootData, SessionActivity, SessionLiveState } from "@steer/pi-contracts";
 import { hostExtensionsFirst } from "./host-extensions";
+import { suggestFiles } from "./files";
 import type { BootProgressReporter, SessionRuntime } from "./mux";
 import type { SubagentMirrorSource } from "./subagent-mirror";
 import { OFFICIAL_BUILTIN_EXTENSIONS } from "./official";
@@ -1207,11 +1208,11 @@ export class PiSessionRuntime implements SessionRuntime {
 
   /**
    * `_zu/*` 命令：ask 的提问信箱（协议 §4.3）、todos 的计划面板与子代理的
-   * 名册/转录/手动派发/中止。ask 的推送不在这里——问题以 `zu.ask` 自定义
-   * 条目经原生 `entry_appended` 到页面（Q35）；todos 的推送同样走原生事件：
-   * 用户编辑经 `zu.plan.note` 消息进入对话并唤醒模型。子代理的名册刷新经
-   * `zu.dispatch`/`zu.delivery` 条目（appendEntry → entry_appended），完成
-   * 消息本身是一条进入对话的 custom message。
+   * 名册/转录/手动派发/中止、composer 的 `@` 文件建议。ask 的推送不在这里——
+   * 问题以 `zu.ask` 自定义条目经原生 `entry_appended` 到页面（Q35）；todos
+   * 的推送同样走原生事件：用户编辑经 `zu.plan.note` 消息进入对话并唤醒模型。
+   * 子代理的名册刷新经 `zu.dispatch`/`zu.delivery` 条目（appendEntry →
+   * entry_appended），完成消息本身是一条进入对话的 custom message。
    */
   private async dispatchZu(
     type: string,
@@ -1387,6 +1388,18 @@ export class PiSessionRuntime implements SessionRuntime {
           return;
         }
         const result = await this.queue.ledger.rebuild(entries);
+        this.reply(commandId, type, result);
+        return;
+      }
+      case "_zu/files/suggest": {
+        // composer @ 文件补全（P1 只做会话 cwd 子树）：cwd 不入参，路由到本
+        // runtime 即自带；查询与上限形状不对按缺省走（query 空串 = 枚举序）。
+        const query = typeof command.query === "string" ? command.query : "";
+        const limit =
+          typeof command.limit === "number" && Number.isFinite(command.limit) && command.limit > 0
+            ? Math.floor(command.limit)
+            : undefined;
+        const result = suggestFiles(this.cwd, { query, ...(limit !== undefined ? { limit } : {}) });
         this.reply(commandId, type, result);
         return;
       }

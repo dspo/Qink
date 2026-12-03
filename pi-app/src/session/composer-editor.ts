@@ -11,10 +11,14 @@
  *  2. slashArgumentSource：`/命令␣` 之后的参数补全源（连续 suggest 同款：
  *     候选由 resolve 按命令现取，accept 只替换参数 token，名单随参数键入
  *     经 validFor 存活、敲第二个空格自然收起）；
- *  3. placeCompletionInfo：info 面板定位纯函数。CM6 默认 defaultPositionInfo
+ *  3. fileCompletionSource：行首或空白后 `@` 触发的文件补全源（候选由
+ *     suggest 回调经 RPC 向 harness 现取会话 cwd 子树；filter:false 信任
+ *     后端的模糊排序，validFor /^@$/ 让名单随每次键入重取，敲空格形状破掉
+ *     自然收起；accept 插入 `@` + 相对路径文本）；
+ *  4. placeCompletionInfo：info 面板定位纯函数。CM6 默认 defaultPositionInfo
  *     在窄视口进 narrow 模式会故意叠在列表上——这里改为右够放右、左够放左、
  *     都不够放整个弹层上/下，永不叠列表；
- *  4. 键道：completionKeymap 原生接管 Enter(激活时 accept)/↑↓/Esc
+ *  5. 键道：completionKeymap 原生接管 Enter(激活时 accept)/↑↓/Esc
  *     （autocompletion 的 defaultKeymap 挂在 Prec.highest，天然先于本文件的
  *     Prec.high 键道），后者只管「无激活补全」的提交道（Enter/⌘Enter/⇧⌘Enter
  *     三发送道、Shift-Enter 换行、Tab accept）。组合期间（compositionStarted）
@@ -191,6 +195,83 @@ export function slashArgumentSource(
   resolve: (command: string) => Completion[] | Promise<Completion[]> | null,
 ): CompletionSource {
   return slashCompletionSource(() => [], resolve);
+}
+
+// --- 文件补全源 ---------------------------------------------------------------
+
+/**
+ * 文件行的行内图标（补全行 label 前的小小纸页，随行文字着色）。命令行的
+ * 终端符与它共用同一槽位（addToOptions 按 type 分支）。
+ */
+const FILE_ICON =
+  '<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 1.5h5.5L13 5v9.5H4z"/><path d="M9.5 1.5V5H13"/></svg>';
+
+/**
+ * 相对路径 → CM Completion。label 带 `@` 前缀即插入文本（默认 apply=label，
+ * accept 把 `@token` 整体替换成 `@相对路径`，前缀保留）；displayLabel 只露
+ * basename（打字意图所在），目录段进 detail（淡色右位，与 slash 行同一版式
+ * ——label 加重 + detail 淡色的两段行）。排序与过滤信任后端（filter:false）。
+ */
+function toFileCompletion(path: string): Completion {
+  const slash = path.lastIndexOf("/");
+  const base = slash >= 0 ? path.slice(slash + 1) : path;
+  const dir = slash >= 0 ? path.slice(0, slash) : "";
+  return {
+    label: `@${path}`,
+    displayLabel: `@${base}`,
+    ...(dir ? { detail: dir } : {}),
+    type: "file",
+  };
+}
+
+/**
+ * 非 @ 领地的 settled-empty：不是 null（null = 无结果，CM 在每次 doc 变更
+ * 后都会把它重查询、期间弹层被 disable——双源下 slash 领地的名单每键闪空，
+ * 见 slashCompletionSource 注记），而是一份空名单结果，只要光标前文本的
+ * 尾部不出现 @ 触发形状就存活（validFor 函数形态），@ 一出现即失活重查询。
+ */
+function fileEmptyAlive(text: string): boolean {
+  return !/(^|\s)@[\w./\-]*$/.test(text);
+}
+
+/**
+ * 文件补全源（composer 的 `@`）：行首或空白后的 `@` + 路径字符（[\w./-]，
+ * 含 `/` 让 `@src/` 继续过滤）触发；`@` 前紧贴单词字符（邮箱 a@b、代字号）
+ * 不触发（同样给 settled-empty，绝不 null）。候选经 suggest 回调现取（RPC
+ * 到 harness，会话路由自带 cwd），CM6 原生接住 Promise；失败（null/异常）
+ * 按无候选落定，不弹错误。
+ *
+ * filter:false + validFor /^@$/：后端已做模糊匹配与排序（basename 命中 >
+ * 目录段命中 > 纯子序列），CM 就地过滤会重排打碎它——所以名单不滤、每次
+ * 键入越过 "@" 形状即重查询（activateOnTyping 的 75ms debounce 收敛连打，
+ * 后端有 per-cwd 缓存，往返毫秒级）。敲空格 token 形状破掉 → 下一查询落
+ * 进 settled-empty 分支，弹层自然收起。
+ *
+ * 与 slash 源的关系：两源形状互斥（`/` 领地无 @ token，@ 领地非前导 /），
+ * 各自的 settled 态让另一领地的名单原样存活——slash 领地键入不因本源
+ * pending 闪空，反之亦然；进入 @ 领地那一下的重查询窗口（≤75ms debounce
+ * + RPC）是 CM6 对 async 源的原生 disabled 语义（同 /model 参数目录加载）。
+ */
+export function fileCompletionSource(suggest: (query: string) => Promise<string[] | null>): CompletionSource {
+  return (context: CompletionContext): CompletionResult | null | Promise<CompletionResult | null> => {
+    const token = context.matchBefore(/@[\w./\-]*$/);
+    if (!token) return { from: context.pos, options: [], validFor: fileEmptyAlive };
+    // 触发领地：@ 之前须是行首或空白
+    const line = context.state.doc.lineAt(token.from);
+    if (token.from !== line.from) {
+      const before = context.state.sliceDoc(line.from, token.from);
+      if (!/\s$/.test(before)) return { from: context.pos, options: [], validFor: fileEmptyAlive };
+    }
+    return suggest(token.text.slice(1)).then(
+      (paths) => ({
+        from: token.from,
+        options: (paths ?? []).map(toFileCompletion),
+        validFor: /^@$/,
+        filter: false as const,
+      }),
+      () => ({ from: token.from, options: [], validFor: fileEmptyAlive }),
+    );
+  };
 }
 
 // --- 键道 ---------------------------------------------------------------------
@@ -399,6 +480,12 @@ export function createComposerView(options: {
    * 目录加载）。不给即没有任何命令有参数候选。
    */
   resolveArguments?: (command: string) => Completion[] | Promise<Completion[]> | null;
+  /**
+   * `@` 文件补全的候选拉取（fileCompletionSource 消费）：store 的
+   * suggestSessionFiles（RPC 到 harness，会话路由自带 cwd），失败回 null。
+   * 不给即 `@` 不触发文件补全（测试或降级形态）。
+   */
+  suggestFiles?: (query: string) => Promise<string[] | null>;
   /** doc 变了（含用户打字与原生 accept）：单向同步 draft signal */
   onDraftChange: (text: string) => void;
   /** 无激活补全时的提交道（Enter/⌘Enter/⇧⌘Enter 的 modifiers 已归一） */
@@ -422,9 +509,14 @@ export function createComposerView(options: {
           paste: (event) => (options.onPaste ? options.onPaste(event) : false),
         }),
         autocompletion({
-          // 单源按形状分支（命令领地 / 参数领地）：双源会因任一源 pending
-          // disable 既有弹层致名单每键闪空，见 slashCompletionSource 注记
-          override: [slashCompletionSource(options.commands, options.resolveArguments)],
+          // 斜杠源按形状分支（命令领地 / 参数领地），文件源是第二个 override：
+          // 两源形状互斥（`/` 前导领地无 @ token），slash 同步返回、文件源
+          // async pending 的短暂 disable 是 CM6 对 async 源的原生语义——见
+          // slashCompletionSource 与 fileCompletionSource 注记
+          override: [
+            slashCompletionSource(options.commands, options.resolveArguments),
+            ...(options.suggestFiles ? [fileCompletionSource(options.suggestFiles)] : []),
+          ],
           // 聊天 composer 的补全只许出现在输入上方（User 决定，不同于通用
           // 编辑器 suggest 的上下翻面）：aboveCursor 首选上方；CM6 默认
           // aboveCursor:false 是下方优先、下方不够才翻上——正是「偶现在光标
@@ -436,10 +528,11 @@ export function createComposerView(options: {
           addToOptions: [
             {
               position: 20,
-              render: () => {
+              // 图标槽按 type 分支：file 行给纸页，其余（命令/参数）维持终端符
+              render: (completion: Completion) => {
                 const icon = document.createElement("span");
                 icon.className = "steer-cmd-icon";
-                icon.innerHTML = COMMAND_ICON;
+                icon.innerHTML = completion.type === "file" ? FILE_ICON : COMMAND_ICON;
                 return icon;
               },
             },

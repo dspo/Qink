@@ -27,6 +27,10 @@
  * 形状与 pi-harness/src/extensions/{ask,queue}.ts、pi-harness/src/todos/core.ts、
  * pi-harness/src/title/core.ts、pi-harness/src/subagents.ts 逐字段对齐；本包
  * 只看不依赖 harness，照 Pi 信纸的转出风格手写镜像。
+ *
+ * composer `@` 文件补全：`_zu/files/suggest` 以会话 cwd 枚举子树文件（git 仓库
+ * 走 ls-files、否则带忽略启发式遍历，进程内 per-cwd 缓存 + TTL），模糊匹配
+ * 与排序在后端完成，页面把相对路径渲染成候选行。
  */
 
 import type { RpcImageContent } from "./rpc";
@@ -332,6 +336,28 @@ export interface SubagentsAbortData {
   reason?: string;
 }
 
+// ── composer @ 文件补全（_zu/files/suggest，镜像 pi-harness/src/files.ts） ────
+
+/**
+ * `_zu/files/suggest` 命令；`id` 由 RpcClient 补。cwd 不入参——会话路由自带
+ * （open 帧把 cwd 交给 harness，runtime 以它枚举），查询的是会话 cwd 子树。
+ */
+export interface FilesSuggestCommand {
+  type: "_zu/files/suggest";
+  id?: string;
+  /** 模糊查询串（相对路径的子序列匹配，不含 `@` 前缀）；空串 = 列表前 limit 条 */
+  query: string;
+  /** 返回条数上限，缺省 50 */
+  limit?: number;
+}
+
+/** `_zu/files/suggest` 应答的 data：相对路径（POSIX `/` 分隔符），已按命中质量排序 */
+export interface FilesSuggestData {
+  paths: string[];
+  /** 枚举在条目/深度上限处被截断（非仓库遍历的上限保护；git 路径不截断） */
+  truncated: boolean;
+}
+
 /** 前端可能发出的 `_zu/*` 命令 */
 export type ZuCommand =
   | AskPendingCommand
@@ -343,7 +369,8 @@ export type ZuCommand =
   | SubagentsListCommand
   | SubagentsDispatchCommand
   | SubagentsAbortCommand
-  | ContextCompositionCommand;
+  | ContextCompositionCommand
+  | FilesSuggestCommand;
 
 /** `_zu/todos/list` 应答的 data；enabled 是 todos 扩展是否装载（关掉后通道仍在） */
 export interface TodosListData {

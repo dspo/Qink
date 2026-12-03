@@ -39,6 +39,7 @@ import {
   stagingFor,
   steerMessage,
   stop,
+  suggestSessionFiles,
   takeEditorText,
   usageFor,
   viewFor,
@@ -769,6 +770,9 @@ export function ChatComposer(props: {
       parent: host,
       commands: () => slashCommands(sessionIdRef.current),
       resolveArguments: resolveSlashArguments,
+      // @ 文件补全的候选拉取：会话路由自带 cwd（suggestSessionFiles 读绑定桥），
+      // 失败回 null 由源按无候选落定
+      suggestFiles: (query) => suggestSessionFiles(query),
       onDraftChange: (text) => setComposerDraft(sessionIdRef.current, text),
       onSubmit: (modifiers) => submitRef.current(modifiers),
       // 粘贴仲裁贴在 CM contentDOM 的用户级 handler（先于 CM 内建粘贴道）：

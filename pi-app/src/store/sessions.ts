@@ -15,6 +15,7 @@ import type {
   AskQuestion,
   AskResponse,
   ContextCompositionData,
+  FilesSuggestData,
   JsonAgentSessionEvent,
   PendingAskRecord,
   QueueRebuildData,
@@ -2228,6 +2229,32 @@ export async function loadCommands(id = boundId.value): Promise<void> {
     patchView(id, { commands: commands as RpcSlashCommand[] });
   } catch {
     // 清单拿不到不影响对话；下次加载再试
+  }
+}
+
+// --- composer @ 文件补全（_zu/files/suggest） -----------------------------------
+
+/**
+ * 会话 cwd 子树的文件建议（composer 的 @ 补全候选拉取）。cwd 不入参——绑定
+ * 桥的会话路由自带；枚举/缓存/模糊排序全在后端。失败（后端死、旧后端、形状
+ * 不对）回 null，补全源按无候选处理——拉取失败不该打扰输入。
+ */
+export async function suggestSessionFiles(query: string, limit?: number): Promise<string[] | null> {
+  const client = clientOf();
+  if (!client) return null;
+  try {
+    const response = await client.request({
+      type: "_zu/files/suggest",
+      query,
+      ...(limit !== undefined ? { limit } : {}),
+    });
+    if (!response.success) return null;
+    // 应答是不可信输入：paths 必须全是字符串，否则整份丢弃
+    const data = dataOf<FilesSuggestData>(response);
+    if (!data || !Array.isArray(data.paths) || !data.paths.every((path) => typeof path === "string")) return null;
+    return data.paths;
+  } catch {
+    return null;
   }
 }
 
