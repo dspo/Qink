@@ -5,11 +5,11 @@
  *   单独关掉；
  * - `zu-dispatch` 与 `zu-artifacts` 两节提示经真实 before_agent_start 到位；
  * - artifacts 引导经真实 ExtensionRunner 的 tool_call 通道**只引导不拦**：
- *   temp 新文件与 `.zu/artifacts/` 写入都放行，后者惰性建出自忽略树。
+ *   temp 新文件与 `.pi/artifacts/` 写入都放行，后者惰性建出自忽略树。
  */
 
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { AgentSession, ToolCallEvent } from "@earendil-works/pi-coding-agent";
 import { artifactsDir, ARTIFACTS_RULE } from "./extensions/artifacts";
@@ -102,7 +102,7 @@ describe("真 SDK：visualize 与 artifacts 守卫", () => {
     runtime.dispose();
   });
 
-  test("artifacts 引导经 tool_call 放行 temp 新文件（绝不拦）；.zu/artifacts 写入懒建自忽略树", async () => {
+  test("artifacts 引导经 tool_call 放行 temp 新文件（绝不拦）；.pi/artifacts 写入懒建自忽略树", async () => {
     const { agentDir, cwd } = sandbox();
     const tempRoot = join(roots[0]!, "tmproot");
     mkdirSync(tempRoot, { recursive: true });
@@ -121,7 +121,7 @@ describe("真 SDK：visualize 与 artifacts 守卫", () => {
     } as ToolCallEvent);
     expect(await tempWrite).toBeUndefined();
 
-    // `.zu/artifacts/` 下的写入：放行，并惰性建出两份 `*\n` 自忽略文件。
+    // `.pi/artifacts/` 下的写入：放行，并惰性建出 `*\n` 自忽略文件（根部不写）。
     const passing = runner.emitToolCall({
       type: "tool_call",
       toolCallId: "tc-2",
@@ -129,8 +129,9 @@ describe("真 SDK：visualize 与 artifacts 守卫", () => {
       input: { path: join(artifactsDir(cwd), "report.md"), content: "# report" },
     } as ToolCallEvent);
     expect(await passing).toBeUndefined();
-    expect(readFileSync(join(cwd, ".zu", ".gitignore"), "utf8")).toBe("*\n");
     expect(readFileSync(join(artifactsDir(cwd), ".gitignore"), "utf8")).toBe("*\n");
+    // `.pi/` 同时是用户的 SDK 配置目录：根部绝不写 blanket gitignore。
+    expect(existsSync(join(cwd, ".pi", ".gitignore"))).toBe(false);
     runtime.dispose();
   });
 });

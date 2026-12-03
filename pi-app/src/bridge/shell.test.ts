@@ -94,8 +94,8 @@ describe("外壳通道降级", () => {
   });
 
   test("openFileInBrowser：无桥时按根拼 file:// 走 window.open", async () => {
-    await openFileInBrowser(".zu/artifacts/report.html");
-    expect(opened).toEqual([["file:///.zu/artifacts/report.html", "_blank", "noopener"]]);
+    await openFileInBrowser(".pi/artifacts/report.html");
+    expect(opened).toEqual([["file:///.pi/artifacts/report.html", "_blank", "noopener"]]);
   });
 
   test("openFileInBrowser：旧宿主（形状没有它）不整体降级，只它走 window.open", async () => {
@@ -123,8 +123,8 @@ describe("外壳通道降级", () => {
       closeSheet: () => calls.push(["closeSheet", ""]),
       openFileInBrowser: (path: string) => calls.push(["openFileInBrowser", path]),
     };
-    await openFileInBrowser(".zu/artifacts/preview.html");
-    expect(calls).toEqual([["openFileInBrowser", ".zu/artifacts/preview.html"]]);
+    await openFileInBrowser(".pi/artifacts/preview.html");
+    expect(calls).toEqual([["openFileInBrowser", ".pi/artifacts/preview.html"]]);
     expect(opened).toHaveLength(0);
   });
 });

@@ -5020,13 +5020,13 @@ int run(QQmlApplicationEngine *engine)
             // 「其他」紧凑块没有这个包裹），caption/路径/Diff 行/两个打开动作与
             // HTML 提示就位；真实点击「打开」不崩。宿主侧的打开效果（应用内
             // 浏览器 sheet）由外壳通道 V 组与 ShellBridge 的白名单背书，这里不追。
-            // details 指向的小文件在会话 cwd 下现建现删（.zu/artifacts/ 是
+            // details 指向的小文件在会话 cwd 下现建现删（.pi/artifacts/ 是
             // ARTIFACTS_RULE 的交付物去处；cwd 可能带 ~，先展开）
             const int beforeViz = sLines.size();
             QString vizCwd = sBridge ? sBridge->property("cwd").toString() : QString();
             if (vizCwd.startsWith(QLatin1String("~/")))
                 vizCwd = QDir::homePath() + vizCwd.mid(1);
-            const QString vizDir = vizCwd + QStringLiteral("/.zu/artifacts");
+            const QString vizDir = vizCwd + QStringLiteral("/.pi/artifacts");
             QDir().mkpath(vizDir);
             const QString vizFiles[2] = { vizDir + QStringLiteral("/preview.html"),
                                           vizDir + QStringLiteral("/preview.before.html") };
@@ -5066,9 +5066,9 @@ int run(QQmlApplicationEngine *engine)
             };
             const bool captionOk = vizText(QStringLiteral("visualize-filename"))
                                        .contains(QString::fromUtf8("自检交付物"));
-            const bool pathOk = vizText(QStringLiteral("visualize-path")) == QLatin1String(".zu/artifacts/preview.html");
+            const bool pathOk = vizText(QStringLiteral("visualize-path")) == QLatin1String(".pi/artifacts/preview.html");
             const bool diffOk = vizText(QStringLiteral("visualize-diff-note")).contains(QString::fromUtf8(
-                "Diff: .zu/artifacts/preview.before.html → .zu/artifacts/preview.html"));
+                "Diff: .pi/artifacts/preview.before.html → .pi/artifacts/preview.html"));
             const bool buttonsOk = pageEval(QStringLiteral(
                 "!!document.querySelector('[data-testid=visualize-open]')"
                 " && !!document.querySelector('[data-testid=visualize-open-before]') ? 'true' : 'false'"))

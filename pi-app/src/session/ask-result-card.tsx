@@ -1,5 +1,5 @@
 /**
- * ask_user_question 的结果卡（效果稿 .zu/artifacts/ask-result-mockup.html 的
+ * ask_user_question 的结果卡（效果稿 .pi/artifacts/ask-result-mockup.html 的
  * 方案一「紧凑卡」）：工具调用结束后，转录里的通用工具块换成一张可折叠的
  * 问答回执。
  *

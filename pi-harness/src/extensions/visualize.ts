@@ -161,7 +161,7 @@ export function visualizeExtension(): (settings: unknown) => (pi: ExtensionAPI) 
       name: VISUALIZE_TOOL_NAME,
       label: "Visualize a workspace file",
       description:
-        "Show the user a file they should look at: a mockup, image, report, HTML page, or a diff against a previous version. Give a workspace-relative path to an existing regular file; never paste ASCII art or inline HTML into the conversation. Write the file first with the write tool (deliverables belong under .zu/artifacts/). The client opens the file in a panel; this tool only returns a reference.",
+        "Show the user a file they should look at: a mockup, image, report, HTML page, or a diff against a previous version. Give a workspace-relative path to an existing regular file; never paste ASCII art or inline HTML into the conversation. Write the file first with the write tool (deliverables belong under .pi/artifacts/). The client opens the file in a panel; this tool only returns a reference.",
       promptSnippet: "show a workspace file in a panel",
       parameters: VisualizeParams,
       executionMode: "sequential",

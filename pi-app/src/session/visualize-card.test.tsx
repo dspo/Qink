@@ -99,7 +99,7 @@ describe("details 形状校验", () => {
 
 describe("二次校验与类型路由", () => {
   test("safeWorkspacePath：相对路径放行，绝对与 .. 逃逸拒绝", () => {
-    expect(safeWorkspacePath(".zu/artifacts/report.html")).toBe(true);
+    expect(safeWorkspacePath(".pi/artifacts/report.html")).toBe(true);
     expect(safeWorkspacePath("a/b/c.md")).toBe(true);
     expect(safeWorkspacePath("/etc/passwd")).toBe(false);
     expect(safeWorkspacePath("\\windows\\x.html")).toBe(false);
@@ -119,13 +119,13 @@ describe("二次校验与类型路由", () => {
 
   test("路由：web 可渲染走浏览器 sheet，其余交系统应用；before 各按自己的类型", () => {
     const { calls, actions } = recordingActions();
-    openDeliverable(".zu/artifacts/report.html", actions);
+    openDeliverable(".pi/artifacts/report.html", actions);
     openDeliverable("shot.png", actions);
     openDeliverable("notes/report.md", actions);
     openDeliverable("out/page.html", actions); // before（html）
     openDeliverable("out/notes.diff.md", actions); // before（非 web）
     expect(calls).toEqual([
-      ["browser", ".zu/artifacts/report.html"],
+      ["browser", ".pi/artifacts/report.html"],
       ["browser", "shot.png"],
       ["system", "notes/report.md"],
       ["browser", "out/page.html"],
@@ -142,13 +142,13 @@ describe("二次校验与类型路由", () => {
 });
 
 describe("visualize 卡渲染与动作", () => {
-  const base = { kind: "file", path: ".zu/artifacts/report.html" };
+  const base = { kind: "file", path: ".pi/artifacts/report.html" };
 
   test("caption 无则标题是文件名；路径行、打开按钮就位；无 before 没有 Diff 行", () => {
     const page = render(<VisualizeCard name="visualize" details={base} state="done" isLast={false} />);
     expect(page.getByTestId("visualize-card")).not.toBeNull();
     expect(page.getByTestId("visualize-filename")!.textContent).toBe("report.html");
-    expect(page.getByTestId("visualize-path")!.textContent).toBe(".zu/artifacts/report.html");
+    expect(page.getByTestId("visualize-path")!.textContent).toBe(".pi/artifacts/report.html");
     expect(page.queryByTestId("visualize-open")).not.toBeNull();
     expect(page.queryByTestId("visualize-open-before")).toBeNull();
     expect(page.queryByTestId("visualize-diff-note")).toBeNull();
@@ -211,15 +211,15 @@ describe("注册分发（真实事件流）", () => {
         type: "tool_execution_start",
         toolCallId: "tv1",
         toolName: "visualize",
-        args: { type: "file", path: ".zu/artifacts/report.html" },
+        args: { type: "file", path: ".pi/artifacts/report.html" },
       });
       event(bridge, {
         type: "tool_execution_end",
         toolCallId: "tv1",
         toolName: "visualize",
         result: {
-          content: [{ type: "text", text: "Preview: .zu/artifacts/report.html — 自检页" }],
-          details: { kind: "file", path: ".zu/artifacts/report.html", caption: "自检页" },
+          content: [{ type: "text", text: "Preview: .pi/artifacts/report.html — 自检页" }],
+          details: { kind: "file", path: ".pi/artifacts/report.html", caption: "自检页" },
         },
         isError: false,
         durationMs: 3,

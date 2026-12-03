@@ -1,9 +1,9 @@
 /**
  * artifacts 引导的单测：纯路径逻辑、假 ExtensionAPI 上的 write 处理器，以及
- * `.zu/artifacts/` 的懒建。不建 pi、不建会话——每个夹具都是真临时目录。
+ * `.pi/artifacts/` 的懒建。不建 pi、不建会话——每个夹具都是真临时目录。
  *
  * 本线的核心契约：处理器**只做便利副作用、绝不拦截**——
- * 系统 temp 的新文件原样放行（User 需要写临时文件），交付物去 `.zu/artifacts/`
+ * 系统 temp 的新文件原样放行（User 需要写临时文件），交付物去 `.pi/artifacts/`
  * 由提示节引导，写入那里时惰性建树。
  */
 
@@ -71,21 +71,22 @@ describe("artifacts guidance", () => {
   // ------------------------------------------------------ artifacts dir
 
   describe("ensureArtifactsDir", () => {
-    test("首次调用建树与两份自忽略文件", () => {
+    test("首次调用建树与自忽略文件，根部不写 gitignore", () => {
       ensureArtifactsDir(workspace);
       expect(existsSync(artifactsDir(workspace))).toBe(true);
-      expect(readFileSync(join(workspace, ".zu", ".gitignore"), "utf8")).toBe("*\n");
       expect(readFileSync(join(artifactsDir(workspace), ".gitignore"), "utf8")).toBe("*\n");
+      // `.pi/` 同时是用户的 SDK 配置目录：根部绝不写 blanket gitignore。
+      expect(existsSync(join(workspace, ".pi", ".gitignore"))).toBe(false);
     });
 
     test("幂等，且绝不覆盖已有的 .gitignore", () => {
-      const zu = join(workspace, ".zu");
-      mkdirSync(zu, { recursive: true });
-      writeFileSync(join(zu, ".gitignore"), "keep\n");
+      const artifacts = join(workspace, ".pi", "artifacts");
+      mkdirSync(artifacts, { recursive: true });
+      writeFileSync(join(artifacts, ".gitignore"), "keep\n");
       ensureArtifactsDir(workspace);
       ensureArtifactsDir(workspace);
-      expect(readFileSync(join(zu, ".gitignore"), "utf8")).toBe("keep\n");
-      expect(readFileSync(join(artifactsDir(workspace), ".gitignore"), "utf8")).toBe("*\n");
+      expect(readFileSync(join(artifacts, ".gitignore"), "utf8")).toBe("keep\n");
+      expect(existsSync(join(workspace, ".pi", ".gitignore"))).toBe(false);
     });
   });
 
@@ -161,13 +162,13 @@ describe("artifacts guidance", () => {
       expect(result).toBeUndefined();
     });
 
-    test("写入 .zu/artifacts/ 惰性建树", async () => {
+    test("写入 .pi/artifacts/ 惰性建树", async () => {
       const { pi, registered } = fakePi();
       const handler = handlerOf(pi, registered);
       const target = join(artifactsDir(workspace), "report.md");
       expect(await handler(writeEvent({ path: target, content: "" }), { cwd: workspace })).toBeUndefined();
-      expect(readFileSync(join(workspace, ".zu", ".gitignore"), "utf8")).toBe("*\n");
-      expect(existsSync(join(artifactsDir(workspace), ".gitignore"))).toBe(true);
+      expect(readFileSync(join(artifactsDir(workspace), ".gitignore"), "utf8")).toBe("*\n");
+      expect(existsSync(join(workspace, ".pi", ".gitignore"))).toBe(false);
     });
 
     test("write 之外的工具一概不理", async () => {
@@ -184,7 +185,7 @@ describe("artifacts guidance", () => {
     test("是非空 module-level 常量，引导交付物去工作区树", () => {
       expect(typeof ARTIFACTS_RULE).toBe("string");
       expect(ARTIFACTS_RULE.length).toBeGreaterThan(0);
-      expect(ARTIFACTS_RULE).toContain(".zu/artifacts/");
+      expect(ARTIFACTS_RULE).toContain(".pi/artifacts/");
     });
 
     test("引导而非禁止：允许 temp 草稿，不再写「禁止 /tmp」", () => {

@@ -292,8 +292,8 @@ export const WRITE_CLOSING_TEXT = "文件已写入，这是收尾文本。";
 //    是工作区相对路径（指向夹具临时工作区里真实存在的小文件——自检 SC17 在
 //    会话 cwd 下现建现删）；before 分支的正文是 `Diff: <before> → <path>` ──
 export const VISUALIZE_TOOL_CALL_ID = "toolcall-scripted-visualize-1";
-export const VISUALIZE_PATH = ".zu/artifacts/preview.html";
-export const VISUALIZE_BEFORE_PATH = ".zu/artifacts/preview.before.html";
+export const VISUALIZE_PATH = ".pi/artifacts/preview.html";
+export const VISUALIZE_BEFORE_PATH = ".pi/artifacts/preview.before.html";
 export const VISUALIZE_CAPTION = "自检交付物：落地页改版";
 export const VISUALIZE_RESULT_TEXT = `Diff: ${VISUALIZE_BEFORE_PATH} → ${VISUALIZE_PATH}`;
 export const VISUALIZE_DETAILS = {

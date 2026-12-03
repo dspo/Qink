@@ -2,7 +2,7 @@
 
 > 决策记录：[pi-harness-decisions.md](pi-harness-decisions.md) Q47。
 > 本文是代码注释引用的自洽规格（§4 节语法 / §5 状态归位 / §7 侧栏退役 / §8 高度预算）。
-> 视觉对齐过程稿与评审记录在 `.zu/artifacts/`（composer-dock-plan.md / composer-dock-mockup.html），
+> 视觉对齐过程稿与评审记录在 `.pi/artifacts/`（composer-dock-plan.md / composer-dock-mockup.html），
 > 不随仓分发；本文只记落地后的不变量。
 
 ## 1. 问题与意图
