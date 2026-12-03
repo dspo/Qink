@@ -44,8 +44,18 @@ QMap<QString, QString> parseProbedEnv(const QByteArray &out, const QByteArray &m
 // 参数，用 -ic），stdin 接 /dev/null（shell 配置里要是有读输入的命令，不至于
 // 挂到超时），超时 kill 兜底。就绪或失败时回调恰一次——成功是解析结果，
 // 失败/超时/禁用（loginEnvEnabled() 为 false）是非 Unix 平台均为空表。
-// receiver 提供回调的上下文：它销毁即自动断开，探测子进程（其子对象）随之收尾
+// receiver 提供回调的上下文：它销毁即自动断开，探测子进程（其子对象）随之收尾。
+//
+// 进程内缓存（按登录 shell 路径键控）：同 shell 的首次探针成功后结果落缓存，
+// 后续请求下一拍直接回缓存值，不再起登录 shell（每个新终端省一次 -i -l 探针
+// ——shell 配置慢的用户开第 N 个终端不再各付 1.2s）；探针在途时后续请求并队
+// 等同一次，失败/超时不落缓存（下次请求重试，保留首探超时语义——失败只是
+// 「这次没拿到」，不是「这个 shell 拿不到」）
 void requestEnvironment(QObject *receiver, const EnvCallback &onDone);
+
+// 应用启动预热：发起一次探针（结果落进程内缓存），首个终端/session 起跑时
+// 大概率已就绪。禁用/非 Unix 下空操作
+void warmUp();
 
 // locale 兜底：LANG/LC_ALL/LC_CTYPE 全缺时设 LANG=en_US.UTF-8。zsh 依据
 // locale 决定多字节模式，全缺会退单字节（中文退格半个字、补全错位）——

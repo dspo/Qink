@@ -4,18 +4,22 @@
 // 测试矩阵（Unix 路径，macOS/Linux 可跑）：
 //   1. parseProbedEnv 单元：合成字节断言「标记夹取噪声、NUL 分隔、值含换行/
 //      等号不错位、剔 XDG_RUNTIME_DIR、缺标记判解析失败」
-//   2. requestEnvironment 实测：本机登录 shell 探针回调非空，含 PATH/HOME
-//   3. 真实终端路径端到端（TerminalItem 场景：env={} args={}）：假 HOME 夹具
-//      ——探针注入（探针 shell 的 .zprofile 金丝雀）+ 登录态（子 shell -l 读
-//      .profile 回显 LOGIN_OK）+ PATH/HOME/TERM/locale 齐全（探针通常自带
-//      用户 locale，如 macOS zsh 的 C.UTF-8，故断言「在位且 UTF-8」）；并
-//      断言 started 异步发出（探针期间不阻塞）
+//   2. 真实终端路径端到端（TerminalItem 场景：env={} args={}，进程内首次
+//      请求 = 真探针）：假 HOME 夹具——探针注入（探针 shell 的 .zprofile
+//      金丝雀）+ 登录态（子 shell -l 读 .profile 回显 LOGIN_OK）+ PATH/HOME/
+//      TERM/locale 齐全（TERM 对照 TermProfile::term()——探针结果随宿主装没
+//      装 xterm-ghostty 而定，测试目标没有 qrc 源、装不了，已装则升级为
+//      xterm-ghostty，两种都合法）；并断言 started 异步发出（探针期间不阻塞）
+//   3. requestEnvironment 缓存复用：删掉假 HOME 夹具后再请求——回调环境里
+//      金丝雀仍在 = 只可能来自进程内缓存（真探针必败），锁定「按 shell 路径
+//      缓存、后续复用」语义
 //   4. STEER_PI_NO_LOGIN_ENV=1 兜底：不探针（金丝雀不出现），继承环境齐全 +
 //      locale 全缺 → 精确断言兜底 LANG=en_US.UTF-8
 // 假设：登录 shell 是 POSIX 系（zsh/bash/dash），与 PiSessionLink 探针的
 // 既有约束一致
 #include "LoginShellEnv.h"
 #include "TerminalSession.h"
+#include "TermProfile.h"
 
 #include "Pty.h"
 
@@ -76,8 +80,8 @@ public:
     {
         m_phases = {
             std::function<void()>([this] { phaseParse(); }),
-            [this] { phaseProbe(); },
             [this] { phaseRealTerminal(); },
+            [this] { phaseCachedReuse(); },
             [this] { phaseNoLoginEnv(); },
         };
 
@@ -229,18 +233,29 @@ private:
                      .arg(missing.isEmpty() ? 0 : missing.size()));
     }
 
-    // 2. requestEnvironment 实测：真实登录 shell 探针（异步回调）
-    void phaseProbe()
+    // 3. 缓存复用：删掉假 HOME 夹具（.zprofile 金丝雀源没了）再请求同一
+    //    shell——回调环境金丝雀仍在 = 只可能来自进程内缓存（真探针必败）；
+    //    HOME 同为夹具值也是缓存特征（当前进程 HOME 已复原为真值，真探针
+    //    不会报出假 HOME）
+    void phaseCachedReuse()
     {
-        beginPhase("2. requestEnvironment 探针实测", 30000);
+        beginPhase("3. requestEnvironment 缓存复用（夹具已删金丝雀仍在）", 30000);
+        QFile::remove(m_fakeHome + QStringLiteral("/.zprofile"));
+        QFile::remove(m_fakeHome + QStringLiteral("/.profile"));
         LoginShellEnv::requestEnvironment(this, [this](const QMap<QString, QString> &env) {
             const bool ok = !env.isEmpty()
                 && !env.value(QLatin1String("PATH")).isEmpty()
-                && !env.value(QLatin1String("HOME")).isEmpty();
+                && env.value(QLatin1String("HOME")) == m_fakeHome
+                && env.value(QLatin1String("STEER_ENV_TEST_CANARY"))
+                    == QLatin1String("from-probe");
             if (ok)
-                pass(QStringLiteral("回调 %1 个变量，PATH/HOME 非空").arg(env.size()));
+                pass(QStringLiteral("夹具已删仍回调 %1 个变量且金丝雀/HOME 俱在 = 命中进程内缓存")
+                         .arg(env.size()));
             else
-                fail(QStringLiteral("回调空表或缺 PATH/HOME（size=%1）").arg(env.size()));
+                fail(QStringLiteral("未命中缓存（size=%1 HOME=%2 金丝雀=%3）")
+                         .arg(env.size())
+                         .arg(env.value(QLatin1String("HOME")),
+                             env.value(QLatin1String("STEER_ENV_TEST_CANARY"))));
         });
     }
 
@@ -248,7 +263,7 @@ private:
     //    登录 shell。假 HOME 夹具把「探针注入」与「登录态」分别锁死
     void phaseRealTerminal()
     {
-        beginPhase("3. 真实终端路径（异步探针+登录态+locale）", 60000);
+        beginPhase("2. 真实终端路径（异步探针+登录态+locale）", 60000);
         m_fakeHome = QDir::tempPath()
             + QStringLiteral("/steer-envtest-home-%1").arg(QCoreApplication::applicationPid());
         QDir().mkpath(m_fakeHome);
@@ -275,14 +290,14 @@ private:
             const QString canary = lastValueOf(text, QStringLiteral("CANARY"));
             const bool ok = m_asyncStart && text.contains(QLatin1String("LOGIN_OK"))
                 && !path.isEmpty() && home == m_fakeHome
-                && term == QLatin1String("xterm-256color")
+                && term == TermProfile::term()
                 && !lang.isEmpty() && lang.contains(QStringLiteral("UTF-8"),
                                                     Qt::CaseInsensitive)
                 && canary == QLatin1String("from-probe");
             if (ok)
                 pass(QStringLiteral("started 异步、登录态（LOGIN_OK）、探针注入（金丝雀）、"
-                                   "PATH/HOME 非空、TERM 注入、locale 在位（%1）全数就位")
-                         .arg(lang));
+                                   "PATH/HOME 非空、TERM 注入（%1）、locale 在位（%2）全数就位")
+                         .arg(term, lang));
             else
                 fail(QStringLiteral("async=%1 LOGIN_OK=%2 PATH空=%3 HOME=%4 TERM=%5 LANG=%6 金丝雀=%7 exit=%8")
                          .arg(m_asyncStart).arg(text.contains(QLatin1String("LOGIN_OK")))
@@ -313,11 +328,11 @@ private:
             const QString lang = lastValueOf(text, QStringLiteral("LANG"));
             const QString canary = lastValueOf(text, QStringLiteral("CANARY"));
             const bool ok = !path.isEmpty() && !home.isEmpty()
-                && term == QLatin1String("xterm-256color")
+                && term == TermProfile::term()
                 && lang == QLatin1String("en_US.UTF-8") && canary.isEmpty();
             if (ok)
                 pass(QStringLiteral("未探针（金丝雀缺席）、继承环境 PATH/HOME 齐全、"
-                                   "TERM 注入、locale 兜底 en_US.UTF-8"));
+                                   "TERM 注入（%1）、locale 兜底 en_US.UTF-8").arg(term));
             else
                 fail(QStringLiteral("PATH空=%1 HOME空=%2 TERM=%3 LANG=%4 金丝雀=%5 exit=%6")
                          .arg(path.isEmpty()).arg(home.isEmpty()).arg(term, lang, canary)

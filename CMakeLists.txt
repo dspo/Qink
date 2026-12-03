@@ -308,6 +308,10 @@ qt_add_qml_module(Steer
         src/backend/terminal/Pty.cpp
         src/backend/terminal/PtyPosix.cpp
         src/backend/terminal/PtyConPty.cpp
+        # 终端身份探针（§4.7）：TERM/terminfo 自管理（infocmp/tic 探针链 +
+        # vendored 源本地安装，进程内缓存）；Pty 起子进程时读其缓存盖写 TERM
+        src/backend/terminal/TermProfile.h
+        src/backend/terminal/TermProfile.cpp
         # mermaid 全语法服务（P2 wave2 泳道 Q）：进程内独立 quickjs-ng
         # JSRuntime（不经 thinking harness——边界守卫），lazy init + 按
         # source hash 缓存 SVG；宿主脚本/mermaid/happy-dom 在下方
@@ -648,6 +652,27 @@ qt_add_resources(Steer "brand-icons"
         resources/brand/app-icon.svg
 )
 
+# 品牌狐獴（resources/brand/mascot/，24×24 stroke 风 currentColor 资产；
+# README 见同目录）：终端启动空白期占位（TerminalSheet，§7.2）消费
+# meerkat-thinking.svg
+qt_add_resources(Steer "brand-mascot"
+    PREFIX "/steer/brand/mascot"
+    BASE resources/brand/mascot
+    FILES
+        resources/brand/mascot/meerkat-thinking.svg
+)
+
+# ---- 终端 TERM/terminfo 自管理（§4.7）：vendored xterm-ghostty terminfo 源 ----
+# 来源/许可注明在源文件头注释与 third_party/ghostty-vt/LICENSES/
+# xterm-ghostty-terminfo.txt（ncurses 上游提取，X11/MIT 系）。TermProfile 探针
+# 失败时从 qrc 读出（tic 只吃文件路径）落临时文件经 tic -x 装用户目录
+qt_add_resources(Steer "terminfo-src"
+    PREFIX "/terminfo"
+    BASE third_party/ghostty-vt/terminfo
+    FILES
+        third_party/ghostty-vt/terminfo/xterm-ghostty.src
+)
+
 # ---- 终端内嵌字体（#8）：JetBrains Mono v2.304 四静态字面（OFL-1.1）----
 # 来源/版本/许可见 resources/fonts/jetbrains-mono/README.md。qrc 资源名与
 # TerminalFont.cpp 的注册路径一一对应；渲染测试目标复用同一份清单（测试
@@ -787,6 +812,8 @@ endif()
 # STEER_THINKING_BUSINESS_ENTRY：thinking 业务入口（business/agent.js，构建产物在
 # 源树 business/ 下，gitignore）；运行时可用环境变量 STEER_THINKING_ENTRY 覆盖。
 # 交付态 .qbc 入口切换归 P0c 双态（接线方案 §8.2）。
+# STEER_APP_VERSION：应用版本（project VERSION）单一事实源——About 窗口与
+# TERM_PROGRAM_VERSION 子进程身份注入（§4.7，身份即能力契约；Pty.cpp 消费）共用。
 target_compile_definitions(Steer PRIVATE
     "STEER_PI_HARNESS_DEV_PATH=\"${CMAKE_CURRENT_SOURCE_DIR}/pi-harness/dist/pi-harness\""
     "STEER_SOURCE_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}\""
@@ -857,6 +884,7 @@ qt_add_executable(pty_test
     src/backend/terminal/Pty.cpp
     src/backend/terminal/PtyPosix.cpp
     src/backend/terminal/PtyConPty.cpp
+    src/backend/terminal/TermProfile.cpp
 )
 target_link_libraries(pty_test PRIVATE
     Qt6::Core
@@ -880,6 +908,7 @@ qt_add_executable(session_test
     src/backend/terminal/Pty.cpp
     src/backend/terminal/PtyPosix.cpp
     src/backend/terminal/PtyConPty.cpp
+    src/backend/terminal/TermProfile.cpp
 )
 target_include_directories(session_test PRIVATE src/backend)
 target_link_libraries(session_test PRIVATE
@@ -908,6 +937,7 @@ qt_add_executable(env_test
     src/backend/terminal/Pty.cpp
     src/backend/terminal/PtyPosix.cpp
     src/backend/terminal/PtyConPty.cpp
+    src/backend/terminal/TermProfile.cpp
 )
 target_include_directories(env_test PRIVATE src/backend)
 target_link_libraries(env_test PRIVATE
@@ -938,6 +968,7 @@ qt_add_executable(experience_test
     src/backend/terminal/Pty.cpp
     src/backend/terminal/PtyPosix.cpp
     src/backend/terminal/PtyConPty.cpp
+    src/backend/terminal/TermProfile.cpp
 )
 target_include_directories(experience_test PRIVATE src/backend)
 target_link_libraries(experience_test PRIVATE
@@ -966,6 +997,7 @@ qt_add_executable(title_test
     src/backend/terminal/Pty.cpp
     src/backend/terminal/PtyPosix.cpp
     src/backend/terminal/PtyConPty.cpp
+    src/backend/terminal/TermProfile.cpp
 )
 target_include_directories(title_test PRIVATE src/backend)
 target_link_libraries(title_test PRIVATE
@@ -1003,6 +1035,7 @@ qt_add_executable(render_test
     src/backend/terminal/Pty.cpp
     src/backend/terminal/PtyPosix.cpp
     src/backend/terminal/PtyConPty.cpp
+    src/backend/terminal/TermProfile.cpp
 )
 target_include_directories(render_test PRIVATE src/backend)
 # 字体注册/度量/变体断言需要内嵌字面与主应用同一份 qrc 资源

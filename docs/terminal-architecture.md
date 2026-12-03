@@ -77,7 +77,7 @@ third_party/ghostty-vt/         vendored 安装树（按平台），find_package
 | `terminate(graceMs)` | 按 §4.4 顺序销毁；`exited(code)` 信号收尾 |
 | `readyRead(QByteArray)` | 读线程经队列投递的输出字节 |
 
-env 注入复用登录 shell 环境解析（Dock 启动也能拿到用户 PATH）。解析机制收敛在共享 helper `LoginShellEnv`（src/backend/LoginShellEnv.h/.cpp），PiSessionLink 与 TerminalSession 消费同一份，不另写一套；`env` 与 `args` 都为空（真实终端场景）才异步探针，显式传 env / args 的脚手架与测试保持同步启动。
+env 注入复用登录 shell 环境解析（Dock 启动也能拿到用户 PATH）。解析机制收敛在共享 helper `LoginShellEnv`（src/backend/LoginShellEnv.h/.cpp），PiSessionLink 与 TerminalSession 消费同一份，不另写一套；探针按登录 shell 路径进程内缓存 + 应用启动预热，首个终端起跑时多半已就绪；`env` 与 `args` 都为空（真实终端场景）才异步探针（并等待 TermProfile 的 TERM/terminfo 探针，§4.7），显式传 env / args 的脚手架与测试保持同步启动。
 
 ### 4.2 Unix：posix_spawn，彻底绕开 fork
 
@@ -172,7 +172,7 @@ ResumeThread(pi.hThread)
 
 ### 4.6 resize 防抖
 
-- **只在 cols/rows 整数变化时**触发系统调用（像素级 resize 绝大多数不改格子数，天然滤掉大部分事件）；再加 ~80ms trailing debounce 兜底连续拖拽。
+- **只在 cols/rows 整数变化时**触发系统调用（像素级 resize 绝大多数不改格子数，天然滤掉大部分事件）；再加 **80ms trailing debounce** 兜底连续拖拽（TerminalItem::syncGridSize → session resize 路径，QTimer 单拍；**首次定版立即生效**不走 debounce——start/首帧必须按当前尺寸铸网格）。
 - Unix：`ioctl(TIOCSWINSZ)` + `kill(pid, SIGWINCH)`；Windows：`ResizePseudoConsole`。
 - **ConPTY resize 会从输出管道注入 VT 重绘序列**【文档】——vt 层正常消化，渲染器对「resize 后画面重排」有预期，不是 bug。
 - debounce 期间渲染器用旧格子数 + 新像素尺寸做 letterbox/裁剪，不等 resize 完成才画。
@@ -180,8 +180,11 @@ ResumeThread(pi.hThread)
 
 ### 4.7 环境与 TERM
 
-- 子进程环境块显式注入 **`TERM=xterm-256color` + `COLORTERM=truecolor`**（三平台都设，不只 Windows）：前者是 terminfo 普遍存在的保守值（不另装 terminfo），后者是现代 CLI（Neovim / Starship 等）启用 24 位色的约定。libghostty-vt 兼容 xterm-256color 并支持 truecolor。
-- env 基底：Unix 复用登录 shell 环境解析（§4.1），应用继承环境打底、探针结果盖写，探针失败/超时/`STEER_PI_NO_LOGIN_ENV=1` 沿用继承环境；Windows 取 `GetEnvironmentStrings` 合并注入项，`CreateProcessW` 的 `lpEnvironment` 显式构建。
+- 子进程环境块显式注入身份变量（Pty 起子进程时盖写，三平台都设，不只 Windows）：
+  - **`TERM`**：TERM 自管理（TermProfile，Unix）——Ghostty 默认 `TERM=xterm-ghostty`，配套 terminfo 自装：启动预热探针 `infocmp -x xterm-ghostty`，未装则以 `tic -x` 安装 vendored 源（third_party/ghostty-vt/terminfo/，ncurses 上游提取，X11/MIT 系，出处见文件头与 LICENSES/）到用户 terminfo 目录（`~/.terminfo`）再探；**tic 缺失/失败/超时回退 `TERM=xterm-256color`**（保守兜底）。结果进程内缓存；Windows 无 Ghostty 先例，恒 xterm-256color。
+  - **`TERM_PROGRAM=ghostty` + `TERM_PROGRAM_VERSION`=应用版本**（CMake project VERSION 经 `STEER_VERSION` 构建定义注入）：**身份即能力契约**——下游按 Ghostty 声明的能力对标，应用层把承诺的能力补齐（本仓库不fork 不假扮 GUI，只认领协议身份）；版本随构建走，用户报障可对版本。
+  - **`COLORTERM=truecolor`**：现代 CLI（Neovim / Starship 等）启用 24 位色的约定，保留。
+- env 基底：Unix 复用登录 shell 环境解析（§4.1），应用继承环境打底、探针结果盖写，探针失败/超时/`STEER_PI_NO_LOGIN_ENV=1` 沿用继承环境；探针按登录 shell 路径进程内缓存（成功才缓存，失败/超时不缓存下次重试），应用启动预热（`LoginShellEnv::warmUp`），首个终端/session 起跑时多半已就绪；Windows 取 `GetEnvironmentStrings` 合并注入项，`CreateProcessW` 的 `lpEnvironment` 显式构建。
 - 登录态与 locale：`args` 为空的真实终端以登录 shell 起（argv 追加 `-l`，csh/tcsh 用 `-i`），.zprofile/.zshrc 正常加载；LANG/LC_ALL/LC_CTYPE 全缺时设 `LANG=en_US.UTF-8` 兜底——zsh 依 locale 进多字节模式，这是 CJK 交互的前提。
 - **Windows UTF-8 的准确边界**：ConPTY 终端侧输出流恒为 UTF-8（conhost 把子进程控制台 API 的 UTF-16 翻译成 UTF-8 VT）；直接写 UTF-8 字节到管道的现代工具天然正确。遗留控制台程序的 OEM 代码页行为是子进程自己的事，与 Windows Terminal 行为一致——**v1 不做 `chcp 65001` 注入之类的 hack**，不承诺修复遗留代码页问题。
 
@@ -293,7 +296,8 @@ v2 再加「前台作业在跑 → askUser」：Unix 可 `tcgetpgrp(master)` 判
 
 - 入口三处 + 空容器按钮，与「对话」并列（newSheetMenu 同款 objectName 惯例，自检逐个查）。
 - cwd = 容器所属项目目录（与 session 同款查询）；params 形状 `{ cwd?, shell? }`，kind 自释义。
-- 标题：OSC 0/2 → `handle.title`（属性上报协议，last-writer-wins）；缺省「终端」。
+- 标题：**OSC 0/2 显式 > 前台命令行 > cwd 缺省**（TerminalSession 三源合成，#5 重做）。cwd 缺省：start 时以 cwd basename 起底，OSC 7 跟随更新；前台命令行取组首进程完整 argv 归一化（argv[0] basename、单空格连接、折叠空白、剥离控制字符），超 32 字符截断加「…」；前后台跳变双向清 OSC 源（归因启发式：只认当前主体在场期间发的 OSC——命令在跑期间发的照常入库并优先外显，空闲期 shell 发的空闲期生效、起跑命令时清除不带入运行期）回落 cwd 缺省。合成结果经 `handle.title` 上报（属性上报协议，last-writer-wins 不变）；全空时缺省「终端」。
+- 启动空白期占位（§7.2 补）：真实终端路径先异步解析登录 shell 环境 + TERM/terminfo 探针（§4.1/§4.7），起跑前画面叠狐獴「思考中」+「终端启动中…」占位（`terminalStartupPlaceholder`，狐獴资产 resources/brand/mascot/），`sessionStarted` 即隐；software 后备占位（§6.3）声明在其上层，两占位同现时 software 语义优先。
 
 ## 8. 线程模型总览
 
@@ -351,7 +355,10 @@ v2 再加「前台作业在跑 → askUser」：Unix 可 `tcgetpgrp(master)` 判
 - macOS ctty 自动获取已实测（posix_spawn SETSID + addopen，无需 TIOCSCTTY / helper binary）；SIGINT 路径同验。
 - 读线程→仿真做源端背压合并：累积缓冲 + 单飞通知 + 64KB 让出，防 QMetaCallEvent 洪泛饿死输入。
 - IME v1 必做：ItemAcceptsInputMethod + ImCursorRectangle 候选框跟随 + preedit overlay。
-- 子进程环境注入 TERM=xterm-256color + COLORTERM=truecolor（三平台）；Windows UTF-8 终端侧恒成立，遗留代码页不做 hack。
+- 子进程身份注入（三平台）：TERM 按 TermProfile 探针（Unix 优先 xterm-ghostty + vendored terminfo 本地装，回退 xterm-256color；Windows 恒 xterm-256color）、TERM_PROGRAM=ghostty + TERM_PROGRAM_VERSION=构建版本（身份即能力契约）、COLORTERM=truecolor；Windows UTF-8 终端侧恒成立，遗留代码页不做 hack。
+- 登录 shell 环境探针按 shell 路径进程内缓存 + 启动预热（失败不缓存，下次重试）。
+- 标题三源合成：OSC 显式 > 前台命令行（完整 argv 归一化，32 字符截断）> cwd 缺省（start basename + OSC 7 跟随）；前后台跳变双向清 OSC 源（空闲 OSC 不带入运行期）。
+- resize 防抖落实现：整数格子变化 + 80ms trailing（TerminalItem），首次定版立即生效。
 - ConPTY 销毁五步，显式关应用自己的输出写端副本；Job Object 杀树。
 - Unix 杀树靠 SIGHUP + kill(-pgid) 兜底；接受 daemon 化孙进程残留（平台不对称显式决策）。
 - resize 仅整数格子变化 + trailing debounce；ConPTY resize 注入重绘序列是预期行为。

@@ -26,6 +26,10 @@ constexpr char kFallbackShell[] = "/bin/sh";
 // 侧自定：500ms 与主流终端一致（亮 500 灭 500）
 constexpr int kCursorBlinkHalfMs = 500;
 
+// resize trailing debounce 时长（§4.6 承诺的 ~80ms）：拖拽停手后 vt reflow
+// 与 ConPTY 整屏重排才落一次
+constexpr int kResizeDebounceMs = 80;
+
 // 滚轮一档（angleDelta 120）对应的滚回行数，与 xterm 保守值一致
 constexpr qreal kWheelLinesPerNotch = 3.0;
 } // namespace
@@ -179,6 +183,20 @@ TerminalItem::TerminalItem(QQuickItem *parent)
     m_blinkTimer->setInterval(kCursorBlinkHalfMs);
     connect(m_blinkTimer, &QTimer::timeout, this, [this] {
         m_cursorBlinkOn = !m_cursorBlinkOn;
+        update();
+    });
+
+    // resize trailing debounce（§4.6）：连续拖拽只在停手 80ms 后落一次
+    // session resize（vt reflow + ConPTY 整屏重排是真实成本，见文档）。
+    // 首次定版不进这里（syncGridSize 的 m_gridApplied 闸立即生效），本表
+    // 只服务后续的连续变化
+    m_resizeDebounce = new QTimer(this);
+    m_resizeDebounce->setSingleShot(true);
+    m_resizeDebounce->setInterval(kResizeDebounceMs);
+    connect(m_resizeDebounce, &QTimer::timeout, this, [this] {
+        if (!m_session)
+            return;
+        m_session->resize(m_cols, m_rows);
         update();
     });
 
@@ -338,8 +356,18 @@ void TerminalItem::syncGridSize()
         emit colsChanged();
         emit rowsChanged();
         m_session->setCellPixelSize(m_atlas.cellWidth(), m_atlas.cellHeight());
-        m_session->resize(cols, rows);
-        update();
+        if (!m_gridApplied) {
+            // 首次定版立即生效（§4.6）：start/首帧必须按当前尺寸铸网格，
+            // 不进 debounce——迟到 80ms 的首帧按旧值起、再重排一次是纯浪费
+            m_gridApplied = true;
+            m_session->resize(cols, rows);
+            update();
+        } else {
+            // 后续变化一律 trailing debounce：连续拖拽每帧都落 vt reflow +
+            // ConPTY 整屏重排是真实成本，停手 80ms 后落定一次（期间渲染器
+            // 用旧格子数 + 新像素尺寸 letterbox/裁剪，不空等）
+            m_resizeDebounce->start();
+        }
     }
     if (m_startRequested && m_cols > 0 && m_rows > 0) {
         m_startRequested = false;

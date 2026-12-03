@@ -10,12 +10,14 @@
 
 #include "LoginShellEnv.h"
 #include "Pty.h"
+#include "TermProfile.h"
 
 #include <QDebug>
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QClipboard>
 #include <QProcessEnvironment>
+#include <QUrl>
 
 namespace {
 
@@ -50,6 +52,25 @@ constexpr PaperPaletteEntry kPaperPalette[16] = {
     {12, "#7A9AAA"}, {13, "#8A7A9A"}, {14, "#6ABAAA"}, {15, "#2F2E2E"},
 };
 
+// cwd → 缺省标题（§7.5）：取 basename；OSC 7 常见发 file:// URI，先落本地
+// 路径再取名字。根目录等 basename 为空的形态回退整条路径，保证标题源非空
+// （路径拿不到才算空——上层缺省「终端」由 sheet 侧给）
+QString cwdTitleFromPath(const QString &path)
+{
+    if (path.isEmpty())
+        return {};
+    QString local = path;
+    if (local.startsWith(QLatin1String("file:"))) {
+        const QUrl url(local);
+        local = url.isValid() && !url.toLocalFile().isEmpty() ? url.toLocalFile() : local;
+    }
+    while (local.size() > 1 && local.endsWith(QLatin1Char('/')))
+        local.chop(1);
+    const int slash = local.lastIndexOf(QLatin1Char('/'));
+    const QString name = slash >= 0 ? local.mid(slash + 1) : local;
+    return name.isEmpty() ? local : name;
+}
+
 } // namespace
 
 TerminalSession::TerminalSession(QObject *parent)
@@ -65,7 +86,20 @@ TerminalSession::TerminalSession(QObject *parent)
     // 两种路径在标题合成里自然收敛，见 publishTitleIfChanged
     connect(m_pty, &Pty::foregroundChanged, this,
         [this](const QString &command) {
+            const bool wasRunning = !m_foregroundCommand.isEmpty();
             m_foregroundCommand = command;
+            // 跳变双向清 OSC 源（归因启发式）：运行→空闲时，命令在跑期间 vt
+            // 收到的 OSC 0/2 多半是该命令（vim 等）设的，命令退出其标题一并
+            // 作废，有效标题回落 cwd 缺省；空闲→运行时，空闲期入库的 OSC
+            // 多半是 shell precmd 标题钩子设的，不属于即将跑的命令——不清则
+            // 带标题钩子的 shell 里跑 sleep 会外显 precmd 标题而非命令行。
+            // 命令自己在跑期间发的 OSC 照常入库并优先外显。
+            // 谓词注意：跳变 = 「运行/空闲状态翻转」，即 wasRunning 与
+            // command.isEmpty() 同值（运行→空闲：true==true；空闲→运行：
+            // false==false）；两者不同值是运行中的改名（vim→less），不清。
+            // foregroundChanged 只在名字变化时发，所以此谓词就是跳变检测
+            if (wasRunning == command.isEmpty())
+                m_oscTitle.clear();
             publishTitleIfChanged();
         });
     connect(m_pty, &Pty::exited, this, [this](int code) {
@@ -140,6 +174,12 @@ void TerminalSession::start(const QString &shellPath, const QString &cwd,
     m_cols = cols;
     m_rows = rows;
 
+    // cwd 缺省标题（§7.5 合成的第三优先级）：以启动目录 basename 起底，
+    // OSC 7 到来后由 handlePwdChanged 跟随更新。立即发布一次——页签在
+    // shell 输出第一行之前就该显示「在哪」，不等 OSC/前台事件
+    m_cwdTitle = cwdTitleFromPath(cwd);
+    publishTitleIfChanged();
+
     // vt 状态机：默认 allocator（NULL），格子尺寸即 Pty 初始 winsize
     GhosttyTerminal terminal = nullptr;
     if (ghostty_terminal_new(nullptr, &terminal, uint16_t(cols), uint16_t(rows))
@@ -184,15 +224,19 @@ void TerminalSession::start(const QString &shellPath, const QString &cwd,
     }
     m_renderState = state;
 
-    // 环境解析策略（§4.1）：env 与 args 都为空 = TerminalItem 的真实终端场景，
-    // 先异步解析登录 shell 环境（GUI 线程不等它，started 随之异步），就绪再起；
-    // 其余组合（脚手架/测试）同步起，行为与 PR3 之前一致
+    // 环境解析策略（§4.1/§4.7）：env 与 args 都为空 = TerminalItem 的真实
+    // 终端场景，先异步解析登录 shell 环境（GUI 线程不等它，started 随之异步），
+    // 再等 TERM/terminfo 探针（TermProfile；启动时已 warmUp 预热，多数直接
+    // 就绪）——两探齐了才起 shell，TERM 与环境块同批定版，子进程只经历一次
+    // spawn；其余组合（脚手架/测试）同步起，行为与 PR3 之前一致
     if (env.isEmpty() && args.isEmpty()) {
         m_pendingShellPath = shellPath;
         m_pendingCwd = cwd;
         m_pendingArgs = args;
         LoginShellEnv::requestEnvironment(this, [this](const QMap<QString, QString> &probed) {
-            launchShell(probed, m_pendingShellPath, m_pendingCwd, m_pendingArgs);
+            TermProfile::ensureResolved(this, [this, probed] {
+                launchShell(probed, m_pendingShellPath, m_pendingCwd, m_pendingArgs);
+            });
         });
         return;
     }
@@ -822,14 +866,22 @@ void TerminalSession::handleTitleChanged()
     publishTitleIfChanged();
 }
 
-// 标题合成（#5）：运行命令 > OSC 0/2 > 空串。优先级仲裁是 body 内部策略
+// 标题合成（#5，重做）：显式 OSC 0/2 > 前台命令行 > cwd 缺省。OSC 最优先的
+// 依据是显式性——程序/用户明写的标题就是意图（htop/vim 的动态标题），前台
+// 命令只是「现在跑着什么」的推断，不该盖掉明写的；cwd 是两者皆缺时的
+// 「我这在哪」兜底。前后台跳变时 OSC 源被清（foregroundChanged 的双向
+// 归因启发式：只认当前主体在场期间发的 OSC），合成自然回落 cwd 缺省。
+// 仲裁是 body 内部策略
 // （sheet-handle-protocol.md §4：handle.title 仍 last-writer-wins，本类是
-// 唯一写者）。命令跑起来盖 OSC、命令结束（前台空）回退 OSC，两向都经这里
-// 出口且结果变化才发——信号序列与 handle.title 可见状态严格一致
+// 唯一写者）。三源变化都经这里出口且结果变化才发——信号序列与 handle.title
+// 可见状态严格一致
 void TerminalSession::publishTitleIfChanged()
 {
-    const QString effective =
-        m_foregroundCommand.isEmpty() ? m_oscTitle : m_foregroundCommand;
+    QString effective = m_cwdTitle;
+    if (!m_foregroundCommand.isEmpty())
+        effective = m_foregroundCommand;
+    if (!m_oscTitle.isEmpty())
+        effective = m_oscTitle;
     if (effective == m_effectiveTitle)
         return;
     m_effectiveTitle = effective;
@@ -842,8 +894,12 @@ void TerminalSession::handlePwdChanged()
     if (ghostty_terminal_get(m_terminal, GHOSTTY_TERMINAL_DATA_PWD, &s)
             != GHOSTTY_SUCCESS)
         return;
-    emit pwdChanged(QString::fromUtf8(reinterpret_cast<const char *>(s.ptr),
-        qsizetype(s.len)));
+    const QString pwd = QString::fromUtf8(reinterpret_cast<const char *>(s.ptr),
+        qsizetype(s.len));
+    // OSC 7 即 cwd 事实：更新缺省标题源（第三优先级）后照常上报路径原样
+    m_cwdTitle = cwdTitleFromPath(pwd);
+    publishTitleIfChanged();
+    emit pwdChanged(pwd);
 }
 
 // ---- 背压消费（§5.2）：≤64KB 一块，预算让出，落定刷快照 ----

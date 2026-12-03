@@ -28,8 +28,9 @@ class QTimer;
 //      → 收进程 → 关 Job 句柄触发杀树；
 //   4. 前台命令追踪（#5，仅 Unix）——GUI 线程低频轮询 tcgetpgrp(master)，
 //      交互 shell 把前台命令放进独立进程组，组 != shell pid 即「有命令在
-//      跑」，此时取组首进程名发 foregroundChanged；Windows 无 tcgetpgrp
-//      对等物，恒不发（标题合成回退纯 OSC）。轮询只读 master fd，与读
+//      跑」，此时取组首进程完整 argv 归一化发 foregroundChanged（macOS 走
+//      KERN_PROCARGS2、Linux 走 /proc cmdline）；Windows 无 tcgetpgrp
+//      对等物，恒不发（标题合成回退 OSC>cwd）。轮询只读 master fd，与读
 //      线程并发安全；读写线程纪律不变（读线程不碰任何 GUI 态）。
 // 不做 VT 仿真、不做渲染、不了解 sheet——依赖方向单向
 // （TerminalSheet → TerminalItem → TerminalSession → Pty）。
@@ -45,9 +46,12 @@ public:
 
     // 铸 PTY + 起子进程。env 是子进程环境块的显式基底（调用方传入登录
     // shell 环境解析结果，复用 pi-harness 那套，不另写一套），本类在其上
-    // 注入 TERM=xterm-256color 与 COLORTERM=truecolor（§4.7，三平台一致）。
-    // args 供 `sh -c "…"` 类脚手架与测试用；终端页签的真实场景是交互式
-    // shell，传默认空表。成功发 started()，失败发 failed(reason)，只发其一。
+    // 盖写身份变量（§4.7）：TERM 按 TermProfile 探针结果（Unix 优先
+    // xterm-ghostty + 本地安装 terminfo，回退 xterm-256color；Windows 恒
+    // xterm-256color）、TERM_PROGRAM=ghostty + TERM_PROGRAM_VERSION（身份即
+    // 能力契约）、COLORTERM=truecolor。args 供 `sh -c "…"` 类脚手架与测试
+    // 用；终端页签的真实场景是交互式 shell，传默认空表。成功发 started()，
+    // 失败发 failed(reason)，只发其一。
     Q_INVOKABLE void start(const QString &shellPath, const QString &cwd,
                            const QVariantMap &env, int cols, int rows,
                            const QStringList &args = {});
@@ -80,9 +84,9 @@ signals:
     // 进程退出确认（exitCode 约定见类注释）
     void exited(int code);
     void runningChanged();
-    // 前台命令名变化（#5，仅 Unix 发）：命令跑起来发进程名 basename，命令
-    // 结束/会话终止发空串。Windows 无 tcgetpgrp 对等物恒不发——上层标题
-    // 合成自动回退 OSC
+    // 前台命令行变化（#5，仅 Unix 发）：命令跑起来发归一化命令行（argv[0]
+    // basename + 参数单空格连接，超 32 字符截断加「…」），命令结束/会话终止
+    // 发空串。Windows 无 tcgetpgrp 对等物恒不发——上层标题合成自动回退
     void foregroundChanged(const QString &command);
 
 private:

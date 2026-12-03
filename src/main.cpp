@@ -4,7 +4,9 @@
 #include <QQmlApplicationEngine>
 #include <QQuickStyle>
 #include <QtQml/qqml.h>
+#include "LoginShellEnv.h"
 #include "selftest.h"
+#include "terminal/TermProfile.h"
 
 int main(int argc, char *argv[])
 {
@@ -47,6 +49,12 @@ int main(int argc, char *argv[])
     appIcon.addFile(QStringLiteral(":/steer/brand/app-icon@2x.png"), QSize(256, 256));
     app.setWindowIcon(appIcon);
 #endif
+
+    // 子进程环境预热（§4.1/§4.7，异步不阻启动）：登录 shell 环境探针与
+    // TERM/terminfo 探针（infocmp/tic）此刻发起、后台完成——首个终端或
+    // pi-harness 后端起跑时多半已就绪，不用现场等 shell 配置
+    LoginShellEnv::warmUp();
+    TermProfile::warmUp();
 
     QQmlApplicationEngine engine;
     QObject::connect(

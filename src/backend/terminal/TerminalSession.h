@@ -47,8 +47,9 @@ class Pty;
 //   3. 回调接线：WRITE_PTY（终端应答写回 Pty，回调在 vt_write 期间触发，
 //      绝不在回调里再 vt_write 同一 terminal——头文件明言不可重入）；
 //      TITLE_CHANGED / PWD_CHANGED（OSC 0/2、OSC 7）转 Qt 信号。标题
-//      双源合成（#5）：OSC 源 + Pty 前台命令追踪源，有效标题=运行命令>
-//      OSC，合成结果变才发 titleChanged（Windows 无追踪源即纯 OSC）；
+//      三源合成（#5 重做）：OSC 源 + Pty 前台命令行源 + cwd 缺省源，
+//      有效标题=OSC>前台命令>cwd，合成结果变才发 titleChanged（Windows 无
+//      追踪源即 OSC>cwd）；
 //   4. render-state 暴露给渲染层（PR4）：frameReady() 通知 + renderState()
 //      访问器，TerminalItem 在 synchronize()（GUI 线程阻塞）里读快照建行
 //      缓冲，画完整帧后 markFrameConsumed() 消脏。
@@ -179,18 +180,22 @@ public:
     // 单格像素尺寸（PR4 拿到字形度量后设置；resize 用它喂 vt 层的像素尺寸）。
     void setCellPixelSize(int widthPx, int heightPx);
 
-    // 当前有效标题（#5 合成：运行命令 > OSC 0/2 > 空串兜底，缺省「终端」
-    // 由 sheet 侧给）与工作目录（OSC 7 路径原样）。变化经 titleChanged /
-    // pwdChanged 信号上报，读接口供 sheet 初始化兜底用（与上报同源）。
+    // 当前有效标题（#5 合成：OSC 0/2 显式 > 前台命令行 > cwd 缺省，缺省
+    // 「终端」由 sheet 侧给）与工作目录（OSC 7 路径原样）。变化经
+    // titleChanged / pwdChanged 信号上报，读接口供 sheet 初始化兜底用
+    // （与上报同源）。
     Q_INVOKABLE QString title() const;
     Q_INVOKABLE QString pwd() const;
 
 signals:
     void started();
     void failed(const QString &reason);
-    // 有效标题变化（#5：双源合成——Pty 前台命令追踪（仅 Unix）+ vt OSC
-    // 0/2 回调；任一来源变化且合成结果变才发。命令跑起来盖 OSC，命令结束
-    // 回退 OSC，终端 body 据此写 handle.title（last-writer-wins 不变））
+    // 有效标题变化（#5：三源合成，优先级 OSC 0/2 显式 > Pty 前台命令行
+    // （仅 Unix）> cwd 缺省；任一来源变化且合成结果变才发。前后台跳变双向
+    // 清 OSC 源（归因启发式：只认当前主体在场期间发的 OSC——命令在跑期间
+    // 发的照常入库并优先外显；空闲期 shell 发的空闲期生效，起跑命令时清除
+    // 不带入运行期），跳变后回落 cwd 缺省。终端 body 据此写 handle.title
+    // （last-writer-wins 不变））
     void titleChanged(const QString &title);
     // OSC 7 / OSC 9 / OSC 1337 工作目录变化（路径原样，可能是 file:// URI）
     void pwdChanged(const QString &pwd);
@@ -219,8 +224,8 @@ private:
     void handleWritePty(const QByteArray &data);
     void handleTitleChanged();
     void handlePwdChanged();
-    // 标题合成（#5）：有效标题 = m_foregroundCommand 非空 ? 它 : m_oscTitle；
-    // 合成结果变化才 emit titleChanged（两个来源共用这一个出口）
+    // 标题合成（#5 重做）：有效标题 = OSC 非空 ? 它 :（前台命令非空 ? 它 :
+    // cwd 缺省）；合成结果变化才 emit titleChanged（三个来源共用这一个出口）
     void publishTitleIfChanged();
 
 private Q_SLOTS:
@@ -294,10 +299,13 @@ private:
     QString m_pendingCwd;
     QStringList m_pendingArgs;
 
-    // 标题双源（#5，全 GUI 线程）：OSC 0/2 原样值（handleTitleChanged 更新）、
-    // Pty 前台命令追踪值（Windows 恒空）。m_effectiveTitle 是上次上报的合成
-    // 结果（title() 与 titleChanged 同源）
+    // 标题三源（#5 重做，全 GUI 线程），优先级 OSC > 前台命令 > cwd 缺省：
+    // OSC 0/2 原样值（handleTitleChanged 更新；命令退出的空闲跳变时清）、
+    // Pty 前台命令追踪值（归一化命令行，Windows 恒空）、cwd 缺省（start 的
+    // 目录 basename 起底，OSC 7 经 handlePwdChanged 跟随）。m_effectiveTitle
+    // 是上次上报的合成结果（title() 与 titleChanged 同源）
     QString m_oscTitle;
     QString m_foregroundCommand;
+    QString m_cwdTitle;
     QString m_effectiveTitle;
 };

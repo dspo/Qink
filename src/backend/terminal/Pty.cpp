@@ -1,5 +1,7 @@
 #include "Pty.h"
 
+#include "TermProfile.h"
+
 #include <QTimer>
 
 #include <utility>
@@ -78,9 +80,25 @@ void Pty::start(const QString &shellPath, const QString &cwd,
     m_exitPosted.store(false);
     m_terminating = false;
 
-    // §4.7 环境注入：传入 env 是基底，TERM/COLORTERM 三平台都由本类盖写
+    // §4.7 环境注入：传入 env 是基底，身份变量三平台都由本类盖写——
+    //   * TERM：TermProfile 探针结果（Unix 优先 xterm-ghostty + 本地安装的
+    //     terminfo，探不到回退 xterm-256color；Windows 恒 xterm-256color，
+    //     无 Ghostty 先例）。探针经 TermProfile::warmUp/ensureResolved 预热，
+    //     这里只读进程内缓存，不阻塞启动；
+    //   * TERM_PROGRAM / TERM_PROGRAM_VERSION：身份即能力契约——下游按
+    //     TERM_PROGRAM=ghostty 声明的能力来对标（应用层能力补齐见
+    //     docs/terminal-architecture.md §4.7），版本随 CMake project VERSION
+    //     走（STEER_APP_VERSION 构建定义；测试目标未注入时落占位值）；
+    //   * COLORTERM=truecolor：24 位色的现代约定（Neovim/Starship 等）。
     QVariantMap env = envIn;
-    env.insert(QStringLiteral("TERM"), QStringLiteral("xterm-256color"));
+    env.insert(QStringLiteral("TERM"), TermProfile::term());
+    env.insert(QStringLiteral("TERM_PROGRAM"), QStringLiteral("ghostty"));
+#ifdef STEER_APP_VERSION
+    env.insert(QStringLiteral("TERM_PROGRAM_VERSION"), QStringLiteral(STEER_APP_VERSION));
+#else
+    // 测试目标不给 STEER_APP_VERSION：占位值保键在（契约形状与正式构建一致）
+    env.insert(QStringLiteral("TERM_PROGRAM_VERSION"), QStringLiteral("0.0.0-test"));
+#endif
     env.insert(QStringLiteral("COLORTERM"), QStringLiteral("truecolor"));
 
     if (cols <= 0)

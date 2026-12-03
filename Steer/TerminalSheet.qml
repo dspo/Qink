@@ -89,6 +89,52 @@ Item {
         }
     }
 
+    // 启动空白期占位（§7.2）：真实终端路径要先异步解析登录 shell 环境与
+    // TERM/terminfo 探针（§4.1/§4.7），起跑前画面是一整幅空 Paper——叠狐獴
+    // 「思考中」+ 文案补空白期，sessionStarted 即隐。software 后备占位声明在
+    // 后（更上层）且底色不透明，两占位同现时它盖住本占位，语义不冲突
+    Rectangle {
+        id: startupPlaceholder
+        objectName: "terminalStartupPlaceholder"
+        anchors.fill: parent
+        visible: !root.sessionStarted
+        color: Theme.background
+
+        // 狐獴是 currentColor stroke 风（resources/brand/mascot/README：跟随
+        // 文字色）；Image 无 CSS 上下文，Qt SVG 对 currentColor 兜底黑色——
+        // 暗色主题直接隐身。构造期一次性取回 qrc 文本，把 currentColor 换成
+        // 主题墨色喂 data URL（资源在内存，同步取无代价）
+        readonly property string mascotUrl: {
+            const xhr = new XMLHttpRequest()
+            xhr.open("GET", "qrc:///steer/brand/mascot/meerkat-thinking.svg", false)
+            xhr.send()
+            const svg = xhr.responseText.replace(/currentColor/g, Theme.mutedForeground)
+            return "data:image/svg+xml;utf8," + encodeURIComponent(svg)
+        }
+
+        Column {
+            anchors.centerIn: parent
+            spacing: 12
+
+            Image {
+                anchors.horizontalCenter: parent.horizontalCenter
+                source: startupPlaceholder.mascotUrl
+                // 2× 逻辑尺寸铸 SVG 位图（DPR≤2 屏都锐利；矢量放大无代价）
+                sourceSize: Qt.size(128, 128)
+                width: 64
+                height: 64
+                fillMode: Image.PreserveAspectFit
+                asynchronous: true
+            }
+            Text {
+                anchors.horizontalCenter: parent.horizontalCenter
+                text: qsTr("终端启动中…")
+                font.pixelSize: 12
+                color: Theme.mutedForeground
+            }
+        }
+    }
+
     // software 后备占位（§6.3）：GPU 渲染不可用时叠提示；session 照常跑，
     // 关页签/退出仍走终止契约（lifecycle 不依赖渲染）
     Rectangle {

@@ -209,4 +209,8 @@ private:
     bool m_cursorBlinkOn = true;   // 当前相位（true = 亮半周期）
     QTimer *m_blinkTimer = nullptr; // 500ms 半周期翻转
     qreal m_scrollRemainder = 0.0;  // 滚轮角度余数（trackpad 细粒度累计成整行）
+
+    // ---- resize trailing debounce（§4.6）----
+    QTimer *m_resizeDebounce = nullptr; // 80ms trailing（停手才落 session resize）
+    bool m_gridApplied = false; // 首次定版闸：true 前的 resize 立即生效（首帧尺寸不错）
 };

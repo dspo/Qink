@@ -4,6 +4,7 @@
 
 #include <QFile>
 #include <QFileInfo>
+#include <QStringList>
 
 #include <cerrno>
 #include <cstring>
@@ -21,37 +22,125 @@
 #include <unistd.h>
 
 #if defined(__APPLE__)
-#include <libproc.h> // proc_pidpath：前台命令全路径（#5 进程名获取）
+#include <sys/sysctl.h> // KERN_PROCARGS2：前台命令完整 argv（#5 升级）
 #endif
 
 namespace {
 
-// 前台命令名（#5）：取进程组首进程（作业控制 shell 建前台作业时以组内首个
-// 进程为组长，pid==pgid）的可执行名 basename。
-//   macOS：proc_pidpath 全路径 → basename；
-//   Linux：/proc/<pgid>/cmdline 的 argv[0] → basename（comm 被内核截到
-//          15 字节，只作 cmdline 不可读时的兜底）。
+// 标题用前台命令行的显示上限：超长截断加「…」（§7.5 标题合成，页签宽度
+// 有限；32 与 Ghostty/主流终端的页签默认宽度手感一致）
+constexpr int kForegroundTitleMaxChars = 32;
+
+// argv 归一化：argv[0] 取 basename、参数单空格连接、折叠空白、剥离控制
+// 字符（子进程 argv 理论上可含任意字节，标题是显示层，不能照搬）。空 argv
+// 或 argv[0] 归不出名字返回空串，调用方按「拿不到」处理
+QString normalizeCommandLine(const QStringList &argv)
+{
+    if (argv.isEmpty())
+        return {};
+    const QString argv0 = QFileInfo(argv.first()).fileName();
+    if (argv0.isEmpty())
+        return {};
+    QString joined = argv0;
+    for (int i = 1; i < argv.size(); ++i)
+        joined += QLatin1Char(' ') + argv.at(i);
+
+    QString clean;
+    clean.reserve(joined.size());
+    bool lastWasSpace = false;
+    for (const QChar c : joined) {
+        if (c.category() == QChar::Other_Control)
+            continue; // 控制字符剥离（\n/\t/\x7f 等一律不进标题）
+        if (c.isSpace()) {
+            if (!lastWasSpace) {
+                clean += QLatin1Char(' '); // 空白折叠成单空格
+                lastWasSpace = true;
+            }
+            continue;
+        }
+        clean += c;
+        lastWasSpace = false;
+    }
+    while (clean.endsWith(QLatin1Char(' ')))
+        clean.chop(1);
+    if (clean.isEmpty())
+        return {};
+    if (clean.size() > kForegroundTitleMaxChars)
+        return clean.left(kForegroundTitleMaxChars) + QStringLiteral("…");
+    return clean;
+}
+
+#if defined(__APPLE__)
+// KERN_PROCARGS2 缓冲布局（libproc 惯例，ps 同款解析）：
+//   int argc | exec_path（NUL 结尾）| 对齐填充 NUL | argv 共 argc 条
+//   （NUL 分隔）| envp 直到缓冲尾
+QString procArgsCommandLine(pid_t pid)
+{
+    int mib[3] = {CTL_KERN, KERN_PROCARGS2, pid};
+    size_t size = 0;
+    if (::sysctl(mib, 3, nullptr, &size, nullptr, 0) != 0 || size <= sizeof(int))
+        return {};
+    QByteArray buf(static_cast<qsizetype>(size), Qt::Uninitialized);
+    if (::sysctl(mib, 3, buf.data(), &size, nullptr, 0) != 0 || size <= sizeof(int))
+        return {};
+    int argc = 0;
+    std::memcpy(&argc, buf.constData(), sizeof(int));
+    if (argc <= 0)
+        return {};
+    const char *p = buf.constData() + sizeof(int);
+    const char *end = buf.constData() + static_cast<qsizetype>(size);
+    // 跳 exec_path 与对齐填充（一串 NUL）
+    while (p < end && *p != '\0')
+        ++p;
+    while (p < end && *p == '\0')
+        ++p;
+    QStringList argv;
+    argv.reserve(argc);
+    for (int i = 0; i < argc && p < end; ++i) {
+        const char *start = p;
+        while (p < end && *p != '\0')
+            ++p;
+        argv.append(QString::fromLocal8Bit(start, p - start));
+        ++p; // 越过条目间 NUL
+    }
+    return normalizeCommandLine(argv);
+}
+#endif
+
+// 前台命令行（#5 升级）：取进程组首进程（作业控制 shell 建前台作业时以组内
+// 首个进程为组长，pid==pgid）的完整 argv，经 normalizeCommandLine 归一化。
+//   macOS：sysctl KERN_PROCARGS2（proc_pidpath 只有可执行路径，拿不到参数，
+//          旧实现只报 basename 的原因）；
+//   Linux：/proc/<pgid>/cmdline 的 NUL 分隔 argv 原样取（comm 被内核截到
+//          15 字节且无参数，只作 cmdline 不可读时的兜底）。
 // 拿不到（组长刚退出等竞态）返回空串，调用方按空闲上报
-QString foregroundProcessName(pid_t pgid)
+QString foregroundCommandLine(pid_t pgid)
 {
 #if defined(__APPLE__)
-    std::vector<char> buf(4 * 1024, '\0');
-    if (::proc_pidpath(pgid, buf.data(), static_cast<uint32_t>(buf.size())) > 0)
-        return QFileInfo(QString::fromLocal8Bit(buf.data())).fileName();
+    const QString fromArgs = procArgsCommandLine(pgid);
+    if (!fromArgs.isEmpty())
+        return fromArgs;
+    return {};
 #else
+    QStringList argv;
     QFile cmd(QStringLiteral("/proc/%1/cmdline").arg(qint64(pgid)));
     if (cmd.open(QIODevice::ReadOnly)) {
         const QByteArray all = cmd.readAll();
-        const qsizetype nul = all.indexOf('\0');
-        const QByteArray argv0 = nul >= 0 ? all.left(nul) : all;
-        if (!argv0.isEmpty())
-            return QFileInfo(QString::fromLocal8Bit(argv0)).fileName();
+        const QList<QByteArray> items = all.split('\0');
+        for (const QByteArray &item : items) {
+            if (!item.isEmpty())
+                argv.append(QString::fromLocal8Bit(item));
+        }
+        if (!argv.isEmpty())
+            return normalizeCommandLine(argv);
     }
+    // cmdline 不可读兜底：comm 只给可执行名（可能带方括号等内核装饰），
+    // 过一遍归一化拿 basename 形态
     QFile comm(QStringLiteral("/proc/%1/comm").arg(qint64(pgid)));
     if (comm.open(QIODevice::ReadOnly))
-        return QString::fromLocal8Bit(comm.readAll().trimmed());
+        return normalizeCommandLine({QString::fromLocal8Bit(comm.readAll().trimmed())});
+    return {};
 #endif
-    return QString();
 }
 
 } // namespace
@@ -349,7 +438,7 @@ void Pty::pollForegroundCommand()
         fg = 0; // 对端已关等：按空闲
     QString name;
     if (fg > 0 && fg != static_cast<pid_t>(m_pid))
-        name = foregroundProcessName(fg);
+        name = foregroundCommandLine(fg);
     if (name == m_foregroundCommand)
         return;
     m_foregroundCommand = name;
