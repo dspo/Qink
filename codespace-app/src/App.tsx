@@ -10,6 +10,9 @@
  * （DiffView 的 hunk 头按钮），成功后刷新状态 → statusToken 递增，
  * DiffView / HistoryPanel 按既有纪律自动重载（新提交进 log 图）。
  * 主区三态互斥的路由裁决在 selection.ts（纯函数，bun test 直接测）。
+ * 会内 UI 态保留：WebEngineView hide 即卸载、页面重载态归零——桥常驻
+ * Loader 外，selection/expanded/sideTab 经 ui-state.ts 防抖写桥的 uiState
+ * 属性，连桥时读回恢复（pagehide / hidden / cleanup 三路 flush 兜底）。
  */
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { connectBridge } from "./bridge/connect";
@@ -35,6 +38,13 @@ import {
   selectFile as routeFile,
 } from "./selection";
 import { baseName, breadcrumbs, chainFromRoot, dirsToRefresh } from "./tree";
+import {
+  createUiStateWriter,
+  restoreUiState,
+  serializeUiState,
+  type SideTab,
+  type UiStateWriter,
+} from "./ui-state";
 import { TreeView, type DirState } from "./components/Tree";
 import { Preview } from "./components/Preview";
 import { ChangesPanel } from "./components/ChangesPanel";
@@ -54,8 +64,6 @@ const noopSubscribe = () => () => {};
 const initialGitSnapshot = () => INITIAL_GIT_SNAPSHOT;
 const initialCommitSnapshot = () => INITIAL_COMMIT_SNAPSHOT;
 const initialHunkSnapshot = () => INITIAL_HUNK_SNAPSHOT;
-
-type SideTab = "files" | "changes" | "history";
 
 export function App() {
   const [session, setSession] = useState<Session | null>(null);
@@ -85,6 +93,9 @@ export function App() {
   useEffect(() => {
     dirsRef.current = dirs;
   }, [dirs]);
+
+  // 会内 UI 态写桥器（防抖）：随连桥建立，cleanup / pagehide / hidden 三路 flush
+  const uiWriterRef = useRef<UiStateWriter | null>(null);
 
   /** 懒加载一个目录（幂等重入：重复调用就是刷新） */
   const loadDir = useCallback((path: string) => {
@@ -116,6 +127,20 @@ export function App() {
         const rpc = createRpc(bridge);
         const current: Session = { bridge, rpc, api: createFsApi(rpc), git: createGitApi(rpc) };
         sessionRef.current = current;
+        // 防抖写桥 + 卸载兜底：WebEngineView hide 即卸载，定时器不跑——
+        // pagehide / visibilitychange:hidden / effect cleanup 三路 flush 落地最后一批
+        const writer = createUiStateWriter((json) => bridge.reportUiState(json));
+        uiWriterRef.current = writer;
+        const flushUi = () => writer.flush();
+        const onVisibility = () => {
+          if (document.visibilityState === "hidden") flushUi();
+        };
+        window.addEventListener("pagehide", flushUi);
+        document.addEventListener("visibilitychange", onVisibility);
+        offs.push(() => {
+          window.removeEventListener("pagehide", flushUi);
+          document.removeEventListener("visibilitychange", onVisibility);
+        });
         setSession(current);
         setRoot(bridge.root);
         setDark(bridge.dark);
@@ -128,6 +153,7 @@ export function App() {
             setDirs(new Map());
             setExpanded(new Set([next]));
             setSelection(EMPTY_SELECTION);
+            setSideTab("files");
             watchedRef.current = new Set();
             dirTokensRef.current = new Map();
             bridge.reportTitle(baseName(next) || next);
@@ -139,9 +165,26 @@ export function App() {
             for (const dir of dirsToRefresh(paths, [...dirsRef.current.keys()])) loadDir(dir);
           }),
         );
-        bridge.reportTitle(baseName(bridge.root) || bridge.root);
-        setExpanded(new Set([bridge.root]));
-        loadDir(bridge.root);
+        // 读回会内寄存态（桥常驻 Loader 外）：非法 / 空 / root 不符 → fresh。
+        // 恢复 selection 即按既有路由挂 Preview/DiffView/CommitDiffView 触发加载；
+        // 展开活动路径祖先链 + 已展开目录逐一懒加载；reportTitle 与选择态对齐
+        const restored = restoreUiState(bridge.uiState, bridge.root);
+        const selection = restored?.selection ?? EMPTY_SELECTION;
+        const active = activePath(selection) || bridge.root;
+        const chain = chainFromRoot(bridge.root, active);
+        // chain 含 active 自身；活动路径是文件时只展开其祖先目录
+        const ancestors = active === bridge.root ? chain : chain.slice(0, -1);
+        const expandedPaths = new Set([bridge.root, ...(restored?.expanded ?? []), ...ancestors]);
+        setExpanded(expandedPaths);
+        setSelection(selection);
+        setSideTab(restored?.sideTab ?? "files");
+        if (selection.commit) {
+          const { path, commit } = selection.commit;
+          bridge.reportTitle(`${shortHash(commit.hash)} · ${path ? baseName(path) : "仓库历史"}`);
+        } else {
+          bridge.reportTitle(baseName(active) || active);
+        }
+        for (const dir of expandedPaths) loadDir(dir);
       })
       .catch((failure: unknown) => {
         if (disposed) return;
@@ -150,10 +193,20 @@ export function App() {
     return () => {
       disposed = true;
       for (const off of offs) off();
+      uiWriterRef.current?.flush();
+      uiWriterRef.current?.dispose();
+      uiWriterRef.current = null;
       sessionRef.current?.rpc.dispose();
       sessionRef.current = null;
     };
   }, [loadDir]);
+
+  // UI 态变更 → 防抖写桥（root 切换后状态已重置，自然写入 fresh）
+  useEffect(() => {
+    const writer = uiWriterRef.current;
+    if (!session || !root || !writer) return;
+    writer.write(serializeUiState({ root, expanded, selection, sideTab }));
+  }, [session, root, expanded, selection, sideTab]);
 
   // Git 状态会话：随 session/root 重建（root 切换即重查）；fsChanged 防抖在会话内部
   const gitSession = useMemo(

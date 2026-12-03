@@ -1,8 +1,12 @@
 /**
  * 文件树：懒加载渲染。目录行的展开态由 App 持有；这里只按 dirs/expanded
  * 画形。隐藏文件过滤、排序在数据层已完成（fs.readDir / visibleEntries）。
+ * 文件图标：file-icon.ts 纯映射出形状键 + 配色，这里按键画 inline SVG
+ * （clean-room 自绘，零依赖）；符号链接右下角叠箭头。
  */
+import type { ReactNode } from "react";
 import type { FsEntry, GitFileStatus } from "../bridge/types";
+import { fileIconFor } from "../file-icon";
 import { STATUS_META } from "../git";
 import { visibleEntries } from "../tree";
 
@@ -40,17 +44,100 @@ function FolderIcon({ open }: { open: boolean }) {
   );
 }
 
-function FileIcon({ symlink }: { symlink: boolean }) {
+/** 形状键 → 字形（16 视口统一描边；填充色由外层 svg 的 currentColor 驱动） */
+function iconGlyph(key: string): ReactNode {
+  switch (key) {
+    case "code": // 代码尖括号 < >
+      return <path d="M6 5 L3 8 L6 11 M10 5 L13 8 L10 11" />;
+    case "braces": // 花括号 { }
+      return (
+        <path d="M6 3.5 C4.8 3.5 5.2 6.5 3.8 8 C5.2 9.5 4.8 12.5 6 12.5 M10 3.5 C11.2 3.5 10.8 6.5 12.2 8 C10.8 9.5 11.2 12.5 10 12.5" />
+      );
+    case "text": // 文本行
+      return <path d="M4 4.5 H12 M4 8 H12 M4 11.5 H9" />;
+    case "hash": // # 记号（样式选择器）
+      return <path d="M6.4 3.5 L5.2 12.5 M10.8 3.5 L9.6 12.5 M3.8 6 H12.6 M3.4 10 H12.2" />;
+    case "markup": // </> 标记
+      return <path d="M5 5 L2.5 8 L5 11 M11 5 L13.5 8 L11 11 M9.2 4 L6.8 12" />;
+    case "qml": // Q 记号（Qt Quick）
+      return (
+        <>
+          <circle cx="7.5" cy="7.5" r="4" />
+          <path d="M9.5 9.5 L12.5 12.5" />
+        </>
+      );
+    case "yaml": // 列表项
+      return (
+        <>
+          <path d="M7 4.5 H12.5 M7 8 H12.5 M7 11.5 H12.5" />
+          <circle cx="4" cy="4.5" r="0.9" fill="currentColor" stroke="none" />
+          <circle cx="4" cy="8" r="0.9" fill="currentColor" stroke="none" />
+          <circle cx="4" cy="11.5" r="0.9" fill="currentColor" stroke="none" />
+        </>
+      );
+    case "git": // 分支
+      return (
+        <>
+          <path d="M5 4.5 V11.5 M5 6.5 C5 9 11 7.5 11 10" />
+          <circle cx="5" cy="3.2" r="1.4" />
+          <circle cx="5" cy="12.8" r="1.4" />
+          <circle cx="11" cy="11.5" r="1.4" />
+        </>
+      );
+    case "image": // 相框山形
+      return (
+        <>
+          <rect x="2.5" y="3.5" width="11" height="9" rx="1" />
+          <path d="M3.5 10.5 L6.5 7.5 L8.5 9.5 L10 8 L12.5 10.5" />
+          <circle cx="10.3" cy="6" r="0.8" />
+        </>
+      );
+    case "config": // 配置滑杆
+      return (
+        <>
+          <path d="M3 4.5 H13 M3 8 H13 M3 11.5 H13" />
+          <circle cx="6" cy="4.5" r="1.3" fill="var(--bg)" />
+          <circle cx="10.5" cy="8" r="1.3" fill="var(--bg)" />
+          <circle cx="5" cy="11.5" r="1.3" fill="var(--bg)" />
+        </>
+      );
+    case "lock": // 挂锁
+      return (
+        <>
+          <rect x="4" y="7" width="8" height="6" rx="1" />
+          <path d="M5.5 7 V5.5 C5.5 3 10.5 3 10.5 5.5 V7" />
+        </>
+      );
+    case "terminal": // 终端提示符
+      return (
+        <>
+          <rect x="2.5" y="3.5" width="11" height="9" rx="1" />
+          <path d="M5 6.5 L7 8 L5 9.5 M8.5 10 H11" />
+        </>
+      );
+    default: // 默认文档折角
+      return <path d="M4 2.5 H9.5 L12.5 5.5 V13.5 H4 Z M9.5 2.5 V5.5 H12.5" />;
+  }
+}
+
+function FileIcon({ name, kind }: { name: string; kind: FsEntry["kind"] }) {
+  const spec = fileIconFor(name, kind);
   return (
-    <svg className="tree-icon" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
-      <path
-        d="M4 2.5 H9.5 L12.5 5.5 V13.5 H4 Z M9.5 2.5 V5.5 H12.5"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="1.2"
-        strokeLinejoin="round"
-      />
-      {symlink && <path d="M6 10.5 H9.5 M8 9 L9.5 10.5 L8 12" fill="none" stroke="currentColor" strokeWidth="1.1" />}
+    <svg
+      className="tree-icon"
+      viewBox="0 0 16 16"
+      width="14"
+      height="14"
+      aria-hidden="true"
+      style={spec.color ? { color: spec.color } : undefined}
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      {iconGlyph(spec.key)}
+      {kind === "symlink" && <path d="M9 13 H13 M11.3 11.3 L13 13 L11.3 14.7" strokeWidth="1.1" />}
     </svg>
   );
 }
@@ -113,7 +200,7 @@ function FileRow({ entry, ...props }: ChildrenProps & { entry: FsEntry }) {
       onClick={() => onSelectFile(entry.path)}
       title={entry.kind === "symlink" ? `${entry.path}（符号链接）` : entry.path}
     >
-      <FileIcon symlink={entry.kind === "symlink"} />
+      <FileIcon name={entry.name} kind={entry.kind} />
       <span className={`tree-name${status ? ` git-${status}` : ""}`}>{entry.name}</span>
       {status && (
         <span className={`git-badge git-${status}`} title={STATUS_META[status].label} aria-label={STATUS_META[status].label}>

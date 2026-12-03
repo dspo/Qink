@@ -16,6 +16,10 @@ export class FakeCodespaceBridge implements CodespaceBridge {
   readonly requests: RecordedRequest[] = [];
   /** 页面上报的标题，按序保留 */
   readonly titles: string[] = [];
+  /** 会内 UI 态寄存（内存；空串 = 无寄存） */
+  uiState = "";
+  /** 页面寄存的 UI 态 JSON，按序保留（写入留痕） */
+  readonly uiStates: string[] = [];
   /** 当前登记监听的路径集合（watch/unwatch 维护） */
   readonly watched = new Set<string>();
   readonly responseHandlers: ((id: number, resultJson: string) => void)[] = [];
@@ -30,6 +34,11 @@ export class FakeCodespaceBridge implements CodespaceBridge {
 
   reportTitle(title: string): void {
     this.titles.push(title);
+  }
+
+  reportUiState(json: string): void {
+    this.uiState = json;
+    this.uiStates.push(json);
   }
 
   request(id: number, method: FsMethod, paramsJson: string): void {

@@ -1195,6 +1195,11 @@ int run(QQmlApplicationEngine *engine)
             check(cached["diff"].toString().contains("ALPHA") && !cached["diff"].toString().contains("OMEGA"),
                   "gitStageHunk：暂存区仅含第一 hunk");
             check(work["diff"].toString().contains("OMEGA"), "gitStageHunk：工作树仍含第二 hunk");
+
+            // uiState：页面 UI 态读写往返（会内保留基座，桥常驻于视图 Loader 外）
+            csBridge->setUiState(QStringLiteral("{\"selected\":\"/x.ts\",\"sideTab\":\"files\"}"));
+            check(csBridge->uiState() == QStringLiteral("{\"selected\":\"/x.ts\",\"sideTab\":\"files\"}"),
+                  "uiState：页面态读写往返");
         }
 
         QDir(qEnvironmentVariable("STEER_STATE_ROOT")).removeRecursively();

@@ -52,6 +52,7 @@ interface QtCodespaceObject {
   root?: unknown;
   dark?: unknown;
   title?: unknown;
+  uiState?: unknown;
   request(id: number, method: string, paramsJson: string): void;
   watch(pathsJson: string): void;
   unwatch(pathsJson: string): void;
@@ -80,9 +81,15 @@ function adaptQtBridge(raw: QtCodespaceObject): CodespaceBridge {
     get dark() {
       return raw.dark === true;
     },
+    get uiState() {
+      return String(raw.uiState ?? "");
+    },
     // 带 WRITE 的属性：QWebChannel 客户端赋值即写回宿主
     reportTitle: (title) => {
       raw.title = title;
+    },
+    reportUiState: (json) => {
+      raw.uiState = json;
     },
     request: (id, method: FsMethod, paramsJson) => raw.request(id, method, paramsJson),
     watch: (paths) => raw.watch(JSON.stringify(paths)),

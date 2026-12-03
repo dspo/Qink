@@ -30,6 +30,9 @@ class CodespaceBridge : public QObject {
     Q_PROPERTY(bool dark READ dark WRITE setDark NOTIFY darkChanged)
     // 页面 → 宿主：当前预览文件名/目录名，sheet 转写自己的 SheetHandle
     Q_PROPERTY(QString title READ title WRITE setTitle NOTIFY titleChanged)
+    // 页面 UI 态（选中文件/展开目录/侧栏标签等 JSON）：页面写、重载读。
+    // 桥在视图 Loader 外常驻，hide即卸载重载页面后据此恢复会内状态（不跨重启）
+    Q_PROPERTY(QString uiState READ uiState WRITE setUiState NOTIFY uiStateChanged)
 
 public:
     explicit CodespaceBridge(QObject *parent = nullptr);
@@ -41,6 +44,8 @@ public:
     void setDark(bool dark);
     QString title() const { return m_title; }
     void setTitle(const QString &title);
+    QString uiState() const { return m_uiState; }
+    void setUiState(const QString &uiState);
 
     // 页面 → 宿主：一次 fs 请求。method ∈ {readDir, readText, probe, readImage,
     // readRange}，paramsJson 是 JSON 对象字符串。结果经 response(id, resultJson)
@@ -57,6 +62,7 @@ signals:
     void rootChanged();
     void darkChanged();
     void titleChanged();
+    void uiStateChanged();
     // 宿主 → 页面：request 的应答（id 对账）
     void response(int id, const QString &resultJson);
     // 宿主 → 页面：监听路径发生变更（防抖后的绝对路径数组 JSON）
@@ -91,6 +97,7 @@ private:
     QString m_root;          // canonical 绝对路径
     bool m_dark = false;
     QString m_title;
+    QString m_uiState;
     QFileSystemWatcher *m_watcher = nullptr;
     QTimer *m_debounce = nullptr;
     QStringList m_pendingChanges;

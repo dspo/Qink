@@ -144,8 +144,13 @@ export interface CodespaceBridge {
   readonly root: string;
   /** 外壳主题是否深色（宿主同步；页面不读 prefers-color-scheme） */
   readonly dark: boolean;
+  /** 会内 UI 态寄存（JSON 字符串；桥常驻视图 Loader 外，页面重载后读回）。
+   * 空串 = 无寄存（跨重启 / 首次进入），页面按 fresh 启动 */
+  readonly uiState: string;
   /** 页面 → 宿主：页签标题（当前预览文件名或目录名） */
   reportTitle(title: string): void;
+  /** 页面 → 宿主：寄存会内 UI 态（selection/expanded/sideTab，见 ui-state.ts） */
+  reportUiState(json: string): void;
   /** 页面 → 宿主：一次 fs 请求；结果经 onResponse 以同 id 投回 */
   request(id: number, method: FsMethod, paramsJson: string): void;
   /** 登记要监听的绝对路径（已展开目录 + 当前预览文件） */

@@ -112,6 +112,14 @@ void CodespaceBridge::setTitle(const QString &title)
     emit titleChanged();
 }
 
+void CodespaceBridge::setUiState(const QString &uiState)
+{
+    if (m_uiState == uiState)
+        return;
+    m_uiState = uiState;
+    emit uiStateChanged();
+}
+
 QString CodespaceBridge::resolveInside(const QString &path) const
 {
     if (m_root.isEmpty() || path.isEmpty())

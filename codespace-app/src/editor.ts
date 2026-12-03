@@ -8,7 +8,8 @@
  *    indentUnit 两空格、括号匹配、选区同词高亮；
  *  - Mod-s（mac ⌘S / 其余 Ctrl+S）经 Prec.high 键道劫给 onSave——readOnly 也
  *    吞掉（return true），别让浏览器「保存网页」对话框漏进来；
- *  - 语言高亮：@codemirror/language-data 按文件名匹配 LanguageDescription，
+ *  - 语言高亮：.qml 特判同步接自实现的 qmlLanguage（StreamLanguage，无懒加载
+ *    chunk）；其余按文件名匹配 @codemirror/language-data 的 LanguageDescription，
  *    异步 load() 后经 Compartment 重配（grammar 各自 chunk-* 懒加载）；
  *  - 主题：dark → oneDark，light → defaultHighlightStyle；外壳 chrome（背景 /
  *    行号槽 / 字体 / 搜索面板）吃 app.css 的 CSS 变量，明暗即换即随。chrome
@@ -35,6 +36,7 @@ import { languages } from "@codemirror/language-data";
 import { oneDark } from "@codemirror/theme-one-dark";
 import type { GitBlameLine } from "./bridge/types";
 import { blameGutterExtension, hideBlameTooltip, setBlameData } from "./blame-gutter";
+import { qmlLanguage } from "./qml-language";
 import { baseName } from "./tree";
 
 /** 明暗语法主题（chrome 主题另外静态挂载，见文件头注记） */
@@ -131,6 +133,9 @@ export function createCodeEditor(options: CodeEditorOptions): CodeEditor {
   const blameCompartment = new Compartment();
   let blameMounted = false;
   let destroyed = false;
+  const fileName = baseName(options.path);
+  // QML 高亮是零依赖的同步 StreamLanguage：创建即挂，不走懒加载道
+  const isQml = /\.qml$/i.test(fileName);
   const view = new EditorView({
     parent: options.parent,
     state: EditorState.create({
@@ -160,20 +165,21 @@ export function createCodeEditor(options: CodeEditorOptions): CodeEditor {
         keymap.of([...defaultKeymap, ...historyKeymap, ...searchKeymap, indentWithTab]),
         themeCompartment.of(themeExtensions(options.dark)),
         chromeTheme,
-        languageCompartment.of([]),
+        languageCompartment.of(isQml ? qmlLanguage() : []),
         blameCompartment.of([]),
         EditorState.readOnly.of(options.readOnly),
         EditorView.editable.of(!options.readOnly),
         EditorView.updateListener.of((update) => {
           if (update.docChanged) options.onChange(update.state.doc.toString());
         }),
-        EditorView.contentAttributes.of({ "aria-label": baseName(options.path) }),
+        EditorView.contentAttributes.of({ "aria-label": fileName }),
       ],
     }),
   });
   // 语言按文件名匹配（扩展名 / 特殊文件名由 language-data 的表承担），
-  // grammar 动态 import 懒加载；装载失败保持纯文本，不影响编辑
-  const description = LanguageDescription.matchFilename(languages, baseName(options.path));
+  // grammar 动态 import 懒加载；装载失败保持纯文本，不影响编辑。
+  // .qml 已同步挂载，不进此道
+  const description = isQml ? null : LanguageDescription.matchFilename(languages, fileName);
   if (description) {
     description
       .load()
