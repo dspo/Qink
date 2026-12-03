@@ -53,6 +53,7 @@ import {
   type UserEntry,
 } from "./transcript";
 import { composerFor, resetComposers, setOpenSection, unbindComposerUi } from "./composer";
+import { clearAskDraft, resetAskDrafts } from "./ask-drafts";
 
 /** 会话条目里 type 为 "custom" 的条目（customType + data 原样保留） */
 export type CustomEntry = Extract<SessionEntry, { type: "custom" }>;
@@ -1402,6 +1403,8 @@ function retireAsk(id: string, toolCallId: string): void {
   const next = current.pendingAsks.filter((ask) => ask.toolCallId !== toolCallId);
   if (next.length === current.pendingAsks.length) return;
   patchView(id, { pendingAsks: next });
+  // 请求结束：这张卡的草稿（分页/选择/Other 文字）一并退休
+  clearAskDraft(toolCallId);
   resumeAfterAnswer(id);
 }
 
@@ -1458,6 +1461,7 @@ function retireAsksForUserTurn(id: string, command: "prompt" | "steer" | "follow
   if (!current || asks.length === 0) return;
   const client = clientOf();
   patchView(id, { pendingAsks: [] });
+  for (const ask of asks) clearAskDraft(ask.toolCallId);
   if (client) {
     for (const ask of asks) {
       if (!ask.seeded && command === "prompt") continue;
@@ -2253,6 +2257,7 @@ export function resetStore(): void {
   subagentAbortPending.value = {};
   pendingUi.value = {};
   resetComposers();
+  resetAskDrafts();
   extensionEvents.value = [];
   bootPhases.value = [];
   optimisticSeq = 0;

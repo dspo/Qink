@@ -1,13 +1,15 @@
 /**
- * 问题卡的组件测试：分页与 1/n、单选/多选（再点取消）、自定义输入、
- * 「先聊聊这个」的 discuss 答案、Skip 的 cancel，以及收据条目到达后卡片
- * 退休。答案经 store 的 answerAsk 真的发上桥，断言的是线上的 payload。
+ * 问题卡（重设计）的组件测试：分页与 `n / total`、单选点击自动跳题、多选
+ * 切换不推进、Other 行（互斥/附加/自动选中）、全键盘（↑↓/Tab/Space/Enter/
+ * Esc、IME 门）、焦点即意图、草稿按 requestId 保留与退休清理、discuss
+ * 开关移除。答案经 store 的 answerAsk 真的发上桥，断言的是线上的 payload。
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { FakeSessionBridge } from "../bridge/fake";
 import { AskCard } from "./composer/ask-card";
 import { bindBridge, resetStore } from "../store/sessions";
+import { askCardFor } from "../store/ask-drafts";
 
 const SESSION = "test-session";
 
@@ -99,6 +101,10 @@ function lastAskCommand(bridge: FakeSessionBridge): Record<string, unknown> {
   return JSON.parse(line);
 }
 
+function noAskCommand(bridge: FakeSessionBridge): boolean {
+  return !bridge.sent.some((candidate) => JSON.parse(candidate).type === "_zu/ask/answer");
+}
+
 async function mount(questions = QUESTIONS, toolCallId = "tc-1") {
   const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
   bindBridge(bridge);
@@ -113,23 +119,35 @@ async function mount(questions = QUESTIONS, toolCallId = "tc-1") {
   return { bridge, page };
 }
 
+/** 键盘高亮行的内描环（boxShadow inset）是否落在该行 */
+function hasKbdRing(row: HTMLElement | null): boolean {
+  return (row?.getAttribute("style") ?? "").includes("inset 0 0 0 2px");
+}
+
+function key(page: ReturnType<typeof render>, testId: string, init: Record<string, unknown>): void {
+  act(() => fireEvent.keyDown(page.getByTestId(testId), init as never));
+}
+
 beforeEach(() => resetStore());
 afterEach(() => cleanup());
 
 describe("AskCard", () => {
-  test("分页 1/n：每题各自作答，Submit 送 accept 与逐题答案", async () => {
+  test("分页 n / total：单选点击自动跳下一题，多选点选不推进，提交送逐题答案", async () => {
     const { bridge, page } = await mount();
     expect(page.queryByTestId("ask-card")).not.toBeNull();
-    expect(page.queryByTestId("ask-progress")!.textContent).toContain("1");
-    expect(page.queryByTestId("ask-progress")!.textContent).toContain("2");
+    expect(page.queryByTestId("ask-progress")!.textContent).toBe("1 / 2");
     expect(page.getByText("用哪个数据库？")).not.toBeNull();
-    expect(page.getByText("并发更好", { exact: false })).not.toBeNull();
+    expect(page.getByText("（推荐）")).not.toBeNull();
 
+    // 单选：点击即选中并自动跳下一题
     act(() => fireEvent.click(page.queryByTestId("ask-option-1")!));
-    act(() => fireEvent.click(page.queryByTestId("ask-next")!));
     expect(page.getByText("要不要加缓存？")).not.toBeNull();
+    expect(page.queryByTestId("ask-progress")!.textContent).toBe("2 / 2");
+
+    // 多选：切换勾选不推进
     act(() => fireEvent.click(page.queryByTestId("ask-option-0")!));
     act(() => fireEvent.click(page.queryByTestId("ask-option-1")!));
+    expect(page.queryByTestId("ask-progress")!.textContent).toBe("2 / 2");
     act(() => fireEvent.click(page.queryByTestId("ask-submit")!));
 
     expect(lastAskCommand(bridge)).toMatchObject({
@@ -137,94 +155,223 @@ describe("AskCard", () => {
       toolCallId: "tc-1",
       response: {
         action: "accept",
-        answers: [
-          { kind: "option", labels: ["Postgres"] },
-          { kind: "option", labels: ["Redis", "不加"] },
-        ],
+        answers: [{ kind: "option", labels: ["Postgres"] }, { kind: "option", labels: ["Redis", "不加"] }],
       },
     });
   });
 
-  test("翻页回来草稿还在；Back 在第一页禁用", async () => {
+  test("chevron 自由翻页草稿不丢；边界禁用；推荐标记带理由 tooltip", async () => {
     const { page } = await mount();
+    expect(page.queryByTestId("ask-prev")!.getAttribute("aria-disabled")).toBe("true");
+    expect(page.queryByTestId("ask-recommended-1")!.getAttribute("title")).toBe("并发更好");
+
+    // Other 打字（单选页：Other 即选中态），再点选项＝选项让 Other 让位并自动跳题
+    act(() => fireEvent.change(page.queryByTestId("ask-other")!, { target: { value: "先聊聊迁移成本" } }));
+    expect(page.queryByTestId("ask-other-row")!.getAttribute("aria-checked")).toBe("true");
     act(() => fireEvent.click(page.queryByTestId("ask-option-0")!));
-    act(() => fireEvent.click(page.queryByTestId("ask-next")!));
-    act(() => fireEvent.click(page.queryByTestId("ask-back")!));
-    // 选中态经 aria-checked 可观察
+    expect(page.queryByTestId("ask-progress")!.textContent).toBe("2 / 2");
+
+    // 翻回来：选项选中态、Other 文字都在；Other 已让位（未选中）
+    act(() => fireEvent.click(page.queryByTestId("ask-prev")!));
+    expect(page.queryByTestId("ask-progress")!.textContent).toBe("1 / 2");
+    expect((page.queryByTestId("ask-other") as HTMLTextAreaElement).value).toBe("先聊聊迁移成本");
     expect(page.queryByTestId("ask-option-0")!.getAttribute("aria-checked")).toBe("true");
-    expect(page.queryByTestId("ask-option-1")!.getAttribute("aria-checked")).toBe("false");
-    // 回到第一页后 Back 不做事（disabled），至少仍在第一页
-    act(() => fireEvent.click(page.queryByTestId("ask-back")!));
-    expect(page.getByText("用哪个数据库？")).not.toBeNull();
-  });
+    expect(page.queryByTestId("ask-other-row")!.getAttribute("aria-checked")).toBe("false");
 
-  test("单选与多选都能再点取消", async () => {
-    const { bridge, page } = await mount();
-    act(() => fireEvent.click(page.queryByTestId("ask-option-0")!));
-    act(() => fireEvent.click(page.queryByTestId("ask-option-0")!));
+    // 末题的下一题 chevron 禁用
     act(() => fireEvent.click(page.queryByTestId("ask-next")!));
-    act(() => fireEvent.click(page.queryByTestId("ask-option-0")!));
-    act(() => fireEvent.click(page.queryByTestId("ask-option-0")!));
-    act(() => fireEvent.click(page.queryByTestId("ask-submit")!));
-    expect(lastAskCommand(bridge)).toMatchObject({
-      response: {
-        action: "accept",
-        answers: [{ kind: "option", labels: [] }, { kind: "option", labels: [] }],
-      },
-    });
+    expect(page.queryByTestId("ask-next")!.getAttribute("aria-disabled")).toBe("true");
   });
 
-  test("只打字是 custom 答案；选了选项再打字是 option + text 补充", async () => {
+  test("Other：只打字是 custom；多选时 Other 与勾选并存为附加答案", async () => {
+    // 只打字＝custom
     const one = [QUESTIONS[0]!];
     const first = await mount(one, "tc-custom");
     act(() => fireEvent.change(first.page.queryByTestId("ask-other")!, { target: { value: "  用 Mongo  " } }));
+    expect(first.page.queryByTestId("ask-other-row")!.getAttribute("aria-checked")).toBe("true");
     act(() => fireEvent.click(first.page.queryByTestId("ask-submit")!));
     expect(lastAskCommand(first.bridge)).toMatchObject({
       toolCallId: "tc-custom",
       response: { action: "accept", answers: [{ kind: "custom", text: "用 Mongo" }] },
     });
-    // 收据让第一张卡退休，再挂第二张
+    // 收据让第一张卡退休，再挂第二张（卡渲染 pendingAsks[0]，不退休会叠卡）
     act(() => event(first.bridge, { type: "entry_appended", entry: receipt("tc-custom") }));
     await act(async () => {
       await tick();
     });
     cleanup();
 
-    const second = await mount(one, "tc-option-text");
+    // 多选：勾选 + Other 文字＝labels + text 附加
+    const second = await mount([QUESTIONS[1]!], "tc-multi-other");
     act(() => fireEvent.click(second.page.queryByTestId("ask-option-0")!));
-    act(() => fireEvent.change(second.page.queryByTestId("ask-other")!, { target: { value: "先小规模" } }));
+    act(() => fireEvent.change(second.page.queryByTestId("ask-other")!, { target: { value: "再加个本地缓存" } }));
+    expect(second.page.queryByTestId("ask-option-0")!.getAttribute("aria-checked")).toBe("true");
+    expect(second.page.queryByTestId("ask-other-row")!.getAttribute("aria-checked")).toBe("true");
     act(() => fireEvent.click(second.page.queryByTestId("ask-submit")!));
     expect(lastAskCommand(second.bridge)).toMatchObject({
-      toolCallId: "tc-option-text",
-      response: { action: "accept", answers: [{ kind: "option", labels: ["SQLite"], text: "先小规模" }] },
+      toolCallId: "tc-multi-other",
+      response: { action: "accept", answers: [{ kind: "option", labels: ["Redis"], text: "再加个本地缓存" }] },
     });
   });
 
-  test("Chat about this：discuss 带上笔记与倾向的选项", async () => {
-    const { bridge, page } = await mount([QUESTIONS[0]!], "tc-discuss");
-    act(() => fireEvent.click(page.queryByTestId("ask-option-1")!));
-    act(() => fireEvent.click(page.queryByTestId("ask-discuss-toggle")!));
-    expect(page.queryByTestId("ask-discuss-toggle")!.getAttribute("aria-checked")).toBe("true");
-    act(() => fireEvent.change(page.queryByTestId("ask-other")!, { target: { value: "想先聊聊迁移成本" } }));
-    act(() => fireEvent.click(page.queryByTestId("ask-submit")!));
+  test("键盘：↑↓/Tab 循环导航（含 Other 行）、Space 选中/勾选、Enter 进 Other、Esc 回退/忽略", async () => {
+    const { bridge, page } = await mount();
+    const card = () => page.queryByTestId("ask-card")!;
+
+    // 初始不预选
+    expect(hasKbdRing(page.queryByTestId("ask-option-0"))).toBe(false);
+
+    // ArrowDown 逐行：选项 0 → 选项 1 → Other 行 → 回绕选项 0
+    key(page, "ask-card", { key: "ArrowDown" });
+    expect(hasKbdRing(page.queryByTestId("ask-option-0"))).toBe(true);
+    key(page, "ask-card", { key: "ArrowDown" });
+    expect(hasKbdRing(page.queryByTestId("ask-option-1"))).toBe(true);
+    key(page, "ask-card", { key: "ArrowDown" });
+    expect(hasKbdRing(page.queryByTestId("ask-other-row"))).toBe(true);
+    key(page, "ask-card", { key: "ArrowDown" });
+    expect(hasKbdRing(page.queryByTestId("ask-option-0"))).toBe(true);
+
+    // Shift+Tab 反向回到 Other 行；Enter 在 Other 行＝进入输入
+    key(page, "ask-card", { key: "Tab", shiftKey: true });
+    expect(hasKbdRing(page.queryByTestId("ask-other-row"))).toBe(true);
+    key(page, "ask-card", { key: "Enter" });
+    expect((document.activeElement as HTMLElement).getAttribute("data-testid")).toBe("ask-other");
+
+    // 焦点在 Other 行首按 ArrowUp＝离开输入回到行导航（上一行＝选项 1）
+    key(page, "ask-other", { key: "ArrowUp" });
+    expect(hasKbdRing(page.queryByTestId("ask-option-1"))).toBe(true);
+
+    // Space 在单选页＝选中并自动跳题
+    key(page, "ask-card", { key: " " });
+    expect(page.getByText("要不要加缓存？")).not.toBeNull();
+
+    // 多选页 Space＝勾选不推进
+    key(page, "ask-card", { key: "ArrowDown" });
+    key(page, "ask-card", { key: " " });
+    expect(page.queryByTestId("ask-option-0")!.getAttribute("aria-checked")).toBe("true");
+    expect(page.queryByTestId("ask-progress")!.textContent).toBe("2 / 2");
+
+    // Esc 回上一题，草稿还在
+    key(page, "ask-card", { key: "Escape" });
+    expect(page.getByText("用哪个数据库？")).not.toBeNull();
+    expect(page.queryByTestId("ask-option-1")!.getAttribute("aria-checked")).toBe("true");
+    expect(page.queryByTestId("ask-progress")!.textContent).toBe("1 / 2");
+
+    // 首题 Esc＝忽略整张卡（cancel）
+    expect(card()).not.toBeNull();
+    key(page, "ask-card", { key: "Escape" });
+    expect(lastAskCommand(bridge)).toMatchObject({ toolCallId: "tc-1", response: { action: "cancel" } });
+  });
+
+  test("Other 行内 Enter＝继续（末题提交），⌘Enter 直接送，IME 组合期按键不动", async () => {
+    const { bridge, page } = await mount([QUESTIONS[1]!], "tc-kbd-other");
+    act(() => fireEvent.change(page.queryByTestId("ask-other")!, { target: { value: "只加 Redis" } }));
+
+    // IME 组合期的 Enter 是选字，不推进不发命令
+    key(page, "ask-other", { key: "Enter", isComposing: true });
+    expect(noAskCommand(bridge)).toBe(true);
+
+    // ⌘Enter 直接送整卡
+    key(page, "ask-other", { key: "Enter", metaKey: true });
     expect(lastAskCommand(bridge)).toMatchObject({
-      toolCallId: "tc-discuss",
+      toolCallId: "tc-kbd-other",
+      response: { action: "accept", answers: [{ kind: "custom", text: "只加 Redis" }] },
+    });
+  });
+
+  test("焦点即意图：导航过点继续自动补选聚焦项；从未导航＝明确跳过（空答案）", async () => {
+    // 从未导航：继续＝空答案送出（跳过该题）
+    const first = await mount([QUESTIONS[0]!], "tc-skip-empty");
+    act(() => fireEvent.click(first.page.queryByTestId("ask-submit")!));
+    expect(lastAskCommand(first.bridge)).toMatchObject({
+      response: { action: "accept", answers: [{ kind: "option", labels: [] }] },
+    });
+    // 收据退休第一张卡再重挂（卡渲染 pendingAsks[0]，不退休会叠卡）
+    act(() => event(first.bridge, { type: "entry_appended", entry: receipt("tc-skip-empty") }));
+    await act(async () => {
+      await tick();
+    });
+    cleanup();
+
+    // 导航过（但没点选）：继续＝补选聚焦项并落到下一页；第二题未导航空着＝跳过
+    const second = await mount(QUESTIONS, "tc-focus-intent");
+    key(second.page, "ask-card", { key: "ArrowDown" });
+    key(second.page, "ask-card", { key: "ArrowDown" }); // 高亮选项 1
+    act(() => fireEvent.click(second.page.queryByTestId("ask-submit")!));
+    expect(second.page.getByText("要不要加缓存？")).not.toBeNull();
+    act(() => fireEvent.click(second.page.queryByTestId("ask-submit")!));
+    expect(lastAskCommand(second.bridge)).toMatchObject({
+      toolCallId: "tc-focus-intent",
       response: {
         action: "accept",
-        answers: [{ kind: "discuss", notes: "想先聊聊迁移成本", labels: ["Postgres"] }],
+        answers: [{ kind: "option", labels: ["Postgres"] }, { kind: "option", labels: [] }],
       },
     });
   });
 
-  test("Skip 发 cancel；收据条目到达后卡片撤下", async () => {
-    const { bridge, page } = await mount([QUESTIONS[0]!], "tc-skip");
-    act(() => fireEvent.click(page.queryByTestId("ask-cancel")!));
+  test("多选页 Enter／继续钮推进而非切换；主按钮文案随页变化（继续→提交）", async () => {
+    const { bridge, page } = await mount();
+    expect(page.queryByTestId("ask-submit")!.textContent).toBe("继续");
+    act(() => fireEvent.click(page.queryByTestId("ask-option-0")!));
+    expect(page.getByText("要不要加缓存？")).not.toBeNull();
+    expect(page.queryByTestId("ask-submit")!.textContent).toBe("提交");
+
+    // 勾选选项 0，高亮移到选项 1，Enter＝推进（不是切换选项 1，也不重复勾选）
+    key(page, "ask-card", { key: "ArrowDown" });
+    key(page, "ask-card", { key: " " });
+    key(page, "ask-card", { key: "ArrowDown" });
+    key(page, "ask-card", { key: "Enter" });
     expect(lastAskCommand(bridge)).toMatchObject({
-      toolCallId: "tc-skip",
+      toolCallId: "tc-1",
+      response: {
+        action: "accept",
+        answers: [{ kind: "option", labels: ["SQLite"] }, { kind: "option", labels: ["Redis"] }],
+      },
+    });
+  });
+
+  test("discuss 开关已移除：卡片没有 discuss 入口，打字提交不产 discuss 答案", async () => {
+    const { bridge, page } = await mount([QUESTIONS[0]!], "tc-no-discuss");
+    expect(page.queryByTestId("ask-discuss-toggle")).toBeNull();
+    act(() => fireEvent.change(page.queryByTestId("ask-other")!, { target: { value: "想先聊聊" } }));
+    act(() => fireEvent.click(page.queryByTestId("ask-submit")!));
+    const payload = lastAskCommand(bridge) as { response: { answers: Array<{ kind: string }> } };
+    for (const answer of payload.response.answers) expect(answer.kind).not.toBe("discuss");
+    expect(payload.response.answers[0]).toMatchObject({ kind: "custom", text: "想先聊聊" });
+  });
+
+  test("草稿按 requestId 持久化：卸载重挂不丢；收据退休即清理", async () => {
+    const { bridge, page } = await mount(QUESTIONS, "tc-draft");
+    act(() => fireEvent.change(page.queryByTestId("ask-other")!, { target: { value: "草稿还在吗" } }));
+    act(() => fireEvent.click(page.queryByTestId("ask-option-1")!));
+    expect(askCardFor("tc-draft").drafts[0]).toMatchObject({ picked: 1, otherText: "草稿还在吗" });
+
+    // 卸载重挂（模拟切会话回来）：分页位置与草稿都在
+    page.unmount();
+    const again = render(<AskCard sessionId={SESSION} />);
+    expect(again.queryByTestId("ask-progress")!.textContent).toBe("2 / 2");
+    act(() => fireEvent.click(again.queryByTestId("ask-prev")!));
+    expect(again.queryByTestId("ask-option-1")!.getAttribute("aria-checked")).toBe("true");
+    expect((again.queryByTestId("ask-other") as HTMLTextAreaElement).value).toBe("草稿还在吗");
+
+    // 收据到达：卡片退休，草稿一并清理
+    act(() => event(bridge, { type: "entry_appended", entry: receipt("tc-draft") }));
+    await act(async () => {
+      await tick();
+    });
+    expect(again.queryByTestId("ask-card")).toBeNull();
+    expect(askCardFor("tc-draft").drafts[0]).toBeUndefined();
+  });
+
+  test("忽略发 cancel；收据条目到达后卡片撤下", async () => {
+    const { bridge, page } = await mount([QUESTIONS[0]!], "tc-ignore");
+    act(() => fireEvent.click(page.queryByTestId("ask-ignore")!));
+    expect(lastAskCommand(bridge)).toMatchObject({
+      toolCallId: "tc-ignore",
       response: { action: "cancel" },
     });
     expect(page.queryByTestId("ask-card")).not.toBeNull();
-    act(() => event(bridge, { type: "entry_appended", entry: receipt("tc-skip") }));
+    act(() => event(bridge, { type: "entry_appended", entry: receipt("tc-ignore") }));
     await act(async () => {
       await tick();
     });

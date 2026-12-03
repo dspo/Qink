@@ -240,15 +240,18 @@ export const K = {
     decline: "app.trust.decline",
   },
   ask: {
-    progress: "app.ask.progress",
-    recommended: "app.ask.recommended",
-    other: "app.ask.other",
-    discuss: "app.ask.discuss",
-    discussPlaceholder: "app.ask.discussPlaceholder",
-    submit: "app.ask.submit",
-    back: "app.ask.back",
+    /** 问题卡（重设计）：卡的无障碍名、分页读数、chevron 标签 */
+    title: "app.ask.title",
+    page: "app.ask.page",
+    prev: "app.ask.prev",
     next: "app.ask.next",
-    cancel: "app.ask.cancel",
+    /** 「推荐」后缀小字（tooltip 是 recommendedReason 原文，不包键） */
+    recommendedBadge: "app.ask.recommendedBadge",
+    otherPlaceholder: "app.ask.otherPlaceholder",
+    hint: "app.ask.hint",
+    ignore: "app.ask.ignore",
+    continue: "app.ask.continue",
+    submit: "app.ask.submit",
     /** 本仓库补的键：ask_user_question 的结果卡（转录里的问答回执） */
     resultCount: "app.ask.result.count",
     resultSummary: "app.ask.result.summary",
