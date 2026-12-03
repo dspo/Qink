@@ -60,10 +60,13 @@ QString readQrcText(const QString &path)
     return QString::fromUtf8(f.readAll());
 }
 
-// sha256(source \0 dark) 十六进制前 24 位——缓存键足够抗碰撞且文件名短
+// sha256(协议版本 \0 source \0 dark) 十六进制前 24 位——缓存键足够抗碰撞
+// 且文件名短。版本字节：宿主扁平化/色板/边距协议变更时递增（P3 泳道 G
+// 引入 viewBox padding + 深色板扩展 → "mv2"），旧缓存自然失效。
 QString cacheKey(const QString &source, bool dark)
 {
     QCryptographicHash hash(QCryptographicHash::Sha256);
+    hash.addData(QByteArrayLiteral("mv3"));
     hash.addData(source.toUtf8());
     hash.addData(QByteArray(1, dark ? '\x01' : '\x00'));
     return QString::fromLatin1(hash.result().toHex().left(24));

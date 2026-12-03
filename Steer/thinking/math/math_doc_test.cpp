@@ -14,6 +14,7 @@
 #include <QTextCursor>
 #include <QTextDocument>
 #include <QTimer>
+#include <QVariant>
 
 #include "MathDoc.h"
 
@@ -95,7 +96,7 @@ int main(int argc, char **argv)
         "<p>前文 <span data-tex=\"E=mc^2\">占位</span> 后文，"
         "分式 <span data-tex=\"\\frac{a}{b}\">x</span> 与 "
         "<span data-tex=\"\\frac{a}{b}\" data-display=\"true\">y</span>。</p>");
-    const int placed = doc->setHtmlDoc(&td, html);
+    const int placed = doc->setHtmlDoc(&td, html, false);
     check(placed == 3, "3 个 span 全部换为对象");
     check(doc->objectCountDoc(&td) == 3, "文档对象计数 3");
     const QString plain = td.toPlainText();
@@ -129,16 +130,39 @@ int main(int argc, char **argv)
     const QString one = doc->selectionMarkdownDoc(&td, objPos0, objPos0 + 1);
     check(one == QStringLiteral("$E=mc^2$"), "单字符选区重建");
 
+    // ---- markdown 源路径（P3 wave3 泳道 G：md 块行内数学接线）----
+    // QML 侧 inlineSegments 切分产物：令牌化 markdown + {tex, display} 段
+    // 清单；令牌是普通文本字符，穿过 setMarkdown 解析不损伤
+    QTextDocument mdTd;
+    doc->setFontPixels(16.0);
+    const QVariantList mdSpans = {
+        QVariantMap{{QStringLiteral("tex"), QStringLiteral("E=mc^2")},
+                    {QStringLiteral("display"), false}},
+        QVariantMap{{QStringLiteral("tex"), QStringLiteral("\\sum_{i=1}^{n} i")},
+                    {QStringLiteral("display"), true}},
+    };
+    const QString md = QStringLiteral(
+        "## 行内标题\n\n动能 \uE000" "0\uE001 与 display 态 \uE000" "1\uE001 混排。\n\n**粗体**保真。");
+    const int mdPlaced = doc->setMarkdownDoc(&mdTd, md, mdSpans, false);
+    check(mdPlaced == 2, "markdown 路径 2 个令牌全部换为对象");
+    check(doc->objectCountDoc(&mdTd) == 2, "markdown 文档对象计数 2");
+    const QString mdPlain = mdTd.toPlainText();
+    check(!mdPlain.contains(QChar(0xE000)), "markdown 私有区令牌已消化");
+    check(mdPlain.contains(QStringLiteral("动能")), "markdown 正文保真");
+    const QString mdRebuilt = doc->selectionMarkdownDoc(&mdTd, 0, mdTd.characterCount() - 1);
+    check(mdRebuilt.contains(QStringLiteral("$E=mc^2$")), "markdown 路径重建行内 $tex$");
+    check(mdRebuilt.contains(QStringLiteral("$$\\sum_{i=1}^{n} i$$")), "markdown 路径重建 $$tex$$");
+
     // ---- registerRendered + 黑图回退 ----
     const QString goodPng = writePng(dir, QStringLiteral("good.png"), QColor(0, 0, 0, 0));
-    doc->registerRendered(QStringLiteral("E=mc^2"), 16.0, false, goodPng, 42, 14, 11, 4);
+    doc->registerRendered(QStringLiteral("E=mc^2"), 16.0, false, false, goodPng, 42, 14, 11, 4);
     // 20.5px 档产出全不透明黑图 → 应回退 16px 档等比缩放
     const QString blackPng = writePng(dir, QStringLiteral("black.png"), QColor(0, 0, 0, 255));
-    doc->registerRendered(QStringLiteral("E=mc^2"), 20.5, false, blackPng, 54, 18, 14, 5);
+    doc->registerRendered(QStringLiteral("E=mc^2"), 20.5, false, false, blackPng, 54, 18, 14, 5);
 
     doc->setFontPixels(20.5);
     const QString html2 = QStringLiteral("<p>X <span data-tex=\"E=mc^2\">p</span></p>");
-    doc->setHtmlDoc(&td, html2);
+    doc->setHtmlDoc(&td, html2, false);
     const QTextCharFormat fmt2 = firstObjectFormat(&td);
     const double scale = 20.5 / 16.0;
     check(fmt2.property(MathObjectHandler::PropPng).toString()
@@ -151,8 +175,8 @@ int main(int argc, char **argv)
 
     // 正常登记（透明图）@20.5：第三次 setHtml 用真档
     const QString goodPng2 = writePng(dir, QStringLiteral("good2.png"), QColor(0, 0, 0, 0));
-    doc->registerRendered(QStringLiteral("E=mc^2"), 20.5, false, goodPng2, 54, 18, 14, 5);
-    doc->setHtmlDoc(&td, html2);
+    doc->registerRendered(QStringLiteral("E=mc^2"), 20.5, false, false, goodPng2, 54, 18, 14, 5);
+    doc->setHtmlDoc(&td, html2, false);
     const QTextCharFormat fmt3 = firstObjectFormat(&td);
     check(fmt3.property(MathObjectHandler::PropPng).toString()
               == QFileInfo(goodPng2).absoluteFilePath(),
@@ -162,7 +186,7 @@ int main(int argc, char **argv)
     doc->setFontPixels(16.0);
     const QString html3 = QStringLiteral(
         "<p>保留我 <span data-tex=\"E=mc^2\">p</span> 尾巴</p>");
-    doc->setHtmlDoc(&td, html3);
+    doc->setHtmlDoc(&td, html3, false);
     const int beforeCut = td.characterCount();
     const int objPos = firstObjectPos(&td);
     check(objPos >= 0, "cut 前找到对象位置");
@@ -176,6 +200,35 @@ int main(int argc, char **argv)
     check(afterCut.contains(QStringLiteral("保留我")) && afterCut.contains(QStringLiteral("尾巴")),
           "cut 只删对象区间");
     check(td.characterCount() == beforeCut - 1, "cut 后字符数 -1");
+
+    // ---- 颜色维度（P3 泳道 G 续）：dark/light 双档独立键 + 跨色借用 ----
+    doc->setFontPixels(16.0);
+    const QString lightPng = writePng(dir, QStringLiteral("light.png"), QColor(0, 0, 0, 0));
+    doc->registerRendered(QStringLiteral("E=mc^2"), 16.0, false, true, lightPng, 42, 14, 11, 4);
+    const QString htmlDark = QStringLiteral("<p>暗 <span data-tex=\"E=mc^2\">p</span></p>");
+    doc->setHtmlDoc(&td, htmlDark, true);
+    const QTextCharFormat fmtDark = firstObjectFormat(&td);
+    check(fmtDark.property(MathObjectHandler::PropDark).toBool() == true,
+          "dark 片段 PropDark 在位");
+    check(fmtDark.property(MathObjectHandler::PropPng).toString()
+              == QFileInfo(lightPng).absoluteFilePath(),
+          "dark 片段引用 dark 档 PNG（与 light 档同 tex 不串键）");
+
+    // 跨色借用：dark 请求一个仅 light 档已渲染的键（@20.5#lt goodPng2 在
+    // 位、@20.5#dk 未渲染）→ 暂用反色条目顶上，新键进 pending 待渲染
+    // （relayout 到达后换图）
+    doc->setFontPixels(20.5);
+    QTextDocument borrowTd;
+    doc->setHtmlDoc(&borrowTd, html2, true);
+    const QTextCharFormat fmtBorrow = firstObjectFormat(&borrowTd);
+    check(fmtBorrow.property(MathObjectHandler::PropDark).toBool() == true,
+          "借用片段 PropDark 记录请求档");
+    check(fmtBorrow.property(MathObjectHandler::PropPng).toString()
+              == QFileInfo(goodPng2).absoluteFilePath(),
+          "未渲染新色档先跨色借用已渲染反色条目");
+    check(qAbs(fmtBorrow.property(MathObjectHandler::PropWidth).toDouble() - 54.0) < 0.01,
+          "借用条目几何与反色档一致");
+    check(doc->pendingCount() > 0, "跨色借用的目标新键已进渲染队列");
 
     // copySelectionDoc 延迟覆盖路径不崩即过；offscreen 平台剪贴板为空壳，
     // 内容断言已由 selectionMarkdownDoc 内核覆盖

@@ -10,8 +10,12 @@ Item {
     id: root
 
     property string tex: ""
+    // 栅格渲染整数像素档（叶级 Text.pixelSize 整数约束）；0.5px 量化档的
+    // 逻辑呈现由 MathCache 按 ratio 折算 + Image 缩放消化，此处刻意 int
     property int fontSize: 16
     property bool displayMode: false
+    // 字形色档：dark=true 浅色字形（深色主题正文嵌入），false 黑字形
+    property bool dark: false
 
     readonly property var tree: {
         if (tex.length === 0)
@@ -39,7 +43,7 @@ Item {
         node: root.tree
         fontSize: root.fontSize
         displayMode: root.displayMode
-        color: "#000000"
+        color: root.dark ? "#e8e8ea" : "#000000"
         dark: false
         width: implicitWidth
         height: implicitHeight

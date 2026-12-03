@@ -519,7 +519,33 @@
     });
   }
 
-  function flattenSvg(svg) {
+  // viewBox padding 补偿（P3 wave3 泳道 G）：class 等服务图底行贴 viewBox
+  // 下缘（mermaid 布局对 stroke/字形留白不足 + 宿主字体度量差，QtSvg 渲染
+  // 贴边被裁，class 末行成员实测溢出约半行）——统一四向外扩留白，svgSize
+  // 随 viewBox 取到含边距的逻辑宽高，内容 1:1 不缩放。服务侧缓存键含协议
+  // 版本字节（MermaidService cacheKey），旧缓存自然失效。
+  function padViewBox(svg) {
+    return svg.replace(/viewBox="([-\d.]+)[\s,]+([-\d.]+)[\s,]+([\d.]+)[\s,]+([\d.]+)"/, function (all, x, y, w, h) {
+      var pad = 12;
+      var nx = parseFloat(x) - pad;
+      var ny = parseFloat(y) - pad;
+      var nw = parseFloat(w) + pad * 2;
+      var nh = parseFloat(h) + pad * 2;
+      return 'viewBox="' + nx + " " + ny + " " + nw + " " + nh + '"';
+    });
+  }
+
+  // 深色 actor 面（P3 泳道 G）：classic look 的 sequence actor 面是硬编码
+  // 属性 fill="#eaeaea" stroke="#666"（themeVariables/themeCSS 均不达；
+  // QtSvg 不解析 <style> 元素，themeCSS 死路）——扁平化层直接改写属性，
+  // 标签 text 无 fill 属性（默认黑）随盒反色，统一补 actorTextColor。
+  function darkenSequenceActors(svg) {
+    return svg
+      .replace(/fill="#eaeaea" stroke="#666"/g, 'fill="#202024" stroke="#34343c"')
+      .replace(/(<text [^>]*class="actor[^"]*"[^>]*)(>)/g, '$1 fill="#e8e8ea"$2');
+  }
+
+  function flattenSvg(svg, dark) {
     var t0 = now();
     var out = flattenForeignObjects(svg);
     out = out.replace(/<text\b([^>]*)>([\s\S]*?)<\/text>/g, function (all, attrText, inner) {
@@ -529,6 +555,9 @@
     });
     out = sanitizeDashArray(out);
     out = centerNodeLabels(out);
+    if (dark)
+      out = darkenSequenceActors(out);
+    out = padViewBox(out);
     return { svg: out, ms: now() - t0 };
   }
 
@@ -564,9 +593,48 @@
   function themeFor(dark) {
     if (!dark)
       return { startOnLoad: false, securityLevel: "loose", theme: "default", htmlLabels: false, look: "classic", flowchart: { htmlLabels: false, look: "classic" }, gantt: { useWidth: 900 } };
+    // 深色板（P3 wave3 泳道 G）：覆盖 sequence actor 底/框线/信号、alt/loop
+    // 框与标签、note 便签、gantt 条带四态/区段底/网格、class/state 通用面。
+    // 变量不达的死角由 themeCSS 按类名兜底（实测逐图深色对照修正）。
     return { startOnLoad: false, securityLevel: "loose", theme: "dark", htmlLabels: false, look: "classic", flowchart: { htmlLabels: false, look: "classic" }, gantt: { useWidth: 900 },
-      themeVariables: { background: "#1b1b1f", primaryColor: "#202024", primaryTextColor: "#e8e8ea", lineColor: "#8a8a95", fontFamily: "Helvetica" },
-      themeCSS: ".nodeLabel,.edgeLabel{fill:#e8e8ea;}" };
+      themeVariables: {
+        background: "#1b1b1f", fontFamily: "Helvetica",
+        primaryColor: "#202024", primaryTextColor: "#e8e8ea", primaryBorderColor: "#34343c",
+        lineColor: "#8a8a95", textColor: "#e8e8ea", titleColor: "#e8e8ea",
+        secondaryColor: "#26262c", tertiaryColor: "#1f1f24",
+        mainBkg: "#202024", nodeBorder: "#34343c", clusterBkg: "#202024", clusterBorder: "#34343c",
+        edgeLabelBackground: "#1b1b1f", labelBackgroundColor: "#1b1b1f",
+        // sequence：actor 面/框线、生命线、消息、alt/loop 框与标签、note
+        actorBkg: "#202024", actorBorder: "#34343c", actorTextColor: "#e8e8ea", actorLineColor: "#3c3c45",
+        signalColor: "#8a8a95", signalTextColor: "#e8e8ea",
+        labelBoxBkgColor: "#26262c", labelBoxBorderColor: "#34343c", labelTextColor: "#e8e8ea",
+        loopTextColor: "#a0a0a8",
+        noteBkgColor: "#26262c", noteBorderColor: "#34343c", noteTextColor: "#e8e8ea",
+        activationBkgColor: "#26262c", activationBorderColor: "#3c3c45",
+        sequenceNumberColor: "#1b1b1f",
+        // gantt：条带四态/区段底/网格/今日线/外部文字
+        taskBkgColor: "#26262c", taskBorderColor: "#34343c", taskTextColor: "#e8e8ea", taskTextDarkColor: "#e8e8ea", taskTextLightColor: "#e8e8ea", taskTextOutsideColor: "#a0a0a8",
+        activeTaskBkgColor: "#32323a", activeTaskBorderColor: "#8a8a95",
+        doneTaskBkgColor: "#1f1f24", doneTaskBorderColor: "#3c3c45",
+        critBkgColor: "#3d2a34", critBorderColor: "#ff6170", taskTextCritColor: "#e8e8ea",
+        sectionBkgColor: "rgba(32,32,36,0.5)", sectionBkgColor2: "rgba(27,27,31,0.85)", sectionTitleColor: "#a0a0a8",
+        altBackground: "#222228", gridColor: "#2d2d33", todayLineColor: "#ff6170",
+        // class/state 通用面
+        classText: "#e8e8ea", stateBkg: "#202024"
+      },
+      themeCSS: ".nodeLabel,.edgeLabel,.labelText,.classText,.stateText{fill:#e8e8ea;}" +
+        ".actor{fill:#202024;stroke:#34343c;}" +
+        ".actor-line{stroke:#3c3c45;}" +
+        ".messageText,.noteText{fill:#e8e8ea;}" +
+        ".messageLine0,.messageLine1,.loopLine{stroke:#8a8a95;}" +
+        ".labelBox{fill:#26262c;}" +
+        ".loopText{fill:#a0a0a8;}" +
+        ".note{fill:#26262c;stroke:#34343c;}" +
+        ".grid .tick line{stroke:#2d2d33;}" +
+        ".grid .tick text{fill:#a0a0a8;}" +
+        ".taskText,.taskTextOutsideRight,.taskTextOutsideLeft{fill:#e8e8ea;}" +
+        ".sectionTitle{fill:#a0a0a8;}" +
+        ".today{stroke:#ff6170;}" };
   }
 
   var lastDark = null;
@@ -584,7 +652,7 @@
       try {
         ensureReady(dark);
         var res = await mermaid.render("mmd-" + (++seq), String(source));
-        var flat = flattenSvg(res.svg);
+        var flat = flattenSvg(res.svg, dark);
         var size = svgSize(flat.svg);
         done.push({
           id: id, svg: flat.svg, width: size.w, height: size.h,

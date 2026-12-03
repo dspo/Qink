@@ -8,8 +8,9 @@
 //
 // 返回 [{ type, text, lang, start }]，type ∈ md|code|math|quote|hr。
 // P2 追加 math：$$ fence 块级数学（text 为 TeX 源），交 MathBlock 渲染；
-// 行内 $…$ 不在此层（行内机制 B 归 wave2）。mermaid 走 ``` fence、lang=mermaid，
-// 由 MarkdownBlocks 按 lang 分派，拆分层不特殊对待。
+// P3 追加行内数学切分 inlineSegments（md 块内 $…$/$$…$$，机制 B 消费）。
+// mermaid 走 ``` fence、lang=mermaid，由 MarkdownBlocks 按 lang 分派，
+// 拆分层不特殊对待。
 function split(text) {
     const blocks = [];
     const lines = String(text).split("\n");
@@ -106,4 +107,80 @@ function splitIncremental(prevSynced, prevTailStart, newText) {
     for (let i = 0; i < tail.length; i++)
         tail[i].start += prevTailStart;
     return { stable: [], tail: tail, base: prevTailStart, full: false };
+}
+
+// ---- 行内数学切分（P3 wave3 泳道 G）----
+// md 块文本内的 $…$（行内）与 $$…$$（display）切分为段数组：
+//   [{ kind, text, tex, display }]，kind ∈ "text"|"math"。
+// text 段带原文（text），math 段带 TeX 源（tex）与 display 态。
+// 语义（pandoc 简化版）：
+//   - \$ 转义为字面 $；反引号 code span 内不识别数学定界符；
+//   - 开界符后不得紧跟空白、闭界符前不得是空白（价格「$5 和 $10」不误判）；
+//   - 未闭合 $/$$ 流式容忍：按字面文本出段，闭合符到达后下一拍翻转成 math。
+//     增量管线只重拆尾块，块内翻转走既有 setProperty 通路（delegate 存活），
+//     MathRichText.bodyMarkdown 变化即重嵌对象，无需模型层参与。
+function inlineSegments(text) {
+    const s = String(text);
+    const segments = [];
+    let plain = "";
+    let i = 0;
+    let inCode = false;
+    const flushText = function () {
+        if (plain !== "") {
+            segments.push({ kind: "text", text: plain, tex: "", display: false });
+            plain = "";
+        }
+    };
+    while (i < s.length) {
+        const ch = s.charAt(i);
+        if (ch === "`") {
+            inCode = !inCode;
+            plain += ch;
+            i++;
+            continue;
+        }
+        if (inCode || ch !== "$") {
+            plain += ch;
+            i++;
+            continue;
+        }
+        // \$ 转义：字面美元符
+        if (i > 0 && s.charAt(i - 1) === "\\") {
+            plain += ch;
+            i++;
+            continue;
+        }
+        const display = s.charAt(i + 1) === "$";
+        const opener = display ? 2 : 1;
+        const delim = display ? "$$" : "$";
+        const end = s.indexOf(delim, i + opener);
+        if (end < 0) {
+            // 未闭合：流式容忍为字面文本
+            plain += ch;
+            i++;
+            continue;
+        }
+        const tex = s.substring(i + opener, end);
+        // 开界符后不得空白、闭界符前不得空白、内容非空（配对才认数学）
+        if (tex.length === 0 || /^\s/.test(tex) || /\s$/.test(tex)) {
+            plain += ch;
+            i++;
+            continue;
+        }
+        flushText();
+        segments.push({ kind: "math", text: "", tex: tex, display: display });
+        i = end + delim.length;
+    }
+    flushText();
+    return segments;
+}
+
+// md 块是否含行内数学（MarkdownBlocks 分派 MathRichText 路径用）
+function hasInlineMath(text) {
+    const segments = inlineSegments(text);
+    for (let i = 0; i < segments.length; i++) {
+        if (segments[i].kind === "math")
+            return true;
+    }
+    return false;
 }

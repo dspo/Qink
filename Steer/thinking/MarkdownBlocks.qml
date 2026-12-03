@@ -35,6 +35,9 @@ Column {
     property string _syncedText: ""
     property int _tailStart: 0
     property int _seq: 0
+    // 行内数学按需缓存挂载判定：任何 md 块出现行内数学即挂（sticky 到全量
+    // 重置重算——流式只增不减，翻转回无数学不值得拆缓存实例）
+    property bool _mathActive: false
 
     onTextChanged: _sync()
     Component.onCompleted: _sync()
@@ -49,6 +52,11 @@ Column {
             blocks.clear()
             _seq = 0
             _tailStart = 0
+            root._mathActive = false
+        }
+        for (let m = 0; m < res.tail.length && !root._mathActive; m++) {
+            if (res.tail[m].type === "md" && MarkdownSplit.hasInlineMath(res.tail[m].text))
+                root._mathActive = true
         }
         // 尾块合入：首块尽量原行 set（delegate 存活），其余 append
         let i = 0
@@ -85,15 +93,32 @@ Column {
             required property string bLang
             required property string bId
             readonly property bool isTail: index === blocks.count - 1
+            // 行内数学探测（readonly 缓存，随 bText 流式更新）：md 块含
+            // $…$/$$…$$ 时切 MathRichText 路径，无数学保持 MarkdownText 快路径
+            readonly property bool bHasMath: bType === "md" && MarkdownSplit.hasInlineMath(bText)
             width: root.width
             // 尾块才可能在流式里变化；首选项按种类分派，仅翻种类时才换源组件。
             // code+lang=mermaid → MermaidBlock（$$ math 在拆分层已是独立块种类）。
+            // 注释模式恒走 mdEditComp：只读 TextEdit.MarkdownText，行内数学以
+            // $…$ 原文占位呈现（选区协调与对象面互斥，残差记录方案 §9）。
             sourceComponent: bType === "code" ? (bLang === "mermaid" ? mermaidComp : codeComp)
                 : bType === "math" ? mathComp
                 : bType === "quote" ? quoteComp
                 : bType === "hr" ? hrComp
-                : root.selectionController !== null ? mdEditComp : mdComp
+                : root.selectionController !== null ? mdEditComp
+                : bHasMath ? mdMathComp : mdComp
         }
+    }
+
+    // 行内数学按需渲染缓存：块内出现行内数学才挂（Loader.active 门控），
+    // 挂为可见场景成员但移出视口 + 0 尺寸——grabToImage 需要 scene graph
+    // 节点（隐藏页子树拿不到图，render2 泳道实证），Column 布局零占位。
+    Loader {
+        active: root._mathActive
+        x: -3000
+        width: 0
+        height: 0
+        sourceComponent: MathCache { width: 0; height: 0 }
     }
 
     Component {
@@ -268,6 +293,22 @@ Column {
             tex: host.bText
             displayMode: true
             fontSize: 14
+            dark: Theme.dark
+        }
+    }
+
+    // md 块行内数学路径（P3 wave3 泳道 G）：机制 B 对象 PNG + AlignBaseline
+    // 经 MathRichText（bodyMarkdown 源），copy 钩子由其 Keys 拦截生效；
+    // 字形色档随主题（dark 键维度，切换即时重渲）
+    Component {
+        id: mdMathComp
+
+        MathRichText {
+            property var host: parent
+            width: parent.width
+            bodyMarkdown: host.bText
+            bodySize: 14
+            color: Theme.foreground
             dark: Theme.dark
         }
     }

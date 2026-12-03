@@ -1195,6 +1195,9 @@ qt_add_qml_module(render2_shots
     QML_FILES
         script/render2/Render2Shots.qml
         Steer/Theme.qml
+        # MathRichText 行内切分相对 import "../MarkdownSplit.js"：md 源路径
+        # 共用件随 math 子树带上（P3 泳道 G）
+        Steer/thinking/MarkdownSplit.js
         Steer/thinking/mermaid/MermaidBlock.qml
         Steer/thinking/mermaid/mermaid-parse.js
         Steer/thinking/mermaid/mermaid-layout.js
@@ -1244,6 +1247,17 @@ qt_add_resources(render2_shots "math-fonts-bench"
     BASE "${STEER_MATH_FONT_DIR}"
     FILES ${STEER_MATH_FONT_FILES}
 )
+# KaTeX vendor JS 纯 qrc（MathRenderItem/MathBlock 静态 import
+# "vendor/katex-qml.js"——缺它 MathRenderItem 组件编译 Error，MathCache
+# 永久等待零产物；P3 泳道 G 补），bench 双前缀布局
+qt_add_resources(render2_shots "math-vendor-js-bench"
+    PREFIX "/qt/qml/Steer/Steer/thinking/math/vendor"
+    BASE "${CMAKE_CURRENT_SOURCE_DIR}/Steer/thinking/math/vendor"
+    FILES
+        ${CMAKE_CURRENT_SOURCE_DIR}/Steer/thinking/math/vendor/katex-qml.js
+        ${CMAKE_CURRENT_SOURCE_DIR}/Steer/thinking/math/vendor/fontMetrics.js
+        ${CMAKE_CURRENT_SOURCE_DIR}/Steer/thinking/math/vendor/metrics-lookup.js
+)
 target_link_libraries(render2_shots PRIVATE
     Qt6::Quick
     Qt6::Qml
@@ -1257,6 +1271,104 @@ target_include_directories(render2_shots PRIVATE
     Steer/thinking/math
 )
 set_target_properties(render2_shots PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+)
+
+# ---- mathvisual_shots：泳道 G 视觉残差清零验收截图台架（offscreen 不弹窗，
+# 产物型不进 ctest）。md 块行内数学真路径（MarkdownBlocks→MathRichText）+
+# mermaid 深色四图 + display Σ 基线探针 + 0.5px 档栅格对照。产物落
+# build/shots/mathvisual/。运行：QT_QPA_PLATFORM=offscreen ./build/mathvisual_shots
+# （worktree 根执行）
+qt_add_executable(mathvisual_shots
+    script/mathvisual/mathvisual_shots_main.cpp
+)
+# bench 页挂模块根下的 mathvisual/（主程序按 qrc:/qt/qml/Steer/mathvisual/ 装载）；
+# set_source_files_properties 必须先于 qt_add_qml_module
+set_source_files_properties(script/mathvisual/MathVisualShots.qml PROPERTIES
+    QT_RESOURCE_ALIAS "mathvisual/MathVisualShots.qml"
+)
+qt_add_qml_module(mathvisual_shots
+    URI Steer
+    VERSION 1.0
+    # 同 URI 独立模块副本：qmldir 资源名按 target 消歧（同 render2_shots 注）
+    __QT_INTERNAL_DISAMBIGUATE_QMLDIR_RESOURCE
+    OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/mathvisual_shots-qml/Steer"
+    QML_FILES
+        script/mathvisual/MathVisualShots.qml
+        Steer/Theme.qml
+        # MarkdownBlocks 真路径依赖面：md 块分派（code/quote/hr 组件存在但
+        # 本页不实例化 code，CodeCard 类型面随带保型）+ math/mermaid 子树
+        Steer/thinking/MarkdownBlocks.qml
+        Steer/thinking/MarkdownSplit.js
+        Steer/thinking/CodeCard.qml
+        Steer/thinking/Highlight.js
+        Steer/thinking/math/MathBlock.qml
+        Steer/thinking/math/MathNode.qml
+        Steer/thinking/math/MathLeaf.qml
+        Steer/thinking/math/MathRow.qml
+        Steer/thinking/math/MathScript.qml
+        Steer/thinking/math/MathFrac.qml
+        Steer/thinking/math/MathSqrt.qml
+        Steer/thinking/math/MathRoot.qml
+        Steer/thinking/math/MathFence.qml
+        Steer/thinking/math/MathTable.qml
+        Steer/thinking/math/MathUnderOver.qml
+        Steer/thinking/math/mathml-parse.js
+        Steer/thinking/math/MathRichText.qml
+        Steer/thinking/math/MathRenderItem.qml
+        Steer/thinking/math/MathCache.qml
+        Steer/thinking/mermaid/MermaidBlock.qml
+        Steer/thinking/mermaid/mermaid-parse.js
+        Steer/thinking/mermaid/mermaid-layout.js
+    SOURCES
+        src/backend/mermaid/MermaidService.h
+        src/backend/mermaid/MermaidService.cpp
+        Steer/thinking/math/MathDoc.h
+        Steer/thinking/math/MathDoc.cpp
+)
+set_source_files_properties(Steer/Theme.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
+qt_add_resources(mathvisual_shots "mermaid-host"
+    PREFIX "/mermaid"
+    BASE "${CMAKE_CURRENT_SOURCE_DIR}/src/backend/mermaid"
+    FILES
+        src/backend/mermaid/host/host.js
+        src/backend/mermaid/vendor/mermaid.min.js
+        src/backend/mermaid/vendor/happy.sandbox.js
+)
+qt_add_resources(mathvisual_shots "math-fonts"
+    PREFIX "/qt/qml/Steer/thinking/math/fonts"
+    BASE "${STEER_MATH_FONT_DIR}"
+    FILES ${STEER_MATH_FONT_FILES}
+)
+# bench 模块 QML_FILES 保留 Steer/ 源相对路径（/qt/qml/Steer/Steer/...，
+# 同 render2_shots 双前缀惯例）
+qt_add_resources(mathvisual_shots "math-fonts-bench"
+    PREFIX "/qt/qml/Steer/Steer/thinking/math/fonts"
+    BASE "${STEER_MATH_FONT_DIR}"
+    FILES ${STEER_MATH_FONT_FILES}
+)
+# KaTeX vendor JS 纯 qrc（MathBlock 静态 import "vendor/katex-qml.js"），
+# bench 双前缀布局
+qt_add_resources(mathvisual_shots "math-vendor-js-bench"
+    PREFIX "/qt/qml/Steer/Steer/thinking/math/vendor"
+    BASE "${CMAKE_CURRENT_SOURCE_DIR}/Steer/thinking/math/vendor"
+    FILES
+        ${CMAKE_CURRENT_SOURCE_DIR}/Steer/thinking/math/vendor/katex-qml.js
+        ${CMAKE_CURRENT_SOURCE_DIR}/Steer/thinking/math/vendor/fontMetrics.js
+        ${CMAKE_CURRENT_SOURCE_DIR}/Steer/thinking/math/vendor/metrics-lookup.js
+)
+target_link_libraries(mathvisual_shots PRIVATE
+    Qt6::Quick
+    Qt6::Qml
+    Qt6::Gui
+    qjs
+)
+target_include_directories(mathvisual_shots PRIVATE
+    src/backend
+    src/backend/mermaid
+    Steer/thinking/math
+)
+set_target_properties(mathvisual_shots PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
 )
 

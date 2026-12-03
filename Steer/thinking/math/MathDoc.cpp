@@ -14,6 +14,7 @@
 #include <QTextCursor>
 #include <QTextDocument>
 #include <QTimer>
+#include <QVariant>
 #include <QtQml/qqmlengine.h>
 #include <cmath>
 
@@ -43,8 +44,17 @@ QSizeF MathObjectHandler::intrinsicSize(QTextDocument *doc, int posInDocument,
 {
     Q_UNUSED(doc);
     Q_UNUSED(posInDocument);
+    // 基线上盒（P3 泳道 G，display tall-object 行盒补偿）：Qt 对 AlignBaseline
+    // 自定义对象的语义是「盒底 = 文本基线」（ascent=高、descent=0）——整高
+    // 盒会把 PNG 内部基线抬到文本基线上方 (高-基线)px（display Σ 实测偏上）。
+    // 改报「基线以上」高度（min(高, 基线)）：盒顶 = 基线 - 内部基线，盒底 =
+    // 文本基线，PNG 内部基线与文本基线精确重合（行内短对象 高≈基线，行为
+    // 与 wave2 一致）；下伸墨（根号/和式下限）由 drawObject 全图绘出，
+    // 落入行 descent 区。
+    const double height = format.property(MathObjectHandler::PropHeight).toDouble();
+    const double baseline = format.property(MathObjectHandler::PropBaseline).toDouble();
     return QSizeF(format.property(MathObjectHandler::PropWidth).toDouble(),
-                  format.property(MathObjectHandler::PropHeight).toDouble());
+                  qMin(height, baseline));
 }
 
 void MathObjectHandler::drawObject(QPainter *painter, const QRectF &rect, QTextDocument *doc,
@@ -56,11 +66,14 @@ void MathObjectHandler::drawObject(QPainter *painter, const QRectF &rect, QTextD
     painter->save();
     if (!image.isNull()) {
         painter->setRenderHint(QPainter::SmoothPixmapTransform, true);
-        // Quick 侧 rect 已归一化到对象自身坐标系（top 恒 0）：
-        // 直接把 PNG 铺进 rect，基线对齐由 AlignBaseline + intrinsicSize 语义
-        // 与 Qt 的对象摆放共同完成，禁用文档坐标反推（机制 A 证伪记录 §3.3）。
+        // Quick 侧 rect 已归一化到对象自身坐标系（top 恒 0）：全图绘入
+        // rect 顶对齐——intrinsicSize 报基线上盒（见 intrinsicSize 注），
+        // PNG 内部基线即落在文本基线；下伸墨自然溢出盒底入行 descent。
+        // 禁用文档坐标反推（机制 A 证伪记录 §3.3）。
+        const qreal scale = rect.width() / image.width();
         painter->drawImage(QRectF(rect.left() + kPlaceholderBoxShrink, rect.top(),
-                                  rect.width() - 2 * kPlaceholderBoxShrink, rect.height()),
+                                  image.width() * scale - 2 * kPlaceholderBoxShrink,
+                                  image.height() * scale),
                            image, QRectF(QPointF(0, 0), image.size()));
     } else {
         // PNG 未就绪（占位态）：浅色底提示
@@ -119,10 +132,11 @@ double MathDoc::quantize(double px)
     return std::round(px * 2.0) / 2.0;
 }
 
-QString MathDoc::entryKey(const QString &tex, double fontSize, bool display)
+QString MathDoc::entryKey(const QString &tex, double fontSize, bool display, bool dark)
 {
     return tex + QLatin1Char('@') + QString::number(fontSize, 'f', 1)
-        + (display ? QStringLiteral("#D") : QStringLiteral("#I"));
+        + (display ? QStringLiteral("#D") : QStringLiteral("#I"))
+        + (dark ? QStringLiteral("#dk") : QStringLiteral("#lt"));
 }
 
 // ---- QTextDocument 直接面 ----
@@ -135,7 +149,7 @@ void MathDoc::attachDoc(QTextDocument *doc)
     m_docs.insert(doc);
 }
 
-int MathDoc::setHtmlDoc(QTextDocument *doc, const QString &html)
+int MathDoc::setHtmlDoc(QTextDocument *doc, const QString &html, bool dark)
 {
     if (!doc)
         return 0;
@@ -154,7 +168,7 @@ int MathDoc::setHtmlDoc(QTextDocument *doc, const QString &html)
         const QRegularExpressionMatch match = it.next();
         processed += html.sliced(last, match.capturedStart() - last);
         const bool display = match.captured(2) == QStringLiteral("true");
-        spans.append(entryFor(match.captured(1), display));
+        spans.append(entryFor(match.captured(1), m_fontPixels, display, dark));
         // 私有区令牌：setHtml 保真通过后再定位替换
         processed += QChar(0xE000) + QString::number(spans.size() - 1, 16) + QChar(0xE001);
         last = match.capturedEnd();
@@ -165,7 +179,35 @@ int MathDoc::setHtmlDoc(QTextDocument *doc, const QString &html)
     font.setPixelSize(qRound(m_fontPixels));
     doc->setDefaultFont(font);
     doc->setHtml(processed);
+    return placeTokens(doc, spans);
+}
 
+int MathDoc::setMarkdownDoc(QTextDocument *doc, const QString &markdown, const QVariantList &spanList,
+                            bool dark)
+{
+    if (!doc)
+        return 0;
+    attachDoc(doc);
+
+    QVector<Entry> spans;
+    spans.reserve(spanList.size());
+    for (const QVariant &item : spanList) {
+        const QVariantMap map = item.toMap();
+        spans.append(entryFor(map.value(QStringLiteral("tex")).toString(), m_fontPixels,
+                              map.value(QStringLiteral("display")).toBool(), dark));
+    }
+
+    QFont font = doc->defaultFont();
+    font.setPixelSize(qRound(m_fontPixels));
+    doc->setDefaultFont(font);
+    // GitHub 方言（表格/任务列表）与 Text.MarkdownText 默认一致；私有区令牌
+    // 是普通文本字符，穿过解析器不损伤——放置内核按纯文本回扫定位
+    doc->setMarkdown(markdown, QTextDocument::MarkdownDialectGitHub);
+    return placeTokens(doc, spans);
+}
+
+int MathDoc::placeTokens(QTextDocument *doc, const QVector<Entry> &spans)
+{
     int placed = 0;
     QVector<QPair<int, int>> placements;
     static const QRegularExpression tokenRe(QStringLiteral("[\\x{E000}]([0-9a-f]+)[\\x{E001}]"));
@@ -193,7 +235,8 @@ int MathDoc::setHtmlDoc(QTextDocument *doc, const QString &html)
         format.setProperty(MathObjectHandler::PropWidth, entry.width);
         format.setProperty(MathObjectHandler::PropHeight, entry.height);
         format.setProperty(MathObjectHandler::PropDisplay, entry.display);
-        format.setProperty(MathObjectHandler::PropFontSize, m_fontPixels);
+        format.setProperty(MathObjectHandler::PropFontSize, entry.fontSize);
+        format.setProperty(MathObjectHandler::PropDark, entry.dark);
         cursor.insertText(QString(QChar::ObjectReplacementCharacter), format);
         ++placed;
     }
@@ -210,9 +253,9 @@ void MathDoc::buildProbeDoc(QTextDocument *doc)
     font.setPixelSize(qRound(m_fontPixels));
     doc->setDefaultFont(font);
 
-    const Entry emc2 = entryFor(QStringLiteral("E=mc^2"), false);
-    const Entry frac = entryFor(QStringLiteral("\\frac{a}{b}"), false);
-    const Entry sum = entryFor(QStringLiteral("\\sum_{i=1}^{n} i"), true);
+    const Entry emc2 = entryFor(QStringLiteral("E=mc^2"), m_fontPixels, false, false);
+    const Entry frac = entryFor(QStringLiteral("\\frac{a}{b}"), m_fontPixels, false, false);
+    const Entry sum = entryFor(QStringLiteral("\\sum_{i=1}^{n} i"), m_fontPixels, true, false);
 
     QTextCursor cursor(doc);
     cursor.insertText(QStringLiteral("H "));
@@ -227,7 +270,8 @@ void MathDoc::buildProbeDoc(QTextDocument *doc)
         format.setProperty(MathObjectHandler::PropWidth, entry.width);
         format.setProperty(MathObjectHandler::PropHeight, entry.height);
         format.setProperty(MathObjectHandler::PropDisplay, entry.display);
-        format.setProperty(MathObjectHandler::PropFontSize, m_fontPixels);
+        format.setProperty(MathObjectHandler::PropFontSize, entry.fontSize);
+        format.setProperty(MathObjectHandler::PropDark, entry.dark);
         cursor.insertText(QString(QChar::ObjectReplacementCharacter), format);
         cursor.insertText(QStringLiteral(" "));
     }
@@ -328,11 +372,19 @@ void MathDoc::attach(QQuickTextDocument *textDocument)
         attachDoc(textDocument->textDocument());
 }
 
-int MathDoc::setHtml(QQuickTextDocument *textDocument, const QString &html)
+int MathDoc::setHtml(QQuickTextDocument *textDocument, const QString &html, bool dark)
 {
     if (!textDocument)
         return 0;
-    return setHtmlDoc(textDocument->textDocument(), html);
+    return setHtmlDoc(textDocument->textDocument(), html, dark);
+}
+
+int MathDoc::setMarkdown(QQuickTextDocument *textDocument, const QString &markdown,
+                         const QVariantList &spans, bool dark)
+{
+    if (!textDocument)
+        return 0;
+    return setMarkdownDoc(textDocument->textDocument(), markdown, spans, dark);
 }
 
 void MathDoc::buildProbe(QQuickTextDocument *textDocument)
@@ -367,34 +419,55 @@ int MathDoc::objectCount(QQuickTextDocument *textDocument)
     return objectCountDoc(textDocument->textDocument());
 }
 
-MathDoc::Entry MathDoc::entryFor(const QString &tex, bool display)
+MathDoc::Entry MathDoc::entryFor(const QString &tex, double fontSize, bool display, bool dark)
 {
-    const QString key = entryKey(tex, m_fontPixels, display);
+    const QString key = entryKey(tex, fontSize, display, dark);
     auto it = m_entries.constFind(key);
     if (it != m_entries.constEnd())
         return it.value();
+    // 跨色借用（P3 泳道 G 颜色维度）：反色键已渲染条目同 tex@size 几何
+    // 完全相同（同一渲染树仅字形色不同）——先行顶上免主题切换闪烁，
+    // 新色键经 renderRequested 出队渲染后由 relayout 换 PNG
+    const QString otherKey = entryKey(tex, fontSize, display, !dark);
+    Entry crossColor;
+    {
+        const auto otherIt = m_entries.constFind(otherKey);
+        if (otherIt != m_entries.constEnd())
+            crossColor = otherIt.value();
+    }
+    if (!crossColor.placeholder && !crossColor.pngPath.isEmpty()) {
+        if (!m_pending.contains(key)) {
+            m_pending.insert(key);
+            emit renderRequested(tex, fontSize, display, dark);
+        }
+        // 借用条目覆写为请求档：fragment PropDark 记请求键，relayout 在
+        // 新色档就绪后按请求键换真图（几何同反色档，仅字形色不同）
+        crossColor.dark = dark;
+        return crossColor;
+    }
     // 占位：请求离屏渲染，先给近似尺寸避免布局跳动
     Entry placeholder;
     placeholder.tex = tex;
     placeholder.display = display;
+    placeholder.dark = dark;
     placeholder.placeholder = true;
-    placeholder.fontSize = m_fontPixels;
-    placeholder.width = m_fontPixels * 3.0;
-    placeholder.height = m_fontPixels * 1.8;
-    placeholder.baseline = m_fontPixels * 1.35;
-    placeholder.axis = m_fontPixels * 0.25;
+    placeholder.fontSize = fontSize;
+    placeholder.width = fontSize * 3.0;
+    placeholder.height = fontSize * 1.8;
+    placeholder.baseline = fontSize * 1.35;
+    placeholder.axis = fontSize * 0.25;
     if (!m_pending.contains(key)) {
         m_pending.insert(key);
-        emit renderRequested(tex, m_fontPixels, display);
+        emit renderRequested(tex, fontSize, display, dark);
     }
     return placeholder;
 }
 
-void MathDoc::registerRendered(const QString &tex, double fontSize, bool display,
+void MathDoc::registerRendered(const QString &tex, double fontSize, bool display, bool dark,
                                const QString &pngPath, double width, double height,
                                double baseline, double axis)
 {
-    const QString key = entryKey(tex, fontSize, display);
+    const QString key = entryKey(tex, fontSize, display, dark);
     // QML 侧常传 file:// URL（cacheRootUrl 拼接），归一到本地路径
     const QUrl asUrl(pngPath);
     const QString absolute = QFileInfo(asUrl.isLocalFile() ? asUrl.toLocalFile() : pngPath)
@@ -408,6 +481,7 @@ void MathDoc::registerRendered(const QString &tex, double fontSize, bool display
     entry.axis = axis;
     entry.fontSize = fontSize;
     entry.display = display;
+    entry.dark = dark;
     entry.placeholder = false;
 
     // 黑图检测：Quick 离屏 grab 在分式/根号带 Scale 变换（≥20px 档）时产出
@@ -426,8 +500,9 @@ void MathDoc::registerRendered(const QString &tex, double fontSize, bool display
         Entry base;
         for (auto it = m_entries.constBegin(); it != m_entries.constEnd(); ++it) {
             const Entry &candidate = it.value();
-            if (candidate.tex != tex || candidate.display != display || candidate.placeholder
-                || candidate.pngPath.isEmpty() || candidate.fontSize <= 0)
+            if (candidate.tex != tex || candidate.display != display || candidate.dark != dark
+                || candidate.placeholder || candidate.pngPath.isEmpty()
+                || candidate.fontSize <= 0)
                 continue;
             if (candidate.fontSize >= fontSize)
                 continue;
@@ -457,22 +532,35 @@ int MathDoc::pendingCount() const
 
 void MathDoc::replayPending()
 {
+    // 键形：tex@size#D|#I#dk|#lt（tex 自身可含 @/#，故从尾部解析）
     for (const QString &key : std::as_const(m_pending)) {
         const int at = key.lastIndexOf(QLatin1Char('@'));
-        const int hash = key.lastIndexOf(QLatin1Char('#'));
-        if (at < 0 || hash < 0)
+        if (at < 0)
+            continue;
+        const QStringList segments = key.mid(at + 1).split(QLatin1Char('#'));
+        if (segments.size() < 3)
             continue;
         const QString tex = key.left(at);
-        const double size = key.mid(at + 1, hash - at - 1).toDouble();
-        const bool display = key.mid(hash + 1) == QStringLiteral("D");
-        emit renderRequested(tex, size, display);
+        const double size = segments.at(0).toDouble();
+        const bool display = segments.at(1) == QStringLiteral("D");
+        const bool dark = segments.at(2) == QStringLiteral("dk");
+        emit renderRequested(tex, size, display, dark);
     }
 }
 
 void MathDoc::relayoutPlaceholders()
 {
     for (QTextDocument *doc : std::as_const(m_docs)) {
-        QVector<QPair<int, int>> ranges;
+        // 收集阶段即留驻 fragment 格式：回灌以 fragment 自身格式为基
+        // （cursor.charFormat() 语义是「选区起点左侧字符」的格式，对象片段
+        // 上会拿到相邻普通文本格式——P3 泳道 G 实证占位回灌丢失的根因）
+        struct PendingUpdate
+        {
+            int position = 0;
+            int length = 0;
+            QTextCharFormat format;
+        };
+        QVector<PendingUpdate> updates;
         for (QTextBlock block = doc->begin(); block.isValid(); block = block.next()) {
             for (auto it = block.begin(); !it.atEnd(); ++it) {
                 const QTextFragment fragment = it.fragment();
@@ -484,23 +572,31 @@ void MathDoc::relayoutPlaceholders()
                 const QString tex = format.property(MathObjectHandler::PropTex).toString();
                 const double size = format.property(MathObjectHandler::PropFontSize).toDouble();
                 const bool display = format.property(MathObjectHandler::PropDisplay).toBool();
-                auto entry = m_entries.constFind(entryKey(tex, size, display));
-                if (entry == m_entries.constEnd())
+                const bool dark = format.property(MathObjectHandler::PropDark).toBool();
+                auto entry = m_entries.constFind(entryKey(tex, size, display, dark));
+                if (entry == m_entries.constEnd()) {
+                    // 主题切换后新色键尚未渲染：片段保持现图（旧色或占位）
+                    // 不闪灰盒；重请求交 pending 集合去重，就绪后随下一次
+                    // registerRendered 的 relayout 换图
+                    const QString key = entryKey(tex, size, display, dark);
+                    if (!m_pending.contains(key)) {
+                        m_pending.insert(key);
+                        emit renderRequested(tex, size, display, dark);
+                    }
                     continue;
+                }
                 if (format.property(MathObjectHandler::PropPng).toString() == entry->pngPath)
                     continue;
-                ranges.append({fragment.position(), fragment.length()});
+                updates.append({fragment.position(), fragment.length(), format});
             }
         }
-        for (const auto &range : ranges) {
-            QTextCursor cursor(doc);
-            cursor.setPosition(range.first);
-            cursor.setPosition(range.first + range.second, QTextCursor::KeepAnchor);
-            QTextCharFormat format = cursor.charFormat();
+        for (const auto &update : updates) {
+            QTextCharFormat format = update.format;
             const QString tex = format.property(MathObjectHandler::PropTex).toString();
             const double size = format.property(MathObjectHandler::PropFontSize).toDouble();
             const bool display = format.property(MathObjectHandler::PropDisplay).toBool();
-            auto entry = m_entries.constFind(entryKey(tex, size, display));
+            const bool dark = format.property(MathObjectHandler::PropDark).toBool();
+            auto entry = m_entries.constFind(entryKey(tex, size, display, dark));
             if (entry == m_entries.constEnd())
                 continue;
             format.setProperty(MathObjectHandler::PropPng, entry->pngPath);
@@ -508,7 +604,14 @@ void MathDoc::relayoutPlaceholders()
             format.setProperty(MathObjectHandler::PropHeight, entry->height);
             format.setProperty(MathObjectHandler::PropBaseline, entry->baseline);
             format.setProperty(MathObjectHandler::PropAxis, entry->axis);
-            cursor.setCharFormat(format);
+            // 换 ORC 本体（insertText 带 format）而非 setCharFormat：
+            // setCharFormat 对对象替换字符片段不落盘（P3 泳道 G 实证——
+            // 回灌后 drawObject 仍拿到空 pngPath）；ORC 等长替换不扰动布局
+            QTextCursor cursor(doc);
+            cursor.setPosition(update.position);
+            cursor.setPosition(update.position + update.length, QTextCursor::KeepAnchor);
+            cursor.insertText(QString(update.length, QChar::ObjectReplacementCharacter),
+                              format);
         }
     }
 }

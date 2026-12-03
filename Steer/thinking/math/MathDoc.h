@@ -40,7 +40,8 @@ public:
         PropWidth,
         PropHeight,
         PropDisplay,
-        PropFontSize
+        PropFontSize,
+        PropDark
     };
 
     // 0x4D = 'M'（math）；UserObject 空间的稳定自留段
@@ -83,8 +84,16 @@ public:
 
     // 注册 handler 到文档布局（幂等）
     Q_INVOKABLE void attach(QQuickTextDocument *textDocument);
-    // HTML 中 data-tex span → 数学对象；返回写入的对象数
-    Q_INVOKABLE int setHtml(QQuickTextDocument *textDocument, const QString &html);
+    // HTML 中 data-tex span → 数学对象；dark 选字形色档（false=黑字形浅色
+    // 语义）；返回写入的对象数
+    Q_INVOKABLE int setHtml(QQuickTextDocument *textDocument, const QString &html,
+                            bool dark);
+    // markdown 源 + 数学段清单 → Qt 原生 setMarkdown 解析后按令牌嵌对象；
+    // spans 每项 {tex, display}（QML 侧行内切分产物），返回写入的对象数。
+    // md 块行内数学路径（MarkdownBlocks→MathRichText）走此入口：Qt 解析
+    // CommonMark/GFM 富文本，私有区令牌作纯文本穿过解析器不受实体化损伤。
+    Q_INVOKABLE int setMarkdown(QQuickTextDocument *textDocument, const QString &markdown,
+                                const QVariantList &spans, bool dark);
     // 基线探针（验收页）：多字号 H 对象 Hh 行
     Q_INVOKABLE void buildProbe(QQuickTextDocument *textDocument);
     // 选区 → Markdown（对象重建 $tex$/$$tex$$），写剪贴板
@@ -96,32 +105,7 @@ public:
     // 文档内对象 fragment 计数（测试用）
     Q_INVOKABLE int objectCount(QQuickTextDocument *textDocument);
 
-    // QTextDocument 直接面（headless 测试与后续 C++ 接线；QML 面是薄包装）
-    void attachDoc(QTextDocument *doc);
-    int setHtmlDoc(QTextDocument *doc, const QString &html);
-    void buildProbeDoc(QTextDocument *doc);
-    void copySelectionDoc(QTextDocument *doc, int start, int end);
-    void cutSelectionDoc(QTextDocument *doc, int start, int end);
-    QString selectionMarkdownDoc(QTextDocument *doc, int start, int end) const;
-    int objectCountDoc(QTextDocument *doc) const;
-
-    // MathCache 回注：登记渲染产物（含黑图检测回退），并回灌占位对象
-    Q_INVOKABLE void registerRendered(const QString &tex, double fontSize, bool display,
-                                      const QString &pngPath, double width, double height,
-                                      double baseline, double axis);
-
-    // 重放当前 pending 的 renderRequested（晚接线的 MathCache 补收——
-    // 页面先 setHtml、Cache 后创建时信号已错过）
-    Q_INVOKABLE void replayPending();
-    // 诊断：当前 pending 键数
-    Q_INVOKABLE int pendingCount() const;
-
-signals:
-    void fontPixelsChanged();
-    // cache miss：MathCache 订阅后离屏渲染
-    void renderRequested(const QString &tex, double fontSize, bool display);
-
-private:
+    // 渲染条目（缓存登记/占位共用值对象；公开供 headless 测试与直接面引用）
     struct Entry
     {
         QString tex;
@@ -132,12 +116,47 @@ private:
         double axis = 0;
         double fontSize = 0;
         bool display = false;
+        bool dark = false;
         bool placeholder = false;
     };
 
+    // QTextDocument 直接面（headless 测试与后续 C++ 接线；QML 面是薄包装）
+    void attachDoc(QTextDocument *doc);
+    int setHtmlDoc(QTextDocument *doc, const QString &html, bool dark);
+    // markdown 源 + {tex, display} 段清单（QVariantMap 列表，与 QML 面同形）；
+    // 令牌化 markdown 由调用方产出（QML 侧 inlineSegments）
+    int setMarkdownDoc(QTextDocument *doc, const QString &markdown, const QVariantList &spans,
+                       bool dark);
+    // 私有区令牌 → 数学对象（setHtml/setMarkdown 两路共用的放置内核）
+    int placeTokens(QTextDocument *doc, const QVector<Entry> &spans);
+    void buildProbeDoc(QTextDocument *doc);
+    void copySelectionDoc(QTextDocument *doc, int start, int end);
+    void cutSelectionDoc(QTextDocument *doc, int start, int end);
+    QString selectionMarkdownDoc(QTextDocument *doc, int start, int end) const;
+    int objectCountDoc(QTextDocument *doc) const;
+
+    // MathCache 回注：登记渲染产物（含黑图检测回退），并回灌占位对象
+    Q_INVOKABLE void registerRendered(const QString &tex, double fontSize, bool display,
+                                      bool dark, const QString &pngPath, double width,
+                                      double height, double baseline, double axis);
+
+    // 重放当前 pending 的 renderRequested（晚接线的 MathCache 补收——
+    // 页面先 setHtml、Cache 后创建时信号已错过）
+    Q_INVOKABLE void replayPending();
+    // 诊断：当前 pending 键数
+    Q_INVOKABLE int pendingCount() const;
+
+signals:
+    void fontPixelsChanged();
+    // cache miss：MathCache 订阅后离屏渲染
+    void renderRequested(const QString &tex, double fontSize, bool display, bool dark);
+
+private:
     static double quantize(double px);
-    static QString entryKey(const QString &tex, double fontSize, bool display);
-    Entry entryFor(const QString &tex, bool display);
+    static QString entryKey(const QString &tex, double fontSize, bool display, bool dark);
+    // 缓存条目获取：miss 时先跨色借用（反色键已渲染条目同 tex@size 几何
+    // 相同，先行顶上免闪烁）再回落占位；两路都会发 renderRequested 新键
+    Entry entryFor(const QString &tex, double fontSize, bool display, bool dark);
     QString selectionToMarkdown(QTextDocument *doc, int start, int end) const;
     void relayoutPlaceholders();
 

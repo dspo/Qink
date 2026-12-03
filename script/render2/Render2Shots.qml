@@ -182,7 +182,18 @@ Window {
         onTriggered: {
             shoot(mermaidPage, "mermaid-hybrid.png", Math.max(400, mermaidPage.implicitHeight))
             shoot(mathPage, "math-mechb.png", 620)
-            // 按需第二档：0.5px 浮点档 20.5（整数档 16 已在上面截图）
+            // 按需第二档：0.5px 浮点档 20.5（整数档 16 已在上面截图）。
+            // 换档须等整数档抓图落地：grabToImage 渲染在下一拍，同步改
+            // bodySize 会重建文档使首拍抓到换档后的占位态（P3 泳道 G 实证）
+            sliderTier.restart()
+        }
+    }
+
+    Timer {
+        id: sliderTier
+
+        interval: 400
+        onTriggered: {
             probeSlider.value = 20.5
             secondTier.restart()
         }
