@@ -14,6 +14,7 @@ import {
   dark,
   chooseSessionModel,
   clearStaging,
+  contextCompositionFor,
   customEntries,
   extensionEvents,
   fastTrackFirst,
@@ -36,8 +37,10 @@ import {
   retrySession,
   send,
   sendEntryNow,
+  sessionContextComposition,
   sessionModels,
   sessionReadOnly,
+  setContextCompositionOpen,
   setThinkingLevel,
   stagingFor,
   steerMessage,
@@ -1721,4 +1724,143 @@ describe("子代理名册（_zu/subagents/*）", () => {
     expect(subagentsFor(SESSION)!.runs).toHaveLength(2);
   });
 
+});
+
+describe("上下文组成（_zu/context/composition）", () => {
+  /** 分解应答的最小夹具（store 只关心 enabled/revision，其余字段面板测试覆盖） */
+  function composition(revision: number, overrides: Record<string, unknown> = {}): Record<string, unknown> {
+    return {
+      enabled: true,
+      revision,
+      phase: "draft-preview",
+      measuredAt: 1764200000000,
+      tokenMethod: "estimated",
+      model: { providerId: "anthropic", modelId: "claude-x", contextWindow: 200000 },
+      estimatedTokens: 20000,
+      providerInputTokens: null,
+      providerContextTokens: null,
+      freeTokens: 180000,
+      categories: [],
+      coarse: [],
+      cache: { hitRate: null, read: 0, write: 0, input: 0 },
+      ...overrides,
+    };
+  }
+
+  function compositionRequests(bridge: FakeSessionBridge): number {
+    return bridge.sent.map((line) => JSON.parse(line).type).filter((type) => type === "_zu/context/composition").length;
+  }
+
+  /** 绑定并打开面板（首发拉取在途），回首答 revision 1 */
+  async function opened(bridge: FakeSessionBridge): Promise<void> {
+    bindBridge(bridge);
+    await loadSnapshot(bridge, [], null);
+    setContextCompositionOpen(SESSION, true);
+    respond(bridge, "_zu/context/composition", composition(1));
+    await tick();
+  }
+
+  test("打开拉一次，应答落投影；关闭后 wire 事件不再拉", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    await opened(bridge);
+    expect(compositionRequests(bridge)).toBe(1);
+    expect(contextCompositionFor(SESSION)?.enabled).toBe(true);
+    expect(contextCompositionFor(SESSION)?.data?.revision).toBe(1);
+    // 打开期间：agent_settled 是变更信号，再拉一次
+    bridge.pushLine(JSON.stringify({ type: "agent_settled", aborted: false }));
+    await tick();
+    expect(compositionRequests(bridge)).toBe(2);
+    respond(bridge, "_zu/context/composition", composition(2));
+    await tick();
+    expect(contextCompositionFor(SESSION)?.data?.revision).toBe(2);
+    // 关闭停拉：后续事件不再发请求
+    setContextCompositionOpen(SESSION, false);
+    bridge.pushLine(JSON.stringify({ type: "agent_settled", aborted: false }));
+    await tick();
+    expect(compositionRequests(bridge)).toBe(2);
+  });
+
+  test("revision 丢弃：晚到的旧修订不覆盖新投影", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    await opened(bridge);
+    bridge.pushLine(JSON.stringify({ type: "agent_settled", aborted: false }));
+    await tick();
+    respond(bridge, "_zu/context/composition", composition(5));
+    await tick();
+    expect(contextCompositionFor(SESSION)?.data?.revision).toBe(5);
+    bridge.pushLine(JSON.stringify({ type: "agent_settled", aborted: false }));
+    await tick();
+    respond(bridge, "_zu/context/composition", composition(4));
+    await tick();
+    expect(contextCompositionFor(SESSION)?.data?.revision).toBe(5);
+  });
+
+  test("单在途 + 合并：在途期间的事件不并发轰后端，应答后补拉一次", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    bindBridge(bridge);
+    await loadSnapshot(bridge, [], null);
+    setContextCompositionOpen(SESSION, true);
+    expect(compositionRequests(bridge)).toBe(1);
+    // 首答未到：连发变更信号只记脏，不另发请求
+    bridge.pushLine(JSON.stringify({ type: "agent_settled", aborted: false }));
+    bridge.pushLine(JSON.stringify({ type: "agent_settled", aborted: false }));
+    await tick();
+    expect(compositionRequests(bridge)).toBe(1);
+    respond(bridge, "_zu/context/composition", composition(1));
+    await tick();
+    // 脏位结算：补拉一次（合并成一次，不是两次）
+    expect(compositionRequests(bridge)).toBe(2);
+  });
+
+  test("enabled:false / 失败 → 空态；关闭后在途应答不落投影", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    await opened(bridge);
+    bridge.pushLine(JSON.stringify({ type: "agent_settled", aborted: false }));
+    await tick();
+    respond(bridge, "_zu/context/composition", composition(2, { enabled: false }));
+    await tick();
+    expect(contextCompositionFor(SESSION)?.enabled).toBe(false);
+    expect(contextCompositionFor(SESSION)?.data).toBeUndefined();
+    // 传输失败（success:false）也是空态
+    bridge.pushLine(JSON.stringify({ type: "agent_settled", aborted: false }));
+    await tick();
+    const line = bridge.sent.findLast((candidate) => JSON.parse(candidate).type === "_zu/context/composition")!;
+    bridge.pushLine(JSON.stringify({ id: JSON.parse(line).id, type: "response", command: "_zu/context/composition", success: false, error: "boom" }));
+    await tick();
+    expect(contextCompositionFor(SESSION)?.enabled).toBe(false);
+    // 开着时中途关掉：在途应答不再落投影
+    bridge.pushLine(JSON.stringify({ type: "agent_settled", aborted: false }));
+    await tick();
+    setContextCompositionOpen(SESSION, false);
+    respond(bridge, "_zu/context/composition", composition(9));
+    await tick();
+    expect(contextCompositionFor(SESSION)?.enabled).toBe(false);
+    expect(sessionContextComposition.value[SESSION]?.data).toBeUndefined();
+  });
+
+  test("换模型应答是变更信号：面板开着即重拉（pi 无独立 model_change wire 事件）", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    await opened(bridge);
+    const choosing = chooseSessionModel(SESSION, "anthropic", "claude-y");
+    respond(bridge, "set_model", { ...STATE_DATA.model, id: "claude-y" });
+    expect(await choosing).toBe(true);
+    await tick();
+    expect(compositionRequests(bridge)).toBe(2);
+  });
+
+  test("只读镜像不预取；resetStore 清投影与打开位", async () => {
+    const mirror = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    mirror.readOnly = true;
+    bindBridge(mirror);
+    await loadSnapshot(mirror, [], null);
+    setContextCompositionOpen(SESSION, true);
+    expect(compositionRequests(mirror)).toBe(0);
+    resetStore();
+    expect(sessionContextComposition.value).toEqual({});
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    await opened(bridge);
+    expect(contextCompositionFor(SESSION)?.enabled).toBe(true);
+    resetStore();
+    expect(sessionContextComposition.value).toEqual({});
+  });
 });

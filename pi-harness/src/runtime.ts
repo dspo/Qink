@@ -59,8 +59,10 @@ import {
   type QueueSteerEntry,
   type QueueSurface,
 } from "./extensions/queue";
+import { contextExtensionEntry } from "./extensions/context";
 import { titleExtensionEntry } from "./extensions/title";
 import { todosExtensionEntry } from "./extensions/todos";
+import { ContextCompositionTracker, disabledContextComposition } from "./context/tracker";
 import { SessionTitleSurface, type TitleExtensionHost } from "./title/surface";
 import {
   AnswerRegistry,
@@ -423,6 +425,7 @@ export class PiSessionRuntime implements SessionRuntime {
   private readonly subagents?: SubagentsSurface;
   private readonly queue?: QueueSurface;
   private readonly title?: SessionTitleSurface;
+  private readonly context: ContextCompositionTracker;
   private readonly now: () => number;
   private disposed = false;
   private readonly unsubscribe: () => void;
@@ -451,6 +454,7 @@ export class PiSessionRuntime implements SessionRuntime {
     subagents?: SubagentsSurface,
     queue?: QueueSurface,
     title?: SessionTitleSurface,
+    context?: ContextCompositionTracker,
   ) {
     this.id = options.id;
     this.cwd = options.cwd;
@@ -466,6 +470,8 @@ export class PiSessionRuntime implements SessionRuntime {
     // 无写面 = title 扩展被关（或测试直构）：自动命名整体不在，改名回落原生
     this.title = title;
     this.now = options.now ?? (() => Date.now());
+    // 上下文组成追踪器：attach 先建（扩展工厂闭包引用），测试直构时兜底新建
+    this.context = context ?? new ContextCompositionTracker({ now: this.now });
     this.lastActiveAt = this.now();
     // 事件：每个事件一行，经线上形式转换后从本会话的输出口出去；
     // 同时记进在途一轮的缓存，供页面重载后的 open 重放
@@ -540,8 +546,11 @@ export class PiSessionRuntime implements SessionRuntime {
       const askBridge: AskExtensionHost = { current: null, appendEntry: null };
       const queueHost: QueueExtensionHost = { current: null };
       const titleBridge: TitleExtensionHost = { appendEntry: null };
+      // 上下文组成追踪器先于装配建出：context 扩展工厂在资源装配期就要挂
+      // 事件钩子；runtime 构造时接同一个实例
+      const contextTracker = new ContextCompositionTracker();
       const composed = composeExtensions(
-        [...ZU_EXTENSIONS, askExtensionEntry(askBridge), titleExtensionEntry(titleBridge), todosExtensionEntry(options.id, stateDir), queueExtensionEntry(queueHost)],
+        [...ZU_EXTENSIONS, askExtensionEntry(askBridge), titleExtensionEntry(titleBridge), todosExtensionEntry(options.id, stateDir), queueExtensionEntry(queueHost), contextExtensionEntry(contextTracker)],
         zuSettings,
       );
       // 组合结果就是开关的事实：关掉 todos 后工具、技能与提示节都不在，
@@ -673,6 +682,7 @@ export class PiSessionRuntime implements SessionRuntime {
         { manager: subagentManager },
         queueSurface,
         title,
+        contextTracker,
       );
       // ask 的等待 = 信箱公告 + 活等待者；推送不另造命令（Q35）：公告条目
       // 经原生 entry_appended 到页面，答案从 `_zu/ask/answer` 或 supersede 回。
@@ -708,7 +718,8 @@ export class PiSessionRuntime implements SessionRuntime {
    * 一个用假 manager 建好的信箱，测 `_zu/ask/*`；`todos` 可注入计划面板的
    * 会话面（存储根与引导端口），测 `_zu/todos/*` 与反向引导；`subagents`
    * 可注入子代理管理器，测 `_zu/subagents/*` 与空闲判定；`queue` 可注入引导
-   * 账本，测 `_zu/queue/rebuild` 与 `_zu/interrupt`。
+   * 账本，测 `_zu/queue/rebuild` 与 `_zu/interrupt`；`context` 可注入上下文
+   * 组成追踪器，测 `_zu/context/composition` 的快照/预演切换。
    */
   static fromSession(
     session: AgentSession,
@@ -719,9 +730,10 @@ export class PiSessionRuntime implements SessionRuntime {
     subagents?: SubagentsSurface,
     queue?: QueueSurface,
     title?: SessionTitleSurface,
+    context?: ContextCompositionTracker,
   ): PiSessionRuntime {
     const resolvedServices = services ?? ({ agentDir: options.agentDir ?? getAgentDir() } as AgentSessionServices);
-    return new PiSessionRuntime(resolvedServices, session, options, undefined, answers, todos, subagents, queue, title);
+    return new PiSessionRuntime(resolvedServices, session, options, undefined, answers, todos, subagents, queue, title, context);
   }
 
   // ── 活动状态分量（终止谓词）：sleepable 由它们组合，行为与拆分前一致 ──
@@ -1245,6 +1257,22 @@ export class PiSessionRuntime implements SessionRuntime {
           void this.todos.steer.afterEdit(planEditFacts(command.op, before));
         }
         this.reply(commandId, type, { plan: result.file });
+        return;
+      }
+      case "_zu/context/composition": {
+        // existing-only：runtime 只在会话在内存时存在；会话读面不齐（测试
+        // 直构的假 session）按未就绪回 enabled:false。modelSelection 省略 =
+        // 会话当前模型；形状不对按省略处理。
+        if (typeof this.session.getAllTools !== "function" || !this.session.sessionManager) {
+          this.reply(commandId, type, disabledContextComposition(this.now()));
+          return;
+        }
+        const selection = command.modelSelection as { providerId?: unknown; modelId?: unknown } | undefined;
+        const modelSelection =
+          selection && typeof selection.providerId === "string" && typeof selection.modelId === "string"
+            ? { providerId: selection.providerId, modelId: selection.modelId }
+            : undefined;
+        this.reply(commandId, type, this.context.get(this.session, modelSelection));
         return;
       }
       case "_zu/subagents/list": {

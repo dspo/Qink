@@ -14,6 +14,7 @@ import type {
   AskPendingData,
   AskQuestion,
   AskResponse,
+  ContextCompositionData,
   JsonAgentSessionEvent,
   PendingAskRecord,
   QueueRebuildData,
@@ -354,6 +355,103 @@ function applyToolPlan(id: string, details: unknown): void {
   if (!plan) return;
   const current = sessionPlans.value[id];
   patchPlan(id, { ...(current ?? {}), plan, error: undefined });
+}
+
+// --- 上下文组成（_zu/context/composition） ------------------------------------
+//
+// 面板数据专线：与高频 sessionUsage 分离——usage 的 message_update patch 不
+// 碰这里，这里的刷新也不驱动 composer 主体。刷新是事件驱动的「pull-on-notify
+// 等价」（契约注记）：面板打开拉一次；打开期间逢 wire 事件（message_end /
+// compaction_end / agent_settled）与换模型应答再拉；关闭停止拉取。revision
+// 每会话单调递增，晚到的旧修订丢弃。单在途 + 合并：在途期间的刷新请求记脏，
+// 应答落定后补拉一次（不并发轰后端）。
+
+/** 一个会话的组成投影：enabled:false（会话不在内存/拉取失败）= 面板画空态 */
+export interface SessionCompositionState {
+  enabled: boolean;
+  /** 最近一次接受的分解（按 revision 保新）；enabled:false 时不带 */
+  data?: ContextCompositionData;
+}
+
+/** 每个会话的上下文组成投影，按 pi 会话 id */
+export const sessionContextComposition = signal<Record<string, SessionCompositionState>>({});
+
+/** 一个会话的组成投影；还没有任何应答时 undefined */
+export function contextCompositionFor(id: string | null | undefined): SessionCompositionState | undefined {
+  return id ? sessionContextComposition.value[id] : undefined;
+}
+
+function patchComposition(id: string, next: SessionCompositionState): void {
+  sessionContextComposition.value = { ...sessionContextComposition.value, [id]: next };
+}
+
+/** 面板打开中的会话 id：只有打开期间才做事件驱动刷新（关闭停拉） */
+const compositionOpen = new Set<string>();
+/** 单在途门 + 脏位：在途期间的刷新合并成应答后的一次补拉 */
+const compositionInFlight = new Set<string>();
+const compositionDirty = new Set<string>();
+
+/** 组成分解的变更信号（wire 事件）。换模型没有独立 wire 事件——pi 的模型
+ * 切换以 set_model 应答为权威（chooseSessionModel），在那里补同样的刷新。 */
+const COMPOSITION_REFRESH_EVENTS: ReadonlySet<string> = new Set([
+  "message_end",
+  "compaction_end",
+  "agent_settled",
+]);
+
+/** 面板开合（触发器写）：开即拉一次；关即停拉（在途应答也不再落投影） */
+export function setContextCompositionOpen(id: string, open: boolean): void {
+  if (open) {
+    compositionOpen.add(id);
+    void loadContextComposition(id);
+  } else {
+    compositionOpen.delete(id);
+  }
+}
+
+/**
+ * 拉一次上下文组成（照 loadPlan 的纪律：client.request → dataOf → patch）。
+ * enabled:false / 失败 → 空态；revision 比已接受的旧 → 丢弃。直接调用也合法
+ * （不经面板开合），但「开着的面板中途关掉」时在途应答不落投影。
+ */
+export async function loadContextComposition(id: string): Promise<void> {
+  const client = clientOf();
+  if (!client || !views.value[id] || prefetchBlocked()) return;
+  if (compositionInFlight.has(id)) {
+    compositionDirty.add(id);
+    return;
+  }
+  compositionInFlight.add(id);
+  const wasOpen = compositionOpen.has(id);
+  try {
+    const response = await client.request({ type: "_zu/context/composition" });
+    // 面板开着时中途关掉：停止拉取语义覆盖在途应答
+    if (wasOpen && !compositionOpen.has(id)) return;
+    if (!response.success) {
+      patchComposition(id, { enabled: false });
+      return;
+    }
+    const data = dataOf<ContextCompositionData>(response);
+    // 应答是不可信输入：最小形状不对按失败处理（同 dataOf 的纪律）
+    if (!data || typeof data.enabled !== "boolean" || typeof data.revision !== "number") {
+      patchComposition(id, { enabled: false });
+      return;
+    }
+    if (data.enabled !== true) {
+      patchComposition(id, { enabled: false });
+      return;
+    }
+    const current = sessionContextComposition.value[id];
+    if (current?.data && data.revision < current.data.revision) return; // 旧修订丢弃
+    patchComposition(id, { enabled: true, data });
+  } catch {
+    // 未决命令被作废/后端死：空态是诚实的结果，下一次事件或重开再拉
+    if (!wasOpen || compositionOpen.has(id)) patchComposition(id, { enabled: false });
+  } finally {
+    compositionInFlight.delete(id);
+    // 在途期间攒下的刷新：补拉一次（面板已关就不拉）
+    if (compositionDirty.delete(id) && compositionOpen.has(id)) void loadContextComposition(id);
+  }
 }
 
 // --- 子代理名册（_zu/subagents/*） ---------------------------------------------
@@ -897,6 +995,8 @@ export function unbind(): void {
   if (previous) {
     rebuilding.delete(previous.id);
     rebuildChain.delete(previous.id);
+    // 组成面板的打开位随桥撤下：旧会话不再做事件驱动刷新
+    compositionOpen.delete(previous.id);
   }
   // 只读位随桥一起放下：一座桥一个结论，没有绑定就没有形态可判（resetStore 同此）
   sessionReadOnly.value = false;
@@ -1058,6 +1158,8 @@ function handleEvent(id: string, event: JsonAgentSessionEvent): void {
   patchTranscript(id, (state) => reduceEvent(state, event));
   const current = views.value[id];
   if (!current) return;
+  // 上下文组成的事件驱动刷新：只在面板打开期间拉（关闭停拉，不轮询）
+  if (COMPOSITION_REFRESH_EVENTS.has(event.type) && compositionOpen.has(id)) void loadContextComposition(id);
   switch (event.type) {
     case "agent_start":
     case "turn_start":
@@ -2041,6 +2143,9 @@ export async function chooseSessionModel(id: string, provider: string, modelId: 
       patchModels(id, { status: "ready", data: { ...models.data, current: modelInfoOfModel(model) } });
     }
     void loadThinkingLevels(id);
+    // 换模型作废 request 组成 → 预演：面板开着即重拉（pi 无独立 model_change
+    // wire 事件，set_model 应答就是换模型的权威信号）
+    if (compositionOpen.has(id)) void loadContextComposition(id);
     return true;
   } catch (failure) {
     patchView(id, { error: messageOf(failure) });
@@ -2140,6 +2245,10 @@ export function resetStore(): void {
   sessionUsage.value = {};
   sessionModels.value = {};
   sessionPlans.value = {};
+  sessionContextComposition.value = {};
+  compositionOpen.clear();
+  compositionInFlight.clear();
+  compositionDirty.clear();
   sessionSubagents.value = {};
   subagentAbortPending.value = {};
   pendingUi.value = {};

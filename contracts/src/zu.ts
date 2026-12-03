@@ -343,7 +343,8 @@ export type ZuCommand =
   | TodosWriteCommand
   | SubagentsListCommand
   | SubagentsDispatchCommand
-  | SubagentsAbortCommand;
+  | SubagentsAbortCommand
+  | ContextCompositionCommand;
 
 /** `_zu/todos/list` 应答的 data；enabled 是 todos 扩展是否装载（关掉后通道仍在） */
 export interface TodosListData {
@@ -369,4 +370,93 @@ export interface SessionTitleEntryData {
   v: 1;
   title: string;
   source: SessionTitleSource;
+}
+
+// ── 上下文组成（_zu/context/composition） ─────────────────────────
+//
+// 「当前模型请求里各部分占多少」的分解。Clean-Room：行为参考  的
+// context-composition 规格，实现完全基于 pi SDK 的分段 system prompt /
+// tool exposure / 压缩条目，不复制其 schema/枚举/结构。
+//
+// 一份分解两个出口：细类别（下钻用）→ 粗类别投影（面板分类行/分段条用）。
+// 只给类别、条目名与大小，不给正文。token 是估算（chars/4，与 pi 压缩同式），
+// providerInputTokens/providerContextTokens 供对照（后者与输入框读数行同式）。
+// 两态：request（上次真实请求）/ draft-preview（发送前预演，无副作用）。
+// existing-only：会话不在内存回 enabled:false。revision 每会话单调递增，
+// 消费方按修订号丢弃旧结果；pi-app 共享后端事件流，以现有 wire 事件为变更
+// 信号按需拉取，不另造 revision-only 推送通道。
+
+/** 细类别 id（顺序即展示顺序）。pi 原生来源见 classify.ts。 */
+export type ContextFineCategoryId =
+  | "system_prompt"
+  | "tool_prompt"
+  | "skills"
+  | "instructions"
+  | "reminders"
+  | "system_tool_schemas"
+  | "extension_tool_schemas"
+  | "mcp_tool_schemas"
+  | "deferred_tool_schemas"
+  | "compact_summary"
+  | "messages";
+
+/** 粗类别 id（面板分类行/分段条，对齐截图 6 行）。 */
+export type ContextCoarseCategoryId =
+  | "messages"
+  | "system_tools"
+  | "mcp_tools"
+  | "other"
+  | "skills"
+  | "system_prompt";
+
+/** 一个条目：名字（工具名/技能名/文件路径/section 名/消息角色）+ 估算 token。不给正文。 */
+export interface ContextCategoryItem {
+  name: string;
+  tokens: number;
+}
+
+/** 一个细类别：估算 token/字符 + 可选明细（top-50 降序，名 ≤200 字符）。 */
+export interface ContextFineCategory {
+  id: ContextFineCategoryId;
+  tokens: number;
+  chars: number;
+  items?: ContextCategoryItem[];
+}
+
+/** 粗类别投影：id + token + chars（面板/分段条用；比例按 chars 口径）。 */
+export interface ContextCoarseCategory {
+  id: ContextCoarseCategoryId;
+  tokens: number;
+  chars: number;
+}
+
+/** `_zu/context/composition` 命令；id 由 RpcClient 补。modelSelection 省略=会话当前模型。 */
+export interface ContextCompositionCommand {
+  type: "_zu/context/composition";
+  id?: string;
+  modelSelection?: { providerId: string; modelId: string };
+}
+
+/** `_zu/context/composition` 应答的 data。enabled:false = 会话不在内存（existing-only）。 */
+export interface ContextCompositionData {
+  enabled: boolean;
+  revision: number;
+  phase: "request" | "draft-preview";
+  measuredAt: number;
+  tokenMethod: "estimated";
+  model: { providerId: string; modelId: string; contextWindow: number | null };
+  /** 各类别估算 token 之和。 */
+  estimatedTokens: number;
+  /** phase=request：该请求服务商报告的 input tokens；否则 null。 */
+  providerInputTokens: number | null;
+  /** phase=request：与输入框读数行同式（input+output）；否则 null。 */
+  providerContextTokens: number | null;
+  /** max(0, contextWindow - estimatedTokens)；窗口未知 null。 */
+  freeTokens: number | null;
+  /** 细类别（下钻用）；0 值类别不返回。 */
+  categories: ContextFineCategory[];
+  /** 粗类别投影（面板/分段条用）；0 值类别不返回。 */
+  coarse: ContextCoarseCategory[];
+  /** 平均缓存命中率（token 加权）与累计 read/write/input。无 usage 时 hitRate:null。 */
+  cache: { hitRate: number | null; read: number; write: number; input: number };
 }

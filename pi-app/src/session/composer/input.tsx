@@ -21,6 +21,7 @@ import { useEffect, useRef } from "react";
 import { If, Text, View } from "../../ui/nsh";
 import { isMacPlatform, type SubmitModifiers } from "../../ui/input";
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, DropdownMenuSub, DropdownMenuSubTrigger, DropdownMenuSubContent, DropdownMenuNote } from "../../ui/dropdown";
+import { Popover, PopoverContent, PopoverTrigger } from "../../ui/popover";
 import { Glyph, motionStyle, reduceMotion, type GlyphName } from "../../ui/glyphs";
 import { token } from "../../ui/tokens";
 import { K, t } from "../../ui/i18n";
@@ -33,6 +34,7 @@ import {
   queueMessage,
   send,
   sessionModels,
+  setContextCompositionOpen,
   setThinkingLevel,
   stagingFor,
   steerMessage,
@@ -42,6 +44,8 @@ import {
   viewFor,
   type SessionThinkingLevel,
 } from "../../store/sessions";
+import { ContextCompositionPanel } from "../context-composition-panel";
+import { formatTokens } from "../token-format";
 import {
   arbitratePaste,
   imageDataUri,
@@ -65,20 +69,6 @@ import { openModelMenuRequest, runSlash, slashCommands, thinkingLevels } from ".
 import { candidateInfoNode, createComposerView, type ComposerEditor } from "../composer-editor";
 import { AskCard } from "./ask-card";
 
-/** `12.3k`、`1M`、`840`：一眼的 token 数 */
-function formatTokens(tokens: number): string {
-  if (!Number.isFinite(tokens) || tokens < 0) return "—";
-  if (tokens >= 1_000_000) {
-    const value = tokens / 1_000_000;
-    return `${value >= 10 ? Math.round(value) : Math.round(value * 10) / 10}M`;
-  }
-  if (tokens >= 1_000) {
-    const value = tokens / 1_000;
-    return `${value >= 100 ? Math.round(value) : Math.round(value * 10) / 10}k`;
-  }
-  return String(Math.round(tokens));
-}
-
 /** 上下文表的一行：`12.3k / 1M · 1%` */
 function contextLine(usage: { tokens: number | null; contextWindow: number; percent: number | null } | null | undefined): string {
   if (!usage || usage.tokens === null || usage.tokens === undefined) return "";
@@ -87,27 +77,153 @@ function contextLine(usage: { tokens: number | null; contextWindow: number; perc
   return `${formatTokens(usage.tokens)} / ${formatTokens(usage.contextWindow)} · ${Math.round(percent)}%`;
 }
 
+/** 触发器旁的小圆环：弧长 = used/size（单色弧，不分段——分段只在面板里） */
+function ContextRing(props: { fraction: number }) {
+  const radius = 4.5;
+  const circumference = 2 * Math.PI * radius;
+  const arc = Math.min(1, Math.max(0, props.fraction)) * circumference;
+  return (
+    <svg width={12} height={12} viewBox="0 0 12 12" aria-hidden="true" style={{ flexShrink: 0, display: "block" }}>
+      <circle cx={6} cy={6} r={radius} fill="none" stroke={token("line")} strokeWidth={2} />
+      <circle
+        cx={6}
+        cy={6}
+        r={radius}
+        fill="none"
+        stroke={token("info")}
+        strokeWidth={2}
+        strokeDasharray={`${arc} ${circumference}`}
+        strokeLinecap="round"
+        transform="rotate(-90 6 6)"
+      />
+    </svg>
+  );
+}
+
 /**
  * 页脚的上下文读数（含前导分隔点）：store 用量专线（sessions.sessionUsage）
  * 的唯一订阅面。流式期间 message_update 的高频 usage patch 只重渲染这一行，
  * ChatComposer 主体与斜杠菜单不再随 token 读数抖动（composer.test 有渲染
  * 计数回归守着这条线）。分隔点跟着页脚点名次序：有模型或档位才画。
+ *
+ * 读数包成上下文组成面板的 Popover 触发器（  同款行为）：
+ * 桌面 hover/focus 即开（openDelay≈0）、指针离开缓关（留一点跨越缝隙的宽限）；
+ * 触屏 click 切换。面板数据走独立的 sessionContextComposition 专线（开面板
+ * 才拉、才订阅），usage 专线的隔离不变：这里只读 usageFor 画读数与圆环。
  */
 export function ContextUsageLine(props: { sessionId: string }) {
   useReactive();
+  const open = useSignal(false);
+  /** 关合的宽限计时：指针从触发器跨到弹层（sideOffset 缝隙）不误关 */
+  const closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  /** 最近一次指针是否触屏：触屏走 click 切换，hover/focus 道让位 */
+  const touchPointer = useRef(false);
   const context = () => contextLine(usageFor(props.sessionId)?.contextUsage);
   const view = () => viewFor(props.sessionId);
   const prefixed = () =>
     !!view()?.model || !!(view()?.thinkingLevel ?? view()?.configOptions.find((option) => option.id === "thought_level"));
+  const usage = () => usageFor(props.sessionId)?.contextUsage;
+  const fraction = () => {
+    const current = usage();
+    if (!current || current.tokens === null || current.contextWindow <= 0) return 0;
+    return current.tokens / current.contextWindow;
+  };
+  const setOpen = (next: boolean) => {
+    if (open.value === next) return;
+    open.value = next;
+    // 开即拉一次；关即停拉（store 侧的事件驱动刷新只在打开期间生效）
+    setContextCompositionOpen(props.sessionId, next);
+  };
+  const cancelClose = () => {
+    if (closeTimer.current !== null) {
+      clearTimeout(closeTimer.current);
+      closeTimer.current = null;
+    }
+  };
+  const scheduleClose = () => {
+    cancelClose();
+    closeTimer.current = setTimeout(() => setOpen(false), 120);
+  };
+  // 卸载/换会话：计时器清掉，打开位随旧会话放下（停拉）
+  useEffect(() => {
+    const id = props.sessionId;
+    return () => {
+      cancelClose();
+      setContextCompositionOpen(id, false);
+    };
+  }, [props.sessionId]);
   return (
     <If when={!!context()}>
       <>
         <If when={prefixed()}>
           <Text class="text-[11px] text-faint">·</Text>
         </If>
-        <Text testID="session-context" class="text-[11px] text-faint" accessibilityLabel={t(K.session.contextUsage)}>
-          {context()}
-        </Text>
+        <Popover
+          open={open.value}
+          onOpenChange={(next) => {
+            cancelClose();
+            setOpen(next);
+          }}
+        >
+          <PopoverTrigger
+            testID="session-context-trigger"
+            aria-label={t(K.session.contextUsage)}
+            className="flex h-6 flex-row items-center gap-1 rounded-md px-1 hover:bg-hover focus-visible:bg-accent data-[state=open]:bg-accent"
+            style={{ ...motionStyle("fast") }}
+            onPointerDown={(event) => {
+              touchPointer.current = event.pointerType === "touch";
+            }}
+            onPointerEnter={(event) => {
+              if (event.pointerType === "touch") return;
+              cancelClose();
+              setOpen(true);
+            }}
+            onPointerLeave={(event) => {
+              if (event.pointerType === "touch") return;
+              scheduleClose();
+            }}
+            onFocus={() => {
+              if (touchPointer.current) return;
+              cancelClose();
+              setOpen(true);
+            }}
+            onBlur={(event) => {
+              // 焦点移进弹层（下钻行）不算离开
+              const next = event.relatedTarget as Node | null;
+              if (next && document.querySelector("[data-testid=context-composition]")?.contains(next)) return;
+              scheduleClose();
+            }}
+            onClick={(event) => {
+              // 桌面：hover 已开，click 不再切换（  同款）；
+              // 触屏：放行给 Radix 的 click 切换
+              if (!touchPointer.current) event.preventDefault();
+            }}
+          >
+            <ContextRing fraction={fraction()} />
+            <Text testID="session-context" class="text-[11px] text-faint">
+              {context()}
+            </Text>
+          </PopoverTrigger>
+          <PopoverContent
+            testID="context-composition-popover"
+            side="top"
+            align="end"
+            className="w-[320px]"
+            onPointerEnter={(event) => {
+              if (event.pointerType === "touch") return;
+              cancelClose();
+            }}
+            onPointerLeave={(event) => {
+              if (event.pointerType === "touch") return;
+              scheduleClose();
+            }}
+            // hover 开合不惊动焦点：打开不抢输入框焦点，关闭也不把焦点拉回触发器
+            onOpenAutoFocus={(event) => event.preventDefault()}
+            onCloseAutoFocus={(event) => event.preventDefault()}
+          >
+            <ContextCompositionPanel sessionId={props.sessionId} />
+          </PopoverContent>
+        </Popover>
       </>
     </If>
   );

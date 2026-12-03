@@ -210,6 +210,22 @@ export const K = {
     navImages: "app.session.navImages",
     /** 回到底部浮标（本仓库补的键）：上滚后恢复贴底跟随 */
     backToBottom: "app.session.backToBottom",
+    /** 上下文组成分解面板（本仓库补的键）：头条/粗类别/缓存命中率/两态/下钻 */
+    context: {
+      title: "app.session.context.title",
+      messages: "app.session.context.messages",
+      systemTools: "app.session.context.systemTools",
+      mcpTools: "app.session.context.mcpTools",
+      other: "app.session.context.other",
+      skills: "app.session.context.skills",
+      systemPrompt: "app.session.context.systemPrompt",
+      cacheHitRate: "app.session.context.cacheHitRate",
+      preview: "app.session.context.preview",
+      lastRequest: "app.session.context.lastRequest",
+      estimated: "app.session.context.estimated",
+      unsupported: "app.session.context.unsupported",
+      showMore: "app.session.context.showMore",
+    },
   },
   banner: {
     context: "app.banner.context",

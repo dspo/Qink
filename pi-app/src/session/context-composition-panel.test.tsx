@@ -1,0 +1,295 @@
+/**
+ * 上下文组成面板的组件测试：头条（服务商口径/估算回落）、分类行占已用%、
+ * 分段条（chars 占比 + 单蓝色阶）、缓存命中率显示阈值、下钻（默认 8 + 再显示）、
+ * 空态与 phase 标签；触发器的 hover 开合与 usage 专线隔离。经假桥走完整链路
+ * （store 的拉取真的发线），与 composer.test 同款夹具纪律。
+ */
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { act, cleanup, fireEvent, render } from "@testing-library/react";
+import { FakeSessionBridge } from "../bridge/fake";
+import { ChatComposer } from "./composer/input";
+import { ContextCompositionPanel } from "./context-composition-panel";
+import { bindBridge, contextCompositionFor, resetStore, setContextCompositionOpen } from "../store/sessions";
+import { setLocale } from "../ui/i18n";
+
+const SESSION = "test-session";
+
+async function tick(): Promise<void> {
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+}
+
+function respond(bridge: FakeSessionBridge, commandType: string, data: unknown): void {
+  const line = bridge.sent.findLast((candidate) => JSON.parse(candidate).type === commandType);
+  if (!line) throw new Error(`桥上没有发出过 ${commandType}`);
+  const command = JSON.parse(line);
+  bridge.pushLine(JSON.stringify({ id: command.id, type: "response", command: commandType, success: true, data }));
+}
+
+const STATE_DATA = {
+  model: {
+    id: "claude-x",
+    name: "Claude X",
+    api: "anthropic-messages",
+    provider: "anthropic",
+    baseUrl: "https://example.invalid",
+    input: ["text"],
+    cost: {},
+    contextWindow: 200000,
+    maxTokens: 8192,
+    reasoning: true,
+  },
+  thinkingLevel: "medium",
+  isStreaming: false,
+  isCompacting: false,
+  steeringMode: "all",
+  followUpMode: "all",
+  sessionId: SESSION,
+  autoCompactionEnabled: true,
+  messageCount: 0,
+  pendingMessageCount: 0,
+};
+
+/** 分解夹具：Σchars=80000 → messages 60% / system_tools 25% / system_prompt 15%；
+ * used=20000（服务商口径）/ 200000 → 10%。messages 12 条 items（下钻分页用）。 */
+function compositionData(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    enabled: true,
+    revision: 1,
+    phase: "request",
+    measuredAt: 1764200000000,
+    tokenMethod: "estimated",
+    model: { providerId: "anthropic", modelId: "claude-x", contextWindow: 200000 },
+    estimatedTokens: 20000,
+    providerInputTokens: 19000,
+    providerContextTokens: 20000,
+    freeTokens: 180000,
+    categories: [
+      {
+        id: "messages",
+        tokens: 12000,
+        chars: 48000,
+        items: Array.from({ length: 12 }, (_, index) => ({ name: `msg-${index + 1}`, tokens: 1200 - index * 100 })),
+      },
+      {
+        id: "system_tool_schemas",
+        tokens: 5000,
+        chars: 20000,
+        items: [
+          { name: "read", tokens: 3000 },
+          { name: "bash", tokens: 2000 },
+        ],
+      },
+      { id: "system_prompt", tokens: 3000, chars: 12000 },
+    ],
+    coarse: [
+      { id: "system_prompt", tokens: 3000, chars: 12000 },
+      { id: "messages", tokens: 12000, chars: 48000 },
+      { id: "system_tools", tokens: 5000, chars: 20000 },
+    ],
+    cache: { hitRate: 0.9, read: 900, write: 100, input: 1000 },
+    ...overrides,
+  };
+}
+
+/** 绑定 + 快照 + 打开面板拉一次 + 应答落投影，然后挂面板 */
+async function mountPanel(data: unknown): Promise<{ bridge: FakeSessionBridge; page: ReturnType<typeof render> }> {
+  const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+  bindBridge(bridge);
+  respond(bridge, "get_state", STATE_DATA);
+  respond(bridge, "get_entries", { entries: [], leafId: null });
+  await tick();
+  setContextCompositionOpen(SESSION, true);
+  respond(bridge, "_zu/context/composition", data);
+  await tick();
+  const page = render(<ContextCompositionPanel sessionId={SESSION} />);
+  return { bridge, page };
+}
+
+beforeEach(() => {
+  resetStore();
+  setLocale("zh-CN");
+});
+
+afterEach(() => {
+  cleanup();
+  resetStore();
+});
+
+describe("上下文组成面板", () => {
+  test("头条：服务商口径 used/size (10%)，phase=request 标「最近请求」，无「估算」", async () => {
+    const { page } = await mountPanel(compositionData());
+    expect(page.queryByTestId("context-headline")!.textContent).toBe("20k / 200k (10%)");
+    expect(page.queryByTestId("context-phase")!.textContent).toBe("最近请求");
+    expect(page.queryByTestId("context-estimated")).toBeNull();
+  });
+
+  test("分类行：按 chars 降序，右对齐占已用百分比（不是占窗口）；默认不显下钻", async () => {
+    const { page } = await mountPanel(compositionData());
+    const rows = page.queryAllByTestId(/^context-category-/);
+    expect(rows.map((row) => row.getAttribute("data-testid"))).toEqual([
+      "context-category-messages",
+      "context-category-system_tools",
+      "context-category-system_prompt",
+    ]);
+    expect(rows[0]!.textContent).toContain("消息");
+    expect(rows[0]!.textContent).toContain("60%");
+    expect(rows[1]!.textContent).toContain("系统工具");
+    expect(rows[1]!.textContent).toContain("25%");
+    expect(rows[2]!.textContent).toContain("系统提示词");
+    expect(rows[2]!.textContent).toContain("15%");
+    // 默认收起（对齐截图）：不显示分项 token
+    expect(page.queryByTestId("context-items-messages")).toBeNull();
+    expect(rows[0]!.textContent).not.toContain("1.2k");
+  });
+
+  test("分段条：总宽 = used/size，段宽按 chars 占比，单蓝色阶最大最深", async () => {
+    const { page } = await mountPanel(compositionData());
+    const bar = page.queryByTestId("context-bar")!;
+    expect(bar.style.width).toBe("10%");
+    const segments = bar.querySelectorAll("[data-testid=context-segment]");
+    expect(segments.length).toBe(3);
+    expect((segments[0] as HTMLElement).style.width).toBe("60%");
+    expect((segments[1] as HTMLElement).style.width).toBe("25%");
+    expect((segments[2] as HTMLElement).style.width).toBe("15%");
+    expect((segments[0] as HTMLElement).style.getPropertyValue("--segment-color")).toContain("100%");
+    expect((segments[2] as HTMLElement).style.getPropertyValue("--segment-color")).toContain("40%");
+  });
+
+  test("无 coarse/Σchars≤0：退化单色条，分类行消失，命中率行照常", async () => {
+    const { page } = await mountPanel(compositionData({ coarse: [], categories: [] }));
+    const segments = page.queryByTestId("context-bar")!.querySelectorAll("[data-testid=context-segment]");
+    expect(segments.length).toBe(1);
+    expect((segments[0] as HTMLElement).style.width).toBe("100%");
+    expect(page.queryAllByTestId(/^context-category-/).length).toBe(0);
+    expect(page.queryByTestId("context-cache-hit")!.textContent).toContain("90%");
+  });
+
+  test("缓存命中率：≥0.78 显示（≤1 位小数）；null 或低值整行隐藏", async () => {
+    const { page } = await mountPanel(compositionData({ cache: { hitRate: 0.855, read: 1, write: 0, input: 1 } }));
+    expect(page.queryByTestId("context-cache-hit")!.textContent).toContain("85.5%");
+    cleanup();
+    resetStore();
+    const low = await mountPanel(compositionData({ cache: { hitRate: 0.5, read: 1, write: 0, input: 1 } }));
+    expect(low.page.queryByTestId("context-cache-hit")).toBeNull();
+    cleanup();
+    resetStore();
+    const none = await mountPanel(compositionData({ cache: { hitRate: null, read: 0, write: 0, input: 0 } }));
+    expect(none.page.queryByTestId("context-cache-hit")).toBeNull();
+  });
+
+  test("下钻：展开默认 8 条 + 「再显示 N 项」；再显示后全量、按钮消失；标「估算」", async () => {
+    const { page } = await mountPanel(compositionData());
+    act(() => fireEvent.click(page.queryByTestId("context-category-messages")!));
+    const items = page.queryByTestId("context-items-messages")!;
+    expect(items.textContent).toContain("估算");
+    expect(items.textContent).toContain("msg-1");
+    expect(items.textContent).toContain("msg-8");
+    expect(items.textContent).not.toContain("msg-9");
+    const more = page.queryByTestId("context-more-messages")!;
+    expect(more.textContent).toBe("再显示 4 项");
+    act(() => fireEvent.click(more));
+    expect(page.queryByTestId("context-items-messages")!.textContent).toContain("msg-12");
+    expect(page.queryByTestId("context-more-messages")).toBeNull();
+    // 收起：再点分类行
+    act(() => fireEvent.click(page.queryByTestId("context-category-messages")!));
+    expect(page.queryByTestId("context-items-messages")).toBeNull();
+  });
+
+  test("下钻映射：system_tools 收 system_tool_schemas 的 items；无 items 的行不可展开", async () => {
+    const { page } = await mountPanel(compositionData());
+    act(() => fireEvent.click(page.queryByTestId("context-category-system_tools")!));
+    const items = page.queryByTestId("context-items-system_tools")!;
+    expect(items.textContent).toContain("read");
+    expect(items.textContent).toContain("3k");
+    expect(items.textContent).toContain("bash");
+    // system_prompt 无 items：点了也不展开
+    act(() => fireEvent.click(page.queryByTestId("context-category-system_prompt")!));
+    expect(page.queryByTestId("context-items-system_prompt")).toBeNull();
+  });
+
+  test("draft-preview：used 回落 estimatedTokens 旁标「估算」，phase 标「预演」", async () => {
+    const { page } = await mountPanel(
+      compositionData({ phase: "draft-preview", providerInputTokens: null, providerContextTokens: null, estimatedTokens: 18000 }),
+    );
+    expect(page.queryByTestId("context-headline")!.textContent).toBe("18k / 200k (9%)");
+    expect(page.queryByTestId("context-estimated")!.textContent).toBe("估算");
+    expect(page.queryByTestId("context-phase")!.textContent).toBe("预演");
+  });
+
+  test("空态：enabled:false 或 used≤0/size≤0 → 「当前版本不支持上下文组成」", async () => {
+    const { page } = await mountPanel(compositionData({ enabled: false }));
+    expect(page.queryByTestId("context-composition-empty")!.textContent).toBe("当前版本不支持上下文组成");
+    cleanup();
+    resetStore();
+    const zero = await mountPanel(compositionData({ phase: "draft-preview", providerContextTokens: null, estimatedTokens: 0 }));
+    expect(zero.page.queryByTestId("context-composition-empty")).not.toBeNull();
+    cleanup();
+    resetStore();
+    const noWindow = await mountPanel(
+      compositionData({ model: { providerId: "anthropic", modelId: "claude-x", contextWindow: null } }),
+    );
+    expect(noWindow.page.queryByTestId("context-composition-empty")).not.toBeNull();
+  });
+});
+
+describe("读数触发器（ContextUsageLine × Popover）", () => {
+  /** 挂 composer 并推一条 usage（读数行出现） */
+  async function mountComposer(): Promise<{ bridge: FakeSessionBridge; page: ReturnType<typeof render> }> {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    bindBridge(bridge);
+    respond(bridge, "get_state", STATE_DATA);
+    respond(bridge, "get_entries", { entries: [], leafId: null });
+    await tick();
+    const page = render(<ChatComposer sessionId={SESSION} />);
+    await tick();
+    act(() =>
+      bridge.pushLine(
+        JSON.stringify({
+          type: "message_update",
+          usage: { input: 18000, output: 2000, cacheRead: 0, cacheWrite: 0, totalTokens: 20000, cost: { total: 0 } },
+          assistantMessageEvent: { type: "start" },
+        }),
+      ),
+    );
+    return { bridge, page };
+  }
+
+  test("hover 即开：发一次 composition 拉取，应答落面板；读数文本不变", async () => {
+    const { bridge, page } = await mountComposer();
+    const trigger = page.queryByTestId("session-context-trigger")!;
+    expect(page.queryByTestId("session-context")!.textContent).toBe("20k / 200k · 10%");
+    expect(page.queryByTestId("context-composition")).toBeNull();
+    act(() => fireEvent.pointerOver(trigger, { pointerType: "mouse" }));
+    await tick();
+    // 开面板拉一次
+    expect(bridge.sent.map((line) => JSON.parse(line).type).filter((type) => type === "_zu/context/composition").length).toBe(1);
+    respond(bridge, "_zu/context/composition", compositionData());
+    await tick();
+    expect(page.queryByTestId("context-composition")!.textContent).toContain("上下文容量");
+    expect(page.queryByTestId("context-headline")!.textContent).toBe("20k / 200k (10%)");
+    // usage 专线读数不受面板数据影响
+    expect(page.queryByTestId("session-context")!.textContent).toBe("20k / 200k · 10%");
+    expect(contextCompositionFor(SESSION)?.data?.revision).toBe(1);
+  });
+
+  test("指针离开缓关：关闭后停止事件驱动拉取", async () => {
+    const { bridge, page } = await mountComposer();
+    const trigger = page.queryByTestId("session-context-trigger")!;
+    act(() => fireEvent.pointerOver(trigger, { pointerType: "mouse" }));
+    await tick();
+    respond(bridge, "_zu/context/composition", compositionData());
+    await tick();
+    act(() => fireEvent.pointerOut(trigger, { pointerType: "mouse", relatedTarget: document.body }));
+    // 宽限计时（120ms）后关闭
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    });
+    expect(page.queryByTestId("context-composition")).toBeNull();
+    const before = bridge.sent.length;
+    act(() => bridge.pushLine(JSON.stringify({ type: "agent_settled", aborted: false })));
+    await tick();
+    expect(bridge.sent.length).toBe(before);
+  });
+});
