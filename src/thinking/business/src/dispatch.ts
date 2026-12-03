@@ -579,6 +579,7 @@ export function handleCommand(json: string, routes: DispatchRoutes = {}): Dispat
         skipped: outcome.skipped,
       });
       return { ok: true, queued: "rewind_files" };
+    }
     case "set_approval": {
       // 审批模式运行期切换（P3 泳道 J）：mode 合法值只有 sandbox / ask（与
       // ApprovalGate.setMode 的归一同口径，分发侧先拒非法值，不静默归一）；
