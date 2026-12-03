@@ -8,18 +8,21 @@
  * - 正文标记（P2）：锚点还原出 Range 才画；画不出的条目安静跳过（隐藏而非
  *   错位）。气泡点击回编辑；与 chip 行悬停互相同步（两边都订阅 store 的
  *   hoveredId，这里不居中转发）。
+ * - 已发送灰标（P3）：sent 表下传正文标记层；编辑卡删除走 6s 撤销窗。
  *
  * 工具条跟随滚动重算位置：转录自动跟流时每一帧 scroll 都重查一次选区——
- * 选区还在就重新定位，没了就关。selectionchange 高频（编辑器每次选区同步都
- * 发），检查结果按值比对，无变化绝不 setState——连 bail-out 的空渲染都不给
- * React（act 外的空渲染会扰动 CM6 的更新簿记，生产里也是白做的功）。
+ * 选区还在就重新定位，没了就关。编辑卡（P3）同样跟随：打开时有跟随源
+ * （正文锚点），每帧 scroll 从锚点重解位置；解不出（行被卸载、锚点失效）
+ * 就钉在上一次的位置——隐藏而非跳飞。selectionchange 高频（编辑器每次选区
+ * 同步都发），检查结果按值比对，无变化绝不 setState——连 bail-out 的空渲染
+ * 都不给 React（act 外的空渲染会扰动 CM6 的更新簿记，生产里也是白做的功）。
  */
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import type { Entry } from "../../store/transcript";
 import {
   appendSelectionComment,
-  removeSelectionComment,
+  sentSelectionCommentsFor,
   selectionCommentsFor,
   subscribeSelectionCommentEdit,
   updateSelectionComment,
@@ -30,12 +33,13 @@ import { Text, View } from "../../ui/nsh";
 import { K, t } from "../../ui/i18n";
 import { token } from "../../ui/tokens";
 import { useReactive } from "../../ui/reactive";
-import { captureTextAnchor } from "./anchor";
-import { gateSelection } from "./gating";
+import { captureTextAnchor, lineRectsOf, resolveTextAnchor } from "./anchor";
+import { gateSelection, isAnnotatableRow } from "./gating";
 import { anchoredPosition, type AnchoredPoint } from "./position";
 import { SelectionCommentEditorCard } from "./editor-card";
 import { SelectionAnnotationMarks } from "./marks";
 import { annotationVariantOf } from "./number-badge";
+import { deleteSelectionCommentWithUndo } from "./undo";
 
 /** 门禁通过后的待保存批注（还没有 id；保存进作用域时才铸） */
 interface PendingSelection {
@@ -51,15 +55,53 @@ interface SelectionMenu {
   item?: PendingSelection;
 }
 
+/**
+ * 编辑卡的跟随源：正文文字锚点（有锚点才跟随——chip 退回位置的打开没有正文
+ * 落点，滚动时钉在原位）。
+ */
+interface DraftFollow {
+  messageId: string;
+  anchor: SelectionTextAnchor;
+}
+
 type CommentDraft =
-  | { mode: "add"; point: AnchoredPoint; item: PendingSelection }
-  | { mode: "edit"; id: string; point: AnchoredPoint; showQuote: boolean };
+  | { mode: "add"; point: AnchoredPoint; follow?: DraftFollow; item: PendingSelection }
+  | { mode: "edit"; id: string; point: AnchoredPoint; follow?: DraftFollow; showQuote: boolean };
 
 const TOOLBAR_MAX_WIDTH = 360;
 
 function closestRow(node: Node | null): HTMLElement | null {
   const element = node instanceof Element ? node : node?.parentElement;
   return element?.closest<HTMLElement>("[data-list-key]") ?? null;
+}
+
+/** 选区包围盒的锚点（视口坐标，与工具条同一形状） */
+function rangePointOf(range: Range): AnchoredPoint {
+  const rect = range.getBoundingClientRect();
+  return { center: rect.left + rect.width / 2, top: rect.top, bottom: rect.bottom };
+}
+
+/**
+ * 从正文文字锚点重解编辑卡的跟随点；行未挂载或锚点失效（流式重渲染、行被
+ * rewind 删掉）时 null——调用方钉住上一次的位置。
+ */
+export function followPointOf(
+  root: HTMLElement,
+  follow: DraftFollow,
+): AnchoredPoint | null {
+  const row = root.querySelector<HTMLElement>(`[data-list-key="${CSS.escape(follow.messageId)}"]`);
+  if (!row) return null;
+  const range = resolveTextAnchor(row, follow.anchor);
+  if (!range) return null;
+  const lines = lineRectsOf(range);
+  const first = lines[0];
+  const last = lines[lines.length - 1];
+  if (!first || !last) return null;
+  return {
+    center: (first.left + last.right) / 2,
+    top: first.top,
+    bottom: last.bottom,
+  };
 }
 
 /** 工具条态的等值比较：selectionchange 高频，无变化不 setState（见组件注） */
@@ -161,7 +203,19 @@ export function SelectionCommentLayer(props: {
 
   /** 检查当前选区并更新工具条；编辑卡打开期间不检查 */
   const inspect = useCallback(() => {
-    if (draftRef.current) return;
+    // 编辑卡打开时不查选区（聚焦输入折叠了选区），改走跟随：从锚点重解位置
+    const draft = draftRef.current;
+    if (draft) {
+      const follow = draft.follow;
+      const root = props.rootRef.current;
+      if (!follow || !root) return;
+      const point = followPointOf(root, follow);
+      if (!point) return;
+      // 按值比对：滚动静止时的重复 scroll/resize 不给 React 空渲染
+      if (point.top === draft.point.top && point.bottom === draft.point.bottom && point.center === draft.point.center) return;
+      setDraft({ ...draft, point });
+      return;
+    }
     const root = props.rootRef.current;
     const selection = typeof window === "undefined" ? null : window.getSelection();
     if (!root || !selection || selection.isCollapsed || selection.rangeCount !== 1) {
@@ -174,15 +228,14 @@ export function SelectionCommentLayer(props: {
     const sameRow = !!startRow && startRow === endRow && root.contains(startRow);
     const messageId = startRow?.dataset.listKey ?? "";
     const supportedRow =
-      messageId !== "" && entriesRef.current().some((entry) => entry.kind === "assistant" && entry.id === messageId);
+      messageId !== "" && entriesRef.current().some((entry) => isAnnotatableRow(entry.kind) && entry.id === messageId);
     const text = selection.toString();
     const gate = gateSelection({ sameRow, supportedRow, text });
     if (gate === "ineligible") {
       if (menuRef.current) setMenu(null);
       return;
     }
-    const rect = range.getBoundingClientRect();
-    const point: AnchoredPoint = { center: rect.left + rect.width / 2, top: rect.top, bottom: rect.bottom };
+    const point = rangePointOf(range);
     if (gate === "single") {
       const candidate: SelectionMenu = { point, limit: "single" };
       if (!sameMenu(menuRef.current, candidate)) setMenu(candidate);
@@ -228,13 +281,17 @@ export function SelectionCommentLayer(props: {
   }, [props.sessionId]);
 
   const scope = selectionCommentsFor(props.sessionId);
+  const sent = sentSelectionCommentsFor(props.sessionId);
 
   const openEditor = useCallback((id: string, point: AnchoredPoint, showQuote = false) => {
     setError(null);
     setMenu(null);
-    setDraft({ mode: "edit", id, point, showQuote });
+    // 跟随源取条目的正文锚点（有才跟随）；没有锚点（纯 chip 引用）滚动时钉在原位
+    const item = selectionCommentsFor(props.sessionId).find((candidate) => candidate.id === id);
+    const follow = item?.anchor ? { messageId: item.messageId, anchor: item.anchor } : undefined;
+    setDraft({ mode: "edit", id, point, ...(follow ? { follow } : {}), showQuote });
     window.getSelection()?.removeAllRanges();
-  }, []);
+  }, [props.sessionId]);
 
   // chip 行的编辑请求：正文编号可见就滚过去指向编号，否则退回 chip 行位置；
   // 编号现查 store 现值（不按挂载时的快照），同一会话多个转录面时第一个响应者置 handled
@@ -265,7 +322,10 @@ export function SelectionCommentLayer(props: {
   const annotateFromMenu = () => {
     if (!menu?.item) return;
     setError(null);
-    setDraft({ mode: "add", point: menu.point, item: menu.item });
+    // 新增卡的跟随源 = 选区锚点（保存前条目还没有 id，锚点直接带在 draft 上）
+    const { item } = menu;
+    const follow = item.anchor ? { messageId: item.messageId, anchor: item.anchor } : undefined;
+    setDraft({ mode: "add", point: menu.point, ...(follow ? { follow } : {}), item });
     setMenu(null);
     window.getSelection()?.removeAllRanges();
   };
@@ -300,7 +360,12 @@ export function SelectionCommentLayer(props: {
 
   return (
     <>
-      <SelectionAnnotationMarks rootRef={props.rootRef} items={scope} onActivate={(id, point) => openEditor(id, point)} />
+      <SelectionAnnotationMarks
+        rootRef={props.rootRef}
+        items={scope}
+        sentItems={sent}
+        onActivate={(id, point) => openEditor(id, point)}
+      />
       {menu && !draft ? <SelectionToolbar point={menu.point} limit={menu.limit} onAnnotate={annotateFromMenu} /> : null}
       {draft?.mode === "add" ? (
         <SelectionCommentEditorCard
@@ -332,7 +397,8 @@ export function SelectionCommentLayer(props: {
             return true;
           }}
           onDelete={() => {
-            removeSelectionComment(props.sessionId, editing.id);
+            // 删除走撤销窗：条目先摘掉（卡片随之关闭），toast 给 6 秒反悔道
+            deleteSelectionCommentWithUndo(props.sessionId, editing.id);
             setDraft(null);
             setError(null);
           }}

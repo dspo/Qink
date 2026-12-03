@@ -206,4 +206,7 @@ export const en: Record<string, string> = {
   "app.selections.removeChip": "Remove annotation",
   "app.selections.addComment": "Add comment",
   "app.selections.historyTitle": "Quotes sent with this message",
+  "app.selections.deleted": "Annotation removed",
+  "app.selections.undo": "Undo",
+  "app.selections.sentTitle": "Sent with a message",
 };

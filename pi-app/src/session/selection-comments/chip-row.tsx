@@ -6,7 +6,6 @@
  */
 import { useEffect, useRef, useState } from "react";
 import {
-  removeSelectionComment,
   selectionCommentsFor,
   setHoveredSelectionComment,
   subscribeHoveredSelectionComment,
@@ -18,6 +17,7 @@ import { Text, View } from "../../ui/nsh";
 import { K, t } from "../../ui/i18n";
 import { token } from "../../ui/tokens";
 import { useReactive } from "../../ui/reactive";
+import { deleteSelectionCommentWithUndo } from "./undo";
 import { useHoverEvents } from "./hover";
 import { NumberBadge, annotationVariantOf } from "./number-badge";
 
@@ -82,7 +82,7 @@ function SelectionChip(props: { sessionId: string; item: SelectionCommentItem; i
         tooltip={t(K.selections.removeChip)}
         class="h-4 w-4 items-center justify-center rounded hover:bg-hover active:opacity-70"
         style={{ marginTop: 1 }}
-        onPress={() => removeSelectionComment(props.sessionId, item.id)}
+        onPress={() => deleteSelectionCommentWithUndo(props.sessionId, item.id)}
       >
         <Glyph name="close" size={8} tint={token("muted-foreground")} />
       </View>

@@ -43,6 +43,7 @@ import { connectSessionBridge } from "../bridge/qwebchannel";
 import type { BootState, SessionBridge } from "../bridge/types";
 import { RpcClient, RpcFailure } from "../rpc/client";
 import {
+  branchRowIds,
   emptyTranscript,
   insertNote,
   KNOWN_EVENT_TYPES,
@@ -57,7 +58,12 @@ import {
 } from "./transcript";
 import { composerFor, resetComposers, setOpenSection, unbindComposerUi } from "./composer";
 import { clearAskDraft, resetAskDrafts } from "./ask-drafts";
-import { restoreSelectionComments, type SelectionCommentItem } from "./selection-comments";
+import {
+  pruneSelectionCommentsBySources,
+  recordSentSelectionComments,
+  restoreSelectionComments,
+  type SelectionCommentItem,
+} from "./selection-comments";
 
 /** 会话条目里 type 为 "custom" 的条目（customType + data 原样保留） */
 export type CustomEntry = Extract<SessionEntry, { type: "custom" }>;
@@ -1155,6 +1161,14 @@ function applyEntries(id: string, response: RpcResponse): string | null {
   const snapshotIds = new Set(snapshotCustom.map((entry) => entry.id));
   const liveOnly = (current?.customEntries ?? []).filter((entry) => !snapshotIds.has(entry.id));
   patchView(id, { transcript, customEntries: [...snapshotCustom, ...liveOnly] });
+  // rewind/retry/分支切换的剪除点：活性集合取重建分支（后端权威）——mergeSnapshot
+  // 会把被删的行以带回行身份在转录里多活一阵，不能据此判断存活；known 给剪除前
+  // 的实时行集合，快照滞后的实时新行（乐观行、流式定稿行）不在分支里不算已删
+  pruneSelectionCommentsBySources(
+    id,
+    branchRowIds(branch),
+    new Set((current?.transcript.entries ?? []).map((row) => row.id)),
+  );
   // 标题权威条目随快照恢复：重载/重启后页签名字从这里来
   projectTitle(id);
   return null;
@@ -1999,6 +2013,8 @@ function reconcileSteer(id: string, steeringTexts: readonly string[]): void {
     if (entry.steerAck) {
       if (index === -1) {
         changed = true; // 已注入：退休
+        // 注入即已发送：随条目冻结的批注转正文灰色标记
+        if (entry.quotes?.length) recordSentSelectionComments(id, entry.quotes);
         continue;
       }
       remaining.splice(index, 1);
@@ -2050,6 +2066,11 @@ function turnCommand(type: "prompt" | "steer" | "follow_up", text: string, image
   });
   client
     .request({ type, message: wire, ...(images.length > 0 ? { images } : {}) })
+    .then(() => {
+      // ACK 即记「已发送」：正文里改画灰色标记（带锚点的条目；失败路径不记——
+      // 批注已由调用方 restore 回作用域，还是待发状态）
+      recordSentSelectionComments(id, quotes);
+    })
     .catch((failure: unknown) => {
       batch(() => {
         patchView(id, {

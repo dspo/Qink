@@ -5,6 +5,14 @@
  * - chip 行：空作用域不渲染、头行计数、移除、悬停同步、「添加评论」请求；
  * - 转录落条：userselect 尾块在唯一入口剥掉（可见正文 + quotes 两路一致）；
  * - 发送道：send/排队投递的线上文本带尾块，乐观行与暂存条目只带可见正文。
+ *
+ * P3 增补：
+ * - 已发送灰标：sentMarkItems 的盖住/去重、正文灰色标记的形态与悬停 tooltip；
+ * - 删除撤销窗：chip 删除弹 toast、撤销按原位恢复、超时真删、超限拒绝；
+ * - 失锚剪除：快照重投影（retrySession）后来源行没了的批注与灰标各自剪除；
+ * - 行种类放行：用户行/工具卡的选区出工具条，通知行不出；公式选区的
+ *   lineRectsOf 整体归并；
+ * - 编辑卡跟随滚动：滚动后从正文锚点重解位置（解不出钉在原位）。
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
@@ -14,20 +22,28 @@ import { FakeSessionBridge } from "../../bridge/fake";
 import { ChatComposer } from "../composer/input";
 import { SelectionCommentChipRow } from "./chip-row";
 import { SelectionCommentEditorCard } from "./editor-card";
-import { captureTextAnchor, normalizeAnchorText, resolveTextAnchor } from "./anchor";
-import { gateSelection } from "./gating";
+import { captureTextAnchor, lineRectsOf, normalizeAnchorText, resolveTextAnchor } from "./anchor";
+import { gateSelection, isAnnotatableRow } from "./gating";
 import { anchoredPosition } from "./position";
+import { SelectionAnnotationMarks, sentMarkItems } from "./marks";
+import { SelectionCommentLayer } from "./tooltip";
+import { deleteSelectionCommentWithUndo, ANNOTATION_UNDO_MS } from "./undo";
 import {
   appendSelectionComment,
+  pruneSelectionCommentsBySources,
+  recordSentSelectionComments,
   resetSelectionComments,
   selectionCommentsFor,
+  sentSelectionCommentsFor,
   setHoveredSelectionComment,
   subscribeHoveredSelectionComment,
+  requestSelectionCommentEdit,
   subscribeSelectionCommentEdit,
   type SelectionCommentItem,
 } from "../../store/selection-comments";
 import { reduceEntry, reduceEvent, emptyTranscript, type UserEntry } from "../../store/transcript";
-import { bindBridge, queueMessage, resetStore, send, stagingFor, viewFor } from "../../store/sessions";
+import { bindBridge, queueMessage, resetStore, retrySession, send, stagingFor, viewFor } from "../../store/sessions";
+import { dismissToast, ToastHost } from "../../ui/toast";
 import { setLocale } from "../../ui/i18n";
 
 const SESSION = "test-session";
@@ -63,11 +79,13 @@ const STATE_DATA = {
 beforeEach(() => {
   resetStore();
   resetSelectionComments();
+  dismissToast();
   setLocale("zh-CN");
 });
 afterEach(() => {
   cleanup();
   setHoveredSelectionComment(null);
+  dismissToast();
 });
 
 // --- 门禁（纯函数） -------------------------------------------------------------
@@ -451,5 +469,458 @@ describe("composer chips 与发送", () => {
     expect(prompt.message).toBe(appendUserSelectTail("我的问题", [{ text: "被引用的回复", comment: "看这段" }]));
     // 整表取走：作用域回空，chip 行消失
     expect(page.queryByTestId("selection-chip-row")).toBeNull();
+  });
+});
+
+// --- P3 共用：happy-dom 没有布局，矩形手工造 -------------------------------------
+
+interface StubRect {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+  width: number;
+  height: number;
+}
+
+function stubRect(left: number, top: number, right: number, bottom: number): StubRect {
+  return { left, top, right, bottom, width: right - left, height: bottom - top };
+}
+
+const realRangeRects = Range.prototype.getClientRects;
+
+/**
+ * 伪造 Range 矩形：探测 Range 以其文本内容认领（lineRectsOf 逐文本节点造
+ * 探测 Range，toString 即该节点的选区切片）。没命中的返回空表。
+ */
+function stubRangeRects(table: Array<{ match: string; rects: StubRect[] }>): void {
+  Object.defineProperty(Range.prototype, "getClientRects", {
+    value: function (this: Range) {
+      const text = this.toString();
+      return table.find((entry) => text.includes(entry.match))?.rects ?? [];
+    },
+    configurable: true,
+    writable: true,
+  });
+}
+
+function restoreRangeRects(): void {
+  Range.prototype.getClientRects = realRangeRects;
+}
+
+/** 构造 root > 行区 > 一条转录行（marks 的宿主是行包装的 parentElement） */
+function transcriptDom(html: string, listKey = "assistant:1"): { root: HTMLElement; row: HTMLElement } {
+  const root = document.createElement("div");
+  document.body.appendChild(root);
+  const rows = document.createElement("div");
+  root.appendChild(rows);
+  const row = document.createElement("div");
+  row.setAttribute("data-list-key", listKey);
+  rows.appendChild(row);
+  row.innerHTML = html;
+  // 宿主的矩形给零：层坐标 = 视口坐标，断言直接用桩矩形
+  (rows as HTMLElement).getBoundingClientRect = () => stubRect(0, 0, 0, 0) as DOMRect;
+  return { root, row };
+}
+
+async function settleFrames(ms = 60): Promise<void> {
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, ms));
+  });
+}
+
+function queryToast(): Element | null {
+  return document.body.querySelector("[data-testid=toast]");
+}
+
+function anchoredItem(messageId: string, text: string, comment?: string, start = 0): Omit<SelectionCommentItem, "id"> {
+  return { messageId, text, ...(comment ? { comment } : {}), anchor: { start, end: start + text.length, text } };
+}
+
+// --- P3 一：已发送灰标 -----------------------------------------------------------
+
+describe("已发送灰标（P3）", () => {
+  test("sentMarkItems：同段多次发送只留最新；同处有现批注被盖住", () => {
+    const sent: SelectionCommentItem[] = [
+      { id: "sel:old", messageId: "assistant:1", text: "同一段", anchor: { start: 0, end: 3, text: "同一段" } },
+      { id: "sel:new", messageId: "assistant:1", text: "同一段", anchor: { start: 0, end: 3, text: "同一段" }, comment: "补发的评论" },
+      { id: "sel:other", messageId: "assistant:2", text: "另一段", anchor: { start: 5, end: 8, text: "另一段" } },
+    ];
+    const live: SelectionCommentItem[] = [
+      { id: "sel:live", messageId: "assistant:2", text: "另一段", anchor: { start: 5, end: 8, text: "另一段" } },
+    ];
+    const kept = sentMarkItems(sent, live);
+    expect(kept.map((item) => item.id)).toEqual(["sel:new"]);
+  });
+
+  test("正文灰标：形态换灰、气泡不可点开编辑、悬停 title 带发送时原文与评论", async () => {
+    const { root } = transcriptDom("<p>被引用的原文段落</p>");
+    recordSentSelectionComments(SESSION, [
+      { id: "sel:s1", messageId: "assistant:1", text: "被引用的原文段落", comment: "当时的评论", anchor: { start: 0, end: 8, text: "被引用的原文段落" } },
+    ]);
+    stubRangeRects([{ match: "被引用的原文段落", rects: [stubRect(40, 100, 200, 118)] }]);
+    try {
+      const page = render(
+        <SelectionAnnotationMarks
+          rootRef={{ current: root }}
+          items={[]}
+          sentItems={sentSelectionCommentsFor(SESSION)}
+          onActivate={() => {}}
+        />,
+      );
+      await settleFrames();
+      const hit = page.getByTestId("selection-sent-mark-1");
+      // 不可点开编辑：不是 button，只有 title 提示
+      expect(hit.getAttribute("role")).toBeNull();
+      expect(hit.getAttribute("title")).toContain("已随消息发送");
+      expect(hit.getAttribute("title")).toContain("被引用的原文段落");
+      expect(hit.getAttribute("title")).toContain("当时的评论");
+      // 灰标形态：气泡底色是中性灰（muted-foreground），下划线同色
+      const badge = hit.parentElement?.querySelector("span") as HTMLElement;
+      expect(badge.style.backgroundColor).toContain("muted-foreground");
+      const line = document.querySelector("[data-testid=selection-marks] > div > div") as HTMLElement;
+      expect(line.style.borderBottom).toContain("muted-foreground");
+      expect(page.queryByTestId("selection-mark-1")).toBeNull();
+      page.unmount();
+    } finally {
+      restoreRangeRects();
+    }
+  });
+
+  test("现批注照常可点开编辑（蓝形态），与灰标互不干扰", async () => {
+    const { root } = transcriptDom("<p>被引用的原文段落</p><p>另一段被选文字</p>");
+    recordSentSelectionComments(SESSION, [
+      { id: "sel:s1", messageId: "assistant:1", text: "被引用的原文段落", anchor: { start: 0, end: 8, text: "被引用的原文段落" } },
+    ]);
+    appendSelectionComment(SESSION, anchoredItem("assistant:1", "另一段被选文字", "现批注", 8));
+    // 现批注盖住同段的灰标：灰标不画
+    recordSentSelectionComments(SESSION, [
+      { id: "sel:s2", messageId: "assistant:1", text: "另一段被选文字", anchor: { start: 8, end: 15, text: "另一段被选文字" } },
+    ]);
+    stubRangeRects([
+      { match: "被引用的原文段落", rects: [stubRect(40, 100, 200, 118)] },
+      { match: "另一段被选文字", rects: [stubRect(40, 300, 200, 318)] },
+    ]);
+    try {
+      const page = render(
+        <SelectionAnnotationMarks
+          rootRef={{ current: root }}
+          items={selectionCommentsFor(SESSION)}
+          sentItems={sentSelectionCommentsFor(SESSION)}
+          onActivate={() => {}}
+        />,
+      );
+      await settleFrames();
+      const live = page.getByTestId("selection-mark-1");
+      expect(live.getAttribute("role")).toBe("button");
+      const badge = live.parentElement?.querySelector("span") as HTMLElement;
+      expect(badge.style.backgroundColor).toContain("info");
+      // 同段的灰标被现批注盖住；另一段（现批注没有的）灰标照画
+      expect(page.queryByTestId("selection-sent-mark-2")).toBeNull();
+      expect(page.getByTestId("selection-sent-mark-1")).not.toBeNull();
+      page.unmount();
+    } finally {
+      restoreRangeRects();
+    }
+  });
+});
+
+// --- P3 二：删除撤销窗 ------------------------------------------------------------
+
+describe("删除撤销窗（ANNOTATION_UNDO_MS=6000）", () => {
+  test("chip 删除：立即摘除并弹 toast；点撤销按原位置恢复（编号还原）", async () => {
+    appendSelectionComment(SESSION, anchoredItem("assistant:1", "甲", undefined, 0));
+    appendSelectionComment(SESSION, anchoredItem("assistant:1", "乙", "中间的评论", 10));
+    appendSelectionComment(SESSION, anchoredItem("assistant:1", "丙", undefined, 20));
+    const page = render(
+      <>
+        <SelectionCommentChipRow sessionId={SESSION} />
+        <ToastHost />
+      </>,
+    );
+    expect(page.getByTestId("selection-chip-2").textContent).toContain("乙");
+    await act(async () => {
+      fireEvent.click(page.getByTestId("selection-chip-remove-2"));
+    });
+    expect(page.getByTestId("selection-chip-2").textContent).toContain("丙");
+    expect(page.getByTestId("toast").textContent).toContain("已删除批注");
+    await act(async () => {
+      fireEvent.click(page.getByTestId("toast-action"));
+    });
+    expect(page.getByTestId("selection-chip-2").textContent).toContain("乙");
+    expect(page.getByTestId("selection-chip-comment-2").textContent).toBe("中间的评论");
+    expect(page.queryByTestId("toast")).toBeNull();
+  });
+
+  test("超时真删：窗口过后 toast 消失、作用域仍无该条", async () => {
+    appendSelectionComment(SESSION, anchoredItem("assistant:1", "甲"));
+    const id = selectionCommentsFor(SESSION)[0]!.id;
+    act(() => deleteSelectionCommentWithUndo(SESSION, id, { durationMs: 10 }));
+    expect(selectionCommentsFor(SESSION)).toHaveLength(0);
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 40));
+    });
+    expect(queryToast()).toBeNull();
+    expect(selectionCommentsFor(SESSION)).toHaveLength(0);
+  });
+
+  test("窗口内作用域又满：撤销被拒并提示限额，不挤掉别的条目", async () => {
+    for (let index = 0; index < 8; index += 1) {
+      appendSelectionComment(SESSION, anchoredItem("assistant:1", `第${index}段`, undefined, index * 10));
+    }
+    const head = selectionCommentsFor(SESSION)[0]!.id;
+    act(() => deleteSelectionCommentWithUndo(SESSION, head, { durationMs: 5000 }));
+    appendSelectionComment(SESSION, anchoredItem("assistant:1", "窗口里新增的段", undefined, 999));
+    expect(selectionCommentsFor(SESSION)).toHaveLength(8);
+    const page = render(<ToastHost />);
+    await act(async () => {
+      fireEvent.click(page.getByTestId("toast-action"));
+    });
+    expect(page.getByTestId("toast").textContent).toContain("批注已满");
+    expect(selectionCommentsFor(SESSION)).toHaveLength(8);
+    expect(selectionCommentsFor(SESSION)[0]!.text).toBe("第1段");
+  });
+
+  test("ANNOTATION_UNDO_MS 导出 6 秒语义", () => {
+    expect(ANNOTATION_UNDO_MS).toBe(6000);
+  });
+});
+
+// --- P3 三：rewind/retry 失锚剪除 --------------------------------------------------
+
+describe("rewind/retry 失锚剪除（P3）", () => {
+  const ENTRY_A = {
+    id: "entry-1",
+    parentId: null,
+    type: "message",
+    message: { role: "assistant", content: [{ type: "text", text: "第一轮回答" }], timestamp: 1000 },
+  };
+  const ENTRY_B = {
+    id: "entry-2",
+    parentId: "entry-1",
+    type: "message",
+    message: { role: "assistant", content: [{ type: "text", text: "第二轮回答" }], timestamp: 2000 },
+  };
+  const ENTRY_D = {
+    id: "entry-4",
+    parentId: "entry-1",
+    type: "message",
+    message: { role: "user", content: "重新问", timestamp: 3000 },
+  };
+
+  test("快照重投影后来源行没了：作用域批注与已发送灰标各自剪除，活着的行不剪", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    bindBridge(bridge);
+    respond(bridge, "get_state", STATE_DATA);
+    respond(bridge, "get_entries", { entries: [ENTRY_A, ENTRY_B], leafId: "entry-2" });
+    await tick();
+    expect(viewFor(SESSION)?.transcript.entries.map((row) => row.id)).toEqual(["assistant:1000", "assistant:2000"]);
+    // 第一轮挂评论+灰标（rewind 后保留），第二轮同样（rewind 后剪除）；
+    // 另有一条锚在快照里还没有的实时行上（不错杀）
+    appendSelectionComment(SESSION, anchoredItem("assistant:1000", "第一轮回答", "留下的评论"));
+    appendSelectionComment(SESSION, anchoredItem("assistant:2000", "第二轮回答", "这条要被剪", 5));
+    appendSelectionComment(SESSION, anchoredItem("assistant:9999", "流式新行上的批注"));
+    recordSentSelectionComments(SESSION, [
+      { id: "sel:s1", messageId: "assistant:1000", text: "第一轮回答", anchor: { start: 0, end: 5, text: "第一轮回答" } },
+      { id: "sel:s2", messageId: "assistant:2000", text: "回答", anchor: { start: 5, end: 7, text: "回答" } },
+    ]);
+    // rewind：分支换回第一轮之后（entry-2 被删，user:3000 是新问法）
+    const replay = retrySession(SESSION);
+    respond(bridge, "get_state", STATE_DATA);
+    respond(bridge, "get_entries", { entries: [ENTRY_A, ENTRY_D], leafId: "entry-4" });
+    await act(async () => {
+      await replay;
+      await tick();
+    });
+    // mergeSnapshot 会把被删行以带回行身份在转录里多活一阵——所以活性源必须取重建分支
+    expect(viewFor(SESSION)?.transcript.entries.map((row) => row.id)).toEqual([
+      "assistant:1000",
+      "user:3000",
+      "assistant:2000",
+    ]);
+    expect(selectionCommentsFor(SESSION).map((item) => item.text)).toEqual(["第一轮回答", "流式新行上的批注"]);
+    expect(sentSelectionCommentsFor(SESSION).map((item) => item.id)).toEqual(["sel:s1"]);
+  });
+
+  test("纯引用失锚同剪；快照滞后的实时新行不错杀（known 哨卫）", () => {
+    appendSelectionComment(SESSION, { messageId: "assistant:1", text: "冻结文字" });
+    appendSelectionComment(SESSION, { messageId: "assistant:9", text: "实时新行" });
+    // 第一段曾被见过（known）且不在新分支 → 剪；第二条从没进过快照 → 留
+    pruneSelectionCommentsBySources(SESSION, new Set(["assistant:2"]), new Set(["assistant:1"]));
+    expect(selectionCommentsFor(SESSION).map((item) => item.text)).toEqual(["实时新行"]);
+  });
+});
+
+// --- P3 四：行种类放行与公式选区 ----------------------------------------------------
+
+describe("行种类放行（P3）", () => {
+  test("isAnnotatableRow：user / assistant / tool 放行，note 不放行", () => {
+    expect(isAnnotatableRow("user")).toBe(true);
+    expect(isAnnotatableRow("assistant")).toBe(true);
+    expect(isAnnotatableRow("tool")).toBe(true);
+    expect(isAnnotatableRow("note")).toBe(false);
+    expect(isAnnotatableRow("surface")).toBe(false);
+  });
+
+  test("用户行与工具卡的选区出工具条；通知行不出", async () => {
+    const root = document.createElement("div");
+    document.body.appendChild(root);
+    const rows = document.createElement("div");
+    root.appendChild(rows);
+    for (const [key, html] of [
+      ["user:1", "<p>用户的问题原文</p>"],
+      ["tool-1", "<div><span>ls -la 的输出文字</span></div>"],
+      ["note-1", "<p>一条通知文字</p>"],
+    ] as const) {
+      const row = document.createElement("div");
+      row.setAttribute("data-list-key", key);
+      row.innerHTML = html;
+      rows.appendChild(row);
+    }
+    const entries = [
+      { kind: "user", id: "user:1", text: "用户的问题原文" },
+      { kind: "tool", id: "tool-1", toolCallId: "t1", title: "bash", status: "done", output: "ls -la 的输出文字", diffs: [] },
+      { kind: "note", id: "note-1", text: "一条通知文字" },
+    ] as never as Parameters<typeof SelectionCommentLayer>[0]["entries"] extends () => infer R ? R : never;
+    const page = render(
+      <SelectionCommentLayer sessionId={SESSION} rootRef={{ current: root }} entries={() => entries} />,
+    );
+    const selectRowText = (listKey: string) => {
+      const row = rows.children[0] ? (Array.from(rows.children).find((node) => node.getAttribute("data-list-key") === listKey) as HTMLElement) : null;
+      if (!row) throw new Error(`行没挂上：${listKey}`);
+      const text = row.querySelector("p")?.firstChild ?? row.querySelector("span")?.firstChild;
+      const range = document.createRange();
+      range.setStart(text!, 0);
+      range.setEnd(text!, 4);
+      const selection = window.getSelection()!;
+      selection.removeAllRanges();
+      selection.addRange(range);
+      document.dispatchEvent(new Event("selectionchange"));
+    };
+    await settleFrames(20);
+    selectRowText("user:1");
+    await settleFrames();
+    expect(page.getByTestId("selection-annotate")).not.toBeNull();
+    // 点批注 → 编辑卡（新增态、预占编号 1）
+    await act(async () => {
+      fireEvent.click(page.getByTestId("selection-annotate"));
+    });
+    expect(page.getByTestId("selection-comment-card")).not.toBeNull();
+    await act(async () => {
+      // 点卡外取消（pointerdown 捕获道），再走下一行的选区
+      fireEvent.pointerDown(document.body);
+      window.getSelection()?.removeAllRanges();
+      document.dispatchEvent(new Event("selectionchange"));
+    });
+    await settleFrames();
+    expect(page.queryByTestId("selection-comment-card")).toBeNull();
+    // 工具卡的文本面（输出泳道）同样可批注
+    selectRowText("tool-1");
+    await settleFrames();
+    expect(page.getByTestId("selection-annotate")).not.toBeNull();
+    act(() => {
+      window.getSelection()?.removeAllRanges();
+      document.dispatchEvent(new Event("selectionchange"));
+    });
+    await settleFrames();
+    // 通知行不批注：工具条不出
+    selectRowText("note-1");
+    await settleFrames();
+    expect(page.queryByTestId("selection-annotate")).toBeNull();
+    page.unmount();
+  });
+});
+
+describe("公式选区的下划线归并（lineRectsOf）", () => {
+  test("公式整体一个矩形（不按字符碎片画线），同行文字并成一条", () => {
+    document.body.innerHTML = '<div><p id="para">前后 <span class="katex">𝑥²</span> 后文</p></div>';
+    const para = document.getElementById("para")!;
+    const formula = para.querySelector(".katex") as HTMLElement;
+    formula.getBoundingClientRect = () => stubRect(30, 96, 90, 124) as DOMRect;
+    stubRangeRects([
+      { match: "前后 ", rects: [stubRect(0, 100, 30, 118)] },
+      { match: " 后文", rects: [stubRect(90, 100, 180, 118)] },
+      { match: "后", rects: [stubRect(90, 100, 180, 118)] },
+      // 公式内部的碎片矩形（若实现误走文本节点分支，会多出这条游离线）
+      { match: "𝑥²", rects: [stubRect(30, 300, 40, 318), stubRect(40, 305, 50, 320)] },
+    ]);
+    try {
+      const text = para.firstChild as Text;
+      const range = document.createRange();
+      range.setStart(text, 0);
+      range.setEnd(para.lastChild as Text, 2);
+      const lines = lineRectsOf(range);
+      expect(lines).toHaveLength(1);
+      expect(lines[0]).toEqual({ left: 0, right: 180, top: 96, bottom: 124 });
+    } finally {
+      restoreRangeRects();
+      document.body.innerHTML = "";
+    }
+  });
+
+  test("独立成行的公式（display）自线一条，按从上到下排序", () => {
+    document.body.innerHTML = '<div><p id="para1">正文一行</p><p id="para2"><span class="katex">𝑥²</span></p></div>';
+    const formula = document.querySelector(".katex") as HTMLElement;
+    formula.getBoundingClientRect = () => stubRect(10, 200, 70, 230) as DOMRect;
+    stubRangeRects([{ match: "正文一行", rects: [stubRect(0, 100, 60, 118)] }]);
+    try {
+      const range = document.createRange();
+      range.setStart((document.getElementById("para1")!.firstChild as Text).parentNode!, 0);
+      range.setEnd(document.getElementById("para1")!.parentNode!, 2);
+      const lines = lineRectsOf(range);
+      expect(lines.map((line) => line.top)).toEqual([100, 200]);
+    } finally {
+      restoreRangeRects();
+      document.body.innerHTML = "";
+    }
+  });
+});
+
+// --- P3 五：编辑卡跟随滚动 ----------------------------------------------------------
+
+describe("编辑卡跟随滚动（P3）", () => {
+  test("滚动后从正文锚点重解位置；锚点解不出钉在原位", async () => {
+    const { root, row } = transcriptDom("<p>被引用的原文段落</p>");
+    appendSelectionComment(SESSION, anchoredItem("assistant:1", "被引用的原文段落", "有评论的批注"));
+    const page = render(
+      <SelectionCommentLayer
+        sessionId={SESSION}
+        rootRef={{ current: root }}
+        entries={() => [{ kind: "assistant", id: "assistant:1", text: "被引用的原文段落" }] as never}
+      />,
+    );
+    await settleFrames(20);
+    // chip 行请求编辑：正文编号不可见 → 退回 chip 行位置（fallback）
+    act(() => {
+      requestSelectionCommentEdit({
+        sessionId: SESSION,
+        itemId: selectionCommentsFor(SESSION)[0]!.id,
+        fallback: { center: 500, top: 400, bottom: 420 },
+      });
+    });
+    const card = page.getByTestId("selection-comment-card");
+    expect(card.style.left).toBe("500px");
+    expect(card.style.top).toBe("392px");
+    // 滚动：正文锚点重解到 (40..200, 100..118) → 卡片跟随到新位置
+    stubRangeRects([{ match: "被引用的原文段落", rects: [stubRect(40, 100, 200, 118)] }]);
+    try {
+      await act(async () => {
+        row.dispatchEvent(new Event("scroll"));
+        await settleFrames();
+      });
+      expect(card.style.left).toBe("120px");
+      expect(card.style.top).toBe("92px");
+      // 锚点解不出（行被卸载/流式失效）：钉在上一次的位置，不跳飞
+      restoreRangeRects();
+      await act(async () => {
+        row.dispatchEvent(new Event("scroll"));
+        await settleFrames();
+      });
+      expect(card.style.left).toBe("120px");
+      expect(card.style.top).toBe("92px");
+    } finally {
+      restoreRangeRects();
+    }
+    page.unmount();
   });
 });

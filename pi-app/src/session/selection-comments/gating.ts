@@ -11,7 +11,7 @@ export type SelectionGateResult = "ok" | "single" | "ineligible";
 export interface SelectionGateInput {
   /** 起止端点是否落在同一条转录行（[data-list-key] 同值） */
   sameRow: boolean;
-  /** 是否是可批注的行种类（当前只放行助手回复） */
+  /** 是否是可批注的行种类（用户行 / 助手回复 / 工具卡，isAnnotatableRow） */
   supportedRow: boolean;
   /** 选区原文（Range.toString().trim()） */
   text: string;
@@ -23,4 +23,13 @@ export function gateSelection(input: SelectionGateInput): SelectionGateResult {
   if (!text) return "ineligible";
   if (text.length > USER_SELECT_MAX_TEXT_LENGTH) return "single";
   return "ok";
+}
+
+/**
+ * 可批注的行种类（P3 扩面）：用户行、助手回复、工具卡。通知行（note）与
+ * 草稿不批注。工具卡的选区取它的文本面（可见文字——标题、输出泳道、diff 文本），
+ * 浏览器选区本来只含可选中的文字节点，无需按卡片部件特殊处理。
+ */
+export function isAnnotatableRow(kind: string): boolean {
+  return kind === "user" || kind === "assistant" || kind === "tool";
 }

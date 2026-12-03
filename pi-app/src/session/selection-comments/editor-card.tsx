@@ -5,8 +5,10 @@
  * 点卡外取消 / IME 组合中的回车不保存（ui/Input 的提交道自带门控）。
  *
  * 定位独立于正文选区：聚焦输入会折叠选区并触发 selectionchange，跟着选区走
- * 的浮层会在输入第一个字时被关掉——所以卡片打开时选区已清，位置冻结在打开
- * 那一刻的锚点上（fixed，视口内钳位）。
+ * 的浮层会在输入第一个字时被关掉——所以卡片打开时选区已清，位置由编排层
+ * （tooltip.tsx）给：锚点在视口里的坐标（fixed，视口内钳位）。滚动时编排层
+ * 从正文文字锚点重解坐标（P3 的跟随），解不出就钉在上一次的位置——这里只
+ * 按传入的 anchor 值摆放，不自己监听滚动。
  */
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";

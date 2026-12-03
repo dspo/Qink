@@ -311,6 +311,9 @@ export const K = {
     removeChip: "app.selections.removeChip",
     addComment: "app.selections.addComment",
     historyTitle: "app.selections.historyTitle",
+    deleted: "app.selections.deleted",
+    undo: "app.selections.undo",
+    sentTitle: "app.selections.sentTitle",
   },
   sheet: {
     sessionTitle: "app.sheet.session.title",

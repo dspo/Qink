@@ -5,11 +5,17 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import {
   appendSelectionComment,
+  pruneSelectionCommentsBySources,
+  recordSentSelectionComments,
   removeSelectionComment,
+  removeSelectionCommentAt,
   resetSelectionComments,
+  restoreSelectionCommentAt,
   restoreSelectionComments,
+  SENT_COMMENTS_MAX,
   selectionCommentKey,
   selectionCommentsFor,
+  sentSelectionCommentsFor,
   setHoveredSelectionComment,
   subscribeHoveredSelectionComment,
   takeSelectionComments,
@@ -113,5 +119,96 @@ describe("hover sync", () => {
     setHoveredSelectionComment("sel:1");
     unsubscribe();
     setHoveredSelectionComment(null);
+  });
+});
+
+describe("sent（已发送灰标的内存保留）", () => {
+  test("ACK 记账：只收带锚点的条目；作用域与 sent 互不干扰", () => {
+    appendSelectionComment(SESSION, item("一段", 0, "评论"));
+    const anchored = selectionCommentsFor(SESSION)[0]!;
+    const bare: SelectionCommentItem = { id: "sel:bare", messageId: "assistant:1", text: "无锚点的纯引用" };
+    recordSentSelectionComments(SESSION, [anchored, bare]);
+    const sent = sentSelectionCommentsFor(SESSION);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]!.id).toBe(anchored.id);
+    // 作用域不动（take 是发送路径的事，记账只留灰标取材）
+    expect(selectionCommentsFor(SESSION)).toHaveLength(1);
+  });
+
+  test("同 id 重发只刷新不重记；超 32 条挤掉最旧", () => {
+    for (let index = 0; index < SENT_COMMENTS_MAX + 1; index += 1) {
+      const entry: SelectionCommentItem = {
+        id: `sel:${index}`,
+        messageId: "assistant:1",
+        text: `第${index}段`,
+        anchor: { start: index * 10, end: index * 10 + 5, text: `第${index}段` },
+      };
+      recordSentSelectionComments(SESSION, [entry]);
+    }
+    let sent = sentSelectionCommentsFor(SESSION);
+    expect(sent).toHaveLength(SENT_COMMENTS_MAX);
+    expect(sent[0]!.id).toBe("sel:1");
+    expect(sent[sent.length - 1]!.id).toBe(`sel:${SENT_COMMENTS_MAX}`);
+    // 同 id 重发：刷新到最新位置，不产生第二条
+    const replayed: SelectionCommentItem = { ...sent[sent.length - 1]!, comment: "重发时补了评论" };
+    recordSentSelectionComments(SESSION, [replayed]);
+    sent = sentSelectionCommentsFor(SESSION);
+    expect(sent).toHaveLength(SENT_COMMENTS_MAX);
+    expect(sent[sent.length - 1]!.comment).toBe("重发时补了评论");
+  });
+
+  test("失锚剪除：作用域与 sent 各自剪掉来源行不在活性集合里的条目；纯引用同剪", () => {
+    appendSelectionComment(SESSION, item("甲", 0, "评论"));
+    appendSelectionComment(SESSION, { messageId: "assistant:2", text: "乙", anchor: { start: 0, end: 1, text: "乙" } });
+    appendSelectionComment(SESSION, { messageId: "assistant:3", text: "丙纯引用" });
+    recordSentSelectionComments(SESSION, [{ id: "sel:s1", messageId: "user:9", text: "旧发送", anchor: { start: 0, end: 4, text: "旧发送" } }]);
+    // assistant:2 行被 rewind 删掉，user:9 也不在了；assistant:1、assistant:3 还活着
+    pruneSelectionCommentsBySources(SESSION, new Set(["assistant:1", "assistant:3", "user:10"]));
+    const scope = selectionCommentsFor(SESSION);
+    expect(scope.map((entry) => entry.text)).toEqual(["甲", "丙纯引用"]);
+    expect(sentSelectionCommentsFor(SESSION)).toHaveLength(0);
+  });
+});
+
+describe("删除的撤销窗（摘除快照与原位置恢复）", () => {
+  test("removeSelectionCommentAt 交回条目与原位置；restoreSelectionCommentAt 放回原位", () => {
+    appendSelectionComment(SESSION, item("甲", 0));
+    appendSelectionComment(SESSION, item("乙", 10));
+    appendSelectionComment(SESSION, item("丙", 20));
+    const middle = selectionCommentsFor(SESSION)[1]!.id;
+    const removed = removeSelectionCommentAt(SESSION, middle);
+    expect(removed?.item.text).toBe("乙");
+    expect(removed?.index).toBe(1);
+    expect(selectionCommentsFor(SESSION).map((entry) => entry.text)).toEqual(["甲", "丙"]);
+    expect(restoreSelectionCommentAt(SESSION, removed!)).toBe(true);
+    expect(selectionCommentsFor(SESSION).map((entry) => entry.text)).toEqual(["甲", "乙", "丙"]);
+  });
+
+  test("撤销窗内作用域满了：恢复被拒（返回 false，不挤掉别的条目）", () => {
+    for (let index = 0; index < USER_SELECT_MAX_COUNT; index += 1) {
+      appendSelectionComment(SESSION, item(`第${index}段`, index * 10));
+    }
+    const head = selectionCommentsFor(SESSION)[0]!.id;
+    const removed = removeSelectionCommentAt(SESSION, head);
+    expect(selectionCommentsFor(SESSION)).toHaveLength(USER_SELECT_MAX_COUNT - 1);
+    appendSelectionComment(SESSION, item("补位的新段", 500));
+    expect(restoreSelectionCommentAt(SESSION, removed!)).toBe(false);
+    expect(selectionCommentsFor(SESSION)).toHaveLength(USER_SELECT_MAX_COUNT);
+    expect(selectionCommentsFor(SESSION)[0]!.text).toBe("第1段");
+  });
+
+  test("撤销窗内同处又批注了同一段：视为撤销成功，不重复插入", () => {
+    appendSelectionComment(SESSION, item("同一段", 3, "旧评论"));
+    const id = selectionCommentsFor(SESSION)[0]!.id;
+    const removed = removeSelectionCommentAt(SESSION, id);
+    appendSelectionComment(SESSION, item("同一段", 3, "新评论"));
+    expect(restoreSelectionCommentAt(SESSION, removed!)).toBe(true);
+    const scope = selectionCommentsFor(SESSION);
+    expect(scope).toHaveLength(1);
+    expect(scope[0]!.comment).toBe("新评论");
+  });
+
+  test("不存在的条目摘除返回 null", () => {
+    expect(removeSelectionCommentAt(SESSION, "sel:ghost")).toBeNull();
   });
 });

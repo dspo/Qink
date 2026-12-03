@@ -98,22 +98,33 @@ export function resolveTextAnchor(row: Element, anchor: CapturedTextAnchor): Ran
   return normalizeAnchorText(range.toString()) === anchor.text ? range : null;
 }
 
-/**
- * Range 的逐行文字矩形（视口坐标），按从上到下排序。加粗、链接、行内代码各是
- * 独立文本节点，同一视觉行合并成一条线：垂直重叠超过较矮者一半即同一行。
- * 公式（KaTeX 逐字符小盒子）不做特殊归并——P1+P2 接受公式选区的下划线碎成
- * 数段（锚点与校验语义不受影响）。
- */
-export function lineRectsOf(range: Range): SelectionLineRect[] {
-  const rects: SelectionLineRect[] = [];
-  for (const rect of range.getClientRects()) {
-    if (rect.width > 0.5 && rect.height > 0.5) {
-      rects.push({ left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom });
-    }
+/** KaTeX 渲染的公式根（render.ts 的 katex 插件产物：mathml 输出包在 .katex 里） */
+const FORMULA_SELECTOR = ".katex";
+
+/** 最近的非行内祖先（段落、列表项、表格单元格、代码块）：行合并只在同一块内 */
+function blockAncestorOf(element: Element): Element {
+  let block = element;
+  while (block.parentElement && getComputedStyle(block).display.startsWith("inline")) {
+    block = block.parentElement;
   }
-  const lines: SelectionLineRect[] = [];
+  return block;
+}
+
+/** 带块级归属的矩形（合并只在同一块内做：同一行的两个表格单元格不连成一条） */
+export interface BlockRect extends SelectionLineRect {
+  block: Element;
+}
+
+/**
+ * 同块内垂直重叠超过较矮者一半的矩形合并成一条线。加粗、链接、行内代码各是
+ * 独立文本节点，行内代码两侧还有内边距——逐个矩形画线会在中间断开、高度也对
+ * 不齐。选区是连续的，同一块同一行里从最左到最右都属于选区，直接取并集。
+ */
+export function mergeLineRects(rects: readonly BlockRect[]): SelectionLineRect[] {
+  const lines: BlockRect[] = [];
   for (const rect of rects) {
     const line = lines.find((candidate) => {
+      if (candidate.block !== rect.block) return false;
       const overlap = Math.min(candidate.bottom, rect.bottom) - Math.max(candidate.top, rect.top);
       return overlap > Math.min(candidate.bottom - candidate.top, rect.bottom - rect.top) / 2;
     });
@@ -126,5 +137,69 @@ export function lineRectsOf(range: Range): SelectionLineRect[] {
       lines.push({ ...rect });
     }
   }
-  return lines.sort((a, b) => a.top - b.top || a.left - b.left);
+  return lines
+    .map(({ block: _block, ...line }) => line)
+    .sort((a, b) => a.top - b.top || a.left - b.left);
+}
+
+/**
+ * Range 的逐行文字矩形（视口坐标），按从上到下排序。
+ *
+ * 只取选区内各文本节点自身的矩形（临时 Range 逐节点量），不取 Range.getClientRects()
+ * 的原始结果：整块选中的元素会在里面多出一条撑满整行、位置偏下的 border box，
+ * 单行段落与文字行差不多高，按高度过滤不掉。
+ *
+ * 两处特判——
+ * - 公式（.katex）：整体取一个矩形。公式内部每个字符、上下标、分数线都是独立
+ *   定位的小盒子，逐个文本节点取矩形会把一个公式画成几十段高低不一的碎线。
+ * - 代码块：本仓代码块是光 DOM 的 <pre>（shiki 上色），里面的代码行就是普通
+ *   文本节点，随文本节点遍历自然覆盖，无需宿主特判。
+ *
+ * 夹在选区中间的界面文字（复制按钮、折叠提示）user-select:none，不属于被批注
+ * 的原文，跳过。
+ */
+export function lineRectsOf(range: Range): SelectionLineRect[] {
+  const root =
+    range.commonAncestorContainer instanceof Element
+      ? range.commonAncestorContainer
+      : range.commonAncestorContainer.parentElement;
+  if (!root) return [];
+  const rects: BlockRect[] = [];
+  const formulas = new Set<Element>();
+  const probe = document.createRange();
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  // 只走选区覆盖的那一段文本节点：从选区起点开始，越过终点就停，不遍历整条消息
+  walker.currentNode = range.startContainer;
+  const first = range.startContainer.nodeType === Node.TEXT_NODE ? range.startContainer : null;
+  for (let node = first ?? walker.nextNode(); node; node = walker.nextNode()) {
+    const text = node as Text;
+    if (range.comparePoint(text, 0) > 0) break;
+    if (!range.intersectsNode(text) || !text.parentElement) continue;
+    if (getComputedStyle(text.parentElement).userSelect === "none") continue;
+    const formula = text.parentElement.closest(FORMULA_SELECTOR);
+    if (formula) {
+      if (formulas.has(formula)) continue;
+      formulas.add(formula);
+      const box = formula.getBoundingClientRect();
+      if (box.right - box.left > 0.5 && box.bottom - box.top > 0.5) {
+        rects.push({
+          left: box.left,
+          right: box.right,
+          top: box.top,
+          bottom: box.bottom,
+          block: blockAncestorOf(formula.parentElement ?? formula),
+        });
+      }
+      continue;
+    }
+    probe.setStart(text, text === range.startContainer ? range.startOffset : 0);
+    probe.setEnd(text, text === range.endContainer ? range.endOffset : text.data.length);
+    const block = blockAncestorOf(text.parentElement);
+    for (const rect of probe.getClientRects()) {
+      if (rect.width > 0.5 && rect.height > 0.5) {
+        rects.push({ left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom, block });
+      }
+    }
+  }
+  return mergeLineRects(rects);
 }

@@ -10,6 +10,12 @@
  * 编号 = 列表位置（index+1），正文标记、chip 列表、编辑卡三处共用同一顺序。
  * 追加走 contracts 的 appendUserSelectItem（同段重复=更新原条目，条数/总长
  * 原子校验）。悬停互相同步（chip 行 ↔ 正文标记）走同一个 hoveredId 单值。
+ *
+ * 已发送（sent）：发送 ACK 后带锚点的条目记进同会话的 sent 表，正文改画灰色
+ * 「已发送」标记（内存保留，上限 SENT_COMMENTS_MAX 条；同 id 重发只刷新不重记）。
+ * 删除走 6s 撤销窗：先摘条目、快照交给 toast，撤销按原位置放回（超限放弃），
+ * 超时即真删。来源行被 rewind/retry/分支截断删除时，作用域与 sent 各自按
+ * 活性行集合剪除（本仓转录是分支全量投影，行不在集合里即已删）。
  */
 import { signal } from "@preact/signals-react";
 import {
@@ -119,6 +125,96 @@ export function restoreSelectionComments(id: string, items: readonly SelectionCo
 /** 换会话/重置（测试与 store 重置共用） */
 export function resetSelectionComments(): void {
   selectionComments.value = {};
+  sentSelectionComments.value = {};
+}
+
+// --- 已发送（sent）：正文灰色标记的内存保留 -------------------------------------
+
+/** 已发送标记的内存保留上限（条）：与参考语义一致（同段旧标被新发刷新，最旧的先挤出） */
+export const SENT_COMMENTS_MAX = 32;
+
+/** 一个会话已发送的批注（正文灰色标记的取材；跨重启不保留——锚点是内存事实） */
+export const sentSelectionComments = signal<Record<string, SelectionCommentItem[]>>({});
+
+export function sentSelectionCommentsFor(id: string | null | undefined): SelectionCommentItem[] {
+  return (id ? sentSelectionComments.value[id] : undefined) ?? [];
+}
+
+/**
+ * 发送 ACK 后记下这批批注：只收带锚点的（画不出位置的条目正文本来就不画，
+ * 留着只会让 tooltip 语义含糊）；同 id 重发先摘旧再追加（刷新语义），超上限
+ * 挤掉最旧。没有可记的（全是没有锚点的纯 chip 引用）不动表。
+ */
+export function recordSentSelectionComments(id: string, items: readonly SelectionCommentItem[]): void {
+  const anchored = items.filter((item) => item.messageId && item.anchor);
+  if (anchored.length === 0) return;
+  const sentIds = new Set(anchored.map((item) => item.id));
+  const previous = sentSelectionCommentsFor(id).filter((item) => !sentIds.has(item.id));
+  sentSelectionComments.value = {
+    ...sentSelectionComments.value,
+    [id]: [...previous, ...anchored].slice(-SENT_COMMENTS_MAX),
+  };
+}
+
+// --- 删除的撤销窗：摘除快照与原位置恢复 -----------------------------------------
+
+/** removeSelectionCommentAt 的摘除快照：条目连同它在列表里的原位置 */
+export interface RemovedSelectionComment {
+  item: SelectionCommentItem;
+  index: number;
+}
+
+/** 摘除一条批注并交回快照（撤销窗的原料）；不存在返回 null */
+export function removeSelectionCommentAt(id: string, itemId: string): RemovedSelectionComment | null {
+  const current = selectionCommentsFor(id);
+  const index = current.findIndex((item) => item.id === itemId);
+  if (index < 0) return null;
+  removeSelectionComment(id, itemId);
+  return { item: current[index]!, index };
+}
+
+/**
+ * 撤销删除：先按追加规则校验（撤销窗内可能又加了批注，超限放弃而不是挤掉
+ * 别的），再放回原位置——其余编号随之恢复。重复条目已在（同一处又批注了同段）
+ * 视为撤销成功，不重复插入。
+ */
+export function restoreSelectionCommentAt(id: string, removed: RemovedSelectionComment): boolean {
+  const current = selectionCommentsFor(id);
+  const appended = appendUserSelectItem(current, removed.item, selectionCommentKey);
+  if (!appended.ok) return false;
+  if (appended.duplicate) return true;
+  const next = [...current];
+  next.splice(Math.min(removed.index, next.length), 0, removed.item);
+  patchScope(id, next);
+  return true;
+}
+
+// --- rewind/retry 失锚剪除 -----------------------------------------------------
+
+/**
+ * 来源行集合变化（快照重投影）后的剪除：锚定其上的批注失去所指，作用域与
+ * sent 各自剪掉。活性集合取重建分支（后端权威）；`knownRowIds`（剪除前的
+ * 实时行集合）给出时只剪「曾见过而被删」的行——快照滞后的实时新行（乐观行、
+ * 流式定稿行）不在分支里是常态，不能当已删错杀。纯引用也一并剪——锚着的行
+ * 没了，冻结文字的 chip 只会指向不存在的行。
+ */
+export function pruneSelectionCommentsBySources(
+  id: string,
+  liveRowIds: ReadonlySet<string>,
+  knownRowIds?: ReadonlySet<string>,
+): void {
+  const gone = (messageId: string): boolean =>
+    !liveRowIds.has(messageId) && (knownRowIds === undefined || knownRowIds.has(messageId));
+  const prune = (items: readonly SelectionCommentItem[]): SelectionCommentItem[] =>
+    items.filter((item) => !gone(item.messageId));
+  const scope = selectionCommentsFor(id);
+  const sent = sentSelectionCommentsFor(id);
+  const nextScope = prune(scope);
+  const nextSent = prune(sent);
+  if (nextScope.length !== scope.length) patchScope(id, nextScope);
+  if (nextSent.length !== sent.length) {
+    sentSelectionComments.value = { ...sentSelectionComments.value, [id]: nextSent };
+  }
 }
 
 // --- 悬停互相同步 -------------------------------------------------------------

@@ -20,6 +20,7 @@ import { SHEET_FONT } from "./ui/fonts";
 import { K, t } from "./ui/i18n";
 import { token } from "./ui/tokens";
 import { useReactive } from "./ui/reactive";
+import { ToastHost } from "./ui/toast";
 
 /** 主题绑定：<html data-theme> 由桥的 dark 决定，页面不读 prefers-color-scheme */
 function useThemeBinding(): void {
@@ -85,6 +86,8 @@ export function PiSessionPage() {
   return (
     <View testID="session-page" class="h-full min-h-0 bg-background text-foreground" style={{ fontFamily: SHEET_FONT }}>
       {body}
+      {/* 短暂横幅（目前唯一消费方：批注删除的撤销窗）；页面根挂一次 */}
+      <ToastHost />
     </View>
   );
 }

@@ -1074,6 +1074,19 @@ function findTool(entries: Entry[], toolCallId: string): number {
 }
 
 /**
+ * 快照分支重建出的行 id 集合（与 mergeSnapshot 的重建段同一条 reduceEntry 路）。
+ * rewind/retry 失锚剪除的活性真源用重建分支而不是合并后的转录：mergeSnapshot
+ * 会把快照覆盖不了的实时行按原样带回，被删的行会以「带回行」的身份在转录里
+ * 多活一阵，不能据此判断存活。多跑一遍归约只发生在快照应用（绑定与重取，低频）；
+ * 剪除错杀的代价是丢用户批注，取权威源值得。
+ */
+export function branchRowIds(branch: SessionEntry[]): Set<string> {
+  let rebuilt = emptyTranscript();
+  for (const entry of branch) rebuilt = reduceEntry(rebuilt, entry);
+  return new Set(rebuilt.entries.map((row) => row.id));
+}
+
+/**
  * 渲染的行：已落行的条目加草稿；草稿排在本轮排队消息的乐观行之前。
  * TranscriptState 不可变（每次 reduce 产出新对象），按状态身份缓存结果——
  * 一次渲染里同一个状态会被读多次（chat-view 的多处 entries()），不重复做

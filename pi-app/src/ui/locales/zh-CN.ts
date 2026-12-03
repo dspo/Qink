@@ -211,4 +211,7 @@ export const zhCN: Record<string, string> = {
   "app.selections.removeChip": "移除批注",
   "app.selections.addComment": "添加评论",
   "app.selections.historyTitle": "随这条消息发送的引用",
+  "app.selections.deleted": "已删除批注",
+  "app.selections.undo": "撤销",
+  "app.selections.sentTitle": "已随消息发送",
 };
