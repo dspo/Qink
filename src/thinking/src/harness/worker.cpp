@@ -97,6 +97,7 @@ static JSModuleDef* Loader(JSContext* ctx, const char* name, void*) {
     if (std::strcmp(name, "engine:json") == 0) return LoadJsonModule(ctx, name);
     if (std::strcmp(name, "engine:plugin") == 0) return LoadPluginModule(ctx, name);
     if (std::strcmp(name, "engine:obs") == 0) return LoadObsModule(ctx, name);
+    if (std::strcmp(name, "engine:host") == 0) return LoadHostModule(ctx, name);
     Session* s = static_cast<Session*>(JS_GetContextOpaque(ctx));
     const bool delivery = s && s->delivery;
     const std::string path = delivery ? DeliveryPathFor(name) : std::string(name);
@@ -559,6 +560,12 @@ void Worker::destroy_session_now(Session* cs) {
     }
     cs->timers.clear();
     cs->tearing_down = true;  // finalizer 中的 DecPending 不得再触发销毁判定
+    // engine:host 命令处理器随 ctx 释放（tearing_down 已置位：并发投递的任务体自此全部
+    // 丢弃，不再触碰该句柄）。
+    if (!JS_IsUndefined(cs->host_on_command)) {
+        JS_FreeValue(cs->ctx, cs->host_on_command);
+        cs->host_on_command = JS_UNDEFINED;
+    }
     JS_FreeContext(cs->ctx);  // 仅在 depth==0 的安全点（§3.5）；finalizer 在此结束在途 span
     cs->ctx = nullptr;
     cs->state.store(SessionState::DESTROYED);

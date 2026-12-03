@@ -4,6 +4,15 @@
 /** 宿主经 Engine::RunFile 注入的业务配置（cli/main.cpp 装配；业务以 globalThis.__config 读取）。 */
 declare var __config: Record<string, string | undefined> | undefined;
 
+declare module "engine:host" {
+  /**
+   * 宿主命令注入注册面（P0a）：SessionHandle::PostCommand 投递的 JSON 文本在会话
+   * worker 线程串行回调 handler。单槽（重复注册覆盖前值）；会话 teardown 后不再回调。
+   * 业务侧经 control dispatcher（./dispatch.js）消费，只入队、不直插 loop 安全边界。
+   */
+  export function onCommand(handler: (json: string) => void): void;
+}
+
 declare module "engine:runtime" {
   /**
    * 取消信号（M13-a，web 标准 AbortSignal 形状）。aborted 为跨线程共享的原子标志：

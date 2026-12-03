@@ -337,7 +337,10 @@ if(HARNESS_BUILD_BUSINESS)
         "${CMAKE_CURRENT_SOURCE_DIR}/business/abort_probe.js"
         "${CMAKE_CURRENT_SOURCE_DIR}/business/lifecycle_probe.js"
         "${CMAKE_CURRENT_SOURCE_DIR}/business/prompt_probe.js"
-        "${CMAKE_CURRENT_SOURCE_DIR}/business/warming_probe.js")
+        "${CMAKE_CURRENT_SOURCE_DIR}/business/warming_probe.js"
+        "${CMAKE_CURRENT_SOURCE_DIR}/business/dispatch.js"
+        "${CMAKE_CURRENT_SOURCE_DIR}/business/dispatch_probe.js"
+        "${CMAKE_CURRENT_SOURCE_DIR}/business/dispatch_abort_probe.js")
     set(HARNESS_BUSINESS_STAMP "${CMAKE_CURRENT_BINARY_DIR}/business-build.stamp")
 
     add_custom_command(
@@ -468,6 +471,12 @@ if(HARNESS_BUILD_TESTS)
     target_link_libraries(harness_worker_pool_test PRIVATE harness)
     harness_target_build_flags(harness_worker_pool_test)
 
+    # ---- P0a 交互式会话 / EventSink 单测（sink 线程安全/契约、PostCommand FIFO、
+    # RequestAbort 透传、teardown 竞态）----
+    add_executable(harness_interactive_test tests/interactive_test.cpp)
+    target_link_libraries(harness_interactive_test PRIVATE harness)
+    harness_target_build_flags(harness_interactive_test)
+
     # ---- M6-c 双缓冲热更新 + Worker 回收单测 ----
     add_executable(harness_hotreload_test tests/hotreload_test.cpp)
     target_link_libraries(harness_hotreload_test PRIVATE harness)
@@ -496,6 +505,13 @@ if(HARNESS_BUILD_TESTS)
              COMMAND harness_bytecode_test $<TARGET_FILE:harness_qbc_compile>)
     add_test(NAME worker_pool COMMAND harness_worker_pool_test)
     add_test(NAME hotreload COMMAND harness_hotreload_test)
+    # P0a 交互式会话：sink 多线程并发 + PostCommand/RequestAbort 通道（含等待，给足超时）。
+    add_test(NAME interactive COMMAND harness_interactive_test)
+    set_tests_properties(interactive PROPERTIES TIMEOUT 120)
+    # P0a control dispatcher 自测（命令路由 → 既有双队列/RunScope 复用；harness run 直驱）。
+    add_test(NAME dispatcher
+             COMMAND harness_cli run ${CMAKE_CURRENT_SOURCE_DIR}/tests/dispatch_selftest.js)
+    set_tests_properties(dispatcher PROPERTIES TIMEOUT 60)
     # 热更新测试含 drain/回收等待，给足 CTest 超时（正常 < 15s）。
     set_tests_properties(hotreload PROPERTIES TIMEOUT 180)
     # 插件测试含子进程 spawn/崩溃回收等待（正常 < 20s）。
@@ -693,6 +709,14 @@ if(HARNESS_BUILD_TESTS)
         add_test(NAME control_e2e
                  COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/control_test.py)
         set_tests_properties(control_e2e PROPERTIES
+            ENVIRONMENT "HARNESS_BIN=$<TARGET_FILE:harness_cli>"
+            TIMEOUT 180)
+
+        # P0a control dispatcher 端到端：宿主命令（engine:host → dispatch.js）steer/
+        # follow_up 落 wire 尾部 + 前缀稳定、abort 命令快速取消（mock Anthropic SSE）。
+        add_test(NAME dispatch_e2e
+                 COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/dispatch_test.py)
+        set_tests_properties(dispatch_e2e PROPERTIES
             ENVIRONMENT "HARNESS_BIN=$<TARGET_FILE:harness_cli>"
             TIMEOUT 180)
 

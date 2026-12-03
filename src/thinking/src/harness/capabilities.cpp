@@ -168,8 +168,21 @@ static JSValue RtEmit(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv
     Session* s = Sess(ctx);
     std::string type = argc > 0 ? Stringify(ctx, argv[0]) : "";
     std::string payload = argc > 1 ? JsonStringify(ctx, argv[1]) : "null";
-    s->events.emplace_back(std::move(type), std::move(payload));
+    SessionEmit(s, type, payload);
     return JS_UNDEFINED;
+}
+
+// 统一 emit 通道（P0a）：先入批式缓冲（CLI/测试兼容不变），有 sink 再同步回调
+// （worker 线程；契约①②见 harness.h EventSink——回入/抛异常由宿主与 try/catch 兜底）。
+void SessionEmit(Session* s, const std::string& type, const std::string& payload) {
+    s->events.emplace_back(type, payload);
+    if (s->sink) {
+        try {
+            s->sink(type, payload);
+        } catch (...) {
+            // 契约②：异常不得穿越 C 边界——吞掉并继续（业务/会话不受影响）。
+        }
+    }
 }
 
 // print(line)：原样写 stdout（+'\n'，fflush）——CLI 业务脚本输出 raw JSON 的出口。
@@ -483,6 +496,32 @@ JSModuleDef* LoadStateModule(JSContext* ctx, const char* name) {
     if (!m) return nullptr;
     JS_AddModuleExport(ctx, m, "get");
     JS_AddModuleExport(ctx, m, "set");
+    return m;
+}
+
+// ---- engine:host（P0a）：宿主命令注入的最小公开面 ----
+// onCommand(handler)：注册宿主命令处理器（SessionHandle::PostCommand 投递的 JSON 文本，
+// 在会话 worker 线程回调）。单槽（重复注册覆盖前值）；teardown 时随 ctx 释放。
+// 这是宿主→JS 的唯一注入通道：业务 control dispatcher（dispatch.js）据此消费命令，
+// 只入队、不直插 agent loop 安全边界。
+static JSValue HostOnCommand(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
+    Session* s = Sess(ctx);
+    if (argc < 1 || !JS_IsFunction(ctx, argv[0]))
+        return JS_ThrowTypeError(ctx, "onCommand(handler): handler must be a function");
+    if (!JS_IsUndefined(s->host_on_command)) JS_FreeValue(ctx, s->host_on_command);
+    s->host_on_command = JS_DupValue(ctx, argv[0]);
+    return JS_UNDEFINED;
+}
+
+static int HostInit(JSContext* ctx, JSModuleDef* m) {
+    JS_SetModuleExport(ctx, m, "onCommand", JS_NewCFunction(ctx, HostOnCommand, "onCommand", 1));
+    return 0;
+}
+
+JSModuleDef* LoadHostModule(JSContext* ctx, const char* name) {
+    JSModuleDef* m = JS_NewCModule(ctx, name, HostInit);
+    if (!m) return nullptr;
+    JS_AddModuleExport(ctx, m, "onCommand");
     return m;
 }
 

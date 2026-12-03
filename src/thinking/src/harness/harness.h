@@ -89,6 +89,24 @@ private:
 
 enum class SessionState { ACTIVE, DRAINING, DESTROYED };
 
+// ---- 宿主事件出口（P0a，方案 §3.1 EventSink）----
+// emit(type, payload) 时在 **worker 线程**同步回调（事件先照常进 events 批式缓冲，
+// CLI/测试兼容不变）。宿主实现契约：
+//  ① **不得回入 JS**：回调内禁止调用 Engine / SessionHandle / Worker 的任何方法，
+//     不得直接或间接再入本会话事件循环——只做入队 + 唤醒宿主线程，立即返回；
+//  ② **不得让异常穿越 C 边界**：引擎侧已 try/catch 兜底（吞掉并继续），宿主不得依赖此行为；
+//  ③ **尽快返回**：同步回调跑在 worker 线程，阻塞会拖住整个会话（含命令注入）。
+using EventSink = std::function<void(std::string_view type, std::string_view payload)>;
+
+// 会话创建选项：缺省构造与既有 Run* 行为逐位一致（无 sink → 仅批式缓冲）。
+struct SessionOptions {
+    EventSink sink;
+};
+
+// 统一 emit 通道（RtEmit 与引擎内部事件共用）：追加 events 缓冲 + 有 sink 时同步回调。
+// 须在会话所属 worker 线程调用（sink 回调线程即 worker 线程，契约见 EventSink）。
+void SessionEmit(Session* s, const std::string& type, const std::string& payload);
+
 // ---- 会话：一等公民，绑定独占 JSContext（architecture.md §7）----
 struct Session {
     std::string id;
@@ -114,7 +132,17 @@ struct Session {
     // 回收 drain 超时后强制取消（architecture.md §7.2）：会话未正常完成，result 标记 cancelled。
     bool cancelled = false;
     std::vector<std::pair<std::string, std::string>> events;  // emit(type, payload)
+    // 事件 sink（P0a）：仅 Engine::StartSession 路径设置；emit 时同步回调（worker 线程），
+    // 同时保留 events 批式缓冲（CLI/测试兼容，SessionEmit 统一实现）。
+    EventSink sink;
     std::vector<Timer*> timers;                               // 在途定时器（teardown 取消）
+    // engine:host 命令处理器（P0a）：业务经 host.onCommand(fn) 注册；仅所属 loop 线程
+    // 访问（SessionHandle::PostCommand 投递的任务内调用），teardown 时随 ctx 显式释放。
+    JSValue host_on_command = JS_UNDEFINED;
+    // 入口 promise 落定回调（交互式会话完成检测）：在 AttachCompletion 的 onDone/onErr
+    // 与 EvaluateEntry 的同步落定路径上调用（loop 线程）；回调内不得再访 JS。
+    // 池/内联路径为 null，行为不变。
+    std::function<void()> on_entry_settled;
     // 池模式完成回调：会话销毁后由 worker 线程调用（此时 ctx 已释放；回调内不得再访 JS）。
     // 单 Worker 内联路径为 null，生命周期与 RunSession 同步，无需回调。
     std::function<void()> on_complete;
@@ -326,6 +354,60 @@ void RegisterSpawnClass(JSRuntime* rt);     // 长活子进程句柄类（finali
 // 可捕获的 AbortError（普通 Error，name="AbortError"，message="aborted"）。
 JSValue NewAbortError(JSContext* ctx);
 
+// engine:host（P0a）：宿主命令注入的 JS 注册面（onCommand(handler)）。
+JSModuleDef* LoadHostModule(JSContext* ctx, const char* name);
+
+// ---- 交互式会话句柄（P0a，方案 §3.2）----
+// 由 Engine::StartSession 创建；**Engine 持有所有权**（内部 unique_ptr），返回给宿主的是
+// 非拥有观察指针——宿主不得释放，生命周期至 Engine 析构（析构时全部句柄先停机回收）。
+//
+// 所有权与线程亲和（文档化契约）：
+//  - 会话 JS 上下文绑定专属 Worker 常驻线程；JSValue 绝不跨线程；
+//  - 公开方法宿主线程安全：内部经 Worker::post（MPSC）投递到 worker 线程执行；
+//  - 会话结束 = 入口 promise 落定（业务自主收尾，如响应 close/abort 命令后 resolve）；
+//    Wait() 返回后宿主不再投递命令，句柄销毁（Engine 析构）时释放 ctx 与 worker 线程；
+//  - teardown 竞态对齐 Session::tearing_down 语义：销毁排定（destroy_scheduled /
+//    tearing_down）后到达的命令一律丢弃，绝不复活会话；宿主侧用 state()/entry_settled()
+//    规避明显的失效投递。
+class SessionHandle {
+public:
+    ~SessionHandle();
+    SessionHandle(const SessionHandle&) = delete;
+    SessionHandle& operator=(const SessionHandle&) = delete;
+
+    // 会话 id（StartSession 生成，返回后只读）。
+    [[nodiscard]] const std::string& id() const { return session_.id; }
+    // 会话状态（原子读）：ACTIVE（运行中）→ DRAINING/DESTROYED（teardown 排定/完成）。
+    [[nodiscard]] SessionState state() const {
+        return session_.state.load(std::memory_order_acquire);
+    }
+    // 入口 promise 是否已落定（会话结束判据；与 state() 正交：落定后 ctx 仍存活至句柄销毁）。
+    [[nodiscard]] bool entry_settled() const;
+
+    // 注入控制命令（方案 §3.2）：JSON 文本投递到 worker 线程，转交业务经
+    // engine:host 注册的 onCommand 处理器（业务 control dispatcher 消费，只入队、
+    // 不直插安全边界）。投递顺序 = 接收顺序（单宿主线程 FIFO）；未注册处理器或会话
+    // teardown 后到达的命令静默丢弃（不复活会话）。返回 true 表示已受理投递。
+    bool PostCommand(std::string json);
+    // 请求优雅中止：等效 PostCommand(R"({"cmd":"abort","reason":…})")。分类沿用业务侧
+    // abort 守卫（RunScope → loop 的 aborted 事件恰一次）；reason 透传业务分发。
+    bool RequestAbort(std::string reason);
+    // 阻塞等待入口落定。timeout 缺省不限时；返回是否落定（false = 超时）。
+    // 不可在 sink 回调内调用（契约①：不得回入）；Engine 析构路径会唤醒并置落定。
+    bool Wait(std::optional<std::chrono::milliseconds> timeout = std::nullopt) const;
+
+private:
+    friend class Engine;
+    SessionHandle() = default;
+    void NotifySettled();  // 入口落定（worker 线程）→ 唤醒 Wait
+
+    Session session_;
+    std::unique_ptr<Worker> worker_;
+    mutable std::mutex mu_;
+    mutable std::condition_variable cv_;
+    bool settled_ = false;
+};
+
 // ---- Engine：宿主嵌入门面（architecture.md §16.2 进程内嵌入）----
 // 默认单 Worker 内联运行（兼容 MVP）；EngineOptions::worker_count > 0 时启用
 // share-nothing Worker 线程池，RunSession 按 session id 亲和路由到 worker 线程执行。
@@ -347,11 +429,12 @@ public:
     Engine& operator=(const Engine&) = delete;
 
     // session_id 用于池模式亲和路由；空串时自动生成（inline 默认路径行为不变）。
+    // options.sink 缺省为空 → 仅批式缓冲（行为与既有调用逐位一致）。
     RunResult RunFile(const std::string& path, const std::map<std::string, std::string>& config = {},
-                      const std::string& session_id = {});
+                      const std::string& session_id = {}, SessionOptions options = {});
     RunResult EvalModule(const std::string& src, const std::string& name,
                          const std::map<std::string, std::string>& config = {},
-                         const std::string& session_id = {});
+                         const std::string& session_id = {}, SessionOptions options = {});
 
     // ---- 业务入口 + 热更新（M6-c，architecture.md §7.2 / §7.4）----
     // RunEntry 运行业务入口；HotReload 原子切换入口到新版本，然后回收 Worker 使新会话
@@ -360,7 +443,20 @@ public:
     [[nodiscard]] std::string entry_path() const;
     [[nodiscard]] std::uint64_t code_generation() const;
     RunResult RunEntry(const std::map<std::string, std::string>& config = {},
-                       const std::string& session_id = {});
+                       const std::string& session_id = {}, SessionOptions options = {});
+    // ---- 交互式长活会话（P0a，方案 §3.2）----
+    // 与 Run* 的「跑入口到结束」语义不同：入口在专属 Worker 常驻线程上求值并保持存活，
+    // 宿主经返回的句柄注入命令（PostCommand）/请求中止（RequestAbort），事件经
+    // options.sink 实时到达（worker 线程回调，契约见 EventSink）。入口模块求值同步完成
+    // 后返回（业务侧 engine:host.onCommand 注册已完成，宿主随即即可投递命令）；入口
+    // promise 落定即会话结束（Wait 返回）。线程启动失败返回 nullptr（不产生句柄）。
+    // 句柄由 Engine 持有并随 Engine 析构统一回收（见 SessionHandle 所有权契约）。
+    SessionHandle* StartSession(const std::string& src, const std::string& name,
+                                const std::map<std::string, std::string>& config = {},
+                                SessionOptions options = {});
+    // 便利重载：按当前 entry_path（RunEntry 同源）启动交互式会话；未配置入口返回 nullptr。
+    SessionHandle* StartEntry(const std::map<std::string, std::string>& config = {},
+                              SessionOptions options = {});
     // drain_timeout 缺省用 EngineOptions::drain_timeout。返回 false：新入口不可读（不改写
     // 当前版本），或 Worker 回收/重建失败（池随即不可用）。
     bool HotReload(const std::string& new_entry_path,
@@ -372,13 +468,15 @@ public:
 private:
     RunResult RunSession(const std::string& src, const std::string& name,
                          const std::map<std::string, std::string>& config,
-                         const std::string& session_id, std::uint64_t generation);
+                         const std::string& session_id, std::uint64_t generation,
+                         const SessionOptions& options);
     RunResult RunSessionInline(const std::string& src, const std::string& name,
                                const std::map<std::string, std::string>& config,
-                               const std::string& session_id);
+                               const std::string& session_id, const SessionOptions& options);
     RunResult RunSessionPooled(const std::string& src, const std::string& name,
                                const std::map<std::string, std::string>& config,
-                               const std::string& session_id, std::uint64_t generation);
+                               const std::string& session_id, std::uint64_t generation,
+                               const SessionOptions& options);
     std::string NextSessionId();
 
     EngineOptions options_;
@@ -389,6 +487,9 @@ private:
     std::uint64_t code_generation_ = 0;
     std::unique_ptr<Worker> worker_;
     std::unique_ptr<WorkerPool> pool_;
+    // 交互式会话句柄登记（P0a）：Engine 持有所有权，析构先于 worker_/pool_ 停机回收。
+    std::mutex handles_mu_;
+    std::vector<std::unique_ptr<SessionHandle>> handles_;
     std::atomic<std::uint64_t> session_seq_{0};
 };
 

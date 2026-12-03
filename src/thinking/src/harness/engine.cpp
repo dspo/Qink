@@ -45,13 +45,22 @@ static bool IsPromise(JSContext* ctx, JSValueConst v) {
     return is;
 }
 
+// 入口落定通知（交互式会话完成检测）：AttachCompletion 回调与 EvaluateEntry 同步落定
+// 路径共用。仅 loop 线程调用；回调（SessionHandle::NotifySettled）只触碰句柄原子/条件
+// 变量，不得再访 JS。
+static void NotifyEntrySettled(Session* s) {
+    if (s->on_entry_settled) s->on_entry_settled();
+}
+
 // 给入口 promise 挂完成/错误回调（驱动 done/error，不吞 rejection 之外的异常）
-static void AttachCompletion(JSContext* ctx, JSValueConst promise, Session*) {
+static void AttachCompletion(JSContext* ctx, JSValueConst promise, Session* /*s*/) {
     JSValue then = JS_GetPropertyStr(ctx, promise, "then");
     JSValue on_done = JS_NewCFunction(
         ctx,
         [](JSContext* c, JSValueConst, int, JSValueConst*) -> JSValue {
-            static_cast<Session*>(JS_GetContextOpaque(c))->done = true;
+            Session* s = static_cast<Session*>(JS_GetContextOpaque(c));
+            s->done = true;
+            NotifyEntrySettled(s);
             return JS_UNDEFINED;
         },
         "onDone", 1);
@@ -65,6 +74,7 @@ static void AttachCompletion(JSContext* ctx, JSValueConst promise, Session*) {
                 s->error = m ? m : "error";
                 JS_FreeCString(c, m);
             }
+            NotifyEntrySettled(s);
             return JS_UNDEFINED;
         },
         "onErr", 1);
@@ -125,6 +135,9 @@ static void EvaluateEntry(Worker& w, Session& s, const std::string& src, const s
     }
     DrainMicrotasks(JS_GetRuntime(ctx));
     w.leave_js();
+    // 入口同步落定（eval 失败 / 非 promise 返回值）：立即通知交互式句柄。promise 路径
+    // 的落定由 AttachCompletion 回调覆盖。
+    if (s.done) NotifyEntrySettled(&s);
 }
 
 Engine::Engine() : Engine(EngineOptions{}) {}
@@ -148,6 +161,11 @@ Engine::Engine(EngineOptions options) : options_(std::move(options)) {
 }
 
 Engine::~Engine() {
+    // 交互式句柄先停机回收（各自 Stop：join 常驻线程 + 释放 ctx），再收池/内联 Worker。
+    {
+        std::scoped_lock lk(handles_mu_);
+        handles_.clear();
+    }
     if (pool_) pool_->Stop();
     if (worker_) worker_->Stop();
 }
@@ -159,7 +177,7 @@ std::string Engine::NextSessionId() {
 
 RunResult Engine::RunFile(const std::string& path,
                           const std::map<std::string, std::string>& config,
-                          const std::string& session_id) {
+                          const std::string& session_id, SessionOptions options) {
     bool ok = false;
     std::string src = ReadFile(path, &ok);
     if (!ok) {
@@ -173,18 +191,18 @@ RunResult Engine::RunFile(const std::string& path,
         std::shared_lock lk(entry_mu_);
         generation = code_generation_;
     }
-    return RunSession(src, path, config, session_id, generation);
+    return RunSession(src, path, config, session_id, generation, options);
 }
 
 RunResult Engine::EvalModule(const std::string& src, const std::string& name,
                              const std::map<std::string, std::string>& config,
-                             const std::string& session_id) {
+                             const std::string& session_id, SessionOptions options) {
     std::uint64_t generation = 0;
     {
         std::shared_lock lk(entry_mu_);
         generation = code_generation_;
     }
-    return RunSession(src, name, config, session_id, generation);
+    return RunSession(src, name, config, session_id, generation, options);
 }
 
 void Engine::SetEntryPath(std::string path) {
@@ -203,7 +221,7 @@ std::uint64_t Engine::code_generation() const {
 }
 
 RunResult Engine::RunEntry(const std::map<std::string, std::string>& config,
-                           const std::string& session_id) {
+                           const std::string& session_id, SessionOptions options) {
     // 入口路径与代际在同一共享锁下快照：保证「新入口 ↔ 新代际」不会读到撕裂的组合。
     std::string path;
     std::uint64_t generation = 0;
@@ -224,7 +242,7 @@ RunResult Engine::RunEntry(const std::map<std::string, std::string>& config,
         r.error = "cannot read file: " + path;
         return r;
     }
-    return RunSession(src, path, config, session_id, generation);
+    return RunSession(src, path, config, session_id, generation, options);
 }
 
 bool Engine::HotReload(const std::string& new_entry_path,
@@ -249,21 +267,24 @@ bool Engine::HotReload(const std::string& new_entry_path,
 
 RunResult Engine::RunSession(const std::string& src, const std::string& name,
                              const std::map<std::string, std::string>& config,
-                             const std::string& session_id, std::uint64_t generation) {
-    return pool_ ? RunSessionPooled(src, name, config, session_id, generation)
-                 : RunSessionInline(src, name, config, session_id);
+                             const std::string& session_id, std::uint64_t generation,
+                             const SessionOptions& options) {
+    return pool_ ? RunSessionPooled(src, name, config, session_id, generation, options)
+                 : RunSessionInline(src, name, config, session_id, options);
 }
 
 // ---- 默认路径：单 Worker 内联（行为与 M6-a 前完全一致）----
 RunResult Engine::RunSessionInline(const std::string& src, const std::string& name,
                                    const std::map<std::string, std::string>& config,
-                                   const std::string& session_id) {
+                                   const std::string& session_id,
+                                   const SessionOptions& options) {
     Session s;
     s.id = session_id.empty() ? NextSessionId() : session_id;
     s.trace_id = obs::NewTraceId();
     // 入口扩展名决定双态（§8.2）：.qbc → 交付态字节码；其余按 .js 源码（开发态）。
     // 必须在 JS_ReadObject 之前置位：模块反序列化时同步触发依赖 loader。
     s.delivery = qbc::IsBytecodePath(name);
+    s.sink = options.sink;
     JSContext* ctx = worker_->create_context(&s);
     InjectConfig(ctx, config);
 
@@ -294,7 +315,8 @@ RunResult Engine::RunSessionInline(const std::string& src, const std::string& na
 // ---- 池模式：会话整体投递到亲和 worker 线程，调用方等待 future ----
 RunResult Engine::RunSessionPooled(const std::string& src, const std::string& name,
                                    const std::map<std::string, std::string>& config,
-                                   const std::string& session_id, std::uint64_t generation) {
+                                   const std::string& session_id, std::uint64_t generation,
+                                   const SessionOptions& options) {
     const std::string sid = session_id.empty() ? NextSessionId() : session_id;
     // 准入登记（inflight+1）：回收 drain 以此计数等待会话结束；热更新代际约束保证
     // 新会话不会落到尚未重建 runtime 的 Worker（旧模块缓存）。
@@ -316,6 +338,7 @@ RunResult Engine::RunSessionPooled(const std::string& src, const std::string& na
     s.id = sid;
     s.trace_id = obs::NewTraceId();
     s.delivery = qbc::IsBytecodePath(name);
+    s.sink = options.sink;
     auto done = std::make_shared<std::promise<RunResult>>();
     std::future<RunResult> future = done->get_future();
     s.on_complete = [session = &s, done] {
@@ -347,6 +370,153 @@ RunResult Engine::RunSessionPooled(const std::string& src, const std::string& na
         r.error = std::string("worker session aborted: ") + e.what();
         return r;
     }
+}
+
+// ---- 交互式会话（P0a，方案 §3.2 SessionHandle / StartSession）----
+
+// 命令 JSON 字符串字面量转义（RequestAbort 组包用）：引号/反斜杠/控制字符。
+// 命令文本走同一条路（PostCommand），非法 UTF-8 由 JS 侧 JSON.parse 兜底。
+static std::string JsonEscape(std::string_view v) {
+    std::string out;
+    out.reserve(v.size() + 2);
+    for (const char c : v) {
+        switch (c) {
+        case '"': out += "\\\""; break;
+        case '\\': out += "\\\\"; break;
+        case '\b': out += "\\b"; break;
+        case '\f': out += "\\f"; break;
+        case '\n': out += "\\n"; break;
+        case '\r': out += "\\r"; break;
+        case '\t': out += "\\t"; break;
+        default:
+            if (static_cast<unsigned char>(c) < 0x20) {
+                out += "\\u";
+                constexpr char kHex[] = "0123456789abcdef";
+                out += kHex[(c >> 4) & 0xF];
+                out += kHex[c & 0xF];
+            } else {
+                out += c;
+            }
+        }
+    }
+    return out;
+}
+
+SessionHandle::~SessionHandle() {
+    // 唤醒仍在 Wait 的宿主（Engine 析构路径），随后成员析构停机 worker（join + 释放 ctx）
+    // 并析构 Session——顺序保证：worker 停机前 Session 与 host_on_command 一直有效。
+    {
+        std::scoped_lock lk(mu_);
+        settled_ = true;
+    }
+    cv_.notify_all();
+}
+
+bool SessionHandle::entry_settled() const {
+    std::scoped_lock lk(mu_);
+    return settled_;
+}
+
+void SessionHandle::NotifySettled() {
+    {
+        std::scoped_lock lk(mu_);
+        settled_ = true;
+    }
+    cv_.notify_all();
+}
+
+bool SessionHandle::Wait(std::optional<std::chrono::milliseconds> timeout) const {
+    std::unique_lock lk(mu_);
+    if (!timeout.has_value()) {
+        cv_.wait(lk, [this] { return settled_; });
+        return true;
+    }
+    return cv_.wait_for(lk, *timeout, [this] { return settled_; });
+}
+
+// 命令投递任务（worker 线程执行）：teardown 竞态丢弃 + 转交业务 onCommand 处理器。
+// 处理器异常转 error 事件（经 SessionEmit 统一通道），不终结会话（业务可继续收命令）。
+static void DispatchCommand(Worker& w, Session& s, const std::string& json) {
+    if (s.destroyed || s.destroy_scheduled || s.tearing_down) return;  // 不复活会话
+    if (JS_IsUndefined(s.host_on_command)) return;                     // 未注册：静默丢弃
+    w.enter_js();
+    JSValue arg = JS_NewStringLen(s.ctx, json.data(), json.size());
+    JSValue r = JS_Call(s.ctx, s.host_on_command, JS_UNDEFINED, 1,
+                        const_cast<JSValueConst*>(&arg));
+    if (JS_IsException(r)) {
+        JSValue exc = JS_GetException(s.ctx);
+        const char* m = JS_ToCString(s.ctx, exc);
+        const std::string msg = m ? m : "onCommand exception";
+        JS_FreeCString(s.ctx, m);
+        JS_FreeValue(s.ctx, exc);
+        SessionEmit(&s, "error",
+                    "{\"where\":\"onCommand\",\"message\":\"" + JsonEscape(msg) + "\"}");
+    }
+    JS_FreeValue(s.ctx, r);
+    JS_FreeValue(s.ctx, arg);
+    DrainMicrotasks(JS_GetRuntime(s.ctx));
+    w.leave_js();
+}
+
+bool SessionHandle::PostCommand(std::string json) {
+    // 受理即返回 true（真实可达性以 state()/entry_settled() 为准）；teardown 后到达的
+    // 命令在任务体内丢弃——不复活会话，也无投递结果回执（P0a 契约：fire-and-forget）。
+    worker_->post([w = worker_.get(), s = &session_, json = std::move(json)] {
+        DispatchCommand(*w, *s, json);
+    });
+    return true;
+}
+
+bool SessionHandle::RequestAbort(std::string reason) {
+    return PostCommand("{\"cmd\":\"abort\",\"reason\":\"" + JsonEscape(reason) + "\"}");
+}
+
+SessionHandle* Engine::StartSession(const std::string& src, const std::string& name,
+                                    const std::map<std::string, std::string>& config,
+                                    SessionOptions options) {
+    auto handle = std::unique_ptr<SessionHandle>(new SessionHandle());  // 私有构造：Engine 友元
+    Session& s = handle->session_;
+    s.id = NextSessionId();
+    s.trace_id = obs::NewTraceId();
+    s.delivery = qbc::IsBytecodePath(name);
+    s.sink = std::move(options.sink);
+    s.on_entry_settled = [h = handle.get()] { h->NotifySettled(); };
+    // 专属常驻线程：交互式会话不占池/内联 Worker，teardown（Stop）互不影响。
+    auto w = std::make_unique<Worker>();
+    if (!w->Start()) return nullptr;  // 线程创建失败：不产生句柄
+    handle->worker_ = std::move(w);
+
+    // 入口求值在 worker 线程完成后 StartSession 才返回：业务侧 engine:host.onCommand
+    // 注册发生在模块求值（import 副作用）期，返回即注册完毕，宿主可立即投递命令。
+    auto ready = std::make_shared<std::promise<void>>();
+    std::future<void> ready_future = ready->get_future();
+    Worker* wp = handle->worker_.get();
+    Session* sp = &s;
+    handle->worker_->post([wp, sp, src, name, cfg = config, ready] {
+        JSContext* ctx = wp->create_context(sp);
+        InjectConfig(ctx, cfg);
+        EvaluateEntry(*wp, *sp, src, name);
+        ready->set_value();
+    });
+    ready_future.wait();  // worker 停机前任务必然执行；Engine 同对象析构不会与此并发
+
+    std::scoped_lock lk(handles_mu_);
+    handles_.push_back(std::move(handle));
+    return handles_.back().get();
+}
+
+SessionHandle* Engine::StartEntry(const std::map<std::string, std::string>& config,
+                                  SessionOptions options) {
+    std::string path;
+    {
+        std::shared_lock lk(entry_mu_);
+        path = entry_path_;
+    }
+    if (path.empty()) return nullptr;
+    bool ok = false;
+    std::string src = ReadFile(path, &ok);
+    if (!ok) return nullptr;
+    return StartSession(src, path, config, std::move(options));
 }
 
 }  // namespace harness

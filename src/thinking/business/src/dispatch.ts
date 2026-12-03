@@ -1,0 +1,117 @@
+// 宿主控制命令分发（P0a，方案 §3.2）：宿主经 SessionHandle::PostCommand 注入的
+// JSON 命令 → 既有 steering/follow-up 双队列与 RunScope（agent loop 的 drain 语义
+// 完全复用 control.ts，本模块**只入队、不直插安全边界**，不新造队列）。
+//
+// 命令集：{cmd:"user_message"|"steer"|"follow_up"|"abort"|"close", ...}
+//   - user_message：空闲态（无活动 run）→ routes.startTurn 开新 turn；运行态按 pi
+//     语义入 follow-up 队列（非打断；自然停止点 drain 后继续跑）。
+//   - steer：运行态入 steering 队列（下一次模型请求边界 drain，中途改道）；空闲态
+//     拒绝（ok:false——无处可改道，不静默重定向、不丢弃）。
+//   - follow_up：运行态入 follow-up 队列；空闲态等价 user_message（停止后送达 =
+//     新 turn）。
+//   - abort：取消活动 run（RunScope.abort()；loop 侧 aborted 事件恰一次、分类沿用
+//     既有守卫）；空闲态为幂等 no-op。
+//   - close：交互式会话收尾（routes.close 由交互式入口接线；非方案必选命令，P0a
+//     为测试/宿主接缝保留）。
+//
+// 空闲判定复用 control.ts 的 currentRunScope()：agent loop 进入时设置、结束即清空
+// （agent.ts run 结束处 setCurrentRunScope(undefined)），无额外状态。
+import { currentRunScope } from "./control.js";
+import type { RunScope } from "./control.js";
+import type { ChatMessage } from "./session.js";
+
+/** 宿主命令（PostCommand 注入的 JSON 反序列化形态）。 */
+export interface HostCommand {
+  cmd: string;
+  /** user_message / steer / follow_up 的文本内容。 */
+  text?: string;
+  /** abort 的原因（透传业务分类；引擎侧不作解释）。 */
+  reason?: string;
+}
+
+/** 分发结果（业务面板/测试观测用；ok=false 时 error 说明原因）。 */
+export interface DispatchResult {
+  ok: boolean;
+  /** 落点：steering / follow_up 队列、开新 turn、取消、幂等 no-op、会话收尾。 */
+  queued?: "steering" | "follow_up" | "turn_start" | "abort" | "noop" | "close";
+  error?: string;
+}
+
+/** 交互式宿主接线（空闲态开 turn / 会话收尾由交互式入口提供）。 */
+export interface DispatchRoutes {
+  startTurn?: (text: string) => void;
+  close?: () => void;
+}
+
+// 命令文本 → user 消息（steering / follow-up 队列元素；与 agent loop 落盘路径同构）。
+function userMessage(text: unknown): ChatMessage | null {
+  return typeof text === "string" && text.length > 0 ? { role: "user", content: text } : null;
+}
+
+// 解析宿主命令 JSON（畸形输入返回 null，不抛异常穿越分发边界）。
+export function parseCommand(json: string): HostCommand | null {
+  let v: unknown;
+  try {
+    v = JSON.parse(json);
+  } catch {
+    return null;
+  }
+  if (typeof v !== "object" || v === null || typeof (v as HostCommand).cmd !== "string") {
+    return null;
+  }
+  return v as HostCommand;
+}
+
+/**
+ * 分发一条宿主命令到活动 run 的待发队列（或宿主接线回调）。
+ * 线程模型：引擎保证 onCommand 回调在会话 worker 线程串行到达；本函数同步执行。
+ */
+export function handleCommand(json: string, routes: DispatchRoutes = {}): DispatchResult {
+  const cmd = parseCommand(json);
+  if (cmd === null) return { ok: false, error: "bad_command_json" };
+  const scope: RunScope | undefined = currentRunScope();
+  switch (cmd.cmd) {
+    case "user_message": {
+      const message = userMessage(cmd.text);
+      if (message === null) return { ok: false, error: "missing_text" };
+      if (scope === undefined || scope.aborted) {
+        // 空闲态：开新 turn（宿主接线；无接线 → 拒绝，不静默丢弃）。
+        if (routes.startTurn === undefined) return { ok: false, error: "idle_no_startTurn" };
+        routes.startTurn(cmd.text as string);
+        return { ok: true, queued: "turn_start" };
+      }
+      scope.pending.followUp(message); // pi 语义：运行中的用户消息非打断（自然停止点送达）
+      return { ok: true, queued: "follow_up" };
+    }
+    case "steer": {
+      const message = userMessage(cmd.text);
+      if (message === null) return { ok: false, error: "missing_text" };
+      if (scope === undefined || scope.aborted) return { ok: false, error: "idle_no_run" };
+      scope.pending.steer(message); // 中途改道：下一次模型请求边界 drain（control.ts 契约）
+      return { ok: true, queued: "steering" };
+    }
+    case "follow_up": {
+      const message = userMessage(cmd.text);
+      if (message === null) return { ok: false, error: "missing_text" };
+      if (scope === undefined || scope.aborted) {
+        if (routes.startTurn === undefined) return { ok: false, error: "idle_no_startTurn" };
+        routes.startTurn(cmd.text as string);
+        return { ok: true, queued: "turn_start" };
+      }
+      scope.pending.followUp(message);
+      return { ok: true, queued: "follow_up" };
+    }
+    case "abort": {
+      if (scope === undefined || scope.aborted) return { ok: true, queued: "noop" }; // 幂等
+      scope.abort(); // RunScope → 引擎 AbortController：stream/tools/hooks 全线取消
+      return { ok: true, queued: "abort" };
+    }
+    case "close": {
+      if (routes.close === undefined) return { ok: false, error: "idle_no_close" };
+      routes.close();
+      return { ok: true, queued: "close" };
+    }
+    default:
+      return { ok: false, error: "unknown_cmd" };
+  }
+}
