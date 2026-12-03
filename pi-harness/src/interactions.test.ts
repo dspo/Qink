@@ -3,7 +3,7 @@
  * 会话文件——不起 pi agent、不调网络。夹具工具顶替 ask 的
  * `ask_user_question`，让本文件不依赖扩展装配。
  *
- * 搬自  的 interactions.test.ts；注释改中文，断言原样保留。另加一条
+ * 另加一条
  * 证实 `append` 钩子优先于直写（页面靠 `pi.appendEntry` 才能收到
  * entry_appended）。
  */

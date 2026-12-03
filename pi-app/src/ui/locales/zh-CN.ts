@@ -1,8 +1,8 @@
 /**
- * 会话界面的中文文案（源语言），键与  的 app.*.* 对齐。
- * 键集是  的 Pi 模块（app/modules/pi/*.tsx）与 ui/*.tsx 实际引用到的
- * 全集，值原样搬运；app.session.entryClipNote / entryShowAll 是本仓库为
- * 「单条上限」补的键（ 没有这个坑的对策，见 docs/pi-harness-pitfalls.md §2）。
+ * 会话界面的中文文案（源语言），键为扁平的 app.*.*。
+ * 键集是 Pi 模块（modules/pi/*.tsx）与 ui/*.tsx 实际引用到的
+ * 全集；app.session.entryClipNote / entryShowAll 是本仓库为
+ * 「单条上限」补的键（见 docs/pi-harness-pitfalls.md §2）。
  */
 export const zhCN: Record<string, string> = {
   "app.engine.retry": "重试",

@@ -1,5 +1,5 @@
 /**
- *  approvals.tsx 的移植（审批卡一条已随审批门整体移除，本文件只剩扩展
+ * 扩展对话框（审批卡一条已随审批门整体移除，本文件只剩扩展
  * 对话框一条）：「服务端 → 客户端」请求面的形状是 Pi 的 extension_ui_request
  * （不是 ACP 的 permission/elicitation）——扩展的 confirm/input/editor/select
  * 是对话框。不阻塞应用的其余部分；composer 显示「等待你的确认」。

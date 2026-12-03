@@ -1,9 +1,9 @@
 /**
- *  composer.tsx 的移植（DESIGN §3.6）：裸输入加一行全右对齐的页脚。
+ * composer（DESIGN §3.6）：裸输入加一行全右对齐的页脚。
  * 发丝线是 composer 自己的、正好它自己宽；消息区与 composer 共享页面背景——
  * 没有卡片、气泡或投影。
  *
- * 页脚点名会话的模型、思考档位与上下文，然后是动作（ 同款圆形图标按钮）：
+ * 页脚点名会话的模型、思考档位与上下文，然后是动作（圆形图标按钮）：
  * 空闲是一枚品牌实心圆发送；一轮在跑＋可提交是 split 胶囊（左半箭头默认排队，
  * 右半 caret 拉出排队/引导/打断三道），不可提交时回落中性圆停止（绝对——不被
  * 草稿门控）。模型菜单只有提供方→模型两级。
@@ -106,7 +106,7 @@ function ContextRing(props: { fraction: number }) {
  * ChatComposer 主体与斜杠菜单不再随 token 读数抖动（composer.test 有渲染
  * 计数回归守着这条线）。分隔点跟着页脚点名次序：有模型或档位才画。
  *
- * 读数包成上下文组成面板的 Popover 触发器（  同款行为）：
+ * 读数包成上下文组成面板的 Popover 触发器：
  * 桌面 hover/focus 即开（openDelay≈0）、指针离开缓关（留一点跨越缝隙的宽限）；
  * 触屏 click 切换。面板数据走独立的 sessionContextComposition 专线（开面板
  * 才拉、才订阅），usage 专线的隔离不变：这里只读 usageFor 画读数与圆环。
@@ -194,7 +194,7 @@ export function ContextUsageLine(props: { sessionId: string }) {
               scheduleClose();
             }}
             onClick={(event) => {
-              // 桌面：hover 已开，click 不再切换（  同款）；
+              // 桌面：hover 已开，click 不再切换；
               // 触屏：放行给 Radix 的 click 切换
               if (!touchPointer.current) event.preventDefault();
             }}
@@ -598,7 +598,7 @@ function laneKeys(): { queue: string; steer: string; interrupt: string } {
 }
 
 /**
- * 页脚的圆形图标动作（ 同款几何：24px 实心圆、纯图标、无文字）。
+ * 页脚的圆形图标动作（几何：24px 实心圆、纯图标、无文字）。
  * primary＝品牌实心（发送）；neutral＝中性实心（停止，红色留给破坏性动作）。
  */
 function RoundAction(props: {

@@ -1,7 +1,6 @@
 /**
- * 上下文组成的单一计算（Clean-Room：行为参考  的 context-composition
- * 规格，数据面完全落在 pi SDK 的分段 system prompt / tool exposure / 压缩
- * 条目上，不复制其代码/schema/结构）。
+ * 上下文组成的单一计算：数据面落在 pi SDK 的分段 system prompt /
+ * tool exposure / 压缩条目上。
  *
  * 纯函数：sections + tools + messages → 细类别（下钻）与粗投影（面板/分段
  * 条）。只产出类别、条目名与大小，不携带正文。token 估算与 pi 压缩同口径

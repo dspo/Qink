@@ -1,8 +1,6 @@
 /**
  * `ask_user_question`：schema、envelope、保留标签与桥契约。工具本身只提问和
  * 等待；信箱行为（interactions.test.ts）在工具已登记的前提下另行验证。
- *
- * 搬自  的 extensions/ask.test.ts；注释改中文，断言原样保留。
  */
 
 import { describe, expect, test } from "bun:test";

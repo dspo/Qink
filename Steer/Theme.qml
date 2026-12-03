@@ -2,7 +2,7 @@ pragma ComponentBehavior: Bound
 pragma Singleton
 import QtQuick
 
-// Zu 设计系统的语义 token（ app/theme.json 的移植，浅/深两套）
+// Zu 设计系统的语义 token（浅/深两套）
 QtObject {
     id: theme
 

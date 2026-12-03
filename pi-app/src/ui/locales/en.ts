@@ -1,4 +1,4 @@
-/** 会话界面的英文文案，键与 zh-CN 一一对齐（值原样搬运自 ） */
+/** 会话界面的英文文案，键与 zh-CN 一一对齐 */
 export const en: Record<string, string> = {
   "app.engine.retry": "Try again",
   "app.subagents.count": "%{count} runs",

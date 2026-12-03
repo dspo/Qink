@@ -1,5 +1,5 @@
 /**
- * `visualize` 工具（搬自  的 extensions/visualize.ts）：把工作区里的
+ * `visualize` 工具：把工作区里的
  * 文件作为产出物展示给用户。
  *
  * 工具以文件为先：模型先把交付物（原型、报告、图片、HTML）写进工作区，再

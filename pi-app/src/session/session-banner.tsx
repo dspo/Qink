@@ -1,10 +1,9 @@
 /**
- *  session-banner.tsx 的移植：转录的第一行（issue #20 §4.2），`List`
- * 的 header，随滚动离开；空会话不画。**这条线只画有事实的部分**—— 的
- * banner 是 harness 首帧快照（`pi <version> · model · thinking` + 技能/扩展/
- * 警告计数 + 展开明细）；本线的对应数据源是附着进度（协议 §4.2 的 progress，
+ * 会话横幅：转录的第一行（issue #20 §4.2），`List`
+ * 的 header，随滚动离开；空会话不画。**这条线只画有事实的部分**——
+ * 横幅的数据源是附着进度（协议 §4.2 的 progress，
  * 经桥 bootState → store.bootPhases）：模型与思考档位读 live 视图（
- * 同样是 live 赢过 banner 首帧），已装载资源（上下文/技能/扩展/警告）从
+ * live 赢过首帧快照），已装载资源（上下文/技能/扩展/警告）从
  * boot 数据来——新建对话与 resume 的历史会话都发（Pi 语义本来就重装载，
  * 对齐 Pi TUI 的启动横幅，User 定案），`pi <version>` 前缀仍不画（版本号
  * 在 hello 应答里、宿主消费，缝留在这里）。
@@ -85,7 +84,7 @@ export function SessionBanner(props: { sessionId: string; banner?: () => undefin
   if (!model() && !thinking() && !hasDetail()) return null;
   // 明细默认展开：Pi TUI 的启动横幅就是全量可见（User 照它对齐），点摘要行可折叠
   const isOpen = () => open.value[props.sessionId] ?? true;
-  // 摘要行右侧的紧凑计数（ 同位）：有警告才点亮警告计数
+  // 摘要行右侧的紧凑计数：有警告才点亮警告计数
   const counts = () => {
     const bootNow = boot();
     if (!bootNow) return "";
@@ -122,7 +121,7 @@ export function SessionBanner(props: { sessionId: string; banner?: () => undefin
           </>
         </If>
         <View style={{ flex: 1 }} />
-        {/* 已装载计数（ 在这段还有 `pi <version>`，见文件头） */}
+        {/* 已装载计数（`pi <version>` 前缀仍不画，见文件头） */}
         <If when={!!counts()}>
           <Text class="text-[13px] leading-[18px] text-faint" style={{ fontFamily: SHEET_FONT, numberOfLines: 1 }}>
             {counts()}

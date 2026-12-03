@@ -1,19 +1,19 @@
 // Codemode 工具（M4-c）：模型写 JS 在沙箱内编排本会话其余工具。机制全在引擎侧
-//（engine:codemode：M4-a 隔离沙箱 + M4-b 跨运行时工具桥，移植  -tools-pipe）；
-// 本文件只有工具定义面（ core/tools/toolspipe.rs 的 AgentTool 形状）：
+//（engine:codemode：M4-a 隔离沙箱 + M4-b 跨运行时工具桥）；
+// 本文件只有工具定义面：
 //   - schema {code}（必填）+ max_output_tokens（可选，覆盖 @options 输出预算）；
-//   - executionMode "sequential"（ 同款）：嵌套调用对顶层批次 DAG 不可见，脚本在
+//   - executionMode "sequential"：嵌套调用对顶层批次 DAG 不可见，脚本在
 //     其批次内独跑（与批内一切调用冲突的屏障，Bash 同款）；
 //   - 非只读、不声明 extractPaths：工具自身不触达任何 FS 路径（mutates_through_fs_paths
 //     =false 的对应面）——嵌套变异由 dispatch 按各嵌套调用自身的 hints 逐个判定/上锁。
-// SiblingAdapter（：siblings = table minus ToolsPipe）：toolCallback = 宿主 dispatch
+// SiblingAdapter（siblings = 工具表减 codemode 自身）：toolCallback = 宿主 dispatch
 // —— hooks / per-file 变异锁 / 参数校验 / 错误收敛在每次嵌套调用上逐个生效，沙箱不加
 // 旁路；codemode 自身被结构性排除（脚本内 tools.codemode 按 isError 结果 resolve，
 // 杜绝无限自嵌套）。声明 Sequential 的 sibling（如 Bash）在脚本内经共享互斥槽串行
-//（ SiblingAdapter.serial 同款——顶层 DAG 看不见嵌套调用，串行声明在此继承）。
+//（顶层 DAG 看不见嵌套调用，串行声明在此继承）。
 // 结果装配：output = 脚本 text()/return 的渲染文本（嵌套工具原始结果只留在沙箱内）；
 // isError = 执行失败（Script/Timeout/Aborted/Sandbox），错误消息附进 output；details 带
-// value/calls/totalCalls/storeWrites/error（ details 行同款）。
+// value/calls/totalCalls/storeWrites/error。
 import { execute } from "engine:codemode";
 import type { ToolCallResult } from "engine:codemode";
 import { defineTool, dispatch, getTool } from "../tools.js";
@@ -31,7 +31,7 @@ interface CodemodeArgs {
   max_output_tokens?: number;
 }
 
-// 声明 Sequential 的 sibling 共享的互斥尾链（ serial slot：彼此之间以及对自身都
+// 声明 Sequential 的 sibling 共享的互斥尾链（serial slot：彼此之间以及对自身都
 // 互斥——顶层 Sequential 语义 = 「与一切调用冲突」）。仅脚本内的嵌套调用经此；顶层
 // 批次的屏障仍由 scheduler.runBatch 的 DAG 负责。
 let serialTail: Promise<unknown> = Promise.resolve();

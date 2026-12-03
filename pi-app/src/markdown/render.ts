@@ -297,8 +297,8 @@ const HIGHLIGHT_LANG_NAMES = [
 
 /**
  * 围栏语言名的别名表：模型输出里 `js`/`ts`/`sh`/`py`/`yml` 这类常见写法要能
- * 命中已装 grammar 的正式名。对照  的 ui/languages.ts（扩展名→语言名）
- * 与 TextView 对语言名的处理；不在表里的名字原样参与命中，命中不了落普通
+ * 命中已装 grammar 的正式名。别名表覆盖常见扩展名→语言名，
+ * 并兼顾 TextView 对语言名的处理；不在表里的名字原样参与命中，命中不了落普通
  * 代码块，不影响正文。
  */
 const HIGHLIGHT_LANG_ALIASES: Record<string, string> = {

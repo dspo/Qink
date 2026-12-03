@@ -18,7 +18,7 @@
 
 7. **常规消息没有 `entry_appended`。**【源码】Pi 1.5.0 只对特殊条目发 `entry_appended`，用户、助手、工具结果消息落盘时不发。按「每条消息后跟一条 `entry_appended`」写的前端会让用户的消息永远等不到认领、被助手回复挤到后面；更坏的是照同一错误前提写的测试桩会让单测与自检全绿。对策：实时行以 `message_end` 定稿，快照按消息 `timestamp` 对齐；测试桩照真实协议（不给消息发 `entry_appended`）；端到端断言转录的 DOM 顺序。
 
-8. **给 mermaid 的产物再套一层 SVG 消毒，节点标签会全丢。**【实测】DOMPurify 3.5.0 的 SVG profile 不认 `<foreignObject>`，连内容整段剥掉；mermaid 默认用 `<foreignObject>` 承载标签，于是 flowchart / class / state / ER / mindmap 画出来是一堆空盒子（sequence / pie / gantt 用 `<text>`，不受影响——只测这几类发现不了）。bun 的测试环境跑不了真 mermaid，手写「产物形状」的单测照样全绿。对策：产物直接内联，依赖 mermaid 的 `securityLevel: "strict"`（ 等主流做法）；要动这条路径，先在真浏览器里把十类图各画一遍。
+8. **给 mermaid 的产物再套一层 SVG 消毒，节点标签会全丢。**【实测】DOMPurify 3.5.0 的 SVG profile 不认 `<foreignObject>`，连内容整段剥掉；mermaid 默认用 `<foreignObject>` 承载标签，于是 flowchart / class / state / ER / mindmap 画出来是一堆空盒子（sequence / pie / gantt 用 `<text>`，不受影响——只测这几类发现不了）。bun 的测试环境跑不了真 mermaid，手写「产物形状」的单测照样全绿。对策：产物直接内联，依赖 mermaid 的 `securityLevel: "strict"`（主流做法）；要动这条路径，先在真浏览器里把十类图各画一遍。
 
 9. **mermaid 解析失败会往页面里插一张错误图。**【实测】默认配置下 `mermaid.render` 失败时把「Syntax error in text」的炸弹图插进 `document.body`，聊天页底下多出一大块。对策：`suppressErrorRendering: true`，失败由调用方处理（留代码占位）；每张图的渲染各自 try/catch，一张坏图不挡后面的图。
 

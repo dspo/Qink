@@ -1,5 +1,5 @@
 /**
- * 本应用随包发行的扩展注册表（搬自  的 extensions/registry.ts）。
+ * 本应用随包发行的扩展注册表。
  *
  * 此前一个内置扩展只是 `PiHarnessSession.build` 里的匿名工厂：没有名字、
  * 没有开关、没有技能。后续消费者（ask、todos、visualize、artifacts）各自

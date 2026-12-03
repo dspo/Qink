@@ -2,8 +2,8 @@
 // 直驱（无 LLM）——注册面（Anthropic 形状 + hints：executionMode sequential 屏障、非只读、
 // 无 extractPaths）、单嵌套调用（output = 仅 text() 渲染文本，嵌套工具原始结果不泄漏、
 // details.value/calls/totalCalls 记录）、Promise.all 扇出真并发（嵌套调用走宿主 dispatch
-// 路径，start/end 区间重叠证明）、Sequential sibling 脚本内串行（ SiblingAdapter.serial
-// 同款共享互斥槽——顶层 DAG 看不见嵌套调用）、递归守卫（tools.codemode 被结构性排除，
+// 路径，start/end 区间重叠证明）、Sequential sibling 脚本内串行（共享互斥槽
+// ——顶层 DAG 看不见嵌套调用）、递归守卫（tools.codemode 被结构性排除，
 // isError resolve + 记录 error，无无限自嵌套）、脚本错误面（Script 分类 + 错误消息进
 // output、partial text 保留）、max_output_tokens 参数下传（软截断 omission marker）。
 // 经 `harness run tests/codemode_tool_selftest.js` 执行（e2e_test.py 断言）；结果以

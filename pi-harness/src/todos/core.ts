@@ -1,6 +1,5 @@
 /**
- * 会话的 TODO 计划：数据模型、存储，以及工具与宿主通道共用的纯操作（搬自
- *  的 todos/core.ts，语义逐条保留）。
+ * 会话的 TODO 计划：数据模型、存储，以及工具与宿主通道共用的纯操作。
  *
  * 一个 pi 会话一份计划，落在 `<状态根>/todos/<sessionId>.json`；状态根是
  * settings.ts 的 `zuStateDir()`（应用注入 `STEER_STATE_DIR` 时就是隔离目录）。

@@ -769,7 +769,7 @@ describe("重载时序（宿主现状：open 先重放在途一轮，快照应�
 });
 
 describe("configOptions（档位选择器）", () => {
-  test("get_available_thinking_levels 产出 thought_level 项，同  的 PiConfigOption", async () => {
+  test("get_available_thinking_levels 产出 thought_level 项（PiConfigOption 形状）", async () => {
     const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
     bindBridge(bridge);
     await loadSnapshot(bridge, [], null);
@@ -1261,7 +1261,7 @@ describe("共享 TODO 计划（todos）", () => {
     v: 1,
     todos: [
       { id: "t-1", title: "想清楚", status: "done", origin: "agent", summary: "想完了" },
-      { id: "t-2", title: "写计划面板", status: "in_progress", origin: "user", note: "照  移植" },
+      { id: "t-2", title: "写计划面板", status: "in_progress", origin: "user", note: "用户备注" },
       { id: "t-3", title: "散件草稿", status: "pending", origin: "user" },
     ],
     groups: [{ id: "g-1", title: "交付", todos: [{ id: "t-4", title: "评审", status: "pending", origin: "agent" }] }],

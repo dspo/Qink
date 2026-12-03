@@ -1,5 +1,5 @@
 /**
- * 计划模型的不变量（搬自  的 todos/core.test.ts）：单 `in_progress`
+ * 计划模型的不变量：单 `in_progress`
  * 规则、done 条目留在列表、writeGroups 的重整、promote 的可判别失败、空白
  * 压缩、宽容的读者、原子写者，以及会话 id 的路径守卫。纯函数跑临时根——
  * 不装 pi、不碰网络。

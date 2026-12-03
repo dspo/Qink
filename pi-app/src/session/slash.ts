@@ -1,5 +1,5 @@
 /**
- *  slash.ts 的移植：composer 的斜杠命令。命令表的大头在会话自己
+ * composer 的斜杠命令。命令表的大头在会话自己
  * 广告的命令（get_commands，扩展/模板/技能）；宿主本地执行的只留这条线上
  * 做得到的五个：/model（开模型菜单；带 provider/id 参数直调 set_model）、
  * /thinking（循环档位；带参数 set 到指定档）、/compact

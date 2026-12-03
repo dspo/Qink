@@ -1,11 +1,9 @@
 /**
- *  history-loading.tsx 的移植（issue #20 follow-up）：恢复中的会话在
- * replay 飞行时画这一页，不画对话页。精灵是  的像素猫鼬
- * （）， 用 Canvas 画；
- * 这里没有 Canvas 原语，改成内联 SVG——同样的 12×14 网格、同样的 6 槽循环
+ * 恢复中的会话在 replay 飞行时画这一页，不画对话页（issue #20 follow-up）。
+ * 精灵是本仓自绘的像素猫鼬，用内联 SVG 画：12×14 网格、6 槽循环
  * （idle、bob、blink、bob、idle、tail flick）、每秒 3 槽。调色板映射到语义
  * 令牌（meerkat-*，theme.css 里浅色/深色各一套），跟随明暗主题；
- * reduceMotion() 为真时停在 idle 帧。帧数据照原样搬运。
+ * reduceMotion() 为真时停在 idle 帧。
  */
 import { signal, useSignal, useSignalEffect } from "@preact/signals-react";
 import { If, Text, View } from "../ui/nsh";
@@ -113,7 +111,7 @@ const INK: Record<string, TokenName> = {
 /** 当前槽位（模块级 signal：组件卸载即停表，无需 per-instance 状态） */
 const slot = signal(0);
 
-/** 会话标题：名字优先，退到会话文件名，再退到 id 前八位（ 的 sessionTitle 同规则） */
+/** 会话标题：名字优先，退到会话文件名，再退到 id 前八位 */
 function sessionTitle(id: string): string {
   const current = viewFor(id);
   if (current?.name) return current.name;

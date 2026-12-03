@@ -1,8 +1,7 @@
 /**
  * 转录的行模型与归约：Pi 的线上消息（会话条目 + 事件流）进，行出。
- * 形状与  的 app/modules/pi/transcript.ts 同构（UserEntry / AssistantEntry /
- * ToolEntry / NoteEntry / TranscriptDraft / TranscriptState），界面组件可以近乎
- * 原样移植。归约是纯函数：快照重放（visibleBranch 逐条 reduceEntry）与实时事件
+ * 行形状：UserEntry / AssistantEntry / ToolEntry / NoteEntry /
+ * TranscriptDraft / TranscriptState。归约是纯函数：快照重放（visibleBranch 逐条 reduceEntry）与实时事件
  * （reduceEvent）走同一条路，落进行里的就是线上说的。
  *
  * 行的生命周期（对照 Pi SDK 1.5.0 源码核实，agent-session.js 的 _handleAgentEvent
@@ -30,7 +29,7 @@ export type CompactionEntry = Extract<SessionEntry, { type: "compaction" }>;
 /** message_update 事件线上的用量（pi-ai 的 Usage 原样） */
 export type PiUsage = Extract<JsonAgentSessionEvent, { type: "message_update" }>["usage"];
 
-/** 条目上的 pi 元事实（ 的 PiMeta 同形）：settle 之后才有 entryId 与 settled */
+/** 条目上的 pi 元事实：settle 之后才有 entryId 与 settled */
 export interface PiMeta {
   at?: number;
   model?: { provider: string; id: string; name?: string };
@@ -41,7 +40,7 @@ export interface PiMeta {
   error?: string;
 }
 
-/** 一张工具卡结束时的渲染事实（ 的 ToolMeta 同形；从 Pi 自己的数据派生，见 deriveToolFacts） */
+/** 一张工具卡结束时的渲染事实（从 Pi 自己的数据派生，见 deriveToolFacts） */
 export interface ToolMeta {
   durationMs?: number;
   exitCode?: number;
@@ -51,10 +50,10 @@ export interface ToolMeta {
   details?: unknown;
 }
 
-/** 工具卡的状态（ 用 ACP 的 ToolCallStatus 字面量，保持同形） */
+/** 工具卡的状态（用 ACP 的 ToolCallStatus 字面量） */
 export type ToolStatus = "pending" | "in_progress" | "completed" | "failed";
 
-/**  的 DiffBlock 同形；edit 的红绿块从 details.patch 的 hunk 拆出来 */
+/** edit 的红绿块从 details.patch 的 hunk 拆出来 */
 export interface DiffBlock {
   path?: string;
   oldText?: string | null;
@@ -556,14 +555,13 @@ function reconcileMissingCards(state: TranscriptState, message: AssistantLike): 
 
 // --- 工具卡事实的派生 ---------------------------------------------------------
 //
-//  的工具卡事实（toolKind、diff、位置、退出码、截断信息）由它的 distro 显式
-// 提供；这条线上它们在 Pi 自己的数据里：tool_execution_* 事件的 result/partialResult
+// 工具卡事实（toolKind、diff、位置、退出码、截断信息）从 Pi 自己的数据派生：
+// tool_execution_* 事件的 result/partialResult
 // 与 toolResult 消息都带 details（整条消息落进会话文件，所以快照里也有），参数在
 // rawInput。派生只有一个出口（deriveToolFacts）：同一工具调用无论从实时事件来还是
-// 从快照重建，输入相同则卡片逐字段相同。details 是模型可控数据，Store 只搬运不解释
-// （ 的同一条纪律）。
+// 从快照重建，输入相同则卡片逐字段相同。details 是模型可控数据，Store 只搬运不解释。
 
-/** Pi 内置工具名到  的 ToolKind；扩展与 MCP 工具不在名单，界面走「其他」正文 */
+/** Pi 内置工具名到 ToolKind；扩展与 MCP 工具不在名单，界面走「其他」正文 */
 function toolKindOf(name: string | undefined): string | undefined {
   switch (name) {
     case "bash":
@@ -618,7 +616,7 @@ function truncationMetaOf(name: string | undefined, details: unknown, meta: Tool
 /**
  * edit 的 unified patch（details.patch，jsdiff createTwoFilesPatch 的产物）按 hunk
  * 拆成红绿块：- 行拼 oldText，+ 行拼 newText；path 取参数、没有再取补丁头。
- * details.diff 那个带行号的展示串不进视图模型——界面按  的样式自己画红绿行。
+ * details.diff 那个带行号的展示串不进视图模型——界面自己画红绿行。
  */
 function diffsFromPatch(patch: unknown, rawInput: unknown): DiffBlock[] {
   if (typeof patch !== "string" || !patch) return [];

@@ -1,6 +1,5 @@
 /**
- * `ask_user_question`：模型发起的结构化提问（搬自  的
- * extensions/ask.ts）。
+ * `ask_user_question`：模型发起的结构化提问。
  *
  * 一次调用就是一轮：工具带 1–4 个问题，每题 1–4 个选项（label + description，
  * 可选推荐理由）。页面把它们渲染成 composer 上方的问题卡；答案以结构化

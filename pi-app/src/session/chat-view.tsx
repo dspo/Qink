@@ -1,10 +1,10 @@
 /**
- *  chat-view.tsx 的移植（issue #20）：对话列，转录语言——agent 转录以
+ * 对话列（issue #20），转录语言——agent 转录以
  * TUI 密度呈现：会话横幅是列表的 header，用户的话是带 vivid 左竖条的整宽
  * 横幅，工具调用是带底纹的文本块，回复是 Markdown，composer 的页脚是唯一的
  * 边界。空会话就是同一个对话页（Q121），不是单独的起始页。
  *
- * 状态分派照实映射（本线没有  的 startingPhase/startingError：本线的
+ * 状态分派照实映射（本线没有 startingPhase/startingError：本线的
  * 会话由宿主按需拉起，没有页内启动阶段）——
  * - nsh 的 starting / SessionStarting（issue #56）：这条线上不存在，缝不画；
  * - loading && !loaded：HistoryLoading（replay 飞行中）；
@@ -311,7 +311,7 @@ export function Conversation(props: { id: string }) {
         </If>
       </View>
       {/* 停靠坞：bar 与输入道同列，列宽真源在 dock；发丝线仍是 composer 自己的
-          borderTop。只读形态整块不渲染（ 定案）：不是 disabled、不留假输入框、
+          borderTop。只读形态整块不渲染：不是 disabled、不留假输入框、
           不画「只读」横幅——无法输入本身就是结论 */}
       {readOnly() ? null : (
         <ComposerDock sessionId={props.id} onSubmitted={() => backToBottom(true)} />

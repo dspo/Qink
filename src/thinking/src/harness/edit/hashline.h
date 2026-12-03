@@ -1,6 +1,5 @@
 // hashline Edit 机制（M2-b）：行锚定 patch + 内容指纹 TAG 校验。
-// 移植  -harness core/hashline（自有仓库，不受 clean-room 约束）：
-// hash.rs（Tag 指纹）/ parser.rs（patch 文法）/ apply.rs（回前向应用）/ edit.rs（persist 风格还原）。
+// 机制四分：Tag 指纹 / patch 文法 / 回前向应用 / persist 风格还原。
 // 本里程碑落 CORE 子集：Tag + SWAP/DEL/INS + tag 校验 + 回前向应用 + stale 拒绝；
 // 拉伸项（CUT/PASTE 剪贴板、.BLK 括号块、REM/MV 文件级、3-way stale 恢复）显式延后。
 // 纯机制层（std::expected 错误面，无可捕获异常）；JS 绑定见 edit_module.cpp（engine:edit）。
@@ -91,9 +90,9 @@ struct ParseError {
 //   INS.PRE N: / INS.POST N: / INS.HEAD: / INS.TAIL:   插入（后随体行）
 //   +TEXT                             体行；`+` 独占一行 = 空行；
 //                                     `+-x`/`++x` 转义字面 `-`/`+` 行首
-// 容错（移植 parser.rs 相应分支）：区间分隔符宽松（`-`/`=`/`.`/`..`/空格/`…`
+// 容错：区间分隔符宽松（`-`/`=`/`.`/`..`/空格/`…`
 // 皆可，悬空分隔符坍缩为 N.=N）；体行缺 `+` 前缀按字面内容收（警告）；
-// `-old` 统一 diff 残留行按  resolve_minus_rows 规则处置；
+// `-old` 统一 diff 残留行按 minus 行容错规则处置；
 // `*** Update File:` 等 apply_patch 信封行具名报错。
 [[nodiscard]] std::expected<ParsedPatch, ParseError> ParsePatch(std::string_view patch);
 

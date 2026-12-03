@@ -2,7 +2,7 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import Steer
 
-// 用户消息右气泡（ 单列混排口径：assistant 全宽、user 右缘气泡）。
+// 用户消息右气泡（单列混排口径：assistant 全宽、user 右缘气泡）。
 // recap chips（引用摘要）由 userQuoted delegate 在气泡下方渲染（槽在本组件外）。
 Rectangle {
     id: root

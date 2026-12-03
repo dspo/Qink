@@ -2,9 +2,8 @@
 
 会话 sheet 的 React 应用。内核层（桥适配、RPC 客户端、Store）、界面地基
 （设计令牌、DOM 原语、markdown 管线）与对话界面（转录列表、工具卡、
-Composer、扩展对话框、菜单、斜杠、复制按钮等）都已就位——照  的
-界面近乎原样移植，本包的 Store 产出的视图模型与  同形，组件直接读
-这里的 signals。
+Composer、扩展对话框、菜单、斜杠、复制按钮等）都已就位。本包的 Store
+产出会话视图模型，组件直接读这里的 signals。
 
 层级与数据流：
 
@@ -34,11 +33,11 @@ pi-app/
    ├─ bridge/qwebchannel.ts   连接通道里 id 为 piSession 的对象
    ├─ bridge/fake.ts          测试假桥
    ├─ rpc/client.ts           RpcClient：命令补 id、应答配对、按形状分流
-   ├─ store/transcript.ts     转录行模型与纯归约（ 的 transcript.ts 同构）
+   ├─ store/transcript.ts     转录行模型与纯归约
    ├─ store/sessions.ts       会话 store（signals）：视图、动作、挂起请求、扩展缝、dark
-   ├─ ui/theme.css            设计令牌（ theme.json 原值）+ Tailwind @theme inline
+   ├─ ui/theme.css            设计令牌 + Tailwind @theme inline
    ├─ ui/tokens.ts            token("name") 助手（→ var(--name)，联合类型保拼写）
-   ├─ session/                对话界面（照  移植）：chat-view / entry-row / tool-block /
+   ├─ session/                对话界面：chat-view / entry-row / tool-block /
    │                          thinking-block / composer / composer-editor（CM6 内核工厂）/
    │                          elicitation / slash / copy-button /
    │                          session-banner / history-loading / tool-cards（注册表）
@@ -51,7 +50,7 @@ pi-app/
    ├─ ui/glyphs.tsx           Glyph（内联 SVG）/ Dot / Chip / motionStyle / 阴影 / reduceMotion
    ├─ ui/fonts.ts             SHEET_FONT / SHEET_MONO（字体栈见下「字体」）
    ├─ ui/clipboard.ts         copyText（带超时兜底的剪贴板写入）
-   ├─ ui/i18n.ts              K + t() 模型（zh-CN/en，键对齐  的 app.session.*）
+   ├─ ui/i18n.ts              K + t() 模型（zh-CN/en，扁平键 app.session.*）
    ├─ ui/locales/             文案表（zh-CN 源语言 + en）
    ├─ ui/reactive.ts          useReactive()：组件读 signal 的订阅基座（见对照表）
    ├─ markdown/render.ts      markdown-it 管线：消毒、部件装饰、fence 注册表、shiki、流式补全
@@ -94,7 +93,7 @@ Geist 覆盖不到的字形（如 CJK）落到 macOS/Windows/Linux 各自的系�
 
 ### DOM 原语（ui/nsh.tsx、ui/glyphs.tsx）
 
-移植的载体，不是 nsh 模拟器——只实现  界面实际用到的名字与最小语义，
+移植的载体，不是 nsh 模拟器——只实现会话界面实际用到的名字与最小语义，
 TSX 近乎原样搬过来（结构、prop 名、类名字符串都保留）。已实现：
 
 | nsh | 这里的实现 |
@@ -114,7 +113,7 @@ TSX 近乎原样搬过来（结构、prop 名、类名字符串都保留）。�
 | `reduceMotion` | `matchMedia("(prefers-reduced-motion: reduce)")` 的 signal |
 | `token(name)` | `ui/tokens.ts` → `var(--name)` |
 | `Clipboard` | `ui/clipboard.ts` 的 `copyText(text): Promise<boolean>`（超时兜底 + execCommand 回退）。宿主侧：`javascriptCanAccessClipboard` 开、`javascriptCanPaste` 关（页面不用 readText），`ClipboardReadWrite` 权限请求只放行本应用 qrc 来源（PiSessionSheet.qml） |
-| i18n | `ui/i18n.ts` 的 `K` + `t()`；键是  的扁平键（`app.session.*`），zh-CN 源语言，`navigator.language` 起值、运行中可用 `setLocale` 覆盖 |
+| i18n | `ui/i18n.ts` 的 `K` + `t()`；键是扁平键（`app.session.*`），zh-CN 源语言，`navigator.language` 起值、运行中可用 `setLocale` 覆盖 |
 
 公共透传：`testID` → `data-testid`、`tooltip` → `title`、
 `accessibilityLabel` → `aria-label`、`onPress` → click（`disabled` 拦截）。
@@ -165,7 +164,7 @@ heading1–6、code、codeBlock、codeBlockCode、link、blockquote、alert…�
 - **块级 memo**：文档按顶层 token 块切分，块的成品 HTML 以「装饰的值 + 块源
   文本」为键缓存；追加文本时前缀块源文本不变 → 缓存命中 → React.memo 让
   已渲染块的 DOM 节点身份不变，只有末尾正在增长的块重渲染。装饰（部件
-  classes/styles、图片开关）**按值比较**：调用方照  的写法每次渲染现写
+  classes/styles、图片开关）**按值比较**：调用方每次渲染现写
   内联 `styles={{…}}` 也不会让缓存作废（markdown.test.tsx 有证明，断言的是
   块内的段落节点——外层块的 div 由 React 持有，身份天然不变）。mermaid 的
   装配 effect 以「未画出的图源码集合」为依赖：流式期间别的块在长，不会把
@@ -195,7 +194,7 @@ heading1–6、code、codeBlock、codeBlockCode、link、blockquote、alert…�
 
 ### 会话页骨架（src/app.tsx）
 
-结构照  chat-view：转录区在上、composer 停底部。三态：桥连不上
+结构：转录区在上、composer 停底部。三态：桥连不上
 （`bridge-error` + 重试）、快照在途（`session-loading`）、会话中断
 （`session-error` + 重试，`sessionState === "interrupted"` 且带原因）。绑定
 只在页面装载时发生一次（`useBindOnce` → `bindBridgeFromHost()`；测试直接
@@ -271,24 +270,24 @@ agent_start → turn_start
 - **快照**：`get_state`/`get_entries` 在 15 秒内没回来按失败处理
   （`sessionState` 落 `"interrupted"` + 原因），失败面与页脚错误行都能重试。
 
-### 视图模型与  的对照
+### 视图模型
 
-转录行模型（store/transcript.ts）——**全部同形**：
+转录行模型（store/transcript.ts）：
 `UserEntry`、`AssistantEntry`、`ToolEntry`、`NoteEntry`、`TranscriptDraft`、
 `TranscriptState`（含 `appendAt` 的摆放语义、`pending:` 乐观行、settle 认领）。
-`PiMeta`、`ToolMeta`、`ToolStatus`、`DiffBlock` 同形。填充差异：
+`PiMeta`、`ToolMeta`、`ToolStatus`、`DiffBlock` 另见各类型注释。填充差异：
 
-- `PiMeta.model`：来自消息本身的 provider/model（ 来自 distro 的 `_meta.pi`）。
+- `PiMeta.model`：来自消息本身的 provider/model。
 - `ToolEntry.title`：这条线上没有 distro 生成的标题，恒为工具名；界面层想更好看
   可以在渲染时从 `rawInput` 派生。
 - 工具卡事实（`toolKind`、`diffs`、`locations`、`meta.exitCode/truncated/totalLines/
   fullOutputPath`）由 Store 从 Pi 原生数据派生（`deriveToolFacts`，实时与快照同一出口）。
 - 工具卡的到达时机：`toolcall_start`（模型开始吐调用）不动行；卡由
-  `tool_execution_start` 落（ 同样在执行期才见卡）。
+  `tool_execution_start` 落。
 - 行的定稿：助手行以 `message_end` 定稿（不是条目到达）；落盘条目只在快照里出现，
   按消息 `timestamp` 对回实时行（Pi 的常规消息不发 `entry_appended`）。
 
-会话视图（SessionView）——**与  的 viewFor 同形**的字段：`id`、`path`、
+会话视图（SessionView）的字段：`id`、`path`、
 `cwd`、`name`、`transcript`、`streaming`、`interrupted`、`loaded`、`loading`、
 `model`（SessionModelInfo）、`thinkingLevel`、`configOptions`、`commands`、
 `queued`、`sessionState`
@@ -299,7 +298,7 @@ agent_start → turn_start
 订阅 views 的界面（composer、对话树）不随 token 读数抖动；读用量的组件自己
 订阅专线（composer 页脚的上下文读数是唯一消费面）。
 
-**本包自定的字段与差异**（ 没有对应物，或来源不同）：
+**本包自定的字段与差异**：
 
 | 字段 | 说明 |
 |---|---|
@@ -307,7 +306,7 @@ agent_start → turn_start
 | `editorText` | `set_editor_text` 带来的 composer 预填：一次性信箱，composer 经 `takeEditorText(id)` 取走即清（命令语义：每到达一次应用一次，组件重挂不会重现过期的预填）；应用时写入输入框并聚焦 |
 | `status` | `setStatus` 请求的状态文字，按 statusKey；composer 停靠栈（dock）一行安静状态文字（`session-status`），多键以「 · 」连接 |
 | `widgets` | `setWidget` 请求的只读文本行（`session-widget`）：默认在输入框上方，`placement: "belowEditor"` 时在输入框与页脚之间，按 widgetKey |
-| `configOptions` | 这条线路没有 ACP 选择器，用 Pi 自己的数据合成：快照就绪后发 `get_available_thinking_levels`，产出 id 为 `"thought_level"` 的一项（形状同  的 PiConfigOption：name "Thinking"、options 的 name 即档位字符串、currentValue 跟随 `thinkingLevel`）；`set_thinking_level` 成功与 `thinking_level_changed` 事件刷新现值，换模型后重新拉取。模型选择不走 configOptions（读 `model` 与 `sessionModels`） |
+| `configOptions` | 这条线路没有 ACP 选择器，用 Pi 自己的数据合成：快照就绪后发 `get_available_thinking_levels`，产出 id 为 `"thought_level"` 的一项（形状：name "Thinking"、options 的 name 即档位字符串、currentValue 跟随 `thinkingLevel`）；`set_thinking_level` 成功与 `thinking_level_changed` 事件刷新现值，换模型后重新拉取。模型选择不走 configOptions（读 `model` 与 `sessionModels`） |
 | `sessionState` | 不产生 `"dead"`（本链路按需拉起进程，失败用 `"interrupted"` 表达）；快照失败也是 `"interrupted"` |
 
 ### 重载时序（宿主现状）
@@ -382,7 +381,7 @@ cd pi-app && bun run typecheck && bun run build && bun run check:dist
 
 ## 对话界面（session/）与有意偏差
 
-组件照  的 `modules/pi/*.tsx` 近乎原样移植（结构、类名、testID、文案键
+组件按参考设计近乎原样落地（结构、类名、testID、文案键
 保留）。数据层照实适配本线的 Pi 原生 RPC，不做转接层。有意偏差：
 
 - **工具卡的「在编辑器打开」「打开完整输出」不画**：依赖外壳给 sheet 应用的

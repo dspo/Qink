@@ -1,8 +1,7 @@
 /**
  * 核心会话 runtime：一个 Pi 会话的完整线上语义（docs/pi-harness-protocol.md §3）。
  *
- * 用 SDK 的公开 API 装配（参照我们自己的 /pi-harness/src/pi/services.ts
- * 与 acp/pi-session.ts，Clean Room：SDK 只用 `.d.ts` 契约与公开导出）：
+ * 用 SDK 的公开 API 装配（Clean Room：SDK 只用 `.d.ts` 契约与公开导出）：
  * SettingsManager + 共享 ModelRuntime + createAgentSessionServices +
  * createAgentSessionFromServices，再 `bindExtensions({ mode: "rpc", uiContext })`。
  *
@@ -99,7 +98,7 @@ export interface PiRuntimeOptions {
   /**
    * 允许在需要判定时经界面确认项目信任。生产入口（main.ts）打开：信任询问
    * 在会话建立之前发出，宿主页面经 confirm 对话框应答。测试与独立运行不传，
-   * 保持  的无界面行为（按未信任）。
+   * 保持无界面行为（按未信任）。
    */
   askProjectTrust?: boolean;
   /** 信任询问通道；`assembleServices` 直接消费（attach 注入，测试可给假实现） */
@@ -147,7 +146,7 @@ const NOT_IMPLEMENTED: ReadonlySet<string> = new Set([
  */
 export const MAX_TURN_BUFFER_BYTES = 8 * 1024 * 1024;
 
-// ── 装配（搬自  的 services.ts，去掉 ACP 直供通道） ─────────────
+// ── 装配（无 ACP 直供通道） ─────────────
 //
 // 装配序与 CLI 一致：设置 → 资源装载器（带信任判定）→ 扩展工厂注册 →
 // 模型刷新。官方内置扩展（tool-search / mcp）用 `builtin: true` 复刻 CLI
@@ -155,7 +154,7 @@ export const MAX_TURN_BUFFER_BYTES = 8 * 1024 * 1024;
 // 宿主 inline 工厂排在内置之后，再由 `hostExtensionsFirst` 整体前移，压过
 // `~/.pi` 里的用户包（同名工具先注册者赢）。
 //
-// MCP 不搬  的 ACP `mcpServers` 直供通道：官方 `mcp` 扩展自行发现
+// MCP 不做 ACP `mcpServers` 直供通道：官方 `mcp` 扩展自行发现
 // `mcp.json` 并按项目信任门控加载。
 
 /** 一个 agent 目录一个 ModelRuntime，全进程共享鉴权与模型表 */
@@ -254,8 +253,8 @@ export async function assembleServices(
 }
 
 /**
- * 按 id 找会话文件（Pi 命名 `<timestamp>_<sessionId>.jsonl`）。
- * 搬自  的 findPiSessionFile：有界行走，取 mtime 最新的一个。
+ * 按 id 找会话文件（Pi 命名 `<timestamp>_<sessionId>.jsonl`）：
+ * 有界行走，取 mtime 最新的一个。
  */
 export function findPiSessionFile(sessionId: string, agentDir: string): string | undefined {
   const root = join(agentDir, "sessions");
@@ -619,7 +618,7 @@ export class PiSessionRuntime implements SessionRuntime {
       }
       // 修复要在会话从文件建出来之前完成：进程在等待交互工具时死掉，
       // 活跃尾会留下没有 toolResult 的调用。新建的会话没有历史，repair 是
-      // 空转，但只在附着路径上跑（ 的语义）。
+      // 空转，但只在附着路径上跑。
       if (existing) {
         const repaired = repairDanglingInteractiveCalls(manager, INTERACTIVE_TOOLS);
         if (repaired > 0) options.log(`repaired ${repaired} dangling interactive call(s) in session ${options.id}`);
@@ -1518,8 +1517,8 @@ export class PiSessionRuntime implements SessionRuntime {
       },
       setToolsExpanded: (_expanded: boolean) => this.unsupportedUI("setToolsExpanded"),
       // 只读属性：SDK 的全局 theme 实例没有从根入口导出（exports 只放行
-      // "." 与 "./rpc-entry"），给占位对象；目前没有扩展读它（ 的
-      // 扩展也不用），搬扩展时如有需要再换真实实例
+      // "." 与 "./rpc-entry"），给占位对象；目前没有扩展读它，
+      // 搬扩展时如有需要再换真实实例
       theme: this.defaultTheme(),
     };
     // 上面的成员已覆盖全部线上可表达的面与显式 no-op；形状对齐交给这一处断言

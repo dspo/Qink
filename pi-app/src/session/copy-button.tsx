@@ -1,5 +1,5 @@
 /**
- *  copy-button.tsx 的移植：唯一的复制控件——一个图标，闪成对勾 900ms
+ * 唯一的复制控件——一个图标，闪成对勾 900ms
  * 后回落。文案只进 tooltip 与无障碍名（§4.3/§4.5），一排操作读起来是图标
  * 不是中文。虚拟化列表会回收行，闪烁状态放在模块级的表里、按所有者的键索引
  * （开合状态的同款约定，issue #20 §10.1）。剪贴板用 ui/clipboard.ts 的
@@ -30,7 +30,7 @@ export function CopyButton(props: {
   const copy = () => {
     const key = props.flashKey();
     flashed.value = { ...flashed.value, [key]: true };
-    // 写不写成功都闪：失败没有可展示的去处（ 同一选择）
+    // 写不写成功都闪：失败没有可展示的去处
     void copyText(props.text()).catch(() => {});
     setTimeout(() => {
       const next = { ...flashed.value };

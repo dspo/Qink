@@ -1,6 +1,6 @@
 /**
- * 会话 store：把 Pi 的线上消息归约成  的会话视图（sessions.ts 里
- * viewFor 返回的形状），composer / 转录列表照它的字段读。Store 是投影，
+ * 会话 store：把 Pi 的线上消息归约成会话视图（viewFor 返回的形状），
+ * composer / 转录列表照它的字段读。Store 是投影，
  * 权威在后端和会话文件；启动顺序按 protocol.md §5——连上通道后发
  * get_state 与 get_entries 取快照，转录行以 agent 事件为准（message_end
  * 即定稿），快照经 mergeSnapshot 与实时层按身份键合并。
@@ -69,9 +69,9 @@ export interface ExtensionEvent {
   payload: unknown;
 }
 
-// --- 视图模型的词表（ 的 protocol.ts / sessions.ts 同形） --------------
+// --- 视图模型的词表 --------------
 
-/** composer 读的模型信息（ 的 SessionModelInfo 同形） */
+/** composer 读的模型信息 */
 export interface SessionModelInfo {
   provider: string;
   id: string;
@@ -82,10 +82,10 @@ export interface SessionModelInfo {
   input?: string[];
 }
 
-/** pi 的思考档位（与  的 SessionThinkingLevel 同一词表） */
+/** pi 的思考档位 */
 export type SessionThinkingLevel = RpcSessionState["thinkingLevel"];
 
-/** pi 的上下文余量（ 的 SessionContextUsage 同形） */
+/** pi 的上下文余量 */
 export interface SessionContextUsage {
   tokens: number | null;
   contextWindow: number;
@@ -93,7 +93,7 @@ export interface SessionContextUsage {
 }
 
 /**
- * 会话配置选择器（ 的 PiConfigOption 同形，composer 的档位控件读的就是
+ * 会话配置选择器（composer 的档位控件读的就是
  * 这个形状）。这条线路没有 ACP 的 config_option_update，用 Pi 自己的数据合成：
  * get_available_thinking_levels 产出 id 为 "thought_level" 的一项。
  */
@@ -106,7 +106,7 @@ export interface SessionConfigOption {
   options: Array<{ value: string; name: string; description?: string }>;
 }
 
-/** 模型选择器的数据（ 的 SessionModelsData 同形；authSource 这条线上没有） */
+/** 模型选择器的数据（authSource 这条线上没有） */
 export interface SessionModelsData {
   providers: Array<{ id: string; name: string; models: Array<SessionModelInfo & { reasoning?: boolean }> }>;
   current?: SessionModelInfo;
@@ -651,7 +651,7 @@ export async function dispatchSubagentRun(id: string, agent: string, task: strin
   }
 }
 
-/** 一个会话的投影（ 的 SessionView 同形，差异见 README） */
+/** 一个会话的投影（差异见 README） */
 export type SessionView = {
   id: string;
   path: string;
@@ -683,7 +683,7 @@ export type SessionView = {
    * （例如 A2UI 声明式界面消息）落在这里；读它用 customEntries(id, customType?)。
    */
   customEntries: CustomEntry[];
-  // --- 新字段（ 没有对应物，README 有说明）---
+  // --- 新字段（README 有说明）---
   /** set_editor_text 带来的 composer 预填文本：一次性信箱——composer 取走即清
    * （takeEditorText），所以它只表示「有待应用的预填」，不留历史值 */
   editorText?: string;
@@ -1222,7 +1222,7 @@ function handleEvent(id: string, event: JsonAgentSessionEvent): void {
 function handleUiRequest(id: string, request: RpcExtensionUIRequest): void {
   switch (request.method) {
     case "notify": {
-      // 通知不等待应答：进转录作一条 note（ 的 notice 同位）
+      // 通知不等待应答：进转录作一条 note
       patchTranscript(id, (state) =>
         insertNote(state, { id: request.id, text: request.message, severity: request.notifyType }),
       );

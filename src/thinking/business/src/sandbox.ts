@@ -3,7 +3,7 @@
 //   - Full Access：Write/Edit 与 Bash 均不约束（既有行为逐位不变）；
 //   - Sandbox：Write/Edit 的落盘目标必须落在 writable roots 之内（fs fence），
 //     Bash 子进程经 engine:process 的 OS confinement（macOS seatbelt / Linux landlock）
-//     把写权限限制在同一批 roots；读取面不设围栏（ 同款：围栏守写，读保持广域）。
+//     把写权限限制在同一批 roots；读取面不设围栏（围栏守写，读保持广域）。
 // 本文件是策略层（TS）：roots 解析与判定是业务策略；OS 机制在 engine:process。
 // 配置（cli/main.cpp 注入 globalThis.__config）：
 //   accessMode    "full-access"（缺省）| "sandbox"
@@ -96,7 +96,7 @@ function under(path: string, root: string): boolean {
   return path === root || path.startsWith(root + "/");
 }
 
-/** 模型可见的拒绝文案（ 形状：先标记行，再列授权 roots）。 */
+/** 模型可见的拒绝文案（先标记行，再列授权 roots）。 */
 export function denialMessage(path: string): string {
   let out =
     "[sandbox: file access denied under sandbox mode]\nTarget: " + path +

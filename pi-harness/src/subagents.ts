@@ -1,6 +1,5 @@
 /**
- * 派发面：主会话（captain）内的子代理运行（搬自  的
- * acp/subagents.ts，去掉 ACP 词汇）。
+ * 派发面：主会话（captain）内的子代理运行。
  *
  * Pi 文档里的子代理示例为每个任务起一个 `pi` 进程；本应用把运行留在进程内：
  * 一个独立的 AgentSession，独立的上下文、会话目录与 `parentSession` 头，
@@ -15,8 +14,8 @@
  * 开），所以它不能回答「哪一代执行」。每次执行另铸一个 `execution`，绑在
  * 该执行的 live 条目上不可变：控制面（`abort`/`inject`）带它做严格比对、不
  * 匹配就拒受理，终态面（`settle`）拿它做迟到闸门，投影面（`list`）只对当前
- * 真可停的执行给 `stopControl` 能力位。设计参考  的 stopControl /
- * expectedExecutionId，按 Clean Room 红线自行实现（只借设计，不抄代码）。
+ * 真可停的执行给 `stopControl` 能力位。stopControl / expectedExecutionId
+ * 的交互设计按 Clean Room 红线自行实现（只借设计，不抄代码）。
  */
 
 import { randomUUID } from "node:crypto";

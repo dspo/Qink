@@ -6,7 +6,7 @@
 //   - Write/Edit 在 Sandbox 下只放行 writable roots 之内（越界 → isError 且不落盘）；
 //   - Full Access 下越界写照常成功（既有行为）；
 //   - 规范化绕过面：`../` 逃逸、前缀边界（root-evil）、root 内符号链接指向 root 外；
-//   - 只读工具（Read）越界可读（围栏只守写， 同款）；
+//   - 只读工具（Read）越界可读（围栏只守写）；
 //   - Bash 写围栏：Sandbox 下 out-of-root 写被 OS confinement 拒绝（macOS seatbelt /
 //     Linux landlock；平台不可用时 fail-closed 报错），in-root 写照常成功；
 //   - 平台 confinement 可用性经 engine:process.sandboxAvailable() 上报。

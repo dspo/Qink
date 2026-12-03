@@ -221,8 +221,7 @@ export interface TodosWriteCommand {
 export type SubagentStatus = "queued" | "running" | "settled" | "failed" | "aborted" | "interrupted";
 
 /**
- * 停止能力位：后端确认「这一代执行此刻可被单项停止」才带（照  的
- * stopControl 语义，Clean Room 自行实现）。
+ * 停止能力位：后端确认「这一代执行此刻可被单项停止」才带。
  *
  * 它是**投影字段而不是持久字段**：只由 `_zu/subagents/list` 在 live 行上现
  * 算现给，绝不落进 `subagents/index.json`。页面据此画不画 Stop 钮，不再靠
@@ -374,9 +373,8 @@ export interface SessionTitleEntryData {
 
 // ── 上下文组成（_zu/context/composition） ─────────────────────────
 //
-// 「当前模型请求里各部分占多少」的分解。Clean-Room：行为参考  的
-// context-composition 规格，实现完全基于 pi SDK 的分段 system prompt /
-// tool exposure / 压缩条目，不复制其 schema/枚举/结构。
+// 「当前模型请求里各部分占多少」的分解。实现完全基于 pi SDK 的分段
+// system prompt / tool exposure / 压缩条目。
 //
 // 一份分解两个出口：细类别（下钻用）→ 粗类别投影（面板分类行/分段条用）。
 // 只给类别、条目名与大小，不给正文。token 是估算（chars/4，与 pi 压缩同式），

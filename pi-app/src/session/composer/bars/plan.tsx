@@ -45,7 +45,7 @@ function BrailleSpinner(props: { active: boolean }) {
     const timer = setInterval(() => (spin.value = (spin.value + 1) % BRAILLE.length), 80);
     return () => clearInterval(timer);
   });
-  // 静止时一个暗帧：计划在等，不是坏了（ 同一语义）
+  // 静止时一个暗帧：计划在等，不是坏了
   return (
     <Text testID="plan-banner-spinner" class="text-[12px] leading-[12px]" style={{ color: props.active ? token("brand") : token("faint"), flex: "none" }}>
       {props.active ? BRAILLE[spin.value] : "⠸"}

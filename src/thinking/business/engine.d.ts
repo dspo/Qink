@@ -320,7 +320,7 @@ declare module "engine:llm" {
 }
 
 declare module "engine:codemode" {
-  /** codemode 执行失败的四向分类（ ToolsPipeErrorKind）。 */
+  /** codemode 执行失败的四向分类。 */
   export type CodemodeErrorKind = "Script" | "Timeout" | "Aborted" | "Sandbox";
   /** 为什么失败。Script=脚本自身；Timeout=@options deadline；Aborted=宿主取消；
    *  Sandbox=沙箱/护栏层（hang、熔断、VM 内部破损），永不因脚本自身逻辑。 */

@@ -1,6 +1,5 @@
 /**
- * 上下文组成分解面板（ A 面板 + B 下钻的单面板落地，行为规格见
- * .zu/artifacts/-context-ui-spec.md 的「Steer 落地决策」）：
+ * 上下文组成分解面板（A 面板 + B 下钻的单面板落地）：
  *
  * - 头条：「上下文容量」+ 等宽 `used/size (xx.x%)`。used 优先服务商口径
  *   providerContextTokens（phase=request，与读数行恒等）；否则 estimatedTokens
@@ -82,7 +81,7 @@ function itemsForCoarse(data: ContextCompositionData, coarse: ContextCoarseCateg
   return items.sort((a, b) => b.tokens - a.tokens);
 }
 
-/** 命中率显示阈值（ 同款）：低于此值整行隐藏，DEV 绕过看真实低值 */
+/** 命中率显示阈值：低于此值整行隐藏，DEV 绕过看真实低值 */
 const CACHE_HIT_RATE_DISPLAY_THRESHOLD = 0.78;
 
 /** 下钻默认条数与每次「再显示」的步长 */

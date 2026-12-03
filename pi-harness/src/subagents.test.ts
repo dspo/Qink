@@ -1,5 +1,5 @@
 /**
- * 子代理面（搬自  的 acp/subagents.test.ts，适配本仓库的宿主形状）：
+ * 子代理面（适配本仓库的宿主形状）：
  * 定义发现、每主会话的并发槽与排队、turn cap、完成交付、血缘与存储、
  * 深度防御。真实 SDK 的完整链路见 runtime-subagents.test.ts。
  */

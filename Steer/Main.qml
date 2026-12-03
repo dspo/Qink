@@ -44,10 +44,10 @@ ApplicationWindow {
         onActivated: ShellStore.projectDialogOpen = true
     }
 
-    // ---- 品牌 tray（Qt.labs.platform，托盘 icon 复用  同款）----
+    // ---- 品牌 tray（Qt.labs.platform）----
     // icon.mask 让 macOS 按 template image 处理（只用 alpha 通道、系统按浅色/深色
-    // 菜单栏着色），与  的 with_icon_as_template(true) 行为一致。
-    // 行为也对齐 ：macOS 单击图标弹菜单（Trigger 不发）；Win/Linux 左键
+    // 菜单栏着色）。
+    // 行为：macOS 单击图标弹菜单（Trigger 不发）；Win/Linux 左键
     // 唤起主窗（只 show/raise，绝不 hide）。菜单退出走 appWin.close()，与关窗
     // 按钮同一条 prepareQuit 优雅退出路径。
     // 无 tray 的平台（如自检的 offscreen）available=false 不显示，自检照旧。

@@ -1,4 +1,4 @@
-// Hook 基底 + 工具拦截 focused 自测（M3-a）。HookBus 五种分发模式（ 语义移植）：
+// Hook 基底 + 工具拦截 focused 自测（M3-a）。HookBus 五种分发模式：
 // emit（注册序观察 + throw/rejected promise 错误包含 + 无返回值）、waterfall（next() 委托链 +
 // 值逐层包装 + 短路跳过下游与 finalNext）、serial（注册序 + 最后一个非 undefined 胜出）、
 // bail（首个非 undefined 即停，后续不跑）、parallel（真并发——重叠在飞计数证明 + 错误包含）；

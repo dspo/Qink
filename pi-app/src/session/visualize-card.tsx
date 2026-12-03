@@ -1,13 +1,12 @@
 /**
- * visualize 工具结果卡（ visualize-card.tsx 的移植，动作面照本仓库的
- * 外壳通道改造）：模型的交付物引用变成一张带打开动作的小卡。它从不把模型
+ * visualize 工具结果卡（动作面走本仓库的外壳通道）：模型的交付物引用变成一张带打开动作的小卡。它从不把模型
  * 文本插进 HTML、不读文件本身，只把路径交给外壳通道（桥按会话 cwd 解析）。
  *
  * details 是模型可控数据：先验形状再采信（detailsOf），打开前做二次校验
- * （safeWorkspacePath，照 ）——后端的 visualize 工具已经校验过一轮，
+ * （safeWorkspacePath）——后端的 visualize 工具已经校验过一轮，
  * 这里再挡一道：绝对路径与 `..` 逃逸一律不动。
  *
- * 与  的有意偏差：Steer 没有 diff sheet，「对比」落成两个打开动作
+ * 有意偏差：Steer 没有 diff sheet，「对比」落成两个打开动作
  * （当前 + 上一版）加一条 Diff caption；web 可渲染类型（html/htm/png/jpg/
  * jpeg/gif/svg/pdf）在应用内浏览器 sheet 打开（openFileInBrowser，宿主拼
  * file:// 复用 browserSheetRequested 白名单），其余交系统默认应用（openFile）。
@@ -42,7 +41,7 @@ export function detailsOf(value: unknown): FileDetails | null {
   };
 }
 
-/** 二次校验（照 ）：相对路径、无 `..` 段。存在性归宿主（桥解析不到就拒绝） */
+/** 二次校验：相对路径、无 `..` 段。存在性归宿主（桥解析不到就拒绝） */
 export function safeWorkspacePath(path: string): boolean {
   if (!path || path.startsWith("/") || path.startsWith("\\")) return false;
   return !path.split(/[\\/]/).includes("..");
@@ -74,7 +73,7 @@ export function openDeliverable(
   else void actions.system(path);
 }
 
-/** 卡上的文件动作按钮：与  同款描边小按钮 */
+/** 卡上的文件动作按钮：描边小按钮 */
 function ActionButton(props: { testID: string; label: string; onPress: () => void }) {
   return (
     <View
@@ -160,5 +159,5 @@ export function VisualizeCard(props: ToolCardProps): ReactNode {
   );
 }
 
-// 装配期注册（ 的 registerVisualizeCard 同效）：同名再注册是替换，重载安全
+// 装配期注册：同名再注册是替换，重载安全
 registerToolCard("visualize", VisualizeCard);

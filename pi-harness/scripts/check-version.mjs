@@ -1,5 +1,5 @@
 // 编译后的二进制读不到 package.json，版本以 src/version.ts 的源码常量为准；
-// 这个脚本保证常量与 package.json 里锁定的 SDK pin 一致（照  同名脚本做法）。
+// 这个脚本保证常量与 package.json 里锁定的 SDK pin 一致。
 import { readFileSync } from "node:fs";
 
 const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));

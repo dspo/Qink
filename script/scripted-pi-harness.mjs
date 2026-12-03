@@ -18,7 +18,7 @@
 //   - prompt 在受理时就应答（带 disposition），流式内容走事件；
 //   - 事件用 Pi 的线上形式（toJsonEvent 之后）：message_update 只带 usage 与
 //     assistantMessageEvent（不带累计消息），toolcall_start 补 id 与 toolName；
-//   - 事件时序对照真实源码（ 的 agent-loop.js 与 AgentSession 的
+//   - 事件时序对照真实源码（SDK 的 agent-loop.js 与 AgentSession 的
 //     _handleAgentEvent）：agent_start → turn_start → 用户消息
 //     message_start/message_end → 助手消息 message_start/若干
 //     message_update/message_end → 工具事件与工具结果消息（也走
@@ -674,7 +674,7 @@ function longDelta(index) {
 
 // ── 线上形状（照 Pi SDK 的类型定义，一个字段不改） ────────────────────
 
-/** ThinkingLevel 联合类型的全部成员（） */
+/** ThinkingLevel 联合类型的全部成员 */
 const ALL_THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 /** 本后端的模型声明支持哪些档位（get_available_thinking_levels 的应答） */
 const AVAILABLE_THINKING_LEVELS = ["off", "minimal", "low", "medium", "high"];
@@ -1396,7 +1396,7 @@ class ScriptedSession {
 }
 
 // ── run 与 turn 的骨架 ─────────────────────────────────────────────
-// 时序对照真实源码（ 的 agent-loop.js 与 AgentSession 的
+// 时序对照真实源码（SDK 的 agent-loop.js 与 AgentSession 的
 // _handleAgentEvent）：
 //   agent_start → turn_start → 用户消息 message_start/message_end → 助手消息
 //   message_start/若干 message_update/message_end → 工具事件与工具结果消息

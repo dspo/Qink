@@ -1,7 +1,7 @@
 // Bash 工具（M2-c）：shell 命令执行。机制在 engine:process（async exec：/bin/sh -c，
 // 独立进程组，超时整组 SIGKILL）；本文件只做参数面 / 输出装配 / 截断（策略层，
-// 移植自有仓库  core/tools/bash.rs 的装配形状）。调度 hints（M3-b2，
-// ExecutionMode::Sequential 同款）：execution_mode "sequential" —— 触达路径不可声明
+// 移植自有仓库的装配形状）。调度 hints（M3-b2）：
+// execution_mode "sequential" —— 触达路径不可声明
 // （shell 副作用面不可知），DAG 调度按「与批内一切调用冲突」屏障处理。
 // M8-b 访问模式：Sandbox 时把 writable roots 下传 engine:process（OS confinement：
 // macOS seatbelt / Linux landlock），子进程写权限被限制在 roots 之内；Full Access
@@ -15,7 +15,7 @@ import type { AbortSignal } from "engine:runtime";
 import { execWritableRoots } from "../sandbox.js";
 import { defineTool, type ToolResult } from "../tools.js";
 
-// 输出上限（ bash DEFAULT_MAX_BYTES / DEFAULT_MAX_LINES）：超限按 head 连续截断
+// 输出上限（字节/行数双限）：超限按 head 连续截断
 // （行序即语义：模型读到 1..N 行必须可信中间没被掏空），附原始尺寸 footer。
 const BASH_MAX_LINES = 2000;
 const BASH_MAX_BYTES = 128 * 1024;
@@ -63,7 +63,7 @@ function utf8SliceHead(line: string, maxBytes: number): string {
   return line.slice(0, end);
 }
 
-// head 连续截断（ truncate_head 语义）：保留前 maxLines 行 / 前 maxBytes 字节
+// head 连续截断：保留前 maxLines 行 / 前 maxBytes 字节
 // （整行边界；单行超预算 → 该行字节前缀），截断时附「原始行数/字节数」footer。
 // 结尾单个 '\n' 不计为行（split 幻影空行），行数按真实行算。
 function truncateHead(output: string): string {
@@ -137,7 +137,7 @@ defineTool({
       // spawn 失败（cwd 不存在 / fork/pipe 失败 / 平台 confinement 不可用）→ 工具错误面。
       return err("Bash: " + e);
     }
-    // 装配（ bash.rs 形状）：stdout + [stderr]（非空时）+ [exit code: N]。
+    // 装配：stdout + [stderr]（非空时）+ [exit code: N]。
     let output = r.stdout;
     if (r.stderr !== "") output += "\n[stderr]\n" + r.stderr;
     output += "\n[exit code: " + r.exitCode + "]";

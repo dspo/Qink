@@ -1,5 +1,5 @@
-// shell 执行原语实现。接口与契约见 process.h（移植  core/env.rs exec_at 的
-// 进程组 / 超时 / 双管道并发排空语义，POSIX fork+exec 落地）。无可捕获异常，
+// shell 执行原语实现。接口与契约见 process.h（进程组 / 超时 / 双管道并发排空
+// 语义，POSIX fork+exec 落地）。无可捕获异常，
 // 错误一律 std::expected / std::string（std::format 拼装）。
 #include "harness/process/process.h"
 
@@ -45,7 +45,7 @@ using detail::Fd;
 using detail::KillGroup;
 using detail::WriteChildErr;
 
-// RAII 进程组守卫（移植  TreeKillGuard）：武装期间析构（任何早退路径）→
+// RAII 进程组守卫（TreeKillGuard）：武装期间析构（任何早退路径）→
 // 整组 SIGKILL + reap，杜绝失控子进程与僵尸；正常 reap 后解武。
 class TreeKillGuard {
 public:

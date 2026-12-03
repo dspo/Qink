@@ -34,7 +34,7 @@
 
 namespace harness::codemode {
 
-// ---- 预算与护栏（ types.rs / sandbox.rs）----
+// ---- 预算与护栏 ----
 inline constexpr std::size_t kDefaultMaxOutputTokens = 10000;  // @options 缺省软预算
 inline constexpr std::size_t kCharsPerToken = 4;               // token 估算：chars/4
 inline constexpr std::size_t kMaxOutputChars = 16 * 1024 * 1024;    // 硬上限：输出字符

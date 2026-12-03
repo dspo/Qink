@@ -1,8 +1,8 @@
 /**
- * i18n： ui/i18n.ts 的模型原样搬——一份键表一种语言（zh-CN 是源语言），
+ * i18n：一份键表一种语言（zh-CN 是源语言），
  * `K` 是键常量、`t(key, options)` 取文案并填 `%{name}` 参数，语言只取
  * navigator.language（zh* 即中文，其余英文），运行中允许显式覆盖。
- * Pi 界面的键放 ui/locales/；后续任务补齐  的其余键。
+ * Pi 界面的键放 ui/locales/；后续任务补齐其余键。
  */
 import { signal } from "@preact/signals-core";
 import { en } from "./locales/en";
@@ -54,7 +54,7 @@ export function t(key: string, options: { locale?: string; [name: string]: unkno
 }
 
 /**
- * 键常量：与  同一扁平键（app.*.*），分组结构照它的 K。键集是 Pi 模块
+ * 键常量：扁平键（app.*.*）。键集是 Pi 模块
  * （modules/pi/*.tsx）与 ui/*.tsx 实际引用到的全集——Composer / 工具卡 / 对话框
  * 等后续任务只消费、不再改这张表。
  */
@@ -81,7 +81,7 @@ export const K = {
     interrupted: "app.subagents.interrupted",
     /** 名册的两个分区标题（User 原话「正在运行的和已停止的」）：分区按执行阶段，
      *  queued+running 进前者，四种终态进后者。中文的「运行中」与 status chip 的
-     * running 同词不同键（ chip 是「这一行现在什么态」，分区是「这些行归哪堆」），
+     * running 同词不同键（status chip 是「这一行现在什么态」，分区是「这些行归哪堆」），
      * 所以分区标题的 testID 必定单独给（自检按 testID 断言，不按文案） */
     groupRunning: "app.subagents.groupRunning",
     groupFinished: "app.subagents.groupFinished",

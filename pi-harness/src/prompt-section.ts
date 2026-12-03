@@ -1,6 +1,5 @@
 /**
- * 给会话的命名 prompt 节，字节稳定（搬自  的
- * extensions/prompt-section.ts）。
+ * 给会话的命名 prompt 节，字节稳定。
  *
  * 机制：pi 在每次 provider 请求前触发 `before_agent_start`，把可变的
  * `event.systemPromptOptions.sections` 交给每个处理器。pi 逐个命名节与

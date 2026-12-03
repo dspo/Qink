@@ -1,5 +1,5 @@
 /**
- *  thinking-block.tsx 的移植：思考泳道，Pi TUI 的形状——没有 header、
+ * 思考泳道，Pi TUI 的形状——没有 header、
  * 没有 caret、没有单独控件。首行是触发条；展开露出其余，走 Collapsible 的
  * reveal。流式默认展开并显示每一行；settled 默认折叠。
  * 开合状态按条目 id 存在模块 signal 里（窗口化会回收行，状态不活在行里）。

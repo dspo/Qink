@@ -1,5 +1,5 @@
 /**
- * 一小撮同名 DOM 原语：移植  界面的载体，不是 nsh 模拟器。
+ * 一小撮同名 DOM 原语：会话界面的载体，不是 nsh 模拟器。
  * 语义按 nsh 的声明核实过（app/.nsh/types/nsh/types.d.ts）：
  * - View 未设 display 时子项按列排（"a view that sets no display lays its
  *   children out in a column"），且默认不收缩（"nothing shrinks unless
@@ -268,7 +268,7 @@ export function If<T>(props: {
  * `keyOf="index"` 按位置）。nsh 的属性名叫 key，但 React 保留 key 剥走了
  * 它——移植时写成 keyOf（README 的对照表有这条）。accessor 是每次渲染
  * 重建的闭包：React 没有细粒度响应，行内容随组件重渲染而更新，调用面
- * 保持一致。留给后续移植（ 组件大量用 Each；当前无调用方，
+ * 保持一致。留给后续移植（当前无调用方，
  * ui.test.tsx 覆盖其语义）。
  */
 export function Each<T>(props: {

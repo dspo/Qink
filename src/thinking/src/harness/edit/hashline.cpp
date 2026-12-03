@@ -1,4 +1,4 @@
-// hashline Edit 机制实现。接口与契约见 hashline.h（移植  core/hashline CORE 子集）。
+// hashline Edit 机制实现。接口与契约见 hashline.h（CORE 子集）。
 // 错误一律 std::expected / std::string（std::format 拼装），无可捕获异常；
 // JS 绑定层（edit_module.cpp）把错误转成可捕获的 PlainError。
 #include "harness/edit/hashline.h"
@@ -149,7 +149,7 @@ std::string Persist(const std::string_view lf_text, const bool crlf, const bool 
     if (bom) out.append(kBom);
     if (crlf) {
         // split('\n') 语义：段间放 CRLF（结尾换行产生的末尾空段恰好多一个 CRLF，
-        // 与「结尾换行」需求吻合； persist 同形）。
+        // 与「结尾换行」需求吻合）。
         size_t beg = 0;
         bool first = true;
         for (;;) {
@@ -480,7 +480,7 @@ std::expected<ParsedPatch, ParseError> ParsePatch(const std::string_view patch) 
         body.reserve(pb.rows.size());
         for (BodyRow& r : pb.rows) body.push_back(std::move(r.text));
 
-        if (files.empty()) return std::nullopt;  // 无 section：静默丢弃（ 同形）
+        if (files.empty()) return std::nullopt;  // 无 section：静默丢弃
         FilePatch& sec = files.back();
         if (sec.ops.empty()) return std::nullopt;
         Op& last = sec.ops.back();
@@ -580,7 +580,7 @@ std::expected<ParsedPatch, ParseError> ParsePatch(const std::string_view patch) 
                 pb.rows.push_back({std::move(*rest), line_no, false});
                 continue;
             }
-            // 体内非指令行 → 裸体行容错（ fall_bare）。
+            // 体内非指令行 → 裸体行容错。
             if (!LooksLikeOpHeader(trimmed)) {
                 auto& pb = *pending;
                 const bool minus = TrimStart(line).starts_with('-');
@@ -674,7 +674,7 @@ struct ResolvedOp {
 }
 
 // 行的净括号平衡（()[]{}），跳过 `//` 与 `/* */` 注释、字符串字面量与反引号模板
-// （ net_balance 逐行版：块注释/字符串状态不跨行）。
+// （逐行版：块注释/字符串状态不跨行）。
 [[nodiscard]] int NetBalance(const std::string_view line) {
     int balance = 0;
     bool in_string = false;
@@ -800,7 +800,7 @@ std::expected<ApplyResult, std::string> Apply(const std::string_view lf_text,
         }
         consumed.emplace_back(r.start, r.end);
     }
-    // 插入点落入消费区间 → 回前向应用会吞掉插入行，拒收（ 同形）。
+    // 插入点落入消费区间 → 回前向应用会吞掉插入行，拒收。
     for (const ResolvedOp& r : resolved) {
         if (r.kind != Op::Kind::Ins) continue;
         const auto p = InsertionIndex(r);

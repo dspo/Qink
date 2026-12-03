@@ -84,7 +84,7 @@ struct ExecJob : std::enable_shared_from_this<ExecJob> {
             return;
         }
         JSValue o = JS_NewObject(ctx);
-        // 非法 UTF-8 由 quickjs-ng v0.18 JS_NewStringLen 有损解码（ from_utf8_lossy 同语义）
+        // 非法 UTF-8 由 quickjs-ng v0.18 JS_NewStringLen 有损解码
         JS_SetPropertyStr(ctx, o, "stdout", JS_NewStringLen(ctx, r->out.data(), r->out.size()));
         JS_SetPropertyStr(ctx, o, "stderr", JS_NewStringLen(ctx, r->err.data(), r->err.size()));
         JS_SetPropertyStr(ctx, o, "exitCode", JS_NewInt32(ctx, r->exit_code));

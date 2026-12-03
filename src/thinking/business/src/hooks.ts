@@ -1,11 +1,10 @@
-// HookBus：harness 生命周期钩子基底（M3-a）。五种分发模式语义 clean-room 移植自
-//  的  primer（Dispatch Modes / Waterfall Semantics）；模式是事件的
-// 公开契约：同一事件只按一种模式注册与分发（注册方与分发方约定一致，总线不强制）。
+// HookBus：harness 生命周期钩子基底（M3-a）。五种分发模式语义 clean-room 实现；
+// 模式是事件的公开契约：同一事件只按一种模式注册与分发（注册方与分发方约定一致，总线不强制）。
 // 本模块是纯 TS 子strate（不依赖 engine:*）：agent loop 在 JS，hook 基底随业务层交付；
 // 用户扩展经 hooks.on 插入——注册皆可逆（on 返回解绑函数），scope 标签支持整组解绑
 // （扩展卸载/重载语义）。harness 默认总线为单例 hooks（工具拦截契约见 ./tools.ts）。
 //
-// 分发模式（对齐 ）：
+// 分发模式：
 //   emit      — 观察扇出，注册序；无返回值；单监听器错误被包含（不炸其余监听器与分发方）。
 //   waterfall — around-middleware（核心拦截原语）：监听器收 (payload, next)，调 next() 委托
 //               下游（末位接 finalNext）并取其（可能已包装的）结果；不调 next() 直接返回即
@@ -32,7 +31,7 @@ export type HookListener<P, R> = (payload: P, next: () => Promise<R>) => R | Pro
 export interface HookOptions {
   /** 作用域标签：offScope 可把同标签的注册跨事件整组解绑（扩展卸载语义）。 */
   scope?: string;
-  /** 前插（ prepend 语义）：必须先于既有普通注册运行的监听器用。 */
+  /** 前插：必须先于既有普通注册运行的监听器用。 */
   prepend?: boolean;
 }
 
@@ -106,7 +105,7 @@ export class HookBus {
       try {
         await e.listener(payload, notWaterfallNext);
       } catch {
-        // 包含：观察模式单监听器失败不断他人（ emit 语义 + 容错要求）。
+        // 包含：观察模式单监听器失败不断他人（emit 语义 + 容错要求）。
       }
     }
   }

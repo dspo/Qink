@@ -70,7 +70,7 @@ export class SessionTitleSurface {
   private startSidecar(input: string): void {
     const complete = this.options.complete;
     if (!complete || this.attempted) return;
-    // 一次会话一次：启动前置位，失败也不重试（与  同语义）
+    // 一次会话一次：启动前置位，失败也不重试
     this.attempted = true;
     const signal = AbortSignal.any([this.controller.signal, AbortSignal.timeout(TITLE_TIMEOUT_MS)]);
     void requestTitle(complete, input, signal)

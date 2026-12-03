@@ -2,7 +2,7 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Dialogs
 
-// 新建项目对话框（对标  project-dialog）：名称 + 访达选择的根目录，
+// 新建项目对话框：名称 + 访达选择的根目录，
 // 无手输路径。创建写 projects.json（Workspaces.createProject）。
 Rectangle {
     id: dialogRoot

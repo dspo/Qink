@@ -4,7 +4,7 @@
  * 观感用本仓库的设计令牌写。取代早先手搓的 ui/menu.tsx——手搓版二级菜单
  * 画在 Scroll 容器里被祖先 overflow 裁剪（实测点 provider 没反应）。
  *
- * 与  的观感允许偏离（User 决定）：菜单不再出现滚动条——高度 capped
+ * 观感允许偏离参考设计（User 决定）：菜单不再出现滚动条——高度 capped
  * 到 Radix 给的可用空间（--radix-*-content-available-height），溢出时仍可
  * 滚但滚动条隐藏；内容被截断时在可滚方向给渐隐提示（data-scroll-more 与
  * data-scroll-fade 覆盖层，VS Code / macOS 菜单同款）；视口 resize/scroll

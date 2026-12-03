@@ -7,7 +7,7 @@ import "TranscriptStore.js" as TranscriptStore
 // 滚动权状态机。行状态（开合、文本）全部存行模型，delegate 无自由可变状态——
 // 复用池回收/重挂安全。
 //
-// 滚动权（ 口径）：48px 吸底 epsilon；仅真实用户输入（滚轮/拖拽/键盘）夺权，
+// 滚动权：48px 吸底 epsilon；仅真实用户输入（滚轮/拖拽/键盘）夺权，
 // 程序化贴底与测高补偿不夺权；离底超 48px 浮「回到底部」圆钮，点击归还跟随权。
 Item {
     id: root

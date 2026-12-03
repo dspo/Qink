@@ -4,7 +4,7 @@
 
 每个会话 sheet 是一个 `WebEngineView`，里面跑一个 React 应用（`pi-app/`：React 19、TypeScript、Vite、Tailwind CSS 4、基于 signals 的 Store）。Store 把 Pi 的事件流和会话记录归约成转录行，界面组件直接读 Store 的 signals。
 
-界面照  的对话界面近乎原样移植，视图模型与它同形。Markdown 用 markdown-it 管线，围栏渲染器可注册。不用 assistant-ui。
+界面按参考设计近乎原样落地。Markdown 用 markdown-it 管线，围栏渲染器可注册。不用 assistant-ui。
 
 自研的只有 Store。Store 是投影，权威在后端和会话文件。
 
@@ -14,7 +14,7 @@
 
 决策记录 Q2 原定 assistant-ui。后来定了两件事，它就不合适了：
 
-- **界面要复刻 。**  的转录是行模型（用户横幅、Markdown 回复、工具卡、通知行），assistant-ui 是消息加部件的模型。两者不对应，接它等于在中间再立一层翻译，而这层翻译没有换来任何东西：assistant-ui 的现成组件一个都用不上。
+- **界面要复刻参考设计。** 参考设计的转录是行模型（用户横幅、Markdown 回复、工具卡、通知行），assistant-ui 是消息加部件的模型。两者不对应，接它等于在中间再立一层翻译，而这层翻译没有换来任何东西：assistant-ui 的现成组件一个都用不上。
 - **Markdown 要可扩展。** 后续要渲染 LaTeX、SVG、mermaid，还要方便接 A2UI。assistant-ui 的 Markdown 走 react-markdown，A2UI 的渲染器建立在 markdown-it 上，两边不是一套。
 
 所以渲染层完全自持，Markdown 直接建在 markdown-it 上。
@@ -27,7 +27,7 @@
 |---|---|---|---|
 | `react`、`react-dom` | 19.3.1 | MIT | 界面 |
 | `react-router` | 8.5.3 | MIT | hash 路由 |
-| `@preact/signals-core`、`@preact/signals-react` | 1.14.5、3.12.0 | MIT | 响应式状态（与  的写法同形） |
+| `@preact/signals-core`、`@preact/signals-react` | 1.14.5、3.12.0 | MIT | 响应式状态 |
 | `markdown-it` | 15.0.3 | MIT | Markdown 解析 |
 | `markdown-it-task-lists`、`markdown-it-footnote` | 2.1.1、4.0.0 | ISC、MIT | GFM 的任务列表与脚注 |
 | `@vscode/markdown-it-katex`、`katex` | 1.1.2 | MIT | 公式，纯 MathML 输出，不随包带字体 |
@@ -43,7 +43,7 @@
 
 - **一个 sheet 一个视图，一个 React 应用实例。** 一个视图对应一个渲染进程。
 - **分层。** 桥适配（`bridge/`）把 QWebChannel 对象包成 `SessionBridge` 接口，RPC 客户端（`rpc/`）给命令配 id、按形状分流，Store（`store/`）归约，界面组件（`ui/` 原语、`session/` 对话界面、`markdown/`）只读 signals、只调动作。页面发的、收的都是纯 Pi JSON 行，地址在宿主侧的路由信封上。
-- **对话界面照  移植。** `session/` 下 chat-view、entry-row、tool-block、thinking-block、composer、elicitation、slash、copy-button、session-banner、history-loading，结构、类名、testID、文案键保留；数据层照实适配 Pi 原生 RPC。有意偏差清单在 `pi-app/README.md`（打开文件按钮、⋯ lanes、斜杠本地命令、横幅事实、单条上限）。
+- **对话界面按参考设计落地。** `session/` 下 chat-view、entry-row、tool-block、thinking-block、composer、elicitation、slash、copy-button、session-banner、history-loading，结构、类名、testID、文案键保留；数据层照实适配 Pi 原生 RPC。有意偏差清单在 `pi-app/README.md`（打开文件按钮、⋯ lanes、斜杠本地命令、横幅事实、单条上限）。
 - **桥即地址。** 页面在功能上不依赖路由参数。hash 路由（`/containers/<容器 id>/pi-sessions/<会话 id>`）只是宿主留下的定位方式，视图的键是桥的 `sessionId` 属性。
 - **Store 是投影。** 页面任何时候都可以丢弃，重建时先连通道，发 `get_state` 与 `get_entries` 取快照；实时内容靠 agent 事件流（常规消息落盘不发 `entry_appended`，见 §4.2）。
 - **消息列表是线性的。** Pi 的会话是树（分支、切换、上下文压缩），首版只呈现当前分支。
@@ -65,7 +65,7 @@
 
 ## 4. 视图模型
 
-与  同形，组件可以直接照搬。
+视图模型是界面组件的唯一数据面。
 
 ### 4.1 转录行
 
@@ -85,7 +85,7 @@
 - 落盘条目里的消息就是事件里那个对象，`message.timestamp` 两边一致。这是重载时对齐的钥匙：在途一轮先重放，页面据此建实时行；快照后到，Store 按（role, timestamp）与 `toolCallId` 把快照条目对回实时行，沿用实时行的 id、补上 `entryId`；对不上的实时层（草稿、未消化的乐观行、执行中的卡）带回来。
 - 排队的消息（流式中发出的 steer、follow_up）乐观行标 `queued`，新行排在它们之前；空闲时发的首条消息不标，无论事件顺序如何都不会被助手行越过。
 
-历史和实时走同一个归约函数。线上时序对照 Pi SDK 1.5.0 的源码核实（`` 的 `agent-loop.js` 与 AgentSession 的 `_handleAgentEvent`）。一次带工具调用的 prompt：
+历史和实时走同一个归约函数。线上时序对照 Pi SDK 1.5.0 的源码核实（SDK 的 `agent-loop.js` 与 AgentSession 的 `_handleAgentEvent`）。一次带工具调用的 prompt：
 
 ```text
 agent_start → turn_start
@@ -120,7 +120,7 @@ agent_start → turn_start
 
 ### 4.4 会话视图
 
-`SessionView` 与  的 `viewFor` 同形的字段：`transcript`、`streaming`、`interrupted`、`loaded`、`loading`、`model`、`thinkingLevel`、`configOptions`、`commands`、`queued`、`sessionState`、`error`。模型、思考档位、队列这些不进消息列表，放进这里，供 composer 的菜单和状态条使用。例外：`usage` 与 `contextUsage` 走用量专线 `sessionUsage`（`usageFor(id)` 读），不进 SessionView——流式的高频 usage patch 只换那条 signal，不整体替换 views（composer 与对话树不随 token 读数抖动）。
+`SessionView` 的字段：`transcript`、`streaming`、`interrupted`、`loaded`、`loading`、`model`、`thinkingLevel`、`configOptions`、`commands`、`queued`、`sessionState`、`error`。模型、思考档位、队列这些不进消息列表，放进这里，供 composer 的菜单和状态条使用。例外：`usage` 与 `contextUsage` 走用量专线 `sessionUsage`（`usageFor(id)` 读），不进 SessionView——流式的高频 usage patch 只换那条 signal，不整体替换 views（composer 与对话树不随 token 读数抖动）。
 
 这条线上自定的部分：
 
@@ -156,7 +156,7 @@ agent_start → turn_start
 - **`If` 里的可空解引用必须用函数 children。**【实测】nsh 的 JSX children 惰性求值，React 的即时求值：`<If when={x}>{x!.foo}</If>` 在 when 为假时崩。移植时写 `{() => …}`。
 - **页面恒等于 sheet 尺寸。**【实测】高度链锁到视口（html/body/#root 100%），`body overflow: hidden`——滚动只属于页内 List。否则绝对定位的弹出层溢出视口会把文档撑出双向滚动条，浏览器还会自动滚动去「显示」弹出层，看起来像布局不跟手。
 - **弹出层在视口内碰撞避让，且随视口变化重算。** 页面画不出 WebEngineView 的矩形（独立渲染进程，合成按 item 裁剪，Qt 原生兄弟按 z-order 遮挡），所以菜单不追求「画出 view」。菜单行为交给 Radix UI DropdownMenu（portal 到 body，不受祖先 overflow 裁剪——早先手搓版二级菜单画在 Scroll 里被裁，点 provider 没反应）：floating-ui 避让在 resize/scroll 时自动重算（User 批注要求）。菜单内不出现滚动条。对话框卡 `max-height: calc(100vh - 32px)` 内滚。自检 SC 组断言菜单整体在视口内且文档滚动区恒等于视口。
-- **UI 以  为参考但允许偏离**（User 决定）：观感更好的成熟组件优先（菜单即 Radix + shadcn 观感、本仓库令牌样式）。
+- **UI 以参考设计为参考但允许偏离**（User 决定）：观感更好的成熟组件优先（菜单即 Radix + shadcn 观感、本仓库令牌样式）。
 - **菜单非模态。**【实测】Radix 菜单默认 modal，打开期间页面其余部分 `pointer-events: none`，点另一个触发器的那一下只被用来关旧菜单——「要点两次」。`modal={false}` 后同一次 pointerdown 既关旧菜单又被目标触发器处理。菜单开着时点发送、对话框按钮、工具卡都一次生效。斜杠候选弹层（CM6 suggest widget）的「点外面关闭」由 CM6 `closeOnBlur` 承担：失焦收起、草稿保留，点外那一下点击照常落地。
 - **菜单宽度随内容、内容截断有提示。** `w-max` 加上下限（一级 10–20rem、子菜单 12–16rem，且不越过视口），`collisionPadding` 8px。内容被视口截断时在可滚方向渲染渐隐覆盖层（`data-scroll-more`），滚动条不出现。
 - **不画滚动条，不画聚焦描边。**【实测】用户讨厌滚动条与任何「框」的感觉：全局 `scrollbar-width: none`（滚动能力完整保留），输入框与所有元素 `outline: none`；键盘焦点改用底色高亮（`[role=button]:focus-visible`）或链接加粗下划线。那圈「丑陋的亮色边框」是浏览器 UA 对 `:focus-visible` 的默认 outline，不是输入框的 border。
@@ -172,7 +172,7 @@ agent_start → turn_start
 
 ### 5.3 这条线上没有的数据
 
-|  的界面 | 依赖 | 这里的处理 |
+| 参考界面 | 依赖 | 这里的处理 |
 |---|---|---|
 | 会话横幅的 `pi <版本>`、skills、extensions、warnings 计数 | distro 的 `_zu/session_banner` | skills/extensions/warnings 计数与明细由附着进度承载（协议 §4.2 的 progress，见 §4.5）——新建对话与 resume 都画，对齐 Pi TUI 启动横幅；`pi <版本>` 前缀仍不画（版本号在宿主消费的 hello 应答里，缝留在这） |
 | 计划面板与计划横幅 | `_zu/todos/*` | 统一折叠节（composer/bars/plan.tsx）：摘要行 + 展开体全内联编辑（勾选/提升/移除/添加），侧栏抽屉已退役 |
@@ -193,8 +193,8 @@ agent_start → turn_start
 ### 5.4 用户消息导航 rail
 
 转录区左缘的刻度尺（`session/message-rail.tsx`）：一条 user 行一个刻度，hover/focus
-出预览气泡，点击跳过去，scroll-spy 加深离视口顶最近的提问。行为规格对照  的
-ConversationTurnNavigator（clean-room：参数对齐、实现走本仓库原语与令牌）：
+出预览气泡，点击跳过去，scroll-spy 加深离视口顶最近的提问。行为规格
+（clean-room：参数对齐、实现走本仓库原语与令牌）：
 
 - **几何与门。** 左 12、宽 24；刻度槽 10px，序列复用虚拟化 `List`（长转录 rail 自己
   也窗口化），垂直居中、上下共留 96。没有提问或容器宽 <864 隐藏（150ms 淡出）；
@@ -229,7 +229,7 @@ ConversationTurnNavigator（clean-room：参数对齐、实现走本仓库原语
 `Markdown` 组件（`markdown/index.tsx`）的属性面对齐 nsh 的 `TextView`：`markdown`、`options.streaming`、`selectable`、按部件的 `classes` 与 `styles`、`streamingCaret`、链接只上报（`onLinkPress`）。
 
 - **安全。** 模型输出是不可信输入：原始 HTML 关闭（`html: false`），最终 HTML 过 DOMPurify（html 与 mathMl profile，`<style>` 明确禁掉），`<script>`、事件属性、`javascript:` 链接一律不生效。链接的点击被拦下，只上报给页面。`<img>` 只放行位图的 data URI，其余删 `src` 保留 `alt`：远程地址可以当追踪信标，默认不发请求（开关 `allowRemoteImages` 默认关）。`svg` 围栏不内联：源码规整成独立的 SVG 文档后整份进 `<img>` 的 data URL——图片里的 SVG 文档是平台级沙箱（不执行脚本、不加载外部资源、不响应交互、样式不外泄、画不出自己的盒子）。【实测】无头 Chrome 的网络事件下，`<script>`、`@import`、CSS `url()`、`<image>`、`<use>`、`<a>`、SMIL 改 `href`、`onload`、`foreignObject` 里的 iframe/img 全部零请求、零脚本执行。
-- **围栏注册表。** `registerFence(lang, renderer)` 按围栏语言注册渲染器，新增一种语言不改管线。渲染器的产物是受信内容：不进待消毒的字符串（块的 HTML 里只留空壳 `data-md-slot`），消毒与图片过滤之后才放回；返回 `null` 退回普通代码块。内置 `svg`（图片沙箱）与 `mermaid`（先显示代码占位，围栏闭合后延迟加载库并渲染，产物直接内联——与  的做法一致，依赖 mermaid 的 strict 级别；套第二层 SVG 消毒会丢节点标签，见[坑清单](pi-harness-pitfalls.md) §1）。公式走 KaTeX 插件，纯 MathML 输出，不需要随包带字体。
+- **围栏注册表。** `registerFence(lang, renderer)` 按围栏语言注册渲染器，新增一种语言不改管线。渲染器的产物是受信内容：不进待消毒的字符串（块的 HTML 里只留空壳 `data-md-slot`），消毒与图片过滤之后才放回；返回 `null` 退回普通代码块。内置 `svg`（图片沙箱）与 `mermaid`（先显示代码占位，围栏闭合后延迟加载库并渲染，产物直接内联——依赖 mermaid 的 strict 级别；套第二层 SVG 消毒会丢节点标签，见[坑清单](pi-harness-pitfalls.md) §1）。公式走 KaTeX 插件，纯 MathML 输出，不需要随包带字体。
 - **流式。** 两件事：半开的语法按闭合显示（未闭合的围栏、行内记号、数学块补上结尾）；块级 memo——文档按顶层 token 切块，没变的块保持 DOM 节点身份，只有末尾正在增长的块重渲染。装饰按值比较，调用方每次渲染现写内联 `styles` 也不会让缓存作废。
 - **代码高亮。** shiki 不阻塞首屏：高亮器就绪前代码块先落普通的 `<pre>`，就绪后重渲染。双主题，跟随 `data-theme`。代码块闭合后才高亮。
 - **单条上限。** 一条助手文本超过 10 万字符时只渲染开头，可展开。先例见[坑清单](pi-harness-pitfalls.md) §2「超大会话内容」。

@@ -1,12 +1,12 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="512" height="512">
   <!--
-    Brand master artwork (shared with  / ). Derived bitmaps in
+    Brand master artwork. Derived bitmaps in
     this repo are regenerated via script/gen-brand-icons.sh:
       app-icon.icns   Apple grid: artwork scaled onto an 824/1024 transparent
                       canvas (full-bleed icons look oversized in Dock/Cmd+Tab),
                       iconset 16..512 (+@2x)
       app-icon.ico    full-bleed, magick icon:auto-resize 16..256
-      app-icon.png / @2x   full-bleed rasters 128/256, shipped as-is from
+      app-icon.png / @2x   full-bleed rasters 128/256, shipped as-is
                        (window icon / Linux hicolor), not regenerated
   -->
 

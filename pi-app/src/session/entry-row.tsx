@@ -1,5 +1,5 @@
 /**
- *  entry-row.tsx 的移植（issue #20 §4）：用户的话是带 vivid 左竖条的
+ * 用户的话是带 vivid 左竖条的
  * 整宽横幅，回复是思考折叠在其上的 Markdown，工具调用是带底纹的文本块，通知
  * 是一行 faint。列表按条目 id 键控行；流式草稿是末行、带光标。
  *
@@ -203,7 +203,7 @@ function ImageThumb(props: { testID: string; src: string; label: string; onOpen:
  */
 const ASSISTANT_TEXT_CAP = 100_000;
 
-/** 「显示全部」的开合位，按条目 id（与  的开合状态同一约定：状态活在
+/** 「显示全部」的开合位，按条目 id（开合状态的约定：状态活在
  * 模块表里，不活在会被窗口化回收的行里） */
 const expanded = signal<Record<string, boolean>>({});
 

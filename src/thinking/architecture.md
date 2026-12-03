@@ -26,11 +26,11 @@
 >
 > **Round 8（2026-12-01）**：CLI flags 配置 + 真实端点联调修正（stream:true / 空 delta marshaling / 孤儿消息合并），真实工具循环跑通（§17.7）。
 >
-> **Round 9（2026-12-01）**：研读  / ，确立引擎/业务迭代提炼边界 + Pi 不变量 + 工具原语预置；规划迭代里程碑 M1–M8（§19，参考要点附录 D）。
+> **Round 9（2026-12-01）**：研读参考项目，确立引擎/业务迭代提炼边界 + Pi 不变量 + 工具原语预置；规划迭代里程碑 M1–M8（§19，参考要点附录 D）。
 >
 > **Round 10（2026-12-01）**：澄清 v3 = Pi session schema 版本（非 JSONL 版本）；M1 持久化重构获认可；工具原语提前（M2/M3 互换，执行序 M1→M2 工具→M3 hook）。
 >
-> **Round 11（2026-12-01）**：权限仅 Full/Sandbox 两态（M2 Full Access 无审批，Sandbox 延后 M8）；工具实现定为 C++ 移植  设计（不静态链接 Rust）。
+> **Round 11（2026-12-01）**：权限仅 Full/Sandbox 两态（M2 Full Access 无审批，Sandbox 延后 M8）；工具实现定为 C++ 移植自有仓库设计（不静态链接 Rust）。
 >
 > **Round 12（2026-12-01）**：制定 AGENTS.md + 委托协作机制（worktree/squash/验收）；**M1 交付**（M1-a engine:jsonl + M1-b pi 持久化迁 JS），harness 升 C++23。
 >
@@ -54,9 +54,9 @@
 >
 > **Round 22（2026-12-01）**：**M8 完整交付**（OTel 可观测 + Sandbox 访问模式 + 编译加固 + sanitizer）。**M1–M8 全部完成**。
 >
-> **Round 23（2026-12-01）**：梳理本仓与 Pi/ 的 **harness 核心差距**（机制底座局部领先；差距集中在 loop 韧性/上下文管理/会话保真/生态接入）；
+> **Round 23（2026-12-01）**：梳理本仓与 Pi 的 **harness 核心差距**（机制底座局部领先；差距集中在 loop 韧性/上下文管理/会话保真/生态接入）；
 > 拆解 **M9–M16**（§19.2/§19.5）；确立**前缀缓存高效+稳定为全程硬不变量**（§20，M9 地基先行）；
-> 确立 **Clean-Room 隔离墙**（AGENTS.md：主 agent 见过 Pi/ 源码→只产抽象规格、不实现；subagent 未见源码→原创实现； 自有 port 例外不变）。
+> 确立 **Clean-Room 隔离墙**（AGENTS.md：主 agent 见过 Pi 源码→只产抽象规格、不实现；subagent 未见源码→原创实现；自有 port 例外不变）。
 
 ---
 
@@ -1305,10 +1305,10 @@ harness list                                      # 会话列表
 
 > 指导原则（负责人 Round 9 确认）：
 > 1. **引擎 = 稳定机制原语，业务 = 易变策略（JS）**；边界靠迭代提炼——JS 先做，跑稳证明是通用不变量再下沉 C++，不 upfront 定死引擎能力清单。
-> 2. **持久化业务在 JS**：引擎只给 JSONL / 并发追加 / flush / LLM 解析等原语；pi 风格 /  风格由 JS 自定义。
+> 2. **持久化业务在 JS**：引擎只给 JSONL / 并发追加 / flush / LLM 解析等原语；pi 风格由 JS 自定义。
 > 3. **Pi 事件原语 + Pi session JSONL 定为不变量**，钉死无数细节，缩小设计面。
-> 4. **引擎预置工具原语**：FS（Read/Edit/Write/Ls/Grep/Glob）+ Bash + Codemode/ToolsPipe（参考 ）。
-> 5. **生命周期预留充分扩展点**（参考 pi +  的 hook 分发模式）。
+> 4. **引擎预置工具原语**：FS（Read/Edit/Write/Ls/Grep/Glob）+ Bash + Codemode/ToolsPipe（参考设计）。
+> 5. **生命周期预留充分扩展点**（参考 pi 与社区框架的 hook 分发模式）。
 > 6. **面向 Steer 集成开发，但集成本身不是交付项**（integration-ready：headless API + Pi-RPC 协议形状兼容）。
 
 ### 19.1 固定的不变量（采纳既有设计，不 reinvent）
@@ -1318,14 +1318,14 @@ harness list                                      # 会话列表
 | AgentEvent / AssistantMessageEvent 事件词汇 | pi |
 | Pi session schema **v3**（JSONL 承载，id/parentId 树 + compaction entry；v3 是 Pi 的 schema 版本，非 JSONL 版本） | pi |
 | **前缀缓存高效 + 稳定**（稳定前缀 + append-only 尾部；工具增删 append-only delta；compaction 唯一 sanctioned 前缀重写；cacheRead/cacheWrite 核算 + 命中率回归硬验收） | pi（cache_control 布局 + warming）/ 负责人明令；详见 §20 |
-| hook 分发模式 emit / waterfall / serial / bail | （） |
-| 持久化后端契约 create/open/stat/list + handle read/append/flush |  |
-| 三类事件分离：durable session / live agent / capability |  |
-| "model-visible means logged" |  |
-| ExecutionEnv / BashOperations operations seam |  |
-| Edit hashline patch 语法 + tag 校验 + 恢复 |  |
-| 工具 hints：is_read_only / requires_approval / execution_mode |  |
-| ToolsPipe prelude 契约（tools/text/console/store/return） |  |
+| hook 分发模式 emit / waterfall / serial / bail | 参考设计 |
+| 持久化后端契约 create/open/stat/list + handle read/append/flush | 参考设计 |
+| 三类事件分离：durable session / live agent / capability | 参考设计 |
+| "model-visible means logged" | 参考设计 |
+| ExecutionEnv / BashOperations operations seam | 参考设计 |
+| Edit hashline patch 语法 + tag 校验 + 恢复 | 参考设计 |
+| 工具 hints：is_read_only / requires_approval / execution_mode | 参考设计 |
+| ToolsPipe prelude 契约（tools/text/console/store/return） | 参考设计 |
 
 ### 19.2 里程碑
 
@@ -1341,9 +1341,9 @@ harness list                                      # 会话列表
 | **M7** ✅ | 第三方插件隔离 | 插件子进程 + 能力 RPC + manifest 权限核心强制 + OS 沙箱（rlimit/seatbelt/seccomp）+ 崩溃遏制 + engine:plugin + TS SDK + agent 集成 | 用户扩展 | 不可信插件隔离运行，崩溃不波及核心（已交付） |
 | **M8** ✅ | 可观测 + 加固 + Sandbox 访问 | OTel tracing+metrics+OTLP 导出 + Sandbox 访问模式（FS 围栏 + Bash seatbelt/landlock fail-closed）+ 编译加固 + ASan/UBSan/TSan | — | 沙箱约束；加固构建；sanitizer 绿（已交付） |
 
-> **M9+（规划，2026-12-01 Round 23）**：据 Pi/ harness 核心差距梳理（见 HANDOFF 与本轮分析）拆解。
+> **M9+（规划，2026-12-01 Round 23）**：据 Pi harness 核心差距梳理（见 HANDOFF 与本轮分析）拆解。
 > **前缀缓存高效 + 稳定为全程不可破坏的硬不变量（§20）**，故 M9 缓存地基先行；凡触碰上下文/消息/系统提示/工具者，命中率回归为硬验收。
-> **编码走 Clean-Room 隔离墙**（AGENTS.md）：主 agent 见过 Pi/ 源码→只产抽象规格 brief、不实现；subagent 未见源码→原创实现。 自有 port 例外不变。
+> **编码走 Clean-Room 隔离墙**（AGENTS.md）：主 agent 见过 Pi 源码→只产抽象规格 brief、不实现；subagent 未见源码→原创实现。自有 port 例外不变。
 
 | M | 目标 | 引擎侧（C++ 原语） | JS 侧（业务） | 验收（含缓存不变量） |
 |---|---|---|---|---|
@@ -1366,7 +1366,7 @@ harness list                                      # 会话列表
 - **M4 Codemode** 依赖 M2 工具表 + 沙箱；**M7 插件隔离** 依赖 M3 scoped 注册 + M2 能力 seam 的 RPC 化。
 - **集成就绪贯穿**：每个里程碑保持 headless C++ API + Pi-RPC 协议形状兼容 Steer，但不做接入工作。
 - **权限模型（Round 11）**：仅 **Full Access / Sandbox** 两态，无通用 ACL/审批。M2 只做 Full Access（工具直接执行，无审批门控）；Sandbox 访问模式（OS 沙箱 + writable roots）延后到 M8。
-- **工具实现（Round 11）**：定为 **C++ 移植  设计**（我们拥有 ，直接 port 算法，无 license 问题）；保持纯 C++ + 单一 quickjs-ng + 单一 libuv。hashline Edit 为主要移植量；Grep 可 shell-out `rg`；Bash 用 `sh -c` + 进程组 kill。**不静态链接 Rust**（避 QuickJS `JS_*` 符号冲突 + tokio↔libuv 桥 + 双异步运行时）。
+- **工具实现（Round 11）**：定为 **C++ 移植自有仓库设计**（自有仓库源码，直接 port 算法，无 license 问题）；保持纯 C++ + 单一 quickjs-ng + 单一 libuv。hashline Edit 为主要移植量；Grep 可 shell-out `rg`；Bash 用 `sh -c` + 进程组 kill。**不静态链接 Rust**（避 QuickJS `JS_*` 符号冲突 + tokio↔libuv 桥 + 双异步运行时）。
 - **已交付与延后（Round 15）**：M1（jsonl/fs 原语 + pi 持久化迁 JS）、M2（FS 全套 + hashline Edit CORE + Bash）已交付。**延后跟踪**：hashline CUT/PASTE/BLK/REM/MV/3-way 恢复 + snapshot seen-line gate；Bash AbortSignal cancel；DAG 批调度 + per-file 锁 + tool hook（并入 M3）。
 
 ### 19.4 JS-first 提炼纪律
@@ -1388,11 +1388,11 @@ harness list                                      # 会话列表
 
 **缓存横切验收（每个里程碑必守 §20）**：M9 建命中率回归基线；M10 resume 字节一致前缀；M11 重试重放字节一致；M12 compaction 后 cacheRead 恢复 + microcompact 不 churn；M13 steering 尾部追加；M14 system 头部稳定 + 工具 delta 保前缀；M15 MCP 工具 append-only 装载。**任何里程碑若命中率回归退化，视为破坏不变量，request changes。**
 
-**Clean-Room 委托（AGENTS.md 隔离墙）**：M9+ 多为 Pi/ 衍生设计——主 agent（见过源码）把参考设计提炼为**原创抽象规格 brief**（契约/行为/验收，不含源码），subagent（未见源码）凭 brief 原创实现。引擎侧 C++ 机制（如 M9 usage 解析、M13 abort 原语）属本仓自有机制延伸，可由 clean subagent 实现； 衍生（如调度）仍可直接 port。
+**Clean-Room 委托（AGENTS.md 隔离墙）**：M9+ 多为 Pi 衍生设计——主 agent（见过源码）把参考设计提炼为**原创抽象规格 brief**（契约/行为/验收，不含源码），subagent（未见源码）凭 brief 原创实现。引擎侧 C++ 机制（如 M9 usage 解析、M13 abort 原语）属本仓自有机制延伸，可由 clean subagent 实现；自有衍生（如调度）仍可直接 port。
 
 **与既有延后项的关系**：HANDOFF §7 延后 stretch（hashline CUT/PASTE/3-way、Bash AbortSignal、request-error/system-prompt/llm-stream hook、compaction/branching/context_edit、engine:state 外部持久化）中——Bash AbortSignal 并入 M13；request-error/system-prompt/llm-stream hook 并入 M14；compaction/branching/context_edit 并入 M10/M12；hashline 高级 ops 与 engine:state 外部持久化仍独立延后（非本轮核心）。
 
-### 19.6 M17+ 规划（Round 25，对齐 Pi// 深度项）
+### 19.6 M17+ 规划（Round 25，对齐 Pi 深度项）
 
 > 负责人 Round 25 定调：**激进的、面向未来的、架构优先**；参考项目 license 友好，**不因 coding 成本决策**。
 > 已定案：**A6 权限分级保持 Full/Sandbox 两态**（不动 AGENTS.md 原则）；**可组合插件架构维持现状**（不转 ）；
@@ -1418,7 +1418,7 @@ harness list                                      # 会话列表
 ## 20. 前缀缓存不变量（硬约束，全程不可破坏）
 
 > 负责人明令：**前缀缓存的高效与稳定全程不能被破坏**。本节把该要求落成可验收的架构约束。
-> 设计参照 pi 的 cache_control 布局 + cache warming（clean-room 提炼，不抄源码）； 仅观测核算、无断点注入，故布局以 pi 为蓝本。
+> 设计参照 pi 的 cache_control 布局 + cache warming（clean-room 提炼，不抄源码）；参考实现仅观测核算、无断点注入，故布局以 pi 为蓝本。
 
 ### 20.1 原理
 
@@ -1482,8 +1482,8 @@ LLM 厂商（Anthropic `cache_control` / OpenAI prompt cache）缓存请求的**
 | Microsoft CCF | C++ + QuickJS | 高并发宿主中 JSContext 隔离、内存限制、Job 系统驱动 async/await |
 | quickjspp / quickjscpp | C++ header-only | RAII 封装模式（仅参考，不引入；异步场景支持不足） |
 | pi（pi-mono） | TypeScript | agent 业务层解剖参照（见附录 C）；事件原语 + session JSONL 不变量 |
-| （） | TypeScript（ 插件框架） | hook 分发模式、持久化后端契约、事件三分（见附录 D.1） |
-|  | Rust + QuickJS | ExecutionEnv/BashOperations seam、hashline Edit、ToolsPipe/Codemode（见附录 D.2） |
+| 参考插件框架 | TypeScript | hook 分发模式、持久化后端契约、事件三分（见附录 D.1） |
+| 参考 harness 实现 | Rust + QuickJS | ExecutionEnv/BashOperations seam、hashline Edit、ToolsPipe/Codemode（见附录 D.2） |
 
 ## 附录 B：设计演进日志（三轮讨论归纳）
 
@@ -1505,9 +1505,9 @@ LLM 厂商（Anthropic `cache_control` / OpenAI prompt cache）缓存请求的**
 - **Round 6**：会话持久化决策 A 落盘、面向 pi 会话格式（§15.9）；定义 MVP 完整能力规格（§18）。
 - **Round 7**：交付 MVP（C++20、Anthropic Messages、LLM SDK + pi 持久化 + 会话 CLI + 真实 agent），三套测试全过（§17）。
 - **Round 8**：CLI flags 配置 + 真实端点联调修正（stream:true / 空 delta marshaling / 孤儿消息合并），真实工具循环跑通（§17.7）。
-- **Round 9**：研读  / ；确立 JS-first 迭代提炼边界、Pi 事件/会话不变量、引擎预置工具原语；规划里程碑 M1–M8（§19 / 附录 D）。
+- **Round 9**：研读参考项目；确立 JS-first 迭代提炼边界、Pi 事件/会话不变量、引擎预置工具原语；规划里程碑 M1–M8（§19 / 附录 D）。
 - **Round 10**：澄清 v3 = Pi session schema 版本；M1 持久化重构获认可；工具提前（M2/M3 互换，执行序 M1→M2 工具→M3 hook）。
-- **Round 11**：权限仅 Full/Sandbox（M2 Full Access，Sandbox 延后 M8）；工具实现定为 C++ 移植  设计（拥有  直接 port；避 QuickJS 符号冲突 + tokio 桥）。
+- **Round 11**：权限仅 Full/Sandbox（M2 Full Access，Sandbox 延后 M8）；工具实现定为 C++ 移植自有仓库设计（自有源码直接 port；避 QuickJS 符号冲突 + tokio 桥）。
 - **Round 12**：AGENTS.md + 委托协作机制；M1 交付（engine:jsonl/fs 原语 + pi 持久化迁 JS），harness 升 C++23；启动 M2。
 - **Round 13**：M2-a1/a2 交付（engine:fs 文件操作 + 工具框架 + FS tools，Normalize 词法归一根治）；放弃字节码、业务 TS→JS 形态一（§8.2），TS 管线委托中。
 - **Round 14**：改双态——开发态 .js / 交付态字节码 .qbc（M6 补加载器 + 版本校验，仅可信第一方）；§8.2 / §7.3 / M6 更新。
@@ -1519,7 +1519,7 @@ LLM 厂商（Anthropic `cache_control` / OpenAI prompt cache）缓存请求的**
 - **Round 20**：M7-a 交付（子进程 + RPC + manifest + 崩溃遏制）；续 M7-b OS 沙箱 / M7-c 插件 SDK。
 - **Round 21**：M7 完整交付（隔离 + RPC + manifest + OS 沙箱 + SDK + 集成）；启动 M8（可观测 + 加固 + Sandbox，最终）。
 - **Round 22**：M8 完整交付（OTel 可观测 + Sandbox 访问 + 加固 + sanitizer）。**M1–M8 全部完成**。
-- **Round 23**：Pi/ harness 核心差距梳理（机制底座局部领先；策略内核差距：loop 韧性/上下文管理/会话保真/生态）；拆解 M9–M16（缓存地基先行）；前缀缓存硬不变量（§20）；Clean-Room 隔离墙（主 agent 设计侧见过源码不实现，subagent 实现侧未见源码原创编码）。
+- **Round 23**：Pi harness 核心差距梳理（机制底座局部领先；策略内核差距：loop 韧性/上下文管理/会话保真/生态）；拆解 M9–M16（缓存地基先行）；前缀缓存硬不变量（§20）；Clean-Room 隔离墙（主 agent 设计侧见过源码不实现，subagent 实现侧未见源码原创编码）。
 - **Round 24**：**M9–M16 全部交付**（Clean-Room 委托：主 agent 产原创规格 brief，clean subagent 实现，照单验收 squash 进 main）。M9 缓存地基+usage（3a59b4d/d6e2114）、M10 会话保真（70c2764）、M11 韧性（5ecad1e）、M12 上下文管理（8259bf3）、M13 控制流（9b82658/dd69ba6）、M14 上下文卫生（11a3e56/de8d290）、M15 生态（dbe0dcc/2b46080/a0529b1）、M16 stretch（0efab9a/127c62b/cd71d46/18789d3）。ctest **38/38** + ASan/UBSan/TSan 绿；前缀缓存不变量全程未破坏（cache_stability/warming/prompt/subagent 回归守门）。M16 四项全交付：cache warming（0efab9a）/子代理委派（127c62b）/多模态（cd71d46）/durable 任务图（18789d3）；多模态像素 resize 延后（host-provided，无新原生依赖）。
 - **Round 26（本轮）**：**M17–M24 全部交付**（负责人定调：激进·面向未来·架构优先，不因 coding 成本决策；A6 权限保持 Full/Sandbox，可组合插件维持现状，世代迁移/request-series 不做，B2 宿主耦合族延后 Steer）。M17 seam 三元组+ExecutionWorld 收敛（bba69f3）/M18 tokenMeter+pruner（a0a17d5）/M19 spill（d13bd1d）/M20 JSON 修复（d77792c）/M21 结构化输出（a2a2b1e）/M22 子代理变体（6ecbcca）/M23 MCP 深度（fcdb722）/M24 todo（c07c778）。ctest **51/51**；前缀缓存不变量全程未破坏。
 
@@ -1551,15 +1551,14 @@ pi 的 harness/业务切分与本方案同构，业务层设计直接参照：
 
 ## 附录 D：参考设计要点（clean-room 实现参照）
 
-### D.1 （hook 与持久化）
+### D.1 hook 与持久化
 
 - **hook 分发模式**：`emit`（观察）/ `waterfall`（环绕中间件，listener 收 `(...args, next)`，`next()` 委托，不调 `next` 即短路）/ `serial`（顺序 await）/ `bail`（首个否决短路）。**waterfall 是最通用拦截原语**。
 - **生命周期 hook**：`agent/created`(serial)、`agent/pre-step`(waterfall：accept/rewrite/reject)、`agent/request-error`(waterfall：retry)、`agent/turn-stopping`(serial)、`tools/pre-execute`(waterfall：allow/deny/cancel/ask)、`tools/post-execute`(waterfall)、`system-prompt/assemble`(waterfall)、`llm/stream`(waterfall)。
 - **持久化后端契约**：`create(header)` / `open(id, read|write)` / `stat` / `list`；handle `read(offset)` / `append(batch)` / `flush` / `close`。**flush 是唯一崩溃持久屏障**。格式版本单调整数 + `ignorable` fail-closed 信封；compaction 用 surface replace（seq 范围）而非树节点。后端可插拔（JSONL / SQLite 同契约）。
 - **事件三分**：durable session events（落盘事实）/ live agent events（进程内协调）/ capability events（能力 seam）。
-- 关键文件：`packages/core/agent/src/runtime-types.ts`、`packages/core/tools/src/{contracts,events}.ts`、`packages/session/session-persistence*/src/*`、`docs/{architecture,agent-lifecycle,-primer}.md`。
 
-### D.2 （工具 operations）
+### D.2 工具 operations
 
 - **ExecutionEnv seam**：`cwd / absolute_path / read_file(offset,limit) / write_file / exists / file_info / list_dir / create_dir / remove / exec / exec_at`。host 可供给实现（默认 TokioExecutionEnv）。
 - **BashOperations seam**：`exec(command, cwd, timeout, signal, on_data)`；默认 `sh -c` + `process_group(0)`，`kill(-pgid)` 整树，timeout/cancel/exit 三路竞争 + Drop guard。
@@ -1567,4 +1566,3 @@ pi 的 harness/业务切分与本方案同构，业务层设计直接参照：
 - **Ls/Grep/Glob** 只读免审批；Grep 内置 ripgrep 引擎尊重 gitignore。
 - **工具 hints**：`is_read_only / requires_approval / mutates_through_fs_paths / execution_mode(Parallel|Sequential)`；批调度 **DAG**（共享路径串行，Sequential 与所有冲突）；per-file mutation 锁；fs fence（writable roots）。
 - **ToolsPipe/Codemode**：QuickJS 沙箱脚本唯一能力 `tools.<name>(args)`，**嵌套结果不进模型上下文**，仅 `text()/return` 返回；prelude：`tools/text/console/image/store/load/ALL_TOOLS/describeTool`；无 timer/fetch/fs/process。加固：每次 fresh runtime、mem 256MiB / stack 1MiB、interrupt、hang 检测（空 job 队列无 pending tool）、并发上限。
-- 关键文件：`crates/-harness/src/core/{env,tool}.rs`、`core/tools/{read,write,edit,ls,grep,glob,bash,toolspipe}.rs`、`core/hashline/*`、`crates/-tools-pipe/src/{lib,prelude.js,sandbox,types}.rs`。

@@ -1,9 +1,8 @@
 /**
- *  ui/ui.tsx 的 DOM 移植：Glyph 由 Canvas + Path2D 的描边画法翻成
- * 内联 SVG——同一个 20×20 坐标盒、strokeWidth 1.5、round cap/join，路径数据
- * 一比一搬运（arc/roundRect/bezier 各按 Canvas 语义落到 SVG 元素）；
- * stop / more / alert 的点是原画的填充，保持填充。其余导出
- * （motionStyle、阴影、Dot、Chip）按 ui.tsx 原样搬。
+ * Glyph 用内联 SVG 描边画法：20×20 坐标盒、strokeWidth 1.5、round cap/join
+ * （arc/roundRect/bezier 各按 SVG 元素落地）；
+ * stop / more / alert 的点是填充，保持填充。其余导出
+ * （motionStyle、阴影、Dot、Chip）随本文件交付。
  * reduceMotion 对应 nsh 的同名原语：matchMedia 的 reduced-motion，signal 化。
  */
 import type { CSSProperties, ReactNode } from "react";
@@ -61,7 +60,7 @@ const STROKES: Partial<Record<GlyphName, string>> = {
   terminal: "M6 8 L8.5 10 L6 12 M10 12.5 H14",
   plus: "M10 5 V15 M5 10 H15",
   send: "M5 11 L10 6 L15 11",
-  // 发送（ 同款竖直向上箭头）；编辑铅笔；立即发送闪电；引导＝拐入方向的箭头
+  // 发送（竖直向上箭头）；编辑铅笔；立即发送闪电；引导＝拐入方向的箭头
   "arrow-up": "M10 15.5 V5 M5.5 9.5 L10 5 L14.5 9.5",
   pencil: "M4.5 15.5 L5.5 12.5 L12.5 5.5 L14.5 7.5 L7.5 14.5 Z M11 7 L13 9",
   bolt: "M10.8 3 L5 11 H9.2 L8.2 17 L15 8.5 H10.5 Z",
@@ -210,7 +209,7 @@ export function shadowInset(): string {
 }
 
 // --- 小件 ---------------------------------------------------------------------
-// Dot / Chip 留给后续移植（ 的状态点与计数标签会用；当前无调用方，
+// Dot / Chip 留给后续移植（状态点与计数标签会用；当前无调用方，
 // ui.test.tsx 覆盖其语义）
 
 /** 一个填充的状态点 */

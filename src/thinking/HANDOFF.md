@@ -10,7 +10,7 @@
 - 目标宿主：`~/projects/dspo/Steer.app`（Qt6.8/C++ 桌面应用）。**integration-ready 但接入 Steer 本身不是本仓任务**。
 - **目标 `/goal 交付 M1~M8` 与 `/goal 交付 M9~M16` 均已全部完成**。main @ `c07c778`，工作树干净，无未回收 worktree。
 - 验证：`ctest` **51/51** + `bun run typecheck` 干净 + ASan/UBSan/TSan 绿 + 示例 agent 端到端跑通。
-- **M9–M16 已交付（Round 24）**：据 Pi/ harness 核心差距拆解并交付（architecture.md §19.2/§19.5）。**前缀缓存高效+稳定 = 全程硬不变量**（§20）全程未破坏（cache_stability/warming/prompt/subagent 回归守门）。**Clean-Room 隔离墙**（AGENTS.md）：主 agent 见过 Pi/ 源码→只产抽象规格 brief、不实现；subagent 未见源码→原创实现； 自有 port 例外不变。
+- **M9–M16 已交付（Round 24）**：据 Pi harness 核心差距拆解并交付（architecture.md §19.2/§19.5）。**前缀缓存高效+稳定 = 全程硬不变量**（§20）全程未破坏（cache_stability/warming/prompt/subagent 回归守门）。**Clean-Room 隔离墙**（AGENTS.md）：主 agent 见过 Pi 源码→只产抽象规格 brief、不实现；subagent 未见源码→原创实现；自有 port 例外不变。
 - **M16 四项全交付**：cache warming / 子代理委派 / 多模态 / durable 任务图。
 - **M17–M24 全交付（Round 26）**：seam 三元组+ExecutionWorld（M17）/tokenMeter+pruner（M18）/spill（M19）/JSON 修复（M20）/结构化输出（M21）/子代理变体（M22）/MCP 深度（M23）/todo（M24）。**延后**：多模态像素 resize、B2 宿主耦合族（terminal/lsp/skill/team/jobs/workflow/goal/plan/schedule 等，待 Steer 集成）。
 

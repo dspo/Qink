@@ -1,6 +1,6 @@
 /**
  * Markdown 组件：属性面对齐 nsh 的 TextView（base.d.ts 的 TextViewProps，
- * 用法对齐  entry-row.tsx）。`markdown` 是 CommonMark + GFM（表格、
+ * 用法对齐 entry-row.tsx）。`markdown` 是 CommonMark + GFM（表格、
  * 任务列表、脚注、alerts）+ 公式 + mermaid/svg 围栏；`options.streaming`
  * 时半开语法按闭合显示；块级 memo——追加文本时没变的块保持 DOM 身份，
  * 只有末尾正在增长的块重渲染（markdown.markdown.test.tsx 有证明）。
@@ -94,7 +94,7 @@ export function Markdown(props: MarkdownProps) {
 
   // 块缓存的键：块的源文本 + 装饰的值（部件类/样式/图片开关）。流式追加时
   // 前缀块的源文本不变，直接命中——只有末块重新解析、消毒、装饰。装饰按值
-  // 比较：调用方照  的写法每次渲染给新的内联 styles 对象，不该让缓存
+  // 比较：调用方每次渲染给新的内联 styles 对象，不该让缓存
   // 作废（否则所有块重渲染，DOM 身份保不住）。
   const cache = useRef(new Map<string, string>());
   const decorKey = `${JSON.stringify(props.classes ?? null)}\u0000${JSON.stringify(props.styles ?? null)}\u0000${String(props.allowRemoteImages ?? false)}`;
@@ -170,7 +170,7 @@ export function Markdown(props: MarkdownProps) {
         const code = encoded !== undefined ? decodeURIComponent(encoded) : (slot.querySelector("pre")?.textContent ?? "");
         if (!code) continue;
         const id = `md-mermaid-${index}-${Math.random().toString(36).slice(2)}`;
-        // 一张图失败不挡后面的图：失败的留代码占位，与  的做法一致
+        // 一张图失败不挡后面的图：失败的留代码占位
         const svg = await enqueueMermaidRender(async () => {
           const mermaid = await loadMermaid();
           mermaid.initialize({

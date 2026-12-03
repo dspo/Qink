@@ -15,9 +15,9 @@
  * - **只读**：写面命令一律显式拒绝（`read-only subagent session`），应答文案
  *   逐条一致；放行的只有 `get_state` / `get_entries` / `get_messages`。
  * - **不创建**：解析不出既有的子会话就 `open` 失败并带上原因，绝不
- *   `SessionManager.create` 出一条不存在的空会话（对照  的「不创建占位
- *   session」纪律，也对照 `SubagentManager.transcript()` 的「空转录会被误当成
- *   一次成功读取」）。
+ *   `SessionManager.create` 出一条不存在的空会话（「不创建占位
+ *   session」纪律；`SubagentManager.transcript()` 的「空转录会被误当成
+ *   一次成功读取」同样适用）。
  * - **不牵连**：事件只走本镜像自己的出站口，绝不进 captain 的信封、绝不 bump
  *   captain 的 `lastActivityAt`；`close` 只摘自己的订阅，绝不影响 captain 与 run。
  *

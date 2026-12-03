@@ -85,7 +85,7 @@ int main() {
           "hashline.tag.raw_projection_matches_read");
     Check(Tag("hello") == Tag("hello"), "hashline.tag.no_newline_stable");
 
-    // ---- Persist：行尾风格 / BOM / 结尾换行还原（ persist 测试向量）----
+    // ---- Persist：行尾风格 / BOM / 结尾换行还原测试向量 ----
     Check(Persist("a\nb", false, false, true) == "a\nb\n", "hashline.persist.lf_trailing");
     Check(Persist("a\nb", true, false, true) == "a\r\nb\r\n", "hashline.persist.clf_trailing");
     Check(Persist("a\nb", false, false, false) == "a\nb", "hashline.persist.no_trailing");

@@ -1,14 +1,14 @@
-// 批次调度器（M3-b2，移植自本团队自有仓库  的 tool.rs DAG 调度 + FileMutationQueue）。
+// 批次调度器（M3-b2，移植自本团队自有仓库的 DAG 调度 + FileMutationQueue 设计）。
 // 一个 turn 的 tool_calls 不再逐个串行：runBatch 按调度 hints 建 DAG（Kahn 式依赖跟踪），
 // 无冲突的调用并发（有界滚动池），冲突的按发射序串行，结果恒按模型调用序返回。
 //
-// 冲突规则（与  should_depend 一致）：
+// 冲突规则：
 //   1. Sequential 工具（execution_mode:"sequential"，如 Bash）与批内一切调用冲突（屏障）；
 //   2. 双 read-only：无冲突（读-读可交换）；
 //   3. 其余（至少一方变异）：共享 extractPaths 路径才冲突；路径未声明 = wildcard
 //      （与一切变异调用冲突，保守）。边只沿发射序 i<j 建立 → 天然无环，不 degenerate。
 //
-// 依赖解除即就绪，就绪且池有空位即开跑（滚动池 maxParallel，非  的分层 barrier——
+// 依赖解除即就绪，就绪且池有空位即开跑（滚动池 maxParallel，非分层 barrier——
 // 后者等整层跑完才进下一层，本实现事件驱动更紧）。每次调用经 tools.dispatch 执行
 // （hook 拦截面不变）；dispatch 错误面自收敛，runBatch 永不向 agent loop 泄漏异常。
 //
@@ -36,7 +36,7 @@ export interface BatchCall {
 /** 提取路径的 hint 异常时按 wildcard 处理（DAG 保守冲突 + 全局伪路径锁）。 */
 const WILDCARD_LOCK_KEY = "*";
 
-/** 单个调度的冲突元数据（ ToolCallMeta 形状）。 */
+/** 单个调度的冲突元数据。 */
 interface CallMeta {
   /** hint isReadOnly（缺省 false：未声明的按变异保守处理）。 */
   isReadOnly: boolean;
@@ -80,12 +80,12 @@ function shouldDepend(a: CallMeta, b: CallMeta): boolean {
   return pathsOverlap(a.paths, b.paths);
 }
 
-// ---- per-file mutation lock（ FileMutationQueue 的异步移植）----
+// ---- per-file mutation lock（FileMutationQueue 的异步移植）----
 
 /**
  * 按路径的异步互斥队列：同一文件的变异跨批次原子串行，不同文件互不阻塞。
  * 每路径一个 promise 尾链（gate 注册即占位，await 前尾 → FIFO 公平）；
- * release 幂等清尾（ Map 不留死条目——无泄漏）。
+ * release 幂等清尾（Map 不留死条目——无泄漏）。
  */
 export class FileMutationQueue {
   private tails = new Map<string, Promise<void>>();

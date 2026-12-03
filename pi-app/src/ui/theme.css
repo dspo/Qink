@@ -1,19 +1,19 @@
 /*
- * 设计令牌与主题（ app/theme.json 的移植，值原样）。
+ * 设计令牌与主题。
  *
  * - `:root` 携带浅色与几何令牌，`[data-theme="dark"]` 整套覆盖深色；
  *   `<html data-theme>` 由桥的 dark 属性决定（store/sessions.ts 的 dark
  *   signal），页面不读 prefers-color-scheme。
  * - 引用型令牌（var(--foreground)、color-mix(…)）保持字面引用：自定义属性
  *   在使用处解析，深色块覆盖基础变量后它们自动跟随。
- * - `@theme inline` 把它们暴露成 Tailwind 的 --color-*， 的类名字符串
+ * - `@theme inline` 把它们暴露成 Tailwind 的 --color-*，类名字符串
  *   （bg-background、text-muted-foreground、border-line、bg-hover、bg-inset、
  *   text-code、text-brand、bg-up/30…）原样可用；rounded-(--radius) 这类
  *   任意值写法要求 --radius 等定义在 :root。
  * - color-scheme 跟随主题，滚动条、输入框等原生部件随之切换。
  */
 /* Geist / Geist Mono 随包（SIL OFL 1.1，许可证在 public/fonts/OFL.txt）：
- *  的 sheet 内容字面（DESIGN §3.4）。可变字重一份文件覆盖 300–600；
+ * sheet 内容字面（DESIGN §3.4）。可变字重一份文件覆盖 300–600；
  * 公共目录资产用根绝对路径引用，Vite 按 base 重基（qrc 与 dev 都成立）。 */
 @font-face {
   font-family: "Geist";

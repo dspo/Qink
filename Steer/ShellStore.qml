@@ -13,7 +13,7 @@ import QtQuick
 //    激活态/缩放。装载时按描述符的 restore 策略裁决形态：auto 重建 body、
 //    manual 挂恢复门（RestoreGateSheet）、never 已在保存侧滤除。
 //  - 页面实例化：容器内页签栏「+」直接在当前容器实例化；项目行「+」先经
-//    Workspaces 铸持久容器再实例化；新建项目对话框写 projects.json（对标 ）。
+//    Workspaces 铸持久容器再实例化；新建项目对话框写 projects.json。
 //  - 页签拖拽：组内重排、跨组移动、靠 panel 左/右/上/下边缘停靠（四向分屏）。
 QtObject {
     id: store

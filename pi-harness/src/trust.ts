@@ -1,5 +1,5 @@
 /**
- * 项目信任判定，照搬我们自己的 /pi-harness/src/pi/trust.ts，补回
+ * 项目信任判定，补回
  * 「需要询问」那一支：有界面通道时经 Pi 的 confirm 问用户，接受的写进
  * ProjectTrustStore（与官方 CLI 共享同一个 `~/.pi/agent/trust.json`）。
  *

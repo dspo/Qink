@@ -1,5 +1,5 @@
 /**
- * ask_user_question 的问题卡（ ask.tsx 的移植，issue 见 plan）。
+ * ask_user_question 的问题卡（issue 见 plan）。
  *
  * 归属输入道（composer/input.tsx 发丝线之下）：ask 阻塞模型等用户回答，
  * 不是 bar、不折叠。一条卡 =

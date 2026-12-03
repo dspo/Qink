@@ -117,7 +117,7 @@ describe("块级 memo", () => {
   test("调用方每次给新的内联 styles 对象：装饰按值比较，已渲染块的节点仍不变", () => {
     const view = render(<Markdown markdown={"第一段\n\n第二段"} styles={{ paragraph: { color: "red" } }} />);
     const before = paragraphs(view);
-    // 同样的值、新的对象字面量（ 的 entry-row 就是每次渲染现写 styles）
+    // 同样的值、新的对象字面量（entry-row 就是每次渲染现写 styles）
     view.rerender(<Markdown markdown={"第一段\n\n第二段"} styles={{ paragraph: { color: "red" } }} />);
     const same = paragraphs(view);
     expect(same[0]).toBe(before[0]);

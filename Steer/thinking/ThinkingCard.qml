@@ -9,7 +9,7 @@ Item {
     required property string thoughts
     required property bool streaming
 
-    // 手动开合记忆：一旦用户点过，自动开合让位（ 行为口径）
+    // 手动开合记忆：一旦用户点过，自动开合让位
     property bool userToggled: false
     property bool open: streaming
 

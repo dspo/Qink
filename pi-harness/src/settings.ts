@@ -1,5 +1,5 @@
 /**
- * 应用的 `settings.json`，装配层只读（搬自  的 settings.ts）。
+ * 应用的 `settings.json`，装配层只读。
  *
  * 应用是唯一的写者，位置 `~/.steer/settings.json`；装配层只需要扩展开关。
  * 读取刻意宽容：文件缺失、写了一半或是坏的（应用原子写，但手工编辑也
@@ -8,7 +8,7 @@
  * 同一状态根将来也给子代理存储用（`zuStateDir(agentDir)/subagents`），所以
  * 派生逻辑共享。
  *
- * 环境变量按本项目的 `STEER_*` 约定改名： 时代的 `ZU_STATE_DIR` 已
+ * 环境变量按本项目的 `STEER_*` 约定改名：旧时代的 `ZU_STATE_DIR` 已
  * 不再读取，应用拉起后端时应注入 `STEER_STATE_DIR`。
  */
 

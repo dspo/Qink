@@ -683,7 +683,7 @@ JSValue HostDone(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
     return JS_UNDEFINED;
 }
 
-// ---- UTF-8 辅助：软截断按 code point 计数/切割（ chars().count() 语义）----
+// ---- UTF-8 辅助：软截断按 code point 计数/切割 ----
 size_t Utf8Count(std::string_view s) {
     size_t n = 0;
     for (char c : s)

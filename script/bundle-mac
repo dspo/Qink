@@ -3,7 +3,7 @@
 # 用法：script/bundle-mac [-i] [-o] [out-dir]   (out-dir 默认 dist)
 #   -i    打包完成后安装到 /Applications
 #   -o    打包完成后打开（与 -i 同时使用时打开 /Applications 的副本）
-# 语义对标  的 bundle 任务：app 与 sidecar 永远来自同一 checkout，每次
+# 打包语义：app 与 sidecar 永远来自同一 checkout，每次
 # 全量重建；安装/打开排在所有打包步骤之后，/Applications 拿到的一定是完整
 # 签好名的产物，不会是半成品。
 # 从头构建保证：symlink 的 node_modules 移除后真装、依赖 frozen-lockfile 钉死、
@@ -307,7 +307,7 @@ echo "→ dmg"
 rm -f "$DMG"
 hdiutil create -volname Steer -srcfolder "$APP" -ov -format UDZO -quiet "$DMG"
 
-# 安装与打开排在所有打包步骤之后（同 ）：/Applications 拿到的是
+# 安装与打开排在所有打包步骤之后：/Applications 拿到的是
 # dmg 所用的那份完整签名产物
 RESULT=$APP
 if [ "$INSTALL" = 1 ]; then

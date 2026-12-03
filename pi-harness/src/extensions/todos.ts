@@ -1,5 +1,5 @@
 /**
- * `todos` 扩展条目（搬自  的 extensions/todos.ts）：计划工具、
+ * `todos` 扩展条目：计划工具、
  * `zu-todos` 提示节与随包技能，一起挂在注册表的单一开关后面。
  *
  * 条目按会话构建（存储与引导都是 per-session），所以——照 ask 条目的范例

@@ -963,7 +963,7 @@ def main():
         # Codemode 工具 focused 自测（M4-c）：business/tools/codemode.js 经 dispatch 直驱——
         # 注册面 hints（sequential/非只读/无路径提取）、单嵌套调用（output 仅 text()/return
         # 渲染文本，嵌套原始结果不泄漏）、Promise.all 扇出真并发（宿主 dispatch 路径）、
-        # Sequential sibling 脚本内串行（ SiblingAdapter.serial 同款）、递归守卫
+        # Sequential sibling 脚本内串行（共享互斥槽）、递归守卫
         # （tools.codemode 被结构性排除）、脚本错误面（Script 分类 + 消息进 output）、
         # max_output_tokens 参数下传（软截断）。
         r = run(["run", os.path.join(ROOT, "tests", "codemode_tool_selftest.js")], env)

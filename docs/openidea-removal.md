@@ -13,7 +13,7 @@
    全部只为整窗形态服务，没有一行服务于「看代码」本身。
 2. **人看的代码界面改自建**：workspace sheet（新 kind）走纯原生后端
    （Qt fs + QFileSystemWatcher + git CLI）+ 客户端 CM6/shiki 前端。
-   参照系  的文件浏览器后端实测就是 `node:fs/promises` 薄封装——
+   参照系的文件浏览器后端实测就是 `node:fs/promises` 薄封装——
    薄原生层足以覆盖浏览/预览/编辑/高亮。IDEA 式 Git 视图以 clean-room 方式
    重新实现（交互模型参考，代码原创），不 vendor 上游 `src/features/vcs`
    （1.8 MB、深度耦合其 workbench）。

@@ -13,7 +13,7 @@
 
 namespace harness::fs {
 
-// 文件元数据（ FileInfo 形状 + mtimeMs/isFile）。
+// 文件元数据（含 mtimeMs/isFile）。
 struct FileInfo {
     std::uintmax_t size = 0;
     std::int64_t mtime_ms = 0;  // Epoch 毫秒

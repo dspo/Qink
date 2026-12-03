@@ -1,5 +1,4 @@
-// 通用 shell 执行原语（M2-c）：ExecutionEnv 机制层的进程面（seam 形状移植自自有仓库
-//  -harness core/env.rs exec_at）。纯机制，无业务语义。
+// 通用 shell 执行原语（M2-c）：ExecutionEnv 机制层的进程面（seam 形状移植自自有仓库）。纯机制，无业务语义。
 // 契约：/bin/sh -c 运行命令；子进程 setsid 成独立进程组（pgid == pid，整组可杀）；
 // 父侧 poll 并发排空 stdout/stderr 双管道（防写端满缓冲死锁）；deadline 到点
 // kill(-pgid, SIGKILL) 整组（含后台孙进程）并 reap（无僵尸）。
@@ -26,7 +25,7 @@ namespace harness::process {
 // 单流输出上限（bound memory：超限继续排空管道防子进程写阻塞，但不再积累）。
 inline constexpr std::size_t kMaxOutputBytes = 10 * 1024 * 1024;
 
-// 单次 shell 执行结果（ CommandResult 形状 + timedOut）。
+// 单次 shell 执行结果（含 timedOut 旗标）。
 // 字段名避开 stdout/stderr 宏（<cstdio>）；JS 绑定层映射为 stdout/stderr/exitCode/timedOut。
 struct ExecResult {
     std::string out;

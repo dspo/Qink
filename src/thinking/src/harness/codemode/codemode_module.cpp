@@ -1,5 +1,5 @@
 // engine:codemode 能力（M4-a 执行 + M4-b 工具桥接）：codemode 沙箱执行。核心在
-// codemode/codemode.{h,cpp}（纯机制，移植  -tools-pipe）；此层做 JS 值转换
+// codemode/codemode.{h,cpp}（纯机制）；此层做 JS 值转换
 // + 异步桥接（复用 llm/process 模块的模式）：BridgeAsync 建 Promise → StreamBegin
 // 撑住事件循环 → 后台大栈线程独占跑整个 VM（全新 runtime + context，见 codemode.cpp）
 // → Worker::post 投递回 loop → ResolveOnWorker 落定 → StreamEnd。
@@ -10,7 +10,7 @@
 // —— JS class 实例持 shared_ptr<ToolCallState>，finalizer 释放 → 无悬垂）；落定经
 // fwd(state, ok, payload) 出口回推 ToolBridge::PushResult（cv 唤醒沙箱泵循环）。
 // 失败也是结果（ExecuteResult.error 四向分类：Script/Timeout/Aborted/Sandbox），
-// execute 永不 reject —— partial output 保留（ 语义）。
+// execute 永不 reject —— partial output 保留。
 // 导出：execute(source, options?, toolCallback?) → Promise<ExecuteResult>。
 #include "harness/harness.h"
 #include "harness/codemode/codemode.h"
@@ -41,7 +41,7 @@ namespace {
 // 溢出护栏按「距 JS_NewRuntime 调用点的真实栈距离」度量，超限抛干净的可捕获
 // StackOverflow —— 前提是物理栈装得下整个预算。默认 std::thread 栈太小（macOS
 // 512KiB）：JS 深递归会在护栏触发前耗尽物理栈（进程崩溃，ASan 下必现）。
-//  用 tokio 阻塞线程（默认 2MiB）承载同一预算；此处显式 4MiB 等价。
+// 此处显式 4MiB，物理栈装得下整个预算。
 inline constexpr std::size_t kVmThreadStackBytes = 4 * 1024 * 1024;
 
 // RAII pthread（可指定栈大小的 std::thread 替身）：析构兜底 join，杜绝泄漏/悬垂。
@@ -139,7 +139,7 @@ JSValue BuildResult(JSContext* ctx, const codemode::ExecResult& r) {
         JS_SetPropertyUint32(ctx, output, static_cast<uint32_t>(i), item);
     }
     JS_SetPropertyStr(ctx, o, "output", output);
-    if (r.truncated) {  // 软截断发生时带出全文（ full_output 语义）
+    if (r.truncated) {  // 软截断发生时带出全文
         JS_SetPropertyStr(ctx, o, "fullOutput",
                           JS_NewStringLen(ctx, r.full_output.data(), r.full_output.size()));
     }
@@ -284,7 +284,7 @@ class CodemodeJob : public std::enable_shared_from_this<CodemodeJob> {
     codemode::ExecResult result;             // 后台写 → post → loop 读（post 建立 happens-before）
 
     // ---- 桥接编排状态（仅主循环线程读写）----
-    std::vector<codemode::CallRecord> records;  // 发射序预登记（ calls 语义）
+    std::vector<codemode::CallRecord> records;  // 发射序预登记
     std::size_t in_flight = 0;                  // 已派发未落定的调用数
 
     ~CodemodeJob() {
@@ -359,7 +359,7 @@ class CodemodeJob : public std::enable_shared_from_this<CodemodeJob> {
         thread.Join();  // 后台已收尾，即刻返回
         if (bridge) {
             bridge->on_call_enqueued = nullptr;  // 此刻沙箱线程已 join，清钩子无竞争
-            // 终态时仍在队列的调用：按构造记录 cancelled（ 终态语义）。
+            // 终态时仍在队列的调用：按构造记录 cancelled。
             while (auto call = bridge->PopCall()) {
                 codemode::CallRecord rec;
                 rec.name = call->name;
@@ -384,7 +384,7 @@ class CodemodeJob : public std::enable_shared_from_this<CodemodeJob> {
         records[slot].error = std::move(error);
     }
 
-    // 记录预登记（ bridge.rs handle：先占 cancelled 槽，落定时覆写）→ 在途上限
+    // 记录预登记（先占 cancelled 槽，落定时覆写）→ 在途上限
     // 检查（溢出即刻拒绝，不排队）→ 经 helper 调 toolCallback。
     void DispatchOne(codemode::ToolCallItem call) {
         codemode::CallRecord rec;
