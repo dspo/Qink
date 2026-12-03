@@ -1,8 +1,8 @@
 /**
- * ask 结果卡的测试：解析（四种 details 形状、缺字段兜底）、开合协议（isLast
+ * ask 结果卡的测试：解析（五种 details 形状、缺字段兜底）、开合协议（isLast
  * 默认展开、变非最后自动折叠、手动状态优先）、组件渲染（逐题 chip、补充
- * 文字、discuss、未回答、跳过/让位/失败），以及真实事件流里的注册分发——
- * 不再落回通用工具块，也不把裸 JSON / envelope 文本画进转录。
+ * 文字、discuss、未回答、跳过/会话关闭/让位/失败），以及真实事件流里的注册
+ * 分发——不再落回通用工具块，也不把裸 JSON / envelope 文本画进转录。
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
@@ -130,8 +130,8 @@ describe("解析", () => {
     expect(parsed.answers[4]).toBeUndefined();
   });
 
-  test("cancelled / ack / error 保留题目（header 的问题数用）", () => {
-    for (const kind of ["cancelled", "ack", "error"] as const) {
+  test("cancelled / disposed / ack / error 保留题目（header 的问题数用）", () => {
+    for (const kind of ["cancelled", "disposed", "ack", "error"] as const) {
       const parsed = parseAskResult({ questions: QUESTIONS }, { kind });
       expect(parsed.kind).toBe(kind);
       expect(parsed.questions).toHaveLength(QUESTIONS.length);
@@ -162,6 +162,9 @@ describe("解析", () => {
     expect(answerSummary(undefined)).toBe("（未回答）");
     expect(summaryOf(parseAskResult({ questions: QUESTIONS }, { kind: "cancelled" }))).toBe(
       "用户跳过了这次提问，模型继续执行。",
+    );
+    expect(summaryOf(parseAskResult({ questions: QUESTIONS }, { kind: "disposed" }))).toBe(
+      "会话关闭时提问还未作答，已取消。",
     );
     expect(summaryOf(parseAskResult({ questions: [] }, ANSWERS))).toBe("没有可显示的问题。");
   });
@@ -250,6 +253,7 @@ describe("组件渲染", () => {
 
   for (const [kind, text] of [
     ["cancelled", "用户跳过了这次提问，模型继续执行。"],
+    ["disposed", "会话关闭时提问还未作答，已取消。"],
     ["ack", "用户直接输入了新消息，这轮提问已让位。"],
     ["error", "提问没有完成。"],
   ] as const) {

@@ -255,6 +255,7 @@ export const K = {
     resultUnanswered: "app.ask.result.unanswered",
     resultDiscuss: "app.ask.result.discuss",
     resultSkipped: "app.ask.result.skipped",
+    resultDisposed: "app.ask.result.disposed",
     resultSuperseded: "app.ask.result.superseded",
     resultFailed: "app.ask.result.failed",
     resultNoQuestions: "app.ask.result.noQuestions",

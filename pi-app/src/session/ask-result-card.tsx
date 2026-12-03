@@ -6,9 +6,10 @@
  * 数据面照实（不改后端）：
  * - `rawInput.questions` 是 pi 交给工具的 1–4 道题（question/header/
  *   multiSelect/options）；
- * - `details.kind` 是四种结果之一——`answers` 带逐题答案（option/custom/
- *   discuss 三态）、`cancelled` 用户跳过、`ack` 用户直接输入新消息让这轮
- *   提问让位、`error` 提问失败（保留标签、无 UI 等）。
+ * - `details.kind` 是五种结果之一——`answers` 带逐题答案（option/custom/
+ *   discuss 三态）、`cancelled` 用户跳过、`disposed` 会话关闭时提问作废、
+ *   `ack` 用户直接输入新消息让这轮提问让位、`error` 提问失败（保留标签、
+ *   无 UI 等）。
  * 两者都是模型可控/外部数据：先验形状再采信，畸形一律落回「提问没有完成」
  * 的安静态，绝不把裸 JSON 或 envelope 文本画进转录。
  *
@@ -54,6 +55,7 @@ interface AskResultBase {
 export type AskResult =
   | (AskResultBase & { kind: "answers"; answers: Array<AskResultAnswer | undefined> })
   | (AskResultBase & { kind: "cancelled" })
+  | (AskResultBase & { kind: "disposed" })
   | (AskResultBase & { kind: "ack" })
   | (AskResultBase & { kind: "error" });
 
@@ -120,6 +122,7 @@ export function parseAskResult(rawInput: unknown, details: unknown): AskResult {
     return { kind: "answers", questions, answers: questions.map((_, index) => answerOf(raw[index])) };
   }
   if (details.kind === "cancelled") return { kind: "cancelled", questions };
+  if (details.kind === "disposed") return { kind: "disposed", questions };
   if (details.kind === "ack") return { kind: "ack", questions };
   return { kind: "error", questions };
 }
@@ -155,15 +158,18 @@ export function answerSummary(answer: AskResultAnswer | undefined): string {
   return [t(K.ask.resultDiscuss), answer.labels.join(" + "), answer.notes].filter(Boolean).join(" · ");
 }
 
-function stateText(kind: "cancelled" | "ack" | "error"): string {
+type NonAnswerKind = "cancelled" | "disposed" | "ack" | "error";
+
+function stateText(kind: NonAnswerKind): string {
   if (kind === "cancelled") return t(K.ask.resultSkipped);
+  if (kind === "disposed") return t(K.ask.resultDisposed);
   if (kind === "ack") return t(K.ask.resultSuperseded);
   return t(K.ask.resultFailed);
 }
 
 /** 折叠态的一行：首题答案摘要，非答案结果用状态文案 */
 export function summaryOf(result: AskResult): string {
-  if (result.kind === "cancelled" || result.kind === "ack" || result.kind === "error") return stateText(result.kind);
+  if (result.kind !== "answers") return stateText(result.kind);
   const first = result.questions[0];
   if (!first) return t(K.ask.resultNoQuestions);
   return t(K.ask.resultSummary, { question: first.header || first.question, answer: answerSummary(result.answers[0]) });
@@ -281,8 +287,8 @@ function QuestionRow(props: { question: AskResultQuestion; answer: () => AskResu
   );
 }
 
-/** 非答案结果的一行安静话（跳过/让位/失败） */
-function StateRow(props: { kind: "cancelled" | "ack" | "error" }) {
+/** 非答案结果的一行安静话（跳过/会话关闭/让位/失败） */
+function StateRow(props: { kind: NonAnswerKind }) {
   const color = () => (props.kind === "error" ? token("destructive") : token("faint"));
   const glyph = props.kind === "ack" ? "steer" : props.kind === "error" ? "alert" : "close";
   return (
@@ -320,7 +326,7 @@ function Body(props: { result: () => AskResult }) {
         }}
       </If>
       <If when={props.result().kind !== "answers"}>
-        {() => <StateRow kind={props.result().kind as "cancelled" | "ack" | "error"} />}
+        {() => <StateRow kind={props.result().kind as NonAnswerKind} />}
       </If>
     </View>
   );

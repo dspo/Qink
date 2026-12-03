@@ -51,11 +51,23 @@ export const TOOL_RESPONSE_TYPE = "zu.tool-response";
 export const SUPERSEDE_RESPONSE = { action: "supersede" } as const;
 
 /**
+ * 会话被主动关闭（gracefulDispose）时对待答提问的取消哨兵：与 SUPERSEDE
+ * 同一落定路径（收据 + 唤醒活等待者），但语义是「会话关闭，提问作废」而非
+ * 「打字接管」。带 `reason` 与页面侧用户自己关卡（`{action:"cancel"}`）区分。
+ */
+export const DISPOSED_RESPONSE = { action: "cancel", reason: "disposed" } as const;
+
+/**
  * 按值判断 supersede 哨兵：跨线到达时是刚 parse 出来的新对象，引用相等会
  * 漏掉。这个值被保留——真实的 ask 答案（option/custom/discuss）不带 `action`。
  */
 export function isSupersedeResponse(response: unknown): boolean {
   return isRecord(response) && response.action === "supersede";
+}
+
+/** 按值判断 dispose 取消哨兵（同上：跨线对象按值判）。 */
+export function isDisposedResponse(response: unknown): boolean {
+  return isRecord(response) && response.action === "cancel" && response.reason === "disposed";
 }
 
 interface ToolCallRef {
@@ -288,6 +300,29 @@ export class AnswerRegistry {
     for (const [toolCallId, resolve] of waiting) {
       this.appendEntry(ASK_ANSWER_TYPE, { toolCallId, response: SUPERSEDE_RESPONSE });
       resolve(SUPERSEDE_RESPONSE);
+    }
+  }
+
+  /**
+   * dispose（主动关闭会话/退出进程）：全部待答提问以「已取消」结算。活等待
+   * 者照 supersede 的路径在进程内结算——先写收据再唤醒，ask 工具据此立即
+   * 返回已取消的 toolResult，turn 落定，gracefulDispose 不必等满宽限（ask 的
+   * execute 故意忽略 abort，不结算它 abort 就永远等不到 idle）。已停车（本轮
+   * 已以 ack 收尾）的提问补写收据让它们退休：主动关闭不该在重开时把已取消
+   * 的问题重新种成卡。只由 dispose 调用——单纯 abort（中断一轮）不经过这里，
+   * 提问保持待答的原语义不变。announce 条目保留：历史不改写。
+   */
+  cancelAll(): void {
+    const waiting = [...this.waiting.entries()];
+    this.waiting.clear();
+    for (const [toolCallId, resolve] of waiting) {
+      this.appendEntry(ASK_ANSWER_TYPE, { toolCallId, response: DISPOSED_RESPONSE });
+      resolve(DISPOSED_RESPONSE);
+    }
+    for (const ask of this.pending()) {
+      if (this.hasReceipt(ask.toolCallId)) continue;
+      this.appendEntry(ASK_ANSWER_TYPE, { toolCallId: ask.toolCallId, response: DISPOSED_RESPONSE });
+      this.hooks.log(`cancelled pending ask ${ask.toolCallId} in ${this.manager.getSessionId()}`);
     }
   }
 

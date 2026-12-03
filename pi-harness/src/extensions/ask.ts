@@ -16,7 +16,10 @@
  *   总会写，重新种卡保持幂等。
  * - 无墙钟超时：用户可以走开。会话关闭 / 进程死亡由信箱的悬空调用修复兜底。
  *   abort signal 被故意忽略：被取消的一轮让提问保持待答，之后的答案仍经
- *   迟答案注入落地。
+ *   迟答案注入落地。例外是 dispose（主动关闭/退出）：信箱把待答提问以
+ *   「已取消」结算（interactions.ts 的 cancelAll），工具据此立即返回——
+ *   否则这轮永远落不定，gracefulDispose 只能等满宽限。单纯 abort 不走
+ *   cancelAll，提问保持待答。
  *
  * 保留标签（`Other`、`Chat about this` 等）由卡片作者负责，模型永不代笔：
  * `execute` 对它们 fail-closed，回一条短错误。
@@ -24,7 +27,7 @@
 
 import { Type, type Static } from "typebox";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { INTERACTIVE_TOOLS, isSupersedeResponse, PENDING_ACK_TEXT } from "../interactions";
+import { INTERACTIVE_TOOLS, isDisposedResponse, isSupersedeResponse, PENDING_ACK_TEXT } from "../interactions";
 import type { ZuExtension } from "../registry";
 
 /** 工具注册名；也是信箱交互注册表的键。 */
@@ -82,6 +85,10 @@ export interface AskExtensionHost {
 
 export const ASK_CANCELLED_TEXT = "The user dismissed the question. Continue without an answer.";
 
+/** dispose 取消的 envelope：措辞与用户关卡区分——责任在会话关闭，不在用户。 */
+export const ASK_DISPOSED_TEXT =
+  "The session was closed while this question was pending; the question was cancelled. Continue without an answer.";
+
 const CONTINUE_CODA = "\nYou can now continue with the user's answers in mind.";
 const NO_ANSWER_TEXT = "(no answer)";
 
@@ -115,6 +122,11 @@ function cancelledResult(): { content: { type: "text"; text: string }[]; details
   return { content: [{ type: "text", text: ASK_CANCELLED_TEXT }], details: { kind: "cancelled" } };
 }
 
+/** dispose 取消的结果：details 单独一态，页面据此渲染「会话关闭」而非「已跳过」。 */
+function disposedResult(): { content: { type: "text"; text: string }[]; details: { kind: "disposed" } } {
+  return { content: [{ type: "text", text: ASK_DISPOSED_TEXT }], details: { kind: "disposed" } };
+}
+
 function acceptAnswers(response: unknown): AskAnswer[] | null {
   if (!isRecord(response)) return null;
   if (response.action !== "accept") return null;
@@ -135,6 +147,11 @@ export function buildAskResult(
     // 那条打进来的消息接管。
     return { content: [{ type: "text", text: PENDING_ACK_TEXT }], details: { kind: "ack" }, terminate: true };
   }
+  if (isDisposedResponse(response)) {
+    // 信箱的哨兵：会话被主动关闭。回一条终局 toolResult 让本轮立即落定——
+    // 不是 ack（不会重种卡，收据已写），也绝不 terminate 唤醒下一轮。
+    return disposedResult();
+  }
   const answers = acceptAnswers(response);
   if (!answers || answers.length !== questions.length) return cancelledResult();
   return {
@@ -145,9 +162,10 @@ export function buildAskResult(
 
 /** 迟答案注入用的文本（信箱注册表的 `describeResponse`）。 */
 export function describeAskResponse(args: unknown, response: unknown): string {
-  // supersede 经注册表到不了这里（它在进程内结算等待者）；仍兜一层，且绝
-  // 不回显 PENDING_ACK_TEXT。
+  // supersede / disposed 经注册表到不了这里（都在进程内结算等待者）；仍兜
+  // 一层，且绝不回显 PENDING_ACK_TEXT。
   if (isSupersedeResponse(response)) return ASK_CANCELLED_TEXT;
+  if (isDisposedResponse(response)) return ASK_DISPOSED_TEXT;
   const questions = questionsFromArgs(args);
   const answers = acceptAnswers(response);
   if (questions && answers && answers.length === questions.length) return askEnvelopeText(questions, answers);

@@ -180,6 +180,7 @@ export const zhCN: Record<string, string> = {
   "app.ask.result.unanswered": "（未回答）",
   "app.ask.result.discuss": "想先讨论",
   "app.ask.result.skipped": "用户跳过了这次提问，模型继续执行。",
+  "app.ask.result.disposed": "会话关闭时提问还未作答，已取消。",
   "app.ask.result.superseded": "用户直接输入了新消息，这轮提问已让位。",
   "app.ask.result.failed": "提问没有完成。",
   "app.ask.result.noQuestions": "没有可显示的问题。",

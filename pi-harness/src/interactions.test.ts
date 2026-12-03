@@ -17,6 +17,7 @@ import {
   ASK_ANNOUNCE_TYPE,
   ASK_ANSWER_TYPE,
   AnswerRegistry,
+  DISPOSED_RESPONSE,
   PENDING_ACK_DETAILS,
   PENDING_ACK_TEXT,
   SUPERSEDE_RESPONSE,
@@ -334,5 +335,79 @@ describe("AnswerRegistry", () => {
     expect(written).toEqual([{ customType: ASK_ANNOUNCE_TYPE, data: { toolCallId: "tc18", args: { question: "?" } } }]);
     // 钩子接管后，会话文件里没有直写出来的公告。
     expect(customEntries(manager, ASK_ANNOUNCE_TYPE).length).toBe(0);
+  });
+
+  test("cancelAll 以已取消结算活等待者并写收据；之后投递命中收据不注入", async () => {
+    const manager = makeManager();
+    appendUser(manager, "go");
+    appendAssistantCalls(manager, [{ id: "tc19", name: "ask_user_question" }]);
+    const registry = new AnswerRegistry(manager, FIXTURE_TOOLS, {
+      inject: async () => {
+        throw new Error("cancelled asks must not inject");
+      },
+      log: () => {},
+    });
+    const resolved: unknown[] = [];
+    registry.announce("tc19", { question: "which?" }, (response) => resolved.push(response));
+    registry.cancelAll();
+    expect(resolved).toEqual([DISPOSED_RESPONSE]);
+    const receipts = customEntries(manager, ASK_ANSWER_TYPE);
+    expect(receipts).toHaveLength(1);
+    expect(receipts[0]!.data).toEqual({ toolCallId: "tc19", response: DISPOSED_RESPONSE });
+    // 重复 cancelAll 是 no-op；迟到的答案命中收据，不注入。
+    registry.cancelAll();
+    expect(customEntries(manager, ASK_ANSWER_TYPE).length).toBe(1);
+    expect(await registry.answer("tc19", { kind: "option", labels: ["sqlite"] })).toEqual({ delivered: "late" });
+    expect(customEntries(manager, ASK_ANSWER_TYPE).length).toBe(1);
+  });
+
+  test("cancelAll 给停车无等待者的提问补收据：主动关闭后重开不再种卡", async () => {
+    const manager = makeManager();
+    appendUser(manager, "go");
+    appendAssistantCalls(manager, [{ id: "tc20", name: "ask_user_question" }]);
+    manager.appendCustomEntry(ASK_ANNOUNCE_TYPE, { toolCallId: "tc20", args: { question: "which?" } });
+    repairDanglingInteractiveCalls(manager, FIXTURE_TOOLS);
+    const registry = new AnswerRegistry(manager, FIXTURE_TOOLS, { inject: async () => {}, log: () => {} });
+    expect(registry.pending().map((ask) => ask.toolCallId)).toEqual(["tc20"]);
+    registry.cancelAll();
+    // 没有活等待者也要留收据：pendingAsksOf 只认收据。
+    const receipts = customEntries(manager, ASK_ANSWER_TYPE);
+    expect(receipts).toHaveLength(1);
+    expect(receipts[0]!.data).toEqual({ toolCallId: "tc20", response: DISPOSED_RESPONSE });
+    expect(registry.pending()).toEqual([]);
+    const reopened = SessionManager.open(sessionFileOf(manager), join(sessionFileOf(manager), ".."));
+    expect(pendingAsksOf(reopened, FIXTURE_TOOLS)).toEqual([]);
+  });
+
+  test("cancelAll 混合形状：活等待与停车提问各结算一次，互不重复", () => {
+    const manager = makeManager();
+    appendUser(manager, "go");
+    appendAssistantCalls(manager, [
+      { id: "tc21", name: "ask_user_question" },
+      { id: "tc22", name: "ask_user_question" },
+    ]);
+    manager.appendCustomEntry(ASK_ANNOUNCE_TYPE, { toolCallId: "tc21", args: { question: "live?" } });
+    manager.appendCustomEntry(ASK_ANNOUNCE_TYPE, { toolCallId: "tc22", args: { question: "parked?" } });
+    const registry = new AnswerRegistry(manager, FIXTURE_TOOLS, { inject: async () => {}, log: () => {} });
+    const resolved: unknown[] = [];
+    registry.announce("tc21", { question: "live?" }, (response) => resolved.push(response));
+    // tc21 在跑（本轮还没收尾），tc22 已停车（ack 收尾）。
+    const ackFor = (toolCallId: string): void => {
+      manager.appendMessage({
+        role: "toolResult",
+        toolCallId,
+        toolName: "ask_user_question",
+        content: [{ type: "text", text: PENDING_ACK_TEXT }],
+        isError: false,
+        details: PENDING_ACK_DETAILS,
+        timestamp: Date.now(),
+      } as unknown as AppendableMessage);
+    };
+    ackFor("tc22");
+    registry.cancelAll();
+    expect(resolved).toEqual([DISPOSED_RESPONSE]);
+    const receipts = customEntries(manager, ASK_ANSWER_TYPE);
+    expect(receipts.map((receipt) => (receipt.data as { toolCallId: string }).toolCallId).sort()).toEqual(["tc21", "tc22"]);
+    expect(registry.pending()).toEqual([]);
   });
 });

@@ -175,6 +175,7 @@ export const en: Record<string, string> = {
   "app.ask.result.unanswered": "(no answer)",
   "app.ask.result.discuss": "Wants to discuss",
   "app.ask.result.skipped": "The user skipped this question; the model continued without an answer.",
+  "app.ask.result.disposed": "The session was closed while this question was pending, so it was cancelled.",
   "app.ask.result.superseded": "The user typed a new message, so this question was superseded.",
   "app.ask.result.failed": "The question did not complete.",
   "app.ask.result.noQuestions": "No questions to show.",

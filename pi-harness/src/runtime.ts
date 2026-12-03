@@ -927,13 +927,20 @@ export class PiSessionRuntime implements SessionRuntime {
   }
 
   /**
-   * 优雅释放（终止契约）：先 abort 在途 turn 并级联打断子代理（archiveCaptain：
-   * 落定标 interrupted、抑止完成唤醒），宽限内等落定再 dispose。dispose 必须
-   * 达到静止而非仅请求静止——宽限到点仍未落定就 dispose 兜底强释
-   * （manager.dispose 级联清理）。会话文件保留，unarchive 可续聊。
+   * 优雅释放（终止契约）：先把待答提问以「已取消」结算（ask 的 execute 忽略
+   * abort，不结算它 turn 落不了），再 abort 在途 turn 并级联打断子代理
+   * （archiveCaptain：落定标 interrupted、抑止完成唤醒），宽限内等落定再
+   * dispose。dispose 必须达到静止而非仅请求静止——宽限到点仍未落定就
+   * dispose 兜底强释（manager.dispose 级联清理）。会话文件保留，unarchive
+   * 可续聊。
    */
   async gracefulDispose(graceMs: number): Promise<void> {
     if (this.disposed) return;
+    // dispose≠interrupt：先让待答提问以「已取消」结算（收据 + 唤醒活等待
+    // 者）。ask 的 execute 故意忽略 abort（见 extensions/ask.ts），不结算它
+    // turn 就不落定，abort 只能白等满宽限。单纯 abort（中断一轮）不经过
+    // 这里，提问保持待答的原语义不受影响。
+    this.answers?.cancelAll();
     if (graceMs > 0) {
       const settle = Promise.all([
         this.session.abort().catch(() => {}),
