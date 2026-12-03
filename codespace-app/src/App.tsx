@@ -3,7 +3,7 @@
  * 状态纪律：目录列表懒加载（展开才 readDir）；已展开目录 + 当前预览文件
  * 登记 watch；fsChanged 刷新受影响的已加载目录；当前预览文件的变更由
  * PreviewSession 自己订阅裁决（干净自刷 / 脏提示 / 自保存对账）。
- * Git 视图：侧栏三标签（文件/变更/历史），仓库状态由 GitStatusSession
+ * Git 视图：侧栏四标签（文件/变更/历史/搜索），仓库状态由 GitStatusSession
  * 防抖刷新；变更点击 → DiffView，历史点提交 → CommitDiffView（gitShow；
  * 仓库级历史是 DAG 泳道图，点提交看全提交 diff）。写侧：变更面板的
  * 暂存/取消暂存/提交经 CommitSession，hunk 级部分暂存经 HunkStageSession
@@ -12,6 +12,9 @@
  * Changelists（IDEA 式变更分组）：分组元数据经 ChangelistSession（CRUD/
  * 归类），按组提交经 ChangelistCommitSession（先 stage 该组未暂存再 commit，
  * 成功后同时刷新 gitStatus + changelists）。
+ * 跨文件搜索：SearchSession（防抖 + generation 作废）驻 App 层，切标签
+ * 不丢查询与结果；点结果行 → 打开文件 + focusLine（token 递增）跳转，
+ * 文件未加载时 Preview 先加载再跳；树/变更/提交的常规选择不带跳转。
  * 主区三态互斥的路由裁决在 selection.ts（纯函数，bun test 直接测）。
  * 会内 UI 态保留：WebEngineView hide 即卸载、页面重载态归零——桥常驻
  * Loader 外，selection/expanded/sideTab 经 ui-state.ts 防抖写桥的 uiState
@@ -24,6 +27,8 @@ import type { CodespaceBridge, GitCommit } from "./bridge/types";
 import { createFsApi, type FsApi } from "./fs";
 import { createGitApi, dirtyDirs, statusByPath, branchLabel, shortHash, type GitApi } from "./git";
 import { createChangelistApi, type ChangelistApi } from "./changelist";
+import { createSearchApi, type SearchApi } from "./search";
+import { INITIAL_SEARCH_SNAPSHOT, SearchSession } from "./search-session";
 import {
   ChangelistCommitSession,
   ChangelistSession,
@@ -61,6 +66,7 @@ import { ChangesPanel } from "./components/ChangesPanel";
 import { DiffView } from "./components/DiffView";
 import { CommitDiffView } from "./components/CommitDiffView";
 import { HistoryPanel } from "./components/HistoryPanel";
+import { SearchPanel } from "./components/SearchPanel";
 
 interface Session {
   bridge: CodespaceBridge;
@@ -68,6 +74,7 @@ interface Session {
   api: FsApi;
   git: GitApi;
   changelist: ChangelistApi;
+  search: SearchApi;
 }
 
 /** 连桥前的空订阅（useSyncExternalStore 需要稳定的函数身份） */
@@ -77,6 +84,7 @@ const initialCommitSnapshot = () => INITIAL_COMMIT_SNAPSHOT;
 const initialHunkSnapshot = () => INITIAL_HUNK_SNAPSHOT;
 const initialChangelistSnapshot = () => INITIAL_CHANGELIST_SNAPSHOT;
 const initialClCommitSnapshot = () => INITIAL_CL_COMMIT_SNAPSHOT;
+const initialSearchSnapshot = () => INITIAL_SEARCH_SNAPSHOT;
 
 export function App() {
   const [session, setSession] = useState<Session | null>(null);
@@ -92,6 +100,8 @@ export function App() {
   const [showHidden, setShowHidden] = useState(false);
   const [sideTab, setSideTab] = useState<SideTab>("files");
   const [stagedView, setStagedView] = useState(false);
+  /** 搜索跳转目标：token 递增使重复点同一行也重新定位；常规选择不带跳转 */
+  const [focusLine, setFocusLine] = useState<{ path: string; line: number; token: number } | null>(null);
 
   // 信号回调里读最新状态：refs 与 state 同步（effect 里赋值）
   const sessionRef = useRef<Session | null>(null);
@@ -144,6 +154,7 @@ export function App() {
           api: createFsApi(rpc),
           git: createGitApi(rpc),
           changelist: createChangelistApi(rpc),
+          search: createSearchApi(rpc),
         };
         sessionRef.current = current;
         // 防抖写桥 + 卸载兜底：WebEngineView hide 即卸载，定时器不跑——
@@ -173,6 +184,7 @@ export function App() {
             setExpanded(new Set([next]));
             setSelection(EMPTY_SELECTION);
             setSideTab("files");
+            setFocusLine(null);
             watchedRef.current = new Set();
             dirTokensRef.current = new Map();
             bridge.reportTitle(baseName(next) || next);
@@ -312,6 +324,21 @@ export function App() {
     clCommitSession ? clCommitSession.subscribe : noopSubscribe,
     clCommitSession ? clCommitSession.getSnapshot : initialClCommitSnapshot,
   );
+  // 搜索会话：随 session/root 重建（root 切换即弃查询与结果）；驻 App 层，
+  // 切侧栏标签不丢状态；防抖 / generation 作废 / fsChanged 重搜在会话内部
+  const searchSession = useMemo(
+    () => (session && root ? new SearchSession(session.search, session.bridge) : null),
+    [session, root],
+  );
+  useEffect(() => {
+    searchSession?.start();
+    return () => searchSession?.stop();
+  }, [searchSession]);
+  const search = useSyncExternalStore(
+    searchSession ? searchSession.subscribe : noopSubscribe,
+    searchSession ? searchSession.getSnapshot : initialSearchSnapshot,
+  );
+
   const setGroupMessage = useCallback(
     (changelistId: string, message: string) => clCommitSession?.setMessage(changelistId, message),
     [clCommitSession],
@@ -358,17 +385,27 @@ export function App() {
 
   const selectFile = useCallback((path: string) => {
     setSelection(routeFile(path));
+    setFocusLine(null);
     sessionRef.current?.bridge.reportTitle(baseName(path));
   }, []);
 
   const selectChange = useCallback((path: string) => {
     setSelection(routeChange(path));
+    setFocusLine(null);
+    sessionRef.current?.bridge.reportTitle(baseName(path));
+  }, []);
+
+  /** 点搜索结果行：打开文件并跳转到行；token 递增使重复点同一行也重新定位 */
+  const selectSearchResult = useCallback((path: string, line: number) => {
+    setSelection(routeFile(path));
+    setFocusLine((prev) => ({ path, line, token: (prev?.token ?? 0) + 1 }));
     sessionRef.current?.bridge.reportTitle(baseName(path));
   }, []);
 
   /** 点提交：文件历史看该提交对该文件的 diff；仓库级（path 空）看全提交 diff */
   const selectCommitFor = useCallback((path: string, commit: GitCommit) => {
     setSelection(routeCommit(path, commit));
+    setFocusLine(null);
     sessionRef.current?.bridge.reportTitle(`${shortHash(commit.hash)} · ${path ? baseName(path) : "仓库历史"}`);
   }, []);
 
@@ -474,6 +511,16 @@ export function App() {
             >
               历史
             </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={sideTab === "search"}
+              className={`side-tab${sideTab === "search" ? " active" : ""}`}
+              onClick={() => setSideTab("search")}
+            >
+              搜索
+              {search.matches.length > 0 && <span className="tab-count">{search.matches.length}</span>}
+            </button>
           </div>
           <div className="side-body">
             {sideTab === "files" && (
@@ -524,6 +571,9 @@ export function App() {
                 onSelectCommit={(commit) => selectCommitFor(selected ?? "", commit)}
               />
             )}
+            {sideTab === "search" && searchSession && (
+              <SearchPanel session={searchSession} root={root} onSelect={selectSearchResult} />
+            )}
           </div>
         </aside>
         <main className="content">
@@ -558,6 +608,7 @@ export function App() {
               isRepo={git.isRepo}
               untracked={gitStatuses.get(selected) === "untracked"}
               statusToken={git.token}
+              focusLine={focusLine && focusLine.path === selected ? focusLine : null}
             />
           ) : (
             <div className="empty">选择左侧文件以预览</div>

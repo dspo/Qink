@@ -1447,6 +1447,21 @@ int run(QQmlApplicationEngine *engine)
             check(!cl3["assignments"].toMap().contains(helloAbs), "changelistDelete：文件归 default");
             const QVariantMap clDelDef = csRpc(36, "changelistDelete", "{\"id\":\"default\"}");
             check(!clDelDef["ok"].toBool(), "changelistDelete：default 不可删");
+
+            // 跨文件搜索：git grep 真跑（命中行号 / 无匹配 / 空查询）
+            const QVariantMap sr = csRpc(37, "search", "{\"query\":\"OMEGA\"}");
+            bool foundOmega = false;
+            for (const QVariant &m : sr["matches"].toList()) {
+                const QVariantMap mm = m.toMap();
+                if (mm["path"].toString().endsWith("/hunks.txt") && mm["line"].toInt() == 25
+                    && mm["text"].toString().contains("OMEGA"))
+                    foundOmega = true;
+            }
+            check(sr["ok"].toBool() && foundOmega, "search：跨文件命中行号");
+            const QVariantMap srNone = csRpc(38, "search", "{\"query\":\"zzz_no_match_zzz\"}");
+            check(srNone["ok"].toBool() && srNone["matches"].toList().isEmpty(), "search：无匹配空列表（exit 1 非错误）");
+            const QVariantMap srEmpty = csRpc(39, "search", "{\"query\":\"   \"}");
+            check(srEmpty["ok"].toBool() && srEmpty["matches"].toList().isEmpty(), "search：空查询空列表");
         }
 
         QDir(qEnvironmentVariable("STEER_STATE_ROOT")).removeRecursively();

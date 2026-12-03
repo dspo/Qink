@@ -289,3 +289,88 @@ describe("changelists（夹具）", () => {
     expect(loaded.assignments).toEqual({ [`${ROOT}/src/util.js`]: "cl-1" });
   });
 });
+
+describe("search（夹具）", () => {
+  test("fixed-string 跨文件命中：path/line/text，路径排序 + 行号升序", () => {
+    const { fs, git } = setup();
+    const result = handle(fs, git, "search", { query: "message" }) as {
+      ok: boolean;
+      matches: { path: string; line: number; text: string }[];
+      truncated: boolean;
+    };
+    expect(result.ok).toBe(true);
+    expect(result.truncated).toBe(false);
+    // 只有 src/main.ts 含 message（三行）
+    expect(result.matches.map((one) => one.path)).toEqual([
+      `${ROOT}/src/main.ts`,
+      `${ROOT}/src/main.ts`,
+      `${ROOT}/src/main.ts`,
+    ]);
+    expect(result.matches.map((one) => one.line)).toEqual([8, 9, 10]);
+    expect(result.matches[0]!.text).toContain("const message");
+  });
+
+  test("默认大小写敏感；caseInsensitive=true 忽略大小写", () => {
+    const { fs, git } = setup();
+    const sensitive = handle(fs, git, "search", { query: "console" }) as { matches: unknown[] };
+    const insensitive = handle(fs, git, "search", { query: "CONSOLE", caseInsensitive: true }) as { matches: unknown[] };
+    expect(sensitive.matches.length).toBeGreaterThan(0);
+    expect(insensitive.matches.length).toBe(sensitive.matches.length);
+    expect((handle(fs, git, "search", { query: "CONSOLE" }) as { matches: unknown[] }).matches).toEqual([]);
+    // 大小写混合命中：Greeter/greeter 都在 insensitive 结果里
+    const mixed = handle(fs, git, "search", { query: "GREETER", caseInsensitive: true }) as { matches: unknown[] };
+    expect(mixed.matches.length).toBeGreaterThan(
+      (handle(fs, git, "search", { query: "greeter" }) as { matches: unknown[] }).matches.length,
+    );
+  });
+
+  test("regex=true 扩展正则；非法正则 → ok:false", () => {
+    const { fs, git } = setup();
+    const result = handle(fs, git, "search", { query: "greet\\(name", regex: true }) as { matches: { line: number }[] };
+    expect(result.matches.length).toBe(2); // 接口声明 + 实现
+    expect((handle(fs, git, "search", { query: "greet(name", regex: true }) as { ok: boolean }).ok).toBe(false);
+    // fixed-string 不解释元字符：字面命中
+    const fixed = handle(fs, git, "search", { query: "greet(name" }) as { matches: unknown[] };
+    expect(fixed.matches.length).toBe(2);
+  });
+
+  test("空查询 / 无匹配 → 空 matches（非错误）", () => {
+    const { fs, git } = setup();
+    expect(handle(fs, git, "search", { query: "" })).toEqual({ ok: true, matches: [], truncated: false });
+    expect(handle(fs, git, "search", { query: "   " })).toEqual({ ok: true, matches: [], truncated: false });
+    expect(handle(fs, git, "search", { query: "绝不存在的词" })).toEqual({ ok: true, matches: [], truncated: false });
+  });
+
+  test("跳过二进制 / 非 UTF-8 / 超大文件（镜像 git grep -I）", () => {
+    const { fs, git } = setup();
+    // blob.bin / legacy-gbk.txt / big.log 都不可文本搜索；bom.txt 可搜
+    const result = handle(fs, git, "search", { query: "content" }) as { matches: { path: string }[] };
+    expect(result.matches.map((one) => one.path)).toEqual([`${ROOT}/bom.txt`]);
+  });
+
+  test("超 limit → truncated:true，matches 截到 limit", () => {
+    const { fs, git } = setup();
+    const result = handle(fs, git, "search", { query: "e", limit: 3 }) as {
+      matches: unknown[];
+      truncated: boolean;
+    };
+    expect(result.matches.length).toBe(3);
+    expect(result.truncated).toBe(true);
+  });
+
+  test("未跟踪文件也命中（--untracked）；末尾换行不报幻影行", () => {
+    const { fs, git } = setup();
+    const result = handle(fs, git, "search", { query: "待办" }) as {
+      matches: { path: string; line: number; text: string }[];
+    };
+    expect(result.matches).toEqual([{ path: `${ROOT}/NOTES.md`, line: 1, text: "# 待办（未跟踪演示文件）" }]);
+    const empty = handle(fs, git, "search", { query: "^$", regex: true }) as { matches: { path: string; line: number }[] };
+    // 各夹具文件末尾换行不算一行；只有真空行命中
+    for (const match of empty.matches) {
+      const node = fs.get(match.path);
+      const lines = node?.kind === "file" ? (node.text ?? "").split("\n") : [];
+      expect(lines[match.line - 1]).toBe("");
+      expect(match.line).toBeLessThan(lines.length);
+    }
+  });
+});

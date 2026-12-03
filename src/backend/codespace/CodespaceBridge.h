@@ -98,6 +98,7 @@ private:
     void doChangelistRename(int id, const QString &root, const QString &clId, const QString &name);
     void doChangelistDelete(int id, const QString &root, const QString &clId);
     void doChangelistAssign(int id, const QString &root, const QString &path, const QString &clId);
+    void doSearch(int id, const QString &root, const QString &query, bool regex, bool caseInsensitive, int limit);
 
     QString m_root;          // canonical 绝对路径
     bool m_dark = false;

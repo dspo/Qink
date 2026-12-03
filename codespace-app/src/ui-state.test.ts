@@ -84,6 +84,11 @@ describe("serializeUiState / restoreUiState 往返", () => {
     expect(restored.sideTab).toBe("history");
   });
 
+  test("search 标签往返（搜索态本身不寄存，只恢复标签）", () => {
+    const json = serializeUiState({ root: ROOT, expanded: [ROOT], selection: EMPTY_SELECTION, sideTab: "search" });
+    expect(restoreUiState(json, ROOT)!.sideTab).toBe("search");
+  });
+
   test("仓库级提交（path 空串）往返", () => {
     const selection = selectCommit("", COMMIT);
     const json = serializeUiState({ root: ROOT, expanded: [ROOT], selection, sideTab: "history" });

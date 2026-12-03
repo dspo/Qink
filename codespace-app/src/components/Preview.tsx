@@ -35,9 +35,12 @@ interface PreviewProps {
   untracked: boolean;
   /** gitStatus 刷新 token：新提交 / 暂存变化时重载 blame */
   statusToken: number;
+  /** 搜索跳转目标行（1-based，token 递增触发重复跳转）；null = 无跳转。
+   * 文件未加载时本组件先走 PreviewSession 加载，文本就绪挂编辑器后跳转 */
+  focusLine?: { line: number; token: number } | null;
 }
 
-export function Preview({ api, bridge, path, root, dark, gitApi, isRepo, untracked, statusToken }: PreviewProps) {
+export function Preview({ api, bridge, path, root, dark, gitApi, isRepo, untracked, statusToken, focusLine }: PreviewProps) {
   // 构造无副作用（不订阅不上报），StrictMode 双渲染丢弃一个也无泄漏
   const session = useMemo(() => new PreviewSession(api, bridge, path), [api, bridge, path]);
   useEffect(() => {
@@ -190,6 +193,7 @@ export function Preview({ api, bridge, path, root, dark, gitApi, isRepo, untrack
             dark={dark}
             readOnly={view.truncated !== null}
             blame={blameLines}
+            focusLine={focusLine}
             onChange={(text) => session.setText(text)}
             onSave={() => void session.save()}
           />

@@ -120,7 +120,8 @@ function iconGlyph(key: string): ReactNode {
   }
 }
 
-function FileIcon({ name, kind }: { name: string; kind: FsEntry["kind"] }) {
+/** 文件类型图标（Tree 行与 SearchPanel 文件组头共用） */
+export function FileIcon({ name, kind }: { name: string; kind: FsEntry["kind"] }) {
   const spec = fileIconFor(name, kind);
   return (
     <svg

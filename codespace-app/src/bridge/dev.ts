@@ -7,6 +7,7 @@
  * URL 参数：?dark=1 强制深色（仅开发夹具；生产页面只读桥的 dark）。
  */
 import { extractRawHunks } from "../git";
+import { searchRegExp } from "../search";
 import { FakeCodespaceBridge } from "./fake";
 import type { CodespaceBridge, FsEntry, FsMethod, GitFile } from "./types";
 
@@ -537,6 +538,34 @@ function handleChangelists(cls: DevChangelists, method: FsMethod, params: Record
   }
 }
 
+/**
+ * search 的夹具模拟（与宿主 GitService.search 契约同形）：对内存文本
+ * 文件逐行匹配（fixed-string / 扩展正则 + 忽略大小写，复用 search.ts 的
+ * searchRegExp 两侧同一语义）；跳过二进制 / 非 UTF-8 / 超大（镜像 -I）；
+ * 空查询 / 无匹配 = 空 matches（非错误）；非法正则 → ok:false；
+ * 超 limit → truncated:true。路径排序 + 行号升序（git grep 输出序）。
+ */
+function handleSearch(fs: Map<string, DevNode>, params: Record<string, unknown>): unknown {
+  const query = String(params.query ?? "");
+  if (!query.trim()) return { ok: true, matches: [], truncated: false };
+  const pattern = searchRegExp(query, params.regex === true, params.caseInsensitive === true);
+  if (!pattern) return { ok: false, error: "非法正则表达式" };
+  const limit = Math.max(1, Math.min(2000, Number(params.limit ?? 200)));
+  const all: { path: string; line: number; text: string }[] = [];
+  for (const path of [...fs.keys()].sort()) {
+    const node = fs.get(path)!;
+    if (node.kind !== "file" || node.text === null || node.nonUtf8) continue;
+    const lines = node.text.split("\n");
+    // 末尾换行产生的空尾巴不是文件行（不报幻影行）
+    if (lines[lines.length - 1] === "") lines.pop();
+    for (let index = 0; index < lines.length; index += 1) {
+      // String.search 忽略 /g 的 lastIndex，逐行判定安全
+      if (lines[index]!.search(pattern) !== -1) all.push({ path, line: index + 1, text: lines[index]! });
+    }
+  }
+  return { ok: true, matches: all.slice(0, limit), truncated: all.length > limit };
+}
+
 /** 超大日志的现生成内容（readRange 按字节窗口切） */
 function bigLogContent(): string {
   const lines: string[] = [];
@@ -624,6 +653,7 @@ export function handle(
     method === "gitCommit"
   )
     return handleGit(fs, git, method, params);
+  if (method === "search") return handleSearch(fs, params);
   const path = String(params.path ?? "");
   const node = fs.get(path);
   if (!node) return { ok: false, error: `路径不存在：${path}` };

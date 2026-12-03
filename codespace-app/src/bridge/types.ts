@@ -136,8 +136,21 @@ export type ChangelistCreateResult = { ok: true; id: string } | FsError;
  * assign 的 changelistId="default" 即取消归类 */
 export type ChangelistWriteResult = { ok: true } | FsError;
 
+/** search 的一条命中（line 是 1-based）；path 是绝对路径，text 是命中行原文 */
+export interface SearchMatch {
+  path: string;
+  line: number;
+  text: string;
+}
+
+/** search 成功：git grep --untracked（跟踪 + 未跟踪文件，跳过二进制）。
+ * params {query, regex?, caseInsensitive?, limit?}——默认 fixed-string，
+ * regex=true 用扩展正则。空查询 / 无匹配 = 空 matches（不是错误）；
+ * 命中数超 limit → truncated:true */
+export type SearchResult = { ok: true; matches: SearchMatch[]; truncated: boolean } | FsError;
+
 /** request 的 method 取值（读五件套 + writeText + git 只读五件套 + git 写四件套
- * + changelists 五件套） */
+ * + changelists 五件套 + search） */
 export type FsMethod =
   | "readDir"
   | "readText"
@@ -158,7 +171,8 @@ export type FsMethod =
   | "changelistCreate"
   | "changelistRename"
   | "changelistDelete"
-  | "changelistAssign";
+  | "changelistAssign"
+  | "search";
 
 /**
  * 页面视角的桥：属性读现值，方法发请求，信号订阅返回退订函数。

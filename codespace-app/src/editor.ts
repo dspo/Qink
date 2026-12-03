@@ -18,9 +18,11 @@
  *  - 程序化整篇替换 setDoc：写前比对（相同即无操作，防 updateListener 回环），
  *    且 addToHistory:false——重载 / 外部刷新不该被 undo 撤回成脏文档；
  *  - blame 内联 gutter：setBlame 经独立 Compartment 挂载 / 移除 blameGutterExtension
- *    （数据走 StateEffect 写 StateField），关闭即整体移除不留占位。
+ *    （数据走 StateEffect 写 StateField），关闭即整体移除不留占位；
+ *  - 搜索跳转 gotoLine：光标定位到行首 + scrollIntoView 居中 + 聚焦
+ *    （行号 clamp 到文档范围，越界防御）。
  */
-import { Compartment, EditorState, Prec, Transaction, type Extension } from "@codemirror/state";
+import { Compartment, EditorSelection, EditorState, Prec, Transaction, type Extension } from "@codemirror/state";
 import { EditorView, drawSelection, highlightSpecialChars, keymap, lineNumbers } from "@codemirror/view";
 import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
 import {
@@ -124,6 +126,8 @@ export interface CodeEditor {
   setDark(dark: boolean): void;
   /** blame 内联 gutter：lines 挂载 / 更新数据；null 整体移除 gutter */
   setBlame(lines: readonly GitBlameLine[] | null): void;
+  /** 跳转到行（1-based，clamp 到文档范围）：光标定位 + 滚动居中 + 聚焦 */
+  gotoLine(line: number): void;
   destroy(): void;
 }
 
@@ -216,6 +220,17 @@ export function createCodeEditor(options: CodeEditorOptions): CodeEditor {
       blameMounted = true;
       hideBlameTooltip(view); // 数据换代：旧 tooltip 可能挂着过期行信息
       view.dispatch({ effects: [...effects, setBlameData.of(lines)] });
+    },
+    gotoLine: (line: number) => {
+      if (destroyed) return;
+      const doc = view.state.doc;
+      const target = Math.max(1, Math.min(Math.floor(line), doc.lines));
+      const pos = doc.line(target).from;
+      view.dispatch({
+        selection: EditorSelection.cursor(pos),
+        effects: EditorView.scrollIntoView(pos, { y: "center" }),
+      });
+      view.focus();
     },
     destroy: () => {
       destroyed = true;

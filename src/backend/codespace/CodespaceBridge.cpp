@@ -215,6 +215,13 @@ void CodespaceBridge::request(int id, const QString &method, const QString &para
         doChangelistAssign(id, m_root, clPath, params.value(QLatin1String("changelistId")).toString());
         return;
     }
+    if (method == QLatin1String("search")) {
+        doSearch(id, m_root, params.value(QLatin1String("query")).toString(),
+                 params.value(QLatin1String("regex")).toBool(),
+                 params.value(QLatin1String("caseInsensitive")).toBool(),
+                 params.value(QLatin1String("limit")).toInt(200));
+        return;
+    }
     const QString abs = resolveInside(path);
     if (abs.isEmpty()) {
         emitResponse(id, {{"ok", false}, {"error", "path outside root or invalid"}});
@@ -512,6 +519,13 @@ void CodespaceBridge::doChangelistDelete(int id, const QString &root, const QStr
 void CodespaceBridge::doChangelistAssign(int id, const QString &root, const QString &path, const QString &clId)
 {
     runFs(id, [root, path, clId] { return ChangelistStore::assign(root, path, clId); });
+}
+
+void CodespaceBridge::doSearch(int id, const QString &root, const QString &query, bool regex, bool caseInsensitive, int limit)
+{
+    runFs(id, [root, query, regex, caseInsensitive, limit] {
+        return GitService::search(root, query, regex, caseInsensitive, limit);
+    });
 }
 
 void CodespaceBridge::watch(const QString &pathsJson)

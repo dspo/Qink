@@ -338,3 +338,44 @@ QVariantMap GitService::stageHunk(const QString &root, const QString &path, cons
         return {{"ok", false}, {"error", res["stderr"].toString().trimmed()}};
     return {{"ok", true}};
 }
+
+QVariantMap GitService::search(const QString &root, const QString &query, bool regex, bool caseInsensitive, int limit)
+{
+    if (query.trimmed().isEmpty())
+        return {{"ok", true}, {"matches", QVariantList{}}, {"truncated", false}};
+    const int cap = std::clamp(limit, 1, 2000);
+    QStringList args = {QStringLiteral("grep"), QStringLiteral("-n"), QStringLiteral("-I"),
+                        QStringLiteral("--no-color"), QStringLiteral("--untracked")};
+    args << (regex ? QStringLiteral("-E") : QStringLiteral("-F"));
+    if (caseInsensitive)
+        args << QStringLiteral("-i");
+    args << QStringLiteral("-e") << query;
+    const QVariantMap res = run(root, args);
+    const int code = res["exitCode"].toInt();
+    // git grep：0=有匹配，1=无匹配（非错误），>1=真错误
+    if (code > 1)
+        return {{"ok", false}, {"error", res["stderr"].toString().trimmed()}};
+    const QString repoTop = QDir(root).canonicalPath();
+    QVariantList matches;
+    bool truncated = false;
+    const QStringList lines = res["stdout"].toString().split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+    for (const auto &line : lines) {
+        // path:line:text（path 不含冒号；text 可含冒号，取前两个冒号分割）
+        const int c1 = line.indexOf(QLatin1Char(':'));
+        const int c2 = line.indexOf(QLatin1Char(':'), c1 + 1);
+        if (c1 <= 0 || c2 <= c1)
+            continue;
+        if (matches.size() >= cap) {
+            truncated = true;
+            break;
+        }
+        const QString rel = line.left(c1);
+        const int ln = line.mid(c1 + 1, c2 - c1 - 1).toInt();
+        matches.append(QVariantMap{
+            {"path", QDir::cleanPath(repoTop + QLatin1Char('/') + rel)},
+            {"line", ln},
+            {"text", line.mid(c2 + 1)},
+        });
+    }
+    return {{"ok", true}, {"matches", matches}, {"truncated", truncated}};
+}

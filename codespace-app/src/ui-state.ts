@@ -13,9 +13,9 @@
 import type { GitCommit } from "./bridge/types";
 import { EMPTY_SELECTION, selectChange, selectCommit, selectFile, type Selection } from "./selection";
 
-export type SideTab = "files" | "changes" | "history";
+export type SideTab = "files" | "changes" | "history" | "search";
 
-const SIDE_TABS: readonly SideTab[] = ["files", "changes", "history"];
+const SIDE_TABS: readonly SideTab[] = ["files", "changes", "history", "search"];
 
 /** 寄存的完整 UI 态（root 是对账键：root 换了寄存即作废） */
 export interface UiState {

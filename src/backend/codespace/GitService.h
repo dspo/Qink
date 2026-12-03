@@ -30,6 +30,9 @@ public:
     // hunk 级部分暂存：单 hunk 补丁 git apply --cached --recount [--reverse]
     // （仅暂存区，原子失败不损）；hunkText 含 @@ 头与原始 +/-/空格 前缀行
     static QVariantMap stageHunk(const QString &root, const QString &path, const QString &hunkText, bool reverse);
+    // 跨文件搜索：git grep -n -I --no-color --untracked [-F|-E] [-i] -e query
+    // → {ok, matches:[{path(绝对), line, text}], truncated}；exit 1=无匹配（非错误）
+    static QVariantMap search(const QString &root, const QString &query, bool regex, bool caseInsensitive, int limit);
 
 private:
     static QString gitExe();

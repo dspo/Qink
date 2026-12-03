@@ -1347,3 +1347,138 @@ body {
   font-size: 11px;
   font-family: var(--sheet-font-mono);
 }
+
+/* --- 搜索面板 -------------------------------------------------------------- */
+
+.search-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--line);
+}
+
+.search-input {
+  width: 100%;
+  background: var(--inset);
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  padding: 5px 8px;
+  color: var(--fg);
+  font: inherit;
+  font-size: 12px;
+}
+
+.search-input:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.search-options {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.search-toggle {
+  flex: none;
+  background: none;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 1px 7px;
+  color: var(--muted);
+  font-family: var(--sheet-font-mono);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.search-toggle:hover {
+  background: var(--hover);
+}
+
+.search-toggle.active {
+  background: var(--sel);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.search-options .icon-button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.search-summary {
+  padding: 6px 10px 2px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.search-truncated {
+  margin: 6px 10px;
+  padding: 4px 8px;
+  border-radius: 5px;
+  background: var(--warn-bg);
+  color: var(--warn-fg);
+  font-size: 12px;
+}
+
+.search-group-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px 2px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.search-group-path {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.search-row {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  width: 100%;
+  padding: 2px 10px 2px 22px;
+  background: none;
+  border: none;
+  color: var(--fg);
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.search-row:hover {
+  background: var(--hover);
+}
+
+.search-line-no {
+  flex: none;
+  min-width: 28px;
+  color: var(--line-number);
+  font-family: var(--sheet-font-mono);
+  font-size: 11px;
+  text-align: right;
+}
+
+.search-line-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: pre;
+  font-family: var(--sheet-font-mono);
+  font-size: 11.5px;
+}
+
+.search-hit {
+  background: var(--warn-bg);
+  color: var(--warn-fg);
+  border-radius: 2px;
+}

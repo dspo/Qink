@@ -4,7 +4,10 @@
  * 双挂载安全）；回调现写进 ref，避免闭包过期。path / readOnly 变化即重建
  * （语言与只读态是创建期配置）；docToken 驱动程序化 setDoc（写前比对防
  * 回环）；dark 经 Compartment 重配，不动文档；blame 数据经 setBlame 投影
- * （path / readOnly 重建后也要重投，effect 依赖里带上重建键）。
+ * （path / readOnly 重建后也要重投，effect 依赖里带上重建键）；
+ * focusLine 驱动搜索跳转（gotoLine）：token 递增使重复点同一行也重新
+ * 定位；effect 声明在创建 / setDoc 之后，文件未加载时 Preview 先加载
+ * 再挂编辑器，挂载轮 focusLine 必在文档就绪后执行。
  */
 import { useEffect, useRef } from "react";
 import type { GitBlameLine } from "../bridge/types";
@@ -19,6 +22,8 @@ interface CodeEditorProps {
   readOnly: boolean;
   /** blame 内联 gutter 数据；null = 关闭（移除 gutter） */
   blame: readonly GitBlameLine[] | null;
+  /** 搜索跳转目标行（1-based）；token 递增触发重复跳转；null = 无跳转 */
+  focusLine?: { line: number; token: number } | null;
   onChange: (text: string) => void;
   onSave: () => void;
 }
@@ -62,6 +67,12 @@ export function CodeEditor(props: CodeEditorProps) {
   useEffect(() => {
     handleRef.current?.setBlame(props.blame);
   }, [props.blame, props.path, props.readOnly]);
+
+  // 搜索跳转：focusLine 变化（token 递增）或编辑器重建后重投；
+  // 声明在创建 / setDoc effect 之后，同一轮 commit 里文档必已就绪
+  useEffect(() => {
+    if (props.focusLine) handleRef.current?.gotoLine(props.focusLine.line);
+  }, [props.focusLine, props.path, props.readOnly]);
 
   return <div className="editor-host" ref={hostRef} />;
 }
