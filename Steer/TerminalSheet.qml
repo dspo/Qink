@@ -13,7 +13,7 @@ import QtQuick
 //     产品关闭路径，任何退出码都关。
 //   - 常驻：切容器/切页签不销毁——session 继续跑；隐藏时 frame 不可见，
 //     Qt Quick 跳过不可见 item 的渲染，但 TerminalItem 不按 shown 门控
-//     update()（shown 目前仅注入留档），body 自身不随隐藏卸载。
+//     update()（shown 仅驱动聚焦跟随），body 自身不随隐藏卸载。
 //   - software 渲染后备（§6.3）：QQuickRhiItem 在 QT_QUICK_BACKEND=software
 //     下不工作——叠占位提示，session 照常跑（lifecycle/自检不依赖渲染）。
 Item {
@@ -25,8 +25,13 @@ Item {
     // SheetHost 注入
     required property string sheetId
     // 是否正被显示（投影 place === 0）。终端不像 WebEngine 那样隐藏即卸载：
-    // 常驻是语义本体（切页签不杀子进程），shown 仅作状态注入留档
+    // 常驻是语义本体（切页签不杀子进程）；shown 驱动聚焦跟随——
+    // 新建与切回终端页签都立即可以键盘输入
     property bool shown: true
+    onShownChanged: {
+        if (shown)
+            term.forceActiveFocus()
+    }
     // 属性上报协议句柄（docs/sheet-handle-protocol.md）
     required property SheetHandle handle
     // 终止契约对象（docs/sheet-termination-protocol.md）：graceful kind 必须实现
@@ -152,6 +157,9 @@ Item {
     Component.onCompleted: {
         // 网格未就绪时 start 挂起到首帧（TerminalItem 内部处理）
         term.start(root.shellPath, root.cwd)
+        // 新建即聚焦（shown 默认 true，onShownChanged 不会再触发）
+        if (root.shown)
+            term.forceActiveFocus()
         // 强释兜底：宽限到点宿主调用，立即销毁（§7.3 forceHook）
         root.lifecycle.forceHook = function() {
             term.terminate(0)

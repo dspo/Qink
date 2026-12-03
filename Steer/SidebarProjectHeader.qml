@@ -1,7 +1,7 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 
-// 项目分组头：caret 折叠 + folder/chat 图标 + 名称 + 计数徽标 + 「+」新建容器入口
+// 项目分组头：caret 折叠 + folder/chat 图标 + 名称 + 「+」新建容器入口
 Rectangle {
     id: headerRoot
 
@@ -58,16 +58,12 @@ Rectangle {
         }
         Text {
             anchors.verticalCenter: parent.verticalCenter
-            width: headerRoot.width - 118
+            width: headerRoot.width - 94
             text: headerRoot.name
             font.pixelSize: 13
             font.weight: Font.DemiBold
             color: Theme.foreground
             elide: Text.ElideRight
-        }
-        CountBadge {
-            anchors.verticalCenter: parent.verticalCenter
-            count: headerRoot.count
         }
     }
 

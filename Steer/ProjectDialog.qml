@@ -19,16 +19,21 @@ Rectangle {
     property string nameDraft: ""
     property string errorText: ""
 
-    function open() {
+    // 开合唯一事实源是 ShellStore.projectDialogOpen（Main.qml 的 visible 绑定它）：
+    // 这里只写状态位，绝不命令式写 visible——命令式写会销毁绑定，
+    // 首次取消/创建之后「新建项目」入口将永久无反应
+    function close() {
+        ShellStore.projectDialogOpen = false
+    }
+    // 显示时重置草稿并聚焦（visible 由状态位绑定驱动，无命令式 open）
+    onVisibleChanged: {
+        if (!visible)
+            return
         nameDraft = ""
         rootsDraft = []
         errorText = ""
         nameInput.text = ""
-        visible = true
         nameInput.forceActiveFocus()
-    }
-    function close() {
-        visible = false
     }
     function urlToPath(u) {
         let s = String(u)
