@@ -17,11 +17,15 @@
     "test": "bun test \"$PWD/pi-harness\" \"$PWD/contracts\" \"$PWD/script\" && bun run test:pi-app && bun run test:codespace",
     "test:pi-app": "cd pi-app && bun test",
     "test:codespace": "cd codespace-app && bun test",
-    "typecheck": "cd contracts && bun run typecheck && cd ../pi-harness && bun run typecheck && cd ../pi-app && bun run typecheck && cd ../codespace-app && bun run typecheck",
+    "typecheck": "cd contracts && bun run typecheck && cd ../pi-harness && bun run typecheck && cd ../pi-app && bun run typecheck && cd ../codespace-app && bun run typecheck && cd .. && bun run typecheck:bundle",
+    "typecheck:bundle": "tsc --noEmit -p script/bundle",
     "dev:pi-app": "cd pi-app && bun run dev:all"
   },
   "devDependencies": {
     "@types/bun": "1.4.5",
+    "@types/react": "19.3.3",
+    "ink": "8.0.0",
+    "react": "19.3.1",
     "typescript": "7.0.2"
   }
 }

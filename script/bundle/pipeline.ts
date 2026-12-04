@@ -1,0 +1,173 @@
+// 打包管线：6 阶段，一比一移植 sh 版的全部步骤与保证（Chinese 注释沿用）。
+// 语义检查失败 throw Error（index 负责发 error 事件并退出）；步骤失败由 Runner 抛 StepError。
+// 主动日志一律英文，且专业、严肃、准确：标签如实反映实际构建器，不臆断、不口语化。
+import {
+  existsSync, lstatSync, rmSync, mkdirSync, readFileSync, accessSync, constants,
+} from "node:fs";
+import { $ } from "bun";
+import type { Config } from "./cli";
+import type { Renderer } from "./events";
+import type { Runner } from "./run";
+import { parseFetchDep } from "./progress";
+import * as macho from "./macho";
+
+export interface Ctx {
+  cfg: Config;
+  r: Renderer;
+  runner: Runner;
+}
+
+const PHASES = 6;
+
+export async function pipeline(ctx: Ctx): Promise<{ result: string; dmg: string }> {
+  const { cfg, r, runner } = ctx;
+  const root = cfg.root;
+  const paths: macho.MachoPaths = { app: cfg.app, macos: cfg.macos, helpers: cfg.helpers };
+
+  // ---- [1/6] 预检 --------------------------------------------------------
+  r.emit({ t: "phase", index: 1, total: PHASES, title: "Preflight" });
+  for (const tool of ["cmake", "ninja", "bun", "codesign", "hdiutil", "ditto"]) {
+    const found = await $`which ${tool}`.text().catch(() => "");
+    if (!found.trim()) throw new Error(`required tool not found: ${tool}`);
+  }
+  r.emit({ t: "detail", text: "required tools present: cmake ninja bun codesign hdiutil ditto" });
+  // node_modules 若是 symlink（worktree 省空间），bun 会穿透链接装进别的 checkout：移除后真装
+  for (const m of [
+    `${root}/node_modules`, `${root}/pi-harness/node_modules`,
+    `${root}/contracts/node_modules`, `${root}/src/thinking/node_modules`,
+  ]) {
+    if (existsSync(m) && lstatSync(m).isSymbolicLink()) {
+      r.emit({ t: "detail", text: `${m} is a symlink; removing so dependencies install into this checkout` });
+      rmSync(m);
+    }
+  }
+
+  // ---- [2/6] 依赖（下载 + 就位）-----------------------------------------
+  // 先下载依赖再编译：bun install 装 JS 依赖；configure 内 FetchContent 拉 C++ 依赖。
+  r.emit({ t: "phase", index: 2, total: PHASES, title: "Dependencies" });
+  // 构建树全清：旧 CMakeCache 可能指向别的 Qt，旧目标文件也不留
+  rmSync(cfg.buildDir, { recursive: true, force: true });
+  mkdirSync(cfg.logDir, { recursive: true });
+  // frozen-lockfile：依赖严格按 bun.lock 钉死，不同步宁可失败也不漂移
+  await runner.run("bun install: workspace (frozen-lockfile)", ["bun", "install", "--frozen-lockfile"], { cwd: root });
+  // thinkingjs 是独立 bun 工程（非根 workspace），自带 esbuild + bun.lock，根 install 不覆盖
+  await runner.run("bun install: thinkingjs (frozen-lockfile)", ["bun", "install", "--frozen-lockfile"], { cwd: `${root}/src/thinking` });
+  const conf = await runner.run(
+    "cmake configure: Release/Ninja, fetch C++ dependencies",
+    ["cmake", "-B", cfg.buildDir, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release"],
+  );
+  // 把 configure 日志里的 FetchContent 下载步提炼成依赖名子行（深层依赖噪音不刷屏）
+  const deps = [
+    ...new Set(
+      (await Bun.file(conf.log).text())
+        .split("\n")
+        .map(parseFetchDep)
+        .filter((x): x is string => !!x),
+    ),
+  ];
+  if (deps.length > 0) r.emit({ t: "detail", text: `fetched dependencies: ${deps.join(" ")}` });
+
+  // macdeployqt 必须与 cmake 实际用的 Qt 同源：从 CMakeCache 的 Qt6_DIR 推前缀，不信 PATH
+  const cache = readFileSync(`${cfg.buildDir}/CMakeCache.txt`, "utf8");
+  const qtMatch = /^Qt6_DIR:PATH=(.*)$/m.exec(cache);
+  if (!qtMatch) throw new Error("Qt6_DIR absent from CMakeCache; cannot locate the Qt used for the build");
+  const qtPrefix = qtMatch[1]!.replace(/\/lib\/cmake\/Qt6$/, "");
+  const macdeployqt = process.env.MACDEPLOYQT || `${qtPrefix}/bin/macdeployqt`;
+  if (!existsSync(macdeployqt)) throw new Error(`macdeployqt not found (${macdeployqt}; override with the MACDEPLOYQT environment variable)`);
+  r.emit({ t: "detail", text: `Qt: ${qtPrefix}` });
+
+  // ---- [3/6] 构建（同工具链分步）----------------------------------------
+  // pi-harness（bun compile）→ pi-app/codespace（vite）→ thinkingjs 业务（esbuild）→ 原生（ninja）
+  r.emit({ t: "phase", index: 3, total: PHASES, title: "Build" });
+  // pi-harness dist 全清重建：copy-wasm 缺 wasm 只警告，残留旧文件会顶包
+  rmSync(`${root}/pi-harness/dist`, { recursive: true, force: true });
+  await runner.run("bun build: pi-harness sidecar (compile, wasm, skills)", ["bun", "run", "build"], { cwd: `${root}/pi-harness` });
+  const harnessBin = `${root}/pi-harness/dist/pi-harness`;
+  if (!existsSync(harnessBin)) throw new Error("pi-harness/dist/pi-harness missing or not executable");
+  accessSync(harnessBin, constants.X_OK);
+  // photon wasm 与 harness 本体一样是 app 的一部分：缺了拒绝出包
+  for (const w of macho.WASMS) {
+    if (!existsSync(`${root}/pi-harness/dist/${w}`)) throw new Error(`pi-harness/dist/${w} missing; copy-wasm could not locate it (verify bun install completed)`);
+  }
+  // 随包技能与 harness 同源：缺了它扩展会宣传一个不存在的技能
+  if (!existsSync(`${root}/pi-harness/dist/skills/todos/SKILL.md`)) throw new Error("pi-harness/dist/skills missing; copy-skills did not run");
+  await runner.run("vite build: pi-app", ["cmake", "--build", cfg.buildDir, "--target", "pi-app-build"]);
+  await runner.run("vite build: codespace-app", ["cmake", "--build", cfg.buildDir, "--target", "codespace-build"]);
+  await runner.run("esbuild: thinkingjs business (business/*.js)", ["cmake", "--build", cfg.buildDir, "--target", "business-build"]);
+  await runner.run("ninja: native C++/Qt (Steer, harness, dependencies, resources, linking)", ["cmake", "--build", cfg.buildDir]);
+
+  // ---- [4/6] 部署 --------------------------------------------------------
+  r.emit({ t: "phase", index: 4, total: PHASES, title: "Deploy" });
+  mkdirSync(cfg.outDir, { recursive: true });
+  rmSync(cfg.app, { recursive: true, force: true });
+  await runner.run(`ditto: app → ${cfg.app}`, ["ditto", `${cfg.buildDir}/Steer.app`, cfg.app]);
+  // macdeployqt：Homebrew Qt 的可选模块 rpath 警告计数后略去，自包含审计才是真兜底
+  const deploy = await runner.run(
+    "macdeployqt: frameworks, QML plugins, WebEngine resources",
+    [macdeployqt, cfg.app, `-qmldir=${root}/Steer`, "-verbose=1"],
+  );
+  const noise = (await Bun.file(deploy.log).text())
+    .split("\n")
+    .filter((l) => l.startsWith("ERROR: Cannot resolve rpath")).length;
+  if (noise > 0) r.emit({ t: "detail", text: `${noise} expected rpath warnings (optional Qt modules not imported by this app); pruned and verified by the self-containment audit — no action required` });
+  // WebEngine helper：符号链接指回主 Frameworks + 绝对引用重写 @rpath
+  await runner.runFn(
+    "WebEngine helper: symlink Frameworks, rewrite absolute references to @rpath",
+    "fix_webengine_helper",
+    (out) => macho.fixWebengineHelper(paths, out),
+  );
+  // sidecar 排在 macdeployqt 之后：其内建签名会把 wasm 当嵌套代码报错；最后统一签名
+  await runner.runFn(
+    "sidecar: install into Contents/Helpers",
+    "place_sidecar",
+    () => macho.placeSidecar(root, cfg.helpers),
+  );
+
+  // ---- [5/6] 审计与签名 --------------------------------------------------
+  r.emit({ t: "phase", index: 5, total: PHASES, title: "Audit & Sign" });
+  await runner.runFn(
+    "strip absolute rpaths (build-machine Homebrew paths)",
+    "strip_abs_rpaths",
+    (out) => macho.stripAbsRpaths(paths, out),
+  );
+  const exeRpaths = await macho.rpathsOf(`${cfg.macos}/Steer`);
+  const audit1 = await macho.auditBundle(paths, exeRpaths);
+  if (audit1.fail.length > 0) {
+    throw new Error(
+      "bundle self-containment audit failed: non-plugin dependencies unresolvable:\n" +
+        audit1.fail.map(([f, ref]) => `${f.replace(`${cfg.app}/`, "")} ${ref}`).join("\n"),
+    );
+  }
+  const prunedNames = macho.prunePlugins(audit1.prune, (l) =>
+    r.emit({ t: "detail", text: l.replace(`${cfg.app}/`, "") }),
+  );
+  await macho.cleanupDeadModules(cfg.app, prunedNames, (l) => r.emit({ t: "detail", text: l }));
+  // 复审：剪完必须零悬空（审计自身的幂等校验）
+  const audit2 = await macho.auditBundle(paths, exeRpaths);
+  if (audit2.fail.length > 0 || audit2.prune.length > 0) {
+    throw new Error(
+      "unresolvable dependencies remain after pruning:\n" +
+        [...audit2.fail.map(([f, ref]) => `${f} ${ref}`), ...audit2.prune].join("\n"),
+    );
+  }
+  r.emit({ t: "detail", text: "audit passed: all dependencies resolvable within the bundle" });
+  await runner.runFn("ad-hoc codesign: sidecar, bundle, verify", "sign_bundle", () => macho.signBundle(paths));
+
+  // ---- [6/6] 打包 --------------------------------------------------------
+  r.emit({ t: "phase", index: 6, total: PHASES, title: "Package" });
+  rmSync(cfg.dmg, { force: true });
+  await runner.run("hdiutil: create dmg", ["hdiutil", "create", "-volname", "Steer", "-srcfolder", cfg.app, "-ov", "-format", "UDZO", "-quiet", cfg.dmg]);
+  // 安装/打开排在所有打包步骤之后：/Applications 拿到的是完整签名产物
+  let result = cfg.app;
+  if (cfg.install) {
+    const dest = "/Applications/Steer.app";
+    rmSync(dest, { recursive: true, force: true });
+    await runner.run(`install → ${dest}`, ["ditto", cfg.app, dest]);
+    result = dest;
+  }
+  if (cfg.open) {
+    r.emit({ t: "detail", text: `open ${result}` });
+    await $`open ${result}`.quiet();
+  }
+  return { result, dmg: cfg.dmg };
+}
