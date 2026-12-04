@@ -39,6 +39,8 @@ Item {
     readonly property alias transcriptView: transcript
     // 验收面：queue/steer 面板句柄（bench 驱动展开/编辑态截图用）
     readonly property alias queuePanel: queueStrip
+    // 验收面：Composer 句柄（截图驱动模型弹层/访问模式等目视路径用）
+    readonly property alias composerItem: composer
 
     // ---- queue/steer 面板（P3-H，UI 篇 §4）----
     // 待发消息快照（[{id, lane, text}]）：real 模式随 ThinkingLink.queueReady 整表
@@ -53,22 +55,15 @@ Item {
     // ---- wave3 冻结契约槽位 ----
     // I 泳道 RowActions.qml：经 rowActionsComp 注入 TranscriptView 行 delegate
     // （用户行编辑/重试等动作面）。
-    // K 泳道 ModelPicker.qml：非 null 时 Loader 渲染于 sheet 头部右侧。
-    // 两槽同款守卫注入：本分支无对应文件 → createComponent 得 Error 组件 →
-    // 槽位保持 null（不实例化不报错）；文件落地即自动外挂，本文件零改动。
-    property Component modelPickerComp: null
-
+    // K 泳道 ModelPicker 自持于 Composer 工具条（装填/接线随 K 组件内聚），
+    // sheet 头部 Loader 与镜像已移除。
     Component.onCompleted: {
         composer.quoteComposer = quoteComposerComp
         const rowActions = Qt.createComponent(Qt.resolvedUrl("RowActions.qml"))
         transcript.rowActionsComp =
             rowActions !== null && rowActions.status === Component.Ready ? rowActions : null
-        const modelPicker = Qt.createComponent(Qt.resolvedUrl("ModelPicker.qml"))
-        modelPickerComp =
-            modelPicker !== null && modelPicker.status === Component.Ready ? modelPicker : null
         if (root.autoOpen)
             root.begin()
-        ThinkingLink.requestModels()
     }
 
     // 「引用并批注」落点：info 经 Composer 托管访问面进 QuoteComposer
@@ -78,16 +73,32 @@ Item {
         composer.addQuote(info)
     }
 
-    // 发送路由（real+mock 同面）：冻结契约 sendUser(text, quotes)；
-    // 运行态按 pi 语义改走 follow-up 队列。mock 模式入队后本地镜像一份（real 由
-    // 业务 dispatch 推 queue 快照回流）
-    function routeSend(text, quotes) {
+    // 发送路由（real+mock 同面）：冻结契约 sendUser(text, quotes)；运行态按
+    // 发送模式路由（C2 冻结契约 sendWithMode(text, mode, quotes)，mode =
+    // "interrupt"|"steer"|"queue"）。C2 运维面未落地时按契约面分解：
+    // interrupt = abort + sendUser、steer = steer、queue = follow-up。
+    // mock 模式入队后本地镜像一份（real 由业务 dispatch 推 queue 快照回流）。
+    function routeSend(text, quotes, mode) {
+        const m = mode === undefined || mode === null || mode === "" ? "queue" : String(mode)
         if (root.busy) {
-            ThinkingPort.followUp(text)
-            if (ThinkingPort.mockMode) {
+            const link = root._queueLink
+            if (link !== null && typeof link.sendWithMode === "function") {
+                link.sendWithMode(text, m, quotes !== null && quotes !== undefined ? quotes : [])
+            } else if (m === "steer") {
+                ThinkingPort.steer(text)
+            } else if (m === "interrupt") {
+                ThinkingPort.abort("interrupt")
+                ThinkingPort.sendUser(text, quotes)
+            } else {
+                ThinkingPort.followUp(text)
+            }
+            if (ThinkingPort.mockMode && m !== "interrupt") {
                 root._mockQueueSeq++
                 root.queueItems = root.queueItems.concat([{
-                    id: "mq" + root._mockQueueSeq, lane: "follow_up", text: text
+                    id: "mq" + root._mockQueueSeq,
+                    lane: m === "steer" ? "steering" : "follow_up",
+                    text: text,
+                    mode: m
                 }])
             }
         } else {
@@ -121,6 +132,34 @@ Item {
             return
         }
         ThinkingLink.queueRemove(id)
+    }
+
+    // queue 行内换模式回流（QueuePanel modeChangeRequested）：real → C2 运维面
+    // queueSetMode（未落地时 no-op，面板徽标回退快照真源）；mock → 直改本地镜像
+    //（mode 与 lane 同步翻转，同一渲染面）。
+    function queueSetMode(id, mode) {
+        const m = mode === "interrupt" || mode === "steer" || mode === "queue" ? mode : "queue"
+        if (ThinkingPort.mockMode) {
+            const next = []
+            for (let i = 0; i < root.queueItems.length; i++) {
+                const it = root.queueItems[i]
+                if (String(it.id) === String(id)) {
+                    next.push({
+                        id: it.id,
+                        lane: m === "steer" ? "steering" : it.lane,
+                        text: it.text,
+                        mode: m
+                    })
+                } else {
+                    next.push(it)
+                }
+            }
+            root.queueItems = next
+            return
+        }
+        const link = root._queueLink
+        if (link !== null && typeof link.queueSetMode === "function")
+            link.queueSetMode(id, m)
     }
 
     // 显式启动：open 会话 + 登记终止兜底钩。sessionId 约定：sheetId
@@ -265,48 +304,7 @@ Item {
         items: root.queueItems
         onEditRequested: (id, text) => root.queueEdit(id, text)
         onRemoveRequested: (id) => root.queueRemove(id)
-    }
-
-    // K 泳道 ModelPicker 外挂槽（wave3 契约）：modelPickerComp null → 不渲染；
-    // 非 null（K 文件落地自动注入，或宿主显式赋值）→ sheet 头部右侧
-    Loader {
-        id: modelPickerLoader
-        anchors.top: parent.top
-        anchors.topMargin: 8
-        anchors.right: parent.right
-        anchors.rightMargin: 44
-        z: 6
-        sourceComponent: root.modelPickerComp
-        // 宿主装填（K 组件契约）：清单/当前路由经 ThinkingLink 运维面装填，
-        // select 接 setModel；缺此接线 picker 恒空态（真机缺陷收口）。
-        // Loader.item 静态类型 QObject：经 var 属性别名做成员访问（运行时即
-        // ModelPicker 冻结契约面 models/current/select）。
-        property var pickerItem: null
-        onLoaded: {
-            pickerItem = item
-            pickerItem.models = Qt.binding(() => root.piModels)
-            pickerItem.current = Qt.binding(() => root.piCurrent)
-            pickerItem.select.connect((provider, modelId) => ThinkingLink.setModel(provider, modelId))
-        }
-    }
-
-    // Pi 模型清单镜像（modelsReady 装填；current 取清单 current 标记项）。
-    property var piModels: []
-    property string piCurrent: ""
-    Connections {
-        target: ThinkingLink
-        function onModelsReady(list) {
-            root.piModels = list
-            let cur = ""
-            for (const m of list) {
-                if (m.current) { cur = m.provider + "/" + m.id; break }
-            }
-            root.piCurrent = cur
-        }
-        function onEvent(type, payload) {
-            if (type === "model_switched" || type === "model_source")
-                ThinkingLink.requestModels()
-        }
+        onModeChangeRequested: (id, mode) => root.queueSetMode(id, mode)
     }
 
     // 选区控制器（P2 注释链路）：坐标根 = 转录视图（菜单贴选区包围盒）
@@ -333,7 +331,8 @@ Item {
         anchors.right: parent.right
         anchors.bottom: parent.bottom
         anchors.margins: 12
-        onCompose: (text, quotes) => root.routeSend(text, quotes)
+        busy: root.busy
+        onCompose: (text, quotes, sendMode) => root.routeSend(text, quotes, sendMode)
     }
 
     // 活态条：busy 时在 composer 上缘给细进度线（Doherty 400ms 反馈）
