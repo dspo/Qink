@@ -211,6 +211,14 @@ QtObject {
         updateStatusCounts()
     }
 
+    // 终端 OSC 9/777 桌面通知（§4.7 parity）：body → 本店信号 → 窗口层
+    // 托盘气泡（Main.qml）。payload 卫生已在 TerminalSession 集中做，这里
+    // 纯转发——通知是窗口级关注，不落 handle（不是页签元数据）
+    signal trayMessageRequested(string title, string body)
+    function requestTrayMessage(title, body) {
+        trayMessageRequested(String(title), String(body))
+    }
+
     // sheet → container 归属（SheetHost 投影需要）
     property var sheetContainer: ({})
     // 常驻 body 层的打开 sheet 列表（增量同步，保 body 不重生）

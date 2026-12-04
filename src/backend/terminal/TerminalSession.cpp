@@ -71,6 +71,27 @@ QString cwdTitleFromPath(const QString &path)
     return name.isEmpty() ? local : name;
 }
 
+// 通知文本卫生（§4.7 parity：OSC 9/777 是进程外文本——terminal.h 程序状态
+// 契约同款忠告，出终端显示前剥 C0/C1 控制符与 Cf 格式字符（含双向排版覆盖，
+// 防假名/排版注入），去首尾空白，超长截断加省略号）
+QString sanitizeNotificationText(const GhosttyString &s, int maxLen)
+{
+    QString text = QString::fromUtf8(reinterpret_cast<const char *>(s.ptr),
+        qsizetype(s.len));
+    QString out;
+    out.reserve(text.size());
+    for (const QChar &ch : text) {
+        const QChar::Category category = ch.category();
+        if (category == QChar::Other_Control || category == QChar::Other_Format)
+            continue;
+        out.append(ch);
+    }
+    out = out.trimmed();
+    if (out.size() > maxLen)
+        out = out.left(maxLen) + QStringLiteral("…");
+    return out;
+}
+
 } // namespace
 
 TerminalSession::TerminalSession(QObject *parent)
@@ -205,7 +226,9 @@ void TerminalSession::start(const QString &shellPath, const QString &cwd,
     applyPaperColors();
 
     // 回调接线：USERDATA 先设（后续回调都经它路由回实例），WRITE_PTY 承担
-    // DA/光标报告等终端应答回写；TITLE/PWD_CHANGED 对应 OSC 0/2、OSC 7
+    // DA/光标报告等终端应答回写；TITLE/PWD_CHANGED 对应 OSC 0/2、OSC 7；
+    // 应用层能力接线（§4.7 parity，PR6）：BELL / CLIPBOARD_WRITE /
+    // CLIPBOARD_READ / DESKTOP_NOTIFICATION / PROGRESS_REPORT
     ghostty_terminal_set(m_terminal, GHOSTTY_TERMINAL_OPT_USERDATA, this);
     ghostty_terminal_set(m_terminal, GHOSTTY_TERMINAL_OPT_WRITE_PTY,
         reinterpret_cast<const void *>(&TerminalSession::trampolineWritePty));
@@ -213,6 +236,16 @@ void TerminalSession::start(const QString &shellPath, const QString &cwd,
         reinterpret_cast<const void *>(&TerminalSession::trampolineTitleChanged));
     ghostty_terminal_set(m_terminal, GHOSTTY_TERMINAL_OPT_PWD_CHANGED,
         reinterpret_cast<const void *>(&TerminalSession::trampolinePwdChanged));
+    ghostty_terminal_set(m_terminal, GHOSTTY_TERMINAL_OPT_BELL,
+        reinterpret_cast<const void *>(&TerminalSession::trampolineBell));
+    ghostty_terminal_set(m_terminal, GHOSTTY_TERMINAL_OPT_CLIPBOARD_WRITE,
+        reinterpret_cast<const void *>(&TerminalSession::trampolineClipboardWrite));
+    ghostty_terminal_set(m_terminal, GHOSTTY_TERMINAL_OPT_CLIPBOARD_READ,
+        reinterpret_cast<const void *>(&TerminalSession::trampolineClipboardRead));
+    ghostty_terminal_set(m_terminal, GHOSTTY_TERMINAL_OPT_DESKTOP_NOTIFICATION,
+        reinterpret_cast<const void *>(&TerminalSession::trampolineDesktopNotification));
+    ghostty_terminal_set(m_terminal, GHOSTTY_TERMINAL_OPT_PROGRESS_REPORT,
+        reinterpret_cast<const void *>(&TerminalSession::trampolineProgressReport));
 
     // 帧快照：与 terminal 同生命周期，GUI 线程私有（PR4 synchronize 直读）
     GhosttyRenderState state = nullptr;
@@ -900,6 +933,214 @@ void TerminalSession::handlePwdChanged()
     m_cwdTitle = cwdTitleFromPath(pwd);
     publishTitleIfChanged();
     emit pwdChanged(pwd);
+}
+
+// ---- 应用层能力接线（§4.7 parity，PR6）：bell / OSC52 / 通知 / 进度 ----
+// 回调红线同上：vt_write 调用栈内同步触发，禁止再 vt_write 同一 terminal；
+// clipboard 回调另有同步契约——reply 必须在回调返回前给出
+
+void TerminalSession::trampolineBell(GhosttyTerminal terminal, void *userdata)
+{
+    Q_UNUSED(terminal);
+    static_cast<TerminalSession *>(userdata)->handleBell();
+}
+
+void TerminalSession::trampolineClipboardWrite(GhosttyTerminal terminal,
+                                               void *userdata,
+                                               const GhosttyClipboardWrite *write)
+{
+    Q_UNUSED(terminal);
+    static_cast<TerminalSession *>(userdata)->handleClipboardWrite(write);
+}
+
+void TerminalSession::trampolineClipboardRead(GhosttyTerminal terminal,
+                                              void *userdata,
+                                              const GhosttyClipboardRead *read)
+{
+    Q_UNUSED(terminal);
+    static_cast<TerminalSession *>(userdata)->handleClipboardRead(read);
+}
+
+void TerminalSession::trampolineDesktopNotification(
+    GhosttyTerminal terminal, void *userdata,
+    const GhosttyTerminalDesktopNotification *notification)
+{
+    Q_UNUSED(terminal);
+    static_cast<TerminalSession *>(userdata)->handleDesktopNotification(notification);
+}
+
+void TerminalSession::trampolineProgressReport(GhosttyTerminal terminal,
+                                               void *userdata,
+                                               const GhosttyTerminalProgressReport *report)
+{
+    Q_UNUSED(terminal);
+    static_cast<TerminalSession *>(userdata)->handleProgressReport(report);
+}
+
+void TerminalSession::handleBell()
+{
+    // 听觉半边（系统提示音）在 TerminalItem::attentionBeep——纯仿真层不碰
+    // QApplication；视觉半边（页签脉冲）由 sheet 侧写 handle.bellAt
+    emit bellReceived();
+}
+
+namespace {
+
+// QClipboard 的 GUI 前提：headless 测试进程（纯 QCoreApplication）没有平台
+// 剪贴板——统一在入口挡掉，回调契约照常答（写 UNSUPPORTED / 读 DENIED）
+QClipboard *guiClipboard()
+{
+    if (!qobject_cast<QGuiApplication *>(QCoreApplication::instance()))
+        return nullptr;
+    return QGuiApplication::clipboard();
+}
+
+} // namespace
+
+void TerminalSession::handleClipboardWrite(const GhosttyClipboardWrite *write)
+{
+    // OSC 52 / iTerm2 OSC 1337 Copy / kitty 5522 写（terminal.h：协议目的地
+    // 归一化后到达）。策略对齐 Ghostty clipboard-write=allow 默认：直接执行
+    // 不询问；reply 必须在回调内给出（不 reply 即视同拒绝）
+    auto finish = [write](GhosttyClipboardWriteResult result) {
+        GhosttyClipboardWriteReply reply =
+            GHOSTTY_INIT_SIZED(GhosttyClipboardWriteReply);
+        reply.result = result;
+        write->reply(write, &reply);
+    };
+
+    QClipboard *clipboard = guiClipboard();
+    if (!clipboard) {
+        finish(GHOSTTY_CLIPBOARD_WRITE_RESULT_UNSUPPORTED);
+        return;
+    }
+
+    // 目的地按 X11 语义映射：STANDARD = 系统剪贴板；SELECTION/PRIMARY 都是
+    // X11 primary selection（QClipboard::Selection 一站）——枚举在协议侧是
+    // 两个归一化桶，X11 语义下指同一 PRIMARY 选区；无选区概念的平台
+    // （macOS/Windows：supportsSelection=false）落 UNSUPPORTED
+    QClipboard::Mode mode = QClipboard::Clipboard;
+    if (write->location != GHOSTTY_CLIPBOARD_LOCATION_STANDARD) {
+        if (!clipboard->supportsSelection()) {
+            finish(GHOSTTY_CLIPBOARD_WRITE_RESULT_UNSUPPORTED);
+            return;
+        }
+        mode = QClipboard::Selection;
+    }
+
+    // contents_len == 0 = 清空目的地（契约：与「零长度表示」是两回事）
+    if (write->contents_len == 0) {
+        clipboard->setText(QString(), mode);
+        finish(GHOSTTY_CLIPBOARD_WRITE_RESULT_SUCCESS);
+        return;
+    }
+
+    // 只接文本表示：首个 text/* 落剪贴板（OSC 52 约定 UTF-8）；纯二进制
+    // 表示（图片等）不在 v1 支持面，落 UNSUPPORTED
+    for (size_t i = 0; i < write->contents_len; ++i) {
+        const GhosttyClipboardContent &content = write->contents[i];
+        const QByteArray mime(reinterpret_cast<const char *>(content.mime.ptr),
+            qsizetype(content.mime.len));
+        if (!mime.startsWith("text/"))
+            continue;
+        const QString text = QString::fromUtf8(
+            reinterpret_cast<const char *>(content.data.ptr),
+            qsizetype(content.data.len));
+        clipboard->setText(text, mode);
+        finish(GHOSTTY_CLIPBOARD_WRITE_RESULT_SUCCESS);
+        return;
+    }
+    finish(GHOSTTY_CLIPBOARD_WRITE_RESULT_UNSUPPORTED);
+}
+
+void TerminalSession::handleClipboardRead(const GhosttyClipboardRead *read)
+{
+    // fail-closed（§4.7 parity 记录缺口：Ghostty 默认 ask，询问 UI 未做前
+    // 未授权读一律 DENIED——OSC 52 答空剪贴板 / OSC 5522 答 EPERM）。唯一
+    // 例外 granted=true：kitty 粘贴流（用户刚粘贴完，terminal.h：后续读带
+    // granted）与会话口令授权——拒绝会打破用户明示动作的粘贴，照契约照单
+    // 供读，不构成未授权泄漏
+    auto finish = [read](GhosttyClipboardReadResult result) {
+        GhosttyClipboardReadReply reply =
+            GHOSTTY_INIT_SIZED(GhosttyClipboardReadReply);
+        reply.result = result;
+        read->reply(read, &reply);
+    };
+
+    if (!read->granted) {
+        finish(GHOSTTY_CLIPBOARD_READ_RESULT_DENIED);
+        return;
+    }
+
+    QClipboard *clipboard = guiClipboard();
+    if (!clipboard) {
+        finish(GHOSTTY_CLIPBOARD_READ_RESULT_DENIED);
+        return;
+    }
+
+    // 只持一种表示：text/plain（文本 MIME 逐个请求都答它——契约：按请求的
+    // MIME 逐项给「剪贴板上有的」表示）。数组与串存活到 reply 返回，作用域
+    // 即契约
+    const QByteArray utf8 = clipboard->text().toUtf8();
+    static const char kTextPlainMime[] = "text/plain";
+    const GhosttyString mime = {
+        reinterpret_cast<const uint8_t *>(kTextPlainMime),
+        qstrlen(kTextPlainMime),
+    };
+
+    QVector<GhosttyClipboardContent> contents;
+    for (size_t i = 0; i < read->mimes_len; ++i) {
+        const QByteArray requested(reinterpret_cast<const char *>(read->mimes[i].ptr),
+            qsizetype(read->mimes[i].len));
+        if (!requested.startsWith("text/"))
+            continue;
+        contents.append(GhosttyClipboardContent{
+            .mime = mime,
+            .data = {
+                reinterpret_cast<const uint8_t *>(utf8.constData()),
+                size_t(utf8.size()),
+            },
+        });
+    }
+
+    GhosttyClipboardReadReply reply =
+        GHOSTTY_INIT_SIZED(GhosttyClipboardReadReply);
+    reply.result = GHOSTTY_CLIPBOARD_READ_RESULT_SUCCESS;
+    if (!contents.isEmpty()) {
+        reply.contents = contents.constData();
+        reply.contents_len = size_t(contents.size());
+    }
+    // targets 列举（kitty 粘贴协商用）：我们只有文本一种 MIME，有文本才列
+    GhosttyString available[1] = { mime };
+    if (read->list && !utf8.isEmpty()) {
+        reply.available = available;
+        reply.available_len = 1;
+    }
+    read->reply(read, &reply);
+}
+
+void TerminalSession::handleDesktopNotification(
+    const GhosttyTerminalDesktopNotification *notification)
+{
+    // OSC 9 / OSC 777 → 品牌 tray 气泡（TerminalSheet → ShellStore →
+    // Main.qml 托盘；跨平台最小实现）。借用串即拷即转，卫生在
+    // sanitizeNotificationText 集中做
+    emit notificationReceived(sanitizeNotificationText(notification->title, 120),
+        sanitizeNotificationText(notification->body, 400));
+}
+
+void TerminalSession::handleProgressReport(
+    const GhosttyTerminalProgressReport *report)
+{
+    // OSC 9;4（ConEmu 语义）→ 进度态。枚举语义直通（0 移除 / 1 确定 /
+    // 2 错误 / 3 不确定 / 4 暂停），percent 库已钳 -1…100；同值重发不刷
+    // 信号（TUI 循环重发同序列是常态）
+    if (int(report->state) == m_progressState
+            && int(report->progress) == m_progressPercent)
+        return;
+    m_progressState = int(report->state);
+    m_progressPercent = int(report->progress);
+    emit progressChanged();
 }
 
 // ---- 背压消费（§5.2）：≤64KB 一块，预算让出，落定刷快照 ----

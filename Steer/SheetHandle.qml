@@ -30,6 +30,15 @@ QtObject {
     property bool failed: false
     // 最近活动时刻（epoch ms）：事件驱动，后台子代理长跑由后端心跳续期
     property real lastActiveAt: 0
+    // ---- 终端 body 的扩展写入口（§9 终端行，PR6 OSC 接线）----
+    // 页签注意力脉冲（BEL → 每次刷新为当前时刻）：读侧据变化重放一次短促
+    // 闪烁；瞬态提醒，不进侧栏聚合
+    property real bellAt: 0
+    // OSC 9;4 进度（ConEmu 语义）：确定态百分比（-1 = 无）与错误态；进行中
+    // （含无百分比的 indeterminate/pause）以 busy 表达——三字段由终端 body
+    // 一处写齐，页签画底缘进度条、侧栏走 busy 聚合
+    property int progressPercent: -1
+    property bool progressError: false
 
     onTitleChanged: {
         const clean = _sanitize(title)

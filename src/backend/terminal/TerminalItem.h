@@ -70,6 +70,11 @@ class TerminalItem : public QQuickItem
     Q_PROPERTY(qreal padding READ padding WRITE setPadding NOTIFY paddingChanged)
     Q_PROPERTY(QString title READ title NOTIFY titleChanged)
     Q_PROPERTY(bool softwareFallback READ softwareFallback NOTIFY softwareFallbackChanged)
+    // OSC 9;4 进度态（TerminalSession 直通，§4.7 parity）：0–4 = REMOVE/SET/
+    // ERROR/INDETERMINATE/PAUSE（ConEmu 语义），percent -1（未给）…100；
+    // 二者同时变化、共用 progressChanged 通知
+    Q_PROPERTY(int progressState READ progressState NOTIFY progressChanged)
+    Q_PROPERTY(int progressPercent READ progressPercent NOTIFY progressChanged)
 
 public:
     explicit TerminalItem(QQuickItem *parent = nullptr);
@@ -95,6 +100,10 @@ public:
     Q_INVOKABLE void terminate(int graceMs);
     // 子进程 pid（诊断/自检：显式关闭优雅释放断言的锚；未起时 -1）
     Q_INVOKABLE qint64 pid() const;
+    // 系统提示音（bell 的听觉半边，§4.7 parity；QApplication::beep）。
+    // 无 QApplication 的进程（headless 纯 QGuiApplication/QCoreApplication
+    // 测试）no-op，offscreen 平台无音频输出
+    Q_INVOKABLE void attentionBeep();
 
     // IME 查询（QQuickItem 声明为 protected virtual，此处提为 public——
     // QQuickTextInput 同款先例；headless 测试直调断言 ImCursorRectangle）
@@ -114,6 +123,8 @@ public:
     void setPadding(qreal logicalPx);
     QString title() const { return m_title; }
     bool softwareFallback() const { return m_softwareFallback; }
+    int progressState() const { return m_progressState; }
+    int progressPercent() const { return m_progressPercent; }
 
     // ---- Qt 键位 → GhosttyKey 映射（纯函数，headless 测试直接断言）----
     static GhosttyKey mapKey(Qt::Key key);
@@ -140,10 +151,15 @@ signals:
     void paddingChanged();
     void titleChanged();
     void softwareFallbackChanged();
+    void progressChanged();
     // session 信号透传（QML 消费）：started 供 body 取 pid 探针 / 自检等起跑；
-    // exited 是终止契约 done() 的前置（proceed → terminate → exited → done）
+    // exited 是终止契约 done() 的前置（proceed → terminate → exited → done）；
+    // bell/通知（§4.7 parity，payload 卫生已在 TerminalSession 做）由
+    // TerminalSheet 落页签脉冲与品牌 tray 气泡
     void started();
     void exited(int code);
+    void bellReceived();
+    void notificationReceived(const QString &title, const QString &body);
 
 protected:
     // 渲染帧入口（渲染线程、GUI 阻塞期）：建帧 + 消脏 + 交给 TerminalFrameNode
@@ -183,6 +199,9 @@ private:
     GlyphAtlas m_atlas;
     TerminalSession *m_session = nullptr; // 子对象：析构由 QObject 层收尸
     QString m_title;
+    // OSC 9;4 进度态镜像（progressChanged 时从 session 取，QML 直读）
+    int m_progressState = 0;    // REMOVE
+    int m_progressPercent = -1; // 未给百分比
     qreal m_fontSize = TerminalFont::kDefaultPixelSize; // 逻辑像素（#8：Paper 13px）
     qreal m_padding = kDefaultPadding; // 逻辑像素（渲染/折算时按 DPR 转设备像素）
     // 最近一次 applyFontMetrics 实际生效的 (DPR, 字号)：windowChanged /

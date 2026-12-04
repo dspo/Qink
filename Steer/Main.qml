@@ -179,6 +179,19 @@ ApplicationWindow {
                 onTriggered: appWin.close()
             }
         }
+
+    }
+
+    // 终端 OSC 9/777 桌面通知（TerminalSheet → ShellStore → 这里，
+    // §4.7 parity）：品牌 tray 气泡，跨平台最小实现（macOS 原生通知中心
+    // 接驳为已记录缺口）。无托盘平台（offscreen 自检）available=false
+    // 直接跳过，showMessage 是 no-op 安全
+    Connections {
+        target: ShellStore
+        function onTrayMessageRequested(title, body) {
+            if (tray.available)
+                tray.showMessage(title, body)
+        }
     }
 
     // ---- 全窗底色（sidebar） ----

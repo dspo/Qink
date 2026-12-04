@@ -24,7 +24,7 @@ flowchart LR
 ```
 
 - 依赖单向：body → handle → 读侧。没有 UI-to-UI 依赖，也没有按 hosting 类型内建标题规则的特判；连 sheet 的承载方式（原生 QML 还是 WebEngine）都不影响页签侧协议。
-- `SheetHandle` 是 QtObject（`Steer/SheetHandle.qml`），字段：`sheetId`、`kind`、`title`、`glyph`、`icon`（图像 URL）、`busy` / `unread` / `failed` / `lastActiveAt`（状态通道，§9）；`badge` 是预留扩展位。
+- `SheetHandle` 是 QtObject（`Steer/SheetHandle.qml`），字段：`sheetId`、`kind`、`title`、`glyph`、`icon`（图像 URL）、`busy` / `unread` / `failed` / `lastActiveAt`（状态通道，§9）、`bellAt` / `progressPercent` / `progressError`（终端 body 的扩展状态写入口，§9 终端行）；`badge` 是预留扩展位。
 - 曾经的方案（页签经 `ShellStore.sheetInfo()` 取 ListModel 条目）废弃：`ListModel.get()` 返回的对象【文档】明确「不保证保持有效，不该用于属性绑定或跨修改存储」，标题一旦动态化该路径即失效。现在唯一注册表是 `ShellStore.sheetHandles`（id → handle），`handleFor(id)` 供宿主与读侧查表。
 
 ## 3. 所有权与生命周期
@@ -64,7 +64,7 @@ body 与 handle 同以 `openSheetsModel` 移除为生命周期终点，同一触
 | QML 原生 | body 自己派生 | `Binding { target: handle }` 或 `onXChanged` | 初值 | 未实现 |
 | 占位 sheet（未实现 kind） | 无 | 不上报 | 静态初值 | 已落地 |
 
-**图标通道（`icon`，图像 URL）现状**：web 浏览器已落地——上报 `WebEngineView.icon`（Qt favicon provider 的内部 URL【文档】；读侧 `Image` 必须设 `sourceSize`，provider 按请求尺寸缩放，不设则给最大分辨率），空则维持上一值。favicon 是真彩品牌资产，不吃主题 tint（有意区别于 Glyph 的 monochrome）。其余 body 不上报，读侧回退 `glyph`；`icon` 不限网络图，body 可上报任意 url（含 qrc 本地资产）。`busy` / `unread` / `failed` / `lastActiveAt` 状态通道已落地（§9），页签条本轮只读标题/图标，容器行是首个消费方。
+**图标通道（`icon`，图像 URL）现状**：web 浏览器已落地——上报 `WebEngineView.icon`（Qt favicon provider 的内部 URL【文档】；读侧 `Image` 必须设 `sourceSize`，provider 按请求尺寸缩放，不设则给最大分辨率），空则维持上一值。favicon 是真彩品牌资产，不吃主题 tint（有意区别于 Glyph 的 monochrome）。其余 body 不上报，读侧回退 `glyph`；`icon` 不限网络图，body 可上报任意 url（含 qrc 本地资产）。`busy` / `unread` / `failed` / `lastActiveAt` 状态通道已落地（§9），页签条本轮只读标题/图标，容器行是首个消费方。终端 body 另写扩展状态（`bellAt` / `progressPercent` / `progressError`，PR6 OSC 接线，§9 终端行）：页签读侧画注意力脉冲与底缘进度条，busy 复用容器行 spinner 聚合。
 
 ## 7. QML 原生 body 的两种等价写法
 
@@ -81,7 +81,7 @@ onSomeStateChanged: handle.title = …
 ## 8. 后续接入清单与定案
 
 - **读侧组合优先级（定案未落地）**：`busy` > `icon` > `glyph`，页签统一应用、不按 kind 特判。
-- **集成终端**：VT 解析提取 OSC 0/2 → 上报 title；`OSC 9;4` 进度状态 → `busy`（页签画原生 spinner，不透传 TUI 动画帧——nerd font 字形是终端内容区里的文本，与页签图标无关）；`OSC 1337` 内联图 → `icon`（届时配一个喂字节的小 image provider）。循环 printf 式高频改标题的节流是写侧责任。若走原生集成，选 VT 解析库须过 license 红线（qtermwidget 系 Konsole 血统，届时核验）；若走 xterm.js-in-WebEngine，其 `onTitleChange` 事件直接可绑，落 §6 第二行。
+- **集成终端**：VT 解析提取 OSC 0/2 → 上报 title（已落地，PR5 三源合成）；`OSC 9;4` 进度状态 → `busy` + `progressPercent`/`progressError`（已落地，PR6：页签画底缘 2px 进度条——确定态按百分比铺宽、错误态整条 destructive——不透传 TUI 动画帧；无百分比的进行中不画条，由容器行 busy spinner 外显）；`OSC 1337` 内联图 → `icon`（届时配一个喂字节的小 image provider，未落地）。`BEL` → `bellAt` 注意力脉冲 + 系统提示音、`OSC 9/777` → 品牌 tray 气泡（已落地，PR6；通知是窗口级关注，不落 handle）。循环 printf 式高频改标题的节流是写侧责任（进度同值重发在 TerminalSession 层去重）。若走原生集成，选 VT 解析库须过 license 红线（qtermwidget 系 Konsole 血统，届时核验）；若走 xterm.js-in-WebEngine，其 `onTitleChange` 事件直接可绑，落 §6 第二行。
 - **session（已落地）**：标题是持久的会话身份状态， 同款（权威状态条目 + 派生投影）——harness 单写者，权威以 `zu.session_title` 自定义条目（带 source）落会话文件，优先级链 `custom > generated > first_input > default`：首条用户消息截断立即上屏，首轮并发的 sidecar 小请求精炼（一次会话一次，写回 CAS），用户 `/rename`（Pi 原生 `set_session_name`）永远赢并短路自动生成；中途话题漂移不重生成，老会话（有历史、无条目）不补写。页面 store 从条目派生 `view.name`（快照与增量同一条推导，占位不覆盖真值），经既有 `reportTitle → 桥 title → handle` 链上页签与侧栏。OSC 带内标题不用于 session（那是 §8 集成终端的通道）。品牌标走 glyph 线稿（`claude`/`codex`/`copilot` 已在 Glyph 库）或 qrc 位图走 `icon`，不捆绑 nerd font（字体补丁 MIT 但基底字体各有 license，核验成本高于自绘）。
 - **窗口标题**：活动 sheet 的 `handle.title` 直读即可，无需新机制。
 
@@ -100,4 +100,13 @@ onSomeStateChanged: handle.title = …
 
 **子代理只读页签（kind `subsession`）的口径差异**：同一 `PiSessionSheet` body 承载，但 `unread` **不适用**——镜像的 `pendingAskCount` 恒 0 且查看器没有「等人」语义，turn 收尾沿也不算新动静（写侧收敛在 `reportUnread()` 一处，对只读页短路）。`busy` 与 `failed` 照镜像活动亮：`running` = 那条 run 在飞，`lastTurnFailed` = run 本身失败（是页签自己的事实，不是 captain 的）。读侧仍不按 kind 特判——上表四个字段对两种页签一律成立。
 
-页签条（TabGroup）本轮不同步 spinner，保持现状；§8 的读侧组合优先级仍是后续接入项。
+**终端 body 的写入口（PR6 OSC 接线，docs/terminal-architecture.md §4.7 parity）**：与上表同通道、另有三个扩展字段，全部由 `TerminalSheet` 一处写：
+
+| 字段 | 语义 | 写侧口径 |
+|---|---|---|
+| `busy` | 终端程序在跑可见进度 | OSC 9;4 state SET/INDETERMINATE/PAUSE → true，REMOVE → false；session 退出清 false。进容器行 `runningCount` 聚合（spinner） |
+| `bellAt` | 页签注意力脉冲 | 每次终端 BEL 刷新为当前 epoch ms；页签读侧据变化重放一次短促 wash（不可见页签不补放——瞬态提醒，不积压）。不进容器行聚合 |
+| `progressPercent` | 确定态进度百分比 | OSC 9;4 state SET 且 percent ≥ 0 → 该值（0–100），其余 −1；页签底缘 2px 进度条按百分比铺宽 |
+| `progressError` | 进度错误态 | OSC 9;4 state ERROR → true，其余 false；页签底缘整条 destructive。不写 `failed`（那是 sheet 级失败语义，进度错误是程序自报的瞬态任务状态） |
+
+页签条（TabGroup）本轮不同步 session spinner，保持现状（§8 读侧组合优先级仍是后续接入项）；终端的 bell 脉冲与进度条是 PR6 落地的页签级读侧，绑定 `handle` 属性直读、不按 kind 特判。

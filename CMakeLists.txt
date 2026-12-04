@@ -1097,10 +1097,43 @@ target_link_libraries(render_test PRIVATE
     Qt6::Gui
     # QML_ELEMENT 注解需要 QtQml 头（同 pty_test/session_test）
     Qt6::Qml
+    # TerminalItem::attentionBeep 的 QApplication::beep（§4.7 parity bell 接线）
+    Qt6::Widgets
     # vt 仿真（TerminalSession 的接线对象）
     ghostty-vt::ghostty-vt
 )
 set_target_properties(render_test PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+)
+
+# ---- osc_wiring_test：终端应用层能力接线 headless 回归（§4.7 parity，PR6）----
+# QGuiApplication + offscreen（绝不打开窗口；OSC 52 剪贴板断言需要 QClipboard，
+# 纯 QCoreApplication 没有平台剪贴板）。覆盖 bell / OSC 52 剪贴板写（含
+# selection 目的地 X11 语义映射）/ OSC 52 读 fail-closed / OSC 9|777 通知
+# （含控制符卫生）/ OSC 9;4 进度态机。与 Steer/session_test 共用同一份
+# TerminalSession/Pty 源码 + vendored 静态库。验证命令：
+# cmake --build build && ./build/osc_wiring_test（逐条 PASS/FAIL，退出码非 0
+# 即失败）
+qt_add_executable(osc_wiring_test
+    src/backend/terminal/osc_wiring_test.cpp
+    src/backend/LoginShellEnv.cpp
+    src/backend/terminal/TerminalSession.cpp
+    src/backend/terminal/Pty.cpp
+    src/backend/terminal/PtyPosix.cpp
+    src/backend/terminal/PtyConPty.cpp
+    src/backend/terminal/TermProfile.cpp
+)
+target_include_directories(osc_wiring_test PRIVATE src/backend)
+target_link_libraries(osc_wiring_test PRIVATE
+    # QGuiApplication/QClipboard（offscreen 平台的进程内剪贴板）
+    Qt6::Gui
+    Qt6::Core
+    # QML_ELEMENT 注解需要 QtQml 头（同 pty_test/session_test）
+    Qt6::Qml
+    # vt 仿真（TerminalSession 的接线对象）
+    ghostty-vt::ghostty-vt
+)
+set_target_properties(osc_wiring_test PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
 )
 

@@ -6,6 +6,7 @@
 
 #include <QByteArray>
 #include <QClipboard>
+#include <QCoreApplication>
 #include <QGuiApplication>
 #include <QHoverEvent>
 #include <QKeyEvent>
@@ -14,6 +15,7 @@
 #include <QQuickWindow>
 #include <QWheelEvent>
 #include <QWindow>
+#include <QtWidgets/QApplication>
 
 namespace {
 #if defined(Q_OS_WIN)
@@ -178,6 +180,16 @@ TerminalItem::TerminalItem(QQuickItem *parent)
         emit titleChanged();
     });
     connect(m_session, &TerminalSession::frameReady, this, &QQuickItem::update);
+    // 应用层能力接线（§4.7 parity，PR6）：bell/通知直通，进度镜像属性后转发
+    connect(m_session, &TerminalSession::bellReceived,
+            this, &TerminalItem::bellReceived);
+    connect(m_session, &TerminalSession::notificationReceived,
+            this, &TerminalItem::notificationReceived);
+    connect(m_session, &TerminalSession::progressChanged, this, [this] {
+        m_progressState = m_session->progressState();
+        m_progressPercent = m_session->progressPercent();
+        emit progressChanged();
+    });
 
     m_blinkTimer = new QTimer(this);
     m_blinkTimer->setInterval(kCursorBlinkHalfMs);
@@ -310,6 +322,15 @@ void TerminalItem::terminate(int graceMs)
 qint64 TerminalItem::pid() const
 {
     return m_session ? m_session->pid() : -1;
+}
+
+void TerminalItem::attentionBeep()
+{
+    // 系统提示音（bell 听觉半边，§4.7 parity）。QApplication::beep 依赖
+    // Widgets 平台集成：headless 测试进程（纯 QGuiApplication/QCoreApplication）
+    // 判空跳过，offscreen 平台无声——不给离屏自检埋响动
+    if (qobject_cast<QApplication *>(QCoreApplication::instance()))
+        QApplication::beep();
 }
 
 void TerminalItem::applyFontMetrics(qreal dprOverride)

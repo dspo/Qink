@@ -49,7 +49,14 @@ class Pty;
 //      TITLE_CHANGED / PWD_CHANGED（OSC 0/2、OSC 7）转 Qt 信号。标题
 //      三源合成（#5 重做）：OSC 源 + Pty 前台命令行源 + cwd 缺省源，
 //      有效标题=OSC>前台命令>cwd，合成结果变才发 titleChanged（Windows 无
-//      追踪源即 OSC>cwd）；
+//      追踪源即 OSC>cwd）。应用层能力接线（§4.7 parity，PR6）：BELL 转
+//      bellReceived；CLIPBOARD_WRITE（OSC 52/1337 Copy/kitty 5522）落
+//      QClipboard（clipboard-write=allow 语义）；CLIPBOARD_READ fail-closed
+//      ——granted（kitty 粘贴流等用户明示授权）照契约供读，其余 DENIED；
+//      DESKTOP_NOTIFICATION（OSC 9/777）卫生后转信号；PROGRESS_REPORT
+//      （OSC 9;4）存进度态发信号。注意：装 CLIPBOARD_READ 即启用 kitty
+//      paste 事件（mode 5522）——paste 到开了该模式的 TUI 改送事件、程序
+//      后续经 granted 读回剪贴板（terminal.h 契约），非 granted 读不受影响；
 //   4. render-state 暴露给渲染层（PR4）：frameReady() 通知 + renderState()
 //      访问器，TerminalItem 在 synchronize()（GUI 线程阻塞）里读快照建行
 //      缓冲，画完整帧后 markFrameConsumed() 消脏。
@@ -187,9 +194,24 @@ public:
     Q_INVOKABLE QString title() const;
     Q_INVOKABLE QString pwd() const;
 
+    // OSC 9;4 进度态（应用层接线，§4.7 parity）：0–4 = REMOVE/SET/ERROR/
+    // INDETERMINATE/PAUSE（GhosttyTerminalProgressState 直通），percent 为
+    // 库已钳制的 -1（未给）…100；progressChanged 与二者同源
+    int progressState() const { return m_progressState; }
+    int progressPercent() const { return m_progressPercent; }
+
 signals:
     void started();
     void failed(const QString &reason);
+    // BEL（OPT_BELL，§4.7 parity）：页签注意力脉冲由 sheet 侧画
+    // （handle.bellAt），系统提示音由 TerminalItem::attentionBeep 承担
+    void bellReceived();
+    // OSC 9 / OSC 777 桌面通知（OPT_DESKTOP_NOTIFICATION）：借用串即拷即转，
+    // 标题/正文已做控制符剥离 + 截断卫生（标题 120 / 正文 400）
+    void notificationReceived(const QString &title, const QString &body);
+    // OSC 9;4 进度（OPT_PROGRESS_REPORT，ConEmu 语义）：与 progressState()/
+    // progressPercent() 同源；同值序列不发（TUI 循环重发不刷信号）
+    void progressChanged();
     // 有效标题变化（#5：三源合成，优先级 OSC 0/2 显式 > Pty 前台命令行
     // （仅 Unix）> cwd 缺省；任一来源变化且合成结果变才发。前后台跳变双向
     // 清 OSC 源（归因启发式：只认当前主体在场期间发的 OSC——命令在跑期间
@@ -212,6 +234,19 @@ private:
                                    const uint8_t *data, size_t len);
     static void trampolineTitleChanged(GhosttyTerminal terminal, void *userdata);
     static void trampolinePwdChanged(GhosttyTerminal terminal, void *userdata);
+    static void trampolineBell(GhosttyTerminal terminal, void *userdata);
+    static void trampolineClipboardWrite(GhosttyTerminal terminal,
+                                         void *userdata,
+                                         const GhosttyClipboardWrite *write);
+    static void trampolineClipboardRead(GhosttyTerminal terminal,
+                                        void *userdata,
+                                        const GhosttyClipboardRead *read);
+    static void trampolineDesktopNotification(GhosttyTerminal terminal,
+                                              void *userdata,
+                                              const GhosttyTerminalDesktopNotification *notification);
+    static void trampolineProgressReport(GhosttyTerminal terminal,
+                                         void *userdata,
+                                         const GhosttyTerminalProgressReport *report);
     // ghostty_terminal_paste 的 MIME 读取回调与它的借用上下文（仅 paste
     // 调用栈内存活：data 指向 pasteText 栈上的 QByteArray，pos 是已读游标）
     struct PasteContextView
@@ -224,6 +259,12 @@ private:
     void handleWritePty(const QByteArray &data);
     void handleTitleChanged();
     void handlePwdChanged();
+    void handleBell();
+    void handleClipboardWrite(const GhosttyClipboardWrite *write);
+    void handleClipboardRead(const GhosttyClipboardRead *read);
+    void handleDesktopNotification(
+        const GhosttyTerminalDesktopNotification *notification);
+    void handleProgressReport(const GhosttyTerminalProgressReport *report);
     // 标题合成（#5 重做）：有效标题 = OSC 非空 ? 它 :（前台命令非空 ? 它 :
     // cwd 缺省）；合成结果变化才 emit titleChanged（三个来源共用这一个出口）
     void publishTitleIfChanged();
@@ -308,4 +349,8 @@ private:
     QString m_foregroundCommand;
     QString m_cwdTitle;
     QString m_effectiveTitle;
+
+    // OSC 9;4 进度态（handleProgressReport 维护；progressChanged 同源）
+    int m_progressState = 0;    // REMOVE（无可见进度）
+    int m_progressPercent = -1; // 未给百分比
 };

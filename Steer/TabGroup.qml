@@ -116,6 +116,36 @@ Item {
                 Behavior on color { ColorAnimation { duration: Theme.motionFast } }
             }
 
+            // 注意力脉冲（终端 BEL → handle.bellAt，§9 终端行）：短暂品牌色
+            // wash 两次淡入淡出（OpacityAnimator 走渲染线程）。动画落在独立
+            // overlay 的 opacity 上，不碰 tabItem.opacity（那里有拖拽隐身
+            // binding，动画式写入会拆绑定）。不可见页签不重放——脉冲是瞬态
+            // 提醒，不积压补放
+            readonly property real bellAt: tabItem.handle.bellAt
+            onBellAtChanged: {
+                if (bellAt <= 0 || !tabItem.visible)
+                    return
+                bellFlash.visible = true
+                bellPulse.restart()
+            }
+            Rectangle {
+                id: bellFlash
+                anchors.fill: parent
+                radius: 13
+                color: Theme.primary
+                opacity: 0
+                visible: false
+                Accessible.ignored: true
+                SequentialAnimation {
+                    id: bellPulse
+                    loops: 2
+                    alwaysRunToEnd: true
+                    OpacityAnimator { target: bellFlash; from: 0; to: 0.3; duration: 110 }
+                    OpacityAnimator { target: bellFlash; from: 0.3; to: 0; duration: 110 }
+                    onStopped: bellFlash.visible = false
+                }
+            }
+
             MouseArea {
                 id: tabMouse
                 anchors.fill: parent
@@ -216,6 +246,25 @@ Item {
                     elide: Text.ElideRight
                     Behavior on color { ColorAnimation { duration: Theme.motionFast } }
                 }
+            }
+
+            // OSC 9;4 进度指示（终端 body 写 handle.progressPercent/progressError，
+            // §9 终端行）：底缘 2px 条——确定态按百分比铺宽（primary），错误态
+            // 整条 destructive；无百分比的进行中（indeterminate/pause）不画条，
+            // 由侧栏容器行 busy spinner 外显（§8 读侧分工）
+            Rectangle {
+                anchors.bottom: parent.bottom
+                anchors.left: parent.left
+                height: 2
+                radius: 1
+                visible: tabItem.handle.progressPercent >= 0
+                    || tabItem.handle.progressError
+                width: tabItem.handle.progressError
+                    ? parent.width
+                    : parent.width * tabItem.handle.progressPercent / 100
+                color: tabItem.handle.progressError ? Theme.destructive : Theme.primary
+                Behavior on width { NumberAnimation { duration: Theme.motionFast } }
+                Accessible.ignored: true
             }
 
             // 关闭按钮：hover 显形

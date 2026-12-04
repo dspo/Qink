@@ -71,6 +71,10 @@ Item {
         onExited: function(code) {
             root.sessionExited = true
             root.exitCode = code
+            // 程序带着进度态退出：清残留（否则 busy/进度条挂在已死的页签上）
+            root.handle.busy = false
+            root.handle.progressError = false
+            root.handle.progressPercent = -1
             // 自然退出（用户敲 exit / 子进程自行消亡，#4 任何退出码）：相态
             // idle = 没有终止编排在场，body 自己走产品关闭路径——closeSheetById
             // → drain（requested → needsTime → proceed；此刻 sessionExited 已
@@ -86,6 +90,30 @@ Item {
         onTitleChanged: {
             if (term.title !== "")
                 root.handle.title = term.title
+        }
+        // bell（§4.7 parity）：页签注意力脉冲（handle.bellAt，§9 终端行）+
+        // 系统提示音（attentionBeep 对无 QApplication 的测试进程 no-op）
+        onBellReceived: {
+            root.handle.bellAt = Date.now()
+            term.attentionBeep()
+        }
+        // OSC 9 / OSC 777 桌面通知（payload 卫生已在 TerminalSession 做）→
+        // 品牌 tray 气泡（ShellStore 信号 → Main.qml 托盘，跨平台最小实现；
+        // macOS 原生通知中心接驳为已记录缺口）
+        onNotificationReceived: function(title, body) {
+            ShellStore.requestTrayMessage(title, body)
+        }
+        // OSC 9;4 进度（ConEmu 语义）→ handle 状态通道（§9 终端行）：
+        // SET/INDETERMINATE/PAUSE 在跑 → busy（侧栏容器行 spinner 聚合外显）；
+        // SET 带百分比 → progressPercent（页签底缘进度条）；ERROR →
+        // progressError（页签 destructive 条）；REMOVE → 三字段全清
+        onProgressChanged: {
+            const state = term.progressState
+            const percent = term.progressPercent
+            const running = state === 1 || state === 3 || state === 4
+            root.handle.busy = running
+            root.handle.progressError = state === 2
+            root.handle.progressPercent = (state === 1 && percent >= 0) ? percent : -1
         }
     }
 

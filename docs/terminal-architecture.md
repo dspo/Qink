@@ -187,6 +187,17 @@ ResumeThread(pi.hThread)
 - env 基底：Unix 复用登录 shell 环境解析（§4.1），应用继承环境打底、探针结果盖写，探针失败/超时/`STEER_PI_NO_LOGIN_ENV=1` 沿用继承环境；探针按登录 shell 路径进程内缓存（成功才缓存，失败/超时不缓存下次重试），应用启动预热（`LoginShellEnv::warmUp`），首个终端/session 起跑时多半已就绪；Windows 取 `GetEnvironmentStrings` 合并注入项，`CreateProcessW` 的 `lpEnvironment` 显式构建。
 - 登录态与 locale：`args` 为空的真实终端以登录 shell 起（argv 追加 `-l`，csh/tcsh 用 `-i`），.zprofile/.zshrc 正常加载；LANG/LC_ALL/LC_CTYPE 全缺时设 `LANG=en_US.UTF-8` 兜底——zsh 依 locale 进多字节模式，这是 CJK 交互的前提。
 - **Windows UTF-8 的准确边界**：ConPTY 终端侧输出流恒为 UTF-8（conhost 把子进程控制台 API 的 UTF-16 翻译成 UTF-8 VT）；直接写 UTF-8 字节到管道的现代工具天然正确。遗留控制台程序的 OEM 代码页行为是子进程自己的事，与 Windows Terminal 行为一致——**v1 不做 `chcp 65001` 注入之类的 hack**，不承诺修复遗留代码页问题。
+- **Ghostty 能力契约 parity（§4.7「身份即能力契约」的应用层账本，PR6 接线）**：`TERM_PROGRAM=ghostty` 认领的能力，应用层落点与缺口逐项对账。vt 解析层能力齐全（回调/选项面见 terminal.h effects 页），差距只在应用层接线：
+
+| 能力 | 协议入口 | 状态 | 应用层落点与语义 |
+|---|---|---|---|
+| Bell | BEL → `OPT_BELL` | ✅ 已接线 | TerminalSession.bellReceived → 页签注意力脉冲（SheetHandle.bellAt，短促 wash 两闪、不可见页签不补放）+ 系统提示音（TerminalItem::attentionBeep → QApplication::beep；headless 进程 no-op） |
+| 剪贴板写 | OSC 52 / OSC 1337 Copy / kitty 5522 → `OPT_CLIPBOARD_WRITE` | ✅ 已接线 | 对齐 Ghostty clipboard-write=allow 默认（不做询问 UI）：首个 text/\* 表示 → QClipboard::setText；目的地按 X11 语义映射——STANDARD→Clipboard，SELECTION/PRIMARY→primary selection（QClipboard::Selection），平台无选区概念（macOS/Windows）落 UNSUPPORTED；contents_len=0 清空目的地；kitty 5522 事务上限（默认 64MiB）由 vt 层把守 |
+| 剪贴板读 | OSC 52 `?` / kitty 5522 → `OPT_CLIPBOARD_READ` | ⚠️ fail-closed | **已记录 parity 缺口**：Ghostty 默认 ask（询问 UI 未做前）——非 granted 读一律 DENIED（OSC 52 答空剪贴板 / OSC 5522 答 EPERM）；唯一例外 granted=true（kitty 粘贴流「用户刚粘贴完」的后续读与会话口令授权——拒绝会打破用户明示动作的粘贴，照契约供 text/plain）。注意：装此回调即启用 kitty paste 事件（mode 5522），paste 到开了该模式的 TUI 改送事件、程序经 granted 读回 |
+| 桌面通知 | OSC 9 / OSC 777 → `OPT_DESKTOP_NOTIFICATION` | ✅ 已接线 | TerminalSession.notificationReceived（标题/正文剥 C0/C1 控制符与 Cf 双向格式字符、截断 120/400）→ ShellStore.trayMessageRequested → 品牌 tray showMessage（Qt.labs.platform，跨平台最小实现；**macOS 原生通知中心接驳为已记录缺口**） |
+| 进度报告 | OSC 9;4 → `OPT_PROGRESS_REPORT` | ✅ 已接线 | ConEmu 语义直通（0 REMOVE / 1 SET / 2 ERROR / 3 INDETERMINATE / 4 PAUSE，percent 库钳 -1…100，同值重发不刷信号）→ SheetHandle 状态通道：SET/INDETERMINATE/PAUSE → busy（侧栏容器行 spinner 聚合外显）、SET 带百分比 → progressPercent（页签底缘 2px 进度条）、ERROR → progressError（页签 destructive 条）；session 退出清残留 |
+| kitty graphics | CSI/OSC 图形协议 | ❌ 缺口 | vt 层可解析，v1 渲染器不画（§6.3），v2 再接（§8 遗留项） |
+| shell integration | OSC 1337 / DSC 133 语义提示 | ❌ 缺口 | 独立后续：未装 `OPT_SEMANTIC_PROMPT`，命令级四步事件（prompt/output/exit）不上报；标题（OSC 0/2）与进度（OSC 9;4）已按协议面独立接线，不依赖它 |
 
 ## 5. VT 仿真层（libghostty-vt）
 
@@ -204,6 +215,11 @@ ResumeThread(pi.hThread)
 | 选区 | `ghostty_terminal_select_word / line / all`、`ghostty_selection_gesture_*` |
 | 粘贴 | `ghostty_terminal_paste`（bracketed paste 由 vt 处理） |
 | 标题（OSC 0/2） | `ghostty_osc_next / command_type / command_data` → SheetHandle.title |
+| Bell（BEL） | `OPT_BELL` → bellReceived → 页签脉冲 + attentionBeep（§4.7 parity） |
+| 剪贴板写（OSC 52/1337/5522） | `OPT_CLIPBOARD_WRITE`（同步回调，回调内 reply）→ QClipboard（§4.7 parity） |
+| 剪贴板读（OSC 52 `?`/5522） | `OPT_CLIPBOARD_READ`（同步回调）→ granted 供读 / 否则 DENIED（§4.7 parity） |
+| 桌面通知（OSC 9/777） | `OPT_DESKTOP_NOTIFICATION` → notificationReceived → tray showMessage |
+| 进度（OSC 9;4） | `OPT_PROGRESS_REPORT` → progressChanged → SheetHandle busy/progressPercent/progressError |
 
 ### 5.2 线程归属：默认 GUI 线程仿真
 
@@ -313,7 +329,7 @@ v2 再加「前台作业在跑 → askUser」：Unix 可 `tcgetpgrp(master)` 判
 
 **做**：文本渲染（ASCII/CJK/emoji fallback）、光标（block/bar/underline + 闪烁）、选区 + 复制、滚回滚动、resize、OSC 标题、bracketed paste、键鼠编码、**IME（commit + 候选框跟随 + preedit overlay）**、graceful 终止、三平台 PTY、TERM/COLORTERM 环境注入。
 
-**不做（v2+）**：kitty graphics 图片、ligature、终端内搜索 UI、关闭时前台作业询问、字体配置 UI、URL 检测点击、实例级 restore 覆盖。
+**不做（v2+）**：kitty graphics 图片、shell integration（语义提示接线）、ligature、终端内搜索 UI、关闭时前台作业询问、字体配置 UI、URL 检测点击、实例级 restore 覆盖、OSC 52 读的 ask 询问 UI（§4.7 parity：现状 fail-closed DENIED）、macOS 原生通知中心接驳（现状 tray showMessage）。
 
 ## 10. 风险与未验证
 
@@ -371,5 +387,5 @@ v2 再加「前台作业在跑 → askUser」：Unix 可 `tcgetpgrp(master)` 判
 - 剪贴板快捷键（#11）：macOS 用 `QKeySequence` 平台标准键（物理 ⌘ 在 Qt 中报 ControlModifier，不能按 MetaModifier 判断）；非 macOS 保留 Ctrl+Shift+C/V，Ctrl+C 恒为 SIGINT；Shift+Insert 是粘贴别名；press/release 对称吞掉已接管的快捷键。
 - 选中即拷贝默认开（#1，无开关）：钩子只在选区完成处（拖拽 release / 双击选词 / 三击选行）写剪贴板；Cmd+A 与 Cmd+C 原有路径保留共存。
 - 自然退出关页签（#4）：用户敲 exit（任何退出码）时 body 相态 idle → closeSheetById 走产品关闭路径，drain 闭环回收资源；drain 在场的退出不重复 close。
-- v1 不做：kitty graphics、ligature、搜索 UI、前台作业询问、字体配置。
+- v1 不做：kitty graphics、shell integration、ligature、搜索 UI、前台作业询问、字体配置、OSC 52 读 ask UI（fail-closed DENIED 顶位，§4.7 parity）、macOS 原生通知中心（tray showMessage 顶位）。
 - 搁置终端保进程停渲染；不驱逐（与 session 同款定案：视图管理永不终止工作，body 常驻无上限）。
