@@ -68,7 +68,7 @@ import {
 import type { Completion } from "@codemirror/autocomplete";
 import { openModelMenuRequest, runSlash, slashCommands, thinkingLevels } from "../slash";
 import { candidateInfoNode, createComposerView, type ComposerEditor } from "../composer-editor";
-import { takeSelectionComments } from "../../store/selection-comments";
+import { selectionCommentsFor, takeSelectionComments } from "../../store/selection-comments";
 import { SelectionCommentChipRow } from "../selection-comments/chip-row";
 import { AskCard } from "./ask-card";
 
@@ -857,9 +857,15 @@ export function ChatComposer(props: {
   /** 这台机器没有模型可点名：目录就绪但空 */
   const modelsUnavailable = () => models()?.status === "ready" && (models()?.data?.providers.length ?? 0) === 0;
   const waiting = () => view()?.sessionState === "waiting_user";
+  /** 有可发的内容（草稿、就绪附件或对话批注）——发送按钮/提交门/三发送道
+   * 共用的单一谓词（防漂移）。quotes-only 亦合法：尾块组装后线上文本非空。 */
+  const hasContent = () =>
+    composerState().draft.trim().length > 0 ||
+    readyAttachments(composerState().attachments).length > 0 ||
+    selectionCommentsFor(props.sessionId).length > 0;
   // 失败的附件不算消息的一部分：既不挡发送，也不进 images
   const canSubmit = () =>
-    (composerState().draft.trim().length > 0 || readyAttachments(composerState().attachments).length > 0) &&
+    hasContent() &&
     !!view() &&
     !modelsUnavailable() &&
     !waiting() &&
@@ -918,8 +924,6 @@ export function ChatComposer(props: {
     editorRef.current?.setText("");
     return true;
   };
-  /** 有可发的内容（草稿或就绪附件）——split 按钮与停止的形态分界。 */
-  const hasContent = () => composerState().draft.trim().length > 0 || readyAttachments(composerState().attachments).length > 0;
   /** 按钮/菜单的直接发送道（取当前草稿）；空闲时各道都降级为普通发送。 */
   const sendVia = (lane: "queue" | "steer" | "interrupt") => {
     if (runDraft()) return;

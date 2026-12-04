@@ -2,7 +2,9 @@
  * 计划节（统一折叠节，docs/composer-dock.md §4/§7）：摘要行沿原 plan-banner
  * 语义——计划还有活没干完时显示当前项（进行中的一步在 braille spinner 下
  * 转动，没有进行的就在下一步下停着）；点击语义从「开侧栏」变为「开合展开体」
- * （侧栏已退役，深操作全内联）。enabled:false（todos 扩展被关）时摘要仍在，
+ * （侧栏已退役，深操作全内联）。全部干完时摘要不退场而是换完成态标识
+ * （绿勾 + 「全部完成 n/n」）：折叠入口常驻，随时可再展开回看/重开/删除/添加
+ * （issue_6）。enabled:false（todos 扩展被关）时摘要仍在，
  * 带 faint 提示——模型侧已经没有 todo_* 可用。
  *
  * 展开体 = 原 plan-panel 的步骤列表与全部编辑能力内迁：散件道在上、任务组
@@ -27,6 +29,7 @@ import {
   planFor,
   planGroupStatus,
   planHasItems,
+  planProgress,
   writeTodo,
   type SessionPlan,
 } from "../../../store/sessions";
@@ -125,12 +128,14 @@ function PlanItemRow(props: { sessionId: string; todo: Todo; onPromote?: () => v
 }
 
 /** when 谓词（layers[] 契约，单一函数）：dock 预算与节内 shown 共用。
- * open 计入：展开着时即使全部干完也保留节（能力守恒：干完的计划仍可
- * 勾选重开/删除），收起后才随「没有当前项」退场。首次 list 应答之前
- * enabled 是 unknown：不画，避免 mount 与首答之间的闪烁。 */
+ * 有计划条目即保留节（无论是否全 done）：折叠态常驻摘要入口，随时可
+ * 再展开回看/重开/删除（issue_6：干完的计划不因折叠而消失）。open 仍计入：
+ * 空计划展开着也保留（添加第一条的入口不因空态被收走）；无任何条目且
+ * 收起时不画（空态不常驻）。首次 list 应答之前 enabled 是 unknown：不画，
+ * 避免 mount 与首答之间的闪烁。 */
 export function planSectionVisible(sessionId: string, open = false): boolean {
   const record = planFor(sessionId);
-  return record !== undefined && record.enabled !== undefined && (planCurrentItem(record.plan) !== null || open);
+  return record !== undefined && record.enabled !== undefined && (planHasItems(record.plan) || open);
 }
 
 export function PlanSection(props: { sessionId: string; open: boolean; onToggle: () => void; bodyMax?: number }) {
@@ -139,6 +144,13 @@ export function PlanSection(props: { sessionId: string; open: boolean; onToggle:
   const record = (): SessionPlan | undefined => planFor(props.sessionId);
   const item = () => (record() ? planCurrentItem(record()!.plan) : null);
   const shown = () => planSectionVisible(props.sessionId, props.open);
+  // 完成态：有条目且全部 done（total 为 0 的空组不算完——那是另一种空态）
+  const allDone = () => {
+    const plan = record()?.plan;
+    if (!plan) return false;
+    const progress = planProgress(plan);
+    return progress.total > 0 && progress.done === progress.total;
+  };
   const file = () => record()?.plan;
   const failure = () => planErrorOf(props.sessionId);
   const submitDraft = () => {
@@ -156,10 +168,21 @@ export function PlanSection(props: { sessionId: string; open: boolean; onToggle:
         summaryLabel={t(K.plan.banner)}
         open={props.open}
         onToggle={props.onToggle}
-        icon={<BrailleSpinner active={item()?.active === true} />}
+        icon={
+          allDone() ? (
+            // 完成态标识：绿勾替静止 braille，与进行态一眼可分
+            <View testID="plan-banner-done" style={{ flex: "none" }}>
+              <Glyph name="check" size={11} tint={token("up")} />
+            </View>
+          ) : (
+            <BrailleSpinner active={item()?.active === true} />
+          )
+        }
         title={
           <Text class="min-w-0 flex-1 text-[11px] text-muted-foreground" numberOfLines={1}>
-            {item()?.title ?? t(K.sheet.planTitle)}
+            {allDone()
+              ? t(K.plan.allDone, planProgress(record()!.plan))
+              : item()?.title ?? t(K.sheet.planTitle)}
           </Text>
         }
         actions={

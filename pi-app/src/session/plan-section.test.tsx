@@ -1,7 +1,8 @@
 /**
  * 计划节的组件测试（原 plan-panel.test 改写：侧栏退役，深操作内迁展开体）：
  * 摘要行的当前项、enabled unknown 不闪卡、enabled false 的 faint 提示、点击
- * 摘要开合展开体；展开体的勾选/promote/remove/添加各发各的 op，应答的计划回画
+ * 摘要开合展开体；全 done 时折叠入口常驻（完成态标识，issue_6）；
+ * 展开体的勾选/promote/remove/添加各发各的 op，应答的计划回画
  * （响应驱动，无乐观补丁），写失败的原因码安静一行。命令断言的是桥上线上的
  * payload。能力守恒对照 docs/composer-dock.md §7：原面板能做的每件事展开体都能做。
  */
@@ -141,19 +142,7 @@ describe("PlanSection 摘要", () => {
     expect(page.queryByTestId("plan-banner-spinner")).not.toBeNull();
   });
 
-  test("没有当前项（全部干完）不画；enabled false 给 faint 提示", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
-    await bind(bridge, PLAN_ALL_DONE);
-    const page = render(<Harness />);
-    expect(page.queryByTestId("plan-banner")).toBeNull();
-    page.unmount();
 
-    const disabled = new FakeSessionBridge(SESSION, "/tmp/workdir");
-    await bind(disabled, PLAN, false);
-    const page2 = render(<Harness />);
-    expect(page2.queryByTestId("plan-banner")).not.toBeNull();
-    expect(page2.queryByTestId("plan-banner-disabled")!.textContent).toContain("已关");
-  });
 
   test("点击摘要开合展开体（原「开面板」语义退役）；再点收起", async () => {
     const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
@@ -177,7 +166,7 @@ describe("PlanSection 摘要", () => {
     expect(node("plan-add-input")).toBeNull();
   });
 
-  test("展开着时全部干完节不消失（原侧栏开着不随横幅退场）；收起后才退场", async () => {
+  test("展开着时全部干完节不消失；收起后摘要仍常驻，再展开可重开/删除/添加", async () => {
     const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
     await bind(bridge);
     const page = render(<Harness initialOpen />);
@@ -192,8 +181,62 @@ describe("PlanSection 摘要", () => {
     // 干完的计划仍可勾选重开（能力守恒）
     expect(node("plan-banner")).not.toBeNull();
     expect(node("plan-toggle-t-2")).not.toBeNull();
+    // 收起：节不退场，摘要换完成态标识（issue_6：回看有门）
     act(() => fireEvent.click(page.queryByTestId("plan-banner")!));
+    expect(page.queryByTestId("plan-banner")).not.toBeNull();
+    expect(page.queryByTestId("plan-banner-done")).not.toBeNull();
+    expect(node("plan-item-t-2")).toBeNull();
+    // 再展开：完整列表回来，勾选重开/删除/添加能力不变
+    act(() => fireEvent.click(page.queryByTestId("plan-banner")!));
+    expect(node("plan-item-t-2")).not.toBeNull();
+    expect(node("plan-remove-t-2")).not.toBeNull();
+    expect(node("plan-add-input")).not.toBeNull();
+    act(() => fireEvent.click(node("plan-toggle-t-2")!));
+    expect(lastWrite(bridge)).toMatchObject({ op: { kind: "update", id: "t-2", status: "pending" } });
+    // 再折叠：仍常驻
+    act(() => fireEvent.click(page.queryByTestId("plan-banner")!));
+    expect(page.queryByTestId("plan-banner")).not.toBeNull();
+  });
+
+  test("全 done 的计划：list 应答重建投影后折叠摘要常驻，绿勾 + 全部完成 n/n", async () => {
+    // bind 走的就是会话装载/重载的 list 应答路径：投影重建后完成态节仍在
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    await bind(bridge, PLAN_ALL_DONE);
+    const page = render(<Harness />);
+    expect(page.queryByTestId("plan-banner")).not.toBeNull();
+    // 完成态标识：绿勾替静止 braille，文案带进度，与进行态一眼可分
+    expect(page.queryByTestId("plan-banner-done")).not.toBeNull();
+    expect(page.queryByTestId("plan-banner-spinner")).toBeNull();
+    expect(page.queryByTestId("plan-banner")!.textContent).toContain("全部完成 1/1");
+    // 折叠态：列表不在；点开完整列表回来
+    expect(node("plan-item-t-2")).toBeNull();
+    act(() => fireEvent.click(page.queryByTestId("plan-banner")!));
+    expect(node("plan-item-t-2")).not.toBeNull();
+  });
+
+  test("空态不常驻：无任何条目且收起时不画；enabled false 给 faint 提示（现状不变）", async () => {
+    const empty: TodoFile = { v: 1, todos: [], groups: [] };
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    await bind(bridge, empty);
+    const page = render(<Harness />);
     expect(page.queryByTestId("plan-banner")).toBeNull();
+    page.unmount();
+    resetStore();
+
+    const disabled = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    await bind(disabled, PLAN, false);
+    const page2 = render(<Harness />);
+    expect(page2.queryByTestId("plan-banner")).not.toBeNull();
+    expect(page2.queryByTestId("plan-banner-disabled")!.textContent).toContain("已关");
+    page2.unmount();
+    resetStore();
+
+    // 全 done + enabled false：完成态标识与 faint 提示共存
+    const doneDisabled = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    await bind(doneDisabled, PLAN_ALL_DONE, false);
+    const page3 = render(<Harness />);
+    expect(page3.queryByTestId("plan-banner-done")).not.toBeNull();
+    expect(page3.queryByTestId("plan-banner-disabled")).not.toBeNull();
   });
 });
 

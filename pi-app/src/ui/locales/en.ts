@@ -34,6 +34,7 @@ export const en: Record<string, string> = {
   "app.plan.disabled": "The model's todo tools are off; the plan stays editable here",
   "app.plan.opFailed": "That edit did not apply (%{reason})",
   "app.plan.byYou": "added by you",
+  "app.plan.allDone": "All done %{done}/%{total}",
   "app.external.pi": "Pi",
   "app.tool.running": "running",
   "app.tool.done": "done",

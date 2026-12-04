@@ -170,6 +170,31 @@ describe("ComposerDock 装配", () => {
     }
   });
 
+  test("完成态计划节常驻停靠坞：摘要占位、预算计入其刚性开销（issue_6）", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    bindBridge(bridge);
+    respond(bridge, "get_state", STATE_DATA);
+    respond(bridge, "get_entries", { entries: [], leafId: null });
+    await act(async () => { await tick(); });
+    const done = { v: 1, todos: [], groups: [{ id: "g-1", title: "交付", todos: [{ id: "t-1", title: "写 dock", status: "done", origin: "agent" }] }] };
+    respond(bridge, "_zu/todos/list", { enabled: true, plan: done });
+    respond(bridge, "_zu/subagents/list", { runs: RUNS });
+    await act(async () => { await tick(); });
+    render(<ComposerDock sessionId={SESSION} />);
+    // 全 done 且收起：摘要仍在（完成态标识），展开体不在
+    expect(node("plan-banner")).not.toBeNull();
+    expect(node("plan-banner-done")).not.toBeNull();
+    expect(node("plan-add-input")).toBeNull();
+    // 两节同现（子代理 + 完成态计划），开子代理：刚性开销 = 2×29 + 1×8 = 66，
+    // 底栏 38 从体预算扣——完成态摘要与活跃节同价计入，不另设让位规则
+    act(() => fireEvent.click(node("subagent-banner")!));
+    const vh = window.innerHeight;
+    const expected = Math.min(240, Math.max(96, vh * 0.35 - 66 - 38));
+    const body = node("subagent-banner")!.parentElement!.querySelector("[data-scroll-more]") as HTMLElement;
+    expect(body).not.toBeNull();
+    expect(body.style.maxHeight).toBe(`${expected}px`);
+  });
+
   test("节草稿跨退场存活：极矮视口卸载后回来，计划添加框里的字还在", async () => {
     const original = window.innerHeight;
     try {

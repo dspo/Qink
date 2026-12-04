@@ -10,6 +10,7 @@ import { FakeSessionBridge } from "../bridge/fake";
 import { ChatView } from "./chat-view";
 import { bindBridge, resetStore, retrySession, send, viewFor } from "../store/sessions";
 import { transcriptRows } from "../store/transcript";
+import { appendUserSelectTail } from "@steer/pi-contracts";
 
 const SESSION = "test-session";
 
@@ -723,5 +724,15 @@ describe("Store 的行模型接线", () => {
     await mountLoaded();
     const rows = transcriptRows(viewFor(SESSION)!.transcript);
     expect(rows.map((row) => row.kind)).toEqual(["user", "assistant", "note"]);
+  });
+});
+
+describe("quotes-only 用户横幅", () => {
+  test("无可见正文仅批注：引用块渲染，复制钮照画（纯图片才不画）", async () => {
+    const tail = appendUserSelectTail("", [{ text: "被选原文", comment: "这里要改" }]);
+    const { page } = await mountLoaded(tail, "答复", false);
+    expect(page.queryByTestId("user-quotes")).not.toBeNull();
+    expect(page.queryByTestId("user-quote-1")?.textContent).toContain("被选原文");
+    expect(page.queryByTestId("user-copy")).not.toBeNull();
   });
 });

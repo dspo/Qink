@@ -5,7 +5,8 @@
  *
  * 一条批注 = 被选原文 + 可选评论 + 定位（来源行 id 与文字锚点，仅渲染层使用，
  * 不进发送载荷）。发送时整表 take（读+清）——批注随消息走，composer 里不留
- * 已发送的条目；RPC 失败由调用方 restore 回来（话不能悄悄丢，chip 同理）。
+ * 已发送的条目；RPC 失败时内容（含 quotes）留在乐观行、错误挂视图（话不悄悄丢，
+ * 也不回作用域——避免与乐观行重复）。restore 只服务于编辑移回（takeEntryForEdit）。
  *
  * 编号 = 列表位置（index+1），正文标记、chip 列表、编辑卡三处共用同一顺序。
  * 追加走 contracts 的 appendUserSelectItem（同段重复=更新原条目，条数/总长
@@ -111,7 +112,11 @@ export function takeSelectionComments(id: string): SelectionCommentItem[] {
   return current;
 }
 
-/** 发送失败时整表送回（话不能悄悄丢；超限被拒时静默放弃，错误已挂视图） */
+/**
+ * 编辑移回时整表送回作用域（唯一调用点 takeEntryForEdit：chips 复现，可再改
+ * 再随消息发；超限被拒的条目静默放弃）。发送失败不走这里——失败内容留在
+ * 乐观行、错误挂视图，不回作用域（避免与乐观行重复）。
+ */
 export function restoreSelectionComments(id: string, items: readonly SelectionCommentItem[]): void {
   if (items.length === 0) return;
   let next = selectionCommentsFor(id);

@@ -55,6 +55,7 @@ import {
   type SessionView,
 } from "./sessions";
 import { transcriptRows } from "./transcript";
+import type { SelectionCommentItem } from "./selection-comments";
 
 const SESSION = "11111111-2222-3333-4444-555555555555";
 
@@ -1862,5 +1863,77 @@ describe("上下文组成（_zu/context/composition）", () => {
     expect(contextCompositionFor(SESSION)?.enabled).toBe(true);
     resetStore();
     expect(sessionContextComposition.value).toEqual({});
+  });
+});
+
+describe("quotes-only 三道门", () => {
+  const QUOTES: SelectionCommentItem[] = [{ id: "sel:1", messageId: "m1", text: "被选原文", comment: "这里要改" }];
+  const sentOf = (bridge: FakeSessionBridge) => bridge.sent.map((line) => JSON.parse(line));
+
+  test("send quotes-only：prompt 尾块非空，乐观行带 quotes、正文空；三者全空仍拒发", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    bindBridge(bridge);
+    await loadSnapshot(bridge, [], null);
+    send("", [], QUOTES);
+    const prompts = sentOf(bridge).filter((m) => m.type === "prompt");
+    expect(prompts.length).toBe(1);
+    expect(prompts[0].message).toContain("# userselect:");
+    expect(prompts[0].message).toContain("被选原文");
+    const rows = viewFor(SESSION)!.transcript.entries.filter((row) => row.kind === "user");
+    expect(rows.at(-1)).toMatchObject({ text: "", quotes: [{ text: "被选原文", comment: "这里要改" }] });
+    send("", [], []);
+    expect(sentOf(bridge).filter((m) => m.type === "prompt").length).toBe(1);
+  });
+
+  test("运行中：queueMessage quotes-only 入暂存；steerMessage quotes-only 走引导道（wire 非空可认领）", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    bindBridge(bridge);
+    await loadSnapshot(bridge, [], null);
+    bridge.pushLine(JSON.stringify({ type: "agent_start" }));
+    queueMessage("", [], QUOTES);
+    expect(stagingFor(SESSION).entries[0]).toMatchObject({ text: "", steer: false });
+    expect(stagingFor(SESSION).entries[0].quotes).toHaveLength(1);
+    steerMessage("", [], QUOTES);
+    const steers = sentOf(bridge).filter((m) => m.type === "steer");
+    expect(steers.length).toBe(1);
+    expect(steers[0].message).toContain("# userselect:");
+    expect(stagingFor(SESSION).entries[1]).toMatchObject({ text: "", steer: true });
+    expect(stagingFor(SESSION).entries[1].wire).toContain("# userselect:");
+  });
+
+  test("运行中：interruptMessage quotes-only 经 _zu/interrupt 带尾块", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    bindBridge(bridge);
+    await loadSnapshot(bridge, [], null);
+    bridge.pushLine(JSON.stringify({ type: "agent_start" }));
+    interruptMessage("", [], QUOTES);
+    const interrupts = sentOf(bridge).filter((m) => m.type === "_zu/interrupt");
+    expect(interrupts.length).toBe(1);
+    expect(interrupts[0].message).toContain("# userselect:");
+    expect(interrupts[0].message).toContain("被选原文");
+  });
+
+  test("toggleEntrySteer：排队→引导经 wire（批注尾块不丢）；quotes-only 亦可转", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    bindBridge(bridge);
+    await loadSnapshot(bridge, [], null);
+    bridge.pushLine(JSON.stringify({ type: "agent_start" }));
+    queueMessage("可见正文", [], QUOTES);
+    const first = stagingFor(SESSION).entries[0]!.id;
+    toggleEntrySteer(first);
+    const steers = sentOf(bridge).filter((m) => m.type === "steer");
+    expect(steers.length).toBe(1);
+    expect(steers[0].message).toContain("可见正文");
+    expect(steers[0].message).toContain("# userselect:");
+    expect(stagingFor(SESSION).entries[0]).toMatchObject({ steer: true });
+    expect(stagingFor(SESSION).entries[0].wire).toContain("# userselect:");
+
+    queueMessage("", [], QUOTES);
+    const second = stagingFor(SESSION).entries[1]!.id;
+    toggleEntrySteer(second);
+    expect(stagingFor(SESSION).entries[1]).toMatchObject({ steer: true });
+    const steers2 = sentOf(bridge).filter((m) => m.type === "steer");
+    expect(steers2.length).toBe(2);
+    expect(steers2[1].message).toContain("# userselect:");
   });
 });

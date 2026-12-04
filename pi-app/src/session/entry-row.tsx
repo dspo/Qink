@@ -7,6 +7,7 @@
  * #12416 的先例）：单条助手文本超过上限时只渲染开头、给「显示全部」的展开。
  */
 import { useSignal } from "@preact/signals-react";
+import { appendUserSelectTail } from "@steer/pi-contracts";
 import { signal } from "@preact/signals-core";
 import { useRef } from "react";
 import { If, Text, View } from "../ui/nsh";
@@ -104,12 +105,16 @@ const BODY_STYLES: MarkdownStyles = {
 function UserBanner(props: { entry: () => Entry & { kind: "user" } }) {
   const entry = () => props.entry();
   const images = () => (entry().images ?? []).filter((image) => imageDataUri(image));
+  const quotes = () => entry().quotes ?? [];
+  // 复制口径：带批注的复制全文（可见正文＋userselect 尾块，与线上文本同构）；
+  // quotes-only 亦有可复制内容，复制钮照画（纯图片才不画）
+  const copyText = () => (quotes().length > 0 ? appendUserSelectTail(entry().text, quotes()) : entry().text);
   const enlarged = useSignal<number | null>(null);
   return (
     <View
       testID="user-message"
       class="rounded-md bg-muted"
-      accessibilityLabel={entry().text || (images().length > 0 ? t(K.session.imageAttachment) : "")}
+      accessibilityLabel={entry().text || (images().length > 0 ? t(K.session.imageAttachment) : quotes().length > 0 ? t(K.selections.historyTitle) : "")}
       style={{
         borderRadius: 6,
         borderLeftWidth: 3,
@@ -144,12 +149,12 @@ function UserBanner(props: { entry: () => Entry & { kind: "user" } }) {
         />
       </If>
       {/* 纯图片的消息没有可复制的文字：复制按钮不画 */}
-      <If when={!!entry().text}>
+      <If when={!!entry().text || quotes().length > 0}>
         <CopyButton
           testID="user-copy"
           flashKey={() => `user:${entry().id}`}
           label={t(K.session.copy)}
-          text={() => entryText(entry())}
+          text={copyText}
           offset={-2}
         />
       </If>

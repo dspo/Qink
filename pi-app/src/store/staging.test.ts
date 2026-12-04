@@ -4,6 +4,7 @@
  */
 import { beforeEach, describe, expect, test } from "bun:test";
 import { FakeSessionBridge } from "../bridge/fake";
+import { resetSelectionComments, sentSelectionCommentsFor, type SelectionCommentItem } from "./selection-comments";
 import {
   bindBridge,
   clearStaging,
@@ -419,5 +420,87 @@ describe("第二轮评审回归", () => {
     await tick();
     // 末次成功 align 到 []：甲乙都已摘走，不回滚补回
     expect(stagingFor(SESSION).entries).toHaveLength(0);
+  });
+});
+
+describe("quotes 引导对账（issue_15）", () => {
+  beforeEach(() => resetSelectionComments());
+
+  /** 带锚点的批注夹具（recordSent 只收带锚点的，照 selection-comments.test 的口径） */
+  function quote(text: string, comment?: string): SelectionCommentItem {
+    return {
+      id: `sel:${text}`,
+      messageId: "assistant:1",
+      text,
+      anchor: { start: 0, end: text.length, text },
+      ...(comment ? { comment } : {}),
+    };
+  }
+
+  test("quotes-only 引导入队：按 wire 对账补确认→退休，批注记入 sent", async () => {
+    const bridge = await mountStreaming();
+    const quotes = [quote("被选原文", "点评")];
+    steerMessage("", [], quotes);
+    const entry = stagingFor(SESSION).entries[0]!;
+    expect(entry).toMatchObject({ text: "", steer: true, steerAck: false });
+    // wire = 尾块（可见正文为空）：steer RPC 发的是全文，不是空串
+    expect(entry.wire).toContain("被选原文");
+    expect(entry.wire).toContain("点评");
+    expect(sentOf(bridge, "steer")[0].message).toBe(entry.wire);
+    // 按可见正文（空串）对不上：不确认——对账口径必须在 wire 上
+    bridge.pushLine(JSON.stringify({ type: "queue_update", steering: [""], followUp: [] }));
+    expect(stagingFor(SESSION).entries[0].steerAck).toBe(false);
+    // 后端确认收录（按 wire 全文）
+    bridge.pushLine(JSON.stringify({ type: "queue_update", steering: [entry.wire], followUp: [] }));
+    expect(stagingFor(SESSION).entries[0].steerAck).toBe(true);
+    // 注入落地：退休，冻结的批注转正文灰色标记（sent 投影）
+    bridge.pushLine(JSON.stringify({ type: "queue_update", steering: [], followUp: [] }));
+    expect(stagingFor(SESSION).entries).toHaveLength(0);
+    const sent = sentSelectionCommentsFor(SESSION);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatchObject({ id: quotes[0]!.id, messageId: "assistant:1", text: "被选原文", comment: "点评" });
+    expect(sent[0]!.anchor).toEqual(quotes[0]!.anchor);
+  });
+
+  test("quotes-only 排队条目转引导（toggle 经 wire）：同一对账链补确认→退休", async () => {
+    const bridge = await mountStreaming();
+    const quotes = [quote("排队批注")];
+    queueMessage("", [], quotes);
+    const id = stagingFor(SESSION).entries[0]!.id;
+    expect(stagingFor(SESSION).entries[0]).toMatchObject({ text: "", steer: false });
+    toggleEntrySteer(id);
+    const entry = stagingFor(SESSION).entries[0]!;
+    expect(entry).toMatchObject({ text: "", steer: true, steerAck: false });
+    // 转引导补出 wire（cbd2d0c 修复点）：RPC 带批注尾块，批注不在转换中丢失
+    expect(entry.wire).toContain("排队批注");
+    expect(sentOf(bridge, "steer")[0].message).toBe(entry.wire);
+    bridge.pushLine(JSON.stringify({ type: "queue_update", steering: [entry.wire], followUp: [] }));
+    expect(stagingFor(SESSION).entries[0].steerAck).toBe(true);
+    bridge.pushLine(JSON.stringify({ type: "queue_update", steering: [], followUp: [] }));
+    expect(stagingFor(SESSION).entries).toHaveLength(0);
+    expect(sentSelectionCommentsFor(SESSION).map((item) => item.id)).toEqual([quotes[0]!.id]);
+  });
+
+  test("quotes 引导转回排队 rebuild 失败：回滚 steer+steerAck 且 wire/quotes 不丢，此后可正常退休", async () => {
+    const bridge = await mountStreaming();
+    const quotes = [quote("回滚批注", "保住")];
+    steerMessage("", [], quotes);
+    const wire = stagingFor(SESSION).entries[0]!.wire!;
+    bridge.pushLine(JSON.stringify({ type: "queue_update", steering: [wire], followUp: [] }));
+    const id = stagingFor(SESSION).entries[0]!.id;
+    toggleEntrySteer(id); // 转回排队 → rebuild（重放 []）
+    expect(stagingFor(SESSION).entries[0].steer).toBe(false);
+    expect(sentOf(bridge, "_zu/queue/rebuild")[0].entries).toEqual([]);
+    respond(bridge, "_zu/queue/rebuild", undefined, false);
+    await tick();
+    // 回滚：后端仍持有，恢复 steer+steerAck；wire 与冻结批注原样保留
+    const restored = stagingFor(SESSION).entries[0]!;
+    expect(restored).toMatchObject({ text: "", steer: true, steerAck: true, wire });
+    expect(restored.quotes).toEqual(quotes);
+    expect(viewFor(SESSION)!.error).toBeTruthy();
+    // 回滚后对账闭环照常：注入退休 + sent 记录
+    bridge.pushLine(JSON.stringify({ type: "queue_update", steering: [], followUp: [] }));
+    expect(stagingFor(SESSION).entries).toHaveLength(0);
+    expect(sentSelectionCommentsFor(SESSION).map((item) => item.id)).toEqual([quotes[0]!.id]);
   });
 });

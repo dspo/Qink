@@ -294,6 +294,13 @@ export function planHasItems(plan: TodoFile): boolean {
   return plan.todos.length > 0 || plan.groups.length > 0;
 }
 
+/** 计划的完成进度（散件 + 各组条目一并数，读时现算不存储）：摘要的
+ * 完成态标识用——total > 0 且 done === total 即「全部完成 n/n」 */
+export function planProgress(plan: TodoFile): { done: number; total: number } {
+  const all = [...plan.todos, ...plan.groups.flatMap((group) => group.todos)];
+  return { done: all.filter((todo) => todo.status === "done").length, total: all.length };
+}
+
 /** 一个会话的计划的写失败原因码（安静展示用）；没有失败时 undefined */
 export function planErrorOf(id: string): string | undefined {
   return sessionPlans.value[id]?.error;
@@ -1695,7 +1702,7 @@ function resumeStaging(): void {
 export function queueMessage(text: string, images: RpcImageContent[] = [], quotes: readonly SelectionCommentItem[] = []): void {
   const id = boundId.value;
   const trimmed = text.trim();
-  if (!id || (!trimmed && images.length === 0)) return;
+  if (!id || (!trimmed && images.length === 0 && quotes.length === 0)) return;
   if (!views.value[id]?.streaming) {
     send(trimmed, images, quotes);
     return;
@@ -1719,14 +1726,15 @@ export function queueMessage(text: string, images: RpcImageContent[] = [], quote
 
 /**
  * 引导道：运行中暂存并发 steer RPC（下一安全点注入）；空闲则直接发送。
- * 引导要求非空文本：SDK 注入按文本认领（空串跳过），纯图片引导会成永不退休的
- * 幽灵条目堵住排队道——空文本一律落排队道（prompt 支持纯图片）。
+ * 引导要求可认领的线上文本：SDK 注入按文本认领（空串跳过），纯图片引导会成
+ * 永不退休的幽灵条目堵住排队道——空文本且无批注一律落排队道（prompt 支持
+ * 纯图片）；quotes-only 的 wire（尾块）非空，可认领，照常走引导。
  */
 export function steerMessage(text: string, images: RpcImageContent[] = [], quotes: readonly SelectionCommentItem[] = []): void {
   const id = boundId.value;
   const trimmed = text.trim();
-  if (!id || (!trimmed && images.length === 0)) return;
-  if (!trimmed) {
+  if (!id || (!trimmed && images.length === 0 && quotes.length === 0)) return;
+  if (!trimmed && quotes.length === 0) {
     queueMessage(text, images, quotes);
     return;
   }
@@ -1757,7 +1765,7 @@ export function interruptMessage(text: string, images: RpcImageContent[] = [], q
   const id = boundId.value;
   const trimmed = text.trim();
   const client = clientOf();
-  if (!id || (!trimmed && images.length === 0) || !client || !views.value[id]) return;
+  if (!id || (!trimmed && images.length === 0 && quotes.length === 0) || !client || !views.value[id]) return;
   if (!views.value[id].streaming) {
     send(trimmed, images, quotes);
     return;
@@ -1941,15 +1949,20 @@ export function toggleEntrySteer(entryId: string): void {
   const entry = entries.find((candidate) => candidate.id === entryId);
   if (!entry) return;
   const nextSteer = !entry.steer;
-  // 引导要求非空文本（同 steerMessage）：纯图片条目不可转引导，留在排队道。
-  if (nextSteer && !entry.text.trim()) return;
+  // 引导要求可认领的线上文本（同 steerMessage）：纯图片条目不可转引导；
+  // quotes-only 的 wire（尾块）非空可转。转引导经 wire（可见正文＋批注尾块）
+  // 发 RPC，与 steerMessage 入队同口径——否则批注在转换中丢失。
+  const wire = entry.quotes?.length ? appendUserSelectTail(entry.text, entry.quotes) : entry.text;
+  if (nextSteer && !wire.trim()) return;
   setStagingEntries(
     id,
     entries.map((candidate) =>
-      candidate.id === entryId ? { ...candidate, steer: nextSteer, steerAck: false } : candidate,
+      candidate.id === entryId
+        ? { ...candidate, steer: nextSteer, steerAck: false, ...(nextSteer && entry.quotes?.length ? { wire } : {}) }
+        : candidate,
     ),
   );
-  if (nextSteer) steerRpc(id, entry.id, entry.text, entry.images);
+  if (nextSteer) steerRpc(id, entry.id, wire, entry.images);
   else rebuildSteerQueue(id, entries);
 }
 
@@ -2043,15 +2056,15 @@ function autoDeliverStaging(id: string): void {
 }
 
 /**
- * 三条道共用的一条发送：文本可空（只发图片是合法的 prompt），但文本与图片
- * 不能同时为空。images 进 Pi 原生命令的 images 字段，本线 runtime 已透传；
- * SDK 侧 processImage 会按模型归一化，前端只管传。
+ * 三条道共用的一条发送：文本可空（只发图片或只发批注都是合法的 prompt），
+ * 但文本、图片、批注不能三者同时为空。images 进 Pi 原生命令的 images 字段，
+ * 本线 runtime 已透传；SDK 侧 processImage 会按模型归一化，前端只管传。
  */
 function turnCommand(type: "prompt" | "steer" | "follow_up", text: string, images: RpcImageContent[] = [], quotes: readonly SelectionCommentItem[] = []): void {
   const id = boundId.value;
   const trimmed = text.trim();
   const client = clientOf();
-  if (!id || (!trimmed && images.length === 0) || !client || !views.value[id]) return;
+  if (!id || (!trimmed && images.length === 0 && quotes.length === 0) || !client || !views.value[id]) return;
   // 用户自己的话取代任何待答卡片：本地先退休，后端补幂等哨兵
   retireAsksForUserTurn(id, type);
   // 线上文本 = 可见正文 + 对话批注尾块（模型上下文保留结构化可读形式）；
@@ -2067,8 +2080,9 @@ function turnCommand(type: "prompt" | "steer" | "follow_up", text: string, image
   client
     .request({ type, message: wire, ...(images.length > 0 ? { images } : {}) })
     .then(() => {
-      // ACK 即记「已发送」：正文里改画灰色标记（带锚点的条目；失败路径不记——
-      // 批注已由调用方 restore 回作用域，还是待发状态）
+      // ACK 即记「已发送」：正文里改画灰色标记（带锚点的条目）。失败路径不记：
+      // 内容（含 quotes）留在乐观行、错误挂视图——与纯文本失败同款纪律，
+      // 话不悄悄丢，也不 restore 回作用域（避免与乐观行重复）
       recordSentSelectionComments(id, quotes);
     })
     .catch((failure: unknown) => {

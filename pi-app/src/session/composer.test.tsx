@@ -19,6 +19,7 @@ import { FakeSessionBridge } from "../bridge/fake";
 import { ChatComposer } from "./composer/input";
 import { ElicitationDialog } from "./elicitation";
 import { bindBridge, resetStore, stagingFor, usageFor, viewFor, views } from "../store/sessions";
+import { appendSelectionComment, selectionCommentsFor } from "../store/selection-comments";
 import { setLocale } from "../ui/i18n";
 import { slashCommands } from "./slash";
 
@@ -940,5 +941,54 @@ describe("扩展对话框", () => {
     act(() => fireEvent.click(page.queryByTestId("elicit-accept")!));
     const responses = bridge.sent.map((line) => JSON.parse(line)).filter((m) => m.type === "extension_ui_response");
     expect(responses[0]).toMatchObject({ id: "ui-4", value: "答案" });
+  });
+});
+
+describe("quotes-only 发送门", () => {
+  function seedQuote(comment?: string): void {
+    appendSelectionComment(SESSION, { messageId: "m1", text: "被选原文", ...(comment ? { comment } : {}) });
+  }
+
+  test("仅批注无草稿：发送钮可用；prompt 带尾块，作用域退休、门回落", async () => {
+    const { bridge, page } = await mount();
+    expect(page.queryByTestId("session-send")!.getAttribute("aria-disabled")).toBe("true");
+    act(() => seedQuote("这里要改"));
+    expect(page.queryByTestId("session-send")!.getAttribute("aria-disabled")).toBeNull();
+    act(() => fireEvent.click(page.queryByTestId("session-send")!));
+    const prompts = bridge.sent.map((line) => JSON.parse(line)).filter((m) => m.type === "prompt");
+    expect(prompts.length).toBe(1);
+    expect(prompts[0].message).toContain("# userselect:");
+    expect(prompts[0].message).toContain("被选原文");
+    // 批注取走即清：作用域空；发送后乐观置 streaming，发送位变停止位
+    expect(selectionCommentsFor(SESSION)).toHaveLength(0);
+    expect(page.queryByTestId("session-send")).toBeNull();
+    expect(page.queryByTestId("session-stop")).not.toBeNull();
+    // 落定后回到空闲：门回落禁用（无草稿、无附件、无批注）
+    act(() => event(bridge, { type: "agent_settled" }));
+    expect(page.queryByTestId("session-send")!.getAttribute("aria-disabled")).toBe("true");
+  });
+
+  test("流式中 quotes-only：Enter 排队（不发 RPC），⌘Enter 引导、⇧⌘Enter 打断都带尾块", async () => {
+    const { bridge, page } = await mount();
+    act(() => event(bridge, { type: "agent_start" }));
+    act(() => seedQuote());
+    pressKey(page, "Enter");
+    const sent = () => bridge.sent.map((line) => JSON.parse(line));
+    expect(sent().filter((m) => m.type === "prompt" || m.type === "follow_up")).toHaveLength(0);
+    expect(stagingFor(SESSION).entries[0]).toMatchObject({ text: "", steer: false });
+    expect(stagingFor(SESSION).entries[0].quotes).toHaveLength(1);
+
+    act(() => seedQuote());
+    pressKey(page, "Enter", { ctrlKey: true });
+    const steers = sent().filter((m) => m.type === "steer");
+    expect(steers.length).toBe(1);
+    expect(steers[0].message).toContain("# userselect:");
+    expect(stagingFor(SESSION).entries[1]).toMatchObject({ text: "", steer: true });
+
+    act(() => seedQuote());
+    pressKey(page, "Enter", { ctrlKey: true, shiftKey: true });
+    const interrupts = sent().filter((m) => m.type === "_zu/interrupt");
+    expect(interrupts.length).toBe(1);
+    expect(interrupts[0].message).toContain("# userselect:");
   });
 });

@@ -147,6 +147,25 @@ export function QueueSection(props: { sessionId: string; bodyMax?: number }) {
                 ))}
               </View>
             ) : null}
+            {/* 批注指示：quotes-only 条目不再是空白行；冻结的批注随条目只读展示 */}
+            {entry.quotes?.length ? (
+              <View
+                testID={`session-staging-quotes-${entry.id}`}
+                class="flex flex-col"
+                style={{ gap: 2, marginTop: entry.text || entry.images.length > 0 ? 4 : 0 }}
+              >
+                {entry.quotes.map((quote, quoteIndex) => (
+                  <Text
+                    key={quoteIndex}
+                    numberOfLines={2}
+                    class="break-words whitespace-pre-wrap text-[11px] leading-[15px] text-muted-foreground"
+                    tooltip={quote.comment ? `${quote.text}\n${quote.comment}` : quote.text}
+                  >
+                    {`「${quote.text}」${quote.comment ? ` ${quote.comment}` : ""}`}
+                  </Text>
+                ))}
+              </View>
+            ) : null}
           </View>
           <View class="flex-row items-center gap-1" style={{ flex: "none" }}>
             <DockButton
@@ -154,7 +173,7 @@ export function QueueSection(props: { sessionId: string; bodyMax?: number }) {
               label={t(K.session.steer)}
               glyph="steer"
               accent={entry.steer}
-              disabled={!entry.text.trim()}
+              disabled={!entry.text.trim() && !(entry.quotes?.length ?? 0)}
               onPress={() => toggleEntrySteer(entry.id)}
             />
             <DockButton testID={`session-staging-edit-${entry.id}`} label={t(K.session.stagingEdit)} glyph="pencil" onPress={() => edit(entry.id)} />

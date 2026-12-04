@@ -39,6 +39,7 @@ export const zhCN: Record<string, string> = {
   "app.plan.disabled": "模型侧的 todo 工具已关，计划仍可在此编辑",
   "app.plan.opFailed": "这次修改没有生效（%{reason}）",
   "app.plan.byYou": "你添加的",
+  "app.plan.allDone": "全部完成 %{done}/%{total}",
   "app.external.pi": "Pi",
   "app.tool.running": "进行中",
   "app.tool.moreLines": "还有 %{count} 行",

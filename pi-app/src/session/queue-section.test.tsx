@@ -9,6 +9,7 @@ import { QueueSection } from "./composer/bars/queue";
 import { bindBridge, queueMessage, resetStore, stagingFor } from "../store/sessions";
 import { composerFor } from "../store/composer";
 import type { RpcImageContent } from "@steer/pi-contracts";
+import type { SelectionCommentItem } from "../store/selection-comments";
 
 const SESSION = "dock-session";
 
@@ -102,5 +103,19 @@ describe("QueueSection", () => {
     // 点禁用的引导按钮无效（仍排队）
     act(() => fireEvent.click(steer));
     expect(stagingFor(SESSION).entries[0].steer).toBe(false);
+  });
+
+  test("quotes-only 条目：批注指示可见（非空白行），引导按钮可用（wire 非空）", async () => {
+    const { page } = await mountDock();
+    const quotes: SelectionCommentItem[] = [{ id: "sel:1", messageId: "m1", text: "被选原文", comment: "这里要改" }];
+    act(() => queueMessage("", [], quotes));
+    const id = stagingFor(SESSION).entries[0]!.id;
+    const indicator = page.queryByTestId(`session-staging-quotes-${id}`)!;
+    expect(indicator.textContent).toContain("被选原文");
+    expect(indicator.textContent).toContain("这里要改");
+    const steer = page.queryByTestId(`session-staging-steer-${id}`)!;
+    expect(steer.getAttribute("aria-disabled")).toBeNull();
+    act(() => fireEvent.click(steer));
+    expect(stagingFor(SESSION).entries[0].steer).toBe(true);
   });
 });

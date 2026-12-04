@@ -106,6 +106,8 @@ export const K = {
     opFailed: "app.plan.opFailed",
     /** 本仓库补的键：面板里 user 来源条目的轻量标记 */
     byYou: "app.plan.byYou",
+    /** 本仓库补的键：全部干完时折叠摘要的完成态标识（issue_6） */
+    allDone: "app.plan.allDone",
   },
   external: {
     pi: "app.external.pi",
