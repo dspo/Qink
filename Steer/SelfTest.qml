@@ -23,6 +23,16 @@ Item {
         ShellStore.instantiate("web", nid)
     }
 
+    // F3 夹具：给二元 split 注入小数权重（产品路径 commitSplitSizes 收数组）
+    function commitSplitSizes(nid, a, b) {
+        ShellStore.commitSplitSizes(nid, [a, b])
+    }
+
+    // F3s 夹具：侧栏宽写入（落点归整在 Main.qml 消费端绑定）
+    function setSidebarWidth(w) {
+        ShellStore.sidebarWidth = w
+    }
+
     // ---- Pi 会话桥用例（src/selftest.cpp 的 P 组）----
 
     // 新建一个带「对话」sheet 的容器

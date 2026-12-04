@@ -31,17 +31,12 @@ Item {
             // 悬停出可见细线、按下降为实心 primary：可拖拽提示
             readonly property int lineThickness: pressed ? 3 : (containsMouse ? 2 : 1)
 
+            // 复用画布的吸附几何：柄位置与 sheet 边界同源，否则柄会漂在
+            // 设备网格外、与吸附后的子块末端错开
             function childGeomAt(childIndex) {
-                let sizes = handles.canvasRef.sizesFor(splitNode)
-                let span = horizontal ? nodeRect.w : nodeRect.h
-                let total = span - (splitNode.children.length - 1)
-                let off = 0
-                for (let i = 0; i < childIndex; i++)
-                    off += total * sizes[i] + 1
-                let s = total * sizes[childIndex]
-                return horizontal
-                    ? { x: nodeRect.x + off, y: nodeRect.y, w: s, h: nodeRect.h }
-                    : { x: nodeRect.x, y: nodeRect.y + off, w: nodeRect.w, h: s }
+                return handles.canvasRef.childGeom(splitNode, childIndex,
+                    nodeRect.x, nodeRect.y, nodeRect.w, nodeRect.h,
+                    handles.canvasRef.sizesFor(splitNode))
             }
 
             x: {

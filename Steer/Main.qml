@@ -249,7 +249,11 @@ ApplicationWindow {
         Sidebar {
             id: sidebar
             visible: ShellStore.sidebarVisible
-            width: ShellStore.sidebarWidth
+            // 落点归整到设备网格：画布原点 = 边距 + 侧栏宽，分数 dpr 下
+            // 任意整数宽会让整卡漂在半像素上（祖先链闭环）；拖拽期间保持
+            // 原始整数跟手，松手归整——与分隔柄同款分工
+            width: sidebarHandle.pressed ? ShellStore.sidebarWidth
+                                         : PixelGrid.snap(ShellStore.sidebarWidth)
             anchors.top: parent.top
             anchors.bottom: parent.bottom
             anchors.left: parent.left
@@ -261,7 +265,9 @@ ApplicationWindow {
         // 侧栏与卡片之间的 10pt 槽：拖拽手柄所在
         Item {
             id: gutter
-            width: 10
+            // 隐藏路径画布原点 = 柄宽：snap(10) 保设备网格（1.25/1.75 下
+            // 12px，与右缘 10pt 差 2px 不可察）；显示路径 = 20 + 吸附侧栏宽
+            width: sidebar.visible ? 10 : PixelGrid.snap(10)
             anchors.top: parent.top
             anchors.bottom: parent.bottom
             anchors.left: sidebar.visible ? sidebar.right : parent.left

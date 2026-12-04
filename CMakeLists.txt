@@ -217,7 +217,7 @@ enable_testing()
 add_subdirectory(src/thinking)
 
 set_source_files_properties(Steer/Theme.qml Steer/ShellStore.qml Steer/SheetRegistry.qml Steer/PiSessionProfile.qml
-    Steer/CodespaceProfile.qml Steer/thinking/ThinkingPort.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE
+    Steer/CodespaceProfile.qml Steer/PixelGrid.qml Steer/thinking/ThinkingPort.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE
 )
 
 # NativeFolderPicker 的 macOS 分册是 Obj-C++（NSOpenPanel）：.cpp 以
@@ -367,6 +367,7 @@ qt_add_qml_module(Steer
     QML_FILES
         Steer/Main.qml
         Steer/Theme.qml
+        Steer/PixelGrid.qml
         Steer/ShellStore.qml
         Steer/SheetRegistry.qml
         Steer/SheetHandle.qml

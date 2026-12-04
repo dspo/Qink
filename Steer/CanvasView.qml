@@ -46,6 +46,19 @@ Item {
         return { nodes: nodes, seps: seps }
     }
 
+    // ---- 设备像素网格（WebEngine 文本发糊的治本吸附）----
+    // 网格数学归 PixelGrid 单例（WebSheet 内嵌偏移、侧栏落点同源）；dpr
+    // 由本 Item 喂入——Screen 附着属性只在场景内 Item 上读得到真实窗口。
+    // 权重保持小数（持久化不变），只吸附输出矩形；QML 自身渲染不受小数
+    // 坐标影响，只有 WebEngine 承载面需要这份保证
+    Binding { target: PixelGrid; property: "dpr"; value: Screen.devicePixelRatio }
+    readonly property real dpr: PixelGrid.dpr
+    readonly property real snapUnit: PixelGrid.snapUnit
+    function snap(v) {
+        // 拖拽期间 1/dpr 细网格跟手（body 本就冻结节流步进），落定归整单元
+        return sepDragging ? Math.round(v * dpr) / dpr : PixelGrid.snap(v)
+    }
+
     // ---- 几何（按 nid 求矩形；读取 sizeOverrides/layout/尺寸，绑定随动）----
     function nodeGeom(nid) {
         let res = { x: 0, y: 0, w: 0, h: 0 }
@@ -70,7 +83,7 @@ Item {
             return false
         }
         if (r)
-            walk(r, 0, 0, W, H)
+            walk(r, 0, 0, snap(W), snap(H))
         return res
     }
 
@@ -80,15 +93,22 @@ Item {
     function nodeH(nid) { return nodeGeom(nid).h }
 
     function childGeom(node, index, nx, ny, nw, nh, sizes) {
-        let n = node.children.length
-        let total = (node.axis === "h" ? nw : nh) - (n - 1) * 1
+        const n = node.children.length
+        const horizontal = node.axis === "h"
+        const span = snap(horizontal ? nw : nh)
+        const total = span - (n - 1) * 1
+        const origin = horizontal ? nx : ny
         let off = 0
         for (let i = 0; i < index; i++)
             off += total * sizes[i] + 1
-        let s = total * sizes[index]
-        return node.axis === "h"
-            ? { x: nx + off, y: ny, w: s, h: nh }
-            : { x: nx, y: ny + off, w: nw, h: s }
+        // 起止两条边界各自吸附：原始边界差 1 逻辑像素，吸附后缝隙为 0 或一个
+        // 吸附单元（相位决定；单元 ≥2 时面板可能紧贴，柄线仍压在其上）；末块
+        // 终点 = origin + span 恰贴父级末端，误差不累积
+        const start = snap(origin + off)
+        const end = snap(origin + off + total * sizes[index])
+        return horizontal
+            ? { x: start, y: ny, w: end - start, h: nh }
+            : { x: nx, y: start, w: nw, h: end - start }
     }
 
     // sizes 按 Zed flex 语义消费：只作相对权重，读取时归一化——
@@ -280,12 +300,16 @@ Item {
     function projectionFor(sheetId) {
         let cid = ShellStore.sheetContainer[sheetId] || ""
         if (cid !== ShellStore.activeContainerId)
-            return { x: 0, y: 0, w: width, h: height, offset: 0, place: 0, near: false, shown: false, live: false }
-        let found = findSheetProj(root, 0, 0, width, height, sheetId)
+            return { x: 0, y: 0, w: snap(width), h: snap(height), offset: 0, place: 0, near: false, shown: false, live: false }
+        let found = findSheetProj(root, 0, 0, snap(width), snap(height), sheetId)
         if (!found)
-            return { x: 0, y: 0, w: width, h: height, offset: 0, place: 0, near: false, shown: false, live: false }
+            return { x: 0, y: 0, w: snap(width), h: snap(height), offset: 0, place: 0, near: false, shown: false, live: false }
+        // 38pt 页签条带是整数逻辑值，分数 dpr 下自身不落在设备网格：顶/底
+        // 各自吸附，底边由吸附后的节点底导出，保证 sheet 仍贴齐节点末端
+        const top = snap(found.y + 38)
+        const bottom = snap(found.y + found.h)
         return {
-            x: found.x, y: found.y + 38, w: found.w, h: found.h - 38,
+            x: found.x, y: top, w: found.w, h: bottom - top,
             offset: found.place * found.w, place: found.place,
             near: Math.abs(found.place) <= 1, shown: found.place === 0,
             live: true

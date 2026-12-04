@@ -21,8 +21,6 @@ Item {
     property bool shown: true
 
     readonly property url pageUrl: "qrc:///steer/codespace-app/index.html"
-    // 暴露给 SheetHost 的视口重同步探针（声明前置，绑定 viewLoader.item）
-    readonly property var pageView: viewLoader.item
 
     objectName: "codespaceSheet"
 
@@ -41,7 +39,7 @@ Item {
         }
     }
 
-    // 视图：隐藏即卸载。pageView 暴露给 SheetHost 的视口重同步探针
+    // 视图：隐藏即卸载
     Loader {
         id: viewLoader
         anchors.fill: parent

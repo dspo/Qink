@@ -89,7 +89,8 @@ Item {
             z: proj.shown ? 1 : 0
 
             // body 在 frame 内按 offset 平移：换页签滑过去，resize 瞬时跟手。
-            // 尺寸绑定读 baseW/baseH（净尺寸）；width 上叠加视口重同步的 nudge
+            // 尺寸绑定读 baseW/baseH（净尺寸）；矩形已由画布吸附到设备像素
+            // 网格（CanvasView.snap），WebEngine 纹理 1:1 采样，无需宿主侧补偿
             Loader {
                 id: body
                 x: frame.proj.offset
@@ -99,19 +100,7 @@ Item {
                 }
                 readonly property real baseW: frame.bodyFrozen ? frame.frozenW : frame.proj.w
                 readonly property real baseH: frame.bodyFrozen ? frame.frozenH : frame.proj.h
-                // 重同步的当前位移（0＝无）：只由下方 Timer 出→回命令式写
-                property real nudge: 0
-                // 位移必须是整 1 逻辑像素。【源码】渲染进程视口是 QRectF::toRect()
-                // 取整后的整数 DIP（render_widget_host_view_qt_delegate_client.cpp
-                // 的 visualPropertiesChanged），整数视口不变就不下发 resize；亚像素
-                // 位移会被这次取整吞掉——【实测】offscreen 夹具改宽 600→600.5，
-                // 全局 x 带小数时 innerWidth 纹丝不动，dpr=2 约半数无效、dpr=3
-                // 几乎恒无效。页面看到的视口本就是整 CSS px，1 逻辑像素不多花
-                // 一次重排：亚像素买不到收益，只买到失效概率
-                readonly property real nudgeStep: 1
-                // 换屏（dpr 变化）时逻辑尺寸不变、整数 DIP 视口仍可能失配，同法兜底
-                readonly property real screenDpr: Screen.devicePixelRatio
-                width: baseW + nudge
+                width: baseW
                 height: baseH
                 asynchronous: frame.heavy
                 sourceComponent: frame.gated ? gateC
@@ -120,97 +109,6 @@ Item {
                     : frame.hosting === "qml" && frame.handle.kind === "terminal" ? terminalC
                     : frame.hosting === "qml" && frame.handle.kind === "thinking" ? thinkingC
                     : placeholderC
-
-                // ---- 视口重同步（viewport re-sync）----
-                // 尺寸突变（拖柄松手 frozenW→proj.w 的大跳、窗口/分屏 resize、
-                // 程序化改宽、换屏）后，渲染进程的整数 DIP 视口偶尔停在旧值，
-                // 继续按旧视口出帧，合成纹理被按 item 尺寸算出的 sourceRect 拉伸
-                // （【源码】render_widget_host_view_qt_delegate_item.cpp 的
-                // setSourceRect）——表现为发糊，滚动/点击救不回来，唯有让整数
-                // DIP 视口变一位、重新下发 visual properties 才行（【实测】微调
-                // 宽度即愈；宽度轴没有魔力，高度变化同样能触发）。多 sheet 并排
-                // 时各视图独立掷骰，单次盲挪未必兜住，故做成闭环：落定后先对账
-                // 页面 innerWidth 与视图净宽（dpr 一并对账），不收敛才挪一个
-                // nudgeStep 再复位、复测重试（上限 5 轮）；耗尽仍不收敛把双侧
-                // 数值打进日志——「尺寸已对、显示仍糊」的另一种模式靠这份日志
-                // 甄别。1 逻辑像素位移肉眼不可见。仅 heavy body 需要：终端是
-                // 本地 QSG 渲染，尺寸即时生效无竞态（pageView 缺省即跳过）。
-                // 拖拽节流期间不校验不挪，松手落定才兜
-                property int probeRound: 0
-                readonly property int maxProbeRounds: 5
-                // 静默期：几何停稳多久后开始对账（拖拽步进 80ms，取 1.5 倍留裕量）
-                readonly property int settleQuietMs: 120
-                // 位移回位前的停留（≈2 帧）：保证出→回两轮 visual properties 落在
-                // 不同的 scenegraph 同步批次，不在批内合并成净零
-                readonly property int nudgeHoldMs: 32
-                // 复测前给渲染进程留的重排窗口
-                readonly property int probeRetryMs: 80
-
-                function kickSettle() {
-                    // gated：RestoreGateSheet 阶段没有 WebEngine；item 未装载：
-                    // 视图装载完成即按当前尺寸创建，无失配可言——都跳过，省掉
-                    // 门控期与构造期的空转
-                    if (!frame.heavy || frame.bodyFrozen || frame.gated || !body.item)
-                        return
-                    settleNudge.restart()
-                }
-                onBaseWChanged: kickSettle()
-                onBaseHChanged: kickSettle()
-                onScreenDprChanged: kickSettle()
-
-                function verify() {
-                    if (frame.bodyFrozen)
-                        return
-                    // body.item 是动态装载的，qmllint 无法识别装载组件的成员；
-                    // pageView 约定由两个 web body（PiSessionSheet / WebSheet）暴露
-                    // qmllint disable missing-property
-                    const v = body.item ? body.item["pageView"] : null
-                    // qmllint enable missing-property
-                    if (!v)
-                        return
-                    const round = probeRound
-                    v.runJavaScript(
-                        "JSON.stringify({iw: window.innerWidth, dpr: window.devicePixelRatio})",
-                        function(result) {
-                            if (round !== probeRound || result === undefined)
-                                return
-                            const page = JSON.parse(String(result))
-                            const dpr = Screen.devicePixelRatio
-                            if (Math.abs(page.iw - body.baseW) <= 1 && Math.abs(page.dpr - dpr) < 0.01)
-                                return
-                            if (round >= maxProbeRounds) {
-                                console.warn("[sheet-resync] WebEngine 视口不收敛 sheet="
-                                    + frame.sheetId + " view=" + body.baseW + "x" + body.baseH
-                                    + " dpr=" + dpr + " page=" + page.iw + " dpr=" + page.dpr)
-                                return
-                            }
-                            probeRound++
-                            body.nudge = body.nudgeStep
-                            nudgeRestore.restart()
-                        })
-                }
-
-                Timer {
-                    id: settleNudge
-                    interval: body.settleQuietMs
-                    onTriggered: {
-                        body.probeRound = 1
-                        body.verify()
-                    }
-                }
-                Timer {
-                    id: nudgeRestore
-                    interval: body.nudgeHoldMs
-                    onTriggered: {
-                        body.nudge = 0
-                        retryProbe.restart()
-                    }
-                }
-                Timer {
-                    id: retryProbe
-                    interval: body.probeRetryMs
-                    onTriggered: body.verify()
-                }
             }
 
             Component {
@@ -278,6 +176,10 @@ Item {
             // 终止编排都在 body 内自带，宿主只注入 sheetId/shown/handle/lifecycle
             // 与种子 workspaceRoot，与 PiSessionSheet 同款）。objectName 是自检的
             // UI 探针（转录行数等），不参与任何协议。
+            // ThinkingSheet 在 thinking/ 子目录经 import Steer 解析 SheetHandle/
+            // SheetLifecycle，与根目录同名文件类型在 qmllint 里是双重身份（运行时
+            // 同一类型，thinking 总装自检全绿）——工具局限，局部豁免
+            // qmllint disable incompatible-type
             Component {
                 id: thinkingC
                 ThinkingSheet {
@@ -289,6 +191,7 @@ Item {
                     workspaceRoot: frame.seed.workspaceRoot || ""
                 }
             }
+            // qmllint enable incompatible-type
         }
     }
 }

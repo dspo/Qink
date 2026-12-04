@@ -156,8 +156,7 @@ Column {
             // 链接打开器：默认系统打开；bench/测试可替换（避免回归真开浏览器）
             property var linkOpener: null
             // 拖选阈值（区分点击/拖拽）：与平台手势阈值同源。styleHints 在
-            // QML 类型面是 QObject，成员未被 qmltypes 收录——同 SheetHost 的
-            // pageView 惯例局部豁免
+            // QML 类型面是 QObject，成员未被 qmltypes 收录——局部豁免
             // qmllint disable missing-property
             readonly property int dragThreshold: Qt.styleHints.startDragDistance
             // qmllint enable missing-property

@@ -2561,7 +2561,13 @@ int run(QQmlApplicationEngine *engine)
                            << "g0=" << g0["x"].toReal() << "x" << g0["w"].toReal()
                            << "g1=" << g1["x"].toReal() << "x" << g1["w"].toReal()
                            << "sum=" << g0["w"].toReal() + g1["w"].toReal() + 1;
-        check(qAbs(g0["w"].toReal() + g1["w"].toReal() + 1 - canvasW) < 2,
+        // 吸附网格上精确铺满：末组末端 == 吸附后的画布宽；缝隙有界（0…单元，
+        // 相位决定——原始边界差 1 逻辑像素，不足一个单元时可能被吸附归零）
+        const qreal unitF = canvas->property("snapUnit").toReal();
+        const qreal gapF = g1["x"].toReal() - (g0["x"].toReal() + g0["w"].toReal());
+        check(gapF > -1e-6 && gapF < unitF + 1e-6
+                  && qAbs(g1["x"].toReal() + g1["w"].toReal()
+                          - qRound(canvasW / unitF) * unitF) < 1e-6,
               "诊断F：分屏两组铺满画布宽");
 
         // F2: 缩放窗口 → 几何应跟随重排
@@ -2573,7 +2579,10 @@ int run(QQmlApplicationEngine *engine)
         const QVariantMap g1b = call(canvas, "nodeGeom", nid1, 0, 1).toMap();
         qDebug().noquote() << "  [F2] canvasW=" << canvasW2
                            << "g0.w=" << g0b["w"].toReal() << "g1.w=" << g1b["w"].toReal();
-        check(qAbs(g0b["w"].toReal() + g1b["w"].toReal() + 1 - canvasW2) < 2,
+        const qreal gapF2 = g1b["x"].toReal() - (g0b["x"].toReal() + g0b["w"].toReal());
+        check(gapF2 > -1e-6 && gapF2 < unitF + 1e-6
+                  && qAbs(g1b["x"].toReal() + g1b["w"].toReal()
+                          - qRound(canvasW2 / unitF) * unitF) < 1e-6,
               "诊断F2：缩放后两组仍铺满画布宽");
         window->resize(oldSize);
         pump(120);
@@ -2587,6 +2596,123 @@ int run(QQmlApplicationEngine *engine)
         check(merged["type"].toString() == "tabs"
                   && merged["sheets"].toArray().size() == 2,
               "诊断G：跨组 center 拖放并入同一条 bar");
+    }
+
+    // ---- F3. 回归（文本发糊治本）：小数权重分屏几何必须落在设备像素网格 ----
+    // WebEngine 合成纹理是整数物理像素（整数 DIP 视口 × dpr），委托按
+    // sourceRect = item 尺寸 × dpr 采样：sheet 矩形落在小数物理像素上时整页
+    // 被双线性重采样，文本随宽高小数部分周期性发糊。几何消费端（CanvasView
+    // 的 snap）吸附到 1/dpr 网格；这里注入小数权重，h/v 双轴断言对齐、缝隙
+    // 恒定、末端贴齐与投影对齐。权重本身保持小数——吸附只改输出矩形不回写布局
+    call(selfTest, "setup");
+    waitTabsSettled(window, 2);
+    {
+        const qreal dpr = canvas->property("dpr").toReal();
+        const qreal unit = canvas->property("snapUnit").toReal();
+        check(dpr >= 1.0 && unit >= 1.0, "F3：dpr/snapUnit 探针可读（CanvasView）");
+        // 1:1 采样充要条件：整数逻辑（视口 DIP == item 尺寸）且 ×dpr 整数
+        //（纹理 == sourceRect）——落定吸附单元 = dpr 最简分数分母
+        const auto aligned = [dpr, unit](qreal v) {
+            return qAbs(v / unit - qRound(v / unit)) < 1e-6
+                && qAbs(v * dpr - qRound(v * dpr)) < 1e-6;
+        };
+        const auto snapv = [unit](qreal v) { return qRound(v / unit) * unit; };
+        const qreal cw = canvas->property("width").toReal();
+
+        // h 轴：左缘分屏 → 根升级 split h，注入小数权重
+        dragTo(canvas, selfTest, 1, QPointF(10, canvasH * 0.6));
+        QJsonObject root = layout(selfTest);
+        const QString nid0 = root["children"].toArray().at(0).toObject()["nid"].toString();
+        const QString nid1 = root["children"].toArray().at(1).toObject()["nid"].toString();
+        call3(selfTest, "commitSplitSizes", root["nid"].toString(), 0.3713, 0.6287);
+        pump();
+        root = layout(selfTest);
+        check(qAbs(root["sizes"].toArray().at(0).toDouble() - 0.3713) < 1e-9,
+              "F3：权重保持小数（吸附只改输出矩形，不回写布局）");
+        const QVariantMap g0 = call(canvas, "nodeGeom", nid0, 0, 1).toMap();
+        const QVariantMap g1 = call(canvas, "nodeGeom", nid1, 0, 1).toMap();
+        check(aligned(g0["x"].toReal()) && aligned(g0["y"].toReal())
+                  && aligned(g0["w"].toReal()) && aligned(g0["h"].toReal())
+                  && aligned(g1["x"].toReal()) && aligned(g1["y"].toReal())
+                  && aligned(g1["w"].toReal()) && aligned(g1["h"].toReal()),
+              "F3h：小数权重节点矩形落在设备像素网格");
+        const qreal gap = g1["x"].toReal() - (g0["x"].toReal() + g0["w"].toReal());
+        check(gap > -1e-6 && gap < unit + 1e-6
+                  && qAbs(g1["x"].toReal() + g1["w"].toReal() - snapv(cw)) < 1e-6,
+              "F3h：缝隙有界（0…单元），末组贴齐画布末端");
+        const QString sid0 = root["children"].toArray().at(0).toObject()["sheets"]
+                                 .toArray().at(0).toString();
+        const QVariantMap p0 = call(canvas, "projectionFor", sid0, {}, 1).toMap();
+        check(aligned(p0["x"].toReal()) && aligned(p0["y"].toReal())
+                  && aligned(p0["w"].toReal()) && aligned(p0["h"].toReal())
+                  && qAbs(p0["y"].toReal() - snapv(g0["y"].toReal() + 38)) < 1e-6
+                  && qAbs(p0["y"].toReal() + p0["h"].toReal()
+                          - snapv(g0["y"].toReal() + g0["h"].toReal())) < 1e-6,
+              "F3h：sheet 投影（含 38pt 页签条带）设备对齐且贴齐节点底");
+
+        // v 轴：右组补一页后拖到下缘 → 嵌套 split v，同法注入小数权重
+        call(selfTest, "addSheetTo", nid1, QVariant(), 1);
+        pump();
+        const QVariantMap g1v = call(canvas, "nodeGeom", nid1, 0, 1).toMap();
+        dragFromTo(canvas, selfTest, nid1, 0,
+                   g1v["x"].toReal() + g1v["w"].toReal() * 0.5,
+                   g1v["y"].toReal() + g1v["h"].toReal() - 10);
+        pump();
+        root = layout(selfTest);
+        const QJsonObject vs = root["children"].toArray().at(1).toObject();
+        const QString vn0 = vs["children"].toArray().at(0).toObject()["nid"].toString();
+        const QString vn1 = vs["children"].toArray().at(1).toObject()["nid"].toString();
+        call3(selfTest, "commitSplitSizes", vs["nid"].toString(), 0.4137, 0.5863);
+        pump();
+        const QVariantMap v0 = call(canvas, "nodeGeom", vn0, 0, 1).toMap();
+        const QVariantMap v1 = call(canvas, "nodeGeom", vn1, 0, 1).toMap();
+        check(aligned(v0["x"].toReal()) && aligned(v0["y"].toReal())
+                  && aligned(v0["w"].toReal()) && aligned(v0["h"].toReal())
+                  && aligned(v1["x"].toReal()) && aligned(v1["y"].toReal())
+                  && aligned(v1["w"].toReal()) && aligned(v1["h"].toReal()),
+              "F3v：小数权重节点矩形落在设备像素网格");
+        const qreal vgap = v1["y"].toReal() - (v0["y"].toReal() + v0["h"].toReal());
+        check(vgap > -1e-6 && vgap < unit + 1e-6
+                  && qAbs(v1["y"].toReal() + v1["h"].toReal()
+                          - snapv(g1v["y"].toReal() + g1v["h"].toReal())) < 1e-6,
+              "F3v：缝隙有界（0…单元），底组贴齐父级末端");
+
+        // F3w：浏览器页内嵌 chrome 偏移同样过网格——webView 全局（scene）
+        // 矩形 ×dpr 整数（Column 36+2 堆叠在分数 dpr 下把页面顶到半像素）
+        QQuickItem *webView = nullptr;
+        waitUntil([&] {
+            webView = qobject_cast<QQuickItem *>(
+                findNamedObject(window, QStringLiteral("browserWebView")));
+            return webView != nullptr;
+        }, 5000);
+        check(webView != nullptr, "F3w：浏览器视图就位");
+        if (webView) {
+            const QPointF tl = webView->mapToScene(QPointF(0, 0));
+            const auto devAligned = [dpr](qreal v) {
+                return qAbs(v * dpr - qRound(v * dpr)) < 1e-6;
+            };
+            const bool wok = devAligned(tl.x()) && devAligned(tl.y())
+                && devAligned(webView->property("width").toReal())
+                && devAligned(webView->property("height").toReal());
+            if (!wok)
+                qDebug().noquote() << "    [F3w 诊断] tl=" << tl
+                                   << "size=" << webView->property("width").toReal()
+                                   << "x" << webView->property("height").toReal()
+                                   << "dpr=" << dpr;
+            check(wok, "F3w：浏览器视图全局矩形落在设备像素网格");
+        }
+
+        // F3s：侧栏宽落点归整（画布原点祖先链闭环）——写入任意整数，
+        // 消费端绑定吸附到单元倍数（拖拽中 pressed 才保持原始值跟手）
+        call(selfTest, "setSidebarWidth", 233, {}, 1);
+        pump();
+        QQuickItem *sb = qobject_cast<QQuickItem *>(
+            findNamedObject(window, QStringLiteral("sidebar")));
+        const qreal sbw = sb ? sb->property("width").toReal() : -1;
+        check(sb && qAbs(sbw / unit - qRound(sbw / unit)) < 1e-6,
+              "F3s：侧栏宽落点归整到吸附单元");
+        call(selfTest, "setSidebarWidth", 232, {}, 1);
+        pump();
     }
 
     // ---- N1. 回归（用户报障）：多面板时唯一页签拖回自身 sheet → 无操作，其余面板不受扰 ----
@@ -2662,9 +2788,15 @@ int run(QQmlApplicationEngine *engine)
         const QVariantMap g0 = call(canvas, "nodeGeom", k4.at(0).toObject()["nid"].toString(), 0, 1).toMap();
         const QVariantMap g1 = call(canvas, "nodeGeom", k4.at(1).toObject()["nid"].toString(), 0, 1).toMap();
         const QVariantMap g2 = call(canvas, "nodeGeom", k4.at(2).toObject()["nid"].toString(), 0, 1).toMap();
+        const qreal unitN = canvas->property("snapUnit").toReal();
+        const qreal gapN1 = g1["x"].toReal() - (g0["x"].toReal() + g0["w"].toReal());
+        const qreal gapN2 = g2["x"].toReal() - (g1["x"].toReal() + g1["w"].toReal());
         check(t4["type"].toString() == "split" && k4.size() == 3
-                  && qAbs(g0["w"].toReal() - canvasW / 3) < 2
-                  && qAbs(g0["w"].toReal() + g1["w"].toReal() + g2["w"].toReal() + 2 - canvasW) < 2,
+                  && qAbs(g0["w"].toReal() - canvasW / 3) < 2 + unitN
+                  && gapN1 > -1e-6 && gapN1 < unitN + 1e-6
+                  && gapN2 > -1e-6 && gapN2 < unitN + 1e-6
+                  && qAbs(g2["x"].toReal() + g2["w"].toReal()
+                          - qRound(canvasW / unitN) * unitN) < 1e-6,
               "回归N3：源组消散仍三等分铺满（Zed 同结果）");
     }
 
@@ -2675,7 +2807,9 @@ int run(QQmlApplicationEngine *engine)
         const QString nidA = layout(selfTest)["children"].toArray().at(0).toObject()["nid"].toString();
         const QVariantMap gA = call(canvas, "nodeGeom", nidA, 0, 1).toMap();
         const qreal seamY = gA["y"].toReal() + gA["h"].toReal();
-        const QPointF seam = canvas->mapToScene(QPointF(canvasW * 0.5, seamY));
+        // 按柄的可见细线（8px 柄中心）而非数学边界：分数 dpr 下场景坐标
+        // 浮点往返误差会把贴边按压挤出柄外（被 body 吞掉）
+        const QPointF seam = canvas->mapToScene(QPointF(canvasW * 0.5, seamY + 4));
         mousePress(window, seam);
         pump();
         qDebug().noquote() << "  [S1] sepDragging after press:"
@@ -2696,7 +2830,8 @@ int run(QQmlApplicationEngine *engine)
         const QString nidA = layout(selfTest)["children"].toArray().at(0).toObject()["nid"].toString();
         const QVariantMap gA = call(canvas, "nodeGeom", nidA, 0, 1).toMap();
         const qreal seamX = gA["x"].toReal() + gA["w"].toReal();
-        const QPointF seam = canvas->mapToScene(QPointF(seamX, canvasH * 0.6));
+        // 同 S1：按柄中心（可见细线），避开分数 dpr 的浮点边界
+        const QPointF seam = canvas->mapToScene(QPointF(seamX + 4, canvasH * 0.6));
         mousePress(window, seam);
         pump();
         qDebug().noquote() << "  [S2] sepDragging after press:"
@@ -2730,7 +2865,8 @@ int run(QQmlApplicationEngine *engine)
         const QJsonArray inner = k3.at(1).toObject()["children"].toArray();
         const QVariantMap gTop = call(canvas, "nodeGeom", inner.at(0).toObject()["nid"].toString(), 0, 1).toMap();
         const qreal seamY = gTop["y"].toReal() + gTop["h"].toReal();
-        const QPointF seam = canvas->mapToScene(QPointF(gTop["x"].toReal() + gTop["w"].toReal() * 0.5, seamY));
+        // 同 S1：按柄中心（可见细线），避开分数 dpr 的浮点边界
+        const QPointF seam = canvas->mapToScene(QPointF(gTop["x"].toReal() + gTop["w"].toReal() * 0.5, seamY + 4));
         mousePress(window, seam);
         pump();
         mouseMove(window, seam + QPointF(0, 30));
