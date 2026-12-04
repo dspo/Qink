@@ -16,6 +16,25 @@ ApplicationWindow {
     color: Theme.sidebar
     flags: Qt.Window | Qt.FramelessWindowHint
 
+    // 非 macOS 且托盘缺失（Linux 无 appindicator）时的兜底应用菜单栏：
+    // File 菜单首项 About（manox 非 mac 菜单栏同形）。托盘在位时整行隐藏，
+    // 主窗零额外 UI；macOS 走原生应用菜单 About 角色项，不双摆
+    menuBar: MenuBar {
+        visible: Qt.platform.os !== "macos" && !tray.available
+        Menu {
+            title: qsTr("文件")
+            MenuItem {
+                text: qsTr("关于 Steer")
+                onTriggered: ShellStore.aboutOpen = true
+            }
+            MenuSeparator {}
+            MenuItem {
+                text: qsTr("退出 Steer")
+                onTriggered: appWin.close()
+            }
+        }
+    }
+
     function toggleMaximize() {
         if (visibility === Window.Maximized)
             showNormal()
@@ -178,6 +197,13 @@ ApplicationWindow {
                 onTriggered: tray.showWindow()
             }
             Labs.MenuSeparator {}
+            // About 低频：只走系统级面（macOS 应用菜单 / 托盘菜单），不进主窗
+            // 内容与侧栏；非 macOS 托盘缺失时由下方菜单栏兜底
+            Labs.MenuItem {
+                text: qsTr("关于 Steer")
+                visible: Qt.platform.os !== "macos"
+                onTriggered: ShellStore.aboutOpen = true
+            }
             Labs.MenuItem {
                 text: qsTr("退出 Steer")
                 onTriggered: appWin.close()

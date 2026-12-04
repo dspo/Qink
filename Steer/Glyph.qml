@@ -73,10 +73,6 @@ Canvas {
             C(4.8, 10, 1.3); ctx.fill(); ctx.beginPath()
             C(10, 10, 1.3); ctx.fill(); ctx.beginPath()
             C(15.2, 10, 1.3); ctx.fill(); ctx.beginPath(); break
-        case "info":
-            ctx.fillStyle = String(root.tint)
-            C(10, 6.2, 0.9); ctx.fill(); ctx.beginPath()
-            C(10, 10, 6.5); L(10, 9.2, 10, 13.6); break
         case "check":
             PL(5, 10.5, 8.5, 14, 15, 6.5); break
         case "alert":
