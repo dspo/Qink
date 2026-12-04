@@ -68,6 +68,7 @@ Item {
             modelPicker !== null && modelPicker.status === Component.Ready ? modelPicker : null
         if (root.autoOpen)
             root.begin()
+        ThinkingLink.requestModels()
     }
 
     // 「引用并批注」落点：info 经 Composer 托管访问面进 QuoteComposer
@@ -269,12 +270,43 @@ Item {
     // K 泳道 ModelPicker 外挂槽（wave3 契约）：modelPickerComp null → 不渲染；
     // 非 null（K 文件落地自动注入，或宿主显式赋值）→ sheet 头部右侧
     Loader {
+        id: modelPickerLoader
         anchors.top: parent.top
         anchors.topMargin: 8
         anchors.right: parent.right
         anchors.rightMargin: 44
         z: 6
         sourceComponent: root.modelPickerComp
+        // 宿主装填（K 组件契约）：清单/当前路由经 ThinkingLink 运维面装填，
+        // select 接 setModel；缺此接线 picker 恒空态（真机缺陷收口）。
+        // Loader.item 静态类型 QObject：经 var 属性别名做成员访问（运行时即
+        // ModelPicker 冻结契约面 models/current/select）。
+        property var pickerItem: null
+        onLoaded: {
+            pickerItem = item
+            pickerItem.models = Qt.binding(() => root.piModels)
+            pickerItem.current = Qt.binding(() => root.piCurrent)
+            pickerItem.select.connect((provider, modelId) => ThinkingLink.setModel(provider, modelId))
+        }
+    }
+
+    // Pi 模型清单镜像（modelsReady 装填；current 取清单 current 标记项）。
+    property var piModels: []
+    property string piCurrent: ""
+    Connections {
+        target: ThinkingLink
+        function onModelsReady(list) {
+            root.piModels = list
+            let cur = ""
+            for (const m of list) {
+                if (m.current) { cur = m.provider + "/" + m.id; break }
+            }
+            root.piCurrent = cur
+        }
+        function onEvent(type, payload) {
+            if (type === "model_switched" || type === "model_source")
+                ThinkingLink.requestModels()
+        }
     }
 
     // 选区控制器（P2 注释链路）：坐标根 = 转录视图（菜单贴选区包围盒）

@@ -58,6 +58,7 @@ public:
     QList<QPair<QString, QVariantList>> fileLists;  // filesReady 序列
     QList<QPair<QString, QVariantList>> snapshots;  // snapshotReady 序列
     QList<QVariantMap> states;                      // stateChanged 序列
+    QList<QVariantList> modelLists;                 // modelsReady 序列
     QString sessionId;                              // 最近一次 snapshotReady 的会话 id
 
     explicit LinkHarness(QObject *parent = nullptr) : QObject(parent) {
@@ -78,6 +79,8 @@ public:
                 [this](const QString &query, const QVariantList &list) {
                     fileLists.append({query, list});
                 });
+        connect(&link, &ThinkingLink::modelsReady, this,
+                [this](const QVariantList &list) { modelLists.append(list); });
         connect(&link, &ThinkingLink::stateChanged, this,
                 [this](bool busy, bool unread, bool failed) {
                     states.append(QVariantMap{{"busy", busy}, {"unread", unread}, {"failed", failed}});
@@ -524,6 +527,22 @@ int main(int argc, char **argv) {
 
     // ⑧ queue 面板命令回流（queue_list 空闲回环）。
     ScenarioQueue(businessEntry);
+
+    // ⑨ 真实 Pi 配置读面（守卫：本机存在 ~/.pi/agent/models.json 才跑；只读）。
+    //    真机缺陷收口断言：requestModels 经 read-only 围栏真读非空清单。
+    {
+        const QString realModels = QDir::homePath() + QStringLiteral("/.pi/agent/models.json");
+        if (QFile::exists(realModels)) {
+            LinkHarness h;
+            h.link.requestModels();
+            Check(WaitFor([&] { return !h.modelLists.isEmpty(); }, 5000),
+                  "real_pi_models.ready");
+            Check(!h.modelLists.isEmpty() && !h.modelLists.front().isEmpty(),
+                  "real_pi_models.nonempty");
+        } else {
+            std::printf("SKIP real_pi_models (no ~/.pi/agent/models.json)\n");
+        }
+    }
 
     std::printf("\n%s (%d failure%s)\n", g_fail == 0 ? "ALL PASS" : "FAILED", g_fail,
                 g_fail == 1 ? "" : "s");
