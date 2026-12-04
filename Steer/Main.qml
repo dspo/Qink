@@ -323,10 +323,10 @@ ApplicationWindow {
         onCancelled: ShellStore.dismissProjectRemovalError()
     }
 
-    // 关于 Steer：macOS 应用菜单 / 侧栏入口（非 macOS）唤起；Escape/点遮罩
-    // 关闭在组件内写回 ShellStore.aboutOpen
-    AboutDialog {
-        objectName: "aboutDialog"
+    // 关于 Steer 独立顶窗：macOS 应用菜单 / 侧栏入口（非 macOS）唤起；
+    // 标题栏关闭 / Escape 在组件内写回 ShellStore.aboutOpen
+    AboutWindow {
+        objectName: "aboutWindow"
         visible: ShellStore.aboutOpen
     }
 
