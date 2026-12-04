@@ -32,7 +32,8 @@ public:
     QString cwd() const { return m_cwd; }
     void setCwd(const QString &cwd);
 
-    // 系统默认浏览器/邮件客户端打开链接：scheme 白名单 http/https/mailto，
+    // 系统默认浏览器/通信客户端打开链接：scheme 白名单 http/https/mailto/
+    // tel/sms（tel/sms 系用户拍板扩入，2026-12-04），
     // 其余（javascript:/data:/file: 等）一律拒绝——页面受信，但链接可能来自
     // 模型输出，不能借桥打开任意 scheme。返回是否交给系统
     Q_INVOKABLE bool openExternal(const QString &url);

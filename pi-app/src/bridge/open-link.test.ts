@@ -29,8 +29,9 @@ describe("resolveLinkTarget：scheme × 修饰键 × 平台", () => {
   test("非 http(s) 的安全 scheme（mailto: 等）→ system，与修饰键无关", () => {
     expect(resolveLinkTarget("mailto:a@example.invalid", NONE, true)).toBe("system");
     expect(resolveLinkTarget("mailto:a@example.invalid", META, true)).toBe("system");
-    // tel: 只验第一道闸（页面侧判别归 system）；宿主 ShellBridge 白名单
-    // 终审（当前只放 http/https/mailto）实际会拒掉 tel:，见 open-link.ts 注释
+    // tel: 页面侧判别归 system；宿主 ShellBridge 白名单终审也放行
+    // （http/https/mailto/tel/sms，tel/sms 系用户拍板扩入，2026-12-04），
+    // 两道闸都过；宿主侧用例见 src/selftest.cpp 的 V6 组
     expect(resolveLinkTarget("tel:+1234567890", NONE, false)).toBe("system");
   });
 

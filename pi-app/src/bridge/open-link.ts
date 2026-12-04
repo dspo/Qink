@@ -60,10 +60,11 @@ export function resolveLinkTarget(
     return primary ? "system" : "integrated";
   }
   // mailto: 等其余 scheme：归 system。注意这只是页面侧第一道闸——非拒绝集
-  // scheme 归 system 后仍受宿主 ShellBridge 白名单终审（当前只放
-  // http/https/mailto，见 src/backend/ShellBridge.cpp 的 isAllowedExternalUrl），
-  // tel: 等实际被终审静默拒绝（qWarning），不会真的打开。扩宿主白名单属
-  // 安全面变更，须另行拍板，这里不放宽。
+  // scheme 归 system 后仍受宿主 ShellBridge 白名单终审（当前放
+  // http/https/mailto/tel/sms，tel/sms 系用户拍板扩入，2026-12-04；见
+  // src/backend/ShellBridge.cpp 的 isAllowedExternalUrl），其余 scheme 实际
+  // 被终审静默拒绝（qWarning），不会真的打开。扩宿主白名单属安全面变更，
+  // 须另行拍板，这里不放宽。
   return "system";
 }
 

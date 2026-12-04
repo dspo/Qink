@@ -7,7 +7,7 @@
 
 namespace {
 
-// 外部链接的白名单：只放行浏览器与邮件客户端能安全消费的 scheme
+// 外部链接的白名单：只放行浏览器与通信客户端（邮件/电话/短信）能安全消费的 scheme
 bool isAllowedExternalUrl(const QUrl &url)
 {
     if (!url.isValid())
@@ -16,6 +16,10 @@ bool isAllowedExternalUrl(const QUrl &url)
     if (scheme == QLatin1String("http") || scheme == QLatin1String("https"))
         return !url.host().isEmpty();
     if (scheme == QLatin1String("mailto"))
+        return !url.path().isEmpty();
+    // tel/sms：与 mailto 同类的标准通信 scheme，用户拍板扩入（2026-12-04，
+    // issue_3 边界）；同款要求非空 path，其余 scheme 维持一律拒绝
+    if (scheme == QLatin1String("tel") || scheme == QLatin1String("sms"))
         return !url.path().isEmpty();
     return false;
 }

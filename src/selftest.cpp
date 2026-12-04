@@ -12,6 +12,7 @@
 
 #include <QGuiApplication>
 #include <QClipboard>
+#include <QDesktopServices>
 #include <QCoreApplication>
 #include <QDir>
 #include <QTemporaryDir>
@@ -47,6 +48,7 @@
 
 #include "PiSessionBridge.h"
 #include "PiSessionLink.h"
+#include "ShellBridge.h"
 
 namespace SteerSelfTest {
 
@@ -95,6 +97,17 @@ static void check(bool ok, const QString &what)
     if (!ok)
         s_failures++;
 }
+
+// V6 组夹具：拦截 QDesktopServices 的系统拉起（setUrlHandler 要求收 QUrl
+// 参数的槽，lambda 不可），白名单断言只看 openExternal 返回值与 handler 是否
+// 收到 URL，不弹外部应用。类内 Q_OBJECT 由 AUTOMOC 经文末 selftest.moc 处理
+class UrlHandlerProbe : public QObject {
+    Q_OBJECT
+public:
+    QStringList received;
+public slots:
+    void handle(const QUrl &url) { received.append(url.toString()); }
+};
 
 static QQuickItem *findItem(QQuickItem *parent, const QString &name)
 {
@@ -2881,6 +2894,53 @@ int run(QQmlApplicationEngine *engine)
         check(v5Closed && !v5Fresh.isEmpty() && v5Fresh != v5Keep && v5Fresh != v5First
                   && v5KeepUrlAfter == v5KeepUrl,
               "V5 外壳通道：关中间页签后铸新页签不撞现存 id，旧页签 URL 不被劫持");
+    }
+
+    // ---- V6. openExternal scheme 白名单（issue_3 边界拍板）：tel/sms 与 mailto
+    // 同类通信 scheme 放行（2026-12-04 用户拍板），危险与自定义 scheme 维持拒绝。
+    // setUrlHandler 拦截系统拉起：危险 scheme 也挂 handler——白名单若失守能探到
+    // 且不拉起外部应用；用完即卸，不泄漏给后续组
+    {
+        ShellBridge bridge;
+        UrlHandlerProbe probe;
+        const QStringList schemes = {
+            QStringLiteral("http"), QStringLiteral("https"), QStringLiteral("mailto"),
+            QStringLiteral("tel"), QStringLiteral("sms"), QStringLiteral("javascript"),
+            QStringLiteral("data"), QStringLiteral("file"), QStringLiteral("steer-custom"),
+        };
+        for (const QString &scheme : schemes)
+            QDesktopServices::setUrlHandler(scheme, &probe, "handle");
+
+        const QStringList allowed = {
+            QStringLiteral("https://example.com/a?b=1"),
+            QStringLiteral("mailto:a@example.invalid"),
+            QStringLiteral("tel:+1234567890"),
+            QStringLiteral("sms:+1234567890"),
+        };
+        bool allowOk = true;
+        for (const QString &url : allowed)
+            allowOk = allowOk && bridge.openExternal(url);
+        check(allowOk && probe.received == allowed,
+              "V6 白名单：http/https/mailto/tel/sms 放行且交给系统处理");
+
+        const QStringList denied = {
+            QStringLiteral("javascript:alert(1)"),
+            QStringLiteral("data:text/html,x"),
+            QStringLiteral("file:///etc/passwd"),
+            QStringLiteral("steer-custom:payload"),
+            QStringLiteral("tel:"), QStringLiteral("sms:"), QStringLiteral("mailto:"),
+            QStringLiteral("java\tscript:alert(1)"),
+            QStringLiteral("example.com/a"),
+        };
+        const qsizetype before = probe.received.size();
+        bool denyOk = true;
+        for (const QString &url : denied)
+            denyOk = denyOk && !bridge.openExternal(url);
+        check(denyOk && probe.received.size() == before,
+              "V6 白名单：危险/自定义 scheme、空 path 与混淆引用维持拒绝");
+
+        for (const QString &scheme : schemes)
+            QDesktopServices::unsetUrlHandler(scheme);
     }
 
     // ---- STATUS. 容器行活态（issue #2）：SheetHandle 状态通道 → 侧栏容器行
@@ -5751,3 +5811,5 @@ int run(QQmlApplicationEngine *engine)
 }
 
 } // namespace SteerSelfTest
+
+#include "selftest.moc"
