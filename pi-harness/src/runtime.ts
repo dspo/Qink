@@ -459,6 +459,12 @@ export class PiSessionRuntime implements SessionRuntime {
   // usage 专线 contextUsage 的上次测量时刻（≤250ms 节流；终局 done/error 必测）。
   // 初值负无穷而非 0：注入时钟从 0 附近起步时，首条非终局测量不被节流吞掉
   private lastContextUsageAt = Number.NEGATIVE_INFINITY;
+  // 打断受理串行链（issue_8 review 意见 1）：覆盖 abort→park→prompt 受理全段，
+  // 详见 runInterrupt。降级停靠（queue 扩展被关）的文本镜像与 token：与账本
+  // 同款合并/接管纪律，park/restore 同样经此链互斥。
+  private interruptChain: Promise<unknown> = Promise.resolve();
+  private degradedParked: { steering: string[]; followUp: string[] } | null = null;
+  private degradedParkSeq = 0;
 
   private constructor(
     services: AgentSessionServices,
@@ -657,6 +663,12 @@ export class PiSessionRuntime implements SessionRuntime {
         services,
         sessionManager: manager,
       });
+      // 批量消费语义（issue_8）：步结束 drain 全部引导、轮结束 drain 全部排队。
+      // agent 是 public readonly，模式内存直设即可——不走 setSteeringMode/
+      // setFollowUpMode（那会写盘持久化全局 settings，越权改用户配置）。
+      // get_state 读 session.steeringMode/followUpMode（委托 agent），如实反映。
+      created.session.agent.steeringMode = "all";
+      created.session.agent.followUpMode = "all";
       sessionRef.session = created.session;
       // 首条消息前的选择记忆（issue_9）：Pi 不落盘空会话，重附着按同一 id
       // 新建会把 set_model/set_thinking_level 的选择丢回默认。sidecar 只服务
@@ -1138,6 +1150,8 @@ export class PiSessionRuntime implements SessionRuntime {
           const disposition: WireQueuedDisposition = await this.session.followUp(command.message, command.images, {
             source: "rpc" as InputSource,
           });
+          // 排队账本与引导对称（issue_8）：打断停靠/重建保图片、注入按文本退休。
+          this.queue?.ledger.trackFollowUp({ text: command.message, ...(command.images ? { images: command.images } : {}) });
           this.reply(commandId, type, { disposition });
           return;
         }
@@ -1431,39 +1445,13 @@ export class PiSessionRuntime implements SessionRuntime {
         return;
       }
       case "_zu/interrupt": {
-        // 打断＝原子接管：abort（内部已 waitForIdle）→ prompt。待答交互与
-        // prompt 同样以 supersede 结算；受理时机照 prompt（preflight 即应答）。
         const message = typeof command.message === "string" ? command.message : "";
         if (!message.trim()) {
           this.reply(commandId, type, "message is required", false);
           return;
         }
         const images = command.images as Extract<RpcCommand, { type: "prompt" }>["images"];
-        this.answers?.supersedeAll();
-        await this.session.abort();
-        let answered = false;
-        try {
-          await this.session.prompt(message, {
-            source: "rpc" as InputSource,
-            ...(images ? { images } : {}),
-            preflightResult: (value: WirePromptDisposition) => {
-              if (answered) return;
-              answered = true;
-              this.reply(commandId, type, { disposition: value });
-            },
-          });
-          if (!answered) {
-            answered = true;
-            this.reply(commandId, type, "interrupt 未被受理", false);
-          }
-        } catch (error) {
-          const msg = error instanceof Error ? error.message : String(error);
-          if (!answered) {
-            this.reply(commandId, type, msg, false);
-            return;
-          }
-          this.log(`[runtime ${this.id}] interrupt turn failed after acceptance: ${msg}`);
-        }
+        await this.runInterrupt(commandId, message, images);
         return;
       }
       case "_zu/queue/rebuild": {
@@ -1497,6 +1485,142 @@ export class PiSessionRuntime implements SessionRuntime {
       default:
         this.reply(commandId, type || "unknown", `unknown command: ${type}`, false);
     }
+  }
+
+  /** 打断受理链的串行器（与 QueueLedger.serialize 同款纪律）：失败也推进链。 */
+  private serializeInterrupt<T>(op: () => Promise<T>): Promise<T> {
+    const result = this.interruptChain.then(op, op);
+    this.interruptChain = result.then(
+      () => undefined,
+      () => undefined,
+    );
+    return result;
+  }
+
+  /**
+   * 打断＝原子接管 + 队列隔离（issue_8）：abort（内部已 waitForIdle）→
+   * park（两道队列整体停靠，清后端）→ prompt（只发当前一条）→ settle 后
+   * restore（停靠条目在前、打断期间新入队的在后，保序保图片）。SDK 无
+   * pause/suspend：run 启动即 poll steering、步结束 drain steering、将停 drain
+   * followUp，不停靠就会把队列拖进打断轮。待答交互与 prompt 同样以 supersede 结算。
+   *
+   * 受理段（abort→park→prompt 受理）经 interruptChain 串行（review 意见 1）：
+   * 第二条打断在第一条 prompt 尚未受理时到达必须排队——并发推进会让后到者
+   * 的 prompt 撞 streaming 抛错，其失败路径的 restore 把停靠队列重放进第一条
+   * 的在途轮，隔离即被破坏。链只覆盖到受理，不含 settle 等待：嵌套打断要能
+   * abort 上一条打断轮（上一条的 settle 恰由这次 abort 触发，settle 入链会自锁）。
+   * 与 QueueLedger.serialize 的关系：本链单向等待账本操作（park/restore 入账本
+   * 链），账本操作永不等待本链——无环，无双链死锁。
+   *
+   * 应答时机：restore 完成后才应答——app 的批量投递以应答为闸，restore 先于
+   * 应答消除「投递的 follow_up 被 restore 的 clearQueue 清掉」的竞态。
+   * data.steering 带回放回后的引导终表供对账。
+   *
+   * 已知边角（知情接受）：abort 落在工具执行窗口时，turn_end 后仍会 drain
+   * 引导进上下文（mode=all 时是全部）——发生在 park 之前，话不丢，顺序
+   * 落在打断消息之前；账本经 message_start 照常退休它们。
+   */
+  private async runInterrupt(
+    commandId: string | undefined,
+    message: string,
+    images: Extract<RpcCommand, { type: "prompt" }>["images"],
+  ): Promise<void> {
+    // —— 受理段（串行）：abort → park → prompt 受理 ——
+    const acceptance = await this.serializeInterrupt(async () => {
+      this.answers?.supersedeAll();
+      await this.session.abort();
+      // park：账本权威（含图片）。关掉 queue 扩展时退化为文本镜像停靠
+      // （clearQueue 只回文本，图片丢失——知情降级，话不丢）；嵌套打断
+      // 合并进同一份停靠区，token 接管与账本同款纪律。
+      let parkToken: number;
+      if (this.queue) {
+        parkToken = await this.queue.ledger.park();
+      } else {
+        const cleared = this.session.clearQueue();
+        this.degradedParked = {
+          steering: [...(this.degradedParked?.steering ?? []), ...cleared.steering],
+          followUp: [...(this.degradedParked?.followUp ?? []), ...cleared.followUp],
+        };
+        this.degradedParkSeq += 1;
+        parkToken = this.degradedParkSeq;
+      }
+      let disposition: WirePromptDisposition | undefined;
+      let markAccepted: () => void = () => {};
+      const accepted = new Promise<void>((resolve) => {
+        markAccepted = resolve;
+      });
+      // prompt 的 Promise 到 settle 后才 resolve/reject；受理以 preflight 回调
+      // 为准。turnOutcome 把失败包成值：settle 段消费，不产生未处理拒绝。
+      let turnOutcome: Promise<{ failure: string | undefined }>;
+      try {
+        turnOutcome = this.session
+          .prompt(message, {
+            source: "rpc" as InputSource,
+            ...(images ? { images } : {}),
+            preflightResult: (value: WirePromptDisposition) => {
+              disposition ??= value;
+              markAccepted();
+            },
+          })
+          .then(
+            () => ({ failure: undefined }),
+            (error: unknown) => ({ failure: error instanceof Error ? error.message : String(error) }),
+          );
+      } catch (error) {
+        // 同步抛错（未受理）：同样结束受理段，停靠的话由 settle 段 restore
+        turnOutcome = Promise.resolve({ failure: error instanceof Error ? error.message : String(error) });
+      }
+      // 受理点＝preflight 回调；受理前失败（prompt 拒绝且未走回调）也结束本段
+      await Promise.race([accepted, turnOutcome]);
+      return { parkToken, disposition, turnOutcome };
+    });
+    // —— settle 段（不入受理链）：等本轮落定 → restore → 应答 ——
+    const { parkToken, disposition, turnOutcome } = acceptance;
+    // 受理前/后的失败都要 restore：停靠的话不能因打断失败而丢。
+    const { failure: turnFailure } = await turnOutcome;
+    let steering: string[];
+    if (this.queue) {
+      // restore 走账本自己的串行链；token 不匹配（嵌套打断已接管）空转
+      steering = (await this.queue.ledger.restore(parkToken)).steering;
+    } else {
+      // 降级路径的 restore 与受理/park 同链互斥，且对齐账本顺序（review
+      // 意见 4）：停靠在前、打断期间新入队的在后。token 不匹配空转。
+      await this.serializeInterrupt(async () => {
+        if (!this.degradedParked || parkToken !== this.degradedParkSeq) return;
+        const parked = this.degradedParked;
+        const live = this.session.clearQueue();
+        const steerList = [...parked.steering, ...live.steering];
+        const followList = [...parked.followUp, ...live.followUp];
+        let steerDone = 0;
+        let followDone = 0;
+        try {
+          for (const text of steerList) {
+            await this.session.steer(text, undefined, { source: "rpc" as InputSource });
+            steerDone += 1;
+          }
+          for (const text of followList) {
+            await this.session.followUp(text, undefined, { source: "rpc" as InputSource });
+            followDone += 1;
+          }
+        } catch (error) {
+          // 重放中途抛错：未重放的尾部回填停靠（与账本 restore 同款纪律，
+          // review 意见 5），话不从两侧同时静默丢失。
+          this.degradedParked = { steering: steerList.slice(steerDone), followUp: followList.slice(followDone) };
+          throw error;
+        }
+        this.degradedParked = null;
+      });
+      steering = [...this.session.getSteeringMessages()];
+    }
+    if (disposition === undefined) {
+      this.reply(commandId, "_zu/interrupt", turnFailure ?? "interrupt 未被受理", false);
+      return;
+    }
+    if (turnFailure !== undefined) {
+      // 已受理之后的失败属于 turn 运行错误，经事件流表达；应答照受理成功
+      this.log(`[runtime ${this.id}] interrupt turn failed after acceptance: ${turnFailure}`);
+    }
+    this.reply(commandId, "_zu/interrupt", { disposition, steering });
   }
 
   /**

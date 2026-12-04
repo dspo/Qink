@@ -18,6 +18,7 @@ import {
   type ContextCompositionData,
   type ContextUsageSnapshot,
   type FilesSuggestData,
+  type InterruptData,
   type PendingAskRecord,
   type QueueRebuildData,
   type RpcCommand,
@@ -831,6 +832,18 @@ function setStagingEntries(id: string, entries: StagingEntry[]): void {
  */
 const rebuilding = new Map<string, number>();
 
+/**
+ * 打断在途计数（按会话，与 rebuilding 同款纪律）：`_zu/interrupt` 发出前置位，
+ * 应答（后端 restore 完成后才回）/失败后归零。在途期间：
+ * - reconcileSteer 只补确认、不退休——park 的 clearQueue 会发 queue_update{[],[]}，
+ *   照常对账会把 steerAck 条目误判已注入退休、quotes 误记已发送（静默丢暂存）；
+ *   应答带 restore 后的引导终表，归零时一次性对账（打断期间注入的条目据此退休）。
+ * - agent_settled（打断轮自己的落定）不立即 autoDeliver，只记投递意向——批量投递
+ *   必须等 restore 完成（应答到达），否则投递的 follow_up 会被 restore 的
+ *   clearQueue 清掉。用计数而非布尔：嵌套打断（打断中再打断）任一在途都要守住。
+ */
+const interrupting = new Map<string, { count: number; deliver: boolean }>();
+
 /** 叠发 rebuild 链的累积态：失败 rollback 并集（按 id）＋末次结果（成功 steering/失败标记）。 */
 const rebuildChain = new Map<
   string,
@@ -1027,6 +1040,7 @@ export function unbind(): void {
   if (previous) {
     rebuilding.delete(previous.id);
     rebuildChain.delete(previous.id);
+    interrupting.delete(previous.id);
     // 组成面板的打开位随桥撤下：旧会话不再做事件驱动刷新
     compositionOpen.delete(previous.id);
   }
@@ -1227,9 +1241,14 @@ function handleEvent(id: string, event: ZuJsonAgentSessionEvent): void {
         streaming: false,
         sessionState: waitingUser(id) ? "waiting_user" : "ready",
       });
-      // 正常落定才自动投递队首；被中止的落定（停止/打断）不投递——停止已暂停
-      // 队列，打断的新 turn 由其 prompt 起，落定后再续投递。
-      if (!event.aborted) autoDeliverStaging(id);
+      // 正常落定才自动投递；被中止的落定（停止/打断）不投递——停止已暂停
+      // 队列，打断的新 turn 由其 prompt 起。打断在途时投递延后到应答（restore
+      // 完成）：此处只记意向，见 interrupting 注释。
+      if (!event.aborted) {
+        const inflight = interrupting.get(id);
+        if (inflight) inflight.deliver = true;
+        else autoDeliverStaging(id);
+      }
       break;
     case "message_update": {
       // Zu 扩展字段：harness 单一测量源的同口径读数（relay 有 ≤250ms 节流，
@@ -1719,9 +1738,10 @@ export async function compactSession(id: string): Promise<void> {
 
 // --- 运行中发送三态：客户端暂存队列 ------------------------------------------
 //
-// 排队（默认）纯客户端暂存，turn 落定且未暂停时自动投递队首；引导入队即发
-// steer RPC 进后端注入道（下一安全点注入本轮），经 queue_update 对账退休；
-// 打断走 _zu/interrupt 原子接管。停靠区的转换/编辑/删除/立即发送都在这层。
+// 排队（默认）纯客户端暂存，turn 落定且未暂停时整批自动投递（队首 prompt +
+// 其余 follow_up，issue_8）；引导入队即发 steer RPC 进后端注入道（下一安全点
+// 注入本轮），经 queue_update 对账退休；打断走 _zu/interrupt 原子接管（队列
+// 停靠隔离）。停靠区的转换/编辑/删除/立即发送都在这层。
 
 let stagingSeq = 0;
 
@@ -1793,7 +1813,8 @@ export function steerMessage(text: string, images: RpcImageContent[] = [], quote
   steerRpc(id, entry.id, entry.wire ?? trimmed, images);
 }
 
-/** 打断道：_zu/interrupt 原子接管（abort→waitForIdle→prompt）；队列保留且恢复。 */
+/** 打断道：_zu/interrupt 原子接管（abort→park→prompt→settle 后 restore）；队列保留且恢复。
+ * 应答在 restore 完成后才到（issue_8）：归零在途计数、按终表对账、补投递。 */
 export function interruptMessage(text: string, images: RpcImageContent[] = [], quotes: readonly SelectionCommentItem[] = []): void {
   const id = boundId.value;
   const trimmed = text.trim();
@@ -1811,15 +1832,42 @@ export function interruptMessage(text: string, images: RpcImageContent[] = [], q
     optimisticUser(id, trimmed, true, images, quotes);
     patchView(id, { streaming: true, interrupted: false, error: undefined, sessionState: "streaming" });
   });
+  // 在途计数先于 RPC 置位：park 的 queue_update{[],[]} 可能先于应答到达
+  const inflight = interrupting.get(id) ?? { count: 0, deliver: false };
+  inflight.count += 1;
+  interrupting.set(id, inflight);
   client
     .request({
       type: "_zu/interrupt",
       message: quotes.length > 0 ? appendUserSelectTail(trimmed, quotes) : trimmed,
       ...(images.length > 0 ? { images } : {}),
     })
+    .then((reply) => {
+      const steering = dataOf<InterruptData>(reply)?.steering;
+      settleInterrupt(id, Array.isArray(steering) ? steering : undefined);
+    })
     .catch((failure: unknown) => {
+      settleInterrupt(id, undefined);
+      // 嵌套打断（review 意见 6）：另一条仍在途（count>0）时视图属于最新
+      // 打断的乐观态，本条失败不得把它打成 interrupted/非流式。
+      if ((interrupting.get(id)?.count ?? 0) > 0) return;
       patchView(id, { streaming: false, interrupted: true, error: messageOf(failure), sessionState: "interrupted" });
     });
+}
+
+/**
+ * 打断应答/失败的结算：计数归零时用应答带的引导终表一次性对账（打断期间
+ * 注入的条目退休、quotes 记已发送），再补投递（打断轮正常落定记下的意向）。
+ * 失败路径无终表：条目原样保留（后端状态未知，不臆断退休）。
+ */
+function settleInterrupt(id: string, steering: readonly string[] | undefined): void {
+  const inflight = interrupting.get(id);
+  if (!inflight) return;
+  inflight.count -= 1;
+  if (inflight.count > 0) return;
+  interrupting.delete(id);
+  if (steering) reconcileSteer(id, steering);
+  if (inflight.deliver && views.value[id] && !views.value[id].streaming) autoDeliverStaging(id);
 }
 
 /**
@@ -2044,6 +2092,9 @@ export function clearStaging(): void {
 function reconcileSteer(id: string, steeringTexts: readonly string[]): void {
   // 重建在途：中间 queue_update 不是权威，放行（应答后 alignSteerAfterRebuild 对齐）
   if ((rebuilding.get(id) ?? 0) > 0) return;
+  // 打断在途：park 的空表/restore 的中间表都不是注入信号——只补确认、不退休；
+  // 退休由打断应答带的终表一次性结算（settleInterrupt）。
+  const interruptInFlight = (interrupting.get(id)?.count ?? 0) > 0;
   const state = staging.value[id];
   if (!state || state.entries.length === 0) return;
   const remaining = [...steeringTexts];
@@ -2058,6 +2109,10 @@ function reconcileSteer(id: string, steeringTexts: readonly string[]): void {
     const index = remaining.indexOf(entry.wire ?? entry.text);
     if (entry.steerAck) {
       if (index === -1) {
+        if (interruptInFlight) {
+          entries.push(entry);
+          continue;
+        }
         changed = true; // 已注入：退休
         // 注入即已发送：随条目冻结的批注转正文灰色标记
         if (entry.quotes?.length) recordSentSelectionComments(id, entry.quotes);
@@ -2076,16 +2131,49 @@ function reconcileSteer(id: string, steeringTexts: readonly string[]): void {
   if (changed) setStagingEntries(id, entries);
 }
 
-/** turn 落定后的自动投递：未暂停且有暂存则发队首（引导条目留给后端注入道）。 */
+/**
+ * turn 落定后的自动投递（issue_8 整批语义）：未暂停时把暂存里的排队道条目
+ * 全部摘出一批发出。投递形态＝队首 prompt + 其余 follow_up：纯 followUp 入队
+ * 不起 run，必须队首 prompt 带跑；后端 followUpMode=all，run 将停时一次 drain
+ * 整批。每条独立乐观行/独立 wire（quotes 尾块各自组装），转录保留多条 user
+ * 行粒度，不合并文本单 prompt。
+ *
+ * 引导条目一律不入批（review 意见 3）：已确认收录（steerAck）的在后端注入道，
+ * 由后端投递，重复发会双送；未确认的 steer RPC 在途（失败路径已标回排队，
+ * steer:false），若混入批量而 steer 信在旧轮 settle 之后才被后端处理（空闲
+ * steer 只入队不起 run），批量队首 prompt 起的 run 启动 poll 会注入它，批内
+ * 同文再发一遍→双条。在途未确认的留在暂存等对账结算（确认/注入退休）。
+ *
+ * 已知边角（review 意见 2，书面知情留观）：批量投递后该轮被打断，park/restore
+ * 把未消费的 follow_up 放回后端排队道，而暂存在投递时已摘空——queued 徽标
+ * 非零但队列面板为空，条目暂不可删/改/转道，直到下一条用户 prompt 的 settle
+ * 才消费。话不丢（后端持有，转录乐观行也在），只是短暂不可管理。完整修复
+ * 需要 followUp 道的 ack/对账状态机 + 双道 rebuild + 乐观行回收协同：简单的
+ * 「快照重新暂存」会与后端 restore 放回的那份双送（重投递时后端仍持有），
+ * 复杂度超出本次评审收口范围，由队长记入账本留观。
+ */
 function autoDeliverStaging(id: string): void {
   const state = staging.value[id];
   if (!state || state.paused || state.entries.length === 0) return;
-  const head = state.entries[0];
-  // 只跳过已确认收录的引导条目（它在后端注入道，由后端投递，重复发会双送）；
-  // 未确认的引导（失败已标回排队、或尚未收录）不在此列，照常投递，免得堵住排队道。
-  if (head.steer && head.steerAck) return;
-  setStagingEntries(id, state.entries.slice(1));
-  send(head.text, head.images, head.quotes ?? []);
+  const deliverable = state.entries.filter((entry) => !entry.steer);
+  if (deliverable.length === 0) return;
+  const kept = state.entries.filter((entry) => entry.steer);
+  batch(() => {
+    setStagingEntries(id, kept);
+    // 乐观行按暂存序一次落齐（队首在前），都不标 queued——它们是新一轮的输入，
+    // 新回复排在其后；若交给 turnCommand 逐条落，首条之后的会因 streaming 已置位
+    // 而误标 queued（新回复反而插到它们前面）。
+    for (const entry of deliverable) {
+      optimisticUser(id, entry.text, false, entry.images, entry.quotes ?? []);
+    }
+  });
+  // wire 序：第 2..N 条先 follow_up 入队，队首 prompt 最后带跑——反过来的话
+  // prompt 起的 run 可能在 follow_up 到达前就 settle，剩下的条搭不上本轮。
+  for (const entry of deliverable.slice(1)) {
+    turnCommand("follow_up", entry.text, entry.images, entry.quotes ?? [], { skipOptimistic: true });
+  }
+  const head = deliverable[0];
+  turnCommand("prompt", head.text, head.images, head.quotes ?? [], { skipOptimistic: true });
 }
 
 /**
@@ -2093,7 +2181,13 @@ function autoDeliverStaging(id: string): void {
  * 但文本、图片、批注不能三者同时为空。images 进 Pi 原生命令的 images 字段，
  * 本线 runtime 已透传；SDK 侧 processImage 会按模型归一化，前端只管传。
  */
-function turnCommand(type: "prompt" | "steer" | "follow_up", text: string, images: RpcImageContent[] = [], quotes: readonly SelectionCommentItem[] = []): void {
+function turnCommand(
+  type: "prompt" | "steer" | "follow_up",
+  text: string,
+  images: RpcImageContent[] = [],
+  quotes: readonly SelectionCommentItem[] = [],
+  opts: { skipOptimistic?: boolean } = {},
+): void {
   const id = boundId.value;
   const trimmed = text.trim();
   const client = clientOf();
@@ -2107,7 +2201,8 @@ function turnCommand(type: "prompt" | "steer" | "follow_up", text: string, image
   // 本轮产出的行都插在它前面。空闲时的首条消息不标——它不会被助手行越过。
   const queued = views.value[id].streaming ?? false;
   batch(() => {
-    optimisticUser(id, trimmed, queued, images, quotes);
+    // 批量投递（autoDeliverStaging）已按暂存序落齐乐观行：逐条跳过，不重复落行
+    if (!opts.skipOptimistic) optimisticUser(id, trimmed, queued, images, quotes);
     patchView(id, { streaming: true, interrupted: false, error: undefined, sessionState: "streaming" });
   });
   client

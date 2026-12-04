@@ -6,7 +6,8 @@
  * `entry_appended` 到达页面（Q35），所以这里没有「创建提问」。
  *
  * 运行中发送三态（打断/引导/排队）的后端面：`_zu/interrupt` 原子接管
- * （abort→waitForIdle→prompt），`_zu/queue/rebuild` 把后端引导队列做成恰好
+ * （abort→park→prompt→settle 后 restore，队列隔离见 issue_8），
+ * `_zu/queue/rebuild` 把后端引导队列做成恰好
  * 一份列表（SDK 无单条移除，由 zu:queue 扩展账本补图片）。排队道纯客户端
  * 暂存，不经后端命令。
  *
@@ -116,9 +117,15 @@ export interface AskAnswerData {
   delivered: AskDelivery;
 }
 
-/** `_zu/interrupt` 应答的 data：受理时机照 prompt（started/queued/handled） */
+/**
+ * `_zu/interrupt` 应答的 data：打断轮 settle 且队列 restore 完成后才应答
+ *（issue_8：restore 先于应答——页面的批量投递以应答为闸，消除竞态）。
+ * disposition 是受理时机（照 prompt）；steering 是 restore 后的后端引导终表，
+ * 供页面一次性对账（打断期间注入的条目据此退休）。
+ */
 export interface InterruptData {
   disposition: "started" | "queued" | "handled";
+  steering: string[];
 }
 
 /** `_zu/queue/rebuild` 应答的 data：重放后的后端引导文本，供页面对账 */
