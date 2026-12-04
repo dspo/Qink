@@ -351,3 +351,20 @@ describe("流式", () => {
     expect(anchor.getAttribute("href")).toBe("https://example.invalid/x");
   });
 });
+
+describe("换行契约", () => {
+  test("根容器声明 overflow-wrap anywhere：不可断行长 URL 在挂载面内折行", () => {
+    const url = `https://example.invalid/${"a".repeat(240)}`;
+    const { container } = render(<Markdown markdown={url} />);
+    const root = container.querySelector<HTMLElement>(".md-root")!;
+    // 契约钉在根容器（可继承，全挂载面一次生效）；happy-dom 不做布局，
+    // 折行观感留目视验收，这里防「各挂载面单独补 break-words」式回归
+    expect(root.style.overflowWrap).toBe("anywhere");
+    expect(container.querySelector("a")?.getAttribute("href")).toBe(url);
+  });
+
+  test("调用方装饰可压过换行契约（styles.root 优先）", () => {
+    const { container } = render(<Markdown markdown="x" styles={{ root: { overflowWrap: "normal" } }} />);
+    expect(container.querySelector<HTMLElement>(".md-root")!.style.overflowWrap).toBe("normal");
+  });
+});

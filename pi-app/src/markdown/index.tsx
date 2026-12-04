@@ -204,12 +204,24 @@ export function Markdown(props: MarkdownProps) {
     // dark 变了走上面的「主题对不上」分支重画
   }, [mermaidSources, decorKey, highlightReady.value, dark.value]);
 
+  // 换行契约（组件级，一次声明全挂载面生效）：不可断行长 token（URL、长哈希、
+  // 行内代码）必须在挂载面内折行——用户横幅/回复/思考泳道共用本根，缺这条时
+  // 长 URL 会溢出气泡（各挂载面单独补 break-words 盖不住共用管线）。overflow-wrap
+  // 可继承，根上声明即覆盖全部后代块；anywhere 还参与 min-content 计算，横排
+  // flex 语境（chip、表格单元格）也不被长 token 撑开。代码块保持 white-space:
+  // pre + 横向滚动，不受影响。调用方装饰可压过（与 userSelect 同序）。
+  const rootStyle: CSSProperties = {
+    overflowWrap: "anywhere",
+    ...props.styles?.root,
+    ...props.style,
+    userSelect: props.selectable ? "text" : undefined,
+  };
   return (
     <div
       ref={rootRef}
       data-testid={props.testID}
       className={["md-root", props.classes?.root, props.class].filter(Boolean).join(" ")}
-      style={{ ...props.styles?.root, ...props.style, userSelect: props.selectable ? "text" : undefined }}
+      style={rootStyle}
       onClick={onClick}
     >
       {rendered.map((html, index) => (
