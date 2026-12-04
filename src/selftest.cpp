@@ -2860,6 +2860,27 @@ int run(QQmlApplicationEngine *engine)
         const QString vAfter = call(selfTest, "layoutJson").toString();
         check(vNoContainer.isEmpty() && vBefore == vAfter,
               "V4 外壳通道：无活动容器时 openBrowserWithUrl 无操作");
+
+        // V5. 每链接新页签（issue_3）：关过中间页签后计数回退，铸 id 不得撞
+        // 现存页签（撞号会被 ensureSheet 幂等吞掉，旧页签被新 URL 导航走）
+        call(selfTest, "setupOneWeb");
+        const QString v5Cid = call(selfTest, "activeContainerId").toString();
+        const QString v5First = call(selfTest, "firstSheetOfContainer", v5Cid, {}, 1).toString();
+        const QString v5KeepUrl = QStringLiteral("https://example.com/keep");
+        const QString v5Keep = call(selfTest, "openBrowserWithUrl", v5KeepUrl, {}, 1).toString();
+        call(selfTest, "closeSheet", v5First, {}, 1);
+        pump(200);
+        const bool v5Closed = !call(selfTest, "hasSheet", v5First, {}, 1).toBool();
+        const QString v5Fresh = call(selfTest, "openBrowserWithUrl",
+                                     QStringLiteral("https://example.com/fresh"), {}, 1)
+                                    .toString();
+        const QJsonObject v5Persisted = QJsonDocument::fromJson(
+            call(selfTest, "persistedLayoutJson", v5Cid, {}, 1).toString().toUtf8()).object();
+        const QString v5KeepUrlAfter = v5Persisted["sheets"].toObject().value(v5Keep)
+                                           .toObject()["params"].toObject().value("url").toString();
+        check(v5Closed && !v5Fresh.isEmpty() && v5Fresh != v5Keep && v5Fresh != v5First
+                  && v5KeepUrlAfter == v5KeepUrl,
+              "V5 外壳通道：关中间页签后铸新页签不撞现存 id，旧页签 URL 不被劫持");
     }
 
     // ---- STATUS. 容器行活态（issue #2）：SheetHandle 状态通道 → 侧栏容器行

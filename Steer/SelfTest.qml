@@ -194,6 +194,10 @@ Item {
     // 新开浏览器页走产品路径；返回新 sheet id（"" 表示没有活动容器）
     function openBrowserWithUrl(url) { return ShellStore.openBrowserWithUrl(url) }
 
+    // 页签句柄是否还在（V5 的「已关」判据：句柄随 syncOpenSheets 回收；
+    // sheetContainer 是归属映射、关页签不清，不能拿来判）
+    function hasSheet(sheetId) { return ShellStore.sheetHandles[sheetId] !== undefined }
+
     // 无活动容器路径的夹具：临时收走活动容器，调用后原样还原（不碰持久化）
     function openBrowserWithoutContainer(url) {
         let saved = ShellStore.activeContainerId

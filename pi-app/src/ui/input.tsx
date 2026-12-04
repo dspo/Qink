@@ -92,11 +92,10 @@ export interface InputHandle {
 import type { SubmitModifiers } from "../store/composer";
 export type { SubmitModifiers } from "../store/composer";
 
-/** 主修饰键是否 mac（⌘）：决定 mod 取 metaKey 还是 ctrlKey。 */
-export function isMacPlatform(): boolean {
-  if (typeof navigator === "undefined") return false;
-  return /Mac|iPhone|iPad|iPod/.test(navigator.platform ?? "");
-}
+/** 主修饰键是否 mac（⌘）：探针已抽到 ui/platform（bridge/open-link 也用），
+ * 这里转出保持既有 import 路径不变。 */
+import { isMacPlatform } from "./platform";
+export { isMacPlatform };
 
 // --- 样式展开复用 nsh.tsx 的 expandStyle（数字落 px、时长落 ms 同一套）---------
 

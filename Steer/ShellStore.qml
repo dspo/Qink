@@ -1255,7 +1255,15 @@ QtObject {
             if (e.kind === kind && ids[i].indexOf(":" + cid + "-") > 0)
                 n++
         }
-        return kind + ":" + cid + "-" + (n + 1)
+        // 计数+1 在「关过中间页签」后会撞上现存 id（ensureSheet 幂等跳过 →
+        // 新请求落到旧页签、正在看的页被导航走）。递增探到空位为止：
+        // 每请求必铸新页签（issue_3 的每链接新页签语义依赖这条）
+        let id = kind + ":" + cid + "-" + (n + 1)
+        while (sheetHandles[id]) {
+            n++
+            id = kind + ":" + cid + "-" + (n + 1)
+        }
+        return id
     }
 
     // kind 在容器内的现有 sheet 数（铸标题用；session 的 id 不带容器号，按归属表数）

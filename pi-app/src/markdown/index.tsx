@@ -4,7 +4,9 @@
  * 任务列表、脚注、alerts）+ 公式 + mermaid/svg 围栏；`options.streaming`
  * 时半开语法按闭合显示；块级 memo——追加文本时没变的块保持 DOM 身份，
  * 只有末尾正在增长的块重渲染（markdown.markdown.test.tsx 有证明）。
- * 链接只上报（onLinkPress），页面自己不导航。
+ * 链接页面自己不导航：默认走 openLink（单击集成浏览器新页签、主修饰键系统
+ * 默认浏览器、危险 scheme 拒绝，issue_3）——契约钉在组件层，用户横幅/回复/
+ * 思考泳道等全挂载面一次生效；调用方给 onLinkPress 则只上报（覆盖默认）。
  */
 import {
   memo,
@@ -17,6 +19,7 @@ import {
   type ReactNode,
 } from "react";
 import { useSignal } from "@preact/signals-react";
+import { openLink } from "../bridge/open-link";
 import {
   highlighterReady,
   lazyLibsEnabled,
@@ -67,9 +70,12 @@ export interface MarkdownProps {
   streamingCaret?: ReactNode;
   /** 代码块要不要显示横向滚动条（属性面保留；本实现默认无滚动条） */
   codeBlockScrollbar?: boolean;
-  /** 链接的行为：只支持 "report"（默认），页面自己不导航 */
+  /** 已废弃、实现忽略（全仓无人消费）：链接行为现由组件层默认 openLink
+   * 接管（单击集成浏览器、主修饰键系统默认浏览器）；要只上报不打开，
+   * 给 onLinkPress 覆盖默认 */
   links?: "report";
-  /** 链接被按下：报 URL 与修饰键，不打开任何东西 */
+  /** 链接被按下：报 URL 与修饰键，不打开任何东西（覆盖默认的 openLink 打开
+   * 行为；缺省时单击进集成浏览器、主修饰键进系统默认浏览器，见 open-link） */
   onLinkPress?: (event: { url: string; modifiers: Modifiers }) => void;
   /** 放行远程图片（默认关：模型来源的内容不发网络请求） */
   allowRemoteImages?: boolean;
@@ -126,21 +132,33 @@ export function Markdown(props: MarkdownProps) {
     [blocks],
   );
 
-  // 链接只上报：事件委托在根上，preventDefault 拦下导航
+  // 链接事件委托在根上，preventDefault 拦下页面自身导航：调用方给了
+  // onLinkPress 就只上报；缺省走 openLink（组件层默认，全挂载面一次生效）。
+  // 键盘可达：消毒后锚点保留 href，原生可聚焦，Enter 产生的 click 同样冒泡
+  // 到这里——单击语义对鼠标与键盘一致。
   const onClick = useCallback(
     (event: ReactMouseEvent<HTMLDivElement>) => {
       const anchor = (event.target as HTMLElement).closest("a");
       if (!anchor) return;
       event.preventDefault();
-      props.onLinkPress?.({
-        url: anchor.getAttribute("href") ?? "",
-        modifiers: {
-          shift: event.shiftKey,
-          control: event.ctrlKey || event.metaKey,
-          alt: event.altKey,
-          meta: event.metaKey,
-        },
-      });
+      const url = anchor.getAttribute("href") ?? "";
+      if (props.onLinkPress) {
+        // 上报保持 nsh 既有融合语义：control 位 = Ctrl 或 ⌘（主修饰键）
+        props.onLinkPress({
+          url,
+          modifiers: {
+            shift: event.shiftKey,
+            control: event.ctrlKey || event.metaKey,
+            alt: event.altKey,
+            meta: event.metaKey,
+          },
+        });
+      } else {
+        // 默认打开走原始键位：平台判别在 open-link 内做（mac 认 ⌘、
+        // Linux/Win 认 Ctrl）。若在此把 ⌘ 融进 control，Linux/Win 的
+        // Meta+单击会被误判成主修饰键而进系统浏览器
+        void openLink(url, { control: event.ctrlKey, meta: event.metaKey });
+      }
     },
     [props.onLinkPress],
   );
