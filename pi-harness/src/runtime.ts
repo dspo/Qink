@@ -33,7 +33,7 @@ import {
   type SlashCommandInfo,
   type Theme,
 } from "@earendil-works/pi-coding-agent";
-import { readdirSync, statSync } from "node:fs";
+import { existsSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import type { ModelsBootData, ResourcesBootData, SessionActivity, SessionLiveState } from "@steer/pi-contracts";
 import { visiblePromptOf } from "./userselect";
@@ -73,6 +73,7 @@ import {
 } from "./interactions";
 import { composeExtensions, ZU_EXTENSIONS } from "./registry";
 import { readZuSettings, zuStateDir } from "./settings";
+import { clearModelMemory, readModelMemory, writeModelMemory, type ModelMemory } from "./model-memory";
 import { applyTodoOp, readPlan, todosRoot } from "./todos/core";
 import { PLAN_NOTE_TYPE, PlanSteer, planEditFacts } from "./todos/steer";
 import { resolveProjectTrust, type TrustConfirm } from "./trust";
@@ -428,6 +429,11 @@ export class PiSessionRuntime implements SessionRuntime {
   private readonly title?: SessionTitleSurface;
   private readonly context: ContextCompositionTracker;
   private readonly now: () => number;
+  /** 状态根（settings.ts 的 zuStateDir）：todos 与模型选择 sidecar 共用同一派生 */
+  private readonly stateDir: string;
+  // 首条消息前的选择记忆（issue_9）是否在盘上：置位期间盯着会话文件出现，
+  // 一出现就回收 sidecar（SDK 持久化接管）。dispose 不回收——跨重启正是它服务的窗口。
+  private modelMemoryLive = false;
   private disposed = false;
   private readonly unsubscribe: () => void;
   // 容器行活态（控制面 activity 通知）：最后一轮主 agent 是否以 error 结束，
@@ -465,7 +471,8 @@ export class PiSessionRuntime implements SessionRuntime {
     this.session = session;
     this.uiChannel = uiChannel ?? new UIDialogChannel(options.out, options.log, `runtime ${options.id}`);
     this.answers = answers;
-    this.todos = todos ?? todosSurfaceFor(session, options, zuStateDir(options.agentDir ?? getAgentDir()), true);
+    this.stateDir = zuStateDir(options.agentDir ?? getAgentDir());
+    this.todos = todos ?? todosSurfaceFor(session, options, this.stateDir, true);
     this.subagents = subagents;
     this.queue = queue;
     // 无写面 = title 扩展被关（或测试直构）：自动命名整体不在，改名回落原生
@@ -480,6 +487,18 @@ export class PiSessionRuntime implements SessionRuntime {
       const line = JSON.stringify(toWireEvent(event));
       this.recordTurnLine(line, event.type);
       this.trackActivity(event);
+      // 首条消息落盘（会话文件真正出现；sessionFile 属性在新建时就有值，
+      // 只是文件未写）→ 选择记忆交还 SDK 持久化，sidecar 回收
+      if (this.modelMemoryLive && this.sessionPersisted()) {
+        this.modelMemoryLive = false;
+        // 记忆是旁路增强：回收失败（如 Windows 文件占用 EBUSY）只记日志，
+        // 绝不能吞掉本帧事件线。残留 sidecar 由 attach 的有文件路径兜底回收。
+        try {
+          clearModelMemory(this.id, this.stateDir);
+        } catch (error) {
+          this.log(`回收 ${this.id} 的选择记忆失败（${String(error)}），忽略`);
+        }
+      }
       this.out(line);
       if (event.type === "agent_settled") {
         // 回合落定：运行中排队的计划备注现在发出。用户自己 abort 的落定
@@ -630,6 +649,39 @@ export class PiSessionRuntime implements SessionRuntime {
         sessionManager: manager,
       });
       sessionRef.session = created.session;
+      // 首条消息前的选择记忆（issue_9）：Pi 不落盘空会话，重附着按同一 id
+      // 新建会把 set_model/set_thinking_level 的选择丢回默认。sidecar 只服务
+      // 「无文件」会话；有文件的会话以 SDK 恢复链为权威，残留 sidecar 顺手回收。
+      let modelMemoryLive = false;
+      const managerFile = manager.getSessionFile();
+      if (managerFile !== undefined && existsSync(managerFile)) {
+        // 顺手回收残留记忆：失败只记日志，不挡 attach（旁路增强不改主路径语义）
+        try {
+          clearModelMemory(options.id, stateDir);
+        } catch (error) {
+          options.log(`回收 ${options.id} 的选择记忆失败（${String(error)}），忽略`);
+        }
+      } else {
+        const remembered = readModelMemory(options.id, stateDir);
+        if (remembered) {
+          if (remembered.model) {
+            const model = services.modelRuntime.getModel(remembered.model.provider, remembered.model.modelId);
+            if (model) {
+              try {
+                await created.session.setModel(model as AnyModel);
+              } catch (error) {
+                // 凭据/模型配置可能已变：回放失败回落默认，get_state 如实反映
+                options.log(`回放 ${options.id} 的模型选择失败（${String(error)}），回落默认`);
+              }
+            } else {
+              options.log(`记住的模型 ${remembered.model.provider}/${remembered.model.modelId} 已不可用，回落默认`);
+            }
+          }
+          // setThinkingLevel 按模型能力钳制，不会抛；回放后 get_state 反映实际档位
+          if (remembered.thinkingLevel) created.session.setThinkingLevel(remembered.thinkingLevel);
+          modelMemoryLive = true;
+        }
+      }
       const answers = new AnswerRegistry(manager, INTERACTIVE_TOOLS, {
         inject: lateAnswerInjector(created.session),
         // 条目经扩展的 pi.appendEntry 写才会发 entry_appended 给页面；扩展
@@ -685,6 +737,7 @@ export class PiSessionRuntime implements SessionRuntime {
         title,
         contextTracker,
       );
+      runtime.modelMemoryLive = modelMemoryLive;
       // ask 的等待 = 信箱公告 + 活等待者；推送不另造命令（Q35）：公告条目
       // 经原生 entry_appended 到页面，答案从 `_zu/ask/answer` 或 supersede 回。
       askBridge.current = {
@@ -1167,6 +1220,13 @@ export class PiSessionRuntime implements SessionRuntime {
             return;
           }
           await this.session.setModel(model as AnyModel);
+          // SDK 的 setModel 内部按 per-model 设置/全局默认重置档位（不保留
+          // 当前档位）：连重置后的实际值一起记，否则 sidecar 留着陈旧档位，
+          // 重附着回放与 get_state 分叉。
+          this.rememberSelection({
+            model: { provider: command.provider, modelId: command.modelId },
+            thinkingLevel: this.session.thinkingLevel,
+          });
           this.reply(commandId, type, model);
           return;
         }
@@ -1176,6 +1236,8 @@ export class PiSessionRuntime implements SessionRuntime {
         }
         case "set_thinking_level": {
           this.session.setThinkingLevel(command.level);
+          // 记钳制后的实际档位，与 get_state 同一事实
+          this.rememberSelection({ thinkingLevel: this.session.thinkingLevel });
           this.reply(commandId, type);
           return;
         }
@@ -1410,6 +1472,42 @@ export class PiSessionRuntime implements SessionRuntime {
       default:
         this.reply(commandId, type || "unknown", `unknown command: ${type}`, false);
     }
+  }
+
+  /**
+   * 首条消息前的选择记忆（issue_9）：会话文件还没出现时，把成功的
+   * set_model/set_thinking_level 记进 sidecar（合并写，两项各记各的），
+   * 重附着时 attach 回放。文件已存在 = SDK 持久化接管，不写；若还挂着
+   * 残留记忆（事件回收前的窗口）顺手回收。
+   *
+   * 写侧与读侧宽容对称：sidecar 写/回收失败（ENOSPC、只读目录、文件占用）
+   * 只记日志降级——记忆是旁路增强，绝不把已成功的 set_model /
+   * set_thinking_level 变成失败应答。
+   */
+  private rememberSelection(patch: ModelMemory): void {
+    try {
+      if (this.sessionPersisted()) {
+        if (this.modelMemoryLive) {
+          clearModelMemory(this.id, this.stateDir);
+          this.modelMemoryLive = false;
+        }
+        return;
+      }
+      const current = readModelMemory(this.id, this.stateDir) ?? {};
+      writeModelMemory(this.id, this.stateDir, { ...current, ...patch });
+      this.modelMemoryLive = true;
+    } catch (error) {
+      this.log(`记录 ${this.id} 的选择记忆失败（${String(error)}），忽略`);
+    }
+  }
+
+  /**
+   * 会话是否已落盘：sessionFile 属性在新建时就指向预定路径，但 Pi 到首条
+   * user/assistant 消息才真写文件——存在性才是「SDK 持久化已接管」的事实。
+   */
+  private sessionPersisted(): boolean {
+    const file = this.session.sessionFile;
+    return file !== undefined && existsSync(file);
   }
 
   /** 组一条应答并写出去；没有 data 时省略 data 字段 */
