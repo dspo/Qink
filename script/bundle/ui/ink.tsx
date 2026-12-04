@@ -31,7 +31,7 @@ interface State {
 
 const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const SILENCE_MS = 3000;
-const OUT_TAIL = 6;
+const OUT_TAIL = 3;
 
 function Bar({ p }: { p: Progress }) {
   if (p.total > 0) {
@@ -62,6 +62,12 @@ function App({ state }: { state: State }) {
   const elapsed = a ? Math.round((now - a.startedAt) / 1000) : 0;
   const silenceMs = a ? now - a.lastOutputAt : 0;
   const silence = Math.round(silenceMs / 1000);
+  // live 区域恒定高度：输出尾固定 OUT_TAIL 行（不足补空行），避免高度变化导致回擦残影
+  const tail = a ? a.out.slice(-OUT_TAIL) : [];
+  const paddedOut: ({ line: string; err: boolean; benign: boolean } | null)[] = [
+    ...Array<null>(OUT_TAIL - tail.length).fill(null),
+    ...tail,
+  ];
   return (
     <Box flexDirection="column">
       <Static items={state.items}>
@@ -106,23 +112,23 @@ function App({ state }: { state: State }) {
       </Static>
       {a && (
         <Box flexDirection="column">
-          <Box>
-            <Text color="cyan">{frame} </Text>
-            <Text bold>{a.label}</Text>
-            <Text> {elapsed}s</Text>
-            {a.progress && <Bar p={a.progress} />}
+          <Box flexDirection="row">
+            <Box flexShrink={0}><Text color="cyan">{frame} </Text></Box>
+            <Box flexShrink={1}><Text bold wrap="truncate">{a.label}</Text></Box>
+            <Box flexShrink={0}><Text> {elapsed}s</Text></Box>
+            {a.progress && <Box flexShrink={0}><Bar p={a.progress} /></Box>}
+            {silenceMs > SILENCE_MS && (
+              <Box flexShrink={0}><Text color="yellow"> · no output {silence}s</Text></Box>
+            )}
           </Box>
-          <Text color="cyan" bold>
+          <Text color="cyan" bold wrap="truncate-end">
             {`$ ${a.command}`}
           </Text>
-          {a.out.slice(-OUT_TAIL).map((l, i) => (
-            <Text key={i} dimColor>
-              {`│ ${l.line}${l.benign ? "  [expected]" : ""}`}
+          {paddedOut.map((l, i) => (
+            <Text key={i} dimColor wrap="truncate-end">
+              {l ? `│ ${l.line}${l.benign ? "  [expected]" : ""}` : " "}
             </Text>
           ))}
-          {silenceMs > SILENCE_MS && (
-            <Text color="yellow">{`no output for ${silence}s (process alive)`}</Text>
-          )}
         </Box>
       )}
     </Box>
