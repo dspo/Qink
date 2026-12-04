@@ -86,17 +86,28 @@ public:
     Q_INVOKABLE void sendUser(const QString &text, const QVariant &quotes);
     Q_INVOKABLE void steer(const QString &text);
     Q_INVOKABLE void followUp(const QString &text);
+    // 发送三模式（sendWithMode 面，冻结契约）：{cmd:"send", text, quotes, mode} →
+    // 业务 dispatch——interrupt（运行态 abort + 落定后新 turn；空闲态即新 turn）/
+    // steer（运行态 steering 队列）/ queue（运行态 follow-up 队列；空闲态新 turn）。
+    Q_INVOKABLE void sendWithMode(const QString &text, const QString &mode,
+                                  const QVariant &quotes);
     // 优雅中止：RequestAbort(reason)（分类透传业务 abort 守卫，aborted 事件恰一次）。
     Q_INVOKABLE void abort(const QString &reason);
     // ---- P3-H queue 面板（契约外运维面，冻结契约不因之改动）----
     // 运行态待发消息（steering / follow-up 双队列，业务只入队、安全边界 drain）的
-    // 观测/编辑面：requestQueue 拉一份快照；queueEdit/queueRemove 按 id 改写/摘除。
-    // 业务 dispatch 在入队/改写/摘除/drain 后主动推 {"type":"queue","items":[...]}，
-    // 经 queueReady(list) 外发（active 会话；后台槽位静默）。items 元素：
-    // {id, lane: "steering"|"follow_up", text}（lane 序 = drain 序）。
+    // 观测/编辑面：requestQueue 拉一份快照；queueEdit/queueRemove 按 id 改写/摘除；
+    // queueSetMode 按 id 改发送模式（sendWithMode 面：steer↔queue，业务侧做
+    // steering↔follow_up 泳道迁移——复用双队列实例）。业务 dispatch 在入队/改写/
+    // 摘除/迁移/drain 后主动推 {"type":"queue","items":[...]}，经 queueReady(list)
+    // 外发（active 会话；后台槽位静默）。items 元素：
+    // {id, lane: "steering"|"follow_up", text, mode: "steer"|"queue"}
+    //（lane 序 = drain 序；mode 为冻结契约新字段）。
     Q_INVOKABLE void requestQueue();
     Q_INVOKABLE void queueEdit(const QString &id, const QString &text);
     Q_INVOKABLE void queueRemove(const QString &id);
+    // 发送模式改写（sendWithMode 面，冻结契约）：{cmd:"queue_set_mode", id, mode} →
+    // 业务 dispatch → PendingMessageQueue.setQueuedMode（泳道迁移 + mode 改写）。
+    Q_INVOKABLE void queueSetMode(const QString &id, const QString &mode);
     // 审批决策回流（P3a，方案 §3.3）：UI 审批卡三态（allow/deny/allow_session）→
     // PostCommand{cmd:"approve", id, decision} → 业务 dispatch → ApprovalGate 结算
     // await 中的工具调用（control_request 事件经 event 信号外发，payload 带 kind）。
@@ -159,6 +170,21 @@ public:
     Q_INVOKABLE void setApprovalMode(const QString &mode);
     QString approvalMode() const { return m_approvalMode; }
 
+    // ---- 访问模式面（sendWithMode 面，二档非契约区块）----
+    // 访问模式（full / sandbox）：sandbox = 现状（workspace 围栏开 + ApprovalGate 按
+    // approvalMode 审批）；full = 围栏关（SteerExecutionWorld::SetFenceEnabled(false)——
+    // 读/写/Exec cwd 不再 workspace confinement，**OS 权限仍为界**，文档化非 OS
+    // 沙箱）+ ApprovalGate 自动放行（业务侧 set_access → gate.setAccessFull）。
+    // 真源在本成员（构造时读 STEER_THINKING_ACCESS env 定初值，缺省 sandbox）：新
+    // open 的会话经 startSession config["access"] 下发初值；已存活会话经
+    // setAccessMode → PostCommand{cmd:"set_access", mode} 运行期即时生效（世界围栏
+    // toggle 与业务 gate 同拍）。key/凭据面不受 accessMode 影响；Pi 配置只读根在
+    // full 模式仍只读（Pi 配置永不写）。
+    Q_PROPERTY(QString accessMode READ accessMode WRITE setAccessMode
+                   NOTIFY accessModeChanged FINAL)
+    Q_INVOKABLE void setAccessMode(const QString &mode);
+    QString accessMode() const { return m_accessMode; }
+
     // ---- 冻结契约：信号面 ----
 signals:
     // Pi 事件词汇（§0 表），已合帧（40ms，delta 每 tick 每行单事件）；仅 active 会话。
@@ -170,6 +196,8 @@ signals:
     void filesReady(const QString &query, const QVariantList &list);
     // 审批模式翻转（P3 泳道 J，非契约区块）：UI 徽标/切换钮绑定此信号即时联动。
     void approvalModeChanged();
+    // 访问模式翻转（sendWithMode 面，二档非契约区块）：UI 徽标/切换钮绑定即时联动。
+    void accessModeChanged();
     // 模型清单（P3 泳道 K 运维面）：requestModels 的围栏读回执；item 形状见 requestModels。
     void modelsReady(const QVariantList &list);
     // P3-H queue 面板（契约外运维面）：待发消息快照（requestQueue 拉取 / dispatch
@@ -230,4 +258,5 @@ private:
     QString m_piAgentDir;                        // Pi 配置目录（canonical 由围栏做）
     QVariantList m_localCommands;                // 本地五条内建（契约保留）
     QString m_approvalMode;                      // 审批模式真源（P3 泳道 J，仅主线程访问）
+    QString m_accessMode;                        // 访问模式真源（sendWithMode 面，仅主线程访问）
 };

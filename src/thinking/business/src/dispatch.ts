@@ -32,11 +32,24 @@
 //     PendingMessageQueue，不新造）；每次入队/改写/摘除后经 routes.queueList 推最新
 //     快照（emit("queue",{items}) → ThinkingLink queueReady）。steer/follow-up 只在
 //     运行态存在，空闲态 edit/remove 拒绝（idle_no_run），list 空清单照回。
+//   - send（sendWithMode 三模式，文件尾区块）：{cmd:"send", text, quotes, mode}——
+//     mode="queue" → 既有 follow-up 队列（空闲态开新 turn）；mode="steer" → 既有
+//     steering 队列（安全边界 drain 语义不变，空闲态拒绝）；mode="interrupt" →
+//     RunScope.abort（aborted 恰一次语义保留）+ 落定后开新 turn（复用
+//     routes.startTurn；交互入口 runTurn 的 waiting 兜底衔接 abort 收尾与新 turn，
+//     运行态与空闲门禁之间不留半做状态）。
+//   - queue_set_mode（sendWithMode 面队列运维）：按 id 改队列元素发送模式
+//    （steer↔queue），steering↔follow_up 泳道迁移复用双队列实例；改后推最新快照。
+//   - set_access（访问模式二档）：{cmd:"set_access", mode:"full"|"sandbox"}——full =
+//     宿主围栏关（world fence toggle 由 ThinkingLink 直调，不经本分发器）+ 审批
+//     自动放行（routes.setAccess → ApprovalGate.setAccessFull）；sandbox = 现状
+//    （围栏开 + 审批按 approvalMode 节奏）。会话存活期即时生效，新会话经
+//     config["access"] 带初值；key/凭据面与 Pi 配置只读根不受 accessMode 影响。
 //
 // 空闲判定复用 control.ts 的 currentRunScope()：agent loop 进入时设置、结束即清空
 // （agent.ts run 结束处 setCurrentRunScope(undefined)），无额外状态。
 import { currentRunScope } from "./control.js";
-import type { RunScope } from "./control.js";
+import type { QueuedEntry, RunScope } from "./control.js";
 import { emit } from "engine:runtime";
 import { exists } from "engine:jsonl";
 import {
@@ -74,7 +87,9 @@ export interface HostCommand {
   fromRowId?: string;
   /** rewind_files 的路径过滤（缺省 = 该轮检查点全量恢复）。 */
   paths?: unknown;
-  /** set_approval 的审批模式（P3 泳道 J）：sandbox / ask（其他值分发侧拒绝）。 */
+  /** set_approval 的审批模式（P3 泳道 J）：sandbox / ask（其他值分发侧拒绝）；
+   *  send 的发送模式（sendWithMode 三模式）：interrupt / steer / queue；
+   *  queue_set_mode 的目标模式：steer / queue；set_access 的访问档位：full / sandbox。 */
   mode?: string;
   /** set_model 的 provider id（P3 泳道 K；与 model 组成路由键 "provider/modelId"）。 */
   provider?: string;
@@ -100,6 +115,8 @@ export interface DispatchResult {
     | "fork_session"
     | "rewind_files"
     | "set_approval"
+    | "set_access"
+    | "interrupt"
     | "model"
     | "queue";
   error?: string;
@@ -121,12 +138,15 @@ export interface DispatchRoutes {
   emitEvent?: (type: string, payload: Record<string, unknown>) => void;
   /** set_approval 模式接线（P3 泳道 J）：入口接 ApprovalGate.setMode（会话存活期即时生效）。 */
   setApproval?: (mode: "sandbox" | "ask") => void;
+  /** set_access 档位接线（sendWithMode 面）：入口接 ApprovalGate.setAccessFull（宿主 world 围栏 toggle 由 ThinkingLink 直调，不经本分发器）。 */
+  setAccess?: (mode: "full" | "sandbox") => void;
   /**
    * queue 快照接线（P3-H）：入口 emit("queue", {items}) 回流宿主（ThinkingLink
-   * queueReady）。入队/改写/摘除后由 dispatcher 主动推一份最新快照——UI 面板
+   * queueReady）。入队/改写/摘除/迁移后由 dispatcher 主动推一份最新快照——UI 面板
    * 免轮询；接线未挂（非交互会话）时 queue 族命令拒绝，不假装有面板。
+   * items 元素携 mode（sendWithMode 三模式面：steer/queue；lane 序 = drain 序）。
    */
-  queueList?: (items: readonly { id: string; lane: "steering" | "follow_up"; text: string }[]) => void;
+  queueList?: (items: readonly QueuedEntry[]) => void;
 }
 
 // 命令文本 → user 消息（steering / follow-up 队列元素；与 agent loop 落盘路径同构）。
@@ -428,6 +448,19 @@ function notifyEditEvent(
   else emit(type, payload);
 }
 
+// 空闲态开新 turn 的公共路径（user_message / send 的 queue·interrupt 空闲分支）：
+// 起跑点在分发器全量可见 → 轮前检查点（rewind_files 恢复源）+ routes.startTurn；
+// 无接线拒绝（idle_no_startTurn），不静默丢弃。op 记入检查点 manifest 便于溯源。
+function startIdleTurn(routes: DispatchRoutes, cmd: HostCommand, op: string): DispatchResult {
+  if (routes.startTurn === undefined) return { ok: false, error: "idle_no_startTurn" };
+  const spath0 = editSessionPath();
+  if (spath0 !== null) {
+    captureTurnCheckpoint(spath0, session.leafId(spath0), cmd.text as string, op);
+  }
+  routes.startTurn(cmd.text as string, cmd.quotes);
+  return { ok: true, queued: "turn_start" };
+}
+
 /**
  * 分发一条宿主命令到活动 run 的待发队列（或宿主接线回调）。
  * 线程模型：引擎保证 onCommand 回调在会话 worker 线程串行到达；本函数同步执行。
@@ -442,17 +475,9 @@ export function handleCommand(json: string, routes: DispatchRoutes = {}): Dispat
       if (message === null) return { ok: false, error: "missing_text" };
       if (scope === undefined || scope.aborted) {
         // 空闲态：开新 turn（宿主接线；无接线 → 拒绝，不静默丢弃）。quotes（UI 篇
-        // §10 引用块 schema）随 turn 注入，业务以引用块形式进 prompt。
-        if (routes.startTurn === undefined) return { ok: false, error: "idle_no_startTurn" };
-        // 轮前检查点（P3 泳道 I）：起跑点在分发器全量可见——rewind_files 的恢复源
-        // （parentEntryId = 当前 leaf、preText = 待发文本；无会话路径/无可快照文件
-        // → no-op，不影响既有 turn 语义）。
-        const spath0 = editSessionPath();
-        if (spath0 !== null) {
-          captureTurnCheckpoint(spath0, session.leafId(spath0), cmd.text as string, "user_message");
-        }
-        routes.startTurn(cmd.text as string, cmd.quotes);
-        return { ok: true, queued: "turn_start" };
+        // §10 引用块 schema）随 turn 注入，业务以引用块形式进 prompt。轮前检查点
+        // （P3 泳道 I）与 send 共用 startIdleTurn——语义逐位不变（op 记账不同）。
+        return startIdleTurn(routes, cmd, "user_message");
       }
       scope.pending.followUp(message); // pi 语义：运行中的用户消息非打断（自然停止点送达）
       routes.queueList?.(scope.pending.listQueued()); // P3-H：入队后推最新快照（面板免轮询）
@@ -478,6 +503,44 @@ export function handleCommand(json: string, routes: DispatchRoutes = {}): Dispat
       routes.queueList?.(scope.pending.listQueued()); // P3-H：入队后推最新快照
       return { ok: true, queued: "follow_up" };
     }
+    case "send": {
+      // sendWithMode 三模式（文件尾区块）：queue → 既有 follow-up 队列；steer → 既有
+      // steering 队列（安全边界 drain 语义不变）；interrupt → abort + 落定后新 turn。
+      // mode 严格校验（不静默归一，与 set_approval 同纪律）；队列元素携 mode。
+      const message = userMessage(cmd.text);
+      if (message === null) return { ok: false, error: "missing_text" };
+      if (cmd.mode !== "interrupt" && cmd.mode !== "steer" && cmd.mode !== "queue")
+        return { ok: false, error: "invalid_mode" };
+      if (cmd.mode === "steer") {
+        // 中途改道：空闲态无处可改道（同既有 steer，拒绝不重定向）。
+        if (scope === undefined || scope.aborted) return { ok: false, error: "idle_no_run" };
+        scope.pending.steer(message, "steer");
+        routes.queueList?.(scope.pending.listQueued());
+        return { ok: true, queued: "steering" };
+      }
+      if (cmd.mode === "interrupt") {
+        // 空闲态：无可打断，直接开新 turn（门禁衔接——不打断、不空 abort）。
+        if (scope === undefined || scope.aborted) return startIdleTurn(routes, cmd, "send_interrupt");
+        // 运行态：先确认新 turn 可落地（无接线拒绝，绝不只 abort 不投递——不留半做
+        // 状态），再 abort（aborted 恰一次语义保留）并复用 startTurn 预约新 turn
+        //（交互入口 runTurn 的 waiting 兜底：本 run 落定后自动开新 turn）。轮前检查
+        // 点在此刻捕获：被中断 run 收尾还可能追加落盘条目，parentEntryId 或漂移——
+        // rewind 命中键有 preText 兜底（latest-wins），不静默失效。
+        if (routes.startTurn === undefined) return { ok: false, error: "idle_no_startTurn" };
+        const spathI = editSessionPath();
+        if (spathI !== null) {
+          captureTurnCheckpoint(spathI, session.leafId(spathI), cmd.text as string, "send_interrupt");
+        }
+        scope.abort();
+        routes.startTurn(cmd.text as string, cmd.quotes);
+        return { ok: true, queued: "interrupt" };
+      }
+      // mode === "queue"：空闲态开新 turn；运行态入 follow-up 队列（自然停止点送达）。
+      if (scope === undefined || scope.aborted) return startIdleTurn(routes, cmd, "send_queue");
+      scope.pending.followUp(message, "queue");
+      routes.queueList?.(scope.pending.listQueued());
+      return { ok: true, queued: "follow_up" };
+    }
     case "queue_list": {
       // P3-H queue 面板（契约外运维面）：待发快照回流（queueList 接线 → emit
       // "queue" → ThinkingLink queueReady）。空闲态 = 空清单照回（run 结束即丢，
@@ -500,6 +563,19 @@ export function handleCommand(json: string, routes: DispatchRoutes = {}): Dispat
       if (typeof cmd.id !== "string" || cmd.id === "") return { ok: false, error: "missing_id" };
       if (scope === undefined || scope.aborted) return { ok: false, error: "idle_no_run" };
       if (!scope.pending.removeQueued(cmd.id)) return { ok: false, error: "unknown_queue_item" };
+      routes.queueList?.(scope.pending.listQueued());
+      return { ok: true, queued: "queue" };
+    }
+    case "queue_set_mode": {
+      // sendWithMode 面队列运维：按 id 改发送模式（steer↔queue）——steering↔follow_up
+      // 泳道迁移复用双队列实例（control.ts setQueuedMode，不新造）；改后推最新快照。
+      // 空闲态拒绝（队列随 run 存亡，与 queue_edit/remove 同纪律）。
+      if (typeof cmd.id !== "string" || cmd.id === "") return { ok: false, error: "missing_id" };
+      if (cmd.mode !== "steer" && cmd.mode !== "queue")
+        return { ok: false, error: "invalid_mode" };
+      if (scope === undefined || scope.aborted) return { ok: false, error: "idle_no_run" };
+      if (!scope.pending.setQueuedMode(cmd.id, cmd.mode))
+        return { ok: false, error: "unknown_queue_item" };
       routes.queueList?.(scope.pending.listQueued());
       return { ok: true, queued: "queue" };
     }
@@ -638,6 +714,17 @@ export function handleCommand(json: string, routes: DispatchRoutes = {}): Dispat
       routes.setApproval(cmd.mode);
       return { ok: true, queued: "set_approval" };
     }
+    case "set_access": {
+      // 访问模式二档（文件尾区块）：mode 合法值只有 full / sandbox（分发侧先拒非法
+      // 值，不静默归一）；接线未挂（非交互会话）→ 拒绝，与 set_approval 同纪律。
+      // gate.setAccessFull（审批自动放行面）经此生效；宿主 world 围栏 toggle 由
+      // ThinkingLink.setAccessMode 直调（不经本分发器——围栏是宿主资产）。
+      if (cmd.mode !== "full" && cmd.mode !== "sandbox")
+        return { ok: false, error: "invalid_mode" };
+      if (routes.setAccess === undefined) return { ok: false, error: "idle_no_setAccess" };
+      routes.setAccess(cmd.mode);
+      return { ok: true, queued: "set_access" };
+    }
     case "set_model": {
       // 模型切换（P3 泳道 K）：见文件尾区块注释——路由表校验 → router-state
       // custom entry 落盘 → 下一 run restore 生效（sanctioned 缓存重置语义在
@@ -681,7 +768,9 @@ export function handleCommand(json: string, routes: DispatchRoutes = {}): Dispat
 // （agent.ts 属只读边界，本区块不新增 DispatchRoutes 接线要求。）
 import { bootstrapModelSource } from "./pi-config.js";
 import { loadRouterState, saveRouterState } from "./router.js";
-import { emit } from "engine:runtime";
+// （emit 已在文件头从 engine:runtime 导入——set_model 区块沿用了历史重复导入，
+//  tsc noEmit 门槛报 Duplicate identifier，此处不再重复。）
+
 
 // 模块装载即引导（__config 此时已由宿主注入；测试/CLI 无 piModelsJson → null no-op）。
 // e2e/探针场景：probe 入口体在 agent.js 动态 import 前注入 fixture 后需再引导——

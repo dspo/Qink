@@ -235,8 +235,9 @@ check(
   "queue_snapshot_after_enqueue",
   qSnapshots.length === 3
     && JSON.stringify(qSnapshots[2]) === JSON.stringify([
-      { id: "q1", lane: "steering", text: "steer-a" },
-      { id: "q2", lane: "follow_up", text: "follow-a" },
+      // sendWithMode 面快照新增 mode 字段（steer 命令缺省 "steer"、follow_up 缺省 "queue"）。
+      { id: "q1", lane: "steering", text: "steer-a", mode: "steer" },
+      { id: "q2", lane: "follow_up", text: "follow-a", mode: "queue" },
     ]),
 );
 // queue_list：显式拉一份同形快照。

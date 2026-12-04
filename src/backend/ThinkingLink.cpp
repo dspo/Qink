@@ -59,7 +59,7 @@ QVariant payloadToVariant(const std::string &payload) {
     return doc.isObject() ? doc.object().toVariantMap() : QVariant{};
 }
 
-// P3-H queue 面板：{"items":[{id,lane,text},...]} → QVariantList
+// P3-H queue 面板：{"items":[{id,lane,text,mode},...]} → QVariantList
 //（坏 payload → 空清单，不外发垃圾）。
 QVariantList queuePayloadToList(const std::string &payload) {
     const QJsonDocument doc = QJsonDocument::fromJson(
@@ -73,6 +73,7 @@ QVariantList queuePayloadToList(const std::string &payload) {
             {"id", o.value("id").toString()},
             {"lane", o.value("lane").toString()},
             {"text", o.value("text").toString()},
+            {"mode", o.value("mode").toString()},
         });
     }
     return list;
@@ -236,6 +237,11 @@ ThinkingLink::ThinkingLink(QObject *parent) : QObject(parent) {
     // setApprovalMode（会话存活期经 set_approval 命令即时生效）。
     m_approvalMode = qEnvironmentVariable("STEER_THINKING_APPROVAL") == QLatin1String("ask")
                          ? QStringLiteral("ask") : QStringLiteral("sandbox");
+    // 访问模式初值（sendWithMode 面）：STEER_THINKING_ACCESS=full 定 full，缺省/
+    // 其他值一律 sandbox（缺省档零行为变化）；运行期切换走 setAccessMode（会话
+    // 存活期经 set_access 命令 + world 围栏 toggle 即时生效）。
+    m_accessMode = qEnvironmentVariable("STEER_THINKING_ACCESS") == QLatin1String("full")
+                       ? QStringLiteral("full") : QStringLiteral("sandbox");
 }
 
 ThinkingLink::~ThinkingLink() {
@@ -401,6 +407,10 @@ void ThinkingLink::startSession(SessionSlot &slot) {
     // m_approvalMode（P3 泳道 J 运行期可切换：已存活会话走 set_approval 命令，
     // 新会话在此读成员拿当前值）。
     config["approval"] = m_approvalMode.toStdString();
+    // 访问模式二档（sendWithMode 面）：full = 围栏关 + 审批自动放行（业务 gate 经
+    // cfg.access 定初值）；缺省 sandbox 零行为变化。真源为 m_accessMode（运行期
+    // 可切换：已存活会话走 set_access 命令，新会话在此读成员拿当前值）。
+    config["access"] = m_accessMode.toStdString();
     // 审批模式（P3a，方案 §3.3）：STEER_THINKING_APPROVAL=ask 启用交互审批（业务
     // ApprovalGate 发 control_request 经 event 信号外发，approve 命令回流决策）；
     // 缺省 sandbox 围栏内自动放行（默认模式零行为变化）。open() 冻结契约签名不变。
@@ -595,6 +605,24 @@ void ThinkingLink::followUp(const QString &text) {
     pushCommand(QString::fromUtf8(QJsonDocument(cmd).toJson(QJsonDocument::Compact)));
 }
 
+void ThinkingLink::sendWithMode(const QString &text, const QString &mode, const QVariant &quotes) {
+    // 发送三模式（冻结契约）：{cmd:"send", text, quotes, mode} → 业务 dispatch——
+    // interrupt（运行态 abort + 落定后新 turn；空闲态即新 turn）/ steer（运行态
+    // steering 队列）/ queue（运行态 follow-up 队列；空闲态新 turn）。quotes 透传
+    // 语义同 sendUser。
+    QJsonObject cmd;
+    cmd.insert("cmd", QStringLiteral("send"));
+    cmd.insert("text", text);
+    cmd.insert("mode", mode);
+    if (quotes.canConvert<QVariantList>()) {
+        QJsonArray arr;
+        for (const QVariant &q : quotes.toList())
+            arr.append(QJsonValue::fromVariant(q));
+        cmd.insert("quotes", arr);
+    }
+    pushCommand(QString::fromUtf8(QJsonDocument(cmd).toJson(QJsonDocument::Compact)));
+}
+
 void ThinkingLink::abort(const QString &reason) {
     QJsonObject cmd;
     cmd.insert("cmd", QStringLiteral("abort"));
@@ -621,6 +649,17 @@ void ThinkingLink::queueRemove(const QString &id) {
     QJsonObject cmd;
     cmd.insert("cmd", QStringLiteral("queue_remove"));
     cmd.insert("id", id);
+    pushCommand(QString::fromUtf8(QJsonDocument(cmd).toJson(QJsonDocument::Compact)));
+}
+
+void ThinkingLink::queueSetMode(const QString &id, const QString &mode) {
+    // 发送模式改写（冻结契约）：{cmd:"queue_set_mode", id, mode} → 业务 dispatch →
+    // PendingMessageQueue.setQueuedMode（steer↔queue 迁移复用双队列实例）；改后
+    // 业务推最新快照（queueReady 面板整表替换）。
+    QJsonObject cmd;
+    cmd.insert("cmd", QStringLiteral("queue_set_mode"));
+    cmd.insert("id", id);
+    cmd.insert("mode", mode);
     pushCommand(QString::fromUtf8(QJsonDocument(cmd).toJson(QJsonDocument::Compact)));
 }
 
@@ -695,6 +734,29 @@ void ThinkingLink::setApprovalMode(const QString &mode) {
     QJsonObject cmd;
     cmd.insert("cmd", QStringLiteral("set_approval"));
     cmd.insert("mode", m_approvalMode);
+    pushCommand(QString::fromUtf8(QJsonDocument(cmd).toJson(QJsonDocument::Compact)));
+}
+
+void ThinkingLink::setAccessMode(const QString &mode) {
+    // 访问模式二档运行期切换（sendWithMode 面）：宿主面归一到安全缺省（非 "full"
+    // 一律 sandbox——fail-closed），严格拒绝在业务 dispatch 侧（set_access 校验同
+    // 口径）；同值幂等不重发命令。
+    const QString next = mode == QLatin1String("full") ? QStringLiteral("full")
+                                                       : QStringLiteral("sandbox");
+    if (next == m_accessMode) return;
+    m_accessMode = next;
+    emit accessModeChanged();
+    // 围栏 toggle（宿主资产，直调世界）：sandbox = fence 开（现状）；full = fence 关
+    //（读/写/Exec cwd 不再 workspace confinement——OS 权限仍为界，非 OS 沙箱）。
+    // Pi 配置只读根在世界内部恒守（full 仍只读）；key/凭据面不受影响。
+    if (m_world) m_world->SetFenceEnabled(next != QLatin1String("full"));
+    // 已存活会话运行期生效：PostCommand{cmd:"set_access", mode} → 业务 dispatch →
+    // gate.setAccessFull（full 自动放行；切回 sandbox 恢复 approvalMode 节奏）。
+    // 新 open 的会话经 startSession config["access"] 读同一成员拿当前值。无活跃
+    // 会话时仅翻转真源（徽标即时联动，下个会话带初值）。
+    QJsonObject cmd;
+    cmd.insert("cmd", QStringLiteral("set_access"));
+    cmd.insert("mode", m_accessMode);
     pushCommand(QString::fromUtf8(QJsonDocument(cmd).toJson(QJsonDocument::Compact)));
 }
 

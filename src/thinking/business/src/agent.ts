@@ -122,6 +122,10 @@ configureTodoSession(spath);
 // allow_session 记忆跨 turn 存活。tools.dispatch 经 currentApprovalGate() 取用。
 const approvalGate = new ApprovalGate(emit);
 if (cfg.interactive === "1" && cfg.approval === "ask") approvalGate.setMode("ask");
+// 访问模式二档（sendWithMode 面，full=围栏关）：full 时审批自动放行（宿主已把
+// workspace 围栏全开——OS 权限仍为界，Pi 配置只读根照旧）。缺省/未知值 sandbox，
+// gate 行为零变化。运行期切换走 set_access 命令（routes.setAccess）。
+approvalGate.setAccessFull(cfg.access === "full");
 setCurrentApprovalGate(approvalGate);
 // tool_execution_start 载荷在 ask 模式附 approval:"ask"（UI 审批卡据此隐藏「sandbox
 // 自动放行」徽标）；默认模式空展开——事件字节面逐位不变。
@@ -1384,6 +1388,11 @@ if (cfg.interactive === "1") {
     // PostCommand {cmd:"set_approval", mode} → dispatch（已校验合法值）→
     // gate.setMode——会话存活期即时生效，allow_session 记忆跨切换保留。
     setApproval: (mode: "sandbox" | "ask") => approvalGate.setMode(mode),
+    // 访问模式二档运行期切换（sendWithMode 面）：宿主 ThinkingLink.setAccessMode →
+    // PostCommand {cmd:"set_access", mode} → dispatch（已校验合法值）→
+    // gate.setAccessFull——full 审批自动放行、切回 sandbox 恢复 approvalMode 节奏
+    // （allow_session 记忆跨切换保留）；围栏 toggle 在宿主 world 侧同拍生效。
+    setAccess: (mode: "full" | "sandbox") => approvalGate.setAccessFull(mode === "full"),
   };
   // 宿主命令通道（engine:host）：SessionHandle::PostCommand 注入，worker 线程串行
   // 到达；dispatch 只入队，安全边界 drain 语义全在既有 loop。

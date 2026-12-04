@@ -1211,6 +1211,42 @@ add_test(NAME thinking_link COMMAND thinking_link_test)
 add_test(NAME editfork
          COMMAND harness_cli run ${CMAKE_CURRENT_SOURCE_DIR}/src/backend/thinking_tests/editfork_selftest.js)
 
+# ---- send_modes_selftest：send 三模式 + queue_set_mode + set_access 分发回归 ----
+# （sendWithMode 面）harness_cli 直驱（editfork 同款）：queue→follow-up / steer→
+# steering / interrupt→abort+新 turn 预约（无接线不 abort，不留半做状态）；泳道迁移
+# 复用双队列实例；ApprovalGate 访问二档（full 自动放行 / sandbox 恢复审批）；既有
+# 命令默认档零行为变化。mock 路由零网络。验证：ctest -R send_modes。
+add_test(NAME send_modes
+         COMMAND harness_cli run ${CMAKE_CURRENT_SOURCE_DIR}/src/backend/thinking_tests/send_modes_selftest.js)
+
+# ---- access_fence_test：访问模式二档围栏 headless 回归（sendWithMode 面）----
+# 纯控制台进程，零 Qt 依赖（execworld_test 同款直链 harness 静态库）。覆盖：sandbox
+# 缺省现状回归（围栏开零行为变化）、full 围栏关（读/写/Exec cwd 放行——OS 权限仍
+# 为界）、full 模式 Pi 配置只读根恒守（写族/Exec cwd/Spawn cwd/writable_roots 拒绝，
+# key/凭据面不受影响）、档位回切双向生效。验证：ctest -R access_fence。
+add_executable(access_fence_test
+    src/backend/thinking_tests/access_fence_test.cpp
+    src/backend/execworld/SteerExecutionWorld.cpp
+)
+target_include_directories(access_fence_test PRIVATE src/backend)
+target_link_libraries(access_fence_test PRIVATE thinkingjs::harness)
+set_target_properties(access_fence_test PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+)
+add_test(NAME access_fence COMMAND access_fence_test)
+
+# ---- send_modes_e2e：send 三模式端到端（sendWithMode 面，mock SSE 零网络）----
+# （interactive_entry 同款骨架）interactive=1 全链：steer 落 wire 尾块、queue 自然
+# 停止点送达、interrupt aborted 恰一次 + 新 turn 落 wire、queue 快照 items 携 mode。
+if(Python3_EXECUTABLE)
+    add_test(NAME send_modes_e2e
+             COMMAND ${Python3_EXECUTABLE}
+                     ${CMAKE_CURRENT_SOURCE_DIR}/src/backend/thinking_tests/send_modes_e2e.py)
+    set_tests_properties(send_modes_e2e PROPERTIES
+        ENVIRONMENT "HARNESS_BIN=$<TARGET_FILE:harness_cli>"
+        TIMEOUT 180)
+endif()
+
 # ---- hl_test：thinking 高亮 C++ 类型 headless 回归（P2）----
 # 纯控制台 QCoreApplication，绝不打开 GUI。覆盖：tree-sitter 谓词求值
 #（#eq?/#match?/#any-of? 不再把 identifier 误涂常量色）、capture→token 映射、

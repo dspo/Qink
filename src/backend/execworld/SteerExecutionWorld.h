@@ -15,6 +15,8 @@
 //   - ExecOptions::writable_roots 有值 → 逐项必须在围栏内（越界拒绝 fail-closed：
 //     seatbelt/landlock 会按 root 放写权限，越界 root 等于把写围栏开出 workspace）；
 //     nullopt（Full Access）原样透传——写围栏策略归调用方（方案 §4）。
+//   - SetFenceEnabled(false)（访问模式 full）→ cwd 锚定与 writable_roots 越界校验
+//     一并豁免（OS 权限仍为界）；cwd/writable_roots 落只读根仍拒绝（Pi 配置永不写）。
 //
 // 线程安全：同一实例被多 Worker + exec 线程并发调用。root/白名单配置面由 mutex
 // 保护，调用方取快照后做围栏判定，canonicalization（fs I/O）在锁外。委派对象
@@ -66,7 +68,17 @@ public:
     // ListDir/FileInfoOf/AbsolutePath）经 ConfineRead 放行；写族（WriteFile/Remove/
     // CreateDir）与 Exec/Spawn cwd 绝不放行（写越围栏 fail-closed——Pi 配置目录
     // read-only，OAuth refresh 等写面如实拒绝）。canonicalize 失败项丢弃。
+    // 只读根不受 SetFenceEnabled 影响：full 模式下写族/Exec/Spawn cwd 落只读根
+    // 仍拒绝（Pi 配置永不写；key/凭据面与 accessMode 无涉）。
     void SetReadOnlyRoots(std::vector<std::filesystem::path> roots);
+
+    // 访问模式二档（sendWithMode 面，方案 §4）：true = sandbox（缺省，现状——
+    // workspace 围栏开）；false = full access——读/写/Exec cwd 不再 workspace
+    // confinement（**OS 权限仍为界**：这不是 OS 沙箱的替代/开关，越界读写受真实
+    // 文件系统权限约束；文档化非 OS 沙箱）。唯一例外：只读根（Pi 配置目录）对写
+    // 族/Exec/Spawn cwd 恒拒（见 SetReadOnlyRoots）。线程安全（mu_ 保护）。
+    void SetFenceEnabled(bool enabled);
+    [[nodiscard]] bool FenceEnabled() const;
 
     // ---- 多会话 root 路由（P0c，见文件头路由策略）----
     // 绑定表（bind_mu_ 保护）：调用线程 → canonical root。root 在入口 canonicalize。
@@ -143,6 +155,7 @@ private:
     std::filesystem::path root_;                     // canonical（mu_ 保护）
     std::vector<std::filesystem::path> whitelist_;   // canonical（mu_ 保护）
     std::vector<std::filesystem::path> readonly_;    // canonical（mu_ 保护，读族放行面）
+    bool fence_enabled_ = true;                      // 访问二档（mu_ 保护；缺省 sandbox）
     mutable std::mutex bind_mu_;                     // 绑定表（路由策略 1）
     std::map<std::thread::id, std::filesystem::path> thread_roots_;  // canonical 值
     // Spawn 台账（spawns_mu_ 保护）：weak 观察不延长句柄寿命；调用方（JS finalizer）

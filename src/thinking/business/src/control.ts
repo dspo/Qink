@@ -21,14 +21,22 @@ function contentText(content: string | ContentBlock[]): string {
   }
 }
 
-/** 待发条目观测面（P3-H queue 面板：id/泳道/文本；drain 序 = 展示序）。 */
+/** 发送三模式（sendWithMode 契约）：interrupt 打断 / steer 引导 / queue 排队。 */
+export type SendMode = "interrupt" | "steer" | "queue";
+
+/** 待发条目可携的发送模式（interrupt 不入队——abort 即清，队列里只有 steer/queue）。 */
+export type QueuedSendMode = "steer" | "queue";
+
+/** 待发条目观测面（P3-H queue 面板：id/泳道/文本/发送模式；drain 序 = 展示序）。 */
 export interface QueuedEntry {
-  /** 队列内稳定 id（queue_edit / queue_remove 的定位键；"q"+单调序号）。 */
+  /** 队列内稳定 id（queue_edit / queue_remove / queue_set_mode 的定位键；"q"+单调序号）。 */
   id: string;
   /** 泳道：steering（模型请求边界 drain）在前，follow_up（自然停止点 drain）在后。 */
   lane: "steering" | "follow_up";
   /** 消息文本（ChatMessage.content 投影；待发消息恒为文本，块数组兜底序列化）。 */
   text: string;
+  /** 发送模式（queue_set_mode 可改；与 lane 联动迁移——steer→steering 队列、queue→follow_up 队列）。 */
+  mode: QueuedSendMode;
 }
 
 /**
@@ -53,29 +61,37 @@ export class PendingMessageQueue {
   // drain 即随消息一起丢弃（id 不跨 drain 存活，队列面板据此清空）。
   private readonly steeringIds: string[] = [];
   private readonly followUpIds: string[] = [];
+  // 发送模式（sendWithMode 三模式面）：与消息/id 同位对齐；queue_set_mode 改写，
+  // steering↔follow_up 迁移复用双队列实例（同位三数组整体搬移，不新造结构）。
+  private readonly steeringModes: QueuedSendMode[] = [];
+  private readonly followUpModes: QueuedSendMode[] = [];
   private seq = 0;
 
-  /** 入队一条中途 steering 消息（下一次安全模型请求边界 drain）。 */
-  steer(message: ChatMessage): void {
+  /** 入队一条中途 steering 消息（下一次安全模型请求边界 drain；mode 缺省 steer——既有调用零变化）。 */
+  steer(message: ChatMessage, mode: QueuedSendMode = "steer"): void {
     this.steeringQueue.push(message);
     this.steeringIds.push("q" + ++this.seq);
+    this.steeringModes.push(mode);
   }
 
-  /** 入队一条 follow-up 消息（自然停止点 drain；非空则继续跑）。 */
-  followUp(message: ChatMessage): void {
+  /** 入队一条 follow-up 消息（自然停止点 drain；非空则继续跑；mode 缺省 queue——既有调用零变化）。 */
+  followUp(message: ChatMessage, mode: QueuedSendMode = "queue"): void {
     this.followUpQueue.push(message);
     this.followUpIds.push("q" + ++this.seq);
+    this.followUpModes.push(mode);
   }
 
   /** 取走全部待发 steering（FIFO；队列清空）。 */
   drainSteering(): ChatMessage[] {
     this.steeringIds.length = 0;
+    this.steeringModes.length = 0;
     return this.steeringQueue.splice(0);
   }
 
   /** 取走全部待发 follow-up（FIFO；队列清空）。 */
   drainFollowUp(): ChatMessage[] {
     this.followUpIds.length = 0;
+    this.followUpModes.length = 0;
     return this.followUpQueue.splice(0);
   }
 
@@ -90,6 +106,7 @@ export class PendingMessageQueue {
         id: this.steeringIds[i],
         lane: "steering",
         text: contentText(this.steeringQueue[i].content),
+        mode: this.steeringModes[i],
       });
     }
     for (let i = 0; i < this.followUpQueue.length; i++) {
@@ -97,6 +114,7 @@ export class PendingMessageQueue {
         id: this.followUpIds[i],
         lane: "follow_up",
         text: contentText(this.followUpQueue[i].content),
+        mode: this.followUpModes[i],
       });
     }
     return out;
@@ -122,13 +140,74 @@ export class PendingMessageQueue {
     const si = this.steeringIds.indexOf(id);
     if (si >= 0) {
       this.steeringIds.splice(si, 1);
+      this.steeringModes.splice(si, 1);
       this.steeringQueue.splice(si, 1);
       return true;
     }
     const fi = this.followUpIds.indexOf(id);
     if (fi >= 0) {
       this.followUpIds.splice(fi, 1);
+      this.followUpModes.splice(fi, 1);
       this.followUpQueue.splice(fi, 1);
+      return true;
+    }
+    return false;
+  }
+
+  /**
+   * 按 id 改写发送模式（sendWithMode 面 queue_set_mode；命中返回 true，未命中 false）。
+   * steering↔follow_up 迁移复用双队列实例：消息/id/mode 三数组整体搬移到目标队列尾
+   *（FIFO 语义不变——迁移条目按操作时刻重新排队，不插队）；同泳道仅改写 mode。
+   */
+  setQueuedMode(id: string, mode: QueuedSendMode): boolean {
+    const move = (
+      fromQ: ChatMessage[],
+      fromIds: string[],
+      fromModes: QueuedSendMode[],
+      toQ: ChatMessage[],
+      toIds: string[],
+      toModes: QueuedSendMode[],
+      at: number,
+    ): void => {
+      toQ.push(fromQ[at]);
+      toIds.push(fromIds[at]);
+      toModes.push(mode);
+      fromQ.splice(at, 1);
+      fromIds.splice(at, 1);
+      fromModes.splice(at, 1);
+    };
+    const si = this.steeringIds.indexOf(id);
+    if (si >= 0) {
+      if (mode === "steer") {
+        this.steeringModes[si] = "steer"; // 同泳道：仅归一 mode
+      } else {
+        move(
+          this.steeringQueue,
+          this.steeringIds,
+          this.steeringModes,
+          this.followUpQueue,
+          this.followUpIds,
+          this.followUpModes,
+          si,
+        );
+      }
+      return true;
+    }
+    const fi = this.followUpIds.indexOf(id);
+    if (fi >= 0) {
+      if (mode === "queue") {
+        this.followUpModes[fi] = "queue"; // 同泳道：仅归一 mode
+      } else {
+        move(
+          this.followUpQueue,
+          this.followUpIds,
+          this.followUpModes,
+          this.steeringQueue,
+          this.steeringIds,
+          this.steeringModes,
+          fi,
+        );
+      }
       return true;
     }
     return false;
@@ -394,6 +473,10 @@ function summarizeArgs(args: unknown): string {
 
 export class ApprovalGate {
   private mode: ApprovalMode = "sandbox";
+  // 访问模式二档（full=围栏关）：full 时审批自动放行——宿主已把工作区围栏全开，
+  // 逐次审批卡与「围栏内才放行」的前提不再成立，gate 侧同步免打扰（approvalMode
+  // 单独保留：切回 sandbox 时恢复原审批节奏，allow_session 记忆跨切换存活）。
+  private accessFull = false;
   private readonly sessionAllowed = new Set<string>();
   private readonly pending = new Map<string, (decision: ApprovalDecision) => void>();
   private seq = 0;
@@ -409,6 +492,16 @@ export class ApprovalGate {
   /** 切换审批模式（入口启动时定版；运行期可再设，测试用）。 */
   setMode(mode: ApprovalMode): void {
     this.mode = mode === "ask" ? "ask" : "sandbox";
+  }
+
+  /** 当前是否访问模式 full（true = 审批自动放行）。 */
+  get accessIsFull(): boolean {
+    return this.accessFull;
+  }
+
+  /** 访问模式切换（set_access 命令接线；入口启动时按 cfg.access 定初值）。 */
+  setAccessFull(full: boolean): void {
+    this.accessFull = full;
   }
 
   /** 该工具是否已被会话级记忆放行（allow_session 二次免问）。 */
@@ -430,6 +523,7 @@ export class ApprovalGate {
     args: unknown,
     opts?: { id?: string; signal?: AbortSignal },
   ): Promise<ApprovalOutcome> {
+    if (this.accessFull) return "allow"; // 访问模式 full：围栏已关，审批自动放行
     if (this.mode !== "ask") return "allow"; // 默认模式：围栏内自动放行（零行为变化）
     if (this.sessionAllowed.has(tool)) return "allow"; // 本会话始终允许：二次免问
     if (opts?.signal?.aborted === true) return "aborted";
