@@ -168,6 +168,12 @@ export const K = {
     authNone: "app.session.authNone",
     elicitationTitle: "app.session.elicitationTitle",
     waitingConfirmation: "app.session.waitingConfirmation",
+    /** 待答计数与跳转（issue_14，本仓库补的键）：等待条的「待答 n」与「去回答」 */
+    waitingCount: "app.session.waitingCount",
+    waitingJump: "app.session.waitingJump",
+    /** 跨 sheet 注意力 toast（issue_14，本仓库补的键） */
+    attentionWaiting: "app.session.attentionWaiting",
+    attentionAction: "app.session.attentionAction",
     /** 暂存停靠（运行中发送三态的客户端队列，本仓库补的键） */
     staging: "app.session.staging",
     stagingPaused: "app.session.stagingPaused",

@@ -70,10 +70,13 @@ Item {
     // 各实例不共享 Timer 也天然同相；初始帧取挂载时刻的相位，不闪零帧
     property real nowMs: 0
     Component.onCompleted: root.nowMs = Date.now()
+    // reduceMotion 时 waiting 环静止驻留（issue_14 a11y）：不拉 Timer、不烧帧；
+    // 其余变体的动效语言不变（本家语义，不在此扩大）
+    readonly property bool waitingStill: root.variant === "waiting" && Theme.reduceMotion
     Timer {
         interval: 83
         repeat: true
-        running: root.running && root.visible
+        running: root.running && root.visible && !root.waitingStill
         onTriggered: root.nowMs = Date.now()
     }
 
@@ -118,6 +121,10 @@ Item {
             return [0, 0.35 + 0.65 * breathe]
         }
         if (root.variant === "waiting") {
+            // 静止驻留：首点常亮作方位锚，其余驻留透明度——同一家族的环形
+            // 语言，只是把扫描冻结在一帧（reduceMotion）
+            if (root.waitingStill)
+                return [0, i === 0 ? 1 : root.ringBaseAlpha]
             const u = root.mod(virtualMs - root.ringDots[i], root.ringPeriodMs) / root.ringPeriodMs
             return [0, root.ringAlpha(u)]
         }

@@ -31,6 +31,7 @@ import {
   fastTrackFirst,
   interruptMessage,
   loadSessionModels,
+  pendingAnswerCount,
   queueMessage,
   send,
   sessionModels,
@@ -71,6 +72,7 @@ import { candidateInfoNode, createComposerView, type ComposerEditor } from "../c
 import { selectionCommentsFor, takeSelectionComments } from "../../store/selection-comments";
 import { SelectionCommentChipRow } from "../selection-comments/chip-row";
 import { AskCard } from "./ask-card";
+import { requestAskJump } from "../../store/ask-drafts";
 
 /** 触发器的小圆环：弧长 = used/size（单色弧，不分段——分段只在面板里）。
  * 测量未知（tokens:null）时弧长 0，不拿估算冒充。 */
@@ -1006,6 +1008,15 @@ export function ChatComposer(props: {
         <View testID="session-waiting" class="flex-row items-center gap-1.5">
           <Glyph name="alert" size={10} tint={token("warn")} />
           <Text class="text-[11px] text-warn">{t(K.session.waitingConfirmation)}</Text>
+          {/* 待答计数（issue_14）：待答提问 + 挂起界面请求，与 waiting 谓词同源 */}
+          <Text testID="session-waiting-count" class="text-[11px] text-warn tabular-nums">
+            {t(K.session.waitingCount, { n: pendingAnswerCount(props.sessionId) })}
+          </Text>
+          {/* 跳转（issue_14）：滚到首张待答 ask 卡并 flash 高亮，不强制 auto-scroll。
+              只有 ask 卡才有跳转落点；纯 elicitation 等待时弹层自己就在眼前 */}
+          <If when={(view()?.pendingAsks.length ?? 0) > 0}>
+            <ComposerChip testID="session-waiting-jump" label={t(K.session.waitingJump)} onPress={() => requestAskJump()} />
+          </If>
         </View>
       </If>
       {/* 图片的安静提示：模型不收、超过张数——faint 一行，4 秒自散 */}

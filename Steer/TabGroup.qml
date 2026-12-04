@@ -1,5 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
+import QtQuick.Controls
 
 // 一组页签：胶囊轨道 + 浮起药丸 + 页签标签 + 关闭 + 加号菜单。
 // 只画页签条；sheet body 由 SheetHost 持久层投影（body 不在此销毁/重建）。
@@ -85,6 +86,13 @@ Item {
             required property string modelData
             readonly property bool isActive: index === groupRoot.active
             readonly property SheetHandle handle: ShellStore.handleFor(modelData)
+            // 读屏（issue_14 a11y）：页签是可激活按钮，名字带待答态；装饰性
+            // 子项（图标/点/进度条）各自 Accessible.ignored
+            Accessible.role: Accessible.Button
+            Accessible.name: tabItem.handle.waiting
+                ? qsTr("%1，待你回答").arg(tabItem.handle.title)
+                : tabItem.handle.title
+            Accessible.onPressAction: ShellStore.activateTab(groupRoot.node.nid, tabItem.index)
             // 拖拽中的源页签（宽松判空：var 属性可能短暂为 undefined）
             readonly property bool isDragSource: groupRoot.canvas.drag != null
                 && groupRoot.canvas.drag.sheetId === tabItem.modelData
@@ -238,13 +246,33 @@ Item {
 
                 Text {
                     anchors.verticalCenter: parent.verticalCenter
-                    width: Math.min(implicitWidth, groupRoot.tabW - 44)
+                    // 待答点占位时标题让宽（点 6 + 间距 5），不挤关闭钮
+                    width: Math.min(implicitWidth, groupRoot.tabW - 44 - (tabItem.handle.waiting ? 11 : 0))
                     text: tabItem.handle.title
                     font.pixelSize: 13
                     font.weight: Font.Medium
                     color: tabItem.isActive ? Theme.foreground : Theme.mutedForeground
                     elide: Text.ElideRight
                     Behavior on color { ColorAnimation { duration: Theme.motionFast } }
+                }
+
+                // 待答琥珀点（issue_14）：warn 色，与未读蓝圈/错误红点区分——
+                // 「现在等你」的持续态，应答/退休即灭（handle.waiting 驱动）；
+                // hover 提示「待你回答」
+                Rectangle {
+                    id: waitingDot
+                    objectName: "tabWaitingDot"
+                    visible: tabItem.handle.waiting
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: 6
+                    height: 6
+                    radius: 3
+                    color: Theme.warn
+                    Accessible.ignored: true
+                    HoverHandler { id: waitingDotHover }
+                    ToolTip.visible: waitingDotHover.hovered
+                    ToolTip.delay: 400
+                    ToolTip.text: qsTr("待你回答")
                 }
             }
 

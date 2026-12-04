@@ -8,6 +8,7 @@ import { FakeSessionBridge } from "../bridge/fake";
 import {
   answerAsk,
   answerSelect,
+  attentionRequest,
   bindBridge,
   bootPhases,
   boundId,
@@ -26,6 +27,7 @@ import {
   subagentsFor,
   subagentAbortPending,
   pendingUi,
+  pendingAnswerCount,
   queueMessage,
   removeEntry,
   planCurrentItem,
@@ -55,6 +57,7 @@ import {
   type SessionView,
 } from "./sessions";
 import { transcriptRows } from "./transcript";
+import { askJumpSeq } from "./ask-drafts";
 import type { SelectionCommentItem } from "./selection-comments";
 
 const SESSION = "11111111-2222-3333-4444-555555555555";
@@ -2060,5 +2063,74 @@ describe("quotes-only 三道门", () => {
     const steers2 = sentOf(bridge).filter((m) => m.type === "steer");
     expect(steers2.length).toBe(2);
     expect(steers2[1].message).toContain("# userselect:");
+  });
+});
+
+/** 待答注意力与 ask 跳转的 store 投影（issue_14）：桥信号 → 信号根，
+ * 弹窗/滚动归 UI（app.tsx / AskCard），这里只断言投影与基准纪律 */
+describe("待答注意力与 ask 跳转（issue_14）", () => {
+  test("宿主注意力提醒落 attentionRequest（seq 单调递增，会话与标题原样）", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    bindBridge(bridge);
+    expect(attentionRequest.value).toBeNull();
+    bridge.emitAttentionRequested("other-session", "别的会话");
+    expect(attentionRequest.value).toMatchObject({ sessionId: "other-session", title: "别的会话" });
+    const first = attentionRequest.value!.seq;
+    bridge.emitAttentionRequested("other-session", "别的会话");
+    expect(attentionRequest.value!.seq).toBeGreaterThan(first);
+    unbind();
+    expect(attentionRequest.value).not.toBeNull(); // 投影保留，退订后不再更新
+    bridge.emitAttentionRequested("third", "第三个");
+    expect(attentionRequest.value!.sessionId).toBe("other-session");
+  });
+
+  test("宿主 askJumpSeq 递增 → 本地跳转意图；绑定现值是基准（不重放旧意图）", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    bridge.askJumpSeq = 7;
+    bindBridge(bridge);
+    expect(askJumpSeq.value).toBe(0); // 重载不重放
+    bridge.emitAskJump();
+    expect(askJumpSeq.value).toBe(1);
+    bridge.emitAskJump();
+    expect(askJumpSeq.value).toBe(2);
+    unbind();
+    bridge.emitAskJump();
+    expect(askJumpSeq.value).toBe(2); // 退订后不再跟随
+  });
+
+  test("pendingAnswerCount：待答提问 + 挂起界面请求，与 waitingUser 谓词同源", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    bindBridge(bridge);
+    await loadSnapshot(bridge, [], null);
+    expect(pendingAnswerCount(SESSION)).toBe(0);
+    // ask 公告挂卡
+    bridge.pushLine(JSON.stringify({
+      type: "entry_appended",
+      entry: {
+        type: "custom", id: "ask-c1", parentId: null, timestamp: "2026-11-30T00:00:01.000Z",
+        customType: "zu.ask",
+        data: { toolCallId: "tc-c1", args: { questions: [{ question: "?", header: "h", multiSelect: false, options: [{ label: "a", description: "d" }] }] } },
+      },
+    }));
+    expect(pendingAnswerCount(SESSION)).toBe(1);
+    expect(viewFor(SESSION)!.sessionState).toBe("waiting_user");
+    // elicitation 请求叠加
+    bridge.pushLine(JSON.stringify({ type: "extension_ui_request", id: "ui-c1", method: "confirm", title: "确认？" }));
+    expect(pendingAnswerCount(SESSION)).toBe(2);
+    // 别的会话的请求不算进来
+    expect(pendingAnswerCount("other")).toBe(0);
+    // 应答 elicitation → 回落 1；收据退休 ask → 归零回 ready
+    answerSelect("ui-c1", "x");
+    expect(pendingAnswerCount(SESSION)).toBe(1);
+    bridge.pushLine(JSON.stringify({
+      type: "entry_appended",
+      entry: {
+        type: "custom", id: "ask-r1", parentId: null, timestamp: "2026-11-30T00:00:02.000Z",
+        customType: "zu.ask.answer",
+        data: { toolCallId: "tc-c1", response: { action: "cancel" } },
+      },
+    }));
+    expect(pendingAnswerCount(SESSION)).toBe(0);
+    expect(viewFor(SESSION)!.sessionState).toBe("ready");
   });
 });

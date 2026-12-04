@@ -117,6 +117,9 @@ function handle(route, paper) {
           subagentRunning: false,
           lastTurnFailed: false,
           lastActiveAt: Date.now(),
+          // 展示态折叠（issue_14，照 contracts foldSessionState）：桩没有 pending，
+          // 只会是 running / ready
+          state: activityRunning ? "running" : "ready",
         });
         return;
       case "close":

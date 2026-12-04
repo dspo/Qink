@@ -24,6 +24,7 @@ import {
   frameLine,
   helloResponse,
   parseFrame,
+  sessionActivity,
   sessionRoute,
   type ControlRequest,
   type ModelsBootData,
@@ -454,9 +455,10 @@ export class Mux {
     if (entry.lastActivity && sameLiveState(entry.lastActivity, state)) return;
     entry.lastActivity = state;
     entry.lastActivitySentAt = now;
-    this.emit(
-      frameLine(PROCESS_ROUTE, JSON.stringify({ op: "activity", id: entry.id, ...state })),
-    );
+    // state 是快照的优先级折叠（error > waiting > running > ready，contracts
+    // 单一出口）：在复用器一处盖戳，真实 runtime、只读镜像与收口快照同盖，
+    // 宿主四面直接消费，不各自拼谓词
+    this.emit(frameLine(PROCESS_ROUTE, JSON.stringify(sessionActivity(entry.id, state))));
   }
 
   /** runtime 释放后的收口快照：物理活动全灭，失败与最后活动保留 */

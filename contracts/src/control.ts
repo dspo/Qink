@@ -124,14 +124,37 @@ export interface SessionLiveState {
   lastActiveAt: number;
 }
 
-/** 会话活动通知（后端 → 宿主 → 页面）：通知而非应答，不配对请求（仿 progress） */
+/**
+ * 会话展示态（issue_14）：activity 快照的优先级折叠，宿主容器行/页签/spinner
+ * 直接消费，不再各自拼谓词。优先级 error > waiting > running > ready：
+ * - error：最后一轮以 error 结束（lastTurnFailed）；
+ * - waiting：阻塞待人（pendingUICount / pendingAskCount 任一非零）——与页面
+ *   waitingUser 谓词同语义；「在算」让位于「等人」，物理在跑的分量不掩盖阻塞；
+ * - running：物理在跑（turn / 后台 bash / 压缩 / live 子代理）；
+ * - ready：以上皆无。
+ * 权威在 harness 侧从 RPC 事件流折叠（pending 计数由 runtime 维护），随
+ * activity 通知下发；宿主按会话自折叠计数，不新增 app → 宿主上报通道。
+ */
+export type SessionState = "error" | "waiting" | "running" | "ready";
+
+/** 活态快照 → 展示态的单一折叠出口（优先级见 SessionState 注释） */
+export function foldSessionState(state: SessionLiveState): SessionState {
+  if (state.lastTurnFailed) return "error";
+  if (state.pendingUICount > 0 || state.pendingAskCount > 0) return "waiting";
+  if (state.running) return "running";
+  return "ready";
+}
+
+/** 会话活动通知（后端 → 宿主 → 页面）：通知而非应答，不配对请求（仿 progress）。
+ * state 是快照的优先级折叠（foldSessionState），随每条通知下发——单一事实源 */
 export interface ActivityControlMessage extends SessionLiveState {
   op: "activity";
   id: string;
+  state: SessionState;
 }
 
 export function sessionActivity(id: string, state: SessionLiveState): ActivityControlMessage {
-  return { op: "activity", id, ...state };
+  return { op: "activity", id, ...state, state: foldSessionState(state) };
 }
 
 /** status 成功：带回活动状态 */

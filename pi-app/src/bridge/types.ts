@@ -68,4 +68,11 @@ export interface SessionBridge {
   onOpenFailed(handler: (reason: string) => void): () => void;
   /** 本会话有在途命令被作废（进程退出时还没写出，或后端不可用），应答永远不会来 */
   onPendingDropped(handler: () => void): () => void;
+  /** ask 跳转序号现值（宿主 → 页面，issue_14）：绑定时的基准，只对后续递增起跳 */
+  readonly askJumpSeq: number;
+  /** ask 跳转序号变化（askJumpSeq 属性的 NOTIFY）：宿主请本页滚到首张待答 ask 卡 */
+  onAskJumpSeq(handler: (seq: number) => void): () => void;
+  /** 另一会话进入阻塞待答的注意力提醒（宿主挑可见会话页投递，issue_14）：
+   * 页面据此弹 toast「会话 X 待你回答」，点击经 shell.focusSession 回去 */
+  onAttentionRequested(handler: (info: { sessionId: string; title: string }) => void): () => void;
 }

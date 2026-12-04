@@ -24,7 +24,7 @@ flowchart LR
 ```
 
 - 依赖单向：body → handle → 读侧。没有 UI-to-UI 依赖，也没有按 hosting 类型内建标题规则的特判；连 sheet 的承载方式（原生 QML 还是 WebEngine）都不影响页签侧协议。
-- `SheetHandle` 是 QtObject（`Steer/SheetHandle.qml`），字段：`sheetId`、`kind`、`title`、`glyph`、`icon`（图像 URL）、`busy` / `unread` / `failed` / `lastActiveAt`（状态通道，§9）、`bellAt` / `progressPercent` / `progressError`（终端 body 的扩展状态写入口，§9 终端行）；`badge` 是预留扩展位。
+- `SheetHandle` 是 QtObject（`Steer/SheetHandle.qml`），字段：`sheetId`、`kind`、`title`、`glyph`、`icon`（图像 URL）、`busy` / `waiting` / `unread` / `failed` / `lastActiveAt`（状态通道，§9）、`bellAt` / `progressPercent` / `progressError`（终端 body 的扩展状态写入口，§9 终端行）；`badge` 是预留扩展位。
 - 曾经的方案（页签经 `ShellStore.sheetInfo()` 取 ListModel 条目）废弃：`ListModel.get()` 返回的对象【文档】明确「不保证保持有效，不该用于属性绑定或跨修改存储」，标题一旦动态化该路径即失效。现在唯一注册表是 `ShellStore.sheetHandles`（id → handle），`handleFor(id)` 供宿主与读侧查表。
 
 ## 3. 所有权与生命周期
@@ -85,20 +85,25 @@ onSomeStateChanged: handle.title = …
 - **session（已落地）**：标题是持久的会话身份状态， 同款（权威状态条目 + 派生投影）——harness 单写者，权威以 `zu.session_title` 自定义条目（带 source）落会话文件，优先级链 `custom > generated > first_input > default`：首条用户消息截断立即上屏，首轮并发的 sidecar 小请求精炼（一次会话一次，写回 CAS），用户 `/rename`（Pi 原生 `set_session_name`）永远赢并短路自动生成；中途话题漂移不重生成，老会话（有历史、无条目）不补写。页面 store 从条目派生 `view.name`（快照与增量同一条推导，占位不覆盖真值），经既有 `reportTitle → 桥 title → handle` 链上页签与侧栏。OSC 带内标题不用于 session（那是 §8 集成终端的通道）。品牌标走 glyph 线稿（`claude`/`codex`/`copilot` 已在 Glyph 库）或 qrc 位图走 `icon`，不捆绑 nerd font（字体补丁 MIT 但基底字体各有 license，核验成本高于自绘）。
 - **窗口标题**：活动 sheet 的 `handle.title` 直读即可，无需新机制。
 
-## 9. 状态通道（busy / unread / failed / lastActiveAt）
+## 9. 状态通道（busy / waiting / unread / failed / lastActiveAt）
 
-会话页是首个写侧（issue #2）。数据源是 harness 控制面的 `activity` 通知（[pi-harness-protocol.md](pi-harness-protocol.md) §4.2），桥把它转成 `PiSessionBridge.activity`，`PiSessionSheet` 做展示侧裁决后写入自己的 handle：
+会话页是首个写侧（issue #2；waiting 是 issue_14 补的第五个字段）。数据源是 harness 控制面的 `activity` 通知（[pi-harness-protocol.md](pi-harness-protocol.md) §4.2），桥把它转成 `PiSessionBridge.activity`，`PiSessionSheet` 做展示侧裁决后写入自己的 handle：
 
 | 字段 | 语义 | 写侧口径 |
 |---|---|---|
-| `busy` | 物理在跑 | `turnRunning \|\| bashRunning \|\| compacting \|\| subagentRunning`；pending 界面请求与待答提问不算（它们是「等人」，走 unread） |
-| `unread` | 用户还没看到的新动静 | 主 agent `turnRunning` 由 true→false，或 `pendingAskCount > 0`，且当前不是「sheet 可见 + 窗口活跃」时置位；变为可见+活跃、或用户开新一轮时清除。与 `busy` 可同时亮 |
+| `busy` | 物理在跑 | `turnRunning \|\| bashRunning \|\| compacting \|\| subagentRunning`；pending 界面请求与待答提问不算（它们是「等人」，走 waiting），阻塞待答时 busy 压灭（issue_14 优先级） |
+| `waiting` | 阻塞待人（issue_14） | activity 的 `state === "waiting"`（contracts `foldSessionState`：`pendingUICount > 0 \|\| pendingAskCount > 0`，与页面 `waitingUser` 谓词同语义；旧后端无 state 字段时按计数兑底）。failed 时压灭（error 优先）；只读镜像恒 false |
+| `unread` | 用户还没看到的新动静 | 主 agent `turnRunning` 由 true→false，或 `pendingAskCount > 0`，且当前不是「sheet 可见 + 窗口活跃」时置位；变为可见+活跃、或用户开新一轮时清除。与 `busy`/`waiting` 可同时亮 |
 | `failed` | 需要用户看一眼的失败 | 主 agent 最后一轮以 `stopReason === "error"` 结束（assistant `message_end` 以最后一条为准，`agent_start` 清位）；transport 级失败（open 失败、后端启动失败/异常退出、未写出的命令作废）也进同一个红点，open ok 是可靠恢复信号 |
 | `lastActiveAt` | 最近活动时刻（epoch ms） | 每个 Pi 事件刷新；后台子代理长跑没有主事件时，后端每 30s 心跳续期。`real` 承载毫秒时间戳（int 不够） |
 
-读侧（侧栏容器行）按容器树汇总四个计数：`runningCount` / `unreadCount` / `errorCount` / `lastActiveAt`，写入 `containersModel` 行角色；第三行只在有非零计数时出现（行高 46 → 62）。状态不是布局：聚合**不**触发 layouts 落盘，也不走 `schedulePersist`；`lastActiveAt` 前进时只按容器节流（≥10s）调用 `Workspaces.touchActivity` 推进 registry 的 `updatedAt`（保留 `activeContainerId`）。侧栏刷新分两档：计数变化即时（`statusVersion`），`lastActiveAt` 只以 ≥30s 低频驱动「最近」分组的排序刷新（`activityVersion`），避免运行中每秒重建列表。
+**展示态优先级（issue_14）**：`failed > waiting > busy`，与 contracts `foldSessionState`（error > waiting > running > ready）同款。写侧先压（waiting 时 busy 灭、failed 时 waiting 灭），读侧聚合再按同一优先级分桶——一个 sheet 只进一个计数桶，阻塞待答不被画成「运行中」。
 
-**子代理只读页签（kind `subsession`）的口径差异**：同一 `PiSessionSheet` body 承载，但 `unread` **不适用**——镜像的 `pendingAskCount` 恒 0 且查看器没有「等人」语义，turn 收尾沿也不算新动静（写侧收敛在 `reportUnread()` 一处，对只读页短路）。`busy` 与 `failed` 照镜像活动亮：`running` = 那条 run 在飞，`lastTurnFailed` = run 本身失败（是页签自己的事实，不是 captain 的）。读侧仍不按 kind 特判——上表四个字段对两种页签一律成立。
+读侧（侧栏容器行）按容器树汇总计数：`runningCount` / `waitingCount` / `unreadCount` / `errorCount` / `lastActiveAt`，写入 `containersModel` 行角色；waiting 段用 PixelSpinner 的 waiting 变体（本家 info 色）+ 计数 + tooltip「n 个会话待你回答」，running 段的 spinner 变体按优先级取（error > waiting > working）；页签侧 waiting 画 warn 琥珀点（与未读蓝圈/错误红点区分）+ tooltip「待你回答」。状态不是布局：聚合**不**触发 layouts 落盘，也不走 `schedulePersist`；`lastActiveAt` 前进时只按容器节流（≥10s）调用 `Workspaces.touchActivity` 推进 registry 的 `updatedAt`（保留 `activeContainerId`）。侧栏刷新分两档：计数变化即时（`statusVersion`），`lastActiveAt` 只以 ≥30s 低频驱动「最近」分组的排序刷新（`activityVersion`），避免运行中每秒重建列表。
+
+**跨 sheet 注意力与 ask 跳转（issue_14）**：会话进入阻塞的上升沿且其页签非「可见 + 活跃」时，`PiSessionSheet` 请 `ShellStore.requestWaitingAttention` 挑一座可见的会话页（各 tabs 组活页签，优先最近激活组；排除待答者自己；只挑 kind session 且桥 `pageOpen`）经 `PiSessionBridge.notifyAttention` 弹页面 toast「会话 X 待你回答」；聚焦页不弹。点击经 `ShellBridge.focusSession` → `ShellStore.focusSessionSheet`（开容器/活页签）+ `requestAskJump`；目标页已连接时即时投（`askJumpRequested` 信号），在重载时留待投递标记由 open ok 补投，桥的 `askJumpSeq` 递增驱动页面滚到首张待答 ask 卡并 flash。
+
+**子代理只读页签（kind `subsession`）的口径差异**：同一 `PiSessionSheet` body 承载，但 `unread` 与 `waiting` **不适用**——镜像的 `pendingAskCount` 恒 0 且查看器没有「等人」语义，turn 收尾沿也不算新动静（写侧收敛在 `reportUnread()` 一处，对只读页短路；waiting 同处短路）。`busy` 与 `failed` 照镜像活动亮：`running` = 那条 run 在飞，`lastTurnFailed` = run 本身失败（是页签自己的事实，不是 captain 的）。读侧仍不按 kind 特判——上表字段对两种页签一律成立。
 
 **终端 body 的写入口（PR6 OSC 接线，docs/terminal-architecture.md §4.7 parity）**：与上表同通道、另有三个扩展字段，全部由 `TerminalSheet` 一处写：
 

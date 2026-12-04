@@ -187,6 +187,11 @@ function wireBridge(
     },
     // 夹具的协议里没有这条（作废走 backendExited），给空实现
     onPendingDropped: () => () => {},
+    // 浏览器夹具里没有宿主（issue_14 的 ask 跳转/跨 sheet 注意力都来自
+    // 宿主），给空实现；页面自己的「去回答」按钮仍可用
+    askJumpSeq: 0,
+    onAskJumpSeq: () => () => {},
+    onAttentionRequested: () => () => {},
     // 浏览器里没有页签可上报：标题只留在 Store 的视图里
     reportTitle: () => {},
   };

@@ -19,6 +19,7 @@ import { FakeSessionBridge } from "../bridge/fake";
 import { ChatComposer } from "./composer/input";
 import { ElicitationDialog } from "./elicitation";
 import { bindBridge, resetStore, stagingFor, usageFor, viewFor, views } from "../store/sessions";
+import { askJumpSeq } from "../store/ask-drafts";
 import { appendSelectionComment, selectionCommentsFor } from "../store/selection-comments";
 import { setLocale } from "../ui/i18n";
 import { slashCommands } from "./slash";
@@ -1004,5 +1005,62 @@ describe("quotes-only 发送门", () => {
     const interrupts = sent().filter((m) => m.type === "_zu/interrupt");
     expect(interrupts.length).toBe(1);
     expect(interrupts[0].message).toContain("# userselect:");
+  });
+});
+
+/** 待答等待条（issue_14）：计数与「去回答」跳转。ask 公告/收据走真实线上行 */
+describe("待答等待条（issue_14）", () => {
+  function askAnnounce(toolCallId: string): Record<string, unknown> {
+    return {
+      type: "entry_appended",
+      entry: {
+        type: "custom", id: `ask-${toolCallId}`, parentId: null, timestamp: "2026-11-30T00:00:01.000Z",
+        customType: "zu.ask",
+        data: { toolCallId, args: { questions: [{ question: "?", header: "h", multiSelect: false, options: [{ label: "a", description: "d" }] }] } },
+      },
+    };
+  }
+
+  test("ask 待答：计数「待答 1」+ 跳转按钮；点击递增跳转意图并 flash 高亮 ask 卡", async () => {
+    const { bridge, page } = await mount();
+    expect(page.queryByTestId("session-waiting")).toBeNull();
+    act(() => event(bridge, askAnnounce("tc-w1")));
+    expect(page.queryByTestId("session-waiting")).not.toBeNull();
+    expect(page.queryByTestId("session-waiting-count")!.textContent).toBe("待答 1");
+    const jump = page.queryByTestId("session-waiting-jump")!;
+    expect(jump).not.toBeNull();
+    const before = askJumpSeq.value;
+    act(() => fireEvent.click(jump));
+    expect(askJumpSeq.value).toBe(before + 1);
+    // flash 光环落在 ask 卡上（warn 描边环）
+    const card = page.queryByTestId("ask-card")!;
+    expect(card.getAttribute("style")).toContain("0 0 0 2px");
+  });
+
+  test("ask + elicitation 同时挂起：计数合并「待答 2」；收据退休后计数回落", async () => {
+    const { bridge, page } = await mount();
+    act(() => event(bridge, askAnnounce("tc-w2")));
+    act(() => event(bridge, { type: "extension_ui_request", id: "ui-wait", method: "confirm", title: "确认？" }));
+    expect(page.queryByTestId("session-waiting-count")!.textContent).toBe("待答 2");
+    // elicitation 应答 → 只剩 ask
+    act(() => fireEvent.click(page.queryByTestId("elicit-yes")!));
+    expect(page.queryByTestId("session-waiting-count")!.textContent).toBe("待答 1");
+    // ask 收据到达 → 等待条整体退场
+    act(() => event(bridge, {
+      type: "entry_appended",
+      entry: {
+        type: "custom", id: "ask-receipt-w2", parentId: null, timestamp: "2026-11-30T00:00:02.000Z",
+        customType: "zu.ask.answer",
+        data: { toolCallId: "tc-w2", response: { action: "cancel" } },
+      },
+    }));
+    expect(page.queryByTestId("session-waiting")).toBeNull();
+  });
+
+  test("纯 elicitation 等待：计数在、跳转按钮不在（没有 ask 卡可跳）", async () => {
+    const { bridge, page } = await mount();
+    act(() => event(bridge, { type: "extension_ui_request", id: "ui-only", method: "select", title: "选一个", options: ["甲", "乙"] }));
+    expect(page.queryByTestId("session-waiting-count")!.textContent).toBe("待答 1");
+    expect(page.queryByTestId("session-waiting-jump")).toBeNull();
   });
 });

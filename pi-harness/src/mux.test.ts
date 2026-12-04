@@ -865,6 +865,79 @@ describe("容器行活态 op:activity", () => {
     h.mux.stopTimer();
   });
 
+  test("state 折叠（issue_14）：error > waiting > running > ready，clearing 同帧回落", async () => {
+    const h = setup({ activityHeartbeatMs: 1_000_000 });
+    h.mux.handleLine('/process {"op":"open","id":"s1","cwd":"/tmp/proj"}');
+    await settle();
+    const runtime = h.runtimes[0]!;
+    const base: SessionLiveState = {
+      running: false,
+      turnRunning: false,
+      bashRunning: false,
+      compacting: false,
+      pendingUICount: 0,
+      pendingAskCount: 0,
+      subagentRunning: false,
+      lastTurnFailed: false,
+      lastActiveAt: 1_000_000,
+    };
+
+    // 空闲：ready
+    h.mux.tickActivity();
+    expect(activityLines(h.emitted).at(-1)).toMatchObject({ state: "ready" });
+
+    // 物理在跑：running
+    runtime.liveOverride = { ...base, running: true, turnRunning: true, lastActiveAt: 1_000_100 };
+    h.mux.tickActivity();
+    expect(activityLines(h.emitted).at(-1)).toMatchObject({ state: "running" });
+
+    // ask 停车（pendingAskCount>0）：waiting 压过物理在跑（后台 bash 仍在飞）
+    runtime.liveOverride = { ...base, running: true, bashRunning: true, pendingAskCount: 1, lastActiveAt: 1_000_200 };
+    h.mux.tickActivity();
+    expect(activityLines(h.emitted).at(-1)).toMatchObject({ state: "waiting", running: true, pendingAskCount: 1 });
+
+    // elicitation 请求（pendingUICount>0）同样 waiting
+    runtime.liveOverride = { ...base, pendingUICount: 1, lastActiveAt: 1_000_300 };
+    h.mux.tickActivity();
+    expect(activityLines(h.emitted).at(-1)).toMatchObject({ state: "waiting" });
+
+    // 应答提交 / 超时撤下（计数归零）：turn 继续跑则回 running
+    runtime.liveOverride = { ...base, running: true, turnRunning: true, lastActiveAt: 1_000_400 };
+    h.mux.tickActivity();
+    expect(activityLines(h.emitted).at(-1)).toMatchObject({ state: "running" });
+
+    // 落定且无 pending：回 ready
+    runtime.liveOverride = { ...base, lastActiveAt: 1_000_500 };
+    h.mux.tickActivity();
+    expect(activityLines(h.emitted).at(-1)).toMatchObject({ state: "ready" });
+
+    // 最后一轮失败：error 压过 waiting 与 running
+    runtime.liveOverride = { ...base, running: true, turnRunning: true, pendingAskCount: 1, lastTurnFailed: true, lastActiveAt: 1_000_600 };
+    h.mux.tickActivity();
+    expect(activityLines(h.emitted).at(-1)).toMatchObject({ state: "error" });
+    h.mux.stopTimer();
+  });
+
+  test("收口快照的 state：失败保留 error，否则 ready（runtime 释放后不残留 waiting/running）", async () => {
+    const h = setup({ activityHeartbeatMs: 5_000_000 });
+    h.mux.handleLine('/process {"op":"open","id":"s1","cwd":"/tmp/proj"}');
+    await settle();
+    const runtime = h.runtimes[0]!;
+    // 阻塞中休眠（释放前 pending 非零）：收口快照物理活动全灭、pending 归零，
+    // state 不得残留 waiting
+    runtime.liveOverride = {
+      running: false, turnRunning: false, bashRunning: false, compacting: false,
+      pendingUICount: 0, pendingAskCount: 1, subagentRunning: false,
+      lastTurnFailed: false, lastActiveAt: 1_000_000,
+    };
+    h.mux.tickActivity();
+    expect(activityLines(h.emitted).at(-1)).toMatchObject({ state: "waiting" });
+    h.mux.handleLine('/process {"op":"close","id":"s1"}');
+    await settle();
+    expect(activityLines(h.emitted).at(-1)).toMatchObject({ state: "ready", pendingAskCount: 0 });
+    h.mux.stopTimer();
+  });
+
   test("running 时超过心跳间隔刷新 lastActiveAt 并重发", async () => {
     const h = setup({ activityHeartbeatMs: 30_000 });
     h.mux.handleLine('/process {"op":"open","id":"s1","cwd":"/tmp/proj"}');

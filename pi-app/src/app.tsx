@@ -8,11 +8,14 @@
 import { useEffect } from "react";
 import { effect } from "@preact/signals-core";
 import {
+  attentionRequest,
   bindBridgeFromHost,
   boundId,
   bridgeError,
   dark,
 } from "./store/sessions";
+import { focusSession } from "./bridge/shell";
+import { showToast } from "./ui/toast";
 import { ChatView } from "./session/chat-view";
 import { Text, View } from "./ui/nsh";
 import { Glyph } from "./ui/glyphs";
@@ -37,6 +40,30 @@ function useThemeBinding(): void {
 function useBindOnce(): void {
   useEffect(() => {
     void bindBridgeFromHost();
+  }, []);
+}
+
+/**
+ * 跨 sheet 注意力 toast（issue_14）：另一会话进入阻塞待答且其页签非聚焦
+ * 时，宿主挑本页递来 attentionRequest（聚焦页不弹——裁决在宿主侧）。
+ * 点击经 shell.focusSession 回去：开容器/活页签/跳首张待答 ask 卡全在宿主。
+ * 同会话连续提醒按 dedupeKey 重置计时，不连闪两遍。
+ */
+function useAttentionToast(): void {
+  useEffect(() => {
+    let lastSeq = 0;
+    return effect(() => {
+      const request = attentionRequest.value;
+      if (!request || request.seq === lastSeq) return;
+      lastSeq = request.seq;
+      showToast({
+        message: t(K.session.attentionWaiting, { name: request.title || request.sessionId }),
+        actionLabel: t(K.session.attentionAction),
+        onAction: () => void focusSession(request.sessionId),
+        durationMs: 8000,
+        dedupeKey: `waiting:${request.sessionId}`,
+      });
+    });
   }, []);
 }
 
@@ -67,6 +94,7 @@ export function PiSessionPage() {
   useReactive();
   useThemeBinding();
   useBindOnce();
+  useAttentionToast();
 
   const bridgeFailure = bridgeError.value;
   const id = boundId.value;

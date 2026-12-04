@@ -27,6 +27,9 @@ interface QtShellObject {
   /** 开（或聚焦）一条子代理运行的只读页签：页面只递 captainId / runId 两段与标题，
    * 镜像地址由宿主自己拼（ShellStore.openSubsessionSheet） */
   openSubagentSheet?(captainId: string, runId: string, title: string): void;
+  /** 聚焦一个待答会话的页签（issue_14 注意力 toast 的点击动作）：页面只递
+   * 会话 uuid，开容器/活页签/ask 跳转全在宿主（ShellStore.focusSessionSheet） */
+  focusSession?(sessionId: string): void;
 }
 
 /** 取外壳通道对象：连接失败或通道里没有形状完整的 shell 对象都算没有。
@@ -105,6 +108,20 @@ export async function openSubagentSheet(captainId: string, runId: string, title:
     return;
   }
   console.info("[shell] 没有外壳通道，忽略打开子代理页签：", captainId, runId);
+}
+
+/**
+ * 请外壳聚焦一个待答会话的页签（issue_14 跨 sheet 注意力 toast 的点击动作）。
+ * 开容器、活页签、跳到首张待答 ask 卡全在宿主（ShellStore.focusSessionSheet）；
+ * 页面只递会话 uuid。宿主缺席时（开发夹具 / 旧宿主）无操作并留一行日志。
+ */
+export async function focusSession(sessionId: string): Promise<void> {
+  const host = await shell();
+  if (host?.focusSession) {
+    host.focusSession(sessionId);
+    return;
+  }
+  console.info("[shell] 没有外壳通道，忽略聚焦会话页签：", sessionId);
 }
 
 /**

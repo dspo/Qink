@@ -9,8 +9,8 @@
 //
 // 威胁模型：页面是受信的 qrc 应用，模型输出不能直接调桥——动作只来自显式
 // UI 点击（工具卡的「打开文件」等）或用户亲手发出的命令（/quit）；桥不执行
-// 任何 shell 命令，只做五件白名单内的外壳动作（外部链接、系统默认应用、新
-// 浏览器 sheet、关本 sheet、开子代理只读页签）。链接与文件路径来自模型可控的
+// 任何 shell 命令，只做六件白名单内的外壳动作（外部链接、系统默认应用、新
+// 浏览器 sheet、关本 sheet、开子代理只读页签、聚焦待答会话页签）。链接与文件路径来自模型可控的
 // 工具参数，因此每个入口都校验 scheme / 解析结果，越界即拒绝并记日志。关 sheet
 // 不带 id：桥是 per-sheet 的，外壳侧处理器闭包自己的 sheetId，页面说不出别的
 // sheet。开子代理页签递的是两段 id（不是拼好的地址）：分隔符由宿主自己拼，
@@ -70,6 +70,13 @@ public:
     Q_INVOKABLE bool openSubagentSheet(const QString &captainId, const QString &runId,
                                        const QString &title);
 
+    // 请外壳聚焦一个待答会话的页签（issue_14 跨 sheet 注意力 toast 的点击动作）：
+    // 页面只递会话 uuid（不含 session: 前缀），宿主自己拼 sheetId 并开容器/活页签
+    //（ShellStore.focusSessionSheet），随后请求跳到首张待答 ask 卡。id 纪律照
+    // 镜像地址段：非空、不含 ':' '/' 与空白，越界即拒并记日志。桥只发信号，
+    // 不碰画布与持久化
+    Q_INVOKABLE bool focusSession(const QString &sessionId);
+
 signals:
     // 外壳侧监听（PiSessionSheet.qml）：新开浏览器 sheet。用信号而不是在
     // C++ 里反向取 QML 单例——桥不该知道画布
@@ -79,6 +86,8 @@ signals:
     // 开（或聚焦）一个子代理只读页签：参数序与 ShellStore.openSubsessionSheet 一致
     void subagentSheetRequested(const QString &captainId, const QString &runId,
                                 const QString &title);
+    // 聚焦待答会话页签（issue_14）：参数是会话 uuid，外壳侧拼 sheetId
+    void sessionFocusRequested(const QString &sessionId);
     void cwdChanged();
 
 private:

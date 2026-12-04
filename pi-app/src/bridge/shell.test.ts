@@ -6,7 +6,7 @@
  * 只它自己走 window.open 的 file://。
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { closeSheet, openBrowserSheet, openExternal, openFile, openFileInBrowser } from "./shell";
+import { closeSheet, focusSession, openBrowserSheet, openExternal, openFile, openFileInBrowser } from "./shell";
 
 /** 通道里的对象表：每个用例按需放 shell（连接由 qwebchannel.ts 缓存，表本身不变） */
 const objects: Record<string, unknown> = {};
@@ -126,5 +126,44 @@ describe("外壳通道降级", () => {
     await openFileInBrowser(".pi/artifacts/preview.html");
     expect(calls).toEqual([["openFileInBrowser", ".pi/artifacts/preview.html"]]);
     expect(opened).toHaveLength(0);
+  });
+});
+
+/** focusSession（issue_14）：待答注意力 toast 的点击动作——新宿主按参转发，
+ * 旧宿主/无宿主只留日志（没有页签可聚焦） */
+describe("focusSession（issue_14）", () => {
+  test("新宿主：会话 uuid 按参转发给 shell.focusSession", async () => {
+    window.qt = { webChannelTransport: {} };
+    const calls: string[] = [];
+    objects.shell = {
+      openExternal: () => {},
+      openFile: () => {},
+      openBrowserSheet: () => {},
+      closeSheet: () => {},
+      focusSession: (sessionId: string) => calls.push(sessionId),
+    };
+    await focusSession("abc-123");
+    expect(calls).toEqual(["abc-123"]);
+    expect(infos).toHaveLength(0);
+  });
+
+  test("旧宿主（形状没有 focusSession）：不整体降级，只它留日志", async () => {
+    window.qt = { webChannelTransport: {} };
+    objects.shell = {
+      openExternal: () => {},
+      openFile: () => {},
+      openBrowserSheet: () => {},
+      closeSheet: () => {},
+    };
+    await focusSession("abc-123");
+    expect(infos).toHaveLength(1);
+    expect(infos[0]![0]).toContain("没有外壳通道");
+    expect(infos[0]![1]).toBe("abc-123");
+  });
+
+  test("无宿主：留日志，不抛错", async () => {
+    await focusSession("abc-123");
+    expect(infos).toHaveLength(1);
+    expect(infos[0]![1]).toBe("abc-123");
   });
 });

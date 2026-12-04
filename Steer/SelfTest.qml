@@ -234,7 +234,7 @@ Item {
             id: rec.id, projectId: "", name: "", title: "", cwd: "",
             branch: "", updatedAt: rec.updatedAt || Date.now(), sheetCount: 0,
             panelsJson: "[]", layoutActive: 0,
-            runningCount: 0, unreadCount: 0, errorCount: 0, lastActiveAt: 0
+            runningCount: 0, waitingCount: 0, unreadCount: 0, errorCount: 0, lastActiveAt: 0
         })
         let l = Object.assign({}, ShellStore.layouts)
         l[rec.id] = { zoom: "", root: null, sheets: {} }
@@ -285,6 +285,7 @@ Item {
         const s = JSON.parse(statusJson)
         const h = ShellStore.handleFor(sheetId)
         h.busy = s.busy === true
+        h.waiting = s.waiting === true
         h.unread = s.unread === true
         h.failed = s.failed === true
         h.lastActiveAt = Number(s.lastActiveAt) || 0
@@ -297,7 +298,8 @@ Item {
             return "{}"
         const c = ShellStore.containersModel.get(i)
         return JSON.stringify({
-            runningCount: c.runningCount, unreadCount: c.unreadCount,
+            runningCount: c.runningCount, waitingCount: c.waitingCount || 0,
+            unreadCount: c.unreadCount,
             errorCount: c.errorCount, lastActiveAt: c.lastActiveAt
         })
     }
@@ -306,7 +308,8 @@ Item {
     function sheetStatusJson(sheetId) {
         const h = ShellStore.handleFor(sheetId)
         return JSON.stringify({
-            busy: h.busy, unread: h.unread, failed: h.failed, lastActiveAt: h.lastActiveAt
+            busy: h.busy, waiting: h.waiting, unread: h.unread, failed: h.failed,
+            lastActiveAt: h.lastActiveAt
         })
     }
 
@@ -325,6 +328,7 @@ Item {
             containerId: "probe"
             archived: false
             runningCount: 0
+            waitingCount: 0
             unreadCount: 0
             errorCount: 0
             lastActiveAt: 0
@@ -334,6 +338,7 @@ Item {
     function setStatusProbe(statusJson) {
         const s = JSON.parse(statusJson)
         statusProbeRow.runningCount = Number(s.running) || 0
+        statusProbeRow.waitingCount = Number(s.waiting) || 0
         statusProbeRow.unreadCount = Number(s.unread) || 0
         statusProbeRow.errorCount = Number(s.error) || 0
     }
@@ -342,9 +347,28 @@ Item {
         return JSON.stringify({
             height: statusProbeRow.height,
             runningShown: statusProbeRow.statusRunningShown,
+            waitingShown: statusProbeRow.statusWaitingShown,
             unreadShown: statusProbeRow.statusUnreadShown,
-            errorShown: statusProbeRow.statusErrorShown
+            errorShown: statusProbeRow.statusErrorShown,
+            spinnerVariant: statusProbeRow.statusSpinnerVariant
         })
+    }
+
+    // ---- 待答注意力与 ask 跳转（issue_14）----
+
+    // 聚焦待答会话页签（toast 点击的同款落点）；返回命中的 sheetId（"" = 未命中）
+    function focusSessionSheet(sessionId) {
+        return ShellStore.focusSessionSheet(sessionId)
+    }
+
+    // 待投递的 ask 跳转标记（consume 前的探针）
+    function pendingAskJump(sheetId) {
+        return ShellStore.pendingAskJumps[sheetId] === true
+    }
+
+    // 消费一次跳转标记（模拟目标 sheet 的投递路径，返回是否命中）
+    function consumeAskJump(sheetId) {
+        return ShellStore.consumeAskJump(sheetId)
     }
 
     // ---- thinking sheet 用例（src/selftest.cpp 的 THINKING_SHEET 组）----

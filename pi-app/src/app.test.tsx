@@ -3,7 +3,7 @@
  * interrupted 错误态带重试、bridge-error 面、转录与 composer 的占位钩子。
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { act, cleanup, render } from "@testing-library/react";
+import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { FakeSessionBridge } from "./bridge/fake";
 import { PiSessionPage } from "./app";
 import { bindBridge, bridgeError, dark, resetStore, viewFor } from "./store/sessions";
@@ -102,5 +102,47 @@ describe("会话页骨架", () => {
     const view = render(<PiSessionPage />);
     expect(view.queryByTestId("bridge-error")).not.toBeNull();
     expect(view.queryByTestId("bridge-error")?.textContent).toContain("没有 qwebchannel");
+  });
+});
+
+/** 跨 sheet 注意力 toast（issue_14）：宿主提醒 → 页面根 ToastHost 弹
+ * 「会话 X 待你回答」；点击动作经 shell.focusSession（无宿主时降级留日志）。
+ * 「聚焦 sheet 不弹」的裁决在宿主侧（PiSessionSheet.visibleActive），页面
+ * 只画递来的提醒——这里断言的是递到即弹、点击即回去 */
+describe("跨 sheet 注意力 toast（issue_14）", () => {
+  test("宿主提醒 → toast 带会话名与动作；点击走 focusSession（无宿主降级留日志）", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    bindBridge(bridge);
+    const page = render(<PiSessionPage />);
+    await act(async () => {
+      await tick();
+    });
+    expect(page.queryByTestId("toast")).toBeNull();
+    const infos: unknown[][] = [];
+    const realInfo = console.info;
+    console.info = ((...args: unknown[]) => {
+      infos.push(args);
+    }) as typeof console.info;
+    try {
+      act(() => bridge.emitAttentionRequested("other-uuid", "研究会话"));
+      await act(async () => {
+        await tick();
+      });
+      const toast = page.queryByTestId("toast")!;
+      expect(toast).not.toBeNull();
+      expect(toast.textContent).toContain("研究会话");
+      expect(toast.textContent).toContain("待你回答");
+      const action = page.queryByTestId("toast-action")!;
+      expect(action).not.toBeNull();
+      act(() => fireEvent.click(action));
+      await act(async () => {
+        await tick();
+      });
+      // 动作先于消失：toast 已撤，focusSession 的降级日志带会话 uuid
+      expect(page.queryByTestId("toast")).toBeNull();
+      expect(infos.some((args) => String(args[0]).includes("没有外壳通道") && args[1] === "other-uuid")).toBe(true);
+    } finally {
+      console.info = realInfo;
+    }
   });
 });

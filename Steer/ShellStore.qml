@@ -263,7 +263,7 @@ QtObject {
         return i >= 0 ? containersModel.get(i)
             : { id: "", projectId: "", title: "", cwd: "", updatedAt: 0, sheetCount: 0,
                 panelsJson: "[]", layoutActive: 0,
-                runningCount: 0, unreadCount: 0, errorCount: 0, lastActiveAt: 0 }
+                runningCount: 0, waitingCount: 0, unreadCount: 0, errorCount: 0, lastActiveAt: 0 }
     }
 
     function archivedIndexOf(cid) {
@@ -290,7 +290,7 @@ QtObject {
                 title: row ? row.title : "", cwd: row ? row.cwd : "", branch: "",
                 updatedAt: Date.now(), sheetCount: row ? row.sheetCount : 0,
                 panelsJson: "[]", layoutActive: 0,
-                runningCount: 0, unreadCount: 0, errorCount: 0, lastActiveAt: 0
+                runningCount: 0, waitingCount: 0, unreadCount: 0, errorCount: 0, lastActiveAt: 0
             })
         }
         openContainer(cid)
@@ -320,7 +320,7 @@ QtObject {
                     id: c.id, projectId: c.projectId || "", name: c.title, title: c.title,
                     cwd: c.cwd, branch: "", updatedAt: c.updatedAt, sheetCount: c.sheetCount,
                     panelsJson: c.panelsJson || "[]", layoutActive: c.layoutActive || 0,
-                    runningCount: 0, unreadCount: 0, errorCount: 0, lastActiveAt: 0
+                    runningCount: 0, waitingCount: 0, unreadCount: 0, errorCount: 0, lastActiveAt: 0
                 })
         })
         ;(state.archivedContainers || []).forEach(function(c) {
@@ -979,7 +979,7 @@ QtObject {
 
     property int dataVersion: 0
 
-    // ---- 容器行活态四列（busy/unread/failed/lastActiveAt 的聚合）----
+    // ---- 容器行活态（busy/waiting/unread/failed/lastActiveAt 的聚合）----
     // 写侧是各 sheet 的 body（SheetHandle 状态通道）；这里只读 handle、按容器汇总。
     // 聚合只影响读侧：不 schedulePersist（状态不是布局的一部分），用 statusVersion
     // 驱动侧栏行重建，避免借 dataVersion 触发画布几何重算。
@@ -1013,25 +1013,34 @@ QtObject {
         for (let i = 0; i < containersModel.count; i++) {
             const c = containersModel.get(i)
             const tree = (c.id === activeContainerId) ? layout : ((layouts[c.id] || {}).root || null)
-            let running = 0, unread = 0, error = 0
+            let running = 0, waiting = 0, unread = 0, error = 0
             // lastActiveAt 只增不减：行保留最近活动供 recent 排序（真正的活动
             // 会以更大的时间戳重新覆盖）
             let last = c.lastActiveAt || 0
             walkTree(tree, function(node) {
                 node.sheets.forEach(function(sid) {
                     const h = handleFor(sid)
-                    if (h.busy)
+                    // 展示态优先级（issue_14，与 contracts foldSessionState 同款）：
+                    // error > waiting > running——一个 sheet 只进一个桶，阻塞待答
+                    // 不算「在跑」；unread 是独立的事件沿，不参与互斥
+                    if (h.failed)
+                        error++
+                    else if (h.waiting)
+                        waiting++
+                    else if (h.busy)
                         running++
                     if (h.unread)
                         unread++
-                    if (h.failed)
-                        error++
                     if (h.lastActiveAt > last)
                         last = h.lastActiveAt
                 })
             })
             if (c.runningCount !== running) {
                 containersModel.setProperty(i, "runningCount", running)
+                countsDirty = true
+            }
+            if ((c.waitingCount || 0) !== waiting) {
+                containersModel.setProperty(i, "waitingCount", waiting)
                 countsDirty = true
             }
             if (c.unreadCount !== unread) {
@@ -1058,6 +1067,101 @@ QtObject {
                 activityVersion++
             }
         }
+    }
+
+    // ---- 跨 sheet 注意力与 ask 跳转（issue_14）----
+
+    // 待投递的 ask 跳转请求：sheetId → true。聚焦时目标页可能正在重载（隐藏
+    // 即卸载），即时信号会落空；open ok 到达时由目标 sheet 消费补投
+    property var pendingAskJumps: ({})
+    signal askJumpRequested(string sheetId)
+
+    function requestAskJump(sheetId) {
+        pendingAskJumps = Object.assign({}, pendingAskJumps, {[sheetId]: true})
+        askJumpRequested(sheetId)
+    }
+
+    // 消费即清（一次性意图，不粘住后续无关重载）
+    function consumeAskJump(sheetId) {
+        if (pendingAskJumps[sheetId] !== true)
+            return false
+        const next = Object.assign({}, pendingAskJumps)
+        delete next[sheetId]
+        pendingAskJumps = next
+        return true
+    }
+
+    // 会话进入阻塞待答且其页签非当前聚焦（写侧 PiSessionSheet 按 visibleActive
+    // 短路）时，挑一座可见的会话页弹 toast「会话 X 待你回答」。页面隐藏即
+    // 卸载，toast 只能住在活着的页面里：候选 = 当前画布各 tabs 组的活页签
+    //（zoom 时只有被缩放组可见），优先最近激活组；排除待答者自己；只挑
+    // kind session（只读镜像页没有作答面，不当信使）；桥未连接（pageOpen
+    // false）不投——没有活页面时容器行/页签的 waiting 态仍在，不另造宿主 toast
+    function requestWaitingAttention(sheetId) {
+        const uuid = sheetId.indexOf("session:") === 0 ? sheetId.substring(8) : ""
+        if (uuid === "")
+            return
+        const title = handleFor(sheetId).title
+        const candidates = []
+        if (zoomedNid !== "") {
+            const zoomNode = nodeByNid(zoomedNid)
+            if (zoomNode) {
+                const sid = zoomNode.sheets[activeFor(zoomedNid)]
+                if (sid && sid !== sheetId && handleFor(sid).kind === "session")
+                    candidates.push(sid)
+            }
+        } else {
+            walkTree(layout, function(node) {
+                const sid = node.sheets[activeFor(node.nid)]
+                if (sid && sid !== sheetId && handleFor(sid).kind === "session")
+                    candidates.push(sid)
+            })
+        }
+        if (candidates.length === 0)
+            return
+        let host = ""
+        const focusNode = nodeByNid(activeNodeNid)
+        if (focusNode) {
+            const sid = focusNode.sheets[activeFor(activeNodeNid)]
+            if (candidates.indexOf(sid) >= 0)
+                host = sid
+        }
+        if (host === "")
+            host = candidates[0]
+        const bridge = PiSessionLink.bridgeFor(host.substring(8))
+        if (bridge !== null && bridge.pageOpen)
+            bridge.notifyAttention(uuid, title)
+    }
+
+    // 聚焦一个待答会话的页签（toast 点击的落点，经 ShellBridge.focusSession）：
+    // focus-or-create 的 focus 半边——会话页必然已存在（待答才会被提醒），
+    // 查不到归属就返回 ""，不猜不新建。落定后请求跳到首张待答 ask 卡
+    function focusSessionSheet(sessionId) {
+        const id = "session:" + String(sessionId)
+        if (!sheetHandles[id])
+            return ""
+        const ownCid = String(sheetContainer[id] || "")
+        if (ownCid !== "" && ownCid !== activeContainerId)
+            openContainer(ownCid)
+        let nid = ""
+        let idx = -1
+        walkTree(layout, function(node) {
+            const at = node.sheets.indexOf(id)
+            if (at >= 0 && nid === "") {
+                nid = node.nid
+                idx = at
+            }
+        })
+        if (nid === "")
+            return ""
+        // 被别的组缩放占屏时先退缩放，否则目标页签活而不可见
+        if (zoomedNid !== "" && zoomedNid !== nid)
+            zoomedNid = ""
+        setActive(nid, idx)
+        updateCounts()
+        flushPersist()   // 聚焦是明确意图：照 openSubsessionSheet 的落盘纪律
+        requestAskJump(id)
+        return id
     }
 
     // 常驻 body 集合 = 活动画布 + 全部被搁置画布的 sheet；增量同步保 body。
@@ -1121,6 +1225,12 @@ QtObject {
                     let g = Object.assign({}, restoredGates)
                     delete g[cur]
                     restoredGates = g
+                }
+                // 未投递的 ask 跳转请求随真关闭消亡（页都没了，跳无可跳）
+                if (pendingAskJumps[cur] !== undefined) {
+                    let j = Object.assign({}, pendingAskJumps)
+                    delete j[cur]
+                    pendingAskJumps = j
                 }
                 continue
             }
@@ -1518,7 +1628,7 @@ QtObject {
             id: cid, projectId: pid, name: "", title: "",
             cwd: cwd, branch: "", updatedAt: rec.updatedAt || Date.now(), sheetCount: 1,
             panelsJson: "[]", layoutActive: 0,
-            runningCount: 0, unreadCount: 0, errorCount: 0, lastActiveAt: 0
+            runningCount: 0, waitingCount: 0, unreadCount: 0, errorCount: 0, lastActiveAt: 0
         })
 
         let l = Object.assign({}, layouts)

@@ -54,6 +54,11 @@ QtObject {
     readonly property int motionFast: 120
     readonly property int motionMedium: 180
     readonly property int motionSlide: 260
+    // 减少动效（issue_14 a11y）：Qt 没有跨平台的系统「减少动效」偏好 API，
+    // 宿主提供 --reduce-motion 启动旗标作显式开关（页面侧另有
+    // prefers-reduced-motion 同源语义）；可写供测试与将来的设置页覆盖。
+    // 消费方：PixelSpinner 的 waiting 环静止驻留（其余变体动效语言不变）
+    property bool reduceMotion: Qt.application.arguments.indexOf("--reduce-motion") >= 0
 
     // ---- 页签切换器（ui.tsx switcher 常量表）----
     readonly property int swHeight: 34

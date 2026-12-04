@@ -59,7 +59,7 @@ import {
   type UserEntry,
 } from "./transcript";
 import { composerFor, resetComposers, setOpenSection, unbindComposerUi } from "./composer";
-import { clearAskDraft, resetAskDrafts } from "./ask-drafts";
+import { clearAskDraft, requestAskJump, resetAskDrafts } from "./ask-drafts";
 import {
   pruneSelectionCommentsBySources,
   recordSentSelectionComments,
@@ -785,6 +785,14 @@ function prefetchBlocked(): boolean {
 export const sessionModels = signal<Record<string, SessionModelsState>>({});
 /** 等待用户应答的界面请求，按请求 id */
 export const pendingUi = signal<Record<string, PendingUiRequest>>({});
+/**
+ * 跨 sheet 注意力请求（issue_14）：宿主发现另一会话进入阻塞待答且其页签
+ * 非聚焦时，挑一座可见会话桥递来（bridge.onAttentionRequested）。store 只
+ * 投影不弹窗（UI 无关纪律）；app.tsx 订阅它弹 toast。seq 单调递增，同会话
+ * 连续提醒也能被读侧区分（toast 自身按 dedupeKey 去重）。
+ */
+export const attentionRequest = signal<{ seq: number; sessionId: string; title: string } | null>(null);
+let attentionSeq = 0;
 /** 扩展事件流：未知 method 的界面请求与未知 type 的行都进这里（按序保留） */
 export const extensionEvents = signal<ExtensionEvent[]>([]);
 /**
@@ -987,6 +995,22 @@ export function bindBridge(bridge: SessionBridge): void {
     }),
     // 外壳主题跟随桥：绑定即初值，NOTIFY 信号驱动切换（不读 prefers-color-scheme）
     bridge.onDarkChanged((value) => (dark.value = value)),
+    // 跨 sheet 注意力（issue_14）：另一会话阻塞待答，宿主挑本页弹 toast。
+    // store 只落投影，弹窗归 app.tsx（UI 无关纪律）
+    bridge.onAttentionRequested((info) => {
+      attentionSeq += 1;
+      attentionRequest.value = { seq: attentionSeq, sessionId: info.sessionId, title: info.title };
+    }),
+    // ask 跳转（issue_14）：宿主递增 askJumpSeq（toast 点击聚焦后）→ 本地
+    // 跳转意图（AskCard 滚动 + flash）。以绑定时的现值为基准，只对后续
+    // 递增起跳——重载不重放旧意图（宿主的待投递标记经 open ok 补投）
+    (() => {
+      let lastAskJump = bridge.askJumpSeq;
+      return bridge.onAskJumpSeq((seq) => {
+        if (seq > lastAskJump) requestAskJump();
+        lastAskJump = seq;
+      });
+    })(),
     // 会话名上报给宿主（页签句柄）：快照的 sessionName 与扩展 setTitle 都落
     // view.name，这里跟着报；空名不报（写侧语义：空值维持上一值）。
     // 等值守卫：views 是粗粒度 signal，流式期间每个事件都触发 effect 重跑，
@@ -1586,6 +1610,17 @@ function waitingUser(id: string): boolean {
   return (
     Object.values(pendingUi.value).some((entry) => entry.sessionId === id) ||
     (views.value[id]?.pendingAsks.length ?? 0) > 0
+  );
+}
+
+/**
+ * 待答计数（issue_14 composer 等待条）：待答提问 + 挂起界面请求，与
+ * waitingUser 谓词同一事实源（非空即 waiting），只多给出数量。
+ */
+export function pendingAnswerCount(id: string): number {
+  return (
+    (views.value[id]?.pendingAsks.length ?? 0) +
+    Object.values(pendingUi.value).filter((entry) => entry.sessionId === id).length
   );
 }
 
@@ -2514,6 +2549,8 @@ export function resetStore(): void {
   sessionSubagents.value = {};
   subagentAbortPending.value = {};
   pendingUi.value = {};
+  attentionRequest.value = null;
+  attentionSeq = 0;
   resetComposers();
   resetAskDrafts();
   extensionEvents.value = [];

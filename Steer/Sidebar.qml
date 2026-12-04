@@ -88,7 +88,8 @@ Rectangle {
     function containerRowExtra(c) {
         return {
             title: c.title, cwd: c.cwd, sheetCount: c.sheetCount, containerId: c.id,
-            runningCount: c.runningCount || 0, unreadCount: c.unreadCount || 0,
+            runningCount: c.runningCount || 0, waitingCount: c.waitingCount || 0,
+            unreadCount: c.unreadCount || 0,
             errorCount: c.errorCount || 0, lastActiveAt: c.lastActiveAt || 0
         }
     }
@@ -178,7 +179,7 @@ Rectangle {
             name: "", count: 0, open: false, path: "", isChats: false,
             title: "", cwd: "", sheetCount: 0, containerId: "",
             label: "", detail: "", archived: false,
-            runningCount: 0, unreadCount: 0, errorCount: 0, lastActiveAt: 0
+            runningCount: 0, waitingCount: 0, unreadCount: 0, errorCount: 0, lastActiveAt: 0
         }, extra)
     }
 

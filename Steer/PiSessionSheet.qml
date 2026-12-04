@@ -15,8 +15,9 @@ import QtWebEngine
 //     一轮的事件行并重发未决的界面请求）。
 //   - 页面地址命令式设置（声明式绑定会与视图自身的导航互相干扰）。
 //   - 隐藏即卸载（Loader.active 跟随 shown）：每个 WebEngineView 是独立渲染
-//     进程，切回来时重建并重载；重载后桥复位「已发过 open」，页面接上通道
-//     后的第一条命令再触发 open，后端借此重放与重发。
+//     进程，切回来时重建并重载；卸载时桥即复位「已发过 open」（pageUnloaded，
+//     桥常驻而页面已死，pageOpen 不能残留 stale true）；重载后 pageLoaded 再
+//     复位一次，页面接上通道后的第一条命令再触发 open，后端借此重放与重发。
 Item {
     id: root
 
@@ -62,6 +63,9 @@ Item {
     property bool transportFailed: false
     // 上一份 activity 的主 turn 状态：true→false 是 unread 的事件沿
     property bool prevTurnRunning: false
+    // 上一份 activity 的阻塞待答态：false→true 且页签非聚焦时请求跨 sheet
+    // 注意力 toast（issue_14，只在上升沿请一次，不随 reconcile 周期重弹）
+    property bool prevWaiting: false
     // 会话 cwd：取所属容器的 cwd（~ 由 PiSessionLink 展开），拿不到容器时回退
     readonly property string sessionCwd: {
         const cid = ShellStore.sheetContainer[sheetId] || ""
@@ -140,6 +144,13 @@ Item {
             if (root.subsession)
                 return
             ShellStore.openSubsessionSheet(captainId, runId, title)
+        }
+        // 待答注意力 toast 的点击动作（issue_14）：聚焦那个会话的页签并跳到
+        // 首张待答 ask 卡。只读页没有作答面，不接（与名册行同款纪律）
+        function onSessionFocusRequested(sessionId) {
+            if (root.subsession)
+                return
+            ShellStore.focusSessionSheet(sessionId)
         }
     }
 
@@ -282,6 +293,13 @@ Item {
             return
         const turnRunning = a.turnRunning === true
         const pendingAsk = Number(a.pendingAskCount) || 0
+        // 阻塞待答（issue_14）：权威是 activity 的 state 折叠（contracts
+        // foldSessionState，waiting = pendingUi 或 pendingAsk 非零）；旧后端
+        // 没有 state 字段时按同语义的计数谓词兑底。只读镜像没有「等人」
+        // 语义（pending 恒 0），与 reportUnread 同款短路
+        const waitingNow = !root.subsession && (a.state !== undefined
+            ? a.state === "waiting"
+            : (pendingAsk > 0 || (Number(a.pendingUICount) || 0) > 0))
         // turn 收尾：不在「可见 + 活跃」时留下未读
         if (root.prevTurnRunning && !turnRunning && !root.visibleActive)
             root.reportUnread(true)
@@ -296,10 +314,28 @@ Item {
         root.prevTurnRunning = turnRunning
 
         // busy / failed 对只读页照镜像亮：running = 那条 run 在飞（Q46 的现算
-        // 口径），lastTurnFailed = run 本身失败——那是页签自己的事实，不是 captain 的
-        root.handle.busy = !root.transportFailed && a.running === true
-        root.handle.failed = root.transportFailed || a.lastTurnFailed === true
+        // 口径），lastTurnFailed = run 本身失败——那是页签自己的事实，不是 captain 的。
+        // 优先级 error > waiting > running：阻塞待答不算「在跑」（busy 压灭，
+        // 容器行不把等人画成运行中）；failed 时 waiting 也压灭，红点语义不变
+        const failed = root.transportFailed || a.lastTurnFailed === true
+        root.handle.failed = failed
+        root.handle.waiting = !failed && waitingNow
+        root.handle.busy = !root.transportFailed && !waitingNow && a.running === true
         root.handle.lastActiveAt = Number(a.lastActiveAt) || Date.now()
+
+        // 跨 sheet 注意力：进入阻塞的上升沿且本页非「可见 + 活跃」时，请
+        // ShellStore 挑一座可见会话页弹 toast；聚焦页不弹（visibleActive 短路）
+        if (waitingNow && !root.prevWaiting && !root.visibleActive && !failed)
+            ShellStore.requestWaitingAttention(root.sheetId)
+        root.prevWaiting = waitingNow
+    }
+
+    // ask 跳转的投递（issue_14）：消费待投递标记后递增桥的 askJumpSeq，
+    // 页面订阅后滚到首张待答 ask 卡并 flash。两条路：聚焦时页已连接→
+    // askJumpRequested 信号即时投；页在重载→open ok 到达时补投
+    function deliverAskJump() {
+        if (ShellStore.consumeAskJump(root.sheetId))
+            bridge.requestAskJump()
     }
 
     // 可见 + 活跃时清未读；window.active 变化与 shown 变化都走这里
@@ -314,6 +350,10 @@ Item {
         root.transportFailed = true
         root.handle.failed = true
         root.handle.busy = false
+        // 桥断了就没有可靠的待答事实：waiting 收口（error 优先），重连后由
+        // 下一份 activity 重算
+        root.handle.waiting = false
+        root.prevWaiting = false
         if (root.prevTurnRunning && !root.visibleActive)
             root.reportUnread(true)
         root.prevTurnRunning = false
@@ -324,12 +364,30 @@ Item {
         root.handle.failed = root.transportFailed || bridge.activity.lastTurnFailed === true
     }
 
-    onShownChanged: root.clearUnreadWhenVisible()
+    onShownChanged: {
+        root.clearUnreadWhenVisible()
+        // 隐藏即卸载：桥常驻而视图已销毁，「已发过 open」随视图复位——
+        // 否则 pageOpen 残留 stale true，聚焦时 requestAskJump 的即时路会把
+        // 待投递标记消费给不存在的页面（重载后 open ok 补投落空），
+        // requestWaitingAttention 也会把 toast 投给已卸载的桥（静默丢失）
+        if (!root.shown)
+            bridge.pageUnloaded()
+    }
 
     Connections {
         target: root.hostWindow
         function onActiveChanged() {
             root.clearUnreadWhenVisible()
+        }
+    }
+
+    // ask 跳转的即时路（issue_14）：目标页已连接（pageOpen）时直接投；
+    // 未连接时标记留在 ShellStore.pendingAskJumps，等 open ok 补投
+    Connections {
+        target: ShellStore
+        function onAskJumpRequested(sheetId) {
+            if (sheetId === root.sheetId && bridge.pageOpen)
+                root.deliverAskJump()
         }
     }
 
@@ -340,6 +398,10 @@ Item {
             // 休眠后会自己退出，不能给所有会话点红点；崩溃/启动失败才是
             const wasRunning = root.prevTurnRunning || bridge.activity.running === true
             root.handle.busy = false
+            // 空闲回收（exitCode 0）只在无 pending 时发生，waiting 理应已灭；
+            // 异常退出走 markTransportFailed 收口。这里显式清一遍防残留
+            root.handle.waiting = false
+            root.prevWaiting = false
             if (exitCode !== 0 || wasRunning)
                 root.markTransportFailed()
         }
@@ -398,6 +460,9 @@ Item {
             if (reply.op === "open" && reply.id === root.sessionId && reply.ok === true) {
                 root.transportFailed = false
                 root.refreshFailed()
+                // 页面接上通道后的首条 open 落定：重载期间攒下的 ask 跳转
+                // 请求在这里补投（即时路没赶上页面绑定的那一半）
+                root.deliverAskJump()
             }
             if (root.pendingReason === "" || reply.op !== "close" || reply.id !== root.sessionId)
                 return

@@ -25,15 +25,16 @@
  * entry_appended 回来才退休（活答案与迟答案同一凭据）。「忽略」发 cancel，
  * 后端告诉模型「没有答案，继续」。
  */
-import { useRef, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { useEffect, useRef, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { useSignal, useSignalEffect, untracked } from "@preact/signals-react";
 import { If, Text, View } from "../../ui/nsh";
 import { Input, type InputHandle } from "../../ui/input";
-import { Glyph, motionStyle } from "../../ui/glyphs";
+import { Glyph, motionStyle, reduceMotion } from "../../ui/glyphs";
 import { token } from "../../ui/tokens";
 import { K, t } from "../../ui/i18n";
 import { useReactive } from "../../ui/reactive";
 import { answerAsk, viewFor, type PendingAsk } from "../../store/sessions";
-import { patchAskCard, patchAskQuestion, askCardFor, askQuestionFor, type AskQuestionDraft } from "../../store/ask-drafts";
+import { patchAskCard, patchAskQuestion, askCardFor, askQuestionFor, askJumpSeq, type AskQuestionDraft } from "../../store/ask-drafts";
 import type { AskAnswer, AskQuestion, AskResponse } from "@steer/pi-contracts";
 
 function pendingFor(sessionId: string): PendingAsk | undefined {
@@ -62,6 +63,30 @@ export function AskCard(props: { sessionId: string }) {
 
   const cardRef = useRef<HTMLDivElement | null>(null);
   const otherRef = useRef<InputHandle | null>(null);
+
+  // 跳转 flash（issue_14）：composer 等待条的「去回答」/宿主跨 sheet 跳转
+  // 递增 askJumpSeq → 滚到卡（block nearest，不强制 auto-scroll 转录）+ 聚焦
+  // + warn 描边闪亮一次。reduceMotion 时不平滑滚动，描边静态驻留同时长
+  const flash = useSignal(false);
+  const flashTimer = useRef<number | null>(null);
+  useSignalEffect(() => {
+    if (askJumpSeq.value === 0) return;
+    const node = cardRef.current;
+    if (!node) return;
+    // reduceMotion 取非反应式快照：只订阅 askJumpSeq，系统动效偏好切换不重跑
+    // 上一次跳转（否则再次 scroll+flash+重置计时）；每次执行现取现值
+    node.scrollIntoView?.({ block: "nearest", behavior: untracked(() => reduceMotion()) ? "auto" : "smooth" });
+    node.focus({ preventScroll: true });
+    flash.value = true;
+    if (flashTimer.current !== null) window.clearTimeout(flashTimer.current);
+    flashTimer.current = window.setTimeout(() => {
+      flash.value = false;
+      flashTimer.current = null;
+    }, 1200);
+  });
+  useEffect(() => () => {
+    if (flashTimer.current !== null) window.clearTimeout(flashTimer.current);
+  }, []);
 
   const setCard = (patch: { page?: number; active?: number; navigated?: boolean }) => {
     patchAskCard(requestId(), patch);
@@ -360,6 +385,10 @@ export function AskCard(props: { sessionId: string }) {
           padding: "10px 12px",
           maxHeight: "52vh",
           overflowY: "auto",
+          // 注意力描边（issue_14）：pending 期间常显 warn 轮廓（卡只在待答时
+          // 存在）；跳转时叠一圈 warn 光环 flash，到点自散
+          borderColor: token("warn"),
+          ...(flash.value ? { boxShadow: `0 0 0 2px ${token("warn")}` } : {}),
           ...motionStyle("fast"),
         }}
         onKeyDown={onCardKeyDown}

@@ -2955,7 +2955,7 @@ int run(QQmlApplicationEngine *engine)
         const QString persistedBefore =
             call(selfTest, "persistedLayoutJson", cid, {}, 1).toString();
         const qint64 stamp = QDateTime::currentMSecsSinceEpoch();
-        const QJsonObject active{{"busy", true}, {"unread", true}, {"failed", true},
+        const QJsonObject active{{"busy", true}, {"unread", true},
                                  {"lastActiveAt", double(stamp)}};
         call(selfTest, "setSheetStatus", sid,
              QString::fromUtf8(QJsonDocument(active).toJson(QJsonDocument::Compact)), 2);
@@ -2963,36 +2963,88 @@ int run(QQmlApplicationEngine *engine)
         const QJsonObject counts = QJsonDocument::fromJson(
             call(selfTest, "containerStatusJson", cid, {}, 1).toString().toUtf8()).object();
         check(counts["runningCount"].toInt() == 1 && counts["unreadCount"].toInt() == 1
-                  && counts["errorCount"].toInt() == 1
+                  && counts["errorCount"].toInt() == 0
                   && qint64(counts["lastActiveAt"].toDouble()) == stamp,
-              "STATUS：容器行四列聚合 busy/unread/failed/lastActiveAt");
+              "STATUS：容器行聚合 busy/unread/lastActiveAt");
         const QString persistedAfter =
             call(selfTest, "persistedLayoutJson", cid, {}, 1).toString();
         check(persistedBefore == persistedAfter,
               "STATUS：状态聚合不触发 layouts 落盘");
 
+        // 展示态优先级（issue_14）：error > waiting > running——同一 sheet 只进
+        // 一个桶；unread 是独立事件沿，不参与互斥
+        call(selfTest, "setSheetStatus", sid,
+             QStringLiteral("{\"busy\":true,\"waiting\":true,\"unread\":true}"), 2);
+        pump(20);
+        const QJsonObject waitingCounts = QJsonDocument::fromJson(
+            call(selfTest, "containerStatusJson", cid, {}, 1).toString().toUtf8()).object();
+        check(waitingCounts["waitingCount"].toInt() == 1 && waitingCounts["runningCount"].toInt() == 0
+                  && waitingCounts["unreadCount"].toInt() == 1,
+              "STATUS：waiting 压过 running（阻塞待答不算在跑），unread 并列");
+        call(selfTest, "setSheetStatus", sid,
+             QStringLiteral("{\"busy\":true,\"waiting\":true,\"failed\":true}"), 2);
+        pump(20);
+        const QJsonObject errorCounts = QJsonDocument::fromJson(
+            call(selfTest, "containerStatusJson", cid, {}, 1).toString().toUtf8()).object();
+        check(errorCounts["errorCount"].toInt() == 1 && errorCounts["waitingCount"].toInt() == 0
+                  && errorCounts["runningCount"].toInt() == 0,
+              "STATUS：error 压过 waiting/running（红点语义不变）");
+        // clearing：应答退休后回 running（busy 仍真、waiting/failed 已灭）
+        call(selfTest, "setSheetStatus", sid,
+             QStringLiteral("{\"busy\":true}"), 2);
+        pump(20);
+        const QJsonObject clearedCounts = QJsonDocument::fromJson(
+            call(selfTest, "containerStatusJson", cid, {}, 1).toString().toUtf8()).object();
+        check(clearedCounts["runningCount"].toInt() == 1 && clearedCounts["waitingCount"].toInt() == 0
+                  && clearedCounts["errorCount"].toInt() == 0,
+              "STATUS：clearing 后回 running（waiting/error 同帧回落）");
+
         // 行高固定两行、状态行常显：有计数时分段点亮且行高不变，
         // 清零后分段熄灭、行高依旧（SidebarContainerRow 独立探针）
         call(selfTest, "setStatusProbe",
-             QStringLiteral("{\"running\":1,\"unread\":1,\"error\":1}"), {}, 1);
+             QStringLiteral("{\"running\":1,\"waiting\":1,\"unread\":1,\"error\":1}"), {}, 1);
         pump(20);
         const QJsonObject expanded = QJsonDocument::fromJson(
             call(selfTest, "statusProbeJson").toString().toUtf8()).object();
         check(expanded["height"].toInt() == 46 && expanded["runningShown"].toBool()
-                  && expanded["unreadShown"].toBool() && expanded["errorShown"].toBool(),
-              "STATUS：行高恒两行（46）且计数分段点亮");
+                  && expanded["waitingShown"].toBool()
+                  && expanded["unreadShown"].toBool() && expanded["errorShown"].toBool()
+                  && expanded["spinnerVariant"].toString() == QLatin1String("error"),
+              "STATUS：行高恒两行（46）且计数分段点亮；spinner 变体 error 优先");
         call(selfTest, "setStatusProbe",
-             QStringLiteral("{\"running\":0,\"unread\":0,\"error\":0}"), {}, 1);
+             QStringLiteral("{\"running\":1,\"waiting\":1}"), {}, 1);
+        pump(20);
+        const QJsonObject waitPriority = QJsonDocument::fromJson(
+            call(selfTest, "statusProbeJson").toString().toUtf8()).object();
+        check(waitPriority["spinnerVariant"].toString() == QLatin1String("waiting"),
+              "STATUS：spinner 变体 waiting 压过 working");
+        call(selfTest, "setStatusProbe",
+             QStringLiteral("{\"running\":0,\"waiting\":0,\"unread\":0,\"error\":0}"), {}, 1);
         pump(20);
         const QJsonObject collapsed = QJsonDocument::fromJson(
             call(selfTest, "statusProbeJson").toString().toUtf8()).object();
         check(collapsed["height"].toInt() == 46 && !collapsed["runningShown"].toBool()
-                  && !collapsed["unreadShown"].toBool() && !collapsed["errorShown"].toBool(),
-              "STATUS：计数清零后分段熄灭、行高不变");
+                  && !collapsed["waitingShown"].toBool()
+                  && !collapsed["unreadShown"].toBool() && !collapsed["errorShown"].toBool()
+                  && collapsed["spinnerVariant"].toString() == QLatin1String("working"),
+              "STATUS：计数清零后分段熄灭、行高不变，spinner 回 working");
+
+        // 页签琥珀点（issue_14）：handle.waiting 驱动 tabWaitingDot 显形，
+        // 清零即灭（真实 TabGroup 委托，非独立探针）
+        call(selfTest, "setSheetStatus", sid, QStringLiteral("{\"waiting\":true}"), 2);
+        pump(50);
+        QQuickItem *waitingDot = findItem(window->contentItem(), QStringLiteral("tabWaitingDot"));
+        check(waitingDot && waitingDot->isVisible(),
+              "STATUS：待答页签琥珀点显形（tabWaitingDot）");
+        call(selfTest, "setSheetStatus", sid, QStringLiteral("{}"), 2);
+        pump(50);
+        waitingDot = findItem(window->contentItem(), QStringLiteral("tabWaitingDot"));
+        check(!waitingDot || !waitingDot->isVisible(),
+              "STATUS：应答退休后琥珀点熄灭");
 
         // 复位 handle，避免复活后的容器带着红点/未读进入后续用例
         call(selfTest, "setSheetStatus", sid,
-             QStringLiteral("{\"busy\":false,\"unread\":false,\"failed\":false,\"lastActiveAt\":0}"),
+             QStringLiteral("{\"busy\":false,\"waiting\":false,\"unread\":false,\"failed\":false,\"lastActiveAt\":0}"),
              2);
         pump(20);
     }
@@ -3883,6 +3935,70 @@ int run(QQmlApplicationEngine *engine)
 
         // 夹具用完即删：每跑一次留一个目录，临时目录里会越积越多
         QDir(zdir).removeRecursively();
+    }
+
+    // ---- WAITFOCUS. 待答会话的聚焦与 ask 跳转投递（issue_14）：toast 点击的
+    // 宿主半边——focusSessionSheet 开容器/活页签，跳转标记一次性消费；
+    // 另盖真实 pageOpen 生命周期分支（review F1）：曾加载页签隐藏后视图卸载、
+    // 桥常驻而 pageOpen 必须复位，聚焦时跳转走补投路而非被即时路吞掉；
+    // 页面半边（滚动 + flash）由 pi-app 的 bun test 覆盖
+    {
+        // B5 夹具给桩路径留下了「握手失败不再自动重启」标记：主动停一次
+        // （stopBackend 清标记，RESTORE 组收尾同款纪律），让本组会话能真实拉起
+        link->stopBackend();
+        waitUntil([&] { return !link->running(); }, 3000);
+        // 两个会话容器：先开 A 再开 B，聚焦回 A 验证跨容器路径
+        call(selfTest, "setupSessionId", QStringLiteral("session:focus-a"), {}, 1);
+        const QString faCid = call(selfTest, "activeContainerId").toString();
+        call(selfTest, "setupSessionId", QStringLiteral("session:focus-b"), {}, 1);
+        const QString fbCid = call(selfTest, "activeContainerId").toString();
+        check(!faCid.isEmpty() && !fbCid.isEmpty() && faCid != fbCid,
+              "WAITFOCUS：两个会话容器就位");
+        // 曾加载夹具：B 的真实页面接上通道并发出首条命令（send 是置位
+        // pageOpen 的唯一产品路径），等它自然发生——不伪造状态。body 的
+        // Loader 是异步的，桥要轮询取（创建瞬间 bridgeFor 还查不到）
+        PiSessionBridge *bBridge = nullptr;
+        const bool bLoaded = waitUntil([&] {
+            bBridge = link->bridgeFor(QStringLiteral("focus-b"));
+            return bBridge && bBridge->pageOpen();
+        }, 15000);
+        check(bLoaded, "WAITFOCUS：活动页签的页面接上通道后 pageOpen 置位（曾加载夹具）");
+        const QString focused = call(selfTest, "focusSessionSheet", QStringLiteral("focus-a"), {}, 1).toString();
+        pump(100);
+        check(focused == QLatin1String("session:focus-a")
+                  && call(selfTest, "activeContainerId").toString() == faCid,
+              "WAITFOCUS：聚焦待答会话——开其所属容器并活页签");
+        // review F1：曾加载页签隐藏后视图卸载，桥常驻而 pageOpen 必须随视图
+        // 复位（stale true 会让即时路吞掉补投标记、注意力 toast 投给空桥）
+        check(bBridge && !bBridge->pageOpen(),
+              "WAITFOCUS：曾加载页签隐藏后 pageOpen 随视图卸载复位");
+        check(call(selfTest, "pendingAskJump", QStringLiteral("session:focus-a"), {}, 1).toBool(),
+              "WAITFOCUS：聚焦后留下 ask 跳转待投递标记");
+        check(call(selfTest, "consumeAskJump", QStringLiteral("session:focus-a"), {}, 1).toBool()
+                  && !call(selfTest, "consumeAskJump", QStringLiteral("session:focus-a"), {}, 1).toBool(),
+              "WAITFOCUS：跳转标记一次性消费（不粘住后续无关重载）");
+        check(call(selfTest, "focusSessionSheet", QStringLiteral("no-such"), {}, 1).toString().isEmpty(),
+              "WAITFOCUS：未知会话不猜不新建（返回空）");
+        // review F1 回归：聚焦回曾加载、现隐藏的 B——requestAskJump 同步发射时
+        // 页面正在重载（pageOpen false），标记必须存活（走补投路）而非被
+        // 即时路当场消费；随后页面重载接上通道，open ok 补投消费标记并递增
+        // askJumpSeq（页面以绑定现值为基准，即时路抢先递增会让重载后的页面不起跳）
+        const int bSeqBefore = bBridge ? bBridge->askJumpSeq() : 0;
+        const QString refocused = call(selfTest, "focusSessionSheet", QStringLiteral("focus-b"), {}, 1).toString();
+        check(refocused == QLatin1String("session:focus-b")
+                  && call(selfTest, "pendingAskJump", QStringLiteral("session:focus-b"), {}, 1).toBool(),
+              "WAITFOCUS：重载窗口聚焦——跳转标记存活（即时路不吞补投）");
+        const bool bDelivered = bBridge && waitUntil([&] {
+            return !call(selfTest, "pendingAskJump", QStringLiteral("session:focus-b"), {}, 1).toBool()
+                && bBridge->askJumpSeq() > bSeqBefore;
+        }, 15000);
+        check(bDelivered, "WAITFOCUS：open ok 后补投送达（标记消费 + askJumpSeq 递增）");
+        pump(100);
+        // 收尾：逐个归档夹具容器（drain 一次只跑一个），不带状态进入后续用例
+        call(selfTest, "archiveContainer", faCid, {}, 1);
+        waitUntil([&] { return call(selfTest, "isArchived", faCid, {}, 1).toBool(); }, 8000);
+        call(selfTest, "archiveContainer", fbCid, {}, 1);
+        waitUntil([&] { return call(selfTest, "isArchived", fbCid, {}, 1).toBool(); }, 8000);
     }
 
     // ---- SC. 脚本化后端端到端（可选）：STEER_SELFTEST_SCRIPTED_HARNESS=1 ----

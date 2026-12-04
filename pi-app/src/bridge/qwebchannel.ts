@@ -43,6 +43,19 @@ function subscribe(signal: QtSignal, handler: (first: unknown) => void): () => v
   };
 }
 
+/** 双参信号的订阅（attentionRequested(sessionId, title)，issue_14） */
+function subscribe2(signal: QtSignal, handler: (first: unknown, second: unknown) => void): () => void {
+  const wrapped = (...args: unknown[]) => handler(args[0], args[1]);
+  signal.connect(wrapped);
+  return () => {
+    try {
+      signal.disconnect(wrapped);
+    } catch {
+      // 同 subscribe：对象已销毁时退订失败等价于已退订
+    }
+  };
+}
+
 /** QWebChannel 生成对象的松散形状：属性是值，信号带 connect/disconnect */
 interface QtBridgeObject {
   sessionId?: unknown;
@@ -51,6 +64,7 @@ interface QtBridgeObject {
   readOnly?: unknown;
   title?: unknown;
   bootState?: unknown;
+  askJumpSeq?: unknown;
   send(jsonLine: string): void;
   lineReceived: QtSignal;
   darkChanged: QtSignal;
@@ -58,6 +72,8 @@ interface QtBridgeObject {
   openFailed: QtSignal;
   pendingDropped: QtSignal;
   bootStateChanged: QtSignal;
+  askJumpSeqChanged?: QtSignal;
+  attentionRequested?: QtSignal;
 }
 
 interface QtSignal {
@@ -109,6 +125,20 @@ function adaptQtBridge(raw: QtBridgeObject): SessionBridge {
     onBackendExited: (handler) => subscribe(raw.backendExited, (first) => handler(Number(first))),
     onOpenFailed: (handler) => subscribe(raw.openFailed, (first) => handler(String(first))),
     onPendingDropped: (handler) => subscribe(raw.pendingDropped, () => handler()),
+    // ask 跳转（issue_14）：序号是带 NOTIFY 的属性，信号到达时读现值；
+    // 旧宿主没有这两个成员时降级为无操作（页面自己的跳转按钮仍可用）
+    get askJumpSeq() {
+      return Number(raw.askJumpSeq) || 0;
+    },
+    onAskJumpSeq: (handler) =>
+      raw.askJumpSeqChanged
+        ? subscribe(raw.askJumpSeqChanged, () => handler(Number(raw.askJumpSeq) || 0))
+        : () => {},
+    onAttentionRequested: (handler) =>
+      raw.attentionRequested
+        ? subscribe2(raw.attentionRequested, (sessionId, title) =>
+            handler({ sessionId: String(sessionId ?? ""), title: String(title ?? "") }))
+        : () => {},
   };
 }
 

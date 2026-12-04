@@ -2514,7 +2514,11 @@ class ScriptedMirror {
     if (this.disposed) return;
     if (this.lastActivity && sameMirrorState(this.lastActivity, state)) return;
     this.lastActivity = state;
-    this.emitLine(PROCESS_ROUTE, JSON.stringify({ op: "activity", id: this.id, ...state }));
+    // state 折叠照 contracts 的 foldSessionState（error > waiting > running > ready）
+    const folded = state.lastTurnFailed ? "error"
+      : (state.pendingUICount > 0 || state.pendingAskCount > 0) ? "waiting"
+      : state.running ? "running" : "ready";
+    this.emitLine(PROCESS_ROUTE, JSON.stringify({ op: "activity", id: this.id, ...state, state: folded }));
   }
 
   /** 释放 = 摸心跳 + 推一份收口活态（物理活动全灭，失败与最后活动保留） */

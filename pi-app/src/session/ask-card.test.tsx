@@ -9,7 +9,8 @@ import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { FakeSessionBridge } from "../bridge/fake";
 import { AskCard } from "./composer/ask-card";
 import { bindBridge, resetStore } from "../store/sessions";
-import { askCardFor } from "../store/ask-drafts";
+import { askCardFor, requestAskJump } from "../store/ask-drafts";
+import { reduceMotion } from "../ui/glyphs";
 
 const SESSION = "test-session";
 
@@ -376,5 +377,109 @@ describe("AskCard", () => {
       await tick();
     });
     expect(page.queryByTestId("ask-card")).toBeNull();
+  });
+});
+
+/** 注意力描边与跳转 flash（issue_14）：pending 期间 warn 轮廓常显；
+ * requestAskJump / 宿主 askJumpSeq 递增 → 滚动到卡 + warn 光环闪现 */
+describe("AskCard 注意力与跳转（issue_14）", () => {
+  test("pending 期间 warn 描边常显；跳转 flash 光环出现并到点自散", async () => {
+    const { page } = await mount();
+    const card = page.queryByTestId("ask-card")!;
+    // 注意力描边：卡只在待答时存在，边框即 warn
+    expect(card.getAttribute("style")).toContain("border-color");
+    expect(card.getAttribute("style")).toContain("warn");
+    expect(card.getAttribute("style")).not.toContain("0 0 0 2px");
+    // 滚动到卡（block nearest，不强制 auto-scroll）：stub scrollIntoView 记录参数
+    const scrolls: Array<Record<string, unknown>> = [];
+    (card as unknown as { scrollIntoView: (opts: Record<string, unknown>) => void }).scrollIntoView =
+      (opts) => scrolls.push(opts);
+    act(() => requestAskJump());
+    await act(async () => {
+      await tick();
+    });
+    expect(scrolls).toHaveLength(1);
+    expect(scrolls[0]).toMatchObject({ block: "nearest" });
+    expect(card.getAttribute("style")).toContain("0 0 0 2px");
+    // flash 到点自散（1200ms），描边仍在
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 1300));
+    });
+    expect(card.getAttribute("style")).not.toContain("0 0 0 2px");
+    expect(card.getAttribute("style")).toContain("warn");
+  });
+
+  test("宿主 askJumpSeq 递增触发跳转；绑定时的现值是基准（不重放旧意图）", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    bridge.askJumpSeq = 5; // 绑定前宿主已递过 5 次：重载不重放
+    bindBridge(bridge);
+    respond(bridge, "get_state", STATE_DATA);
+    respond(bridge, "get_entries", { entries: [], leafId: null });
+    await tick();
+    const page = render(<AskCard sessionId={SESSION} />);
+    act(() => event(bridge, { type: "entry_appended", entry: announce("tc-jump") }));
+    await act(async () => {
+      await tick();
+    });
+    const card = page.queryByTestId("ask-card")!;
+    const scrolls: unknown[] = [];
+    (card as unknown as { scrollIntoView: (opts: unknown) => void }).scrollIntoView = (opts) => scrolls.push(opts);
+    expect(scrolls).toHaveLength(0);
+    act(() => bridge.emitAskJump());
+    await act(async () => {
+      await tick();
+    });
+    expect(scrolls).toHaveLength(1);
+    expect(card.getAttribute("style")).toContain("0 0 0 2px");
+  });
+
+  test("reduceMotion 旗标切换不重跑上一次跳转；新跳转按新旗标取滚动行为", async () => {
+    const { page } = await mount();
+    const card = page.queryByTestId("ask-card")!;
+    const scrolls: Array<Record<string, unknown>> = [];
+    (card as unknown as { scrollIntoView: (opts: Record<string, unknown>) => void }).scrollIntoView =
+      (opts) => scrolls.push(opts);
+    act(() => requestAskJump());
+    await act(async () => {
+      await tick();
+    });
+    expect(scrolls).toHaveLength(1);
+    expect(scrolls[0]).toMatchObject({ behavior: "smooth" });
+    // flash 到点自散，回到无光环基线
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 1300));
+    });
+    expect(card.getAttribute("style")).not.toContain("0 0 0 2px");
+    // 切换系统「减少动效」偏好：happy-dom 的 device 设置 + resize 驱动
+    // MediaQueryList change → glyphs 的 reduceMotion signal
+    const device = (window as unknown as {
+      happyDOM: { settings: { device: { prefersReducedMotion: string } } };
+    }).happyDOM.settings.device;
+    const prev = device.prefersReducedMotion;
+    try {
+      device.prefersReducedMotion = "reduce";
+      act(() => window.dispatchEvent(new Event("resize")));
+      await act(async () => {
+        await tick();
+      });
+      expect(reduceMotion()).toBe(true);
+      // 旗标切换只改偏好，不是新的跳转意图：不重跑 scroll+flash+重置计时
+      expect(scrolls).toHaveLength(1);
+      expect(card.getAttribute("style")).not.toContain("0 0 0 2px");
+      // 下一次跳转现取新旗标：auto（非平滑）
+      act(() => requestAskJump());
+      await act(async () => {
+        await tick();
+      });
+      expect(scrolls).toHaveLength(2);
+      expect(scrolls[1]).toMatchObject({ block: "nearest", behavior: "auto" });
+    } finally {
+      // 还原偏好（signal 是模块级常驻，不还原则污染后续用例）
+      device.prefersReducedMotion = prev;
+      act(() => window.dispatchEvent(new Event("resize")));
+      await act(async () => {
+        await tick();
+      });
+    }
   });
 });

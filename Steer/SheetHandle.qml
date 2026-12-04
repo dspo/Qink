@@ -22,8 +22,14 @@ QtObject {
     property url icon: ""
 
     // ---- 状态通道（docs/sheet-handle-protocol.md §9）----
-    // 物理在跑（turn / 后台 bash / 压缩 / 子代理；pending 不算，走 unread）
+    // 物理在跑（turn / 后台 bash / 压缩 / 子代理；pending 不算，走 waiting）。
+    // 优先级（issue_14）：failed > waiting > busy——阻塞待答的会话写侧就把
+    // busy 压灭（PiSessionSheet.applyActivity），读侧聚合再按同一优先级分桶
     property bool busy: false
+    // 阻塞待人（issue_14）：pending 界面请求或待答提问非零（activity 的
+    // state==="waiting"，与页面 waitingUser 谓词同语义）。与 unread 不互斥：
+    // 前者是「现在等你」的持续态，后者是「你错过了动静」的事件沿
+    property bool waiting: false
     // 有用户还没看到的新动静（turn 结束或待答提问时 sheet 不可见/窗口不活跃）
     property bool unread: false
     // 最后一轮以 error 结束，或 transport 级失败（open 失败、后端退出）
@@ -50,6 +56,7 @@ QtObject {
 
     // 状态变化 → 读侧重算容器行计数（与标题同一派生回调；不触发布局落盘）
     onBusyChanged: ShellStore.handleStatusChanged(sheetId)
+    onWaitingChanged: ShellStore.handleStatusChanged(sheetId)
     onUnreadChanged: ShellStore.handleStatusChanged(sheetId)
     onFailedChanged: ShellStore.handleStatusChanged(sheetId)
     onLastActiveAtChanged: ShellStore.handleStatusChanged(sheetId)

@@ -43,7 +43,7 @@ void PiSessionBridge::setSessionId(const QString &sessionId)
         link->detachBridge(this);
     m_sessionId = sessionId;
     m_attached = link->attachBridge(m_sessionId, this);
-    m_openSent = false;
+    setOpenSent(false);
     emit sessionIdChanged();
 }
 
@@ -87,8 +87,13 @@ void PiSessionBridge::send(const QString &jsonLine)
     PiSessionLink *link = ensureLink();
     if (!link || m_sessionId.isEmpty() || jsonLine.isEmpty())
         return;
-    if (!m_openSent) {
-        m_openSent = true;
+    // 视图已卸载（m_pageGone）时不再置位 openSent/触发 open：页面销毁后仍可能
+    // 有在途的 QWebChannel invoke 落进事件队列（渲染进程 IPC 先于视图销毁排入），
+    // 若任其置位，pageOpen 会在卸载复位后重新残留 stale true。命令本身照旧路由
+    // ——那是活页面发出的真实意图（如隐藏前一刻提交的 prompt），不能丢；
+    // 其应答投给已死的页面自然落空，重载后的首条命令会重新 open 并重放在途一轮
+    if (!m_openSent && !m_pageGone) {
+        setOpenSent(true);
         // 附着播报起点：进程冷启时，从这里到 open ok 之间是登录环境解析 +
         // 进程拉起（约 1.5 秒），页面先把「正在启动」画出来，progress 行
         // 逐阶段覆盖（协议 §4.2）；进程已在跑则 attach 很快，不值得闪一行
@@ -102,7 +107,7 @@ void PiSessionBridge::send(const QString &jsonLine)
 void PiSessionBridge::handleBackendExited(int exitCode)
 {
     // 进程没了：下一条命令到达时按同一 id 重新 open（事件仍带原 id，路由不受影响）
-    m_openSent = false;
+    setOpenSent(false);
     clearBootState();
     emit backendExited(exitCode);
 }
@@ -111,7 +116,7 @@ void PiSessionBridge::notifyOpenFailed(const QString &reason)
 {
     // 这次建立没成：下一条命令到达时重新 open。不复位的话，重试的命令会被直接
     // 发到一个没打开的会话上，换回的永远是「会话未打开」
-    m_openSent = false;
+    setOpenSent(false);
     clearBootState();
     emit openFailed(reason);
 }
@@ -146,5 +151,38 @@ void PiSessionBridge::pageLoaded()
     // open。后端在这条 open 上重放在途一轮的事件行（docs/pi-harness-transport.md
     // §3.1）——所以不能在加载成功时当场 open：那时页面多半还没连上 QWebChannel，
     // 重放的行会丢
-    m_openSent = false;
+    m_pageGone = false;
+    setOpenSent(false);
+}
+
+void PiSessionBridge::pageUnloaded()
+{
+    // 视图卸载：桥常驻、页面已销毁，「已发过 open」随视图复位。不复位的话
+    // pageOpen 残留 stale true——ask 跳转即时路把标记消费给不存在的页面，
+    // 重载后的 open ok 补投落空；注意力 toast 也会挑中这座空桥。同时置
+    // m_pageGone：销毁后落队的在途 invoke 不得重新置位 openSent（见 send）。
+    // 切回时视图重建重载，pageLoaded 解除闸并再复位一次，首条命令重新 open
+    m_pageGone = true;
+    setOpenSent(false);
+}
+
+void PiSessionBridge::setOpenSent(bool open)
+{
+    if (m_openSent == open)
+        return;
+    m_openSent = open;
+    emit pageOpenChanged();
+}
+
+void PiSessionBridge::notifyAttention(const QString &sessionId, const QString &title)
+{
+    // 纯转发：谁待答、叫什么名字由 ShellStore 裁决，桥不解析不持久化。
+    // 页面没连上时信号自然落空（调用方按 pageOpen 挑桥，这里不另设闸）
+    emit attentionRequested(sessionId, title);
+}
+
+void PiSessionBridge::requestAskJump()
+{
+    ++m_askJumpSeq;
+    emit askJumpSeqChanged();
 }

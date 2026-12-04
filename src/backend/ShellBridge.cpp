@@ -158,6 +158,20 @@ bool ShellBridge::openSubagentSheet(const QString &captainId, const QString &run
     return true;
 }
 
+bool ShellBridge::focusSession(const QString &sessionId)
+{
+    // 会话 uuid 的纪律照镜像地址段（isMirrorAddressSegment）：分隔符与空白
+    // 绝不递进路由；前缀 session: 由宿主自己拼，页面说不出别的 sheet 地址
+    if (!isMirrorAddressSegment(sessionId)) {
+        qWarning().noquote() << "ShellBridge: 拒绝聚焦会话页签（id 非法：空、含 : / 空白，或 ./..）"
+                             << sessionId.left(80);
+        return false;
+    }
+    // 直连而不延后一拍：聚焦别的页签不销毁桥自己（同 openSubagentSheet 的理由）
+    emit sessionFocusRequested(sessionId.trimmed());
+    return true;
+}
+
 bool ShellBridge::openFileInBrowser(const QString &path)
 {
     // 解析规则与 openFile 一致（含前导 ~ 展开）

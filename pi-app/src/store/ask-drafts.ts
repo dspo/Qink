@@ -104,4 +104,17 @@ export function clearAskDraft(toolCallId: string): void {
 /** 重置全部草稿（单测夹具；生产页面整页重载，天然重置） */
 export function resetAskDrafts(): void {
   askDrafts.value = {};
+  askJumpSeq.value = 0;
+}
+
+/**
+ * ask 跳转意图（issue_14）：单调递增序号，AskCard 订阅后滚到首张待答卡
+ * 并 flash 高亮（不强制 auto-scroll 转录）。两个来源：composer 等待条的
+ * 「去回答」按钮；宿主经桥 askJumpSeq 递来的跨 sheet 跳转（toast 点击）。
+ * 与草稿同居本模块（ask 卡的纯 UI 态，独立信号根，不落 views）。
+ */
+export const askJumpSeq = signal(0);
+
+export function requestAskJump(): void {
+  askJumpSeq.value += 1;
 }

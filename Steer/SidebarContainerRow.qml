@@ -1,10 +1,13 @@
 pragma ComponentBehavior: Bound
 import QtQuick
+import QtQuick.Controls
 
 // 容器行：选中态（卡片底 + 描边 + 左缘 primary 竖条）+ 两行布局
 // （标题 / 常显状态行）+ hover 归档按钮。状态行构成：
-// [面板图标] 面板数 [PixelSpinner] 运行数 [蓝点] 未读数 [红点] 错误数——
-// 面板数恒显，运行/未读/错误分段按计数点亮；行高固定两行，不随计数跳变
+// [面板图标] 面板数 [PixelSpinner] 运行数 [waiting 环] 待答数 [蓝点] 未读数
+// [红点] 错误数——面板数恒显，其余分段按计数点亮；行高固定两行，不随计数
+// 跳变。展示态优先级（issue_14）：error > waiting > running——计数分桶互斥
+//（ShellStore.updateStatusCounts），running spinner 的变体按同一优先级取
 Item {
     id: rowRoot
 
@@ -14,6 +17,7 @@ Item {
     required property string containerId
     // 容器内 sheet 的活态聚合（ShellStore.updateStatusCounts 写入行角色）
     required property int runningCount
+    required property int waitingCount
     required property int unreadCount
     required property int errorCount
     required property real lastActiveAt
@@ -24,8 +28,32 @@ Item {
     // 状态行分段可见性（自检探针读取）。不绑分段 .visible——它读的是有效
     // 可见性，探针行在隐藏夹具里恒 false；这里绑分段 visible 的同款条件
     readonly property bool statusRunningShown: runningCount > 0
+    readonly property bool statusWaitingShown: waitingCount > 0
     readonly property bool statusUnreadShown: unreadCount > 0
     readonly property bool statusErrorShown: errorCount > 0
+    // running 段 spinner 的变体按优先级取（issue_14：error > waiting > working）；
+    // waiting 段自己的环永远是 waiting 变体（本家 info 色）
+    readonly property string statusSpinnerVariant: errorCount > 0 ? "error"
+        : waitingCount > 0 ? "waiting" : "working"
+
+    // 读屏：整行是一个可激活按钮，名字带状态摘要（issue_14 a11y）；
+    // 装饰性子项（spinner/点）各自 Accessible.ignored，不重复播报
+    Accessible.role: Accessible.Button
+    Accessible.name: {
+        const parts = [rowRoot.title, qsTr("%1 个面板").arg(rowRoot.sheetCount)]
+        if (rowRoot.errorCount > 0)
+            parts.push(qsTr("%1 个错误").arg(rowRoot.errorCount))
+        if (rowRoot.waitingCount > 0)
+            parts.push(qsTr("%1 个会话待你回答").arg(rowRoot.waitingCount))
+        if (rowRoot.runningCount > 0)
+            parts.push(qsTr("%1 个运行中").arg(rowRoot.runningCount))
+        if (rowRoot.unreadCount > 0)
+            parts.push(qsTr("%1 个未读").arg(rowRoot.unreadCount))
+        return parts.join("，")
+    }
+    Accessible.onPressAction: rowRoot.archived
+        ? ShellStore.unarchiveContainer(rowRoot.containerId)
+        : ShellStore.openContainer(rowRoot.containerId)
     // HoverHandler 与子项 MouseArea 不抢 hover：整行悬浮时归档按钮保持可见可点
     HoverHandler { id: rowHover }
 
@@ -134,7 +162,7 @@ ctx.fillRect(0, 0, 3, h)
                 PixelSpinner {
                     anchors.verticalCenter: parent.verticalCenter
                     size: 13
-                    variant: "working"
+                    variant: rowRoot.statusSpinnerVariant
                     running: rowRoot.runningCount > 0
                 }
                 Text {
@@ -143,6 +171,32 @@ ctx.fillRect(0, 0, 3, h)
                     font.pixelSize: 11
                     color: Theme.faint
                 }
+            }
+
+            // 待答段（issue_14）：阻塞会话从 runningCount 摘出，单独的 waiting
+            // 环（PixelSpinner 本家 info 色）+ 计数，与 running 并列不混算；
+            // hover 提示「n 个会话待你回答」
+            Row {
+                id: waitSeg
+                visible: rowRoot.waitingCount > 0
+                height: 13
+                spacing: 4
+                PixelSpinner {
+                    anchors.verticalCenter: parent.verticalCenter
+                    size: 13
+                    variant: "waiting"
+                    running: rowRoot.waitingCount > 0
+                }
+                Text {
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: qsTr("+ %1").arg(rowRoot.waitingCount)
+                    font.pixelSize: 11
+                    color: Theme.faint
+                }
+                HoverHandler { id: waitHover }
+                ToolTip.visible: waitHover.hovered
+                ToolTip.delay: 400
+                ToolTip.text: qsTr("%1 个会话待你回答").arg(rowRoot.waitingCount)
             }
 
             Row {

@@ -9,6 +9,7 @@ type ExitHandler = (exitCode: number) => void;
 type ReasonHandler = (reason: string) => void;
 type NotifyHandler = () => void;
 type BootHandler = (state: BootState | null) => void;
+type AttentionHandler = (info: { sessionId: string; title: string }) => void;
 
 export class FakeSessionBridge implements SessionBridge {
   readonly lineHandlers: LineHandler[] = [];
@@ -17,6 +18,8 @@ export class FakeSessionBridge implements SessionBridge {
   readonly pendingDroppedHandlers: NotifyHandler[] = [];
   readonly darkChangedHandlers: ((dark: boolean) => void)[] = [];
   readonly bootHandlers: BootHandler[] = [];
+  readonly askJumpHandlers: ((seq: number) => void)[] = [];
+  readonly attentionHandlers: AttentionHandler[] = [];
   /** 页面发出去的每一行，按序保留 */
   readonly sent: string[] = [];
   /** 页面上报的会话标题，按序保留 */
@@ -30,6 +33,8 @@ export class FakeSessionBridge implements SessionBridge {
   readOnly = false;
   /** 附着进度现值（测试里经 emitBootProgress 推） */
   bootState: BootState | null = null;
+  /** ask 跳转序号现值（issue_14，测试里经 emitAskJump 递增） */
+  askJumpSeq = 0;
 
   constructor(
     readonly sessionId = "test-session",
@@ -102,5 +107,26 @@ export class FakeSessionBridge implements SessionBridge {
 
   emitPendingDropped(): void {
     for (const handler of [...this.pendingDroppedHandlers]) handler();
+  }
+
+  onAskJumpSeq(handler: (seq: number) => void): () => void {
+    this.askJumpHandlers.push(handler);
+    return () => this.askJumpHandlers.splice(this.askJumpHandlers.indexOf(handler), 1);
+  }
+
+  /** 测试推一次 ask 跳转请求（宿主 requestAskJump 的同款语义：递增 + NOTIFY） */
+  emitAskJump(): void {
+    this.askJumpSeq += 1;
+    for (const handler of [...this.askJumpHandlers]) handler(this.askJumpSeq);
+  }
+
+  onAttentionRequested(handler: AttentionHandler): () => void {
+    this.attentionHandlers.push(handler);
+    return () => this.attentionHandlers.splice(this.attentionHandlers.indexOf(handler), 1);
+  }
+
+  /** 测试推一次跨 sheet 注意力提醒（另一会话待答） */
+  emitAttentionRequested(sessionId: string, title: string): void {
+    for (const handler of [...this.attentionHandlers]) handler({ sessionId, title });
   }
 }
