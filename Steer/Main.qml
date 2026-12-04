@@ -117,7 +117,11 @@ ApplicationWindow {
     }
 
     Shortcut {
-        sequence: "Ctrl+N, Meta+N"
+        // Ctrl+N 是 shell emacs 模式 next-line：macOS 只留 ⌘N（物理 ⌃N 进终端）；
+        // Linux/Win 终端聚焦时整条让路（Ctrl+N / Super+N 都是终端常用键），
+        // 其余场合照旧开新建项目
+        sequences: Qt.platform.os === "macos" ? ["Meta+N"] : ["Ctrl+N", "Meta+N"]
+        enabled: Qt.platform.os === "macos" || !ShellStore.terminalInputFocused
         onActivated: ShellStore.projectDialogOpen = true
     }
 

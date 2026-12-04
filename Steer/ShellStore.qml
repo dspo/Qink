@@ -24,6 +24,8 @@ QtObject {
     readonly property int sidebarMin: 200
     readonly property int sidebarMax: 360
     property bool projectDialogOpen: false
+    // 终端输入聚焦态（TerminalSheet 上报）：全局快捷键据此让路给 shell 键道
+    property bool terminalInputFocused: false
     // 关于 Steer 对话框（macOS 应用菜单 About 角色项 / 侧栏入口唤起）
     property bool aboutOpen: false
 

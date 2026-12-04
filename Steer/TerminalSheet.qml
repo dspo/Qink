@@ -31,6 +31,8 @@ Item {
     onShownChanged: {
         if (shown)
             term.forceActiveFocus()
+        else
+            ShellStore.terminalInputFocused = false
     }
     // 属性上报协议句柄（docs/sheet-handle-protocol.md）
     required property SheetHandle handle
@@ -64,6 +66,8 @@ Item {
         id: term
         anchors.fill: parent
 
+        // 聚焦态上报外壳：全局快捷键（Ctrl+N 等）在终端聚焦时让路给 shell 键道
+        onActiveFocusChanged: ShellStore.terminalInputFocused = term.activeFocus && root.shown
         onStarted: {
             root.sessionStarted = true
             root.sessionPid = term.pid()
