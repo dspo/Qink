@@ -1,12 +1,16 @@
 /**
  * 上下文组成分解面板（A 面板 + B 下钻的单面板落地）：
  *
- * - 头条：「上下文容量」+ 等宽 `used/size (xx.x%)`。used 优先服务商口径
- *   providerContextTokens（phase=request，与读数行恒等）；否则 estimatedTokens
- *   旁标「估算」。phase 以小标呈现（预演/最近请求），不喧宾夺主。
- * - 分段进度条：总宽 = used/size；已用部分按粗类别 **chars 占比** 切段，
- *   单蓝色阶按占比降序（最大最深，info 混 popover 多档）；无 coarse/Σchars≤0
- *   退化单色。
+ * - 头条：「上下文容量」+ 等宽 `used/size (xx.x%)`。唯一测量源是 harness 的
+ *   contextUsage（Pi 原生 getContextUsage 语义 + 前缀守卫）：优先 usage 专线
+ *   （message_update 附的同口径字段，会话当前态），未到达时用组成应答里的
+ *   同源快照。tokens:null → 诚实未知态（「—／待下一次响应」），不回落误导性
+ *   估算头条。旁标只在 usageTokens=0（纯估算）时画「估算」；混合式与 Pi TUI
+ *   同口径不加旁标。phase 小标只描述**分解快照**来源（预演/最近请求），
+ *   与头条测量解耦。
+ * - 分段进度条：总宽 = used/size（组成快照的测量）；已用部分按粗类别
+ *   **chars 占比** 切段，单蓝色阶按占比降序（最大最深，info 混 popover
+ *   多档）；无 coarse/Σchars≤0 退化单色。
  * - 分类行：色点（2×2 圆角方块带边框）+ 名 + 右对齐等宽 **占已用百分比**
  *   （chars/Σchars，不是占窗口），按 chars 降序、同值按固定序。默认不显示
  *   分项 token（对齐截图）。
@@ -14,15 +18,17 @@
  *   默认 8 条 + 「再显示 N 项」），标「估算」。默认收起。
  * - 页脚：「平均缓存命中率」，hitRate null 或 <0.78 整行隐藏（DEV 绕过阈值
  *   显示真实低值）；有分类行时带分隔线。
- * - 空/不支持：enabled:false 或 used≤0/size≤0 → 「当前版本不支持上下文组成」。
+ * - 空/不支持：enabled:false、size≤0 或既无测量也无分解 → 「当前版本不支持
+ *   上下文组成」。测量未知但有分解时仍画分解（头条未知态，分段条不画）。
  *
- * 数据走 store 的 sessionContextComposition 专线（与高频 sessionUsage 分离）：
- * 本组件是它的唯一订阅面，刷新只重渲染面板，不波及 composer 主体。
+ * 分解数据走 store 的 sessionContextComposition 专线（低频，刷新事件集不变）；
+ * 头条行是 sessionUsage 专线的订阅面（高频重渲染限制在头条行，不波及面板
+ * 主体与 composer）。
  */
 import { useSignal } from "@preact/signals-react";
 import type { CSSProperties } from "react";
-import type { ContextCoarseCategoryId, ContextCompositionData, ContextFineCategoryId } from "@steer/pi-contracts";
-import { contextCompositionFor } from "../store/sessions";
+import type { ContextCoarseCategoryId, ContextCompositionData, ContextFineCategoryId, ContextUsageSnapshot } from "@steer/pi-contracts";
+import { contextCompositionFor, usageFor } from "../store/sessions";
 import { Glyph } from "../ui/glyphs";
 import { K, t } from "../ui/i18n";
 import { If, Text, View } from "../ui/nsh";
@@ -113,6 +119,44 @@ function MonoText(props: { children: string; class?: string; testID?: string }) 
   );
 }
 
+/**
+ * 头条行：sessionUsage 专线的唯一订阅面（高频 usage patch 只重渲染这里）。
+ * 优先 usage 专线的同口径测量（会话当前态）；还没收到过 message_update 时
+ * 用组成应答里的同源快照（同一测量源，只是送达渠道不同）。tokens:null →
+ * 诚实未知态；旁标只在 usageTokens=0（纯估算）时画。
+ */
+function ContextHeadline(props: { sessionId: string; fallback: ContextUsageSnapshot }) {
+  useReactive();
+  const measurement = usageFor(props.sessionId).contextUsage ?? props.fallback;
+  const size = measurement.contextWindow;
+  const used = measurement.tokens;
+  if (used === null) {
+    return (
+      <View class="flex-row items-baseline gap-1">
+        <MonoText testID="context-headline" class="text-[11px] text-muted-foreground">
+          {`— / ${formatTokens(size)}`}
+        </MonoText>
+        <Text testID="context-unknown" class="text-[10px] text-faint">
+          {t(K.session.context.unknown)}
+        </Text>
+      </View>
+    );
+  }
+  const ratio = measurement.percent !== null ? measurement.percent / 100 : size > 0 ? used / size : 0;
+  return (
+    <View class="flex-row items-baseline gap-1">
+      <MonoText testID="context-headline" class="text-[11px] text-muted-foreground">
+        {`${formatTokens(used)} / ${formatTokens(size)} (${formatPercent(ratio)})`}
+      </MonoText>
+      <If when={measurement.usageTokens === 0}>
+        <Text testID="context-estimated" class="text-[10px] text-faint">
+          {t(K.session.context.estimated)}
+        </Text>
+      </If>
+    </View>
+  );
+}
+
 export function ContextCompositionPanel(props: { sessionId: string }) {
   useReactive();
   // 下钻开合与「再显示」计数：面板实例自己的 UI 态（关闭即卸，天然复位）
@@ -120,13 +164,20 @@ export function ContextCompositionPanel(props: { sessionId: string }) {
   const shown = useSignal<Record<string, number>>({});
   const state = contextCompositionFor(props.sessionId);
   const data = state?.enabled === true ? state.data : undefined;
-  const size = data?.model.contextWindow ?? 0;
-  // used 优先服务商口径（phase=request 才有）；否则回落估算并旁标「估算」
-  const providerUsed =
-    data && data.phase === "request" && typeof data.providerContextTokens === "number" ? data.providerContextTokens : null;
-  const used = providerUsed ?? data?.estimatedTokens ?? 0;
-  const estimated = providerUsed === null;
-  const supported = !!data && Number.isFinite(used) && used > 0 && Number.isFinite(size) && size > 0;
+  // 分段条/空态判据用组成快照里的测量（低频专线）；头条行自己订阅 usage
+  // 专线拿会话当前态（ContextHeadline），高频 patch 不重渲染面板主体
+  const measurement = data?.contextUsage;
+  const size = measurement?.contextWindow ?? 0;
+  const used = measurement?.tokens ?? null;
+  const rows = [...(data?.coarse ?? [])].sort(
+    (a, b) => b.chars - a.chars || COARSE_ORDER.indexOf(a.id) - COARSE_ORDER.indexOf(b.id),
+  );
+  const totalChars = rows.reduce((sum, row) => sum + row.chars, 0);
+  const hasBreakdown = rows.length > 0 && totalChars > 0;
+  // 测量未知（tokens:null）但有分解 → 仍画分解（头条未知态）；两者都没有
+  // 才是空态。分解估算不再冒充头条测量。
+  const supported =
+    !!data && Number.isFinite(size) && size > 0 && ((used !== null && Number.isFinite(used) && used > 0) || hasBreakdown);
   if (!data || !supported) {
     return (
       <View testID="context-composition" class="gap-2 p-3">
@@ -136,12 +187,7 @@ export function ContextCompositionPanel(props: { sessionId: string }) {
       </View>
     );
   }
-  const usedRatio = used / size;
-  const rows = [...(data.coarse ?? [])].sort(
-    (a, b) => b.chars - a.chars || COARSE_ORDER.indexOf(a.id) - COARSE_ORDER.indexOf(b.id),
-  );
-  const totalChars = rows.reduce((sum, row) => sum + row.chars, 0);
-  const hasBreakdown = rows.length > 0 && totalChars > 0;
+  const usedRatio = used !== null && size > 0 ? used / size : 0;
   const hitRate = data.cache?.hitRate;
   const showCache =
     typeof hitRate === "number" && Number.isFinite(hitRate) && (hitRate >= CACHE_HIT_RATE_DISPLAY_THRESHOLD || import.meta.env.DEV);
@@ -153,7 +199,7 @@ export function ContextCompositionPanel(props: { sessionId: string }) {
   };
   return (
     <View testID="context-composition" class="gap-2 p-3">
-      {/* 头条：标题 + phase 小标 | 等宽 used/size (xx.x%) + 估算旁标 */}
+      {/* 头条：标题 + phase 小标（只描述分解快照来源） | 单一测量源的读数 */}
       <View class="flex-row items-baseline justify-between gap-2">
         <View class="flex-row items-baseline gap-1.5">
           <Text class="text-[12px] font-medium text-foreground">{t(K.session.context.title)}</Text>
@@ -161,36 +207,30 @@ export function ContextCompositionPanel(props: { sessionId: string }) {
             {data.phase === "request" ? t(K.session.context.lastRequest) : t(K.session.context.preview)}
           </Text>
         </View>
-        <View class="flex-row items-baseline gap-1">
-          <MonoText testID="context-headline" class="text-[11px] text-muted-foreground">
-            {`${formatTokens(used)} / ${formatTokens(size)} (${formatPercent(usedRatio)})`}
-          </MonoText>
-          <If when={estimated}>
-            <Text testID="context-estimated" class="text-[10px] text-faint">
-              {t(K.session.context.estimated)}
-            </Text>
-          </If>
-        </View>
+        <ContextHeadline sessionId={props.sessionId} fallback={data.contextUsage} />
       </View>
-      {/* 分段进度条：总宽 = used/size；已用部分按 chars 占比切段（单蓝色阶） */}
-      <View class="h-1.5 w-full overflow-hidden rounded-full" style={{ background: token("track") }}>
-        <View testID="context-bar" class="h-full flex-row overflow-hidden" style={{ width: `${Math.min(1, Math.max(0, usedRatio)) * 100}%` }}>
-          <If
-            when={hasBreakdown}
-            else={
-              <div data-testid="context-segment" style={{ width: "100%", height: "100%", ...shadeStyle(0, 1) }} />
-            }
-          >
-            {rows.map((row, rank) => (
-              <div
-                key={row.id}
-                data-testid="context-segment"
-                style={{ width: `${(row.chars / totalChars) * 100}%`, height: "100%", ...shadeStyle(rank, rows.length) }}
-              />
-            ))}
-          </If>
+      {/* 分段进度条：总宽 = used/size（组成快照测量）；测量未知时不画——
+          不拿估算冑充总宽；已用部分按 chars 占比切段（单蓝色阶） */}
+      <If when={used !== null && used > 0}>
+        <View class="h-1.5 w-full overflow-hidden rounded-full" style={{ background: token("track") }}>
+          <View testID="context-bar" class="h-full flex-row overflow-hidden" style={{ width: `${Math.min(1, Math.max(0, usedRatio)) * 100}%` }}>
+            <If
+              when={hasBreakdown}
+              else={
+                <div data-testid="context-segment" style={{ width: "100%", height: "100%", ...shadeStyle(0, 1) }} />
+              }
+            >
+              {rows.map((row, rank) => (
+                <div
+                  key={row.id}
+                  data-testid="context-segment"
+                  style={{ width: `${(row.chars / totalChars) * 100}%`, height: "100%", ...shadeStyle(rank, rows.length) }}
+                />
+              ))}
+            </If>
+          </View>
         </View>
-      </View>
+      </If>
       {/* 分类行：色点 + 名 + 占已用百分比；有下钻的行可展开 */}
       <If when={hasBreakdown}>
         <View class="gap-0.5">

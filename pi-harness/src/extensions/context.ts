@@ -11,6 +11,10 @@
  *   当时的工具表记为请求快照；
  * - `message_end`：assistant 收尾时补该请求的服务商 usage（provider 对照数）；
  * - `session_compact` / `model_select` / `mcp_servers_change`：作废快照。
+ *
+ * 头条测量不在这里：单一测量源是 context/measure.ts（Pi 原生
+ * getContextUsage + 前缀时间戳守卫），由 tracker.get（组成应答）与 runtime
+ * 的 message_update relay（usage 专线）在取数时消费；本扩展只喂分解快照。
  */
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";

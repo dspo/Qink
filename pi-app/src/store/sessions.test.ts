@@ -370,6 +370,8 @@ describe("发送与去重", () => {
       JSON.stringify({
         type: "message_update",
         usage: USAGE,
+        // Zu 扩展字段：harness 单一测量源算好送来，app 只落投影不再本地推算
+        contextUsage: { tokens: 100000, contextWindow: 200000, percent: 50, usageTokens: 100000 },
         assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "答" },
       }),
     );
@@ -380,9 +382,9 @@ describe("发送与去重", () => {
         assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "案" },
       }),
     );
-    // 用量折进用量专线（不进 views）：totalTokens 100000 / contextWindow 200000 → 50%
+    // 用量折进用量专线（不进 views）；contextUsage 节流缺省时保持上一次测量
     expect(usageFor(SESSION)!.usage?.totalTokens).toBe(100000);
-    expect(usageFor(SESSION)!.contextUsage?.percent).toBe(50);
+    expect(usageFor(SESSION)!.contextUsage).toEqual({ tokens: 100000, contextWindow: 200000, percent: 50, usageTokens: 100000 });
 
     bridge.pushLine(JSON.stringify({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "答案" }], provider: "anthropic", model: "claude-x", usage: USAGE, stopReason: "stop", timestamp: 1000 } }));
     const rows = transcriptRows(viewFor(SESSION)!.transcript);
@@ -391,6 +393,129 @@ describe("发送与去重", () => {
     expect(assistant.id).toBe("assistant:1000");
     expect(assistant.text).toBe("答案");
     expect(assistant.pi?.settled).toBe(true);
+  });
+
+  test("contextUsage 是不可信输入：形状不对丢弃、缺省保持；换模型清掉旧测量", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    bindBridge(bridge);
+    await loadSnapshot(bridge, [], null);
+    const push = (contextUsage: unknown) =>
+      bridge.pushLine(
+        JSON.stringify({
+          type: "message_update",
+          usage: USAGE,
+          ...(contextUsage !== undefined ? { contextUsage } : {}),
+          assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "x" },
+        }),
+      );
+    // 形状不对（tokens 是字符串）：丢弃，usage 照常落
+    push({ tokens: "100000", contextWindow: 200000, percent: 50, usageTokens: 100000 });
+    expect(usageFor(SESSION)!.usage?.totalTokens).toBe(100000);
+    expect(usageFor(SESSION)!.contextUsage).toBeUndefined();
+    // 合法测量落投影；随后的缺省（relay 节流）与非法形状都不清掉它
+    push({ tokens: 90000, contextWindow: 200000, percent: 45, usageTokens: 88000 });
+    push(undefined);
+    push({ tokens: 1 });
+    expect(usageFor(SESSION)!.contextUsage).toEqual({ tokens: 90000, contextWindow: 200000, percent: 45, usageTokens: 88000 });
+    // tokens:null 是合法的诚实未知态（post-compaction），照落
+    push({ tokens: null, contextWindow: 200000, percent: null, usageTokens: 0 });
+    expect(usageFor(SESSION)!.contextUsage).toEqual({ tokens: null, contextWindow: 200000, percent: null, usageTokens: 0 });
+    // 换模型：旧窗口的测量不再描述新模型 → 清掉，回未知态直到下一次响应
+    push({ tokens: 90000, contextWindow: 200000, percent: 45, usageTokens: 88000 });
+    const choosing = chooseSessionModel(SESSION, "anthropic", "claude-y");
+    respond(bridge, "set_model", { ...STATE_DATA.model, id: "claude-y", contextWindow: 400000 });
+    expect(await choosing).toBe(true);
+    expect(usageFor(SESSION)!.contextUsage).toBeUndefined();
+    expect(usageFor(SESSION)!.usage?.totalTokens).toBe(100000);
+  });
+
+  test("压缩落定与前缀变更条目清 contextUsage：头条与小环回未知态直到下一次响应", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    bindBridge(bridge);
+    await loadSnapshot(bridge, [], null);
+    const MEASURED = { tokens: 90000, contextWindow: 200000, percent: 45, usageTokens: 88000 };
+    const push = () =>
+      bridge.pushLine(
+        JSON.stringify({
+          type: "message_update",
+          usage: USAGE,
+          contextUsage: MEASURED,
+          assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "x" },
+        }),
+      );
+    push();
+    expect(usageFor(SESSION)!.contextUsage).toEqual(MEASURED);
+    // 手动压缩落定：摘要走 completeSimple 不产生 message_update，到下一次响应前
+    // 没有 relay 测量——旧测量必须清掉（否则头条/小环无限期展示压缩前旧数字）
+    bridge.pushLine(
+      JSON.stringify({
+        type: "compaction_end",
+        reason: "manual",
+        result: { summary: "摘要", firstKeptEntryId: "e1", tokensBefore: 90000 },
+        aborted: false,
+        willRetry: false,
+      }),
+    );
+    expect(usageFor(SESSION)!.contextUsage).toBeUndefined();
+    expect(usageFor(SESSION)!.usage?.totalTokens).toBe(100000);
+    // 中止的压缩不改前缀：保留原测量
+    push();
+    bridge.pushLine(
+      JSON.stringify({ type: "compaction_end", reason: "manual", result: undefined, aborted: true, willRetry: false }),
+    );
+    expect(usageFor(SESSION)!.contextUsage).toEqual(MEASURED);
+    // 改变前缀构成的条目经 entry_appended 到达同样清：1.5.0 真实可达的只有
+    // context_edit（替换/移除早期消息）与 compaction（boundary-draft 压缩路径
+    // 不发 compaction_end，entry_appended 是唯一清信号；双清幂等）
+    const entries: Array<Record<string, unknown>> = [
+      { id: "ce1", parentId: null, type: "context_edit", targetId: "e0", replacement: null },
+      { id: "cp1", parentId: null, type: "compaction", summary: "摘要", firstKeptEntryId: "e0", tokensBefore: 90000 },
+    ];
+    for (const entry of entries) {
+      push();
+      expect(usageFor(SESSION)!.contextUsage).toEqual(MEASURED);
+      bridge.pushLine(JSON.stringify({ type: "entry_appended", entry }));
+      expect(usageFor(SESSION)!.contextUsage).toBeUndefined();
+      expect(usageFor(SESSION)!.usage?.totalTokens).toBe(100000);
+    }
+    // 不改前缀的条目（label 等会话元数据）不清
+    push();
+    bridge.pushLine(
+      JSON.stringify({ type: "entry_appended", entry: { id: "lb1", parentId: null, type: "label", targetId: "e0", label: "书签" } }),
+    );
+    expect(usageFor(SESSION)!.contextUsage).toEqual(MEASURED);
+  });
+
+  test("防御性处理器行为：branch_summary/model_change 的假想 entry_appended 也清 contextUsage（1.5.0 真实系统不发）", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    bindBridge(bridge);
+    await loadSnapshot(bridge, [], null);
+    const MEASURED = { tokens: 90000, contextWindow: 200000, percent: 45, usageTokens: 88000 };
+    const push = () =>
+      bridge.pushLine(
+        JSON.stringify({
+          type: "message_update",
+          usage: USAGE,
+          contextUsage: MEASURED,
+          assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "x" },
+        }),
+      );
+    // 这不是「外部换模型已覆盖」的宣称：1.5.0 里 branch_summary/model_change
+    // 不经 entry_appended（navigateTree/setModel 只发扩展面 session_tree/
+    // model_select，不上 wire）。这里用假想输入测
+    // CONTEXT_INVALIDATING_ENTRY_TYPES 防御性成员的处理器行为（SDK 未来若
+    // 上 wire 即自动生效）；外部换模型当前靠下一次响应重测自愈。
+    const entries: Array<Record<string, unknown>> = [
+      { id: "bs1", parentId: null, type: "branch_summary", fromId: "e0", summary: "分支摘要" },
+      { id: "mc1", parentId: null, type: "model_change", provider: "anthropic", modelId: "claude-y" },
+    ];
+    for (const entry of entries) {
+      push();
+      expect(usageFor(SESSION)!.contextUsage).toEqual(MEASURED);
+      bridge.pushLine(JSON.stringify({ type: "entry_appended", entry }));
+      expect(usageFor(SESSION)!.contextUsage).toBeUndefined();
+      expect(usageFor(SESSION)!.usage?.totalTokens).toBe(100000);
+    }
   });
 
   test("prompt 被拒（success:false）把等待中的一轮标失败，行不丢", async () => {

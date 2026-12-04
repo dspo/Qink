@@ -27,7 +27,6 @@ import {
   type ExtensionUIContext,
   type InlineExtension,
   type InputSource,
-  type JsonAgentSessionEvent,
   type RpcCommand,
   type RpcResponse,
   type SlashCommandInfo,
@@ -35,7 +34,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { existsSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
-import type { ModelsBootData, ResourcesBootData, SessionActivity, SessionLiveState } from "@steer/pi-contracts";
+import type { ContextUsageSnapshot, ModelsBootData, ResourcesBootData, SessionActivity, SessionLiveState, ZuJsonAgentSessionEvent } from "@steer/pi-contracts";
 import { visiblePromptOf } from "./userselect";
 import { hostExtensionsFirst } from "./host-extensions";
 import { suggestFiles } from "./files";
@@ -64,6 +63,7 @@ import { contextExtensionEntry } from "./extensions/context";
 import { titleExtensionEntry } from "./extensions/title";
 import { todosExtensionEntry } from "./extensions/todos";
 import { ContextCompositionTracker, disabledContextComposition } from "./context/tracker";
+import { measureContextUsage } from "./context/measure";
 import { SessionTitleSurface, type TitleExtensionHost } from "./title/surface";
 import {
   AnswerRegistry,
@@ -296,11 +296,13 @@ export function findPiSessionFile(sessionId: string, agentDir: string): string |
 // ── 事件的线上形式 ─────────────────────────────────────────────────
 
 /**
- * AgentSessionEvent → JsonAgentSessionEvent：除 message_update 外原样；
+ * AgentSessionEvent → ZuJsonAgentSessionEvent：除 message_update 外原样；
  * message_update 只留 usage 与 assistantMessageEvent（去掉 cumulative 的
  * partial；toolcall_start 从 partial 里取工具调用的 id 与 name 补上）。
+ * contextUsage 是 Zu 扩展字段（契约 ZuMessageUpdateExtension）：harness 单一
+ * 测量源的同口径读数，调用方按节流策略附上；缺省页面保持上一次测量。
  */
-export function toWireEvent(event: AgentSessionEvent): JsonAgentSessionEvent {
+export function toWireEvent(event: AgentSessionEvent, contextUsage?: ContextUsageSnapshot): ZuJsonAgentSessionEvent {
   if (event.type !== "message_update") return event;
   const { partial, ...rest } = event.assistantMessageEvent as Record<string, unknown> & { type: string };
   if (rest.type === "toolcall_start" && partial && typeof partial === "object") {
@@ -316,8 +318,12 @@ export function toWireEvent(event: AgentSessionEvent): JsonAgentSessionEvent {
     type: "message_update",
     usage: (event.message as { usage?: unknown }).usage ?? {},
     assistantMessageEvent: rest,
-  } as JsonAgentSessionEvent;
+    ...(contextUsage ? { contextUsage } : {}),
+  } as ZuJsonAgentSessionEvent;
 }
+
+/** usage 专线上 contextUsage 的测量间隔上限：高频 delta 不逐条重扫会话 */
+const CONTEXT_USAGE_RELAY_INTERVAL_MS = 250;
 
 // ── runtime 本体 ───────────────────────────────────────────────────
 
@@ -450,6 +456,9 @@ export class PiSessionRuntime implements SessionRuntime {
   private turnBytes = 0;
   private turnRecording = false;
   private turnCapped = false;
+  // usage 专线 contextUsage 的上次测量时刻（≤250ms 节流；终局 done/error 必测）。
+  // 初值负无穷而非 0：注入时钟从 0 附近起步时，首条非终局测量不被节流吞掉
+  private lastContextUsageAt = Number.NEGATIVE_INFINITY;
 
   private constructor(
     services: AgentSessionServices,
@@ -484,7 +493,7 @@ export class PiSessionRuntime implements SessionRuntime {
     // 事件：每个事件一行，经线上形式转换后从本会话的输出口出去；
     // 同时记进在途一轮的缓存，供页面重载后的 open 重放
     this.unsubscribe = session.subscribe((event: AgentSessionEvent) => {
-      const line = JSON.stringify(toWireEvent(event));
+      const line = JSON.stringify(toWireEvent(event, this.measureUsageForRelay(event)));
       this.recordTurnLine(line, event.type);
       this.trackActivity(event);
       // 首条消息落盘（会话文件真正出现；sessionFile 属性在新建时就有值，
@@ -873,6 +882,22 @@ export class PiSessionRuntime implements SessionRuntime {
    */
   get subagentMirror(): SubagentMirrorSource | undefined {
     return this.subagents?.manager.mirrorSource();
+  }
+
+  /**
+   * usage 专线的同口径测量（message_update relay 点）：≤250ms 节流——流式
+   * delta 每秒成百条，每条都重扫会话（O(messages)）不值；终局（done/error）
+   * 必测，保证一轮收尾时页面拿到的是最终值而非节流残影。节流命中时不附
+   * 字段，页面保持上一次测量（不清空）。读面不齐（假 session）回 undefined。
+   */
+  private measureUsageForRelay(event: AgentSessionEvent): ContextUsageSnapshot | undefined {
+    if (event.type !== "message_update") return undefined;
+    const terminal = event.assistantMessageEvent.type === "done" || event.assistantMessageEvent.type === "error";
+    const now = this.now();
+    if (!terminal && now - this.lastContextUsageAt < CONTEXT_USAGE_RELAY_INTERVAL_MS) return undefined;
+    const measured = measureContextUsage(this.session);
+    if (measured) this.lastContextUsageAt = now;
+    return measured;
   }
 
   // ── 容器行活态（控制面 activity 通知）──

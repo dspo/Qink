@@ -33,7 +33,7 @@
  * 与排序在后端完成，页面把相对路径渲染成候选行。
  */
 
-import type { RpcImageContent } from "./rpc";
+import type { JsonAgentSessionEvent, RpcImageContent } from "./rpc";
 
 /** 一个选项：按钮文字、一行说明、可选的推荐理由 */
 export interface AskOption {
@@ -405,8 +405,11 @@ export interface SessionTitleEntryData {
 //
 // 一份分解两个出口：细类别（下钻用）→ 粗类别投影（面板分类行/分段条用）。
 // 只给类别、条目名与大小，不给正文。token 是估算（chars/4，与 pi 压缩同式），
-// providerInputTokens/providerContextTokens 供对照（后者与输入框读数行同式）。
+// providerInputTokens/providerContextTokens 供对照。
 // 两态：request（上次真实请求）/ draft-preview（发送前预演，无副作用）。
+// phase 只描述**分解快照**的来源；头条测量走 contextUsage（会话当前态，
+// 与 phase 解耦），由 harness 单一测量源给出（Pi 原生 getContextUsage 语义
+// + 前缀时间戳守卫，见 pi-harness/src/context/measure.ts）。
 // existing-only：会话不在内存回 enabled:false。revision 每会话单调递增，
 // 消费方按修订号丢弃旧结果；pi-app 共享后端事件流，以现有 wire 事件为变更
 // 信号按需拉取，不另造 revision-only 推送通道。
@@ -455,6 +458,39 @@ export interface ContextCoarseCategory {
   chars: number;
 }
 
+/**
+ * 上下文占用的同口径测量（harness 单一测量源）：Pi 原生 getContextUsage 的
+ * 混合式（最近有效 assistant usage + 其后消息的 chars/4 估算）加前缀时间戳
+ * 守卫与 post-compaction 守卫。
+ * - tokens:null = 诚实未知（压缩后尚无有效测量、无模型或窗口未知）；
+ * - usageTokens = tokens 中来自服务商 usage 的部分；0 = 纯估算（界面据此
+ *   旁标「估算」，混合式与 Pi TUI 同口径不加旁标）。
+ */
+export interface ContextUsageSnapshot {
+  tokens: number | null;
+  contextWindow: number;
+  percent: number | null;
+  usageTokens: number;
+}
+
+/**
+ * `message_update` 线上行的 Zu 扩展字段（harness toWireEvent 附上）：与组成
+ * 应答的 contextUsage 同一测量源。relay 有 ≤250ms 节流（终局 done/error 必附），
+ * 缺省时页面保持上一次测量，不清空。
+ */
+export interface ZuMessageUpdateExtension {
+  contextUsage?: ContextUsageSnapshot;
+}
+
+/**
+ * Zu 桥上的完整事件：Pi 原生 JsonAgentSessionEvent，message_update 叠加
+ * Zu 扩展字段。harness toWireEvent 的返回类型与 app 事件解析共用这一份，
+ * 扩展字段不再是无约束的旁挂声明。
+ */
+export type ZuJsonAgentSessionEvent =
+  | Exclude<JsonAgentSessionEvent, { type: "message_update" }>
+  | (Extract<JsonAgentSessionEvent, { type: "message_update" }> & ZuMessageUpdateExtension);
+
 /** `_zu/context/composition` 命令；id 由 RpcClient 补。modelSelection 省略=会话当前模型。 */
 export interface ContextCompositionCommand {
   type: "_zu/context/composition";
@@ -474,8 +510,10 @@ export interface ContextCompositionData {
   estimatedTokens: number;
   /** phase=request：该请求服务商报告的 input tokens；否则 null。 */
   providerInputTokens: number | null;
-  /** phase=request：与输入框读数行同式（input+output）；否则 null。 */
+  /** phase=request：该请求上下文占用（input+output+cache）；否则 null。 */
   providerContextTokens: number | null;
+  /** 头条测量（会话当前态，与 phase 解耦）：气泡头条的唯一数字出口。 */
+  contextUsage: ContextUsageSnapshot;
   /** max(0, contextWindow - estimatedTokens)；窗口未知 null。 */
   freeTokens: number | null;
   /** 细类别（下钻用）；0 值类别不返回。 */

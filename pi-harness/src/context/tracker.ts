@@ -16,6 +16,7 @@ import { calculateContextTokens, type AgentSession, type ToolInfo } from "@earen
 import type { ContextCompositionData } from "@steer/pi-contracts";
 import { cacheStats, validAssistantUsage, type ContextUsage } from "./cache";
 import { classify, type ContextMessage } from "./classify";
+import { measureContextUsage, unknownContextUsage } from "./measure";
 
 export interface ContextModelSelection {
   providerId: string;
@@ -53,6 +54,7 @@ export function disabledContextComposition(now: number = Date.now()): ContextCom
     categories: [],
     coarse: [],
     cache: { hitRate: null, read: 0, write: 0, input: 0 },
+    contextUsage: unknownContextUsage(),
   };
 }
 
@@ -275,6 +277,9 @@ export class ContextCompositionTracker {
       categories: result.categories,
       coarse: result.coarse,
       cache: cacheStats(parts.session.sessionManager.getEntries()),
+      // 头条测量：会话当前态，与 phase（分解快照来源）解耦。读面不齐
+      // （测试假 session）落诚实未知态，不拿分解估算冒充测量。
+      contextUsage: measureContextUsage(parts.session) ?? unknownContextUsage(model.contextWindow ?? 0),
     };
   }
 }

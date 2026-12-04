@@ -243,6 +243,47 @@ describe("draft-preview 无副作用", () => {
   });
 });
 
+describe("头条测量（contextUsage，与 phase 解耦）", () => {
+  test("读面不齐（无 getContextUsage/投影面）→ 诚实未知态，不拿分解估算冒充", () => {
+    const tracker = new ContextCompositionTracker();
+    const session = new FakeSession();
+    capture(tracker);
+    const data = tracker.get(session.asSession());
+    expect(data.phase).toBe("request");
+    expect(data.estimatedTokens).toBeGreaterThan(0);
+    expect(data.contextUsage).toEqual({ tokens: null, contextWindow: 1000, percent: null, usageTokens: 0 });
+  });
+
+  test("测量面齐全 → 透传单一测量源；request/draft-preview 两态都带同一会话当前态", () => {
+    class MeasuredSession extends FakeSession {
+      getContextUsage(): { tokens: number | null; contextWindow: number; percent: number | null } {
+        return { tokens: 123, contextWindow: 1000, percent: 12.3 };
+      }
+      override get sessionManager(): {
+        getEntries: () => SessionEntry[];
+        buildSessionProjection: () => unknown;
+        getBranch: () => SessionEntry[];
+      } {
+        return {
+          getEntries: () => this.entries,
+          buildSessionProjection: () => ({ entries: [], messages: [], thinkingLevel: "off", model: null }),
+          getBranch: () => [],
+        };
+      }
+    }
+    const tracker = new ContextCompositionTracker();
+    const session = new MeasuredSession();
+    capture(tracker);
+    // 投影无消息 → 无有效 usage，native 纯估算透传（usageTokens=0）
+    const request = tracker.get(session.asSession());
+    expect(request.contextUsage).toEqual({ tokens: 123, contextWindow: 1000, percent: 12.3, usageTokens: 0 });
+    tracker.invalidate();
+    const preview = tracker.get(session.asSession());
+    expect(preview.phase).toBe("draft-preview");
+    expect(preview.contextUsage).toEqual(request.contextUsage);
+  });
+});
+
 describe("sections 回放与解析", () => {
   test("replaySections：首条声明 + 后续补丁 + null 移除", () => {
     const sections = replaySections([

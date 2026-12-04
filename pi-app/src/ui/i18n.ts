@@ -225,6 +225,7 @@ export const K = {
       preview: "app.session.context.preview",
       lastRequest: "app.session.context.lastRequest",
       estimated: "app.session.context.estimated",
+      unknown: "app.session.context.unknown",
       unsupported: "app.session.context.unsupported",
       showMore: "app.session.context.showMore",
     },

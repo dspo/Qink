@@ -81,6 +81,7 @@ export const zhCN: Record<string, string> = {
   "app.session.context.preview": "预演",
   "app.session.context.lastRequest": "最近请求",
   "app.session.context.estimated": "估算",
+  "app.session.context.unknown": "待下一次响应",
   "app.session.context.unsupported": "当前版本不支持上下文组成",
   "app.session.context.showMore": "再显示 %{count} 项",
   "app.session.interrupted": "本轮已中断。发送新消息即可继续。",

@@ -16,8 +16,8 @@ import {
   type AskQuestion,
   type AskResponse,
   type ContextCompositionData,
+  type ContextUsageSnapshot,
   type FilesSuggestData,
-  type JsonAgentSessionEvent,
   type PendingAskRecord,
   type QueueRebuildData,
   type RpcCommand,
@@ -38,6 +38,7 @@ import {
   type TodosListData,
   type TodosWriteData,
   type UserSelectQuote,
+  type ZuJsonAgentSessionEvent,
 } from "@steer/pi-contracts";
 import { connectSessionBridge } from "../bridge/qwebchannel";
 import type { BootState, SessionBridge } from "../bridge/types";
@@ -96,12 +97,11 @@ export interface SessionModelInfo {
 /** pi 的思考档位 */
 export type SessionThinkingLevel = RpcSessionState["thinkingLevel"];
 
-/** pi 的上下文余量 */
-export interface SessionContextUsage {
-  tokens: number | null;
-  contextWindow: number;
-  percent: number | null;
-}
+/**
+ * 上下文占用的同口径测量（契约 ContextUsageSnapshot）：harness 单一测量源
+ * 算好送过来，app 只画不算——本地不再从 usage 推算（消灭两套数并存）。
+ */
+export type SessionContextUsage = ContextUsageSnapshot;
 
 /**
  * 会话配置选择器（composer 的档位控件读的就是
@@ -393,7 +393,8 @@ function applyToolPlan(id: string, details: unknown): void {
 // 面板数据专线：与高频 sessionUsage 分离——usage 的 message_update patch 不
 // 碰这里，这里的刷新也不驱动 composer 主体。刷新是事件驱动的「pull-on-notify
 // 等价」（契约注记）：面板打开拉一次；打开期间逢 wire 事件（message_end /
-// compaction_end / agent_settled）与换模型应答再拉；关闭停止拉取。revision
+// compaction_end / agent_settled）、改变前缀构成的条目（见
+// CONTEXT_INVALIDATING_ENTRY_TYPES）与换模型应答再拉；关闭停止拉取。revision
 // 每会话单调递增，晚到的旧修订丢弃。单在途 + 合并：在途期间的刷新请求记脏，
 // 应答落定后补拉一次（不并发轰后端）。
 
@@ -734,7 +735,7 @@ export const bridgeError = signal<string | null>(null);
 export const views = signal<Record<string, SessionView>>({});
 
 /** 一个会话的用量投影：最近一次 message_update 线上的用量（pi-ai Usage 原样）
- *  与推算出的上下文余量 */
+ *  与 harness 单一测量源送来的同口径上下文测量（contextUsage，app 只画不算） */
 export interface SessionUsageState {
   usage: PiUsage | null;
   contextUsage?: SessionContextUsage;
@@ -743,7 +744,7 @@ export interface SessionUsageState {
 /**
  * 用量专线，按会话 id。流式期间 message_update 的高频 usage patch 走这里而
  * 不进 views——views 的订阅面（整棵对话树）不随 token 读数抖动，读用量的
- * 界面（composer 页脚的上下文读数）自己订阅这条线，patch 只重渲染它。
+ * 界面（composer 页脚的触发器小环、气泡头条行）自己订阅这条线，patch 只重渲染它们。
  */
 export const sessionUsage = signal<Record<string, SessionUsageState>>({});
 
@@ -1188,7 +1189,24 @@ function isEntryLike(entry: unknown): entry is SessionEntry {
 
 // --- 线上行 ------------------------------------------------------------------
 
-function handleEvent(id: string, event: JsonAgentSessionEvent): void {
+/** 改变前缀构成、使旧 contextUsage 测量失效的条目类型，经原生 entry_appended
+ * 到达即清 usage 专线（与换模型同纪律）。SDK 1.5.0 真实可达的只有两类：
+ * context_edit（removeMessages 替换/移除早期消息）与 compaction（boundary-draft
+ * 压缩路径不发 compaction_end，entry_appended 是唯一清信号；与 compaction_end
+ * 双清幂等）。branch_summary/model_change 在 1.5.0 不经 entry_appended——
+ * navigateTree/setModel 只发扩展面 session_tree/model_select（不上 wire），
+ * 成员作防御性/前瞻保留：SDK 未来若把它们送上 wire 即自动生效。外部换模型
+ * 当前靠下一次响应立即重测自愈（发生在请求边界，旧数字窗口有界）；app 自身
+ * 换模型已由 chooseSessionModel 清。custom_message 只追加新消息不否决 usage
+ * （混合式本就估算 usage 之后的消息），不在此列。 */
+const CONTEXT_INVALIDATING_ENTRY_TYPES: ReadonlySet<string> = new Set([
+  "compaction",
+  "branch_summary",
+  "context_edit",
+  "model_change",
+]);
+
+function handleEvent(id: string, event: ZuJsonAgentSessionEvent): void {
   // 不在已知名单里的 type 不是错误：进扩展事件流，给后续通道留缝
   if (!KNOWN_EVENT_TYPES.has(event.type)) {
     pushExtensionEvent(id, "line", event);
@@ -1214,13 +1232,23 @@ function handleEvent(id: string, event: JsonAgentSessionEvent): void {
       if (!event.aborted) autoDeliverStaging(id);
       break;
     case "message_update": {
+      // Zu 扩展字段：harness 单一测量源的同口径读数（relay 有 ≤250ms 节流，
+      // 缺省保持上一次测量不清空）；形状不对按不可信输入丢弃。先解析再判
+      // usage：contextUsage 落库不依赖 usage 字段存在（生产 toWireEvent 恒有
+      // usage ?? {}，但那是耦合不是契约）。
+      const contextUsage = parseContextUsage(event.contextUsage);
       // usage 线上可能缺省（界面上事件只带增量）——缺省就不动上一次的读数
       const usage = event.usage;
-      if (!usage) break;
-      const windowSize = views.value[id]?.model?.contextWindow ?? 0;
-      patchUsage(id, { usage, contextUsage: contextUsageOf(usage, windowSize) });
+      if (!usage && !contextUsage) break;
+      patchUsage(id, { ...(usage ? { usage } : {}), ...(contextUsage ? { contextUsage } : {}) });
       break;
     }
+    case "compaction_end":
+      // 压缩落定：摘要走 completeSimple 不产生 message_update，到下一次响应前
+      // 没有 relay 测量——旧测量不再描述新前缀，清专线回未知态（与换模型
+      // 同纪律）。中止/失败的压缩不改前缀，保留原测量。
+      if (!event.aborted && event.result) patchUsage(id, { contextUsage: undefined });
+      break;
     case "queue_update":
       patchView(id, { queued: event.steering.length + event.followUp.length });
       reconcileSteer(id, event.steering);
@@ -1239,6 +1267,11 @@ function handleEvent(id: string, event: JsonAgentSessionEvent): void {
       break;
     }
     case "entry_appended":
+      // 改变前缀构成的条目到达：旧测量失效，清 usage 专线；面板开着同步重拉组成
+      if (CONTEXT_INVALIDATING_ENTRY_TYPES.has(event.entry.type)) {
+        patchUsage(id, { contextUsage: undefined });
+        if (compositionOpen.has(id)) void loadContextComposition(id);
+      }
       if (event.entry.type === "session_info" && event.entry.name) {
         patchView(id, { name: event.entry.name });
       }
@@ -2155,11 +2188,26 @@ function modelInfoOfModel(model: NonNullable<RpcSessionState["model"]>): Session
   };
 }
 
-/** 与 Pi 自己的 calculateContextTokens 同式：prompt 侧 token 估算上下文占用 */
-function contextUsageOf(usage: PiUsage, contextWindow: number): SessionContextUsage | undefined {
-  if (!contextWindow || contextWindow <= 0) return undefined;
-  const tokens = usage.totalTokens || usage.input + usage.output + usage.cacheRead + usage.cacheWrite;
-  return { tokens, contextWindow, percent: Math.round((tokens / contextWindow) * 100) };
+/** 线上的 contextUsage 是不可信输入：最小形状不对回 undefined（保持上一次测量） */
+function parseContextUsage(value: unknown): SessionContextUsage | undefined {
+  if (typeof value !== "object" || value === null) return undefined;
+  const candidate = value as Record<string, unknown>;
+  const tokens = candidate.tokens;
+  const percent = candidate.percent;
+  if (
+    (tokens !== null && typeof tokens !== "number") ||
+    typeof candidate.contextWindow !== "number" ||
+    (percent !== null && typeof percent !== "number") ||
+    typeof candidate.usageTokens !== "number"
+  ) {
+    return undefined;
+  }
+  return {
+    tokens: tokens as number | null,
+    contextWindow: candidate.contextWindow,
+    percent: percent as number | null,
+    usageTokens: candidate.usageTokens,
+  };
 }
 
 function patchModels(id: string, next: SessionModelsState): void {
@@ -2236,6 +2284,9 @@ export async function chooseSessionModel(id: string, provider: string, modelId: 
     // 换模型作废 request 组成 → 预演：面板开着即重拉（pi 无独立 model_change
     // wire 事件，set_model 应答就是换模型的权威信号）
     if (compositionOpen.has(id)) void loadContextComposition(id);
+    // 旧模型的测量不再描述新窗口：清掉 usage 专线的 contextUsage，环与头条
+    // 回未知态直到下一次响应（或面板重拉的新测量）
+    patchUsage(id, { contextUsage: undefined });
     return true;
   } catch (failure) {
     patchView(id, { error: messageOf(failure) });

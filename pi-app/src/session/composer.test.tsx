@@ -526,21 +526,27 @@ describe("Composer", () => {
     respond(bridge, "get_entries", { entries: [], leafId: null });
     await tick();
     let bodyRenders = 0;
-    const page = render(<ChatComposer sessionId={SESSION} renderProbe={() => (bodyRenders += 1)} />);
+    let triggerRenders = 0;
+    const page = render(
+      <ChatComposer sessionId={SESSION} renderProbe={() => (bodyRenders += 1)} contextRenderProbe={() => (triggerRenders += 1)} />,
+    );
     await act(async () => {
       await tick();
     });
     const baseline = bodyRenders;
+    const triggerBaseline = triggerRenders;
     expect(baseline).toBeGreaterThan(0);
+    expect(triggerBaseline).toBeGreaterThan(0);
     const viewsBefore = views.value;
-    // 20 个只带 usage 的 message_update（assistantMessageEvent 用 start：reducer
-    // 不动行——transcript 不动，views 不该被动）。每个事件独立 act：每事件恰好
-    // 一次专线读数行的重渲染
+    // 20 个只带 usage/contextUsage 的 message_update（assistantMessageEvent 用
+    // start：reducer 不动行——transcript 不动，views 不该被动）。每个事件独立
+    // act：每事件恰好一次专线触发器图标的重渲染（下方计数断言）
     for (let i = 1; i <= 20; i++) {
       act(() =>
         event(bridge, {
           type: "message_update",
           usage: { input: 900, output: 100, cacheRead: 0, cacheWrite: 0, totalTokens: 1000 * i, cost: { total: 0 } },
+          contextUsage: { tokens: 1000 * i, contextWindow: 200000, percent: (1000 * i) / 2000, usageTokens: 1000 * i },
           assistantMessageEvent: { type: "start" },
         }),
       );
@@ -549,8 +555,16 @@ describe("Composer", () => {
     // 不会被失效；composer 渲染次数不随 chunk 增长
     expect(views.value).toBe(viewsBefore);
     expect(bodyRenders).toBe(baseline);
-    // 用量专线自己的消费面照常工作：读数行更新到最新（20000 / 200000 → 10%）
-    expect(page.queryByTestId("session-context")!.textContent).toBe("20k / 200k · 10%");
+    // 触发器：每事件恰好一次重渲染（单次 patchUsage 写入 → 单次专线失效），
+    // 不随同一事件多次抖动
+    expect(triggerRenders).toBe(triggerBaseline + 20);
+    // 用量专线自己的消费面照常工作：触发器小环弧长更新到最新
+    //（20000 / 200000 → 10% 弧长）；数字读数已移除，气泡是唯一数字出口
+    expect(page.queryByTestId("session-context")).toBeNull();
+    const circumference = 2 * Math.PI * 4.5;
+    expect(page.queryByTestId("session-context-ring-arc")!.getAttribute("stroke-dasharray")).toBe(
+      `${0.1 * circumference} ${circumference}`,
+    );
     expect(usageFor(SESSION)!.contextUsage?.percent).toBe(10);
   });
 

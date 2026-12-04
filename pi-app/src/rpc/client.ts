@@ -3,19 +3,19 @@
  * - type 为 "response" 的是应答：按命令 id 配对（每条需要应答的命令带字符串 id）。
  * - type 为 "extension_ui_request" 的是界面请求：select/confirm/input/editor 需要
  *   应答，notify/setStatus/setTitle/setWidget/set_editor_text 是通知，都交给上层。
- * - 其余是事件（JsonAgentSessionEvent）。
+ * - 其余是事件（ZuJsonAgentSessionEvent：Pi 原生事件 + message_update 的 Zu 扩展）。
  * 超时语义：Pi 的 RPC 本身没有超时，未决命令的失败来自桥的三个失败信号
  * （backendExited / openFailed / pendingDropped），由 failPending 显式传导。
  * 页面侧另有自己的超时（快照命令）：到点经 expire(id) 把未决条目摘掉，
  * 晚到的应答因找不到条目被忽略——条目不摘会一直占着 pending 表。
  */
 import type {
-  JsonAgentSessionEvent,
   RpcCommand,
   RpcExtensionUIRequest,
   RpcExtensionUIResponse,
   RpcResponse,
   ZuCommand,
+  ZuJsonAgentSessionEvent,
 } from "@steer/pi-contracts";
 
 export interface RpcTransport {
@@ -24,7 +24,7 @@ export interface RpcTransport {
 
 export interface RpcClientHooks {
   /** 应答与界面请求之外的行：事件（未知类型由上层自行忽略，不报错） */
-  onEvent: (event: JsonAgentSessionEvent) => void;
+  onEvent: (event: ZuJsonAgentSessionEvent) => void;
   /** 界面请求（含通知类，上层分辨） */
   onUiRequest: (request: RpcExtensionUIRequest) => void;
 }
@@ -90,7 +90,7 @@ export class RpcClient {
       return;
     }
     // 其余都是事件；未知的事件类型交上层忽略
-    this.hooks.onEvent(parsed as JsonAgentSessionEvent);
+    this.hooks.onEvent(parsed as ZuJsonAgentSessionEvent);
   }
 
   /** 桥的失败信号传导：所有未决命令显式失败 */

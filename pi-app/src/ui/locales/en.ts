@@ -76,6 +76,7 @@ export const en: Record<string, string> = {
   "app.session.context.preview": "Preview",
   "app.session.context.lastRequest": "Last request",
   "app.session.context.estimated": "Estimated",
+  "app.session.context.unknown": "Awaiting next response",
   "app.session.context.unsupported": "Context composition is not supported by this version",
   "app.session.context.showMore": "Show %{count} more",
   "app.session.interrupted": "This turn was interrupted. Send a message to continue.",
