@@ -1,8 +1,10 @@
 #!/bin/sh
 # macOS 打包：Release 构建 + pi-harness sidecar + macdeployqt + ad-hoc 签名 + dmg。
-# 用法：script/bundle-mac [-i] [-o] [out-dir]   (out-dir 默认 dist)
+# 用法：script/bundle-mac [-i] [-o] [-v] [out-dir]   (out-dir 默认 dist)
 #   -i    打包完成后安装到 /Applications
 #   -o    打包完成后打开（与 -i 同时使用时打开 /Applications 的副本）
+#   -v    实时透传工具链原始输出（默认安静：每步一行状态，原始输出落日志）
+#   -h    显示本帮助
 # 打包语义：app 与 sidecar 永远来自同一 checkout，每次
 # 全量重建；安装/打开排在所有打包步骤之后，/Applications 拿到的一定是完整
 # 签好名的产物，不会是半成品。
@@ -11,15 +13,24 @@
 # 自包含保证：抹掉绝对 rpath、重写 helper 的绝对引用、逐 Mach-O 审计依赖
 # 可解析——不可加载的可选插件剪掉，其余任何悬空引用拒绝出包。
 # 新环境前置：macOS + cmake / ninja / bun / Qt6（含 WebEngine）/ Xcode CLT。
+#
+# 日志分层（cargo 式）：
+#   本脚本   —— 阶段横幅 ==> [N/6]、每步状态行（名称 + ok/✗ + 耗时）、最终摘要。
+#   工具链   —— bun/cmake/ninja/macdeployqt/codesign/hdiutil 的原始输出默认捕获到
+#               build-bundle/logs/NN-<tool>.log，控制台只留一行状态；失败时贴出日志。
+#   深层依赖 —— git clone 进度、vite/esbuild 内部摘要等噪音默认不刷屏；configure
+#               阶段只把「拉取了哪些依赖」提炼成暗色子行。原始全量仍在日志文件里。
+#   -v 时工具链输出实时透传（仍落盘）；NO_COLOR 或非 tty 时自动去色。
 set -e
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 
 usage() {
     cat <<'EOF'
-Usage: script/bundle-mac [-i] [-o] [out-dir]   (out-dir 默认 dist)
+Usage: script/bundle-mac [-i] [-o] [-v] [out-dir]   (out-dir 默认 dist)
   -i    打包完成后把 Steer.app 安装到 /Applications
   -o    打包完成后打开 Steer.app（与 -i 同时使用时打开 /Applications 的副本）
+  -v    实时透传工具链原始输出（默认安静，原始输出落 build-bundle/logs/）
   -h    显示本帮助
 EOF
 }
@@ -31,11 +42,13 @@ fi
 
 INSTALL=0
 OPEN=0
+VERBOSE=0
 OUT_DIR=
 for arg in "$@"; do
     case "$arg" in
         -i) INSTALL=1 ;;
         -o) OPEN=1 ;;
+        -v|--verbose) VERBOSE=1 ;;
         -h|--help) usage; exit 0 ;;
         -*) echo "error: 未知选项 '$arg'" >&2; usage >&2; exit 1 ;;
         *) OUT_DIR=$arg ;;
@@ -54,133 +67,220 @@ case "$OUT_DIR" in
         exit 1 ;;
 esac
 
-for tool in cmake ninja bun codesign hdiutil ditto; do
-    command -v "$tool" >/dev/null 2>&1 || { echo "error: 找不到 $tool" >&2; exit 1; }
-done
 BUILD_DIR="$ROOT/build-bundle"
 APP="$OUT_DIR/Steer.app"
 DMG="$OUT_DIR/Steer.dmg"
 HELPERS="$APP/Contents/Helpers"
 MACOS="$APP/Contents/MacOS"
+LOG_DIR="$BUILD_DIR/logs"
+
+# ---- 日志层 --------------------------------------------------------------
+# 仅 tty 且未设 NO_COLOR 时上色；否则全部空串（管道/CI 里输出纯文本）。
+if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then
+    C_BOLD=$(printf '\033[1m');  C_DIM=$(printf '\033[2m')
+    C_RED=$(printf '\033[31m');  C_GREEN=$(printf '\033[32m')
+    C_CYAN=$(printf '\033[36m'); C_RESET=$(printf '\033[0m')
+else
+    C_BOLD=; C_DIM=; C_RED=; C_GREEN=; C_CYAN=; C_RESET=
+fi
+
+TOTAL_T0=$(date +%s)
+STEP_NUM=0
+
+phase() { printf '\n%s==> %s%s\n' "$C_BOLD" "$*" "$C_RESET"; }
+detail() { printf '  %s%s%s\n' "$C_DIM" "$*" "$C_RESET"; }
+die() { printf '%serror:%s %s\n' "$C_RED" "$C_RESET" "$*" >&2; exit 1; }
+
+# run_step <显示名> <命令...>：捕获工具输出到日志，控制台一行状态 + 耗时。
+# 失败：贴出日志（短则全量、长则 tail）并标注来源，非零退出。
+# 用「子壳 set +e + 退出码落文件」绕开 POSIX sh 无 pipefail 的限制，
+# 使 -v 的 tee 透传与安静模式的纯捕获都能拿到命令真实退出码。
+run_step() {
+    label=$1; shift
+    STEP_NUM=$((STEP_NUM + 1))
+    tool=$(basename "$1")
+    tool=$(printf '%s' "$tool" | tr -c 'A-Za-z0-9' '_' | tr -s '_')
+    STEP_LOG="$LOG_DIR/$(printf '%02d' "$STEP_NUM")-$tool.log"
+    rc_file="$LOG_DIR/.rc"
+    t0=$(date +%s)
+    printf '  %s%s%s … ' "$C_CYAN" "$label" "$C_RESET"
+    if [ "$VERBOSE" = 1 ]; then
+        printf '\n'
+        ( set +e; "$@"; echo $? > "$rc_file" ) 2>&1 | tee "$STEP_LOG"
+    else
+        ( set +e; "$@"; echo $? > "$rc_file" ) > "$STEP_LOG" 2>&1
+    fi
+    rc=$(cat "$rc_file" 2>/dev/null || echo 1)
+    dt=$(( $(date +%s) - t0 ))
+    if [ "$rc" = 0 ]; then
+        if [ "$VERBOSE" = 1 ]; then
+            printf '  %s✓%s %s（%ss）\n' "$C_GREEN" "$C_RESET" "$label" "$dt"
+        else
+            printf '%sok%s %ss\n' "$C_GREEN" "$C_RESET" "$dt"
+        fi
+    else
+        if [ "$VERBOSE" = 1 ]; then
+            printf '  %s✗%s %s（exit %s，%ss）\n' "$C_RED" "$C_RESET" "$label" "$rc" "$dt"
+        else
+            printf '%s✗%s exit %s，%ss\n' "$C_RED" "$C_RESET" "$rc" "$dt"
+        fi
+        # -v 时输出已实时透传，不再重复贴；只留日志路径备查
+        if [ "$VERBOSE" != 1 ]; then
+            printf '%s工具链输出（%s）：%s\n' "$C_DIM" "$label" "$C_RESET" >&2
+            lines=$(wc -l < "$STEP_LOG" 2>/dev/null || echo 0)
+            if [ "$lines" -gt 60 ]; then
+                printf '%s… 前 %s 行省略，完整见日志 …%s\n' "$C_DIM" "$((lines - 60))" "$C_RESET" >&2
+                tail -n 60 "$STEP_LOG" >&2
+            else
+                cat "$STEP_LOG" >&2
+            fi
+        fi
+        printf '%s日志：%s%s\n' "$C_DIM" "$STEP_LOG" "$C_RESET" >&2
+        exit 1
+    fi
+}
+
+# ---- [1/6] 预检 ----------------------------------------------------------
+phase "[1/6] 预检 Preflight"
+for tool in cmake ninja bun codesign hdiutil ditto; do
+    command -v "$tool" >/dev/null 2>&1 || die "找不到 $tool"
+done
+detail "工具链就绪：cmake ninja bun codesign hdiutil ditto"
 
 # node_modules 若是 symlink（worktree 省空间的常见做法），bun 会穿透链接
 # 装进/读出别的 checkout，copy-wasm 按 store 路径找 wasm 也会被带偏：移除后真装
-for modules in "$ROOT/node_modules" "$ROOT/pi-harness/node_modules" "$ROOT/contracts/node_modules"; do
+for modules in "$ROOT/node_modules" "$ROOT/pi-harness/node_modules" "$ROOT/contracts/node_modules" "$ROOT/src/thinking/node_modules"; do
     if [ -L "$modules" ]; then
-        echo "→ $modules 是 symlink，移除后在本 checkout 真装"
+        detail "$modules 是 symlink，移除后在本 checkout 真装"
         rm "$modules"
     fi
 done
 
-echo "→ pi-harness sidecar（每次全量重建，保证与 app 同源）"
+# ---- [2/6] 依赖（下载 + 就位）-------------------------------------------
+# 先下载依赖再编译：bun install 装 JS 工作区依赖；cmake configure 内 FetchContent
+# 拉取 C++ 依赖（tree-sitter 语法库 tarball + quickjs/libuv/simdjson/xxhash git）。
+phase "[2/6] 依赖 Dependencies"
+# 构建树全清：旧 CMakeCache 可能指向别的 Qt，旧目标文件也不留。
+# 日志目录随构建树重建（每次 bundle 一份新日志）。
+rm -rf "$BUILD_DIR"
+mkdir -p "$LOG_DIR"
+
 # frozen-lockfile：依赖严格按 bun.lock 钉死，package.json 与 lock 不同步时
 # 宁可失败也不漂移版本
-(cd "$ROOT" && bun install --frozen-lockfile)
-# dist 全清重建：copy-wasm 找不到新 wasm 时只警告，残留的旧文件会顶包
-rm -rf "$ROOT/pi-harness/dist"
-(cd "$ROOT/pi-harness" && bun run build)
-if [ ! -x "$ROOT/pi-harness/dist/pi-harness" ]; then
-    echo "error: pi-harness/dist/pi-harness 缺失或不可执行" >&2
-    exit 1
-fi
-# 图片处理用的 photon wasm 与 harness 本体一样是 app 的一部分：缺了就拒绝
-# 出包，不出功能残缺的 bundle（codemode 不支持，quickjs.wasm 不再随包）。
-# 检查放在构建阶段之前，不浪费后面的 CMake 构建
-for wasm in photon_rs_bg.wasm; do
-    if [ ! -f "$ROOT/pi-harness/dist/$wasm" ]; then
-        echo "error: pi-harness/dist/$wasm 缺失（copy-wasm 没找到？检查 bun install 是否完整）" >&2
-        exit 1
-    fi
-done
-# 随包技能与 harness 本体同源：缺了它，扩展会宣传一个不存在的技能。
-if [ ! -f "$ROOT/pi-harness/dist/skills/todos/SKILL.md" ]; then
-    echo "error: pi-harness/dist/skills 缺失（copy-skills 没跑？）" >&2
-    exit 1
-fi
+run_step "bun install --frozen-lockfile" sh -c 'cd "$1" && bun install --frozen-lockfile' _ "$ROOT"
 
-echo "→ app（Release，从头构建，不动 dev 的 build/）"
-# 构建树全清：旧 CMakeCache 可能指向别的 Qt，旧目标文件也不留
-rm -rf "$BUILD_DIR"
-cmake -B "$BUILD_DIR" -G Ninja -DCMAKE_BUILD_TYPE=Release
-cmake --build "$BUILD_DIR"
+# thinkingjs（src/thinking）是独立 bun 工程（非根 workspace），自带 esbuild devDep
+# 与 bun.lock：根 bun install 不覆盖它，而 configure 的业务层接线要求 esbuild 已就位
+run_step "bun install · thinkingjs（esbuild）" sh -c 'cd "$1" && bun install --frozen-lockfile' _ "$ROOT/src/thinking"
+
+run_step "cmake configure · 生成构建图 + 拉取 C++ 依赖" \
+    cmake -B "$BUILD_DIR" -G Ninja -DCMAKE_BUILD_TYPE=Release
+
+# 把 configure 日志里的 FetchContent 下载步提炼成依赖名子行（深层依赖噪音不刷屏）。
+# 子构建（CMP0168 OLD）打印 ninja DESC：Performing download step (...) for '<name>-populate'；
+# 直接 populate（CMP0168 NEW）打印 -- Populating <name>。两种都覆盖。
+if [ "$VERBOSE" != 1 ]; then
+    deps=$( { sed -n "s/.*for '\([A-Za-z0-9_]*\)-populate'.*/\1/p" "$STEP_LOG";
+              sed -n 's/^-- Populating \([A-Za-z0-9_]*\).*/\1/p' "$STEP_LOG"; } | sort -u )
+    if [ -n "$deps" ]; then
+        detail "↳ 拉取：$(printf '%s' "$deps" | tr '\n' ' ')"
+    fi
+fi
 
 # macdeployqt 必须与 cmake 实际用的 Qt 同源：从 CMakeCache 的 Qt6_DIR 推
 # 安装前缀，而不是信 PATH（机器上可能有多套 Qt，PATH 上的未必是构建用的）
 QT6_DIR=$(sed -n 's/^Qt6_DIR:PATH=//p' "$BUILD_DIR/CMakeCache.txt")
-if [ -z "$QT6_DIR" ]; then
-    echo "error: CMakeCache 里没有 Qt6_DIR，无法定位构建所用 Qt" >&2
-    exit 1
-fi
+[ -n "$QT6_DIR" ] || die "CMakeCache 里没有 Qt6_DIR，无法定位构建所用 Qt"
 QT_PREFIX=${QT6_DIR%/lib/cmake/Qt6}
 MACDEPLOYQT=${MACDEPLOYQT:-$QT_PREFIX/bin/macdeployqt}
-if [ ! -x "$MACDEPLOYQT" ]; then
-    echo "error: 找不到 macdeployqt（$MACDEPLOYQT；可用 MACDEPLOYQT 环境变量覆盖）" >&2
-    exit 1
-fi
-echo "  Qt: $QT_PREFIX"
+[ -x "$MACDEPLOYQT" ] || die "找不到 macdeployqt（$MACDEPLOYQT；可用 MACDEPLOYQT 环境变量覆盖）"
+detail "Qt: $QT_PREFIX"
 
-echo "→ $APP"
+# ---- [3/6] 构建（同工具链分步）------------------------------------------
+# pi-harness sidecar（bun 编译）→ pi-app / codespace 前端（vite）→ thinkingjs
+# 业务（esbuild）→ 原生 C++/Qt（ninja）。前端/业务用既有 ninja 目标单独驱动，
+# stamp 机制保证随后的整树构建不重复；下载整体先于编译。
+phase "[3/6] 构建 Build"
+
+# pi-harness dist 全清重建：copy-wasm 找不到新 wasm 时只警告，残留的旧文件会顶包
+rm -rf "$ROOT/pi-harness/dist"
+run_step "bun · pi-harness（compile + wasm + skills）" \
+    sh -c 'cd "$1" && bun run build' _ "$ROOT/pi-harness"
+[ -x "$ROOT/pi-harness/dist/pi-harness" ] || die "pi-harness/dist/pi-harness 缺失或不可执行"
+# 图片处理用的 photon wasm 与 harness 本体一样是 app 的一部分：缺了就拒绝
+# 出包，不出功能残缺的 bundle（codemode 不支持，quickjs.wasm 不再随包）。
+for wasm in photon_rs_bg.wasm; do
+    [ -f "$ROOT/pi-harness/dist/$wasm" ] || die "pi-harness/dist/$wasm 缺失（copy-wasm 没找到？检查 bun install 是否完整）"
+done
+# 随包技能与 harness 本体同源：缺了它，扩展会宣传一个不存在的技能。
+[ -f "$ROOT/pi-harness/dist/skills/todos/SKILL.md" ] || die "pi-harness/dist/skills 缺失（copy-skills 没跑？）"
+
+run_step "bun · pi-app（vite + check-dist）" \
+    cmake --build "$BUILD_DIR" --target pi-app-build
+run_step "bun · codespace-app（vite + check-dist）" \
+    cmake --build "$BUILD_DIR" --target codespace-build
+run_step "bun · thinkingjs 业务（esbuild → business/*.js）" \
+    cmake --build "$BUILD_DIR" --target business-build
+run_step "ninja · 原生 C++/Qt（Steer + harness + 依赖 + 资源 + 链接）" \
+    cmake --build "$BUILD_DIR"
+
+# ---- [4/6] 部署 ----------------------------------------------------------
+phase "[4/6] 部署 Deploy"
 mkdir -p "$OUT_DIR"
 rm -rf "$APP"
-ditto "$BUILD_DIR/Steer.app" "$APP"
+run_step "ditto app → $APP" ditto "$BUILD_DIR/Steer.app" "$APP"
 
-echo "→ macdeployqt（Qt frameworks / QML 插件 / WebEngine 资源）"
-# Homebrew Qt 下会刷一批可选模块（Qt3D / VirtualKeyboard / Timeline 等）的
-# "Cannot resolve rpath" ERROR：macdeployqt 部署了这些本 app 不 import 的
-# 插件却收不齐它们的 framework。噪音从输出过滤，真正的兜底是下方的自包含
-# 审计（不可加载的插件剪掉，悬空依赖拒绝出包）
-DEPLOY_LOG=$(mktemp)
-if ! "$MACDEPLOYQT" "$APP" -qmldir="$ROOT/Steer" -verbose=1 > "$DEPLOY_LOG" 2>&1; then
-    cat "$DEPLOY_LOG" >&2
-    rm -f "$DEPLOY_LOG"
-    exit 1
-fi
-NOISE=$(grep -c "^ERROR: Cannot resolve rpath" "$DEPLOY_LOG" || true)
-grep -v -e "^ERROR: Cannot resolve rpath" -e "^ERROR:  using QList" "$DEPLOY_LOG" || true
-rm -f "$DEPLOY_LOG"
+# macdeployqt 部署 Qt frameworks / QML 插件 / WebEngine 资源。Homebrew Qt 下会刷
+# 一批可选模块（Qt3D / VirtualKeyboard / Timeline 等）的 "Cannot resolve rpath"
+# ERROR：部署了本 app 不 import 的插件却收不齐它们的 framework。噪音计数后从
+# 展示里略去，真正的兜底是下方自包含审计（不可加载插件剪掉，悬空依赖拒绝出包）。
+run_step "macdeployqt（frameworks / QML 插件 / WebEngine 资源）" \
+    "$MACDEPLOYQT" "$APP" -qmldir="$ROOT/Steer" -verbose=1
+NOISE=$(grep -c "^ERROR: Cannot resolve rpath" "$STEP_LOG" || true)
 if [ "$NOISE" -gt 0 ]; then
-    echo "  （过滤 $NOISE 条可选模块 rpath 扫描噪音，自包含审计兜底）"
+    detail "（过滤 $NOISE 条可选模块 rpath 扫描噪音，自包含审计兜底）"
 fi
 
 # macdeployqt 把 framework 互引重写为 @executable_path/../Frameworks，这只在
 # 主进程成立：QtWebEngineProcess 是独立 helper 进程，@executable_path 指向它
 # 自己的 .app。在 helper 内架一条相对符号链接指回主 bundle 的 Frameworks，
 # 两个进程便解析到同一套 framework（缺这条，WebChannel 桥在 helper 里起不来）。
-HELPER_APP=$(find "$APP/Contents/Frameworks/QtWebEngineCore.framework" -maxdepth 5 -name QtWebEngineProcess.app 2>/dev/null | head -1)
-if [ -z "$HELPER_APP" ]; then
-    echo "error: macdeployqt 未部署 QtWebEngineProcess.app，WebEngine 起不来" >&2
-    exit 1
-fi
-ln -sfn ../../../../../../ "$HELPER_APP/Contents/Frameworks"
-
-# macdeployqt 不改 helper 二进制的绝对路径引用（/opt/homebrew/opt/...）：
-# 不修的话 helper 在本机借 Homebrew 的 Qt 苟活，换台干净机器 WebEngine 全灭。
-# 逐条重写为 @rpath——helper 自带指向主 bundle Frameworks 的 rpath
-HELPER_BIN="$HELPER_APP/Contents/MacOS/QtWebEngineProcess"
-otool -L "$HELPER_BIN" | tail -n +3 | awk '{print $1}' | grep "^/" | grep -v -e "^/usr/lib" -e "^/System" | while read -r ref; do
-    rest=${ref##*/lib/}
-    if [ -e "$APP/Contents/Frameworks/$rest" ]; then
-        install_name_tool -change "$ref" "@rpath/$rest" "$HELPER_BIN"
-    fi
-done
+# 同时把 helper 二进制的绝对路径引用（/opt/homebrew/opt/...）逐条重写为 @rpath，
+# 否则 helper 在本机借 Homebrew 的 Qt 苟活，换台干净机器 WebEngine 全灭。
+fix_webengine_helper() {
+    HELPER_APP=$(find "$APP/Contents/Frameworks/QtWebEngineCore.framework" -maxdepth 5 -name QtWebEngineProcess.app 2>/dev/null | head -1)
+    [ -n "$HELPER_APP" ] || { echo "error: macdeployqt 未部署 QtWebEngineProcess.app，WebEngine 起不来" >&2; return 1; }
+    ln -sfn ../../../../../../ "$HELPER_APP/Contents/Frameworks"
+    HELPER_BIN="$HELPER_APP/Contents/MacOS/QtWebEngineProcess"
+    otool -L "$HELPER_BIN" | tail -n +3 | awk '{print $1}' | grep "^/" | grep -v -e "^/usr/lib" -e "^/System" | while read -r ref; do
+        rest=${ref##*/lib/}
+        if [ -e "$APP/Contents/Frameworks/$rest" ]; then
+            install_name_tool -change "$ref" "@rpath/$rest" "$HELPER_BIN"
+        fi
+    done
+}
+run_step "WebEngine helper 修复（符号链接 + 绝对引用重写 @rpath）" fix_webengine_helper
 
 # sidecar 排在 macdeployqt 之后：它的内建签名尝试会把 wasm 当嵌套代码对象
 # 报错；Qt 依赖收完再放 sidecar，最后统一签名，一次到位
-echo "→ sidecar 进 Contents/Helpers（PiSessionLink 的 bundle 候选路径）"
-mkdir -p "$HELPERS"
-cp "$ROOT/pi-harness/dist/pi-harness" "$HELPERS/pi-harness"
-for wasm in photon_rs_bg.wasm; do
-    cp "$ROOT/pi-harness/dist/$wasm" "$HELPERS/$wasm"
-done
-# 技能放在可执行文件旁：registry.ts 的 skillsBase() 在编译布局里读
-# dirname(process.execPath)/skills。
-ditto "$ROOT/pi-harness/dist/skills" "$HELPERS/skills"
+place_sidecar() {
+    mkdir -p "$HELPERS"
+    cp "$ROOT/pi-harness/dist/pi-harness" "$HELPERS/pi-harness"
+    for wasm in photon_rs_bg.wasm; do
+        cp "$ROOT/pi-harness/dist/$wasm" "$HELPERS/$wasm"
+    done
+    # 技能放在可执行文件旁：registry.ts 的 skillsBase() 在编译布局里读
+    # dirname(process.execPath)/skills。
+    ditto "$ROOT/pi-harness/dist/skills" "$HELPERS/skills"
+}
+run_step "sidecar 进 Contents/Helpers（PiSessionLink bundle 候选路径）" place_sidecar
 
-# ---- 自包含审计 ----------------------------------------------------------
+# ---- [5/6] 审计与签名 ----------------------------------------------------
 # bundle 里每个 Mach-O 的每条依赖必须在 bundle 内可解析（或是系统库）。
 # 绝对路径引用/绝对 rpath 一律视为泄漏：本机看似能跑，换台机器就缺库或
 # 混入别版 Qt。插件（PlugIns / Resources/qml 下的 dylib）不可解析 → 剪掉
 # （都是本 app 不 import 的可选模块）；其余位置不可解析 → 拒绝出包。
+phase "[5/6] 审计与签名 Audit & Sign"
 
 enumerate_macho() {
     echo "$MACOS/Steer"
@@ -207,14 +307,16 @@ expand_path() {
     esac
 }
 
-echo "→ 抹掉绝对 rpath（构建机 Homebrew 残留，dyld 的 @rpath 兜底泄漏路径）"
-enumerate_macho | while read -r f; do
-    [ -f "$f" ] || continue
-    rpaths_of "$f" | grep "^/" | while read -r rp; do
-        install_name_tool -delete_rpath "$rp" "$f" 2>/dev/null
-        echo "  ${f#"$APP"/} -> $rp"
+strip_abs_rpaths() {
+    enumerate_macho | while read -r f; do
+        [ -f "$f" ] || continue
+        rpaths_of "$f" | grep "^/" | while read -r rp; do
+            install_name_tool -delete_rpath "$rp" "$f" 2>/dev/null
+            echo "  ${f#"$APP"/} -> $rp"
+        done
     done
-done
+}
+run_step "抹掉绝对 rpath（构建机 Homebrew 残留，dyld @rpath 兜底泄漏路径）" strip_abs_rpaths
 
 EXE_RPATHS=$(rpaths_of "$MACOS/Steer")
 
@@ -252,12 +354,11 @@ audit_bundle() {
     done
 }
 
-echo "→ 自包含审计（逐 Mach-O 解析依赖）"
 AUDIT_OUT=$(mktemp)
 PRUNED_NAMES=$(mktemp)
 audit_bundle > "$AUDIT_OUT"
 if grep -q "^FAIL" "$AUDIT_OUT"; then
-    echo "error: bundle 自包含审计失败（非插件依赖不可解析）：" >&2
+    printf '%serror:%s bundle 自包含审计失败（非插件依赖不可解析）：\n' "$C_RED" "$C_RESET" >&2
     grep "^FAIL" "$AUDIT_OUT" | sed "s|$APP/||g" >&2
     rm -f "$AUDIT_OUT" "$PRUNED_NAMES"
     exit 1
@@ -266,7 +367,7 @@ grep "^PRUNE" "$AUDIT_OUT" | awk '{print $2}' | sort -u | while read -r p; do
     rm "$p"
     b=$(basename "$p" .dylib)
     echo "${b#lib}" >> "$PRUNED_NAMES"
-    echo "  剪掉不可加载插件：${p#"$APP"/}"
+    detail "剪掉不可加载插件：${p#"$APP"/}"
 done
 # 被剪插件所属的 QML 模块目录一并清理：qmldir 指向不存在的插件是死声明。
 # 只动「全部插件都被本次剪掉」的模块，不碰部署正常的模块
@@ -282,7 +383,7 @@ if [ -s "$PRUNED_NAMES" ]; then
             if ! grep -qx "$p" "$PRUNED_NAMES"; then all=0; break; fi
         done
         if [ "$all" = 1 ]; then
-            echo "  移除死模块：$(dirname "${qd#"$APP"/}")"
+            detail "移除死模块：$(dirname "${qd#"$APP"/}")"
             rm -rf "$(dirname "$qd")"
         fi
     done
@@ -290,38 +391,43 @@ fi
 # 复审：剪完必须零悬空（审计自身的幂等校验）
 audit_bundle > "$AUDIT_OUT"
 if [ -s "$AUDIT_OUT" ]; then
-    echo "error: 修剪后仍有不可解析依赖：" >&2
+    printf '%serror:%s 修剪后仍有不可解析依赖：\n' "$C_RED" "$C_RESET" >&2
     sed "s|$APP/||g" "$AUDIT_OUT" >&2
     rm -f "$AUDIT_OUT" "$PRUNED_NAMES"
     exit 1
 fi
 rm -f "$AUDIT_OUT" "$PRUNED_NAMES"
-echo "  审计通过：所有依赖 bundle 内可解析"
+detail "审计通过：所有依赖 bundle 内可解析"
 
-echo "→ ad-hoc 签名（先 sidecar，再整包，最后校验）"
-codesign --force --sign - "$HELPERS/pi-harness"
-codesign --force --deep --sign - "$APP"
-codesign --verify --deep --strict "$APP"
+sign_bundle() {
+    codesign --force --sign - "$HELPERS/pi-harness"
+    codesign --force --deep --sign - "$APP"
+    codesign --verify --deep --strict "$APP"
+}
+run_step "ad-hoc 签名（先 sidecar，再整包，最后校验）" sign_bundle
 
-echo "→ dmg"
+# ---- [6/6] 打包 ----------------------------------------------------------
+phase "[6/6] 打包 Package"
 rm -f "$DMG"
-hdiutil create -volname Steer -srcfolder "$APP" -ov -format UDZO -quiet "$DMG"
+run_step "dmg" hdiutil create -volname Steer -srcfolder "$APP" -ov -format UDZO -quiet "$DMG"
 
 # 安装与打开排在所有打包步骤之后：/Applications 拿到的是
 # dmg 所用的那份完整签名产物
 RESULT=$APP
 if [ "$INSTALL" = 1 ]; then
     DEST=/Applications/Steer.app
-    echo "→ install $DEST"
     rm -rf "$DEST"
-    ditto "$APP" "$DEST"
+    run_step "install → $DEST" ditto "$APP" "$DEST"
     RESULT=$DEST
 fi
 if [ "$OPEN" = 1 ]; then
-    echo "→ open $RESULT"
+    detail "open $RESULT"
     open "$RESULT"
 fi
 
-echo "✓ $RESULT"
-echo "✓ $DMG"
+# ---- 摘要 ----------------------------------------------------------------
+TOTAL_DT=$(( $(date +%s) - TOTAL_T0 ))
+printf '\n%s✓%s %s\n' "$C_GREEN" "$C_RESET" "$RESULT"
+printf '%s✓%s %s\n' "$C_GREEN" "$C_RESET" "$DMG"
 du -sh "$RESULT" "$DMG"
+detail "总耗时 ${TOTAL_DT}s · 日志 $LOG_DIR"
