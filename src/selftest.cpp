@@ -229,6 +229,19 @@ static bool waitUntil(const std::function<bool()> &cond, int timeoutMs = 5000)
     return cond();
 }
 
+// 停后端并等退出，断言参与门槛：qputenv 只影响此后拉起的后端，各组冷启/
+// 收尾都依赖「旧进程确实没了」——前序组留活 link 时后续组会静默跑在旧进程
+// 上（SC 落回 stub、内容断言整片红即此坑）；停不干净整跑挂死，故 waitUntil
+// 结果不得丢弃。无条件 stop：stopBackend 兼清「握手失败不再自动重启」标记
+// （WAITFOCUS 组靠它真实拉起）
+static void stopBackendAndWait(PiSessionLink *link, const QString &what)
+{
+    if (!link)
+        return;
+    link->stopBackend();
+    check(waitUntil([&] { return !link->running(); }, 5000), what);
+}
+
 // ---- 合成鼠标（直达 QQuickWindow 投递，走标准 item 交付）----
 static void mousePress(QQuickWindow *win, const QPointF &p)
 {
@@ -904,10 +917,7 @@ int run(QQmlApplicationEngine *engine)
               "RESTORE：归档保留布局文件（归档可逆）");
 
         // 收尾：停后端、清夹具目录，不留进程不留目录
-        if (link) {
-            link->stopBackend();
-            waitUntil([&] { return !link->running(); }, 3000);
-        }
+        stopBackendAndWait(link, "QUIT 收尾：后端已退出");
         QDir(stateRoot).removeRecursively();
 
         qDebug().noquote() << (s_failures == 0 ? "SELFTEST OK" : "SELFTEST FAILED");
@@ -999,10 +1009,7 @@ int run(QQmlApplicationEngine *engine)
         const bool t6done = waitUntil([&] { return phase() == QLatin1String("idle") && archived(t6cid); }, 15000);
         check(t6done, "TERMINATE：close 无应答——宽限到点强制拆除后归档");
 
-        if (link) {
-            link->stopBackend();
-            waitUntil([&] { return !link->running(); }, 3000);
-        }
+        stopBackendAndWait(link, "TERMINATE 收尾：后端已退出");
         QDir(stateRoot).removeRecursively();
         qDebug().noquote() << (s_failures == 0 ? "SELFTEST OK" : "SELFTEST FAILED");
         return s_failures == 0 ? 0 : 1;
@@ -2401,10 +2408,7 @@ int run(QQmlApplicationEngine *engine)
                   && !call(selfTest, "hasOpenSheet", subId, {}, 1).toBool(),
               "终止：页签摘除、镜像桥从路由表注销（订阅不挂到进程退出）");
 
-        if (link) {
-            link->stopBackend();
-            waitUntil([&] { return !link->running(); }, 5000);
-        }
+        stopBackendAndWait(link, "SUBSESSION 收尾：后端已退出");
         QDir(stateRoot).removeRecursively();
         qDebug().noquote() << (s_failures == 0 ? "SELFTEST OK" : "SELFTEST FAILED");
         return s_failures == 0 ? 0 : 1;
@@ -4028,8 +4032,7 @@ int run(QQmlApplicationEngine *engine)
                   "关闭 sheet：桩收到 close 并应答 ok，桥已注销");
 
             // 桩不会自己退：主动停掉，给真实后端的 R 组让出「进程未运行」的起点
-            link->stopBackend();
-            waitUntil([&] { return !link->running(); }, 3000);
+            stopBackendAndWait(link, "P 组让出冷启：桩已退出");
 
             // B3. 握手版本校验：STUB_PROTOCOL_VERSION 改写应答版本 → 不匹配时
             // 告警、关停、backendExited(-1) 通知桥，且本次运行不再自动重启
@@ -4081,8 +4084,7 @@ int run(QQmlApplicationEngine *engine)
     {
         // B5 夹具给桩路径留下了「握手失败不再自动重启」标记：主动停一次
         // （stopBackend 清标记，RESTORE 组收尾同款纪律），让本组会话能真实拉起
-        link->stopBackend();
-        waitUntil([&] { return !link->running(); }, 3000);
+        stopBackendAndWait(link, "WAITFOCUS 冷启：标记已清且后端已退出");
         // 两个会话容器：先开 A 再开 B，聚焦回 A 验证跨容器路径
         call(selfTest, "setupSessionId", QStringLiteral("session:focus-a"), {}, 1);
         const QString faCid = call(selfTest, "activeContainerId").toString();
@@ -4143,6 +4145,10 @@ int run(QQmlApplicationEngine *engine)
     // 剪贴板与隐藏再切回的重放。合成鼠标走标准 item 交付（剪贴板权限要真实
     // 用户操作）；打字经原生 value setter + input 事件（React 受控输入认这个）。
     if (qEnvironmentVariableIsSet("STEER_SELFTEST_SCRIPTED_HARNESS")) {
+        // 冷启前置：前序组留活 link 时本组会静默跑在旧进程上——SC 落回
+        // stub，scripted 内容断言整片失败（issue_14 的新前序组把这条隐含
+        // 假设暴露了）。先停再设环境，保证本组后端按本组程序冷启
+        stopBackendAndWait(link, "SC 冷启：旧后端已退出");
         const QString scriptedPath =
             QStringLiteral(STEER_SOURCE_DIR) + QStringLiteral("/script/scripted-pi-harness.mjs");
         qputenv("STEER_PI_HARNESS", scriptedPath.toUtf8());
@@ -5910,6 +5916,9 @@ int run(QQmlApplicationEngine *engine)
         if (!QFileInfo::exists(realPath)) {
             check(false, "REAL 组：找不到 pi-harness/dist/pi-harness（先构建 sidecar）");
         } else {
+            // 同 SC 的冷启前置：前序组留活 link 时 R 会静默跑在 stub 上
+            // （真实后端断言整片失败）。先停再设环境
+            stopBackendAndWait(link, "REAL 冷启：旧后端已退出");
             const QString tmpRoot = QDir::tempPath()
                 + QStringLiteral("/steer-selftest-real-%1").arg(QCoreApplication::applicationPid());
             QDir().mkpath(tmpRoot);
@@ -6047,8 +6056,7 @@ int run(QQmlApplicationEngine *engine)
                 quitWithSheetOpen(link);
             } else {
                 call(selfTest, "closeOnlySheet");
-                link->stopBackend();
-                waitUntil([&] { return !link->running(); }, 3000);
+                stopBackendAndWait(link, "REAL 收尾：后端已退出");
             }
             // 隔离目录用完即删（后端此时已经停了，会话文件没人占着）
             QDir(tmpRoot).removeRecursively();
