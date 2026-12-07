@@ -48,8 +48,11 @@ const MAP = {
 // 模式沙箱触发钮着色（thinking Composer），同属 QML 外壳专用
 const QML_SIDE_ONLY = ["hoverOff", "lineOff", "brandTint", "scrim", "shadow", "shadowStrong",
   "sheetsQuad1", "sheetsQuad2", "sheetsQuad3", "sheetsQuad4", "sky"];
-// CSS 独有：QML 外壳用不到的页面底/输入框/toast/meerkat 吉祥物等
+// CSS 独有：QML 外壳用不到的页面底/输入框/toast/meerkat 吉祥物等；
+// agent-fg-l 是 pi-app 计划节 agent 身份色的明度档（composer/bars/agent-colors.ts 的
+// hsl 引用），QML 外壳不消费
 const CSS_SIDE_ONLY = [
+  "agent-fg-l",
   "web-page",
   "card-foreground",
   "popover-foreground",

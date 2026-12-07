@@ -102,6 +102,11 @@ export const K = {
     empty: "app.agentPlan.empty",
     /** 组头 caret / 主体的 aria-label（组级开合） */
     toggleGroup: "app.agentPlan.toggleGroup",
+    /** 多 Agent 态标题的两个统计 chip（取代旧聚合）：chip 文案 + tooltip/aria 全文案 */
+    runStat: "app.agentPlan.runStat",
+    runStatLabel: "app.agentPlan.runStatLabel",
+    mainStat: "app.agentPlan.mainStat",
+    mainStatLabel: "app.agentPlan.mainStatLabel",
   },
   plan: {
     add: "app.plan.add",

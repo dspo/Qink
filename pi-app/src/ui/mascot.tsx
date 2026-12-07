@@ -5,7 +5,9 @@
  *
  * 状态映射照同目录 README（1207 issue_3 §6）：working→thinking、settled→happy、
  * failed→dead、aborted/interrupted→sleepy、queued/idle→default。身份色由调用方
- * 给 muted（狐獴只表身份），状态色交给状态 chip/icon 承担——不双重编码。
+ * 给（plan 名册内是 agent 专属色，见 composer/bars/agent-colors.ts；其余处
+ * muted），状态语义交给状态 chip/icon 承担——颜色不双重编码；running 呼吸动画
+ * 亦由调用方包一层（agent-pulse-* wrapper，复用 theme.css 的 pulse）。
  *
  * 路径与 SVG 源文件一一对应（含 circle 眼睛）；源文件同时登记进 CMake/QRC
  * （brand-mascot 段），供宿主/QML 侧消费与打包完整性。
@@ -99,10 +101,12 @@ export function Mascot(props: { state: MascotState; size?: number; tint?: string
       height={size}
       viewBox="0 0 24 24"
       fill="none"
-      style={{ pointerEvents: "none", flexShrink: 0 }}
+      style={{ pointerEvents: "none", flexShrink: 0, color: stroke }}
       aria-hidden="true"
     >
-      <g stroke={stroke} strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
+      {/* stroke 走 currentColor（tint 落在 style.color）：SVG 展示属性不支持
+          CSS 变量，var()/hsl(var()) 只能在 CSS 属性里解析 */}
+      <g stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
         {FACES[props.state]}
       </g>
     </svg>

@@ -100,8 +100,16 @@ openSection, focusSeq, planDraft, dispatchAgent, dispatchTask }`，与 stagingFo
 ## 6. 子代理行语义（沿 main 的 Q45/Q46 设计）
 
 run 行单行密度（chip + 代理名 + settled verdict + 任务摘录单行省略 + 中止钮）；
-run 名册住在计划节的按 Agent 分组里（主「Pi Agent」恒首，running sub 升序默认展开、
-settled sub 最新在前默认收起；sub 组只读）；
+run 名册住在计划节的按 Agent 分组的树形里（✔ 双形态：仅主 Agent 退化为 Plan todos
+平铺无组头；有子 agent 升级为 agents-plan_todos——主「Pi Agent」恒首，与子 agent
+同构：狐獴＋agent 专属色名＋摘录＋chip＋进度，todos 竖线引导缩进挂在组下，组标题/
+草稿为灰色微型行分区；组默认全收起，todos 须二次点开；running sub 升序、settled
+sub 最新在前；sub 组只读）；身份色：agent-colors.ts 7 基色轮转 ±6°、明度＝主题档
+--agent-fg-l ＋各基色补偿（青/橙压暗、靛提亮，全 7 色 × 浅/深 ×（background,
+muted）≥4.5:1 有门禁），与绿/琥珀/红语义色相留 ≥5° 带距（同有门禁），蓝/紫两区
+与 info/brand 色相重叠是配色环容量限制、靠 S/L 区分（如实记录不假装避开）；
+running 狐獴呼吸；标题统计：多 Agent 态两 chip「运行 n/m」「主
+任务 a/b」取代旧聚合，单 Agent 态保留 n/m；
 行头是**直达入口**：点它经 `openSubagentSheet`（可注入 OpenSheet）请宿主开该运行的
 只读页签——转录的完整投影属于一个会话面，节不内嵌展开区，压扁的 transcript 通道零消费者。
 中止钮只跟 stopControl 能力位走（Q45），是行头的兄弟（点击互不冒泡），在途禁用降级。

@@ -1,6 +1,19 @@
 /**
- * 合并计划节（1207 issue_3 / 旧批 19，阶段 B）：plan bar × subagents bar 合并为
- * **按 Agent 分组**的 plan 视图，一节替两节（dock 预算两格回收一格）。
+ * 合并计划节（1207 issue_3 / 旧批 19，阶段 B；agents-plan_todos 双形态改造）：
+ * plan bar × subagents bar 合并为 **按 Agent 分组的树形** plan 视图，一节替两节
+ * （dock 预算两格回收一格）。
+ *
+ * 双形态（✔ 定稿）：仅主 Agent → 退化为 Plan todos——无组头，计划平铺直达；
+ * 存在主 agent 以外的 agents → 升级为 agents-plan_todos——「Pi Agent」作为树根
+ * 第一组、与子 agent 同构列出。树形挂接：agent 行 = 父节点（狐獴＋专属色名＋
+ * 摘录＋chip＋进度＋↗/中止＋caret），todos 以竖线引导缩进一级挂其下（组标题/
+ * 草稿 = 灰色微型行分区，不占交互位）。身份色：agent-colors.ts——7 基色轮转
+ * ±6° 抖动、S 50–62%、明度走 --agent-fg-l 主题自适应；running 狐獴呼吸
+ * （pulse 1.6s，reduceMotion 关停）。标题统计：多 Agent 态两 chip「运行 n/m」
+ * 「主任务 a/b」取代旧聚合；单 Agent 态保留 n/m。todo 三态图标（done 绿底白勾/
+ * in_progress 蓝点/pending 空心）沿用 PlanToggle/ReadOnlyToggle，本改造不动。
+ * 展开默认（✔ 定稿）：多 Agent 态首次展开仅到 agents 级——组全收起，todos 须
+ * 二次点开对应 agent。
  *
  * 折叠摘要 = ticker：spinner 任一 working 即转；标题区垂直 slide 播放 working
  * Agent（主恒首、running sub 按 startedAt 升序）的当前动作（名 bold＋当前项/任务
@@ -10,9 +23,10 @@
  *
  * 展开体分组：主 Agent（「Pi Agent」literal）恒首，现有 plan 全部编辑能力内迁
  * （勾选重开/删除/promote/添加）；running sub 次（startedAt 升序）；settled sub
- * 最新在前默认收起。组开合 = 组级 local signal（节开合仍 store 单值风琴）。
+ * 最新在前。组开合 = 组级 local signal（节开合仍 store 单值风琴），组默认全收起。
  *
- * 组头与 run 行元素同构：狐獴 icon（状态映射）＋agent 名 bold＋任务摘录（单行
+ * 组头与 run 行元素同构：狐獴 icon（状态映射＋agent 专属色，running 呼吸）＋
+ * agent 名 bold（专属色）＋任务摘录（单行
  * 省略＋tooltip）＋settled verdict＋六态去文本化 chip（tooltip/aria 保留文案）＋
  * progress n/m（无 plan=0/0）＋↗ 镜像钮＋方点中止＋caret。窄宽先缩摘录。
  * 交互三分（§7）：组头主体/caret=组开合；↗=openSubagentSheet 开/聚焦只读镜像
@@ -25,10 +39,11 @@
  */
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useSignal } from "@preact/signals-react";
-import { If, Text, View } from "../../../ui/nsh";
+import { If, Text, View, type StyleObject } from "../../../ui/nsh";
 import { Input } from "../../../ui/input";
 import { Dot, Glyph, reduceMotion } from "../../../ui/glyphs";
 import { Mascot, mascotState } from "../../../ui/mascot";
+import { AGENT_COLOR, agentColorStyle } from "./agent-colors";
 import { token } from "../../../ui/tokens";
 import { K, t } from "../../../ui/i18n";
 import { useReactive } from "../../../ui/reactive";
@@ -59,6 +74,9 @@ const BRAILLE = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", 
 /** ticker 帧间隔（约 3s/帧，§5 目视定）与单帧行高（垂直 slide 的位移单位） */
 const TICKER_MS = 3000;
 const TICKER_H = 14;
+
+/** 树形缩进（✔ 定稿竖线引导）：agent → todos 的挂接样式——左移＋左竖线＋右留白 */
+const TREE_INDENT: StyleObject = { marginLeft: 14, paddingLeft: 10, borderLeft: `1px solid ${token("line")}` };
 
 /** when 谓词（layers[] 契约，单一函数）：两节并集——plan 有条目 ∨ runs 非空 ∨
  * open。投影未到不画（enabled unknown / 名册缺席）；open 计入保能力守恒（节开着
@@ -319,43 +337,92 @@ function NoPlanLine(props: { run: SubagentRun; now: number; openSheet: OpenSheet
   );
 }
 
-/** sub 组展开体：有 plan 投影画只读计划（散件道＋组），无投影降级状态行 */
+/** sub 组展开体（树形挂接）：竖线引导缩进容器；有 plan 投影画只读计划
+ * （散件道＋组微型行），无投影降级状态行——都在缩进容器内 */
 function SubPlanBody(props: { run: SubagentRun; now: number; openSheet: OpenSheet }) {
+  const runId = props.run.runId;
   const plan = props.run.plan;
-  if (!plan || !planHasItems(plan)) return <NoPlanLine run={props.run} now={props.now} openSheet={props.openSheet} />;
+  const has = !!plan && planHasItems(plan);
+  const loose = has ? plan!.todos : [];
+  const groups = has ? plan!.groups : [];
   return (
-    <View class="flex-col pb-1.5" style={{ gap: 2 }}>
-      <If when={plan.todos.length > 0}>
-        <Text class="px-3 pb-0.5 pt-1 text-[10.5px] font-medium uppercase text-faint">{t(K.plan.loose)}</Text>
-        {plan.todos.map((todo) => (
-          <ReadOnlyItem key={todo.id} runId={props.run.runId} todo={todo} />
+    <View testID={`subplan-tree-${runId}`} class="flex-col pb-1.5" style={{ gap: 2, ...TREE_INDENT }}>
+      <If when={!has}>
+        <NoPlanLine run={props.run} now={props.now} openSheet={props.openSheet} />
+      </If>
+      <If when={loose.length > 0}>
+        <Text class="px-3 pb-0.5 pt-1.5 text-[10.5px] text-faint">{t(K.plan.loose)}</Text>
+        {loose.map((todo) => (
+          <ReadOnlyItem key={todo.id} runId={runId} todo={todo} />
         ))}
       </If>
-      {plan.groups.map((group) => {
-        const status = planGroupStatus(group);
-        return (
-          <View key={group.id} testID={`subplan-group-${props.run.runId}-${group.id}`} class="mt-1.5">
-            <View class="flex-row items-center gap-2 border-b border-line px-3 pb-1 pt-2">
-              <Dot tint={status === "done" ? token("up") : status === "active" ? token("info") : token("faint")} size={6} />
-              <Text class="flex-1 text-[12px] font-semibold text-foreground" numberOfLines={1}>{group.title}</Text>
-              <Text class="text-[10px] text-faint">
-                {t(status === "done" ? K.plan.groupDone : status === "active" ? K.plan.groupActive : K.plan.groupPending)}
-              </Text>
-            </View>
-            {group.todos.map((todo) => (
-              <ReadOnlyItem key={todo.id} runId={props.run.runId} todo={todo} />
-            ))}
-          </View>
-        );
-      })}
+      {groups.map((group) => (
+        <View key={group.id}>
+          <MicroGroupRow testID={`subplan-group-${runId}-${group.id}`} title={group.title} status={planGroupStatus(group)} />
+          {group.todos.map((todo) => (
+            <ReadOnlyItem key={todo.id} runId={runId} todo={todo} />
+          ))}
+        </View>
+      ))}
     </View>
   );
 }
 
-/** 组头（主/sub 同构）：狐獴＋名 bold＋摘录＋verdict＋chip＋progress＋↗＋中止＋caret。
+/** 组的微型行（树形分区，主/sub 共用）：状态点＋组标题＋组状态文案——灰色小字，
+ * 不占交互位（原 border-b 组头行的紧凑化） */
+function MicroGroupRow(props: { testID: string; title: string; status: "pending" | "active" | "done" }) {
+  return (
+    <View testID={props.testID} class="mt-1 flex-row items-center gap-1.5 px-3 pb-0.5 pt-1.5">
+      <Dot tint={props.status === "done" ? token("up") : props.status === "active" ? token("info") : token("faint")} size={5} />
+      <Text class="min-w-0 flex-1 text-[11px] text-muted-foreground" numberOfLines={1} tooltip={props.title}>
+        {props.title}
+      </Text>
+      <Text class="flex-none text-[10px] text-faint">
+        {t(props.status === "done" ? K.plan.groupDone : props.status === "active" ? K.plan.groupActive : K.plan.groupPending)}
+      </Text>
+    </View>
+  );
+}
+
+/** 主 Agent 计划体（双形态共用）：散件道＋组微型行＋全部编辑能力（勾选重开/
+ * 删除/promote）。indented=true 包竖线引导缩进容器（agents-plan_todos 树形，
+ * testID agent-tree-main）；false 平铺（Plan todos 形态，testID plan-flat）。 */
+function MainPlanTodos(props: { sessionId: string; plan: TodoFile; indented: boolean }) {
+  return (
+    <View
+      testID={props.indented ? "agent-tree-main" : "plan-flat"}
+      class="flex-col pb-1.5"
+      style={props.indented ? { gap: 2, ...TREE_INDENT } : { gap: 2 }}
+    >
+      <If when={props.plan.todos.length > 0}>
+        <Text class="px-3 pb-0.5 pt-1.5 text-[10.5px] text-faint">{t(K.plan.loose)}</Text>
+        {props.plan.todos.map((todo) => (
+          <PlanItemRow
+            key={todo.id}
+            sessionId={props.sessionId}
+            todo={todo}
+            onPromote={() => void writeTodo(props.sessionId, { kind: "promote", id: todo.id })}
+          />
+        ))}
+      </If>
+      {props.plan.groups.map((group) => (
+        <View key={group.id}>
+          <MicroGroupRow testID={`plan-group-${group.id}`} title={group.title} status={planGroupStatus(group)} />
+          {group.todos.map((todo) => (
+            <PlanItemRow key={todo.id} sessionId={props.sessionId} todo={todo} />
+          ))}
+        </View>
+      ))}
+    </View>
+  );
+}
+
+/** 组头（主/sub 同构）：狐獴（专属色＋running 呼吸）＋名 bold（专属色）＋摘录＋verdict＋chip＋progress＋↗＋中止＋caret。
  * 主体与 caret 都是组开合钮；↗/中止是兄弟钮（独立不冒泡）。窄宽先缩摘录。 */
 function GroupHeader(props: {
   groupKey: string;
+  /** 身份色索引（agent-colors.ts）：主 0、子按 startedAt 升序——狐獴与名的着色 */
+  colorIndex: number;
   name: string;
   excerpt: string;
   verdict?: string;
@@ -368,7 +435,11 @@ function GroupHeader(props: {
 }) {
   const noPlan = props.progress.total === 0;
   return (
-    <View testID={`agent-group-${props.groupKey}`} class="flex-row items-center gap-2 border-b border-line px-3 pb-1 pt-2">
+    <View
+      testID={`agent-group-${props.groupKey}`}
+      class="flex-row items-center gap-2 border-b border-line px-3 pb-1 pt-2"
+      style={agentColorStyle(props.colorIndex)}
+    >
       {/* 主体 = 组开合钮（flex-1，摘录在其内先缩） */}
       <View
         role="button"
@@ -378,8 +449,16 @@ function GroupHeader(props: {
         class="min-w-0 flex-1 flex-row items-center gap-2 hover:bg-hover"
         onPress={props.onToggle}
       >
-        <Mascot state={mascotState(props.status)} size={14} tint={token("muted-foreground")} />
-        <Text class="flex-none text-[12px] font-semibold text-foreground">{props.name}</Text>
+        {/* 狐獴 = 身份节点：agent 专属色；running 呼吸（复用流式光标的 pulse
+            keyframes，1.6s；reduceMotion 关停，wrapper 恒挂保持 testID 稳定） */}
+        <View
+          testID={`agent-pulse-${props.groupKey}`}
+          class="flex-none"
+          style={{ animation: props.status === "running" && !reduceMotion() ? "pulse 1600ms ease-in-out infinite" : undefined }}
+        >
+          <Mascot state={mascotState(props.status)} size={14} tint={AGENT_COLOR} />
+        </View>
+        <Text class="flex-none text-[12px] font-semibold" style={{ color: AGENT_COLOR }}>{props.name}</Text>
         <Text class="min-w-0 flex-1 text-[11px] text-muted-foreground" numberOfLines={1} tooltip={props.excerpt}>
           {props.excerpt}
         </Text>
@@ -475,7 +554,16 @@ export function AgentPlanSection(props: {
   const finishedRuns = () =>
     runs().filter((run) => !isActive(run)).sort((a, b) => (b.settledAt ?? b.startedAt) - (a.settledAt ?? a.startedAt));
   const runningCount = () => runs().filter((run) => run.status === "running").length;
-  const settledCount = () => runs().filter((run) => run.status === "settled").length;
+  // 双形态开关（✔ 定稿）：有主 agent 以外的 agents 即 agents-plan_todos
+  const multiAgent = () => runs().length > 0;
+  // 「运行 n/m」chip 分子：主 Agent 按 mainStatus 计入（与 ticker 帧同一口径），名册全体计入分母
+  const runningTotal = () => (mainStatus() === "running" ? 1 : 0) + runningCount();
+  // agent 身份色索引：主 0，子按 startedAt 升序 1..n（settled 同序，颜色稳定）。
+  // 每渲染只排一次序（原实现每个 run 各排一次，O(n² log n)）
+  const colorIndexByRun = new Map(
+    [...runs()].sort((a, b) => a.startedAt - b.startedAt).map((run, i) => [run.runId, i + 1] as const),
+  );
+  const colorIndexOf = (runId: string): number => colorIndexByRun.get(runId) ?? 0;
 
   // ticker 帧序：主恒首（working 时），running sub 按 startedAt 升序；settled/queued 不播
   const frames = (): Frame[] => {
@@ -530,7 +618,8 @@ export function AgentPlanSection(props: {
     return () => clearInterval(timer);
   }, [props.open, hasRunning]);
 
-  // 组级开合 local signal：只存显式开合，缺省按状态（主/在飞展开、落定收起）
+  // 组级开合 local signal：只存显式开合，缺省全收起（✔ 多 Agent 态首次展开仅到
+  // agents 级，todos 二次点开对应 agent；节开合仍 store 单值风琴）
   const groupOpen = useSignal<Record<string, boolean>>({});
   const isOpen = (key: string, fallback: boolean) => groupOpen.value[key] ?? fallback;
   const toggleGroup = (key: string, fallback: boolean) => {
@@ -622,25 +711,43 @@ export function AgentPlanSection(props: {
                 {t(K.plan.disabled)}
               </Text>
             </If>
-            {/* 聚合去文本化：主 n/m · ⠹k（running）/ ✓k（全落定）；单行省略自适应 */}
-            <View
-              testID="agent-plan-agg"
-              tooltip={t(K.plan.aggLabel)}
-              accessibilityLabel={t(K.plan.aggLabel)}
-              class="flex-none flex-row items-center gap-1 text-[10px] text-faint"
-              style={{ whiteSpace: "nowrap" }}
-            >
-              <Text class="text-[10px] text-faint">{`${mainProg().done}/${mainProg().total}`}</Text>
-              <If when={runs().length > 0}>
-                <Text class="text-[10px] text-faint">{"·"}</Text>
-                {runningCount() > 0 ? (
-                  <Text class="text-[12px] leading-[12px]" style={{ color: token("brand") }}>{"⠹"}</Text>
-                ) : (
-                  <Glyph name="check" size={10} tint={token("up")} />
-                )}
-                <Text class="text-[10px] text-faint">{runningCount() > 0 ? runningCount() : settledCount()}</Text>
-              </If>
-            </View>
+            {/* 标题统计（✔ 定稿）：多 Agent 态两 chip「运行 n/m」「主任务 a/b」取代旧
+                聚合「n/m · ⠹k」；单 Agent 态保留主 n/m 聚合 */}
+            <If when={multiAgent()}>
+              <View
+                testID="agent-plan-run-chip"
+                tooltip={t(K.agentPlan.runStatLabel)}
+                accessibilityLabel={t(K.agentPlan.runStatLabel)}
+                class="flex-none items-center rounded-full border border-line bg-muted px-2 py-0.5"
+                style={{ whiteSpace: "nowrap" }}
+              >
+                <Text class="text-[10px] leading-[14px] text-muted-foreground">
+                  {t(K.agentPlan.runStat, { running: runningTotal(), total: runs().length + 1 })}
+                </Text>
+              </View>
+              <View
+                testID="agent-plan-main-chip"
+                tooltip={t(K.agentPlan.mainStatLabel)}
+                accessibilityLabel={t(K.agentPlan.mainStatLabel)}
+                class="flex-none items-center rounded-full border border-line bg-muted px-2 py-0.5"
+                style={{ whiteSpace: "nowrap" }}
+              >
+                <Text class="text-[10px] leading-[14px] text-muted-foreground">
+                  {t(K.agentPlan.mainStat, mainProg())}
+                </Text>
+              </View>
+            </If>
+            <If when={!multiAgent()}>
+              {/* 单 Agent 态没有 runs，聚合只剩主 n/m 一项——单件直达，不留空 wrapper */}
+              <Text
+                testID="agent-plan-agg"
+                tooltip={t(K.plan.aggLabel)}
+                accessibilityLabel={t(K.plan.aggLabel)}
+                class="flex-none text-[10px] text-faint"
+              >
+                {`${mainProg().done}/${mainProg().total}`}
+              </Text>
+            </If>
           </View>
         }
         body={
@@ -658,49 +765,28 @@ export function AgentPlanSection(props: {
                 </Text>
               </View>
             </If>
-            {/* 主 Agent 组恒首：现有 plan 全部编辑能力 */}
-            <If when={planReady && hasPlanItems}>
+            {/* 双形态（✔ 定稿）：仅主 Agent → Plan todos（平铺无组头）；有其他
+                agents → agents-plan_todos（「Pi Agent」树根第一组、todos 二次展开） */}
+            <If when={planReady && (multiAgent() || hasPlanItems)}>
               <View class="flex-col">
-                <GroupHeader
-                  groupKey="main"
-                  name={MAIN_AGENT}
-                  excerpt={mainExcerpt()}
-                  status={mainStatus()}
-                  progress={mainProg()}
-                  open={isOpen("main", true)}
-                  onToggle={() => toggleGroup("main", true)}
-                />
-                <If when={isOpen("main", true)}>
-                  <View class="flex-col pb-1.5" style={{ gap: 2 }}>
-                    <If when={(file()?.todos.length ?? 0) > 0}>
-                      <Text class="px-3 pb-0.5 pt-1 text-[10.5px] font-medium uppercase text-faint">{t(K.plan.loose)}</Text>
-                      {(file()?.todos ?? []).map((todo) => (
-                        <PlanItemRow
-                          key={todo.id}
-                          sessionId={props.sessionId}
-                          todo={todo}
-                          onPromote={() => void writeTodo(props.sessionId, { kind: "promote", id: todo.id })}
-                        />
-                      ))}
-                    </If>
-                    {(file()?.groups ?? []).map((group) => {
-                      const status = planGroupStatus(group);
-                      return (
-                        <View key={group.id} testID={`plan-group-${group.id}`} class="mt-1.5">
-                          <View class="flex-row items-center gap-2 border-b border-line px-3 pb-1 pt-2">
-                            <Dot tint={status === "done" ? token("up") : status === "active" ? token("info") : token("faint")} size={6} />
-                            <Text class="flex-1 text-[12px] font-semibold text-foreground" numberOfLines={1}>{group.title}</Text>
-                            <Text class="text-[10px] text-faint">
-                              {t(status === "done" ? K.plan.groupDone : status === "active" ? K.plan.groupActive : K.plan.groupPending)}
-                            </Text>
-                          </View>
-                          {group.todos.map((todo) => (
-                            <PlanItemRow key={todo.id} sessionId={props.sessionId} todo={todo} />
-                          ))}
-                        </View>
-                      );
-                    })}
-                  </View>
+                <If when={multiAgent()}>
+                  <GroupHeader
+                    groupKey="main"
+                    colorIndex={0}
+                    name={MAIN_AGENT}
+                    excerpt={mainExcerpt()}
+                    status={mainStatus()}
+                    progress={mainProg()}
+                    open={isOpen("main", false)}
+                    onToggle={() => toggleGroup("main", false)}
+                  />
+                </If>
+                <If when={(!multiAgent() || isOpen("main", false)) && hasPlanItems}>
+                  <MainPlanTodos
+                    sessionId={props.sessionId}
+                    plan={file() ?? { v: 1, todos: [], groups: [] }}
+                    indented={multiAgent()}
+                  />
                 </If>
                 <If when={!!failure()}>
                   <Text testID="plan-op-failed" class="px-3 pb-1.5 text-[10.5px] text-faint">
@@ -709,17 +795,18 @@ export function AgentPlanSection(props: {
                 </If>
               </View>
             </If>
-            {/* running sub 组（queued+running，startedAt 升序，默认展开） */}
+            {/* running sub 组（queued+running，startedAt 升序；✔ 默认收起，todos 二次展开） */}
             {activeRuns().map((run) => (
               <View key={run.runId} class="flex-col">
                 <GroupHeader
                   groupKey={run.runId}
+                  colorIndex={colorIndexOf(run.runId)}
                   name={run.agent}
                   excerpt={run.task}
                   status={run.status}
                   progress={run.plan ? planProgress(run.plan) : { done: 0, total: 0 }}
-                  open={isOpen(run.runId, true)}
-                  onToggle={() => toggleGroup(run.runId, true)}
+                  open={isOpen(run.runId, false)}
+                  onToggle={() => toggleGroup(run.runId, false)}
                   mirror={() => openSheet(run.captainId || props.sessionId, run.runId, run.task)}
                   stop={
                     run.stopControl
@@ -733,7 +820,7 @@ export function AgentPlanSection(props: {
                       : undefined
                   }
                 />
-                <If when={isOpen(run.runId, true)}>
+                <If when={isOpen(run.runId, false)}>
                   <SubPlanBody run={run} now={now} openSheet={openSheet} />
                 </If>
               </View>
@@ -743,6 +830,7 @@ export function AgentPlanSection(props: {
               <View key={run.runId} class="flex-col">
                 <GroupHeader
                   groupKey={run.runId}
+                  colorIndex={colorIndexOf(run.runId)}
                   name={run.agent}
                   excerpt={run.task}
                   verdict={run.verdict}

@@ -132,6 +132,11 @@
   --shadow-strong: rgba(20, 18, 40, 0.14);
   --shadow-inset: rgba(20, 18, 40, 0.06);
   --toast: #ffffff;
+  /* agent 身份色明度基准（composer/bars/agent-colors.ts 的 hsl 引用）：各基色还叠
+     一层明度补偿（青/橙压暗、靛提亮），合起来全 7 色 × 浅/深 × （background,
+     muted）≥4.5:1（门禁：agent-colors.test 对比度用例，改这里的值先跑它）。
+     [data-theme=dark] 整变量覆盖即自动跟随 */
+  --agent-fg-l: 42%;
 }
 
 [data-theme="dark"] {
@@ -184,6 +189,7 @@
   --shadow-strong: rgba(0, 0, 0, 0.55);
   --shadow-inset: rgba(0, 0, 0, 0.35);
   --toast: #1e1e23;
+  --agent-fg-l: 68%;
 }
 
 /* Tailwind 主题：inline 让 --color-* 直接引用上面的变量，切换 [data-theme]

@@ -6,6 +6,8 @@
  * 优先级、六态去文本化 chip 的 tooltip/aria 文案、狐獴状态映射、↗ 镜像单实例与
  * 三分交互（组头开合不误开页签/中止不冒泡）、sub 只读、无 plan 降级状态行、主 plan
  * 全部编辑能力、底栏添加/派发形、空态能力守恒、mascot 打包清单断言。
+ * 双形态（Plan todos ⇄ agents-plan_todos）、树形竖线挂接、agent 身份色、running
+ * 狐獴呼吸、标题两 chip 统计、三态图标守恒、默认展开到 agents 级的契约用例。
  * happy-dom 无布局：像素级观感（省略截断/垂直 slide 位移）留目视验收，不造假绿。
  */
 import { afterEach, beforeEach, describe, expect, jest, test } from "bun:test";
@@ -294,14 +296,29 @@ describe("折叠摘要 ticker", () => {
     expect(node("agent-plan-ticker")).not.toBeNull();
   });
 
-  test("spinner 任一 working 即转；聚合去文本化「n/m · ⠹k」", async () => {
+  test("spinner 任一 working 即转；多 Agent 态标题两 chip「运行 n/m」「主任务 a/b」取代旧聚合", async () => {
     await mountTicker();
     expect(node("agent-plan-spinner")).not.toBeNull();
-    const agg = node("agent-plan-agg")!;
-    // 主 PLAN：done 1 / total 4；running 2 → 「1/4 · ⠹2」
-    expect(agg.textContent).toContain("1/4");
-    expect(agg.textContent).toContain("2");
-    expect(agg.getAttribute("aria-label")).toContain("主计划进度");
+    // 旧聚合退役（✔ 定稿：两 chip 取代 n/m · ⠹k）
+    expect(node("agent-plan-agg")).toBeNull();
+    // 主 PLAN in_progress → 主 running 计 1 + 两 running sub = 3；名册全体 = 2 sub + 主 = 3
+    const run = node("agent-plan-run-chip")!;
+    expect(run.textContent).toContain("运行 3/3");
+    expect(run.getAttribute("title")).toContain("正在运行的 agents");
+    expect(run.getAttribute("aria-label")).toContain("正在运行的 agents");
+    // 主任务：PLAN done 1 / total 4
+    const main = node("agent-plan-main-chip")!;
+    expect(main.textContent).toContain("主任务 1/4");
+    expect(main.getAttribute("aria-label")).toContain("主 Agent 已完成任务数");
+  });
+
+  test("单 Agent 态（无子 agent）标题保留旧聚合 n/m，两 chip 不渲染", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp");
+    await bind(bridge, { plan: PLAN, runs: [] });
+    render(<Harness initialOpen />);
+    expect(node("agent-plan-agg")!.textContent).toContain("1/4");
+    expect(node("agent-plan-run-chip")).toBeNull();
+    expect(node("agent-plan-main-chip")).toBeNull();
   });
 });
 
@@ -326,8 +343,8 @@ describe("展开体分组与组级开合", () => {
     // 落定最新在前：run-i(230) → run-a(220) → run-f(210) → run-s(200)
     const finished = groups.filter((g) => ["run-s", "run-f", "run-a", "run-i"].includes(g));
     expect(finished).toEqual(["run-i", "run-a", "run-f", "run-s"]);
-    // 主/在飞默认展开（subplan 项在）；落定默认收起（subplan 项不在）
-    expect(node("subplan-item-run-r-s-2")).not.toBeNull();
+    // ✔ 多 Agent 态首次展开仅到 agents 级：全组默认收起（todos 须二次展开）
+    expect(node("subplan-item-run-r-s-2")).toBeNull();
     expect(node("subplan-item-run-s-d-1")).toBeNull();
   });
 
@@ -397,15 +414,15 @@ describe("六态去文本化 chip + 狐獴状态映射", () => {
     expect(mascotState("queued")).toBe("default");
   });
 
-  test("主 Agent 同映射：在飞 thinking、全完成 happy", async () => {
+  test("主 Agent 同映射：在飞 thinking、全完成 happy（多 Agent 态才有主组头）", async () => {
     const bridge = new FakeSessionBridge(SESSION, "/tmp");
-    await bind(bridge, { plan: PLAN, runs: [] });
+    await bind(bridge, { plan: PLAN, runs: [RUN_A1] });
     const { container } = render(<Harness initialOpen />);
     // 主组头狐獴存在（状态映射由 mascotState 单测覆盖，这里验主组也画狐獴）
     expect(node("agent-head-main")!.querySelector("svg")).not.toBeNull();
     cleanup(); resetStore();
     const b2 = new FakeSessionBridge(SESSION, "/tmp");
-    await bind(b2, { plan: PLAN_ALL_DONE, runs: [] });
+    await bind(b2, { plan: PLAN_ALL_DONE, runs: [RUNS[2]!] });
     render(<Harness initialOpen />);
     expect(node("agent-head-main")!.querySelector("svg")).not.toBeNull();
     expect(container).not.toBeNull();
@@ -450,6 +467,8 @@ describe("↗ 镜像入口与三分交互（§7）", () => {
   test("中止方点独立不冒泡：点中止不开页签、不收合组；带 execution 上桥、在途不重发", async () => {
     const { bridge, opened } = await mountOpen();
     const abortLines = () => bridge.sent.filter((l) => JSON.parse(l).type === "_zu/subagents/abort");
+    act(() => fireEvent.click(node("agent-head-run-r")!)); // ✔ 默认收起：先二次展开
+    expect(node("subplan-item-run-r-s-2")).not.toBeNull();
     act(() => fireEvent.click(node("subagent-abort-run-r")!));
     expect(abortLines()).toHaveLength(1);
     expect(JSON.parse(abortLines()[0]!)).toMatchObject({ runId: "run-r", execution: "exec-r" });
@@ -472,7 +491,8 @@ describe("↗ 镜像入口与三分交互（§7）", () => {
 
   test("no-plan 状态行 ↗ 同动作；settled 收起态组头仍有 ↗", async () => {
     const { opened } = await mountOpen();
-    // run-q 无 plan → 状态行 ↗
+    // run-q 无 plan → 展开后状态行 ↗（✔ 默认收起）
+    act(() => fireEvent.click(node("agent-head-run-q")!));
     expect(node("subagent-noplan-run-q")).not.toBeNull();
     act(() => fireEvent.click(node("subagent-noplan-mirror-run-q")!));
     expect(opened).toEqual([[SESSION, "run-q", "查一下入口"]]);
@@ -503,6 +523,7 @@ describe("sub 组只读 + 无 plan 降级", () => {
     const bridge = new FakeSessionBridge(SESSION, "/tmp");
     await bind(bridge);
     render(<Harness initialOpen />);
+    act(() => fireEvent.click(node("agent-head-run-r")!)); // ✔ 默认收起：先二次展开
     const tog = node("subplan-toggle-run-r-s-2")!;
     expect(tog.getAttribute("role")).not.toBe("button");
     expect(tog.getAttribute("aria-checked")).toBe("false");
@@ -521,6 +542,7 @@ describe("sub 组只读 + 无 plan 降级", () => {
     const bridge = new FakeSessionBridge(SESSION, "/tmp");
     await bind(bridge);
     render(<Harness initialOpen />);
+    act(() => fireEvent.click(node("agent-head-run-q")!)); // ✔ 默认收起：先二次展开
     const line = node("subagent-noplan-run-q")!;
     expect(line.textContent).toContain("s"); // 时长
     expect(line.textContent).toContain("查一下入口"); // 摘录回退任务
@@ -657,6 +679,92 @@ describe("底栏派发形（现 subagents 节派发形迁入）", () => {
       await tick();
     });
     expect(node("subagent-op-failed")!.textContent).toContain("unknown agent: ghost");
+  });
+});
+
+describe("双形态 + 树形挂接 + agent 身份色 + 呼吸（✔ 定稿）", () => {
+  test("仅主 Agent 退化为 Plan todos：无组头平铺直达，无缩进引导容器", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp");
+    await bind(bridge, { plan: PLAN, runs: [] });
+    render(<Harness initialOpen />);
+    expect(node("agent-group-main")).toBeNull();
+    expect(node("agent-head-main")).toBeNull();
+    expect(node("plan-item-t-1")).not.toBeNull();
+    expect(node("plan-flat")).not.toBeNull();
+    expect(node("agent-tree-main")).toBeNull();
+  });
+
+  test("有子 agent 升级为 agents-plan_todos：主恒首、todos 二次展开、竖线引导容器", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp");
+    await bind(bridge, { plan: PLAN, runs: [RUN_A1] });
+    render(<Harness initialOpen />);
+    const groups = Array.from(document.body.querySelectorAll("[data-testid^=agent-group-]")).map(
+      (el) => el.getAttribute("data-testid")!.replace("agent-group-", ""),
+    );
+    expect(groups[0]).toBe("main");
+    // ✔ 默认收起：todos 不画；二次展开后树形容器在（含竖线引导 border-left）
+    expect(node("plan-item-t-1")).toBeNull();
+    act(() => fireEvent.click(node("agent-head-main")!));
+    const tree = node("agent-tree-main")!;
+    expect(node("plan-item-t-1")).not.toBeNull();
+    expect((tree as HTMLElement).style.borderLeft).toContain("var(--line)");
+    // 组标题微型行在（原 border-b 组头行的紧凑化，testID 守恒）
+    expect(node("plan-group-g-1")).not.toBeNull();
+  });
+
+  test("agent 身份色：主 0、子按 startedAt 升序；组头挂 --agent-h/--agent-s 变量", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp");
+    await bind(bridge, { plan: EMPTY_PLAN, runs: [RUN_A1, RUN_A2] });
+    render(<Harness initialOpen />);
+    const styleOf = (id: string) => (node(`agent-group-${id}`) as HTMLElement).getAttribute("style") ?? "";
+    expect(styleOf("main")).toContain("--agent-h");
+    expect(styleOf("run-a1")).toContain("--agent-s");
+    // 主 0 / 子 1、2：色相彼此不同（startedAt 100/200 升序分配）
+    expect(styleOf("main")).not.toBe(styleOf("run-a1"));
+    expect(styleOf("run-a1")).not.toBe(styleOf("run-a2"));
+    // 组头名着色引用（AGENT_COLOR = hsl(var(--agent-h) …)）
+    expect(node("agent-head-main")!.textContent).toContain("Pi Agent");
+  });
+
+  test("狐獴着身份色走 CSS：stroke 恒 currentColor，tint 落 style.color（展示属性吃不了 var()）", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp");
+    await bind(bridge, { plan: EMPTY_PLAN, runs: [RUN_A1] });
+    render(<Harness initialOpen />);
+    const svg = node("agent-head-main")!.querySelector("svg")!;
+    // tint 是 hsl(var(--agent-h) …)：只有 CSS 属性（style.color）能解析 var()，
+    // 写成展示属性 stroke="var(...)" 会被忽略并回落到 none（狐獴整个隐形）；
+    // 早期就这么踩过，故两件一起断言（只查 svg 存在盖不住这类退化）。
+    expect(svg.style.color).toContain("var(--agent-h)");
+    expect(svg.style.color).toContain("var(--agent-shift)");
+    expect(svg.querySelector("g")?.getAttribute("stroke")).toBe("currentColor");
+  });
+
+  test("running 狐獴呼吸动画：running 挂 pulse、settled 不挂；reduceMotion 关停", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp");
+    await bind(bridge, { plan: EMPTY_PLAN, runs: [RUN_A1, RUNS[2]!] });
+    render(<Harness initialOpen />);
+    expect((node("agent-pulse-run-a1") as HTMLElement).style.animation).toContain("pulse");
+    expect((node("agent-pulse-run-s") as HTMLElement).style.animation).toBe("");
+    cleanup(); resetStore();
+    reducedMotion.value = true;
+    const b2 = new FakeSessionBridge(SESSION, "/tmp");
+    await bind(b2, { plan: EMPTY_PLAN, runs: [RUN_A1] });
+    render(<Harness initialOpen />);
+    expect((node("agent-pulse-run-a1") as HTMLElement).style.animation).toBe("");
+  });
+
+  test("todo 三态图标守恒：done 绿底白勾 / in_progress 蓝点 / pending 空心（树形改造不动 PlanToggle）", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp");
+    await bind(bridge, { plan: PLAN, runs: [] });
+    render(<Harness initialOpen />);
+    // t-1 done：aria-checked=true 且有白勾 svg
+    expect(node("plan-toggle-t-1")!.getAttribute("aria-checked")).toBe("true");
+    expect(node("plan-toggle-t-1")!.querySelector("svg")).not.toBeNull();
+    // t-2 in_progress：非 checked 但有蓝点（内部元素）
+    expect(node("plan-toggle-t-2")!.getAttribute("aria-checked")).toBe("false");
+    expect(node("plan-toggle-t-2")!.children.length).toBeGreaterThan(0);
+    // t-4 pending：空心（无内部元素）
+    expect(node("plan-toggle-t-4")!.children.length).toBe(0);
   });
 });
 
