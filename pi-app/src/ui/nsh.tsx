@@ -106,9 +106,12 @@ interface BaseProps {
   id?: string;
 }
 
-/** 指针事件：Pi 模块用的是 onPress（nsh 声明的名字）；disabled 拦截按下 */
+/** 指针事件：Pi 模块用的是 onPress（nsh 声明的名字）；disabled 拦截按下。
+ * 处理器可收合成鼠标事件（init-loadout 的 ×/菜单要在冒泡道上
+ * stopPropagation，挡掉 chip 的点击与 document 级的「点外收起」）；
+ * 键盘激活（Enter/Space）不带事件。 */
 export interface PressProps {
-  onPress?: () => void;
+  onPress?: (event?: ReactMouseEvent<HTMLElement>) => void;
   disabled?: boolean;
 }
 
@@ -136,7 +139,7 @@ function pressHandlers(props: PressProps & { role?: string }): {
       ? undefined
       : (event) => {
           if (selectingInside(event.currentTarget)) return;
-          press();
+          press(event);
         },
     // role=button 的 View 键盘可达：Tab 停驻、Enter/Space 触发（评审⑥；
     // theme.css 的 [role=button]:focus-visible 底色高亮由此才命中得了）

@@ -4,6 +4,7 @@
 import React, { useEffect, useState } from "react";
 import { render, Static, Box, Text } from "ink";
 import type { Renderer, BundleEvent, Progress } from "../events";
+import { appendOut } from "./out-tail";
 
 interface StaticItem {
   key: string;
@@ -31,7 +32,7 @@ interface State {
 
 const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const SILENCE_MS = 3000;
-const OUT_TAIL = 3;
+const OUT_TAIL = 6;
 
 function Bar({ p }: { p: Progress }) {
   if (p.total > 0) {
@@ -173,9 +174,7 @@ export class InkRenderer implements Renderer {
         break;
       case "out":
         if (this.state.active?.id === e.id) {
-          this.state.active.out.push({ line: e.line, err: e.err, benign: e.benign });
-          if (this.state.active.out.length > 50) this.state.active.out.shift();
-          this.state.active.lastOutputAt = Date.now();
+          appendOut(this.state.active, e);
         }
         break;
       case "progress":

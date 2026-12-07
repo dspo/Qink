@@ -44,7 +44,8 @@ export type GlyphName =
   | "search"
   | "sort"
   | "code"
-  | "copy";
+  | "copy"
+  | "lock";
 
 /** 描边路径（M/H/V/L/C/A 指令，坐标与 ui.tsx 的 Canvas 调用一一对应）；
  * stop / more 全靠填充，这里没有它们的条目 */
@@ -83,6 +84,8 @@ const STROKES: Partial<Record<GlyphName, string>> = {
   sort: "M4 6 H16 M4 10 H12 M4 14 H8",
   code: "M7.5 6.5 L3.5 10 L7.5 13.5 M12.5 6.5 L16.5 10 L12.5 13.5 M11.5 4.5 L8.5 15.5",
   alert: "M10 8.5 V12",
+  // 锁（核心扩展锁定项在树/列表行的持久标识）：锁梁 + 锁体（体是圆角矩形，见 SHAPES）
+  lock: "M7 9.5 V7.5 A3 3 0 0 1 13 7.5 V9.5",
   gear: "",
 };
 
@@ -105,6 +108,7 @@ const SHAPES: Partial<Record<GlyphName, ReactNode>> = {
   sidebar: <rect x="3.5" y="4" width="13" height="12" rx="2" />,
   search: <circle cx="8.8" cy="8.8" r="4.6" />,
   alert: <path d="M10 3.5 L17 16.5 L3 16.5 Z" />,
+  lock: <rect x="5.5" y="9.5" width="9" height="6.5" rx="1.5" />,
 };
 
 /** gear 的八根辐条（ui.tsx 的循环生成，落到一条 path） */

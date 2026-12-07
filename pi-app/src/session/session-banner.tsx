@@ -7,6 +7,12 @@
  * boot 数据来——新建对话与 resume 的历史会话都发（Pi 语义本来就重装载，
  * 对齐 Pi TUI 的启动横幅，User 定案），`pi <version>` 前缀仍不画（版本号
  * 在 hello 应答里、宿主消费，缝留在这里）。
+ *
+ * 初始化 loadout 明细（issue_21 挂点 + issue_24 两态同 UI）：有投影时明细区
+ * 画六面树/列表（LoadoutEditorFaces，交互语义见 init-loadout.tsx）——
+ * editable=true 编辑态、editable=false（首条已定稿/历史会话）**同结构只读**
+ * （编辑控件消失、折叠保留、分区头「已定稿·只读」锁标、已移除项剪除），
+ * 警告/未信任区照旧；没有投影（旧后端/拉取未答）走原文本分支，一字不改。
  */
 import { signal } from "@preact/signals-core";
 import { If, Text, View } from "../ui/nsh";
@@ -15,15 +21,20 @@ import { SHEET_FONT } from "../ui/fonts";
 import { token } from "../ui/tokens";
 import { K, t } from "../ui/i18n";
 import { bootPhases, viewFor } from "../store/sessions";
+import { loadoutFor } from "../store/loadout";
 import type { ResourcesBootState } from "../bridge/types";
 import { useReactive } from "../ui/reactive";
 import { extensionLabels } from "./extension-names";
+import { LoadoutEditorFaces } from "./init-loadout";
 
 /** 每个 session id 一个开合位（List 的 header 也会被窗口化，状态不放在行里） */
 const open = signal<Record<string, boolean>>({});
 
 function toggle(id: string): void {
-  open.value = { ...open.value, [id]: !open.value[id] };
+  // 缺省是展开（?? true）：取反要对「生效状态」取，不能对 undefined 取
+  //（!undefined === true，首次点击会原地踏步——loadout 投影把摘要行变成
+  // 可折叠后才暴露的旧伤）
+  open.value = { ...open.value, [id]: !(open.value[id] ?? true) };
 }
 
 /** 最近一次装载的资源清单（new 与 resume 都算，resume 以最后一次为准） */
@@ -80,8 +91,15 @@ export function SessionBanner(props: { sessionId: string; banner?: () => undefin
       !bootNow.trusted
     );
   };
-  // 没有事实就不画 banner（从不画假的「0 个技能」行）
-  if (!model() && !thinking() && !hasDetail()) return null;
+  // 初始化 loadout 明细（issue_24 两态同 UI）：有投影就画六面树/列表（editable
+  // 驱动编辑态/定稿态只读），没有投影（旧后端/拉取未答）走原文本分支
+  const loadout = () => loadoutFor(props.sessionId);
+  // 可折叠判据（review 修复）：boot 明细或 loadout 投影任一存在即可折叠——
+  // role/hover/onPress/caret/明细门同用一个谓词，不再各算各的（有投影无
+  // boot 明细的会话此前摘要行点了没反应、也不可见 caret）
+  const expandable = () => hasDetail() || !!loadout();
+  // 没有事实就不画 banner（从不画假的「0 个技能」行）；loadout 投影也算事实
+  if (!model() && !thinking() && !expandable()) return null;
   // 明细默认展开：Pi TUI 的启动横幅就是全量可见（User 照它对齐），点摘要行可折叠
   const isOpen = () => open.value[props.sessionId] ?? true;
   // 摘要行右侧的紧凑计数：有警告才点亮警告计数
@@ -98,12 +116,12 @@ export function SessionBanner(props: { sessionId: string; banner?: () => undefin
   return (
     <View testID="session-banner" style={{ gap: 4, paddingBottom: 6, userSelect: "text" }}>
       <View
-        role={hasDetail() ? "button" : undefined}
+        role={expandable() ? "button" : undefined}
         testID="session-banner-toggle"
         accessibilityLabel={summary()}
         tooltip={summary()}
-        class={hasDetail() ? "flex-row items-center gap-2 rounded-md px-0.5 py-1 hover:bg-hover focus-visible:bg-hover" : "flex-row items-center gap-2 rounded-md px-0.5 py-1"}
-        onPress={hasDetail() ? () => toggle(props.sessionId) : undefined}
+        class={expandable() ? "flex-row items-center gap-2 rounded-md px-0.5 py-1 hover:bg-hover focus-visible:bg-hover" : "flex-row items-center gap-2 rounded-md px-0.5 py-1"}
+        onPress={expandable() ? () => toggle(props.sessionId) : undefined}
       >
         <If when={!!model()}>
           {() => (
@@ -127,12 +145,38 @@ export function SessionBanner(props: { sessionId: string; banner?: () => undefin
             {counts()}
           </Text>
         </If>
-        <If when={hasDetail()}>
+        <If when={expandable()}>
           <Glyph name={isOpen() ? "caret-down" : "caret-right"} size={9} tint={token("faint")} />
         </If>
       </View>
-      <If when={hasDetail() && isOpen()}>
+      <If when={expandable() && isOpen()}>
         {() => {
+          // 有投影：六面树/列表分区（LoadoutEditorFaces）替代三段名单，两态同
+          // UI（editable 驱动编辑控件/剪除/锁标）；警告/未信任只读区照旧。
+          // 没有投影（旧后端/拉取未答）：原文本分支，渲染一字不改
+          const faces = loadout()?.faces;
+          if (faces) {
+            const bootNow = boot();
+            const warnings = bootNow?.skillWarnings ?? [];
+            return (
+              <View testID="session-banner-detail" style={{ gap: 8, paddingLeft: 12 }}>
+                <LoadoutEditorFaces sessionId={props.sessionId} faces={faces} editable={loadout()?.editable === true} />
+                <If when={warnings.length > 0}>
+                  <BannerSection
+                    label={t(K.banner.warnings, { count: warnings.length })}
+                    body={warnings
+                      .map((warning) => (warning.path ? `${warning.path}\n${warning.message}` : warning.message))
+                      .join("\n")}
+                  />
+                </If>
+                <If when={bootNow && !bootNow.trusted}>
+                  <Text class="text-[13px] leading-[18px] text-destructive" style={{ fontFamily: SHEET_FONT }}>
+                    {t(K.session.bootUntrusted)}
+                  </Text>
+                </If>
+              </View>
+            );
+          }
           const bootNow = boot()!;
           return (
             <View testID="session-banner-detail" style={{ gap: 8, paddingLeft: 12 }}>

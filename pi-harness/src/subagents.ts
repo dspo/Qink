@@ -41,6 +41,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { abortClassificationExtension } from "./extensions/abort-classification";
 import { zuStateDir } from "./settings";
+import type { SubagentLoadoutOverride } from "@steer/pi-contracts";
 import type {
   SubagentMirrorFace,
   SubagentMirrorRecord,
@@ -146,6 +147,10 @@ export interface AgentDefinition {
   /** `max_turns`：工具调用超过这么多轮就收尾/中止。 */
   maxTurns?: number;
   source: "builtin" | "personal" | "project";
+  /**
+   * 定义文件全路径（issue_24 loadout 树的来源分组用）；builtin 无文件，缺省。
+   */
+  path?: string;
 }
 
 /** 子会话的一轮之后 runner 要做什么（`max_turns` 节流）。 */
@@ -284,6 +289,7 @@ function readAgents(dir: string, source: AgentDefinition["source"]): AgentDefini
         thinking: typeof frontmatter.thinking === "string" ? frontmatter.thinking : undefined,
         ...(maxTurns === undefined ? {} : { maxTurns }),
         source,
+        path: join(dir, name),
       });
     } catch {
       // 坏定义跳过；同名的 builtin 仍在。
@@ -742,6 +748,18 @@ export class SubagentManager {
   private disposed = false;
   private seq = 0;
   private readonly runner: SubagentRunner;
+  /**
+   * 本对话的 spawn override（issue_21 loadout）：定义名 → 模型/档位。优先级
+   * 本对话 override > 定义 frontmatter > captain 默认——后两级本来就是
+   * runner 的解析链，这里只在定义上覆写第一级。
+   */
+  private readonly agentOverrides = new Map<string, SubagentLoadoutOverride>();
+  /**
+   * 本对话的移除集（issue_24 loadout subagents 面）：runtime 定稿时传入。
+   * 命中者在定义解析处按未知名字拒绝（复用 unknownAgent 形状）——移除是
+   * dispatch 期生效，不重跑发现。
+   */
+  private readonly agentRemovals = new Set<string>();
 
   constructor(
     private host: SubagentHost,
@@ -753,6 +771,43 @@ export class SubagentManager {
   /** 是否有在飞的运行（含排队）；mux 的空闲判定据此把主会话算作 busy。 */
   hasLiveRuns(): boolean {
     return this.live.size > 0;
+  }
+
+  /**
+   * 载入本对话的 spawn override（loadout 定稿时由 runtime 调）：null 值清除
+   * 该名的 override，其余按名覆盖（部分字段与既有 override 合并）。
+   */
+  applyAgentOverrides(overrides: Record<string, SubagentLoadoutOverride | null>): void {
+    for (const [name, value] of Object.entries(overrides)) {
+      if (value === null) {
+        this.agentOverrides.delete(name);
+        continue;
+      }
+      const merged = { ...this.agentOverrides.get(name), ...value };
+      if (merged.model === undefined && merged.thinking === undefined) this.agentOverrides.delete(name);
+      else this.agentOverrides.set(name, merged);
+    }
+  }
+
+  /**
+   * 载入本对话的移除集（issue_24 loadout 定稿时由 runtime 调，review 修复）：
+   * 整体替换为定稿投影的 subagents 移除集。命中者 spawn/resume 一律按未知
+   * 名字拒绝——名单口径与 definitionFor 一致（trim + 小写）。
+   */
+  applyAgentRemovals(removals: ReadonlySet<string>): void {
+    this.agentRemovals.clear();
+    for (const name of removals) this.agentRemovals.add(name.trim().toLowerCase());
+  }
+
+  /** 定义 + 本对话 override 的有效定义（无 override 时原样返回，不拷贝）。 */
+  private definitionWithOverrides(definition: AgentDefinition): AgentDefinition {
+    const override = this.agentOverrides.get(definition.name);
+    if (!override) return definition;
+    return {
+      ...definition,
+      ...(override.model !== undefined ? { model: override.model } : {}),
+      ...(override.thinking !== undefined ? { thinking: override.thinking } : {}),
+    };
   }
 
   private nextRunId(): string {
@@ -793,17 +848,22 @@ export class SubagentManager {
 
   /**
    * 大小写不敏感、忽略首尾空白；不做模糊或别名匹配，避免误派。命中时返回
-   * 定义本身，运行记录的 `agent` 因此总是规范名。
+   * 定义本身，运行记录的 `agent` 因此总是规范名。本对话移除集命中 = 未命中
+   * （issue_24）：调用方抛 unknownAgent，形状与真未知一致。
    */
   private definitionFor(agents: AgentDefinition[], name: string): AgentDefinition | null {
     const wanted = name.trim().toLowerCase();
     if (!wanted) return null;
+    if (this.agentRemovals.has(wanted)) return null;
     return agents.find((agent) => agent.name.toLowerCase() === wanted) ?? null;
   }
 
-  /** 未命中时把当前可用的名字（含项目 agent）一并告诉模型。 */
+  /** 未命中时把当前可用的名字（含项目 agent，剔除已移除者）一并告诉模型。 */
   private unknownAgent(name: string, agents: AgentDefinition[]): Error {
-    const available = agents.map((agent) => agent.name).join(", ");
+    const available = agents
+      .filter((agent) => !this.agentRemovals.has(agent.name.toLowerCase()))
+      .map((agent) => agent.name)
+      .join(", ");
     return new Error(`unknown agent: ${name}; available: ${available || "(none)"}`);
   }
 
@@ -984,7 +1044,10 @@ export class SubagentManager {
   }
 
   private async execute(entry: LiveRun): Promise<void> {
-    const { run, captain, definition, task, resume } = entry;
+    const { run, captain, task, resume } = entry;
+    // spawn 期解析（issue_21）：本对话 override 覆写定义 frontmatter，captain
+    // 默认仍由 runner 兜底（definition.model/thinking 缺省时的回落链不动）。
+    const definition = this.definitionWithOverrides(entry.definition);
     try {
       const result = await this.runner.run({
         run,

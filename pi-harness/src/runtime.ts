@@ -34,10 +34,18 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { existsSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
-import type { ContextUsageSnapshot, ModelsBootData, ResourcesBootData, SessionActivity, SessionLiveState, ZuJsonAgentSessionEvent } from "@steer/pi-contracts";
+import type { ContextUsageSnapshot, ModelsBootData, ResourcesBootData, SessionActivity, SessionLiveState, SessionLoadout, SubagentLoadoutOverride, ZuJsonAgentSessionEvent } from "@steer/pi-contracts";
+import type { LoadoutFaceEdit, LoadoutFaceId } from "@steer/pi-contracts";
 import { visiblePromptOf } from "./userselect";
 import { hostExtensionsFirst } from "./host-extensions";
 import { suggestFiles } from "./files";
+import {
+  SessionLoadoutState,
+  captureLoadoutCatalog,
+  emptyLoadoutCatalog,
+  modelLevelsOf,
+  type LoadoutCatalog,
+} from "./loadout";
 import type { BootProgressReporter, SessionRuntime } from "./mux";
 import type { SubagentMirrorSource } from "./subagent-mirror";
 import { OFFICIAL_BUILTIN_EXTENSIONS } from "./official";
@@ -181,11 +189,12 @@ function sharedModelRuntime(agentDir: string, log: (line: string) => void): Prom
  * 装配一个会话跑在其上的 services。导出供 `precedence.test.ts` 用真装载器
  * 验证优先级，生产路径只经 `PiSessionRuntime.attach` 调用。
  * `onResourcesLoaded`：资源装载完成的回调（清单在装载器手里，装配内部发出，
- * attach 把它桥接为 onProgress 的 resources 阶段），测试不传即无副作用。
+ * attach 接住后在会话建出时补齐 tools/mcps/subagents 三面再桥接为 onProgress
+ * 的 resources 阶段——工具清单要读会话注册表），测试不传即无副作用。
  */
 export async function assembleServices(
   options: PiRuntimeOptions,
-  onResourcesLoaded?: (data: ResourcesBootData) => void,
+  onResourcesLoaded?: (data: Omit<ResourcesBootData, "tools" | "mcps" | "subagents">) => void,
 ): Promise<AgentSessionServices> {
   const agentDir = options.agentDir ?? getAgentDir();
   // 信任的判定在装载器发现项目资源后（resourceLoaderReloadOptions）进行，
@@ -387,6 +396,40 @@ export interface SubagentsSurface {
   manager: SubagentManager;
 }
 
+/**
+ * 标题写面构造（attach 与 loadout 重建共用）：关掉 title 扩展时不调用。
+ * 权威从会话条目恢复；写入口优先扩展 appendEntry（才发 entry_appended），
+ * 镜像原生 sessionName。complete 读会话当前模型（重建后指向新会话）。
+ */
+function buildTitleSurface(input: {
+  session: AgentSession;
+  manager: SessionManager;
+  titleBridge: TitleExtensionHost;
+  log: (line: string) => void;
+}): SessionTitleSurface {
+  const modelRuntime = input.session.modelRuntime;
+  return new SessionTitleSurface({
+    entries: input.manager.getEntries(),
+    append: (customType, data) => {
+      if (input.titleBridge.appendEntry) input.titleBridge.appendEntry(customType, data);
+      else input.manager.appendCustomEntry(customType, data);
+    },
+    mirrorName: (name) => input.session.setSessionName(name),
+    ...(modelRuntime
+      ? {
+          complete: (context: Parameters<typeof modelRuntime.completeSimple>[1], options?: { signal?: AbortSignal }) => {
+            const model = input.session.model;
+            // 无模型（未配置/切换中）：空应答 → 解析回 null，保留 first_input
+            if (!model) return Promise.resolve({ content: [] });
+            // 标题是装饰性小请求：限输出上限、思考压到最低档，压成本
+            return modelRuntime.completeSimple(model, context, { ...options, maxTokens: 256, reasoning: "minimal" });
+          },
+        }
+      : {}),
+    log: input.log,
+  });
+}
+
 /** 一个会话的计划引导端口：空闲判定、打断、`zu.plan.note` 注入。 */
 function todosSurfaceFor(
   session: Pick<AgentSession, "isIdle" | "abort" | "sendCustomMessage">,
@@ -420,28 +463,97 @@ function parseQueueEntries(value: unknown): QueueSteerEntry[] | null {
   return entries;
 }
 
+// ── `_zu/loadout/set` 的形状校验（issue_21）──────────────────────────
+
+/** 六个面在 set 命令上的键（与 contracts 的 SessionLoadout.faces 同名） */
+const LOADOUT_FACE_KEYS = ["context", "skills", "tools", "mcps", "extensions"] as const;
+
+type FaceEditParse = { invalid: false; edit?: LoadoutFaceEdit } | { invalid: true };
+
+/** 一面的编辑形状：{ remove?, add? }，各为字符串数组；缺席合法。 */
+function faceEditOf(value: unknown): FaceEditParse {
+  if (value === undefined) return { invalid: false };
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return { invalid: true };
+  const stringList = (input: unknown): string[] | null => {
+    if (input === undefined) return [];
+    if (!Array.isArray(input) || !input.every((item) => typeof item === "string")) return null;
+    return input as string[];
+  };
+  const raw = value as { remove?: unknown; add?: unknown };
+  const remove = stringList(raw.remove);
+  const add = stringList(raw.add);
+  if (remove === null || add === null) return { invalid: true };
+  return { invalid: false, edit: { remove, add } };
+}
+
+type OverridesParse = { invalid: false; overrides?: Record<string, SubagentLoadoutOverride | null> } | { invalid: true };
+
+/** subagent override 形状：名字 → { model?, thinking? } | null；值须是字符串。 */
+function overridesOf(value: unknown): OverridesParse {
+  if (value === undefined) return { invalid: false };
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return { invalid: true };
+  const overrides: Record<string, SubagentLoadoutOverride | null> = {};
+  for (const [name, entry] of Object.entries(value as Record<string, unknown>)) {
+    if (entry === null) {
+      overrides[name] = null;
+      continue;
+    }
+    if (typeof entry !== "object") return { invalid: true };
+    const raw = entry as { model?: unknown; thinking?: unknown };
+    if (raw.model !== undefined && typeof raw.model !== "string") return { invalid: true };
+    if (raw.thinking !== undefined && typeof raw.thinking !== "string") return { invalid: true };
+    overrides[name] = {
+      ...(raw.model !== undefined ? { model: raw.model } : {}),
+      ...(raw.thinking !== undefined ? { thinking: raw.thinking } : {}),
+    };
+  }
+  return { invalid: false, overrides };
+}
+
 export class PiSessionRuntime implements SessionRuntime {
   readonly id: string;
   readonly cwd: string;
   private readonly out: (line: string) => void;
   private readonly log: (line: string) => void;
-  private readonly services: AgentSessionServices;
-  private readonly session: AgentSession;
+  // services 与 session 在 loadout 定稿时整体换新（issue_21）：首条 prompt 前
+  // Pi 不落盘，重建无损；换绑面见 rebuildWithLoadout。
+  private services: AgentSessionServices;
+  private session: AgentSession;
   private readonly uiChannel: UIDialogChannel;
-  private readonly answers?: AnswerRegistry;
-  private readonly todos: TodosSurface;
+  private answers?: AnswerRegistry;
+  private todos: TodosSurface;
   private readonly subagents?: SubagentsSurface;
-  private readonly queue?: QueueSurface;
-  private readonly title?: SessionTitleSurface;
+  private queue?: QueueSurface;
+  private title?: SessionTitleSurface;
   private readonly context: ContextCompositionTracker;
   private readonly now: () => number;
   /** 状态根（settings.ts 的 zuStateDir）：todos 与模型选择 sidecar 共用同一派生 */
   private readonly stateDir: string;
+  // ── loadout（issue_21）：attach 捕捉的目录 + pending 编辑 + 定稿旗标 ──
+  private loadoutCatalog: LoadoutCatalog = emptyLoadoutCatalog();
+  private loadoutState = new SessionLoadoutState(emptyLoadoutCatalog());
+  private loadoutFinalized = false;
+  /** 首条 prompt 并发到达时，重建串行化（第二个 prompt 等第一个定稿完） */
+  private loadoutChain: Promise<void> = Promise.resolve();
+  // attach 建好的桥/引用，注入到实例供重建换绑（测试直构保持 null，换绑跳过）
+  private sessionRef: { session: AgentSession | null } | null = null;
+  private servicesRef: { services: AgentSessionServices | null } | null = null;
+  private askBridge: AskExtensionHost | null = null;
+  private queueHost: QueueExtensionHost | null = null;
+  private titleBridge: TitleExtensionHost | null = null;
+  // attach 装配输入的存档：重建期 assembleRebuiltServices 用（工厂簇、技能根、
+  // 已判定的项目信任——重建不再走询问）
+  private rebuildExtensionFactories: InlineExtension[] | null = null;
+  private rebuildSkillPaths: string[] | null = null;
+  private loadoutTrusted = true;
+  /** 原始装配选项：todosSurfaceFor 与标题面重建要用（cwd/log 等） */
+  private readonly runtimeOptions: PiRuntimeOptions;
   // 首条消息前的选择记忆（issue_9）是否在盘上：置位期间盯着会话文件出现，
   // 一出现就回收 sidecar（SDK 持久化接管）。dispose 不回收——跨重启正是它服务的窗口。
   private modelMemoryLive = false;
   private disposed = false;
-  private readonly unsubscribe: () => void;
+  // loadout 重建会换会话对象：重订阅后回填（构造器置初值）
+  private unsubscribe: () => void = () => {};
   // 容器行活态（控制面 activity 通知）：最后一轮主 agent 是否以 error 结束，
   // 与最近一次事件的活动时刻。lastTurnFailed 以最后一条 assistant message_end
   // 的 stopReason 重算（error 置位、其余清位），agent_start 清位；
@@ -482,6 +594,7 @@ export class PiSessionRuntime implements SessionRuntime {
     this.cwd = options.cwd;
     this.out = options.out;
     this.log = options.log;
+    this.runtimeOptions = options;
     this.services = services;
     this.session = session;
     this.uiChannel = uiChannel ?? new UIDialogChannel(options.out, options.log, `runtime ${options.id}`);
@@ -497,30 +610,34 @@ export class PiSessionRuntime implements SessionRuntime {
     this.context = context ?? new ContextCompositionTracker({ now: this.now });
     this.lastActiveAt = this.now();
     // 事件：每个事件一行，经线上形式转换后从本会话的输出口出去；
-    // 同时记进在途一轮的缓存，供页面重载后的 open 重放
-    this.unsubscribe = session.subscribe((event: AgentSessionEvent) => {
-      const line = JSON.stringify(toWireEvent(event, this.measureUsageForRelay(event)));
-      this.recordTurnLine(line, event.type);
-      this.trackActivity(event);
-      // 首条消息落盘（会话文件真正出现；sessionFile 属性在新建时就有值，
-      // 只是文件未写）→ 选择记忆交还 SDK 持久化，sidecar 回收
-      if (this.modelMemoryLive && this.sessionPersisted()) {
-        this.modelMemoryLive = false;
-        // 记忆是旁路增强：回收失败（如 Windows 文件占用 EBUSY）只记日志，
-        // 绝不能吞掉本帧事件线。残留 sidecar 由 attach 的有文件路径兜底回收。
-        try {
-          clearModelMemory(this.id, this.stateDir);
-        } catch (error) {
-          this.log(`回收 ${this.id} 的选择记忆失败（${String(error)}），忽略`);
-        }
+    // 同时记进在途一轮的缓存，供页面重载后的 open 重放。
+    // loadout 重建会换会话对象：处理器只读 this.session，重订阅即可换绑。
+    this.unsubscribe = session.subscribe((event: AgentSessionEvent) => this.onSessionEvent(event));
+  }
+
+  /** 事件中继（构造器与 loadout 重建共用）：线上转换 + 缓存 + 活态 + 记忆回收 */
+  private onSessionEvent(event: AgentSessionEvent): void {
+    const line = JSON.stringify(toWireEvent(event, this.measureUsageForRelay(event)));
+    this.recordTurnLine(line, event.type);
+    this.trackActivity(event);
+    // 首条消息落盘（会话文件真正出现；sessionFile 属性在新建时就有值，
+    // 只是文件未写）→ 选择记忆交还 SDK 持久化，sidecar 回收
+    if (this.modelMemoryLive && this.sessionPersisted()) {
+      this.modelMemoryLive = false;
+      // 记忆是旁路增强：回收失败（如 Windows 文件占用 EBUSY）只记日志，
+      // 绝不能吞掉本帧事件线。残留 sidecar 由 attach 的有文件路径兜底回收。
+      try {
+        clearModelMemory(this.id, this.stateDir);
+      } catch (error) {
+        this.log(`回收 ${this.id} 的选择记忆失败（${String(error)}），忽略`);
       }
-      this.out(line);
-      if (event.type === "agent_settled") {
-        // 回合落定：运行中排队的计划备注现在发出。用户自己 abort 的落定
-        // 只冲刷不唤醒——用户说停，计划备注不能靠开一轮来推翻它。
-        void this.todos.steer.flush(!event.aborted);
-      }
-    });
+    }
+    this.out(line);
+    if (event.type === "agent_settled") {
+      // 回合落定：运行中排队的计划备注现在发出。用户自己 abort 的落定
+      // 只冲刷不唤醒——用户说停，计划备注不能靠开一轮来推翻它。
+      void this.todos.steer.flush(!event.aborted);
+    }
   }
 
   /** 建立或附着：有会话文件就附着，没有就按同一个 id 新建 */
@@ -608,6 +725,29 @@ export class PiSessionRuntime implements SessionRuntime {
           models: available.length,
         });
       }
+      // resources 阶段的清单在装配内部读装载器（context/skills/extensions 与
+      // 警告、trusted）；tools/mcps/subagents 三面（issue_21）要等会话对象建出
+      // （工具清单读会话注册表）才齐——这里先接住，会话建出后富化再发。
+      let resourcesBoot: Omit<ResourcesBootData, "tools" | "mcps" | "subagents"> | undefined;
+      // 字节稳定的提示节在前，然后是 artifacts 守卫（tool_call 处理器，
+      // 常开不进注册表），之后是派发工具、组合出来的宿主扩展（visualize
+      // 在其中，可被 disabledExtensions 关掉）与调用方追加的工厂；
+      // assembleServices 再把整簇 inline 前移到用户包之前。
+      // 同一份工厂簇存档到 runtime：loadout 重建期 assembleRebuiltServices 复用。
+      const extensionFactoriesForAttach: InlineExtension[] = [
+        promptSectionExtension("zu-dispatch", DISPATCH_RULE, options.log),
+        promptSectionExtension("zu-artifacts", ARTIFACTS_RULE, options.log),
+        artifactsExtension(options.log),
+        // 正确性守卫（常开不进注册表）：setup 窗口 abort 的 error 收口改判
+        abortClassificationExtension(() => sessionRef.session),
+        dispatchExtension(subagentManager, options.id, () => sessionRef.session?.isIdle ?? true, subagentNotes),
+        ...composed.factories,
+        ...(options.extensionFactories ?? []),
+      ];
+      const skillPathsForAttach =
+        composed.skillDirs.length > 0 || (options.additionalSkillPaths?.length ?? 0) > 0
+          ? [...composed.skillDirs, ...(options.additionalSkillPaths ?? [])]
+          : null;
       const services = await assembleServices({
         ...options,
         agentDir,
@@ -619,24 +759,11 @@ export class PiSessionRuntime implements SessionRuntime {
                   .then((response) => response.cancelled !== true && response.confirmed === true),
             }
           : {}),
-        // 字节稳定的提示节在前，然后是 artifacts 守卫（tool_call 处理器，
-        // 常开不进注册表），之后是派发工具、组合出来的宿主扩展（visualize
-        // 在其中，可被 disabledExtensions 关掉）与调用方追加的工厂；
-        // assembleServices 再把整簇 inline 前移到用户包之前
-        extensionFactories: [
-          promptSectionExtension("zu-dispatch", DISPATCH_RULE, options.log),
-          promptSectionExtension("zu-artifacts", ARTIFACTS_RULE, options.log),
-          artifactsExtension(options.log),
-          // 正确性守卫（常开不进注册表）：setup 窗口 abort 的 error 收口改判
-          abortClassificationExtension(() => sessionRef.session),
-          dispatchExtension(subagentManager, options.id, () => sessionRef.session?.isIdle ?? true, subagentNotes),
-          ...composed.factories,
-          ...(options.extensionFactories ?? []),
-        ],
-        ...(composed.skillDirs.length > 0 || (options.additionalSkillPaths?.length ?? 0) > 0
-          ? { additionalSkillPaths: [...composed.skillDirs, ...(options.additionalSkillPaths ?? [])] }
-          : {}),
-      }, options.onProgress ? (data) => options.onProgress!("resources", data) : undefined);
+        extensionFactories: extensionFactoriesForAttach,
+        ...(skillPathsForAttach ? { additionalSkillPaths: skillPathsForAttach } : {}),
+      }, (data) => {
+        resourcesBoot = data;
+      });
       servicesRef.services = services;
       // Pi 在首条消息之前不落盘：附着一个空会话会失败，这时按同一个 id 新建
       const existing = findPiSessionFile(options.id, agentDir);
@@ -717,34 +844,12 @@ export class PiSessionRuntime implements SessionRuntime {
       const queueSurface = queueEnabled ? queueSurfaceFor(created.session, options.log) : undefined;
       queueHost.current = queueSurface?.ledger ?? null;
       // 标题写面：尊重扩展开关——关掉则不建写面、不跑 sidecar（不花用户
-      // 的钱），改名回落原生。启用时权威从会话条目恢复；写入口优先扩展
-      // appendEntry（才发 entry_appended），镜像原生 sessionName。
+      // 的钱），改名回落原生。
       const titleEnabled = composed.factories.some(
         (factory) => (factory as { name?: string }).name === "zu:title",
       );
-      // 会话自己的模型运行时（boot progress 的 models 阶段另有共享同名变量）
-      const titleModelRuntime = created.session.modelRuntime;
       const title = titleEnabled
-        ? new SessionTitleSurface({
-            entries: manager.getEntries(),
-            append: (customType, data) => {
-              if (titleBridge.appendEntry) titleBridge.appendEntry(customType, data);
-              else manager.appendCustomEntry(customType, data);
-            },
-            mirrorName: (name) => created.session.setSessionName(name),
-            ...(titleModelRuntime
-              ? {
-                  complete: (context: Parameters<typeof titleModelRuntime.completeSimple>[1], options?: { signal?: AbortSignal }) => {
-                    const model = created.session.model;
-                    // 无模型（未配置/切换中）：空应答 → 解析回 null，保留 first_input
-                    if (!model) return Promise.resolve({ content: [] });
-                    // 标题是装饰性小请求：限输出上限、思考压到最低档，压成本
-                    return titleModelRuntime.completeSimple(model, context, { ...options, maxTokens: 256, reasoning: "minimal" });
-                  },
-                }
-              : {}),
-            log: options.log,
-          })
+        ? buildTitleSurface({ session: created.session, manager, titleBridge, log: options.log })
         : undefined;
       const runtime = new PiSessionRuntime(
         services,
@@ -759,6 +864,34 @@ export class PiSessionRuntime implements SessionRuntime {
         contextTracker,
       );
       runtime.modelMemoryLive = modelMemoryLive;
+      // loadout（issue_21）：桥/引用注入实例（首条 prompt 重建会话时换绑用），
+      // 捕捉全量目录，resources 阶段的 boot payload 富化 tools/mcps/subagents
+      // 三面后发出（仍先于本会话的 open 应答）。
+      runtime.sessionRef = sessionRef;
+      runtime.servicesRef = servicesRef;
+      runtime.askBridge = askBridge;
+      runtime.queueHost = queueHost;
+      runtime.titleBridge = titleBridge;
+      if (resourcesBoot) {
+        const catalog = captureLoadoutCatalog({
+          services,
+          session: created.session,
+          cwd: options.cwd,
+          agentDir,
+          projectTrusted: resourcesBoot.trusted,
+        });
+        runtime.loadoutCatalog = catalog;
+        runtime.loadoutState = new SessionLoadoutState(catalog);
+        runtime.loadoutTrusted = resourcesBoot.trusted;
+        runtime.rebuildExtensionFactories = extensionFactoriesForAttach;
+        runtime.rebuildSkillPaths = skillPathsForAttach;
+        options.onProgress?.("resources", {
+          ...resourcesBoot,
+          tools: catalog.tools,
+          mcps: catalog.mcps,
+          subagents: catalog.subagents,
+        });
+      }
       // ask 的等待 = 信箱公告 + 活等待者；推送不另造命令（Q35）：公告条目
       // 经原生 entry_appended 到页面，答案从 `_zu/ask/answer` 或 supersede 回。
       askBridge.current = {
@@ -1097,6 +1230,19 @@ export class PiSessionRuntime implements SessionRuntime {
       switch (type) {
         // ── 对话 ──
         case "prompt": {
+          // 首条消息受理即 loadout 定稿（issue_21）：pending 编辑一次性注入
+          // 会话创建（此前 Pi 不落盘，重建无损）。重建串行化——并发首条 prompt
+          // 只重建一次。无编辑的快路径不引入 await：受理时机与 Pi 原生 RPC
+          // 一致（prompt 同步到达，preflight 立刻可回）。
+          if (!this.loadoutFinalized) {
+            if (this.loadoutState.isEmpty()) {
+              this.loadoutFinalized = true;
+            } else {
+              const finalize = this.loadoutChain.then(() => this.applyLoadoutBeforePrompt());
+              this.loadoutChain = finalize.catch(() => {});
+              await finalize;
+            }
+          }
           // 用户敲了自己的下一句：每个待答交互工具以 supersede 哨兵结算（工具
           // 回 pending ack），这条消息接管本轮。
           this.answers?.supersedeAll();
@@ -1482,6 +1628,66 @@ export class PiSessionRuntime implements SessionRuntime {
         this.reply(commandId, type, result);
         return;
       }
+      case "_zu/loadout/get": {
+        // 六面投影 + editable（issue_21）：编辑是 pending（本地投影即时画，
+        // boot 不重放 resources），首条 prompt 受理时定稿。
+        this.reply(commandId, type, this.loadoutProjection());
+        return;
+      }
+      case "_zu/loadout/set": {
+        // 竞速收口（review 修复）：finalize 挂起期间到达的 set 排到链后——
+        // 链上定稿完成后 editable 判定才见真值，不再抢在重建前改 pending。
+        // 链空闲时已 resolve，无编辑窗口的 set 不引入额外延迟。
+        await this.loadoutChain;
+        if (!this.loadoutEditable()) {
+          this.reply(commandId, type, "loadout 已定稿（首条消息已发送）：初始化只读，再改请新开会话", false);
+          return;
+        }
+        const edit: Partial<Record<LoadoutFaceId, LoadoutFaceEdit>> = {};
+        for (const face of LOADOUT_FACE_KEYS) {
+          const parsed = faceEditOf(command[face]);
+          if (parsed.invalid) {
+            this.reply(commandId, type, `${face} 必须是 { remove?: string[], add?: string[] }`, false);
+            return;
+          }
+          if (parsed.edit) edit[face] = parsed.edit;
+        }
+        const subagents =
+          typeof command.subagents === "object" && command.subagents !== null
+            ? (command.subagents as Record<string, unknown>)
+            : undefined;
+        let overrides: Record<string, SubagentLoadoutOverride | null> | undefined;
+        if (command.subagents !== undefined && !subagents) {
+          this.reply(commandId, type, "subagents 必须是 { remove?, add?, overrides? }", false);
+          return;
+        }
+        if (subagents) {
+          const parsed = overridesOf(subagents.overrides);
+          if (parsed.invalid) {
+            this.reply(commandId, type, "subagents.overrides 必须是 { [name]: { model?, thinking? } | null }", false);
+            return;
+          }
+          overrides = parsed.overrides;
+          const faceParsed = faceEditOf(subagents);
+          if (faceParsed.invalid) {
+            this.reply(commandId, type, "subagents 必须是 { remove?, add?, overrides? }", false);
+            return;
+          }
+          if (faceParsed.edit) edit.subagents = faceParsed.edit;
+        }
+        // MCP 工具目录活读（review 修复）：planMcpName 的双粒度校验吃当前
+        // getAllTools 的 mcp__ 工具（捕捉期底稿恒空，晚注册的工具由此可编辑）
+        this.loadoutState.refreshMcpTools(this.session.getAllTools().map((tool) => tool.name));
+        const result = this.loadoutState.apply({ ...edit, ...(overrides !== undefined ? { subagents: { ...edit.subagents, overrides } } : {}) });
+        if (!result.ok) {
+          this.reply(commandId, type, result.error, false);
+          return;
+        }
+        // override 直达 manager：spawn 期消费（本对话 override > 定义 > captain 默认）
+        if (overrides) this.subagents?.manager.applyAgentOverrides(overrides);
+        this.reply(commandId, type, this.loadoutProjection());
+        return;
+      }
       default:
         this.reply(commandId, type || "unknown", `unknown command: ${type}`, false);
     }
@@ -1657,6 +1863,190 @@ export class PiSessionRuntime implements SessionRuntime {
   private sessionPersisted(): boolean {
     const file = this.session.sessionFile;
     return file !== undefined && existsSync(file);
+  }
+
+  // ── loadout（issue_21）：可编辑窗口、投影与首条 prompt 定稿 ──────────
+
+  /**
+   * 初始化还可编辑：首条 prompt 未受理（定稿旗标未置）且会话未落盘。
+   * 两个条件任一满足即只读——旗标覆盖「已重建但文件尚未写」的窗口。
+   */
+  private loadoutEditable(): boolean {
+    return !this.loadoutFinalized && !this.sessionPersisted();
+  }
+
+  private loadoutProjection(): SessionLoadout {
+    // MCP 工具目录活读（review 修复）：捕捉早于 bindExtensions，底稿的
+    // mcpTools 恒空——投影前用活工具表重算（晚注册的 mcp__ 工具进树/双粒度）
+    this.loadoutState.refreshMcpTools(this.session.getAllTools().map((tool) => tool.name));
+    const projection = this.loadoutState.projection(this.loadoutEditable());
+    // per-model thinking 档随面返回（popover effort 选项来源，User 定稿：不硬编码七档）
+    projection.faces.subagents.levels = modelLevelsOf(this.services.modelRuntime.getAvailableSnapshot());
+    return projection;
+  }
+
+  /**
+   * 首条 prompt 受理前的定稿：有 pending 编辑就把会话按编辑重建一次（零丢失，
+   * 见 rebuildWithLoadout）。失败降级为按全量 loadout 继续受理本轮（stderr
+   * 记原因），绝不把用户的首条消息变成失败应答。无论成败此后只读。
+   */
+  private async applyLoadoutBeforePrompt(): Promise<void> {
+    if (this.loadoutFinalized) return; // 并发首条 prompt：重建只跑一次
+    try {
+      if (!this.loadoutState.isEmpty()) await this.rebuildWithLoadout();
+    } catch (error) {
+      this.log(
+        `[runtime ${this.id}] loadout 应用失败，按全量初始化继续：${error instanceof Error ? error.message : String(error)}`,
+      );
+    } finally {
+      // subagents 面移除集交给 manager（review 修复）：set 只写投影，dispatch
+      // 期的拒绝靠它生效——重建成败都传（降级全量时移除仍然成立，拒绝语义
+      // 在 manager 不在重建）。命名口径与 definitionFor 一致（trim+小写）。
+      this.subagents?.manager.applyAgentRemovals(this.loadoutState.removedOf("subagents"));
+      this.loadoutFinalized = true;
+    }
+  }
+
+  /**
+   * 按 pending loadout 重建会话（首条 prompt 前，Pi 未落盘）：
+   * - **全新 services**：经 createAgentSessionServices 重装，过滤走 SDK 原生
+   *   seam（skillsOverride/agentsFilesOverride/extensionsOverride）。不能复用
+   *   旧 services 的 loader：它的扩展 runtime 是旧会话建出的，旧会话 dispose
+   *   会把共享 runtime 染成 stale（粘性），新会话跟着报废；全新 services 自带
+   *   全新 runtime，旧会话即可安全释放。
+   * - createAgentSessionFromServices 注入 excludeTools（被移除工具 + 被移除
+   *   MCP server 的 `mcp__<server>__*` 工具集）；模型与档位带到新会话；
+   * - 换绑事件中继、派发/abort 分类守卫的会话引用、ask 信箱、todos/queue/
+   *   title 面（按生效扩展集重建），最后释放旧会话并绑定扩展。
+   * subagent override 在 set 时已载入 manager，移除集在定稿收尾传入
+   *（applyAgentRemovals，重建成败都生效），spawn 期直接消费。
+   */
+  private async rebuildWithLoadout(): Promise<void> {
+    const manager = this.session.sessionManager;
+    if (!manager) throw new Error("session manager unavailable");
+    const previous = this.session;
+    const state = this.loadoutState;
+    const removedExtensions = state.removedOf("extensions");
+    const services = await this.assembleRebuiltServices();
+    // 竞速守卫（review 修复）：装配期间 runtime 已 dispose——旧会话已由
+    // dispose 释放，新 services 尚未绑会话可直接弃置；此后不再碰 previous
+    //（disposed 会话的 model/level 读取不可靠）。
+    if (this.disposed) return;
+    for (const diagnostic of services.diagnostics) {
+      this.log(`${diagnostic.type}: ${diagnostic.message}`);
+    }
+    const model = previous.model;
+    const thinkingLevel = previous.thinkingLevel;
+    const excludeTools = state.excludeTools();
+    const created = await createAgentSessionFromServices({
+      services,
+      sessionManager: manager,
+      ...(model ? { model: model as AnyModel } : {}),
+      ...(excludeTools.length > 0 ? { excludeTools } : {}),
+    });
+    const session = created.session;
+    // 竞速守卫（review 修复）：会话已建但尚未换绑——release 它再中止，否则
+    // 新会话泄漏（this.session 仍指旧会话，dispose 只会释放到旧的那个）。
+    if (this.disposed) {
+      session.dispose();
+      return;
+    }
+    // 批量消费语义（issue_8）与 attach 同款：内存直设，不写全局设置
+    session.agent.steeringMode = "all";
+    session.agent.followUpMode = "all";
+    if (thinkingLevel !== undefined) session.setThinkingLevel(thinkingLevel);
+    // 换绑：事件中继重订阅（处理器读 this.session），引用与桥换新
+    this.unsubscribe();
+    this.services = services;
+    this.session = session;
+    this.unsubscribe = session.subscribe((event: AgentSessionEvent) => this.onSessionEvent(event));
+    if (this.sessionRef) this.sessionRef.session = session;
+    if (this.servicesRef) this.servicesRef.services = services;
+    if (this.answers) {
+      this.answers = new AnswerRegistry(manager, INTERACTIVE_TOOLS, {
+        inject: lateAnswerInjector(session),
+        append: (customType, data) => {
+          if (this.askBridge?.appendEntry) this.askBridge.appendEntry(customType, data);
+          else manager.appendCustomEntry(customType, data);
+        },
+        log: this.log,
+      });
+      if (this.askBridge) {
+        this.askBridge.current = {
+          ask: (request) =>
+            new Promise((resolve) => {
+              this.answers?.announce(request.toolCallId, { questions: request.questions }, resolve);
+            }),
+        };
+      }
+    }
+    // todos/queue/title 面按生效扩展集重建（settings 关掉的本来就不在清单里）
+    const effectiveExtensions = this.loadoutCatalog.extensions.filter((path) => !removedExtensions.has(path));
+    const zuInline = (name: string): boolean => effectiveExtensions.includes(`<inline:zu:${name}>`);
+    this.todos.steer.clear();
+    this.todos = todosSurfaceFor(session, this.runtimeOptions, this.stateDir, zuInline("todos"));
+    if (this.queueHost) {
+      const queueSurface = zuInline("queue") ? queueSurfaceFor(session, this.log) : undefined;
+      this.queue = queueSurface;
+      this.queueHost.current = queueSurface?.ledger ?? null;
+    }
+    this.title?.dispose();
+    this.title = this.titleBridge && zuInline("title")
+      ? buildTitleSurface({ session, manager, titleBridge: this.titleBridge, log: this.log })
+      : undefined;
+    // 旧会话最后释放：runner 失效、shutdown 处理器跑一遍（新 services 的
+    // 扩展 runtime 是独立的，不受这次 invalidate 染污）
+    previous.dispose();
+    try {
+      await session.bindExtensions({
+        mode: "rpc",
+        uiContext: this.uiContext(),
+        abortHandler: () => {
+          void session.abort();
+        },
+        onError: (failure) => {
+          this.log(`extension error in ${this.id}: ${failure.event}: ${String(failure.error)}`);
+        },
+      });
+    } catch (error) {
+      this.log(`bindExtensions failed for ${this.id}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    // 这里不再查 disposed：换绑早已完成，this.session 已是新会话——期间的
+    // dispose() 会释放它，无泄漏窗口可守。
+  }
+
+  /**
+   * 重建期的 services 装配：与 attach 同一簇工厂与技能根，叠加 loadout 过滤
+   * （SDK 的 override seam）。信任已在 attach 判定，显式传入不再询问；
+   * 不发 resources 进度（boot 不重放，页面的 pending 投影即时画）。
+   */
+  private async assembleRebuiltServices(): Promise<AgentSessionServices> {
+    const state = this.loadoutState;
+    const removedSkills = state.removedOf("skills");
+    const removedContext = state.removedOf("context");
+    const removedExtensions = state.removedOf("extensions");
+    const trusted = this.loadoutTrusted;
+    const settingsManager = SettingsManager.create(this.cwd, this.services.agentDir, { projectTrusted: trusted });
+    return createAgentSessionServices({
+      cwd: this.cwd,
+      agentDir: this.services.agentDir,
+      settingsManager,
+      modelRuntime: this.services.modelRuntime,
+      resourceLoaderOptions: {
+        extensionFactories: [...OFFICIAL_BUILTIN_EXTENSIONS, ...(this.rebuildExtensionFactories ?? [])],
+        extensionsOverride: (base) => ({
+          ...hostExtensionsFirst(base),
+          extensions: hostExtensionsFirst(base).extensions.filter((extension) => !removedExtensions.has(extension.path)),
+        }),
+        skillsOverride: (base) => ({ ...base, skills: base.skills.filter((skill) => !removedSkills.has(skill.name)) }),
+        agentsFilesOverride: (base) => ({
+          agentsFiles: base.agentsFiles.filter((file) => !removedContext.has(file.path)),
+        }),
+        ...(this.rebuildSkillPaths && this.rebuildSkillPaths.length > 0
+          ? { additionalSkillPaths: this.rebuildSkillPaths }
+          : {}),
+      },
+    });
   }
 
   /** 组一条应答并写出去；没有 data 时省略 data 字段 */

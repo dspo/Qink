@@ -29,6 +29,12 @@ export type BootState = {
   extensions: string[];
   extensionErrors: string[];
   trusted: boolean;
+  /** 工具名全量（contracts ResourcesBootData 的新三面，issue_21；旧宿主缺省） */
+  tools?: string[];
+  /** MCP server 名 */
+  mcps?: string[];
+  /** 子代理定义名 */
+  subagents?: string[];
   elapsedMs: number;
 };
 

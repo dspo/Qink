@@ -188,7 +188,13 @@ export interface ModelsBootData {
   models: number;
 }
 
-/** resources 阶段：上下文 + 技能 + 扩展装载完成。SDK 一次 reload 装完三者，无法更细 */
+/**
+ * resources 阶段：上下文 + 技能 + 扩展装载完成。SDK 一次 reload 装完三者，
+ * 无法更细；tools/mcps/subagents 三面（issue_21）是同一装载期的发现结果：
+ * 工具清单在会话创建后读（内建 + 扩展已注册者，`mcp__*` 另见 mcps），
+ * MCP server 与子代理定义从各自目录读。这些面是初始化 loadout 编辑的
+ * 全量目录底稿（`_zu/loadout/get` 的 available 同源）。
+ */
 export interface ResourcesBootData {
   /** 上下文文件路径（AGENTS.md 一类，含全局与祖先链） */
   contextFiles: string[];
@@ -202,6 +208,12 @@ export interface ResourcesBootData {
   extensionErrors: string[];
   /** 项目信任判定结果；false = 未信任，项目本地设置/扩展/技能未装载 */
   trusted: boolean;
+  /** 工具名全量（会话注册的内建与扩展工具；`mcp__*` 工具不在本面） */
+  tools: string[];
+  /** MCP server 名（全局 mcp.json + 受信项目 .pi/mcp.json，项目同名覆盖） */
+  mcps: string[];
+  /** 子代理定义名（builtin + personal + 受信项目） */
+  subagents: string[];
 }
 
 /**

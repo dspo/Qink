@@ -320,6 +320,9 @@ describe("附着进度 op:progress", () => {
         extensions: [],
         extensionErrors: [],
         trusted: true,
+        tools: ["read", "bash"],
+        mcps: [],
+        subagents: ["worker"],
       });
       return new FakeRuntime(id, cwd, out);
     });

@@ -44,6 +44,7 @@ import {
 import { connectSessionBridge } from "../bridge/qwebchannel";
 import type { BootState, SessionBridge } from "../bridge/types";
 import { RpcClient, RpcFailure } from "../rpc/client";
+import { loadSessionLoadout, sessionLoadouts } from "./loadout";
 import {
   branchRowIds,
   emptyTranscript,
@@ -992,6 +993,9 @@ export function bindBridge(bridge: SessionBridge): void {
     bridge.onBootProgress((state) => {
       if (!state) return;
       bootPhases.value = [...bootPhases.value, state];
+      // 初始化 loadout 的拉取时机之一（issue_21）：resources 到达（六面目录
+      // 就绪）即拉——编辑面板在播报清单旁候着。拉不到不建投影，诚实缺面板
+      if (state.phase === "resources") void loadSessionLoadout(id);
     }),
     // 外壳主题跟随桥：绑定即初值，NOTIFY 信号驱动切换（不读 prefers-color-scheme）
     bridge.onDarkChanged((value) => (dark.value = value)),
@@ -1074,7 +1078,8 @@ export function unbind(): void {
 }
 
 
-function clientOf(): RpcClient | null {
+/** 绑定中的 RpcClient（loadout 等邻接 store 模块也走这条道发命令） */
+export function clientOf(): RpcClient | null {
   return binding?.client ?? null;
 }
 
@@ -1153,6 +1158,9 @@ async function loadSnapshot(id: string, client: RpcClient): Promise<void> {
     void loadPlan(id);
     // 名册的初始装载：横幅有运行才画，面板打开也只在有投影后画内容
     void loadSubagents(id);
+    // 初始化 loadout 的另一拉取时机（issue_21）：open 的快照落定即拉——
+    // boot 播报缺席（快路径 attach）时面板仍有着落
+    void loadSessionLoadout(id);
     if (stateUsable) void loadThinkingLevels(id);
   });
 }
@@ -2247,6 +2255,12 @@ function turnCommand(
       // 内容（含 quotes）留在乐观行、错误挂视图——与纯文本失败同款纪律，
       // 话不悄悄丢，也不 restore 回作用域（避免与乐观行重复）
       recordSentSelectionComments(id, quotes);
+      // prompt ACK（受理）即 loadout 定稿（issue_21）：此刻重拉投影——后端已
+      // 定稿，应答必是 editable:false，横幅明细由编辑态转同结构只读（issue_24
+      // 两态同 UI：控件消失、结构保留；编辑窗口 = 会话就绪 → 首条 prompt）。
+      // 排队/引导道不走这里（它们只在已有首条之后发生，投影早已定稿）；
+      // 重拉幂等，定稿前的 ACK 也无害
+      if (type === "prompt") void loadSessionLoadout(id);
     })
     .catch((failure: unknown) => {
       batch(() => {
@@ -2548,6 +2562,7 @@ export function resetStore(): void {
   compositionDirty.clear();
   sessionSubagents.value = {};
   subagentAbortPending.value = {};
+  sessionLoadouts.value = {};
   pendingUi.value = {};
   attentionRequest.value = null;
   attentionSeq = 0;

@@ -32,6 +32,12 @@
  * composer `@` 文件补全：`_zu/files/suggest` 以会话 cwd 枚举子树文件（git 仓库
  * 走 ls-files、否则带忽略启发式遍历，进程内 per-cwd 缓存 + TTL），模糊匹配
  * 与排序在后端完成，页面把相对路径渲染成候选行。
+ *
+ * session 初始化 loadout：`_zu/loadout/get|set` 读写六面（Context/Skills/
+ * Tools/MCPs/Extensions/Subagents）的 pending 编辑；默认全量目录，首条消息
+ * 受理时一次性定稿，此后只读（issue_21）。编辑的生效是会话级：pending 在
+ * 首条 prompt 注入会话创建（资源过滤 + 工具排除 + MCP 工具集排除 + subagent
+ * override），boot 不重放 resources 阶段。
  */
 
 import type { JsonAgentSessionEvent, RpcImageContent } from "./rpc";
@@ -365,6 +371,123 @@ export interface FilesSuggestData {
   truncated: boolean;
 }
 
+// ── session 初始化 loadout（_zu/loadout/*，issue_21 阶段 A） ────────────────
+//
+// pi session 的初始化资源六面（Context/Skills/Tools/MCPs/Extensions/Subagents）
+// 在首条消息发送前可编辑：默认 loadout = 全量目录，编辑即移除/加回；首条
+// prompt 受理时一次性定稿（pending 编辑注入会话创建），此后只读——再改需
+// 新会话。Skills 语义 = 索引增删（name/description/path 进 system prompt 索引，
+// SKILL.md 全文由模型按需 read，无全文预载）；Subagents 另有 per-session
+// 模型/档位 override，优先级 本对话 override > 定义 frontmatter > captain 默认。
+
+/** 一个 loadout 面（六个面的 id 即 `SessionLoadout.faces` 的键） */
+export type LoadoutFaceId = "context" | "skills" | "tools" | "mcps" | "extensions" | "subagents";
+
+/**
+ * 一个面的投影：全量目录、生效、已移除、锁定（默认态 items = available 且
+ * removed 为空）。
+ */
+export interface LoadoutFace {
+  /** 全量目录：发现即入目录，是「可添加池」的上限 */
+  available: string[];
+  /** 本对话生效的 items = available − removed */
+  items: string[];
+  /** 已移除（可加回） */
+  removed: string[];
+  /** available 中锁定不可移除的子集（核心 zu 扩展与宿主门禁） */
+  locked: string[];
+  /**
+   * 名字 → 发现路径（issue_24 树分组用）：skills 是 SKILL.md 全路径、
+   * subagents 是定义文件全路径（builtin 无文件，给 `builtin:<name>`）。可选：
+   * 缺席或映射缺名时名字即路径（context/extensions 的名字本就是路径）。
+   */
+  paths?: Record<string, string>;
+}
+
+/**
+ * MCP 面的双粒度投影（issue_24）：server 粒度沿用四件套（items/removed 都
+ * 是 server 名），工具粒度另列——树按 server→工具展开，单工具可单独移除。
+ */
+export interface LoadoutMcpsFace extends LoadoutFace {
+  /**
+   * 每个 server 的工具名目录：会话 getAllTools 里 `mcp__<server>__<tool>` 全名
+   * 按消毒 server 段分组（server 名 → 全名数组）。server 未连接或无工具时
+   * 缺名（树里该 server 是叶子行）。
+   */
+  tools?: Record<string, string[]>;
+  /** 工具粒度已移除：`"server/tool"` 编码（server 原名 + 工具短名） */
+  removedTools?: string[];
+}
+
+/** Subagent 的本对话 override：省略的字段沿用 定义 frontmatter > captain 默认 */
+export interface SubagentLoadoutOverride {
+  /** `"provider/model-id"`（与定义 frontmatter 的 model 同形） */
+  model?: string;
+  /** reasoning effort 档位（SDK ThinkingLevel：off/minimal/low/medium/high/xhigh/max） */
+  thinking?: string;
+}
+
+/** Subagents 面：override 配置随面返回（只含已设置者） */
+export interface LoadoutSubagentsFace extends LoadoutFace {
+  overrides: Record<string, SubagentLoadoutOverride>;
+  /** 模型 value（provider/id）→ 该模型实际支持的 thinking 档（SDK getSupportedThinkingLevels 语义）；旧后端缺省 */
+  levels?: Record<string, string[]>;
+}
+
+/** `_zu/loadout/get` 应答的 data（`_zu/loadout/set` 成功应答同形，返回更新后投影） */
+export interface SessionLoadout {
+  /** false = 已定稿（首条消息已受理）：只读，set 一律拒绝 */
+  editable: boolean;
+  faces: {
+    /** 文件级（AGENTS.md 一类，路径为身份） */
+    context: LoadoutFace;
+    /** 技能名（索引注入语义，非全文预载） */
+    skills: LoadoutFace;
+    /** 工具名（mcp 工具不在本面，见 mcps） */
+    tools: LoadoutFace;
+    /** MCP server；双粒度见 LoadoutMcpsFace */
+    mcps: LoadoutMcpsFace;
+    /** 扩展路径（hidden 除外；`<inline:…>` 为宿主 inline） */
+    extensions: LoadoutFace;
+    subagents: LoadoutSubagentsFace;
+  };
+}
+
+/** 一面的增删编辑：remove/add 都是名字列表，最终态由后端折叠 */
+export interface LoadoutFaceEdit {
+  remove?: string[];
+  add?: string[];
+}
+
+/** `_zu/loadout/get` 命令；`id` 由 RpcClient 补 */
+export interface LoadoutGetCommand {
+  type: "_zu/loadout/get";
+  id?: string;
+}
+
+/**
+ * `_zu/loadout/set` 命令；`id` 由 RpcClient 补。
+ *
+ * 只带要改的面；每面 remove/add 折叠进当前 pending 态。mcps 面的名字接受
+ * 两粒度（issue_24）：`server` = 整个 server 的工具集排除，`server/tool` =
+ * 单工具（server 原名 + 工具短名）。subagents 另可带 `overrides`：键为
+ * 子代理定义名，值为 null 表示清除该名的 override。定稿后
+ *（editable=false）整条拒绝；锁定项与未知名字拒绝；错误应答的 error 为
+ * 原因原话。
+ */
+export interface LoadoutSetCommand {
+  type: "_zu/loadout/set";
+  id?: string;
+  context?: LoadoutFaceEdit;
+  skills?: LoadoutFaceEdit;
+  tools?: LoadoutFaceEdit;
+  mcps?: LoadoutFaceEdit;
+  extensions?: LoadoutFaceEdit;
+  subagents?: LoadoutFaceEdit & {
+    overrides?: Record<string, SubagentLoadoutOverride | null>;
+  };
+}
+
 /** 前端可能发出的 `_zu/*` 命令 */
 export type ZuCommand =
   | AskPendingCommand
@@ -377,7 +500,9 @@ export type ZuCommand =
   | SubagentsDispatchCommand
   | SubagentsAbortCommand
   | ContextCompositionCommand
-  | FilesSuggestCommand;
+  | FilesSuggestCommand
+  | LoadoutGetCommand
+  | LoadoutSetCommand;
 
 /** `_zu/todos/list` 应答的 data；enabled 是 todos 扩展是否装载（关掉后通道仍在） */
 export interface TodosListData {

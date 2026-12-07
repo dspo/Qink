@@ -305,3 +305,191 @@
     opacity: 1;
   }
 }
+
+/*
+ * 初始化 loadout 的六面树/列表（issue_24，init-loadout.tsx）与子代理配置
+ * popover（issue_21 阶段 B 原样）。
+ *
+ * hover 控件遵循 issue_22 契约（User 定稿：绝对定位浮现）：.loadout-ops
+ * 绝对定位在行右缘（right 4px 垂直居中），visibility/opacity 切换显隐——
+ * **不占布局槽**，行宽 hover 前后恒等、整行不抖、无空块；允许遮挡行文本，
+ * 控件不透明底（--card）+ 描边 + 轻 shadow 保证压字可读。禁止
+ * display:none↔inline-flex 的尺寸切换（那是本契约要消灭的整行 reflow 抖动
+ * 源）。锁标（.loadout-locki）是持久状态标识，inline 常显、非 hover 揭示。
+ * 行单行：nowrap + ellipsis + 整行 tooltip 兜全 path；目录行 bold +
+ * tri-state 点 + n/m 计数；子树缩进挂左线。
+ */
+.loadout-tree {
+  font-size: 12px;
+  color: var(--foreground);
+}
+.loadout-row {
+  /* 显式 row：覆盖 [data-nsh-view] 基础层的 column（同特异性，此处后置胜出），
+     否则点/徽标/锁标掉到文本下一行（同 chips 时代的真机缺陷） */
+  position: relative;
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 6px 2px 0;
+  border-radius: 6px;
+  white-space: nowrap;
+}
+.loadout-row:hover {
+  background: var(--hover);
+}
+.loadout-kids {
+  margin-left: 11px;
+  border-left: 1px solid var(--line);
+  padding-left: 8px;
+}
+.loadout-caret {
+  width: 12px;
+  height: 12px;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+/* 叶子 caret 占位（对齐缩进）：只隐不占 */
+.loadout-caret-leaf {
+  visibility: hidden;
+}
+.loadout-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 3px;
+  flex: none;
+}
+.loadout-row-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--foreground);
+}
+.loadout-row-dir .loadout-row-name {
+  font-weight: 600;
+}
+/* 已移除行：faint + 删除线，可见可恢复（⟲ 替代 + 菜单的加回语义） */
+.loadout-row-off .loadout-row-name {
+  color: var(--faint);
+  text-decoration: line-through;
+}
+.loadout-badge {
+  font-size: 10px;
+  color: var(--faint);
+  flex: none;
+}
+.loadout-cnt {
+  font-size: 10px;
+  color: var(--faint);
+  flex: none;
+}
+.loadout-locki {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+}
+.loadout-ops {
+  position: absolute;
+  right: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: inline-flex;
+  /* 显式 row：ops 是 nsh View，[data-nsh-view] 基础层 column 会压过未声明者——
+     ×/⟲/⚙ 上下堆叠即此因（真机目视缺陷）；须与行内 item 同横向排开 */
+  flex-direction: row;
+  align-items: center;
+  gap: 4px;
+  visibility: hidden;
+  opacity: 0;
+}
+.loadout-row:hover .loadout-ops {
+  visibility: visible;
+  opacity: 1;
+}
+.loadout-op {
+  width: 16px;
+  height: 16px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--card);
+  color: var(--muted-foreground);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  box-shadow: 0 1px 4px var(--shadow);
+}
+/* 子代理配置 popover：绝对定位浮在行上（行是 relative 包含块） */
+.loadout-pop {
+  position: absolute;
+  z-index: 6;
+  top: 26px;
+  left: 0;
+  width: 250px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--card);
+  box-shadow: 0 8px 24px var(--shadow-strong);
+}
+.loadout-select {
+  width: 100%;
+  padding: 3px 6px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--inset);
+  color: var(--foreground);
+  font-size: 11.5px;
+}
+/* 模型选择：filter + provider 分组二级列表（扁平长 select 真机不可用） */
+.loadout-pop-filter {
+  width: 100%;
+  padding: 3px 6px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--inset);
+  color: var(--foreground);
+  font-size: 11.5px;
+  margin-bottom: 4px;
+}
+.loadout-pop-list {
+  max-height: 180px;
+  overflow-y: auto;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--inset);
+  padding: 2px;
+}
+.loadout-pop-group {
+  padding: 3px 6px 1px;
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--faint);
+}
+.loadout-pop-opt {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 6px;
+  border-radius: 5px;
+  font-size: 11.5px;
+  color: var(--foreground);
+  cursor: pointer;
+}
+.loadout-pop-opt:hover {
+  background: var(--hover);
+}
+.loadout-pop-opt[aria-selected="true"] {
+  color: var(--brand);
+  font-weight: 600;
+}
+.loadout-pop-empty {
+  padding: 4px 6px;
+  font-size: 11px;
+  color: var(--faint);
+}

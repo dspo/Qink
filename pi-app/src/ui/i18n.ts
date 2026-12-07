@@ -209,6 +209,43 @@ export const K = {
     bootWarnings: "app.session.bootWarnings",
     bootErrors: "app.session.bootErrors",
     bootUntrusted: "app.session.bootUntrusted",
+    /** boot 三新面（issue_21）：工具/MCP/子代理的播报行 */
+    bootTools: "app.session.bootTools",
+    bootMcps: "app.session.bootMcps",
+    bootSubagents: "app.session.bootSubagents",
+    bootToolsDetail: "app.session.bootToolsDetail",
+    bootMcpsDetail: "app.session.bootMcpsDetail",
+    bootSubagentsDetail: "app.session.bootSubagentsDetail",
+    /** 初始化 loadout 面板（issue_21 阶段 B + issue_24 树/列表）：面标签/行交互/子代理配置 */
+    loadout: {
+      faceContext: "app.session.loadout.faceContext",
+      faceSkills: "app.session.loadout.faceSkills",
+      faceTools: "app.session.loadout.faceTools",
+      faceMcps: "app.session.loadout.faceMcps",
+      faceExtensions: "app.session.loadout.faceExtensions",
+      faceSubagents: "app.session.loadout.faceSubagents",
+      /** 定稿态（editable=false）分区头的锁标（issue_24 两态同 UI） */
+      finalizedReadOnly: "app.session.loadout.finalizedReadOnly",
+      remove: "app.session.loadout.remove",
+      restore: "app.session.loadout.restore",
+      /** 目录行批量语义（issue_24）：× = 一次 set 移除全部生效后代；含锁定项时说明跳过 */
+      removeSubtree: "app.session.loadout.removeSubtree",
+      removeSubtreeLocked: "app.session.loadout.removeSubtreeLocked",
+      restoreSubtree: "app.session.loadout.restoreSubtree",
+      /** 无分隔符方案路径的合成组根（扩展 inline / 内置扩展与子代理） */
+      groupInline: "app.session.loadout.groupInline",
+      groupBuiltin: "app.session.loadout.groupBuiltin",
+      locked: "app.session.loadout.locked",
+      configure: "app.session.loadout.configure",
+      popoverTitle: "app.session.loadout.popoverTitle",
+      model: "app.session.loadout.model",
+      modelFilter: "app.session.loadout.modelFilter",
+      noMatch: "app.session.loadout.noMatch",
+      effort: "app.session.loadout.effort",
+      save: "app.session.loadout.save",
+      cancel: "app.session.loadout.cancel",
+      resetDefault: "app.session.loadout.resetDefault",
+    },
     /** 用户消息导航 rail（本仓库补的键）：rail 名、跳转标签、预览兜底文案 */
     navLabel: "app.session.navLabel",
     navJump: "app.session.navJump",

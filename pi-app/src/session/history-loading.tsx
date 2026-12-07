@@ -230,9 +230,13 @@ function basenames(paths: string[]): string | undefined {
 }
 
 /**
- * 播报清单：启动 → 模型目录 → 上下文 → 技能 → 扩展，每个阶段到达即勾选并
+ * 播报清单：启动 → 模型目录 → 上下文 → 技能 → 扩展（→ 工具/MCP/子代理，
+ * issue_21 的 boot 三新面；旧宿主缺省时不画这三行），每个阶段到达即勾选并
  * 摘要其内容（技能/扩展名单照 Pi TUI 的启动横幅输出）。每个会话独立装载、
  * 独立播报——新建与历史会话同一套，用户视角没有复用的资源（User 定案）。
+ * 初始化 loadout 的明细不在加载屏：它挂会话横幅的明细区（SessionBanner，
+ * issue_24 两态同 UI——editable=true 编辑态 / 定稿态同结构只读），加载屏
+ * 只播报 boot 三新面。
  */
 function BootChecklist() {
   useReactive();
@@ -243,6 +247,10 @@ function BootChecklist() {
   const starting = phases.some((phase) => phase.phase === "starting");
   const skillsDone = !!resources;
   const skills = resources?.skills ?? [];
+  // boot 三新面（contracts ResourcesBootData）：旧宿主不带就不画对应行
+  const tools = resources?.tools;
+  const mcps = resources?.mcps;
+  const subagents = resources?.subagents;
   // 扩展名单取可读名（issue #12）：匿名 inline 占位不进清单，内置/命名 inline/
   // 文件路径归一成语义名；计数与名单同口径——看到的数字就是看到的名字数
   const extensions = extensionLabels(resources?.extensions ?? []);
@@ -292,6 +300,31 @@ function BootChecklist() {
             : undefined
         }
       />
+      {/* 工具 / MCP / 子代理（issue_21 boot 三新面）：payload 缺省（旧宿主）不画 */}
+      <If when={!!resources && tools !== undefined}>
+        <BootRow
+          testID="boot-phase-tools"
+          label={t(K.session.bootTools)}
+          done={!!resources}
+          detail={t(K.session.bootToolsDetail, { count: tools?.length ?? 0 })}
+        />
+      </If>
+      <If when={!!resources && mcps !== undefined}>
+        <BootRow
+          testID="boot-phase-mcps"
+          label={t(K.session.bootMcps)}
+          done={!!resources}
+          detail={t(K.session.bootMcpsDetail, { count: mcps?.length ?? 0 })}
+        />
+      </If>
+      <If when={!!resources && subagents !== undefined}>
+        <BootRow
+          testID="boot-phase-subagents"
+          label={t(K.session.bootSubagents)}
+          done={!!resources}
+          detail={t(K.session.bootSubagentsDetail, { count: subagents?.length ?? 0 })}
+        />
+      </If>
       {/* 已加载内容：技能与扩展的名单照 Pi TUI 的启动横幅输出（dim 小字换行，
           字号/字族跟正文块同一套）。只在有内容时渲染，名单超长由换行自然收纳 */}
       <If when={!!resources && skills.length > 0}>
