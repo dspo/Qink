@@ -3,8 +3,9 @@
  * 统一折叠节（section.tsx 外壳）——排队消息的语法就是目标语法，这里只换壳。
  *
  * 摘要行「N 条暂存（引导 M）」+ 展开三角 + 清空；手动停止后带「已暂停」徽标
- * （条目保留、不自动投递）。展开后每条一行：队首圆点 accent、文本（点击移回
- * 主输入框编辑）、引导开关（排队↔引导双向转换）、编辑、立即发送、移除。
+ * （条目保留、不自动投递）。展开后每条一行：队首圆点 accent、文本（单行省略、
+ * hover 挂全文、点击移回主输入框编辑）、引导开关（排队↔引导双向转换）、编辑、
+ * 立即发送、移除。
  *
  * 数据与动作都在 store/sessions 的暂存层：排队条目纯客户端、turn 落定自动投递；
  * 引导条目入队即进后端注入道，转换/删除/编辑经 zu:queue 扩展重建后端队列。
@@ -119,13 +120,16 @@ export function QueueSection(props: { sessionId: string; bodyMax?: number }) {
           <View
             role="button"
             testID={`session-staging-text-${entry.id}`}
-            tooltip={t(K.session.stagingEdit)}
+            tooltip={entry.text || undefined}
+            accessibilityLabel={t(K.session.stagingEdit)}
             class="min-w-0 flex-1 hover:underline"
             style={{ cursor: "text" }}
             onPress={() => edit(entry.id)}
           >
+            {/* 单行省略（clamp=1）：换行折叠为空格观感、截断随容器宽度自适应，
+                长消息不撑高停靠区；全文走 tooltip 与点击编辑道，不预处理文本 */}
             {entry.text ? (
-              <Text class="text-[12px] text-foreground" style={{ whiteSpace: "pre-wrap", wordBreak: "break-word" }}>
+              <Text numberOfLines={1} class="text-[12px] text-foreground" style={{ wordBreak: "break-word" }}>
                 {entry.text}
               </Text>
             ) : null}
