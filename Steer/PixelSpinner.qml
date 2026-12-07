@@ -2,10 +2,10 @@ pragma ComponentBehavior: Bound
 import QtQuick
 
 // 像素点阵 spinner（自有 manox-app pixel_spinner.rs 的 QML 移植）：16px 框内
-// 2×3 点阵、点 2px、间距 4px。三变体：
-//   working — 六点各自「格位上方升起→点亮→坠出框外」硬切步进（Grid，1820ms）
-//   waiting — 六点低透明驻留 + 高亮顺时针扫（Ring，1200ms）
-//   error   — 六点 destructive 色呼吸脉冲（1200ms）
+// 3×3 点阵、方点 2px（radius 0，issue_5 圆改方低分辨率不糊）、间距 4px。三变体：
+//   working — 九点各自「格位上方升起→点亮→坠出框外」硬切步进（Grid，1820ms）
+//   waiting — 九点低透明驻留 + 高亮顺时针扫（Ring，1200ms）
+//   error   — 九点 destructive 色呼吸脉冲（1200ms）
 // 相位锁：相位由 Date.now() 推导而非各实例自己的挂载时刻，全 app 的实例
 // 同帧跳动（一屏多行 spinner 同步起落）；Timer 只做 12fps 限帧重算。
 // 实现：Rectangle 点阵 + 步进算术（无 Canvas 逐帧重绘），步进硬切无 Behavior。
@@ -34,7 +34,8 @@ Item {
     // ---- 移植常量（pixel_spinner.rs FRAME/DOT/PITCH/GRID_X/GRID_Y/RISE/FALL）----
     readonly property real dotPx: 2 * zoom
     readonly property real pitchPx: 4 * zoom
-    readonly property real gridXPx: 5 * zoom
+    // 三列 span 10（2×pitch+dot）居中：(16-10)/2 = 3（issue_5 两列改三列）
+    readonly property real gridXPx: 3 * zoom
     readonly property real gridYPx: 3 * zoom
     readonly property real risePx: -4 * zoom
     readonly property real fallPx: 7 * zoom
@@ -50,17 +51,23 @@ Item {
     // Ring 点的驻留透明度；高亮扫过时抬到 1 再衰减
     readonly property real ringBaseAlpha: 0.25
     // 每点 [起点延迟 ms, hold 结束相位, fall 结束相位]——GRID_DOTS 交错表与
-    // GridHold::ends（cycle/long/short）合写，spread 让级联不机械
+    // GridHold::ends（cycle/long/short）合写，spread 让级联不机械。
+    // 3×3 沿用 130ms spread：底行左→右 0/130/260，中行 390/520/650，
+    // 顶行 780/910/1040（自下而上的升起波，与改前同语言）；首点长 hold、
+    // 次点短 hold 打破机械感
     readonly property var gridDots: [
-        [520, 0.5714, 0.6648],
-        [650, 0.5714, 0.6648],
-        [260, 0.5714, 0.6648],
-        [390, 0.5714, 0.6648],
-        [0,   0.6429, 0.7363],
-        [130, 0.5,    0.5934]
+        [780,  0.5714, 0.6648],
+        [910,  0.5714, 0.6648],
+        [1040, 0.5714, 0.6648],
+        [390,  0.5714, 0.6648],
+        [520,  0.5714, 0.6648],
+        [650,  0.5714, 0.6648],
+        [0,    0.6429, 0.7363],
+        [130,  0.5,    0.5934],
+        [260,  0.5714, 0.6648]
     ]
-    // Ring 每点起点延迟（ms），绕格顺时针
-    readonly property var ringDots: [0, 200, 1000, 400, 800, 600]
+    // Ring 每点起点延迟（ms）：绕 3×3 外圈顺时针八停（1200/9 均布）+ 中心收尾
+    readonly property var ringDots: [0, 133, 267, 933, 1067, 400, 800, 667, 533]
 
     // 点色按变体走 Theme token
     readonly property color tint: variant === "waiting" ? Theme.info
@@ -137,21 +144,21 @@ Item {
     clip: true
 
     Repeater {
-        model: 6
+        model: 9
 
         Rectangle {
             id: dot
             required property int index
 
-            readonly property int col: index % 2
-            readonly property int row: Math.floor(index / 2)
+            readonly property int col: index % 3
+            readonly property int row: Math.floor(index / 3)
             readonly property var phase: root.dotState(index, root.nowMs * root.speed)
 
             x: root.gridXPx + dot.col * root.pitchPx
             y: root.gridYPx + dot.row * root.pitchPx + dot.phase[0]
             width: root.dotPx
             height: root.dotPx
-            radius: root.dotPx / 2
+            radius: 0
             color: Qt.rgba(root.tint.r, root.tint.g, root.tint.b, root.tint.a * dot.phase[1])
         }
     }

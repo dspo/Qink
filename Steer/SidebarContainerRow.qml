@@ -4,7 +4,7 @@ import QtQuick.Controls
 
 // 容器行：选中态（卡片底 + 描边 + 左缘 primary 竖条）+ 两行布局
 // （标题 / 常显状态行）+ hover 归档按钮。状态行构成：
-// [面板图标] 面板数 [PixelSpinner] 运行数 [waiting 环] 待答数 [蓝点] 未读数
+// [四格 icon] 面板数 [PixelSpinner] 运行数 [waiting 环] 待答数 [蓝圈] 未读数
 // [红点] 错误数——面板数恒显，其余分段按计数点亮；行高固定两行，不随计数
 // 跳变。展示态优先级（issue_14）：error > waiting > running——计数分桶互斥
 //（ShellStore.updateStatusCounts），running spinner 的变体按同一优先级取
@@ -140,11 +140,12 @@ ctx.fillRect(0, 0, 3, h)
                 id: panelSeg
                 height: 13
                 spacing: 4
-                Glyph {
+                // 四格四色直角 icon（issue_5）：身份色恒亮，不随 hover/选中
+                // tint 变单色；数量裸数字不带「+」
+                SheetsIcon {
+                    objectName: "sheetsIcon"
                     anchors.verticalCenter: parent.verticalCenter
-                    name: "tree"
                     size: 11
-                    tint: Theme.faint
                 }
                 Text {
                     anchors.verticalCenter: parent.verticalCenter
@@ -166,8 +167,9 @@ ctx.fillRect(0, 0, 3, h)
                     running: rowRoot.runningCount > 0
                 }
                 Text {
+                    objectName: "runningCountText"
                     anchors.verticalCenter: parent.verticalCenter
-                    text: qsTr("+ %1").arg(rowRoot.runningCount)
+                    text: qsTr("%1").arg(rowRoot.runningCount)
                     font.pixelSize: 11
                     color: Theme.faint
                 }
@@ -188,8 +190,9 @@ ctx.fillRect(0, 0, 3, h)
                     running: rowRoot.waitingCount > 0
                 }
                 Text {
+                    objectName: "waitingCountText"
                     anchors.verticalCenter: parent.verticalCenter
-                    text: qsTr("+ %1").arg(rowRoot.waitingCount)
+                    text: qsTr("%1").arg(rowRoot.waitingCount)
                     font.pixelSize: 11
                     color: Theme.faint
                 }
@@ -204,17 +207,23 @@ ctx.fillRect(0, 0, 3, h)
                 visible: rowRoot.unreadCount > 0
                 height: 13
                 spacing: 4
+                // 未读=空心蓝圈（issue_5 不变量）：外径 6 / 描边 1.5 / 透明填充，
+                // 与错误实心红点一眼可辨；四格 icon 与点阵不承担此语义
                 Rectangle {
+                    objectName: "unreadIndicator"
                     anchors.verticalCenter: parent.verticalCenter
                     width: 6
                     height: 6
                     radius: 3
-                    color: Theme.info
+                    color: "transparent"
+                    border.width: 1.5
+                    border.color: Theme.info
                     Accessible.ignored: true
                 }
                 Text {
+                    objectName: "unreadCountText"
                     anchors.verticalCenter: parent.verticalCenter
-                    text: qsTr("+ %1").arg(rowRoot.unreadCount)
+                    text: qsTr("%1").arg(rowRoot.unreadCount)
                     font.pixelSize: 11
                     color: Theme.faint
                 }
@@ -225,7 +234,9 @@ ctx.fillRect(0, 0, 3, h)
                 visible: rowRoot.errorCount > 0
                 height: 13
                 spacing: 4
+                // 错误=实心红点（issue_5 不变量，保持改前形态）
                 Rectangle {
+                    objectName: "errorIndicator"
                     anchors.verticalCenter: parent.verticalCenter
                     width: 6
                     height: 6
@@ -234,8 +245,9 @@ ctx.fillRect(0, 0, 3, h)
                     Accessible.ignored: true
                 }
                 Text {
+                    objectName: "errorCountText"
                     anchors.verticalCenter: parent.verticalCenter
-                    text: qsTr("+ %1").arg(rowRoot.errorCount)
+                    text: qsTr("%1").arg(rowRoot.errorCount)
                     font.pixelSize: 11
                     color: Theme.faint
                 }

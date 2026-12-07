@@ -3151,6 +3151,19 @@ int run(QQmlApplicationEngine *engine)
                   && expanded["unreadShown"].toBool() && expanded["errorShown"].toBool()
                   && expanded["spinnerVariant"].toString() == QLatin1String("error"),
               "STATUS：行高恒两行（46）且计数分段点亮；spinner 变体 error 优先");
+        // issue_5：数量裸数字无「+」前缀（running/waiting/unread/error 四处）
+        check(expanded["runningText"].toString() == QLatin1String("1")
+                  && expanded["waitingText"].toString() == QLatin1String("1")
+                  && expanded["unreadText"].toString() == QLatin1String("1")
+                  && expanded["errorText"].toString() == QLatin1String("1"),
+              "STATUS：计数 label 裸数字无「+」前缀（issue_5）");
+        // issue_5 不变量：未读=空心蓝圈（info 描边）/ 错误=实心红点；
+        // 四格四色直角 icon 为身份色，不承担状态语义
+        check(expanded["unreadHollow"].toBool() && expanded["unreadRingInfo"].toBool()
+                  && expanded["errorSolid"].toBool(),
+              "STATUS：未读空心蓝圈 / 错误实心红点不变量（issue_5）");
+        check(expanded["iconQuadsOk"].toBool(),
+              "STATUS：sheets icon 四格四色直角身份色（issue_5）");
         call(selfTest, "setStatusProbe",
              QStringLiteral("{\"running\":1,\"waiting\":1}"), {}, 1);
         pump(20);

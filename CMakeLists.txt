@@ -379,6 +379,8 @@ qt_add_qml_module(Steer
         Steer/AboutContent.qml
         Steer/AboutWindow.qml
         Steer/Glyph.qml
+        # sheets 计数 icon（issue_5）：四格四色直角拼合，身份色不随状态 tint
+        Steer/SheetsIcon.qml
         Steer/IconButton.qml
         Steer/ActionButton.qml
         Steer/CountBadge.qml

@@ -38,6 +38,14 @@ QtObject {
     readonly property color warn: dark ? "#ffb547" : "#b26a00"
     readonly property color up: dark ? "#45d49a" : "#1a8f5f"
     readonly property color info: dark ? "#7ea8ff" : "#3d63d1"
+    // sheets 计数 icon 专用等亮度四色板（issue_5 定稿：OKLCH 同 L=.55/C=.14，
+    // 暗 L=.78/C=.12，消暖色前进效应造成的右下格视觉偏高偏大）。格序：
+    // 1 左上蓝 / 2 右上紫 / 3 左下绿 / 4 右下琥珀。身份色非状态色：不复用
+    // 状态令牌（避免与未读蓝圈混淆）、不编码 sheet 状态、不随 hover/选中变单色
+    readonly property color sheetsQuad1: dark ? "#7abdff" : "#1f74bf"
+    readonly property color sheetsQuad2: dark ? "#bda8fc" : "#795dba"
+    readonly property color sheetsQuad3: dark ? "#7ccd8e" : "#1c8742"
+    readonly property color sheetsQuad4: dark ? "#e4ac59" : "#a06200"
     readonly property color code: dark ? "#d9dde3" : "#41424a"
     readonly property color track: dark ? "#0e0e11" : "#ececef"
     readonly property color scrim: dark ? "#8c000000" : "#61111114"

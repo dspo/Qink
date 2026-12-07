@@ -353,14 +353,55 @@ Item {
         statusProbeRow.errorCount = Number(s.error) || 0
     }
 
+    // 按 objectName 递归找视觉子项（状态行视觉不变量探针，issue_5）
+    function findByName(item, name) {
+        if (item.objectName === name)
+            return item
+        for (let i = 0; i < item.children.length; i++) {
+            const hit = findByName(item.children[i], name)
+            if (hit)
+                return hit
+        }
+        return null
+    }
+
     function statusProbeJson() {
+        const runText = findByName(statusProbeRow, "runningCountText")
+        const waitText = findByName(statusProbeRow, "waitingCountText")
+        const unreadText = findByName(statusProbeRow, "unreadCountText")
+        const errorText = findByName(statusProbeRow, "errorCountText")
+        const unread = findByName(statusProbeRow, "unreadIndicator")
+        const error = findByName(statusProbeRow, "errorIndicator")
+        const icon = findByName(statusProbeRow, "sheetsIcon")
+        // 四格四色直角身份色（issue_5）：格序对齐 Theme 色板、radius 0、
+        // 不随状态 tint 变单色（色板互异由 tst_SheetsIcon 承跑）
+        let iconQuadsOk = !!icon && icon.children.length === 4
+        if (iconQuadsOk) {
+            const want = [Theme.sheetsQuad1, Theme.sheetsQuad2, Theme.sheetsQuad3, Theme.sheetsQuad4]
+            for (let i = 0; i < 4; i++) {
+                const quad = icon.children[i]
+                iconQuadsOk = iconQuadsOk && quad.radius === 0 && Qt.colorEqual(quad.color, want[i])
+            }
+        }
         return JSON.stringify({
             height: statusProbeRow.height,
             runningShown: statusProbeRow.statusRunningShown,
             waitingShown: statusProbeRow.statusWaitingShown,
             unreadShown: statusProbeRow.statusUnreadShown,
             errorShown: statusProbeRow.statusErrorShown,
-            spinnerVariant: statusProbeRow.statusSpinnerVariant
+            spinnerVariant: statusProbeRow.statusSpinnerVariant,
+            runningText: runText ? runText.text : "",
+            waitingText: waitText ? waitText.text : "",
+            unreadText: unreadText ? unreadText.text : "",
+            errorText: errorText ? errorText.text : "",
+            // 未读=空心蓝圈 / 错误=实心红点（issue_5 不变量）。实心以填充
+            // alpha 断言：Rectangle 未显式设 border 时读值为幻影默认
+            // （width 1/黑）但不参与渲染，读 border.width 判不了实心
+            unreadHollow: !!unread && unread.color.a === 0 && unread.border.width === 1.5,
+            unreadRingInfo: !!unread && Qt.colorEqual(unread.border.color, Theme.info),
+            errorSolid: !!error && error.color.a === 1
+                && Qt.colorEqual(error.color, Theme.destructive),
+            iconQuadsOk: iconQuadsOk
         })
     }
 
