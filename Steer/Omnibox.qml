@@ -1,0 +1,99 @@
+pragma Singleton
+pragma ComponentBehavior: Bound
+import QtQuick
+
+// 浏览器 sheet 地址栏 omnibox 判定/拼接（1207 issue_1，旧批 17）：照 Chrome
+// 启发式分流——带 scheme / localhost / IP（含端口）/ 含点无空格 → URL 导航，
+// 否则 → Google search；AI 模式选中态关键词走 AI Mode 入口。纯字符串逻辑、
+// 零 WebEngine 依赖，qmltestrunner 直驱（tests/qml/tst_Omnibox.qml），
+// 照 BrowserUa 纯单例先例。
+QtObject {
+    // ---- 常量集中一处（Google 入口可能漂移，改这里即可）----
+
+    // 新建 sheet 落地页；存量描述符 params.url 优先（WebSheet.initialUrl 现状）
+    readonly property string homeUrl: "https://google.com"
+
+    // 普通搜索入口（本 issue 固定 Google，与落地页同源；可配置另议）
+    readonly property string searchBase: "https://www.google.com/search?q="
+
+    // AI Mode 入口参数。查证（2026-12-07）：
+    // 1) Chromium 源码 components/search_engines/template_url_starter_pack_data.cc
+    //    的 ai_mode.search_url =
+    //    "https://www.google.com/search?sourceid=chrome&udm=50&aep=48&q={searchTerms}"
+    //    注释明示「udm=50 triggers AI mode as opposed to traditional search」；
+    //    sourceid=chrome / aep=48 是 Chrome 自家 omnibox 的来源标识，本宿主
+    //    不是 Chrome，不携带（照 BrowserUa truthful 边界），udm=50 即触发器。
+    // 2) 佐证：scrapfly/scrapfly-scrapers google-scraper/google.py 的
+    //    scrape_ai_mode 用 search?q=…&udm=50 抓 AI Mode 答案；
+    //    DandelionSprout/adfilt 以 href*="&udm=50&" 识别 AI Mode 链接。
+    // 3) 独立入口 google.com/aimode?q=…（elmohq/elmo olostep provider）为
+    //    另一形态；取 search+udm 形态与普通搜索同构，回写/降级行为一致。
+    // 注：AI Mode 的区域/账号可用性由 Google 侧决定，不可用时其自行回落。
+    readonly property string aiModeSuffix: "&udm=50"
+
+    // 显式 scheme（任意 :// 或 about: 开头）——navigate 既有补全边界同款
+    function hasScheme(text) {
+        const t = String(text)
+        return t.indexOf("://") >= 0 || t.indexOf("about:") === 0
+    }
+
+    // host 段是否 localhost / IPv4（各段 0-255）/ IPv6 字面量（可带端口）
+    function isLocalHost(host) {
+        const h = String(host)
+        if (h === "localhost" || h.indexOf("localhost:") === 0)
+            return true
+        const m = h.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(:\d+)?$/)
+        if (m)
+            return Number(m[1]) <= 255 && Number(m[2]) <= 255
+                && Number(m[3]) <= 255 && Number(m[4]) <= 255
+        return /^\[[0-9A-Fa-f:]+\](:\d+)?$/.test(h)
+    }
+
+    // Chrome 启发式：URL 形 or 搜索关键词。空白 → 搜索（含点也搜，
+    // 如「vue.js 教程」）；显式 scheme 优先，带空白也按 URL 尊重用户输入。
+    function isUrlLike(text) {
+        const t = String(text).trim()
+        if (t === "")
+            return false
+        if (hasScheme(t))
+            return true
+        if (/\s/.test(t))
+            return false
+        const host = t.split("/")[0]
+        if (isLocalHost(host))
+            return true
+        // 含点无空格 → 域名形（example.com / vue.js）
+        return host.indexOf(".") >= 0
+    }
+
+    // scheme 补全：显式 scheme 原样；localhost/IP → http://（Chrome 同语义）；
+    // 域名形 → https://
+    function toUrl(text) {
+        const t = String(text).trim()
+        if (hasScheme(t))
+            return t
+        const host = t.split("/")[0]
+        return (isLocalHost(host) ? "http://" : "https://") + t
+    }
+
+    // Google search 拼接（查询串 encodeURIComponent）
+    function searchUrl(query) {
+        return searchBase + encodeURIComponent(String(query).trim())
+    }
+
+    // AI Mode 拼接：search 同构 + udm=50（常量见 aiModeSuffix 证据注释）
+    function aiModeUrl(query) {
+        return searchUrl(query) + aiModeSuffix
+    }
+
+    // 地址栏 Enter 语义：空输入 → ""（不导航）；URL 形 → 导航 URL；
+    // 关键词 → search / AI Mode。aiMode 只影响关键词道，URL 导航不受模式影响。
+    function resolve(input, aiMode) {
+        const t = String(input).trim()
+        if (t === "")
+            return ""
+        if (isUrlLike(t))
+            return toUrl(t)
+        return aiMode ? aiModeUrl(t) : searchUrl(t)
+    }
+}

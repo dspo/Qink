@@ -1,5 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
+import QtQuick.Controls
 import QtWebEngine
 
 // WebPage：Qt WebEngine 承载的浏览器页（工具栏 + 地址栏 + 页面 + 进度条）
@@ -19,8 +20,14 @@ Item {
     // 恢复种子（SheetHost 从描述符 params 注入）：装载恢复时从最后地址起航
     property string initialUrl: ""
 
-    // 会话内可变地址；跨启动经描述符 params.url 持久化（导航时回写）
-    property string currentUrl: initialUrl !== "" ? initialUrl : "https://www.qt.io"
+    // 会话内可变地址；跨启动经描述符 params.url 持久化（导航时回写）。
+    // 默认落地 google.com（1207 issue_1）：仅新建 sheet；存量描述符
+    // initialUrl（params.url）优先现状不变。常量集中 Omnibox 一处。
+    property string currentUrl: initialUrl !== "" ? initialUrl : Omnibox.homeUrl
+
+    // AI 模式选择态（1207 issue_1）：sheet 级、跨导航保留；不随重启持久化。
+    // 只影响关键词查询道（Omnibox.resolve），URL 导航不受模式影响。
+    property bool aiMode: false
 
     function navigate(target) {
         let t = String(target).trim()
@@ -79,26 +86,87 @@ Item {
             border.width: 1
             border.color: address.activeFocus ? Theme.ring : Theme.borderColor
 
+            // AI 模式 chip（地址栏左缘，Chrome omnibox AI Mode 同位语义）：
+            // toggle + tooltip；选中态关键词回车走 Google AI Mode（Omnibox
+            // .aiModeSuffix）。键盘可达：Tab 聚焦、Enter/Space 切换；
+            // 选中态 brandTint 底 + brand 图标，明暗随主题令牌。
+            Rectangle {
+                id: aiChip
+                objectName: "aiModeChip"
+                anchors.left: parent.left
+                anchors.leftMargin: 3
+                anchors.verticalCenter: parent.verticalCenter
+                width: 20
+                height: 20
+                radius: 6
+                // 未选中态照 IconButton 习语 hover↔hoverOff（同 RGB alpha 0
+                // 端点，避 ColorAnimation 插黑伪影）；选中态 brandTint 常显
+                color: root.aiMode ? Theme.brandTint
+                    : chipHover.hovered ? Theme.hover : Theme.hoverOff
+                border.width: aiChip.activeFocus ? 1 : 0
+                border.color: Theme.ring
+                Behavior on color { ColorAnimation { duration: Theme.motionFast } }
+
+                activeFocusOnTab: true
+                Accessible.role: Accessible.CheckBox
+                Accessible.name: qsTr("AI 模式")
+                Accessible.description: qsTr("切换后关键词回车走 Google AI Mode")
+                Accessible.checkable: true
+                Accessible.checked: root.aiMode
+                Accessible.focusable: true
+                Accessible.onPressAction: root.aiMode = !root.aiMode
+
+                Glyph {
+                    anchors.centerIn: parent
+                    name: "sparkles"
+                    size: 13
+                    tint: root.aiMode ? Theme.brand : Theme.mutedForeground
+                }
+
+                HoverHandler {
+                    id: chipHover
+                    cursorShape: Qt.PointingHandCursor
+                }
+                TapHandler { onTapped: root.aiMode = !root.aiMode }
+                Keys.onReturnPressed: root.aiMode = !root.aiMode
+                Keys.onEnterPressed: root.aiMode = !root.aiMode
+                Keys.onSpacePressed: root.aiMode = !root.aiMode
+
+                ToolTip.visible: chipHover.hovered
+                ToolTip.delay: 400
+                ToolTip.text: root.aiMode
+                    ? qsTr("AI 模式已开启：关键词回车走 Google AI Mode")
+                    : qsTr("开启 AI 模式（关键词回车走 Google AI Mode）")
+            }
+
             TextInput {
                 id: address
-                anchors.fill: parent
-                anchors.leftMargin: 8
+                objectName: "addressInput"
+                anchors.left: aiChip.right
+                anchors.leftMargin: 4
+                anchors.right: parent.right
                 anchors.rightMargin: 8
-                anchors.verticalCenter: parent.verticalCenter
+                anchors.top: parent.top
+                anchors.bottom: parent.bottom
                 font.pixelSize: 12
                 color: Theme.foreground
                 clip: true
                 text: root.currentUrl
                 verticalAlignment: TextInput.AlignVCenter
+                // omnibox（1207 issue_1）：Enter 经 Omnibox.resolve 分流——
+                // URL 形导航 / 关键词 Google search（AI 态走 udm=50）。
+                // 空输入不导航；导航回写仍写导航 URL（onUrlChanged 现状）。
                 onAccepted: {
-                    root.navigate(text)
+                    const target = Omnibox.resolve(text, root.aiMode)
+                    if (target !== "")
+                        root.navigate(target)
                     focus = false
                 }
 
                 Text {
                     visible: address.text === ""
                     anchors.verticalCenter: parent.verticalCenter
-                    text: qsTr("输入地址")
+                    text: root.aiMode ? qsTr("向 Google AI 模式提问") : qsTr("输入地址或搜索")
                     font.pixelSize: 12
                     color: Theme.faint
                 }

@@ -217,7 +217,7 @@ enable_testing()
 add_subdirectory(src/thinking)
 
 set_source_files_properties(Steer/Theme.qml Steer/ShellStore.qml Steer/SheetRegistry.qml Steer/PiSessionProfile.qml
-    Steer/CodespaceProfile.qml Steer/BrowserUa.qml Steer/BrowserProfile.qml Steer/PixelGrid.qml
+    Steer/CodespaceProfile.qml Steer/BrowserUa.qml Steer/BrowserProfile.qml Steer/Omnibox.qml Steer/PixelGrid.qml
     Steer/thinking/ThinkingPort.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE
 )
 
@@ -408,6 +408,9 @@ qt_add_qml_module(Steer
         # window.chrome 存在性 shim + Chromium 引导前置）
         Steer/BrowserUa.qml
         Steer/BrowserProfile.qml
+        # 地址栏 omnibox（1207 issue_1）：Chrome 启发式判定 + Google search /
+        # AI Mode（udm=50）拼接纯单例（照 BrowserUa 先例，零 WebEngine 依赖）
+        Steer/Omnibox.qml
         Steer/PiSessionProfile.qml
         Steer/PiSessionSheet.qml
         # 代码空间 sheet body 与 profile（本期只读预览）

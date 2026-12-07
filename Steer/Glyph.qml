@@ -48,6 +48,16 @@ Canvas {
             L(5, 10, 15, 10); break
         case "search":
             C(9, 9, 4.5); L(12.5, 12.5, 16, 16); break
+        case "sparkles":
+            // 四角星闪光（AI 模式 chip，1207 issue_1）：凹边二次贝塞尔，
+            // 尖端上下左右、腰部向中心收——lucide sparkles 主星同构
+            ctx.moveTo(10, 3.5)
+            ctx.quadraticCurveTo(10.9, 9.1, 16.5, 10)
+            ctx.quadraticCurveTo(10.9, 10.9, 10, 16.5)
+            ctx.quadraticCurveTo(9.1, 10.9, 3.5, 10)
+            ctx.quadraticCurveTo(9.1, 9.1, 10, 3.5)
+            ctx.closePath()
+            break
         case "sort":
             L(4, 6, 16, 6); L(4, 10, 11, 10); L(4, 14, 7.5, 14); break
         case "caret-down":
