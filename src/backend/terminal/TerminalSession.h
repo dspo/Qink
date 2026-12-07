@@ -101,10 +101,14 @@ public:
 
     // 键盘事件编码：encoder 先 set_from_terminal 跟随终端模式（Kitty 协议
     // flags、cursor key 模式等），再编码成转义序列写 Pty。utf8Text 是平台
-    // 侧按当前布局生成的文本（可为空；功能键传空由编码器用逻辑键推导）。
-    // 仅 C++ 消费（PR4 TerminalItem 的 KeyPress 路径），不走 QML。
+    // 侧按当前布局生成的文本（可为空；功能键传空由编码器用逻辑键推导）；
+    // unshiftedCodepoint 是无 shift 的字面 Unicode 码点（kitty CSI u 编码
+    // 必需；0 = 缺席，功能键/表外键位）。仅 C++ 消费（PR4 TerminalItem 的
+    // KeyPress 路径），不走 QML。注：参数已 5 个——再添字段时改传参
+    // struct，不再叠默认参。
     void sendKey(GhosttyKeyAction action, GhosttyKey key, GhosttyMods mods,
-                 const QByteArray &utf8Text = {});
+                 const QByteArray &utf8Text = {},
+                 uint32_t unshiftedCodepoint = 0);
 
     // 鼠标事件编码：encoder 先 set_from_terminal 跟随跟踪模式与格式（SGR 等），
     // 再按 surface 几何把像素位置折算成格子坐标编码写 Pty。surfaceSize 是

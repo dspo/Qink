@@ -35,11 +35,19 @@ class TerminalSession;
 //     consumeFrame 消脏，其余时刻绝不触碰。渲染走公共 Scene Graph API
 //     （自定义 QSGMaterial，GuiPrivate 归零，§6.3）。
 //   * 键盘：KeyPress/KeyRelease → mapKey/mapModifiers → session.sendKey
-//     （Qt::Key 是布局相关逻辑键，GhosttyKey 是物理键——映射表覆盖 US 布局
-//     主键位，非常规键位 fallback UNIDENTIFIED + 平台文本兜底）；剪贴板快捷
-//     路径按「Qt 平台标准键」识别（macOS ⌘C/⌘V/⌘A，由 QKeySequence 封装
-//     Qt 在 macOS 上 Ctrl/Cmd 的位交换；其余平台 Ctrl+Shift+C/V + Shift+Insert
-//     粘贴别名），物理 ⌃V / ⌃C 不会被误当成剪贴板快捷键（#11）。
+//     （Qt::Key 是布局相关逻辑键，GhosttyKey 是物理键——单表 kQtKeyTable
+//     覆盖 US 布局主键位 + unshifted 字面码点，表外 fallback UNIDENTIFIED
+//     + 平台文本兜底）；修饰键（位与键本体）在 macOS 补偿 Qt 默认的 ⌘/⌃
+//     位交换（Qt 源 qnsview_keys.mm 实证：物理 ⌘ 报 ControlModifier/
+//     Key_Control、物理 ⌃ 报 MetaModifier/Key_Meta），GhosttyMods/GhosttyKey
+//     恒为物理键位语义——物理 ⌃ 组合进 CTRL（readline ⌃A/⌃E/⌃C/⌃D 可用），
+//     物理 ⌘ 进 SUPER（上游 legacy 编码对 SUPER 零输出，⌘ 组合不误编成 C0
+//     控制字节）；unshifted codepoint 与 mapKey 同一张单表推导并全程透传，
+//     供 kitty 协议 CSI u 编码（vt 应答 kitty 查询后 TUI 会开启协议，无
+//     codepoint 时 ⌃字母在该模式下零输出）；剪贴板快捷路径按「Qt 平台
+//     标准键」识别（macOS ⌘C/⌘V/⌘A，由 QKeySequence 封装 Qt 在 macOS 上
+//     Ctrl/Cmd 的位交换；其余平台 Ctrl+Shift+C/V + Shift+Insert 粘贴别名），
+//     物理 ⌃V / ⌃C 不会被误当成剪贴板快捷键（#11）。
 //   * IME（§6.4）：ItemAcceptsInputMethod + ImCursorRectangle 返回光标 cell
 //     相对 item 的矩形（候选框跟随终端光标）；inputMethodEvent 的 commit 串
 //     走键盘同路径，preedit（组合中文本）在光标处 overlay 渲染、不进 vt。
@@ -126,9 +134,15 @@ public:
     int progressState() const { return m_progressState; }
     int progressPercent() const { return m_progressPercent; }
 
-    // ---- Qt 键位 → GhosttyKey 映射（纯函数，headless 测试直接断言）----
+    // ---- Qt 键位 → GhosttyKey 映射（纯函数，headless 测试直接断言；两值
+    // 同出一张 kQtKeyTable，防两表漂移）----
     static GhosttyKey mapKey(Qt::Key key);
+    // macOS 补偿 Qt ⌘/⌃ 位交换（类注释键盘节；修饰键本体 Key 同换）；
+    // 其余平台直映。GhosttyMods/GhosttyKey 全程物理键位语义
     static GhosttyMods mapModifiers(Qt::KeyboardModifiers modifiers);
+    // kQtKeyTable 同表的 unshifted 字面 codepoint（kitty CSI u 用）；
+    // 功能键/表外键位回 0（编码器走 kitty_entries 功能键表或照旧缺席）
+    static uint32_t unshiftedCodepoint(Qt::Key key);
 
     // 剪贴板快捷键分类（#11；纯函数，headless 测试直接断言）：
     // macOS 走 QKeySequence 标准键（⌘C/⌘V/⌘A——Qt 在 macOS 上把物理 ⌘ 报成

@@ -417,10 +417,58 @@ void runKeyMapTests()
     check(TerminalItem::mapKey(Qt::Key_Up) == GHOSTTY_KEY_ARROW_UP, "mapKey Up");
     check(TerminalItem::mapKey(Qt::Key_F1) == GHOSTTY_KEY_F1, "mapKey F1");
     check(TerminalItem::mapKey(Qt::Key_unknown) == GHOSTTY_KEY_UNIDENTIFIED, "mapKey unknown");
+#if defined(Q_OS_MACOS)
+    // macOS Qt 默认交换物理 ⌘/⌃（#11 同源平台事实）：ControlModifier=物理 ⌘、
+    // MetaModifier=物理 ⌃。mapModifiers 必须补偿回物理键位语义，否则
+    // 物理 ⌃ 组合被编成 SUPER（上游 legacy 编码零输出，readline 全家失效）、
+    // 物理 ⌘ 组合被编成 CTRL（C0 误码伤 shell）
+    check(TerminalItem::mapModifiers(Qt::MetaModifier) == GHOSTTY_MODS_CTRL,
+          "mapModifiers macOS 物理 ⌃（报 Meta）→ CTRL（readline 行首/行尾）");
+    check(TerminalItem::mapModifiers(Qt::ControlModifier) == GHOSTTY_MODS_SUPER,
+          "mapModifiers macOS 物理 ⌘（报 Control）→ SUPER");
+    check(TerminalItem::mapModifiers(Qt::MetaModifier | Qt::AltModifier)
+              == (GHOSTTY_MODS_CTRL | GHOSTTY_MODS_ALT),
+          "mapModifiers macOS 物理 ⌃⌥ → CTRL|ALT");
+    check(TerminalItem::mapModifiers(Qt::ControlModifier | Qt::AltModifier)
+              == (GHOSTTY_MODS_SUPER | GHOSTTY_MODS_ALT),
+          "mapModifiers macOS 物理 ⌘⌥ → SUPER|ALT");
+    check(TerminalItem::mapModifiers(Qt::MetaModifier | Qt::ShiftModifier)
+              == (GHOSTTY_MODS_CTRL | GHOSTTY_MODS_SHIFT),
+          "mapModifiers macOS 物理 ⌃⇧ → CTRL|SHIFT");
+    // 修饰键本体 Key 随同交换（Qt 源 qnsview_keys.mm 实证）：mapKey 出口
+    // 换回物理键位，kitty report_all 下修饰键事件才 key/mods 一致
+    check(TerminalItem::mapKey(Qt::Key_Meta) == GHOSTTY_KEY_CONTROL_LEFT,
+          "mapKey macOS Key_Meta（物理 ⌃）→ CONTROL_LEFT");
+    check(TerminalItem::mapKey(Qt::Key_Control) == GHOSTTY_KEY_META_LEFT,
+          "mapKey macOS Key_Control（物理 ⌘）→ META_LEFT");
+#else
     check(TerminalItem::mapModifiers(Qt::ControlModifier | Qt::AltModifier)
               == (GHOSTTY_MODS_CTRL | GHOSTTY_MODS_ALT),
           "mapModifiers Ctrl|Alt");
+    check(TerminalItem::mapModifiers(Qt::MetaModifier) == GHOSTTY_MODS_SUPER,
+          "mapModifiers 物理 Super（Meta）→ SUPER");
+#endif
     check(TerminalItem::mapModifiers(Qt::NoModifier) == 0, "mapModifiers 无修饰");
+    // unshifted codepoint：mapKey 同一张 US 布局表的字面值（kitty CSI u 用）
+    check(TerminalItem::unshiftedCodepoint(Qt::Key_A) == uint32_t('a'),
+          "unshiftedCodepoint Key_A → 'a'");
+    check(TerminalItem::unshiftedCodepoint(Qt::Key_Z) == uint32_t('z'),
+          "unshiftedCodepoint Key_Z → 'z'");
+    check(TerminalItem::unshiftedCodepoint(Qt::Key_5) == uint32_t('5'),
+          "unshiftedCodepoint Key_5 → '5'");
+    check(TerminalItem::unshiftedCodepoint(Qt::Key_Minus) == uint32_t('-'),
+          "unshiftedCodepoint Key_Minus → '-'");
+    check(TerminalItem::unshiftedCodepoint(Qt::Key_BracketLeft) == uint32_t('['),
+          "unshiftedCodepoint Key_BracketLeft → '['");
+    check(TerminalItem::unshiftedCodepoint(Qt::Key_Space) == 0x20,
+          "unshiftedCodepoint Key_Space → 0x20");
+    check(TerminalItem::unshiftedCodepoint(Qt::Key_yen) == 0xA5,
+          "unshiftedCodepoint Key_yen → U+00A5（JIS 円号字面）");
+    check(TerminalItem::unshiftedCodepoint(Qt::Key_Enter) == 0
+              && TerminalItem::unshiftedCodepoint(Qt::Key_Up) == 0,
+          "unshiftedCodepoint 功能键 → 0（走编码器内建表）");
+    check(TerminalItem::unshiftedCodepoint(Qt::Key_unknown) == 0,
+          "unshiftedCodepoint 表外 → 0");
 }
 
 // ---- 剪贴板快捷键平台映射（#11，纯函数，headless）----
@@ -1016,31 +1064,32 @@ void runClipboardShortcutIntegration(const QString &cwd)
     const Qt::KeyboardModifiers copyMods = Qt::ControlModifier;    // 物理 ⌘
     const Qt::KeyboardModifiers pasteMods = Qt::ControlModifier;   // 物理 ⌘
     const Qt::KeyboardModifiers selectAllMods = Qt::ControlModifier;
-    const Qt::KeyboardModifiers physicalCtrlV = Qt::MetaModifier;  // 物理 ⌃
+    const Qt::KeyboardModifiers physicalCtrlMods = Qt::MetaModifier; // 物理 ⌃
 #else
     const Qt::KeyboardModifiers copyMods =
         Qt::ControlModifier | Qt::ShiftModifier;
     const Qt::KeyboardModifiers pasteMods =
         Qt::ControlModifier | Qt::ShiftModifier;
-    const Qt::KeyboardModifiers physicalCtrlV = Qt::ControlModifier;
+    const Qt::KeyboardModifiers physicalCtrlMods = Qt::ControlModifier;
 #endif
 
-    auto sendShortcut = [&item](Qt::Key key, Qt::KeyboardModifiers mods) {
+    auto sendShortcut = [](TerminalItem &target, Qt::Key key,
+                           Qt::KeyboardModifiers mods) {
         QKeyEvent press(QEvent::KeyPress, key, mods);
-        QCoreApplication::sendEvent(&item, &press);
+        QCoreApplication::sendEvent(&target, &press);
         QKeyEvent release(QEvent::KeyRelease, key, mods);
-        QCoreApplication::sendEvent(&item, &release);
+        QCoreApplication::sendEvent(&target, &release);
     };
 
     // 粘贴：快捷键 → ghostty paste → Pty → cat 回显
     QGuiApplication::clipboard()->setText(QStringLiteral("PASTED42"));
-    sendShortcut(Qt::Key_V, pasteMods);
+    sendShortcut(item, Qt::Key_V, pasteMods);
     check(waitForRowText(item.session(), QStringLiteral("PASTED42")),
           "快捷键：粘贴快捷键把剪贴板写进 Pty（cat 回显 PASTED42）");
 
     // 物理 Ctrl+V 不得误触粘贴（#11 根因回归）：剪贴板内容不能出现在 vt
     QGuiApplication::clipboard()->setText(QStringLiteral("PHYSCTRLV"));
-    sendShortcut(Qt::Key_V, physicalCtrlV);
+    sendShortcut(item, Qt::Key_V, physicalCtrlMods);
     QElapsedTimer probeTimer;
     probeTimer.start();
     bool leaked = false;
@@ -1051,22 +1100,35 @@ void runClipboardShortcutIntegration(const QString &cwd)
         QThread::msleep(10);
     }
     check(!leaked, "快捷键：物理 Ctrl+V 不触发粘贴（#11 回归）");
-#if !defined(Q_OS_MACOS)
-    // 非 macOS 的物理 Ctrl+V 已作为终端输入进 tty（canonical literal-next），
-    // 发一个普通字符消费它，避免把后面的 Ctrl+C 也当成被引用的字面量
+    // 物理 Ctrl+V 已作为终端输入进 tty（canonical literal-next，修复后三平台
+    // 同款——macOS 物理 ⌃ 此前被误编 SUPER 静默丢弃），发一个普通字符消费
+    // 它，避免把后面的 Ctrl+C 也当成被引用的字面量
     item.session()->sendKey(GHOSTTY_KEY_ACTION_PRESS, GHOSTTY_KEY_X, 0, QByteArray("x"));
-#endif
 
 #if defined(Q_OS_MACOS)
+    // 物理 Ctrl 组合进 shell（修复回归，直接验用户场景）：物理 ⌃A（Qt 报
+    // Meta）经 CTRL 编码为 0x01，canonical ECHOCTL 回显 "^A"
+    sendShortcut(item, Qt::Key_A, physicalCtrlMods);
+    bool ctrlAEchoed = false;
+    QElapsedTimer echoTimer;
+    echoTimer.start();
+    while (!ctrlAEchoed && echoTimer.elapsed() < 1000) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+        const QStringList rows = readRows(item.session()->renderState());
+        ctrlAEchoed = rows.join(QLatin1Char('\n')).contains(QLatin1String("^A"));
+        QThread::msleep(10);
+    }
+    check(ctrlAEchoed, "快捷键：物理 ⌃A 经 CTRL 编码进 tty（ECHOCTL 回显 ^A）");
+
     // ⌘A 全选 → ⌘C 有选区复制
-    sendShortcut(Qt::Key_A, selectAllMods);
+    sendShortcut(item, Qt::Key_A, selectAllMods);
     check(item.session()->hasSelection(), "快捷键：⌘A 全选（selectAll）");
 #else
     // 非 macOS 没有全选快捷键（Ctrl+A 是 shell 行首），直接建选区验证复制
     item.session()->selectAll();
 #endif
     QGuiApplication::clipboard()->setText(QString());
-    sendShortcut(Qt::Key_C, copyMods);
+    sendShortcut(item, Qt::Key_C, copyMods);
     check(QGuiApplication::clipboard()->text().contains(QStringLiteral("HELLO")),
           "快捷键：复制快捷键把有选区文本写进剪贴板",
           QGuiApplication::clipboard()->text());
@@ -1078,9 +1140,9 @@ void runClipboardShortcutIntegration(const QString &cwd)
     QObject::connect(item.session(), &TerminalSession::exited,
                      [&exited](int) { exited = true; });
 #if defined(Q_OS_MACOS)
-    sendShortcut(Qt::Key_C, copyMods);
+    sendShortcut(item, Qt::Key_C, copyMods);
 #else
-    sendShortcut(Qt::Key_C, Qt::ControlModifier);
+    sendShortcut(item, Qt::Key_C, Qt::ControlModifier);
 #endif
     QElapsedTimer exitTimer;
     exitTimer.start();
@@ -1089,6 +1151,52 @@ void runClipboardShortcutIntegration(const QString &cwd)
         QThread::msleep(10);
     }
     check(exited, "快捷键：无选区复制快捷键仍送 Ctrl+C（SIGINT，cat 退出）");
+
+    // ---- kitty 键盘协议路径（codepoint 接线的端到端，review 必修项配套）：
+    // fixture 先 push 协议再 exec cat，同一物理 ⌃A 应改按 CSI u 编码——缺
+    // codepoint 即零输出（正是本 PR 修的那类静默失效，legacy 测试碰不到）
+    TerminalItem kittyItem;
+    kittyItem.setSize(QSizeF(640, 400));
+    bool kittyStarted = false;
+    QString kittyFailed;
+    QObject::connect(kittyItem.session(), &TerminalSession::started,
+                     [&kittyStarted] { kittyStarted = true; });
+    QObject::connect(kittyItem.session(), &TerminalSession::failed,
+                     [&kittyFailed](const QString &reason) { kittyFailed = reason; });
+    kittyItem.session()->start(QStringLiteral("/bin/sh"), cwd, {}, kittyItem.cols(),
+        kittyItem.rows(),
+        { QStringLiteral("-c"),
+          QStringLiteral("printf '\\033[>1u'; printf 'KITTYON\\n'; exec cat") });
+    check(kittyStarted, "kitty：夹具会话启动", kittyFailed);
+    if (!kittyStarted)
+        return;
+    // KITTYON 可见 = CSI > 1u 已被 vt 消费（串行解析，顺序即序）
+    check(waitForRowText(kittyItem.session(), QStringLiteral("KITTYON")),
+          "kitty：协议 push 后 cat 就绪");
+
+    sendShortcut(kittyItem, Qt::Key_A, physicalCtrlMods);
+    auto kittyEchoContains = [&kittyItem](const char *needle) {
+        QElapsedTimer timer;
+        timer.start();
+        while (timer.elapsed() < 1000) {
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+            const QStringList rows = readRows(kittyItem.session()->renderState());
+            if (rows.join(QLatin1Char('\n')).contains(QLatin1String(needle)))
+                return true;
+            QThread::msleep(10);
+        }
+        return false;
+    };
+    check(kittyEchoContains("97;5u"),
+          "kitty：物理 ⌃A 按 CSI 97;5u 编码（codepoint 接线端到端）");
+
+#if defined(Q_OS_MACOS)
+    // 合成 Ctrl+C（⌘C 无选区）漏 codepoint 的回归钉：kitty 协议下应按
+    // CSI 99;5u 编码（缺 cp 即零输出静默）
+    sendShortcut(kittyItem, Qt::Key_C, copyMods);
+    check(kittyEchoContains("99;5u"),
+          "kitty：合成 Ctrl+C（⌘C 无选区）按 CSI 99;5u 编码");
+#endif
 }
 
 // ---- 像素断言（QQuickRenderControl + OpenGL，全公开 API）----

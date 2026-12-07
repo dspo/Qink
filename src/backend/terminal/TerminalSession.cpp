@@ -371,7 +371,8 @@ void TerminalSession::resize(int cols, int rows)
 }
 
 void TerminalSession::sendKey(GhosttyKeyAction action, GhosttyKey key,
-                              GhosttyMods mods, const QByteArray &utf8Text)
+                              GhosttyMods mods, const QByteArray &utf8Text,
+                              uint32_t unshiftedCodepoint)
 {
     if (!m_terminal || !m_keyEncoder || !m_keyEvent)
         return;
@@ -382,6 +383,7 @@ void TerminalSession::sendKey(GhosttyKeyAction action, GhosttyKey key,
     ghostty_key_event_set_action(m_keyEvent, action);
     ghostty_key_event_set_key(m_keyEvent, key);
     ghostty_key_event_set_mods(m_keyEvent, mods);
+    ghostty_key_event_set_unshifted_codepoint(m_keyEvent, unshiftedCodepoint);
     const GhosttyString text = {
         reinterpret_cast<const uint8_t *>(utf8Text.constData()),
         size_t(utf8Text.size()),

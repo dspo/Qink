@@ -36,107 +36,137 @@ constexpr int kResizeDebounceMs = 80;
 constexpr qreal kWheelLinesPerNotch = 3.0;
 } // namespace
 
-// ---- Qt::Key → GhosttyKey（物理键位）映射 ----
-// Qt::Key 是布局相关逻辑键，GhosttyKey 是 W3C code 物理键——本表按 US 布局
-// 主键位对齐（ghostty 同款语义）；表外键位回 UNIDENTIFIED，平台文本兜底。
+// ---- Qt::Key → 物理键位 + kitty 字面码点单表 ----
+// GhosttyKey 是物理键位（W3C code 语义），unshiftedCodepoint 是 kitty CSI u
+// 编码需要的无 shift 字面码点——两值必须同源（原先是两张手写表，漂移即静默
+// 失效，review 收口并成一张按行维护）。键位按 US 布局主键位对齐（ghostty
+// 同款语义）；表外回 UNIDENTIFIED / codepoint 0，平台文本兜底。修饰键行按
+// 物理键位写（Key_Control=物理 ctrl / Key_Meta=物理 ⌘），macOS 的 ⌘/⌃ 位
+// 交换在 mapKey 出口统一补偿（见函数内注释）
+namespace {
+struct QtKeyMapEntry
+{
+    Qt::Key qt;
+    GhosttyKey key;
+    uint32_t codepoint; // US 布局 unshifted 字面；0 = 功能键/修饰键/无字面
+};
+
+constexpr QtKeyMapEntry kQtKeyTable[] = {
+    // 字母（unshifted = 小写字面）
+    { Qt::Key_A, GHOSTTY_KEY_A, uint32_t('a') },
+    { Qt::Key_B, GHOSTTY_KEY_B, uint32_t('b') },
+    { Qt::Key_C, GHOSTTY_KEY_C, uint32_t('c') },
+    { Qt::Key_D, GHOSTTY_KEY_D, uint32_t('d') },
+    { Qt::Key_E, GHOSTTY_KEY_E, uint32_t('e') },
+    { Qt::Key_F, GHOSTTY_KEY_F, uint32_t('f') },
+    { Qt::Key_G, GHOSTTY_KEY_G, uint32_t('g') },
+    { Qt::Key_H, GHOSTTY_KEY_H, uint32_t('h') },
+    { Qt::Key_I, GHOSTTY_KEY_I, uint32_t('i') },
+    { Qt::Key_J, GHOSTTY_KEY_J, uint32_t('j') },
+    { Qt::Key_K, GHOSTTY_KEY_K, uint32_t('k') },
+    { Qt::Key_L, GHOSTTY_KEY_L, uint32_t('l') },
+    { Qt::Key_M, GHOSTTY_KEY_M, uint32_t('m') },
+    { Qt::Key_N, GHOSTTY_KEY_N, uint32_t('n') },
+    { Qt::Key_O, GHOSTTY_KEY_O, uint32_t('o') },
+    { Qt::Key_P, GHOSTTY_KEY_P, uint32_t('p') },
+    { Qt::Key_Q, GHOSTTY_KEY_Q, uint32_t('q') },
+    { Qt::Key_R, GHOSTTY_KEY_R, uint32_t('r') },
+    { Qt::Key_S, GHOSTTY_KEY_S, uint32_t('s') },
+    { Qt::Key_T, GHOSTTY_KEY_T, uint32_t('t') },
+    { Qt::Key_U, GHOSTTY_KEY_U, uint32_t('u') },
+    { Qt::Key_V, GHOSTTY_KEY_V, uint32_t('v') },
+    { Qt::Key_W, GHOSTTY_KEY_W, uint32_t('w') },
+    { Qt::Key_X, GHOSTTY_KEY_X, uint32_t('x') },
+    { Qt::Key_Y, GHOSTTY_KEY_Y, uint32_t('y') },
+    { Qt::Key_Z, GHOSTTY_KEY_Z, uint32_t('z') },
+    // 数字
+    { Qt::Key_0, GHOSTTY_KEY_DIGIT_0, uint32_t('0') },
+    { Qt::Key_1, GHOSTTY_KEY_DIGIT_1, uint32_t('1') },
+    { Qt::Key_2, GHOSTTY_KEY_DIGIT_2, uint32_t('2') },
+    { Qt::Key_3, GHOSTTY_KEY_DIGIT_3, uint32_t('3') },
+    { Qt::Key_4, GHOSTTY_KEY_DIGIT_4, uint32_t('4') },
+    { Qt::Key_5, GHOSTTY_KEY_DIGIT_5, uint32_t('5') },
+    { Qt::Key_6, GHOSTTY_KEY_DIGIT_6, uint32_t('6') },
+    { Qt::Key_7, GHOSTTY_KEY_DIGIT_7, uint32_t('7') },
+    { Qt::Key_8, GHOSTTY_KEY_DIGIT_8, uint32_t('8') },
+    { Qt::Key_9, GHOSTTY_KEY_DIGIT_9, uint32_t('9') },
+    // 主区标点（US 布局 unshifted 字面）
+    { Qt::Key_Minus, GHOSTTY_KEY_MINUS, uint32_t('-') },
+    { Qt::Key_Equal, GHOSTTY_KEY_EQUAL, uint32_t('=') },
+    { Qt::Key_BracketLeft, GHOSTTY_KEY_BRACKET_LEFT, uint32_t('[') },
+    { Qt::Key_BracketRight, GHOSTTY_KEY_BRACKET_RIGHT, uint32_t(']') },
+    { Qt::Key_Backslash, GHOSTTY_KEY_BACKSLASH, uint32_t('\\') },
+    { Qt::Key_Semicolon, GHOSTTY_KEY_SEMICOLON, uint32_t(';') },
+    { Qt::Key_Apostrophe, GHOSTTY_KEY_QUOTE, uint32_t('\'') },
+    { Qt::Key_Comma, GHOSTTY_KEY_COMMA, uint32_t(',') },
+    { Qt::Key_Period, GHOSTTY_KEY_PERIOD, uint32_t('.') },
+    { Qt::Key_Slash, GHOSTTY_KEY_SLASH, uint32_t('/') },
+    { Qt::Key_QuoteLeft, GHOSTTY_KEY_BACKQUOTE, uint32_t('`') },
+    { Qt::Key_yen, GHOSTTY_KEY_INTL_YEN, 0xA5 },
+    { Qt::Key_Space, GHOSTTY_KEY_SPACE, 0x20 },
+    // 功能键（无字面）
+    { Qt::Key_Tab, GHOSTTY_KEY_TAB, 0 },
+    { Qt::Key_Backtab, GHOSTTY_KEY_TAB, 0 }, // shift+tab：逻辑键同 TAB，shift 由 mods 携带
+    { Qt::Key_Enter, GHOSTTY_KEY_ENTER, 0 },
+    { Qt::Key_Return, GHOSTTY_KEY_ENTER, 0 },
+    { Qt::Key_Backspace, GHOSTTY_KEY_BACKSPACE, 0 },
+    { Qt::Key_Escape, GHOSTTY_KEY_ESCAPE, 0 },
+    { Qt::Key_Insert, GHOSTTY_KEY_INSERT, 0 },
+    { Qt::Key_Delete, GHOSTTY_KEY_DELETE, 0 },
+    { Qt::Key_Home, GHOSTTY_KEY_HOME, 0 },
+    { Qt::Key_End, GHOSTTY_KEY_END, 0 },
+    { Qt::Key_PageUp, GHOSTTY_KEY_PAGE_UP, 0 },
+    { Qt::Key_PageDown, GHOSTTY_KEY_PAGE_DOWN, 0 },
+    { Qt::Key_Left, GHOSTTY_KEY_ARROW_LEFT, 0 },
+    { Qt::Key_Right, GHOSTTY_KEY_ARROW_RIGHT, 0 },
+    { Qt::Key_Up, GHOSTTY_KEY_ARROW_UP, 0 },
+    { Qt::Key_Down, GHOSTTY_KEY_ARROW_DOWN, 0 },
+    { Qt::Key_F1, GHOSTTY_KEY_F1, 0 },
+    { Qt::Key_F2, GHOSTTY_KEY_F2, 0 },
+    { Qt::Key_F3, GHOSTTY_KEY_F3, 0 },
+    { Qt::Key_F4, GHOSTTY_KEY_F4, 0 },
+    { Qt::Key_F5, GHOSTTY_KEY_F5, 0 },
+    { Qt::Key_F6, GHOSTTY_KEY_F6, 0 },
+    { Qt::Key_F7, GHOSTTY_KEY_F7, 0 },
+    { Qt::Key_F8, GHOSTTY_KEY_F8, 0 },
+    { Qt::Key_F9, GHOSTTY_KEY_F9, 0 },
+    { Qt::Key_F10, GHOSTTY_KEY_F10, 0 },
+    { Qt::Key_F11, GHOSTTY_KEY_F11, 0 },
+    { Qt::Key_F12, GHOSTTY_KEY_F12, 0 },
+    { Qt::Key_Menu, GHOSTTY_KEY_CONTEXT_MENU, 0 },
+    { Qt::Key_Help, GHOSTTY_KEY_HELP, 0 },
+    { Qt::Key_CapsLock, GHOSTTY_KEY_CAPS_LOCK, 0 },
+    { Qt::Key_NumLock, GHOSTTY_KEY_NUM_LOCK, 0 },
+    // 修饰键（按物理键位写；macOS 交换在 mapKey 出口补偿）。小键盘数字/
+    // 运算键在 Qt 里与主区同键（KeypadModifier 区分），一律走主区映射 +
+    // 文本兜底；NUMPAD_* 物理键位要平台事件才有，v1 不追
+    { Qt::Key_Shift, GHOSTTY_KEY_SHIFT_LEFT, 0 },
+    { Qt::Key_Control, GHOSTTY_KEY_CONTROL_LEFT, 0 },
+    { Qt::Key_Alt, GHOSTTY_KEY_ALT_LEFT, 0 },
+    { Qt::Key_Meta, GHOSTTY_KEY_META_LEFT, 0 },
+    { Qt::Key_Henkan, GHOSTTY_KEY_CONVERT, 0 },
+    { Qt::Key_Muhenkan, GHOSTTY_KEY_NON_CONVERT, 0 },
+};
+} // namespace
+
 GhosttyKey TerminalItem::mapKey(Qt::Key key)
 {
-    using K = Qt::Key;
-    switch (key) {
-    case K::Key_A: return GHOSTTY_KEY_A;
-    case K::Key_B: return GHOSTTY_KEY_B;
-    case K::Key_C: return GHOSTTY_KEY_C;
-    case K::Key_D: return GHOSTTY_KEY_D;
-    case K::Key_E: return GHOSTTY_KEY_E;
-    case K::Key_F: return GHOSTTY_KEY_F;
-    case K::Key_G: return GHOSTTY_KEY_G;
-    case K::Key_H: return GHOSTTY_KEY_H;
-    case K::Key_I: return GHOSTTY_KEY_I;
-    case K::Key_J: return GHOSTTY_KEY_J;
-    case K::Key_K: return GHOSTTY_KEY_K;
-    case K::Key_L: return GHOSTTY_KEY_L;
-    case K::Key_M: return GHOSTTY_KEY_M;
-    case K::Key_N: return GHOSTTY_KEY_N;
-    case K::Key_O: return GHOSTTY_KEY_O;
-    case K::Key_P: return GHOSTTY_KEY_P;
-    case K::Key_Q: return GHOSTTY_KEY_Q;
-    case K::Key_R: return GHOSTTY_KEY_R;
-    case K::Key_S: return GHOSTTY_KEY_S;
-    case K::Key_T: return GHOSTTY_KEY_T;
-    case K::Key_U: return GHOSTTY_KEY_U;
-    case K::Key_V: return GHOSTTY_KEY_V;
-    case K::Key_W: return GHOSTTY_KEY_W;
-    case K::Key_X: return GHOSTTY_KEY_X;
-    case K::Key_Y: return GHOSTTY_KEY_Y;
-    case K::Key_Z: return GHOSTTY_KEY_Z;
-    case K::Key_0: return GHOSTTY_KEY_DIGIT_0;
-    case K::Key_1: return GHOSTTY_KEY_DIGIT_1;
-    case K::Key_2: return GHOSTTY_KEY_DIGIT_2;
-    case K::Key_3: return GHOSTTY_KEY_DIGIT_3;
-    case K::Key_4: return GHOSTTY_KEY_DIGIT_4;
-    case K::Key_5: return GHOSTTY_KEY_DIGIT_5;
-    case K::Key_6: return GHOSTTY_KEY_DIGIT_6;
-    case K::Key_7: return GHOSTTY_KEY_DIGIT_7;
-    case K::Key_8: return GHOSTTY_KEY_DIGIT_8;
-    case K::Key_9: return GHOSTTY_KEY_DIGIT_9;
-    case K::Key_Minus: return GHOSTTY_KEY_MINUS;
-    case K::Key_Equal: return GHOSTTY_KEY_EQUAL;
-    case K::Key_BracketLeft: return GHOSTTY_KEY_BRACKET_LEFT;
-    case K::Key_BracketRight: return GHOSTTY_KEY_BRACKET_RIGHT;
-    case K::Key_Backslash: return GHOSTTY_KEY_BACKSLASH;
-    case K::Key_Semicolon: return GHOSTTY_KEY_SEMICOLON;
-    case K::Key_Apostrophe: return GHOSTTY_KEY_QUOTE;
-    case K::Key_Comma: return GHOSTTY_KEY_COMMA;
-    case K::Key_Period: return GHOSTTY_KEY_PERIOD;
-    case K::Key_Slash: return GHOSTTY_KEY_SLASH;
-    case K::Key_QuoteLeft: return GHOSTTY_KEY_BACKQUOTE;
-    case K::Key_yen: return GHOSTTY_KEY_INTL_YEN;
-    case K::Key_Space: return GHOSTTY_KEY_SPACE;
-    case K::Key_Tab:
-    case K::Key_Backtab: // shift+tab：逻辑键同为 TAB，shift 由 mods 携带
-        return GHOSTTY_KEY_TAB;
-    case K::Key_Enter:
-    case K::Key_Return:
-        return GHOSTTY_KEY_ENTER;
-    case K::Key_Backspace: return GHOSTTY_KEY_BACKSPACE;
-    case K::Key_Escape: return GHOSTTY_KEY_ESCAPE;
-    case K::Key_Insert: return GHOSTTY_KEY_INSERT;
-    case K::Key_Delete: return GHOSTTY_KEY_DELETE;
-    case K::Key_Home: return GHOSTTY_KEY_HOME;
-    case K::Key_End: return GHOSTTY_KEY_END;
-    case K::Key_PageUp: return GHOSTTY_KEY_PAGE_UP;
-    case K::Key_PageDown: return GHOSTTY_KEY_PAGE_DOWN;
-    case K::Key_Left: return GHOSTTY_KEY_ARROW_LEFT;
-    case K::Key_Right: return GHOSTTY_KEY_ARROW_RIGHT;
-    case K::Key_Up: return GHOSTTY_KEY_ARROW_UP;
-    case K::Key_Down: return GHOSTTY_KEY_ARROW_DOWN;
-    case K::Key_F1: return GHOSTTY_KEY_F1;
-    case K::Key_F2: return GHOSTTY_KEY_F2;
-    case K::Key_F3: return GHOSTTY_KEY_F3;
-    case K::Key_F4: return GHOSTTY_KEY_F4;
-    case K::Key_F5: return GHOSTTY_KEY_F5;
-    case K::Key_F6: return GHOSTTY_KEY_F6;
-    case K::Key_F7: return GHOSTTY_KEY_F7;
-    case K::Key_F8: return GHOSTTY_KEY_F8;
-    case K::Key_F9: return GHOSTTY_KEY_F9;
-    case K::Key_F10: return GHOSTTY_KEY_F10;
-    case K::Key_F11: return GHOSTTY_KEY_F11;
-    case K::Key_F12: return GHOSTTY_KEY_F12;
-    case K::Key_Menu: return GHOSTTY_KEY_CONTEXT_MENU;
-    case K::Key_Help: return GHOSTTY_KEY_HELP;
-    case K::Key_CapsLock: return GHOSTTY_KEY_CAPS_LOCK;
-    case K::Key_NumLock: return GHOSTTY_KEY_NUM_LOCK;
-    // 小键盘数字/运算键在 Qt 里与主区同键（KeypadModifier 区分），PR4a 一律
-    // 走主区映射 + 文本兜底；NUMPAD_* 物理键位要平台事件才有，v1 不追
-    case K::Key_Shift: return GHOSTTY_KEY_SHIFT_LEFT;
-    case K::Key_Control: return GHOSTTY_KEY_CONTROL_LEFT;
-    case K::Key_Alt: return GHOSTTY_KEY_ALT_LEFT;
-    case K::Key_Meta: return GHOSTTY_KEY_META_LEFT;
-    case K::Key_Henkan: return GHOSTTY_KEY_CONVERT;
-    case K::Key_Muhenkan: return GHOSTTY_KEY_NON_CONVERT;
-    default:
-        return GHOSTTY_KEY_UNIDENTIFIED;
+    for (const auto &entry : kQtKeyTable) {
+        if (entry.qt != key)
+            continue;
+#if defined(Q_OS_MACOS)
+        // macOS（#11 同源平台事实，Qt 源 qnsview_keys.mm:221-236 实证）：修饰
+        // 键本体 Key 与修饰位随同一交换——物理 ⌃ 报 Key_Meta、物理 ⌘ 报
+        // Key_Control。出口统一换回物理键位，修饰键本体事件（kitty
+        // report_all 模式会编码）才 key/mods 一致
+        if (entry.key == GHOSTTY_KEY_CONTROL_LEFT)
+            return GHOSTTY_KEY_META_LEFT;
+        if (entry.key == GHOSTTY_KEY_META_LEFT)
+            return GHOSTTY_KEY_CONTROL_LEFT;
+#endif
+        return entry.key;
     }
+    return GHOSTTY_KEY_UNIDENTIFIED;
 }
 
 GhosttyMods TerminalItem::mapModifiers(Qt::KeyboardModifiers modifiers)
@@ -144,13 +174,34 @@ GhosttyMods TerminalItem::mapModifiers(Qt::KeyboardModifiers modifiers)
     GhosttyMods mods = 0;
     if (modifiers & Qt::ShiftModifier)
         mods |= GHOSTTY_MODS_SHIFT;
+#if defined(Q_OS_MACOS)
+    // macOS（#11 同源平台事实）：Qt 默认交换物理 ⌘/⌃——⌘ 报 ControlModifier、
+    // ⌃ 报 MetaModifier。GhosttyMods 是物理键位语义，必须换回来：不补偿则
+    // 物理 ⌃ 组合被编成 SUPER（上游 legacy 编码在 macOS 对 SUPER 零输出，
+    // readline 全家 ⌃A/⌃E/⌃C/⌃D 静默失效），物理 ⌘ 组合反而被编成 CTRL
+    // （⌘D 发 0x04 EOF / ⌘Z 发 0x1A 等 C0 误码伤 shell）
+    if (modifiers & Qt::ControlModifier)
+        mods |= GHOSTTY_MODS_SUPER;
+    if (modifiers & Qt::MetaModifier)
+        mods |= GHOSTTY_MODS_CTRL;
+#else
     if (modifiers & Qt::ControlModifier)
         mods |= GHOSTTY_MODS_CTRL;
-    if (modifiers & Qt::AltModifier)
-        mods |= GHOSTTY_MODS_ALT;
     if (modifiers & Qt::MetaModifier)
         mods |= GHOSTTY_MODS_SUPER;
+#endif
+    if (modifiers & Qt::AltModifier)
+        mods |= GHOSTTY_MODS_ALT;
     return mods;
+}
+
+// ---- unshifted codepoint：与 mapKey 同一张单表（见 kQtKeyTable 注释）----
+uint32_t TerminalItem::unshiftedCodepoint(Qt::Key key)
+{
+    for (const auto &entry : kQtKeyTable)
+        if (entry.qt == key)
+            return entry.codepoint;
+    return 0;
 }
 
 // ---- item ----
@@ -583,8 +634,10 @@ void TerminalItem::keyPressEvent(QKeyEvent *event)
         }
 #if defined(Q_OS_MACOS)
         // ⌘C 无选区：发 Ctrl+C（SIGINT），不把 super+c 传给程序（主流
-        // macOS 终端同款）
-        m_session->sendKey(GHOSTTY_KEY_ACTION_PRESS, GHOSTTY_KEY_C, GHOSTTY_MODS_CTRL);
+        // macOS 终端同款）。codepoint 一并带上：kitty 协议开启的 TUI
+        // （helix/fish 等）里 ⌃C 按 CSI 99;5u 编码，缺 cp 即零输出静默
+        m_session->sendKey(GHOSTTY_KEY_ACTION_PRESS, GHOSTTY_KEY_C,
+                           GHOSTTY_MODS_CTRL, {}, unshiftedCodepoint(Qt::Key_C));
         restartCursorBlink();
         m_consumedShortcut = shortcut;
         event->accept();
@@ -644,16 +697,18 @@ void TerminalItem::sendKeyEvent(GhosttyKeyAction action, QKeyEvent *event)
 {
     if (!m_session)
         return;
-    const GhosttyKey key = mapKey(static_cast<Qt::Key>(event->key()));
+    const Qt::Key qtKey = static_cast<Qt::Key>(event->key());
+    const GhosttyKey key = mapKey(qtKey);
     const GhosttyMods mods = mapModifiers(event->modifiers());
     // 布局文本只在 press/repeat 带（release 走逻辑键推导）；无键位又无文本
-    // 的事件（纯布局热键等）不投递
+    // 的事件（纯布局热键等）不投递。unshifted codepoint 两侧都带：kitty
+    // report_events 模式下 release 也按 CSI u 编码，同样需要字面值
     const QByteArray utf8 = action == GHOSTTY_KEY_ACTION_RELEASE
         ? QByteArray()
         : event->text().toUtf8();
     if (key == GHOSTTY_KEY_UNIDENTIFIED && utf8.isEmpty())
         return;
-    m_session->sendKey(action, key, mods, utf8);
+    m_session->sendKey(action, key, mods, utf8, unshiftedCodepoint(qtKey));
 }
 
 // ---- 鼠标 / 滚轮（sendMouse 编码 + 选区手势，PR4b）----

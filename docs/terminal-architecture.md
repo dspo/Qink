@@ -358,7 +358,7 @@ v2 再加「前台作业在跑 → askUser」：Unix 可 `tcgetpgrp(master)` 判
 
 ## 12. 自检与目视验收
 
-- **单测**：vt 字节流夹具（确定性，不依赖真实 shell，session_test）；Pty loopback（`/bin/sh -c` / `cmd /c`，pty_test）；ctty 绑定 + SIGINT 投递回归（macOS spike 已验，PR2 固化）；渲染像素断言走 QQuickRenderControl + OpenGL 离屏 FBO 读回（render_test 像素组，全程公开 API）。剪贴板快捷键（#11）在 render_test 断言平台映射（macOS ⌘C/⌘V/⌘A 由 `QKeySequence` 标准键识别，物理 ⌃V 不误触、⌃C 继续送 SIGINT；非 macOS Ctrl+Shift+C/V + Shift+Insert），并在 offscreen 平台跑端到端（进程内剪贴板，不碰系统剪贴板）。
+- **单测**：vt 字节流夹具（确定性，不依赖真实 shell，session_test）；Pty loopback（`/bin/sh -c` / `cmd /c`，pty_test）；ctty 绑定 + SIGINT 投递回归（macOS spike 已验，PR2 固化）；渲染像素断言走 QQuickRenderControl + OpenGL 离屏 FBO 读回（render_test 像素组，全程公开 API）。剪贴板快捷键（#11）在 render_test 断言平台映射（macOS ⌘C/⌘V/⌘A 由 `QKeySequence` 标准键识别，物理 ⌃V 不误触、⌃C 继续送 SIGINT；非 macOS Ctrl+Shift+C/V + Shift+Insert），并在 offscreen 平台跑端到端（进程内剪贴板，不碰系统剪贴板）。修饰键物理键位映射（#11 后续）在 render_test 断言平台守卫：mapModifiers（macOS 物理 ⌃ 报 Meta→CTRL、物理 ⌘ 报 Control→SUPER、修饰键本体 Key 随同交换）、`unshiftedCodepoint` 表（与 mapKey 同一张 kQtKeyTable）、端到端三道：物理 ⌃A 进 tty（legacy ECHOCTL 回显 ^A）、kitty 协议 fixture（`CSI > 1u` push 后 ⌃A 按 CSI 97;5u 编码）与合成 Ctrl+C（⌘C 无选区）在协议下按 CSI 99;5u 编码。
 - **自检新组**（`STEER_SELFTEST_TERMINAL_SHEET=1`，并入 `make selftest-all`，offscreen）：聚焦注册/lifecycle/入口/持久化语义——三处入口 objectName 探针、经入口 instantiate 断言 kind/hosting/restore/forceHook、graceful close 走 drain（needsTime → proceed → terminate → exited → done → 摘页签 → 自动归档）、forceHook 兜底（trap 脚本吞 SIGHUP/TERM，宽限到点强释 + SIGKILL 清场）、不驱逐（再开 5 个容器切换后 pid 断言存活；显式归档后无残留）、restore never 投影滤除（落盘文件无 terminal 描述符）；Makefile 另以 `QT_QUICK_BACKEND=software` 重跑本组（software 后备下 session 照常跑、占位叠显）。格子内容的像素验证归 render_test/session_test，不在本组。
 - **目视验收**（PR4/5 交付时附）：`make dev` → 侧栏项目「+」→ 终端；验收点：vim/htop 全功能、中文退格不半个字、拖拽 resize 不闪、关页签不残留进程（`ps` 验证）、切容器回来会话还在。
 
@@ -385,6 +385,7 @@ v2 再加「前台作业在跑 → askUser」：Unix 可 `tcgetpgrp(master)` 判
 - Paper 是唯一默认主题（#8，无配置入口）：色值取自 Otty Paper 的 RGB 事实数据（clean-room），铸 vt 后经 OPT_COLOR_FOREGROUND/BACKGROUND/PALETTE 设入（palette 先取 `ghostty_color_palette_default` 再覆写 0–15，256 色高位保持标准 xterm 扩展色；光标不设显式色、缺省跟前景）——渲染层零改动自动生效。
 - 终端字体（#8）：内嵌 JetBrains Mono v2.304 四静态字面（OFL-1.1，上游官方发布，不从任何应用包提取），13 逻辑像素，family 回退 Menlo/monospace；行高取 QFontMetrics，不做 adjust-cell-height；跨屏 DPR 变化重配度量。
 - 剪贴板快捷键（#11）：macOS 用 `QKeySequence` 平台标准键（物理 ⌘ 在 Qt 中报 ControlModifier，不能按 MetaModifier 判断）；非 macOS 保留 Ctrl+Shift+C/V，Ctrl+C 恒为 SIGINT；Shift+Insert 是粘贴别名；press/release 对称吞掉已接管的快捷键。
+- 修饰键物理键位映射（#11 后续，2026-12-07）：GhosttyMods/GhosttyKey 恒为物理键位语义，Qt 的 macOS ⌘/⌃ 位交换在 mapModifiers/mapKey 出口统一补偿——Qt 源 qnsview_keys.mm 实证修饰位与修饰键本体 Key 同交换（物理 ⌃ 报 Meta/Key_Meta、物理 ⌘ 报 Control/Key_Control，仅显式设 AA_MacDontSwapCtrlAndMeta 才翻转，故不做全应用属性改）。不补偿则物理 ⌃ 组合被编成 SUPER（上游 legacy 在 macOS 对 SUPER 零输出，readline 全家静默失效）、物理 ⌘ 组合被编成 CTRL（⌘D 发 0x04 EOF 等 C0 误码）。unshifted codepoint（kitty CSI u 编码必需；vt 应答 kitty 查询，TUI 会开协议）与 mapKey 同一张 US 布局单表（kQtKeyTable）推导并全程透传；合成 Ctrl+C（⌘C 无选区）同样带 codepoint。sendKey 已 5 参，再添字段改传参 struct。
 - 选中即拷贝默认开（#1，无开关）：钩子只在选区完成处（拖拽 release / 双击选词 / 三击选行）写剪贴板；Cmd+A 与 Cmd+C 原有路径保留共存。
 - 自然退出关页签（#4）：用户敲 exit（任何退出码）时 body 相态 idle → closeSheetById 走产品关闭路径，drain 闭环回收资源；drain 在场的退出不重复 close。
 - v1 不做：kitty graphics、shell integration、ligature、搜索 UI、前台作业询问、字体配置、OSC 52 读 ask UI（fail-closed DENIED 顶位，§4.7 parity）、macOS 原生通知中心（tray showMessage 顶位）。
