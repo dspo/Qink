@@ -334,10 +334,16 @@ function composerKeymap(onSubmit: (modifiers: SubmitModifiers) => void) {
  * 选择器用 `.cm-tooltip.cm-tooltip-autocomplete` 双类前缀压过 baseTheme 的
  * `&light …` 规则（theme 规则挂载在后，特异性打平或更高即赢）。tooltip 容器
  * 不设 overflow:hidden——info 面板是它 left:100% 的子元素，窄视口还要伸出弹层。
+ *
+ * 字体契约（issue_4）：输入体（scroller/content/line/placeholder 经 inherit）
+ * 走等宽 --sheet-font-mono，对齐终端/代码输入惯例；补全弹层与 slash 菜单含
+ * 描述文本，比例更易读，故弹层容器显式回 --sheet-font 压住根的等宽继承
+ * （命令名 completionLabel / info-title 仍各自显式等宽，是代码形标签）。
  */
 const composerTheme = EditorView.theme({
   "&": {
     fontSize: "14px",
+    fontFamily: "var(--sheet-font-mono)",
     maxHeight: "240px",
     minHeight: "48px",
     backgroundColor: "transparent",
@@ -349,8 +355,9 @@ const composerTheme = EditorView.theme({
   ".cm-line": { padding: "0", "&::selection": { backgroundColor: token("brand") } },
   "&.cm-focused": { outline: "none" },
   ".cm-placeholder": { color: token("faint") },
-  // 弹层壳：popover 视觉（与 ui/dropdown 同一语言）
+  // 弹层壳：popover 视觉（与 ui/dropdown 同一语言）；比例字体压住根等宽继承
   ".cm-tooltip.cm-tooltip-autocomplete": {
+    fontFamily: "var(--sheet-font)",
     backgroundColor: token("popover"),
     color: token("popover-foreground"),
     border: `1px solid ${token("border")}`,
