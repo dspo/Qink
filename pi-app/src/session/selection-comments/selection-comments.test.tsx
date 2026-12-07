@@ -249,8 +249,10 @@ describe("SelectionCommentEditorCard", () => {
     const page = mountCard();
     const input = page.getByTestId("selection-comment-input") as HTMLTextAreaElement;
     expect(input.getAttribute("placeholder")).toContain("留空仅引用");
-    expect(input.getAttribute("aria-describedby")).toBe("selection-comment-hint");
-    const hint = document.getElementById("selection-comment-hint");
+    // 描述 id 由 useId 生成（同文档多卡不撞），经 describedby 回读解析
+    const hintId = input.getAttribute("aria-describedby") ?? "";
+    expect(hintId).not.toBe("");
+    const hint = document.getElementById(hintId);
     expect(hint?.textContent).toContain("留空保存即仅引用");
     expect(hint?.textContent).toContain("Shift+Enter");
     // 卡内唯一承载提示的节点是 visually-hidden 的（1px 绝对定位 + overflow hidden，
@@ -309,7 +311,24 @@ describe("SelectionCommentEditorCard", () => {
     expect(page.getByTestId("selection-comment-card").getAttribute("aria-label")).toBe("编辑注释");
     expect(page.getByTestId("selection-comment-quote").textContent).toContain("已有批注的原文");
     expect((page.getByTestId("selection-comment-input") as HTMLTextAreaElement).value).toBe("已有评论");
-    expect(document.getElementById("selection-comment-hint")?.textContent).toContain("清空评论保存即回到纯引用");
+    const editHintId = (page.getByTestId("selection-comment-input") as HTMLTextAreaElement).getAttribute("aria-describedby") ?? "";
+    expect(document.getElementById(editHintId)?.textContent).toContain("清空评论保存即回到纯引用");
+  });
+
+  test("Esc 在输入框外同样取消（容器捕获道）；IME 组合中的 Esc 不关卡", () => {
+    const cancelled: { current: number } = { current: 0 };
+    mountCard({ onCancel: () => (cancelled.current += 1) });
+    const esc = (isComposing: boolean) => {
+      const event = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+      Object.defineProperty(event, "isComposing", { value: isComposing });
+      document.dispatchEvent(event);
+    };
+    // 焦点落在卡头/原文行（body）时容器道收口
+    act(() => esc(false));
+    expect(cancelled.current).toBe(1);
+    // IME 组合中的 Esc 是选字取消，不关卡
+    act(() => esc(true));
+    expect(cancelled.current).toBe(1);
   });
 
   test("评论上限 2000（textarea maxLength）", () => {

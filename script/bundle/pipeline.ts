@@ -57,8 +57,10 @@ export async function pipeline(ctx: Ctx): Promise<{ result: string; dmg: string 
     [
       "cmake", "-B", cfg.buildDir, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release",
       // 离线/拦截网络绕障：FETCHCONTENT_SOURCE_DIR_<NAME> 只读复用既有源码树
-      //（同 pin 上游），经 STEER_CMAKE_EXTRA_ARGS 注入（空格分隔），缺省空不影响在线路径
-      ...(process.env.STEER_CMAKE_EXTRA_ARGS?.split(" ").filter(Boolean) ?? []),
+      //（同 pin 上游），经 STEER_CMAKE_EXTRA_ARGS 注入（空白分隔，含制表符；
+      // 评审修复：原 split(" ") 不吃多空白形态）。不支持引号包裹的含空格
+      // 路径——CMake 缓存变量走 argv 数组无 shell，路径禁含空格见 README。
+      ...(process.env.STEER_CMAKE_EXTRA_ARGS?.trim().split(/\s+/).filter(Boolean) ?? []),
     ],
   );
   // 把 configure 日志里的 FetchContent 下载步提炼成依赖名子行（深层依赖噪音不刷屏）

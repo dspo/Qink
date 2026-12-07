@@ -2,6 +2,9 @@
 // queue_set_mode 接受的两档（引导/排队）——「打断」是 Composer 发送模式
 //（sendWithMode），不是队列改写档位，业务会以 invalid_mode 拒绝并回退。
 // 断言面：菜单条目数 = 2、无「打断」文案、条目触发只发 steer|queue。
+// 另含展开态行内编辑三键面（评审缺口）：beginEdit → editField 的
+// Enter 提交 / Esc 取消 / Shift+Enter 换行（Wave3H 只测 sheet.queueEdit
+// 数据面，键盘面在此钉住）。
 pragma ComponentBehavior: Bound
 import QtQuick
 import QtTest
@@ -27,6 +30,12 @@ Item {
         id: modeSpy
         target: panel
         signalName: "modeChangeRequested"
+    }
+
+    SignalSpy {
+        id: editSpy
+        target: panel
+        signalName: "editRequested"
     }
 
     TestCase {
@@ -121,6 +130,116 @@ Item {
             verify(!plus.visible)
             verify(row.width <= p.width - 24 + 1)
             p.destroy()
+        }
+    }
+
+    // 展开态行内编辑三键面（评审缺口回归）：beginEdit 进编辑态后，
+    // editField 的 Enter 提交 / Esc 取消 / Shift+Enter 换行
+    TestCase {
+        name: "QueueEditKeys"
+        when: windowShown
+
+        // 行内查找（不可见行的编辑面同样实例化，panel 级 findChild 会命中错行）
+        function _editingField(rowObjName) {
+            const row = findChild(panel, rowObjName)
+            verify(row !== null)
+            const field = findChild(row, "queueEditField")
+            verify(field !== null)
+            return field
+        }
+
+        function test_enter_commits_and_exits_editing() {
+            editSpy.clear()
+            panel.expanded = true
+            panel.editingId = ""
+            panel.beginEdit("q1")
+            compare(panel.editingId, "q1")
+            const field = _editingField("queueRow_0")
+            verify(field.visible)
+            compare(field.text, "先跑 lint", "编辑面按行模型文本初始化")
+            field.forceActiveFocus()
+            verify(field.activeFocus)
+            field.text = "改写后的引导词"
+            keyClick(Qt.Key_Return)
+            compare(editSpy.count, 1, "Return 提交发行 editRequested")
+            compare(editSpy.signalArguments[0][0], "q1")
+            compare(editSpy.signalArguments[0][1], "改写后的引导词")
+            compare(panel.editingId, "", "提交后退出编辑态")
+            tryVerify(function() { return !field.visible })
+            // 面板不持业务状态：items 只经信号上抛、由宿主回流改写
+            compare(String(panel.items[0].text), "先跑 lint", "面板不得本地改写 items")
+            panel.editingId = ""
+        }
+
+        function test_escape_cancels_without_commit() {
+            editSpy.clear()
+            panel.expanded = true
+            panel.editingId = ""
+            panel.beginEdit("q2")
+            compare(panel.editingId, "q2")
+            const field = _editingField("queueRow_1")
+            field.forceActiveFocus()
+            verify(field.activeFocus)
+            field.text = "不保存的草稿"
+            keyClick(Qt.Key_Escape)
+            compare(panel.editingId, "", "Esc 退出编辑态")
+            compare(editSpy.count, 0, "Esc 不得发行 editRequested")
+            compare(String(panel.items[1].text), "补充用例", "取消不改写 items")
+        }
+
+        function test_shift_enter_inserts_newline_and_keeps_editing() {
+            editSpy.clear()
+            panel.expanded = true
+            panel.editingId = ""
+            panel.beginEdit("q1")
+            const field = _editingField("queueRow_0")
+            field.forceActiveFocus()
+            verify(field.activeFocus)
+            field.text = "第一段"
+            field.cursorPosition = field.text.length
+            keyClick(Qt.Key_Return, Qt.ShiftModifier)
+            compare(panel.editingId, "q1", "Shift+Enter 保持编辑态")
+            compare(editSpy.count, 0, "Shift+Enter 不得提交")
+            compare(field.text, "第一段\n", "换行保留")
+            // 随后 Return 提交：换行随文本上抛（宿主回流 queue_edit 保全换行）
+            keyClick(Qt.Key_Return)
+            compare(editSpy.count, 1)
+            compare(editSpy.signalArguments[0][0], "q1")
+            compare(editSpy.signalArguments[0][1], "第一段\n", "提交文本保留换行")
+            compare(panel.editingId, "")
+        }
+
+        function test_blank_enter_exits_without_commit() {
+            editSpy.clear()
+            panel.expanded = true
+            panel.editingId = ""
+            panel.beginEdit("q2")
+            const field = _editingField("queueRow_1")
+            field.forceActiveFocus()
+            verify(field.activeFocus)
+            field.text = "   "
+            keyClick(Qt.Key_Return)
+            compare(panel.editingId, "", "空白文本提交仍退出编辑态")
+            compare(editSpy.count, 0, "空白文本不得发行 editRequested")
+        }
+
+        // 小键盘 Enter 与主区 Return 同语义提交（评审补漏：Key_Enter 只落
+        // Keys.onPressed，此前漏成 TextArea 换行默认）
+        function test_keypad_enter_commits() {
+            editSpy.clear()
+            panel.expanded = true
+            panel.editingId = ""
+            panel.beginEdit("q1")
+            const field = _editingField("queueRow_0")
+            field.forceActiveFocus()
+            verify(field.activeFocus)
+            field.text = "小键盘提交"
+            keyClick(Qt.Key_Enter)
+            compare(editSpy.count, 1, "小键盘 Enter 提交发行 editRequested")
+            compare(editSpy.signalArguments[0][0], "q1")
+            compare(editSpy.signalArguments[0][1], "小键盘提交")
+            compare(panel.editingId, "", "提交后退出编辑态")
+            compare(String(panel.items[0].text), "先跑 lint", "面板不得本地改写 items")
         }
     }
 }

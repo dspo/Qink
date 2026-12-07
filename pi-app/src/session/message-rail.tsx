@@ -260,9 +260,13 @@ export function MessageRail(props: {
   const hasTicks = items.length >= 1;
 
   const navRef = useRef<HTMLElement | null>(null);
-  // 启用位回报：恒显示语义下 hasTicks 是唯一的门，转录内容据此让出左内边距
+  // 启用位回报：恒显示语义下 hasTicks 是唯一的门，转录内容据此让出左内边距。
+  // 回调走 latest ref（调用方传内联箭头，本体进依赖会每渲染重触发）；
+  // 语义只在 hasTicks 变化沿回报（评审：裸依赖 [hasTicks] 靠调用方守约）
+  const onEnabledRef = useRef(props.onEnabled);
+  onEnabledRef.current = props.onEnabled;
   useLayoutEffect(() => {
-    props.onEnabled(hasTicks);
+    onEnabledRef.current(hasTicks);
   }, [hasTicks]);
 
   // scroll-spy：滚动事件驱动，布局读放在 effect（render 期读 rect 是强同步

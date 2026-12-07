@@ -257,8 +257,10 @@ private:
 };
 
 // 工厂按 QObject 类型判别（className 预筛 + qobject_cast 验型）；
-// installFactory 内部去重且后装先查——QtQuick 附着面工厂在库加载期注册，
-// 本工厂构造期注册恒在其后，SteerScintillaEdit 命中本桥而非裸附着面
+// Qt 只承诺「后装先查」，installFactory 不去重——靠构造期注册保证排在
+// QtQuick 附着面工厂（库加载期注册）之后，SteerScintillaEdit 命中本桥而非
+// 裸附着面；去重由构造侧的一次性哨兵承担（评审修复：原注释误称内部去重，
+// 逐构造注册会让进程级工厂表随 sheet 开关无界缓增）
 static QAccessibleInterface *steerScintillaEditAccessibleFactory(const QString &classname,
     QObject *object)
 {
@@ -274,8 +276,13 @@ SteerScintillaEdit::SteerScintillaEdit(QQuickItem *parent)
     : QQuickPaintedItem(parent)
 {
     // 读屏工厂先于 QApplication 守卫注册：惰性件（无 widget）也须有可读
-    // 接口（text 走 SCI 空转口径）。installFactory 内部去重，逐构造幂等
-    QAccessible::installFactory(&steerScintillaEditAccessibleFactory);
+    // 接口（text 走 SCI 空转口径）。installFactory 不去重，一次性哨兵挡住
+    // 逐构造重复注册（见工厂上方注）
+    static bool accessibleFactoryInstalled = false;
+    if (!accessibleFactoryInstalled) {
+        QAccessible::installFactory(&steerScintillaEditAccessibleFactory);
+        accessibleFactoryInstalled = true;
+    }
     // QApplication 必须先于 widget 构造（Steer 主程即 QApplication 起步）。
     // 无 QApplication 的环境（qml 工具直跑台架 / qmltestrunner 的
     // QGuiApplication）优雅降级为惰性件：引擎面全空，send() 恒返 0，
@@ -329,6 +336,8 @@ SteerScintillaEdit::SteerScintillaEdit(QQuickItem *parent)
     });
     // caret 闪烁：Scintilla 内建 caret timer 只会刷新隐藏 widget（update 落空），
     // 代理层自持节拍器按同一周期请求光栅再生（仅聚焦且无选区时有意义）。
+    // 构造期不 start：节拍器只在「可见且聚焦」时跑（updateBlinkTimer，
+    // itemChange 驱动）——评审修复：原恒跑在窗口关闭/失焦后仍每周期醒一次。
     // painted() 回声连接已退役（四轮评审：painted 只在 render 内发、m_painting
     // 恒 true，!m_painting 分支不可达——死代码）
     const int caretPeriod = static_cast<int>(send(SCI_GETCARETPERIOD));
@@ -337,7 +346,6 @@ SteerScintillaEdit::SteerScintillaEdit(QQuickItem *parent)
         if (hasActiveFocus() && !m_composing)
             requestRepaint();
     });
-    m_blinkTimer.start();
 
     setAcceptedMouseButtons(Qt::LeftButton | Qt::RightButton);
     setAcceptHoverEvents(true);
@@ -668,7 +676,11 @@ QPointF SteerScintillaEdit::pointFromPosition(int position) const
 // bShift=16/aShift=24）；QColor::rgba() 是 0xAARRGGBB——直传 R/B 互换（评审
 // A1：近灰主题差 4 不显眼、深紫选区偏棕红）。按通道重排，alpha 保留。
 static qintptr PackColour(const QColor &c) {
-    return (c.alpha() << 24) | (c.blue() << 16) | (c.green() << 8) | c.red();
+    // quint32 中转再转回：alpha ≥ 128 时 (int)255 << 24 超 INT_MAX，有符号
+    // 左移溢出 UB（评审修复）；通道序 0xAABBGGRR 不变。
+    return static_cast<qintptr>((static_cast<quint32>(c.alpha()) << 24)
+        | (static_cast<quint32>(c.blue()) << 16) | (static_cast<quint32>(c.green()) << 8)
+        | static_cast<quint32>(c.red()));
 }
 
 static QColor UnpackColour(qintptr v) {
@@ -848,7 +860,19 @@ void SteerScintillaEdit::itemChange(ItemChange change, const ItemChangeData &val
     // 安排生产（polish 相位先于 sync，首帧不空屏）
     if (change == ItemVisibleHasChanged && value.boolValue)
         requestRepaint();
+    // caret 节拍器只在可见且聚焦时跑：可见性或焦点变化沿收敛启停
+    if (change == ItemVisibleHasChanged || change == ItemActiveFocusHasChanged)
+        updateBlinkTimer();
     QQuickPaintedItem::itemChange(change, value);
+}
+
+void SteerScintillaEdit::updateBlinkTimer()
+{
+    const bool need = isVisible() && hasActiveFocus();
+    if (need && !m_blinkTimer.isActive())
+        m_blinkTimer.start();
+    else if (!need && m_blinkTimer.isActive())
+        m_blinkTimer.stop();
 }
 
 void SteerScintillaEdit::forwardEvent(QEvent *event)
@@ -873,12 +897,6 @@ void SteerScintillaEdit::forwardEvent(QEvent *event)
     }
     // 键鼠事件可能改文本/光标（含 IME 提交），统一刷新代理侧属性面
     refreshTransient();
-}
-
-bool SteerScintillaEdit::event(QEvent *event)
-{
-    // DevicePixelRatioChange / Layout 之外的窗口级事件不外借，走 QQuickItem 默认
-    return QQuickPaintedItem::event(event);
 }
 
 bool SteerScintillaEdit::applyEditShortcut(QKeyEvent *event)

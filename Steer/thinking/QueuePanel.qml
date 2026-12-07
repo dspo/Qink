@@ -459,16 +459,12 @@ Rectangle {
                             root.editingId = ""
                             event.accepted = true
                         }
-                        Keys.onReturnPressed: (event) => {
-                            if (event.modifiers & Qt.ShiftModifier) {
-                                event.accepted = false
-                                return
-                            }
-                            if (editField.text.trim() !== "")
-                                root.editRequested(String(queueRow.modelData.id), editField.text)
-                            root.editingId = ""
-                            event.accepted = true
+                        Keys.onPressed: (event) => {
+                            // 小键盘 Enter（主区 Return 走下方 onReturnPressed）
+                            if (event.key === Qt.Key_Enter)
+                                root.commitQueueEdit(String(queueRow.modelData.id), editField.text, event)
                         }
+                        Keys.onReturnPressed: (event) => root.commitQueueEdit(String(queueRow.modelData.id), editField.text, event)
                     }
                     Row {
                         spacing: 8
@@ -499,6 +495,20 @@ Rectangle {
             root.expanded = true
             root.editingId = String(id)
         }
+    }
+
+    // 行内编辑提交道：Return（Keys.onReturnPressed）与小键盘 Enter 共用
+    // 一——Qt.Key_Enter 只落 Keys.onPressed，onReturnPressed 不认它，此前
+    // 小键盘 Enter 漏成 TextArea 换行默认（评审补漏）；Shift 修饰交还换行
+    function commitQueueEdit(rowId, text, event) {
+        if (event.modifiers & Qt.ShiftModifier) {
+            event.accepted = false
+            return
+        }
+        if (text.trim() !== "")
+            root.editRequested(rowId, text)
+        root.editingId = ""
+        event.accepted = true
     }
 
     function _indexOf(id) {

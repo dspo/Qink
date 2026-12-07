@@ -45,6 +45,9 @@ selftest:
 selftest-fuzz:
 	@[ -f $(BUILD_DIR)/CMakeCache.txt ] || cmake -B $(BUILD_DIR) -G Ninja
 	cmake --build $(BUILD_DIR)
+	@if [ -n "$$QT_QPA_PLATFORM" ]; then \
+		printf '\033[33;1m[warn]\033[0m QT_QPA_PLATFORM=%s 在环境里：崩溃回归锚（SC 组真窗用例）会静默 SKIP，等于没跑。真跑请 unset 后再来。\n' "$$QT_QPA_PLATFORM"; \
+	fi
 	STEER_SELFTEST=1 STEER_SELFTEST_SCINTILLA_SPLIT_FUZZ=1 ./$(APP_BIN)
 
 selftest-all:

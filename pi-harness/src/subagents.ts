@@ -870,7 +870,10 @@ export class SubagentManager {
   }
 
   private nextRunId(): string {
-    return `run-${Date.now().toString(36)}-${++this.seq}`;
+    // 时间戳+序号管可读与排序，随机尾巴管全局唯一：本切片把 runId 从索引键
+    // 升格为跨会话共享的计划文件路径（<todos>/<runId>.json），per-manager
+    // 序号在「同进程双 captain 同毫秒同序」时撞路径互相覆写计划（评审修复）。
+    return `run-${Date.now().toString(36)}-${++this.seq}-${randomUUID().slice(0, 8)}`;
   }
 
   /**
@@ -940,14 +943,20 @@ export class SubagentManager {
     // 活运行比它的落定副本新（resume 沿用了 runId）。
     for (const entry of this.live.values()) byId.set(entry.run.runId, projectLiveRun(entry));
     // per-run plan 投影：现读子会话计划存储，随当前事实（不缓存陈旧 plan）。
-    for (const [runId, run] of byId) byId.set(runId, withPlanProjection(run, planRoot));
+    // 过滤先于现读：带 captainId 的调用不为其它 captain 的行白读文件
+    //（名册随落定增长，每次 list 是「1 次索引 + N 次计划文件」同步读）。
     return [...byId.values()]
       .filter((run) => !filter.captainId || run.captainId === filter.captainId)
-      .sort((a, b) => b.startedAt - a.startedAt);
+      .sort((a, b) => b.startedAt - a.startedAt)
+      .map((run) => withPlanProjection(run, planRoot));
   }
 
   run(runId: string): SubagentRun | undefined {
-    return this.live.get(runId)?.run ?? this.host.settledRuns().find((run) => run.runId === runId);
+    // 与 list() 同款防御：索引里若混进旧投影字段（别的写入方或旧版本），不让
+    // 它经单条读口递出陈旧 plan/stopControl——dispatch 工具应答与 wait() 走
+    // 这条路。clean 记录原样返回（引用不变），claim→saveSettled 顺带自愈索引。
+    const run = this.live.get(runId)?.run ?? this.host.settledRuns().find((entry) => entry.runId === runId);
+    return run ? stripProjectionFields(run) : undefined;
   }
 
   /**
@@ -1029,7 +1038,9 @@ export class SubagentManager {
     const definition = this.definitionFor(agents, previous.agent);
     if (!definition) throw this.unknownAgent(previous.agent, agents);
     const run: SubagentRun = {
-      ...previous,
+      // 落定副本先剥投影再续：索引混进的旧字段不得随 resume 重进新记录
+      //（与 list()/run() 同一威胁模型，评审修复）。
+      ...stripProjectionFields(previous),
       task,
       status: "queued",
       startedAt: Date.now(),

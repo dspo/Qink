@@ -166,7 +166,6 @@ public:
     void updatePolish() override;
 
 protected:
-    bool event(QEvent *event) override;
     void keyPressEvent(QKeyEvent *event) override;
     void keyReleaseEvent(QKeyEvent *event) override;
     void mousePressEvent(QMouseEvent *event) override;
@@ -220,6 +219,7 @@ private:
     //（几何变化/挂窗/dpr 变化点重算；2x retina 下纹理 2x，renderRaster 按
     // 同密度做 widget render 目标矩形换算）
     void syncCanvasDensity();
+    void updateBlinkTimer(); // caret 节拍器只在可见且聚焦时跑（itemChange 驱动启停）
     qreal windowDpr() const;
 
     // 永不显示的宿主（ScintillaEditBase 的 widget 父链，RAII 收养）

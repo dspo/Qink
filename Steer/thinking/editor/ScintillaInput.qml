@@ -111,6 +111,14 @@ FocusScope {
 
     SteerScintillaEdit {
         id: sciEdit
+        // 文本输入面 I-beam（评审修复）：引擎是永不 show 的宿主 widget
+        //（QHoverEvent 对 QWidget 无效、ScintillaEditBase 无 setCursor 处理），
+        // 悬停光标由 HoverHandler 承担——缺省箭头是三平台一致性回归（原
+        // TextEdit 自动 I-beam）。走 handler 而非 Item.cursorShape：后者的
+        // 属性在类型解析面不存在（仓内先例也走 MouseArea/HoverHandler）
+        HoverHandler {
+            cursorShape: Qt.IBeamCursor
+        }
         x: root.hPad
         y: root.vPad
         width: parent.width - root.hPad * 2

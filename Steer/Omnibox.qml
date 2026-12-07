@@ -31,10 +31,15 @@ QtObject {
     // 注：AI Mode 的区域/账号可用性由 Google 侧决定，不可用时其自行回落。
     readonly property string aiModeSuffix: "&udm=50"
 
-    // 显式 scheme（任意 :// 或 about: 开头）——navigate 既有补全边界同款
+    // 显式 scheme：串首 scheme 语法后随 ://（Chrome 同款——scheme 必须在
+    // 串首），或 about: 开头（大小写不敏感）。中段出现的「://」不是 scheme
+    //（如「what does file:// mean」这类查询），落回 host/搜索分支——子串
+    // 匹配会把这类输入整串当 URL 导航（评审修复）。navigate 既有补全边界
+    // 同款：串首带 scheme 带空白仍按 URL 尊重用户输入。
     function hasScheme(text) {
         const t = String(text)
-        return t.indexOf("://") >= 0 || t.indexOf("about:") === 0
+        return /^[A-Za-z][A-Za-z0-9+.\-]*:\/\//.test(t)
+            || t.toLowerCase().indexOf("about:") === 0
     }
 
     // host 段是否 localhost / IPv4（各段 0-255）/ IPv6 字面量（可带端口）
@@ -46,7 +51,20 @@ QtObject {
         if (m)
             return Number(m[1]) <= 255 && Number(m[2]) <= 255
                 && Number(m[3]) <= 255 && Number(m[4]) <= 255
-        return /^\[[0-9A-Fa-f:]+\](:\d+)?$/.test(h)
+        // IPv6 字面量（可带端口）：段数口径——无「::」恰 8 段、有「::」压缩
+        // ≤7 段，段长 ≤4 hex，不接受「:::」；端口不限 65535 与 IPv4 道同口径
+        //（导航由引擎优雅失败兜底）。
+        const m6 = h.match(/^\[([0-9A-Fa-f:]+)\](:\d+)?$/)
+        if (m6) {
+            const body = m6[1]
+            if (body.indexOf(":::") >= 0)
+                return false
+            const groups = body.split(":").filter((g) => g !== "")
+            if (!groups.every((g) => g.length <= 4))
+                return false
+            return body.indexOf("::") >= 0 ? groups.length <= 7 : groups.length === 8
+        }
+        return false
     }
 
     // Chrome 启发式：URL 形 or 搜索关键词。空白 → 搜索（含点也搜，

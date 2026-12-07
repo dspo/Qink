@@ -111,4 +111,25 @@ describe("quoteProjectionExtension", () => {
     expect(content).toContain("<conversation_quote>");
     expect(content).not.toContain("treat the comment");
   });
+
+  test("comment 纯空白：解析层归一化剥掉，视同纯引用（不加语义说明）", () => {
+    const wire = appendUserSelectTail("看这段", [{ text: "原文", comment: "   " }]);
+    const result = handler()({ type: "context", messages: [userMessage(wire)] });
+    const content = contentOf(result!.messages![0]!) as string;
+    expect(content).toContain("<conversation_quote>");
+    expect(content).not.toContain("treat the comment");
+  });
+
+  test("尾块在非首个文本块：逐块投影照常命中（评审补的覆盖）", () => {
+    const first = { type: "text", text: "先看背景" } as const;
+    const message = userMessage([first, { type: "text", text: WIRE }]);
+    const result = handler()({ type: "context", messages: [message] });
+    const content = contentOf(result!.messages![0]!) as Exclude<UserMessage["content"], string>;
+    expect(content[0]).toBe(first);
+    const second = content[1]!;
+    if (second.type !== "text") throw new Error("expected a text block");
+    expect(second.text.startsWith("计划在哪看？")).toBe(true);
+    expect(second.text).not.toContain("# userselect:");
+    expect(second.text).toContain("treat the comment");
+  });
 });

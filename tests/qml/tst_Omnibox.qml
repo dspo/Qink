@@ -105,6 +105,45 @@ Item {
                 compare(Omnibox.isUrlLike(no[j]), false)
         }
 
+        // 中段「://」不是 scheme（评审负例）：查询串里出现协议片段落搜索，
+        // 不再整串当 URL 导航
+        function test_mid_string_scheme_searches() {
+            const q1 = "what does file:// mean"
+            compare(Omnibox.isUrlLike(q1), false)
+            compare(Omnibox.resolve(q1, false),
+                    "https://www.google.com/search?q=" + encodeURIComponent(q1))
+            const q2 = "java 里怎么用 ftp:// 客户端"
+            compare(Omnibox.isUrlLike(q2), false)
+            compare(Omnibox.resolve(q2, true),
+                    "https://www.google.com/search?q=" + encodeURIComponent(q2) + "&udm=50")
+        }
+
+        // 串首 scheme 带空白仍按 URL 尊重用户输入（既定决策，与中段 scheme 区分）
+        function test_leading_scheme_with_space_still_url() {
+            compare(Omnibox.resolve("https://a.com 说明", false), "https://a.com 说明")
+            compare(Omnibox.resolve("file:///tmp/a b.html", false), "file:///tmp/a b.html")
+        }
+
+        // about: 大小写不敏感（Chrome 同语义）
+        function test_about_case_insensitive() {
+            compare(Omnibox.resolve("About:blank", false), "About:blank")
+            compare(Omnibox.isUrlLike("ABOUT:CONFIG"), true)
+        }
+
+        // IPv6 段数口径：8 段/::压缩识别；9 段、:::、段超 4 hex 落搜索；
+        // 端口不限 65535（与 IPv4 道同口径）
+        function test_ipv6_literal_strictness() {
+            compare(Omnibox.isUrlLike("[a:b:c:d:e:f:1:2]"), true)
+            compare(Omnibox.isUrlLike("[1::2:3:4:5:6:7]"), true)
+            compare(Omnibox.isUrlLike("[::1]"), true)
+            compare(Omnibox.isUrlLike("[::1]:99999"), true)
+            compare(Omnibox.isUrlLike("[1:2:3:4:5:6:7:8:9]"), false)
+            compare(Omnibox.isUrlLike("[:::]"), false)
+            compare(Omnibox.isUrlLike("[12345::]"), false)
+            compare(Omnibox.resolve("[1:2:3:4:5:6:7:8:9]", false),
+                    "https://www.google.com/search?q=%5B1%3A2%3A3%3A4%3A5%3A6%3A7%3A8%3A9%5D")
+        }
+
         // 常量集中一处：落地页 google.com、search 基址、AI 模式后缀（漂移时单点改）
         function test_constants() {
             compare(Omnibox.homeUrl, "https://google.com")

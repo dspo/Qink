@@ -13,7 +13,7 @@
  * 从正文文字锚点重解坐标（P3 的跟随），解不出就钉在上一次的位置——这里只
  * 按传入的 anchor 值摆放，不自己监听滚动。
  */
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Input } from "../../ui/input";
 import { Text, View } from "../../ui/nsh";
@@ -48,6 +48,9 @@ export interface SelectionCommentEditorCardProps {
 export function SelectionCommentEditorCard(props: SelectionCommentEditorCardProps) {
   const { mode, anchor } = props;
   const cardRef = useRef<HTMLDivElement | null>(null);
+  // 隐藏描述的 DOM id：useId 生成，同文档多卡并存时不撞（评审：硬编码 id 是
+  // 未来分屏的重复 id 埋雷）
+  const hintId = useId();
   const [value, setValue] = useState(props.initialComment ?? "");
   // 挂载后先量再摆（fixed 定位交给内联样式，避免一帧闪在左上角）
   useLayoutEffect(() => {
@@ -66,7 +69,10 @@ export function SelectionCommentEditorCard(props: SelectionCommentEditorCardProp
     observer?.observe(card);
     return () => observer?.disconnect();
   }, [anchor]);
-  // 点卡外取消（pointerdown 捕获）；Esc 取消由键道给
+  // 点卡外取消（pointerdown 捕获）。Esc 取消走 document 捕获道：焦点落在卡头/
+  // 原文行（autoFocus 之外）时输入框的键道够不着，容器层收口才恒可达；IME
+  // 组合中的 Esc 是选字取消，不关卡。输入框内的 Esc 同样由这道收（捕获先于
+  // 目标），Input 不另设 Esc 分支避免双触发。
   const latestCancel = useRef(props.onCancel);
   latestCancel.current = props.onCancel;
   useEffect(() => {
@@ -76,6 +82,15 @@ export function SelectionCommentEditorCard(props: SelectionCommentEditorCardProp
     };
     document.addEventListener("pointerdown", dismiss, true);
     return () => document.removeEventListener("pointerdown", dismiss, true);
+  }, []);
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.isComposing) return;
+      event.preventDefault();
+      latestCancel.current();
+    };
+    document.addEventListener("keydown", onKey, true);
+    return () => document.removeEventListener("keydown", onKey, true);
   }, []);
   const editing = mode === "edit";
   // 原生 title 单行不换行：截到 200 字符防长原文（上限 8000）被屏幕边缘裁掉
@@ -114,7 +129,7 @@ export function SelectionCommentEditorCard(props: SelectionCommentEditorCardProp
       {/* 读屏描述（visually-hidden，同 ui/dialog 的写法）：完整保存道 + 模式语义，
           视觉零占位；placeholder 只承担空态一眼可见的最短提示 */}
       <span
-        id="selection-comment-hint"
+        id={hintId}
         style={{ position: "absolute", width: 1, height: 1, overflow: "hidden", clip: "rect(0 0 0 0)", whiteSpace: "nowrap" }}
       >
         {t(editing ? K.selections.saveHintEdit : K.selections.saveHint)}
@@ -127,15 +142,11 @@ export function SelectionCommentEditorCard(props: SelectionCommentEditorCardProp
         maxLength={SELECTION_COMMENT_MAX_COMMENT_LENGTH}
         placeholder={t(K.selections.placeholder)}
         accessibilityLabel={t(K.selections.placeholder)}
-        accessibilityDescribedBy="selection-comment-hint"
+        accessibilityDescribedBy={hintId}
         // 多行提交道（ui/Input）：Enter 提交、Shift/Alt+Enter 换行、IME 组合中的
-        // 回车是选字不提交——三道门控都在 Input 里，这里只收提交事件
+        // 回车是选字不提交——三道门控都在 Input 里，这里只收提交事件。
+        // Esc 取消在卡容器的 document 捕获道（见上），不在此处。
         submitBehavior="submit"
-        onKeyDown={(event) => {
-          if (event.key !== "Escape") return;
-          event.preventDefault();
-          props.onCancel();
-        }}
         onSubmit={() => props.onSave(value.trim())}
         class="w-full rounded-md border bg-background text-[12.5px] leading-[18px] text-foreground"
         style={{ borderColor: token("line"), padding: "6px 8px", minHeight: 44, maxHeight: 120, overflowY: "auto", placeholderColor: token("faint") }}

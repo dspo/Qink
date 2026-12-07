@@ -92,14 +92,18 @@ function statusLabel(status: SubagentStatus): string {
   }
 }
 
-/** Braille spinner：自己的帧（共享帧会被别处 interval 推着跳）；reduceMotion 停帧 */
+/** Braille spinner：自己的帧（共享帧会被别处 interval 推着跳）；reduceMotion 停帧。
+ * useReactive 必须有：本仓无 signals-react Babel transform，不调则 spin.value
+ * 的读数归到最近祖先（AgentPlanSection）的订阅，帧跳变成整节子树重渲染。 */
 function BrailleSpinner(props: { active: boolean; testID?: string }) {
+  useReactive();
   const spin = useSignal(0);
+  const still = reduceMotion();
   useEffect(() => {
-    if (!props.active || reduceMotion()) return;
+    if (!props.active || still) return;
     const timer = setInterval(() => (spin.value = (spin.value + 1) % BRAILLE.length), 80);
     return () => clearInterval(timer);
-  }, [props.active]);
+  }, [props.active, still]);
   return (
     <Text
       testID={props.testID}
@@ -532,7 +536,9 @@ export function AgentPlanSection(props: {
   const toggleGroup = (key: string, fallback: boolean) => {
     groupOpen.value = { ...groupOpen.value, [key]: !isOpen(key, fallback) };
   };
-  // 派发形展开（底栏 ➤）：local signal，卸载复位
+  // 派发形展开（底栏 ➤）：local signal。随会话页组件实例存活——dock 在
+  // showBars 期间恒挂载本节（退场只是不画内容），故节退场再进场不复位
+  //（评审修正注释：原「卸载复位」与挂载模型不符）
   const dispatchOpen = useSignal(false);
 
   const failure = () => planErrorOf(props.sessionId);

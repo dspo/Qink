@@ -739,6 +739,62 @@ describe("execution generation", () => {
     expect(spies.settled[0]!.stopControl).toEqual({ runId: "run-dirty", execution: "execution-from-the-index" });
   });
 
+  test("run()/wait() strip projection fields leaked into the settled index", async () => {
+    const root = workspace();
+    const spies = spyHost(root);
+    // dispatch 工具应答与 wait() 走 run() 单条读口：与 list() 同一威胁模型，
+    // 索引混进的旧投影不得从这里递出（评审修复的回归网）。
+    spies.host.saveSettled({
+      runId: "run-dirty-read",
+      captainId: "cap-1",
+      agent: "scout",
+      task: "stale index row",
+      status: "done",
+      startedAt: 1,
+      settledAt: 2,
+      verdict: "ok",
+      output: "done",
+      stopControl: { runId: "run-dirty-read", execution: "execution-from-the-index" },
+      plan: { v: 1, todos: [{ id: "t-z", title: "stale", status: "done", origin: "agent" }], groups: [] },
+    });
+    const manager = new SubagentManager(spies.host, {
+      async run() {
+        throw new Error("unused");
+      },
+    });
+
+    expect(manager.run("run-dirty-read")?.stopControl).toBeUndefined();
+    expect(manager.run("run-dirty-read")?.plan).toBeUndefined();
+    const waited = await manager.wait("run-dirty-read");
+    expect(waited?.stopControl).toBeUndefined();
+    expect(waited?.plan).toBeUndefined();
+    expect(manager.run("run-missing")).toBeUndefined();
+  });
+
+  test("resume() rebuilds the record from a projection-stripped settled copy", async () => {
+    const root = workspace();
+    const spies = spyHost(root);
+    const { runner } = controlledRunner();
+    // 落定索引里的旧字段不得随 resume 重进新记录（否则随新执行落定回索引）。
+    spies.host.saveSettled({
+      runId: "run-dirty-resume",
+      captainId: "cap-1",
+      agent: "scout",
+      task: "first pass",
+      status: "done",
+      startedAt: 1,
+      settledAt: 2,
+      sessionPath: join(root, "run-dirty-resume.jsonl"),
+      stopControl: { runId: "run-dirty-resume", execution: "execution-from-the-index" },
+      plan: { v: 1, todos: [{ id: "t-y", title: "stale", status: "done", origin: "agent" }], groups: [] },
+    });
+    const manager = new SubagentManager(spies.host, runner);
+    const resumed = manager.resume("cap-1", "run-dirty-resume", "second pass");
+    expect(resumed.stopControl).toBeUndefined();
+    expect(resumed.plan).toBeUndefined();
+    await manager.abort(resumed.runId);
+  });
+
   describe("per-run plan projection (issue_19 阶段 A)", () => {
     /** 宿主带上显式状态根：子会话计划落在 `<stateDir>/todos/<runId>.json`。 */
     function planHost(root: string): SpyHost {
@@ -897,6 +953,28 @@ describe("execution generation", () => {
       expect(row.plan).toBeUndefined();
       // 投影不反写索引：索引里那份陈旧值原样还在（不被投影改写）。
       expect(spies.settled[0]!.plan).toEqual(stale);
+    });
+
+    test("a hostile runId degrades to an absent plan (readPlan contained)", () => {
+      const root = workspace();
+      const spies = planHost(root);
+      // 非法 runId（路径穿越形状）不得让 list() 抛错：planPath 在 try 内，
+      // 读不到/越界一律缺席（评审补的降级断言，钉住 readPlan 全函数性）。
+      spies.host.saveSettled({
+        runId: "../../escape",
+        captainId: "cap-1",
+        agent: "scout",
+        task: "bad id row",
+        status: "settled",
+        startedAt: 1,
+      });
+      const manager = new SubagentManager(spies.host, {
+        async run() {
+          throw new Error("unused");
+        },
+      });
+      const row = manager.list({ captainId: "cap-1" }).find((entry) => entry.runId === "../../escape")!;
+      expect(row.plan).toBeUndefined();
     });
 
     test("version compat: an old settled record without plan still lists (absent projection)", () => {
