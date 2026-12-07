@@ -217,7 +217,8 @@ enable_testing()
 add_subdirectory(src/thinking)
 
 set_source_files_properties(Steer/Theme.qml Steer/ShellStore.qml Steer/SheetRegistry.qml Steer/PiSessionProfile.qml
-    Steer/CodespaceProfile.qml Steer/PixelGrid.qml Steer/thinking/ThinkingPort.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE
+    Steer/CodespaceProfile.qml Steer/BrowserUa.qml Steer/BrowserProfile.qml Steer/PixelGrid.qml
+    Steer/thinking/ThinkingPort.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE
 )
 
 # NativeFolderPicker 的 macOS 分册是 Obj-C++（NSOpenPanel）：.cpp 以
@@ -402,6 +403,11 @@ qt_add_qml_module(Steer
         Steer/TabGroup.qml
         Steer/SheetHost.qml
         Steer/WebSheet.qml
+        # 浏览器 sheet 身份边界（issue_13）：Chrome 兼容别名 derive（纯字符串
+        # 逻辑，零 WebEngine 依赖）+ 浏览器专用持久 profile（UA 别名 +
+        # window.chrome 存在性 shim + Chromium 引导前置）
+        Steer/BrowserUa.qml
+        Steer/BrowserProfile.qml
         Steer/PiSessionProfile.qml
         Steer/PiSessionSheet.qml
         # 代码空间 sheet body 与 profile（本期只读预览）

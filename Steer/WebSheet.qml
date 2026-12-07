@@ -126,6 +126,11 @@ Item {
     WebEngineView {
         id: webView
         objectName: "browserWebView"
+        // 浏览器专用 profile（issue_13）：Chrome 兼容别名 + window.chrome
+        // 存在性 shim 的身份边界；Chromium 引导前置也在其 onCompleted
+        //（绑定求值先于视图 componentComplete，浏览器先开也可靠）。
+        // 第一方页 profile（pi/codespace）不受影响。
+        profile: BrowserProfile
         y: PixelGrid.snap(38)
         width: parent.width
         height: PixelGrid.snap(root.height) - y
