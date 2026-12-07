@@ -2,14 +2,15 @@
  * ComposerDock 装配测试：proximity 阶梯顺序、列宽单一真源（结构断言）、
  * 风琴互斥（合并节与队列任意时刻至多一节展开）、AskCard 归输入道。
  * 1207 issue_3：plan bar × subagents bar 合并为按 Agent 分组的一节——dock 预算
- * 两格回收一格（visibleCount 只数合并节 + 队列）。节自身能力测试在
- * agent-plan-section / queue-dock 各文件。
+ * 两格回收一格。结果暂存节（session-subagent-results）入列后 visibleCount 数
+ * 三节：合并节 + 结果节 + 队列。节自身能力测试在
+ * agent-plan-section / subagent-results / queue-dock 各文件。
  */
 import { describe, expect, test, beforeEach, afterEach } from "bun:test";
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { FakeSessionBridge } from "../bridge/fake";
 import { ComposerDock } from "./composer/dock";
-import { bindBridge, queueMessage, resetStore } from "../store/sessions";
+import { bindBridge, queueMessage, resetStore, sessionSubagents } from "../store/sessions";
 import { composerFor } from "../store/composer";
 
 const SESSION = "dock-assembly";
@@ -206,5 +207,37 @@ describe("ComposerDock 装配", () => {
     } finally {
       Object.defineProperty(window, "innerHeight", { value: original, configurable: true });
     }
+  });
+
+  test("三节同现：结果暂存节在合并节与队列之间；预算计入其刚性开销；风琴互斥", async () => {
+    await mountDock();
+    // mountDock 的名册只有 running 运行（结果节退场）；播种一条待交付让它上场
+    act(() => {
+      sessionSubagents.value = {
+        [SESSION]: {
+          runs: [
+            { runId: "run-p", captainId: SESSION, agent: "worker", task: "待交付", status: "settled", startedAt: 5 },
+          ],
+        },
+      };
+    });
+    await act(async () => {
+      await tick();
+    });
+    const plan = node("agent-plan-banner")!;
+    const results = node("session-subagent-results")!;
+    const queue = node("session-staging")!;
+    expect(plan.compareDocumentPosition(results) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(results.compareDocumentPosition(queue) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // 三节刚性开销 = 3×29 + 2×8 = 103；开结果节后体帽自适应（无底栏）
+    act(() => fireEvent.click(node("session-subagent-results-summary")!));
+    const vh = window.innerHeight;
+    const expected = Math.min(240, Math.max(96, vh * 0.35 - 103));
+    const body = results.querySelector("[data-scroll-more]") as HTMLElement;
+    expect(body).not.toBeNull();
+    expect(body.style.maxHeight).toBe(`${expected}px`);
+    // 风琴互斥延伸到新节：开结果节收队列
+    expect(composerFor(SESSION).openSection).toBe("subagent-results");
+    expect(queue.querySelector("[data-scroll-more]")).toBeNull();
   });
 });

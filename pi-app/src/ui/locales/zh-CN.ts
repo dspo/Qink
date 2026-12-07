@@ -150,6 +150,7 @@ export const zhCN: Record<string, string> = {
   "app.session.bannerCollapse": "收起",
   "app.session.subagentSource": "子代理",
   "app.session.subagentSourceRuns": "子代理 · %{count} 个运行",
+  "app.session.subagentResults": "%{count} 条子代理结果 · 待引导",
   "app.session.imageAttachment": "图片附件",
   "app.session.imageRemove": "移除图片",
   "app.session.imageUnsupported": "当前模型不接受图片，已忽略粘贴的图片。",

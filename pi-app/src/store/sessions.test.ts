@@ -26,6 +26,7 @@ import {
   abortSubagentRun,
   dispatchSubagentRun,
   subagentsFor,
+  subagentStagingRuns,
   subagentAbortPending,
   pendingUi,
   pendingAnswerCount,
@@ -57,7 +58,8 @@ import {
   writeTodo,
   type SessionView,
 } from "./sessions";
-import { transcriptRows } from "./transcript";
+import { deliveredSubagentRuns, transcriptRows } from "./transcript";
+import { composerFor, setOpenSection } from "./composer";
 import { askJumpSeq } from "./ask-drafts";
 import type { SelectionCommentItem } from "./selection-comments";
 
@@ -2224,5 +2226,88 @@ describe("compact 命令与压缩进行中态（issue_10）", () => {
     expect(viewFor(SESSION)!.compacting).toBe(true);
     bridge.pushLine(JSON.stringify({ type: "compaction_end", reason: "manual", result: COMPACTION_RESULT, aborted: false, willRetry: false }));
     expect(viewFor(SESSION)!.compacting).toBe(false);
+  });
+});
+
+/** 交付批的 message_end 线（与 pi sendMessage 落盘同形：role=custom + details.runs） */
+function deliveryLine(runIds: string[]): string {
+  return JSON.stringify({
+    type: "message_end",
+    message: {
+      role: "custom",
+      customType: "zu.subagent.completion",
+      content: [{ type: "text", text: "Subagent results:" }],
+      details: { runs: runIds },
+      display: true,
+      timestamp: 123,
+    },
+  });
+}
+
+describe("子代理交付收敛（zu.subagent.completion）", () => {
+  const PENDING: SubagentRun[] = [
+    { runId: "run-a", captainId: SESSION, agent: "worker", task: "t-a", status: "settled", startedAt: 10, output: "done-a" },
+    { runId: "run-b", captainId: SESSION, agent: "scout", task: "t-b", status: "settled", startedAt: 20, collected: true },
+  ];
+
+  async function bindWithRuns(bridge: FakeSessionBridge): Promise<void> {
+    bindBridge(bridge);
+    await loadSnapshot(bridge, [], null);
+    respond(bridge, "_zu/subagents/list", { runs: PENDING });
+    await tick();
+  }
+
+  test("交付批 message_end：乐观置 collected（暂存卡即刻退场）＋一拍后权威重拉", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    await bindWithRuns(bridge);
+    // 待交付投影只含未 collected 的终态行
+    expect(subagentStagingRuns(SESSION).map((run) => run.runId)).toEqual(["run-a"]);
+    const listsBefore = bridge.sent.filter((line) => JSON.parse(line).type === "_zu/subagents/list").length;
+    // 风琴槽指着结果节：退场即清 null（不留幽灵开合位）
+    setOpenSection(SESSION, "subagent-results");
+    bridge.pushLine(deliveryLine(["run-a"]));
+    // 乐观：message_end 一到，run-a 置 collected（暂存卡退场），run-b 不动
+    expect(subagentStagingRuns(SESSION)).toEqual([]);
+    expect(composerFor(SESSION).openSection).toBeNull();
+    expect(subagentsFor(SESSION)!.runs.find((run) => run.runId === "run-a")!.collected).toBe(true);
+    expect(subagentsFor(SESSION)!.runs.find((run) => run.runId === "run-b")!.collected).toBe(true);
+    // 同一拍只安排一次重拉；后端权威同值，状态稳定
+    await tick();
+    expect(bridge.sent.filter((line) => JSON.parse(line).type === "_zu/subagents/list").length).toBe(listsBefore + 1);
+    respond(bridge, "_zu/subagents/list", { runs: PENDING.map((run) => ({ ...run, collected: true })) });
+    await tick();
+    expect(subagentsFor(SESSION)!.runs.every((run) => run.collected)).toBe(true);
+  });
+
+  test("权威重拉收干净同一批也不留幽灵开合位：结果节退场即清 openSection", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    await bindWithRuns(bridge);
+    expect(subagentStagingRuns(SESSION).map((run) => run.runId)).toEqual(["run-a"]);
+    setOpenSection(SESSION, "subagent-results");
+    // 没有交付 message_end 的那条路（dispatch(wait:true) 抢先认领）：zu.delivery
+    // 条目到达触发名册重拉，后端权威说整批已 collected
+    bridge.pushLine(
+      JSON.stringify({
+        type: "entry_appended",
+        entry: { id: "delivery-1", type: "custom", customType: "zu.delivery", content: [], timestamp: 1 },
+      }),
+    );
+    await tick();
+    respond(bridge, "_zu/subagents/list", { runs: PENDING.map((run) => ({ ...run, collected: true })) });
+    await tick();
+    expect(subagentStagingRuns(SESSION)).toEqual([]);
+    expect(composerFor(SESSION).openSection).toBeNull();
+  });
+
+  test("deliveredSubagentRuns 只认交付 message_end（别的 type/customType/形状给 undefined）", () => {
+    const custom = (details: unknown, customType = "zu.subagent.completion") => ({
+      type: "message_end",
+      message: { role: "custom", customType, details },
+    });
+    expect(deliveredSubagentRuns({ type: "agent_start" } as never)).toBeUndefined();
+    expect(deliveredSubagentRuns(custom(undefined) as never)).toBeUndefined();
+    expect(deliveredSubagentRuns(custom({ runs: "nope" }) as never)).toBeUndefined();
+    expect(deliveredSubagentRuns(custom({ runs: ["run-a"] }, "zu.ask") as never)).toBeUndefined();
+    expect(deliveredSubagentRuns(custom({ runs: ["run-a", "run-b"] }) as never)).toEqual(["run-a", "run-b"]);
   });
 });

@@ -47,6 +47,7 @@ import { RpcClient, RpcFailure } from "../rpc/client";
 import { loadSessionLoadout, sessionLoadouts } from "./loadout";
 import {
   branchRowIds,
+  deliveredSubagentRuns,
   emptyTranscript,
   insertNote,
   KNOWN_EVENT_TYPES,
@@ -525,6 +526,19 @@ export function subagentsFor(id: string | null | undefined): SessionSubagents | 
   return id ? sessionSubagents.value[id] : undefined;
 }
 
+/**
+ * 待交付的子代理结果（结果暂存节的投影）：终态可交付（settled/failed）且主
+ * 会话的模型还没读过的运行。aborted/interrupted 是 settle 永不交付的终态
+ * （用户停/归档/关停都不入 pending），把它们画成「待引导」是撒谎——不选。
+ */
+export function subagentStagingRuns(id: string | null | undefined): SubagentRun[] {
+  const record = subagentsFor(id);
+  if (!record) return [];
+  return record.runs.filter(
+    (run) => !run.collected && (run.status === "settled" || run.status === "failed"),
+  );
+}
+
 function patchSubagents(id: string, next: SessionSubagents): void {
   sessionSubagents.value = { ...sessionSubagents.value, [id]: next };
 }
@@ -593,6 +607,7 @@ async function loadSubagents(id: string): Promise<void> {
     const runs = subagentRunsOf(dataOf<SubagentsListData>(response)?.runs);
     if (!runs) return;
     patchSubagents(id, { runs });
+    syncSubagentResultsSection(id);
   } catch {
     // 未决命令被作废等：留待下一次条目信号或装载
   }
@@ -602,6 +617,50 @@ async function loadSubagents(id: string): Promise<void> {
 function patchSubagentsError(id: string, failure: unknown): void {
   const current = sessionSubagents.value[id];
   if (current) patchSubagents(id, { ...current, error: messageOf(failure) });
+}
+
+/**
+ * 结果暂存节退场的收口：投影空即退场（同队列的「空即退场」），风琴槽若正指着
+ * 这一节就清 null——不然退场后 openSection 会指着一个不存在的节（幽灵开合位：
+ * 下一次结果到达时它不请自来地以展开态登场）。乐观收敛与权威重拉两条路都走这里。
+ */
+function syncSubagentResultsSection(id: string): void {
+  if (subagentStagingRuns(id).length > 0) return;
+  if (composerFor(id).openSection === "subagent-results") setOpenSection(id, null);
+}
+
+/** 交付对账的重拉计时器（按会话合并：同一拍的交付事件只触发一次重拉） */
+const deliveryRepullTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+/**
+ * 一次交付的客户端收敛：zu.subagent.completion 的 message_end 到达（handleEvent
+ * 是唯一同时知道会话 id 与事件的地方），对应 runId 乐观置 collected——结果暂存
+ * 卡即刻退场，转录里的 subagent 横幅接管显示。再安排一拍后的权威重拉：flush
+ * 在 sendMessage 之前已把 collected 落到后端，重拉只会确认不会翻回；`dispatch
+ * (wait:true)` 抢先认领的竞态也由这一拍对账收口。
+ */
+function markSubagentRunsDelivered(id: string, runIds: readonly string[]): void {
+  const current = sessionSubagents.value[id];
+  if (current) {
+    const delivered = new Set(runIds);
+    let changed = false;
+    const runs = current.runs.map((run) => {
+      if (!delivered.has(run.runId) || run.collected) return run;
+      changed = true;
+      return { ...run, collected: true };
+    });
+    if (changed) patchSubagents(id, { ...current, runs });
+  }
+  syncSubagentResultsSection(id);
+  const existing = deliveryRepullTimers.get(id);
+  if (existing) clearTimeout(existing);
+  deliveryRepullTimers.set(
+    id,
+    setTimeout(() => {
+      deliveryRepullTimers.delete(id);
+      void loadSubagents(id);
+    }, 0),
+  );
 }
 
 /**
@@ -1272,6 +1331,12 @@ function handleEvent(id: string, event: ZuJsonAgentSessionEvent): void {
     return;
   }
   patchTranscript(id, (state) => reduceEvent(state, event));
+  // 子代理交付的客户端收敛：交付批的 message_end 到达即乐观置 collected
+  // （暂存卡退场）＋安排权威重拉。customType 解析在 transcript 一处。
+  if (event.type === "message_end") {
+    const delivered = deliveredSubagentRuns(event);
+    if (delivered && delivered.length > 0) markSubagentRunsDelivered(id, delivered);
+  }
   const current = views.value[id];
   if (!current) return;
   // 上下文组成的事件驱动刷新：只在面板打开期间拉（关闭停拉，不轮询）
@@ -2588,6 +2653,8 @@ export function resetStore(): void {
   compositionDirty.clear();
   sessionSubagents.value = {};
   subagentAbortPending.value = {};
+  for (const timer of deliveryRepullTimers.values()) clearTimeout(timer);
+  deliveryRepullTimers.clear();
   sessionLoadouts.value = {};
   pendingUi.value = {};
   attentionRequest.value = null;

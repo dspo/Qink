@@ -214,6 +214,8 @@ export const K = {
     /** subagent 交付横幅的来源签（issue_7）：来源词 + 运行 id / 运行数 */
     subagentSource: "app.session.subagentSource",
     subagentSourceRuns: "app.session.subagentSourceRuns",
+    /** 子代理结果暂存节：待引导结果卡的标题（count=待交付条数） */
+    subagentResults: "app.session.subagentResults",
     /** 图片附件（本仓库补的键）：composer 的粘贴/拖拽与用户横幅的图片渲染 */
     imageAttachment: "app.session.imageAttachment",
     imageRemove: "app.session.imageRemove",

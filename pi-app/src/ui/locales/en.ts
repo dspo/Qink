@@ -145,6 +145,7 @@ export const en: Record<string, string> = {
   "app.session.bannerCollapse": "Collapse",
   "app.session.subagentSource": "Subagent",
   "app.session.subagentSourceRuns": "Subagent · %{count} runs",
+  "app.session.subagentResults": "%{count} subagent results · pending steer",
   "app.session.imageAttachment": "Attached image",
   "app.session.imageRemove": "Remove image",
   "app.session.imageUnsupported": "The current model does not accept images; the pasted image was ignored.",

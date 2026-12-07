@@ -41,8 +41,9 @@ export interface SubmitModifiers {
 
 /** 停靠节开合的单值表达：单值即风琴不变量（不可能两节同开）。
  * 1207 issue_3：plan bar × subagents bar 合并为按 Agent 分组的一节，统一用
- * "plan" 键；"subagents" 节键随之退役。 */
-export type OpenSection = "queue" | "plan" | null;
+ * "plan" 键；"subagents" 节键随之退役。"subagent-results" 是子代理结果
+ * 暂存节（待引导只读卡，bars/subagent-results）。 */
+export type OpenSection = "queue" | "plan" | "subagent-results" | null;
 
 export interface ComposerState {
   draft: string;

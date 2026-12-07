@@ -1080,6 +1080,23 @@ function insertSubagentRow(
   return { ...base, entries };
 }
 
+/**
+ * 一次 zu.subagent.completion 交付事件里的来源 runIds（details.runs）；
+ * 非交付事件（别的 type / 别的 customType / role 非 custom / 形状不对）给
+ * undefined。会话层的交付收敛（sessions.markSubagentRunsDelivered）据此清
+ * 暂存卡——customType 判断只在这里做一次，调用方不重复解析。
+ *
+ * 不看 display：display 只管渲染，custom_message 本体照样进模型上下文，
+ * 「模型已读过」的事实与显示无关。
+ */
+export function deliveredSubagentRuns(event: JsonAgentSessionEvent): string[] | undefined {
+  if (event.type !== "message_end") return undefined;
+  const message = event.message as { role?: unknown; customType?: unknown; details?: unknown } | null | undefined;
+  if (!message || typeof message !== "object") return undefined;
+  if (message.role !== "custom" || message.customType !== SUBAGENT_COMPLETION_TYPE) return undefined;
+  return subagentRunsOf(message.details);
+}
+
 // --- settle 与草稿 ----------------------------------------------------------
 
 function flushDraft(state: TranscriptState, exceptId?: string): TranscriptState {

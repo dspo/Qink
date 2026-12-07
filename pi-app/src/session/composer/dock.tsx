@@ -5,9 +5,11 @@
  * 列宽是另一个独立决定。
  *
  * 停靠顺序是 proximity 阶梯（近→远 = 下→上，本项目决定，不再沿 nsh 现状）：
- * AgentPlanSection（当前工作＋环境背景，1207 issue_3 合并节）→ QueueSection
+ * AgentPlanSection（当前工作＋环境背景，1207 issue_3 合并节）→
+ * SubagentResultsSection（工作产出：已落定待引导的只读结果卡）→ QueueSection
  * （待发内容）→ 输入道。proximity = 与下一次发送的关系强度：待发内容最近，
- * 当前工作其次；新 bar 按关系强度归档，不投票。AskCard 不是 bar（阻塞作答
+ * 工作产出其次（它将在下一交付点自动进入上下文，无需用户发送），当前工作
+ * 最远；新 bar 按关系强度归档，不投票。AskCard 不是 bar（阻塞作答
  * 属于输入道 L0），在 input.tsx 的发丝线之下渲染。
  *
  * 节统一折叠节语法（section.tsx），侧栏抽屉已退役——计划编辑、run 转录、
@@ -23,6 +25,7 @@ import { stagingFor } from "../../store/sessions";
 import { ChatComposer } from "./input";
 import { QueueSection } from "./bars/queue";
 import { AgentPlanSection, agentPlanSectionVisible } from "./bars/agent-plan";
+import { SubagentResultsSection, subagentResultsVisible } from "./bars/subagent-results";
 
 /** 列宽唯一真相源。不变量：只有 dock 持有列宽；bar/输入组件不写 maxWidth/alignSelf */
 export const COMPOSER_COLUMN = { width: "100%", maxWidth: 820, alignSelf: "center" } as const;
@@ -57,7 +60,8 @@ export function ComposerDock(props: {
   }, []);
   const visibleCount =
     (stagingFor(props.sessionId).entries.length > 0 ? 1 : 0) +
-    (agentPlanSectionVisible(props.sessionId, open === "plan") ? 1 : 0);
+    (agentPlanSectionVisible(props.sessionId, open === "plan") ? 1 : 0) +
+    (subagentResultsVisible(props.sessionId) ? 1 : 0);
   // 地板只看刚性开销（摘要行 + 间距）：底栏是展开后才有的开销，若计入
   // barsFit，「展开的动作本身让预算掉 38」会判据自否——特定视口下点摘要
   // 立刻被 effect 清回 null（死点击）。底栏从体预算里扣，不否决展开。
@@ -82,6 +86,7 @@ export function ComposerDock(props: {
               onToggle={() => toggle("plan")}
               bodyMax={bodyMax}
             />
+            <SubagentResultsSection sessionId={props.sessionId} bodyMax={bodyMax} />
             <QueueSection sessionId={props.sessionId} bodyMax={bodyMax} />
           </>
         ) : null}

@@ -26,12 +26,15 @@ pane（gutter 24 归 chat-view）
 └─ ComposerDock（session/composer/dock.tsx，testID="composer"）
      COMPOSER_COLUMN = { width:"100%", maxWidth:820, alignSelf:"center" }（唯一真相源）
      bar 区（proximity 阶梯，近→远 = 下→上）：
-       SubagentSection（环境）→ PlanSection（当前工作）→ QueueSection（待发）
+       AgentPlanSection（当前工作：主计划 + 按 Agent 分组的 run 名册）
+         → SubagentResultsSection（工作产出：已落定、待引导的只读结果卡）
+         → QueueSection（待发）
      ── 发丝线（输入单元 borderTop，位置不变）──
      输入道（input.tsx）：AskCard（不折叠）→ B 组行 → 附件条 → CM6 → 页脚
 ```
 
-- **proximity = 与下一次发送的关系强度**：待发最近、当前工作其次、环境背景最远。
+- **proximity = 与下一次发送的关系强度**：待发最近、工作产出其次（它会在下一个交付点
+  自动进入上下文，不需要用户发送——「优先」的表达是位置）、当前工作最远。
   新 bar 按关系强度归档，不投票。
 - **AskCard 不是 bar**：阻塞作答属于输入道（L0），发丝线之下、编辑器之上。
 - **只读形态**（桥的 readOnly → `sessionReadOnly`）：ComposerDock 整块不渲染，
@@ -48,13 +51,16 @@ session/composer/
   section.tsx     统一折叠节外壳（一处持有节语法）
   input.tsx       输入道（ChatComposer；发丝线在它顶部）
   bars/queue.tsx  QueueSection（原 queue-dock）
-  bars/plan.tsx   PlanSection（原 plan-banner + plan-panel 能力内迁）
-  bars/subagents.tsx  SubagentSection（原 subagent-roster 行语义内迁）
+  bars/agent-plan.tsx  AgentPlanSection（原 plan-banner × subagent-banner 合并：
+                 主计划 + 按 Agent 分组的 run 名册，plan/subagents 两节退役）
+  bars/subagent-results.tsx  SubagentResultsSection（待引导的只读结果卡，
+                 数据源是名册投影的「终态可交付且未 collected」子集，零新 wire 面）
   ask-card.tsx    作答卡（归输入道）
 ```
 
 testID 契约：`composer`（dock）、`session-composer`（输入单元）、`session-staging*`、
-`plan-banner`/`subagent-banner`（节摘要行，点击语义 = 开合）、条目级 testID 原样内迁；
+`agent-plan-banner`/`session-subagent-results*`（节摘要行，点击语义 = 开合）、
+条目级 testID 原样内迁；`plan-banner`/`subagent-banner` 随两节合并退役，
 `plan-panel`/`subagent-panel`/`*-close` 随抽屉退役消失。
 
 ## 4. 统一折叠节语法
@@ -68,10 +74,10 @@ testID 契约：`composer`（dock）、`session-composer`（输入单元）、`s
   `raised` 归浮起层。浅色下若目视觉得塌进背景，预案是展开体保 raised 嵌套面（外壳仍统一）。
 - **动效**：caret 旋转 + 体淡入（`dock-body-in` 120ms），尊重 reduceMotion；
   dock 高度不做补间。
-- **layers[] 契约**：每层 `{ layer, when, render }`；when 谓词由节模块导出
-  （`planSectionVisible(id, open?)` / `subagentSectionVisible(id, open?)`，**open 计入**——
-  展开着时 when 变 false 仍保留节，见 §7 退场细化），dock 预算与节内 shown 共用同一函数，
-  不写第二份；render 必须是 thunk（本仓 `If` 对非函数 children 急切求值）。
+- **last-layer 契约**：when 谓词由节模块导出（`agentPlanSectionVisible(id, open?)` /
+  `subagentResultsVisible(id)`），dock 预算与节内 shown 共用同一函数，不写第二份；
+  只有计划节把 **open 计入** when——展开着时 when 变 false 仍保留节（§7 退场细化），
+  结果节是纯投影（空即退场），因此不带 open 参数。
 
 ## 5. 状态归位（store/composer.ts）
 
@@ -94,6 +100,8 @@ openSection, focusSeq, planDraft, dispatchAgent, dispatchTask }`，与 stagingFo
 ## 6. 子代理行语义（沿 main 的 Q45/Q46 设计）
 
 run 行单行密度（chip + 代理名 + settled verdict + 任务摘录单行省略 + 中止钮）；
+run 名册住在计划节的按 Agent 分组里（主「Pi Agent」恒首，running sub 升序默认展开、
+settled sub 最新在前默认收起；sub 组只读）；
 行头是**直达入口**：点它经 `openSubagentSheet`（可注入 OpenSheet）请宿主开该运行的
 只读页签——转录的完整投影属于一个会话面，节不内嵌展开区，压扁的 transcript 通道零消费者。
 中止钮只跟 stopControl 能力位走（Q45），是行头的兄弟（点击互不冒泡），在途禁用降级。
@@ -106,16 +114,19 @@ PlanPanel/SubagentRoster 抽屉删除，深操作内迁展开体：
 
 | 原侧栏能力 | 去处 |
 |---|---|
-| 计划步骤勾选/提升/移除/添加 | PlanSection 展开体 + 底栏（testID 原样） |
+| 计划步骤勾选/提升/移除/添加 | AgentPlanSection 展开体 + 底栏（testID 原样） |
 | 计划 enabled=false 提示 | 摘要行 faint 徽标 |
-| run 列表/状态/中止 | SubagentSection 展开体（单行密度） |
+| run 列表/状态/中止 | AgentPlanSection 的 sub 分组（单行密度） |
 | 逐 run 转录 | **只读页签**（Q46，行头直达） |
 | 派发形 | 展开体底栏 |
 | 面板开合 signals | 删除，openSection 单值取代 |
 
-**退场细化**：计划/子代理展开着时 when 变 false 仍保留节（干完的计划仍可勾选重开/删除，
+**退场细化**：计划节展开着时 when 变 false 仍保留节（干完的计划仍可勾选重开/删除，
 空名册仍可派发），收起后才退场；队列空即退场（无残留操作），openSection 若指向队列则清 null
-（不动计划/子代理）。
+（不动计划节）。**结果暂存节是投影不是容器**：投影空即退场（无任何残留动作、也没有
+「展开着才有的能力」），因此不保留；退场时若 openSection 正指着它同样清 null——不然
+风琴槽会指着一个不存在的节，下一次结果到达时它不请自来地以展开态登场
+（`sessions.syncSubagentResultsSection` 一处收口，乐观收敛与权威重拉两条路共用）。
 
 ## 8. 高度预算
 
