@@ -212,6 +212,7 @@ describe("SelectionCommentEditorCard", () => {
         number={1}
         variant="pending"
         anchor={anchorPoint}
+        quote="被批注的原文"
         onSave={() => true}
         onCancel={() => {}}
         {...overrides}
@@ -219,10 +220,45 @@ describe("SelectionCommentEditorCard", () => {
     );
   }
 
-  test("编号气泡与「添加注释 · 评论可选」标题", () => {
+  test("编号气泡与批注原文一行截断；标题语义只留 aria-label", () => {
+    const page = mountCard({ quote: "这一段是要被批注的原文，超长时会截断显示省略号" });
+    const card = page.getByTestId("selection-comment-card");
+    expect(card.getAttribute("aria-label")).toBe("添加注释 · 评论可选");
+    expect(card.textContent).not.toContain("添加注释");
+    const quote = page.getByTestId("selection-comment-quote");
+    expect(quote.textContent).toContain("这一段是要被批注的原文");
+    expect(quote.getAttribute("title")).toBe("这一段是要被批注的原文，超长时会截断显示省略号");
+    expect(quote.className).toContain("truncate");
+  });
+
+  test("长原文：卡内显示全文，title 截到 200 字符加省略号", () => {
+    const long = "字".repeat(300);
+    const page = mountCard({ quote: long });
+    const quote = page.getByTestId("selection-comment-quote");
+    expect(quote.textContent).toBe(long);
+    const title = quote.getAttribute("title") ?? "";
+    expect(title).toBe(`${"字".repeat(200)}…`);
+  });
+
+  test("quote 为空串：头部只有编号气泡（防御分支）", () => {
+    const page = mountCard({ quote: "" });
+    expect(page.queryByTestId("selection-comment-quote")).toBeNull();
+  });
+
+  test("保存道只走 placeholder 与读屏描述，无可见说明行", () => {
     const page = mountCard();
-    expect(page.getByTestId("selection-comment-card").getAttribute("aria-label")).toBe("添加注释 · 评论可选");
-    expect(page.getByTestId("selection-comment-card").textContent).toContain("添加注释 · 评论可选");
+    const input = page.getByTestId("selection-comment-input") as HTMLTextAreaElement;
+    expect(input.getAttribute("placeholder")).toContain("留空仅引用");
+    expect(input.getAttribute("aria-describedby")).toBe("selection-comment-hint");
+    const hint = document.getElementById("selection-comment-hint");
+    expect(hint?.textContent).toContain("留空保存即仅引用");
+    expect(hint?.textContent).toContain("Shift+Enter");
+    // 卡内唯一承载提示的节点是 visually-hidden 的（1px 绝对定位 + overflow hidden，
+    // jsdom 会丢 clip 属性，断言它保留的隐藏要素），可见文本无说明行
+    const hintStyle = hint?.getAttribute("style") ?? "";
+    expect(hintStyle).toContain("position: absolute");
+    expect(hintStyle).toContain("width: 1px");
+    expect(hintStyle).toContain("overflow: hidden");
   });
 
   test("Enter 保存（trim 后的评论）；Esc 取消；点卡外取消", () => {
@@ -260,15 +296,20 @@ describe("SelectionCommentEditorCard", () => {
     expect((page.getByTestId("selection-comment-input") as HTMLTextAreaElement).value).toBe("没保存上的评论");
   });
 
-  test("编辑态带删除按钮与初值", () => {
+  test("编辑态无任何按钮、初值正确；读屏描述给清空语义", () => {
     const page = mountCard({
       mode: "edit",
       variant: "comment",
+      quote: "已有批注的原文",
       initialComment: "已有评论",
-      onDelete: () => {},
     });
-    expect(page.getByTestId("selection-comment-delete")).not.toBeNull();
+    expect(page.queryByTestId("selection-comment-delete")).toBeNull();
+    expect(page.queryByTestId("selection-comment-cancel")).toBeNull();
+    expect(page.queryByTestId("selection-comment-save")).toBeNull();
+    expect(page.getByTestId("selection-comment-card").getAttribute("aria-label")).toBe("编辑注释");
+    expect(page.getByTestId("selection-comment-quote").textContent).toContain("已有批注的原文");
     expect((page.getByTestId("selection-comment-input") as HTMLTextAreaElement).value).toBe("已有评论");
+    expect(document.getElementById("selection-comment-hint")?.textContent).toContain("清空评论保存即回到纯引用");
   });
 
   test("评论上限 2000（textarea maxLength）", () => {

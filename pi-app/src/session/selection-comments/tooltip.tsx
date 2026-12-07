@@ -41,7 +41,6 @@ import { anchoredPosition, type AnchoredPoint } from "./position";
 import { SelectionCommentEditorCard } from "./editor-card";
 import { SelectionAnnotationMarks } from "./marks";
 import { annotationVariantOf } from "./number-badge";
-import { deleteSelectionCommentWithUndo } from "./undo";
 
 /** 门禁通过后的待保存批注（还没有 id；保存进作用域时才铸） */
 interface PendingSelection {
@@ -71,7 +70,7 @@ interface DraftFollow {
 
 type CommentDraft =
   | { mode: "add"; point: AnchoredPoint; follow?: DraftFollow; item: PendingSelection }
-  | { mode: "edit"; id: string; point: AnchoredPoint; follow?: DraftFollow; showQuote: boolean };
+  | { mode: "edit"; id: string; point: AnchoredPoint; follow?: DraftFollow };
 
 const TOOLBAR_MAX_WIDTH = 360;
 
@@ -345,13 +344,13 @@ export function SelectionCommentLayer(props: {
   const scope = selectionCommentsFor(props.sessionId);
   const sent = sentSelectionCommentsFor(props.sessionId);
 
-  const openEditor = useCallback((id: string, point: AnchoredPoint, showQuote = false) => {
+  const openEditor = useCallback((id: string, point: AnchoredPoint) => {
     setError(null);
     setMenu(null);
     // 跟随源取条目的正文锚点（有才跟随）；没有锚点（纯 chip 引用）滚动时钉在原位
     const item = selectionCommentsFor(props.sessionId).find((candidate) => candidate.id === id);
     const follow = item?.anchor ? { messageId: item.messageId, anchor: item.anchor } : undefined;
-    setDraft({ mode: "edit", id, point, ...(follow ? { follow } : {}), showQuote });
+    setDraft({ mode: "edit", id, point, ...(follow ? { follow } : {}) });
     window.getSelection()?.removeAllRanges();
   }, [props.sessionId]);
 
@@ -370,7 +369,7 @@ export function SelectionCommentLayer(props: {
         const rect = mark.getBoundingClientRect();
         openEditor(request.itemId, { center: rect.left + rect.width / 2, top: rect.top, bottom: rect.bottom });
       } else {
-        openEditor(request.itemId, request.fallback, true);
+        openEditor(request.itemId, request.fallback);
       }
     });
   }, [props.sessionId, props.rootRef, openEditor]);
@@ -442,6 +441,7 @@ export function SelectionCommentLayer(props: {
           number={scope.length + 1}
           variant="pending"
           anchor={draft.point}
+          quote={draft.item.text}
           error={error}
           onSave={saveAdd}
           onCancel={() => {
@@ -456,7 +456,7 @@ export function SelectionCommentLayer(props: {
           number={numberOf(editing.id)}
           variant={annotationVariantOf(editing.comment)}
           anchor={draft.point}
-          quote={draft.showQuote ? editing.text : undefined}
+          quote={editing.text}
           initialComment={editing.comment ?? ""}
           onSave={(comment) => {
             // 更新不做作用域限额校验：不新增条目（评论上限由 textarea maxLength 兜住）
@@ -464,12 +464,6 @@ export function SelectionCommentLayer(props: {
             setDraft(null);
             setError(null);
             return true;
-          }}
-          onDelete={() => {
-            // 删除走撤销窗：条目先摘掉（卡片随之关闭），toast 给 6 秒反悔道
-            deleteSelectionCommentWithUndo(props.sessionId, editing.id);
-            setDraft(null);
-            setError(null);
           }}
           onCancel={() => {
             setDraft(null);

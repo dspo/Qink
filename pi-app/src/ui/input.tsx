@@ -32,6 +32,8 @@ export interface InputProps {
   tooltip?: string;
   role?: string;
   accessibilityLabel?: string;
+  /** 无障碍描述 → aria-describedby（指向同文档内的元素 id；视觉不占位的长描述走这里） */
+  accessibilityDescribedBy?: string;
   id?: string;
   /** 受控文本（nsh：The text, controlled by JS） */
   value?: string;
@@ -114,6 +116,7 @@ function baseAttrs(props: InputProps) {
     title: props.tooltip,
     role: props.role,
     "aria-label": props.accessibilityLabel,
+    "aria-describedby": props.accessibilityDescribedBy,
     id: props.id,
   };
 }

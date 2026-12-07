@@ -1,8 +1,11 @@
 /**
- * 选区批注的编辑卡（新增与编辑共用）：编号气泡 + 标题「添加注释 · 评论可选」
+ * 选区批注的编辑卡（新增与编辑共用）：编号气泡 + 批注原文一行截断（悬停看截断版全文）
  * + textarea。评论可选：留空保存 = 纯引用（取代「仅添加引用」）；编辑态清空
- * 评论 = 回到纯引用，不删条目。Enter 保存 / Shift+Enter 换行 / Esc 取消 /
+ * 评论 = 回到纯引用，不删条目。无按钮：Enter 保存 / Shift+Enter 换行 / Esc 取消 /
  * 点卡外取消 / IME 组合中的回车不保存（ui/Input 的提交道自带门控）。
+ * 保存道与「评论可选/清空=纯引用」只走 placeholder 空态（输入后消失）与
+ * aria-describedby 的隐藏描述，视觉上不再有说明行；「添加注释」语义只留给
+ * 读屏（aria-label），保存被拒时才出现错误文本。
  *
  * 定位独立于正文选区：聚焦输入会折叠选区并触发 selectionchange，跟着选区走
  * 的浮层会在输入第一个字时被关掉——所以卡片打开时选区已清，位置由编排层
@@ -13,7 +16,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Input } from "../../ui/input";
-import { Glyph } from "../../ui/glyphs";
 import { Text, View } from "../../ui/nsh";
 import { K, t } from "../../ui/i18n";
 import { token } from "../../ui/tokens";
@@ -33,16 +35,14 @@ export interface SelectionCommentEditorCardProps {
   number: number;
   variant: AnnotationVariant;
   anchor: CardAnchorPoint;
-  /** 正文划线已标出原文时卡片不带引文；只有正文看不到划线（行未挂载）才带 */
-  quote?: string;
+  /** 被批注的原文：头部一行截断，新增/编辑都必传（编排层两处恒传） */
+  quote: string;
   initialComment?: string;
   /** 保存被拒（条数/总长已满）时的本地化提示：卡片不关、输入保留 */
   error?: string | null;
   /** comment 已 trim，可能为空；返回 false = 未保存，卡片与输入原样保留 */
   onSave: (comment: string) => boolean;
   onCancel: () => void;
-  /** 仅编辑态：删除整条批注 */
-  onDelete?: () => void;
 }
 
 export function SelectionCommentEditorCard(props: SelectionCommentEditorCardProps) {
@@ -75,10 +75,10 @@ export function SelectionCommentEditorCard(props: SelectionCommentEditorCardProp
     document.addEventListener("pointerdown", dismiss, true);
     return () => document.removeEventListener("pointerdown", dismiss, true);
   }, []);
-  const save = () => {
-    props.onSave(value.trim());
-  };
   const editing = mode === "edit";
+  // 原生 title 单行不换行：截到 200 字符防长原文（上限 8000）被屏幕边缘裁掉
+  // （与 chip-row/marks 的原生 tooltip 同一限制）；卡内显示的仍是全文
+  const quoteTitle = props.quote.length > 200 ? `${props.quote.slice(0, 200)}…` : props.quote;
   return createPortal(
     <View
       ref={cardRef}
@@ -98,27 +98,25 @@ export function SelectionCommentEditorCard(props: SelectionCommentEditorCardProp
     >
       <View class="flex-row items-center" style={{ gap: 6, paddingHorizontal: 4, paddingTop: 2 }}>
         <NumberBadge value={props.number} variant={props.variant} />
-        <Text class="truncate text-[11px] text-muted-foreground">
-          {t(editing ? K.selections.editTitle : K.selections.addTitle)}
-        </Text>
+        {/* 必传但保留空串防御：selection 非空才可批注，理论上不达 */}
+        {props.quote ? (
+          <Text
+            testID="selection-comment-quote"
+            class="min-w-0 flex-1 truncate text-[11px] text-muted-foreground"
+            tooltip={quoteTitle}
+          >
+            {props.quote}
+          </Text>
+        ) : null}
       </View>
-      {props.quote ? (
-        <View
-          class="self-start"
-          style={{
-            maxWidth: "100%",
-            borderLeftWidth: 2,
-            borderLeftColor: token("line"),
-            paddingLeft: 8,
-            overflow: "hidden",
-            display: "-webkit-box",
-            WebkitLineClamp: 2,
-            WebkitBoxOrient: "vertical",
-          }}
-        >
-          <Text class="break-words text-[11px] leading-[16px] text-muted-foreground">{props.quote}</Text>
-        </View>
-      ) : null}
+      {/* 读屏描述（visually-hidden，同 ui/dialog 的写法）：完整保存道 + 模式语义，
+          视觉零占位；placeholder 只承担空态一眼可见的最短提示 */}
+      <span
+        id="selection-comment-hint"
+        style={{ position: "absolute", width: 1, height: 1, overflow: "hidden", clip: "rect(0 0 0 0)", whiteSpace: "nowrap" }}
+      >
+        {t(editing ? K.selections.saveHintEdit : K.selections.saveHint)}
+      </span>
       <Input
         testID="selection-comment-input"
         multiline
@@ -127,6 +125,7 @@ export function SelectionCommentEditorCard(props: SelectionCommentEditorCardProp
         maxLength={SELECTION_COMMENT_MAX_COMMENT_LENGTH}
         placeholder={t(K.selections.placeholder)}
         accessibilityLabel={t(K.selections.placeholder)}
+        accessibilityDescribedBy="selection-comment-hint"
         // 多行提交道（ui/Input）：Enter 提交、Shift/Alt+Enter 换行、IME 组合中的
         // 回车是选字不提交——三道门控都在 Input 里，这里只收提交事件
         submitBehavior="submit"
@@ -135,7 +134,7 @@ export function SelectionCommentEditorCard(props: SelectionCommentEditorCardProp
           event.preventDefault();
           props.onCancel();
         }}
-        onSubmit={() => save()}
+        onSubmit={() => props.onSave(value.trim())}
         class="w-full rounded-md border bg-background text-[12.5px] leading-[18px] text-foreground"
         style={{ borderColor: token("line"), padding: "6px 8px", minHeight: 44, maxHeight: 120, overflowY: "auto", placeholderColor: token("faint") }}
         onChange={(event) => setValue(event.value)}
@@ -144,55 +143,7 @@ export function SelectionCommentEditorCard(props: SelectionCommentEditorCardProp
         <Text role="alert" testID="selection-comment-error" class="text-[11px] leading-[16px] text-warn" style={{ paddingHorizontal: 4 }}>
           {props.error}
         </Text>
-      ) : (
-        <Text class="text-[11px] leading-[16px] text-faint" style={{ paddingHorizontal: 4 }}>
-          {t(K.selections.hint)}
-        </Text>
-      )}
-      <View class="flex-row items-center justify-between" style={{ gap: 8, paddingLeft: 4, paddingRight: 4, paddingBottom: 2 }}>
-        {editing ? (
-          <View
-            role="button"
-            testID="selection-comment-delete"
-            accessibilityLabel={t(K.selections.delete)}
-            tooltip={t(K.selections.delete)}
-            class="flex-row items-center rounded-md hover:bg-hover active:opacity-70"
-            style={{ gap: 4, height: 24, paddingHorizontal: 6 }}
-            onPress={props.onDelete}
-          >
-            <Glyph name="close" size={10} tint={token("warn")} />
-            <Text class="text-[11px] font-medium text-warn">{t(K.selections.delete)}</Text>
-          </View>
-        ) : (
-          <Text class="flex-1 truncate text-[11px] text-faint">{t(K.selections.commentHint)}</Text>
-        )}
-        <View class="flex-row items-center" style={{ gap: 4 }}>
-          <View
-            role="button"
-            testID="selection-comment-cancel"
-            accessibilityLabel={t(K.selections.cancel)}
-            tooltip={t(K.selections.cancel)}
-            class="h-6 items-center justify-center rounded-md border hover:bg-hover active:opacity-70"
-            style={{ borderColor: token("line"), paddingInline: 8 }}
-            onPress={props.onCancel}
-          >
-            <Text class="text-[11px] text-foreground">{t(K.selections.cancel)}</Text>
-          </View>
-          <View
-            role="button"
-            testID="selection-comment-save"
-            accessibilityLabel={t(K.selections.save)}
-            tooltip={t(K.selections.save)}
-            class="h-6 items-center justify-center rounded-md bg-primary hover:opacity-90 active:opacity-80"
-            style={{ paddingInline: 8 }}
-            onPress={save}
-          >
-            <Text class="text-[11px] font-medium" style={{ color: token("primary-foreground") }}>
-              {t(K.selections.save)}
-            </Text>
-          </View>
-        </View>
-      </View>
+      ) : null}
     </View>,
     document.body,
   );
