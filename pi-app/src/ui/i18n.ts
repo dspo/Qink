@@ -342,6 +342,7 @@ export const K = {
   /** 对话批注（selection comment）：选区工具条、编辑卡、composer chip 行 */
   selections: {
     annotate: "app.selections.annotate",
+    copy: "app.selections.copy",
     addTitle: "app.selections.addTitle",
     editTitle: "app.selections.editTitle",
     placeholder: "app.selections.placeholder",

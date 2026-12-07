@@ -232,6 +232,7 @@ export const zhCN: Record<string, string> = {
   "app.sheet.plan.title": "计划",
   // 对话批注（selection comment）：选区工具条、编辑卡、composer chip 行
   "app.selections.annotate": "批注",
+  "app.selections.copy": "拷贝",
   "app.selections.addTitle": "添加注释 · 评论可选",
   "app.selections.editTitle": "编辑注释",
   "app.selections.placeholder": "添加评论…",

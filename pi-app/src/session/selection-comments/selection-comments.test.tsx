@@ -823,10 +823,11 @@ describe("行种类放行（P3）", () => {
       document.dispatchEvent(new Event("selectionchange"));
     });
     await settleFrames();
-    // 通知行不批注：工具条不出
+    // 通知行不批注：批注门禁拦下，但拷贝独立价值——仅拷贝工具条（issue_16）
     selectRowText("note-1");
     await settleFrames();
     expect(page.queryByTestId("selection-annotate")).toBeNull();
+    expect(page.getByTestId("selection-copy")).not.toBeNull();
     page.unmount();
   });
 });
@@ -922,5 +923,208 @@ describe("编辑卡跟随滚动（P3）", () => {
       restoreRangeRects();
     }
     page.unmount();
+  });
+});
+
+// --- issue_16：选区工具条拷贝 ------------------------------------------------------
+
+/** 桩 navigator.clipboard.writeText 记录写入原文（copyText 优先走这条路）；用毕还原 */
+function stubClipboard(): { writes: string[]; restore: () => void } {
+  const writes: string[] = [];
+  const original = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+  Object.defineProperty(navigator, "clipboard", {
+    configurable: true,
+    value: {
+      writeText: (text: string) => {
+        writes.push(text);
+        return Promise.resolve();
+      },
+    },
+  });
+  return {
+    writes,
+    restore: () => {
+      if (original) Object.defineProperty(navigator, "clipboard", original);
+      else Reflect.deleteProperty(navigator, "clipboard");
+    },
+  };
+}
+
+describe("选区工具条拷贝（issue_16）", () => {
+  /** 挂层 + 单条转录行；select(from, to) 选行内 <p> 文字并派发 selectionchange */
+  function mountLayer(html: string, listKey = "assistant:1", kind = "assistant") {
+    const { root, row } = transcriptDom(html, listKey);
+    const page = render(
+      <SelectionCommentLayer
+        sessionId={SESSION}
+        rootRef={{ current: root }}
+        entries={() => [{ kind, id: listKey, text: row.textContent ?? "" }] as never}
+      />,
+    );
+    const select = (from: number, to: number) => {
+      const text = row.querySelector("p")!.firstChild as Text;
+      const range = document.createRange();
+      range.setStart(text, from);
+      range.setEnd(text, to);
+      const selection = window.getSelection()!;
+      selection.removeAllRanges();
+      selection.addRange(range);
+      document.dispatchEvent(new Event("selectionchange"));
+    };
+    return { page, row, select };
+  }
+
+  test("正常选区 → [批注 | 拷贝] 双按钮，aria-label 齐", async () => {
+    const { page, select } = mountLayer("<p>被选的原文段落</p>");
+    await settleFrames(20);
+    select(0, 6);
+    await settleFrames();
+    expect(page.getByTestId("selection-annotate").getAttribute("aria-label")).toBe("批注");
+    expect(page.getByTestId("selection-copy").getAttribute("aria-label")).toBe("拷贝");
+    expect(page.getByTestId("selection-copy").textContent).toContain("拷贝");
+    page.unmount();
+  });
+
+  test("拷贝写剪贴板 = 选区纯文本（含换行保真、不 trim）", async () => {
+    const clip = stubClipboard();
+    try {
+      const raw = "  第一行\n第二行  ";
+      const { page, select } = mountLayer(`<p>${raw}</p>`);
+      await settleFrames(20);
+      select(0, raw.length);
+      await settleFrames();
+      await act(async () => {
+        fireEvent.click(page.getByTestId("selection-copy"));
+      });
+      expect(clip.writes).toEqual([raw]);
+      page.unmount();
+    } finally {
+      clip.restore();
+    }
+  });
+
+  test("拷贝后：flash 反馈、工具条保留、不进编辑卡；接着批注仍开卡", async () => {
+    const clip = stubClipboard();
+    try {
+      const { page, select } = mountLayer("<p>被选的原文段落</p>");
+      await settleFrames(20);
+      select(0, 6);
+      await settleFrames();
+      await act(async () => {
+        fireEvent.click(page.getByTestId("selection-copy"));
+      });
+      // flash：无障碍名/tooltip 换「已复制」（copy-button 惯例）
+      expect(page.getByTestId("selection-copy").getAttribute("aria-label")).toBe("已复制");
+      // 工具条保留、不进编辑卡、批注按钮仍在
+      expect(page.getByTestId("selection-toolbar")).not.toBeNull();
+      expect(page.queryByTestId("selection-comment-card")).toBeNull();
+      expect(page.getByTestId("selection-annotate")).not.toBeNull();
+      // 900ms 后 flash 回落
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 950));
+      });
+      expect(page.getByTestId("selection-copy").getAttribute("aria-label")).toBe("拷贝");
+      // 拷贝不破坏批注道：点批注仍关条进编辑卡
+      await act(async () => {
+        fireEvent.click(page.getByTestId("selection-annotate"));
+      });
+      expect(page.getByTestId("selection-comment-card")).not.toBeNull();
+      expect(page.queryByTestId("selection-toolbar")).toBeNull();
+      page.unmount();
+    } finally {
+      clip.restore();
+    }
+  });
+
+  test("超限选区：警告条在、批注无、拷贝可用且无长度门禁", async () => {
+    const clip = stubClipboard();
+    try {
+      const long = "长".repeat(8001);
+      const { page, select } = mountLayer(`<p>${long}</p>`);
+      await settleFrames(20);
+      select(0, long.length);
+      await settleFrames();
+      expect(page.getByTestId("selection-toolbar-warning")).not.toBeNull();
+      expect(page.queryByTestId("selection-annotate")).toBeNull();
+      expect(page.getByTestId("selection-copy")).not.toBeNull();
+      await act(async () => {
+        fireEvent.click(page.getByTestId("selection-copy"));
+      });
+      expect(clip.writes).toEqual([long]);
+      page.unmount();
+    } finally {
+      clip.restore();
+    }
+  });
+
+  test("门禁关态（通知行）：批注无、拷贝仍在且可写", async () => {
+    const clip = stubClipboard();
+    try {
+      const { page, select } = mountLayer("<p>一条通知文字</p>", "note-1", "note");
+      await settleFrames(20);
+      select(0, 6);
+      await settleFrames();
+      expect(page.queryByTestId("selection-annotate")).toBeNull();
+      expect(page.queryByTestId("selection-toolbar-warning")).toBeNull();
+      expect(page.getByTestId("selection-copy")).not.toBeNull();
+      await act(async () => {
+        fireEvent.click(page.getByTestId("selection-copy"));
+      });
+      expect(clip.writes).toEqual(["一条通知文字"]);
+      page.unmount();
+    } finally {
+      clip.restore();
+    }
+  });
+
+  test("跨行选区：批注门禁拦、拷贝独立可用（= 选区纯文本）", async () => {
+    const clip = stubClipboard();
+    try {
+      const root = document.createElement("div");
+      document.body.appendChild(root);
+      const rows = document.createElement("div");
+      root.appendChild(rows);
+      const rowA = document.createElement("div");
+      rowA.setAttribute("data-list-key", "assistant:1");
+      rowA.innerHTML = "<p>甲行文字</p>";
+      rows.appendChild(rowA);
+      const rowB = document.createElement("div");
+      rowB.setAttribute("data-list-key", "assistant:2");
+      rowB.innerHTML = "<p>乙行文字</p>";
+      rows.appendChild(rowB);
+      const page = render(
+        <SelectionCommentLayer
+          sessionId={SESSION}
+          rootRef={{ current: root }}
+          entries={() =>
+            [
+              { kind: "assistant", id: "assistant:1", text: "甲行文字" },
+              { kind: "assistant", id: "assistant:2", text: "乙行文字" },
+            ] as never
+          }
+        />,
+      );
+      await settleFrames(20);
+      const a = rowA.querySelector("p")!.firstChild as Text;
+      const b = rowB.querySelector("p")!.firstChild as Text;
+      const range = document.createRange();
+      range.setStart(a, 0);
+      range.setEnd(b, 4);
+      const selection = window.getSelection()!;
+      selection.removeAllRanges();
+      selection.addRange(range);
+      const expected = selection.toString();
+      document.dispatchEvent(new Event("selectionchange"));
+      await settleFrames();
+      expect(page.queryByTestId("selection-annotate")).toBeNull();
+      expect(page.getByTestId("selection-copy")).not.toBeNull();
+      await act(async () => {
+        fireEvent.click(page.getByTestId("selection-copy"));
+      });
+      expect(clip.writes).toEqual([expected]);
+      page.unmount();
+    } finally {
+      clip.restore();
+    }
   });
 });

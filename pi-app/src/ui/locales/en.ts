@@ -227,6 +227,7 @@ export const en: Record<string, string> = {
   "app.sheet.plan.title": "Plan",
   // Conversation selection comments: selection toolbar, editor card, composer chips
   "app.selections.annotate": "Annotate",
+  "app.selections.copy": "Copy",
   "app.selections.addTitle": "Add note · comment optional",
   "app.selections.editTitle": "Edit note",
   "app.selections.placeholder": "Add a comment…",

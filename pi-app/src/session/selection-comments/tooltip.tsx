@@ -1,8 +1,9 @@
 /**
  * 对话批注的编排层（挂在一个会话的转录面上）：
- * - 选区门禁：起止同一条消息行、非空、单条 ≤8000 字符；超限工具条显示警告
- *   而非按钮。门禁通过时在选区上方居中弹「批注」工具条（portal、滚动重定位、
- *   pointerdown preventDefault 保选区）。
+ * - 选区门禁（批注道）：起止同一条消息行、非空、单条 ≤8000 字符；超限工具条显示
+ *   警告条 + 拷贝。门禁通过时在选区上方居中弹 [批注 | 拷贝] 工具条（portal、滚动
+ *   重定位、pointerdown preventDefault 保选区）。拷贝无批注门禁：选区落在转录内、
+ *   文本非空即可拷（通知行 / 跨行只给拷贝）；拷贝后工具条保留、不进编辑卡。
  * - 编辑卡：编号气泡 + 标题 + textarea（见 editor-card）；保存进 composer
  *   作用域（store/selection-comments）。
  * - 正文标记（P2）：锚点还原出 Range 才画；画不出的条目安静跳过（隐藏而非
@@ -28,6 +29,7 @@ import {
   updateSelectionComment,
   type SelectionTextAnchor,
 } from "../../store/selection-comments";
+import { copyText } from "../../ui/clipboard";
 import { Glyph } from "../../ui/glyphs";
 import { Text, View } from "../../ui/nsh";
 import { K, t } from "../../ui/i18n";
@@ -50,8 +52,11 @@ interface PendingSelection {
 
 interface SelectionMenu {
   point: AnchoredPoint;
-  /** "single"＝超限警告态：显示警告而非按钮 */
+  /** 选区纯文本（未 trim、含换行保真）——拷贝写进剪贴板的原文 */
+  text: string;
+  /** "single"＝超限警告态：警告条 + 拷贝，无批注 */
   limit?: "single";
+  /** 批注门禁通过才有；缺省（警告 / 仅拷贝态）不渲染批注按钮 */
   item?: PendingSelection;
 }
 
@@ -109,9 +114,11 @@ function sameMenu(a: SelectionMenu | null, b: SelectionMenu | null): boolean {
   if (a === b) return true;
   if (!a || !b) return false;
   if (a.limit !== b.limit) return false;
+  if (a.text !== b.text) return false;
   if (JSON.stringify(a.point) !== JSON.stringify(b.point)) return false;
   if (!a.item !== !b.item) return false;
-  if (!a.item || !b.item) return false;
+  // 警告 / 仅拷贝态（无 item）：limit + text + point 上面已比过，相等即 bail-out
+  if (!a.item || !b.item) return true;
   return (
     a.item.messageId === b.item.messageId &&
     a.item.text === b.item.text &&
@@ -120,9 +127,23 @@ function sameMenu(a: SelectionMenu | null, b: SelectionMenu | null): boolean {
   );
 }
 
-/** 选区工具条：一枚「批注」按钮，或超限时的一条警告 */
-function SelectionToolbar(props: { point: AnchoredPoint; limit?: "single"; onAnnotate: () => void }) {
+/**
+ * 选区工具条：[批注 | 拷贝] 并列；超限是警告条 + 拷贝；批注门禁拦下时仅拷贝。
+ * 拷贝照 copy-button 惯例闪反馈（图标 copy→check、tooltip/无障碍名换「已复制」，
+ * 900ms 回落），写选区纯文本（含换行保真、无长度门禁）；拷贝后工具条保留、不进
+ * 编辑卡——用户可能接着批注。flash 计时器随卸载清掉，不泄漏 setState。
+ */
+function SelectionToolbar(props: {
+  point: AnchoredPoint;
+  /** 选区纯文本（含换行保真）——拷贝写剪贴板的原文 */
+  text: string;
+  limit?: "single";
+  /** 批注门禁通过才传；缺省不渲染批注按钮 */
+  onAnnotate?: () => void;
+}) {
   const barRef = useRef<HTMLDivElement | null>(null);
+  const [copied, setCopied] = useState(false);
+  const copyTimer = useRef<number | null>(null);
   useLayoutEffect(() => {
     const bar = barRef.current;
     if (!bar) return;
@@ -144,6 +165,22 @@ function SelectionToolbar(props: { point: AnchoredPoint; limit?: "single"; onAnn
     bar.addEventListener("pointerdown", keep);
     return () => bar.removeEventListener("pointerdown", keep);
   }, []);
+  useEffect(
+    () => () => {
+      if (copyTimer.current !== null) clearTimeout(copyTimer.current);
+    },
+    [],
+  );
+  const copy = () => {
+    // 写不写成功都闪（copy-button 惯例）：失败没有可展示的去处
+    setCopied(true);
+    void copyText(props.text).catch(() => {});
+    if (copyTimer.current !== null) clearTimeout(copyTimer.current);
+    copyTimer.current = window.setTimeout(() => {
+      copyTimer.current = null;
+      setCopied(false);
+    }, 900);
+  };
   return createPortal(
     <View
       ref={barRef}
@@ -162,7 +199,8 @@ function SelectionToolbar(props: { point: AnchoredPoint; limit?: "single"; onAnn
         <Text testID="selection-toolbar-warning" class="text-[11px] leading-[16px] text-warn" style={{ padding: "6px 10px" }}>
           {t(K.selections.limitSingle)}
         </Text>
-      ) : (
+      ) : null}
+      {props.onAnnotate ? (
         <View
           role="button"
           testID="selection-annotate"
@@ -175,7 +213,22 @@ function SelectionToolbar(props: { point: AnchoredPoint; limit?: "single"; onAnn
           <Glyph name="chat" size={12} tint={token("muted-foreground")} />
           <Text class="text-[12px] text-foreground">{t(K.selections.annotate)}</Text>
         </View>
-      )}
+      ) : null}
+      {props.onAnnotate || props.limit === "single" ? (
+        <View style={{ width: 1, alignSelf: "stretch", backgroundColor: token("line") }} />
+      ) : null}
+      <View
+        role="button"
+        testID="selection-copy"
+        accessibilityLabel={copied ? t(K.session.copied) : t(K.selections.copy)}
+        tooltip={copied ? t(K.session.copied) : t(K.selections.copy)}
+        class="flex-row items-center hover:bg-hover active:opacity-70"
+        style={{ gap: 4, padding: "6px 10px" }}
+        onPress={copy}
+      >
+        <Glyph name={copied ? "check" : "copy"} size={12} tint={copied ? token("up") : token("muted-foreground")} />
+        <Text class="text-[12px] text-foreground">{t(K.selections.copy)}</Text>
+      </View>
     </View>,
     document.body,
   );
@@ -223,26 +276,35 @@ export function SelectionCommentLayer(props: {
       return;
     }
     const range = selection.getRangeAt(0);
+    const text = selection.toString();
+    // 拷贝无批注门禁：选区落在转录内、文本非空即可拷（含通知行 / 跨行）
+    const copyable =
+      text.trim() !== "" && root.contains(range.startContainer) && root.contains(range.endContainer);
+    if (!copyable) {
+      if (menuRef.current) setMenu(null);
+      return;
+    }
+    const point = rangePointOf(range);
     const startRow = closestRow(range.startContainer);
     const endRow = closestRow(range.endContainer);
     const sameRow = !!startRow && startRow === endRow && root.contains(startRow);
     const messageId = startRow?.dataset.listKey ?? "";
     const supportedRow =
       messageId !== "" && entriesRef.current().some((entry) => isAnnotatableRow(entry.kind) && entry.id === messageId);
-    const text = selection.toString();
     const gate = gateSelection({ sameRow, supportedRow, text });
-    if (gate === "ineligible") {
-      if (menuRef.current) setMenu(null);
+    if (gate === "single") {
+      const candidate: SelectionMenu = { point, text, limit: "single" };
+      if (!sameMenu(menuRef.current, candidate)) setMenu(candidate);
       return;
     }
-    const point = rangePointOf(range);
-    if (gate === "single") {
-      const candidate: SelectionMenu = { point, limit: "single" };
+    if (gate === "ineligible") {
+      // 批注门禁拦下（通知行 / 跨行），拷贝独立价值：仅拷贝工具条
+      const candidate: SelectionMenu = { point, text };
       if (!sameMenu(menuRef.current, candidate)) setMenu(candidate);
       return;
     }
     const anchor = startRow ? (captureTextAnchor(startRow, range) ?? undefined) : undefined;
-    const candidate: SelectionMenu = { point, item: { messageId, text: text.trim(), anchor } };
+    const candidate: SelectionMenu = { point, text, item: { messageId, text: text.trim(), anchor } };
     if (!sameMenu(menuRef.current, candidate)) setMenu(candidate);
   }, [props.rootRef]);
 
@@ -366,7 +428,14 @@ export function SelectionCommentLayer(props: {
         sentItems={sent}
         onActivate={(id, point) => openEditor(id, point)}
       />
-      {menu && !draft ? <SelectionToolbar point={menu.point} limit={menu.limit} onAnnotate={annotateFromMenu} /> : null}
+      {menu && !draft ? (
+        <SelectionToolbar
+          point={menu.point}
+          text={menu.text}
+          limit={menu.limit}
+          onAnnotate={menu.item ? annotateFromMenu : undefined}
+        />
+      ) : null}
       {draft?.mode === "add" ? (
         <SelectionCommentEditorCard
           mode="add"
