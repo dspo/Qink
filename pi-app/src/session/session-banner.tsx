@@ -170,7 +170,7 @@ export function SessionBanner(props: { sessionId: string; banner?: () => undefin
                   />
                 </If>
                 <If when={bootNow && !bootNow.trusted}>
-                  <Text class="text-[13px] leading-[18px] text-destructive" style={{ fontFamily: SHEET_FONT }}>
+                  <Text class="text-[13px] leading-[18px] text-destructive" style={{ fontFamily: SHEET_FONT, fontWeight: 300 }}>
                     {t(K.session.bootUntrusted)}
                   </Text>
                 </If>
@@ -201,7 +201,7 @@ export function SessionBanner(props: { sessionId: string; banner?: () => undefin
                 <BannerSection label={t(K.banner.extensions, { count: extensions().length })} body={extensions().join(" · ")} />
               </If>
               <If when={!bootNow.trusted}>
-                <Text class="text-[13px] leading-[18px] text-destructive" style={{ fontFamily: SHEET_FONT }}>
+                <Text class="text-[13px] leading-[18px] text-destructive" style={{ fontFamily: SHEET_FONT, fontWeight: 300 }}>
                   {t(K.session.bootUntrusted)}
                 </Text>
               </If>

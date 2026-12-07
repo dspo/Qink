@@ -338,7 +338,7 @@ function BootChecklist() {
         </Text>
       </If>
       <If when={!!resources && !resources.trusted}>
-        <Text class="text-[13px] leading-[18px] text-destructive" style={{ fontFamily: SHEET_FONT }}>
+        <Text class="text-[13px] leading-[18px] text-destructive" style={{ fontFamily: SHEET_FONT, fontWeight: 300 }}>
           {t(K.session.bootUntrusted)}
         </Text>
       </If>

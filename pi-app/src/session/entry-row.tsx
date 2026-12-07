@@ -342,13 +342,15 @@ function AssistantRow(props: {
           </View>
         </View>
       </If>
+      {/* 错误行字体与正文同一套（BODY_STYLES 的 13/18/300），只把颜色染红；
+          图标在 18px 行盒里垂直居中（(18-10)/2=4） */}
       <If when={!!entry().pi?.error}>
         {() => (
           <View testID="entry-error" class="flex-row items-start gap-1.5 self-start">
-            <View style={{ paddingTop: 2 }}>
+            <View style={{ paddingTop: 4 }}>
               <Glyph name="alert" size={10} tint={token("destructive")} />
             </View>
-            <Text class="text-[11px] leading-[16px] text-destructive" style={{ fontFamily: SHEET_FONT, flex: 1 }}>
+            <Text class="text-[13px] leading-[18px] text-destructive" style={{ fontFamily: SHEET_FONT, fontWeight: 300, flex: 1 }}>
               {entry().pi!.error}
             </Text>
           </View>

@@ -101,11 +101,11 @@ const STATE_DATA = {
 /** 绑定并灌一份 user → assistant → note 的快照，渲染 ChatView（不经页面级
  * 绑定——happy-dom 里 qwebchannel 的脚本加载会失败，页面的绑定行为归
  * app.test.tsx）。note 用 branch_summary：compaction 会按 Pi 语义吞掉前面的行 */
-async function mountLoaded(userText = "问题", assistantText = "答复", withNote = true) {
+async function mountLoaded(userText = "问题", assistantText = "答复", withNote = true, assistantOverrides: Record<string, unknown> = {}) {
   const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
   bindBridge(bridge);
   const user = messageEntry("user", userText, null);
-  const assistant = messageEntry("assistant", [{ type: "text", text: assistantText }], user.id);
+  const assistant = messageEntry("assistant", [{ type: "text", text: assistantText }], user.id, assistantOverrides);
   const note = { type: "branch_summary", id: "note_1", parentId: assistant.id, summary: "早先的摘要" };
   const entries = withNote ? [user, assistant, note] : [user, assistant];
   respond(bridge, "get_state", STATE_DATA);
@@ -169,6 +169,25 @@ describe("转录行", () => {
     // 草稿行与 settle 行同用 assistant-markdown 这个 testID（nsh 同款），取全部
     const bodies = page.queryAllByTestId("assistant-markdown");
     expect(bodies.some((body) => body.textContent?.includes("正在出词"))).toBe(true);
+  });
+
+  test("错误行字体与正文同套（仅颜色红）：13/18/300 对齐正文 Markdown root", async () => {
+    const { page } = await mountLoaded("问题", "答复", false, { stopReason: "error", errorMessage: "Connection error." });
+    const row = page.getByTestId("entry-error");
+    expect(row.textContent).toContain("Connection error.");
+    const text = row.querySelector("span")!;
+    expect(text.className).toContain("text-[13px]");
+    expect(text.className).toContain("leading-[18px]");
+    expect(text.className).toContain("text-destructive");
+    expect(text.style.fontWeight).toBe("300");
+    expect(text.style.fontFamily).toBe("var(--sheet-font)");
+    // 图标在 18px 行盒里垂直居中
+    expect(row.querySelector("div")!.style.paddingTop).toBe("4px");
+    // 正文侧钉同一组值：两边漂移任一侧都会红
+    const root = page.getByTestId("assistant-markdown").querySelector<HTMLElement>(".md-root")!;
+    expect(root.style.fontSize).toBe("13px");
+    expect(root.style.lineHeight).toBe("18px");
+    expect(root.style.fontWeight).toBe("300");
   });
 });
 
@@ -546,6 +565,36 @@ describe("会话横幅与加载面", () => {
     expect(page.getByTestId("session-banner").textContent).toContain("3 个扩展");
   });
 
+  test("未信任横幅提示行字体与正文同套（13/18/300，仅染红）", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    bindBridge(bridge);
+    act(() => {
+      bridge.emitBootProgress({
+        phase: "resources",
+        contextFiles: [],
+        skills: [],
+        skillWarnings: [],
+        extensions: [],
+        extensionErrors: [],
+        trusted: false,
+        elapsedMs: 5,
+      });
+    });
+    respond(bridge, "get_state", STATE_DATA);
+    respond(bridge, "get_entries", { entries: [], leafId: null });
+    await tick();
+    const page = render(<ChatView id={SESSION} />);
+    await act(async () => {
+      await tick();
+    });
+    const detail = page.getByTestId("session-banner-detail");
+    const hint = Array.from(detail.querySelectorAll("span")).find((span) => span.textContent?.startsWith("项目未信任"))!;
+    expect(hint.className).toContain("text-[13px]");
+    expect(hint.className).toContain("leading-[18px]");
+    expect(hint.className).toContain("text-destructive");
+    expect(hint.style.fontWeight).toBe("300");
+  });
+
   test("加载面是像素猫鼬的 HistoryLoading", async () => {
     const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
     bindBridge(bridge);
@@ -621,6 +670,14 @@ describe("会话横幅与加载面", () => {
       });
     });
     expect(page.getByTestId("boot-checklist").textContent).toContain("项目未信任");
+    // 提示行字体与正文同套（13/18/300），只染红
+    const hint = Array.from(page.getByTestId("boot-checklist").querySelectorAll("span")).find((span) =>
+      span.textContent?.startsWith("项目未信任"),
+    )!;
+    expect(hint.className).toContain("text-[13px]");
+    expect(hint.className).toContain("leading-[18px]");
+    expect(hint.className).toContain("text-destructive");
+    expect(hint.style.fontWeight).toBe("300");
   });
 });
 
