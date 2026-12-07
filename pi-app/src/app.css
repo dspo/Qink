@@ -2,3 +2,4 @@
 @import "./ui/theme.css";
 @import "./markdown/markdown.css";
 @import "./session/message-rail.css";
+@import "./session/banner-clamp.css";

@@ -138,6 +138,8 @@ export const zhCN: Record<string, string> = {
   "app.session.stagingQueued": "暂存中",
   "app.session.entryClipNote": "这条回复很长，只渲染了前 %{count} 个字符。",
   "app.session.entryShowAll": "显示全部",
+  "app.session.bannerExpand": "展开全文",
+  "app.session.bannerCollapse": "收起",
   "app.session.subagentSource": "子代理",
   "app.session.subagentSourceRuns": "子代理 · %{count} 个运行",
   "app.session.imageAttachment": "图片附件",

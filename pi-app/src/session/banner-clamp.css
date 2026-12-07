@@ -1,0 +1,80 @@
+/*
+ * user 横幅 20 行钳制（1207 issue_4）：banner-clamp.tsx 的布局道。
+ * 钳制 = -webkit-box + line-clamp 按行盒计数（跨块精确 20 视觉行）；
+ * 禁止固定 px 高度钳制——20 行是当前宽度下的渲染视觉行，随宽度重排自适应。
+ * 钳制态 md-root/md-block 切 contents：p/pre/h 行盒直接进 box 计数；
+ * flex gap 在 contents 下失效，块间距改 margin（值 = 调用方 root gap，
+ * 经 --banner-clamp-gap 下发）。渐隐/chip 明暗随令牌；整道无过渡
+ * （reduceMotion 静态）。规则在 @layer 之外：压过 Tailwind utilities 与
+ * markdown.css 的默认排版（theme.css chrome 规则同款纪律）。
+ */
+.banner-clamp-box {
+  display: -webkit-box;
+  -webkit-line-clamp: 20;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  min-width: 0;
+}
+/* 不钳（≤20 行或展开态）：盒落回 contents，Markdown 回到现状 flex 排版 */
+.banner-clamp-plain {
+  display: contents;
+}
+.banner-clamp-box .md-root,
+.banner-clamp-box .md-block {
+  display: contents;
+}
+/* 块间距：只在相邻块之间（后块首子），值同 root gap；块内子级保持
+   markdown.css 的 margin:0 重置。长 URL 折行契约（overflow-wrap:anywhere）
+   在 md-root 内联声明，contents 不改继承——钳制态同享 */
+.banner-clamp-box .md-block + .md-block > :first-child {
+  margin-top: var(--banner-clamp-gap, 10px);
+}
+/* 代码块按行计数（设计「含代码块行」）：滚动容器在 line-clamp 的行计数里
+   是原子盒——overflow-x:auto 的 pre 整块只算 1 行，20 行预算永远花不完。
+   钳制态暂解横向滚动让 pre 的行盒进计数（超长行由盒的 overflow:hidden
+   裁切）；撤钳/展开即恢复 markdown.css 的横向滚动现状。
+   特异性与 markdown.css 同形，导入在后压过 */
+.banner-clamp-box .md-codeblock,
+.banner-clamp-box .md-fence > pre,
+.banner-clamp-box .md-fence pre.shiki {
+  overflow-x: visible;
+}
+/* 底部 44px 渐隐：到横幅底色（--muted，明暗各随令牌），不挡选择 */
+.banner-clamp-fade {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 44px;
+  background: linear-gradient(to bottom, transparent, var(--muted));
+  pointer-events: none;
+}
+/* chip 行：居中压渐隐上缘（marginTop 由组件按开合态内联下发）。
+   显式 row：覆盖 [data-nsh-view] 基础层的 column */
+.banner-clamp-chiprow {
+  display: flex;
+  flex-direction: row;
+  justify-content: center;
+  position: relative;
+  z-index: 1;
+  padding-bottom: 2px;
+}
+/* 图标-only pill chip（去文本化）：双 chevron 随 currentColor；
+   键盘焦点高亮走 theme.css 的 [role=button]:focus-visible 底色 */
+.banner-clamp-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--line);
+  background: var(--card);
+  border-radius: 999px;
+  padding: 3px 12px;
+  color: var(--muted-foreground);
+  cursor: pointer;
+}
+.banner-clamp-chip:hover {
+  background: var(--hover);
+}
+.banner-clamp-chip:active {
+  opacity: 0.7;
+}

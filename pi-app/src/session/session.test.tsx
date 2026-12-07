@@ -1,6 +1,7 @@
 /**
  * 转录装配的组件测试：行的种类与 testID 对照 、流式光标、页脚
- * QuietLine 与 retrySession、单条上限的展开、会话横幅、加载面、四个桩。
+ * QuietLine 与 retrySession、单条上限的展开、会话横幅、加载面、四个桩、
+ * user 横幅 20 行钳制的集成面（1207 issue_4）。
  * List 的窗口化与贴底判定在 ui/list.test.tsx。
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
@@ -1034,5 +1035,127 @@ describe("subagent 交付横幅（issue_7）", () => {
     expect(page.getByTestId("session-note").textContent).toContain("记得喝水");
     expect(page.queryAllByTestId("subagent-message").length).toBe(1);
     expect(page.container.textContent).not.toContain("不显示");
+  });
+});
+
+describe("user 横幅 20 行钳制（1207 issue_4）", () => {
+  const IMAGE = { type: "image", data: "iVBORw0KGgo=", mimeType: "image/png" };
+  const LONG_TEXT = Array.from({ length: 30 }, (_, i) => `第 ${i + 1} 行`).join("\n");
+
+  /** happy-dom 没有布局：把钳制盒的 scrollHeight/clientHeight mock 成溢出值
+   * （按类名 scoped，其余元素走原 getter——List 的贴底判定不受牵连）。
+   * 跨 await 保持到用例结束再还原 */
+  async function withClampLayout<T>(run: () => Promise<T>): Promise<T> {
+    const shProto = Element.prototype;
+    const chProto = HTMLElement.prototype;
+    const sh = Object.getOwnPropertyDescriptor(shProto, "scrollHeight");
+    const ch = Object.getOwnPropertyDescriptor(chProto, "clientHeight");
+    if (!sh?.get || !ch?.get) throw new Error("happy-dom 的 scrollHeight/clientHeight getter 不在预期原型上");
+    const scoped = (original: PropertyDescriptor, value: number): PropertyDescriptor => ({
+      configurable: true,
+      get(this: Element) {
+        return this.classList.contains("banner-clamp-box") ? value : ((original.get!.call(this) as number) ?? 0);
+      },
+    });
+    Object.defineProperty(shProto, "scrollHeight", scoped(sh, 900));
+    Object.defineProperty(chProto, "clientHeight", scoped(ch, 360));
+    try {
+      return await run();
+    } finally {
+      Object.defineProperty(shProto, "scrollHeight", sh);
+      Object.defineProperty(chProto, "clientHeight", ch);
+    }
+  }
+
+  test("溢出长消息：钳制盒罩正文，图片/引用行在钳制区外；展开见全文；复制始终全文", async () => {
+    await withClampLayout(async () => {
+      const quotes = [{ text: "被选原文", comment: "这里要改" }];
+      const fullText = appendUserSelectTail(LONG_TEXT, quotes);
+      const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+      bindBridge(bridge);
+      const user = messageEntry("user", [{ type: "text", text: fullText }, IMAGE], null);
+      respond(bridge, "get_state", STATE_DATA);
+      respond(bridge, "get_entries", { entries: [user], leafId: user.id });
+      await tick();
+      const page = render(<ChatView id={SESSION} />);
+      await act(async () => {
+        await tick();
+      });
+      const banner = page.getByTestId("user-message");
+      const box = page.getByTestId("banner-clamp-box");
+      // 钳制态：盒罩 Markdown 正文，渐隐＋chip 齐备
+      expect(box.className).toContain("banner-clamp-box");
+      expect(banner.contains(box)).toBe(true);
+      expect(box.querySelector(".md-root")).not.toBeNull();
+      expect(page.queryByTestId("banner-clamp-fade")).not.toBeNull();
+      const chip = page.getByTestId("banner-clamp-chip");
+      expect(chip.getAttribute("aria-label")).toBe("展开全文");
+      // 全文 DOM 保留：第 30 行在钳制盒里（钳制只作用于布局）
+      expect(box.textContent).toContain("第 30 行");
+      // 图片缩略行、批注引用行在钳制区外（横幅内、盒外）
+      const images = page.getByTestId("user-images");
+      const quotesRow = page.getByTestId("user-quotes");
+      expect(banner.contains(images)).toBe(true);
+      expect(box.contains(images)).toBe(false);
+      expect(banner.contains(quotesRow)).toBe(true);
+      expect(box.contains(quotesRow)).toBe(false);
+      // 点击展开：撤钳、渐隐退场、chip 变收起
+      act(() => fireEvent.click(chip));
+      expect(box.className).toContain("banner-clamp-plain");
+      expect(page.queryByTestId("banner-clamp-fade")).toBeNull();
+      expect(chip.getAttribute("aria-label")).toBe("收起");
+      // 复制钮始终复制全文（可见正文＋批注尾），不因钳制/展开改变
+      const original = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+      const captured: { text: string | null } = { text: null };
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: { writeText: async (text: string) => void (captured.text = text) },
+      });
+      try {
+        fireEvent.click(page.getByTestId("user-copy"));
+        await act(async () => {
+          await tick();
+        });
+        expect(captured.text).toContain("第 30 行");
+        expect(captured.text).toContain("被选原文");
+        expect(captured.text).toContain("这里要改");
+      } finally {
+        if (original) Object.defineProperty(navigator, "clipboard", original);
+        else Reflect.deleteProperty(navigator, "clipboard");
+      }
+    });
+  });
+
+  test("短消息现状零变化：无 chip 无渐隐、盒落回 contents；长 URL 折行契约同享", async () => {
+    const { page } = await mountLoaded(`短消息\nhttps://example.invalid/${"a".repeat(200)}`, "答复", false);
+    const box = page.getByTestId("banner-clamp-box");
+    expect(box.className).toContain("banner-clamp-plain");
+    expect(page.queryByTestId("banner-clamp-chip")).toBeNull();
+    expect(page.queryByTestId("banner-clamp-fade")).toBeNull();
+    // overflow-wrap:anywhere 根契约（17fe7f4）不回归
+    expect(page.getByTestId("user-message").querySelector<HTMLElement>(".md-root")!.style.overflowWrap).toBe("anywhere");
+  });
+
+  test("subagent 交付横幅同享钳制（复用同一横幅形态）", async () => {
+    await withClampLayout(async () => {
+      const { bridge, page } = await mountLoaded("问题", "答复", false);
+      act(() =>
+        event(bridge, {
+          type: "message_end",
+          message: {
+            role: "custom",
+            customType: "zu.subagent.completion",
+            content: [{ type: "text", text: "Subagent results:\n\n## run-1 · scout · settled\nTask: find it\nOutput:\ndone" }],
+            display: true,
+            details: { runs: ["run-1"] },
+            timestamp: 1764200123456,
+          },
+        }),
+      );
+      const banner = page.getByTestId("subagent-message");
+      const box = banner.querySelector('[data-testid="banner-clamp-box"]')!;
+      expect(box.className).toContain("banner-clamp-box");
+      expect(banner.querySelector('[data-testid="banner-clamp-chip"]')).not.toBeNull();
+    });
   });
 });

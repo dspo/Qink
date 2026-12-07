@@ -133,6 +133,8 @@ export const en: Record<string, string> = {
   "app.session.stagingQueued": "Staged",
   "app.session.entryClipNote": "This reply is very long; only the first %{count} characters are rendered.",
   "app.session.entryShowAll": "Show all",
+  "app.session.bannerExpand": "Expand full text",
+  "app.session.bannerCollapse": "Collapse",
   "app.session.subagentSource": "Subagent",
   "app.session.subagentSourceRuns": "Subagent · %{count} runs",
   "app.session.imageAttachment": "Attached image",

@@ -21,6 +21,7 @@ import { entryText, type Entry } from "../store/transcript";
 import { imageDataUri } from "./attachments";
 import { ImageLightbox } from "./image-lightbox";
 import { CopyButton } from "./copy-button";
+import { BannerClamp } from "./banner-clamp";
 import { ThinkingBlock } from "./thinking-block";
 import { ToolBlock } from "./tool-block";
 import { useReactive } from "../ui/reactive";
@@ -79,13 +80,16 @@ export function EntryRow(props: { entry: () => Entry; streaming: () => boolean; 
 
 // --- user -------------------------------------------------------------------
 
+/** 正文块间距：Markdown root gap 与钳制态 margin（BannerClamp blockGap）共用一值防漂移 */
+const BODY_GAP = 10;
+
 /**
  * 正文的 Markdown 排版（用户消息与助手回复同一套，issue #3）：Pi TUI 的终端
  * 字号 13/18、300 字重，标题比文档排法更紧。用户消息也走 Markdown 管线后，
  * 两边的观感必须一致；装饰按值比较，常量共享不会让块缓存作废。
  */
 const BODY_STYLES: MarkdownStyles = {
-  root: { gap: 10, fontSize: 13, lineHeight: "18px", fontFamily: SHEET_FONT, fontWeight: 300, color: token("foreground") },
+  root: { gap: BODY_GAP, fontSize: 13, lineHeight: "18px", fontFamily: SHEET_FONT, fontWeight: 300, color: token("foreground") },
   heading1: { fontSize: 17, lineHeight: "22px" },
   heading2: { fontSize: 15, lineHeight: "20px" },
   heading3: { fontSize: 13, lineHeight: "18px" },
@@ -107,6 +111,9 @@ const BODY_STYLES: MarkdownStyles = {
  * 仅左缘竖条改绿（token("up")，与名册「已交付」同色）区分来源，并在正文
  * 上方带一行轻量来源签（子代理 · 运行 id）——仅绿边看不出是哪个 subagent。
  * 批注引用是用户发送道的事实，subagent 行没有 quotes。
+ *
+ * 正文默认 20 行钳制（1207 issue_4，banner-clamp.tsx）：溢出才画渐隐＋
+ * 图标 chip 二次展开/收起；图片/引用行在钳制区外，复制钮始终全文。
  */
 function UserBanner(props: { entry: () => Entry & { kind: "user" | "subagent" } }) {
   const entry = () => props.entry();
@@ -162,14 +169,17 @@ function UserBanner(props: { entry: () => Entry & { kind: "user" | "subagent" } 
       </If>
       <UserQuotes entry={entry} />
       <If when={!!entry().text}>
-        <Markdown
-          markdown={entry().text}
-          // 用户的话保留自己敲的换行（breaks）：单换行即换行，不做 CommonMark 的软换行折叠
-          options={{ breaks: true }}
-          selectable
-          codeBlockScrollbar={false}
-          styles={BODY_STYLES}
-        />
+        {/* 20 行钳制（1207 issue_4）：只钳正文——图片/引用行在钳制区外，复制钮始终全文 */}
+        <BannerClamp blockGap={BODY_GAP}>
+          <Markdown
+            markdown={entry().text}
+            // 用户的话保留自己敲的换行（breaks）：单换行即换行，不做 CommonMark 的软换行折叠
+            options={{ breaks: true }}
+            selectable
+            codeBlockScrollbar={false}
+            styles={BODY_STYLES}
+          />
+        </BannerClamp>
       </If>
       {/* 纯图片的消息没有可复制的文字：复制按钮不画 */}
       <If when={!!entry().text || quotes().length > 0}>

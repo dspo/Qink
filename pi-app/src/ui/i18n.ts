@@ -189,6 +189,9 @@ export const K = {
     /** 单条上限（本仓库补的键， 没有）：超长助手文本只渲染开头 */
     entryClipNote: "app.session.entryClipNote",
     entryShowAll: "app.session.entryShowAll",
+    /** user 横幅 20 行钳制（1207 issue_4）：图标 chip 的 tooltip/aria 文案（去文本化，a11y 不回归） */
+    bannerExpand: "app.session.bannerExpand",
+    bannerCollapse: "app.session.bannerCollapse",
     /** subagent 交付横幅的来源签（issue_7）：来源词 + 运行 id / 运行数 */
     subagentSource: "app.session.subagentSource",
     subagentSourceRuns: "app.session.subagentSourceRuns",

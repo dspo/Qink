@@ -31,6 +31,8 @@ export type GlyphName =
   | "caret-down"
   | "chevron-left"
   | "chevron-right"
+  | "chevrons-down"
+  | "chevrons-up"
   | "reload"
   | "close"
   | "globe"
@@ -73,6 +75,9 @@ const STROKES: Partial<Record<GlyphName, string>> = {
   "caret-down": "M6 8 L10 12.5 L14 8",
   "chevron-left": "M12.5 6 L8 10 L12.5 14",
   "chevron-right": "M7.5 6 L12 10 L7.5 14",
+  // 双 chevron（横幅钳制 chip 去文本化，1207 issue_4）：展开=下、收起=上，lucide chevrons 风格
+  "chevrons-down": "M6 5.5 L10 9.5 L14 5.5 M6 10.5 L10 14.5 L14 10.5",
+  "chevrons-up": "M6 9.5 L10 5.5 L14 9.5 M6 14.5 L10 10.5 L14 14.5",
   reload: "M14.95 6.61 A6 6 0 1 1 7.06 4.77 M15.2 4.6 L15.9 7.9 L12.5 8.4",
   close: "M6.5 6.5 L13.5 13.5 M13.5 6.5 L6.5 13.5",
   globe: "M3.5 10 H16.5 M10 3.5 C6.5 6 6.5 14 10 16.5 C13.5 14 13.5 6 10 3.5",
