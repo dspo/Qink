@@ -59,6 +59,7 @@ import {
 } from "./subagents";
 import { askExtensionEntry, type AskExtensionHost } from "./extensions/ask";
 import { abortClassificationExtension } from "./extensions/abort-classification";
+import { quoteProjectionExtension } from "./extensions/quote-projection";
 import { artifactsExtension, ARTIFACTS_RULE } from "./extensions/artifacts";
 import {
   queueExtensionEntry,
@@ -740,6 +741,9 @@ export class PiSessionRuntime implements SessionRuntime {
         artifactsExtension(options.log),
         // 正确性守卫（常开不进注册表）：setup 窗口 abort 的 error 收口改判
         abortClassificationExtension(() => sessionRef.session),
+        // 批注模型边界投影（常开不进注册表）：userselect 尾块只在请求前
+        // 换成引用材料块＋批注语义说明，持久化与 UI 历史不动
+        quoteProjectionExtension(),
         dispatchExtension(subagentManager, options.id, () => sessionRef.session?.isIdle ?? true, subagentNotes),
         ...composed.factories,
         ...(options.extensionFactories ?? []),
@@ -1249,8 +1253,9 @@ export class PiSessionRuntime implements SessionRuntime {
           // 首条用户消息：标题的 first_input 窗口（无历史才开）。截断立即
           // 上屏，sidecar 与本轮并发——不等 turn 完成。扩展被关则无写面。
           // 对话批注尾块（userselect，见 contracts/userselect.ts）不进标题：
-          // 标题取可见正文；消息本体原样进 session.prompt（模型上下文保留
-          // 结构化可读形式），历史渲染由前端解析同一尾块。
+          // 标题取可见正文；消息本体原样进 session.prompt 持久化，历史渲染
+          // 由前端解析同一尾块；模型上下文由 quote-projection 扩展在请求前
+          // 投影成引用材料块＋批注语义说明（持久化不动）。
           if (this.title && this.session.messages.length === 0) this.title.onPrompt(visiblePromptOf(command.message));
           // 应答时机与 Pi 自带 RPC 一致：受理（preflight）时立刻回成功，
           // 不等 prompt() 的 Promise——整轮跑完它才 resolve，流式内容经事件

@@ -40,6 +40,7 @@ import {
   type ExtensionAPI,
 } from "@earendil-works/pi-coding-agent";
 import { abortClassificationExtension } from "./extensions/abort-classification";
+import { quoteProjectionExtension } from "./extensions/quote-projection";
 import { todosExtensionEntry } from "./extensions/todos";
 import { composeExtensions } from "./registry";
 import { readZuSettings, zuStateDir } from "./settings";
@@ -492,6 +493,9 @@ export function createSubagentRunner(
           // noExtensions 只挡发现的用户包，inline 工厂照常装载
           extensionFactories: [
             abortClassificationExtension(() => childRef.session),
+            // 批注投影与主会话同一守卫：任务文本可能原样转发用户消息，
+            // 尾块在子会话的模型边界同样要换成引用材料块
+            quoteProjectionExtension(),
             ...todosComposed.factories,
           ],
           ...(todosComposed.skillDirs.length > 0 ? { additionalSkillPaths: todosComposed.skillDirs } : {}),

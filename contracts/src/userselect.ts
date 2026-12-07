@@ -5,10 +5,13 @@
  * RpcCommand；AgentSession.prompt(text: string)），没有结构化旁字段——所以
  * 引用走兼容文本通道：可见正文之后追加一个 `# userselect:` 尾块
  * （```userselect 围栏 JSON，形状 [{text, comment?}]）。可见正文不被污染
- * （消费方 parse 之后剥掉），模型的上下文保留结构化可读形式。
+ * （消费方 parse 之后剥掉）。尾块原样进持久化（历史渲染吃它）；模型
+ * 边界则由 pi-harness 的 quote-projection 扩展（context 钩子）投影成
+ * `<conversation_quote>` 材料块＋批注语义说明——裸 JSON 直接进模型时，
+ * `comment` 会被当成引用原文的一部分，引用计划条目会被误当成选中/授权。
  *
- * 本模块是 pi-app（组块、历史解析）与 pi-harness（校验、标题剥块）共用的
- * 唯一定义：形状、限额、正则一处收敛。纯函数、零依赖。
+ * 本模块是 pi-app（组块、历史解析）与 pi-harness（校验、标题剥块、模型
+ * 投影）共用的唯一定义：形状、限额、正则一处收敛。纯函数、零依赖。
  */
 
 /** 单条引用的原文上限（字符） */

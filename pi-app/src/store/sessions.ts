@@ -2262,7 +2262,8 @@ function turnCommand(
   if (!id || (!trimmed && images.length === 0 && quotes.length === 0) || !client || !views.value[id]) return;
   // 用户自己的话取代任何待答卡片：本地先退休，后端补幂等哨兵
   retireAsksForUserTurn(id, type);
-  // 线上文本 = 可见正文 + 对话批注尾块（模型上下文保留结构化可读形式）；
+  // 线上文本 = 可见正文 + 对话批注尾块（持久化契约；模型边界由 harness
+  // 的 quote-projection 投影成引用材料块＋批注语义说明）；
   // 乐观行只带可见正文与 quotes（结构化渲染，不把 JSON 尾块示人）
   const wire = quotes.length > 0 ? appendUserSelectTail(trimmed, quotes) : trimmed;
   // 流式中发出（steer、follow_up、流式期间的 prompt）才排队：乐观行标 queued，
