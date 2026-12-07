@@ -18,6 +18,13 @@ Item {
             open = streaming
     }
 
+    // 复用池复位（ListView.reuseItems，D-102）：手动开合记忆归零、开态随
+    // 新行流式态重判——delegate 内自由可变态不跨行泄漏
+    function resetForReuse(): void {
+        userToggled = false
+        open = streaming
+    }
+
     implicitWidth: 400
     implicitHeight: head.height + (open ? body.implicitHeight + 6 : 0)
 

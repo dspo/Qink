@@ -15,7 +15,7 @@ import QtQuick.Layouts
 import Steer
 
 ApplicationWindow {
-    id: win
+    id: root
 
     width: 900
     height: 760
@@ -24,6 +24,8 @@ ApplicationWindow {
 
     readonly property string configUrl: Qt.resolvedUrl("../build/bench/annotate-config.json")
     property var cfg: null
+    // 断言失败计数（阻断 5 真判据）：末帧/兜底退出按非零码直通 shell
+    property int failCount: 0
     readonly property string shotPath: cfg ? (cfg.shot || "") : ""
     readonly property string step: cfg ? (cfg.step || "") : ""
 
@@ -38,11 +40,11 @@ ApplicationWindow {
         xhr.onreadystatechange = function() {
             if (xhr.readyState === XMLHttpRequest.DONE) {
                 try {
-                    win.cfg = JSON.parse(xhr.responseText)
+                    root.cfg = JSON.parse(xhr.responseText)
                 } catch (e) {
                     console.warn("annotate config 解析失败", xhr.responseText)
                 }
-                Theme.dark = !(win.cfg && win.cfg.light === true)
+                Theme.dark = !(root.cfg && root.cfg.light === true)
                 boot.restart()
             }
         }
@@ -53,7 +55,7 @@ ApplicationWindow {
     Timer {
         id: forceGuard
         interval: 60000
-        onTriggered: Qt.quit()
+        onTriggered: Qt.exit(root.failCount > 0 ? 1 : 0)
     }
 
     // cfg 就绪后下一轮事件循环再驱动（绑定落定）
@@ -66,11 +68,11 @@ ApplicationWindow {
         triggeredOnStart: true
         onTriggered: {
             if (rows.count === 0)
-                win.buildRows()
+                root.buildRows()
             if (rows.count > 0 && prodList.itemAtIndex(0) !== null
-                    && selector.registeredCount >= win.expectedBlocks()) {
+                    && selector.registeredCount >= root.expectedBlocks()) {
                 boot.stop()
-                win.runStep()
+                root.runStep()
             }
         }
     }
@@ -79,14 +81,17 @@ ApplicationWindow {
     Timer {
         id: settle
         interval: 400
-        onTriggered: win.shoot()
+        onTriggered: root.shoot()
     }
 
     function shoot() {
-        if (win.shotPath !== "") {
+        if (root.shotPath !== "") {
             grabRoot.grabToImage(function(result) {
-                console.log("SHOT", win.shotPath, "saved:", result.saveToFile(win.shotPath))
-                Qt.quit()
+                const saved = result.saveToFile(root.shotPath)
+                console.log("SHOT", root.shotPath, "saved:", saved)
+                if (!saved)
+                    root.failCount++
+                Qt.exit(root.failCount > 0 ? 1 : 0)
             })
         } else {
             Qt.quit()
@@ -140,7 +145,7 @@ ApplicationWindow {
                 }
                 Item { Layout.fillWidth: true }
                 Text {
-                    text: win.statusText
+                    text: root.statusText
                     color: Theme.faint
                     font.pixelSize: 11
                 }
@@ -184,6 +189,9 @@ ApplicationWindow {
                                 width: parent.width
                                 rowId: rowGate.rowId
                                 text: rowGate.text
+                                // 内联 delegate 引外层 id（动态作用域有意为之，
+                                // 不加 ComponentBehavior: Bound 免得改语义）
+                                // qmllint disable unqualified
                                 selectionController: selector
                             }
                         }
@@ -233,7 +241,7 @@ ApplicationWindow {
                                 width: parent.width
                                 height: payloadPanel.height - 40
                                 readOnly: true
-                                text: win.payloadText
+                                text: root.payloadText
                                 color: Theme.foreground
                                 font.pixelSize: 11
                                 wrapMode: TextEdit.Wrap
@@ -246,7 +254,7 @@ ApplicationWindow {
                         anchors.left: parent.left
                         anchors.right: parent.right
                         anchors.bottom: parent.bottom
-                        onCompose: (text, quotes) => win.sendNow(text, quotes)
+                        onCompose: (text, quotes) => root.sendNow(text, quotes)
                     }
                 }
             }
@@ -266,15 +274,15 @@ ApplicationWindow {
         info: selector.current
         visible: selector.current !== null && !selector.dragging
         x: selector.current
-            ? Math.max(8, Math.min(win.width - width - 8,
+            ? Math.max(8, Math.min(root.width - width - 8,
                 selector.current.rect.x + selector.current.rect.width / 2 - width / 2))
             : 0
         y: selector.current
             ? (selector.current.rect.y - height - 8 >= 8
                 ? selector.current.rect.y - height - 8
-                : Math.min(win.height - height - 8, selector.current.rect.y + selector.current.rect.height + 8))
+                : Math.min(root.height - height - 8, selector.current.rect.y + selector.current.rect.height + 8))
             : 0
-        onCommentRequested: win.commitSelection()
+        onCommentRequested: root.commitSelection()
     }
 
     // 菜单点击等价动作：选区 → chip（引用文本+锚点固化）
@@ -284,12 +292,12 @@ ApplicationWindow {
             return
         composer.addQuote(info)
         selector.clearSelection()
-        win.statusText = qsTr("已加入 %1 条引用（%2 块）").arg(composer.count).arg(info.blockCount)
+        root.statusText = qsTr("已加入 %1 条引用（%2 块）").arg(composer.count).arg(info.blockCount)
     }
 
     function sendNow(text, quotes) {
-        win.payloadText = JSON.stringify({ message: text, quotes: quotes }, null, 2)
-        win.statusText = qsTr("sendUser(text, quotes) payload 就绪（%1 条引用）").arg(quotes.length)
+        root.payloadText = JSON.stringify({ message: text, quotes: quotes }, null, 2)
+        root.statusText = qsTr("sendUser(text, quotes) payload 就绪（%1 条引用）").arg(quotes.length)
         settle.restart()
     }
 
@@ -302,31 +310,31 @@ ApplicationWindow {
     }
 
     function runStep() {
-        const s = win.step
+        const s = root.step
         if (s === "select1") {
             // 单块内跨行选区 → 菜单（字符 6→200，钳到块尾覆盖标题+段落多行）
-            if (win.buildQuoteForStep("a1", "a1:0", 6, "a1", "a1:0", 200))
-                win.statusText = "单块跨行选区就绪（菜单应贴上方）"
+            if (root.buildQuoteForStep("a1", "a1:0", 6, "a1", "a1:0", 200))
+                root.statusText = "单块跨行选区就绪（菜单应贴上方）"
         } else if (s === "select2") {
             // 跨行跨块选区：a1:0 中部 → a4:0 中部（途经表格块，验证私有区清洗）
-            if (win.buildQuoteForStep("a1", "a1:0", 10, "a4", "a4:0", 20))
-                win.statusText = "跨行跨块选区就绪（2 行 4 块，途经表格块）"
+            if (root.buildQuoteForStep("a1", "a1:0", 10, "a4", "a4:0", 20))
+                root.statusText = "跨行跨块选区就绪（2 行 4 块，途经表格块）"
         } else if (s === "chips") {
-            if (win.buildQuoteForStep("a1", "a1:0", 10, "a4", "a4:0", 20)) {
-                win.commitSelection()
+            if (root.buildQuoteForStep("a1", "a1:0", 10, "a4", "a4:0", 20)) {
+                root.commitSelection()
                 composer.setComment(0, "这一段的吸附行为和锚点固化要重点复核")
             }
         } else if (s === "payload") {
-            if (win.buildQuoteForStep("a1", "a1:0", 10, "a4", "a4:0", 20)) {
-                win.commitSelection()
+            if (root.buildQuoteForStep("a1", "a1:0", 10, "a4", "a4:0", 20)) {
+                root.commitSelection()
                 composer.setComment(0, "跨块引用 payload 形状检查")
                 composer.messageText = "看一下 payload"
                 composer.fire()
             }
         } else if (s === "anchor") {
             // 锚定稳定性演练：建引用 → 快照 → 流式追加 → 断言不变
-            if (win.buildQuoteForStep("a1", "a1:0", 0, "a6", "a6:0", 20)) {
-                win.commitSelection()
+            if (root.buildQuoteForStep("a1", "a1:0", 0, "a6", "a6:0", 20)) {
+                root.commitSelection()
                 const before = JSON.stringify(composer.quotes)
                 // 流式追加：首行文本生长（尾块原地扩）+ 追加新行
                 rows.setProperty(0, "text",
@@ -338,11 +346,14 @@ ApplicationWindow {
                 const after = JSON.stringify(composer.quotes)
                 const ok = before === after
                 console.log("ANCHOR", ok ? "OK" : "DRIFT", "len=" + after.length)
-                win.statusText = ok ? "锚定稳定：引用文本+锚点不变（ANCHOR OK）" : "锚点漂移！"
+                // 三轮评审阻断 5 同口径：断言须有失败通路（旧只 log 不判）
+                if (!ok)
+                    root.failCount++
+                root.statusText = ok ? "锚定稳定：引用文本+锚点不变（ANCHOR OK）" : "锚点漂移！"
             }
         } else if (s === "send") {
-            if (win.buildQuoteForStep("a1", "a1:0", 10, "a4", "a4:0", 20)) {
-                win.commitSelection()
+            if (root.buildQuoteForStep("a1", "a1:0", 10, "a4", "a4:0", 20)) {
+                root.commitSelection()
                 composer.setComment(0, "随消息发送的引用")
                 composer.messageText = "带引用发送（payload 面板即 sendUser 入参）"
                 composer.fire()

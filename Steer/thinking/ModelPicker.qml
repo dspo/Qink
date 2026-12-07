@@ -1,6 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
-import QtQuick.Controls
+import QtQuick.Controls.Basic
 import Steer
 
 // ModelPicker（P3 泳道 K）：模型来源选择器组件。经 H 泳道 ThinkingSheet 的
@@ -16,10 +16,10 @@ Item {
     // ---- 冻结 API ----
     property var models: []
     property string current: ""
-    signal select(string provider, string modelId)
-
     // 搜索过滤（大小写不敏感子串：provider 展示名/id/模型名）。
     property string filter: ""
+
+    signal select(string provider, string modelId)
 
     // 千分位格式化（QuickJS toLocaleString 会出 "1e+06"，手工分组）。
     function formatTokens(n): string {
@@ -55,7 +55,7 @@ Item {
     Column {
         anchors.fill: parent
 
-        // 搜索框（空配置态隐藏——引导文案优先）。
+        // 搜索框（空配置态隐藏——引导文案优先；字号 fs-base 14 对齐原型 pop-search input）。
         TextField {
             id: search
 
@@ -63,15 +63,15 @@ Item {
             width: parent.width
             height: visible ? 32 : 0
             placeholderText: qsTr("搜索模型")
-            font.pixelSize: 12
+            font.pixelSize: 14
+            Accessible.role: Accessible.EditableText
+            Accessible.name: qsTr("搜索模型")
+            onTextChanged: root.filter = text
             background: Rectangle {
                 color: Theme.inset
                 radius: Theme.radiusControl
                 border.color: search.activeFocus ? Theme.ring : Theme.borderColor
             }
-            onTextChanged: root.filter = text
-            Accessible.role: Accessible.EditableText
-            Accessible.name: qsTr("搜索模型")
         }
 
         // 空配置态：无 Pi 模型源（未安装 Pi / models.json 缺失损坏 / provider 均不可用）。
@@ -114,7 +114,8 @@ Item {
                 Repeater {
                     model: root.groups
 
-                    delegate: Column {
+                    // 默认子件即 delegate（Repeater 默认属性，序判友好）
+                    Column {
                         id: group
 
                         required property var modelData
@@ -125,19 +126,22 @@ Item {
                         Label {
                             // provider 分组标（展示名）。
                             text: group.groupData.label
-                            font.pixelSize: 10
-                            font.weight: Font.DemiBold
-                            font.letterSpacing: 0.4
                             color: Theme.faint
                             leftPadding: 10
                             topPadding: 6
                             bottomPadding: 2
+                            font {
+                                pixelSize: 10
+                                weight: Font.DemiBold
+                                letterSpacing: 0.4
+                            }
                         }
 
                         Repeater {
                             model: group.groupData.items
 
-                            delegate: ItemDelegate {
+                            // 默认子件即 delegate（Repeater 默认属性，序判友好）
+                            ItemDelegate {
                                 id: row
 
                                 required property var modelData
@@ -146,8 +150,12 @@ Item {
                                      || (root.current === "" && modelData.current === true)
 
                                 width: root.width
-                                height: 40
+                                height: 48 // 原型 .pop-item padding 6 10 双行面（name+meta 不裁）
                                 hoverEnabled: true
+                                Accessible.role: Accessible.ListItem
+                                Accessible.name: row.modelData.name + (row.isCurrent ? qsTr("（当前）") : "")
+                                Accessible.onPressAction: root.select(row.modelData.provider, row.modelData.id)
+                                onClicked: root.select(row.modelData.provider, row.modelData.id)
 
                                 contentItem: Column {
                                     z: 1
@@ -159,7 +167,7 @@ Item {
 
                                         width: row.width - 70
                                         text: row.modelData.name
-                                        font.pixelSize: 12
+                                        font.pixelSize: 14 // 原型 .pop-item fs-base
                                         font.weight: row.isCurrent ? Font.DemiBold : Font.Normal
                                         color: row.isCurrent ? Theme.brand : Theme.foreground
                                         elide: Text.ElideRight
@@ -169,7 +177,7 @@ Item {
                                         text: (row.modelData.reasoning === true ? qsTr("reasoning") + " · " : "")
                                               + qsTr("%1 tokens 上下文").arg(root.formatTokens(Number(row.modelData.contextWindow ?? 0)))
                                               + (row.modelData.hasKey === false ? " · " + qsTr("未配置凭据") : "")
-                                        font.pixelSize: 10
+                                        font.pixelSize: 12 // 原型 .pd fs-sm
                                         color: Theme.mutedForeground
                                         elide: Text.ElideRight
                                         width: row.width - 60
@@ -179,38 +187,39 @@ Item {
                                 // 当前模型徽标（右侧覆盖，不占布局行）。
                                 Rectangle {
                                     visible: row.isCurrent
-                                    anchors.right: parent.right
-                                    anchors.rightMargin: 8
-                                    anchors.top: parent.top
-                                    anchors.topMargin: 4
                                     width: badgeText.width + 10
                                     height: 15
                                     radius: 8
                                     color: Theme.brandTint
+                                    anchors {
+                                        right: parent.right
+                                        rightMargin: 8
+                                        top: parent.top
+                                        topMargin: 4
+                                    }
 
                                     Label {
                                         id: badgeText
 
                                         anchors.centerIn: parent
                                         text: qsTr("当前")
-                                        font.pixelSize: 9
-                                        font.weight: Font.DemiBold
                                         color: Theme.brand
+                                        font {
+                                            pixelSize: 9
+                                            weight: Font.DemiBold
+                                        }
                                     }
                                 }
 
                                 background: Rectangle {
                                     z: -1
                                     radius: Theme.radiusRow
-                                    color: row.isCurrent ? Theme.brandTint
-                                         : (row.hovered ? Theme.hover : "transparent")
-                                    border.color: row.isCurrent ? Theme.ring : "transparent"
+                                    // 当前/悬停两态才画（透明态不落几何节点）
+                                    visible: row.isCurrent || row.hovered
+                                    color: row.isCurrent ? Theme.brandTint : Theme.hover
+                                    border.width: row.isCurrent ? 1 : 0
+                                    border.color: Theme.ring
                                 }
-
-                                onClicked: root.select(row.modelData.provider, row.modelData.id)
-                                Accessible.role: Accessible.ListItem
-                                Accessible.name: row.modelData.name + (row.isCurrent ? qsTr("（当前）") : "")
-                                Accessible.onPressAction: root.select(row.modelData.provider, row.modelData.id)
                             }
                         }
                     }

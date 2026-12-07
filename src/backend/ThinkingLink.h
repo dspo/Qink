@@ -185,6 +185,17 @@ public:
     Q_INVOKABLE void setAccessMode(const QString &mode);
     QString accessMode() const { return m_accessMode; }
 
+    // ---- 推理力度面（fix6，非契约区块）----
+    // reasoning effort（off / low / medium / high / max，业务 effort.ts EFFORT_BUDGET
+    // 键同源）：缺省 off（business 缺省 = 不注入 thinking，零行为变化）。真源在本
+    // 成员：新 open 的会话经 startSession config["reasoningEffort"] 下发初值；已存活
+    // 会话经 setEffort → PostCommand{cmd:"set_effort", effort} 运行期即时生效
+    //（dispatch 校验后写 cfg.reasoningEffort，buildBody 每请求现取）+ effort_changed
+    // 事件回流（UI 徽标经 event 信号镜像）。
+    Q_PROPERTY(QString effort READ effort WRITE setEffort NOTIFY effortChanged FINAL)
+    Q_INVOKABLE void setEffort(const QString &level);
+    QString effort() const { return m_effort; }
+
     // ---- 冻结契约：信号面 ----
 signals:
     // Pi 事件词汇（§0 表），已合帧（40ms，delta 每 tick 每行单事件）；仅 active 会话。
@@ -198,6 +209,8 @@ signals:
     void approvalModeChanged();
     // 访问模式翻转（sendWithMode 面，二档非契约区块）：UI 徽标/切换钮绑定即时联动。
     void accessModeChanged();
+    // 推理力度翻转（fix6，非契约区块）：UI 选择钮绑定即时联动。
+    void effortChanged();
     // 模型清单（P3 泳道 K 运维面）：requestModels 的围栏读回执；item 形状见 requestModels。
     void modelsReady(const QVariantList &list);
     // P3-H queue 面板（契约外运维面）：待发消息快照（requestQueue 拉取 / dispatch
@@ -259,4 +272,5 @@ private:
     QVariantList m_localCommands;                // 本地五条内建（契约保留）
     QString m_approvalMode;                      // 审批模式真源（P3 泳道 J，仅主线程访问）
     QString m_accessMode;                        // 访问模式真源（sendWithMode 面，仅主线程访问）
+    QString m_effort;                            // 推理力度真源（fix6，仅主线程访问）
 };

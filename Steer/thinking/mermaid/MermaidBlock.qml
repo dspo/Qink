@@ -48,7 +48,7 @@ Item {
     property string serviceError: ""
     property size serviceSize: Qt.size(0, 0)
 
-    readonly property var diagnostics: parsedData !== null ? parsedData.ignored : []
+    readonly property var diagnostics: parsedData !== null && parsedData.ignored ? parsedData.ignored : []
     readonly property bool hasDiagram: !root.serviceMode
         && parsedData !== null && parsedData.ok === true && layoutData !== null
     readonly property bool serviceHasSvg: root.serviceMode
@@ -57,35 +57,51 @@ Item {
         ? (root.serviceError !== "" ? qsTr("全语法渲染失败") : qsTr("暂不支持的图类型"))
         : (parsedData !== null && parsedData.reason === "unsupported-type"
            ? qsTr("暂不支持的图类型") : qsTr("解析失败"))
+    // 解析非致命忽略项摘要（D-303 接降级区 detail）：解析失败且有 ignored
+    // 记录时随 detail 一并呈现（成功态降级区隐藏，不重复提示）
+    readonly property string ignoredSummary: {
+        if (root.serviceMode || parsedData === null || parsedData.ok === true)
+            return ""
+        const items = root.diagnostics
+        if (items.length === 0)
+            return ""
+        const parts = []
+        const shown = Math.min(items.length, 3)
+        for (let i = 0; i < shown; i++)
+            parts.push(items[i].kind + ": " + items[i].detail)
+        if (items.length > shown)
+            parts.push(qsTr("…等 %1 条").arg(items.length))
+        return parts.join("；")
+    }
 
     readonly property real fitScale: {
         if (root.serviceMode) {
-            if (root.serviceSize.width <= 0 || maxLayoutWidth <= 0)
+            if (root.serviceSize.width <= 0 || root.maxLayoutWidth <= 0)
                 return 1
-            return Math.min(1, (maxLayoutWidth - padding * 2) / root.serviceSize.width)
+            return Math.min(1, (root.maxLayoutWidth - root.padding * 2) / root.serviceSize.width)
         }
-        if (!hasDiagram || maxLayoutWidth <= 0)
+        if (!root.hasDiagram || root.maxLayoutWidth <= 0)
             return 1
-        const available = maxLayoutWidth - padding * 2
+        const available = root.maxLayoutWidth - root.padding * 2
         if (available <= 0)
             return 1
-        return Math.min(1, available / layoutData.width)
+        return Math.min(1, available / root.layoutData.width)
     }
 
     implicitWidth: root.serviceMode
         ? (root.serviceHasSvg
-           ? Math.ceil(root.serviceSize.width * root.fitScale + padding * 2)
-           : (maxLayoutWidth > 0 ? maxLayoutWidth : 420))
-        : (hasDiagram
-           ? Math.ceil(layoutData.width * fitScale + padding * 2)
-           : (maxLayoutWidth > 0 ? maxLayoutWidth : 420))
+           ? Math.ceil(root.serviceSize.width * root.fitScale + root.padding * 2)
+           : (root.maxLayoutWidth > 0 ? root.maxLayoutWidth : 420))
+        : (root.hasDiagram
+           ? Math.ceil(root.layoutData.width * root.fitScale + root.padding * 2)
+           : (root.maxLayoutWidth > 0 ? root.maxLayoutWidth : 420))
     implicitHeight: root.serviceMode
         ? (root.serviceHasSvg
-           ? Math.ceil(root.serviceSize.height * root.fitScale + padding * 2)
-           : Math.max(120, fallbackColumn.implicitHeight + padding * 2))
-        : (hasDiagram
-           ? Math.ceil(layoutData.height * fitScale + padding * 2)
-           : fallbackColumn.implicitHeight + padding * 2)
+           ? Math.ceil(root.serviceSize.height * root.fitScale + root.padding * 2)
+           : Math.max(120, fallbackColumn.implicitHeight + root.padding * 2))
+        : (root.hasDiagram
+           ? Math.ceil(root.layoutData.height * root.fitScale + root.padding * 2)
+           : fallbackColumn.implicitHeight + root.padding * 2)
 
     function measureText(metrics, text) {
         metrics.text = text
@@ -112,18 +128,42 @@ Item {
         root.layoutData = MermaidLayout.layout(parsed, nodeSizes, labelSizes)
     }
 
-    function requestServiceRender() {
+    // 请求服务渲染（D-302 stale-while-revalidate）：主题切换传 keepStale=true
+    // 保留旧 SVG（压暗呈现）直至新图落位或失败，图块不坍缩；换源走默认清空
+    function requestServiceRender(keepStale) {
         if (!root.serviceMode)
             return
         root.serviceRequestId = MermaidService.render(root.source, root.dark)
         root.servicePending = true
-        root.serviceSvgUrl = ""
         root.serviceError = ""
+        if (keepStale !== true)
+            root.serviceSvgUrl = ""
     }
 
+    // ORD-1：信号处理器置于子件（Connections/TextMetrics/可视子件）之前
     onServiceRequestIdChanged: {
         if (root.serviceRequestId > 0)
             root.servicePending = true
+    }
+
+    onSourceChanged: {
+        if (!root.ready)
+            return
+        if (root.serviceMode) {
+            root.relayout()
+            root.requestServiceRender()
+        } else {
+            root.relayout()
+        }
+    }
+
+    onDarkChanged: if (root.ready && root.serviceMode) root.requestServiceRender(true)
+
+    Component.onCompleted: {
+        root.ready = true
+        root.relayout()
+        if (root.serviceMode)
+            root.requestServiceRender()
     }
 
     Connections {
@@ -141,26 +181,6 @@ Item {
                 root.serviceSvgUrl = ""
             }
         }
-    }
-
-    onSourceChanged: {
-        if (!root.ready)
-            return
-        if (root.serviceMode) {
-            root.relayout()
-            root.requestServiceRender()
-        } else {
-            root.relayout()
-        }
-    }
-
-    onDarkChanged: if (root.ready && root.serviceMode) root.requestServiceRender()
-
-    Component.onCompleted: {
-        root.ready = true
-        root.relayout()
-        if (root.serviceMode)
-            root.requestServiceRender()
     }
 
     TextMetrics {
@@ -321,7 +341,8 @@ Item {
         }
     }
 
-    // 服务 SVG（全语法）：Image sourceSize 2x 抗 hidpi 模糊
+    // 服务 SVG（全语法）：sourceSize 按显示宽 2 倍率取栅格密度，最长边硬上限
+    // 4096（I-308：超大图防显存尖峰）；主题重渲（SWR）期间旧图压暗保留
     Item {
         id: serviceArea
         visible: root.serviceHasSvg
@@ -339,10 +360,20 @@ Item {
             height: root.serviceSize.height > 0
                 ? root.serviceSize.height * (width / root.serviceSize.width)
                 : 0
+            opacity: root.servicePending ? 0.45 : 1.0
             source: root.serviceSvgUrl
-            sourceSize: root.serviceSize.width > 0
-                ? Qt.size(root.serviceSize.width * 2, root.serviceSize.height * 2)
-                : Qt.size(0, 0)
+            sourceSize: {
+                if (root.serviceSize.width <= 0 || root.serviceSize.height <= 0)
+                    return Qt.size(0, 0)
+                // 显示宽 2 倍起步（抗 hidpi 模糊），天然尺寸以下不缩栅格
+                const targetWidth = Math.max(width * 2, root.serviceSize.width)
+                let scale = targetWidth / root.serviceSize.width
+                const maxSide = Math.max(root.serviceSize.width, root.serviceSize.height) * scale
+                if (maxSide > 4096)
+                    scale *= 4096 / maxSide
+                return Qt.size(Math.max(1, Math.round(root.serviceSize.width * scale)),
+                               Math.max(1, Math.round(root.serviceSize.height * scale)))
+            }
             fillMode: Image.PreserveAspectFit
             mipmap: true
             cache: false
@@ -363,6 +394,8 @@ Item {
             Rectangle {
                 id: spinner
 
+                // PRF-1 余量注记：透明底 + 2px 描边的环形 spinner——描边即
+                // 可见墨迹，Item 无 border 能力，Rectangle 是承重件
                 anchors.verticalCenter: parent.verticalCenter
                 width: 14
                 height: 14
@@ -398,6 +431,8 @@ Item {
         spacing: 10
 
         Rectangle {
+            // PRF-1 余量注记：透明底 + warn 描边的降级徽标 chip——描边即可见
+            // 墨迹，Item 无 border 能力，Rectangle 是承重件
             width: fallbackBadgeText.implicitWidth + 20
             height: 24
             radius: 12
@@ -420,8 +455,12 @@ Item {
             readonly property string serviceDetail: root.serviceMode && root.serviceError !== ""
                 ? root.serviceError : ""
             readonly property string parseDetail: root.parsedData !== null ? root.parsedData.detail : ""
-            visible: serviceDetail !== "" || (!root.serviceMode && parseDetail !== "")
-            text: serviceDetail !== "" ? serviceDetail : parseDetail
+            readonly property string detailLine: serviceDetail !== "" ? serviceDetail
+                : parseDetail !== "" ? parseDetail : root.ignoredSummary
+            readonly property string diagnosticsSuffix: parseDetail !== "" && root.ignoredSummary !== ""
+                ? "\n" + root.ignoredSummary : ""
+            visible: detailLine !== ""
+            text: detailLine + diagnosticsSuffix
             color: root.mutedForegroundColor
             font.pixelSize: 12
             wrapMode: Text.Wrap

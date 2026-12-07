@@ -9,7 +9,7 @@ import "mathml-parse.js" as MathML
 //   base 的 skew（fontMetrics），垂直位置以 base 墨迹上沿为基准；
 // - 脚本字号随 scriptlevel 0.7× / 0.5× 递减。
 Item {
-    id: underOver
+    id: root
 
     property var node: null
     property real fontSize: 16
@@ -17,7 +17,6 @@ Item {
     property int scriptLevel: 0
     property bool cramped: false
     property color color: "#e8e8ea"
-    property bool dark: true
     property real fenceHeight: 0
 
     readonly property string tag: node && node.tag ? node.tag : "munderover"
@@ -68,51 +67,48 @@ Item {
 
     MathNode {
         id: base
-        node: underOver.baseNode
-        fontSize: underOver.fontSize
-        displayMode: underOver.displayMode
-        scriptLevel: underOver.scriptLevel
-        cramped: underOver.isAccent ? true : underOver.cramped
-        color: underOver.color
-        dark: underOver.dark
-        x: underOver.isAccent ? underOver.accentLayout.baseX
-            : underOver.displayMode ? (underOver.stackWidth - implicitWidth) / 2 : 0
-        y: underOver.isAccent ? underOver.accentLayout.baseY
-            : underOver.displayMode ? underOver.baseTop : underOver.sideAscent - mathBaseline
+        node: root.baseNode
+        fontSize: root.fontSize
+        displayMode: root.displayMode
+        scriptLevel: root.scriptLevel
+        cramped: root.isAccent ? true : root.cramped
+        color: root.color
+        x: root.isAccent ? root.accentLayout.baseX
+            : root.displayMode ? (root.stackWidth - implicitWidth) / 2 : 0
+        y: root.isAccent ? root.accentLayout.baseY
+            : root.displayMode ? root.baseTop : root.sideAscent - mathBaseline
     }
 
     MathNode {
         id: over
-        node: underOver.isAccent ? underOver.accentRenderNode : underOver.overNode
-        fontSize: underOver.isAccent ? underOver.accentFontSize : underOver.scriptSize
+        node: root.isAccent ? root.accentRenderNode : root.overNode
+        fontSize: root.isAccent ? root.accentFontSize : root.scriptSize
         displayMode: false
-        scriptLevel: underOver.isAccent ? underOver.scriptLevel : underOver.childLevel
-        cramped: underOver.isAccent ? true : underOver.cramped
-        color: underOver.color
-        dark: underOver.dark
-        x: underOver.isAccent ? underOver.accentLayout.accentX
-            : underOver.displayMode
-                ? (underOver.stackWidth - implicitWidth) / 2
-                : base.implicitWidth + underOver.scriptGap
-        y: underOver.isAccent ? underOver.accentLayout.accentY
-            : underOver.displayMode ? 0 : underOver.sideAscent - underOver.supShift - mathBaseline
+        scriptLevel: root.isAccent ? root.scriptLevel : root.childLevel
+        cramped: root.isAccent ? true : root.cramped
+        color: root.color
+        x: root.isAccent ? root.accentLayout.accentX
+            : root.displayMode
+                ? (root.stackWidth - implicitWidth) / 2
+                : base.implicitWidth + root.scriptGap
+        y: root.isAccent ? root.accentLayout.accentY
+            : root.displayMode ? 0 : root.sideAscent - root.supShift - mathBaseline
     }
 
     MathNode {
         id: under
-        node: underOver.underNode
-        fontSize: underOver.scriptSize
+        node: root.underNode
+        fontSize: root.scriptSize
         displayMode: false
-        scriptLevel: underOver.childLevel
-        cramped: underOver.cramped
-        color: underOver.color
-        dark: underOver.dark
-        x: underOver.displayMode
-            ? (underOver.stackWidth - implicitWidth) / 2
-            : base.implicitWidth + underOver.scriptGap
-        y: underOver.displayMode
-            ? underOver.underTop
-            : underOver.sideAscent + underOver.subDrop - mathBaseline
+        scriptLevel: root.childLevel
+        cramped: root.cramped
+        color: root.color
+        x: root.displayMode
+            ? (root.stackWidth - implicitWidth) / 2
+            : base.implicitWidth + root.scriptGap
+        y: root.displayMode
+            ? root.underTop
+            : root.sideAscent + root.subDrop - mathBaseline
     }
 
     function computeAccentLayout() {

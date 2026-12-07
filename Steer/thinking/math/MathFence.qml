@@ -17,7 +17,7 @@ import "vendor/metrics-lookup.js" as FontMetrics
 //   { U+23A7/U+23AA/U+23A8/U+23A9
 //   } U+23AB/U+23AA/U+23AC/U+23AD
 Item {
-    id: fence
+    id: root
 
     property var node: null
     property real fontSize: 16
@@ -25,7 +25,7 @@ Item {
     property int scriptLevel: 0
     property bool cramped: false
     property color color: "#e8e8ea"
-    property bool dark: true
+    // dark 档由宿主以 color 直传（字形色单一事实源），叶级不设死属性
     property real fenceHeight: 0
 
     readonly property string text: node ? MathML.textOf(node) : ""
@@ -37,7 +37,7 @@ Item {
     readonly property real mathBaseline: layoutModel.baseline
 
     Repeater {
-        model: fence.layoutModel.pieces
+        model: root.layoutModel.pieces
 
         delegate: Text {
             id: pieceText
@@ -46,9 +46,13 @@ Item {
             x: modelData.x
             y: modelData.baselineY - baselineOffset
             text: modelData.ch
-            color: fence.color
-            font.family: modelData.family
-            font.pixelSize: modelData.pixelSize
+            textFormat: Text.PlainText
+            color: root.color
+            font {
+                family: modelData.family
+                pixelSize: modelData.pixelSize
+                preferShaping: false
+            }
         }
     }
 
@@ -132,7 +136,7 @@ Item {
                 family: chosenFamily,
                 x: 0,
                 baselineY: baseline,
-                pixelSize: fence.fontSize * scaleY,
+                pixelSize: root.fontSize * scaleY,
                 boxHeight: singleHeight
             }], width, height, baseline)
         }
@@ -171,7 +175,7 @@ Item {
                 family: map.family,
                 x: 0,
                 baselineY: cursor + height,
-                pixelSize: fence.fontSize,
+                pixelSize: root.fontSize,
                 boxHeight: height + depth
             })
             cursor += height + depth - lap

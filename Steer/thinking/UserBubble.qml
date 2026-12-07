@@ -25,6 +25,7 @@ Rectangle {
         text: root.text
         color: Theme.foreground
         font.pixelSize: 14
+        textFormat: Text.PlainText // I-109：用户纯文本，不富文本解析
         wrapMode: Text.Wrap
         lineHeight: 1.45
         lineHeightMode: Text.ProportionalHeight

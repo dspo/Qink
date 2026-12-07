@@ -5,13 +5,18 @@ import Steer
 
 // 会话内查找条：模型侧索引的视觉面。检索/命中 role 写入/虚拟定位跳转
 // 都在 TranscriptView（模型持有方）完成，本组件只收查询、报计数、发意图。
+//
+// 宽度纪律（I-107）：输入框弹性宽（行剩余空间，下限 100），根宽随内容
+// 生长（计数态「1234 / 5678」撑开根宽不溢边框），帽 = 宿主可视宽 - 16；
+// 计数文本极端宽度下 elide 兜底。查询 250ms 防抖（I-108）：逐键不扫模型，
+// 停顿落定才发行 searchRequested。
 Rectangle {
     id: root
 
     readonly property string query: input.text
     property int current: 0
     property int total: 0
-    // 查询词回填（bench/程序化开查找用；赋值即触发重检索）
+    // 查询词回填（bench/程序化开查找用；赋值即触发防抖检索）
     property alias inputText: input.text
 
     signal searchRequested(string query)
@@ -19,8 +24,17 @@ Rectangle {
     signal previousRequested()
     signal closed()
 
-    implicitWidth: 340
+    // 验收探针（I-107 宽度断言；ORD-1：赋值置于属性段之后）
+    objectName: "findBar"
+
+    // 定宽件合计：margins 12 + 缝 5×6 + glyph + 计数 + 上/下/关 3×20
+    readonly property real fixedParts: searchGlyph.implicitWidth
+        + countText.implicitWidth + 60 + barRow.spacing * 5 + 12
+    // 输入框弹性地板（根宽下限 = 定宽件 + 100）
+    implicitWidth: fixedParts + 100
     implicitHeight: 36
+    width: Math.min(parent !== null ? parent.width - 16 : implicitWidth,
+        Math.max(implicitWidth, fixedParts + countText.implicitWidth))
     radius: Theme.radiusControl
     color: Theme.popover
     border.width: 1
@@ -31,12 +45,24 @@ Rectangle {
         input.selectAll()
     }
 
+    // 查询防抖（I-108）：每次输入重置 250ms 窗，停顿落定才扫模型
+    Timer {
+        id: searchDebounce
+        interval: 250
+        // M-1 开态守卫取全关闭路径：Esc/× 钮/宿主 closeFind/clearAll 都只置
+        // findOpen=false（visible 随绑），250ms 窗内到点的防抖不得再扫模型
+        // +跳转——守卫挂 visible 单点收口，不在各关闭路径分散 stop()
+        onTriggered: if (root.visible) root.searchRequested(root.query)
+    }
+
     Row {
+        id: barRow
         anchors.fill: parent
         anchors.margins: 6
         spacing: 6
 
         Text {
+            id: searchGlyph
             text: "⌕"
             color: Theme.faint
             font.pixelSize: 14
@@ -44,7 +70,8 @@ Rectangle {
         }
 
         Rectangle {
-            width: findInputWidth.width
+            width: Math.max(100, barRow.width - searchGlyph.implicitWidth
+                - countText.implicitWidth - 60 - barRow.spacing * 5)
             height: 24
             radius: 6
             color: Theme.background
@@ -52,17 +79,13 @@ Rectangle {
             border.color: input.activeFocus ? Theme.primary : Theme.borderColor
             anchors.verticalCenter: parent.verticalCenter
 
-            TextMetrics {
-                id: findInputWidth
-                font: input.font
-                text: "能装下一段像样的中文查询宽度再富余一点"
-            }
-
             TextArea {
                 id: input
-                anchors.fill: parent
-                anchors.leftMargin: 6
-                anchors.rightMargin: 6
+                anchors {
+                    fill: parent
+                    leftMargin: 6
+                    rightMargin: 6
+                }
                 verticalAlignment: TextInput.AlignVCenter
                 placeholderText: qsTr("在会话内查找…")
                 placeholderTextColor: Theme.faint
@@ -71,7 +94,7 @@ Rectangle {
                 selectByMouse: true
                 background: null
                 activeFocusOnTab: true
-                onTextChanged: root.searchRequested(root.query)
+                onTextChanged: searchDebounce.restart()
                 Keys.onReturnPressed: (event) => {
                     root.nextRequested()
                     event.accepted = true
@@ -91,11 +114,16 @@ Rectangle {
         }
 
         Text {
+            id: countText
+            // 极端计数宽度兜底 elide（根宽已随内容生长，此处只防宿主帽压界）
+            width: Math.min(implicitWidth, 120)
             text: root.total > 0
                 ? qsTr("%1 / %2").arg(root.current + 1).arg(root.total)
                 : (root.query === "" ? "" : qsTr("无命中"))
             color: root.total > 0 ? Theme.foreground : Theme.faint
             font.pixelSize: 11
+            textFormat: Text.PlainText
+            elide: Text.ElideRight
             anchors.verticalCenter: parent.verticalCenter
         }
 

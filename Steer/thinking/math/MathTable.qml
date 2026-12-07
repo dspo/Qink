@@ -9,7 +9,7 @@ import "mathml-parse.js" as MathML
 // mtable：列宽 = 各列最大 cell 宽；columnalign 支持 left/center/right；
 // 列间距取 mtable 的 columnspacing（KaTeX 矩阵为 1em），行距取 rowspacing。
 Item {
-    id: table
+    id: root
 
     property var node: null
     property real fontSize: 16
@@ -17,7 +17,6 @@ Item {
     property int scriptLevel: 0
     property bool cramped: false
     property color color: "#e8e8ea"
-    property bool dark: true
     property real fenceHeight: 0
 
     readonly property var rowNodes: {
@@ -82,22 +81,23 @@ Item {
 
         Repeater {
             id: cellsRepeater
-            model: table.flatCells
+            model: root.flatCells
 
-            delegate: MathNode {
+            // 默认子件即 delegate（Composer 先例：显式 delegate: 关键字会把
+            // 包装行计入子件块，触发 ORD-1 判序违例）
+            MathNode {
                 required property var modelData
 
                 node: modelData.node
-                fontSize: table.fontSize
-                displayMode: table.displayMode
-                scriptLevel: table.scriptLevel
-                cramped: table.cramped
-                color: table.color
-                dark: table.dark
-                x: table.metrics.colX[modelData.col]
-                    + table.alignOffset(modelData.col, implicitWidth)
-                y: table.metrics.rowY[modelData.row]
-                    + table.metrics.rowAscents[modelData.row] - mathBaseline
+                fontSize: root.fontSize
+                displayMode: root.displayMode
+                scriptLevel: root.scriptLevel
+                cramped: root.cramped
+                color: root.color
+                x: root.metrics.colX[modelData.col]
+                    + root.alignOffset(modelData.col, implicitWidth)
+                y: root.metrics.rowY[modelData.row]
+                    + root.metrics.rowAscents[modelData.row] - mathBaseline
             }
         }
     }

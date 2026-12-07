@@ -10,7 +10,9 @@
  * 折叠（默认根展开一级）、子代理 ⚙ popover 保存/恢复默认（overrides 形状）、
  * 无搜索框无 + 菜单（User 否决/退役）、× 绝对定位与行单行的 CSS 契约
  *（issue_22）、定稿态同 UI 只读断言（控件消失/折叠在/已移除剪除/锁标/tri-
- * state 恒 info）、无投影原文本分支、挂点生命周期（chat-view List header：
+ * state 恒 info）、无投影原文本分支、分区头折叠（编辑态默认展开/定稿态默认
+ * 全折叠/定稿转换 editable true→false 清显式记录/多会话互不串）、警告段可
+ * 折叠（投影分支）、挂点生命周期（chat-view List header：
  * loaded+editable 在 scroll container 内、ACK 重拉转只读、历史会话只读树、
  * 投影未就绪不渲染应答后出现）。经假桥走完整链路，与
  * context-composition-panel.test 同款夹具纪律；session-banner 既有测试零
@@ -491,24 +493,27 @@ describe("初始化 loadout 树/列表分区（SessionBanner 明细）", () => {
     expect(page.queryByTestId("init-loadout-badge-subagents-Explore")).toBeNull();
   });
 
-  test("定稿态同 UI 只读（editable=false）：树结构/折叠保留、编辑控件全消失、已移除项剪除、分区头锁标、tri-state 恒 info", async () => {
+  test("定稿态同 UI 只读（editable=false）：默认全折叠，点开即树（已移除剪除、控件消失、锁标）、目录折叠语义保留", async () => {
     const finalized = withFace(loadoutData(), "skills", { items: ["alpha", "gamma"], removed: ["beta"] });
     const data = { ...finalized, editable: false };
     const { page } = await mountBanner(data);
-    // 同结构：树行仍在（分区头 + 行）
-    expect(page.getByTestId("init-loadout-face-skills")).not.toBeNull();
-    expect(page.getByTestId("init-loadout-row-skills-alpha")).not.toBeNull();
+    // 定稿默认全折叠：头行在（含「已定稿·只读」锁标 + 生效数），树体不渲染
+    expect(page.getByTestId("init-loadout-face-head-skills")).not.toBeNull();
+    expect(page.getByTestId("init-loadout-readonly-skills")).not.toBeNull();
+    expect(page.getByTestId("init-loadout-face-title-skills").textContent).toBe("技能 2");
+    expect(page.queryByTestId("init-loadout-tree-skills")).toBeNull();
+    expect(page.queryByTestId("init-loadout-row-skills-alpha")).toBeNull();
+    // 点分区头展开：树体出现；已移除项从只读视图剪除；编辑控件全消失
+    act(() => {
+      fireEvent.click(page.getByTestId("init-loadout-face-head-skills"));
+    });
     expect(page.getByTestId(`init-loadout-row-skills-/h/.agents/skills`)).not.toBeNull();
-    // 已移除项从只读视图剪除
+    expect(page.getByTestId("init-loadout-row-skills-alpha")).not.toBeNull();
     expect(page.queryByTestId("init-loadout-row-skills-beta")).toBeNull();
-    // 编辑控件全消失：×/⟲/⚙/ops 全无
     expect(page.queryAllByTestId(/^init-loadout-x-/).length).toBe(0);
     expect(page.queryAllByTestId(/^init-loadout-restore-/).length).toBe(0);
     expect(page.queryAllByTestId(/^init-loadout-cfg-/).length).toBe(0);
-    // 分区头「已定稿·只读」锁标 + 只给生效数
-    expect(page.getByTestId("init-loadout-readonly-skills").textContent).toContain("已定稿·只读");
-    expect(page.getByTestId("init-loadout-face-title-skills").textContent).toBe("技能 2");
-    // 折叠保留：caret 还在，点击仍收/展
+    // 目录级折叠语义保留：点根 caret 仍收/展子树
     const root = "/h/.agents/skills";
     act(() => {
       fireEvent.click(page.getByTestId(`init-loadout-caret-skills-${root}`));
@@ -522,6 +527,43 @@ describe("初始化 loadout 树/列表分区（SessionBanner 明细）", () => {
     for (const dot of page.queryAllByTestId(/^init-loadout-dot-/)) {
       expect((dot as HTMLElement).style.background).toBe("var(--info)");
     }
+  });
+
+  test("分区头折叠（编辑态默认全展开）：点 skills 头收起树体只留头行，再点展开；他面不受影响", async () => {
+    const { page } = await mountBanner();
+    // 编辑态默认全展开：六面树体都在、头 aria-expanded 全真
+    for (const faceId of ["context", "skills", "tools", "mcps", "extensions", "subagents"] as const) {
+      expect(page.getByTestId(`init-loadout-tree-${faceId}`)).not.toBeNull();
+      expect(page.getByTestId(`init-loadout-face-head-${faceId}`).getAttribute("aria-expanded")).toBe("true");
+    }
+    // 点 skills 分区头：树体消失，头行保留（label+计数还在）
+    act(() => {
+      fireEvent.click(page.getByTestId("init-loadout-face-head-skills"));
+    });
+    expect(page.queryByTestId("init-loadout-tree-skills")).toBeNull();
+    expect(page.getByTestId("init-loadout-face-head-skills").getAttribute("aria-expanded")).toBe("false");
+    expect(page.getByTestId("init-loadout-face-title-skills").textContent).toBe("技能 3 / 3");
+    // 再点展开恢复
+    act(() => {
+      fireEvent.click(page.getByTestId("init-loadout-face-head-skills"));
+    });
+    expect(page.getByTestId("init-loadout-row-skills-alpha")).not.toBeNull();
+    // 他面不受影响（context 树体一直在）
+    expect(page.getByTestId("init-loadout-tree-context")).not.toBeNull();
+  });
+
+  test("定稿态默认全折叠（User 定案，含历史会话）：六面各剩头行，点谁开谁", async () => {
+    const { page } = await mountBanner({ ...loadoutData(), editable: false });
+    for (const faceId of ["context", "skills", "tools", "mcps", "extensions", "subagents"] as const) {
+      expect(page.queryByTestId(`init-loadout-tree-${faceId}`)).toBeNull();
+      expect(page.getByTestId(`init-loadout-face-head-${faceId}`).getAttribute("aria-expanded")).toBe("false");
+    }
+    // 点 skills 展开，其余仍折叠
+    act(() => {
+      fireEvent.click(page.getByTestId("init-loadout-face-head-skills"));
+    });
+    expect(page.getByTestId("init-loadout-tree-skills")).not.toBeNull();
+    expect(page.queryByTestId("init-loadout-tree-tools")).toBeNull();
   });
 
   test("× 绝对定位与行单行的 CSS 契约（issue_22）：ops absolute+visibility/opacity、无 display 切换、行内 row 不换行", async () => {
@@ -607,6 +649,44 @@ describe("初始化 loadout 树/列表分区（SessionBanner 明细）", () => {
     expect(page.queryAllByTestId(/^init-loadout-face-/).length).toBe(0);
   });
 
+  test("警告段可折叠（loadout 投影分支）：点警告头收/展正文，正文 path/message 逐条；编辑态默认展开", async () => {
+    const { bridge, page } = await mountBanner();
+    emitWarnings(bridge);
+    await tick();
+    // 编辑态默认展开：正文在（path 与 message 都可见）
+    const detail = () => page.getByTestId("session-banner-detail").textContent!;
+    expect(page.getByTestId("banner-warnings-head").getAttribute("aria-expanded")).toBe("true");
+    expect(detail()).toContain("/tmp/w/SKILL.md");
+    expect(detail()).toContain("bad name");
+    expect(detail()).toContain("无出处警告");
+    // 折叠：正文消失，头行保留（计数在）
+    act(() => {
+      fireEvent.click(page.getByTestId("banner-warnings-head"));
+    });
+    expect(page.getByTestId("banner-warnings-head").getAttribute("aria-expanded")).toBe("false");
+    expect(page.getByTestId("banner-warnings-head").textContent).toContain("2 条警告");
+    expect(page.queryByTestId("banner-warnings-body")).toBeNull();
+    expect(detail()).not.toContain("bad name");
+    // 再展开恢复
+    act(() => {
+      fireEvent.click(page.getByTestId("banner-warnings-head"));
+    });
+    expect(page.getByTestId("banner-warnings-body").textContent).toContain("bad name");
+  });
+
+  test("定稿态警告段默认折叠：只剩头行，点开展开正文", async () => {
+    const { bridge, page } = await mountBanner({ ...loadoutData(), editable: false });
+    emitWarnings(bridge);
+    await tick();
+    expect(page.getByTestId("banner-warnings-head").getAttribute("aria-expanded")).toBe("false");
+    expect(page.getByTestId("banner-warnings-head").textContent).toContain("2 条警告");
+    expect(page.queryByTestId("banner-warnings-body")).toBeNull();
+    act(() => {
+      fireEvent.click(page.getByTestId("banner-warnings-head"));
+    });
+    expect(page.getByTestId("banner-warnings-body").textContent).toContain("bad name");
+  });
+
   test("无 boot 明细有投影（review 修复统一判据）：摘要行可折叠且键盘可达——role/tabIndex/caret/点击同用 expandable", async () => {
     // mountBanner 只答 get_state/models/loadout、不发 boot resources：hasDetail
     // 为假，修复前摘要行无 role/无 onPress/无 caret，点击无响应
@@ -689,7 +769,57 @@ describe("初始化 loadout 树/列表分区（SessionBanner 明细）", () => {
     expect(page.queryByTestId("init-loadout-pop-plan-checker")).toBeNull();
     expect(page.getByTestId("init-loadout-row-subagents-plan-checker")).not.toBeNull();
   });
+
+  test("多会话分区开合互不串（模块级 per-session 记录）：A 显式收起 skills，B 默认全展开，换回 A 记录还在", async () => {
+    const sessionIdA = `sec-a-${++sessionSeq}`;
+    const bridge = new FakeSessionBridge(sessionIdA, "/tmp/workdir");
+    bindBridge(bridge);
+    respond(bridge, "get_state", { ...STATE_DATA, sessionId: sessionIdA });
+    respond(bridge, "get_entries", { entries: [], leafId: null });
+    respond(bridge, "get_available_models", { models: MODELS });
+    await tick();
+    respond(bridge, "_zu/loadout/get", loadoutData());
+    await tick();
+    const faces = loadoutFor(sessionIdA)!.faces;
+    const page = render(<LoadoutEditorFaces sessionId={sessionIdA} faces={faces} editable={true} />);
+    await tick();
+    // A：显式收起 skills
+    act(() => {
+      fireEvent.click(page.getByTestId("init-loadout-face-head-skills"));
+    });
+    expect(page.queryByTestId("init-loadout-tree-skills")).toBeNull();
+    // 同实例换 B（faces 是 props，未绑桥也能渲染）：B 无记录 → 默认全展开
+    const sessionIdB = `sec-b-${++sessionSeq}`;
+    act(() => {
+      page.rerender(<LoadoutEditorFaces sessionId={sessionIdB} faces={faces} editable={true} />);
+    });
+    await tick();
+    expect(page.getByTestId("init-loadout-tree-skills")).not.toBeNull();
+    // 换回 A：显式记录还在（skills 仍折叠，B 的会话没写入 A 的仓位）
+    act(() => {
+      page.rerender(<LoadoutEditorFaces sessionId={sessionIdA} faces={faces} editable={true} />);
+    });
+    await tick();
+    expect(page.queryByTestId("init-loadout-tree-skills")).toBeNull();
+    expect(page.getByTestId("init-loadout-tree-tools")).not.toBeNull();
+  });
 });
+
+/** 发一次带两条警告的 boot resources（警告段折叠测试用：一条带 path、一条不带） */
+function emitWarnings(bridge: FakeSessionBridge): void {
+  act(() => {
+    bridge.emitBootProgress({
+      phase: "resources",
+      contextFiles: [],
+      skills: ["alpha"],
+      skillWarnings: [{ path: "/tmp/w/SKILL.md", message: "bad name" }, { message: "无出处警告" }],
+      extensions: [],
+      extensionErrors: [],
+      trusted: true,
+      elapsedMs: 5,
+    });
+  });
+}
 
 describe("boot 三新面消费（issue_21）", () => {
   test("resources 载荷带 tools/mcps/subagents：播报三新行 + 到达即拉 _zu/loadout/get；加载屏无树分区", async () => {
@@ -796,6 +926,34 @@ describe("挂点生命周期（chat-view，issue_21 挂点 + issue_24 两态）"
     expect(page.queryAllByTestId(/^init-loadout-x-/).length).toBe(0);
     // 对话页健在
     expect(page.queryByTestId("session-transcript")).not.toBeNull();
+  });
+
+  test("定稿转换（editable true→false）：显式分区开合记录被清，全部分区回到默认折叠", async () => {
+    const { bridge, page } = await mountConversation(loadoutData());
+    // 编辑态默认全展开；显式收起再展开 skills——落一条显式 true 记录
+    act(() => {
+      fireEvent.click(page.getByTestId("init-loadout-face-head-skills"));
+    });
+    expect(page.queryByTestId("init-loadout-tree-skills")).toBeNull();
+    act(() => {
+      fireEvent.click(page.getByTestId("init-loadout-face-head-skills"));
+    });
+    expect(page.getByTestId("init-loadout-tree-skills")).not.toBeNull();
+    // prompt 受理（ACK）→ 重拉 → editable:false 应答 = 定稿（先 tick 让重拉发出，
+    // 应答才不会错配到挂载时的旧 get——同「首条 prompt 受理」测试的节奏）
+    act(() => {
+      send("你好");
+    });
+    respond(bridge, "prompt", { disposition: "started" });
+    await tick();
+    respond(bridge, "_zu/loadout/get", { ...loadoutData(), editable: false });
+    await tick();
+    // 记录被清：显式 true 若还在，skills 会保持展开——全折叠才证明清除发生
+    for (const faceId of ["context", "skills", "tools", "mcps", "extensions", "subagents"] as const) {
+      expect(page.queryByTestId(`init-loadout-tree-${faceId}`)).toBeNull();
+      expect(page.getByTestId(`init-loadout-face-head-${faceId}`).getAttribute("aria-expanded")).toBe("false");
+    }
+    expect(page.getByTestId("init-loadout-readonly-skills")).not.toBeNull();
   });
 
   test("历史会话（投影 editable=false）：loaded 对话页有只读树分区（同 UI）", async () => {

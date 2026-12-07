@@ -31,10 +31,13 @@ export function useScrollMore(node: HTMLDivElement | null): ScrollMore {
     node.addEventListener("scroll", update, { passive: true });
     window.addEventListener("resize", update);
     // 容器或内容（items 增减）尺寸变化都可能改变可滚性；ResizeObserver
-    // observe 本身也会先回调一次，等于兜一次初始测量
+    // observe 本身也会先回调一次，等于兜一次初始测量。RO 道 rAF 让一帧再
+    // setState（照 ui/list 先例）：回调内同步 setState 重渲染会级联成
+    // 「ResizeObserver loop completed with undelivered notifications」控制台
+    // 错误；scroll/resize 道不改布局，保持同步
     let observer: ResizeObserver | undefined;
     if (typeof ResizeObserver === "function") {
-      observer = new ResizeObserver(update);
+      observer = new ResizeObserver(() => requestAnimationFrame(update));
       observer.observe(node);
       if (node.firstElementChild) observer.observe(node.firstElementChild);
     }

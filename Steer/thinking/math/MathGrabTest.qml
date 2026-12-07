@@ -8,15 +8,15 @@ import Steer
 // 配置：同目录 grab-config.json（{"suffix":"before"|"after"}），
 // 需 QML_XHR_ALLOW_FILE_READ=1；运行平台 QT_QPA_PLATFORM=offscreen。
 Window {
-    id: win
+    id: root
+
+    property string suffix: "run"
 
     width: 720
     height: column.implicitHeight + 64
     visible: true
     title: qsTr("Math Grab Defect Isolation")
     color: Theme.background
-
-    property string suffix: "run"
 
     Component.onCompleted: {
         Theme.dark = true
@@ -26,7 +26,7 @@ Window {
                 try {
                     const cfg = JSON.parse(xhr.responseText)
                     if (cfg && typeof cfg.suffix === "string")
-                        win.suffix = cfg.suffix
+                        root.suffix = cfg.suffix
                 } catch (e) {
                     console.warn("grab config 解析失败，用默认后缀")
                 }
@@ -55,15 +55,15 @@ Window {
     function grabAll() {
         const dir = "build/shots/mathmermaid/"
         page.grabToImage(function (result) {
-            console.log("GRAB page " + dir + "grab-" + win.suffix + ".png = " + result.saveToFile(dir + "grab-" + win.suffix + ".png"))
+            console.log("GRAB page " + dir + "grab-" + root.suffix + ".png = " + result.saveToFile(dir + "grab-" + root.suffix + ".png"))
             fracCase.grabToImage(function (r2) {
-                console.log("GRAB frac = " + r2.saveToFile(dir + "grab-" + win.suffix + "-frac.png"))
+                console.log("GRAB frac = " + r2.saveToFile(dir + "grab-" + root.suffix + "-frac.png"))
                 sqrtCase.grabToImage(function (r3) {
-                    console.log("GRAB sqrt = " + r3.saveToFile(dir + "grab-" + win.suffix + "-sqrt.png"))
+                    console.log("GRAB sqrt = " + r3.saveToFile(dir + "grab-" + root.suffix + "-sqrt.png"))
                     rootCase.grabToImage(function (r4) {
-                        console.log("GRAB root = " + r4.saveToFile(dir + "grab-" + win.suffix + "-root.png"))
+                        console.log("GRAB root = " + r4.saveToFile(dir + "grab-" + root.suffix + "-root.png"))
                         fenceCase.grabToImage(function (r5) {
-                            console.log("GRAB fence = " + r5.saveToFile(dir + "grab-" + win.suffix + "-fence.png"))
+                            console.log("GRAB fence = " + r5.saveToFile(dir + "grab-" + root.suffix + "-fence.png"))
                             Qt.exit(0)
                         })
                     })
@@ -83,7 +83,7 @@ Window {
 
             x: 32
             y: 32
-            width: win.width - 64
+            width: root.width - 64
             spacing: 14
 
             Text {

@@ -17,11 +17,7 @@ import Steer
 // 完成判定：items 落地 + settle 后截图退出；30s 强制兜底。
 // HUD 不设（生产组件无仪表；延迟经 stdout LATENCY 行披露）。
 ApplicationWindow {
-    id: win
-
-    visible: true
-    color: Theme.background
-    title: "suggest bench"
+    id: root
 
     readonly property string configUrl: Qt.resolvedUrl("../../../build/bench/suggest-config.json")
     property var cfg: null
@@ -29,13 +25,17 @@ ApplicationWindow {
     readonly property string shotPath: cfg ? (cfg.shot || "") : ""
     readonly property bool light: cfg ? cfg.light === true : false
 
-    width: 760
-    height: state === "cap" ? 260 : 560
-    minimumHeight: 140
-
     // 键入→弹层落地时延（items 首次落地即算；files 态含 200ms debounce）
     property real t0: 0
     property bool latencyDone: false
+
+    visible: true
+    color: Theme.background
+    title: "suggest bench"
+
+    width: 760
+    height: state === "cap" ? 260 : 560
+    minimumHeight: 140
 
     Component.onCompleted: {
         // 兜底计时无条件启动：配置缺失/读取失败也按超时退出，不挂死
@@ -46,12 +46,12 @@ ApplicationWindow {
         xhr.onreadystatechange = function() {
             if (xhr.readyState === XMLHttpRequest.DONE) {
                 try {
-                    win.cfg = JSON.parse(xhr.responseText)
+                    root.cfg = JSON.parse(xhr.responseText)
                 } catch (e) {
                     console.warn("bench config 解析失败", xhr.responseText)
                 }
-                console.log("BENCH state:", win.state, "shot:", win.shotPath, "light:", win.light)
-                Theme.dark = !win.light
+                console.log("BENCH state:", root.state, "shot:", root.shotPath, "light:", root.light)
+                Theme.dark = !root.light
                 boot.restart()
             }
         }
@@ -62,20 +62,20 @@ ApplicationWindow {
     Timer {
         id: forceGuard
         interval: 30000
-        onTriggered: win.finish()
+        onTriggered: root.finish()
     }
 
     Timer {
         id: boot
         interval: 16
-        onTriggered: win.drive()
+        onTriggered: root.drive()
     }
 
     function drive() {
         const input = composer.inputArea
         input.forceActiveFocus()
-        win.t0 = Date.now()
-        input.text = win.state === "files" ? "@src/" : "/"
+        root.t0 = Date.now()
+        input.text = root.state === "files" ? "@src/" : "/"
         input.cursorPosition = input.text.length
     }
 
@@ -86,11 +86,11 @@ ApplicationWindow {
         target: composer.suggestWidget
 
         function onItemsChanged() {
-            if (!win.latencyDone && win.t0 > 0) {
-                win.latencyDone = true
-                console.log("LATENCY", win.state, (Date.now() - win.t0) + "ms")
+            if (!root.latencyDone && root.t0 > 0) {
+                root.latencyDone = true
+                console.log("LATENCY", root.state, (Date.now() - root.t0) + "ms")
             }
-            if (win.state === "keyboard")
+            if (root.state === "keyboard")
                 Qt.callLater(function() {
                     composer.suggestWidget.move(2)
                     settle.restart()
@@ -102,18 +102,18 @@ ApplicationWindow {
 
     Timer {
         id: settle
-        interval: win.state === "files" ? 500 : 250
-        onTriggered: win.finish()
+        interval: root.state === "files" ? 500 : 250
+        onTriggered: root.finish()
     }
 
     function finish() {
-        if (win.shotPath === "") {
+        if (root.shotPath === "") {
             Qt.quit()
             return
         }
         // ApplicationWindow.contentItem 不可 grab（无 QML engine）；grab 内容包装 Item
         stage.grabToImage(function(result) {
-            console.log("SHOT", win.shotPath, "saved:", result.saveToFile(win.shotPath))
+            console.log("SHOT", root.shotPath, "saved:", result.saveToFile(root.shotPath))
             Qt.quit()
         })
     }
@@ -141,10 +141,12 @@ ApplicationWindow {
 
         // 装饰转录区（表达「弹层只出现在光标上方」的空间语义）
         Column {
-            anchors.left: parent.left
-            anchors.right: parent.right
-            anchors.bottom: composer.top
-            anchors.margins: 16
+            anchors {
+                left: parent.left
+                right: parent.right
+                bottom: composer.top
+                margins: 16
+            }
             spacing: 6
 
             Text { text: qsTr("· 会话转录区（装饰行，仅为表达 suggest 弹层锚定光标上方）"); color: Theme.faint; font.pixelSize: 12 }
@@ -154,10 +156,12 @@ ApplicationWindow {
 
         Composer {
             id: composer
-            anchors.left: parent.left
-            anchors.right: parent.right
-            anchors.bottom: parent.bottom
-            anchors.margins: 12
+            anchors {
+                left: parent.left
+                right: parent.right
+                bottom: parent.bottom
+                margins: 12
+            }
         }
     }
 }

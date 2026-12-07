@@ -7,7 +7,7 @@ import "vendor/metrics-lookup.js" as FontMetrics
 // 叶子：mi/mn/mo/mtext/ms/mspace。负责字体选择、墨迹度量与上下标/重音
 // 需要的 italic correction、skew。
 Item {
-    id: leaf
+    id: root
 
     property var node: null
     property real fontSize: 16
@@ -15,7 +15,7 @@ Item {
     property int scriptLevel: 0
     property bool cramped: false
     property color color: "#e8e8ea"
-    property bool dark: true
+    // dark 档由宿主以 color 直传（字形色单一事实源），叶级不设死属性
     property real fenceHeight: 0
 
     readonly property string tag: node && node.tag ? node.tag : "mi"
@@ -72,11 +72,15 @@ Item {
 
     Text {
         id: textItem
-        visible: !leaf.isSpace && leaf.text.length > 0
-        text: leaf.text
-        color: leaf.color
-        font.family: leaf.family
-        font.pixelSize: leaf.fontSize * leaf.glyphScale
-        font.weight: leaf.bold ? Font.Bold : Font.Normal
+        visible: !root.isSpace && root.text.length > 0
+        text: root.text
+        textFormat: Text.PlainText
+        color: root.color
+        font {
+            family: root.family
+            pixelSize: root.fontSize * root.glyphScale
+            weight: root.bold ? Font.Bold : Font.Normal
+        }
+        font.preferShaping: false
     }
 }

@@ -20,7 +20,6 @@ Rectangle {
     id: root
 
     property var quotes: []
-    signal compose(string text, var quotes)
 
     // 回退宿主模式需要自带输入框；被 Composer 槽位托管时由宿主置 false
     // （消息正文用 Composer 的输入框，避免双输入）
@@ -31,6 +30,9 @@ Rectangle {
 
     readonly property int count: quoteStore.count
     readonly property alias quotesModel: quoteStore
+
+    // 发送意图（text 为消息正文）——ORD-1：信号声明置于属性段之后
+    signal compose(string text, var quotes)
 
     implicitHeight: column.implicitHeight + 16
     radius: Theme.radiusCard
@@ -47,11 +49,15 @@ Rectangle {
             comment: "",
             spansJson: JSON.stringify(spans)
         })
+        // 新 chip 即进编辑态（评审 D-301/D-2）：callLater 等到 Repeater 建好
+        // delegate 再置 activeIndex——同步置会在 delegate 创建前翻转
+        // startEditing 绑定，chip 侧 changed 信号（聚焦面）两层断
+        const last = quoteStore.count - 1
+        Qt.callLater(function () {
+            if (last < quoteStore.count)
+                activeIndex = last
+        })
         _syncQuotes()
-    }
-
-    function quoteAt(i) {
-        return quoteStore.get(i)
     }
 
     function setComment(i, value) {

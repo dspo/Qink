@@ -239,4 +239,111 @@ Item {
             compare(composer.count, 0)
         }
     }
+
+    // ---- 泳道 A 修复回归：引用 chips 编辑态（D-301/D-2 聚焦 + I-1 行身份守卫）----
+    TestCase {
+        id: quoteCase
+
+        when: windowShown
+        name: "QuoteComposerChip"
+
+        function init() {
+            selector.clearSelection()
+            composer.clearQuotes()
+            composer.activeIndex = -1
+        }
+
+        function addTwoQuotes() {
+            composer.addQuote({ text: "甲段引用文本", anchors: [{ rowId: "r1", blockId: "r1:0", start: 0, end: 2 }] })
+            composer.addQuote({ text: "乙段引用文本", anchors: [{ rowId: "r2", blockId: "r2:0", start: 0, end: 2 }] })
+            wait(0) // callLater 落 activeIndex（新 chip 即进编辑态）
+        }
+
+        function test_addQuote_focuses_new_chip_editor() {
+            // D-301/D-2：addQuote 后 activeIndex 置尾 + chip 创建即声明式聚焦
+            composer.addQuote({ text: "聚焦段文本", anchors: [{ rowId: "r1", blockId: "r1:0", start: 0, end: 3 }] })
+            tryCompare(composer, "activeIndex", 0)
+            const ed = findChild(composer, "quoteChipEditor_0")
+            verify(ed !== null)
+            tryVerify(function() { return ed.activeFocus })
+        }
+
+        function test_chip_draft_stays_with_own_row() {
+            // I-1：删前部 chip 触发 Repeater 迁挂，乙 chip 草稿不串行——
+            // 续写仍落在乙行，甲行草稿不越行
+            addTwoQuotes()
+            compare(composer.count, 2)
+            const ed1 = findChild(composer, "quoteChipEditor_1")
+            verify(ed1 !== null)
+            ed1.text = "乙批注"
+            compare(composer.quotes[1].comment, "乙批注")
+            compare(composer.quotes[0].comment, "")
+            composer.removeQuote(0)
+            tryCompare(composer, "count", 1)
+            const edB = findChild(composer, "quoteChipEditor_0")
+            verify(edB !== null, "乙 chip 迁挂到 0 位")
+            compare(edB.text, "乙批注", "草稿随行身份保持")
+            edB.text = "乙批注续"
+            compare(composer.quotes[0].comment, "乙批注续")
+        }
+
+        function test_draft_guard_blocks_stale_writes() {
+            // I-1 直接断言守卫语义：草稿归属标脏（迁挂瞬间）后编辑内容不回写
+            composer.addQuote({ text: "守卫段引用文本", anchors: [{ rowId: "r1", blockId: "r1:0", start: 0, end: 2 }] })
+            wait(0)
+            const chip = findChild(composer, "quoteChip_0")
+            const ed = findChild(composer, "quoteChipEditor_0")
+            verify(chip !== null && ed !== null)
+            ed.text = "草稿A"
+            compare(composer.quotes[0].comment, "草稿A")
+            chip.draftKey = "stale-row"
+            ed.text = "不该写入"
+            compare(composer.quotes[0].comment, "草稿A", "行身份失配不回写")
+            // 身份恢复后回写恢复
+            chip.draftKey = chip.rowKey
+            ed.text = "草稿B"
+            compare(composer.quotes[0].comment, "草稿B")
+        }
+    }
+
+    // ---- I-304：块面注销同步修剪派生引用（销毁后枚举不触碰死 te）----
+    SelectionController {
+        id: dynCtl
+        listView: prodList
+        coordinateRoot: root
+    }
+
+    TestCase {
+        id: lifecycleCase
+
+        when: windowShown
+        name: "BlockRegistrationLifecycle"
+
+        function test_destroy_unregisters_and_prunes_refs() {
+            const m = mdbDyn.createObject(stage, {
+                rowId: "dyn-row",
+                text: "动态块：注销即修剪登记表与派生引用。",
+                selectionController: dynCtl
+            })
+            verify(m !== null)
+            tryVerify(function() { return dynCtl.registeredCount > 0 })
+            const before = dynCtl.registeredCount
+            m.destroy()
+            wait(20)
+            compare(dynCtl.registeredCount, before - 1, "销毁即注销")
+            // 注销已同步修剪 blocks 缓存：重枚举不残留死 te、不抛错
+            const found = dynCtl.refreshBlocks()
+            for (let i = 0; i < found.length; i++) {
+                verify(found[i].rowId !== "dyn-row", "派生引用已修剪")
+            }
+        }
+    }
+
+    Component {
+        id: mdbDyn
+
+        MarkdownBlocks {
+            width: 400
+        }
+    }
 }

@@ -19,7 +19,7 @@ import QtQuick
 //   - 锚点固化 {rowId, blockId, start, end}（跨块引用保留全部锚点，
 //     source 取首块兼容单块 schema），文本随选区即时冻结——流式追加不回写。
 QtObject {
-    id: controller
+    id: root
 
     property var listView: null
     // 菜单/浮层所在坐标根；info.rect 以它的局部坐标给出
@@ -35,13 +35,14 @@ QtObject {
     // 生产块面登记数（bench/验收轮询：注释模式块注册完成后再驱动选区步骤）
     readonly property int registeredCount: _registered.length
 
+    // 生产块面登记表：MarkdownBlocks 注释模式 TextEdit 创建即注册、销毁即撤销。
+    // fixture 块面走 selectableBlock 遍历，两种形状在 refreshBlocks 合流。
+    // （ORD-1：声明置于信号段之前）
+    property var _registered: []
+
     signal selectionUpdated()
     signal selectionCommitted(var info)
     signal selectionCanceled()
-
-    // 生产块面登记表：MarkdownBlocks 注释模式 TextEdit 创建即注册、销毁即撤销。
-    // fixture 块面走 selectableBlock 遍历，两种形状在 refreshBlocks 合流。
-    property var _registered: []
 
     // 生产块面注册（契约可选方法——MarkdownBlocks 以 typeof 守卫调用）：
     // 登记契约三元组 {rowId, blockId, textEdit}。var 数组必须重赋值触发
@@ -58,15 +59,51 @@ QtObject {
         _registered = next
     }
 
+    // te 存活守卫（评审 I-304）：块 delegate 销毁后其 JS 包装不可再触碰
+    //（属性访问抛 TypeError）——枚举/染色前先探活
+    function teAlive(te) {
+        try {
+            return te !== null && te !== undefined && te.length >= 0
+        } catch (e) {
+            return false
+        }
+    }
+
     function unregisterBlock(meta) {
         for (let i = _registered.length - 1; i >= 0; i--) {
             if (_registered[i].textEdit === meta.textEdit) {
                 const next = _registered.slice()
                 next.splice(i, 1)
                 _registered = next
+                _pruneRefs(meta.textEdit)
                 return
             }
         }
+    }
+
+    // 同步修剪派生引用（评审 I-304）：blocks 缓存、选中面、拖拽起止里指向
+    // 被注销 te 的条目随登记一并摘除——后续枚举/清选不再触碰销毁对象
+    function _pruneRefs(te) {
+        let kept = []
+        for (let i = 0; i < blocks.length; i++) {
+            if (blocks[i].te !== te)
+                kept.push(blocks[i])
+        }
+        if (kept.length !== blocks.length)
+            blocks = kept
+        kept = []
+        for (let i = 0; i < selectedItems.length; i++) {
+            if (selectedItems[i] !== te)
+                kept.push(selectedItems[i])
+        }
+        if (kept.length !== selectedItems.length)
+            selectedItems = kept
+        if (dragStart !== null && dragStart !== undefined
+                && dragStart.block !== undefined && dragStart.block.te === te)
+            dragStart = null
+        if (dragCurrent !== null && dragCurrent !== undefined
+                && dragCurrent.block !== undefined && dragCurrent.block.te === te)
+            dragCurrent = null
     }
 
     // Qt 私有区清洗：\uFDD0–\uFDEF（块分隔等内部标记）+ 对象替换/非字符
@@ -96,10 +133,11 @@ QtObject {
         const content = listView.contentItem
         const found = []
         collect(content, found)
-        // 生产块面：登记表并入（复用池回收的块不可见，过滤掉）
+        // 生产块面：登记表并入（复用池回收的块不可见，过滤掉；先探活再读
+        // visible——注销面虽同步修剪，仍守一层，评审 I-304）
         for (let i = 0; i < _registered.length; i++) {
             const reg = _registered[i]
-            if (reg.textEdit && reg.textEdit.visible)
+            if (reg.textEdit && teAlive(reg.textEdit) && reg.textEdit.visible)
                 found.push(reg)
         }
         const out = []
@@ -235,11 +273,13 @@ QtObject {
         const keep = []
         for (let i = 0; i < parts.length; i++) {
             const te = parts[i].block.te
+            if (!teAlive(te))
+                continue
             te.select(parts[i].start, parts[i].end)
             keep.push(te)
         }
         for (let i = 0; i < selectedItems.length; i++) {
-            if (keep.indexOf(selectedItems[i]) < 0)
+            if (keep.indexOf(selectedItems[i]) < 0 && teAlive(selectedItems[i]))
                 selectedItems[i].deselect()
         }
         selectedItems = keep
@@ -319,8 +359,10 @@ QtObject {
     // ---- 拖拽生命周期 ----
 
     function clearHighlight() {
-        for (let i = 0; i < selectedItems.length; i++)
-            selectedItems[i].deselect()
+        for (let i = 0; i < selectedItems.length; i++) {
+            if (teAlive(selectedItems[i]))
+                selectedItems[i].deselect()
+        }
         selectedItems = []
     }
 
@@ -392,7 +434,10 @@ QtObject {
         if (!dragging)
             return
         const parts = selectionParts()
-        dragging = false
+        // 空选区/空文本走 clearSelection 收场（I-306：清态前先算 had——
+        // dragging 仍为 true 时 clearSelection 才能把「曾有拖拽」计入，
+        // selectionCanceled 不再吞空拖拽的取消事件；原先先置 dragging=false
+        // 再清，had 恒 false，取消信号丢失）
         if (parts.length === 0) {
             clearSelection()
             return
@@ -402,6 +447,7 @@ QtObject {
             clearSelection()
             return
         }
+        dragging = false
         current = info
         selectionCommitted(info)
     }

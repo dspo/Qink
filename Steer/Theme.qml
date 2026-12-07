@@ -46,6 +46,9 @@ QtObject {
     readonly property color sheetsQuad2: dark ? "#bda8fc" : "#795dba"
     readonly property color sheetsQuad3: dark ? "#7ccd8e" : "#1c8742"
     readonly property color sheetsQuad4: dark ? "#e4ac59" : "#a06200"
+    // sky：访问模式「沙箱」触发钮着色（原型 review.html .tool-btn.c-sandbox 取色
+    // ——dark=brand-strong #7dd3fc / light=brand-strong #0284c7）；full 档仍 warn
+    readonly property color sky: dark ? "#7dd3fc" : "#0284c7"
     readonly property color code: dark ? "#d9dde3" : "#41424a"
     readonly property color track: dark ? "#0e0e11" : "#ececef"
     readonly property color scrim: dark ? "#8c000000" : "#61111114"

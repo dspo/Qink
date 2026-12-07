@@ -8,6 +8,11 @@ import Steer
 // 覆盖 8/16/256 色、truecolor、粗斜体/下划线/删除线/暗淡/反显/背景色；非 SGR
 // 控制序列剔除。超 5 行默认折叠（展开/收起保留）。只读网格复用终端字形链
 // 留作后续；本组件仍是富文本最小正确面。
+//
+// 行级增量缓存（I-707）：流式全量 split/重着色是 O(n²)——改为逐行缓存
+// {raw, html, state}，output 追加时复用未变前缀（通常只尾行重跑）；
+// SGR 跨行样式经 toHtmlSegment 的 state 串接保真。tokens 随主题变化时
+// 整表重着色（低频）。
 Item {
     id: root
 
@@ -16,14 +21,49 @@ Item {
 
     property bool expanded: false
     readonly property int foldLines: 5
-    readonly property var lines: output.split("\n")
-    readonly property int lineCount: lines.length
-    readonly property string shown: expanded ? output : lines.slice(0, foldLines).join("\n")
     readonly property var ansiTokens: ({
         defaultFg: Theme.code,
         defaultBg: Theme.inset
     })
-    readonly property string html: shown === "" ? "" : AnsiHighlighter.toHtml(shown, Theme.dark, ansiTokens)
+    // 行缓存（I-707）：[{ raw, html, state }]，state 为该行出口 SGR 态
+    property var lineCache: []
+    readonly property int lineCount: lineCache.length
+    readonly property string html: {
+        const cache = lineCache
+        if (cache.length === 0)
+            return ""
+        const shownCount = expanded ? cache.length : Math.min(foldLines, cache.length)
+        const parts = []
+        for (let i = 0; i < shownCount; i++)
+            parts.push(cache[i].html)
+        return parts.join("<br/>")
+    }
+
+    onOutputChanged: recolor()
+    onAnsiTokensChanged: {
+        lineCache = []
+        recolor()
+    }
+
+    // 前缀复用重着色：找到首个与缓存不一致的行，其后（流式尾部，通常 1 行）
+    // 逐行重着色，SGR 入态取上一行出口态（跨行样式保真）
+    function recolor() {
+        const lines = root.output.split("\n")
+        const cache = root.lineCache
+        let unchanged = 0
+        const limit = Math.min(lines.length, cache.length)
+        while (unchanged < limit && cache[unchanged].raw === lines[unchanged])
+            unchanged++
+        let state = unchanged > 0 ? cache[unchanged - 1].state : null
+        const result = cache.slice(0, unchanged)
+        for (let i = unchanged; i < lines.length; i++) {
+            const seg = AnsiHighlighter.toHtmlSegment(
+                lines[i], state === null ? ({}) : state, root.ansiTokens)
+            result.push({ raw: lines[i], html: seg.html, state: seg.state })
+            state = seg.state
+        }
+        root.lineCache = result
+    }
 
     implicitWidth: 400
     implicitHeight: body.height + (foldRow.visible ? foldRow.height + 4 : 0)
@@ -61,6 +101,8 @@ Item {
             font.pixelSize: 11
             anchors.verticalCenter: parent.verticalCenter
             visible: root.lineCount > root.foldLines
+            // 展开态自持（组件内自由态）；跨复用池的复位由宿主卡面
+            //（ToolCard.resetForReuse）在换行重挂时兜底，见 D-703
             onClicked: root.expanded = !root.expanded
         }
     }

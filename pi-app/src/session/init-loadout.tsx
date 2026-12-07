@@ -18,6 +18,11 @@
  * - Subagents 叶子 ⚙=配置 popover（模型 select+effort 七档+保存/恢复默认，
  *   issue_21 阶段 B 组件原样复用），徽标 model·effort。
  * - 无搜索框、无 + 菜单（User 否决/退役）：规模靠树折叠消化。
+ * - 分区头可折叠（横幅明细内独立一层，目录级折叠之上）：整行 role=button
+ *   + hover/focus 高亮（同 banner 摘要行）+ 行尾 caret，折叠只留头行。开合
+ *   位每会话每分区一份（内存态不持久化，同 banner 摘要行口径），缺省随
+ *   editable——编辑态默认全展开、定稿态（含历史会话）默认全折叠；editable
+ *   true→false 定稿一刻清显式记录回到默认（清除监听在 SessionBanner）。
  * - 定稿态（editable=false）同套 UI：仅编辑控件消失、折叠保留、分区头加
  *   「已定稿·只读」锁标、已移除项从视图剪除（生效面只读）、tri-state 恒
  *   info。数据源是 store/loadout 的会话投影；编辑走 `_zu/loadout/set`，应答
@@ -91,6 +96,37 @@ const collapsedRows = signal<Record<string, boolean>>({});
 
 function collapsedKey(sessionId: string, face: LoadoutFaceId, nodeId: string): string {
   return `${sessionId}|${face}|${nodeId}`;
+}
+
+// --- 分区开合位（分区头折叠） ---------------------------------------------------
+
+/**
+ * 分区开合位：每会话每分区一个（List 的 header 会被窗口化，状态不放行里；
+ * 内存态不持久化，与会话横幅摘要行的 open 同口径）。sectionKey 用 face id
+ * 与 "warnings"（横幅明细的警告段共用这一仓）。缺省从 editable 推导——
+ * 编辑态（editable=true）默认全展开；定稿态（editable=false，首条 prompt
+ * 受理后及一切历史会话）默认全折叠，每个分区只占一行（User 定案）。
+ */
+const sectionOpenStates = signal<Record<string, Record<string, boolean>>>({});
+
+/** 分区的生效开合：显式记录优先，缺省随 editable */
+export function sectionOpen(sessionId: string, sectionKey: string, editable: boolean): boolean {
+  return sectionOpenStates.value[sessionId]?.[sectionKey] ?? editable;
+}
+
+/** 翻转分区开合：对「生效状态」取反落显式记录（对 undefined 取反会原地踏步，同 banner 的 toggle 教训） */
+export function toggleSection(sessionId: string, sectionKey: string, editable: boolean): void {
+  const current = sectionOpenStates.value[sessionId]?.[sectionKey] ?? editable;
+  const forSession = { ...(sectionOpenStates.value[sessionId] ?? {}), [sectionKey]: !current };
+  sectionOpenStates.value = { ...sectionOpenStates.value, [sessionId]: forSession };
+}
+
+/** 清一个会话的全部分区开合记录（定稿转换 editable true→false 时调，回到默认全折叠） */
+export function clearSectionStates(sessionId: string): void {
+  if (!(sessionId in sectionOpenStates.value)) return;
+  const next = { ...sectionOpenStates.value };
+  delete next[sessionId];
+  sectionOpenStates.value = next;
 }
 
 /** tri-state 点的三色（原型口径）：全生效 info / 部分移除 warn / 全移除 faint */
@@ -180,10 +216,21 @@ function FaceSection(props: FaceSectionProps) {
     { total: 0, off: 0 },
   );
   const effective = totals.total - totals.off;
+  // 分区开合位：显式记录优先，缺省随 editable（编辑态全展开 / 定稿态全折叠）
+  const open = sectionOpen(props.sessionId, props.face, props.editable);
+  const toggleOpen = () => toggleSection(props.sessionId, props.face, props.editable);
   return (
     <View testID={`init-loadout-face-${props.face}`} style={{ gap: 6 }}>
-      {/* 分区标题 = BannerSection 同款字排（13px/18px muted-foreground）；定稿态加锁标 */}
-      <View class="flex-row items-center" style={{ gap: 6 }}>
+      {/* 分区头 = 可折叠整行（role=button，hover/focus 高亮与 banner 摘要行同款）：
+          label+计数+锁标，行尾 caret（Glyph 自带 aria-hidden）；折叠只留头行 */}
+      <View
+        testID={`init-loadout-face-head-${props.face}`}
+        role="button"
+        accessibilityLabel={`${label}，${open ? t(K.session.loadout.sectionExpanded) : t(K.session.loadout.sectionCollapsed)}`}
+        accessibilityState={{ expanded: open }}
+        class="flex-row items-center gap-2 rounded-md px-0.5 py-1 hover:bg-hover focus-visible:bg-hover"
+        onPress={toggleOpen}
+      >
         <Text testID={`init-loadout-face-title-${props.face}`} class="text-[13px] leading-[18px] text-muted-foreground" style={{ fontFamily: SHEET_FONT }}>
           {props.editable ? `${label} ${effective} / ${totals.total}` : `${label} ${effective}`}
         </Text>
@@ -192,24 +239,29 @@ function FaceSection(props: FaceSectionProps) {
             {t(K.session.loadout.finalizedReadOnly)}
           </Text>
         </If>
+        <View style={{ flex: 1 }} />
+        <Glyph name={open ? "caret-down" : "caret-right"} size={9} tint={token("faint")} />
       </View>
-      <View class="loadout-tree" testID={`init-loadout-tree-${props.face}`}>
-        {tree.map((node) => (
-          <LoadoutRow
-            key={node.id}
-            sessionId={props.sessionId}
-            face={props.face}
-            node={node}
-            depth={0}
-            editable={props.editable}
-            removed={removed}
-            removedTools={removedTools}
-            locked={locked}
-            overrides={props.face === "subagents" ? (props.data as LoadoutSubagentsFace).overrides : undefined}
-            openPop={props.openPop}
-          />
-        ))}
-      </View>
+      {/* 折叠时不渲染树/列表（只留分区头一行）；目录级折叠语义不变 */}
+      <If when={open}>
+        <View class="loadout-tree" testID={`init-loadout-tree-${props.face}`}>
+          {tree.map((node) => (
+            <LoadoutRow
+              key={node.id}
+              sessionId={props.sessionId}
+              face={props.face}
+              node={node}
+              depth={0}
+              editable={props.editable}
+              removed={removed}
+              removedTools={removedTools}
+              locked={locked}
+              overrides={props.face === "subagents" ? (props.data as LoadoutSubagentsFace).overrides : undefined}
+              openPop={props.openPop}
+            />
+          ))}
+        </View>
+      </If>
     </View>
   );
 }

@@ -45,6 +45,9 @@
 //     自动放行（routes.setAccess → ApprovalGate.setAccessFull）；sandbox = 现状
 //    （围栏开 + 审批按 approvalMode 节奏）。会话存活期即时生效，新会话经
 //     config["access"] 带初值；key/凭据面与 Pi 配置只读根不受 accessMode 影响。
+//   - set_effort（推理力度，fix6）：{cmd:"set_effort", effort:"off"|"low"|"medium"|
+//     "high"|"max"}——effort.ts EFFORT_BUDGET 键严格校验 → cfg.reasoningEffort 写回
+//     （buildBody 每请求现取，下一请求即生效）+ effort_changed 事件回流 UI。
 //
 // 空闲判定复用 control.ts 的 currentRunScope()：agent loop 进入时设置、结束即清空
 // （agent.ts run 结束处 setCurrentRunScope(undefined)），无额外状态。
@@ -95,6 +98,8 @@ export interface HostCommand {
   provider?: string;
   /** set_model 的模型 id（P3 泳道 K）。 */
   model?: string;
+  /** set_effort 的推理力度档位（fix6）：off / low / medium / high / max（effort.ts 真源）。 */
+  effort?: string;
 }
 
 /** 分发结果（业务面板/测试观测用；ok=false 时 error 说明原因）。 */
@@ -118,6 +123,7 @@ export interface DispatchResult {
     | "set_access"
     | "interrupt"
     | "model"
+    | "set_effort"
     | "queue";
   error?: string;
 }
@@ -230,13 +236,19 @@ function editFamilyBusy(): boolean {
 function resolveRowRef(path: string, rowId: unknown): SessionEntry | null {
   if (typeof rowId !== "string" || rowId === "") return null;
   const seq = /^([ua])(\d+)$/.exec(rowId);
-  if (seq !== null) return session.entryAtRow(path, Number(seq[2]));
+  if (seq !== null) {
+    // B-4：序号越界/命中无 id 行时回退 findEntry——8-hex entry id（live 行随
+    // 落盘发行的 entryId）可能撞 "a1234567" 这类前缀数字形状，两路都要可达
+    const byRow = session.entryAtRow(path, Number(seq[2]));
+    if (byRow !== null) return byRow;
+  }
   return session.findEntry(path, rowId);
 }
 
 /**
  * turnId → 轮首 user entry。轮序形态（TranscriptStore turnHeader 的 turnId：
- * live "1"/"2"…、兜底 "T1"…、回放 "turn:<id>"）= 活跃分支第 n 条 user 消息（1 起）；
+ * live 业务序号 "1"/"2"（N-3：turnId 即 ev.turn）、隐式开轮兜底 "T1"…（B-4 两
+ * 形态都解析）、mock "t1"…、回放 "turn:<id>"）= 活跃分支第 n 条 user 消息（1 起）；
  * 亦接受轮内 user 行 rowId（"u<rowSeq>"）直接定位。未解析/非 user 消息 → null。
  */
 function resolveTurnStart(path: string, turnId: unknown): MessageEntry | null {
@@ -247,7 +259,10 @@ function resolveTurnStart(path: string, turnId: unknown): MessageEntry | null {
     const e = session.entryAtRow(path, Number(seq[1]));
     return e !== null && e.type === "message" && e.message.role === "user" ? e : null;
   }
-  const ordinal = /^(?:[Tt]urn:?)(\d+)$/.exec(raw) ?? (/^\d+$/.test(raw) ? [raw, raw] : null);
+  const ordinal =
+    /^(?:[Tt]urn:?)(\d+)$/.exec(raw) ??
+    /^[Tt](\d+)$/.exec(raw) ?? // B-4："T1"（store 隐式开轮兜底形状）
+    (/^\d+$/.test(raw) ? [raw, raw] : null);
   if (ordinal === null) return null;
   const users = session.userMessagesOnBranch(path);
   const at = Number(ordinal[1]) - 1;
@@ -725,6 +740,19 @@ export function handleCommand(json: string, routes: DispatchRoutes = {}): Dispat
       routes.setAccess(cmd.mode);
       return { ok: true, queued: "set_access" };
     }
+    case "set_effort": {
+      // 推理力度运行期切换（fix6，effort 选择器）：档位以 effort.ts EFFORT_BUDGET 键
+      // 为准严格校验（不静默归一，与 set_approval/set_access 同纪律）；接线无需宿主
+      // 路由——真源是 globalThis.__config.reasoningEffort，buildBody 每请求现取
+      //（effortBudgetOf），会话存活期即时生效。effort_changed 事件回流 UI 徽标
+      //（ThinkingLink event 信号 → Composer 镜像）。
+      if (!isEffortLevel(cmd.effort)) return { ok: false, error: "invalid_effort" };
+      const effortCfg = (globalThis as { __config?: Record<string, string | undefined> }).__config;
+      if (effortCfg === undefined) return { ok: false, error: "no_config" };
+      effortCfg.reasoningEffort = cmd.effort;
+      emit("effort_changed", { effort: cmd.effort });
+      return { ok: true, queued: "set_effort" };
+    }
     case "set_model": {
       // 模型切换（P3 泳道 K）：见文件尾区块注释——路由表校验 → router-state
       // custom entry 落盘 → 下一 run restore 生效（sanctioned 缓存重置语义在
@@ -768,6 +796,7 @@ export function handleCommand(json: string, routes: DispatchRoutes = {}): Dispat
 // （agent.ts 属只读边界，本区块不新增 DispatchRoutes 接线要求。）
 import { bootstrapModelSource } from "./pi-config.js";
 import { loadRouterState, saveRouterState } from "./router.js";
+import { isEffortLevel } from "./effort.js";
 // （emit 已在文件头从 engine:runtime 导入——set_model 区块沿用了历史重复导入，
 //  tsc noEmit 门槛报 Duplicate identifier，此处不再重复。）
 

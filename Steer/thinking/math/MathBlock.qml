@@ -13,7 +13,7 @@ import "mathml-parse.js" as MathML
 // 解析/渲染失败时降级为原始 TeX 文本 + 徽标。KaTeX 字体 11 字面 OFL-1.1
 //（TTF name 表实证）随包分发，许可见 fonts/README.md 与 fonts/OFL.txt。
 Item {
-    id: block
+    id: root
 
     property string tex: ""
     property bool displayMode: true
@@ -55,10 +55,14 @@ Item {
     readonly property bool renderReady: parsedTree !== null && fontsReady
     // 流式期间 TeX 尚不完整：占位而非错误徽标（remend 语义的简化版）。
     readonly property bool generating: streaming && parsedTree === null && tex.length > 0
+    // 字体装载空窗（I-609）：解析已成而 KaTeX 字体未落定——genText 占位
+    //（复用流式占位件），不再白板等待；Error 集合走降级不在此列
+    readonly property bool fontsWaiting: parsedTree !== null && !fontsReady && !fontsFailed
+    readonly property bool placeholderMode: generating || fontsWaiting
     readonly property real contentW: renderReady && mathLoader.item ? mathLoader.item.implicitWidth
-        : generating ? genText.implicitWidth : fallbackRow.implicitWidth
+        : placeholderMode ? genText.implicitWidth : fallbackRow.implicitWidth
     readonly property real contentH: renderReady && mathLoader.item ? mathLoader.item.implicitHeight
-        : generating ? genText.implicitHeight : fallbackRow.implicitHeight
+        : placeholderMode ? genText.implicitHeight : fallbackRow.implicitHeight
 
     implicitWidth: contentW + padding * 2
     implicitHeight: contentH + padding * 2
@@ -79,60 +83,59 @@ Item {
 
     Loader {
         id: mathLoader
-        active: block.renderReady
-        x: block.padding
-        y: block.padding
+        active: root.renderReady
+        x: root.padding
+        y: root.padding
         sourceComponent: Component {
             MathNode {
-                node: block.parsedTree
-                fontSize: block.fontSize
-                displayMode: block.displayMode
-                color: block.foregroundColor
-                dark: block.dark
+                node: root.parsedTree
+                fontSize: root.fontSize
+                displayMode: root.displayMode
+                color: root.foregroundColor
             }
         }
     }
 
     Text {
         id: genText
-        visible: block.generating
-        x: block.padding
-        y: block.padding
-        text: qsTr("公式生成中…")
-        color: block.mutedColor
-        font.pixelSize: block.fontSize * 0.9
+        visible: root.placeholderMode
+        x: root.padding
+        y: root.padding
+        text: root.generating ? qsTr("公式生成中…") : qsTr("公式字体装载中…")
+        color: root.mutedColor
+        font.pixelSize: root.fontSize * 0.9
         font.italic: true
     }
 
     Row {
         id: fallbackRow
-        visible: (block.parsedTree === null || block.fontsFailed) && !block.generating
-        x: block.padding
-        y: block.padding
+        visible: (root.parsedTree === null || root.fontsFailed) && !root.generating
+        x: root.padding
+        y: root.padding
         spacing: 8
 
         Text {
-            text: block.tex.length > 0 ? block.tex : "(empty TeX)"
-            color: block.mutedColor
+            text: root.tex.length > 0 ? root.tex : "(empty TeX)"
+            color: root.mutedColor
             font.family: Theme.monoFont
-            font.pixelSize: block.fontSize * 0.9
+            font.pixelSize: root.fontSize * 0.9
         }
 
         Rectangle {
             width: badgeText.implicitWidth + 12
             height: badgeText.implicitHeight + 4
             radius: 4
-            color: block.badgeBackground
+            color: root.badgeBackground
             border.width: 1
-            border.color: block.badgeColor
+            border.color: root.badgeColor
             y: (fallbackRow.height - height) / 2
 
             Text {
                 id: badgeText
                 anchors.centerIn: parent
                 text: "TeX 渲染失败"
-                color: block.badgeColor
-                font.pixelSize: block.fontSize * 0.7
+                color: root.badgeColor
+                font.pixelSize: root.fontSize * 0.7
             }
         }
     }

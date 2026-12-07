@@ -2,7 +2,9 @@
 #define STEER_THINKING_MATH_MATHDOC_H
 
 #include <QHash>
+#include <QList>
 #include <QObject>
+#include <QPointer>
 #include <QSet>
 #include <QString>
 #include <QTextObjectInterface>
@@ -57,7 +59,14 @@ public:
 private:
     QImage imageFor(const QString &path);
 
+    // 进程内位图缓存 LRU（残差②同口径收口）：MathCache 载体 64 上限的
+    // 键级同款——超限淘汰最久未用位图，drawObject 再绘按盘重载（PNG 键级
+    // 哈希固定文件名，同键内容确定，重载零风险）
+    static constexpr int kMaxImages = 64;
+
     QHash<QString, QImage> m_images;
+    QHash<QString, quint64> m_imageTouch;
+    quint64 m_imageClock = 0;
 };
 
 // 暴露给 QML 的文档控制器单例
@@ -73,6 +82,9 @@ class MathDoc : public QObject
     Q_PROPERTY(QUrl renderItemUrl READ renderItemUrl CONSTANT)
     // PNG 缓存根目录（绝对路径，MathCache grabToImage 落盘用）
     Q_PROPERTY(QUrl cacheRootUrl READ cacheRootUrl CONSTANT)
+    // 唯一离屏 renderer（MathCache 首个完成注册的实例；多实例其余全部闲置）
+    // QML_ELEMENT 叶子类型新属性 FINAL（防 QML 侧遮蔽；M-4 / C2-I-003）
+    Q_PROPERTY(QObject *renderer READ renderer NOTIFY rendererChanged FINAL)
 
 public:
     explicit MathDoc(QObject *parent = nullptr);
@@ -81,6 +93,7 @@ public:
     void setFontPixels(double pixels);
     QUrl renderItemUrl() const;
     QUrl cacheRootUrl() const;
+    QObject *renderer() const;
 
     // 注册 handler 到文档布局（幂等）
     Q_INVOKABLE void attach(QQuickTextDocument *textDocument);
@@ -145,11 +158,28 @@ public:
     Q_INVOKABLE void replayPending();
     // 诊断：当前 pending 键数
     Q_INVOKABLE int pendingCount() const;
+    // 诊断：当前缓存条目数（LRU 容量断言用，与 pendingCount 同构）
+    Q_INVOKABLE int entryCount() const;
+    // 唯一离屏 renderer 注册（D-601 消 N× 广播渲染）：首个完成的 MathCache
+    // 获胜，重复注册拒绝返回 false；注册者析构自动让位并广播 rendererChanged，
+    // 闲置实例可再竞争接管
+    Q_INVOKABLE bool acquireRenderer(QObject *renderer);
+    Q_INVOKABLE void releaseRenderer(QObject *renderer);
+    // 渲染失败回执（I-603）：清 pending 键，占位保持原样；后续 setHtml
+    // 可对该键重新发起请求，避免 pending 集合永久性堵死
+    Q_INVOKABLE void rejectPending(const QString &tex, double fontSize, bool display,
+                                   bool dark);
+    // PNG 键级文件名主干（I-605 固定文件名复用）：entryKey 的 sha256 前 16 位，
+    // 同键重渲染覆写同一文件，落盘文件数有界
+    Q_INVOKABLE QString cacheFileKey(const QString &tex, double fontSize, bool display,
+                                     bool dark) const;
 
 signals:
     void fontPixelsChanged();
     // cache miss：MathCache 订阅后离屏渲染
     void renderRequested(const QString &tex, double fontSize, bool display, bool dark);
+    // 唯一 renderer 注册/让位广播（闲置 MathCache 据此再竞争接管）
+    void rendererChanged();
 
 private:
     static double quantize(double px);
@@ -159,12 +189,33 @@ private:
     Entry entryFor(const QString &tex, double fontSize, bool display, bool dark);
     QString selectionToMarkdown(QTextDocument *doc, int start, int end) const;
     void relayoutPlaceholders();
+    void pruneStalePngs();
+    void touchEntry(const QString &key);
+    void evictEntries();
+    // 渲染产物不可用（黑图重试耗尽 / 残缺 PNG 重试耗尽）降级占位入 LRU（I-2）
+    void degradeToPlaceholder(const QString &key, const QString &tex, double fontSize,
+                              bool display, bool dark);
 
     QString m_cacheRoot;
     QHash<QString, Entry> m_entries;
+    // 渲染条目 LRU（残差②）：条目容量 = 64 tex 口径 × 字号/display/dark
+    // 键维度；超限淘汰最久未用键。活片段引用被淘汰键时，下一次
+    // relayoutPlaceholders 按未命中重发 renderRequested 重渲回注（PNG 键级
+    // 文件名固定，重渲产物确定），有界抖动换取进程内存有界
+    static constexpr int kMaxEntries = 256;
+    QHash<QString, quint64> m_entryTouch;
+    quint64 m_entryClock = 0;
     QSet<QString> m_pending;
+    // 渲染产物不可用键的重试计数（D-602 黑图无档可退 / I-2 残缺 PNG：有限重试
+    // 再降级占位，共用同一键级计数器防坏产物永动重渲）
+    QHash<QString, int> m_blackRetries;
     MathObjectHandler *m_handler = nullptr;
-    QSet<QTextDocument *> m_docs;
+    // 已注册文档（I-1 防悬垂）：QQuickTextDocument 随 delegate 销毁（复用池
+    // 回收/页面卸载），QPointer 析构自动置空——与 m_renderer 同构的自动清
+    // 悬垂面；relayoutPlaceholders 跳过空引用，遍历即顺带压实
+    QList<QPointer<QTextDocument>> m_docs;
+    QPointer<QObject> m_renderer;
+    QMetaObject::Connection m_rendererDeath;
     double m_fontPixels = 16.0;
 };
 

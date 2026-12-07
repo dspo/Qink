@@ -256,6 +256,9 @@ export const K = {
       faceSubagents: "app.session.loadout.faceSubagents",
       /** 定稿态（editable=false）分区头的锁标（issue_24 两态同 UI） */
       finalizedReadOnly: "app.session.loadout.finalizedReadOnly",
+      /** 分区折叠的无障碍状态文案（分区头可折叠：编辑态默认展开/定稿态默认全折叠） */
+      sectionExpanded: "app.session.loadout.sectionExpanded",
+      sectionCollapsed: "app.session.loadout.sectionCollapsed",
       remove: "app.session.loadout.remove",
       restore: "app.session.loadout.restore",
       /** 目录行批量语义（issue_24）：× = 一次 set 移除全部生效后代；含锁定项时说明跳过 */
@@ -276,14 +279,13 @@ export const K = {
       cancel: "app.session.loadout.cancel",
       resetDefault: "app.session.loadout.resetDefault",
     },
-    /** 用户消息导航 rail（本仓库补的键）：rail 名、跳转标签、预览兜底文案、热区展开标签 */
+    /** 用户消息导航 rail（本仓库补的键）：rail 名、跳转标签、预览兜底文案 */
     navLabel: "app.session.navLabel",
     navJump: "app.session.navJump",
     navUserFallback: "app.session.navUserFallback",
     navNoAssistant: "app.session.navNoAssistant",
     navRunning: "app.session.navRunning",
     navImages: "app.session.navImages",
-    navExpand: "app.session.navExpand",
     /** 回到底部浮标（本仓库补的键）：上滚后恢复贴底跟随 */
     backToBottom: "app.session.backToBottom",
     /** 上下文组成分解面板（本仓库补的键）：头条/粗类别/缓存命中率/两态/下钻 */

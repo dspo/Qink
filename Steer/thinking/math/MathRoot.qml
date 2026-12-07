@@ -6,7 +6,7 @@ import "vendor/metrics-lookup.js" as FontMetrics
 // mroot：左侧小号次数 + 根号主体。被开方内容使用 cramped style。
 // P2 grab 必修：根号非变换绘制（同 MathSqrt——Scale 变换子树离屏抓图黑图）。
 Item {
-    id: rootItem
+    id: root
 
     property var node: null
     property real fontSize: 16
@@ -14,12 +14,13 @@ Item {
     property int scriptLevel: 0
     property bool cramped: false
     property color color: "#e8e8ea"
-    property bool dark: true
     property real fenceHeight: 0
 
     readonly property var radicandNode: node && node.children.length > 0 ? node.children[0] : null
     readonly property var indexNode: node && node.children.length > 1 ? node.children[1] : null
-    readonly property real ruleHeight: Math.max(1, fontSize * 0.05)
+    // 上划线整数像素（D-602 同 MathFrac 安全形状）：浮点细矩形属离屏抓图
+    // 黑图缺陷的触发形状
+    readonly property real ruleHeight: Math.max(1, Math.round(fontSize * 0.05))
     readonly property real gap: fontSize * 0.10
     readonly property real targetHeight: radicand.implicitHeight + gap + ruleHeight
     readonly property string radicalFamily: familyFor(targetHeight)
@@ -37,51 +38,53 @@ Item {
 
     MathNode {
         id: index
-        node: rootItem.indexNode
-        fontSize: rootItem.fontSize * 0.6
+        node: root.indexNode
+        fontSize: root.fontSize * 0.6
         displayMode: false
-        scriptLevel: Math.min(rootItem.scriptLevel + 1, 2)
-        cramped: rootItem.cramped
-        color: rootItem.color
-        dark: rootItem.dark
+        scriptLevel: Math.min(root.scriptLevel + 1, 2)
+        cramped: root.cramped
+        color: root.color
         x: 0
         y: 0
     }
 
     MathNode {
         id: radicand
-        node: rootItem.radicandNode
-        fontSize: rootItem.fontSize
-        displayMode: rootItem.displayMode
-        scriptLevel: rootItem.scriptLevel
+        node: root.radicandNode
+        fontSize: root.fontSize
+        displayMode: root.displayMode
+        scriptLevel: root.scriptLevel
         cramped: true
-        color: rootItem.color
-        dark: rootItem.dark
-        x: rootItem.radicalX + radicalText.implicitWidth
-        y: rootItem.indexLift + rootItem.ruleHeight + rootItem.gap
+        color: root.color
+        x: root.radicalX + radicalText.implicitWidth
+        y: root.indexLift + root.ruleHeight + root.gap
     }
 
     Rectangle {
-        x: rootItem.radicalX + radicalText.implicitWidth
-        y: rootItem.indexLift
+        x: root.radicalX + radicalText.implicitWidth
+        y: root.indexLift
         width: radicand.implicitWidth
-        height: rootItem.ruleHeight
-        color: rootItem.color
+        height: root.ruleHeight
+        color: root.color
     }
 
     Text {
         id: radicalText
-        x: rootItem.radicalX
+        x: root.radicalX
         // 墨迹顶对齐 y=indexLift（viniculum 所在行）；无 fontMetrics 数据时
         // 退回基线对齐（≈原 scale=1 形态）
-        y: rootItem.radicalMetrics !== null
-            ? rootItem.indexLift + rootItem.radicalMetrics[1] * rootItem.radicalPixelSize
+        y: root.radicalMetrics !== null
+            ? root.indexLift + root.radicalMetrics[1] * root.radicalPixelSize
               - baselineOffset
-            : rootItem.mathBaseline - baselineOffset
+            : root.mathBaseline - baselineOffset
         text: "\u221a"
-        color: rootItem.color
-        font.family: rootItem.radicalFamily
-        font.pixelSize: rootItem.radicalPixelSize
+        color: root.color
+        textFormat: Text.PlainText
+        font {
+            family: root.radicalFamily
+            pixelSize: root.radicalPixelSize
+            preferShaping: false
+        }
     }
 
     function familyFor(height) {

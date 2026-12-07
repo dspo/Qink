@@ -42,6 +42,16 @@ Rectangle {
     // edit 泳道 = diff（P1 逐行着色过渡）+ 尾随文本输出；其余 = ANSI 输出
     readonly property bool editLane: toolKind === "edit" && diffText !== ""
 
+    // 复用池复位（评审 D-703）：输出泳道展开态是 AnsiOutput 内的自由可变态，
+    // Loader active 门控只罩 open 翻转，罩不住「上一行展开、新行也展开」的
+    // 复用路径——换行重挂时经加载面显式归零（TranscriptView toolGate onReused）
+    function resetForReuse() {
+        // qmllint disable missing-property
+        if (bodyLoader.item !== null && bodyLoader.item.expanded !== undefined)
+            bodyLoader.item.expanded = false
+        // qmllint enable missing-property
+    }
+
     // 决策回流：冻结契约方法面（mock 期 no-op；real 模式委派 ThinkingLink PostCommand）
     function decide(decision) {
         ThinkingPort.approve(root.approvalId, decision)

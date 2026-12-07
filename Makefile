@@ -40,6 +40,13 @@ selftest:
 # 另有 STEER_SELFTEST_SHOT_DIR=<目录>：在切页签的瞬间抓帧序存进该目录
 # （QQuickWindow::grabWindow 读回渲染帧，offscreen 下也能用），用来目检
 # sheet 滑动中间态与页签条几何，不需要真实屏幕。
+# 崩溃回归锚须真窗（threaded render loop 才有被测面）：offscreen 恒 SKIP。
+# CI macOS 腿同命令（覆写 job 级 offscreen）；本地跑会短暂弹窗。
+selftest-fuzz:
+	@[ -f $(BUILD_DIR)/CMakeCache.txt ] || cmake -B $(BUILD_DIR) -G Ninja
+	cmake --build $(BUILD_DIR)
+	STEER_SELFTEST=1 STEER_SELFTEST_SCINTILLA_SPLIT_FUZZ=1 ./$(APP_BIN)
+
 selftest-all:
 	@[ -f $(BUILD_DIR)/CMakeCache.txt ] || cmake -B $(BUILD_DIR) -G Ninja
 	cmake --build $(BUILD_DIR)

@@ -1,31 +1,49 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls.Basic
+import QtQuick.Layouts
 import Steer
 import "suggest"
+import "editor"
 
-// 输入区（编辑器级重写）：等宽 TextEdit（Enter 发送、Shift+Enter 换行、
-// Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y 撤销重做键道）+ 引用 chips 槽 + 编辑器级
-// suggest 弹层（/ 命令 · @ 文件，SuggestWidget 生产集成）。
+// 输入区（编辑器级重写）：ScintillaInput（Scintilla 5.7 光栅代理包装），
+// 键道/placeholder/行高语义同前（Enter 发送、Shift+Enter 换行、Ctrl+Z /
+// Ctrl+Shift+Z / Ctrl+Y 撤销重做）+ 引用 chips 槽 + 编辑器级 suggest 弹层
+//（/ 命令 · @ 文件，SuggestWidget 生产集成）。
 //
 // 视觉纪律：纯色 surface（磨砂禁用）；聚焦不改边框、无焦点描边——caret 即
 // 焦点指示；placeholder 为输入框背景 Text（文本为空且无 preedit 时可见）。
 //
-// 工具条（编辑器下方，参照 review.html 原型行为）：
+// 结构（根卡容纳面）：根卡内**单一 ColumnLayout**（引用槽位/chips 行条件
+// 显隐 + 输入区 + 工具条行），根 implicitHeight = layout.implicitHeight +
+// 上下 margin；工具条宽绑卡内宽（Layout.fillWidth）——任何子件不越卡界，
+// 多行增高时 layout implicit 随动、卡片整卡长高。
+//
+// 工具条（RowLayout 语义，参照 review.html 原型行为）：
 //   leading  访问模式触发钮（完全访问 / 沙箱访问 二档，着色区分：full=warn
 //            / sandbox=brand；即时生效 ThinkingLink.setAccessMode 运维面，
 //            C2 未落地 / bench 无单例时本地镜像兜底，不报错）
-//            + 模型触发钮（ModelPicker 自持入工具条：requestModels/modelsReady
-//            装填、select → setModel；装填逻辑自 ThinkingSheet 迁入）
-//   trailing 发送模式选择器（仅 busy 态可见：打断 / 引导 / 排队，默认排队；
-//            fire 经 compose(text, quotes, sendMode) 上抛宿主路由）
+//   middle   弹性 spacer（Layout.fillWidth）+ 键位提示（贴右端、窄宽隐藏，
+//            恒在工具条行内——不浮于输入区、不压正文）
+//   trailing 发送模式选择器（仅 busy 态可见：打断 / 引导 / 排队，默认排队）
+//            | 推理力度触发钮（off/low/medium/high/max 五档菜单）| 模型触发钮
+//            （ModelPicker 自持）| 发送钮
 //
-// suggest：SuggestWidget 锚定 input.cursorRectangle（只出现在光标上方，高度帽
+// 折叠优先级（原型 data-composer-collapse-priority 语义，窄宽自右向左收）：
+//   模型钮标签先 elide（唯一可缩件，Layout.minimumWidth 56 吸收缺额至 icon+▾
+//   下限）→ effort 转 icon+值（「推理力度」前缀隐藏）→ 模式组收 StyledMenu
+//   单钮 → 单钮 icon-only → 访问钮 icon-only → micro（effort/模型 icon-only，
+//   I-206 极窄地板再降一档）→ 仍不够工具条 clip 兜底 → 发送钮永不截断
+//  （Layout minimum=maximum=32）。级判全读布局外层 colLayout.width（读
+//  toolbar.width 已实证成环）；阈值全按自然宽（implicitWidth，内容驱动）推，
+//  与赋宽解耦无环；字体/locale 变化自动跟随。
+//
+// suggest：SuggestWidget 锚定 input.editor.cursorRectangle（只出现在光标上方，高度帽
 // 不翻面）；键盘经 Keys.BeforeItem 优先喂 defaultKeymap——suggest 开启时
 // Up/Down/PageUp/PageDown/Esc/Enter/Tab 全归弹层，Enter 优先接受补全不发送；
 // 关闭时键道原样（Enter 发送、Shift+Enter 换行不变）。焦点始终留在输入框。
-// IME 双守卫：suggest 侧 inputMethodComposing 守卫（生产件自持）+ 发送侧
-// 组合态守卫（组合中 Enter 不发送）。
+// IME 双守卫（composing 与 inputMethodComposing 两独立源）：包装键道组合态
+// 守卫前移（组合中按键先落引擎，不进 suggest）+ suggest handleKey 自持守卫。
 //
 // 引用（quotes）双通道：
 //   内建 quotes 属性 + chips（P1 通路，槽位为 null 时沿用）；
@@ -33,57 +51,73 @@ import "suggest"
 //   非 null 时替换 chips 区渲染；compose(text, quotes, sendMode) 的 quotes 透传
 //   槽位组件的 quotes 属性（组件暴露 clear() 则发送后调用清钩）。
 //
+// 菜单（Controls 化）：访问/effort 菜单即 StyledMenu（Qt Quick Controls Menu
+// 子类，视觉 token 经 background 定制）——锚定触发钮 popup(parent, x, y)，
+// 翻面/窗口越界/外点收起/键盘导航/checked 态全由 Controls Popup 语义承担，
+// 无手工几何换算。模型面板为 inline Item（bench 抓图可达，SuggestWidget
+// 同构），显隐/外点收起/Esc 自持。
+//
 // 图片粘贴 / 拖拽附件：规划槽（原型附录 A），本版不实现。
 Rectangle {
     id: root
 
-    // 冻结槽位（ThinkingSheet 注入点）：Component（QuoteComposer），null = 未注入
-    property var quoteComposer: null
+    // ---- 冻结槽位（ThinkingSheet 注入点）----
+    property Component quoteComposer: null
     // 引用 chips 槽：[{text, comment, source{...}}]，发送后清空（内建通道）
-    property var quotes: []
-    // 发送信号（契约面）：quotes 来自 quoteComposer 槽位组件（未注入时内建 quotes）；
-    // sendMode 为 busy 态发送模式（"interrupt"|"steer"|"queue"）
-    signal compose(string text, var quotes, string sendMode)
-
+    property list<var> quotes: []
     // 活态注入（ThinkingSheet 绑定）：busy 态显示发送模式选择器 + placeholder 换文案
     property bool busy: false
-
     // 发送模式（busy 态）：打断 / 引导 / 排队，默认排队；发送后归位默认
     property string sendMode: "queue"
+    // 模型清单镜像（requestModels/modelsReady 装填；current 取清单 current 标记项）
+    property list<var> piModels: []
+    property string piCurrent: ""
+    // 模型面板开态（inline 面板，Esc/选中/再点触发钮关闭）
+    property bool modelPickerOpen: false
 
     // ---- ThinkingLink 运维面守卫（RowActions 同款惯例）----
     // bench（qml 独跑）无 C++ 单例 → 标识符不求值短路为 null；C2 泳道落地
     // accessMode/setAccessMode 前按缺省处理（sandbox 显示、切换走本地镜像）。
-    readonly property var opLink: typeof ThinkingLink !== "undefined" ? ThinkingLink : null
+    // 可写注入缝（评审三轮 set_effort 覆盖）：缺省绑定读单例，qmltest 以
+    // mock port 覆写断言 setEffort 收档
+    property var opLink: typeof ThinkingLink !== "undefined" ? ThinkingLink : null
     // C2 未落地 / mock 的本地镜像（bench 截图驱动面）：opLink 无 accessMode 属性
     // 时回退读取（QObject 缺属性读返回 undefined，不报错）
     property string _fallbackAccessMode: "sandbox"
     readonly property string accessMode: opLink !== null && opLink.accessMode !== undefined
         ? String(opLink.accessMode) : _fallbackAccessMode
 
-    // 模型清单镜像（requestModels/modelsReady 装填；current 取清单 current 标记项）
-    property var piModels: []
-    property string piCurrent: ""
-    // 模型面板开态（inline 面板，Esc/选中/再点触发钮关闭）
-    property bool modelPickerOpen: false
+    // 推理力度（effort 选择器）：档位 off/low/medium/high/max 以 business
+    // EFFORT_BUDGET 键为准，缺省 off（business 缺省 = 不注入 thinking）。opLink 有
+    // effort 属性（C++ 运维面）时读真源，缺面时本地镜像兜底（bench 可驱动）；
+    // effort_changed 事件回流同步镜像（会话存活期即时生效面）
+    property string _fallbackEffort: "off"
+    readonly property string effort: opLink !== null && opLink.effort !== undefined
+        ? String(opLink.effort) : _fallbackEffort
+    // 档位中文标签（菜单与触发钮共用）
+    readonly property var effortLabels: ({
+        off: qsTr("关闭"), low: qsTr("低"), medium: qsTr("中"), high: qsTr("高"), max: qsTr("最大")
+    })
+    readonly property string effortLabel: effortLabels[root.effort] !== undefined
+        ? effortLabels[root.effort] : qsTr("关闭")
 
+    // ---- 契约面（signal 置 property 声明之后）----
+    // 发送信号：quotes 来自 quoteComposer 槽位组件（未注入时内建 quotes）；
+    // sendMode 为 busy 态发送模式（"interrupt"|"steer"|"queue"）
+    signal compose(string text, var quotes, string sendMode)
+
+    // ---- 派生面 ----
     readonly property bool hasQuotes: quotes !== null && quotes !== undefined && quotes.length > 0
     // 槽位组件实例（var 中转：QuoteComposer 为他泳道组件，成员动态访问）
     readonly property var slotItem: quoteSlot.status === Loader.Ready ? quoteSlot.item : null
+    // 托管槽位有无批注（QuoteComposer.quotes 动态访问； chips 行条件显隐同源）
+    readonly property bool slotHasQuotes: slotItem !== null && slotItem.quotes !== undefined
+        && slotItem.quotes !== null && slotItem.quotes.length > 0
     // 发送时的有效引用：槽位组件的 quotes 优先，回退内建 quotes
     readonly property var activeQuotes: slotItem !== null && slotItem.quotes !== undefined
         ? slotItem.quotes : quotes
-
-    // 验收面（bench/截图驱动用）：输入框与 suggest 弹层句柄
-    readonly property alias inputArea: input
-    readonly property alias suggestWidget: suggest
-
-    implicitWidth: 400
-    implicitHeight: col.implicitHeight + 12
-    radius: Theme.radiusCard
-    color: Theme.card
-    border.width: 1
-    border.color: Theme.borderColor
+    // 可发送（原型 hasDraft：文本非空或带批注；发送钮 disabled 态同源）
+    readonly property bool hasDraft: input.text.trim() !== "" || activeQuotes.length > 0
 
     // 模型展示名（piCurrent 路由键反查清单；缺省给中性文案）
     readonly property string currentModelName: {
@@ -95,9 +129,177 @@ Rectangle {
         return piCurrent !== "" ? piCurrent : qsTr("模型")
     }
 
+    // ---- 工具条折叠（U3 收拢级；自然宽快照：metrics/implicitWidth 内容驱动）----
+    // 级判输入一律读布局外层 colLayout.width（读 toolbar.width 已实证成环：
+    // toolbar 宽是 Layout 分配结果，级判→子件隐宽→行隐宽→分配宽反馈闭环）；
+    // colLayout 宽只随宿主赋宽，与工具条子件赋宽无反馈通路。
+    // 收拢顺序（窄→宽恢复）：模型钮标签 elide（min 56 吸收）→ effort 转
+    // icon+值 → 模式组收 StyledMenu 单钮 → 单钮 icon-only → 访问钮 icon-only
+    // → micro（effort/模型 icon-only）→ 仍不够则卡 clip 兜底（I-206 地板）。
+    // 阈值专用常量（文本 metrics 测，无 flag/implicitWidth 反馈——级判阈值若引
+    // 用按钮 implicitWidth，经子件 visible→flag→阈值回环成 Binding loop 实证）
+    readonly property real accessNatConst: accessLabelMetrics.advanceWidth
+        + effortCaretMetrics.advanceWidth + 21 // 内衬 16 + 缝 5
+    readonly property real modelNatConst: Math.min(modelIconMetrics.advanceWidth
+        + modelLabelMetrics.advanceWidth + effortCaretMetrics.advanceWidth + 26, 200)
+    readonly property real modelLayoutConst: root.levelMicro
+        ? root.modelIconOnlyNat : Math.max(root.modelNatConst, root.modelMinNat)
+    readonly property real accessIconNat: accessIconMetrics.advanceWidth
+        + effortCaretMetrics.advanceWidth + 21 // 内衬 16 + 缝 5
+    // 发送模式组三态自然宽：全组（三钮）/ 菜单单钮带标签 / 菜单单钮 icon
+    readonly property real modeRowNat: sendModeRow.implicitWidth
+    readonly property string sendModeLabel: {
+        const labels = { interrupt: qsTr("打断"), steer: qsTr("引导"), queue: qsTr("排队") }
+        return labels[root.sendMode] !== undefined ? labels[root.sendMode] : qsTr("排队")
+    }
+    readonly property real modeMenuBtnNat: modeMenuLabelMetrics.advanceWidth
+        + effortCaretMetrics.advanceWidth + 21
+    readonly property real modeMenuBtnIconNat: modeMenuIconMetrics.advanceWidth
+        + effortCaretMetrics.advanceWidth + 21
+    readonly property real modelNat: root.levelMicro ? root.modelIconOnlyNat
+        : Math.min(modelBtn.implicitWidth, 200)
+    // 模型钮「布局宽」：min(max(隐宽, 收缩下限))——分配现实（下限保底），
+    // 级判/提示预算按它算（隐宽可能低于下限，预算失真）
+    readonly property real modelLayoutW: root.levelMicro ? root.modelIconOnlyNat
+        : Math.max(root.modelNat, root.modelMinNat)
+    // 键位提示布局宽（隐藏即 0，进 max 绑定算式）
+    readonly property real hintW: root.hintShown ? hintMetrics.advanceWidth : 0
+    readonly property real modelIconOnlyNat: modelIconMetrics.advanceWidth
+        + effortCaretMetrics.advanceWidth + 26 // 内衬 16 + 缝×2
+    readonly property real sendNat: sendBtn.implicitWidth // 32，永不截断
+    // busy 簇布局宽（实际隐宽：菜单钮随级变式，全组为三钮 Row 隐宽）
+    readonly property real busyNat: !root.busy ? 0
+        : (root.levelModeMenu ? modeMenuBtn.implicitWidth : sendModeRow.implicitWidth)
+    // busy 簇阈值常量（全组宽，无 flag 反馈；菜单单钮级阈值用其 metrics 常量）
+    readonly property real busyNatConst: root.modeRowNat
+    // 缝隙常量：busy 6 项 5 缝 / idle 5 项 4 缝 × spacing 4（提示行不入式，
+    // 阈值差半缝为安全余量；hintShown 与本常量无引用环）
+    readonly property real toolbarGaps: root.busy ? 20 : 16
+    // effort 三态自然宽（全 TextMetrics 测，glyph 宽不写死；态间公式同源无回摆）
+    readonly property real effortCompactNat: effortIconMetrics.advanceWidth
+        + effortValueMetrics.advanceWidth + effortCaretMetrics.advanceWidth + 10
+    readonly property real effortFullNat: effortCompactNat
+        + effortPrefixMetrics.advanceWidth + 5
+    readonly property real effortIconOnlyNat: effortIconMetrics.advanceWidth
+        + effortCaretMetrics.advanceWidth + 10
+    // 级判（U3 三级 + micro 地板）：全项自然宽 + 缝 + 8px 余量容不下即降级；
+    // 各级阈值以「上一级的项宽」计（降级态逐级替换对应项），无自引用环
+    // 级判阈值输入一律常量（accessNatConst/modelNatConst/modeRowNat/三态 effort
+    // metrics）——不引 effort/访问钮隐宽与 modelLayoutW/busyNat 等隐宽反馈值，
+    // 否则经子件 visible 级联回环（Composer.qml:177 Binding loop 实证）
+    readonly property bool effortCompact:
+        colLayout.width < accessNatConst + effortFullNat + modelLayoutConst + sendNat
+            + busyNatConst + toolbarGaps + 8
+    readonly property bool levelModeMenu:
+        colLayout.width < accessNatConst + modeRowNat + effortFullNat + modelLayoutConst
+            + sendNat + toolbarGaps + 8
+    readonly property bool levelModeIcon:
+        colLayout.width < accessNatConst + modeMenuBtnNat + effortCompactNat + modelLayoutConst
+            + sendNat + toolbarGaps + 8
+    readonly property bool levelAccessIcon:
+        colLayout.width < accessIconNat + modeMenuBtnIconNat + effortCompactNat + modelLayoutConst
+            + sendNat + toolbarGaps + 8
+    // I-206 极窄再降一档：effort/模型都转 icon-only；低于 micro 阈值的自然宽
+    // 再切工具条 clip 兜底（溢出收容在行内；浮层越卡顶可见，不受裁）
+    readonly property bool levelMicro:
+        colLayout.width < accessIconNat + modeMenuBtnIconNat + effortIconOnlyNat
+            + modelIconOnlyNat + sendNat + toolbarGaps + 8
+    readonly property real microFloor: accessIconNat + modeMenuBtnIconNat
+        + effortIconOnlyNat + modelIconOnlyNat + sendNat + toolbarGaps
+    // 模型钮吸收下限：icon + ▾ + 内衬 + 省略号余量
+    readonly property real modelMinNat: 56
+    // 键位提示（工具条右端）：窄宽隐藏——扣除非提示项自然宽后余量容不下
+    // 全文 + 16px 缝时不出（elide 不适用：提示是辅助信息，宁隐不截）
+    // 提示预算与模型 max 绑定都用实际隐宽（按钮 implicit 含内衬；metrics 级判
+    // 常量只用于降级开关，无 flag 反馈环——effortBtn.implicitWidth 随
+    // effortCompact 翻转，回读即环，故级判不可用 effort 钮隐宽）
+    readonly property bool hintShown:
+        colLayout.width - (accessBtn.implicitWidth + effortBtn.implicitWidth
+            + modelLayoutW + sendNat + busyNat + toolbarGaps)
+        >= hintMetrics.advanceWidth + 16 // 运行时布局真相（阈值修常量后链收敛）
+
+    // 验收面（bench/截图驱动用）：输入框与 suggest 弹层句柄；
+    // 菜单探针（Popup 非 Item 不入 item children 树，bench 经别名直取）
+    readonly property alias inputArea: input
+    readonly property alias suggestWidget: suggest
+    readonly property alias benchAccessMenu: accessMenu
+    readonly property alias benchEffortMenu: effortMenu
+    readonly property alias benchSendModeMenu: sendModeMenu
+    readonly property alias benchToolbar: toolbar // clip 下沉验收探针（qmltest）
+
+    implicitWidth: 400
+    // 根卡容纳面：全部子件在单一 ColumnLayout 内，卡片随内容整卡长高
+    implicitHeight: colLayout.implicitHeight + 16
+    // 原型 .composer：r-card 16px（rounded-2xl）
+    radius: 16
+    color: Theme.card
+    border.width: 1
+    border.color: Theme.borderColor
+    // I-206 极窄地板的 clip 已下沉工具条行（评审三轮：根卡 clip 会裁掉
+    // z=49/50/60 越界浮层——suggest drop-up/模型面板悬于卡顶之上）。根卡
+    // 恒不 clip，浮层越界可见；工具条是极窄唯一溢出源，就地裁剪等效收容
     Component.onCompleted: {
         if (opLink !== null)
             opLink.requestModels()
+    }
+
+    // 键位提示宽测（10px 字号；hintShown 阈值用）
+    TextMetrics {
+        id: hintMetrics
+        font.pixelSize: 10
+        text: qsTr("Enter 发送 · Shift+Enter 换行")
+    }
+    // effort 折叠级宽测（14/10px 字号与工具条钮字同阶；两态自然宽全 metrics 推）
+    TextMetrics {
+        id: effortIconMetrics
+        font.pixelSize: 14
+        text: "◐"
+    }
+    TextMetrics {
+        id: effortPrefixMetrics
+        font.pixelSize: 14
+        text: qsTr("推理力度") + "："
+    }
+    TextMetrics {
+        id: effortValueMetrics
+        font.pixelSize: 14
+        text: root.effortLabel
+    }
+    TextMetrics {
+        id: effortCaretMetrics
+        font.pixelSize: 10
+        text: "▾"
+    }
+    // 收拢级宽测（U3）：访问钮 icon-only / 模型钮 icon-only / 模式菜单单钮
+    TextMetrics {
+        id: accessIconMetrics
+        font.pixelSize: 14
+        text: "▢"
+    }
+    TextMetrics {
+        id: accessLabelMetrics
+        font.pixelSize: 14
+        text: accessBtn.text
+    }
+    TextMetrics {
+        id: modelLabelMetrics
+        font.pixelSize: 14
+        text: root.currentModelName
+    }
+    TextMetrics {
+        id: modelIconMetrics
+        font.pixelSize: 14
+        text: "◈"
+    }
+    TextMetrics {
+        id: modeMenuLabelMetrics
+        font.pixelSize: 12
+        text: root.sendModeLabel
+    }
+    TextMetrics {
+        id: modeMenuIconMetrics
+        font.pixelSize: 12
+        text: "⇥"
     }
 
     // 模型清单装填 + model_switched/model_source 事件回流重取（自 ThinkingSheet 迁入；
@@ -106,7 +308,9 @@ Rectangle {
         target: root.opLink
 
         function onModelsReady(list) {
-            root.piModels = Array.isArray(list) ? list : []
+            // C++ QVariantList 经信号进 QML 是 Sequence 非真 Array（Array.isArray
+            // 为 false；ShellStore.adoptLayout asArray 同款先例），按鸭子类型复制
+            root.piModels = Array.isArray(list) ? list : Array.from(list)
             let cur = ""
             for (let i = 0; i < root.piModels.length; i++) {
                 const m = root.piModels[i]
@@ -120,80 +324,38 @@ Rectangle {
         function onEvent(type, payload) {
             if (type === "model_switched" || type === "model_source")
                 root.opLink.requestModels()
+            else if (type === "effort_changed") {
+                // effort_changed 回流（dispatch set_effort → 事件）：opLink 有运维面
+                // 时属性已即时更新（绑定自会收敛），只补本地镜像（bench 无面驱动面）
+                const lv = payload !== null && payload !== undefined ? String(payload.effort || "off") : "off"
+                if (root.opLink === null || root.opLink.effort === undefined)
+                    root._fallbackEffort = lv
+            }
         }
     }
 
-    function fire() {
-        const text = input.text.trim()
-        const q = root.activeQuotes
-        const hasQ = q !== null && q !== undefined && q.length > 0
-        if (text === "" && !hasQ)
-            return
-        root.compose(text, q, root.sendMode)
-        input.clear()
-        root.quotes = []
-        root.sendMode = "queue" // 默认排队：发送后归位（「默认排队」口径）
-        // 槽位清钩：QuoteComposer 暴露 clear() 才调（annotate 泳道契约）
-        if (root.slotItem !== null && root.slotItem.clear)
-            root.slotItem.clear()
-    }
-
-    // 访问模式切换：C2 运维面即时生效；无面时本地镜像兜底（bench 可驱动）
-    function setAccess(mode) {
-        if (root.opLink !== null && typeof root.opLink.setAccessMode === "function") {
-            root.opLink.setAccessMode(mode)
-            return
-        }
-        root._fallbackAccessMode = mode
-    }
-
-    // 模型面板显式入口（触发钮/bench/截图驱动用）
-    function openModelPicker() {
-        root.modelPickerOpen = true
-    }
-
-    function closeModelPicker() {
-        root.modelPickerOpen = false
-    }
-
-    // 访问模式菜单显式入口（bench/截图驱动用）
-    function openAccessMenu() {
-        accessMenu.popup()
-    }
-
-    // 托管 QuoteComposer 访问面（跨泳道对接点）：选区「引用并批注」落点与
-    // 清空入口，转发槽位 Loader.item（QuoteComposer 冻结 API quotes/compose/
-    // clear）；槽位未就绪时 no-op。
-    function addQuote(q) {
-        if (root.slotItem !== null && root.slotItem.addQuote)
-            root.slotItem.addQuote(q)
-    }
-
-    function clearQuotes() {
-        if (root.slotItem !== null && root.slotItem.clear)
-            root.slotItem.clear()
-    }
-
-    Column {
-        id: col
+    // ---- 根卡容纳结构：单一 ColumnLayout（chips 行条件显隐 + 输入区 + 工具条）----
+    ColumnLayout {
+        id: colLayout
         anchors.fill: parent
-        anchors.margins: 6
-        spacing: 6
+        anchors.margins: 8 // 原型 .composer padding:8px
+        spacing: 6         // 原型 .composer gap:6px
 
-        // 引用冻结槽位区：quoteComposer 非 null 时渲染于此（chips 区）
+        // 引用冻结槽位区：quoteComposer 非 null 时渲染于此（chips 区）。
+        // 条件显隐（原型 quote-row hidden）：无批注不占位不显示
         Loader {
             id: quoteSlot
-            width: parent.width
             active: root.quoteComposer !== null
             sourceComponent: root.quoteComposer
-            visible: active && status === Loader.Ready
+            visible: active && status === Loader.Ready && root.slotHasQuotes
+            Layout.fillWidth: true
         }
 
         Flow {
             id: chips
-            width: parent.width
             spacing: 6
             visible: root.hasQuotes && root.quoteComposer === null
+            Layout.fillWidth: true
 
             Repeater {
                 model: root.quotes
@@ -223,6 +385,7 @@ Rectangle {
                         text: chip.label
                         color: Theme.primary
                         font.pixelSize: 11
+                        textFormat: Text.PlainText // I-109：纯文本 chip 不富文本解析
                         elide: Text.ElideRight
                     }
                     MouseArea {
@@ -241,214 +404,155 @@ Rectangle {
             }
         }
 
-        // 编辑器栈：placeholder 背景 Text + 等宽 TextEdit。聚焦不改边框、无
-        // 焦点描边（caret 即焦点指示）；多行自适应 + 高度帽（超出滚动）
-        Rectangle {
+        // 编辑器：ScintillaInput 包装面（placeholder 背景 Text 与编辑区同
+        // margins 单一源在包装内；透明融进卡面、聚焦不改卡边框、无焦点描边——
+        // caret 即焦点指示）。多行自适应 + 高度帽（超出滚动）：原型 padding
+        // 6px 8px、textarea min-height 34（border-box）/max 280、字号 14、
+        // 行高 1.5（Scintilla SCI extra ascent/descent 落地，非 TextEdit 家族）
+        Item {
             id: inputWrap
-            width: parent.width
-            height: Math.min(200, Math.max(44, input.implicitHeight + 16))
-            radius: Theme.radiusControl
-            color: Theme.inset
-            border.width: 1
-            border.color: Theme.borderColor
+            implicitHeight: input.implicitHeight
+            Layout.fillWidth: true
 
-            // placeholder（背景 Text 绑定）：空文本且无 preedit（IME 组合中不抢位）
-            Text {
-                x: 8
-                y: 8
-                width: parent.width - 16
-                text: root.busy ? qsTr("任务进行中，发送将入队…")
-                     : root.hasQuotes ? qsTr("就引用内容说点什么…")
-                     : qsTr("给会话发消息…（/ 命令 · @ 文件）")
-                color: Theme.faint
-                font.family: Theme.monoFont
-                font.pixelSize: 13
-                elide: Text.ElideRight
-                visible: input.length === 0 && input.preeditText === ""
-            }
-
-            TextArea {
+            ScintillaInput {
                 id: input
-                x: 8
-                y: 8
-                width: parent.width - 16
-                height: parent.height - 16
-                wrapMode: TextEdit.Wrap
-                clip: true
-                font.family: Theme.monoFont
-                font.pixelSize: 13
-                color: Theme.foreground
-                background: null
-                activeFocusOnTab: true
-                Accessible.role: Accessible.EditableText
+                anchors.fill: parent
+                // placeholder 文案随宿主状态换装（busy/引用态），可见性（空文本
+                // 且无 preedit）包装自持
+                placeholder: root.busy ? qsTr("任务进行中，发送将入队…")
+                    : root.hasQuotes || root.slotHasQuotes ? qsTr("就引用内容说点什么…")
+                    : qsTr("给会话发消息…（/ 命令 · @ 文件）")
+                // 键道分派（包装 Keys.BeforeItem 内建）：1) suggest 开态优先喂
+                // handleKey（Enter 接受补全不发送）；2) undo/redo 键道；3) Enter
+                // IME 组合中不发送、无 Shift 上抛 sendRequested（fire 语义含
+                // quotes/sendMode 上抛宿主不变）、Shift+Enter 落回 Scintilla 换行
+                keyHandler: (event) => suggest.handleKey(event)
+                Accessible.role: Accessible.Grouping // 外壳降普通 role（nit2，真接口在 C++ 真件）
                 Accessible.name: qsTr("消息输入框")
-
-                // 键道分派（BeforeItem 先于 TextEdit 内建键道）：
-                // 1) suggest 开启 → defaultKeymap 优先（Enter 接受补全不发送）
-                // 2) IME 组合态守卫（双守卫之发送半边）：组合中 Enter 不发送
-                // 3) undo/redo 键道：Ctrl/Cmd+Z 撤销、Ctrl/Cmd+Shift+Z 与
-                //    Ctrl/Cmd+Y 重做（TextEdit.undo()/redo()，跨平台键位）
-                // 4) Enter/Return 无 Shift 发送，Shift+Enter 落回 TextEdit 换行
-                Keys.priority: Keys.BeforeItem
-                Keys.onPressed: (event) => {
-                    if (suggest.handleKey(event)) {
-                        event.accepted = true
-                        return
-                    }
-                    const mods = event.modifiers
-                    const accel = (mods & Qt.ControlModifier) || (mods & Qt.MetaModifier)
-                    if (accel && event.key === Qt.Key_Z) {
-                        if (mods & Qt.ShiftModifier)
-                            input.redo()
-                        else
-                            input.undo()
-                        event.accepted = true
-                        return
-                    }
-                    if (accel && event.key === Qt.Key_Y) {
-                        input.redo()
-                        event.accepted = true
-                        return
-                    }
-                    if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
-                        // IME 组合中不发送（preedit 未落 text；双守卫之发送半边）
-                        if (input.inputMethodComposing || input.preeditText !== "")
-                            return
-                        if (!(mods & Qt.ShiftModifier)) {
-                            root.fire()
-                            event.accepted = true
-                        }
-                    }
-                }
+                onSendRequested: root.fire()
             }
-
-            // 键位提示（静态弱化，不随焦点变化——caret 即焦点指示）
-            Text {
-                anchors.right: parent.right
-                anchors.rightMargin: 8
-                anchors.bottom: parent.bottom
-                anchors.bottomMargin: 3
-                text: qsTr("Enter 发送 · Shift+Enter 换行")
-                color: Theme.faint
-                font.pixelSize: 10
-                opacity: input.length === 0 && input.preeditText === "" ? 0 : 1
-            }
+            // 键位提示已归位工具条行（右端、窄宽隐藏）——不浮于输入区、不压正文
         }
 
-        // 工具条：访问模式触发钮 + 模型触发钮 | spacer | 发送模式选择器（busy）
-        Row {
+        // 工具条（原型 .toolbar：gap 4px、padding-top 2px、tool-btn 高 28、
+        // fs-base 14）：访问模式左置 | 弹性 spacer + 键位提示 | 发送模式组（busy）
+        // | 模型触发钮（发送钮左邻）| 发送钮
+        RowLayout {
             id: toolbar
-            width: parent.width
-            spacing: 6
+            objectName: "composerToolbar" // 验收探针（contain 断言明细）
+            spacing: 4
+            Layout.fillWidth: true
+            // I-206 极窄地板（原根卡 clip 下沉于此，评审三轮）：收拢级全落后
+            // 仍放不下时工具条钮溢出——就地裁剪收容「不越卡界」，且不裁
+            // suggest/模型面板等越卡顶浮层（它们是根卡子件，不在本行内）；
+            // 正常宽不进渲染裁剪通路
+            clip: colLayout.width < root.microFloor
+            // 布局收缩前提：Qt Layouts 缺省 minimumWidth = implicitWidth（不可缩），
+            // 不显式放行则 ColumnLayout 以隐宽为目标排布、整行溢出卡界。
+            // 行内收缩配额由 modelBtn（Layout.minimumWidth 56）吸收。
+            Layout.minimumWidth: 0
+            Layout.topMargin: 2 // 原型 .toolbar padding-top:2px
 
             // 访问模式触发钮（二档：完全访问 / 沙箱访问）：着色区分
-            //（full=warn 琥珀 / sandbox=brand），点开二档菜单即时生效
+            //（full=warn 琥珀 / sandbox=sky，取色照原型 .tool-btn.c-sandbox），
+            // 点开二档菜单即时生效。U3 收拢第三级：极窄转 icon-only（▢/▣ 表档位）
             Button {
                 id: accessBtn
-                implicitHeight: 24
+                readonly property bool full: root.accessMode === "full"
+                implicitHeight: 28 // 原型 .tool-btn height:28px
+                // 自然宽（内容驱动显式计隐；读子件 implicit/visible，不读 width
+                // ——Layout 子件 width 与 Layout 赋宽互喂即成环）
+                implicitWidth: (accessLabel.visible
+                    ? accessLabel.implicitWidth + 5 : accessIcon.implicitWidth + 5)
+                    + accessCaret.implicitWidth + 16
                 leftPadding: 8
                 rightPadding: 8
                 hoverEnabled: true
-                readonly property bool full: root.accessMode === "full"
                 text: full ? qsTr("完全访问") : qsTr("沙箱访问")
                 background: Rectangle {
                     radius: Theme.radiusControl
                     color: accessBtn.hovered ? Theme.hover : "#00000000"
-                    border.width: 1
-                    border.color: accessBtn.full ? Theme.warn : Theme.primary
+                    border.width: 0 // 原型 .tool-btn 无边框纯字色（像素对齐收口）
                 }
                 contentItem: Row {
-                    spacing: 4
+                    spacing: 5 // 原型 .tool-btn gap:5px
                     Text {
-                        text: accessBtn.text
-                        font.pixelSize: 11
-                        color: accessBtn.full ? Theme.warn : Theme.primary
+                        id: accessIcon
+                        visible: root.levelAccessIcon
+                        text: accessBtn.full ? "▢" : "▣"
+                        font.pixelSize: 14
+                        color: accessBtn.full ? Theme.warn : Theme.sky
                         anchors.verticalCenter: parent.verticalCenter
                     }
                     Text {
+                        id: accessLabel
+                        visible: !root.levelAccessIcon
+                        text: accessBtn.text
+                        font.pixelSize: 14 // 原型 fs-base
+                        color: accessBtn.full ? Theme.warn : Theme.sky
+                        textFormat: Text.PlainText
+                        anchors.verticalCenter: parent.verticalCenter
+                    }
+                    Text {
+                        id: accessCaret
                         text: "▾"
                         font.pixelSize: 10
-                        color: accessBtn.full ? Theme.warn : Theme.primary
+                        color: accessBtn.full ? Theme.warn : Theme.sky
                         anchors.verticalCenter: parent.verticalCenter
                     }
                 }
                 Accessible.role: Accessible.Button
                 Accessible.name: qsTr("访问模式：%1（点击切换）").arg(accessBtn.text)
-                Accessible.onPressAction: accessMenu.popup(accessBtn.x, accessBtn.y - accessMenu.implicitHeight - 4)
-                onClicked: accessMenu.popup()
+                // 菜单锚定触发钮（Controls popup(parent,x,y)：翻面/越界自动）；
+                // 键盘同一路径
+                Accessible.onPressAction: root.openAccessMenu()
+                onClicked: root.openAccessMenu()
             }
 
-            // 模型触发钮（ModelPicker 入工具条）：显示当前模型名，点开清单弹层
-            Button {
-                id: modelBtn
-                implicitHeight: 24
-                leftPadding: 8
-                rightPadding: 8
-                hoverEnabled: true
-                text: root.currentModelName
-                background: Rectangle {
-                    radius: Theme.radiusControl
-                    color: modelBtn.hovered ? Theme.hover : "#00000000"
-                    border.width: 1
-                    border.color: Theme.borderColor
-                }
-                contentItem: Row {
-                    spacing: 4
-                    Text {
-                        text: "◈"
-                        font.pixelSize: 11
-                        color: Theme.mutedForeground
-                        anchors.verticalCenter: parent.verticalCenter
-                    }
-                    Text {
-                        text: modelBtn.text
-                        font.pixelSize: 11
-                        color: Theme.mutedForeground
-                        elide: Text.ElideRight
-                        anchors.verticalCenter: parent.verticalCenter
-                    }
-                    Text {
-                        text: "▾"
-                        font.pixelSize: 10
-                        color: Theme.faint
-                        anchors.verticalCenter: parent.verticalCenter
-                    }
-                }
-                Accessible.role: Accessible.Button
-                Accessible.name: qsTr("模型选择：当前 %1").arg(modelBtn.text)
-                Accessible.onPressAction: root.modelPickerOpen = !root.modelPickerOpen
-                onClicked: root.modelPickerOpen = !root.modelPickerOpen
-            }
-
-            // 弹性 spacer：发送模式组推到工具条尾缘（原型 .sp 同位；busy 隐藏时宽 0）
+            // 弹性 spacer：中段吃余量，发送簇贴工具条尾缘（原型 .sp flex:1）
             Item {
-                width: Math.max(4, toolbar.width - accessBtn.implicitWidth
-                    - modelBtn.implicitWidth - sendModeRow.implicitWidth - 24)
-                height: 1
+                implicitHeight: 1
+                Layout.fillWidth: true
+                Layout.minimumWidth: 4
+            }
+
+            // 键位提示（工具条右端、spacer 与发送簇之间；窄宽隐藏——hintShown
+            // 阈值判，宁隐不截）：恒在工具条行内，多行增高随行走，不压正文
+            Text {
+                id: keyHint
+                visible: root.hintShown
+                text: hintMetrics.text
+                color: Theme.faint
+                font.pixelSize: 10
+                textFormat: Text.PlainText
+                Layout.alignment: Qt.AlignVCenter
             }
 
             // 发送模式选择器（busy 态三模式：打断 / 引导 / 排队，默认排队）；
-            // idle 态整组隐藏（Enter 即发送，无需选择）
+            // idle 态整组隐藏（Enter 即发送，无需选择）。U3 收拢第一级：窄宽
+            // 整组让位给 StyledMenu 单钮（sendModeMenu）
             Row {
                 id: sendModeRow
                 spacing: 2
-                visible: root.busy
+                visible: root.busy && !root.levelModeMenu
 
                 Repeater {
                     model: [
-                        { id: "interrupt", label: qsTr("打断"), color: Theme.destructive },
-                        { id: "steer", label: qsTr("引导"), color: Theme.warn },
-                        { id: "queue", label: qsTr("排队"), color: Theme.info }
+                        { key: "interrupt", label: qsTr("打断"), color: Theme.destructive },
+                        { key: "steer", label: qsTr("引导"), color: Theme.warn },
+                        { key: "queue", label: qsTr("排队"), color: Theme.info }
                     ]
 
-                    delegate: Button {
+                    // 默认子件即 delegate（Repeater 默认属性；显式 delegate: 关键字
+                    // 会让包装行计入子件块，id 前置即被判序违例）
+                    Button {
                         id: sendModeBtn
                         required property var modelData
-                        readonly property bool selected: root.sendMode === modelData.id
+                        readonly property bool selected: root.sendMode === modelData.key
 
                         text: modelData.label
-                        font.pixelSize: 11
-                        implicitHeight: 24
+                        font.pixelSize: 12 // 原型 fs-sm（模式徽标阶）
+                        implicitHeight: 28
                         leftPadding: 8
                         rightPadding: 8
                         hoverEnabled: true
@@ -463,35 +567,378 @@ Rectangle {
                         }
                         contentItem: Text {
                             text: sendModeBtn.text
-                            font.pixelSize: 11
+                            font.pixelSize: 12
                             color: sendModeBtn.selected ? sendModeBtn.modelData.color : Theme.mutedForeground
+                            textFormat: Text.PlainText
                             verticalAlignment: Text.AlignVCenter
                             horizontalAlignment: Text.AlignHCenter
                         }
                         Accessible.role: Accessible.Button
                         Accessible.name: modelData.label
                             + (sendModeBtn.selected ? qsTr("（当前发送模式）") : qsTr(""))
-                        Accessible.onPressAction: root.sendMode = sendModeBtn.modelData.id
-                        onClicked: root.sendMode = sendModeBtn.modelData.id
+                        Accessible.onPressAction: root.sendMode = sendModeBtn.modelData.key
+                        onClicked: root.sendMode = sendModeBtn.modelData.key
                     }
                 }
+            }
+
+            // 发送模式收拢单钮（U3 第一级）：busy 态窄宽时整组三钮让位——单钮
+            // 弹 StyledMenu（sendModeMenu，对钩当前模式）。第二级转 icon-only。
+            Button {
+                id: modeMenuBtn
+                objectName: "sendModeMenuButton"
+                implicitHeight: 28
+                // 自然宽（内容驱动显式计隐；读 implicit/visible 不读 width）
+                implicitWidth: (modeMenuFace.visible ? modeMenuFace.implicitWidth
+                    : modeMenuGlyph.implicitWidth) + 5 + modeMenuCaret.implicitWidth + 16
+                visible: root.busy && root.levelModeMenu
+                leftPadding: 8
+                rightPadding: 8
+                hoverEnabled: true
+                background: Rectangle {
+                    radius: Theme.radiusControl
+                    color: modeMenuBtn.hovered ? Theme.hover : "#00000000"
+                    border.width: 0
+                }
+                contentItem: Item {
+                    implicitWidth: (modeMenuFace.visible ? modeMenuFace.implicitWidth
+                        : modeMenuGlyph.implicitWidth) + 5 + modeMenuCaret.implicitWidth
+                    implicitHeight: 20
+
+                    Row {
+                        anchors.verticalCenter: parent.verticalCenter
+                        spacing: 5
+
+                        Text {
+                            id: modeMenuFace
+                            visible: !root.levelModeIcon
+                            text: root.sendModeLabel
+                            font.pixelSize: 12
+                            color: Theme.mutedForeground
+                            textFormat: Text.PlainText
+                            anchors.verticalCenter: parent.verticalCenter
+                        }
+                        Text {
+                            id: modeMenuGlyph
+                            visible: root.levelModeIcon
+                            text: "⇥"
+                            font.pixelSize: 12
+                            color: Theme.mutedForeground
+                            anchors.verticalCenter: parent.verticalCenter
+                        }
+                        Text {
+                            id: modeMenuCaret
+                            text: "▾"
+                            font.pixelSize: 10
+                            color: Theme.faint
+                            anchors.verticalCenter: parent.verticalCenter
+                        }
+                    }
+                }
+                Accessible.role: Accessible.Button
+                Accessible.name: qsTr("发送模式：当前 %1（点击更换）").arg(root.sendModeLabel)
+                Accessible.onPressAction: root.openSendModeMenu()
+                onClicked: root.openSendModeMenu()
+            }
+
+            // 推理力度触发钮（effort 选择器，模型钮左邻）：点开五档菜单
+            //（off/low/medium/high/max，business EFFORT_BUDGET 键为准）；窄宽
+            // 转 icon+值（「推理力度」前缀 effortCompact 级隐藏）
+            Button {
+                id: effortBtn
+                implicitHeight: 28 // 原型 .tool-btn height:28px
+                // 自然宽（内容驱动）：contentItem 隐宽 + 内衬，帽 200
+                implicitWidth: Math.min(effortBtn.contentItem.implicitWidth + 16, 200)
+                leftPadding: 8
+                rightPadding: 8
+                hoverEnabled: true
+                background: Rectangle {
+                    radius: Theme.radiusControl
+                    color: effortBtn.hovered ? Theme.hover : "#00000000"
+                    border.width: 0 // 原型 .tool-btn 无边框纯字色（像素对齐收口）
+                }
+                contentItem: Item {
+                    // 隐宽读子件 implicit/visible（不读 width——width 若带
+                    // assigned 反馈与 Layout 赋宽互喂即环）；值项同走 visible
+                    // 守卫（M-5，姊妹 modelBtn 口径）：micro 档 icon-only 隐宽
+                    // 不再计入隐藏值标签，与 effortIconOnlyNat 阈值常量同式
+                    implicitWidth: rowIcon.implicitWidth + (effortPrefix.visible
+                        ? effortPrefix.implicitWidth + 5 : 0)
+                        + (effortValue.visible ? effortValue.implicitWidth : 0)
+                        + rowCaret.implicitWidth + 10
+                    implicitHeight: 20
+
+                    Row {
+                        anchors.verticalCenter: parent.verticalCenter
+                        spacing: 5 // 原型 .tool-btn gap:5px
+
+                        Text {
+                            id: rowIcon
+                            text: "◐"
+                            font.pixelSize: 14
+                            color: Theme.mutedForeground
+                            anchors.verticalCenter: parent.verticalCenter
+                        }
+                        Text {
+                            id: effortPrefix
+                            visible: !root.effortCompact
+                            text: effortPrefixMetrics.text
+                            font.pixelSize: 14
+                            textFormat: Text.PlainText
+                            color: Theme.mutedForeground
+                            anchors.verticalCenter: parent.verticalCenter
+                        }
+                        Text {
+                            id: effortValue
+                            visible: !root.levelMicro // I-206 极窄档再降：icon-only
+                            text: root.effortLabel
+                            font.pixelSize: 14
+                            textFormat: Text.PlainText
+                            color: Theme.mutedForeground
+                            anchors.verticalCenter: parent.verticalCenter
+                        }
+                        Text {
+                            id: rowCaret
+                            text: "▾"
+                            font.pixelSize: 10
+                            color: Theme.faint
+                            anchors.verticalCenter: parent.verticalCenter
+                        }
+                    }
+                }
+                Accessible.role: Accessible.Button
+                Accessible.name: qsTr("推理力度：当前 %1").arg(root.effortLabel)
+                // 菜单弹触发钮（Controls popup：翻面/越界自动）；键盘同一路径
+                Accessible.onPressAction: root.openEffortMenu()
+                onClicked: root.openEffortMenu()
+            }
+
+            // 模型触发钮（ModelPicker 入工具条，右置发送钮左邻）：显示当前模型名；
+            // 宽帽照原型 .tool-btn max-width:200px。收缩优先级（U3 ②「嵌套单可缩
+            // 项」口径）：全行唯一可缩件（minimum < implicit），缺额全落此钮标签
+            // elide，不做 Layout 比例分配；micro 档标签整收（icon-only）
+            Button {
+                id: modelBtn
+                implicitHeight: 28
+                // 自然宽 = contentItem 隐宽（icon + 标签宽 + ▾ + 间距×2，
+                // 全内容驱动无 width 反馈）+ 内衬 16，帽 200
+                implicitWidth: Math.min(modelBtn.contentItem.implicitWidth + 16, 200)
+                leftPadding: 8
+                rightPadding: 8
+                hoverEnabled: true
+                text: root.currentModelName
+                // 折叠一级吸收体：收缩配额全落此钮——收缩优先级用 max 绑定
+                // 显式表达（U3 ②：Layout 过约束时的比例分配滞留 pref 不收缩，
+                // 已实证），缺额 = 布局宽 - 其余项布局宽（含提示布局宽），下限
+                // 保底；micro 档吸收下限随 icon-only 自然宽（不再保 56 标签位）
+                Layout.minimumWidth: root.levelMicro ? root.modelIconOnlyNat : root.modelMinNat
+                Layout.maximumWidth: Math.max(
+                    root.levelMicro ? root.modelIconOnlyNat : root.modelMinNat,
+                    colLayout.width - (accessBtn.implicitWidth
+                        + effortBtn.implicitWidth + root.sendNat + root.busyNat
+                        + root.hintW + 4 /* spacer 下限 */ + root.toolbarGaps))
+                background: Rectangle {
+                    radius: Theme.radiusControl
+                    color: modelBtn.hovered ? Theme.hover : "#00000000"
+                    border.width: 1
+                    border.color: Theme.borderColor
+                }
+                contentItem: Item {
+                    // 隐宽走 implicitWidth（内容驱动）而非 label.width——width 带
+                    // assigned 反馈（availableWidth），回读即 Layout 分配环
+                    implicitWidth: modelIcon.implicitWidth
+                        + (modelLabel.visible ? modelLabel.implicitWidth : 0)
+                        + modelCaret.implicitWidth + 10
+                    implicitHeight: 20
+
+                    Row {
+                        anchors.verticalCenter: parent.verticalCenter
+                        spacing: 5
+
+                        Text {
+                            id: modelIcon
+                            text: "◈"
+                            font.pixelSize: 14
+                            color: Theme.mutedForeground
+                            anchors.verticalCenter: parent.verticalCenter
+                        }
+                        Text {
+                            id: modelLabel
+                            visible: !root.levelMicro
+                            // 随钮宽收缩 elide（吸收缺额时逐字截，非整钮裁切）：
+                            // 帽 = 钮可用宽 − 内衬 16 − icon/▾ − 间距×2
+                            width: visible
+                                ? Math.max(0, Math.min(modelLabel.implicitWidth,
+                                  modelBtn.availableWidth - 16 - modelIcon.width
+                                  - modelCaret.width - 10)) : 0
+                            text: modelBtn.text
+                            font.pixelSize: 14
+                            color: Theme.mutedForeground
+                            textFormat: Text.PlainText
+                            elide: Text.ElideRight
+                            anchors.verticalCenter: parent.verticalCenter
+                        }
+                        Text {
+                            id: modelCaret
+                            text: "▾"
+                            font.pixelSize: 10
+                            color: Theme.faint
+                            anchors.verticalCenter: parent.verticalCenter
+                        }
+                    }
+                }
+                Accessible.role: Accessible.Button
+                Accessible.name: qsTr("模型选择：当前 %1").arg(modelBtn.text)
+                Accessible.onPressAction: root.modelPickerOpen = !root.modelPickerOpen
+                onClicked: root.modelPickerOpen = !root.modelPickerOpen
+            }
+
+            // 发送钮（原型 .send-btn：32×32 圆形 brand 面，箭头 on-brand；空草稿
+            // 禁用 = surface 底 + subtlest 箭头 + 1px 边）。永不截断：min=max=32
+            Button {
+                id: sendBtn
+                implicitWidth: 32
+                implicitHeight: 32
+                enabled: root.hasDraft
+                hoverEnabled: true
+                Layout.minimumWidth: 32
+                Layout.maximumWidth: 32
+                background: Rectangle {
+                    radius: 16
+                    color: sendBtn.enabled ? (sendBtn.hovered ? Qt.darker(Theme.brand, 1.08)
+                                                              : Theme.brand)
+                                           : Theme.inset
+                    border.width: sendBtn.enabled ? 0 : 1
+                    border.color: Theme.borderColor
+                }
+                contentItem: Text {
+                    text: "↑"
+                    font.pixelSize: 16
+                    font.weight: Font.DemiBold
+                    color: sendBtn.enabled ? Theme.primaryForeground : Theme.faint
+                    horizontalAlignment: Text.AlignHCenter
+                    verticalAlignment: Text.AlignVCenter
+                }
+                Accessible.role: Accessible.Button
+                Accessible.name: root.busy ? qsTr("发送（将入队）") : qsTr("发送")
+                Accessible.onPressAction: root.fire()
+                onClicked: root.fire()
             }
         }
     }
 
-    // 访问模式二档菜单（触发钮着色 + 菜单双通道；状态色 + 文本双 cue）
+    // 编辑面行高 1.5 已随 Scintilla 引擎落地（SCI_SETEXTRAASCENT/DESCENT，
+    // 见 SteerScintillaEdit::applyTypographicDefaults）；原 ComposerEditFormat
+    // （TextEdit 家族 QQuickTextDocument 逐块补涂）随换装退役
+
+    // 访问模式二档菜单（Controls Menu 即 StyledMenu——条目纯 [icon] label
+    // [对钩]，状态由对钩与触发钮着色表达；锚定触发钮，哪里点哪里出）
     StyledMenu {
         id: accessMenu
+        objectName: "accessMenu" // bench 断言探针（开态/窗口内定位）
 
         StyledMenuItem {
-            text: qsTr("完全访问（工具直跑，无沙箱围栏）")
-            highlighted: root.accessMode === "full"
+            text: qsTr("完全访问")
+            glyph: "▢"
+            checked: root.accessMode === "full"
             onTriggered: root.setAccess("full")
         }
         StyledMenuItem {
-            text: qsTr("沙箱访问（围栏内执行，出栏审批）")
-            highlighted: root.accessMode === "sandbox"
+            text: qsTr("沙箱访问")
+            glyph: "▣"
+            checked: root.accessMode === "sandbox"
             onTriggered: root.setAccess("sandbox")
+        }
+    }
+
+    // 发送模式三档菜单（U3 第一级收拢单钮的弹层）：打断/引导/排队，当前档
+    // 对钩；选择即置 root.sendMode（发送时随 compose 上抛宿主路由）
+    StyledMenu {
+        id: sendModeMenu
+        objectName: "sendModeMenu" // bench 断言探针（开态/窗口内定位）
+
+        StyledMenuItem {
+            readonly property string level: "interrupt"
+            text: qsTr("打断（立即中止当前轮并发送）")
+            checked: root.sendMode === level
+            onTriggered: root.sendMode = level
+        }
+        StyledMenuItem {
+            readonly property string level: "steer"
+            text: qsTr("引导（工具批间注入）")
+            checked: root.sendMode === level
+            onTriggered: root.sendMode = level
+        }
+        StyledMenuItem {
+            readonly property string level: "queue"
+            text: qsTr("排队（本轮结束后执行）")
+            checked: root.sendMode === level
+            onTriggered: root.sendMode = level
+        }
+    }
+
+    // 推理力度五档菜单（effort 选择器）：off/low/medium/high/max 以 business
+    // EFFORT_BUDGET 键为准；当前档对钩；切换经 ThinkingLink.setEffort 运维面
+    //（set_effort 命令 → cfg.reasoningEffort，下一请求即生效）。条目显式声明
+    //（Menu 的 itemAt/count 面不走 Repeater 代理——StyledMenu 宽度自适应依赖它）
+    StyledMenu {
+        id: effortMenu
+        objectName: "effortMenu" // bench 断言探针（开态/窗口内定位）
+
+        StyledMenuItem {
+            readonly property string level: "off"
+            text: root.effortLabels[level]
+            glyph: "◐"
+            checked: root.effort === level
+            onTriggered: root.setEffort(level)
+        }
+        StyledMenuItem {
+            readonly property string level: "low"
+            text: root.effortLabels[level]
+            glyph: "◐"
+            checked: root.effort === level
+            onTriggered: root.setEffort(level)
+        }
+        StyledMenuItem {
+            readonly property string level: "medium"
+            text: root.effortLabels[level]
+            glyph: "◐"
+            checked: root.effort === level
+            onTriggered: root.setEffort(level)
+        }
+        StyledMenuItem {
+            readonly property string level: "high"
+            text: root.effortLabels[level]
+            glyph: "◐"
+            checked: root.effort === level
+            onTriggered: root.setEffort(level)
+        }
+        StyledMenuItem {
+            readonly property string level: "max"
+            text: root.effortLabels[level]
+            glyph: "◐"
+            checked: root.effort === level
+            onTriggered: root.setEffort(level)
+        }
+    }
+
+    // 外点收起事件面（模型 inline 面板/suggest 专用——Menu 类弹层的外点收起
+    // 由 Controls closePolicy 缺省承担，不经此面）：任一开态铺满宿主可视域
+    //（负向偏移上探转录区；父链无 clip，越界仍命中）。点击即收两者——焦点不夺
+    //（MouseArea 不进焦点链，输入框 caret 不动）；Esc 键道各弹层自持保留。
+    // z 介于内容与弹层之间：面板 50 / suggest 60 之上的点击不受影响
+    MouseArea {
+        id: outsideClose
+        enabled: root.modelPickerOpen || suggest.open
+        visible: enabled
+        z: 49
+        x: root.parent ? -root.x : 0
+        y: root.parent ? -root.y : 0
+        width: root.parent ? root.parent.width : root.width
+        height: root.parent ? root.parent.height : root.height
+        onClicked: {
+            root.closeModelPicker()
+            suggest.close()
         }
     }
 
@@ -501,15 +948,16 @@ Rectangle {
     Item {
         id: modelPanel
         visible: root.modelPickerOpen
-        z: 50
-        x: 6
-        // 面板底缘贴工具条上缘（toolbar 行高 24 + 间距 6 的静态布局）
-        y: root.height - panelPlate.height - 36
+        x: 8
+        // 面板底缘贴工具条上缘（col 底边距 8 + 工具条行高，动态绑定不写死）
+        y: root.height - panelPlate.height - (8 + toolbar.height)
         width: 300
         height: 372 // ModelPicker implicitHeight 360 + 上下 padding；清单内自滚动
-
+        z: 50
         // Esc 关闭（键盘可达；开态持焦承接 Esc，关态焦点自然回落输入框）
         focus: visible
+        Accessible.role: Accessible.Dialog
+        Accessible.name: qsTr("模型选择")
         Keys.onEscapePressed: (event) => {
             root.closeModelPicker()
             event.accepted = true
@@ -535,8 +983,6 @@ Rectangle {
                 root.closeModelPicker()
             }
         }
-        Accessible.role: Accessible.Dialog
-        Accessible.name: qsTr("模型选择")
     }
 
     // suggest 触发注册表（真源/mock 回退装配见 SuggestTriggers）
@@ -545,10 +991,92 @@ Rectangle {
     }
 
     // suggest 弹层：与 root 同坐标系（widget 自带 x/y/width/height 几何绑定，
-    // 不加 anchors）；声明在最后 = 渲染于最上（含 chips 与输入框之上）
+    // 不加 anchors）；z 60 高于外点收起事件面（49）——候选行点击照常接受。
+    // editor 挂引擎件（包装内层 SteerScintillaEdit）：真焦点持有者，且其
+    // text/cursorPosition/inputMethodComposing 为 TextEdit 同口径读写属性
     SuggestWidget {
         id: suggest
-        editor: input
+        z: 60
+        editor: input.editor
         triggers: suggestTriggers.triggers
+    }
+
+    function fire() {
+        const text = input.text.trim()
+        const q = root.activeQuotes
+        const hasQ = q !== null && q !== undefined && q.length > 0
+        if (text === "" && !hasQ)
+            return
+        root.compose(text, q, root.sendMode)
+        input.clear()
+        root.quotes = []
+        root.sendMode = "queue" // 默认排队：发送后归位（「默认排队」口径）
+        // 槽位清钩：QuoteComposer 暴露 clear() 才调（annotate 泳道契约）
+        if (root.slotItem !== null && root.slotItem.clear)
+            root.slotItem.clear()
+    }
+
+    // 访问模式切换：C2 运维面即时生效；无面时本地镜像兜底（bench 可驱动）
+    function setAccess(mode) {
+        if (root.opLink !== null && typeof root.opLink.setAccessMode === "function") {
+            root.opLink.setAccessMode(mode)
+            return
+        }
+        root._fallbackAccessMode = mode
+    }
+
+    // 推理力度切换（effort 选择器）：C++ 运维面即时生效（setEffort → set_effort
+    // 命令 → cfg.reasoningEffort，下一请求生效）；无面时本地镜像兜底（bench 可驱动）。
+    // 非法档严格不动（评审三轮）：白名单单一源 effortLabels（business
+    // EFFORT_BUDGET 键），白名单外既不发运维面也不落镜像
+    function setEffort(level) {
+        if (root.effortLabels[level] === undefined)
+            return
+        if (root.opLink !== null && typeof root.opLink.setEffort === "function") {
+            root.opLink.setEffort(level)
+            return
+        }
+        root._fallbackEffort = level
+    }
+
+    // 菜单开合（Controls 化）：popup(parent, x, y) 锚定触发钮——翻面与窗口
+    // 越界由 Popup 定位语义自动承担（原手工 popupMenuAbove 的窗口空间翻面
+    // 换算退役）；外点收起走 closePolicy 缺省（CloseOnEscapeAndPressOutside）
+    function openAccessMenu() {
+        accessMenu.popup(accessBtn, 0, accessBtn.height + 4)
+    }
+
+    // 发送模式收拢单钮弹层（U3）：锚定单钮
+    function openSendModeMenu() {
+        sendModeMenu.popup(modeMenuBtn, 0, modeMenuBtn.height + 4)
+    }
+
+    function openEffortMenu() {
+        effortMenu.popup(effortBtn, 0, effortBtn.height + 4)
+    }
+
+    // 模型面板显式入口（触发钮/bench/截图驱动用）
+    function openModelPicker() {
+        root.modelPickerOpen = true
+    }
+
+    function closeModelPicker() {
+        root.modelPickerOpen = false
+        // 焦点归还输入框（Esc/外点/选中模型三条关闭路径同此收口）：inline
+        // 面板开态持焦，关闭后焦点自然落点不可靠——显式拉回，键盘不哑
+        input.forceActiveFocus()
+    }
+
+    // 托管 QuoteComposer 访问面（跨泳道对接点）：选区「引用并批注」落点与
+    // 清空入口，转发槽位 Loader.item（QuoteComposer 冻结 API quotes/compose/
+    // clear）；槽位未就绪时 no-op。
+    function addQuote(q) {
+        if (root.slotItem !== null && root.slotItem.addQuote)
+            root.slotItem.addQuote(q)
+    }
+
+    function clearQuotes() {
+        if (root.slotItem !== null && root.slotItem.clear)
+            root.slotItem.clear()
     }
 }

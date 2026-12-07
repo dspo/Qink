@@ -19,6 +19,9 @@ function makeRow(kind, extra) {
         pendingApproval: false, approvalId: "", approvalMode: "",
         streaming: false, open: false,
         turnId: "", folded: false,
+        // B-2：待定轮头（user 隐式开轮，尚无业务 turn 身份）——同轮 turn_start
+        // 到达时按本标记原位认领（改 turnId/标签，头下已发行行随认领改归属）
+        pending: false,
         hit: false, hitSeq: -1,
         latest: false, startAt: -1, durationMs: -1
     };
@@ -37,20 +40,66 @@ function lastTurnId(model) {
     return model.get(model.count - 1).turnId || "";
 }
 
-// 打开新轮：显式 turn_start 或 user 行隐式开轮（sendUser 直插场景）。
-// 若已有未收尾的开放轮，先按本次开轮时间补记时长。
+// 最近一个开放轮头（B-2：沿轮头身份回溯，而非只看最后一行——真实发行序
+// turn_start 先行、user/assistant 行夹在头与行尾之间，「最后一行是 header」
+// 守卫永不命中）。返回行下标；最近头已收尾或无头 → -1（开放头至多一个）。
+function openHeaderIndex(model) {
+    for (let i = model.count - 1; i >= 0; i--) {
+        const r = model.get(i);
+        if (r.kind === "turnHeader") return r.durationMs < 0 ? i : -1;
+    }
+    return -1;
+}
+
+// 显式 turn_start 的轮身份：mock 携 id（"T1"/"1"…），真实业务携 turn 序号
+//（N-3：turnId 直接用业务 turn 序号，退役 countHeaders 兜底与业务轮序错位）。
+// 仅限显式轮事件取用——user 事件的 ev.id 是行 id，不是轮身份。
+function turnIdentityOf(ev) {
+    const id = ev.id !== undefined ? ev.id : ev.turn;
+    return id !== undefined && id !== null && String(id) !== "" ? String(id) : "";
+}
+
+// 打开新轮：显式 turn_start（携轮身份）或 user 行隐式开轮（无身份）。
+// 复用/认领语义（B-2/N-3）：
+//   - 开放轮在场：user 隐式开轮直接落入（不新开）；同身份 turn_start 幂等；
+//     待定头（隐式开的空身份头，drain 的 user 行先发行场景）被下一个
+//     turn_start 原位认领（改身份与标签，头下已发行行随认领改挂轮归属）；
+//     异身份 turn_start 结算旧开放轮后另开（评审 A3 死头守卫语义保留）。
+//   - 无开放轮：新开；显式身份直接用，隐式开轮以本地序兜底身份（"T<n>"，
+//     dispatch resolveTurnStart 同样解析该形态），随后可被 turn_start 认领。
 function openTurn(model, ev, label) {
-    _closeOpenTurn(model, evAt(ev));
-    const headers = countHeaders(model);
+    const wantId = turnIdentityOf(ev);
+    const at = openHeaderIndex(model);
+    if (at >= 0) {
+        const head = model.get(at);
+        const headId = String(head.turnId);
+        if (wantId === "" || headId === wantId) return;
+        if (head.pending === true) {
+            // 认领待定头（drain 的 user 行先于下一轮 turn_start 发行）：原位改
+            // 身份与标签，头下已发行行随认领改挂轮归属
+            model.setProperty(at, "turnId", wantId);
+            model.setProperty(at, "rowId", "turn:" + wantId);
+            model.setProperty(at, "text", label || ev.label || ("轮 " + wantId));
+            model.setProperty(at, "pending", false);
+            for (let i = at + 1; i < model.count; i++) {
+                const r = model.get(i);
+                if (r.kind === "turnHeader") break;
+                model.setProperty(i, "turnId", wantId);
+            }
+            return;
+        }
+        _closeOpenTurn(model, evAt(ev)); // 异身份死头：结算后另开（评审 A3）
+    }
+    const id = wantId !== "" ? wantId : "T" + (countHeaders(model) + 1);
     model.append(makeRow("turnHeader", {
-        rowId: "turn:" + (ev.id || ("T" + (headers + 1))),
-        turnId: String(ev.id || ("T" + (headers + 1))),
-        text: label || ev.label || ("轮 " + (headers + 1)),
+        rowId: "turn:" + id,
+        turnId: id,
+        text: label || ev.label || ("轮 " + id),
         startAt: evAt(ev),
         open: true,
-        latest: true
+        latest: true,
+        pending: wantId === ""
     }));
-    return model.get(model.count - 1).turnId;
 }
 
 // turn_end / 隐式收尾：给最后一个 turnHeader 补 durationMs
@@ -62,6 +111,8 @@ function closeTurn(model, ev, turnId) {
         if (turnId !== undefined && turnId !== null && String(r.turnId) !== String(turnId)) continue;
         if (r.durationMs < 0) model.setProperty(i, "durationMs", Math.max(0, at - r.startAt));
         model.setProperty(i, "latest", false);
+        // 开合纯由用户 toggle 单一通路（_setTurnOpen）驱动：结算只补时长/latest，
+        // 不动 open/folded——置 open=false 会令轮头指示与内容可见性失同步（评审三轮 E 实测）
         if (turnId !== undefined && turnId !== null) break;
     }
 }
@@ -83,13 +134,6 @@ function countHeaders(model) {
         if (model.get(i).kind === "turnHeader") n++;
     }
     return n;
-}
-
-// 上一行是否已是刚开的空轮头（user 行紧跟 turn_start 时不再隐式开轮）
-function lastRowIsOpenHeader(model) {
-    if (model.count === 0) return false;
-    const r = model.get(model.count - 1);
-    return r.kind === "turnHeader" && r.durationMs < 0;
 }
 
 function toolKindOf(name) {
@@ -157,17 +201,52 @@ function reduce(model, ev) {
         openTurn(model, ev);
         break;
     case "turn_end":
-        closeTurn(model, ev, ev.id);
+        // N-3：真实业务 turn_end 载荷是 {turn}（mock 是 {id}）——两形都认
+        closeTurn(model, ev, ev.id !== undefined ? ev.id : ev.turn);
+        break;
+    case "agent_end":
+        // 三轮评审阻断项 7 兜底：run 落定必收尾开放轮头——pre-step reject 优雅停
+        // 与任何漏发 turn_end 的路径都在此结算（否则 durationMs<0 永久「工作中」，
+        // 且下一 run 同 turnId 的 turn_start 幂等并进死头）。已结算轮头幂等不重写。
+        closeTurn(model, ev);
+        break;
+    case "aborted":
+        // 评审 A3：abort 路径无 turn_end——不收尾则开放轮头永久「工作中…」，
+        // 且下一轮隐式开轮复用死头、新 user 行并进上一轮
+        closeTurn(model, ev);
+        model.append(makeRow("note", {
+            rowId: "abort:" + evAt(ev),
+            text: ev.reason ? ("已中止：" + ev.reason) : "已中止",
+            severity: "warn", turnId: lastTurnId(model)
+        }));
+        break;
+    case "error":
+    case "fatal":
+    case "link_error":
+        // 错误类事件此前被 default 丢弃（评审 A2）：收尾开放轮 + 错误便签行，
+        // 失败原因在转录可见，不只靠 sheet 横幅（N-2：message 非字符串时
+        // String() 兜底，不把对象直接塞 Text）
+        closeTurn(model, ev);
+        model.append(makeRow("note", {
+            rowId: "err:" + evAt(ev),
+            text: ev.message !== undefined && ev.message !== null
+                ? String(ev.message) : "本轮以错误结束",
+            severity: "error", turnId: lastTurnId(model)
+        }));
         break;
     case "user": {
-        // 轮分组：显式 turn_start 已开轮则挂入；否则隐式开轮（sendUser 直插）
-        if (!lastRowIsOpenHeader(model))
-            openTurn(model, ev);
+        // 轮归属（B-2）：落入开放轮（显式 turn_start 已开/待定头在场）；
+        // 无开放头才隐式开轮（sendUser 直插 / drain 行先于下一轮 turn_start）。
+        // 隐式开轮不带身份：传空事件避免把 user 行 id 误作轮身份。
+        openTurn(model, { at: ev.at });
         let quotes = [];
         try { quotes = JSON.parse(ev.quotesJson || "[]"); } catch (e) { quotes = []; }
         const quoted = Array.isArray(quotes) && quotes.length > 0;
         model.append(makeRow(quoted ? "userQuoted" : "user", {
-            rowId: ev.id || ("u" + Date.now()),
+            // B-4：entryId（真实业务随落盘发行，与 JSONL 记录同源）优先——
+            // live 行 rowId 即会话 entry id，edit/fork 立即可解析；Date.now()
+            // 兜底只属 mock 直插面（无会话文件可解析）
+            rowId: ev.entryId || ev.id || ("u" + Date.now()),
             text: ev.text || "",
             metaJson: quoted ? ev.quotesJson : "",
             turnId: lastTurnId(model)
@@ -175,17 +254,35 @@ function reduce(model, ev) {
         break;
     }
     case "message_start":
-        model.append(makeRow("assistant", { rowId: ev.id || "a" + Date.now(), streaming: true, turnId: lastTurnId(model) }));
+        model.append(makeRow("assistant", {
+            rowId: ev.entryId || ev.id || "a" + Date.now(),
+            streaming: true, turnId: lastTurnId(model)
+        }));
         break;
     case "message": {
-        // JSONL v3 回放行（real 模式快照单出口的原文，ThinkingLink 附 rowSeq）：
-        // 全文成行、非流式；rowId 用 rowSeq 保证确定性（回放与实时同走本归约，
-        // 接线篇 §6 单出口）
+        // 回放行（real 模式快照单出口的原文，ThinkingLink 附 rowSeq）：全文成行、
+        // 非流式；rowId 用 rowSeq 保证确定性（回放与实时同走本归约，接线篇 §6
+        // 单出口）。两种形状同收（M-1）：
+        //   - 扁平（fixture/qmltest 直喂）：{role, text}
+        //   - JSONL v3 嵌套（真实业务 session.appendMessage 落盘原文）：
+        //     {message:{role, content}}——text 块提取成行文本；toolResult 归约成
+        //     工具行；system 等其余角色不入转录
         const seq = ev.rowSeq !== undefined ? String(ev.rowSeq) : String(Date.now());
-        if (ev.role === "user")
-            model.append(makeRow("user", { rowId: "u" + seq, text: ev.text || "", turnId: lastTurnId(model) }));
-        else if (ev.role === "assistant")
-            model.append(makeRow("assistant", { rowId: "a" + seq, text: ev.text || "", turnId: lastTurnId(model) }));
+        const nested = ev.message !== null && typeof ev.message === "object";
+        const role = nested ? ev.message.role : ev.role;
+        const text = nested ? _contentText(ev.message.content) : (ev.text || "");
+        const toolName = nested && ev.message.toolName ? String(ev.message.toolName) : "";
+        if (role === "user")
+            model.append(makeRow("user", { rowId: "u" + seq, text: text, turnId: lastTurnId(model) }));
+        else if (role === "assistant")
+            model.append(makeRow("assistant", { rowId: "a" + seq, text: text, turnId: lastTurnId(model) }));
+        else if (role === "toolResult")
+            model.append(makeRow("tool", {
+                rowId: "t" + seq, text: toolName,
+                toolName: toolName, toolKind: toolKindOf(toolName),
+                toolStatus: nested && ev.message.isError === true ? "failed" : "completed",
+                output: text, streaming: false, turnId: lastTurnId(model)
+            }));
         break;
     }
     case "message_update":
@@ -218,7 +315,13 @@ function reduce(model, ev) {
     }
     case "message_end": {
         const idx = draftIndex(model);
-        if (idx >= 0) model.setProperty(idx, "streaming", false);
+        if (idx >= 0) {
+            model.setProperty(idx, "streaming", false);
+            // B-4：assistant 落盘后 message_end 携 entryId——live 行改挂稳定
+            // 可解析 id（会话 entry id），run 落定后 fork/edit 立即可定位
+            if (ev.entryId !== undefined && ev.entryId !== null && String(ev.entryId) !== "")
+                model.setProperty(idx, "rowId", String(ev.entryId));
+        }
         break;
     }
     case "tool_execution_start": {
@@ -398,4 +501,18 @@ function _todoRowIndex(model) {
         if (r.kind === "todo" && r.rowId === "todo:latest") return i;
     }
     return -1;
+}
+
+// v3 message.content → 纯文本（string 直取；块数组取 text 块按序拼接，
+// 与业务 session.messageTextOf 同语义）
+function _contentText(content) {
+    if (typeof content === "string") return content;
+    if (!Array.isArray(content)) return "";
+    const texts = [];
+    for (let i = 0; i < content.length; i++) {
+        const b = content[i];
+        if (b !== null && typeof b === "object" && b.type === "text")
+            texts.push(String(b.text || ""));
+    }
+    return texts.join("\n");
 }

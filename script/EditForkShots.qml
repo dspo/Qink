@@ -11,7 +11,7 @@ import QtQuick.Controls.Basic
 import Steer
 
 ApplicationWindow {
-    id: win
+    id: root
 
     width: 560
     height: 420
@@ -30,9 +30,9 @@ ApplicationWindow {
     }
 
     function shoot() {
-        if (win.shotPath !== "") {
+        if (root.shotPath !== "") {
             board.grabToImage(function(result) {
-                console.log("SHOT", win.shotPath, "saved:", result.saveToFile(win.shotPath))
+                console.log("SHOT", root.shotPath, "saved:", result.saveToFile(root.shotPath))
                 Qt.quit()
             })
         } else {
@@ -113,7 +113,7 @@ ApplicationWindow {
         xhr.onreadystatechange = function() {
             if (xhr.readyState === XMLHttpRequest.DONE) {
                 try {
-                    win.cfg = JSON.parse(xhr.responseText)
+                    root.cfg = JSON.parse(xhr.responseText)
                 } catch (e) {
                     console.warn("editfork config 解析失败", xhr.responseText)
                 }
@@ -129,13 +129,13 @@ ApplicationWindow {
         id: boot
         interval: 120
         onTriggered: {
-            if (win.step === "editing") {
+            if (root.step === "editing") {
                 userActions.editing = true
-            } else if (win.step === "forkmenu") {
+            } else if (root.step === "forkmenu") {
                 userActions.overlayHost = board
                 userActions.openForkMenu()
 
-            } else if (win.step === "rewind") {
+            } else if (root.step === "rewind") {
                 turnActions.overlayHost = board
                 turnActions.openRewindConfirm()
             }
@@ -147,6 +147,6 @@ ApplicationWindow {
     Timer {
         id: shootTimer
         interval: 250
-        onTriggered: win.shoot()
+        onTriggered: root.shoot()
     }
 }

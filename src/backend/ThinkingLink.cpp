@@ -7,6 +7,7 @@
 
 #include <QtConcurrent>
 #include <QDir>
+#include <QFileInfo>
 #include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -242,6 +243,8 @@ ThinkingLink::ThinkingLink(QObject *parent) : QObject(parent) {
     // 存活期经 set_access 命令 + world 围栏 toggle 即时生效）。
     m_accessMode = qEnvironmentVariable("STEER_THINKING_ACCESS") == QLatin1String("full")
                        ? QStringLiteral("full") : QStringLiteral("sandbox");
+    // 推理力度初值（fix6）：缺省 off（business 缺省 = 不注入 thinking，零行为变化）。
+    m_effort = QStringLiteral("off");
 }
 
 ThinkingLink::~ThinkingLink() {
@@ -336,6 +339,20 @@ void ThinkingLink::open(const QString &sessionId, const QString &workspaceRoot) 
     m_active = slotPtr;
     slotPtr->unread = false;
     slotPtr->failed = false;
+    // 会话目录首建（真机审查：jsonl::Append 只 O_CREAT 不建父目录，CLI 路径有
+    // mkpath 而链接路径没有——目录缺失时业务首条落盘即 fatal、转录空挂横幅）。
+    // 评审 A2：失败发射必须在入槽/置 active 之后——否则 failed 随 unique_ptr
+    // 析构蒸发、stateChanged 走空 active 分支，UI 失败横幅不可达（静默吞）。
+    const QString sessionsDir = QFileInfo(slotPtr->jsonlPath).absolutePath();
+    if (!QDir().mkpath(sessionsDir)) {
+        slotPtr->failed = true;
+        emit event(QStringLiteral("link_error"),
+                   QVariantMap{{"message",
+                                QStringLiteral("sessions dir create failed: %1")
+                                    .arg(sessionsDir)}});
+        emitStateChanged();
+        return;
+    }
     emitStateChanged();
 
     // 断档 resync 面（方案 §11）：UI 重 open → 先给快照，再续跑同一 JSONL。
@@ -411,6 +428,9 @@ void ThinkingLink::startSession(SessionSlot &slot) {
     // cfg.access 定初值）；缺省 sandbox 零行为变化。真源为 m_accessMode（运行期
     // 可切换：已存活会话走 set_access 命令，新会话在此读成员拿当前值）。
     config["access"] = m_accessMode.toStdString();
+    // 推理力度（fix6）：新会话带初值（缺省 off = 不注入 thinking，零行为变化）；
+    // 已存活会话运行期走 set_effort 命令即时生效。
+    config["reasoningEffort"] = m_effort.toStdString();
     // 审批模式（P3a，方案 §3.3）：STEER_THINKING_APPROVAL=ask 启用交互审批（业务
     // ApprovalGate 发 control_request 经 event 信号外发，approve 命令回流决策）；
     // 缺省 sandbox 围栏内自动放行（默认模式零行为变化）。open() 冻结契约签名不变。
@@ -524,7 +544,10 @@ void ThinkingLink::sweepSettled() {
         SessionSlot *slot = it->second.get();
         // 落定后业务不再 emit（worker 线程 happens-before），槽位可安全回收；
         // 缓冲残尾已在本 tick 上文排空。
-        if (slot->handle != nullptr && slot->handle->entry_settled()) {
+        // mkpath 失败槽（failed=true、handle=null）无业务落定信号，一并回收
+        //（五轮评审 minor2：否则 activeSessions 永不归零）
+        if ((slot->handle == nullptr && slot->failed)
+                || (slot->handle != nullptr && slot->handle->entry_settled())) {
             closeSlot(*slot);
             removedActive = removedActive || (slot == m_active);
             it = m_sessions.erase(it);
@@ -694,7 +717,10 @@ void ThinkingLink::retryTurn(const QString &turnId) {
 void ThinkingLink::forkFromRow(const QString &fromRowId) {
     QJsonObject cmd;
     cmd.insert("cmd", QStringLiteral("fork_session"));
-    cmd.insert("fromRowId", fromRowId);
+    // 评审 B-4：空串 = 「全量副本」语义——不插字段，走业务缺省 leaf 全量副本
+    //（插了空串 dispatch 会当显式截断点解析 → unknown_row，菜单项 100% 失败）
+    if (!fromRowId.isEmpty())
+        cmd.insert("fromRowId", fromRowId);
     pushCommand(QString::fromUtf8(QJsonDocument(cmd).toJson(QJsonDocument::Compact)));
 }
 
@@ -720,12 +746,14 @@ void ThinkingLink::requestCommands() {
 }
 
 void ThinkingLink::setApprovalMode(const QString &mode) {
-    // 审批模式运行期切换（P3 泳道 J，方案 §3.3 ApprovalGate）：非法值不静默归一
-    // （与 dispatch set_approval 的校验同口径），保持原值；同值幂等不重发命令。
-    const QString next = mode == QLatin1String("ask") ? QStringLiteral("ask")
-                                                      : QStringLiteral("sandbox");
-    if (next == m_approvalMode) return;
-    m_approvalMode = next;
+    // 审批模式运行期切换（P3 泳道 J，方案 §3.3 ApprovalGate）：合法档 = ask/sandbox
+    //（dispatch set_approval 校验同口径）。三档纪律统一（N-6，评审 B1 裁决，与
+    // setAccessMode/setEffort 同口径）：非法入参严格 return 保持原值，不静默归一
+    // 覆盖现值；同值幂等不重发命令。QML 调用面只传合法枚举（已核）。
+    if (mode != QLatin1String("ask") && mode != QLatin1String("sandbox"))
+        return;
+    if (mode == m_approvalMode) return;
+    m_approvalMode = mode;
     emit approvalModeChanged();
     // 已存活会话运行期生效：PostCommand{cmd:"set_approval", mode} → 业务 dispatch
     // → ApprovalGate.setMode（allow_session 记忆跨切换保留）。新 open 的会话经
@@ -738,18 +766,19 @@ void ThinkingLink::setApprovalMode(const QString &mode) {
 }
 
 void ThinkingLink::setAccessMode(const QString &mode) {
-    // 访问模式二档运行期切换（sendWithMode 面）：宿主面归一到安全缺省（非 "full"
-    // 一律 sandbox——fail-closed），严格拒绝在业务 dispatch 侧（set_access 校验同
-    // 口径）；同值幂等不重发命令。
-    const QString next = mode == QLatin1String("full") ? QStringLiteral("full")
-                                                       : QStringLiteral("sandbox");
-    if (next == m_accessMode) return;
-    m_accessMode = next;
+    // 访问模式二档运行期切换（sendWithMode 面）：合法档 = full/sandbox（dispatch
+    // set_access 校验同口径）。三档纪律统一（N-6，评审 B1 裁决，与 setApprovalMode/
+    // setEffort 同口径）：非法入参严格 return 保持原值，不静默归一覆盖现值；同值
+    // 幂等不重发命令。QML 调用面只传合法枚举（已核）；业务 dispatch 侧另有严格校验。
+    if (mode != QLatin1String("full") && mode != QLatin1String("sandbox"))
+        return;
+    if (mode == m_accessMode) return;
+    m_accessMode = mode;
     emit accessModeChanged();
     // 围栏 toggle（宿主资产，直调世界）：sandbox = fence 开（现状）；full = fence 关
     //（读/写/Exec cwd 不再 workspace confinement——OS 权限仍为界，非 OS 沙箱）。
     // Pi 配置只读根在世界内部恒守（full 仍只读）；key/凭据面不受影响。
-    if (m_world) m_world->SetFenceEnabled(next != QLatin1String("full"));
+    if (m_world) m_world->SetFenceEnabled(mode != QLatin1String("full"));
     // 已存活会话运行期生效：PostCommand{cmd:"set_access", mode} → 业务 dispatch →
     // gate.setAccessFull（full 自动放行；切回 sandbox 恢复 approvalMode 节奏）。
     // 新 open 的会话经 startSession config["access"] 读同一成员拿当前值。无活跃
@@ -757,6 +786,29 @@ void ThinkingLink::setAccessMode(const QString &mode) {
     QJsonObject cmd;
     cmd.insert("cmd", QStringLiteral("set_access"));
     cmd.insert("mode", m_accessMode);
+    pushCommand(QString::fromUtf8(QJsonDocument(cmd).toJson(QJsonDocument::Compact)));
+}
+
+void ThinkingLink::setEffort(const QString &level) {
+    // 推理力度运行期切换（fix6）：合法档 = off/low/medium/high/max（业务 effort.ts
+    // EFFORT_BUDGET 键同源；dispatch set_effort 严格校验同口径）。三档纪律统一
+    //（N-6，评审 B1 裁决，与 setApprovalMode/setAccessMode 同口径）：非法入参严格
+    // return 保持原值，不静默归一覆盖现值；同值幂等不重发命令。QML 调用面只传合法
+    // 枚举（Composer effortMenu 五档 + effortLabels 白名单守卫，已核）。
+    if (level != QLatin1String("off") && level != QLatin1String("low")
+            && level != QLatin1String("medium") && level != QLatin1String("high")
+            && level != QLatin1String("max"))
+        return;
+    if (level == m_effort) return;
+    m_effort = level;
+    emit effortChanged();
+    // 已存活会话运行期生效：PostCommand{cmd:"set_effort", effort} → 业务 dispatch
+    // → cfg.reasoningEffort 写回（buildBody 每请求现取，下一请求即生效）+ 
+    // effort_changed 事件回流。新 open 的会话经 startSession config["reasoningEffort"]
+    // 读同一成员拿当前值。无活跃会话时仅翻转真源（选择钮即时联动）。
+    QJsonObject cmd;
+    cmd.insert("cmd", QStringLiteral("set_effort"));
+    cmd.insert("effort", m_effort);
     pushCommand(QString::fromUtf8(QJsonDocument(cmd).toJson(QJsonDocument::Compact)));
 }
 

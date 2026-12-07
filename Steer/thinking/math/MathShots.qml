@@ -6,7 +6,7 @@ import Steer
 // 运行方式见 script/thinking-shots.sh 同款 bench 拷贝 + qml 工具直跑；
 // 产物落 build/shots/mathmermaid/math16.png（进程 CWD 相对路径）。
 Window {
-    id: win
+    id: root
 
     width: 1040
     height: list.y + list.implicitHeight + 40
@@ -46,11 +46,11 @@ Window {
 
             x: 32
             y: 32
-            width: win.width - 64
+            width: root.width - 64
             spacing: 10
 
             Repeater {
-                model: win.cases
+                model: root.cases
 
                 delegate: Rectangle {
                     id: card

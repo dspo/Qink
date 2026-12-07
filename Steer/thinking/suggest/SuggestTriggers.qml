@@ -17,7 +17,7 @@ import "SuggestSources.js" as Mock
 //
 // widget 侧单源形状分支/代际防闪空/高度帽语义见 SuggestWidget.qml 头注。
 QtObject {
-    id: suggestTriggers
+    id: root
 
     /** Composer 直接绑定 SuggestWidget.triggers 的注册表 */
     readonly property var triggers: [
@@ -97,10 +97,10 @@ QtObject {
             interval: 200
             onTriggered: {
                 if (ThinkingPort.mockMode) {
-                    if (suggestTriggers.fileSource.pendingCb !== null)
-                        suggestTriggers.fileSource.pendingCb(Mock.fileItems(suggestTriggers.fileSource.pendingQuery))
+                    if (root.fileSource.pendingCb !== null)
+                        root.fileSource.pendingCb(Mock.fileItems(root.fileSource.pendingQuery))
                 } else {
-                    ThinkingPort.requestFiles(suggestTriggers.fileSource.pendingQuery)
+                    ThinkingPort.requestFiles(root.fileSource.pendingQuery)
                 }
             }
         }
@@ -132,7 +132,7 @@ QtObject {
     // QtObject 无子对象属性，按 ThinkingPort.linkForward 同款以 property 持有（兼防 GC）
     property Connections portLink: Connections {
         target: ThinkingPort
-        function onCommandsReady(list) { suggestTriggers.commandSource.onCommandsReady(list) }
-        function onFilesReady(query, list) { suggestTriggers.fileSource.onFilesReady(query, list) }
+        function onCommandsReady(list) { root.commandSource.onCommandsReady(list) }
+        function onFilesReady(query, list) { root.fileSource.onFilesReady(query, list) }
     }
 }

@@ -11,15 +11,17 @@ import Steer
 //           "text": "输入框种子文本", "focus": true|false,
 //           "modelPopup": true|false, "accessMenu": true|false,
 //           "accessMode": "full"|"sandbox", "sendMode": "interrupt"|"steer"|"queue",
+//           "effort": "off|low|medium|high|max", "effortMenu": true|false,
 //           "busy": true|false, "queue": ["待发1", "待发2"], "queueExpanded": true|false,
-//           "models": [{provider, id, name, ...}] }
+//           "models": [{provider, id, name, ...}], "quote": {text, anchors, ...},
+//           "width": 窗宽（缺省 880）, "height": 窗高（缺省 820） }
 // 模型清单/访问模式经 Composer 兜底面注入（bench 无 ThinkingLink 单例，
 // setAccessMode/accessMode 走本地镜像，与生产守卫路径同一渲染面）。
 ApplicationWindow {
-    id: win
+    id: root
 
-    width: 880
-    height: 820
+    width: winWidth
+    height: winHeight
     visible: true
     color: Theme.background
 
@@ -32,11 +34,19 @@ ApplicationWindow {
     readonly property bool modelPopupMode: cfg ? cfg.modelPopup === true : false
     readonly property bool accessMenuMode: cfg ? cfg.accessMenu === true : false
     readonly property string accessModeCfg: cfg ? (cfg.accessMode || "") : ""
+    // 推理力度选择器（fix6）：档位注入选 + 菜单开态帧
+    readonly property string effortCfg: cfg ? (cfg.effort || "") : ""
+    readonly property bool effortMenuMode: cfg ? cfg.effortMenu === true : false
     readonly property string sendModeCfg: cfg ? (cfg.sendMode || "") : ""
     readonly property bool busyMode: cfg ? cfg.busy === true : false
     readonly property var queueSeed: cfg && cfg.queue ? cfg.queue : []
     readonly property bool queueExpandedMode: cfg ? cfg.queueExpanded === true : false
     readonly property var modelsSeed: cfg && cfg.models ? cfg.models : []
+    // 批注 chip 注入（走 Composer.addQuote 托管通路，与生产「引用并批注」同路径）
+    readonly property var quoteSeed: cfg && cfg.quote ? cfg.quote : null
+    // 窗口尺寸可配（像素对齐对照用：卡宽对齐原型 640 逻辑宽，同尺度裁拼）
+    readonly property int winWidth: cfg && cfg.width ? cfg.width : 880
+    readonly property int winHeight: cfg && cfg.height ? cfg.height : 820
 
     title: "composer bench"
 
@@ -46,12 +56,12 @@ ApplicationWindow {
         xhr.onreadystatechange = function() {
             if (xhr.readyState === XMLHttpRequest.DONE) {
                 try {
-                    win.cfg = JSON.parse(xhr.responseText)
+                    root.cfg = JSON.parse(xhr.responseText)
                 } catch (e) {
                     console.warn("bench config 解析失败", xhr.responseText)
                 }
-                console.log("BENCH shot:", win.shotPath, "light:", win.light)
-                Theme.dark = !win.light
+                console.log("BENCH shot:", root.shotPath, "light:", root.light)
+                Theme.dark = !root.light
                 benchBoot.restart()
             }
         }
@@ -72,6 +82,9 @@ ApplicationWindow {
         interval: 16
         onTriggered: {
             if (benchLoader.item)
+                // Loader.item 静态类型 QObject，运行期实为 ThinkingSheet
+                //（TranscriptView 同款局部豁免约定）
+                // qmllint disable missing-property
                 benchLoader.item.begin()
             settle.restart()
         }
@@ -83,45 +96,66 @@ ApplicationWindow {
             Qt.quit()
             return
         }
+        // qmllint disable missing-property
         const c = s.composerItem
         // Composer 驱动（兜底面直注：bench 无 ThinkingLink，守卫走本地镜像）
         if (c !== null && c !== undefined) {
-            if (win.modelsSeed.length > 0) {
-                c.piModels = win.modelsSeed
+            if (root.modelsSeed.length > 0) {
+                c.piModels = root.modelsSeed
                 let cur = ""
-                for (let i = 0; i < win.modelsSeed.length; i++) {
-                    if (win.modelsSeed[i].current === true) {
-                        cur = win.modelsSeed[i].provider + "/" + win.modelsSeed[i].id
+                for (let i = 0; i < root.modelsSeed.length; i++) {
+                    if (root.modelsSeed[i].current === true) {
+                        cur = root.modelsSeed[i].provider + "/" + root.modelsSeed[i].id
                         break
                     }
                 }
                 c.piCurrent = cur
             }
-            if (win.accessModeCfg !== "")
-                c.setAccess(win.accessModeCfg)
-            if (win.seedText !== "")
-                c.inputArea.text = win.seedText
-            if (win.sendModeCfg !== "")
-                c.sendMode = win.sendModeCfg
-            if (win.busyMode)
+            if (root.accessModeCfg !== "")
+                c.setAccess(root.accessModeCfg)
+            if (root.effortCfg !== "")
+                c.setEffort(root.effortCfg)
+            if (root.seedText !== "")
+                c.inputArea.text = root.seedText
+            if (root.quoteSeed !== null)
+                c.addQuote(root.quoteSeed)
+            if (root.sendModeCfg !== "")
+                c.sendMode = root.sendModeCfg
+            if (root.busyMode)
+                // qmllint disable missing-property
                 s.busy = true
-            if (win.queueSeed.length > 0) {
+            if (root.queueSeed.length > 0) {
                 const items = []
                 const modes = ["interrupt", "steer", "queue"]
-                for (let i = 0; i < win.queueSeed.length; i++)
+                for (let i = 0; i < root.queueSeed.length; i++)
                     items.push({ id: "mq" + (i + 1), lane: i === 0 ? "steering" : "follow_up",
-                                 text: win.queueSeed[i], mode: modes[i % 3] })
+                                 text: root.queueSeed[i], mode: modes[i % 3] })
+                // qmllint disable missing-property
                 s.queueItems = items
-                s.queuePanel.expanded = win.queueExpandedMode
+                // qmllint disable missing-property
+                s.queuePanel.expanded = root.queueExpandedMode
             }
-            if (win.focusMode)
+            if (root.focusMode)
                 c.inputArea.forceActiveFocus()
-            if (win.modelPopupMode)
+            if (root.modelPopupMode)
                 c.openModelPicker()
-            if (win.accessMenuMode)
+            if (root.accessMenuMode)
                 c.openAccessMenu()
+            if (root.effortMenuMode)
+                c.openEffortMenu()
         }
         settle2.restart()
+    }
+
+    // Popup 宿主 overlay：contentItem 下 Loader 之外的 child（菜单 Popup 的
+    // parentItem 即它）
+    function overlayItem() {
+        for (let i = 0; i < root.contentItem.children.length; i++) {
+            const c = root.contentItem.children[i]
+            if (c !== benchLoader)
+                return c
+        }
+        return root.contentItem
     }
 
     function shoot() {
@@ -130,11 +164,16 @@ ApplicationWindow {
             Qt.quit()
             return
         }
-        if (win.shotPath !== "") {
+        if (root.shotPath !== "") {
             // 抓 sheet：模型面板为 inline Item（SuggestWidget 同构，非 Popup），
-            // 与 root 同坐标系，sheet 抓图可达
-            s.grabToImage(function(result) {
-                console.log("SHOT", win.shotPath, "saved:", result.saveToFile(win.shotPath))
+            // 与 root 同坐标系，sheet 抓图可达；菜单帧（accessMenu/effortMenu）是
+            // Popup——挂在窗口 overlay，不在 sheet 子树，须抓 overlay Item
+            //（contentItem 整体抓图在部分平台/后端回调不返回，overlay 是
+            // contentItem 下 Loader 之外的宿主 Item，grabToImage 可达）
+            const target = (root.accessMenuMode || root.effortMenuMode)
+                ? root.overlayItem() : s
+            target.grabToImage(function(result) {
+                console.log("SHOT", root.shotPath, "saved:", result.saveToFile(root.shotPath))
                 Qt.quit()
             })
         } else {
@@ -146,18 +185,18 @@ ApplicationWindow {
     Timer {
         id: settle
         interval: 900
-        onTriggered: win.finish()
+        onTriggered: root.finish()
     }
     Timer {
         id: settle2
         interval: 400
-        onTriggered: win.shoot()
+        onTriggered: root.shoot()
     }
 
     Loader {
         id: benchLoader
         anchors.fill: parent
-        active: win.cfg !== null
+        active: root.cfg !== null
         sourceComponent: sheetComp
     }
 

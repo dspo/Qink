@@ -6,7 +6,9 @@
 //   QT_QPA_PLATFORM=offscreen ./build/math_doc_test
 // 也注册进 ctest（ctest -R math_doc）。
 #include <QClipboard>
+#include <QDir>
 #include <QEventLoop>
+#include <QFile>
 #include <QGuiApplication>
 #include <QImage>
 #include <QTemporaryDir>
@@ -229,6 +231,196 @@ int main(int argc, char **argv)
     check(qAbs(fmtBorrow.property(MathObjectHandler::PropWidth).toDouble() - 54.0) < 0.01,
           "借用条目几何与反色档一致");
     check(doc->pendingCount() > 0, "跨色借用的目标新键已进渲染队列");
+
+    // ---- 条目 LRU（残差②收口）：容量 256，超限最久未用出驻 ----
+    // 独立实例隔离前面用例的登记；264 个不同 tex（256 + 8）注册后最老 8 键
+    // 应被淘汰——老键 setHtml 回占位并重发渲染请求，新键在驻直接命中
+    MathDoc lruDocObj;
+    MathDoc *lruDoc = &lruDocObj;
+    lruDoc->setFontPixels(16.0);
+    const QString lruPng = writePng(dir, QStringLiteral("lru.png"), QColor(0, 0, 0, 0));
+    for (int i = 0; i < 264; ++i) {
+        lruDoc->registerRendered(QStringLiteral("lrutex%1").arg(i), 16.0, false, false, lruPng,
+                                 42, 14, 11, 4);
+    }
+    QTextDocument lruTdOld;
+    const QString htmlLruOld = QStringLiteral(
+        "<p><span data-tex=\"lrutex0\">p</span></p>");
+    lruDoc->setHtmlDoc(&lruTdOld, htmlLruOld, false);
+    const QTextCharFormat fmtLruOld = firstObjectFormat(&lruTdOld);
+    check(fmtLruOld.property(MathObjectHandler::PropPng).toString().isEmpty(),
+          "被淘汰最老键回占位（无 png 路径）");
+    check(lruDoc->pendingCount() > 0, "被淘汰键重发渲染请求（可回注重建）");
+    const int pendingAfterOld = lruDoc->pendingCount();
+    QTextDocument lruTdNew;
+    const QString htmlLruNew = QStringLiteral(
+        "<p><span data-tex=\"lrutex263\">p</span></p>");
+    lruDoc->setHtmlDoc(&lruTdNew, htmlLruNew, false);
+    const QTextCharFormat fmtLruNew = firstObjectFormat(&lruTdNew);
+    check(fmtLruNew.property(MathObjectHandler::PropPng).toString()
+              == QFileInfo(lruPng).absoluteFilePath(),
+          "最新键在驻直接命中（真图路径）");
+    check(lruDoc->pendingCount() == pendingAfterOld, "命中键不再进渲染队列");
+    check(lruDoc->entryCount() == 256, "渲染条目 LRU 收敛到容量上限");
+
+    // ---- 条目 LRU 覆盖占位路径（M-3 收口）：黑图重试耗尽降级的占位条目
+    // 同样 touch+evict——反复失败的不同 tex 无界增长不再可能，且全占位
+    // 场景淘汰路径不撞空 touch 表（对 end() 解引用 UB）
+    // 独立实例隔离；每键黑图重试 3 次耗尽后第 4 次登记降级占位
+    MathDoc phDocObj;
+    MathDoc *phDoc = &phDocObj;
+    phDoc->setFontPixels(16.0);
+    const QString phBlack = writePng(dir, QStringLiteral("ph_black.png"), QColor(0, 0, 0, 255));
+    constexpr int kPhTexCount = 300; // 256 上限 + 44 个溢出键
+    for (int i = 0; i < kPhTexCount; ++i) {
+        const QString tex = QStringLiteral("phtex%1").arg(i);
+        for (int attempt = 0; attempt < 4; ++attempt)
+            phDoc->registerRendered(tex, 16.0, false, false, phBlack, 42, 14, 11, 4);
+        check(phDoc->pendingCount() == 0,
+              QStringLiteral("占位键 %1 登记后不滞留渲染队列").arg(i));
+    }
+    check(phDoc->entryCount() == 256, "占位路径同入 LRU：条目数收敛到容量上限");
+    QTextDocument phTdEvicted;
+    const QString htmlPhEvicted = QStringLiteral(
+        "<p><span data-tex=\"phtex0\">p</span></p>");
+    phDoc->setHtmlDoc(&phTdEvicted, htmlPhEvicted, false);
+    check(phDoc->pendingCount() == 1, "被淘汰占位键回占位并重发渲染请求");
+    QTextDocument phTdResident;
+    const QString htmlPhResident = QStringLiteral(
+        "<p><span data-tex=\"phtex%1\">p</span></p>").arg(kPhTexCount - 1);
+    phDoc->setHtmlDoc(&phTdResident, htmlPhResident, false);
+    check(phDoc->pendingCount() == 1, "在驻占位键直接命中（不再进渲染队列）");
+
+    // ---- 注册表防悬垂（I-1 收口）：delegate 销毁后 relayout 不解引用悬垂
+    // 文档（复用池回收/页面卸载场景）；QPointer 自动置空 + 压实后注册面可复用
+    MathDoc ghostDocObj;
+    MathDoc *ghostDoc = &ghostDocObj;
+    ghostDoc->setFontPixels(16.0);
+    auto *ghostTd = new QTextDocument();
+    const QString ghostHtml = QStringLiteral("<p><span data-tex=\"E=mc^2\">p</span></p>");
+    ghostDoc->setHtmlDoc(ghostTd, ghostHtml, false);
+    check(ghostDoc->objectCountDoc(ghostTd) == 1, "销毁前对象已在文档");
+    const QString ghostPng = writePng(dir, QStringLiteral("ghost.png"), QColor(0, 0, 0, 0));
+    delete ghostTd; // delegate 销毁：注册表只剩 QPointer 空引用
+    ghostDoc->registerRendered(QStringLiteral("E=mc^2"), 16.0, false, false, ghostPng, 42, 14,
+                               11, 4); // 回注触发 relayoutPlaceholders 扫描注册表
+    check(true, "delegate 销毁后 relayout 不崩（空引用跳过不解引用）");
+    QTextDocument ghostFreshTd;
+    check(ghostDoc->setHtmlDoc(&ghostFreshTd, ghostHtml, false) == 1,
+          "压实后注册面可复用（新文档正常接线）");
+    check(ghostDoc->objectCountDoc(&ghostFreshTd) == 1, "新文档对象计数 1");
+
+    // ---- renderer 选举/让位广播（测试缺口 1，C2-D-001）----
+    {
+        MathDoc rdoc;
+        int rendererSignals = 0;
+        QObject::connect(&rdoc, &MathDoc::rendererChanged,
+                         [&rendererSignals]() { ++rendererSignals; });
+        QObject a;
+        QObject b;
+        check(rdoc.renderer() == nullptr, "renderer 初始为空");
+        check(!rdoc.acquireRenderer(nullptr), "acquireRenderer(null) 拒绝");
+        check(rdoc.acquireRenderer(&a), "首个注册获胜");
+        check(rdoc.renderer() == &a, "renderer 真源 = 首个注册者");
+        check(rendererSignals == 1, "注册广播 rendererChanged 恰一次");
+        check(!rdoc.acquireRenderer(&b), "重复注册拒绝（唯一 renderer 已在位）");
+        check(rdoc.renderer() == &a, "拒绝后 renderer 不变");
+        check(rdoc.acquireRenderer(&a), "同对象重复 acquire 幂等返真");
+        check(rendererSignals == 1, "幂等 acquire 不重发广播");
+        rdoc.releaseRenderer(&b); // 非注册者 release 无效
+        check(rdoc.renderer() == &a, "非注册者 release 不动真源");
+        rdoc.releaseRenderer(&a);
+        check(rdoc.renderer() == nullptr, "注册者 release 让位");
+        check(rendererSignals == 2, "让位广播 rendererChanged");
+        check(rdoc.acquireRenderer(&b), "让位后闲置实例接管");
+        check(rdoc.renderer() == &b, "接管真源 = b");
+        // 注册者析构自动让位并广播（QPointer 置空 + destroyed 钩子）
+        auto *c = new QObject();
+        rdoc.releaseRenderer(&b);
+        check(rdoc.acquireRenderer(c), "b 让位后 c 注册");
+        const int sigBefore = rendererSignals;
+        delete c;
+        check(rdoc.renderer() == nullptr, "注册者析构自动让位（QPointer 置空）");
+        check(rendererSignals == sigBefore + 1, "析构让位广播 rendererChanged");
+    }
+
+    // ---- rejectPending 拒后可重请求（测试缺口 1，I-603）----
+    {
+        MathDoc jdoc;
+        jdoc.setFontPixels(16.0);
+        int requests = 0;
+        QObject::connect(&jdoc, &MathDoc::renderRequested,
+                         [&](const QString &, double, bool, bool) { ++requests; });
+        const QString alphaHtml = QStringLiteral(
+            "<p><span data-tex=\"\\alpha\">p</span></p>");
+        QTextDocument jtd;
+        jdoc.setHtmlDoc(&jtd, alphaHtml, false);
+        check(jdoc.pendingCount() == 1, "cache miss 进 pending");
+        check(requests == 1, "miss 发 renderRequested");
+        jdoc.rejectPending(QStringLiteral("\\alpha"), 16.0, false, false);
+        check(jdoc.pendingCount() == 0, "rejectPending 清键");
+        QTextDocument jtd2;
+        jdoc.setHtmlDoc(&jtd2, alphaHtml, false);
+        check(jdoc.pendingCount() == 1, "拒后同键可重请求（pending 不永久堵死）");
+        check(requests == 2, "重请求再发 renderRequested");
+    }
+
+    // ---- cacheFileKey 键级确定性（测试缺口 1，I-605）----
+    {
+        MathDoc kdoc;
+        const QString k1 = kdoc.cacheFileKey(QStringLiteral("E=mc^2"), 16.0, false, false);
+        check(k1 == kdoc.cacheFileKey(QStringLiteral("E=mc^2"), 16.0, false, false),
+              "同键 cacheFileKey 确定（同参恒同值）");
+        check(k1.size() == 16, "cacheFileKey 取 sha256 前 16 位");
+        check(k1 != kdoc.cacheFileKey(QStringLiteral("E=mc^2"), 16.5, false, false),
+              "字号档区分键");
+        check(k1 != kdoc.cacheFileKey(QStringLiteral("E=mc^2"), 16.0, true, false),
+              "display 区分键");
+        check(k1 != kdoc.cacheFileKey(QStringLiteral("E=mc^2"), 16.0, false, true),
+              "dark 区分键");
+        check(k1 != kdoc.cacheFileKey(QStringLiteral("E=mc^3"), 16.0, false, false),
+              "tex 区分键");
+        MathDoc kdoc2;
+        check(k1 == kdoc2.cacheFileKey(QStringLiteral("E=mc^2"), 16.0, false, false),
+              "cacheFileKey 跨实例确定（落盘文件名进程间稳定）");
+    }
+
+    // ---- I-2：PNG 原子收尾（tmp→rename）+ 残缺拒绝 ----
+    {
+        MathDoc adoc;
+        adoc.setFontPixels(16.0);
+        // 完整 PNG 登记：QSaveFile 重编码 commit 后最终路径仍完整可解码
+        const QString okPng = writePng(dir, QStringLiteral("atomic_ok.png"), QColor(0, 0, 0, 0));
+        adoc.registerRendered(QStringLiteral("\\beta"), 16.0, false, false, okPng, 42, 14, 11, 4);
+        check(adoc.entryCount() == 1, "完整 PNG 正常登记");
+        check(!QImage(okPng).isNull(), "原子收尾后最终路径 PNG 完整可解码");
+        check(QDir(dir.path()).entryList({QStringLiteral("atomic_ok.png.*")}, QDir::Files).isEmpty(),
+              "原子收尾无残留临时文件（commit 已 rename）");
+        // 残缺 PNG（截断头）：拒绝登记 + 重发渲染请求（坏文件永不进缓存灰框）
+        const QString badPng = dir.filePath(QStringLiteral("atomic_bad.png"));
+        {
+            QFile f(badPng);
+            check(f.open(QIODevice::WriteOnly), "残缺 PNG 夹具可写");
+            f.write("\x89PNG\r\n\x1a\n truncated garbage");
+            f.close();
+        }
+        int req = 0;
+        QObject::connect(&adoc, &MathDoc::renderRequested,
+                         [&](const QString &, double, bool, bool) { ++req; });
+        adoc.registerRendered(QStringLiteral("\\gamma"), 16.0, false, false, badPng, 42, 14, 11, 4);
+        check(adoc.entryCount() == 1, "残缺 PNG 拒绝登记（条目数不增）");
+        check(adoc.pendingCount() == 1 && req == 1, "残缺 PNG 重发渲染请求（可重渲覆写）");
+        // 重试耗尽降级占位（坏产物永不登记，pending 清键不堵死）
+        for (int i = 0; i < 3; ++i)
+            adoc.registerRendered(QStringLiteral("\\gamma"), 16.0, false, false, badPng,
+                                  42, 14, 11, 4);
+        check(adoc.pendingCount() == 0, "残缺重试耗尽 pending 清键");
+        QTextDocument atd;
+        adoc.setHtmlDoc(&atd, QStringLiteral("<p><span data-tex=\"\\gamma\">p</span></p>"), false);
+        const QTextCharFormat afmt = firstObjectFormat(&atd);
+        check(afmt.property(MathObjectHandler::PropPng).toString().isEmpty(),
+              "残缺耗尽降级占位（无 png 路径，不引用坏文件）");
+    }
 
     // copySelectionDoc 延迟覆盖路径不崩即过；offscreen 平台剪贴板为空壳，
     // 内容断言已由 selectionMarkdownDoc 内核覆盖

@@ -12,9 +12,12 @@
  * 画六面树/列表（LoadoutEditorFaces，交互语义见 init-loadout.tsx）——
  * editable=true 编辑态、editable=false（首条已定稿/历史会话）**同结构只读**
  * （编辑控件消失、折叠保留、分区头「已定稿·只读」锁标、已移除项剪除），
- * 警告/未信任区照旧；没有投影（旧后端/拉取未答）走原文本分支，一字不改。
+ * 分区头与警告段均可折叠（开合位在 init-loadout，定稿态默认全折叠）；
+ * 没有投影（旧后端/拉取未答）走原文本分支，一字不改。
  */
 import { signal } from "@preact/signals-core";
+import { useSignalEffect } from "@preact/signals-react";
+import { useRef } from "react";
 import { If, Text, View } from "../ui/nsh";
 import { Glyph } from "../ui/glyphs";
 import { SHEET_FONT } from "../ui/fonts";
@@ -25,7 +28,7 @@ import { loadoutFor } from "../store/loadout";
 import type { ResourcesBootState } from "../bridge/types";
 import { useReactive } from "../ui/reactive";
 import { extensionLabels } from "./extension-names";
-import { LoadoutEditorFaces } from "./init-loadout";
+import { clearSectionStates, LoadoutEditorFaces, sectionOpen, toggleSection } from "./init-loadout";
 
 /** 每个 session id 一个开合位（List 的 header 也会被窗口化，状态不放在行里） */
 const open = signal<Record<string, boolean>>({});
@@ -62,6 +65,53 @@ function BannerSection(props: { label: string; body: string }) {
   );
 }
 
+/**
+ * loadout 投影分支的警告段（可折叠，分区头同款交互）：头 = 「警告 N」+ 行尾
+ * caret（9px faint、aria-hidden 由 Glyph 自带），折叠只留头行；正文 = path\n
+ * message 逐条（pre-line 吃 \n，同 BannerSection）。开合位与六面分区同仓
+ * （sectionKey = "warnings"），缺省随 editable。未信任行与无投影时的原文
+ * 本分支不在此列——保持现状一字不改。
+ */
+function BannerWarningsSection(props: {
+  sessionId: string;
+  editable: boolean;
+  warnings: Array<{ path?: string; message: string }>;
+}) {
+  useReactive();
+  const label = t(K.banner.warnings, { count: props.warnings.length });
+  const open = sectionOpen(props.sessionId, "warnings", props.editable);
+  const toggle = () => toggleSection(props.sessionId, "warnings", props.editable);
+  return (
+    <View style={{ gap: 2 }}>
+      <View
+        testID="banner-warnings-head"
+        role="button"
+        accessibilityLabel={`${label}，${open ? t(K.session.loadout.sectionExpanded) : t(K.session.loadout.sectionCollapsed)}`}
+        accessibilityState={{ expanded: open }}
+        class="flex-row items-center gap-2 rounded-md px-0.5 py-1 hover:bg-hover focus-visible:bg-hover"
+        onPress={toggle}
+      >
+        <Text class="text-[13px] leading-[18px] text-muted-foreground" style={{ fontFamily: SHEET_FONT }}>
+          {label}
+        </Text>
+        <View style={{ flex: 1 }} />
+        <Glyph name={open ? "caret-down" : "caret-right"} size={9} tint={token("faint")} />
+      </View>
+      <If when={open}>
+        <Text
+          testID="banner-warnings-body"
+          class="text-[13px] leading-[18px] text-faint"
+          style={{ fontFamily: SHEET_FONT, fontWeight: 300, whiteSpace: "pre-line" }}
+        >
+          {props.warnings
+            .map((warning) => (warning.path ? `${warning.path}\n${warning.message}` : warning.message))
+            .join("\n")}
+        </Text>
+      </If>
+    </View>
+  );
+}
+
 export function SessionBanner(props: { sessionId: string; banner?: () => undefined }) {
   useReactive();
   const live = () => viewFor(props.sessionId);
@@ -94,6 +144,19 @@ export function SessionBanner(props: { sessionId: string; banner?: () => undefin
   // 初始化 loadout 明细（issue_24 两态同 UI）：有投影就画六面树/列表（editable
   // 驱动编辑态/定稿态只读），没有投影（旧后端/拉取未答）走原文本分支
   const loadout = () => loadoutFor(props.sessionId);
+  // 定稿转换：editable true→false 翻转（首条 prompt 受理）即清该会话的显式分
+  // 区开合记录——定稿一刻全部分区回到默认（全折叠，User 定案）。false→true
+  // 不会发生，不处理；历史会话 editable=false 起步、记录为空，天然全折叠。
+  // prev 带会话 id：横幅实例换会话复用时不把 A 的末态误判成 B 的翻转。
+  const prevSectionEditable = useRef<{ id: string; editable: boolean | undefined }>({ id: "", editable: undefined });
+  useSignalEffect(() => {
+    const editable = loadoutFor(props.sessionId)?.editable;
+    const before = prevSectionEditable.current;
+    prevSectionEditable.current = { id: props.sessionId, editable };
+    if (before.id === props.sessionId && before.editable === true && editable === false) {
+      clearSectionStates(props.sessionId);
+    }
+  });
   // 可折叠判据（review 修复）：boot 明细或 loadout 投影任一存在即可折叠——
   // role/hover/onPress/caret/明细门同用一个谓词，不再各算各的（有投影无
   // boot 明细的会话此前摘要行点了没反应、也不可见 caret）
@@ -158,16 +221,12 @@ export function SessionBanner(props: { sessionId: string; banner?: () => undefin
           if (faces) {
             const bootNow = boot();
             const warnings = bootNow?.skillWarnings ?? [];
+            const editableNow = loadout()?.editable === true;
             return (
               <View testID="session-banner-detail" style={{ gap: 8, paddingLeft: 12 }}>
-                <LoadoutEditorFaces sessionId={props.sessionId} faces={faces} editable={loadout()?.editable === true} />
+                <LoadoutEditorFaces sessionId={props.sessionId} faces={faces} editable={editableNow} />
                 <If when={warnings.length > 0}>
-                  <BannerSection
-                    label={t(K.banner.warnings, { count: warnings.length })}
-                    body={warnings
-                      .map((warning) => (warning.path ? `${warning.path}\n${warning.message}` : warning.message))
-                      .join("\n")}
-                  />
+                  <BannerWarningsSection sessionId={props.sessionId} editable={editableNow} warnings={warnings} />
                 </If>
                 <If when={bootNow && !bootNow.trusted}>
                   <Text class="text-[13px] leading-[18px] text-destructive" style={{ fontFamily: SHEET_FONT, fontWeight: 300 }}>

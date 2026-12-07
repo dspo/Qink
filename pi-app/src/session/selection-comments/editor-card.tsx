@@ -60,7 +60,9 @@ export function SelectionCommentEditorCard(props: SelectionCommentEditorCardProp
       card.style.top = `${position.top}px`;
     };
     place();
-    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(place);
+    // RO 道 rAF 让一帧再摆（照 ui/list 先例，与工具条同一套）：回调内同步写
+    // 布局虽不改自身尺寸，统一让帧杜绝观察通知级联（RO loop 控制台错误）
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => requestAnimationFrame(place));
     observer?.observe(card);
     return () => observer?.disconnect();
   }, [anchor]);

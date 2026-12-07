@@ -9,7 +9,7 @@ import "vendor/metrics-lookup.js" as FontMetrics
 // - 基线偏移取 KaTeX sigma/xi（sup1/sup2/sup3、sub1、supDrop/subDrop），
 //   cramped style 用 sup3，避免分母/根号内脚本被抬高。
 Item {
-    id: script
+    id: root
 
     property var node: null
     property real fontSize: 16
@@ -17,7 +17,6 @@ Item {
     property int scriptLevel: 0
     property bool cramped: false
     property color color: "#e8e8ea"
-    property bool dark: true
     property real fenceHeight: 0
 
     readonly property string tag: node && node.tag ? node.tag : "msup"
@@ -70,47 +69,48 @@ Item {
         supNode !== null ? Math.max(0, sup.implicitHeight - sup.mathBaseline - supShift) : 0,
         subNode !== null ? subShift + sub.implicitHeight - sub.mathBaseline : 0)
 
-    implicitWidth: Math.max(base.implicitWidth,
-        Math.max(supX + sup.implicitWidth, subX + sub.implicitWidth))
+    // 脚本侧宽度按非空条件计入（I-608）：msup 只计 sup、msub 只计 sub，
+    // 空侧不再以 0 参与取大（语义等价但消除对空 MathNode 度量的依赖）
+    readonly property real supExtent: supNode !== null ? supX + sup.implicitWidth : 0
+    readonly property real subExtent: subNode !== null ? subX + sub.implicitWidth : 0
+
+    implicitWidth: Math.max(base.implicitWidth, Math.max(supExtent, subExtent))
     implicitHeight: mathAscent + mathDescent
     readonly property real mathBaseline: mathAscent
 
     MathNode {
         id: base
-        node: script.baseNode
-        fontSize: script.fontSize
-        displayMode: script.displayMode
-        scriptLevel: script.scriptLevel
-        cramped: script.cramped
-        color: script.color
-        dark: script.dark
+        node: root.baseNode
+        fontSize: root.fontSize
+        displayMode: root.displayMode
+        scriptLevel: root.scriptLevel
+        cramped: root.cramped
+        color: root.color
         x: 0
-        y: script.mathAscent - mathBaseline
+        y: root.mathAscent - mathBaseline
     }
 
     MathNode {
         id: sup
-        node: script.supNode
-        fontSize: script.scriptSize
+        node: root.supNode
+        fontSize: root.scriptSize
         displayMode: false
-        scriptLevel: script.childLevel
-        cramped: script.cramped
-        color: script.color
-        dark: script.dark
-        x: script.supX
-        y: script.mathAscent - script.supShift - mathBaseline
+        scriptLevel: root.childLevel
+        cramped: root.cramped
+        color: root.color
+        x: root.supX
+        y: root.mathAscent - root.supShift - mathBaseline
     }
 
     MathNode {
         id: sub
-        node: script.subNode
-        fontSize: script.scriptSize
+        node: root.subNode
+        fontSize: root.scriptSize
         displayMode: false
-        scriptLevel: script.childLevel
-        cramped: script.cramped
-        color: script.color
-        dark: script.dark
-        x: script.subX
-        y: script.mathAscent + script.subShift - mathBaseline
+        scriptLevel: root.childLevel
+        cramped: root.cramped
+        color: root.color
+        x: root.subX
+        y: root.mathAscent + root.subShift - mathBaseline
     }
 }

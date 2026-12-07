@@ -1,0 +1,417 @@
+#pragma once
+// 自检共享夹具/工具：从 selftest.cpp 纯移动而来（static -> inline，
+// C++17 inline 变量/函数保证跨编译单元单实例，s_failures 计数语义不变）。
+// 各组合文件 include 本头；入口 run() 与持久化夹具仍在 selftest.cpp。
+#include <QGuiApplication>
+#include <QClipboard>
+#include <QDesktopServices>
+#include <QTextBlock>
+#include <QTextBlockFormat>
+#include <QCoreApplication>
+#include <QDir>
+#include <QTemporaryDir>
+#include <QProcess>
+#include <QImage>
+#include <QFile>
+#include <QFileInfo>
+#include <QQmlApplicationEngine>
+#include <QQuickItem>
+#include <QQuickTextDocument>
+#include <QQuickWindow>
+#include <QSGRendererInterface>
+#include <QStandardPaths>
+#include <QMouseEvent>
+#include <QPointer>
+#include <QSet>
+#include <QEventLoop>
+#include <QTimer>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QJsonArray>
+#include <QJSValue>
+#include <QDebug>
+#include <QDateTime>
+#include <QUrl>
+
+#include <algorithm>
+#include <cerrno>
+#include <functional>
+
+#if defined(Q_OS_UNIX)
+#include <signal.h>
+#include <sys/types.h>
+#endif
+
+#include "PiSessionLink.h"
+
+namespace SteerSelfTest {
+
+inline int s_failures = 0;
+
+inline void check(bool ok, const QString &what)
+{
+    qDebug().noquote() << (ok ? "PASS  " : "FAIL  ") << what;
+    if (!ok)
+        s_failures++;
+}
+
+
+inline QQuickItem *findItem(QQuickItem *parent, const QString &name)
+{
+    if (parent->objectName() == name)
+        return parent;
+    const auto children = parent->childItems();
+    for (QQuickItem *child : children) {
+        if (QQuickItem *hit = findItem(child, name))
+            return hit;
+    }
+    return nullptr;
+}
+
+inline QQuickItem *findRootItem(QQmlApplicationEngine *engine, const QString &name)
+{
+    for (QObject *root : engine->rootObjects()) {
+        if (QQuickItem *item = qobject_cast<QQuickItem *>(root); item && item->objectName() == name)
+            return item;
+        if (QQuickItem *item = qobject_cast<QQuickItem *>(root))
+            if (QQuickItem *hit = findItem(item, name))
+                return hit;
+    }
+    return nullptr;
+}
+
+// 调 QML 函数（QVariant 传参，0~2 个参数）
+inline QVariant call(QQuickItem *obj, const QString &method,
+                     const QVariant &a0 = {},
+                     const QVariant &a1 = {},
+                     int argc = 0)
+{
+    QVariant ret;
+    if (argc == 0)
+        QMetaObject::invokeMethod(obj, method.toUtf8().constData(), Q_RETURN_ARG(QVariant, ret));
+    else if (argc == 1)
+        QMetaObject::invokeMethod(obj, method.toUtf8().constData(), Q_RETURN_ARG(QVariant, ret),
+                                  Q_ARG(QVariant, a0));
+    else
+        QMetaObject::invokeMethod(obj, method.toUtf8().constData(), Q_RETURN_ARG(QVariant, ret),
+                                  Q_ARG(QVariant, a0), Q_ARG(QVariant, a1));
+    return ret;
+}
+
+// 三个参数的版本（SUBSESSION 组用：openSubsessionSheet(captainId, runId, title)）。
+// 不往 call() 上加参数：那里 argc 是第四个位置参，加参会让现有 ~百条调用把实参
+// 绑到 argc 上，整批编译错
+inline QVariant call3(QQuickItem *obj, const QString &method,
+                      const QVariant &a0, const QVariant &a1, const QVariant &a2)
+{
+    QVariant ret;
+    QMetaObject::invokeMethod(obj, method.toUtf8().constData(), Q_RETURN_ARG(QVariant, ret),
+                              Q_ARG(QVariant, a0), Q_ARG(QVariant, a1), Q_ARG(QVariant, a2));
+    return ret;
+}
+
+// 调返回 JS 数组的 QML 函数：QML 数组经 Q_RETURN_ARG(QVariant) 回来时是
+// QJSValue，需先 toVariant() 才转成 QVariantList（直接 toList() 为空）
+inline QVariantList callList(QQuickItem *obj, const QString &method)
+{
+    QVariant ret;
+    if (!QMetaObject::invokeMethod(obj, method.toUtf8().constData(), Q_RETURN_ARG(QVariant, ret)))
+        return {};
+    if (ret.metaType() == QMetaType::fromType<QJSValue>())
+        return ret.value<QJSValue>().toVariant().toList();
+    return ret.toList();
+}
+
+// 连接守卫：出作用域即断开。这里的信号连接都以长寿命的 selfTest 为上下文，
+// 会活到对象销毁；lambda 按引用捕获的若是块内局部变量，块结束后再来一次
+// 信号就是写已失效的栈（实测：P 组的 controlReply 记录器在 R 组的应答到达
+// 时踩到，破坏栈后表现为随机的段错误）。
+class ScopedConnection
+{
+public:
+    ScopedConnection() = default;
+    explicit ScopedConnection(QMetaObject::Connection connection)
+        : m_connection(std::move(connection))
+    {
+    }
+    ~ScopedConnection() { QObject::disconnect(m_connection); }
+
+    ScopedConnection(ScopedConnection &&) = default;
+    ScopedConnection &operator=(ScopedConnection &&) = default;
+    ScopedConnection(const ScopedConnection &) = delete;
+    ScopedConnection &operator=(const ScopedConnection &) = delete;
+
+private:
+    QMetaObject::Connection m_connection;
+};
+
+// T 组（可选）：模拟「开着对话页退出应用」。自检平时不进 app.exec()，
+// aboutToQuit 不会触发；这里进事件循环并立刻退出，让 aboutToQuit →
+// PiSessionLink::shutdown 真正跑一遍。随后 run() 带着开着的会话页返回，main
+// 销毁引擎——这一段若崩溃，进程以信号退出（如 139），所以本用例除下面的
+// PASS/FAIL 外还要求进程退出码为 0。
+inline void quitWithSheetOpen(PiSessionLink *link)
+{
+    QTimer::singleShot(0, QCoreApplication::instance(), &QCoreApplication::quit);
+    QCoreApplication::exec();
+    check(!link->running(), "QUIT：aboutToQuit 关停了后端，没有留下子进程");
+    qDebug().noquote() << "      （会话页保持打开，引擎销毁阶段的崩溃体现在进程退出码上）";
+}
+
+inline void pump(int ms = 60)
+{
+    QEventLoop loop;
+    QTimer::singleShot(ms, &loop, &QEventLoop::quit);
+    loop.exec();
+}
+
+// 轮询等待条件成立（子进程拉起/管道往返是异步的）
+inline bool waitUntil(const std::function<bool()> &cond, int timeoutMs = 5000)
+{
+    for (int waited = 0; waited < timeoutMs; waited += 20) {
+        if (cond())
+            return true;
+        pump(20);
+    }
+    return cond();
+}
+
+// 停后端并等退出，断言参与门槛：qputenv 只影响此后拉起的后端，各组冷启/
+// 收尾都依赖「旧进程确实没了」——前序组留活 link 时后续组会静默跑在旧进程
+// 上（SC 落回 stub、内容断言整片红即此坑）；停不干净整跑挂死，故 waitUntil
+// 结果不得丢弃。无条件 stop：stopBackend 兼清「握手失败不再自动重启」标记
+// （WAITFOCUS 组靠它真实拉起）
+inline void stopBackendAndWait(PiSessionLink *link, const QString &what)
+{
+    if (!link)
+        return;
+    link->stopBackend();
+    check(waitUntil([&] { return !link->running(); }, 5000), what);
+}
+
+// ---- 合成鼠标（直达 QQuickWindow 投递，走标准 item 交付）----
+inline void mousePress(QQuickWindow *win, const QPointF &p)
+{
+    QMouseEvent ev(QEvent::MouseButtonPress, p, p, win->mapToGlobal(p),
+                   Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+    QGuiApplication::sendEvent(win, &ev);
+}
+inline void mouseMove(QQuickWindow *win, const QPointF &p)
+{
+    QMouseEvent ev(QEvent::MouseMove, p, p, win->mapToGlobal(p),
+                   Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+    QGuiApplication::sendEvent(win, &ev);
+}
+inline void mouseRelease(QQuickWindow *win, const QPointF &p)
+{
+    QMouseEvent ev(QEvent::MouseButtonRelease, p, p, win->mapToGlobal(p),
+                   Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+    QGuiApplication::sendEvent(win, &ev);
+}
+
+// 页签 i 的中心（画布坐标）：常量取 ui.tsx switcher（Theme sw*）
+inline QPointF tabCenter(QQuickItem *canvas, qreal canvasW, int i, int n)
+{
+    const qreal tw = call(canvas, "tabWidthFor", canvasW - 3, n, 2).toReal();
+    const qreal x = 7 + i * (tw + 2) + tw / 2;   // 起点 = swMargin 3 + swContentInset 4
+    return QPointF(x, 19);                        // 页签条中线（swLift 2 + inset 4 + pill 13）
+}
+
+// 枚举窗口里的真实页签委托（objectName "tab"），返回第 index 个的场景坐标中心。
+// 走视觉树：Repeater 委托的 QObject 父链不在 contentItem 之下，findChildren 不可靠。
+inline void collectItems(QQuickItem *parent, const QString &name, QList<QQuickItem *> &out)
+{
+    const auto children = parent->childItems();
+    for (QQuickItem *child : children) {
+        if (child->objectName() == name)
+            out.append(child);
+        collectItems(child, name, out);
+    }
+}
+
+inline void collectTabs(QQuickItem *parent, QList<QQuickItem *> &out)
+{
+    collectItems(parent, QLatin1String("tab"), out);
+}
+
+inline QPointF realTabCenter(QQuickWindow *window, int index)
+{
+    QList<QQuickItem *> tabs;
+    collectTabs(window->contentItem(), tabs);
+    QQuickItem *target = nullptr;
+    for (QQuickItem *item : tabs) {
+        if (item->property("index").toInt() == index) {
+            target = item;
+            break;
+        }
+    }
+    if (!target) {
+        qWarning() << "selftest: 找不到页签委托 index=" << index
+                   << " 共" << tabs.size() << "个";
+        return QPointF();
+    }
+    const QRectF r = target->boundingRect();
+    return target->mapToScene(r.center());
+}
+
+// 等页签委托数量与几何都就位（Repeater 重建 + 绑定 polish 是异步落地的）
+inline bool waitTabsSettled(QQuickWindow *window, int expectedCount, int timeoutMs = 2000)
+{
+    for (int waited = 0; waited < timeoutMs; waited += 10) {
+        QList<QQuickItem *> tabs;
+        collectTabs(window->contentItem(), tabs);
+        bool positioned = tabs.size() == expectedCount;
+        for (QQuickItem *item : tabs) {
+            if (item->property("index").toInt() < 0 || item->x() <= 0)
+                positioned = false;
+        }
+        if (positioned)
+            return true;
+        pump(10);
+    }
+    qWarning() << "selftest: 页签几何超时未就位";
+    return false;
+}
+
+// ShellStore.layout 本身就是根节点（{type:"tabs"|"split", ...}），
+// {zoom, root} 包裹只存在于 layouts[cid] 快照
+inline QJsonObject layout(QQuickItem *selfTest)
+{
+    return QJsonDocument::fromJson(call(selfTest, "layoutJson").toString().toUtf8()).object();
+}
+
+// ---- TERMINAL_SHEET 组辅助 ----
+
+// 递归找 objectName：QObject 孩子链（Menu/条目等 Popup 系的归属）与
+// childItems 视觉树（Repeater 委托只有视觉父子、QObject 父为空）都走——
+// 两棵树都覆盖才不漏。条目内联声明，菜单未打开时也已构造
+inline QObject *findNamedObject(QObject *root, const QString &name)
+{
+    if (root->objectName() == name)
+        return root;
+    const auto children = root->children();
+    for (QObject *child : children) {
+        if (QObject *hit = findNamedObject(child, name))
+            return hit;
+    }
+    if (QQuickItem *item = qobject_cast<QQuickItem *>(root)) {
+        const auto items = item->childItems();
+        for (QQuickItem *child : items) {
+            if (QObject *hit = findNamedObject(child, name))
+                return hit;
+        }
+    }
+    return nullptr;
+}
+
+// 在常驻 body 层按 objectName + handle.sheetId 精确定位某 sheet 的 body
+// （W 组同款：常驻层可能有前序容器的同名 body，找到第一个不算数）
+inline QQuickItem *findSheetBody(QQuickWindow *window, const QString &name,
+                                 const QString &sheetId)
+{
+    QQuickItem *found = nullptr;
+    std::function<void(QQuickItem *)> collect = [&](QQuickItem *item) {
+        if (found)
+            return;
+        if (item->objectName() == name) {
+            const QObject *h = item->property("handle").value<QObject *>();
+            if (h && h->property("sheetId").toString() == sheetId)
+                found = item;
+        }
+        for (QQuickItem *child : item->childItems())
+            collect(child);
+    };
+    collect(window->contentItem());
+    return found;
+}
+
+// 子进程已退出（收尸完成）：close/archive 的「无残留进程」断言。Windows 不做
+// 存活断言（句柄语义不同，pty_test 覆盖），恒真放行
+inline bool processGone(qint64 pid)
+{
+#if defined(Q_OS_UNIX)
+    if (pid <= 0)
+        return true;
+    return ::kill(static_cast<pid_t>(pid), 0) != 0 && errno == ESRCH;
+#else
+    Q_UNUSED(pid)
+    return true;
+#endif
+}
+
+// 子进程仍存活：「不驱逐」的存活断言（processGone 的反向）。只在 Unix 定义——
+// Windows 不做存活断言（句柄语义不同，pty_test 覆盖），调用点以 Q_OS_UNIX
+// 门控跳过该条 check，不能复用恒真的 processGone 取反
+#if defined(Q_OS_UNIX)
+inline bool processAlive(qint64 pid)
+{
+    return pid > 0 && ::kill(static_cast<pid_t>(pid), 0) == 0;
+}
+#endif
+
+inline QJsonObject layoutBefore(const QString &json)
+{
+    return QJsonDocument::fromJson(json.toUtf8()).object();
+}
+
+// 在布局树里找 nid 组的第 idx 个 sheet
+inline QString sheetIdIn(const QJsonObject &node, const QString &nid, int idx)
+{
+    if (node["nid"].toString() == nid) {
+        const QJsonArray s = node["sheets"].toArray();
+        return (idx >= 0 && idx < s.size()) ? s.at(idx).toString() : QString();
+    }
+    const QJsonArray kids = node["children"].toArray();
+    for (const auto &k : kids) {
+        const QString r = sheetIdIn(k.toObject(), nid, idx);
+        if (!r.isEmpty())
+            return r;
+    }
+    return QString();
+}
+
+// 指定源组的直调拖拽（跨多层树场景）
+inline void dragFromTo(QQuickItem *canvas, QQuickItem *selfTest,
+                       const QString &fromNid, int fromIdx, qreal tx, qreal ty)
+{
+    QVariantMap drag{
+        {"sheetId", sheetIdIn(layout(selfTest), fromNid, fromIdx)},
+        {"fromNid", fromNid},
+        {"fromIdx", fromIdx},
+    };
+    canvas->setProperty("drag", drag);
+    canvas->setProperty("dropSpec", call(canvas, "computeDrop", tx, ty, 2));
+    call(canvas, "performDrop");
+    call(canvas, "clearDrag");
+}
+
+// —— 拖拽管线：直调（不经鼠标）——
+inline void dragTo(QQuickItem *canvas, QQuickItem *selfTest,
+                   int fromIdx, const QPointF &toCanvas)
+{
+    const QString nid = call(selfTest, "activeNid").toString();
+    QVariantMap drag{
+        {"sheetId", layout(selfTest)["sheets"].toArray().at(fromIdx).toString()},
+        {"fromNid", nid},
+        {"fromIdx", fromIdx},
+    };
+    canvas->setProperty("drag", drag);
+    canvas->setProperty("dropSpec", call(canvas, "computeDrop", toCanvas.x(), toCanvas.y(), 2));
+    call(canvas, "performDrop");
+    call(canvas, "clearDrag");   // 复位走产品路径（空 QVariant 会变成 undefined，绕过 null 守卫）
+}
+
+// ---- 组合入口（定义见各 selftest_*.cpp，run() 调度）----
+int runPlaceholder(QQuickItem *selfTest);
+int runRestore(QQuickWindow *window, QQuickItem *selfTest);
+int runTerminate(QQuickItem *selfTest);
+int runThinkingSheet(QQuickWindow *window, QQuickItem *selfTest);
+int runScintillaFuzz(QQuickWindow *window, QQuickItem *selfTest, QQuickItem *canvas);
+int runThinkingApproval(QQuickWindow *window, QQuickItem *selfTest);
+int runCodespace(QQuickWindow *window, QQuickItem *selfTest);
+int runTerminalSheet(QQuickWindow *window, QQuickItem *selfTest);
+int runSubsession(QQuickWindow *window, QQuickItem *selfTest);
+void runShellGroups(QQuickWindow *window, QQuickItem *selfTest, QQuickItem *canvas);
+int runPiGroups(QQuickWindow *window, QQuickItem *selfTest);
+
+} // namespace SteerSelfTest

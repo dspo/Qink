@@ -1,6 +1,5 @@
 pragma ComponentBehavior: Bound
 import QtQuick
-import QtQuick.Controls.Basic
 import Steer
 
 // 泳道 G 视觉残差清零验收页（bench-only 产物台架）：md 块行内数学接线
@@ -9,7 +8,7 @@ import Steer
 // display Σ 基线探针（行内机制 B 对照块级 MathBlock）、0.5px 档栅格清晰度
 // 对照。自存截图到 build/shots/mathvisual/（CWD 相对路径，从 worktree 根跑）。
 Window {
-    id: win
+    id: root
 
     readonly property string outDir: "build/shots/mathvisual/"
 
@@ -24,6 +23,17 @@ Window {
     Component.onCompleted: {
         Theme.dark = false
         console.log("MATHVISUAL theme dark=" + Theme.dark + " background=" + Theme.background)
+    }
+
+    // MathCache 必须挂在可见场景里（隐藏页的子树无 scene graph 节点，
+    // grabToImage 拿不到图）——挪出视口。声明置于各页之前：唯一 renderer
+    // 所有权（D-601）归首个完成注册者，页内 MarkdownBlocks 惰性挂载的
+    // 缓存实例在完成波次晚于本实例，只会闲置
+    MathCache {
+        id: mathCache
+
+        x: -2000
+        y: -2000
     }
 
     // ---- ①② md 块行内数学：流动真路径 + copy 重建证明 ----
@@ -261,15 +271,8 @@ Window {
         }
     }
 
-    // MathCache 挂可见场景（隐藏页子树无 scene graph 节点，grabToImage
-    // 拿不到图）——挪出视口；MarkdownBlocks 内的按需缓存同样生效
-    MathCache {
-        id: mathCache
-
-        x: -2000
-        y: -2000
-    }
-
+    // MathCache 挂可见场景的实例已声明于页前（唯一 renderer 所有权，
+    // 见文件头注）；MarkdownBlocks 内的按需缓存实例闲置不抢注
     // ---- 就绪判定与截图编排 ----
     property int mermaidReady: 0
     // copy 重建回显（浅/深两阶段各采一次，一致性断言在 shell 层比对日志）
@@ -280,10 +283,10 @@ Window {
         target: MermaidService
 
         function onRendered(requestId, svgPath, width, height, cached, renderMs, flattenMs, error) {
-            win.mermaidReady++
+            root.mermaidReady++
             console.log("MATHVISUAL rendered #" + requestId + " " + width + "x" + height
                         + " cached=" + cached + (error !== "" ? " error=" + error : ""))
-            if (win.mermaidReady >= 4)
+            if (root.mermaidReady >= 4)
                 waitMaths.start()
         }
     }
@@ -293,15 +296,15 @@ Window {
 
         interval: 4500
         onTriggered: {
-            win.shoot(inlinePage, "md-inline-flow.png", inlinePage.height)
-            win.shoot(mermaidPage, "mermaid-dark-all.png", mermaidPage.height)
-            win.shoot(seqBlock, "mermaid-dark-sequence.png", seqBlock.implicitHeight)
-            win.shoot(classBlock, "mermaid-dark-class.png", classBlock.implicitHeight)
-            win.shoot(ganttBlock, "mermaid-dark-gantt.png", ganttBlock.implicitHeight)
-            win.shoot(stateBlock, "mermaid-dark-state.png", stateBlock.implicitHeight)
-            win.shoot(probePage, "sum-baseline-probe.png", probePage.height)
-            win.shoot(halfPixPage, "half-pixel-tiers.png", halfPixPage.height)
-            win.copyEchoLight = MathDoc.selectionMarkdown(
+            root.shoot(inlinePage, "md-inline-flow.png", inlinePage.height)
+            root.shoot(mermaidPage, "mermaid-dark-all.png", mermaidPage.height)
+            root.shoot(seqBlock, "mermaid-dark-sequence.png", seqBlock.implicitHeight)
+            root.shoot(classBlock, "mermaid-dark-class.png", classBlock.implicitHeight)
+            root.shoot(ganttBlock, "mermaid-dark-gantt.png", ganttBlock.implicitHeight)
+            root.shoot(stateBlock, "mermaid-dark-state.png", stateBlock.implicitHeight)
+            root.shoot(probePage, "sum-baseline-probe.png", probePage.height)
+            root.shoot(halfPixPage, "half-pixel-tiers.png", halfPixPage.height)
+            root.copyEchoLight = MathDoc.selectionMarkdown(
                 copyRich.textDocument, 0, copyRich.length)
             themeSwitch.start()
         }
@@ -337,10 +340,10 @@ Window {
 
         interval: 200
         onTriggered: {
-            win.copyEchoDark = MathDoc.selectionMarkdown(
+            root.copyEchoDark = MathDoc.selectionMarkdown(
                 copyRich.textDocument, 0, copyRich.length)
-            console.log("MATHVISUAL copy echo same=" + (win.copyEchoDark === win.copyEchoLight))
-            win.shoot(inlinePage, "md-inline-dark.png", inlinePage.height)
+            console.log("MATHVISUAL copy echo same=" + (root.copyEchoDark === root.copyEchoLight))
+            root.shoot(inlinePage, "md-inline-dark.png", inlinePage.height)
             doneTimer.start()
         }
     }
@@ -355,7 +358,7 @@ Window {
     function shoot(item, name, height) {
         const target = Qt.size(item.width, Math.max(60, height))
         item.grabToImage(function(result) {
-            const ok = result.saveToFile(win.outDir + name)
+            const ok = result.saveToFile(root.outDir + name)
             console.log("MATHVISUAL shot " + name + " -> " + (ok ? "saved" : "SAVE FAIL"))
         }, target)
     }

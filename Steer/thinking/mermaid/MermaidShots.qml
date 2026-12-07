@@ -5,7 +5,7 @@ import Steer
 // mermaid 块验收页（bench-only，不进应用 qrc）：6 个用例整页截图。
 // 产物落 build/shots/mathmermaid/mermaid6.png（进程 CWD 相对路径）。
 Window {
-    id: win
+    id: root
 
     width: 960
     height: pageColumn.implicitHeight + 64
@@ -13,7 +13,22 @@ Window {
     title: qsTr("Mermaid Native Blocks")
     color: Theme.background
 
-    Component.onCompleted: Theme.dark = true
+    Component.onCompleted: {
+        // I-5 兜底计时无条件启动（照 SuggestBench）：服务终态若不发 rendered
+        // （worker 异常/异步宏任务未落 done 表），wait-poll 永挂——30s 强制退出
+        forceGuard.restart()
+        Theme.dark = true
+    }
+
+    Timer {
+        id: forceGuard
+        interval: 30000
+        onTriggered: {
+            console.warn("MERMAID6 force-guard 超时：服务块未落定（servicePending cjk="
+                + cjkBlock.servicePending + " service=" + serviceBlock.servicePending + "）")
+            Qt.exit(1)
+        }
+    }
 
     function shotPath(name) {
         return "build/shots/mathmermaid/" + name
@@ -22,8 +37,8 @@ Window {
     Item {
         id: page
 
-        width: win.width
-        height: win.height
+        width: root.width
+        height: root.height
 
         Rectangle {
             anchors.fill: parent
@@ -126,11 +141,13 @@ Window {
                 width: pageColumn.width
                 spacing: 8
                 Text {
-                    text: qsTr("⑥ 不支持类型降级（sequenceDiagram）")
+                    text: qsTr("⑥ 全语法服务渲染（sequenceDiagram）")
                     color: Theme.mutedForeground
                     font.pixelSize: 12
                 }
                 MermaidBlock {
+                    id: serviceBlock
+
                     width: parent.width
                     height: implicitHeight
                     maxLayoutWidth: parent.width
@@ -140,16 +157,39 @@ Window {
         }
     }
 
+    // 就绪编排（I-307）：原生块布局先稳一拍，再轮询服务块 servicePending
+    // 归假（SVG 落位或降级），最后留一拍余量抓帧——服务首载约 0.6s+，
+    // 固定 1500ms 会抢跑出白板/占位帧
     Timer {
+        id: settle
         interval: 1500
         running: true
         repeat: false
+        onTriggered: waitService.start()
+    }
+
+    Timer {
+        id: waitService
+        interval: 250
+        repeat: true
+        onTriggered: {
+            if (cjkBlock.servicePending || serviceBlock.servicePending)
+                return
+            stop()
+            grabTimer.start()
+        }
+    }
+
+    Timer {
+        id: grabTimer
+        interval: 300
+        repeat: false
         onTriggered: {
             page.grabToImage(function (result) {
-                const pagePath = win.shotPath("mermaid6.png")
+                const pagePath = root.shotPath("mermaid6.png")
                 console.log("MERMAID6 page saved:", result.saveToFile(pagePath), pagePath)
                 cjkBlock.grabToImage(function (result2) {
-                    const cjkPath = win.shotPath("mermaid6-cjk.png")
+                    const cjkPath = root.shotPath("mermaid6-cjk.png")
                     console.log("MERMAID6 cjk saved:", result2.saveToFile(cjkPath), cjkPath)
                     Qt.exit(0)
                 })

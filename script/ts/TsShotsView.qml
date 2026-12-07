@@ -1,5 +1,8 @@
 pragma ComponentBehavior: Bound
 import QtQuick
+// TsShots 是 ts_shots_main.cpp qmlRegisterSingletonInstance 运行期注册的
+// C++ 模块（无 qmldir/qmltypes），qmllint 静态不可解析（局部豁免）
+// qmllint disable import
 import TsShots
 import "../../Steer/thinking/Highlight.js" as Highlight
 
@@ -98,6 +101,7 @@ Rectangle {
             ComparePanel {
                 title: "tree-sitter · javascript"
                 codeBg: root.codeBg
+                // qmllint disable unqualified
                 html: TsHighlighter.highlight(root.jsSample, "javascript", !root.light, root.tokens)
             }
             ComparePanel {
@@ -113,6 +117,7 @@ Rectangle {
             ComparePanel {
                 title: "tree-sitter · python"
                 codeBg: root.codeBg
+                // qmllint disable unqualified
                 html: TsHighlighter.highlight(root.pySample, "python", !root.light, root.tokens)
             }
             ComparePanel {

@@ -3,4 +3,25 @@
 # 用法/flags/env 契约不变：script/bundle-mac [-i] [-o] [-v] [out-dir]（out-dir 默认 dist），
 #   -i 安装到 /Applications，-o 打包后打开，-v 透传工具链原始输出，-h 帮助；
 #   MACDEPLOYQT 覆盖 macdeployqt 路径，NO_COLOR 去色。详见 script/bundle/index.ts。
-exec bun "$(cd "$(dirname "$0")" && pwd)/bundle/index.ts" "$@"
+bun "$(cd "$(dirname "$0")" && pwd)/bundle/index.ts" "$@" || exit $?
+# 许可随包校验（三轮评审阻断项 1，HPND/MIT 义务）：Scintilla License.txt 与
+# ghostty-vt LICENSE 必须在产物 bundle Resources/licenses/ 在场（根 CMakeLists
+# 许可段 target_sources + MACOSX_PACKAGE_LOCATION 收进构建 bundle，ditto 全量
+# 拷贝随之携带；此处 test -f 兜底，缺文件即打包失败）。-h 帮助路径无产物，跳过；
+# out-dir 解析与 cli.ts 同契约（缺省 dist，相对路径锚定仓库根，取最后一个位置参数）。
+for arg in "$@"; do
+    case "$arg" in -h|--help) exit 0 ;; esac
+done
+root="$(cd "$(dirname "$0")/.." && pwd)"
+out="$root/dist"
+for arg in "$@"; do
+    case "$arg" in -*) ;; *) out="$arg" ;; esac
+done
+case "$out" in /*) ;; *) out="$root/$out" ;; esac
+for f in "$out/Steer.app/Contents/Resources/licenses/License.txt" \
+         "$out/Steer.app/Contents/Resources/licenses/LICENSE"; do
+    if [ ! -f "$f" ]; then
+        printf 'bundle-mac: license missing from bundle: %s\n' "$f" >&2
+        exit 1
+    fi
+done

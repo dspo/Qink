@@ -23,7 +23,9 @@ Rectangle {
         }
     }
 
-    function _stepColor(isFinal, isError) {
+    // 步色：终态随会话状态（失败红 / 成功绿），过程步中性
+    //（D-704：原 isError 形参恒传 false，死参删除）
+    function _stepColor(isFinal) {
         if (isFinal) return status === "failed" ? Theme.destructive : Theme.up
         return Theme.mutedForeground
     }
@@ -73,9 +75,13 @@ Rectangle {
 
                     Text {
                         text: stepRow.isFinal ? "◇" : "T" + (stepRow.modelData.turn || "?")
-                        color: root._stepColor(stepRow.isFinal, false)
-                        font.pixelSize: 10
-                        font.bold: stepRow.isFinal
+                        color: root._stepColor(stepRow.isFinal)
+                        font {
+                            pixelSize: 10
+                            bold: stepRow.isFinal
+                            // I-207：ASCII 徽标（T3）跳过复杂整形
+                            preferShaping: false
+                        }
                     }
                     Text {
                         text: stepRow.isFinal
@@ -92,8 +98,9 @@ Rectangle {
                     height: implicitHeight
                     text: String(stepRow.modelData.text || "")
                     visible: text !== ""
-                    color: root._stepColor(stepRow.isFinal, false)
+                    color: root._stepColor(stepRow.isFinal)
                     font.pixelSize: 12
+                    textFormat: Text.PlainText
                     wrapMode: Text.WordWrap
                 }
             }

@@ -49,6 +49,8 @@ Rectangle {
     })
     // 主题轴入缓存键：双套主题各自的着色结果互不污染。
     // typeof 守卫供 qml 工具台架（thinking-shots 无 C++ 类型注册）回退词法器。
+    // segments 只是计算源（I-706）：委托模型走稳定 ListModel——数组身份
+    // 每 flush 都换，直接挂 Repeater 会全量重建段 delegate
     readonly property var segments: {
         if (root.code === "")
             return []
@@ -62,6 +64,28 @@ Rectangle {
                                     Theme.dark ? "dark" : "light")]
     }
     property bool wrap: false
+
+    // 稳定段模型（同 MarkdownBlocks 四件套范式）：前缀段零接触，尾段
+    // setProperty——delegate 实例跨流式 flush 存活；内容相同的段直接跳过
+    ListModel { id: segmentModel }
+
+    onSegmentsChanged: syncSegments()
+    Component.onCompleted: syncSegments()
+
+    function syncSegments() {
+        const segs = root.segments
+        for (let i = 0; i < segs.length; i++) {
+            const html = segs[i]
+            if (i < segmentModel.count) {
+                if (segmentModel.get(i).sHtml !== html)
+                    segmentModel.setProperty(i, "sHtml", html)
+            } else {
+                segmentModel.append({ sHtml: html })
+            }
+        }
+        while (segmentModel.count > segs.length)
+            segmentModel.remove(segmentModel.count - 1)
+    }
 
     implicitWidth: 400
     implicitHeight: header.height + bodyFlick.height + 20
@@ -123,13 +147,13 @@ Rectangle {
             spacing: 0
 
             Repeater {
-                model: root.segments
+                model: segmentModel
 
                 Text {
-                    required property string modelData
+                    required property string sHtml
 
                     width: root.wrap ? bodyFlick.width : implicitWidth
-                    text: modelData
+                    text: sHtml
                     textFormat: Text.RichText
                     color: Theme.code
                     font.family: Theme.monoFont

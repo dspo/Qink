@@ -154,9 +154,9 @@ function gapOf(style: StyleObject | undefined): number {
   return typeof gap === "number" ? gap : 0;
 }
 
-/** header / footer 的占位包装（行间距由内容层的 flex gap 统一给） */
-function Slot(props: { style?: StyleObject; children?: ReactNode }) {
-  return <div style={expandStyle(props.style)}>{props.children}</div>;
+/** header / footer 的占位包装（行间距由内容层的 flex gap 统一给）；header 占位挂观察器用 */
+function Slot(props: { style?: StyleObject; children?: ReactNode; ref?: Ref<HTMLDivElement | null> }) {
+  return <div ref={props.ref} style={expandStyle(props.style)}>{props.children}</div>;
 }
 
 export function List<T>(props: ListProps<T>) {
@@ -231,16 +231,21 @@ export function List<T>(props: ListProps<T>) {
   const reflow = useCallback(() => {
     const viewport = viewportOf();
     const scrollTop = scrollRef.current?.scrollTop ?? 0;
+    // 视口顶换算到行区口径：扣掉 header+内边距的滚动前缀（与 measureScrollPosition
+    // 同一口径）。raw scrollTop 对行区偏移表会高估窗口起点——横幅（loadout 明细
+    // 树可数百 px 高）一高，视口顶部出现死带：行滚进顶部区域被裁不挂载，用户
+    // 眼里就是「消息滚进一块区域就消失/被遮挡」
+    const viewportStart = Math.max(0, scrollTop - contentInsetOf());
     const next =
       viewport > 0
-        ? windowRange(offsetsRef.current, scrollTop, viewport, ROW_OVERSCAN)
+        ? windowRange(offsetsRef.current, viewportStart, viewport, ROW_OVERSCAN)
         : // 视口未知（没有布局，happy-dom / 隐藏的页签）：全渲染——宁可多画不空屏
           { start: 0, end: offsetsRef.current.length - 2 };
     if (next.start !== rangeRef.current.start || next.end !== rangeRef.current.end) {
       rangeRef.current = next;
       bump();
     }
-  }, [viewportOf]);
+  }, [viewportOf, contentInsetOf]);
 
   // 挂载后视口尺寸第一次可得（真实 WebView 布局就绪），同步重算再上屏；
   // 行数变化（追加、收编）也要重算窗口——贴底跟流时新行必须挂出来。
@@ -250,6 +255,24 @@ export function List<T>(props: ListProps<T>) {
   useLayoutEffect(() => {
     reflow();
   }, [reflow, count, version]);
+
+  // header 高度变化（横幅展开/折叠、定稿自动折叠、boot 明细到达）不改 count/
+  // version 也不发滚动事件：观察 header 占位高度，变了就重算窗口——否则窗口
+  // 停在旧 inset 口径上，正文顶部留一条死带直到下次滚动
+  const headerRef = useRef<HTMLDivElement | null>(null);
+  const hasHeader = props.header !== undefined;
+  useLayoutEffect(() => {
+    const node = headerRef.current;
+    if (!node || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => {
+      // rAF 让一帧再重算：RO 回调内同步 bump 重渲染会让未交付的观察通知
+      // 级联成「ResizeObserver loop completed with undelivered notifications」
+      // 控制台错误（SCRIPTED 组的无错误门拦它）；晚一帧无感
+      requestAnimationFrame(() => reflow());
+    });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [reflow, hasHeader]);
 
   // ref 面：滚动命令都落在滚动容器上
   const api = useMemo<ListRef>(() => {
@@ -312,11 +335,17 @@ export function List<T>(props: ListProps<T>) {
     (element: HTMLElement | null, key: string) => {
       if (!element || typeof ResizeObserver === "undefined") return;
       rowObserver.current ??= new ResizeObserver((entries) => {
-        for (const entry of entries) {
-          const observed = entry.target as HTMLElement;
-          // 只量还在文档里的行：卸载行的最后一次回调带着 0 高度来
-          if (observed.isConnected && observed.dataset.listKey) measure(observed.dataset.listKey, observed.offsetHeight);
-        }
+        // rAF 让一帧再记账（照 header 观察器先例）：回调内同步 bump 重渲染会
+        // 让未交付的观察通知级联成「ResizeObserver loop completed with
+        // undelivered notifications」控制台错误；帧内现量 offsetHeight 拿到
+        // 的是布局落定后的高度
+        const targets = entries.map((entry) => entry.target as HTMLElement);
+        requestAnimationFrame(() => {
+          for (const observed of targets) {
+            // 只量还在文档里的行：卸载行的最后一次回调带着 0 高度来
+            if (observed.isConnected && observed.dataset.listKey) measure(observed.dataset.listKey, observed.offsetHeight);
+          }
+        });
       });
       const observer = rowObserver.current;
       element.dataset.listKey = key;
@@ -366,7 +395,7 @@ export function List<T>(props: ListProps<T>) {
           props.empty
         ) : (
           <>
-            {props.header ? <Slot>{props.header}</Slot> : null}
+            {props.header ? <Slot ref={headerRef}>{props.header}</Slot> : null}
             {count > 0 ? (
               <div ref={rowsRef} style={{ position: "relative", height: totalHeight, flexShrink: 0 }}>
                 {visible.map((index) => {

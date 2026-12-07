@@ -14,6 +14,10 @@ SessionHandle::PostCommand 同路径注入 dispatch.handleCommand）：
 断言：steer/follow_up 均落 wire messages 尾部（绝不在 tool_calls 与 results 之间）、
 abort 快速收敛（<6s；未取消会等满 sleep 5 + 链路）、请求数恰 3、落盘无 fatal、
 退出码 0、run 内既有语义（前缀 append-only）不破。
+
+追加剧本（三轮评审阻断项 7）：pre-step reject 优雅停——run 1 种子轮被拒（零请求），
+run 2 空闲开新 run；wire 断言 turn_end 先于 agent_end、run 2 轮计数重置；归约断言
+production 事件序列喂 TranscriptStore.reduce 后轮头结算、下一 run 不并进死头。
 """
 import json
 import os
@@ -27,13 +31,19 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 HARNESS = os.environ.get("HARNESS_BIN") or os.path.join(ROOT, "build", "harness")
 PROBE = os.path.join(ROOT, "business", "interactive_probe.js")
+EDIT_PROBE = os.path.join(ROOT, "business", "interactive_edit_probe.js")
 
 # 与 business/src/interactive_probe.ts 保持一致的标记常量。
 IDLE_TEXT = "INTERACTIVE-TURN-ONE: weather?"
 STEER_TEXT = "INTERACTIVE-STEER: mind the gap."
 FOLLOWUP_TEXT = "INTERACTIVE-FOLLOWUP: one more thing."
+EDIT_TEXT = "INTERACTIVE-EDIT: rerun with this."
 ABORT_REASON = "INTERACTIVE-ABORT: user cancelled."
 ANSWER_ONE = "INTERACTIVE-ANSWER-ONE after the tool batch."
+# reject 回归（三轮评审阻断项 7）：run 1 种子轮被 pre-step reject；run 2 正常单轮文本。
+REJECT_SEED = "INTERACTIVE-REJECT: seed turn."
+REJECT_RUN2 = "INTERACTIVE-REJECT-RUN-TWO: proceed."
+REJECT_ANSWER = "INTERACTIVE-REJECT-ANSWER: run two alive."
 
 FAIL = 0
 def check(cond, name):
@@ -99,6 +109,10 @@ class Handler(BaseHTTPRequestHandler):
         try:
             body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
             self.server.bodies.append(body)
+            if getattr(self.server, "text_only", False):
+                # reject 回归段：run 2 单轮文本应答（无工具批 → 轮数确定，判闲不漂移）
+                self.send_sse(text_sse("msg_r", REJECT_ANSWER))
+                return
             n = len(self.server.bodies)
             if n == 1:
                 self.send_sse(tool_use_sse("msg_i1", "toolu_i1", "get_weather", {"city": "Paris"}))
@@ -193,6 +207,14 @@ def main():
         check(message_prefix_stable(bodies), "interactive.messages_append_only_prefix")
 
         if len(bodies) == 2:
+            # 评审 S1 回归：首条 user 消息 text 块全文里 turnInput 恰出现一次——
+            # 落盘提前后 loadContext 读盘已含该消息，再 push 即双份投喂；wire 同
+            # 角色块合并使条数断言盲区，故按块级全文计数设门槛。
+            msgs1 = bodies[0].get("messages") or []
+            first_user = next((m for m in msgs1 if m.get("role") == "user"), None)
+            check(first_user is not None
+                  and message_text(first_user).count(IDLE_TEXT) == 1,
+                  "interactive.req1_user_input_once")
             # req2：steer 命令文本在尾消息 text 尾块（tool_result 之后，绝不在中间；
             # wire 里含 M14-b 运行时上下文 meta-user 尾注入，故不断言精确条数）。
             msgs2 = bodies[1].get("messages") or []
@@ -249,6 +271,213 @@ def main():
         check(messages[-1].get("message", {}).get("role") == "user"
               and FOLLOWUP_TEXT in message_text(messages[-1].get("message") or {}),
               "interactive.followup_is_last_persisted")
+
+        # ---- 业务入口编辑族 e2e（B-4 follow-up）：活 entryId 直接 edit/retry/fork ----
+        with tempfile.TemporaryDirectory() as tmp2:
+            env2 = dict(env, HARNESS_SESSIONS=tmp2)
+            r = run(["new", "--cwd", "/tmp/proj", "--dir", tmp2], env2)
+            check(r.returncode == 0, "editfam.new_exit")
+            sid2 = json.loads(r.stdout.strip())["id"]
+            server.bodies = []
+            r = run(["prompt", sid2, IDLE_TEXT, "--script", EDIT_PROBE, "--dir", tmp2], env2)
+            check(r.returncode == 0, "editfam.prompt_exit")
+            evs2 = events(r.stdout)
+            types2 = [e["type"] for e in evs2]
+            check("fatal" not in types2, "editfam.no_fatal")
+            probe2 = next((e["payload"] for e in evs2
+                           if e["type"] == "interactive_edit_probe"), None)
+            check(probe2 is not None and probe2.get("editOk") is True,
+                  "editfam.live_entryid_edit_ok")
+            check(probe2 is not None and probe2.get("retryOk") is True,
+                  "editfam.turnid_retry_ok")
+            check(probe2 is not None and probe2.get("forkOk") is True,
+                  "editfam.fullcopy_fork_ok")
+            # wire：编辑文本进重跑轮首条 user 且恰一次（S1 同口径块级计数）
+            edit_reqs = [b for b in server.bodies
+                         if any(EDIT_TEXT in message_text(m)
+                                for m in (b.get("messages") or []) if m.get("role") == "user")]
+            check(len(edit_reqs) >= 2, "editfam.edit_and_retry_on_wire")
+            if edit_reqs:
+                first_user = next(m for m in edit_reqs[0]["messages"] if m.get("role") == "user")
+                check(message_text(first_user).count(EDIT_TEXT) == 1,
+                      "editfam.edit_text_once")
+            # fork 全量副本：新 JSONL 文件出现且源文件 append-only 不被改写
+            files2 = [f for f in os.listdir(tmp2) if f.endswith(".jsonl")]
+            check(len(files2) == 2, "editfam.fork_new_file")
+
+        # ---- 三轮评审阻断项 7 回归：pre-step reject 优雅停的轮闭合（production 序）----
+        # run 1 种子轮被 pre-step reject（零模型请求）；run 2 空闲 user_message 开新 run。
+        # 断言两层：
+        #   wire 层——run 1 的 turn_end(1) 先于 agent_end 发行（与自然停止同词汇，
+        #     不是 aborted）；run 2 的 turn_start(1) 在 run 1 agent_end 之后（轮计数
+        #     每 run 重置）；
+        #   归约层——production 事件序列原样喂 TranscriptStore.reduce（与 ThinkingSheet
+        #     单出口同形）：run 1 轮头结算（durationMs>=0 / open=false）、run 2 另开
+        #     第二个轮头、run 2 user 行不并进死头（旧缺陷：agent_end 无 case，轮头
+        #     永久开放，下一 run 同 turnId turn_start 幂等并进）。
+        with tempfile.TemporaryDirectory() as tmp3:
+            env3 = dict(env, HARNESS_SESSIONS=tmp3)
+            biz = os.path.join(ROOT, "business")
+            probe3 = os.path.join(tmp3, "reject_probe.js")
+            with open(probe3, "w") as f:
+                f.write(f'''// reject 回归探针（interactive_entry_test.py 生成）：绝对路径导入与业务
+// 相对导入经引擎词法归一为同一模块 → 同一 HookBus 单例。
+import {{ emit, exit, sleep }} from "engine:runtime";
+import {{ hooks }} from "{biz}/hooks.js";
+import {{ HOOK_PRE_STEP, HOOK_TURN_END }} from "{biz}/agent_hooks.js";
+
+const r = {{ rejected: false, run2Started: false, closed: false, idle1: false, idle2: false }};
+hooks.on(HOOK_PRE_STEP, (p, next) => {{
+  if (!r.rejected) {{ r.rejected = true; return {{ kind: "reject" }}; }}
+  return next();
+}});
+let turnEnds = 0;
+hooks.on(HOOK_TURN_END, () => {{ turnEnds++; }});
+const post = (json) => {{
+  const fn = globalThis.__postCommand;
+  return fn !== undefined ? fn(json) : {{ ok: false, error: "not_interactive" }};
+}};
+// 判闲无副作用：queue_edit 未知 id——空闲 idle_no_run、运行态 unknown_queue_item
+//（两态都不入队不推快照；steer 探测会在运行态入队探针文本，污染轮数）。
+const waitIdle = async () => {{
+  for (let i = 0; i < 120; ++i) {{
+    await sleep(50);
+    const probe = post(JSON.stringify({{ cmd: "queue_edit", id: "__idle_probe__", text: "x" }}));
+    if (probe.ok === false && probe.error === "idle_no_run") return true;
+  }}
+  return false;
+}};
+const drive = async () => {{
+  // 等 run 1 的 turn_end（reject 结算）出现再判闲——消除 run 未起跑的假空闲
+  for (let i = 0; i < 120 && turnEnds < 1; ++i) await sleep(50);
+  r.idle1 = await waitIdle();
+  r.run2Started = post(JSON.stringify({{ cmd: "user_message", text: {json.dumps(REJECT_RUN2)} }})).ok;
+  for (let i = 0; i < 120 && turnEnds < 2; ++i) await sleep(50);
+  r.idle2 = await waitIdle();
+  r.closed = post(JSON.stringify({{ cmd: "close" }})).ok;
+}};
+void drive();
+await import("{biz}/agent.js");
+emit("reject_probe", r);
+exit(0);
+''')
+            r = run(["new", "--cwd", "/tmp/proj", "--dir", tmp3], env3)
+            check(r.returncode == 0, "reject.new_exit")
+            sid3 = json.loads(r.stdout.strip())["id"]
+            server.bodies = []
+            server.text_only = True
+            try:
+                r = run(["prompt", sid3, REJECT_SEED, "--script", probe3, "--dir", tmp3], env3)
+            finally:
+                server.text_only = False
+            check(r.returncode == 0, "reject.prompt_exit")
+            evs3 = events(r.stdout)
+            types3 = [e["type"] for e in evs3]
+            check("fatal" not in types3, "reject.no_fatal")
+            probe_r = next((e["payload"] for e in evs3 if e["type"] == "reject_probe"), None)
+            check(probe_r is not None and probe_r.get("rejected") is True,
+                  "reject.probe_rejected_turn1")
+            check(probe_r is not None and probe_r.get("run2Started") is True,
+                  "reject.run2_started")
+            check(probe_r is not None and probe_r.get("idle1") is True
+                  and probe_r.get("idle2") is True, "reject.both_runs_settled_idle")
+            check(probe_r is not None and probe_r.get("closed") is True, "reject.closed")
+            # wire：reject 轮零请求；run 2 恰 1（单轮文本应答）
+            check(len(server.bodies) == 1, "reject.only_run2_requested")
+            ends = [i for i, t in enumerate(types3) if t == "agent_end"]
+            check(len(ends) == 2, "reject.two_agent_ends")
+            if len(ends) == 2:
+                run1 = evs3[:ends[0] + 1]
+                run2 = evs3[ends[0] + 1:ends[1] + 1]
+                t1 = [e["type"] for e in run1]
+                check("turn_start" in t1 and "user" in t1, "reject.run1_header_and_user")
+                check("turn_end" in t1 and t1.index("turn_end") > t1.index("turn_start"),
+                      "reject.run1_turn_end_after_turn_start")
+                te1 = next(e["payload"] for e in run1 if e["type"] == "turn_end")
+                check(te1.get("turn") == 1, "reject.turn_end_settles_turn1")
+                check("message_start" not in t1 and "message_end" not in t1,
+                      "reject.run1_no_model_response")
+                check("aborted" not in t1, "reject.graceful_not_abort")
+                t2 = [e["type"] for e in run2]
+                check("turn_start" in t2 and "user" in t2 and "message_end" in t2
+                      and "turn_end" in t2, "reject.run2_full_turn")
+                ts2 = next(e["payload"] for e in run2 if e["type"] == "turn_start")
+                check(ts2.get("turn") == 1, "reject.run2_turn_counter_reset")
+
+            # 归约层：production 事件（payload+type，ThinkingSheet.onEvent 同形）喂
+            # TranscriptStore.reduce——引擎自身当 JS 运行时（harness run），零新依赖。
+            store_path = os.path.abspath(os.path.join(
+                ROOT, "..", "..", "Steer", "thinking", "TranscriptStore.js"))
+            with open(store_path) as f:
+                store_lines = f.read().split("\n")
+            check(store_lines[0].strip() == ".pragma library", "reject.store_pragma_head")
+            store_js = "\n".join(store_lines[1:])  # .pragma library 是 QML 指令，喂引擎前剥掉
+            prod_events = [dict(e.get("payload") or {}, type=e["type"]) for e in evs3]
+            driver = os.path.join(tmp3, "reject_reduce_driver.js")
+            with open(driver, "w") as f:
+                f.write('import { emit, exit } from "engine:runtime";\n')
+                f.write(store_js)
+                f.write(f'''
+// ---- reject 回归驱动：production 事件序列 → reduce（阻断项 7 结算/死头断言）----
+const EVENTS = {json.dumps(prod_events)};
+const RUN2_TEXT = {json.dumps(REJECT_RUN2)};
+const rows = [];
+const model = {{
+    get count() {{ return rows.length; }},
+    get(i) {{ return rows[i]; }},
+    append(r) {{ rows.push(r); }},
+    setProperty(i, k, v) {{ rows[i][k] = v; }},
+    set(i, patch) {{ Object.assign(rows[i], patch); }},
+}};
+let run1Headers = -1, run1Open = -1, run1OpenTrue = -1, run1Duration = -1, agentEnds = 0;
+for (const ev of EVENTS) {{
+    reduce(model, ev);
+    if (ev.type === "agent_end") {{
+        agentEnds++;
+        if (agentEnds === 1) {{
+            const hs = rows.filter(r => r.kind === "turnHeader");
+            run1Headers = hs.length;
+            run1Open = hs.filter(h => h.durationMs < 0).length; // 未结算头数（开合纯用户驱动，结算不动 open）
+            run1OpenTrue = hs.filter(h => h.open === true).length;
+            run1Duration = hs.length > 0 ? hs[0].durationMs : -1;
+        }}
+    }}
+}}
+const headerIdx = [];
+rows.forEach((r, i) => {{ if (r.kind === "turnHeader") headerIdx.push(i); }});
+const headers = rows.filter(r => r.kind === "turnHeader");
+const run2UserIdx = rows.findIndex(r => r.kind === "user" && r.text === RUN2_TEXT);
+emit("reject_reduce", {{
+    agentEnds: agentEnds,
+    run1Headers: run1Headers,
+    run1Open: run1Open,
+    run1Duration: run1Duration,
+    totalHeaders: headerIdx.length,
+    allClosed: headers.every(h => h.durationMs >= 0),
+    run1OpenTrue: run1OpenTrue,
+    run1FoldedRows: rows.filter(r => r.kind !== "turnHeader" && r.folded === true).length,
+    run2UserFound: run2UserIdx >= 0,
+    run2UserAfterSecondHeader: headerIdx.length >= 2 && run2UserIdx > headerIdx[1],
+}});
+exit(0);
+''')
+            rr = run(["run", driver], env3)
+            check(rr.returncode == 0, "reject.reducer_exit")
+            res = next((e["payload"] for e in events(rr.stdout)
+                        if e["type"] == "reject_reduce"), None)
+            check(res is not None, "reject.reducer_result_present")
+            if res is not None:
+                check(res.get("agentEnds") == 2, "reject.reduce_two_runs")
+                check(res.get("run1Headers") == 1, "reject.reduce_single_header_run1")
+                check(res.get("run1Open") == 0 and res.get("run1Duration", -1) >= 0,
+                      "reject.reduce_run1_header_settled")
+                check(res.get("run1OpenTrue") == 1 and res.get("run1FoldedRows") == 0,
+                      "reject.reduce_open_folded_single_path_sync")
+                check(res.get("totalHeaders") == 2, "reject.reduce_run2_opens_new_header")
+                check(res.get("allClosed") is True, "reject.reduce_all_headers_closed")
+                check(res.get("run2UserFound") is True
+                      and res.get("run2UserAfterSecondHeader") is True,
+                      "reject.reduce_run2_user_not_in_dead_head")
 
     print()
     if FAIL:

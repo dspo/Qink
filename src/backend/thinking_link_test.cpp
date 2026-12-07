@@ -165,6 +165,40 @@ void MakeTree(const QString &root) {
         qFatal("MakeTree: open b1 failed");
 }
 
+// ⓪ 会话目录首建（真机审查回归）：root 下无 .steer/thinking/sessions 时 open
+// 即建目录——jsonl::Append 只 O_CREAT 不建父目录，缺目录时首条落盘 fatal、
+// 转录空挂错误横幅的根因守卫。
+void ScenarioSessionsDirCreated(const QString &entry) {
+    QTemporaryDir dir;
+    const QString root = dir.path();
+    LinkHarness h;
+    qputenv("STEER_THINKING_ENTRY", entry.toUtf8());
+    h.link.open(QString(), root);
+    Check(QDir(root + QStringLiteral("/.steer/thinking/sessions")).exists(),
+          "sessions_dir.autocreated_on_open");
+    h.link.sendUser(QStringLiteral("hi"), QVariant());
+    Check(WaitFor([&] { return HasStep(h, "agent_end"); }, 10000),
+          "sessions_dir.first_turn_settles");
+    Check(!HasStep(h, "fatal"), "sessions_dir.no_fatal");
+
+    // 评审 A2：mkpath 必败根下 failed 必须经 stateChanged 可达（入槽/置
+    // active 先于失败发射），link_error 在事件步可见，不被静默吞。
+    // 五轮评审 minor3：判据改「.steer 预置同名文件占位」——只读权限判据
+    // 平台依赖（Linux root 忽略权限、Windows 只读属性不挡 mkdir）
+    QTemporaryDir roDir;
+    const QString roRoot = roDir.path();
+    QFile blocker(roRoot + QStringLiteral("/.steer"));
+    Check(blocker.open(QIODevice::WriteOnly), "sessions_dir.blocker_file_created");
+    blocker.close();
+    LinkHarness h2;
+    h2.link.open(QString(), roRoot);
+    bool failedSeen = false;
+    for (const QVariantMap &st : h2.states)
+        if (st.value("failed").toBool()) failedSeen = true;
+    Check(failedSeen, "sessions_dir.mkpath_blocked_failed_visible");
+    Check(HasStep(h2, "link_error"), "sessions_dir.mkpath_blocked_link_error");
+}
+
 // ① echo 一轮 + 恢复演练（item 6）：close → 同 id 重 open → 快照与 JSONL 逐行一致；
 // append-only：重开不重写、续 turn 只追加。
 void ScenarioEchoAndRecovery(const QString &entry) {
@@ -182,11 +216,14 @@ void ScenarioEchoAndRecovery(const QString &entry) {
     h.link.sendUser(QStringLiteral("hi1"), QVariant());
     Check(WaitFor([&] { return HasStep(h, "agent_end"); }, 10000), "echo.agent_end_seen");
     if (!HasStep(h, "agent_end")) DumpSteps(h, "echo");
-    // 事件序列：agent_start / message_start / message_update（两 delta 合帧为一）/
-    // message_end / agent_end。
+    // 事件序列：agent_start / user（fix6 随落盘发行的实时 user 行，与真业务同词汇）/
+    // message_start / message_update（两 delta 合帧为一）/ message_end / agent_end。
+    // 评审 N-7：该 fixture 只验证链路（事件传输/合帧/落盘/恢复），不验证轮归约
+    //——echo 无 turn_start/turn_end（真实业务的轮序与归约见 qmltest production
+    // 序用例与 ThinkingChannel 组）。
     QStringList types;
     for (const Step &s : h.steps) types << s.type;
-    Check(types.join(',') == "agent_start,message_start,message_update,message_end,agent_end",
+    Check(types.join(',') == "agent_start,user,message_start,message_update,message_end,agent_end",
           "echo.event_sequence");
     const QString path = SessionPath(root, sid);
     const QStringList lines = JsonlLines(path);
@@ -474,6 +511,122 @@ void ScenarioQueue(const QString &businessEntry) {
     WaitFor([&] { return h.link.activeSessions() == 0; }, 15000);
 }
 
+// ⑩ 推理力度运行期切换（fix6，三轮评审应修项）：合法档翻转 + 命令发射（业务
+// dispatch set_effort 校验写 cfg.reasoningEffort 后 effort_changed 事件回流）；
+// 非法档严格 return 不动现值（评审 B1 纪律，不静默归一）；同值幂等不重发命令。
+void ScenarioSetEffort(const QString &businessEntry) {
+    QTemporaryDir dir;
+    const QString root = dir.path();
+    LinkHarness h;
+    int effortSignals = 0;
+    QObject::connect(&h.link, &ThinkingLink::effortChanged, &h, [&] { ++effortSignals; });
+    qunsetenv("STEER_THINKING_ENTRY");  // 落到编译期默认 = business/agent.js
+    Check(QFile::exists(businessEntry), "effort.business_entry_exists");
+    h.link.open(QString(), root);
+    Check(h.link.effort() == QStringLiteral("off"), "effort.default_off");
+
+    // 合法档翻转：真源即时翻转 + effortChanged 恰一次 + PostCommand{set_effort}
+    // → 业务 effort_changed 回流（命令发射的端到端证据）。
+    h.link.setEffort(QStringLiteral("high"));
+    Check(h.link.effort() == QStringLiteral("high"), "effort.valid_level_flips");
+    Check(effortSignals == 1, "effort.signal_once");
+    Check(WaitFor([&] { return HasStep(h, "effort_changed"); }, 15000),
+          "effort.command_reaches_business");
+    bool payloadHigh = false;
+    for (const Step &s : h.steps)
+        if (s.type == "effort_changed" && s.payload.contains(QStringLiteral("\"high\"")))
+            payloadHigh = true;
+    Check(payloadHigh, "effort.changed_payload_high");
+
+    // 非法档（含空串）：严格 return——现值/信号计数/事件步全不动。
+    // 基线在首个 effort_changed 之后取：单会话 MPSC 按序 drain，先序启动事件
+    //（agent_start/commands 等）已随回流到齐，基线稳定。
+    const qsizetype stepsBefore = static_cast<qsizetype>(h.steps.size());
+    h.link.setEffort(QStringLiteral("bogus"));
+    h.link.setEffort(QString());
+    Check(h.link.effort() == QStringLiteral("high"), "effort.invalid_keeps_current");
+    Check(effortSignals == 1, "effort.invalid_no_signal");
+    Settle(800);  // 迟到回流观测窗：非法档不得产生任何新事件
+    Check(static_cast<qsizetype>(h.steps.size()) == stepsBefore, "effort.invalid_no_command");
+
+    // 同值幂等：不重发命令（无信号、无新 effort_changed）。
+    h.link.setEffort(QStringLiteral("high"));
+    Check(effortSignals == 1, "effort.same_value_no_signal");
+    Settle(800);
+    Check(static_cast<qsizetype>(h.steps.size()) == stepsBefore, "effort.same_value_no_resend");
+
+    // 翻回 off：合法档双向（off 是合法档位而非「未设」），命令再次发射。
+    h.link.setEffort(QStringLiteral("off"));
+    Check(h.link.effort() == QStringLiteral("off") && effortSignals == 2,
+          "effort.flip_back_off");
+    Check(WaitFor([&] {
+        int n = 0;
+        for (const Step &s : h.steps)
+            if (s.type == "effort_changed") ++n;
+        return n >= 2;
+    }, 15000), "effort.off_command_reaches_business");
+
+    h.link.close();
+    WaitFor([&] { return h.link.activeSessions() == 0; }, 15000);
+}
+
+// ⑪ 三档纪律统一（N-6，评审 B1 裁决）：setApprovalMode/setAccessMode/setEffort
+// 非法入参严格 return 保持原值（不静默归一覆盖），同值幂等不重发，合法档翻转 +
+// 信号恰一次。无活跃会话路径（pushCommand 空转）即可钉纪律面；命令端到端发射
+// 已由 ScenarioSetEffort 覆盖。
+void ScenarioModeDiscipline() {
+    qunsetenv("STEER_THINKING_APPROVAL");
+    qunsetenv("STEER_THINKING_ACCESS");
+    LinkHarness h;
+    int approvalSignals = 0;
+    int accessSignals = 0;
+    int effortSignals = 0;
+    QObject::connect(&h.link, &ThinkingLink::approvalModeChanged, &h, [&] { ++approvalSignals; });
+    QObject::connect(&h.link, &ThinkingLink::accessModeChanged, &h, [&] { ++accessSignals; });
+    QObject::connect(&h.link, &ThinkingLink::effortChanged, &h, [&] { ++effortSignals; });
+
+    // 审批模式：缺省 sandbox；合法 ask 翻转，非法（含大小写/空串）严格 return
+    Check(h.link.approvalMode() == QStringLiteral("sandbox"), "approval.default_sandbox");
+    h.link.setApprovalMode(QStringLiteral("ask"));
+    Check(h.link.approvalMode() == QStringLiteral("ask"), "approval.valid_ask_flips");
+    Check(approvalSignals == 1, "approval.signal_once");
+    h.link.setApprovalMode(QStringLiteral("bogus"));
+    h.link.setApprovalMode(QString());
+    h.link.setApprovalMode(QStringLiteral("ASK"));
+    Check(h.link.approvalMode() == QStringLiteral("ask"), "approval.invalid_keeps_current");
+    Check(approvalSignals == 1, "approval.invalid_no_signal");
+    h.link.setApprovalMode(QStringLiteral("ask"));
+    Check(approvalSignals == 1, "approval.same_value_no_signal");
+    h.link.setApprovalMode(QStringLiteral("sandbox"));
+    Check(h.link.approvalMode() == QStringLiteral("sandbox") && approvalSignals == 2,
+          "approval.flip_back_sandbox");
+
+    // 访问模式：缺省 sandbox；合法 full 翻转，非法严格 return（不归一覆盖现值）
+    Check(h.link.accessMode() == QStringLiteral("sandbox"), "access.default_sandbox");
+    h.link.setAccessMode(QStringLiteral("full"));
+    Check(h.link.accessMode() == QStringLiteral("full"), "access.valid_full_flips");
+    Check(accessSignals == 1, "access.signal_once");
+    h.link.setAccessMode(QStringLiteral("bogus"));
+    h.link.setAccessMode(QString());
+    Check(h.link.accessMode() == QStringLiteral("full"), "access.invalid_keeps_current");
+    Check(accessSignals == 1, "access.invalid_no_signal");
+    h.link.setAccessMode(QStringLiteral("full"));
+    Check(accessSignals == 1, "access.same_value_no_signal");
+    h.link.setAccessMode(QStringLiteral("sandbox"));
+    Check(h.link.accessMode() == QStringLiteral("sandbox") && accessSignals == 2,
+          "access.flip_back_sandbox");
+
+    // 推理力度：缺省 off；非法严格 return（与兄弟同口径）
+    Check(h.link.effort() == QStringLiteral("off"), "effort.default_off_discipline");
+    h.link.setEffort(QStringLiteral("medium"));
+    Check(h.link.effort() == QStringLiteral("medium") && effortSignals == 1,
+          "effort.valid_medium_flips");
+    h.link.setEffort(QStringLiteral("ultra"));
+    h.link.setEffort(QStringLiteral(""));
+    Check(h.link.effort() == QStringLiteral("medium") && effortSignals == 1,
+          "effort.invalid_keeps_current_discipline");
+}
+
 }  // namespace
 
 int main(int argc, char **argv) {
@@ -505,7 +658,7 @@ int main(int argc, char **argv) {
         QTemporaryDir qbc;
         const auto jsSteps = RunEchoScenario(echoJs, js);
         const auto qbcSteps = RunEchoScenario(echoQbc, qbc);
-        Check(jsSteps.size() == 5 && qbcSteps.size() == 5, "qbc_parity.both_ran_five_events");
+        Check(jsSteps.size() == 6 && qbcSteps.size() == 6, "qbc_parity.both_ran_six_events");
         bool parity = jsSteps.size() == qbcSteps.size() && !qbcSteps.empty();
         if (parity) {
             for (size_t i = 0; i < jsSteps.size(); ++i)
@@ -517,6 +670,7 @@ int main(int argc, char **argv) {
 
     // ① echo 一轮 + 恢复演练（append-only）。
     ScenarioEchoAndRecovery(echoJs);
+    ScenarioSessionsDirCreated(echoJs);
 
     // ③ resync（背压 → 断档 → 快照一致）；④ 多活会话 root 围栏；
     // ⑤ HotReload drain（自然 + 强释）；⑥ 命令面对齐。
@@ -527,6 +681,12 @@ int main(int argc, char **argv) {
 
     // ⑧ queue 面板命令回流（queue_list 空闲回环）。
     ScenarioQueue(businessEntry);
+
+    // ⑩ 推理力度运行期切换（合法翻转+命令发射 / 非法严格 return / 同值幂等）。
+    ScenarioSetEffort(businessEntry);
+
+    // ⑪ 三档纪律统一（N-6）：approval/access/effort 非法严格 return + 同值幂等。
+    ScenarioModeDiscipline();
 
     // ⑨ 真实 Pi 配置读面（守卫：本机存在 ~/.pi/agent/models.json 才跑；只读）。
     //    真机缺陷收口断言：requestModels 经 read-only 围栏真读非空清单。

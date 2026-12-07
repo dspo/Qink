@@ -38,7 +38,7 @@ export function BannerClamp(props: {
   children: ReactNode;
   /** 块间距（px）：与 Markdown styles.root.gap 一致——钳制态 gap 失效由 margin 接管 */
   blockGap: number;
-  /** 测试注入：溢出测量结果（happy-dom 没有布局；message-rail width testHooks 同款纪律） */
+  /** 测试注入：溢出测量结果（happy-dom 没有布局；List viewportHeight 注入同款纪律） */
   testHooks?: { overflow?: boolean };
 }) {
   useReactive();
@@ -91,7 +91,10 @@ export function BannerClamp(props: {
       lastWidth = width;
       lastHeight = height;
       if (expanded.value) return;
-      if (widthChanged || (heightChanged && !overflow.value)) probing.value = true;
+      // rAF 让一帧再进探测相位（照 ui/list 先例）：回调内同步写 signal 触发
+      // 重渲染会级联成「ResizeObserver loop completed with undelivered
+      // notifications」控制台错误；尺寸比较已在回调内做完，晚一帧无感
+      if (widthChanged || (heightChanged && !overflow.value)) requestAnimationFrame(() => (probing.value = true));
     });
     observer.observe(host);
     return () => observer.disconnect();

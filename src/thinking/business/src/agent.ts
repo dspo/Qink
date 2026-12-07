@@ -105,6 +105,7 @@ import {
   configureSubagentParentHistory,
 } from "./subagent.js"; // task 工具（side-effect 注册，M16-b）+ 物理 route / 父历史（M22）注入
 import { DEFAULT_SPILL_MAX_INLINE_CHARS, configureSpill } from "./spill.js"; // M19 spill 存储/预算
+import { effortBudgetOf } from "./effort.js"; // reasoning effort 档位真源（UI 选择器同源）
 
 const cfg: Record<string, string | undefined> = globalThis.__config || {};
 if ((cfg.wire || "anthropic-messages") !== "anthropic-messages") {
@@ -191,8 +192,8 @@ let activeRoute: ModelRoute = router.resolve(MODEL);
 // task 工具在父 loop 内可能随时执行：模块装载即注入可用缺省（main 恢复路由态后会再同步）。
 configureSubagentLlm(subagentLlmConfig(activeRoute));
 
-// reasoning-effort → Anthropic extended thinking budget（厂商方言可后续在 JS 层调整）
-const EFFORT_BUDGET: Record<string, number> = { low: 2048, medium: 8192, high: 16384 };
+// reasoning-effort → Anthropic extended thinking budget（厂商方言可后续在 JS 层调整）。
+// 档位真源在 ./effort.js（dispatch set_effort 同源校验；off = 不注入 thinking）。
 
 // prompt-cache 断点保留级别（provider 方言；§20.2）。缺省 short，未知值回落 short。
 const CACHE_RETENTION: CacheRetention =
@@ -372,6 +373,15 @@ function isTruncationStop(stopReason: string | undefined): boolean {
 
 function errorMessage(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
+}
+
+// content 块数组的纯文本投影（text 块按序拼接；与 session.messageTextOf 同语义）。
+function contentTextOf(content: ContentBlock[]): string {
+  const texts: string[] = [];
+  for (const block of content) {
+    if (block.type === "text") texts.push(block.text);
+  }
+  return texts.join("\n");
 }
 
 // ---- prompt-cache warming（M16-a，§20.3）----
@@ -657,7 +667,8 @@ async function streamTurn(
           throw new Error(ev.error || "llm stream error");
         }
       }
-      emit("message_end", { role: "assistant", stopReason, text });
+      // message_end 移交 main() 落盘后发行（B-4：携 entryId——live assistant 行的
+      // 稳定可解析 id；本处 text 局部量由返回的 assistant content 块重建）
 
       // M20：流收束后统一解析参数（严格 → 尾部修复 → 拒绝）。修复成功的调用可执行；
       // malformed 由 agent loop 合成失败 tool_result（不执行）。assistant content 的
@@ -843,6 +854,21 @@ function isContextOverflowError(e: unknown): boolean {
 // quotes 元素形状（UI 篇 §10 反向契约；业务只透传装配，不强校验）。
 type QuotePayload = { text?: string; comment?: string; source?: { rowId?: string; blockId?: string; start?: number; end?: number } };
 
+// turn 输入的 wire 消息装配（引用块文本追加进同一 user 消息，content 保持 string：
+// 落盘/缓存路径与既有形状逐位一致）。
+function buildUserTurnMessage(input: string, quotes?: unknown): ChatMessage {
+  let content = input;
+  for (const q of (Array.isArray(quotes) ? quotes : []) as QuotePayload[]) {
+    const src = q?.source;
+    const where = src
+      ? `（引用自 ${String(src.rowId ?? "")}:${String(src.blockId ?? "")}[${String(src.start ?? "")},${String(src.end ?? "")}]）`
+      : "";
+    content += "\n<quote>" + String(q?.text ?? "") + where +
+      (q?.comment ? ` — ${q.comment}` : "") + "</quote>";
+  }
+  return { role: "user", content };
+}
+
 // input/quotes（P0b-2）：可重入入口的 turn 输入（routes.startTurn 注入）；缺省时
 // 回落 cfg.input（CLI 单 run）。run 内语义逐位不变。
 async function main(input?: string, quotes?: unknown): Promise<void> {
@@ -870,7 +896,6 @@ async function main(input?: string, quotes?: unknown): Promise<void> {
     assertSupportedRoute(activeRoute);
     configureSubagentLlm(subagentLlmConfig(activeRoute)); // resume 路由态同步到 task 工具
 
-    let messages = session.loadContext(spath); // resume：从盘恢复活跃分支
     // history-seeded 子 agent（M22）：task(inherit_history:true) 经该读取器拿父活序列快照
     //（compaction/pre-step 替换 messages 后闭包仍读到最新绑定）；run 结束清空。
     configureSubagentParentHistory(() => messages);
@@ -913,21 +938,31 @@ async function main(input?: string, quotes?: unknown): Promise<void> {
     // run 沿用 cfg.input。quotes（UI 篇 §10 schema）以引用块文本追加进同一 user
     // 消息（conversation_quote 语义：引用文本 + 锚点定位行；精确 prompt 形态归
     // 总装期对齐）。content 保持 string：落盘/缓存路径与既有形状逐位一致。
+    // 发送即上屏（fix6）：user 消息**先落盘 + 先发行 user 事件**——loadContext/流式
+    // 任一后续失败时行已在转录与 JSONL，UI 的 user 行与错误横幅只见真实失败；
+    // prompt 装配序不变（仍排在 loadContext 之后入活序列）。
     const turnInput: string | undefined = input ?? cfg.input;
-    if (turnInput) {
-      let content = turnInput;
-      for (const q of (Array.isArray(quotes) ? quotes : []) as QuotePayload[]) {
-        const src = q?.source;
-        const where = src
-          ? `（引用自 ${String(src.rowId ?? "")}:${String(src.blockId ?? "")}[${String(src.start ?? "")},${String(src.end ?? "")}]）`
-          : "";
-        content += "\n<quote>" + String(q?.text ?? "") + where +
-          (q?.comment ? ` — ${q.comment}` : "") + "</quote>";
-      }
-      const user: ChatMessage = { role: "user", content };
-      session.appendMessage(spath, user);
-      messages.push(user);
+    const userTurn: ChatMessage | null = turnInput
+      ? buildUserTurnMessage(turnInput, quotes)
+      : null;
+    if (userTurn !== null) {
+      // B-2：turn_start 先于 user 发行（评审 B-2 真实发送序 user→turn_start 会让
+      // 归约器「最后一行是 header」复用守卫不命中而双开轮头）——发行序与 mock/
+      // 契约一致，turn 1 的轮头在 main() 开轮处开，turn loop 内不再重发（见下）。
+      emit("turn_start", { turn: 1 });
+      // B-4：emit 随落盘发行并携 entryId（session.appendMessage 返回的 entry id，
+      // 与 JSONL 记录同源）——live user 行 rowId 即会话 entry id，edit/fork 立即可解析。
+      const userEntryId = session.appendMessage(spath, userTurn);
+      emit("user", {
+        text: turnInput,
+        quotesJson: JSON.stringify(Array.isArray(quotes) ? quotes : []),
+        entryId: userEntryId,
+      });
     }
+
+    // loadContext 纯读盘：已含上面先落盘的 userTurn（评审 S1：落盘提前后再 push
+    // 会向模型双份投喂用户输入——push 随落盘提前退役）
+    let messages = session.loadContext(spath); // resume：从盘恢复活跃分支
     // 运行时上下文（M14-b）：动态内容（日期/cwd）只进**尾部 meta-user 消息**，不进 system
     // 前缀（§20.2）。date 在 run 启动时固定（RUN_DATE），且每 run 只注入一次（in-memory，
     // 不落盘），因此本 run 的后续 turn 前缀逐字节稳定、system 缓存永不 churn。
@@ -950,7 +985,9 @@ async function main(input?: string, quotes?: unknown): Promise<void> {
     const buildBody: BodyBuilder = (currentMessages, route) => {
       const deltaNotice = pendingToolDelta;
       pendingToolDelta = null;
-      const budget = EFFORT_BUDGET[cfg.reasoningEffort ?? ""];
+      // reasoning effort（set_effort 会话存活期即时生效：cfg.reasoningEffort 由
+      // dispatch 运行期改写，每次请求现取；off/未设/非法 = 不注入 thinking）。
+      const budget = effortBudgetOf(cfg.reasoningEffort);
       const deltas =
         toolTracker.diverged || deltaNotice !== null
           ? {
@@ -974,24 +1011,37 @@ async function main(input?: string, quotes?: unknown): Promise<void> {
     };
 
     // 落盘 + 进活跃序列（assistant / tool_result / steering / follow-up 共用）。
-    const appendPersisted = (message: ChatMessage): void => {
-      session.appendMessage(spath, message);
+    // 返回 entry id（B-4：user 行事件随落盘携 entryId）。
+    const appendPersisted = (message: ChatMessage): string => {
+      const entryId = session.appendMessage(spath, message);
       messages.push(message);
+      return entryId;
     };
     // steering drain：只在安全边界调用——完整工具批结果已落盘之后的下一次模型请求前，
     // 或自然停止点（无待配对 tool_calls）。纯尾部追加，绝不插在 assistant tool_calls 与
     // tool_result 之间（§20.3 缓存不变量）。P3-H：drain 后推 queue 快照（面板随 drain
-    // 收敛清空，与 dispatch 入队侧的推送对称）。
+    // 收敛清空，与 dispatch 入队侧的推送对称）。user 事件随落盘发行（fix6：drain 的
+    // 待发消息送达时行即时上屏，与快照回放同词汇）。
+    const emitUserRows = (queued: readonly ChatMessage[], ids: readonly string[]): void => {
+      for (let i = 0; i < queued.length; i++) {
+        const message = queued[i];
+        if (typeof message.content !== "string") continue; // tool_result 块不属 user 行
+        // B-4：随落盘发行并携 entryId（与 JSONL 记录同源，live 行可解析）
+        emit("user", { text: message.content, quotesJson: "[]", entryId: ids[i] });
+      }
+    };
     const drainSteering = (): number => {
       const queued = pending.drainSteering();
-      for (const message of queued) appendPersisted(message);
+      const ids = queued.map(appendPersisted);
+      emitUserRows(queued, ids);
       if (queued.length > 0) emit("queue", { items: pending.listQueued() });
       return queued.length;
     };
     // follow-up drain：只在自然停止点调用；非空 → loop 继续（用户「再说一句」语义）。
     const drainFollowUp = (): number => {
       const queued = pending.drainFollowUp();
-      for (const message of queued) appendPersisted(message);
+      const ids = queued.map(appendPersisted);
+      emitUserRows(queued, ids);
       if (queued.length > 0) emit("queue", { items: pending.listQueued() });
       return queued.length;
     };
@@ -1026,7 +1076,17 @@ async function main(input?: string, quotes?: unknown): Promise<void> {
         { messages, turn },
         () => ({ kind: "enter", messages }),
       );
-      if (pre.kind === "reject") break; // 优雅停：本 turn 不发请求，循环外 agent_end 照常
+      if (pre.kind === "reject") {
+        // 优雅停：本 turn 不发请求，循环外 agent_end 照常（agent_hooks 契约）。
+        // 轮头必须先结算再 break（三轮评审阻断项 7）：turn 1 的 turn_start 已在
+        // main() 开轮处先于 user 发行（B-2），直接 break 会让归约器轮头永久开放
+        //（durationMs<0），且下一 run 同 turnId 的 turn_start 幂等并进死头。
+        // 与自然停止同词汇：turn_end + hook 观察；turn>1 时本 turn 的 turn_start
+        // 尚未发行（pre-step 先于开轮），turn_end 对不存在的轮头是幂等空操作。
+        emit("turn_end", { turn });
+        await hooks.emit(HOOK_TURN_END, { turn });
+        break;
+      }
       messages = pre.messages;
       if (scope.aborted) {
         emitAborted(turn, "pre_step");
@@ -1094,7 +1154,9 @@ async function main(input?: string, quotes?: unknown): Promise<void> {
       const turnSpan = startSpan("agent.turn", { turn });
       let turnOk = true;
       try {
-        emit("turn_start", { turn });
+        // B-2：turn 1 的轮头已在 main() 开轮处先于 user 发行，loop 内不重发
+        //（无输入的 CLI run 仍由 loop 开轮）。
+        if (turn > 1 || userTurn === null) emit("turn_start", { turn });
         await hooks.emit(HOOK_TURN_START, { turn });
         if (scope.aborted) {
           turnOk = false;
@@ -1143,9 +1205,18 @@ async function main(input?: string, quotes?: unknown): Promise<void> {
           }
         }
         const { assistant, toolCalls } = outcome;
-        lastTurnUsage = recordUsage(turn, usage);
-        session.appendMessage(spath, assistant);
+        // B-4：assistant 落盘后 message_end 携 entryId 发行（live assistant 行
+        // rowId 即会话 entry id，run 落定后 fork 立即可解析；事件词汇/载荷语义
+        // 不变，仅发行点从 streamTurn 流收束处移到落盘之后）。
+        const assistantEntryId = session.appendMessage(spath, assistant);
         messages.push(assistant);
+        emit("message_end", {
+          role: "assistant",
+          stopReason: assistant.stopReason,
+          text: contentTextOf(assistant.content),
+          entryId: assistantEntryId,
+        });
+        lastTurnUsage = recordUsage(turn, usage);
 
         if (toolCalls.length === 0) {
           doomGuard.reset(); // 无工具 turn 打断「连续相同批」计数

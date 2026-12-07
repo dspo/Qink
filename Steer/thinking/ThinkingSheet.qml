@@ -107,13 +107,16 @@ Item {
     }
 
     // queue 面板编辑/删除回流：real → ThinkingLink queue_edit/queue_remove 命令
-    //（业务改队列后推最新快照）；mock → 直改本地镜像（整表替换，同一渲染面）。
+    //（业务改队列后推最新快照）；mock → 直改本地镜像（整表替换，同一渲染面；
+    // mode 字段随行保留——编辑不改发送模式，mode 是 C2 契约面真源）。
     function queueEdit(id, text) {
         if (ThinkingPort.mockMode) {
             const next = []
             for (let i = 0; i < root.queueItems.length; i++) {
                 const it = root.queueItems[i]
-                next.push(String(it.id) === String(id) ? { id: it.id, lane: it.lane, text: text } : it)
+                next.push(String(it.id) === String(id)
+                    ? { id: it.id, lane: it.lane, text: text, mode: it.mode }
+                    : it)
             }
             root.queueItems = next
             return
@@ -136,9 +139,11 @@ Item {
 
     // queue 行内换模式回流（QueuePanel modeChangeRequested）：real → C2 运维面
     // queueSetMode（未落地时 no-op，面板徽标回退快照真源）；mock → 直改本地镜像
-    //（mode 与 lane 同步翻转，同一渲染面）。
+    //（mode 与 lane 同步翻转，同一渲染面）。档位仅 steer|queue（业务
+    // queue_set_mode 契约面）；「打断」只属 Composer 发送模式（routeSend 的
+    // sendWithMode 三档），不在队列改写档位内（评审 M-4）。
     function queueSetMode(id, mode) {
-        const m = mode === "interrupt" || mode === "steer" || mode === "queue" ? mode : "queue"
+        const m = mode === "steer" || mode === "queue" ? mode : "queue"
         if (ThinkingPort.mockMode) {
             const next = []
             for (let i = 0; i < root.queueItems.length; i++) {
@@ -169,11 +174,12 @@ Item {
         ThinkingPort.open(sid !== "" ? sid : null, workspaceRoot)
         if (!ThinkingPort.mockMode)
             ThinkingLink.notifyShown(root.shown)
-        // 终止契约（graceful）兜底钩：宽限到点宿主直接调用
+        // 终止契约（graceful）兜底钩：宽限到点宿主直接调用——真强释
+        //（forceClose 运维面，镜像 PiSessionSheet/TerminalSheet 的 forceHook：
+        // Spawn 台账统一 kill，不等 graceful 落定）
         if (root.lifecycle)
             root.lifecycle.forceHook = function() {
-                ThinkingPort.abort("sheet_close")
-                ThinkingPort.close()
+                ThinkingPort.forceClose()
             }
     }
 
@@ -181,6 +187,21 @@ Item {
     onShownChanged: {
         if (!ThinkingPort.mockMode)
             ThinkingLink.notifyShown(root.shown)
+    }
+
+    // 终止契约（graceful，docs/sheet-termination-protocol.md）：进程内会话、工作落
+    // JSONL 可恢复，无「误杀外部进程组」问询面——requested 先表态 needsTime；
+    // proceed 后 abort+close，等 stateChanged busy=false（真实落定）再 done，
+    // 宽限到点 drainWatch 兜底 done（对齐宿主编排：forceHook 由 begin 登记强释）
+    // （ORD-1：声明上移至属性段，Connections 子件之前）
+    property bool draining: false
+    property Timer drainWatch: Timer {
+        interval: 8000
+        onTriggered: {
+            root.draining = false
+            if (root.lifecycle)
+                root.lifecycle.done()
+        }
     }
 
     Connections {
@@ -228,20 +249,7 @@ Item {
         }
     }
 
-    // 终止契约（graceful，docs/sheet-termination-protocol.md）：进程内会话、工作落
-    // JSONL 可恢复，无「误杀外部进程组」问询面——requested 先表态 needsTime；
-    // proceed 后 abort+close，等 stateChanged busy=false（真实落定）再 done，
-    // 宽限到点 drainWatch 兜底 done（对齐宿主编排：forceHook 由 begin 登记强释）
-    property bool draining: false
-    property Timer drainWatch: Timer {
-        interval: 8000
-        onTriggered: {
-            root.draining = false
-            if (root.lifecycle)
-                root.lifecycle.done()
-        }
-    }
-
+    // 终止契约（graceful）编排信号接线（draining/drainWatch 声明见属性段）
     Connections {
         target: root.lifecycle
 
@@ -250,9 +258,19 @@ Item {
                 root.lifecycle.needsTime()
         }
         function onProceed(graceMs) {
-            root.draining = true
-            ThinkingPort.abort("sheet_close")
+            // close 内部自带 abort("sheet_close")（real：ThinkingLink::close
+            // 先 abort 再发 close 命令；mock：close() 清场复位 busy）——外层
+            // 不再补发 abort，免得真实模式双发（评审 N-1）
             ThinkingPort.close()
+            // 空闲表（!busy：无运行中会话可等）——后事已毕即 done，不等宽限
+            //（评审 D-405：stateChanged 落定信号在空闲态不会再发，干等只会
+            // 耗满 graceMs 才由 drainWatch 兜底）
+            if (!root.busy) {
+                if (root.lifecycle)
+                    root.lifecycle.done()
+                return
+            }
+            root.draining = true
             if (graceMs > 0)
                 root.drainWatch.interval = graceMs
             root.drainWatch.restart()
@@ -271,12 +289,17 @@ Item {
 
     TranscriptView {
         id: transcript
-        anchors.top: parent.top
-        anchors.bottom: composer.top
-        anchors.left: parent.left
-        anchors.right: parent.right
-        anchors.bottomMargin: 8
+        anchors {
+            top: parent.top
+            bottom: composer.top
+            left: parent.left
+            right: parent.right
+            bottomMargin: 8
+        }
         annotationController: selector
+        // I-402：queue 面板浮在转录下缘（锚 composer.top，向上生长）——面板
+        // 可见时抬转录底部补偿，末行不被面板盖住
+        bottomInset: queueStrip.visible ? queueStrip.height + 12 : 0
         onQuoteRequested: (info) => {
             root.addQuote(info)
             selector.clearSelection()
@@ -289,17 +312,21 @@ Item {
         target: root._queueLink
 
         function onQueueReady(list) {
-            root.queueItems = Array.isArray(list) ? list : []
+            // C++ QVariantList 进 QML 是 Sequence 非真 Array（Composer.onModelsReady
+            // 同款坑）：按鸭子类型复制成真数组，非真 Array 的空兜底不吞真清单
+            root.queueItems = Array.isArray(list) ? list : Array.from(list)
         }
     }
 
     // queue/steer 面板：运行态待发消息（有内容才占位，置于 composer 上缘）
     QueuePanel {
         id: queueStrip
-        anchors.left: parent.left
-        anchors.right: parent.right
-        anchors.bottom: composer.top
-        anchors.margins: 12
+        anchors {
+            left: parent.left
+            right: parent.right
+            bottom: composer.top
+            margins: 12
+        }
         visible: root.queueItems.length > 0
         items: root.queueItems
         onEditRequested: (id, text) => root.queueEdit(id, text)
@@ -327,19 +354,23 @@ Item {
 
     Composer {
         id: composer
-        anchors.left: parent.left
-        anchors.right: parent.right
-        anchors.bottom: parent.bottom
-        anchors.margins: 12
+        anchors {
+            left: parent.left
+            right: parent.right
+            bottom: parent.bottom
+            margins: 12
+        }
         busy: root.busy
         onCompose: (text, quotes, sendMode) => root.routeSend(text, quotes, sendMode)
     }
 
     // 活态条：busy 时在 composer 上缘给细进度线（Doherty 400ms 反馈）
     Rectangle {
-        anchors.left: parent.left
-        anchors.right: parent.right
-        anchors.bottom: composer.top
+        anchors {
+            left: parent.left
+            right: parent.right
+            bottom: composer.top
+        }
         height: 2
         color: Theme.primary
         visible: root.busy
@@ -354,9 +385,11 @@ Item {
 
     // 失败横幅（failed 持久显示，非瞬态）
     Rectangle {
-        anchors.left: parent.left
-        anchors.right: parent.right
-        anchors.top: parent.top
+        anchors {
+            left: parent.left
+            right: parent.right
+            top: parent.top
+        }
         height: 28
         visible: root.failed
         color: Theme.destructive
@@ -367,6 +400,7 @@ Item {
             text: qsTr("最后一轮以错误结束——可重发消息重试")
             color: "#ffffff"
             font.pixelSize: 12
+            textFormat: Text.PlainText
         }
     }
 

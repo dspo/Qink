@@ -17,44 +17,42 @@ import "MockAgent.js" as MockAgent
 // 语义：Pi 事件词汇经 40ms 合帧发行（同窗 delta 按行合并成单事件——profiler
 // 根因修正的后端半边）；断档 UI 走 open 重取 snapshot resync。
 //
+// 非冻结运维面（在冻结 API 之外，与 ThinkingLink 运维面同惯例）：forceClose
+// ——SheetLifecycle.forceHook 宽限到点强释（不等 graceful 应答）。
+//
 // mock 会话寻址：sessionId 含 "snapshot" 走回放快照路径；含 tour/stream/
 // stress/long 选对应场景，否则默认 tour。
 QtObject {
-    id: port
-
-    // ---- 冻结契约：信号 ----
-    signal event(string type, var payload)
-    signal snapshotReady(string sessionId, var entries)
-    signal stateChanged(bool busy, bool unread, bool failed)
-    signal commandsReady(var list)
-    signal filesReady(string query, var list)
+    id: root
 
     // mock→real 总装开关（接线篇 §11）：app 里 ShellStore 就绪即置 false——九方法
     // 委派 C++ ThinkingLink（同一冻结契约），五信号原样转发，UI 侧零改动互换。
     // bench（script/ThinkingBench.qml）脱离 shell 独跑、无 ShellStore，保持 true
     // 用 mock 时间线；表达式短路，bench 里 ThinkingLink 标识符不求值。
+    // （ORD-1：属性声明置于信号段之前）
     property bool mockMode: true
 
     // real 委派的信号转发面：mockMode=false 时把 C++ 单例的五信号重发到本表面
     // （UI 只认 ThinkingPort）；true 时 target 为 null 不挂接。QtObject 无默认
     // 子对象属性，按 ShellStore.ws 同款惯例以 property 持有（兼防 GC）
+    // （ORD-1：属性声明置于信号段之前）
     property Connections linkForward: Connections {
-        target: port.mockMode ? null : ThinkingLink
+        target: root.mockMode ? null : ThinkingLink
 
         function onEvent(type, payload) {
-            port.event(type, payload)
+            root.event(type, payload)
         }
         function onSnapshotReady(sessionId, entries) {
-            port.snapshotReady(sessionId, entries)
+            root.snapshotReady(sessionId, entries)
         }
         function onStateChanged(busy, unread, failed) {
-            port.stateChanged(busy, unread, failed)
+            root.stateChanged(busy, unread, failed)
         }
         function onCommandsReady(list) {
-            port.commandsReady(list)
+            root.commandsReady(list)
         }
         function onFilesReady(query, list) {
-            port.filesReady(query, list)
+            root.filesReady(query, list)
         }
     }
 
@@ -79,14 +77,14 @@ QtObject {
         interval: 16
         repeat: true
         running: false
-        onTriggered: port._pumpTick()
+        onTriggered: root._pumpTick()
     }
     // 合帧阀：40ms 把缓冲冲成单事件发行（接线篇 §7）
     property Timer _flushTimer: Timer {
         interval: 40
         repeat: true
-        running: port._pump.running
-        onTriggered: port._flush()
+        running: root._pump.running
+        onTriggered: root._flush()
     }
     // 快照投递（mock 回放路径）
     property Timer _snapTimer: Timer {
@@ -94,13 +92,20 @@ QtObject {
         repeat: false
         running: false
         onTriggered: {
-            port.snapshotReady(port._session, MockAgent.entries(port._scenario))
+            root.snapshotReady(root._session, MockAgent.entries(root._scenario))
         }
     }
 
+    // ---- 冻结契约：信号 ----
+    signal event(string type, var payload)
+    signal snapshotReady(string sessionId, var entries)
+    signal stateChanged(bool busy, bool unread, bool failed)
+    signal commandsReady(var list)
+    signal filesReady(string query, var list)
+
     // ---- 冻结契约：方法（real 模式逐方法委派 ThinkingLink，mock 体不动）----
     function open(sessionId, workspaceRoot) {
-        if (!port.mockMode) {
+        if (!root.mockMode) {
             ThinkingLink.open(sessionId, workspaceRoot)
             return
         }
@@ -128,7 +133,7 @@ QtObject {
     }
 
     function sendUser(text, quotes) {
-        if (!port.mockMode) {
+        if (!root.mockMode) {
             ThinkingLink.sendUser(text, quotes)
             return
         }
@@ -148,7 +153,7 @@ QtObject {
     }
 
     function steer(text) {
-        if (!port.mockMode) {
+        if (!root.mockMode) {
             ThinkingLink.steer(text)
             return
         }
@@ -157,7 +162,7 @@ QtObject {
     }
 
     function followUp(text) {
-        if (!port.mockMode) {
+        if (!root.mockMode) {
             ThinkingLink.followUp(text)
             return
         }
@@ -166,11 +171,14 @@ QtObject {
     }
 
     function abort(reason) {
-        if (!port.mockMode) {
+        if (!root.mockMode) {
             ThinkingLink.abort(reason)
             return
         }
         _pump.stop()
+        // 清场并入快照定时器（评审 I-2）：abort 后 pending 快照投递不得再
+        // 落地——旧快照会把刚清空的会话重新灌回转录
+        _snapTimer.stop()
         _dropPending()
         event("note", { id: "na" + Date.now(), severity: "warn",
             text: qsTr("已中断（reason: %1）").arg(reason || "user") })
@@ -179,7 +187,7 @@ QtObject {
     }
 
     function approve(id, decision) {
-        if (!port.mockMode) {
+        if (!root.mockMode) {
             ThinkingLink.approve(id, decision)
             return
         }
@@ -188,7 +196,7 @@ QtObject {
     }
 
     function requestCommands() {
-        if (!port.mockMode) {
+        if (!root.mockMode) {
             ThinkingLink.requestCommands()
             return
         }
@@ -201,7 +209,7 @@ QtObject {
     }
 
     function requestFiles(query) {
-        if (!port.mockMode) {
+        if (!root.mockMode) {
             ThinkingLink.requestFiles(query)
             return
         }
@@ -222,7 +230,7 @@ QtObject {
     }
 
     function close() {
-        if (!port.mockMode) {
+        if (!root.mockMode) {
             ThinkingLink.close()
             return
         }
@@ -236,6 +244,19 @@ QtObject {
         _snapshotMode = false
         _failed = false
         _setBusy(false)
+    }
+
+    // ---- 非冻结运维面（SheetLifecycle.forceHook 强释，评审 D-404）----
+    // forceClose：宽限到点宿主直接调用——real 委派 ThinkingLink.forceClose
+    //（Spawn 台账统一 kill，不等 graceful abort/close 应答；镜像
+    // PiSessionSheet.close(id,0) / TerminalSheet.terminate(0) 强释语义）；
+    // mock 无外部进程可杀，同 close() 清场。
+    function forceClose() {
+        if (!root.mockMode) {
+            ThinkingLink.forceClose()
+            return
+        }
+        root.close()
     }
 
     // ---- mock 内部机制 ----

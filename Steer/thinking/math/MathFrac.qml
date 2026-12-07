@@ -5,7 +5,7 @@ import QtQuick
 // mfrac：分子 / 1px 分数线 / 分母，整体沿数学轴（≈0.25em）居中。
 // 分母使用 cramped style（脚本不额外抬高）。
 Item {
-    id: frac
+    id: root
 
     property var node: null
     property real fontSize: 16
@@ -13,7 +13,6 @@ Item {
     property int scriptLevel: 0
     property bool cramped: false
     property color color: "#e8e8ea"
-    property bool dark: true
     property real fenceHeight: 0
 
     readonly property var numeratorNode: node && node.children.length > 0 ? node.children[0] : null
@@ -35,35 +34,33 @@ Item {
 
     MathNode {
         id: numerator
-        node: frac.numeratorNode
-        fontSize: frac.fontSize
-        displayMode: frac.displayMode
-        scriptLevel: frac.scriptLevel
-        cramped: frac.cramped
-        color: frac.color
-        dark: frac.dark
-        x: (frac.implicitWidth - implicitWidth) / 2
+        node: root.numeratorNode
+        fontSize: root.fontSize
+        displayMode: root.displayMode
+        scriptLevel: root.scriptLevel
+        cramped: root.cramped
+        color: root.color
+        x: (root.implicitWidth - implicitWidth) / 2
         y: 0
     }
 
     Rectangle {
         x: 0
-        y: frac.lineY
-        width: frac.implicitWidth
-        height: frac.ruleHeight
-        color: frac.color
+        y: root.lineY
+        width: root.implicitWidth
+        height: root.ruleHeight
+        color: root.color
     }
 
     MathNode {
         id: denominator
-        node: frac.denominatorNode
-        fontSize: frac.fontSize
-        displayMode: frac.displayMode
-        scriptLevel: frac.scriptLevel
+        node: root.denominatorNode
+        fontSize: root.fontSize
+        displayMode: root.displayMode
+        scriptLevel: root.scriptLevel
         cramped: true
-        color: frac.color
-        dark: frac.dark
-        x: (frac.implicitWidth - implicitWidth) / 2
-        y: frac.denominatorY
+        color: root.color
+        x: (root.implicitWidth - implicitWidth) / 2
+        y: root.denominatorY
     }
 }

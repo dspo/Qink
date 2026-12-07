@@ -276,7 +276,7 @@ describe("ResizeObserver：卸载行解除观察、行高实测记账（含 0）
     expect(observer.targets.size).toBe(0);
   });
 
-  test("在文档里的 0 高行按 0 记账：空行不留估高空白带", () => {
+  test("在文档里的 0 高行按 0 记账：空行不留估高空白带", async () => {
     const view = render(
       <List each={[{ id: "a" }, { id: "b" }]} keyExtractor={(item) => item.id} estimatedItemSize={72} testHooks={{ viewportHeight: 400 }}>
         {(item) => <div data-testid={item().id} />}
@@ -288,14 +288,18 @@ describe("ResizeObserver：卸载行解除观察、行高实测记账（含 0）
     const layer = wrapper.parentElement as HTMLElement;
     // 两行都还没实测：72 × 2
     expect(layer.style.height).toBe("144px");
-    // 空助手行（只有 toolCall 的消息）实测 0 高：照实进偏移表，不落回估高
+    // 空助手行（只有 toolCall 的消息）实测 0 高：照实进偏移表，不落回估高。
+    // RO 回调 rAF 让一帧再记账（防 RO loop）：emit 后 flush 一帧再断言
     Object.defineProperty(wrapper, "offsetHeight", { value: 0, configurable: true });
-    act(() => observer.emit(wrapper));
+    await act(async () => {
+      observer.emit(wrapper);
+      await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    });
     expect(layer.style.height).toBe("72px");
     expect((layer.children[1] as HTMLElement).style.top).toBe("0px");
   });
 
-  test("脱离文档的行回调不进偏移表（isConnected 过滤）；正高度照常测量", () => {
+  test("脱离文档的行回调不进偏移表（isConnected 过滤）；正高度照常测量", async () => {
     const view = render(
       <List each={[{ id: "a" }, { id: "b" }]} keyExtractor={(item) => item.id} estimatedItemSize={72} testHooks={{ viewportHeight: 400 }}>
         {(item) => <div data-testid={item().id} />}
@@ -304,20 +308,120 @@ describe("ResizeObserver：卸载行解除观察、行高实测记账（含 0）
     const observer = FakeResizeObserver.instances[0]!;
     const wrapper = view.container.querySelector("[data-testid=a]")!.parentElement as HTMLElement;
     const layer = wrapper.parentElement as HTMLElement;
-    // 先实测 500 进表
+    // 先实测 500 进表（RO 回调 rAF 让一帧：emit 后 flush 一帧再断言）
     Object.defineProperty(wrapper, "offsetHeight", { value: 500, configurable: true });
-    act(() => observer.emit(wrapper));
+    await act(async () => {
+      observer.emit(wrapper);
+      await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    });
     expect((layer.children[1] as HTMLElement).style.top).toBe("500px");
     const heightAfter = layer.style.height;
     // 卸载行的最后一次回调带着 0 高来：观察器按 isConnected 挡下，不得写表
     // （否则窗口外的行集体按 0 计高，totalHeight 塌陷、往上翻历史翻不动）
     wrapper.remove();
     Object.defineProperty(wrapper, "offsetHeight", { value: 0, configurable: true });
-    act(() => observer.emit(wrapper));
+    await act(async () => {
+      observer.emit(wrapper);
+      await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    });
     expect(layer.style.height).toBe(heightAfter);
     // a 的实测高度没被 0 覆盖：b 的 top 仍由 a 的 500 决定（手工摘除的节点
     // 不触发 React 卸载，layer 里只剩 b 一个孩子）
     const wrapperB = layer.querySelector("[data-testid=b]")!.parentElement as HTMLElement;
     expect(wrapperB.style.top).toBe("500px");
+  });
+});
+
+describe("reflow 窗口顶换算：scrollTop 扣 inset（高横幅死带回归）", () => {
+  // 行区 10px/行 × 200 行；inset 400 模拟展开的 loadout 横幅（数百 px 级）
+  const ITEMS = Array.from({ length: 200 }, (_, i) => ({ id: `row-${i}` }));
+  const HOOKS = { viewportHeight: 400, contentInset: 400 };
+
+  test("滚动 800：视口顶按行区口径 400 起挂，死带行在场、窗口尾不越mount", async () => {
+    const view = render(
+      <List each={ITEMS} keyExtractor={(item) => item.id} estimatedItemSize={10} testHooks={HOOKS}>
+        {(item) => <div data-testid={item().id} />}
+      </List>,
+    );
+    const scroller = view.container.firstElementChild as HTMLElement;
+    await act(async () => {
+      scroller.scrollTop = 800;
+      scroller.dispatchEvent(new Event("scroll"));
+    });
+    // 行区窗口顶 = 800 - 400 = 400（第 40 行）。raw scrollTop 会从行区 800 起挂
+    //（overscan 后第 72 行），40..71 全被裁——横幅高过 overscan 覆盖就是一段
+    // 视口顶死带：行滚进顶部区域被裁不挂载（用户消息消失/被遮挡的根因）
+    expect(view.queryByTestId("row-40")).not.toBeNull();
+    expect(view.queryByTestId("row-45")).not.toBeNull();
+    // 窗口尾随换算收紧：真窗口底（行区 800 → 行 80）+ overscan，不再越mount到 90
+    expect(view.queryByTestId("row-90")).toBeNull();
+  });
+
+  test("视口还在 header 里（scrollTop < inset）：从第 0 行起挂", async () => {
+    const view = render(
+      <List each={ITEMS} keyExtractor={(item) => item.id} estimatedItemSize={10} testHooks={HOOKS}>
+        {(item) => <div data-testid={item().id} />}
+      </List>,
+    );
+    const scroller = view.container.firstElementChild as HTMLElement;
+    await act(async () => {
+      scroller.scrollTop = 100;
+      scroller.dispatchEvent(new Event("scroll"));
+    });
+    // raw 口径会把窗口起点推到行区 100（第 2 行起挂）；扣 inset 后夹 0，首行在场
+    expect(view.queryByTestId("row-0")).not.toBeNull();
+    expect(view.queryByTestId("row-60")).toBeNull();
+  });
+
+  test("header 在场时挂 header 观察器：横幅高度变化（无滚动事件）也能重算窗口", async () => {
+    const RealResizeObserver = (globalThis as { ResizeObserver?: unknown }).ResizeObserver;
+    class FakeResizeObserver {
+      static instances: FakeResizeObserver[] = [];
+      targets = new Set<Element>();
+      constructor(private readonly cb: () => void) {
+        FakeResizeObserver.instances.push(this);
+      }
+      observe(el: Element): void {
+        this.targets.add(el);
+      }
+      unobserve(el: Element): void {
+        this.targets.delete(el);
+      }
+      disconnect(): void {
+        this.targets.clear();
+      }
+      emit(): void {
+        this.cb();
+      }
+    }
+    (globalThis as { ResizeObserver?: unknown }).ResizeObserver = FakeResizeObserver;
+    try {
+      const view = render(
+        <List
+          each={ITEMS}
+          keyExtractor={(item) => item.id}
+          estimatedItemSize={10}
+          testHooks={{ viewportHeight: 400, contentInset: 400 }}
+          header={<div data-testid="head" />}
+        >
+          {(item) => <div data-testid={item().id} />}
+        </List>,
+      );
+      // 行观察器之外多挂一个 header 观察器；emit（横幅高度变了）不得抛错
+      expect(FakeResizeObserver.instances.length).toBe(2);
+      const headerObserver = FakeResizeObserver.instances.find((o) =>
+        [...o.targets].some((el) => el.querySelector?.("[data-testid=head]")),
+      );
+      expect(headerObserver).toBeDefined();
+      expect(() => headerObserver!.emit()).not.toThrow();
+      // header 观察器回调 rAF 让一帧再重算：flush 一帧让 reflow 落地
+      await act(async () => {
+        await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+      });
+      // 重算后窗口仍自洽（内容全在窗口内，首行在场）
+      expect(view.queryByTestId("row-0")).not.toBeNull();
+    } finally {
+      (globalThis as { ResizeObserver?: unknown }).ResizeObserver = RealResizeObserver;
+    }
   });
 });

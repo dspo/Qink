@@ -20,6 +20,9 @@ cd "$ROOT"
 
 BENCH_DIR=build/bench
 SHOTS_DIR=build/shots/annotate
+# 整目录重建（run-qml-tests.sh testmod 同款）：纯 cp 覆盖会留源码已删/
+# 改名的幽灵组件，台架可能误加载旧文件假绿
+rm -rf "$BENCH_DIR/Steer"
 mkdir -p "$BENCH_DIR/Steer/thinking/annotate" "$BENCH_DIR/Steer/thinking/suggest" "$SHOTS_DIR"
 
 cp build/Steer/qmldir "$BENCH_DIR/Steer/qmldir"
@@ -36,6 +39,14 @@ cp Steer/thinking/annotate/*.qml "$BENCH_DIR/Steer/thinking/annotate/"
 cp Steer/thinking/suggest/*.qml Steer/thinking/suggest/*.js "$BENCH_DIR/Steer/thinking/suggest/"
 sed -e '/^prefer /d' -e 's/ 1\.0 / /' -e 's| Steer/| |g' "$BENCH_DIR/Steer/qmldir" > "$BENCH_DIR/Steer/qmldir.tmp"
 mv "$BENCH_DIR/Steer/qmldir.tmp" "$BENCH_DIR/Steer/qmldir"
+# 编辑器子树（Composer → ScintillaInput 换装）：源拷贝 + 引擎件同签名垫片
+#（SteerScintillaEdit 是 QApplication 侧 C++ 件，qml 直跑以 TextEdit 垫片占位；
+# qmldir 内 C++ 声明削除，垫片经 ScintillaInput 同目录隐式解析）
+mkdir -p "$BENCH_DIR/Steer/thinking/editor"
+cp Steer/thinking/editor/ScintillaInput.qml "$BENCH_DIR/Steer/thinking/editor/"
+cp script/bench-shims/SteerScintillaEdit.qml "$BENCH_DIR/Steer/thinking/editor/SteerScintillaEdit.qml"
+sed -e '/^SteerScintillaEdit/d' "$BENCH_DIR/Steer/qmldir" > "$BENCH_DIR/Steer/qmldir.tmp"
+mv "$BENCH_DIR/Steer/qmldir.tmp" "$BENCH_DIR/Steer/qmldir"
 
 QML_BIN=${QML_BIN:-qml}
 
@@ -48,8 +59,15 @@ run_step() {
     printf '{"step":"%s","shot":"%s","light":%s}\n' \
         "$step" "$ROOT/$SHOTS_DIR/$shot" "$light" \
         > "$ROOT/$BENCH_DIR/annotate-config.json"
-    QT_QPA_PLATFORM=offscreen QT_QUICK_CONTROLS_STYLE=Basic QML_XHR_ALLOW_FILE_READ=1 \
-        $QML_BIN -I "$ROOT/$BENCH_DIR" script/AnnotateShots.qml 2>&1 | grep -E "ANCHOR|SHOT|config 解析失败|TypeError|Error" || true
+    rc=0
+    out=$(QT_QPA_PLATFORM=offscreen QT_QUICK_CONTROLS_STYLE=Basic QML_XHR_ALLOW_FILE_READ=1 \
+        $QML_BIN -I "$ROOT/$BENCH_DIR" script/AnnotateShots.qml 2>&1) || rc=$?
+    if [ "$rc" -ne 0 ]; then
+        printf '%s\n' "$out"
+        echo "== annotate qml 非零退出 rc=$rc (step=$step)" >&2
+        exit "$rc"
+    fi
+    printf '%s\n' "$out" | grep -E "ANCHOR|SHOT|config 解析失败|TypeError|Error" || true
 }
 
 run_step select1 01-single-block-menu.png false
@@ -70,8 +88,15 @@ run_bench() {
     printf '{"scenario":"%s","shot":"%s","light":false,"perf":false,"top":%s,"fold":%s,"query":"%s"}\n' \
         "$scenario" "$ROOT/$SHOTS_DIR/$shot" "$top" "$fold" "$query" \
         > "$ROOT/$BENCH_DIR/bench-config.json"
-    QT_QPA_PLATFORM=offscreen QT_QUICK_CONTROLS_STYLE=Basic QML_XHR_ALLOW_FILE_READ=1 \
-        $QML_BIN -I "$ROOT/$BENCH_DIR" script/ThinkingBench.qml 2>&1 | grep -E "SHOT|BENCH|Error" || true
+    rc=0
+    out=$(QT_QPA_PLATFORM=offscreen QT_QUICK_CONTROLS_STYLE=Basic QML_XHR_ALLOW_FILE_READ=1 \
+        $QML_BIN -I "$ROOT/$BENCH_DIR" script/ThinkingBench.qml 2>&1) || rc=$?
+    if [ "$rc" -ne 0 ]; then
+        printf '%s\n' "$out"
+        echo "== bench qml 非零退出 rc=$rc ($scenario -> $shot)" >&2
+        exit "$rc"
+    fi
+    printf '%s\n' "$out" | grep -E "SHOT|BENCH|Error" || true
 }
 
 run_bench stress nav.png false "" false

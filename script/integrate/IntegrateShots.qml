@@ -1,0 +1,399 @@
+pragma ComponentBehavior: Bound
+import QtQuick
+import QtQuick.Controls.Basic
+import Steer
+
+// Composer × ScintillaInput 集成验收台架（QApplication 独跑，offscreen 不弹窗）：
+// 真引擎装配的完整 Composer（工具条 G2 面 + suggest + 外点收起 + IME）逐帧
+// 断言抓图。integrate_shots main 装载；配置走 JSON 文件路径（shotConfigPath）。
+// config: { "shot": "落盘路径", "light": true|false,
+//           "kind": "empty|suggest|ime|mono|toolbar|outside|contain|accessmenu|effortmenu|sendmodemenu",
+//           "text": "种子文本", "width": composer 卡宽（contain/menu 用）,
+//           "busy": true|false, "sendMode": "interrupt"|"steer"|"queue"（busy 态注入）,
+//           "lines": N（多行增高种子）, "clickAt": [x,y]（outside 真鼠标投递，main 消费） }
+ApplicationWindow {
+    id: root
+
+    // 菜单帧抓取约定属性（缺陷返工）：Controls Popup 挂 window overlay，QML 侧
+    // contentItem.grabToImage 无 QML engine 抓不了（QQuickRootItem 报错实证，
+    // 回调永不触发 → 90s 兜底退出、帧不落盘）——断言完成后置位，由
+    // integrate_shots main C++ 侧轮询到后 grabWindow 落盘
+    property bool menuShotArmed: false
+
+    width: 640
+    height: 420
+    visible: true
+    color: Theme.background
+    title: "integrate bench"
+
+    property var cfg: null
+    readonly property string shotPath: cfg ? (cfg.shot || "") : ""
+    readonly property string kind: cfg ? (cfg.kind || "") : ""
+
+    // 断言失败计数（评审三轮阻断项 5）：任一 ASSERT FAIL 或抓帧/落盘失败
+    // 即非零退出。菜单帧由 main 抓窗口层后退出——main 退出前读本计数
+    //（integrate_shots_main.cpp 同口径），其余帧在末帧 grab 回调里 Qt.exit
+    property int failCount: 0
+    // 卡宽走声明式绑定（begin 内命令式赋宽在首布局竞态下 ColumnLayout 不重排）
+    property int composerWidth: 600
+
+    Item {
+        id: stage
+        anchors.fill: parent
+        Rectangle {
+            anchors.fill: parent
+            color: Theme.background
+        }
+
+        // 底部停靠语义（y 大半窗）：光标上方留转录区空间，suggest drop-up
+        // 与外点收起事件面的真实几何都有据可断
+        Composer {
+            id: composer
+            x: 20
+            y: 240
+            width: root.composerWidth
+            onCompose: (text, quotes, sendMode) =>
+                console.log("BENCH compose:", JSON.stringify({ text: text, sendMode: sendMode }))
+        }
+    }
+
+    // 外点收起真鼠标通道：integrate_shots main 按 config.clickAt 对窗口投递
+    // 合成 QMouseEvent（Qt 真投递通路；QML 侧 closeCheck 轮询收起结果）
+    property bool outsideArmed: root.kind === "outside"
+
+    Timer {
+        id: boot
+        interval: 16
+        onTriggered: root.begin()
+    }
+
+    Component.onCompleted: {
+        // shotConfigPath 是 C++ main 注入的上下文属性，qmllint 静态不可见（局部豁免）
+        // qmllint disable unqualified
+        if (typeof shotConfigPath === "undefined" || shotConfigPath === "") {
+            console.warn("integrate bench 缺 config 路径")
+            Qt.exit(1)
+            return
+        }
+        const xhr = new XMLHttpRequest()
+        xhr.onreadystatechange = function() {
+            if (xhr.readyState === XMLHttpRequest.DONE) {
+                try {
+                    root.cfg = JSON.parse(xhr.responseText)
+                } catch (e) {
+                    console.warn("bench config 解析失败", xhr.responseText)
+                    Qt.exit(1) // config 解析失败：台架失败而非静默成功
+                    return
+                }
+                console.log("BENCH shot:", root.shotPath, "light:", root.cfg.light === true)
+                Theme.dark = root.cfg.light !== true
+                boot.restart()
+            }
+        }
+        // qmllint disable unqualified
+        xhr.open("GET", shotConfigPath)
+        xhr.send()
+    }
+
+    function begin() {
+        if (!root.cfg) {
+            boot.restart() // config 未就绪（Composer 构建重于 xhr 回调）再等一拍
+            return
+        }
+        const input = composer.inputArea
+        const ed = input.editor
+        ed.forceActiveFocus()
+        // busy 先于宽变注入（可见性切换与宽变同拍会叠加重排触发）
+        if (root.cfg.busy === true) {
+            composer.busy = true
+            if (root.cfg.sendMode !== undefined && root.cfg.sendMode !== "")
+                composer.sendMode = root.cfg.sendMode
+        }
+        if (root.cfg.width !== undefined) {
+            root.composerWidth = root.cfg.width
+            // 卡宽超过窗宽时抬窗（卡自身不裁切，containment 帧观感完整）
+            if (root.cfg.width + 40 > root.width)
+                root.width = root.cfg.width + 40
+        }
+        if (root.cfg.lines !== undefined) {
+            let t = ""
+            for (let i = 1; i <= root.cfg.lines; i++)
+                t += (i > 1 ? "\n" : "") + "第" + i + "行：多行增高链路对照"
+            ed.text = t
+        } else if (root.cfg.text !== undefined)
+            ed.text = root.cfg.text
+
+        if (root.kind === "toolbar" || root.cfg.busy === true) {
+            // G2 面全量注入（兜底镜像路径，与生产守卫同一渲染面）；cfg.busy=1
+            // 供 contain 帧在 busy 态做容纳断言（fixc：320/384 busy 极档）
+            composer.piModels = [
+                { provider: "bailian", id: "qwen3.8-flash", name: "Qwen3.8 Flash", current: true },
+                { provider: "mock", id: "pi-mock", name: "PI Mock", current: false }
+            ]
+            composer.piCurrent = "bailian/qwen3.8-flash"
+            composer.setAccess("full")
+            composer.setEffort("high")
+            composer.sendMode = "steer"
+            composer.busy = true
+        } else if (root.kind === "outside") {
+            composer.piModels = [
+                { provider: "bailian", id: "qwen3.8-flash", name: "Qwen3.8 Flash", current: true }
+            ]
+            composer.piCurrent = "bailian/qwen3.8-flash"
+            composer.openModelPicker()
+        } else if (root.kind === "ime") {
+            ed.composePreedit("你好世界排列")
+        } else if (root.kind === "suggest") {
+            ed.text = "/"
+            ed.cursorPosition = 1
+        }
+        settle.restart()
+    }
+
+    Timer {
+        id: settle
+        interval: 450 // 查询回装/菜单锚定/密度收敛落定
+        onTriggered: root.runAssertAndShoot()
+    }
+
+    function assertLine(name, ok, detail) {
+        if (!ok)
+            root.failCount++
+        console.log("ASSERT " + name + ":", ok ? "PASS" : "FAIL", detail)
+    }
+
+    // 末帧抓图完成后的统一退出判定（grab 回调异步，退出必须晚于全部断言与落盘）
+    function finish() {
+        Qt.exit(root.failCount > 0 ? 1 : 0)
+    }
+
+    // 递归找 RowLayout 工具条（Composer 内 objectName "composerToolbar"）
+    function findToolbar(item) {
+        if (item.objectName === "composerToolbar")
+            return item
+        for (let i = 0; i < item.children.length; i++) {
+            const r = findToolbar(item.children[i])
+            if (r !== null)
+                return r
+        }
+        return null
+    }
+
+    // ---- 根卡容纳面断言（controls mandate）：colLayout 管辖子树的全部可见
+    // 子件 boundingRect 须落在根卡 rect 内（±1px 容差）。浮层（z ≥ 49：
+    // outsideClose 49 / modelPanel 50 / suggest 60）按设计越卡（drop-up 悬于
+    // 转录区），不入断言；Controls Menu 挂窗口 overlay，不在 item 树，天然不入。
+    function collectOverflow(item, issues) {
+        for (let i = 0; i < item.children.length; i++) {
+            const c = item.children[i]
+            if (c.z >= 49)
+                continue
+            if (c.visible) {
+                const r = c.mapToItem(composer, 0, 0, c.width, c.height)
+                if (r.x < -1 || r.y < -1
+                        || r.x + r.width > composer.width + 1
+                        || r.y + r.height > composer.height + 1)
+                    issues.push(c + " @" + Math.round(r.x) + "," + Math.round(r.y)
+                        + " " + Math.round(r.width) + "x" + Math.round(r.height))
+            }
+            collectOverflow(c, issues)
+        }
+    }
+
+    // 菜单帧（accessmenu/effortmenu/sendmodemenu）：开态 + 窗口内定位断言
+    //（Controls popup 翻面语义：坐标恒在窗口界内），抓窗口层（Popup 挂 overlay
+    // 不在 sheet 树）
+    // placeholder 探针（五轮评审 nit3：objectName 定位，插队子件不静默取错）
+    function placeholderOf(inp) {
+        for (let i = 0; i < inp.children.length; i++)
+            if (inp.children[i].objectName === "composerPlaceholder")
+                return inp.children[i]
+        return null
+    }
+    function assertAndShootMenu(menuName) {
+        // Popup 非 Item（不入 composer item children 树），经 bench 别名直取
+        const menu = menuName === "accessMenu" ? composer.benchAccessMenu
+            : menuName === "sendModeMenu" ? composer.benchSendModeMenu
+            : composer.benchEffortMenu
+        if (menu === undefined || menu === null) {
+            root.assertLine("menu_found_" + menuName, false, "别名未找到")
+            Qt.exit(1)
+            return
+        }
+        // Popup.visible 为开态属性（open 是方法）；x/y 相对锚定钮（parentItem），
+        // 窗口内判据按锚定钮场景坐标 + 相对偏移合成（翻面即 y 翻负的实证）
+        const origin = menu.parent.mapToItem(null, 0, 0)
+        const wx = origin.x + menu.x
+        const wy = origin.y + menu.y
+        const inWin = menu.visible && wx >= 0 && wy >= 0
+            && wx + menu.width <= root.width + 1
+            && wy + menu.height <= root.height + 1
+        root.assertLine("menu_open_" + menuName, menu.visible, "visible=" + menu.visible)
+        root.assertLine("menu_in_window_" + menuName, inWin,
+            "wx=" + Math.round(wx) + " wy=" + Math.round(wy)
+            + " w=" + Math.round(menu.width) + " h=" + Math.round(menu.height)
+            + " win=" + root.width + "x" + root.height)
+        // 抓帧上抛 main（窗口层 grabWindow 通路）：Popup 不在 item 树，
+        // QML 侧抓不了窗口层；置位约定属性，main 轮询到后抓帧退出
+        root.menuShotArmed = true
+    }
+
+    function runAssertAndShoot() {
+        const input = composer.inputArea
+        const ed = input.editor
+        if (root.kind === "contain") {
+            // 容纳面（mandate）：colLayout 子树全部可见子件不出根卡 + 多行增高
+            // 链路（lineCount → implicitHeight 帽 280）+ 提示行随动不压正文
+            console.log("DBG:", "effortCompact=" + composer.effortCompact,
+                "levelModeMenu=" + composer.levelModeMenu,
+                "busyNat=" + Math.round(composer.busyNat))
+            const issues = []
+            collectOverflow(composer, issues)
+            // 溢出时附工具条各行宽明细（implicit/assigned 对，级判回归定位用）
+            let detail = issues.length === 0 ? "all inside" : issues.join(" | ")
+            if (issues.length > 0) {
+                const names = []
+                for (let i = 0; i < composer.children.length; i++) {
+                    const c = composer.children[i]
+                    if (c.objectName === "colLayoutHost" || c.children) {
+                        // 定位 RowLayout（objectName 见 Composer 工具条）
+                        const tb = findToolbar(c)
+                        if (tb !== null) {
+                            for (let k = 0; k < tb.children.length; k++) {
+                                const it = tb.children[k]
+                                names.push(Math.round(it.x) + ":" + Math.round(it.width) + (it.visible ? "v" : "h"))
+                            }
+                        }
+                    }
+                }
+                detail += " toolbar[i/w] " + names.join(" ")
+                detail += " flags ec=" + composer.effortCompact
+                    + " lmm=" + composer.levelModeMenu + " lmi=" + composer.levelModeIcon
+                    + " lai=" + composer.levelAccessIcon + " lmicro=" + composer.levelMicro
+                    + " hint=" + composer.hintShown
+                    + " mN=" + Math.round(composer.modelNat) + " sN=" + Math.round(composer.sendNat)
+                    + " bN=" + Math.round(composer.busyNat) + " g=" + composer.toolbarGaps
+                    + " col=" + Math.round(composer.children[0].width)
+            }
+            root.assertLine("contain_children", issues.length === 0,
+                detail + " [composer " + Math.round(composer.width) + "x"
+                + Math.round(composer.height) + " col "
+                + Math.round(composer.children[0] ? composer.children[0].width : -1) + "]")
+            if (root.cfg.lines !== undefined) {
+                // 行框取引擎实测 lineHeightPx()（评审三轮 D 泳道：生产高度链
+                // 已去硬编码 21px 改 SCI_TEXTHEIGHT 实测）——台架期望随活面
+                // 同源，判据语义不变：帽 280 / 底 34 / 行框×行数 + 2×vPad(6)
+                const want = Math.min(280, Math.max(34,
+                    ed.lineHeightPx() * root.cfg.lines + 12))
+                root.assertLine("multiline_height", input.implicitHeight === want,
+                    "implicitHeight=" + input.implicitHeight + " want=" + want
+                    + " lh=" + ed.lineHeightPx())
+                // 卡高 = 输入区 + 工具条行(32) + 行距(6+2) + 上下 margin(16)
+                root.assertLine("multiline_card_grows",
+                    composer.height >= input.implicitHeight + 50
+                        && composer.height <= input.implicitHeight + 60,
+                    "composerH=" + Math.round(composer.height)
+                    + " input=" + input.implicitHeight)
+            }
+            root.shoot()
+            return
+        }
+        if (root.kind === "accessmenu" || root.kind === "effortmenu"
+                || root.kind === "sendmodemenu") {
+            if (root.kind === "accessmenu")
+                composer.openAccessMenu()
+            else if (root.kind === "effortmenu")
+                composer.openEffortMenu()
+            else
+                composer.openSendModeMenu()
+            assertAndShootMenu(root.kind === "accessmenu" ? "accessMenu"
+                : root.kind === "effortmenu" ? "effortMenu" : "sendModeMenu")
+            return
+        }
+        if (root.kind === "empty") {
+            // ① 空态：placeholder 可见且 caret 与其同基线（中心差 ≤ 3px）
+            const ph = root.placeholderOf(input)
+            const cur = ed.cursorRectangle
+            const caretMid = cur.y + cur.height / 2 + input.vPad
+            const phMid = ph.y + ph.height / 2
+            root.assertLine("empty_caret_placeholder",
+                ph.visible && Math.abs(caretMid - phMid) <= 3,
+                "caretMid=" + caretMid + " phMid=" + phMid)
+            root.assertLine("empty_state", ed.text === "" && !ed.composing,
+                "text=" + JSON.stringify(ed.text))
+        } else if (root.kind === "suggest") {
+            // ③ 输入中 suggest 锚定：弹层开且整体悬于光标顶边（drop-up）
+            const sug = composer.suggestWidget
+            const cur = ed.cursorRectangle
+            const cursorScene = ed.mapToItem(null, cur.x, cur.y)
+            const sugBottomScene = composer.mapToItem(null, 0, sug.y + sug.height).y
+            root.assertLine("suggest_open", sug.open && sug.items.length > 0,
+                "open=" + sug.open + " items=" + sug.items.length)
+            root.assertLine("suggest_anchor_above",
+                sugBottomScene <= cursorScene.y + 1,
+                "sugBottom=" + sugBottomScene + " cursorY=" + cursorScene.y)
+        } else if (root.kind === "ime") {
+            // ④ IME 合成组合态：composing 置位、placeholder 让位、preedit 画布
+            root.assertLine("ime_composing_on", input.composing === true,
+                "composing=" + input.composing)
+            root.assertLine("ime_ph_hidden", !root.placeholderOf(input).visible,
+                "phVisible=" + root.placeholderOf(input).visible)
+        } else if (root.kind === "mono") {
+            // ⑤ 行高落地：行框 21px ±1（14 × 1.5；Scintilla extra ascent/
+            // descent 整型像素平分，编辑器级重写泳道 editor 台架同口径）
+            root.assertLine("mono_line_height", Math.abs(ed.lineHeightPx() - 21) <= 1,
+                "lineHeightPx=" + ed.lineHeightPx())
+        } else if (root.kind === "toolbar") {
+            // ⑥ 工具条 G2 面：busy 三段 + effort/模型/访问镜像注入读回
+            root.assertLine("toolbar_busy_row", composer.busy && composer.sendMode === "steer",
+                "busy=" + composer.busy + " sendMode=" + composer.sendMode)
+            root.assertLine("toolbar_effort_model",
+                composer.effort === "high" && composer.piCurrent !== "",
+                "effort=" + composer.effort + " current=" + composer.piCurrent)
+        } else if (root.kind === "outside") {
+            // ⑦ 外点收起：面板开 → main 于 900ms 投递面板外真鼠标事件 →
+            // 面板收起；收起断言与抓帧等投递落定后再取（1200ms 延迟）
+            const opened = composer.modelPickerOpen
+            root.assertLine("outside_pre", opened, "modelPickerOpen=" + opened)
+            closeCheck.interval = 1200
+            closeCheck.restart()
+            return
+        }
+        root.shoot()
+    }
+
+    Timer {
+        id: closeCheck
+        interval: 250
+        onTriggered: {
+            const closed = !composer.modelPickerOpen
+            root.assertLine("outside_click_closes", closed,
+                "modelPickerOpen=" + composer.modelPickerOpen)
+            root.shoot()
+        }
+    }
+    // 外点轮询兜底：clickAt 投递窗口与轮询竞速时以收起结果为准（真收起才过）
+    Timer {
+        id: outsidePoll
+        running: root.outsideArmed
+        interval: 100
+        repeat: true
+        onTriggered: if (root.outsideArmed && !composer.modelPickerOpen) {
+            root.outsideArmed = false
+            root.assertLine("outside_poll_closed", true, "modelPickerOpen=false")
+        }
+    }
+
+    function shoot() {
+        const done = function(result) {
+            if (!result.saveToFile(root.shotPath)) {
+                console.warn("BENCH save 失败:", root.shotPath)
+                root.failCount++
+            }
+            console.log("BENCH saved:", root.shotPath)
+            root.finish()
+        }
+        if (!stage.grabToImage(done))
+            Qt.exit(1)
+    }
+}

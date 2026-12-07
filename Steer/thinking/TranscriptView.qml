@@ -24,10 +24,8 @@ Item {
     // MarkdownBlocks 的 selectionController 属性由 R2 泳道交付——这里守卫式
     // 注入（属性未落地时 no-op，落地即激活）， TranscriptView 自身只消费
     // 控制器的 current/dragging 面驱动菜单与清选。
+    // BND-1 豁免：注入的 QtObject 控制器（跨泳道契约面，静态类型不可知）
     property var annotationController: null
-    // 「引用并批注」意图上抛：sheet 负责把 info 装进 QuoteComposer
-    signal quoteRequested(var info)
-
     // ---- 行级动作槽位（wave3 冻结契约）----
     // I 泳道 RowActions.qml 经 ThinkingSheet 注入（用户行 pencil/retry 等动作面）。
     // null = 本分支无该文件（守卫：delegate 内 Loader 不实例化，零报错）；文件落地
@@ -35,16 +33,30 @@ Item {
     property Component rowActionsComp: null
 
     // ---- 轮折叠/导航（行上标签非容器：turnId 存行模型，开合状态也存行模型）----
+    // BND-1 豁免：轮表 JSON 快照数组（_refreshTurns 归约产物，形状见该函数）
     property var turnRows: []
+
+    // ---- 行间呼吸空隙（D-103）----
+    // ListView.spacing 对折叠行（高 0）照样插缝 → 长轮折叠后残留 N×14 幽灵
+    // 空白。改 spacing 0、把空隙折进各 delegate 根高（可见行 +rowGap，折叠行
+    // 高 0 无空隙）——模型侧 proxy 过滤对 ListModel 代价大，不取。
+    readonly property real rowGap: 14
+    // 底部内容补偿（I-402）：queue 面板浮在转录下缘时宿主抬此值，末行不被
+    // 面板盖住（ListView 以 bottomMargin 吃掉）
+    property real bottomInset: 0
 
     // ---- 会话内查找（模型侧索引 + 高亮 role + 虚拟定位跳转）----
     property bool findOpen: false
+    // BND-1 豁免：命中表 {row, seq} 对象数组（runFind 产物）
     property var _hits: []
     property int _hitCursor: -1
     // 当前命中游标（delegate 行内染色消费：hit 且 hitSeq===hitCursor）
     readonly property int hitCursor: _hitCursor
     // 命中行内染色面（warn 同色低透明度铺底，与命中环同语义）
     readonly property color hitTint: Qt.rgba(Theme.warn.r, Theme.warn.g, Theme.warn.b, 0.12)
+
+    // 「引用并批注」意图上抛：sheet 负责把 info 装进 QuoteComposer
+    signal quoteRequested(var info)
 
     readonly property alias listView: list
 
@@ -54,6 +66,7 @@ Item {
     }
 
     function clearAll() {
+        closeFind() // 清场一并关查找/清命中（快照重放不留旧高亮游标）
         rowsModel.clear()
         _refreshTurns()
     }
@@ -73,15 +86,24 @@ Item {
         const header = rowsModel.get(headerIdx)
         if (header.kind !== "turnHeader" || header.latest)
             return
-        const nextOpen = !header.open
-        rowsModel.setProperty(headerIdx, "open", nextOpen)
-        const wanted = String(header.turnId)
+        _setTurnOpen(String(header.turnId), !header.open)
+    }
+
+    // 开合单一通路（D-104 同走）：轮头 open + 轮内各行 folded 落角色；
+    // 写前比对旧值，等值不写（防抖检索回写时零噪声）
+    function _setTurnOpen(turnId, open) {
+        const headerIdx = _headerIndexOf(turnId)
+        if (headerIdx < 0)
+            return
+        const header = rowsModel.get(headerIdx)
+        if (header.open !== open)
+            rowsModel.setProperty(headerIdx, "open", open)
         for (let i = 0; i < rowsModel.count; i++) {
             if (i === headerIdx)
                 continue
             const r = rowsModel.get(i)
-            if (String(r.turnId) === wanted)
-                rowsModel.setProperty(i, "folded", !nextOpen)
+            if (String(r.turnId) === turnId && r.folded !== !open)
+                rowsModel.setProperty(i, "folded", !open)
         }
         _refreshTurns()
     }
@@ -107,7 +129,23 @@ Item {
                 durationMs: r.durationMs, open: r.open, latest: r.latest
             })
         }
+        // 浅比较不变不赋值（D-105）：流式期每事件重算的轮表多数帧与上一帧
+        // 全等——等值即跳过，TurnNavigator 的 Repeater 不再全量重建
+        if (_turnsEqual(turnRows, out))
+            return
         turnRows = out
+    }
+
+    function _turnsEqual(a, b) {
+        if (a.length !== b.length)
+            return false
+        for (let i = 0; i < a.length; i++) {
+            if (a[i].rowIndex !== b[i].rowIndex || a[i].turnId !== b[i].turnId
+                    || a[i].label !== b[i].label || a[i].durationMs !== b[i].durationMs
+                    || a[i].open !== b[i].open || a[i].latest !== b[i].latest)
+                return false
+        }
+        return true
     }
 
     function fmtDuration(ms) {
@@ -180,8 +218,11 @@ Item {
             if (r.kind === "turnHeader")
                 continue
             if (_rowMatches(r, needle)) {
-                rowsModel.setProperty(i, "hit", true)
-                rowsModel.setProperty(i, "hitSeq", seqs.length)
+                // 命中在折叠轮内 → 先展开该轮（D-104：折叠行高 0，跳过去即
+                // 空跳；自动展开后再落 hit，命中环与行内染色才可达）
+                if (r.folded)
+                    _setTurnOpen(String(r.turnId), true)
+                _markHit(i, true, seqs.length)
                 seqs.push({ row: i, seq: seqs.length })
             }
         }
@@ -191,6 +232,16 @@ Item {
         _hitCursor = seqs.length > 0 ? 0 : -1
         if (seqs.length > 0)
             _gotoHit(0)
+    }
+
+    // hit/hitSeq 写前比对旧值（I-108）：防抖检索与逐键清扫都不再产生等值
+    // setProperty 风暴（每次写都触发 delegate 重估）
+    function _markHit(i, hit, seq) {
+        const r = rowsModel.get(i)
+        if (r.hit !== hit)
+            rowsModel.setProperty(i, "hit", hit)
+        if (r.hitSeq !== seq)
+            rowsModel.setProperty(i, "hitSeq", seq)
     }
 
     function _rowMatches(r, needle) {
@@ -222,10 +273,8 @@ Item {
     }
 
     function _clearHits() {
-        for (let i = 0; i < _hits.length; i++) {
-            rowsModel.setProperty(_hits[i].row, "hit", false)
-            rowsModel.setProperty(_hits[i].row, "hitSeq", -1)
-        }
+        for (let i = 0; i < _hits.length; i++)
+            _markHit(_hits[i].row, false, -1)
         _hits = []
         _hitCursor = -1
         findBar.total = 0
@@ -247,7 +296,8 @@ Item {
         hitRing.x = p.x - 4
         hitRing.y = p.y - 2
         hitRing.width = item.width + 8
-        hitRing.height = Math.min(item.height + 4, root.height)
+        // delegate 根高含 rowGap 空隙补偿（D-103）：环只围内容高
+        hitRing.height = Math.min(item.height - root.rowGap + 4, root.height)
         hitRing.visible = true
     }
 
@@ -296,11 +346,17 @@ Item {
 
     ListView {
         id: list
-        anchors.fill: parent
-        anchors.leftMargin: 24
-        anchors.rightMargin: 24
+        anchors {
+            fill: parent
+            leftMargin: 24
+            rightMargin: 24
+            // I-402：queue 面板浮在下缘时宿主抬 bottomInset，末行让出面板高度
+            bottomMargin: root.bottomInset
+        }
         model: root.rowsModel
-        spacing: 14
+        // D-103：spacing 0——空隙折进可见 delegate 根高（+rowGap），折叠行
+        // 高 0 无缝，长轮折叠不再残留 N×14 幽灵空白
+        spacing: 0
         reuseItems: true
         cacheBuffer: 1200
         boundsBehavior: Flickable.StopAtBounds
@@ -376,59 +432,104 @@ Item {
             DelegateChoice {
                 roleValue: "turnHeader"
 
-                Rectangle {
-                    id: turnHead
+                // 间距补偿门（D-103）：可见行根高含 rowGap，折叠行根高 0
+                Item {
+                    id: turnHeadGate
+                    required property string rowId
                     required property string turnId
                     required property string text
                     required property bool open
                     required property bool latest
                     required property bool folded
                     required property real durationMs
+                    // 行快照（RowActions 冻结契约 makeRow 形状子集）：轮头挂载点
+                    // 供 retry/rewind（turnId 是动作锚；rowId 为 "turn:<id>" 复合
+                    // 形状不作 fork 截断点）
+                    readonly property var rowSnapshot: ({
+                        kind: "turnHeader", rowId: turnHeadGate.rowId, text: turnHeadGate.text,
+                        turnId: turnHeadGate.turnId, thoughts: "", streaming: false
+                    })
                     width: ListView.view ? ListView.view.width : 0
-                    height: folded ? 0 : 28
+                    height: folded ? 0 : turnHead.height + root.rowGap
                     visible: !folded
-                    radius: Theme.radiusRow
-                    color: Theme.raised
 
-                    Row {
-                        x: 10
-                        anchors.verticalCenter: parent.verticalCenter
-                        spacing: 8
+                    Rectangle {
+                        id: turnHead
+                        width: parent.width
+                        height: 28
+                        radius: Theme.radiusRow
+                        color: Theme.raised
 
-                        Text {
-                            text: turnHead.open ? "▾" : "▸"
-                            color: Theme.faint
-                            font.pixelSize: 11
+                        Row {
+                            x: 10
                             anchors.verticalCenter: parent.verticalCenter
+                            spacing: 8
+
+                            Text {
+                                text: turnHeadGate.open ? "▾" : "▸"
+                                color: Theme.faint
+                                font.pixelSize: 11
+                                anchors.verticalCenter: parent.verticalCenter
+                            }
+                            Text {
+                                text: turnHeadGate.text
+                                color: Theme.foreground
+                                font.pixelSize: 12
+                                font.bold: true
+                                textFormat: Text.PlainText
+                                anchors.verticalCenter: parent.verticalCenter
+                            }
+                            Text {
+                                text: turnHeadGate.durationMs >= 0
+                                    ? qsTr("已工作 %1").arg(root.fmtDuration(turnHeadGate.durationMs))
+                                    : qsTr("工作中…")
+                                color: turnHeadGate.durationMs >= 0 ? Theme.faint : Theme.info
+                                font.pixelSize: 11
+                                textFormat: Text.PlainText
+                                anchors.verticalCenter: parent.verticalCenter
+                            }
                         }
-                        Text {
-                            text: turnHead.text
-                            color: Theme.foreground
-                            font.pixelSize: 12
-                            font.bold: true
-                            anchors.verticalCenter: parent.verticalCenter
+
+                        MouseArea {
+                            anchors.fill: parent
+                            cursorShape: turnHeadGate.latest ? Qt.ArrowCursor : Qt.PointingHandCursor
+                            enabled: !turnHeadGate.latest
+                            onClicked: root.toggleTurn(turnHeadGate.turnId)
                         }
-                        Text {
-                            text: turnHead.durationMs >= 0
-                                ? qsTr("已工作 %1").arg(root.fmtDuration(turnHead.durationMs))
-                                : qsTr("工作中…")
-                            color: turnHead.durationMs >= 0 ? Theme.faint : Theme.info
-                            font.pixelSize: 11
-                            anchors.verticalCenter: parent.verticalCenter
+
+                        // 轮头挂载点（评审 D-101 mitigation）：重试/回卷命令排贴右缘
+                        //（声明序在折叠命中区之后 = 其上，按钮点击不触发折叠）
+                        // qmllint disable missing-property
+                        Loader {
+                            id: turnActionsLoader
+                            objectName: "turnActionsHost"
+                            anchors {
+                                right: parent.right
+                                rightMargin: 16
+                                verticalCenter: parent.verticalCenter
+                            }
+                            active: root.rowActionsComp !== null && !turnHeadGate.folded
+                            sourceComponent: root.rowActionsComp
+                            onLoaded: {
+                                if (item.row !== undefined)
+                                    item.row = turnHeadGate.rowSnapshot
+                            }
                         }
+                        // qmllint enable missing-property
+
+                        Accessible.role: Accessible.Button
+                        Accessible.name: turnHeadGate.latest
+                            ? qsTr("当前轮：%1").arg(turnHeadGate.text)
+                            : qsTr("切换轮折叠：%1").arg(turnHeadGate.text)
                     }
-
-                    MouseArea {
-                        anchors.fill: parent
-                        cursorShape: turnHead.latest ? Qt.ArrowCursor : Qt.PointingHandCursor
-                        enabled: !turnHead.latest
-                        onClicked: root.toggleTurn(turnHead.turnId)
+                    // 复用池换行：行快照重新注入（同 userGate；门是 delegate 根）
+                    // qmllint disable missing-property
+                    ListView.onReused: {
+                        if (turnActionsLoader.item !== null
+                                && turnActionsLoader.item.row !== undefined)
+                            turnActionsLoader.item.row = turnHeadGate.rowSnapshot
                     }
-
-                    Accessible.role: Accessible.Button
-                    Accessible.name: turnHead.latest
-                        ? qsTr("当前轮：%1").arg(turnHead.text)
-                        : qsTr("切换轮折叠：%1").arg(turnHead.text)
+                    // qmllint enable missing-property
                 }
             }
 
@@ -438,18 +539,38 @@ Item {
                 // 折叠门：UserBubble 高度内化，门外置折叠（folded 角色存行模型）
                 Item {
                     id: userGate
+                    required property string rowId
                     required property string text
                     required property bool folded
                     required property bool hit
                     required property int hitSeq
+                    // 行快照（RowActions 冻结契约 makeRow 形状子集）：onLoaded/
+                    // onReused 注入注入组件的 row 属性——行模型为真源，快照随
+                    // required 角色变化重投影
+                    readonly property var rowSnapshot: ({
+                        kind: "user", rowId: userGate.rowId, text: userGate.text,
+                        turnId: "", thoughts: "", streaming: false
+                    })
+
                     // 当前查找命中行内染色（随滚动原位移动，命中环不追踪滚动）
                     readonly property bool hitActive: hit && root.hitCursor === hitSeq
                     width: ListView.view ? ListView.view.width : 0
                     height: folded || !userBubble.visible
-                        ? 0 : userBubble.height + rowActionsLoader.height
+                        ? 0 : userBubble.height + rowActionsLoader.height + root.rowGap
+
+                    // 复用池换行：行快照重新注入（RowActions.onRowChanged 自复位
+                    // 编辑态），不留上一行的动作锚点
+                    // qmllint disable missing-property
+                    ListView.onReused: {
+                        if (rowActionsLoader.item !== null
+                                && rowActionsLoader.item.row !== undefined)
+                            rowActionsLoader.item.row = userGate.rowSnapshot
+                    }
+                    // qmllint enable missing-property
 
                     Rectangle {
                         anchors.fill: parent
+                        anchors.bottomMargin: root.rowGap // D-103：染色不铺空隙带
                         z: -1
                         visible: userGate.hitActive
                         color: root.hitTint
@@ -465,7 +586,9 @@ Item {
 
                     // I 泳道行动作注入槽（wave3 冻结契约）：rowActionsComp null（本分支
                     // 无 RowActions.qml）→ Loader 不实例化、高度 0，零视觉零报错。
-                    // 高度由 Loader 隐式尺寸承接（注入组件须以 implicitHeight 表达）
+                    // 高度由 Loader 隐式尺寸承接（注入组件须以 implicitHeight 表达，
+                    // 无按钮可见时须为 0 不留空条）。行快照经 onLoaded 绑定（评审
+                    // D-101：生产接线面——注入组件持同名 row 属性即供数）
                     Loader {
                         id: rowActionsLoader
                         objectName: "rowActionsHost"
@@ -473,6 +596,12 @@ Item {
                         width: parent.width
                         active: root.rowActionsComp !== null && !userGate.folded
                         sourceComponent: root.rowActionsComp
+                        // qmllint disable missing-property
+                        onLoaded: {
+                            if (item.row !== undefined)
+                                item.row = userGate.rowSnapshot
+                        }
+                        // qmllint enable missing-property
                     }
                 }
             }
@@ -483,18 +612,36 @@ Item {
                 // 染色门：Column 定位器不能挂 anchors 铺底矩形，外置 Item 门承载
                 Item {
                     id: quotedGate
+                    required property string rowId
                     required property string text
                     required property string metaJson
                     required property bool folded
                     required property bool hit
                     required property int hitSeq
                     readonly property bool hitActive: hit && root.hitCursor === hitSeq
+                    // 行快照（I-1：RowActions 挂载契约明列 userQuoted 门套
+                    // edit+fork，比照 userGate 同款注入面）
+                    readonly property var rowSnapshot: ({
+                        kind: "userQuoted", rowId: quotedGate.rowId, text: quotedGate.text,
+                        turnId: "", thoughts: "", streaming: false
+                    })
                     width: ListView.view ? ListView.view.width : 0
-                    height: folded ? 0 : quotedUser.implicitHeight
+                    height: folded ? 0
+                        : quotedUser.implicitHeight + quotedActionsLoader.height + root.rowGap
                     visible: !folded
+
+                    // 复用池换行：行快照重新注入（同 userGate）
+                    // qmllint disable missing-property
+                    ListView.onReused: {
+                        if (quotedActionsLoader.item !== null
+                                && quotedActionsLoader.item.row !== undefined)
+                            quotedActionsLoader.item.row = quotedGate.rowSnapshot
+                    }
+                    // qmllint enable missing-property
 
                     Rectangle {
                         anchors.fill: parent
+                        anchors.bottomMargin: root.rowGap // D-103：染色不铺空隙带
                         z: -1
                         visible: quotedGate.hitActive
                         color: root.hitTint
@@ -552,11 +699,29 @@ Item {
                                         text: recapChip.label
                                         color: Theme.primary
                                         font.pixelSize: 11
+                                        textFormat: Text.PlainText
                                         elide: Text.ElideRight
                                     }
                                 }
                             }
                         }
+                    }
+
+                    // I 泳道行动作注入槽（I-1：契约头注三挂载点之一，比照
+                    // userGate——edit+fork 门套；rowActionsComp null 时零视觉）
+                    Loader {
+                        id: quotedActionsLoader
+                        objectName: "quotedActionsHost"
+                        y: quotedUser.implicitHeight
+                        width: parent.width
+                        active: root.rowActionsComp !== null && !quotedGate.folded
+                        sourceComponent: root.rowActionsComp
+                        // qmllint disable missing-property
+                        onLoaded: {
+                            if (item.row !== undefined)
+                                item.row = quotedGate.rowSnapshot
+                        }
+                        // qmllint enable missing-property
                     }
                 }
             }
@@ -575,12 +740,36 @@ Item {
                     required property bool hit
                     required property int hitSeq
                     readonly property bool hitActive: hit && root.hitCursor === hitSeq
+                    // 行快照（RowActions 冻结契约 makeRow 形状子集）：assistant
+                    // 挂载点供 fork（rowId 可解析为会话 entry）
+                    readonly property var rowSnapshot: ({
+                        kind: "assistant", rowId: assistantGate.rowId, text: assistantGate.text,
+                        thoughts: assistantGate.thoughts, streaming: assistantGate.streaming,
+                        turnId: ""
+                    })
                     width: ListView.view ? ListView.view.width : 0
                     height: folded ? 0 : assistantDel.implicitHeight
+                        + (assistantActionsLoader.active ? assistantActionsLoader.height + 4 : 0)
+                        + root.rowGap
                     visible: !folded
+
+                    // 复用池复位（评审 D-403/D-102）：思考卡手动开合记忆与正文
+                    // 增量游标/块表随行身份切换整体归零——onReused 后角色已换新
+                    // 值而 delegate 内部自由态还挂着上一行，必须显式重置；
+                    // 行快照一并重注入（fork 锚随新行）
+                    // qmllint disable missing-property
+                    ListView.onReused: {
+                        thinkingCard.resetForReuse()
+                        mdb.resetForReuse()
+                        if (assistantActionsLoader.item !== null
+                                && assistantActionsLoader.item.row !== undefined)
+                            assistantActionsLoader.item.row = assistantGate.rowSnapshot
+                    }
+                    // qmllint enable missing-property
 
                     Rectangle {
                         anchors.fill: parent
+                        anchors.bottomMargin: root.rowGap // D-103：染色不铺空隙带
                         z: -1
                         visible: assistantGate.hitActive
                         color: root.hitTint
@@ -592,6 +781,7 @@ Item {
                         spacing: 8
 
                         ThinkingCard {
+                            id: thinkingCard
                             width: parent.width
                             visible: assistantGate.thoughts !== ""
                             thoughts: assistantGate.thoughts
@@ -623,6 +813,23 @@ Item {
                             }
                         }
                     }
+
+                    // assistant 挂载点（评审 D-101 mitigation）：分叉命令排挂
+                    // 正文之下（行快照经 onLoaded 注入，onReused 重注入）
+                    // qmllint disable missing-property
+                    Loader {
+                        id: assistantActionsLoader
+                        objectName: "assistantActionsHost"
+                        y: assistantDel.height + 4
+                        width: parent.width
+                        active: root.rowActionsComp !== null && !assistantGate.folded
+                        sourceComponent: root.rowActionsComp
+                        onLoaded: {
+                            if (item.row !== undefined)
+                                item.row = assistantGate.rowSnapshot
+                        }
+                    }
+                    // qmllint enable missing-property
                 }
             }
 
@@ -669,10 +876,17 @@ Item {
                     height: folded ? 0 : toolDel.height
                         + (todoCard.visible ? todoCard.height + 10 : 0)
                         + (agentCard.visible ? agentCard.height + 10 : 0)
+                        + root.rowGap
                     visible: !folded
+
+                    // 复用池复位（评审 D-703）：输出泳道展开态是 delegate 内自由
+                    // 可变态，换行不换实例时随新行归零（Loader active 门控只罩
+                    // open 翻转，罩不住「上一行展开、新行也展开」的复用路径）
+                    ListView.onReused: toolDel.resetForReuse()
 
                     Rectangle {
                         anchors.fill: parent
+                        anchors.bottomMargin: root.rowGap // D-103：染色不铺空隙带
                         z: -1
                         visible: toolGate.hitActive
                         color: root.hitTint
@@ -726,8 +940,9 @@ Item {
             DelegateChoice {
                 roleValue: "note"
 
-                Rectangle {
-                    id: noteDel
+                // 间距补偿门（D-103）：便签卡本体收进门内，根高含 rowGap
+                Item {
+                    id: noteGate
                     required property string text
                     required property string severity
                     required property bool folded
@@ -735,30 +950,38 @@ Item {
                     required property int hitSeq
                     readonly property bool hitActive: hit && root.hitCursor === hitSeq
                     width: ListView.view ? ListView.view.width : 0
-                    height: folded ? 0 : noteText.implicitHeight + 16
+                    height: folded ? 0 : noteFace.height + root.rowGap
                     visible: !folded
-                    radius: Theme.radiusControl
-                    color: Theme.inset
-                    border.width: 1
-                    border.color: noteDel.severity === "warn" ? Theme.warn : Theme.borderColor
 
                     Rectangle {
-                        anchors.fill: parent
-                        z: -1
-                        visible: noteDel.hitActive
-                        color: root.hitTint
-                        radius: parent.radius
-                    }
+                        id: noteFace
+                        width: parent.width
+                        height: noteText.implicitHeight + 16
+                        radius: Theme.radiusControl
+                        color: Theme.inset
+                        border.width: 1
+                        border.color: noteGate.severity === "error" ? Theme.destructive
+                             : noteGate.severity === "warn" ? Theme.warn : Theme.borderColor
 
-                    Text {
-                        id: noteText
-                        x: 12
-                        y: 8
-                        width: parent.width - 24
-                        text: noteDel.text
-                        color: noteDel.severity === "warn" ? Theme.warn : Theme.info
-                        font.pixelSize: 12
-                        wrapMode: Text.Wrap
+                        Rectangle {
+                            anchors.fill: parent
+                            z: -1
+                            visible: noteGate.hitActive
+                            color: root.hitTint
+                            radius: parent.radius
+                        }
+
+                        Text {
+                            id: noteText
+                            x: 12
+                            y: 8
+                            width: parent.width - 24
+                            text: noteGate.text
+                            color: noteGate.severity === "warn" ? Theme.warn : Theme.info
+                            font.pixelSize: 12
+                            textFormat: Text.PlainText
+                            wrapMode: Text.Wrap
+                        }
                     }
                 }
             }
@@ -799,11 +1022,12 @@ Item {
                         }
                     }
                     width: ListView.view ? ListView.view.width : 0
-                    height: folded ? 0 : 32 + (open ? drill.height + 10 : 0)
+                    height: folded ? 0 : 32 + (open ? drill.height + 10 : 0) + root.rowGap
                     visible: !folded
 
                     Rectangle {
                         anchors.fill: parent
+                        anchors.bottomMargin: root.rowGap // D-103：染色不铺空隙带
                         z: -1
                         visible: subDel.hitActive
                         color: root.hitTint
@@ -811,7 +1035,6 @@ Item {
                     }
 
                     Rectangle {
-                        id: subSummary
                         width: parent.width
                         height: 32
                         radius: Theme.radiusRow
@@ -841,14 +1064,16 @@ Item {
                                 text: subDel.text
                                 color: Theme.foreground
                                 font.pixelSize: 13
+                                textFormat: Text.PlainText
                                 elide: Text.ElideRight
-                                width: subDel.width - 170
+                                width: Math.max(0, subDel.width - 170)
                                 anchors.verticalCenter: parent.verticalCenter
                             }
                             Text {
                                 text: qsTr("子代理 · %1 步").arg(subDel.subSteps.length)
                                 color: subDel.toolStatus === "failed" ? Theme.destructive : Theme.faint
                                 font.pixelSize: 11
+                                textFormat: Text.PlainText
                                 anchors.verticalCenter: parent.verticalCenter
                             }
                         }
@@ -889,11 +1114,12 @@ Item {
                     required property int hitSeq
                     readonly property bool hitActive: hit && root.hitCursor === hitSeq
                     width: ListView.view ? ListView.view.width : 0
-                    height: folded ? 0 : todoSnap.height
+                    height: folded ? 0 : todoSnap.height + root.rowGap
                     visible: !folded
 
                     Rectangle {
                         anchors.fill: parent
+                        anchors.bottomMargin: root.rowGap // D-103：染色不铺空隙带
                         z: -1
                         visible: todoGate.hitActive
                         color: root.hitTint
@@ -921,11 +1147,12 @@ Item {
                     required property int hitSeq
                     readonly property bool hitActive: hit && root.hitCursor === hitSeq
                     width: ListView.view ? ListView.view.width : 0
-                    height: folded ? 0 : wfDel.implicitHeight
+                    height: folded ? 0 : wfDel.implicitHeight + root.rowGap
                     visible: !folded
 
                     Rectangle {
                         anchors.fill: parent
+                        anchors.bottomMargin: root.rowGap // D-103：染色不铺空隙带
                         z: -1
                         visible: wfGate.hitActive
                         color: root.hitTint
@@ -986,8 +1213,9 @@ Item {
 
             // 兜底：未知行种类降级为便签行，不吞事件
             DelegateChoice {
-                Rectangle {
-                    id: fallbackDel
+                // 间距补偿门（D-103）：便签卡本体收进门内，根高含 rowGap
+                Item {
+                    id: fallbackGate
                     required property string kind
                     required property string text
                     required property bool folded
@@ -995,30 +1223,37 @@ Item {
                     required property int hitSeq
                     readonly property bool hitActive: hit && root.hitCursor === hitSeq
                     width: ListView.view ? ListView.view.width : 0
-                    height: folded ? 0 : fallbackText.implicitHeight + 16
+                    height: folded ? 0 : fallbackFace.height + root.rowGap
                     visible: !folded
-                    radius: Theme.radiusControl
-                    color: Theme.inset
-                    border.width: 1
-                    border.color: Theme.borderColor
 
                     Rectangle {
-                        anchors.fill: parent
-                        z: -1
-                        visible: fallbackDel.hitActive
-                        color: root.hitTint
-                        radius: parent.radius
-                    }
+                        id: fallbackFace
+                        width: parent.width
+                        height: fallbackText.implicitHeight + 16
+                        radius: Theme.radiusControl
+                        color: Theme.inset
+                        border.width: 1
+                        border.color: Theme.borderColor
 
-                    Text {
-                        id: fallbackText
-                        x: 12
-                        y: 8
-                        width: parent.width - 24
-                        text: "[" + fallbackDel.kind + "] " + fallbackDel.text
-                        color: Theme.faint
-                        font.pixelSize: 12
-                        wrapMode: Text.Wrap
+                        Rectangle {
+                            anchors.fill: parent
+                            z: -1
+                            visible: fallbackGate.hitActive
+                            color: root.hitTint
+                            radius: parent.radius
+                        }
+
+                        Text {
+                            id: fallbackText
+                            x: 12
+                            y: 8
+                            width: parent.width - 24
+                            text: "[" + fallbackGate.kind + "] " + fallbackGate.text
+                            color: Theme.faint
+                            font.pixelSize: 12
+                            textFormat: Text.PlainText
+                            wrapMode: Text.Wrap
+                        }
                     }
                 }
             }
@@ -1027,9 +1262,11 @@ Item {
 
     // 回到底部圆钮：离底 > 48px 且跟随权不在手才浮现
     Rectangle {
-        anchors.right: parent.right
-        anchors.bottom: parent.bottom
-        anchors.margins: 16
+        anchors {
+            right: parent.right
+            bottom: parent.bottom
+            margins: 16
+        }
         width: 40
         height: 40
         radius: 20
@@ -1058,17 +1295,20 @@ Item {
 
     // 轮导航侧轨：轮刻度 + 点击跳转（虚拟定位直达未实例化行）
     TurnNavigator {
-        id: navigator
-        anchors.right: parent.right
-        anchors.rightMargin: 2
-        anchors.verticalCenter: parent.verticalCenter
+        anchors {
+            right: parent.right
+            rightMargin: 2
+            verticalCenter: parent.verticalCenter
+        }
         height: Math.min(parent.height - 24, root.turnRows.length * 20 + 12)
         turns: root.turnRows
         onJumpRequested: (rowIndex) => root.jumpToRow(rowIndex)
     }
 
     // 当前命中环：FindBar 虚拟定位跳转后的外圈高亮（行内铺底染色由各
-    // delegate 消费 hit/hitSeq 完成——环不追踪滚动，行内染色随行原位移动）
+    // delegate 消费 hit/hitSeq 完成——环不追踪滚动，行内染色随行原位移动）。
+    // PRF-1 余量注记：透明底 + 2px 描边的可见圆环，Item 无 border 能力，
+    // Rectangle 是承重件（且 hidden 态不建几何节点），不按 PRF-1 改 Item。
     Rectangle {
         id: hitRing
         visible: false
@@ -1088,10 +1328,12 @@ Item {
     // 会话内查找条：Ctrl/Cmd+F 呼出，Esc 关闭
     FindBar {
         id: findBar
-        anchors.top: parent.top
-        anchors.topMargin: 8
-        anchors.right: parent.right
-        anchors.rightMargin: 8
+        anchors {
+            top: parent.top
+            topMargin: 8
+            right: parent.right
+            rightMargin: 8
+        }
         visible: root.findOpen
         z: 20
         // query 以 FindBar 输入框实时值为准（signal 形参在 text 变更通知内
@@ -1103,26 +1345,51 @@ Item {
         onClosed: root.closeFind()
     }
 
-    // 选区浮动动作菜单：贴选区包围盒（controller coordinateRoot = 本视图根）
+    // 选区浮动动作菜单：贴选区包围盒（controller coordinateRoot = 本视图根）。
+    // 显隐与锚点不再绑定轮询控制器属性（I-306：三信号接线，见下）——提交时
+    // 落位，拖拽/取消即隐匿。
     SelectionMenu {
         id: selectionMenu
-        info: root.annotationController !== null ? root.annotationController.current : null
-        visible: root.annotationController !== null && !root.annotationController.dragging
-            && root.annotationController.current !== null
-        x: visible && info !== null
-            ? Math.max(8, Math.min(root.width - width - 8, info.rect.x + info.rect.width / 2 - width / 2))
-            : 0
-        y: {
-            if (!visible || info === null)
-                return 0
-            const r = info.rect
-            return r.y - height - 8 >= 8
-                ? r.y - height - 8
-                : Math.min(root.height - height - 8, r.y + r.height + 8)
-        }
+        objectName: "selectionMenu" // qmltest 探针（I-306 三信号接线断言）
+        info: null
+        visible: false
         onCommentRequested: {
             if (root.annotationController !== null && root.annotationController.current !== null)
                 root.quoteRequested(root.annotationController.current)
         }
+    }
+
+    // 控制器三信号接线（I-306）：selectionUpdated/selectionCommitted/
+    // selectionCanceled 原为三死信号（发行无消费）。菜单生命周期改挂信号：
+    // 拖拽续选保持隐匿、提交落位、取消作废——滚动清选仍由 contentY 面直调
+    // clearSelection（那是视图移动事件源，不经控制器信号）
+    Connections {
+        target: root.annotationController
+
+        function onSelectionUpdated() {
+            selectionMenu.visible = false
+        }
+        function onSelectionCommitted(info) {
+            selectionMenu.info = info
+            root._placeSelectionMenu(info)
+        }
+        function onSelectionCanceled() {
+            selectionMenu.info = null
+            selectionMenu.visible = false
+        }
+    }
+
+    function _placeSelectionMenu(info) {
+        if (info === null || info === undefined) {
+            selectionMenu.visible = false
+            return
+        }
+        const r = info.rect
+        selectionMenu.x = Math.max(8, Math.min(root.width - selectionMenu.width - 8,
+            r.x + r.width / 2 - selectionMenu.width / 2))
+        selectionMenu.y = r.y - selectionMenu.height - 8 >= 8
+            ? r.y - selectionMenu.height - 8
+            : Math.min(root.height - selectionMenu.height - 8, r.y + r.height + 8)
+        selectionMenu.visible = true
     }
 }

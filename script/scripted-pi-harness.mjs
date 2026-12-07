@@ -2692,7 +2692,10 @@ function handleControl(emitLine, letter, sessions, mirrors) {
         phase: "resources",
         elapsedMs: 2,
         contextFiles: [`${cwd}/AGENTS.md`],
-        skills: ["alpha", "beta"],
+        // 技能名单：alpha/beta 是既有断言面；bulk-fill-* 是撑高横幅的填充
+        // （SC19 高横幅死带回归的确定性前提：header inset 必须超过虚拟化
+        // overscan 8 行的覆盖，死带才会露出），自检组不关心具体名单
+        skills: ["alpha", "beta", ...Array.from({ length: 120 }, (_, i) => `bulk-fill-skill-${i}`)],
         // 一条带出处的技能警告：横幅的警告段要能答「是哪个技能」（User）
         skillWarnings: [
           {

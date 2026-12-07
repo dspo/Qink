@@ -320,6 +320,7 @@ if(HARNESS_BUILD_BUSINESS)
         "${CMAKE_CURRENT_SOURCE_DIR}/business/resilience.js"
         "${CMAKE_CURRENT_SOURCE_DIR}/business/stream-json.js"
         "${CMAKE_CURRENT_SOURCE_DIR}/business/router.js"
+        "${CMAKE_CURRENT_SOURCE_DIR}/business/effort.js"
         "${CMAKE_CURRENT_SOURCE_DIR}/business/compaction.js"
         "${CMAKE_CURRENT_SOURCE_DIR}/business/tokenmeter.js"
         "${CMAKE_CURRENT_SOURCE_DIR}/business/pruner.js"
@@ -343,7 +344,8 @@ if(HARNESS_BUILD_BUSINESS)
         "${CMAKE_CURRENT_SOURCE_DIR}/business/pi-config.js"
         "${CMAKE_CURRENT_SOURCE_DIR}/business/set_model_probe.js"
         "${CMAKE_CURRENT_SOURCE_DIR}/business/dispatch_abort_probe.js"
-        "${CMAKE_CURRENT_SOURCE_DIR}/business/interactive_probe.js")
+        "${CMAKE_CURRENT_SOURCE_DIR}/business/interactive_probe.js"
+        "${CMAKE_CURRENT_SOURCE_DIR}/business/interactive_edit_probe.js")
     set(HARNESS_BUSINESS_STAMP "${CMAKE_CURRENT_BINARY_DIR}/business-build.stamp")
 
     add_custom_command(

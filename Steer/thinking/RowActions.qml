@@ -1,9 +1,14 @@
 // RowActions.qml —— 行级操作面（P3 泳道 I：用户行 edit / 轮 retry / 会话 fork /
-// 文件 rewind，UI 篇 §4「edit/retry/fork/rewind」行）。由 H 泳道经
+// 文件 rewind，UI 篇 §4「edit/retry/fork/rewind」行）。由 ThinkingSheet 经
 // TranscriptView.rowActionsComp 槽位注入渲染；本组件只交付 UI 态 + 命令面。
 //
+// 挂载契约（评审 D-101 mitigation 选项一，三挂载点）：user/userQuoted 门套
+// （edit+fork）、turnHeader 门套（retry+rewind）、assistant 门套（fork）——
+// 行快照由各 delegate 经 Loader onLoaded/onReused 注入 row 属性。
+//
 // 冻结跨泳道契约（泳道 I 交付面）：
-//   property var row                    —— 行模型角色快照（TranscriptStore.makeRow 形状）
+//   property var row                    —— 行模型角色快照（TranscriptStore.makeRow
+//                                          形状；kind 按挂载点三选一）
 //   signal action(string cmd, var payload)
 //       cmd ∈ "edit_user" | "retry_turn" | "fork_session" | "rewind_files"
 //       payload：
@@ -26,8 +31,8 @@ Item {
     id: root
 
     // ---- 冻结契约 ----
+    // BND-1 豁免：行快照 JSON 对象（makeRow 形状子集，跨泳道冻结契约面）
     property var row: null
-    signal action(string cmd, var payload)
 
     // 行种类门控：铅笔只挂用户行；重试/回卷只挂轮头；分叉挂可定位行
     //（user/assistant 行的 rowId 可解析为会话 entry；轮头行 rowId 是 "turn:<id>"
@@ -44,8 +49,16 @@ Item {
     // 弹层宿主注入（embedder/bench 用；缺省 = Overlay.overlay，模态居中语义不变）。
     property Item overlayHost: null
 
+    // 动作上抛（ORD-1：信号声明置于属性段之后）：
+    //   cmd ∈ "edit_user" | "retry_turn" | "fork_session" | "rewind_files"
+    //   payload：edit_user { rowId, newText } / retry_turn { turnId } /
+    //            fork_session { fromRowId } / rewind_files { turnId, paths }
+    signal action(string cmd, var payload)
+
     implicitWidth: 96
-    implicitHeight: 28
+    // 内容驱动（评审 D-203）：命令排 28；行外无按钮（row 为 null 等零按钮
+    // 形态）不占位不留空条；编辑态随内联编辑器高（编辑打开时整行撑开）
+    implicitHeight: root.editing ? editField.height : (buttons.visible ? 28 : 0)
 
     onRowChanged: {
         root.editing = false;
@@ -82,7 +95,6 @@ Item {
     // 开启面（测试/bench 与 a11y 快捷路径共用；生产入口是按钮 onClicked）：
     // 分叉目标菜单锚在分叉按钮上；rewind 确认对话框模态居中。
     function openForkMenu(): void {
-        if (forkButton === null) return;
         if (root.overlayHost !== null) {
             // 注入宿主（embedder/bench）：菜单位于宿主坐标系内的按钮锚点。
             const where = forkButton.mapToItem(root.overlayHost, 0, forkButton.height);
@@ -98,13 +110,14 @@ Item {
         rewindDialog.open();
     }
 
-    // ---- 命令按钮排 ----
+    // ---- 命令按钮排（按挂载 kind 显对应子集；无按钮形态整排隐没零占位）----
     Row {
         id: buttons
+        objectName: "rowActionsButtons" // 测试/台架探针
         anchors.right: parent.right
         anchors.verticalCenter: parent.verticalCenter
         spacing: 2
-        visible: !root.editing && (root.isUserRow || root.isTurnHead)
+        visible: !root.editing && (root.isUserRow || root.isTurnHead || root.isForkable)
 
         component ActionButton: ToolButton {
             height: 24
@@ -114,6 +127,7 @@ Item {
         }
 
         ActionButton {
+            objectName: "rowActionEdit"
             visible: root.isUserRow
             Accessible.role: Accessible.Button
             Accessible.name: qsTr("编辑这条消息", "action: edit user row")
@@ -122,6 +136,7 @@ Item {
             onClicked: root.editing = true
         }
         ActionButton {
+            objectName: "rowActionRetry"
             visible: root.isTurnHead
             enabled: root.turnKey !== ""
             Accessible.role: Accessible.Button
@@ -131,6 +146,7 @@ Item {
         }
         ActionButton {
             id: forkButton
+            objectName: "rowActionFork"
             visible: root.isForkable
             enabled: root.row !== null && String(root.row.rowId ?? "") !== ""
             Accessible.role: Accessible.Button
@@ -139,6 +155,7 @@ Item {
             onClicked: root.openForkMenu()
         }
         ActionButton {
+            objectName: "rowActionRewind"
             visible: root.isTurnHead
             enabled: root.turnKey !== ""
             Accessible.role: Accessible.Button
@@ -172,20 +189,23 @@ Item {
         modal: true
         title: qsTr("回卷文件")
         standardButtons: Dialog.Ok | Dialog.Cancel
+        // ORD-1：信号处理器置于子件之前
+        onAccepted: root.confirmRewind()
         Label {
             width: parent.width
             wrapMode: Text.WordWrap
             text: qsTr("把这一轮之前的文件改动恢复到轮前检查点状态？此操作不影响会话转录。")
         }
-        onAccepted: root.confirmRewind()
     }
 
     // ---- 用户行编辑输入态（铅笔）：提交 = edit_user；Escape/Ctrl+Enter 快捷 ----
     Loader {
         id: editField
-        anchors.left: parent.left
-        anchors.right: parent.right
-        anchors.verticalCenter: parent.verticalCenter
+        anchors {
+            left: parent.left
+            right: parent.right
+            verticalCenter: parent.verticalCenter
+        }
         active: root.editing
         sourceComponent: Column {
             spacing: 2

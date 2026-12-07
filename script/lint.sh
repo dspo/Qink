@@ -12,7 +12,7 @@ cd "$ROOT"
 
 LINT_DIR=build/lint/Steer
 rm -rf "$LINT_DIR"
-mkdir -p "$LINT_DIR/thinking/suggest" "$LINT_DIR/thinking/annotate"
+mkdir -p "$LINT_DIR/thinking/suggest" "$LINT_DIR/thinking/annotate" "$LINT_DIR/thinking/editor"
 
 cp build/Steer/qmldir "$LINT_DIR/qmldir"
 cp build/Steer/Steer.qmltypes "$LINT_DIR/Steer.qmltypes"
@@ -26,6 +26,8 @@ cp Steer/thinking/suggest/*.qml Steer/thinking/suggest/*.js "$LINT_DIR/thinking/
 cp -R Steer/thinking/math "$LINT_DIR/thinking/math"
 cp -R Steer/thinking/mermaid "$LINT_DIR/thinking/mermaid"
 cp Steer/thinking/annotate/*.qml "$LINT_DIR/thinking/annotate/"
+# thinking/editor/ 子目录同构拷贝（Composer 输入区 Scintilla 包装面）
+cp Steer/thinking/editor/*.qml "$LINT_DIR/thinking/editor/"
 
 # 源码路径改写：去掉版本号与 Steer/ 前缀（保留 typeinfo，它声明 C++ singleton）
 sed -e '/^prefer /d' -e 's/ 1\.0 / /' -e 's| Steer/| |g' "$LINT_DIR/qmldir" > "$LINT_DIR/qmldir.tmp"
@@ -41,10 +43,36 @@ mv "$LINT_DIR/qmldir.tmp" "$LINT_DIR/qmldir"
 rc=0
 OUT=$(qmllint -i "$LINT_DIR/qmldir" "$LINT_DIR"/*.qml "$LINT_DIR"/thinking/*.qml \
     "$LINT_DIR"/thinking/suggest/*.qml "$LINT_DIR"/thinking/math/*.qml \
-    "$LINT_DIR"/thinking/mermaid/*.qml 2>&1) || rc=$?
+    "$LINT_DIR"/thinking/mermaid/*.qml "$LINT_DIR"/thinking/annotate/*.qml \
+    "$LINT_DIR"/thinking/editor/*.qml 2>&1) || rc=$?
 if [ -n "$OUT" ]; then
     echo "$OUT"
 elif [ "$rc" -ne 0 ]; then
     echo "qmllint 退出码 $rc（无诊断输出）" >&2
 fi
 [ "$rc" -eq 0 ] || exit 1
+
+# ---- 台架门禁扩面（评审三轮应修项）：script 全量台架 QML 纳入 qmllint ----
+# import Steer 经 -I build/lint 命中上面的源码拷贝（qmldir 改写 + typeinfo）。
+# 范围注记：
+# - bench-shims/SteerScintillaEdit.qml 已治本（四轮评审：包 TextEdit 的
+#   FocusScope，无继承冒充/属性覆写），纳入本门禁无豁免。
+# - .js 面：qmllint 只 lint QML 不 lint .js（仓库惯例；js 由 qmltest 与台架
+#   运行行使覆盖），此处拷贝 .js 仅为 import 解析。
+# - 台架确属豁免的告警用行内 `// qmllint disable <类别>` 局部豁免并注明
+#   （上下文属性注入 / Loader.item 静态 QObject / TsShots 运行期注册 C++
+#   模块无 qmldir），禁全局放宽。
+rc2=0
+OUT2=$(qmllint -I "$ROOT/build/lint" \
+    script/ThinkingBench.qml script/FixaShots.qml \
+    script/ComposerShots.qml script/AnnotateShots.qml script/EditForkShots.qml \
+    script/editor/EditorShots.qml script/integrate/IntegrateShots.qml \
+    script/fixb/FixBShots.qml script/mathvisual/MathVisualShots.qml \
+    script/render2/Render2Shots.qml script/ts/TsShotsView.qml \
+    script/bench-shims/SteerScintillaEdit.qml 2>&1) || rc2=$?
+if [ -n "$OUT2" ]; then
+    echo "$OUT2"
+elif [ "$rc2" -ne 0 ]; then
+    echo "qmllint 台架扩面退出码 $rc2（无诊断输出）" >&2
+fi
+[ "$rc2" -eq 0 ] || exit 1

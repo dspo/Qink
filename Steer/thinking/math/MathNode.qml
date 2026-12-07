@@ -17,7 +17,6 @@ Item {
     property int scriptLevel: 0
     property bool cramped: false
     property color color: "#e8e8ea"
-    property bool dark: true
     property real fenceHeight: 0
 
     readonly property bool isMathNode: true
@@ -49,7 +48,6 @@ Item {
             item.scriptLevel = Qt.binding(() => root.scriptLevel)
             item.cramped = Qt.binding(() => root.cramped)
             item.color = Qt.binding(() => root.color)
-            item.dark = Qt.binding(() => root.dark)
             item.fenceHeight = Qt.binding(() => root.fenceHeight)
         }
     }

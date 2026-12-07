@@ -44,7 +44,6 @@ Item {
         fontSize: root.fontSize
         displayMode: root.displayMode
         color: root.dark ? "#e8e8ea" : "#000000"
-        dark: false
         width: implicitWidth
         height: implicitHeight
     }

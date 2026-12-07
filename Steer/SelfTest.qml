@@ -33,6 +33,12 @@ Item {
         ShellStore.sidebarWidth = w
     }
 
+    // 在指定组追加一个 thinking 页（Scintilla 拖拽 fuzz 夹具：同组双 thinking
+    // 页分屏后两侧都是光栅代理，拖分隔柄时代理面压力加倍）
+    function addThinkingTo(nid) {
+        return ShellStore.instantiate("thinking", nid)
+    }
+
     // ---- Pi 会话桥用例（src/selftest.cpp 的 P 组）----
 
     // 新建一个带「对话」sheet 的容器

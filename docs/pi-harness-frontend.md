@@ -197,9 +197,11 @@ agent_start → turn_start
 出预览气泡，点击跳过去，scroll-spy 加深离视口顶最近的提问。行为规格
 （clean-room：参数对齐、实现走本仓库原语与令牌）：
 
-- **几何与门。** 左 12、宽 24；刻度槽 10px，序列复用虚拟化 `List`（长转录 rail 自己
-  也窗口化），垂直居中、上下共留 96。没有提问或容器宽 <864 隐藏（150ms 淡出）；
-  启用时转录内容左内边距 24→36，文字不滑到刻度下。
+- **几何与恒显示。** 左 12、宽 24；刻度槽 10px，序列复用虚拟化 `List`（长转录 rail 自己
+  也窗口化），垂直居中、上下共留 96。只要有提问就恒显示（User 定案：窄容器也不保留
+  隐藏态，早期版本的宽度门 <640、左缘热区、overlay 伸出与收回宽限机制已退役）：
+  透明底，刻度浮在让出的左内边距上；渲染时转录内容左内边距 24→36，文字不滑到
+  刻度下（onEnabled 随 hasTicks 翻转）。
 - **刻度态。** 交互（hover/focus）中心起山形梯度：scaleX 2.6/1.7/1.25/1（渲染夹 2）、
   不透明度 1/0.86/0.72/0.58，origin-left 向右长；无交互时 scroll-active 刻度加深
   （foreground @0.9、不拉长）；running 刻度不透明度下限 0.72。淡墨是 foreground 的
@@ -287,8 +289,15 @@ agent_start → turn_start
 SC18 导航 rail（§5.4）：刻度几何（左 12/宽 24）、刻度总数与线上 user `message_end`
 按 timestamp 去重后的计数比对（与剧本常量解耦；隐藏切回重放会让同一条事件到两次）、
 滚回顶 active 落首刻度、真实 hover 与 focus 出预览气泡、真实点击刻度 align-start 落顶
-且 spy 加深、窄容器隐藏再恢复。
+且 spy 加深。rail 恒显示（User 定案，宽度门退役），窄容器照常常驻断言取代旧隐藏/恢复。
 focus 用例先 blur 再 focus——真实点击已落焦点，重复 focus 是 no-op 不发事件。
+
+SC19 高横幅死带（List 窗口化扣 inset）：剧本 resources 填充 120 个技能把横幅撑到
+inset ≫ overscan 8 行覆盖，挑一条 bulk 用户消息把行顶精确滚到视口顶下 4px，断言
+该节点仍在 DOM 且落在视口顶——这是「首条用户消息消失/消息滚进一块区域被遮挡」
+的回归锚（根因：reflow 曾用 raw scrollTop 对行区偏移表定位窗口，header 前缀未扣；
+横幅矮时被 overscan 掩盖，loadout 明细撑高 header 后引爆）。标记走 dataset：被裁
+重挂是新节点，标记丢失即判负。
 
 ## 10. 未验证
 

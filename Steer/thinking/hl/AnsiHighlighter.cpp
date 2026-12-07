@@ -54,17 +54,50 @@ bool isFinalByte(uint16_t ch)
     return ch >= 0x40 && ch <= 0x7e;
 }
 
-} // namespace
+// ---- SGR 态 ↔ QVariantMap（QML 行级缓存串接的序列化面）----
 
-AnsiHighlighter::AnsiHighlighter(QObject *parent)
-    : QObject(parent)
+QVariantMap sgrStateToVariant(const SgrState &st)
 {
+    QVariantMap m;
+    m.insert(QStringLiteral("bold"), st.bold);
+    m.insert(QStringLiteral("italic"), st.italic);
+    m.insert(QStringLiteral("underline"), st.underline);
+    m.insert(QStringLiteral("strike"), st.strike);
+    m.insert(QStringLiteral("inverse"), st.inverse);
+    m.insert(QStringLiteral("faint"), st.faint);
+    m.insert(QStringLiteral("hasFg"), st.hasFg);
+    m.insert(QStringLiteral("hasBg"), st.hasBg);
+    if (st.hasFg)
+        m.insert(QStringLiteral("fg"), st.fg.name(QColor::HexRgb));
+    if (st.hasBg)
+        m.insert(QStringLiteral("bg"), st.bg.name(QColor::HexRgb));
+    return m;
 }
 
-QString AnsiHighlighter::toHtml(const QString &text, bool dark, const QVariantMap &tokens) const
+SgrState sgrStateFromVariant(const QVariantMap &m)
 {
-    Q_UNUSED(dark); // ghostty 默认调色板为单一集合；深浅轴留待主题化调色板
+    SgrState st;
+    if (m.isEmpty())
+        return st;
+    st.bold = m.value(QStringLiteral("bold")).toBool();
+    st.italic = m.value(QStringLiteral("italic")).toBool();
+    st.underline = m.value(QStringLiteral("underline")).toBool();
+    st.strike = m.value(QStringLiteral("strike")).toBool();
+    st.inverse = m.value(QStringLiteral("inverse")).toBool();
+    st.faint = m.value(QStringLiteral("faint")).toBool();
+    st.hasFg = m.value(QStringLiteral("hasFg")).toBool();
+    st.hasBg = m.value(QStringLiteral("hasBg")).toBool();
+    if (st.hasFg)
+        st.fg = QColor(m.value(QStringLiteral("fg")).toString());
+    if (st.hasBg)
+        st.bg = QColor(m.value(QStringLiteral("bg")).toString());
+    return st;
+}
 
+// 核心 run-length 着色：text 按传入 SGR 态着色并就地更新为出口态
+//（toHtml 全文路径传初始态；toHtmlSegment 行级路径传上一行出口态）
+QString renderToHtml(const QString &text, SgrState &st, const QVariantMap &tokens)
+{
     GhosttySgrParser sgr = nullptr;
     if (ghostty_sgr_new(nullptr, &sgr) != GHOSTTY_SUCCESS)
         sgr = nullptr;
@@ -77,7 +110,6 @@ QString AnsiHighlighter::toHtml(const QString &text, bool dark, const QVariantMa
     const QColor defaultFg(tokens.value(QLatin1String("defaultFg")).toString());
     const QColor defaultBg(tokens.value(QLatin1String("defaultBg")).toString());
 
-    SgrState st;
     QString pending;
     QString html;
     html.reserve(text.size() * 2);
@@ -135,7 +167,7 @@ QString AnsiHighlighter::toHtml(const QString &text, bool dark, const QVariantMa
             css += QStringLiteral("color:") + fg.name(QColor::HexRgb) + QLatin1Char(';');
         if (bg.isValid())
             css += QStringLiteral("background-color:") + bg.name(QColor::HexRgb)
-                   + QLatin1Char(';');
+                + QLatin1Char(';');
         if (st.bold)
             css += QLatin1String("font-weight:bold;");
         if (st.italic)
@@ -291,3 +323,29 @@ QString AnsiHighlighter::toHtml(const QString &text, bool dark, const QVariantMa
     flush();
     return html;
 }
+
+} // namespace
+
+AnsiHighlighter::AnsiHighlighter(QObject *parent)
+    : QObject(parent)
+{
+}
+
+QString AnsiHighlighter::toHtml(const QString &text, bool dark, const QVariantMap &tokens) const
+{
+    Q_UNUSED(dark); // ghostty 默认调色板为单一集合；深浅轴留待主题化调色板
+
+    SgrState st;
+    return renderToHtml(text, st, tokens);
+}
+
+QVariantMap AnsiHighlighter::toHtmlSegment(const QString &text, const QVariantMap &state,
+                                           const QVariantMap &tokens) const
+{
+    SgrState st = sgrStateFromVariant(state);
+    QVariantMap out;
+    out.insert(QStringLiteral("html"), renderToHtml(text, st, tokens));
+    out.insert(QStringLiteral("state"), sgrStateToVariant(st));
+    return out;
+}
+

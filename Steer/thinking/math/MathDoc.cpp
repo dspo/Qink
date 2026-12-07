@@ -1,6 +1,8 @@
 #include "MathDoc.h"
 
 #include <QClipboard>
+#include <QCryptographicHash>
+#include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -9,6 +11,7 @@
 #include <QImage>
 #include <QPainter>
 #include <QRegularExpression>
+#include <QSaveFile>
 #include <QStandardPaths>
 #include <QTextBlock>
 #include <QTextCursor>
@@ -32,10 +35,25 @@ MathObjectHandler::MathObjectHandler(QObject *parent)
 QImage MathObjectHandler::imageFor(const QString &path)
 {
     auto it = m_images.constFind(path);
-    if (it != m_images.constEnd())
+    if (it != m_images.constEnd()) {
+        m_imageTouch.insert(path, ++m_imageClock);
         return it.value();
+    }
     QImage image(path);
+    if (image.isNull())
+        return image; // 读盘失败不占缓存槽（占位灰底呈现，文件就绪后可重载）
     m_images.insert(path, image);
+    m_imageTouch.insert(path, ++m_imageClock);
+    while (m_images.size() > kMaxImages) {
+        // LRU 淘汰：最久未用位图出驻（淘汰低频发生，O(n) 扫描可接受）
+        auto oldest = m_imageTouch.begin();
+        for (auto touchIt = m_imageTouch.begin(); touchIt != m_imageTouch.end(); ++touchIt) {
+            if (touchIt.value() < oldest.value())
+                oldest = touchIt;
+        }
+        m_images.remove(oldest.key());
+        m_imageTouch.erase(oldest);
+    }
     return image;
 }
 
@@ -91,6 +109,7 @@ MathDoc::MathDoc(QObject *parent)
                   + QStringLiteral("/math"))
 {
     QDir().mkpath(m_cacheRoot);
+    pruneStalePngs();
 }
 
 double MathDoc::fontPixels() const
@@ -126,6 +145,55 @@ QUrl MathDoc::cacheRootUrl() const
     return QUrl::fromLocalFile(m_cacheRoot + QLatin1Char('/'));
 }
 
+QObject *MathDoc::renderer() const
+{
+    return m_renderer.data();
+}
+
+bool MathDoc::acquireRenderer(QObject *renderer)
+{
+    if (renderer == nullptr)
+        return false;
+    if (m_renderer.data() == renderer)
+        return true;
+    if (!m_renderer.isNull())
+        return false; // 重复注册拒绝：唯一 renderer 已在位
+    m_renderer = renderer;
+    m_rendererDeath = connect(renderer, &QObject::destroyed, this, [this]() {
+        // QPointer 自动置空；此处补广播让闲置实例接管
+        if (m_renderer.isNull()) {
+            m_rendererDeath = {};
+            emit rendererChanged();
+        }
+    });
+    emit rendererChanged();
+    return true;
+}
+
+void MathDoc::releaseRenderer(QObject *renderer)
+{
+    if (m_renderer.data() != renderer || renderer == nullptr)
+        return;
+    disconnect(m_rendererDeath);
+    m_rendererDeath = {};
+    m_renderer = nullptr;
+    emit rendererChanged();
+}
+
+void MathDoc::pruneStalePngs()
+{
+    // I-605 过期清理：键级固定文件名复用之外，历史上按递增计数命名的遗留
+    // 产物与超期会话产物按修改时间清退（14 天）
+    const QFileInfoList stale = QDir(m_cacheRoot)
+                                    .entryInfoList({QStringLiteral("ondemand_*.png")},
+                                                   QDir::Files, QDir::Time);
+    const QDateTime cutoff = QDateTime::currentDateTime().addDays(-14);
+    for (const QFileInfo &info : stale) {
+        if (info.lastModified() < cutoff)
+            QFile::remove(info.absoluteFilePath());
+    }
+}
+
 double MathDoc::quantize(double px)
 {
     // 0.5px 档：整数档（x.0）与浮点档（x.5）统一入键
@@ -146,7 +214,7 @@ void MathDoc::attachDoc(QTextDocument *doc)
     if (!doc || m_docs.contains(doc))
         return;
     doc->documentLayout()->registerHandler(MathObjectHandler::ObjectType, m_handler);
-    m_docs.insert(doc);
+    m_docs.append(doc);
 }
 
 int MathDoc::setHtmlDoc(QTextDocument *doc, const QString &html, bool dark)
@@ -423,8 +491,10 @@ MathDoc::Entry MathDoc::entryFor(const QString &tex, double fontSize, bool displ
 {
     const QString key = entryKey(tex, fontSize, display, dark);
     auto it = m_entries.constFind(key);
-    if (it != m_entries.constEnd())
+    if (it != m_entries.constEnd()) {
+        touchEntry(key);
         return it.value();
+    }
     // 跨色借用（P3 泳道 G 颜色维度）：反色键已渲染条目同 tex@size 几何
     // 完全相同（同一渲染树仅字形色不同）——先行顶上免主题切换闪烁，
     // 新色键经 renderRequested 出队渲染后由 relayout 换 PNG
@@ -432,8 +502,10 @@ MathDoc::Entry MathDoc::entryFor(const QString &tex, double fontSize, bool displ
     Entry crossColor;
     {
         const auto otherIt = m_entries.constFind(otherKey);
-        if (otherIt != m_entries.constEnd())
+        if (otherIt != m_entries.constEnd()) {
             crossColor = otherIt.value();
+            touchEntry(otherKey);
+        }
     }
     if (!crossColor.placeholder && !crossColor.pngPath.isEmpty()) {
         if (!m_pending.contains(key)) {
@@ -487,7 +559,24 @@ void MathDoc::registerRendered(const QString &tex, double fontSize, bool display
     // 黑图检测：Quick 离屏 grab 在分式/根号带 Scale 变换（≥20px 档）时产出
     // 全不透明黑图——回退最近更小档等比缩放
     const QImage probe(absolute);
-    bool allOpaque = !probe.isNull();
+    // I-2 残缺拒绝：probe 解码失败 = PNG 缺失/截断（QML grabToImage 直写最终
+    // 文件名非原子，崩窗可留半截文件；或磁盘失败）。坏产物永不登记（否则灰框
+    // 到 LRU 淘汰）——有限重试重发渲染请求（MathCache 重渲覆写同一键级文件），
+    // 耗尽降级占位（同黑图路径，pending 清键不堵死）。
+    if (probe.isNull()) {
+        const int attempts = m_blackRetries.value(key, 0) + 1;
+        if (attempts <= 3) {
+            m_blackRetries.insert(key, attempts);
+            m_pending.insert(key);
+            emit renderRequested(tex, fontSize, display, dark);
+            return;
+        }
+        qInfo("MathDoc: corrupt/missing PNG %s@%.1f -> placeholder after retries",
+              qPrintable(tex), fontSize);
+        degradeToPlaceholder(key, tex, fontSize, display, dark);
+        return;
+    }
+    bool allOpaque = true; // probe 非空，逐像素探全不透明黑图
     for (int y = 0; y < probe.height() && allOpaque; y += 3) {
         for (int x = 0; x < probe.width(); x += 3) {
             if (qAlpha(probe.pixel(x, y)) < 250) {
@@ -518,16 +607,116 @@ void MathDoc::registerRendered(const QString &tex, double fontSize, bool display
             entry.axis = base.axis * scale;
             qInfo("MathDoc: opaque grab fallback %s@%.1f -> scale from @%.1f (x%.2f)",
                   qPrintable(tex), fontSize, base.fontSize, scale);
+        } else {
+            // 黑图且无更小档可退（D-602）：有限重试渲染；重试耗尽降级为
+            // 占位条目（drawObject 画浅色提示底），黑图永不登记
+            const int attempts = m_blackRetries.value(key, 0) + 1;
+            if (attempts <= 3) {
+                m_blackRetries.insert(key, attempts);
+                m_pending.insert(key);
+                emit renderRequested(tex, fontSize, display, dark);
+                return;
+            }
+            qInfo("MathDoc: opaque grab no-fallback %s@%.1f -> placeholder after retries",
+                  qPrintable(tex), fontSize);
+            degradeToPlaceholder(key, tex, fontSize, display, dark);
+            return;
         }
     }
+    // I-2 原子收尾：QML grabToImage 直写最终文件名（非原子），崩窗可留截断
+    // PNG。probe 已成功解码——经 QSaveFile 重编码到同目录临时文件再 commit
+    //（rename 原子覆写最终路径），读者只见旧完整图或新完整图，绝无半截文件。
+    // PNG 重编码像素无损；仅对真正登记的本档产物收尾（黑图回退引用小档文件，
+    // entry.pngPath != absolute，不在此重写）。收尾失败保留 QML 原文件（已解码
+    // 验证完整）仍登记。
+    if (entry.pngPath == absolute) {
+        QSaveFile atomic(absolute);
+        if (atomic.open(QIODevice::WriteOnly)) {
+            if (probe.save(&atomic, "PNG"))
+                atomic.commit();
+            else
+                atomic.cancelWriting();
+        }
+    }
+    m_blackRetries.remove(key);
     m_entries.insert(key, entry);
+    touchEntry(key);
+    evictEntries();
     m_pending.remove(key);
     relayoutPlaceholders();
+}
+
+void MathDoc::degradeToPlaceholder(const QString &key, const QString &tex, double fontSize,
+                                   bool display, bool dark)
+{
+    // 渲染产物不可用（黑图无档可退重试耗尽 / 残缺 PNG 重试耗尽）：降级占位条目
+    // 与渲染条目同入 LRU 台账（M-3 收口）——反复失败的不同 tex 不绕过容量上限；
+    // 被淘汰键活片段引用时由后续 relayout 未命中重发 renderRequested（同抖动
+    // 语义）。drawObject 对占位画浅色提示底，坏产物永不登记；pending 清键防堵死。
+    m_blackRetries.remove(key);
+    Entry placeholder;
+    placeholder.tex = tex;
+    placeholder.display = display;
+    placeholder.dark = dark;
+    placeholder.placeholder = true;
+    placeholder.fontSize = fontSize;
+    placeholder.width = fontSize * 3.0;
+    placeholder.height = fontSize * 1.8;
+    placeholder.baseline = fontSize * 1.35;
+    placeholder.axis = fontSize * 0.25;
+    m_entries.insert(key, placeholder);
+    touchEntry(key);
+    evictEntries();
+    m_pending.remove(key);
+    relayoutPlaceholders();
+}
+
+void MathDoc::touchEntry(const QString &key)
+{
+    m_entryTouch.insert(key, ++m_entryClock);
+}
+
+void MathDoc::evictEntries()
+{
+    // 空表兜底（M-3）：insert 与 touch 理论上成对入账，但防御性保证任何
+    // 入驻路径失配时 begin() 不会撞上 end()（对 end() 解引用是 UB）
+    if (m_entryTouch.isEmpty())
+        return;
+    while (m_entries.size() > kMaxEntries) {
+        // LRU 淘汰：最久未用渲染条目出驻。活片段仍引用被淘汰键时，下一次
+        // relayoutPlaceholders 按未命中重发 renderRequested（PNG 键级文件名
+        // 固定，重渲产物确定）——有界抖动换进程内存有界
+        auto oldest = m_entryTouch.begin();
+        for (auto touchIt = m_entryTouch.begin(); touchIt != m_entryTouch.end(); ++touchIt) {
+            if (touchIt.value() < oldest.value())
+                oldest = touchIt;
+        }
+        m_entries.remove(oldest.key());
+        m_blackRetries.remove(oldest.key());
+        m_entryTouch.erase(oldest);
+    }
 }
 
 int MathDoc::pendingCount() const
 {
     return m_pending.size();
+}
+
+int MathDoc::entryCount() const
+{
+    return m_entries.size();
+}
+
+void MathDoc::rejectPending(const QString &tex, double fontSize, bool display, bool dark)
+{
+    m_pending.remove(entryKey(tex, fontSize, display, dark));
+}
+
+QString MathDoc::cacheFileKey(const QString &tex, double fontSize, bool display, bool dark) const
+{
+    QCryptographicHash hash(QCryptographicHash::Sha256);
+    hash.addData(entryKey(tex, fontSize, display, dark).toUtf8());
+    return QString::fromLatin1(hash.result().toHex().left(16));
 }
 
 void MathDoc::replayPending()
@@ -550,7 +739,14 @@ void MathDoc::replayPending()
 
 void MathDoc::relayoutPlaceholders()
 {
-    for (QTextDocument *doc : std::as_const(m_docs)) {
+    // 压实已销毁文档的空引用（I-1 防悬垂：delegate 复用池回收/页面卸载后
+    // QPointer 自动置空，尸位引用在此出队——绝无悬垂原始指针可解引用）
+    const QPointer<QTextDocument> nullDoc;
+    m_docs.removeAll(nullDoc);
+    for (const auto &docRef : std::as_const(m_docs)) {
+        QTextDocument *doc = docRef.data();
+        if (!doc)
+            continue;
         // 收集阶段即留驻 fragment 格式：回灌以 fragment 自身格式为基
         // （cursor.charFormat() 语义是「选区起点左侧字符」的格式，对象片段
         // 上会拿到相邻普通文本格式——P3 泳道 G 实证占位回灌丢失的根因）
@@ -590,6 +786,10 @@ void MathDoc::relayoutPlaceholders()
                 updates.append({fragment.position(), fragment.length(), format});
             }
         }
+        // 回灌前再查引用：同步信号链（renderRequested 直连回注）极端下可在
+        // 收集阶段销毁文档——QPointer 已置空则本轮回灌跳过
+        if (docRef.isNull())
+            continue;
         for (const auto &update : updates) {
             QTextCharFormat format = update.format;
             const QString tex = format.property(MathObjectHandler::PropTex).toString();

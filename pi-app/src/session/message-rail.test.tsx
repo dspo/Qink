@@ -1,7 +1,8 @@
 /**
  * 用户消息导航 rail 的测试：纯函数（预览截断、刻度序列、山形视觉态、
  * scroll-spy、气泡避让、rail 自滚）单测；组件交互经 ChatView 装配驱动
- * （happy-dom 无布局：List 全渲染、宽度门退化为恒宽，注入宽度测门）。
+ * （happy-dom 无布局：List 全渲染）。rail 恒显示（User 定案，宽度门 /
+ * 热区 / 伸出机制已退役）：有刻度即渲染，enabled 位随 hasTicks 翻转。
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
@@ -9,10 +10,8 @@ import { FakeSessionBridge } from "../bridge/fake";
 import { ChatView } from "./chat-view";
 import { bindBridge, resetStore } from "../store/sessions";
 import type { Entry } from "../store/transcript";
-import type { ListRef } from "../ui/list";
 import {
   MessageRail,
-  RAIL_MIN_WIDTH,
   barVisualState,
   buildPreviewText,
   buildRailItems,
@@ -417,244 +416,31 @@ describe("rail 装配与交互", () => {
     expect(ticks[0].getAttribute("data-active")).toBe("true");
   });
 
-  test("宽度门：容器 <640 常驻隐藏且回报 onEnabled=false，恢复宽度再现", async () => {
+  test("恒显示：有刻度就渲染（宽度门退役，窄容器也不隐藏），enabled 位随 hasTicks 翻转", async () => {
     const entries = [
       { kind: "user", id: "u0", text: "一" },
       { kind: "user", id: "u1", text: "二" },
     ] as unknown as Entry[];
     const enabled: boolean[] = [];
-    const view = render(
+    const element = (rows: Entry[]) => (
       <MessageRail
-        entries={() => entries}
+        entries={() => rows}
         streaming={() => false}
         list={() => null}
         scroll={() => null}
         onEnabled={(on) => enabled.push(on)}
-        testHooks={{ width: RAIL_MIN_WIDTH - 1 }}
-      />,
-    );
-    const nav = view.queryByTestId("message-rail")!;
-    expect(nav.style.visibility).toBe("hidden");
-    expect(nav.style.opacity).toBe("0");
-    expect(enabled[enabled.length - 1]).toBe(false);
-    view.rerender(
-      <MessageRail
-        entries={() => entries}
-        streaming={() => false}
-        list={() => null}
-        scroll={() => null}
-        onEnabled={(on) => enabled.push(on)}
-        testHooks={{ width: RAIL_MIN_WIDTH }}
-      />,
-    );
-    expect(view.queryByTestId("message-rail")!.style.visibility).toBe("visible");
-    expect(enabled[enabled.length - 1]).toBe(true);
-  });
-});
-
-describe("rail hover 伸出（issue_12）", () => {
-  const entries = [
-    { kind: "user", id: "u0", text: "问一" },
-    { kind: "assistant", id: "a0", text: "答一" },
-    { kind: "user", id: "u1", text: "问二" },
-    { kind: "assistant", id: "a1", text: "答二" },
-  ] as unknown as Entry[];
-
-  /** 直接挂 MessageRail 注入宽度（happy-dom 无布局，ChatView 道退化为恒宽） */
-  function mountAt(width: number, list: () => ListRef | null = () => null) {
-    const enabled: boolean[] = [];
-    const element = (w: number) => (
-      <MessageRail
-        entries={() => entries}
-        streaming={() => false}
-        list={list}
-        scroll={() => null}
-        onEnabled={(on) => enabled.push(on)}
-        testHooks={{ width: w }}
       />
     );
-    const view = render(element(width));
-    return { view, enabled, rerenderAt: (w: number) => view.rerender(element(w)) };
-  }
-
-  test("低于阈值：热区恒在带 faint 暗示；hover 伸出 overlay，常驻位不翻", async () => {
-    const { view, enabled } = mountAt(RAIL_MIN_WIDTH - 1);
+    const view = render(element(entries));
+    // 旧宽度门（容器 <640 常驻隐藏）已退役：nav 常驻可见、无隐显过渡
     const nav = view.queryByTestId("message-rail")!;
-    expect(nav.style.visibility).toBe("hidden");
-    const hotzone = view.queryByTestId("message-rail-hotzone");
-    expect(hotzone).not.toBeNull();
-    expect(view.queryByTestId("message-rail-hint")).not.toBeNull();
-    expect(enabled[enabled.length - 1]).toBe(false);
-    await act(async () => {
-      fireEvent.pointerOver(hotzone!);
-    });
-    expect(nav.style.visibility).toBe("visible");
-    expect(nav.style.opacity).toBe("1");
-    // 伸出态是 overlay：popover 面盖在正文上，暗示线让位
-    expect(nav.style.backgroundColor).toBe("var(--popover)");
-    expect(view.queryByTestId("message-rail-hint")).toBeNull();
-    // overlay 不计入 body 宽度测量：常驻位全程 false（转录左内边距不让位）
-    expect(enabled.every((on) => !on)).toBe(true);
-    // 伸出态刻度可达（指针事件打开）
+    expect(nav).not.toBeNull();
+    expect(nav.style.opacity).toBe("");
     expect(view.queryAllByTestId(/^message-rail-tick-/).length).toBe(2);
-  });
-
-  test("收回宽限：离开 120ms 内不收、宽限后收；宽限内再进取消收回", async () => {
-    const { view } = mountAt(RAIL_MIN_WIDTH - 1);
-    const nav = view.queryByTestId("message-rail")!;
-    const hotzone = view.queryByTestId("message-rail-hotzone")!;
-    await act(async () => {
-      fireEvent.pointerOver(hotzone);
-    });
-    expect(nav.style.visibility).toBe("visible");
-    await act(async () => {
-      fireEvent.pointerOut(hotzone);
-      await wait(50);
-    });
-    // 宽限内不收
-    expect(nav.style.visibility).toBe("visible");
-    await act(async () => {
-      await wait(110);
-    });
-    expect(nav.style.visibility).toBe("hidden");
-    expect(view.queryByTestId("message-rail-hint")).not.toBeNull();
-    // 再进再出、宽限内再进：收回被取消
-    await act(async () => {
-      fireEvent.pointerOver(hotzone);
-      await wait(20);
-      fireEvent.pointerOut(hotzone);
-      await wait(40);
-      fireEvent.pointerOver(hotzone);
-      await wait(110);
-    });
-    expect(nav.style.visibility).toBe("visible");
-    await act(async () => {
-      fireEvent.pointerOut(hotzone);
-      await wait(160);
-    });
-    expect(nav.style.visibility).toBe("hidden");
-  });
-
-  test("热区到刻度的缝隙不误收：刻度 hover 源接管，伸出态气泡可用", async () => {
-    const { view } = mountAt(RAIL_MIN_WIDTH - 1);
-    const nav = view.queryByTestId("message-rail")!;
-    const hotzone = view.queryByTestId("message-rail-hotzone")!;
-    const ticks = view.queryAllByTestId(/^message-rail-tick-/);
-    await act(async () => {
-      fireEvent.pointerOver(hotzone);
-    });
-    // 离开热区跨过缝隙（120ms 宽限内）进入刻度：收回取消、气泡照开
-    await act(async () => {
-      fireEvent.pointerOut(hotzone);
-      await wait(50);
-      fireEvent.pointerOver(ticks[0]);
-      await wait(150);
-    });
-    expect(nav.style.visibility).toBe("visible");
-    const popover = view.queryByTestId("message-rail-popover");
-    expect(popover).not.toBeNull();
-    expect(popover!.textContent).toContain("问一");
-    // 刻度也离开：气泡 80ms 关、rail 再走 120ms 宽限收
-    await act(async () => {
-      fireEvent.pointerOut(ticks[0]);
-      await wait(240);
-    });
-    expect(view.queryByTestId("message-rail-popover")).toBeNull();
-    expect(nav.style.visibility).toBe("hidden");
-  });
-
-  test("focus parity：热区可聚焦伸出；刻度 focus 保持，全 blur 宽限收回", async () => {
-    const { view, enabled, rerenderAt } = mountAt(RAIL_MIN_WIDTH - 1);
-    const nav = view.queryByTestId("message-rail")!;
-    const hotzone = view.queryByTestId("message-rail-hotzone")!;
-    // 隐藏态热区是键盘入口（tab 位 0）
-    expect(hotzone.getAttribute("tabindex")).toBe("0");
-    await act(async () => {
-      fireEvent.focus(hotzone);
-    });
-    expect(nav.style.visibility).toBe("visible");
-    const ticks = view.queryAllByTestId(/^message-rail-tick-/);
-    // Tab 进刻度：热区 blur 的收回被刻度 focus 源取消，气泡照开
-    await act(async () => {
-      fireEvent.blur(hotzone);
-      fireEvent.focus(ticks[0]);
-      await wait(150);
-    });
-    expect(nav.style.visibility).toBe("visible");
-    expect(view.queryByTestId("message-rail-popover")).not.toBeNull();
-    expect(enabled.every((on) => !on)).toBe(true);
-    // 气泡开着时收回走宽限链：80ms 关气泡 + 120ms 收回
-    await act(async () => {
-      fireEvent.blur(ticks[0]);
-      await wait(240);
-    });
-    expect(nav.style.visibility).toBe("hidden");
-    // 常驻态键盘直达刻度：热区让出 tab 位
-    rerenderAt(RAIL_MIN_WIDTH);
-    expect(view.queryByTestId("message-rail-hotzone")!.getAttribute("tabindex")).toBe("-1");
-    expect(view.queryByTestId("message-rail")!.style.visibility).toBe("visible");
-  });
-
-  test("气泡 hover 源保持伸出：移入预览气泡 rail 不收，离开走宽限链", async () => {
-    const { view } = mountAt(RAIL_MIN_WIDTH - 1);
-    const nav = view.queryByTestId("message-rail")!;
-    const hotzone = view.queryByTestId("message-rail-hotzone")!;
-    const ticks = view.queryAllByTestId(/^message-rail-tick-/);
-    await act(async () => {
-      fireEvent.pointerOver(hotzone);
-      fireEvent.pointerOut(hotzone);
-      fireEvent.pointerOver(ticks[0]);
-      await wait(150);
-    });
-    const popover = view.queryByTestId("message-rail-popover")!;
-    // 移入气泡：气泡开着就是伸出源，超过收回宽限也不收
-    await act(async () => {
-      fireEvent.pointerOut(ticks[0]);
-      fireEvent.pointerOver(popover);
-      await wait(140);
-    });
-    expect(nav.style.visibility).toBe("visible");
-    expect(view.queryByTestId("message-rail-popover")).not.toBeNull();
-    // 离开气泡：80ms 关气泡，再走 120ms 收回宽限
-    await act(async () => {
-      fireEvent.pointerOut(popover);
-      await wait(120);
-    });
-    expect(view.queryByTestId("message-rail-popover")).toBeNull();
-    expect(nav.style.visibility).toBe("visible");
-    await act(async () => {
-      await wait(120);
-    });
-    expect(nav.style.visibility).toBe("hidden");
-  });
-
-  test("伸出态刻度点击导航可用：跳转经转录 List，overlay 全程不翻常驻位", async () => {
-    const calls: Array<{ index: number }> = [];
-    const listStub: ListRef = {
-      scrollTo: () => {},
-      scrollToOffset: () => {},
-      scrollToIndex: (options) => {
-        calls.push({ index: options.index });
-      },
-      scrollToEnd: () => {},
-      measureScrollPosition: () => null,
-      measureLayout: () => null,
-      rowElement: () => document.createElement("div"),
-    };
-    const { view, enabled } = mountAt(RAIL_MIN_WIDTH - 1, () => listStub);
-    const hotzone = view.queryByTestId("message-rail-hotzone")!;
-    await act(async () => {
-      fireEvent.pointerOver(hotzone);
-    });
-    const ticks = view.queryAllByTestId(/^message-rail-tick-/);
-    await act(async () => {
-      fireEvent.click(ticks[1]);
-      await tick();
-    });
-    // 第二条提问在转录下标 2：伸出态点击照样 align-start 跳转
-    expect(calls.length).toBe(1);
-    expect(calls[0].index).toBe(2);
-    expect(view.queryByTestId("message-rail")!.style.visibility).toBe("visible");
-    expect(enabled.every((on) => !on)).toBe(true);
+    expect(enabled[enabled.length - 1]).toBe(true);
+    // 没有提问：rail 卸载、enabled 位回落（chat-view 左内边距让位随之撤销）
+    view.rerender(element([]));
+    expect(view.queryByTestId("message-rail")).toBeNull();
+    expect(enabled[enabled.length - 1]).toBe(false);
   });
 });

@@ -26,11 +26,6 @@ Column {
     // 控制器侧同名方法可选实现——此处以 typeof 守卫，任何形状的控制器都安全）。
     property var selectionController: null
 
-    spacing: 10
-    width: 400
-
-    ListModel { id: blocks }
-
     // 增量游标：_syncedText 是已入模的文本前缀，_tailStart 是模型尾块的全文偏移
     property string _syncedText: ""
     property int _tailStart: 0
@@ -39,8 +34,28 @@ Column {
     // 重置重算——流式只增不减，翻转回无数学不值得拆缓存实例）
     property bool _mathActive: false
 
+    spacing: 10
+    width: 400
+
+    // ORD-1：附着处理器置于子件之前
     onTextChanged: _sync()
     Component.onCompleted: _sync()
+
+    ListModel { id: blocks }
+
+    // 复用池复位（ListView.reuseItems，D-403/D-102）：增量游标与块表整体归零，
+    // 随新行身份重新全量同步。onReused 时 text 角色已换新值且 onTextChanged
+    // 先于 onReused 跑过 _sync（旧游标参与过增量切分）——清游标后显式 _sync
+    // 一次落全量；块表清空同时销毁旧块 delegate，mdEdit 注销旧锚点后按新
+    // rowId 重登记（I-305）。
+    function resetForReuse() {
+        blocks.clear()
+        _seq = 0
+        _tailStart = 0
+        _syncedText = ""
+        _mathActive = false
+        _sync()
+    }
 
     function _sync() {
         const t = root.text
@@ -92,7 +107,6 @@ Column {
             required property string bText
             required property string bLang
             required property string bId
-            readonly property bool isTail: index === blocks.count - 1
             // 行内数学探测（readonly 缓存，随 bText 流式更新）：md 块含
             // $…$/$$…$$ 时切 MathRichText 路径，无数学保持 MarkdownText 快路径
             readonly property bool bHasMath: bType === "md" && MarkdownSplit.hasInlineMath(bText)
@@ -161,20 +175,39 @@ Column {
             readonly property int dragThreshold: Qt.styleHints.startDragDistance
             // qmllint enable missing-property
 
+            // 登记元组（评审 I-305）：创建时快照 rowId/blockId——复用池换行后
+            // host.bId/root.rowId 已是新身份，注销必须用创建时缓存的旧元组才
+            // 摘得掉旧登记；rowId 变化（复用重挂）时摘旧按新重登记
+            property var regMeta: null
+            // 锚点身份镜像（root.rowId + 块 bId）：任一变化即复用重挂信号
+            //（readonly 绑定随角色更新发 changed；析构期间置哨兵不重登记）
+            readonly property string anchorId: (host !== null && host.bId !== undefined ? host.bId : "") + "@" + root.rowId
+            property bool alive: true
+
             function expose() {
                 const ctl = root.selectionController
                 if (ctl === null || ctl === undefined)
                     return
-                if (typeof ctl.registerBlock === "function")
-                    ctl.registerBlock({ rowId: root.rowId, blockId: mdEdit.host.bId, textEdit: mdEdit })
+                if (typeof ctl.registerBlock !== "function")
+                    return
+                mdEdit.regMeta = { rowId: root.rowId, blockId: mdEdit.host.bId, textEdit: mdEdit }
+                ctl.registerBlock(mdEdit.regMeta)
             }
 
             function retract() {
                 const ctl = root.selectionController
-                if (ctl === null || ctl === undefined)
+                if (ctl === null || ctl === undefined || mdEdit.regMeta === null)
                     return
                 if (typeof ctl.unregisterBlock === "function")
-                    ctl.unregisterBlock({ rowId: root.rowId, blockId: mdEdit.host.bId, textEdit: mdEdit })
+                    ctl.unregisterBlock(mdEdit.regMeta)
+                mdEdit.regMeta = null
+            }
+
+            function reregister() {
+                if (mdEdit.regMeta === null)
+                    return
+                mdEdit.retract()
+                mdEdit.expose()
             }
 
             // 链接激活统一入口：MouseArea 点击路径与内置 linkActivated 同路
@@ -206,6 +239,19 @@ Column {
             // 注释模式行距缺失观感由 annotate 泳道按方案 §9.8 以 document
             // defaultStyleSheet 补偿，不在本钩子内越界处理
             onLinkActivated: (link) => mdEdit.activateLink(link)
+
+            // ORD-1：附着处理器置于子件之前（注册/撤销生命周期先行声明）
+            Component.onCompleted: mdEdit.expose()
+            // 复用重挂（行身份切换）：摘创建时缓存的旧登记，按新 rowId 重登记
+            //（块表清空重建路径走 onDestruction/onCompleted，不经此处）
+            onAnchorIdChanged: {
+                if (mdEdit.alive)
+                    mdEdit.reregister()
+            }
+            Component.onDestruction: {
+                mdEdit.alive = false
+                mdEdit.retract()
+            }
 
             MouseArea {
                 id: selArea
@@ -276,9 +322,6 @@ Column {
                         ctl.cancelDrag()
                 }
             }
-
-            Component.onCompleted: mdEdit.expose()
-            Component.onDestruction: mdEdit.retract()
         }
     }
 

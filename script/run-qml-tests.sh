@@ -12,6 +12,10 @@ cd "$ROOT"
 [ -x "$(command -v qmltestrunner)" ] || { echo "找不到 qmltestrunner（需 Qt bin 在 PATH）" >&2; exit 1; }
 
 TESTMOD=build/testmod
+# 整目录重建（评审三轮应修项 6）：旧写法只清 math/mermaid、其余纯 cp 覆盖——
+# 源码已删/改名的组件在 testmod 留幽灵文件，用例可能误加载旧组件假绿。
+# rm -rf 后全量重拷（qmldir 剥离逻辑不变）。
+rm -rf "$TESTMOD/Steer"
 mkdir -p "$TESTMOD/Steer/thinking/annotate" "$TESTMOD/Steer/thinking/suggest" build/shots/finish
 
 cp build/Steer/qmldir "$TESTMOD/Steer/qmldir"
@@ -19,13 +23,21 @@ cp build/Steer/Steer.qmltypes "$TESTMOD/Steer/Steer.qmltypes"
 cp Steer/*.qml "$TESTMOD/Steer/"
 cp Steer/thinking/*.qml Steer/thinking/*.js "$TESTMOD/Steer/thinking/"
 # 生产 MarkdownBlocks 静态 import "math"/"mermaid"：子目录整树随拷贝
-rm -rf "$TESTMOD/Steer/thinking/math" "$TESTMOD/Steer/thinking/mermaid"
+#（目录已重建，无幽灵残留，直接 cp -R）
 cp -R Steer/thinking/math "$TESTMOD/Steer/thinking/math"
 cp -R Steer/thinking/mermaid "$TESTMOD/Steer/thinking/mermaid"
 cp Steer/thinking/annotate/*.qml "$TESTMOD/Steer/thinking/annotate/"
 # QuoteComposer 经模块 singleton 加载链拉起 suggest 子树：qml + js 随拷贝
 cp Steer/thinking/suggest/*.qml Steer/thinking/suggest/*.js "$TESTMOD/Steer/thinking/suggest/"
-sed -e '/^prefer /d' -e 's/ 1\.0 / /' -e 's| Steer/| |g' "$TESTMOD/Steer/qmldir" > "$TESTMOD/Steer/qmldir.tmp"
+# 编辑器子树（Composer → ScintillaInput 换装；Wave3H 的 ThinkingSheet 用例
+# 实例化生产 sheet）：源拷贝 + 引擎件同签名垫片（SteerScintillaEdit 是
+# QApplication 侧 C++ 件，qmltestrunner 注不了，垫片经同目录隐式解析；
+# qmldir 内 C++ 声明削除——editfork/thinking shots 同款做法）
+mkdir -p "$TESTMOD/Steer/thinking/editor"
+cp Steer/thinking/editor/ScintillaInput.qml "$TESTMOD/Steer/thinking/editor/"
+cp script/bench-shims/SteerScintillaEdit.qml "$TESTMOD/Steer/thinking/editor/SteerScintillaEdit.qml"
+sed -e '/^prefer /d' -e 's/ 1\.0 / /' -e 's| Steer/| |g' -e '/^SteerScintillaEdit/d' \
+    "$TESTMOD/Steer/qmldir" > "$TESTMOD/Steer/qmldir.tmp"
 mv "$TESTMOD/Steer/qmldir.tmp" "$TESTMOD/Steer/qmldir"
 
 QT_QPA_PLATFORM=offscreen QT_QUICK_CONTROLS_STYLE=Basic \

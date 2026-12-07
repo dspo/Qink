@@ -249,7 +249,8 @@ describe("scripted-pi-harness", () => {
       id: "s1",
       phase: "resources",
       contextFiles: ["/work/proj/AGENTS.md"],
-      skills: ["alpha", "beta"],
+      // bulk-fill-* 是撑高横幅的填充（SC19 死带回归前提），断言面只锁 alpha/beta 在场
+      skills: expect.arrayContaining(["alpha", "beta"]),
       extensions: ["scripted-echo"],
       trusted: true,
     });
@@ -265,7 +266,7 @@ describe("scripted-pi-harness", () => {
     const reopenModels = await harness.next((f) => f.route === "/process" && f.payload.op === "progress" && f.payload.phase === "models", "重开 models 进度");
     expect(reopenModels.payload).toMatchObject({ op: "progress", id: "s1", phase: "models", providers: ["scripted"], models: 3 });
     const reopenResources = await harness.next((f) => f.route === "/process" && f.payload.op === "progress" && f.payload.phase === "resources", "重开 resources 进度");
-    expect(reopenResources.payload).toMatchObject({ op: "progress", id: "s1", phase: "resources", skills: ["alpha", "beta"] });
+    expect(reopenResources.payload).toMatchObject({ op: "progress", id: "s1", phase: "resources", skills: expect.arrayContaining(["alpha", "beta"]) });
     const reopenReply = await harness.next((f) => f.route === "/process" && f.payload.op === "open" && f.payload.id === "s1", "重开应答");
     expect(reopenReply.payload).toEqual({ op: "open", id: "s1", ok: true });
 
