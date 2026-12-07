@@ -29,7 +29,7 @@
 import { useSignal, useSignalEffect } from "@preact/signals-react";
 import { useEffect, useRef } from "react";
 import { If, Text, View } from "../ui/nsh";
-import { Glyph, shadowRaised } from "../ui/glyphs";
+import { Glyph, reduceMotion, shadowRaised } from "../ui/glyphs";
 import { SHEET_FONT } from "../ui/fonts";
 import { K, t } from "../ui/i18n";
 import { token } from "../ui/tokens";
@@ -76,6 +76,35 @@ function QuietLine(props: { testID: string; glyph: "stop" | "alert"; text: strin
           <Text class="text-[11px] text-foreground">{t(K.session.startRetry)}</Text>
         </View>
       ) : null}
+    </View>
+  );
+}
+
+/** 压缩进行中行（issue_10）：compact 是一次 LLM 调用、耗时数秒起，期间页脚
+ * 一条安静的进行中态——archive 图标呼吸动画（与 Caret 同一 pulse 关键帧，
+ * reduceMotion 时不挂）。compaction_start 置位、compaction_end 或 compaction
+ * 条目到达清（store 的 view.compacting）；失败/中止的 error note 现状保留 */
+function CompactingLine() {
+  const still = reduceMotion();
+  return (
+    <View testID="session-compacting" class="flex-row items-center gap-1.5 self-start px-0.5">
+      <View
+        style={{
+          paddingTop: 2,
+          ...(still
+            ? {}
+            : {
+                animationName: "pulse",
+                animationDuration: 900,
+                animationIterationCount: "infinite",
+              }),
+        }}
+      >
+        <Glyph name="archive" size={10} tint={token("faint")} />
+      </View>
+      <Text class="text-[11px] leading-[16px] text-faint" style={{ fontFamily: SHEET_FONT }}>
+        {t(K.session.compacting)}
+      </Text>
     </View>
   );
 }
@@ -227,6 +256,9 @@ export function Conversation(props: { id: string }) {
 
   const footer = (
     <View style={{ gap: 10 }}>
+      <If when={view()?.compacting ?? false}>
+        <CompactingLine />
+      </If>
       <If when={waitingForWords()}>
         <View class="flex-row items-center" style={{ height: 22 }}>
           <Caret />

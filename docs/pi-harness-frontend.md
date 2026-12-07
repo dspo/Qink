@@ -120,7 +120,7 @@ agent_start → turn_start
 
 ### 4.4 会话视图
 
-`SessionView` 的字段：`transcript`、`streaming`、`interrupted`、`loaded`、`loading`、`model`、`thinkingLevel`、`configOptions`、`commands`、`queued`、`sessionState`、`error`。模型、思考档位、队列这些不进消息列表，放进这里，供 composer 的菜单和状态条使用。例外：`usage` 与 `contextUsage` 走用量专线 `sessionUsage`（`usageFor(id)` 读），不进 SessionView——流式的高频 usage patch 只换那条 signal，不整体替换 views（composer 与对话树不随 token 读数抖动）。
+`SessionView` 的字段：`transcript`、`streaming`、`compacting`、`interrupted`、`loaded`、`loading`、`model`、`thinkingLevel`、`configOptions`、`commands`、`queued`、`sessionState`、`error`。模型、思考档位、队列这些不进消息列表，放进这里，供 composer 的菜单和状态条使用。例外：`usage` 与 `contextUsage` 走用量专线 `sessionUsage`（`usageFor(id)` 读），不进 SessionView——流式的高频 usage patch 只换那条 signal，不整体替换 views（composer 与对话树不随 token 读数抖动）。
 
 这条线上自定的部分：
 
@@ -130,6 +130,7 @@ agent_start → turn_start
 | `customEntries` | type 为 `custom` 的会话条目原样保留，A2UI 的声明式界面消息大概率落在这里 |
 | `editorText`、`status`、`widgets` | 扩展界面请求 `set_editor_text`、`setStatus`、`setWidget` 的落点 |
 | `sessionState` | 不产生 `dead`，失败用 `interrupted` 表达 |
+| `compacting` | 压缩进行中（issue_10）：`compaction_start` 置位、`compaction_end` 或 compaction 条目到达清（boundary-draft 路径不发 end，双清幂等），快照 `isCompacting` 种初值；页脚画进行中行。压缩摘要的 note 行带来源标识（`NoteEntry.source: "compaction"`）；`/compact [instructions]` 经 RPC `customInstructions` 透传 |
 
 ### 4.5 重载时的到达顺序
 

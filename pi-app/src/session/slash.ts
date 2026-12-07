@@ -3,7 +3,7 @@
  * 广告的命令（get_commands，扩展/模板/技能）；宿主本地执行的只留这条线上
  * 做得到的五个：/model（开模型菜单；带 provider/id 参数直调 set_model）、
  * /thinking（循环档位；带参数 set 到指定档）、/compact
- * （Pi 原生 compact 命令）、/quit（经外壳通道关本 sheet）、/rename
+ * （Pi 原生 compact 命令；可附自定义指令，Pi TUI parity）、/quit（经外壳通道关本 sheet）、/rename
  * （Pi 原生 set_session_name，harness 路由为 custom 标题来源）。nsh 的 /clear、
  * /new、/resume 依赖外壳的视图与搜索通道（docs/pi-harness-frontend.md §5.3），
  * 这条线上不画。
@@ -171,6 +171,15 @@ export async function runSlash(sessionId: string, draft: string): Promise<SlashO
     }
     await runLocal(sessionId, name);
     return { kind: "local" };
+  } else if (name === "compact") {
+    // Pi TUI parity（/compact [instructions]）：参数纪律与 /model 同款——
+    // 命令名后隔空白才算指令，经 RPC customInstructions 透传给 harness 的
+    // session.compact（摘要 LLM 调用带上用户指令）。裸 /compact 不带字段，
+    // 现状不变。拒绝（空会话/已压缩等）照 SDK 契约落 view.error（页脚
+    // QuietLine），不夹带排队语义
+    const arg = slashArgument(text, "compact");
+    await compactSession(sessionId, arg || undefined);
+    return { kind: "local" };
   } else if (LOCAL_COMMANDS.some((command) => command.name === name)) {
     await runLocal(sessionId, name);
     return { kind: "local" };
@@ -189,9 +198,6 @@ async function runLocal(sessionId: string, name: string): Promise<void> {
       void setThinkingLevel(sessionId, nextThinkingLevel(sessionId, level));
       return;
     }
-    case "compact":
-      await compactSession(sessionId);
-      return;
     default:
       return;
   }

@@ -288,7 +288,7 @@ agent_start → turn_start
   按消息 `timestamp` 对回实时行（Pi 的常规消息不发 `entry_appended`）。
 
 会话视图（SessionView）的字段：`id`、`path`、
-`cwd`、`name`、`transcript`、`streaming`、`interrupted`、`loaded`、`loading`、
+`cwd`、`name`、`transcript`、`streaming`、`compacting`、`interrupted`、`loaded`、`loading`、
 `model`（SessionModelInfo）、`thinkingLevel`、`configOptions`、`commands`、
 `queued`、`sessionState`
 （六值枚举一致）、`error`。例外：`usage`（pi-ai Usage 原样）与
@@ -308,6 +308,7 @@ agent_start → turn_start
 | `widgets` | `setWidget` 请求的只读文本行（`session-widget`）：默认在输入框上方，`placement: "belowEditor"` 时在输入框与页脚之间，按 widgetKey |
 | `configOptions` | 这条线路没有 ACP 选择器，用 Pi 自己的数据合成：快照就绪后发 `get_available_thinking_levels`，产出 id 为 `"thought_level"` 的一项（形状：name "Thinking"、options 的 name 即档位字符串、currentValue 跟随 `thinkingLevel`）；`set_thinking_level` 成功与 `thinking_level_changed` 事件刷新现值，换模型后重新拉取。模型选择不走 configOptions（读 `model` 与 `sessionModels`） |
 | `sessionState` | 不产生 `"dead"`（本链路按需拉起进程，失败用 `"interrupted"` 表达）；快照失败也是 `"interrupted"` |
+| `compacting` | 压缩进行中（issue_10）：`compaction_start` 置位，`compaction_end` 或 compaction 条目到达清（boundary-draft 路径不发 end，双清幂等）；快照 `get_state` 的 `isCompacting` 种初值。页脚画安静的进行中行（`session-compacting`）。压缩摘要落 note 泳道但带来源标识（`NoteEntry.source: "compaction"`，archive 图标 + 「压缩摘要」标签）；`/compact [instructions]` 的自定义指令经 RPC `customInstructions` 透传（Pi TUI parity） |
 
 ### 重载时序（宿主现状）
 

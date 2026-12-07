@@ -8,9 +8,10 @@ import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { EditorView } from "@codemirror/view";
 import { FakeSessionBridge } from "../bridge/fake";
 import { ChatView } from "./chat-view";
-import { bindBridge, resetStore, retrySession, send, viewFor } from "../store/sessions";
+import { bindBridge, compactSession, resetStore, retrySession, send, viewFor } from "../store/sessions";
 import { transcriptRows } from "../store/transcript";
 import { appendUserSelectTail } from "@steer/pi-contracts";
+import { setLocale } from "../ui/i18n";
 
 const SESSION = "test-session";
 
@@ -305,6 +306,98 @@ describe("页脚 QuietLine 与重试", () => {
     });
     // 测试环境没有 qwebchannel：失败原因落进 bridgeError
     expect(viewFor("没有这个会话")).toBeUndefined();
+  });
+});
+
+describe("压缩反馈（issue_10）", () => {
+  beforeEach(() => setLocale("zh-CN"));
+
+  test("压缩进行中：页脚出进行中行；compaction_end 清", async () => {
+    const { bridge, page } = await mountLoaded();
+    expect(page.queryByTestId("session-compacting")).toBeNull();
+    act(() => event(bridge, { type: "compaction_start", reason: "manual" }));
+    const line = page.queryByTestId("session-compacting");
+    expect(line).not.toBeNull();
+    expect(line?.textContent).toContain("正在压缩上下文");
+    act(() => event(bridge, {
+      type: "compaction_end",
+      reason: "manual",
+      result: { summary: "摘要", firstKeptEntryId: "e1", tokensBefore: 100 },
+      aborted: false,
+      willRetry: false,
+    }));
+    expect(page.queryByTestId("session-compacting")).toBeNull();
+  });
+
+  test("boundary-draft：compaction 条目到达清进行中行，摘要 note 带压缩标识", async () => {
+    const { bridge, page } = await mountLoaded();
+    act(() => event(bridge, { type: "compaction_start", reason: "threshold" }));
+    expect(page.queryByTestId("session-compacting")).not.toBeNull();
+    act(() => event(bridge, {
+      type: "entry_appended",
+      entry: { id: "cp1", parentId: null, type: "compaction", summary: "压缩出的摘要", firstKeptEntryId: "entry_1", tokensBefore: 100 },
+    }));
+    expect(page.queryByTestId("session-compacting")).toBeNull();
+    expect(page.queryByTestId("note-compaction-label")?.textContent).toBe("压缩摘要");
+    // mountLoaded 的 branch_summary 通知还在：两条 note 共存，压缩摘要可辨识
+    const notes = page.queryAllByTestId("session-note");
+    expect(notes.length).toBe(2);
+    expect(notes.some((note) => note.textContent?.includes("压缩出的摘要"))).toBe(true);
+  });
+
+  test("快照重放：压缩摘要 note 带标识、被摘要旧条目折叠；branch_summary 通知不带标识", async () => {
+    // mountLoaded 的 note 是 branch_summary：普通通知，无压缩标识
+    const plain = await mountLoaded();
+    expect(plain.page.queryByTestId("session-note")).not.toBeNull();
+    expect(plain.page.queryByTestId("note-compaction-label")).toBeNull();
+    cleanup();
+    resetStore();
+    // 带 compaction 条目的快照：摘要行可辨识，被摘要的旧消息/旧答复不再渲染
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    bindBridge(bridge);
+    const user = messageEntry("user", "旧消息", null);
+    const assistant = messageEntry("assistant", [{ type: "text", text: "旧答复" }], user.id);
+    const kept = messageEntry("user", "保留的消息", assistant.id, { timestamp: 2 });
+    const compaction = {
+      type: "compaction",
+      id: "cp_1",
+      parentId: kept.id,
+      timestamp: "2026-11-27T00:00:03.000Z",
+      summary: "压缩出的摘要",
+      firstKeptEntryId: kept.id,
+      tokensBefore: 100,
+    };
+    respond(bridge, "get_state", STATE_DATA);
+    respond(bridge, "get_entries", { entries: [user, assistant, kept, compaction], leafId: compaction.id });
+    await tick();
+    const page = render(<ChatView id={SESSION} />);
+    await act(async () => {
+      await tick();
+    });
+    expect(page.queryByTestId("note-compaction-label")?.textContent).toBe("压缩摘要");
+    expect(page.queryByTestId("session-note")?.textContent).toContain("压缩出的摘要");
+    expect(page.container.textContent).not.toContain("旧消息");
+    expect(page.container.textContent).not.toContain("旧答复");
+    expect(page.container.textContent).toContain("保留的消息");
+  });
+
+  test("compact 拒绝：error note 机制不变（页脚 QuietLine 呈现 SDK 原因）", async () => {
+    const { bridge, page } = await mountLoaded();
+    const rejecting = compactSession(SESSION);
+    const command = JSON.parse(bridge.sent.findLast((line) => JSON.parse(line).type === "compact")!);
+    bridge.pushLine(JSON.stringify({
+      id: command.id,
+      type: "response",
+      command: "compact",
+      success: false,
+      error: "Compaction failed: Nothing to compact (session too small)",
+    }));
+    await act(async () => {
+      await rejecting;
+    });
+    const errorLine = page.queryByTestId("session-error");
+    expect(errorLine).not.toBeNull();
+    expect(errorLine?.textContent).toContain("Nothing to compact");
   });
 });
 

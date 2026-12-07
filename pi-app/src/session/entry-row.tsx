@@ -333,11 +333,23 @@ function AssistantRow(props: {
 
 // --- note -------------------------------------------------------------------
 
-/** 转录活得比它久的状态的一行安静话（§4.6） */
+/** 转录活得比它久的状态的一行安静话（§4.6）。压缩摘要（source: "compaction"）
+ * 在 note 泳道内带来源标识（issue_10）：archive 图标 + 「压缩摘要」标签，
+ * 与通知一眼可分；普通通知的 branch 图标现状不变，不新造泳道 */
 function NoteRow(props: { entry: () => Entry & { kind: "note" } }) {
+  const compaction = () => props.entry().source === "compaction";
   return (
     <View testID="session-note" class="flex-row items-center gap-1.5 self-start px-0.5" style={{ userSelect: "text" }}>
-      <Glyph name="branch" size={10} tint={token("faint")} />
+      <Glyph name={compaction() ? "archive" : "branch"} size={10} tint={token("faint")} />
+      <If when={compaction()}>
+        <Text
+          testID="note-compaction-label"
+          class="text-[11px] text-muted-foreground"
+          style={{ fontFamily: SHEET_FONT, fontWeight: 500 }}
+        >
+          {t(K.session.compactionLabel)}
+        </Text>
+      </If>
       <Text class="text-[11px] text-faint" style={{ fontFamily: SHEET_FONT }}>
         {props.entry().text}
       </Text>

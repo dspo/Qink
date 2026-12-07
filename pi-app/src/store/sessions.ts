@@ -694,6 +694,10 @@ export type SessionView = {
   /** 转录（transcript.ts）：列表的行 */
   transcript: TranscriptState;
   streaming: boolean;
+  /** 压缩进行中（compaction_start 置位；compaction_end 或 compaction 条目
+   * 到达清——boundary-draft 路径不发 end，双清幂等；快照 get_state 的
+   * isCompacting 种初值，重载途中也在压缩时页脚照样有进行中态） */
+  compacting: boolean;
   interrupted: boolean;
   loaded: boolean;
   /** 快照在途：画加载面，不画空会话 */
@@ -891,6 +895,7 @@ function blankView(id: string, cwd = ""): SessionView {
     name: "",
     transcript: emptyTranscript(),
     streaming: false,
+    compacting: false,
     interrupted: false,
     loaded: false,
     loading: false,
@@ -1185,6 +1190,8 @@ function applySessionState(id: string, response: RpcResponse): string | null {
     ...(state.model ? { model: modelInfoOfModel(state.model) } : {}),
     thinkingLevel: state.thinkingLevel,
     streaming: state.isStreaming,
+    // 压缩途中重载：快照的 isCompacting 种初值（=== true 防旧后端缺字段）
+    compacting: state.isCompacting === true,
     queued: state.pendingMessageCount,
     ...(state.sessionFile ? { path: state.sessionFile } : {}),
     ...(state.sessionName ? { name: state.sessionName } : {}),
@@ -1294,10 +1301,16 @@ function handleEvent(id: string, event: ZuJsonAgentSessionEvent): void {
       patchUsage(id, { ...(usage ? { usage } : {}), ...(contextUsage ? { contextUsage } : {}) });
       break;
     }
+    case "compaction_start":
+      // 压缩是一次 LLM 调用（数秒起）：进行中态上视图，页脚画进行中行
+      patchView(id, { compacting: true });
+      break;
     case "compaction_end":
-      // 压缩落定：摘要走 completeSimple 不产生 message_update，到下一次响应前
-      // 没有 relay 测量——旧测量不再描述新前缀，清专线回未知态（与换模型
-      // 同纪律）。中止/失败的压缩不改前缀，保留原测量。
+      // 压缩落定（成功/失败/中止都发）：清进行中态。摘要走 completeSimple
+      // 不产生 message_update，到下一次响应前没有 relay 测量——旧测量不再
+      // 描述新前缀，清专线回未知态（与换模型同纪律）。中止/失败的压缩不改
+      // 前缀，保留原测量。
+      patchView(id, { compacting: false });
       if (!event.aborted && event.result) patchUsage(id, { contextUsage: undefined });
       break;
     case "queue_update":
@@ -1323,6 +1336,9 @@ function handleEvent(id: string, event: ZuJsonAgentSessionEvent): void {
         patchUsage(id, { contextUsage: undefined });
         if (compositionOpen.has(id)) void loadContextComposition(id);
       }
+      // boundary-draft 压缩路径不发 compaction_end：compaction 条目到达即
+      // 压缩落定，清进行中态（与 compaction_end 双清幂等，同 contextUsage 纪律）
+      if (event.entry.type === "compaction") patchView(id, { compacting: false });
       if (event.entry.type === "session_info" && event.entry.name) {
         patchView(id, { name: event.entry.name });
       }
@@ -1768,12 +1784,15 @@ export function send(text: string, images: RpcImageContent[] = [], quotes: reado
   turnCommand("prompt", text, images, quotes);
 }
 
-/** 压缩上下文（Pi 原生 compact 命令）；失败把原因放上视图 */
-export async function compactSession(id: string): Promise<void> {
+/** 压缩上下文（Pi 原生 compact 命令）；customInstructions 是 /compact 附带的
+ * 自定义摘要指令（Pi TUI parity），经 RPC 同名字段透传给 harness 的
+ * session.compact——缺省不带字段（裸 /compact 现状不变）。失败（空会话/
+ * 已压缩等 SDK 拒绝）把原因放上视图，照契约如实呈现，不夹带排队语义 */
+export async function compactSession(id: string, customInstructions?: string): Promise<void> {
   const client = clientOf();
   if (!client || boundId.value !== id) return;
   try {
-    await client.request({ type: "compact" });
+    await client.request({ type: "compact", ...(customInstructions ? { customInstructions } : {}) });
   } catch (failure) {
     patchView(id, { error: messageOf(failure) });
   }

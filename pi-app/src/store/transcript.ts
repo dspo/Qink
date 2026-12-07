@@ -124,6 +124,9 @@ export interface NoteEntry {
   id: string;
   severity?: string;
   text: string;
+  /** 来源标识：compaction＝压缩摘要（note 泳道内加压缩标识渲染，不新造泳道）；
+   * 缺省是普通通知。快照重放与 entry_appended 走同一归约，两条路同标记 */
+  source?: "compaction";
 }
 
 /**
@@ -315,7 +318,9 @@ export function reduceEntry(state: TranscriptState, entry: SessionEntry): Transc
     case "message":
       return reduceMessageEntry(state, entry);
     case "compaction":
-      return insertNote(state, { id: entry.id, text: entry.summary });
+      // 压缩摘要带来源标识：note 泳道内可辨识（图标+标签），被摘要旧条目的
+      // 折叠仍由 visibleBranch 负责（本行只是摘要自己的呈现）
+      return insertNote(state, { id: entry.id, text: entry.summary, source: "compaction" });
     case "branch_summary":
       return insertNote(state, { id: entry.id, text: entry.summary });
     case "custom_message":
@@ -347,7 +352,9 @@ export function reduceEvent(state: TranscriptState, event: JsonAgentSessionEvent
     case "entry_appended":
       return reduceEntry(state, event.entry);
     default:
-      // turn/agent/queue/compaction/retry/bash 等是会话状态，不是转录行
+      // turn/agent/queue/retry/bash 等是会话状态，不是转录行。
+      // compaction_start/end 也不是行：它们驱动视图的 compacting 进行中态
+      //（sessions.ts handleEvent）；摘要行由 compaction 条目画（reduceEntry）
       return state;
   }
 }
@@ -968,7 +975,7 @@ function reduceToolExecutionEnd(
 /** 一条通知进转录（notify 请求等）；条目自带 id 的用条目 id，否则本地铸造 */
 export function insertNote(
   state: TranscriptState,
-  note: { id?: string; severity?: string; text: string },
+  note: { id?: string; severity?: string; text: string; source?: "compaction" },
 ): TranscriptState {
   if (!note.text) return state;
   const base = flushDraft(state);
@@ -978,6 +985,7 @@ export function insertNote(
     kind: "note",
     id: note.id ?? `notice:${seq}`,
     ...(note.severity ? { severity: note.severity } : {}),
+    ...(note.source ? { source: note.source } : {}),
     text: note.text,
   });
   return { ...base, entries, seq };

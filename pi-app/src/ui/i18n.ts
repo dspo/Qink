@@ -146,6 +146,9 @@ export const K = {
     contextUsage: "app.session.contextUsage",
     interrupted: "app.session.interrupted",
     error: "app.session.error",
+    /** 压缩进行中（issue_10）：页脚进行中行；压缩摘要 note 的来源标签 */
+    compacting: "app.session.compacting",
+    compactionLabel: "app.session.compactionLabel",
     hidden: "app.session.hidden",
     model: "app.session.model",
     effort: "app.session.effort",

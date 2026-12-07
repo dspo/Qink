@@ -755,6 +755,58 @@ describe("Composer", () => {
     expect(draftOf(page)).toBe("");
   });
 
+  // --- /compact 自定义指令（issue_10，Pi TUI parity）------------------------------
+
+  test("/compact 带自定义指令：RPC 带 customInstructions，不进 prompt", async () => {
+    const { bridge, page } = await mount();
+    type(page, "/compact 重点保留接口约定");
+    await settle();
+    pressKey(page, "Escape");
+    await settle(60);
+    pressKey(page, "Enter");
+    await act(async () => {
+      await tick();
+    });
+    const compacts = bridge.sent.map((line) => JSON.parse(line)).filter((m) => m.type === "compact");
+    expect(compacts.length).toBe(1);
+    expect(compacts[0].customInstructions).toBe("重点保留接口约定");
+    expect(bridge.sent.map((line) => JSON.parse(line)).some((m) => m.type === "prompt")).toBe(false);
+    expect(draftOf(page)).toBe("");
+  });
+
+  test("裸 /compact：RPC 不带 customInstructions 键（现状不变）", async () => {
+    const { bridge, page } = await mount();
+    type(page, "/compact");
+    await settle();
+    pressKey(page, "Escape");
+    await settle(60);
+    pressKey(page, "Enter");
+    await act(async () => {
+      await tick();
+    });
+    const compacts = bridge.sent.map((line) => JSON.parse(line)).filter((m) => m.type === "compact");
+    expect(compacts.length).toBe(1);
+    expect("customInstructions" in compacts[0]).toBe(false);
+    expect(bridge.sent.map((line) => JSON.parse(line)).some((m) => m.type === "prompt")).toBe(false);
+    expect(draftOf(page)).toBe("");
+  });
+
+  test("/compactx 不是 compact 命令：原样进 prompt（命令名边界纪律）", async () => {
+    const { bridge, page } = await mount();
+    type(page, "/compactx");
+    await settle();
+    pressKey(page, "Escape");
+    await settle(60);
+    pressKey(page, "Enter");
+    await act(async () => {
+      await tick();
+    });
+    expect(bridge.sent.map((line) => JSON.parse(line)).some((m) => m.type === "compact")).toBe(false);
+    const prompts = bridge.sent.map((line) => JSON.parse(line)).filter((m) => m.type === "prompt");
+    expect(prompts.length).toBe(1);
+    expect(prompts[0].message).toBe("/compactx");
+  });
+
   // --- IME 组合（CM6 原生门控：组合期 Enter 吞掉、组合串即时过滤）-----------------
 
   test("空参数位不出候选：/model␣ + Enter 落回提交道开菜单（不静默换模型）", async () => {
@@ -895,10 +947,11 @@ describe("扩展旁路界面请求与斜杠 locale", () => {
     setLocale("en");
     expect(slashCommands().find((command) => command.name === "model")!.description).toBe("Open the model menu and switch");
     expect(slashCommands().find((command) => command.name === "thinking")!.description).toBe("Cycle the thinking level");
-    expect(slashCommands().find((command) => command.name === "compact")!.description).toBe("Compact this session's context");
+    expect(slashCommands().find((command) => command.name === "compact")!.description).toBe("Compact this session's context (optional instructions)");
     expect(slashCommands().find((command) => command.name === "quit")!.description).toBe("Close this tab (session kept)");
     setLocale("zh-CN");
     expect(slashCommands().find((command) => command.name === "model")!.description).toBe("打开模型菜单并切换");
+    expect(slashCommands().find((command) => command.name === "compact")!.description).toBe("压缩当前会话的上下文（可附自定义指令）");
     expect(slashCommands().find((command) => command.name === "quit")!.description).toBe("关闭本页签（会话保留）");
     setLocale("zh-CN");
   });

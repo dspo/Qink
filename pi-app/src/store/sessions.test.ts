@@ -15,6 +15,7 @@ import {
   dark,
   chooseSessionModel,
   clearStaging,
+  compactSession,
   contextCompositionFor,
   customEntries,
   extensionEvents,
@@ -2132,5 +2133,96 @@ describe("待答注意力与 ask 跳转（issue_14）", () => {
     }));
     expect(pendingAnswerCount(SESSION)).toBe(0);
     expect(viewFor(SESSION)!.sessionState).toBe("ready");
+  });
+});
+
+describe("compact 命令与压缩进行中态（issue_10）", () => {
+  /** 回注一条失败应答给 bridge 上最近发出的指定命令 */
+  function respondFailure(bridge: FakeSessionBridge, commandType: string, error: string): void {
+    const line = bridge.sent.findLast((candidate) => JSON.parse(candidate).type === commandType);
+    if (!line) throw new Error(`桥上没有发出过 ${commandType}`);
+    const command = JSON.parse(line);
+    bridge.pushLine(JSON.stringify({ id: command.id, type: "response", command: commandType, success: false, error }));
+  }
+
+  const COMPACTION_RESULT = { summary: "摘要", firstKeptEntryId: "e1", tokensBefore: 90000 };
+
+  test("compactSession 透传 customInstructions；裸调用不带字段（Pi TUI parity）", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    bindBridge(bridge);
+    await loadSnapshot(bridge, [], null);
+    const withInstructions = compactSession(SESSION, "重点保留接口约定");
+    const sent = bridge.sent.map((line) => JSON.parse(line)).filter((m) => m.type === "compact");
+    expect(sent.length).toBe(1);
+    expect(sent[0].customInstructions).toBe("重点保留接口约定");
+    respond(bridge, "compact", COMPACTION_RESULT);
+    await withInstructions;
+    // 裸 /compact：信纸不带 customInstructions 键（现状不变）
+    const bare = compactSession(SESSION);
+    const sentAgain = bridge.sent.map((line) => JSON.parse(line)).filter((m) => m.type === "compact");
+    expect(sentAgain.length).toBe(2);
+    expect("customInstructions" in sentAgain[1]).toBe(false);
+    respond(bridge, "compact", COMPACTION_RESULT);
+    await bare;
+    expect(viewFor(SESSION)!.error).toBeUndefined();
+  });
+
+  test("SDK 拒绝照实落 view.error（error note 机制不变），不夹带排队语义", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    bindBridge(bridge);
+    await loadSnapshot(bridge, [], null);
+    const rejecting = compactSession(SESSION);
+    respondFailure(bridge, "compact", "Compaction failed: Nothing to compact (session too small)");
+    await rejecting;
+    expect(viewFor(SESSION)!.error).toContain("Nothing to compact");
+    // 拒绝不改转录、不进 prompt/队列
+    expect(viewFor(SESSION)!.transcript.entries.length).toBe(0);
+    expect(bridge.sent.map((line) => JSON.parse(line)).some((m) => m.type === "prompt")).toBe(false);
+  });
+
+  test("compaction_start 置位 compacting；compaction_end 清（成功/中止都清）", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    bindBridge(bridge);
+    await loadSnapshot(bridge, [], null);
+    expect(viewFor(SESSION)!.compacting).toBe(false);
+    bridge.pushLine(JSON.stringify({ type: "compaction_start", reason: "manual" }));
+    expect(viewFor(SESSION)!.compacting).toBe(true);
+    bridge.pushLine(JSON.stringify({ type: "compaction_end", reason: "manual", result: COMPACTION_RESULT, aborted: false, willRetry: false }));
+    expect(viewFor(SESSION)!.compacting).toBe(false);
+    // 中止/失败的 end 同样清（SDK 两条路都发 end）
+    bridge.pushLine(JSON.stringify({ type: "compaction_start", reason: "threshold" }));
+    expect(viewFor(SESSION)!.compacting).toBe(true);
+    bridge.pushLine(JSON.stringify({ type: "compaction_end", reason: "threshold", result: undefined, aborted: true, willRetry: false }));
+    expect(viewFor(SESSION)!.compacting).toBe(false);
+  });
+
+  test("boundary-draft 路径：compaction 条目到达清 compacting（双清幂等），摘要行带来源标识", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    bindBridge(bridge);
+    await loadSnapshot(bridge, [], null);
+    bridge.pushLine(JSON.stringify({ type: "compaction_start", reason: "threshold" }));
+    expect(viewFor(SESSION)!.compacting).toBe(true);
+    bridge.pushLine(JSON.stringify({
+      type: "entry_appended",
+      entry: { id: "cp1", parentId: null, type: "compaction", summary: "摘要", firstKeptEntryId: "e0", tokensBefore: 90000 },
+    }));
+    expect(viewFor(SESSION)!.compacting).toBe(false);
+    const notes = viewFor(SESSION)!.transcript.entries.filter((row) => row.kind === "note");
+    expect(notes.length).toBe(1);
+    expect((notes[0] as { source?: string }).source).toBe("compaction");
+    // 晚到的 compaction_end 双清幂等
+    bridge.pushLine(JSON.stringify({ type: "compaction_end", reason: "threshold", result: COMPACTION_RESULT, aborted: false, willRetry: false }));
+    expect(viewFor(SESSION)!.compacting).toBe(false);
+  });
+
+  test("get_state 的 isCompacting 种初值：压缩途中重载仍有进行中态，end 清", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    bindBridge(bridge);
+    respond(bridge, "get_state", { ...STATE_DATA, isCompacting: true });
+    respond(bridge, "get_entries", { entries: [], leafId: null });
+    await tick();
+    expect(viewFor(SESSION)!.compacting).toBe(true);
+    bridge.pushLine(JSON.stringify({ type: "compaction_end", reason: "manual", result: COMPACTION_RESULT, aborted: false, willRetry: false }));
+    expect(viewFor(SESSION)!.compacting).toBe(false);
   });
 });

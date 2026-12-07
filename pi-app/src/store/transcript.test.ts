@@ -17,6 +17,7 @@ import {
   transcriptRows,
   visibleBranch,
   type Entry,
+  type NoteEntry,
   type SessionEntry,
   type ToolEntry,
   type TranscriptState,
@@ -164,6 +165,60 @@ describe("快照与当前分支", () => {
     const entries = [e1, e2, kept, compaction, after];
     const visible = visibleBranch(entries, after.id);
     expect(visible.map((e) => e.id)).toEqual([compaction.id, kept.id, after.id]);
+  });
+
+  test("compaction 条目成带来源标识的 note 行；branch_summary 仍是普通通知（issue_10）", () => {
+    const compaction = {
+      type: "compaction",
+      id: entryId(),
+      parentId: null,
+      timestamp: "2026-11-27T00:00:03.000Z",
+      summary: "压缩出的摘要",
+      firstKeptEntryId: "e0",
+      tokensBefore: 100,
+    } as unknown as SessionEntry;
+    const state = reduceEntry(emptyTranscript(), compaction);
+    const note = state.entries[0] as NoteEntry;
+    expect(note.kind).toBe("note");
+    expect(note.id).toBe(compaction.id);
+    expect(note.text).toBe("压缩出的摘要");
+    expect(note.source).toBe("compaction");
+    // 分支摘要不是压缩：普通通知，不带标识
+    const branchSummary = { type: "branch_summary", id: entryId(), parentId: null, summary: "分支摘要" } as unknown as SessionEntry;
+    const next = reduceEntry(state, branchSummary);
+    expect((next.entries[1] as NoteEntry).text).toBe("分支摘要");
+    expect((next.entries[1] as NoteEntry).source).toBeUndefined();
+  });
+
+  test("entry_appended 的 compaction 同标识；折叠不回归；实时与快照合并不丢标识（issue_10）", () => {
+    const e1 = userEntry("旧消息", null);
+    const e2 = assistantEntry(e1.id, [{ type: "text", text: "旧答复" }]);
+    const kept = userEntry("保留的消息", e2.id);
+    const compaction = {
+      type: "compaction",
+      id: entryId(),
+      parentId: kept.id,
+      timestamp: "2026-11-27T00:00:03.000Z",
+      summary: "压缩出的摘要",
+      firstKeptEntryId: kept.id,
+      tokensBefore: 100,
+    } as unknown as SessionEntry;
+    const after = assistantEntry(compaction.id, [{ type: "text", text: "压缩后的答复" }]);
+    const branch = visibleBranch([e1, e2, kept, compaction, after], after.id);
+    // 实时路径（entry_appended）与快照路径（reduceEntry）同一条归约、同标识
+    const live = reduceEvent(emptyTranscript(), { type: "entry_appended", entry: compaction } as JsonAgentSessionEvent);
+    expect((live.entries[0] as NoteEntry).source).toBe("compaction");
+    let replayed = emptyTranscript();
+    for (const entry of branch) replayed = reduceEntry(replayed, entry);
+    // 被摘要旧条目折叠不回归：行只剩摘要 note + 保留段 + 其后条目
+    expect(replayed.entries.map((row) => row.kind)).toEqual(["note", "user", "assistant"]);
+    expect((replayed.entries[0] as NoteEntry).source).toBe("compaction");
+    expect((replayed.entries[1] as UserEntry).text).toBe("保留的消息");
+    // 合并：实时摘要行与快照摘要行按行 id 幂等，标识不丢、不成双行
+    const merged = mergeSnapshot(live, branch);
+    const notes = merged.entries.filter((row) => row.kind === "note");
+    expect(notes.length).toBe(1);
+    expect((notes[0] as NoteEntry).source).toBe("compaction");
   });
 
   test("快照重放产出 user/assistant/tool 行", () => {
