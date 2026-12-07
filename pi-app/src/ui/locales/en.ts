@@ -183,6 +183,7 @@ export const en: Record<string, string> = {
   "app.session.loadout.finalizedReadOnly": "🔒 Finalized · read-only",
   "app.session.loadout.sectionExpanded": "expanded",
   "app.session.loadout.sectionCollapsed": "collapsed",
+  "app.session.loadout.sectionState": "%{label} · %{state}",
   "app.session.loadout.remove": "Remove %{name} from this conversation's initialization",
   "app.session.loadout.restore": "Restore %{name}",
   "app.session.loadout.removeSubtree": "Remove entire subtree (all active descendants)",

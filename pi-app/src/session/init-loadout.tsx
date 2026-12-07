@@ -22,14 +22,14 @@
  *   + hover/focus 高亮（同 banner 摘要行）+ 行尾 caret，折叠只留头行。开合
  *   位每会话每分区一份（内存态不持久化，同 banner 摘要行口径），缺省随
  *   editable——编辑态默认全展开、定稿态（含历史会话）默认全折叠；editable
- *   true→false 定稿一刻清显式记录回到默认（清除监听在 SessionBanner）。
+ *   true→false 定稿一刻清显式记录回到默认（清仓属 store 事实：投影转换由
+ *   store/loadout 的 patchLoadout 清，不受 header 卸载影响）。
  * - 定稿态（editable=false）同套 UI：仅编辑控件消失、折叠保留、分区头加
  *   「已定稿·只读」锁标、已移除项从视图剪除（生效面只读）、tri-state 恒
  *   info。数据源是 store/loadout 的会话投影；编辑走 `_zu/loadout/set`，应答
  *   回投影即时画（不做乐观补丁，boot 不重放）。
  */
 import { useSignal, useSignalEffect } from "@preact/signals-react";
-import { signal } from "@preact/signals-core";
 import type { Signal } from "@preact/signals-core";
 import type {
   LoadoutFace,
@@ -42,7 +42,9 @@ import type {
 import type { MouseEvent as ReactMouseEvent } from "react";
 import { useEffect } from "react";
 import { editLoadoutFace, LOADOUT_FACE_IDS, loadoutFor, setSubagentOverride } from "../store/loadout";
+import { rowCollapsed, sectionOpen, toggleRowCollapsed, toggleSection } from "../store/loadout-view";
 import { sessionModels } from "../store/sessions";
+import { CollapsibleSectionHead } from "./collapsible-section-head";
 import {
   activeLeafKeys,
   buildMcpTree,
@@ -85,48 +87,6 @@ function badgeOf(override: SubagentLoadoutOverride | undefined): string | undefi
   if (!override) return undefined;
   const parts = [override.model ? shortModel(override.model) : "", override.thinking ?? ""].filter(Boolean);
   return parts.length > 0 ? parts.join("·") : undefined;
-}
-
-/**
- * caret 折叠位：每会话每面每节点一个（List 的 header 会被窗口化，状态不放
- * 行里）。缺省从深度推导——根（depth 0）展开一级，更深收起；值是对默认的
- * 覆写（true=收起，false=展开）。
- */
-const collapsedRows = signal<Record<string, boolean>>({});
-
-function collapsedKey(sessionId: string, face: LoadoutFaceId, nodeId: string): string {
-  return `${sessionId}|${face}|${nodeId}`;
-}
-
-// --- 分区开合位（分区头折叠） ---------------------------------------------------
-
-/**
- * 分区开合位：每会话每分区一个（List 的 header 会被窗口化，状态不放行里；
- * 内存态不持久化，与会话横幅摘要行的 open 同口径）。sectionKey 用 face id
- * 与 "warnings"（横幅明细的警告段共用这一仓）。缺省从 editable 推导——
- * 编辑态（editable=true）默认全展开；定稿态（editable=false，首条 prompt
- * 受理后及一切历史会话）默认全折叠，每个分区只占一行（User 定案）。
- */
-const sectionOpenStates = signal<Record<string, Record<string, boolean>>>({});
-
-/** 分区的生效开合：显式记录优先，缺省随 editable */
-export function sectionOpen(sessionId: string, sectionKey: string, editable: boolean): boolean {
-  return sectionOpenStates.value[sessionId]?.[sectionKey] ?? editable;
-}
-
-/** 翻转分区开合：对「生效状态」取反落显式记录（对 undefined 取反会原地踏步，同 banner 的 toggle 教训） */
-export function toggleSection(sessionId: string, sectionKey: string, editable: boolean): void {
-  const current = sectionOpenStates.value[sessionId]?.[sectionKey] ?? editable;
-  const forSession = { ...(sectionOpenStates.value[sessionId] ?? {}), [sectionKey]: !current };
-  sectionOpenStates.value = { ...sectionOpenStates.value, [sessionId]: forSession };
-}
-
-/** 清一个会话的全部分区开合记录（定稿转换 editable true→false 时调，回到默认全折叠） */
-export function clearSectionStates(sessionId: string): void {
-  if (!(sessionId in sectionOpenStates.value)) return;
-  const next = { ...sectionOpenStates.value };
-  delete next[sessionId];
-  sectionOpenStates.value = next;
 }
 
 /** tri-state 点的三色（原型口径）：全生效 info / 部分移除 warn / 全移除 faint */
@@ -221,27 +181,21 @@ function FaceSection(props: FaceSectionProps) {
   const toggleOpen = () => toggleSection(props.sessionId, props.face, props.editable);
   return (
     <View testID={`init-loadout-face-${props.face}`} style={{ gap: 6 }}>
-      {/* 分区头 = 可折叠整行（role=button，hover/focus 高亮与 banner 摘要行同款）：
-          label+计数+锁标，行尾 caret（Glyph 自带 aria-hidden）；折叠只留头行 */}
-      <View
+      {/* 分区头 = 可折叠整行（共用件 CollapsibleSectionHead：role/aria/caret 与
+          横幅警告段同一套，标题后挂锁标）；折叠只留头行 */}
+      <CollapsibleSectionHead
         testID={`init-loadout-face-head-${props.face}`}
-        role="button"
-        accessibilityLabel={`${label}，${open ? t(K.session.loadout.sectionExpanded) : t(K.session.loadout.sectionCollapsed)}`}
-        accessibilityState={{ expanded: open }}
-        class="flex-row items-center gap-2 rounded-md px-0.5 py-1 hover:bg-hover focus-visible:bg-hover"
+        labelTestID={`init-loadout-face-title-${props.face}`}
+        label={props.editable ? `${label} ${effective} / ${totals.total}` : `${label} ${effective}`}
+        open={open}
         onPress={toggleOpen}
       >
-        <Text testID={`init-loadout-face-title-${props.face}`} class="text-[13px] leading-[18px] text-muted-foreground" style={{ fontFamily: SHEET_FONT }}>
-          {props.editable ? `${label} ${effective} / ${totals.total}` : `${label} ${effective}`}
-        </Text>
         <If when={!props.editable}>
           <Text testID={`init-loadout-readonly-${props.face}`} class="text-[11px] leading-[18px] text-faint" style={{ fontFamily: SHEET_FONT }}>
             {t(K.session.loadout.finalizedReadOnly)}
           </Text>
         </If>
-        <View style={{ flex: 1 }} />
-        <Glyph name={open ? "caret-down" : "caret-right"} size={9} tint={token("faint")} />
-      </View>
+      </CollapsibleSectionHead>
       {/* 折叠时不渲染树/列表（只留分区头一行）；目录级折叠语义不变 */}
       <If when={open}>
         <View class="loadout-tree" testID={`init-loadout-tree-${props.face}`}>
@@ -329,12 +283,13 @@ function LoadoutRow(props: RowProps) {
       : leafOff
         ? "faint"
         : "info";
-  // 折叠位：默认根展开一级（depth 0），更深收起；用户点过就覆写
-  const key = collapsedKey(props.sessionId, face, node.id);
-  const collapsed = isDir && (collapsedRows.value[key] ?? props.depth >= 1);
+  // 折叠位：默认根展开一级（depth 0），更深收起；用户点过就覆写（默认口径
+  // 是视图层结构知识，写读走 store/loadout-view，显式覆写优先于默认）
+  const defaultCollapsed = props.depth >= 1;
+  const collapsed = isDir && rowCollapsed(props.sessionId, face, node.id, defaultCollapsed);
   const toggleCollapsed = (event?: ReactMouseEvent<HTMLElement>) => {
     event?.stopPropagation();
-    collapsedRows.value = { ...collapsedRows.value, [key]: !collapsed };
+    toggleRowCollapsed(props.sessionId, face, node.id, defaultCollapsed);
   };
   const lockedLeaf = !isDir && props.locked.has(node.id);
   // 目录批量语义（issue_24）：× 一次 set 移除全部生效后代（跳过锁定），

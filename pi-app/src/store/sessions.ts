@@ -44,7 +44,8 @@ import {
 import { connectSessionBridge } from "../bridge/qwebchannel";
 import type { BootState, SessionBridge } from "../bridge/types";
 import { RpcClient, RpcFailure } from "../rpc/client";
-import { loadSessionLoadout, sessionLoadouts } from "./loadout";
+import { loadSessionLoadout, resetLoadoutRequests, sessionLoadouts } from "./loadout";
+import { resetLoadoutViewState } from "./loadout-view";
 import {
   branchRowIds,
   deliveredSubagentRuns,
@@ -1170,6 +1171,11 @@ export function unbind(): void {
   // 只读位随桥一起放下：一座桥一个结论，没有绑定就没有形态可判（resetStore 同此）
   sessionReadOnly.value = false;
   binding = null;
+  // loadout 明细的视图开合态也是会话内的内存态：桥拆下就回默认口径（编辑态
+  // 全展开/定稿态全折叠），不让旧桥的显式开合追着同一 sessionId 进入新连接；
+  // 同时作废在途的 loadout 拉取代次（旧桥的应答再也不能落投影）
+  resetLoadoutViewState();
+  resetLoadoutRequests();
 }
 
 

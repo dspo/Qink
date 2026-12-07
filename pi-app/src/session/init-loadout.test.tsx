@@ -12,7 +12,8 @@
  *（issue_22）、定稿态同 UI 只读断言（控件消失/折叠在/已移除剪除/锁标/tri-
  * state 恒 info）、无投影原文本分支、分区头折叠（编辑态默认展开/定稿态默认
  * 全折叠/定稿转换 editable true→false 清显式记录/多会话互不串）、警告段可
- * 折叠（投影分支）、挂点生命周期（chat-view List header：
+ * 折叠（投影分支）、分区头 aria 走 i18n 模板（评审 N1）、定稿转换在 store 层清仓
+ *（评审 M2：横幅未挂载或已被窗口化卸载时也清）、挂点生命周期（chat-view List header：
  * loaded+editable 在 scroll container 内、ACK 重拉转只读、历史会话只读树、
  * 投影未就绪不渲染应答后出现）。经假桥走完整链路，与
  * context-composition-panel.test 同款夹具纪律；session-banner 既有测试零
@@ -26,11 +27,13 @@ import { HistoryLoading } from "./history-loading";
 import { ChatView } from "./chat-view";
 import { SessionBanner } from "./session-banner";
 import { LoadoutEditorFaces } from "./init-loadout";
+import { sectionOpen, toggleSection } from "../store/loadout-view";
 import { bindBridge, resetStore, send } from "../store/sessions";
-import { loadoutFor } from "../store/loadout";
+import { loadoutFor, loadSessionLoadout, loadoutStateOf } from "../store/loadout";
 import { setLocale } from "../ui/i18n";
 
-/** 每例独立会话 id：折叠位（collapsedRows）是模块级信号，不随 resetStore 清 */
+/** 每例独立会话 id：开合仓按 sessionId 建键（resetStore 已清，仍用新 id 隔离
+ *  同一 describe 内的显式记录，免得断言依赖清仓时序） */
 let sessionSeq = 0;
 
 async function tick(): Promise<void> {
@@ -954,6 +957,85 @@ describe("挂点生命周期（chat-view，issue_21 挂点 + issue_24 两态）"
       expect(page.getByTestId(`init-loadout-face-head-${faceId}`).getAttribute("aria-expanded")).toBe("false");
     }
     expect(page.getByTestId("init-loadout-readonly-skills")).not.toBeNull();
+  });
+
+  test("定稿转换在 store 层清仓（评审 M2）：横幅未挂载（窗口化卸载）也回到全折叠", async () => {
+    // 不渲染任何组件：只有桥 + store 道。横幅被窗口化卸载时没有观察者，
+    // 定稿应答（editable false）靠 store/loadout 的 patchLoadout 清显式记录
+    const sessionId = `finalize-store-${++sessionSeq}`;
+    const bridge = new FakeSessionBridge(sessionId, "/tmp/workdir");
+    bindBridge(bridge);
+    respond(bridge, "get_state", { ...STATE_DATA, sessionId });
+    respond(bridge, "get_entries", { entries: [], leafId: null });
+    await tick();
+    // 拉一次 editable=true 投影（请求先发，应答后到——respond 按最后一条同型命令配对）
+    const firstPull = loadSessionLoadout(sessionId);
+    await tick();
+    respond(bridge, "_zu/loadout/get", loadoutData());
+    await firstPull;
+    // 显式收起再展开 skills（等价于用户点过两次头）→ 落一条显式 true
+    toggleSection(sessionId, "skills", true);
+    toggleSection(sessionId, "skills", true);
+    expect(sectionOpen(sessionId, "skills", false)).toBe(true);
+    // 定稿应答（首条 prompt 受理后重拉）：横幅不在场也由 store 清仓
+    const secondPull = loadSessionLoadout(sessionId);
+    await tick();
+    respond(bridge, "_zu/loadout/get", { ...loadoutData(), editable: false });
+    await secondPull;
+    // 显式记录已清：定稿态缺省全折叠
+    expect(sectionOpen(sessionId, "skills", false)).toBe(false);
+  });
+
+  test("乱序拉取按代次作废（评审 P3-6）：旧 editable:true 晚到不把定稿翻回编辑态", async () => {
+    const sessionId = `pulls-${++sessionSeq}`;
+    const bridge = new FakeSessionBridge(sessionId, "/tmp/workdir");
+    bindBridge(bridge);
+    respond(bridge, "get_state", { ...STATE_DATA, sessionId });
+    respond(bridge, "get_entries", { entries: [], leafId: null });
+    await tick();
+    // 两次在途拉取（boot resources 与 prompt ACK 打叠）
+    const older = loadSessionLoadout(sessionId);
+    await tick();
+    const newer = loadSessionLoadout(sessionId);
+    await tick();
+    const gets = bridge.sent
+      .map((line) => JSON.parse(line) as { id: string; type: string })
+      .filter((command) => command.type === "_zu/loadout/get")
+      .slice(-2);
+    expect(gets.length).toBe(2);
+    // 新请求的定稿应答先到
+    bridge.pushLine(
+      JSON.stringify({ id: gets[1]!.id, type: "response", command: "_zu/loadout/get", success: true, data: { ...loadoutData(), editable: false } }),
+    );
+    await newer;
+    expect(loadoutFor(sessionId)?.editable).toBe(false);
+    // 旧请求的编辑态应答后到：代次闸把它作废，投影停在定稿
+    bridge.pushLine(
+      JSON.stringify({ id: gets[0]!.id, type: "response", command: "_zu/loadout/get", success: true, data: loadoutData() }),
+    );
+    await older;
+    expect(loadoutFor(sessionId)?.editable).toBe(false);
+  });
+
+  test("分区头 aria-label 走 i18n 模板（评审 N1）：en 下无中文全角逗号", async () => {
+    setLocale("en");
+    const sessionId = `aria-${++sessionSeq}`;
+    const faces = loadoutStateOf(loadoutData())!.faces;
+    const page = render(<LoadoutEditorFaces sessionId={sessionId} faces={faces} editable={true} />);
+    await tick();
+    const label = page.getByTestId("init-loadout-face-head-skills").getAttribute("aria-label")!;
+    expect(label).toContain("Skills");
+    expect(label).toContain("expanded");
+    expect(label).toContain(" · ");
+    expect(label).not.toContain("，");
+    // 警告段同套模板（同模板键）
+    setLocale("zh-CN");
+    act(() => {
+      page.rerender(<LoadoutEditorFaces sessionId={sessionId} faces={faces} editable={false} />);
+    });
+    const zh = page.getByTestId("init-loadout-face-head-skills").getAttribute("aria-label")!;
+    expect(zh).toContain("已折叠");
+    expect(zh).toContain(" · ");
   });
 
   test("历史会话（投影 editable=false）：loaded 对话页有只读树分区（同 UI）", async () => {

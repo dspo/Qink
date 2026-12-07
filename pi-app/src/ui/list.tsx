@@ -154,6 +154,15 @@ function gapOf(style: StyleObject | undefined): number {
   return typeof gap === "number" ? gap : 0;
 }
 
+/**
+ * contentStyle 里上内边距的缓存键（原始写法归一成字符串，数字与 "20px" 各自成键）：
+ * inset 缓存只在这些值变化时失效。用字符串而不是数字，是为了不把
+ * `"20px" → "30px"` 这类变化都归成 0 而漏掉失效。
+ */
+function padKeyOf(style: StyleObject | undefined): string {
+  return String(style?.paddingTop ?? style?.paddingVertical ?? "");
+}
+
 /** header / footer 的占位包装（行间距由内容层的 flex gap 统一给）；header 占位挂观察器用 */
 function Slot(props: { style?: StyleObject; children?: ReactNode; ref?: Ref<HTMLDivElement | null> }) {
   return <div ref={props.ref} style={expandStyle(props.style)}>{props.children}</div>;
@@ -208,22 +217,46 @@ export function List<T>(props: ListProps<T>) {
   const viewportOf = useCallback((): number => {
     return props.testHooks?.viewportHeight ?? scrollRef.current?.clientHeight ?? 0;
   }, [props.testHooks]);
-  // 行区起点在滚动内容里的前缀（header + contentStyle 上内边距）。偏移表是
-  // 行区相对的，scrollToIndex/measureScrollPosition 拿 scrollTop 直接对表会
-  // 差这一段——导航 rail 是第一个消费方，跳转要 align-start 精确落顶。
-  // 调用时现量（rect 差 + scrollTop），header 高度变化也不会过期；无布局
-  // 环境（happy-dom）rect 全 0，退化为 0，与注入的 contentInset 二选一。
-  const contentInsetOf = useCallback((): number => {
-    if (props.testHooks?.contentInset !== undefined) return props.testHooks.contentInset;
+  // 行区起点在滚动内容里的前缀（header + 行间 flex gap + contentStyle 上内边距）。
+  // 偏移表是行区相对的，scrollToIndex/measureScrollPosition 拿 scrollTop 直接对表
+  // 会差这一段——导航 rail 是第一个消费方，跳转要 align-start 精确落顶。
+  //
+  // 量一次就存（评审 N3）：两个 rect 随 scroll 一起平移，inset 在两次 header
+  // 布局变化之间是**滚动不变量**——onScroll 每个事件都现量的活统筹是每个
+  // 滚动事件 2 次强制布局（流式输出期间按帧来，正是 message-rail 注释里说
+  // 「每滚动事件一次强同步布局太贵」的那类开销）。缓存键 = 上内边距/行间 gap
+  // 的原始写法（内联 contentStyle 对象每次渲染都是新引用，所以按键比而不是
+  // 引用比）+ rows 层是否存在；失效入口 = header 观察器回调（横幅展开/折叠、
+  // 定稿自动折叠）与上述键变化。
+  // **rows 层缺席时不落缓存**（评审 P2-1）：转录空会话（count=0）不渲染行区，
+  // 此时无布局可量，量出的 0 一旦入缓存就再也学不到真值（header 变高也只会
+  // 再量出 0）；等首行挂载后键里的 rows 位翻转，才量到真 inset。
+  // 无布局环境（happy-dom）rect 全 0，退化为 0 并缓存 0；与注入的 contentInset
+  // 二选一（注入优先、不入缓存）。
+  const padKey = padKeyOf(props.contentStyle);
+  const insetRef = useRef<{ key: string; value: number } | null>(null);
+  /** 行区布局的测量：行区未挂（count=0）或容器不在时返 null——**null 不进缓存** */
+  const measureInset = useCallback((): number | null => {
     const el = scrollRef.current;
     const rows = rowsRef.current;
-    if (!el || !rows) return 0;
+    if (!el || !rows) return null;
     const elRect = el.getBoundingClientRect();
     const rowsRect = rows.getBoundingClientRect();
     // 无布局环境（happy-dom）rect 全 0：公式会把 scrollTop 漏进 inset，退化为 0
     if (elRect.height === 0 && rowsRect.height === 0) return 0;
     return rowsRect.top - elRect.top + el.scrollTop;
-  }, [props.testHooks]);
+  }, []);
+  const contentInsetOf = useCallback((): number => {
+    if (props.testHooks?.contentInset !== undefined) return props.testHooks.contentInset;
+    // rows 位进键：行区从挂载→缺席（或反向）都会换键，缓存不跟错口径
+    const key = `${padKey}|${gap}|${rowsRef.current ? "rows" : "none"}`;
+    const cached = insetRef.current;
+    if (cached && cached.key === key) return cached.value;
+    const value = measureInset();
+    if (value === null) return 0;
+    insetRef.current = { key, value };
+    return value;
+  }, [props.testHooks, padKey, gap, measureInset]);
 
   // 当前挂载区间：滚动跨出行区间或视口尺寸变化时才重渲染（流式期间每帧
   // 都有 scroll/测量事件，按帧全量重渲染转录行太贵）
@@ -257,21 +290,34 @@ export function List<T>(props: ListProps<T>) {
   }, [reflow, count, version]);
 
   // header 高度变化（横幅展开/折叠、定稿自动折叠、boot 明细到达）不改 count/
-  // version 也不发滚动事件：观察 header 占位高度，变了就重算窗口——否则窗口
-  // 停在旧 inset 口径上，正文顶部留一条死带直到下次滚动
+  // version 也不发滚动事件：观察 header 占位高度，变了就作废 inset 缓存并重算
+  // 窗口——否则窗口停在旧 inset 口径上，正文顶部留一条死带直到下次滚动
   const headerRef = useRef<HTMLDivElement | null>(null);
   const hasHeader = props.header !== undefined;
   useLayoutEffect(() => {
     const node = headerRef.current;
     if (!node || typeof ResizeObserver === "undefined") return;
+    let frame = 0;
     const observer = new ResizeObserver(() => {
+      // header 高度变了：inset 缓存作废（下一次 contentInsetOf 现量一次）
+      insetRef.current = null;
       // rAF 让一帧再重算：RO 回调内同步 bump 重渲染会让未交付的观察通知
       // 级联成「ResizeObserver loop completed with undelivered notifications」
       // 控制台错误（SCRIPTED 组的无错误门拦它）；晚一帧无感
-      requestAnimationFrame(() => reflow());
+      if (frame) cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        frame = 0;
+        reflow();
+      });
     });
     observer.observe(node);
-    return () => observer.disconnect();
+    return () => {
+      observer.disconnect();
+      // 已排队的那一帧也要取消：卸载后再跑会对已卸载组件 bump（评审 N4）
+      if (frame) cancelAnimationFrame(frame);
+      frame = 0;
+      insetRef.current = null;
+    };
   }, [reflow, hasHeader]);
 
   // ref 面：滚动命令都落在滚动容器上

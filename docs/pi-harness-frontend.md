@@ -225,12 +225,16 @@ bootState 现值保留到下一次 attach 才覆盖（open ok 不清空）：war
   离顶最近的 user 行，无重叠取顶之上最后一条（`resolveActiveUserIndex` 纯函数）。
   刻度是原生 button：aria-label/current（posinset/setsize 对裸 button 不合法，不写），
   focus 开同款气泡。
-- **List 的增补。** 偏移表是行区相对的，header+上内边距占一段滚动前缀（inset）：
-  `scrollToOffset`/`scrollToIndex`/`measureScrollPosition` 同口径计入它（rail 是第一个
-  消费方，跳转要精确落顶；三者自洽，读出的位置写回去不动），调用时现量 rect 差、
-  无布局环境退化 0；`measureLayout`/`rowElement` 是 spy 与跳转的读面。spy 的布局读
-  在滚动驱动的 effect 里（render 期读 rect 是强同步布局）。测试经
-  `testHooks.contentInset` 注入。
+- **List 的增补。** 偏移表是行区相对的，header + 行间 flex gap + 上内边距占一段滚动
+  前缀（inset）：`scrollToOffset`/`scrollToIndex`/`measureScrollPosition` 同口径计入它
+  （rail 是第一个消费方，跳转要精确落顶；三者自洽，读出的位置写回去不动）。
+  inset 量一次就缓存（两个 rect 随 scroll 一起平移，滚动期是滚动不变量；每个
+  onScroll 现量是每事件两次强制布局）：失效入口 = header 观察器回调（横幅展开/折叠、
+  定稿自动折叠）与缓存键变化（上内边距/行间 gap 的原始写法、行区是否挂载——空转录
+  count=0 不渲染行区，此时**不落缓存**，否则 0 会被永久记住）；无布局环境退化 0。
+  `measureLayout`/`rowElement` 是 spy 与跳转的读面。spy 的布局读在滚动驱动的 effect
+  里（render 期读 rect 是强同步布局）。测试经 `testHooks.contentInset` 注入（注入优先、
+  不入缓存）。
 
 ## 6. Markdown
 
@@ -301,8 +305,9 @@ SC19 高横幅死带（List 窗口化扣 inset）：剧本 resources 填充 120 
 inset ≫ overscan 8 行覆盖，挑一条 bulk 用户消息把行顶精确滚到视口顶下 4px，断言
 该节点仍在 DOM 且落在视口顶——这是「首条用户消息消失/消息滚进一块区域被遮挡」
 的回归锚（根因：reflow 曾用 raw scrollTop 对行区偏移表定位窗口，header 前缀未扣；
-横幅矮时被 overscan 掩盖，loadout 明细撑高 header 后引爆）。标记走 dataset：被裁
-重挂是新节点，标记丢失即判负。
+横幅矮时被 overscan 掩盖，loadout 明细撑高 header 后引爆）。inset 缓存的失效由
+header 观察器兜住（横幅撑高换键，下一帧重算窗口）。标记走 dataset：被裁重挂是新
+节点，标记丢失即判负。
 
 ## 10. 未验证
 

@@ -261,6 +261,8 @@ export const K = {
       /** 分区折叠的无障碍状态文案（分区头可折叠：编辑态默认展开/定稿态默认全折叠） */
       sectionExpanded: "app.session.loadout.sectionExpanded",
       sectionCollapsed: "app.session.loadout.sectionCollapsed",
+      /** 分区头的完整 aria 模板：`%{label} · %{state}`（分隔符不硬编码中文逗号，评审 N1） */
+      sectionState: "app.session.loadout.sectionState",
       remove: "app.session.loadout.remove",
       restore: "app.session.loadout.restore",
       /** 目录行批量语义（issue_24）：× = 一次 set 移除全部生效后代；含锁定项时说明跳过 */

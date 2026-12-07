@@ -12,12 +12,10 @@
  * 画六面树/列表（LoadoutEditorFaces，交互语义见 init-loadout.tsx）——
  * editable=true 编辑态、editable=false（首条已定稿/历史会话）**同结构只读**
  * （编辑控件消失、折叠保留、分区头「已定稿·只读」锁标、已移除项剪除），
- * 分区头与警告段均可折叠（开合位在 init-loadout，定稿态默认全折叠）；
+ * 分区头与警告段均可折叠（开合位在 store/loadout-view，定稿态默认全折叠）；
  * 没有投影（旧后端/拉取未答）走原文本分支，一字不改。
  */
 import { signal } from "@preact/signals-core";
-import { useSignalEffect } from "@preact/signals-react";
-import { useRef } from "react";
 import { If, Text, View } from "../ui/nsh";
 import { Glyph } from "../ui/glyphs";
 import { SHEET_FONT } from "../ui/fonts";
@@ -28,9 +26,15 @@ import { loadoutFor } from "../store/loadout";
 import type { ResourcesBootState } from "../bridge/types";
 import { useReactive } from "../ui/reactive";
 import { extensionLabels } from "./extension-names";
-import { clearSectionStates, LoadoutEditorFaces, sectionOpen, toggleSection } from "./init-loadout";
+import { CollapsibleSectionHead } from "./collapsible-section-head";
+import { LoadoutEditorFaces } from "./init-loadout";
+import { sectionOpen, toggleSection } from "../store/loadout-view";
 
-/** 每个 session id 一个开合位（List 的 header 也会被窗口化，状态不放在行里） */
+/** 每个 session id 一个摘要行开合位（List 的 header 也会被窗口化，状态不放在
+ *  行里）。只存显式选择（默认展开），不随 resetStore 清：横幅摘要行开合
+ *  是用户在会话里做的显式选择，与 loadout 分区开合（默认随 editable 推导，
+ *  生命周期归 store、见 store/loadout-view）不是同一类事实。条目数受用户动作
+ *  约束（只有显式拨过摘要行的会话才有一条），不是「每会话必增」的投影仓。 */
 const open = signal<Record<string, boolean>>({});
 
 function toggle(id: string): void {
@@ -85,20 +89,7 @@ function BannerWarningsSection(props: {
   const toggle = () => toggleSection(props.sessionId, "warnings", props.editable);
   return (
     <View style={{ gap: 2 }}>
-      <View
-        testID="banner-warnings-head"
-        role="button"
-        accessibilityLabel={`${label}，${open ? t(K.session.loadout.sectionExpanded) : t(K.session.loadout.sectionCollapsed)}`}
-        accessibilityState={{ expanded: open }}
-        class="flex-row items-center gap-2 rounded-md px-0.5 py-1 hover:bg-hover focus-visible:bg-hover"
-        onPress={toggle}
-      >
-        <Text class="text-[13px] leading-[18px] text-muted-foreground" style={{ fontFamily: SHEET_FONT }}>
-          {label}
-        </Text>
-        <View style={{ flex: 1 }} />
-        <Glyph name={open ? "caret-down" : "caret-right"} size={9} tint={token("faint")} />
-      </View>
+      <CollapsibleSectionHead testID="banner-warnings-head" label={label} open={open} onPress={toggle} />
       <If when={open}>
         <Text
           testID="banner-warnings-body"
@@ -143,22 +134,10 @@ export function SessionBanner(props: { sessionId: string; banner?: () => undefin
       !bootNow.trusted
     );
   };
-  // 初始化 loadout 明细（issue_24 两态同 UI）：有投影就画六面树/列表（editable
-  // 驱动编辑态/定稿态只读），没有投影（旧后端/拉取未答）走原文本分支
+  // 定稿转换（editable true→false）的清仓已上提为 store 事实：投影转换由
+  // store/loadout 的 patchLoadout 处理（横幅会被窗口化卸载，挂在组件上会漏掉
+  // 卸载期间到达的定稿应答——评审 M2）。这里只管把投影画出来。
   const loadout = () => loadoutFor(props.sessionId);
-  // 定稿转换：editable true→false 翻转（首条 prompt 受理）即清该会话的显式分
-  // 区开合记录——定稿一刻全部分区回到默认（全折叠，User 定案）。false→true
-  // 不会发生，不处理；历史会话 editable=false 起步、记录为空，天然全折叠。
-  // prev 带会话 id：横幅实例换会话复用时不把 A 的末态误判成 B 的翻转。
-  const prevSectionEditable = useRef<{ id: string; editable: boolean | undefined }>({ id: "", editable: undefined });
-  useSignalEffect(() => {
-    const editable = loadoutFor(props.sessionId)?.editable;
-    const before = prevSectionEditable.current;
-    prevSectionEditable.current = { id: props.sessionId, editable };
-    if (before.id === props.sessionId && before.editable === true && editable === false) {
-      clearSectionStates(props.sessionId);
-    }
-  });
   // 可折叠判据（review 修复）：boot 明细或 loadout 投影任一存在即可折叠——
   // role/hover/onPress/caret/明细门同用一个谓词，不再各算各的（有投影无
   // boot 明细的会话此前摘要行点了没反应、也不可见 caret）

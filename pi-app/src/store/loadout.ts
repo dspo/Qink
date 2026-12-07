@@ -25,6 +25,7 @@ import type {
   SubagentLoadoutOverride,
 } from "@steer/pi-contracts";
 import { boundId, clientOf, sessionReadOnly } from "./sessions";
+import { clearSectionStates } from "./loadout-view";
 
 /** 六个面，顺序即面板的分区次序（contracts 的 faces 键序） */
 export const LOADOUT_FACE_IDS: readonly LoadoutFaceId[] = [
@@ -161,8 +162,18 @@ export function loadoutStateOf(raw: unknown): SessionLoadoutState | null {
   };
 }
 
+/**
+ * 投影落库的唯一入口：定稿转换（editable true→false，首条 prompt 受理后的
+ * 应答）在这里清该会话的分区显式开合记录——定稿一刻全部分区回到默认全折叠
+ * （User 定案）。放在 store 而不是横幅组件：横幅会被 List 窗口化卸载，卸载
+ * 期间到达的定稿应答就没观察者了，回到会话时分区还停在展开（评审 M2）；
+ * false→true 不会发生，不处理；历史会话 editable=false 起步、记录为空，天然
+ * 全折叠。
+ */
 function patchLoadout(id: string, state: SessionLoadoutState): void {
+  const before = sessionLoadouts.value[id];
   sessionLoadouts.value = { ...sessionLoadouts.value, [id]: state };
+  if (before?.editable === true && state.editable === false) clearSectionStates(id);
 }
 
 /**
@@ -175,16 +186,35 @@ function dataOf(response: unknown): unknown {
 }
 
 /**
+ * `_zu/loadout/get` 的拉取代次（每会话一个）：同一会话只认**最后发出**的那次
+ * 应答。三处触发（boot resources、open 快照、prompt ACK 定稿）可以叠在一起，
+ * 旧的 `editable:true` 应答若比新的 `editable:false` 晚到，投影会被翻回编辑
+ * 态、把刚清掉的分区开合又画成全展开——「定稿即全折叠」的不变量靠代次闸守。
+ * 换桥（unbind）时一并作废：旧桥的应答再也不能落投影。
+ */
+const loadoutPulls = new Map<string, number>();
+
+/** 作废全部在途拉取（unbind / resetStore 调） */
+export function resetLoadoutRequests(): void {
+  loadoutPulls.clear();
+}
+
+/**
  * 拉一次 loadout 投影（照 loadPlan 的纪律：client.request → 验形状 → patch）。
  * 只读镜像（子代理页签）没有 loadout 面，预取闸先拦下；拉不到（旧后端、
- * 进程刚死）就不建投影。可重复调用：幂等投影，晚到应答按后到覆盖。
+ * 进程刚死）就不建投影。可重复调用：幂等投影，晚到应答按后到覆盖——但只限
+ * **最后一次发出的拉取**（代次闸，见 loadoutPulls）。
  */
 export async function loadSessionLoadout(id: string): Promise<void> {
   const client = clientOf();
   // 只读镜像没有 loadout 面（`_zu/loadout/get` 会被逐条回绝），同 loadSubagents 拦下
   if (!client || sessionReadOnly.value) return;
+  const pull = (loadoutPulls.get(id) ?? 0) + 1;
+  loadoutPulls.set(id, pull);
   try {
     const response = await client.request({ type: "_zu/loadout/get" });
+    // 已发出更新的拉取（或在途）：本次应答作废，不让旧投影盖回新投影
+    if (loadoutPulls.get(id) !== pull) return;
     const state = loadoutStateOf(dataOf(response));
     if (!state) return;
     patchLoadout(id, state);

@@ -188,6 +188,7 @@ export const zhCN: Record<string, string> = {
   "app.session.loadout.finalizedReadOnly": "🔒 已定稿·只读",
   "app.session.loadout.sectionExpanded": "已展开",
   "app.session.loadout.sectionCollapsed": "已折叠",
+  "app.session.loadout.sectionState": "%{label} · %{state}",
   "app.session.loadout.remove": "从本对话初始化移除 %{name}",
   "app.session.loadout.restore": "恢复 %{name}",
   "app.session.loadout.removeSubtree": "移除整棵（全部生效后代）",

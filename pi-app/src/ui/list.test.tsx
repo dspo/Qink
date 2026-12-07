@@ -4,7 +4,7 @@
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { act, cleanup, render } from "@testing-library/react";
-import { List, isFollowingBottom, rowOffsets, windowRange } from "./list";
+import { List, isFollowingBottom, rowOffsets, windowRange, type ListRef } from "./list";
 
 afterEach(() => cleanup());
 
@@ -421,6 +421,158 @@ describe("reflow 窗口顶换算：scrollTop 扣 inset（高横幅死带回归�
       // 重算后窗口仍自洽（内容全在窗口内，首行在场）
       expect(view.queryByTestId("row-0")).not.toBeNull();
     } finally {
+      (globalThis as { ResizeObserver?: unknown }).ResizeObserver = RealResizeObserver;
+    }
+  });
+
+  /** header/行观察器的假体（与上例同款）：只记实例与 target，emit 手驱动 */
+  class FakeResizeObserver {
+    static instances: FakeResizeObserver[] = [];
+    targets = new Set<Element>();
+    constructor(private readonly cb: () => void) {
+      FakeResizeObserver.instances.push(this);
+    }
+    observe(el: Element): void {
+      this.targets.add(el);
+    }
+    unobserve(el: Element): void {
+      this.targets.delete(el);
+    }
+    disconnect(): void {
+      this.targets.clear();
+    }
+    emit(): void {
+      this.cb();
+    }
+    static headerOf(): FakeResizeObserver | undefined {
+      return FakeResizeObserver.instances.find((o) => [...o.targets].some((el) => el.querySelector?.("[data-testid=head]")));
+    }
+  }
+
+  test("inset 量一次存缓存（评审 N3）：滚动复用不读布局，header 高度变了才重来", async () => {
+    const RealResizeObserver = (globalThis as { ResizeObserver?: unknown }).ResizeObserver;
+    FakeResizeObserver.instances = [];
+    (globalThis as { ResizeObserver?: unknown }).ResizeObserver = FakeResizeObserver;
+    const originalRect = Element.prototype.getBoundingClientRect;
+    let reads = 0;
+    Element.prototype.getBoundingClientRect = function (this: Element) {
+      reads += 1;
+      return originalRect.call(this);
+    };
+    try {
+      // 不注入 contentInset：走真实量道（rect 差 + scrollTop）
+      const view = render(
+        <List each={ITEMS} keyExtractor={(item) => item.id} estimatedItemSize={10} header={<div data-testid="head" />} testHooks={{ viewportHeight: 400 }}>
+          {(item) => <div data-testid={item().id} />}
+        </List>,
+      );
+      const scroller = view.container.firstElementChild as HTMLElement;
+      // 挂载期（首次 reflow）量过一次
+      const afterMount = reads;
+      expect(afterMount).toBeGreaterThan(0);
+      for (let i = 0; i < 5; i += 1) {
+        await act(async () => {
+          scroller.scrollTop = 100 * (i + 1);
+          scroller.dispatchEvent(new Event("scroll"));
+        });
+      }
+      // 滚动事件全部复用缓存值：零新增布局读（以前每个事件两次 rect）
+      expect(reads).toBe(afterMount);
+      // header 高度变化（横幅展开/折叠）作废缓存 → 下一帧重算时重新量
+      const headerObserver = FakeResizeObserver.headerOf();
+      expect(headerObserver).toBeDefined();
+      headerObserver!.emit();
+      await act(async () => {
+        await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+      });
+      expect(reads).toBeGreaterThan(afterMount);
+    } finally {
+      Element.prototype.getBoundingClientRect = originalRect;
+      (globalThis as { ResizeObserver?: unknown }).ResizeObserver = RealResizeObserver;
+    }
+  });
+
+  test("行区缺位时量出的 0 不入缓存（评审 P2-1）：首行挂载后 inset 才学到真值", async () => {
+    // 空转录（count=0）不渲染行区：此时没有布局可量，量出的 0 一旦入缓存就再也
+    // 学不到真值（header 变高也只会再量出 0）——失败模式正是「顶部死带」。
+    const listRef = { current: null as ListRef | null };
+    const originalRect = Element.prototype.getBoundingClientRect;
+    let scroller: HTMLElement | null = null;
+    // 行区前端（header 400）+ flex gap 10 + 上内边距 20 → inset 430
+    const fakeRect = (top: number, height: number): DOMRect =>
+      ({ top, height, bottom: top + height, left: 0, right: 0, width: 0, x: 0, y: top, toJSON: () => ({}) }) as DOMRect;
+    Element.prototype.getBoundingClientRect = function (this: Element) {
+      if (this === scroller) return fakeRect(0, 400);
+      // 行区 div 的内联样式：position: relative（见 List 的 render）
+      if ((this as HTMLElement).style?.position === "relative") return fakeRect(430, 100);
+      return originalRect.call(this);
+    };
+    try {
+      const empty: Array<{ id: string }> = [];
+      const view = render(
+        <List
+          ref={listRef as never}
+          each={empty}
+          keyExtractor={(entry) => entry.id}
+          estimatedItemSize={10}
+          contentStyle={{ paddingVertical: 20, gap: 10 }}
+          header={<div data-testid="head" />}
+          testHooks={{ viewportHeight: 400 }}
+        >
+          {(entry) => <div data-testid={entry().id} />}
+        </List>,
+      );
+      scroller = view.container.firstElementChild as HTMLElement;
+      // 行区缺席：inset 无从量起，退化为 0 但**不落缓存**
+      expect(listRef.current!.measureLayout()!.inset).toBe(0);
+      // 首行到达（行区挂上）：同一 key 之外多了 rows 位 → 缓存不命中，现量到真值
+      view.rerender(
+        <List
+          ref={listRef as never}
+          each={[{ id: "row-a" }]}
+          keyExtractor={(entry) => entry.id}
+          estimatedItemSize={10}
+          contentStyle={{ paddingVertical: 20, gap: 10 }}
+          header={<div data-testid="head" />}
+          testHooks={{ viewportHeight: 400 }}
+        >
+          {(entry) => <div data-testid={entry().id} />}
+        </List>,
+      );
+      await act(async () => {});
+      expect(listRef.current!.measureLayout()!.inset).toBe(430);
+    } finally {
+      Element.prototype.getBoundingClientRect = originalRect;
+    }
+  });
+
+  test("卸载时取消已排队的 header 重算帧（评审 N4）", async () => {
+    const RealResizeObserver = (globalThis as { ResizeObserver?: unknown }).ResizeObserver;
+    FakeResizeObserver.instances = [];
+    (globalThis as { ResizeObserver?: unknown }).ResizeObserver = FakeResizeObserver;
+    const originalCancel = globalThis.cancelAnimationFrame;
+    let cancels = 0;
+    globalThis.cancelAnimationFrame = (handle: number) => {
+      cancels += 1;
+      return originalCancel(handle);
+    };
+    try {
+      const view = render(
+        <List each={ITEMS} keyExtractor={(item) => item.id} estimatedItemSize={10} header={<div data-testid="head" />} testHooks={{ viewportHeight: 400, contentInset: 400 }}>
+          {(item) => <div data-testid={item().id} />}
+        </List>,
+      );
+      const headerObserver = FakeResizeObserver.headerOf();
+      expect(headerObserver).toBeDefined();
+      headerObserver!.emit(); // 排一帧重算
+      view.unmount(); // 卸载：cleanup 必须取消已排队的那一帧
+      expect(cancels).toBe(1);
+      // 真让一帧过去：取消过的回调不得落到已卸载组件上（无错）
+      await act(async () => {
+        await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+      });
+    } finally {
+      globalThis.cancelAnimationFrame = originalCancel;
       (globalThis as { ResizeObserver?: unknown }).ResizeObserver = RealResizeObserver;
     }
   });
