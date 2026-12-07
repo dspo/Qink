@@ -246,13 +246,14 @@ export const K = {
       cancel: "app.session.loadout.cancel",
       resetDefault: "app.session.loadout.resetDefault",
     },
-    /** 用户消息导航 rail（本仓库补的键）：rail 名、跳转标签、预览兜底文案 */
+    /** 用户消息导航 rail（本仓库补的键）：rail 名、跳转标签、预览兜底文案、热区展开标签 */
     navLabel: "app.session.navLabel",
     navJump: "app.session.navJump",
     navUserFallback: "app.session.navUserFallback",
     navNoAssistant: "app.session.navNoAssistant",
     navRunning: "app.session.navRunning",
     navImages: "app.session.navImages",
+    navExpand: "app.session.navExpand",
     /** 回到底部浮标（本仓库补的键）：上滚后恢复贴底跟随 */
     backToBottom: "app.session.backToBottom",
     /** 上下文组成分解面板（本仓库补的键）：头条/粗类别/缓存命中率/两态/下钻 */
