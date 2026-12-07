@@ -165,7 +165,7 @@ describe("入列回执与风琴单值", () => {
     setOpenSection(SESSION, "plan");
     act(() => queueMessage("排一条"));
     expect(composerFor(SESSION).openSection).toBe("queue");
-    setOpenSection(SESSION, "subagents");
+    setOpenSection(SESSION, "plan");
     act(() => steerMessage("引导一条"));
     expect(composerFor(SESSION).openSection).toBe("queue");
   });

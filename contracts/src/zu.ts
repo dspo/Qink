@@ -281,6 +281,18 @@ export interface SubagentRun {
   execution?: string;
   /** 停止能力位（投影字段，缺省 = 不可停）：见 `SubagentStopControl` */
   stopControl?: SubagentStopControl;
+  /**
+   * 本次运行的计划投影（只读；投影字段而非持久字段，issue_19 阶段 A）：子会话
+   * 自己的 TODO 计划，与 `_zu/todos/list` 的 `TodoFile` **同构**（散件道 + 组），
+   * 但条目裁到 id/标题/状态/来源——完成记录（note/summary/verification/
+   * commitSubject）不进名册。由 `_zu/subagents/list` 现读子会话的计划存储现算
+   * 现给（跨会话只读查询，绝不写子会话），绝不落 `subagents/index.json`。
+   *
+   * 缺省语义（向前兼容）：子会话没有计划（未建/空计划/计划文件不可读）时不带，
+   * 页面据此降级「无 plan」状态行；旧 sidecar/旧投影缺此字段同样如实降级，不崩。
+   * 「当前项」即计划里唯一 `in_progress` 的条目（单车道规则），ticker 据此取帧。
+   */
+  plan?: TodoFile;
 }
 
 /**

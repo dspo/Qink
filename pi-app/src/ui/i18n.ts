@@ -87,6 +87,21 @@ export const K = {
     groupFinished: "app.subagents.groupFinished",
     /** 行钮的 aria-label：直达只读页签这个动作本身 */
     openSession: "app.subagents.openSession",
+    /** 合并节（1207 issue_3）：↗ 镜像图标钮的 tooltip/aria（去文本化后保留文案） */
+    openMirror: "app.subagents.openMirror",
+    /** 无 plan 投影时 0/0 的 tooltip（去文本化保留文案） */
+    noPlan: "app.subagents.noPlan",
+    /** 底栏 ➤ 派发形开关图标钮的 tooltip/aria（全文案） */
+    dispatchToggle: "app.subagents.dispatchToggle",
+  },
+  /** 合并节：plan bar × subagents bar 合并为按 Agent 分组的 plan 视图（1207 issue_3） */
+  agentPlan: {
+    /** 摘要行 aria-label（开合节） */
+    banner: "app.agentPlan.banner",
+    /** 节开着但计划与名册全空时的一句安静话（能力守恒） */
+    empty: "app.agentPlan.empty",
+    /** 组头 caret / 主体的 aria-label（组级开合） */
+    toggleGroup: "app.agentPlan.toggleGroup",
   },
   plan: {
     add: "app.plan.add",
@@ -108,6 +123,10 @@ export const K = {
     byYou: "app.plan.byYou",
     /** 本仓库补的键：全部干完时折叠摘要的完成态标识（issue_6） */
     allDone: "app.plan.allDone",
+    /** 合并节（1207 issue_3）：底栏 + 图标钮的 tooltip/aria（全文案，去文本化保留） */
+    addItem: "app.plan.addItem",
+    /** 摘要右侧聚合的 tooltip/aria（主计划进度 · 运行中子代理数） */
+    aggLabel: "app.plan.aggLabel",
   },
   external: {
     pi: "app.external.pi",

@@ -565,6 +565,12 @@ function subagentRunOf(raw: unknown): SubagentRun | null {
   if (control && control.runId === runId && typeof control.execution === "string" && control.execution !== "") {
     run.stopControl = { runId, execution: control.execution };
   }
+  // per-run plan 投影（issue_19 阶段 A 数据面 / 阶段 B 消费侧）：与 todos 同一把
+  // 形状门（planOf），空计划等价缺席（镜像 harness planProjectionOf 的「无条目即
+  // 不带」）——页面据此降级「无 plan」状态行，不画一份 0/0 的空计划。只读投影，
+  // 绝不回写子会话；旧后端缺字段时 planOf(undefined) 返回 null，如实降级不崩。
+  const plan = planOf(raw.plan);
+  if (plan && (plan.todos.length > 0 || plan.groups.length > 0)) run.plan = plan;
   return run;
 }
 

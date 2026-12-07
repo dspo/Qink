@@ -35,9 +35,15 @@ export function zuStateDir(agentDir: string = getAgentDir()): string {
  * 只解释 `disabledExtensions`：一个数组，字符串条目是扩展名。其余情况
  * （文件缺失、JSON 坏了、字段不是数组、条目不是字符串）一律忽略而不抛——
  * 未知键留在 `raw` 里，留给将来读自己设置键的扩展。
+ *
+ * `stateDir` 缺省按 `agentDir` 派生；已经自己推导过状态根的调用方（子代理
+ * runner 的 `host.stateDir`）显式传入，保证开关与计划存储读自同一个根。
  */
-export async function readZuSettings(agentDir: string = getAgentDir()): Promise<ZuExtensionSettings> {
-  const raw = readRawSettings(join(zuStateDir(agentDir), ZU_SETTINGS_FILE));
+export async function readZuSettings(
+  agentDir: string = getAgentDir(),
+  stateDir: string = zuStateDir(agentDir),
+): Promise<ZuExtensionSettings> {
+  const raw = readRawSettings(join(stateDir, ZU_SETTINGS_FILE));
   const disabled = new Set<string>();
   const listed = raw["disabledExtensions"];
   if (Array.isArray(listed)) {

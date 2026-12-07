@@ -40,7 +40,10 @@ import {
   type ExtensionAPI,
 } from "@earendil-works/pi-coding-agent";
 import { abortClassificationExtension } from "./extensions/abort-classification";
-import { zuStateDir } from "./settings";
+import { todosExtensionEntry } from "./extensions/todos";
+import { composeExtensions } from "./registry";
+import { readZuSettings, zuStateDir } from "./settings";
+import { readPlan, todosRoot, type Todo, type TodoFile } from "./todos/core";
 import type { SubagentLoadoutOverride } from "@steer/pi-contracts";
 import type {
   SubagentMirrorFace,
@@ -89,6 +92,12 @@ export interface SubagentRun {
    * 引**（`settle()` 只写 run 对象，能力位另存投影副本）。
    */
   stopControl?: SubagentStopControl;
+  /**
+   * 计划投影（只读；镜像 contracts 的同名字段，issue_19 阶段 A）：子会话自己的
+   * TODO 计划，与 `TodoFile` 同构但裁到状态+标题。只由 `list()` 现读子会话的
+   * 计划存储现算现给，**不落索引**；子会话无计划时缺省（页面降级「无 plan」）。
+   */
+  plan?: TodoFile;
 }
 
 /** `SubagentRun.stopControl` 的形状（镜像 contracts 的同名类型）。 */
@@ -432,8 +441,14 @@ export interface SubagentRunnerDeps {
 
 /**
  * 真实 runner：每个运行一个进程内的 AgentSession——继承主会话的模型与信任，
- * 带 `parentSession` 头，`noExtensions` 让子会话的工具面保持干净（官方内置
- * 扩展也不装），再以 `excludeTools` 兜住两级规则。
+ * 带 `parentSession` 头，`noExtensions` 挡住发现的用户包与官方内置扩展，
+ * 再以 `excludeTools` 兜住两级规则。
+ *
+ * 选择性装载（issue_3 阶段 A2）：inline 工厂里只加 todos——纯文件型扩展，
+ * 子会话自己写自己的计划（`<状态根>/todos/<runId>.json`，子会话 id 即 runId，
+ * 与名册 `list()` 的只读投影读取落点一致），批准稿的分组计划视图/ticker 因此
+ * 有真实产出。ask/visualize 等需宿主页面的 zu 扩展仍排除；开关与主会话同一
+ * 机制（`composeExtensions` 读 `disabledExtensions`），技能随扩展一起进子会话。
  */
 export function createSubagentRunner(
   host: Pick<SubagentHost, "agentDir" | "stateDir">,
@@ -458,6 +473,15 @@ export function createSubagentRunner(
       const shared = captain.services;
       // 分类守卫的会话引用：工厂在装配期执行，handler 在 message_end 才读
       const childRef: { session: AgentSession | null } = { session: null };
+      // todos 按子会话 id（即 runId）建键：计划落点与名册投影的读取落点同源
+      // （同一个 host.stateDir 推导）。组合机制与主会话一致——用户关掉 todos
+      // 时工具、技能与提示节一起缺席，投影如实降级「无 plan」。
+      // 定义带 `tools` 白名单时（scout/planner/reviewer 只读四件），白名单仍是
+      // 工具面的唯一权威：todo_* 注册了也被它滤掉，只读代理不产出计划。
+      const todosComposed = composeExtensions(
+        [todosExtensionEntry(run.runId, stateDir)],
+        await readZuSettings(host.agentDir, stateDir),
+      );
       const built = await makeServices({
         cwd: captain.cwd,
         agentDir: host.agentDir,
@@ -466,7 +490,11 @@ export function createSubagentRunner(
           noExtensions: true,
           appendSystemPrompt: [definition.systemPrompt],
           // noExtensions 只挡发现的用户包，inline 工厂照常装载
-          extensionFactories: [abortClassificationExtension(() => childRef.session)],
+          extensionFactories: [
+            abortClassificationExtension(() => childRef.session),
+            ...todosComposed.factories,
+          ],
+          ...(todosComposed.skillDirs.length > 0 ? { additionalSkillPaths: todosComposed.skillDirs } : {}),
         },
       });
       let model = captain.session.model;
@@ -480,7 +508,7 @@ export function createSubagentRunner(
         ...(model ? { model } : {}),
         thinkingLevel: (definition.thinking as Parameters<AgentSession["setThinkingLevel"]>[0]) ?? captain.session.thinkingLevel,
         ...(definition.tools ? { tools: definition.tools } : {}),
-        // 纵深防御：即使子会话将来装了扩展，也不能派发或列出（两级规则）。
+        // 纵深防御：子会话装了 todos，也绝不能派发或列出（两级规则）。
         excludeTools: ["dispatch", "list_agents"],
       });
       const session = created.session;
@@ -541,10 +569,10 @@ function isStoppable(entry: LiveRun): boolean {
   return !entry.aborted;
 }
 
-/** 落定副本去能力位（投影字段不属于记录）。 */
-function stripStopControl(run: SubagentRun): SubagentRun {
-  if (!run.stopControl) return run;
-  const { stopControl: _dropped, ...rest } = run;
+/** 落定副本去投影字段（stopControl 与 plan 都是投影，不属于记录）。 */
+function stripProjectionFields(run: SubagentRun): SubagentRun {
+  if (!run.stopControl && !run.plan) return run;
+  const { stopControl: _stop, plan: _plan, ...rest } = run;
   return rest;
 }
 
@@ -553,9 +581,36 @@ function stripStopControl(run: SubagentRun): SubagentRun {
  * 就是改在飞的事实）；可停时附 `stopControl{runId, execution}`。
  */
 function projectLiveRun(entry: LiveRun): SubagentRun {
-  const { stopControl: _dropped, ...run } = entry.run;
+  const { stopControl: _stop, plan: _plan, ...run } = entry.run;
   if (!isStoppable(entry)) return run;
   return { ...run, stopControl: { runId: entry.run.runId, execution: entry.execution } };
+}
+
+/**
+ * 子会话计划 → 只读投影（issue_19 阶段 A）：与 `TodoFile` 同构（散件道 + 组），
+ * 条目裁到 id/标题/状态/来源——完成记录不进名册。空计划（无任何条目与组）读成
+ * 缺席：页面据此降级「无 plan」状态行，而不是画一个 0/0 的空计划。
+ */
+function planProjectionOf(file: TodoFile): TodoFile | undefined {
+  if (file.todos.length === 0 && file.groups.length === 0) return undefined;
+  const trim = (todo: Todo): Todo => ({ id: todo.id, title: todo.title, status: todo.status, origin: todo.origin });
+  return {
+    v: 1,
+    todos: file.todos.map(trim),
+    groups: file.groups.map((group) => ({ id: group.id, title: group.title, todos: group.todos.map(trim) })),
+  };
+}
+
+/**
+ * 名册的 per-run plan 投影：跨会话**只读**现读子会话的计划存储
+ * （`<状态根>/todos/<runId>.json`，子会话 id 即 runId）。每次 `list()` 现读，
+ * 不缓存陈旧计划；子会话 dispose/终态后计划文件仍在盘上，投影随文件当前内容，
+ * 文件缺失/空/不可读则缺席（`readPlan` 已把坏文件读成空计划）。绝不写子会话。
+ * 投影附在拷贝上，不反写 live 的 run 对象，也不落索引。
+ */
+function withPlanProjection(run: SubagentRun, planRoot: string): SubagentRun {
+  const plan = planProjectionOf(readPlan(run.runId, planRoot));
+  return plan ? { ...run, plan } : run;
 }
 
 /** 运行记录 → 镜像的活态字段（`status`/`liveState` 现算用，不读会话文件）。 */
@@ -872,13 +927,16 @@ export class SubagentManager {
    * 落进索引，重启后遗留行便带着一个按不动也按得坏的钮）。
    */
   list(filter: { captainId?: string } = {}): SubagentRun[] {
+    const planRoot = todosRoot(this.host.stateDir ?? zuStateDir(this.host.agentDir));
     const settled = this.host.settledRuns();
     const byId = new Map<string, SubagentRun>();
-    // 落定副本一律不带能力位：索引里若混进旧字段（别的写入方或旧版本），
-    // 也不能让它画出一个语义不确定的 Stop。
-    for (const run of settled) byId.set(run.runId, stripStopControl(run));
+    // 落定副本一律不带投影字段：索引里若混进旧字段（别的写入方或旧版本），
+    // 也不能让它画出一个语义不确定的 Stop 或一份陈旧的 plan。
+    for (const run of settled) byId.set(run.runId, stripProjectionFields(run));
     // 活运行比它的落定副本新（resume 沿用了 runId）。
     for (const entry of this.live.values()) byId.set(entry.run.runId, projectLiveRun(entry));
+    // per-run plan 投影：现读子会话计划存储，随当前事实（不缓存陈旧 plan）。
+    for (const [runId, run] of byId) byId.set(runId, withPlanProjection(run, planRoot));
     return [...byId.values()]
       .filter((run) => !filter.captainId || run.captainId === filter.captainId)
       .sort((a, b) => b.startedAt - a.startedAt);

@@ -30,6 +30,8 @@ import {
   type SubagentRunner,
   type SubagentRunnerInput,
 } from "./subagents";
+import { bundledSkillDir } from "./registry";
+import { readPlan, todosRoot, writePlan, type TodoFile } from "./todos/core";
 
 const roots: string[] = [];
 
@@ -737,6 +739,184 @@ describe("execution generation", () => {
     expect(spies.settled[0]!.stopControl).toEqual({ runId: "run-dirty", execution: "execution-from-the-index" });
   });
 
+  describe("per-run plan projection (issue_19 阶段 A)", () => {
+    /** 宿主带上显式状态根：子会话计划落在 `<stateDir>/todos/<runId>.json`。 */
+    function planHost(root: string): SpyHost {
+      const spies = spyHost(root);
+      spies.host.stateDir = join(root, "state");
+      return spies;
+    }
+
+    /** 子会话的一份计划：散件草稿 + 一个组，done 项带完成记录（投影应裁掉）。 */
+    const childPlan: TodoFile = {
+      v: 1,
+      todos: [{ id: "t-1", title: "loose draft", status: "pending", origin: "user" }],
+      groups: [
+        {
+          id: "g-1",
+          title: "research pricing",
+          todos: [
+            {
+              id: "t-2",
+              title: "fetch pages",
+              status: "done",
+              origin: "agent",
+              note: "details",
+              summary: "fetched three",
+              verification: "checked links",
+              commitSubject: "feat: pricing",
+            },
+            { id: "t-3", title: "build table", status: "in_progress", origin: "agent", note: "working" },
+            { id: "t-4", title: "summarize", status: "pending", origin: "agent" },
+          ],
+        },
+      ],
+    };
+
+    /** 投影期望：与 TodoFile 同构，条目裁到 id/标题/状态/来源（完成记录不进名册）。 */
+    const trimmed: TodoFile = {
+      v: 1,
+      todos: [{ id: "t-1", title: "loose draft", status: "pending", origin: "user" }],
+      groups: [
+        {
+          id: "g-1",
+          title: "research pricing",
+          todos: [
+            { id: "t-2", title: "fetch pages", status: "done", origin: "agent" },
+            { id: "t-3", title: "build table", status: "in_progress", origin: "agent" },
+            { id: "t-4", title: "summarize", status: "pending", origin: "agent" },
+          ],
+        },
+      ],
+    };
+
+    test("list projects the child's plan read-only, trimmed to state+title", () => {
+      const root = workspace();
+      const spies = planHost(root);
+      const manager = new SubagentManager(spies.host, holdRunner().runner);
+      const run = manager.spawn("cap-1", "scout", "research");
+      writePlan(run.runId, childPlan, todosRoot(spies.host.stateDir!));
+
+      const row = manager.list({ captainId: "cap-1" }).find((entry) => entry.runId === run.runId)!;
+      expect(row.plan).toEqual(trimmed);
+      // 当前项 = 唯一 in_progress（单车道规则），ticker 据此取帧。
+      const items = [...row.plan!.todos, ...row.plan!.groups.flatMap((group) => group.todos)];
+      expect(items.filter((todo) => todo.status === "in_progress").map((todo) => todo.title)).toEqual(["build table"]);
+      // 进度可推导：done 1 / 共 4。
+      expect(items.filter((todo) => todo.status === "done")).toHaveLength(1);
+      expect(items).toHaveLength(4);
+    });
+
+    test("plan projection is absent when the child has no plan (missing or empty file)", () => {
+      const root = workspace();
+      const spies = planHost(root);
+      const manager = new SubagentManager(spies.host, holdRunner().runner);
+      const run = manager.spawn("cap-1", "scout", "no plan");
+      // 未建计划文件：缺席。
+      expect(manager.list({ captainId: "cap-1" })[0]!.plan).toBeUndefined();
+      // 空计划（无任何条目与组）：同样缺席，不画 0/0 空计划。
+      writePlan(run.runId, { v: 1, todos: [], groups: [] }, todosRoot(spies.host.stateDir!));
+      expect(manager.list({ captainId: "cap-1" })[0]!.plan).toBeUndefined();
+    });
+
+    test("plan projection is read-only: list never writes the child's plan store", () => {
+      const root = workspace();
+      const spies = planHost(root);
+      const manager = new SubagentManager(spies.host, holdRunner().runner);
+      const run = manager.spawn("cap-1", "scout", "read only");
+      const rootDir = todosRoot(spies.host.stateDir!);
+      writePlan(run.runId, childPlan, rootDir);
+      const before = readFileSync(join(rootDir, `${run.runId}.json`), "utf8");
+      manager.list({ captainId: "cap-1" });
+      manager.list({ captainId: "cap-1" });
+      // 文件逐字节不变；完成记录仍在存储里（投影只是裁剪，不改源）。
+      expect(readFileSync(join(rootDir, `${run.runId}.json`), "utf8")).toBe(before);
+      expect(readPlan(run.runId, rootDir).groups[0]!.todos[0]!.summary).toBe("fetched three");
+    });
+
+    test("plan projection follows current facts on each list (no stale cache)", () => {
+      const root = workspace();
+      const spies = planHost(root);
+      const manager = new SubagentManager(spies.host, holdRunner().runner);
+      const run = manager.spawn("cap-1", "scout", "fresh");
+      const rootDir = todosRoot(spies.host.stateDir!);
+      writePlan(run.runId, childPlan, rootDir);
+      expect(manager.list({ captainId: "cap-1" })[0]!.plan).toEqual(trimmed);
+      // 子会话把当前项做完：下一次 list 立刻反映，不吃陈旧投影。
+      const advanced: TodoFile = {
+        ...childPlan,
+        groups: [
+          {
+            ...childPlan.groups[0]!,
+            todos: childPlan.groups[0]!.todos.map((todo) =>
+              todo.id === "t-3" ? { ...todo, status: "done" as const } : todo,
+            ),
+          },
+        ],
+      };
+      writePlan(run.runId, advanced, rootDir);
+      const row = manager.list({ captainId: "cap-1" })[0]!;
+      const items = [...row.plan!.todos, ...row.plan!.groups.flatMap((group) => group.todos)];
+      expect(items.find((todo) => todo.id === "t-3")!.status).toBe("done");
+      expect(items.some((todo) => todo.status === "in_progress")).toBe(false);
+    });
+
+    test("plan projection is not persisted; settled run still projects from the persisting file", async () => {
+      const root = workspace();
+      const spies = planHost(root);
+      const { runner, releases } = holdRunner();
+      const manager = new SubagentManager(spies.host, runner);
+      const run = manager.spawn("cap-1", "scout", "settle");
+      writePlan(run.runId, childPlan, todosRoot(spies.host.stateDir!));
+      releases[0]!();
+      await manager.wait(run.runId);
+      await tick();
+      // 索引记录不带投影字段（投影不属于记录）。
+      expect(spies.settled[0]!.plan).toBeUndefined();
+      expect(spies.saves.every((saved) => saved.plan === undefined)).toBe(true);
+      // 子会话已 dispose，但计划文件仍在盘上：落定行仍现读投影（终态进度可呈现）。
+      expect(manager.list({ captainId: "cap-1" })[0]!.plan).toEqual(trimmed);
+    });
+
+    test("list strips a stale plan leaked into the settled index and re-projects fresh", () => {
+      const root = workspace();
+      const spies = planHost(root);
+      const stale: TodoFile = { v: 1, todos: [{ id: "t-x", title: "stale", status: "done", origin: "agent" }], groups: [] };
+      spies.host.saveSettled({
+        runId: "run-dirty-plan",
+        captainId: "cap-1",
+        agent: "scout",
+        task: "stale plan row",
+        status: "settled",
+        startedAt: 1,
+        plan: stale,
+      });
+      const manager = new SubagentManager(spies.host, { async run() { throw new Error("unused"); } });
+      // 无计划文件：陈旧投影被剥掉，现读成缺席（不是索引里那份）。
+      const row = manager.list({ captainId: "cap-1" }).find((entry) => entry.runId === "run-dirty-plan")!;
+      expect(row.plan).toBeUndefined();
+      // 投影不反写索引：索引里那份陈旧值原样还在（不被投影改写）。
+      expect(spies.settled[0]!.plan).toEqual(stale);
+    });
+
+    test("version compat: an old settled record without plan still lists (absent projection)", () => {
+      const root = workspace();
+      const spies = planHost(root);
+      spies.host.saveSettled({
+        runId: "run-old",
+        captainId: "cap-1",
+        agent: "scout",
+        task: "old record",
+        status: "settled",
+        startedAt: 1,
+      });
+      const manager = new SubagentManager(spies.host, { async run() { throw new Error("unused"); } });
+      const row = manager.list({ captainId: "cap-1" }).find((entry) => entry.runId === "run-old")!;
+      expect(row.runId).toBe("run-old");
+      expect(row.plan).toBeUndefined();
+    });
+  });
+
   test("inject refuses a stale execution and reaches the current one", async () => {
     const root = workspace();
     const { manager, children, runId, staleExecution, freshExecution } = await supersededRun(root);
@@ -1247,31 +1427,32 @@ describe("lineage", () => {
 });
 
 describe("depth defence", () => {
-  test("the real runner excludes dispatch and list_agents and loads only the abort guard", async () => {
-    const root = workspace();
+  /** 真 runner + 假 services/session 接缝：捕获装配选项供断言。 */
+  function capturingRunner(host: { agentDir: string; stateDir?: string }) {
     const captured: Array<Record<string, unknown>> = [];
     const serviceOptions: Array<Record<string, unknown>> = [];
-    const runner = createSubagentRunner(
-      { agentDir: join(root, "agent") },
-      {
-        createServices: async (options) => {
-          serviceOptions.push(options as unknown as Record<string, unknown>);
-          return {} as never;
-        },
-        createSession: async (options) => {
-          captured.push(options as unknown as Record<string, unknown>);
-          return {
-            session: {
-              state: { messages: [] },
-              prompt: async () => {},
-              subscribe: () => () => {},
-              dispose: () => {},
-            } as unknown as AgentSession,
-          };
-        },
+    const runner = createSubagentRunner(host, {
+      createServices: async (options) => {
+        serviceOptions.push(options as unknown as Record<string, unknown>);
+        return {} as never;
       },
-    );
-    await runner.run({
+      createSession: async (options) => {
+        captured.push(options as unknown as Record<string, unknown>);
+        return {
+          session: {
+            state: { messages: [] },
+            prompt: async () => {},
+            subscribe: () => () => {},
+            dispose: () => {},
+          } as unknown as AgentSession,
+        };
+      },
+    });
+    return { runner, captured, serviceOptions };
+  }
+
+  function runInput(root: string): SubagentRunnerInput {
+    return {
       run: {
         runId: "run-1",
         captainId: "cap-1",
@@ -1291,20 +1472,52 @@ describe("depth defence", () => {
       resume: false,
       onTurn: () => "continue",
       attach: () => {},
-    });
-    expect(captured[0]!.excludeTools).toEqual(["dispatch", "list_agents"]);
-    // 用户包仍全挡（noExtensions）；inline 只带常开的 abort 分类守卫
-    const loaderOptions = serviceOptions[0]!.resourceLoaderOptions as {
+    };
+  }
+
+  function loaderOptionsOf(serviceOptions: Array<Record<string, unknown>>) {
+    return serviceOptions[0]!.resourceLoaderOptions as {
       noExtensions?: boolean;
       appendSystemPrompt?: string[];
       extensionFactories?: unknown[];
+      additionalSkillPaths?: string[];
     };
+  }
+
+  test("the real runner excludes dispatch and list_agents and loads the abort guard plus todos", async () => {
+    const root = workspace();
+    const { runner, captured, serviceOptions } = capturingRunner({ agentDir: join(root, "agent") });
+    await runner.run(runInput(root));
+    expect(captured[0]!.excludeTools).toEqual(["dispatch", "list_agents"]);
+    // 用户包仍全挡（noExtensions）；inline 带常开的 abort 分类守卫 + 选择性
+    // 装载的 todos（issue_3 阶段 A2），其余 zu 扩展不进子会话。
+    const loaderOptions = loaderOptionsOf(serviceOptions);
     expect(loaderOptions.noExtensions).toBe(true);
     expect(loaderOptions.appendSystemPrompt).toEqual(["you are a worker"]);
-    expect(loaderOptions.extensionFactories).toHaveLength(1);
+    expect(loaderOptions.extensionFactories).toHaveLength(2);
     expect(typeof loaderOptions.extensionFactories![0]).toBe("function");
-    // 真实工具面（无 dispatch/list_agents/todo_* 等宿主扩展工具）由
+    const todosFactory = loaderOptions.extensionFactories![1] as { name?: string; factory?: unknown };
+    expect(todosFactory.name).toBe("zu:todos");
+    expect(typeof todosFactory.factory).toBe("function");
+    // 技能随扩展进子会话：TODOS_RULE 让模型先读 todos 技能，技能必须可读。
+    expect(loaderOptions.additionalSkillPaths).toEqual([bundledSkillDir("todos")]);
+    // 真实工具面（todos 在、dispatch/list_agents/ask/visualize 不在）由
     // runtime-subagents.test.ts 的真 SDK 用例实证。
     expect(captured[0]!.services).toEqual({});
+  });
+
+  test("disabledExtensions 关掉 todos：子会话只剩 abort 守卫，技能与提示节一起缺席", async () => {
+    const root = workspace();
+    const stateDir = join(root, "state");
+    mkdirSync(stateDir, { recursive: true });
+    writeFileSync(join(stateDir, "settings.json"), JSON.stringify({ disabledExtensions: ["todos"] }));
+    const { runner, captured, serviceOptions } = capturingRunner({ agentDir: join(root, "agent"), stateDir });
+    await runner.run(runInput(root));
+    expect(captured[0]!.excludeTools).toEqual(["dispatch", "list_agents"]);
+    const loaderOptions = loaderOptionsOf(serviceOptions);
+    expect(loaderOptions.noExtensions).toBe(true);
+    expect(loaderOptions.extensionFactories).toHaveLength(1);
+    expect(typeof loaderOptions.extensionFactories![0]).toBe("function");
+    expect(loaderOptions.additionalSkillPaths).toBeUndefined();
   });
 });

@@ -27,6 +27,7 @@ import {
   type SubagentRun,
   type SubagentRunner,
 } from "./subagents";
+import { todosRoot, writePlan, type TodoFile } from "./todos/core";
 
 const roots: string[] = [];
 
@@ -469,7 +470,7 @@ interface FakeProvider {
   requests: Array<{ messages: Array<{ role?: string; content?: unknown }> }>;
 }
 
-function startFakeProvider(script: "text" | "tool-loop"): FakeProvider {
+function startFakeProvider(script: "text" | "tool-loop" | "todos"): FakeProvider {
   const requests: Array<{ messages: Array<{ role?: string; content?: unknown }> }> = [];
   const server = Bun.serve({
     port: 0,
@@ -481,21 +482,32 @@ function startFakeProvider(script: "text" | "tool-loop"): FakeProvider {
       requests.push({ messages: body.messages ?? [] });
       const chunk = (payload: unknown): string => `data: ${JSON.stringify(payload)}\n\n`;
       const base = { id: "chatcmpl-subs", object: "chat.completion.chunk", created: 0, model: "subs-test" };
-      const toolCalls = script === "tool-loop";
-      const delta = toolCalls
-        ? {
-            role: "assistant",
-            tool_calls: [
-              {
-                index: 0,
-                id: `call_${requests.length}`,
-                type: "function",
-                function: { name: "ls", arguments: JSON.stringify({ path: "/tmp" }) },
-              },
-            ],
-          }
-        : { role: "assistant", content: "child-ok" };
-      const finish = toolCalls ? "tool_calls" : "stop";
+      const toolCall = (name: string, args: unknown) => ({
+        role: "assistant",
+        tool_calls: [
+          {
+            index: 0,
+            id: `call_${requests.length}`,
+            type: "function",
+            function: { name, arguments: JSON.stringify(args) },
+          },
+        ],
+      });
+      // todos 剧本按已完成的工具结果数推进：先 todo_write 建组（步骤 id 显式
+      // 给定，writeGroups 对未知条目 id 照单收下），再 todo_update 置 in_progress，
+      // 最后回文本收口——驱动子会话真实产出计划文件（阶段 A2 端到端）。
+      const toolResults = (body.messages ?? []).filter((message) => message.role === "tool").length;
+      const delta =
+        script === "tool-loop"
+          ? toolCall("ls", { path: "/tmp" })
+          : script === "todos" && toolResults === 0
+            ? toolCall("todo_write", {
+                groups: [{ title: "research", todos: [{ id: "t-fetch", title: "fetch" }, { id: "t-table", title: "table" }] }],
+              })
+            : script === "todos" && toolResults === 1
+              ? toolCall("todo_update", { id: "t-fetch", status: "in_progress" })
+              : { role: "assistant", content: "child-ok" };
+      const finish = "tool_calls" in delta ? "tool_calls" : "stop";
       const bodyText =
         chunk({ ...base, choices: [{ index: 0, delta, finish_reason: null }] }) +
         chunk({ ...base, choices: [{ index: 0, delta: {}, finish_reason: finish }] }) +
@@ -574,7 +586,7 @@ function realManager(root: string, session: FakeSession, capture?: { child?: Age
 }
 
 describe("真 SDK 子会话", () => {
-  test("子会话工具面干净（无 dispatch/list_agents/宿主扩展工具），spawn 跑通并只交付一次", async () => {
+  test("子会话工具面选择性干净（todos 在，无 dispatch/list_agents/其余宿主扩展工具），spawn 跑通并只交付一次", async () => {
     const root = tempDir("zu-subs-real-");
     const provider = startFakeProvider("text");
     try {
@@ -591,12 +603,16 @@ describe("真 SDK 子会话", () => {
       expect(settled?.status).toBe("settled");
       expect(settled?.output).toBe("child-ok");
       expect(capture.child).toBeDefined();
-      // 工具面：宿主扩展的 dispatch / list_agents 不在；官方内置扩展也没装
-      // （noExtensions），todos/ask 的随会话工具自然不在。
+      // 工具面（issue_3 阶段 A2 守卫）：todos 选择性装载——子会话自己写自己的
+      // 计划，名册投影因此有真实产出；其余需宿主页面的 zu 扩展仍排除。
+      expect(capture.child!.getToolDefinition("todo_list")).toBeDefined();
+      expect(capture.child!.getToolDefinition("todo_add")).toBeDefined();
+      expect(capture.child!.getToolDefinition("ask_user_question")).toBeUndefined();
+      expect(capture.child!.getToolDefinition("visualize")).toBeUndefined();
+      // dispatch / list_agents 不在：excludeTools 两级规则兜底（装了扩展也
+      // 不能派发或列出）。
       expect(capture.child!.getToolDefinition("dispatch")).toBeUndefined();
       expect(capture.child!.getToolDefinition("list_agents")).toBeUndefined();
-      expect(capture.child!.getToolDefinition("todo_list")).toBeUndefined();
-      expect(capture.child!.getToolDefinition("ask_user_question")).toBeUndefined();
       // 官方内置扩展（tool_search）也不随子会话装载：这是 `noExtensions`
       // 路径的直接证据（主会话的官方装载见 extensions-smoke）。codemode
       // 本来就不注册，这里顺带确认它没有被别处装进来。
@@ -618,6 +634,168 @@ describe("真 SDK 子会话", () => {
       expect(messages.some((message) => message.role === "user")).toBe(true);
       expect(messages.some((message) => message.text.includes("child-ok"))).toBe(true);
     } finally {
+      provider.close();
+    }
+  }, 30_000);
+
+  test("名册带 per-run plan 投影：真子会话的计划只读现读，无计划缺席（issue_19 阶段 A）", async () => {
+    const root = tempDir("zu-subs-plan-");
+    const provider = startFakeProvider("text");
+    const previousStateDir = process.env.STEER_STATE_DIR;
+    const stateDir = join(root, "state");
+    process.env.STEER_STATE_DIR = stateDir;
+    try {
+      writeModels(join(root, "agent"), provider.port);
+      const manager = realManager(root, new FakeSession());
+      // 子会话 id 即 runId，计划落在 `<stateDir>/todos/<runId>.json`。这里直接写
+      // 计划存储模拟「子会话有一份计划」：投影的职责是只读现读它（真实产出链
+      // ——子会话 todos 工具写盘→投影可见——见下一例的阶段 A2 端到端）。
+      const plan: TodoFile = {
+        v: 1,
+        todos: [],
+        groups: [
+          {
+            id: "g-1",
+            title: "research",
+            todos: [
+              { id: "t-1", title: "fetch", status: "done", origin: "agent", summary: "done it", verification: "checked" },
+              { id: "t-2", title: "table", status: "in_progress", origin: "agent" },
+            ],
+          },
+        ],
+      };
+      const trimmed: TodoFile = {
+        v: 1,
+        todos: [],
+        groups: [
+          {
+            id: "g-1",
+            title: "research",
+            todos: [
+              { id: "t-1", title: "fetch", status: "done", origin: "agent" },
+              { id: "t-2", title: "table", status: "in_progress", origin: "agent" },
+            ],
+          },
+        ],
+      };
+      const run = manager.spawn("cap-real", "worker", "plan it");
+      writePlan(run.runId, plan, todosRoot(stateDir));
+      const settled = await manager.wait(run.runId);
+      await settle();
+      expect(settled?.status).toBe("settled");
+      // 真子会话已 dispose，计划文件仍在盘上：落定行仍只读现读投影（完成记录被裁）。
+      const row = manager.list({ captainId: "cap-real" }).find((entry) => entry.runId === run.runId)!;
+      expect(row.plan).toEqual(trimmed);
+      // 只读：名册查询绝不写子会话的计划存储。
+      const planFile = join(todosRoot(stateDir), `${run.runId}.json`);
+      const before = readFileSync(planFile, "utf8");
+      manager.list({ captainId: "cap-real" });
+      expect(readFileSync(planFile, "utf8")).toBe(before);
+      // 投影不属于记录：落定记录对象不带 plan（realManager 用内存名册，落盘索引
+      // 的「投影不落索引」断言见 subagents.test.ts 的单元用例）。
+      expect(settled?.plan).toBeUndefined();
+      // 无计划的子会话：如实缺席（UI 降级「无 plan」状态行）。
+      const bare = manager.spawn("cap-real", "worker", "no plan");
+      await manager.wait(bare.runId);
+      await settle();
+      expect(manager.list({ captainId: "cap-real" }).find((entry) => entry.runId === bare.runId)!.plan).toBeUndefined();
+    } finally {
+      if (previousStateDir === undefined) delete process.env.STEER_STATE_DIR;
+      else process.env.STEER_STATE_DIR = previousStateDir;
+      provider.close();
+    }
+  }, 30_000);
+
+  test("子会话真实产出计划：todos 工具写盘 → 名册投影可见（issue_3 阶段 A2 端到端）", async () => {
+    const root = tempDir("zu-subs-todos-");
+    const provider = startFakeProvider("todos");
+    const previousStateDir = process.env.STEER_STATE_DIR;
+    const stateDir = join(root, "state");
+    process.env.STEER_STATE_DIR = stateDir;
+    try {
+      writeModels(join(root, "agent"), provider.port);
+      const capture: { child?: AgentSession } = {};
+      const manager = realManager(root, new FakeSession(), capture);
+      const run = manager.spawn("cap-real", "worker", "research then table");
+
+      // 计划文件由真子会话的 todo_* 工具写下（不是测试模拟）：落点即阶段 A
+      // 投影的读取落点 `<stateDir>/todos/<runId>.json`（子会话 id 即 runId）。
+      const planFile = join(todosRoot(stateDir), `${run.runId}.json`);
+      await waitFor(() => existsSync(planFile), "child wrote its plan");
+      // 现读投影：文件一出现名册就能看见（运行中或落定后同一条只读现读路）。
+      const early = manager.list({ captainId: "cap-real" }).find((entry) => entry.runId === run.runId)!;
+      expect(early.plan).toBeDefined();
+
+      const settled = await manager.wait(run.runId);
+      await settle();
+      expect(settled?.status).toBe("settled");
+      expect(settled?.output).toBe("child-ok");
+      // 工具面：todos 真的装进了子会话（fake provider 的两次调用都成功了）。
+      expect(capture.child!.getToolDefinition("todo_write")).toBeDefined();
+      expect(capture.child!.getToolDefinition("todo_update")).toBeDefined();
+
+      // 盘上事实：todo_write 建组（显式步骤 id 照单收下）+ todo_update 置当前项。
+      const stored = JSON.parse(readFileSync(planFile, "utf8")) as TodoFile;
+      expect(stored.groups).toHaveLength(1);
+      expect(stored.groups[0]!.title).toBe("research");
+      expect(stored.groups[0]!.todos.map((todo) => [todo.id, todo.status])).toEqual([
+        ["t-fetch", "in_progress"],
+        ["t-table", "pending"],
+      ]);
+
+      // 名册投影：与 TodoFile 同构、裁到 id/标题/状态/来源（完成记录不进名册）。
+      const row = manager.list({ captainId: "cap-real" }).find((entry) => entry.runId === run.runId)!;
+      expect(row.plan).toEqual({
+        v: 1,
+        todos: [],
+        groups: [
+          {
+            id: "g-1",
+            title: "research",
+            todos: [
+              { id: "t-fetch", title: "fetch", status: "in_progress", origin: "agent" },
+              { id: "t-table", title: "table", status: "pending", origin: "agent" },
+            ],
+          },
+        ],
+      });
+      // 投影不属于记录：落定对象不带 plan（不落索引的单元断言见 subagents.test.ts）。
+      expect(settled?.plan).toBeUndefined();
+      // 只读纪律：名册查询绝不写子会话的计划存储。
+      const before = readFileSync(planFile, "utf8");
+      manager.list({ captainId: "cap-real" });
+      expect(readFileSync(planFile, "utf8")).toBe(before);
+    } finally {
+      if (previousStateDir === undefined) delete process.env.STEER_STATE_DIR;
+      else process.env.STEER_STATE_DIR = previousStateDir;
+      provider.close();
+    }
+  }, 30_000);
+
+  test("只读代理（scout 白名单）不产出计划：todo_* 被定义的 tools 白名单滤掉，投影缺席", async () => {
+    const root = tempDir("zu-subs-readonly-");
+    const provider = startFakeProvider("text");
+    const previousStateDir = process.env.STEER_STATE_DIR;
+    const stateDir = join(root, "state");
+    process.env.STEER_STATE_DIR = stateDir;
+    try {
+      writeModels(join(root, "agent"), provider.port);
+      const capture: { child?: AgentSession } = {};
+      const manager = realManager(root, new FakeSession(), capture);
+      const run = manager.spawn("cap-real", "scout", "look around");
+      const settled = await manager.wait(run.runId);
+      await settle();
+      expect(settled?.status).toBe("settled");
+      // 扩展装了（todos 随子会话装配），但 scout 的只读白名单是工具面的唯一
+      // 权威：todo_* 注册了也被滤掉，read 仍在。
+      expect(capture.child!.getToolDefinition("todo_list")).toBeUndefined();
+      expect(capture.child!.getToolDefinition("read")).toBeDefined();
+      // 无计划文件 → 投影如实缺席（页面降级「无 plan」状态行）。
+      expect(existsSync(join(todosRoot(stateDir), `${run.runId}.json`))).toBe(false);
+      expect(manager.list({ captainId: "cap-real" }).find((entry) => entry.runId === run.runId)!.plan).toBeUndefined();
+    } finally {
+      if (previousStateDir === undefined) delete process.env.STEER_STATE_DIR;
+      else process.env.STEER_STATE_DIR = previousStateDir;
       provider.close();
     }
   }, 30_000);

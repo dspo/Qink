@@ -164,8 +164,10 @@ export function Glyph(props: { name: GlyphName; size?: number; tint?: string }) 
 
 // --- 动效与阴影（ui.tsx 原样） -------------------------------------------------
 
-/** 用户要求减少动效时为真（nsh 的 reduceMotion：系统偏好的 signal） */
-const reducedMotion = signal(
+/** 用户要求减少动效时为真（nsh 的 reduceMotion：系统偏好的 signal）。
+ * 导出 backing signal 作测试缝（照 i18n setLocale 先例）：happy-dom 的
+ * matchMedia 每次返回新对象、change 监听够不着，测试直接驱动 .value。 */
+export const reducedMotion = signal(
   typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches,
 );
 if (typeof matchMedia === "function") {

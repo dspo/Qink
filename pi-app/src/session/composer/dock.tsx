@@ -5,13 +5,14 @@
  * 列宽是另一个独立决定。
  *
  * 停靠顺序是 proximity 阶梯（近→远 = 下→上，本项目决定，不再沿 nsh 现状）：
- * SubagentSection（环境背景）→ PlanSection（当前工作）→ QueueSection（待发内容）
- * → 输入道。proximity = 与下一次发送的关系强度：待发内容最近，当前工作其次，
- * 环境背景最远；新 bar 按关系强度归档，不投票。AskCard 不是 bar（阻塞作答
+ * AgentPlanSection（当前工作＋环境背景，1207 issue_3 合并节）→ QueueSection
+ * （待发内容）→ 输入道。proximity = 与下一次发送的关系强度：待发内容最近，
+ * 当前工作其次；新 bar 按关系强度归档，不投票。AskCard 不是 bar（阻塞作答
  * 属于输入道 L0），在 input.tsx 的发丝线之下渲染。
  *
- * 三节统一折叠节语法（section.tsx），侧栏抽屉已退役——计划编辑、run 转录、
- * 派发全部内迁展开体。风琴纪律：任意时刻至多一节展开。
+ * 节统一折叠节语法（section.tsx），侧栏抽屉已退役——计划编辑、run 转录、
+ * 派发全部内迁展开体。风琴纪律：任意时刻至多一节展开。plan bar × subagents bar
+ * 已合并为按 Agent 分组的一节（预算两格回收一格）。
  * 发丝线不挪：仍是 ChatComposer 自己的 borderTop，正好列宽，节堆在线上方。
  */
 import { useEffect, useState } from "react";
@@ -21,8 +22,7 @@ import { composerFor, setOpenSection } from "../../store/composer";
 import { stagingFor } from "../../store/sessions";
 import { ChatComposer } from "./input";
 import { QueueSection } from "./bars/queue";
-import { PlanSection, planSectionVisible } from "./bars/plan";
-import { SubagentSection, subagentSectionVisible } from "./bars/subagents";
+import { AgentPlanSection, agentPlanSectionVisible } from "./bars/agent-plan";
 
 /** 列宽唯一真相源。不变量：只有 dock 持有列宽；bar/输入组件不写 maxWidth/alignSelf */
 export const COMPOSER_COLUMN = { width: "100%", maxWidth: 820, alignSelf: "center" } as const;
@@ -46,7 +46,7 @@ export function ComposerDock(props: {
   // 风琴归 store（提交 3）：openSection 单值即「至多一节展开」的类型化表达，
   // per-session、入列回执同一笔写入。队列空即退场由 setStagingEntries 收口。
   const open = composerFor(props.sessionId).openSection;
-  const toggle = (section: "plan" | "subagents" | "queue") =>
+  const toggle = (section: "plan" | "queue") =>
     setOpenSection(props.sessionId, open === section ? null : section);
   // 视口高（resize 随动）：预算的输入
   const [vh, setVh] = useState(() => window.innerHeight);
@@ -57,14 +57,13 @@ export function ComposerDock(props: {
   }, []);
   const visibleCount =
     (stagingFor(props.sessionId).entries.length > 0 ? 1 : 0) +
-    (planSectionVisible(props.sessionId, open === "plan") ? 1 : 0) +
-    (subagentSectionVisible(props.sessionId, open === "subagents") ? 1 : 0);
+    (agentPlanSectionVisible(props.sessionId, open === "plan") ? 1 : 0);
   // 地板只看刚性开销（摘要行 + 间距）：底栏是展开后才有的开销，若计入
   // barsFit，「展开的动作本身让预算掉 38」会判据自否——特定视口下点摘要
   // 立刻被 effect 清回 null（死点击）。底栏从体预算里扣，不否决展开。
   const summaries = visibleCount * SUMMARY_H + Math.max(0, visibleCount - 1) * GAP;
   const raw = vh * BAR_RATIO - summaries;
-  const footer = open === "plan" || open === "subagents" ? FOOTER_H : 0;
+  const footer = open === "plan" ? FOOTER_H : 0;
   const bodyMax = Math.min(BODY_CAP, Math.max(BODY_FLOOR, raw - footer));
   const barsFit = raw >= BODY_FLOOR;
   // 地板：预算装不下一个体时自动收起（只留摘要）；开合单值归 null
@@ -77,13 +76,12 @@ export function ComposerDock(props: {
       <View style={{ ...COMPOSER_COLUMN, gap: 8 }}>
         {showBars ? (
           <>
-            <SubagentSection
+            <AgentPlanSection
               sessionId={props.sessionId}
-              open={open === "subagents"}
-              onToggle={() => toggle("subagents")}
+              open={open === "plan"}
+              onToggle={() => toggle("plan")}
               bodyMax={bodyMax}
             />
-            <PlanSection sessionId={props.sessionId} open={open === "plan"} onToggle={() => toggle("plan")} bodyMax={bodyMax} />
             <QueueSection sessionId={props.sessionId} bodyMax={bodyMax} />
           </>
         ) : null}
