@@ -54,7 +54,12 @@ export async function pipeline(ctx: Ctx): Promise<{ result: string; dmg: string 
   await runner.run("bun install: thinkingjs (frozen-lockfile)", ["bun", "install", "--frozen-lockfile"], { cwd: `${root}/src/thinking` });
   const conf = await runner.run(
     "cmake configure: Release/Ninja, fetch C++ dependencies",
-    ["cmake", "-B", cfg.buildDir, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release"],
+    [
+      "cmake", "-B", cfg.buildDir, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release",
+      // 离线/拦截网络绕障：FETCHCONTENT_SOURCE_DIR_<NAME> 只读复用既有源码树
+      //（同 pin 上游），经 STEER_CMAKE_EXTRA_ARGS 注入（空格分隔），缺省空不影响在线路径
+      ...(process.env.STEER_CMAKE_EXTRA_ARGS?.split(" ").filter(Boolean) ?? []),
+    ],
   );
   // 把 configure 日志里的 FetchContent 下载步提炼成依赖名子行（深层依赖噪音不刷屏）
   const deps = [
