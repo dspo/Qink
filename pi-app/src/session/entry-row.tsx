@@ -1,7 +1,8 @@
 /**
  * 用户的话是带 vivid 左竖条的
- * 整宽横幅，回复是思考折叠在其上的 Markdown，工具调用是带底纹的文本块，通知
- * 是一行 faint。列表按条目 id 键控行；流式草稿是末行、带光标。
+ * 整宽横幅，subagent 交付复用同一横幅、左竖条改绿（issue_7），回复是思考
+ * 折叠在其上的 Markdown，工具调用是带底纹的文本块，通知是一行 faint。
+ * 列表按条目 id 键控行；流式草稿是末行、带光标。
  *
  * 本线的增补（坑清单 docs/pi-harness-pitfalls.md §2「超大会话内容」，Pi 上游
  * #12416 的先例）：单条助手文本超过上限时只渲染开头、给「显示全部」的展开。
@@ -16,7 +17,7 @@ import { SHEET_FONT, SHEET_MONO } from "../ui/fonts";
 import { K, t } from "../ui/i18n";
 import { token } from "../ui/tokens";
 import { Markdown, type MarkdownStyles } from "../markdown";
-import { entryText, type Entry, type UserEntry } from "../store/transcript";
+import { entryText, type Entry } from "../store/transcript";
 import { imageDataUri } from "./attachments";
 import { ImageLightbox } from "./image-lightbox";
 import { CopyButton } from "./copy-button";
@@ -60,8 +61,8 @@ export function EntryRow(props: { entry: () => Entry; streaming: () => boolean; 
   const entry = () => props.entry();
   return (
     <>
-      <If when={entry().kind === "user"}>
-        <UserBanner entry={entry as () => Entry & { kind: "user" }} />
+      <If when={entry().kind === "user" || entry().kind === "subagent"}>
+        <UserBanner entry={entry as () => Entry & { kind: "user" | "subagent" }} />
       </If>
       <If when={entry().kind === "tool"}>
         <ToolBlock entry={entry as () => Entry & { kind: "tool" }} isLast={props.isLast} />
@@ -101,29 +102,51 @@ const BODY_STYLES: MarkdownStyles = {
  * 打开看图面（image-lightbox.tsx：缩放、平移、多图切换）。图片只吃内存里
  * 的 base64 data URI（不出网），也不进 Markdown/DOMPurify 管线——它本来
  * 就是受信的本地字节。
+ *
+ * subagent 交付（issue_7）复用同一横幅：能力同款（Markdown/复制/图片），
+ * 仅左缘竖条改绿（token("up")，与名册「已交付」同色）区分来源，并在正文
+ * 上方带一行轻量来源签（子代理 · 运行 id）——仅绿边看不出是哪个 subagent。
+ * 批注引用是用户发送道的事实，subagent 行没有 quotes。
  */
-function UserBanner(props: { entry: () => Entry & { kind: "user" } }) {
+function UserBanner(props: { entry: () => Entry & { kind: "user" | "subagent" } }) {
   const entry = () => props.entry();
+  const subagent = () => entry().kind === "subagent";
   const images = () => (entry().images ?? []).filter((image) => imageDataUri(image));
-  const quotes = () => entry().quotes ?? [];
+  const quotes = () => {
+    const row = entry();
+    return row.kind === "user" ? (row.quotes ?? []) : [];
+  };
+  // 来源签：单运行给运行 id（正文标题里有代理名），批交付给运行数；旧消息无 details 只落来源词
+  const sourceLabel = () => {
+    const row = entry();
+    const runs = row.kind === "subagent" ? (row.runs ?? []) : [];
+    if (runs.length === 1) return `${t(K.session.subagentSource)} · ${runs[0]}`;
+    if (runs.length > 1) return t(K.session.subagentSourceRuns, { count: runs.length });
+    return t(K.session.subagentSource);
+  };
   // 复制口径：带批注的复制全文（可见正文＋userselect 尾块，与线上文本同构）；
   // quotes-only 亦有可复制内容，复制钮照画（纯图片才不画）
   const copyText = () => (quotes().length > 0 ? appendUserSelectTail(entry().text, quotes()) : entry().text);
   const enlarged = useSignal<number | null>(null);
   return (
     <View
-      testID="user-message"
+      testID={subagent() ? "subagent-message" : "user-message"}
       class="rounded-md bg-muted"
       accessibilityLabel={entry().text || (images().length > 0 ? t(K.session.imageAttachment) : quotes().length > 0 ? t(K.selections.historyTitle) : "")}
       style={{
         borderRadius: 6,
         borderLeftWidth: 3,
-        borderLeftColor: token("primary"),
+        borderLeftColor: token(subagent() ? "up" : "primary"),
         paddingVertical: 8,
         paddingHorizontal: 12,
         gap: 6,
       }}
     >
+      <If when={subagent()}>
+        <Text testID="subagent-source" class="text-[11px] leading-[16px] text-faint" style={{ fontFamily: SHEET_FONT }}>
+          {sourceLabel()}
+        </Text>
+      </If>
       <If when={images().length > 0}>
         <View testID="user-images" class="flex flex-row flex-wrap items-start gap-1.5">
           {images().map((image, index) => (
@@ -151,8 +174,8 @@ function UserBanner(props: { entry: () => Entry & { kind: "user" } }) {
       {/* 纯图片的消息没有可复制的文字：复制按钮不画 */}
       <If when={!!entry().text || quotes().length > 0}>
         <CopyButton
-          testID="user-copy"
-          flashKey={() => `user:${entry().id}`}
+          testID={subagent() ? "subagent-copy" : "user-copy"}
+          flashKey={() => `${entry().kind}:${entry().id}`}
           label={t(K.session.copy)}
           text={copyText}
           offset={-2}
@@ -177,8 +200,11 @@ function UserBanner(props: { entry: () => Entry & { kind: "user" } }) {
  * 编号（=发送时的作用域位置）+ 引用原文 + 评论（用户自己的话，加重）。
  * 历史只读：编辑只发生在发送前（composer chip 行），历史行不再提供编辑入口。
  */
-function UserQuotes(props: { entry: () => UserEntry }) {
-  const quotes = () => props.entry().quotes ?? [];
+function UserQuotes(props: { entry: () => Entry & { kind: "user" | "subagent" } }) {
+  const quotes = () => {
+    const row = props.entry();
+    return row.kind === "user" ? (row.quotes ?? []) : [];
+  };
   return (
     <If when={quotes().length > 0}>
       <View testID="user-quotes" class="flex flex-col" style={{ gap: 2 }}>

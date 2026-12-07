@@ -1795,9 +1795,11 @@ async function visualizeBody(session, opts) {
 /**
  * subagents: 正文：种入 running+settled 两份运行（zu.dispatch/zu.delivery 条目
  * 经 entry_appended 触发页面名册刷新——不轮询）。完成结果照真实后端走
- * zu.subagent.completion 自定义消息：message_end 到页面（role custom，通知
- * 泳道渲染），custom_message 条目经 appendEntry 落账（真实 Pi 的 custom_message
- * 不发 entry_appended，快照恢复时同一事实）。随后收尾文本。
+ * zu.subagent.completion 自定义消息：message_end 到页面（role custom，subagent
+ * 横幅泳道渲染，issue_7），custom_message 条目经 appendEntry 落账（真实 Pi 的
+ * custom_message 不发 entry_appended，快照恢复时同一事实）。details.runs 两路
+ * 同带（照 pi-harness/src/subagents.ts 的 sendMessage：来源运行 id 随消息走）。
+ * 随后收尾文本。
  */
 async function subagentsBody(session, opts) {
   session.seedSubagents();
@@ -1806,6 +1808,7 @@ async function subagentsBody(session, opts) {
     customType: "zu.subagent.completion",
     content: [{ type: "text", text: SUBAGENTS_COMPLETION_TEXT }],
     display: true,
+    details: { runs: [SUBAGENTS_RUN_SETTLED] },
     timestamp: Date.now(),
   };
   session.outEvent({ type: "message_start", message: completionMessage });

@@ -299,7 +299,7 @@ describe("快照与当前分支", () => {
     expect((state.entries[0] as unknown as { kind: "note"; text: string }).text).toBe("记得喝水");
   });
 
-  test("role custom 的 message_end（如 zu.subagent.completion）成 note 行；display:false 与空文本不成行", () => {
+  test("role custom 的 message_end：zu.subagent.completion 成 subagent 横幅行，其余 custom 仍成 note；display:false 与空文本不成行", () => {
     // 完成结果是扩展 sendMessage 的自定义消息：message_start/message_end 到达
     //（对照 agent-session.js 的 _appendCustomMessage），不经 entry_appended
     const message = {
@@ -307,17 +307,29 @@ describe("快照与当前分支", () => {
       customType: "zu.subagent.completion",
       content: [{ type: "text", text: "Subagent results:\n\n## run-1 · scout · settled" }],
       display: true,
+      details: { runs: ["run-1"] },
       timestamp: 1764200123456,
     };
     let state = reduceEvent(emptyTranscript(), { type: "message_end", message } as JsonAgentSessionEvent);
     expect(state.entries.length).toBe(1);
-    const row = state.entries[0] as unknown as { kind: "note"; id: string; text: string };
-    expect(row.kind).toBe("note");
+    const row = state.entries[0] as unknown as { kind: "subagent"; id: string; text: string; runs?: string[]; pi?: { at?: number; settled?: boolean } };
+    expect(row.kind).toBe("subagent");
     expect(row.text).toContain("run-1 · scout · settled");
     expect(row.id).toBe("custom:zu.subagent.completion:1764200123456");
+    // 来源运行 id 从 details.runs 搬运；消息 timestamp 进 pi.at
+    expect(row.runs).toEqual(["run-1"]);
+    expect(row.pi?.at).toBe(1764200123456);
+    expect(row.pi?.settled).toBe(true);
     // 同一条消息重复到达（重放）：按 id 幂等
     state = reduceEvent(state, { type: "message_end", message } as JsonAgentSessionEvent);
     expect(state.entries.length).toBe(1);
+    // 非 subagent 道的 custom 消息保持通知泳道（issue_7 边界）
+    const notice = reduceEvent(emptyTranscript(), {
+      type: "message_end",
+      message: { ...message, customType: "zu/notice", content: [{ type: "text", text: "记得喝水" }] },
+    } as JsonAgentSessionEvent);
+    expect(notice.entries.length).toBe(1);
+    expect(notice.entries[0]?.kind).toBe("note");
     // display:false 与空文本不渲染（快照条目路径同款约定）
     const quiet = reduceEvent(emptyTranscript(), {
       type: "message_end",
@@ -331,15 +343,66 @@ describe("快照与当前分支", () => {
     expect(empty.entries.length).toBe(0);
   });
 
-  test("重载合并：重放过的 custom 消息 note 与快照的 custom_message 条目同文不翻倍", () => {
-    // 在途一轮重放的 message_end（role custom）→ 实时 note（本地 id）；
+  test("快照 custom_message：zu.subagent.completion 成 subagent 横幅行（带 entryId 与 runs），其余 custom 仍成 note", () => {
+    const completion: SessionEntry = {
+      type: "custom_message",
+      id: entryId(),
+      parentId: null,
+      timestamp: "2026-11-27T00:00:00.000Z",
+      customType: "zu.subagent.completion",
+      content: [{ type: "text", text: "Subagent results:\n\n## run-2 · worker · settled\nOutput:\ndone" }],
+      display: true,
+      details: { runs: ["run-2"] },
+    } as unknown as SessionEntry;
+    const notice: SessionEntry = {
+      type: "custom_message",
+      id: entryId(),
+      parentId: completion.id,
+      timestamp: "2026-11-27T00:00:01.000Z",
+      customType: "zu/notice",
+      content: "记得喝水",
+      display: true,
+    } as unknown as SessionEntry;
+    const hidden: SessionEntry = {
+      type: "custom_message",
+      id: entryId(),
+      parentId: notice.id,
+      timestamp: "2026-11-27T00:00:02.000Z",
+      customType: "zu.subagent.completion",
+      content: "不显示",
+      display: false,
+    } as unknown as SessionEntry;
+    let state = emptyTranscript();
+    for (const row of visibleBranch([completion, notice, hidden], hidden.id)) state = reduceEntry(state, row);
+    expect(state.entries.map((row) => row.kind)).toEqual(["subagent", "note"]);
+    const banner = state.entries[0] as unknown as { id: string; runs?: string[]; pi?: { entryId?: string } };
+    expect(banner.id).toBe(completion.id);
+    expect(banner.runs).toEqual(["run-2"]);
+    expect(banner.pi?.entryId).toBe(completion.id);
+    // 旧消息没有 details.runs：来源签降级为仅来源词，行照成
+    const legacy: SessionEntry = {
+      type: "custom_message",
+      id: entryId(),
+      parentId: null,
+      timestamp: "2026-11-27T00:00:03.000Z",
+      customType: "zu.subagent.completion",
+      content: "Subagent results:\n\n## run-3 · scout · settled",
+      display: true,
+    } as unknown as SessionEntry;
+    const legacyState = reduceEntry(emptyTranscript(), legacy);
+    expect(legacyState.entries[0]?.kind).toBe("subagent");
+    expect((legacyState.entries[0] as unknown as { runs?: string[] }).runs).toBeUndefined();
+  });
+
+  test("重载合并：重放过的 subagent 交付与快照的 custom_message 条目同文不翻倍，绿缘横幅仍在", () => {
+    // 在途一轮重放的 message_end（role custom）→ 实时 subagent 行（本地 id）；
     // 快照的 custom_message 条目（entry id）→ 同一事实的另一行。两条路没有
     // 共同的身份键（条目不带消息的数值 timestamp），合并按同文去重
     const completionText = "Subagent results:\n\n## run-1 · scout · settled";
     let live = emptyTranscript();
     live = reduceEvent(live, {
       type: "message_end",
-      message: { role: "custom", customType: "zu.subagent.completion", content: [{ type: "text", text: completionText }], display: true, timestamp: 1764200123456 },
+      message: { role: "custom", customType: "zu.subagent.completion", content: [{ type: "text", text: completionText }], display: true, details: { runs: ["run-1"] }, timestamp: 1764200123456 },
     } as JsonAgentSessionEvent);
     const entry: SessionEntry = {
       type: "custom_message",
@@ -348,6 +411,29 @@ describe("快照与当前分支", () => {
       timestamp: "2026-11-27T00:00:00.000Z",
       customType: "zu.subagent.completion",
       content: [{ type: "text", text: completionText }],
+      display: true,
+      details: { runs: ["run-1"] },
+    } as unknown as SessionEntry;
+    const merged = mergeSnapshot(live, visibleBranch([entry], entry.id));
+    const banners = merged.entries.filter((row) => row.kind === "subagent");
+    expect(banners.length).toBe(1);
+    expect((banners[0] as unknown as { runs?: string[] }).runs).toEqual(["run-1"]);
+    expect(merged.entries.some((row) => row.kind === "note")).toBe(false);
+  });
+
+  test("重载合并：非 subagent 道的 custom 通知同文去重现状不变", () => {
+    let live = emptyTranscript();
+    live = reduceEvent(live, {
+      type: "message_end",
+      message: { role: "custom", customType: "zu/notice", content: [{ type: "text", text: "记得喝水" }], display: true, timestamp: 1764200123456 },
+    } as JsonAgentSessionEvent);
+    const entry: SessionEntry = {
+      type: "custom_message",
+      id: entryId(),
+      parentId: null,
+      timestamp: "2026-11-27T00:00:00.000Z",
+      customType: "zu/notice",
+      content: "记得喝水",
       display: true,
     } as unknown as SessionEntry;
     const merged = mergeSnapshot(live, visibleBranch([entry], entry.id));

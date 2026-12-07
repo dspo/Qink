@@ -829,3 +829,210 @@ describe("quotes-only 用户横幅", () => {
     expect(page.queryByTestId("user-copy")).not.toBeNull();
   });
 });
+
+describe("subagent 交付横幅（issue_7）", () => {
+  const COMPLETION_TEXT = "Subagent results:\n\n## run-1 · scout · settled\nTask: find it\nOutput:\ndone";
+
+  /** 快照的 custom_message 条目（harness dispatchExtension 的 sendMessage 落盘同形） */
+  function completionEntry(parentId: string | null, overrides: Record<string, unknown> = {}): { id: string } & Record<string, unknown> {
+    entrySeq += 1;
+    return {
+      type: "custom_message",
+      id: `entry_${entrySeq}`,
+      parentId,
+      timestamp: "2026-11-27T00:00:00.000Z",
+      customType: "zu.subagent.completion",
+      content: [{ type: "text", text: COMPLETION_TEXT }],
+      display: true,
+      details: { runs: ["run-1"] },
+      ...overrides,
+    };
+  }
+
+  /** user → assistant → subagent 交付的快照（重载/快照回放路径） */
+  async function mountWithCompletion() {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    bindBridge(bridge);
+    const user = messageEntry("user", "问题", null);
+    const assistant = messageEntry("assistant", [{ type: "text", text: "答复" }], user.id);
+    const completion = completionEntry(assistant.id);
+    respond(bridge, "get_state", STATE_DATA);
+    respond(bridge, "get_entries", { entries: [user, assistant, completion], leafId: completion.id });
+    await tick();
+    const page = render(<ChatView id={SESSION} />);
+    await act(async () => {
+      await tick();
+    });
+    return { bridge, page };
+  }
+
+  test("快照回放：交付成绿缘横幅——Markdown 管线、来源签、复制钮齐备，与 user 蓝紫缘一眼可分", async () => {
+    const { page } = await mountWithCompletion();
+    const banner = page.getByTestId("subagent-message");
+    // 左缘绿（up 令牌）；user 横幅仍是 primary 蓝紫——现状不变
+    expect(banner.style.borderLeftColor).toBe("var(--up)");
+    expect(page.getByTestId("user-message").style.borderLeftColor).toBe("var(--primary)");
+    // 来源签：来源词 + 运行 id（轻量 Text，不新造组件）
+    const source = page.getByTestId("subagent-source");
+    expect(source.textContent).toContain("子代理");
+    expect(source.textContent).toContain("run-1");
+    // Markdown 管线：## 段落标题渲染成 h2（不是纯文本细行）
+    expect(banner.querySelector("h2")?.textContent).toContain("run-1 · scout · settled");
+    // 长 URL 折行契约同享：根容器 overflow-wrap anywhere
+    expect(banner.querySelector<HTMLElement>(".md-root")!.style.overflowWrap).toBe("anywhere");
+    // 复制钮就位；交付不再落 note 通知泳道
+    expect(page.queryByTestId("subagent-copy")).not.toBeNull();
+    expect(page.queryByTestId("session-note")).toBeNull();
+    // 行序：user → assistant → subagent 横幅
+    const rows = page.container.querySelectorAll("[data-testid=user-message],[data-testid=assistant-markdown],[data-testid=subagent-message]");
+    expect(Array.from(rows).map((row) => row.getAttribute("data-testid"))).toEqual([
+      "user-message",
+      "assistant-markdown",
+      "subagent-message",
+    ]);
+  });
+
+  test("长 URL 折行契约同享：不可断行长 URL 在横幅内成链接且根容器声明 anywhere", async () => {
+    const url = `https://example.invalid/${"a".repeat(240)}`;
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    bindBridge(bridge);
+    const user = messageEntry("user", "问题", null);
+    const completion = completionEntry(user.id, { content: [{ type: "text", text: `Output:\n${url}` }] });
+    respond(bridge, "get_state", STATE_DATA);
+    respond(bridge, "get_entries", { entries: [user, completion], leafId: completion.id });
+    await tick();
+    const page = render(<ChatView id={SESSION} />);
+    await act(async () => {
+      await tick();
+    });
+    const banner = page.getByTestId("subagent-message");
+    expect(banner.querySelector("a")?.getAttribute("href")).toBe(url);
+    expect(banner.querySelector<HTMLElement>(".md-root")!.style.overflowWrap).toBe("anywhere");
+  });
+
+  test("复制钮复制原始文本（Markdown 源码保真），闪成已复制", async () => {
+    const { page } = await mountWithCompletion();
+    // 剪贴板桩：捕获写入文本（copyText 走 navigator.clipboard.writeText）
+    const original = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+    const captured: { text: string | null } = { text: null };
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: async (text: string) => void (captured.text = text) },
+    });
+    try {
+      fireEvent.click(page.getByTestId("subagent-copy"));
+      await act(async () => {
+        await tick();
+      });
+      expect(captured.text).toBe(COMPLETION_TEXT);
+      expect(page.getByTestId("subagent-copy").getAttribute("aria-label")).toBe("已复制");
+    } finally {
+      if (original) Object.defineProperty(navigator, "clipboard", original);
+      else Reflect.deleteProperty(navigator, "clipboard");
+    }
+  });
+
+  test("实时 message_end：交付横幅即刻出现（与快照路径同形）", async () => {
+    const { bridge, page } = await mountLoaded("问题", "答复", false);
+    act(() =>
+      event(bridge, {
+        type: "message_end",
+        message: {
+          role: "custom",
+          customType: "zu.subagent.completion",
+          content: [{ type: "text", text: COMPLETION_TEXT }],
+          display: true,
+          details: { runs: ["run-1"] },
+          timestamp: 1764200123456,
+        },
+      }),
+    );
+    const banner = page.getByTestId("subagent-message");
+    expect(banner.style.borderLeftColor).toBe("var(--up)");
+    expect(banner.textContent).toContain("run-1 · scout · settled");
+    expect(page.getByTestId("subagent-source").textContent).toContain("run-1");
+    expect(page.queryByTestId("session-note")).toBeNull();
+  });
+
+  test("在途重载时序：事件行先到、快照后到——同一交付不翻倍，绿缘横幅仍在", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    bindBridge(bridge);
+    const user = messageEntry("user", "问题", null);
+    const assistant = messageEntry("assistant", [{ type: "text", text: "答复" }], user.id);
+    const completion = completionEntry(assistant.id);
+    // 在途一轮重放：message_end 先于快照应答到达
+    act(() =>
+      event(bridge, {
+        type: "message_end",
+        message: {
+          role: "custom",
+          customType: "zu.subagent.completion",
+          content: [{ type: "text", text: COMPLETION_TEXT }],
+          display: true,
+          details: { runs: ["run-1"] },
+          timestamp: 1764200123456,
+        },
+      }),
+    );
+    respond(bridge, "get_state", STATE_DATA);
+    respond(bridge, "get_entries", { entries: [user, assistant, completion], leafId: completion.id });
+    await tick();
+    const page = render(<ChatView id={SESSION} />);
+    await act(async () => {
+      await tick();
+    });
+    expect(page.queryAllByTestId("subagent-message").length).toBe(1);
+    expect(page.getByTestId("subagent-message").style.borderLeftColor).toBe("var(--up)");
+  });
+
+  test("批交付来源签给运行数；旧消息无 details 只落来源词", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    bindBridge(bridge);
+    const user = messageEntry("user", "问题", null);
+    const batch = completionEntry(user.id, {
+      content: [{ type: "text", text: "Subagent results:\n\n## run-1 · scout · settled\n\n## run-2 · worker · settled" }],
+      details: { runs: ["run-1", "run-2"] },
+    });
+    const legacy = completionEntry(batch.id, { details: undefined });
+    respond(bridge, "get_state", STATE_DATA);
+    respond(bridge, "get_entries", { entries: [user, batch, legacy], leafId: legacy.id });
+    await tick();
+    const page = render(<ChatView id={SESSION} />);
+    await act(async () => {
+      await tick();
+    });
+    const sources = page.queryAllByTestId("subagent-source");
+    expect(sources.length).toBe(2);
+    expect(sources[0]!.textContent).toBe("子代理 · 2 个运行");
+    expect(sources[1]!.textContent).toBe("子代理");
+  });
+
+  test("其它 custom 通知保持 note 泳道；display:false 的交付不渲染", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    bindBridge(bridge);
+    const user = messageEntry("user", "问题", null);
+    const completion = completionEntry(user.id);
+    entrySeq += 1;
+    const notice = {
+      type: "custom_message",
+      id: `entry_${entrySeq}`,
+      parentId: completion.id,
+      timestamp: "2026-11-27T00:00:01.000Z",
+      customType: "zu/notice",
+      content: "记得喝水",
+      display: true,
+    };
+    const hidden = completionEntry(notice.id, { display: false, content: "不显示" });
+    respond(bridge, "get_state", STATE_DATA);
+    respond(bridge, "get_entries", { entries: [user, completion, notice, hidden], leafId: hidden.id });
+    await tick();
+    const page = render(<ChatView id={SESSION} />);
+    await act(async () => {
+      await tick();
+    });
+    // 通知细行照旧；交付横幅只有一条（hidden 不渲染）
+    expect(page.getByTestId("session-note").textContent).toContain("记得喝水");
+    expect(page.queryAllByTestId("subagent-message").length).toBe(1);
+    expect(page.container.textContent).not.toContain("不显示");
+  });
+});

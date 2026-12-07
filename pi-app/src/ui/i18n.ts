@@ -189,6 +189,9 @@ export const K = {
     /** 单条上限（本仓库补的键， 没有）：超长助手文本只渲染开头 */
     entryClipNote: "app.session.entryClipNote",
     entryShowAll: "app.session.entryShowAll",
+    /** subagent 交付横幅的来源签（issue_7）：来源词 + 运行 id / 运行数 */
+    subagentSource: "app.session.subagentSource",
+    subagentSourceRuns: "app.session.subagentSourceRuns",
     /** 图片附件（本仓库补的键）：composer 的粘贴/拖拽与用户横幅的图片渲染 */
     imageAttachment: "app.session.imageAttachment",
     imageRemove: "app.session.imageRemove",

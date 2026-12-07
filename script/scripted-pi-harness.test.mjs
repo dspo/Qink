@@ -1290,12 +1290,15 @@ describe("scripted-pi-harness", () => {
     expect(completions[0].payload.message.customType).toBe("zu.subagent.completion");
     expect(completions[0].payload.message.display).toBe(true);
     expect(completions[0].payload.message.content[0].text).toBe(SUBAGENTS_COMPLETION_TEXT);
+    // 来源运行 id 两路同带（横幅来源签的素材，issue_7）
+    expect(completions[0].payload.message.details).toEqual({ runs: [SUBAGENTS_RUN_SETTLED] });
     harness.letter("s1", { id: "2", type: "get_entries" });
     const snapshot = (await harness.nextResponse("2")).payload.data.entries.filter(
       (e) => e.type === "custom_message" && e.customType === "zu.subagent.completion",
     );
     expect(snapshot).toHaveLength(1);
     expect(snapshot[0].content[0].text).toBe(SUBAGENTS_COMPLETION_TEXT);
+    expect(snapshot[0].details).toEqual({ runs: [SUBAGENTS_RUN_SETTLED] });
     // 收尾文本在最后
     const assistantEnds = harness
       .frameAll((f) => f.payload.type === "message_end" && f.payload.message.role === "assistant")

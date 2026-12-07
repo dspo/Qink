@@ -1,6 +1,6 @@
 /**
  * 转录的行模型与归约：Pi 的线上消息（会话条目 + 事件流）进，行出。
- * 行形状：UserEntry / AssistantEntry / ToolEntry / NoteEntry /
+ * 行形状：UserEntry / AssistantEntry / ToolEntry / NoteEntry / SubagentEntry /
  * TranscriptDraft / TranscriptState。归约是纯函数：快照重放（visibleBranch 逐条 reduceEntry）与实时事件
  * （reduceEvent）走同一条路，落进行里的就是线上说的。
  *
@@ -118,7 +118,7 @@ export interface ToolEntry {
   meta?: ToolMeta;
 }
 
-/** 一条通知（notify 请求、压缩摘要、分支摘要、custom_message 的转录泳道） */
+/** 一条通知（notify 请求、压缩摘要、分支摘要、非 subagent 道 custom_message 的转录泳道） */
 export interface NoteEntry {
   kind: "note";
   id: string;
@@ -127,6 +127,23 @@ export interface NoteEntry {
   /** 来源标识：compaction＝压缩摘要（note 泳道内加压缩标识渲染，不新造泳道）；
    * 缺省是普通通知。快照重放与 entry_appended 走同一归约，两条路同标记 */
   source?: "compaction";
+}
+
+/**
+ * 一条 subagent 交付（`zu.subagent.completion` 自定义消息，issue_7）：它是
+ * 一条正式消息而不是通知——与用户消息同横幅形态（Markdown/复制/图片同款），
+ * 左缘绿条区分来源。独立 kind 而不混入 user 行：message-rail 的不变量
+ * 「user 行都是真实用户发送」保持为真，乐观行认领也绝不会碰到它。
+ */
+export interface SubagentEntry {
+  kind: "subagent";
+  id: string;
+  text: string;
+  /** 来源运行 id（消息 details.runs，harness subagents.ts 的交付批）；旧消息可能缺失 */
+  runs?: string[];
+  /** 随消息的图片（与 user 行同款纪律：实时 message_end 与快照条目两条路同一出口） */
+  images?: RpcImageContent[];
+  pi?: PiMeta;
 }
 
 /**
@@ -144,7 +161,7 @@ export interface NoteEntry {
  */
 export interface EntryKinds {}
 
-export type Entry = UserEntry | AssistantEntry | ToolEntry | NoteEntry | EntryKinds[keyof EntryKinds];
+export type Entry = UserEntry | AssistantEntry | ToolEntry | NoteEntry | SubagentEntry | EntryKinds[keyof EntryKinds];
 
 /** 还在流式输出的那条助手消息；对应条目到达时并入它（settle） */
 export interface TranscriptDraft {
@@ -267,16 +284,18 @@ export function mergeSnapshot(live: TranscriptState, branch: SessionEntry[]): Tr
     }
     entries.push(row);
   }
-  // 快照覆盖不了的实时层，按原相对顺序带回来。通知行例外：同文的行不再带回
-  // ——custom 消息的两条路（在途一轮重放的 message_end 与快照的 custom_message
-  // 条目）没有共同的身份键（条目不带消息的数值 timestamp），同文即同一条，
-  // 带回来就是重复的完成通知。
-  const rebuiltNoteTexts = new Set(
-    rebuilt.entries.filter((row) => row.kind === "note").map((row) => (row as { text: string }).text),
+  // 快照覆盖不了的实时层，按原相对顺序带回来。通知行与 subagent 交付行例外：
+  // 同文的行不再带回——custom 消息的两条路（在途一轮重放的 message_end 与
+  // 快照的 custom_message 条目）没有共同的身份键（条目不带消息的数值
+  // timestamp），同文即同一条，带回来就是重复的完成通知/交付横幅。
+  const rebuiltCustomTexts = new Set(
+    rebuilt.entries
+      .filter((row) => row.kind === "note" || row.kind === "subagent")
+      .map((row) => (row as { text: string }).text),
   );
   for (const row of live.entries) {
     if (!used.has(row)) {
-      if (row.kind === "note" && rebuiltNoteTexts.has(row.text)) continue;
+      if ((row.kind === "note" || row.kind === "subagent") && rebuiltCustomTexts.has(row.text)) continue;
       entries.push(row);
     }
   }
@@ -323,10 +342,22 @@ export function reduceEntry(state: TranscriptState, entry: SessionEntry): Transc
       return insertNote(state, { id: entry.id, text: entry.summary, source: "compaction" });
     case "branch_summary":
       return insertNote(state, { id: entry.id, text: entry.summary });
-    case "custom_message":
+    case "custom_message": {
       // display: false 的不渲染（Pi 的 TUI 同一约定）
       if (entry.display === false) return state;
-      return insertNote(state, { id: entry.id, text: textOfContent(entry.content) });
+      const text = textOfContent(entry.content);
+      // subagent 交付走横幅泳道（与实时 message_end 路径同一条渲染惯例，issue_7）
+      if (entry.customType === SUBAGENT_COMPLETION_TYPE) {
+        return insertSubagentRow(state, {
+          id: entry.id,
+          text,
+          runs: subagentRunsOf(entry.details),
+          images: imagesOfContent(entry.content),
+          entryId: entry.id,
+        });
+      }
+      return insertNote(state, { id: entry.id, text });
+    }
     default:
       // thinking_level_change / model_change / usage / label / session_info /
       // context_edit / custom 是会话状态，不是转录行。
@@ -803,8 +834,9 @@ function reduceMessageUpdate(state: TranscriptState, event: { type: string; delt
  * message_end 里先 _emit 再 appendMessage 落盘，之后没有 entry_appended）。
  * 助手消息用完整消息落定稿行 assistant:<timestamp>（重复到达按同 id 幂等替换）；
  * 用户消息认领最老的未认领乐观行；工具结果消息定稿工具卡；custom 消息
- * （扩展 sendMessage 的自定义消息，如 zu.subagent.completion 的完成结果）走
- * 通知泳道——快照条目路径（custom_message）同一条渲染惯例。
+ * （扩展 sendMessage 的自定义消息）分流：zu.subagent.completion 的交付走
+ * subagent 横幅泳道，其余走通知泳道——快照条目路径（custom_message）同一条
+ * 渲染惯例（issue_7）。
  */
 function reduceMessageEnd(state: TranscriptState, message: unknown): TranscriptState {
   const typed = message as { role?: string } | null;
@@ -820,16 +852,26 @@ function reduceMessageEnd(state: TranscriptState, message: unknown): TranscriptS
   }
   if (typed.role === "toolResult") return reduceToolResultMessage(state, typed as unknown as Parameters<typeof reduceToolResultMessage>[1]);
   if (typed.role === "custom") {
-    const custom = typed as { customType?: unknown; content?: unknown; display?: unknown; timestamp?: unknown };
+    const custom = typed as { customType?: unknown; content?: unknown; display?: unknown; timestamp?: unknown; details?: unknown };
     // display: false 的不渲染（Pi 的 TUI 同一约定，快照条目路径同款）
     if (custom.display === false) return state;
     const text = textOfContent(custom.content);
-    if (!text) return state;
     const customType = typeof custom.customType === "string" ? custom.customType : "custom";
-    const at = typeof custom.timestamp === "number" && Number.isFinite(custom.timestamp) ? custom.timestamp : state.seq + 1;
-    const id = `custom:${customType}:${at}`;
+    const numericAt = typeof custom.timestamp === "number" && Number.isFinite(custom.timestamp) ? custom.timestamp : undefined;
+    const id = `custom:${customType}:${numericAt ?? state.seq + 1}`;
     // 同一条消息重复到达（重放/双送）：按 id 幂等
     if (state.entries.some((row) => row.id === id)) return state;
+    // subagent 交付走横幅泳道；其余 custom 消息保持通知泳道（issue_7）
+    if (customType === SUBAGENT_COMPLETION_TYPE) {
+      return insertSubagentRow(state, {
+        id,
+        text,
+        runs: subagentRunsOf(custom.details),
+        images: imagesOfContent(custom.content),
+        at: numericAt,
+      });
+    }
+    if (!text) return state;
     return insertNote(state, { id, text });
   }
   return state;
@@ -989,6 +1031,53 @@ export function insertNote(
     text: note.text,
   });
   return { ...base, entries, seq };
+}
+
+// --- subagent 交付 ------------------------------------------------------------
+
+/**
+ * subagent 完成交付的自定义消息类型（pi-harness/src/subagents.ts 的
+ * dispatchExtension 经 pi.sendMessage 落消息；contracts/src/zu.ts 有载）。
+ * 这一道是「一条正式消息」，走横幅泳道；其余 custom 消息仍是通知。
+ */
+const SUBAGENT_COMPLETION_TYPE = "zu.subagent.completion";
+
+/** 交付批的来源运行 id（details.runs）；形状不对/缺失给 undefined，不臆造 */
+function subagentRunsOf(details: unknown): string[] | undefined {
+  if (!details || typeof details !== "object") return undefined;
+  const runs = (details as { runs?: unknown }).runs;
+  if (!Array.isArray(runs)) return undefined;
+  const ids = runs.filter((run): run is string => typeof run === "string" && run.length > 0);
+  return ids.length > 0 ? ids : undefined;
+}
+
+/**
+ * 一条 subagent 交付进转录（实时 message_end 与快照 custom_message 共用）：
+ * 落点与通知同款（appendAt，让过尾部排队的乐观行）；空文本且无图片不成行。
+ * 实时路径带消息 timestamp（pi.at），快照路径带条目 id（pi.entryId）。
+ */
+function insertSubagentRow(
+  state: TranscriptState,
+  facts: { id: string; text: string; runs?: string[]; images?: RpcImageContent[]; at?: number; entryId?: string },
+): TranscriptState {
+  const images = facts.images ?? [];
+  if (!facts.text && images.length === 0) return state;
+  const base = flushDraft(state);
+  const entries = [...base.entries];
+  const pi: PiMeta = {
+    ...(facts.at !== undefined ? { at: facts.at } : {}),
+    ...(facts.entryId ? { entryId: facts.entryId } : {}),
+    settled: true,
+  };
+  entries.splice(appendAt(entries), 0, {
+    kind: "subagent",
+    id: facts.id,
+    text: facts.text,
+    ...(facts.runs ? { runs: facts.runs } : {}),
+    ...(images.length > 0 ? { images } : {}),
+    pi,
+  });
+  return { ...base, entries };
 }
 
 // --- settle 与草稿 ----------------------------------------------------------
@@ -1202,7 +1291,7 @@ export function isPendingId(id: string): boolean {
 export function entryText(entry: Entry): string {
   if (entry.kind === "note") return entry.text;
   if (entry.kind === "tool") return entry.title;
-  if (entry.kind === "user" || entry.kind === "assistant") return entry.text;
+  if (entry.kind === "user" || entry.kind === "assistant" || entry.kind === "subagent") return entry.text;
   const text = (entry as { text?: unknown }).text;
   return typeof text === "string" ? text : "";
 }

@@ -26,10 +26,11 @@ export function gateSelection(input: SelectionGateInput): SelectionGateResult {
 }
 
 /**
- * 可批注的行种类（P3 扩面）：用户行、助手回复、工具卡。通知行（note）与
+ * 可批注的行种类（P3 扩面）：用户行、助手回复、工具卡、subagent 交付横幅
+ * （issue_7：正式消息，批注引用能力与用户横幅同款）。通知行（note）与
  * 草稿不批注。工具卡的选区取它的文本面（可见文字——标题、输出泳道、diff 文本），
  * 浏览器选区本来只含可选中的文字节点，无需按卡片部件特殊处理。
  */
 export function isAnnotatableRow(kind: string): boolean {
-  return kind === "user" || kind === "assistant" || kind === "tool";
+  return kind === "user" || kind === "assistant" || kind === "tool" || kind === "subagent";
 }
