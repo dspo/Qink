@@ -1269,6 +1269,17 @@ export class PiSessionRuntime implements SessionRuntime {
               preflightResult: (value: WirePromptDisposition) => {
                 if (answered) return;
                 answered = true;
+                if (value === "queued") {
+                  // 引擎裁决入队（prompt+streamingBehavior 的陈旧岔）：与
+                  // steer/follow_up 两道对称入账——park/restore 保图片、
+                  // rebuild 不静默丢（replay 只重放账本记着的两道，未记账
+                  // 的引擎队列条目会被 clearQueue 抹掉）。queued 只可能来自
+                  // 入队：裸 prompt 忙拒在 SDK 是 throw、started 未入队，都
+                  // 到不了这里
+                  const entry = { text: command.message, ...(command.images ? { images: command.images } : {}) };
+                  if (command.streamingBehavior === "steer") this.queue?.ledger.track(entry);
+                  else this.queue?.ledger.trackFollowUp(entry);
+                }
                 this.reply(commandId, type, { disposition: value });
               },
             });

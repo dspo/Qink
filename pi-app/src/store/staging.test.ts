@@ -59,12 +59,17 @@ function respond(bridge: FakeSessionBridge, type: string, data: unknown, success
   bridge.pushLine(JSON.stringify({ id: command.id, type: "response", command: type, success, ...(success ? { data } : { error: "failed" }) }));
 }
 
-async function mountStreaming(): Promise<FakeSessionBridge> {
+async function mountSnapshot(): Promise<FakeSessionBridge> {
   const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
   bindBridge(bridge);
   bridge.pushLine(JSON.stringify({ id: "s", type: "response", command: "get_state", success: true, data: STATE_DATA }));
   bridge.pushLine(JSON.stringify({ id: "e", type: "response", command: "get_entries", success: true, data: { entries: [], leafId: null } }));
   await tick();
+  return bridge;
+}
+
+async function mountStreaming(): Promise<FakeSessionBridge> {
+  const bridge = await mountSnapshot();
   bridge.pushLine(JSON.stringify({ type: "agent_start" }));
   return bridge;
 }
@@ -199,13 +204,39 @@ describe("停靠区动作：转换/删除/编辑/立即发送/fast-track", () =>
     expect(stagingFor(SESSION).entries).toHaveLength(0);
   });
 
-  test("运行中立即发送＝打断（_zu/interrupt）；空闲＝普通发送", async () => {
+  test("运行中立即发送＝打断（_zu/interrupt）", async () => {
     const bridge = await mountStreaming();
     queueMessage("立即发");
     const id = stagingFor(SESSION).entries[0].id;
     sendEntryNow(id);
     expect(sentOf(bridge, "_zu/interrupt")[0].message).toBe("立即发");
     expect(stagingFor(SESSION).entries).toHaveLength(0);
+  });
+
+  test("立即发送空闲岔：裸 prompt（不带排队行为）；忙拒升级 _zu/interrupt（review P2-2）", async () => {
+    const bridge = await mountStreaming();
+    queueMessage("立即发");
+    // 陈旧窗口布景：手动停止暂停暂存 → settle 回闲（条目保留、不自动投递），
+    // 用户此时点「立即发送」，而引擎本就在跑
+    void stop();
+    bridge.pushLine(JSON.stringify({ type: "agent_settled", aborted: true }));
+    sendEntryNow(stagingFor(SESSION).entries[0].id);
+    const prompt = sentOf(bridge, "prompt")[0];
+    expect(prompt.message).toBe("立即发");
+    expect(prompt.streamingBehavior).toBeUndefined();
+    // 忙拒（引擎本就在跑）→ 升级原子接管，不打折成排队；不落错误横幅
+    bridge.pushLine(
+      JSON.stringify({
+        id: prompt.id,
+        type: "response",
+        command: "prompt",
+        success: false,
+        error: "Agent is already processing. Specify streamingBehavior ('steer' or 'followUp') to queue the message.",
+      }),
+    );
+    await tick();
+    expect(sentOf(bridge, "_zu/interrupt")[0].message).toBe("立即发");
+    expect(viewFor(SESSION)!.error).toBeUndefined();
   });
 
   test("fast-track 立即发队首", async () => {

@@ -120,8 +120,8 @@ interface Fixture {
   provider: Provider;
 }
 
-/** 临时根 + 一个文本模型 + 关掉 title（不跑命名 sidecar）。 */
-function fixture(prefix: string): Fixture {
+/** 临时根 + 一个文本模型 + 关掉 title（不跑命名 sidecar）。modelInput 可抬图片能力。 */
+function fixture(prefix: string, modelInput: string[] = ["text"]): Fixture {
   const root = tempDir(prefix);
   const agentDir = join(root, "agent");
   const cwd = join(root, "project");
@@ -147,7 +147,7 @@ function fixture(prefix: string): Fixture {
               id: "subs-test",
               name: "subs-test",
               reasoning: true,
-              input: ["text"],
+              input: modelInput,
               contextWindow: 128000,
               maxTokens: 1024,
               cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
@@ -341,6 +341,94 @@ describe("队列消费语义（issue_8，真 SDK）", () => {
         expect(requestText(fx.provider.requests[3])).toContain("引导甲");
         const state = await rpc(runtime, emitted, { type: "get_state" });
         expect(state.data!.pendingMessageCount).toBe(0);
+      } finally {
+        runtime.dispose();
+      }
+    } finally {
+      fx.provider.close();
+    }
+  });
+
+  // prompt+streamingBehavior 的陈旧岔（页面投影陈旧时引擎裁决入队）：与
+  // steer/follow_up 两道对称入账本——否则 rebuild 的 replay 只重放账本
+  // 记着的两道，clearQueue 把这条抹掉且不放回（静默丢话/丢图，回归网）。
+  test("prompt 入队（followUp）后 rebuild：账本对称记账，文本与图片都不丢", async () => {
+    const fx = fixture("zu-q-prompt-fu-", ["text", "image"]);
+    try {
+      const emitted: string[] = [];
+      const runtime = await attach(fx, "q-prompt-fu", emitted);
+      try {
+        await rpc(runtime, emitted, { type: "prompt", message: "开工" });
+        await waitFor(() => fx.provider.requests.length === 1, "first request");
+        // 陈旧岔的落点：prompt+followUp 带图，引擎忙 → ACK queued
+        const reply = await rpc(runtime, emitted, {
+          type: "prompt",
+          message: "Enter 发的话（带截图）",
+          streamingBehavior: "followUp",
+          images: [{ type: "image", data: "aGVsbG8=", mimeType: "image/png" }],
+        });
+        expect(reply.data!.disposition).toBe("queued");
+
+        // 前端停靠区重排（rebuild 只重放账本记着的两道）：修复前这条被
+        // clearQueue 抹掉且不放回——静默丢话丢图
+        const rebuild = await rpc(runtime, emitted, { type: "_zu/queue/rebuild", entries: [] });
+        expect(rebuild.success).toBe(true);
+        const state = await rpc(runtime, emitted, { type: "get_state" });
+        expect(state.data!.pendingMessageCount).toBe(1);
+
+        // 开闸收场：旧轮将停 drain 排队 → 第二次请求带全文带图
+        fx.provider.open();
+        await waitFor(() => fx.provider.requests.length === 2, "drained run request");
+        expect(requestText(fx.provider.requests[1])).toContain("Enter 发的话（带截图）");
+        expect(JSON.stringify(fx.provider.requests[1])).toContain("data:image/png;base64,aGVsbG8=");
+      } finally {
+        runtime.dispose();
+      }
+    } finally {
+      fx.provider.close();
+    }
+  });
+
+  test("prompt 入队（steer）后打断：park/restore 与引导道对称，图片随条目带回", async () => {
+    const fx = fixture("zu-q-prompt-steer-", ["text", "image"]);
+    try {
+      const emitted: string[] = [];
+      const runtime = await attach(fx, "q-prompt-steer", emitted);
+      try {
+        await rpc(runtime, emitted, { type: "prompt", message: "开工" });
+        await waitFor(() => fx.provider.requests.length === 1, "first request");
+        await rpc(runtime, emitted, { type: "steer", message: "已确认的引导" });
+        const reply = await rpc(runtime, emitted, {
+          type: "prompt",
+          message: "带图的引导",
+          streamingBehavior: "steer",
+          images: [{ type: "image", data: "aGVsbG8=", mimeType: "image/png" }],
+        });
+        expect(reply.data!.disposition).toBe("queued");
+
+        // 打断：两道整体停靠（账本记着图片）→ 打断轮不含被停靠的引导
+        const interruptId = `rpc-${++rpcSeq}`;
+        runtime.handleLetter(JSON.stringify({ id: interruptId, type: "_zu/interrupt", message: "停下听我的" }));
+        await waitFor(() => fx.provider.requests.length === 2, "interrupt request");
+        const interruptText = requestText(fx.provider.requests[1]);
+        expect(interruptText).toContain("停下听我的");
+        expect(interruptText).not.toContain("带图的引导");
+
+        // 开闸收场打断轮 → restore 按序带回（图片随条目）→ 应答先于一切已就绪。
+        // 等应答（不是任意 agent_settled——旧轮 abort 的那次 settle 先到）再续发，
+        // 否则下一条 prompt 撞上打断轮在途的忙碌守卫
+        fx.provider.open();
+        await waitFor(
+          () => papers(emitted).some((p) => p.type === "response" && p.id === interruptId),
+          "interrupt response",
+        );
+        await rpc(runtime, emitted, { type: "prompt", message: "继续" });
+        await waitFor(() => fx.provider.requests.length === 3, "next run request");
+        const third = requestText(fx.provider.requests[2]);
+        expect(third).toContain("继续");
+        expect(third).toContain("已确认的引导");
+        expect(third).toContain("带图的引导");
+        expect(JSON.stringify(fx.provider.requests[2])).toContain("data:image/png;base64,aGVsbG8=");
       } finally {
         runtime.dispose();
       }

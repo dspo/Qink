@@ -1881,9 +1881,14 @@ function resumeAfterAnswer(id: string): void {
 
 /** 发一条 prompt（quotes＝随消息发出的对话批注，可见正文之外走 userselect 尾块）：
  * 运行中的一轮由 Pi 自己决定排队或立即注入（应答带 disposition） */
-export function send(text: string, images: RpcImageContent[] = [], quotes: readonly SelectionCommentItem[] = []): void {
+export function send(
+  text: string,
+  images: RpcImageContent[] = [],
+  quotes: readonly SelectionCommentItem[] = [],
+  opts: TurnCommandOpts = {},
+): void {
   resumeStaging();
-  turnCommand("prompt", text, images, quotes);
+  turnCommand("prompt", text, images, quotes, opts);
 }
 
 /** 压缩上下文（Pi 原生 compact 命令）；customInstructions 是 /compact 附带的
@@ -1942,10 +1947,12 @@ export function queueMessage(text: string, images: RpcImageContent[] = [], quote
 }
 
 /**
- * 引导道：运行中暂存并发 steer RPC（下一安全点注入）；空闲则直接发送。
- * 引导要求可认领的线上文本：SDK 注入按文本认领（空串跳过），纯图片引导会成
- * 永不退休的幽灵条目堵住排队道——空文本且无批注一律落排队道（prompt 支持
- * 纯图片）；quotes-only 的 wire（尾块）非空，可认领，照常走引导。
+ * 引导道：运行中暂存并发 steer RPC（下一安全点注入）；空闲岔交引擎裁决
+ * （steerIdleSend）：prompt+steer 行为——引擎忙则 ACK queued 后才落暂存
+ * 待引导，引擎闲则直发。引导要求可认领的线上文本：SDK 注入按文本认领
+ * （空串跳过），纯图片引导会成永不退休的幽灵条目堵住排队道——空文本且无
+ * 批注一律落排队道（prompt 支持纯图片）；quotes-only 的 wire（尾块）非空，
+ * 可认领，照常走引导。
  */
 export function steerMessage(text: string, images: RpcImageContent[] = [], quotes: readonly SelectionCommentItem[] = []): void {
   const id = boundId.value;
@@ -1956,7 +1963,7 @@ export function steerMessage(text: string, images: RpcImageContent[] = [], quote
     return;
   }
   if (!views.value[id]?.streaming) {
-    send(trimmed, images, quotes);
+    steerIdleSend(id, trimmed, images, quotes);
     return;
   }
   stagingSeq += 1;
@@ -1977,6 +1984,77 @@ export function steerMessage(text: string, images: RpcImageContent[] = [], quote
   steerRpc(id, entry.id, entry.wire ?? trimmed, images);
 }
 
+/**
+ * 引导道的空闲岔（视图说闲，可能陈旧）：交引擎裁决——prompt 恒带 steer 行为：
+ * 引擎闲时 SDK 忽略该字段照常开轮（ACK started，落乐观行直发）；引擎忙时注入
+ * 引导道（ACK queued，那时才落暂存待引导条目，由 queue_update 按全文对账认领
+ * 退休）——条目等裁决再落，空闲直发的正常路径不闪停靠区（review P3-3）。
+ * 页面投影无论对错都收敛到正确归置，不再有裸 prompt 被引擎硬拒
+ * （already processing）的岔。RPC 失败不丢话：落排队条目可重发/改道。
+ */
+function steerIdleSend(id: string, trimmed: string, images: RpcImageContent[], quotes: readonly SelectionCommentItem[]): void {
+  const client = clientOf();
+  if (!client || !views.value[id]) return;
+  retireAsksForUserTurn(id, "steer");
+  const wire = quotes.length > 0 ? appendUserSelectTail(trimmed, quotes) : trimmed;
+  client
+    .request({ type: "prompt", message: wire, streamingBehavior: "steer", ...(images.length > 0 ? { images } : {}) })
+    .then((response) => {
+      const disposition = dataOf<{ disposition?: string }>(response)?.disposition;
+      if (disposition === "queued") {
+        // 引擎本就在跑：此刻才落暂存待引导（带 wire 与冻结批注），视图对齐
+        // 引擎真相；认领/退休归 queue_update 对账，注入时批注记已发送
+        stagingSeq += 1;
+        const entry: StagingEntry = {
+          id: `stg:${stagingSeq}`,
+          text: trimmed,
+          images,
+          steer: true,
+          steerAck: false,
+          ...(quotes.length > 0 ? { quotes: [...quotes], wire } : {}),
+        };
+        batch(() => {
+          setStagingEntries(id, [...stagingFor(id).entries, entry]);
+          patchStaging(id, { paused: false });
+          setOpenSection(id, "queue");
+          patchView(id, { streaming: true, interrupted: false, error: undefined, sessionState: "streaming" });
+        });
+        return;
+      }
+      // 引擎闲（started 直发；handled 是扩展命令消费、不开轮）：直发口径，
+      // 行照落（转录记用户发过什么），只差 streaming 不置
+      batch(() => {
+        optimisticUser(id, trimmed, false, images, quotes);
+        patchView(id, {
+          streaming: disposition !== "handled",
+          interrupted: false,
+          error: undefined,
+          sessionState: disposition === "handled" ? (waitingUser(id) ? "waiting_user" : "ready") : "streaming",
+        });
+      });
+      recordSentSelectionComments(id, quotes);
+      void loadSessionLoadout(id);
+    })
+    .catch((failure: unknown) => {
+      // 失败不丢话：落排队条目（可重发/改道），错误挂视图（同 steerRpc 纪律）
+      stagingSeq += 1;
+      const entry: StagingEntry = {
+        id: `stg:${stagingSeq}`,
+        text: trimmed,
+        images,
+        steer: false,
+        steerAck: false,
+        ...(quotes.length > 0 ? { quotes: [...quotes] } : {}),
+      };
+      batch(() => {
+        setStagingEntries(id, [...stagingFor(id).entries, entry]);
+        patchStaging(id, { paused: false });
+        setOpenSection(id, "queue");
+        patchView(id, { error: messageOf(failure) });
+      });
+    });
+}
+
 /** 打断道：_zu/interrupt 原子接管（abort→park→prompt→settle 后 restore）；队列保留且恢复。
  * 应答在 restore 完成后才到（issue_8）：归零在途计数、按终表对账、补投递。 */
 export function interruptMessage(text: string, images: RpcImageContent[] = [], quotes: readonly SelectionCommentItem[] = []): void {
@@ -1985,9 +2063,24 @@ export function interruptMessage(text: string, images: RpcImageContent[] = [], q
   const client = clientOf();
   if (!id || (!trimmed && images.length === 0 && quotes.length === 0) || !client || !views.value[id]) return;
   if (!views.value[id].streaming) {
-    send(trimmed, images, quotes);
+    // 打断道的空闲岔（视图说闲，可能陈旧）：先按直发走——引擎闲时打断语义就
+    // 是立即开轮；引擎本就在跑会拒绝裸 prompt（already processing），此时升级
+    // 为 _zu/interrupt 原子接管。打断意图不能降级成排队（那会不打断、只排队）。
+    send(trimmed, images, quotes, {
+      streamingBehavior: null,
+      onBusyRejection: () => interruptBusy(id, trimmed, images, quotes),
+    });
     return;
   }
+  interruptBusy(id, trimmed, images, quotes);
+}
+
+/** 打断道的引擎接管段（busy 岔与空闲岔的忙拒升级共用）：abort→park→prompt
+ * →settle 后 restore；队列保留且恢复。应答在 restore 完成后才到（issue_8）：
+ * 归零在途计数、按终表对账、补投递。 */
+function interruptBusy(id: string, trimmed: string, images: RpcImageContent[], quotes: readonly SelectionCommentItem[]): void {
+  const client = clientOf();
+  if (!client || !views.value[id]) return;
   retireAsksForUserTurn(id, "prompt");
   batch(() => {
     resumeStaging();
@@ -2171,8 +2264,11 @@ export function sendEntryNow(entryId: string): void {
   const wasSteer = entry.steer && entry.steerAck;
   setStagingEntries(id, before.filter((candidate) => candidate.id !== entryId));
   if (wasSteer) rebuildSteerQueue(id, before);
-  if (views.value[id]?.streaming) interruptMessage(entry.text, entry.images, entry.quotes ?? []);
-  else send(entry.text, entry.images, entry.quotes ?? []);
+  // 「立即」只有一条道：统一走打断接管。打断道内部已处理两态——引擎闲即裸
+  // prompt 直发、引擎忙拒裸 prompt 升级 _zu/interrupt 中止在途轮。若按视图
+  // 分岔走 send，陈旧窗口下会变成 prompt+followUp 排到本轮之后，与「立即」
+  // 正相反（本 PR 要消灭的那类岔口，review P2-2）。
+  interruptMessage(entry.text, entry.images, entry.quotes ?? []);
 }
 
 /**
@@ -2340,17 +2436,38 @@ function autoDeliverStaging(id: string): void {
   turnCommand("prompt", head.text, head.images, head.quotes ?? [], { skipOptimistic: true });
 }
 
+/** SDK 拒绝裸 prompt 的固定文案（pi AgentSession.prompt 的忙碌守卫，
+ * @earendil-works/pi-coding-agent 1.5.0；跨版本若改文案会静默失效，失效
+ * 表现＝退回错误横幅不再是硬伤，版本升级时对一眼。docs/pi-harness-protocol.md
+ * §5 的 streamingBehavior 条目记有同一耦合）：空闲岔以它识别「视图说闲、
+ * 引擎本就在跑」的陈旧分叉并升级接管 */
+const ENGINE_BUSY_REJECTION = /already processing/i;
+
+/** turnCommand 的可选项：streamingBehavior 缺省 followUp（引擎裁决），显式
+ * null = 裸 prompt（打断道升级用，忙拒走 onBusyRejection） */
+type TurnCommandOpts = {
+  skipOptimistic?: boolean;
+  streamingBehavior?: "followUp" | null;
+  onBusyRejection?: () => void;
+};
+
 /**
  * 三条道共用的一条发送：文本可空（只发图片或只发批注都是合法的 prompt），
  * 但文本、图片、批注不能三者同时为空。images 进 Pi 原生命令的 images 字段，
  * 本线 runtime 已透传；SDK 侧 processImage 会按模型归一化，前端只管传。
+ *
+ * 引擎裁决（归置权威）：prompt 恒带 streamingBehavior="followUp"——引擎闲时
+ * SDK 忽略该字段照常开轮（ACK started），引擎忙时入 followUp 队回合落定后
+ * 投递（ACK queued，harness 侧对称入账本，park/restore/rebuild 不丢话）。
+ * 页面的 streaming 投影只是初始猜测，归置以引擎应答为准（queued ACK 下乐观
+ * 行就地转 queued）；「Agent is already processing」硬拒绝在这条道上不存在。
  */
 function turnCommand(
   type: "prompt" | "steer" | "follow_up",
   text: string,
   images: RpcImageContent[] = [],
   quotes: readonly SelectionCommentItem[] = [],
-  opts: { skipOptimistic?: boolean } = {},
+  opts: TurnCommandOpts = {},
 ): void {
   const id = boundId.value;
   const trimmed = text.trim();
@@ -2365,31 +2482,66 @@ function turnCommand(
   // 流式中发出（steer、follow_up、流式期间的 prompt）才排队：乐观行标 queued，
   // 本轮产出的行都插在它前面。空闲时的首条消息不标——它不会被助手行越过。
   const queued = views.value[id].streaming ?? false;
+  // 引擎裁决排队还是直发：prompt 恒带 followUp——引擎闲时 SDK 忽略该字段照常
+  // 开轮（ACK started），引擎忙时入 followUp 队回合落定后投递（ACK queued）。
+  // 「Agent is already processing」的硬拒绝在这条道上不再存在，页面投影陈旧
+  // 也不砖死；归置以引擎应答为准（queued ACK 下乐观行就地转 queued）。
+  const behavior = type === "prompt" && opts.streamingBehavior !== null ? (opts.streamingBehavior ?? "followUp") : undefined;
+  let rowId: string | undefined;
   batch(() => {
     // 批量投递（autoDeliverStaging）已按暂存序落齐乐观行：逐条跳过，不重复落行
-    if (!opts.skipOptimistic) optimisticUser(id, trimmed, queued, images, quotes);
+    if (!opts.skipOptimistic) rowId = optimisticUser(id, trimmed, queued, images, quotes);
     patchView(id, { streaming: true, interrupted: false, error: undefined, sessionState: "streaming" });
   });
+  const request =
+    type === "prompt"
+      ? {
+          type,
+          message: wire,
+          ...(images.length > 0 ? { images } : {}),
+          ...(behavior ? { streamingBehavior: behavior } : {}),
+        }
+      : { type, message: wire, ...(images.length > 0 ? { images } : {}) };
   client
-    .request({ type, message: wire, ...(images.length > 0 ? { images } : {}) })
-    .then(() => {
+    .request(request)
+    .then((response) => {
       // ACK 即记「已发送」：正文里改画灰色标记（带锚点的条目）。失败路径不记：
       // 内容（含 quotes）留在乐观行、错误挂视图——与纯文本失败同款纪律，
       // 话不悄悄丢，也不 restore 回作用域（避免与乐观行重复）
       recordSentSelectionComments(id, quotes);
-      // prompt ACK（受理）即 loadout 定稿（issue_21）：此刻重拉投影——后端已
-      // 定稿，应答必是 editable:false，横幅明细由编辑态转同结构只读（issue_24
-      // 两态同 UI：控件消失、结构保留；编辑窗口 = 会话就绪 → 首条 prompt）。
-      // 排队/引导道不走这里（它们只在已有首条之后发生，投影早已定稿）；
-      // 重拉幂等，定稿前的 ACK 也无害
-      if (type === "prompt") void loadSessionLoadout(id);
+      if (type === "prompt") {
+        const disposition = dataOf<{ disposition?: string }>(response)?.disposition;
+        if (disposition === "queued") {
+          // 引擎裁决回填：queued 应答说明引擎本就在跑（页面投影陈旧），乐观行
+          // 就地转 queued——appendAt 让本轮产出插到它前面，排到旧回复之后
+          if (rowId) markRowQueued(id, rowId);
+        } else if (disposition === "handled") {
+          // 扩展命令受理不开轮：撤回乐观 streaming（既有缝，review §4 顺手兜），
+          // 不自愈会永远停在流式态
+          patchView(id, { streaming: false, sessionState: waitingUser(id) ? "waiting_user" : "ready" });
+        }
+        // prompt ACK（受理）即 loadout 定稿（issue_21）：此刻重拉投影——后端已
+        // 定稿，应答必是 editable:false，横幅明细由编辑态转同结构只读（issue_24
+        // 两态同 UI：控件消失、结构保留；编辑窗口 = 会话就绪 → 首条 prompt）。
+        // 排队/引导道不走这里（它们只在已有首条之后发生，投影早已定稿）；
+        // 重拉幂等，定稿前的 ACK 也无害
+        void loadSessionLoadout(id);
+      }
     })
     .catch((failure: unknown) => {
+      const message = messageOf(failure);
+      if (opts.onBusyRejection && ENGINE_BUSY_REJECTION.test(message)) {
+        // 忙拒升级（打断道）：撤掉本条乐观行，交回调用方的打断接管——排队
+        // 语义满足不了打断意图（它要求中止在途轮）
+        if (rowId) removeRow(id, rowId);
+        opts.onBusyRejection();
+        return;
+      }
       batch(() => {
         patchView(id, {
           streaming: false,
           interrupted: true,
-          error: messageOf(failure),
+          error: message,
           sessionState: "interrupted",
         });
       });
@@ -2424,13 +2576,14 @@ function optimisticUser(
   queued: boolean,
   images: RpcImageContent[] = [],
   quotes: readonly SelectionCommentItem[] = [],
-): void {
+): string {
   const current = views.value[id];
-  if (!current) return;
+  if (!current) return "";
   optimisticSeq += 1;
+  const rowId = `pending:${optimisticSeq}`;
   const row: UserEntry = {
     kind: "user",
-    id: `pending:${optimisticSeq}`,
+    id: rowId,
     text,
     ...(images.length > 0 ? { images } : {}),
     ...(quotes.length > 0 ? { quotes: quotes.map(({ text, comment }) => ({ text, ...(comment ? { comment } : {}) })) } : {}),
@@ -2439,6 +2592,31 @@ function optimisticUser(
   patchView(id, {
     transcript: { ...current.transcript, entries: [...current.transcript.entries, row] },
   });
+  return rowId;
+}
+
+/** 引擎裁决回填：busy 应答（引擎本就在跑）时把乐观行就地转 queued——appendAt
+ * 让本轮产出插到它前面，消息排到旧回复之后（引擎裁决排队/直发的归置修正）。
+ *
+ * 知情接受（review P3-5，与 autoDeliverStaging 的已知边角同类但更持久）：
+ * 入引擎 followUp 队的消息在停靠区没有条目——composer 的 queued 徽标
+ * （pendingMessageCount）有计数，但停靠区看不见、无从删/改/转道，只能等
+ * 消费或打断清。要做停靠区可视/可管理，得把账本镜像投到页面（后续 issue）。 */
+function markRowQueued(id: string, rowId: string): void {
+  patchTranscript(id, (state) => ({
+    ...state,
+    entries: state.entries.map((row) =>
+      row.id === rowId && row.kind === "user" ? { ...row, queued: true } : row,
+    ),
+  }));
+}
+
+/** 忙拒升级前撤掉本条乐观行：打断道的接管段会按打断口径重落（queued 行） */
+function removeRow(id: string, rowId: string): void {
+  patchTranscript(id, (state) => ({
+    ...state,
+    entries: state.entries.filter((row) => row.id !== rowId),
+  }));
 }
 
 // --- 模型与档位 ---------------------------------------------------------------

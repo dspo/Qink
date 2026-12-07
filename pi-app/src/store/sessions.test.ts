@@ -1246,6 +1246,128 @@ describe("结构化提问（ask_user_question）", () => {
   });
 });
 
+describe("发送三道引擎裁决（空闲岔的陈旧分叉免疫）", () => {
+  const BUSY_ERROR = "Agent is already processing. Specify streamingBehavior ('steer' or 'followUp') to queue the message.";
+
+  function promptCommand(bridge: FakeSessionBridge): Record<string, unknown> {
+    const line = bridge.sent.findLast((candidate) => JSON.parse(candidate).type === "prompt");
+    if (!line) throw new Error("桥上没有发出过 prompt");
+    return JSON.parse(line);
+  }
+
+  function lastPendingUserRow(bridge: FakeSessionBridge): Record<string, unknown> | undefined {
+    const rows = transcriptRows(viewFor(SESSION)!.transcript);
+    return rows.findLast((row) => (row as { id: string }).id.startsWith("pending:")) as Record<string, unknown> | undefined;
+  }
+
+  test("Enter 空闲岔：prompt 恒带 streamingBehavior followUp；引擎闲 ACK started 照常直发", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    bindBridge(bridge);
+    await loadSnapshot(bridge, [], null);
+
+    send("你好");
+    expect(promptCommand(bridge).streamingBehavior).toBe("followUp");
+    respond(bridge, "prompt", { disposition: "started" });
+    await tick();
+    const row = lastPendingUserRow(bridge);
+    expect(row).toBeDefined();
+    expect(row?.queued).toBeUndefined();
+    expect(viewFor(SESSION)!.streaming).toBe(true);
+  });
+
+  test("Enter 空闲岔陈旧（引擎本就在跑）：ACK queued → 乐观行就地转 queued，不再硬拒砖死", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    bindBridge(bridge);
+    await loadSnapshot(bridge, [], null);
+
+    send("你好");
+    expect(lastPendingUserRow(bridge)?.queued).toBeUndefined();
+    respond(bridge, "prompt", { disposition: "queued" });
+    await tick();
+    const row = lastPendingUserRow(bridge);
+    expect(row?.queued).toBe(true);
+    expect(viewFor(SESSION)!.streaming).toBe(true);
+    expect(viewFor(SESSION)!.error).toBeUndefined();
+  });
+
+  test("⌘Enter 空闲岔陈旧（引擎忙）：ACK queued 后才落暂存待引导，queue_update 对账退休", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    bindBridge(bridge);
+    await loadSnapshot(bridge, [], null);
+
+    steerMessage("换个做法");
+    // 裁决前不落暂存、不落乐观行（review P3-3：空闲直发不闪停靠区）
+    expect(stagingFor(SESSION).entries).toHaveLength(0);
+    expect(lastPendingUserRow(bridge)).toBeUndefined();
+    const command = promptCommand(bridge);
+    expect(command.streamingBehavior).toBe("steer");
+    expect(command.message).toBe("换个做法");
+
+    respond(bridge, "prompt", { disposition: "queued" });
+    await tick();
+    // 引擎忙：此刻才落暂存待引导；视图对齐引擎真相
+    expect(stagingFor(SESSION).entries[0]).toMatchObject({ text: "换个做法", steer: true, steerAck: false });
+    expect(lastPendingUserRow(bridge)).toBeUndefined();
+    expect(viewFor(SESSION)!.streaming).toBe(true);
+    expect(viewFor(SESSION)!.error).toBeUndefined();
+
+    // 后端注入后 queue_update 按全文对账：认领（steerAck）→ 退休
+    bridge.pushLine(JSON.stringify({ type: "queue_update", steering: ["换个做法"], followUp: [] }));
+    expect(stagingFor(SESSION).entries[0]).toMatchObject({ steerAck: true });
+    bridge.pushLine(JSON.stringify({ type: "queue_update", steering: [], followUp: [] }));
+    expect(stagingFor(SESSION).entries).toHaveLength(0);
+  });
+
+  test("⌘Enter 空闲岔不陈旧（引擎闲）：ACK started 直发，全程不落暂存", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    bindBridge(bridge);
+    await loadSnapshot(bridge, [], null);
+
+    steerMessage("换个做法");
+    expect(stagingFor(SESSION).entries).toHaveLength(0);
+    respond(bridge, "prompt", { disposition: "started" });
+    await tick();
+    expect(stagingFor(SESSION).entries).toHaveLength(0);
+    expect(lastPendingUserRow(bridge)).toMatchObject({ text: "换个做法" });
+    expect(viewFor(SESSION)!.streaming).toBe(true);
+  });
+
+  test("⇧⌘Enter 空闲岔陈旧（引擎忙拒裸 prompt）：升级 _zu/interrupt 接管，不落错误不降级排队", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    bindBridge(bridge);
+    await loadSnapshot(bridge, [], null);
+
+    interruptMessage("直接打断");
+    // 裸 prompt：打断意图不带排队行为
+    expect(promptCommand(bridge).streamingBehavior).toBeUndefined();
+    bridge.pushLine(
+      JSON.stringify({ id: promptCommand(bridge).id, type: "response", command: "prompt", success: false, error: BUSY_ERROR }),
+    );
+    await flush();
+    // 升级为原子接管：乐观行只此一条（升级前的裸 prompt 行已撤）、无错误横幅
+    const interruptLine = bridge.sent.findLast((candidate) => JSON.parse(candidate).type === "_zu/interrupt");
+    expect(interruptLine).toBeDefined();
+    expect(JSON.parse(interruptLine!).message).toBe("直接打断");
+    expect(viewFor(SESSION)!.error).toBeUndefined();
+    expect(viewFor(SESSION)!.interrupted).toBe(false);
+    const rows = transcriptRows(viewFor(SESSION)!.transcript).filter((row) => (row as { id: string }).id.startsWith("pending:"));
+    expect(rows).toHaveLength(1);
+    expect((rows[0] as { queued?: boolean }).queued).toBe(true);
+  });
+
+  test("⇧⌘Enter 空闲岔不陈旧（引擎闲）：裸 prompt 直发不受忙拒升级影响", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    bindBridge(bridge);
+    await loadSnapshot(bridge, [], null);
+
+    interruptMessage("直接打断");
+    respond(bridge, "prompt", { disposition: "started" });
+    await tick();
+    expect(bridge.sent.some((candidate) => JSON.parse(candidate).type === "_zu/interrupt")).toBe(false);
+    expect(lastPendingUserRow(bridge)).toMatchObject({ text: "直接打断" });
+  });
+});
+
 describe("扩展缝（A2UI 预留）", () => {
   test("custom 条目原样保留在分支顺序里，可按 customType 读取", async () => {
     const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");

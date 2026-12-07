@@ -922,7 +922,7 @@ export function ChatComposer(props: {
     editorRef.current?.setText("");
     return true;
   };
-  /** 按钮/菜单的直接发送道（取当前草稿）；空闲时各道都降级为普通发送。 */
+  /** 按钮/菜单的直接发送道（取当前草稿）；空闲岔由各道函数交引擎裁决归置，不再一律降级为普通发送。 */
   const sendVia = (lane: "queue" | "steer" | "interrupt") => {
     if (runDraft()) return;
     if (composerState().intakeBusy > 0) {
@@ -941,8 +941,9 @@ export function ChatComposer(props: {
    * 键盘 Enter 的提交道（CM6 键道回调，composer-editor 归一的 modifiers）。
    * 补全激活时 Enter 已被 completionKeymap 原生 accept 消费（插入命令文本，
    * 再按一次执行）；落到这里的都是无激活补全的提交——斜杠草稿经 runSlash，
-   * 其余走三发送道，与既有纪律零变化。⌘/⇧⌘ 修饰道不被补全劫持（键道先于
-   * accept 判定）。按钮不经这里：点「发送」始终是发送这个草稿（runDraft）。
+   * 其余按修饰键走三发送道（空闲岔由道函数交引擎裁决归置）。⌘/⇧⌘ 修饰道
+   * 不被补全劫持（键道先于 accept 判定）。按钮不经这里：点「发送」始终是
+   * 发送这个草稿（runDraft）。
    */
   const submit = (modifiers?: SubmitModifiers) => {
     if (runDraft()) return;
@@ -960,17 +961,16 @@ export function ChatComposer(props: {
     const { text, images } = takePayload();
     // 对话批注随这条消息走：整表取走（读+清），作用域回到空
     const quotes = takeSelectionComments(props.sessionId);
-    // 运行中三态：⇧⌘Enter 打断、⌘Enter 引导、Enter 排队；空闲直接发送。
-    if (streaming()) {
-      if (modifiers?.mod && modifiers.shift) interruptMessage(text, images, quotes);
-      else if (modifiers?.mod) steerMessage(text, images, quotes);
-      else queueMessage(text, images, quotes);
-    } else {
-      send(text, images, quotes);
-      // 空闲直发：回到「跟随最新」——queue/steer 是在用户阅读位置排队，
-      // 不按用户要求强行跳底
-      props.onSubmitted?.();
-    }
+    // 三态按修饰键分派：⇧⌘Enter 打断、⌘Enter 引导、Enter 排队。空闲岔由各
+    // 道函数自处理——引擎裁决归置（prompt+streamingBehavior），陈旧投影不再
+    // 砸 already processing 硬拒；运行中三态道与既往一致。
+    const idle = !streaming(); // 先取快照再分派：turnCommand 乐观置 streaming，之后读视图已翻真
+    if (modifiers?.mod && modifiers.shift) interruptMessage(text, images, quotes);
+    else if (modifiers?.mod) steerMessage(text, images, quotes);
+    else queueMessage(text, images, quotes);
+    // 空闲直发回到「跟随最新」——queue/steer 是在用户阅读位置排队，不按用户
+    // 要求强行跳底，所以只在空闲时跳底
+    if (idle) props.onSubmitted?.();
   };
   // intake 的 finally 与 CM6 键道都在异步路径上调它：现写 ref，拿到的总是
   // 本次渲染的 submit
