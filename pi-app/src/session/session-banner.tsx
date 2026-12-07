@@ -1,8 +1,8 @@
 /**
  * 会话横幅：转录的第一行（issue #20 §4.2），`List`
  * 的 header，随滚动离开；空会话不画。**这条线只画有事实的部分**——
- * 横幅的数据源是附着进度（协议 §4.2 的 progress，
- * 经桥 bootState → store.bootPhases）：模型与思考档位读 live 视图（
+ * 横幅的数据源是装载事实（协议 §4.2 的 progress，经桥 bootState →
+ * store.bootFacts，订阅即得现值、跨重连保留）：模型与思考档位读 live 视图（
  * live 赢过首帧快照），已装载资源（上下文/技能/扩展/警告）从
  * boot 数据来——新建对话与 resume 的历史会话都发（Pi 语义本来就重装载，
  * 对齐 Pi TUI 的启动横幅，User 定案），`pi <version>` 前缀仍不画（版本号
@@ -23,7 +23,7 @@ import { Glyph } from "../ui/glyphs";
 import { SHEET_FONT } from "../ui/fonts";
 import { token } from "../ui/tokens";
 import { K, t } from "../ui/i18n";
-import { bootPhases, viewFor } from "../store/sessions";
+import { bootFacts, viewFor } from "../store/sessions";
 import { loadoutFor } from "../store/loadout";
 import type { ResourcesBootState } from "../bridge/types";
 import { useReactive } from "../ui/reactive";
@@ -40,9 +40,11 @@ function toggle(id: string): void {
   open.value = { ...open.value, [id]: !(open.value[id] ?? true) };
 }
 
-/** 最近一次装载的资源清单（new 与 resume 都算，resume 以最后一次为准） */
+/** 最近一次装载的资源清单（事实流，bootFacts：订阅即得现值、跨重连保留——
+ *  横幅描述的是「本会话装载了什么」，取保留值是正确语义；与播报清单的分野
+ *  见 store 两 signal 的注释） */
 function bootResources(): ResourcesBootState | undefined {
-  const phases = bootPhases.value;
+  const phases = bootFacts.value;
   return phases.findLast((phase): phase is ResourcesBootState => phase.phase === "resources");
 }
 

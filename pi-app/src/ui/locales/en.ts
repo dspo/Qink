@@ -60,6 +60,7 @@ export const en: Record<string, string> = {
   "app.tool.openFile": "Open file",
   "app.session.running": "running…",
   "app.session.loading": "Loading the conversation…",
+  "app.session.restoring": "Restoring the conversation…",
   "app.session.copy": "Copy",
   "app.session.copied": "Copied",
   "app.session.thinking": "Thinking",

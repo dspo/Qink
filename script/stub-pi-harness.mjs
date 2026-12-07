@@ -10,6 +10,9 @@
 //     用于验证宿主对未知 id 的行只告警丢弃、不失步；
 //   - stdin 结束即退出码 0。
 let buf = "";
+// 已 open 过的会话 id：命中活会话的幂等 open 不重发 progress（协议 §4.2，
+// 与真实 mux 同语义）；close 后移除——再 open 是真重附着，progress 照发
+const openedIds = new Set();
 process.stdin.setEncoding("utf8");
 
 function emit(route, payload) {
@@ -78,27 +81,33 @@ function handle(route, paper) {
         log("open", msg.id, "cwd:", msg.cwd);
         // 附着进度（协议 §4.2）：先发两阶段，再应答 open——自检的 C++ 转发路径
         // （progress → 桥 bootState）靠这两行驱动；载荷确定性。与真实 harness
-        // 同语义：每个会话独立装载，每次 open 都发 models + resources
-        emit(route, {
-          op: "progress",
-          id: msg.id,
-          phase: "models",
-          elapsedMs: 1,
-          providers: ["stub"],
-          models: 1,
-        });
-        emit(route, {
-          op: "progress",
-          id: msg.id,
-          phase: "resources",
-          elapsedMs: 2,
-          contextFiles: [`${msg.cwd}/AGENTS.md`],
-          skills: ["stub-skill"],
-          skillWarnings: [],
-          extensions: [],
-          extensionErrors: [],
-          trusted: true,
-        });
+        // 同语义：每个会话独立装载；但命中活会话的幂等 open 不发（真实 mux 只
+        // 重放与重发，没有装载发生）——热重开（页签切回）不再伪装成重新装载
+        if (!openedIds.has(String(msg.id))) {
+          openedIds.add(String(msg.id));
+          emit(route, {
+            op: "progress",
+            id: msg.id,
+            phase: "models",
+            elapsedMs: 1,
+            providers: ["stub"],
+            models: 1,
+          });
+          emit(route, {
+            op: "progress",
+            id: msg.id,
+            phase: "resources",
+            elapsedMs: 2,
+            contextFiles: [`${msg.cwd}/AGENTS.md`],
+            skills: ["stub-skill"],
+            skillWarnings: [],
+            extensions: [],
+            extensionErrors: [],
+            trusted: true,
+          });
+        } else {
+          log("open warm (skip progress)", msg.id);
+        }
         emit(route, { op: "open", id: msg.id, ok: true });
         // 容器行活态（协议 §4.2）：open 后发一条 activity 通知。boot-/busy-
         // 前缀驱动 running=true（宿主 activity 属性转发与 QML 聚合的自检探针），
@@ -124,6 +133,8 @@ function handle(route, paper) {
         return;
       case "close":
         log("close", msg.id, "graceMs:", msg.graceMs ?? 0);
+        // runtime 释放：再 open 是真重附着，progress 照发
+        openedIds.delete(String(msg.id));
         // neverclose- 开头：故意不应答（宿主宽限到点强制拆除兜底的测试探针）
         if (String(msg.id).startsWith("neverclose-")) {
           log("close silent (induced)", msg.id);

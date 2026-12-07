@@ -595,15 +595,39 @@ describe("会话横幅与加载面", () => {
     expect(hint.style.fontWeight).toBe("300");
   });
 
-  test("加载面是像素猫鼬的 HistoryLoading", async () => {
+  test("加载面是像素猫鼬的 HistoryLoading（从未装载：装载中标题，无播报清单）", async () => {
     const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
     bindBridge(bridge);
     const page = render(<ChatView id={SESSION} />);
     expect(page.queryByTestId("session-loading")).not.toBeNull();
     expect(page.queryByTestId("session-loading-sprite")).not.toBeNull();
     expect(page.queryByTestId("session-transcript")).toBeNull();
-    // 没有进度到达就没有播报清单（快路径 attach 不闪）
+    // 没有活阶段就没有播报清单；也没有装载事实 = 从没装载过（新建会话、
+    // 绑定前的首帧）——没有历史可恢复，标题只能是装载中
     expect(page.queryByTestId("boot-checklist")).toBeNull();
+    expect(page.getByTestId("session-loading").textContent).toContain("正在加载对话…");
+    expect(page.getByTestId("session-loading").textContent).not.toContain("正在恢复对话…");
+  });
+
+  test("热重开：桥的保留现值只进横幅事实，加载屏标题走恢复中、不回放播报清单", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    // 页面重载订阅时桥还持有上一轮装载的现值（宿主保留语义）
+    bridge.bootState = {
+      phase: "resources",
+      contextFiles: ["/tmp/workdir/AGENTS.md"],
+      skills: ["alpha"],
+      skillWarnings: [],
+      extensions: [],
+      extensionErrors: [],
+      trusted: true,
+      elapsedMs: 128,
+    };
+    bindBridge(bridge);
+    const page = render(<ChatView id={SESSION} />);
+    // 有事实、无活阶段 = 热重开（runtime 活着，只差快照与转录）
+    expect(page.queryByTestId("boot-checklist")).toBeNull();
+    expect(page.getByTestId("session-loading").textContent).toContain("正在恢复对话…");
+    expect(page.getByTestId("session-loading").textContent).not.toContain("正在加载对话…");
   });
 
   test("加载屏播报附着进度：阶段勾选与已加载内容", async () => {
@@ -615,6 +639,8 @@ describe("会话横幅与加载面", () => {
       bridge.emitBootProgress({ phase: "models", providers: ["anthropic", "openai"], models: 42, elapsedMs: 320 });
     });
     expect(page.queryByTestId("boot-checklist")).not.toBeNull();
+    // 有活阶段 = 冷启动/唤醒重附着（真在装载）：标题用装载中
+    expect(page.getByTestId("session-loading").textContent).toContain("正在加载对话…");
     // starting 行在模型目录就绪后退场；models 行带摘要数字
     expect(page.queryByTestId("boot-phase-starting")).toBeNull();
     expect(page.getByTestId("boot-phase-models").textContent).toContain("42");

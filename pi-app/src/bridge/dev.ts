@@ -78,9 +78,11 @@ function wireBridge(
   const exitHandlers: ExitHandler[] = [];
   const openFailedHandlers: ReasonHandler[] = [];
   const darkHandlers: DarkHandler[] = [];
-  const bootHandlers: BootHandler[] = [];
-  // 附着进度现值：夹具转发控制面 progress；open ok（ready）即清空——
-  // 与 PiSessionBridge 的 bootState 属性语义一致
+  const bootLiveHandlers: BootHandler[] = [];
+  const bootFactHandlers: BootHandler[] = [];
+  // 附着进度现值：夹具转发控制面 progress；**open ok（ready）不清空**——与
+  // 宿主同语义（PiSessionLink：open 成功时保留现值，横幅明细靠它跨页重连回放，
+  // 清了 dev 就看不到本仓「事实跨重连保留」的行为）；后端没了才清
   let bootState: BootState | null = null;
 
   if (options.reset) socket.send(JSON.stringify({ op: "reset" }));
@@ -105,19 +107,22 @@ function wireBridge(
         return;
       case "bootProgress":
         bootState = message.state;
-        for (const handler of [...bootHandlers]) handler(bootState);
+        for (const handler of [...bootLiveHandlers]) handler(bootState);
+        for (const handler of [...bootFactHandlers]) handler(bootState);
         return;
       default:
-        // ready = open ok：会话就绪，播报退场（与宿主的 clearBootState 同义）
-        if (message?.op === "ready" && bootState !== null) {
-          bootState = null;
-          for (const handler of [...bootHandlers]) handler(null);
-        }
+        // ready = open ok：会话就绪，宿主的 bootState 保留现值不动（见上），
+        // 这里同样不消费——页面的播报只收活阶段、本就不靠 ready 撤下
         return;
     }
   };
-  // 建立后 WS 断开＝夹具进程没了：按宿主语义报启动失败（-1），页面转「中断」态
+  // 建立后 WS 断开＝夹具进程没了：按宿主语义报启动失败（-1），页面转「中断」态；
+  // 后端没了也清现值（Host 侧 backendExited 同样 clearBootState）
   socket.onclose = () => {
+    const cleared = bootState !== null;
+    bootState = null;
+    if (cleared)
+      for (const handler of [...bootLiveHandlers]) handler(null);
     for (const handler of [...exitHandlers]) handler(-1);
   };
 
@@ -171,11 +176,17 @@ function wireBridge(
         if (darkHandlers.length === 0) offMedia?.();
       };
     },
-    // 订阅即得现值：与 QWebChannel 属性语义一致，晚连不丢
+    // 播报活流：只收增量；bootState 现值留给 onBootFacts（语义与真桥一致，
+    // 见 types.ts 两方法的注释）
     onBootProgress: (handler) => {
-      bootHandlers.push(handler);
+      bootLiveHandlers.push(handler);
+      return () => unsubscribe(bootLiveHandlers, handler);
+    },
+    // 事实流：订阅即得现值，晚连不丢
+    onBootFacts: (handler) => {
+      bootFactHandlers.push(handler);
       handler(bootState);
-      return () => unsubscribe(bootHandlers, handler);
+      return () => unsubscribe(bootFactHandlers, handler);
     },
     onBackendExited: (handler) => {
       exitHandlers.push(handler);

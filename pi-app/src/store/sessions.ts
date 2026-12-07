@@ -866,11 +866,27 @@ let attentionSeq = 0;
 /** 扩展事件流：未知 method 的界面请求与未知 type 的行都进这里（按序保留） */
 export const extensionEvents = signal<ExtensionEvent[]>([]);
 /**
- * 当前绑定会话的附着进度（协议 §4.2 的 op:"progress"，经桥 bootState 转发）。
- * 按到达顺序累积，绑定即清零；加载屏（HistoryLoading）据此画播报清单。
- * 唤醒重附着的进度照收，但那时转录已就绪、加载屏不挂载，自然静默。
+ * 当前绑定会话的装载播报（协议 §4.2 的 op:"progress"，经桥 bootState 转发）。
+ * **只累积本次绑定期间活到的阶段**：绑定时清零，且订阅不回放桥的现值——
+ * bootState 是保留值（上次装载的阶段跨重连可读），热重开时回放它会把「恢复
+ * 历史」画成「重新装载」（用户视角的事实错误：技能/上下文早已是对话的一
+ * 部分）。加载屏（HistoryLoading）据此画播报清单；无活阶段时再由 bootFacts
+ * 是否存在分两态：有事实 = 热重开（画「恢复中」），无事实 = 从没装载过
+ *（新建会话/绑定前首帧，画「加载中」）——「恢复」不得用在无历史可恢复处。
+ * 唤醒重附着（runtime 休眠后重装）的阶段是活到达的，照收照画——那是真的
+ * 在装载；后端退出/open 失败的清空通知（null）到达时同步清零。
  */
 export const bootPhases = signal<BootState[]>([]);
+
+/**
+ * 最近一次装载的事实（横幅明细的数据源，session-banner 的已装载清单）：
+ * 订阅即得桥的 bootState 现值（含上一轮装载的保留值，晚连不丢），之后 NOTIFY
+ * 增量追加；**绑定时不清、null 不清**——它描述的是「本会话装载了什么」，
+ * 跨页签切换/后端退出保留最后已知清单是正确语义（与播报的分野见 bootPhases）。
+ * 按阶段去重后追加（每阶段只留最新一份，上限即阶段种数）：消费者只取
+ * findLast，重复堆积没有对应语义；页签级多次重连不再无界增长（评审 nit）。
+ */
+export const bootFacts = signal<BootState[]>([]);
 
 /** 扩展事件环的上限：保留最近 N 条（评审 nit 6），防长寿命 sheet 无界增长 */
 const EXTENSION_EVENTS_CAP = 500;
@@ -1040,8 +1056,8 @@ export function bindBridge(bridge: SessionBridge): void {
   unbind();
   const id = bridge.sessionId;
   boundId.value = id;
-  // 先清播报再接信号：onBootProgress 订阅即得现值（页面重载时桥可能已在
-  // attach 中段），顺序反了会把刚拿到的阶段立刻抹掉
+  // 播报清零先于订阅：播报只画本次绑定的活阶段（桥的现值回放归横幅事实，
+  // 见 bootFacts 的订阅——它不消费清零，也不参与清零次序）
   bootPhases.value = [];
   if (!views.value[id]) views.value = { ...views.value, [id]: blankView(id, bridge.cwd) };
   patchView(id, { cwd: bridge.cwd, loading: true, sessionState: "starting" });
@@ -1057,15 +1073,24 @@ export function bindBridge(bridge: SessionBridge): void {
     bridge.onBackendExited((exitCode) => batch(() => handleBackendExited(id, exitCode, client))),
     bridge.onOpenFailed((reason) => batch(() => handleOpenFailed(id, reason, client))),
     bridge.onPendingDropped(() => batch(() => handlePendingDropped(id, client))),
-    // 附着进度（协议 §4.2）：订阅即得现值（onBootProgress 保证），之后按到达
-    // 顺序累积——null（宿主 open ok 清空）不算阶段，只把终态记成「就绪」。
-    // 加载屏读 bootPhases 画播报清单；唤醒重附着时加载屏不挂载，静默
+    // 装载播报（活流，不含订阅现值——见 onBootProgress 的注释）：按到达顺序
+    // 累积，null（宿主清空：后端退出/open 失败）同步清零。加载屏读 bootPhases
+    // 画播报清单；唤醒重附着的阶段是活到达的，照收照画
     bridge.onBootProgress((state) => {
-      if (!state) return;
+      if (!state) {
+        bootPhases.value = [];
+        return;
+      }
       bootPhases.value = [...bootPhases.value, state];
       // 初始化 loadout 的拉取时机之一（issue_21）：resources 到达（六面目录
       // 就绪）即拉——编辑面板在播报清单旁候着。拉不到不建投影，诚实缺面板
       if (state.phase === "resources") void loadSessionLoadout(id);
+    }),
+    // 装载事实（订阅即得现值 + 增量，null 不清）：横幅明细的数据源，跨重连
+    // 保留最后已知清单；按阶段去重（每阶段最新一份，见 bootFacts 注释）
+    bridge.onBootFacts((state) => {
+      if (!state) return;
+      bootFacts.value = [...bootFacts.value.filter((phase) => phase.phase !== state.phase), state];
     }),
     // 外壳主题跟随桥：绑定即初值，NOTIFY 信号驱动切换（不读 prefers-color-scheme）
     bridge.onDarkChanged((value) => (dark.value = value)),
@@ -2662,6 +2687,10 @@ export function resetStore(): void {
   resetComposers();
   resetAskDrafts();
   extensionEvents.value = [];
+  // 播报与事实都清：resetStore 是测试缝，模拟「页面从零装载」——生产里新页
+  // 面是全新模块（两 store 天然空）；事实跨重连保留的语义由 bindBridge 侧的
+  // 订阅现值回放承担，不靠 resetStore
   bootPhases.value = [];
+  bootFacts.value = [];
   optimisticSeq = 0;
 }

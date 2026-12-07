@@ -150,6 +150,8 @@ export const K = {
   session: {
     running: "app.session.running",
     loading: "app.session.loading",
+    /** 热重开的加载屏标题（无装载阶段可播：runtime 活着，只差快照与转录） */
+    restoring: "app.session.restoring",
     copy: "app.session.copy",
     copied: "app.session.copied",
     thinking: "app.session.thinking",

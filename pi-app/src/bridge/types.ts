@@ -64,8 +64,20 @@ export interface SessionBridge {
   onLine(handler: (jsonLine: string) => void): () => void;
   /** 外壳主题切换（dark 属性的 NOTIFY） */
   onDarkChanged(handler: (dark: boolean) => void): () => void;
-  /** 附着进度变化（bootState 属性的 NOTIFY）；订阅即得现值，晚连不丢 */
+  /**
+   * 附着进度的**活**变化（bootState 属性的 NOTIFY，不含订阅现值）：只收本次
+   * 绑定之后到达的阶段——加载屏的播报清单用。宿主的 bootState 是保留现值
+   * （上次装载的阶段跨重连可读），直接回放会把上一轮的清单画进本次加载屏
+   * （热重开被画成重新装载，事实错误），故这里刻意不给现值。
+   */
   onBootProgress(handler: (state: BootState | null) => void): () => void;
+  /**
+   * 附着进度的事实流（订阅即得现值，晚连不丢）：横幅明细（已装载的上下文/
+   * 技能/扩展/警告名单）用——它描述的是「本会话最近一次装载了什么」，取
+   * bootState 现值（含上次装载的保留值）是正确语义；null 不清事实，跨后端
+   * 退出保留最后已知清单。
+   */
+  onBootFacts(handler: (state: BootState | null) => void): () => void;
   /** 页面 → 宿主：会话标题（写桥的 title 属性，sheet 上报给页签句柄） */
   reportTitle(title: string): void;
   /** 后端进程退出/启动失败；0 是空闲回收，大于 0 是退出码或信号号，-1 是启动失败 */

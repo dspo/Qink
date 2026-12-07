@@ -65,6 +65,7 @@ export const zhCN: Record<string, string> = {
   "app.tool.failed": "失败",
   "app.session.running": "运行中…",
   "app.session.loading": "正在加载对话…",
+  "app.session.restoring": "正在恢复对话…",
   "app.session.copy": "复制",
   "app.session.copied": "已复制",
   "app.session.thinking": "思考",

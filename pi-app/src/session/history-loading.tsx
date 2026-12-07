@@ -11,7 +11,7 @@ import { SHEET_FONT, SHEET_MONO } from "../ui/fonts";
 import { Glyph, reduceMotion } from "../ui/glyphs";
 import { K, t } from "../ui/i18n";
 import { token, type TokenName } from "../ui/tokens";
-import { bootPhases, viewFor } from "../store/sessions";
+import { bootFacts, bootPhases, viewFor } from "../store/sessions";
 import { useReactive } from "../ui/reactive";
 import { extensionLabels } from "./extension-names";
 
@@ -129,6 +129,12 @@ export function HistoryLoading(props: { id: string }) {
     return () => clearInterval(timer);
   });
   const frame = FRAMES[CYCLE[slot.value] ?? 0] ?? F0;
+  // 有活阶段 = 冷启动/唤醒重附着（真在装载），标题用装载中 + 播报清单；
+  // 无活阶段且有装载事实 = 热重开（本会话装过一次，runtime 活着，只差快照与
+  // 转录），标题用恢复中、清单不画；无活阶段也无事实 = 从没装载过（新建会话、
+  // 绑定前的首帧），只能是在装载中。三种状态装的是不同的东西，播报的也不同
+  //——「恢复」不得用在没有历史可恢复的地方（User 定案的两态，按事实收窄）
+  const booting = bootPhases.value.length > 0 || bootFacts.value.length === 0;
   const rects: Array<{ x: number; y: number; ink: TokenName }> = [];
   for (let y = 0; y < frame.length && y < GRID_H; y += 1) {
     const row = frame[y] ?? "";
@@ -153,14 +159,14 @@ export function HistoryLoading(props: { id: string }) {
       </svg>
       <View class="items-center" style={{ gap: 4 }}>
         <Text class="text-[14px] font-semibold text-foreground" style={{ fontFamily: SHEET_FONT }}>
-          {t(K.session.loading)}
+          {t(booting ? K.session.loading : K.session.restoring)}
         </Text>
         <Text class="text-[11px] text-faint" style={{ fontFamily: SHEET_MONO, numberOfLines: 1, maxWidth: 360 }}>
           {sessionTitle(props.id)}
         </Text>
       </View>
-      {/* 附着进度播报：只有 arrived 的阶段才渲染（bootPhases 非空时才有内容，
-          快路径的 attach 不闪清单） */}
+      {/* 附着进度播报：只有本次绑定活到的阶段才渲染（bootPhases 不回放桥的
+          保留现值，热重开自然无清单）；冷启动/唤醒重附着的阶段活到达，照画 */}
       <BootChecklist />
     </View>
   );
@@ -231,12 +237,16 @@ function basenames(paths: string[]): string | undefined {
 
 /**
  * 播报清单：启动 → 模型目录 → 上下文 → 技能 → 扩展（→ 工具/MCP/子代理，
- * issue_21 的 boot 三新面；旧宿主缺省时不画这三行），每个阶段到达即勾选并
- * 摘要其内容（技能/扩展名单照 Pi TUI 的启动横幅输出）。每个会话独立装载、
- * 独立播报——新建与历史会话同一套，用户视角没有复用的资源（User 定案）。
+ * issue_21 的 boot 三新面；旧宿主缺省时不画这三行），本次绑定期内活到的每个
+ * 阶段到达即勾选并摘要其内容（技能/扩展名单照 Pi TUI 的启动横幅输出）。热重开
+ * （runtime 活着，重开只差快照）没有阶段可画，加载屏自然只剩恢复中一行——
+ * 播报的语义是「正在装载什么」，不是「曾经装载过什么」（User 定案）。每个
+ * 会话独立装载、独立播报——新建与历史会话同一套，用户视角没有复用的资源。
  * 初始化 loadout 的明细不在加载屏：它挂会话横幅的明细区（SessionBanner，
- * issue_24 两态同 UI——editable=true 编辑态 / 定稿态同结构只读），加载屏
- * 只播报 boot 三新面。
+ * issue_24 两态同 UI——editable=true 编辑态 / 定稿态同结构只读），横幅的
+ * 事实数据源是 bootFacts（最近装载的保留现值，跨重连不丢），与这里的活播报
+ * 分属两个 store；本屏只借 bootFacts 的存在读写标题两态（有无可恢复的历史），
+ * 不画任何事实内容。
  */
 function BootChecklist() {
   useReactive();

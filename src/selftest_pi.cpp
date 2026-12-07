@@ -1530,6 +1530,50 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
             sView = findItem(window->contentItem(), "piSessionWebView");
             if (sView)
                 call(selfTest, "attachJsProbe", QVariant::fromValue<QObject *>(sView), {}, 1);
+            // SC5b（热重开不回放装载，本仓语义）：切回重载走幂等 open（活会话
+            // 只重放不发 progress）——桥的保留现值仍在（横幅事实跨重连回放的
+            // 参照），页面侧横幅因此画出上一轮装载的名单（facts 订阅即得现值），
+            // 而播报清单（phases 只收活阶段）不得出现在加载屏里。
+            // 注：harness 的热重开加载屏窗口常在一次 runJs 往返内结束（实测
+            // loadingSeen 常为 false），DOM 采样拿不到窗口就无法构成反证——故
+            // 「清单不回放」的确定性断言归 pi-app 单测（store 三例 + 加载屏两
+            // 态标题）；这里只断言仍可观测的：转录取代加载屏、桥保留现值在、
+            // 横幅回放事实（且若真采到了加载屏窗口，则窗口里不得有清单）
+            bool sLoadingSeen = false;
+            bool sChecklistSeen = false;
+            const bool sConversationBack = waitUntil([&] {
+                const bool loading = pageEval(QStringLiteral(
+                    "(!!document.querySelector('[data-testid=session-loading]')) ? 'true' : 'false'"))
+                    == QLatin1String("true");
+                if (loading)
+                    sLoadingSeen = true;
+                if (loading
+                    && pageEval(QStringLiteral(
+                           "(!!document.querySelector('[data-testid=boot-checklist]')) ? 'true' : 'false'"))
+                        == QLatin1String("true"))
+                    sChecklistSeen = true;
+                return pageEval(QStringLiteral(
+                    "(!!document.querySelector('[data-testid=transcript]')"
+                    " && !document.querySelector('[data-testid=session-loading]')) ? 'true' : 'false'"))
+                    == QLatin1String("true");
+            }, 20000);
+            // 横幅回放事实：往返后横幅明细里应能读到上一轮装载的技能名
+            //（alpha 是脚本后端 resources 的既有名单）
+            const bool sBannerFacts = waitUntil([&] {
+                return pageEval(QStringLiteral(
+                    "(() => { const el = document.querySelector('[data-testid=session-banner]');"
+                    " return el && el.textContent.includes('alpha') ? 'true' : 'false'; })()"))
+                    == QLatin1String("true");
+            }, 10000);
+            const bool sBootKept = !sBridge->bootState().isEmpty();
+            if (!(sConversationBack && !(sLoadingSeen && sChecklistSeen) && sBannerFacts && sBootKept))
+                qDebug().noquote() << "    [SC5b 诊断] back =" << sConversationBack
+                                   << "loadingSeen =" << sLoadingSeen
+                                   << "checklistSeen =" << sChecklistSeen
+                                   << "bannerFacts =" << sBannerFacts
+                                   << "bootState =" << sBridge->bootState().value("phase").toString();
+            check(sConversationBack && !(sLoadingSeen && sChecklistSeen) && sBannerFacts && sBootKept,
+                  "SCRIPTED：热重开（切回重载）转录取代加载屏、桥保留现值在、横幅回放装载事实");
             // 重放：重载后出现 agent_start（在途一轮从头重放；直播的中途行
             // 不会发 agent_start，通道就绪与首命令之间的缝隙可能先漏几条直播行）
             const bool replayed = waitUntil([&] {

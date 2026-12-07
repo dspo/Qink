@@ -196,7 +196,9 @@ function handleBackendLine(line) {
         ready = true;
         const queued = outQueue;
         outQueue = [];
-        // ready 同时是「会话就绪」：页面据此撤下播报（与宿主 clearBootState 同义）
+        // ready 同时是「会话就绪」：页面据此放行排队信纸。**不等于清播报**：
+        // 宿主的 bootState 保留现值（PiSessionLink：open 成功不清），dev 照此
+        // 保留，「事实跨重连保留」的横幅行为才在 dev 里看得到
         sendPage({ op: "ready" });
         for (const pending of queued) writeProc(`/sessions/${wantBind.sessionId} ${pending}`);
       } else {

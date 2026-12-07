@@ -17,7 +17,9 @@ export class FakeSessionBridge implements SessionBridge {
   readonly openFailedHandlers: ReasonHandler[] = [];
   readonly pendingDroppedHandlers: NotifyHandler[] = [];
   readonly darkChangedHandlers: ((dark: boolean) => void)[] = [];
-  readonly bootHandlers: BootHandler[] = [];
+  readonly bootLiveHandlers: BootHandler[] = [];
+  /** 事实流订阅者（订阅即得现值，语义见 onBootFacts） */
+  readonly bootFactHandlers: BootHandler[] = [];
   readonly askJumpHandlers: ((seq: number) => void)[] = [];
   readonly attentionHandlers: AttentionHandler[] = [];
   /** 页面发出去的每一行，按序保留 */
@@ -64,17 +66,24 @@ export class FakeSessionBridge implements SessionBridge {
     for (const handler of [...this.darkChangedHandlers]) handler(this.dark);
   }
 
+  /** 播报活流：只收 NOTIFY 增量，不回放 bootState 现值（与真桥同语义） */
   onBootProgress(handler: BootHandler): () => void {
-    this.bootHandlers.push(handler);
-    // 与真桥同语义：订阅即得现值
-    handler(this.bootState);
-    return () => this.bootHandlers.splice(this.bootHandlers.indexOf(handler), 1);
+    this.bootLiveHandlers.push(handler);
+    return () => this.bootLiveHandlers.splice(this.bootLiveHandlers.indexOf(handler), 1);
   }
 
-  /** 测试推一次附着进度（null = 清空，对应宿主 open ok 后的 clearBootState） */
+  /** 事实流：订阅即得现值（与真桥同语义），null 不消费由调用方裁决 */
+  onBootFacts(handler: BootHandler): () => void {
+    this.bootFactHandlers.push(handler);
+    handler(this.bootState);
+    return () => this.bootFactHandlers.splice(this.bootFactHandlers.indexOf(handler), 1);
+  }
+
+  /** 测试推一次附着进度（null = 宿主清空：活流清播报，事实流由调用方处理） */
   emitBootProgress(state: BootState | null): void {
     this.bootState = state;
-    for (const handler of [...this.bootHandlers]) handler(state);
+    for (const handler of [...this.bootLiveHandlers]) handler(state);
+    for (const handler of [...this.bootFactHandlers]) handler(state);
   }
 
   onBackendExited(handler: ExitHandler): () => void {

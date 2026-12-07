@@ -10,6 +10,7 @@ import {
   answerSelect,
   attentionRequest,
   bindBridge,
+  bootFacts,
   bootPhases,
   boundId,
   dark,
@@ -952,22 +953,60 @@ describe("configOptions（档位选择器）", () => {
   });
 });
 
-describe("附着进度（bootPhases，协议 §4.2 经桥 bootState 转发）", () => {
-  test("onBootProgress 按到达序累积；重新绑定清零", () => {
+describe("装载播报与装载事实（bootPhases/bootFacts，协议 §4.2 经桥 bootState 转发）", () => {
+  test("活阶段按到达序进两 store；null 清播报不清事实", () => {
     const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
     bindBridge(bridge);
     bridge.emitBootProgress({ phase: "starting" });
     bridge.emitBootProgress({ phase: "models", providers: ["anthropic"], models: 3, elapsedMs: 12 });
     expect(bootPhases.value.map((phase) => phase.phase)).toEqual(["starting", "models"]);
-    // null = 宿主 open ok 清空：不算阶段
+    expect(bootFacts.value.map((phase) => phase.phase)).toEqual(["starting", "models"]);
+    // null = 宿主清空（后端退出/open 失败）：播报清零（重试会重播），事实保留
+    //（横幅的已装载明细跨后端退出一直有得画）
     bridge.emitBootProgress(null);
-    expect(bootPhases.value.map((phase) => phase.phase)).toEqual(["starting", "models"]);
-    // 换绑（页面重载）：清零重来；但新桥已有现值时（attach 中段重载）要保留——
-    // 订阅即得现值发生在清零之后
+    expect(bootPhases.value).toEqual([]);
+    expect(bootFacts.value.map((phase) => phase.phase)).toEqual(["starting", "models"]);
+  });
+
+  test("热重开：桥的保留现值只进事实（横幅），不进播报（加载屏不回放上一轮装载）", () => {
+    // 页面重载订阅时桥还持有上一轮装载的现值（宿主保留语义）：它是「本会话
+    // 最近装载了什么」的正确事实，但不是「本次重开正在装载什么」——播报不回放
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    bridge.bootState = {
+      phase: "resources",
+      contextFiles: ["/tmp/workdir/AGENTS.md"],
+      skills: ["alpha"],
+      skillWarnings: [],
+      extensions: ["echo.ts"],
+      extensionErrors: [],
+      trusted: true,
+      elapsedMs: 128,
+    };
+    bindBridge(bridge);
+    expect(bootPhases.value).toEqual([]);
+    expect(bootFacts.value.map((phase) => phase.phase)).toEqual(["resources"]);
+    // 现值之后的活阶段照常进两 store（唤醒重附着真在装载，照播照记）
+    bridge.emitBootProgress({ phase: "models", providers: [], models: 0, elapsedMs: 4 });
+    expect(bootPhases.value.map((phase) => phase.phase)).toEqual(["models"]);
+    expect(bootFacts.value.map((phase) => phase.phase)).toEqual(["resources", "models"]);
+    // 同阶段重复通知按阶段去重（每阶段只留最新一份，上限即阶段种数）
+    bridge.emitBootProgress({ phase: "models", providers: ["openai"], models: 7, elapsedMs: 9 });
+    expect(bootPhases.value.map((phase) => phase.phase)).toEqual(["models", "models"]);
+    expect(bootFacts.value.map((phase) => phase.phase)).toEqual(["resources", "models"]);
+  });
+
+  test("重新绑定：播报清零重来，事实跨绑定保留", () => {
+    const first = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    bindBridge(first);
+    first.emitBootProgress({ phase: "models", providers: ["anthropic"], models: 3, elapsedMs: 12 });
+    expect(bootPhases.value.map((phase) => phase.phase)).toEqual(["models"]);
+    // 换绑（页面重载）：播报清零；新桥的保留现值只进事实（同阶段去重：
+    // 上一轮的 models 被本轮现值顶替，不再堆积）
     const second = new FakeSessionBridge(SESSION, "/tmp/workdir");
     second.bootState = { phase: "models", providers: [], models: 0, elapsedMs: 4 };
     bindBridge(second);
-    expect(bootPhases.value.map((phase) => phase.phase)).toEqual(["models"]);
+    expect(bootPhases.value).toEqual([]);
+    expect(bootFacts.value.map((phase) => phase.phase)).toEqual(["models"]);
   });
 });
 

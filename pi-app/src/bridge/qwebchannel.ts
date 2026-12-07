@@ -115,9 +115,13 @@ function adaptQtBridge(raw: QtBridgeObject): SessionBridge {
     },
     onLine: (handler) => subscribe(raw.lineReceived, (first) => handler(String(first))),
     onDarkChanged: (handler) => subscribe(raw.darkChanged, (first) => handler(first === true)),
-    // 订阅即得现值：bootState 是带 NOTIFY 的属性，晚连的页面读属性就有；
-    // 之后 NOTIFY 驱动增量
-    onBootProgress: (handler) => {
+    // 播报活流：只收 NOTIFY 增量，不回放订阅现值——bootState 是保留值，热重开
+    // 时读到的是上一轮装载的清单，回放进加载屏就是把「恢复历史」画成「重新
+    // 装载」（事实错误）。横幅事实（onBootFacts）才要现值
+    onBootProgress: (handler) => subscribe(raw.bootStateChanged, () => handler(readBootState(raw.bootState))),
+    // 事实流：订阅即得现值（bootState 是带 NOTIFY 的属性，晚连的页面读属性
+    // 就有）；之后 NOTIFY 驱动增量。null 不消费——事实跨后端退出保留
+    onBootFacts: (handler) => {
       const off = subscribe(raw.bootStateChanged, () => handler(readBootState(raw.bootState)));
       handler(readBootState(raw.bootState));
       return off;
