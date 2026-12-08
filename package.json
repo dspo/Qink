@@ -21,7 +21,8 @@
     "test:codespace": "cd codespace-app && bun test",
     "typecheck": "cd framework/protocol && bun run typecheck && cd ../sidecar-sdk && bun run typecheck && cd ../web-sdk && bun run typecheck && cd ../../contracts && bun run typecheck && cd ../pi-harness && bun run typecheck && cd ../pi-app && bun run typecheck && cd ../codespace-app && bun run typecheck && cd .. && bun run typecheck:bundle",
     "typecheck:bundle": "tsc --noEmit -p script/bundle",
-    "dev:pi-app": "cd pi-app && bun run dev:all"
+    "dev:pi-app": "cd pi-app && bun run dev:all",
+    "conformance": "bun script/conformance.mjs"
   },
   "devDependencies": {
     "@steer/protocol": "workspace:*",

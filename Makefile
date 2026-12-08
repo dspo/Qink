@@ -1,7 +1,7 @@
 BUILD_DIR := build
 APP_BIN   := $(BUILD_DIR)/Steer.app/Contents/MacOS/Steer
 
-.PHONY: dev selftest selftest-all lint clean
+.PHONY: dev selftest selftest-all lint conformance conformance-gate clean
 
 dev:
 	@[ -f $(BUILD_DIR)/CMakeCache.txt ] || cmake -B $(BUILD_DIR) -G Ninja
@@ -81,6 +81,21 @@ selftest-all:
 lint:
 	sh script/check-thinking-boundary.sh
 	sh script/lint.sh
+
+# 终端一致性（esctest2 黑盒行为套件跑在产品同款 Pty+TerminalSession 上，
+# conformance/README.md 口径）：默认 report-only；conformance-gate 加
+# --gate=p0（P0 类失败即红，CI macOS 腿同命令）。需要 python3 与网络
+# （首次下载 esctest2 到 ~/.cache/steer-conformance，与 nsh-pi 共享缓存）；
+# 全量约 1 分钟。vendored ghostty-vt 切片只有 macOS，本组仅 macOS 可跑。
+conformance:
+	@[ -f $(BUILD_DIR)/CMakeCache.txt ] || cmake -B $(BUILD_DIR) -G Ninja
+	cmake --build $(BUILD_DIR) --target conformance_test
+	bun script/conformance.mjs esctest
+
+conformance-gate:
+	@[ -f $(BUILD_DIR)/CMakeCache.txt ] || cmake -B $(BUILD_DIR) -G Ninja
+	cmake --build $(BUILD_DIR) --target conformance_test
+	bun script/conformance.mjs esctest --gate=p0
 
 clean:
 	rm -rf $(BUILD_DIR)

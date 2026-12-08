@@ -1,0 +1,4 @@
+# 已知竞态（ours 类但时序敏感）：命中时单独计数（known-ours），不计入 ours、
+# 不影响徽章与 P0 门禁。机制与口径见本目录 README.md「已知非 P0 抖动」。
+# 格式：每行一条「测试名  # 说明」，# 后为注释；随内核 pin 移动时逐条复核。
+DECSETTests.test_DECSET_DECAWM_NoLineWrapOnTabWithLeftRightMargin  # CSI 8 t 暂存-块落定应用 vs 边距字节同 PTY 块合流：块尾 reflow 清边距

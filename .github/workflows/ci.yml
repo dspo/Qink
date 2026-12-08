@@ -207,6 +207,30 @@ jobs:
           QT_QPA_PLATFORM: cocoa
         run: make selftest-fuzz
 
+      - name: Cache esctest2 (pin-keyed)
+        # 缓存 pin 的 esctest2 tarball 与解包目录：required check 不该因
+        # 上游 5xx/限流现场下载失败而红（红的原因与终端行为无关）。
+        # key = pin 的源码 commit，pin 升级自动换新缓存（旧条目由
+        # actions/cache 的 LRU 淘汰）
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/steer-conformance
+          key: esctest2-2798f12149a19c3295e9b4853ab2da4b2eff1b2b
+
+      - name: Terminal conformance gate (esctest2, P0)
+        # 终端一致性硬门禁：esctest2 黑盒行为套件跑在产品同款
+        # Pty+TerminalSession 上（make conformance 的口径同源），P0 类
+        # 失败即红（P0 = pinned kernel 上游全绿的基础行为类，失败必是
+        # 我们的接线）。只在 macOS 腿：vendored ghostty-vt 切片只有
+        # macOS（third_party/ghostty-vt/README.md）；python3 runner 自带。
+        # STEER_ESCTEST_TIMEOUT=1.0 是 CI 口径（上游默认）：共享 runner
+        # 的真 PTY 往返偶发慢拍，本地 0.3 的紧时钟会把 P0 类误伤红；
+        # P0 判对错不靠快慢，放宽不改变结论只消除抖动。
+        # ucs-detect 不在 runner 上，宽度测量（record-only）只在本机跑。
+        env:
+          STEER_ESCTEST_TIMEOUT: "1.0"
+        run: make conformance-gate
+
   # 唯一的 required check：always() 保证上游失败/取消时也红；skipped 算绿。
   # 用 toJSON(needs) 遍历而不是点名，以后加腿不会被静默漏掉。
   checks_pass:

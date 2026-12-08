@@ -1,0 +1,25 @@
+{
+  "v": 1,
+  "ghostty-vt": {
+    "version": "1.0.2"
+  },
+  "esctest2": {
+    "passed": 411,
+    "knownBugs": 42,
+    "failed": 114,
+    "total": 567,
+    "ours": 0,
+    "knownOurs": 0,
+    "p0Failing": 0,
+    "measured": "2026-12-08",
+    "against": "bun script/conformance.mjs"
+  },
+  "ucs-detect": {
+    "status": "measured",
+    "ucsDetectVersion": "2.3.13",
+    "unicodeVersion": "18.0.0",
+    "ambiguousWidth": 1,
+    "measured": "2026-12-08",
+    "note": "record-only, never gated; full dump is local-only (gitignored docs/evidence/ucs-detect.json)"
+  }
+}

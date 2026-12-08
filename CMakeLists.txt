@@ -1101,6 +1101,36 @@ set_target_properties(session_test PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
 )
 
+# ---- conformance_test：终端一致性驱动（esctest2 + ucs-detect）----
+# 把业界标准行为套件当普通终端程序跑在产品同款 Pty + TerminalSession 上；
+# 只负责跑套件与打机器可读标记，计分与门禁归 script/conformance.mjs。
+# 平时默认构建（同 session_test），跑法：make conformance（需要 python3；
+# esctest2 由脚本按 pin 下载缓存到 ~/.cache/steer-conformance）。验证命令：
+# cmake --build build --target conformance_test && ./build/conformance_test esctest
+qt_add_executable(conformance_test
+    src/backend/terminal/conformance_test.cpp
+    src/backend/LoginShellEnv.cpp
+    src/backend/terminal/TerminalSession.cpp
+    src/backend/terminal/Pty.cpp
+    src/backend/terminal/PtyPosix.cpp
+    src/backend/terminal/PtyConPty.cpp
+    src/backend/terminal/TermProfile.cpp
+)
+target_include_directories(conformance_test PRIVATE src/backend)
+target_link_libraries(conformance_test PRIVATE
+    Qt6::Core
+    # TerminalSession 的选中即拷贝钩子经 QGuiApplication/QClipboard 写剪贴板
+    # （同 session_test）——头文件依赖 QtGui
+    Qt6::Gui
+    # QML_ELEMENT 注解需要 QtQml 头（同 session_test）
+    Qt6::Qml
+    # vt 仿真（TerminalSession 的接线对象）
+    ghostty-vt::ghostty-vt
+)
+set_target_properties(conformance_test PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+)
+
 # ---- env_test：登录 shell 环境 + 登录态 headless 回归（终端子进程环境修复）----
 # 纯控制台 QCoreApplication，绝不打开 GUI；覆盖 LoginShellEnv（探针解析共享
 # helper）与 TerminalSession 真实终端路径（异步探针 → 登录 shell → env/locale

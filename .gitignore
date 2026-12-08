@@ -32,3 +32,6 @@ shot_tmp.png
 # Python review 工具（qt-cpp-review 技能 linter）的字节码缓存，不入库
 __pycache__/
 *.pyc
+
+# ucs-detect 全量转储（268KB 且每次测量重写）：本地留档，摘要进 conformance.json
+docs/evidence/ucs-detect.json

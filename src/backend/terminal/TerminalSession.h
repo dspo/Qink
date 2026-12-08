@@ -46,6 +46,16 @@ class Pty;
 //      插得进来；drain 落定才做一次 render_state_update，不是每块一次；
 //   3. 回调接线：WRITE_PTY（终端应答写回 Pty，回调在 vt_write 期间触发，
 //      绝不在回调里再 vt_write 同一 terminal——头文件明言不可重入）；
+//      SIZE（XTWINOPS 尺寸查询 CSI 14/16/18/19 t 与 mode 2048 的应答源——
+//      嵌入式侧职责，不装则查询零应答，真实 TUI 与 esctest2 都依赖；网格
+//      读内核当前值，DECCOLM 类内核内 resize 如实反映）；XT_CHECKSUM_REPORT
+//      （DECRQCRA 屏幕校验和应答，默认关、对齐 xterm 默认开 + 扩展位 23）；
+//      RESIZE_WINDOW（程序请求改网格，CSI 8 t / DECSET_DECCOLM 的载体——
+//      只暂存，喂食块落定即应用（流序语义），渲染层 letterbox，用户改视图
+//      时重折算）；
+//      DEVICE_ATTRIBUTES（DA 身份显式认领 VT520：conformance 65 + 特性 22，
+//      device_type 64——内核应答本就是 VT520 级语义，身份对齐后下游按
+//      等级分支的程序与内核行为一致，esctest2 的等级推导也依赖它）
 //      TITLE_CHANGED / PWD_CHANGED（OSC 0/2、OSC 7）转 Qt 信号。标题
 //      三源合成（#5 重做）：OSC 源 + Pty 前台命令行源 + cwd 缺省源，
 //      有效标题=OSC>前台命令>cwd，合成结果变才发 titleChanged（Windows 无
@@ -236,6 +246,13 @@ private:
     // 均在 vt_write 调用栈内同步触发，禁止在其中再 vt_write 同一 terminal。
     static void trampolineWritePty(GhosttyTerminal terminal, void *userdata,
                                    const uint8_t *data, size_t len);
+    static bool trampolineSize(GhosttyTerminal terminal, void *userdata,
+                               GhosttySizeReportSize *outSize);
+    static void trampolineResizeWindow(GhosttyTerminal terminal, void *userdata,
+                                       const GhosttyTerminalResizeWindow *request);
+    static bool trampolineDeviceAttributes(GhosttyTerminal terminal,
+                                           void *userdata,
+                                           GhosttyDeviceAttributes *outAttrs);
     static void trampolineTitleChanged(GhosttyTerminal terminal, void *userdata);
     static void trampolinePwdChanged(GhosttyTerminal terminal, void *userdata);
     static void trampolineBell(GhosttyTerminal terminal, void *userdata);
@@ -261,6 +278,11 @@ private:
     static bool trampolineMimeRead(void *userdata, GhosttyString mime,
                                    GhosttyWriter writer);
     void handleWritePty(const QByteArray &data);
+    bool handleSize(GhosttySizeReportSize *outSize);
+    void handleResizeWindow(const GhosttyTerminalResizeWindow *request);
+    bool handleDeviceAttributes(GhosttyDeviceAttributes *outAttrs);
+    // 暂存的程序化 resize 落地（consumeFeed 块落定即调；0 维按内核现值补齐）
+    void applyPendingProgramResize();
     void handleTitleChanged();
     void handlePwdChanged();
     void handleBell();
@@ -336,6 +358,16 @@ private:
     int m_cellHeightPx = 0;
     int m_cols = 0; // 最近一次 resize/start 的网格尺寸（选区坐标钳制用）
     int m_rows = 0;
+    // 程序请求的程序化 resize（RESIZE_WINDOW 回调暂存，喂食块落定即应用——
+    // 回调在 vt_write 调用栈内，内联 ghostty_terminal_resize 不可取，
+    // nsh-pi 同款暂存-后应用，应用点在 consumeFeed 块循环内）。哨兵与请求分离：
+    // has 标志才是在途判定，
+    // 0 = 维持现值是库的合法契约（terminal.h GhosttyTerminalResizeWindowGrid：
+    // "or 0 to keep the current height"，xterm 语义「该向最大化」）——
+    // 不能用 QSize::isEmpty() 当哨兵（宽或高 ≤0 即真，单轴请求会被吞）
+    bool m_hasPendingProgramResize = false;
+    int m_pendingProgramCols = 0;
+    int m_pendingProgramRows = 0;
     bool m_startCalled = false;
     bool m_mouseAnyPressed = false; // encoder ANY_BUTTON_PRESSED 选项的本地追踪
 

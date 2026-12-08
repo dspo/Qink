@@ -68,6 +68,27 @@ open build/Steer.app        # macOS bundle
 ./build/Steer.app/Contents/MacOS/Steer
 ```
 
+## 终端一致性
+
+集成终端以业界标准行为套件做一致性回归：esctest2（Ghostty 官方同款，567 项 VT
+行为断言）与 ucs-detect（宽字符/emoji 宽度测量，record-only）作为普通终端程序
+跑在产品同款 Pty + TerminalSession 上——过的每一项就是产品的真实行为。失败按
+内核基线（src/backend/terminal/conformance/）切成「内核天花板（随 vendored
+版本改善，不用修）」与「ours（我们的接线，必须修）」；P0 类（59 个基础行为类）
+作硬门禁，CI macOS 腿执行。
+
+<!-- conformance-badges:start -->
+[![esctest2](https://img.shields.io/badge/esctest2-411%2F567-green?style=flat-square)](docs/evidence/conformance.json)
+[![P0](https://img.shields.io/badge/P0-59%20classes%20pass-green?style=flat-square)](docs/evidence/conformance.json)
+[![ucs-detect](https://img.shields.io/badge/ucs--detect-2.3.13%20%2F%20Unicode%2018.0.0-green?style=flat-square)](docs/evidence/conformance.json)
+[![ghostty-vt](https://img.shields.io/badge/ghostty--vt-1.0.2-blue?style=flat-square)](third_party/ghostty-vt/README.md)
+<!-- conformance-badges:end -->
+
+```sh
+make conformance         # report-only（esctest2 全量约 1 分钟，刷新 evidence）
+make conformance-gate    # --gate=p0，CI 同命令
+```
+
 ## 目录结构
 
 ```
@@ -116,6 +137,8 @@ script/stub-pi-harness.mjs  pi-harness 测试桩（纯 Node 内置模块，自�
 script/scripted-pi-harness.mjs  脚本化 Pi 测试后端（按真实线协议说话，端到端自检与
                     浏览器开发夹具用）
 script/lint.sh       qmllint 全量检查（make lint）
+script/conformance.mjs  终端一致性编排（pin 下载/基线切分/P0 门禁/evidence，
+                    make conformance 入口；驱动为 conformance_test）
 
 contracts/           前端与后端共享的线协议类型与分帧函数（@steer/pi-contracts）
 pi-harness/          Pi 会话后端 sidecar：复用器、runtime、信任判定、入口；产物 dist/ 不入库

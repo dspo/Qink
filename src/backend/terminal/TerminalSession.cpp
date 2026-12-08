@@ -246,6 +246,33 @@ void TerminalSession::start(const QString &shellPath, const QString &cwd,
         reinterpret_cast<const void *>(&TerminalSession::trampolineDesktopNotification));
     ghostty_terminal_set(m_terminal, GHOSTTY_TERMINAL_OPT_PROGRESS_REPORT,
         reinterpret_cast<const void *>(&TerminalSession::trampolineProgressReport));
+    // XTWINOPS 尺寸应答（CSI 14/16/18/19 t 与 mode 2048，OPT_SIZE）：嵌入式
+    // 侧职责——不装则这些查询零应答，真实 TUI（窗口尺寸协商）与 esctest2
+    // 都依赖；应答网格读内核当前值（见 handleSize）
+    ghostty_terminal_set(m_terminal, GHOSTTY_TERMINAL_OPT_SIZE,
+        reinterpret_cast<const void *>(&TerminalSession::trampolineSize));
+    // RESIZE_WINDOW（CSI 8 t / DECSET_DECCOLM 的程序化改网格请求）：接受
+    // 并只动网格 + PTY（item 像素尺寸不动，渲染层 letterbox；用户改视图
+    // 尺寸时网格按视图重折算，即视图文始终有最终裁量权）。回调只暂存，
+    // consumeFeed 落定后应用（见 handleResizeWindow/consumeFeed）
+    ghostty_terminal_set(m_terminal, GHOSTTY_TERMINAL_OPT_RESIZE_WINDOW,
+        reinterpret_cast<const void *>(&TerminalSession::trampolineResizeWindow));
+    // DA 身份（CSI c / CSI > c / CSI = c 应答源）：显式认领 VT520，见
+    // handleDeviceAttributes——不认领则内核默认 62，与内核 VT4+ 语义脱节
+    ghostty_terminal_set(m_terminal, GHOSTTY_TERMINAL_OPT_DEVICE_ATTRIBUTES,
+        reinterpret_cast<const void *>(&TerminalSession::trampolineDeviceAttributes));
+    // DECRQCRA（XTCHECKSUM）屏幕校验和应答：库默认关，理由是安全边界——
+    // 头文件明说这是屏幕回读通道（程序可逐格 checksum 读回整屏，包括先前
+    // 程序的输出）。我们选择对齐 xterm 默认开（扩展位 23 = checksumExtension
+    // 默认资源）：终端页签每页独立 PTY，回读泄漏面限于本会话先前输出的
+    // 可见面，不跨页签/会话；esctest2 的 DECRQCRA 对账与 xterm 语义脚本
+    // 都依赖它。明知并接受这条边界；若未来要做严格隔离，收紧点是这里
+    const bool xtChecksumReport = true;
+    ghostty_terminal_set(m_terminal,
+        GHOSTTY_TERMINAL_OPT_XT_CHECKSUM_REPORT, &xtChecksumReport);
+    const uint8_t xtChecksumExtension = 23;
+    ghostty_terminal_set(m_terminal,
+        GHOSTTY_TERMINAL_OPT_XT_CHECKSUM_EXTENSION, &xtChecksumExtension);
 
     // 帧快照：与 terminal 同生命周期，GUI 线程私有（PR4 synchronize 直读）
     GhosttyRenderState state = nullptr;
@@ -873,6 +900,30 @@ void TerminalSession::trampolineTitleChanged(GhosttyTerminal terminal,
     static_cast<TerminalSession *>(userdata)->handleTitleChanged();
 }
 
+bool TerminalSession::trampolineSize(GhosttyTerminal terminal,
+                                     void *userdata,
+                                     GhosttySizeReportSize *outSize)
+{
+    Q_UNUSED(terminal);
+    return static_cast<TerminalSession *>(userdata)->handleSize(outSize);
+}
+
+void TerminalSession::trampolineResizeWindow(
+    GhosttyTerminal terminal, void *userdata,
+    const GhosttyTerminalResizeWindow *request)
+{
+    Q_UNUSED(terminal);
+    static_cast<TerminalSession *>(userdata)->handleResizeWindow(request);
+}
+
+bool TerminalSession::trampolineDeviceAttributes(GhosttyTerminal terminal,
+                                                 void *userdata,
+                                                 GhosttyDeviceAttributes *outAttrs)
+{
+    Q_UNUSED(terminal);
+    return static_cast<TerminalSession *>(userdata)->handleDeviceAttributes(outAttrs);
+}
+
 void TerminalSession::trampolinePwdChanged(GhosttyTerminal terminal,
                                            void *userdata)
 {
@@ -885,6 +936,53 @@ void TerminalSession::handleWritePty(const QByteArray &data)
     // Pty.write 同步写 master / 输入管道；未运行时 Pty 侧静默丢弃。
     // 应答与终端自身应答同序（回调在 vt_write 期间触发，天然保序）
     m_pty->write(data);
+}
+
+bool TerminalSession::handleSize(GhosttySizeReportSize *outSize)
+{
+    // 网格读内核当前值（DECCOLM 类内核内 resize 必须如实反映，不用本类
+    // 缓存）；像素尺寸取字形度量（未设置时库已置零，应答 0 像素）。
+    // 查不到网格即压制应答（回调契约：false = suppress）
+    uint16_t cols = 0;
+    uint16_t rows = 0;
+    if (ghostty_terminal_get(m_terminal, GHOSTTY_TERMINAL_DATA_COLS, &cols)
+                != GHOSTTY_SUCCESS
+        || ghostty_terminal_get(m_terminal, GHOSTTY_TERMINAL_DATA_ROWS, &rows)
+                != GHOSTTY_SUCCESS)
+        return false;
+    outSize->rows = rows;
+    outSize->columns = cols;
+    outSize->cell_width = m_cellWidthPx > 0 ? uint32_t(m_cellWidthPx) : 0u;
+    outSize->cell_height = m_cellHeightPx > 0 ? uint32_t(m_cellHeightPx) : 0u;
+    return true;
+}
+
+void TerminalSession::handleResizeWindow(
+    const GhosttyTerminalResizeWindow *request)
+{
+    // 只认 GRID 标（头文件契约：新 tag 未来再扩，不认识的忽略）；0 = 维持
+    // 现值（合法契约，非空请求），在途判定靠 m_hasPendingProgramResize 而非
+    // 维度值。只暂存不内联 resize（回调在 vt_write 调用栈内，内联
+    // ghostty_terminal_resize 不可取——nsh-pi 同款暂存-后应用）
+    if (request->tag != GHOSTTY_TERMINAL_RESIZE_WINDOW_GRID)
+        return;
+    m_hasPendingProgramResize = true;
+    m_pendingProgramCols = int(request->value.grid.columns);
+    m_pendingProgramRows = int(request->value.grid.rows);
+}
+
+bool TerminalSession::handleDeviceAttributes(GhosttyDeviceAttributes *outAttrs)
+{
+    // DA 身份显式认领 VT520（nsh-pi 同款）：conformance 65 + ANSI 颜色特性，
+    // device_type 64。内核的应答行为（如 DECXCPR 带 page、DECRQCRA 语义）
+    // 本就是 VT 等级 4+ 的语义，身份对齐后下游按等级分支的程序
+    // （esctest2 的 getVTLevel、ncurses 的能力协商）与内核行为一致，
+    // 不认领则默认 62（level 2）与内核行为脱节
+    outAttrs->primary.conformance_level = GHOSTTY_DA_CONFORMANCE_VT520;
+    outAttrs->primary.features[0] = GHOSTTY_DA_FEATURE_ANSI_COLOR;
+    outAttrs->primary.num_features = 1;
+    outAttrs->secondary.device_type = GHOSTTY_DA_DEVICE_TYPE_VT520;
+    return true;
 }
 
 void TerminalSession::handleTitleChanged()
@@ -1172,6 +1270,13 @@ void TerminalSession::consumeFeed()
             reinterpret_cast<const uint8_t *>(base + m_feedPos), size_t(n));
         m_feedPos += n;
         ++chunks;
+        // CSI 8 t 可能在本块中途触发 RESIZE_WINDOW 暂存：块落定即应用，
+        // 后续字节按新网格解释（流序语义，esctest 的 XtermWinops/DECCOLM
+        // 组对「resize 同步生效」有假设；拖到整轮落定会把竞态窗口拉到
+        // 整批字节的到达时序上，偶发吞掉紧随其后的 TAB/边距计算）。
+        // resize() 自身刷快照；块间 reflow 的代价与用户拖拽同量级
+        if (m_hasPendingProgramResize)
+            applyPendingProgramResize();
     }
 
     if (m_feedPos < m_feed.size()) {
@@ -1186,8 +1291,28 @@ void TerminalSession::consumeFeed()
 
     m_feed.clear();
     m_feedPos = 0;
+    // 兜底：在途请求（理论上不可能——设置它的那块已在循环内应用过）
+    if (m_hasPendingProgramResize) {
+        applyPendingProgramResize();
+        return;
+    }
     // drain 落定才做一次 render_state_update，不是每块一次（§5.2 帧节拍）
     updateRenderState();
+}
+
+void TerminalSession::applyPendingProgramResize()
+{
+    // 0 维 = 维持现值（按内核当前网格补齐）；resize() 自身会刷快照。
+    // 只在 GUI 线程 consumeFeed 调（暂存与应用同线程，无竞态）
+    if (!m_terminal || !m_hasPendingProgramResize)
+        return;
+    m_hasPendingProgramResize = false;
+    uint16_t cols = 0;
+    uint16_t rows = 0;
+    ghostty_terminal_get(m_terminal, GHOSTTY_TERMINAL_DATA_COLS, &cols);
+    ghostty_terminal_get(m_terminal, GHOSTTY_TERMINAL_DATA_ROWS, &rows);
+    resize(m_pendingProgramCols > 0 ? m_pendingProgramCols : int(cols),
+        m_pendingProgramRows > 0 ? m_pendingProgramRows : int(rows));
 }
 
 void TerminalSession::updateRenderState()

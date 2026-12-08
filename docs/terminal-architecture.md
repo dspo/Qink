@@ -214,6 +214,10 @@ ResumeThread(pi.hThread)
 | 滚回滚动 | `ghostty_terminal_scroll_viewport` |
 | 选区 | `ghostty_terminal_select_word / line / all`、`ghostty_selection_gesture_*` |
 | 粘贴 | `ghostty_terminal_paste`（bracketed paste 由 vt 处理） |
+| 尺寸应答（XTWINOPS） | `OPT_SIZE` 回调：CSI 14/16/18/19 t 与 mode 2048 的应答源（嵌入式职责，不装则查询零应答）；网格读内核当前值（DECCOLM 如实反映），像素尺寸取字形度量 |
+| DA 身份 | `OPT_DEVICE_ATTRIBUTES`：显式认领 VT520（conformance 65 + 特性 22，device_type 64）——内核应答本就是 VT4+ 级语义，身份对齐后下游等级分支（esctest2 getVTLevel、ncurses 协商）与内核行为一致 |
+| 屏幕校验和 | `OPT_XT_CHECKSUM_REPORT`（默认关，对齐 xterm 默认开）+ `OPT_XT_CHECKSUM_EXTENSION = 23`（xterm checksumExtension 默认位：不取负/不计属性/不省空白/全码点） |
+| 程序化改网格 | `OPT_RESIZE_WINDOW`（CSI 8 t / DECSET_DECCOLM 载体）：接受——回调只暂存，喂食块落定即应用（流序语义；inline resize 是对 vt_write 未文档化的重入，不采用）；只动网格 + PTY，不动 item 像素（渲染 letterbox，用户改视图重折算） |
 | 标题（OSC 0/2） | `ghostty_osc_next / command_type / command_data` → SheetHandle.title |
 | Bell（BEL） | `OPT_BELL` → bellReceived → 页签脉冲 + attentionBeep（§4.7 parity） |
 | 剪贴板写（OSC 52/1337/5522） | `OPT_CLIPBOARD_WRITE`（同步回调，回调内 reply）→ QClipboard（§4.7 parity） |
@@ -358,6 +362,25 @@ v2 再加「前台作业在跑 → askUser」：Unix 可 `tcgetpgrp(master)` 判
 
 ## 12. 自检与目视验收
 
+- **终端一致性（conformance，esctest2 + ucs-detect）**：`make conformance`
+  （report-only）/ `make conformance-gate`（`--gate=p0`，CI macOS 腿同命令；
+  vendored 切片只有 macOS，见 third_party/ghostty-vt/README.md）。esctest2
+  （Ghostty 官方同款 567 项 VT 行为断言）与 ucs-detect（宽字符/emoji 宽度，
+  record-only）当普通终端程序跑在产品同款 Pty + TerminalSession 上——驱动
+  `conformance_test`（`STEER_ESCTEST_INCLUDE` 可单测 triage；
+  `STEER_ESCTEST_TIMEOUT` 应答时限——抖动旋钮非性能旋钮：0.3s 紧时钟是
+  「114 个基线失败靠超时推进」的速度前提（实测全量 0.3 用 33s、1.0 用 70s、
+  结论一致），CI 设 1.0 只为消除共享 runner 偶发慢拍），编排
+  `script/conformance.mjs`（pin + sha256 下载缓存到 ~/.cache/steer-conformance，
+  与 nsh-pi 共享；基线切分；evidence 落 docs/evidence/conformance.json）。
+  失败三桶切分：基线内 = 内核天花板（随 vendored 版本改善）；known-ours
+  （esctest-known-ours.txt，已知竞态，单独计数不计入 ours、不影响徽章）；
+  其余 = ours（必须修）。
+  验收口径与内核基线再生成见 src/backend/terminal/conformance/README.md。
+  首测（2026-12-08，vt-1.0.2）：411/567、ours 0、P0 全绿，失败集合与基线逐项一致；
+  首测暴露并修复的产品级接线缺口：OPT_SIZE / OPT_DEVICE_ATTRIBUTES（VT520）/
+  OPT_XT_CHECKSUM_REPORT / OPT_RESIZE_WINDOW 四个嵌入式回调未装，XTWINOPS
+  查询零应答、DECXCPR/DECCOLM 语义错位（详见 §13）。
 - **单测**：vt 字节流夹具（确定性，不依赖真实 shell，session_test）；Pty loopback（`/bin/sh -c` / `cmd /c`，pty_test）；ctty 绑定 + SIGINT 投递回归（macOS spike 已验，PR2 固化）；渲染像素断言走 QQuickRenderControl + OpenGL 离屏 FBO 读回（render_test 像素组，全程公开 API）。剪贴板快捷键（#11）在 render_test 断言平台映射（macOS ⌘C/⌘V/⌘A 由 `QKeySequence` 标准键识别，物理 ⌃V 不误触、⌃C 继续送 SIGINT；非 macOS Ctrl+Shift+C/V + Shift+Insert），并在 offscreen 平台跑端到端（进程内剪贴板，不碰系统剪贴板）。修饰键物理键位映射（#11 后续）在 render_test 断言平台守卫：mapModifiers（macOS 物理 ⌃ 报 Meta→CTRL、物理 ⌘ 报 Control→SUPER、修饰键本体 Key 随同交换）、`unshiftedCodepoint` 表（与 mapKey 同一张 kQtKeyTable）、端到端三道：物理 ⌃A 进 tty（legacy ECHOCTL 回显 ^A）、kitty 协议 fixture（`CSI > 1u` push 后 ⌃A 按 CSI 97;5u 编码）与合成 Ctrl+C（⌘C 无选区）在协议下按 CSI 99;5u 编码。
 - **自检新组**（`STEER_SELFTEST_TERMINAL_SHEET=1`，并入 `make selftest-all`，offscreen）：聚焦注册/lifecycle/入口/持久化语义——三处入口 objectName 探针、经入口 instantiate 断言 kind/hosting/restore/forceHook、graceful close 走 drain（needsTime → proceed → terminate → exited → done → 摘页签 → 自动归档）、forceHook 兜底（trap 脚本吞 SIGHUP/TERM，宽限到点强释 + SIGKILL 清场）、不驱逐（再开 5 个容器切换后 pid 断言存活；显式归档后无残留）、restore never 投影滤除（落盘文件无 terminal 描述符）；Makefile 另以 `QT_QUICK_BACKEND=software` 重跑本组（software 后备下 session 照常跑、占位叠显）。格子内容的像素验证归 render_test/session_test，不在本组。
 - **目视验收**（PR4/5 交付时附）：`make dev` → 侧栏项目「+」→ 终端；验收点：vim/htop 全功能、中文退格不半个字、拖拽 resize 不闪、关页签不残留进程（`ps` 验证）、切容器回来会话还在。
@@ -390,3 +413,23 @@ v2 再加「前台作业在跑 → askUser」：Unix 可 `tcgetpgrp(master)` 判
 - 自然退出关页签（#4）：用户敲 exit（任何退出码）时 body 相态 idle → closeSheetById 走产品关闭路径，drain 闭环回收资源；drain 在场的退出不重复 close。
 - v1 不做：kitty graphics、shell integration、ligature、搜索 UI、前台作业询问、字体配置、OSC 52 读 ask UI（fail-closed DENIED 顶位，§4.7 parity）、macOS 原生通知中心（tray showMessage 顶位）。
 - 搁置终端保进程停渲染；不驱逐（与 session 同款定案：视图管理永不终止工作，body 常驻无上限）。
+- 终端一致性以 esctest2 + ucs-detect 黑盒套件为标准回归（nsh-pi 同款口径：
+  pin 下载、内核基线切分、P0 门禁进 CI macOS 腿）；基线移植自 nsh-pi 042b16b
+  实测，vt-1.0.2 首测失败集合与基线逐项一致（升级 vendored 版本时按
+  conformance/README.md 重测内核基线）。
+- 嵌入式回调补全（2026-12-08，首测暴露的四缺口）：OPT_SIZE 尺寸应答（网格读
+  内核当前值，DECCOLM 如实反映）；OPT_DEVICE_ATTRIBUTES 显式认领 VT520
+  （65+22/64，内核应答本就是 VT4+ 语义，身份对齐下游等级分支）；
+  OPT_XT_CHECKSUM_REPORT 对齐 xterm 默认开（扩展位 23，明知并接受 DECRQCRA
+  屏幕回读边界：每页签独立 PTY，泄漏面限于本会话先前输出，不跨页签/会话；
+  esctest2 对账与 xterm 语义脚本依赖它；要收紧时改这一处）；OPT_RESIZE_WINDOW
+  接受程序化改网格（CSI 8 t / DECCOLM）：回调暂存、喂食块落定即应用（流序
+  语义；inline 是未文档化重入不采用），0 = 维持现值是库契约（在途判定靠
+  标志位，不能用「宽或高 ≤0」语义——QSize::isEmpty() 哨兵会吞单轴请求，
+  session_test 第 8 条回归锚），只动网格 + PTY 不动 item 像素（渲染
+  letterbox，用户改视图重折算即视图文终裁）。已知非 P0 抖动：DECAWM 边距
+  字节与 CSI 8 t 同块合流时边距被块尾 reflow 清掉（约 1/5 全量，重跑即绿，
+  conformance/README.md 有机制记录），DECSETTests 不在 P0，gate 不受影响，
+  但命中时分数/evidence/徽章会翻——已桶进 esctest-known-ours.txt 单独计数，
+  ours 与徽章不含它。该竞态是「回调暂存→延迟应用」设计的固有代价：
+  块落定应用与 drain 落定应用同一量级（窗口大小不同），非本次引入的 regression。

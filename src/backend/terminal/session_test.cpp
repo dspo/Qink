@@ -9,6 +9,10 @@
 //   4. WRITE_PTY 应答：DA1 查询 → vt 应答经 Pty.write 回写，tty 回显可见
 //   5. 背压洪泛：yes|head 20 万行——字节收全、心跳不饿死、frameReady 到达
 //   6. 键鼠编码：退格（0x7f）与 SGR 鼠标按下序列经 cat -v 逐字节回显断言
+//   7. 程序化 resize：CSI 8;30;100t → RESIZE_WINDOW 暂存 → drain 落定应用，
+//      网格断言 100x30（esctest2 的 ResizeChars 组是恒等比较，测不出未生效）
+//   8. 程序化 resize 单轴：CSI 8;0;100t → 只有列变（rows 维持 24），
+//      0=维持现值是库契约，哨兵不得用「宽或高≤0」语义判定在途
 #include "TerminalSession.h"
 
 #include "Pty.h"
@@ -29,11 +33,11 @@ namespace {
 
 constexpr int kGlobalWatchdogMs = 240 * 1000;
 
-// vt 库对 CSI c 的默认 DA1 应答的核心字节（探针实证整串 ESC[?62;22c 共 9 字节；
-// terminal.h：GHOSTTY_TERMINAL_OPT_DEVICE_ATTRIBUTES 文档同值）。回显断言取
-// 「原始回显（ECHOCTL 把 ESC 展成 ^[）与 cat -v 形态共有」的核心子串，
-// WRITE_PTY → Pty.write 链路正确的活证
-const char *kDaReplyCore = "?62;22c";
+// DA1 应答的核心字节（TerminalSession 显式认领 VT520 身份后实证整串
+// ESC[?65;22c 共 9 字节；conformance 65 + 特性 22，handleDeviceAttributes）。
+// 回显断言取「原始回显（ECHOCTL 把 ESC 展成 ^[）与 cat -v 形态共有」的
+// 核心子串，WRITE_PTY → Pty.write 链路正确的活证
+const char *kDaReplyCore = "?65;22c";
 
 // render-state 快照读成文本行：行迭代器 + 逐格 UTF-8 字素编码。
 // 只在 render state 未 update 期间有效——本 helper 一次性读完即走
@@ -96,6 +100,8 @@ public:
             [this] { phaseWritePty(); },
             [this] { phaseFlood(); },
             [this] { phaseKeyMouse(); },
+            [this] { phaseProgramResizeBoth(); },
+            [this] { phaseProgramResizeSingleAxis(); },
         };
 
         std::fprintf(stdout, "session_test: TerminalSession headless 回归开始（Unix 路径，QCoreApplication 无 GUI）\n");
@@ -272,10 +278,11 @@ private:
             {QStringLiteral("-c"), QStringLiteral("sleep 30")});
     }
 
-    // 4. WRITE_PTY 应答：DA1 查询进 vt → 默认应答 ESC[?62;22c（探针实证）
+    // 4. WRITE_PTY 应答：DA1 查询进 vt → handleDeviceAttributes 显式认领的
+    //    VT520 身份应答 ESC[?65;22c（conformance 65 + 特性 22）
     //    经 WRITE_PTY → Pty.write 回写 master → tty 回显（ECHO+ECHOCTL 默认
     //    开，回显在字节到达时由行纪律完成，不依赖子进程是否读走；ESC 被
-    //    回显成两字符 "^["，故断言两种形态共有的核心 "?62;22c"）
+    //    回显成两字符 "^["，故断言两种形态共有的核心 "?65;22c"）
     void phaseWritePty()
     {
         beginPhase("4. WRITE_PTY 应答回写", 12000);
@@ -289,7 +296,7 @@ private:
         connect(s, &TerminalSession::exited, this, [this, s](int code) {
             const bool ok = m_acc.contains(kDaReplyCore);
             if (ok)
-                pass(QStringLiteral("exited=%1 bytes=%2 回显含 DA 应答 ?62;22c")
+                pass(QStringLiteral("exited=%1 bytes=%2 回显含 VT520 DA 应答 ?65;22c")
                          .arg(code).arg(m_acc.size()));
             else {
                 QString hex;
@@ -401,6 +408,63 @@ private:
         s->start(QStringLiteral("/bin/sh"), m_cwd, m_env, 80, 24,
             {QStringLiteral("-c"),
                 QStringLiteral("printf '\\033[?1000h\\033[?1006h'; stty -echo -icanon; exec cat -v")});
+    }
+
+    // 7. 程序化 resize（CSI 8 ; rows ; cols t）：RESIZE_WINDOW 回调暂存、
+    //    drain 落定后应用（TerminalSession::consumeFeed）——网格真的变了，
+    //    不是只回了查询。esctest2 的 XtermWinops_ResizeChars 组测不出这条
+    //    （它的 desired 取自本终端应答的当前网格，恒等比较），必须有
+    //    自己的回归。exited 前最后一次 drain 已应用（Pty 保序：最后一批
+    //    readyRead 先于 exited）
+    void phaseProgramResizeBoth()
+    {
+        beginPhase("7. 程序化 resize 双参数", 10000);
+        auto *s = newSession();
+        connect(s, &TerminalSession::exited, this, [this, s](int code) {
+            uint16_t cols = 0;
+            uint16_t rows = 0;
+            ghostty_render_state_get(s->renderState(),
+                GHOSTTY_RENDER_STATE_DATA_COLS, &cols);
+            ghostty_render_state_get(s->renderState(),
+                GHOSTTY_RENDER_STATE_DATA_ROWS, &rows);
+            const bool ok = code == 0 && cols == 100 && rows == 30;
+            if (ok)
+                pass(QStringLiteral("exited=0 CSI 8;30;100t → 网格 %1x%2")
+                         .arg(cols).arg(rows));
+            else
+                fail(QStringLiteral("exited=%1 期望 100x30，实得 %2x%3")
+                         .arg(code).arg(cols).arg(rows));
+            s->deleteLater();
+        });
+        s->start(QStringLiteral("/bin/sh"), m_cwd, m_env, 80, 24,
+            {QStringLiteral("-c"), QStringLiteral("printf '\\033[8;30;100t'")});
+    }
+
+    // 8. 程序化 resize 单轴：rows=0 是库的合法契约（terminal.h："or 0 to
+    //    keep the current height"），在途判定靠标志位而非维度值——
+    //    QSize::isEmpty() 哨兵会把单轴请求静默吞掉的回归锚
+    void phaseProgramResizeSingleAxis()
+    {
+        beginPhase("8. 程序化 resize 单轴（0=维持现值）", 10000);
+        auto *s = newSession();
+        connect(s, &TerminalSession::exited, this, [this, s](int code) {
+            uint16_t cols = 0;
+            uint16_t rows = 0;
+            ghostty_render_state_get(s->renderState(),
+                GHOSTTY_RENDER_STATE_DATA_COLS, &cols);
+            ghostty_render_state_get(s->renderState(),
+                GHOSTTY_RENDER_STATE_DATA_ROWS, &rows);
+            const bool ok = code == 0 && cols == 100 && rows == 24;
+            if (ok)
+                pass(QStringLiteral("exited=0 CSI 8;0;100t → 网格 %1x%2（行数维持 24）")
+                         .arg(cols).arg(rows));
+            else
+                fail(QStringLiteral("exited=%1 期望 100x24，实得 %2x%3（单轴请求被吞则 cols=80）")
+                         .arg(code).arg(cols).arg(rows));
+            s->deleteLater();
+        });
+        s->start(QStringLiteral("/bin/sh"), m_cwd, m_env, 80, 24,
+            {QStringLiteral("-c"), QStringLiteral("printf '\\033[8;0;100t'")});
     }
 
     // ---- 状态 ----
