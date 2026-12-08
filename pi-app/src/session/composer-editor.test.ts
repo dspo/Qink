@@ -11,6 +11,7 @@ import {
   placeCompletionInfo,
   slashCompletionSource,
   slashArgumentSource,
+  fileCompletionSource,
   createComposerView,
   type Rect,
   type ComposerEditor,
@@ -293,6 +294,108 @@ describe("slashArgumentSource（斜杠参数补全源形状）", () => {
     });
     await settle();
     expect(completionStatus(view.state)).not.toBe("active");
+  });
+});
+
+// --- accept 插入语义：slash 尾随空格 / @ 文件不受影响 -------------------------
+
+describe("补全 accept 插入语义（slash 尾随空格）", () => {
+  let parent: HTMLDivElement;
+  let view: EditorView | null = null;
+
+  beforeEach(() => {
+    parent = document.createElement("div");
+    document.body.appendChild(parent);
+  });
+  afterEach(() => {
+    view?.destroy();
+    view = null;
+    parent.remove();
+  });
+
+  async function settle(ms = 250): Promise<void> {
+    await new Promise((resolve) => setTimeout(resolve, ms));
+  }
+
+  function combinedView(calls: string[]): EditorView {
+    return new EditorView({
+      parent,
+      state: EditorState.create({
+        extensions: [
+          autocompletion({
+            override: [
+              slashCompletionSource(
+                () => COMMANDS,
+                (command) => (calls.push(command), command === "model" ? ARG_MODELS : null),
+              ),
+            ],
+            defaultKeymap: false,
+            icons: false,
+          }),
+        ],
+      }),
+    });
+  }
+
+  test("slash 命令 accept 插入文本带尾随空格（补全即进参数位）", async () => {
+    view = combinedView([]);
+    type(view, "/mo");
+    await settle();
+    expect(completionStatus(view.state)).toBe("active");
+    const picked = currentCompletions(view.state)[0]!.label;
+    acceptCompletion(view);
+    expect(view.state.doc.toString()).toBe(`${picked} `);
+  });
+
+  test("尾随空格自然进入参数领地：续打参数出候选；无参命令空名单不死循环", async () => {
+    const calls: string[] = [];
+    view = combinedView(calls);
+    type(view, "/mo");
+    await settle();
+    acceptCompletion(view);
+    expect(view.state.doc.toString()).toBe("/model ");
+    // 空参数位 settled-empty：不劫持 Enter，resolve 不被问
+    await settle();
+    expect(currentCompletions(view.state)).toHaveLength(0);
+    expect(calls).toEqual([]);
+    // 键入参数首字符→参数候选自然接棒（期望行为，非异常重查询）
+    type(view, "gl");
+    await settle();
+    expect(completionStatus(view.state)).toBe("active");
+    expect(calls).toEqual(["model"]);
+    expect(currentCompletions(view.state).length).toBeGreaterThan(0);
+  });
+
+  test("无参命令（/quit）accept 后空名单落定：不重查询不劫持", async () => {
+    const calls: string[] = [];
+    view = combinedView(calls);
+    type(view, "/qu");
+    await settle();
+    acceptCompletion(view);
+    expect(view.state.doc.toString()).toBe("/quit ");
+    await settle();
+    expect(completionStatus(view.state)).not.toBe("active");
+    expect(currentCompletions(view.state)).toHaveLength(0);
+  });
+
+  test("@ 文件补全不受影响：accept 插入 @路径，无尾随空格", async () => {
+    view = new EditorView({
+      parent,
+      state: EditorState.create({
+        extensions: [
+          autocompletion({
+            override: [fileCompletionSource(async () => ["src/main.ts"])],
+            defaultKeymap: false,
+            icons: false,
+          }),
+        ],
+      }),
+    });
+    type(view, "@ma");
+    await settle();
+    expect(completionStatus(view.state)).toBe("active");
+    acceptCompletion(view);
+    expect(view.state.doc.toString()).toBe("@src/main.ts");
   });
 });
 

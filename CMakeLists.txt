@@ -405,6 +405,8 @@ qt_add_qml_module(Steer
         # sheets 计数 icon（issue_5）：四格四色直角拼合，身份色不随状态 tint
         Steer/SheetsIcon.qml
         Steer/IconButton.qml
+        # 二次确认图标按钮（容器行归档：原地变形「确认」态，替代模态确认）
+        Steer/ArmConfirmButton.qml
         Steer/ActionButton.qml
         Steer/CountBadge.qml
         Steer/Spinner.qml

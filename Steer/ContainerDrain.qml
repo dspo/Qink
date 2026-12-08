@@ -28,6 +28,9 @@ QtObject {
     property var sheets: ({})       // id → { state, lc, conn, graceMs, deadline, reason }
     property var order: []
     property var finalizeCb: null
+    // 调用方已在别处完成用户确认（如归档按钮的原地二次确认）：裁决相
+    // 自动继续，不再弹模态（避免双重确认）。每次 start 重置，不跨 drain 残留
+    property bool autoAdjudicate: false
     property real declareDeadline: 0
     property real globalDeadline: 0
 
@@ -60,13 +63,15 @@ QtObject {
     }
 
     // 启动一次 drain。ids 是 sheet id 列表；finalizeCb 在全部 settled 后调用。
+    // autoAdjudicate=true 时裁决相自动继续（调用方已二次确认，不弹模态）。
     // 返回 false 表示已有 drain 在跑（未启动）
-    function start(ids, reason, dialogTitle, finalizeCb) {
+    function start(ids, reason, dialogTitle, finalizeCb, autoAdjudicate) {
         if (phase !== "idle")
             return false
         drain.reason = reason
         drain.dialogTitle = dialogTitle
         drain.finalizeCb = finalizeCb
+        drain.autoAdjudicate = autoAdjudicate === true
         let map = {}
         let graceful = []
         ids.forEach(function(id) {
@@ -134,7 +139,7 @@ QtObject {
             if (sheets[id].state === "askUser")
                 reasons.push(sheets[id].reason)
         })
-        if (reasons.length === 0) {
+        if (reasons.length === 0 || autoAdjudicate) {
             proceedAll()
         } else {
             dialogReasons = reasons
@@ -240,5 +245,6 @@ QtObject {
         dialogReasons = []
         dialogTitle = ""
         finalizeCb = null
+        autoAdjudicate = false
     }
 }

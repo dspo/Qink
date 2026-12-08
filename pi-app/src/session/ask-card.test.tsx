@@ -280,6 +280,38 @@ describe("AskCard", () => {
     });
   });
 
+  test("Other textarea 内 Space 是输入内容：不被行级 press 吞掉（不 preventDefault），空格能进草稿与提交 payload；选项行 Space 选中语义不变", async () => {
+    const { bridge, page } = await mount([QUESTIONS[0]!], "tc-other-space");
+    const other = page.queryByTestId("ask-other")!;
+    act(() => other.focus());
+    // Space keydown 冒泡到行级 View：不得被 preventDefault（否则真实浏览器
+    // 里空格敲不进 textarea）；fireEvent 返回 true 即未被吞
+    let spaceAlive = false;
+    act(() => {
+      spaceAlive = fireEvent.keyDown(other, { key: " " });
+    });
+    expect(spaceAlive).toBe(true);
+    // 带空格的文本进草稿，⌘Enter 提交后 payload 原样保留空格
+    act(() => fireEvent.change(other, { target: { value: "hello world" } }));
+    key(page, "ask-other", { key: "Enter", metaKey: true });
+    expect(lastAskCommand(bridge)).toMatchObject({
+      toolCallId: "tc-other-space",
+      response: { action: "accept", answers: [{ kind: "custom", text: "hello world" }] },
+    });
+  });
+
+  test("选项行自身的 Space/Enter 键盘激活语义不变（行级 press 照常选中）", async () => {
+    const { page } = await mount();
+    // 单选页：选项行上 Space＝选中并自动跳题（target 是行自身，非输入框）
+    let spaceHandled = true;
+    act(() => {
+      spaceHandled = fireEvent.keyDown(page.getByTestId("ask-option-0"), { key: " " });
+    });
+    expect(spaceHandled).toBe(false); // 行激活道 preventDefault 保全
+    expect(page.getByText("要不要加缓存？")).not.toBeNull();
+    expect(page.queryByTestId("ask-progress")!.textContent).toBe("2 / 2");
+  });
+
   test("焦点即意图：导航过点继续自动补选聚焦项；从未导航＝明确跳过（空答案）", async () => {
     // 从未导航：继续＝空答案送出（跳过该题）
     const first = await mount([QUESTIONS[0]!], "tc-skip-empty");

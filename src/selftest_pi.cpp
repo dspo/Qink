@@ -129,6 +129,37 @@ int runTerminate(QQuickItem *selfTest)
     const bool t6done = waitUntil([&] { return phase() == QLatin1String("idle") && archived(t6cid); }, 15000);
     check(t6done, "TERMINATE：close 无应答——宽限到点强制拆除后归档");
 
+    // T7. 二次确认归档（confirmed=true，容器行原地「确认」按钮的产品路径）：
+    // 在跑会话跳过询问相直接归档——用户已在按钮上确认过，drain 不得再弹模态
+    call(selfTest, "setupSessionId", QStringLiteral("session:busy-3"), {}, 1);
+    waitSession(QStringLiteral("busy-3"));
+    const QString t7cid = call(selfTest, "activeContainerId").toString();
+    call(selfTest, "archiveContainerConfirmed", t7cid, {}, 1);
+    bool t7sawAsk = false;
+    const bool t7done = waitUntil([&] {
+        if (phase() == QLatin1String("adjudicate"))
+            t7sawAsk = true;
+        return phase() == QLatin1String("idle") && archived(t7cid);
+    }, 8000);
+    check(t7done && !t7sawAsk,
+          "TERMINATE：confirmed 归档——在跑会话跳过询问相直接归档（无双重确认）");
+
+    // T8. drain busy 忽略：询问相在跑时，对另一容器的 confirmed 归档请求
+    // 被忽略（返回 false、不归档），既有语义不因 confirmed 改变
+    call(selfTest, "setupSessionId", QStringLiteral("session:busy-5"), {}, 1);
+    waitSession(QStringLiteral("busy-5"));
+    const QString t8other = call(selfTest, "activeContainerId").toString();
+    call(selfTest, "setupSessionId", QStringLiteral("session:busy-4"), {}, 1);
+    waitSession(QStringLiteral("busy-4"));
+    const QString t8cid = call(selfTest, "activeContainerId").toString();
+    call(selfTest, "archiveContainer", t8cid, {}, 1);
+    const bool t8ask = waitUntil([&] { return phase() == QLatin1String("adjudicate"); }, 8000);
+    const QVariant t8ignored = call(selfTest, "archiveContainerConfirmed", t8other, {}, 1);
+    check(t8ask && !t8ignored.toBool() && !archived(t8other),
+          "TERMINATE：drain busy——另一容器的 confirmed 归档请求被忽略（返回 false）");
+    call(selfTest, "drainCancel");
+    pump(200);
+
     stopBackendAndWait(link, "TERMINATE 收尾：后端已退出");
     QDir(stateRoot).removeRecursively();
     qDebug().noquote() << (s_failures == 0 ? "SELFTEST OK" : "SELFTEST FAILED");
@@ -739,10 +770,10 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
               "外壳通道：WebChannel 同时登记 piSession 与 shell（WebChannel.id 探针）");
 
         // 入口：能新建页面的地方共三处——侧栏项目行的「+」、页签条的「+」、空容器页
-        // ——每一处都要有「对话」。页签条的「+」要已有页签才显示，只靠它等于没有
+        // ——每一处都要有「Pi harness」（品牌字面量，不翻译）。页签条的「+」要已有页签才显示，只靠它等于没有
         // 入口，第一版就漏在这里。菜单项声明在 QML 里，按名字查对象即可，不用模拟鼠标
         {
-            const QString dialog = QStringLiteral("对话");
+            const QString dialog = QStringLiteral("Pi harness");
             QSet<QObject *> menus;
             // 常规位置：从窗口的 QObject 树找
             for (QObject *object : window->findChildren<QObject *>()) {
@@ -778,9 +809,9 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
                 return false;
             };
             // 每处至少要有一个实例；页签条那处每个页签组各有一份，都要有。
-            // 逐 kind 覆盖：对话与 thinking 一样三处缺一不可
+            // 逐 kind 覆盖：Pi harness 与 thinking 一样三处缺一不可
             bool missing = false;
-            for (const QString label : {QStringLiteral("对话"), QStringLiteral("Thinking")}) {
+            for (const QString label : {dialog, QStringLiteral("Thinking")}) {
                 for (const char *suffix : {".sidebar", ".tabGroup"}) {
                     const QList<QObject *> found = menusNamed(QLatin1String(suffix));
                     if (found.isEmpty()) {
@@ -800,7 +831,7 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
                 window->findChildren<QObject *>(QLatin1String("newSheetMenu.emptyState.chat"));
             const bool emptyStateHasDialog =
                 emptyState.size() == 1
-                && emptyState.first()->property("label").toString() == QStringLiteral("新建对话");
+                && emptyState.first()->property("label").toString() == QStringLiteral("新建 Pi harness");
             const QList<QObject *> emptyStateThinking =
                 window->findChildren<QObject *>(QLatin1String("newSheetMenu.emptyState.thinking"));
             const bool emptyStateHasThinking =
@@ -808,7 +839,7 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
                 && emptyStateThinking.first()->property("label").toString()
                     == QStringLiteral("新建 Thinking");
             check(!missing && emptyStateHasDialog,
-                  "入口：侧栏「+」、页签条「+」、空容器页都能新建「对话」");
+                  "入口：侧栏「+」、页签条「+」、空容器页都能新建「Pi harness」");
             check(!missing && emptyStateHasThinking,
                   "入口：侧栏「+」、页签条「+」、空容器页都能新建 Thinking");
         }

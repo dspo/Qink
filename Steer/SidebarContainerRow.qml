@@ -61,9 +61,16 @@ Item {
     height: 46
     x: 8
 
-    // 复用时重绘左缘描边（Canvas 内容不随委托复用自动刷新）
-    ListView.onPooled: accent.requestPaint()
-    ListView.onReused: accent.requestPaint()
+    // 复用时重绘左缘描边（Canvas 内容不随委托复用自动刷新）；归档二次确认
+    // 态不随委托复用残留
+    ListView.onPooled: {
+        accent.requestPaint()
+        archiveBtn.disarm()
+    }
+    ListView.onReused: {
+        accent.requestPaint()
+        archiveBtn.disarm()
+    }
 
     Rectangle {
         id: rowBg
@@ -256,18 +263,37 @@ ctx.fillRect(0, 0, 3, h)
     }
 
     // 归档/恢复按钮（hover 才显形）：活动行归档（registry 置位，进归档数据；
-    // 侧栏当前不渲染归档分组）。布局文件始终保留（归档可逆）
+    // 侧栏当前不渲染归档分组）。布局文件始终保留（归档可逆）。
+    // 归档是破坏性操作：原地二次确认（首次点上膛变「确认」，再点才归档，
+    // confirmed=true 让 drain 不再弹模态——避免双重确认）；恢复非破坏性，
+    // 无需确认。drain busy 忽略语义在 ShellStore/drain 侧，此处不重复。
     IconButton {
+        visible: rowRoot.archived
         anchors.right: parent.right
         anchors.rightMargin: 6
         anchors.verticalCenter: parent.verticalCenter
         width: 20
         baseSize: 24
-        name: rowRoot.archived ? "reload" : "archive"
+        name: "reload"
         iconSize: 11
         opacity: rowHover.hovered ? 1 : 0
         Behavior on opacity { NumberAnimation { duration: Theme.motionFast } }
-        onActivated: rowRoot.archived ? ShellStore.unarchiveContainer(rowRoot.containerId)
-                                      : ShellStore.archiveContainer(rowRoot.containerId)
+        onActivated: ShellStore.unarchiveContainer(rowRoot.containerId)
+    }
+    ArmConfirmButton {
+        id: archiveBtn
+        objectName: "archiveButton"
+        visible: !rowRoot.archived
+        anchors.right: parent.right
+        anchors.rightMargin: 6
+        anchors.verticalCenter: parent.verticalCenter
+        normalWidth: 20
+        baseSize: 24
+        name: "archive"
+        iconSize: 11
+        // 上膛期间护盾遮 hover，按钮仍须常显
+        opacity: rowHover.hovered || archiveBtn.armed ? 1 : 0
+        Behavior on opacity { NumberAnimation { duration: Theme.motionFast } }
+        onConfirmed: ShellStore.archiveContainer(rowRoot.containerId, true)
     }
 }

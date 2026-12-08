@@ -133,10 +133,16 @@ export function candidateInfoNode(title: string, description: string): Node {
   return wrap;
 }
 
-/** SlashCommand → CM Completion：label 带 `/`，本地命令 boost 压过散命中 */
+/** SlashCommand → CM Completion：label 带 `/`，本地命令 boost 压过散命中。
+ * apply 显式追加一个尾随空格（行业惯例：补全即进入参数位）——带参命令
+ * 自然落入 slashCompletionSource 的参数领地（`/命令␣` 形状）；无参命令
+ * 的空参数位是 settled-empty（validFor /^$/），Enter 落回提交道，不劫持
+ * 也不产生重查询死循环。@ 文件补全不走这里（toFileCompletion 默认
+ * apply=label，无尾随空格）。 */
 function toCompletion(command: SlashCommand): Completion {
   return {
     label: `/${command.name}`,
+    apply: `/${command.name} `,
     detail: command.description,
     type: "command",
     section: { name: t(K.slash.section) },

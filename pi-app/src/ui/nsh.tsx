@@ -126,6 +126,18 @@ function selectingInside(target: HTMLElement): boolean {
   return target.contains(selection.anchorNode) && target.contains(selection.focusNode);
 }
 
+/** 事件目标是否落在可编辑元素上（input/textarea/contenteditable）。
+ * 行级 press 的键盘激活道不得接管它们：Other 输入框里敲空格是输入
+ * 内容，不是「激活本行」（卡级键道的 TEXTAREA 守卫在更外层，救不到
+ * 行级 View 的 preventDefault）。contenteditable 兼看属性：happy-dom
+ * 不实现 isContentEditable，真实浏览器两者皆有。 */
+function editableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  if (target.tagName === "INPUT" || target.tagName === "TEXTAREA") return true;
+  const ce = target.getAttribute("contenteditable");
+  return target.isContentEditable || (ce !== null && ce !== "false");
+}
+
 function pressHandlers(props: PressProps & { role?: string }): {
   onClick?: (event: ReactMouseEvent<HTMLElement>) => void;
   onKeyDown?: (event: ReactKeyboardEvent<HTMLElement>) => void;
@@ -142,11 +154,14 @@ function pressHandlers(props: PressProps & { role?: string }): {
           press(event);
         },
     // role=button 的 View 键盘可达：Tab 停驻、Enter/Space 触发（评审⑥；
-    // theme.css 的 [role=button]:focus-visible 底色高亮由此才命中得了）
+    // theme.css 的 [role=button]:focus-visible 底色高亮由此才命中得了）。
+    // 交互子元素（输入框）里的 Enter/Space 不接管：那是输入内容，
+    // 归输入框自己的键道（提交/换行/空格），行级 press 不得吞掉。
     onKeyDown: props.disabled
       ? undefined
       : (event) => {
           if (event.key !== "Enter" && event.key !== " ") return;
+          if (event.target !== event.currentTarget && editableTarget(event.target)) return;
           event.preventDefault();
           press();
         },

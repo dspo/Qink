@@ -130,6 +130,10 @@ Item {
     function closeSheet(sheetId) { return ShellStore.closeSheetById(sheetId) }
     function instantiateSession() { ShellStore.instantiate("session", ShellStore.activeNodeNid, {}) }
     function archiveContainer(cid) { return ShellStore.archiveContainer(cid) }
+    // 二次确认路（容器行原地「确认」按钮的产品路径）：drain 裁决相自动继续
+    // 不弹模态。独立探针而非可选参：QML 函数按全参个数登记元方法，
+    // 加参会让既有 argc=1 的 invokeMethod 全部找不到方法
+    function archiveContainerConfirmed(cid) { return ShellStore.archiveContainer(cid, true) }
     // 磁盘上的 v1 布局读回（落盘断言走它，不经内存布局）
     function persistedLayoutJson(cid) {
         return JSON.stringify(Workspaces.loadContainerLayout(cid))

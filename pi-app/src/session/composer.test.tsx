@@ -305,9 +305,9 @@ describe("Composer", () => {
     await settle();
     expect(completionStatus(viewOf(page).state)).toBe("active");
     expect(optionRow(page, "/model")).not.toBeNull();
-    // 点行 = CM 原生 accept：插入命令文本（IDE 语义），不直接执行
+    // 点行 = CM 原生 accept：插入命令文本 + 尾随空格（行业惯例，补全即进参数位），不直接执行
     act(() => fireEvent.mouseDown(optionRow(page, "/model")!));
-    expect(draftOf(page)).toBe("/model");
+    expect(draftOf(page)).toBe("/model ");
     await settle(50);
     // 再 Enter：无激活补全 → 提交道 → runSlash(/model) 开模型菜单、清草稿
     pressKey(page, "Enter");
@@ -577,8 +577,8 @@ describe("Composer", () => {
     await settle();
     expect(completionStatus(viewOf(page).state)).toBe("active");
     pressKey(page, "Enter");
-    // accept = 插入命令文本（IDE 语义），补全收起
-    expect(draftOf(page)).toBe("/model");
+    // accept = 插入命令文本 + 尾随空格（补全即进参数位），补全收起
+    expect(draftOf(page)).toBe("/model ");
     expect(completionStatus(viewOf(page).state)).not.toBe("active");
     await settle(50);
     // 再 Enter：runSlash(/model) 开模型菜单、清草稿
@@ -592,7 +592,7 @@ describe("Composer", () => {
     type(page, "/mo");
     await settle();
     pressKey(page, "Tab");
-    expect(draftOf(page)).toBe("/model");
+    expect(draftOf(page)).toBe("/model ");
   });
 
   test("Esc 收起后 Enter 恢复原样发送：/mo 不选中，原样进 prompt", async () => {
@@ -638,10 +638,10 @@ describe("Composer", () => {
     pressKey(page, "ArrowUp");
     expect(selectedCompletionIndex(view.state)).toBe(options.length - 1);
     expect(options[options.length - 1]!.getAttribute("aria-selected")).toBe("true");
-    // Enter 选中项 accept：插到 doc（不直接执行）
+    // Enter 选中项 accept：插到 doc（不直接执行），带尾随空格
     const picked = selectedCompletion(view.state)!.label;
     pressKey(page, "Enter");
-    expect(draftOf(page)).toBe(picked);
+    expect(draftOf(page)).toBe(`${picked} `);
   });
 
   test("候选随输入收敛（CM 词界加权的模糊匹配）；无关的 views patch 不扰动游标", async () => {

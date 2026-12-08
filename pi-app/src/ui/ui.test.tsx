@@ -58,6 +58,30 @@ describe("View / Text", () => {
     plain.unmount();
   });
 
+  test("键盘道不接管交互子元素：input/textarea/contenteditable 内 Enter/Space 不 preventDefault 不触发 onPress；行自身激活照常", () => {
+    let presses = 0;
+    const view = render(
+      <View role="button" testID="row" onPress={() => (presses += 1)}>
+        <textarea data-testid="field" />
+        <input data-testid="single" />
+        <div data-testid="editable" contentEditable="true" />
+        <span data-testid="label">文字</span>
+      </View>,
+    );
+    // 交互子元素里的 Space/Enter 是输入内容，不是行激活：fireEvent 返回
+    // true 即未被 preventDefault（真实浏览器里空格才敲得进去）
+    for (const id of ["field", "single", "editable"]) {
+      const el = view.getByTestId(id);
+      expect(fireEvent.keyDown(el, { key: " " })).toBe(true);
+      expect(fireEvent.keyDown(el, { key: "Enter" })).toBe(true);
+    }
+    expect(presses).toBe(0);
+    // 行自身与非交互子元素（span）的键盘激活语义保全
+    expect(fireEvent.keyDown(view.getByTestId("row"), { key: " " })).toBe(false);
+    expect(fireEvent.keyDown(view.getByTestId("label"), { key: "Enter" })).toBe(false);
+    expect(presses).toBe(2);
+  });
+
   test("拖选文本后的 click 不触发 onPress；选中别处再点照常触发", () => {
     let presses = 0;
     const view = render(

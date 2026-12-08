@@ -291,7 +291,8 @@ Rectangle {
                 sidebarRoot.headerPlusAnchorPath, "web")
         }
         StyledMenuItem {
-            text: qsTr("对话")
+            // Pi harness 是品牌字面量，不翻译
+            text: "Pi harness"
             onTriggered: ShellStore.createContainerWithPage(
                 sidebarRoot.headerPlusAnchorPath, "session")
         }

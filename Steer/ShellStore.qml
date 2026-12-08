@@ -741,14 +741,17 @@ QtObject {
     // 先对容器内常驻 sheet 走终止 drain（优雅退出，busy 时询问用户），全部 settled
     // 后再 finalizeArchive 置位摘内存。body 常驻无逐出，归档是这些 sheet 的唯一
     // 非显式关闭终点，drain 按各自 kind 的契约裁决。
-    function archiveContainer(cid) {
+    // confirmed=true：调用方已完成二次确认（容器行归档按钮的原地「确认」态），
+    // drain 裁决相自动继续、不再弹模态（避免双重确认）；默认 false 保持
+    // 直调（自检等）的既有语义。返回 drain.start 的结果：false = busy 忽略。
+    function archiveContainer(cid, confirmed) {
         let c = containerOf(cid)
         let name = c.title || c.name || c.cwd
         let title = qsTr("归档“%1”？").arg(name)
         // drain busy（已有终止在跑）时忽略本次请求；空容器 drain 平凡，直接 finalize
-        drain.start(collectSheetsOf(cid), "archive", title, function() {
+        return drain.start(collectSheetsOf(cid), "archive", title, function() {
             finalizeArchive(cid)
-        })
+        }, confirmed === true)
     }
 
     // registry 置位（C++ 写回），客户端摘列表行/搁置画布/内存布局；

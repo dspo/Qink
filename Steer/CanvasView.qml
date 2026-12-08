@@ -345,11 +345,11 @@ Item {
             onActivated: ShellStore.instantiate("web", ShellStore.activeNodeNid)
         }
         ActionButton {
-            // 空容器页的「新建对话」；自检按这个名字查入口有没有漏
+            // 空容器页的「新建 Pi harness」；自检按这个名字查入口有没有漏
             objectName: "newSheetMenu.emptyState.chat"
             visible: ShellStore.activeContainerId !== ""
             anchors.horizontalCenter: parent.horizontalCenter
-            label: qsTr("新建对话")
+            label: qsTr("新建 Pi harness")
             onActivated: ShellStore.instantiate("session", ShellStore.activeNodeNid)
         }
         ActionButton {
