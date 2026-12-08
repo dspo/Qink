@@ -1,14 +1,13 @@
 #pragma once
 
-#include <QByteArray>
+#include "host/SidecarRuntime.h"
+
 #include <QHash>
 #include <QMap>
 #include <QObject>
 #include <QPointer>
-#include <QProcess>
 #include <QSet>
 #include <QString>
-#include <QStringList>
 #include <QVariantMap>
 #include <QtQml/qqml.h>
 #include <QtQml/qqmlengine.h>
@@ -16,13 +15,15 @@
 class PiSessionBridge;
 
 // Pi 会话后端（pi-harness sidecar）的进程级链路，进程内唯一：
-//   - 懒启动单个后端子进程（QProcess，不经 shell，argv 与工作目录显式）；
-//   - 出站给每行加路由前缀（会话行 /sessions/<id>，控制行 /process）后写 stdin，
-//     启动完成前到达的行先排队，启动后按序写出；
-//   - 入站从 stdout 按行分帧（单行上限 32 MiB），按第一个空格切出路由：
-//     控制行宿主自己处理（controlReply 信号暴露），会话行查「id → 桥」表把
-//     信纸原样投给对应 sheet 的桥。信封/信纸分层见 docs/pi-harness-protocol.md
-//     §2——宿主只认路由里的 id，不解释 Pi 负载。
+//   - 通用 sidecar 进程监管（懒启动/排队/登录环境探针/hello 握手/分帧/
+//     stderr 尾部/宽限杀进程组）组合 steer::host::SidecarRuntime（sub-app
+//     框架 PR1，docs/subapp-framework.md §5.2）；本类只留 pi 语义——
+//   - 出站给每行加路由前缀（会话行 /sessions/<id>，控制行 /process）后交
+//     runtime 写 stdin，启动完成前到达的行先排队，启动后按序写出；
+//   - 入站数据面行查「id → 桥」表把信纸原样投给对应 sheet 的桥，控制面行
+//     解释 open/close/status/progress/activity 语义（controlReply/statusReply
+//     信号暴露）。信封/信纸分层见 docs/pi-harness-protocol.md §2——宿主只认
+//     路由里的 id，不解释 Pi 负载。
 // 生命周期（docs/pi-harness-process-model.md §3.2）：宿主只管「进程不在就拉起」；
 // 会话休眠与进程退出由后端执行，宿主不设定时器，也不自动循环重启。
 class PiSessionLink : public QObject {
@@ -46,7 +47,6 @@ public:
     static QObject *create(QQmlEngine *qmlEngine, QJSEngine *jsEngine);
 
     explicit PiSessionLink(QObject *parent = nullptr);
-    ~PiSessionLink() override;
 
     // 铸新会话 id：uuid v4 去花括号（sheet id 形如 session:<uuid>）
     Q_INVOKABLE QString newSessionId();
@@ -76,7 +76,7 @@ public:
     Q_INVOKABLE void stopBackend();
 
     // 入站单行上限，默认 32 MiB（协议 §5）；仅自检/诊断调小用，非 Q_INVOKABLE
-    void setMaxLineBytes(int bytes) { m_maxLineBytes = bytes; }
+    void setMaxLineBytes(int bytes) { m_runtime->setMaxLineBytes(bytes); }
 
     // 路由表（会话与 sheet 一对一）：同一 id 重复附着视为错误并告警；
     // 桥销毁时经 detachBridge 自动注销（表里存 QPointer）
@@ -86,8 +86,8 @@ public:
     // 诊断：按会话 id 查桥（自检与调试用）
     Q_INVOKABLE PiSessionBridge *bridgeFor(const QString &sessionId) const;
 
-    bool running() const { return m_running; }
-    QString stderrTail() const { return m_stderrTail.join(u'\n'); }
+    bool running() const { return m_runtime->running(); }
+    QString stderrTail() const { return m_runtime->stderrTail(); }
     QString piVersion() const { return m_piVersion; }
     int protocolVersion() const { return m_protocolVersion; }
 
@@ -108,40 +108,23 @@ signals:
     void statusReply(const QString &sessionId, const QVariantMap &status);
 
 private:
-    void ensureProcess();
-    void startEnvProbe();
-    void startBackend(const QString &program);
     void writeRouted(const QString &route, const QString &payload);
-    void dispatchLine(const QString &line);
-    void handleControlLine(const QString &paper);
+    void handleControlLine(const QVariantMap &obj);
     void dropQueuedOpens(const QString &sessionId);
-    void invalidateQueue();
-    void failStartup(int exitCode);
-    QByteArray helloFrame() const;
-    QString resolveBackendPath() const;
-    void finishProcess(int exitCode);
-    void shutdown();
+    // runtime 契约信号的 pi 语义接线（组合面）
+    void onReady(const QVariantMap &helloReply);
+    void onLineReceived(const QString &route, const QString &letter);
+    void onExited(int exitCode);
+    void onStartFailed(const QString &reason);
+    void onPendingFramesDropped(const QList<QByteArray> &frames);
+    // 宿主自定键（最后写不被登录环境盖掉）：值随进程环境而变（自检/RESTORE
+    // 经 qputenv 隔离状态根），每次冷启前刷新进 runtime spec
+    QMap<QString, QString> piHostEnv() const;
 
-    QProcess *m_proc = nullptr;
-    bool m_running = false;
-    bool m_discarding = false;       // 超长半行的余部丢弃中（到换行为止）
-    int m_maxLineBytes = 32 * 1024 * 1024; // 单行上限，默认 32 MiB（协议 §5）
-    QByteArray m_outBuf;             // stdout 分帧缓冲
-    QList<QByteArray> m_outQueue;    // 启动完成前到达的待写行（含路由前缀）
+    steer::host::SidecarRuntime *m_runtime = nullptr;
     QHash<QString, QPointer<PiSessionBridge>> m_bridges;
     // 待应答的 status 查询（按 id 去重）：应答或超时先到者结算并摘除
     QSet<QString> m_pendingStatus;
-    QStringList m_stderrTail;
     QString m_piVersion;
     int m_protocolVersion = 0;
-    // 握手版本不匹配的后端程序路径：本次运行不再对它自动重启（避免每条
-    // 命令重启一次）；换了程序路径（env 指向别的后端）则允许再试
-    QString m_handshakeFailedPath;
-    // 登录 shell 环境（macOS / Linux）：异步解析（GUI 线程不阻塞），完成或
-    // 超时后再拉起后端；解析机制在共享 helper LoginShellEnv（与集成终端共用），
-    // 这里只存结果。startBackend 把它盖在后端的继承环境上。变量值可能带凭据，
-    // 不要打印它
-    bool m_envProbePending = false; // 探测在途：挡住探测期间的重复启动
-    bool m_envProbed = false;
-    QMap<QString, QString> m_probedEnv;
 };

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "host/SheetBridgeBase.h"
+
 #include <QObject>
 #include <QPointer>
 #include <QString>
@@ -14,7 +16,9 @@ class PiSessionLink;
 // 投回。页面发的、收的都是纯 Pi JSON——地址全在宿主侧的路由信封上。
 // 必须 QML 可创建（QML_ELEMENT，不是单例）：QWebChannel 只能注册带 WebChannel.id
 // 附加属性的对象，C++ 单例与上下文属性不能直接注册（docs/pi-harness-transport.md §3.3）。
-class PiSessionBridge : public QObject {
+// dark/title 公共面在基类 SheetBridgeBase（docs/subapp-framework.md §5.3）：
+// 继承的属性/信号经 QWebChannel 发布面原样同步给页面（评审 spike A/C 实测）。
+class PiSessionBridge : public steer::host::SheetBridgeBase {
     Q_OBJECT
     QML_ELEMENT
 
@@ -22,19 +26,11 @@ class PiSessionBridge : public QObject {
     Q_PROPERTY(QString sessionId READ sessionId WRITE setSessionId NOTIFY sessionIdChanged)
     // 会话工作目录（~ 由 PiSessionLink 展开；空则回退状态根下 __chat__）
     Q_PROPERTY(QString cwd READ cwd WRITE setCwd NOTIFY cwdChanged)
-    // 外壳主题是否为深色（sheet 绑 Theme.dark）：QWebChannel 把带 NOTIFY 的属性
-    // 同步给页面，页面据此切换浅色与深色。不走 WebEngine 的 colorScheme 设置——
-    // 本机 Qt WebEngine 6.140 的 QML WebEngineSettings 里没有这个属性
-    Q_PROPERTY(bool dark READ dark WRITE setDark NOTIFY darkChanged)
     // 本桥的会话面是否只读（sheet 按地址派生：subsession kind 的桥为 true）：
     // 页面据此走只读形态，**不许自己解析地址**——「桥才是地址」（
     // docs/pi-harness-transport.md §3）的连带面。QWebChannel 同步给页面，
     // 与 dark 同款同步模式（带 NOTIFY 的属性，页面晚连上通道也读到现值）
     Q_PROPERTY(bool readOnly READ readOnly WRITE setReadOnly NOTIFY readOnlyChanged)
-    // 会话标题（页面 → 宿主）：页面把会话名经 QWebChannel 写进来，sheet 上报给
-    // 自己的 SheetHandle（docs/sheet-handle-protocol.md）。宿主不解析信纸——
-    // 标题是页面主动报的元数据，盲透传纪律不破
-    Q_PROPERTY(QString title READ title WRITE setTitle NOTIFY titleChanged)
     // 会话附着进度（宿主 → 页面，控制面 op:"progress" 的转发，协议 §4.2）：
     // { phase: "starting"|"models"|"resources", ...各阶段载荷 }。QWebChannel
     // 属性：页面晚连上通道也能读到现值；bootStateChanged 驱动增量。现值保留
@@ -65,12 +61,8 @@ public:
     void setSessionId(const QString &sessionId);
     QString cwd() const { return m_cwd; }
     void setCwd(const QString &cwd);
-    bool dark() const { return m_dark; }
-    void setDark(bool dark);
     bool readOnly() const { return m_readOnly; }
     void setReadOnly(bool readOnly);
-    QString title() const { return m_title; }
-    void setTitle(const QString &title);
     QVariantMap bootState() const { return m_bootState; }
     QVariantMap activity() const { return m_activity; }
     bool pageOpen() const { return m_openSent; }
@@ -135,9 +127,7 @@ signals:
     void askJumpSeqChanged();
     void sessionIdChanged();
     void cwdChanged();
-    void darkChanged();
     void readOnlyChanged();
-    void titleChanged();
 
 private:
     void handleBackendExited(int exitCode);
@@ -150,9 +140,7 @@ private:
     QPointer<PiSessionLink> m_link;
     QString m_sessionId;
     QString m_cwd;
-    bool m_dark = false;
     bool m_readOnly = false;
-    QString m_title;
     QVariantMap m_bootState; // 附着进度现值（notifyBootProgress 写入，open ok/失败清空）
     QVariantMap m_activity;  // 会话活态现值（notifyActivity 写入；后端退出不清，等下一次覆盖）
     int m_askJumpSeq = 0;    // ask 跳转序号（requestAskJump 递增，页面重载不复位）

@@ -34,6 +34,20 @@ Item {
                 return (d && d.params) ? d.params : {}
             }
 
+            // 显式 kind→Component 分派表（docs/subapp-framework.md §6.2）：
+            // 每 kind 一个条目，session/subsession 共享 sessionC、web/wasm 共享
+            // webC；未知 kind 落 placeholderC。漂移守卫
+            // script/check-surface-dispatch.ts 断言 manifest kinds ≡ 本表键。
+            readonly property var bodyByKind: ({
+                session: sessionC,
+                subsession: sessionC,
+                codespace: codespaceC,
+                web: webC,
+                wasm: webC,
+                terminal: terminalC,
+                thinking: thinkingC
+            })
+
             // ---- 换页签滑动 ----
             // place（页签位差）变化才滑，与药丸同款缓动（motionSlide OutCubic）；
             // 纯几何变化（窗口/分屏 resize、分隔柄拖拽）瞬时跟随，否则整窗发糊。
@@ -103,12 +117,7 @@ Item {
                 width: baseW
                 height: baseH
                 asynchronous: frame.heavy
-                sourceComponent: frame.gated ? gateC
-                    : frame.hosting === "web-app" ? (frame.handle.kind === "codespace" ? codespaceC : sessionC)
-                    : frame.hosting === "web" ? webC
-                    : frame.hosting === "qml" && frame.handle.kind === "terminal" ? terminalC
-                    : frame.hosting === "qml" && frame.handle.kind === "thinking" ? thinkingC
-                    : placeholderC
+                sourceComponent: frame.gated ? gateC : (frame.bodyByKind[frame.handle.kind] || placeholderC)
             }
 
             Component {

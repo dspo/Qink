@@ -279,6 +279,12 @@ Item {
     // kind 注册元数据探针（hosting/restore/termination/graceMs 断言）
     function sheetSpecJson(kind) { return JSON.stringify(SheetRegistry.spec(kind)) }
 
+    // kindSpecs 裸直取守卫探针：web/subsession 恒有 base/glyph——manifest 驱动后
+    // 声明可能缺项（schema 各自 Optional），ShellStore 直取点须恒有值（评审 th_PVERGC）
+    function kindSpecsGuardJson() {
+        return JSON.stringify({ web: ShellStore.kindSpecs.web, subsession: ShellStore.kindSpecs.subsession })
+    }
+
     // 终止契约义务探针：forceHook 是否已登记（graceful kind 必须登记）
     function terminalForceHooked(sheetId) {
         let lc = ShellStore.lifecycleFor(sheetId)

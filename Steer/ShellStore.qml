@@ -82,19 +82,28 @@ QtObject {
     // 计数器（本轮创建的对象均不持久化）
     property int nidCounter: 1
 
-    readonly property var kindSpecs: ({
-        web: { base: qsTr("Web 浏览器"), glyph: "globe" },
-        session: { base: qsTr("对话"), glyph: "chat" },
-        terminal: { base: qsTr("终端"), glyph: "terminal" },
-        codespace: { base: qsTr("代码空间"), glyph: "file" },
-        // 子代理只读页签：图标沿用名册那一行的 "branch"（Glyph.qml 已有同名图形，
-        // 页签与名册行认得同一件事），无需新画
-        subsession: { base: qsTr("子代理会话"), glyph: "branch" },
-        // thinking 会话（P0b-2）：进程内 harness 会话（ThinkingLink QML 单例），
-        // 会话身份是 sheetId 后缀（"thinking:<cid>-n" → JSONL v3 文件名，跨启动
-        // 同 id 走快照续跑）；workspaceRoot 取容器 cwd
-        thinking: { base: qsTr("Thinking"), glyph: "pulse" }
-    })
+    // kind → 标题字形静态表：改读注册表（docs/subapp-framework.md §6.3）——
+    // 元数据单源是 subapps manifest（经 AppRegistry 单例，启动后静态）。
+    // title/glyph 各自 Optional、各自兜底（schema 语义）：按字段独立兜底，
+    // 任一项声明即入表——base 缺省回落 kind 本身、glyph 缺省 "file"；
+    // 两项都未声明的 kind（如 wasm）不入表，调用方的 id 前缀 base + "file"
+    // glyph 兜底路径逐字保持。各 kind 决策理由注释随 manifest 声明。旧表以
+    // qsTr 包源串：仓库无翻译管线（无 .ts 文件），qsTr 返回源串，直读等价。
+    readonly property var kindSpecs: {
+        const specs = {}
+        const apps = AppRegistry.apps()
+        for (const app of apps) {
+            for (const surface of app.surfaces) {
+                if (surface.title === undefined && surface.glyph === undefined)
+                    continue
+                specs[surface.kind] = {
+                    base: surface.title !== undefined ? surface.title : surface.kind,
+                    glyph: surface.glyph !== undefined ? surface.glyph : "file"
+                }
+            }
+        }
+        return specs
+    }
 
     // ---- nid / 树工具 ----
     function newNid() {
@@ -1427,7 +1436,7 @@ QtObject {
         if (activeContainerId === "")
             return ""
         let cid = activeContainerId
-        let spec = kindSpecs.web
+        let spec = kindSpecs.web || { base: "web", glyph: "file" }
         let id = castSheetId("web", cid)
         let n = kindCountInContainer("web", cid)
         let title = qsTr("%1 %2").arg(spec.base, String(n + 1))
@@ -1475,7 +1484,7 @@ QtObject {
         if (!subsessionSegmentOk(captainId) || !subsessionSegmentOk(runId))
             return ""
         const id = "subsession:" + String(captainId) + "/" + String(runId)
-        const spec = kindSpecs.subsession
+        const spec = kindSpecs.subsession || { base: "subsession", glyph: "file" }
         const caption = String(title === undefined || title === null ? "" : title)
 
         // 已有页签：激活它（必要时先开它所在容器），不新建

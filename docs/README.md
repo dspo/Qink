@@ -16,6 +16,7 @@
 | [canvas-persistence.md](canvas-persistence.md) | 画布布局怎么落盘、重开怎么按 restore 策略还原（持久化协议） |
 | [terminal-architecture.md](terminal-architecture.md) | 集成终端分几层、PTY/VT 仿真/渲染各怎么做、sheet 怎么接（已落地） |
 | [openidea-removal.md](openidea-removal.md) | OpenIDEA 集成全量移除的决策记录：为什么删、实测事实归档、用户自配 IDE MCP 配方 |
+| [subapp-framework.md](subapp-framework.md) | sub-app 框架详设（提案 v3，两轮评审修订待复审）：Surface/Runtime/Capability/Manifest 四概念、宿主 C++ 底座、SDK 边界、设置写者（topLevel 规则）、指标面随消费方交付、迁移序列；评审证据见 [reviews/](reviews/) |
 
 ## 落地位置
 

@@ -295,6 +295,21 @@ qt_add_qml_module(Steer
         src/backend/PiSessionLink.cpp
         src/backend/PiSessionBridge.h
         src/backend/PiSessionBridge.cpp
+        # 通用 sidecar 进程监管（sub-app 框架 PR1 任务 2a，抽自 PiSessionLink，
+        # docs/subapp-framework.md §5.2）：懒启动/排队/登录环境探针/hello 握手/
+        # 分帧/stderr 尾部/宽限杀进程组。普通 QObject 非 QML 暴露，应用 Link 组合它
+        src/backend/host/SidecarRuntime.h
+        src/backend/host/SidecarRuntime.cpp
+        # manifest 运行时读侧（sub-app 框架 PR1 任务 2b，docs/subapp-framework.md
+        # §5.1）：构造读 qrc manifests.json（configure 期聚合），fail-safe 兜底；
+        # QML 单例（PiSessionLink 同款 create/singletonInstance 纪律），启动后静态
+        src/backend/host/AppRegistry.h
+        src/backend/host/AppRegistry.cpp
+        # sheet 桥公共面基类（任务 2b，§5.3）：dark/title 自两座 archetype 桥上移，
+        # QML_ELEMENT + QML_UNCREATABLE（带原因串，评审 spike A 标准写法）；
+        # PiSessionBridge / CodespaceBridge 继承它，WebChannel 发布面含继承属性
+        src/backend/host/SheetBridgeBase.h
+        src/backend/host/SheetBridgeBase.cpp
         # 登录 shell 环境解析（PiSessionLink 与集成终端共用的自由函数 helper，
         # 终端子进程缺 PATH/HOME/locale 修复的共享基座，docs/terminal-architecture.md §4.1/§4.7）
         src/backend/LoginShellEnv.h
@@ -689,6 +704,36 @@ qt_add_resources(Steer "codespace-page"
     FILES ${STEER_CODESPACE_FILES}
 )
 
+# ---- sub-app manifest 注册：编译期注册，configure 期生成 ----
+# subapps/*.ts（satisfies SubAppManifest，决策理由注释随文件）经 bun 脚本聚合
+# 校验成 manifests.json 落二进制目录（不入库、无 stamp、无漂移）；manifest
+# 非法则 configure 失败并定位到文件（fail-fast，docs/subapp-framework.md §4.3）。
+# 与前端产物接线不同：纯声明聚合没有构建缓存，每次 configure 重跑；
+# CONFIGURE_DEPENDS 让声明/schema/脚本源码变更触发重新 configure。
+# C++ AppRegistry 启动读 qrc:///steer/apps/manifests.json（fail-safe 兜底）。
+file(GLOB STEER_SUBAPP_DECLS CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/subapps/*.ts")
+file(GLOB STEER_PROTOCOL_SOURCES CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/framework/protocol/src/*.ts")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+    "${CMAKE_SOURCE_DIR}/script/gen-app-registry.ts")
+execute_process(
+    COMMAND "${STEER_BUN_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/script/gen-app-registry.ts"
+        "${CMAKE_BINARY_DIR}/steer-apps/manifests.json"
+    WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+    RESULT_VARIABLE STEER_APPS_GEN_RESULT
+    OUTPUT_VARIABLE STEER_APPS_GEN_OUTPUT
+    ERROR_VARIABLE STEER_APPS_GEN_ERROR
+)
+if(NOT STEER_APPS_GEN_RESULT EQUAL 0)
+    message(FATAL_ERROR
+        "sub-app manifest 聚合失败（gen-app-registry.ts 退出码 "
+        "${STEER_APPS_GEN_RESULT}）：\n${STEER_APPS_GEN_OUTPUT}${STEER_APPS_GEN_ERROR}")
+endif()
+qt_add_resources(Steer "subapp-manifests"
+    PREFIX "/steer/apps"
+    BASE "${CMAKE_BINARY_DIR}/steer-apps"
+    FILES "${CMAKE_BINARY_DIR}/steer-apps/manifests.json"
+)
+
 # 自检 W 组（属性上报协议）的离线夹具：确定的 <title> 与内联 favicon
 qt_add_resources(Steer "selftest-title-page"
     PREFIX "/steer/selftest-title"
@@ -806,9 +851,10 @@ set_target_properties(Steer PROPERTIES
 
 # terminal/ 也要进 include 路径：qmltyperegistration 生成的注册代码按
 # <Pty.h> 角括号找头文件（与其余 backend 头同等待遇）；hl/ 同理
-# （<TsHighlighter.h>/<AnsiHighlighter.h>）
+# （<TsHighlighter.h>/<AnsiHighlighter.h>）；host/ 同理（任务 2b 起
+# <AppRegistry.h>/<SheetBridgeBase.h> 进 QML 注册面）
 target_include_directories(Steer PRIVATE src/backend src/backend/terminal src/backend/codespace
-    src/backend/mermaid Steer/thinking/math Steer/thinking/hl)
+    src/backend/mermaid src/backend/host Steer/thinking/math Steer/thinking/hl)
 
 # tree-sitter 核心 + 语法库静态表（P2，方案 §3.2：+~5.6MB 量级静态成本，
 # 白名单 10 语言全 MIT 实证；queries 已按上文名单进 qrc）
@@ -1069,6 +1115,126 @@ target_link_libraries(env_test PRIVATE
 set_target_properties(env_test PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
 )
+
+# ---- sidecar_runtime_test：SidecarRuntime 通用 sidecar 监管 headless 回归
+#（sub-app 框架 PR1 任务 2a，docs/subapp-framework.md §5.2/§11.4）----
+# 纯控制台 QCoreApplication，绝不打开 GUI；自写最小假 sidecar
+#（script/sidecar-test-fixture.mjs，与 pi 桩无关）经真实管道驱动：握手 ok/
+# 版本不匹配拉黑（换路径可再试）/就绪前排队按序写出/崩溃 exitCode=信号号/
+# 整行半行超限丢弃不失步/stderr 尾部/stop 宽限杀进程组/pendingFramesDropped
+# 负载/hostEnv 最后写。与 Steer 共用同一份 SidecarRuntime/LoginShellEnv 源码。
+# 验证命令：cmake --build build && ./build/sidecar_runtime_test（逐条 PASS/FAIL，
+# 退出码非 0 即失败）
+qt_add_executable(sidecar_runtime_test
+    src/backend/host/sidecar_runtime_test.cpp
+    src/backend/host/SidecarRuntime.cpp
+    src/backend/LoginShellEnv.cpp
+)
+target_include_directories(sidecar_runtime_test PRIVATE src/backend src/backend/host)
+target_compile_definitions(sidecar_runtime_test PRIVATE
+    "STEER_SOURCE_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}\""
+)
+target_link_libraries(sidecar_runtime_test PRIVATE Qt6::Core)
+set_target_properties(sidecar_runtime_test PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+    AUTOMOC ON
+)
+add_test(NAME sidecar_runtime COMMAND sidecar_runtime_test)
+
+# ---- app_registry_test：AppRegistry manifest 读侧 headless 回归
+#（sub-app 框架 PR1 任务 2b，docs/subapp-framework.md §5.1/§4.3）----
+# 纯控制台 QCoreApplication，绝不打开 GUI。覆盖：已知 kind spec 逐字段等于
+# manifests.json（golden + qrc 交叉核对）/未知 kind 兜底逐字等于 SheetRegistry
+# default 分支/app/apps/settingsSections/metricDecls 读面/parseManifests
+# fail-safe（整体非法→空注册表，单份非法→禁用+qWarning 不拖垮好应用）/
+# create() 经引擎注册后 singletonInstance 同一实例。qrc manifests.json 与主
+# 应用同源（configure 期 gen 产物，上方 subapp-manifests 段已生成）。
+# 验证命令：cmake --build build && ./build/app_registry_test（逐条 PASS/FAIL，
+# 退出码非 0 即失败）
+qt_add_executable(app_registry_test
+    src/backend/host/app_registry_test.cpp
+    src/backend/host/AppRegistry.cpp
+)
+target_include_directories(app_registry_test PRIVATE src/backend src/backend/host)
+qt_add_resources(app_registry_test "subapp-manifests"
+    PREFIX "/steer/apps"
+    BASE "${CMAKE_BINARY_DIR}/steer-apps"
+    FILES "${CMAKE_BINARY_DIR}/steer-apps/manifests.json"
+)
+target_link_libraries(app_registry_test PRIVATE
+    Qt6::Core
+    # QML_ELEMENT/QML_SINGLETON 注解与引擎单例纪律验证需要 QtQml
+    Qt6::Qml
+)
+set_target_properties(app_registry_test PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+)
+add_test(NAME app_registry COMMAND app_registry_test)
+
+# ---- sheet_bridge_base_qmltest：SheetBridgeBase 继承 + WebChannel 发布面回归
+#（sub-app 框架 PR1 任务 2b，docs/subapp-framework.md §5.3，评审 r2 附录 A）----
+# Qt Quick Test 自定义入口（ime_guards_runner 同款范式）：桥类型经本目标的
+# qt_add_qml_module（URI SteerHost）静态注册——与主应用同一条 QML_ELEMENT/
+# QML_UNCREATABLE 真实注册路径；断言全在 QML 用例（tests/bridge/tst_SheetBridgeBase.qml）：
+# 子类继承 dark/title 且 NOTIFY 生效/基类名注册但不可创建（原因串）/
+# piSession/codespace 发布面含继承属性与子类自有面（FakeTransport 捕获初始化
+# 应答）。目录纪律同 tests/ime：stock qmltestrunner -input 递归子目录且注不了
+# C++ 类型，本组用例独立在 tests/bridge/（不入 tests/qml/）。
+# 验证：ctest -R sheet_bridge_base_qmltest
+find_package(Qt6 COMPONENTS QuickTest QUIET)
+if(TARGET Qt6::QuickTest)
+    qt_add_executable(sheet_bridge_base_runner
+        tests/bridge/sheet_bridge_base_runner_main.cpp
+    )
+    qt_add_qml_module(sheet_bridge_base_runner
+        URI SteerHost
+        VERSION 1.0
+        SOURCES
+            src/backend/host/SheetBridgeBase.h
+            src/backend/host/SheetBridgeBase.cpp
+            src/backend/PiSessionBridge.h
+            src/backend/PiSessionBridge.cpp
+            # PiSessionBridge 惰性取链路单例：编译面带上 Link 与其监管底座
+            src/backend/PiSessionLink.h
+            src/backend/PiSessionLink.cpp
+            src/backend/host/SidecarRuntime.h
+            src/backend/host/SidecarRuntime.cpp
+            src/backend/LoginShellEnv.h
+            src/backend/LoginShellEnv.cpp
+            src/backend/codespace/CodespaceBridge.h
+            src/backend/codespace/CodespaceBridge.cpp
+            src/backend/codespace/GitService.h
+            src/backend/codespace/GitService.cpp
+            src/backend/codespace/ChangelistStore.h
+            src/backend/codespace/ChangelistStore.cpp
+            # 假传输（QWebChannelAbstractTransport）：捕获发布面的证据面
+            tests/bridge/faketransport.h
+    )
+    # qmltyperegistrations 以裸文件名探头包含（<SheetBridgeBase.h> 等）
+    target_include_directories(sheet_bridge_base_runner PRIVATE
+        src/backend src/backend/host src/backend/codespace tests/bridge)
+    target_compile_definitions(sheet_bridge_base_runner PRIVATE
+        SHEET_BRIDGE_TEST_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/bridge")
+    target_link_libraries(sheet_bridge_base_runner PRIVATE
+        Qt6::QuickTest
+        Qt6::Quick
+        Qt6::Qml
+        Qt6::Gui
+        # FakeTransport 基类 QWebChannelAbstractTransport + QML WebChannel 面
+        Qt6::WebChannel
+        # CodespaceBridge fs 任务走 QtConcurrent
+        Qt6::Concurrent
+    )
+    set_target_properties(sheet_bridge_base_runner PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+    )
+    add_test(NAME sheet_bridge_base_qmltest
+        COMMAND sheet_bridge_base_runner
+            -input "${CMAKE_CURRENT_SOURCE_DIR}/tests/bridge"
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
+    set_tests_properties(sheet_bridge_base_qmltest PROPERTIES
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_CONTROLS_STYLE=Basic")
+endif()
 
 # ---- experience_test：终端体验批 B headless 回归（Paper 默认主题 #8 + 选中
 # 即拷贝 #1）----

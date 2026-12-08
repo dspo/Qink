@@ -6,7 +6,8 @@
     ".": "./src/index.ts"
   },
   "dependencies": {
-    "@earendil-works/pi-coding-agent": "1.5.0"
+    "@earendil-works/pi-coding-agent": "1.5.0",
+    "@steer/protocol": "workspace:*"
   },
   "scripts": {
     "typecheck": "tsc --noEmit"

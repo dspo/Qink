@@ -240,6 +240,18 @@ int runSubsession(QQuickWindow *window, QQuickItem *selfTest)
               && spec.value(QLatin1String("graceMs")).toInt() == 2000,
           "注册：web-app 承载 / restore never / graceful(2000)");
 
+    // SUB1b. kindSpecs 裸直取守卫：web/subsession 恒有 base/glyph（评审 th_PVERGC——
+    // manifest 驱动后声明可缺项，ShellStore.qml 直取点不得裸奔）
+    const QJsonObject ks = QJsonDocument::fromJson(
+        call(selfTest, "kindSpecsGuardJson").toString().toUtf8()).object();
+    const QJsonObject ksWeb = ks.value(QLatin1String("web")).toObject();
+    const QJsonObject ksSub = ks.value(QLatin1String("subsession")).toObject();
+    check(!ksWeb.value(QLatin1String("base")).toString().isEmpty()
+              && !ksWeb.value(QLatin1String("glyph")).toString().isEmpty()
+              && !ksSub.value(QLatin1String("base")).toString().isEmpty()
+              && !ksSub.value(QLatin1String("glyph")).toString().isEmpty(),
+          "kindSpecs 守卫：web/subsession 恒有 base/glyph（裸直取不裸奔）");
+
     // SUB2. 开页签：id 即镜像地址、kind、落点容器、桥按地址登记
     const QString openedId = call3(selfTest, "openSubsessionSheet", captainId,
                                    QStringLiteral("run-x"), QStringLiteral("探勘")).toString();
@@ -2873,14 +2885,17 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
                 }
                 return false;
             }, 20000);
-            // 名册刷新（zu.dispatch/delivery 条目到达）→ 合并节摘要的聚合计数
-            // 反映在飞 run（⠹1）；两 run 组行在展开后断言（旧「横幅计数 2」随
-            // 独立 roster banner 退役，867c2a0）
+            // 名册刷新（zu.dispatch/delivery 条目到达）→ 多 Agent 态标题 run-chip
+            // 在场且 total=3（两 run + 主）；running 计数含主 Agent 瞬态不锁死。
+            // 旧聚合 agent-plan-agg 仅单 Agent 态渲染，多 Agent 态以 run-chip/
+            // main-chip 取代（f6c819b）——探针随产品迁移；旧「横幅计数 2」随独立
+            // roster banner 退役（867c2a0）
             const bool rosterBannerShown = waitUntil([&] {
                 return pageEval(QStringLiteral(
                     "(() => { const el = document.querySelector('[data-testid=agent-plan-banner]');"
-                    " const agg = document.querySelector('[data-testid=agent-plan-agg]');"
-                    " return el && agg && agg.textContent.includes('⠹1') ? 'true' : 'false'; })()"))
+                    " const chip = document.querySelector('[data-testid=agent-plan-run-chip]');"
+                    " return el && chip && chip.textContent.includes('运行')"
+                    "  && chip.textContent.includes('/3') ? 'true' : 'false'; })()"))
                     == QLatin1String("true");
             }, 10000);
             const bool rosterClickedBanner = clickTestID(QStringLiteral("agent-plan-banner"));

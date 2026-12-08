@@ -1,5 +1,7 @@
 #pragma once
 
+#include "host/SheetBridgeBase.h"
+
 #include <QObject>
 #include <QString>
 #include <QStringList>
@@ -20,16 +22,14 @@ class QTimer;
 //
 // 必须 QML 可创建（QML_ELEMENT，不是单例）：QWebChannel 只能注册带 WebChannel.id
 // 附加属性的对象（docs/pi-harness-transport.md §3.3）。
-class CodespaceBridge : public QObject {
+// dark/title 公共面在基类 SheetBridgeBase（docs/subapp-framework.md §5.3）：
+// 继承的属性/信号经 QWebChannel 发布面原样同步给页面（评审 spike A/C 实测）。
+class CodespaceBridge : public steer::host::SheetBridgeBase {
     Q_OBJECT
     QML_ELEMENT
 
     // 沙箱根（指定仓库/目录的绝对路径；~ 由 setter 展开）。页面只读。
     Q_PROPERTY(QString root READ root WRITE setRoot NOTIFY rootChanged)
-    // 外壳主题是否深色（sheet 绑 Theme.dark），QWebChannel 同步给页面
-    Q_PROPERTY(bool dark READ dark WRITE setDark NOTIFY darkChanged)
-    // 页面 → 宿主：当前预览文件名/目录名，sheet 转写自己的 SheetHandle
-    Q_PROPERTY(QString title READ title WRITE setTitle NOTIFY titleChanged)
     // 页面 UI 态（选中文件/展开目录/侧栏标签等 JSON）：页面写、重载读。
     // 桥在视图 Loader 外常驻，hide即卸载重载页面后据此恢复会内状态（不跨重启）
     Q_PROPERTY(QString uiState READ uiState WRITE setUiState NOTIFY uiStateChanged)
@@ -40,10 +40,6 @@ public:
 
     QString root() const { return m_root; }
     void setRoot(const QString &root);
-    bool dark() const { return m_dark; }
-    void setDark(bool dark);
-    QString title() const { return m_title; }
-    void setTitle(const QString &title);
     QString uiState() const { return m_uiState; }
     void setUiState(const QString &uiState);
 
@@ -60,8 +56,6 @@ public:
 
 signals:
     void rootChanged();
-    void darkChanged();
-    void titleChanged();
     void uiStateChanged();
     // 宿主 → 页面：request 的应答（id 对账）
     void response(int id, const QString &resultJson);
@@ -106,8 +100,6 @@ private:
     void doGitRebase(int id, const QString &root, const QString &base, const QStringList &todo);
 
     QString m_root;          // canonical 绝对路径
-    bool m_dark = false;
-    QString m_title;
     QString m_uiState;
     QFileSystemWatcher *m_watcher = nullptr;
     QTimer *m_debounce = nullptr;

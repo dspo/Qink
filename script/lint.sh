@@ -76,3 +76,9 @@ elif [ "$rc2" -ne 0 ]; then
     echo "qmllint 台架扩面退出码 $rc2（无诊断输出）" >&2
 fi
 [ "$rc2" -eq 0 ] || exit 1
+
+# ---- sub-app 分派漂移守卫（docs/subapp-framework.md §6.2/§11.5）----
+# manifest kinds ≡ SheetHost bodyByKind 分派表 keys（双向），漂移 exit 1
+# 列差异。守卫纯函数面的正反例在 check-surface-dispatch.test.ts（bun test
+# 根链 script/ 段承跑）。
+bun script/check-surface-dispatch.ts

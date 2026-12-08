@@ -1,0 +1,116 @@
+// pi 子应用 manifest。surface 元数据逐字转录 Steer/SheetRegistry.qml 的
+// spec("session") / spec("subsession") 与 Steer/ShellStore.qml kindSpecs；
+// 决策理由注释随迁（docs/subapp-framework.md §4.1：TS 而非 JSON，理由注释落盘）。
+import type { SubAppManifest } from "@steer/protocol";
+
+export default {
+  schemaVersion: 1,
+  id: "pi",
+  version: "0.1.2",
+  surfaces: [
+    // restore auto：容器装载即后台重建 body——会话 id 是持久身份
+    // （docs/canvas-persistence.md）。
+    {
+      kind: "session",
+      hosting: "web-app",
+      restore: "auto",
+      termination: "graceful",
+      graceMs: 10000,
+      title: "对话",
+      glyph: "chat",
+    },
+    // 子代理只读页签：同 web-app 承载（PiSessionSheet body + 桥），地址是
+    // 只读镜像 `subsession:<captainId>/<runId>`（docs/pi-harness-decisions.md Q46）。
+    // restore never 是 User 拍板「参考 ：subagent tabs 只存 renderer 内存，
+    // 不跨刷新恢复」——镜像地址本身随时可以从名册重算，落盘没有意义。
+    // graceful 是因为镜像在后端占一条表项和一个事件订阅：不摘就挂到进程退出。
+    // 但**释放镜像表项绝不等于 drain captain**——close 只摘查看器自己的订阅，
+    // 主会话与那条 run 一概不动（Q46 的「不牵连」「不级联」）。
+    {
+      kind: "subsession",
+      hosting: "web-app",
+      restore: "never",
+      termination: "graceful",
+      graceMs: 2000,
+      title: "子代理会话",
+      // 图标沿用名册那一行的 "branch"（Glyph.qml 已有同名图形，
+      // 页签与名册行认得同一件事），无需新画（转录自 ShellStore.kindSpecs）
+      glyph: "branch",
+    },
+  ],
+  // 两个 surface 共享一个 runtime：Bun 单文件子进程（产物名 "zu"，d9edcc6 更名后）
+  runtime: {
+    type: "sidecar",
+    binary: "zu",
+    envOverride: "STEER_PI_HARNESS",
+    protocolVersion: 2,
+  },
+  capabilities: [
+    "shell.openExternal",
+    "shell.openFile",
+    "shell.openFileInBrowser",
+    "shell.openBrowserSheet",
+    "shell.closeSheet",
+    "shell.openSubagentSheet",
+    "shell.focusSession",
+    "metrics.report",
+  ],
+  settings: {
+    sections: [
+      {
+        id: "pi",
+        title: "Pi 会话",
+        fields: [
+          // 写既有顶层键 disabledExtensions（pi-harness 装配层已在读，§5.5）。
+          // enumValues 与 pi-harness 扩展名册同步（维护纪律，§10.2）：名册事实源是
+          // pi-harness/src/registry.ts 的 ZU_EXTENSIONS + runtime.ts 装配点追加的
+          // per-session 条目（ask/title/todos/queue/context）；增删扩展须同步本表。
+          // 常开的门禁、artifacts 守卫与派发不是注册表条目，不可关，不在表内。
+          {
+            key: "disabledExtensions",
+            type: "string-set",
+            label: "禁用的扩展",
+            // topLevel：写到 settings.json 根键——读者只认 raw["disabledExtensions"]
+            // （pi-harness/src/settings.ts:48），错位静默失效（docs §5.5 提升规则）
+            topLevel: true,
+            default: [],
+            enumValues: [
+              { value: "visualize", label: "可视化" },
+              { value: "ask", label: "Ask 提问" },
+              { value: "title", label: "标题条目" },
+              { value: "todos", label: "待办清单" },
+              { value: "queue", label: "消息队列" },
+              { value: "context", label: "上下文组成" },
+            ],
+          },
+        ],
+      },
+    ],
+  },
+  metrics: [
+    // 声明归属 pi 应用；写入方分层（docs §9.2）：sessions_active 由宿主侧适配器
+    // PiSessionLink 计（控制面事实），其余由 mux 计（信纸语义，/host metrics 推送）。
+    { name: "steer_sessions_active", kind: "gauge", help: "活会话 runtime 数" },
+    {
+      name: "steer_messages_total",
+      kind: "counter",
+      help: "累计消息",
+      labels: [{ key: "role", values: ["user", "assistant"] }],
+    },
+    {
+      name: "steer_tokens_total",
+      kind: "counter",
+      help: "累计 token",
+      labels: [{ key: "kind", values: ["input", "output"] }],
+    },
+    {
+      name: "steer_tool_calls_total",
+      kind: "counter",
+      help: "累计工具调用",
+      // 开放词汇（含 MCP 工具）：名册外值由写入方归 other 桶（docs §9.1）。
+      // 已知工具名册随 PR-M1 的 mux 映射枚举补全，不预猜。
+      labels: [{ key: "tool", values: ["other"] }],
+    },
+    { name: "steer_turns_total", kind: "counter", help: "累计 turn" },
+  ],
+} satisfies SubAppManifest;

@@ -1,0 +1,15 @@
+{
+  "name": "@steer/protocol",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./manifest": "./src/manifest.ts"
+  },
+  "dependencies": {
+    "typebox": "1.3.27"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  }
+}

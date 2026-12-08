@@ -1,0 +1,135 @@
+#pragma once
+
+#include <QByteArray>
+#include <QList>
+#include <QMap>
+#include <QObject>
+#include <QProcess>
+#include <QString>
+#include <QStringList>
+#include <QVariantMap>
+
+#include <functional>
+
+namespace steer::host {
+
+// 通用 Bun sidecar 的进程监管声明（docs/subapp-framework.md §5.2）。由应用
+// Link 按 manifest 声明 + 编译期 dev 路径填充；通用层只认这里的候选与键名，
+// 不知道任何应用的状态根/目录语义。
+struct SidecarSpec {
+    // 程序路径覆盖键（绝对路径原样用，不做存在性检查）："STEER_PI_HARNESS"
+    QString envOverride;
+    // bundle 候选（相对 applicationDirPath）：{"../Helpers/zu", "zu"}
+    QStringList bundleCandidates;
+    // 开发树路径（CMake 编译定义注入，Link 填进 spec；空 = 无此候选）
+    QString devPath;
+    // 显式 argv（不经 shell）；空 = 无参数
+    QStringList argv;
+    // hello 应答期望的线协议版本（不匹配按握手失败拉黑）
+    int protocolVersion = 0;
+    // 应用控制路由（hello 历史例外留在这里；框架新 op 走专用路由，PR2 增量）
+    QString controlRoute = QStringLiteral("/process");
+    // 入站单行上限（默认 32 MiB，协议 §5）；setMaxLineBytes 可临时调小（自检旋钮）
+    int maxLineBytes = 32 * 1024 * 1024;
+    // stderr 只留尾部供诊断（不读会堆内存，坑清单 §4）
+    int stderrTailLines = 200;
+    // 退出宽限：关 stdin 后最多等它，超时杀进程组
+    int quitWaitMs = 2000;
+    // 是否叠登录 shell 环境（机制在共享 helper LoginShellEnv；实际生效还要
+    // loginEnvEnabled()——STEER_PI_NO_LOGIN_ENV=1 全局关掉）
+    bool loginShellEnv = true;
+    // 显式工作目录（空 = 不设置，沿用宿主当前目录）
+    QString workingDir;
+    // 宿主自定键：最后写、不被登录环境盖掉。值由应用 Link 算好填进来
+    //（通用层不知道状态根）；随进程环境而变的值须在冷启前经 setHostEnv 刷新
+    QMap<QString, QString> hostEnv;
+};
+
+// 通用 sidecar 进程监管（抽自 PiSessionLink，行为逐条保持）：懒启动 + 启动前
+// 排队 + 登录环境一次性异步探针 + hello 握手版本校验（失败按程序路径拉黑）+
+// 按行分帧（整行超限丢一行/半行超限丢到下一换行）+ stderr 尾部持续读 +
+// 统一收尾 + 关 stdin 宽限杀进程组。普通 QObject，非 QML 暴露——应用 Link
+// 组合它并解释应用语义（路由表/控制面 op），宿主核心不解应用负载（宪法 §3.2）：
+// 数据面行按第一个空格切 route/letter 盲转发，控制路由行 JSON 解析后转发，
+// 信封里的负载对通用层永远 opaque。
+class SidecarRuntime : public QObject {
+    Q_OBJECT
+public:
+    explicit SidecarRuntime(const SidecarSpec &spec, QObject *parent = nullptr);
+    ~SidecarRuntime() override;
+
+    // 出站整行（路由前缀 + 空格 + 负载，不含换行——分帧归通用层）：
+    // 运行中直写；否则排队 + 懒启动，就绪后写在 hello 之后按序 flush
+    void sendLine(const QString &line);
+
+    // 主动结束（关 stdin → quitWaitMs → 杀进程组 → kill 等 1000）。幂等；
+    // aboutToQuit 与析构也走这里。主动停不算握手失败（标记另经
+    // clearHandshakeBlacklist 清，应用「诊断停」语义）
+    void stop();
+
+    // 清「握手失败不再自动重启」标记（stopBackend 语义：之后允许再拉起）
+    void clearHandshakeBlacklist();
+
+    // 入站单行上限旋钮（仅自检/诊断调小用）
+    void setMaxLineBytes(int bytes) { m_maxLineBytes = bytes; }
+
+    // 宿主自定键刷新（值随进程环境而变的应用在冷启前调用；最后写不被登录环境盖掉）
+    void setHostEnv(const QMap<QString, QString> &env) { m_spec.hostEnv = env; }
+
+    // 从启动队列摘掉满足谓词的帧（应用语义归 Link：如 close 取消尚未发出的
+    // open）。帧对通用层 opaque，谓词由应用提供
+    void removeQueuedFrames(const std::function<bool(const QByteArray &)> &match);
+
+    bool running() const { return m_running; }
+    qint64 pid() const { return m_proc ? m_proc->processId() : 0; }
+    QString stderrTail() const { return m_stderrTail.join(u'\n'); }
+
+signals:
+    // hello 应答版本匹配（进程就绪）：负载是 hello 应答 JSON 的 QVariantMap
+    void ready(const QVariantMap &helloReply);
+    // 数据面盲转发：按第一个空格切 route/letter；无空格行 route="" letter=整行
+    //（default 会话兜底语义归应用 Link）
+    void lineReceived(const QString &route, const QString &letter);
+    // 控制路由的非 hello 行（JSON 解析成功）：应用控制 op 归 Link 解释
+    void appControlLine(const QVariantMap &payload);
+    // 进程退出（exitCode 约定：0 正常；大于 0 是退出码或终止它的信号号；
+    // -1 启动失败/握手失败）。统一收尾的最后一步
+    void exited(int exitCode);
+    // 启动不可用（找不到程序/握手失败拉黑中）：队列已作废，应用映射失败通知
+    void startFailed(const QString &reason);
+    void runningChanged();
+    void stderrTailChanged();
+    // 统一收尾/启动失败时被作废的原始出站帧（含路由前缀与换行，信封 opaque——
+    // 路由解析归应用 Link）。仅队列非空时发
+    void pendingFramesDropped(const QList<QByteArray> &frames);
+
+private:
+    void ensureProcess();
+    void startEnvProbe();
+    void startBackend(const QString &program);
+    void dispatchLine(const QString &line);
+    void handleHello(const QVariantMap &reply);
+    void finishProcess(int exitCode);
+    void failStartup(const QString &reason);
+    QByteArray helloFrame() const;
+    QString resolveBackendPath() const;
+
+    SidecarSpec m_spec;
+    QProcess *m_proc = nullptr;
+    bool m_running = false;
+    bool m_discarding = false;       // 超长半行的余部丢弃中（到换行为止）
+    int m_maxLineBytes;              // 单行上限（spec 默认，旋钮可改）
+    QByteArray m_outBuf;             // stdout 分帧缓冲
+    QList<QByteArray> m_outQueue;    // 启动完成前到达的待写帧（含路由前缀与换行）
+    QStringList m_stderrTail;
+    // 握手版本不匹配的后端程序路径：本次运行不再对它自动重启（避免每条
+    // 命令重启一次）；换了程序路径（env 指向别的后端）则允许再试
+    QString m_handshakeFailedPath;
+    // 登录 shell 环境只异步解析一次：探测在途挡住重复启动，结果回来再拉起。
+    // 变量值可能带凭据，不要打印它
+    bool m_envProbePending = false;
+    bool m_envProbed = false;
+    QMap<QString, QString> m_probedEnv;
+};
+
+} // namespace steer::host

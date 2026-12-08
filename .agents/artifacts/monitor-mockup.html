@@ -1,0 +1,417 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>活动监视器 Sheet — Mockup</title>
+<style>
+  /* ===== 主题 token：取自 Steer/Theme.qml 深色套（浅色同理换值） ===== */
+  :root {
+    --background: #131316;
+    --card: #1b1b1f;
+    --inset: #101013;
+    --popover: #1e1e23;
+    --foreground: #e8e8ea;
+    --muted: #a0a0a8;
+    --faint: #6f6f78;
+    --border: #2d2d33;
+    --line: #26262b;
+    --hover: #202025;
+    --primary: #8b7cf6;
+    --primary-fg: #14121c;
+    --brand: #a78bfa;
+    --warn: #ffb547;
+    --up: #45d49a;
+    --info: #7ea8ff;
+    --destructive: #ff6170;
+    --track: #0e0e11;
+    --r-control: 8px;
+    --r-row: 10px;
+    --r-card: 12px;
+    --r-canvas: 14px;
+    --mono: Menlo, Consolas, monospace;
+    --sans: -apple-system, "PingFang SC", "Segoe UI", sans-serif;
+  }
+  * { box-sizing: border-box; margin: 0; }
+  body {
+    background: #060608;
+    color: var(--foreground);
+    font-family: var(--sans);
+    display: flex; justify-content: center; align-items: flex-start;
+    min-height: 100vh; padding: 32px 16px;
+  }
+  /* ===== sheet 容器 ===== */
+  .sheet {
+    width: 880px; max-width: 100%;
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: var(--r-canvas);
+    box-shadow: 0 24px 60px #a0000000;
+    overflow: hidden;
+  }
+  /* ===== sheet 头 ===== */
+  .head {
+    display: flex; align-items: center; gap: 10px;
+    padding: 12px 16px; border-bottom: 1px solid var(--line);
+  }
+  .head .glyph {
+    width: 26px; height: 26px; border-radius: var(--r-control);
+    background: #298b7cf6; color: var(--brand);
+    display: grid; place-items: center; font-size: 14px;
+  }
+  .head h1 { font-size: 14px; font-weight: 600; letter-spacing: .2px; }
+  .head .sub { font-size: 12px; color: var(--faint); margin-left: 2px; }
+  .head .spacer { flex: 1; }
+  .seg { display: flex; border: 1px solid var(--border); border-radius: var(--r-control); overflow: hidden; }
+  .seg button {
+    appearance: none; border: 0; background: transparent; color: var(--muted);
+    font: 12px var(--sans); padding: 5px 12px; cursor: pointer;
+  }
+  .seg button.on { background: var(--popover); color: var(--foreground); }
+  .btn {
+    appearance: none; border: 1px solid var(--border); background: transparent;
+    color: var(--muted); border-radius: var(--r-control);
+    font: 12px var(--sans); padding: 5px 10px; cursor: pointer;
+  }
+  .btn:hover { background: var(--hover); color: var(--foreground); }
+  .btn.paused { color: var(--warn); border-color: #4dffb54733; }
+  .mock-tag { font-size: 10px; color: var(--faint); border: 1px dashed var(--border); padding: 2px 6px; border-radius: 6px; }
+
+  /* ===== 摘要卡 ===== */
+  .cards { display: flex; gap: 12px; padding: 14px 16px 4px; }
+  .card {
+    flex: 1; background: var(--inset); border: 1px solid var(--line);
+    border-radius: var(--r-card); padding: 12px 14px 8px; min-width: 0;
+  }
+  .card .label { font-size: 12px; color: var(--muted); display: flex; justify-content: space-between; }
+  .card .label .warn-ico { color: var(--warn); display: none; }
+  .card .num { font: 600 26px/1.25 var(--mono); font-variant-numeric: tabular-nums; margin-top: 2px; }
+  .card .num small { font-size: 13px; color: var(--muted); font-weight: 400; margin-left: 3px; }
+  .card .num.hot { color: var(--warn); }
+  .card canvas { width: 100%; height: 30px; display: block; margin-top: 4px; }
+  .card .dual { font: 600 26px/1.25 var(--mono); font-variant-numeric: tabular-nums; margin-top: 2px; }
+  .card .dual small { font-size: 12px; color: var(--faint); font-weight: 400; }
+  .card .note { font-size: 11px; color: var(--faint); margin-top: 4px; }
+  .rowlabel { font-size: 12px; color: var(--muted); padding: 10px 16px 0; }
+  .cards.biz { padding-top: 8px; }
+  .cards.biz .num { font-size: 20px; }
+  .rate { font: 11px var(--mono); color: var(--up); margin-left: 6px; }
+
+  /* ===== 曲线区 ===== */
+  .chart-block { padding: 12px 16px; }
+  .chart-title { font-size: 12px; color: var(--muted); margin-bottom: 8px; display: flex; gap: 14px; align-items: center; }
+  .legend { display: inline-flex; align-items: center; gap: 6px; font-size: 11px; color: var(--muted); }
+  .legend i { width: 14px; height: 2px; border-radius: 1px; display: inline-block; }
+  #chart { width: 100%; height: 148px; display: block; border-radius: var(--r-row); }
+
+  /* ===== 进程树 ===== */
+  .tree-block { padding: 2px 16px 12px; }
+  .tree-head { display: flex; align-items: center; margin-bottom: 8px; }
+  .tree-head .t { font-size: 12px; color: var(--muted); }
+  .tree-head .spacer { flex: 1; }
+  .state-legend { display: flex; gap: 12px; font-size: 11px; color: var(--faint); }
+  .state-legend .d { display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 5px; vertical-align: 1px; }
+  table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  thead th {
+    text-align: left; font-weight: 500; color: var(--faint); font-size: 11.5px;
+    padding: 6px 8px; border-bottom: 1px solid var(--line); white-space: nowrap;
+  }
+  thead th.num, td.num { text-align: right; }
+  tbody td { padding: 7px 8px; border-bottom: 1px solid var(--line); font-variant-numeric: tabular-nums; }
+  tbody tr:last-child td { border-bottom: 0; }
+  tbody tr:hover { background: var(--hover); }
+  td.name { color: var(--foreground); }
+  td.pid, td.num { font-family: var(--mono); font-size: 12px; color: var(--muted); }
+  tr.root td.name { font-weight: 600; }
+  .role-bar { display: inline-block; width: 3px; height: 14px; border-radius: 2px; margin-right: 8px; vertical-align: -2px; }
+  .indent { color: var(--faint); margin-right: 2px; }
+  .badge {
+    display: inline-block; font-size: 11px; padding: 1px 8px; border-radius: 999px;
+    margin-left: 8px; vertical-align: 1px; border: 1px solid transparent;
+  }
+  .badge.session { background: #298b7cf6; color: var(--brand); border-color: #398b7cf6; }
+  .badge.codespace { background: #297ea8ff; color: var(--info); border-color: #397ea8ff; }
+  .badge.web { background: #2945d49a; color: var(--up); border-color: #3945d49a; }
+  .badge.gpu-util { background: #2945d49a; color: var(--up); border-color: #3945d49a; font-family: var(--mono); }
+  .dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 6px; vertical-align: 0; }
+  .dot.active { background: var(--up); }
+  .dot.frozen { background: var(--warn); }
+  .dot.discarded { background: var(--faint); }
+  .dot.running { background: var(--up); }
+  td.state { font-size: 12px; color: var(--muted); white-space: nowrap; }
+  .typeflag { font: 10px var(--mono); color: var(--faint); margin-left: 8px; }
+
+  /* ===== 页脚口径 ===== */
+  .foot {
+    padding: 10px 16px; border-top: 1px solid var(--line);
+    font-size: 11px; color: var(--faint); line-height: 1.7;
+    background: var(--inset);
+  }
+  .foot b { color: var(--muted); font-weight: 500; }
+</style>
+</head>
+<body>
+<div class="sheet">
+  <div class="head">
+    <div class="glyph">⏱</div>
+    <div>
+      <h1>活动监视器</h1>
+    </div>
+    <div class="sub">本 app 进程 · 采样 1s</div>
+    <div class="spacer"></div>
+    <span class="mock-tag">mockup 示意切换 ↓</span>
+    <div class="seg" id="plat">
+      <button data-p="mac" class="on">macOS / Linux</button>
+      <button data-p="win">Windows</button>
+    </div>
+    <button class="btn" id="pause">⏸ 暂停</button>
+  </div>
+
+  <div class="cards" id="cards">
+    <div class="card">
+      <div class="label">CPU<span class="warn-ico">▲ 持续偏高</span></div>
+      <div class="num" id="cpuNum">6.8<small>%</small></div>
+      <canvas id="spCpu"></canvas>
+    </div>
+    <div class="card">
+      <div class="label">内存</div>
+      <div class="num" id="memNum">1.21<small>GB</small></div>
+      <canvas id="spMem"></canvas>
+    </div>
+    <div class="card" id="gpuCard" hidden>
+      <div class="label">GPU <span style="color:var(--faint)">整机 · 按本 app 归因</span></div>
+      <div class="num" id="gpuNum">3.4<small>%</small></div>
+      <canvas id="spGpu"></canvas>
+    </div>
+    <div class="card">
+      <div class="label">进程 / 线程</div>
+      <div class="dual" id="procNum">8 <small>进程</small> · 214 <small>线程</small></div>
+      <div class="note">主程序 + WebEngine + 会话引擎 + 终端</div>
+    </div>
+  </div>
+
+  <div class="rowlabel">业务活动 · 数据由应用本机统计，刷新页面不会丢失记录</div>
+  <div class="cards biz">
+    <div class="card">
+      <div class="label">会话</div>
+      <div class="num" id="sessNum">3<small>active</small> · 17<small>累计</small></div>
+      <div class="note">会话引擎活跃数 / 累计启动</div>
+    </div>
+    <div class="card">
+      <div class="label">消息<span class="rate" id="msgRate"></span></div>
+      <div class="num" id="msgNum">412</div>
+      <canvas id="spMsg"></canvas>
+    </div>
+    <div class="card">
+      <div class="label">Tokens<span class="rate" id="tokRate"></span></div>
+      <div class="num" id="tokNum">1.84<small>M</small></div>
+      <canvas id="spTok"></canvas>
+    </div>
+    <div class="card">
+      <div class="label">工具调用</div>
+      <div class="num" id="toolNum">238<small>· 0 错</small></div>
+      <div class="note">按工具分类统计（bash / edit / read…）</div>
+    </div>
+  </div>
+
+  <div class="chart-block">
+    <div class="chart-title">近 2 分钟
+      <span class="legend"><i style="background:var(--primary)"></i>CPU%（左轴）</span>
+      <span class="legend"><i style="background:var(--info)"></i>内存（右轴）</span>
+      <span class="legend" id="lgGpu" hidden><i style="background:var(--up)"></i>GPU%（左轴）</span>
+    </div>
+    <canvas id="chart"></canvas>
+  </div>
+
+  <div class="tree-block">
+    <div class="tree-head">
+      <span class="t">进程树 · 徽章 = 对应 sheet</span>
+      <div class="spacer"></div>
+      <div class="state-legend">
+        <span><span class="d active"></span>前台运行</span>
+        <span><span class="d frozen"></span>后台冻结</span>
+        <span><span class="d discarded"></span>已卸载</span>
+      </div>
+    </div>
+    <table>
+      <thead><tr>
+        <th>进程</th><th class="num">PID</th><th class="num">CPU%</th><th class="num">内存</th><th style="text-align:right">状态</th>
+      </tr></thead>
+      <tbody id="tree"></tbody>
+    </table>
+  </div>
+
+  <div class="foot" id="foot">
+    采样间隔 1s · sheet 隐藏即停。<b>内存口径</b>：与 macOS「活动监视器」一致 / Linux 常用 RSS / Windows 计入提交内存（与任务管理器默认列略有差异）。<span id="footGpu"><b>GPU</b>：整机占用按本 app 进程树归因，非严格独占份额（仅 Windows）。</span>
+    <span id="footGpu"><b>GPU</b>：Windows 限定，整机 GPU 利用率按本 app 进程树 PDH 引擎计数归因，非严格独占份额。</span>
+  </div>
+</div>
+
+<script>
+"use strict";
+/* ===== 平台切换（mockup 专用） ===== */
+let plat = "mac";
+document.querySelectorAll("#plat button").forEach(b => b.addEventListener("click", () => {
+  plat = b.dataset.p;
+  document.querySelectorAll("#plat button").forEach(x => x.classList.toggle("on", x === b));
+  document.getElementById("gpuCard").hidden = plat !== "win";
+  document.getElementById("lgGpu").hidden = plat !== "win";
+  document.getElementById("footGpu").hidden = plat !== "win";
+  draw();
+}));
+
+/* ===== 模拟数据 ===== */
+const N = 120;                       // 2min @1s
+const hist = { cpu: [], mem: [], gpu: [] };
+let cpu = 6.8, mem = 1210, gpu = 3.4;
+/* 业务面（宿主计数器示意） */
+let sessionsActive = 3, sessionsTotal = 17, msgs = 412, tokens = 1840000, tools = 238, toolErrs = 0;
+const bizHist = { msg: [], tok: [] };   // 每 tick 增量，60 点 = 近 1 分钟速率
+const walk = (v, lo, hi, step) => Math.min(hi, Math.max(lo, v + (Math.random() - .5) * step));
+for (let i = 0; i < N; i++) {       // 预热历史
+  cpu = walk(cpu, 3, 22, 4); mem = walk(mem, 1150, 1350, 14); gpu = walk(gpu, 1, 8, 2);
+  hist.cpu.push(cpu); hist.mem.push(mem); hist.gpu.push(gpu);
+}
+
+/* ===== 进程树（示意；真实实现由 SystemMonitor 每 tick 重建） ===== */
+const procs = [
+  { depth: 0, name: "Steer（主程序）", role: "主程序", color: "var(--brand)",   pid: 4021, cpu: 3.2, mem: 412, state: ["running", "运行中"], sheet: null },
+  { depth: 1, name: "WebEngine", role: "GPU", color: "var(--info)",    pid: 4036, cpu: 1.4, mem: 96, state: ["running", "运行中"], gpuChip: true },
+  { depth: 1, name: "WebEngine", role: "网络", color: "var(--faint)", pid: 4037, cpu: 0.2, mem: 58, state: ["running", "运行中"] },
+  { depth: 1, name: "WebEngine", role: "渲染", color: "var(--primary)", pid: 4044, cpu: 6.8, mem: 318, state: ["active", "前台运行"], sheet: ["session", "对话 · steer-web"] },
+  { depth: 1, name: "WebEngine", role: "渲染", color: "var(--primary)", pid: 4052, cpu: 0.0, mem: 201, state: ["frozen", "后台冻结"], sheet: ["codespace", "代码空间 · dspo"] },
+  { depth: 1, name: "会话引擎", role: "会话引擎", color: "var(--info)", pid: 4090, cpu: 2.4, mem: 154, state: ["running", "运行中"] },
+  { depth: 2, name: "Shell", flag: "工具执行 · 瞬时", role: "Shell", color: "var(--faint)", pid: 4098, cpu: 0.1, mem: 44, state: ["running", "运行中"] },
+  { depth: 1, name: "Shell", role: "Shell", color: "var(--up)", pid: 4103, cpu: 0.0, mem: 12, state: ["running", "运行中"], sheet: ["web", "终端 · dspo"] },
+];
+
+function renderTree() {
+  const tb = document.getElementById("tree");
+  tb.innerHTML = "";
+  for (const p of procs) {
+    const tr = document.createElement("tr");
+    if (p.depth === 0) tr.className = "root";
+    const indent = p.depth ? `<span class="indent">${"│&nbsp;".repeat(p.depth - 1)}└─&nbsp;</span>` : "";
+    const badge = p.sheet
+      ? `<span class="badge ${p.sheet[0]}">${p.sheet[1]}</span>`
+      : (p.gpuChip && plat === "win" ? `<span class="badge gpu-util">GPU ${gpu.toFixed(1)}%</span>` : "");
+    const flag = p.flag ? `<span class="typeflag">${p.flag}</span>` : "";
+    tr.innerHTML = `
+      <td class="name"><span class="role-bar" style="background:${p.color}"></span>${indent}${p.name}${flag}${badge}</td>
+      <td class="pid">${p.pid}</td>
+      <td class="num" data-pid="${p.pid}">${p.cpu.toFixed(1)}</td>
+      <td class="num">${p.mem} MB</td>
+      <td class="state" style="text-align:right"><span class="dot ${p.state[0]}"></span>${p.state[1]}</td>`;
+    tb.appendChild(tr);
+  }
+}
+
+/* ===== 画布 ===== */
+function fit(cv) {
+  const dpr = window.devicePixelRatio || 1, r = cv.getBoundingClientRect();
+  cv.width = r.width * dpr; cv.height = r.height * dpr;
+  cv.getContext("2d").setTransform(dpr, 0, 0, dpr, 0, 0);
+  return [r.width, r.height];
+}
+function series(cv, lines, yMaxRight, gridLines) {
+  const [w, h] = fit(cv), ctx = cv.getContext("2d");
+  ctx.clearRect(0, 0, w, h);
+  const pad = { l: 2, r: 2, t: 6, b: 2 };
+  // 水平参考线
+  ctx.strokeStyle = "#26262b"; ctx.lineWidth = 1; ctx.setLineDash([3, 4]);
+  for (let i = 1; i < gridLines; i++) {
+    const y = pad.t + (h - pad.t - pad.b) * i / gridLines;
+    ctx.beginPath(); ctx.moveTo(pad.l, y); ctx.lineTo(w - pad.r, y); ctx.stroke();
+  }
+  ctx.setLineDash([]);
+  const memMax = yMaxRight();
+  for (const [data, color, axisMax, fill] of lines) {
+    const n = data.length, step = (w - pad.l - pad.r) / (n - 1);
+    const yOf = v => pad.t + (1 - Math.min(1, v / axisMax)) * (h - pad.t - pad.b);
+    ctx.beginPath();
+    data.forEach((v, i) => i ? ctx.lineTo(pad.l + i * step, yOf(v)) : ctx.moveTo(pad.l, yOf(v)));
+    ctx.strokeStyle = color; ctx.lineWidth = 1.6; ctx.lineJoin = "round"; ctx.stroke();
+    if (fill) {
+      ctx.lineTo(pad.l + (n - 1) * step, h - pad.b); ctx.lineTo(pad.l, h - pad.b); ctx.closePath();
+      ctx.fillStyle = fill; ctx.fill();
+    }
+  }
+  return memMax;
+}
+
+function draw() {
+  series(document.getElementById("chart"), [
+    [hist.cpu, "#8b7cf6", 100, "#188b7cf6"],
+    [hist.mem, "#7ea8ff", memAxis, "#177ea8ff"],
+    ...(plat === "win" ? [[hist.gpu, "#45d49a", 100, null]] : []),
+  ], () => memAxis, 4);
+  // 右轴刻度文字（简单起见画在 chart 外由 title 承担；mockup 仅示意）
+  spark("spCpu", hist.cpu, 40);
+  spark("spMem", hist.mem, memAxis * 1.1);
+  if (plat === "win") spark("spGpu", hist.gpu, 40);
+}
+let memAxis = 2000; // MB，自适应量程（demo 固定 2GB 档）
+function spark(id, data, max) {
+  const cv = document.getElementById(id); if (!cv || cv.hidden) return;
+  const [w, h] = fit(cv), ctx = cv.getContext("2d");
+  ctx.clearRect(0, 0, w, h);
+  const color = { spCpu: "#8b7cf6", spMem: "#7ea8ff", spGpu: "#45d49a", spMsg: "#45d49a", spTok: "#a78bfa" }[id];
+  const tail = data.slice(-60), step = w / (tail.length - 1);
+  ctx.beginPath();
+  tail.forEach((v, i) => {
+    const x = i * step, y = (1 - Math.min(1, v / max)) * (h - 4) + 2;
+    i ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
+  });
+  ctx.strokeStyle = color; ctx.lineWidth = 1.4; ctx.stroke();
+}
+
+/* ===== 1s tick ===== */
+let paused = false;
+const pauseBtn = document.getElementById("pause");
+pauseBtn.addEventListener("click", () => {
+  paused = !paused;
+  pauseBtn.textContent = paused ? "▶ 恢复" : "⏸ 暂停";
+  pauseBtn.classList.toggle("paused", paused);
+});
+function tick() {
+  if (paused) return;
+  cpu = walk(cpu, 3, 26, 4); mem = walk(mem, 1150, 1360, 14); gpu = walk(gpu, 1, 9, 2);
+  hist.cpu.push(cpu); hist.mem.push(mem); hist.gpu.push(gpu);
+  for (const k of ["cpu", "mem", "gpu"]) if (hist[k].length > N) hist[k].shift();
+  if (mem > memAxis * .92) memAxis *= 1.25;
+
+  document.getElementById("cpuNum").innerHTML = cpu.toFixed(1) + "<small>%</small>";
+  document.getElementById("cpuNum").classList.toggle("hot", cpu > 20);      // 演示阈值
+  document.getElementById("memNum").innerHTML = (mem / 1024).toFixed(2) + "<small>GB</small>";
+  document.getElementById("gpuNum").innerHTML = gpu.toFixed(1) + "<small>%</small>";
+  for (const p of procs) if (p.depth > 0) p.cpu = Math.max(0, p.cpu + (Math.random() - .5) * 1.2);
+  document.getElementById("procNum").innerHTML =
+    `${8} <small>进程</small> · ${207 + Math.floor(Math.random() * 9)} <small>线程</small>`;
+  /* 业务面推进 */
+  const dMsg = Math.random() < .7 ? 1 + Math.floor(Math.random() * 2) : 0;
+  const dTok = Math.round(dMsg * (600 + Math.random() * 1600));
+  msgs += dMsg; tokens += dTok;
+  if (Math.random() < .35) tools += 1 + Math.floor(Math.random() * 2);
+  if (Math.random() < .06) toolErrs += 1;
+  if (Math.random() < .02) { sessionsActive += 1; sessionsTotal += 1; }
+  bizHist.msg.push(dMsg); bizHist.tok.push(dTok);
+  for (const k of ["msg", "tok"]) if (bizHist[k].length > 60) bizHist[k].shift();
+  const rate = a => a.reduce((s, v) => s + v, 0);
+  document.getElementById("msgRate").textContent = rate(bizHist.msg) + "/min";
+  document.getElementById("tokRate").textContent = (rate(bizHist.tok) / 1000).toFixed(1) + "k/min";
+  document.getElementById("msgNum").textContent = msgs;
+  document.getElementById("tokNum").innerHTML = (tokens / 1e6).toFixed(2) + "<small>M</small>";
+  document.getElementById("toolNum").innerHTML = tools + "<small>· " + toolErrs + " 错</small>";
+  document.getElementById("sessNum").innerHTML =
+    sessionsActive + "<small>active</small> · " + sessionsTotal + "<small>累计</small>";
+  spark("spMsg", bizHist.msg, 4);
+  spark("spTok", bizHist.tok, 5000);
+  renderTree();
+  draw();
+}
+renderTree(); draw();
+setInterval(tick, 1000);
+window.addEventListener("resize", draw);
+</script>
+</body>
+</html>

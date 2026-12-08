@@ -57,7 +57,7 @@ QStringList parsePaths(const QString &json)
 } // namespace
 
 CodespaceBridge::CodespaceBridge(QObject *parent)
-    : QObject(parent)
+    : steer::host::SheetBridgeBase(parent)
 {
     m_watcher = new QFileSystemWatcher(this);
     m_debounce = new QTimer(this);
@@ -95,22 +95,6 @@ void CodespaceBridge::setRoot(const QString &root)
         return;
     m_root = next;
     emit rootChanged();
-}
-
-void CodespaceBridge::setDark(bool dark)
-{
-    if (m_dark == dark)
-        return;
-    m_dark = dark;
-    emit darkChanged();
-}
-
-void CodespaceBridge::setTitle(const QString &title)
-{
-    if (m_title == title)
-        return;
-    m_title = title;
-    emit titleChanged();
 }
 
 void CodespaceBridge::setUiState(const QString &uiState)

@@ -5,7 +5,7 @@
 #include <QQmlEngine>
 
 PiSessionBridge::PiSessionBridge(QObject *parent)
-    : QObject(parent)
+    : steer::host::SheetBridgeBase(parent)
 {
 }
 
@@ -55,14 +55,6 @@ void PiSessionBridge::setCwd(const QString &cwd)
     emit cwdChanged();
 }
 
-void PiSessionBridge::setDark(bool dark)
-{
-    if (m_dark == dark)
-        return;
-    m_dark = dark;
-    emit darkChanged();
-}
-
 // 只读形态旗标：由 sheet 按地址派生（subsession → true），同步给页面。桥自己不
 // 解析地址，也不据此拦命令——写面拒绝的权威在后端镜像通道（Q46），这里只是
 // 把「这张页是查看器」告给页面
@@ -72,14 +64,6 @@ void PiSessionBridge::setReadOnly(bool readOnly)
         return;
     m_readOnly = readOnly;
     emit readOnlyChanged();
-}
-
-void PiSessionBridge::setTitle(const QString &title)
-{
-    if (m_title == title)
-        return;
-    m_title = title;
-    emit titleChanged();
 }
 
 void PiSessionBridge::send(const QString &jsonLine)
