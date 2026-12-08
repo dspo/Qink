@@ -99,6 +99,14 @@ description: >
 
 * **行号偏移**：`git discuss` 每次运行都会对账并自动平移行号，所以修改多处代码后无需手工换算；需要最新坐标时运行 `git discuss list --json`，读取线程的 `location` / `start` / `end` 字段（不要依赖你之前记下的行号）。
 * **未追踪文件（Untracked）**：`git discuss add` 原生支持尚未 `git add` 的新文件，路径相对当前目录（如 `src/new_module.rs:12`）或绝对路径均可，内部统一转换为相对 Worktree 根目录的路径存储。
+* **不是 git 仓库 / 非 git 托管的文件**：`git discuss` 不以 git 为前提。
+  * 没有 `.git` 的目录先执行 `git discuss init`，它会在当前目录创建 `.git-discuss/` 独立工作区（数据全在里面，删掉目录即销毁；没有钩子，门禁需手动触发）：
+    ```bash
+    cd plain-project && git discuss init
+    git discuss add docs/notes.md:3 --agent reviewer --severity blocking --body "…"
+    git discuss gate --mode commit     # 独立工作区没有暂存区：检查全部 OPEN blocking 线程 + request-changes
+    ```
+  * 仓库里被 `.gitignore` 忽略的文件、仓库外的文件（路径写成 `../outside.txt:2`，内部以相对根目录存储）、已暂存未提交的文件，都能照常 `add` / `reply` / 对账 / 门禁。
 * **多 Worktree 隔离**：每个 `git worktree` 拥有独立的讨论空间（`<git-dir>/discuss/`），命令读写的是**当前目录**所在 Worktree 的讨论。编排器在别的目录操作某个 Worktree 时，用 `git -C <worktree>`（或二进制自带的 `-C`）指定目标，语义等价于先 `cd` 进去——相对路径也以该目录为基准：
 
   ```bash
@@ -130,3 +138,4 @@ description: >
 | **发表总评结论** | `git discuss review --agent reviewer --verdict approve --summary "..."` |
 | **手动测试门禁** | `git discuss gate --mode commit`（先 `git add`）/ `git discuss gate --mode merge --source <worktree\|branch>` |
 | **操作其他 Worktree** | `git -C ../wt-auth discuss status --json`（任意子命令均可，路径相对该 Worktree） |
+| **非 git 目录** | `cd plain-project && git discuss init`（创建 `.git-discuss/` 独立工作区），之后命令相同；门禁手动 `git discuss gate --mode commit` |
