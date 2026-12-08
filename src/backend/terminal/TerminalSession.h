@@ -8,7 +8,6 @@
 #include <QString>
 #include <QStringList>
 #include <QVariantMap>
-#include <QtQml/qqml.h>
 
 // vendored 1.0.2 的 key/mouse 模块头漏了 extern "C" 包裹（其余头都有，库符号
 // 本身是纯 C——链接器报「possibly missing extern "C"」实证）。vendored 安装树
@@ -79,7 +78,6 @@ class Pty;
 // （TerminalSheet → TerminalItem → TerminalSession → Pty）。
 class TerminalSession : public QObject {
     Q_OBJECT
-    QML_ELEMENT
 
 public:
     explicit TerminalSession(QObject *parent = nullptr);

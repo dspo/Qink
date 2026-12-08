@@ -256,6 +256,61 @@ set(STEER_TERMINAL_FONT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/resources/fonts/jetbrai
 set_source_files_properties("${STEER_TERMINAL_FONT_DIR}/OFL.txt" PROPERTIES
     MACOSX_PACKAGE_LOCATION "Resources")
 
+# ---- steer-terminal：集成终端静态库（复杂度隔离施工第四项）----
+# PTY / 身份探针 / vt 编排 / 渲染核心 / 字体的独立 target：源码清单单点拥有
+# （此前 Steer 与七个终端测试目标各自重复罗列同一批源文件），Qt/ghostty
+# 依赖在 target 上声明一次（Core/Gui/Quick + vendored ghostty-vt，无 Qml/无
+# 私有模块——Renderer 走公共 Scene Graph API，§6.3）。
+# 边界（照复杂度隔离系列「库形态」判据）：
+#   * TerminalItem 不入本库——它是 QML_ELEMENT 入口件，须留在 Steer 的
+#     qt_add_qml_module 里做类型注册（QML 面唯一终端类型；Q_PROPERTY 全
+#     原语，无自定义类型暴露），经本库公开头消费；render_test 同理自带它
+#     （QQuickRenderControl 验证路径需要真实 Item）。
+#   * LoginShellEnv 拆独立 OBJECT 库：TerminalSession（本库）与 PiSessionLink、
+#     sidecar_runtime_test 三方共享的 helper——对象库单一编译，Steer 与终端
+#     测试经 steer-terminal PUBLIC 传递拿对象，sidecar 测试直链本对象库而
+#     不拖入 ghostty/Quick。（既有第四份副本：sheet_bridge_base_runner 台架
+#     是独立 QML 模块镜像、不链本库，自带编译无双符号风险，不属本清单管辖）
+#   * Pty.h / TerminalSession.h 的 QML_ELEMENT 死注解随迁移除（QML 面零
+#     引用、无属性暴露，类型登记从未被消费）——QtQml 依赖随之收窄。
+add_library(steer-login-shell-env OBJECT
+    src/backend/LoginShellEnv.h
+    src/backend/LoginShellEnv.cpp
+)
+target_include_directories(steer-login-shell-env PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src/backend")
+# Qt 头路径随 PUBLIC 传播给消费方（sidecar 测试直链时也要编 LoginShellEnv.h）
+target_link_libraries(steer-login-shell-env PUBLIC Qt6::Core)
+add_library(steer-terminal STATIC
+    src/backend/terminal/Pty.h
+    src/backend/terminal/Pty.cpp
+    src/backend/terminal/PtyPosix.cpp
+    src/backend/terminal/PtyConPty.cpp
+    src/backend/terminal/TermProfile.h
+    src/backend/terminal/TermProfile.cpp
+    src/backend/terminal/TerminalSession.h
+    src/backend/terminal/TerminalSession.cpp
+    src/backend/terminal/GlyphAtlas.h
+    src/backend/terminal/GlyphAtlas.cpp
+    src/backend/terminal/TerminalRenderer.h
+    src/backend/terminal/TerminalRenderer.cpp
+    src/backend/terminal/TerminalFont.h
+    src/backend/terminal/TerminalFont.cpp
+)
+target_include_directories(steer-terminal PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src/backend")
+set_target_properties(steer-terminal PROPERTIES POSITION_INDEPENDENT_CODE ON)
+target_link_libraries(steer-terminal PUBLIC
+    Qt6::Core
+    # TerminalSession 选中即拷贝经 QClipboard（体验批 B #1）+ GlyphAtlas 的
+    # QTextLayout/QImage 光栅化
+    Qt6::Gui
+    # TerminalRenderer 的 QSGMaterial/QSGGeometryNode 场景图（公共 API）
+    Qt6::Quick
+    # vt 仿真（TerminalSession 的接线对象）
+    ghostty-vt::ghostty-vt
+    # LoginShellEnv 对象库（对象随 PUBLIC 传播给 Steer 与终端测试）
+    steer-login-shell-env
+)
+
 # rc.exe 以构建目录为工作目录解析 .rc 里的相对路径，能否回落 .rc 所在目录
 # 是版本行为——configure_file 注入 ico 绝对路径，不赌 rc 版本
 set(STEER_ICON_WINDOWS "")
@@ -321,8 +376,8 @@ qt_add_qml_module(Steer
         src/backend/host/SheetBridgeBase.cpp
         # 登录 shell 环境解析（PiSessionLink 与集成终端共用的自由函数 helper，
         # 终端子进程缺 PATH/HOME/locale 修复的共享基座，docs/terminal-architecture.md §4.1/§4.7）
-        src/backend/LoginShellEnv.h
-        src/backend/LoginShellEnv.cpp
+        # ——编译归属 steer-login-shell-env 对象库（经 steer-terminal PUBLIC 传入），
+        # 三方共享单一编译，清单不再在此罗列
         src/backend/ShellBridge.h
         src/backend/ShellBridge.cpp
         # thinking harness ExecutionWorld seam 的 Steer workspace Provider（P0b-1）：
@@ -364,16 +419,14 @@ qt_add_qml_module(Steer
         src/backend/codespace/GitService.cpp
         src/backend/codespace/ChangelistStore.h
         src/backend/codespace/ChangelistStore.cpp
-        # 集成终端 PTY 层（PR2，clean-room）：平台分册以 #ifdef 隔离，
-        # 三平台全量编译同一份文件；不依赖也不使用 libghostty-vt
-        src/backend/terminal/Pty.h
-        src/backend/terminal/Pty.cpp
-        src/backend/terminal/PtyPosix.cpp
-        src/backend/terminal/PtyConPty.cpp
-        # 终端身份探针（§4.7）：TERM/terminfo 自管理（infocmp/tic 探针链 +
-        # vendored 源本地安装，进程内缓存）；Pty 起子进程时读其缓存盖写 TERM
-        src/backend/terminal/TermProfile.h
-        src/backend/terminal/TermProfile.cpp
+        # 集成终端（PR2-PR4b，clean-room）：PTY/身份探针/vt 仿真编排/渲染核心/
+        # 字体（GlyphAtlas/TerminalRenderer/TerminalFont）编译归属 steer-terminal
+        # 静态库（复杂度隔离施工第四项，源码清单单点拥有、Qt/ghostty 依赖
+        # target 级声明一次）。本 qml 模块只留 QML_ELEMENT 入口件 TerminalItem
+        # （QML 面唯一终端类型；Q_PROPERTY 全原语无自定义类型暴露），经库
+        # 公开头消费；下方 OFL.txt 随 bundle 资源不变
+        src/backend/terminal/TerminalItem.h
+        src/backend/terminal/TerminalItem.cpp
         # mermaid 全语法服务（P2 wave2 泳道 Q）：进程内独立 quickjs-ng
         # JSRuntime（不经 thinking harness——边界守卫），lazy init + 按
         # source hash 缓存 SVG；宿主脚本/mermaid/happy-dom 在下方
@@ -385,27 +438,6 @@ qt_add_qml_module(Steer
         # 同目录同模块）
         Steer/thinking/math/MathDoc.h
         Steer/thinking/math/MathDoc.cpp
-        # 集成终端仿真编排层（PR3）：vt 接线 + 背压消费 + render-state 暴露，
-        # 依赖 ghostty-vt::ghostty-vt（Steer 顶层已链接）；渲染/sheet 在后续 PR
-        src/backend/terminal/TerminalSession.h
-        src/backend/terminal/TerminalSession.cpp
-        # 集成终端渲染核心（PR4a）+ 输入与视觉（PR4b）：GlyphAtlas
-        # （QTextLayout/HarfBuzz shaping + QImage 光栅化 + atlas 缓存，GUI 线程）
-        # + TerminalRenderer（TerminalFrameNode 场景图节点，CPU 展开 + 双 QSGGeometryNode
-        # 两趟 draw；选区反色/光标四样式/闪烁相位/preedit overlay；公共 Scene
-        # Graph API，无私有依赖，隔离在 terminal 子目录，§6.3）+ TerminalItem
-        # （QQuickItem 入口 item，键盘/鼠标/滚轮/IME/选区手势/剪贴板接线）
-        src/backend/terminal/GlyphAtlas.h
-        src/backend/terminal/GlyphAtlas.cpp
-        # 渲染核心走公共 Scene Graph（QSGMaterial/QSGGeometryNode，无私有依赖）
-        src/backend/terminal/TerminalRenderer.h
-        src/backend/terminal/TerminalRenderer.cpp
-        src/backend/terminal/TerminalItem.h
-        src/backend/terminal/TerminalItem.cpp
-        # 终端字体（#8）：内嵌 JetBrains Mono v2.304 四静态字面（OFL-1.1），
-        # 运行期注册一次；family 回退 Menlo/monospace，字号按逻辑像素
-        src/backend/terminal/TerminalFont.h
-        src/backend/terminal/TerminalFont.cpp
         # thinking 高亮 C++ 类型（P2）：TsHighlighter = tree-sitter 解析 +
         # highlights.scm 谓词求值（#eq?/#match?/#any-of? 自实现）→ Theme token
         # 彩色 span HTML，按 (hash, lang, theme) 缓存（U1 词法器缓存键同构）；
@@ -994,9 +1026,9 @@ target_link_libraries(Steer PRIVATE
     Qt6::Gui
     # Qt.labs.platform 托盘的 Widgets 回退
     Qt6::Widgets
-    # 集成终端 VT 仿真（vendored 预编译静态库，PR1 仅接线；
-    # PTY/渲染/sheet 在后续 PR 接入）
-    ghostty-vt::ghostty-vt
+    # 集成终端核心（PTY/探针/仿真/渲染/字体，复杂度隔离施工第四项；
+    # ghostty-vt 经其 PUBLIC 传递，不再直链）
+    steer-terminal
     # thinking.js 引擎（src/thinking）：headless harness 静态库，经 M17 seam
     # 注入宿主能力；其 PUBLIC 头/依赖（quickjs/libuv/simdjson/xxhash/libcurl）
     # 随目标传播，见 src/thinking/CMakeLists.txt
@@ -1052,20 +1084,15 @@ install(TARGETS Steer
     RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 
 # ---- pty_test：PTY 层 headless 回归（PR2）----
-# 纯控制台 QCoreApplication，绝不打开 GUI；与 Steer 共用同一份 Pty 源码
-# （平台分册以 #ifdef 隔离，任何平台都全量编译四个文件）。验证命令：
-# cmake --build build && ./build/pty_test（逐条 PASS/FAIL，退出码非 0 即失败）
+# 纯控制台 QCoreApplication，绝不打开 GUI；经 steer-terminal 静态库共用与
+# Steer 同一份 Pty 源码（平台分册以 #ifdef 隔离，任何平台都全量编译）。
+# 验证命令：cmake --build build && ./build/pty_test（逐条 PASS/FAIL，退出码
+# 非 0 即失败）
 qt_add_executable(pty_test
     src/backend/terminal/pty_test.cpp
-    src/backend/terminal/Pty.cpp
-    src/backend/terminal/PtyPosix.cpp
-    src/backend/terminal/PtyConPty.cpp
-    src/backend/terminal/TermProfile.cpp
 )
 target_link_libraries(pty_test PRIVATE
-    Qt6::Core
-    # Pty.h 的 QML_ELEMENT 注解需要 QtQml 头
-    Qt6::Qml
+    steer-terminal
 )
 # 输出目录固定到构建根：子目录目标的默认输出随目录层级落位，
 # 验证命令按 ./build/pty_test 约定（同 ghostty_vt_smoke）
@@ -1074,28 +1101,14 @@ set_target_properties(pty_test PROPERTIES
 )
 
 # ---- session_test：TerminalSession vt 编排 headless 回归（PR3）----
-# 纯控制台 QCoreApplication，绝不打开 GUI；与 Steer 共用同一份
-# Pty/TerminalSession 源码 + vendored 静态库。验证命令：
+# 纯控制台 QCoreApplication，绝不打开 GUI；经 steer-terminal 共用与 Steer
+# 同一份 Pty/TerminalSession 源码 + vendored 静态库。验证命令：
 # cmake --build build && ./build/session_test（逐条 PASS/FAIL，退出码非 0 即失败）
 qt_add_executable(session_test
     src/backend/terminal/session_test.cpp
-    src/backend/LoginShellEnv.cpp
-    src/backend/terminal/TerminalSession.cpp
-    src/backend/terminal/Pty.cpp
-    src/backend/terminal/PtyPosix.cpp
-    src/backend/terminal/PtyConPty.cpp
-    src/backend/terminal/TermProfile.cpp
 )
-target_include_directories(session_test PRIVATE src/backend)
 target_link_libraries(session_test PRIVATE
-    Qt6::Core
-    # TerminalSession 的选中即拷贝钩子经 QGuiApplication/QClipboard 写剪贴板
-    # （体验批 B #1）——头文件依赖 QtGui
-    Qt6::Gui
-    # QML_ELEMENT 注解需要 QtQml 头（同 pty_test）
-    Qt6::Qml
-    # vt 仿真（TerminalSession 的接线对象）
-    ghostty-vt::ghostty-vt
+    steer-terminal
 )
 set_target_properties(session_test PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
@@ -1109,23 +1122,9 @@ set_target_properties(session_test PROPERTIES
 # cmake --build build --target conformance_test && ./build/conformance_test esctest
 qt_add_executable(conformance_test
     src/backend/terminal/conformance_test.cpp
-    src/backend/LoginShellEnv.cpp
-    src/backend/terminal/TerminalSession.cpp
-    src/backend/terminal/Pty.cpp
-    src/backend/terminal/PtyPosix.cpp
-    src/backend/terminal/PtyConPty.cpp
-    src/backend/terminal/TermProfile.cpp
 )
-target_include_directories(conformance_test PRIVATE src/backend)
 target_link_libraries(conformance_test PRIVATE
-    Qt6::Core
-    # TerminalSession 的选中即拷贝钩子经 QGuiApplication/QClipboard 写剪贴板
-    # （同 session_test）——头文件依赖 QtGui
-    Qt6::Gui
-    # QML_ELEMENT 注解需要 QtQml 头（同 session_test）
-    Qt6::Qml
-    # vt 仿真（TerminalSession 的接线对象）
-    ghostty-vt::ghostty-vt
+    steer-terminal
 )
 set_target_properties(conformance_test PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
@@ -1138,23 +1137,9 @@ set_target_properties(conformance_test PROPERTIES
 # cmake --build build && ./build/env_test（逐条 PASS/FAIL，退出码非 0 即失败）
 qt_add_executable(env_test
     src/backend/terminal/env_test.cpp
-    src/backend/LoginShellEnv.cpp
-    src/backend/terminal/TerminalSession.cpp
-    src/backend/terminal/Pty.cpp
-    src/backend/terminal/PtyPosix.cpp
-    src/backend/terminal/PtyConPty.cpp
-    src/backend/terminal/TermProfile.cpp
 )
-target_include_directories(env_test PRIVATE src/backend)
 target_link_libraries(env_test PRIVATE
-    Qt6::Core
-    # TerminalSession 的选中即拷贝钩子经 QGuiApplication/QClipboard 写剪贴板
-    # （体验批 B #1）——头文件依赖 QtGui（同 session_test）
-    Qt6::Gui
-    # QML_ELEMENT 注解需要 QtQml 头（同 pty_test/session_test）
-    Qt6::Qml
-    # vt 仿真（TerminalSession 的接线对象）
-    ghostty-vt::ghostty-vt
+    steer-terminal
 )
 set_target_properties(env_test PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
@@ -1172,13 +1157,16 @@ set_target_properties(env_test PROPERTIES
 qt_add_executable(sidecar_runtime_test
     src/backend/host/sidecar_runtime_test.cpp
     src/backend/host/SidecarRuntime.cpp
-    src/backend/LoginShellEnv.cpp
 )
 target_include_directories(sidecar_runtime_test PRIVATE src/backend src/backend/host)
 target_compile_definitions(sidecar_runtime_test PRIVATE
     "STEER_SOURCE_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}\""
 )
-target_link_libraries(sidecar_runtime_test PRIVATE Qt6::Core)
+target_link_libraries(sidecar_runtime_test PRIVATE
+    Qt6::Core
+    # LoginShellEnv 对象库（sidecar 测试不拖入 ghostty/Quick，直链对象库）
+    steer-login-shell-env
+)
 set_target_properties(sidecar_runtime_test PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
     AUTOMOC ON
@@ -1327,22 +1315,11 @@ endif()
 # 即失败）
 qt_add_executable(experience_test
     src/backend/terminal/experience_test.cpp
-    src/backend/LoginShellEnv.cpp
-    src/backend/terminal/TerminalSession.cpp
-    src/backend/terminal/Pty.cpp
-    src/backend/terminal/PtyPosix.cpp
-    src/backend/terminal/PtyConPty.cpp
-    src/backend/terminal/TermProfile.cpp
 )
-target_include_directories(experience_test PRIVATE src/backend)
 target_link_libraries(experience_test PRIVATE
-    # QGuiApplication/QClipboard（offscreen 平台的进程内剪贴板）
-    Qt6::Gui
-    Qt6::Core
-    # QML_ELEMENT 注解需要 QtQml 头（同 pty_test/session_test）
-    Qt6::Qml
-    # vt 仿真（TerminalSession 的接线对象）
-    ghostty-vt::ghostty-vt
+    # QGuiApplication/QClipboard（offscreen 平台的进程内剪贴板）由
+    # steer-terminal 的 Qt6::Gui PUBLIC 传递
+    steer-terminal
 )
 set_target_properties(experience_test PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
@@ -1356,23 +1333,9 @@ set_target_properties(experience_test PROPERTIES
 # 非 0 即失败）
 qt_add_executable(title_test
     src/backend/terminal/title_test.cpp
-    src/backend/LoginShellEnv.cpp
-    src/backend/terminal/TerminalSession.cpp
-    src/backend/terminal/Pty.cpp
-    src/backend/terminal/PtyPosix.cpp
-    src/backend/terminal/PtyConPty.cpp
-    src/backend/terminal/TermProfile.cpp
 )
-target_include_directories(title_test PRIVATE src/backend)
 target_link_libraries(title_test PRIVATE
-    Qt6::Core
-    # TerminalSession 的选中即拷贝钩子经 QGuiApplication/QClipboard 头文件
-    # 依赖 QtGui（同 session_test）
-    Qt6::Gui
-    # QML_ELEMENT 注解需要 QtQml 头（同 pty_test/session_test）
-    Qt6::Qml
-    # vt 仿真（TerminalSession 的接线对象）
-    ghostty-vt::ghostty-vt
+    steer-terminal
 )
 set_target_properties(title_test PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
@@ -1390,18 +1353,9 @@ set_target_properties(title_test PROPERTIES
 # 非 0 即失败）
 qt_add_executable(render_test
     src/backend/terminal/render_test.cpp
-    src/backend/LoginShellEnv.cpp
-    src/backend/terminal/GlyphAtlas.cpp
-    src/backend/terminal/TerminalRenderer.cpp
+    # QQuickRenderControl 验证路径需要真实 Item（QML 入口件，与 Steer 同一份）
     src/backend/terminal/TerminalItem.cpp
-    src/backend/terminal/TerminalFont.cpp
-    src/backend/terminal/TerminalSession.cpp
-    src/backend/terminal/Pty.cpp
-    src/backend/terminal/PtyPosix.cpp
-    src/backend/terminal/PtyConPty.cpp
-    src/backend/terminal/TermProfile.cpp
 )
-target_include_directories(render_test PRIVATE src/backend)
 # 字体注册/度量/变体断言需要内嵌字面与主应用同一份 qrc 资源
 qt_add_resources(render_test "terminal-fonts"
     PREFIX "/steer/fonts/jetbrains-mono"
@@ -1420,15 +1374,11 @@ qt_add_shaders(render_test "terminal-render-shaders"
         src/backend/terminal/shaders/terminal_glyph.frag
 )
 target_link_libraries(render_test PRIVATE
-    # QQuickItem/QQuickWindow/QQuickRenderControl（渲染验证路径）
+    steer-terminal
+    # QQuickItem/QQuickWindow/QQuickRenderControl（渲染验证路径直连）
     Qt6::Quick
-    Qt6::Gui
-    # QML_ELEMENT 注解需要 QtQml 头（同 pty_test/session_test）
-    Qt6::Qml
     # TerminalItem::attentionBeep 的 QApplication::beep（§4.7 parity bell 接线）
     Qt6::Widgets
-    # vt 仿真（TerminalSession 的接线对象）
-    ghostty-vt::ghostty-vt
 )
 set_target_properties(render_test PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
@@ -1444,22 +1394,9 @@ set_target_properties(render_test PROPERTIES
 # 即失败）
 qt_add_executable(osc_wiring_test
     src/backend/terminal/osc_wiring_test.cpp
-    src/backend/LoginShellEnv.cpp
-    src/backend/terminal/TerminalSession.cpp
-    src/backend/terminal/Pty.cpp
-    src/backend/terminal/PtyPosix.cpp
-    src/backend/terminal/PtyConPty.cpp
-    src/backend/terminal/TermProfile.cpp
 )
-target_include_directories(osc_wiring_test PRIVATE src/backend)
 target_link_libraries(osc_wiring_test PRIVATE
-    # QGuiApplication/QClipboard（offscreen 平台的进程内剪贴板）
-    Qt6::Gui
-    Qt6::Core
-    # QML_ELEMENT 注解需要 QtQml 头（同 pty_test/session_test）
-    Qt6::Qml
-    # vt 仿真（TerminalSession 的接线对象）
-    ghostty-vt::ghostty-vt
+    steer-terminal
 )
 set_target_properties(osc_wiring_test PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"

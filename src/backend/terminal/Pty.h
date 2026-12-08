@@ -5,7 +5,6 @@
 #include <QString>
 #include <QStringList>
 #include <QVariantMap>
-#include <QtQml/qqml.h>
 
 #include <atomic>
 #include <condition_variable>
@@ -38,7 +37,6 @@ class QTimer;
 // 它的信号号；-1 启动失败或收尸异常。
 class Pty : public QObject {
     Q_OBJECT
-    QML_ELEMENT
 
 public:
     explicit Pty(QObject *parent = nullptr);

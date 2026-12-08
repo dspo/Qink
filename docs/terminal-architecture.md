@@ -241,7 +241,7 @@ ResumeThread(pi.hThread)
 
 - 锁定 `vt-1.0.x`（当前 1.0.2）；semver + SONAME 纪律，minor/patch 升级无需重链【文档】。
 - CI 从签名源码 tarball + 离线 deps tarball 构建（minisign 验签）， pinned Zig 版本（1.0.x 要 0.17.x）；产物按平台 vendored 进 `third_party/ghostty-vt/<platform>/` 安装树。**日常开发不碰 Zig**。
-- CMake：`find_package(ghostty-vt 1.0 REQUIRED)` + `target_link_libraries(Steer PRIVATE ghostty-vt::ghostty-vt)`，`CMAKE_PREFIX_PATH` 指向 vendored 树。
+- CMake：`find_package(ghostty-vt 1.0 REQUIRED)`，vendored imported target 由 **`steer-terminal` 静态库 PUBLIC 链接**（复杂度隔离施工第四项：PTY/探针/仿真/渲染/字体编译归属 `steer-terminal`，Steer 经 `target_link_libraries(Steer PRIVATE steer-terminal)` 传递获取，不再直链），`CMAKE_PREFIX_PATH` 指向 vendored 树。
 - macOS：dylib 进 bundle Frameworks，`@rpath` 安装名修正；Windows：gnu ABI 构建的 `ghostty-vt.dll` + import lib，**MSVC 经 import library 链接，上游 CI 验证过**【文档】；Linux：`libghostty-vt.so.1`。
 - Windows **aarch64 是 Tier 2**（构建未测试）【文档】——若 Win11 arm64 进支持矩阵需自测。
 
