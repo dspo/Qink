@@ -11,6 +11,17 @@ description: >
 
 ---
 
+## 〇、 输出格式：读用 `--markdown`，判断用 `--json`
+
+所有命令都支持全局 `--markdown`：输出 GitHub 风格 Markdown（`###` 线程小节 + 带行号代码块 + 嵌套引用楼层 + 评审表格 + 门禁原因与解除命令），结构标签固定英文，最适合直接阅读；`--json` 适合取字段做流程控制。两者互斥。
+
+```bash
+git discuss status --markdown     # 先看全貌：谁还没 approve、哪些线程在拦、怎么解除
+git discuss list --markdown       # 逐条线程，含代码与楼层；回复里的 cm_… 可直接用于 edit
+git discuss show th_01J9X8 --markdown
+git discuss reply th_01J9X8 --agent coder --body "…" --markdown   # 回显操作后的线程，省一次查询
+```
+
 ## 一、 核心原则（必读）
 
 1. **先查后动**：在修改代码、发起新评审或尝试 `git commit` 前，**必须先运行** `git discuss status --json` 获取当前 Worktree 的评审看板：`gate`（拦截提交的 blocking 线程与 request-changes 评审者）、`reviews`（各 Agent 最新表态）、`threads`（OPEN 行内线程）。只看线程可用 `git discuss list --json`（默认仅 OPEN，`--all` 含 CLOSED / OUTDATED）。
