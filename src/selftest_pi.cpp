@@ -3118,9 +3118,9 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
     // STEER_PI_IDLE_MS / STEER_PI_EXIT_MS 由子进程继承，调短休眠与退出计时
     if (runReal) {
         const QString realPath =
-            QStringLiteral(STEER_SOURCE_DIR) + QStringLiteral("/pi-harness/dist/pi-harness");
+            QStringLiteral(STEER_SOURCE_DIR) + QStringLiteral("/pi-harness/dist/zu");
         if (!QFileInfo::exists(realPath)) {
-            check(false, "REAL 组：找不到 pi-harness/dist/pi-harness（先构建 sidecar）");
+            check(false, "REAL 组：找不到 pi-harness/dist/zu（先构建 sidecar）");
         } else {
             // 同 SC 的冷启前置：前序组留活 link 时 R 会静默跑在 stub 上
             // （真实后端断言整片失败）。先停再设环境

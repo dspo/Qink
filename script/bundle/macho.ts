@@ -30,7 +30,7 @@ async function findDylibs(dir: string): Promise<string[]> {
 
 /** enumerate_macho：主程序 + sidecar + 各 framework 二进制 + 散 dylib + 插件 + helper。 */
 export async function enumerateMacho(p: MachoPaths): Promise<string[]> {
-  const out: string[] = [`${p.macos}/Steer`, `${p.helpers}/pi-harness`];
+  const out: string[] = [`${p.macos}/Steer`, `${p.helpers}/zu`];
   const fwDir = `${p.app}/Contents/Frameworks`;
   if (existsSync(fwDir)) {
     for (const name of readdirSync(fwDir)) {
@@ -186,7 +186,7 @@ export async function fixWebengineHelper(p: MachoPaths, out: (l: string) => void
 /** sidecar 进 Contents/Helpers（排在 macdeployqt 之后，统一签名前）。 */
 export async function placeSidecar(root: string, helpers: string): Promise<void> {
   mkdirSync(helpers, { recursive: true });
-  cpSync(`${root}/pi-harness/dist/pi-harness`, `${helpers}/pi-harness`);
+  cpSync(`${root}/pi-harness/dist/zu`, `${helpers}/zu`);
   for (const w of WASMS) cpSync(`${root}/pi-harness/dist/${w}`, `${helpers}/${w}`);
   // 技能放可执行文件旁：registry.ts skillsBase() 读 dirname(execPath)/skills
   await $`ditto ${`${root}/pi-harness/dist/skills`} ${`${helpers}/skills`}`.quiet();
@@ -235,7 +235,7 @@ export async function cleanupDeadModules(
 
 /** ad-hoc 签名：先 sidecar，再整包，最后校验。 */
 export async function signBundle(p: MachoPaths): Promise<void> {
-  await $`codesign --force --sign - ${`${p.helpers}/pi-harness`}`.quiet();
+  await $`codesign --force --sign - ${`${p.helpers}/zu`}`.quiet();
   await $`codesign --force --deep --sign - ${p.app}`.quiet();
   await $`codesign --verify --deep --strict ${p.app}`.quiet();
 }

@@ -2,7 +2,7 @@
  * 把随包技能拷到编译产物同目录（skillsBase 的编译布局要求）。
  *
  * 源码运行时注册表从 `pi-harness/skills` 发现技能；编译后的可执行文件在
- * `dist/pi-harness`，所以技能必须在它旁边的 `dist/skills/`。`build` 先清
+ * `dist/zu`，所以技能必须在它旁边的 `dist/skills/`。`build` 先清
  * dist 再编译，这里整棵拷贝，保证产物与源码同源。
  */
 

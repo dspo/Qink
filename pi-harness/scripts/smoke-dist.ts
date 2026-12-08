@@ -1,5 +1,5 @@
 /**
- * 编译产物的冒烟脚本：驱动 dist/pi-harness，隔离 HOME 与 agent 目录，
+ * 编译产物的冒烟脚本：驱动 dist/zu，隔离 HOME 与 agent 目录，
  * 不调模型。断言 hello 的 piVersion 等于锁定的 SDK 版本、stdin EOF 后
  * 以退出码 0 退出，以及随包技能落在可执行文件旁（skillsBase 的编译布局）。
  *
@@ -14,7 +14,7 @@ import { fileURLToPath } from "node:url";
 import { PI_SDK_VERSION } from "../src/version";
 
 const distDir = join(fileURLToPath(new URL("..", import.meta.url)), "dist");
-const distBinary = join(distDir, "pi-harness");
+const distBinary = join(distDir, "zu");
 // skillsBase 在编译布局里取 `dirname(process.execPath)/skills`，即 dist/skills。
 const distSkill = join(distDir, "skills", "todos", "SKILL.md");
 

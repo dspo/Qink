@@ -104,7 +104,7 @@ QString PiSessionLink::newSessionId()
 }
 
 // 后端程序路径：STEER_PI_HARNESS（绝对路径原样用）→ macOS bundle 的
-// Contents/Helpers/pi-harness → 可执行文件同目录 → CMake 注入的开发树路径。
+// Contents/Helpers/zu → 可执行文件同目录 → CMake 注入的开发树路径。
 QString PiSessionLink::resolveBackendPath() const
 {
     const QString override_ = qEnvironmentVariable("STEER_PI_HARNESS");
@@ -113,8 +113,8 @@ QString PiSessionLink::resolveBackendPath() const
 
     const QString appDir = QCoreApplication::applicationDirPath();
     const QStringList candidates{
-        QDir(appDir).filePath(QLatin1String("../Helpers/pi-harness")),
-        QDir(appDir).filePath(QLatin1String("pi-harness")),
+        QDir(appDir).filePath(QLatin1String("../Helpers/zu")),
+        QDir(appDir).filePath(QLatin1String("zu")),
 #ifdef STEER_PI_HARNESS_DEV_PATH
         QString::fromUtf8(STEER_PI_HARNESS_DEV_PATH),
 #endif
@@ -134,7 +134,7 @@ void PiSessionLink::ensureProcess()
 
     const QString program = resolveBackendPath();
     if (program.isEmpty()) {
-        qWarning().noquote() << "PiSessionLink: 找不到 pi-harness 后端程序"
+        qWarning().noquote() << "PiSessionLink: 找不到后端程序 zu"
                                 "（STEER_PI_HARNESS / bundle Helpers / 同目录 / 开发树路径）";
         failStartup(-1);
         return;

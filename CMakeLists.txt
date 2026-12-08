@@ -880,7 +880,7 @@ endif()
 # STEER_APP_VERSION：应用版本（project VERSION）单一事实源——About 窗口与
 # TERM_PROGRAM_VERSION 子进程身份注入（§4.7，身份即能力契约；Pty.cpp 消费）共用。
 target_compile_definitions(Steer PRIVATE
-    "STEER_PI_HARNESS_DEV_PATH=\"${CMAKE_CURRENT_SOURCE_DIR}/pi-harness/dist/pi-harness\""
+    "STEER_PI_HARNESS_DEV_PATH=\"${CMAKE_CURRENT_SOURCE_DIR}/pi-harness/dist/zu\""
     "STEER_SOURCE_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}\""
     "STEER_THINKING_BUSINESS_ENTRY=\"${CMAKE_CURRENT_SOURCE_DIR}/src/thinking/business/agent.js\""
     # 版本事实源（About 窗口，见上方注入段）

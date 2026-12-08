@@ -89,8 +89,8 @@ export async function pipeline(ctx: Ctx): Promise<{ result: string; dmg: string 
   // pi-harness dist 全清重建：copy-wasm 缺 wasm 只警告，残留旧文件会顶包
   rmSync(`${root}/pi-harness/dist`, { recursive: true, force: true });
   await runner.run("bun build: pi-harness sidecar (compile, wasm, skills)", ["bun", "run", "build"], { cwd: `${root}/pi-harness` });
-  const harnessBin = `${root}/pi-harness/dist/pi-harness`;
-  if (!existsSync(harnessBin)) throw new Error("pi-harness/dist/pi-harness missing or not executable");
+  const harnessBin = `${root}/pi-harness/dist/zu`;
+  if (!existsSync(harnessBin)) throw new Error("pi-harness/dist/zu missing or not executable");
   accessSync(harnessBin, constants.X_OK);
   // photon wasm 与 harness 本体一样是 app 的一部分：缺了拒绝出包
   for (const w of macho.WASMS) {

@@ -35,7 +35,7 @@ cmake --build build
 
 ```sh
 bun install               # 安装 contracts 与 pi-harness 的依赖（首次）
-bun run build             # 产出 pi-harness/dist/pi-harness
+bun run build             # 产出 pi-harness/dist/zu
 ```
 
 开发态下应用从仓库内的这个路径启动后端（CMake 注入）；环境变量 `STEER_PI_HARNESS`
