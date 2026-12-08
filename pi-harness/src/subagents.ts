@@ -409,7 +409,10 @@ function plain(message: unknown): PlainMessage {
   };
 }
 
-function finalOutput(messages: unknown[]): string {
+/**
+ * 从一轮的消息里挑最后一句助手话（`launcher/headless.ts` 的 text 模式同用）。
+ */
+export function finalOutput(messages: unknown[]): string {
   for (let index = messages.length - 1; index >= 0; index--) {
     const message = messages[index] as { role?: unknown };
     if (message?.role !== "assistant") continue;

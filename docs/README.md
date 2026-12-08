@@ -9,6 +9,7 @@
 | [pi-harness-process-model.md](pi-harness-process-model.md) | 后端起几个进程，何时起，何时退 |
 | [pi-harness-transport.md](pi-harness-transport.md) | 页面与 Qt 宿主之间走什么通道 |
 | [pi-harness-protocol.md](pi-harness-protocol.md) | 页面与后端之间的线上约定 |
+| [pi-harness-cli.md](pi-harness-cli.md) | `zu` CLI 的子命令、退出码、注入词汇与机器契约 |
 | [pi-harness-frontend.md](pi-harness-frontend.md) | 会话 sheet 的前端怎么做 |
 | [pi-harness-pitfalls.md](pi-harness-pitfalls.md) | 已确认的坑、已排除的担心、还没验证的事 |
 | [sheet-handle-protocol.md](sheet-handle-protocol.md) | 页签标题等表现元数据从哪来，body 怎么上报（属性上报协议） |
