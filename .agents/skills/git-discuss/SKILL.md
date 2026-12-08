@@ -19,6 +19,7 @@ description: >
 4. **善用 `edit` 降噪**：如果发现自己刚发的评论有误、需补充上下文或调整严重级别，优先使用 `git discuss edit <id>` 修订原消息，而不是连发多条回复。`edit` 默认只能改**自己**的发言（线程用 `th_…`，楼中楼回复用 `cm_…`）；`--force` 仅限人类管理员代改，Agent 不得使用。
 5. **代码即回应**：修改了被批注的代码行后，系统会在下一次 `list` / `status` / `gate` / `commit` 时自动将该批注标记为 `OUTDATED`（已过时），无需手动 `close`；只有当**无需修改代码**（如误报、设计权衡）时，才通过辩论达成一致后由发起方 `close`。
 6. **不得绕过门禁**：禁止使用 `git commit --no-verify`、`GIT_DISCUSS_SKIP=1` 或任何方式跳过钩子。被拦截就回到第 1 步处理。
+7. **关闭与解除门禁的身份归属**：线程的 `close` 与 request-changes 的解除（clearing verdict）只能由**原提出实例**作出——`--agent` 角色名相同不构成同一实例（实例 = 一次 dispatch/会话，不复用角色名）。被评审方（coder 及其编排会话）不得以评审者角色名落盘 close 或 verdict；需要独立复核时，用独立身份（如 `reviewer-2`）发起，或交回原提出者/人类。提出者实例消亡时，唯一正道是人类管理员 `--force` 代行；其他评审者随时可以 add 新线程，但无权结束别人的线程或解除别人的门禁。
 
 ---
 
@@ -62,7 +63,7 @@ description: >
    git discuss review --agent <你的角色名> --verdict approve --summary "<审查通过结论>"
    ```
    * `review` 会自动关联你当前所有 `OPEN` 线程（可用 `--thread <id>` 追加）。
-   * 门禁按**每个 Agent 最新一条决定性结论**计算：给出 `request-changes` 后，即使所有行内线程都已关闭或过时，commit / merge 仍被拦截，直到**同一个 `--agent`** 重新给出 `approve` / `approve-with-comments`。
+   * 门禁按**每个 Agent 最新一条决定性结论**计算：给出 `request-changes` 后，即使所有行内线程都已关闭或过时，commit / merge 仍被拦截，直到**同一个 `--agent`** 重新给出 `approve` / `approve-with-comments`。「同一个 `--agent`」指同一实例而非仅同名角色（见核心原则 7）：解除 verdict 必须由给出它的实例落盘，实例消亡时走人类 `--force`，不得由 coder 派一个同名新角色代批。
    * `--verdict comment` 只做阶段性记录，**不会改变门禁状态**（也不会解除之前的 request-changes）。
 
 ---
