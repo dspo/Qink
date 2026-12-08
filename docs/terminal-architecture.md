@@ -182,7 +182,7 @@ ResumeThread(pi.hThread)
 
 - 子进程环境块显式注入身份变量（Pty 起子进程时盖写，三平台都设，不只 Windows）：
   - **`TERM`**：TERM 自管理（TermProfile，Unix）——Ghostty 默认 `TERM=xterm-ghostty`，配套 terminfo 自装：启动预热探针 `infocmp -x xterm-ghostty`，未装则以 `tic -x` 安装 vendored 源（third_party/ghostty-vt/terminfo/，ncurses 上游提取，X11/MIT 系，出处见文件头与 LICENSES/）到用户 terminfo 目录（`~/.terminfo`）再探；**tic 缺失/失败/超时回退 `TERM=xterm-256color`**（保守兜底）。结果进程内缓存；Windows 无 Ghostty 先例，恒 xterm-256color。
-  - **`TERM_PROGRAM=ghostty` + `TERM_PROGRAM_VERSION`=应用版本**（CMake project VERSION 经 `STEER_VERSION` 构建定义注入）：**身份即能力契约**——下游按 Ghostty 声明的能力对标，应用层把承诺的能力补齐（本仓库不fork 不假扮 GUI，只认领协议身份）；版本随构建走，用户报障可对版本。
+  - **`TERM_PROGRAM=ghostty` + `TERM_PROGRAM_VERSION`=应用版本**（git tag 单一事实源，bundle-mac 推导经 `STEER_APP_VERSION` 构建定义注入，dev 构建回退 project VERSION）：**身份即能力契约**——下游按 Ghostty 声明的能力对标，应用层把承诺的能力补齐（本仓库不fork 不假扮 GUI，只认领协议身份）；版本随构建走，用户报障可对版本。
   - **`COLORTERM=truecolor`**：现代 CLI（Neovim / Starship 等）启用 24 位色的约定，保留。
 - env 基底：Unix 复用登录 shell 环境解析（§4.1），应用继承环境打底、探针结果盖写，探针失败/超时/`STEER_PI_NO_LOGIN_ENV=1` 沿用继承环境；探针按登录 shell 路径进程内缓存（成功才缓存，失败/超时不缓存下次重试），应用启动预热（`LoginShellEnv::warmUp`），首个终端/session 起跑时多半已就绪；Windows 取 `GetEnvironmentStrings` 合并注入项，`CreateProcessW` 的 `lpEnvironment` 显式构建。
 - 登录态与 locale：`args` 为空的真实终端以登录 shell 起（argv 追加 `-l`，csh/tcsh 用 `-i`），.zprofile/.zshrc 正常加载；LANG/LC_ALL/LC_CTYPE 全缺时设 `LANG=en_US.UTF-8` 兜底——zsh 依 locale 进多字节模式，这是 CJK 交互的前提。

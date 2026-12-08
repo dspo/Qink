@@ -2,12 +2,13 @@
 // 语义检查失败 throw Error（index 负责发 error 事件并退出）；步骤失败由 Runner 抛 StepError。
 // 主动日志一律英文，且专业、严肃、准确：标签如实反映实际构建器，不臆断、不口语化。
 import {
-  existsSync, lstatSync, rmSync, mkdirSync, readFileSync, accessSync, constants,
+  existsSync, lstatSync, rmSync, mkdirSync, readFileSync, accessSync, constants, copyFileSync,
 } from "node:fs";
 import { $ } from "bun";
 import type { Config } from "./cli";
 import type { Renderer } from "./events";
 import type { Runner } from "./run";
+import type { BuildSource } from "./source";
 import { parseFetchDep } from "./progress";
 import * as macho from "./macho";
 
@@ -15,13 +16,17 @@ export interface Ctx {
   cfg: Config;
   r: Renderer;
   runner: Runner;
+  /** 构建源（工作区或临时 tag worktree）与推导版本；产物/日志仍落 cfg 路径。 */
+  src: BuildSource;
 }
 
 const PHASES = 6;
 
 export async function pipeline(ctx: Ctx): Promise<{ result: string; dmg: string }> {
-  const { cfg, r, runner } = ctx;
-  const root = cfg.root;
+  const { cfg, r, runner, src } = ctx;
+  // 源码侧操作（依赖安装/构建/sidecar）一律锚定构建源；tag 模式下是临时
+  // worktree，产物（cfg.app/dmg）与日志（cfg.logDir）仍在调用方工作区。
+  const root = src.root;
   const paths: macho.MachoPaths = { app: cfg.app, macos: cfg.macos, helpers: cfg.helpers };
 
   // ---- [1/6] 预检 --------------------------------------------------------
@@ -55,7 +60,11 @@ export async function pipeline(ctx: Ctx): Promise<{ result: string; dmg: string 
   const conf = await runner.run(
     "cmake configure: Release/Ninja, fetch C++ dependencies",
     [
-      "cmake", "-B", cfg.buildDir, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release",
+      // -S 显式锚定构建源（tag 模式 = 临时 worktree），不依赖进程 cwd
+      "cmake", "-S", root, "-B", cfg.buildDir, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release",
+      // 版本单一事实源注入（version.ts 推导）：About/plist/TERM_PROGRAM_VERSION
+      // 同源；旧 tag 树不认该变量时由 source.ts 的 project() VERSION 重写兼容
+      `-DSTEER_VERSION_OVERRIDE=${src.version}`,
       // 离线/拦截网络绕障：FETCHCONTENT_SOURCE_DIR_<NAME> 只读复用既有源码树
       //（同 pin 上游），经 STEER_CMAKE_EXTRA_ARGS 注入（空白分隔，含制表符；
       // 评审修复：原 split(" ") 不吃多空白形态）。不支持引号包裹的含空格
@@ -129,6 +138,24 @@ export async function pipeline(ctx: Ctx): Promise<{ result: string; dmg: string 
     "place_sidecar",
     () => macho.placeSidecar(root, cfg.helpers),
   );
+  // 许可随包（HPND/MIT 随附义务）：按构建源实际在场的组件强制——旧 tag 树可能
+  // 尚无 Resources/licenses  bundling 段，或组件本身晚于该 tag 引入（如 v0.1.1
+  // 无 Scintilla，无 HPND 义务）。必须在签名前补齐（Resources 进签名封印）；
+  // shim 尾部静态兜底只覆盖工作区模式，tag 模式的契约在这里按源树裁决。
+  const licenses: Array<[component: string, text: string, name: string]> = [
+    [`${root}/third_party/scintilla`, `${root}/third_party/scintilla/License.txt`, "License.txt"],
+    [`${root}/third_party/ghostty-vt`, `${root}/third_party/ghostty-vt/LICENSE`, "LICENSE"],
+  ];
+  for (const [component, text, name] of licenses) {
+    if (!existsSync(component)) continue; // 组件不在该构建源里：无随附义务
+    if (!existsSync(text)) throw new Error(`license text missing from source tree: ${text}`);
+    const dest = `${cfg.app}/Contents/Resources/licenses/${name}`;
+    if (!existsSync(dest)) {
+      mkdirSync(`${cfg.app}/Contents/Resources/licenses`, { recursive: true });
+      copyFileSync(text, dest);
+      r.emit({ t: "detail", text: `license bundled from source tree: ${name}` });
+    }
+  }
 
   // ---- [5/6] 审计与签名 --------------------------------------------------
   r.emit({ t: "phase", index: 5, total: PHASES, title: "Audit & Sign" });

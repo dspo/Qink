@@ -1,7 +1,8 @@
 #!/bin/sh
 # macOS 打包入口（薄 shim）：实际编排已迁到 script/bundle/（bun + TypeScript，富终端 UI）。
-# 用法/flags/env 契约不变：script/bundle-mac [-i] [-o] [-v] [out-dir]（out-dir 默认 dist），
-#   -i 安装到 /Applications，-o 打包后打开，-v 透传工具链原始输出，-h 帮助；
+# 用法/flags/env 契约不变：script/bundle-mac [-i] [-o] [-v] [--git-tag <tag>] [out-dir]
+#   （out-dir 默认 dist），-i 安装到 /Applications，-o 打包后打开，-v 透传工具链
+#   原始输出，--git-tag 以已存在的 git tag 构建（临时 worktree，版本=tag），-h 帮助；
 #   MACDEPLOYQT 覆盖 macdeployqt 路径，NO_COLOR 去色。详见 script/bundle/index.ts。
 bun "$(cd "$(dirname "$0")" && pwd)/bundle/index.ts" "$@" || exit $?
 # 许可随包校验（三轮评审阻断项 1，HPND/MIT 义务）：Scintilla License.txt 与
@@ -14,9 +15,19 @@ for arg in "$@"; do
 done
 root="$(cd "$(dirname "$0")/.." && pwd)"
 out="$root/dist"
+skip=0
+have_tag=0
 for arg in "$@"; do
-    case "$arg" in -*) ;; *) out="$arg" ;; esac
+    if [ "$skip" = 1 ]; then skip=0; continue; fi
+    case "$arg" in
+        --git-tag) skip=1; have_tag=1 ;;  # tag 值不是 out-dir 位置参数（与 cli.ts 同契约）
+        -*) ;;
+        *) out="$arg" ;;
+    esac
 done
+# tag 模式：许可契约由管线按构建源实际在场的组件裁决（旧 tag 可能无 Scintilla，
+# 静态双文件门槛会时代错置）；这里的静态兜底只覆盖工作区模式。
+[ "$have_tag" = 1 ] && exit 0
 case "$out" in /*) ;; *) out="$root/$out" ;; esac
 for f in "$out/Steer.app/Contents/Resources/licenses/License.txt" \
          "$out/Steer.app/Contents/Resources/licenses/LICENSE"; do

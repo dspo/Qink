@@ -1,0 +1,6 @@
+# bun 工作区配置。[test] pathIgnorePatterns：bun test 的位置参数是「过滤器」而非
+# 扫描根——发现阶段仍遍历整棵 cwd 树。打包产物（dist*/，含 Steer.app 框架符号
+# 链接）与 CMake 构建树（build*/）会让发现阶段失控（实测 OOM）；这些目录里不
+# 可能有测试源，发现阶段直接跳过。源码目录的测试不受影响。
+[test]
+pathIgnorePatterns = ["**/dist/**", "**/dist-*/**", "**/build/**", "**/build-*/**"]

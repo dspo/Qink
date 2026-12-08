@@ -87,8 +87,8 @@ void Pty::start(const QString &shellPath, const QString &cwd,
     //     这里只读进程内缓存，不阻塞启动；
     //   * TERM_PROGRAM / TERM_PROGRAM_VERSION：身份即能力契约——下游按
     //     TERM_PROGRAM=ghostty 声明的能力来对标（应用层能力补齐见
-    //     docs/terminal-architecture.md §4.7），版本随 CMake project VERSION
-    //     走（STEER_APP_VERSION 构建定义；测试目标未注入时落占位值）；
+    //     docs/terminal-architecture.md §4.7），版本随构建注入的 STEER_APP_VERSION
+    //     走（git tag 单一事实源，见根 CMakeLists 版本事实源段；测试目标未注入时落占位值）；
     //   * COLORTERM=truecolor：24 位色的现代约定（Neovim/Starship 等）。
     QVariantMap env = envIn;
     env.insert(QStringLiteral("TERM"), TermProfile::term());

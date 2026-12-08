@@ -12,9 +12,35 @@ describe("parseArgs", () => {
       expect(r.config.install).toBe(false);
       expect(r.config.open).toBe(false);
       expect(r.config.verbose).toBe(false);
+      expect(r.config.gitTag).toBeNull();
       expect(r.config.app).toBe("/repo/dist/Steer.app");
       expect(r.config.logDir).toBe("/repo/build-bundle/logs");
     }
+  });
+  test("--git-tag consumes its value (not an out-dir positional)", () => {
+    const r = parseArgs(["--git-tag", "v0.1.1"], root, {}, false);
+    expect(r.kind).toBe("config");
+    if (r.kind === "config") {
+      expect(r.config.gitTag).toBe("v0.1.1");
+      expect(r.config.outDir).toBe("/repo/dist");
+    }
+  });
+  test("--git-tag composes with out-dir and other flags", () => {
+    const r = parseArgs(["--git-tag", "v0.1.1", "-i", "out"], root, {}, false);
+    if (r.kind === "config") {
+      expect(r.config.gitTag).toBe("v0.1.1");
+      expect(r.config.outDir).toBe("/repo/out");
+      expect(r.config.install).toBe(true);
+    }
+    const r2 = parseArgs(["out", "--git-tag", "v0.1.1"], root, {}, false);
+    if (r2.kind === "config") {
+      expect(r2.config.gitTag).toBe("v0.1.1");
+      expect(r2.config.outDir).toBe("/repo/out");
+    }
+  });
+  test("--git-tag without a value -> error", () => {
+    expect(parseArgs(["--git-tag"], root).kind).toBe("error");
+    expect(parseArgs(["--git-tag", "-i"], root).kind).toBe("error");
   });
   test("-i -o -v + relative out-dir", () => {
     const r = parseArgs(["-i", "-o", "-v", "out"], root, {}, false);

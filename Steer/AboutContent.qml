@@ -1,7 +1,7 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 
-// 关于 Steer 的内容面：应用图标 + 「Steer.app v<version>+<short commit>」标题行
+// 关于 Steer 的内容面：应用图标 + 「Steer.app <version>(+<short commit>)」标题行
 //（复制控件随行）+ provenance 纵轴——label 列右对齐贴中缝细线、value 列左
 // 对齐离线，行行同轴线（布局语义 clean-room 吸纳自 manox-app about.rs /
 // nsh-pi about-ui.tsx）。事实源 = AboutInfo C++ 单例（编译期 CMake 注入 +
@@ -14,10 +14,12 @@ Item {
     // 复制按钮闪态：仅复制后两秒内为真；重开归零（外壳 onVisibleChanged 重置）
     property bool copied: false
 
-    // 标题行：无 git 元数据的构建停留在裸版本
-    readonly property string headline: AboutInfo.gitCommit !== ""
-        ? qsTr("Steer.app v%1+%2").arg(AboutInfo.appVersion).arg(AboutInfo.gitCommit)
-        : qsTr("Steer.app v%1").arg(AboutInfo.appVersion)
+    // 标题行：版本串自带 v 前缀（CMake 注入，git tag 单一事实源，见根
+    // CMakeLists 版本事实源段）；工作区构建的版本已嵌短 commit，不重复追加
+    // +commit；无 git 元数据的构建停留在裸版本
+    readonly property string headline: AboutInfo.gitCommit !== "" && !AboutInfo.appVersion.includes(AboutInfo.gitCommit)
+        ? qsTr("Steer.app %1+%2").arg(AboutInfo.appVersion).arg(AboutInfo.gitCommit)
+        : qsTr("Steer.app %1").arg(AboutInfo.appVersion)
 
     // provenance 行（显示顺序）。label 是产品标识不译；OS 行带架构，
     // WebEngine 行并陈 Chromium 内核版本

@@ -800,8 +800,8 @@ set_target_properties(Steer PROPERTIES
     WIN32_EXECUTABLE TRUE
     MACOSX_BUNDLE_GUI_IDENTIFIER "app.steer.desktop"
     MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/resources/MacOSXBundleInfo.plist.in"
-    MACOSX_BUNDLE_BUNDLE_VERSION ${PROJECT_VERSION}
-    MACOSX_BUNDLE_SHORT_VERSION_STRING ${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR}
+    # plist 数值版本（CFBundleVersion/CFBundleShortVersionString）在下方版本
+    # 事实源段随 STEER_VERSION_OVERRIDE 同源设置，不在这里硬编码
 )
 
 # terminal/ 也要进 include 路径：qmltyperegistration 生成的注册代码按
@@ -822,8 +822,11 @@ target_link_libraries(Steer PRIVATE
 target_include_directories(Steer PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/backend/editor")
 
 # ---- 版本事实源（About 窗口）----
-# 单一出处纪律：
-#   应用版本 = 根 project() 的 VERSION（本文件顶部 project(Steer VERSION 0.1.0)）；
+# 单一出处纪律（issues-1208 issue_4）：
+#   git tag 是版本单一事实源：script/bundle-mac 推导完整显示版本（v 前缀，
+#   如 v0.1.2-f6c819b-dirty 或 tag 本身 v0.1.1）经 -DSTEER_VERSION_OVERRIDE 注入；
+#   未注入（直连 cmake 的 dev 构建）回退根 project() 的 VERSION（加 v 前缀，
+#   与注入形态同构，AboutContent 不再前置 v）；
 #   git short/full commit 配置期取（非 git 树 / 无 git 回退空串，标题行退到裸版本）；
 #   Pi SDK 版本配置期读 pi-harness/package.json 的 @earendil-works/pi-coding-agent
 #   pin——与 pi-harness/scripts/check-version.mjs 校验的是同一处 package.json，
@@ -831,12 +834,34 @@ target_include_directories(Steer PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/backen
 #   Qt/WebEngine/Chromium/OS/架构不走这里：它们是运行时事实，见 AboutInfo。
 # 已知边界：commit 是 configure 时刻快照，HEAD 前进不会自动重跑 cmake——需要
 # 新 commit 进 About 时重新 configure（cmake -B build）。
+set(STEER_VERSION_OVERRIDE "" CACHE STRING
+    "Full display version injected by script/bundle-mac (empty = fall back to project VERSION)")
+if(STEER_VERSION_OVERRIDE)
+    set(STEER_APP_VERSION "${STEER_VERSION_OVERRIDE}")
+else()
+    set(STEER_APP_VERSION "v${PROJECT_VERSION}")
+endif()
+# plist 数值版本：CFBundleVersion/CFBundleShortVersionString 只吃数字点分段，
+# 剥 v 前缀与 -hash/-dirty 后缀取数值核；非数值回退 project VERSION。
+string(REGEX REPLACE "^v" "" STEER_VERSION_CORE "${STEER_APP_VERSION}")
+string(REGEX REPLACE "-.*$" "" STEER_VERSION_CORE "${STEER_VERSION_CORE}")
+if(NOT STEER_VERSION_CORE MATCHES "^[0-9]+(\\.[0-9]+)*$")
+    set(STEER_VERSION_CORE "${PROJECT_VERSION}")
+endif()
+string(REGEX MATCH "^[0-9]+\\.[0-9]+" STEER_VERSION_SHORT "${STEER_VERSION_CORE}")
+if(NOT STEER_VERSION_SHORT)
+    set(STEER_VERSION_SHORT "${STEER_VERSION_CORE}")
+endif()
+set_target_properties(Steer PROPERTIES
+    MACOSX_BUNDLE_BUNDLE_VERSION "${STEER_VERSION_CORE}"
+    MACOSX_BUNDLE_SHORT_VERSION_STRING "${STEER_VERSION_SHORT}"
+)
 set(STEER_GIT_COMMIT "")
 set(STEER_GIT_COMMIT_FULL "")
 find_package(Git QUIET)
 if(GIT_FOUND)
     execute_process(
-        COMMAND "${GIT_EXECUTABLE}" rev-parse --short HEAD
+        COMMAND "${GIT_EXECUTABLE}" rev-parse --short=7 HEAD
         WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
         OUTPUT_VARIABLE STEER_GIT_COMMIT
         OUTPUT_STRIP_TRAILING_WHITESPACE
@@ -879,14 +904,15 @@ endif()
 # STEER_THINKING_BUSINESS_ENTRY：thinking 业务入口（business/agent.js，构建产物在
 # 源树 business/ 下，gitignore）；运行时可用环境变量 STEER_THINKING_ENTRY 覆盖。
 # 交付态 .qbc 入口切换归 P0c 双态（接线方案 §8.2）。
-# STEER_APP_VERSION：应用版本（project VERSION）单一事实源——About 窗口与
+# STEER_APP_VERSION：应用版本（上方版本事实源段：STEER_VERSION_OVERRIDE 注入或
+# project VERSION 回退，恒 v 前缀）——About 窗口与
 # TERM_PROGRAM_VERSION 子进程身份注入（§4.7，身份即能力契约；Pty.cpp 消费）共用。
 target_compile_definitions(Steer PRIVATE
     "STEER_PI_HARNESS_DEV_PATH=\"${CMAKE_CURRENT_SOURCE_DIR}/pi-harness/dist/zu\""
     "STEER_SOURCE_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}\""
     "STEER_THINKING_BUSINESS_ENTRY=\"${CMAKE_CURRENT_SOURCE_DIR}/src/thinking/business/agent.js\""
     # 版本事实源（About 窗口，见上方注入段）
-    "STEER_APP_VERSION=\"${PROJECT_VERSION}\""
+    "STEER_APP_VERSION=\"${STEER_APP_VERSION}\""
     "STEER_GIT_COMMIT=\"${STEER_GIT_COMMIT}\""
     "STEER_GIT_COMMIT_FULL=\"${STEER_GIT_COMMIT_FULL}\""
     "STEER_PI_SDK_VERSION=\"${STEER_PI_SDK_VERSION}\""

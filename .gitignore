@@ -3,8 +3,9 @@ build/
 build-*/
 cmake-build-*/
 
-# 打包产物（script/bundle-mac）
+# 打包产物（script/bundle-mac）：默认 dist/，--git-tag 等组合常用 dist-<mode>/
 dist/
+dist-*/
 
 # CMake
 CMakeLists.txt.user

@@ -1,5 +1,6 @@
 // bundle-mac 编排入口（bun + TypeScript）。由 script/bundle-mac 薄 shim 调起。
-// 契约与 sh 版一致：[-i] [-o] [-v] [out-dir]，MACDEPLOYQT / NO_COLOR 环境变量。
+// 契约：[-i] [-o] [-v] [--git-tag <tag>] [out-dir]，MACDEPLOYQT / NO_COLOR /
+// STEER_CMAKE_EXTRA_ARGS 环境变量。版本推导与构建源见 version.ts / source.ts。
 import { resolve } from "node:path";
 import { $ } from "bun";
 import { parseArgs, USAGE } from "./cli";
@@ -7,6 +8,7 @@ import { selectRenderer } from "./ui/select";
 import { Runner } from "./run";
 import { pipeline } from "./pipeline";
 import { StepError } from "./events";
+import { resolveSource, verifyTag, type BuildSource } from "./source";
 
 async function main(): Promise<void> {
   const root = resolve(import.meta.dir, "..", "..");
@@ -24,19 +26,33 @@ async function main(): Promise<void> {
     process.stderr.write("error: bundle-mac only supports macOS (macdeployqt / codesign / hdiutil)\n");
     process.exit(1);
   }
+  // tag 不存在早拒（渲染器未起，直接 stderr + 退出，与 parse 错误同形态）
+  if (cfg.gitTag !== null && !verifyTag(root, cfg.gitTag)) {
+    process.stderr.write(`error: git tag '${cfg.gitTag}' not found (refs/tags/${cfg.gitTag}); refusing to build\n`);
+    process.exit(1);
+  }
 
   const renderer = await selectRenderer({ tty: cfg.tty, verbose: cfg.verbose, noColor: cfg.noColor });
   const runner = new Runner(renderer, cfg.logDir);
+  let src: BuildSource | null = null;
   const onSignal = () => {
     runner.kill();
-    void renderer.dispose().finally(() => process.exit(130));
+    void (async () => {
+      await src?.cleanup().catch(() => {});
+      await renderer.dispose();
+      process.exit(130);
+    })();
   };
   process.on("SIGINT", onSignal);
   process.on("SIGTERM", onSignal);
 
   const t0 = Date.now();
   try {
-    const { result, dmg } = await pipeline({ cfg, r: renderer, runner });
+    src = await resolveSource(root, cfg.gitTag);
+    renderer.emit({ t: "detail", text: `version ${src.version} (source: ${src.root})` });
+    const { result, dmg } = await pipeline({ cfg, r: renderer, runner, src });
+    await src.cleanup();
+    if (cfg.gitTag !== null) renderer.emit({ t: "detail", text: `temporary tag worktree removed: ${src.root}` });
     const secs = Math.round((Date.now() - t0) / 1000);
     const duLines = (await $`du -sh ${cfg.app} ${dmg}`.text()).trim().split("\n");
     const appSize = duLines[0]?.split(/\s+/)[0] ?? "?";
@@ -60,6 +76,8 @@ async function main(): Promise<void> {
     if (!(e instanceof StepError)) {
       renderer.emit({ t: "error", text: e instanceof Error ? e.message : String(e) });
     }
+    // 异常路径同样回收临时 worktree（不掩盖原始错误）
+    await src?.cleanup().catch(() => {});
     await renderer.dispose();
     process.exit(1);
   }
