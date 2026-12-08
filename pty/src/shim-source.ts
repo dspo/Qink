@@ -1,5 +1,5 @@
 /**
- * zu PTY 的 C shim 源码——由 bun:cc（内嵌 TinyCC）在运行时编译（src/launcher/pty/pty-ffi.ts）。
+ * zu PTY 的 C shim 源码——由 bun:cc（内嵌 TinyCC）在运行时编译（src/pty-ffi.ts）。
  *
  * 为什么要有这个 shim（spike 裁决硬约束 1 / 8）：
  * - Bun FFI 对变参函数（ioctl / fcntl）在宽整型参数之后的实参排布错位

@@ -1,0 +1,13 @@
+{
+  "name": "@steer/pty",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "test": "bun test",
+    "typecheck": "tsc --noEmit",
+    "pty-harness": "bun scripts/pty-harness.ts"
+  }
+}

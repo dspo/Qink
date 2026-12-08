@@ -47,7 +47,7 @@ import {
   type Result,
   type ThinkingLevel,
 } from "./source";
-import { PtyError, runPtySession, type PtySessionResult } from "./pty";
+import { PtyError, runPtySession, type PtySessionResult } from "@steer/pty";
 
 // ── argv 解析（纯函数） ──────────────────────────────────────────────
 

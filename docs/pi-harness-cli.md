@@ -3,7 +3,8 @@
 `zu`（pi-harness 二进制，纪念祖冲之；沿仓库既有 `_zu` 命名空间）在协议
 sidecar 之上长出的 CLI 门户。本文写它的对外契约：子命令、退出码、注入词
 汇、机器可消费面。实现见 `pi-harness/src/launcher/`，分发表在
-`launcher/dispatch.ts`。
+`launcher/dispatch.ts`；PTY 能力层是独立包 `pty/`（@steer/pty），launcher
+只依赖其导出面。
 
 ## 入口与分发
 

@@ -86,10 +86,10 @@ jobs:
           cd src/thinking && bun install --frozen-lockfile
 
       # 便宜的纯 Node 门禁先走：写错类型或测试挂了，不必等 Qt 下载与原生构建。
-      - name: typecheck (contracts + pi-harness + pi-app)
+      - name: typecheck（bun run typecheck，包集合随根脚本演进）
         run: bun run typecheck
 
-      - name: bun test (pi-harness + contracts + script + pi-app)
+      - name: bun test（bun run test，包集合随根脚本演进）
         run: bun run test
 
       - name: Install system dependencies

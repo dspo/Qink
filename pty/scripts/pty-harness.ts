@@ -1,12 +1,12 @@
 /**
  * zu PTY 中继的手动验收矩阵（**不进 bun test**：需要真实 PTY 时序与 TUI 行为）。
  *
- * 手动验收：`cd pi-harness && bun run scripts/pty-harness.ts`
+ * 手动验收：`cd pty && bun run scripts/pty-harness.ts`
  * 全绿输出 `SUMMARY: N/N PASS`。约 20–30s 跑完。
  *
  * 与 spike harness（.agents/artifacts/pty-spike/harness.ts，22/23 PASS）的差异：
  * - 不再拉起编译后的 zu-spike 二进制，而是进程内直接驱动生产 relay
- *   （src/launcher/pty/）——验收的就是将发布代码本身；
+ *   （pty/src/）——验收的就是将发布代码本身；
  * - spike G 组（zu 调试日志交叉核对）改为 onEvent 事件流交叉核对；
  * - spike G2（内核 SIGWINCH 进 Bun handler）实测 FAIL，裁决后本矩阵改为断言
  *   80ms 轮询权威路径（B2 via=poll）+ 自发信号兜底路径（G5 via=signal）；
@@ -28,13 +28,13 @@ import {
   openSlaveFD,
   readOnce,
   SIGTERM,
-} from "../src/launcher/pty/pty-ffi";
+} from "../src/pty-ffi";
 import {
   MAX_OUTPUT_QUEUE_BYTES,
   runPtySession,
   type PtyEvent,
   type PtySessionResult,
-} from "../src/launcher/pty/relay";
+} from "../src/relay";
 
 /** 向 zu 进程自身发信号（SIGTERM 转发场景 / SIGWINCH 兜底场景）。 */
 function killSelf(sig: number): void {
@@ -382,7 +382,7 @@ async function session(o: Outer, argv: string[], opts?: {
     const o = await openOuter();
     o.resize(33, 111);
     // 降级 winsize：stty -f /dev/fd/N 读外侧 pty 尺寸
-    const { createSttyFallbackOps } = await import("../src/launcher/pty/pty-ffi");
+    const { createSttyFallbackOps } = await import("../src/pty-ffi");
     const stty = createSttyFallbackOps();
     const ws = stty.ws.get(o.slave);
     record("H1 stty 降级 winsize get 读到外侧尺寸", ws?.rows === 33 && ws?.cols === 111, `${JSON.stringify(ws)}`);

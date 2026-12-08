@@ -111,9 +111,13 @@
         "@earendil-works/pi-coding-agent": "1.5.0",
         "@earendil-works/pi-tui": "1.5.0",
         "@steer/pi-contracts": "workspace:*",
+        "@steer/pty": "workspace:*",
         "@steer/sidecar-sdk": "workspace:*",
         "typebox": "1.3.27",
       },
+    },
+    "pty": {
+      "name": "@steer/pty",
     },
   },
   "packages": {
@@ -482,6 +486,8 @@
     "@steer/pi-harness": ["@steer/pi-harness@workspace:pi-harness"],
 
     "@steer/protocol": ["@steer/protocol@workspace:framework/protocol"],
+
+    "@steer/pty": ["@steer/pty@workspace:pty"],
 
     "@steer/sidecar-sdk": ["@steer/sidecar-sdk@workspace:framework/sidecar-sdk"],
 
