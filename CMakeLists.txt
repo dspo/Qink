@@ -269,8 +269,10 @@ qt_add_executable(Steer
     src/main.cpp
     src/selftest.cpp
     # 自检按组合拆分（纯移动）：共享夹具/工具见 selftest_util.h，入口 run() 仍在 selftest.cpp
+    src/selftest_capabilities.cpp
     src/selftest_codespace.cpp
     src/selftest_pi.cpp
+    src/selftest_settings.cpp
     src/selftest_shell.cpp
     src/selftest_terminal.cpp
     src/selftest_thinking.cpp
@@ -305,6 +307,13 @@ qt_add_qml_module(Steer
         # QML 单例（PiSessionLink 同款 create/singletonInstance 纪律），启动后静态
         src/backend/host/AppRegistry.h
         src/backend/host/AppRegistry.cpp
+        # settings.json 写者（sub-app 框架 PR2 任务 A，docs/subapp-framework.md
+        # §5.5/§10）：补既有 ~/.steer/settings.json 共享契约缺失的写者（读侧
+        # pi-harness 装配层已在）。topLevel 提升规则 + schema 校验 + 未知键保留
+        # + QSaveFile 原子写；QML 单例（AppRegistry 同款 create/singletonInstance
+        # 纪律），schema 经引擎 AppRegistry 单例懒取
+        src/backend/host/SettingsStore.h
+        src/backend/host/SettingsStore.cpp
         # sheet 桥公共面基类（任务 2b，§5.3）：dark/title 自两座 archetype 桥上移，
         # QML_ELEMENT + QML_UNCREATABLE（带原因串，评审 spike A 标准写法）；
         # PiSessionBridge / CodespaceBridge 继承它，WebChannel 发布面含继承属性
@@ -416,6 +425,11 @@ qt_add_qml_module(Steer
         # 标题行 + provenance 纵轴 + 复制，事实源 AboutInfo 单例
         Steer/AboutContent.qml
         Steer/AboutWindow.qml
+        # 设置独立顶窗 + 通用 schema 字段渲染器（sub-app 框架 PR2 任务 B1，
+        # docs/subapp-framework.md §6.4/§10）：按 AppRegistry.settingsSections()
+        # 列分区，五控件映射，读写经 SettingsStore（宿主统一渲染）
+        Steer/SettingsWindow.qml
+        Steer/SettingsField.qml
         Steer/Glyph.qml
         # sheets 计数 icon（issue_5）：四格四色直角拼合，身份色不随状态 tint
         Steer/SheetsIcon.qml
@@ -1170,6 +1184,44 @@ set_target_properties(app_registry_test PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
 )
 add_test(NAME app_registry COMMAND app_registry_test)
+
+# ---- settings_store_test：SettingsStore settings.json 写者 headless 回归
+#（sub-app 框架 PR2 任务 A，docs/subapp-framework.md §5.5/§10/§11.5）----
+# 纯控制台 QCoreApplication，绝不打开 GUI。覆盖：defaults（文件缺失/坏 JSON/
+# 非对象根）/golden 双向锁定写侧（真实 pi schema + 遗留未知键 → 写产物逐字节
+# 等于 tests/fixtures/settings-golden.json，读侧 pi-harness settings.test.ts
+# 对同一份夹具断言）/topLevel 提升（disabledExtensions 落根键不落
+# pi.disabledExtensions）/未知键保留 + 浅合并/schema 校验拒绝（type/enum/
+# min-max/string-set 元素/未声明键，失败不落盘不发信号）/stateRoot 隔离
+#（显式临时目录 + STEER_STATE_ROOT env 同源）/QSaveFile 原子写无残留/
+# 无分区 appId 拒绝/QML 单例纪律 + schema 经引擎 AppRegistry 懒取。
+# qrc manifests.json 与主应用同源（configure 期 gen 产物）；golden 夹具经
+# STEER_SOURCE_DIR 从源树直读（sidecar_runtime_test 夹具同款纪律）。
+# 验证命令：cmake --build build && ./build/settings_store_test（逐条 PASS/FAIL，
+# 退出码非 0 即失败）
+qt_add_executable(settings_store_test
+    src/backend/host/settings_store_test.cpp
+    src/backend/host/SettingsStore.cpp
+    src/backend/host/AppRegistry.cpp
+)
+target_include_directories(settings_store_test PRIVATE src/backend src/backend/host)
+target_compile_definitions(settings_store_test PRIVATE
+    "STEER_SOURCE_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}\""
+)
+qt_add_resources(settings_store_test "subapp-manifests"
+    PREFIX "/steer/apps"
+    BASE "${CMAKE_BINARY_DIR}/steer-apps"
+    FILES "${CMAKE_BINARY_DIR}/steer-apps/manifests.json"
+)
+target_link_libraries(settings_store_test PRIVATE
+    Qt6::Core
+    # QML_ELEMENT/QML_SINGLETON 注解与引擎单例纪律验证需要 QtQml
+    Qt6::Qml
+)
+set_target_properties(settings_store_test PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+)
+add_test(NAME settings_store COMMAND settings_store_test)
 
 # ---- sheet_bridge_base_qmltest：SheetBridgeBase 继承 + WebChannel 发布面回归
 #（sub-app 框架 PR1 任务 2b，docs/subapp-framework.md §5.3，评审 r2 附录 A）----

@@ -230,6 +230,9 @@ export function aggregateManifests(entries: readonly ManifestEntry[]): Aggregate
 
   const kindOwner = new Map<string, { file: string; appId: string }>();
   const idOwner = new Map<string, string>();
+  // topLevel 根键全局唯一（评审 th_YAW8HD）：两应用同名 topLevel 字段会写同一
+  // 根键互相覆盖、get 静默读到别家值——configure 期拒，定位到后声明者。
+  const topLevelOwner = new Map<string, { file: string; appId: string }>();
   for (const { file, manifest } of valid) {
     const idFile = idOwner.get(manifest.id);
     if (idFile !== undefined) {
@@ -251,6 +254,21 @@ export function aggregateManifests(entries: readonly ManifestEntry[]): Aggregate
         });
       } else {
         kindOwner.set(surface.kind, { file, appId: manifest.id });
+      }
+    }
+    for (const [si, section] of (manifest.settings?.sections ?? []).entries()) {
+      for (const [fi, field] of section.fields.entries()) {
+        if (field.topLevel !== true) continue;
+        const owner = topLevelOwner.get(field.key);
+        if (owner !== undefined) {
+          issues.push({
+            file,
+            field: `/settings/sections/${si}/fields/${fi}/key`,
+            reason: `topLevel 根键 "${field.key}" 已由 ${owner.appId}（${owner.file}）声明，根键全局唯一（撞名静默互相覆盖）`,
+          });
+        } else {
+          topLevelOwner.set(field.key, { file, appId: manifest.id });
+        }
       }
     }
   }

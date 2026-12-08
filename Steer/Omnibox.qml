@@ -8,13 +8,47 @@ import QtQuick
 // 零 WebEngine 依赖，qmltestrunner 直驱（tests/qml/tst_Omnibox.qml），
 // 照 BrowserUa 纯单例先例。
 QtObject {
+    id: omnibox
+
     // ---- 常量集中一处（Google 入口可能漂移，改这里即可）----
 
-    // 新建 sheet 落地页；存量描述符 params.url 优先（WebSheet.initialUrl 现状）
-    readonly property string homeUrl: "https://google.com"
+    // 新建 sheet 落地页；存量描述符 params.url 优先（WebSheet.initialUrl 现状）。
+    // 声明式消费（docs/subapp-framework.md §10.2 browser 主页验证性消费方）：
+    // 读 SettingsStore.get("browser").home，缺省/空回落 google.com。get() 是
+    // Q_INVOKABLE 无 NOTIFY，绑定感知不到落盘变更——settingsRevision 作依赖
+    // 锚点，settingsChanged(browser) bump 触发重算。qmltestrunner 注不了 C++
+    // 单例（RowActions 的 ThinkingLink 同款纪律）：typeof 守卫回落常量，
+    // tst_Omnibox 直驱面不变。
+    readonly property string homeUrl: {
+        const rev = settingsRevision
+        if (typeof SettingsStore === "undefined")
+            return "https://google.com"
+        const home = SettingsStore.get("browser").home
+        return typeof home === "string" && home !== "" ? home : "https://google.com"
+    }
 
-    // 普通搜索入口（本 issue 固定 Google，与落地页同源；可配置另议）
-    readonly property string searchBase: "https://www.google.com/search?q="
+    // settingsChanged 刷新锚点（homeUrl 绑定读它建立依赖）
+    property int settingsRevision: 0
+
+    // QtObject 无默认属性，Connections 经具名属性持有（ShellStore.ws 同款）
+    property Connections settingsConn: Connections {
+        target: typeof SettingsStore !== "undefined" ? SettingsStore : null
+        function onSettingsChanged(appId) {
+            if (appId === "browser")
+                omnibox.settingsRevision++
+        }
+    }
+
+    // 普通搜索入口基址（声明式消费，docs §10.2 / 评审 th_S7TX6P）：读
+    // SettingsStore.get("browser").searchBase，缺省/空回落 Google；settingsRevision
+    // 锚点 + typeof 守卫同 homeUrl（qmltestrunner 注不了 C++ 单例）。
+    readonly property string searchBase: {
+        const rev = settingsRevision
+        if (typeof SettingsStore === "undefined")
+            return "https://www.google.com/search?q="
+        const sb = SettingsStore.get("browser").searchBase
+        return typeof sb === "string" && sb !== "" ? sb : "https://www.google.com/search?q="
+    }
 
     // AI Mode 入口参数。查证（2026-12-07）：
     // 1) Chromium 源码 components/search_engines/template_url_starter_pack_data.cc

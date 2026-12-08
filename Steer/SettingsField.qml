@@ -1,0 +1,369 @@
+pragma ComponentBehavior: Bound
+import QtQuick
+import QtQuick.Controls.Basic
+
+// 通用 schema 字段渲染器（docs/subapp-framework.md §10.1/§10.2）：宿主统一渲染，
+// 子应用不自画配置页。五种控件映射——boolean→Switch、enum→ComboBox（enumValues）、
+// number→SpinBox（min/max）、string→TextField、string-set→复选组（值=字符串数组）。
+// 受控组件纪律：控件现值恒跟 SettingsStore.get 的权威快照（value 由 SettingsWindow
+// 喂入，settingsChanged → 刷新）；用户变更经 commit → SettingsStore.set（schema
+// 校验 + 原子写 + topLevel 提升）→ settingsChanged → value 回流，Binding 重写控件。
+// 写入被拒（校验/IO 失败）时控件显式回滚到权威现值，不留假态。
+// （定制了 indicator/background/contentItem，按规范使用 style 专属导入，
+//   StyledMenuItem 同款纪律；ComboBox/SpinBox/TextField 经 palette 随 Theme，
+//   弹层与委托同链着色）
+Column {
+    id: fieldRoot
+    objectName: "settingsField." + fieldRoot.appId + "." + fieldRoot.fieldKey
+
+    required property string appId
+    required property var field
+    required property var value
+
+    readonly property string fieldType: String(fieldRoot.field.type)
+    readonly property string fieldKey: String(fieldRoot.field.key)
+    readonly property string fieldDescription: fieldRoot.field.description !== undefined
+        ? String(fieldRoot.field.description) : ""
+
+    spacing: 6
+
+    // 提交单字段补丁（set 内部整体校验 + read-modify-write 保留未知键 + 原子落盘）
+    function commit(v) {
+        const patch = {}
+        patch[fieldRoot.fieldKey] = v
+        return SettingsStore.set(fieldRoot.appId, patch)
+    }
+
+    // string-set 现值是否含某元素（value 是 QVariantList 转来的类数组：有 length
+    // 与下标，Array.isArray 为 false——ShellStore.adoptLayout 同款鸭子类型纪律）
+    function setContains(v) {
+        const cur = fieldRoot.value
+        if (!cur || cur.length === undefined)
+            return false
+        for (let i = 0; i < cur.length; i++) {
+            if (String(cur[i]) === v)
+                return true
+        }
+        return false
+    }
+
+    // string-set 勾选翻转后的新数组：按 enumValues 声明序重建（落盘序稳定），
+    // 只动目标元素，其余保持现值
+    function setAfterToggle(entryValue, on) {
+        const out = []
+        const ev = fieldRoot.field.enumValues
+        for (let i = 0; i < ev.length; i++) {
+            const v = String(ev[i].value)
+            const keep = v === entryValue ? on : fieldRoot.setContains(v)
+            if (keep)
+                out.push(v)
+        }
+        return out
+    }
+
+    // ---- 标签行：label + description 居左，紧凑控件（非 string-set）居右 ----
+    Item {
+        width: parent.width
+        height: Math.max(labelCol.implicitHeight, compactLoader.height)
+
+        Column {
+            id: labelCol
+            anchors.left: parent.left
+            anchors.right: compactLoader.visible ? compactLoader.left : parent.right
+            anchors.rightMargin: compactLoader.visible ? 12 : 0
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: 2
+
+            Text {
+                text: String(fieldRoot.field.label)
+                font.pixelSize: 13
+                font.weight: Font.Medium
+                color: Theme.foreground
+            }
+            Text {
+                visible: fieldRoot.fieldDescription !== ""
+                text: fieldRoot.fieldDescription
+                font.pixelSize: 11
+                color: Theme.faint
+                wrapMode: Text.WordWrap
+                width: labelCol.width
+            }
+        }
+
+        Loader {
+            id: compactLoader
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            visible: fieldRoot.fieldType !== "string-set"
+            sourceComponent: {
+                switch (fieldRoot.fieldType) {
+                case "boolean": return booleanComp
+                case "enum": return enumComp
+                case "number": return numberComp
+                case "string": return stringComp
+                default: return null
+                }
+            }
+        }
+    }
+
+    // ---- string-set 复选组（标签行下方整宽）----
+    Loader {
+        id: setLoader
+        visible: fieldRoot.fieldType === "string-set"
+        sourceComponent: fieldRoot.fieldType === "string-set" ? setComp : null
+    }
+
+    // ---- boolean → Switch ----
+    Component {
+        id: booleanComp
+
+        Switch {
+            id: sw
+            objectName: "settingsControl." + fieldRoot.appId + "." + fieldRoot.fieldKey
+            spacing: 0
+            padding: 0
+
+            // 受控：现值回流重写 checked；用户拨动经 commit 落权威。
+            // 用 onClicked 而非 onToggled：toggled 是状态变更信号，Binding 程序性
+            // 回流也触发（启动刷新会把每个已勾选项当用户提交，重写 settings.json
+            // 并发 settingsChanged 风暴——评审 th_ZWR4GF）；clicked 只在用户点击/
+            // 键盘 Space 时发，且 checkable 按钮 clicked 前已翻转 checked，回滚不递归。
+            Binding {
+                target: sw
+                property: "checked"
+                value: fieldRoot.value === true
+            }
+            onClicked: {
+                if (!fieldRoot.commit(sw.checked))
+                    sw.checked = fieldRoot.value === true
+            }
+
+            contentItem: Item {}
+            background: Item {}
+            indicator: Rectangle {
+                implicitWidth: 36
+                implicitHeight: 20
+                radius: 10
+                color: sw.checked ? Theme.primary : Theme.track
+                border.width: 1
+                border.color: sw.checked ? Theme.primary : Theme.borderColor
+                Behavior on color { ColorAnimation { duration: Theme.motionFast } }
+
+                Rectangle {
+                    x: sw.checked ? parent.width - width - 2 : 2
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: 16
+                    height: 16
+                    radius: 8
+                    color: Theme.card
+                    border.width: 1
+                    border.color: Theme.borderColor
+                    Behavior on x { NumberAnimation { duration: Theme.motionFast } }
+                }
+            }
+        }
+    }
+
+    // ---- enum → ComboBox（enumValues 值域，textRole=label / valueRole=value）----
+    Component {
+        id: enumComp
+
+        ComboBox {
+            id: combo
+            objectName: "settingsControl." + fieldRoot.appId + "." + fieldRoot.fieldKey
+            model: fieldRoot.field.enumValues
+            textRole: "label"
+            valueRole: "value"
+            font.pixelSize: 12
+            implicitWidth: 160
+
+            palette.window: Theme.popover
+            palette.windowText: Theme.foreground
+            palette.base: Theme.background
+            palette.text: Theme.foreground
+            palette.button: Theme.background
+            palette.buttonText: Theme.foreground
+            palette.mid: Theme.borderColor
+            palette.highlight: Theme.accent
+            palette.highlightedText: Theme.foreground
+
+            Binding {
+                target: combo
+                property: "currentIndex"
+                value: combo.indexOfValue(fieldRoot.value)
+            }
+            onActivated: {
+                if (!fieldRoot.commit(combo.currentValue))
+                    combo.currentIndex = combo.indexOfValue(fieldRoot.value)
+            }
+
+            contentItem: Text {
+                text: combo.displayText
+                font: combo.font
+                color: Theme.foreground
+                verticalAlignment: Text.AlignVCenter
+                elide: Text.ElideRight
+            }
+            background: Rectangle {
+                radius: Theme.radiusControl
+                color: Theme.background
+                border.width: 1
+                border.color: combo.visualFocus ? Theme.ring : Theme.borderColor
+            }
+            indicator: Glyph {
+                x: combo.width - width - 10
+                y: combo.topPadding + (combo.availableHeight - height) / 2
+                name: "caret-down"
+                size: 10
+                tint: Theme.mutedForeground
+            }
+        }
+    }
+
+    // ---- number → SpinBox（min/max 声明了才约束，缺省 0..100）----
+    Component {
+        id: numberComp
+
+        SpinBox {
+            id: spin
+            objectName: "settingsControl." + fieldRoot.appId + "." + fieldRoot.fieldKey
+            from: fieldRoot.field.min !== undefined ? Number(fieldRoot.field.min) : 0
+            to: fieldRoot.field.max !== undefined ? Number(fieldRoot.field.max) : 100
+            font.pixelSize: 12
+            implicitWidth: 120
+
+            palette.base: Theme.background
+            palette.text: Theme.foreground
+            palette.button: Theme.hover
+            palette.buttonText: Theme.mutedForeground
+            palette.mid: Theme.borderColor
+            palette.highlight: Theme.primary
+            palette.highlightedText: Theme.primaryForeground
+
+            Binding {
+                target: spin
+                property: "value"
+                value: {
+                    const n = Number(fieldRoot.value)
+                    return isFinite(n) ? Math.round(n) : spin.from
+                }
+            }
+            onValueModified: {
+                if (!fieldRoot.commit(spin.value))
+                    spin.value = Math.round(Number(fieldRoot.value))
+            }
+
+            background: Rectangle {
+                radius: Theme.radiusControl
+                color: Theme.background
+                border.width: 1
+                border.color: spin.visualFocus ? Theme.ring : Theme.borderColor
+            }
+        }
+    }
+
+    // ---- string → TextField（失焦/回车提交）----
+    Component {
+        id: stringComp
+
+        TextField {
+            id: tf
+            objectName: "settingsControl." + fieldRoot.appId + "." + fieldRoot.fieldKey
+            font.pixelSize: 13
+            implicitWidth: 200
+            selectByMouse: true
+            color: Theme.foreground
+            placeholderTextColor: Theme.faint
+
+            palette.base: Theme.background
+            palette.text: Theme.foreground
+            palette.mid: Theme.borderColor
+            palette.highlight: Theme.primary
+            palette.highlightedText: Theme.primaryForeground
+            palette.placeholderText: Theme.faint
+
+            Binding {
+                target: tf
+                property: "text"
+                value: fieldRoot.value === undefined || fieldRoot.value === null
+                    ? "" : String(fieldRoot.value)
+            }
+            onEditingFinished: {
+                if (!fieldRoot.commit(tf.text))
+                    tf.text = fieldRoot.value === undefined || fieldRoot.value === null
+                        ? "" : String(fieldRoot.value)
+            }
+
+            background: Rectangle {
+                radius: Theme.radiusControl
+                color: Theme.background
+                border.width: 1
+                border.color: tf.activeFocus ? Theme.ring : Theme.borderColor
+            }
+        }
+    }
+
+    // ---- string-set → 复选组（值=字符串数组，写 disabledExtensions 原位）----
+    Component {
+        id: setComp
+
+        Column {
+            id: setCol
+            spacing: 4
+
+            Repeater {
+                model: fieldRoot.field.enumValues
+
+                delegate: CheckBox {
+                    id: box
+                    required property var modelData
+                    objectName: "settingsSetOption." + fieldRoot.appId + "." + fieldRoot.fieldKey
+                        + "." + String(box.modelData.value)
+                    text: String(box.modelData.label)
+                    font.pixelSize: 12
+                    spacing: 8
+                    padding: 0
+
+                    Binding {
+                        target: box
+                        property: "checked"
+                        value: fieldRoot.setContains(String(box.modelData.value))
+                    }
+                    // onClicked 而非 onToggled：程序性回流不触发提交（th_ZWR4GF）
+                    onClicked: {
+                        const entry = String(box.modelData.value)
+                        const next = fieldRoot.setAfterToggle(entry, box.checked)
+                        if (!fieldRoot.commit(next))
+                            box.checked = fieldRoot.setContains(entry)
+                    }
+
+                    contentItem: Text {
+                        text: box.text
+                        font: box.font
+                        color: Theme.foreground
+                        verticalAlignment: Text.AlignVCenter
+                        leftPadding: box.indicator.width + box.spacing
+                    }
+                    indicator: Rectangle {
+                        implicitWidth: 16
+                        implicitHeight: 16
+                        radius: 4
+                        color: box.checked ? Theme.primary : Theme.background
+                        border.width: 1
+                        border.color: box.checked ? Theme.primary : Theme.borderColor
+                        Behavior on color { ColorAnimation { duration: Theme.motionFast } }
+
+                        Glyph {
+                            anchors.centerIn: parent
+                            visible: box.checked
+                            name: "check"
+                            size: 10
+                            tint: Theme.primaryForeground
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

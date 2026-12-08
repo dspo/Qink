@@ -27,6 +27,10 @@ ApplicationWindow {
                 text: qsTr("关于 Steer")
                 onTriggered: ShellStore.aboutOpen = true
             }
+            MenuItem {
+                text: qsTr("设置…")
+                onTriggered: ShellStore.settingsOpen = true
+            }
             MenuSeparator {}
             MenuItem {
                 text: qsTr("退出 Steer")
@@ -161,6 +165,12 @@ ApplicationWindow {
                     text: qsTr("关于 Steer")
                     onTriggered: ShellStore.aboutOpen = true
                 }
+                // PreferencesRole 由系统合入应用菜单「设置…」位（macOS 惯例 ⌘,）
+                Labs.MenuItem {
+                    role: Labs.MenuItem.PreferencesRole
+                    text: qsTr("设置…")
+                    onTriggered: ShellStore.settingsOpen = true
+                }
             }
         }
     }
@@ -203,6 +213,11 @@ ApplicationWindow {
                 text: qsTr("关于 Steer")
                 visible: Qt.platform.os !== "macos"
                 onTriggered: ShellStore.aboutOpen = true
+            }
+            Labs.MenuItem {
+                text: qsTr("设置…")
+                visible: Qt.platform.os !== "macos"
+                onTriggered: ShellStore.settingsOpen = true
             }
             Labs.MenuItem {
                 text: qsTr("退出 Steer")
@@ -360,6 +375,14 @@ ApplicationWindow {
     AboutWindow {
         objectName: "aboutWindow"
         visible: ShellStore.aboutOpen
+    }
+
+    // 设置独立顶窗（侧栏底部齿轮 / 应用菜单唤起）：宿主统一渲染子应用设置分区
+    //（AppRegistry.settingsSections → SettingsField → SettingsStore 读写，
+    // docs/subapp-framework.md §6.4/§10.2）；标题栏关闭 / Escape 写回 settingsOpen
+    SettingsWindow {
+        objectName: "settingsWindow"
+        visible: ShellStore.settingsOpen
     }
 
     // 终止确认对话框：drain 进入 ADJUDICATE 相时挂载（宿主所有、批量渲染各 sheet

@@ -28,6 +28,8 @@ QtObject {
     property bool terminalInputFocused: false
     // 关于 Steer 对话框（macOS 应用菜单 About 角色项 / 侧栏入口唤起）
     property bool aboutOpen: false
+    // 设置独立顶窗（侧栏底部齿轮 / 应用菜单唤起，docs/subapp-framework.md §6.4）
+    property bool settingsOpen: false
 
     // ---- 活动画布 ----
     property string activeContainerId: ""

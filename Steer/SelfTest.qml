@@ -298,6 +298,30 @@ Item {
         return false
     }
 
+    // ---- capabilities 声明==接线用例（src/selftest_capabilities.cpp 的 CAP 组）----
+
+    // channel 注册面探针：从给定视觉树根（C++ 传 window.contentItem——SelfTest
+    // 是独立根对象，没有 Window 附件）按 handle.sheetId 定位 body（常驻 body 层
+    // 可能有前序容器的同名 body，按名找第一个不算数——findSheetBody 同款纪律），
+    // 读其 registeredChannelIds()（WebChannel.id 名集；附件属性只在 QML 侧合法）。
+    // body 未就位返回 ""（C++ 侧 waitUntil 轮询）
+    function sheetChannelIdsJson(rootItem, sheetId) {
+        if (!rootItem)
+            return ""
+        function walk(item) {
+            if (typeof item.registeredChannelIds === "function"
+                    && item.handle && item.handle.sheetId === sheetId)
+                return item.registeredChannelIds()
+            for (let i = 0; i < item.children.length; i++) {
+                const hit = walk(item.children[i])
+                if (hit !== "")
+                    return hit
+            }
+            return ""
+        }
+        return walk(rootItem)
+    }
+
     // ---- 容器行活态用例（src/selftest.cpp 的 STATUS 探针）----
 
     // 指定容器树里的第一个 sheet（聚合用例的写入目标）

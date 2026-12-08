@@ -219,6 +219,14 @@ void seedPlaceholderFixture()
     write(QStringLiteral("layouts/c-ph-b.json"), layoutB);
 }
 
+// SETTINGS 组合入口（定义见 selftest_settings.cpp；声明放这里而非
+// selftest_util.h——本任务文件所有权只含 selftest.cpp 分发面）
+int runSettings(QQuickWindow *window, QQuickItem *selfTest);
+
+// CAP 组合入口（定义见 selftest_capabilities.cpp；声明放这里而非
+// selftest_util.h——同款所有权纪律）
+int runCapabilities(QQuickWindow *window, QQuickItem *selfTest);
+
 int run(QQmlApplicationEngine *engine)
 {
     QQuickWindow *window = nullptr;
@@ -266,6 +274,10 @@ int run(QQmlApplicationEngine *engine)
         return runTerminalSheet(window, selfTest);
     if (qEnvironmentVariableIsSet("STEER_SELFTEST_SUBSESSION"))
         return runSubsession(window, selfTest);
+    if (qEnvironmentVariableIsSet("STEER_SELFTEST_SETTINGS"))
+        return runSettings(window, selfTest);
+    if (qEnvironmentVariableIsSet("STEER_SELFTEST_CAPABILITIES"))
+        return runCapabilities(window, selfTest);
 
     runShellGroups(window, selfTest, canvas);
     return runPiGroups(window, selfTest);

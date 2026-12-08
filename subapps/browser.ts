@@ -33,4 +33,35 @@ export default {
   // Chromium 宿主设施（WebEngine profile/页面承载）
   runtime: { type: "webengine" },
   capabilities: [],
+  settings: {
+    sections: [
+      {
+        id: "browser",
+        title: "浏览器",
+        fields: [
+          // 主页是验证性消费方（docs/subapp-framework.md §10.2）：Omnibox.homeUrl
+          // 原硬编码 "https://google.com" 改声明式——SettingsStore.get("browser").home，
+          // 缺省/空回落同一常量；settingsChanged(browser) 触发绑定重算，新建 web
+          // sheet 起航地址跟随（存量描述符 params.url 优先现状不变）。
+          // 非 topLevel：写 settings.json 分区键 browser.home（无历史顶层读者）。
+          {
+            key: "home",
+            type: "string",
+            label: "主页",
+            default: "https://google.com",
+            description: "新建浏览器页签的落地页地址；留空回落 https://google.com",
+          },
+          // 搜索引擎基址（docs §10.2 第二消费方，评审 th_S7TX6P）：Omnibox.searchBase
+          // 原硬编码改声明式；非 topLevel，写分区键 browser.searchBase。
+          {
+            key: "searchBase",
+            type: "string",
+            label: "搜索引擎",
+            default: "https://www.google.com/search?q=",
+            description: "地址栏普通搜索的基址（查询词接在末尾）；留空回落 Google",
+          },
+        ],
+      },
+    ],
+  },
 } satisfies SubAppManifest;

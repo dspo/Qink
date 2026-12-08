@@ -164,6 +164,29 @@ describe("aggregateManifests", () => {
     expect(result.issues.some((issue) => issue.file === "subapps/b.ts" && issue.field === "/id")).toBe(true);
   });
 
+  test("topLevel 根键跨应用撞名拒（评审 th_YAW8HD：撞名静默互相覆盖）", () => {
+    const withTopLevel = (id: string) => ({
+      ...validManifest,
+      id,
+      surfaces: [],
+      settings: {
+        sections: [{
+          id, title: id,
+          fields: [{ key: "home", type: "string", label: "主页", topLevel: true, default: "x" }],
+        }],
+      },
+    });
+    const result = aggregateManifests([
+      { file: "subapps/a.ts", value: withTopLevel("a") },
+      { file: "subapps/b.ts", value: withTopLevel("b") },
+    ]);
+    expect(result.ok).toBe(false);
+    const issue = result.issues.find((candidate) => candidate.field === "/settings/sections/0/fields/0/key");
+    expect(issue?.file).toBe("subapps/b.ts");
+    expect(issue?.reason).toContain("home");
+    expect(issue?.reason).toContain("subapps/a.ts");
+  });
+
   test("单份非法不拖累其余份的聚合结果", () => {
     const result = aggregateManifests([
       { file: "subapps/good.ts", value: validManifest },

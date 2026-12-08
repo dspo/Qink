@@ -30,11 +30,19 @@ selftest:
 #      mock→real 互换、echo fixture 两轮转录、busy 真→假、截图、关开恢复演练。
 #  12) thinking 审批三态（STEER_SELFTEST_THINKING_APPROVAL=1，offscreen）：
 #      ask 模式卡出现→允许/拒绝/本会话始终允许→gate 结算与错误行分类。
+#  13) 设置窗（STEER_SELFTEST_SETTINGS=1，offscreen）：齿轮入口开窗、schema
+#      渲染器在场、pi disabledExtensions 经 set 落根键（topLevel）、get 回读、
+#      UI 勾选往返、关窗状态位写回（docs/subapp-framework.md §6.4/§10.2）；
+#      browser 主页分区：home 字段声明/渲染、set 落分区键、Omnibox.homeUrl
+#      跟随与空值回落（§10.2 验证性消费方）。
+#  14) capabilities 声明==接线（STEER_SELFTEST_CAPABILITIES=1，offscreen）：
+#      逐 web-app surface 核对 manifest shell.* 声明与 body WebChannel 注册面
+#      一致——声明必登记 shell（ShellBridge），未声明必不含（§8.2）。
 # T 组（STEER_SELFTEST_QUIT_OPEN=1）开着会话页走正常退出，判据除 PASS/FAIL 外
 # 还包括进程退出码：引擎销毁阶段若崩溃，进程以信号退出（如 139），
 # PASS 行全绿也判失败。后两种组合需要先有 pi-harness/dist/zu。
-# 终端两组（7/8）与代码空间、子代理只读页签组是纯 headless 生命周期组，恒以
-# offscreen 前缀跑（断言在模型/桥层，不需要真实屏幕）；其余组合
+# 终端两组（7/8）与代码空间、子代理只读页签、设置窗、capabilities 组是纯 headless 生命周期组，
+# 恒以 offscreen 前缀跑（断言在模型/桥层，不需要真实屏幕）；其余组合
 # 会显示真实的窗口。不想让它弹出来（比如正在用这台机器），前面加
 # QT_QPA_PLATFORM=offscreen：不显示窗口，其余照常。
 # 另有 STEER_SELFTEST_SHOT_DIR=<目录>：在切页签的瞬间抓帧序存进该目录
@@ -65,6 +73,8 @@ selftest-all:
 	QT_QPA_PLATFORM=offscreen STEER_SELFTEST=1 STEER_SELFTEST_SUBSESSION=1 ./$(APP_BIN)
 	QT_QPA_PLATFORM=offscreen STEER_SELFTEST=1 STEER_SELFTEST_THINKING_SHEET=1 ./$(APP_BIN)
 	QT_QPA_PLATFORM=offscreen STEER_SELFTEST=1 STEER_SELFTEST_THINKING_APPROVAL=1 ./$(APP_BIN)
+	QT_QPA_PLATFORM=offscreen STEER_SELFTEST=1 STEER_SELFTEST_SETTINGS=1 ./$(APP_BIN)
+	QT_QPA_PLATFORM=offscreen STEER_SELFTEST=1 STEER_SELFTEST_CAPABILITIES=1 ./$(APP_BIN)
 	STEER_SELFTEST=1 STEER_SELFTEST_REAL_HARNESS=1 ./$(APP_BIN)
 	STEER_SELFTEST=1 STEER_SELFTEST_REAL_HARNESS=1 STEER_SELFTEST_QUIT_OPEN=1 ./$(APP_BIN)
 

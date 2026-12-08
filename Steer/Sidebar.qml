@@ -338,7 +338,7 @@ Rectangle {
         anchors.topMargin: sidebarRoot.searchOpen ? 6 : 0
         anchors.left: parent.left
         anchors.right: parent.right
-        anchors.bottom: parent.bottom
+        anchors.bottom: sidebarFooter.top
         model: sidebarRoot.rowsModel
         boundsBehavior: Flickable.StopAtBounds
         reuseItems: true
@@ -480,6 +480,27 @@ Rectangle {
 
                 SidebarContainerRow {}
             }
+        }
+    }
+
+    // ---- 底部：设置入口（齿轮，docs/subapp-framework.md §6.4；应用菜单同款
+    // 唤起 ShellStore.settingsOpen，SettingsWindow 独立顶窗渲染）----
+    Item {
+        id: sidebarFooter
+        height: 40
+        anchors.bottom: parent.bottom
+        anchors.left: parent.left
+        anchors.right: parent.right
+
+        IconButton {
+            objectName: "settingsEntry"
+            anchors.left: parent.left
+            anchors.leftMargin: 10
+            anchors.verticalCenter: parent.verticalCenter
+            baseSize: 26
+            name: "gear"
+            iconSize: 13
+            onActivated: ShellStore.settingsOpen = true
         }
     }
 }

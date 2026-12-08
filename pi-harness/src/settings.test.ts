@@ -4,7 +4,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { readZuSettings, ZU_SETTINGS_FILE, zuStateDir } from "./settings";
@@ -78,5 +78,26 @@ describe("readZuSettings", () => {
   test("其他键留在 raw 里，但不决定任何行为", async () => {
     const { agentDir } = sandbox(JSON.stringify({ sidebarWidth: 232, disabledExtensions: [] }));
     expect((await readZuSettings(agentDir)).raw).toEqual({ sidebarWidth: 232, disabledExtensions: [] });
+  });
+});
+
+/**
+ * golden 双向锁定（docs/subapp-framework.md §5.5）：同一份夹具
+ * tests/fixtures/settings-golden.json，C++ settings_store_test 断言写侧产物
+ * 逐字节等于它，这里断言读侧解释一致——两侧对同一份文件负责。写侧按
+ * topLevel 提升规则把 disabledExtensions 落根键（错位到 pi.disabledExtensions
+ * 会静默失效），读侧只认 raw["disabledExtensions"]；未知键（顶层 sidebarWidth
+ * 与应用分区 pi）宽容留在 raw。
+ */
+describe("settings golden（与 C++ 写侧共享夹具）", () => {
+  test("读侧解释写侧产物：topLevel disabledExtensions 生效、未知键宽容", async () => {
+    const golden = readFileSync(
+      join(import.meta.dir, "..", "..", "tests", "fixtures", "settings-golden.json"),
+      "utf8",
+    );
+    const { agentDir } = sandbox(golden);
+    const read = await readZuSettings(agentDir);
+    expect([...read.disabled].sort()).toEqual(["queue", "todos"]);
+    expect(read.raw).toEqual(JSON.parse(golden));
   });
 });
