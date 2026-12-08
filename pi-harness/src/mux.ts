@@ -116,7 +116,7 @@ export interface MuxOptions {
    * `SessionManager.create`，那会在默认会话根下造出一条不存在的空会话。
    */
   mirror?: MirrorFactory;
-  /** 带信封的出站口：main.ts 里接 stdout（一次一行，带背压） */
+  /** 带信封的出站口：run.ts 里经 sidecar-sdk 接 stdout（一次一行，带背压） */
   emit: (framedLine: string) => void;
   log: (line: string) => void;
   /** hello 应答里的 SDK 版本 */
@@ -134,7 +134,7 @@ export interface MuxOptions {
   recycleMemoryMB?: number;
   /** 内存读数（MB），默认读 RSS；测试与时钟一样可注入 */
   readMemoryMB?: () => number;
-  /** 触发进程退出（冲刷由 main.ts 做） */
+  /** 触发进程退出（冲刷由 sidecar-sdk 的 shutdown 做） */
   onQuit?: () => void;
   /** 测试可注入时钟 */
   now?: () => number;
@@ -305,7 +305,12 @@ export class Mux {
 
   // ── 控制面 /process ────────────────────────────────────────────────
 
-  private handleControl(letter: string): void {
+  /**
+   * 控制信纸入口（sidecar-sdk 的 onAppControl 接缝，run.ts 接线）。
+   * hello 在生产路径由 SDK 拦截编排（内容经回调供自 piVersion）；这里保留
+   * hello 分支供 handleLine 直调方（测试）使用，应答词汇单一出口不变。
+   */
+  handleControl(letter: string): void {
     let request: ControlRequest;
     try {
       request = JSON.parse(letter) as ControlRequest;
@@ -480,7 +485,8 @@ export class Mux {
 
   // ── 会话路由 /sessions/<id> ────────────────────────────────────────
 
-  private dispatchSession(id: string, letter: string): void {
+  /** 会话行分发（sidecar-sdk 的 onSessionLine 接缝，run.ts 接线） */
+  dispatchSession(id: string, letter: string): void {
     const entry = this.entries.get(id);
     if (entry?.closing) {
       // 优雅关闭进行中：拒新命令，不重新附着（防复活正准备取消的工作）

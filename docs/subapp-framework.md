@@ -559,7 +559,7 @@ flowchart TB
     subgraph FW["framework/（新 workspace 组）"]
         P["@steer/protocol 根入口：纯类型纯函数<br/>分帧（自 contracts/frame.ts 迁入）<br/>框架控制类型（hello / host metrics）"]
         PM["@steer/protocol/manifest 子路径<br/>TypeBox schema + 校验器（钉 1.3.27）<br/>仅构建脚本消费"]
-        SC["@steer/sidecar-sdk：Bun 运行时<br/>行读写 / 握手客户端 / 控制分发<br/>pushMetric / shutdown"]
+        SC["@steer/sidecar-sdk：Bun 运行时<br/>行读写 / 握手客户端 / 控制分发<br/>shutdown（pushMetric 随 PR-M1）"]
         WS["@steer/web-sdk：DOM 运行时<br/>QWebChannel 连接 / 桥类型面<br/>shell host API 客户端 / dev 假桥（策略参数化）"]
     end
     C["@steer/pi-contracts（现 contracts/）<br/>Pi rpc / zu / userselect / pi 控制面<br/>frame 改 re-export 兼容垫片"]
@@ -581,45 +581,55 @@ flowchart TB
 
 ### 7.2 sidecar-sdk（Bun 侧，PR3）
 
-服务对象是 **sidecar 后端进程**，不是页面。把 pi-harness 入口里与 pi 无关的机制（LineWriter 序列化写 + drain 背压、readStdin 分帧 + 超限丢弃、shutdown 编排【源码】`pi-harness/src/main.ts:23-150`；hello 应答在 mux【源码】`mux.ts:317-320`）抽成 SDK：
+服务对象是 **sidecar 后端进程**，不是页面。把 pi-harness 入口里与 pi 无关的机制（LineWriter 序列化写 + drain 背压、stdin 分帧 + 超限丢弃 + EOF 尾、hello 握手编排、shutdown、信号接线）抽成 SDK【源码】`framework/sidecar-sdk/src/{index,line-writer,stdin}.ts`（机制原在 `pi-harness/src/run.ts`，PR3 迁入 SDK；hello 应答内容字段由应用供，pi 的 piVersion 归 pi 语义）。
 
 ```ts
 export interface SidecarHostOptions {
   appId: string;
-  protocolVersion: number;
-  controlRoute?: string;              // 应用控制路由，缺省 "/process"
-  appVersion?: string;                // hello 应答附带的应用版本字段（可选）
+  protocolVersion: number;            // hello 应答的框架字段，SDK 盖戳
+  controlRoute?: string;              // 缺省 "/process"；驱动入站识别 + hello 出站信封（对齐 C++ SidecarSpec）
+  hello?: () => Record<string, unknown>;  // hello 应答的应用内容字段（如 {piVersion}），SDK 拼键序
+  log?: (line: string) => void;       // 缺省 console.error 带 [appId]；日志走 stderr 是约定不是 op
+  stdin?: AsyncIterable<Uint8Array>;  // 缺省 Bun.stdin.stream()；测试注入
+  stdout?: LineWriterOutput;          // 缺省 process.stdout；测试注入
+  exit?: (code: number) => void;      // 缺省 process.exit；测试注入
+  onCleanup?: () => void | Promise<void>;  // shutdown 时应用清理（flush 前 await）
+  maxFrameBytes?: number;             // 缺省 32 MiB
 }
 export function createSidecarHost(opts: SidecarHostOptions): SidecarHost;
 export interface SidecarHost {
-  handleLine(line: string): void;     // 分帧 + hello 应答编排（内容由应用提供）+ /host 框架 op + 应用 op 回调
-  onAppControl(cb: (payload: unknown) => void): void;
-  write(route: string, letter: string): Promise<void>;   // 序列化 + 背压
-  pushMetric(name: string, labels: Record<string, string>, value: number): void;  // /host metrics
-  shutdown(code: number): Promise<void>;                 // flush 后 exit；日志走 stderr 是约定不是 op
+  start(): void;                      // stdin 分帧循环 + 信号接线
+  handleLine(line: string): void;     // \r 修剪 + 跳空行 + 按 controlRoute 识别 + hello 编排 + 应用回调
+  onAppControl(cb: (letter: string) => void): void;   // 非 hello 控制信纸原样交应用（SDK 不解释词汇）
+  onSessionLine(cb: (sessionId: string, letter: string) => void): void;
+  write(route: string, letter: string): Promise<void>;   // 序列化 + 背压，本行写完 resolve
+  writeLine(framedLine: string): void;                   // 已带信封的行（应用 emit 接缝，只串行写）
+  shutdown(code: number): Promise<void>;                 // 幂等：清理 → flush → exit
 }
 ```
 
-pi-harness 迁移后：main.ts 剩「createSidecarHost + Mux 装配 + 信号接线」，mux.ts（会话路由/控制面/镜像/活动快照/业务计数）整体留应用侧。`script/stub-pi-harness.mjs` 与 scripted 桩**不改**——线协议逐字保持是 PR3 的验收前提。`getSettings()` 不入 SDK（op 已移出 v1，§5.2）。
+pi-harness 迁移后：`run.ts` 剩「createSidecarHost + Mux 装配」，mux.ts（会话路由/控制面/镜像/活动快照/业务计数）整体留应用侧。`script/stub-pi-harness.mjs` 与 scripted 桩**不改**——线协议逐字保持是 PR3 的验收前提。`getSettings()` 不入 SDK（op 已移出 v1，§5.2）。**pushMetric（/host metrics）不在本 SDK 面**：宿主 /host 拦截与 MetricsBus 随 PR-M1 落地，API 未经消费验证不先发（§11.4，评审 th_4RHEHP）。
 
 ### 7.3 web-sdk（页面侧，PR3）
 
 统一 pi-app `src/bridge/qwebchannel.ts` 与 codespace-app `src/bridge/*` 的重复连接代码（评审 diff 确认两份 `loadQWebChannelScript` 与 `connectChannel` 函数体完全相同）：
 
 ```ts
-export async function connectBridge<T extends object>(channelId: string): Promise<T>;
-export function subscribe(signal: QtSignal, cb: (...args: unknown[]) => void): () => void;
+// adapt 接缝：真桥原始对象 → 应用专有桥面（dev 夹具产物同形）
+export async function connectBridge<T extends object>(channelId: string, adapt?: (raw: unknown) => T): Promise<T>;
+export function subscribe(signal: QtSignal, ...args: unknown[]): () => void;  // 全参派发，涵盖首参包装与双参
 export interface SheetBridgeClient { dark: boolean; title: string; }   // 与收窄后的基类对齐
 export function connectShellApi(): Promise<ShellApiClient>;
-// dev 假桥：策略参数化，不统一行为（评审 P2）
+// dev 假桥：策略参数化，不统一行为（评审 P2）；dev 可空（null=生产无夹具）
 export type DevFallbackPolicy = "transport-missing" | "dev-connect-failure";
-export function connectWithDevFallback<T>(
-  channelId: string, dev: () => Promise<T>, policy: DevFallbackPolicy): Promise<T>;
+export function connectWithDevFallback<T extends object>(
+  channelId: string, dev: (() => Promise<T>) | null, policy: DevFallbackPolicy,
+  adapt?: (raw: unknown) => T): Promise<T>;
 ```
 
-**dev 降级语义是行为决策，两应用各保现状**：pi-app 只在 transport 缺失时降级（`window.qt?.webChannelTransport` 分支【源码】`pi-app/src/store/sessions.ts:1024-1033`），codespace 在 DEV 下连接失败也降级（`codespace-app/src/bridge/connect.ts:9-19`）。统一成后者会让 pi-app 的真实连接失败被假桥吞掉——SDK 提供两种策略，应用自选，PR3 行为保持。
+**dev 降级语义是行为决策，两应用各保现状**：pi-app 只在 transport 缺失时降级（`window.qt?.webChannelTransport` 分支【源码】`pi-app/src/store/sessions.ts` doBindBridgeFromHost），codespace 在 DEV 下连接失败也降级（`codespace-app/src/bridge/connect.ts`）。统一成后者会让 pi-app 的真实连接失败被假桥吞掉——SDK 提供两种策略，应用自选，PR3 行为保持。生产无夹具时 transport-missing 维持 connectBridge 异步 reject 原路径（错误时序保持）。
 
-pi-app 的 SessionBridge 专有面（send/lineReceived/bootState/activity/失败信号）与 codespace 的 request/response 面留在各应用，经 `connectBridge<SessionBridge>` 泛型接入。页面 SDK 不含 sidecar 协议——桥即地址的纪律不变。
+pi-app 的 SessionBridge 专有面（send/lineReceived/bootState/activity/失败信号）与 codespace 的 request/response 面留在各应用，经 `adapt` 接缝接入。页面 SDK 不含 sidecar 协议、零运行时依赖（只吃 DOM，评审 th_ENC4M0）——桥即地址的纪律不变。
 
 ### 7.4 QuickJS 面（thinking / mermaid）：不发 Bun SDK
 
@@ -776,7 +786,7 @@ SettingsWindow 按 AppRegistry.settingsSections() 列分区；字段变更 → S
 ### 11.3 PR3「SDK 固化」（重构 + 收口）
 
 - `framework/sidecar-sdk/` + `framework/web-sdk/`；workspaces 加 `framework/*`；根链同步。
-- pi-harness main.ts 换用 sidecar-sdk（mux 留应用侧）；pi-app / codespace-app 桥连接换用 web-sdk（**dev 降级策略参数化，两应用语义各保现状**）。
+- pi-harness run.ts 换用 sidecar-sdk（mux 留应用侧）；pi-app / codespace-app 桥连接换用 web-sdk（**dev 降级策略参数化，两应用语义各保现状**）。
 - 验收：stub/scripted 桩零改动下 selftest-all 全绿；`bun test && bun run typecheck`（含三段前端 typecheck）全绿；`bun run smoke:dist` 绿。
 
 ### 11.4 PR-M1「监视器首纵切片」（指标面随消费方同 PR 交付，二轮 P1-3）

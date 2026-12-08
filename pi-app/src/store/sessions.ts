@@ -41,7 +41,8 @@ import {
   type UserSelectQuote,
   type ZuJsonAgentSessionEvent,
 } from "@steer/pi-contracts";
-import { connectSessionBridge } from "../bridge/qwebchannel";
+import { connectWithDevFallback } from "@steer/web-sdk";
+import { adaptSessionBridge } from "../bridge/qwebchannel";
 import type { BootState, SessionBridge } from "../bridge/types";
 import { RpcClient, RpcFailure } from "../rpc/client";
 import { loadSessionLoadout, resetLoadoutRequests, sessionLoadouts } from "./loadout";
@@ -1008,7 +1009,9 @@ function patchTranscript(id: string, reduce: (state: TranscriptState) => Transcr
  * 且不在宿主里时走开发夹具（dev.ts 整棵只在 DEV 分支动态 import，生产构建
  * 摇掉）；其余维持原路径——连接器在 qwebchannel.js 加载失败后 reject，
  * bridgeError 由那个异步失败来报（不在宿主里的同步检查会过早覆盖
- * bridgeError，app.test.tsx 的 bridge-error 断言依赖这个时序）。 */
+ * bridgeError，app.test.tsx 的 bridge-error 断言依赖这个时序）。
+ * 降级策略 transport-missing（web-sdk，§7.3）：仅 transport 缺失时降假桥，
+ * 真实连接失败原样上报——与 codespace 的 dev-connect-failure 各保现状。 */
 /** StrictMode 下 useBindOnce 的 effect 双跑会并发调两次：in-flight 门让并发
  * 调用共享同一次绑定（快照两连发与 open 只走一遍，dev 夹具 stderr 不再两份） */
 let bindInFlight: Promise<void> | null = null;
@@ -1022,14 +1025,16 @@ export function bindBridgeFromHost(): Promise<void> {
 
 async function doBindBridgeFromHost(): Promise<void> {
   try {
-    let bridge: SessionBridge;
-    if (window.qt?.webChannelTransport) {
-      bridge = await connectSessionBridge();
-    } else if (import.meta.env.DEV) {
-      bridge = await (await import("../bridge/dev")).connectDevBridge();
-    } else {
-      bridge = await connectSessionBridge();
-    }
+    const bridge = await connectWithDevFallback<SessionBridge>(
+      "piSession",
+      // DEV 才有夹具（动态 import 整棵在生产构建摇掉）；null = 生产无降级，
+      // transport 缺失时连接器异步 reject，维持原错误时序
+      import.meta.env.DEV
+        ? async () => (await import("../bridge/dev")).connectDevBridge()
+        : null,
+      "transport-missing",
+      adaptSessionBridge,
+    );
     bindBridge(bridge);
     bridgeError.value = null;
   } catch (failure) {

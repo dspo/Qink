@@ -9,45 +9,18 @@
  * openSubagentSheet 无操作并留一行 console.info——浏览器里没有系统默认应用可调，
  * 也没有页签可开：页签是宿主的概念，window.open 开不出一个只读镜像会话（它不是一个 URL）。
  *
- * 每次动作都现取一次 shell 对象：通道连接在 qwebchannel.ts 里缓存，这里多一次
+ * 每次动作都现取一次 shell 对象：通道连接在 @steer/web-sdk 里缓存，这里多一次
  * 属性读取的代价可以忽略；不缓存「没有 shell」是给降级环境留后路（宿主晚补）
  * 也让测试能在同一进程里切换两种环境。
  */
-import { connectChannel } from "./qwebchannel";
+import { connectShellApi, type ShellApiClient } from "@steer/web-sdk";
 
-/** 宿主 ShellBridge 的 QWebChannel 形状（方法名与 Q_INVOKABLE 一一对应）；
- * openFileInBrowser 与 openSubagentSheet 后到（前者 visualize 卡、后者名册行），
- * 旧宿主可以没有 */
-interface QtShellObject {
-  openExternal(url: string): void;
-  openFile(path: string): void;
-  openBrowserSheet(url: string): void;
-  closeSheet(): void;
-  openFileInBrowser?(path: string): void;
-  /** 开（或聚焦）一条子代理运行的只读页签：页面只递 captainId / runId 两段与标题，
-   * 镜像地址由宿主自己拼（ShellStore.openSubsessionSheet） */
-  openSubagentSheet?(captainId: string, runId: string, title: string): void;
-  /** 聚焦一个待答会话的页签（issue_14 注意力 toast 的点击动作）：页面只递
-   * 会话 uuid，开容器/活页签/ask 跳转全在宿主（ShellStore.focusSessionSheet） */
-  focusSession?(sessionId: string): void;
-}
-
-/** 取外壳通道对象：连接失败或通道里没有形状完整的 shell 对象都算没有。
- * 必须的三个方法是通道原有的；可选成员不在判据里——旧宿主的通道照常可用 */
-async function shell(): Promise<QtShellObject | null> {
+/** 取外壳通道对象：连接失败或通道里没有形状完整的 shell 对象都算没有
+ * （形状判据在 web-sdk 的 connectShellApi：必须的四个方法是通道原有的；
+ * 可选成员不在判据里——旧宿主的通道照常可用） */
+async function shell(): Promise<ShellApiClient | null> {
   try {
-    const objects = await connectChannel();
-    const raw = objects.shell as Partial<QtShellObject> | undefined;
-    if (
-      !raw ||
-      typeof raw.openExternal !== "function" ||
-      typeof raw.openFile !== "function" ||
-      typeof raw.openBrowserSheet !== "function" ||
-      typeof raw.closeSheet !== "function"
-    ) {
-      return null;
-    }
-    return raw as QtShellObject;
+    return await connectShellApi();
   } catch {
     return null;
   }

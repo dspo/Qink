@@ -1,0 +1,5 @@
+# web-sdk 的 bun test 配置：连接机制需要 DOM，经 preload 注册 happy-dom
+# （镜像 pi-app/bunfig.toml）。根链的 test:web-sdk 单独起进程跑本包，
+# DOM 全局不会泄漏给其他包的测试。
+[test]
+preload = ["./src/test-dom.ts"]
