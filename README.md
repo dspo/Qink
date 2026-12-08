@@ -144,11 +144,15 @@ contracts/           前端与后端共享的线协议类型与分帧函数（@s
 pty/                 zu CLI 的 PTY 中继（@steer/pty，Bun 平台能力层：bun:ffi + bun:cc 运行时
                     C shim，产品消费面 pty/src/index.ts；Qt 侧真正的集成终端在
                     src/backend/terminal/）
+markdown/            Markdown 渲染管线包（@steer/markdown，对话与 codespace 统一 UX 基座；
+                    宿主注入见 markdown/src/host.ts，成员许可台账见 markdown/README.md）
 pi-harness/          Pi 会话后端 sidecar：复用器、runtime、信任判定、入口；产物 dist/ 不入库
 pi-app/              会话页前端（React + TypeScript + Vite + Tailwind，经 QWebChannel 桥说话；
                     产物 dist/ 由 CMake 接线打进 qrc，不入库）
 codespace-app/       代码空间前端（React + Vite，CM6 编辑器；产物 dist/ 同上）
-package.json         Bun workspaces（contracts、pty、pi-harness、pi-app、codespace-app、
+package.json         Bun workspaces（contracts、pty、markdown、pi-harness、pi-app、codespace-app、
+                    framework/protocol、framework/sidecar-sdk、framework/web-sdk）与脚本，
+                    依赖锁定在 bun.lock
                     framework/protocol、framework/sidecar-sdk、framework/web-sdk）与脚本，
                     依赖锁定在 bun.lock
 docs/                设计文档：pi-harness 集成（入口 docs/README.md）、

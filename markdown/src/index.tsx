@@ -4,9 +4,10 @@
  * 任务列表、脚注、alerts）+ 公式 + mermaid/svg 围栏；`options.streaming`
  * 时半开语法按闭合显示；块级 memo——追加文本时没变的块保持 DOM 身份，
  * 只有末尾正在增长的块重渲染（markdown.markdown.test.tsx 有证明）。
- * 链接页面自己不导航：默认走 openLink（单击集成浏览器新页签、主修饰键系统
- * 默认浏览器、危险 scheme 拒绝，issue_3）——契约钉在组件层，用户横幅/回复/
- * 思考泳道等全挂载面一次生效；调用方给 onLinkPress 则只上报（覆盖默认）。
+ * 链接页面自己不导航：缺省走宿主配置的 openLink（configureMarkdownHost：
+ * pi-app 接桥单击集成浏览器新页签、主修饰键系统默认浏览器、危险 scheme
+ * 拒绝）——契约钉在宿主配置层，用户横幅/回复/思考泳道等全挂载面一次
+ * 生效；调用方给 onLinkPress 则只上报（覆盖默认）。
  */
 import {
   memo,
@@ -14,12 +15,11 @@ import {
   useEffect,
   useMemo,
   useRef,
+  useSyncExternalStore,
   type CSSProperties,
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
 } from "react";
-import { useSignal } from "@preact/signals-react";
-import { openLink } from "../bridge/open-link";
 import {
   highlighterReady,
   lazyLibsEnabled,
@@ -29,8 +29,15 @@ import {
   type MarkdownClasses,
   type MarkdownStyles,
 } from "./render";
-// mermaid 的主题跟随外壳（store 的 dark signal；markdown 不自读系统偏好）
-import { dark } from "../store/sessions";
+import { markdownOpenLink, markdownThemeSource } from "./host";
+
+/**
+ * highlighterReady 信号的 store 形状（useSyncExternalStore 直读包内信号；
+ * 引用恒稳，包因此不背任何响应式库）。
+ */
+const subscribeHighlighter = (onStoreChange: () => void): (() => void) =>
+  highlighterReady.subscribe(onStoreChange);
+const getHighlighterSnapshot = (): boolean => highlighterReady.value;
 
 /**
  * mermaid 渲染的串行队列：mermaid 的配置是模块级单例（initialize 改的是
@@ -70,12 +77,8 @@ export interface MarkdownProps {
   streamingCaret?: ReactNode;
   /** 代码块要不要显示横向滚动条（属性面保留；本实现默认无滚动条） */
   codeBlockScrollbar?: boolean;
-  /** 已废弃、实现忽略（全仓无人消费）：链接行为现由组件层默认 openLink
-   * 接管（单击集成浏览器、主修饰键系统默认浏览器）；要只上报不打开，
-   * 给 onLinkPress 覆盖默认 */
-  links?: "report";
-  /** 链接被按下：报 URL 与修饰键，不打开任何东西（覆盖默认的 openLink 打开
-   * 行为；缺省时单击进集成浏览器、主修饰键进系统默认浏览器，见 open-link） */
+  /** 链接被按下：报 URL 与修饰键，不打开任何东西（覆盖宿主配置的缺省打开
+   * 行为；缺省时单击进宿主配置的 openLink，见 host.ts） */
   onLinkPress?: (event: { url: string; modifiers: Modifiers }) => void;
   /** 放行远程图片（默认关：模型来源的内容不发网络请求） */
   allowRemoteImages?: boolean;
@@ -94,8 +97,10 @@ export function Markdown(props: MarkdownProps) {
   const streaming = props.options?.streaming ?? false;
   const breaks = props.options?.breaks ?? false;
   // 高亮器就绪即重算一次：就绪前 fence 落普通 <pre>，就绪后 shiki 上色
-  // （入口 main.tsx 调 primeHighlighter，组件只订阅）
-  const highlightReady = useSignal(highlighterReady);
+  // （入口调 primeHighlighter，组件只订阅）
+  const highlightReady = useSyncExternalStore(subscribeHighlighter, getHighlighterSnapshot);
+  // mermaid 主题源（宿主配置；未配置恒 default 且不订阅）
+  const theme = useSyncExternalStore(markdownThemeSource().subscribe, markdownThemeSource().get);
   const rootRef = useRef<HTMLDivElement | null>(null);
 
   // 块缓存的键：块的源文本 + 装饰的值（部件类/样式/图片开关）。流式追加时
@@ -109,7 +114,7 @@ export function Markdown(props: MarkdownProps) {
   const rendered = useMemo(
     () =>
       blocks.map((block) => {
-        const key = `${decorKey}\u0000${highlightReady.value ? "1" : "0"}\u0000${breaks ? "b" : "s"}\u0000${block.source}`;
+        const key = `${decorKey}\u0000${highlightReady ? "1" : "0"}\u0000${breaks ? "b" : "s"}\u0000${block.source}`;
         const cached = cache.current.get(key);
         if (cached !== undefined) return cached;
         if (cache.current.size > 1024) cache.current.clear();
@@ -118,7 +123,7 @@ export function Markdown(props: MarkdownProps) {
         return html;
       }),
     // highlightReady 变化也要重算（fence 的高亮与它有关，走缓存反而错）
-    [blocks, decorKey, highlightReady.value, breaks],
+    [blocks, decorKey, highlightReady, breaks],
   );
 
   // 未画出的 mermaid 源码集合：装配 effect 的依赖。流式期间别的块在长，
@@ -133,7 +138,8 @@ export function Markdown(props: MarkdownProps) {
   );
 
   // 链接事件委托在根上，preventDefault 拦下页面自身导航：调用方给了
-  // onLinkPress 就只上报；缺省走 openLink（组件层默认，全挂载面一次生效）。
+  // onLinkPress 就只上报；缺省走宿主配置的 openLink（configureMarkdownHost，
+  // 全挂载面一次生效）。
   // 键盘可达：消毒后锚点保留 href，原生可聚焦，Enter 产生的 click 同样冒泡
   // 到这里——单击语义对鼠标与键盘一致。
   const onClick = useCallback(
@@ -154,10 +160,10 @@ export function Markdown(props: MarkdownProps) {
           },
         });
       } else {
-        // 默认打开走原始键位：平台判别在 open-link 内做（mac 认 ⌘、
+        // 默认打开走原始键位：平台判别在宿主 openLink 实现内做（mac 认 ⌘、
         // Linux/Win 认 Ctrl）。若在此把 ⌘ 融进 control，Linux/Win 的
         // Meta+单击会被误判成主修饰键而进系统浏览器
-        void openLink(url, { control: event.ctrlKey, meta: event.metaKey });
+        void markdownOpenLink(url, { control: event.ctrlKey, meta: event.metaKey });
       }
     },
     [props.onLinkPress],
@@ -172,7 +178,6 @@ export function Markdown(props: MarkdownProps) {
     if (!lazyLibsEnabled()) return;
     const root = rootRef.current;
     if (!root || !mermaidSources) return;
-    const theme = dark.value ? "dark" : "default";
     const slots = Array.from(root.querySelectorAll<HTMLElement>(".md-fence-mermaid")).filter(
       (slot) =>
         (slot.dataset.rendered !== "1" && slot.querySelector("pre") !== null) ||
@@ -219,8 +224,8 @@ export function Markdown(props: MarkdownProps) {
       cancelled = true;
     };
     // 装饰变了（部件样式换了）块会重渲染，已画的图回到占位，要重画；
-    // dark 变了走上面的「主题对不上」分支重画
-  }, [mermaidSources, decorKey, highlightReady.value, dark.value]);
+    // 主题变了走上面的「主题对不上」分支重画
+  }, [mermaidSources, decorKey, highlightReady, theme]);
 
   // 换行契约（组件级，一次声明全挂载面生效）：不可断行长 token（URL、长哈希、
   // 行内代码）必须在挂载面内折行——用户横幅/回复/思考泳道共用本根，缺这条时
@@ -249,3 +254,15 @@ export function Markdown(props: MarkdownProps) {
     </div>
   );
 }
+
+// --- 包根导出面（消费契约；三档分层见包 exports 表） ---
+// 根（消费）：组件、部件类型、宿主配置、primeHighlighter、registerFence
+//           （设计上的扩展缝，async 渲染器如 A2UI 走它）。
+// ./pipeline（高级用法）：parseBlocks/renderBlockHtml/closeStreaming/fenceLanguage/
+//           sanitizeHtml/svgImageMarkup——消毒/切块/流式补全的实现细节，包内
+//           由 render.ts 与测试使用，不进消费面。
+// ./testing：bindPurifierToWindow / setLazyLibsEnabled（仅测试）。
+
+export { configureMarkdownHost } from "./host";
+export type { MarkdownHostConfig, MarkdownTheme, MarkdownThemeSource } from "./host";
+export { primeHighlighter, registerFence } from "./render";

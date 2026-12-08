@@ -23,6 +23,12 @@ async function readSource(rel: string): Promise<string> {
   return Bun.file(join(srcDir, rel)).text();
 }
 
+/** 包内文件直读（@steer/markdown 源树：pi-app/src → 仓根下 markdown/） */
+async function cssFlatFromPackage(rel: string): Promise<string> {
+  const text = await Bun.file(join(srcDir, "../../markdown", rel)).text();
+  return text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\s+/g, "");
+}
+
 /** 去注释 + 收空白后的样式表文本：断言规则形状，不受排版影响 */
 async function cssFlat(rel: string): Promise<string> {
   const text = await readSource(rel);
@@ -65,7 +71,7 @@ describe("theme.css：loadout 行内控件的点击反馈（issue_3）", () => {
 
 describe("markdown.css：正文链接的点击反馈（issue_3）", () => {
   test(".md-root a 有 hover/active 透明度（下划线常显是持久 affordance）", async () => {
-    const css = await cssFlat("markdown/markdown.css");
+    const css = await cssFlatFromPackage("src/markdown.css");
     expect(css).toContain(".md-roota:hover{opacity:0.8;}");
     expect(css).toContain(".md-roota:active{opacity:0.7;}");
   });

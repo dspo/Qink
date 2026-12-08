@@ -1,0 +1,4 @@
+# 包内组件测试需要 DOM：经 preload 注册（照 pi-app 现行收口——happy-dom 全局 +
+# 关延迟大库 + DOMPurify 换 jsdom window，见 src/test-preload.ts）
+[test]
+preload = ["./src/test-preload.ts"]

@@ -6,6 +6,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { cleanup, render } from "@testing-library/react";
 import { Markdown } from "./index";
+import { configureMarkdownHost } from "./host";
 import { closeStreaming, parseBlocks, registerFence, renderBlockHtml, sanitizeHtml, svgImageMarkup, toSvgDocument } from "./render";
 
 beforeEach(() => {
@@ -368,111 +369,65 @@ describe("换行契约", () => {
     expect(container.querySelector<HTMLElement>(".md-root")!.style.overflowWrap).toBe("normal");
   });
 });
-
-describe("链接打开（组件层默认，issue_3）", () => {
-  // 通道夹具照 shell.test.ts / open-link.test.ts 同款：离开本 describe 时
-  // 还原现场，不泄漏给别的用例与文件
-  const objects: Record<string, unknown> = {};
-  let calls: Array<[string, string]> = [];
-  const realQWebChannel = window.QWebChannel;
-  const realPlatform = Object.getOwnPropertyDescriptor(window.navigator, "platform");
-
-  function setPlatform(value: string): void {
-    Object.defineProperty(window.navigator, "platform", { value, configurable: true });
-  }
+describe("链接缺省打开（宿主配置）", () => {
+  // 包内断言委托语义：组件把单击交给宿主配置的 openLink（原始键位、不改写）。
+  // scheme 白名单/危险拒绝/平台分派是宿主实现的职责——pi-app 侧走真桥 +
+  // QWebChannel 夹具的矩阵见 pi-app/src/markdown-host.test.tsx。
+  type Call = [string, { control: boolean; meta: boolean }];
+  let calls: Call[] = [];
 
   beforeEach(() => {
     calls = [];
-    objects.shell = {
-      openExternal: (url: string) => calls.push(["openExternal", url]),
-      openFile: () => {},
-      openBrowserSheet: (url: string) => calls.push(["openBrowserSheet", url]),
-      closeSheet: () => {},
-    };
-    window.QWebChannel = (_transport, onReady) => {
-      onReady({ objects });
-    };
-    window.qt = { webChannelTransport: {} };
-    setPlatform("Linux x86_64");
+    configureMarkdownHost({
+      openLink: (url, modifiers) => {
+        calls.push([url, modifiers]);
+      },
+    });
   });
 
   afterEach(() => {
-    if (realQWebChannel) window.QWebChannel = realQWebChannel;
-    else delete window.QWebChannel;
-    delete window.qt;
-    delete objects.shell;
-    if (realPlatform) Object.defineProperty(window.navigator, "platform", realPlatform);
-    else delete (window.navigator as { platform?: string }).platform;
+    configureMarkdownHost({ openLink: () => undefined });
     cleanup();
   });
-
-  /** 冲刷微任务队列：openLink → shell → connectChannel 是多拍 async 链 */
-  function flush(): Promise<void> {
-    return new Promise((resolve) => setTimeout(resolve, 0));
-  }
 
   function press(anchor: Element, init: MouseEventInit = {}): void {
     anchor.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, ...init }));
   }
 
-  test("缺省 onLinkPress：单击 http(s) → 集成浏览器（openBrowserSheet）", async () => {
+  test("宿主已配置：单击委托宿主 openLink，原始键位不融合", async () => {
     const { container } = render(<Markdown markdown="[链接](https://example.invalid/x)" />);
     press(container.querySelector("a")!);
-    await flush();
-    expect(calls).toEqual([["openBrowserSheet", "https://example.invalid/x"]]);
+    expect(calls).toEqual([["https://example.invalid/x", { control: false, meta: false }]]);
   });
 
-  test("mac ⌘+单击 → 系统默认浏览器（openExternal）", async () => {
-    setPlatform("MacIntel");
+  test("修饰键原样上报：Meta+单击不融进 control（平台分派归宿主）", async () => {
+    // 回归防护：包内若做融合语义（control = Ctrl 或 ⌘），宿主桥（pi-app）
+    // 在 Linux/Win 的 Meta(Win)+单击会被误判成主修饰键而进系统浏览器
     const { container } = render(<Markdown markdown="[链接](https://example.invalid/x)" />);
     press(container.querySelector("a")!, { metaKey: true });
-    await flush();
-    expect(calls).toEqual([["openExternal", "https://example.invalid/x"]]);
+    expect(calls).toEqual([["https://example.invalid/x", { control: false, meta: true }]]);
   });
 
-  test("Linux Ctrl+单击 → 系统默认浏览器", async () => {
-    const { container } = render(<Markdown markdown="[链接](https://example.invalid/x)" />);
-    press(container.querySelector("a")!, { ctrlKey: true });
-    await flush();
-    expect(calls).toEqual([["openExternal", "https://example.invalid/x"]]);
-  });
-
-  test("Linux Meta+单击不算主修饰键：原始键位进 openLink，仍 integrated", async () => {
-    // 回归防护：若把 nsh 融合语义（control = Ctrl 或 ⌘）喂给 openLink，
-    // Linux/Win 的 Meta(Win)+单击会被误判成 Ctrl 而进系统浏览器
-    const { container } = render(<Markdown markdown="[链接](https://example.invalid/x)" />);
-    press(container.querySelector("a")!, { metaKey: true });
-    await flush();
-    expect(calls).toEqual([["openBrowserSheet", "https://example.invalid/x"]]);
-  });
-
-  test("mailto: 单击 → 系统默认处理，不进集成浏览器", async () => {
-    const { container } = render(<Markdown markdown="[写信](mailto:a@example.invalid)" />);
-    press(container.querySelector("a")!);
-    await flush();
-    expect(calls).toEqual([["openExternal", "mailto:a@example.invalid"]]);
-  });
-
-  test("危险 href（DOM 被改写/mermaid 产物）与相对引用：拒绝，零动作", async () => {
+  test("危险 href（DOM 被改写/mermaid 产物）同样委托：拒绝职责在宿主实现", async () => {
     const { container } = render(<Markdown markdown="[相对](./a.md)" />);
     const anchor = container.querySelector("a")!;
     press(anchor);
-    // 模拟消毒后 DOM 被改写进危险 scheme：委托层照拒（open-link 的第一道闸）
+    // 模拟消毒后 DOM 被改写进危险 scheme：委托层不判 scheme（pi-app 桥的
+    // 第一道闸在宿主 openLink 内），三次全部交给宿主，由宿主拒绝
     anchor.setAttribute("href", "javascript:alert(1)");
     press(anchor);
     anchor.setAttribute("href", "data:text/html,x");
     press(anchor, { metaKey: true });
-    await flush();
-    expect(calls).toHaveLength(0);
+    expect(calls).toHaveLength(3);
+    expect(calls[2]![0]).toBe("data:text/html,x");
   });
 
-  test("onLinkPress 覆盖默认：只上报，不经通道打开任何东西", async () => {
+  test("onLinkPress 覆盖宿主缺省：只上报，不经宿主 openLink", async () => {
     let seen: string | undefined;
     const { container } = render(
       <Markdown markdown="[链接](https://example.invalid/x)" onLinkPress={(event) => (seen = event.url)} />,
     );
     press(container.querySelector("a")!);
-    await flush();
     expect(seen).toBe("https://example.invalid/x");
     expect(calls).toHaveLength(0);
   });
@@ -487,7 +442,12 @@ describe("链接打开（组件层默认，issue_3）", () => {
     anchor.focus();
     expect(document.activeElement).toBe(anchor);
     press(anchor);
-    await flush();
-    expect(calls).toEqual([["openBrowserSheet", "https://example.invalid/x"]]);
+    expect(calls).toHaveLength(1);
+  });
+
+  test("宿主未配置：点击不抛错（FALLBACK 降级，warn 一次）", async () => {
+    configureMarkdownHost({ openLink: () => undefined });
+    const { container } = render(<Markdown markdown="[链接](https://example.invalid/x)" />);
+    expect(() => press(container.querySelector("a")!)).not.toThrow();
   });
 });

@@ -7,8 +7,13 @@
  */
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import { JSDOM } from "jsdom";
-import { bindPurifierToWindow, setLazyLibsEnabled } from "./markdown/render";
+import { bindPurifierToWindow, setLazyLibsEnabled } from "@steer/markdown/testing";
+import { configureMarkdownHost } from "@steer/markdown";
+import { openLink } from "./bridge/open-link";
 
 GlobalRegistrator.register();
 setLazyLibsEnabled(false);
 bindPurifierToWindow(new JSDOM("").window);
+// 与 main.tsx 入口同款宿主接线（测试环境 = 生产接线镜像；包内链接缺省
+// 行为走真桥，与运行时一致）
+configureMarkdownHost({ openLink });

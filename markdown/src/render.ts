@@ -19,6 +19,7 @@
  * mermaid 的产物是另一回事：库在 strict 级别自己处理标签与链接，按生态的
  * 通行做法直接内联（见 index.tsx 的装配）。
  */
+/// <reference path="./third-party.d.ts" />
 import MarkdownIt, { type MarkdownIt as MarkdownItInstance } from "markdown-it";
 import DOMPurifyDefault from "dompurify";
 import type { CSSProperties } from "react";

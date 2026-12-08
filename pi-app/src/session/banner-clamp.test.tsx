@@ -10,7 +10,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { join } from "node:path";
 import { BannerClamp } from "./banner-clamp";
-import { Markdown } from "../markdown";
+import { Markdown } from "@steer/markdown";
 import { setLocale } from "../ui/i18n";
 
 const LONG = Array.from({ length: 30 }, (_, i) => `第 ${i + 1} 行`).join("\n");

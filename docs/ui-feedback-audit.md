@@ -99,7 +99,7 @@ A=active/pressed 响应；「修复」列为本 PR 处置。
 | 17 | 上下文面板类别行/再显示 | src/session/context-composition-panel.tsx:244,285 | F1：无 active | 加 `active:opacity-70` |
 | 18 | 队列 DockButton accent 态 | src/session/composer/bars/queue.tsx:50 | F1：accent 分支无 hover/active | 加 `hover:bg-accent/80 active:opacity-70` |
 | 19 | 队列条目文字编辑入口 | src/session/composer/bars/queue.tsx:125 | F1：无 active（hover:underline 不影响布局） | 加 `active:opacity-70` |
-| 20 | markdown 正文链接 | src/markdown/markdown.css `.md-root a` | F1：无 hover/active（下划线常显是持久 affordance） | 加 `:hover{opacity:.8}` `:active{opacity:.7}` |
+| 20 | markdown 正文链接 | markdown/src/markdown.css（跨包 @steer/markdown）`.md-root a` | F1：无 hover/active（下划线常显是持久 affordance） | 加 `:hover{opacity:.8}` `:active{opacity:.7}` |
 
 ### 2.3 登记不改（另分支在修键盘道，视觉面结论）
 

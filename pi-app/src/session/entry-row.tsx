@@ -16,7 +16,7 @@ import { Glyph, reduceMotion } from "../ui/glyphs";
 import { SHEET_FONT, SHEET_MONO } from "../ui/fonts";
 import { K, t } from "../ui/i18n";
 import { token } from "../ui/tokens";
-import { Markdown, type MarkdownStyles } from "../markdown";
+import { Markdown, type MarkdownStyles } from "@steer/markdown";
 import { entryText, type Entry } from "../store/transcript";
 import { imageDataUri } from "./attachments";
 import { ImageLightbox } from "./image-lightbox";

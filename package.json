@@ -5,6 +5,7 @@
   "workspaces": [
     "contracts",
     "pty",
+    "markdown",
     "pi-harness",
     "pi-app",
     "codespace-app",
@@ -16,11 +17,12 @@
     "build:pi-app": "cd pi-app && bun run build",
     "build:codespace": "cd codespace-app && bun run build",
     "smoke:dist": "cd pi-harness && bun run smoke:dist",
-    "test": "bun test \"$PWD/pty\" \"$PWD/pi-harness\" \"$PWD/contracts\" \"$PWD/script\" \"$PWD/framework/protocol\" \"$PWD/framework/sidecar-sdk\" && bun run test:web-sdk && bun run test:pi-app && bun run test:codespace",
+    "test": "bun test \"$PWD/pty\" \"$PWD/pi-harness\" \"$PWD/contracts\" \"$PWD/script\" \"$PWD/framework/protocol\" \"$PWD/framework/sidecar-sdk\" && bun run test:web-sdk && bun run test:markdown && bun run test:pi-app && bun run test:codespace",
     "test:web-sdk": "cd framework/web-sdk && bun test",
+    "test:markdown": "cd markdown && bun test",
     "test:pi-app": "cd pi-app && bun test",
     "test:codespace": "cd codespace-app && bun test",
-    "typecheck": "cd framework/protocol && bun run typecheck && cd ../sidecar-sdk && bun run typecheck && cd ../web-sdk && bun run typecheck && cd ../../contracts && bun run typecheck && cd ../pty && bun run typecheck && cd ../pi-harness && bun run typecheck && cd ../pi-app && bun run typecheck && cd ../codespace-app && bun run typecheck && cd .. && bun run typecheck:bundle",
+    "typecheck": "cd framework/protocol && bun run typecheck && cd ../sidecar-sdk && bun run typecheck && cd ../web-sdk && bun run typecheck && cd ../../contracts && bun run typecheck && cd ../pty && bun run typecheck && cd ../markdown && bun run typecheck && cd ../pi-harness && bun run typecheck && cd ../pi-app && bun run typecheck && cd ../codespace-app && bun run typecheck && cd .. && bun run typecheck:bundle",
     "typecheck:bundle": "tsc --noEmit -p script/bundle",
     "dev:pi-app": "cd pi-app && bun run dev:all",
     "conformance": "bun script/conformance.mjs"

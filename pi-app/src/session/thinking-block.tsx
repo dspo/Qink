@@ -19,7 +19,7 @@
 import { signal } from "@preact/signals-core";
 import { If, Text, View } from "../ui/nsh";
 import { Collapsible } from "../ui/collapsible";
-import { Markdown } from "../markdown";
+import { Markdown } from "@steer/markdown";
 import { SHEET_FONT, SHEET_MONO } from "../ui/fonts";
 import { token } from "../ui/tokens";
 import { K, t } from "../ui/i18n";

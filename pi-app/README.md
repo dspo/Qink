@@ -53,9 +53,7 @@ pi-app/
    ├─ ui/i18n.ts              K + t() 模型（zh-CN/en，扁平键 app.session.*）
    ├─ ui/locales/             文案表（zh-CN 源语言 + en）
    ├─ ui/reactive.ts          useReactive()：组件读 signal 的订阅基座（见对照表）
-   ├─ markdown/render.ts      markdown-it 管线：消毒、部件装饰、fence 注册表、shiki、流式补全
-   ├─ markdown/index.tsx      Markdown 组件（属性面对齐 nsh TextView，块级 memo）
-   ├─ markdown/markdown.css  Markdown 的兜底排版（部件 md-* 类）
+  ├─ （markdown 渲染 → 顶层包 @steer/markdown，见 markdown/README.md）
    └─ bridge/dev.ts           开发桥：仅 DEV 分支动态 import，生产整棵摇掉
 ├─ dev/harness-server.mjs     浏览器开发夹具：WS 服务扮演宿主，驱动脚本化后端
 ├─ public/fonts/              Geist / Geist Mono 可变字体（SIL OFL，OFL.txt 同包）
@@ -138,15 +136,15 @@ TSX 近乎原样搬过来（结构、prop 名、类名字符串都保留）。�
 | `token("name")` | 同名，`ui/tokens.ts` | |
 | `locale()` / `followSystemLocale()` | 同名，`ui/i18n.ts` | |
 
-### Markdown（src/markdown/）
+### Markdown（@steer/markdown，仓库顶层 markdown/ 包）
 
 `Markdown` 组件的属性面对齐 nsh 的 `TextView`（entry-row.tsx 的用法）：
 `markdown`、`options={{ streaming }}`（半开语法按闭合显示：未闭合围栏/行内
 记号/数学块补全）、`selectable`、`classes`/`styles`（按部件：root、
 heading1–6、code、codeBlock、codeBlockCode、link、blockquote、alert…）、
-`streamingCaret`、`codeBlockScrollbar`（本实现默认无滚动条）、`links`
-（只支持 `"report"`）、`onLinkPress({ url, modifiers })`（**只上报不导航**，
-事件委托在根上 preventDefault）。
+`streamingCaret`、`codeBlockScrollbar`（本实现默认无滚动条）、
+`onLinkPress({ url, modifiers })`（**只上报不导航**，
+事件委托在根上 preventDefault；缺省打开行为由宿主 configureMarkdownHost({ openLink, theme? }) 注入，pi-app 在 main.tsx 接桥）。
 
 - 技术栈：markdown-it（`html: false`）+ GFM 表格/任务列表/脚注（内建 +
   markdown-it-task-lists / markdown-it-footnote）+ GFM alerts（仓库内小规则，
@@ -172,7 +170,7 @@ heading1–6、code、codeBlock、codeBlockCode、link、blockquote、alert…�
 - **fence 注册表**（扩展是硬要求）：
 
   ```ts
-  import { registerFence } from "./markdown/render";
+  import { registerFence } from "@steer/markdown";
   const off = registerFence("mylang", (code, lang) => `<b>受控 HTML</b>`);
   ```
 
@@ -422,19 +420,12 @@ cd pi-app && bun run typecheck && bun run build && bun run check:dist
 | @preact/signals-core | 1.14.5 | MIT | signals 与 effect |
 | @preact/signals-react | 3.12.0 | MIT | 组件订阅（经 ui/reactive.ts 的 useSignals） |
 | @steer/pi-contracts | workspace | 私有 | 线上行与 RPC 形状 |
-| markdown-it | 15.0.3 | MIT | Markdown 解析（html:false） |
-| markdown-it-task-lists | 2.1.1 | ISC（与 MIT/BSD 等价的宽松许可） | GFM 任务列表 |
-| markdown-it-footnote | 4.0.0 | MIT | 脚注 |
-| @vscode/markdown-it-katex | 1.1.2 | MIT | 公式（output: mathml） |
-| katex | 0.19.1 | MIT | TeX 排版（MathML 输出，不带字体） |
-| dompurify | 3.5.0 | Apache-2.0 OR MPL-2.0 | 消毒（双许可取 Apache-2.0） |
-| @radix-ui/react-dropdown-menu | 2.2.1 | MIT | 菜单行为（portal、碰撞避让、键盘漫游）；样式自写 |
+| @steer/markdown | workspace | 私有（第一方） | Markdown 渲染管线包（解析/消毒/围栏/高亮/mermaid 成员许可与版本见 markdown/README.md 台账） |
 | @codemirror/autocomplete | 6.20.3 | MIT | composer 补全（suggest widget、键盘道） |
 | @codemirror/commands | 6.11.1 | MIT | defaultKeymap / history / insertNewlineAndIndent |
 | @codemirror/state | 6.7.6 | MIT | EditorState / Compartment / Prec |
 | @codemirror/view | 6.43.14 | MIT | EditorView / theme / domEventHandlers |
-| shiki | 4.6.0 | MIT | 代码高亮（shiki/core 细粒度、动态加载） |
-| mermaid | 12.3.0 | MIT | 图（动态加载） |
+| @radix-ui/react-dropdown-menu | 2.2.1 | MIT | 菜单行为（portal、碰撞避让、键盘漫游）；样式自写 |
 | vite | 8.4.0 | MIT | 构建 |
 | @vitejs/plugin-react | 6.3.0 | MIT | React 插件 |
 | tailwindcss / @tailwindcss/vite | 4.3.5 | MIT | 样式 |
@@ -442,7 +433,7 @@ cd pi-app && bun run typecheck && bun run build && bun run check:dist
 | happy-dom / @happy-dom/global-registrator | 21.0.4 | MIT | 组件测试的 DOM |
 | jsdom | 31.0.1 | MIT | 测试里给 DOMPurify 当根 window |
 | @testing-library/react | 16.3.3 | MIT | 组件测试 |
-| @types/react、@types/react-dom、@types/markdown-it、@types/jsdom | 19.3.3 / 19.3.0 / 14.2.0 / latest | MIT | 类型 |
+| @types/react、@types/react-dom、@types/jsdom | 19.3.3 / 19.3.0 / latest | MIT | 类型 |
 
 插件的 peer 依赖核实过：`@shikijs/markdown-it` 与 `@vscode/markdown-it-katex`
 peer 的是可选的 `markdown-it-async ^2.2.0`（不 peer markdown-it 本体），与
