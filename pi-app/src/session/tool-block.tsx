@@ -99,7 +99,7 @@ function CompactTool(props: { entry: () => ToolEntry }) {
         testID={entry().toolKind === "execute" ? "tool-toggle" : `tool-toggle-${entry().toolKind ?? "other"}`}
         tooltip={t(K.tool.output)}
         accessibilityLabel={toolLabel(entry())}
-        class="rounded-lg bg-inset focus-visible:bg-hover"
+        class="rounded-lg bg-inset hover:bg-hover active:opacity-70 focus-visible:bg-hover"
         style={{ paddingVertical: 6, paddingHorizontal: 10, gap: 4, userSelect: "text" }}
         onPress={() => toggle(entry().toolCallId)}
       >

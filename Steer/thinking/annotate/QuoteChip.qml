@@ -128,12 +128,15 @@ Rectangle {
             margins: 6
         }
         text: "×"
-        color: Theme.faint
+        color: removeMouse.containsMouse ? Theme.destructive : Theme.faint
+        opacity: removeMouse.pressed ? 0.6 : 1
         font.pixelSize: 14
 
         MouseArea {
+            id: removeMouse
             anchors.fill: parent
             anchors.margins: -4
+            hoverEnabled: true
             cursorShape: Qt.PointingHandCursor
             onClicked: root.removeRequested()
         }

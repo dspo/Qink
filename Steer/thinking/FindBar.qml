@@ -136,6 +136,7 @@ Rectangle {
                 anchors.centerIn: parent
                 text: "↑"
                 color: prevMouse.containsMouse ? Theme.primary : Theme.faint
+                opacity: prevMouse.pressed ? 0.6 : 1
                 font.pixelSize: 13
             }
             MouseArea {
@@ -160,6 +161,7 @@ Rectangle {
                 anchors.centerIn: parent
                 text: "↓"
                 color: nextMouse.containsMouse ? Theme.primary : Theme.faint
+                opacity: nextMouse.pressed ? 0.6 : 1
                 font.pixelSize: 13
             }
             MouseArea {
@@ -184,6 +186,7 @@ Rectangle {
                 anchors.centerIn: parent
                 text: "×"
                 color: closeMouse.containsMouse ? Theme.primary : Theme.faint
+                opacity: closeMouse.pressed ? 0.6 : 1
                 font.pixelSize: 13
             }
             MouseArea {

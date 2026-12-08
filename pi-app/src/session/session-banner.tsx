@@ -164,7 +164,7 @@ export function SessionBanner(props: { sessionId: string; banner?: () => undefin
         testID="session-banner-toggle"
         accessibilityLabel={summary()}
         tooltip={summary()}
-        class={expandable() ? "flex-row items-center gap-2 rounded-md px-0.5 py-1 hover:bg-hover focus-visible:bg-hover" : "flex-row items-center gap-2 rounded-md px-0.5 py-1"}
+        class={expandable() ? "flex-row items-center gap-2 rounded-md px-0.5 py-1 hover:bg-hover active:opacity-70 focus-visible:bg-hover" : "flex-row items-center gap-2 rounded-md px-0.5 py-1"}
         onPress={expandable() ? () => toggle(props.sessionId) : undefined}
       >
         <If when={!!model()}>

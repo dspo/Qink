@@ -32,6 +32,7 @@ Item {
         id: head
         height: 24
         spacing: 6
+        opacity: toggleMouse.pressed ? 0.7 : 1
 
         Text {
             text: "✦"
@@ -47,7 +48,7 @@ Item {
         }
         Text {
             text: root.open ? "▾" : "▸"
-            color: Theme.faint
+            color: toggleMouse.containsMouse ? Theme.primary : Theme.faint
             font.pixelSize: 10
             anchors.verticalCenter: parent.verticalCenter
         }
@@ -55,7 +56,9 @@ Item {
 
     // 开合命中区：盖在 Row 上（Row 子项不能用 anchors，故作兄弟层）
     MouseArea {
+        id: toggleMouse
         anchors.fill: head
+        hoverEnabled: true
         cursorShape: Qt.PointingHandCursor
         onClicked: {
             root.userToggled = true

@@ -26,7 +26,7 @@ function DialogButton(props: { testID: string; label: string; primary?: boolean;
       accessibilityLabel={props.label}
       class={
         props.primary
-          ? "h-7 items-center justify-center rounded-lg bg-primary px-3 active:opacity-80"
+          ? "h-7 items-center justify-center rounded-lg bg-primary px-3 hover:bg-primary/90 active:opacity-80"
           : "h-7 items-center justify-center rounded-lg border border-line px-3 hover:bg-hover active:opacity-70"
       }
       onPress={props.onPress}
@@ -132,7 +132,7 @@ export function ElicitationDialog(props: { sessionId: string }) {
               key={option}
               role="button"
               testID={`elicit-option-${option}`}
-              class={draft.value === option ? "rounded-lg bg-accent px-2.5 py-1.5" : "rounded-lg px-2.5 py-1.5 hover:bg-hover"}
+              class={draft.value === option ? "rounded-lg bg-accent px-2.5 py-1.5 active:opacity-70" : "rounded-lg px-2.5 py-1.5 hover:bg-hover active:opacity-70"}
               onPress={() => (draft.value = option)}
             >
               <Text class="text-[12px] text-foreground">{option}</Text>

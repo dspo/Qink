@@ -52,7 +52,7 @@ export function Section(props: {
         testID={props.summaryTestID}
         accessibilityLabel={props.summaryLabel}
         accessibilityState={{ expanded: props.open }}
-        class="flex-row items-center gap-1.5 px-2.5 py-1.5 hover:bg-hover"
+        class="flex-row items-center gap-1.5 px-2.5 py-1.5 hover:bg-hover active:opacity-70"
         style={{ ...motionStyle("fast") }}
         onPress={props.onToggle}
       >

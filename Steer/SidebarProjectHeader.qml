@@ -22,6 +22,8 @@ Rectangle {
     height: 30
     radius: 8
     color: headMouse.containsMouse ? Theme.hover : Theme.hoverOff
+    // 按压反馈（issue_3）：整行降透明度，只影响渲染不碰布局
+    opacity: headMouse.pressed ? 0.85 : 1
     Behavior on color { ColorAnimation { duration: Theme.motionFast } }
 
     MouseArea {

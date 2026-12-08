@@ -144,10 +144,18 @@ Rectangle {
             }
             Item { Layout.fillWidth: true }
             Button {
+                id: clearBtn
                 text: qsTr("清空")
                 flat: true
                 font.pixelSize: 11
                 enabled: root.count > 0
+                hoverEnabled: true
+                background: Rectangle {
+                    radius: Theme.radiusControl
+                    color: clearBtn.down ? Theme.muted : clearBtn.hovered ? Theme.hover : "transparent"
+                    border.width: clearBtn.visualFocus ? 2 : 0
+                    border.color: Theme.primary
+                }
                 onClicked: root.clearQuotes()
             }
         }
@@ -228,6 +236,8 @@ Rectangle {
                 text: qsTr("发送")
                 Layout.preferredHeight: 42
                 enabled: root.count > 0 || input.text.trim() !== ""
+                hoverEnabled: true
+                opacity: sendBtn.down ? 0.8 : (sendBtn.hovered ? 0.9 : 1)
                 onClicked: root.fire()
             }
         }

@@ -208,12 +208,15 @@ Rectangle {
 
             // 「新建」药丸按钮
             Rectangle {
+                id: newPill
                 width: newLabel.implicitWidth + 26
                 height: 28
                 radius: 8
                 color: newMouse.containsMouse ? Theme.hover : Theme.card
                 border.width: 1
                 border.color: Theme.line
+                // 按压反馈落在可见矩形上（旧写法绑在 MouseArea 上是死绑定，issue_3）
+                opacity: newMouse.pressed ? 0.7 : 1
                 Behavior on color { ColorAnimation { duration: Theme.motionFast } }
 
                 Row {
@@ -240,7 +243,6 @@ Rectangle {
                     anchors.fill: parent
                     hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
-                    opacity: pressed ? 0.7 : 1
                     onClicked: ShellStore.projectDialogOpen = true
                 }
             }

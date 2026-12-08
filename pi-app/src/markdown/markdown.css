@@ -115,6 +115,13 @@
   text-underline-offset: 2px;
   cursor: pointer;
 }
+/* 点击反馈（issue_3）：下划线常显是持久 affordance，hover/active 只切透明度 */
+.md-root a:hover {
+  opacity: 0.8;
+}
+.md-root a:active {
+  opacity: 0.7;
+}
 .md-root .md-code {
   font-family: var(--sheet-font-mono);
   font-size: 0.92em;

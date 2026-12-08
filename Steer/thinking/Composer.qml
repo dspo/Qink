@@ -374,6 +374,7 @@ Rectangle {
                     height: 26
                     radius: 13
                     color: Theme.brandTint
+                    opacity: removeMouse.pressed ? 0.6 : (removeMouse.containsMouse ? 0.85 : 1)
                     border.width: 1
                     border.color: Theme.primary
 
@@ -390,9 +391,11 @@ Rectangle {
                     }
                     MouseArea {
                         // 点 chip 尾部 × 移除：命中区在 chip 右缘 18px
+                        id: removeMouse
                         x: parent.width - 18
                         width: 18
                         height: parent.height
+                        hoverEnabled: true
                         cursorShape: Qt.PointingHandCursor
                         onClicked: {
                             const next = root.quotes.slice()
@@ -458,6 +461,7 @@ Rectangle {
             // 点开二档菜单即时生效。U3 收拢第三级：极窄转 icon-only（▢/▣ 表档位）
             Button {
                 id: accessBtn
+                opacity: accessBtn.down ? 0.7 : 1
                 readonly property bool full: root.accessMode === "full"
                 implicitHeight: 28 // 原型 .tool-btn height:28px
                 // 自然宽（内容驱动显式计隐；读子件 implicit/visible，不读 width
@@ -547,6 +551,7 @@ Rectangle {
                     // 会让包装行计入子件块，id 前置即被判序违例）
                     Button {
                         id: sendModeBtn
+                        opacity: sendModeBtn.down ? 0.7 : 1
                         required property var modelData
                         readonly property bool selected: root.sendMode === modelData.key
 
@@ -586,6 +591,7 @@ Rectangle {
             // 弹 StyledMenu（sendModeMenu，对钩当前模式）。第二级转 icon-only。
             Button {
                 id: modeMenuBtn
+                opacity: modeMenuBtn.down ? 0.7 : 1
                 objectName: "sendModeMenuButton"
                 implicitHeight: 28
                 // 自然宽（内容驱动显式计隐；读 implicit/visible 不读 width）
@@ -646,6 +652,7 @@ Rectangle {
             // 转 icon+值（「推理力度」前缀 effortCompact 级隐藏）
             Button {
                 id: effortBtn
+                opacity: effortBtn.down ? 0.7 : 1
                 implicitHeight: 28 // 原型 .tool-btn height:28px
                 // 自然宽（内容驱动）：contentItem 隐宽 + 内衬，帽 200
                 implicitWidth: Math.min(effortBtn.contentItem.implicitWidth + 16, 200)
@@ -719,6 +726,7 @@ Rectangle {
             // elide，不做 Layout 比例分配；micro 档标签整收（icon-only）
             Button {
                 id: modelBtn
+                opacity: modelBtn.down ? 0.7 : 1
                 implicitHeight: 28
                 // 自然宽 = contentItem 隐宽（icon + 标签宽 + ▾ + 间距×2，
                 // 全内容驱动无 width 反馈）+ 内衬 16，帽 200
@@ -797,6 +805,7 @@ Rectangle {
             // 禁用 = surface 底 + subtlest 箭头 + 1px 边）。永不截断：min=max=32
             Button {
                 id: sendBtn
+                opacity: sendBtn.down ? 0.8 : 1
                 implicitWidth: 32
                 implicitHeight: 32
                 enabled: root.hasDraft

@@ -75,6 +75,7 @@ Rectangle {
                     color: cancelMouse.containsMouse ? Theme.hover : Theme.hoverOff
                     border.width: 1
                     border.color: Theme.line
+                    opacity: cancelMouse.pressed ? 0.7 : 1
                     Behavior on color { ColorAnimation { duration: Theme.motionFast } }
 
                     Text {
@@ -102,6 +103,8 @@ Rectangle {
                         const base = dialogRoot.destructive ? Theme.destructive : Theme.primary
                         return confirmMouse.pressed ? Qt.darker(base, 1.1) : base
                     }
+                    // 实心钮 hover 反馈（issue_3）：未按下时悬浮降透明度
+                    opacity: confirmMouse.containsMouse && !confirmMouse.pressed ? 0.9 : 1
                     Behavior on color { ColorAnimation { duration: Theme.motionFast } }
 
                     Text {

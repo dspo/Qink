@@ -191,6 +191,7 @@ Rectangle {
                     color: pickMouse.containsMouse ? Theme.hover : Theme.card
                     border.width: 1
                     border.color: Theme.line
+                    opacity: pickMouse.pressed ? 0.7 : 1
                     Behavior on color { ColorAnimation { duration: Theme.motionFast } }
 
                     Row {
@@ -299,6 +300,7 @@ Rectangle {
                         visible: !rootRow.modelData.primary
                         width: 52
                         height: 24
+                        opacity: setPrimaryMouse.pressed ? 0.7 : 1
                         anchors.verticalCenter: parent.verticalCenter
                         anchors.right: parent.right
                         anchors.rightMargin: 30
@@ -306,10 +308,12 @@ Rectangle {
                             anchors.centerIn: parent
                             text: qsTr("设为主目录")
                             font.pixelSize: 11
-                            color: Theme.mutedForeground
+                            color: setPrimaryMouse.containsMouse ? Theme.foreground : Theme.mutedForeground
                         }
                         MouseArea {
+                            id: setPrimaryMouse
                             anchors.fill: parent
+                            hoverEnabled: true
                             cursorShape: Qt.PointingHandCursor
                             onClicked: dialogRoot.setPrimary(rootRow.modelData.path)
                         }
@@ -357,6 +361,7 @@ Rectangle {
                     color: cancelMouse.containsMouse ? Theme.hover : Theme.hoverOff
                     border.width: 1
                     border.color: Theme.line
+                    opacity: cancelMouse.pressed ? 0.7 : 1
                     Behavior on color { ColorAnimation { duration: Theme.motionFast } }
 
                     Text {
@@ -382,7 +387,7 @@ Rectangle {
                     height: 32
                     radius: 8
                     color: Theme.primary
-                    opacity: dialogRoot.canCreate ? (createMouse.pressed ? 0.8 : 1) : 0.4
+                    opacity: dialogRoot.canCreate ? (createMouse.pressed ? 0.8 : (createMouse.containsMouse ? 0.9 : 1)) : 0.4
                     Behavior on color { ColorAnimation { duration: Theme.motionFast } }
 
                     Text {

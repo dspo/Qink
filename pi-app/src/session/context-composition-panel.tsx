@@ -245,7 +245,7 @@ export function ContextCompositionPanel(props: { sessionId: string }) {
                   role={items.length > 0 ? "button" : undefined}
                   testID={`context-category-${row.id}`}
                   accessibilityState={items.length > 0 ? { expanded: open } : undefined}
-                  class="flex-row items-center gap-2 rounded px-1 py-1 hover:bg-hover"
+                  class="flex-row items-center gap-2 rounded px-1 py-1 hover:bg-hover active:opacity-70"
                   onPress={items.length > 0 ? () => toggle(row.id) : undefined}
                 >
                   <span
@@ -285,7 +285,7 @@ export function ContextCompositionPanel(props: { sessionId: string }) {
                       <View
                         role="button"
                         testID={`context-more-${row.id}`}
-                        class="items-start rounded px-1 py-0.5 hover:bg-hover"
+                        class="items-start rounded px-1 py-0.5 hover:bg-hover active:opacity-70"
                         onPress={() => showMore(row.id)}
                       >
                         <Text class="text-[11px] text-muted-foreground">{t(K.session.context.showMore, { count: remaining })}</Text>

@@ -109,17 +109,33 @@ Rectangle {
             anchors.verticalCenter: parent.verticalCenter
         }
         Button {
+            id: wrapBtn
             text: root.wrap ? qsTr("不换行") : qsTr("换行")
             flat: true
             font.pixelSize: 11
             anchors.verticalCenter: parent.verticalCenter
+            hoverEnabled: true
+            background: Rectangle {
+                radius: Theme.radiusControl
+                color: wrapBtn.down ? Theme.muted : wrapBtn.hovered ? Theme.hover : "transparent"
+                border.width: wrapBtn.visualFocus ? 2 : 0
+                border.color: Theme.primary
+            }
             onClicked: root.wrap = !root.wrap
         }
         Button {
+            id: copyBtn
             text: qsTr("复制")
             flat: true
             font.pixelSize: 11
             anchors.verticalCenter: parent.verticalCenter
+            hoverEnabled: true
+            background: Rectangle {
+                radius: Theme.radiusControl
+                color: copyBtn.down ? Theme.muted : copyBtn.hovered ? Theme.hover : "transparent"
+                border.width: copyBtn.visualFocus ? 2 : 0
+                border.color: Theme.primary
+            }
             onClicked: {
                 clipEdit.text = root.code
                 clipEdit.selectAll()

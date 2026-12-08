@@ -105,6 +105,8 @@ Item {
                     : chipHover.hovered ? Theme.hover : Theme.hoverOff
                 border.width: aiChip.activeFocus ? 1 : 0
                 border.color: Theme.ring
+                // 按压反馈（issue_3）：TapHandler.pressed 降透明度，不碰布局
+                opacity: chipTap.pressed ? 0.7 : 1
                 Behavior on color { ColorAnimation { duration: Theme.motionFast } }
 
                 activeFocusOnTab: true
@@ -127,7 +129,7 @@ Item {
                     id: chipHover
                     cursorShape: Qt.PointingHandCursor
                 }
-                TapHandler { onTapped: root.aiMode = !root.aiMode }
+                TapHandler { id: chipTap; onTapped: root.aiMode = !root.aiMode }
                 Keys.onReturnPressed: root.aiMode = !root.aiMode
                 Keys.onEnterPressed: root.aiMode = !root.aiMode
                 Keys.onSpacePressed: root.aiMode = !root.aiMode

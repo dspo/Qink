@@ -625,7 +625,7 @@ function SubagentPopover(props: { sessionId: string; name: string; override?: Su
           <View
             testID={`init-loadout-reset-${props.name}`}
             role="button"
-            class="rounded-md border border-line bg-inset px-2.5 py-1 hover:bg-hover"
+            class="rounded-md border border-line bg-inset px-2.5 py-1 hover:bg-hover active:opacity-70"
             accessibilityLabel={t(K.session.loadout.resetDefault)}
             onPress={() => {
               void setSubagentOverride(props.sessionId, props.name, null);
@@ -640,7 +640,7 @@ function SubagentPopover(props: { sessionId: string; name: string; override?: Su
         <View
           testID={`init-loadout-cancel-${props.name}`}
           role="button"
-          class="rounded-md border border-line bg-inset px-2.5 py-1 hover:bg-hover"
+          class="rounded-md border border-line bg-inset px-2.5 py-1 hover:bg-hover active:opacity-70"
           accessibilityLabel={t(K.session.loadout.cancel)}
           onPress={props.onClose}
         >
@@ -651,8 +651,7 @@ function SubagentPopover(props: { sessionId: string; name: string; override?: Su
         <View
           testID={`init-loadout-save-${props.name}`}
           role="button"
-          class="rounded-md px-2.5 py-1"
-          style={{ background: token("primary") }}
+          class="rounded-md bg-primary px-2.5 py-1 hover:bg-primary/90 active:opacity-80"
           accessibilityLabel={t(K.session.loadout.save)}
           onPress={save}
         >

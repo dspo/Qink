@@ -21,7 +21,7 @@ Rectangle {
     }
     border.width: primary ? 0 : 1
     border.color: Theme.line
-    opacity: mouse.pressed ? (primary ? 0.8 : 0.7) : 1
+    opacity: mouse.pressed ? (primary ? 0.8 : 0.7) : (primary && mouse.containsMouse ? 0.9 : 1)
     Behavior on color { ColorAnimation { duration: Theme.motionFast } }
 
     Accessible.role: Accessible.Button

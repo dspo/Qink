@@ -134,6 +134,7 @@ Rectangle {
         width: parent.width - 24
         height: 34
         visible: !root.expanded
+        opacity: faceMouse.pressed ? 0.7 : 1
         Accessible.role: Accessible.Button
         Accessible.name: qsTr("展开待发消息列表")
 
@@ -202,7 +203,8 @@ Rectangle {
                     width: Math.min(chipText.implicitWidth, 160) + 16
                     height: 20
                     radius: 10
-                    color: Theme.card
+                    color: chipMouse.containsMouse ? Theme.hover : Theme.card
+                    opacity: chipMouse.pressed ? 0.7 : 1
                     border.width: 1
                     border.color: root._modeColor(chip.mode)
                     Accessible.role: Accessible.Button
@@ -220,7 +222,9 @@ Rectangle {
                         elide: Text.ElideRight
                     }
                     MouseArea {
+                        id: chipMouse
                         anchors.fill: parent
+                        hoverEnabled: true
                         cursorShape: Qt.PointingHandCursor
                         onClicked: root.beginEdit(chip.modelData.id)
                     }
@@ -242,11 +246,13 @@ Rectangle {
             anchors.right: parent.right
             anchors.verticalCenter: parent.verticalCenter
             text: "▸"
-            color: Theme.faint
+            color: faceMouse.containsMouse ? Theme.primary : Theme.faint
             font.pixelSize: 11
         }
         MouseArea {
+            id: faceMouse
             anchors.fill: parent
+            hoverEnabled: true
             cursorShape: Qt.PointingHandCursor
             onClicked: root.expanded = true
         }
@@ -265,6 +271,7 @@ Rectangle {
             id: listHeader
             width: parent.width
             height: 20
+            opacity: headerMouse.pressed ? 0.7 : 1
             Accessible.role: Accessible.Button
             Accessible.name: qsTr("收起待发消息列表")
 
@@ -289,13 +296,15 @@ Rectangle {
                 }
                 Text {
                     text: "▾"
-                    color: Theme.faint
+                    color: headerMouse.containsMouse ? Theme.primary : Theme.faint
                     font.pixelSize: 11
                     anchors.verticalCenter: parent.verticalCenter
                 }
             }
             MouseArea {
+                id: headerMouse
                 anchors.fill: parent
+                hoverEnabled: true
                 cursorShape: Qt.PointingHandCursor
                 onClicked: {
                     root.expanded = false
@@ -356,6 +365,7 @@ Rectangle {
                             root._modeColor(queueRow.mode).b, 0.14)
                         border.width: queueModeHover.hovered ? 1 : 0
                         border.color: root._modeColor(queueRow.mode)
+                        opacity: modeBadgeMouse.pressed ? 0.7 : 1
                         anchors.verticalCenter: parent.verticalCenter
                         Accessible.role: Accessible.Button
                         Accessible.name: qsTr("发送模式：%1（点击更换）").arg(root._modeLabel(queueRow.mode))
@@ -369,6 +379,7 @@ Rectangle {
                             font.pixelSize: 10
                         }
                         MouseArea {
+                            id: modeBadgeMouse
                             anchors.fill: parent
                             cursorShape: Qt.PointingHandCursor
                             onClicked: queueRow.popupModeMenu()
@@ -396,6 +407,7 @@ Rectangle {
                             height: 22
                             radius: 6
                             color: editBtnHover.hovered ? Theme.hover : Theme.hoverOff
+                            opacity: editMouse.pressed ? 0.6 : 1
                             Accessible.role: Accessible.Button
                             Accessible.name: qsTr("编辑")
                             HoverHandler { id: editBtnHover }
@@ -406,6 +418,7 @@ Rectangle {
                                 font.pixelSize: 12
                             }
                             MouseArea {
+                                id: editMouse
                                 anchors.fill: parent
                                 cursorShape: Qt.PointingHandCursor
                                 onClicked: root.beginEdit(String(queueRow.modelData.id))
@@ -417,6 +430,7 @@ Rectangle {
                             height: 22
                             radius: 6
                             color: delBtnHover.hovered ? Theme.hover : Theme.hoverOff
+                            opacity: delMouse.pressed ? 0.6 : 1
                             Accessible.role: Accessible.Button
                             Accessible.name: qsTr("删除")
                             HoverHandler { id: delBtnHover }
@@ -427,6 +441,7 @@ Rectangle {
                                 font.pixelSize: 12
                             }
                             MouseArea {
+                                id: delMouse
                                 anchors.fill: parent
                                 cursorShape: Qt.PointingHandCursor
                                 onClicked: root.removeRequested(String(queueRow.modelData.id))

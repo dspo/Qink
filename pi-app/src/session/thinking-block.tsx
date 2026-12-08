@@ -115,7 +115,7 @@ export function ThinkingBlock(props: { entry: () => AssistantEntry; streaming: (
             accessibilityLabel={t(K.session.thinking)}
             accessibilityState={{ expanded: open() }}
             tooltip={t(K.session.thinking)}
-            class="focus-visible:bg-hover"
+            class="hover:bg-hover active:opacity-70 focus-visible:bg-hover"
             style={{ flexDirection: "row", paddingVertical: 2, width: "100%" }}
             onPress={() => toggle(entry().id)}
           >

@@ -446,7 +446,7 @@ function GroupHeader(props: {
         testID={`agent-head-${props.groupKey}`}
         accessibilityLabel={`${props.name} · ${statusLabel(props.status)}`}
         accessibilityState={{ expanded: props.open }}
-        class="min-w-0 flex-1 flex-row items-center gap-2 hover:bg-hover"
+        class="min-w-0 flex-1 flex-row items-center gap-2 hover:bg-hover active:opacity-70"
         onPress={props.onToggle}
       >
         {/* 狐獴 = 身份节点：agent 专属色；running 呼吸（复用流式光标的 pulse
@@ -492,7 +492,7 @@ function GroupHeader(props: {
         testID={`agent-caret-${props.groupKey}`}
         accessibilityLabel={t(K.agentPlan.toggleGroup)}
         accessibilityState={{ expanded: props.open }}
-        class="flex-none items-center justify-center hover:bg-hover"
+        class="flex-none items-center justify-center hover:bg-hover active:opacity-70"
         style={{ transform: props.open ? "rotate(90deg)" : "none" }}
         onPress={props.onToggle}
       >

@@ -96,11 +96,19 @@ Item {
             visible: root.streaming
         }
         Button {
+            id: foldBtn
             text: root.expanded ? qsTr("收起") : qsTr("展开全部 %1 行").arg(root.lineCount)
             flat: true
             font.pixelSize: 11
             anchors.verticalCenter: parent.verticalCenter
             visible: root.lineCount > root.foldLines
+            hoverEnabled: true
+            background: Rectangle {
+                radius: Theme.radiusControl
+                color: foldBtn.down ? Theme.muted : foldBtn.hovered ? Theme.hover : "transparent"
+                border.width: foldBtn.visualFocus ? 2 : 0
+                border.color: Theme.primary
+            }
             // 展开态自持（组件内自由态）；跨复用池的复位由宿主卡面
             //（ToolCard.resetForReuse）在换行重挂时兜底，见 D-703
             onClicked: root.expanded = !root.expanded

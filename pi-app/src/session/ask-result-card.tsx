@@ -365,7 +365,7 @@ export function AskResultCard(props: ToolCardProps): ReactNode {
           tooltip={`${count()} · ${summary()}`}
           accessibilityLabel={`${count()} · ${summary()}`}
           accessibilityState={{ expanded: open() }}
-          class="flex-row items-center gap-2 focus-visible:bg-hover"
+          class="flex-row items-center gap-2 hover:bg-hover active:opacity-70 focus-visible:bg-hover"
           style={{ paddingVertical: 8, paddingHorizontal: 10 }}
           onPress={toggle}
         >

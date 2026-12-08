@@ -104,8 +104,9 @@ Item {
             y: Theme.swLift + Theme.swContentInset
             width: groupRoot.tabW
             height: Theme.swPill
-            // 源页签隐身（幽灵代表它），其余页签滑向活口；拖拽中即时跟手
-            opacity: tabItem.isDragSource ? 0 : 1
+            // 源页签隐身（幽灵代表它），其余页签滑向活口；拖拽中即时跟手；
+            // 按压降透明度是点击反馈（issue_3），拖拽隐身优先
+            opacity: tabItem.isDragSource ? 0 : (tabMouse.pressed ? 0.85 : 1)
             Behavior on x {
                 enabled: !groupRoot.canvas.drag
                 NumberAnimation {

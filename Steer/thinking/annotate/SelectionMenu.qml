@@ -15,7 +15,8 @@ Rectangle {
     width: menuRow.implicitWidth + 24
     height: 34
     radius: Theme.radiusControl
-    color: Theme.popover
+    color: menuMouse.containsMouse ? Theme.hover : Theme.popover
+    opacity: menuMouse.pressed ? 0.8 : 1
     border.width: 1
     border.color: Theme.borderColor
 
@@ -51,6 +52,7 @@ Rectangle {
     }
 
     MouseArea {
+        id: menuMouse
         anchors.fill: parent
         cursorShape: Qt.PointingHandCursor
         hoverEnabled: true

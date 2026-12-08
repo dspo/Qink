@@ -73,6 +73,7 @@ Item {
                     height: 14
                     radius: 7
                     color: tick.modelData.open ? Theme.primary : Theme.track
+                    opacity: tickMouse.pressed ? 0.7 : 1
                     border.width: tick.modelData.latest ? 2 : 1
                     border.color: tick.modelData.latest ? Theme.info : Theme.borderColor
 

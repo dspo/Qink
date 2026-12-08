@@ -268,7 +268,7 @@ function ImageThumb(props: { testID: string; src: string; label: string; onOpen:
       testID={props.testID}
       accessibilityLabel={props.label}
       tooltip={props.label}
-      class="overflow-hidden rounded-md border border-line bg-background"
+      class="overflow-hidden rounded-md border border-line bg-background hover:opacity-80 active:opacity-70"
       style={{ maxWidth: 240, maxHeight: 180 }}
       onPress={() => {
         ref.current?.focus();

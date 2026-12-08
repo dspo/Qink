@@ -63,6 +63,7 @@ Rectangle {
         + (bodyLoader.active ? bodyLoader.height + 12 : 0)
     radius: Theme.radiusRow
     color: summaryHover.hovered ? Theme.hover : Theme.card
+    opacity: summaryMouse.pressed ? 0.85 : 1
     border.width: 1
     border.color: pendingApproval ? Theme.warn : Theme.borderColor
 
@@ -106,6 +107,7 @@ Rectangle {
 
     // 摘要命中区：盖在 Row 上（Row 子项不能用 anchors，故作兄弟层）
     MouseArea {
+        id: summaryMouse
         anchors.fill: summary
         cursorShape: Qt.PointingHandCursor
         onClicked: root.ListView.view.model.setProperty(root.index, "open", !root.open)

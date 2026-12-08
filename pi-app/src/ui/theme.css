@@ -358,6 +358,11 @@
   justify-content: center;
   cursor: pointer;
 }
+/* 点击反馈（issue_3）：hover 由整行 .loadout-row:hover 底色覆盖，
+   按下只切透明度（不影响布局）；叶子占位 visibility:hidden 不会命中 */
+.loadout-caret:active {
+  opacity: 0.6;
+}
 /* 叶子 caret 占位（对齐缩进）：只隐不占 */
 .loadout-caret-leaf {
   visibility: hidden;
@@ -429,6 +434,13 @@
   cursor: pointer;
   box-shadow: 0 1px 4px var(--shadow);
 }
+/* 点击反馈（issue_3）：hover 底色 / active 透明度，均不影响布局 */
+.loadout-op:hover {
+  background: var(--hover);
+}
+.loadout-op:active {
+  opacity: 0.7;
+}
 /* 子代理配置 popover：绝对定位浮在行上（行是 relative 包含块） */
 .loadout-pop {
   position: absolute;
@@ -489,6 +501,9 @@
 }
 .loadout-pop-opt:hover {
   background: var(--hover);
+}
+.loadout-pop-opt:active {
+  opacity: 0.7;
 }
 .loadout-pop-opt[aria-selected="true"] {
   color: var(--brand);

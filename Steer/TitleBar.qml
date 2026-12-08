@@ -51,7 +51,7 @@ Rectangle {
                 id: faceRect
                 anchors.fill: parent
                 radius: 6
-                color: parent.face
+                color: mouse.pressed ? Qt.darker(parent.face, 1.12) : parent.face
                 border.color: mouse.containsMouse ? Qt.rgba(0, 0, 0, 0.12) : Qt.rgba(0, 0, 0, 0.06)
                 border.width: 0.5
             }

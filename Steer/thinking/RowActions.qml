@@ -120,10 +120,22 @@ Item {
         visible: !root.editing && (root.isUserRow || root.isTurnHead || root.isForkable)
 
         component ActionButton: ToolButton {
+            id: toolBtn
             height: 24
             padding: 6
             font.pixelSize: 12
             activeFocusOnTab: true
+            hoverEnabled: true
+            // Basic 样式 ToolButton 仅 pressed 无 hover（issue_3）：补 hover wash，
+            // 保留 visualFocus 键盘描边（a11y）与 pressed 态
+            background: Rectangle {
+                radius: Theme.radiusControl
+                opacity: toolBtn.down ? 1.0 : 0.6
+                color: toolBtn.down || toolBtn.checked ? Theme.muted
+                     : toolBtn.hovered ? Theme.hover : Theme.hoverOff
+                border.width: toolBtn.visualFocus ? 2 : 0
+                border.color: Theme.primary
+            }
         }
 
         ActionButton {
@@ -231,13 +243,29 @@ Item {
             Row {
                 spacing: 4
                 Button {
+                    id: submitBtn
                     Accessible.name: qsTr("提交编辑并重跑")
                     text: qsTr("提交重跑")
+                    hoverEnabled: true
+                    background: Rectangle {
+                        radius: Theme.radiusControl
+                        color: submitBtn.down ? Theme.muted : submitBtn.hovered ? Theme.hover : Theme.hoverOff
+                        border.width: submitBtn.visualFocus ? 2 : 0
+                        border.color: Theme.primary
+                    }
                     onClicked: root.dispatchEdit()
                 }
                 Button {
+                    id: cancelEditBtn
                     Accessible.name: qsTr("取消编辑")
                     text: qsTr("取消")
+                    hoverEnabled: true
+                    background: Rectangle {
+                        radius: Theme.radiusControl
+                        color: cancelEditBtn.down ? Theme.muted : cancelEditBtn.hovered ? Theme.hover : Theme.hoverOff
+                        border.width: cancelEditBtn.visualFocus ? 2 : 0
+                        border.color: Theme.primary
+                    }
                     onClicked: root.editing = false
                 }
             }

@@ -458,7 +458,8 @@ Item {
                         width: parent.width
                         height: 28
                         radius: Theme.radiusRow
-                        color: Theme.raised
+                        color: turnMouse.containsMouse ? Theme.hover : Theme.raised
+                        opacity: turnMouse.pressed ? 0.85 : 1
 
                         Row {
                             x: 10
@@ -491,7 +492,9 @@ Item {
                         }
 
                         MouseArea {
+                            id: turnMouse
                             anchors.fill: parent
+                            hoverEnabled: true
                             cursorShape: turnHeadGate.latest ? Qt.ArrowCursor : Qt.PointingHandCursor
                             enabled: !turnHeadGate.latest
                             onClicked: root.toggleTurn(turnHeadGate.turnId)
@@ -1038,7 +1041,8 @@ Item {
                         width: parent.width
                         height: 32
                         radius: Theme.radiusRow
-                        color: Theme.card
+                        color: subMouse.containsMouse ? Theme.hover : Theme.card
+                        opacity: subMouse.pressed ? 0.85 : 1
                         border.width: 1
                         border.color: Theme.borderColor
 
@@ -1079,7 +1083,9 @@ Item {
                         }
 
                         MouseArea {
+                            id: subMouse
                             anchors.fill: parent
+                            hoverEnabled: true
                             cursorShape: Qt.PointingHandCursor
                             onClicked: subDel.ListView.view.model.setProperty(subDel.index, "open", !subDel.open)
                         }
@@ -1271,18 +1277,21 @@ Item {
         height: 40
         radius: 20
         visible: !root.follow && (list.contentHeight - list.contentY - list.height > 48)
-        color: Theme.popover
+        color: bottomMouse.containsMouse ? Theme.hover : Theme.popover
+        opacity: bottomMouse.pressed ? 0.7 : 1
         border.width: 1
         border.color: Theme.borderColor
 
         Text {
             anchors.centerIn: parent
             text: "↓"
-            color: Theme.foreground
+            color: bottomMouse.containsMouse ? Theme.primary : Theme.foreground
             font.pixelSize: 16
         }
         MouseArea {
+            id: bottomMouse
             anchors.fill: parent
+            hoverEnabled: true
             cursorShape: Qt.PointingHandCursor
             onClicked: {
                 root.follow = true

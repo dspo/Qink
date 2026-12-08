@@ -47,7 +47,7 @@ function DockButton(props: {
       accessibilityLabel={props.label}
       tooltip={props.label}
       disabled={disabled}
-      class={`h-5 w-5 items-center justify-center rounded focus-visible:bg-accent ${disabled ? "opacity-30" : props.accent ? "bg-accent" : "hover:bg-hover active:opacity-70"}`}
+      class={`h-5 w-5 items-center justify-center rounded focus-visible:bg-accent ${disabled ? "opacity-30" : props.accent ? "bg-accent hover:bg-accent/80 active:opacity-70" : "hover:bg-hover active:opacity-70"}`}
       style={{ ...motionStyle("fast") }}
       onPress={() => {
         if (!disabled) props.onPress();
@@ -122,7 +122,7 @@ export function QueueSection(props: { sessionId: string; bodyMax?: number }) {
             testID={`session-staging-text-${entry.id}`}
             tooltip={entry.text || undefined}
             accessibilityLabel={t(K.session.stagingEdit)}
-            class="min-w-0 flex-1 hover:underline"
+            class="min-w-0 flex-1 hover:underline active:opacity-70"
             style={{ cursor: "text" }}
             onPress={() => edit(entry.id)}
           >

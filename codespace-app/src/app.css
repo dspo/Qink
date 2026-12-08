@@ -166,6 +166,9 @@ body {
   background: var(--hover);
   color: var(--accent);
 }
+.crumb:active {
+  opacity: 0.7;
+}
 
 .hidden-toggle {
   display: inline-flex;
@@ -199,6 +202,9 @@ body {
 
 .tree-row:hover {
   background: var(--hover);
+}
+.tree-row:active {
+  opacity: 0.7;
 }
 
 .tree-row.selected {
@@ -265,6 +271,9 @@ body {
 
 .tree-retry:hover {
   background: var(--hover);
+}
+.tree-retry:active {
+  opacity: 0.7;
 }
 
 /* --- 预览 ---------------------------------------------------------------- */
@@ -390,6 +399,13 @@ body {
   cursor: pointer;
 }
 
+.save-button:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+.save-button:active:not(:disabled) {
+  opacity: 0.8;
+}
+
 .save-button:disabled {
   background: var(--hover);
   color: var(--muted);
@@ -426,6 +442,9 @@ body {
 
 .notice-button:hover {
   background: var(--hover);
+}
+.notice-button:active {
+  opacity: 0.7;
 }
 
 /* --- Git：分支 / 徽标 / 侧栏标签 ------------------------------------------- */
@@ -515,6 +534,9 @@ body {
 .side-tab:hover {
   background: var(--hover);
 }
+.side-tab:active {
+  opacity: 0.7;
+}
 
 .side-tab.active {
   color: var(--fg);
@@ -580,6 +602,12 @@ body {
   background: var(--sel);
   color: var(--accent);
 }
+.segment:hover:not(.active) {
+  background: var(--hover);
+}
+.segment:active {
+  opacity: 0.7;
+}
 
 .icon-button {
   margin-left: auto;
@@ -595,6 +623,9 @@ body {
 .icon-button:hover {
   background: var(--hover);
   color: var(--fg);
+}
+.icon-button:active {
+  opacity: 0.7;
 }
 
 .change-group-head {
@@ -638,6 +669,13 @@ body {
   cursor: pointer;
 }
 
+.change-select:hover {
+  background: var(--hover);
+}
+.change-select:active {
+  opacity: 0.7;
+}
+
 /* 行内暂存动作（+ 暂存 / − 取消暂存）：仅暂存区操作 */
 .stage-button {
   flex: none;
@@ -658,6 +696,9 @@ body {
   background: var(--hover);
   border-color: var(--line);
   color: var(--accent);
+}
+.stage-button:active:not(:disabled) {
+  opacity: 0.7;
 }
 
 .stage-button:disabled {
@@ -681,6 +722,9 @@ body {
 .tool-button:hover:not(:disabled) {
   background: var(--hover);
   color: var(--fg);
+}
+.tool-button:active:not(:disabled) {
+  opacity: 0.7;
 }
 
 .tool-button:disabled {
@@ -747,6 +791,9 @@ body {
 
 .commit-submit:hover:not(:disabled) {
   filter: brightness(1.08);
+}
+.commit-submit:active:not(:disabled) {
+  opacity: 0.8;
 }
 
 .commit-submit:disabled {
@@ -945,6 +992,9 @@ body {
 .menu-item:hover:not(:disabled) {
   background: var(--hover);
 }
+.menu-item:active:not(:disabled) {
+  opacity: 0.7;
+}
 
 .menu-item:disabled {
   cursor: default;
@@ -970,6 +1020,9 @@ body {
 
 .change-row:hover {
   background: var(--hover);
+}
+.change-row:active {
+  opacity: 0.7;
 }
 
 .change-row.selected {
@@ -1098,6 +1151,9 @@ body {
 .hunk-stage-button:hover:not(:disabled) {
   background: var(--hover);
   color: var(--accent);
+}
+.hunk-stage-button:active:not(:disabled) {
+  opacity: 0.7;
 }
 
 .hunk-stage-button:disabled {
@@ -1397,6 +1453,9 @@ body {
 .blame-toggle:hover {
   background: var(--hover);
 }
+.blame-toggle:active {
+  opacity: 0.7;
+}
 
 .blame-toggle.active {
   background: var(--sel);
@@ -1439,6 +1498,10 @@ body {
 .back-button:hover,
 .commit-button:hover {
   background: var(--hover);
+}
+.back-button:active,
+.commit-button:active {
+  opacity: 0.7;
 }
 
 .commit-diff-info {
@@ -1508,6 +1571,9 @@ body {
 
 .search-toggle:hover {
   background: var(--hover);
+}
+.search-toggle:active {
+  opacity: 0.7;
 }
 
 .search-toggle.active {
@@ -1591,6 +1657,9 @@ body {
 .search-row:hover {
   background: var(--hover);
 }
+.search-row:active {
+  opacity: 0.7;
+}
 
 .search-line-no {
   flex: none;
@@ -1635,6 +1704,9 @@ body {
 
 .merge-resolve-button:hover {
   background: var(--diff-del-bg);
+}
+.merge-resolve-button:active {
+  opacity: 0.7;
 }
 
 /* 冲突块列表：上半区滚动，下半区留给解决预览编辑器 */
@@ -1710,6 +1782,9 @@ body {
 
 .merge-choice:hover:not(:disabled) {
   background: var(--hover);
+}
+.merge-choice:active:not(:disabled) {
+  opacity: 0.7;
 }
 
 .merge-choice.active {

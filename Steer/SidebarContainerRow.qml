@@ -60,6 +60,9 @@ Item {
     width: ListView.view ? ListView.view.width - 16 : 0
     height: 46
     x: 8
+    // 按压反馈落在行根（旧写法把 opacity 绑在 MouseArea 上——透明件不可见，
+    // 反馈是死绑定；issue_3 审计修复）
+    opacity: rowMouse.pressed ? 0.85 : 1
 
     // 复用时重绘左缘描边（Canvas 内容不随委托复用自动刷新）；归档二次确认
     // 态不随委托复用残留
@@ -115,7 +118,6 @@ ctx.fillRect(0, 0, 3, h)
         anchors.fill: parent
         hoverEnabled: true
         cursorShape: Qt.PointingHandCursor
-        opacity: pressed ? 0.85 : 1
         onClicked: rowRoot.archived ? ShellStore.unarchiveContainer(rowRoot.containerId)
                                     : ShellStore.openContainer(rowRoot.containerId)
     }

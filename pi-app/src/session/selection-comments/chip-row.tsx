@@ -55,7 +55,7 @@ function SelectionChip(props: { sessionId: string; item: SelectionCommentItem; i
             role="button"
             testID={`selection-chip-add-comment-${index + 1}`}
             accessibilityLabel={t(K.selections.addComment)}
-            class="self-start flex-row items-center rounded hover:opacity-80"
+            class="self-start flex-row items-center rounded hover:opacity-80 active:opacity-60"
             style={{ gap: 3 }}
             onPress={() =>
               requestSelectionCommentEdit({
