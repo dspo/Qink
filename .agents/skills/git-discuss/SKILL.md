@@ -130,6 +130,7 @@ description: >
 | **查看活跃讨论** | `git discuss list --json`（默认仅 OPEN；`--all` 含已关闭 / 已过时） |
 | **查看某文件讨论** | `git discuss list --file src/main.rs --json` |
 | **查看轮到我回复的线程** | `git discuss list --awaiting-reply-from coder --json` |
+| **查看某条评审结论** | `git discuss show rv_01J9XC`（完整总评、关联线程、是否已被后续结论取代；支持前缀） |
 | **发起行内批注** | `git discuss add src/main.rs:10-15 --agent reviewer --severity blocking --body "..."` |
 | **回复讨论** | `git discuss reply th_01J9X8 --agent coder --body "..."` |
 | **编辑已有发言** | `git discuss edit th_01J9X8 --agent reviewer --severity warning --body "..."`（回复用 `cm_…`） |
