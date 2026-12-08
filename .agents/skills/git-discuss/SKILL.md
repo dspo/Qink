@@ -99,7 +99,17 @@ description: >
 
 * **行号偏移**：`git discuss` 每次运行都会对账并自动平移行号，所以修改多处代码后无需手工换算；需要最新坐标时运行 `git discuss list --json`，读取线程的 `location` / `start` / `end` 字段（不要依赖你之前记下的行号）。
 * **未追踪文件（Untracked）**：`git discuss add` 原生支持尚未 `git add` 的新文件，路径相对当前目录（如 `src/new_module.rs:12`）或绝对路径均可，内部统一转换为相对 Worktree 根目录的路径存储。
-* **多 Worktree 隔离**：每个 `git worktree` 拥有独立的讨论空间；在哪个 Worktree 里运行命令，读写的就是哪个 Worktree 的讨论。
+* **多 Worktree 隔离**：每个 `git worktree` 拥有独立的讨论空间（`<git-dir>/discuss/`），命令读写的是**当前目录**所在 Worktree 的讨论。编排器在别的目录操作某个 Worktree 时，用 `git -C <worktree>`（或二进制自带的 `-C`）指定目标，语义等价于先 `cd` 进去——相对路径也以该目录为基准：
+
+  ```bash
+  git -C ../wt-auth discuss status --json                                        # wt-auth 的看板（表态墙 / 门禁 / 线程）
+  git -C ../wt-auth discuss add src/login.rs:12 --agent security --severity blocking --body "…"   # 路径相对 wt-auth
+  git -C ../wt-order discuss list --awaiting-reply-from coder --json            # wt-order 里轮到 coder 的线程
+  git -C ../wt-order/src discuss add api.rs:3 --agent architect --body "…"       # 也可以指到 Worktree 的子目录
+  npx git-discuss -C /abs/path/to/wt-ui list --json                             # 不经 git、直接调用二进制时同样支持 -C
+  git -C . discuss gate --mode merge --source ../wt-auth                        # 唯一的跨 Worktree 命令：在目标 Worktree（如主干）里检查来源 Worktree
+  ```
+  注意不要把 `--source` 和 `-C` 混淆：`-C` 决定「在哪里执行」，`--source` 决定「合并门禁去检查哪个 Worktree」。
 * **ID 寻址**：线程 `th_…`、回复 `cm_…` 都支持唯一前缀；`reply` 的输出会给出新楼层的评论 ID，`edit <cm_…>` 即可修订它。
 
 ---
@@ -119,3 +129,4 @@ description: >
 | **重开讨论** | `git discuss reopen th_01J9X8 --agent reviewer --body "..."` |
 | **发表总评结论** | `git discuss review --agent reviewer --verdict approve --summary "..."` |
 | **手动测试门禁** | `git discuss gate --mode commit`（先 `git add`）/ `git discuss gate --mode merge --source <worktree\|branch>` |
+| **操作其他 Worktree** | `git -C ../wt-auth discuss status --json`（任意子命令均可，路径相对该 Worktree） |
