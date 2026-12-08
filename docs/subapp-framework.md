@@ -1,7 +1,7 @@
 # Sub-app 框架：统一宿主底座与 Host API（代码详设）
 
-> 状态：提案 v3（已按两轮架构评审修订，待复审）。事实基线：HEAD `07bf4e8`。
-> 修订记录：v1 → 监视器碰撞 → 一轮评审（request changes，全吸收）→ v2 → 二轮复审（request changes 收窄，P1×3 / P2×7 / P3×10 全吸收）→ v3。评审原文与 spike 实测依据已入库：[docs/reviews/](reviews/)（subapp-framework-review.md / -r2.md / spike/，复现命令见各附录）。
+> 状态：**已落地**——PR1/PR2/PR3 squash 进 main（`09cac15` 宿主底座 + manifest 注册 / `cee1fce` 设置写者 + capabilities 断言 / `cc02a55` SDK 固化）。合并后架构复审 rv_ZKVN8W（approve-with-comments）意见修复中。余下事项划给 PR-M1（监视器首纵切片：指标库/清单/采样服务/SheetHandle 扩展随消费方同 PR）。事实基线：HEAD `0f542c5`。
+> 修订记录：v1 → 监视器碰撞 → 一轮评审（request changes，全吸收）→ v2 → 二轮复审（request changes 收窄，全吸收）→ v3 → 三 PR 落地 → 合并后复审 rv_ZKVN8W 修复。评审原文与 spike 实测依据已入库：[docs/reviews/](reviews/)（subapp-framework-review.md / -r2.md / spike/，复现命令见各附录）。
 > 碰撞输入：[活动监视器方案](../.agents/artifacts/活动监视器方案.md)（已入库，顶部带失效声明）——先于框架写就的应用设计，用作应用形态的压力测试；多处已被本框架改判，实施前按框架适配复审。User 拍板项（Prometheus 数据模型无传输层、GPU 仅 Windows、sheet 形态）已吸纳为框架决策。
 > 依据标签沿用 [docs/README.md](README.md) 约定：【源码】读源码确认、【实测】本机跑出（含评审 spike，附录见评审原文）、【探查】只读探查未逐行复核、【推断】尚未验证。
 
@@ -103,7 +103,7 @@ flowchart LR
 
 1. **宿主不解应用负载。** pi 的盲透传纪律（[pi-harness-architecture.md](pi-harness-architecture.md) §3）升级为框架宪法：宿主核心只认四种东西——manifest（声明）、信封地址（路由）、框架控制 op（hello / metrics，§5.2）、生命周期契约信号。应用负载（Pi JSON、fs 请求、VT 字节流）永远 opaque。**推论：谁解释语义，谁拥有计数器**（§9.2）。
 2. **数据面不统一，生命周期统一。** 三种 archetype 的失败模型与线程模型本质不同（进程边界 / 线程边界 / 进程内直调），强行共同接口是错的。统一的是：注册、终止 drain、handle 上报、指标模型、设置契约、能力声明。
-3. **依赖方向 app → host，永不反向。** `src/backend/host/` 与 `src/backend/metrics/` 不得 include 任何应用头（PiSessionLink.h、ThinkingLink.h、terminal/*、codespace/*、mermaid/*）；新增 `check-host-boundary.sh` 断言（§11.5），照搬已接入 make lint 与 CI 的 `check-thinking-boundary.sh` 纪律。
+3. **依赖方向 app → host，永不反向。** `src/backend/host/` 与 `src/backend/metrics/` 不得 include 任何应用头（PiSessionLink.h、ThinkingLink.h、terminal/*、codespace/*、mermaid/*）；`check-host-boundary.sh` 已交付（接 make lint 与 CI，LoginShellEnv.h 作共享机制白名单——SidecarRuntime 与 TerminalSession 共用，归宿主公共品），照搬 `check-thinking-boundary.sh` 纪律。
 
 ### 3.3 框架与应用设计的优先级
 
@@ -373,12 +373,13 @@ struct SidecarSpec {                 // 由 manifest runtime 声明 + 编译期 
     int stderrTailLines = 200;
     int quitWaitMs = 2000;
     bool loginShellEnv = true;
-    QStringList hostEnvKeys;         // 最后写、不被登录环境盖掉：STEER_STATE_DIR 等
+    QMap<QString, QString> hostEnv;  // 最后写、不被登录环境盖掉：STEER_STATE_DIR 等（键值对，Link 算好值）
 };
 // 字段来源（二轮 P3）：envOverride / binary / protocolVersion / controlRoute / loginShellEnv
-// 来自 manifest runtime 块；bundleCandidates / devPath / argv / workingDir / hostEnvKeys 的值
-// 是编译期与宿主常量（devPath 来自 CMake 编译定义；hostEnv 的值由 Link 计算——通用层
-// 不知道状态根）；maxLineBytes / stderrTailLines / quitWaitMs 是宿主默认常量。
+// 来自 manifest runtime 块；bundleCandidates / devPath / argv / workingDir 是编译期与宿主常量
+//（devPath 来自 CMake 编译定义）；hostEnv 的值由 Link 计算（通用层不知道状态根），随进程
+// 环境而变，每次冷启前经 setHostEnv 刷新（自检 P 组 unset / R 组 qputenv 在单例构造之后）；
+// maxLineBytes / stderrTailLines / quitWaitMs 是宿主默认常量。
 
 class SidecarRuntime : public QObject {   // 非 QML 暴露，应用 Link 持有
     Q_OBJECT
@@ -400,7 +401,7 @@ signals:
 };
 ```
 
-职责迁移表（行为逐条保持，出处为**抽取前** PiSessionLink 实现与 [pi-harness-transport.md](pi-harness-transport.md) §6）：
+职责迁移表（**主路径**行为逐条保持，出处为**抽取前** PiSessionLink 实现与 [pi-harness-transport.md](pi-harness-transport.md) §6；错误/边界路径三处无害偏移见下方注）：
 
 | 机制 | 去向 |
 |---|---|
@@ -412,6 +413,8 @@ signals:
 | 框架控制 op 拦截（见下） | SidecarRuntime |
 | 路由表（sessionId ↔ 桥，QPointer，1:1 约束）、`/sessions/<id>` 信封加减 | **留 PiSessionLink** |
 | 控制面 open / close / status / progress / activity 语义、openSent 协调、bootState/activity 转发 | **留 PiSessionLink**（经 appControlLine 接收） |
+
+**错误/边界路径三处无害偏移**（合并后复审 th_1HQX9M 实测对照，主路径不受影响）：① hello 版本不匹配时旧代码先把应答版本写进属性发一次 piVersionChanged 再判不匹配（瞬时暴露便于诊断），新代码不写不发、只由 onExited 发一次；② 收尾跨信号序由 piVersionChanged→runningChanged→backendExited 变为 runningChanged→piVersionChanged→backendExited（绑定求值延迟到事件循环，观测不可达，自检无跨信号序断言）；③ 裸 `/sessions/x`（无空格无负载）旧投空信纸给会话 x，新归一为 default 兜底（协议帧恒带 JSON 负载，桩与真实后端均不产生此形）。
 
 **框架 op v1 只有两个，新 op 走专用路由**（评审 P2：保留字与应用 op 共用命名空间贴红线太近）：
 
@@ -812,7 +815,7 @@ SettingsWindow 按 AppRegistry.settingsSections() 列分区；字段变更 → S
 | protocol / SDK（bun） | 校验器正反例、分帧测试随迁、sidecar 握手/控制分发、web-sdk 连接（迁现有 qwebchannel.test.ts）、dev 降级两策略、**指标名跨出处唯一**（_host.ts 与应用 manifest 重名拒）、**typebox 单实例 realpath 断言**（各工作区解析同一份，「同 PR」从约定变门禁）、**扩展名册同步**（pi.ts enumValues 覆盖 pi-harness 名册） |
 | 声明==接线断言（selftest） | web-app surface 的 channel registeredObjects ≡ manifest shell.* 声明 |
 | 漂移守卫 | manifest kinds ≡ SheetHost 分派表 kinds（双向）；configure 期校验失败即构建失败 |
-| check-host-boundary.sh（新） | host/ 与 metrics/ 不得 include 应用头；check-thinking-boundary.sh 原样保留 |
+| check-host-boundary.sh（已交付） | host/ 与 metrics/ 不得 include 应用头（LoginShellEnv.h 共享白名单）；接 make lint + CI；check-thinking-boundary.sh 原样保留 |
 
 ## 12. 风险与对策
 

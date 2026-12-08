@@ -227,6 +227,46 @@ int runSettings(QQuickWindow *window, QQuickItem *selfTest)
     check(rootStringList(QStringLiteral("disabledExtensions")) == QStringList{QStringLiteral("title")},
           "SETTINGS：UI 取消 ask → 根键回到 [title]");
 
+    // ---- 值域外遗留项写侧保留（th_PNY7KH 写侧半边）：直写文件塞改名遗留项
+    //（绕过 set 值域校验，模拟手工编辑），重开刷新后勾选名册内项，legacy 不得被
+    // setAfterToggle 抹掉（set 校验容忍已存在的值域外元素）----
+    {
+        QJsonObject root = settingsRoot();
+        root.insert(QStringLiteral("disabledExtensions"),
+                    QJsonArray{QStringLiteral("title"), QStringLiteral("legacy-ext")});
+        QFile f(QDir(qEnvironmentVariable("STEER_STATE_ROOT")).filePath(QStringLiteral("settings.json")));
+        if (f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+            f.write(QJsonDocument(root).toJson(QJsonDocument::Compact));
+            f.close();
+        }
+    }
+    settingsWin->close();
+    pump(60);
+    shell->setProperty("settingsOpen", true);
+    pump(60);
+    auto *askBoxLegacy = qobject_cast<QQuickItem *>(findNamedObject(
+        settingsWin, QStringLiteral("settingsSetOption.pi.disabledExtensions.ask")));
+    if (askBoxLegacy)
+        clickItem(settingsWin, askBoxLegacy);
+    check(rootStringList(QStringLiteral("disabledExtensions")).contains(QStringLiteral("legacy-ext")),
+          "SETTINGS：勾选名册内项保留值域外遗留项（th_PNY7KH 写侧）");
+    check(rootStringList(QStringLiteral("disabledExtensions")).contains(QStringLiteral("ask")),
+          "SETTINGS：勾选 ask 生效（值域外保留不影响名册内提交）");
+    // 复原 [title] 供后续探针
+    {
+        QJsonObject root = settingsRoot();
+        root.insert(QStringLiteral("disabledExtensions"), QJsonArray{QStringLiteral("title")});
+        QFile f(QDir(qEnvironmentVariable("STEER_STATE_ROOT")).filePath(QStringLiteral("settings.json")));
+        if (f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+            f.write(QJsonDocument(root).toJson(QJsonDocument::Compact));
+            f.close();
+        }
+    }
+    settingsWin->close();
+    pump(60);
+    shell->setProperty("settingsOpen", true);
+    pump(60);
+
     // ---- 启动不重写回归（评审 th_ZWR4GF）：有 disabledExtensions 落盘时，关窗重开
     // 触发 refreshValues → Binding 程序性回流 checked，不得当成用户提交。onToggled
     // 旧写法每个已勾选项各 commit 一次（settingsChanged 风暴 + 空转重写）；onClicked

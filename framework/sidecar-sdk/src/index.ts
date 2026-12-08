@@ -47,6 +47,8 @@ export interface SidecarHostOptions {
    * hello 应答的应用内容字段（如 pi 的 {piVersion: "1.5.0"}）。字段名与值
    * 是应用语义——线协议字段 piVersion 归 pi，框架不统一改名。SDK 拼
    * {op:"hello", ok:true, ...内容, protocolVersion}，键序即线协议键序。
+   * 回调抛错时应答 {op:"hello", ok:false, error}（不带 protocolVersion），
+   * 宿主按握手失败 fail-fast（评审 th_48TXF9）。
    */
   hello?: () => Record<string, unknown>;
   /** 日志（缺省 console.error 带 [appId] 前缀；应用可注入自己的前缀） */
@@ -154,7 +156,19 @@ class SidecarHostImpl implements SidecarHost {
         // 不是合法 JSON：交应用按它的词汇应答
       }
       if (typeof request === "object" && request !== null && (request as { op?: unknown }).op === "hello") {
-        const content = this.hello?.() ?? {};
+        // hello 回调抛错不能吞掉应答（评审 th_48TXF9）：宿主握手无超时，
+        // 不应答会永远停在「running 但未 ready」。应答 ok:false 且不带
+        // protocolVersion——宿主按版本不匹配走现成的握手失败路径
+        //（kill + 拉黑 + exited(-1)），fail-fast 且日志落在宿主侧。
+        let content: Record<string, unknown>;
+        try {
+          content = this.hello?.() ?? {};
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          this.log(`hello 内容回调抛错：${message}`);
+          this.writeLine(frameLine(this.controlRoute, JSON.stringify({ op: "hello", ok: false, error: message })));
+          return;
+        }
         this.writeLine(
           frameLine(this.controlRoute, JSON.stringify({ op: "hello", ok: true, ...content, protocolVersion: this.protocolVersion })),
         );

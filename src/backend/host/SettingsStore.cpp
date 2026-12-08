@@ -14,6 +14,7 @@
 #include <QStandardPaths>
 
 #include <cmath>
+#include <optional>
 
 namespace steer::host {
 namespace {
@@ -31,21 +32,29 @@ QString stateRoot()
 }
 
 // 读宽容（pi-harness/src/settings.ts readRawSettings 同款契约）：文件缺失、
-// 坏 JSON、根不是对象一律当空对象——手工编辑也算合理输入，绝不阻止读写
-QJsonObject readRaw(const QString &path)
+// 坏 JSON、根不是对象一律当空对象——手工编辑也算合理输入，绝不阻止读。
+// 例外（评审 th_WZ2B8G）：文件存在却打不开（典型：曾 sudo 跑过一次，属主
+// root/0600）不是宽容输入——返回 nullopt 让 set 拒绝落盘，避免从空对象
+// 重建经 QSaveFile 换名把读不出的整份设置静默抹掉；get 侧仍按空对象宽容
+std::optional<QJsonObject> readRaw(const QString &path)
 {
     QFile file(path);
-    if (!file.open(QIODevice::ReadOnly))
-        return {};
+    if (!file.open(QIODevice::ReadOnly)) {
+        if (!QFileInfo::exists(path))
+            return QJsonObject {}; // NotFound：首次运行/尚未写过
+        qWarning() << "SettingsStore:" << path << "存在但打不开（" << file.errorString()
+                   << "）：读侧按空对象宽容，写侧拒绝落盘";
+        return std::nullopt;
+    }
     QJsonParseError err {};
     const QJsonDocument doc = QJsonDocument::fromJson(file.readAll(), &err);
     if (err.error != QJsonParseError::NoError) {
         qWarning() << "SettingsStore:" << path << "JSON 解析失败（" << err.errorString()
                    << "），按空对象处理（读者宽容契约）";
-        return {};
+        return QJsonObject {};
     }
     if (!doc.isObject())
-        return {};
+        return QJsonObject {};
     return doc.object();
 }
 
@@ -83,11 +92,32 @@ QStringList enumDomain(const QVariantMap &field)
     return domain;
 }
 
-// 按 schema 校验单值（读写共用同一口径）：type 严格匹配（不做隐式转换，
-// "5"/1 这类跨类型值拒绝）、enum/string-set 元素落 enumValues 值域、
-// number 落 min/max（声明了才查，闭区间）。get 对不合现值回落 default，
-// 与 pi-harness 忽略坏字段同一解释口径
-bool validFieldValue(const QVariantMap &field, const QVariant &value)
+// string-set 读宽容逐元素（读者 pi-harness/src/settings.ts:49-53 同款粒度）：
+// 非字符串元素跳过、字符串 trim 后生效（trim 后为空跳过）、去重（读者是
+// Set）、值域外名字保留——不整值回落。否则「sidecar 认、UI 不显示、下一
+// 次勾选静默抹掉」（评审 th_PNY7KH）。写侧 set 仍按值域严格校验
+QVariantList tolerantStringSet(const QVariantList &list)
+{
+    QVariantList out;
+    for (const auto &e : list) {
+        if (e.typeId() != QMetaType::QString)
+            continue;
+        const QString name = e.toString().trimmed();
+        if (!name.isEmpty() && !out.contains(name))
+            out.append(name);
+    }
+    return out;
+}
+
+// 按 schema 校验单值（写侧口径；读侧 get 除 string-set 外共用）：type 严格
+// 匹配（不做隐式转换，"5"/1 这类跨类型值拒绝）、enum/string-set 元素落
+// enumValues 值域、number 落 min/max（声明了才查，闭区间）。get 对不合现值
+// 回落 default（string-set 逐元素宽容，见 tolerantStringSet），与 pi-harness
+// 忽略坏字段同一解释口径。
+// current：string-set 写侧容忍「已存在的」值域外元素（th_PNY7KH 写侧半边）——
+// 读者 pi-harness 认改名遗留/名册外项，勾选名册内项不得抹掉它们；新增的值域外
+// 元素仍拒（防笔误）。current 为该字段当前落盘值（set 传入），缺省空。
+bool validFieldValue(const QVariantMap &field, const QVariant &value, const QVariant &current = QVariant())
 {
     const QString type = field.value(QStringLiteral("type")).toString();
     if (type == QLatin1String("boolean"))
@@ -125,9 +155,19 @@ bool validFieldValue(const QVariantMap &field, const QVariant &value)
         if (value.typeId() != QMetaType::QVariantList)
             return false;
         const QStringList domain = enumDomain(field);
+        // 已存在的值域外元素放行（保留遗留）；新增的值域外元素拒绝
+        QStringList existing;
+        if (current.typeId() == QMetaType::QVariantList) {
+            for (const auto &e : current.toList())
+                if (e.typeId() == QMetaType::QString)
+                    existing.append(e.toString());
+        }
         const QVariantList list = value.toList();
         for (const auto &e : list) {
-            if (e.typeId() != QMetaType::QString || !domain.contains(e.toString()))
+            if (e.typeId() != QMetaType::QString)
+                return false;
+            const QString s = e.toString();
+            if (!domain.contains(s) && !existing.contains(s))
                 return false;
         }
         return true;
@@ -184,7 +224,8 @@ QVariantMap SettingsStore::get(const QString &appId) const
     const QVariantList fields = fieldsForApp(sections(), appId);
     if (fields.isEmpty())
         return {};
-    const QJsonObject raw = readRaw(filePath());
+    // 存在但不可读：get 仍宽容取 defaults（绝不阻止读，th_WZ2B8G）
+    const QJsonObject raw = readRaw(filePath()).value_or(QJsonObject {});
     // 分区现值：topLevel 字段从根键读，其余从 <appId>.<key> 读。
     // raw[appId] 非对象时 toObject() 给空对象（宽容，不抛）
     const QJsonObject section = raw.value(appId).toObject();
@@ -196,6 +237,13 @@ QVariantMap SettingsStore::get(const QString &appId) const
             ? raw.value(key)
             : section.value(key);
         const QVariant value = stored.toVariant();
+        // string-set 逐元素宽容（与读者同口径，th_PNY7KH）；非数组现值
+        // 仍回落 default（读者对非数组整个忽略）
+        if (field.value(QStringLiteral("type")).toString() == QLatin1String("string-set")
+            && value.typeId() == QMetaType::QVariantList) {
+            out.insert(key, tolerantStringSet(value.toList()));
+            continue;
+        }
         out.insert(key, validFieldValue(field, value) ? value : field.value(QStringLiteral("default")));
     }
     return out;
@@ -212,6 +260,15 @@ bool SettingsStore::set(const QString &appId, const QVariantMap &patch)
         const QVariantMap field = f.toMap();
         byKey.insert(field.value(QStringLiteral("key")).toString(), field);
     }
+    // read-modify-write 的读先于校验：string-set 写侧需当前落盘值来容忍「已存在的」
+    // 值域外元素（th_PNY7KH 写侧半边）。存在但不可读：拒绝落盘（readRaw 已告警），
+    // 不从空对象重建抹掉整份设置（th_WZ2B8G）
+    const std::optional<QJsonObject> rawOpt = readRaw(filePath());
+    if (!rawOpt.has_value())
+        return false;
+    QJsonObject raw = *rawOpt;
+    QJsonObject section = raw.value(appId).toObject();
+
     // 先整体校验再落盘（原子性：要么全合法要么整体拒绝，无半截提交）；
     // 未声明键拒绝——防笔误把垃圾键写进共享契约
     for (auto it = patch.constBegin(); it != patch.constEnd(); ++it) {
@@ -220,17 +277,23 @@ bool SettingsStore::set(const QString &appId, const QVariantMap &patch)
             qWarning() << "SettingsStore: 应用" << appId << "未声明字段" << it.key() << "，拒绝写入";
             return false;
         }
-        if (!validFieldValue(decl.value(), it.value())) {
+        // string-set 传当前落盘值：已存在的值域外元素放行（保留遗留），新增拒
+        QVariant current;
+        if (decl.value().value(QStringLiteral("type")).toString() == QLatin1String("string-set")) {
+            const QJsonValue stored = decl.value().value(QStringLiteral("topLevel")).toBool()
+                ? raw.value(it.key())
+                : section.value(it.key());
+            current = stored.toVariant();
+        }
+        if (!validFieldValue(decl.value(), it.value(), current)) {
             qWarning() << "SettingsStore: 应用" << appId << "字段" << it.key()
                        << "值不合 schema（type/值域/min-max），拒绝写入";
             return false;
         }
     }
 
-    // read-modify-write：未知键（顶层与分区内）原样保留——手工编辑与其他
-    // 写者遗留是合理输入（settings.ts 头注同款宽容）
-    QJsonObject raw = readRaw(filePath());
-    QJsonObject section = raw.value(appId).toObject();
+    // 未知键（顶层与分区内）原样保留——手工编辑与其他写者遗留是合理输入
+    //（settings.ts 头注同款宽容）
     bool sectionTouched = false;
     for (auto it = patch.constBegin(); it != patch.constEnd(); ++it) {
         const QJsonValue value = QJsonValue::fromVariant(it.value());

@@ -10,5 +10,5 @@
     "verbatimModuleSyntax": true,
     "types": ["bun"]
   },
-  "include": ["src", "../../subapps", "../../script/gen-app-registry.ts"]
+  "include": ["src", "../../subapps", "../../script/gen-app-registry.ts", "../../script/check-surface-dispatch.ts", "../../script/check-extension-roster.ts"]
 }

@@ -45,13 +45,22 @@ struct SidecarSpec {
     QMap<QString, QString> hostEnv;
 };
 
-// 通用 sidecar 进程监管（抽自 PiSessionLink，行为逐条保持）：懒启动 + 启动前
+// 通用 sidecar 进程监管（抽自 PiSessionLink：主路径语义逐条保持，错误/边界
+// 路径三处无害偏移，见 docs §5.2 迁移表；评审 th_1HQX9M）：懒启动 + 启动前
 // 排队 + 登录环境一次性异步探针 + hello 握手版本校验（失败按程序路径拉黑）+
 // 按行分帧（整行超限丢一行/半行超限丢到下一换行）+ stderr 尾部持续读 +
-// 统一收尾 + 关 stdin 宽限杀进程组。普通 QObject，非 QML 暴露——应用 Link
-// 组合它并解释应用语义（路由表/控制面 op），宿主核心不解应用负载（宪法 §3.2）：
-// 数据面行按第一个空格切 route/letter 盲转发，控制路由行 JSON 解析后转发，
-// 信封里的负载对通用层永远 opaque。
+// 统一收尾 + 关 stdin 宽限杀进程组。三处偏移：
+//   1. hello 版本不匹配不再瞬时暴露应答版本（旧先写版本属性并发一次变更
+//      再判不匹配，便于诊断）；新不写不发，版本信号由应用 Link 收尾统一发。
+//   2. 收尾信号序：旧 pendingDropped → 版本变更 → runningChanged → exited；
+//      新 pendingDropped → runningChanged → exited（版本变更移到 Link 的
+//      onExited，在 exited 之后）。
+//   3. 不带空格的裸行（如 /sessions/<id>）不再按 /sessions/ 前缀进会话分支，
+//      一律 route="" 整行作信纸投 default 桥（仅后端违规输入才触发）。
+// 普通 QObject，非 QML 暴露——应用 Link 组合它并解释应用语义（路由表/控制
+// 面 op），宿主核心不解应用负载（宪法 §3.2）：数据面行按第一个空格切
+// route/letter 盲转发，控制路由行 JSON 解析后转发，信封里的负载对通用层
+// 永远 opaque。
 class SidecarRuntime : public QObject {
     Q_OBJECT
 public:

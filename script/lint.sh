@@ -10,6 +10,12 @@ set -e
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
 
+# ---- host 边界守卫（docs/subapp-framework.md §3.2 红线 3 / §11.5，评审 th_PYQ31R）----
+# host/metrics 不得 include 应用头（依赖方向 app → host，永不反向）；纯源码 grep，
+# 无需构建，先走失败得最快（与 make lint 的 thinking 边界守卫同款 sibling）。
+# LoginShellEnv.h 是共享机制白名单（SidecarRuntime 与集成终端共用），放行。
+sh script/check-host-boundary.sh
+
 LINT_DIR=build/lint/Steer
 rm -rf "$LINT_DIR"
 mkdir -p "$LINT_DIR/thinking/suggest" "$LINT_DIR/thinking/annotate" "$LINT_DIR/thinking/editor"

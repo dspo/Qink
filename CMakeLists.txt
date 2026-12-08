@@ -754,13 +754,17 @@ qt_add_resources(Steer "codespace-page"
 # subapps/*.ts（satisfies SubAppManifest，决策理由注释随文件）经 bun 脚本聚合
 # 校验成 manifests.json 落二进制目录（不入库、无 stamp、无漂移）；manifest
 # 非法则 configure 失败并定位到文件（fail-fast，docs/subapp-framework.md §4.3）。
-# 与前端产物接线不同：纯声明聚合没有构建缓存，每次 configure 重跑；
-# CONFIGURE_DEPENDS 让声明/schema/脚本源码变更触发重新 configure。
+# 与前端产物接线不同：纯声明聚合没有构建缓存，每次 configure 重跑。
+# GLOB CONFIGURE_DEPENDS 只在文件列表变化（增删改名）时触发重新 configure，
+# 既有文件的内容改动看不到——所以把 glob 结果一并挂进 CMAKE_CONFIGURE_DEPENDS
+# （评审 th_CZS3FF）：声明/schema/脚本的内容变更同样触发重新 configure，
+# gen 产物不静默过期（docs/subapp-framework.md §4.1「产物不过期」口径）。
 # C++ AppRegistry 启动读 qrc:///steer/apps/manifests.json（fail-safe 兜底）。
 file(GLOB STEER_SUBAPP_DECLS CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/subapps/*.ts")
 file(GLOB STEER_PROTOCOL_SOURCES CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/framework/protocol/src/*.ts")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
-    "${CMAKE_SOURCE_DIR}/script/gen-app-registry.ts")
+    "${CMAKE_SOURCE_DIR}/script/gen-app-registry.ts"
+    ${STEER_SUBAPP_DECLS} ${STEER_PROTOCOL_SOURCES})
 execute_process(
     COMMAND "${STEER_BUN_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/script/gen-app-registry.ts"
         "${CMAKE_BINARY_DIR}/steer-apps/manifests.json"

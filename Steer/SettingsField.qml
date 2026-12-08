@@ -47,16 +47,27 @@ Column {
         return false
     }
 
-    // string-set 勾选翻转后的新数组：按 enumValues 声明序重建（落盘序稳定），
-    // 只动目标元素，其余保持现值
+    // string-set 勾选翻转后的新数组：名册内按 enumValues 声明序重建（落盘序稳定），
+    // 只动目标元素；值域外既有元素保留（读者 pi-harness 认它们——改名遗留/名册外项，
+    // 勾选名册内项不得静默抹掉，th_PNY7KH 写侧半边），按现值序追加去重。
     function setAfterToggle(entryValue, on) {
         const out = []
+        const known = {}
         const ev = fieldRoot.field.enumValues
         for (let i = 0; i < ev.length; i++) {
             const v = String(ev[i].value)
+            known[v] = true
             const keep = v === entryValue ? on : fieldRoot.setContains(v)
             if (keep)
                 out.push(v)
+        }
+        const cur = fieldRoot.value
+        if (cur && cur.length !== undefined) {
+            for (let i = 0; i < cur.length; i++) {
+                const v = String(cur[i])
+                if (!known[v] && out.indexOf(v) < 0)
+                    out.push(v)
+            }
         }
         return out
     }
@@ -74,13 +85,17 @@ Column {
             anchors.verticalCenter: parent.verticalCenter
             spacing: 2
 
+            // 标签行对读屏忽略（评审 th_DDFDZ5）：名称/描述由各控件的
+            // Accessible.name/description 承载，避免重复播报
             Text {
+                Accessible.ignored: true
                 text: String(fieldRoot.field.label)
                 font.pixelSize: 13
                 font.weight: Font.Medium
                 color: Theme.foreground
             }
             Text {
+                Accessible.ignored: true
                 visible: fieldRoot.fieldDescription !== ""
                 text: fieldRoot.fieldDescription
                 font.pixelSize: 11
@@ -121,6 +136,10 @@ Column {
         Switch {
             id: sw
             objectName: "settingsControl." + fieldRoot.appId + "." + fieldRoot.fieldKey
+            // contentItem 换成空 Item 后内置可访问名称消失：显式取字段
+            // label/description（qt-qml 技能 custom controls 规则，th_DDFDZ5）
+            Accessible.name: String(fieldRoot.field.label)
+            Accessible.description: fieldRoot.fieldDescription
             spacing: 0
             padding: 0
 
@@ -142,6 +161,7 @@ Column {
             contentItem: Item {}
             background: Item {}
             indicator: Rectangle {
+                Accessible.ignored: true // 纯装饰（th_DDFDZ5）
                 implicitWidth: 36
                 implicitHeight: 20
                 radius: 10
@@ -151,6 +171,7 @@ Column {
                 Behavior on color { ColorAnimation { duration: Theme.motionFast } }
 
                 Rectangle {
+                    Accessible.ignored: true // 装饰旋钮
                     x: sw.checked ? parent.width - width - 2 : 2
                     anchors.verticalCenter: parent.verticalCenter
                     width: 16
@@ -172,6 +193,9 @@ Column {
         ComboBox {
             id: combo
             objectName: "settingsControl." + fieldRoot.appId + "." + fieldRoot.fieldKey
+            // label 是兄弟节点 Text：显式关联到控件（th_DDFDZ5）
+            Accessible.name: String(fieldRoot.field.label)
+            Accessible.description: fieldRoot.fieldDescription
             model: fieldRoot.field.enumValues
             textRole: "label"
             valueRole: "value"
@@ -212,6 +236,7 @@ Column {
                 border.color: combo.visualFocus ? Theme.ring : Theme.borderColor
             }
             indicator: Glyph {
+                Accessible.ignored: true // 纯装饰箭头（th_DDFDZ5）
                 x: combo.width - width - 10
                 y: combo.topPadding + (combo.availableHeight - height) / 2
                 name: "caret-down"
@@ -228,6 +253,8 @@ Column {
         SpinBox {
             id: spin
             objectName: "settingsControl." + fieldRoot.appId + "." + fieldRoot.fieldKey
+            Accessible.name: String(fieldRoot.field.label)
+            Accessible.description: fieldRoot.fieldDescription
             from: fieldRoot.field.min !== undefined ? Number(fieldRoot.field.min) : 0
             to: fieldRoot.field.max !== undefined ? Number(fieldRoot.field.max) : 100
             font.pixelSize: 12
@@ -270,6 +297,8 @@ Column {
         TextField {
             id: tf
             objectName: "settingsControl." + fieldRoot.appId + "." + fieldRoot.fieldKey
+            Accessible.name: String(fieldRoot.field.label)
+            Accessible.description: fieldRoot.fieldDescription
             font.pixelSize: 13
             implicitWidth: 200
             selectByMouse: true
@@ -310,6 +339,10 @@ Column {
 
         Column {
             id: setCol
+            // 标签行 Text 已忽略：字段名由复选组承载，读屏进组先听到
+            // 「禁用的扩展」再逐项听选项名（th_DDFDZ5）
+            Accessible.role: Accessible.Grouping
+            Accessible.name: String(fieldRoot.field.label)
             spacing: 4
 
             Repeater {
@@ -321,6 +354,10 @@ Column {
                     objectName: "settingsSetOption." + fieldRoot.appId + "." + fieldRoot.fieldKey
                         + "." + String(box.modelData.value)
                     text: String(box.modelData.label)
+                    // 名称取选项 label（同组各项须可区分；字段名由组承载），
+                    // 描述取字段 description（th_DDFDZ5）
+                    Accessible.name: String(box.modelData.label)
+                    Accessible.description: fieldRoot.fieldDescription
                     font.pixelSize: 12
                     spacing: 8
                     padding: 0
@@ -346,6 +383,7 @@ Column {
                         leftPadding: box.indicator.width + box.spacing
                     }
                     indicator: Rectangle {
+                        Accessible.ignored: true // 纯装饰（th_DDFDZ5）
                         implicitWidth: 16
                         implicitHeight: 16
                         radius: 4
@@ -355,6 +393,7 @@ Column {
                         Behavior on color { ColorAnimation { duration: Theme.motionFast } }
 
                         Glyph {
+                            Accessible.ignored: true // 装饰对勾
                             anchors.centerIn: parent
                             visible: box.checked
                             name: "check"

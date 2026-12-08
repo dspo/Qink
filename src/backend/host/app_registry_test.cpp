@@ -196,8 +196,20 @@ int main(int argc, char *argv[])
     check(reg.app(QStringLiteral("no-such-app")).isEmpty(), QStringLiteral("未知 appId 返回空 map"));
 
     const QVariantList sections = reg.settingsSections();
-    check(sections.size() == 1, QStringLiteral("settingsSections() 仅 pi 一个分区"));
-    const QVariantMap section = sections.value(0).toMap();
+    // PR2 补了 browser 设置分区（home/searchBase）：真实 schema 是 pi + browser 两分区。
+    // gen 产物按文件名排序（browser 在 pi 前），分区按 appId 寻址而非下标。
+    check(sections.size() == 2, QStringLiteral("settingsSections() pi + browser 两分区"));
+    QStringList sectionAppIds;
+    QVariantMap section;
+    for (const QVariant &entry : sections) {
+        const QVariantMap candidate = entry.toMap();
+        const QString appId = candidate.value(QStringLiteral("appId")).toString();
+        sectionAppIds << appId;
+        if (appId == QStringLiteral("pi"))
+            section = candidate;
+    }
+    check(sectionAppIds == QStringList({QStringLiteral("browser"), QStringLiteral("pi")}),
+          QStringLiteral("分区 appId 集合 == browser + pi"));
     check(section.value(QStringLiteral("appId")).toString() == QStringLiteral("pi")
               && section.value(QStringLiteral("id")).toString() == QStringLiteral("pi")
               && section.value(QStringLiteral("title")).toString() == QStringLiteral("Pi 会话")

@@ -15,6 +15,10 @@
 //   8. 无分区声明 appId：get 空 map、set 拒绝（无 schema 不写）
 //   9. QML 单例纪律：引擎 singletonInstance 同一实例 + schema 经引擎
 //      AppRegistry 单例懒取（生产路径）
+//  10. string-set 逐元素读宽容对齐读者（trim/非字符串跳过/值域外保留/去重，
+//      评审 th_PNY7KH）；写侧仍按值域严格校验
+//  11. open 失败区分：NotFound → 空对象；存在但不可读 → 告警 + set 拒绝
+//      落盘、原内容不被空重建抹掉（评审 th_WZ2B8G）
 // 验证：ctest -R settings_store 或 ./build/settings_store_test
 #include "host/AppRegistry.h"
 #include "host/SettingsStore.h"
@@ -32,6 +36,10 @@
 #include <cmath>
 #include <cstdio>
 #include <limits>
+
+#ifdef Q_OS_UNIX
+#include <unistd.h>
+#endif
 
 using steer::host::AppRegistry;
 using steer::host::ManifestData;
@@ -184,10 +192,12 @@ int main(int argc, char *argv[])
     QCoreApplication app(argc, argv);
     qInstallMessageHandler(messageHandler);
 
-    // qrc manifests.json 与主应用同源（configure 期 gen 产物）：真实 pi schema
+    // qrc manifests.json 与主应用同源（configure 期 gen 产物）：真实 schema
+    // PR2 补了 browser 设置分区（home/searchBase）——pi + browser 两分区。
+    // 下文各例按 appId 寻址 pi，browser 分区在场不参与这些断言。
     const AppRegistry reg;
-    const QVariantList piSections = reg.settingsSections();
-    check(piSections.size() == 1, QStringLiteral("真实 schema：pi 一个分区（qrc 同源）"));
+    const QVariantList realSections = reg.settingsSections();
+    check(realSections.size() == 2, QStringLiteral("真实 schema：pi + browser 两分区（qrc 同源）"));
     const QVariantList demo = demoSections();
     check(demo.size() == 1 && demo.value(0).toMap().value(QStringLiteral("fields")).toList().size() == 6,
           QStringLiteral("合成 demo schema：五控件 + topLevel 字段经 parseManifests 管线"));
@@ -195,7 +205,7 @@ int main(int argc, char *argv[])
     // ---- 1. defaults：文件缺失 → schema default；无分区 appId 空 map ----
     {
         QTemporaryDir dir;
-        SettingsStore store(piSections, dir.path());
+        SettingsStore store(realSections, dir.path());
         check(store.get(QStringLiteral("pi"))
                   == QVariantMap { {QStringLiteral("disabledExtensions"), QVariantList {}} },
               QStringLiteral("文件缺失：get(pi) 取 schema default（disabledExtensions=[]）"));
@@ -220,7 +230,7 @@ int main(int argc, char *argv[])
     {
         QTemporaryDir dir;
         seed(dir, QByteArrayLiteral("{\"pi\":{\"theme\":\"dark\"},\"sidebarWidth\":232}"));
-        SettingsStore store(piSections, dir.path());
+        SettingsStore store(realSections, dir.path());
         check(store.set(QStringLiteral("pi"),
                       QVariantMap { {QStringLiteral("disabledExtensions"),
                                      QVariantList { QStringLiteral("queue"), QStringLiteral("todos") }} }),
@@ -243,7 +253,7 @@ int main(int argc, char *argv[])
     // ---- 3. topLevel 提升：落根键、不落 pi.disabledExtensions ----
     {
         QTemporaryDir dir;
-        SettingsStore store(piSections, dir.path());
+        SettingsStore store(realSections, dir.path());
         check(store.set(QStringLiteral("pi"),
                       QVariantMap { {QStringLiteral("disabledExtensions"),
                                      QVariantList { QStringLiteral("todos") }} }),
@@ -369,7 +379,7 @@ int main(int argc, char *argv[])
     // ---- 7. 原子写（QSaveFile 无残留）+ 坏 JSON 重建 ----
     {
         QTemporaryDir dir;
-        SettingsStore store(piSections, dir.path());
+        SettingsStore store(realSections, dir.path());
         check(store.set(QStringLiteral("pi"),
                       QVariantMap { {QStringLiteral("disabledExtensions"), QVariantList { QStringLiteral("ask") }} }),
               QStringLiteral("原子写：set 成功"));
@@ -388,7 +398,7 @@ int main(int argc, char *argv[])
     for (const QByteArray &broken : brokenFiles) {
         QTemporaryDir dir;
         seed(dir, broken);
-        SettingsStore store(piSections, dir.path());
+        SettingsStore store(realSections, dir.path());
         s_warnings.clear();
         check(store.get(QStringLiteral("pi"))
                   == QVariantMap { {QStringLiteral("disabledExtensions"), QVariantList {}} },
@@ -404,7 +414,7 @@ int main(int argc, char *argv[])
     {
         QTemporaryDir dir;
         seed(dir, QByteArrayLiteral("{\"disabledExtensions\":\"todos\"}"));
-        SettingsStore store(piSections, dir.path());
+        SettingsStore store(realSections, dir.path());
         check(store.get(QStringLiteral("pi"))
                   == QVariantMap { {QStringLiteral("disabledExtensions"), QVariantList {}} },
               QStringLiteral("读宽容：disabledExtensions 非数组 → default"));
@@ -414,9 +424,116 @@ int main(int argc, char *argv[])
         seed(dir, QByteArrayLiteral("{\"demo\":{\"count\":\"5\",\"tags\":[\"x\",\"z\"]}}"));
         SettingsStore store(demo, dir.path());
         const QVariantMap got = store.get(QStringLiteral("demo"));
-        check(got.value(QStringLiteral("count")).toDouble() == 5.0
-                  && got.value(QStringLiteral("tags")).toList().isEmpty(),
-              QStringLiteral("读宽容：number 收字符串/string-set 元素越界 → 各自 default"));
+        check(got.value(QStringLiteral("count")).toDouble() == 5.0,
+              QStringLiteral("读宽容：number 收字符串 → default"));
+        check(got.value(QStringLiteral("tags")).toList()
+                  == QVariantList { QStringLiteral("x"), QStringLiteral("z") },
+              QStringLiteral("读宽容：string-set 逐元素——值域外名 z 保留，不整值回落（th_PNY7KH）"));
+    }
+
+    // ---- 10. string-set 逐元素读宽容对齐读者（评审 th_PNY7KH）----
+    // 读者 pi-harness/src/settings.ts:49-53：非字符串跳过、字符串 trim 后
+    // 生效（trim 后为空跳过）、值域外名字也认、Set 去重。宿主 get 必须同
+    // 粒度，否则「sidecar 认、UI 不显示、下一次勾选静默抹掉」
+    {
+        QTemporaryDir dir;
+        seed(dir, QByteArrayLiteral("{\"disabledExtensions\":[\" ask \",\"todos\"]}"));
+        SettingsStore store(realSections, dir.path());
+        check(store.get(QStringLiteral("pi"))
+                  == QVariantMap { {QStringLiteral("disabledExtensions"),
+                                    QVariantList { QStringLiteral("ask"), QStringLiteral("todos") }} },
+              QStringLiteral("逐元素宽容：[\" ask \",\"todos\"] → trim 生效 [ask,todos]，不整值回落"));
+    }
+    {
+        QTemporaryDir dir;
+        seed(dir, QByteArrayLiteral("{\"disabledExtensions\":[\"legacy-ext\",\"todos\"]}"));
+        SettingsStore store(realSections, dir.path());
+        check(store.get(QStringLiteral("pi"))
+                  == QVariantMap { {QStringLiteral("disabledExtensions"),
+                                    QVariantList { QStringLiteral("legacy-ext"), QStringLiteral("todos") }} },
+              QStringLiteral("逐元素宽容：值域外名 legacy-ext 保留（读者也认，改名遗留不丢）"));
+    }
+    {
+        QTemporaryDir dir;
+        seed(dir, QByteArrayLiteral("{\"disabledExtensions\":[\" ask \",7,null,\"\",\"  \",\"todos\",\"ask\"]}"));
+        SettingsStore store(realSections, dir.path());
+        check(store.get(QStringLiteral("pi"))
+                  == QVariantMap { {QStringLiteral("disabledExtensions"),
+                                    QVariantList { QStringLiteral("ask"), QStringLiteral("todos") }} },
+              QStringLiteral("逐元素宽容：非字符串跳过/trim 后空跳过/去重（读者 Set 同款）"));
+    }
+    // 写侧纪律（th_PNY7KH 写侧半边）：已存在的值域外元素保留（读者认改名遗留），
+    // 新增的值域外元素拒绝（防笔误）；值域内 patch 正常落盘保未知键
+    {
+        QTemporaryDir dir;
+        seed(dir, QByteArrayLiteral("{\"disabledExtensions\":[\"legacy-ext\"],\"sidebarWidth\":232}"));
+        SettingsStore store(realSections, dir.path());
+        check(store.set(QStringLiteral("pi"),
+                      QVariantMap { {QStringLiteral("disabledExtensions"),
+                                     QVariantList { QStringLiteral("legacy-ext"), QStringLiteral("todos") }} }),
+              QStringLiteral("写侧保留已存在值域外元素（legacy-ext 遗留 + todos 名册内）"));
+        check(!store.set(QStringLiteral("pi"),
+                      QVariantMap { {QStringLiteral("disabledExtensions"),
+                                     QVariantList { QStringLiteral("brand-new-ext") }} }),
+              QStringLiteral("写侧拒新增值域外元素（宽容只保已存在的遗留，防笔误）"));
+        check(store.set(QStringLiteral("pi"),
+                      QVariantMap { {QStringLiteral("disabledExtensions"),
+                                     QVariantList { QStringLiteral("todos") }} }),
+              QStringLiteral("写侧值域内 patch 成功"));
+        const QJsonObject raw = fileObj(dir);
+        check(raw.value(QStringLiteral("sidebarWidth")).toDouble() == 232,
+              QStringLiteral("宽容读后写入：未知键仍原样保留"));
+    }
+
+    // ---- 11. open 失败区分（评审 th_WZ2B8G）----
+    // NotFound → 空对象（用例 1 已覆盖）；存在但打不开 → 告警 + set 拒绝
+    // 落盘，原内容不被空重建经 QSaveFile 换名抹掉。模拟「曾 sudo 跑过一
+    // 次，属主 root/0600」：chmod 000（root 绕过权限位，euid==0 跳过）；
+    // 目录占位 settings.json 是另一确定性不可读形态（root 下也成立）
+#ifdef Q_OS_UNIX
+    if (geteuid() != 0) {
+        QTemporaryDir dir;
+        const QString path = dir.filePath(QStringLiteral("settings.json"));
+        const QByteArray original = QByteArrayLiteral("{\"disabledExtensions\":[\"todos\"],\"sidebarWidth\":232}");
+        seed(dir, original);
+        QFile::setPermissions(path, {});
+        SettingsStore store(realSections, dir.path());
+        int changed = 0;
+        QObject::connect(&store, &SettingsStore::settingsChanged, [&](const QString &) { ++changed; });
+        s_warnings.clear();
+        check(store.get(QStringLiteral("pi"))
+                  == QVariantMap { {QStringLiteral("disabledExtensions"), QVariantList {}} },
+              QStringLiteral("不可读文件：get 仍宽容取 defaults（绝不阻止读）"));
+        check(!s_warnings.isEmpty(), QStringLiteral("不可读文件：open 失败出告警（不再静默）"));
+        s_warnings.clear();
+        check(!store.set(QStringLiteral("pi"),
+                      QVariantMap { {QStringLiteral("disabledExtensions"), QVariantList { QStringLiteral("ask") }} }),
+              QStringLiteral("不可读文件：set 拒绝落盘（不从空对象重建）"));
+        check(changed == 0 && !s_warnings.isEmpty(),
+              QStringLiteral("不可读文件：拒绝的 set 不发信号、有告警"));
+        QFile::setPermissions(path, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+        check(fileBytes(dir) == original,
+              QStringLiteral("不可读文件：原内容原样保留（未被换名抹掉）"));
+        check(store.set(QStringLiteral("pi"),
+                      QVariantMap { {QStringLiteral("disabledExtensions"), QVariantList { QStringLiteral("ask") }} }),
+              QStringLiteral("权限恢复后 set 恢复正常"));
+    }
+#endif
+    {
+        QTemporaryDir dir;
+        const QString path = dir.filePath(QStringLiteral("settings.json"));
+        QDir().mkpath(path); // 目录占位：QFile 打不开目录，exists 为 true
+        SettingsStore store(realSections, dir.path());
+        s_warnings.clear();
+        check(store.get(QStringLiteral("pi"))
+                  == QVariantMap { {QStringLiteral("disabledExtensions"), QVariantList {}} },
+              QStringLiteral("目录占位：get 宽容取 defaults"));
+        check(!s_warnings.isEmpty(), QStringLiteral("目录占位：open 失败出告警"));
+        check(!store.set(QStringLiteral("pi"),
+                      QVariantMap { {QStringLiteral("disabledExtensions"), QVariantList { QStringLiteral("ask") }} }),
+              QStringLiteral("目录占位：set 拒绝落盘"));
+        check(QDir(path).entryList(QDir::Files | QDir::NoDotAndDotDot).isEmpty(),
+              QStringLiteral("目录占位：拒绝的 set 未往目录里写文件"));
     }
     // 空 patch：合法（无键可校验），文件缺失时重建空对象
     {

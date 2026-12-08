@@ -72,6 +72,11 @@ jobs:
         # 纯源码 grep，放在最前面失败得最快（同源 make lint）。
         run: sh script/check-thinking-boundary.sh
 
+      - name: Host boundary guard
+        # 防腐化：host/metrics 不得 include 应用头（依赖方向 app → host，永不反向）。
+        # 纯源码 grep，先走失败得最快（同源 make lint）；LoginShellEnv.h 共享机制白名单。
+        run: sh script/check-host-boundary.sh
+
       - name: Install bun
         uses: oven-sh/setup-bun@v2
         with:
@@ -162,6 +167,10 @@ jobs:
       - name: Thinking boundary guard
         # 同 Linux 腿（make lint 同源）；纯 grep，先走
         run: sh script/check-thinking-boundary.sh
+
+      - name: Host boundary guard
+        # 同 Linux 腿（make lint 同源）；host/metrics 无应用头依赖，纯 grep，先走
+        run: sh script/check-host-boundary.sh
 
       - name: Install build tools (qt / ninja / cmake)
         # README 开发环境同款三件套；镜像可能已带其中若干，brew 幂等。

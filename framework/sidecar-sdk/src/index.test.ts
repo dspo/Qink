@@ -78,6 +78,44 @@ test("hello：未提供内容字段时只有框架字段", async () => {
   expect(out.chunks).toEqual(['/process {"op":"hello","ok":true,"protocolVersion":2}\n']);
 });
 
+// 评审 th_48TXF9：hello 回调抛错不能吞掉应答——宿主握手无超时，不应答会
+// 永远停在「running 但未 ready」。ok:false 不带 protocolVersion → 宿主按
+// 版本不匹配走握手失败路径（kill + 拉黑 + exited(-1)）
+test("hello：内容回调抛错 → 应答 ok:false + error，不带 protocolVersion", async () => {
+  const { host, out, logs } = makeHost({
+    hello: () => {
+      throw new Error("boom");
+    },
+  });
+  expect(() => host.handleLine('/process {"op":"hello"}')).not.toThrow();
+  await tick();
+  expect(out.chunks).toEqual(['/process {"op":"hello","ok":false,"error":"boom"}\n']);
+  expect(logs.some((line) => line.includes("hello 内容回调抛错") && line.includes("boom"))).toBe(true);
+});
+
+test("hello：抛非 Error 值 → error 取 String(value)，仍应答", async () => {
+  const { host, out } = makeHost({
+    hello: () => {
+      throw "plain failure"; // 故意抛非 Error：error 字段须取 String(value)
+    },
+  });
+  host.handleLine('/process {"op":"hello"}');
+  await tick();
+  expect(out.chunks).toEqual(['/process {"op":"hello","ok":false,"error":"plain failure"}\n']);
+});
+
+test("hello：自定义 controlRoute 下抛错应答仍走该路由信封", async () => {
+  const { host, out } = makeHost({
+    controlRoute: "/ctl",
+    hello: () => {
+      throw new Error("boom");
+    },
+  });
+  host.handleLine('/ctl {"op":"hello"}');
+  await tick();
+  expect(out.chunks).toEqual(['/ctl {"op":"hello","ok":false,"error":"boom"}\n']);
+});
+
 // ── 应用语义回调（SDK 不解释应用词汇）────────────────────────────────
 
 test("非 hello 控制 op：信纸原样交应用回调，SDK 不代答", async () => {
@@ -206,18 +244,78 @@ test("start：stdin EOF → shutdown(0)，日志走注入的 log", async () => {
   expect(letters).toEqual([]); // hello 被 SDK 拦截，不进应用回调
 });
 
-test("start：SIGINT/SIGTERM/uncaughtException 各接一个监听器", () => {
-  const signals = ["SIGINT", "SIGTERM", "uncaughtException"] as const;
-  const before: Function[][] = signals.map((signal) => [...process.listeners(signal)]);
-  const { host } = makeHost({ stdin: feed("") });
+// ── start：退出码路径触发断言（评审 th_48TXF9：不只数监听器，要触发）──
+
+/** 永不 EOF 的假 stdin：隔离信号路径，避免 EOF shutdown(0) 抢跑断言 */
+const hangingStdin: AsyncIterable<Uint8Array> = {
+  [Symbol.asyncIterator]: () => ({
+    next: () => new Promise<IteratorResult<Uint8Array>>(() => {}),
+  }),
+};
+
+/** start 后摘取本测试新增的监听器（断言恰一个），收尾负责摘掉不污染后续 */
+function captureAddedListener(signal: "SIGINT" | "SIGTERM" | "uncaughtException", host: { start(): void }) {
+  const before: Function[] = [...process.listeners(signal)];
   host.start();
-  for (let i = 0; i < signals.length; i += 1) {
-    const current: Function[] = [...process.listeners(signals[i])];
-    const added = current.filter((listener) => !before[i].includes(listener));
-    expect(added).toHaveLength(1);
-    // 测试收尾：摘掉本测试加的监听器，不污染后续测试
-    for (const listener of added) {
-      process.removeListener(signals[i], listener as (...args: unknown[]) => void);
-    }
+  const added = [...process.listeners(signal)].filter((listener) => !before.includes(listener));
+  expect(added).toHaveLength(1);
+  return {
+    listener: added[0] as (...args: unknown[]) => void,
+    cleanup: () => process.removeListener(signal, added[0] as (...args: unknown[]) => void),
+  };
+}
+
+test("start：SIGINT 触发 → shutdown(0)，退出码 0", async () => {
+  const { host, exits, logs } = makeHost({ stdin: hangingStdin });
+  const { listener, cleanup } = captureAddedListener("SIGINT", host);
+  try {
+    listener();
+    await tick();
+    expect(exits).toEqual([0]);
+    expect(logs).toContain("shutting down");
+  } finally {
+    cleanup();
   }
+});
+
+test("start：SIGTERM 触发 → shutdown(0)，退出码 0", async () => {
+  const { host, exits, logs } = makeHost({ stdin: hangingStdin });
+  const { listener, cleanup } = captureAddedListener("SIGTERM", host);
+  try {
+    listener();
+    await tick();
+    expect(exits).toEqual([0]);
+    expect(logs).toContain("shutting down");
+  } finally {
+    cleanup();
+  }
+});
+
+test("start：uncaughtException 触发 → 记日志 + shutdown(1)，退出码 1", async () => {
+  const { host, exits, logs } = makeHost({ stdin: hangingStdin });
+  const { listener, cleanup } = captureAddedListener("uncaughtException", host);
+  try {
+    listener(new Error("boom"));
+    await tick();
+    expect(exits).toEqual([1]);
+    expect(logs.some((line) => line.includes("uncaught exception:") && line.includes("boom"))).toBe(true);
+    expect(logs).toContain("shutting down");
+  } finally {
+    cleanup();
+  }
+});
+
+test("start：stdin 读取失败 → 记日志 + shutdown(1)，退出码 1", async () => {
+  const failingStdin: AsyncIterable<Uint8Array> = {
+    [Symbol.asyncIterator]: () => ({
+      next: () => Promise.reject(new Error("io broken")),
+    }),
+  };
+  const { host, exits, logs } = makeHost({ stdin: failingStdin });
+  host.start();
+  await tick();
+  await tick();
+  expect(exits).toEqual([1]);
+  expect(logs.some((line) => line.includes("stdin 读取失败") && line.includes("io broken"))).toBe(true);
+  expect(logs).toContain("shutting down");
 });

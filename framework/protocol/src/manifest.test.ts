@@ -140,6 +140,130 @@ describe("validateManifest 负例", () => {
   });
 });
 
+/** 替换 settings 首个分区字段列表的便利构造（负例直驱单字段） */
+const withSettingsField = (field: unknown) => ({
+  ...validManifest,
+  settings: { sections: [{ id: "demo", title: "Demo", fields: [field] }] },
+});
+/** 替换 metrics 的便利构造 */
+const withMetrics = (metrics: unknown[]) => ({ ...validManifest, metrics });
+
+describe("validateManifest 严格化负例（评审 th_062BNQ）", () => {
+  test("可选键拼错 topLeve（字段对象）拒——错位静默失效的拼错入口", () => {
+    const bad = withSettingsField({ key: "home", type: "string", label: "主页", default: "x", topLeve: true });
+    const result = validateManifest(bad, "subapps/bad.ts");
+    expect(result.ok).toBe(false);
+    expect(result.issues.some((issue) => issue.reason.includes("topLeve"))).toBe(true);
+  });
+
+  test("surface 可选键拼错 tite 拒", () => {
+    const bad = { ...validManifest, surfaces: [{ ...validManifest.surfaces[0], tite: "x" }] };
+    const result = validateManifest(bad);
+    expect(result.ok).toBe(false);
+    expect(result.issues.some((issue) => issue.reason.includes("tite"))).toBe(true);
+  });
+
+  test("manifest 顶层键拼错 metricss 拒", () => {
+    const result = validateManifest({ ...validManifest, metricss: [] });
+    expect(result.ok).toBe(false);
+    expect(result.issues.some((issue) => issue.reason.includes("metricss"))).toBe(true);
+  });
+
+  test("runtime sidecar 可选键拼错 loginShellEnvi 拒（union 各支严格化）", () => {
+    const bad = {
+      ...validManifest,
+      runtime: { type: "sidecar", binary: "zu", envOverride: "X", protocolVersion: 2, loginShellEnvi: true },
+    };
+    const result = validateManifest(bad);
+    expect(result.ok).toBe(false);
+    expect(result.issues.some((issue) => issue.reason.includes("loginShellEnvi"))).toBe(true);
+  });
+
+  test("number 默认值为字符串 \"abc\" 拒", () => {
+    const result = validateManifest(withSettingsField({ key: "count", type: "number", label: "计数", default: "abc" }));
+    expect(result.ok).toBe(false);
+    expect(result.issues.some((i) => i.field === "/settings/sections/0/fields/0/default" && i.reason.includes("有限数值"))).toBe(true);
+  });
+
+  test("number 默认值越界（min/max）拒", () => {
+    const result = validateManifest(withSettingsField({ key: "count", type: "number", label: "计数", default: 99, min: 0, max: 10 }));
+    expect(result.ok).toBe(false);
+    expect(result.issues.some((i) => i.field === "/settings/sections/0/fields/0/default" && i.reason.includes("越界"))).toBe(true);
+  });
+
+  test("boolean 默认值 \"yes\" 拒", () => {
+    const result = validateManifest(withSettingsField({ key: "flag", type: "boolean", label: "开关", default: "yes" }));
+    expect(result.ok).toBe(false);
+    expect(result.issues.some((i) => i.reason.includes("布尔"))).toBe(true);
+  });
+
+  test("string 默认值 42 拒", () => {
+    const result = validateManifest(withSettingsField({ key: "name", type: "string", label: "名称", default: 42 }));
+    expect(result.ok).toBe(false);
+    expect(result.issues.some((i) => i.reason.includes("字符串"))).toBe(true);
+  });
+
+  test("string-set 默认值非数组 \"a\" 拒（即便元素在值域内）", () => {
+    const result = validateManifest(withSettingsField({
+      key: "tags", type: "string-set", label: "标签", default: "a",
+      enumValues: [{ value: "a", label: "A" }],
+    }));
+    expect(result.ok).toBe(false);
+    expect(result.issues.some((i) => i.field === "/settings/sections/0/fields/0/default" && i.reason.includes("数组"))).toBe(true);
+  });
+
+  test("enumValues 的 value 重复拒（valueRole 歧义）", () => {
+    const result = validateManifest(withSettingsField({
+      key: "mode", type: "enum", label: "模式", default: "a",
+      enumValues: [{ value: "a", label: "A" }, { value: "a", label: "A2" }],
+    }));
+    expect(result.ok).toBe(false);
+    expect(result.issues.some((i) => i.field === "/settings/sections/0/fields/0/enumValues/1/value" && i.reason.includes("重复"))).toBe(true);
+  });
+
+  test("min > max 拒", () => {
+    const result = validateManifest(withSettingsField({ key: "count", type: "number", label: "计数", default: 5, min: 10, max: 0 }));
+    expect(result.ok).toBe(false);
+    expect(result.issues.some((i) => i.field === "/settings/sections/0/fields/0/min" && i.reason.includes("大于"))).toBe(true);
+  });
+});
+
+describe("指标命名约定与标签基数纪律（评审 th_A7JFKW / §9.1）", () => {
+  test("指标名非 steer_ 前缀 / 非 snake_case（\"Sessions Active\"）拒", () => {
+    const result = validateManifest(withMetrics([{ name: "Sessions Active", kind: "gauge", help: "x" }]));
+    expect(result.ok).toBe(false);
+    expect(result.issues.some((i) => i.field === "/metrics/0/name" && i.reason.includes("命名约定"))).toBe(true);
+  });
+
+  test("counter 不以 _total 结尾拒", () => {
+    const result = validateManifest(withMetrics([{ name: "steer_messages", kind: "counter", help: "x" }]));
+    expect(result.ok).toBe(false);
+    expect(result.issues.some((i) => i.field === "/metrics/0/name" && i.reason.includes("_total"))).toBe(true);
+  });
+
+  test("标签键 sessionId 拒（高基数禁区）", () => {
+    const result = validateManifest(withMetrics([{ name: "steer_x_total", kind: "counter", help: "x", labels: [{ key: "sessionId" }] }]));
+    expect(result.ok).toBe(false);
+    expect(result.issues.some((i) => i.field === "/metrics/0/labels/0/key" && i.reason.includes("高基数"))).toBe(true);
+  });
+
+  test("标签键 path / url / title 及其变体拒", () => {
+    for (const key of ["path", "filePath", "url", "baseUrl", "title", "sheetTitle"]) {
+      const result = validateManifest(withMetrics([{ name: "steer_x_total", kind: "counter", help: "x", labels: [{ key }] }]));
+      expect(result.ok).toBe(false);
+      expect(result.issues.some((i) => i.field === "/metrics/0/labels/0/key")).toBe(true);
+    }
+  });
+
+  test("合法指标名与低基数标签键过（steer_ + snake_case + counter _total + role/kind/tool）", () => {
+    const result = validateManifest(withMetrics([
+      { name: "steer_sessions_active", kind: "gauge", help: "x" },
+      { name: "steer_tokens_total", kind: "counter", help: "x", labels: [{ key: "kind", values: ["input", "output"] }] },
+    ]));
+    expect(result.ok).toBe(true);
+  });
+});
+
 describe("aggregateManifests", () => {
   test("重复 kind 由聚合器拒，定位到后声明者文件", () => {
     const first = { ...validManifest, id: "first", surfaces: [{ ...validManifest.surfaces[0], kind: "session" }] };
@@ -184,6 +308,81 @@ describe("aggregateManifests", () => {
     const issue = result.issues.find((candidate) => candidate.field === "/settings/sections/0/fields/0/key");
     expect(issue?.file).toBe("subapps/b.ts");
     expect(issue?.reason).toContain("home");
+    expect(issue?.reason).toContain("subapps/a.ts");
+  });
+
+  test("同应用跨分区字段重名拒（评审 th_A7JFKW：<appId>.<key> 扁平寻址后者覆盖前者）", () => {
+    const value = {
+      ...validManifest,
+      settings: {
+        sections: [
+          { id: "s1", title: "S1", fields: [{ key: "home", type: "string", label: "主页", default: "x" }] },
+          { id: "s2", title: "S2", fields: [{ key: "home", type: "string", label: "主页2", default: "y" }] },
+        ],
+      },
+    };
+    const result = aggregateManifests([{ file: "subapps/a.ts", value }]);
+    expect(result.ok).toBe(false);
+    const issue = result.issues.find((i) => i.field === "/settings/sections/1/fields/0/key");
+    expect(issue?.reason).toContain("home");
+    expect(issue?.reason).toContain("重复");
+  });
+
+  test("同应用 topLevel 与非 topLevel 字段同名拒", () => {
+    const value = {
+      ...validManifest,
+      settings: {
+        sections: [
+          { id: "s1", title: "S1", fields: [{ key: "home", type: "string", label: "主页", default: "x" }] },
+          { id: "s2", title: "S2", fields: [{ key: "home", type: "string", label: "主页根", default: "y", topLevel: true }] },
+        ],
+      },
+    };
+    const result = aggregateManifests([{ file: "subapps/a.ts", value }]);
+    expect(result.ok).toBe(false);
+    expect(result.issues.some((i) => i.field === "/settings/sections/1/fields/0/key" && i.reason.includes("重复"))).toBe(true);
+  });
+
+  test("topLevel 根键与另一应用 id 同名拒（根键 <appId> 是对方分区对象，互相覆盖）", () => {
+    const a = {
+      ...validManifest,
+      id: "a",
+      surfaces: [],
+      settings: { sections: [{ id: "a", title: "A", fields: [{ key: "b", type: "string", label: "撞 b", default: "x", topLevel: true }] }] },
+    };
+    const b = { ...validManifest, id: "b", surfaces: [] };
+    const result = aggregateManifests([
+      { file: "subapps/a.ts", value: a },
+      { file: "subapps/b.ts", value: b },
+    ]);
+    expect(result.ok).toBe(false);
+    const issue = result.issues.find((i) => i.file === "subapps/a.ts" && i.field === "/settings/sections/0/fields/0/key");
+    expect(issue?.reason).toContain("应用 id 同名");
+  });
+
+  test("topLevel 根键与自身应用 id 同名拒（同一不变量：根键 <appId> 是自家分区对象）", () => {
+    const a = {
+      ...validManifest,
+      id: "a",
+      surfaces: [],
+      settings: { sections: [{ id: "a", title: "A", fields: [{ key: "a", type: "string", label: "撞自身", default: "x", topLevel: true }] }] },
+    };
+    const result = aggregateManifests([{ file: "subapps/a.ts", value: a }]);
+    expect(result.ok).toBe(false);
+    expect(result.issues.some((i) => i.reason.includes("应用 id 同名"))).toBe(true);
+  });
+
+  test("指标名跨应用重复拒（§9.1 全局唯一）", () => {
+    const a = { ...validManifest, id: "a", surfaces: [], metrics: [{ name: "steer_x_total", kind: "counter", help: "x" }] };
+    const b = { ...validManifest, id: "b", surfaces: [], metrics: [{ name: "steer_x_total", kind: "counter", help: "x" }] };
+    const result = aggregateManifests([
+      { file: "subapps/a.ts", value: a },
+      { file: "subapps/b.ts", value: b },
+    ]);
+    expect(result.ok).toBe(false);
+    const issue = result.issues.find((i) => i.field === "/metrics/0/name");
+    expect(issue?.file).toBe("subapps/b.ts");
+    expect(issue?.reason).toContain("steer_x_total");
     expect(issue?.reason).toContain("subapps/a.ts");
   });
 
