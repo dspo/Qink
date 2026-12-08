@@ -114,7 +114,7 @@ description: >
   git -C ../wt-auth discuss add src/login.rs:12 --agent security --severity blocking --body "…"   # 路径相对 wt-auth
   git -C ../wt-order discuss list --awaiting-reply-from coder --json            # wt-order 里轮到 coder 的线程
   git -C ../wt-order/src discuss add api.rs:3 --agent architect --body "…"       # 也可以指到 Worktree 的子目录
-  npx git-discuss -C /abs/path/to/wt-ui list --json                             # 不经 git、直接调用二进制时同样支持 -C
+  npx @dspo/git-discuss -C /abs/path/to/wt-ui list --json                             # 不经 git、直接调用二进制时同样支持 -C
   git -C . discuss gate --mode merge --source ../wt-auth                        # 唯一的跨 Worktree 命令：在目标 Worktree（如主干）里检查来源 Worktree
   ```
   注意不要把 `--source` 和 `-C` 混淆：`-C` 决定「在哪里执行」，`--source` 决定「合并门禁去检查哪个 Worktree」。
