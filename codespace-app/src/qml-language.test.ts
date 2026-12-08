@@ -4,7 +4,7 @@
  * lookahead（陷阱 b）。不挂 EditorView，纯词法层。
  */
 import { describe, expect, test } from "bun:test";
-import { StringStream } from "@codemirror/language";
+import { StringStream } from "@steer/editor/language";
 import { qmlLanguage, qmlParser, type QmlState } from "./qml-language";
 
 /** 一行全部非空白 token：[文本, 风格]；带死循环护栏（pos 必须前进） */

@@ -66,7 +66,7 @@ import {
   setComposerPendingSubmit,
   takeComposerPayload,
 } from "../../store/composer";
-import type { Completion } from "@codemirror/autocomplete";
+import type { Completion } from "@steer/editor/autocomplete";
 import { openModelMenuRequest, runSlash, slashCommands, thinkingLevels } from "../slash";
 import { candidateInfoNode, createComposerView, type ComposerEditor } from "../composer-editor";
 import { selectionCommentsFor, takeSelectionComments } from "../../store/selection-comments";

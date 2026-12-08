@@ -6,8 +6,8 @@
  */
 import { describe, expect, test, beforeEach, afterEach } from "bun:test";
 import { act, cleanup, render } from "@testing-library/react";
-import { EditorView } from "@codemirror/view";
-import { undo } from "@codemirror/commands";
+import { EditorView } from "@steer/editor/view";
+import { undo } from "@steer/editor/commands";
 import { FakeSessionBridge } from "../bridge/fake";
 import { ChatComposer } from "../session/composer/input";
 import { useReactive } from "../ui/reactive";

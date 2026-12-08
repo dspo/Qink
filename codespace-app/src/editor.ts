@@ -22,9 +22,9 @@
  *  - 搜索跳转 gotoLine：光标定位到行首 + scrollIntoView 居中 + 聚焦
  *    （行号 clamp 到文档范围，越界防御）。
  */
-import { Compartment, EditorSelection, EditorState, Prec, Transaction, type Extension } from "@codemirror/state";
-import { EditorView, drawSelection, highlightSpecialChars, keymap, lineNumbers } from "@codemirror/view";
-import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
+import { Compartment, EditorSelection, EditorState, Prec, Transaction, type Extension } from "@steer/editor/state";
+import { EditorView, drawSelection, highlightSpecialChars, keymap, lineNumbers } from "@steer/editor/view";
+import { defaultKeymap, history, historyKeymap, indentWithTab } from "@steer/editor/commands";
 import {
   LanguageDescription,
   bracketMatching,
@@ -32,10 +32,10 @@ import {
   indentOnInput,
   indentUnit,
   syntaxHighlighting,
-} from "@codemirror/language";
-import { highlightSelectionMatches, searchKeymap } from "@codemirror/search";
-import { languages } from "@codemirror/language-data";
-import { oneDark } from "@codemirror/theme-one-dark";
+} from "@steer/editor/language";
+import { highlightSelectionMatches, searchKeymap } from "@steer/editor/search";
+import { languages } from "@steer/editor/language-data";
+import { oneDark } from "@steer/editor/theme-one-dark";
 import type { GitBlameLine } from "./bridge/types";
 import { blameGutterExtension, hideBlameTooltip, setBlameData } from "./blame-gutter";
 import { qmlLanguage } from "./qml-language";

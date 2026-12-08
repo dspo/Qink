@@ -7,9 +7,9 @@
  * EditorView 驱动（模式照 composer-editor.test.ts）。
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { EditorState } from "@codemirror/state";
-import { EditorView } from "@codemirror/view";
-import { acceptCompletion, autocompletion, completionStatus, currentCompletions, type CompletionSource } from "@codemirror/autocomplete";
+import { EditorState } from "@steer/editor/state";
+import { EditorView } from "@steer/editor/view";
+import { acceptCompletion, autocompletion, completionStatus, currentCompletions, type CompletionSource } from "@steer/editor/autocomplete";
 import {
   createComposerView,
   fileCompletionSource,

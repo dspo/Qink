@@ -31,8 +31,8 @@
  * ⌘）。键事件走 contentDOM.dispatchEvent(new KeyboardEvent(...))，untrusted
  * 也进 handler。
  */
-import { Compartment, EditorState, Prec } from "@codemirror/state";
-import { EditorView, keymap, placeholder } from "@codemirror/view";
+import { Compartment, EditorState, Prec } from "@steer/editor/state";
+import { EditorView, keymap, placeholder } from "@steer/editor/view";
 import {
   acceptCompletion,
   autocompletion,
@@ -41,8 +41,8 @@ import {
   type CompletionContext,
   type CompletionResult,
   type CompletionSource,
-} from "@codemirror/autocomplete";
-import { defaultKeymap, history, historyKeymap, insertNewlineAndIndent } from "@codemirror/commands";
+} from "@steer/editor/autocomplete";
+import { defaultKeymap, history, historyKeymap, insertNewlineAndIndent } from "@steer/editor/commands";
 import type { SubmitModifiers } from "../ui/input";
 import type { SlashCommand } from "./slash";
 import { K, t } from "../ui/i18n";

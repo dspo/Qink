@@ -12,8 +12,8 @@
  * tooltip 是 view.dom 的子节点——EditorView.destroy() 随 DOM 一起回收；
  * 关闭 / 更新数据时经 hideBlameTooltip 主动摘除，防悬挂。
  */
-import { StateEffect, StateField, type Extension } from "@codemirror/state";
-import { EditorView, GutterMarker, gutter } from "@codemirror/view";
+import { StateEffect, StateField, type Extension } from "@steer/editor/state";
+import { EditorView, GutterMarker, gutter } from "@steer/editor/view";
 import type { GitBlameLine } from "./bridge/types";
 import { authorAbbr, blameTooltip, isUncommittedHash } from "./git";
 

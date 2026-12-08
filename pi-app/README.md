@@ -421,10 +421,7 @@ cd pi-app && bun run typecheck && bun run build && bun run check:dist
 | @preact/signals-react | 3.12.0 | MIT | 组件订阅（经 ui/reactive.ts 的 useSignals） |
 | @steer/pi-contracts | workspace | 私有 | 线上行与 RPC 形状 |
 | @steer/markdown | workspace | 私有（第一方） | Markdown 渲染管线包（解析/消毒/围栏/高亮/mermaid 成员许可与版本见 markdown/README.md 台账） |
-| @codemirror/autocomplete | 6.20.3 | MIT | composer 补全（suggest widget、键盘道） |
-| @codemirror/commands | 6.11.1 | MIT | defaultKeymap / history / insertNewlineAndIndent |
-| @codemirror/state | 6.7.6 | MIT | EditorState / Compartment / Prec |
-| @codemirror/view | 6.43.14 | MIT | EditorView / theme / domEventHandlers |
+| @steer/editor | workspace | 私有（第一方） | CM6 唯一声明点（成员八件 MIT，版本/许可台账见 editor/README.md；经子路径 1:1 透传，pi-app 不直接解析 @codemirror/*） |
 | @radix-ui/react-dropdown-menu | 2.2.1 | MIT | 菜单行为（portal、碰撞避让、键盘漫游）；样式自写 |
 | vite | 8.4.0 | MIT | 构建 |
 | @vitejs/plugin-react | 6.3.0 | MIT | React 插件 |

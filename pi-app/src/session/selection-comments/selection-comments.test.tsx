@@ -17,7 +17,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { appendUserSelectTail, type UserSelectQuote } from "@steer/pi-contracts";
-import { EditorView } from "@codemirror/view";
+import { EditorView } from "@steer/editor/view";
 import { FakeSessionBridge } from "../../bridge/fake";
 import { ChatComposer } from "../composer/input";
 import { SelectionCommentChipRow } from "./chip-row";

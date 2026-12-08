@@ -13,8 +13,8 @@
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
-import { EditorView } from "@codemirror/view";
-import { completionStatus, currentCompletions, selectedCompletion, selectedCompletionIndex } from "@codemirror/autocomplete";
+import { EditorView } from "@steer/editor/view";
+import { completionStatus, currentCompletions, selectedCompletion, selectedCompletionIndex } from "@steer/editor/autocomplete";
 import { FakeSessionBridge } from "../bridge/fake";
 import { ChatComposer } from "./composer/input";
 import { ElicitationDialog } from "./elicitation";

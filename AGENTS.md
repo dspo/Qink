@@ -9,7 +9,7 @@
 
 - 喜新厌旧：对工具链、类库偏好最新稳定版，选取依赖时，应当尽量选社区高度认可的、稳定的，厌恶小众的、野鸡库；应当尽量选取最新版本的、稳定版本的，厌恶落后版本的、预览版的或 nighty 的。应当不定时更新工具链、类库版本。
 - 架构优先：考虑技术方案时，应当优先考虑架构的正确、优雅、稳健、可拓展，而不是实施成本。在 vibe coding 时代，实施成本是最小的，而技术债是昂贵的。一旦发现架构上的缺陷或阻塞，可随时重新设计架构，并及时向 User 提出。
-- **CM6（`@codemirror/*`）版本全工作区对齐**：pi-app 与 codespace-app 共用 bun hoist 的单实例，任一包单独 bump 会造出双实例——`EditorView` 等类身份/类型冲突，直接打崩另一包的 typecheck 与测试。bump 须两端同 PR 同步；个别包临时落后以保持对齐为准。
+- **CM6（`@codemirror/*`）只在 `@steer/editor` 声明（全仓，不限两 app）**：任何 workspace 不得另行声明 `@codemirror/*`（framework/*、subapps/*、未来新增包同样受约束，与包内 alignment 测试的断言范围一致）。真正的护栏是 bun 的隔离布局：CM6 八件只落在 editor/node_modules，app 源码绕过包直接 `import "@codemirror/…"` 会解析失败——package.json 断言只是次生检查，结构性保证靠「唯一声明点 + 子路径 1:1 映射（`@steer/editor/state` ⇔ `@codemirror/state`……）+ exact pin」；任何一处 node_modules 里出现第二份 CM6 副本（如 editor 改用 `file:`/多版本）都会破功，属于本红线禁止的变更。双实例（`EditorView` 等类身份/类型冲突，直接打崩另一包的 typecheck 与测试）从结构上不可能；bump 只动 `@steer/editor` 一个包（旧「两端同 PR 同步」纪律已由包结构替代）。
 
 ## Agent 工作约定
 

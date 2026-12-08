@@ -12,7 +12,7 @@
  *
  * 纯模块不认识 React / EditorView；bun test 直接驱动 tokenizer。
  */
-import { StreamLanguage, type StreamParser, type StringStream } from "@codemirror/language";
+import { StreamLanguage, type StreamParser, type StringStream } from "@steer/editor/language";
 
 export interface QmlState {
   /** 跨行块注释进行中（陷阱 a） */

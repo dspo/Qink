@@ -6,7 +6,7 @@
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
-import { EditorView } from "@codemirror/view";
+import { EditorView } from "@steer/editor/view";
 import { FakeSessionBridge } from "../bridge/fake";
 import { ChatView } from "./chat-view";
 import { bindBridge, compactSession, resetStore, retrySession, send, viewFor } from "../store/sessions";

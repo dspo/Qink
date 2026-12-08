@@ -4,9 +4,9 @@
  * validFor 存活、info 渲染）。CM6 在 happy-dom 下经真 EditorView 驱动。
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { EditorState } from "@codemirror/state";
-import { EditorView } from "@codemirror/view";
-import { acceptCompletion, autocompletion, completionStatus, currentCompletions, type Completion } from "@codemirror/autocomplete";
+import { EditorState } from "@steer/editor/state";
+import { EditorView } from "@steer/editor/view";
+import { acceptCompletion, autocompletion, completionStatus, currentCompletions, type Completion } from "@steer/editor/autocomplete";
 import {
   placeCompletionInfo,
   slashCompletionSource,
