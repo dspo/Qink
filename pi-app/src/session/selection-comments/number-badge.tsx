@@ -41,13 +41,15 @@ export function NumberBadge(props: {
     <Text
       testID={props.testID}
       aria-hidden="true"
-      class="flex select-none flex-row items-center justify-center rounded-full font-semibold tabular-nums"
+      class="flex select-none flex-row items-center justify-center rounded-(--radius-full) font-semibold tabular-nums"
       style={{
         width: size,
         height: size,
-        fontSize: props.mark ? 11 : 10,
+        fontSize: props.mark ? "var(--text-ui-xs)" : "var(--text-ui-2xs)",
         lineHeight: `${size}px`,
-        color: solid ? (sent ? token("background") : "#ffffff") : tint,
+        // Solid fill inverts the ink: sent sits on neutral gray (background ink),
+        // unsent on the info accent (info-foreground).
+        color: solid ? (sent ? token("background") : token("info-foreground")) : tint,
         backgroundColor: solid ? tint : "transparent",
         border: pending
           ? `1px dashed ${token("info")}`

@@ -18,6 +18,7 @@
 | [terminal-architecture.md](terminal-architecture.md) | 集成终端分几层、PTY/VT 仿真/渲染各怎么做、sheet 怎么接（已落地） |
 | [openidea-removal.md](openidea-removal.md) | OpenIDEA 集成全量移除的决策记录：为什么删、实测事实归档、用户自配 IDE MCP 配方 |
 | [subapp-framework.md](subapp-framework.md) | sub-app 框架详设（提案 v3，两轮评审修订待复审）：Surface/Runtime/Capability/Manifest 四概念、宿主 C++ 底座、SDK 边界、设置写者（topLevel 规则）、指标面随消费方交付、迁移序列；评审证据见 [reviews/](reviews/) |
+| [design-language.md](design-language.md) | 全端视觉统一规范：Zu 设计性格、token 三层与单源生成、图标正典裁决、spinner taxonomy、阅读语域与可达性裁决、护栏门禁 |
 
 ## 落地位置
 
@@ -36,6 +37,8 @@
 | 自检标题夹具（W 组的离线页面） | `src/web/selftest-title/` |
 | 画布布局持久化与恢复（v1 格式、restore 策略） | `src/backend/Workspaces.{h,cpp}`、`Steer/ShellStore.qml`、`Steer/RestoreGateSheet.qml` |
 | 集成终端（PTY / VT 仿真 / GPU 渲染 / sheet 集成） | `src/backend/terminal/`、`Steer/TerminalSheet.qml`、`Steer/SheetHost.qml`、`Steer/SheetRegistry.qml` |
+| 设计语言单源（token / 图标 / 共享组件）与生成产物 | `theme/`、`icons/`、`ui/`；`Steer/Theme.qml`、`Steer/Glyph.qml`、`theme/theme.css`（生成，`bun run gen:design`） |
+| 外观设置与视觉门禁 | `Steer/AppearanceController.qml`、`src/backend/host/AppRegistry.cpp`（host 分区）、`script/design-lint.sh`、`script/theme-token-sync.test.mjs` |
 
 ```sh
 bun test && bun run typecheck && bun run smoke:dist   # 后端

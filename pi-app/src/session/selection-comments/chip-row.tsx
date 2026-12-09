@@ -38,16 +38,16 @@ function SelectionChip(props: { sessionId: string; item: SelectionCommentItem; i
       ref={rowRef}
       testID={`selection-chip-${index + 1}`}
       data-selection-chip-id={item.id}
-      class="group/chip flex-row items-start rounded-md hover:bg-hover"
-      style={{ gap: 6, padding: "5px 6px", backgroundColor: hovered ? token("hover") : undefined }}
+      class="group/chip flex-row items-start rounded-(--radius-small) hover:bg-hover"
+      style={{ gap: "var(--space-3)", padding: "var(--space-2) var(--space-3)", backgroundColor: hovered ? token("hover") : undefined }}
     >
       <NumberBadge value={index + 1} variant={annotationVariantOf(comment)} />
-      <View class="min-w-0 flex-1 flex-col" style={{ gap: 2 }}>
-        <Text numberOfLines={2} class="break-words whitespace-pre-wrap text-[11.5px] leading-[16px]" style={{ color: comment ? token("muted-foreground") : token("foreground") }} tooltip={item.text}>
+      <View class="min-w-0 flex-1 flex-col" style={{ gap: "var(--space-1)" }}>
+        <Text numberOfLines={2} class="break-words whitespace-pre-wrap text-ui-xs leading-[16px]" style={{ color: comment ? token("muted-foreground") : token("foreground") }} tooltip={item.text}>
           {item.text}
         </Text>
         {comment ? (
-          <Text numberOfLines={3} testID={`selection-chip-comment-${index + 1}`} class="break-words whitespace-pre-wrap text-[11.5px] leading-[16px] font-medium text-foreground">
+          <Text numberOfLines={3} testID={`selection-chip-comment-${index + 1}`} class="break-words whitespace-pre-wrap text-ui-xs leading-[16px] font-medium text-foreground">
             {comment}
           </Text>
         ) : (
@@ -55,8 +55,8 @@ function SelectionChip(props: { sessionId: string; item: SelectionCommentItem; i
             role="button"
             testID={`selection-chip-add-comment-${index + 1}`}
             accessibilityLabel={t(K.selections.addComment)}
-            class="self-start flex-row items-center rounded hover:opacity-80 active:opacity-60"
-            style={{ gap: 3 }}
+            class="self-start flex-row items-center rounded-(--radius-small) hover:opacity-80 active:opacity-60"
+            style={{ gap: "var(--space-1)" }}
             onPress={() =>
               requestSelectionCommentEdit({
                 sessionId: props.sessionId,
@@ -71,7 +71,7 @@ function SelectionChip(props: { sessionId: string; item: SelectionCommentItem; i
             }
           >
             <Glyph name="plus" size={9} tint={token("info")} />
-            <Text class="text-[11px] text-info">{t(K.selections.addComment)}</Text>
+            <Text class="text-ui-xs text-info">{t(K.selections.addComment)}</Text>
           </View>
         )}
       </View>
@@ -80,7 +80,7 @@ function SelectionChip(props: { sessionId: string; item: SelectionCommentItem; i
         testID={`selection-chip-remove-${index + 1}`}
         accessibilityLabel={t(K.selections.removeChip)}
         tooltip={t(K.selections.removeChip)}
-        class="h-4 w-4 items-center justify-center rounded hover:bg-hover active:opacity-70"
+        class="h-4 w-4 items-center justify-center rounded-(--radius-small) hover:bg-hover active:opacity-70"
         style={{ marginTop: 1 }}
         onPress={() => deleteSelectionCommentWithUndo(props.sessionId, item.id)}
       >
@@ -96,8 +96,8 @@ export function SelectionCommentChipRow(props: { sessionId: string }) {
   const scope = selectionCommentsFor(props.sessionId);
   if (scope.length === 0) return null;
   return (
-    <View testID="selection-chip-row" class="flex-col" style={{ gap: 2 }}>
-      <Text testID="selection-chip-header" class="text-[11px] leading-[16px] text-faint" style={{ paddingLeft: 6 }}>
+    <View testID="selection-chip-row" class="flex-col" style={{ gap: "var(--space-1)" }}>
+      <Text testID="selection-chip-header" class="text-ui-xs leading-[16px] text-faint" style={{ paddingLeft: "var(--space-3)" }}>
         {t(K.selections.chipHeader, { count: scope.length })}
       </Text>
       {scope.map((item, index) => (

@@ -180,7 +180,7 @@ function FaceSection(props: FaceSectionProps) {
   const open = sectionOpen(props.sessionId, props.face, props.editable);
   const toggleOpen = () => toggleSection(props.sessionId, props.face, props.editable);
   return (
-    <View testID={`init-loadout-face-${props.face}`} style={{ gap: 6 }}>
+    <View testID={`init-loadout-face-${props.face}`} style={{ gap: "var(--space-3)" }}>
       {/* 分区头 = 可折叠整行（共用件 CollapsibleSectionHead：role/aria/caret 与
           横幅警告段同一套，标题后挂锁标）；折叠只留头行 */}
       <CollapsibleSectionHead
@@ -191,7 +191,7 @@ function FaceSection(props: FaceSectionProps) {
         onPress={toggleOpen}
       >
         <If when={!props.editable}>
-          <Text testID={`init-loadout-readonly-${props.face}`} class="text-[11px] leading-[18px] text-faint" style={{ fontFamily: SHEET_FONT }}>
+          <Text testID={`init-loadout-readonly-${props.face}`} class="text-ui-xs leading-[18px] text-faint" style={{ fontFamily: SHEET_FONT }}>
             {t(K.session.loadout.finalizedReadOnly)}
           </Text>
         </If>
@@ -540,10 +540,10 @@ function SubagentPopover(props: { sessionId: string; name: string; override?: Su
       class="loadout-pop"
       onPress={(event) => event?.stopPropagation()}
     >
-      <Text class="text-[12px] font-semibold text-foreground" style={{ fontFamily: SHEET_FONT }}>
+      <Text class="text-ui-sm font-semibold text-foreground" style={{ fontFamily: SHEET_FONT }}>
         {t(K.session.loadout.popoverTitle, { name: props.name })}
       </Text>
-      <Text class="mt-1.5 mb-0.5 text-[10.5px] text-faint" style={{ fontFamily: SHEET_FONT }}>
+      <Text class="mt-1.5 mb-0.5 text-ui-2xs text-faint" style={{ fontFamily: SHEET_FONT }}>
         {t(K.session.loadout.model)}
       </Text>
       <input
@@ -586,12 +586,12 @@ function SubagentPopover(props: { sessionId: string; name: string; override?: Su
               >
                 <span
                   className="min-w-0 flex-1"
-                  style={{ fontFamily: SHEET_FONT, fontSize: 11.5, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
+                  style={{ fontFamily: SHEET_FONT, fontSize: "var(--text-ui-xs)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
                 >
                   {option.label}
                 </span>
                 {model.value === option.value ? (
-                  <span className="text-[10px] text-brand">✓</span>
+                  <Glyph name="check" size={10} tint={token("brand")} />
                 ) : null}
               </div>
             ))}
@@ -603,7 +603,7 @@ function SubagentPopover(props: { sessionId: string; name: string; override?: Su
           </div>
         ) : null}
       </div>
-      <Text class="mt-1.5 mb-0.5 text-[10.5px] text-faint" style={{ fontFamily: SHEET_FONT }}>
+      <Text class="mt-1.5 mb-0.5 text-ui-2xs text-faint" style={{ fontFamily: SHEET_FONT }}>
         {t(K.session.loadout.effort)}
       </Text>
       <select
@@ -619,20 +619,20 @@ function SubagentPopover(props: { sessionId: string; name: string; override?: Su
           </option>
         ))}
       </select>
-      <View class="mt-2.5 flex-row items-center justify-end" style={{ gap: 6 }}>
+      <View class="mt-2.5 flex-row items-center justify-end" style={{ gap: "var(--space-3)" }}>
         {/* null 清除入口：仅已设置者给「恢复默认」 */}
         <If when={!!props.override}>
           <View
             testID={`init-loadout-reset-${props.name}`}
             role="button"
-            class="rounded-md border border-line bg-inset px-2.5 py-1 hover:bg-hover active:opacity-70"
+            class="rounded-(--radius-small) border border-line bg-inset px-2.5 py-1 hover:bg-hover active:opacity-70"
             accessibilityLabel={t(K.session.loadout.resetDefault)}
             onPress={() => {
               void setSubagentOverride(props.sessionId, props.name, null);
               props.onClose();
             }}
           >
-            <Text class="text-[11px] text-muted-foreground" style={{ fontFamily: SHEET_FONT }}>
+            <Text class="text-ui-xs text-muted-foreground" style={{ fontFamily: SHEET_FONT }}>
               {t(K.session.loadout.resetDefault)}
             </Text>
           </View>
@@ -640,22 +640,22 @@ function SubagentPopover(props: { sessionId: string; name: string; override?: Su
         <View
           testID={`init-loadout-cancel-${props.name}`}
           role="button"
-          class="rounded-md border border-line bg-inset px-2.5 py-1 hover:bg-hover active:opacity-70"
+          class="rounded-(--radius-small) border border-line bg-inset px-2.5 py-1 hover:bg-hover active:opacity-70"
           accessibilityLabel={t(K.session.loadout.cancel)}
           onPress={props.onClose}
         >
-          <Text class="text-[11px] text-foreground" style={{ fontFamily: SHEET_FONT }}>
+          <Text class="text-ui-xs text-foreground" style={{ fontFamily: SHEET_FONT }}>
             {t(K.session.loadout.cancel)}
           </Text>
         </View>
         <View
           testID={`init-loadout-save-${props.name}`}
           role="button"
-          class="rounded-md bg-primary px-2.5 py-1 hover:bg-primary/90 active:opacity-80"
+          class="rounded-(--radius-small) bg-primary px-2.5 py-1 hover:bg-primary/90 active:opacity-80"
           accessibilityLabel={t(K.session.loadout.save)}
           onPress={save}
         >
-          <Text class="text-[11px]" style={{ fontFamily: SHEET_FONT, color: token("primary-foreground") }}>
+          <Text class="text-ui-xs" style={{ fontFamily: SHEET_FONT, color: token("primary-foreground") }}>
             {t(K.session.loadout.save)}
           </Text>
         </View>

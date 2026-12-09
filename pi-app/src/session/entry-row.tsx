@@ -37,7 +37,7 @@ export function Caret() {
         width: 7,
         height: 16,
         marginLeft: 2,
-        borderRadius: 2,
+        borderRadius: "var(--radius-small)",
         backgroundColor: token("brand"),
         ...(still
           ? {}
@@ -84,15 +84,18 @@ export function EntryRow(props: { entry: () => Entry; streaming: () => boolean; 
 const BODY_GAP = 10;
 
 /**
- * 正文的 Markdown 排版（用户消息与助手回复同一套，issue #3）：Pi TUI 的终端
- * 字号 13/18、300 字重，标题比文档排法更紧。用户消息也走 Markdown 管线后，
- * 两边的观感必须一致；装饰按值比较，常量共享不会让块缓存作废。
+ * Markdown prose typography for the transcript reading register (user messages
+ * and assistant replies share one set, issue #3). The reading register is the
+ * shared 15px / regular-weight prose scale; headings stay tighter than document
+ * typesetting and never drop below the body size. Host-side override only — the
+ * markdown package defaults are untouched. Decoration compares by value, so the
+ * shared constant does not invalidate the block cache.
  */
 const BODY_STYLES: MarkdownStyles = {
-  root: { gap: BODY_GAP, fontSize: 13, lineHeight: "18px", fontFamily: SHEET_FONT, fontWeight: 300, color: token("foreground") },
-  heading1: { fontSize: 17, lineHeight: "22px" },
-  heading2: { fontSize: 15, lineHeight: "20px" },
-  heading3: { fontSize: 13, lineHeight: "18px" },
+  root: { gap: BODY_GAP, fontSize: "var(--text-reading-base)", lineHeight: "1.6", fontFamily: SHEET_FONT, fontWeight: "var(--font-weight-regular)", color: token("foreground") },
+  heading1: { fontSize: "var(--text-reading-lg)", lineHeight: "20px", fontWeight: "var(--font-weight-semibold)" },
+  heading2: { fontSize: "var(--text-reading-base)", lineHeight: "18px", fontWeight: "var(--font-weight-medium)" },
+  heading3: { fontSize: "var(--text-reading-base)", lineHeight: "18px", fontWeight: "var(--font-weight-medium)" },
   code: { color: token("code"), fontFamily: SHEET_MONO },
   codeBlockCode: { color: token("code"), fontFamily: SHEET_MONO },
   link: { color: token("brand") },
@@ -138,19 +141,19 @@ function UserBanner(props: { entry: () => Entry & { kind: "user" | "subagent" } 
   return (
     <View
       testID={subagent() ? "subagent-message" : "user-message"}
-      class="rounded-md bg-muted"
+      class="rounded-(--radius-small) bg-muted"
       accessibilityLabel={entry().text || (images().length > 0 ? t(K.session.imageAttachment) : quotes().length > 0 ? t(K.selections.historyTitle) : "")}
       style={{
-        borderRadius: 6,
+        borderRadius: "var(--radius-small)",
         borderLeftWidth: 3,
         borderLeftColor: token(subagent() ? "up" : "primary"),
-        paddingVertical: 8,
-        paddingHorizontal: 12,
-        gap: 6,
+        paddingVertical: "var(--space-4)",
+        paddingHorizontal: "var(--space-6)",
+        gap: "var(--space-3)",
       }}
     >
       <If when={subagent()}>
-        <Text testID="subagent-source" class="text-[11px] leading-[16px] text-faint" style={{ fontFamily: SHEET_FONT }}>
+        <Text testID="subagent-source" class="text-ui-xs leading-[16px] text-faint" style={{ fontFamily: SHEET_FONT }}>
           {sourceLabel()}
         </Text>
       </If>
@@ -217,22 +220,22 @@ function UserQuotes(props: { entry: () => Entry & { kind: "user" | "subagent" } 
   };
   return (
     <If when={quotes().length > 0}>
-      <View testID="user-quotes" class="flex flex-col" style={{ gap: 2 }}>
-        <Text testID="user-quotes-title" class="text-[11px] leading-[16px] text-faint" style={{ fontFamily: SHEET_FONT }}>
+      <View testID="user-quotes" class="flex flex-col" style={{ gap: "var(--space-1)" }}>
+        <Text testID="user-quotes-title" class="text-ui-xs leading-[16px] text-faint" style={{ fontFamily: SHEET_FONT }}>
           {t(K.selections.historyTitle)}
         </Text>
         {quotes().map((quote, index) => (
           <View
             key={`${index}:${quote.text.slice(0, 16)}`}
             testID={`user-quote-${index + 1}`}
-            class="flex flex-row items-start rounded-md bg-background"
-            style={{ gap: 6, padding: "5px 6px" }}
+            class="flex flex-row items-start rounded-(--radius-small) bg-background"
+            style={{ gap: "var(--space-3)", padding: "var(--space-2) var(--space-3)" }}
           >
             <NumberBadge value={index + 1} variant={annotationVariantOf(quote.comment)} />
-            <View class="flex min-w-0 flex-1 flex-col" style={{ gap: 2 }}>
+            <View class="flex min-w-0 flex-1 flex-col" style={{ gap: "var(--space-1)" }}>
               <Text
                 numberOfLines={3}
-                class="break-words whitespace-pre-wrap text-[11.5px] leading-[16px]"
+                class="break-words whitespace-pre-wrap text-ui-xs leading-[16px]"
                 style={{ fontFamily: SHEET_FONT, color: quote.comment ? token("muted-foreground") : token("foreground") }}
                 tooltip={quote.text}
               >
@@ -241,7 +244,7 @@ function UserQuotes(props: { entry: () => Entry & { kind: "user" | "subagent" } 
               {quote.comment ? (
                 <Text
                   numberOfLines={4}
-                  class="break-words whitespace-pre-wrap text-[11.5px] leading-[16px] font-medium text-foreground"
+                  class="break-words whitespace-pre-wrap text-ui-xs leading-[16px] font-medium text-foreground"
                   style={{ fontFamily: SHEET_FONT }}
                 >
                   {quote.comment}
@@ -268,7 +271,7 @@ function ImageThumb(props: { testID: string; src: string; label: string; onOpen:
       testID={props.testID}
       accessibilityLabel={props.label}
       tooltip={props.label}
-      class="overflow-hidden rounded-md border border-line bg-background hover:opacity-80 active:opacity-70"
+      class="overflow-hidden rounded-(--radius-small) border border-line bg-background hover:opacity-80 active:opacity-70"
       style={{ maxWidth: 240, maxHeight: 180 }}
       onPress={() => {
         ref.current?.focus();
@@ -312,7 +315,7 @@ function AssistantRow(props: {
   const capped = () => !expanded.value[entry().id] && full().length > ASSISTANT_TEXT_CAP;
   const text = () => (capped() ? full().slice(0, ASSISTANT_TEXT_CAP) : full());
   return (
-    <View testID="assistant-markdown" style={{ gap: 8, userSelect: "text" }}>
+    <View testID="assistant-markdown" style={{ gap: "var(--space-4)", userSelect: "text" }}>
       <ThinkingBlock entry={entry} streaming={props.streaming} />
       <If when={!!text()}>
         <Markdown
@@ -325,32 +328,32 @@ function AssistantRow(props: {
         />
       </If>
       <If when={capped()}>
-        <View testID="entry-capped" class="items-start" style={{ gap: 4 }}>
-          <Text class="text-[11px] text-faint" style={{ fontFamily: SHEET_FONT }}>
+        <View testID="entry-capped" class="items-start" style={{ gap: "var(--space-2)" }}>
+          <Text class="text-ui-xs text-faint" style={{ fontFamily: SHEET_FONT }}>
             {t(K.session.entryClipNote, { count: full().length })}
           </Text>
           <View
             role="button"
             testID="entry-show-all"
             accessibilityLabel={t(K.session.entryShowAll)}
-            class="h-6 items-center justify-center rounded-lg border border-line px-3 hover:bg-hover active:opacity-70"
+            class="h-6 items-center justify-center rounded-(--radius-control) border border-line px-3 hover:bg-hover active:opacity-70"
             onPress={() => showAll(entry().id)}
           >
-            <Text class="text-[11.5px] text-foreground" style={{ fontFamily: SHEET_FONT }}>
+            <Text class="text-ui-xs text-foreground" style={{ fontFamily: SHEET_FONT }}>
               {t(K.session.entryShowAll)}
             </Text>
           </View>
         </View>
       </If>
-      {/* 错误行字体与正文同一套（BODY_STYLES 的 13/18/300），只把颜色染红；
-          图标在 18px 行盒里垂直居中（(18-10)/2=4） */}
+      {/* Error row shares the body reading register (reading-base/regular); only
+          the color turns red. The icon centers in its 18px line box ((18-10)/2=4). */}
       <If when={!!entry().pi?.error}>
         {() => (
           <View testID="entry-error" class="flex-row items-start gap-1.5 self-start">
-            <View style={{ paddingTop: 4 }}>
+            <View style={{ paddingTop: "var(--space-2)" }}>
               <Glyph name="alert" size={10} tint={token("destructive")} />
             </View>
-            <Text class="text-[13px] leading-[18px] text-destructive" style={{ fontFamily: SHEET_FONT, fontWeight: 300, flex: 1 }}>
+            <Text class="text-reading-base leading-[18px] text-destructive" style={{ fontFamily: SHEET_FONT, fontWeight: "var(--font-weight-regular)", flex: 1 }}>
               {entry().pi!.error}
             </Text>
           </View>
@@ -382,13 +385,13 @@ function NoteRow(props: { entry: () => Entry & { kind: "note" } }) {
       <If when={compaction()}>
         <Text
           testID="note-compaction-label"
-          class="text-[11px] text-muted-foreground"
+          class="text-ui-xs text-muted-foreground"
           style={{ fontFamily: SHEET_FONT, fontWeight: 500 }}
         >
           {t(K.session.compactionLabel)}
         </Text>
       </If>
-      <Text class="text-[11px] text-faint" style={{ fontFamily: SHEET_FONT }}>
+      <Text class="text-ui-xs text-faint" style={{ fontFamily: SHEET_FONT }}>
         {props.entry().text}
       </Text>
     </View>

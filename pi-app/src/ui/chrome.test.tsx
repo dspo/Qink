@@ -1,9 +1,10 @@
 /**
- * 页面 chrome 的两条硬规矩的回归测试（User 原话：「我讨厌滚动条」「永远不要
- * 让用户感受到这里有个边框」）。读 theme.css 与 session 文件的文本断言：
- * 全局滚动条隐藏、任何聚焦态不画描边、键盘可达性的替代高亮（底色 / 链接
- * 下划线），以及 session 界面文件不得再写 focus-visible:outline 工具类
- * （它是 Tailwind utilities，会跟全局兜底打架；替代写法是 focus-visible:bg-hover）。
+ * 页面 chrome 硬规矩的回归测试（User 原话：「我讨厌滚动条」）。读 theme.css 与
+ * session 文件的文本断言：全局滚动条隐藏（规则未分层，压过 utilities）；键盘
+ * 焦点环写在 base 层（:focus-visible outline），既有自定义焦点视觉（输入框内联
+ * outline:none、role=button 底色、md 链接下划线、ask-card ring 工具类）压过它、
+ * 不叠加；session 界面文件不得写 focus-visible:outline 工具类（替代写法是
+ * focus-visible:bg-hover）。
  */
 import { describe, expect, test } from "bun:test";
 import { join } from "node:path";
@@ -45,31 +46,31 @@ describe("theme.css：滚动条全局隐藏（保留滚动能力）", () => {
 
   test("规则写在 @layer 之外：未分层作者样式压过一切 layer（含 Tailwind utilities）", async () => {
     const css = await themeCssFlat();
-    // 文件末尾的「转录区排版基线」是最后一个 @layer 块（去空白后唯一形如
-    // 「@layerbase{html,body,#root{height:100%;}}」的收尾）；chrome 规则整段
-    // 必须落在它之后——@layer 外的作者样式在级联里压过 layer 内的
-    const lastLayerBlock = "@layerbase{html,body,#root{height:100%;}}";
-    const blockEnd = css.lastIndexOf(lastLayerBlock) + lastLayerBlock.length;
-    expect(css.lastIndexOf(lastLayerBlock)).toBeGreaterThan(0);
-    expect(css.indexOf("*,*::before,*::after{scrollbar-width:none;")).toBeGreaterThan(blockEnd);
-    expect(css.indexOf(":focus,:focus-visible{outline:none;")).toBeGreaterThan(blockEnd);
+    // @theme inline 是最后一个主题块；chrome 规则（滚动条隐藏、role=button /
+    // md-link 的自定义焦点视觉）整段落在它之后、不在任何 @layer 内——未分层
+    // 作者样式在级联里压过 layer 内的（含 Tailwind utilities）
+    const themeEnd = css.lastIndexOf("--easing-exit:var(--easing-exit);}");
+    expect(themeEnd).toBeGreaterThan(0);
+    expect(css.indexOf("*,*::before,*::after{scrollbar-width:none;")).toBeGreaterThan(themeEnd);
+    expect(css.indexOf('[role="button"]:focus-visible{')).toBeGreaterThan(themeEnd);
+    expect(css.indexOf(".md-roota:focus-visible{")).toBeGreaterThan(themeEnd);
   });
 });
 
-describe("theme.css：聚焦态不画描边 + 键盘可达性的替代高亮", () => {
-  test(":focus 与 :focus-visible 一律 outline:none", async () => {
+describe("theme.css：键盘焦点环 + 既有自定义焦点视觉不叠加", () => {
+  test("全局 :focus-visible 焦点环写在 base 层（工具类/内联自定义视觉可压过它）", async () => {
     const css = await themeCssFlat();
-    expect(css).toContain(":focus,:focus-visible{outline:none;");
+    expect(css).toContain(":focus-visible{outline:2pxsolidvar(--primary);outline-offset:2px;}");
   });
 
-  test("role=button 聚焦时用底色（--hover）高亮，不丢键盘可达性", async () => {
+  test("role=button 聚焦时用底色（--hover）高亮，outline:none 不叠全局环", async () => {
     const css = await themeCssFlat();
-    expect(css).toContain('[role="button"]:focus-visible{background-color:var(--hover);');
+    expect(css).toContain('[role="button"]:focus-visible{background-color:var(--hover);outline:none;}');
   });
 
-  test("Markdown 链接聚焦时用 2px 下划线高亮", async () => {
+  test("Markdown 链接聚焦时用 2px 下划线高亮，outline:none 不叠全局环", async () => {
     const css = await themeCssFlat();
-    expect(css).toContain(".md-roota:focus-visible{text-decoration:underline;text-decoration-thickness:2px;");
+    expect(css).toContain(".md-roota:focus-visible{text-decoration:underline;text-decoration-thickness:2px;outline:none;}");
   });
 });
 

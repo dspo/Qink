@@ -1,42 +1,68 @@
 /*
- * 设计令牌与主题。
+ * Page-level theme glue. Token declarations live in @steer/theme
+ * (theme/theme.css, generated from tokens.ts — the single declaration point
+ * shared with the QML shell); this file imports them and keeps only what is
+ * pi-app-specific: bundled fonts, base-layer defaults, the Tailwind namespace
+ * mapping, and the unlayered page chrome rules.
  *
- * - `:root` 携带浅色与几何令牌，`[data-theme="dark"]` 整套覆盖深色；
- *   `<html data-theme>` 由桥的 dark 属性决定（store/sessions.ts 的 dark
- *   signal），页面不读 prefers-color-scheme。
- * - 引用型令牌（var(--foreground)、color-mix(…)）保持字面引用：自定义属性
- *   在使用处解析，深色块覆盖基础变量后它们自动跟随。
- * - `@theme inline` 把它们暴露成 Tailwind 的 --color-*，类名字符串
- *   （bg-background、text-muted-foreground、border-line、bg-hover、bg-inset、
- *   text-code、text-brand、bg-up/30…）原样可用；rounded-(--radius) 这类
- *   任意值写法要求 --radius 等定义在 :root。
- * - color-scheme 跟随主题，滚动条、输入框等原生部件随之切换。
+ * - <html data-theme> is driven by the bridge dark property (the dark signal
+ *   in store/sessions.ts); the page never reads prefers-color-scheme.
+ * - Reference-valued tokens (var(), color-mix()) resolve at the use site, so
+ *   the dark block's overrides follow automatically.
+ * - @theme inline exposes tokens to Tailwind namespaces: utilities inline the
+ *   var() references, so switching [data-theme] re-skins without a second
+ *   static value set. The type scale maps onto the fontSize namespace
+ *   (text-ui-sm, text-reading-base, …); radius tokens onto rounded-*.
+ *   Spacing / elevation / motion tokens have no Tailwind namespace and are
+ *   consumed as var() (inline styles or the gap-(--space-3) shorthand).
+ * - color-scheme ships with the package CSS; native widgets follow the theme.
  */
-/* Geist / Geist Mono 随包（SIL OFL 1.1，许可证在 public/fonts/OFL.txt）：
- * sheet 内容字面（DESIGN §3.4）。可变字重一份文件覆盖 300–600；
- * 公共目录资产用根绝对路径引用，Vite 按 base 重基（qrc 与 dev 都成立）。 */
+@import "@steer/theme/theme.css";
+
+/* Bundled faces, single-sourced from @steer/theme/assets/fonts (SIL OFL 1.1,
+ * license text alongside each family). Geist variable covers the declared
+ * weight range; JetBrains Mono ships static Regular/Bold/Italic (true italic
+ * for inline code; BoldItalic stays native-terminal-only). Bare package urls
+ * resolve through Vite in dev and emit fixed-name assets into the qrc dist. */
 @font-face {
   font-family: "Geist";
-  src: url("/fonts/Geist-Variable.woff2") format("woff2");
+  src: url("@steer/theme/assets/fonts/geist/Geist-Variable.woff2") format("woff2");
   font-weight: 100 900;
   font-style: normal;
   font-display: swap;
 }
 @font-face {
-  font-family: "Geist Mono";
-  src: url("/fonts/GeistMono-Variable.woff2") format("woff2");
-  font-weight: 100 900;
+  font-family: "JetBrains Mono";
+  src: url("@steer/theme/assets/fonts/jetbrains-mono/JetBrainsMono-Regular.ttf") format("truetype");
+  font-weight: 400;
   font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("@steer/theme/assets/fonts/jetbrains-mono/JetBrainsMono-Bold.ttf") format("truetype");
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("@steer/theme/assets/fonts/jetbrains-mono/JetBrainsMono-Italic.ttf") format("truetype");
+  font-weight: 400;
+  font-style: italic;
   font-display: swap;
 }
 
-/* DOM 原语的基础默认走 base 层类：Tailwind 的 utilities 层在 base 之后，
- * flex-row / shrink 这类工具类才盖得住默认（内联样式会压过类，nsh 的
- * 「类可覆盖默认」语义就丢了）。调用方的 style 仍走内联，压过类。 */
+/* DOM-primitive defaults live in the base layer: Tailwind's utilities layer
+ * comes after base, so flex-row / shrink utilities can override the defaults
+ * (inline styles still win over classes — nsh's "classes override defaults"
+ * semantics). Caller style props stay inline and win over classes. */
 @layer base {
-  /* 页面恒等于 sheet 尺寸：高度链锁到视口，文档级滚动禁掉——滚动只属于
-   * 页内 List。绝对定位的弹出层若溢出视口会把文档撑出双向滚动条（实测），
-   * 所以 body 必须 hidden；弹出层自己做碰撞避让（Radix DropdownMenu，ui/dropdown.tsx）。 */
+  /* The page equals the sheet size: the height chain locks to the viewport
+   * and document-level scrolling is disabled — scrolling belongs to in-page
+   * Lists only. Absolutely positioned popups overflowing the viewport would
+   * stretch the document into two-axis scrollbars (observed), so body must be
+   * hidden; popups do their own collision avoidance (Radix, ui/dropdown.tsx). */
   html,
   body,
   #root {
@@ -50,7 +76,7 @@
     flex-direction: column;
     flex-shrink: 0;
   }
-  /* 菜单里不出现滚动条（User 要求）：溢出仍可滚，滚动条隐藏 */
+  /* Menus never show scrollbars (user requirement): overflow stays scrollable */
   .menu-no-scrollbar {
     scrollbar-width: none;
   }
@@ -63,137 +89,20 @@
     flex-shrink: 0;
     overflow: auto;
   }
+  /* Keyboard focus ring (design language): base layer so deliberate custom
+   * focus visuals — utility outline-none/ring, inline outline:none on inputs,
+   * the unlayered role=button / md-link rules below — keep their own
+   * indicator without a stacked ring. */
+  :focus-visible {
+    outline: 2px solid var(--primary);
+    outline-offset: 2px;
+  }
 }
 
-:root {
-  color-scheme: light;
-
-  /* 几何（theme.json cssVars.theme） */
-  --radius: 10px;
-  --radius-card: 12px;
-  --radius-control: 8px;
-
-  /* 字体： 的 sheet 内容用 Geist / Geist Mono，字体文件随包自带
-   *（见上方 @font-face 与 README「字体」），栈里的系统字体是回退位。
-   * 基础变量与 Tailwind 的 --font-* 命名空间分开，避免自引用 */
-  --sheet-font: "Geist", -apple-system, BlinkMacSystemFont, "Segoe UI",
-    "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
-  --sheet-font-mono: "Geist Mono", ui-monospace, Menlo, Consolas,
-    "Liberation Mono", monospace;
-
-  /* 浅色（theme.json cssVars.light） */
-  /* 正文墨阶（压白底反白度）：foreground 100%、muted-foreground 60%
-     （0.4×255=0x66 再 +5 冷蓝）、faint 45%（现为 45.5% #8b，差 1 阶，
-     对齐是另一处视觉改动，不随墨色对照处理） */
-  --background: #ffffff;
-  --web-page: #ffffff;
-  --foreground: #000000;
-  --card: #ffffff;
-  --card-foreground: var(--foreground);
-  --popover: #ffffff;
-  --popover-foreground: var(--foreground);
-  --primary: #6d5ae0;
-  --primary-foreground: #ffffff;
-  --secondary: var(--raised);
-  --secondary-foreground: var(--foreground);
-  --muted: #f2f2f4;
-  --muted-foreground: #66666b;
-  --accent: #f1eefc;
-  --accent-foreground: #1d1d1f; /* 强调芯片（--accent 底）的文字墨，刻意不跟 --foreground：纯黑在淡紫底过重；深色对应 #f2f1f7 也≠深色 foreground，勿改 var() */
-  --destructive: #d93848;
-  --border: #dedee3;
-  --input: #d7d7dc;
-  --ring: #b8b0e8;
-  --sidebar: #fafafd;
-  --sidebar-foreground: var(--foreground);
-  --inset: #f7f7f9;
-  --raised: #f6f6f8;
-  --line: #e4e4e8;
-  --hover: #f0f0f3;
-  --faint: #8b8b91;
-  --up: #1a8f5f;
-  --warn: #b26a00;
-  --meerkat-outline: #4a3626;
-  --meerkat-body: #c89b6d;
-  --meerkat-belly: #e6c79c;
-  --meerkat-eye: #3b2a20;
-  --meerkat-tail: #5a4532;
-  --info: #3d63d1;
-  --brand: #6d5ae0;
-  --track: #ececef;
-  --knob: #ffffff;
-  --code: #41424a;
-  --scrollbar-thumb: color-mix(in srgb, var(--muted-foreground) 50%, var(--background));
-  --scrollbar-thumb-hover: color-mix(in srgb, var(--muted-foreground) 80%, var(--background));
-  --brand-tint: rgba(109, 90, 224, 0.12);
-  --scrim: rgba(17, 17, 20, 0.38);
-  --destructive-foreground: #ffffff;
-  --shadow: rgba(20, 18, 40, 0.08);
-  --shadow-strong: rgba(20, 18, 40, 0.14);
-  --shadow-inset: rgba(20, 18, 40, 0.06);
-  --toast: #ffffff;
-  /* agent 身份色明度基准（composer/bars/agent-colors.ts 的 hsl 引用）：各基色还叠
-     一层明度补偿（青/橙压暗、靛提亮），合起来全 7 色 × 浅/深 × （background,
-     muted）≥4.5:1（门禁：agent-colors.test 对比度用例，改这里的值先跑它）。
-     [data-theme=dark] 整变量覆盖即自动跟随 */
-  --agent-fg-l: 42%;
-}
-
-[data-theme="dark"] {
-  color-scheme: dark;
-
-  --background: #131316;
-  --web-page: #ffffff;
-  --foreground: #e8e8ea;
-  --card: #1b1b1f;
-  --card-foreground: var(--foreground);
-  --popover: #1e1e23;
-  --popover-foreground: var(--foreground);
-  --primary: #8b7cf6;
-  --primary-foreground: #14121c;
-  --secondary: var(--raised);
-  --secondary-foreground: var(--foreground);
-  --muted: #232327;
-  --muted-foreground: #a0a0a8;
-  --accent: #2a2340;
-  --accent-foreground: #f2f1f7;
-  --destructive: #ff6170;
-  --border: #2d2d33;
-  --input: #34343a;
-  --ring: #6e6e78;
-  --sidebar: #171719;
-  --sidebar-foreground: var(--foreground);
-  --inset: #101013;
-  --raised: #202024;
-  --line: #26262b;
-  --hover: #202025;
-  --faint: #6f6f78;
-  --up: #45d49a;
-  --warn: #ffb547;
-  --meerkat-outline: #8a6c4a;
-  --meerkat-body: #c89b6d;
-  --meerkat-belly: #e6c79c;
-  --meerkat-eye: #2b1f18;
-  --meerkat-tail: #8a6c4a;
-  --info: #7ea8ff;
-  --brand: #a78bfa;
-  --track: #0e0e11;
-  --knob: #9a9da3;
-  --code: #d9dde3;
-  --scrollbar-thumb: color-mix(in srgb, var(--muted-foreground) 50%, var(--background));
-  --scrollbar-thumb-hover: color-mix(in srgb, var(--muted-foreground) 80%, var(--background));
-  --brand-tint: rgba(167, 139, 250, 0.16);
-  --scrim: rgba(0, 0, 0, 0.55);
-  --destructive-foreground: #14121c;
-  --shadow: rgba(0, 0, 0, 0.4);
-  --shadow-strong: rgba(0, 0, 0, 0.55);
-  --shadow-inset: rgba(0, 0, 0, 0.35);
-  --toast: #1e1e23;
-  --agent-fg-l: 68%;
-}
-
-/* Tailwind 主题：inline 让 --color-* 直接引用上面的变量，切换 [data-theme]
- * 即换肤，不产出第二套静态值 */
+/* Tailwind theme: inline lets the namespace keys reference the package
+ * variables directly; switching [data-theme] re-skins, no second static set.
+ * Same-named keys (--text-ui-sm, --radius-small, …) resolve against the
+ * unlayered package :root, which outranks the theme layer. */
 @theme inline {
   --color-background: var(--background);
   --color-web-page: var(--web-page);
@@ -245,25 +154,55 @@
 
   --font-sheet: var(--sheet-font);
   --font-sheet-mono: var(--sheet-font-mono);
-}
 
-/* 转录区的正文排版基线：块级元素的外边距清零，由 Markdown 部件自己给间距 */
-@layer base {
-  html,
-  body,
-  #root {
-    height: 100%;
-  }
+  /* fontSize namespace: text-ui-2xs … text-reading-lg utilities */
+  --text-ui-2xs: var(--text-ui-2xs);
+  --text-ui-xs: var(--text-ui-xs);
+  --text-ui-sm: var(--text-ui-sm);
+  --text-ui-base: var(--text-ui-base);
+  --text-ui-lg: var(--text-ui-lg);
+  --text-reading-base: var(--text-reading-base);
+  --text-reading-lg: var(--text-reading-lg);
+
+  /* borderRadius namespace: rounded-small / rounded-control / rounded-card /
+   * rounded-full utilities (the rounded-(--radius-*) shorthand also works) */
+  --radius-small: var(--radius-small);
+  --radius-control: var(--radius-control);
+  --radius-card: var(--radius-card);
+  --radius-full: var(--radius-full);
+
+  /* No Tailwind namespace consumes these; declaring them here keeps the full
+   * token surface visible to the theme tooling. Consumed as var() references. */
+  --space-1: var(--space-1);
+  --space-2: var(--space-2);
+  --space-3: var(--space-3);
+  --space-4: var(--space-4);
+  --space-5: var(--space-5);
+  --space-6: var(--space-6);
+  --space-7: var(--space-7);
+  --space-8: var(--space-8);
+  --space-9: var(--space-9);
+  --space-10: var(--space-10);
+  --elevation-1: var(--elevation-1);
+  --elevation-2: var(--elevation-2);
+  --elevation-3: var(--elevation-3);
+  --motion-fast: var(--motion-fast);
+  --motion-medium: var(--motion-medium);
+  --motion-slide: var(--motion-slide);
+  --easing-enter: var(--easing-enter);
+  --easing-exit: var(--easing-exit);
 }
 
 /*
- * 页面 chrome 的两条硬规矩（User 原话：「我讨厌滚动条」「永远不要让用户感受
- * 到这里有个边框」）。刻意写在所有 @layer 之外：未分层的作者样式在级联里
- * 压过任何 layer（包括 Tailwind 的 utilities 层），不依赖加载顺序。
+ * Two hard rules of the page chrome (user's words: "I hate scrollbars",
+ * "never let the user feel a border here"). Deliberately outside every
+ * @layer: unlayered author styles outrank any layer (including Tailwind's
+ * utilities) in the cascade, independent of load order.
  */
 
-/* 滚动条一律不画（转录列表、工具卡输出泳道、菜单、对话框卡……全部适用）。
- * 只是不再画：滚轮、触控板、键盘、scrollIntoView、程序化滚动照常。 */
+/* Scrollbars are never painted (transcript list, tool-card output lanes,
+ * menus, dialog cards — all of them). Only the painting stops: wheel,
+ * trackpad, keyboard, scrollIntoView and programmatic scrolling all work. */
 *,
 *::before,
 *::after {
@@ -275,18 +214,17 @@
   height: 0;
 }
 
-/* 任何聚焦态都不画描边（UA 对 :focus-visible 的默认 outline 也在内）。
- * 键盘可达性不丢：下面两条用底色 / 下划线替代高亮。 */
-:focus,
-:focus-visible {
-  outline: none;
-}
+/* Custom focus visuals keep their own indicator; the base-layer ring does
+ * not stack on them (inputs carry inline outline:none, ask-card uses the
+ * ring utilities). */
 [role="button"]:focus-visible {
   background-color: var(--hover);
+  outline: none;
 }
 .md-root a:focus-visible {
   text-decoration: underline;
   text-decoration-thickness: 2px;
+  outline: none;
 }
 
 /* 流式光标（entry-row.tsx 的 Caret）的呼吸动画：组件以 animation-name: pulse
@@ -301,7 +239,7 @@
   }
 }
 
-/* 折叠节展开体的淡入（section.tsx）：120ms 与 motion fast 同档；
+/* 折叠节展开体的淡入（section.tsx）：时长取 var(--motion-fast)；
  * reduceMotion 时组件侧不挂动画。dock 高度不做补间——只让体自己淡入。 */
 @keyframes dock-body-in {
   from {
@@ -326,7 +264,7 @@
  * tri-state 点 + n/m 计数；子树缩进挂左线。
  */
 .loadout-tree {
-  font-size: 12px;
+  font-size: var(--text-ui-sm);
   color: var(--foreground);
 }
 .loadout-row {
@@ -336,18 +274,19 @@
   display: flex;
   flex-direction: row;
   align-items: center;
-  gap: 6px;
-  padding: 2px 6px 2px 0;
-  border-radius: 6px;
+  gap: var(--space-3);
+  padding: var(--space-1) var(--space-3) var(--space-1) 0;
+  border-radius: var(--radius-small);
   white-space: nowrap;
 }
 .loadout-row:hover {
   background: var(--hover);
 }
 .loadout-kids {
+  /* tuned: indent aligns the subtree line under the 12px caret slot */
   margin-left: 11px;
   border-left: 1px solid var(--line);
-  padding-left: 8px;
+  padding-left: var(--space-4);
 }
 .loadout-caret {
   width: 12px;
@@ -370,7 +309,7 @@
 .loadout-dot {
   width: 6px;
   height: 6px;
-  border-radius: 3px;
+  border-radius: var(--radius-full);
   flex: none;
 }
 .loadout-row-name {
@@ -381,7 +320,7 @@
   color: var(--foreground);
 }
 .loadout-row-dir .loadout-row-name {
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
 }
 /* 已移除行：faint + 删除线，可见可恢复（⟲ 替代 + 菜单的加回语义） */
 .loadout-row-off .loadout-row-name {
@@ -389,12 +328,12 @@
   text-decoration: line-through;
 }
 .loadout-badge {
-  font-size: 10px;
+  font-size: var(--text-ui-2xs);
   color: var(--faint);
   flex: none;
 }
 .loadout-cnt {
-  font-size: 10px;
+  font-size: var(--text-ui-2xs);
   color: var(--faint);
   flex: none;
 }
@@ -405,7 +344,7 @@
 }
 .loadout-ops {
   position: absolute;
-  right: 4px;
+  right: var(--space-2);
   top: 50%;
   transform: translateY(-50%);
   display: inline-flex;
@@ -413,7 +352,7 @@
      ×/⟲/⚙ 上下堆叠即此因（真机目视缺陷）；须与行内 item 同横向排开 */
   flex-direction: row;
   align-items: center;
-  gap: 4px;
+  gap: var(--space-2);
   visibility: hidden;
   opacity: 0;
 }
@@ -424,7 +363,7 @@
 .loadout-op {
   width: 16px;
   height: 16px;
-  border-radius: 8px;
+  border-radius: var(--radius-control);
   border: 1px solid var(--line);
   background: var(--card);
   color: var(--muted-foreground);
@@ -432,7 +371,7 @@
   align-items: center;
   justify-content: center;
   cursor: pointer;
-  box-shadow: 0 1px 4px var(--shadow);
+  box-shadow: var(--elevation-1);
 }
 /* 点击反馈（issue_3）：hover 底色 / active 透明度，均不影响布局 */
 .loadout-op:hover {
@@ -445,57 +384,58 @@
 .loadout-pop {
   position: absolute;
   z-index: 6;
+  /* tuned: floats just below the row that anchors it */
   top: 26px;
   left: 0;
   width: 250px;
-  padding: 10px 12px;
+  padding: var(--space-5) var(--space-6);
   border: 1px solid var(--line);
-  border-radius: 10px;
+  border-radius: var(--radius);
   background: var(--card);
-  box-shadow: 0 8px 24px var(--shadow-strong);
+  box-shadow: var(--elevation-2);
 }
 .loadout-select {
   width: 100%;
-  padding: 3px 6px;
+  padding: var(--space-1) var(--space-3);
   border: 1px solid var(--line);
-  border-radius: 6px;
+  border-radius: var(--radius-small);
   background: var(--inset);
   color: var(--foreground);
-  font-size: 11.5px;
+  font-size: var(--text-ui-xs);
 }
 /* 模型选择：filter + provider 分组二级列表（扁平长 select 真机不可用） */
 .loadout-pop-filter {
   width: 100%;
-  padding: 3px 6px;
+  padding: var(--space-1) var(--space-3);
   border: 1px solid var(--line);
-  border-radius: 6px;
+  border-radius: var(--radius-small);
   background: var(--inset);
   color: var(--foreground);
-  font-size: 11.5px;
-  margin-bottom: 4px;
+  font-size: var(--text-ui-xs);
+  margin-bottom: var(--space-2);
 }
 .loadout-pop-list {
   max-height: 180px;
   overflow-y: auto;
   border: 1px solid var(--line);
-  border-radius: 6px;
+  border-radius: var(--radius-small);
   background: var(--inset);
-  padding: 2px;
+  padding: var(--space-1);
 }
 .loadout-pop-group {
-  padding: 3px 6px 1px;
-  font-size: 10px;
-  font-weight: 600;
+  padding: var(--space-1) var(--space-3);
+  font-size: var(--text-ui-2xs);
+  font-weight: var(--font-weight-semibold);
   color: var(--faint);
 }
 .loadout-pop-opt {
   display: flex;
   flex-direction: row;
   align-items: center;
-  gap: 6px;
-  padding: 3px 6px;
-  border-radius: 5px;
-  font-size: 11.5px;
+  gap: var(--space-3);
+  padding: var(--space-1) var(--space-3);
+  border-radius: var(--radius-small);
+  font-size: var(--text-ui-xs);
   color: var(--foreground);
   cursor: pointer;
 }
@@ -507,10 +447,10 @@
 }
 .loadout-pop-opt[aria-selected="true"] {
   color: var(--brand);
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
 }
 .loadout-pop-empty {
-  padding: 4px 6px;
-  font-size: 11px;
+  padding: var(--space-2) var(--space-3);
+  font-size: var(--text-ui-xs);
   color: var(--faint);
 }

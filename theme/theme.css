@@ -1,0 +1,195 @@
+/*
+ * Generated from @steer/theme (theme/src/tokens.ts) — do not edit by hand.
+ * Regenerate: bun run gen:design
+ *
+ * :root carries the light theme plus shared geometry/type tokens;
+ * [data-theme="dark"] overrides the full color set. Reference-valued tokens
+ * (var(), color-mix()) stay literal: custom properties resolve at the use
+ * site, so they follow the dark overrides automatically. color-scheme makes
+ * native widgets (scrollbars, inputs) switch with the theme.
+ */
+
+:root {
+  color-scheme: light;
+
+  /* Geometry */
+  --radius: 10px;
+  --radius-card: 12px;
+  --radius-control: 8px;
+  --radius-small: 4px;
+  --radius-full: 999px;
+
+  /* Fonts */
+  --sheet-font: "Geist", -apple-system, BlinkMacSystemFont, "Segoe UI",
+    "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  --sheet-font-mono: "JetBrains Mono", ui-monospace, Menlo, Consolas,
+    "Liberation Mono", monospace;
+
+  /* Colors */
+  --background: #ffffff;
+  --web-page: #ffffff;
+  /* Ink ramp on white: foreground 100%, muted-foreground 60% (0x66 + 5 cold blue), faint 45.5% (#8b, one step off 45%). */
+  --foreground: #000000;
+  --card: #ffffff;
+  --card-foreground: var(--foreground);
+  --popover: #ffffff;
+  --popover-foreground: var(--foreground);
+  --primary: #6d5ae0;
+  --primary-foreground: #ffffff;
+  --secondary: var(--raised);
+  --secondary-foreground: var(--foreground);
+  --muted: #f2f2f4;
+  --muted-foreground: #66666b;
+  --accent: #f1eefc;
+  /* Ink on --accent chips: deliberately not var(--foreground) — pure black is too heavy on the pale purple; the dark value likewise differs from dark foreground. Do not turn this into a var() reference. */
+  --accent-foreground: #1d1d1f;
+  --destructive: #d93848;
+  --border: #dedee3;
+  --input: #d7d7dc;
+  --ring: #b8b0e8;
+  --sidebar: #fafafd;
+  --sidebar-foreground: var(--foreground);
+  --inset: #f7f7f9;
+  --raised: #f6f6f8;
+  --line: #e4e4e8;
+  --hover: #f0f0f3;
+  --faint: #8b8b91;
+  --up: #1a8f5f;
+  --warn: #b26a00;
+  --meerkat-outline: #4a3626;
+  --meerkat-body: #c89b6d;
+  --meerkat-belly: #e6c79c;
+  --meerkat-eye: #3b2a20;
+  --meerkat-tail: #5a4532;
+  --info: #3d63d1;
+  --info-foreground: #ffffff;
+  /* Dark brand is unified with dark primary (#8b7cf6, user decision). */
+  --brand: #6d5ae0;
+  --brand-tint: rgba(109, 90, 224, 0.12);
+  --track: #ececef;
+  --knob: #ffffff;
+  --code: #41424a;
+  --scrollbar-thumb: color-mix(in srgb, var(--muted-foreground) 50%, var(--background));
+  --scrollbar-thumb-hover: color-mix(in srgb, var(--muted-foreground) 80%, var(--background));
+  --scrim: rgba(17, 17, 20, 0.38);
+  --destructive-foreground: #ffffff;
+  --shadow: rgba(20, 18, 40, 0.08);
+  --shadow-strong: rgba(20, 18, 40, 0.14);
+  --shadow-inset: rgba(20, 18, 40, 0.06);
+  --toast: #ffffff;
+  /* Lightness base for agent identity colors (hsl() references in pi-app agent-colors). Every base hue x light/dark x (background, muted) stays >= 4.5:1 — run the agent-colors contrast tests before changing this value. */
+  --agent-fg-l: 42%;
+
+  /* Type scale */
+  --text-ui-2xs: 10px;
+  --text-ui-xs: 11px;
+  --text-ui-sm: 12px;
+  --text-ui-base: 13px;
+  --text-ui-lg: 14px;
+  --text-reading-base: 15px;
+  --text-reading-lg: 16px;
+  --font-weight-regular: 400;
+  --font-weight-medium: 500;
+  --font-weight-semibold: 600;
+
+  /* Spacing */
+  --space-1: 2px;
+  --space-2: 4px;
+  --space-3: 6px;
+  --space-4: 8px;
+  --space-5: 10px;
+  --space-6: 12px;
+  --space-7: 16px;
+  --space-8: 24px;
+  --space-9: 32px;
+  --space-10: 48px;
+
+  /* Elevation */
+  --elevation-1: 0 1px 2px var(--shadow);
+  --elevation-2: 0 1px 2px var(--shadow), 0 8px 24px var(--shadow);
+  --elevation-3: 0 2px 6px var(--shadow), 0 18px 44px var(--shadow-strong);
+
+  /* Motion */
+  --motion-fast: 120ms;
+  --motion-medium: 180ms;
+  --motion-slide: 260ms;
+  /* Decelerate (entering surfaces); QML counterpart is the nearest easing type. */
+  --easing-enter: cubic-bezier(0, 0, 0.2, 1);
+  /* Accelerate (leaving surfaces). */
+  --easing-exit: cubic-bezier(0.4, 0, 1, 1);
+
+  /* Domain: git / diff */
+  --git-modified: #9a6700;
+  --git-added: #1a7f37;
+  --git-untracked: #2da44e;
+  --git-deleted: #cf222e;
+  --git-renamed: #0969da;
+  --git-conflicted: #d1242f;
+  --diff-add-bg: #e6ffec;
+  --diff-del-bg: #ffebe9;
+  --diff-hunk-bg: #ddf4ff;
+  --diff-hunk-fg: #0550ae;
+}
+
+[data-theme="dark"] {
+  color-scheme: dark;
+  --background: #131316;
+  --web-page: #ffffff;
+  --foreground: #e8e8ea;
+  --card: #1b1b1f;
+  --card-foreground: var(--foreground);
+  --popover: #1e1e23;
+  --popover-foreground: var(--foreground);
+  --primary: #8b7cf6;
+  --primary-foreground: #14121c;
+  --secondary: var(--raised);
+  --secondary-foreground: var(--foreground);
+  --muted: #232327;
+  --muted-foreground: #a0a0a8;
+  --accent: #2a2340;
+  --accent-foreground: #f2f1f7;
+  --destructive: #ff6170;
+  --border: #2d2d33;
+  --input: #34343a;
+  --ring: #6e6e78;
+  --sidebar: #171719;
+  --sidebar-foreground: var(--foreground);
+  --inset: #101013;
+  --raised: #202024;
+  --line: #26262b;
+  --hover: #202025;
+  --faint: #6f6f78;
+  --up: #45d49a;
+  --warn: #ffb547;
+  --meerkat-outline: #8a6c4a;
+  --meerkat-body: #c89b6d;
+  --meerkat-belly: #e6c79c;
+  --meerkat-eye: #2b1f18;
+  --meerkat-tail: #8a6c4a;
+  --info: #7ea8ff;
+  --info-foreground: #14121c;
+  --brand: #8b7cf6;
+  --brand-tint: rgba(139, 124, 246, 0.16);
+  --track: #0e0e11;
+  --knob: #9a9da3;
+  --code: #d9dde3;
+  --scrollbar-thumb: color-mix(in srgb, var(--muted-foreground) 50%, var(--background));
+  --scrollbar-thumb-hover: color-mix(in srgb, var(--muted-foreground) 80%, var(--background));
+  --scrim: rgba(0, 0, 0, 0.55);
+  --destructive-foreground: #14121c;
+  --shadow: rgba(0, 0, 0, 0.4);
+  --shadow-strong: rgba(0, 0, 0, 0.55);
+  --shadow-inset: rgba(0, 0, 0, 0.35);
+  --toast: #1e1e23;
+  --agent-fg-l: 68%;
+  --git-modified: #d9b64a;
+  --git-added: #57ab5a;
+  --git-untracked: #6cc070;
+  --git-deleted: #e57368;
+  --git-renamed: #6cb6ff;
+  --git-conflicted: #ff6b5e;
+  --diff-add-bg: rgba(46, 160, 67, 0.15);
+  --diff-del-bg: rgba(248, 81, 73, 0.15);
+  --diff-hunk-bg: rgba(56, 139, 253, 0.15);
+  --diff-hunk-fg: #6cb6ff;
+}

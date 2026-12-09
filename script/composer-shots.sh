@@ -17,6 +17,7 @@ mkdir -p "$BENCH_DIR/Steer/thinking/suggest" "$SHOTS_DIR" "$BENCH_DIR/Steer/thin
 cp build/Steer/qmldir "$BENCH_DIR/Steer/qmldir"
 cp build/Steer/Steer.qmltypes "$BENCH_DIR/Steer/Steer.qmltypes"
 cp Steer/*.qml "$BENCH_DIR/Steer/"
+cp Steer/*.js "$BENCH_DIR/Steer/"
 cp Steer/thinking/*.qml Steer/thinking/*.js "$BENCH_DIR/Steer/thinking/"
 cp Steer/thinking/suggest/*.qml Steer/thinking/suggest/*.js "$BENCH_DIR/Steer/thinking/suggest/"
 rm -rf "$BENCH_DIR/Steer/thinking/math" "$BENCH_DIR/Steer/thinking/mermaid"

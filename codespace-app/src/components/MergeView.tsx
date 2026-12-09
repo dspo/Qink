@@ -8,6 +8,7 @@
  * 应用裁决全在会话（bun test 直接测），本组件只转发。
  */
 import { useEffect, useMemo, useSyncExternalStore } from "react";
+import { Glyph } from "@steer/icons";
 import type { FsApi } from "../fs";
 import type { GitApi } from "../git";
 import type { GitStatusSession } from "../git-session";
@@ -165,7 +166,11 @@ function ConflictBlock({ segment, ordinal, total, choice, disabled, onChoose }: 
       <div className="merge-block-head">
         <span className="merge-block-title">
           冲突 {number}/{total}
-          {kind !== null && <span className="merge-block-done"> ✓</span>}
+          {kind !== null && (
+            <span className="merge-block-done">
+              <Glyph name="check" size={12} tint="currentColor" />
+            </span>
+          )}
         </span>
         <div className="merge-choices" role="group" aria-label={`冲突 ${number} 的解决方式`}>
           {options.map((option) => (

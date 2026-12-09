@@ -44,7 +44,7 @@ export function Section(props: {
   return (
     <View
       testID={props.testID}
-      class="overflow-hidden rounded-[var(--radius-card)] border border-line bg-card"
+      class="overflow-hidden rounded-(--radius-card) border border-line bg-card"
       style={{ width: "100%" }}
     >
       <View

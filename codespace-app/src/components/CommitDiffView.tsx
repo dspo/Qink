@@ -6,6 +6,7 @@
  * 无文件可回，「返回」清掉提交选择即回空态。
  */
 import { useEffect, useMemo, useSyncExternalStore } from "react";
+import { Glyph } from "@steer/icons";
 import type { GitApi } from "../git";
 import type { GitCommit } from "../bridge/types";
 import { parseUnifiedDiff, relativeDate, shortHash } from "../git";
@@ -35,7 +36,8 @@ export function CommitDiffView({ api, path, commit, root, onBack }: CommitDiffVi
     <div className="preview">
       <div className="preview-meta">
         <button type="button" className="back-button" onClick={onBack} title={path ? "返回文件预览" : "返回仓库历史"}>
-          {path ? "← 返回文件" : "← 返回"}
+          <Glyph name="chevron-left" size={12} tint="currentColor" />
+          {path ? "返回文件" : "返回"}
         </button>
         <span className="preview-path" title={path || "全提交（所有文件）"}>
           {path ? relativePath(root, path) : "全提交（所有文件）"}

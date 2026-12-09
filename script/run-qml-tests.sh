@@ -21,6 +21,7 @@ mkdir -p "$TESTMOD/Steer/thinking/annotate" "$TESTMOD/Steer/thinking/suggest" bu
 cp build/Steer/qmldir "$TESTMOD/Steer/qmldir"
 cp build/Steer/Steer.qmltypes "$TESTMOD/Steer/Steer.qmltypes"
 cp Steer/*.qml "$TESTMOD/Steer/"
+cp Steer/*.js "$TESTMOD/Steer/"
 cp Steer/thinking/*.qml Steer/thinking/*.js "$TESTMOD/Steer/thinking/"
 # 生产 MarkdownBlocks 静态 import "math"/"mermaid"：子目录整树随拷贝
 #（目录已重建，无幽灵残留，直接 cp -R）

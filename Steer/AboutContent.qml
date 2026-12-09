@@ -54,7 +54,7 @@ Item {
         id: contentCol
 
         anchors.centerIn: parent
-        spacing: 18
+        spacing: Theme.space7
 
         Image {
             id: icon
@@ -71,13 +71,13 @@ Item {
 
         Row {
             anchors.horizontalCenter: parent.horizontalCenter
-            spacing: 8
+            spacing: Theme.space4
 
             Text {
                 anchors.verticalCenter: parent.verticalCenter
                 text: aboutRoot.headline
-                font.pixelSize: 16
-                font.weight: Font.DemiBold
+                font.pixelSize: Theme.uiLg
+                font.weight: Theme.weightSemibold
                 color: Theme.foreground
             }
 
@@ -108,9 +108,9 @@ Item {
 
                 columns: 1
                 horizontalItemAlignment: Grid.AlignRight
-                spacing: 6
+                spacing: Theme.space3
                 anchors.right: rule.left
-                anchors.rightMargin: 12
+                anchors.rightMargin: Theme.space6
                 anchors.verticalCenter: parent.verticalCenter
 
                 Repeater {
@@ -120,7 +120,7 @@ Item {
                         required property var modelData
 
                         text: modelData.label
-                        font.pixelSize: 12
+                        font.pixelSize: Theme.uiSm
                         color: Theme.mutedForeground
                     }
                 }
@@ -139,9 +139,9 @@ Item {
                 id: valuesGrid
 
                 columns: 1
-                spacing: 6
+                spacing: Theme.space3
                 anchors.left: rule.right
-                anchors.leftMargin: 12
+                anchors.leftMargin: Theme.space6
                 anchors.verticalCenter: parent.verticalCenter
 
                 Repeater {
@@ -151,7 +151,7 @@ Item {
                         required property var modelData
 
                         text: modelData.value
-                        font.pixelSize: 12
+                        font.pixelSize: Theme.uiSm
                         color: Theme.foreground
                     }
                 }

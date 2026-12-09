@@ -2,8 +2,12 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import Steer
 
-// mermaid 块验收页（bench-only，不进应用 qrc）：6 个用例整页截图。
-// 产物落 build/shots/mathmermaid/mermaid6.png（进程 CWD 相对路径）。
+// mermaid 块验收页（bench-only，不进应用 qrc）：6 个用例整页截图，浅/深
+// 两态各一张（mermaid6-light.png / mermaid6-dark.png）＋深色 cjk 特写。
+// 产物落 build/shots/mathmermaid/（进程 CWD 相对路径）。
+// 取证口径（评审 th_7G85D9）：块 dark 绑 Theme.dark，与产品消费面
+// （MarkdownBlocks）同接线——两态各张忠实于该态；服务 SVG 墨色随 job
+// 缓存键、原生 Shapes 随 Theme，同态内两者必须一致。
 Window {
     id: root
 
@@ -17,7 +21,7 @@ Window {
         // I-5 兜底计时无条件启动（照 SuggestBench）：服务终态若不发 rendered
         // （worker 异常/异步宏任务未落 done 表），wait-poll 永挂——30s 强制退出
         forceGuard.restart()
-        Theme.dark = true
+        Theme.dark = false
     }
 
     Timer {
@@ -62,6 +66,7 @@ Window {
                     font.pixelSize: 12
                 }
                 MermaidBlock {
+                    dark: Theme.dark
                     width: parent.width
                     height: implicitHeight
                     maxLayoutWidth: parent.width
@@ -81,6 +86,7 @@ Window {
                 }
                 MermaidBlock {
                     id: cjkBlock
+                    dark: Theme.dark
 
                     width: parent.width
                     height: implicitHeight
@@ -98,6 +104,7 @@ Window {
                     font.pixelSize: 12
                 }
                 MermaidBlock {
+                    dark: Theme.dark
                     width: parent.width
                     height: implicitHeight
                     maxLayoutWidth: parent.width
@@ -114,6 +121,7 @@ Window {
                     font.pixelSize: 12
                 }
                 MermaidBlock {
+                    dark: Theme.dark
                     width: parent.width
                     height: implicitHeight
                     maxLayoutWidth: parent.width
@@ -130,6 +138,7 @@ Window {
                     font.pixelSize: 12
                 }
                 MermaidBlock {
+                    dark: Theme.dark
                     width: parent.width
                     height: implicitHeight
                     maxLayoutWidth: parent.width
@@ -147,6 +156,7 @@ Window {
                 }
                 MermaidBlock {
                     id: serviceBlock
+                    dark: Theme.dark
 
                     width: parent.width
                     height: implicitHeight
@@ -186,8 +196,23 @@ Window {
         repeat: false
         onTriggered: {
             page.grabToImage(function (result) {
-                const pagePath = root.shotPath("mermaid6.png")
-                console.log("MERMAID6 page saved:", result.saveToFile(pagePath), pagePath)
+                const lightPath = root.shotPath("mermaid6-light.png")
+                console.log("MERMAID6 light saved:", result.saveToFile(lightPath), lightPath)
+                Theme.dark = true
+                darkSettle.restart()
+            })
+        }
+    }
+
+    // 深色态留一拍让 Theme 绑定重绘落定（服务 SVG 不重渲——取证口径见头注）
+    Timer {
+        id: darkSettle
+        interval: 500
+        repeat: false
+        onTriggered: {
+            page.grabToImage(function (result) {
+                const darkPath = root.shotPath("mermaid6-dark.png")
+                console.log("MERMAID6 dark saved:", result.saveToFile(darkPath), darkPath)
                 cjkBlock.grabToImage(function (result2) {
                     const cjkPath = root.shotPath("mermaid6-cjk.png")
                     console.log("MERMAID6 cjk saved:", result2.saveToFile(cjkPath), cjkPath)

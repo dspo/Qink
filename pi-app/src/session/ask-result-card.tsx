@@ -177,23 +177,23 @@ export function summaryOf(result: AskResult): string {
 
 // ── 卡体 ────────────────────────────────────────────────────────────────────
 
-const BODY = { fontFamily: SHEET_FONT, fontWeight: 300 } as const;
+const BODY = { fontFamily: SHEET_FONT, fontWeight: "var(--font-weight-regular)" } as const;
 /** 题干、卡名与 discuss 标记：比正文重一档 */
 const MEDIUM = { fontFamily: SHEET_FONT, fontWeight: 500 } as const;
 
 /** 答案 chip：勾 + 选项文字，描边小chip（效果稿的 .chip） */
 function LabelChips(props: { labels: string[]; testID: string; prefix: string }) {
   return (
-    <View testID={props.testID} class="flex flex-row flex-wrap items-center" style={{ gap: 5 }}>
+    <View testID={props.testID} class="flex flex-row flex-wrap items-center" style={{ gap: "var(--space-2)" }}>
       {props.labels.map((label, index) => (
         <View
           key={`${index}:${label}`}
           testID={`${props.prefix}-${index}`}
-          class="flex-row items-center gap-1 rounded-md border border-line bg-card"
-          style={{ paddingVertical: 1, paddingHorizontal: 7 }}
+          class="flex-row items-center gap-1 rounded-(--radius-small) border border-line bg-card"
+          style={{ paddingVertical: "var(--space-1)", paddingHorizontal: "var(--space-3)" }}
         >
           <Glyph name="check" size={9} tint={token("up")} />
-          <Text class="text-[12px] leading-[18px] text-foreground" style={BODY}>
+          <Text class="text-ui-sm leading-[18px] text-foreground" style={BODY}>
             {label}
           </Text>
         </View>
@@ -209,7 +209,7 @@ function AnswerBody(props: { answer: () => AskResultAnswer | undefined; index: n
   return (
     <>
       <If when={!answer()}>
-        <Text testID={`ask-result-unanswered-${props.index}`} class="text-[13px] leading-[18px] text-faint" style={BODY}>
+        <Text testID={`ask-result-unanswered-${props.index}`} class="text-ui-base leading-[18px] text-faint" style={BODY}>
           {t(K.ask.resultUnanswered)}
         </Text>
       </If>
@@ -220,7 +220,7 @@ function AnswerBody(props: { answer: () => AskResultAnswer | undefined; index: n
             <>
               <LabelChips labels={picked.labels} testID={`ask-result-chips-${props.index}`} prefix={`ask-result-chip-${props.index}`} />
               <If when={!!picked.text}>
-                <Text testID={`ask-result-supplement-${props.index}`} class="text-[12px] leading-[18px] text-faint" style={BODY}>
+                <Text testID={`ask-result-supplement-${props.index}`} class="text-ui-sm leading-[18px] text-faint" style={BODY}>
                   {picked.text ?? ""}
                 </Text>
               </If>
@@ -230,7 +230,7 @@ function AnswerBody(props: { answer: () => AskResultAnswer | undefined; index: n
       </If>
       <If when={kind() === "custom"}>
         {() => (
-          <Text testID={`ask-result-custom-${props.index}`} class="text-[13px] leading-[18px] text-muted-foreground" style={BODY}>
+          <Text testID={`ask-result-custom-${props.index}`} class="text-ui-base leading-[18px] text-muted-foreground" style={BODY}>
             {(answer() as Extract<AskResultAnswer, { kind: "custom" }>).text}
           </Text>
         )}
@@ -242,7 +242,7 @@ function AnswerBody(props: { answer: () => AskResultAnswer | undefined; index: n
             <>
               <View testID={`ask-result-discuss-${props.index}`} class="flex-row items-center gap-1">
                 <Glyph name="chat" size={10} tint={token("warn")} />
-                <Text class="text-[12px] leading-[18px]" style={{ ...MEDIUM, color: token("warn") }}>
+                <Text class="text-ui-sm leading-[18px]" style={{ ...MEDIUM, color: token("warn") }}>
                   {t(K.ask.resultDiscuss)}
                 </Text>
               </View>
@@ -254,7 +254,7 @@ function AnswerBody(props: { answer: () => AskResultAnswer | undefined; index: n
                 />
               </If>
               <If when={!!discussed.notes}>
-                <Text testID={`ask-result-notes-${props.index}`} class="text-[13px] leading-[18px] text-muted-foreground" style={BODY}>
+                <Text testID={`ask-result-notes-${props.index}`} class="text-ui-base leading-[18px] text-muted-foreground" style={BODY}>
                   {discussed.notes}
                 </Text>
               </If>
@@ -269,18 +269,18 @@ function AnswerBody(props: { answer: () => AskResultAnswer | undefined; index: n
 /** 逐题一问一答 */
 function QuestionRow(props: { question: AskResultQuestion; answer: () => AskResultAnswer | undefined; index: number }) {
   return (
-    <View style={{ gap: 5 }}>
+    <View style={{ gap: "var(--space-2)" }}>
       <View class="flex-row items-baseline gap-1.5">
-        <View class="h-4 w-4 items-center justify-center rounded-full bg-muted" style={{ marginTop: 1 }}>
-          <Text class="text-[10px] leading-[16px] text-faint" style={BODY}>
+        <View class="h-4 w-4 items-center justify-center rounded-(--radius-full) bg-muted" style={{ marginTop: 1 }}>
+          <Text class="text-ui-2xs leading-[16px] text-faint" style={BODY}>
             {props.index + 1}
           </Text>
         </View>
-        <Text class="text-[13px] leading-[18px] text-foreground" style={{ ...MEDIUM, flex: 1 }}>
+        <Text class="text-ui-base leading-[18px] text-foreground" style={{ ...MEDIUM, flex: 1 }}>
           {props.question.question}
         </Text>
       </View>
-      <View testID={`ask-result-answer-${props.index}`} style={{ paddingLeft: 23, gap: 4 }}>
+      <View testID={`ask-result-answer-${props.index}`} style={{ paddingLeft: "var(--space-8)", gap: "var(--space-2)" }}>
         <AnswerBody answer={props.answer} index={props.index} />
       </View>
     </View>
@@ -292,9 +292,9 @@ function StateRow(props: { kind: NonAnswerKind }) {
   const color = () => (props.kind === "error" ? token("destructive") : token("faint"));
   const glyph = props.kind === "ack" ? "steer" : props.kind === "error" ? "alert" : "close";
   return (
-    <View testID={`ask-result-state-${props.kind}`} class="flex-row items-center gap-2" style={{ paddingVertical: 2 }}>
+    <View testID={`ask-result-state-${props.kind}`} class="flex-row items-center gap-2" style={{ paddingVertical: "var(--space-1)" }}>
       <Glyph name={glyph} size={11} tint={color()} />
-      <Text class="text-[12px] leading-[18px]" style={{ ...BODY, color: color(), flex: 1 }}>
+      <Text class="text-ui-sm leading-[18px]" style={{ ...BODY, color: color(), flex: 1 }}>
         {stateText(props.kind)}
       </Text>
     </View>
@@ -304,7 +304,7 @@ function StateRow(props: { kind: NonAnswerKind }) {
 function Body(props: { result: () => AskResult }) {
   const questions = () => props.result().questions;
   return (
-    <View testID="ask-result-body" class="border-t border-line" style={{ paddingVertical: 12, paddingHorizontal: 12, gap: 14 }}>
+    <View testID="ask-result-body" class="border-t border-line" style={{ paddingVertical: "var(--space-6)", paddingHorizontal: "var(--space-6)", gap: "var(--space-6)" }}>
       <If when={props.result().kind === "answers"}>
         {() => {
           const answerAt = (index: number): AskResultAnswer | undefined => {
@@ -314,7 +314,7 @@ function Body(props: { result: () => AskResult }) {
           return (
             <>
               <If when={questions().length === 0}>
-                <Text testID="ask-result-empty" class="text-[12px] leading-[18px] text-faint" style={BODY}>
+                <Text testID="ask-result-empty" class="text-ui-sm leading-[18px] text-faint" style={BODY}>
                   {t(K.ask.resultNoQuestions)}
                 </Text>
               </If>
@@ -352,7 +352,7 @@ export function AskResultCard(props: ToolCardProps): ReactNode {
         : token("faint");
   const toggle = () => toggleAskResult(key(), props.isLast);
   return (
-    <View testID="ask-result-card" class="rounded-lg border border-line bg-inset">
+    <View testID="ask-result-card" class="rounded-(--radius-control) border border-line bg-inset">
       <Collapsible
         testID="ask-result-collapsible"
         open={open()}
@@ -366,14 +366,14 @@ export function AskResultCard(props: ToolCardProps): ReactNode {
           accessibilityLabel={`${count()} · ${summary()}`}
           accessibilityState={{ expanded: open() }}
           class="flex-row items-center gap-2 hover:bg-hover active:opacity-70 focus-visible:bg-hover"
-          style={{ paddingVertical: 8, paddingHorizontal: 10 }}
+          style={{ paddingVertical: "var(--space-4)", paddingHorizontal: "var(--space-5)" }}
           onPress={toggle}
         >
           <Glyph name="chat" size={13} tint={token("brand")} />
-          <Text testID="ask-result-title" class="text-[12px] text-foreground" style={MEDIUM}>
+          <Text testID="ask-result-title" class="text-ui-sm text-foreground" style={MEDIUM}>
             ask_user_question
           </Text>
-          <Text testID="ask-result-count" class="text-[11px] leading-[14px] text-faint" style={{ ...BODY, fontVariantNumeric: "tabular-nums" }}>
+          <Text testID="ask-result-count" class="text-ui-xs leading-[14px] text-faint" style={{ ...BODY, fontVariantNumeric: "tabular-nums" }}>
             {count()}
           </Text>
           <View style={{ flex: 1 }} />
@@ -391,12 +391,12 @@ export function AskResultCard(props: ToolCardProps): ReactNode {
         <If when={!open()}>
           <Text
             testID="ask-result-summary"
-            class="text-[12px] leading-[18px]"
+            class="text-ui-sm leading-[18px]"
             style={{
               ...BODY,
               color: summaryTint(),
-              paddingHorizontal: 11,
-              paddingBottom: 9,
+              paddingHorizontal: "var(--space-5)",
+              paddingBottom: "var(--space-4)",
               numberOfLines: 1,
               textOverflow: "ellipsis",
             }}

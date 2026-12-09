@@ -56,7 +56,7 @@ export function SubagentResultsSection(props: {
       open={open}
       onToggle={() => setOpenSection(props.sessionId, open ? null : "subagent-results")}
       title={
-        <Text class="min-w-0 flex-1 text-[11px] text-muted-foreground" style={{ numberOfLines: 1 }}>
+        <Text class="min-w-0 flex-1 text-ui-xs text-muted-foreground" style={{ numberOfLines: 1 }}>
           {title}
         </Text>
       }
@@ -82,12 +82,12 @@ function ResultRow(props: { run: SubagentRun; sessionId: string; openSheet: Open
   return (
     <View testID={`session-subagent-results-row-${run.runId}`} class="flex-row items-center gap-2 px-2.5 py-2">
       <Dot tint={failed ? token("destructive") : token("up")} size={7} />
-      <Text class="flex-none text-[11px] font-bold text-foreground">{run.agent}</Text>
-      <Text class="flex-none text-[11px] text-muted-foreground">
+      <Text class="flex-none text-ui-xs font-bold text-foreground">{run.agent}</Text>
+      <Text class="flex-none text-ui-xs text-muted-foreground">
         {failed ? t(K.subagents.failed) : t(K.subagents.settled)}
       </Text>
       <Text
-        class="min-w-0 flex-1 text-[12px] text-muted-foreground"
+        class="min-w-0 flex-1 text-ui-sm text-muted-foreground"
         style={{ numberOfLines: 1 }}
         tooltip={full}
       >
@@ -98,13 +98,13 @@ function ResultRow(props: { run: SubagentRun; sessionId: string; openSheet: Open
         testID={`session-subagent-results-mirror-${run.runId}`}
         accessibilityLabel={mirrorLabel}
         tooltip={mirrorLabel}
-        class="h-[18px] w-[18px] flex-none items-center justify-center rounded-md border border-line hover:bg-hover active:opacity-70"
+        class="h-[18px] w-[18px] flex-none items-center justify-center rounded-(--radius-small) border border-line hover:bg-hover active:opacity-70"
         onPress={(event) => {
           event?.stopPropagation();
           props.openSheet(run.captainId || props.sessionId, run.runId, run.task);
         }}
       >
-        <Text class="text-[10px] leading-[10px] text-muted-foreground">{"↗"}</Text>
+        <Text class="text-ui-2xs leading-[10px] text-muted-foreground">{"↗"}</Text>
       </View>
     </View>
   );

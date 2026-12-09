@@ -19,7 +19,7 @@ Item {
 
     Column {
         anchors.centerIn: parent
-        spacing: 12
+        spacing: Theme.space6
 
         Glyph {
             anchors.horizontalCenter: parent.horizontalCenter
@@ -31,21 +31,21 @@ Item {
         Text {
             anchors.horizontalCenter: parent.horizontalCenter
             text: root.handle.title
-            font.pixelSize: 15
-            font.weight: Font.DemiBold
+            font.pixelSize: Theme.uiLg
+            font.weight: Theme.weightSemibold
             color: Theme.foreground
         }
 
         Text {
             anchors.horizontalCenter: parent.horizontalCenter
             text: qsTr("上次会话遗留的页面，未自动重新加载。")
-            font.pixelSize: 12
+            font.pixelSize: Theme.uiSm
             color: Theme.mutedForeground
         }
 
         Row {
             anchors.horizontalCenter: parent.horizontalCenter
-            spacing: 8
+            spacing: Theme.space4
 
             ActionButton {
                 label: qsTr("重新打开")

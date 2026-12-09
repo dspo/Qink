@@ -56,7 +56,6 @@ pi-app/
   ├─ （markdown 渲染 → 顶层包 @steer/markdown，见 markdown/README.md）
    └─ bridge/dev.ts           开发桥：仅 DEV 分支动态 import，生产整棵摇掉
 ├─ dev/harness-server.mjs     浏览器开发夹具：WS 服务扮演宿主，驱动脚本化后端
-├─ public/fonts/              Geist / Geist Mono 可变字体（SIL OFL，OFL.txt 同包）
 └─ script/check-dist.mjs      产物清单校验（校验基线；宿主扫目录嵌 qrc）
 ```
 
@@ -81,12 +80,14 @@ pi-app/
 
 ### 字体
 
- 的 sheet 内容用 Geist / Geist Mono。字体文件**随包自带**：可变字体
-（一份文件覆盖全部字重）放在 `public/fonts/`，SIL OFL 1.1 许可证同目录
-（`OFL.txt`），`ui/theme.css` 顶部 `@font-face` 引用——宿主（Steer）自己的
-`Steer/Theme.qml` 仍是 Menlo/Consolas/monospace，页面字体不依赖宿主注册。
-`--sheet-font`/`--sheet-font-mono` 是「Geist 优先 + 系统字体回退」的栈，
-Geist 覆盖不到的字形（如 CJK）落到 macOS/Windows/Linux 各自的系统面。
+sheet 内容用 Geist（正文）/ JetBrains Mono（代码）。字体资产**单源在
+`@steer/theme/assets/fonts/`**（SIL OFL 1.1，许可文本与来源台账随家族目录），
+`ui/theme.css` 顶部 `@font-face` 以包 url 引用（Vite 解析，固定名进 dist；
+许可文本由宿主 CMake 随 bundle/qrc/install 携带，不进 web dist）。
+`--sheet-font`/`--sheet-font-mono` 是「品牌字体优先 + 系统字体回退」的栈，
+覆盖不到的字形（如 CJK）落到 macOS/Windows/Linux 各自的系统面。
+宿主 QML 壳的 `Theme.monoFont` 同为 JetBrains Mono（Main.qml app 级
+FontLoader），全端等宽一致；页面字体仍不依赖宿主注册。
 `ui/fonts.ts` 的 `SHEET_FONT`/`SHEET_MONO` 即这两个 var 的引用。
 
 ### DOM 原语（ui/nsh.tsx、ui/glyphs.tsx）
@@ -371,7 +372,7 @@ CMake configure 期就会构建前端（`build:pi-app`），缺 bun/vite 即
 | `shiki.js` | 1267 kB | 高亮（动态 import，代码块闭合后才加载） |
 | `mermaid.js` | 4907 kB | 图（动态 import；含全部图型与 langium，后续可按需裁剪） |
 | `chunk-*.js` ×17 | 各 ~50 B | mermaid 图型 facade + 运行时胶水 |
-| `fonts/*.woff2` ×2 + `OFL.txt` | 141 kB | Geist / Geist Mono 可变字体与许可证 |
+| `Geist-Variable.woff2` + `JetBrainsMono-*.ttf` ×2 | 621 kB | 字体资产（@steer/theme 单源，css url 进 dist；许可文本由宿主携带） |
 
 ```sh
 bun install            # 仓库根

@@ -1,11 +1,12 @@
-// 双侧令牌同步门禁：Steer/Theme.qml 与 pi-app/src/ui/theme.css 各自维护一套
-// Zu 设计系统语义色（QML 外壳用 / WebEngine 里的 pi-app 用），同一语义在两侧
-// 必须同值——此前靠人眼比对，任一侧漂移都没有门禁。本测试固化三件事：
+// 双侧令牌同步门禁：Steer/Theme.qml 与 theme/theme.css 同源于 @steer/theme
+// (tokens.ts)——QML 外壳与 Web 面（pi-app 经 @import 消费 theme.css）共用一套
+// 设计系统语义色，同一语义在两侧必须同值。本测试固化三件事：
 //   1) MAP 里每对令牌，浅/深两套逐值相等；
 //   2) QML 每个 color property 必须登记在 MAP 或 QML_SIDE_ONLY（新令牌漏登记即红）；
 //   3) CSS 两个主题块里成对出现的每个变量必须登记在 MAP / CSS_SIDE_ONLY / FORMAT_DIFF。
 // MAP 只收录两侧都是「六位 hex × 两套」的可直比令牌；记法不同的（rgba vs
-// #RRGGBBAA、color-mix）进 FORMAT_DIFF 只查存在不比值。
+// #RRGGBBAA、color-mix）进 FORMAT_DIFF 只查存在不比值。深色 brand 已统一为
+// #8b7cf6（用户拍板，与 primary 同值），两侧同源同值，brand 回到 MAP 直比。
 import { describe, test, expect } from "bun:test";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -13,7 +14,7 @@ import { dirname, join } from "node:path";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const qml = readFileSync(join(root, "Steer", "Theme.qml"), "utf8");
-const css = readFileSync(join(root, "pi-app", "src", "ui", "theme.css"), "utf8");
+const css = readFileSync(join(root, "theme", "theme.css"), "utf8");
 
 // QML camelCase → CSS kebab-case；命名机械可推的也显式列出，两侧删改都可见
 const MAP = {
@@ -32,25 +33,26 @@ const MAP = {
   primary: "primary",
   primaryForeground: "primary-foreground",
   ring: "ring",
-  brand: "brand",
   muted: "muted",
   raised: "raised",
   destructive: "destructive",
   warn: "warn",
   up: "up",
   info: "info",
+  infoForeground: "info-foreground",
   code: "code",
   track: "track",
+  brand: "brand",
 };
 // QML 独有：hoverOff/lineOff 是 QML 侧动画淡出端点；brandTint/scrim/shadow/
 // shadowStrong 在 CSS 侧以 rgba() 记法存在，不入直比表；sheetsQuad1..4 是
-// SheetsIcon 四格身份色（11e82b0），QML 外壳专用、pi-app 不消费；sky 为访问
+// SheetsIcon 四格身份色（11e82b0），QML 外壳专用、Web 面不消费；sky 为访问
 // 模式沙箱触发钮着色（thinking Composer），同属 QML 外壳专用
 const QML_SIDE_ONLY = ["hoverOff", "lineOff", "brandTint", "scrim", "shadow", "shadowStrong",
   "sheetsQuad1", "sheetsQuad2", "sheetsQuad3", "sheetsQuad4", "sky"];
 // CSS 独有：QML 外壳用不到的页面底/输入框/toast/meerkat 吉祥物等；
 // agent-fg-l 是 pi-app 计划节 agent 身份色的明度档（composer/bars/agent-colors.ts 的
-// hsl 引用），QML 外壳不消费
+// hsl 引用），QML 外壳不消费；git-*/diff-* 是 Web 面 git/diff 域色，QML 外壳不消费
 const CSS_SIDE_ONLY = [
   "agent-fg-l",
   "web-page",
@@ -70,6 +72,16 @@ const CSS_SIDE_ONLY = [
   "meerkat-belly",
   "meerkat-eye",
   "meerkat-tail",
+  "git-modified",
+  "git-added",
+  "git-untracked",
+  "git-deleted",
+  "git-renamed",
+  "git-conflicted",
+  "diff-add-bg",
+  "diff-del-bg",
+  "diff-hunk-bg",
+  "diff-hunk-fg",
 ];
 // 两侧都有但记法不同（rgba/#RRGGBBAA/color-mix），只查两侧都存在
 const FORMAT_DIFF = ["brand-tint", "scrim", "shadow", "shadow-strong", "scrollbar-thumb", "scrollbar-thumb-hover"];
@@ -90,7 +102,7 @@ const cssDark = cssBlock('[data-theme="dark"]');
 
 const norm = (v) => v.replace(/^#/, "").toLowerCase();
 
-describe("双侧令牌同步（Theme.qml ↔ theme.css）", () => {
+describe("双侧令牌同步（Theme.qml ↔ theme/theme.css）", () => {
   test("MAP 每对令牌浅/深两套同值", () => {
     for (const [qmlName, cssName] of Object.entries(MAP)) {
       expect(qmlTokens[qmlName], `QML 缺 ${qmlName}`).toBeDefined();

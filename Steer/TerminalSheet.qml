@@ -146,7 +146,7 @@ Item {
 
         Column {
             anchors.centerIn: parent
-            spacing: 12
+            spacing: Theme.space6
 
             Image {
                 anchors.horizontalCenter: parent.horizontalCenter
@@ -161,7 +161,7 @@ Item {
             Text {
                 anchors.horizontalCenter: parent.horizontalCenter
                 text: qsTr("终端启动中…")
-                font.pixelSize: 12
+                font.pixelSize: Theme.uiSm
                 color: Theme.mutedForeground
             }
         }
@@ -178,7 +178,7 @@ Item {
 
         Column {
             anchors.centerIn: parent
-            spacing: 10
+            spacing: Theme.space5
 
             Glyph {
                 anchors.horizontalCenter: parent.horizontalCenter
@@ -189,14 +189,14 @@ Item {
             Text {
                 anchors.horizontalCenter: parent.horizontalCenter
                 text: qsTr("终端需要 GPU 渲染")
-                font.pixelSize: 15
-                font.weight: Font.DemiBold
+                font.pixelSize: Theme.uiLg
+                font.weight: Theme.weightSemibold
                 color: Theme.foreground
             }
             Text {
                 anchors.horizontalCenter: parent.horizontalCenter
                 text: qsTr("当前显示后端不支持 GPU，终端会话仍在后台运行。")
-                font.pixelSize: 12
+                font.pixelSize: Theme.uiSm
                 color: Theme.mutedForeground
             }
         }

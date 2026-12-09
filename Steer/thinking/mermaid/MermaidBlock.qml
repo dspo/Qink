@@ -18,17 +18,17 @@ Item {
     property real maxLayoutWidth: 0
 
     readonly property int padding: 16
-    readonly property color backgroundColor: dark ? "#1b1b1f" : "#ffffff"
-    readonly property color insetColor: dark ? "#101013" : "#f7f7f9"
-    readonly property color nodeColor: dark ? "#202024" : "#f6f6f8"
-    readonly property color nodeBorderColor: dark ? "#34343c" : "#d6d6dd"
-    readonly property color foregroundColor: dark ? "#e8e8ea" : "#000000"
-    readonly property color mutedForegroundColor: dark ? "#a0a0a8" : "#66666b"
-    readonly property color borderColor: dark ? "#2d2d33" : "#dedee3"
-    readonly property color edgeColor: dark ? "#8a8a95" : "#6f6f78"
-    readonly property color labelBackgroundColor: dark ? "#1b1b1f" : "#ffffff"
-    readonly property color warnColor: dark ? "#ffb547" : "#b26a00"
-    readonly property color codeColor: dark ? "#d9dde3" : "#41424a"
+    readonly property color backgroundColor: Theme.card
+    readonly property color insetColor: Theme.inset
+    readonly property color nodeColor: Theme.raised
+    readonly property color nodeBorderColor: Theme.borderColor
+    readonly property color foregroundColor: Theme.foreground
+    readonly property color mutedForegroundColor: Theme.mutedForeground
+    readonly property color borderColor: Theme.borderColor
+    readonly property color edgeColor: Theme.faint
+    readonly property color labelBackgroundColor: Theme.card
+    readonly property color warnColor: Theme.warn
+    readonly property color codeColor: Theme.code
 
     // 混合分派：flowchart/graph 自研，其余交服务
     readonly property bool nativeFlowchart: {
@@ -185,12 +185,12 @@ Item {
 
     TextMetrics {
         id: nodeMetrics
-        font.pixelSize: 13
+        font.pixelSize: Theme.uiBase
     }
 
     TextMetrics {
         id: labelMetrics
-        font.pixelSize: 11
+        font.pixelSize: Theme.uiXs
     }
 
     function toPoints(list) {
@@ -297,10 +297,10 @@ Item {
 
                     Text {
                         anchors.fill: parent
-                        anchors.margins: 4
+                        anchors.margins: Theme.space2
                         text: nodeItem.modelData.label
                         color: root.foregroundColor
-                        font.pixelSize: 13
+                        font.pixelSize: Theme.uiBase
                         horizontalAlignment: Text.AlignHCenter
                         verticalAlignment: Text.AlignVCenter
                         textFormat: Text.PlainText
@@ -322,7 +322,7 @@ Item {
 
                     Rectangle {
                         anchors.fill: parent
-                        radius: 4
+                        radius: Theme.radiusSmall
                         color: root.labelBackgroundColor
                         border.width: 1
                         border.color: root.borderColor
@@ -331,7 +331,7 @@ Item {
                         anchors.fill: parent
                         text: labelItem.modelData.label
                         color: root.mutedForegroundColor
-                        font.pixelSize: 11
+                        font.pixelSize: Theme.uiXs
                         horizontalAlignment: Text.AlignHCenter
                         verticalAlignment: Text.AlignVCenter
                         textFormat: Text.PlainText
@@ -389,7 +389,7 @@ Item {
 
         Row {
             anchors.centerIn: parent
-            spacing: 8
+            spacing: Theme.space4
 
             Rectangle {
                 id: spinner
@@ -399,7 +399,7 @@ Item {
                 anchors.verticalCenter: parent.verticalCenter
                 width: 14
                 height: 14
-                radius: 7
+                radius: Theme.radiusFull
                 color: "transparent"
                 border.width: 2
                 border.color: root.edgeColor
@@ -416,7 +416,7 @@ Item {
                 anchors.verticalCenter: parent.verticalCenter
                 text: qsTr("图表渲染中…")
                 color: root.mutedForegroundColor
-                font.pixelSize: 12
+                font.pixelSize: Theme.uiSm
             }
         }
     }
@@ -428,14 +428,14 @@ Item {
         x: root.padding
         y: root.padding
         width: Math.max(0, root.width - root.padding * 2)
-        spacing: 10
+        spacing: Theme.space5
 
         Rectangle {
             // PRF-1 余量注记：透明底 + warn 描边的降级徽标 chip——描边即可见
             // 墨迹，Item 无 border 能力，Rectangle 是承重件
             width: fallbackBadgeText.implicitWidth + 20
             height: 24
-            radius: 12
+            radius: Theme.radiusCard
             color: "transparent"
             border.width: 1
             border.color: root.warnColor
@@ -445,8 +445,8 @@ Item {
                 anchors.centerIn: parent
                 text: root.fallbackBadge
                 color: root.warnColor
-                font.pixelSize: 11
-                font.weight: Font.Medium
+                font.pixelSize: Theme.uiXs
+                font.weight: Theme.weightMedium
             }
         }
 
@@ -462,7 +462,7 @@ Item {
             visible: detailLine !== ""
             text: detailLine + diagnosticsSuffix
             color: root.mutedForegroundColor
-            font.pixelSize: 12
+            font.pixelSize: Theme.uiSm
             wrapMode: Text.Wrap
             textFormat: Text.PlainText
         }
@@ -470,7 +470,7 @@ Item {
         Rectangle {
             width: parent.width
             height: fallbackCodeText.implicitHeight + 20
-            radius: 8
+            radius: Theme.radiusControl
             color: root.insetColor
             border.width: 1
             border.color: root.borderColor
@@ -478,11 +478,11 @@ Item {
             Text {
                 id: fallbackCodeText
                 anchors.fill: parent
-                anchors.margins: 10
+                anchors.margins: Theme.space5
                 text: root.source
                 color: root.codeColor
                 font.family: Theme.monoFont
-                font.pixelSize: 12
+                font.pixelSize: Theme.uiSm
                 wrapMode: Text.WrapAnywhere
                 textFormat: Text.PlainText
             }

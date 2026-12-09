@@ -76,7 +76,7 @@ const TICKER_MS = 3000;
 const TICKER_H = 14;
 
 /** 树形缩进（✔ 定稿竖线引导）：agent → todos 的挂接样式——左移＋左竖线＋右留白 */
-const TREE_INDENT: StyleObject = { marginLeft: 14, paddingLeft: 10, borderLeft: `1px solid ${token("line")}` };
+const TREE_INDENT: StyleObject = { marginLeft: 14, paddingLeft: "var(--space-5)", borderLeft: `1px solid ${token("line")}` };
 
 /** when 谓词（layers[] 契约，单一函数）：两节并集——plan 有条目 ∨ runs 非空 ∨
  * open。投影未到不画（enabled unknown / 名册缺席）；open 计入保能力守恒（节开着
@@ -125,7 +125,7 @@ function BrailleSpinner(props: { active: boolean; testID?: string }) {
   return (
     <Text
       testID={props.testID}
-      class="text-[12px] leading-[12px]"
+      class="text-ui-sm leading-[12px]"
       style={{ color: props.active ? token("brand") : token("faint"), flex: "none" }}
     >
       {props.active ? BRAILLE[spin.value] : "⠸"}
@@ -133,8 +133,8 @@ function BrailleSpinner(props: { active: boolean; testID?: string }) {
   );
 }
 
-/** 六态去文本化 chip：running=braille spinner(brand) / settled=绿勾✓(up) /
- * failed=红叉✕(destructive) / aborted·interrupted=⊘(warn) / queued=○(faint)。
+/** 六态去文本化 chip：running=braille spinner(brand) / settled=绿勾 check(up) /
+ * failed=红叉 close(destructive) / aborted·interrupted=⊘(warn) / queued=○(faint)。
  * 视觉去文本，tooltip＋aria-label 保留六态文案（a11y/SC 不回归）。 */
 function StatusChip(props: { status: SubagentStatus; testID: string }) {
   const label = statusLabel(props.status);
@@ -151,10 +151,10 @@ function StatusChip(props: { status: SubagentStatus; testID: string }) {
       break;
     case "aborted":
     case "interrupted":
-      icon = <Text class="text-[12px] leading-[12px]" style={{ color: token("warn") }}>{"⊘"}</Text>;
+      icon = <Text class="text-ui-sm leading-[12px]" style={{ color: token("warn") }}>{"⊘"}</Text>;
       break;
     case "queued":
-      icon = <Text class="text-[12px] leading-[12px]" style={{ color: token("faint") }}>{"○"}</Text>;
+      icon = <Text class="text-ui-sm leading-[12px]" style={{ color: token("faint") }}>{"○"}</Text>;
       break;
   }
   return (
@@ -179,13 +179,13 @@ function MirrorButton(props: { testID: string; onPress: () => void }) {
       testID={props.testID}
       accessibilityLabel={label}
       tooltip={label}
-      class="h-[18px] w-[18px] flex-none items-center justify-center rounded-md border border-line hover:bg-hover active:opacity-70"
+      class="h-[18px] w-[18px] flex-none items-center justify-center rounded-(--radius-small) border border-line hover:bg-hover active:opacity-70"
       onPress={(event) => {
         event?.stopPropagation();
         props.onPress();
       }}
     >
-      <Text class="text-[10px] leading-[10px] text-muted-foreground">{"↗"}</Text>
+      <Text class="text-ui-2xs leading-[10px] text-muted-foreground">{"↗"}</Text>
     </View>
   );
 }
@@ -200,7 +200,7 @@ function StopButton(props: { testID: string; pending: boolean; onPress: () => vo
       tooltip={t(K.subagents.abort)}
       disabled={props.pending}
       class={
-        "h-[18px] w-[18px] flex-none items-center justify-center rounded-md border border-line hover:bg-hover active:opacity-70" +
+        "h-[18px] w-[18px] flex-none items-center justify-center rounded-(--radius-small) border border-line hover:bg-hover active:opacity-70" +
         (props.pending ? " opacity-40" : "")
       }
       onPress={(event) => {
@@ -229,7 +229,7 @@ function PlanToggle(props: { sessionId: string; todo: Todo }) {
       testID={`plan-toggle-${props.todo.id}`}
       accessibilityLabel={t(done ? K.plan.reopen : K.plan.complete)}
       accessibilityState={{ checked: done }}
-      class="h-[15px] w-[15px] shrink-0 items-center justify-center rounded-full border border-line hover:bg-hover active:opacity-70"
+      class="h-[15px] w-[15px] shrink-0 items-center justify-center rounded-(--radius-full) border border-line hover:bg-hover active:opacity-70"
       style={{ backgroundColor: done ? token("up") : "transparent" }}
       onPress={() => void writeTodo(props.sessionId, { kind: "update", id: props.todo.id, status: done ? "pending" : "done" })}
     >
@@ -250,28 +250,28 @@ function PlanItemRow(props: { sessionId: string; todo: Todo; onPromote?: () => v
   return (
     <View testID={`plan-item-${todo.id}`} class="flex-row items-center gap-2 px-3 py-1" style={{ opacity: done ? 0.75 : 1 }}>
       <PlanToggle sessionId={props.sessionId} todo={todo} />
-      <Text class={done ? "flex-1 text-[12px] text-muted-foreground" : "flex-1 text-[12px] text-foreground"} numberOfLines={2}>
+      <Text class={done ? "flex-1 text-ui-sm text-muted-foreground" : "flex-1 text-ui-sm text-foreground"} numberOfLines={2}>
         {todo.title}
       </Text>
       <If when={todo.origin === "user"}>
-        <Text tooltip={t(K.plan.byYou)} class="text-[10px] text-faint">{t(K.plan.byYou)}</Text>
+        <Text tooltip={t(K.plan.byYou)} class="text-ui-2xs text-faint">{t(K.plan.byYou)}</Text>
       </If>
       <If when={!!props.onPromote}>
         <View
           role="button"
           testID={`plan-promote-${todo.id}`}
           accessibilityLabel={t(K.plan.promote)}
-          class="h-6 items-center justify-center rounded-lg border border-line px-2 hover:bg-hover active:opacity-70"
+          class="h-6 items-center justify-center rounded-(--radius-control) border border-line px-2 hover:bg-hover active:opacity-70"
           onPress={props.onPromote}
         >
-          <Text class="text-[10.5px] text-muted-foreground">{t(K.plan.promote)}</Text>
+          <Text class="text-ui-2xs text-muted-foreground">{t(K.plan.promote)}</Text>
         </View>
       </If>
       <View
         role="button"
         testID={`plan-remove-${todo.id}`}
         accessibilityLabel={t(K.plan.remove)}
-        class="h-6 w-6 items-center justify-center rounded-lg hover:bg-hover active:opacity-70"
+        class="h-6 w-6 items-center justify-center rounded-(--radius-control) hover:bg-hover active:opacity-70"
         onPress={() => void writeTodo(props.sessionId, { kind: "remove", id: todo.id })}
       >
         <Glyph name="close" size={11} tint={token("faint")} />
@@ -288,7 +288,7 @@ function ReadOnlyToggle(props: { runId: string; todo: Todo }) {
       testID={`subplan-toggle-${props.runId}-${props.todo.id}`}
       accessibilityLabel={t(done ? K.plan.reopen : K.plan.complete)}
       accessibilityState={{ checked: done }}
-      class="h-[15px] w-[15px] shrink-0 items-center justify-center rounded-full border border-line"
+      class="h-[15px] w-[15px] shrink-0 items-center justify-center rounded-(--radius-full) border border-line"
       style={{ backgroundColor: done ? token("up") : "transparent" }}
     >
       <If when={done}>
@@ -307,11 +307,11 @@ function ReadOnlyItem(props: { runId: string; todo: Todo }) {
   return (
     <View testID={`subplan-item-${props.runId}-${props.todo.id}`} class="flex-row items-center gap-2 px-3 py-1" style={{ opacity: done ? 0.75 : 1 }}>
       <ReadOnlyToggle runId={props.runId} todo={props.todo} />
-      <Text class={done ? "flex-1 text-[12px] text-muted-foreground" : "flex-1 text-[12px] text-foreground"} numberOfLines={2}>
+      <Text class={done ? "flex-1 text-ui-sm text-muted-foreground" : "flex-1 text-ui-sm text-foreground"} numberOfLines={2}>
         {props.todo.title}
       </Text>
       <If when={props.todo.origin === "user"}>
-        <Text tooltip={t(K.plan.byYou)} class="text-[10px] text-faint">{t(K.plan.byYou)}</Text>
+        <Text tooltip={t(K.plan.byYou)} class="text-ui-2xs text-faint">{t(K.plan.byYou)}</Text>
       </If>
     </View>
   );
@@ -326,9 +326,9 @@ function NoPlanLine(props: { run: SubagentRun; now: number; openSheet: OpenSheet
   const excerpt = run.status === "settled" ? (run.verdict ?? run.task) : run.task;
   return (
     <View testID={`subagent-noplan-${run.runId}`} class="flex-row items-center gap-1.5 px-3 py-1.5">
-      <Text class="flex-none text-[11px] text-faint">{duration}</Text>
-      <Text class="text-[11px] text-faint">{"·"}</Text>
-      <Text class="min-w-0 flex-1 text-[11px] text-muted-foreground" numberOfLines={1} tooltip={excerpt}>{excerpt}</Text>
+      <Text class="flex-none text-ui-xs text-faint">{duration}</Text>
+      <Text class="text-ui-xs text-faint">{"·"}</Text>
+      <Text class="min-w-0 flex-1 text-ui-xs text-muted-foreground" numberOfLines={1} tooltip={excerpt}>{excerpt}</Text>
       <MirrorButton
         testID={`subagent-noplan-mirror-${run.runId}`}
         onPress={() => props.openSheet(run.captainId || "", run.runId, run.task)}
@@ -346,12 +346,12 @@ function SubPlanBody(props: { run: SubagentRun; now: number; openSheet: OpenShee
   const loose = has ? plan!.todos : [];
   const groups = has ? plan!.groups : [];
   return (
-    <View testID={`subplan-tree-${runId}`} class="flex-col pb-1.5" style={{ gap: 2, ...TREE_INDENT }}>
+    <View testID={`subplan-tree-${runId}`} class="flex-col pb-1.5" style={{ gap: "var(--space-1)", ...TREE_INDENT }}>
       <If when={!has}>
         <NoPlanLine run={props.run} now={props.now} openSheet={props.openSheet} />
       </If>
       <If when={loose.length > 0}>
-        <Text class="px-3 pb-0.5 pt-1.5 text-[10.5px] text-faint">{t(K.plan.loose)}</Text>
+        <Text class="px-3 pb-0.5 pt-1.5 text-ui-2xs text-faint">{t(K.plan.loose)}</Text>
         {loose.map((todo) => (
           <ReadOnlyItem key={todo.id} runId={runId} todo={todo} />
         ))}
@@ -374,10 +374,10 @@ function MicroGroupRow(props: { testID: string; title: string; status: "pending"
   return (
     <View testID={props.testID} class="mt-1 flex-row items-center gap-1.5 px-3 pb-0.5 pt-1.5">
       <Dot tint={props.status === "done" ? token("up") : props.status === "active" ? token("info") : token("faint")} size={5} />
-      <Text class="min-w-0 flex-1 text-[11px] text-muted-foreground" numberOfLines={1} tooltip={props.title}>
+      <Text class="min-w-0 flex-1 text-ui-xs text-muted-foreground" numberOfLines={1} tooltip={props.title}>
         {props.title}
       </Text>
-      <Text class="flex-none text-[10px] text-faint">
+      <Text class="flex-none text-ui-2xs text-faint">
         {t(props.status === "done" ? K.plan.groupDone : props.status === "active" ? K.plan.groupActive : K.plan.groupPending)}
       </Text>
     </View>
@@ -392,10 +392,10 @@ function MainPlanTodos(props: { sessionId: string; plan: TodoFile; indented: boo
     <View
       testID={props.indented ? "agent-tree-main" : "plan-flat"}
       class="flex-col pb-1.5"
-      style={props.indented ? { gap: 2, ...TREE_INDENT } : { gap: 2 }}
+      style={props.indented ? { gap: "var(--space-1)", ...TREE_INDENT } : { gap: "var(--space-1)" }}
     >
       <If when={props.plan.todos.length > 0}>
-        <Text class="px-3 pb-0.5 pt-1.5 text-[10.5px] text-faint">{t(K.plan.loose)}</Text>
+        <Text class="px-3 pb-0.5 pt-1.5 text-ui-2xs text-faint">{t(K.plan.loose)}</Text>
         {props.plan.todos.map((todo) => (
           <PlanItemRow
             key={todo.id}
@@ -458,12 +458,12 @@ function GroupHeader(props: {
         >
           <Mascot state={mascotState(props.status)} size={14} tint={AGENT_COLOR} />
         </View>
-        <Text class="flex-none text-[12px] font-semibold" style={{ color: AGENT_COLOR }}>{props.name}</Text>
-        <Text class="min-w-0 flex-1 text-[11px] text-muted-foreground" numberOfLines={1} tooltip={props.excerpt}>
+        <Text class="flex-none text-ui-sm font-semibold" style={{ color: AGENT_COLOR }}>{props.name}</Text>
+        <Text class="min-w-0 flex-1 text-ui-xs text-muted-foreground" numberOfLines={1} tooltip={props.excerpt}>
           {props.excerpt}
         </Text>
         <If when={!!props.verdict && props.status === "settled"}>
-          <Text testID={`agent-verdict-${props.groupKey}`} class="flex-none text-[10.5px] text-faint" numberOfLines={1}>
+          <Text testID={`agent-verdict-${props.groupKey}`} class="flex-none text-ui-2xs text-faint" numberOfLines={1}>
             {props.verdict}
           </Text>
         </If>
@@ -471,7 +471,7 @@ function GroupHeader(props: {
         <Text
           testID={`agent-prog-${props.groupKey}`}
           tooltip={noPlan ? t(K.subagents.noPlan) : undefined}
-          class="flex-none text-[10px] text-faint"
+          class="flex-none text-ui-2xs text-faint"
         >
           {`${props.progress.done}/${props.progress.total}`}
         </Text>
@@ -690,7 +690,7 @@ export function AgentPlanSection(props: {
               >
                 {frameList.map((frame) => (
                   <div key={frame.key} data-testid={`agent-frame-${frame.key}`} style={{ height: TICKER_H }}>
-                    <Text class="text-[11px] text-muted-foreground" numberOfLines={1} style={{ lineHeight: `${TICKER_H}px` }}>
+                    <Text class="text-ui-xs text-muted-foreground" numberOfLines={1} style={{ lineHeight: `${TICKER_H}px` }}>
                       <Text style={{ fontWeight: 600, color: token("foreground") }}>{frame.name}</Text>
                       {frame.excerpt ? ` · ${frame.excerpt}` : ""}
                     </Text>
@@ -699,7 +699,7 @@ export function AgentPlanSection(props: {
               </div>
             </div>
           ) : (
-            <Text testID="agent-plan-static" class="min-w-0 flex-1 text-[11px] text-muted-foreground" numberOfLines={1}>
+            <Text testID="agent-plan-static" class="min-w-0 flex-1 text-ui-xs text-muted-foreground" numberOfLines={1}>
               {allDone() ? t(K.plan.allDone, mainProg()) : (mainExcerpt() || t(K.sheet.planTitle))}
             </Text>
           )
@@ -707,7 +707,7 @@ export function AgentPlanSection(props: {
         actions={
           <View class="flex-none flex-row items-center gap-1.5">
             <If when={record()?.enabled === false && hasPlanItems}>
-              <Text testID="plan-banner-disabled" class="text-[10.5px] text-faint" style={{ flex: "none" }}>
+              <Text testID="plan-banner-disabled" class="text-ui-2xs text-faint" style={{ flex: "none" }}>
                 {t(K.plan.disabled)}
               </Text>
             </If>
@@ -718,10 +718,10 @@ export function AgentPlanSection(props: {
                 testID="agent-plan-run-chip"
                 tooltip={t(K.agentPlan.runStatLabel)}
                 accessibilityLabel={t(K.agentPlan.runStatLabel)}
-                class="flex-none items-center rounded-full border border-line bg-muted px-2 py-0.5"
+                class="flex-none items-center rounded-(--radius-full) border border-line bg-muted px-2 py-0.5"
                 style={{ whiteSpace: "nowrap" }}
               >
-                <Text class="text-[10px] leading-[14px] text-muted-foreground">
+                <Text class="text-ui-2xs leading-[14px] text-muted-foreground">
                   {t(K.agentPlan.runStat, { running: runningTotal(), total: runs().length + 1 })}
                 </Text>
               </View>
@@ -729,10 +729,10 @@ export function AgentPlanSection(props: {
                 testID="agent-plan-main-chip"
                 tooltip={t(K.agentPlan.mainStatLabel)}
                 accessibilityLabel={t(K.agentPlan.mainStatLabel)}
-                class="flex-none items-center rounded-full border border-line bg-muted px-2 py-0.5"
+                class="flex-none items-center rounded-(--radius-full) border border-line bg-muted px-2 py-0.5"
                 style={{ whiteSpace: "nowrap" }}
               >
-                <Text class="text-[10px] leading-[14px] text-muted-foreground">
+                <Text class="text-ui-2xs leading-[14px] text-muted-foreground">
                   {t(K.agentPlan.mainStat, mainProg())}
                 </Text>
               </View>
@@ -743,7 +743,7 @@ export function AgentPlanSection(props: {
                 testID="agent-plan-agg"
                 tooltip={t(K.plan.aggLabel)}
                 accessibilityLabel={t(K.plan.aggLabel)}
-                class="flex-none text-[10px] text-faint"
+                class="flex-none text-ui-2xs text-faint"
               >
                 {`${mainProg().done}/${mainProg().total}`}
               </Text>
@@ -753,14 +753,14 @@ export function AgentPlanSection(props: {
         body={
           <>
             <If when={!!subRecord()?.error}>
-              <Text testID="subagent-op-failed" class="px-3 pt-1.5 text-[10.5px] text-faint">
+              <Text testID="subagent-op-failed" class="px-3 pt-1.5 text-ui-2xs text-faint">
                 {t(K.subagents.opFailed, { reason: subRecord()?.error ?? "" })}
               </Text>
             </If>
             {/* 空态能力守恒：节开着两清单全空 → 一句安静话（添加/派发形仍在底栏） */}
             <If when={bothEmpty}>
               <View testID="agent-plan-empty" class="items-center justify-center px-3 py-6">
-                <Text class="text-center text-[11.5px] leading-[17px] text-muted-foreground">
+                <Text class="text-center text-ui-xs leading-[17px] text-muted-foreground">
                   {failure() ?? t(K.agentPlan.empty)}
                 </Text>
               </View>
@@ -789,7 +789,7 @@ export function AgentPlanSection(props: {
                   />
                 </If>
                 <If when={!!failure()}>
-                  <Text testID="plan-op-failed" class="px-3 pb-1.5 text-[10.5px] text-faint">
+                  <Text testID="plan-op-failed" class="px-3 pb-1.5 text-ui-2xs text-faint">
                     {t(K.plan.opFailed, { reason: failure() ?? "" })}
                   </Text>
                 </If>
@@ -864,15 +864,15 @@ export function AgentPlanSection(props: {
                   placeholder={t(K.plan.addPlaceholder)}
                   style={{
                     minHeight: 30,
-                    paddingHorizontal: 8,
-                    paddingVertical: 5,
-                    fontSize: 12,
+                    paddingHorizontal: "var(--space-4)",
+                    paddingVertical: "var(--space-2)",
+                    fontSize: "var(--text-ui-sm)",
                     color: token("foreground"),
                     placeholderColor: token("faint"),
                     caretColor: token("primary"),
                     borderWidth: 1,
                     borderColor: token("border"),
-                    borderRadius: 8,
+                    borderRadius: "var(--radius-control)",
                     backgroundColor: token("background"),
                   }}
                 />
@@ -882,7 +882,7 @@ export function AgentPlanSection(props: {
                 testID="plan-add"
                 accessibilityLabel={t(K.plan.addItem)}
                 tooltip={t(K.plan.addItem)}
-                class="h-7 w-7 flex-none items-center justify-center rounded-lg border border-line hover:bg-hover active:opacity-70"
+                class="h-7 w-7 flex-none items-center justify-center rounded-(--radius-control) border border-line hover:bg-hover active:opacity-70"
                 onPress={submitDraft}
               >
                 <Glyph name="plus" size={13} tint={token("foreground")} />
@@ -893,10 +893,10 @@ export function AgentPlanSection(props: {
                 accessibilityLabel={t(K.subagents.dispatchToggle)}
                 tooltip={t(K.subagents.dispatchToggle)}
                 accessibilityState={{ expanded: dispatchOpen.value }}
-                class="h-7 w-7 flex-none items-center justify-center rounded-lg border border-line hover:bg-hover active:opacity-70"
+                class="h-7 w-7 flex-none items-center justify-center rounded-(--radius-control) border border-line hover:bg-hover active:opacity-70"
                 onPress={() => (dispatchOpen.value = !dispatchOpen.value)}
               >
-                <Text class="text-[12px] leading-[12px] text-foreground">{"➤"}</Text>
+                <Text class="text-ui-sm leading-[12px] text-foreground">{"➤"}</Text>
               </View>
             </View>
             {/* 派发形（现 subagents 节派发形迁入）：➤ 展开后才在 */}
@@ -910,15 +910,15 @@ export function AgentPlanSection(props: {
                     placeholder={t(K.subagents.dispatchAgent)}
                     style={{
                       minHeight: 30,
-                      paddingHorizontal: 8,
-                      paddingVertical: 5,
-                      fontSize: 12,
+                      paddingHorizontal: "var(--space-4)",
+                      paddingVertical: "var(--space-2)",
+                      fontSize: "var(--text-ui-sm)",
                       color: token("foreground"),
                       placeholderColor: token("faint"),
                       caretColor: token("primary"),
                       borderWidth: 1,
                       borderColor: token("border"),
-                      borderRadius: 8,
+                      borderRadius: "var(--radius-control)",
                       backgroundColor: token("background"),
                     }}
                   />
@@ -936,15 +936,15 @@ export function AgentPlanSection(props: {
                     placeholder={t(K.subagents.dispatchTask)}
                     style={{
                       minHeight: 30,
-                      paddingHorizontal: 8,
-                      paddingVertical: 5,
-                      fontSize: 12,
+                      paddingHorizontal: "var(--space-4)",
+                      paddingVertical: "var(--space-2)",
+                      fontSize: "var(--text-ui-sm)",
                       color: token("foreground"),
                       placeholderColor: token("faint"),
                       caretColor: token("primary"),
                       borderWidth: 1,
                       borderColor: token("border"),
-                      borderRadius: 8,
+                      borderRadius: "var(--radius-control)",
                       backgroundColor: token("background"),
                     }}
                   />
@@ -954,7 +954,7 @@ export function AgentPlanSection(props: {
                   testID="subagent-dispatch-send"
                   accessibilityLabel={t(K.subagents.dispatch)}
                   tooltip={t(K.subagents.dispatch)}
-                  class="h-7 flex-none items-center justify-center rounded-lg border border-line px-3 hover:bg-hover active:opacity-70"
+                  class="h-7 flex-none items-center justify-center rounded-(--radius-control) border border-line px-3 hover:bg-hover active:opacity-70"
                   onPress={submitDispatch}
                 >
                   <Glyph name="send" size={12} tint={token("foreground")} />

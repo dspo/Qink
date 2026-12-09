@@ -178,9 +178,10 @@ describe("Scroll / Glyph / 小件", () => {
   });
 
   test("阴影与动效令牌", () => {
-    expect(shadowCard()).toContain("var(--shadow)");
+    expect(shadowCard()).toBe("var(--elevation-1)");
     const fast = motionStyle("fast");
-    expect(fast.transitionDuration).toBe("120ms");
+    expect(fast.transitionDuration).toBe("var(--motion-fast)");
+    expect(fast.transitionTimingFunction).toBe("var(--easing-enter)");
     expect(typeof reduceMotion()).toBe("boolean");
   });
 

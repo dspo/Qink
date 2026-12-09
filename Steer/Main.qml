@@ -16,6 +16,12 @@ ApplicationWindow {
     color: Theme.sidebar
     flags: Qt.Window | Qt.FramelessWindowHint
 
+    // JetBrains Mono faces behind Theme.monoFont, registered app-wide at
+    // startup — shell code surfaces resolve the family before any terminal
+    // exists (the native TerminalFont registration is lazy, terminal-scoped).
+    FontLoader { source: "qrc:/steer/fonts/jetbrains-mono/JetBrainsMono-Regular.ttf" }
+    FontLoader { source: "qrc:/steer/fonts/jetbrains-mono/JetBrainsMono-Bold.ttf" }
+
     // 非 macOS 且托盘缺失（Linux 无 appindicator）时的兜底应用菜单栏：
     // File 菜单首项 About（manox 非 mac 菜单栏同形）。托盘在位时整行隐藏，
     // 主窗零额外 UI；macOS 走原生应用菜单 About 角色项，不双摆
@@ -82,6 +88,12 @@ ApplicationWindow {
     // 也翻正（渲染管线异常时绝不吞启动）
     opacity: prewarmBeforeShow && !warmed ? 0 : 1
     Behavior on opacity { NumberAnimation { duration: 120 } }
+
+    // 宿主外观权威（settings.json host.appearance → Theme.dark；system 档
+    // 监听操作系统配色）——先于内容子件创建，首帧即落定深浅
+    AppearanceController {
+        id: appearance
+    }
 
     Rectangle {
         width: 0
@@ -273,8 +285,8 @@ ApplicationWindow {
             anchors.bottom: parent.bottom
             anchors.left: parent.left
             // leftMargin 必须配套 anchors.left，否则整个被忽略（上轮即栽在这里）
-            anchors.leftMargin: 10
-            anchors.bottomMargin: 10
+            anchors.leftMargin: Theme.space5
+            anchors.bottomMargin: Theme.space5
         }
 
         // 侧栏与卡片之间的 10pt 槽：拖拽手柄所在
@@ -298,7 +310,7 @@ ApplicationWindow {
                     anchors.centerIn: parent
                     width: 4
                     height: parent.height
-                    radius: 2
+                    radius: 2 // tuned: split-handle half-width
                     color: sidebarHandle.pressed ? Theme.primary : (sidebarHandle.containsMouse ? Theme.line : Theme.lineOff)
                     Behavior on color { ColorAnimation { duration: Theme.motionFast } }
                 }
@@ -322,12 +334,12 @@ ApplicationWindow {
 
         ContentCard {
             anchors.top: parent.top
-            anchors.topMargin: 8
+            anchors.topMargin: Theme.space4
             anchors.left: gutter.right
             anchors.right: parent.right
-            anchors.rightMargin: 10
+            anchors.rightMargin: Theme.space5
             anchors.bottom: parent.bottom
-            anchors.bottomMargin: 10
+            anchors.bottomMargin: Theme.space5
         }
     }
 

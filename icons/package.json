@@ -1,0 +1,25 @@
+{
+  "name": "@steer/icons",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/glyph.tsx",
+    "./registry": "./src/registry.ts",
+    "./path": "./src/path.ts"
+  },
+  "peerDependencies": {
+    "react": "19.3.1"
+  },
+  "devDependencies": {
+    "@types/bun": "1.4.5",
+    "@types/react": "19.3.3",
+    "react": "19.3.1",
+    "typescript": "7.0.2"
+  },
+  "scripts": {
+    "test": "bun test",
+    "typecheck": "tsc --noEmit",
+    "generate": "bun scripts/generate.mjs"
+  },
+  "description": "语义图标唯一声明点：registry.ts 单源生成 Steer/Glyph.qml（Canvas 命令数组）并供给 React Glyph（同几何 SVG），path.ts 为 SVG d→Canvas transpiler"
+}

@@ -1,6 +1,7 @@
 pragma ComponentBehavior: Bound
 
 import QtQuick
+import Steer
 import "mathml-parse.js" as MathML
 
 // mrow / math / mstyle / mtd 等容器：子项按基线对齐，mo 之间按 TeX 规则留白。
@@ -12,7 +13,7 @@ Item {
     property bool displayMode: true
     property int scriptLevel: 0
     property bool cramped: false
-    property color color: "#e8e8ea"
+    property color color: Theme.foreground
     property real fenceHeight: 0
 
     readonly property var kids: node && node.children ? node.children : []

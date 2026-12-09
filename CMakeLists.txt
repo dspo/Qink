@@ -250,11 +250,16 @@ set(STEER_ICON_MACOS "${CMAKE_CURRENT_SOURCE_DIR}/resources/brand/app-icon.icns"
 set_source_files_properties(${STEER_ICON_MACOS} PROPERTIES
     MACOSX_PACKAGE_LOCATION "Resources")
 
-# 终端内嵌字体目录（#8，资产来源/许可见目录内 README.md）：定义得早，
-# qt_add_executable 要把 OFL.txt 作为 bundle 资源源文件收进来
-set(STEER_TERMINAL_FONT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/resources/fonts/jetbrains-mono")
-set_source_files_properties("${STEER_TERMINAL_FONT_DIR}/OFL.txt" PROPERTIES
-    MACOSX_PACKAGE_LOCATION "Resources")
+# Bundled font assets are single-sourced in @steer/theme (theme/assets/fonts;
+# provenance/license ledgers live in each family directory). Defined early:
+# qt_add_executable collects the OFL texts as bundle resources. License file
+# names carry the family prefix so flat distribution dirs never collide.
+set(STEER_TERMINAL_FONT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/theme/assets/fonts/jetbrains-mono")
+set(STEER_GEIST_FONT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/theme/assets/fonts/geist")
+set_source_files_properties(
+    "${STEER_TERMINAL_FONT_DIR}/JetBrainsMono-OFL.txt"
+    "${STEER_GEIST_FONT_DIR}/Geist-OFL.txt"
+    PROPERTIES MACOSX_PACKAGE_LOCATION "Resources")
 
 # ---- steer-terminal：集成终端静态库（复杂度隔离施工第四项）----
 # PTY / 身份探针 / vt 编排 / 渲染核心 / 字体的独立 target：源码清单单点拥有
@@ -333,8 +338,10 @@ qt_add_executable(Steer
     src/selftest_thinking.cpp
     ${STEER_ICON_MACOS}
     ${STEER_ICON_WINDOWS}
-    # OFL-1.1 要求随字体分发许可文本（macOS 进 bundle Resources）
-    "${STEER_TERMINAL_FONT_DIR}/OFL.txt"
+    # OFL-1.1 requires the license text to travel with the fonts (macOS
+    # bundle Resources; qrc + Unix install cover the other forms)
+    "${STEER_TERMINAL_FONT_DIR}/JetBrainsMono-OFL.txt"
+    "${STEER_GEIST_FONT_DIR}/Geist-OFL.txt"
 )
 
 qt_add_qml_module(Steer
@@ -462,7 +469,11 @@ qt_add_qml_module(Steer
         # 列分区，五控件映射，读写经 SettingsStore（宿主统一渲染）
         Steer/SettingsWindow.qml
         Steer/SettingsField.qml
+        # 宿主外观权威：host.appearance（浅色/深色/跟随系统）→ Theme.dark 派生
+        Steer/AppearanceController.qml
         Steer/Glyph.qml
+        # 字形表单源（.pragma library，全实例共享一份分配；Glyph.qml 相对导入）
+        Steer/GlyphTable.js
         # sheets 计数 icon（issue_5）：四格四色直角拼合，身份色不随状态 tint
         Steer/SheetsIcon.qml
         Steer/IconButton.qml
@@ -659,14 +670,17 @@ endif()
 set(STEER_PI_APP_STAMP "${CMAKE_CURRENT_BINARY_DIR}/pi-app-build.stamp")
 file(GLOB_RECURSE STEER_PI_APP_INPUTS CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/pi-app/src/*"
-    "${CMAKE_CURRENT_SOURCE_DIR}/pi-app/public/*"
     "${CMAKE_CURRENT_SOURCE_DIR}/contracts/src/*"
+    # Font assets and the generated token css reach dist through the app's
+    # css url()/@import — changes must retrigger the frontend build
+    "${CMAKE_CURRENT_SOURCE_DIR}/theme/assets/fonts/*"
 )
 list(APPEND STEER_PI_APP_INPUTS
     "${CMAKE_CURRENT_SOURCE_DIR}/pi-app/index.html"
     "${CMAKE_CURRENT_SOURCE_DIR}/pi-app/vite.config.ts"
     "${CMAKE_CURRENT_SOURCE_DIR}/pi-app/tsconfig.json"
     "${CMAKE_CURRENT_SOURCE_DIR}/pi-app/package.json"
+    "${CMAKE_CURRENT_SOURCE_DIR}/theme/theme.css"
     "${CMAKE_CURRENT_SOURCE_DIR}/package.json"
     "${CMAKE_CURRENT_SOURCE_DIR}/bun.lock"
 )
@@ -724,11 +738,15 @@ endif()
 set(STEER_CODESPACE_STAMP "${CMAKE_CURRENT_BINARY_DIR}/codespace-build.stamp")
 file(GLOB_RECURSE STEER_CODESPACE_INPUTS CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/codespace-app/src/*"
+    # Font assets and the generated token css reach dist through the app's
+    # css url()/@import — changes must retrigger the frontend build
+    "${CMAKE_CURRENT_SOURCE_DIR}/theme/assets/fonts/*"
 )
 list(APPEND STEER_CODESPACE_INPUTS
     "${CMAKE_CURRENT_SOURCE_DIR}/codespace-app/index.html"
     "${CMAKE_CURRENT_SOURCE_DIR}/codespace-app/vite.config.ts"
     "${CMAKE_CURRENT_SOURCE_DIR}/codespace-app/package.json"
+    "${CMAKE_CURRENT_SOURCE_DIR}/theme/theme.css"
 )
 add_custom_command(
     OUTPUT "${STEER_CODESPACE_STAMP}" ${STEER_CODESPACE_FILES}
@@ -831,21 +849,29 @@ qt_add_resources(Steer "terminfo-src"
 )
 
 # ---- 终端内嵌字体（#8）：JetBrains Mono v2.304 四静态字面（OFL-1.1）----
-# 来源/版本/许可见 resources/fonts/jetbrains-mono/README.md。qrc 资源名与
+# 来源/版本/许可见 theme/assets/fonts/jetbrains-mono/README.md。qrc 资源名与
 # TerminalFont.cpp 的注册路径一一对应；渲染测试目标复用同一份清单（测试
-# 也会构造 TerminalItem，不能只嵌进主应用）。OFL.txt 一并进 qrc，保证所有
+# 也会构造 TerminalItem，不能只嵌进主应用）。许可文本一并进 qrc，保证所有
 # 分发形态（含没有单独 Resources 目录的便携包）都随字体携带许可文本。
 set(STEER_TERMINAL_FONT_FILES
     ${STEER_TERMINAL_FONT_DIR}/JetBrainsMono-Regular.ttf
     ${STEER_TERMINAL_FONT_DIR}/JetBrainsMono-Bold.ttf
     ${STEER_TERMINAL_FONT_DIR}/JetBrainsMono-Italic.ttf
     ${STEER_TERMINAL_FONT_DIR}/JetBrainsMono-BoldItalic.ttf
-    ${STEER_TERMINAL_FONT_DIR}/OFL.txt
+    ${STEER_TERMINAL_FONT_DIR}/JetBrainsMono-OFL.txt
 )
 qt_add_resources(Steer "terminal-fonts"
     PREFIX "/steer/fonts/jetbrains-mono"
     BASE "${STEER_TERMINAL_FONT_DIR}"
     FILES ${STEER_TERMINAL_FONT_FILES}
+)
+
+# Geist (web UI font) ships inside the web dist via css url(); only its OFL
+# text needs a native qrc seat so every distribution form carries the license.
+qt_add_resources(Steer "geist-font-license"
+    PREFIX "/steer/fonts/geist"
+    BASE "${STEER_GEIST_FONT_DIR}"
+    FILES "${STEER_GEIST_FONT_DIR}/Geist-OFL.txt"
 )
 
 # ---- 数学内嵌字体（P2）：KaTeX 11 字面（OFL-1.1，TTF name 表实证）----
@@ -1875,9 +1901,12 @@ endif()
 
 # OFL-1.1 许可文本随字体分发（macOS 走上面的 bundle Resources；Unix 安装
 # 落共享文档目录。Windows 便携包打包时同样应随包携带本文件）。
-# KaTeX 数学字体同款义务：文本也在 qrc 内（math-fonts 资源段）随包携带
+# KaTeX 数学字体同款义务：文本也在 qrc 内（math-fonts 资源段）随包携带。
+# JetBrains/Geist 许可带家族前缀名，flat 目录里不与 KaTeX 的 OFL.txt 撞名
 if(UNIX)
-    install(FILES "${STEER_TERMINAL_FONT_DIR}/OFL.txt"
+    install(FILES "${STEER_TERMINAL_FONT_DIR}/JetBrainsMono-OFL.txt"
+        DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/steer/licenses)
+    install(FILES "${STEER_GEIST_FONT_DIR}/Geist-OFL.txt"
         DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/steer/licenses)
     install(FILES "${STEER_MATH_FONT_DIR}/OFL.txt"
         DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/steer/licenses)

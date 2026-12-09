@@ -3,7 +3,7 @@ import QtQuick
 import Steer
 
 // todo 卡（P3-H，UI 篇 §4 工具卡 todo 泳道）：todo_write 的整表清单渲染——
-// 状态图标 + 文本双 cue（pending ○ / in_progress ◐ / completed ✓；色 + 文字标签
+// 状态图标 + 文本双 cue（pending circle / in_progress circle-half / completed check；色 + 文字标签
 // 双通道，a11y 同源）。整表替换 latest-wins：每次 write 全量覆盖 itemsJson，
 // 卡内不做增量合并（与业务 writeTodos 整表替换同构）。
 Rectangle {
@@ -29,8 +29,8 @@ Rectangle {
     }
 
     function _statusGlyph(status) {
-        return status === "completed" ? "✓"
-            : status === "in_progress" ? "◐" : "○"
+        return status === "completed" ? "check"
+            : status === "in_progress" ? "circle-half" : "circle"
     }
     function _statusColor(status) {
         return status === "completed" ? Theme.up
@@ -56,7 +56,7 @@ Rectangle {
         x: 12
         y: 10
         width: parent.width - 24
-        spacing: 6
+        spacing: Theme.space3
 
         Text {
             width: parent.width
@@ -65,8 +65,8 @@ Rectangle {
                 ? qsTr("清单已清空")
                 : qsTr("任务清单 · %1 / %2 完成").arg(root.doneCount).arg(root.items.length)
             color: root.items.length === 0 ? Theme.faint : Theme.mutedForeground
-            font.pixelSize: 11
-            font.bold: true
+            font.pixelSize: Theme.uiXs
+            font.weight: Theme.weightSemibold
         }
 
         // 静态清单（≤50 项量级）用 Repeater + Column，比 ListView 轻（无复用池开销）
@@ -77,14 +77,14 @@ Rectangle {
                 id: itemRow
                 required property var modelData
                 width: parent.width
-                spacing: 8
+                spacing: Theme.space4
 
                 readonly property string status: String(modelData.status || "pending")
 
-                Text {
-                    text: root._statusGlyph(itemRow.status)
-                    color: root._statusColor(itemRow.status)
-                    font.pixelSize: 12
+                Glyph {
+                    name: root._statusGlyph(itemRow.status)
+                    size: 12
+                    tint: root._statusColor(itemRow.status)
                     anchors.verticalCenter: parent.verticalCenter
                 }
                 Text {
@@ -95,7 +95,7 @@ Rectangle {
                         ? String(itemRow.modelData.activeForm)
                         : String(itemRow.modelData.content || "")
                     color: itemRow.status === "completed" ? Theme.faint : Theme.foreground
-                    font.pixelSize: 12
+                    font.pixelSize: Theme.uiSm
                     font.strikeout: itemRow.status === "completed"
                     wrapMode: Text.WordWrap
                     anchors.verticalCenter: parent.verticalCenter
@@ -103,7 +103,7 @@ Rectangle {
                 Text {
                     text: root._statusLabel(itemRow.status)
                     color: root._statusColor(itemRow.status)
-                    font.pixelSize: 10
+                    font.pixelSize: Theme.ui2xs
                     anchors.verticalCenter: parent.verticalCenter
                 }
             }

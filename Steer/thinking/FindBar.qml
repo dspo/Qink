@@ -58,14 +58,14 @@ Rectangle {
     Row {
         id: barRow
         anchors.fill: parent
-        anchors.margins: 6
-        spacing: 6
+        anchors.margins: Theme.space3
+        spacing: Theme.space3
 
-        Text {
+        Glyph {
             id: searchGlyph
-            text: "⌕"
-            color: Theme.faint
-            font.pixelSize: 14
+            name: "search"
+            size: 14
+            tint: Theme.faint
             anchors.verticalCenter: parent.verticalCenter
         }
 
@@ -73,7 +73,7 @@ Rectangle {
             width: Math.max(100, barRow.width - searchGlyph.implicitWidth
                 - countText.implicitWidth - 60 - barRow.spacing * 5)
             height: 24
-            radius: 6
+            radius: Theme.radiusSmall
             color: Theme.background
             border.width: 1
             border.color: input.activeFocus ? Theme.primary : Theme.borderColor
@@ -83,14 +83,14 @@ Rectangle {
                 id: input
                 anchors {
                     fill: parent
-                    leftMargin: 6
-                    rightMargin: 6
+                    leftMargin: Theme.space3
+                    rightMargin: Theme.space3
                 }
                 verticalAlignment: TextInput.AlignVCenter
                 placeholderText: qsTr("在会话内查找…")
                 placeholderTextColor: Theme.faint
                 color: Theme.foreground
-                font.pixelSize: 12
+                font.pixelSize: Theme.uiSm
                 selectByMouse: true
                 background: null
                 activeFocusOnTab: true
@@ -121,7 +121,7 @@ Rectangle {
                 ? qsTr("%1 / %2").arg(root.current + 1).arg(root.total)
                 : (root.query === "" ? "" : qsTr("无命中"))
             color: root.total > 0 ? Theme.foreground : Theme.faint
-            font.pixelSize: 11
+            font.pixelSize: Theme.uiXs
             textFormat: Text.PlainText
             elide: Text.ElideRight
             anchors.verticalCenter: parent.verticalCenter
@@ -132,12 +132,12 @@ Rectangle {
             height: 24
             anchors.verticalCenter: parent.verticalCenter
 
-            Text {
+            Glyph {
                 anchors.centerIn: parent
-                text: "↑"
-                color: prevMouse.containsMouse ? Theme.primary : Theme.faint
+                name: "arrow-up"
+                size: 13
+                tint: prevMouse.containsMouse ? Theme.primary : Theme.faint
                 opacity: prevMouse.pressed ? 0.6 : 1
-                font.pixelSize: 13
             }
             MouseArea {
                 id: prevMouse
@@ -157,12 +157,12 @@ Rectangle {
             height: 24
             anchors.verticalCenter: parent.verticalCenter
 
-            Text {
+            Glyph {
                 anchors.centerIn: parent
-                text: "↓"
-                color: nextMouse.containsMouse ? Theme.primary : Theme.faint
+                name: "arrow-down"
+                size: 13
+                tint: nextMouse.containsMouse ? Theme.primary : Theme.faint
                 opacity: nextMouse.pressed ? 0.6 : 1
-                font.pixelSize: 13
             }
             MouseArea {
                 id: nextMouse
@@ -182,12 +182,12 @@ Rectangle {
             height: 24
             anchors.verticalCenter: parent.verticalCenter
 
-            Text {
+            Glyph {
                 anchors.centerIn: parent
-                text: "×"
-                color: closeMouse.containsMouse ? Theme.primary : Theme.faint
+                name: "close"
+                size: 13
+                tint: closeMouse.containsMouse ? Theme.primary : Theme.faint
                 opacity: closeMouse.pressed ? 0.6 : 1
-                font.pixelSize: 13
             }
             MouseArea {
                 id: closeMouse

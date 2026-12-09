@@ -1,0 +1,1481 @@
+<title>Steer 视觉拍板</title>
+<style>
+@font-face {
+  font-family: "Geist";
+  src: url("../../theme/assets/fonts/geist/Geist-Variable.woff2") format("woff2");
+  font-weight: 100 900;
+  font-display: swap;
+}
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("../../theme/assets/fonts/jetbrains-mono/JetBrainsMono-Regular.ttf") format("truetype");
+  font-weight: 400;
+  font-display: swap;
+}
+:root {
+  --ground: #f5f5f7;
+  --surface: #ffffff;
+  --inset: #f2f2f4;
+  --ink: #1a1a1e;
+  --muted: #66666b;
+  --faint: #9a9aa1;
+  --line: #e4e4e8;
+  --border: #dedee3;
+  --brand: #6d5ae0;
+  --brand-soft: #f1eefc;
+  --up: #1a8f5f;
+  --warn: #b25e09;
+  --danger: #d93848;
+  --info: #3d63d1;
+  --shadow: rgba(20, 20, 26, 0.08);
+  --shadow-strong: rgba(20, 20, 26, 0.16);
+  --mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --sans: "Geist", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --ground: #0f0f12;
+    --surface: #17171a;
+    --inset: #1d1d21;
+    --ink: #e8e8ea;
+    --muted: #a0a0a8;
+    --faint: #6e6e76;
+    --line: #26262b;
+    --border: #2d2d33;
+    --brand: #8b7cf6;
+    --brand-soft: #2a2340;
+    --up: #45d49a;
+    --warn: #e0a458;
+    --danger: #ff6170;
+    --info: #7ea8ff;
+    --shadow: rgba(0, 0, 0, 0.35);
+    --shadow-strong: rgba(0, 0, 0, 0.55);
+  }
+}
+:root[data-theme="dark"] {
+  --ground: #0f0f12;
+  --surface: #17171a;
+  --inset: #1d1d21;
+  --ink: #e8e8ea;
+  --muted: #a0a0a8;
+  --faint: #6e6e76;
+  --line: #26262b;
+  --border: #2d2d33;
+  --brand: #8b7cf6;
+  --brand-soft: #2a2340;
+  --up: #45d49a;
+  --warn: #e0a458;
+  --danger: #ff6170;
+  --info: #7ea8ff;
+  --shadow: rgba(0, 0, 0, 0.35);
+  --shadow-strong: rgba(0, 0, 0, 0.55);
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  background: var(--ground);
+  color: var(--ink);
+  font-family: var(--sans);
+  font-size: 14px;
+  line-height: 1.55;
+  padding-inline: 16px;
+  padding-block: 0 64px;
+}
+.wrap { max-width: 1060px; margin: 0 auto; }
+h1, h2, h3 { text-wrap: balance; line-height: 1.25; }
+h1 { font-size: 26px; font-weight: 650; margin: 0 0 6px; letter-spacing: -0.01em; }
+h2 { font-size: 19px; font-weight: 620; margin: 0 0 4px; }
+h3 { font-size: 14px; font-weight: 600; margin: 0; }
+p { margin: 0; }
+.mono { font-family: var(--mono); }
+.muted { color: var(--muted); }
+.faint { color: var(--faint); }
+.small { font-size: 12px; }
+.eyebrow {
+  font-family: var(--mono);
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--brand);
+  margin-bottom: 6px;
+}
+
+/* sticky bar */
+.bar {
+  position: sticky;
+  top: env(safe-area-inset-top, 0px);
+  z-index: 40;
+  background: color-mix(in srgb, var(--ground) 86%, transparent);
+  backdrop-filter: blur(10px);
+  border-bottom: 1px solid var(--line);
+  margin-inline: -16px;
+  padding: 10px 16px;
+}
+.bar-in {
+  max-width: 1060px; margin: 0 auto;
+  display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+}
+.bar .stats { font-family: var(--mono); font-size: 12px; color: var(--muted); }
+.bar .stats b { color: var(--ink); font-weight: 600; }
+.bar .spacer { flex: 1; }
+.btn {
+  font-family: var(--sans);
+  font-size: 13px; font-weight: 550;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--ink);
+  padding: 7px 14px;
+  cursor: pointer;
+}
+.btn:hover { background: var(--inset); }
+.btn:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
+.btn.primary { background: var(--brand); border-color: var(--brand); color: #fff; }
+.btn.primary:hover { filter: brightness(1.08); }
+nav.toc { display: flex; gap: 2px; flex-wrap: wrap; }
+nav.toc a {
+  font-size: 12px; color: var(--muted); text-decoration: none;
+  padding: 4px 8px; border-radius: 6px;
+}
+nav.toc a:hover { background: var(--inset); color: var(--ink); }
+
+header.intro { padding: 28px 0 8px; }
+header.intro .lede { color: var(--muted); max-width: 62ch; }
+
+section { padding-top: 36px; }
+.sec-head { margin-bottom: 14px; }
+.sec-head .desc { color: var(--muted); max-width: 72ch; margin-top: 4px; }
+
+.card {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 16px;
+}
+.grid { display: grid; gap: 12px; }
+
+/* decision options */
+.opts { display: grid; gap: 10px; }
+.opt {
+  text-align: left;
+  font: inherit;
+  color: inherit;
+  background: var(--surface);
+  border: 1.5px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 14px;
+  cursor: pointer;
+  display: block;
+  width: 100%;
+}
+.opt:hover { border-color: var(--border); background: var(--inset); }
+.opt:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
+.opt[aria-pressed="true"] {
+  border-color: var(--brand);
+  background: var(--brand-soft);
+}
+.opt .opt-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.opt .key {
+  font-family: var(--mono); font-size: 11px; font-weight: 600;
+  width: 20px; height: 20px; border-radius: 6px;
+  display: inline-flex; align-items: center; justify-content: center;
+  background: var(--inset); color: var(--muted); border: 1px solid var(--line);
+  flex: none;
+}
+.opt[aria-pressed="true"] .key { background: var(--brand); color: #fff; border-color: var(--brand); }
+.opt .opt-title { font-weight: 600; font-size: 13.5px; }
+.opt .opt-desc { color: var(--muted); font-size: 12.5px; margin-top: 4px; }
+.rec {
+  font-family: var(--mono); font-size: 10px; letter-spacing: 0.05em;
+  color: var(--up); border: 1px solid color-mix(in srgb, var(--up) 45%, transparent);
+  border-radius: 999px; padding: 1px 7px;
+}
+.opt .demo { margin-top: 10px; }
+
+/* icon grid */
+.icon-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+  gap: 10px;
+}
+.icon-card {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 10px 12px 12px;
+}
+.icon-card .ic-name {
+  font-family: var(--mono); font-size: 12px; font-weight: 600;
+  display: flex; align-items: baseline; gap: 8px;
+}
+.icon-card .ic-sem { font-family: var(--sans); font-size: 11px; color: var(--faint); font-weight: 400; }
+.ic-variants { display: flex; gap: 8px; margin-top: 8px; }
+.variant {
+  flex: 1;
+  border: 1.5px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  padding: 8px 6px 6px;
+  cursor: pointer;
+  display: flex; flex-direction: column; align-items: center; gap: 5px;
+  font: inherit; color: inherit;
+}
+.variant:hover { background: var(--inset); }
+.variant:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
+.variant[aria-pressed="true"] { border-color: var(--brand); background: var(--brand-soft); }
+.variant .v-label {
+  font-family: var(--mono); font-size: 10px; color: var(--muted);
+  display: flex; align-items: center; gap: 4px;
+}
+.variant[aria-pressed="true"] .v-label { color: var(--brand); font-weight: 600; }
+.variant canvas, .variant svg { display: block; }
+.ic-note { font-size: 11.5px; color: var(--muted); margin-top: 8px; min-height: 2.4em; }
+.ic-note .rec { margin-right: 4px; }
+
+.strip {
+  display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
+  background: var(--surface); border: 1px solid var(--line); border-radius: 10px;
+  padding: 10px 14px; margin-top: 10px;
+}
+.strip .s-item { display: inline-flex; align-items: center; gap: 5px; font-family: var(--mono); font-size: 11px; color: var(--muted); }
+.strip .s-item canvas, .strip .s-item svg { display: block; }
+
+/* spinner demos */
+.spin-row { display: flex; gap: 20px; flex-wrap: wrap; align-items: flex-end; }
+.spin-cell { display: flex; flex-direction: column; align-items: center; gap: 8px; }
+.spin-cell .s-label { font-family: var(--mono); font-size: 11px; color: var(--muted); text-align: center; }
+.spin-stage {
+  width: 72px; height: 72px; border-radius: 10px;
+  background: var(--inset); border: 1px solid var(--line);
+  display: flex; align-items: center; justify-content: center;
+}
+.arc-spin { animation: arc-rot 0.9s linear infinite; transform-origin: center; }
+@keyframes arc-rot { to { transform: rotate(360deg); } }
+.braille { font-family: var(--mono); font-size: 20px; color: var(--brand); width: 24px; text-align: center; }
+
+/* font demo */
+.font-demo {
+  border: 1px solid var(--line); border-radius: 10px; overflow: hidden;
+  background: var(--surface);
+}
+.font-demo .fd-bar {
+  display: flex; align-items: center; gap: 8px;
+  padding: 8px 12px; border-bottom: 1px solid var(--line);
+  font-size: 12px; color: var(--muted); background: var(--inset);
+}
+.font-demo .fd-body { padding: 12px 14px; display: grid; gap: 10px; }
+.fd-row { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+.fd-dot { width: 7px; height: 7px; border-radius: 999px; background: var(--up); flex: none; }
+.fd-msg { font-size: 13px; line-height: 1.6; }
+.fd-btn {
+  align-self: flex-start;
+  font-size: 12px; font-weight: 550; font-family: inherit;
+  background: var(--brand); color: #fff; border: none; border-radius: 8px;
+  padding: 6px 12px;
+}
+.sys-font { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
+.geist-font { font-family: var(--sans); }
+
+/* reading demo */
+.read-demo { border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; background: var(--surface); }
+.read-demo .r-meta { font-family: var(--mono); font-size: 11px; color: var(--faint); margin-bottom: 8px; }
+
+/* palette demo */
+.pal-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+@media (max-width: 640px) { .pal-cols { grid-template-columns: 1fr; } }
+.pal-panel { border-radius: 10px; overflow: hidden; border: 1px solid var(--line); }
+.pal-panel .pp-head { padding: 8px 12px; font-family: var(--mono); font-size: 11px; font-weight: 600; }
+.pal-tree { padding: 10px 12px; display: grid; gap: 4px; font-size: 12.5px; }
+.pal-tree .t-row { display: flex; align-items: center; gap: 7px; padding: 3px 8px; border-radius: 6px; }
+.swatch-row { display: flex; flex-wrap: wrap; gap: 6px; padding: 10px 12px; }
+.swatch { display: flex; flex-direction: column; gap: 3px; align-items: center; }
+.swatch .sw { width: 34px; height: 24px; border-radius: 5px; border: 1px solid rgba(128,128,128,0.25); }
+.swatch .sw-l { font-family: var(--mono); font-size: 9px; color: var(--muted); }
+
+/* purple demo */
+.purple-cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; }
+.purple-panel { background: #131316; border-radius: 10px; padding: 14px; color: #e8e8ea; border: 1px solid #2d2d33; }
+.purple-panel .p-hex { font-family: var(--mono); font-size: 12px; margin-bottom: 10px; }
+.purple-panel .p-btn { border: none; border-radius: 8px; color: #fff; font-size: 12px; font-weight: 550; padding: 6px 12px; font-family: var(--sans); }
+.purple-panel .p-link { font-size: 12.5px; text-decoration: underline; text-underline-offset: 3px; }
+.purple-panel .p-chip { display: inline-block; font-size: 11px; border-radius: 999px; padding: 2px 9px; border: 1px solid; margin-top: 8px; }
+
+/* elevation demo */
+.elev-stage { background: var(--inset); border-radius: 10px; padding: 18px; display: grid; gap: 12px; border: 1px solid var(--line); }
+.elev-card { background: var(--surface); border-radius: 12px; padding: 12px 14px; font-size: 12.5px; }
+.elev-flat { border: 1px solid var(--border); }
+.elev-1 { border: 1px solid var(--line); box-shadow: 0 1px 2px var(--shadow); }
+.elev-2 { border: 1px solid var(--line); box-shadow: 0 1px 2px var(--shadow), 0 8px 24px var(--shadow); }
+.elev-3 { border: 1px solid var(--line); box-shadow: 0 2px 6px var(--shadow), 0 18px 44px var(--shadow-strong); }
+
+/* radius demo */
+.radius-row { display: flex; gap: 12px; flex-wrap: wrap; align-items: flex-end; }
+.radius-cell { display: flex; flex-direction: column; align-items: center; gap: 6px; }
+.radius-box { width: 64px; height: 44px; background: var(--brand-soft); border: 1.5px solid var(--brand); }
+.radius-cell .r-l { font-family: var(--mono); font-size: 10.5px; color: var(--muted); }
+
+/* focus & scrollbar demo */
+.fs-demo { display: flex; gap: 16px; flex-wrap: wrap; }
+.fs-box { flex: 1; min-width: 220px; border: 1px solid var(--line); border-radius: 10px; padding: 14px; background: var(--surface); }
+.fs-box .fs-title { font-family: var(--mono); font-size: 11px; color: var(--muted); margin-bottom: 10px; }
+.focus-btn { font: inherit; font-size: 12.5px; padding: 6px 12px; border-radius: 8px; border: 1px solid var(--border); background: var(--inset); color: var(--ink); cursor: pointer; }
+.focus-btn.ring:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
+.focus-btn.noring:focus-visible { outline: none; background: var(--brand-soft); }
+.scroll-box { height: 96px; overflow-y: auto; border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; font-size: 12px; color: var(--muted); }
+.scroll-box.thin { scrollbar-width: thin; scrollbar-color: var(--border) transparent; }
+.scroll-box.thin::-webkit-scrollbar { width: 6px; }
+.scroll-box.thin::-webkit-scrollbar-thumb { background: var(--border); border-radius: 3px; }
+.scroll-box.hidden-bar { scrollbar-width: none; }
+.scroll-box.hidden-bar::-webkit-scrollbar { display: none; }
+.fade-wrap { position: relative; }
+.fade-wrap::before, .fade-wrap::after {
+  content: ""; position: absolute; left: 1px; right: 1px; height: 16px;
+  pointer-events: none; z-index: 1;
+}
+.fade-wrap::before { top: 1px; background: linear-gradient(to bottom, var(--surface), transparent); border-radius: 8px 8px 0 0; }
+.fade-wrap::after { bottom: 1px; background: linear-gradient(to top, var(--surface), transparent); border-radius: 0 0 8px 8px; }
+.fade-wrap::before, .fade-wrap::after { transition: opacity 0.15s; }
+.fade-wrap.at-top::before { opacity: 0; }
+.fade-wrap.at-bottom::after { opacity: 0; }
+
+/* char pairs */
+.char-pair { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }
+.char-pair .ch { font-size: 18px; color: var(--ink); width: 22px; text-align: center; }
+.char-pair .arrow { color: var(--faint); }
+
+.toast {
+  position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%);
+  background: var(--ink); color: var(--ground);
+  font-size: 13px; padding: 9px 18px; border-radius: 999px;
+  opacity: 0; pointer-events: none; transition: opacity 0.2s;
+  z-index: 60;
+}
+.toast.show { opacity: 1; }
+
+.note-box {
+  border-left: 3px solid var(--brand);
+  background: var(--surface);
+  border-radius: 0 10px 10px 0;
+  padding: 10px 14px;
+  font-size: 12.5px; color: var(--muted);
+  margin-top: 12px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .arc-spin { animation: none; }
+  .toast { transition: none; }
+}
+@media (max-width: 560px) {
+  .icon-grid { grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); }
+  nav.toc { display: none; }
+}
+</style>
+
+<div class="bar">
+  <div class="bar-in">
+    <span class="stats" id="stats">…</span>
+    <nav class="toc">
+      <a href="#spinner">spinner</a><a href="#icons">图标</a><a href="#font">字体</a><a href="#reading">阅读字号</a><a href="#palette">调色板</a><a href="#purple">品牌紫</a><a href="#elevation">海拔</a><a href="#radius">圆角</a><a href="#focus">焦点/滚动条</a>
+    </nav>
+    <span class="spacer"></span>
+    <button class="btn" id="reset">重置为推荐</button>
+    <button class="btn primary" id="copy">复制选择结果</button>
+  </div>
+</div>
+
+<div class="wrap">
+<header class="intro">
+  <div class="eyebrow">Steer · Design Language</div>
+  <h1>视觉拍板台</h1>
+  <p class="lede">所有选项已预选<b>已拍板基准</b>（含你的裁决：chat/terminal/branch 取 pi-app 版、code/tree 取 QML 版、滚动条全端隐藏）。<b>gear 待你从新绘候选中圈选</b>。其余不同意的直接点另一项；完成后点右上「复制选择结果」粘贴回对话，我按单实施。图标对照中 <b>A = QML 壳版</b>（Canvas 原样渲染）、<b>B = pi-app 版</b>（SVG 原样渲染），均为真实几何数据，非示意图。</p>
+</header>
+
+<section id="spinner">
+  <div class="sec-head">
+    <div class="eyebrow">Decision · Spinner</div>
+    <h2>spinner 层级映射</h2>
+    <p class="desc">采纳你的判断：不同层级用不同 spinner 有合理性。提案是四层 taxonomy——每层一种语音、一份规格、跨端共享实现（QML 与 web 各自落地同一份参数），而不是现在五种实现随手各写。下方为四种现有实现的真实动效复刻。</p>
+  </div>
+  <div class="card">
+    <div class="spin-row" id="spinDemos"></div>
+    <div class="opts" style="margin-top:16px" data-decision="spinner"></div>
+    <div class="note-box">无论选哪档：braille 数组目前手抄两份（agent-plan / history-loading），像素点阵只有 QML 有——选定层级后每层都收敛为单一规格源。codespace 目前完全没有加载指示，将按映射补齐。</div>
+  </div>
+</section>
+
+<section id="icons">
+  <div class="sec-head">
+    <div class="eyebrow">Decision · Icons</div>
+    <h2>图标正典裁决</h2>
+    <p class="desc">两套自称同源的 Glyph 已逐图标漂移。每卡选一版作为注册表正典（另一版退役）；坐标级微差默认取 QML 版，构形级差异给了推荐理由。选定后由 <span class="mono">@steer/icons</span> 单一几何源生成 QML 绘制指令与 React SVG 两份产物。codespace 的 16 视口第三套将被注册表整体替换，不参与逐图标裁决。</p>
+  </div>
+  <div class="icon-grid" id="iconGrid"></div>
+
+  <div class="card" style="margin-top:12px">
+    <h3>gear · 重设计候选（你已否决两侧现状）</h3>
+    <p class="small muted" style="margin-top:4px">按本仓 Clean Room 纪律自绘于线描语音内，未抄 lucide 路径数据；概念参照「连续齿圈 = settings」的社区惯例。每档附 16px 小尺寸样张。</p>
+    <div class="opts" style="margin-top:10px" data-decision="gear"></div>
+  </div>
+
+  <h3 style="margin-top:20px">已一致 / 单侧独有（直接注册，无需裁决）</h3>
+  <div class="strip" id="sameStrip"></div>
+  <div class="strip" id="onlyStrip"></div>
+
+  <h3 style="margin-top:20px">字符图标 → 注册图标</h3>
+  <div class="card" style="margin-top:8px">
+    <div style="display:flex;flex-wrap:wrap;gap:14px" id="charPairs"></div>
+    <div class="opts" style="margin-top:14px" data-decision="chars"></div>
+  </div>
+
+  <h3 style="margin-top:20px">命名撞车：send / arrow-up</h3>
+  <div class="card" style="margin-top:8px">
+    <div class="spin-row" id="sendRow"></div>
+    <div class="opts" style="margin-top:14px" data-decision="send"></div>
+  </div>
+</section>
+
+<section id="font">
+  <div class="sec-head">
+    <div class="eyebrow">Decision · Typeface</div>
+    <h2>字体语音</h2>
+    <p class="desc">现状三套：壳 = 系统字体，pi-app = Geist（随包 woff2），codespace = system-ui。下方用真实 Geist 字体文件渲染同一 UI 片段对比。</p>
+  </div>
+  <div class="card"><div class="opts" data-decision="font"></div></div>
+</section>
+
+<section id="reading">
+  <div class="sec-head">
+    <div class="eyebrow">Decision · Reading scale</div>
+    <h2>阅读字号（对话转录 / markdown 正文）</h2>
+    <p class="desc">现状正文 13px / weight 300。UI chrome 维持 13px 紧凑不变，只裁决阅读内容。同一段落四种规格：</p>
+  </div>
+  <div class="card"><div class="opts" data-decision="reading"></div></div>
+</section>
+
+<section id="palette">
+  <div class="sec-head">
+    <div class="eyebrow">Decision · Palette</div>
+    <h2>codespace 调色板去留</h2>
+    <p class="desc">codespace 通用层是 GitHub Primer 风格（正文 #1f2328、边线 #d8dee4、圆角 4/5px），与 Zu 壳并排时明显是另一个产品。git/diff 领域色是用户从 GitHub 带来的预期，两案都保留。</p>
+  </div>
+  <div class="card">
+    <div class="pal-cols" id="palCols"></div>
+    <div class="opts" style="margin-top:14px" data-decision="palette"></div>
+  </div>
+</section>
+
+<section id="purple">
+  <div class="sec-head">
+    <div class="eyebrow">Decision · Brand purple</div>
+    <h2>深色模式品牌紫统一</h2>
+    <p class="desc">浅色两侧同为 #6d5ae0，深色却有三个值。统一为一个（primary 与 brand 深色同值），在深色底 #131316 上对比：</p>
+  </div>
+  <div class="card">
+    <div class="purple-cols" id="purpleCols"></div>
+    <div class="opts" style="margin-top:14px" data-decision="purple"></div>
+  </div>
+</section>
+
+<section id="elevation">
+  <div class="sec-head">
+    <div class="eyebrow">Decision · Elevation</div>
+    <h2>海拔层级</h2>
+    <p class="desc">「朴素」的第一来源：所有表面同平面。pi-app 其实已有四级阴影词汇（shadowCard/Raised/Dialog/Inset），提案把它升为全端 token 并落到 QML。左为现状观感，右为提案：</p>
+  </div>
+  <div class="card">
+    <div class="pal-cols">
+      <div>
+        <div class="small muted mono" style="margin-bottom:8px">现状 · 平面</div>
+        <div class="elev-stage">
+          <div class="elev-card elev-flat">内容卡片</div>
+          <div class="elev-card elev-flat">弹出菜单（与卡片同平面）</div>
+        </div>
+      </div>
+      <div>
+        <div class="small muted mono" style="margin-bottom:8px">提案 · 四级海拔</div>
+        <div class="elev-stage">
+          <div class="elev-card elev-1">内容卡片 · elevation-1</div>
+          <div class="elev-card elev-2">弹出菜单 · elevation-2</div>
+          <div class="elev-card elev-3">对话框 · elevation-3</div>
+        </div>
+      </div>
+    </div>
+    <div class="opts" style="margin-top:14px" data-decision="elevation"></div>
+  </div>
+</section>
+
+<section id="radius">
+  <div class="sec-head">
+    <div class="eyebrow">Decision · Radius</div>
+    <h2>圆角档位</h2>
+    <p class="desc">现状 QML 13 种字面量 + pi-app Tailwind 默认档混用。提案收敛为档位（现有 token 8/10/12/14 保留，补小件档）：</p>
+  </div>
+  <div class="card">
+    <div class="opts" data-decision="radius"></div>
+  </div>
+</section>
+
+<section id="focus">
+  <div class="sec-head">
+    <div class="eyebrow">Decision · Focus &amp; scrollbar</div>
+    <h2>焦点环与滚动条</h2>
+    <p class="desc">两项独立裁决。焦点环：pi-app 现在全局 outline:none（键盘焦点不可见，WCAG 违规）。滚动条：你已裁决厌恶滚动条 → 全端隐藏；提案用边缘渐隐补空间 affordance（下方第一框可滚动体验）。用 Tab 键聚焦按钮感受焦点差异。</p>
+  </div>
+  <div class="card">
+    <div class="fs-demo">
+      <div class="fs-box">
+        <div class="fs-title">焦点 · 提案（2px 品牌环 + offset）</div>
+        <button class="focus-btn ring">Tab 聚焦我</button>
+      </div>
+      <div class="fs-box">
+        <div class="fs-title">焦点 · 现状（outline:none）</div>
+        <button class="focus-btn noring">Tab 聚焦我</button>
+      </div>
+      <div class="fs-box">
+        <div class="fs-title">滚动 · 隐藏 + 边缘渐隐（提案）</div>
+        <div class="fade-wrap">
+          <div class="scroll-box hidden-bar" tabindex="0"><p>滚动内容示例。没有滚动条，但上下边缘的渐隐暗示「还有内容」——这是隐藏滚动条后补空间 affordance 的手法之一。</p><p>第二段。pi-app 已有 scroll-more 组件，可作为列表尾部的显式指示。</p><p>第三段。渐隐只在可滚方向出现：滚到顶时上渐隐消失。</p><p>第四段。滚动到底部试试，下渐隐会消失。</p></div>
+        </div>
+      </div>
+      <div class="fs-box">
+        <div class="fs-title">滚动 · 细而可见（被否决案）</div>
+        <div class="scroll-box thin" tabindex="0"><p>滚动内容示例。6px 细条、常态低对比、hover 增显。</p><p>第二段。我原推荐，被你否决，留档对照。</p><p>第三段。</p><p>第四段。滚动到底部试试。</p></div>
+      </div>
+    </div>
+    <div class="opts" style="margin-top:14px" data-decision="focus"></div>
+    <div class="opts" style="margin-top:10px" data-decision="scrollbar"></div>
+  </div>
+</section>
+</div>
+
+<div class="toast" id="toast">已复制，粘贴回对话即可</div>
+
+<script>
+"use strict";
+// ---------- QML Glyph draw port (verbatim geometry from Steer/Glyph.qml) ----------
+function drawQml(ctx, n, tint) {
+  ctx.lineWidth = 1.5;
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+  ctx.strokeStyle = tint;
+  const L = (x1, y1, x2, y2) => { ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); };
+  const PL = (...a) => { for (let i = 0; i < a.length; i += 2) { if (i === 0) ctx.moveTo(a[0], a[1]); else ctx.lineTo(a[i], a[i + 1]); } };
+  const C = (cx, cy, r) => { ctx.arc(cx, cy, r, 0, Math.PI * 2); };
+  const RR = (x, y, w, h, r) => {
+    ctx.moveTo(x + r, y);
+    ctx.arcTo(x + w, y, x + w, y + h, r);
+    ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r);
+    ctx.arcTo(x, y, x + w, y, r);
+    ctx.closePath();
+  };
+  ctx.beginPath();
+  switch (n) {
+  case "sidebar": RR(3.5, 4.5, 13, 11, 2); L(8.5, 4.5, 8.5, 15.5); break;
+  case "plus": L(10, 5, 10, 15); L(5, 10, 15, 10); break;
+  case "close": L(6, 6, 14, 14); L(14, 6, 6, 14); break;
+  case "minus": L(5, 10, 15, 10); break;
+  case "search": C(9, 9, 4.5); L(12.5, 12.5, 16, 16); break;
+  case "sparkles":
+    ctx.moveTo(10, 3.5);
+    ctx.quadraticCurveTo(10.9, 9.1, 16.5, 10);
+    ctx.quadraticCurveTo(10.9, 10.9, 10, 16.5);
+    ctx.quadraticCurveTo(9.1, 10.9, 3.5, 10);
+    ctx.quadraticCurveTo(9.1, 9.1, 10, 3.5);
+    ctx.closePath(); break;
+  case "sort": L(4, 6, 16, 6); L(4, 10, 11, 10); L(4, 14, 7.5, 14); break;
+  case "caret-down": PL(6, 8.5, 10, 12.5, 14, 8.5); break;
+  case "caret-right": PL(8, 6, 12, 10, 8, 14); break;
+  case "chevron-left": PL(11.5, 5, 7, 10, 11.5, 15); break;
+  case "chevron-right": PL(8.5, 5, 13, 10, 8.5, 15); break;
+  case "folder": RR(3.5, 6, 13, 9.5, 2); L(3.5, 8.5, 16.5, 8.5); PL(6.5, 6, 6.5, 4.5, 9.5, 4.5, 11, 6); break;
+  case "chat": RR(3.5, 4.5, 13, 9.5, 2.5); L(7, 14, 7, 16.5); L(7, 14, 9.5, 14); break;
+  case "terminal": RR(3, 4, 14, 12, 2); PL(6.5, 8, 9.5, 10.5, 6.5, 13); L(11.5, 13.5, 14, 13.5); break;
+  case "globe":
+    C(10, 10, 6.5);
+    ctx.save(); ctx.translate(10, 10); ctx.scale(0.45, 1); C(0, 0, 6.5); ctx.restore();
+    L(3.5, 10, 16.5, 10); break;
+  case "more":
+    ctx.fillStyle = tint;
+    C(4.8, 10, 1.3); ctx.fill(); ctx.beginPath();
+    C(10, 10, 1.3); ctx.fill(); ctx.beginPath();
+    C(15.2, 10, 1.3); ctx.fill(); ctx.beginPath(); break;
+  case "check": PL(5, 10.5, 8.5, 14, 15, 6.5); break;
+  case "alert":
+    PL(10, 4, 16.8, 15.5, 3.2, 15.5); ctx.closePath(); ctx.stroke(); ctx.beginPath();
+    L(10, 8.6, 10, 11.8); ctx.stroke(); ctx.beginPath();
+    ctx.fillStyle = tint; C(10, 13.9, 0.8); ctx.fill(); return;
+  case "archive": RR(3.5, 4.5, 13, 3.5, 1); PL(5.5, 8, 5.5, 15.5, 14.5, 15.5, 14.5, 8); L(8.3, 11, 11.7, 11); break;
+  case "file": RR(5.5, 3.5, 9, 13, 2); PL(11.5, 3.5, 11.5, 7.5, 14.5, 7.5); break;
+  case "send": L(10, 15, 10, 5.5); PL(6.5, 9, 10, 5.5, 13.5, 9); break;
+  case "stop": ctx.fillStyle = tint; RR(6.5, 6.5, 7, 7, 1.5); ctx.fill(); return;
+  case "code": PL(8, 6, 4.5, 10, 8, 14); PL(12, 6, 15.5, 10, 12, 14); break;
+  case "branch":
+    C(6, 5.5, 1.8); C(14, 5.5, 1.8); C(6, 14.5, 1.8); L(6, 7.5, 6, 12.5);
+    ctx.moveTo(14, 7.5); ctx.lineTo(14, 8.5); ctx.quadraticCurveTo(14, 11, 10.5, 11); ctx.lineTo(7.8, 11); break;
+  case "diff": L(5, 5.5, 15, 5.5); L(10, 3, 10, 8); L(5, 14.5, 15, 14.5); break;
+  case "reload": ctx.arc(10, 10, 6, -0.4, 4.4); PL(17, 6.5, 15.5, 7.7, 14.3, 6.0); break;
+  case "commit": C(10, 10, 2.8); L(2.5, 10, 7.2, 10); L(12.8, 10, 17.5, 10); break;
+  case "tree":
+    RR(3.5, 3.5, 3, 3, 0.5); RR(3.5, 8.5, 3, 3, 0.5); RR(3.5, 13.5, 3, 3, 0.5);
+    L(8, 5, 16.5, 5); L(8, 10, 16.5, 10); L(8, 15, 16.5, 15); break;
+  case "gear":
+    C(10, 10, 2.4);
+    for (let k = 0; k < 8; k++) {
+      const a = k * Math.PI / 4;
+      ctx.moveTo(10 + 4.2 * Math.cos(a), 10 + 4.2 * Math.sin(a));
+      ctx.lineTo(10 + 6.3 * Math.cos(a), 10 + 6.3 * Math.sin(a));
+    } break;
+  case "pulse": PL(3, 10, 7, 10, 9, 5.5, 11.5, 14.5, 13, 10, 17, 10); break;
+  case "pi":
+    L(5.5, 6.5, 14.5, 6.5);
+    ctx.moveTo(8.8, 6.5); ctx.lineTo(8.8, 13); ctx.quadraticCurveTo(8.8, 14.8, 7, 15.3);
+    ctx.moveTo(12.6, 6.5); ctx.lineTo(12.6, 13.4); ctx.quadraticCurveTo(12.6, 15, 14.2, 15); break;
+  case "claude":
+    for (let j = 0; j < 8; j++) {
+      const a2 = j * Math.PI / 4 + Math.PI / 8;
+      ctx.moveTo(10 + 2 * Math.cos(a2), 10 + 2 * Math.sin(a2));
+      ctx.lineTo(10 + 6.5 * Math.cos(a2), 10 + 6.5 * Math.sin(a2));
+    } break;
+  case "codex":
+    ctx.arc(7.3, 10, 3.2, Math.PI / 2, Math.PI * 1.5);
+    ctx.moveTo(13.9, 6.8);
+    ctx.arc(12.7, 10, 3.2, Math.PI * 1.5, Math.PI * 0.5); break;
+  case "copilot": RR(3.5, 7, 13, 6.5, 3); RR(5.8, 8.7, 3, 3.2, 1); RR(11.2, 8.7, 3, 3.2, 1); break;
+  case "expand": PL(7, 4, 4, 4, 4, 7); PL(13, 16, 16, 16, 16, 13); break;
+  case "copy": RR(8, 8, 7.5, 7.5, 1.5); PL(4.5, 12.5, 4.5, 5, 11, 5); break;
+  // proposed new glyphs (not in current QML set)
+  case "arrow-up": L(10, 15, 10, 5.5); PL(6.5, 9, 10, 5.5, 13.5, 9); break;
+  case "arrow-down": L(10, 5, 10, 14.5); PL(6.5, 11, 10, 14.5, 13.5, 11); break;
+  case "circle": C(10, 10, 6.5); break;
+  case "circle-slash": C(10, 10, 6.5); L(5.4, 14.6, 14.6, 5.4); break;
+  case "chevron-up": PL(5.5, 12, 10, 7.5, 14.5, 12); break;
+  case "gear8": case "gear6": {
+    // cog outline: valley arcs + tooth arcs, radial flanks via arc() auto-line
+    const teeth = n === "gear8" ? 8 : 6;
+    const rv = n === "gear8" ? 5.0 : 5.2;
+    const rt = n === "gear8" ? 6.8 : 7.0;
+    const tw = (n === "gear8" ? 8 : 10) * Math.PI / 180;
+    const pitch = Math.PI * 2 / teeth;
+    let s = -pitch + tw;
+    ctx.moveTo(10 + rv * Math.cos(s), 10 + rv * Math.sin(s));
+    for (let k = 0; k < teeth; k++) {
+      const a = k * pitch;
+      ctx.arc(10, 10, rv, s, a - tw);
+      ctx.arc(10, 10, rt, a - tw, a + tw);
+      s = a + tw;
+    }
+    ctx.arc(10, 10, rv, s, Math.PI * 2 - pitch + tw);
+    ctx.closePath();
+    C(10, 10, n === "gear8" ? 2.4 : 2.6);
+    break;
+  }
+  default: RR(5.5, 3.5, 9, 13, 2); break;
+  }
+  ctx.stroke();
+}
+
+// ---------- pi-app Glyph data (verbatim from pi-app/src/ui/glyphs.tsx) ----------
+const PI_STROKES = {
+  pi: "M4 6.5 H16 M6.5 6.5 V16 M13.5 6.5 V12.5 M13.5 12.5 A2.5 2.5 0 0 1 8.5 12.5",
+  folder: "M3.5 15.5 V5 H8 L9.5 6.8 H16.5 V15.5 Z",
+  chat: "M4 5.5 H16 V13 H9 L5.5 16.5 V13 H4 Z",
+  branch: "M6 7.5 V12.5 M14 9.5 C14 12.5 10 11.5 8.5 13",
+  archive: "M5 8.5 V15.5 H15 V8.5 M8 11.5 H12",
+  tree: "M5 3.5 V16.5 M5 6 H9 M5 11 H9 M9 11 V14.5 H11.5 M11.5 12.5 V16.5",
+  diff: "M7 7 V13 M4.8 10 H9.2 M13 7 V13",
+  terminal: "M6 8 L8.5 10 L6 12 M10 12.5 H14",
+  plus: "M10 5 V15 M5 10 H15",
+  send: "M5 11 L10 6 L15 11",
+  "arrow-up": "M10 15.5 V5 M5.5 9.5 L10 5 L14.5 9.5",
+  pencil: "M4.5 15.5 L5.5 12.5 L12.5 5.5 L14.5 7.5 L7.5 14.5 Z M11 7 L13 9",
+  bolt: "M10.8 3 L5 11 H9.2 L8.2 17 L15 8.5 H10.5 Z",
+  steer: "M5 15.5 V10 A4 4 0 0 1 9 6 H14.5 M11.5 3 L14.5 6 L11.5 9",
+  file: "M5 3 H12 L15.5 6.5 V17 H5 Z M12 3 V6.5 H15.5",
+  check: "M5 10.5 L8.5 14 L15 6.5",
+  copy: "M12.5 4.5 H4.5 V12.5",
+  "caret-right": "M8 6 L12.5 10 L8 14",
+  "caret-down": "M6 8 L10 12.5 L14 8",
+  "chevron-left": "M12.5 6 L8 10 L12.5 14",
+  "chevron-right": "M7.5 6 L12 10 L7.5 14",
+  "chevrons-down": "M6 5.5 L10 9.5 L14 5.5 M6 10.5 L10 14.5 L14 10.5",
+  "chevrons-up": "M6 9.5 L10 5.5 L14 9.5 M6 14.5 L10 10.5 L14 14.5",
+  reload: "M14.95 6.61 A6 6 0 1 1 7.06 4.77 M15.2 4.6 L15.9 7.9 L12.5 8.4",
+  close: "M6.5 6.5 L13.5 13.5 M13.5 6.5 L6.5 13.5",
+  globe: "M3.5 10 H16.5 M10 3.5 C6.5 6 6.5 14 10 16.5 C13.5 14 13.5 6 10 3.5",
+  pulse: "M3 10 H7 L9 5 L11.5 15 L13.5 10 H17",
+  commit: "M2.5 10 H7 M13 10 H17.5",
+  minus: "M5 10 H15",
+  sidebar: "M8 4 V16",
+  search: "M12.2 12.2 L16.5 16.5",
+  sort: "M4 6 H16 M4 10 H12 M4 14 H8",
+  code: "M7.5 6.5 L3.5 10 L7.5 13.5 M12.5 6.5 L16.5 10 L12.5 13.5 M11.5 4.5 L8.5 15.5",
+  alert: "M10 8.5 V12",
+  lock: "M7 9.5 V7.5 A3 3 0 0 1 13 7.5 V9.5",
+};
+const PI_SHAPES = {
+  branch: [{ t: "circle", cx: 6, cy: 5.5, r: 2 }, { t: "circle", cx: 6, cy: 14.5, r: 2 }, { t: "circle", cx: 14, cy: 7.5, r: 2 }],
+  archive: [{ t: "rect", x: 3.5, y: 4.5, w: 13, h: 4, rx: 1.5 }],
+  diff: [{ t: "rect", x: 3.5, y: 3.5, w: 13, h: 13, rx: 2.5 }],
+  terminal: [{ t: "rect", x: 3, y: 4, w: 14, h: 12, rx: 2.5 }],
+  copy: [{ t: "rect", x: 7.5, y: 7.5, w: 9, h: 9, rx: 1.8 }],
+  globe: [{ t: "circle", cx: 10, cy: 10, r: 6.5 }],
+  commit: [{ t: "circle", cx: 10, cy: 10, r: 3 }],
+  sidebar: [{ t: "rect", x: 3.5, y: 4, w: 13, h: 12, rx: 2 }],
+  search: [{ t: "circle", cx: 8.8, cy: 8.8, r: 4.6 }],
+  alert: [{ t: "path", d: "M10 3.5 L17 16.5 L3 16.5 Z" }],
+  lock: [{ t: "rect", x: 5.5, y: 9.5, w: 9, h: 6.5, rx: 1.5 }],
+};
+const PI_FILLS = {
+  stop: [{ t: "rect", x: 6, y: 6, w: 8, h: 8 }],
+  more: [{ t: "circle", cx: 5.5, cy: 10, r: 1.15 }, { t: "circle", cx: 10, cy: 10, r: 1.15 }, { t: "circle", cx: 14.5, cy: 10, r: 1.15 }],
+  alert: [{ t: "circle", cx: 10, cy: 14.4, r: 0.5 }],
+};
+const GEAR_SPOKES = Array.from({ length: 8 }, (_, i) => {
+  const a = (i * Math.PI) / 4;
+  const f = (v) => v.toFixed(2);
+  return `M${f(10 + Math.cos(a) * 6.5)} ${f(10 + Math.sin(a) * 6.5)} L${f(10 + Math.cos(a) * 8.5)} ${f(10 + Math.sin(a) * 8.5)}`;
+}).join(" ");
+
+const SVGNS = "http://www.w3.org/2000/svg";
+function shapeEl(s) {
+  let el;
+  if (s.t === "circle") { el = document.createElementNS(SVGNS, "circle"); el.setAttribute("cx", s.cx); el.setAttribute("cy", s.cy); el.setAttribute("r", s.r); }
+  else if (s.t === "rect") { el = document.createElementNS(SVGNS, "rect"); el.setAttribute("x", s.x); el.setAttribute("y", s.y); el.setAttribute("width", s.w); el.setAttribute("height", s.h); if (s.rx) el.setAttribute("rx", s.rx); }
+  else { el = document.createElementNS(SVGNS, "path"); el.setAttribute("d", s.d); }
+  return el;
+}
+function piSvg(name, size, tint) {
+  const svg = document.createElementNS(SVGNS, "svg");
+  svg.setAttribute("width", size); svg.setAttribute("height", size);
+  svg.setAttribute("viewBox", "0 0 20 20"); svg.setAttribute("fill", "none");
+  svg.setAttribute("aria-hidden", "true");
+  const g = document.createElementNS(SVGNS, "g");
+  g.setAttribute("stroke", tint); g.setAttribute("stroke-width", "1.5");
+  g.setAttribute("stroke-linecap", "round"); g.setAttribute("stroke-linejoin", "round");
+  (PI_SHAPES[name] || []).forEach((s) => g.appendChild(shapeEl(s)));
+  const d = name === "gear" ? GEAR_SPOKES : PI_STROKES[name];
+  if (d) { const p = document.createElementNS(SVGNS, "path"); p.setAttribute("d", d); g.appendChild(p); }
+  svg.appendChild(g);
+  const gf = document.createElementNS(SVGNS, "g");
+  gf.setAttribute("fill", tint);
+  (PI_FILLS[name] || []).forEach((s) => gf.appendChild(shapeEl(s)));
+  svg.appendChild(gf);
+  return svg;
+}
+function qmlCanvas(name, size, tint) {
+  const c = document.createElement("canvas");
+  const dpr = window.devicePixelRatio || 1;
+  c.width = size * dpr; c.height = size * dpr;
+  c.style.width = size + "px"; c.style.height = size + "px";
+  c.setAttribute("aria-hidden", "true");
+  const ctx = c.getContext("2d");
+  ctx.scale((size / 20) * dpr, (size / 20) * dpr);
+  drawQml(ctx, name, tint);
+  return c;
+}
+function ink() { return getComputedStyle(document.documentElement).getPropertyValue("--ink").trim() || "#1a1a1e"; }
+function brand() { return getComputedStyle(document.documentElement).getPropertyValue("--brand").trim() || "#6d5ae0"; }
+
+// ---------- decision data ----------
+const ICONS = [
+  { n: "close", sem: "关闭", rec: "A", note: "QML 8×8 与 plus 的 10 单位跨度更均衡；pi 版 7×7 偏小。" },
+  { n: "search", sem: "搜索", rec: "B", note: "pi 版镜面略大、柄触边缘，更接近 lucide 惯例。" },
+  { n: "folder", sem: "文件夹", rec: "B", note: "构形级差异：pi 版经典狗耳轮廓识别度高于 QML 圆角盒+凸 tab。" },
+  { n: "file", sem: "文件", rec: "B", note: "构形级差异：pi 版狗耳折角是文件图标惯例形。" },
+  { n: "chat", sem: "对话", rec: "B", note: "用户裁决取 pi-app：直角气泡+斜切尾。" },
+  { n: "terminal", sem: "终端", rec: "B", note: "用户裁决取 pi-app：rx2.5 框+紧凑提示符。" },
+  { n: "code", sem: "代码", rec: "A", note: "用户裁决取 QML：纯 ‹ › 无斜杠。" },
+  { n: "diff", sem: "差异", rec: "A", note: "隐喻级差异：＋/− 横线是 git diff 惯例；pi 版方框内竖式不直观。" },
+  { n: "tree", sem: "文件树", rec: "A", note: "用户裁决取 QML：列表式文件树。" },
+  { n: "branch", sem: "分支", rec: "B", note: "用户裁决取 pi-app：左二右一节点布局。" },
+  { n: "globe", sem: "浏览器", rec: "A", note: "QML 椭圆经线干净；pi 版贝塞尔透镜形略歪。" },
+  { n: "alert", sem: "警告", rec: "A", note: "QML 感叹点 r0.8 清晰；pi 版 r0.5 缩小后近乎消失。" },
+  { n: "stop", sem: "停止", rec: "A", note: "QML 圆角填充方合圆头语音；pi 版直角。" },
+  { n: "copy", sem: "复制", rec: "B", note: "pi 版 9 单位重叠面更大，双页隐喻更清楚。" },
+  { n: "reload", sem: "刷新", rec: "A", note: "两者弧+箭头构形相似，QML 箭头位置更自然。" },
+  { n: "commit", sem: "提交", rec: "A", note: "坐标微差（r2.8 vs r3），默认 QML。" },
+  { n: "archive", sem: "归档", rec: "A", note: "坐标微差，默认 QML。" },
+  { n: "more", sem: "更多", rec: "A", note: "QML 点 r1.3 间距更开，小尺寸下更清楚。" },
+  { n: "sidebar", sem: "侧栏", rec: "A", note: "坐标微差，默认 QML。" },
+  { n: "sort", sem: "排序", rec: "A", note: "坐标微差，默认 QML。" },
+  { n: "caret-down", sem: "展开指示", rec: "A", note: "坐标微差（顶 y8.5 vs 8），默认 QML。" },
+  { n: "caret-right", sem: "折叠指示", rec: "A", note: "尖端 x12 vs 12.5，默认 QML。" },
+  { n: "chevron-left", sem: "上一个", rec: "A", note: "QML 高 10 单位与 caret 族比例一致；pi 版高 8 偏矮。" },
+  { n: "chevron-right", sem: "下一个", rec: "A", note: "同上。" },
+  { n: "pulse", sem: "活动", rec: "A", note: "坐标微差，默认 QML。" },
+  { n: "pi", sem: "π 品牌符", rec: "A", note: "品牌字形：QML 版腿部卷曲细节更完整。可另行定制。" },
+];
+const SAME = ["check", "plus", "minus"];
+const QML_ONLY = ["sparkles", "claude", "codex", "copilot", "expand"];
+const PI_ONLY = ["pencil", "bolt", "steer", "chevrons-down", "chevrons-up", "lock"];
+
+const DECISIONS = {
+  spinner: {
+    title: "spinner 层级",
+    opts: [
+      { k: "A", t: "四层映射（推荐）", d: "L1 行内状态=旋转弧 · L2 原生面板工作态=像素点阵 · L3 页面级加载=像素狐獴 · L4 agent/TUI 语境=braille。每层单一规格跨端共享。", rec: true },
+      { k: "B", t: "三层：撤像素点阵", d: "L1 行内=旋转弧（原生面板也用弧）· L2 页面级=像素狐獴 · L3 agent/TUI=braille。点阵退役，品牌像素语音只留狐獴。" },
+      { k: "C", t: "两层：只留弧 + 狐獴", d: "行内与面板全部旋转弧，页面级狐獴；braille 与点阵都退役。最简，但失去 TUI 文化语音。" },
+    ],
+  },
+  chars: {
+    title: "字符图标替换",
+    opts: [
+      { k: "A", t: "全部替换为注册图标（推荐）", d: "✓→check，×/✕→close，↑↓→arrow-up/down，▸→caret-right，○→circle（新增），⊘→circle-slash（新增）。字体字符形状随字体漂移、不对齐网格，是图标语音外的杂音。" , rec: true },
+      { k: "B", t: "保留字符", d: "维持现状。省迁移量，但同一语义继续两种长相。" },
+    ],
+  },
+  send: {
+    title: "send 命名",
+    opts: [
+      { k: "A", t: "send = 带杆上箭头（推荐）", d: "注册表 arrow-up 取 QML send 几何（带杆），pi 的无杆 chevron 形另注册为 chevron-up；send 作为 arrow-up 别名。发送按钮用带杆形，方向语义更强。", rec: true },
+      { k: "B", t: "send = 无杆 chevron", d: "维持 pi-app 现状命名：send 取 pi 的无杆形，带杆形叫 arrow-up。QML 侧 send 引用改名。" },
+    ],
+  },
+  font: {
+    title: "字体语音",
+    opts: [
+      { k: "A", t: "全端 Geist（推荐）", d: "壳 + 两 app 统一 Geist（OFL，随包 woff2 已在），等宽统一 JetBrains Mono（终端已随包，砍 Geist Mono 重复载荷）。品牌感直接，治「朴素」。", rec: true },
+      { k: "B", t: "全端系统字体", d: "壳与两 app 都用系统栈（macOS SF Pro / Win Segoe UI）。平台原生感最强、零字体载荷，但品牌识别弱。" },
+      { k: "C", t: "壳系统 + 内容 Geist", d: "维持现状分工。壳与内容字体不同源，正是现在的不统一。" },
+    ],
+  },
+  reading: {
+    title: "阅读字号",
+    opts: [
+      { k: "A", t: "13px / 300（现状）", d: "最紧凑，但细体小字长读易疲劳。" },
+      { k: "B", t: "14px / 400", d: "折中：比现状疏一档，仍偏紧凑。" },
+      { k: "C", t: "15px / 400（推荐）", d: "阅读舒适档，与 13px chrome 拉开语域差。", rec: true },
+      { k: "D", t: "16px / 400", d: "最舒展，接近网页正文惯例；转录信息密度下降。" },
+    ],
+  },
+  palette: {
+    title: "codespace 调色板",
+    opts: [
+      { k: "A", t: "通用层并入 Zu（推荐）", d: "背景/文字/边线/圆角/按钮并入 Zu 语义 token；git/diff 状态色保留 GitHub 惯例值，收编为显式 domain token。整个应用一个产品感。", rec: true },
+      { k: "B", t: "codespace 保持 GitHub 风", d: "作为刻意的子产品差异化：domain 层放宽到整个通用调色板。架构不变，但「各行其是」观感保留。" },
+    ],
+  },
+  purple: {
+    title: "深色品牌紫",
+    opts: [
+      { k: "A", t: "#8b7cf6（推荐）", d: "现 Theme.primary 深色值。与浅色 #6d5ae0 的明度关系最克制，交互色不抢内容。", rec: true },
+      { k: "B", t: "#a78bfa", d: "现 Theme.brand 深色值。更亮更跳，深色下品牌存在感强。" },
+      { k: "C", t: "#9d8fff", d: "codespace accent 深色值。介于两者之间。" },
+    ],
+  },
+  elevation: {
+    title: "海拔层级",
+    opts: [
+      { k: "A", t: "四级海拔（推荐）", d: "inset（侧栏）→ elevation-1（卡片）→ 2（弹层）→ 3（对话框），复用 pi-app 现有阴影词汇升为全端 token。层级靠海拔，边框减淡。", rec: true },
+      { k: "B", t: "保持平面", d: "只靠边框区分表面。更「性冷淡」，但弹层与内容同平面是当前朴素感主因。" },
+    ],
+  },
+  radius: {
+    title: "圆角档位",
+    opts: [
+      { k: "A", t: "六档（推荐）", d: "4（小件/chip）· 8（控件）· 10（行）· 12（卡片）· 14（画布）· full（药丸）。现有 token 全保留，只补 4 与 full。", rec: true },
+      { k: "B", t: "四档简化", d: "6（小件+控件）· 10（行+卡片）· 14（画布）· full。档位更少，但卡片与行同圆角，层级弱一档。" },
+    ],
+  },
+  focus: {
+    title: "焦点环",
+    opts: [
+      { k: "A", t: "统一焦点环（推荐）", d: "2px 品牌色焦点环 + 2px offset，键盘焦点可见（WCAG）。与滚动条裁决无关，独立成立。", rec: true },
+      { k: "B", t: "保持 outline:none", d: "现状：键盘用户看不见焦点位置。" },
+    ],
+  },
+  scrollbar: {
+    title: "滚动条",
+    opts: [
+      { k: "A", t: "全端隐藏 + 溢出 affordance（推荐·你的裁决）", d: "两端统一隐藏滚动条（codespace 的原生条也收掉）。空间 affordance 改由边缘渐隐 + scroll-more 指示补（pi-app 已有 scroll-more 组件），键盘滚动不受影响。", rec: true },
+      { k: "B", t: "细而可见", d: "6px 细条、常态低对比、hover 增显，两端同规格。我原推荐，被你否决。" },
+      { k: "C", t: "各端现状", d: "pi-app 隐藏、codespace 原生——不统一延续。" },
+    ],
+  },
+  gear: {
+    title: "gear 正典",
+    opts: [
+      { k: "A", t: "QML 现状", d: "中心圆 + 8 辐条——你已否决的太阳感。" },
+      { k: "B", t: "pi-app 现状", d: "仅辐条、无中心圆——你已否决。" },
+      { k: "C", t: "新绘 8 齿轮廓（推荐）", d: "连续齿圈 + 中心圆：settings 的惯例形。直齿侧 flank、round join 合本仓线描语音；Clean-room 自绘，未抄 lucide 路径数据。", rec: true },
+      { k: "D", t: "新绘 6 齿", d: "齿更粗更少，12px 小尺寸下齿隙更清楚；代价是齿轮感略弱。" },
+    ],
+  },
+};
+
+// ---------- state ----------
+const LS_KEY = "steer-design-decisions-v1";
+const state = { icons: {}, decisions: {} };
+function defaults() {
+  ICONS.forEach((i) => { state.icons[i.n] = i.rec; });
+  Object.entries(DECISIONS).forEach(([k, d]) => {
+    const r = d.opts.find((o) => o.rec);
+    state.decisions[k] = r ? r.k : d.opts[0].k;
+  });
+}
+function load() {
+  defaults();
+  try {
+    const raw = localStorage.getItem(LS_KEY);
+    if (raw) {
+      const saved = JSON.parse(raw);
+      Object.assign(state.icons, saved.icons || {});
+      Object.assign(state.decisions, saved.decisions || {});
+    }
+  } catch (e) { /* storage unavailable: defaults stand */ }
+}
+function save() {
+  try { localStorage.setItem(LS_KEY, JSON.stringify(state)); } catch (e) { /* ignore */ }
+}
+function diffCount() {
+  let n = 0;
+  ICONS.forEach((i) => { if (state.icons[i.n] !== i.rec) n++; });
+  Object.entries(DECISIONS).forEach(([k, d]) => {
+    const r = d.opts.find((o) => o.rec);
+    if (r && state.decisions[k] !== r.k) n++;
+  });
+  return n;
+}
+function total() { return ICONS.length + Object.keys(DECISIONS).length; }
+function refreshStats() {
+  const el = document.getElementById("stats");
+  el.innerHTML = `已选 <b>${total()}/${total()}</b> · 偏离推荐 <b>${diffCount()}</b> 项`;
+}
+
+// ---------- renderers ----------
+const repainters = [];
+function renderIconGrid() {
+  const grid = document.getElementById("iconGrid");
+  grid.innerHTML = "";
+  ICONS.forEach((ic) => {
+    const card = document.createElement("div");
+    card.className = "icon-card";
+    const head = document.createElement("div");
+    head.className = "ic-name";
+    head.innerHTML = `<span>${ic.n}</span><span class="ic-sem">${ic.sem}</span>`;
+    card.appendChild(head);
+    const row = document.createElement("div");
+    row.className = "ic-variants";
+    const mk = (side, label, node) => {
+      const b = document.createElement("button");
+      b.className = "variant";
+      b.type = "button";
+      b.setAttribute("aria-pressed", String(state.icons[ic.n] === side));
+      b.appendChild(node);
+      const lab = document.createElement("span");
+      lab.className = "v-label";
+      lab.innerHTML = `${side} · ${label}${ic.rec === side ? ' <span class="rec">荐</span>' : ""}`;
+      b.appendChild(lab);
+      b.addEventListener("click", () => {
+        state.icons[ic.n] = side; save();
+        row.querySelectorAll(".variant").forEach((v) => v.setAttribute("aria-pressed", "false"));
+        b.setAttribute("aria-pressed", "true");
+        refreshStats();
+      });
+      return b;
+    };
+    const cA = qmlCanvas(ic.n, 40, ink());
+    const sB = piSvg(ic.n, 40, ink());
+    repainters.push(() => {
+      const ctx = cA.getContext("2d");
+      const dpr = window.devicePixelRatio || 1;
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.clearRect(0, 0, cA.width, cA.height);
+      ctx.scale(2 * dpr, 2 * dpr);
+      drawQml(ctx, ic.n, ink());
+      sB.querySelectorAll("g").forEach((g) => {
+        if (g.getAttribute("stroke")) g.setAttribute("stroke", ink());
+        if (g.getAttribute("fill") && g.getAttribute("fill") !== "none") g.setAttribute("fill", ink());
+      });
+    });
+    row.appendChild(mk("A", "QML", cA));
+    row.appendChild(mk("B", "pi-app", sB));
+    card.appendChild(row);
+    const note = document.createElement("div");
+    note.className = "ic-note";
+    note.textContent = ic.note;
+    card.appendChild(note);
+    grid.appendChild(card);
+  });
+}
+function renderStrips() {
+  const same = document.getElementById("sameStrip");
+  const lab = document.createElement("span");
+  lab.className = "s-item";
+  lab.textContent = "两侧已一致：";
+  same.appendChild(lab);
+  SAME.forEach((n) => {
+    const it = document.createElement("span");
+    it.className = "s-item";
+    it.appendChild(qmlCanvas(n, 20, ink()));
+    it.appendChild(document.createTextNode(n));
+    same.appendChild(it);
+  });
+  const only = document.getElementById("onlyStrip");
+  const l1 = document.createElement("span");
+  l1.className = "s-item";
+  l1.textContent = "QML 独有：";
+  only.appendChild(l1);
+  QML_ONLY.forEach((n) => {
+    const it = document.createElement("span");
+    it.className = "s-item";
+    it.appendChild(qmlCanvas(n, 20, ink()));
+    it.appendChild(document.createTextNode(n));
+    only.appendChild(it);
+  });
+  const l2 = document.createElement("span");
+  l2.className = "s-item";
+  l2.style.marginLeft = "10px";
+  l2.textContent = "pi-app 独有：";
+  only.appendChild(l2);
+  PI_ONLY.forEach((n) => {
+    const it = document.createElement("span");
+    it.className = "s-item";
+    it.appendChild(piSvg(n, 20, ink()));
+    it.appendChild(document.createTextNode(n));
+    only.appendChild(it);
+  });
+}
+function renderCharPairs() {
+  const host = document.getElementById("charPairs");
+  const pairs = [
+    ["✓", "check"], ["×", "close"], ["↑", "arrow-up"], ["↓", "arrow-down"],
+    ["▸", "caret-right"], ["○", "circle"], ["⊘", "circle-slash"],
+  ];
+  pairs.forEach(([ch, n]) => {
+    const p = document.createElement("span");
+    p.className = "char-pair";
+    const c = document.createElement("span");
+    c.className = "ch";
+    c.textContent = ch;
+    p.appendChild(c);
+    const a = document.createElement("span");
+    a.className = "arrow";
+    a.textContent = "→";
+    p.appendChild(a);
+    p.appendChild(qmlCanvas(n, 22, ink()));
+    const nm = document.createElement("span");
+    nm.className = "mono small";
+    nm.textContent = n + (n === "circle" || n === "circle-slash" || n === "arrow-down" ? "（新增）" : "");
+    p.appendChild(nm);
+    host.appendChild(p);
+  });
+}
+function renderSendRow() {
+  const host = document.getElementById("sendRow");
+  const items = [
+    ["QML send（带杆）", () => qmlCanvas("send", 40, ink())],
+    ["pi send（无杆）", () => piSvg("send", 40, ink())],
+    ["pi arrow-up（带杆）", () => piSvg("arrow-up", 40, ink())],
+  ];
+  items.forEach(([label, mk]) => {
+    const cell = document.createElement("div");
+    cell.className = "spin-cell";
+    const stage = document.createElement("div");
+    stage.className = "spin-stage";
+    stage.appendChild(mk());
+    cell.appendChild(stage);
+    const l = document.createElement("div");
+    l.className = "s-label";
+    l.textContent = label;
+    cell.appendChild(l);
+    host.appendChild(cell);
+  });
+}
+function renderDecisionOpts() {
+  document.querySelectorAll("[data-decision]").forEach((host) => {
+    const key = host.getAttribute("data-decision");
+    const d = DECISIONS[key];
+    host.innerHTML = "";
+    d.opts.forEach((o) => {
+      const b = document.createElement("button");
+      b.className = "opt";
+      b.type = "button";
+      b.setAttribute("aria-pressed", String(state.decisions[key] === o.k));
+      const head = document.createElement("div");
+      head.className = "opt-head";
+      head.innerHTML = `<span class="key">${o.k}</span><span class="opt-title">${o.t}</span>${o.rec ? '<span class="rec">推荐</span>' : ""}`;
+      b.appendChild(head);
+      const desc = document.createElement("div");
+      desc.className = "opt-desc";
+      desc.textContent = o.d;
+      b.appendChild(desc);
+      if (key === "font") b.appendChild(fontDemo(o.k));
+      if (key === "reading") b.appendChild(readingDemo(o.k));
+      if (key === "radius") b.appendChild(radiusDemo(o.k));
+      if (key === "gear") b.appendChild(gearDemo(o.k));
+      b.addEventListener("click", () => {
+        state.decisions[key] = o.k; save();
+        host.querySelectorAll(".opt").forEach((x) => x.setAttribute("aria-pressed", "false"));
+        b.setAttribute("aria-pressed", "true");
+        refreshStats();
+      });
+      host.appendChild(b);
+    });
+  });
+}
+function fontDemo(k) {
+  const wrap = document.createElement("div");
+  wrap.className = "demo";
+  const cls = k === "B" ? "sys-font" : "geist-font";
+  const box = document.createElement("div");
+  box.className = "font-demo " + cls;
+  box.innerHTML = `
+    <div class="fd-bar"><span style="color:var(--brand)">◆</span> Steer · 项目-alpha <span style="margin-left:auto">⌘K</span></div>
+    <div class="fd-body">
+      <div class="fd-row"><span class="fd-dot"></span> 会话 3 · 运行中 <span class="muted small" style="margin-left:auto">2 分钟前</span></div>
+      <div class="fd-msg">已完成重构：把终端互操作层抽成独立包，消费面零行为变化。The quick brown fox jumps over the lazy dog.</div>
+      <button class="fd-btn" type="button">新建对话</button>
+    </div>`;
+  wrap.appendChild(box);
+  return wrap;
+}
+const READ_TEXT = "重构的目标不是移动代码，而是让复杂度有唯一的住址。终端互操作层抽包之后，PTY 的 FFI 细节只存在于一个 workspace 包里，消费面只看见干净的接口。The goal of refactoring is not to move code around, but to give complexity a single address.";
+function readingDemo(k) {
+  const spec = { A: [13, 300], B: [14, 400], C: [15, 400], D: [16, 400] }[k];
+  const wrap = document.createElement("div");
+  wrap.className = "demo";
+  const box = document.createElement("div");
+  box.className = "read-demo";
+  box.innerHTML = `<div class="r-meta">${spec[0]}px / weight ${spec[1]} / line-height 1.6</div>`;
+  const p = document.createElement("p");
+  p.style.fontSize = spec[0] + "px";
+  p.style.fontWeight = String(spec[1]);
+  p.style.lineHeight = "1.6";
+  p.style.maxWidth = "68ch";
+  p.textContent = READ_TEXT;
+  box.appendChild(p);
+  wrap.appendChild(box);
+  return wrap;
+}
+function gearDemo(k) {
+  const wrap = document.createElement("div");
+  wrap.className = "demo";
+  const row = document.createElement("div");
+  row.className = "spin-row";
+  const cell = document.createElement("div");
+  cell.className = "spin-cell";
+  const stage = document.createElement("div");
+  stage.className = "spin-stage";
+  const node = k === "A" ? qmlCanvas("gear", 40, ink())
+    : k === "B" ? piSvg("gear", 40, ink())
+    : qmlCanvas(k === "C" ? "gear8" : "gear6", 40, ink());
+  stage.appendChild(node);
+  cell.appendChild(stage);
+  const small = document.createElement("div");
+  small.className = "spin-cell";
+  const st2 = document.createElement("div");
+  st2.className = "spin-stage";
+  st2.style.width = "44px"; st2.style.height = "44px";
+  const n2 = k === "A" ? qmlCanvas("gear", 16, ink())
+    : k === "B" ? piSvg("gear", 16, ink())
+    : qmlCanvas(k === "C" ? "gear8" : "gear6", 16, ink());
+  st2.appendChild(n2);
+  small.appendChild(st2);
+  const l = document.createElement("div");
+  l.className = "s-label";
+  l.textContent = "40px / 16px";
+  small.appendChild(l);
+  row.appendChild(cell);
+  row.appendChild(small);
+  wrap.appendChild(row);
+  return wrap;
+}
+function radiusDemo(k) {
+  const wrap = document.createElement("div");
+  wrap.className = "demo";
+  const row = document.createElement("div");
+  row.className = "radius-row";
+  const steps = k === "A"
+    ? [[4, "小件"], [8, "控件"], [10, "行"], [12, "卡片"], [14, "画布"], [999, "full"]]
+    : [[6, "小件+控件"], [10, "行+卡片"], [14, "画布"], [999, "full"]];
+  steps.forEach(([r, label]) => {
+    const cell = document.createElement("div");
+    cell.className = "radius-cell";
+    const box = document.createElement("div");
+    box.className = "radius-box";
+    box.style.borderRadius = r + "px";
+    cell.appendChild(box);
+    const l = document.createElement("div");
+    l.className = "r-l";
+    l.textContent = `${r === 999 ? "full" : r + "px"} · ${label}`;
+    cell.appendChild(l);
+    row.appendChild(cell);
+  });
+  wrap.appendChild(row);
+  return wrap;
+}
+
+// ---------- spinner demos ----------
+const reduceMotion = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+function arcSpinner(size) {
+  const svg = document.createElementNS(SVGNS, "svg");
+  svg.setAttribute("width", size); svg.setAttribute("height", size);
+  svg.setAttribute("viewBox", "0 0 20 20");
+  const p = document.createElementNS(SVGNS, "path");
+  // 270° arc, stroke 1.5 — QML Spinner.qml geometry
+  p.setAttribute("d", "M10 3.5 A6.5 6.5 0 1 1 3.5 10");
+  p.setAttribute("fill", "none");
+  p.setAttribute("stroke", brand());
+  p.setAttribute("stroke-width", "1.5");
+  p.setAttribute("stroke-linecap", "round");
+  if (!reduceMotion) p.setAttribute("class", "arc-spin");
+  svg.appendChild(p);
+  return svg;
+}
+function pixelSpinner(variant) {
+  // PixelSpinner.qml spec: 16px frame, 3x3 square dots 2px, gap 4px, 12fps, phase-locked
+  const c = document.createElement("canvas");
+  const size = 32, dpr = window.devicePixelRatio || 1;
+  c.width = size * dpr; c.height = size * dpr;
+  c.style.width = size + "px"; c.style.height = size + "px";
+  const ctx = c.getContext("2d");
+  const base = brand();
+  const danger = getComputedStyle(document.documentElement).getPropertyValue("--danger").trim();
+  function draw() {
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, size, size);
+    const t = reduceMotion ? 0 : Date.now();
+    const cell = 8; // 2px dot + 4px gap scaled x? frame 16 -> 32 display: dot 4, pitch 10
+    const dot = 4, pitch = 10, off = 1;
+    for (let gy = 0; gy < 3; gy++) for (let gx = 0; gx < 3; gx++) {
+      const idx = gy * 3 + gx;
+      let alpha = 0.25, dy = 0, color = base;
+      if (variant === "working") {
+        const phase = Math.floor((t % 1820) / (1820 / 9));
+        const order = [0, 1, 2, 5, 8, 7, 6, 3, 4];
+        const pos = order.indexOf(idx);
+        const rel = (phase - pos + 9) % 9;
+        if (rel === 0) { alpha = 1; dy = -3; }
+        else if (rel === 1) { alpha = 1; dy = 0; }
+        else if (rel === 2) { alpha = 0.5; dy = 4; }
+        else alpha = 0.12;
+      } else if (variant === "waiting") {
+        const phase = Math.floor((t % 1200) / (1200 / 9));
+        const order = [0, 1, 2, 5, 8, 7, 6, 3, 4];
+        alpha = order.indexOf(idx) === phase ? 1 : 0.22;
+      } else {
+        alpha = 0.35 + 0.65 * Math.abs(Math.sin((t % 1200) / 1200 * Math.PI));
+        color = danger;
+      }
+      ctx.globalAlpha = alpha;
+      ctx.fillStyle = color;
+      ctx.fillRect(off + gx * pitch, off + gy * pitch + dy, dot, dot);
+    }
+    ctx.globalAlpha = 1;
+  }
+  draw();
+  if (!reduceMotion) setInterval(draw, 1000 / 12);
+  return c;
+}
+const BRAILLE = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+function brailleSpinner() {
+  const s = document.createElement("span");
+  s.className = "braille";
+  s.textContent = BRAILLE[0];
+  if (!reduceMotion) {
+    let i = 0;
+    setInterval(() => { i = (i + 1) % BRAILLE.length; s.textContent = BRAILLE[i]; }, 80);
+  }
+  return s;
+}
+const MEERKAT_FRAMES = [
+  ["..oo....oo..",".oddo..oddo.",".obboooobbo.",".obbbbbbbbo.","obbEEbbEEbo.","obbEEbbEEbbo",".obbbddbbbo.","..obbbbbbo.t","..obllllbo.t","..obllllbo.t","..obllllbo.t","..obllllbo.t","..obb..bbo.t","..oo....oo.."],
+  ["............","..oo....oo..",".oddo..oddo.",".obboooobbo.",".obbbbbbbbo.","obbEEbbEEbo.","obbEEbbEEbbo",".obbbddbbbo.","..obbbbbbo.t","..obllllbo.t","..obllllbo.t","..obllllbo.t","..obllllbo.t","..obb..bbo.t"],
+  ["..oo....oo..",".oddo..oddo.",".obboooobbo.",".obbbbbbbbo.","obbbbbbbbbbo","obboobboobbo",".obbbddbbbo.","..obbbbbbo.t","..obllllbo.t","..obllllbo.t","..obllllbo.t","..obllllbo.t","..obb..bbo.t","..oo....oo.."],
+  ["..oo....oo..",".oddo..oddo.",".obboooobbot",".obbbbbbbbot","obbEEbbEEbot","obbEEbbEEbbt",".obbbddbbbo.","..obbbbbbo..","..obllllbo..","..obllllbo..","..obllllbo..","..obllllbo..","..obb..bbo..","..oo....oo.."],
+];
+const MEERKAT_CYCLE = [0, 1, 2, 1, 0, 3];
+const MEERKAT_INK = { o: "#4a3626", b: "#c89b6d", l: "#e6c79c", E: "#3b2a20", d: "#3b2a20", t: "#5a4532" };
+function meerkatSprite() {
+  const cell = 4;
+  const svg = document.createElementNS(SVGNS, "svg");
+  svg.setAttribute("width", 12 * cell); svg.setAttribute("height", 14 * cell);
+  svg.setAttribute("viewBox", "0 0 12 14");
+  svg.setAttribute("shape-rendering", "crispEdges");
+  const rects = [];
+  for (let y = 0; y < 14; y++) for (let x = 0; x < 12; x++) {
+    const r = document.createElementNS(SVGNS, "rect");
+    r.setAttribute("x", x); r.setAttribute("y", y);
+    r.setAttribute("width", 1); r.setAttribute("height", 1);
+    r.setAttribute("fill", "transparent");
+    svg.appendChild(r);
+    rects.push(r);
+  }
+  function frame(fi) {
+    const f = MEERKAT_FRAMES[fi];
+    for (let y = 0; y < 14; y++) for (let x = 0; x < 12; x++) {
+      const ch = (f[y] || "")[x] || ".";
+      rects[y * 12 + x].setAttribute("fill", MEERKAT_INK[ch] || "transparent");
+    }
+  }
+  frame(0);
+  if (!reduceMotion) {
+    let slot = 0;
+    setInterval(() => { slot = (slot + 1) % MEERKAT_CYCLE.length; frame(MEERKAT_CYCLE[slot]); }, 1000 / 3);
+  }
+  return svg;
+}
+function renderSpinDemos() {
+  const host = document.getElementById("spinDemos");
+  const cells = [
+    ["L1 行内 · 旋转弧", arcSpinner(28), "QML Spinner · 900ms/圈"],
+    ["L2 面板 · 像素点阵", pixelSpinner("working"), "PixelSpinner · working"],
+    ["L2 变体 · 等待", pixelSpinner("waiting"), "waiting"],
+    ["L2 变体 · 错误", pixelSpinner("error"), "error"],
+    ["L3 页面 · 像素狐獴", meerkatSprite(), "3 槽/秒 · 6 槽循环"],
+    ["L4 TUI · braille", brailleSpinner(), "80ms/帧"],
+  ];
+  cells.forEach(([label, node, sub]) => {
+    const cell = document.createElement("div");
+    cell.className = "spin-cell";
+    const stage = document.createElement("div");
+    stage.className = "spin-stage";
+    stage.appendChild(node);
+    cell.appendChild(stage);
+    const l = document.createElement("div");
+    l.className = "s-label";
+    l.innerHTML = `${label}<br><span class="faint">${sub}</span>`;
+    cell.appendChild(l);
+    host.appendChild(cell);
+  });
+}
+
+// ---------- palette demo ----------
+function renderPalette() {
+  const host = document.getElementById("palCols");
+  const zu = { bg: "#ffffff", fg: "#1f2328", muted: "#66666b", line: "#e4e4e8", accent: "#6d5ae0", sel: "#f1eefc", danger: "#d93848", added: "#1a8f5f" };
+  const gh = { bg: "#ffffff", fg: "#1f2328", muted: "#6e7781", line: "#d8dee4", accent: "#6d5ae0", sel: "#ece9fb", danger: "#c0392b", added: "#1a7f37" };
+  const mk = (name, p, note) => {
+    const panel = document.createElement("div");
+    panel.className = "pal-panel";
+    panel.innerHTML = `<div class="pp-head" style="background:${p.bg};color:${p.fg};border-bottom:1px solid ${p.line}">${name}</div>`;
+    const tree = document.createElement("div");
+    tree.className = "pal-tree";
+    tree.style.background = p.bg;
+    tree.style.color = p.fg;
+    const rows = [
+      ["src", "", false], ["editor.ts", "M", false], ["app.css", "M", true], ["Tree.tsx", "A", false], ["README.md", "", false],
+    ];
+    rows.forEach(([nm, st, sel]) => {
+      const r = document.createElement("div");
+      r.className = "t-row";
+      if (sel) { r.style.background = p.sel; r.style.color = p.accent; }
+      const dot = st === "A" ? p.added : st === "M" ? p.accent : "transparent";
+      r.innerHTML = `<span style="color:${p.muted};font-size:10px">▸</span> ${nm} <span style="margin-left:auto;font-family:var(--mono);font-size:10px;color:${dot}">${st}</span>`;
+      tree.appendChild(r);
+    });
+    panel.appendChild(tree);
+    const sw = document.createElement("div");
+    sw.className = "swatch-row";
+    sw.style.background = p.bg;
+    sw.style.borderTop = `1px solid ${p.line}`;
+    [["bg", p.bg], ["fg", p.fg], ["muted", p.muted], ["line", p.line], ["accent", p.accent], ["danger", p.danger], ["added", p.added]].forEach(([l, c]) => {
+      const s = document.createElement("div");
+      s.className = "swatch";
+      s.innerHTML = `<div class="sw" style="background:${c}"></div><div class="sw-l" style="color:${p.muted}">${l}</div>`;
+      sw.appendChild(s);
+    });
+    panel.appendChild(sw);
+    const cap = document.createElement("div");
+    cap.className = "small muted";
+    cap.style.padding = "8px 12px";
+    cap.style.background = p.bg;
+    cap.style.borderTop = `1px solid ${p.line}`;
+    cap.textContent = note;
+    panel.appendChild(cap);
+    return panel;
+  };
+  host.appendChild(mk("Zu（壳 + pi-app）", zu, "正文 #000000 系 · 边线 #e4e4e8 · 圆角 8/10/12"));
+  host.appendChild(mk("GitHub Primer（codespace 现状）", gh, "正文 #1f2328 · 边线 #d8dee4 · 圆角 4/5 · 危险色 #c0392b"));
+}
+function renderPurple() {
+  const host = document.getElementById("purpleCols");
+  [["A", "#8b7cf6", "Theme.primary 深色"], ["B", "#a78bfa", "Theme.brand 深色"], ["C", "#9d8fff", "codespace accent 深色"]].forEach(([k, hex, src]) => {
+    const p = document.createElement("div");
+    p.className = "purple-panel";
+    p.innerHTML = `
+      <div class="p-hex" style="color:${hex}">${hex} <span style="color:#a0a0a8;font-size:10px">${src}</span></div>
+      <button class="p-btn" type="button" style="background:${hex}">新建对话</button>
+      <div style="margin-top:10px"><span class="p-link" style="color:${hex}">查看运行详情</span></div>
+      <div><span class="p-chip" style="color:${hex};border-color:${hex}55;background:${hex}1f">运行中</span></div>`;
+    host.appendChild(p);
+  });
+}
+
+// ---------- summary / copy ----------
+function summary() {
+  const lines = ["【Steer 视觉拍板结果】"];
+  Object.entries(DECISIONS).forEach(([k, d]) => {
+    const sel = state.decisions[k];
+    const o = d.opts.find((x) => x.k === sel);
+    lines.push(`${d.title}: ${sel}（${o ? o.t.replace("（推荐）", "") : ""}）`);
+  });
+  const iconParts = ICONS.map((i) => `${i.n}=${state.icons[i.n]}`);
+  lines.push(`图标正典（A=QML B=pi-app）: ${iconParts.join(" ")}`);
+  const diffs = [];
+  ICONS.forEach((i) => { if (state.icons[i.n] !== i.rec) diffs.push(`${i.n}→${state.icons[i.n]}`); });
+  Object.entries(DECISIONS).forEach(([k, d]) => {
+    const r = d.opts.find((o) => o.rec);
+    if (r && state.decisions[k] !== r.k) diffs.push(`${d.title}→${state.decisions[k]}`);
+  });
+  lines.push(diffs.length ? `偏离推荐: ${diffs.join("、")}` : "全部按推荐");
+  return lines.join("\n");
+}
+function copySummary() {
+  const text = summary();
+  const done = () => {
+    const t = document.getElementById("toast");
+    t.classList.add("show");
+    setTimeout(() => t.classList.remove("show"), 2200);
+  };
+  const fallback = () => {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    try { document.execCommand("copy"); done(); } catch (e) { window.prompt("手动复制以下内容：", text); }
+    document.body.removeChild(ta);
+  };
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(text).then(done).catch(fallback);
+  } else fallback();
+}
+
+// ---------- boot ----------
+load();
+renderSpinDemos();
+renderIconGrid();
+renderStrips();
+renderCharPairs();
+renderSendRow();
+renderDecisionOpts();
+renderPalette();
+renderPurple();
+refreshStats();
+document.querySelectorAll(".fade-wrap").forEach((w) => {
+  const box = w.querySelector(".scroll-box");
+  const upd = () => {
+    w.classList.toggle("at-top", box.scrollTop <= 2);
+    w.classList.toggle("at-bottom", box.scrollTop + box.clientHeight >= box.scrollHeight - 2);
+  };
+  box.addEventListener("scroll", upd);
+  upd();
+});
+document.getElementById("copy").addEventListener("click", copySummary);
+document.getElementById("reset").addEventListener("click", () => {
+  defaults(); save();
+  renderIconGrid();
+  renderDecisionOpts();
+  refreshStats();
+});
+// repaint static icons when the viewer theme flips
+if (window.matchMedia) {
+  const mq = window.matchMedia("(prefers-color-scheme: dark)");
+  const onFlip = () => repainters.forEach((f) => f());
+  if (mq.addEventListener) mq.addEventListener("change", onFlip);
+}
+</script>

@@ -96,7 +96,6 @@ const F3 = [
 
 const FRAMES = [F0, F1, F2, F3];
 
-type Role = "meerkat-outline" | "meerkat-body" | "meerkat-belly" | "meerkat-eye" | "meerkat-tail";
 
 /** 猫鼬的墨色是数据色：主题令牌，不在 TSX 里写 raw hex（浅色/深色各一套） */
 const INK: Record<string, TokenName> = {
@@ -144,7 +143,7 @@ export function HistoryLoading(props: { id: string }) {
     }
   }
   return (
-    <View testID="session-loading" class="flex-1 items-center justify-center bg-background" style={{ gap: 14 }}>
+    <View testID="session-loading" class="flex-1 items-center justify-center bg-background" style={{ gap: "var(--space-6)" }}>
       <svg
         data-testid="session-loading-sprite"
         width={GRID_W * CELL}
@@ -157,11 +156,11 @@ export function HistoryLoading(props: { id: string }) {
           <rect key={`${cell.x}:${cell.y}`} x={cell.x} y={cell.y} width={1} height={1} fill={token(cell.ink)} />
         ))}
       </svg>
-      <View class="items-center" style={{ gap: 4 }}>
-        <Text class="text-[14px] font-semibold text-foreground" style={{ fontFamily: SHEET_FONT }}>
+      <View class="items-center" style={{ gap: "var(--space-2)" }}>
+        <Text class="text-ui-lg font-semibold text-foreground" style={{ fontFamily: SHEET_FONT }}>
           {t(booting ? K.session.loading : K.session.restoring)}
         </Text>
-        <Text class="text-[11px] text-faint" style={{ fontFamily: SHEET_MONO, numberOfLines: 1, maxWidth: 360 }}>
+        <Text class="text-ui-xs text-faint" style={{ fontFamily: SHEET_MONO, numberOfLines: 1, maxWidth: 360 }}>
           {sessionTitle(props.id)}
         </Text>
       </View>
@@ -190,7 +189,7 @@ function BootSpinner() {
     return () => clearInterval(timer);
   });
   return (
-    <Text class="text-[13px] leading-[18px] text-muted-foreground" style={{ fontFamily: SHEET_MONO, width: 16 }}>
+    <Text class="text-ui-base leading-[18px] text-muted-foreground" style={{ fontFamily: SHEET_MONO, width: 16 }}>
       {BOOT_BRAILLE[spin.value]}
     </Text>
   );
@@ -199,7 +198,7 @@ function BootSpinner() {
 /** 播报一行：左列 spinner/勾，右列标签 + 摘要——字号/字族跟正文块同一套 */
 function BootRow(props: { label: string; done: boolean; detail?: string; testID?: string }) {
   return (
-    <View testID={props.testID} class="flex-row items-center" style={{ gap: 6 }}>
+    <View testID={props.testID} class="flex-row items-center" style={{ gap: "var(--space-3)" }}>
       <If when={props.done}>
         <Glyph name="check" size={13} tint={token("muted-foreground")} />
       </If>
@@ -207,14 +206,14 @@ function BootRow(props: { label: string; done: boolean; detail?: string; testID?
         <BootSpinner />
       </If>
       <Text
-        class={props.done ? "text-[13px] leading-[18px] text-foreground" : "text-[13px] leading-[18px] text-muted-foreground"}
+        class={props.done ? "text-ui-base leading-[18px] text-foreground" : "text-ui-base leading-[18px] text-muted-foreground"}
         style={{ fontFamily: SHEET_FONT }}
       >
         {props.label}
       </Text>
       <If when={!!props.detail}>
         <Text
-          class="text-[13px] leading-[18px] text-faint"
+          class="text-ui-base leading-[18px] text-faint"
           style={{ fontFamily: SHEET_FONT, numberOfLines: 1, maxWidth: 330 }}
         >
           {props.detail}
@@ -266,7 +265,7 @@ function BootChecklist() {
   const extensions = extensionLabels(resources?.extensions ?? []);
   const modelProviders = models?.providers ?? [];
   return (
-    <View testID="boot-checklist" style={{ width: 440, gap: 7 }}>
+    <View testID="boot-checklist" style={{ width: 440, gap: "var(--space-3)" }}>
       <If when={starting && !models}>
         <BootRow label={t(K.session.startPhaseProcess)} done={false} testID="boot-phase-starting" />
       </If>
@@ -338,17 +337,17 @@ function BootChecklist() {
       {/* 已加载内容：技能与扩展的名单照 Pi TUI 的启动横幅输出（dim 小字换行，
           字号/字族跟正文块同一套）。只在有内容时渲染，名单超长由换行自然收纳 */}
       <If when={!!resources && skills.length > 0}>
-        <Text class="text-[13px] leading-[18px] text-faint" style={{ fontFamily: SHEET_FONT, fontWeight: 300 }}>
+        <Text class="text-ui-base leading-[18px] text-faint" style={{ fontFamily: SHEET_FONT, fontWeight: "var(--font-weight-regular)" }}>
           {skills.join(" · ")}
         </Text>
       </If>
       <If when={!!resources && extensions.length > 0}>
-        <Text class="text-[13px] leading-[18px] text-faint" style={{ fontFamily: SHEET_FONT, fontWeight: 300 }}>
+        <Text class="text-ui-base leading-[18px] text-faint" style={{ fontFamily: SHEET_FONT, fontWeight: "var(--font-weight-regular)" }}>
           {extensions.join(" · ")}
         </Text>
       </If>
       <If when={!!resources && !resources.trusted}>
-        <Text class="text-[13px] leading-[18px] text-destructive" style={{ fontFamily: SHEET_FONT, fontWeight: 300 }}>
+        <Text class="text-ui-base leading-[18px] text-destructive" style={{ fontFamily: SHEET_FONT, fontWeight: "var(--font-weight-regular)" }}>
           {t(K.session.bootUntrusted)}
         </Text>
       </If>

@@ -46,7 +46,7 @@ Item {
         y: Theme.swLift
         width: parent.width - Theme.swMargin
         height: Theme.swHeight
-        radius: 17
+        radius: 17 // tuned: track half-height (swHeight / 2)
         color: Theme.inset
         border.width: 1
         border.color: Theme.borderColor
@@ -59,7 +59,7 @@ Item {
         x: groupRoot.canvas.tabBaseX + groupRoot.slotFor(groupRoot.active) * (groupRoot.tabW + Theme.swGap)
         width: groupRoot.tabW
         height: Theme.swPill
-        radius: 13
+        radius: 13 // tuned: pill half-height (swPill / 2)
         color: Theme.card
         border.width: 1
         border.color: Theme.borderColor
@@ -119,7 +119,7 @@ Item {
             // 未选中 hover wash
             Rectangle {
                 anchors.fill: parent
-                radius: 13
+                radius: 13 // tuned: pill half-height
                 color: !tabItem.isActive && tabHover.hovered && !tabItem.isDragSource
                     ? Theme.hover : Theme.hoverOff
                 Behavior on color { ColorAnimation { duration: Theme.motionFast } }
@@ -140,7 +140,7 @@ Item {
             Rectangle {
                 id: bellFlash
                 anchors.fill: parent
-                radius: 13
+                radius: 13 // tuned: pill half-height
                 color: Theme.primary
                 opacity: 0
                 visible: false
@@ -213,7 +213,7 @@ Item {
 
             Row {
                 anchors.centerIn: parent
-                spacing: 5
+                spacing: 5 // tuned: pill icon-label gap
                 leftPadding: 9
                 rightPadding: 9
 
@@ -250,8 +250,8 @@ Item {
                     // 待答点占位时标题让宽（点 6 + 间距 5），不挤关闭钮
                     width: Math.min(implicitWidth, groupRoot.tabW - 44 - (tabItem.handle.waiting ? 11 : 0))
                     text: tabItem.handle.title
-                    font.pixelSize: 13
-                    font.weight: Font.Medium
+                    font.pixelSize: Theme.uiBase
+                    font.weight: Theme.weightMedium
                     color: tabItem.isActive ? Theme.foreground : Theme.mutedForeground
                     elide: Text.ElideRight
                     Behavior on color { ColorAnimation { duration: Theme.motionFast } }
@@ -267,7 +267,7 @@ Item {
                     anchors.verticalCenter: parent.verticalCenter
                     width: 6
                     height: 6
-                    radius: 3
+                    radius: 3 // tuned: waiting-dot half-width
                     color: Theme.warn
                     Accessible.ignored: true
                     HoverHandler { id: waitingDotHover }
@@ -285,7 +285,7 @@ Item {
                 anchors.bottom: parent.bottom
                 anchors.left: parent.left
                 height: 2
-                radius: 1
+                radius: 1 // tuned: progress-bar half-height
                 visible: tabItem.handle.progressPercent >= 0
                     || tabItem.handle.progressError
                 width: tabItem.handle.progressError
@@ -299,7 +299,7 @@ Item {
             // 关闭按钮：hover 显形
             IconButton {
                 anchors.right: parent.right
-                anchors.rightMargin: 2
+                anchors.rightMargin: 2 // tuned: close-button pill inset
                 anchors.verticalCenter: parent.verticalCenter
                 width: 20
                 baseSize: 20

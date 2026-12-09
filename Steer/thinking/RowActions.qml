@@ -116,14 +116,14 @@ Item {
         objectName: "rowActionsButtons" // 测试/台架探针
         anchors.right: parent.right
         anchors.verticalCenter: parent.verticalCenter
-        spacing: 2
+        spacing: Theme.space1
         visible: !root.editing && (root.isUserRow || root.isTurnHead || root.isForkable)
 
         component ActionButton: ToolButton {
             id: toolBtn
             height: 24
             padding: 6
-            font.pixelSize: 12
+            font.pixelSize: Theme.uiSm
             activeFocusOnTab: true
             hoverEnabled: true
             // Basic 样式 ToolButton 仅 pressed 无 hover（issue_3）：补 hover wash，
@@ -220,14 +220,14 @@ Item {
         }
         active: root.editing
         sourceComponent: Column {
-            spacing: 2
+            spacing: Theme.space1
             Component.onCompleted: input.forceActiveFocus()
             TextArea {
                 id: input
                 width: parent.width
                 text: root.editText
                 wrapMode: TextArea.Wrap
-                font.pixelSize: 13
+                font.pixelSize: Theme.uiBase
                 activeFocusOnTab: true
                 Accessible.role: Accessible.EditableText
                 Accessible.name: qsTr("编辑用户消息")
@@ -241,7 +241,7 @@ Item {
                 }
             }
             Row {
-                spacing: 4
+                spacing: Theme.space2
                 Button {
                     id: submitBtn
                     Accessible.name: qsTr("提交编辑并重跑")

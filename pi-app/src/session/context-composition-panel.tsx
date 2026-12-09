@@ -133,10 +133,10 @@ function ContextHeadline(props: { sessionId: string; fallback: ContextUsageSnaps
   if (used === null) {
     return (
       <View class="flex-row items-baseline gap-1">
-        <MonoText testID="context-headline" class="text-[11px] text-muted-foreground">
+        <MonoText testID="context-headline" class="text-ui-xs text-muted-foreground">
           {`— / ${formatTokens(size)}`}
         </MonoText>
-        <Text testID="context-unknown" class="text-[10px] text-faint">
+        <Text testID="context-unknown" class="text-ui-2xs text-faint">
           {t(K.session.context.unknown)}
         </Text>
       </View>
@@ -145,11 +145,11 @@ function ContextHeadline(props: { sessionId: string; fallback: ContextUsageSnaps
   const ratio = measurement.percent !== null ? measurement.percent / 100 : size > 0 ? used / size : 0;
   return (
     <View class="flex-row items-baseline gap-1">
-      <MonoText testID="context-headline" class="text-[11px] text-muted-foreground">
+      <MonoText testID="context-headline" class="text-ui-xs text-muted-foreground">
         {`${formatTokens(used)} / ${formatTokens(size)} (${formatPercent(ratio)})`}
       </MonoText>
       <If when={measurement.usageTokens === 0}>
-        <Text testID="context-estimated" class="text-[10px] text-faint">
+        <Text testID="context-estimated" class="text-ui-2xs text-faint">
           {t(K.session.context.estimated)}
         </Text>
       </If>
@@ -181,7 +181,7 @@ export function ContextCompositionPanel(props: { sessionId: string }) {
   if (!data || !supported) {
     return (
       <View testID="context-composition" class="gap-2 p-3">
-        <Text testID="context-composition-empty" class="text-[11.5px] leading-[16px] text-faint">
+        <Text testID="context-composition-empty" class="text-ui-xs leading-[16px] text-faint">
           {t(K.session.context.unsupported)}
         </Text>
       </View>
@@ -202,8 +202,8 @@ export function ContextCompositionPanel(props: { sessionId: string }) {
       {/* 头条：标题 + phase 小标（只描述分解快照来源） | 单一测量源的读数 */}
       <View class="flex-row items-baseline justify-between gap-2">
         <View class="flex-row items-baseline gap-1.5">
-          <Text class="text-[12px] font-medium text-foreground">{t(K.session.context.title)}</Text>
-          <Text testID="context-phase" class="text-[10px] text-faint">
+          <Text class="text-ui-sm font-medium text-foreground">{t(K.session.context.title)}</Text>
+          <Text testID="context-phase" class="text-ui-2xs text-faint">
             {data.phase === "request" ? t(K.session.context.lastRequest) : t(K.session.context.preview)}
           </Text>
         </View>
@@ -212,7 +212,7 @@ export function ContextCompositionPanel(props: { sessionId: string }) {
       {/* 分段进度条：总宽 = used/size（组成快照测量）；测量未知时不画——
           不拿估算冑充总宽；已用部分按 chars 占比切段（单蓝色阶） */}
       <If when={used !== null && used > 0}>
-        <View class="h-1.5 w-full overflow-hidden rounded-full" style={{ background: token("track") }}>
+        <View class="h-1.5 w-full overflow-hidden rounded-(--radius-full)" style={{ background: token("track") }}>
           <View testID="context-bar" class="h-full flex-row overflow-hidden" style={{ width: `${Math.min(1, Math.max(0, usedRatio)) * 100}%` }}>
             <If
               when={hasBreakdown}
@@ -245,7 +245,7 @@ export function ContextCompositionPanel(props: { sessionId: string }) {
                   role={items.length > 0 ? "button" : undefined}
                   testID={`context-category-${row.id}`}
                   accessibilityState={items.length > 0 ? { expanded: open } : undefined}
-                  class="flex-row items-center gap-2 rounded px-1 py-1 hover:bg-hover active:opacity-70"
+                  class="flex-row items-center gap-2 rounded-(--radius-small) px-1 py-1 hover:bg-hover active:opacity-70"
                   onPress={items.length > 0 ? () => toggle(row.id) : undefined}
                 >
                   <span
@@ -253,16 +253,16 @@ export function ContextCompositionPanel(props: { sessionId: string }) {
                     style={{
                       width: 8,
                       height: 8,
-                      borderRadius: 2,
+                      borderRadius: "var(--radius-small)",
                       flexShrink: 0,
                       ...shadeStyle(rank, rows.length),
                       border: `1px solid ${token("line")}`,
                     }}
                   />
-                  <Text class="flex-1 text-[12px] text-foreground" style={{ numberOfLines: 1 }}>
+                  <Text class="flex-1 text-ui-sm text-foreground" style={{ numberOfLines: 1 }}>
                     {t(COARSE_LABEL_KEYS[row.id])}
                   </Text>
-                  <MonoText class="text-[11px] text-muted-foreground">{formatPercent(row.chars / totalChars)}</MonoText>
+                  <MonoText class="text-ui-xs text-muted-foreground">{formatPercent(row.chars / totalChars)}</MonoText>
                   <If when={items.length > 0}>
                     <span aria-hidden="true" style={{ transform: open ? "rotate(180deg)" : undefined, display: "inline-flex" }}>
                       <Glyph name="caret-down" size={8} tint={token("faint")} />
@@ -272,23 +272,23 @@ export function ContextCompositionPanel(props: { sessionId: string }) {
                 {/* 下钻：细类别 items（name + 估算 token），默认 8 条 + 再显示 N 项 */}
                 <If when={open && items.length > 0}>
                   <View testID={`context-items-${row.id}`} class="gap-0.5 py-0.5 pl-5">
-                    <Text class="text-[10px] text-faint">{t(K.session.context.estimated)}</Text>
+                    <Text class="text-ui-2xs text-faint">{t(K.session.context.estimated)}</Text>
                     {items.slice(0, visible).map((item, index) => (
                       <View key={`${item.name}:${index}`} class="flex-row items-baseline gap-2 px-1">
-                        <Text class="flex-1 text-[11px] text-muted-foreground" style={{ numberOfLines: 1 }}>
+                        <Text class="flex-1 text-ui-xs text-muted-foreground" style={{ numberOfLines: 1 }}>
                           {item.name}
                         </Text>
-                        <MonoText class="text-[10px] text-faint">{formatTokens(item.tokens)}</MonoText>
+                        <MonoText class="text-ui-2xs text-faint">{formatTokens(item.tokens)}</MonoText>
                       </View>
                     ))}
                     <If when={remaining > 0}>
                       <View
                         role="button"
                         testID={`context-more-${row.id}`}
-                        class="items-start rounded px-1 py-0.5 hover:bg-hover active:opacity-70"
+                        class="items-start rounded-(--radius-small) px-1 py-0.5 hover:bg-hover active:opacity-70"
                         onPress={() => showMore(row.id)}
                       >
-                        <Text class="text-[11px] text-muted-foreground">{t(K.session.context.showMore, { count: remaining })}</Text>
+                        <Text class="text-ui-xs text-muted-foreground">{t(K.session.context.showMore, { count: remaining })}</Text>
                       </View>
                     </If>
                   </View>
@@ -305,8 +305,8 @@ export function ContextCompositionPanel(props: { sessionId: string }) {
             <div className="h-px bg-line" />
           </If>
           <View testID="context-cache-hit" class="flex-row items-baseline justify-between gap-2 px-1">
-            <Text class="text-[11px] text-muted-foreground">{t(K.session.context.cacheHitRate)}</Text>
-            <MonoText class="text-[11px] text-muted-foreground">{formatPercent(hitRate ?? 0)}</MonoText>
+            <Text class="text-ui-xs text-muted-foreground">{t(K.session.context.cacheHitRate)}</Text>
+            <MonoText class="text-ui-xs text-muted-foreground">{formatPercent(hitRate ?? 0)}</MonoText>
           </View>
         </>
       </If>

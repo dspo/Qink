@@ -1,0 +1,20 @@
+{
+  "name": "@steer/theme",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/tokens.ts",
+    "./theme.css": "./theme.css",
+    "./assets/fonts/*": "./assets/fonts/*"
+  },
+  "devDependencies": {
+    "@types/bun": "1.4.5",
+    "typescript": "7.0.2"
+  },
+  "scripts": {
+    "test": "bun test",
+    "typecheck": "tsc --noEmit",
+    "generate": "bun scripts/generate.mjs"
+  },
+  "description": "设计语言唯一声明点：tokens.ts 单源生成 theme.css（Web 面）与 Steer/Theme.qml（QML 外壳），alignment 测试钉死产物与逐字值"
+}

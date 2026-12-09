@@ -348,7 +348,7 @@ function composerKeymap(onSubmit: (modifiers: SubmitModifiers) => void) {
  */
 const composerTheme = EditorView.theme({
   "&": {
-    fontSize: "14px",
+    fontSize: "var(--text-ui-lg)",
     fontFamily: "var(--sheet-font-mono)",
     maxHeight: "240px",
     minHeight: "48px",
@@ -357,7 +357,7 @@ const composerTheme = EditorView.theme({
     width: "100%",
   },
   ".cm-scroller": { overflowY: "auto", fontFamily: "inherit", lineHeight: "21px" },
-  ".cm-content": { padding: "4px 2px", caretColor: token("primary") },
+  ".cm-content": { padding: "var(--space-2) var(--space-1)", caretColor: token("primary") },
   ".cm-line": { padding: "0", "&::selection": { backgroundColor: token("brand") } },
   "&.cm-focused": { outline: "none" },
   ".cm-placeholder": { color: token("faint") },
@@ -368,8 +368,8 @@ const composerTheme = EditorView.theme({
     color: token("popover-foreground"),
     border: `1px solid ${token("border")}`,
     borderRadius: token("radius"),
-    boxShadow: `0 12px 32px ${token("shadow")}`,
-    padding: "4px",
+    boxShadow: "var(--elevation-2)",
+    padding: "var(--space-2)",
     overflow: "visible",
   },
   ".cm-tooltip.cm-tooltip-autocomplete > ul": {
@@ -383,9 +383,9 @@ const composerTheme = EditorView.theme({
   ".cm-tooltip.cm-tooltip-autocomplete > ul > li": {
     display: "flex",
     alignItems: "center",
-    gap: "10px",
-    padding: "6px 10px",
-    borderRadius: "6px",
+    gap: "var(--space-5)",
+    padding: "var(--space-3) var(--space-5)",
+    borderRadius: "var(--radius-small)",
     cursor: "pointer",
   },
   ".cm-tooltip.cm-tooltip-autocomplete > ul > li:hover": {
@@ -397,8 +397,8 @@ const composerTheme = EditorView.theme({
   },
   ".cm-tooltip.cm-tooltip-autocomplete > ul > completion-section": {
     display: "block",
-    padding: "6px 10px 5px",
-    fontSize: "11px",
+    padding: "var(--space-3) var(--space-5) var(--space-2)",
+    fontSize: "var(--text-ui-xs)",
     fontWeight: "600",
     letterSpacing: "0.06em",
     color: token("faint"),
@@ -407,7 +407,7 @@ const composerTheme = EditorView.theme({
   ".cm-completionLabel": {
     flex: "0 0 auto",
     fontFamily: "var(--sheet-font-mono)",
-    fontSize: "12.5px",
+    fontSize: "var(--text-ui-sm)",
   },
   ".cm-completionMatchedText": { color: token("brand"), fontWeight: "600", textDecoration: "none" },
   ".cm-completionDetail": {
@@ -415,7 +415,7 @@ const composerTheme = EditorView.theme({
     flex: "1 1 auto",
     minWidth: "0",
     fontStyle: "normal",
-    fontSize: "12px",
+    fontSize: "var(--text-ui-sm)",
     color: token("faint"),
     overflow: "hidden",
     textOverflow: "ellipsis",
@@ -427,7 +427,7 @@ const composerTheme = EditorView.theme({
     color: token("popover-foreground"),
     border: `1px solid ${token("border")}`,
     borderRadius: token("radius"),
-    boxShadow: `0 12px 32px ${token("shadow")}`,
+    boxShadow: "var(--elevation-2)",
     padding: "0",
     whiteSpace: "normal",
   },
@@ -439,26 +439,26 @@ const composerTheme = EditorView.theme({
   ".steer-cmd-info": {
     display: "flex",
     flexDirection: "column",
-    gap: "8px",
-    padding: "10px 12px",
-    fontSize: "12px",
+    gap: "var(--space-4)",
+    padding: "var(--space-5) var(--space-6)",
+    fontSize: "var(--text-ui-sm)",
     lineHeight: "1.65",
   },
   ".steer-cmd-info-title": {
     fontFamily: "var(--sheet-font-mono)",
-    fontSize: "12.5px",
+    fontSize: "var(--text-ui-sm)",
     fontWeight: "600",
     color: token("popover-foreground"),
   },
   ".steer-cmd-info-desc": {
-    fontSize: "12px",
+    fontSize: "var(--text-ui-sm)",
     color: token("muted-foreground"),
     whiteSpace: "pre-line",
   },
   ".steer-cmd-info-hint": {
     borderTop: `1px solid ${token("line")}`,
-    paddingTop: "8px",
-    fontSize: "11px",
+    paddingTop: "var(--space-4)",
+    fontSize: "var(--text-ui-xs)",
     color: token("faint"),
   },
   ".cm-tooltip.cm-tooltip-autocomplete > ul > li[aria-selected] .steer-cmd-icon": {

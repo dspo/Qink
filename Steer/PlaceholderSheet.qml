@@ -12,7 +12,7 @@ Item {
 
     Column {
         anchors.centerIn: parent
-        spacing: 10
+        spacing: Theme.space5
 
         Glyph {
             anchors.horizontalCenter: parent.horizontalCenter
@@ -24,22 +24,22 @@ Item {
         Text {
             anchors.horizontalCenter: parent.horizontalCenter
             text: root.handle.title
-            font.pixelSize: 15
-            font.weight: Font.DemiBold
+            font.pixelSize: Theme.uiLg
+            font.weight: Theme.weightSemibold
             color: Theme.foreground
         }
 
         Text {
             anchors.horizontalCenter: parent.horizontalCenter
             text: qsTr("该类型的页面尚未实现")
-            font.pixelSize: 12
+            font.pixelSize: Theme.uiSm
             color: Theme.mutedForeground
         }
 
         Text {
             anchors.horizontalCenter: parent.horizontalCenter
             text: root.sheetId
-            font.pixelSize: 11
+            font.pixelSize: Theme.uiXs
             font.family: Theme.monoFont
             color: Theme.faint
         }

@@ -41,7 +41,7 @@ Menu {
 
     background: Rectangle {
         anchors.fill: parent
-        radius: 12
+        radius: Theme.radiusCard
         color: Theme.popover
         border.color: Theme.borderColor
         border.width: 1

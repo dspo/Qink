@@ -49,7 +49,7 @@ Item {
         Row {
             anchors.verticalCenter: parent.verticalCenter
             x: 8
-            spacing: 2
+            spacing: Theme.space1
 
             IconButton {
                 baseSize: 26
@@ -77,14 +77,14 @@ Item {
             id: addressBar
             anchors.verticalCenter: parent.verticalCenter
             anchors.left: parent.left
-            anchors.leftMargin: 92
+            anchors.leftMargin: 92 // tuned: traffic-light clearance
             anchors.right: parent.right
-            anchors.rightMargin: 8
+            anchors.rightMargin: Theme.space4
             height: 26
-            radius: 8
+            radius: Theme.radiusControl
             color: Theme.background
             border.width: 1
-            border.color: address.activeFocus ? Theme.ring : Theme.borderColor
+            border.color: address.activeFocus ? Theme.primary : Theme.borderColor
 
             // AI 模式 chip（地址栏左缘，Chrome omnibox AI Mode 同位语义）：
             // toggle + tooltip；选中态关键词回车走 Google AI Mode（Omnibox
@@ -94,17 +94,17 @@ Item {
                 id: aiChip
                 objectName: "aiModeChip"
                 anchors.left: parent.left
-                anchors.leftMargin: 3
+                anchors.leftMargin: Theme.space1
                 anchors.verticalCenter: parent.verticalCenter
                 width: 20
                 height: 20
-                radius: 6
+                radius: Theme.radiusSmall
                 // 未选中态照 IconButton 习语 hover↔hoverOff（同 RGB alpha 0
                 // 端点，避 ColorAnimation 插黑伪影）；选中态 brandTint 常显
                 color: root.aiMode ? Theme.brandTint
                     : chipHover.hovered ? Theme.hover : Theme.hoverOff
                 border.width: aiChip.activeFocus ? 1 : 0
-                border.color: Theme.ring
+                border.color: Theme.primary
                 // 按压反馈（issue_3）：TapHandler.pressed 降透明度，不碰布局
                 opacity: chipTap.pressed ? 0.7 : 1
                 Behavior on color { ColorAnimation { duration: Theme.motionFast } }
@@ -145,12 +145,12 @@ Item {
                 id: address
                 objectName: "addressInput"
                 anchors.left: aiChip.right
-                anchors.leftMargin: 4
+                anchors.leftMargin: Theme.space2
                 anchors.right: parent.right
-                anchors.rightMargin: 8
+                anchors.rightMargin: Theme.space4
                 anchors.top: parent.top
                 anchors.bottom: parent.bottom
-                font.pixelSize: 12
+                font.pixelSize: Theme.uiSm
                 color: Theme.foreground
                 clip: true
                 text: root.currentUrl
@@ -169,7 +169,7 @@ Item {
                     visible: address.text === ""
                     anchors.verticalCenter: parent.verticalCenter
                     text: root.aiMode ? qsTr("向 Google AI 模式提问") : qsTr("输入地址或搜索")
-                    font.pixelSize: 12
+                    font.pixelSize: Theme.uiSm
                     color: Theme.faint
                 }
             }
@@ -196,6 +196,8 @@ Item {
     WebEngineView {
         id: webView
         objectName: "browserWebView"
+        // 底色随宿主主题：页面加载期不闪白
+        backgroundColor: Theme.background
         // 浏览器专用 profile（issue_13）：Chrome 兼容别名 + window.chrome
         // 存在性 shim 的身份边界；Chromium 引导前置也在其 onCompleted
         //（绑定求值先于视图 componentComplete，浏览器先开也可靠）。

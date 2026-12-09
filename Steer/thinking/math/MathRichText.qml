@@ -30,7 +30,7 @@ TextEdit {
     selectByKeyboard: true
     textFormat: TextEdit.RichText
     wrapMode: TextEdit.Wrap
-    color: "#e8e8ea"
+    color: Theme.foreground
     font.pixelSize: Math.round(bodySize)
     onLinkActivated: (link) => Qt.openUrlExternally(link)
 

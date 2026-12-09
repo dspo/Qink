@@ -26,16 +26,16 @@ function DialogButton(props: { testID: string; label: string; primary?: boolean;
       accessibilityLabel={props.label}
       class={
         props.primary
-          ? "h-7 items-center justify-center rounded-lg bg-primary px-3 hover:bg-primary/90 active:opacity-80"
-          : "h-7 items-center justify-center rounded-lg border border-line px-3 hover:bg-hover active:opacity-70"
+          ? "h-7 items-center justify-center rounded-(--radius-control) bg-primary px-3 hover:bg-primary/90 active:opacity-80"
+          : "h-7 items-center justify-center rounded-(--radius-control) border border-line px-3 hover:bg-hover active:opacity-70"
       }
       onPress={props.onPress}
     >
       <Text
         class={
           props.primary
-            ? "text-[11.5px] font-medium text-primary-foreground"
-            : "text-[11.5px] font-medium text-foreground"
+            ? "text-ui-xs font-medium text-primary-foreground"
+            : "text-ui-xs font-medium text-foreground"
         }
       >
         {props.label}
@@ -90,13 +90,13 @@ export function ElicitationDialog(props: { sessionId: string }) {
       testID="session-elicitation"
       open={!!pending()}
       animation="fade"
-      class="m-auto w-[520px] gap-4 rounded-xl border border-border bg-card p-5"
+      class="m-auto w-[520px] gap-4 rounded-(--radius-card) border border-border bg-card p-5"
       style={{ boxShadow: shadowDialog() }}
       backdropClass="bg-scrim"
       onCancel={close}
     >
-      <Text class="text-[14px] font-semibold text-foreground">{t(K.session.elicitationTitle)}</Text>
-      <Text class="text-[12px] leading-[18px] text-muted-foreground">
+      <Text class="text-ui-lg font-semibold text-foreground">{t(K.session.elicitationTitle)}</Text>
+      <Text class="text-ui-sm leading-[18px] text-muted-foreground">
         {(() => {
           const req = request();
           if (!req) return "";
@@ -126,16 +126,16 @@ export function ElicitationDialog(props: { sessionId: string }) {
         </View>
       </If>
       <If when={method() === "select"}>
-        <View style={{ gap: 2 }}>
+        <View style={{ gap: "var(--space-1)" }}>
           {options().map((option) => (
             <View
               key={option}
               role="button"
               testID={`elicit-option-${option}`}
-              class={draft.value === option ? "rounded-lg bg-accent px-2.5 py-1.5 active:opacity-70" : "rounded-lg px-2.5 py-1.5 hover:bg-hover active:opacity-70"}
+              class={draft.value === option ? "rounded-(--radius-control) bg-accent px-2.5 py-1.5 active:opacity-70" : "rounded-(--radius-control) px-2.5 py-1.5 hover:bg-hover active:opacity-70"}
               onPress={() => (draft.value = option)}
             >
-              <Text class="text-[12px] text-foreground">{option}</Text>
+              <Text class="text-ui-sm text-foreground">{option}</Text>
             </View>
           ))}
         </View>
@@ -152,14 +152,14 @@ export function ElicitationDialog(props: { sessionId: string }) {
           })()}
           style={{
             minHeight: method() === "editor" ? 120 : 34,
-            paddingHorizontal: 10,
-            fontSize: 13,
+            paddingHorizontal: "var(--space-5)",
+            fontSize: "var(--text-ui-base)",
             color: token("foreground"),
             placeholderColor: token("faint"),
             caretColor: token("primary"),
             borderWidth: 1,
             borderColor: token("border"),
-            borderRadius: 8,
+            borderRadius: "var(--radius-control)",
             backgroundColor: token("background"),
           }}
         />

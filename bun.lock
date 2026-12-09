@@ -16,7 +16,11 @@
     "codespace-app": {
       "name": "@steer/codespace-app",
       "dependencies": {
+        "@radix-ui/react-dropdown-menu": "2.2.1",
         "@steer/editor": "workspace:*",
+        "@steer/icons": "workspace:*",
+        "@steer/theme": "workspace:*",
+        "@steer/ui": "workspace:*",
         "@steer/web-sdk": "workspace:*",
         "react": "19.3.1",
         "react-dom": "19.3.1",
@@ -75,6 +79,18 @@
         "typescript": "7.0.2",
       },
     },
+    "icons": {
+      "name": "@steer/icons",
+      "devDependencies": {
+        "@types/bun": "1.4.5",
+        "@types/react": "19.3.3",
+        "react": "19.3.1",
+        "typescript": "7.0.2",
+      },
+      "peerDependencies": {
+        "react": "19.3.1",
+      },
+    },
     "markdown": {
       "name": "@steer/markdown",
       "dependencies": {
@@ -111,8 +127,11 @@
         "@radix-ui/react-dropdown-menu": "2.2.1",
         "@radix-ui/react-popover": "1.3.1",
         "@steer/editor": "workspace:*",
+        "@steer/icons": "workspace:*",
         "@steer/markdown": "workspace:*",
         "@steer/pi-contracts": "workspace:*",
+        "@steer/theme": "workspace:*",
+        "@steer/ui": "workspace:*",
         "@steer/web-sdk": "workspace:*",
         "react": "19.3.1",
         "react-dom": "19.3.1",
@@ -146,6 +165,39 @@
     },
     "pty": {
       "name": "@steer/pty",
+    },
+    "theme": {
+      "name": "@steer/theme",
+      "devDependencies": {
+        "@types/bun": "1.4.5",
+        "typescript": "7.0.2",
+      },
+    },
+    "ui": {
+      "name": "@steer/ui",
+      "dependencies": {
+        "@steer/icons": "workspace:*",
+      },
+      "devDependencies": {
+        "@happy-dom/global-registrator": "21.0.4",
+        "@preact/signals-react": "3.12.0",
+        "@radix-ui/react-dropdown-menu": "2.2.1",
+        "@radix-ui/react-popover": "1.3.1",
+        "@testing-library/react": "16.3.3",
+        "@types/bun": "1.4.5",
+        "@types/react": "19.3.3",
+        "@types/react-dom": "19.3.0",
+        "react": "19.3.1",
+        "react-dom": "19.3.1",
+        "typescript": "7.0.2",
+      },
+      "peerDependencies": {
+        "@preact/signals-react": "3.12.0",
+        "@radix-ui/react-dropdown-menu": "2.2.1",
+        "@radix-ui/react-popover": "1.3.1",
+        "react": "19.3.1",
+        "react-dom": "19.3.1",
+      },
     },
   },
   "packages": {
@@ -507,6 +559,8 @@
 
     "@steer/editor": ["@steer/editor@workspace:editor"],
 
+    "@steer/icons": ["@steer/icons@workspace:icons"],
+
     "@steer/markdown": ["@steer/markdown@workspace:markdown"],
 
     "@steer/pi-app": ["@steer/pi-app@workspace:pi-app"],
@@ -520,6 +574,10 @@
     "@steer/pty": ["@steer/pty@workspace:pty"],
 
     "@steer/sidecar-sdk": ["@steer/sidecar-sdk@workspace:framework/sidecar-sdk"],
+
+    "@steer/theme": ["@steer/theme@workspace:theme"],
+
+    "@steer/ui": ["@steer/ui@workspace:ui"],
 
     "@steer/web-sdk": ["@steer/web-sdk@workspace:framework/web-sdk"],
 

@@ -217,14 +217,14 @@ describe("思考块", () => {
     expect(body.textContent).toContain("列表项");
   });
 
-  test("思考行内代码与斜体轻字重协调：同字号、斜体、300，无芯片 chrome（不撑破行高）", async () => {
+  test("思考行内代码与斜体基调协调：同字号、斜体、regular，无芯片 chrome（不撑破行高）", async () => {
     const { bridge, page } = await mount();
     pushThinking(bridge, "先想一想\n再看 `code` 段");
     const code = page.queryByTestId("thinking-body")!.querySelector("code") as HTMLElement;
     // happy-dom 的 CSSStyleDeclaration 会丢部分值，断言 style 属性串本身
     const style = code.getAttribute("style") ?? "";
     expect(style).toContain("font-style:italic");
-    expect(style).toContain("font-weight:300");
+    expect(style).toContain("font-weight:var(--font-weight-regular)");
     expect(style).toContain("font-size:1em");
     expect(style).toContain("border-width:0px");
     expect(style).toContain("background-color:transparent");

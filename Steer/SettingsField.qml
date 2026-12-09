@@ -25,7 +25,7 @@ Column {
     readonly property string fieldDescription: fieldRoot.field.description !== undefined
         ? String(fieldRoot.field.description) : ""
 
-    spacing: 6
+    spacing: Theme.space3
 
     // 提交单字段补丁（set 内部整体校验 + read-modify-write 保留未知键 + 原子落盘）
     function commit(v) {
@@ -81,24 +81,24 @@ Column {
             id: labelCol
             anchors.left: parent.left
             anchors.right: compactLoader.visible ? compactLoader.left : parent.right
-            anchors.rightMargin: compactLoader.visible ? 12 : 0
+            anchors.rightMargin: compactLoader.visible ? Theme.space6 : 0
             anchors.verticalCenter: parent.verticalCenter
-            spacing: 2
+            spacing: Theme.space1
 
             // 标签行对读屏忽略（评审 th_DDFDZ5）：名称/描述由各控件的
             // Accessible.name/description 承载，避免重复播报
             Text {
                 Accessible.ignored: true
                 text: String(fieldRoot.field.label)
-                font.pixelSize: 13
-                font.weight: Font.Medium
+                font.pixelSize: Theme.uiBase
+                font.weight: Theme.weightMedium
                 color: Theme.foreground
             }
             Text {
                 Accessible.ignored: true
                 visible: fieldRoot.fieldDescription !== ""
                 text: fieldRoot.fieldDescription
-                font.pixelSize: 11
+                font.pixelSize: Theme.uiXs
                 color: Theme.faint
                 wrapMode: Text.WordWrap
                 width: labelCol.width
@@ -164,7 +164,7 @@ Column {
                 Accessible.ignored: true // 纯装饰（th_DDFDZ5）
                 implicitWidth: 36
                 implicitHeight: 20
-                radius: 10
+                radius: Theme.radiusFull
                 color: sw.checked ? Theme.primary : Theme.track
                 border.width: 1
                 border.color: sw.checked ? Theme.primary : Theme.borderColor
@@ -176,7 +176,7 @@ Column {
                     anchors.verticalCenter: parent.verticalCenter
                     width: 16
                     height: 16
-                    radius: 8
+                    radius: Theme.radiusFull
                     color: Theme.card
                     border.width: 1
                     border.color: Theme.borderColor
@@ -199,7 +199,7 @@ Column {
             model: fieldRoot.field.enumValues
             textRole: "label"
             valueRole: "value"
-            font.pixelSize: 12
+            font.pixelSize: Theme.uiSm
             implicitWidth: 160
 
             palette.window: Theme.popover
@@ -233,7 +233,7 @@ Column {
                 radius: Theme.radiusControl
                 color: Theme.background
                 border.width: 1
-                border.color: combo.visualFocus ? Theme.ring : Theme.borderColor
+                border.color: combo.visualFocus ? Theme.primary : Theme.borderColor
             }
             indicator: Glyph {
                 Accessible.ignored: true // 纯装饰箭头（th_DDFDZ5）
@@ -257,7 +257,7 @@ Column {
             Accessible.description: fieldRoot.fieldDescription
             from: fieldRoot.field.min !== undefined ? Number(fieldRoot.field.min) : 0
             to: fieldRoot.field.max !== undefined ? Number(fieldRoot.field.max) : 100
-            font.pixelSize: 12
+            font.pixelSize: Theme.uiSm
             implicitWidth: 120
 
             palette.base: Theme.background
@@ -285,7 +285,7 @@ Column {
                 radius: Theme.radiusControl
                 color: Theme.background
                 border.width: 1
-                border.color: spin.visualFocus ? Theme.ring : Theme.borderColor
+                border.color: spin.visualFocus ? Theme.primary : Theme.borderColor
             }
         }
     }
@@ -299,7 +299,7 @@ Column {
             objectName: "settingsControl." + fieldRoot.appId + "." + fieldRoot.fieldKey
             Accessible.name: String(fieldRoot.field.label)
             Accessible.description: fieldRoot.fieldDescription
-            font.pixelSize: 13
+            font.pixelSize: Theme.uiBase
             implicitWidth: 200
             selectByMouse: true
             color: Theme.foreground
@@ -328,7 +328,7 @@ Column {
                 radius: Theme.radiusControl
                 color: Theme.background
                 border.width: 1
-                border.color: tf.activeFocus ? Theme.ring : Theme.borderColor
+                border.color: tf.activeFocus ? Theme.primary : Theme.borderColor
             }
         }
     }
@@ -343,7 +343,7 @@ Column {
             // 「禁用的扩展」再逐项听选项名（th_DDFDZ5）
             Accessible.role: Accessible.Grouping
             Accessible.name: String(fieldRoot.field.label)
-            spacing: 4
+            spacing: Theme.space2
 
             Repeater {
                 model: fieldRoot.field.enumValues
@@ -358,8 +358,8 @@ Column {
                     // 描述取字段 description（th_DDFDZ5）
                     Accessible.name: String(box.modelData.label)
                     Accessible.description: fieldRoot.fieldDescription
-                    font.pixelSize: 12
-                    spacing: 8
+                    font.pixelSize: Theme.uiSm
+                    spacing: Theme.space4
                     padding: 0
 
                     Binding {
@@ -386,7 +386,7 @@ Column {
                         Accessible.ignored: true // 纯装饰（th_DDFDZ5）
                         implicitWidth: 16
                         implicitHeight: 16
-                        radius: 4
+                        radius: Theme.radiusSmall
                         color: box.checked ? Theme.primary : Theme.background
                         border.width: 1
                         border.color: box.checked ? Theme.primary : Theme.borderColor

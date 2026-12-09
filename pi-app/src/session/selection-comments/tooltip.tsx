@@ -186,18 +186,18 @@ function SelectionToolbar(props: {
     <View
       ref={barRef}
       testID="selection-toolbar"
-      class="fixed z-50 flex-row items-center overflow-hidden rounded-lg border bg-popover"
+      class="fixed z-50 flex-row items-center overflow-hidden rounded-(--radius-control) border bg-popover"
       style={{
         left: -9999,
         top: -9999,
         width: "max-content",
         maxWidth: Math.min(TOOLBAR_MAX_WIDTH, (typeof window === "undefined" ? TOOLBAR_MAX_WIDTH : window.innerWidth) - 24),
         borderColor: token("line"),
-        boxShadow: "var(--shadow)",
+        boxShadow: "var(--elevation-2)",
       }}
     >
       {props.limit === "single" ? (
-        <Text testID="selection-toolbar-warning" class="text-[11px] leading-[16px] text-warn" style={{ padding: "6px 10px" }}>
+        <Text testID="selection-toolbar-warning" class="text-ui-xs leading-[16px] text-warn" style={{ padding: "var(--space-3) var(--space-5)" }}>
           {t(K.selections.limitSingle)}
         </Text>
       ) : null}
@@ -208,11 +208,11 @@ function SelectionToolbar(props: {
           accessibilityLabel={t(K.selections.annotate)}
           tooltip={t(K.selections.annotate)}
           class="flex-row items-center hover:bg-hover active:opacity-70"
-          style={{ gap: 4, padding: "6px 10px" }}
+          style={{ gap: "var(--space-2)", padding: "var(--space-3) var(--space-5)" }}
           onPress={props.onAnnotate}
         >
           <Glyph name="chat" size={12} tint={token("muted-foreground")} />
-          <Text class="text-[12px] text-foreground">{t(K.selections.annotate)}</Text>
+          <Text class="text-ui-sm text-foreground">{t(K.selections.annotate)}</Text>
         </View>
       ) : null}
       {props.onAnnotate || props.limit === "single" ? (
@@ -224,11 +224,11 @@ function SelectionToolbar(props: {
         accessibilityLabel={copied ? t(K.session.copied) : t(K.selections.copy)}
         tooltip={copied ? t(K.session.copied) : t(K.selections.copy)}
         class="flex-row items-center hover:bg-hover active:opacity-70"
-        style={{ gap: 4, padding: "6px 10px" }}
+        style={{ gap: "var(--space-2)", padding: "var(--space-3) var(--space-5)" }}
         onPress={copy}
       >
         <Glyph name={copied ? "check" : "copy"} size={12} tint={copied ? token("up") : token("muted-foreground")} />
-        <Text class="text-[12px] text-foreground">{t(K.selections.copy)}</Text>
+        <Text class="text-ui-sm text-foreground">{t(K.selections.copy)}</Text>
       </View>
     </View>,
     document.body,

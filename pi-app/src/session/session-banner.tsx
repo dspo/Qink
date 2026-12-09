@@ -60,11 +60,11 @@ function basenames(paths: string[]): string {
  *  body 允许换行（警告逐条一行），pre-line 才不吃掉 \n */
 function BannerSection(props: { label: string; body: string }) {
   return (
-    <View style={{ gap: 2 }}>
-      <Text class="text-[13px] leading-[18px] text-muted-foreground" style={{ fontFamily: SHEET_FONT }}>
+    <View style={{ gap: "var(--space-1)" }}>
+      <Text class="text-ui-base leading-[18px] text-muted-foreground" style={{ fontFamily: SHEET_FONT }}>
         {props.label}
       </Text>
-      <Text class="text-[13px] leading-[18px] text-faint" style={{ fontFamily: SHEET_FONT, fontWeight: 300, whiteSpace: "pre-line" }}>
+      <Text class="text-ui-base leading-[18px] text-faint" style={{ fontFamily: SHEET_FONT, fontWeight: "var(--font-weight-regular)", whiteSpace: "pre-line" }}>
         {props.body}
       </Text>
     </View>
@@ -88,13 +88,13 @@ function BannerWarningsSection(props: {
   const open = sectionOpen(props.sessionId, "warnings", props.editable);
   const toggle = () => toggleSection(props.sessionId, "warnings", props.editable);
   return (
-    <View style={{ gap: 2 }}>
+    <View style={{ gap: "var(--space-1)" }}>
       <CollapsibleSectionHead testID="banner-warnings-head" label={label} open={open} onPress={toggle} />
       <If when={open}>
         <Text
           testID="banner-warnings-body"
-          class="text-[13px] leading-[18px] text-faint"
-          style={{ fontFamily: SHEET_FONT, fontWeight: 300, whiteSpace: "pre-line" }}
+          class="text-ui-base leading-[18px] text-faint"
+          style={{ fontFamily: SHEET_FONT, fontWeight: "var(--font-weight-regular)", whiteSpace: "pre-line" }}
         >
           {props.warnings
             .map((warning) => (warning.path ? `${warning.path}\n${warning.message}` : warning.message))
@@ -158,26 +158,26 @@ export function SessionBanner(props: { sessionId: string; banner?: () => undefin
     return parts.join(" · ");
   };
   return (
-    <View testID="session-banner" style={{ gap: 4, paddingBottom: 6, userSelect: "text" }}>
+    <View testID="session-banner" style={{ gap: "var(--space-2)", paddingBottom: "var(--space-3)", userSelect: "text" }}>
       <View
         role={expandable() ? "button" : undefined}
         testID="session-banner-toggle"
         accessibilityLabel={summary()}
         tooltip={summary()}
-        class={expandable() ? "flex-row items-center gap-2 rounded-md px-0.5 py-1 hover:bg-hover active:opacity-70 focus-visible:bg-hover" : "flex-row items-center gap-2 rounded-md px-0.5 py-1"}
+        class={expandable() ? "flex-row items-center gap-2 rounded-(--radius-small) px-0.5 py-1 hover:bg-hover active:opacity-70 focus-visible:bg-hover" : "flex-row items-center gap-2 rounded-(--radius-small) px-0.5 py-1"}
         onPress={expandable() ? () => toggle(props.sessionId) : undefined}
       >
         <If when={!!model()}>
           {() => (
-            <Text class="text-[13px] leading-[18px] font-medium text-foreground" style={{ fontFamily: SHEET_FONT }}>
+            <Text class="text-ui-base leading-[18px] font-medium text-foreground" style={{ fontFamily: SHEET_FONT }}>
               {model()!.id || model()!.name}
             </Text>
           )}
         </If>
         <If when={!!thinking() && thinking() !== "off"}>
           <>
-            <Text class="text-[13px] leading-[18px] text-faint">·</Text>
-            <Text class="text-[13px] leading-[18px] text-muted-foreground" style={{ fontFamily: SHEET_FONT }}>
+            <Text class="text-ui-base leading-[18px] text-faint">·</Text>
+            <Text class="text-ui-base leading-[18px] text-muted-foreground" style={{ fontFamily: SHEET_FONT }}>
               {`thinking ${thinking()}`}
             </Text>
           </>
@@ -185,7 +185,7 @@ export function SessionBanner(props: { sessionId: string; banner?: () => undefin
         <View style={{ flex: 1 }} />
         {/* 已装载计数（`pi <version>` 前缀仍不画，见文件头） */}
         <If when={!!counts()}>
-          <Text class="text-[13px] leading-[18px] text-faint" style={{ fontFamily: SHEET_FONT, numberOfLines: 1 }}>
+          <Text class="text-ui-base leading-[18px] text-faint" style={{ fontFamily: SHEET_FONT, numberOfLines: 1 }}>
             {counts()}
           </Text>
         </If>
@@ -204,13 +204,13 @@ export function SessionBanner(props: { sessionId: string; banner?: () => undefin
             const warnings = bootNow?.skillWarnings ?? [];
             const editableNow = loadout()?.editable === true;
             return (
-              <View testID="session-banner-detail" style={{ gap: 8, paddingLeft: 12 }}>
+              <View testID="session-banner-detail" style={{ gap: "var(--space-4)", paddingLeft: "var(--space-6)" }}>
                 <LoadoutEditorFaces sessionId={props.sessionId} faces={faces} editable={editableNow} />
                 <If when={warnings.length > 0}>
                   <BannerWarningsSection sessionId={props.sessionId} editable={editableNow} warnings={warnings} />
                 </If>
                 <If when={bootNow && !bootNow.trusted}>
-                  <Text class="text-[13px] leading-[18px] text-destructive" style={{ fontFamily: SHEET_FONT, fontWeight: 300 }}>
+                  <Text class="text-ui-base leading-[18px] text-destructive" style={{ fontFamily: SHEET_FONT, fontWeight: "var(--font-weight-regular)" }}>
                     {t(K.session.bootUntrusted)}
                   </Text>
                 </If>
@@ -219,7 +219,7 @@ export function SessionBanner(props: { sessionId: string; banner?: () => undefin
           }
           const bootNow = boot()!;
           return (
-            <View testID="session-banner-detail" style={{ gap: 8, paddingLeft: 12 }}>
+            <View testID="session-banner-detail" style={{ gap: "var(--space-4)", paddingLeft: "var(--space-6)" }}>
               <If when={bootNow.contextFiles.length > 0}>
                 <BannerSection
                   label={t(K.banner.context)}
@@ -241,7 +241,7 @@ export function SessionBanner(props: { sessionId: string; banner?: () => undefin
                 <BannerSection label={t(K.banner.extensions, { count: extensions().length })} body={extensions().join(" · ")} />
               </If>
               <If when={!bootNow.trusted}>
-                <Text class="text-[13px] leading-[18px] text-destructive" style={{ fontFamily: SHEET_FONT, fontWeight: 300 }}>
+                <Text class="text-ui-base leading-[18px] text-destructive" style={{ fontFamily: SHEET_FONT, fontWeight: "var(--font-weight-regular)" }}>
                   {t(K.session.bootUntrusted)}
                 </Text>
               </If>

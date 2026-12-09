@@ -10,6 +10,8 @@
  *   katex.js / shiki.js / mermaid.js   固定名的重依赖 chunk
  *   chunk-*.js            rolldown 的拆分（含 mermaid 预拆图型的 facade，
  *                         文件名已剥哈希）与运行时胶水
+ *   *.woff2 / *.ttf       bundled font assets (css url() from @steer/theme,
+ *                         fixed-name at the dist root)
  * 清单本身落在 script/dist-manifest.json；内容变化时跑
  * `bun run build && node script/check-dist.mjs --write` 重新生成后 review。
  */
@@ -23,9 +25,12 @@ const manifestPath = join(root, "script", "dist-manifest.json");
 
 const NAME_RULES = [
   /^index\.html$/,
-  // 随包字体（公共目录原样拷贝，名字固定）与它的许可证
-  /^fonts\/[A-Za-z-]+\.woff2$/,
-  /^fonts\/OFL\.txt$/,
+  // Bundled fonts enter via css url() from @steer/theme/assets/fonts; the
+  // vite assetFileNames convention keeps them fixed-name at the dist root.
+  // License text travels at the app level (CMake qrc/bundle/install), not
+  // in the web dist.
+  /^[A-Za-z0-9-]+\.woff2$/,
+  /^[A-Za-z0-9-]+\.ttf$/,
   /^app\.js$/,
   /^app\.css$/,
   /^(katex|shiki|mermaid)\.js$/,

@@ -63,14 +63,14 @@ Item {
             width: parent.width
             height: visible ? 32 : 0
             placeholderText: qsTr("搜索模型")
-            font.pixelSize: 14
+            font.pixelSize: Theme.uiLg
             Accessible.role: Accessible.EditableText
             Accessible.name: qsTr("搜索模型")
             onTextChanged: root.filter = text
             background: Rectangle {
                 color: Theme.inset
                 radius: Theme.radiusControl
-                border.color: search.activeFocus ? Theme.ring : Theme.borderColor
+                border.color: search.activeFocus ? Theme.primary : Theme.borderColor
             }
         }
 
@@ -78,22 +78,22 @@ Item {
         Column {
             visible: root.models.length === 0
             width: parent.width
-            spacing: 8
+            spacing: Theme.space4
 
             Item { width: 1; height: 16 }
             Label {
                 width: parent.width
                 horizontalAlignment: Text.AlignHCenter
                 text: qsTr("没有可用模型")
-                font.pixelSize: 13
-                font.weight: Font.DemiBold
+                font.pixelSize: Theme.uiBase
+                font.weight: Theme.weightSemibold
                 color: Theme.foreground
             }
             Label {
                 width: parent.width
                 horizontalAlignment: Text.AlignHCenter
                 text: qsTr("未找到 Pi 模型配置（~/.pi/agent/models.json）。\n安装并登录 Pi 后重开本会话即可看到模型清单。")
-                font.pixelSize: 11
+                font.pixelSize: Theme.uiXs
                 color: Theme.mutedForeground
                 wrapMode: Text.WordWrap
             }
@@ -109,7 +109,7 @@ Item {
 
             Column {
                 width: root.width
-                spacing: 2
+                spacing: Theme.space1
 
                 Repeater {
                     model: root.groups
@@ -131,8 +131,8 @@ Item {
                             topPadding: 6
                             bottomPadding: 2
                             font {
-                                pixelSize: 10
-                                weight: Font.DemiBold
+                                pixelSize: Theme.ui2xs
+                                weight: Theme.weightSemibold
                                 letterSpacing: 0.4
                             }
                         }
@@ -159,7 +159,7 @@ Item {
 
                                 contentItem: Column {
                                     z: 1
-                                    spacing: 1
+                                    spacing: Theme.space1
                                     topPadding: 5
 
                                     Label {
@@ -167,8 +167,8 @@ Item {
 
                                         width: row.width - 70
                                         text: row.modelData.name
-                                        font.pixelSize: 14 // 原型 .pop-item fs-base
-                                        font.weight: row.isCurrent ? Font.DemiBold : Font.Normal
+                                        font.pixelSize: Theme.uiLg // 原型 .pop-item fs-base
+                                        font.weight: row.isCurrent ? Theme.weightSemibold : Theme.weightRegular
                                         color: row.isCurrent ? Theme.brand : Theme.foreground
                                         elide: Text.ElideRight
                                     }
@@ -177,7 +177,7 @@ Item {
                                         text: (row.modelData.reasoning === true ? qsTr("reasoning") + " · " : "")
                                               + qsTr("%1 tokens 上下文").arg(root.formatTokens(Number(row.modelData.contextWindow ?? 0)))
                                               + (row.modelData.hasKey === false ? " · " + qsTr("未配置凭据") : "")
-                                        font.pixelSize: 12 // 原型 .pd fs-sm
+                                        font.pixelSize: Theme.uiSm // 原型 .pd fs-sm
                                         color: Theme.mutedForeground
                                         elide: Text.ElideRight
                                         width: row.width - 60
@@ -189,13 +189,13 @@ Item {
                                     visible: row.isCurrent
                                     width: badgeText.width + 10
                                     height: 15
-                                    radius: 8
+                                    radius: Theme.radiusControl
                                     color: Theme.brandTint
                                     anchors {
                                         right: parent.right
-                                        rightMargin: 8
+                                        rightMargin: Theme.space4
                                         top: parent.top
-                                        topMargin: 4
+                                        topMargin: Theme.space2
                                     }
 
                                     Label {
@@ -205,8 +205,8 @@ Item {
                                         text: qsTr("当前")
                                         color: Theme.brand
                                         font {
-                                            pixelSize: 9
-                                            weight: Font.DemiBold
+                                            pixelSize: Theme.ui2xs
+                                            weight: Theme.weightSemibold
                                         }
                                     }
                                 }

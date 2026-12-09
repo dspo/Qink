@@ -22,14 +22,14 @@ Item {
         y: isBar ? spec.rect.y + Theme.swLift + Theme.swContentInset : 0
         width: 2
         height: 22
-        radius: 1
+        radius: 1 // tuned: drop-slot half-width
         color: Theme.brand
     }
 
     // 居中：整块内容区
     Rectangle {
         visible: overlay.canvasRef.dropSpec != null && overlay.canvasRef.dropSpec.mode === "center"
-        radius: 8
+        radius: Theme.radiusControl
         border.width: 2
         border.color: Theme.brand
         color: Theme.brandTint
@@ -42,7 +42,7 @@ Item {
     // 四向停靠：各半块
     Rectangle {
         visible: overlay.canvasRef.dropSpec != null && overlay.canvasRef.dropSpec.mode === "split"
-        radius: 8
+        radius: Theme.radiusControl
         border.width: 2
         border.color: Theme.brand
         color: Theme.brandTint
@@ -67,7 +67,7 @@ Item {
         visible: overlay.canvasRef.drag != null
         width: 144
         height: 26
-        radius: 13
+        radius: Theme.radiusFull
         color: Theme.card
         border.width: 1
         border.color: Theme.borderColor
@@ -77,7 +77,7 @@ Item {
 
         Row {
             anchors.centerIn: parent
-            spacing: 5
+            spacing: Theme.space2
             leftPadding: 9
             rightPadding: 9
 
@@ -109,8 +109,8 @@ Item {
                 anchors.verticalCenter: parent.verticalCenter
                 width: 110
                 text: ghost.ghostHandle.title
-                font.pixelSize: 13
-                font.weight: Font.Medium
+                font.pixelSize: Theme.uiBase
+                font.weight: Theme.weightMedium
                 color: Theme.foreground
                 elide: Text.ElideRight
             }

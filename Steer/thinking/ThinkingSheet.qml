@@ -294,7 +294,7 @@ Item {
             bottom: composer.top
             left: parent.left
             right: parent.right
-            bottomMargin: 8
+            bottomMargin: Theme.space4
         }
         annotationController: selector
         // I-402：queue 面板浮在转录下缘（锚 composer.top，向上生长）——面板
@@ -325,7 +325,7 @@ Item {
             left: parent.left
             right: parent.right
             bottom: composer.top
-            margins: 12
+            margins: Theme.space6
         }
         visible: root.queueItems.length > 0
         items: root.queueItems
@@ -358,7 +358,7 @@ Item {
             left: parent.left
             right: parent.right
             bottom: parent.bottom
-            margins: 12
+            margins: Theme.space6
         }
         busy: root.busy
         onCompose: (text, quotes, sendMode) => root.routeSend(text, quotes, sendMode)
@@ -398,8 +398,8 @@ Item {
         Text {
             anchors.centerIn: parent
             text: qsTr("最后一轮以错误结束——可重发消息重试")
-            color: "#ffffff"
-            font.pixelSize: 12
+            color: Theme.primaryForeground
+            font.pixelSize: Theme.uiSm
             textFormat: Text.PlainText
         }
     }

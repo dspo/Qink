@@ -45,7 +45,7 @@ Rectangle {
         x: 12
         y: 10
         width: parent.width - 24
-        spacing: 6
+        spacing: Theme.space3
 
         Text {
             width: parent.width
@@ -54,8 +54,8 @@ Rectangle {
                 ? qsTr("子代理转录 · 配对 task %1 · %2 步").arg(root.pairLabel).arg(root.steps.length)
                 : qsTr("子代理转录 · %1 步").arg(root.steps.length)
             color: Theme.mutedForeground
-            font.pixelSize: 11
-            font.bold: true
+            font.pixelSize: Theme.uiXs
+            font.weight: Theme.weightSemibold
             elide: Text.ElideRight
         }
 
@@ -66,18 +66,18 @@ Rectangle {
                 id: stepRow
                 required property var modelData
                 width: parent.width
-                spacing: 2
+                spacing: Theme.space1
 
                 readonly property bool isFinal: modelData.final === true
 
                 Row {
-                    spacing: 6
+                    spacing: Theme.space3
 
                     Text {
                         text: stepRow.isFinal ? "◇" : "T" + (stepRow.modelData.turn || "?")
                         color: root._stepColor(stepRow.isFinal)
                         font {
-                            pixelSize: 10
+                            pixelSize: Theme.ui2xs
                             bold: stepRow.isFinal
                             // I-207：ASCII 徽标（T3）跳过复杂整形
                             preferShaping: false
@@ -90,7 +90,7 @@ Rectangle {
                                 ? (stepRow.modelData.tools || []).join(", ")
                                 : qsTr("（无工具）")
                         color: Theme.faint
-                        font.pixelSize: 10
+                        font.pixelSize: Theme.ui2xs
                     }
                 }
                 Text {
@@ -99,7 +99,7 @@ Rectangle {
                     text: String(stepRow.modelData.text || "")
                     visible: text !== ""
                     color: root._stepColor(stepRow.isFinal)
-                    font.pixelSize: 12
+                    font.pixelSize: Theme.uiSm
                     textFormat: Text.PlainText
                     wrapMode: Text.WordWrap
                 }
@@ -112,7 +112,7 @@ Rectangle {
             text: qsTr("子会话不落盘：实时下钻看进度，回放快照无转录数据")
             visible: root.steps.length === 0
             color: Theme.faint
-            font.pixelSize: 11
+            font.pixelSize: Theme.uiXs
             wrapMode: Text.WordWrap
         }
     }

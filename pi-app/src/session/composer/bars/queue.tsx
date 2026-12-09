@@ -47,7 +47,7 @@ function DockButton(props: {
       accessibilityLabel={props.label}
       tooltip={props.label}
       disabled={disabled}
-      class={`h-5 w-5 items-center justify-center rounded focus-visible:bg-accent ${disabled ? "opacity-30" : props.accent ? "bg-accent hover:bg-accent/80 active:opacity-70" : "hover:bg-hover active:opacity-70"}`}
+      class={`h-5 w-5 items-center justify-center rounded-(--radius-small) focus-visible:bg-accent ${disabled ? "opacity-30" : props.accent ? "bg-accent hover:bg-accent/80 active:opacity-70" : "hover:bg-hover active:opacity-70"}`}
       style={{ ...motionStyle("fast") }}
       onPress={() => {
         if (!disabled) props.onPress();
@@ -81,14 +81,14 @@ export function QueueSection(props: { sessionId: string; bodyMax?: number }) {
       open={open}
       onToggle={() => setOpenSection(props.sessionId, open ? null : "queue")}
       title={
-        <Text class="min-w-0 flex-1 text-[11px] text-muted-foreground" style={{ numberOfLines: 1 }}>
+        <Text class="min-w-0 flex-1 text-ui-xs text-muted-foreground" style={{ numberOfLines: 1 }}>
           {title}
         </Text>
       }
       actions={
         <>
           <If when={state.paused}>
-            <Text testID="session-staging-paused" class="rounded-full border border-warn px-1.5 text-[10px] text-warn">
+            <Text testID="session-staging-paused" class="rounded-(--radius-full) border border-warn px-1.5 text-ui-2xs text-warn">
               {t(K.session.stagingPaused)}
             </Text>
           </If>
@@ -97,10 +97,10 @@ export function QueueSection(props: { sessionId: string; bodyMax?: number }) {
             testID="session-staging-clear"
             accessibilityLabel={t(K.session.stagingClear)}
             tooltip={t(K.session.stagingClear)}
-            class="h-5 flex-row items-center rounded px-1.5 hover:bg-hover active:opacity-70"
+            class="h-5 flex-row items-center rounded-(--radius-small) px-1.5 hover:bg-hover active:opacity-70"
             onPress={() => clearStaging()}
           >
-            <Text class="text-[10px] text-muted-foreground">{t(K.session.stagingClear)}</Text>
+            <Text class="text-ui-2xs text-muted-foreground">{t(K.session.stagingClear)}</Text>
           </View>
         </>
       }
@@ -114,7 +114,7 @@ export function QueueSection(props: { sessionId: string; bodyMax?: number }) {
           <View
             accessibilityLabel={index === 0 ? t(K.session.stagingNext) : t(K.session.stagingQueued)}
             tooltip={index === 0 ? t(K.session.stagingNext) : t(K.session.stagingQueued)}
-            class="rounded-full"
+            class="rounded-(--radius-full)"
             style={{ width: 7, height: 7, marginTop: 5, background: index === 0 ? token("brand") : token("faint"), flex: "none" }}
           />
           <View
@@ -129,7 +129,7 @@ export function QueueSection(props: { sessionId: string; bodyMax?: number }) {
             {/* 单行省略（clamp=1）：换行折叠为空格观感、截断随容器宽度自适应，
                 长消息不撑高停靠区；全文走 tooltip 与点击编辑道，不预处理文本 */}
             {entry.text ? (
-              <Text numberOfLines={1} class="text-[12px] text-foreground" style={{ wordBreak: "break-word" }}>
+              <Text numberOfLines={1} class="text-ui-sm text-foreground" style={{ wordBreak: "break-word" }}>
                 {entry.text}
               </Text>
             ) : null}
@@ -146,7 +146,7 @@ export function QueueSection(props: { sessionId: string; bodyMax?: number }) {
                     src={imageDataUri(image)}
                     alt={t(K.session.imageAttachment)}
                     className="border border-line"
-                    style={{ width: 32, height: 32, objectFit: "cover", borderRadius: 4, display: "block" }}
+                    style={{ width: 32, height: 32, objectFit: "cover", borderRadius: "var(--radius-small)", display: "block" }}
                   />
                 ))}
               </View>
@@ -156,13 +156,13 @@ export function QueueSection(props: { sessionId: string; bodyMax?: number }) {
               <View
                 testID={`session-staging-quotes-${entry.id}`}
                 class="flex flex-col"
-                style={{ gap: 2, marginTop: entry.text || entry.images.length > 0 ? 4 : 0 }}
+                style={{ gap: "var(--space-1)", marginTop: entry.text || entry.images.length > 0 ? 4 : 0 }}
               >
                 {entry.quotes.map((quote, quoteIndex) => (
                   <Text
                     key={quoteIndex}
                     numberOfLines={2}
-                    class="break-words whitespace-pre-wrap text-[11px] leading-[15px] text-muted-foreground"
+                    class="break-words whitespace-pre-wrap text-ui-xs leading-[15px] text-muted-foreground"
                     tooltip={quote.comment ? `${quote.text}\n${quote.comment}` : quote.text}
                   >
                     {`「${quote.text}」${quote.comment ? ` ${quote.comment}` : ""}`}
@@ -187,7 +187,7 @@ export function QueueSection(props: { sessionId: string; bodyMax?: number }) {
               testID={`session-staging-remove-${entry.id}`}
               accessibilityLabel={t(K.session.stagingRemove)}
               tooltip={t(K.session.stagingRemove)}
-              class="h-5 w-5 items-center justify-center rounded hover:bg-hover active:opacity-70"
+              class="h-5 w-5 items-center justify-center rounded-(--radius-small) hover:bg-hover active:opacity-70"
               onPress={() => removeEntry(entry.id)}
             >
               <Glyph name="close" size={9} tint={token("muted-foreground")} />

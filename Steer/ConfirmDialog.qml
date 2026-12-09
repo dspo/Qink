@@ -32,7 +32,7 @@ Rectangle {
         anchors.centerIn: parent
         width: 460
         height: cardColumn.implicitHeight + 40
-        radius: 12
+        radius: Theme.radiusCard
         color: Theme.card
         border.width: 1
         border.color: Theme.borderColor
@@ -42,13 +42,13 @@ Rectangle {
         Column {
             id: cardColumn
             anchors.fill: parent
-            anchors.margins: 20
-            spacing: 10
+            anchors.margins: Theme.space7
+            spacing: Theme.space5
 
             Text {
                 text: dialogRoot.title !== "" ? dialogRoot.title : qsTr("确认操作")
-                font.pixelSize: 15
-                font.weight: Font.DemiBold
+                font.pixelSize: Theme.uiLg
+                font.weight: Theme.weightSemibold
                 color: Theme.foreground
                 width: parent.width
                 wrapMode: Text.WordWrap
@@ -57,7 +57,7 @@ Rectangle {
             Text {
                 visible: dialogRoot.message !== ""
                 text: dialogRoot.message
-                font.pixelSize: 12
+                font.pixelSize: Theme.uiSm
                 color: Theme.mutedForeground
                 width: parent.width
                 wrapMode: Text.WordWrap
@@ -65,13 +65,13 @@ Rectangle {
 
             Row {
                 anchors.right: parent.right
-                spacing: 8
+                spacing: Theme.space4
 
                 Rectangle {
                     visible: dialogRoot.cancelVisible
                     width: cancelLabel.implicitWidth + 24
                     height: 32
-                    radius: 8
+                    radius: Theme.radiusControl
                     color: cancelMouse.containsMouse ? Theme.hover : Theme.hoverOff
                     border.width: 1
                     border.color: Theme.line
@@ -82,8 +82,8 @@ Rectangle {
                         id: cancelLabel
                         anchors.centerIn: parent
                         text: qsTr("取消")
-                        font.pixelSize: 12
-                        font.weight: Font.Medium
+                        font.pixelSize: Theme.uiSm
+                        font.weight: Theme.weightMedium
                         color: Theme.foreground
                     }
                     MouseArea {
@@ -98,7 +98,7 @@ Rectangle {
                 Rectangle {
                     width: confirmLabel.implicitWidth + 24
                     height: 32
-                    radius: 8
+                    radius: Theme.radiusControl
                     color: {
                         const base = dialogRoot.destructive ? Theme.destructive : Theme.primary
                         return confirmMouse.pressed ? Qt.darker(base, 1.1) : base
@@ -111,8 +111,8 @@ Rectangle {
                         id: confirmLabel
                         anchors.centerIn: parent
                         text: dialogRoot.confirmText
-                        font.pixelSize: 12
-                        font.weight: Font.Medium
+                        font.pixelSize: Theme.uiSm
+                        font.weight: Theme.weightMedium
                         color: Theme.primaryForeground
                     }
                     MouseArea {

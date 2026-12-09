@@ -125,29 +125,29 @@ Rectangle {
         x: 10
         y: 8
         width: root.width - 20
-        spacing: 8
+        spacing: Theme.space4
 
         RowLayout {
             Layout.fillWidth: true
-            spacing: 8
+            spacing: Theme.space4
 
             Text {
                 text: qsTr("引用批注")
                 color: Theme.foreground
-                font.pixelSize: 12
-                font.bold: true
+                font.pixelSize: Theme.uiSm
+                font.weight: Theme.weightSemibold
             }
             Text {
                 text: root.count > 0 ? qsTr("%1 条").arg(root.count) : qsTr("无")
                 color: root.count > 0 ? Theme.primary : Theme.faint
-                font.pixelSize: 11
+                font.pixelSize: Theme.uiXs
             }
             Item { Layout.fillWidth: true }
             Button {
                 id: clearBtn
                 text: qsTr("清空")
                 flat: true
-                font.pixelSize: 11
+                font.pixelSize: Theme.uiXs
                 enabled: root.count > 0
                 hoverEnabled: true
                 background: Rectangle {
@@ -173,7 +173,7 @@ Rectangle {
             Column {
                 id: chipsColumn
                 width: chipsFlick.width
-                spacing: 8
+                spacing: Theme.space4
 
                 Repeater {
                     model: root.quotesModel
@@ -191,7 +191,7 @@ Rectangle {
         RowLayout {
             Layout.fillWidth: true
             visible: root.showInput
-            spacing: 8
+            spacing: Theme.space4
 
             TextArea {
                 id: input
@@ -202,7 +202,7 @@ Rectangle {
                     : qsTr("输入消息，引用与批注会随消息发送…")
                 placeholderTextColor: Theme.faint
                 color: Theme.foreground
-                font.pixelSize: 13
+                font.pixelSize: Theme.uiBase
                 wrapMode: TextEdit.Wrap
                 topPadding: 8
                 bottomPadding: 8

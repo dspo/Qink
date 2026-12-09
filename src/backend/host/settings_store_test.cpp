@@ -19,6 +19,8 @@
 //      评审 th_PNY7KH）；写侧仍按值域严格校验
 //  11. open 失败区分：NotFound → 空对象；存在但不可读 → 告警 + set 拒绝
 //      落盘、原内容不被空重建抹掉（评审 th_WZ2B8G）
+//  12. host.appearance：缺文件 get 回落 system；set 往返落 host.appearance
+//      键 + settingsChanged("host")；域外值拒绝（评审 th_Y10PBC）
 // 验证：ctest -R settings_store 或 ./build/settings_store_test
 #include "host/AppRegistry.h"
 #include "host/SettingsStore.h"
@@ -193,11 +195,11 @@ int main(int argc, char *argv[])
     qInstallMessageHandler(messageHandler);
 
     // qrc manifests.json 与主应用同源（configure 期 gen 产物）：真实 schema
-    // PR2 补了 browser 设置分区（home/searchBase）——pi + browser 两分区。
-    // 下文各例按 appId 寻址 pi，browser 分区在场不参与这些断言。
+    // = 内置 host 外观分区 + pi + browser 应用分区（host 居首）。
+    // 下文各例按 appId 寻址 pi，其余分区在场不参与这些断言。
     const AppRegistry reg;
     const QVariantList realSections = reg.settingsSections();
-    check(realSections.size() == 2, QStringLiteral("真实 schema：pi + browser 两分区（qrc 同源）"));
+    check(realSections.size() == 3, QStringLiteral("真实 schema：host + pi + browser 三分区（qrc 同源）"));
     const QVariantList demo = demoSections();
     check(demo.size() == 1 && demo.value(0).toMap().value(QStringLiteral("fields")).toList().size() == 6,
           QStringLiteral("合成 demo schema：五控件 + topLevel 字段经 parseManifests 管线"));
@@ -544,6 +546,46 @@ int main(int argc, char *argv[])
         check(store.set(QStringLiteral("demo"), QVariantMap {}), QStringLiteral("空 patch 放行"));
         check(fileBytes(dir) == QByteArrayLiteral("{}") && changed == 1,
               QStringLiteral("空 patch：缺失文件重建空对象并发信号"));
+    }
+
+    // ---- 12. host.appearance（评审 th_Y10PBC）：宿主外观分区的读写契约 ----
+    {
+        QTemporaryDir dir;
+        SettingsStore store(realSections, dir.path());
+        check(store.get(QStringLiteral("host"))
+                  == QVariantMap { {QStringLiteral("appearance"), QStringLiteral("system")} },
+              QStringLiteral("host.appearance：文件缺失 get 回落 default system"));
+    }
+    {
+        QTemporaryDir dir;
+        SettingsStore store(realSections, dir.path());
+        int changed = 0;
+        QString lastApp;
+        QObject::connect(&store, &SettingsStore::settingsChanged,
+                         [&](const QString &id) { ++changed; lastApp = id; });
+        check(store.set(QStringLiteral("host"),
+                      QVariantMap { {QStringLiteral("appearance"), QStringLiteral("dark")} }),
+              QStringLiteral("host.appearance：set(dark) 成功"));
+        const QJsonObject raw = fileObj(dir);
+        check(raw.value(QStringLiteral("host")).toObject()
+                      .value(QStringLiteral("appearance")).toString() == QStringLiteral("dark"),
+              QStringLiteral("host.appearance：落 host.appearance 嵌套键（非 topLevel）"));
+        check(changed == 1 && lastApp == QStringLiteral("host"),
+              QStringLiteral("host.appearance：恰发一次 settingsChanged(\"host\")"));
+        check(store.get(QStringLiteral("host"))
+                  == QVariantMap { {QStringLiteral("appearance"), QStringLiteral("dark")} },
+              QStringLiteral("host.appearance：写后 get 现值等于写入值（往返）"));
+    }
+    {
+        QTemporaryDir dir;
+        SettingsStore store(realSections, dir.path());
+        int changed = 0;
+        QObject::connect(&store, &SettingsStore::settingsChanged, [&](const QString &) { ++changed; });
+        check(!store.set(QStringLiteral("host"),
+                       QVariantMap { {QStringLiteral("appearance"), QStringLiteral("auto")} }),
+              QStringLiteral("host.appearance：域外值 auto 拒绝（enum 值域 light/dark/system）"));
+        check(!QFile::exists(dir.filePath(QStringLiteral("settings.json"))) && changed == 0,
+              QStringLiteral("host.appearance：拒绝的 set 不落盘不发信号"));
     }
 
     // ---- 8/9. STEER_STATE_ROOT env 同源 + QML 单例纪律 + schema 懒取 ----

@@ -320,13 +320,13 @@ Item {
     Column {
         visible: !canvasView.hasContent
         anchors.centerIn: parent
-        spacing: 8
+        spacing: Theme.space4
 
         Text {
             anchors.horizontalCenter: parent.horizontalCenter
             text: qsTr("这是一个空容器")
-            font.pixelSize: 14
-            font.weight: Font.DemiBold
+            font.pixelSize: Theme.uiLg
+            font.weight: Theme.weightSemibold
             color: Theme.foreground
         }
         Text {
@@ -335,7 +335,7 @@ Item {
             text: ShellStore.activeContainerId !== ""
                 ? qsTr("从这里开始：")
                 : qsTr("把鼠标移到左侧的项目上，点它右侧出现的「+」。")
-            font.pixelSize: 12
+            font.pixelSize: Theme.uiSm
             color: Theme.mutedForeground
         }
         ActionButton {

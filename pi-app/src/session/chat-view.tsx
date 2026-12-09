@@ -62,7 +62,7 @@ function QuietLine(props: { testID: string; glyph: "stop" | "alert"; text: strin
       <View style={{ paddingTop: 2 }}>
         <Glyph name={props.glyph} size={10} tint={token("faint")} />
       </View>
-      <Text class="text-[11px] leading-[16px] text-faint" style={{ flex: 1, fontFamily: SHEET_FONT }}>
+      <Text class="text-ui-xs leading-[16px] text-faint" style={{ flex: 1, fontFamily: SHEET_FONT }}>
         {props.text}
       </Text>
       {props.onRetry ? (
@@ -70,10 +70,10 @@ function QuietLine(props: { testID: string; glyph: "stop" | "alert"; text: strin
           role="button"
           testID="session-retry"
           accessibilityLabel={t(K.session.startRetry)}
-          class="h-5 items-center justify-center rounded-md border border-line px-2 hover:bg-hover active:opacity-70"
+          class="h-5 items-center justify-center rounded-(--radius-small) border border-line px-2 hover:bg-hover active:opacity-70"
           onPress={props.onRetry}
         >
-          <Text class="text-[11px] text-foreground">{t(K.session.startRetry)}</Text>
+          <Text class="text-ui-xs text-foreground">{t(K.session.startRetry)}</Text>
         </View>
       ) : null}
     </View>
@@ -102,7 +102,7 @@ function CompactingLine() {
       >
         <Glyph name="archive" size={10} tint={token("faint")} />
       </View>
-      <Text class="text-[11px] leading-[16px] text-faint" style={{ fontFamily: SHEET_FONT }}>
+      <Text class="text-ui-xs leading-[16px] text-faint" style={{ fontFamily: SHEET_FONT }}>
         {t(K.session.compacting)}
       </Text>
     </View>
@@ -115,16 +115,16 @@ function SessionErrorFace(props: { error: string; id: string }) {
     <View testID="session-error" class="flex-1 items-center justify-center" style={{ gap: 8 }}>
       <View class="flex-row items-start gap-1.5">
         <Glyph name="alert" size={10} tint={token("faint")} />
-        <Text class="text-[11px] text-faint">{t(K.session.error, { error: props.error })}</Text>
+        <Text class="text-ui-xs text-faint">{t(K.session.error, { error: props.error })}</Text>
       </View>
       <View
         role="button"
         testID="session-retry"
         accessibilityLabel={t(K.session.startRetry)}
-        class="h-7 items-center justify-center rounded-lg border border-line px-3 hover:bg-hover active:opacity-70"
+        class="h-7 items-center justify-center rounded-(--radius-control) border border-line px-3 hover:bg-hover active:opacity-70"
         onPress={() => void retrySession(props.id)}
       >
-        <Text class="text-[11.5px] text-foreground">{t(K.session.startRetry)}</Text>
+        <Text class="text-ui-xs text-foreground">{t(K.session.startRetry)}</Text>
       </View>
     </View>
   );
@@ -300,6 +300,7 @@ export function Conversation(props: { id: string }) {
         />
         <List
           testID="session-transcript"
+          fadeSurface="var(--background)"
           ref={(node) => {
             list = node;
           }}
@@ -307,7 +308,11 @@ export function Conversation(props: { id: string }) {
           keyExtractor={(entry: Entry) => entry.id}
           estimatedItemSize={72}
           style={{ flex: 1 }}
-          contentStyle={{ paddingHorizontal: 24, paddingLeft: railOn.value ? 36 : 24, paddingVertical: 20, gap: 10 }}
+          // gap stays a numeric literal: List.rowOffsets adds it between rows, so
+          // a var() string would read as 0 and collapse the row spacing. It equals
+          // --space-5. The rail-on paddingLeft is tuned (24px base + 12px rail
+          // clearance = 36px); the base padding otherwise tracks --space-8.
+          contentStyle={{ paddingHorizontal: "var(--space-8)", paddingLeft: railOn.value ? 36 : "var(--space-8)", paddingVertical: "var(--space-7)", gap: 10 }}
           header={<SessionBanner sessionId={props.id} />}
           footer={footer}
           onScroll={(event) => {
@@ -340,7 +345,7 @@ export function Conversation(props: { id: string }) {
             testID="session-back-to-bottom"
             accessibilityLabel={t(K.session.backToBottom)}
             tooltip={t(K.session.backToBottom)}
-            class="absolute items-center justify-center rounded-full border border-line bg-popover hover:bg-hover active:opacity-70"
+            class="absolute items-center justify-center rounded-(--radius-full) border border-line bg-popover hover:bg-hover active:opacity-70"
             style={{ bottom: 14, left: "50%", marginLeft: -14, width: 28, height: 28, zIndex: 20, boxShadow: shadowRaised() }}
             onPress={() => backToBottom(false)}
           >
@@ -358,11 +363,11 @@ export function Conversation(props: { id: string }) {
       <If when={dropActive.value && !readOnly()}>
         <View
           testID="session-image-drop"
-          class="absolute items-center justify-center rounded-lg border border-dashed border-line"
+          class="absolute items-center justify-center rounded-(--radius-control) border border-dashed border-line"
           style={{ inset: 0, pointerEvents: "none", zIndex: 20 }}
         >
-          <View class="rounded-md border border-line bg-background px-2.5 py-1">
-            <Text class="text-[11px] leading-[16px] text-faint">{t(K.session.imageDrop)}</Text>
+          <View class="rounded-(--radius-small) border border-line bg-background px-2.5 py-1">
+            <Text class="text-ui-xs leading-[16px] text-faint">{t(K.session.imageDrop)}</Text>
           </View>
         </View>
       </If>

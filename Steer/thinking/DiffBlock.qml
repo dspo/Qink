@@ -101,15 +101,15 @@ Rectangle {
 
                 width: col.width
                 height: 20
-                radius: 3
+                radius: Theme.radiusSmall
                 color: rowDel.modelData.type === "add" ? root.addBg
                     : rowDel.modelData.type === "del" ? root.delBg
                     : "transparent"
 
                 Row {
                     anchors.fill: parent
-                    anchors.leftMargin: 4
-                    spacing: 6
+                    anchors.leftMargin: Theme.space2
+                    spacing: Theme.space3
 
                     Text {
                         width: 34
@@ -117,7 +117,7 @@ Rectangle {
                         color: Theme.faint
                         font {
                             family: Theme.monoFont
-                            pixelSize: 11
+                            pixelSize: Theme.uiXs
                             preferShaping: false // I-207：纯数字 gutter 跳过整形
                         }
                         horizontalAlignment: Text.AlignRight
@@ -129,7 +129,7 @@ Rectangle {
                         color: Theme.faint
                         font {
                             family: Theme.monoFont
-                            pixelSize: 11
+                            pixelSize: Theme.uiXs
                             preferShaping: false
                         }
                         horizontalAlignment: Text.AlignRight
@@ -143,7 +143,7 @@ Rectangle {
                             : rowDel.modelData.type === "ctx" ? Theme.mutedForeground
                             : Theme.faint
                         font.family: Theme.monoFont
-                        font.pixelSize: 12
+                        font.pixelSize: Theme.uiSm
                         elide: Text.ElideRight
                         anchors.verticalCenter: parent.verticalCenter
                     }

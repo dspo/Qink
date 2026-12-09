@@ -34,7 +34,7 @@ Column {
     // 重置重算——流式只增不减，翻转回无数学不值得拆缓存实例）
     property bool _mathActive: false
 
-    spacing: 10
+    spacing: Theme.space5
     width: 400
 
     // ORD-1：附着处理器置于子件之前
@@ -146,9 +146,10 @@ Column {
             text: host.bText
             textFormat: Text.MarkdownText
             color: Theme.foreground
-            font.pixelSize: 14
+            font.pixelSize: Theme.readingBase
+            font.weight: Theme.weightRegular
             wrapMode: Text.Wrap
-            lineHeight: 1.5
+            lineHeight: 1.6
             lineHeightMode: Text.ProportionalHeight
             linkColor: Theme.primary
             onLinkActivated: (link) => Qt.openUrlExternally(link)
@@ -229,11 +230,12 @@ Column {
             activeFocusOnPress: false
             persistentSelection: true
             cursorVisible: false
-            selectionColor: Qt.rgba(Theme.primary.r, Theme.primary.g, Theme.primary.b, 0.45)
+            selectionColor: Qt.alpha(Theme.primary, 0.45)
             text: mdEdit.host.bText
             textFormat: TextEdit.MarkdownText
             color: Theme.foreground
-            font.pixelSize: 14
+            font.pixelSize: Theme.readingBase
+            font.weight: Theme.weightRegular
             wrapMode: TextEdit.Wrap
             // 无 lineHeight/linkColor——TextEdit 没有这两个属性（Text 专属）；
             // 注释模式行距缺失观感由 annotate 泳道按方案 §9.8 以 document
@@ -349,7 +351,7 @@ Column {
             property var host: parent
             width: parent.width
             bodyMarkdown: host.bText
-            bodySize: 14
+            bodySize: Theme.readingBase
             color: Theme.foreground
             dark: Theme.dark
         }
@@ -405,9 +407,10 @@ Column {
                 text: quoteRoot.host.bText
                 textFormat: Text.MarkdownText
                 color: Theme.mutedForeground
-                font.pixelSize: 14
+                font.pixelSize: Theme.readingBase
+                font.weight: Theme.weightRegular
                 wrapMode: Text.Wrap
-                lineHeight: 1.5
+                lineHeight: 1.6
                 lineHeightMode: Text.ProportionalHeight
             }
         }

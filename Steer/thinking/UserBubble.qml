@@ -24,10 +24,11 @@ Rectangle {
         width: parent.width - 28
         text: root.text
         color: Theme.foreground
-        font.pixelSize: 14
+        font.pixelSize: Theme.readingBase
+        font.weight: Theme.weightRegular
         textFormat: Text.PlainText // I-109：用户纯文本，不富文本解析
         wrapMode: Text.Wrap
-        lineHeight: 1.45
+        lineHeight: 1.6
         lineHeightMode: Text.ProportionalHeight
     }
 }

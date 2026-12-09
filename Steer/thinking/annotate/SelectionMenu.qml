@@ -23,18 +23,18 @@ Rectangle {
     Row {
         id: menuRow
         anchors.centerIn: parent
-        spacing: 8
+        spacing: Theme.space4
 
         Text {
             text: "❝"
             color: Theme.primary
-            font.pixelSize: 12
+            font.pixelSize: Theme.uiSm
             anchors.verticalCenter: parent.verticalCenter
         }
         Text {
             text: qsTr("引用并批注")
             color: Theme.foreground
-            font.pixelSize: 12
+            font.pixelSize: Theme.uiSm
             anchors.verticalCenter: parent.verticalCenter
         }
         Rectangle {
@@ -46,7 +46,7 @@ Rectangle {
         Text {
             text: root.info ? qsTr("%1 块 · %2 字").arg(root.info.blockCount).arg(root.info.text.length) : ""
             color: Theme.faint
-            font.pixelSize: 11
+            font.pixelSize: Theme.uiXs
             anchors.verticalCenter: parent.verticalCenter
         }
     }

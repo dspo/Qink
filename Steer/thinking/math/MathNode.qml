@@ -1,6 +1,7 @@
 pragma ComponentBehavior: Bound
 
 import QtQuick
+import Steer
 
 // Loader.source 是运行时字符串，加载体类型 qmllint 不可知，故关闭对应检查。
 // qmllint disable missing-property
@@ -16,7 +17,7 @@ Item {
     property bool displayMode: true
     property int scriptLevel: 0
     property bool cramped: false
-    property color color: "#e8e8ea"
+    property color color: Theme.foreground
     property real fenceHeight: 0
 
     readonly property bool isMathNode: true

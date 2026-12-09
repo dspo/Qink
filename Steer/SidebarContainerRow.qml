@@ -78,7 +78,7 @@ Item {
     Rectangle {
         id: rowBg
         anchors.fill: parent
-        radius: 10
+        radius: Theme.radiusRow
         color: rowRoot.selected ? Theme.card
             : (rowMouse.containsMouse ? Theme.hover : Theme.hoverOff)
         border.width: rowRoot.selected ? 1 : 0
@@ -126,14 +126,14 @@ ctx.fillRect(0, 0, 3, h)
         anchors.verticalCenter: parent.verticalCenter
         anchors.left: parent.left
         anchors.right: parent.right
-        anchors.leftMargin: 14
-        anchors.rightMargin: 28
-        spacing: 2
+        anchors.leftMargin: Theme.space6
+        anchors.rightMargin: Theme.space8
+        spacing: Theme.space1
 
         Text {
             text: rowRoot.title
-            font.pixelSize: 13
-            font.weight: rowRoot.selected ? Font.DemiBold : Font.Medium
+            font.pixelSize: Theme.uiBase
+            font.weight: rowRoot.selected ? Theme.weightSemibold : Theme.weightMedium
             color: Theme.foreground
             elide: Text.ElideRight
             width: parent.width
@@ -142,13 +142,13 @@ ctx.fillRect(0, 0, 3, h)
         // 状态行（常显）：面板数恒在；运行/未读/错误三类可同时亮
         //（running 与 unread 不互斥）
         Row {
-            spacing: 10
+            spacing: Theme.space5
             height: 13
 
             Row {
                 id: panelSeg
                 height: 13
-                spacing: 4
+                spacing: Theme.space2
                 // 四格四色直角 icon（issue_5）：身份色恒亮，不随 hover/选中
                 // tint 变单色；数量裸数字不带「+」
                 SheetsIcon {
@@ -159,7 +159,7 @@ ctx.fillRect(0, 0, 3, h)
                 Text {
                     anchors.verticalCenter: parent.verticalCenter
                     text: String(rowRoot.sheetCount)
-                    font.pixelSize: 11
+                    font.pixelSize: Theme.uiXs
                     color: Theme.faint
                 }
             }
@@ -168,7 +168,7 @@ ctx.fillRect(0, 0, 3, h)
                 id: runSeg
                 visible: rowRoot.runningCount > 0
                 height: 13
-                spacing: 4
+                spacing: Theme.space2
                 PixelSpinner {
                     anchors.verticalCenter: parent.verticalCenter
                     size: 13
@@ -179,7 +179,7 @@ ctx.fillRect(0, 0, 3, h)
                     objectName: "runningCountText"
                     anchors.verticalCenter: parent.verticalCenter
                     text: qsTr("%1").arg(rowRoot.runningCount)
-                    font.pixelSize: 11
+                    font.pixelSize: Theme.uiXs
                     color: Theme.faint
                 }
             }
@@ -191,7 +191,7 @@ ctx.fillRect(0, 0, 3, h)
                 id: waitSeg
                 visible: rowRoot.waitingCount > 0
                 height: 13
-                spacing: 4
+                spacing: Theme.space2
                 PixelSpinner {
                     anchors.verticalCenter: parent.verticalCenter
                     size: 13
@@ -202,7 +202,7 @@ ctx.fillRect(0, 0, 3, h)
                     objectName: "waitingCountText"
                     anchors.verticalCenter: parent.verticalCenter
                     text: qsTr("%1").arg(rowRoot.waitingCount)
-                    font.pixelSize: 11
+                    font.pixelSize: Theme.uiXs
                     color: Theme.faint
                 }
                 HoverHandler { id: waitHover }
@@ -215,7 +215,7 @@ ctx.fillRect(0, 0, 3, h)
                 id: unreadSeg
                 visible: rowRoot.unreadCount > 0
                 height: 13
-                spacing: 4
+                spacing: Theme.space2
                 // 未读=空心蓝圈（issue_5 不变量）：外径 6 / 描边 1.5 / 透明填充，
                 // 与错误实心红点一眼可辨；四格 icon 与点阵不承担此语义
                 Rectangle {
@@ -223,7 +223,7 @@ ctx.fillRect(0, 0, 3, h)
                     anchors.verticalCenter: parent.verticalCenter
                     width: 6
                     height: 6
-                    radius: 3
+                    radius: Theme.radiusFull
                     color: "transparent"
                     border.width: 1.5
                     border.color: Theme.info
@@ -233,7 +233,7 @@ ctx.fillRect(0, 0, 3, h)
                     objectName: "unreadCountText"
                     anchors.verticalCenter: parent.verticalCenter
                     text: qsTr("%1").arg(rowRoot.unreadCount)
-                    font.pixelSize: 11
+                    font.pixelSize: Theme.uiXs
                     color: Theme.faint
                 }
             }
@@ -242,14 +242,14 @@ ctx.fillRect(0, 0, 3, h)
                 id: errorSeg
                 visible: rowRoot.errorCount > 0
                 height: 13
-                spacing: 4
+                spacing: Theme.space2
                 // 错误=实心红点（issue_5 不变量，保持改前形态）
                 Rectangle {
                     objectName: "errorIndicator"
                     anchors.verticalCenter: parent.verticalCenter
                     width: 6
                     height: 6
-                    radius: 3
+                    radius: Theme.radiusFull
                     color: Theme.destructive
                     Accessible.ignored: true
                 }
@@ -257,7 +257,7 @@ ctx.fillRect(0, 0, 3, h)
                     objectName: "errorCountText"
                     anchors.verticalCenter: parent.verticalCenter
                     text: qsTr("%1").arg(rowRoot.errorCount)
-                    font.pixelSize: 11
+                    font.pixelSize: Theme.uiXs
                     color: Theme.faint
                 }
             }
@@ -272,7 +272,7 @@ ctx.fillRect(0, 0, 3, h)
     IconButton {
         visible: rowRoot.archived
         anchors.right: parent.right
-        anchors.rightMargin: 6
+        anchors.rightMargin: Theme.space3
         anchors.verticalCenter: parent.verticalCenter
         width: 20
         baseSize: 24
@@ -287,7 +287,7 @@ ctx.fillRect(0, 0, 3, h)
         objectName: "archiveButton"
         visible: !rowRoot.archived
         anchors.right: parent.right
-        anchors.rightMargin: 6
+        anchors.rightMargin: Theme.space3
         anchors.verticalCenter: parent.verticalCenter
         normalWidth: 20
         baseSize: 24

@@ -16,8 +16,21 @@
  * 警示重写 HEAD）。仅全局提交区给——按组提交是 gitCommitPaths 部分提交，
  * 与 amend 语义不兼容。
  * 不做 hunk 级部分提交 / 丢弃工作树改动 / 拖拽排序（安全边界）。
+ *
+ * Menus are the shared @steer/ui dropdown (Radix, non-modal: outside clicks
+ * and Esc close, focus returns to the trigger — no hand-rolled backdrop).
+ * Destructive actions confirm through the shared ConfirmDialog: changelist
+ * delete and amend (HEAD rewrite) both gate on an explicit confirmation.
  */
 import { useState } from "react";
+import { Glyph } from "@steer/icons";
+import {
+  DropdownMenu,
+  DropdownMenuTrigger,
+  DropdownMenuContent,
+  DropdownMenuItem,
+} from "@steer/ui/dropdown";
+import { ConfirmDialog } from "@steer/ui/dialog";
 import type { CommitSnapshot, GitStatusSnapshot } from "../git-session";
 import type { ChangelistCommitSnapshot, ChangelistSnapshot } from "../changelist-session";
 import { EMPTY_CHANGELIST_DRAFT } from "../changelist-session";
@@ -63,20 +76,15 @@ export function ChangesPanel(props: ChangesPanelProps) {
   const { onChangelistRefresh, onChangelistCreate, onChangelistRename, onChangelistDelete, onAssign } = props;
   const { onGroupMessageChange, onGroupCommit } = props;
 
-  // 面板内瞬态 UI（不跨会话保留）：新建/重命名输入、删除确认、菜单、组提交区
+  // 面板内瞬态 UI（不跨会话保留）：新建/重命名输入、删除/amend 确认、组提交区
   const [creating, setCreating] = useState(false);
   const [newName, setNewName] = useState("");
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameName, setRenameName] = useState("");
   const [deletingId, setDeletingId] = useState<string | null>(null);
-  const [groupMenuId, setGroupMenuId] = useState<string | null>(null);
-  const [assignMenuPath, setAssignMenuPath] = useState<string | null>(null);
+  const [amendConfirmOpen, setAmendConfirmOpen] = useState(false);
   const [commitOpenId, setCommitOpenId] = useState<string | null>(null);
 
-  const closeMenus = () => {
-    setGroupMenuId(null);
-    setAssignMenuPath(null);
-  };
   const submitCreate = () => {
     if (!newName.trim() || changelists.busy) return;
     onChangelistCreate(newName);
@@ -93,6 +101,7 @@ export function ChangesPanel(props: ChangesPanelProps) {
   // 组内小节按 staged 视图过滤（与既有 groupChanges 纪律一致）
   const clGroups = groupByChangelist(snapshot.files, changelists.changelists, changelists.assignments);
   const defaultName = clGroups.find((group) => group.isDefault)?.name ?? "Changes";
+  const deletingGroup = deletingId === null ? null : (clGroups.find((group) => group.id === deletingId) ?? null);
   const visibleCount = staged ? stagedCount(snapshot.files) : snapshot.files.length;
   const base = root;
   const unstaged = unstagedPaths(snapshot.files);
@@ -148,8 +157,8 @@ export function ChangesPanel(props: ChangesPanelProps) {
             新建分组
           </button>
         )}
-        <button type="button" className="icon-button" title="刷新状态" onClick={onRefresh}>
-          ↻
+        <button type="button" className="icon-button" title="刷新状态" aria-label="刷新状态" onClick={onRefresh}>
+          <Glyph name="reload" size={14} tint="currentColor" />
         </button>
       </div>
       {creating && (
@@ -204,7 +213,10 @@ export function ChangesPanel(props: ChangesPanelProps) {
               type="checkbox"
               checked={commit.amend}
               disabled={commit.busy}
-              onChange={(event) => onAmendChange(event.target.checked)}
+              onChange={(event) => {
+                if (!event.target.checked) setAmendConfirmOpen(false);
+                onAmendChange(event.target.checked);
+              }}
             />
             修改最近提交（amend）
           </label>
@@ -241,7 +253,11 @@ export function ChangesPanel(props: ChangesPanelProps) {
                       ? "提交已暂存改动"
                       : "提交信息必填"
               }
-              onClick={onCommit}
+              onClick={() => {
+                // amend rewrites HEAD: gate on the shared confirmation dialog
+                if (commit.amend) setAmendConfirmOpen(true);
+                else onCommit();
+              }}
             >
               {commit.amend ? "修改提交" : "提交"}
             </button>
@@ -321,75 +337,39 @@ export function ChangesPanel(props: ChangesPanelProps) {
                     >
                       提交
                     </button>
-                    <div className="menu-anchor">
-                      <button
-                        type="button"
-                        className="icon-button changelist-menu-button"
-                        title={`分组操作：${group.name}`}
-                        aria-label={`分组操作：${group.name}`}
-                        aria-expanded={groupMenuId === group.id}
-                        onClick={() => {
-                          setGroupMenuId(groupMenuId === group.id ? null : group.id);
-                          setAssignMenuPath(null);
-                        }}
-                      >
-                        ⋯
-                      </button>
-                      {groupMenuId === group.id && (
-                        <div className="row-menu" role="menu" aria-label={`分组操作：${group.name}`}>
-                          <button
-                            type="button"
-                            role="menuitem"
-                            className="menu-item"
-                            onClick={() => {
-                              setRenamingId(group.id);
-                              setRenameName(group.name);
-                              closeMenus();
-                            }}
+                    <DropdownMenu>
+                      <DropdownMenuTrigger asChild>
+                        <button
+                          type="button"
+                          className="icon-button changelist-menu-button"
+                          title={`分组操作：${group.name}`}
+                          aria-label={`分组操作：${group.name}`}
+                        >
+                          <Glyph name="more" size={14} tint="currentColor" />
+                        </button>
+                      </DropdownMenuTrigger>
+                      <DropdownMenuContent align="end" aria-label={`分组操作：${group.name}`}>
+                        <DropdownMenuItem
+                          onSelect={() => {
+                            setRenamingId(group.id);
+                            setRenameName(group.name);
+                          }}
+                        >
+                          重命名
+                        </DropdownMenuItem>
+                        {!group.isDefault && (
+                          <DropdownMenuItem
+                            className="steer-menu-danger"
+                            onSelect={() => setDeletingId(group.id)}
                           >
-                            重命名
-                          </button>
-                          {!group.isDefault && (
-                            <button
-                              type="button"
-                              role="menuitem"
-                              className="menu-item menu-danger"
-                              onClick={() => {
-                                setDeletingId(group.id);
-                                closeMenus();
-                              }}
-                            >
-                              删除
-                            </button>
-                          )}
-                        </div>
-                      )}
-                    </div>
+                            删除
+                          </DropdownMenuItem>
+                        )}
+                      </DropdownMenuContent>
+                    </DropdownMenu>
                   </>
                 )}
               </div>
-              {deletingId === group.id && (
-                <div className="changelist-confirm" role="alertdialog" aria-label={`删除分组 ${group.name}`}>
-                  <span className="changelist-confirm-text">
-                    删除「{group.name}」？其文件归回 {defaultName}。
-                  </span>
-                  <button
-                    type="button"
-                    className="tool-button menu-danger"
-                    disabled={changelists.busy}
-                    onClick={() => {
-                      onChangelistDelete(group.id);
-                      setDeletingId(null);
-                      if (commitOpenId === group.id) setCommitOpenId(null);
-                    }}
-                  >
-                    删除
-                  </button>
-                  <button type="button" className="tool-button" onClick={() => setDeletingId(null)}>
-                    取消
-                  </button>
-                </div>
-              )}
               {commitOpenId === group.id && (
                 <div className="commit-box changelist-commit-box">
                   <textarea
@@ -460,7 +440,7 @@ export function ChangesPanel(props: ChangesPanelProps) {
                             disabled={commit.busy || groupCommit.busy}
                             onClick={() => onStage([file.path])}
                           >
-                            +
+                            <Glyph name="plus" size={12} tint="currentColor" />
                           </button>
                         )}
                         {showUnstage && (
@@ -472,49 +452,38 @@ export function ChangesPanel(props: ChangesPanelProps) {
                             disabled={commit.busy || groupCommit.busy}
                             onClick={() => onUnstage([file.path])}
                           >
-                            −
+                            <Glyph name="minus" size={12} tint="currentColor" />
                           </button>
                         )}
                         {canAssign && (
-                          <div className="menu-anchor">
-                            <button
-                              type="button"
-                              className="stage-button assign-button"
-                              title="归类到分组"
-                              aria-label={`归类 ${file.path} 到分组`}
-                              aria-expanded={assignMenuPath === file.path}
-                              disabled={changelists.busy}
-                              onClick={() => {
-                                setAssignMenuPath(assignMenuPath === file.path ? null : file.path);
-                                setGroupMenuId(null);
-                              }}
-                            >
-                              ⇄
-                            </button>
-                            {assignMenuPath === file.path && (
-                              <div className="row-menu" role="menu" aria-label={`归类 ${file.path}`}>
-                                {changelists.changelists.map((cl) => {
-                                  const current = currentCl === cl.id;
-                                  return (
-                                    <button
-                                      key={cl.id}
-                                      type="button"
-                                      role="menuitem"
-                                      className={`menu-item${current ? " current" : ""}`}
-                                      disabled={current}
-                                      onClick={() => {
-                                        onAssign(file.path, cl.id);
-                                        closeMenus();
-                                      }}
-                                    >
-                                      {cl.id === DEFAULT_CHANGELIST_ID ? `${cl.name}（取消归类）` : cl.name}
-                                      {current ? " ✓" : ""}
-                                    </button>
-                                  );
-                                })}
-                              </div>
-                            )}
-                          </div>
+                          <DropdownMenu>
+                            <DropdownMenuTrigger asChild>
+                              <button
+                                type="button"
+                                className="stage-button assign-button"
+                                title="归类到分组"
+                                aria-label={`归类 ${file.path} 到分组`}
+                                disabled={changelists.busy}
+                              >
+                                <Glyph name="arrow-left-right" size={12} tint="currentColor" />
+                              </button>
+                            </DropdownMenuTrigger>
+                            <DropdownMenuContent align="end" aria-label={`归类 ${file.path}`}>
+                              {changelists.changelists.map((cl) => {
+                                const current = currentCl === cl.id;
+                                return (
+                                  <DropdownMenuItem
+                                    key={cl.id}
+                                    checked={current}
+                                    disabled={current}
+                                    onSelect={() => onAssign(file.path, cl.id)}
+                                  >
+                                    {cl.id === DEFAULT_CHANGELIST_ID ? `${cl.name}（取消归类）` : cl.name}
+                                  </DropdownMenuItem>
+                                );
+                              })}
+                            </DropdownMenuContent>
+                          </DropdownMenu>
                         )}
                         <span className={`git-badge git-${file.status}`}>{STATUS_META[file.status].letter}</span>
                       </div>
@@ -528,9 +497,49 @@ export function ChangesPanel(props: ChangesPanelProps) {
             </div>
           );
         })}
-      {(groupMenuId !== null || assignMenuPath !== null) && (
-        <button type="button" className="menu-backdrop" aria-label="关闭菜单" onClick={closeMenus} />
-      )}
+      <ConfirmDialog
+        open={deletingGroup !== null}
+        testID="changelist-delete"
+        title={`删除分组 ${deletingGroup?.name ?? ""}`}
+        message={
+          <>
+            删除「{deletingGroup?.name}」？其文件归回 {defaultName}。
+          </>
+        }
+        confirmLabel="删除"
+        cancelLabel="取消"
+        destructive
+        busy={changelists.busy}
+        onCancel={() => setDeletingId(null)}
+        onConfirm={() => {
+          if (deletingId === null) return;
+          onChangelistDelete(deletingId);
+          if (commitOpenId === deletingId) setCommitOpenId(null);
+          setDeletingId(null);
+        }}
+      />
+      <ConfirmDialog
+        open={amendConfirmOpen}
+        testID="amend-commit"
+        title="修改最近提交"
+        message={
+          <>
+            将重写最近提交
+            {commit.amendHead ? ` ${shortHash(commit.amendHead.hash)}` : ""}
+            {stagedTotal > 0 ? `，并入 ${stagedTotal} 个暂存改动` : "（可仅改消息）"}
+            ，不可撤销；已推送的提交请勿 amend。
+          </>
+        }
+        confirmLabel="修改提交"
+        cancelLabel="取消"
+        destructive
+        busy={commit.busy}
+        onCancel={() => setAmendConfirmOpen(false)}
+        onConfirm={() => {
+          setAmendConfirmOpen(false);
+          onCommit();
+        }}
+      />
     </div>
   );
 }

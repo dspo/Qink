@@ -1,6 +1,7 @@
 pragma ComponentBehavior: Bound
 
 import QtQuick
+import Steer
 
 // mfrac：分子 / 1px 分数线 / 分母，整体沿数学轴（≈0.25em）居中。
 // 分母使用 cramped style（脚本不额外抬高）。
@@ -12,7 +13,7 @@ Item {
     property bool displayMode: true
     property int scriptLevel: 0
     property bool cramped: false
-    property color color: "#e8e8ea"
+    property color color: Theme.foreground
     property real fenceHeight: 0
 
     readonly property var numeratorNode: node && node.children.length > 0 ? node.children[0] : null

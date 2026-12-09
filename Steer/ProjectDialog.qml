@@ -97,7 +97,7 @@ Rectangle {
         anchors.centerIn: parent
         width: 480
         height: cardColumn.implicitHeight + 40
-        radius: 12
+        radius: Theme.radiusCard
         color: Theme.card
         border.width: 1
         border.color: Theme.borderColor
@@ -126,37 +126,37 @@ Rectangle {
         Column {
             id: cardColumn
             anchors.fill: parent
-            anchors.margins: 20
-            spacing: 10
+            anchors.margins: Theme.space7
+            spacing: Theme.space5
 
             Text {
                 text: qsTr("新建项目")
-                font.pixelSize: 15
-                font.weight: Font.DemiBold
+                font.pixelSize: Theme.uiLg
+                font.weight: Theme.weightSemibold
                 color: Theme.foreground
             }
 
             Text {
                 text: qsTr("名称")
-                font.pixelSize: 12
+                font.pixelSize: Theme.uiSm
                 color: Theme.mutedForeground
             }
 
             Rectangle {
                 width: parent.width
                 height: 36
-                radius: 8
+                radius: Theme.radiusControl
                 color: Theme.background
                 border.width: 1
-                border.color: nameInput.activeFocus ? Theme.ring : Theme.borderColor
+                border.color: nameInput.activeFocus ? Theme.primary : Theme.borderColor
 
                 TextInput {
                     id: nameInput
                     anchors.fill: parent
-                    anchors.leftMargin: 10
-                    anchors.rightMargin: 10
+                    anchors.leftMargin: Theme.space5
+                    anchors.rightMargin: Theme.space5
                     anchors.verticalCenter: parent.verticalCenter
-                    font.pixelSize: 13
+                    font.pixelSize: Theme.uiBase
                     color: Theme.foreground
                     clip: true
                     onTextChanged: dialogRoot.nameDraft = text
@@ -165,7 +165,7 @@ Rectangle {
                         visible: nameInput.text === ""
                         anchors.verticalCenter: parent.verticalCenter
                         text: qsTr("默认跟随主目录")
-                        font.pixelSize: 13
+                        font.pixelSize: Theme.uiBase
                         color: Theme.faint
                     }
                 }
@@ -178,7 +178,7 @@ Rectangle {
                 Text {
                     anchors.verticalCenter: parent.verticalCenter
                     text: qsTr("根目录")
-                    font.pixelSize: 12
+                    font.pixelSize: Theme.uiSm
                     color: Theme.mutedForeground
                 }
                 Rectangle {
@@ -187,7 +187,7 @@ Rectangle {
                     anchors.right: parent.right
                     width: pickRow.implicitWidth + 20
                     height: 28
-                    radius: 8
+                    radius: Theme.radiusControl
                     color: pickMouse.containsMouse ? Theme.hover : Theme.card
                     border.width: 1
                     border.color: Theme.line
@@ -197,7 +197,7 @@ Rectangle {
                     Row {
                         id: pickRow
                         anchors.centerIn: parent
-                        spacing: 6
+                        spacing: Theme.space3
                         leftPadding: 10
                         rightPadding: 10
 
@@ -210,8 +210,8 @@ Rectangle {
                         Text {
                             anchors.verticalCenter: parent.verticalCenter
                             text: qsTr("选择文件夹…")
-                            font.pixelSize: 12
-                            font.weight: Font.Medium
+                            font.pixelSize: Theme.uiSm
+                            font.weight: Theme.weightMedium
                             color: Theme.foreground
                         }
                     }
@@ -235,7 +235,7 @@ Rectangle {
                     required property int index
                     width: cardColumn.width
                     height: 44
-                    radius: 8
+                    radius: Theme.radiusControl
                     color: Theme.background
                     border.width: 1
                     border.color: Theme.line
@@ -243,7 +243,7 @@ Rectangle {
                     Glyph {
                         anchors.verticalCenter: parent.verticalCenter
                         anchors.left: parent.left
-                        anchors.leftMargin: 10
+                        anchors.leftMargin: Theme.space5
                         name: "folder"
                         size: 12
                         tint: Theme.mutedForeground
@@ -252,25 +252,25 @@ Rectangle {
                     Column {
                         anchors.verticalCenter: parent.verticalCenter
                         anchors.left: parent.left
-                        anchors.leftMargin: 30
+                        anchors.leftMargin: Theme.space9
                         anchors.right: parent.right
-                        anchors.rightMargin: 150
-                        spacing: 1
+                        anchors.rightMargin: 150 // tuned: row-action reservation
+                        spacing: Theme.space1
 
                         Text {
                             text: {
                                 let parts = String(rootRow.modelData.path).split("/").filter(function(s) { return s !== "" })
                                 return parts.length ? parts[parts.length - 1] : rootRow.modelData.path
                             }
-                            font.pixelSize: 12
-                            font.weight: Font.Medium
+                            font.pixelSize: Theme.uiSm
+                            font.weight: Theme.weightMedium
                             color: Theme.foreground
                             elide: Text.ElideRight
                             width: parent.width
                         }
                         Text {
                             text: rootRow.modelData.path
-                            font.pixelSize: 10
+                            font.pixelSize: Theme.ui2xs
                             color: Theme.faint
                             elide: Text.ElideMiddle
                             width: parent.width
@@ -282,17 +282,17 @@ Rectangle {
                         visible: rootRow.modelData.primary
                         anchors.verticalCenter: parent.verticalCenter
                         anchors.right: parent.right
-                        anchors.rightMargin: 30
+                        anchors.rightMargin: Theme.space9
                         width: primaryLabel.implicitWidth + 16
                         height: 18
-                        radius: 9
+                        radius: Theme.radiusFull
                         color: Theme.brandTint
                         Text {
                             id: primaryLabel
                             anchors.centerIn: parent
                             text: qsTr("主目录")
-                            font.pixelSize: 10
-                            font.weight: Font.Medium
+                            font.pixelSize: Theme.ui2xs
+                            font.weight: Theme.weightMedium
                             color: Theme.brand
                         }
                     }
@@ -303,11 +303,11 @@ Rectangle {
                         opacity: setPrimaryMouse.pressed ? 0.7 : 1
                         anchors.verticalCenter: parent.verticalCenter
                         anchors.right: parent.right
-                        anchors.rightMargin: 30
+                        anchors.rightMargin: Theme.space9
                         Text {
                             anchors.centerIn: parent
                             text: qsTr("设为主目录")
-                            font.pixelSize: 11
+                            font.pixelSize: Theme.uiXs
                             color: setPrimaryMouse.containsMouse ? Theme.foreground : Theme.mutedForeground
                         }
                         MouseArea {
@@ -322,7 +322,7 @@ Rectangle {
                     IconButton {
                         anchors.verticalCenter: parent.verticalCenter
                         anchors.right: parent.right
-                        anchors.rightMargin: 4
+                        anchors.rightMargin: Theme.space2
                         width: 20
                         baseSize: 24
                         name: "close"
@@ -334,7 +334,7 @@ Rectangle {
 
             Text {
                 text: qsTr("一次可选多个文件夹；首个入选为主目录，列表内可改设或移除。")
-                font.pixelSize: 12
+                font.pixelSize: Theme.uiSm
                 color: Theme.faint
                 wrapMode: Text.WordWrap
                 width: parent.width
@@ -343,7 +343,7 @@ Rectangle {
             Text {
                 visible: dialogRoot.errorText !== ""
                 text: dialogRoot.errorText
-                font.pixelSize: 11
+                font.pixelSize: Theme.uiXs
                 color: Theme.destructive
                 wrapMode: Text.WordWrap
                 width: parent.width
@@ -351,13 +351,13 @@ Rectangle {
 
             Row {
                 anchors.right: parent.right
-                spacing: 8
+                spacing: Theme.space4
 
                 // 取消
                 Rectangle {
                     width: cancelLabel.implicitWidth + 24
                     height: 32
-                    radius: 8
+                    radius: Theme.radiusControl
                     color: cancelMouse.containsMouse ? Theme.hover : Theme.hoverOff
                     border.width: 1
                     border.color: Theme.line
@@ -368,8 +368,8 @@ Rectangle {
                         id: cancelLabel
                         anchors.centerIn: parent
                         text: qsTr("取消")
-                        font.pixelSize: 12
-                        font.weight: Font.Medium
+                        font.pixelSize: Theme.uiSm
+                        font.weight: Theme.weightMedium
                         color: Theme.foreground
                     }
                     MouseArea {
@@ -385,7 +385,7 @@ Rectangle {
                 Rectangle {
                     width: createLabel.implicitWidth + 24
                     height: 32
-                    radius: 8
+                    radius: Theme.radiusControl
                     color: Theme.primary
                     opacity: dialogRoot.canCreate ? (createMouse.pressed ? 0.8 : (createMouse.containsMouse ? 0.9 : 1)) : 0.4
                     Behavior on color { ColorAnimation { duration: Theme.motionFast } }
@@ -394,8 +394,8 @@ Rectangle {
                         id: createLabel
                         anchors.centerIn: parent
                         text: qsTr("新建项目")
-                        font.pixelSize: 12
-                        font.weight: Font.Medium
+                        font.pixelSize: Theme.uiSm
+                        font.weight: Theme.weightMedium
                         color: Theme.primaryForeground
                     }
                     MouseArea {

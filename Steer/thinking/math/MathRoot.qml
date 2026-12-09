@@ -1,6 +1,7 @@
 pragma ComponentBehavior: Bound
 
 import QtQuick
+import Steer
 import "vendor/metrics-lookup.js" as FontMetrics
 
 // mroot：左侧小号次数 + 根号主体。被开方内容使用 cramped style。
@@ -13,7 +14,7 @@ Item {
     property bool displayMode: true
     property int scriptLevel: 0
     property bool cramped: false
-    property color color: "#e8e8ea"
+    property color color: Theme.foreground
     property real fenceHeight: 0
 
     readonly property var radicandNode: node && node.children.length > 0 ? node.children[0] : null

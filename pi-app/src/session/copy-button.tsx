@@ -44,7 +44,7 @@ export function CopyButton(props: {
       testID={props.testID}
       accessibilityLabel={copied() ? t(K.session.copied) : props.label}
       tooltip={copied() ? t(K.session.copied) : props.label}
-      class="h-5 w-5 items-center justify-center rounded self-start hover:bg-hover active:opacity-70 focus-visible:bg-hover"
+      class="h-5 w-5 items-center justify-center rounded-(--radius-small) self-start hover:bg-hover active:opacity-70 focus-visible:bg-hover"
       style={{ marginLeft: props.offset ?? 0 }}
       onPress={copy}
     >

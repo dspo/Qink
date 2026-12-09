@@ -24,6 +24,7 @@
  * 属性，连桥时读回恢复（pagehide / hidden / cleanup 三路 flush 兜底）。
  */
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { Glyph } from "@steer/icons";
 import { connectBridge } from "./bridge/connect";
 import { createRpc, type Rpc } from "./bridge/rpc";
 import type { CodespaceBridge, GitCommit } from "./bridge/types";
@@ -498,18 +499,7 @@ export function App() {
         <div className="topbar-right">
           {git.isRepo && (
             <span className="git-branch" title={git.branch ? `当前分支：${git.branch}` : "detached HEAD"}>
-              <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true">
-                <path
-                  d="M5 3.5 V12.5 M5 6.5 C5 9 11 7.5 11 10.5"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="1.3"
-                  strokeLinecap="round"
-                />
-                <circle cx="5" cy="3" r="1.6" fill="none" stroke="currentColor" strokeWidth="1.3" />
-                <circle cx="5" cy="13" r="1.6" fill="none" stroke="currentColor" strokeWidth="1.3" />
-                <circle cx="11" cy="11.5" r="1.6" fill="none" stroke="currentColor" strokeWidth="1.3" />
-              </svg>
+              <Glyph name="branch" size={13} tint="currentColor" />
               {branchLabel(git.branch)}
             </span>
           )}

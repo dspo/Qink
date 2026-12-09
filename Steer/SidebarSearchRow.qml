@@ -8,16 +8,16 @@ Rectangle {
     property alias text: searchInput.text
 
     implicitHeight: 28
-    radius: 8
+    radius: Theme.radiusControl
     color: Theme.card
     border.width: 1
     border.color: Theme.borderColor
 
     Row {
         anchors.fill: parent
-        anchors.leftMargin: 8
-        anchors.rightMargin: 4
-        spacing: 6
+        anchors.leftMargin: Theme.space4
+        anchors.rightMargin: Theme.space2
+        spacing: Theme.space3
 
         Glyph {
             anchors.verticalCenter: parent.verticalCenter
@@ -30,7 +30,7 @@ Rectangle {
             id: searchInput
             width: parent.width - 40
             anchors.verticalCenter: parent.verticalCenter
-            font.pixelSize: 12
+            font.pixelSize: Theme.uiSm
             color: Theme.foreground
             clip: true
 
@@ -38,7 +38,7 @@ Rectangle {
                 visible: searchInput.text === ""
                 anchors.verticalCenter: parent.verticalCenter
                 text: qsTr("搜索容器、会话或项目")
-                font.pixelSize: 12
+                font.pixelSize: Theme.uiSm
                 color: Theme.faint
             }
         }
@@ -47,7 +47,7 @@ Rectangle {
     IconButton {
         visible: searchRow.text !== ""
         anchors.right: parent.right
-        anchors.rightMargin: 2
+        anchors.rightMargin: Theme.space1
         anchors.verticalCenter: parent.verticalCenter
         baseSize: 20
         iconSize: 10

@@ -30,7 +30,7 @@ Rectangle {
         anchors.centerIn: parent
         width: 460
         height: cardColumn.implicitHeight + 40
-        radius: 12
+        radius: Theme.radiusCard
         color: Theme.card
         border.width: 1
         border.color: Theme.borderColor
@@ -40,13 +40,13 @@ Rectangle {
         Column {
             id: cardColumn
             anchors.fill: parent
-            anchors.margins: 20
-            spacing: 10
+            anchors.margins: Theme.space7
+            spacing: Theme.space5
 
             Text {
                 text: dialogRoot.title !== "" ? dialogRoot.title : qsTr("仍有工作在进行")
-                font.pixelSize: 15
-                font.weight: Font.DemiBold
+                font.pixelSize: Theme.uiLg
+                font.weight: Theme.weightSemibold
                 color: Theme.foreground
                 width: parent.width
                 wrapMode: Text.WordWrap
@@ -54,7 +54,7 @@ Rectangle {
 
             Text {
                 text: qsTr("以下工作仍在进行，继续将中止它们：")
-                font.pixelSize: 12
+                font.pixelSize: Theme.uiSm
                 color: Theme.mutedForeground
                 width: parent.width
                 wrapMode: Text.WordWrap
@@ -68,7 +68,7 @@ Rectangle {
                     required property var modelData
                     width: cardColumn.width
                     height: reasonText.implicitHeight + 16
-                    radius: 8
+                    radius: Theme.radiusControl
                     color: Theme.background
                     border.width: 1
                     border.color: Theme.line
@@ -76,9 +76,9 @@ Rectangle {
                     Text {
                         id: reasonText
                         anchors.fill: parent
-                        anchors.margins: 10
+                        anchors.margins: Theme.space5
                         text: String(reasonRow.modelData)
-                        font.pixelSize: 12
+                        font.pixelSize: Theme.uiSm
                         color: Theme.foreground
                         wrapMode: Text.WordWrap
                     }
@@ -87,7 +87,7 @@ Rectangle {
 
             Text {
                 text: qsTr("会话记录与布局会保留。")
-                font.pixelSize: 11
+                font.pixelSize: Theme.uiXs
                 color: Theme.faint
                 width: parent.width
                 wrapMode: Text.WordWrap
@@ -95,12 +95,12 @@ Rectangle {
 
             Row {
                 anchors.right: parent.right
-                spacing: 8
+                spacing: Theme.space4
 
                 Rectangle {
                     width: cancelLabel.implicitWidth + 24
                     height: 32
-                    radius: 8
+                    radius: Theme.radiusControl
                     color: cancelMouse.containsMouse ? Theme.hover : Theme.hoverOff
                     border.width: 1
                     border.color: Theme.line
@@ -111,8 +111,8 @@ Rectangle {
                         id: cancelLabel
                         anchors.centerIn: parent
                         text: qsTr("取消")
-                        font.pixelSize: 12
-                        font.weight: Font.Medium
+                        font.pixelSize: Theme.uiSm
+                        font.weight: Theme.weightMedium
                         color: Theme.foreground
                     }
                     MouseArea {
@@ -127,7 +127,7 @@ Rectangle {
                 Rectangle {
                     width: continueLabel.implicitWidth + 24
                     height: 32
-                    radius: 8
+                    radius: Theme.radiusControl
                     color: continueMouse.pressed ? Qt.darker(Theme.destructive, 1.1) : Theme.destructive
                     // 实心钮 hover 反馈（issue_3）：未按下时悬浮降透明度
                     opacity: continueMouse.containsMouse && !continueMouse.pressed ? 0.9 : 1
@@ -137,8 +137,8 @@ Rectangle {
                         id: continueLabel
                         anchors.centerIn: parent
                         text: qsTr("仍要终止")
-                        font.pixelSize: 12
-                        font.weight: Font.Medium
+                        font.pixelSize: Theme.uiSm
+                        font.weight: Theme.weightMedium
                         color: Theme.primaryForeground
                     }
                     MouseArea {

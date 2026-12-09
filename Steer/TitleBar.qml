@@ -36,7 +36,7 @@ Rectangle {
         id: lights
         x: 16
         anchors.verticalCenter: parent.verticalCenter
-        spacing: 8
+        spacing: Theme.space4
 
         component Light: Item {
             id: light
@@ -50,9 +50,9 @@ Rectangle {
             Rectangle {
                 id: faceRect
                 anchors.fill: parent
-                radius: 6
+                radius: Theme.radiusFull
                 color: mouse.pressed ? Qt.darker(parent.face, 1.12) : parent.face
-                border.color: mouse.containsMouse ? Qt.rgba(0, 0, 0, 0.12) : Qt.rgba(0, 0, 0, 0.06)
+                border.color: Qt.alpha(Theme.foreground, mouse.containsMouse ? 0.12 : 0.06)
                 border.width: 0.5
             }
 
@@ -66,6 +66,7 @@ Rectangle {
                 onPaint: {
                     const ctx = getContext("2d")
                     ctx.reset()
+                    // tuned: traffic-light symbol ink (macOS system convention)
                     ctx.strokeStyle = Qt.rgba(0.28, 0.15, 0.13, 0.75)
                     ctx.lineWidth = 1.2
                     ctx.lineCap = "round"

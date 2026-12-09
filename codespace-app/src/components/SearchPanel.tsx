@@ -10,6 +10,8 @@
  * SearchSession（bun test 直接测），本组件只是它的渲染面。
  */
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { Glyph } from "@steer/icons";
+import { ConfirmDialog } from "@steer/ui/dialog";
 import type { SearchSession } from "../search-session";
 import { groupSearchResults, highlightMatch } from "../search";
 import { baseName, relativePath } from "../tree";
@@ -71,7 +73,7 @@ export function SearchPanel({ session, root, onSelect }: SearchPanelProps) {
             disabled={!hasQuery}
             onClick={() => session.refresh()}
           >
-            ↻
+            <Glyph name="reload" size={14} tint="currentColor" />
           </button>
         </div>
         <div className="search-replace">
@@ -94,29 +96,27 @@ export function SearchPanel({ session, root, onSelect }: SearchPanelProps) {
             {snapshot.replaceBusy ? "替换中…" : "替换全部"}
           </button>
         </div>
-        {confirming && (
-          <div className="changelist-confirm search-replace-confirm" role="alertdialog" aria-label="确认替换全部">
-            <span className="changelist-confirm-text">
+        <ConfirmDialog
+          open={confirming}
+          testID="search-replace"
+          title="确认替换全部"
+          message={
+            <>
               将把 {groups.length} 个文件的 {snapshot.matches.length} 处「{snapshot.query}」替换为
               {snapshot.replacement === "" ? "空（删除匹配）" : `「${snapshot.replacement}」`}
               {snapshot.truncated ? "；结果已截断，实际影响全仓库所有匹配，可能更多" : ""}，不可撤销。
-            </span>
-            <button
-              type="button"
-              className="tool-button menu-danger"
-              disabled={snapshot.replaceBusy}
-              onClick={() => {
-                setConfirming(false);
-                void session.replaceAll();
-              }}
-            >
-              替换
-            </button>
-            <button type="button" className="tool-button" onClick={() => setConfirming(false)}>
-              取消
-            </button>
-          </div>
-        )}
+            </>
+          }
+          confirmLabel="替换"
+          cancelLabel="取消"
+          destructive
+          busy={snapshot.replaceBusy}
+          onCancel={() => setConfirming(false)}
+          onConfirm={() => {
+            setConfirming(false);
+            void session.replaceAll();
+          }}
+        />
         {snapshot.replaceError && (
           <div className="commit-error" role="alert">
             {snapshot.replaceError}

@@ -102,24 +102,24 @@ export function SelectionCommentEditorCard(props: SelectionCommentEditorCardProp
       testID="selection-comment-card"
       role="dialog"
       accessibilityLabel={t(editing ? K.selections.editTitle : K.selections.addTitle)}
-      class="fixed z-50 flex-col rounded-lg border bg-popover"
+      class="fixed z-50 flex-col rounded-(--radius-control) border bg-popover"
       style={{
         left: -9999,
         top: -9999,
         width: Math.min(CARD_WIDTH, (typeof window === "undefined" ? CARD_WIDTH : window.innerWidth) - VIEWPORT_MARGIN * 2),
         borderColor: token("line"),
-        padding: 8,
-        gap: 6,
-        boxShadow: "var(--shadow)",
+        padding: "var(--space-4)",
+        gap: "var(--space-3)",
+        boxShadow: "var(--elevation-2)",
       }}
     >
-      <View class="flex-row items-center" style={{ gap: 6, paddingHorizontal: 4, paddingTop: 2 }}>
+      <View class="flex-row items-center" style={{ gap: "var(--space-3)", paddingHorizontal: "var(--space-2)", paddingTop: "var(--space-1)" }}>
         <NumberBadge value={props.number} variant={props.variant} />
         {/* 必传但保留空串防御：selection 非空才可批注，理论上不达 */}
         {props.quote ? (
           <Text
             testID="selection-comment-quote"
-            class="min-w-0 flex-1 truncate text-[11px] text-muted-foreground"
+            class="min-w-0 flex-1 truncate text-ui-xs text-muted-foreground"
             tooltip={quoteTitle}
           >
             {props.quote}
@@ -148,12 +148,12 @@ export function SelectionCommentEditorCard(props: SelectionCommentEditorCardProp
         // Esc 取消在卡容器的 document 捕获道（见上），不在此处。
         submitBehavior="submit"
         onSubmit={() => props.onSave(value.trim())}
-        class="w-full rounded-md border bg-background text-[12.5px] leading-[18px] text-foreground"
-        style={{ borderColor: token("line"), padding: "6px 8px", minHeight: 44, maxHeight: 120, overflowY: "auto", placeholderColor: token("faint") }}
+        class="w-full rounded-(--radius-small) border bg-background text-ui-sm leading-[18px] text-foreground"
+        style={{ borderColor: token("line"), padding: "var(--space-3) var(--space-4)", minHeight: 44, maxHeight: 120, overflowY: "auto", placeholderColor: token("faint") }}
         onChange={(event) => setValue(event.value)}
       />
       {props.error ? (
-        <Text role="alert" testID="selection-comment-error" class="text-[11px] leading-[16px] text-warn" style={{ paddingHorizontal: 4 }}>
+        <Text role="alert" testID="selection-comment-error" class="text-ui-xs leading-[16px] text-warn" style={{ paddingHorizontal: "var(--space-2)" }}>
           {props.error}
         </Text>
       ) : null}

@@ -28,6 +28,7 @@ mkdir -p "$BENCH_DIR/Steer/thinking/annotate" "$BENCH_DIR/Steer/thinking/suggest
 cp build/Steer/qmldir "$BENCH_DIR/Steer/qmldir"
 cp build/Steer/Steer.qmltypes "$BENCH_DIR/Steer/Steer.qmltypes"
 cp Steer/*.qml "$BENCH_DIR/Steer/"
+cp Steer/*.js "$BENCH_DIR/Steer/"
 cp Steer/thinking/*.qml Steer/thinking/*.js "$BENCH_DIR/Steer/thinking/"
 # 生产 MarkdownBlocks 静态 import "math"/"mermaid"：子目录整树必须随拷贝
 # （否则 bench 加载 MarkdownBlocks 即失败，同 thinking-shots.sh）

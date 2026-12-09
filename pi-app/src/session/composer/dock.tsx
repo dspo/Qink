@@ -76,8 +76,8 @@ export function ComposerDock(props: {
   }, [barsFit, open, props.sessionId]);
   const showBars = vh >= BAR_ZONE_MIN_VH;
   return (
-    <View testID="composer" class="bg-background" style={{ paddingHorizontal: 24, paddingTop: 8, paddingBottom: 10 }}>
-      <View style={{ ...COMPOSER_COLUMN, gap: 8 }}>
+    <View testID="composer" class="bg-background" style={{ paddingHorizontal: "var(--space-8)", paddingTop: "var(--space-4)", paddingBottom: "var(--space-5)" }}>
+      <View style={{ ...COMPOSER_COLUMN, gap: "var(--space-4)" }}>
         {showBars ? (
           <>
             <AgentPlanSection

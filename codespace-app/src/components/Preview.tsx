@@ -91,7 +91,7 @@ export function Preview({ api, bridge, path, root, dark, gitApi, isRepo, untrack
     <div className="preview">
       <div className="preview-meta">
         <span className="preview-path" title={path}>
-          {dirty && <span className="dirty-dot">● </span>}
+          {dirty && <span className="dirty-dot" title="未保存的修改" aria-label="未保存的修改" />}
           {relativePath(root, path)}
         </span>
         {view.status !== "loading" && view.status !== "error" && (

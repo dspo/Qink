@@ -60,7 +60,7 @@ export function ThinkingBlock(props: { entry: () => AssistantEntry; streaming: (
               testID="thinking-body"
               role="button"
               accessibilityLabel={t(K.session.thinking)}
-              style={{ paddingVertical: 2, userSelect: "text" }}
+              style={{ paddingVertical: "var(--space-1)", userSelect: "text" }}
               onPress={() => toggle(entry().id)}
             >
               <If when={!!rest()}>
@@ -68,35 +68,34 @@ export function ThinkingBlock(props: { entry: () => AssistantEntry; streaming: (
                   markdown={rest()}
                   options={{ streaming: running(), breaks: true }}
                   selectable
-                  style={{ gap: 4 }}
+                  style={{ gap: "var(--space-2)" }}
                   styles={{
                     // 基调只在根部：p、li（紧列表不包 p）等全部继承，行内排版
                     // 不随块类型跳字号/字重；与 entry-row 的 root 用法一致
                     root: {
                       fontFamily: SHEET_FONT,
-                      fontSize: 13,
-                      lineHeight: "18px",
+                      fontSize: "var(--text-reading-base)",
+                      lineHeight: "1.6",
                       fontStyle: "italic",
-                      fontWeight: 300,
+                      fontWeight: "var(--font-weight-regular)",
                       color: token("muted-foreground"),
                     },
-                    // 围栏代码块回到正体/常规字重：Geist Mono 没有真斜体，基
-                    // 调继承会让整段单等宽代码被合成伪斜体拉斜（评审 R1 真
-                    // 浏览器实测）。设在 pre 上，pre>code 与 shiki 的 span 靠
-                    // 继承跟上；行内 code 是刻意保留的斜体，不走这里
+                    // Fenced code stays upright: slanted mono blocks read
+                    // poorly (R1 browser finding); set on pre so pre>code and
+                    // shiki spans inherit. Inline code keeps italic, rendered
+                    // with the bundled JetBrains Mono true-italic face.
                     codeBlock: { fontStyle: "normal", fontWeight: 400 },
-                    // 300 基调下 bolder 只映射到 400，几乎看不出加粗（评审
-                    // R2）；抬到 500，与轻基调仍协调
+                    // regular 基调下显式抬到 500，保证加粗对比（评审 R2）
                     strong: { fontWeight: 500 },
-                    // 行内代码与周围的斜体轻字重协调：保留 mono 区分代码，但
-                    // 继承斜体/300/同字号，去掉正文级 .md-code 的芯片 chrome
-                    // （背景/边框/上下内边距）——芯片盒高约 22px 会撑破 18px
-                    // 行高、叠压相邻行，0.92em + 正体 + 常规字重也会打断行的节奏
+                    // 行内代码与周围的斜体基调协调：保留 mono 区分代码，但
+                    // 继承斜体/regular/同字号，去掉正文级 .md-code 的芯片 chrome
+                    // （背景/边框/上下内边距）——芯片盒会撑破行高、叠压相邻行，
+                    // 0.92em + 正体也会打断行的节奏
                     code: {
                       fontFamily: SHEET_MONO,
                       fontSize: "1em",
                       fontStyle: "italic",
-                      fontWeight: 300,
+                      fontWeight: "var(--font-weight-regular)",
                       color: token("code"),
                       backgroundColor: "transparent",
                       borderWidth: 0,
@@ -116,7 +115,7 @@ export function ThinkingBlock(props: { entry: () => AssistantEntry; streaming: (
             accessibilityState={{ expanded: open() }}
             tooltip={t(K.session.thinking)}
             class="hover:bg-hover active:opacity-70 focus-visible:bg-hover"
-            style={{ flexDirection: "row", paddingVertical: 2, width: "100%" }}
+            style={{ flexDirection: "row", paddingVertical: "var(--space-1)", width: "100%" }}
             onPress={() => toggle(entry().id)}
           >
             {/* 两个 Text、每种折叠态一个、放在 If 分支里：numberOfLines 原地
@@ -124,18 +123,18 @@ export function ThinkingBlock(props: { entry: () => AssistantEntry; streaming: (
                 像其他单行预览一样约束到行宽，省略号才生效 */}
             <If when={open()}>
               <Text
-                class="text-[13px] leading-[18px] italic text-muted-foreground"
-                style={{ fontFamily: SHEET_FONT, fontWeight: 300, flex: 1, minWidth: 0, userSelect: "text" }}
+                class="text-ui-base leading-[18px] italic text-muted-foreground"
+                style={{ fontFamily: SHEET_FONT, fontWeight: "var(--font-weight-regular)", flex: 1, minWidth: 0, userSelect: "text" }}
               >
                 {firstLine() || t(K.session.thinkingCollapsed)}
               </Text>
             </If>
             <If when={!open()}>
               <Text
-                class="text-[13px] leading-[18px] italic text-muted-foreground"
+                class="text-ui-base leading-[18px] italic text-muted-foreground"
                 style={{
                   fontFamily: SHEET_FONT,
-                  fontWeight: 300,
+                  fontWeight: "var(--font-weight-regular)",
                   numberOfLines: 1,
                   textOverflow: "ellipsis",
                   flex: 1,

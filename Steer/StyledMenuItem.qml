@@ -6,13 +6,16 @@ import QtQuick.Controls.Basic
 // （定制了 background/contentItem，按规范使用 style 专属导入。
 //   内联声明的条目不走 Menu.delegate——delegate 只对 Action 派生的条目生效，
 //   所以各调用点要显式用本组件，而不是裸 MenuItem）
-// fix6：可选前导字形（glyph，空串不占位）与尾随对钩（checked 时显示）——
+// fix6：可选前导字形（glyphName 注册名优先 / glyph 文本，空串不占位）与尾随对钩（checked 时显示）——
 // 状态菜单「仅 [icon] label [对钩]」面；两属性缺省时视觉与既有用法逐位一致。
 MenuItem {
     id: root
 
     // 前导 icon 字形（文本字形，随 muted 字色；空 = 不渲染不占宽）
     property string glyph: ""
+    // 前导注册字形（@steer/icons 语义名；优先于 glyph 文本槽。
+    // 不叫 icon——AbstractButton.icon 是 final 组属性，不可遮蔽）
+    property string glyphName: ""
 
     // 读屏听当前档位（N-8）：非 checkable 菜单的 checked 只是视觉对钩，
     // Controls 缺省不把它带进 Accessible 状态——显式补上
@@ -37,37 +40,54 @@ MenuItem {
     rightPadding: 10
 
     contentItem: Row {
-        spacing: 6
+        spacing: Theme.space3
 
+        Glyph {
+            // 可见性即让位（Row 定位器跳过不可见子项）
+            anchors.verticalCenter: parent.verticalCenter
+            name: root.glyphName
+            size: 12
+            tint: root.enabled ? Theme.mutedForeground : Theme.faint
+            visible: root.glyphName !== ""
+        }
         Text {
-            // 可见性即让位（Row 定位器跳过不可见子项；width 绑定在
-            // checked/glyph 联动时成环——RowLayout 外的 Row 无需 width 桥）
             text: root.glyph
-            font.pixelSize: 12
+            font.pixelSize: Theme.uiSm
             color: root.enabled ? Theme.mutedForeground : Theme.faint
-            visible: root.glyph !== ""
+            visible: root.glyph !== "" && root.glyphName === ""
         }
         Text {
             text: root.text
-            font.pixelSize: 12
+            font.pixelSize: Theme.uiSm
             color: root.enabled ? Theme.foreground : Theme.mutedForeground
             verticalAlignment: Text.AlignVCenter
             elide: Text.ElideRight
         }
-        Text {
-            // 同上：width 绑定冗余且成环，删
-            text: "✓"
-            font.pixelSize: 12
-            font.weight: Font.DemiBold
-            color: Theme.primary
+        Glyph {
+            anchors.verticalCenter: parent.verticalCenter
+            name: "check"
+            size: 12
+            tint: Theme.primary
             visible: root.checked
         }
     }
 
     background: Rectangle {
-        radius: 6
+        radius: Theme.radiusSmall
         color: root.pressed ? Theme.accent
              : (root.hovered || root.highlighted) ? Theme.hover
-             : "#00000000"
+             : Theme.hoverOff
+
+        // Keyboard focus ring, offset 2 outside the hover face. Controls Menu
+        // grants focus on hover (MouseFocusReason) — the ring stays keyboard-only.
+        Rectangle {
+            anchors.fill: parent
+            anchors.margins: -2
+            radius: Theme.radiusSmall + 2
+            color: "transparent"
+            border.width: 2
+            border.color: Theme.primary
+            visible: root.activeFocus && root.focusReason !== Qt.MouseFocusReason
+        }
     }
 }

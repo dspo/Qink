@@ -25,8 +25,48 @@ Window {
     // Dialog 旗标：标题栏只留关闭（无最小化/最大化），各平台原生惯例
     flags: Qt.Dialog
 
-    // 分区声明（启动后静态，AppRegistry 单例）：{appId, id, title, fields}
-    readonly property var sections: AppRegistry.settingsSections()
+    // 分区声明（启动后静态，AppRegistry 单例）：{appId, id, title, fields}。
+    // 宿主外观分区（appId host）的显示串经 qsTr 映射——schema 源串归 AppRegistry
+    // 声明（SettingsStore 校验权威），应用分区沿用 manifest 自带串。
+    readonly property var sections: {
+        const raw = AppRegistry.settingsSections()
+        const out = []
+        for (let i = 0; i < raw.length; i++) {
+            const sec = raw[i]
+            out.push(String(sec.appId) === "host" ? settingsWindow.hostSection(sec) : sec)
+        }
+        return out
+    }
+
+    function hostText(source) {
+        switch (String(source)) {
+        case "外观": return qsTr("外观")
+        case "配色方案": return qsTr("配色方案")
+        case "跟随系统时按操作系统外观自动切换": return qsTr("跟随系统时按操作系统外观自动切换")
+        case "浅色": return qsTr("浅色")
+        case "深色": return qsTr("深色")
+        case "跟随系统": return qsTr("跟随系统")
+        default: return String(source)
+        }
+    }
+
+    function hostSection(sec) {
+        const fields = []
+        for (let i = 0; i < sec.fields.length; i++) {
+            const f = sec.fields[i]
+            const ev = []
+            for (let j = 0; j < f.enumValues.length; j++) {
+                ev.push({ value: f.enumValues[j].value,
+                          label: settingsWindow.hostText(f.enumValues[j].label) })
+            }
+            fields.push({ key: f.key, type: f.type, default: f.default,
+                          label: settingsWindow.hostText(f.label),
+                          description: settingsWindow.hostText(f.description),
+                          enumValues: ev })
+        }
+        return { appId: sec.appId, id: sec.id,
+                 title: settingsWindow.hostText(sec.title), fields: fields }
+    }
     // appId → 扁平 key→value 现值快照（SettingsStore.get，schema 校验后的权威值）
     property var valuesByApp: ({})
 
@@ -76,7 +116,7 @@ Window {
 
     Flickable {
         anchors.fill: parent
-        anchors.margins: 20
+        anchors.margins: Theme.space7
         contentWidth: width
         contentHeight: contentCol.implicitHeight
         clip: true
@@ -86,12 +126,12 @@ Window {
             id: contentCol
             objectName: "settingsContent"
             width: parent.width
-            spacing: 18
+            spacing: Theme.space7
 
             Text {
                 visible: settingsWindow.sections.length === 0
                 text: qsTr("暂无可配置项。")
-                font.pixelSize: 12
+                font.pixelSize: Theme.uiSm
                 color: Theme.faint
             }
 
@@ -102,12 +142,12 @@ Window {
                     id: sectionCol
                     required property var modelData
                     width: contentCol.width
-                    spacing: 10
+                    spacing: Theme.space5
 
                     Text {
                         text: String(sectionCol.modelData.title)
-                        font.pixelSize: 13
-                        font.weight: Font.DemiBold
+                        font.pixelSize: Theme.uiBase
+                        font.weight: Theme.weightSemibold
                         color: Theme.foreground
                     }
 

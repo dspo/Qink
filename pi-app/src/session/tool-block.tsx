@@ -15,7 +15,7 @@
  */
 import { signal, useSignal, useSignalEffect } from "@preact/signals-react";
 import { If, Scroll, Text, View } from "../ui/nsh";
-import { Glyph, motionStyle, reduceMotion, type GlyphName } from "../ui/glyphs";
+import { Glyph, reduceMotion } from "../ui/glyphs";
 import { SHEET_MONO } from "../ui/fonts";
 import { token } from "../ui/tokens";
 import { K, t } from "../ui/i18n";
@@ -40,10 +40,10 @@ function toggle(id: string): void {
   expanded.value = { ...expanded.value, [id]: !isOpen(id) };
 }
 
-/** 工具正文：mono、13/18、转录的轻字重 */
-const CONTENT = { fontFamily: SHEET_MONO, fontSize: 13, lineHeight: "18px", fontWeight: 300 } as const;
+/** Tool output: mono at ui-base/18, regular weight (300 is retired app-wide). */
+const CONTENT = { fontFamily: SHEET_MONO, fontSize: "var(--text-ui-base)", lineHeight: "18px", fontWeight: "var(--font-weight-regular)" } as const;
 /** 页脚/meta：比正文小一档 */
-const META = { fontFamily: SHEET_MONO, fontSize: 11, lineHeight: "14px", fontWeight: 400 } as const;
+const META = { fontFamily: SHEET_MONO, fontSize: "var(--text-ui-xs)", lineHeight: "14px", fontWeight: 400 } as const;
 
 /** `1.8s`、`420ms`：一眼的执行耗时 */
 function formatDuration(ms: number): string {
@@ -93,14 +93,14 @@ function CompactTool(props: { entry: () => ToolEntry }) {
     return !(value.output ?? "") && (value.diffs ?? []).length === 0 && value.rawInput === undefined && !pathOf(value);
   };
   return (
-    <View testID="tool-call" accessibilityLabel={toolLabel(entry())} style={{ gap: 6 }}>
+    <View testID="tool-call" accessibilityLabel={toolLabel(entry())} style={{ gap: "var(--space-3)" }}>
       <View
         role="button"
         testID={entry().toolKind === "execute" ? "tool-toggle" : `tool-toggle-${entry().toolKind ?? "other"}`}
         tooltip={t(K.tool.output)}
         accessibilityLabel={toolLabel(entry())}
-        class="rounded-lg bg-inset hover:bg-hover active:opacity-70 focus-visible:bg-hover"
-        style={{ paddingVertical: 6, paddingHorizontal: 10, gap: 4, userSelect: "text" }}
+        class="rounded-(--radius-control) bg-inset hover:bg-hover active:opacity-70 focus-visible:bg-hover"
+        style={{ paddingVertical: "var(--space-3)", paddingHorizontal: "var(--space-5)", gap: "var(--space-2)", userSelect: "text" }}
         onPress={() => toggle(entry().toolCallId)}
       >
         <If when={!open()}>
@@ -183,7 +183,7 @@ function OpenFileButton(props: { path: string }) {
       testID="tool-open-file"
       accessibilityLabel={label}
       tooltip={label}
-      class="h-5 w-5 items-center justify-center rounded self-start hover:bg-hover active:opacity-70 focus-visible:bg-hover"
+      class="h-5 w-5 items-center justify-center rounded-(--radius-small) self-start hover:bg-hover active:opacity-70 focus-visible:bg-hover"
       onPress={() => void openFile(props.path)}
     >
       <Glyph name="file" size={10} tint={token("muted-foreground")} />
@@ -273,7 +273,7 @@ function OutputLane(props: { entry: () => ToolEntry; testID?: string }) {
 function ExecuteBody(props: { entry: () => ToolEntry }) {
   const command = () => commandOf(props.entry());
   return (
-    <View testID="tool-body" style={{ gap: 4 }}>
+    <View testID="tool-body" style={{ gap: "var(--space-2)" }}>
       <If when={!!command()}>
         <Text testID="tool-command" class="text-foreground" style={CONTENT}>
           {`$ ${command()}`}
@@ -286,7 +286,7 @@ function ExecuteBody(props: { entry: () => ToolEntry }) {
 
 function ReadBody(props: { entry: () => ToolEntry }) {
   return (
-    <View testID="tool-body" style={{ gap: 4 }}>
+    <View testID="tool-body" style={{ gap: "var(--space-2)" }}>
       <Text testID="tool-params" class="text-foreground" style={CONTENT}>
         {inputLine(props.entry())}
       </Text>
@@ -303,7 +303,7 @@ function EditBody(props: { entry: () => ToolEntry }) {
   const removed = () => diffs().reduce((sum, diff) => sum + (diff.oldText ?? "").split("\n").filter((line) => line.length > 0).length, 0);
   const output = () => props.entry().output ?? "";
   return (
-    <View testID="tool-body" style={{ gap: 4 }}>
+    <View testID="tool-body" style={{ gap: "var(--space-2)" }}>
       <View class="flex-row items-baseline gap-2">
         <Text testID="tool-params" class="text-foreground" style={CONTENT}>
           {inputLine(props.entry())}
@@ -318,7 +318,7 @@ function EditBody(props: { entry: () => ToolEntry }) {
       <If when={diffs().length > 0}>
         <View testID="tool-diff" style={{ maxHeight: 360 }}>
           <Scroll style={{ maxHeight: 348 }}>
-            <View style={{ gap: 1 }}>
+            <View style={{ gap: "var(--space-1)" }}>
               {diffLines(diffs()).map((row, index) => (
                 <Text key={index} style={{ ...CONTENT, color: row.tint, userSelect: "text" }}>
                   {row.text}
@@ -339,7 +339,7 @@ function EditBody(props: { entry: () => ToolEntry }) {
 
 function SearchBody(props: { entry: () => ToolEntry }) {
   return (
-    <View testID="tool-body" style={{ gap: 4 }}>
+    <View testID="tool-body" style={{ gap: "var(--space-2)" }}>
       <Text testID="tool-params" class="text-foreground" style={CONTENT}>
         {inputLine(props.entry())}
       </Text>
@@ -354,7 +354,7 @@ function OtherBody(props: { entry: () => ToolEntry }) {
     return raw !== undefined ? JSON.stringify(raw, null, 2) : "";
   };
   return (
-    <View testID="tool-body" style={{ gap: 4 }}>
+    <View testID="tool-body" style={{ gap: "var(--space-2)" }}>
       <If when={!!input()}>
         <Text testID="tool-params" class="text-foreground" style={{ ...CONTENT, whiteSpace: "pre-wrap", userSelect: "text" }}>
           {input()}

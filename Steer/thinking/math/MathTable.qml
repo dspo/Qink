@@ -1,6 +1,7 @@
 pragma ComponentBehavior: Bound
 
 import QtQuick
+import Steer
 import "mathml-parse.js" as MathML
 
 // Repeater.itemAt() 返回 Item，具体 MathNode 类型 qmllint 不可知。
@@ -16,7 +17,7 @@ Item {
     property bool displayMode: true
     property int scriptLevel: 0
     property bool cramped: false
-    property color color: "#e8e8ea"
+    property color color: Theme.foreground
     property real fenceHeight: 0
 
     readonly property var rowNodes: {

@@ -171,23 +171,23 @@ describe("转录行", () => {
     expect(bodies.some((body) => body.textContent?.includes("正在出词"))).toBe(true);
   });
 
-  test("错误行字体与正文同套（仅颜色红）：13/18/300 对齐正文 Markdown root", async () => {
+  test("错误行字体与正文同套（仅颜色红）：reading-base/18/regular 对齐正文 Markdown root", async () => {
     const { page } = await mountLoaded("问题", "答复", false, { stopReason: "error", errorMessage: "Connection error." });
     const row = page.getByTestId("entry-error");
     expect(row.textContent).toContain("Connection error.");
     const text = row.querySelector("span")!;
-    expect(text.className).toContain("text-[13px]");
+    expect(text.className).toContain("text-reading-base");
     expect(text.className).toContain("leading-[18px]");
     expect(text.className).toContain("text-destructive");
-    expect(text.style.fontWeight).toBe("300");
+    expect(text.style.fontWeight).toBe("var(--font-weight-regular)");
     expect(text.style.fontFamily).toBe("var(--sheet-font)");
-    // 图标在 18px 行盒里垂直居中
-    expect(row.querySelector("div")!.style.paddingTop).toBe("4px");
+    // 图标在 18px 行盒里垂直居中（(18-10)/2=4 → --space-2）
+    expect(row.querySelector("div")!.style.paddingTop).toBe("var(--space-2)");
     // 正文侧钉同一组值：两边漂移任一侧都会红
     const root = page.getByTestId("assistant-markdown").querySelector<HTMLElement>(".md-root")!;
-    expect(root.style.fontSize).toBe("13px");
-    expect(root.style.lineHeight).toBe("18px");
-    expect(root.style.fontWeight).toBe("300");
+    expect(root.style.fontSize).toBe("var(--text-reading-base)");
+    expect(root.style.lineHeight).toBe("1.6");
+    expect(root.style.fontWeight).toBe("var(--font-weight-regular)");
   });
 });
 
@@ -589,10 +589,10 @@ describe("会话横幅与加载面", () => {
     });
     const detail = page.getByTestId("session-banner-detail");
     const hint = Array.from(detail.querySelectorAll("span")).find((span) => span.textContent?.startsWith("项目未信任"))!;
-    expect(hint.className).toContain("text-[13px]");
+    expect(hint.className).toContain("text-ui-base");
     expect(hint.className).toContain("leading-[18px]");
     expect(hint.className).toContain("text-destructive");
-    expect(hint.style.fontWeight).toBe("300");
+    expect(hint.style.fontWeight).toBe("var(--font-weight-regular)");
   });
 
   test("加载面是像素猫鼬的 HistoryLoading（从未装载：装载中标题，无播报清单）", async () => {
@@ -700,10 +700,10 @@ describe("会话横幅与加载面", () => {
     const hint = Array.from(page.getByTestId("boot-checklist").querySelectorAll("span")).find((span) =>
       span.textContent?.startsWith("项目未信任"),
     )!;
-    expect(hint.className).toContain("text-[13px]");
+    expect(hint.className).toContain("text-ui-base");
     expect(hint.className).toContain("leading-[18px]");
     expect(hint.className).toContain("text-destructive");
-    expect(hint.style.fontWeight).toBe("300");
+    expect(hint.style.fontWeight).toBe("var(--font-weight-regular)");
   });
 });
 
@@ -873,10 +873,10 @@ describe("思考正文的排版", () => {
     const root = body.querySelector(".md-root");
     expect(root).not.toBeNull();
     // 基调在根部：紧列表的 li 不包 p，只能靠根级继承
-    expect(inline(root!)).toContain("font-size:13px");
-    expect(inline(root!)).toContain("line-height:18px");
+    expect(inline(root!)).toContain("font-size:var(--text-reading-base)");
+    expect(inline(root!)).toContain("line-height:1.6");
     expect(inline(root!)).toContain("font-style:italic");
-    expect(inline(root!)).toContain("font-weight:300");
+    expect(inline(root!)).toContain("font-weight:var(--font-weight-regular)");
     const items = Array.from(body.querySelectorAll("li"));
     expect(items.length).toBe(2);
     for (const item of items) {
@@ -884,7 +884,8 @@ describe("思考正文的排版", () => {
       expect(inline(item)).not.toContain("font-size");
       expect(inline(item)).not.toContain("font-style");
     }
-    // 围栏代码块回到正体/常规字重（Geist Mono 无真斜体，整段合成伪斜体不可读）
+    // Fenced code stays upright/regular: slanted mono blocks read poorly;
+    // inline code italic uses the bundled true-italic face.
     const pre = body.querySelector("pre");
     expect(pre).not.toBeNull();
     expect(inline(pre!)).toContain("font-style:normal");

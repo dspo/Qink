@@ -159,7 +159,7 @@ export function ContextUsageTrigger(props: { sessionId: string; renderProbe?: ()
   return (
     <>
       <If when={prefixed()}>
-        <Text class="text-[11px] text-faint">·</Text>
+        <Text class="text-ui-xs text-faint">·</Text>
       </If>
       <Popover
         open={open.value}
@@ -171,7 +171,7 @@ export function ContextUsageTrigger(props: { sessionId: string; renderProbe?: ()
         <PopoverTrigger
           testID="session-context-trigger"
           aria-label={t(K.session.contextUsage)}
-          className="flex h-6 flex-row items-center gap-1 rounded-md px-1 hover:bg-hover focus-visible:bg-accent data-[state=open]:bg-accent"
+          className="flex h-6 flex-row items-center gap-1 rounded-(--radius-small) px-1 hover:bg-hover focus-visible:bg-accent data-[state=open]:bg-accent"
           style={{ ...motionStyle("fast") }}
           onPointerDown={(event) => {
             touchPointer.current = event.pointerType === "touch";
@@ -260,14 +260,14 @@ function ComposerChip(props: {
       accessibilityLabel={props.label}
       tooltip={props.label}
       disabled={disabled}
-      class={`h-6 flex-row items-center justify-center gap-1 rounded-md px-2 focus-visible:bg-accent ${look}`}
+      class={`h-6 flex-row items-center justify-center gap-1 rounded-(--radius-small) px-2 focus-visible:bg-accent ${look}`}
       style={{ ...motionStyle("fast") }}
       onPress={() => {
         if (!disabled) props.onPress();
       }}
     >
       {props.glyph ? <Glyph name={props.glyph} size={11} tint={ink} /> : null}
-      <Text class="text-[11px] font-medium" style={{ color: ink }}>
+      <Text class="text-ui-xs font-medium" style={{ color: ink }}>
         {props.label}
       </Text>
     </View>
@@ -282,7 +282,7 @@ function WidgetBlock(props: { testID: string; lines: string[] }) {
   return (
     <View testID={props.testID} class="flex-col items-start gap-0.5">
       {props.lines.map((line, index) => (
-        <Text key={index} class="text-[11px] leading-[16px] text-faint">
+        <Text key={index} class="text-ui-xs leading-[16px] text-faint">
           {line}
         </Text>
       ))}
@@ -330,24 +330,24 @@ export function ModelPicker(props: { sessionId: string }) {
       <DropdownMenuTrigger
         testID="model-picker"
         aria-label={label()}
-        className="flex h-6 min-w-0 flex-row items-center gap-1 rounded-md px-1.5 hover:bg-hover active:opacity-70 focus-visible:bg-accent data-[state=open]:bg-accent"
+        className="flex h-6 min-w-0 flex-row items-center gap-1 rounded-(--radius-small) px-1.5 hover:bg-hover active:opacity-70 focus-visible:bg-accent data-[state=open]:bg-accent"
         style={{ ...motionStyle("fast") }}
       >
           <If
             when={!!current()}
             else={
-              <Text class="min-w-0 text-[11px] text-muted-foreground" style={{ numberOfLines: 1 }}>
+              <Text class="min-w-0 text-ui-xs text-muted-foreground" style={{ numberOfLines: 1 }}>
                 {t(K.session.model)}
               </Text>
             }
           >
             {() => (
               <>
-                <Text class="text-[11px] text-muted-foreground" style={{ numberOfLines: 1 }}>
+                <Text class="text-ui-xs text-muted-foreground" style={{ numberOfLines: 1 }}>
                   {current()!.provider}
                 </Text>
-                <Text class="text-[11px] text-faint">·</Text>
-                <Text class="min-w-0 text-[11px] font-medium text-foreground" style={{ numberOfLines: 1 }}>
+                <Text class="text-ui-xs text-faint">·</Text>
+                <Text class="min-w-0 text-ui-xs font-medium text-foreground" style={{ numberOfLines: 1 }}>
                   {current()!.id || current()!.name}
                 </Text>
               </>
@@ -365,23 +365,23 @@ export function ModelPicker(props: { sessionId: string }) {
             {t(K.session.modelsError, { error: state()?.error ?? "" })}
           </DropdownMenuNote>
           <DropdownMenuItem testID="model-retry" onSelect={(event) => { event.preventDefault(); void loadSessionModels(props.sessionId, true); }}>
-            <Text class="text-[12px] text-foreground">{t(K.engine.retry)}</Text>
+            <Text class="text-ui-sm text-foreground">{t(K.engine.retry)}</Text>
           </DropdownMenuItem>
         </If>
         <If when={state()?.status === "ready" && providers().length === 0}>
           <DropdownMenuNote testID="model-reason">{t(K.session.modelsEmpty)}</DropdownMenuNote>
           <DropdownMenuItem testID="model-retry" onSelect={(event) => { event.preventDefault(); void loadSessionModels(props.sessionId, true); }}>
-            <Text class="text-[12px] text-foreground">{t(K.engine.retry)}</Text>
+            <Text class="text-ui-sm text-foreground">{t(K.engine.retry)}</Text>
           </DropdownMenuItem>
         </If>
         {providers().map((provider) => (
           <DropdownMenuSub key={provider.id}>
             <DropdownMenuSubTrigger testID={`model-provider-${provider.id}`}>
-              <View style={{ flex: 1, minWidth: 0, gap: 1 }}>
-                <Text class="text-[12px] font-medium text-foreground" style={{ numberOfLines: 1 }}>
+              <View style={{ flex: 1, minWidth: 0, gap: "var(--space-1)" }}>
+                <Text class="text-ui-sm font-medium text-foreground" style={{ numberOfLines: 1 }}>
                   {provider.name}
                 </Text>
-                <Text class="text-[10px] text-faint" style={{ numberOfLines: 1 }}>
+                <Text class="text-ui-2xs text-faint" style={{ numberOfLines: 1 }}>
                   {provider.id}
                 </Text>
               </View>
@@ -398,11 +398,11 @@ export function ModelPicker(props: { sessionId: string }) {
                     void choose(model.provider, model.id);
                   }}
                 >
-                  <View style={{ flex: 1, minWidth: 0, gap: 1 }}>
-                    <Text class="text-[12px] font-medium text-foreground" style={{ numberOfLines: 1 }}>
+                  <View style={{ flex: 1, minWidth: 0, gap: "var(--space-1)" }}>
+                    <Text class="text-ui-sm font-medium text-foreground" style={{ numberOfLines: 1 }}>
                       {model.name}
                     </Text>
-                    <Text class="text-[10px] text-faint" style={{ numberOfLines: 1 }}>
+                    <Text class="text-ui-2xs text-faint" style={{ numberOfLines: 1 }}>
                       {model.id}
                       {model.contextWindow ? ` · ${formatTokens(model.contextWindow)}` : ""}
                     </Text>
@@ -434,7 +434,7 @@ function EffortControl(props: { sessionId: string }) {
   };
   const trigger = (
     <>
-      <Text class="text-[11px] font-medium text-foreground" style={{ numberOfLines: 1 }}>
+      <Text class="text-ui-xs font-medium text-foreground" style={{ numberOfLines: 1 }}>
         {current() ?? "off"}
       </Text>
       <Glyph name="caret-down" size={8} tint={token("faint")} />
@@ -442,7 +442,7 @@ function EffortControl(props: { sessionId: string }) {
   );
   if (options().length === 0) {
     return (
-      <View testID="effort-picker" accessibilityLabel={t(K.session.effort)} class="h-6 flex-row items-center gap-1 rounded-md px-1.5">
+      <View testID="effort-picker" accessibilityLabel={t(K.session.effort)} class="h-6 flex-row items-center gap-1 rounded-(--radius-small) px-1.5">
         {trigger}
       </View>
     );
@@ -452,7 +452,7 @@ function EffortControl(props: { sessionId: string }) {
       <DropdownMenuTrigger
         testID="effort-picker"
         aria-label={t(K.session.effort)}
-        className="flex h-6 flex-row items-center gap-1 rounded-md px-1.5 hover:bg-hover active:opacity-70 focus-visible:bg-accent data-[state=open]:bg-accent"
+        className="flex h-6 flex-row items-center gap-1 rounded-(--radius-small) px-1.5 hover:bg-hover active:opacity-70 focus-visible:bg-accent data-[state=open]:bg-accent"
         style={{ ...motionStyle("fast") }}
       >
         {trigger}
@@ -468,7 +468,7 @@ function EffortControl(props: { sessionId: string }) {
               void choose(option.value);
             }}
           >
-            <Text class="text-[12px] text-foreground">{option.name}</Text>
+            <Text class="text-ui-sm text-foreground">{option.name}</Text>
           </DropdownMenuItem>
         ))}
       </DropdownMenuContent>
@@ -492,7 +492,7 @@ function BrailleSpinner() {
     const timer = setInterval(() => (spin.value = (spin.value + 1) % BRAILLE.length), 80);
     return () => clearInterval(timer);
   });
-  return <Text class="text-[12px] leading-[12px] text-muted-foreground">{BRAILLE[spin.value]}</Text>;
+  return <Text class="text-ui-sm leading-[12px] text-muted-foreground">{BRAILLE[spin.value]}</Text>;
 }
 
 /** 一个附件槽位：占位 / 就绪 / 失败三种样子，同一个 testID 便于断言 */
@@ -502,7 +502,7 @@ function AttachmentChip(props: {
   onRetry: (id: string) => void;
 }) {
   const entry = props.entry;
-  const frame = "items-center justify-center rounded-md border border-line bg-muted";
+  const frame = "items-center justify-center rounded-(--radius-small) border border-line bg-muted";
   const body =
     entry.status === "preparing" ? (
       <View
@@ -514,7 +514,7 @@ function AttachmentChip(props: {
         <BrailleSpinner />
       </View>
     ) : entry.status === "ready" ? (
-      <View class="overflow-hidden rounded-md border border-line bg-muted" style={{ width: 64, height: 64 }}>
+      <View class="overflow-hidden rounded-(--radius-small) border border-line bg-muted" style={{ width: 64, height: 64 }}>
         <img
           src={imageDataUri(entry.image)}
           alt={t(K.session.imageAttachment)}
@@ -535,7 +535,7 @@ function AttachmentChip(props: {
             testID={`session-attachment-retry-${entry.id}`}
             accessibilityLabel={t(K.engine.retry)}
             tooltip={t(K.engine.retry)}
-            class="h-4 w-4 items-center justify-center rounded hover:bg-hover active:opacity-70 focus-visible:bg-accent"
+            class="h-4 w-4 items-center justify-center rounded-(--radius-small) hover:bg-hover active:opacity-70 focus-visible:bg-accent"
             onPress={() => props.onRetry(entry.id)}
           >
             <Glyph name="reload" size={8} tint={token("muted-foreground")} />
@@ -545,7 +545,7 @@ function AttachmentChip(props: {
             testID={`session-attachment-remove-${entry.id}`}
             accessibilityLabel={t(K.session.imageRemove)}
             tooltip={t(K.session.imageRemove)}
-            class="h-4 w-4 items-center justify-center rounded hover:bg-hover active:opacity-70 focus-visible:bg-accent"
+            class="h-4 w-4 items-center justify-center rounded-(--radius-small) hover:bg-hover active:opacity-70 focus-visible:bg-accent"
             onPress={() => props.onRemove(entry.id)}
           >
             <Glyph name="close" size={8} tint={token("muted-foreground")} />
@@ -563,7 +563,7 @@ function AttachmentChip(props: {
           testID={`session-attachment-remove-${entry.id}`}
           accessibilityLabel={t(K.session.imageRemove)}
           tooltip={t(K.session.imageRemove)}
-          class="absolute flex h-4 w-4 items-center justify-center rounded-full border border-line bg-popover hover:bg-hover active:opacity-70"
+          class="absolute flex h-4 w-4 items-center justify-center rounded-(--radius-full) border border-line bg-popover hover:bg-hover active:opacity-70"
           style={{ top: -5, right: -5 }}
           onPress={() => props.onRemove(entry.id)}
         >
@@ -622,7 +622,7 @@ function RoundAction(props: {
       accessibilityLabel={props.label}
       tooltip={props.label}
       disabled={disabled}
-      class={`h-6 w-6 items-center justify-center rounded-full active:opacity-80 focus-visible:bg-accent ${look}`}
+      class={`h-6 w-6 items-center justify-center rounded-(--radius-full) active:opacity-80 focus-visible:bg-accent ${look}`}
       style={{ ...motionStyle("fast") }}
       onPress={() => {
         if (!disabled) props.onPress();
@@ -648,7 +648,7 @@ function SendSplitButton(props: { onQueue: () => void; onSteer: () => void; onIn
     { testID: "session-lane-interrupt", label: t(K.session.interrupt), keys: keys.interrupt, run: props.onInterrupt },
   ];
   return (
-    <View class="flex-row items-stretch overflow-hidden rounded-full bg-primary" style={{ height: 24 }}>
+    <View class="flex-row items-stretch overflow-hidden rounded-(--radius-full) bg-primary" style={{ height: 24 }}>
       <View
         role="button"
         testID="session-send"
@@ -672,8 +672,8 @@ function SendSplitButton(props: { onQueue: () => void; onSteer: () => void; onIn
         <DropdownMenuContent align="end" fitContent>
           {items.map((item) => (
             <DropdownMenuItem key={item.testID} testID={item.testID} onSelect={() => item.run()}>
-              <Text class="flex-1 text-[12px] text-foreground">{item.label}</Text>
-              <Text class="text-[10px] tracking-wide text-faint" style={{ fontFamily: "var(--sheet-font-mono)" }}>
+              <Text class="flex-1 text-ui-sm text-foreground">{item.label}</Text>
+              <Text class="text-ui-2xs tracking-wide text-faint" style={{ fontFamily: "var(--sheet-font-mono)" }}>
                 {item.keys}
               </Text>
             </DropdownMenuItem>
@@ -981,12 +981,12 @@ export function ChatComposer(props: {
       style={{
         // 列宽归 dock（COMPOSER_COLUMN 单一真源）：这里不写 maxWidth/alignSelf
         width: "100%",
-        gap: 6,
+        gap: "var(--space-3)",
         position: "relative",
         // 分隔线是 composer 自己的，正好列宽
         borderTopWidth: 1,
         borderTopColor: token("line"),
-        paddingTop: 8,
+        paddingTop: "var(--space-4)",
       }}
     >
       {/* AskCard 属于输入道（决策 a）：阻塞作答不是 bar，不折叠——发丝线之下、
@@ -995,10 +995,10 @@ export function ChatComposer(props: {
       {/* 没有模型不是死 composer：输入还在，发送等着，一行点名原因带自己的重试 */}
       <If when={modelsUnavailable()}>
         <View testID="session-no-model" class="flex-row items-start gap-1.5">
-          <View style={{ paddingTop: 2 }}>
+          <View style={{ paddingTop: "var(--space-1)" }}>
             <Glyph name="alert" size={10} tint={token("faint")} />
           </View>
-          <Text class="text-[11px] leading-[16px] text-faint" style={{ flex: 1 }}>
+          <Text class="text-ui-xs leading-[16px] text-faint" style={{ flex: 1 }}>
             {t(K.session.modelsEmpty)}
           </Text>
           <ComposerChip testID="session-no-model-retry" label={t(K.engine.retry)} onPress={() => void loadSessionModels(props.sessionId, true)} />
@@ -1007,9 +1007,9 @@ export function ChatComposer(props: {
       <If when={waiting()}>
         <View testID="session-waiting" class="flex-row items-center gap-1.5">
           <Glyph name="alert" size={10} tint={token("warn")} />
-          <Text class="text-[11px] text-warn">{t(K.session.waitingConfirmation)}</Text>
+          <Text class="text-ui-xs text-warn">{t(K.session.waitingConfirmation)}</Text>
           {/* 待答计数（issue_14）：待答提问 + 挂起界面请求，与 waiting 谓词同源 */}
-          <Text testID="session-waiting-count" class="text-[11px] text-warn tabular-nums">
+          <Text testID="session-waiting-count" class="text-ui-xs text-warn tabular-nums">
             {t(K.session.waitingCount, { n: pendingAnswerCount(props.sessionId) })}
           </Text>
           {/* 跳转（issue_14）：滚到首张待答 ask 卡并 flash 高亮，不强制 auto-scroll。
@@ -1023,12 +1023,12 @@ export function ChatComposer(props: {
       <If when={!!composerState().notice}>
         <View testID="session-image-notice" class="flex-row items-center gap-1.5">
           <Glyph name="alert" size={10} tint={token("faint")} />
-          <Text class="text-[11px] leading-[16px] text-faint">{composerState().notice}</Text>
+          <Text class="text-ui-xs leading-[16px] text-faint">{composerState().notice}</Text>
         </View>
       </If>
       {/* 扩展的旁路界面请求：状态行（多键「 · 」连接）与输入框上方的工作指示 */}
       <If when={statusText()}>
-        <Text testID="session-status" class="text-[11px] leading-[16px] text-faint">
+        <Text testID="session-status" class="text-ui-xs leading-[16px] text-faint">
           {statusText()}
         </Text>
       </If>

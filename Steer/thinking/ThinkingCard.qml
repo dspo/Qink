@@ -31,25 +31,25 @@ Item {
     Row {
         id: head
         height: 24
-        spacing: 6
+        spacing: Theme.space3
         opacity: toggleMouse.pressed ? 0.7 : 1
 
         Text {
             text: "✦"
             color: Theme.primary
-            font.pixelSize: 12
+            font.pixelSize: Theme.uiSm
             anchors.verticalCenter: parent.verticalCenter
         }
         Text {
             text: root.streaming ? qsTr("思考中…") : qsTr("思考过程")
             color: Theme.faint
-            font.pixelSize: 12
+            font.pixelSize: Theme.uiSm
             anchors.verticalCenter: parent.verticalCenter
         }
-        Text {
-            text: root.open ? "▾" : "▸"
-            color: toggleMouse.containsMouse ? Theme.primary : Theme.faint
-            font.pixelSize: 10
+        Glyph {
+            name: root.open ? "caret-down" : "caret-right"
+            size: 10
+            tint: toggleMouse.containsMouse ? Theme.primary : Theme.faint
             anchors.verticalCenter: parent.verticalCenter
         }
     }
@@ -73,10 +73,11 @@ Item {
         visible: root.open
         text: root.thoughts
         color: Theme.mutedForeground
-        font.pixelSize: 13
+        font.pixelSize: Theme.readingBase
+        font.weight: Theme.weightRegular
         font.italic: true
         wrapMode: Text.Wrap
-        lineHeight: 1.45
+        lineHeight: 1.6
         lineHeightMode: Text.ProportionalHeight
     }
 }

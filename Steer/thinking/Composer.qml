@@ -139,13 +139,13 @@ Rectangle {
     // 阈值专用常量（文本 metrics 测，无 flag/implicitWidth 反馈——级判阈值若引
     // 用按钮 implicitWidth，经子件 visible→flag→阈值回环成 Binding loop 实证）
     readonly property real accessNatConst: accessLabelMetrics.advanceWidth
-        + effortCaretMetrics.advanceWidth + 21 // 内衬 16 + 缝 5
+        + root.caretBox + 21 // 内衬 16 + 缝 5
     readonly property real modelNatConst: Math.min(modelIconMetrics.advanceWidth
-        + modelLabelMetrics.advanceWidth + effortCaretMetrics.advanceWidth + 26, 200)
+        + modelLabelMetrics.advanceWidth + root.caretBox + 26, 200)
     readonly property real modelLayoutConst: root.levelMicro
         ? root.modelIconOnlyNat : Math.max(root.modelNatConst, root.modelMinNat)
     readonly property real accessIconNat: accessIconMetrics.advanceWidth
-        + effortCaretMetrics.advanceWidth + 21 // 内衬 16 + 缝 5
+        + root.caretBox + 21 // 内衬 16 + 缝 5
     // 发送模式组三态自然宽：全组（三钮）/ 菜单单钮带标签 / 菜单单钮 icon
     readonly property real modeRowNat: sendModeRow.implicitWidth
     readonly property string sendModeLabel: {
@@ -153,9 +153,9 @@ Rectangle {
         return labels[root.sendMode] !== undefined ? labels[root.sendMode] : qsTr("排队")
     }
     readonly property real modeMenuBtnNat: modeMenuLabelMetrics.advanceWidth
-        + effortCaretMetrics.advanceWidth + 21
+        + root.caretBox + 21
     readonly property real modeMenuBtnIconNat: modeMenuIconMetrics.advanceWidth
-        + effortCaretMetrics.advanceWidth + 21
+        + root.caretBox + 21
     readonly property real modelNat: root.levelMicro ? root.modelIconOnlyNat
         : Math.min(modelBtn.implicitWidth, 200)
     // 模型钮「布局宽」：min(max(隐宽, 收缩下限))——分配现实（下限保底），
@@ -165,7 +165,7 @@ Rectangle {
     // 键位提示布局宽（隐藏即 0，进 max 绑定算式）
     readonly property real hintW: root.hintShown ? hintMetrics.advanceWidth : 0
     readonly property real modelIconOnlyNat: modelIconMetrics.advanceWidth
-        + effortCaretMetrics.advanceWidth + 26 // 内衬 16 + 缝×2
+        + root.caretBox + 26 // 内衬 16 + 缝×2
     readonly property real sendNat: sendBtn.implicitWidth // 32，永不截断
     // busy 簇布局宽（实际隐宽：菜单钮随级变式，全组为三钮 Row 隐宽）
     readonly property real busyNat: !root.busy ? 0
@@ -175,13 +175,13 @@ Rectangle {
     // 缝隙常量：busy 6 项 5 缝 / idle 5 项 4 缝 × spacing 4（提示行不入式，
     // 阈值差半缝为安全余量；hintShown 与本常量无引用环）
     readonly property real toolbarGaps: root.busy ? 20 : 16
-    // effort 三态自然宽（全 TextMetrics 测，glyph 宽不写死；态间公式同源无回摆）
-    readonly property real effortCompactNat: effortIconMetrics.advanceWidth
-        + effortValueMetrics.advanceWidth + effortCaretMetrics.advanceWidth + 10
+    // effort 三态自然宽（文本 TextMetrics 测 + icon 固定 Glyph 盒；态间公式同源无回摆）
+    readonly property real effortCompactNat: root.effortIconBox
+        + effortValueMetrics.advanceWidth + root.caretBox + 10
     readonly property real effortFullNat: effortCompactNat
         + effortPrefixMetrics.advanceWidth + 5
-    readonly property real effortIconOnlyNat: effortIconMetrics.advanceWidth
-        + effortCaretMetrics.advanceWidth + 10
+    readonly property real effortIconOnlyNat: root.effortIconBox
+        + root.caretBox + 10
     // 级判（U3 三级 + micro 地板）：全项自然宽 + 缝 + 8px 余量容不下即降级；
     // 各级阈值以「上一级的项宽」计（降级态逐级替换对应项），无自引用环
     // 级判阈值输入一律常量（accessNatConst/modelNatConst/modeRowNat/三态 effort
@@ -231,7 +231,7 @@ Rectangle {
     // 根卡容纳面：全部子件在单一 ColumnLayout 内，卡片随内容整卡长高
     implicitHeight: colLayout.implicitHeight + 16
     // 原型 .composer：r-card 16px（rounded-2xl）
-    radius: 16
+    radius: Theme.radiusCanvas
     color: Theme.card
     border.width: 1
     border.color: Theme.borderColor
@@ -246,59 +246,54 @@ Rectangle {
     // 键位提示宽测（10px 字号；hintShown 阈值用）
     TextMetrics {
         id: hintMetrics
-        font.pixelSize: 10
+        font.pixelSize: Theme.ui2xs
         text: qsTr("Enter 发送 · Shift+Enter 换行")
     }
-    // effort 折叠级宽测（14/10px 字号与工具条钮字同阶；两态自然宽全 metrics 推）
-    TextMetrics {
-        id: effortIconMetrics
-        font.pixelSize: 14
-        text: "◐"
-    }
+    // effort 折叠级宽测（14/10px 字号与工具条钮字同阶；文本宽 metrics 推，
+    // icon 宽是固定 Glyph 盒 effortIconBox，同 caretBox 惯例）
     TextMetrics {
         id: effortPrefixMetrics
-        font.pixelSize: 14
+        font.pixelSize: Theme.uiLg
         text: qsTr("推理力度") + "："
     }
     TextMetrics {
         id: effortValueMetrics
-        font.pixelSize: 14
+        font.pixelSize: Theme.uiLg
         text: root.effortLabel
     }
-    TextMetrics {
-        id: effortCaretMetrics
-        font.pixelSize: 10
-        text: "▾"
-    }
+    // caret-down Glyph box width (fixed by icon size, not font metrics)
+    readonly property real caretBox: 10
+    // circle-half Glyph box width (effort icon; same fixed-box convention)
+    readonly property real effortIconBox: 14
     // 收拢级宽测（U3）：访问钮 icon-only / 模型钮 icon-only / 模式菜单单钮
     TextMetrics {
         id: accessIconMetrics
-        font.pixelSize: 14
+        font.pixelSize: Theme.uiLg
         text: "▢"
     }
     TextMetrics {
         id: accessLabelMetrics
-        font.pixelSize: 14
+        font.pixelSize: Theme.uiLg
         text: accessBtn.text
     }
     TextMetrics {
         id: modelLabelMetrics
-        font.pixelSize: 14
+        font.pixelSize: Theme.uiLg
         text: root.currentModelName
     }
     TextMetrics {
         id: modelIconMetrics
-        font.pixelSize: 14
+        font.pixelSize: Theme.uiLg
         text: "◈"
     }
     TextMetrics {
         id: modeMenuLabelMetrics
-        font.pixelSize: 12
+        font.pixelSize: Theme.uiSm
         text: root.sendModeLabel
     }
     TextMetrics {
         id: modeMenuIconMetrics
-        font.pixelSize: 12
+        font.pixelSize: Theme.uiSm
         text: "⇥"
     }
 
@@ -338,8 +333,8 @@ Rectangle {
     ColumnLayout {
         id: colLayout
         anchors.fill: parent
-        anchors.margins: 8 // 原型 .composer padding:8px
-        spacing: 6         // 原型 .composer gap:6px
+        anchors.margins: Theme.space4 // 原型 .composer padding:8px
+        spacing: Theme.space3         // 原型 .composer gap:6px
 
         // 引用冻结槽位区：quoteComposer 非 null 时渲染于此（chips 区）。
         // 条件显隐（原型 quote-row hidden）：无批注不占位不显示
@@ -353,7 +348,7 @@ Rectangle {
 
         Flow {
             id: chips
-            spacing: 6
+            spacing: Theme.space3
             visible: root.hasQuotes && root.quoteComposer === null
             Layout.fillWidth: true
 
@@ -372,7 +367,7 @@ Rectangle {
                     }
                     width: Math.min(chipText.implicitWidth + 34, chips.width)
                     height: 26
-                    radius: 13
+                    radius: Theme.radiusFull
                     color: Theme.brandTint
                     opacity: removeMouse.pressed ? 0.6 : (removeMouse.containsMouse ? 0.85 : 1)
                     border.width: 1
@@ -385,7 +380,7 @@ Rectangle {
                         anchors.verticalCenter: parent.verticalCenter
                         text: chip.label
                         color: Theme.primary
-                        font.pixelSize: 11
+                        font.pixelSize: Theme.uiXs
                         textFormat: Text.PlainText // I-109：纯文本 chip 不富文本解析
                         elide: Text.ElideRight
                     }
@@ -443,7 +438,7 @@ Rectangle {
         RowLayout {
             id: toolbar
             objectName: "composerToolbar" // 验收探针（contain 断言明细）
-            spacing: 4
+            spacing: Theme.space2
             Layout.fillWidth: true
             // I-206 极窄地板（原根卡 clip 下沉于此，评审三轮）：收拢级全落后
             // 仍放不下时工具条钮溢出——就地裁剪收容「不越卡界」，且不裁
@@ -454,7 +449,7 @@ Rectangle {
             // 不显式放行则 ColumnLayout 以隐宽为目标排布、整行溢出卡界。
             // 行内收缩配额由 modelBtn（Layout.minimumWidth 56）吸收。
             Layout.minimumWidth: 0
-            Layout.topMargin: 2 // 原型 .toolbar padding-top:2px
+            Layout.topMargin: Theme.space1 // 原型 .toolbar padding-top:2px
 
             // 访问模式触发钮（二档：完全访问 / 沙箱访问）：着色区分
             //（full=warn 琥珀 / sandbox=sky，取色照原型 .tool-btn.c-sandbox），
@@ -475,16 +470,16 @@ Rectangle {
                 text: full ? qsTr("完全访问") : qsTr("沙箱访问")
                 background: Rectangle {
                     radius: Theme.radiusControl
-                    color: accessBtn.hovered ? Theme.hover : "#00000000"
+                    color: accessBtn.hovered ? Theme.hover : Theme.hoverOff
                     border.width: 0 // 原型 .tool-btn 无边框纯字色（像素对齐收口）
                 }
                 contentItem: Row {
-                    spacing: 5 // 原型 .tool-btn gap:5px
+                    spacing: Theme.space2
                     Text {
                         id: accessIcon
                         visible: root.levelAccessIcon
                         text: accessBtn.full ? "▢" : "▣"
-                        font.pixelSize: 14
+                        font.pixelSize: Theme.uiLg
                         color: accessBtn.full ? Theme.warn : Theme.sky
                         anchors.verticalCenter: parent.verticalCenter
                     }
@@ -492,16 +487,16 @@ Rectangle {
                         id: accessLabel
                         visible: !root.levelAccessIcon
                         text: accessBtn.text
-                        font.pixelSize: 14 // 原型 fs-base
+                        font.pixelSize: Theme.uiLg // 原型 fs-base
                         color: accessBtn.full ? Theme.warn : Theme.sky
                         textFormat: Text.PlainText
                         anchors.verticalCenter: parent.verticalCenter
                     }
-                    Text {
+                    Glyph {
                         id: accessCaret
-                        text: "▾"
-                        font.pixelSize: 10
-                        color: accessBtn.full ? Theme.warn : Theme.sky
+                        name: "caret-down"
+                        size: root.caretBox
+                        tint: accessBtn.full ? Theme.warn : Theme.sky
                         anchors.verticalCenter: parent.verticalCenter
                     }
                 }
@@ -527,7 +522,7 @@ Rectangle {
                 visible: root.hintShown
                 text: hintMetrics.text
                 color: Theme.faint
-                font.pixelSize: 10
+                font.pixelSize: Theme.ui2xs
                 textFormat: Text.PlainText
                 Layout.alignment: Qt.AlignVCenter
             }
@@ -537,7 +532,7 @@ Rectangle {
             // 整组让位给 StyledMenu 单钮（sendModeMenu）
             Row {
                 id: sendModeRow
-                spacing: 2
+                spacing: Theme.space1
                 visible: root.busy && !root.levelModeMenu
 
                 Repeater {
@@ -556,23 +551,21 @@ Rectangle {
                         readonly property bool selected: root.sendMode === modelData.key
 
                         text: modelData.label
-                        font.pixelSize: 12 // 原型 fs-sm（模式徽标阶）
+                        font.pixelSize: Theme.uiSm // 原型 fs-sm（模式徽标阶）
                         implicitHeight: 28
                         leftPadding: 8
                         rightPadding: 8
                         hoverEnabled: true
                         background: Rectangle {
                             radius: Theme.radiusControl
-                            color: sendModeBtn.selected ? Qt.rgba(sendModeBtn.modelData.color.r,
-                                       sendModeBtn.modelData.color.g,
-                                       sendModeBtn.modelData.color.b, 0.16)
-                                 : (sendModeBtn.hovered ? Theme.hover : "#00000000")
+                            color: sendModeBtn.selected ? Qt.alpha(sendModeBtn.modelData.color, 0.16)
+                                 : (sendModeBtn.hovered ? Theme.hover : Theme.hoverOff)
                             border.width: 1
-                            border.color: sendModeBtn.selected ? sendModeBtn.modelData.color : "#00000000"
+                            border.color: sendModeBtn.selected ? sendModeBtn.modelData.color : Theme.lineOff
                         }
                         contentItem: Text {
                             text: sendModeBtn.text
-                            font.pixelSize: 12
+                            font.pixelSize: Theme.uiSm
                             color: sendModeBtn.selected ? sendModeBtn.modelData.color : Theme.mutedForeground
                             textFormat: Text.PlainText
                             verticalAlignment: Text.AlignVCenter
@@ -603,7 +596,7 @@ Rectangle {
                 hoverEnabled: true
                 background: Rectangle {
                     radius: Theme.radiusControl
-                    color: modeMenuBtn.hovered ? Theme.hover : "#00000000"
+                    color: modeMenuBtn.hovered ? Theme.hover : Theme.hoverOff
                     border.width: 0
                 }
                 contentItem: Item {
@@ -613,13 +606,13 @@ Rectangle {
 
                     Row {
                         anchors.verticalCenter: parent.verticalCenter
-                        spacing: 5
+                        spacing: Theme.space2
 
                         Text {
                             id: modeMenuFace
                             visible: !root.levelModeIcon
                             text: root.sendModeLabel
-                            font.pixelSize: 12
+                            font.pixelSize: Theme.uiSm
                             color: Theme.mutedForeground
                             textFormat: Text.PlainText
                             anchors.verticalCenter: parent.verticalCenter
@@ -628,15 +621,15 @@ Rectangle {
                             id: modeMenuGlyph
                             visible: root.levelModeIcon
                             text: "⇥"
-                            font.pixelSize: 12
+                            font.pixelSize: Theme.uiSm
                             color: Theme.mutedForeground
                             anchors.verticalCenter: parent.verticalCenter
                         }
-                        Text {
+                        Glyph {
                             id: modeMenuCaret
-                            text: "▾"
-                            font.pixelSize: 10
-                            color: Theme.faint
+                            name: "caret-down"
+                            size: root.caretBox
+                            tint: Theme.faint
                             anchors.verticalCenter: parent.verticalCenter
                         }
                     }
@@ -661,7 +654,7 @@ Rectangle {
                 hoverEnabled: true
                 background: Rectangle {
                     radius: Theme.radiusControl
-                    color: effortBtn.hovered ? Theme.hover : "#00000000"
+                    color: effortBtn.hovered ? Theme.hover : Theme.hoverOff
                     border.width: 0 // 原型 .tool-btn 无边框纯字色（像素对齐收口）
                 }
                 contentItem: Item {
@@ -677,20 +670,20 @@ Rectangle {
 
                     Row {
                         anchors.verticalCenter: parent.verticalCenter
-                        spacing: 5 // 原型 .tool-btn gap:5px
+                        spacing: Theme.space2
 
-                        Text {
+                        Glyph {
                             id: rowIcon
-                            text: "◐"
-                            font.pixelSize: 14
-                            color: Theme.mutedForeground
+                            name: "circle-half"
+                            size: root.effortIconBox
+                            tint: Theme.mutedForeground
                             anchors.verticalCenter: parent.verticalCenter
                         }
                         Text {
                             id: effortPrefix
                             visible: !root.effortCompact
                             text: effortPrefixMetrics.text
-                            font.pixelSize: 14
+                            font.pixelSize: Theme.uiLg
                             textFormat: Text.PlainText
                             color: Theme.mutedForeground
                             anchors.verticalCenter: parent.verticalCenter
@@ -699,16 +692,16 @@ Rectangle {
                             id: effortValue
                             visible: !root.levelMicro // I-206 极窄档再降：icon-only
                             text: root.effortLabel
-                            font.pixelSize: 14
+                            font.pixelSize: Theme.uiLg
                             textFormat: Text.PlainText
                             color: Theme.mutedForeground
                             anchors.verticalCenter: parent.verticalCenter
                         }
-                        Text {
+                        Glyph {
                             id: rowCaret
-                            text: "▾"
-                            font.pixelSize: 10
-                            color: Theme.faint
+                            name: "caret-down"
+                            size: root.caretBox
+                            tint: Theme.faint
                             anchors.verticalCenter: parent.verticalCenter
                         }
                     }
@@ -747,7 +740,7 @@ Rectangle {
                         + root.hintW + 4 /* spacer 下限 */ + root.toolbarGaps))
                 background: Rectangle {
                     radius: Theme.radiusControl
-                    color: modelBtn.hovered ? Theme.hover : "#00000000"
+                    color: modelBtn.hovered ? Theme.hover : Theme.hoverOff
                     border.width: 1
                     border.color: Theme.borderColor
                 }
@@ -761,12 +754,12 @@ Rectangle {
 
                     Row {
                         anchors.verticalCenter: parent.verticalCenter
-                        spacing: 5
+                        spacing: Theme.space2
 
                         Text {
                             id: modelIcon
                             text: "◈"
-                            font.pixelSize: 14
+                            font.pixelSize: Theme.uiLg
                             color: Theme.mutedForeground
                             anchors.verticalCenter: parent.verticalCenter
                         }
@@ -780,17 +773,17 @@ Rectangle {
                                   modelBtn.availableWidth - 16 - modelIcon.width
                                   - modelCaret.width - 10)) : 0
                             text: modelBtn.text
-                            font.pixelSize: 14
+                            font.pixelSize: Theme.uiLg
                             color: Theme.mutedForeground
                             textFormat: Text.PlainText
                             elide: Text.ElideRight
                             anchors.verticalCenter: parent.verticalCenter
                         }
-                        Text {
+                        Glyph {
                             id: modelCaret
-                            text: "▾"
-                            font.pixelSize: 10
-                            color: Theme.faint
+                            name: "caret-down"
+                            size: root.caretBox
+                            tint: Theme.faint
                             anchors.verticalCenter: parent.verticalCenter
                         }
                     }
@@ -813,20 +806,20 @@ Rectangle {
                 Layout.minimumWidth: 32
                 Layout.maximumWidth: 32
                 background: Rectangle {
-                    radius: 16
+                    radius: Theme.radiusFull
                     color: sendBtn.enabled ? (sendBtn.hovered ? Qt.darker(Theme.brand, 1.08)
                                                               : Theme.brand)
                                            : Theme.inset
                     border.width: sendBtn.enabled ? 0 : 1
                     border.color: Theme.borderColor
                 }
-                contentItem: Text {
-                    text: "↑"
-                    font.pixelSize: 16
-                    font.weight: Font.DemiBold
-                    color: sendBtn.enabled ? Theme.primaryForeground : Theme.faint
-                    horizontalAlignment: Text.AlignHCenter
-                    verticalAlignment: Text.AlignVCenter
+                contentItem: Item {
+                    Glyph {
+                        anchors.centerIn: parent
+                        name: "arrow-up"
+                        size: 16
+                        tint: sendBtn.enabled ? Theme.primaryForeground : Theme.faint
+                    }
                 }
                 Accessible.role: Accessible.Button
                 Accessible.name: root.busy ? qsTr("发送（将入队）") : qsTr("发送")
@@ -897,35 +890,35 @@ Rectangle {
         StyledMenuItem {
             readonly property string level: "off"
             text: root.effortLabels[level]
-            glyph: "◐"
+            glyphName: "circle-half"
             checked: root.effort === level
             onTriggered: root.setEffort(level)
         }
         StyledMenuItem {
             readonly property string level: "low"
             text: root.effortLabels[level]
-            glyph: "◐"
+            glyphName: "circle-half"
             checked: root.effort === level
             onTriggered: root.setEffort(level)
         }
         StyledMenuItem {
             readonly property string level: "medium"
             text: root.effortLabels[level]
-            glyph: "◐"
+            glyphName: "circle-half"
             checked: root.effort === level
             onTriggered: root.setEffort(level)
         }
         StyledMenuItem {
             readonly property string level: "high"
             text: root.effortLabels[level]
-            glyph: "◐"
+            glyphName: "circle-half"
             checked: root.effort === level
             onTriggered: root.setEffort(level)
         }
         StyledMenuItem {
             readonly property string level: "max"
             text: root.effortLabels[level]
-            glyph: "◐"
+            glyphName: "circle-half"
             checked: root.effort === level
             onTriggered: root.setEffort(level)
         }
@@ -983,7 +976,7 @@ Rectangle {
 
         ModelPicker {
             anchors.fill: parent
-            anchors.margins: 6
+            anchors.margins: Theme.space3
             models: root.piModels
             current: root.piCurrent
             onSelect: (provider, modelId) => {

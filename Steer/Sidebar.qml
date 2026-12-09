@@ -195,23 +195,23 @@ Rectangle {
             x: 14
             anchors.verticalCenter: parent.verticalCenter
             text: qsTr("会话")
-            font.pixelSize: 13
-            font.weight: Font.Bold
+            font.pixelSize: Theme.uiBase
+            font.weight: Theme.weightSemibold
             color: Theme.foreground
         }
 
         Row {
             anchors.right: parent.right
-            anchors.rightMargin: 10
+            anchors.rightMargin: Theme.space5
             anchors.verticalCenter: parent.verticalCenter
-            spacing: 6
+            spacing: Theme.space3
 
             // 「新建」药丸按钮
             Rectangle {
                 id: newPill
                 width: newLabel.implicitWidth + 26
                 height: 28
-                radius: 8
+                radius: Theme.radiusControl
                 color: newMouse.containsMouse ? Theme.hover : Theme.card
                 border.width: 1
                 border.color: Theme.line
@@ -222,7 +222,7 @@ Rectangle {
                 Row {
                     id: newLabel
                     anchors.centerIn: parent
-                    spacing: 4
+                    spacing: Theme.space2
                     leftPadding: 8
                     Glyph {
                         anchors.verticalCenter: parent.verticalCenter
@@ -233,8 +233,8 @@ Rectangle {
                     Text {
                         anchors.verticalCenter: parent.verticalCenter
                         text: qsTr("新建项目")
-                        font.pixelSize: 11
-                        font.weight: Font.Medium
+                        font.pixelSize: Theme.uiXs
+                        font.weight: Theme.weightMedium
                         color: Theme.foreground
                     }
                 }
@@ -277,8 +277,8 @@ Rectangle {
         anchors.top: sidebarHeader.bottom
         anchors.left: parent.left
         anchors.right: parent.right
-        anchors.leftMargin: 10
-        anchors.rightMargin: 10
+        anchors.leftMargin: Theme.space5
+        anchors.rightMargin: Theme.space5
         onTextChanged: sidebarRoot.query = text
     }
 
@@ -381,7 +381,7 @@ Rectangle {
                     rightPadding: 14
                     topPadding: 10
                     bottomPadding: 3
-                    spacing: 6
+                    spacing: Theme.space3
 
                     Glyph {
                         anchors.verticalCenter: parent.verticalCenter
@@ -392,8 +392,8 @@ Rectangle {
                     Text {
                         anchors.verticalCenter: parent.verticalCenter
                         text: qsTr("最近")
-                        font.pixelSize: 13
-                        font.weight: Font.DemiBold
+                        font.pixelSize: Theme.uiBase
+                        font.weight: Theme.weightSemibold
                         color: Theme.foreground
                     }
                     CountBadge {
@@ -416,21 +416,21 @@ Rectangle {
 
                     Row {
                         anchors.left: parent.left
-                        anchors.leftMargin: 14
+                        anchors.leftMargin: Theme.space6
                         anchors.verticalCenter: parent.verticalCenter
-                        spacing: 6
+                        spacing: Theme.space3
                         Text {
                             anchors.verticalCenter: parent.verticalCenter
                             text: sectionRoot.label
-                            font.pixelSize: 11
-                            font.weight: Font.DemiBold
+                            font.pixelSize: Theme.uiXs
+                            font.weight: Theme.weightSemibold
                             font.letterSpacing: 0.4
                             color: Theme.faint
                         }
                         Text {
                             anchors.verticalCenter: parent.verticalCenter
                             text: String(sectionRoot.count)
-                            font.pixelSize: 10
+                            font.pixelSize: Theme.ui2xs
                             color: Theme.faint
                         }
                     }
@@ -449,7 +449,7 @@ Rectangle {
                     topPadding: 4
                     bottomPadding: 4
                     text: emptyRoot.detail
-                    font.pixelSize: 11
+                    font.pixelSize: Theme.uiXs
                     color: Theme.faint
                 }
             }
@@ -461,15 +461,15 @@ Rectangle {
                     width: ListView.view ? ListView.view.width : 0
                     leftPadding: 14
                     topPadding: 10
-                    spacing: 2
+                    spacing: Theme.space1
                     Text {
                         text: qsTr("没有匹配结果。")
-                        font.pixelSize: 12
+                        font.pixelSize: Theme.uiSm
                         color: Theme.mutedForeground
                     }
                     Text {
                         text: qsTr("试试容器标题、目录或项目名。")
-                        font.pixelSize: 11
+                        font.pixelSize: Theme.uiXs
                         color: Theme.faint
                     }
                 }
@@ -495,7 +495,7 @@ Rectangle {
         IconButton {
             objectName: "settingsEntry"
             anchors.left: parent.left
-            anchors.leftMargin: 10
+            anchors.leftMargin: Theme.space5
             anchors.verticalCenter: parent.verticalCenter
             baseSize: 26
             name: "gear"

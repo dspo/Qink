@@ -196,20 +196,37 @@ int main(int argc, char *argv[])
     check(reg.app(QStringLiteral("no-such-app")).isEmpty(), QStringLiteral("未知 appId 返回空 map"));
 
     const QVariantList sections = reg.settingsSections();
-    // PR2 补了 browser 设置分区（home/searchBase）：真实 schema 是 pi + browser 两分区。
-    // gen 产物按文件名排序（browser 在 pi 前），分区按 appId 寻址而非下标。
-    check(sections.size() == 2, QStringLiteral("settingsSections() pi + browser 两分区"));
+    // Host appearance section is built in (appId host, host-first ordering);
+    // app sections follow in manifest file order (browser before pi).
+    check(sections.size() == 3, QStringLiteral("settingsSections() host + pi + browser 三分区"));
     QStringList sectionAppIds;
     QVariantMap section;
+    QVariantMap hostSection;
     for (const QVariant &entry : sections) {
         const QVariantMap candidate = entry.toMap();
         const QString appId = candidate.value(QStringLiteral("appId")).toString();
         sectionAppIds << appId;
         if (appId == QStringLiteral("pi"))
             section = candidate;
+        if (appId == QStringLiteral("host"))
+            hostSection = candidate;
     }
-    check(sectionAppIds == QStringList({QStringLiteral("browser"), QStringLiteral("pi")}),
-          QStringLiteral("分区 appId 集合 == browser + pi"));
+    check(sectionAppIds == QStringList({QStringLiteral("host"), QStringLiteral("browser"), QStringLiteral("pi")}),
+          QStringLiteral("分区 appId 集合 == host + browser + pi"));
+    const QVariantList hostFields = hostSection.value(QStringLiteral("fields")).toList();
+    const QVariantMap appearance = hostFields.value(0).toMap();
+    // Value list pinned by content and order (the SettingsField combo renders
+    // it verbatim; a size-only check would pass a reordered/renamed domain).
+    QStringList appearanceValues;
+    for (const QVariant &entry : appearance.value(QStringLiteral("enumValues")).toList())
+        appearanceValues << entry.toMap().value(QStringLiteral("value")).toString();
+    check(hostSection.value(QStringLiteral("id")).toString() == QStringLiteral("appearance")
+              && hostFields.size() == 1
+              && appearance.value(QStringLiteral("key")).toString() == QStringLiteral("appearance")
+              && appearance.value(QStringLiteral("type")).toString() == QStringLiteral("enum")
+              && appearance.value(QStringLiteral("default")).toString() == QStringLiteral("system")
+              && appearanceValues == QStringList({QStringLiteral("light"), QStringLiteral("dark"), QStringLiteral("system")}),
+          QStringLiteral("host 外观分区声明（enum 值域内容与顺序 == light/dark/system，default system）"));
     check(section.value(QStringLiteral("appId")).toString() == QStringLiteral("pi")
               && section.value(QStringLiteral("id")).toString() == QStringLiteral("pi")
               && section.value(QStringLiteral("title")).toString() == QStringLiteral("Pi 会话")

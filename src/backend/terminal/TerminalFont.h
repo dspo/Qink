@@ -5,7 +5,7 @@
 // 集成终端字体（docs/terminal-architecture.md §6.2，#8）：Otty Paper 的有效
 // 终端字体事实是 JetBrains Mono（回退 Menlo / monospace）、13 逻辑像素、
 // regular 400 / bold 700 / italic 由 Italic 实例。字体文件从 JetBrains 官方
-// 发布随包内嵌（resources/fonts/jetbrains-mono，OFL-1.1），运行期经
+// 发布随包内嵌（theme/assets/fonts/jetbrains-mono，OFL-1.1），运行期经
 // QFontDatabase::addApplicationFont 注册一次；注册失败（资源缺失/平台拒绝）
 // 时 family 回退链自然落到 Menlo / monospace，终端仍可用。
 namespace TerminalFont {

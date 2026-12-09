@@ -59,24 +59,24 @@ Rectangle {
         x: 12
         y: 10
         width: root.width - 24
-        spacing: 6
+        spacing: Theme.space3
 
         Row {
             width: parent.width
-            spacing: 6
+            spacing: Theme.space3
 
             Text {
                 text: "❝"
                 color: Theme.primary
-                font.pixelSize: 12
+                font.pixelSize: Theme.uiSm
                 anchors.top: parent.top
-                anchors.topMargin: 1
+                anchors.topMargin: 1 // tuned: optical quote-mark alignment
             }
             Text {
                 width: parent.width - 40
                 text: root.quoteText
                 color: Theme.foreground
-                font.pixelSize: 12
+                font.pixelSize: Theme.uiSm
                 wrapMode: Text.Wrap
                 maximumLineCount: 3
                 elide: Text.ElideRight
@@ -94,7 +94,7 @@ Rectangle {
             placeholderText: qsTr("写批注（可留空，随引用一起发送）")
             placeholderTextColor: Theme.faint
             color: Theme.foreground
-            font.pixelSize: 12
+            font.pixelSize: Theme.uiSm
             wrapMode: TextEdit.Wrap
             selectByMouse: true
             topPadding: 6
@@ -102,7 +102,7 @@ Rectangle {
             leftPadding: 8
             rightPadding: 8
             background: Rectangle {
-                radius: 6
+                radius: Theme.radiusSmall
                 color: Theme.card
                 border.width: 1
                 border.color: editor.activeFocus ? Theme.primary : Theme.borderColor
@@ -121,16 +121,17 @@ Rectangle {
         }
     }
 
-    Text {
+    Glyph {
         anchors {
             right: parent.right
             top: parent.top
-            margins: 6
+            margins: Theme.space3
         }
-        text: "×"
-        color: removeMouse.containsMouse ? Theme.destructive : Theme.faint
+        name: "close"
+        size: 14
+        tint: removeMouse.containsMouse ? Theme.destructive : Theme.faint
         opacity: removeMouse.pressed ? 0.6 : 1
-        font.pixelSize: 14
+        Accessible.ignored: false
 
         MouseArea {
             id: removeMouse

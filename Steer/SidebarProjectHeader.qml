@@ -20,7 +20,7 @@ Rectangle {
     width: ListView.view ? ListView.view.width - 16 : 0
     x: 8
     height: 30
-    radius: 8
+    radius: Theme.radiusControl
     color: headMouse.containsMouse ? Theme.hover : Theme.hoverOff
     // 按压反馈（issue_3）：整行降透明度，只影响渲染不碰布局
     opacity: headMouse.pressed ? 0.85 : 1
@@ -43,8 +43,8 @@ Rectangle {
     Row {
         anchors.verticalCenter: parent.verticalCenter
         anchors.left: parent.left
-        anchors.leftMargin: 4
-        spacing: 5
+        anchors.leftMargin: Theme.space2
+        spacing: Theme.space2
 
         Glyph {
             anchors.verticalCenter: parent.verticalCenter
@@ -62,8 +62,8 @@ Rectangle {
             anchors.verticalCenter: parent.verticalCenter
             width: headerRoot.width - 94
             text: headerRoot.name
-            font.pixelSize: 13
-            font.weight: Font.DemiBold
+            font.pixelSize: Theme.uiBase
+            font.weight: Theme.weightSemibold
             color: Theme.foreground
             elide: Text.ElideRight
         }
@@ -72,7 +72,7 @@ Rectangle {
     // 「+」：为该项目实例化页面的菜单（先创建 SessionContainer）
     IconButton {
         anchors.right: parent.right
-        anchors.rightMargin: 4
+        anchors.rightMargin: Theme.space2
         anchors.verticalCenter: parent.verticalCenter
         width: 20
         baseSize: 24

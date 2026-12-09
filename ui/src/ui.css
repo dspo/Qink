@@ -1,0 +1,314 @@
+/*
+ * @steer/ui visual spec — the single source for shared overlay components
+ * (dialog / dropdown / popover / toast), consumed identically by pi-app and
+ * codespace-app. Every value resolves from @steer/theme semantic tokens
+ * (the host imports theme.css); no raw colors or font sizes here.
+ *
+ * Rules live in the components layer: Tailwind utilities (pi-app) and
+ * unlayered host styles still override them, so callers can extend a
+ * component with their own classes. The layer order statement makes the
+ * cascade independent of stylesheet load order (ui.css may arrive before
+ * the host's Tailwind import).
+ */
+@layer theme, base, components, utilities;
+
+/* Dialog enter keyframes: slide for cards, fade for confirmations.
+ * Exit is immediate by design. */
+@keyframes steer-dialog-slide-in {
+  from { transform: translateY(12px); opacity: 0; }
+  to { transform: translateY(0); opacity: 1; }
+}
+@keyframes steer-dialog-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@layer components {
+  /* --- dropdown / popover surfaces -------------------------------------- */
+
+  .steer-menu-content,
+  .steer-popover-content {
+    z-index: 50;
+    overflow-y: auto;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-small);
+    background: var(--popover);
+    color: var(--foreground);
+    box-shadow: var(--elevation-2);
+    outline: none;
+    /* Menus never draw scrollbars; edge fades are the overflow affordance */
+    scrollbar-width: none;
+  }
+  .steer-menu-content::-webkit-scrollbar,
+  .steer-popover-content::-webkit-scrollbar {
+    display: none;
+    width: 0;
+    height: 0;
+  }
+
+  /* Width follows content: bounded below, capped at the Radix available
+   * width so the menu never leaves the viewport. Popover width is unset —
+   * callers size it. */
+  .steer-menu-content {
+    width: max-content;
+    min-width: 10rem;
+    max-width: min(20rem, var(--radix-dropdown-menu-content-available-width));
+    padding: var(--space-2);
+  }
+  .steer-menu-content.steer-menu-fit {
+    min-width: 0;
+  }
+  .steer-menu-content.steer-menu-sub {
+    min-width: 12rem;
+    max-width: min(16rem, var(--radix-dropdown-menu-content-available-width));
+  }
+
+  .steer-menu-item {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: var(--space-4);
+    padding: var(--space-3) var(--space-4);
+    border-radius: var(--radius-small);
+    font-size: var(--text-ui-sm);
+    line-height: 16px;
+    color: var(--foreground);
+    cursor: default;
+    user-select: none;
+    outline: none;
+    transition: opacity var(--motion-fast) var(--easing-enter);
+  }
+  /* Radix roving focus (pointermove or keyboard) is the hover highlight */
+  .steer-menu-item:focus {
+    background: var(--accent);
+  }
+  .steer-menu-item:active {
+    opacity: 0.7;
+  }
+  .steer-menu-item[data-disabled] {
+    pointer-events: none;
+    opacity: 0.5;
+  }
+  .steer-menu-subtrigger[data-state="open"] {
+    background: var(--accent);
+  }
+  .steer-menu-danger {
+    color: var(--destructive);
+  }
+
+  /* Check slot: always present, only opacity toggles — rows never jump */
+  .steer-menu-check {
+    display: inline-flex;
+    width: 14px;
+    flex: none;
+  }
+  .steer-menu-chevron {
+    margin-left: auto;
+    flex: none;
+  }
+
+  .steer-menu-separator {
+    margin: var(--space-2) 0;
+    height: 1px;
+    background: var(--line);
+  }
+  .steer-menu-label {
+    padding: var(--space-2) var(--space-4);
+    font-size: var(--text-ui-2xs);
+    font-weight: var(--font-weight-semibold);
+    text-transform: uppercase;
+    letter-spacing: 0.025em;
+    color: var(--faint);
+  }
+  .steer-menu-note {
+    padding: var(--space-4);
+    font-size: var(--text-ui-xs);
+    line-height: 16px;
+    color: var(--faint);
+  }
+
+  /* Edge fade pinned to the scroll container's visible edge; negative
+   * margin cancels its own height so it takes no content space */
+  .steer-scroll-fade {
+    position: sticky;
+    z-index: 10;
+    height: 24px;
+    pointer-events: none;
+  }
+  .steer-scroll-fade[data-scroll-fade="top"] {
+    top: 0;
+    margin-bottom: -24px;
+  }
+  .steer-scroll-fade[data-scroll-fade="bottom"] {
+    bottom: 0;
+    margin-top: -24px;
+  }
+
+  /* --- dialog ------------------------------------------------------------ */
+
+  /* Scoped to the Dialog base class: the bare data-animation attribute must
+   * not animate arbitrary host elements. */
+  .steer-dialog[data-animation="slide"] {
+    animation: steer-dialog-slide-in var(--motion-medium) var(--easing-enter);
+  }
+  .steer-dialog[data-animation="fade"] {
+    animation: steer-dialog-fade-in var(--motion-medium) var(--easing-enter);
+  }
+
+  .steer-dialog-backdrop {
+    background: var(--scrim);
+  }
+
+  /* Confirmation card: elevation-3 decision layer, centered by the Dialog
+   * flex stage via auto margins, scrolls inside itself when tall */
+  .steer-dialog-card {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-5);
+    width: min(420px, calc(100vw - 32px));
+    margin: auto;
+    padding: var(--space-7);
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-card);
+    box-shadow: var(--elevation-3);
+  }
+  .steer-dialog-title {
+    font-size: var(--text-ui-lg);
+    font-weight: var(--font-weight-semibold);
+    line-height: 20px;
+    color: var(--foreground);
+  }
+  .steer-dialog-message {
+    font-size: var(--text-ui-sm);
+    line-height: 18px;
+    color: var(--muted-foreground);
+    overflow-wrap: break-word;
+  }
+  .steer-dialog-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: var(--space-4);
+    margin-top: var(--space-2);
+  }
+
+  /* --- button spec (dialog actions and host confirmations) --------------- */
+
+  .steer-button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: var(--space-2) var(--space-6);
+    border: 1px solid transparent;
+    border-radius: var(--radius-control);
+    font: inherit;
+    font-size: var(--text-ui-sm);
+    font-weight: var(--font-weight-medium);
+    line-height: 16px;
+    cursor: pointer;
+    transition:
+      background-color var(--motion-fast) var(--easing-enter),
+      border-color var(--motion-fast) var(--easing-enter),
+      opacity var(--motion-fast) var(--easing-enter);
+  }
+  .steer-button:disabled {
+    opacity: 0.5;
+    cursor: default;
+  }
+  .steer-button-outline {
+    background: transparent;
+    border-color: var(--border);
+    color: var(--foreground);
+  }
+  .steer-button-outline:hover:not(:disabled) {
+    background: var(--hover);
+  }
+  .steer-button-outline:active:not(:disabled) {
+    opacity: 0.7;
+  }
+  .steer-button-primary {
+    background: var(--primary);
+    color: var(--primary-foreground);
+  }
+  .steer-button-primary:hover:not(:disabled) {
+    opacity: 0.9;
+  }
+  .steer-button-primary:active:not(:disabled) {
+    opacity: 0.8;
+  }
+  .steer-button-destructive {
+    background: var(--destructive);
+    color: var(--destructive-foreground);
+  }
+  .steer-button-destructive:hover:not(:disabled) {
+    opacity: 0.9;
+  }
+  .steer-button-destructive:active:not(:disabled) {
+    opacity: 0.8;
+  }
+
+  /* --- toast -------------------------------------------------------------- */
+
+  .steer-toast {
+    position: fixed;
+    left: 50%;
+    bottom: 24px;
+    transform: translateX(-50%);
+    z-index: 60;
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: var(--space-5);
+    max-width: min(420px, calc(100vw - 32px));
+    padding: var(--space-4) var(--space-5);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-control);
+    background: var(--popover);
+    box-shadow: var(--elevation-2);
+  }
+  .steer-toast-message {
+    min-width: 0;
+    flex: 1;
+    overflow-wrap: break-word;
+    font-size: var(--text-ui-sm);
+    line-height: 16px;
+    color: var(--foreground);
+  }
+  .steer-toast-action {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    height: 24px;
+    padding-inline: var(--space-4);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-small);
+    background: transparent;
+    font: inherit;
+    font-size: var(--text-ui-xs);
+    font-weight: var(--font-weight-medium);
+    color: var(--foreground);
+    cursor: pointer;
+    transition:
+      background-color var(--motion-fast) var(--easing-enter),
+      opacity var(--motion-fast) var(--easing-enter);
+  }
+  .steer-toast-action:hover {
+    background: var(--hover);
+  }
+  .steer-toast-action:active {
+    opacity: 0.7;
+  }
+}
+
+/* Motion budget respects the user's reduced-motion preference */
+@media (prefers-reduced-motion: reduce) {
+  .steer-dialog[data-animation] {
+    animation: none;
+  }
+  .steer-button,
+  .steer-toast-action,
+  .steer-menu-item {
+    transition: none;
+  }
+}

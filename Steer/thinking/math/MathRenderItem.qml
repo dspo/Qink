@@ -1,5 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
+import Steer
 import "vendor/katex-qml.js" as KatexLib
 import "mathml-parse.js" as MathML
 
@@ -43,7 +44,8 @@ Item {
         node: root.tree
         fontSize: root.fontSize
         displayMode: root.displayMode
-        color: root.dark ? "#e8e8ea" : "#000000"
+        // Offscreen ink follows the job's dark cache key (inkFor), not ambient Theme
+        color: Theme.inkFor(root.dark)
         width: implicitWidth
         height: implicitHeight
     }

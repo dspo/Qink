@@ -24,7 +24,7 @@ Item {
     property bool displayMode: true
     property int scriptLevel: 0
     property bool cramped: false
-    property color color: "#e8e8ea"
+    property color color: Theme.foreground
     // dark 档由宿主以 color 直传（字形色单一事实源），叶级不设死属性
     property real fenceHeight: 0
 

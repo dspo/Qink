@@ -59,7 +59,7 @@ Item {
         Column {
             id: railColumn
             width: parent.width
-            spacing: 6
+            spacing: Theme.space3
 
             Repeater {
                 id: ticksRepeater
@@ -71,7 +71,7 @@ Item {
                     required property int index
                     width: 14
                     height: 14
-                    radius: 7
+                    radius: Theme.radiusFull
                     color: tick.modelData.open ? Theme.primary : Theme.track
                     opacity: tickMouse.pressed ? 0.7 : 1
                     border.width: tick.modelData.latest ? 2 : 1
@@ -82,7 +82,7 @@ Item {
                         anchors.centerIn: parent
                         width: 6
                         height: 6
-                        radius: 3
+                        radius: Theme.radiusFull
                         visible: tick.modelData.open
                         color: Theme.primaryForeground
                     }
@@ -130,7 +130,7 @@ Item {
             anchors.centerIn: parent
             text: bubble.hoverLabel
             color: Theme.foreground
-            font.pixelSize: 11
+            font.pixelSize: Theme.uiXs
             textFormat: Text.PlainText
         }
     }

@@ -76,7 +76,7 @@ Item {
         textFormat: Text.RichText
         color: Theme.code
         font.family: Theme.monoFont
-        font.pixelSize: 12
+        font.pixelSize: Theme.uiSm
         wrapMode: Text.Wrap
         lineHeight: 1.35
         lineHeightMode: Text.ProportionalHeight
@@ -85,21 +85,21 @@ Item {
     Row {
         id: foldRow
         y: body.height + 4
-        spacing: 6
+        spacing: Theme.space3
         visible: root.lineCount > root.foldLines || root.streaming
 
         Text {
             anchors.verticalCenter: parent.verticalCenter
             text: root.streaming ? qsTr("输出中…") : ""
             color: Theme.info
-            font.pixelSize: 11
+            font.pixelSize: Theme.uiXs
             visible: root.streaming
         }
         Button {
             id: foldBtn
             text: root.expanded ? qsTr("收起") : qsTr("展开全部 %1 行").arg(root.lineCount)
             flat: true
-            font.pixelSize: 11
+            font.pixelSize: Theme.uiXs
             anchors.verticalCenter: parent.verticalCenter
             visible: root.lineCount > root.foldLines
             hoverEnabled: true

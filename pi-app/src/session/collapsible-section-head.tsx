@@ -35,10 +35,10 @@ export function CollapsibleSectionHead(props: {
         state: t(props.open ? K.session.loadout.sectionExpanded : K.session.loadout.sectionCollapsed),
       })}
       accessibilityState={{ expanded: props.open }}
-      class="flex-row items-center gap-2 rounded-md px-0.5 py-1 hover:bg-hover active:opacity-70 focus-visible:bg-hover"
+      class="flex-row items-center gap-2 rounded-(--radius-small) px-0.5 py-1 hover:bg-hover active:opacity-70 focus-visible:bg-hover"
       onPress={props.onPress}
     >
-      <Text testID={props.labelTestID} class="text-[13px] leading-[18px] text-muted-foreground" style={{ fontFamily: SHEET_FONT }}>
+      <Text testID={props.labelTestID} class="text-ui-base leading-[18px] text-muted-foreground" style={{ fontFamily: SHEET_FONT }}>
         {props.label}
       </Text>
       {props.children}

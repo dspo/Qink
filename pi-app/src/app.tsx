@@ -70,20 +70,20 @@ function useAttentionToast(): void {
 /** 桥连不上（不在 Qt 宿主里等）：页面只给原因与重试 */
 function BridgeErrorFace(props: { reason: string; onRetry: () => void }) {
   return (
-    <View testID="bridge-error" class="flex-1 items-center justify-center" style={{ gap: 8 }}>
+    <View testID="bridge-error" class="flex-1 items-center justify-center" style={{ gap: "var(--space-4)" }}>
       <Glyph name="alert" size={20} tint={token("faint")} />
-      <Text class="text-[13px] font-semibold text-foreground">桥未连接</Text>
-      <Text class="text-center text-[11px] text-faint" style={{ fontFamily: SHEET_FONT }}>
+      <Text class="text-ui-base font-semibold text-foreground">桥未连接</Text>
+      <Text class="text-center text-ui-xs text-faint" style={{ fontFamily: SHEET_FONT }}>
         {props.reason}
       </Text>
       <View
         role="button"
         testID="bridge-retry"
         accessibilityLabel={t(K.session.startRetry)}
-        class="h-7 items-center justify-center rounded-lg border border-line px-3 hover:bg-hover active:opacity-70"
+        class="h-7 items-center justify-center rounded-(--radius-control) border border-line px-3 hover:bg-hover active:opacity-70"
         onPress={props.onRetry}
       >
-        <Text class="text-[11.5px] text-foreground">{t(K.session.startRetry)}</Text>
+        <Text class="text-ui-xs text-foreground">{t(K.session.startRetry)}</Text>
       </View>
     </View>
   );

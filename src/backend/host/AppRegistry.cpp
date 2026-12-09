@@ -311,9 +311,47 @@ QVariantList AppRegistry::apps() const
     return m_data.apps;
 }
 
+// Host-level appearance section: the schema authority SettingsStore validates
+// writes against (appId "host"). Source strings live here; SettingsWindow maps
+// them through qsTr for display. Not part of parseManifests — the host is not
+// a manifest app.
+static QVariantMap hostAppearanceSection()
+{
+    const struct { const char *value; const char *label; } modes[] = {
+        { "light", "浅色" },
+        { "dark", "深色" },
+        { "system", "跟随系统" },
+    };
+    QVariantList enumValues;
+    for (const auto &mode : modes) {
+        QVariantMap entry;
+        entry.insert(QStringLiteral("value"), QString::fromUtf8(mode.value));
+        entry.insert(QStringLiteral("label"), QString::fromUtf8(mode.label));
+        enumValues.append(entry);
+    }
+    QVariantMap field;
+    field.insert(QStringLiteral("key"), QStringLiteral("appearance"));
+    field.insert(QStringLiteral("type"), QStringLiteral("enum"));
+    field.insert(QStringLiteral("label"), QString::fromUtf8("配色方案"));
+    field.insert(QStringLiteral("description"), QString::fromUtf8("跟随系统时按操作系统外观自动切换"));
+    field.insert(QStringLiteral("default"), QStringLiteral("system"));
+    field.insert(QStringLiteral("enumValues"), enumValues);
+
+    QVariantMap section;
+    section.insert(QStringLiteral("appId"), QStringLiteral("host"));
+    section.insert(QStringLiteral("id"), QStringLiteral("appearance"));
+    section.insert(QStringLiteral("title"), QString::fromUtf8("外观"));
+    section.insert(QStringLiteral("fields"), QVariantList { field });
+    return section;
+}
+
 QVariantList AppRegistry::settingsSections() const
 {
-    return m_data.settingsSections;
+    // Host appearance precedes the app sections (host-first window ordering).
+    QVariantList out;
+    out.append(hostAppearanceSection());
+    out += m_data.settingsSections;
+    return out;
 }
 
 QVariantList AppRegistry::metricDecls(const QString &appId) const

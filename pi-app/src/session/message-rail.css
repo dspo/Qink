@@ -17,4 +17,6 @@
 }
 .rail-tick:focus-visible {
   background-color: var(--hover);
+  /* Custom focus visual (bg highlight) replaces the base-layer ring; no stack. */
+  outline: none;
 }

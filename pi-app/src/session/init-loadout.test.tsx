@@ -584,13 +584,13 @@ describe("初始化 loadout 树/列表分区（SessionBanner 明细）", () => {
     // ops：绝对定位右缘 + 垂直居中 + visibility/opacity 隐藏（不占布局槽）；
     // 显式 row 覆盖 nsh 基础层 column（×/⟲/⚙ 上下堆叠的真机缺陷修复）
     expect(css).toContain(
-      ".loadout-ops{position:absolute;right:4px;top:50%;transform:translateY(-50%);display:inline-flex;flex-direction:row;align-items:center;gap:4px;visibility:hidden;opacity:0;}",
+      ".loadout-ops{position:absolute;right:var(--space-2);top:50%;transform:translateY(-50%);display:inline-flex;flex-direction:row;align-items:center;gap:var(--space-2);visibility:hidden;opacity:0;}",
     );
     // hover 揭示只切 visibility/opacity；行 hover 反色
     expect(css).toContain(".loadout-row:hover.loadout-ops{visibility:visible;opacity:1;}");
     // 控件钮：不透明底（--card）+ 描边 + 轻 shadow 保证压字可读
     expect(css).toContain(
-      ".loadout-op{width:16px;height:16px;border-radius:8px;border:1pxsolidvar(--line);background:var(--card);color:var(--muted-foreground);display:inline-flex;align-items:center;justify-content:center;cursor:pointer;box-shadow:01px4pxvar(--shadow);}",
+      ".loadout-op{width:16px;height:16px;border-radius:var(--radius-control);border:1pxsolidvar(--line);background:var(--card);color:var(--muted-foreground);display:inline-flex;align-items:center;justify-content:center;cursor:pointer;box-shadow:var(--elevation-1);}",
     );
     // ops 规则块内无 display:none↔inline-flex 的尺寸切换（issue_22 要消灭的抖动源）
     const opsBlock = css.slice(css.indexOf(".loadout-ops{"), css.indexOf("}", css.indexOf(".loadout-ops{")));

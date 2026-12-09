@@ -255,7 +255,7 @@ export function AskCard(props: { sessionId: string }) {
         testID={`ask-option-${optionIndex}`}
         accessibilityLabel={option.label}
         accessibilityState={{ checked: selected }}
-        class={`flex-row cursor-pointer items-start gap-2 rounded-lg px-2.5 py-[7px] hover:bg-hover active:opacity-80 select-none ${selected ? "bg-brand-tint" : ""}`}
+        class={`flex-row cursor-pointer items-start gap-2 rounded-(--radius-control) px-2.5 py-[7px] hover:bg-hover active:opacity-80 select-none ${selected ? "bg-brand-tint" : ""}`}
         style={{ ...motionStyle("fast"), ...(keyboardFocused ? { boxShadow: `inset 0 0 0 2px ${token("ring")}` } : {}) }}
         onPress={() => pickOption(optionIndex)}
       >
@@ -263,14 +263,14 @@ export function AskCard(props: { sessionId: string }) {
           when={multi()}
           else={
             <Text
-              class={`w-[18px] shrink-0 pt-px text-right text-[12px] tabular-nums ${selected ? "font-semibold text-brand" : "text-faint"}`}
+              class={`w-[18px] shrink-0 pt-px text-right text-ui-sm tabular-nums ${selected ? "font-semibold text-brand" : "text-faint"}`}
             >
               {optionIndex + 1}.
             </Text>
           }
         >
           <View
-            class={`mt-0.5 h-4 w-4 shrink-0 items-center justify-center rounded-[4px] ${selected ? "bg-brand" : "border border-line"}`}
+            class={`mt-0.5 h-4 w-4 shrink-0 items-center justify-center rounded-(--radius-small) ${selected ? "bg-brand" : "border border-line"}`}
             style={selected ? undefined : { borderWidth: 1.5 }}
           >
             <If when={selected}>
@@ -279,19 +279,19 @@ export function AskCard(props: { sessionId: string }) {
           </View>
         </If>
         <View class="min-w-0 flex-1">
-          <Text class="text-[12.5px] font-medium text-foreground">{option.label}</Text>
+          <Text class="text-ui-sm font-medium text-foreground">{option.label}</Text>
           <If when={!!option.recommendedReason}>
             <Text
               testID={`ask-recommended-${optionIndex}`}
               tooltip={option.recommendedReason}
-              class="text-[11px] text-brand"
+              class="text-ui-xs text-brand"
               style={{ marginLeft: 5 }}
             >
               {t(K.ask.recommendedBadge)}
             </Text>
           </If>
           <If when={option.description.length > 0}>
-            <Text class="text-[11.5px] text-muted-foreground" style={{ marginLeft: 6 }}>
+            <Text class="text-ui-xs text-muted-foreground" style={{ marginLeft: 6 }}>
               {option.description}
             </Text>
           </If>
@@ -308,7 +308,7 @@ export function AskCard(props: { sessionId: string }) {
         role={multi() ? "checkbox" : "option"}
         testID="ask-other-row"
         accessibilityState={{ checked: selected }}
-        class={`flex-row cursor-text items-start gap-2 rounded-lg px-2.5 py-[7px] ${selected ? "bg-brand-tint" : ""}`}
+        class={`flex-row cursor-text items-start gap-2 rounded-(--radius-control) px-2.5 py-[7px] ${selected ? "bg-brand-tint" : ""}`}
         style={keyboardFocused ? { boxShadow: `inset 0 0 0 2px ${token("ring")}` } : undefined}
         onPress={focusOther}
       >
@@ -316,14 +316,14 @@ export function AskCard(props: { sessionId: string }) {
           when={multi()}
           else={
             <Text
-              class={`w-[18px] shrink-0 pt-px text-right text-[12px] tabular-nums ${selected ? "font-semibold text-brand" : "text-faint"}`}
+              class={`w-[18px] shrink-0 pt-px text-right text-ui-sm tabular-nums ${selected ? "font-semibold text-brand" : "text-faint"}`}
             >
               {otherIdx() + 1}.
             </Text>
           }
         >
           <View
-            class={`mt-0.5 h-4 w-4 shrink-0 items-center justify-center rounded-[4px] ${selected ? "bg-brand" : "border border-line"}`}
+            class={`mt-0.5 h-4 w-4 shrink-0 items-center justify-center rounded-(--radius-small) ${selected ? "bg-brand" : "border border-line"}`}
             style={selected ? undefined : { borderWidth: 1.5 }}
           >
             <If when={selected}>
@@ -354,7 +354,7 @@ export function AskCard(props: { sessionId: string }) {
             style={{
               paddingHorizontal: 0,
               paddingVertical: 0,
-              fontSize: 12,
+              fontSize: "var(--text-ui-sm)",
               maxHeight: 92,
               color: token("foreground"),
               placeholderColor: token("faint"),
@@ -377,12 +377,12 @@ export function AskCard(props: { sessionId: string }) {
         role="group"
         aria-label={t(K.ask.title)}
         tabIndex={0}
-        className="rounded-xl border border-line bg-card outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        className="rounded-(--radius-card) border border-line bg-card outline-none focus-visible:ring-2 focus-visible:ring-ring"
         style={{
-          gap: 8,
+          gap: "var(--space-4)",
           display: "flex",
           flexDirection: "column",
-          padding: "10px 12px",
+          padding: "var(--space-5) var(--space-6)",
           maxHeight: "52vh",
           overflowY: "auto",
           // 注意力描边（issue_14）：pending 期间常显 warn 轮廓（卡只在待答时
@@ -396,8 +396,8 @@ export function AskCard(props: { sessionId: string }) {
         <View class="flex-row items-center gap-2">
           <Text
             testID="ask-header"
-            class="max-w-[180px] rounded-full border border-line py-px text-[11px] text-muted-foreground"
-            style={{ paddingHorizontal: 9 }}
+            class="max-w-[180px] rounded-(--radius-full) border border-line py-px text-ui-xs text-muted-foreground"
+            style={{ paddingHorizontal: "var(--space-4)" }}
             numberOfLines={1}
           >
             {question()?.header}
@@ -414,7 +414,7 @@ export function AskCard(props: { sessionId: string }) {
                   focusCard();
                 }}
               />
-              <Text testID="ask-progress" class="mx-1 text-[11px] text-faint tabular-nums">
+              <Text testID="ask-progress" class="mx-1 text-ui-xs text-faint tabular-nums">
                 {t(K.ask.page, { current: page() + 1, total: total() })}
               </Text>
               <Chevron
@@ -430,13 +430,13 @@ export function AskCard(props: { sessionId: string }) {
             </View>
           </If>
         </View>
-        <Text class="text-[12.5px] text-foreground">{question()?.question}</Text>
+        <Text class="text-ui-sm text-foreground">{question()?.question}</Text>
         <View role={multi() ? "group" : "listbox"} class="flex-col gap-1">
           {(question()?.options ?? []).map((option, optionIndex) => renderOptionRow(option, optionIndex))}
           {renderOtherRow()}
         </View>
         <View class="flex-row items-center gap-2">
-          <Text class="min-w-0 flex-1 text-[11px] text-faint">{t(K.ask.hint)}</Text>
+          <Text class="min-w-0 flex-1 text-ui-xs text-faint">{t(K.ask.hint)}</Text>
           <CardButton testID="ask-ignore" label={t(K.ask.ignore)} onPress={skip} />
           <CardButton
             testID="ask-submit"
@@ -460,7 +460,7 @@ function Chevron(props: { testID: string; label: string; glyph: "chevron-left" |
       accessibilityLabel={props.label}
       tooltip={props.label}
       disabled={props.disabled}
-      class={`h-6 w-6 items-center justify-center rounded-md hover:bg-hover active:opacity-60 focus-visible:bg-accent ${dim}`}
+      class={`h-6 w-6 items-center justify-center rounded-(--radius-small) hover:bg-hover active:opacity-60 focus-visible:bg-accent ${dim}`}
       style={{ ...motionStyle("fast") }}
       onPress={props.onPress}
     >
@@ -481,15 +481,15 @@ function CardButton(props: { testID: string; label: string; primary?: boolean; d
       disabled={props.disabled}
       class={
         (props.primary
-          ? "h-7 items-center justify-center rounded-lg bg-primary px-3.5 hover:bg-primary/90 focus-visible:bg-primary/90 active:opacity-80"
-          : "h-7 items-center justify-center rounded-lg border border-line px-3 hover:bg-hover focus-visible:bg-accent active:opacity-70") + dim
+          ? "h-7 items-center justify-center rounded-(--radius-control) bg-primary px-3.5 hover:bg-primary/90 focus-visible:bg-primary/90 active:opacity-80"
+          : "h-7 items-center justify-center rounded-(--radius-control) border border-line px-3 hover:bg-hover focus-visible:bg-accent active:opacity-70") + dim
       }
       style={{ ...motionStyle("fast") }}
       onPress={props.onPress}
     >
       <Text
         class={
-          props.primary ? "text-[11.5px] font-medium text-primary-foreground" : "text-[11.5px] font-medium text-muted-foreground"
+          props.primary ? "text-ui-xs font-medium text-primary-foreground" : "text-ui-xs font-medium text-muted-foreground"
         }
       >
         {props.label}

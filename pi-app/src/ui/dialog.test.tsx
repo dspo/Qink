@@ -19,7 +19,8 @@ describe("Dialog 开关", () => {
     expect(card.getAttribute("role")).toBe("alertdialog");
     expect(card.getAttribute("aria-modal")).toBe("true");
     expect(card.getAttribute("aria-label")).toBe("确认");
-    expect(card.className).toBe("w-[520px]");
+    expect(card.className).toContain("w-[520px]");
+    expect(card.className).toContain("steer-dialog");
   });
 
   test("open=false 不渲染；翻回 true 再出现", () => {

@@ -170,6 +170,8 @@ Item {
 
             // 自检按名字定位视图（页面冒烟：地址断言与 runJavaScript 探针）
             objectName: "piSessionWebView"
+            // 底色随宿主主题：页面加载期不闪白
+            backgroundColor: Theme.background
 
             // 连续重载计数（渲染进程崩溃上限 3 次，间隔递增；成功后清零）
             property int reloadCount: 0

@@ -1,5 +1,9 @@
 {
   "files": [
+    "Geist-Variable.woff2",
+    "JetBrainsMono-Bold.ttf",
+    "JetBrainsMono-Italic.ttf",
+    "JetBrainsMono-Regular.ttf",
     "app.css",
     "app.js",
     "chunk-architecture.js",
@@ -18,9 +22,6 @@
     "chunk-treeView.js",
     "chunk-treemap.js",
     "chunk-wardley.js",
-    "fonts/Geist-Variable.woff2",
-    "fonts/GeistMono-Variable.woff2",
-    "fonts/OFL.txt",
     "index.html",
     "katex.js",
     "mermaid.js",

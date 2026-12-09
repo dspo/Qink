@@ -99,20 +99,20 @@ Rectangle {
         x: 10
         y: 6
         height: 24
-        spacing: 8
+        spacing: Theme.space4
 
         Text {
             text: root.lang
             color: Theme.faint
             font.family: Theme.monoFont
-            font.pixelSize: 11
+            font.pixelSize: Theme.uiXs
             anchors.verticalCenter: parent.verticalCenter
         }
         Button {
             id: wrapBtn
             text: root.wrap ? qsTr("不换行") : qsTr("换行")
             flat: true
-            font.pixelSize: 11
+            font.pixelSize: Theme.uiXs
             anchors.verticalCenter: parent.verticalCenter
             hoverEnabled: true
             background: Rectangle {
@@ -127,7 +127,7 @@ Rectangle {
             id: copyBtn
             text: qsTr("复制")
             flat: true
-            font.pixelSize: 11
+            font.pixelSize: Theme.uiXs
             anchors.verticalCenter: parent.verticalCenter
             hoverEnabled: true
             background: Rectangle {
@@ -173,7 +173,7 @@ Rectangle {
                     textFormat: Text.RichText
                     color: Theme.code
                     font.family: Theme.monoFont
-                    font.pixelSize: 13
+                    font.pixelSize: Theme.uiBase
                     wrapMode: root.wrap ? Text.WrapAnywhere : Text.NoWrap
                     lineHeight: 1.45
                     lineHeightMode: Text.ProportionalHeight

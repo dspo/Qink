@@ -7,7 +7,7 @@
 
 namespace {
 
-// qrc 内嵌的四个 static 字面（resources/fonts/jetbrains-mono，CMake 里
+// qrc 内嵌的四个 static 字面（theme/assets/fonts/jetbrains-mono，CMake 里
 // terminal-fonts 资源组；渲染测试目标复用同一清单）
 constexpr const char *kFontResourcePaths[] = {
     ":/steer/fonts/jetbrains-mono/JetBrainsMono-Regular.ttf",

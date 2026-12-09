@@ -124,13 +124,13 @@ Item {
         anchors.fill: parent
         color: root.cBackground
         border.color: root.cBorder
-        radius: 8
+        radius: Theme.radiusControl
 
         ListView {
             id: list
 
             anchors.fill: parent
-            anchors.margins: 4
+            anchors.margins: Theme.space2
             clip: true
             // 虚拟化靠 ListView 惰性实例化（200 行仅可见行实例化）。
             // 不开 reuseItems：本 Qt 构建（6.12.1）滚动中模型骤缩时回收池
@@ -187,7 +187,7 @@ Item {
 
                     Rectangle {
                         anchors.fill: parent
-                        radius: 6
+                        radius: Theme.radiusSmall
                         // 选中/悬停两态才画（透明态不落几何节点）
                         visible: row.ListView.isCurrentItem || root.hoverIndex === row.index
                         color: row.ListView.isCurrentItem ? root.cSelected : root.cHover
@@ -201,7 +201,7 @@ Item {
                         width: 18
                         text: row.modelData ? row.modelData.icon : ""
                         color: root.cIcon
-                        font.pixelSize: 12
+                        font.pixelSize: Theme.uiSm
                         Accessible.ignored: true
                     }
                     Text {
@@ -212,7 +212,7 @@ Item {
                         text: row.modelData ? row.modelData.rich : ""
                         textFormat: Text.StyledText
                         color: root.cText
-                        font.pixelSize: 13
+                        font.pixelSize: Theme.uiBase
                         elide: Text.ElideRight
                         Accessible.ignored: true
                     }
@@ -221,13 +221,13 @@ Item {
                         width: Math.min(implicitWidth, parent.width * 0.45)
                         text: row.modelData ? row.modelData.detail : ""
                         color: root.cDetail
-                        font.pixelSize: 12
+                        font.pixelSize: Theme.uiSm
                         elide: Text.ElideMiddle
                         horizontalAlignment: Text.AlignRight
                         Accessible.ignored: true
                         anchors {
                             right: parent.right
-                            rightMargin: 8
+                            rightMargin: Theme.space4
                             verticalCenter: parent.verticalCenter
                         }
                     }

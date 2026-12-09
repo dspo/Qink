@@ -54,6 +54,8 @@ Item {
             id: webView
 
             objectName: "codespaceWebView"
+            // 底色随宿主主题：页面加载期不闪白
+            backgroundColor: Theme.background
 
             property int reloadCount: 0
 

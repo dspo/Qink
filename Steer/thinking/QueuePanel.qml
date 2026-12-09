@@ -41,6 +41,9 @@ Rectangle {
     // BND-2 豁免：maxChips 的 recalc 写点即上述有意命令式面
     property int maxChips: 0
 
+    // caret-right Glyph box width (fixed by icon size, not font metrics)
+    readonly property real arrowBox: 11
+
     signal editRequested(string id, string text)
     signal removeRequested(string id)
     // 行内换模式（C2 冻结契约 queueSetMode 的 UI 通路）：宿主回流 real 命令 /
@@ -53,10 +56,10 @@ Rectangle {
     Component.onCompleted: _recalcChips()
 
     function _recalcChips() {
-        // I-3：⇥/▸ glyph 宽走隐藏 Text 实测（同 chipMeasure 惯例）——旧 14/16
-        // 魔数跨平台字体度量不保证，窄宽预算失真溢行
+        // I-3：⇥ glyph 宽走隐藏 Text 实测（同 chipMeasure 惯例）——跨平台字体
+        // 度量不保证魔数；▸ caret 是固定 Glyph 盒（arrowBox），不量字
         let avail = chipFace.width - glyphMeasure.implicitWidth - collapsedCountLabel.implicitWidth
-            - collapsedRow.spacing * 2 - arrowMeasure.implicitWidth
+            - collapsedRow.spacing * 2 - root.arrowBox
         let n = 0
         for (let i = 0; i < root.items.length; i++) {
             const w = root._chipNatWidth(i) + (n > 0 ? collapsedRow.spacing : 0)
@@ -142,27 +145,21 @@ Rectangle {
         Text {
             id: chipMeasure
             visible: false
-            font.pixelSize: 10
+            font.pixelSize: Theme.ui2xs
         }
         // 「+N」尾款量宽件（固定文本，预算不回读真实 +N 标签——绑定环断口）
         Text {
             id: plusMeasure
             visible: false
             text: "+999"
-            font.pixelSize: 10
+            font.pixelSize: Theme.ui2xs
         }
-        // ⇥/▸ glyph 量宽件（I-3：与可见面同字体同字号，预算实测不写魔数）
+        // ⇥ glyph 量宽件（I-3：与可见面同字体同字号，预算实测不写魔数）
         Text {
             id: glyphMeasure
             visible: false
             text: "⇥"
-            font.pixelSize: 12
-        }
-        Text {
-            id: arrowMeasure
-            visible: false
-            text: "▸"
-            font.pixelSize: 11
+            font.pixelSize: Theme.uiSm
         }
 
         Row {
@@ -173,19 +170,19 @@ Rectangle {
             // 后声明者在上，芯片点击被面部吞掉
             z: 1
             anchors.verticalCenter: parent.verticalCenter
-            spacing: 8 // 原型 .queue-row gap:8px
+            spacing: Theme.space4 // 原型 .queue-row gap:8px
 
             Text {
                 text: "⇥"
                 color: Theme.primary
-                font.pixelSize: 12
+                font.pixelSize: Theme.uiSm
                 anchors.verticalCenter: parent.verticalCenter
             }
             Text {
                 id: collapsedCountLabel
                 text: qsTr("待发 %1").arg(root.items.length)
                 color: Theme.mutedForeground
-                font.pixelSize: 11
+                font.pixelSize: Theme.uiXs
                 textFormat: Text.PlainText
                 anchors.verticalCenter: parent.verticalCenter
             }
@@ -202,7 +199,7 @@ Rectangle {
                     // 会让长文本芯片无限宽（I-401 原始溢出根因）
                     width: Math.min(chipText.implicitWidth, 160) + 16
                     height: 20
-                    radius: 10
+                    radius: Theme.radiusFull
                     color: chipMouse.containsMouse ? Theme.hover : Theme.card
                     opacity: chipMouse.pressed ? 0.7 : 1
                     border.width: 1
@@ -215,7 +212,7 @@ Rectangle {
                         anchors.centerIn: parent
                         text: root._chipLabel(chip.modelData)
                         color: root._modeColor(chip.mode)
-                        font.pixelSize: 10
+                        font.pixelSize: Theme.ui2xs
                         textFormat: Text.PlainText
                         // 宽帽 160 内 elide（chips 流式排布不挤爆面板）
                         width: Math.min(implicitWidth, 160)
@@ -236,18 +233,18 @@ Rectangle {
                 visible: root.items.length > root.maxChips
                 text: qsTr("+%1").arg(root.items.length - root.maxChips)
                 color: Theme.mutedForeground
-                font.pixelSize: 10
+                font.pixelSize: Theme.ui2xs
                 textFormat: Text.PlainText
                 anchors.verticalCenter: parent.verticalCenter
             }
         }
 
-        Text {
+        Glyph {
             anchors.right: parent.right
             anchors.verticalCenter: parent.verticalCenter
-            text: "▸"
-            color: faceMouse.containsMouse ? Theme.primary : Theme.faint
-            font.pixelSize: 11
+            name: "caret-right"
+            size: 11
+            tint: faceMouse.containsMouse ? Theme.primary : Theme.faint
         }
         MouseArea {
             id: faceMouse
@@ -264,7 +261,7 @@ Rectangle {
         x: 12
         y: 5
         width: parent.width - 24
-        spacing: 2
+        spacing: Theme.space1
         visible: root.expanded
 
         Item {
@@ -276,13 +273,13 @@ Rectangle {
             Accessible.name: qsTr("收起待发消息列表")
 
             Row {
-                spacing: 6
+                spacing: Theme.space3
                 anchors.verticalCenter: parent.verticalCenter
 
                 Text {
                     text: "⇥"
                     color: Theme.primary
-                    font.pixelSize: 12
+                    font.pixelSize: Theme.uiSm
                     anchors.verticalCenter: parent.verticalCenter
                 }
                 Text {
@@ -290,14 +287,14 @@ Rectangle {
                         .arg(root.items.length).arg(root.steerCount)
                         .arg(root.items.length - root.steerCount)
                     color: Theme.mutedForeground
-                    font.pixelSize: 11
-                    font.bold: true
+                    font.pixelSize: Theme.uiXs
+                    font.weight: Theme.weightSemibold
                     anchors.verticalCenter: parent.verticalCenter
                 }
-                Text {
-                    text: "▾"
-                    color: headerMouse.containsMouse ? Theme.primary : Theme.faint
-                    font.pixelSize: 11
+                Glyph {
+                    name: "caret-down"
+                    size: 11
+                    tint: headerMouse.containsMouse ? Theme.primary : Theme.faint
                     anchors.verticalCenter: parent.verticalCenter
                 }
             }
@@ -334,7 +331,7 @@ Rectangle {
                 width: parent.width
                 // 行 min-height 34（原型 .queue-row min-height:34px）
                 height: Math.max(34, editing ? editFace.height + 12 : summaryFace.height + 12)
-                radius: 12 // 原型 --r-xl
+                radius: Theme.radiusCard // 原型 --r-xl
                 color: Theme.card
                 border.width: 1
                 border.color: root._modeColor(queueRow.mode)
@@ -345,24 +342,22 @@ Rectangle {
                     x: 8
                     y: 6
                     width: parent.width - 16
-                    spacing: 6
+                    spacing: Theme.space3
                     visible: !queueRow.editing
 
                     Text {
                         text: String(queueRow.index + 1)
                         color: Theme.faint
-                        font.pixelSize: 11
+                        font.pixelSize: Theme.uiXs
                         anchors.verticalCenter: parent.verticalCenter
                     }
                     Rectangle {
                         id: modeBadge
                         objectName: "queueModeBadge_" + queueRow.index
-                        width: modeLabel.implicitWidth + 16
+                        width: modeLabel.implicitWidth + 10 + Theme.space1 + 16
                         height: 18
-                        radius: 9
-                        color: Qt.rgba(root._modeColor(queueRow.mode).r,
-                            root._modeColor(queueRow.mode).g,
-                            root._modeColor(queueRow.mode).b, 0.14)
+                        radius: Theme.radiusFull
+                        color: Qt.alpha(root._modeColor(queueRow.mode), 0.14)
                         border.width: queueModeHover.hovered ? 1 : 0
                         border.color: root._modeColor(queueRow.mode)
                         opacity: modeBadgeMouse.pressed ? 0.7 : 1
@@ -371,12 +366,21 @@ Rectangle {
                         Accessible.name: qsTr("发送模式：%1（点击更换）").arg(root._modeLabel(queueRow.mode))
                         Accessible.onPressAction: queueRow.popupModeMenu()
                         HoverHandler { id: queueModeHover }
-                        Text {
-                            id: modeLabel
+                        Row {
                             anchors.centerIn: parent
-                            text: root._modeLabel(queueRow.mode) + " ▾"
-                            color: root._modeColor(queueRow.mode)
-                            font.pixelSize: 10
+                            spacing: Theme.space1
+                            Text {
+                                id: modeLabel
+                                text: root._modeLabel(queueRow.mode)
+                                color: root._modeColor(queueRow.mode)
+                                font.pixelSize: Theme.ui2xs
+                            }
+                            Glyph {
+                                name: "caret-down"
+                                size: 10
+                                tint: root._modeColor(queueRow.mode)
+                                anchors.verticalCenter: parent.verticalCenter
+                            }
                         }
                         MouseArea {
                             id: modeBadgeMouse
@@ -390,32 +394,32 @@ Rectangle {
                         height: implicitHeight
                         text: String(queueRow.modelData.text || "")
                         color: Theme.foreground
-                        font.pixelSize: 12
+                        font.pixelSize: Theme.uiSm
                         textFormat: Text.PlainText
                         wrapMode: Text.Wrap
                         anchors.verticalCenter: parent.verticalCenter
                     }
 
-                    // 行内动作：编辑 / 删除（文本 glyph 双 cue，与 ToolCard 同风格）
+                    // 行内动作：编辑 / 删除（注册字形 pencil/close，与 ToolCard 同风格）
                     Row {
-                        spacing: 4
+                        spacing: Theme.space2
                         anchors.verticalCenter: parent.verticalCenter
 
                         Rectangle {
                             objectName: "queueEditBtn"
                             width: 22
                             height: 22
-                            radius: 6
+                            radius: Theme.radiusSmall
                             color: editBtnHover.hovered ? Theme.hover : Theme.hoverOff
                             opacity: editMouse.pressed ? 0.6 : 1
                             Accessible.role: Accessible.Button
                             Accessible.name: qsTr("编辑")
                             HoverHandler { id: editBtnHover }
-                            Text {
+                            Glyph {
                                 anchors.centerIn: parent
-                                text: "✎"
-                                color: Theme.mutedForeground
-                                font.pixelSize: 12
+                                name: "pencil"
+                                size: 12
+                                tint: Theme.mutedForeground
                             }
                             MouseArea {
                                 id: editMouse
@@ -428,17 +432,17 @@ Rectangle {
                             objectName: "queueDeleteBtn"
                             width: 22
                             height: 22
-                            radius: 6
+                            radius: Theme.radiusSmall
                             color: delBtnHover.hovered ? Theme.hover : Theme.hoverOff
                             opacity: delMouse.pressed ? 0.6 : 1
                             Accessible.role: Accessible.Button
                             Accessible.name: qsTr("删除")
                             HoverHandler { id: delBtnHover }
-                            Text {
+                            Glyph {
                                 anchors.centerIn: parent
-                                text: "✕"
-                                color: Theme.destructive
-                                font.pixelSize: 12
+                                name: "close"
+                                size: 12
+                                tint: Theme.destructive
                             }
                             MouseArea {
                                 id: delMouse
@@ -456,7 +460,7 @@ Rectangle {
                     x: 8
                     y: 6
                     width: parent.width - 16
-                    spacing: 6
+                    spacing: Theme.space3
                     visible: queueRow.editing
 
                     TextArea {
@@ -465,7 +469,7 @@ Rectangle {
                         width: parent.width
                         height: Math.min(96, implicitHeight + 10)
                         wrapMode: TextArea.Wrap
-                        font.pixelSize: 12
+                        font.pixelSize: Theme.uiSm
                         color: Theme.foreground
                         text: String(queueRow.modelData.text || "")
                         activeFocusOnTab: true
@@ -482,7 +486,7 @@ Rectangle {
                         Keys.onReturnPressed: (event) => root.commitQueueEdit(String(queueRow.modelData.id), editField.text, event)
                     }
                     Row {
-                        spacing: 8
+                        spacing: Theme.space4
 
                         ActionButton {
                             objectName: "queueSaveBtn"

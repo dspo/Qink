@@ -1,5 +1,9 @@
 {
   "files": [
+    "Geist-Variable.woff2",
+    "JetBrainsMono-Bold.ttf",
+    "JetBrainsMono-Italic.ttf",
+    "JetBrainsMono-Regular.ttf",
     "app.css",
     "app.js",
     "chunk-apl.js",

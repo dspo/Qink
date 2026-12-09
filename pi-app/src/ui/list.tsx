@@ -14,9 +14,10 @@
  * scrollToOffset、scrollToIndex、measureScrollPosition）。separator、sticky、
  * refresh、loadMore 这批 nsh 有而转录界面用不到的属性没有实现。
  */
-import { useCallback, useLayoutEffect, useMemo, useReducer, useRef, type ReactNode, type Ref } from "react";
+import { useCallback, useLayoutEffect, useMemo, useReducer, useRef, useState, type ReactNode, type Ref } from "react";
 import type { StyleObject } from "./nsh";
 import { expandStyle } from "./nsh";
+import { ScrollFade, useScrollMore } from "./scroll-more";
 
 // --- 纯函数（单测面） ---------------------------------------------------------
 
@@ -139,6 +140,10 @@ export interface ListProps<T> {
   style?: StyleObject;
   contentClass?: string;
   contentStyle?: StyleObject;
+  /** Opt-in edge-fade affordance: the surface color the fade gradients start
+   * from (the scroll container's background). When set, a fade appears at each
+   * scrollable edge (scroll-more semantics); scrollbars stay hidden globally. */
+  fadeSurface?: string;
   onScroll?: (event: ListScrollEvent) => void;
   testID?: string;
   ref?: Ref<ListRef>;
@@ -213,6 +218,14 @@ export function List<T>(props: ListProps<T>) {
   offsetsRef.current = offsets;
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  // Edge-fade affordance (opt-in via fadeSurface): the scroll node is collected
+  // into state so useScrollMore's listeners attach when the DOM truly mounts.
+  const [scrollNode, setScrollNode] = useState<HTMLDivElement | null>(null);
+  const more = useScrollMore(props.fadeSurface !== undefined ? scrollNode : null);
+  const attachScroll = useCallback((node: HTMLDivElement | null) => {
+    scrollRef.current = node;
+    setScrollNode(node);
+  }, []);
   const rowsRef = useRef<HTMLDivElement | null>(null);
   const viewportOf = useCallback((): number => {
     return props.testHooks?.viewportHeight ?? scrollRef.current?.clientHeight ?? 0;
@@ -427,12 +440,16 @@ export function List<T>(props: ListProps<T>) {
 
   return (
     <div
-      ref={scrollRef}
+      ref={attachScroll}
       data-testid={props.testID}
+      data-scroll-more={props.fadeSurface !== undefined ? more : undefined}
       className={props.class}
       style={{ ...{ display: "flex", flexDirection: "column", overflowY: "auto", flexShrink: 0 }, ...expandStyle(props.style) }}
       onScroll={onScroll}
     >
+      {props.fadeSurface !== undefined && (more === "top" || more === "both") ? (
+        <ScrollFade edge="top" surface={props.fadeSurface} />
+      ) : null}
       <div
         className={props.contentClass}
         style={{ ...expandStyle(props.contentStyle), display: "flex", flexDirection: "column", flex: 1 }}
@@ -466,6 +483,9 @@ export function List<T>(props: ListProps<T>) {
           </>
         )}
       </div>
+      {props.fadeSurface !== undefined && (more === "bottom" || more === "both") ? (
+        <ScrollFade edge="bottom" surface={props.fadeSurface} />
+      ) : null}
     </div>
   );
 }

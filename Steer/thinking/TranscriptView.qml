@@ -53,7 +53,7 @@ Item {
     // 当前命中游标（delegate 行内染色消费：hit 且 hitSeq===hitCursor）
     readonly property int hitCursor: _hitCursor
     // 命中行内染色面（warn 同色低透明度铺底，与命中环同语义）
-    readonly property color hitTint: Qt.rgba(Theme.warn.r, Theme.warn.g, Theme.warn.b, 0.12)
+    readonly property color hitTint: Qt.alpha(Theme.warn, 0.12)
 
     // 「引用并批注」意图上抛：sheet 负责把 info 装进 QuoteComposer
     signal quoteRequested(var info)
@@ -348,8 +348,8 @@ Item {
         id: list
         anchors {
             fill: parent
-            leftMargin: 24
-            rightMargin: 24
+            leftMargin: Theme.space8
+            rightMargin: Theme.space8
             // I-402：queue 面板浮在下缘时宿主抬 bottomInset，末行让出面板高度
             bottomMargin: root.bottomInset
         }
@@ -464,19 +464,19 @@ Item {
                         Row {
                             x: 10
                             anchors.verticalCenter: parent.verticalCenter
-                            spacing: 8
+                            spacing: Theme.space4
 
-                            Text {
-                                text: turnHeadGate.open ? "▾" : "▸"
-                                color: Theme.faint
-                                font.pixelSize: 11
+                            Glyph {
+                                name: turnHeadGate.open ? "caret-down" : "caret-right"
+                                size: 11
+                                tint: Theme.faint
                                 anchors.verticalCenter: parent.verticalCenter
                             }
                             Text {
                                 text: turnHeadGate.text
                                 color: Theme.foreground
-                                font.pixelSize: 12
-                                font.bold: true
+                                font.pixelSize: Theme.uiSm
+                                font.weight: Theme.weightSemibold
                                 textFormat: Text.PlainText
                                 anchors.verticalCenter: parent.verticalCenter
                             }
@@ -485,7 +485,7 @@ Item {
                                     ? qsTr("已工作 %1").arg(root.fmtDuration(turnHeadGate.durationMs))
                                     : qsTr("工作中…")
                                 color: turnHeadGate.durationMs >= 0 ? Theme.faint : Theme.info
-                                font.pixelSize: 11
+                                font.pixelSize: Theme.uiXs
                                 textFormat: Text.PlainText
                                 anchors.verticalCenter: parent.verticalCenter
                             }
@@ -508,7 +508,7 @@ Item {
                             objectName: "turnActionsHost"
                             anchors {
                                 right: parent.right
-                                rightMargin: 16
+                                rightMargin: Theme.space7
                                 verticalCenter: parent.verticalCenter
                             }
                             active: root.rowActionsComp !== null && !turnHeadGate.folded
@@ -653,7 +653,7 @@ Item {
                     Column {
                         id: quotedUser
                         width: parent.width
-                        spacing: 6
+                        spacing: Theme.space3
 
                         readonly property var quotes: {
                             try {
@@ -673,7 +673,7 @@ Item {
                         Flow {
                             width: parent.width
                             layoutDirection: Qt.RightToLeft
-                            spacing: 6
+                            spacing: Theme.space3
                             visible: quotedUser.quotes.length > 0
 
                             Repeater {
@@ -690,7 +690,7 @@ Item {
                                     }
                                     width: Math.min(recapText.implicitWidth + 20, quotedGate.width * 0.72)
                                     height: 26
-                                    radius: 13
+                                    radius: Theme.radiusFull
                                     color: Theme.brandTint
                                     border.width: 1
                                     border.color: Theme.primary
@@ -701,7 +701,7 @@ Item {
                                         width: parent.width - 16
                                         text: recapChip.label
                                         color: Theme.primary
-                                        font.pixelSize: 11
+                                        font.pixelSize: Theme.uiXs
                                         textFormat: Text.PlainText
                                         elide: Text.ElideRight
                                     }
@@ -781,7 +781,7 @@ Item {
                     Column {
                         id: assistantDel
                         width: parent.width
-                        spacing: 8
+                        spacing: Theme.space4
 
                         ThinkingCard {
                             id: thinkingCard
@@ -806,7 +806,7 @@ Item {
                             visible: assistantGate.streaming
                             text: "▍"
                             color: Theme.primary
-                            font.pixelSize: 14
+                            font.pixelSize: Theme.readingBase
                             OpacityAnimator on opacity {
                                 from: 1
                                 to: 0.15
@@ -981,7 +981,7 @@ Item {
                             width: parent.width - 24
                             text: noteGate.text
                             color: noteGate.severity === "warn" ? Theme.warn : Theme.info
-                            font.pixelSize: 12
+                            font.pixelSize: Theme.uiSm
                             textFormat: Text.PlainText
                             wrapMode: Text.Wrap
                         }
@@ -1049,25 +1049,25 @@ Item {
                         Row {
                             x: 12
                             anchors.verticalCenter: parent.verticalCenter
-                            spacing: 8
+                            spacing: Theme.space4
 
-                            Text {
-                                text: subDel.open ? "▾" : "▸"
-                                color: Theme.faint
-                                font.pixelSize: 11
+                            Glyph {
+                                name: subDel.open ? "caret-down" : "caret-right"
+                                size: 11
+                                tint: Theme.faint
                                 anchors.verticalCenter: parent.verticalCenter
                             }
                             Text {
                                 text: "◇"
                                 color: subDel.toolStatus === "completed" ? Theme.up
                                     : subDel.toolStatus === "failed" ? Theme.destructive : Theme.info
-                                font.pixelSize: 12
+                                font.pixelSize: Theme.uiSm
                                 anchors.verticalCenter: parent.verticalCenter
                             }
                             Text {
                                 text: subDel.text
                                 color: Theme.foreground
-                                font.pixelSize: 13
+                                font.pixelSize: Theme.uiBase
                                 textFormat: Text.PlainText
                                 elide: Text.ElideRight
                                 width: Math.max(0, subDel.width - 170)
@@ -1076,7 +1076,7 @@ Item {
                             Text {
                                 text: qsTr("子代理 · %1 步").arg(subDel.subSteps.length)
                                 color: subDel.toolStatus === "failed" ? Theme.destructive : Theme.faint
-                                font.pixelSize: 11
+                                font.pixelSize: Theme.uiXs
                                 textFormat: Text.PlainText
                                 anchors.verticalCenter: parent.verticalCenter
                             }
@@ -1167,7 +1167,7 @@ Item {
                     Column {
                         id: wfDel
                         width: parent.width
-                        spacing: 4
+                        spacing: Theme.space2
 
                         readonly property var nodes: {
                             try {
@@ -1181,11 +1181,11 @@ Item {
                         Text {
                             text: "⌗ " + wfGate.text
                             color: Theme.foreground
-                            font.pixelSize: 13
+                            font.pixelSize: Theme.uiBase
                         }
 
                         Row {
-                            spacing: 8
+                            spacing: Theme.space4
 
                             Repeater {
                                 model: wfDel.nodes
@@ -1193,12 +1193,12 @@ Item {
                                 Row {
                                     id: nodeRow
                                     required property var modelData
-                                    spacing: 4
+                                    spacing: Theme.space2
 
                                     Rectangle {
                                         width: 8
                                         height: 8
-                                        radius: 4
+                                        radius: Theme.radiusSmall
                                         anchors.verticalCenter: parent.verticalCenter
                                         color: nodeRow.modelData.status === "completed" ? Theme.up
                                             : nodeRow.modelData.status === "running" ? Theme.info
@@ -1207,7 +1207,7 @@ Item {
                                     Text {
                                         text: nodeRow.modelData.label
                                         color: nodeRow.modelData.status === "pending" ? Theme.faint : Theme.foreground
-                                        font.pixelSize: 12
+                                        font.pixelSize: Theme.uiSm
                                         anchors.verticalCenter: parent.verticalCenter
                                     }
                                 }
@@ -1256,7 +1256,7 @@ Item {
                             width: parent.width - 24
                             text: "[" + fallbackGate.kind + "] " + fallbackGate.text
                             color: Theme.faint
-                            font.pixelSize: 12
+                            font.pixelSize: Theme.uiSm
                             textFormat: Text.PlainText
                             wrapMode: Text.Wrap
                         }
@@ -1271,22 +1271,22 @@ Item {
         anchors {
             right: parent.right
             bottom: parent.bottom
-            margins: 16
+            margins: Theme.space7
         }
         width: 40
         height: 40
-        radius: 20
+        radius: Theme.radiusFull
         visible: !root.follow && (list.contentHeight - list.contentY - list.height > 48)
         color: bottomMouse.containsMouse ? Theme.hover : Theme.popover
         opacity: bottomMouse.pressed ? 0.7 : 1
         border.width: 1
         border.color: Theme.borderColor
 
-        Text {
+        Glyph {
             anchors.centerIn: parent
-            text: "↓"
-            color: bottomMouse.containsMouse ? Theme.primary : Theme.foreground
-            font.pixelSize: 16
+            name: "arrow-down"
+            size: 16
+            tint: bottomMouse.containsMouse ? Theme.primary : Theme.foreground
         }
         MouseArea {
             id: bottomMouse
@@ -1306,7 +1306,7 @@ Item {
     TurnNavigator {
         anchors {
             right: parent.right
-            rightMargin: 2
+            rightMargin: Theme.space1
             verticalCenter: parent.verticalCenter
         }
         height: Math.min(parent.height - 24, root.turnRows.length * 20 + 12)
@@ -1339,9 +1339,9 @@ Item {
         id: findBar
         anchors {
             top: parent.top
-            topMargin: 8
+            topMargin: Theme.space4
             right: parent.right
-            rightMargin: 8
+            rightMargin: Theme.space4
         }
         visible: root.findOpen
         z: 20

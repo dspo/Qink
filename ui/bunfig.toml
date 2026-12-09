@@ -1,0 +1,4 @@
+# Component tests need a DOM; preload registers happy-dom globally so
+# @testing-library/react has a document to mount into.
+[test]
+preload = ["./test/preload.ts"]

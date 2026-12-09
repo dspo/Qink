@@ -209,7 +209,7 @@ export function ImageLightbox(props: {
   const current = props.images[props.index];
   if (!current) return null;
   const arrowClass =
-    "absolute flex h-8 w-8 items-center justify-center rounded-full border border-line bg-popover hover:bg-hover active:opacity-70 focus-visible:bg-accent";
+    "absolute flex h-8 w-8 items-center justify-center rounded-(--radius-full) border border-line bg-popover hover:bg-hover active:opacity-70 focus-visible:bg-accent";
 
   return (
     <Dialog
@@ -292,7 +292,7 @@ export function ImageLightbox(props: {
                 left: "50%",
                 transform: "translateX(-50%)",
                 color: token("faint"),
-                fontSize: 11,
+                fontSize: "var(--text-ui-xs)",
                 lineHeight: "16px",
               }}
             >
@@ -305,7 +305,7 @@ export function ImageLightbox(props: {
           testID="image-lightbox-close"
           accessibilityLabel={t(K.session.imageClose)}
           tooltip={t(K.session.imageClose)}
-          class="absolute flex h-6 w-6 items-center justify-center rounded-full border border-line bg-popover hover:bg-hover active:opacity-70 focus-visible:bg-accent"
+          class="absolute flex h-6 w-6 items-center justify-center rounded-(--radius-full) border border-line bg-popover hover:bg-hover active:opacity-70 focus-visible:bg-accent"
           style={{ right: 12, top: 12 }}
           onPress={props.onClose}
         >

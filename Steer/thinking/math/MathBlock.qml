@@ -21,11 +21,11 @@ Item {
     property bool dark: true
     property bool streaming: false
 
-    readonly property color foregroundColor: dark ? "#e8e8ea" : "#000000"
-    readonly property color mutedColor: dark ? "#a0a0a8" : "#66666b"
-    readonly property color borderColor: dark ? "#2d2d33" : "#dedee3"
-    readonly property color badgeColor: dark ? "#ff6170" : "#d93848"
-    readonly property color badgeBackground: dark ? "#26ff6170" : "#1fd93848"
+    readonly property color foregroundColor: Theme.foreground
+    readonly property color mutedColor: Theme.mutedForeground
+    readonly property color borderColor: Theme.borderColor
+    readonly property color badgeColor: Theme.destructive
+    readonly property color badgeBackground: Qt.alpha(Theme.destructive, dark ? 0.15 : 0.12)
     readonly property real padding: fontSize * 0.25
 
     readonly property var parsedTree: {
@@ -112,7 +112,7 @@ Item {
         visible: (root.parsedTree === null || root.fontsFailed) && !root.generating
         x: root.padding
         y: root.padding
-        spacing: 8
+        spacing: Theme.space4
 
         Text {
             text: root.tex.length > 0 ? root.tex : "(empty TeX)"
@@ -124,7 +124,7 @@ Item {
         Rectangle {
             width: badgeText.implicitWidth + 12
             height: badgeText.implicitHeight + 4
-            radius: 4
+            radius: Theme.radiusSmall
             color: root.badgeBackground
             border.width: 1
             border.color: root.badgeColor

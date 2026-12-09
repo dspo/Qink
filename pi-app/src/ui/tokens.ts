@@ -38,6 +38,7 @@ export type TokenName =
   | "meerkat-eye"
   | "meerkat-tail"
   | "info"
+  | "info-foreground"
   | "brand"
   | "track"
   | "knob"

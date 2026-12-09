@@ -45,7 +45,7 @@ Rectangle {
 
     width: priv.armed ? confirmText.implicitWidth + 12 : root.normalWidth
     height: root.baseSize
-    radius: 6
+    radius: Theme.radiusSmall
     color: priv.armed ? Qt.alpha(root.confirmTint, 0.14)
         : (mouse.containsMouse && root.enabled ? Theme.hover : Theme.hoverOff)
     Behavior on color { ColorAnimation { duration: Theme.motionFast } }
@@ -79,8 +79,8 @@ Rectangle {
         anchors.centerIn: parent
         visible: priv.armed
         text: root.confirmLabel
-        font.pixelSize: 11
-        font.weight: Font.Medium
+        font.pixelSize: Theme.uiXs
+        font.weight: Theme.weightMedium
         color: root.confirmTint
     }
 

@@ -217,7 +217,7 @@ function Tick(props: {
         alignItems: "center",
         padding: 0,
         border: "none",
-        borderRadius: 2,
+        borderRadius: "var(--radius-small)",
       }}
     >
       <span
@@ -225,7 +225,7 @@ function Tick(props: {
         style={{
           height: 2,
           width: 12,
-          borderRadius: 1,
+          borderRadius: "var(--radius-small)",
           transformOrigin: "left center",
           transform: `scaleX(${scale})`,
           opacity: props.visual.opacity,
@@ -508,9 +508,9 @@ export function MessageRail(props: {
             maxWidth: "calc(100vw - 2rem)",
             display: "flex",
             flexDirection: "column",
-            gap: 8,
-            padding: 12,
-            borderRadius: 8,
+            gap: "var(--space-4)",
+            padding: "var(--space-6)",
+            borderRadius: "var(--radius-control)",
             borderWidth: 1,
             borderStyle: "solid",
             borderColor: token("line"),
@@ -523,7 +523,7 @@ export function MessageRail(props: {
             numberOfLines={2}
             style={{
               fontFamily: SHEET_FONT,
-              fontSize: 12,
+              fontSize: "var(--text-ui-sm)",
               lineHeight: "20px",
               fontWeight: 500,
               whiteSpace: "pre-line",
@@ -538,7 +538,7 @@ export function MessageRail(props: {
             numberOfLines={3}
             style={{
               fontFamily: SHEET_FONT,
-              fontSize: 12,
+              fontSize: "var(--text-ui-sm)",
               lineHeight: "20px",
               whiteSpace: "pre-line",
               color: openItem.assistantText

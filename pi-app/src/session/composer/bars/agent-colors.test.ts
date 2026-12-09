@@ -20,7 +20,7 @@ function themeBlocks(css: string): { light: Record<string, string>; dark: Record
   };
   return { light: block(":root"), dark: block('[data-theme="dark"]') };
 }
-const css = await Bun.file(join(import.meta.dir, "..", "..", "..", "ui", "theme.css")).text();
+const css = await Bun.file(join(import.meta.dir, "..", "..", "..", "..", "..", "theme", "theme.css")).text();
 const blocks = themeBlocks(css);
 const AGENT_FG_L = { light: blocks.light["agent-fg-l"]!, dark: blocks.dark["agent-fg-l"]! };
 
@@ -141,9 +141,10 @@ describe("agent 身份色算法（舒适随机色）", () => {
       });
     const pinned: Record<string, [number, number]> = {
       // [浅, 深]：info 浅 224.6° → 212 带上沿 218 = 6.6°，深 220.5° → 2.5°；
-      // brand 浅 248.5° → 246 带（240–252）整段压住 = 0°，深 255.1° → 3.1°
+      // brand 浅 248.5° / 深 247.4°（深色统一为 #8b7cf6，用户拍板）均落 246 带
+      // （240–252）整段压住 = 0°
       info: [6.6, 2.5],
-      brand: [0, 3.1],
+      brand: [0, 0],
     };
     for (const [token, expected] of Object.entries(pinned)) {
       const actual = gapsOf(token);

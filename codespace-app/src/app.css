@@ -1,74 +1,109 @@
-/* 代码空间：纯 CSS，浅/深双主题由 [data-theme] 驱动（桥的 dark 同步）。
- * 等宽字体用系统 monospace，不随包字体。 */
+/* Codespace surface: pure CSS on the Zu design language (@steer/theme).
+ * Light/dark follows [data-theme] (bridge dark sync). The alias layer keeps
+ * legacy BEM variable names alive while every value resolves from shared
+ * semantic tokens; reference-valued aliases track the dark overrides on
+ * their own. --line / --inset / --hover / --border and the git/diff domain
+ * colors come straight from theme.css (same names, GitHub-convention values). */
+@import "@steer/theme/theme.css";
+
+/* Bundled faces, single-sourced from @steer/theme/assets/fonts (SIL OFL 1.1,
+ * license text alongside each family) — same faces as pi-app. Bare package
+ * urls resolve through Vite in dev and emit fixed-name assets into the
+ * qrc-embedded dist. */
+@font-face {
+  font-family: "Geist";
+  src: url("@steer/theme/assets/fonts/geist/Geist-Variable.woff2") format("woff2");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("@steer/theme/assets/fonts/jetbrains-mono/JetBrainsMono-Regular.ttf") format("truetype");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("@steer/theme/assets/fonts/jetbrains-mono/JetBrainsMono-Bold.ttf") format("truetype");
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("@steer/theme/assets/fonts/jetbrains-mono/JetBrainsMono-Italic.ttf") format("truetype");
+  font-weight: 400;
+  font-style: italic;
+  font-display: swap;
+}
 
 :root {
-  --bg: #ffffff;
-  --fg: #1f2328;
-  --muted: #6e7781;
-  --line: #d8dee4;
-  --inset: #f6f8fa;
-  --hover: #eef1f4;
-  --accent: #6d5ae0;
-  --sel: #ece9fb;
-  --danger: #c0392b;
-  --warn-bg: #fff6e0;
-  --warn-fg: #7a5b00;
-  --line-number: #a6adb8;
-  --git-modified: #9a6700;
-  --git-added: #1a7f37;
-  --git-untracked: #2da44e;
-  --git-deleted: #cf222e;
-  --git-renamed: #0969da;
-  --git-conflicted: #d1242f;
-  --diff-add-bg: #e6ffec;
-  --diff-del-bg: #ffebe9;
-  --diff-hunk-bg: #ddf4ff;
-  --diff-hunk-fg: #0550ae;
-  /* DAG 泳道循环调色板（log-graph.ts 的 LANE_COLOR_COUNT = 6） */
+  /* Alias layer: legacy codespace names → Zu semantics. --muted is a TEXT
+   * color here (Zu --muted is a surface). --accent keeps its Zu meaning (pale
+   * selection surface) so @steer/ui components render identically in both
+   * apps; legacy brand-colored rules reference --primary directly, and --sel
+   * is the pale selection wash for selected rows. */
+  --bg: var(--background);
+  --fg: var(--foreground);
+  --muted: var(--muted-foreground);
+  --sel: var(--accent);
+  --danger: var(--destructive);
+  --warn-fg: var(--warn);
+  --warn-bg: color-mix(in srgb, var(--warn) 12%, var(--background));
+  --line-number: var(--faint);
+
+  /* Domain: DAG lane identity palette (log-graph.ts LANE_COLOR_COUNT = 6).
+   * Identity colors, not state colors — codespace-local by design. */
   --graph-lane-0: #6d5ae0;
   --graph-lane-1: #0969da;
   --graph-lane-2: #1a7f37;
   --graph-lane-3: #9a6700;
   --graph-lane-4: #cf222e;
   --graph-lane-5: #bf3989;
-  --sheet-font-mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
-  color-scheme: light;
 }
 
 :root[data-theme="dark"] {
-  --bg: #1c1e24;
-  --fg: #d7dae0;
-  --muted: #8b919c;
-  --line: #34383f;
-  --inset: #23262d;
-  --hover: #2a2e36;
-  --accent: #9d8fff;
-  --sel: #322e52;
-  --danger: #e57368;
-  --warn-bg: #3a3120;
-  --warn-fg: #d9b64a;
-  --line-number: #565c66;
-  --git-modified: #d9b64a;
-  --git-added: #57ab5a;
-  --git-untracked: #6cc070;
-  --git-deleted: #e57368;
-  --git-renamed: #6cb6ff;
-  --git-conflicted: #ff6b5e;
-  --diff-add-bg: rgba(46, 160, 67, 0.15);
-  --diff-del-bg: rgba(248, 81, 73, 0.15);
-  --diff-hunk-bg: rgba(56, 139, 253, 0.15);
-  --diff-hunk-fg: #6cb6ff;
   --graph-lane-0: #9d8fff;
   --graph-lane-1: #6cb6ff;
   --graph-lane-2: #57ab5a;
   --graph-lane-3: #d9b64a;
   --graph-lane-4: #e57368;
   --graph-lane-5: #e275ad;
-  color-scheme: dark;
 }
 
 * {
   box-sizing: border-box;
+}
+
+/* Scrollbars are hidden app-wide (user decision); the edge fades on scroll
+ * surfaces are the overflow affordance. Same contract as pi-app chrome. */
+*,
+*::before,
+*::after {
+  scrollbar-width: none;
+}
+*::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+/* Unified focus ring (Zu spec): 2px primary, offset 2. Base layer mirrors
+ * pi-app: shared component styles (@steer/ui, components layer) own their
+ * focus visuals (menu items wash, no stacked ring). */
+@layer base {
+  :focus-visible {
+    outline: 2px solid var(--primary);
+    outline-offset: 2px;
+  }
+}
+
+/* CM6 content carries its own focus indicator (the cursor); the ring
+ * belongs to chrome controls, not the editing surface. */
+.cm-content:focus-visible {
+  outline: none;
 }
 
 html,
@@ -81,8 +116,8 @@ body {
   margin: 0;
   background: var(--bg);
   color: var(--fg);
-  font-family: system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
-  font-size: 13px;
+  font-family: var(--sheet-font);
+  font-size: var(--text-ui-base);
 }
 
 /* --- 布局 ---------------------------------------------------------------- */
@@ -97,8 +132,8 @@ body {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  padding: 6px 12px;
+  gap: var(--space-6);
+  padding: var(--space-3) var(--space-6);
   border-bottom: 1px solid var(--line);
   flex: none;
 }
@@ -122,7 +157,11 @@ body {
   flex: 1;
   min-height: 0;
   overflow: auto;
-  padding: 6px 0;
+  padding: var(--space-3) 0;
+  /* Edge fade affordance (scrollbars are hidden). Mask colors carry alpha
+   * only — not palette values. The fade zone matches the padding, so rows
+   * at rest stay untouched. */
+  mask-image: linear-gradient(to bottom, transparent, black var(--space-3), black calc(100% - var(--space-3)), transparent);
 }
 
 .content {
@@ -149,22 +188,23 @@ body {
 
 .crumb-sep {
   color: var(--muted);
-  padding: 0 2px;
+  padding: 0 var(--space-1);
 }
 
 .crumb {
   background: none;
   border: none;
-  padding: 2px 4px;
-  border-radius: 4px;
+  padding: var(--space-1) var(--space-2);
+  border-radius: var(--radius-control);
   color: var(--fg);
   font: inherit;
   cursor: pointer;
+  font-weight: var(--font-weight-medium);
 }
 
 .crumb:hover {
   background: var(--hover);
-  color: var(--accent);
+  color: var(--primary);
 }
 .crumb:active {
   opacity: 0.7;
@@ -173,7 +213,7 @@ body {
 .hidden-toggle {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: var(--space-2);
   color: var(--muted);
   white-space: nowrap;
   cursor: pointer;
@@ -181,7 +221,7 @@ body {
 }
 
 .hidden-toggle input {
-  accent-color: var(--accent);
+  accent-color: var(--primary);
 }
 
 /* --- 文件树 ---------------------------------------------------------------- */
@@ -189,9 +229,9 @@ body {
 .tree-row {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--space-3);
   width: 100%;
-  padding: 3px 8px;
+  padding: var(--space-1) var(--space-4);
   background: none;
   border: none;
   color: var(--fg);
@@ -209,15 +249,16 @@ body {
 
 .tree-row.selected {
   background: var(--sel);
-  color: var(--accent);
+  color: var(--primary);
 }
 
 .tree-arrow {
-  display: inline-block;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   width: 10px;
   color: var(--muted);
-  font-size: 10px;
-  transition: transform 0.12s ease;
+  transition: transform var(--motion-fast) var(--easing-enter);
 }
 
 .tree-arrow.open {
@@ -225,12 +266,26 @@ body {
 }
 
 .tree-icon {
+  position: relative;
+  display: inline-flex;
   flex: none;
   color: var(--muted);
 }
 
+/* Symlink corner badge: follows the row color, not the file-type brand color */
+.tree-symlink-badge {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  color: var(--fg);
+}
+
+.tree-row.selected .tree-symlink-badge {
+  color: var(--primary);
+}
+
 .tree-row.selected .tree-icon {
-  color: var(--accent);
+  color: var(--primary);
 }
 
 .tree-name {
@@ -240,14 +295,14 @@ body {
 }
 
 .tree-note {
-  padding: 3px 8px;
+  padding: var(--space-1) var(--space-4);
   color: var(--muted);
 }
 
 .tree-error {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--space-3);
   color: var(--danger);
 }
 
@@ -261,12 +316,13 @@ body {
   flex: none;
   background: none;
   border: 1px solid var(--line);
-  border-radius: 4px;
+  border-radius: var(--radius-control);
   color: var(--fg);
   font: inherit;
-  font-size: 12px;
-  padding: 0 6px;
+  font-size: var(--text-ui-sm);
+  padding: 0 var(--space-3);
   cursor: pointer;
+  font-weight: var(--font-weight-medium);
 }
 
 .tree-retry:hover {
@@ -288,8 +344,8 @@ body {
 .preview-meta {
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 6px 12px;
+  gap: var(--space-5);
+  padding: var(--space-3) var(--space-6);
   border-bottom: 1px solid var(--line);
   color: var(--muted);
   flex: none;
@@ -297,7 +353,7 @@ body {
 
 .preview-path {
   font-family: var(--sheet-font-mono);
-  font-size: 12px;
+  font-size: var(--text-ui-sm);
   color: var(--fg);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -305,13 +361,13 @@ body {
 }
 
 .preview-note {
-  padding: 24px;
+  padding: var(--space-8);
   color: var(--muted);
 }
 
 .preview-note-title {
-  margin: 0 0 6px;
-  font-size: 15px;
+  margin: 0 0 var(--space-3);
+  font-size: var(--text-ui-lg);
   color: var(--fg);
 }
 
@@ -320,7 +376,7 @@ body {
 }
 
 .preview-truncated {
-  padding: 6px 12px;
+  padding: var(--space-3) var(--space-6);
   background: var(--warn-bg);
   color: var(--warn-fg);
   border-bottom: 1px solid var(--line);
@@ -332,7 +388,7 @@ body {
   overflow: auto;
   display: grid;
   place-items: center;
-  padding: 16px;
+  padding: var(--space-7);
   background: var(--inset);
 }
 
@@ -354,12 +410,12 @@ body {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 6px;
+  gap: var(--space-3);
 }
 
 .boot-title {
   margin: 0;
-  font-size: 15px;
+  font-size: var(--text-ui-lg);
 }
 
 .boot-detail {
@@ -382,21 +438,30 @@ body {
   position: relative;
 }
 
+/* Unsaved-edit marker: a CSS dot (status indicator, not a glyph) */
 .dirty-dot {
-  color: var(--accent);
+  display: inline-block;
+  width: var(--space-3);
+  height: var(--space-3);
+  border-radius: var(--radius-full);
+  background: currentColor;
+  color: var(--primary);
+  margin-inline-end: var(--space-2);
+  vertical-align: middle;
 }
 
 .save-button {
   margin-left: auto;
   flex: none;
-  background: var(--accent);
-  color: var(--bg);
+  background: var(--primary);
+  color: var(--primary-foreground);
   border: none;
-  border-radius: 4px;
+  border-radius: var(--radius-control);
   font: inherit;
-  font-size: 12px;
-  padding: 2px 12px;
+  font-size: var(--text-ui-sm);
+  padding: var(--space-1) var(--space-6);
   cursor: pointer;
+  font-weight: var(--font-weight-medium);
 }
 
 .save-button:hover:not(:disabled) {
@@ -415,8 +480,8 @@ body {
 .preview-notice {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 6px 12px;
+  gap: var(--space-4);
+  padding: var(--space-3) var(--space-6);
   background: var(--warn-bg);
   color: var(--warn-fg);
   border-bottom: 1px solid var(--line);
@@ -433,11 +498,12 @@ body {
   background: var(--bg);
   color: var(--fg);
   border: 1px solid var(--line);
-  border-radius: 4px;
+  border-radius: var(--radius-control);
   font: inherit;
-  font-size: 12px;
-  padding: 1px 8px;
+  font-size: var(--text-ui-sm);
+  padding: var(--space-1) var(--space-4);
   cursor: pointer;
+  font-weight: var(--font-weight-medium);
 }
 
 .notice-button:hover {
@@ -452,17 +518,17 @@ body {
 .topbar-right {
   display: inline-flex;
   align-items: center;
-  gap: 12px;
+  gap: var(--space-6);
   flex: none;
 }
 
 .git-branch {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: var(--space-2);
   color: var(--muted);
   font-family: var(--sheet-font-mono);
-  font-size: 12px;
+  font-size: var(--text-ui-sm);
   white-space: nowrap;
 }
 
@@ -488,26 +554,30 @@ body {
 
 .git-conflicted {
   color: var(--git-conflicted);
-  font-weight: 700;
+  font-weight: var(--font-weight-semibold);
 }
 
 .git-badge {
   flex: none;
   margin-left: auto;
   font-family: var(--sheet-font-mono);
-  font-size: 11px;
-  font-weight: 600;
+  font-size: var(--text-ui-xs);
+  font-weight: var(--font-weight-semibold);
 }
 
 .tree-row.selected .tree-name.git-modified {
   color: var(--git-modified);
 }
 
+/* Dirty-dir marker: a CSS dot (status indicator, not a glyph) */
 .tree-dir-dirty {
   flex: none;
   margin-left: auto;
+  width: var(--space-3);
+  height: var(--space-3);
+  border-radius: var(--radius-full);
+  background: currentColor;
   color: var(--git-modified);
-  font-size: 8px;
 }
 
 .side-tabs {
@@ -521,11 +591,11 @@ body {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 5px;
+  gap: var(--space-2);
   background: none;
   border: none;
   border-bottom: 2px solid transparent;
-  padding: 6px 4px;
+  padding: var(--space-3) var(--space-2);
   color: var(--muted);
   font: inherit;
   cursor: pointer;
@@ -540,27 +610,27 @@ body {
 
 .side-tab.active {
   color: var(--fg);
-  border-bottom-color: var(--accent);
+  border-bottom-color: var(--primary);
 }
 
 .tab-count {
   background: var(--inset);
   border: 1px solid var(--line);
-  border-radius: 9px;
-  padding: 0 6px;
-  font-size: 11px;
+  border-radius: var(--radius);
+  padding: 0 var(--space-3);
+  font-size: var(--text-ui-xs);
   color: var(--muted);
 }
 
 .side-note {
-  padding: 10px 12px;
+  padding: var(--space-5) var(--space-6);
   color: var(--muted);
 }
 
 .side-error {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--space-3);
   color: var(--danger);
 }
 
@@ -570,8 +640,8 @@ body {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
-  padding: 6px 10px;
+  gap: var(--space-4);
+  padding: var(--space-3) var(--space-5);
   border-bottom: 1px solid var(--line);
 }
 
@@ -579,19 +649,20 @@ body {
   display: inline-flex;
   flex: none;
   border: 1px solid var(--line);
-  border-radius: 5px;
+  border-radius: var(--radius-control);
   overflow: hidden;
 }
 
 .segment {
   background: none;
   border: none;
-  padding: 2px 10px;
+  padding: var(--space-1) var(--space-5);
   color: var(--muted);
   font: inherit;
-  font-size: 12px;
+  font-size: var(--text-ui-sm);
   white-space: nowrap;
   cursor: pointer;
+  font-weight: var(--font-weight-medium);
 }
 
 .segment + .segment {
@@ -600,7 +671,7 @@ body {
 
 .segment.active {
   background: var(--sel);
-  color: var(--accent);
+  color: var(--primary);
 }
 .segment:hover:not(.active) {
   background: var(--hover);
@@ -610,14 +681,18 @@ body {
 }
 
 .icon-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   margin-left: auto;
   background: none;
   border: none;
-  border-radius: 4px;
-  padding: 2px 6px;
+  border-radius: var(--radius-control);
+  padding: var(--space-1) var(--space-3);
   color: var(--muted);
   font: inherit;
   cursor: pointer;
+  font-weight: var(--font-weight-medium);
 }
 
 .icon-button:hover {
@@ -631,10 +706,10 @@ body {
 .change-group-head {
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding: 6px 10px 2px;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-5) var(--space-1);
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--text-ui-sm);
 }
 
 .change-group-head .git-badge {
@@ -643,15 +718,15 @@ body {
 
 .change-count {
   margin-left: auto;
-  font-size: 11px;
+  font-size: var(--text-ui-xs);
 }
 
 .change-row {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--space-3);
   width: 100%;
-  padding: 0 10px 0 16px;
+  padding: 0 var(--space-5) 0 var(--space-7);
   color: var(--fg);
 }
 
@@ -660,7 +735,7 @@ body {
   min-width: 0;
   display: flex;
   align-items: center;
-  padding: 3px 0;
+  padding: var(--space-1) 0;
   background: none;
   border: none;
   color: inherit;
@@ -678,24 +753,28 @@ body {
 
 /* 行内暂存动作（+ 暂存 / − 取消暂存）：仅暂存区操作 */
 .stage-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   flex: none;
   width: 20px;
   height: 20px;
   padding: 0;
   background: none;
   border: 1px solid transparent;
-  border-radius: 4px;
+  border-radius: var(--radius-control);
   color: var(--muted);
   font: inherit;
-  font-size: 13px;
+  font-size: var(--text-ui-base);
   line-height: 1;
   cursor: pointer;
+  font-weight: var(--font-weight-medium);
 }
 
 .stage-button:hover:not(:disabled) {
   background: var(--hover);
   border-color: var(--line);
-  color: var(--accent);
+  color: var(--primary);
 }
 .stage-button:active:not(:disabled) {
   opacity: 0.7;
@@ -711,12 +790,13 @@ body {
   flex: none;
   background: none;
   border: 1px solid var(--line);
-  border-radius: 5px;
-  padding: 2px 8px;
+  border-radius: var(--radius-control);
+  padding: var(--space-1) var(--space-4);
   color: var(--muted);
   font: inherit;
-  font-size: 12px;
+  font-size: var(--text-ui-sm);
   cursor: pointer;
+  font-weight: var(--font-weight-medium);
 }
 
 .tool-button:hover:not(:disabled) {
@@ -737,8 +817,8 @@ body {
 .commit-box {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 8px 10px;
+  gap: var(--space-3);
+  padding: var(--space-4) var(--space-5);
   border-bottom: 1px solid var(--line);
 }
 
@@ -748,16 +828,15 @@ body {
   resize: vertical;
   background: var(--inset);
   border: 1px solid var(--line);
-  border-radius: 5px;
-  padding: 6px 8px;
+  border-radius: var(--radius-small);
+  padding: var(--space-3) var(--space-4);
   color: var(--fg);
   font: inherit;
-  font-size: 12px;
+  font-size: var(--text-ui-sm);
 }
 
 .commit-input:focus {
-  outline: none;
-  border-color: var(--accent);
+  border-color: var(--primary);
 }
 
 .commit-input:disabled {
@@ -767,26 +846,27 @@ body {
 .commit-actions {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-4);
 }
 
 .commit-count {
   flex: 1;
   min-width: 0;
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--text-ui-sm);
 }
 
 .commit-submit {
   flex: none;
-  background: var(--accent);
+  background: var(--primary);
   border: none;
-  border-radius: 5px;
-  padding: 4px 14px;
-  color: var(--bg);
+  border-radius: var(--radius-control);
+  padding: var(--space-2) var(--space-6);
+  color: var(--primary-foreground);
   font: inherit;
-  font-size: 12px;
+  font-size: var(--text-ui-sm);
   cursor: pointer;
+  font-weight: var(--font-weight-medium);
 }
 
 .commit-submit:hover:not(:disabled) {
@@ -803,55 +883,55 @@ body {
 
 .commit-error {
   color: var(--danger);
-  font-size: 12px;
+  font-size: var(--text-ui-sm);
   white-space: pre-wrap;
   word-break: break-word;
 }
 
 .commit-done {
   color: var(--git-added);
-  font-size: 12px;
+  font-size: var(--text-ui-sm);
 }
 
 /* amend 开关与重写警示（全局提交区） */
 .amend-toggle {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--space-3);
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--text-ui-sm);
   cursor: pointer;
   user-select: none;
 }
 
 .amend-toggle input {
   margin: 0;
-  accent-color: var(--accent);
+  accent-color: var(--primary);
 }
 
 .amend-warning {
-  padding: 4px 8px;
-  border-radius: 5px;
+  padding: var(--space-2) var(--space-4);
+  border-radius: var(--radius-small);
   background: var(--warn-bg);
   color: var(--warn-fg);
-  font-size: 11px;
+  font-size: var(--text-ui-xs);
 }
 
 /* --- changelists（变更分组：组头 / CRUD / 归类菜单 / 按组提交） -------------- */
 
 .changelist-group {
   border-bottom: 1px solid var(--line);
-  padding-bottom: 4px;
+  padding-bottom: var(--space-2);
 }
 
 .changelist-head {
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding: 6px 10px 2px;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-5) var(--space-1);
   color: var(--fg);
-  font-size: 12px;
-  font-weight: 600;
+  font-size: var(--text-ui-sm);
+  font-weight: var(--font-weight-semibold);
 }
 
 .changelist-name {
@@ -865,16 +945,16 @@ body {
 .changelist-head .change-count {
   margin-left: 0;
   color: var(--muted);
-  font-weight: 400;
+  font-weight: var(--font-weight-regular);
 }
 
 .changelist-commit-toggle {
-  padding: 1px 8px;
+  padding: var(--space-1) var(--space-4);
 }
 
 .changelist-menu-button {
   margin-left: 0;
-  padding: 1px 5px;
+  padding: var(--space-1) var(--space-2);
   line-height: 1;
 }
 
@@ -885,11 +965,11 @@ body {
   flex: 1;
   min-width: 0;
   align-items: center;
-  gap: 6px;
+  gap: var(--space-3);
 }
 
 .changelist-create {
-  padding: 6px 10px;
+  padding: var(--space-3) var(--space-5);
   border-bottom: 1px solid var(--line);
 }
 
@@ -898,124 +978,39 @@ body {
   min-width: 0;
   background: var(--inset);
   border: 1px solid var(--line);
-  border-radius: 5px;
-  padding: 3px 8px;
+  border-radius: var(--radius-small);
+  padding: var(--space-1) var(--space-4);
   color: var(--fg);
   font: inherit;
-  font-size: 12px;
+  font-size: var(--text-ui-sm);
 }
 
 .changelist-name-input:focus {
-  outline: none;
-  border-color: var(--accent);
+  border-color: var(--primary);
 }
 
 .changelist-name-input:disabled {
   opacity: 0.6;
 }
 
-/* 删除确认行 */
-.changelist-confirm {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 6px 10px;
-  background: var(--warn-bg);
-  color: var(--warn-fg);
-  font-size: 12px;
-}
-
-.changelist-confirm-text {
-  flex: 1;
-  min-width: 0;
-}
-
 /* 元数据写操作错误（加载错误走 side-error） */
 .changelist-error {
-  padding: 6px 10px;
+  padding: var(--space-3) var(--space-5);
   border-bottom: 1px solid var(--line);
 }
 
 /* 按组提交区：复用 commit-box，缩进区分于全局提交区 */
 .changelist-commit-box {
-  margin: 4px 10px;
-  padding: 6px 8px;
+  margin: var(--space-2) var(--space-5);
+  padding: var(--space-3) var(--space-4);
   border: 1px solid var(--line);
-  border-radius: 5px;
+  border-radius: var(--radius-small);
   background: var(--inset);
 }
 
 .changelist-empty {
-  padding: 4px 10px 6px 16px;
-  font-size: 12px;
-}
-
-/* 行内下拉菜单（组操作 / 文件归类）：锚在按钮旁，背板点击关闭 */
-.menu-anchor {
-  position: relative;
-  flex: none;
-}
-
-.row-menu {
-  position: absolute;
-  top: 100%;
-  right: 0;
-  z-index: 41;
-  min-width: 140px;
-  max-width: 240px;
-  display: flex;
-  flex-direction: column;
-  padding: 4px;
-  background: var(--bg);
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.18);
-}
-
-.menu-item {
-  display: block;
-  width: 100%;
-  padding: 5px 8px;
-  background: none;
-  border: none;
-  border-radius: 4px;
-  color: var(--fg);
-  font: inherit;
-  font-size: 12px;
-  text-align: left;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  cursor: pointer;
-}
-
-.menu-item:hover:not(:disabled) {
-  background: var(--hover);
-}
-.menu-item:active:not(:disabled) {
-  opacity: 0.7;
-}
-
-.menu-item:disabled {
-  cursor: default;
-}
-
-.menu-item.current {
-  color: var(--accent);
-}
-
-.menu-danger {
-  color: var(--danger);
-}
-
-.menu-backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: 40;
-  padding: 0;
-  background: none;
-  border: none;
-  cursor: default;
+  padding: var(--space-2) var(--space-5) var(--space-3) var(--space-7);
+  font-size: var(--text-ui-sm);
 }
 
 .change-row:hover {
@@ -1034,7 +1029,7 @@ body {
   text-overflow: ellipsis;
   white-space: nowrap;
   font-family: var(--sheet-font-mono);
-  font-size: 12px;
+  font-size: var(--text-ui-sm);
 }
 
 /* --- diff 预览 -------------------------------------------------------------- */
@@ -1042,7 +1037,7 @@ body {
 .diff-mode {
   flex: none;
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--text-ui-sm);
 }
 
 .diff {
@@ -1050,9 +1045,16 @@ body {
   min-height: 0;
   overflow: auto;
   font-family: var(--sheet-font-mono);
-  font-size: 12px;
+  font-size: var(--text-ui-sm);
   line-height: 1.5;
-  padding: 6px 0;
+  padding: var(--space-3) 0;
+  /* Edge fade affordance on both scroll axes; the right fade stays inside
+   * the text padding so the sticky hunk buttons are not dimmed. Mask colors
+   * carry alpha only — not palette values. */
+  mask-image:
+    linear-gradient(to bottom, transparent, black var(--space-3), black calc(100% - var(--space-3)), transparent),
+    linear-gradient(to right, black calc(100% - var(--space-4)), transparent);
+  mask-composite: intersect;
 }
 
 .diff-line {
@@ -1064,7 +1066,7 @@ body {
 
 .diff-num {
   text-align: right;
-  padding-right: 8px;
+  padding-right: var(--space-4);
   color: var(--line-number);
   user-select: none;
 }
@@ -1076,7 +1078,7 @@ body {
 
 .diff-text {
   white-space: pre;
-  padding-right: 16px;
+  padding-right: var(--space-7);
 }
 
 .diff-add {
@@ -1118,7 +1120,7 @@ body {
 .diff-wide {
   grid-column: 1 / -1;
   white-space: pre;
-  padding: 0 12px;
+  padding: 0 var(--space-6);
 }
 
 /* 带动作的 hunk 头行：头文本通栏 + 右侧「暂存/取消暂存此 hunk」按钮。
@@ -1136,21 +1138,22 @@ body {
   flex: none;
   position: sticky;
   right: 8px;
-  margin: 1px 8px;
+  margin: var(--space-1) var(--space-4);
   background: var(--diff-hunk-bg);
   border: 1px solid var(--line);
-  border-radius: 5px;
-  padding: 1px 8px;
+  border-radius: var(--radius-control);
+  padding: var(--space-1) var(--space-4);
   color: var(--diff-hunk-fg);
   font: inherit;
-  font-size: 11px;
+  font-size: var(--text-ui-xs);
   line-height: 1.4;
   cursor: pointer;
+  font-weight: var(--font-weight-medium);
 }
 
 .hunk-stage-button:hover:not(:disabled) {
   background: var(--hover);
-  color: var(--accent);
+  color: var(--primary);
 }
 .hunk-stage-button:active:not(:disabled) {
   opacity: 0.7;
@@ -1163,9 +1166,9 @@ body {
 
 /* hunk 写操作错误（DiffView 顶部，原子失败不损暂存区） */
 .hunk-error {
-  padding: 6px 12px;
+  padding: var(--space-3) var(--space-6);
   color: var(--danger);
-  font-size: 12px;
+  font-size: var(--text-ui-sm);
   white-space: pre-wrap;
   word-break: break-word;
 }
@@ -1185,7 +1188,7 @@ body {
 
 .diff-check input {
   margin: 0;
-  accent-color: var(--accent);
+  accent-color: var(--primary);
   cursor: pointer;
 }
 
@@ -1201,35 +1204,35 @@ body {
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--fg);
-  font-size: 12px;
+  font-size: var(--text-ui-sm);
 }
 
 /* 交互式 rebase 面板（仓库级历史顶部） */
 .rebase-panel {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  padding: 8px 10px;
+  gap: var(--space-2);
+  padding: var(--space-4) var(--space-5);
   border-bottom: 1px solid var(--line);
   background: var(--inset);
 }
 
 .rebase-title {
   color: var(--fg);
-  font-size: 12px;
-  font-weight: 600;
+  font-size: var(--text-ui-sm);
+  font-weight: var(--font-weight-semibold);
 }
 
 .rebase-base {
   color: var(--muted);
-  font-size: 11px;
+  font-size: var(--text-ui-xs);
   font-family: var(--sheet-font-mono);
 }
 
 .rebase-row {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--space-3);
   min-width: 0;
 }
 
@@ -1238,11 +1241,12 @@ body {
   max-width: 9em;
   background: var(--bg);
   border: 1px solid var(--line);
-  border-radius: 4px;
-  padding: 1px 4px;
+  border-radius: var(--radius-control);
+  padding: var(--space-1) var(--space-2);
   color: var(--fg);
   font: inherit;
-  font-size: 11px;
+  font-size: var(--text-ui-xs);
+  font-weight: var(--font-weight-medium);
 }
 
 .rebase-action:disabled {
@@ -1256,45 +1260,45 @@ body {
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--fg);
-  font-size: 12px;
+  font-size: var(--text-ui-sm);
 }
 
 .rebase-actions {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding-top: 2px;
+  gap: var(--space-4);
+  padding-top: var(--space-1);
 }
 
 .rebase-note {
-  padding: 2px 0;
+  padding: var(--space-1) 0;
 }
 
 .commit-row {
-  padding: 6px 12px;
+  padding: var(--space-3) var(--space-6);
   border-bottom: 1px solid var(--line);
 }
 
 .commit-head {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-4);
 }
 
 .commit-hash {
   font-family: var(--sheet-font-mono);
-  font-size: 11px;
-  color: var(--accent);
+  font-size: var(--text-ui-xs);
+  color: var(--primary);
 }
 
 .commit-date {
   margin-left: auto;
   color: var(--muted);
-  font-size: 11px;
+  font-size: var(--text-ui-xs);
 }
 
 .commit-subject {
-  margin-top: 2px;
+  margin-top: var(--space-1);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1302,7 +1306,7 @@ body {
 
 .commit-author {
   color: var(--muted);
-  font-size: 11px;
+  font-size: var(--text-ui-xs);
 }
 
 /* --- 仓库级历史：DAG 泳道图（PR-6） -------------------------------------- */
@@ -1327,9 +1331,9 @@ body {
   border: none;
   border-bottom: 1px solid var(--line);
   border-radius: 0;
-  padding-top: 6px;
-  padding-bottom: 6px;
-  padding-right: 12px;
+  padding-top: var(--space-3);
+  padding-bottom: var(--space-3);
+  padding-right: var(--space-6);
   text-align: left;
 }
 
@@ -1341,7 +1345,7 @@ body {
 .commit-refs {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: var(--space-2);
   flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
@@ -1354,22 +1358,22 @@ body {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  padding: 0 6px;
+  padding: 0 var(--space-3);
   border: 1px solid var(--line);
-  border-radius: 999px;
-  font-size: 10px;
+  border-radius: var(--radius-full);
+  font-size: var(--text-ui-2xs);
   line-height: 16px;
 }
 
 .ref-head {
-  background: var(--accent);
-  border-color: var(--accent);
-  color: var(--bg);
-  font-weight: 600;
+  background: var(--primary);
+  border-color: var(--primary);
+  color: var(--primary-foreground);
+  font-weight: var(--font-weight-semibold);
 }
 
 .ref-branch {
-  color: var(--accent);
+  color: var(--primary);
   border-color: currentColor;
 }
 
@@ -1390,7 +1394,7 @@ body {
   border-right: 1px solid var(--line);
   color: var(--muted);
   font-family: var(--sheet-font-mono);
-  font-size: 11px;
+  font-size: var(--text-ui-xs);
   user-select: none;
 }
 
@@ -1398,7 +1402,7 @@ body {
 .cm-blame-marker {
   display: inline-block;
   min-width: 2ch;
-  padding: 0 6px;
+  padding: 0 var(--space-3);
   text-align: right;
   color: var(--muted);
   cursor: default;
@@ -1408,7 +1412,7 @@ body {
 .cm-blame-spacer {
   display: inline-block;
   min-width: 2ch;
-  padding: 0 6px;
+  padding: 0 var(--space-3);
   visibility: hidden;
 }
 
@@ -1417,25 +1421,25 @@ body {
   position: absolute;
   z-index: 30;
   max-width: 360px;
-  padding: 6px 10px;
-  background: var(--bg);
-  color: var(--fg);
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.18);
-  font-size: 12px;
+  padding: var(--space-3) var(--space-5);
+  background: var(--popover);
+  color: var(--popover-foreground);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  box-shadow: var(--elevation-2);
+  font-size: var(--text-ui-sm);
   line-height: 1.5;
   pointer-events: none;
   white-space: pre-wrap;
 }
 
 .cm-blame-tooltip-summary {
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
 }
 
 .cm-blame-tooltip-meta {
   color: var(--muted);
-  font-size: 11px;
+  font-size: var(--text-ui-xs);
 }
 
 .blame-toggle {
@@ -1443,11 +1447,12 @@ body {
   background: var(--bg);
   color: var(--fg);
   border: 1px solid var(--line);
-  border-radius: 4px;
+  border-radius: var(--radius-control);
   font: inherit;
-  font-size: 12px;
-  padding: 1px 8px;
+  font-size: var(--text-ui-sm);
+  padding: var(--space-1) var(--space-4);
   cursor: pointer;
+  font-weight: var(--font-weight-medium);
 }
 
 .blame-toggle:hover {
@@ -1459,8 +1464,8 @@ body {
 
 .blame-toggle.active {
   background: var(--sel);
-  border-color: var(--accent);
-  color: var(--accent);
+  border-color: var(--primary);
+  color: var(--primary);
 }
 
 .blame-toggle:disabled {
@@ -1471,10 +1476,10 @@ body {
 
 .blame-note {
   flex: none;
-  padding: 4px 12px;
+  padding: var(--space-2) var(--space-6);
   border-bottom: 1px solid var(--line);
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--text-ui-sm);
 }
 
 .blame-note-error {
@@ -1488,11 +1493,20 @@ body {
   background: var(--bg);
   color: var(--fg);
   border: 1px solid var(--line);
-  border-radius: 4px;
+  border-radius: var(--radius-control);
   font: inherit;
-  font-size: 12px;
-  padding: 1px 8px;
+  font-size: var(--text-ui-sm);
+  padding: var(--space-1) var(--space-4);
   cursor: pointer;
+  font-weight: var(--font-weight-medium);
+}
+
+/* Back button carries a chevron glyph + label; .commit-button stays block
+ * (graph rows share that class name). */
+.back-button {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
 }
 
 .back-button:hover,
@@ -1507,21 +1521,21 @@ body {
 .commit-diff-info {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: var(--space-1);
   flex: none;
-  padding: 6px 12px;
+  padding: var(--space-3) var(--space-6);
   border-bottom: 1px solid var(--line);
   background: var(--inset);
 }
 
 .commit-diff-subject {
-  font-weight: 600;
-  font-size: 13px;
+  font-weight: var(--font-weight-semibold);
+  font-size: var(--text-ui-base);
 }
 
 .commit-diff-meta {
   color: var(--muted);
-  font-size: 11px;
+  font-size: var(--text-ui-xs);
   font-family: var(--sheet-font-mono);
 }
 
@@ -1530,8 +1544,8 @@ body {
 .search-box {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 8px 10px;
+  gap: var(--space-3);
+  padding: var(--space-4) var(--space-5);
   border-bottom: 1px solid var(--line);
 }
 
@@ -1539,34 +1553,34 @@ body {
   width: 100%;
   background: var(--inset);
   border: 1px solid var(--line);
-  border-radius: 5px;
-  padding: 5px 8px;
+  border-radius: var(--radius-small);
+  padding: var(--space-2) var(--space-4);
   color: var(--fg);
   font: inherit;
-  font-size: 12px;
+  font-size: var(--text-ui-sm);
 }
 
 .search-input:focus {
-  outline: none;
-  border-color: var(--accent);
+  border-color: var(--primary);
 }
 
 .search-options {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--space-3);
 }
 
 .search-toggle {
   flex: none;
   background: none;
   border: 1px solid var(--line);
-  border-radius: 4px;
-  padding: 1px 7px;
+  border-radius: var(--radius-control);
+  padding: var(--space-1) var(--space-3);
   color: var(--muted);
   font-family: var(--sheet-font-mono);
-  font-size: 11px;
+  font-size: var(--text-ui-xs);
   cursor: pointer;
+  font-weight: var(--font-weight-medium);
 }
 
 .search-toggle:hover {
@@ -1578,8 +1592,8 @@ body {
 
 .search-toggle.active {
   background: var(--sel);
-  border-color: var(--accent);
-  color: var(--accent);
+  border-color: var(--primary);
+  color: var(--primary);
 }
 
 .search-options .icon-button:disabled {
@@ -1587,11 +1601,11 @@ body {
   cursor: default;
 }
 
-/* 替换行：输入框 + 「替换全部」（二次确认复用 changelist-confirm） */
+/* 替换行：输入框 + 「替换全部」（二次确认走 @steer/ui ConfirmDialog） */
 .search-replace {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--space-3);
 }
 
 .search-replace .search-input {
@@ -1603,32 +1617,28 @@ body {
   flex: none;
 }
 
-.search-replace-confirm {
-  border-radius: 5px;
-}
-
 .search-summary {
-  padding: 6px 10px 2px;
+  padding: var(--space-3) var(--space-5) var(--space-1);
   color: var(--muted);
-  font-size: 11px;
+  font-size: var(--text-ui-xs);
 }
 
 .search-truncated {
-  margin: 6px 10px;
-  padding: 4px 8px;
-  border-radius: 5px;
+  margin: var(--space-3) var(--space-5);
+  padding: var(--space-2) var(--space-4);
+  border-radius: var(--radius-small);
   background: var(--warn-bg);
   color: var(--warn-fg);
-  font-size: 12px;
+  font-size: var(--text-ui-sm);
 }
 
 .search-group-head {
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding: 6px 10px 2px;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-5) var(--space-1);
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--text-ui-sm);
 }
 
 .search-group-path {
@@ -1642,14 +1652,14 @@ body {
 .search-row {
   display: flex;
   align-items: baseline;
-  gap: 8px;
+  gap: var(--space-4);
   width: 100%;
-  padding: 2px 10px 2px 22px;
+  padding: var(--space-1) var(--space-5) var(--space-1) var(--space-8);
   background: none;
   border: none;
   color: var(--fg);
   font: inherit;
-  font-size: 12px;
+  font-size: var(--text-ui-sm);
   text-align: left;
   cursor: pointer;
 }
@@ -1666,7 +1676,7 @@ body {
   min-width: 28px;
   color: var(--line-number);
   font-family: var(--sheet-font-mono);
-  font-size: 11px;
+  font-size: var(--text-ui-xs);
   text-align: right;
 }
 
@@ -1677,13 +1687,13 @@ body {
   text-overflow: ellipsis;
   white-space: pre;
   font-family: var(--sheet-font-mono);
-  font-size: 11.5px;
+  font-size: var(--text-ui-xs);
 }
 
 .search-hit {
   background: var(--warn-bg);
   color: var(--warn-fg);
-  border-radius: 2px;
+  border-radius: var(--radius-small);
 }
 
 /* --- 合并编辑器（冲突解决闭环） -------------------------------------------- */
@@ -1693,13 +1703,14 @@ body {
   flex: none;
   background: none;
   border: 1px solid var(--git-conflicted);
-  border-radius: 4px;
-  padding: 1px 7px;
+  border-radius: var(--radius-control);
+  padding: var(--space-1) var(--space-3);
   color: var(--git-conflicted);
   font: inherit;
-  font-size: 11px;
+  font-size: var(--text-ui-xs);
   line-height: 1.4;
   cursor: pointer;
+  font-weight: var(--font-weight-medium);
 }
 
 .merge-resolve-button:hover {
@@ -1715,25 +1726,27 @@ body {
   max-height: 45%;
   overflow: auto;
   border-bottom: 1px solid var(--line);
-  padding: 6px 0;
+  padding: var(--space-3) 0;
+  /* Edge fade affordance (scrollbars are hidden); alpha-only mask colors. */
+  mask-image: linear-gradient(to bottom, transparent, black var(--space-3), black calc(100% - var(--space-3)), transparent);
 }
 
 /* 非冲突段：原样只读展示（等宽、弱化） */
 .merge-context {
   margin: 0;
-  padding: 2px 12px;
+  padding: var(--space-1) var(--space-6);
   color: var(--muted);
   font-family: var(--sheet-font-mono);
-  font-size: 12px;
+  font-size: var(--text-ui-sm);
   line-height: 1.5;
   white-space: pre-wrap;
   word-break: break-word;
 }
 
 .merge-block {
-  margin: 6px 10px;
+  margin: var(--space-3) var(--space-5);
   border: 1px solid var(--git-conflicted);
-  border-radius: 6px;
+  border-radius: var(--radius-small);
   overflow: hidden;
 }
 
@@ -1744,8 +1757,8 @@ body {
 .merge-block-head {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 4px 8px;
+  gap: var(--space-4);
+  padding: var(--space-2) var(--space-4);
   background: var(--inset);
   border-bottom: 1px solid var(--line);
 }
@@ -1753,17 +1766,20 @@ body {
 .merge-block-title {
   flex: none;
   color: var(--fg);
-  font-size: 12px;
+  font-size: var(--text-ui-sm);
 }
 
 .merge-block-done {
+  display: inline-flex;
+  vertical-align: middle;
+  margin-inline-start: var(--space-1);
   color: var(--git-added);
 }
 
 .merge-choices {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px;
+  gap: var(--space-2);
   margin-left: auto;
 }
 
@@ -1771,13 +1787,14 @@ body {
   flex: none;
   background: var(--bg);
   border: 1px solid var(--line);
-  border-radius: 4px;
-  padding: 1px 8px;
+  border-radius: var(--radius-control);
+  padding: var(--space-1) var(--space-4);
   color: var(--fg);
   font: inherit;
-  font-size: 11px;
+  font-size: var(--text-ui-xs);
   line-height: 1.5;
   cursor: pointer;
+  font-weight: var(--font-weight-medium);
 }
 
 .merge-choice:hover:not(:disabled) {
@@ -1789,8 +1806,8 @@ body {
 
 .merge-choice.active {
   background: var(--sel);
-  border-color: var(--accent);
-  color: var(--accent);
+  border-color: var(--primary);
+  color: var(--primary);
 }
 
 .merge-choice:disabled {
@@ -1813,16 +1830,16 @@ body {
 }
 
 .merge-side-label {
-  padding: 2px 10px 0;
+  padding: var(--space-1) var(--space-5) 0;
   color: var(--muted);
-  font-size: 11px;
+  font-size: var(--text-ui-xs);
 }
 
 .merge-side-text {
   margin: 0;
-  padding: 2px 10px 6px;
+  padding: var(--space-1) var(--space-5) var(--space-3);
   font-family: var(--sheet-font-mono);
-  font-size: 12px;
+  font-size: var(--text-ui-sm);
   line-height: 1.5;
   white-space: pre-wrap;
   word-break: break-word;
@@ -1865,18 +1882,20 @@ body {
   display: block;
   width: 100%;
   border: none;
-  padding: 6px 10px;
+  padding: var(--space-3) var(--space-5);
   background: var(--bg);
   color: var(--fg);
   font-family: var(--sheet-font-mono);
-  font-size: 12px;
+  font-size: var(--text-ui-sm);
   line-height: 1.5;
   resize: vertical;
 }
 
-.merge-manual:focus {
+/* Inset ring variant: the merge block clips overflow, an outset ring would
+ * be cut off. */
+.merge-manual:focus-visible {
   outline: none;
-  box-shadow: inset 0 0 0 1px var(--accent);
+  box-shadow: inset 0 0 0 2px var(--primary);
 }
 
 .merge-manual:disabled {
@@ -1887,12 +1906,12 @@ body {
 .merge-preview-head {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-4);
   flex: none;
-  padding: 4px 12px;
+  padding: var(--space-2) var(--space-6);
   border-bottom: 1px solid var(--line);
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--text-ui-sm);
 }
 
 .merge-unresolved {
@@ -1901,5 +1920,5 @@ body {
 }
 
 .merge-retry {
-  margin-left: 8px;
+  margin-left: var(--space-4);
 }

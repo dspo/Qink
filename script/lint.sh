@@ -23,6 +23,8 @@ mkdir -p "$LINT_DIR/thinking/suggest" "$LINT_DIR/thinking/annotate" "$LINT_DIR/t
 cp build/Steer/qmldir "$LINT_DIR/qmldir"
 cp build/Steer/Steer.qmltypes "$LINT_DIR/Steer.qmltypes"
 cp Steer/*.qml "$LINT_DIR/"
+# 模块根 .js（GlyphTable.js 字形表）：qmldir 条目与相对 import 的解析落点
+cp Steer/*.js "$LINT_DIR/"
 # thinking/ 子目录同构拷贝（qmldir 里条目是 Steer/thinking/X.qml，改写后相对路径命中）
 cp Steer/thinking/*.qml Steer/thinking/*.js "$LINT_DIR/thinking/"
 # thinking/suggest/ 子目录同构拷贝（Composer 以相对导入 import "suggest" 引用）

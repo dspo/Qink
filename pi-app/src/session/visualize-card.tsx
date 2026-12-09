@@ -81,11 +81,11 @@ function ActionButton(props: { testID: string; label: string; onPress: () => voi
       testID={props.testID}
       accessibilityLabel={props.label}
       tooltip={props.label}
-      class="rounded-md border border-line hover:bg-hover active:opacity-70 focus-visible:bg-hover"
-      style={{ paddingVertical: 3, paddingHorizontal: 8 }}
+      class="rounded-(--radius-small) border border-line hover:bg-hover active:opacity-70 focus-visible:bg-hover"
+      style={{ paddingVertical: "var(--space-1)", paddingHorizontal: "var(--space-4)" }}
       onPress={props.onPress}
     >
-      <Text class="text-[12px] leading-[16px] text-foreground" style={{ fontFamily: SHEET_FONT }}>
+      <Text class="text-ui-sm leading-[16px] text-foreground" style={{ fontFamily: SHEET_FONT }}>
         {props.label}
       </Text>
     </View>
@@ -105,8 +105,8 @@ export function VisualizeCard(props: ToolCardProps): ReactNode {
   return (
     <View
       testID="visualize-card"
-      class="rounded-lg border border-line bg-inset"
-      style={{ paddingVertical: 8, paddingHorizontal: 10, gap: 3 }}
+      class="rounded-(--radius-control) border border-line bg-inset"
+      style={{ paddingVertical: "var(--space-4)", paddingHorizontal: "var(--space-5)", gap: "var(--space-1)" }}
     >
       <View class="flex-row items-center gap-1.5">
         <Glyph
@@ -116,19 +116,19 @@ export function VisualizeCard(props: ToolCardProps): ReactNode {
         />
         <Text
           testID="visualize-filename"
-          class="text-[13px] leading-[18px] text-foreground"
+          class="text-ui-base leading-[18px] text-foreground"
           style={{ fontFamily: SHEET_FONT, flex: 1 }}
         >
           {details.caption ?? baseName(details.path)}
         </Text>
       </View>
-      <Text testID="visualize-path" class="text-[11px] leading-[15px] text-faint" style={{ fontFamily: SHEET_MONO }}>
+      <Text testID="visualize-path" class="text-ui-xs leading-[15px] text-faint" style={{ fontFamily: SHEET_MONO }}>
         {details.path}
       </Text>
       <If when={!!details.before}>
         <Text
           testID="visualize-diff-note"
-          class="text-[11px] leading-[15px] text-muted-foreground"
+          class="text-ui-xs leading-[15px] text-muted-foreground"
           style={{ fontFamily: SHEET_MONO }}
         >
           {`Diff: ${details.before} → ${details.path}`}
@@ -151,7 +151,7 @@ export function VisualizeCard(props: ToolCardProps): ReactNode {
         </If>
       </View>
       <If when={hint}>
-        <Text testID="visualize-scripts-note" class="text-[10px] leading-[14px] text-faint" style={{ fontFamily: SHEET_FONT }}>
+        <Text testID="visualize-scripts-note" class="text-ui-2xs leading-[14px] text-faint" style={{ fontFamily: SHEET_FONT }}>
           {t(K.visualize.localScripts)}
         </Text>
       </If>

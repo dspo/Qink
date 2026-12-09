@@ -159,7 +159,7 @@ Item {
             width: root.dotPx
             height: root.dotPx
             radius: 0
-            color: Qt.rgba(root.tint.r, root.tint.g, root.tint.b, root.tint.a * dot.phase[1])
+            color: Qt.alpha(root.tint, root.tint.a * dot.phase[1])
         }
     }
 }

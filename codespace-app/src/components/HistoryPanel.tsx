@@ -18,6 +18,8 @@
  * log 并收起面板；冲突失败显示错误（宿主已 abort）。
  */
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { Glyph } from "@steer/icons";
+import { ConfirmDialog } from "@steer/ui/dialog";
 import type { GitApi } from "../git";
 import type { GitCommit } from "../bridge/types";
 import { relativeDate, shortHash } from "../git";
@@ -162,8 +164,8 @@ export function HistoryPanel({ api, path, statusToken, selectedHash, onSelectCom
         <span className="history-title" title={path || "仓库历史"}>
           {path ? `历史 — ${baseName(path)}` : "仓库历史"}
         </span>
-        <button type="button" className="icon-button" title="刷新历史" onClick={() => session.reload()}>
-          ↻
+        <button type="button" className="icon-button" title="刷新历史" aria-label="刷新历史" onClick={() => session.reload()}>
+          <Glyph name="reload" size={14} tint="currentColor" />
         </button>
         {canRebase && !rebaseOpen && (
           <button
@@ -214,7 +216,7 @@ export function HistoryPanel({ api, path, statusToken, selectedHash, onSelectCom
                 disabled={rebaseBusy || index === 0}
                 onClick={() => setEntries((prev) => moveRebaseEntry(prev, index, -1))}
               >
-                ↑
+                <Glyph name="arrow-up" size={12} tint="currentColor" />
               </button>
               <button
                 type="button"
@@ -224,7 +226,7 @@ export function HistoryPanel({ api, path, statusToken, selectedHash, onSelectCom
                 disabled={rebaseBusy || index === entries.length - 1}
                 onClick={() => setEntries((prev) => moveRebaseEntry(prev, index, 1))}
               >
-                ↓
+                <Glyph name="arrow-down" size={12} tint="currentColor" />
               </button>
             </div>
           ))}
@@ -234,34 +236,32 @@ export function HistoryPanel({ api, path, statusToken, selectedHash, onSelectCom
               {rebase.error}（宿主已中止 rebase，仓库状态已还原）
             </div>
           )}
-          {confirming ? (
-            <div className="changelist-confirm" role="alertdialog" aria-label="确认应用 rebase">
-              <span className="changelist-confirm-text">
-                将重写最近 {entries.length} 条提交的历史（drop 丢弃、squash/fixup 合并），不可撤销；已推送的提交请勿 rebase。
-              </span>
-              <button type="button" className="tool-button menu-danger" disabled={rebaseBusy} onClick={applyRebase}>
-                应用 rebase
-              </button>
-              <button type="button" className="tool-button" onClick={() => setConfirming(false)}>
-                取消
-              </button>
-            </div>
-          ) : (
-            <div className="rebase-actions">
-              <button
-                type="button"
-                className="commit-submit"
-                disabled={rebaseBusy || rebaseError !== null}
-                title={rebaseError ?? "重写以上提交的历史（需二次确认）"}
-                onClick={() => setConfirming(true)}
-              >
-                {rebaseBusy ? "rebase 中…" : "应用 rebase"}
-              </button>
-              <button type="button" className="tool-button" disabled={rebaseBusy} onClick={closeRebase}>
-                取消
-              </button>
-            </div>
-          )}
+          <div className="rebase-actions">
+            <button
+              type="button"
+              className="commit-submit"
+              disabled={rebaseBusy || rebaseError !== null}
+              title={rebaseError ?? "重写以上提交的历史（需二次确认）"}
+              onClick={() => setConfirming(true)}
+            >
+              {rebaseBusy ? "rebase 中…" : "应用 rebase"}
+            </button>
+            <button type="button" className="tool-button" disabled={rebaseBusy} onClick={closeRebase}>
+              取消
+            </button>
+          </div>
+          <ConfirmDialog
+            open={confirming}
+            testID="rebase-apply"
+            title="确认应用 rebase"
+            message={`将重写最近 ${entries.length} 条提交的历史（drop 丢弃、squash/fixup 合并），不可撤销；已推送的提交请勿 rebase。`}
+            confirmLabel="应用 rebase"
+            cancelLabel="取消"
+            destructive
+            busy={rebaseBusy}
+            onCancel={() => setConfirming(false)}
+            onConfirm={applyRebase}
+          />
         </div>
       )}
       {snapshot.phase === "loading" && <div className="side-note">读取提交历史…</div>}
@@ -309,6 +309,7 @@ export function HistoryPanel({ api, path, statusToken, selectedHash, onSelectCom
             ))}
           </svg>
           {snapshot.commits.map((commit) => (
+            /* tuned: row height locks to GRAPH_ROW_HEIGHT; padding clears the graph column */
             <button
               key={commit.hash}
               type="button"

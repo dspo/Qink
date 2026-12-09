@@ -262,7 +262,7 @@ ResumeThread(pi.hThread)
 - shaping 走 Qt 文本栈：`QTextLayout` / `QRawFont`（内置 HarfBuzz）→ `QGlyphRun` → `QImage` 光栅化 → atlas 纹理上传。**光栅化在 GUI 线程**（QFont/QImage 非渲染线程安全）。
 - atlas：DPR 感知、LRU 逐出、按需扩容；粗体/斜体变体独立 glyph 槽。
 - v1 覆盖：等宽 ASCII、CJK 宽字符（双格）、emoji/组合字素簇（fallback 字体链）。**ligature 不做**（等宽终端 ligature 是体验加分项不是正确项，v2）。
-- 字体（#8）：随包内嵌 **JetBrains Mono v2.304** 静态四字面（Regular/Bold/Italic/BoldItalic，OFL-1.1；资源 `resources/fonts/jetbrains-mono/`，qrc 前缀 `/steer/fonts/jetbrains-mono`，来源与校验和见目录内 README）。`TerminalFont` helper 经 `QFontDatabase::addApplicationFont` 注册一次（幂等；注册失败回落系统等宽），family 链 **JetBrains Mono → Menlo → monospace**（macOS 字体表里不写 `monospace` 这个缺失族名——Qt 会在首次 CJK 回退时扫全表建别名，实测 +120ms；改用 `StyleHint(Monospace)` 表达系统等宽终极回落）；字号默认 **13 逻辑像素**（Paper 有效值，`QFont::pixelSize` × DPR 折算设备像素），regular 400 / bold 700、italic 由 Italic 实例（`GlyphAtlas` 的 bold/italic 变体共用同一 family 的对应字面）。行高/基线取 `QFontMetrics`，**不猜 adjust-cell-height**（Paper 未定义）。窗口跨屏或显示缩放变化（`ItemDevicePixelRatioHasChanged` + `window::screenChanged`）时重配度量并重折算网格。
+- 字体（#8）：随包内嵌 **JetBrains Mono v2.304** 静态四字面（Regular/Bold/Italic/BoldItalic，OFL-1.1；资产单源 `theme/assets/fonts/jetbrains-mono/`，qrc 前缀 `/steer/fonts/jetbrains-mono`，来源与校验和见目录内 README）。`TerminalFont` helper 经 `QFontDatabase::addApplicationFont` 注册一次（幂等；注册失败回落系统等宽），family 链 **JetBrains Mono → Menlo → monospace**（macOS 字体表里不写 `monospace` 这个缺失族名——Qt 会在首次 CJK 回退时扫全表建别名，实测 +120ms；改用 `StyleHint(Monospace)` 表达系统等宽终极回落）；字号默认 **13 逻辑像素**（Paper 有效值，`QFont::pixelSize` × DPR 折算设备像素），regular 400 / bold 700、italic 由 Italic 实例（`GlyphAtlas` 的 bold/italic 变体共用同一 family 的对应字面）。行高/基线取 `QFontMetrics`，**不猜 adjust-cell-height**（Paper 未定义）。窗口跨屏或显示缩放变化（`ItemDevicePixelRatioHasChanged` + `window::screenChanged`）时重配度量并重折算网格。
 
 ### 6.3 已知边界
 

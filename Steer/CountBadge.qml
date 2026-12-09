@@ -9,15 +9,15 @@ Rectangle {
 
     implicitWidth: Math.max(18, label.implicitWidth + 10)
     implicitHeight: 18
-    radius: 9
+    radius: Theme.radiusFull
     color: Theme.brandTint
 
     Text {
         id: label
         anchors.centerIn: parent
         text: String(root.count)
-        font.pixelSize: 10
-        font.weight: Font.DemiBold
+        font.pixelSize: Theme.ui2xs
+        font.weight: Theme.weightSemibold
         color: Theme.brand
     }
 }

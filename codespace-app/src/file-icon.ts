@@ -1,16 +1,18 @@
 /**
- * 文件类型 → 图标形状键 + 配色的纯映射（clean-room 自绘，零依赖；配色取
- * 社区 conventional 定值，参考 material-icon-theme 的配色约定，不抄素材）。
- * Tree.tsx 按 key 画 inline SVG；color null = currentColor（吃 CSS 变量）。
+ * 文件类型 → 图标形状键 + 配色的纯映射。Tree.tsx renders the key through
+ * the shared @steer/icons registry. Colors are community-conventional
+ * fixed values (material-icon-theme convention, clean-room — no assets
+ * copied): file-type brand identity is domain color, deliberately outside
+ * the Zu palette; color null = currentColor (follows text color / theme).
  *
- * 规则：目录恒 folder；符号链接按名取型（箭头叠加由 Tree 画）；特殊整名
+ * 规则：目录恒 folder；符号链接按名取型；特殊整名
  * 优先（.gitignore / CMakeLists.txt / package-lock.json / bun.lock 等）；
  * 否则取扩展名最后一段（tsconfig.base.json → json），大小写不敏感；
  * 未知回默认 file。bun test 直接测。
  */
 
 export interface FileIconSpec {
-  /** 形状键：Tree.tsx 的 inline SVG 分派 */
+  /** 形状键：Tree.tsx 的语义字形分派（KEY_GLYPH） */
   key: string;
   /** 定值配色；null = currentColor（跟随文本色 / 主题） */
   color: string | null;

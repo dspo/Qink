@@ -34,11 +34,14 @@ Rectangle {
         : toolStatus === "failed" ? qsTr("失败")
         : toolStatus === "completed" ? qsTr("完成")
         : toolStatus === "in_progress" ? qsTr("运行中") : qsTr("等待")
+    // 种类双槽：排版字符（❯≡±，不在图标门禁集）走 kindGlyph 文本槽，
+    // 其余种类走 kindIcon 注册字形槽；两槽互斥，Row 按可见性让位
     readonly property string kindGlyph: toolKind === "execute" ? "❯"
         : toolKind === "read" ? "≡"
-        : toolKind === "edit" ? "±"
-        : toolKind === "write" ? "✎"
-        : toolKind === "search" ? "⌕" : "⚙"
+        : toolKind === "edit" ? "±" : ""
+    readonly property string kindIcon: toolKind === "write" ? "pencil"
+        : toolKind === "search" ? "search"
+        : kindGlyph === "" ? "gear" : ""
     // edit 泳道 = diff（P1 逐行着色过渡）+ 尾随文本输出；其余 = ANSI 输出
     readonly property bool editLane: toolKind === "edit" && diffText !== ""
 
@@ -75,18 +78,26 @@ Rectangle {
         y: 0
         height: 38
         width: parent.width - 24
-        spacing: 8
+        spacing: Theme.space4
 
         Text {
             text: root.kindGlyph
+            visible: root.kindGlyph !== ""
             color: root.statusColor
-            font.pixelSize: 13
+            font.pixelSize: Theme.uiBase
+            anchors.verticalCenter: parent.verticalCenter
+        }
+        Glyph {
+            name: root.kindIcon
+            visible: root.kindIcon !== ""
+            size: 13
+            tint: root.statusColor
             anchors.verticalCenter: parent.verticalCenter
         }
         Text {
             text: root.text
             color: Theme.foreground
-            font.pixelSize: 13
+            font.pixelSize: Theme.uiBase
             elide: Text.ElideRight
             width: parent.width - 170
             anchors.verticalCenter: parent.verticalCenter
@@ -94,13 +105,13 @@ Rectangle {
         Text {
             text: root.statusLabel
             color: root.statusColor
-            font.pixelSize: 11
+            font.pixelSize: Theme.uiXs
             anchors.verticalCenter: parent.verticalCenter
         }
-        Text {
-            text: root.open ? "▾" : "▸"
-            color: Theme.faint
-            font.pixelSize: 11
+        Glyph {
+            name: root.open ? "caret-down" : "caret-right"
+            size: 11
+            tint: Theme.faint
             anchors.verticalCenter: parent.verticalCenter
         }
     }
@@ -121,19 +132,19 @@ Rectangle {
         y: summary.height + 8
         width: parent.width - 24
         visible: root.pendingApproval
-        spacing: 8
+        spacing: Theme.space4
 
         Text {
             width: parent.width
             height: implicitHeight
             text: qsTr("该工具等待审批：允许后执行，拒绝将作为错误返回给模型")
             color: Theme.warn
-            font.pixelSize: 11
+            font.pixelSize: Theme.uiXs
             wrapMode: Text.WordWrap
         }
         Row {
             objectName: "approvalActions"
-            spacing: 8
+            spacing: Theme.space4
 
             ActionButton {
                 objectName: "approvalAllow"
@@ -180,7 +191,7 @@ Rectangle {
         id: editBody
 
         Column {
-            spacing: 8
+            spacing: Theme.space4
 
             Text {
                 width: bodyLoader.width
@@ -190,7 +201,7 @@ Rectangle {
                 visible: root.approvalMode !== "ask"
                 text: qsTr("sandbox 自动放行（默认模式，无人工审批）")
                 color: Theme.faint
-                font.pixelSize: 11
+                font.pixelSize: Theme.uiXs
             }
             // diff 泳道（P2 生产化）：clean-room unified 解析的红绿双行号 renderer
             DiffBlock {

@@ -47,14 +47,15 @@ function themeExtensions(dark: boolean): Extension {
 }
 
 /**
- * 外壳 chrome：全部吃 app.css 的 CSS 变量（[data-theme] 驱动明暗），字体与
- * 旧代码视图同规格（12.5px / 1.6 行高 / 系统等宽）。
+ * 外壳 chrome：全部吃 app.css 的 CSS 变量（[data-theme] 驱动明暗，别名层
+ * 解析到 Zu 语义令牌）。Chrome consumes the Zu type/space/radius tokens;
+ * monospace stays on the app's system mono stack this phase.
  */
 const chromeTheme = EditorView.theme({
   "&": {
     backgroundColor: "var(--bg)",
     color: "var(--fg)",
-    fontSize: "12.5px",
+    fontSize: "var(--text-ui-sm)",
     height: "100%",
   },
   ".cm-scroller": {
@@ -62,8 +63,8 @@ const chromeTheme = EditorView.theme({
     lineHeight: "1.6",
     overflow: "auto",
   },
-  ".cm-content": { padding: "8px 0" },
-  ".cm-line": { padding: "0 12px 0 8px" },
+  ".cm-content": { padding: "var(--space-4) 0" },
+  ".cm-line": { padding: "0 var(--space-6) 0 var(--space-4)" },
   "&.cm-focused": { outline: "none" },
   ".cm-gutters": {
     backgroundColor: "var(--bg)",
@@ -79,12 +80,12 @@ const chromeTheme = EditorView.theme({
   ".cm-searchMatch.cm-searchMatch-selected": { backgroundColor: "var(--sel)" },
   ".cm-panels": { backgroundColor: "var(--inset)", color: "var(--fg)" },
   ".cm-panels.cm-panels-bottom": { borderTop: "1px solid var(--line)" },
-  ".cm-panel.cm-search": { fontFamily: "inherit", fontSize: "12px" },
+  ".cm-panel.cm-search": { fontFamily: "inherit", fontSize: "var(--text-ui-sm)" },
   ".cm-textfield": {
     backgroundColor: "var(--bg)",
     color: "var(--fg)",
     border: "1px solid var(--line)",
-    borderRadius: "4px",
+    borderRadius: "var(--radius-small)",
     fontFamily: "inherit",
   },
   ".cm-button": {
@@ -92,7 +93,7 @@ const chromeTheme = EditorView.theme({
     color: "var(--fg)",
     backgroundImage: "none",
     border: "1px solid var(--line)",
-    borderRadius: "4px",
+    borderRadius: "var(--radius-control)",
     fontFamily: "inherit",
   },
   ".cm-button:active": { backgroundColor: "var(--hover)" },

@@ -11,6 +11,8 @@
  *   codemirror.js         固定名的 CM6 运行时内核 chunk（随主包加载）
  *   cm-*.js               各语言 grammar 包（按包名派生，动态 import 懒加载）
  *   chunk-*.js            动态入口 facade 与 rolldown 胶水（文件名已剥哈希/按包名派生）
+ *   *.woff2 / *.ttf       bundled font assets (css url() from @steer/theme,
+ *                         fixed-name at the dist root)
  * 清单本身落在 script/dist-manifest.json；内容变化时跑
  * `bun run build && node script/check-dist.mjs --write` 重新生成后 review。
  */
@@ -29,6 +31,12 @@ const NAME_RULES = [
   /^codemirror\.js$/,
   /^cm-[A-Za-z0-9._-]+\.js$/,
   /^chunk-[A-Za-z0-9._-]+\.js$/,
+  // Bundled fonts enter via css url() from @steer/theme/assets/fonts; the
+  // vite assetFileNames convention keeps them fixed-name at the dist root.
+  // License text travels at the app level (CMake qrc/bundle/install), not
+  // in the web dist.
+  /^[A-Za-z0-9-]+\.woff2$/,
+  /^[A-Za-z0-9-]+\.ttf$/,
 ];
 
 /** 收集 dist 下相对 dist 的全部文件路径（递归，跳过目录与 sourcemap） */

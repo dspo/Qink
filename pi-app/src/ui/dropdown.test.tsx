@@ -1,9 +1,12 @@
 /**
- * 下拉菜单封装自身的组件测试（不挂桥）：非模态（外部元素照常收事件）、
- * 内容宽度自适应类、滚动渐隐提示的四态（data-scroll-more 与渐隐层随
- * scrollTop/clientHeight/scrollHeight 的实测值出现消失）。
+ * 下拉菜单门面自身的组件测试（不挂桥）：非模态（外部元素照常收事件）、
+ * 内容宽度自适应（steer-menu-* 类 + @steer/ui ui.css 规格断言）、滚动渐隐
+ * 提示的四态（data-scroll-more 与渐隐层随 scrollTop/clientHeight/
+ * scrollHeight 的实测值出现消失）。实现在 @steer/ui/dropdown，这里经门面
+ * 消费，契约与包内测试同口径。
  */
 import { describe, expect, test } from "bun:test";
+import { join } from "node:path";
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import {
   DropdownMenu,
@@ -17,6 +20,12 @@ import {
 
 async function tick(): Promise<void> {
   await new Promise((resolve) => setTimeout(resolve, 0));
+}
+
+/** 共享规格单源（@steer/ui 源树：pi-app/src/ui → 仓根下 ui/） */
+async function uiCssFlat(): Promise<string> {
+  const text = await Bun.file(join(import.meta.dir, "../../../ui/src/ui.css")).text();
+  return text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\s+/g, "");
 }
 
 /** 把滚动几何钉成指定值（happy-dom 不排版，scrollHeight 等恒 0） */
@@ -83,17 +92,15 @@ describe("DropdownMenu 封装", () => {
     cleanup();
   });
 
-  test("内容宽度自适应类：w-max + 下限 + 视口上限，不再有固定宽度", async () => {
+  test("内容宽度自适应：steer-menu-content 类 + 规格（内容驱动 + 下限 + 视口上限）", async () => {
     const page = render(<Harness items={3} />);
     await act(async () => {
       await tick();
     });
     const menu = page.queryByTestId("harness-menu")!;
-    expect(menu.className).toContain("w-max");
-    expect(menu.className).toContain("min-w-[10rem]");
-    expect(menu.className).toContain("max-w-[min(20rem,var(--radix-dropdown-menu-content-available-width))]");
-    expect(menu.className).not.toContain("w-[280px]");
-    expect(menu.className).not.toContain("w-[240px]");
+    expect(menu.className).toContain("steer-menu-content");
+    const css = await uiCssFlat();
+    expect(css).toContain("width:max-content;min-width:10rem;max-width:min(20rem,var(--radix-dropdown-menu-content-available-width));");
     cleanup();
   });
 
@@ -103,10 +110,10 @@ describe("DropdownMenu 封装", () => {
       await tick();
     });
     const submenu = page.queryByTestId("sub-harness-submenu")!;
-    expect(submenu.className).toContain("w-max");
-    expect(submenu.className).toContain("min-w-[12rem]");
-    expect(submenu.className).toContain("max-w-[min(16rem,var(--radix-dropdown-menu-content-available-width))]");
-    expect(submenu.className).not.toContain("w-[240px]");
+    expect(submenu.className).toContain("steer-menu-content");
+    expect(submenu.className).toContain("steer-menu-sub");
+    const css = await uiCssFlat();
+    expect(css).toContain(".steer-menu-content.steer-menu-sub{min-width:12rem;max-width:min(16rem,var(--radix-dropdown-menu-content-available-width));}");
     cleanup();
   });
 
@@ -173,8 +180,10 @@ describe("DropdownMenu 封装", () => {
     fakeScroll(menu, 150, 500, 200);
     act(() => fireEvent.scroll(menu));
     for (const fade of menu.querySelectorAll("[data-scroll-fade]")) {
-      expect(fade.className).toContain("pointer-events-none");
+      expect(fade.className).toContain("steer-scroll-fade");
     }
+    const css = await uiCssFlat();
+    expect(css).toContain(".steer-scroll-fade{position:sticky;z-index:10;height:24px;pointer-events:none;}");
     cleanup();
   });
 });

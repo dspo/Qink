@@ -12,7 +12,7 @@ Rectangle {
 
     implicitHeight: 28
     implicitWidth: row.implicitWidth + 20
-    radius: 8
+    radius: Theme.radiusControl
 
     color: {
         if (primary)
@@ -27,6 +27,11 @@ Rectangle {
     Accessible.role: Accessible.Button
     Accessible.name: label
 
+    activeFocusOnTab: enabled
+    Keys.onReturnPressed: if (root.enabled) root.activated()
+    Keys.onEnterPressed: if (root.enabled) root.activated()
+    Keys.onSpacePressed: if (root.enabled) root.activated()
+
     MouseArea {
         id: mouse
         anchors.fill: parent
@@ -39,8 +44,22 @@ Rectangle {
         id: row
         anchors.centerIn: parent
         text: root.label
-        font.pixelSize: 12
-        font.weight: Font.Medium
+        font.pixelSize: Theme.uiSm
+        font.weight: Theme.weightMedium
         color: root.danger ? Theme.destructive : (root.primary ? Theme.primaryForeground : Theme.foreground)
+    }
+
+    // Keyboard focus ring, offset 2 outside the hover face. Keyboard-only by
+    // construction: the MouseArea grants no focus on click (focusReason is a
+    // Control property, unavailable on this Rectangle root), so activeFocus
+    // here can only come from Tab navigation.
+    Rectangle {
+        anchors.fill: parent
+        anchors.margins: -2
+        radius: root.radius + 2
+        color: "transparent"
+        border.width: 2
+        border.color: Theme.primary
+        visible: root.activeFocus
     }
 }

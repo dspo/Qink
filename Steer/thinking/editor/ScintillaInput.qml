@@ -179,7 +179,7 @@ FocusScope {
         text: root.placeholder
         color: Theme.faint
         font.family: Theme.monoFont
-        font.pixelSize: 14
+        font.pixelSize: Theme.uiLg
         textFormat: Text.PlainText // I-109：纯文本 placeholder 不富文本解析
         elide: Text.ElideRight
         visible: root.empty

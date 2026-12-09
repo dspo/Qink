@@ -29,6 +29,16 @@ async function cssFlatFromPackage(rel: string): Promise<string> {
   return text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\s+/g, "");
 }
 
+/** @steer/ui 源树直读（共享组件实现：pi-app/src → 仓根下 ui/） */
+async function uiPackageSource(rel: string): Promise<string> {
+  return Bun.file(join(srcDir, "../../ui", rel)).text();
+}
+
+async function uiCssFlat(): Promise<string> {
+  const text = await uiPackageSource("src/ui.css");
+  return text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\s+/g, "");
+}
+
 /** 去注释 + 收空白后的样式表文本：断言规则形状，不受排版影响 */
 async function cssFlat(rel: string): Promise<string> {
   const text = await readSource(rel);
@@ -171,14 +181,20 @@ describe("hover 揭示布局契约（issue_6）：无 display 切换、无 hover
     "session/image-lightbox.tsx",
     "session/chat-view.tsx",
     "session/copy-button.tsx",
-    "ui/toast.tsx",
-    "ui/dropdown.tsx",
-    "ui/dialog.tsx",
   ];
+
+  // 共享组件实现已收口 @steer/ui（pi 侧 ui/dialog|dropdown|toast 是门面）：
+  // 契约审计跟着实现走，包内源文件同口径检查
+  const UI_PACKAGE_FILES = ["src/dialog.tsx", "src/dropdown.tsx", "src/popover.tsx", "src/toast.tsx", "src/scroll-more.tsx"];
 
   test("交互面无 display:none 尺寸切换", async () => {
     for (const file of INTERACTIVE_FILES) {
       const src = await readSource(file);
+      expect(src, file).not.toContain("display:none");
+      expect(src, file).not.toContain('display: "none"');
+    }
+    for (const file of UI_PACKAGE_FILES) {
+      const src = await uiPackageSource(file);
       expect(src, file).not.toContain("display:none");
       expect(src, file).not.toContain('display: "none"');
     }
@@ -190,6 +206,11 @@ describe("hover 揭示布局契约（issue_6）：无 display 切换、无 hover
       expect(src, file).not.toMatch(/when=\{[^}]*hovered/i);
       expect(src, file).not.toMatch(/hovered(\.value)?\s*&&\s*</);
     }
+    for (const file of UI_PACKAGE_FILES) {
+      const src = await uiPackageSource(file);
+      expect(src, file).not.toMatch(/when=\{[^}]*hovered/i);
+      expect(src, file).not.toMatch(/hovered(\.value)?\s*&&\s*</);
+    }
   });
 
   test("chip-row × 钮常挂载：hover 与否都在树里（非 hover 揭示）", async () => {
@@ -198,5 +219,37 @@ describe("hover 揭示布局契约（issue_6）：无 display 切换、无 hover
     expect(remove).toContain("hover:bg-hover active:opacity-70");
     // × 不在任何 hover 条件分支里：remove 块前无 hovered 闸门
     expect(src).not.toMatch(/hovered\s*&&[\s\S]{0,200}selection-chip-remove/);
+  });
+});
+
+describe("@steer/ui 共享组件规格（ui.css 单源，issue_3 同口径）", () => {
+  test("菜单项：漫游焦点高亮（accent 底色）+ active 透明度 + 禁用降透明", async () => {
+    const css = await uiCssFlat();
+    expect(css).toContain(".steer-menu-item:focus{background:var(--accent);}");
+    expect(css).toContain(".steer-menu-item:active{opacity:0.7;}");
+    expect(css).toContain(".steer-menu-item[data-disabled]{pointer-events:none;opacity:0.5;}");
+  });
+
+  test("toast 动作钮：hover 底色 + active 透明度", async () => {
+    const css = await uiCssFlat();
+    expect(css).toContain(".steer-toast-action:hover{background:var(--hover);}");
+    expect(css).toContain(".steer-toast-action:active{opacity:0.7;}");
+  });
+
+  test("对话框按钮三变体：hover/active 双态，只切颜色/透明度", async () => {
+    const css = await uiCssFlat();
+    expect(css).toContain(".steer-button-outline:hover:not(:disabled){background:var(--hover);}");
+    expect(css).toContain(".steer-button-outline:active:not(:disabled){opacity:0.7;}");
+    expect(css).toContain(".steer-button-primary:hover:not(:disabled){opacity:0.9;}");
+    expect(css).toContain(".steer-button-primary:active:not(:disabled){opacity:0.8;}");
+    expect(css).toContain(".steer-button-destructive:hover:not(:disabled){opacity:0.9;}");
+    expect(css).toContain(".steer-button-destructive:active:not(:disabled){opacity:0.8;}");
+  });
+
+  test("菜单/弹层滚动条隐藏；渐隐层不吃指针事件", async () => {
+    const css = await uiCssFlat();
+    expect(css).toContain("scrollbar-width:none;");
+    expect(css).toContain(".steer-menu-content::-webkit-scrollbar,.steer-popover-content::-webkit-scrollbar{display:none;width:0;height:0;}");
+    expect(css).toContain(".steer-scroll-fade{position:sticky;z-index:10;height:24px;pointer-events:none;}");
   });
 });
