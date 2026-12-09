@@ -192,7 +192,13 @@ describe("enrichLauncherConfig（内置目录富化）", () => {
     models: (providerId) =>
       providerId === "github-copilot"
         ? [{ id: "claude-fable-5.1", api: "anthropic-messages", baseUrl: "https://copilot.example", contextWindow: 1000000 }]
-        : [],
+        : providerId === "opencode-go"
+          ? [
+              { id: "claude-haiku-5-5", api: "anthropic-messages", baseUrl: "https://go.example/anthropic" },
+              { id: "beam-free", api: "openai-completions", baseUrl: "https://go.example/openai/v1" },
+            ]
+          : [],
+    configuredProviders: () => ["github-copilot", "opencode-go"],
   };
 
   test("空 models 的 provider 从目录补全；非空 provider 原样", async () => {
@@ -224,7 +230,43 @@ describe("enrichLauncherConfig（内置目录富化）", () => {
     expect(enriched.providers[0]!.models).toHaveLength(0);
   });
 
-  test("catalog: false 关闭富化", async () => {
+  test("凭据仓库里有而 models.json 缺席的 provider → 合成补入（opencode-go 型）", async () => {
+    const config: LauncherConfig = {
+      agentDir: "/tmp/unused",
+      providers: [{ id: "bailian", models: [{ id: "qwen" }] }],
+      settings: {},
+      issues: [],
+    };
+    const enriched = await enrichLauncherConfig(config, { catalog: fakeCatalog });
+    const ids = enriched.providers.map((provider) => provider.id);
+    expect(ids).toEqual(["bailian", "github-copilot", "opencode-go"]);
+    const opengo = enriched.providers.find((provider) => provider.id === "opencode-go")!;
+    expect(opengo.models.map((model) => model.id)).toEqual(["claude-haiku-5-5", "beam-free"]);
+    expect(opengo.models[0]!.baseUrl).toBe("https://go.example/anthropic");
+  });
+
+  test("合成的 provider 有去重：models.json 已登记的 id 不重复；目录无模型的也不合成", async () => {
+    const config: LauncherConfig = {
+      agentDir: "/tmp/unused",
+      providers: [
+        { id: "github-copilot", models: [] }, // enrich 后非空，不重复合成
+        { id: "ghost-cred", models: [] }, // 凭据有但目录无模型 → 不合成
+      ],
+      settings: {},
+      issues: [],
+    };
+    const sparse: BuiltinCatalog = {
+      models: (providerId) => (providerId === "github-copilot" ? [{ id: "m" }] : []),
+      configuredProviders: () => ["github-copilot", "ghost-cred"],
+    };
+    const enriched = await enrichLauncherConfig(config, { catalog: sparse });
+    // ghost-cred 是 models.json 里本来的空 provider（保持原样是既有行为）；
+    // 断言它没有被「合成」出第二份，目录模型仍为空。
+    expect(enriched.providers.map((provider) => provider.id)).toEqual(["github-copilot", "ghost-cred"]);
+    expect(enriched.providers.find((provider) => provider.id === "ghost-cred")!.models).toHaveLength(0);
+  });
+
+  test("catalog: false 关闭富化（合成补入一并关闭）", async () => {
     const config: LauncherConfig = {
       agentDir: "/tmp/unused",
       providers: [{ id: "github-copilot", models: [] }],

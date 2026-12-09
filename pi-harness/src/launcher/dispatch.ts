@@ -49,6 +49,8 @@ export function zuUsageText(): string {
     "             旗标：--agent <a> --provider <p> --model <id> --cwd <dir>",
     "                   --pty --socket/-S <path>（仅 --pty）",
     "             `--` 之后的参数原样传给被启的 agent",
+    "             真终端下未同时显式 --provider+--model 时出引导 picker：",
+    "             显式旗标跳对应步（-- claude 只跳 agent 步），缺省仅预选",
     "  models     [--agent a] [--json] 列出协议过滤后的 provider×model 与凭据徽标",
     "  send       [--session <id|latest|<agent>>] [--clear-buffer] <text…>",
     "             向 --pty 会话的输入区注入一段文本（clearBuffer 先清输入区）",

@@ -398,6 +398,14 @@ interface CatalogModelShape {
 /** 内置目录的查询面（ModelRuntime 驱动的生产实现 / 测试假目录共用）。 */
 export interface BuiltinCatalog {
   models(providerId: string): LauncherModel[];
+  /**
+   * 已配置（凭据仓库里有条目）的 provider 全集——**含 models.json 之外的
+   * 内置/动态目录 provider**（如 opencode-go：pi 登录后目录动态刷新落
+   * models-store.json，models.json 里没有键）。enrich 用它合成 models.json
+   * 缺席的 provider。按 zu 的凭据面（auth.json + models.json apiKey）这个
+   * 集合才是可注入的诚实全集，env 来源的「已配置」合成出来也注不了。
+   */
+  configuredProviders(): readonly string[];
 }
 
 /**
@@ -413,10 +421,17 @@ export async function productionCatalog(
     authPath: authPath ?? join(agentDir, AUTH_FILE),
     modelsPath: join(agentDir, MODELS_FILE),
   });
+  // 凭据仓库快照在创建期取一次（launcher 存活以秒计，陈旧可忽略）。
+  const configured = new Set(
+    (await runtime.listCredentials()).map((entry) => entry.providerId),
+  );
   return {
     models(providerId: string): LauncherModel[] {
       const models = runtime.getModels(providerId) as unknown as CatalogModelShape[];
       return models.map(toLauncherModel);
+    },
+    configuredProviders(): readonly string[] {
+      return [...configured];
     },
   };
 }
@@ -445,20 +460,26 @@ export interface EnrichOptions {
 }
 
 /**
- * 内置目录富化：models.json 里只登记了 provider 键而 `models` 为空的条目，
- * 在 Pi 生态里的意思是「用内置目录」（用户本机的 github-copilot 键就是这
- * 形态）——从 ModelRuntime 的内置目录补全模型清单（含各自的 baseUrl /
- * headers / api，正是 OAuth 注 claude 需要的端点与请求头）。
+ * 内置目录富化（始终访问 catalog，不设快路径——凭据仓库里有而 models.json
+ * 缺席的 provider 也要靠它合成补入，见下）：
  *
- * 全部 provider 都有 models 时同步快路径返回（不打 ModelRuntime）；目录
- * 不可用记 issue 不打断（自定义 provider 的注入不依赖内置目录）。
+ * 1. models.json 里 `models` 为空的 provider 按「用内置目录」理解（用户本机
+ *    的 github-copilot 键就是这形态），从 ModelRuntime 补全模型清单（含各自
+ *    的 baseUrl / headers / api，正是 OAuth 注 claude 需要的端点与请求头）；
+ * 2. 凭据仓库里有而 models.json 缺席的 provider（内置/动态目录型，如
+ *    opencode-go）合成补入；无目录模型的不合成。
+ *
+ * 目录不可用记 issue 不打断（自定义 provider 的注入不依赖内置目录）。
+ * 无变化时返回原 config（identity 保留，调用方的引用相等判断依赖这一点，
+ * 不要改成无条件新建对象）。
  */
 export async function enrichLauncherConfig(
   config: LauncherConfig,
   options: EnrichOptions = {},
 ): Promise<LauncherConfig> {
-  const pending = config.providers.filter((provider) => provider.models.length === 0);
-  if (pending.length === 0) return config;
+  // 注意不能「全部 provider 都有 models 就快路径返回」：凭据仓库里有而
+  // models.json 缺席的 provider（内置/动态目录型，如 opencode-go）也要靠
+  // 目录补合成，必须先见到 catalog。
   let catalog: BuiltinCatalog | undefined;
   if (options.catalog === false) return config;
   if (options.catalog !== undefined) catalog = options.catalog;
@@ -479,7 +500,18 @@ export async function enrichLauncherConfig(
     const models = catalog!.models(provider.id);
     return models.length > 0 ? { ...provider, models } : provider;
   });
-  return { ...config, providers };
+  // 凭据仓库里有而 models.json 缺席的 provider → 合成补入；无目录模型的
+  // 不合成（不可注入，列出来只是噪音）。
+  const known = new Set(providers.map((provider) => provider.id));
+  for (const id of catalog!.configuredProviders()) {
+    if (known.has(id)) continue;
+    const models = catalog!.models(id);
+    if (models.length > 0) providers.push({ id, models });
+  }
+  const changed =
+    providers.length !== config.providers.length ||
+    providers.some((provider, index) => provider !== config.providers[index]);
+  return changed ? { ...config, providers } : config;
 }
 
 /** launch 关心的状态根（codex 假 CODEX_HOME 落在它下面），沿 settings.ts 口径。 */

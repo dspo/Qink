@@ -7,6 +7,8 @@
 import { describe, expect, test } from "bun:test";
 import type { CredentialState } from "./auth";
 import type { LauncherConfig, LauncherProvider, Result } from "./source";
+import type { PickerItem, PickerStepOptions, PickerSession, PickerStepResult } from "./picker";
+import type { PickerDeps } from "./launch";
 import {
   LaunchUsageError,
   buildChildEnv,
@@ -122,13 +124,39 @@ describe("resolveLaunchSelection", () => {
     });
   });
 
-  test("显式优先于 settings；TTY 下有显式也不进 TUI", () => {
+  test("--provider+--model 全显式 → direct（TTY 也不进 TUI）；缺 agent 报错", () => {
     expect(
       resolveLaunchSelection({ interactive: true, settings, agent: "codex", provider: "openai", model: "gpt" }),
     ).toEqual({ mode: "direct", agent: "codex", provider: "openai", model: "gpt" });
-    expect(
-      resolveLaunchSelection({ interactive: true, settings: {}, agent: "codex", provider: "openai" }),
-    ).toEqual({ mode: "direct", agent: "codex", provider: "openai", model: undefined });
+    expect(resolveLaunchSelection({ interactive: true, settings: {}, provider: "openai", model: "gpt" })).toMatchObject({
+      mode: "error",
+      code: "agent-unspecified",
+    });
+    expect(resolveLaunchSelection({ interactive: false, settings: {}, provider: "openai", model: "gpt" })).toMatchObject({
+      mode: "error",
+      code: "agent-unspecified",
+    });
+  });
+
+  test("TTY 下未全显式 → tui 携带步提示（显式旗标跳对应步，settings 只作预选）", () => {
+    expect(resolveLaunchSelection({ interactive: true, settings, agent: "claude" })).toEqual({
+      mode: "tui",
+      agent: "claude",
+      provider: undefined,
+      model: undefined,
+    });
+    expect(resolveLaunchSelection({ interactive: true, settings, provider: "anthropic" })).toEqual({
+      mode: "tui",
+      agent: undefined,
+      provider: "anthropic",
+      model: undefined,
+    });
+    expect(resolveLaunchSelection({ interactive: true, settings: {} })).toEqual({
+      mode: "tui",
+      agent: undefined,
+      provider: undefined,
+      model: undefined,
+    });
   });
 });
 
@@ -384,22 +412,19 @@ describe("runLaunch 编排", () => {
       readConfig: () => cfgSingle,
       credential: { resolveCredential: () => ({ ok: true, value: apiKey }) },
       picker: {
-        step: async (title, items, preferred) => {
+        step: async (title, items) => {
           titles.push(title);
           expect(items.length).toBeGreaterThan(0);
-          void preferred;
           const value = picks.shift();
-          return items.find((item) => item.value === value);
+          const picked = items.find((item) => item.value === value);
+          return picked !== undefined ? { kind: "picked", item: picked } : { kind: "quit" };
         },
       },
       resolvePlan: () => ({ ok: true, value: { program: "claude", args: [], env: {}, envRemove: [], summary: "s" } }),
       spawnDirect: async () => 0,
     });
     expect(code).toBe(0);
-    expect(titles).toHaveLength(3);
-    expect(titles[0]).toContain("agent");
-    expect(titles[1]).toContain("provider");
-    expect(titles[2]).toContain("模型");
+    expect(titles).toEqual(["Agents", "Providers", "Models"]);
 
     // Esc/取消：任一步 undefined → exit 0 静默，不 spawn
     let spawned = 0;
@@ -407,7 +432,7 @@ describe("runLaunch 编排", () => {
       interactive: true,
       readConfig: () => cfgSingle,
       credential: { resolveCredential: () => ({ ok: true, value: apiKey }) },
-      picker: { step: async () => undefined },
+      picker: { step: async () => ({ kind: "quit" }) },
       spawnDirect: async () => {
         spawned += 1;
         return 0;
@@ -432,11 +457,11 @@ describe("runLaunch 编排", () => {
         step: async (title, items) => {
           titles.push(title);
           // provider 步：unauth 置底
-          if (title.includes("provider")) {
+          if (title === "Providers") {
             expect(items[items.length - 1]!.value).toBe("unauth");
             expect(items[items.length - 1]!.disabled).toBe(true);
           }
-          return items[0]!;
+          return { kind: "picked", item: items[0]! };
         },
       },
       resolvePlan: () => ({ ok: true, value: { program: "claude", args: [], env: {}, envRemove: [], summary: "s" } }),
@@ -447,23 +472,464 @@ describe("runLaunch 编排", () => {
     expect(titles).toHaveLength(2);
   });
 
-  test("TTY 下有显式旗标不进 TUI（直接走配置解析），picker 不被构造", async () => {
+  test("TTY 下 `-- claude` 仍出 provider/model 两步（agent 步跳过，settings 缺省作预选）", async () => {
     const titles: string[] = [];
-    const code = await runLaunch(["--agent", "claude"], {
+    let providerPreferred: string | undefined;
+    let modelTrail: readonly string[] | undefined;
+    const code = await runLaunch(["--", "claude"], {
       interactive: true,
-      readConfig: () => config([provider("anthropic", ["m1", "m2"])], { defaultProvider: "anthropic", defaultModel: "m1" }),
+      readConfig: () =>
+        config([provider("anthropic", ["m1", "m2"])], { defaultProvider: "anthropic", defaultModel: "m1" }),
       credential: { resolveCredential: () => ({ ok: true, value: apiKey }) },
       picker: {
-        step: async (title, items) => {
+        step: async (title, items, options) => {
           titles.push(title);
-          return items[0]!;
+          if (title === "Providers") providerPreferred = options?.preferred;
+          if (title === "Models") modelTrail = options?.trail;
+          return { kind: "picked", item: items[0]! };
         },
       },
       resolvePlan: () => ({ ok: true, value: { program: "claude", args: [], env: {}, envRemove: [], summary: "s" } }),
       spawnDirect: async () => 0,
     });
     expect(code).toBe(0);
-    expect(titles).toHaveLength(0); // 显式旗标 → 不进 TUI
+    expect(titles).toEqual(["Providers", "Models"]); // agent 步被 `-- claude` 跳过
+    expect(providerPreferred).toBe("anthropic");
+    expect(modelTrail).toEqual(["claude", "anthropic"]); // 面包屑已完成段
+  });
+
+  test("TTY 下全显式 --provider+--model 不进 TUI（picker 不被构造）", async () => {
+    const titles: string[] = [];
+    const code = await runLaunch(["--agent", "claude", "--provider", "anthropic", "--model", "m2"], {
+      interactive: true,
+      readConfig: () => config([provider("anthropic", ["m1", "m2"])]),
+      credential: { resolveCredential: () => ({ ok: true, value: apiKey }) },
+      picker: {
+        step: async (title) => {
+          titles.push(title);
+          return { kind: "quit" };
+        },
+      },
+      resolvePlan: () => ({ ok: true, value: { program: "claude", args: [], env: {}, envRemove: [], summary: "s" } }),
+      spawnDirect: async () => 0,
+    });
+    expect(code).toBe(0);
+    expect(titles).toHaveLength(0);
+  });
+
+  test("TTY 下 --provider 显式只出 model 步", async () => {
+    const titles: string[] = [];
+    const code = await runLaunch(["--agent", "claude", "--provider", "anthropic"], {
+      interactive: true,
+      readConfig: () => config([provider("anthropic", ["m1", "m2"])]),
+      credential: { resolveCredential: () => ({ ok: true, value: apiKey }) },
+      picker: {
+        step: async (title, items) => {
+          titles.push(title);
+          return { kind: "picked", item: items[0]! };
+        },
+      },
+      resolvePlan: () => ({ ok: true, value: { program: "claude", args: [], env: {}, envRemove: [], summary: "s" } }),
+      spawnDirect: async () => 0,
+    });
+    expect(code).toBe(0);
+    expect(titles).toEqual(["Models"]);
+  });
+
+  test("显式 provider 不在可注入清单 → 结构化错误 exit 2（不出 picker）", async () => {
+    const errors: string[] = [];
+    const titles: string[] = [];
+    const code = await runLaunch(["--agent", "claude", "--provider", "openai"], {
+      interactive: true,
+      readConfig: () => config([provider("anthropic", ["m1"])]),
+      credential: { resolveCredential: () => ({ ok: true, value: apiKey }) },
+      picker: {
+        step: async (title) => {
+          titles.push(title);
+          return { kind: "quit" };
+        },
+      },
+      resolvePlan: () => ({ ok: true, value: { program: "claude", args: [], env: {}, envRemove: [], summary: "s" } }),
+      spawnDirect: async () => 0,
+      err: (line) => errors.push(line),
+    });
+    expect(code).toBe(2);
+    expect(titles).toHaveLength(0);
+    expect(errors[0]).toContain('"code":"provider-unknown"');
+  });
+
+  test("显式 model 无人提供 → provider 步之前结构化错误 exit 2（预筛前移）", async () => {
+    const errors: string[] = [];
+    const titles: string[] = [];
+    const code = await runLaunch(["--agent", "claude", "--model", "nope"], {
+      interactive: true,
+      readConfig: () => config([provider("anthropic", ["m1", "m2"])]),
+      credential: { resolveCredential: () => ({ ok: true, value: apiKey }) },
+      picker: {
+        step: async (title, items) => {
+          titles.push(title);
+          return { kind: "picked", item: items[0]! };
+        },
+      },
+      resolvePlan: () => ({ ok: true, value: { program: "claude", args: [], env: {}, envRemove: [], summary: "s" } }),
+      spawnDirect: async () => 0,
+      err: (line) => errors.push(line),
+    });
+    expect(code).toBe(2);
+    expect(titles).toHaveLength(0); // 不再白走 provider 步
+    expect(errors[0]).toContain('"code":"model-unknown"');
+  });
+
+  test("钉死 model 有 provider 提供 → provider 步预筛只剩含它的 provider，选中后直取", async () => {
+    const openaiProvider: LauncherProvider = {
+      id: "openai",
+      api: "openai-responses",
+      models: [{ id: "m2", api: "openai-responses" }, { id: "m3", api: "openai-responses" }],
+    };
+    const record = { titles: [] as string[], itemSets: [] as string[][] };
+    const code = await runLaunch(["--agent", "codex", "--model", "m2"], {
+      interactive: true,
+      readConfig: () => config([provider("anthropic", ["a1"]), openaiProvider]),
+      credential: { resolveCredential: () => ({ ok: true, value: apiKey }) },
+      picker: {
+        step: async (title, items) => {
+          record.titles.push(title);
+          record.itemSets.push(items.map((item) => item.value));
+          return { kind: "picked", item: items[0]! };
+        },
+      } satisfies PickerDeps,
+      resolvePlan: (_agent, _p, m) => {
+        expect(m.id).toBe("m2"); // 钉死 model 直取，不走 model 步
+        return { ok: true, value: { program: "codex", args: [], env: {}, envRemove: [], summary: "s" } };
+      },
+      spawnDirect: async () => 0,
+    });
+    expect(code).toBe(0);
+    expect(record.titles).toEqual(["Providers"]); // agent/模型步均跳过
+    expect(record.itemSets[0]).toEqual(["openai"]); // anthropic 不含 m2，被预筛掉
+  });
+
+  test("钉死 provider 对任何 CLI 都不合格 → agent 步之前结构化错误 exit 2（预检）", async () => {
+    const errors: string[] = [];
+    const titles: string[] = [];
+    const googleOnly: LauncherProvider = { id: "google-only", api: "google-generative-ai", models: [{ id: "gemini" }] };
+    const code = await runLaunch(["--provider", "google-only"], {
+      interactive: true,
+      readConfig: () => config([provider("anthropic", ["m1"]), googleOnly]),
+      credential: { resolveCredential: () => ({ ok: true, value: apiKey }) },
+      picker: {
+        step: async (title) => {
+          titles.push(title);
+          return { kind: "quit" };
+        },
+      },
+      resolvePlan: () => ({ ok: true, value: { program: "claude", args: [], env: {}, envRemove: [], summary: "s" } }),
+      spawnDirect: async () => 0,
+      err: (line) => errors.push(line),
+    });
+    expect(code).toBe(2);
+    expect(titles).toHaveLength(0);
+    expect(errors[0]).toContain('"code":"provider-unknown"');
+  });
+
+  test("交互下无合格 provider → 结构化错误 exit 2（不再 inform + exit 0，th_1CMFVQ）", async () => {
+    const errors: string[] = [];
+    const titles: string[] = [];
+    const googleOnly: LauncherProvider = { id: "google-only", api: "google-generative-ai", models: [{ id: "gemini" }] };
+    const code = await runLaunch([], {
+      interactive: true,
+      readConfig: () => config([googleOnly]),
+      credential: { resolveCredential: () => ({ ok: true, value: apiKey }) },
+      picker: {
+        step: async (title, items) => {
+          titles.push(title);
+          return { kind: "picked", item: items[0]! }; // Agents 步随便选一个
+        },
+      },
+      resolvePlan: () => ({ ok: true, value: { program: "claude", args: [], env: {}, envRemove: [], summary: "s" } }),
+      spawnDirect: async () => 0,
+      err: (line) => errors.push(line),
+    });
+    expect(code).toBe(2);
+    expect(titles).toEqual(["Agents"]); // agent 步照常出，provider 步不再出
+    expect(errors[0]).toContain('"code":"api-unsupported"');
+  });
+
+  test("TTY 下全显式缺 agent → 交互态文案（th_D6Y9Y7）", async () => {
+    const errors: string[] = [];
+    await runLaunch(["--provider", "anthropic", "--model", "m1"], {
+      interactive: true,
+      readConfig: () => config([provider("anthropic", ["m1"])]),
+      credential: { resolveCredential: () => ({ ok: true, value: apiKey }) },
+      picker: { step: async () => ({ kind: "quit" }) },
+      resolvePlan: () => ({ ok: true, value: { program: "claude", args: [], env: {}, envRemove: [], summary: "s" } }),
+      spawnDirect: async () => 0,
+      err: (line) => errors.push(line),
+    });
+    expect(errors[0]).toContain("真终端下");
+    expect(errors[0]).toContain("全显式");
+    expect(errors[0]).not.toContain("非交互模式");
+  });
+
+  // ── ←/→ 三级菜单导航（back = 上一步；钉死步不可越过） ──────────────
+
+  interface Act {
+    kind: "pick" | "back" | "quit";
+    value?: string;
+  }
+
+  function scriptDeps(
+    actions: Act[],
+    record: { titles: string[]; preferreds: (string | undefined)[]; trails: (readonly string[] | undefined)[]; itemSets: string[][] },
+  ): Omit<LaunchDeps, "readConfig"> {
+    return {
+      interactive: true,
+      credential: { resolveCredential: () => ({ ok: true, value: apiKey }) },
+      picker: {
+        step: async (title: string, items: PickerItem[], options?: PickerStepOptions) => {
+          record.titles.push(title);
+          record.preferreds.push(options?.preferred);
+          record.trails.push(options?.trail);
+          record.itemSets.push(items.map((item) => item.value));
+          const act = actions.shift();
+          if (act === undefined || act.kind === "quit") return { kind: "quit" };
+          if (act.kind === "back") return { kind: "back" };
+          const picked = items.find((item) => item.value === act.value);
+          return picked !== undefined ? { kind: "picked", item: picked } : { kind: "quit" };
+        },
+      } satisfies PickerDeps,
+      resolvePlan: () => ({ ok: true, value: { program: "claude", args: [], env: {}, envRemove: [], summary: "s" } }),
+      spawnDirect: async () => 0,
+    };
+  }
+
+  test("← 回退：Models 退回 Providers，重入步以上次选中作预选，再前进到选中", async () => {
+    const record = { titles: [] as string[], preferreds: [] as (string | undefined)[], trails: [] as (readonly string[] | undefined)[], itemSets: [] as string[][] };
+    const code = await runLaunch([], {
+      ...scriptDeps(
+        [
+          { kind: "pick", value: "claude" },
+          { kind: "pick", value: "anthropic" },
+          { kind: "back" },
+          { kind: "pick", value: "anthropic" },
+          { kind: "pick", value: "m2" },
+        ],
+        record,
+      ),
+      readConfig: () => config([provider("anthropic", ["m1", "m2"])]),
+    });
+    expect(code).toBe(0);
+    expect(record.titles).toEqual(["Agents", "Providers", "Models", "Providers", "Models"]);
+    expect(record.preferreds).toEqual([undefined, undefined, undefined, "anthropic", undefined]);
+    expect(record.trails).toEqual([[], ["claude"], ["claude", "anthropic"], ["claude"], ["claude", "anthropic"]]);
+  });
+
+  test("← 回退：Providers 退回 Agents，重选 agent 后 provider 清单跟随变化", async () => {
+    const openaiProvider: LauncherProvider = { id: "openai", api: "openai-responses", models: [{ id: "gpt" }] };
+    const record = { titles: [] as string[], preferreds: [] as (string | undefined)[], trails: [] as (readonly string[] | undefined)[], itemSets: [] as string[][] };
+    const code = await runLaunch([], {
+      ...scriptDeps(
+        [
+          { kind: "pick", value: "claude" },
+          { kind: "back" },
+          { kind: "pick", value: "codex" },
+          { kind: "pick", value: "openai" },
+        ],
+        record,
+      ),
+      readConfig: () => config([provider("anthropic", ["m1"]), openaiProvider]),
+    });
+    expect(code).toBe(0);
+    expect(record.titles).toEqual(["Agents", "Providers", "Agents", "Providers"]); // gpt 单模型，model 步跳过
+    expect(record.preferreds[2]).toBe("claude"); // Agents 重入以上次选中预选
+    expect(record.itemSets[0]).toEqual(["claude", "codex", "copilot"]);
+    expect(record.itemSets[1]).toEqual(["anthropic"]); // claude 只吃 anthropic-messages
+    expect(record.itemSets[3]).toEqual(["openai"]); // codex 只吃 openai 系
+  });
+
+  test("← 回退：首步 Agents 无上一步 → 重出本步（什么也不做）", async () => {
+    const record = { titles: [] as string[], preferreds: [] as (string | undefined)[], trails: [] as (readonly string[] | undefined)[], itemSets: [] as string[][] };
+    const code = await runLaunch([], {
+      ...scriptDeps(
+        [
+          { kind: "back" },
+          { kind: "pick", value: "claude" },
+          { kind: "pick", value: "anthropic" },
+        ],
+        record,
+      ),
+      readConfig: () => config([provider("anthropic", ["only"])]),
+    });
+    expect(code).toBe(0);
+    expect(record.titles).toEqual(["Agents", "Agents", "Providers"]);
+  });
+
+  test("← 回退：钉死步不可越过（-- claude 时 Providers 的 ← 无效重出本步）", async () => {
+    const record = { titles: [] as string[], preferreds: [] as (string | undefined)[], trails: [] as (readonly string[] | undefined)[], itemSets: [] as string[][] };
+    const code = await runLaunch(["--", "claude"], {
+      ...scriptDeps(
+        [
+          { kind: "back" },
+          { kind: "pick", value: "anthropic" },
+          { kind: "pick", value: "m2" },
+        ],
+        record,
+      ),
+      readConfig: () => config([provider("anthropic", ["m1", "m2"])], { defaultProvider: "anthropic", defaultModel: "m1" }),
+    });
+    expect(code).toBe(0);
+    expect(record.titles).toEqual(["Providers", "Providers", "Models"]);
+    expect(record.preferreds).toEqual(["anthropic", "anthropic", "m1"]);
+    expect(record.trails).toEqual([["claude"], ["claude"], ["claude", "anthropic"]]);
+  });
+
+  test("Models 步展示 provider 全部模型：协议不匹配的置灰禁用、选中只认可注入", async () => {
+    const mixed: LauncherProvider = {
+      id: "opencode-go",
+      models: [
+        { id: "claude-haiku-5-5", api: "anthropic-messages" },
+        { id: "beam-free", api: "openai-completions" },
+        { id: "gemini-4-argon", api: "google-generative-ai" },
+        { id: "qwen3.8-max", api: "openai-completions" },
+      ],
+    };
+    const record = { titles: [] as string[], preferreds: [] as (string | undefined)[], trails: [] as (readonly string[] | undefined)[] };
+    const seenModelItems: PickerItem[][] = [];
+    const code = await runLaunch([], {
+      interactive: true,
+      credential: { resolveCredential: () => ({ ok: true, value: apiKey }) },
+      picker: {
+        step: async (title, items, options) => {
+          record.titles.push(title);
+          record.preferreds.push(options?.preferred);
+          if (title === "Models") seenModelItems.push(items);
+          const picked = items.find((item) => item.value === "claude-haiku-5-5") ?? items[0]!;
+          return { kind: "picked", item: picked };
+        },
+      } satisfies PickerDeps,
+      readConfig: () => config([mixed]),
+      resolvePlan: () => ({ ok: true, value: { program: "claude", args: [], env: {}, envRemove: [], summary: "s" } }),
+      spawnDirect: async () => 0,
+    });
+    expect(code).toBe(0);
+    expect(record.titles).toEqual(["Agents", "Providers", "Models"]);
+    const modelItems = seenModelItems[0]!;
+    expect(modelItems.map((item) => item.value)).toEqual(["claude-haiku-5-5", "beam-free", "gemini-4-argon", "qwen3.8-max"]);
+    expect(modelItems[0]!.disabled).toBeUndefined();
+    expect(modelItems[1]!.disabled).toBe(true);
+    expect(modelItems[1]!.description).toContain("openai-completions");
+    expect(modelItems[2]!.disabled).toBe(true);
+    expect(modelItems[3]!.disabled).toBe(true);
+    // 唯一可注入的多模型 provider：预选落在唯一可注入项上（settings 缺省未命中）
+    expect(record.preferreds[2]).toBe("claude-haiku-5-5");
+  });
+
+  test("provider 只有一个模型（即使还有别的可展示项）才跳过 Models 步", async () => {
+    const single: LauncherProvider = { id: "solo", api: "anthropic-messages", models: [{ id: "only" }] };
+    const titles: string[] = [];
+    const code = await runLaunch([], {
+      interactive: true,
+      credential: { resolveCredential: () => ({ ok: true, value: apiKey }) },
+      picker: {
+        step: async (title, items) => {
+          titles.push(title);
+          return { kind: "picked", item: items[0]! };
+        },
+      } satisfies PickerDeps,
+      readConfig: () => config([single]),
+      resolvePlan: () => ({ ok: true, value: { program: "claude", args: [], env: {}, envRemove: [], summary: "s" } }),
+      spawnDirect: async () => 0,
+    });
+    expect(code).toBe(0);
+    expect(titles).toEqual(["Agents", "Providers"]); // 单模型跳过 model 步
+  });
+
+  test("ownedTui 三条路径的退出经 deps.exit（th_EE84D4）", async () => {
+    function scriptedSession(script: PickerStepResult[]): PickerSession {
+      return {
+        step: async () => {
+          const next = script.shift();
+          return next ?? { kind: "quit" };
+        },
+        close(): void {},
+      };
+    }
+    const base: Omit<LaunchDeps, "picker"> = {
+      interactive: true,
+      readConfig: () => config([provider("anthropic", ["m1", "m2"])]),
+      credential: { resolveCredential: () => ({ ok: true, value: apiKey }) },
+      resolvePlan: () => ({ ok: true, value: { program: "claude", args: [], env: {}, envRemove: [], summary: "s" } }),
+      spawnDirect: async () => 7,
+    };
+    // 取消 → exit(0)
+    let exits: number[] = [];
+    let code = await runLaunch([], {
+      ...base,
+      picker: { session: scriptedSession([{ kind: "quit" }]) },
+      exit: (c) => {
+        exits.push(c);
+      },
+    });
+    expect(code).toBe(0);
+    expect(exits).toEqual([0]);
+    // 错误（无合格 provider）→ exit(2)
+    exits = [];
+    code = await runLaunch([], {
+      ...base,
+      readConfig: () => config([{ id: "google-only", api: "google-generative-ai", models: [{ id: "g" }] }]),
+      picker: { session: scriptedSession([{ kind: "picked", item: { value: "claude", label: "claude" } }]) },
+      exit: (c) => {
+        exits.push(c);
+      },
+      err: () => undefined,
+    });
+    expect(code).toBe(2);
+    expect(exits).toEqual([2]);
+    // 正常 spawn → exit(子进程退出码)
+    exits = [];
+    code = await runLaunch([], {
+      ...base,
+      picker: {
+        session: scriptedSession([
+          { kind: "picked", item: { value: "claude", label: "claude" } },
+          { kind: "picked", item: { value: "anthropic", label: "anthropic" } },
+          { kind: "picked", item: { value: "m2", label: "m2" } },
+        ]),
+      },
+      exit: (c) => {
+        exits.push(c);
+      },
+    });
+    expect(code).toBe(7); // 三步走满后 spawn，退出码经 deps.exit 注入
+    expect(exits).toEqual([7]);
+  });
+
+  test("非 ownedTui（注入 step / 直连模式）不走 deps.exit", async () => {
+    let exits: number[] = [];
+    const base: Omit<LaunchDeps, "picker"> = {
+      interactive: true,
+      readConfig: () => config([provider("anthropic", ["m1", "m2"])]),
+      credential: { resolveCredential: () => ({ ok: true, value: apiKey }) },
+      resolvePlan: () => ({ ok: true, value: { program: "claude", args: [], env: {}, envRemove: [], summary: "s" } }),
+      spawnDirect: async () => 0,
+    };
+    await runLaunch([], {
+      ...base,
+      picker: { step: async () => ({ kind: "quit" }) }, // 注入 step：ownedTui 为假
+      exit: (c) => {
+        exits.push(c);
+      },
+    });
+    expect(exits).toEqual([]);
+    exits = [];
+    await runLaunch(["--agent", "claude", "--provider", "anthropic", "--model", "m2"], {
+      ...base,
+      interactive: false, // 直连模式
+      exit: (c) => {
+        exits.push(c);
+      },
+    });
+    expect(exits).toEqual([]);
   });
 
   test("--cwd 不是目录 → exit 2", async () => {
@@ -497,6 +963,7 @@ describe("github-copilot OAuth → claude（内置目录富化端到端）", () 
                 },
               ]
             : [],
+        configuredProviders: () => ["github-copilot"],
       },
       credential: {
         resolveCredential: () => ({

@@ -31,16 +31,27 @@ zu launch [--agent claude|codex|copilot] [--provider <p>] [--model <id>]
 
 - `--` 之后全是被启 agent 的 argv；首元素必须是 agent 名（或与 `--agent`
   一致），其余原样透传。
-- 选择三态：显式旗标 > 真双端 TTY 进 pi-tui 三步 picker（Esc 静默取消
-  exit 0）> settings.json 的 `defaultProvider`/`defaultModel` 兜底。非
-  TTY 且缺省不可用 → 结构化错误 exit 2。
+- 选择三态：`--provider`+`--model` 全显式 = 直通（agent 仍须显式）；真
+  双端 TTY 且未全显式 = pi-tui 三级菜单（Agents → Providers → Models，
+  顶部面包屑：已完成段显示所选值、当前步加粗、未到步置灰；Esc 静默取消
+  exit 0）；非 TTY 沿 settings.json 的
+  `defaultProvider`/`defaultModel` 兜底，缺省不可用 → 结构化错误 exit 2。
+  引导里显式旗标跳对应步并校验（`-- claude` 只跳 agent 步，仍出
+  provider/model 两步；`--provider` 不在可注入清单或 `--model` 不在选中
+  provider 下 → 结构化错误 exit 2）；settings 缺省只作预选，不再静默直通。
 - 模型来源：models.json（`$ENV`/`!command` 插值同 Pi 语义）；**models 为
   空的 provider 从 Pi 内置目录富化**（如 `github-copilot` 的
-  anthropic-messages 模型，自带端点与请求头）。
+  anthropic-messages 模型，自带端点与请求头）；**凭据仓库里有而
+  models.json 缺席的 provider 也合成补入**（内置/动态目录型，如经 pi
+  登录的 `opencode-go`——目录动态刷新在 models-store.json，models.json
+  没有键），无目录模型的凭据条目不合成。
 - 凭据：auth.json（api_key / oauth）优先，models.json 静态 key 兜底；
   OAuth 距过期不足 5 分钟先借 SDK 刷新（锁内刷新并回写 auth.json）。
 - 资格按 wire 协议过滤：claude ← anthropic-messages；codex ←
-  openai-responses / openai-completions；copilot ← 三协议通吃。
+  openai-responses / openai-completions；copilot ← 三协议通吃。引导
+  picker 的模型步展示 provider 全部模型（与 pi `/model` 清单对齐），协议
+  不匹配的置灰禁用并标注实际 api；三级菜单均支持输入即滤（value 前缀、
+  不区分大小写，Backspace 回删），与 pi `/model` 体验一致。
 - 失败一律 stderr 一行 JSON `{type:"error",code,message}` + exit 2。
 
 注入词汇（凭据不进配置文件/日志）：
