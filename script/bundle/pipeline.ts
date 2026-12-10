@@ -4,11 +4,12 @@
 import {
   existsSync, lstatSync, rmSync, mkdirSync, readFileSync, accessSync, constants, copyFileSync,
 } from "node:fs";
+import { basename, dirname } from "node:path";
 import { $ } from "bun";
 import type { Config } from "./cli";
 import type { Renderer } from "./events";
 import type { Runner } from "./run";
-import type { BuildSource } from "./source";
+import { git, type BuildSource } from "./source";
 import { parseFetchDep } from "./progress";
 import * as macho from "./macho";
 
@@ -21,6 +22,65 @@ export interface Ctx {
 }
 
 const PHASES = 6;
+
+// ---- vcpkg checkout 解析（安放约定见 docs/dependency-management.md）------
+// checkout 放主仓根平级 `<主仓名>.vcpkg`（与 `<主仓名>.worktrees/` 同款拓扑
+// 惯例）：任意 worktree / tag 临时树解析到同一份，git clean 与 worktree 回收
+// 都够不着，clone 挪家跟着挪。解析顺序：VCPKG_ROOT 环境变量（CI / 自定义安
+// 装；设了但无效 = 硬报错，不静默回落）→ 主仓根平级（setup-vcpkg.sh 规范
+// 安装位）。锚定用 git-common-dir：worktree 的 common dir 指回主仓。
+function mainRootOf(root: string): string | null {
+  const common = git(root, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
+  return common.ok && common.out ? dirname(common.out) : null;
+}
+
+/** checkout 有效性谓词：工具链文件（clone 自带）+ vcpkg 可执行（bootstrap 产物，排除裸 clone）。 */
+function validCheckout(dir: string): boolean {
+  return existsSync(`${dir}/scripts/buildsystems/vcpkg.cmake`) && existsSync(`${dir}/vcpkg`);
+}
+
+/** vcpkg checkout 解析：env（无效即报错，不回落）→ 主仓根平级 `<主仓名>.vcpkg`。 */
+function resolveVcpkgRoot(root: string, r: Renderer): string {
+  const env = process.env.VCPKG_ROOT;
+  if (env) {
+    if (!validCheckout(env)) {
+      throw new Error(
+        `VCPKG_ROOT=${env} is not a bootstrapped vcpkg checkout `
+        + "(missing scripts/buildsystems/vcpkg.cmake or the vcpkg binary)",
+      );
+    }
+    return env;
+  }
+  const mainRoot = mainRootOf(root);
+  if (!mainRoot) {
+    throw new Error("cannot locate the main repository: git rev-parse --git-common-dir failed");
+  }
+  const sibling = `${dirname(mainRoot)}/${basename(mainRoot)}.vcpkg`;
+  if (!existsSync(sibling)) {
+    throw new Error(
+      "no vcpkg checkout found (this tree has vcpkg.json; expected env VCPKG_ROOT or "
+      + `${sibling}): run \`sh script/setup-vcpkg.sh\``,
+    );
+  }
+  if (!validCheckout(sibling)) {
+    throw new Error(`${sibling} is not bootstrapped: run \`sh script/setup-vcpkg.sh\``);
+  }
+  // baseline 对齐校验（只对规范位做；env 指向的用户自管 checkout 由 vcpkg
+  // 自己的报错说话）：HEAD 漂离 vcpkg.json 钉的 baseline 时，清单 install 会
+  // 在深处报密码式错误，这里提前指路。baseline 解析失败则跳过（不因软校验阻断）。
+  let baseline = "";
+  try {
+    baseline = JSON.parse(readFileSync(`${root}/vcpkg.json`, "utf8"))["builtin-baseline"] ?? "";
+  } catch { /* manifest 解析失败交由 vcpkg configure 阶段报错 */ }
+  const head = git(sibling, ["rev-parse", "HEAD"]);
+  if (baseline && head.ok && head.out !== baseline) {
+    throw new Error(
+      `${sibling} is not at the pinned baseline (${baseline}): run \`sh script/setup-vcpkg.sh\` to realign`,
+    );
+  }
+  r.emit({ t: "detail", text: `VCPKG_ROOT not set; using ${sibling}` });
+  return sibling;
+}
 
 export async function pipeline(ctx: Ctx): Promise<{ result: string; dmg: string }> {
   const { cfg, r, runner, src } = ctx;
@@ -51,20 +111,14 @@ export async function pipeline(ctx: Ctx): Promise<{ result: string; dmg: string 
   // 需要 vcpkg 工具链（第 2 层清单包）与 Qt 前缀（第 1 层官方二进制）。
   // 打包不走 CMakePresets（binaryDir 固定 build/、且 --git-tag 模式要在旧 tag
   // 树里构建，旧树没有本文件），故按环境变量显式传参：
-  //   VCPKG_ROOT   必填（树内有 vcpkg.json 时）：vcpkg manifest 工具链
+  //   VCPKG_ROOT   可选：显式指定 vcpkg checkout（CI / 自定义安装）；缺省
+  //                自动解析主仓根平级 <主仓名>.vcpkg（setup-vcpkg.sh 规范安装位）
   //   QT_ROOT_DIR  可选：Qt 官方二进制根（不设则回落到 CMake 默认搜索，
   //                与 Homebrew /opt/homebrew 的旧行为一致）
   // 旧 tag 树没有 vcpkg.json，不受此项约束（其依赖由树内 FetchContent 自给）。
   const treeArgs: string[] = [];
   if (existsSync(`${root}/vcpkg.json`)) {
-    const vcpkgRoot = process.env.VCPKG_ROOT;
-    if (!vcpkgRoot || !existsSync(`${vcpkgRoot}/scripts/buildsystems/vcpkg.cmake`)) {
-      throw new Error(
-        "VCPKG_ROOT must point at a bootstrapped vcpkg checkout (this tree has vcpkg.json): "
-        + "run `sh script/setup-vcpkg.sh` then export VCPKG_ROOT=$HOME/.steer-tools/vcpkg",
-      );
-    }
-    treeArgs.push(`-DCMAKE_TOOLCHAIN_FILE=${vcpkgRoot}/scripts/buildsystems/vcpkg.cmake`);
+    treeArgs.push(`-DCMAKE_TOOLCHAIN_FILE=${resolveVcpkgRoot(root, r)}/scripts/buildsystems/vcpkg.cmake`);
   }
   const qtRootDir = process.env.QT_ROOT_DIR;
   if (qtRootDir) treeArgs.push(`-DCMAKE_PREFIX_PATH=${qtRootDir}`);

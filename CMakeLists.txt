@@ -1,5 +1,44 @@
 cmake_minimum_required(VERSION 3.24)
 
+# ---- vcpkg 工具链解析（env 优先 → 主仓根平级 <主仓名>.vcpkg）----
+# 安放约定见 docs/dependency-management.md：机器级 checkout 在主仓根平级
+# （与 <主仓名>.worktrees/ 同款拓扑惯例），从 git-common-dir 锚定主仓根，
+# 任意 worktree / tag 临时树解析到同一份，零环境配置。显式 -DCMAKE_TOOLCHAIN_FILE
+# （script/bundle/pipeline.ts）与 VCPKG_ROOT 环境变量（CI / 自定义安装）不受
+# 本块影响：二者在位时直接短路。必须发生在 project() 之前——工具链文件在
+# project() 时才被读取，届时 vcpkg 会定义 VCPKG_TOOLCHAIN 并装清单包。
+if(NOT DEFINED CMAKE_TOOLCHAIN_FILE)
+    if(DEFINED ENV{VCPKG_ROOT} AND EXISTS "$ENV{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake")
+        set(CMAKE_TOOLCHAIN_FILE "$ENV{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake")
+    else()
+        execute_process(
+            COMMAND git rev-parse --path-format=absolute --git-common-dir
+            WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+            OUTPUT_VARIABLE _steer_git_common_dir
+            OUTPUT_STRIP_TRAILING_WHITESPACE
+            ERROR_QUIET
+            RESULT_VARIABLE _steer_git_result
+        )
+        if(_steer_git_result EQUAL 0 AND _steer_git_common_dir)
+            # commondir = <主仓根>/.git：一次 PARENT_PATH 得主仓根，两次得其平级
+            cmake_path(GET _steer_git_common_dir PARENT_PATH _steer_main_root)
+            cmake_path(GET _steer_main_root PARENT_PATH _steer_main_parent)
+            cmake_path(GET _steer_main_root FILENAME _steer_main_name)
+            set(_steer_vcpkg_root "${_steer_main_parent}/${_steer_main_name}.vcpkg")
+            if(EXISTS "${_steer_vcpkg_root}/scripts/buildsystems/vcpkg.cmake"
+                    AND EXISTS "${_steer_vcpkg_root}/vcpkg")
+                set(CMAKE_TOOLCHAIN_FILE "${_steer_vcpkg_root}/scripts/buildsystems/vcpkg.cmake")
+            endif()
+        endif()
+        unset(_steer_git_common_dir)
+        unset(_steer_git_result)
+        unset(_steer_main_root)
+        unset(_steer_main_parent)
+        unset(_steer_main_name)
+        unset(_steer_vcpkg_root)
+    endif()
+endif()
+
 # C：tree-sitter 语法库 parser.c/scanner.c（P2，§3.2）随根工程编译
 project(Steer VERSION 0.1.0 LANGUAGES C CXX)
 
@@ -15,11 +54,12 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 if(NOT DEFINED VCPKG_TOOLCHAIN)
     message(FATAL_ERROR
         "未检测到 vcpkg 工具链（VCPKG_TOOLCHAIN 未定义）。请按序执行：\n"
-        "  sh script/setup-vcpkg.sh        # 引导 vcpkg 并钉到 vcpkg.json baseline\n"
-        "  export VCPKG_ROOT=\"$HOME/.steer-tools/vcpkg\"\n"
-        "  sh script/setup-qt.sh           # Qt 官方二进制 6.12.1（含 qt5compat）\n"
-        "  export QT_ROOT_DIR=...          # 取上一条脚本末尾打印的值\n"
+        "  sh script/setup-vcpkg.sh   # 引导 vcpkg 到主仓根平级 <主仓名>.vcpkg 并钉 baseline\n"
+        "                            # （configure 自动解析该位置，无需 export）\n"
+        "  sh script/setup-qt.sh      # Qt 官方二进制 6.12.1（含 qt5compat）\n"
+        "  export QT_ROOT_DIR=...     # 取上一条脚本末尾打印的值\n"
         "然后以 cmake --preset macos|linux|windows configure。\n"
+        "自定义 vcpkg 安装可改用 export VCPKG_ROOT=<你的 checkout>。\n"
         "既有 build/ 请先删除再重配（CMake 不支持在原 cache 上切工具链）。\n"
         "政策与台账见 docs/dependency-management.md。")
 elseif(STEER_PRESET_CONFIGURE AND NOT DEFINED ENV{QT_ROOT_DIR})

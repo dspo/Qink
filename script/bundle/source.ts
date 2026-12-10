@@ -7,7 +7,7 @@ import { $ } from "bun";
 import { deriveVersion, nearestTagFromDescribe, numericCore } from "./version";
 
 /** 同步 git 调用（快速本地操作，argv 数组无 shell 注入）。 */
-function git(root: string, args: string[]): { ok: boolean; out: string } {
+export function git(root: string, args: string[]): { ok: boolean; out: string } {
   const p = Bun.spawnSync({ cmd: ["git", "-C", root, ...args], stdout: "pipe", stderr: "pipe" });
   return { ok: p.exitCode === 0, out: new TextDecoder().decode(p.stdout).trim() };
 }

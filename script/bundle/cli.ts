@@ -34,7 +34,10 @@ export const USAGE = `Usage: script/bundle-mac [-i] [-o] [-v] [--git-tag <tag>] 
                  version = the tag itself (e.g. v0.1.1); unknown tags are rejected.
                  Without it: build the working tree as-is; version = nearest v* tag
                  + short commit (+ -dirty when the tree has uncommitted changes)
-  -h             show this help`;
+  -h             show this help
+  VCPKG_ROOT     optional override of the vcpkg checkout; by default resolved
+                 automatically at the main repo root's sibling <name>.vcpkg
+                 (installed by script/setup-vcpkg.sh)`;
 
 export function parseArgs(
   argv: string[],

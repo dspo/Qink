@@ -3,11 +3,12 @@
 # docs/dependency-management.md 第 2 层）。
 #
 # 单一事实源：baseline commit 只写在 vcpkg.json，本脚本用 python3 现场读取，
-# 不重复维护一份。clone 到 $HOME/.steer-tools/vcpkg（已存在则 fetch + checkout
-# 对齐 baseline，幂等），随后 bootstrap。
+# 不重复维护一份。clone 到主仓根平级 <主仓名>.vcpkg（安放约定见
+# docs/dependency-management.md「vcpkg checkout 的安放与解析」；已存在则
+# fetch + checkout 对齐 baseline，幂等），随后 bootstrap。
 #
 # 用法：sh script/setup-vcpkg.sh
-# 末尾打印 export VCPKG_ROOT=... 与 cmake --preset 指引。
+# 末尾打印安装位与 cmake --preset 指引（无需 export：configure 侧自动解析）。
 set -eu
 
 script_dir=$(cd "$(dirname "$0")" && pwd)
@@ -25,7 +26,10 @@ if [ -z "$baseline" ]; then
     exit 1
 fi
 
-vcpkg_dir="$HOME/.steer-tools/vcpkg"
+# 安放位：主仓根平级 <主仓名>.vcpkg。当前 checkout 自身是 worktree 时，
+# 从 git-common-dir 反推主仓根（worktree 的 common dir 指回主仓，不嵌套）。
+main_root=$(dirname "$(git -C "$repo_root" rev-parse --path-format=absolute --git-common-dir)")
+vcpkg_dir="$(dirname "$main_root")/$(basename "$main_root").vcpkg"
 
 if [ -d "$vcpkg_dir/.git" ]; then
     # 已有安装：fetch 对齐 baseline（baseline 前进后重跑本脚本即可跟进）
@@ -50,11 +54,11 @@ esac
 
 cat <<EOF
 
-setup-vcpkg 完成（baseline ${baseline}）。configure 前设置（或写进 shell rc）：
-
-    export VCPKG_ROOT="$vcpkg_dir"
-    export QT_ROOT_DIR=...   # 先跑 sh script/setup-qt.sh，用它打印的值
+setup-vcpkg 完成（baseline ${baseline}）。checkout 位于 ${vcpkg_dir}（主仓根平级）。
+configure 无需 export：cmake --preset 与 script/bundle-mac 都会自动解析该位置。
+    sh script/setup-qt.sh    # 仍需先装 Qt 官方二进制并按其打印值 export QT_ROOT_DIR
     cmake --preset $preset
+自定义 vcpkg 安装才需要：export VCPKG_ROOT=<你的 checkout>。
 
 首次 configure 会在清单模式触发 vcpkg install（4 包 + OpenSSL 首编，15–30
 分钟属预期），之后走 VCPKG_DEFAULT_BINARY_CACHE / CI 二进制缓存提速。

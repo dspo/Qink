@@ -66,7 +66,7 @@ jobs:
       QT_QPA_PLATFORM: offscreen
       QT_QUICK_BACKEND: software
       QTWEBENGINE_CHROMIUM_FLAGS: "--no-sandbox --disable-gpu --disable-dev-shm-usage"
-      # vcpkg 清单模式（CMakePresets.json 的 toolchainFile 指向它）+ 二进制缓存。
+      # vcpkg 清单模式（根 CMakeLists 从本变量解析工具链文件）+ 二进制缓存。
       # 缓存用 files 后端挂 actions/cache（见下方 vcpkg binary cache 步骤）：
       # x-gha 后端已被 vcpkg 移除（本 pin 的 baseline 直接报 removed），不要用。
       VCPKG_ROOT: ${{ github.workspace }}/vcpkg

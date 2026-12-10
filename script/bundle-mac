@@ -3,7 +3,8 @@
 # 用法/flags/env 契约不变：script/bundle-mac [-i] [-o] [-v] [--git-tag <tag>] [out-dir]
 #   （out-dir 默认 dist），-i 安装到 /Applications，-o 打包后打开，-v 透传工具链
 #   原始输出，--git-tag 以已存在的 git tag 构建（临时 worktree，版本=tag），-h 帮助；
-#   MACDEPLOYQT 覆盖 macdeployqt 路径，NO_COLOR 去色。详见 script/bundle/index.ts。
+#   MACDEPLOYQT 覆盖 macdeployqt 路径，NO_COLOR 去色；VCPKG_ROOT 可选覆盖
+#   vcpkg checkout（缺省自动解析主仓根平级 <主仓名>.vcpkg）。详见 script/bundle/index.ts。
 bun "$(cd "$(dirname "$0")" && pwd)/bundle/index.ts" "$@" || exit $?
 # 许可随包校验（三轮评审阻断项 1，HPND/MIT 义务）：Scintilla License.txt 与
 # ghostty-vt LICENSE 必须在产物 bundle Resources/licenses/ 在场（根 CMakeLists

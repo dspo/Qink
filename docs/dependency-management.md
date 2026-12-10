@@ -25,6 +25,26 @@ web 侧（bun workspaces）不在此管辖，见根 package.json / bun.lock。
   OpenSSL 后端（Apache-2.0，无许可证红线）。端口无独立 schannel feature，
   清单里不写 features（语义已由端口默认给足）。
 
+### vcpkg checkout 的安放与解析（机器级）
+
+checkout 放**主仓根平级 `<主仓名>.vcpkg`**（与 `<主仓名>.worktrees/` 同款拓扑惯例）：
+任意 worktree / tag 临时树解析到同一份、免疫 `git clean -xdf` 与 worktree 回收、
+随 clone 挪家。不进仓库（684MB + buildtrees 构建垃圾；多 worktree 下仓库内放置
+需要跨树寻址）；不放 `~/.vcpkg`——那是 vcpkg 自己的用户级状态目录（telemetry
+config 等），混居有误删与版本演进风险。
+
+解析顺序（setup-vcpkg.sh / script/bundle/pipeline.ts / 根 CMakeLists 三处同一规则）：
+
+1. `$VCPKG_ROOT` 环境变量（CI / 自定义安装；**设了但无效 = 硬报错，不静默回落**，
+   否则掩盖「用户以为在用自己那份」的配置错误）；
+2. 主仓根平级 `<主仓名>.vcpkg`（setup-vcpkg.sh 的规范安装位，git-common-dir
+   锚定主仓根）。
+
+有效性谓词 = `scripts/buildsystems/vcpkg.cmake`（clone 自带）+ `vcpkg` 可执行
+（bootstrap 产物，排除裸 clone）；规范位另有 HEAD ≡ builtin-baseline 对齐校验
+（漂移即指路重跑 setup-vcpkg.sh，把 install 深处的密码式报错提前成人话）。
+用户侧零配置：configure 前无需 export 任何变量。
+
 ### 二进制缓存（CI 的慢包提速）
 
 vcpkg 清单 install 的大头是 OpenSSL / curl 的首次源码构建（15–30 分钟）。两腿
@@ -143,3 +163,9 @@ FetchContent 版本一致（libuv 1.53.0 / simdjson 3.13.0 / xxhash 0.8.4），
   此前形态：libuv/simdjson/xxhash/quickjs 全走 src/thinking 的
   FetchContent（GIT_TAG 钉版），scintilla/ghostty-vt 为 vendor 源码树
   （git 历史可查）。
+- 2026-12（vcpkg sibling MR）：checkout 安放位从 `~/.steer-tools/vcpkg`
+  迁主仓根平级 `<主仓名>.vcpkg`（拓扑约定而非全局常量）；三处消费方
+  （setup 脚本 / bundle 管线 / 根 CMakeLists）统一解析顺序 env → 规范位，
+  用户侧零 export。此前形态：安装位硬编码 `$HOME/.steer-tools/vcpkg`，
+  pipeline 硬门槛要求手工 export VCPKG_ROOT，CMakePresets 的
+  toolchainFile 依赖 `$env{VCPKG_ROOT}` 展开（env 缺失即 configure 失败）。
