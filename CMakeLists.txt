@@ -20,8 +20,7 @@ if(NOT DEFINED VCPKG_TOOLCHAIN)
         "  sh script/setup-qt.sh           # Qt 官方二进制 6.12.1（含 qt5compat）\n"
         "  export QT_ROOT_DIR=...          # 取上一条脚本末尾打印的值\n"
         "然后以 cmake --preset macos|linux|windows configure。\n"
-        "若是有既有 build/ 的旧工程（本改造前 configure 的）：先删掉 build/ 再按\n"
-        "上面重配——CMake 不支持在既有 cache 上切换工具链。"
+        "既有 build/ 请先删除再重配（CMake 不支持在原 cache 上切工具链）。\n"
         "政策与台账见 docs/dependency-management.md。")
 elseif(STEER_PRESET_CONFIGURE AND NOT DEFINED ENV{QT_ROOT_DIR})
     # preset 是受管 configure 入口，它承诺 QT_ROOT_DIR 提供 Qt 官方二进制前缀。
