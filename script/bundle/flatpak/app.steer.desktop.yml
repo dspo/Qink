@@ -1,0 +1,104 @@
+# Steer 的 flatpak 打包清单（script/bundle-flatpak 管线的沙箱侧心脏）。
+#
+# 架构（与 macOS 前端 script/bundle 的对位关系）：
+#   * Qt 不用 runtime 自带（org.kde.Platform 6.11 = Qt 6.11，低于本仓 CMake 下限
+#     6.12）：管线把 aqt 安装的 Qt 6.12.0 官方二进制整树放进 staging，本清单的
+#     qt 模块按运行期所需子树布进 /app，应用在沙箱内以 CMAKE_PREFIX_PATH=/app
+#     对 Qt 6.12 构建（沙箱内编译保证 glibc 与 runtime 一致——宿主 F45 glibc
+#     2.44 > runtime 2.42，宿主编译产物在 runtime 里会撞符号版本）。
+#   * bun 不在 Sdk 里：管线把 bun 二进制放进 staging，bun 模块装进沙箱
+#     /usr/local/bin（只服务沙箱内 cmake 的 manifest 聚合与 vite 构建，不进 /app）。
+#   * node_modules / pi-harness/dist 由管线在宿主构建源树内先行就位（frozen
+#     lockfile / bun compile），dir source 以 symlink 方式进沙箱，构建直读。
+#   * 版本事实源走 staging/VERSION（--git-tag 模式 = tag 本身），cmake 步注入
+#     STEER_VERSION_OVERRIDE，与 bundle-mac 同一单一出处纪律。
+#
+# 相对路径锚定本文件所在目录（script/bundle/flatpak/）：../../.. = 构建源根。
+id: app.steer.desktop
+runtime: org.kde.Platform
+runtime-version: "6.11"
+sdk: org.kde.Sdk
+command: Steer
+finish-args:
+  # 图形：X11 + Wayland 双栈，GL 走 dri
+  - --share=ipc
+  - --socket=x11
+  - --socket=wayland
+  - --device=dri
+  # 应用本体需要网络（agent 会话、web sheet、sidecar LLM 通道）
+  - --share=network
+  # 工作台应用：工作区/项目目录直接读 home（NativeFolderPicker 的 portal 降级链
+  # 是增强而非前置条件，桌面集成见 CMakeLists NativeFolderPicker 注释）
+  - --filesystem=home
+  # 目录选择 portal（Linux 分册 xdg-desktop-portal 路径）与托盘（Qt.labs.platform
+  # StatusNotifierItem 需要注册到宿主 watcher）
+  - --talk-name=org.freedesktop.portal.*
+  - --talk-name=org.kde.StatusNotifierWatcher
+  # WebEngine 的 Chromium 沙箱要在沙箱内再建用户命名空间——flatpak 沙箱默认禁止；
+  # KDE 6.11 runtime 不带 zypak（只随 WebView 扩展分发，本项目自带 Qt 6.12
+  # WebEngine，不装 runtime 的 WebView）。关闭 Chromium 自沙箱，外层 flatpak
+  # 沙箱仍在（文档级权衡：渲染进程失去双层隔离，直到我们引入 zypak 或 runtime
+  # 未来直接带）。
+  - --env=QTWEBENGINE_DISABLE_SANDBOX=1
+modules:
+  # ---- bun：只进构建沙箱，不进 /app 产物 ----
+  - name: bun
+    buildsystem: simple
+    build-commands:
+      - install -m 0755 staging/bun /usr/local/bin/bun
+    sources:
+      - type: dir
+        path: ../../../build-bundle-flatpak/staging
+        dest: staging
+  # ---- Qt 6.12.0 布署：运行期所需子树进 /app（aqt 官方二进制，RHEL 9.6 构建，
+  #      glibc 基线 2.34，远低于 runtime 2.42）----
+  - name: qt
+    buildsystem: simple
+    build-commands:
+      # 库：只取顶层 .so*（cmake/pkgconfig/metatypes/.prl 是构建期文件，不进产物）
+      - mkdir -p /app/lib
+      - |
+        find qt6/lib -maxdepth 1 -name '*.so*' -exec cp -a {} /app/lib/ \;
+      # 插件整树（platforms/imageformats/iconengines/platforminputcontexts/
+      # networkinformation/webview 等运行期按需 dlopen，剪名单不做——体积审计
+      # 在管线审计段兜底，先保正确性）
+      - cp -a qt6/plugins /app/plugins
+      # QML 模块整树（QtQuick/Controls/Shapes/labs/WebEngine/5Compat……应用
+      # 自身 QML 已静态编进二进制，这里只服务 Qt 官方模块的运行期 import）
+      - cp -a qt6/qml /app/qml
+      # WebEngine 运行期三件：helper 进程、icu/资源 pak、locale pak
+      - cp -a qt6/libexec /app/libexec
+      - cp -a qt6/resources /app/resources
+      - mkdir -p /app/translations
+      - cp -a qt6/translations/qtwebengine_locales /app/translations/
+      # qt.conf 指回 /app：官方二进制的编译期内嵌 prefix 是 aqt 安装目录，不覆写
+      # 则插件/libexec/资源都指回不存在的宿主路径
+      - mkdir -p /app/bin
+      - printf '[Paths]\nPrefix=/app\n' > /app/bin/qt.conf
+    sources:
+      - type: dir
+        path: ../../../build-bundle-flatpak/staging/qt6
+        dest: qt6
+  # ---- Steer 本体：沙箱内 cmake + ninja + install ----
+  - name: steer
+    buildsystem: simple
+    build-commands:
+      # staging/cmake-extra-args 由管线按 STEER_CMAKE_EXTRA_ARGS 写入（空白分隔；
+      # 与 mac 前端同契约：argv 数组无 shell，路径禁含空格）。$(cat …) 借 sh -c
+      # 词切分传参，空文件 = 零额外参数。
+      - cmake -S src -B buildflat -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH=/app -DSTEER_VERSION_OVERRIDE="$(cat staging/VERSION)" $(cat staging/cmake-extra-args)
+      - cmake --build buildflat
+      - cmake --install buildflat --prefix /app
+      # sidecar 随包（与 macOS Contents/Helpers 同形布局：PiSessionLink 以
+      # applicationDirPath/../Helpers/zu 解析，/app/bin/../Helpers = /app/Helpers）
+      - mkdir -p /app/Helpers
+      - cp -a src/pi-harness/dist/zu /app/Helpers/zu
+      - cp -a src/pi-harness/dist/photon_rs_bg.wasm /app/Helpers/
+      - cp -a src/pi-harness/dist/skills /app/Helpers/skills
+    sources:
+      - type: dir
+        path: ../../..
+        dest: src
+      - type: dir
+        path: ../../../build-bundle-flatpak/staging
+        dest: staging
