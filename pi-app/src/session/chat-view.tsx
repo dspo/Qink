@@ -73,7 +73,7 @@ function QuietLine(props: { testID: string; glyph: "stop" | "alert"; text: strin
           class="h-5 items-center justify-center rounded-(--radius-small) border border-line px-2 hover:bg-hover active:opacity-70"
           onPress={props.onRetry}
         >
-          <Text class="text-ui-xs text-foreground">{t(K.session.startRetry)}</Text>
+          <Text class="text-ui-xs-half text-foreground">{t(K.session.startRetry)}</Text>
         </View>
       ) : null}
     </View>
@@ -124,7 +124,7 @@ function SessionErrorFace(props: { error: string; id: string }) {
         class="h-7 items-center justify-center rounded-(--radius-control) border border-line px-3 hover:bg-hover active:opacity-70"
         onPress={() => void retrySession(props.id)}
       >
-        <Text class="text-ui-xs text-foreground">{t(K.session.startRetry)}</Text>
+        <Text class="text-ui-xs-half text-foreground">{t(K.session.startRetry)}</Text>
       </View>
     </View>
   );

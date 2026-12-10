@@ -321,9 +321,11 @@ set_source_files_properties(${STEER_ICON_MACOS} PROPERTIES
 # names carry the family prefix so flat distribution dirs never collide.
 set(STEER_TERMINAL_FONT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/theme/assets/fonts/jetbrains-mono")
 set(STEER_GEIST_FONT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/theme/assets/fonts/geist")
+set(STEER_GEIST_MONO_FONT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/theme/assets/fonts/geist-mono")
 set_source_files_properties(
     "${STEER_TERMINAL_FONT_DIR}/JetBrainsMono-OFL.txt"
     "${STEER_GEIST_FONT_DIR}/Geist-OFL.txt"
+    "${STEER_GEIST_MONO_FONT_DIR}/GeistMono-OFL.txt"
     PROPERTIES MACOSX_PACKAGE_LOCATION "Resources")
 
 # ---- steer-terminal：集成终端静态库（复杂度隔离施工第四项）----
@@ -407,6 +409,7 @@ qt_add_executable(Steer
     # bundle Resources; qrc + Unix install cover the other forms)
     "${STEER_TERMINAL_FONT_DIR}/JetBrainsMono-OFL.txt"
     "${STEER_GEIST_FONT_DIR}/Geist-OFL.txt"
+    "${STEER_GEIST_MONO_FONT_DIR}/GeistMono-OFL.txt"
 )
 
 # Linux：可执行文件 build/Steer 与本模块默认输出目录 build/Steer/ 同路撞车
@@ -942,12 +945,18 @@ qt_add_resources(Steer "terminal-fonts"
     FILES ${STEER_TERMINAL_FONT_FILES}
 )
 
-# Geist (web UI font) ships inside the web dist via css url(); only its OFL
-# text needs a native qrc seat so every distribution form carries the license.
+# Geist / Geist Mono (web UI fonts) ship inside the web dist via css url();
+# only their OFL texts need native qrc seats so every distribution form
+# carries the license (Geist Mono serves the pi-app sheet mono divergence).
 qt_add_resources(Steer "geist-font-license"
     PREFIX "/steer/fonts/geist"
     BASE "${STEER_GEIST_FONT_DIR}"
     FILES "${STEER_GEIST_FONT_DIR}/Geist-OFL.txt"
+)
+qt_add_resources(Steer "geist-mono-font-license"
+    PREFIX "/steer/fonts/geist-mono"
+    BASE "${STEER_GEIST_MONO_FONT_DIR}"
+    FILES "${STEER_GEIST_MONO_FONT_DIR}/GeistMono-OFL.txt"
 )
 
 # ---- 数学内嵌字体（P2）：KaTeX 11 字面（OFL-1.1，TTF name 表实证）----
@@ -1983,6 +1992,8 @@ if(UNIX)
     install(FILES "${STEER_TERMINAL_FONT_DIR}/JetBrainsMono-OFL.txt"
         DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/steer/licenses)
     install(FILES "${STEER_GEIST_FONT_DIR}/Geist-OFL.txt"
+        DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/steer/licenses)
+    install(FILES "${STEER_GEIST_MONO_FONT_DIR}/GeistMono-OFL.txt"
         DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/steer/licenses)
     install(FILES "${STEER_MATH_FONT_DIR}/OFL.txt"
         DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/steer/licenses)

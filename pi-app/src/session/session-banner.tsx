@@ -64,7 +64,7 @@ function BannerSection(props: { label: string; body: string }) {
       <Text class="text-ui-base leading-[18px] text-muted-foreground" style={{ fontFamily: SHEET_FONT }}>
         {props.label}
       </Text>
-      <Text class="text-ui-base leading-[18px] text-faint" style={{ fontFamily: SHEET_FONT, fontWeight: "var(--font-weight-regular)", whiteSpace: "pre-line" }}>
+      <Text class="text-ui-base leading-[18px] text-faint" style={{ fontFamily: SHEET_FONT, fontWeight: "var(--font-weight-light)", whiteSpace: "pre-line" }}>
         {props.body}
       </Text>
     </View>
@@ -94,7 +94,7 @@ function BannerWarningsSection(props: {
         <Text
           testID="banner-warnings-body"
           class="text-ui-base leading-[18px] text-faint"
-          style={{ fontFamily: SHEET_FONT, fontWeight: "var(--font-weight-regular)", whiteSpace: "pre-line" }}
+          style={{ fontFamily: SHEET_FONT, fontWeight: "var(--font-weight-light)", whiteSpace: "pre-line" }}
         >
           {props.warnings
             .map((warning) => (warning.path ? `${warning.path}\n${warning.message}` : warning.message))
@@ -210,7 +210,7 @@ export function SessionBanner(props: { sessionId: string; banner?: () => undefin
                   <BannerWarningsSection sessionId={props.sessionId} editable={editableNow} warnings={warnings} />
                 </If>
                 <If when={bootNow && !bootNow.trusted}>
-                  <Text class="text-ui-base leading-[18px] text-destructive" style={{ fontFamily: SHEET_FONT, fontWeight: "var(--font-weight-regular)" }}>
+                  <Text class="text-ui-base leading-[18px] text-destructive" style={{ fontFamily: SHEET_FONT, fontWeight: "var(--font-weight-light)" }}>
                     {t(K.session.bootUntrusted)}
                   </Text>
                 </If>
@@ -241,7 +241,7 @@ export function SessionBanner(props: { sessionId: string; banner?: () => undefin
                 <BannerSection label={t(K.banner.extensions, { count: extensions().length })} body={extensions().join(" · ")} />
               </If>
               <If when={!bootNow.trusted}>
-                <Text class="text-ui-base leading-[18px] text-destructive" style={{ fontFamily: SHEET_FONT, fontWeight: "var(--font-weight-regular)" }}>
+                <Text class="text-ui-base leading-[18px] text-destructive" style={{ fontFamily: SHEET_FONT, fontWeight: "var(--font-weight-light)" }}>
                   {t(K.session.bootUntrusted)}
                 </Text>
               </If>

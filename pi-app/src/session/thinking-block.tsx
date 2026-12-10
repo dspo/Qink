@@ -74,28 +74,31 @@ export function ThinkingBlock(props: { entry: () => AssistantEntry; streaming: (
                     // 不随块类型跳字号/字重；与 entry-row 的 root 用法一致
                     root: {
                       fontFamily: SHEET_FONT,
-                      fontSize: "var(--text-reading-base)",
-                      lineHeight: "1.6",
+                      fontSize: "var(--text-ui-base)",
+                      lineHeight: "18px",
                       fontStyle: "italic",
-                      fontWeight: "var(--font-weight-regular)",
+                      fontWeight: "var(--font-weight-light)",
                       color: token("muted-foreground"),
                     },
-                    // Fenced code stays upright: slanted mono blocks read
-                    // poorly (R1 browser finding); set on pre so pre>code and
-                    // shiki spans inherit. Inline code keeps italic, rendered
-                    // with the bundled JetBrains Mono true-italic face.
+                    // 围栏代码块回到正体/常规字重：Geist Mono 没有真斜体，基
+                    // 调继承会让整段单等宽代码被合成伪斜体拉斜（评审 R1 真
+                    // 浏览器实测）。设在 pre 上，pre>code 与 shiki 的 span 靠
+                    // 继承跟上；行内 code 是刻意保留的斜体，不走这里
                     codeBlock: { fontStyle: "normal", fontWeight: 400 },
-                    // regular 基调下显式抬到 500，保证加粗对比（评审 R2）
+                    // light 300 基调下 bolder 只映射到 400，几乎看不出加粗（评审
+                    // R2）；抬到 500，与轻基调仍协调
                     strong: { fontWeight: 500 },
-                    // 行内代码与周围的斜体基调协调：保留 mono 区分代码，但
-                    // 继承斜体/regular/同字号，去掉正文级 .md-code 的芯片 chrome
-                    // （背景/边框/上下内边距）——芯片盒会撑破行高、叠压相邻行，
-                    // 0.92em + 正体也会打断行的节奏
+                    // 行内代码转正体（评审 rv_ABZ05P/th_8TZA9V 裁决①）：Geist
+                    // Mono 可变字面没有 italic 轴，v0.1.3 的"真斜体行内 code"
+                    // 依赖的是 JBM Italic.ttf，分叉后已不可得；合成伪斜体正是
+                    // 围栏注释自己判定"读感差"的形态。mono 字族 + code 色 +
+                    // 轻字重已足够区分，与围栏块同一规则；其余去正文级
+                    // .md-code 芯片 chrome 的理由不变（盒高撑破 18px 行高）
                     code: {
                       fontFamily: SHEET_MONO,
                       fontSize: "1em",
-                      fontStyle: "italic",
-                      fontWeight: "var(--font-weight-regular)",
+                      fontStyle: "normal",
+                      fontWeight: "var(--font-weight-light)",
                       color: token("code"),
                       backgroundColor: "transparent",
                       borderWidth: 0,
@@ -124,7 +127,7 @@ export function ThinkingBlock(props: { entry: () => AssistantEntry; streaming: (
             <If when={open()}>
               <Text
                 class="text-ui-base leading-[18px] italic text-muted-foreground"
-                style={{ fontFamily: SHEET_FONT, fontWeight: "var(--font-weight-regular)", flex: 1, minWidth: 0, userSelect: "text" }}
+                style={{ fontFamily: SHEET_FONT, fontWeight: "var(--font-weight-light)", flex: 1, minWidth: 0, userSelect: "text" }}
               >
                 {firstLine() || t(K.session.thinkingCollapsed)}
               </Text>
@@ -134,7 +137,7 @@ export function ThinkingBlock(props: { entry: () => AssistantEntry; streaming: (
                 class="text-ui-base leading-[18px] italic text-muted-foreground"
                 style={{
                   fontFamily: SHEET_FONT,
-                  fontWeight: "var(--font-weight-regular)",
+                  fontWeight: "var(--font-weight-light)",
                   numberOfLines: 1,
                   textOverflow: "ellipsis",
                   flex: 1,

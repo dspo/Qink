@@ -279,7 +279,7 @@ export function AskCard(props: { sessionId: string }) {
           </View>
         </If>
         <View class="min-w-0 flex-1">
-          <Text class="text-ui-sm font-medium text-foreground">{option.label}</Text>
+          <Text class="text-ui-sm-half font-medium text-foreground">{option.label}</Text>
           <If when={!!option.recommendedReason}>
             <Text
               testID={`ask-recommended-${optionIndex}`}
@@ -291,7 +291,7 @@ export function AskCard(props: { sessionId: string }) {
             </Text>
           </If>
           <If when={option.description.length > 0}>
-            <Text class="text-ui-xs text-muted-foreground" style={{ marginLeft: 6 }}>
+            <Text class="text-ui-xs-half text-muted-foreground" style={{ marginLeft: 6 }}>
               {option.description}
             </Text>
           </If>
@@ -430,7 +430,7 @@ export function AskCard(props: { sessionId: string }) {
             </View>
           </If>
         </View>
-        <Text class="text-ui-sm text-foreground">{question()?.question}</Text>
+        <Text class="text-ui-sm-half text-foreground">{question()?.question}</Text>
         <View role={multi() ? "group" : "listbox"} class="flex-col gap-1">
           {(question()?.options ?? []).map((option, optionIndex) => renderOptionRow(option, optionIndex))}
           {renderOtherRow()}
@@ -489,7 +489,7 @@ function CardButton(props: { testID: string; label: string; primary?: boolean; d
     >
       <Text
         class={
-          props.primary ? "text-ui-xs font-medium text-primary-foreground" : "text-ui-xs font-medium text-muted-foreground"
+          props.primary ? "text-ui-xs-half font-medium text-primary-foreground" : "text-ui-xs-half font-medium text-muted-foreground"
         }
       >
         {props.label}

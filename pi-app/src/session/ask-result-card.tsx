@@ -177,7 +177,7 @@ export function summaryOf(result: AskResult): string {
 
 // ── 卡体 ────────────────────────────────────────────────────────────────────
 
-const BODY = { fontFamily: SHEET_FONT, fontWeight: "var(--font-weight-regular)" } as const;
+const BODY = { fontFamily: SHEET_FONT, fontWeight: "var(--font-weight-light)" } as const;
 /** 题干、卡名与 discuss 标记：比正文重一档 */
 const MEDIUM = { fontFamily: SHEET_FONT, fontWeight: 500 } as const;
 

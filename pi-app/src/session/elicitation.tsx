@@ -34,8 +34,8 @@ function DialogButton(props: { testID: string; label: string; primary?: boolean;
       <Text
         class={
           props.primary
-            ? "text-ui-xs font-medium text-primary-foreground"
-            : "text-ui-xs font-medium text-foreground"
+            ? "text-ui-xs-half font-medium text-primary-foreground"
+            : "text-ui-xs-half font-medium text-foreground"
         }
       >
         {props.label}

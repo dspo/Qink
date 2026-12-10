@@ -92,10 +92,13 @@ const BODY_GAP = 10;
  * shared constant does not invalidate the block cache.
  */
 const BODY_STYLES: MarkdownStyles = {
-  root: { gap: BODY_GAP, fontSize: "var(--text-reading-base)", lineHeight: "1.6", fontFamily: SHEET_FONT, fontWeight: "var(--font-weight-regular)", color: token("foreground") },
-  heading1: { fontSize: "var(--text-reading-lg)", lineHeight: "20px", fontWeight: "var(--font-weight-semibold)" },
-  heading2: { fontSize: "var(--text-reading-base)", lineHeight: "18px", fontWeight: "var(--font-weight-medium)" },
-  heading3: { fontSize: "var(--text-reading-base)", lineHeight: "18px", fontWeight: "var(--font-weight-medium)" },
+  // 标题字重不在此声明（v0.1.3 同）：h1–h6 随 markdown/src/markdown.css 的
+  // `.md-root h1..h6 { font-weight: 600 }` 兜底——在那边调 h 字重会连带
+  // 漂移这里，改时需两侧同步。
+  root: { gap: BODY_GAP, fontSize: "var(--text-ui-base)", lineHeight: "18px", fontFamily: SHEET_FONT, fontWeight: "var(--font-weight-light)", color: token("foreground") },
+  heading1: { fontSize: "var(--text-md-h1)", lineHeight: "22px" },
+  heading2: { fontSize: "var(--text-reading-base)", lineHeight: "20px" },
+  heading3: { fontSize: "var(--text-ui-base)", lineHeight: "18px" },
   code: { color: token("code"), fontFamily: SHEET_MONO },
   codeBlockCode: { color: token("code"), fontFamily: SHEET_MONO },
   link: { color: token("brand") },
@@ -235,7 +238,7 @@ function UserQuotes(props: { entry: () => Entry & { kind: "user" | "subagent" } 
             <View class="flex min-w-0 flex-1 flex-col" style={{ gap: "var(--space-1)" }}>
               <Text
                 numberOfLines={3}
-                class="break-words whitespace-pre-wrap text-ui-xs leading-[16px]"
+                class="break-words whitespace-pre-wrap text-ui-xs-half leading-[16px]"
                 style={{ fontFamily: SHEET_FONT, color: quote.comment ? token("muted-foreground") : token("foreground") }}
                 tooltip={quote.text}
               >
@@ -244,7 +247,7 @@ function UserQuotes(props: { entry: () => Entry & { kind: "user" | "subagent" } 
               {quote.comment ? (
                 <Text
                   numberOfLines={4}
-                  class="break-words whitespace-pre-wrap text-ui-xs leading-[16px] font-medium text-foreground"
+                  class="break-words whitespace-pre-wrap text-ui-xs-half leading-[16px] font-medium text-foreground"
                   style={{ fontFamily: SHEET_FONT }}
                 >
                   {quote.comment}
@@ -345,15 +348,15 @@ function AssistantRow(props: {
           </View>
         </View>
       </If>
-      {/* Error row shares the body reading register (reading-base/regular); only
-          the color turns red. The icon centers in its 18px line box ((18-10)/2=4). */}
+      {/* Error row shares the body register (ui-base/light); only the color
+          turns red. The icon centers in its 18px line box ((18-10)/2=4). */}
       <If when={!!entry().pi?.error}>
         {() => (
           <View testID="entry-error" class="flex-row items-start gap-1.5 self-start">
             <View style={{ paddingTop: "var(--space-2)" }}>
               <Glyph name="alert" size={10} tint={token("destructive")} />
             </View>
-            <Text class="text-reading-base leading-[18px] text-destructive" style={{ fontFamily: SHEET_FONT, fontWeight: "var(--font-weight-regular)", flex: 1 }}>
+            <Text class="text-ui-base leading-[18px] text-destructive" style={{ fontFamily: SHEET_FONT, fontWeight: "var(--font-weight-light)", flex: 1 }}>
               {entry().pi!.error}
             </Text>
           </View>

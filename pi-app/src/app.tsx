@@ -83,7 +83,7 @@ function BridgeErrorFace(props: { reason: string; onRetry: () => void }) {
         class="h-7 items-center justify-center rounded-(--radius-control) border border-line px-3 hover:bg-hover active:opacity-70"
         onPress={props.onRetry}
       >
-        <Text class="text-ui-xs text-foreground">{t(K.session.startRetry)}</Text>
+        <Text class="text-ui-xs-half text-foreground">{t(K.session.startRetry)}</Text>
       </View>
     </View>
   );

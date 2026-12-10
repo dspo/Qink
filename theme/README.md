@@ -24,23 +24,28 @@
 
 ## 字体资产（assets/fonts/）
 
-全端字体资产唯一存放点（用户拍板：UI 全端 Geist、等宽全端 JetBrains Mono；
-Geist Mono 重复载荷已退役）。`package.json` exports `"./assets/fonts/*"`
-暴露资产子路径，web 端 `@font-face` 以包 url 引用（Vite 解析，固定名进 dist）。
+全端字体资产唯一存放点。sans 面全端 Geist；等宽面分叉：pi-app sheet 用
+Geist Mono（用户拍板恢复 pi-app 自身字体方案，docs/design-language.md §5），
+codespace / QML 壳 / 原生终端统一 JetBrains Mono。`package.json` exports
+`"./assets/fonts/*"` 暴露资产子路径，web 端 `@font-face` 以包 url 引用
+（Vite 解析，固定名进 dist）。
 
 | 目录 | 资产 | 消费面 |
 |---|---|---|
 | `assets/fonts/geist/` | Geist-Variable.woff2 + Geist-OFL.txt + README.md（来源/SHA256） | pi-app / codespace-app 的 `@font-face`（UI 正文） |
-| `assets/fonts/jetbrains-mono/` | Regular/Bold/Italic/BoldItalic 四静态 ttf + JetBrainsMono-OFL.txt + README.md（来源/SHA256） | web `@font-face`（Regular/Bold）；QML app 级 FontLoader（`Steer/Main.qml`，`Theme.monoFont` 由此解析）；原生终端 `TerminalFont.cpp` 经 qrc `/steer/fonts/jetbrains-mono` 注册四字面 |
+| `assets/fonts/geist-mono/` | GeistMono-Variable.woff2 + GeistMono-OFL.txt + README.md（来源/SHA256） | pi-app `@font-face`（sheet 等宽，含行内代码/代码卡） |
+| `assets/fonts/jetbrains-mono/` | Regular/Bold/Italic/BoldItalic 四静态 ttf + JetBrainsMono-OFL.txt + README.md（来源/SHA256） | codespace web `@font-face`；QML app 级 FontLoader（`Steer/Main.qml`，`Theme.monoFont` 由此解析）；原生终端 `TerminalFont.cpp` 经 qrc `/steer/fonts/jetbrains-mono` 注册四字面 |
 
 许可文本带家族前缀名，flat 分发目录（macOS bundle Resources、Unix
-doc/steer/licenses）里互不撞名；CMake 把两份 OFL 收进 bundle/qrc/install，
+doc/steer/licenses）里互不撞名；CMake 把三份 OFL 收进 bundle/qrc/install，
 web dist 只携带字体本体。
 
 ## 维度
 
 颜色（语义/状态/meerkat 吉祥物/git-diff 领域色）、几何（radius 族）、
-字阶（ui 11–14 / reading 15–16，QML 侧 pixelSize 语义）、字重（400/500/600）、
+字阶（ui 10–14 / reading 15–16，含 pi-app sheet 半档 10.5/11.5/12.5 与
+md-h1 17，css-only，QML 暂不消费）、字重（300/400/500/600，300 仅 pi-app
+sheet 消费）、
 间距（space-1..8 = 2/4/8/12/16/24/32/48）、海拔（elevation-1/2/3 box-shadow
 串，QML 暂不消费）、动效（120/180/260ms + enter/exit easing）。
 

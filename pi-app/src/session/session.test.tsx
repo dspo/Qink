@@ -171,23 +171,23 @@ describe("转录行", () => {
     expect(bodies.some((body) => body.textContent?.includes("正在出词"))).toBe(true);
   });
 
-  test("错误行字体与正文同套（仅颜色红）：reading-base/18/regular 对齐正文 Markdown root", async () => {
+  test("错误行字体与正文同套（仅颜色红）：ui-base/18/light 对齐正文 Markdown root", async () => {
     const { page } = await mountLoaded("问题", "答复", false, { stopReason: "error", errorMessage: "Connection error." });
     const row = page.getByTestId("entry-error");
     expect(row.textContent).toContain("Connection error.");
     const text = row.querySelector("span")!;
-    expect(text.className).toContain("text-reading-base");
+    expect(text.className).toContain("text-ui-base");
     expect(text.className).toContain("leading-[18px]");
     expect(text.className).toContain("text-destructive");
-    expect(text.style.fontWeight).toBe("var(--font-weight-regular)");
+    expect(text.style.fontWeight).toBe("var(--font-weight-light)");
     expect(text.style.fontFamily).toBe("var(--sheet-font)");
     // 图标在 18px 行盒里垂直居中（(18-10)/2=4 → --space-2）
     expect(row.querySelector("div")!.style.paddingTop).toBe("var(--space-2)");
     // 正文侧钉同一组值：两边漂移任一侧都会红
     const root = page.getByTestId("assistant-markdown").querySelector<HTMLElement>(".md-root")!;
-    expect(root.style.fontSize).toBe("var(--text-reading-base)");
-    expect(root.style.lineHeight).toBe("1.6");
-    expect(root.style.fontWeight).toBe("var(--font-weight-regular)");
+    expect(root.style.fontSize).toBe("var(--text-ui-base)");
+    expect(root.style.lineHeight).toBe("18px");
+    expect(root.style.fontWeight).toBe("var(--font-weight-light)");
   });
 });
 
@@ -592,7 +592,7 @@ describe("会话横幅与加载面", () => {
     expect(hint.className).toContain("text-ui-base");
     expect(hint.className).toContain("leading-[18px]");
     expect(hint.className).toContain("text-destructive");
-    expect(hint.style.fontWeight).toBe("var(--font-weight-regular)");
+    expect(hint.style.fontWeight).toBe("var(--font-weight-light)");
   });
 
   test("加载面是像素猫鼬的 HistoryLoading（从未装载：装载中标题，无播报清单）", async () => {
@@ -703,7 +703,7 @@ describe("会话横幅与加载面", () => {
     expect(hint.className).toContain("text-ui-base");
     expect(hint.className).toContain("leading-[18px]");
     expect(hint.className).toContain("text-destructive");
-    expect(hint.style.fontWeight).toBe("var(--font-weight-regular)");
+    expect(hint.style.fontWeight).toBe("var(--font-weight-light)");
   });
 });
 
@@ -873,10 +873,10 @@ describe("思考正文的排版", () => {
     const root = body.querySelector(".md-root");
     expect(root).not.toBeNull();
     // 基调在根部：紧列表的 li 不包 p，只能靠根级继承
-    expect(inline(root!)).toContain("font-size:var(--text-reading-base)");
-    expect(inline(root!)).toContain("line-height:1.6");
+    expect(inline(root!)).toContain("font-size:var(--text-ui-base)");
+    expect(inline(root!)).toContain("line-height:18px");
     expect(inline(root!)).toContain("font-style:italic");
-    expect(inline(root!)).toContain("font-weight:var(--font-weight-regular)");
+    expect(inline(root!)).toContain("font-weight:var(--font-weight-light)");
     const items = Array.from(body.querySelectorAll("li"));
     expect(items.length).toBe(2);
     for (const item of items) {
@@ -884,8 +884,8 @@ describe("思考正文的排版", () => {
       expect(inline(item)).not.toContain("font-size");
       expect(inline(item)).not.toContain("font-style");
     }
-    // Fenced code stays upright/regular: slanted mono blocks read poorly;
-    // inline code italic uses the bundled true-italic face.
+    // Fenced 与行内 code 同一规则：Geist Mono 无 italic 字面，一律正体
+    // （rv_ABZ05P/th_8TZA9V 裁决①，拒绝合成伪斜体）
     const pre = body.querySelector("pre");
     expect(pre).not.toBeNull();
     expect(inline(pre!)).toContain("font-style:normal");

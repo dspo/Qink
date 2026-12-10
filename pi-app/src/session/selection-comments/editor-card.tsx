@@ -148,7 +148,7 @@ export function SelectionCommentEditorCard(props: SelectionCommentEditorCardProp
         // Esc 取消在卡容器的 document 捕获道（见上），不在此处。
         submitBehavior="submit"
         onSubmit={() => props.onSave(value.trim())}
-        class="w-full rounded-(--radius-small) border bg-background text-ui-sm leading-[18px] text-foreground"
+        class="w-full rounded-(--radius-small) border bg-background text-ui-sm-half leading-[18px] text-foreground"
         style={{ borderColor: token("line"), padding: "var(--space-3) var(--space-4)", minHeight: 44, maxHeight: 120, overflowY: "auto", placeholderColor: token("faint") }}
         onChange={(event) => setValue(event.value)}
       />

@@ -29,13 +29,15 @@ primitives（tokens.ts 内原始值，唯一允许 hex 处）
   → domain（git-*/diff-*、meerkat-*、sheetsQuad*、graph-lane*、file-icon 品牌色、agent 色相）
 ```
 
-- 字阶：`ui-2xs 10 / ui-xs 11 / ui-sm 12 / ui-base 13 / ui-lg 14 / reading-base 15 / reading-lg 16`；
-  字重 `regular 400 / medium 500 / semibold 600`（KaTeX 粗体 700 是排版参数，例外保留）。
+- 字阶：`ui-2xs 10 / ui-xs 11 / ui-sm 12 / ui-base 13 / ui-lg 14 / reading-base 15 / reading-lg 16`，
+  另有 pi-app sheet 半档（css-only，QML 暂不消费）：`ui-2xs-half 10.5 / ui-xs-half 11.5 / ui-sm-half 12.5`、
+  `md-h1 17`；字重 `light 300（仅 pi-app sheet） / regular 400 / medium 500 / semibold 600`
+  （KaTeX 粗体 700 是排版参数，例外保留）。
   字阶映射规则：同值直取，其余最近档、tie 取小；9/10 → ui-2xs；chrome 标题 15/16 → ui-lg。
 - 决策记录（归档裁决）：chrome 标题 15/16 → uiLg(14) 共七处——ConfirmDialog、TerminationDialog、
   ProjectDialog、PlaceholderSheet、RestoreGateSheet、TerminalSheet（GPU 提示）、AboutContent。
-  阅读语域只锁转录/markdown 正文（reading-base 15 起），对话框/页签/关于页标题属 chrome，
-  紧凑档收口，不为标题单独开字阶。
+  阅读语域只锁转录/markdown 正文（reading-base 15 起；pi-app sheet 转录语域按 §5 分叉取 ui-base 13/18px/light 300），
+  对话框/页签/关于页标题属 chrome，紧凑档收口，不为标题单独开字阶。
 - 间距十档：`2/4/6/8/10/12/16/24/32/48`。映射规则：同值直取，其余最近档、tie 取小；
   像素调谐几何（页签药丸/轨道、分隔柄、红绿灯避让等）保留字面量并注 `tuned`。
 - 圆角：`small 4 / control 8 / row 10 / card 12 / canvas 14 / full 999`；真圆/药丸一律 full。
@@ -69,6 +71,7 @@ codespace 文件型形状区分度由 braces/text/hash/markup/sliders/image 恢�
 ## 5. 字体与可达性
 
 - UI 全端 Geist（OFL 随包）；等宽统一 JetBrains Mono（OFL，终端已随包）——资产单源收口见交付清理。
+- **分叉（用户拍板）**：pi-app sheet 等宽恢复 Geist Mono（可变 woff2，`theme/assets/fonts/geist-mono/`），正文/思考基调恢复 sheet 密度（ui-base 13px/18px、light 300，含 sheet 半档 10.5/11.5/12.5 与 md-h1 17）；codespace 与 QML 壳维持 JetBrains Mono 与阅读语域 15/400/1.6。落地方式：等宽经 `ui/theme.css` 的 `:root` 覆盖 `--sheet-font-mono`（不改共享 token 值）；密度档以**新增 css-only token** 进 `@steer/theme`（仅追加、不改既有令牌，QML 侧暂不消费，alignment 测试照常钉字节）——不用同名覆盖（`--accent 别名遮蔽`教训）。共用组件面（@steer/ui dropdown 等）保持统一档，不随 pi-app 分叉。
 - 焦点环全端 `2px primary + offset 2`（WCAG ≥3:1；浅色 ring 淡紫对比不足，退役为焦点色）。
   豁免口径：输入类控件（TextField/ComboBox/SpinBox 等）焦点指示 = 1px border 色交换（primary），
   外环会与原 border 叠双框，鼠标点击出焦点指示是惯例；按钮/菜单类 = 2px primary 外环 offset 2

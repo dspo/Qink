@@ -543,7 +543,7 @@ function SubagentPopover(props: { sessionId: string; name: string; override?: Su
       <Text class="text-ui-sm font-semibold text-foreground" style={{ fontFamily: SHEET_FONT }}>
         {t(K.session.loadout.popoverTitle, { name: props.name })}
       </Text>
-      <Text class="mt-1.5 mb-0.5 text-ui-2xs text-faint" style={{ fontFamily: SHEET_FONT }}>
+      <Text class="mt-1.5 mb-0.5 text-ui-2xs-half text-faint" style={{ fontFamily: SHEET_FONT }}>
         {t(K.session.loadout.model)}
       </Text>
       <input
@@ -586,7 +586,7 @@ function SubagentPopover(props: { sessionId: string; name: string; override?: Su
               >
                 <span
                   className="min-w-0 flex-1"
-                  style={{ fontFamily: SHEET_FONT, fontSize: "var(--text-ui-xs)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
+                  style={{ fontFamily: SHEET_FONT, fontSize: "var(--text-ui-xs-half)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
                 >
                   {option.label}
                 </span>
@@ -603,7 +603,7 @@ function SubagentPopover(props: { sessionId: string; name: string; override?: Su
           </div>
         ) : null}
       </div>
-      <Text class="mt-1.5 mb-0.5 text-ui-2xs text-faint" style={{ fontFamily: SHEET_FONT }}>
+      <Text class="mt-1.5 mb-0.5 text-ui-2xs-half text-faint" style={{ fontFamily: SHEET_FONT }}>
         {t(K.session.loadout.effort)}
       </Text>
       <select

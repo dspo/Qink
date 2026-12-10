@@ -40,8 +40,8 @@ function toggle(id: string): void {
   expanded.value = { ...expanded.value, [id]: !isOpen(id) };
 }
 
-/** Tool output: mono at ui-base/18, regular weight (300 is retired app-wide). */
-const CONTENT = { fontFamily: SHEET_MONO, fontSize: "var(--text-ui-base)", lineHeight: "18px", fontWeight: "var(--font-weight-regular)" } as const;
+/** Tool output: Geist Mono 正体、ui-base/18px、light 300 基调（与 thinking/entry-row 同套）. */
+const CONTENT = { fontFamily: SHEET_MONO, fontSize: "var(--text-ui-base)", lineHeight: "18px", fontWeight: "var(--font-weight-light)" } as const;
 /** 页脚/meta：比正文小一档 */
 const META = { fontFamily: SHEET_MONO, fontSize: "var(--text-ui-xs)", lineHeight: "14px", fontWeight: 400 } as const;
 

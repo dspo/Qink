@@ -88,6 +88,12 @@
   --text-ui-lg: 14px;
   --text-reading-base: 15px;
   --text-reading-lg: 16px;
+  --text-ui-2xs-half: 10.5px;
+  --text-ui-xs-half: 11.5px;
+  --text-ui-sm-half: 12.5px;
+  --text-md-h1: 17px;
+  /* pi-app sheet 正文基调（thinking/md light 300） */
+  --font-weight-light: 300;
   --font-weight-regular: 400;
   --font-weight-medium: 500;
   --font-weight-semibold: 600;

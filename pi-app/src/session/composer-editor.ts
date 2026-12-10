@@ -407,7 +407,7 @@ const composerTheme = EditorView.theme({
   ".cm-completionLabel": {
     flex: "0 0 auto",
     fontFamily: "var(--sheet-font-mono)",
-    fontSize: "var(--text-ui-sm)",
+    fontSize: "var(--text-ui-sm-half)",
   },
   ".cm-completionMatchedText": { color: token("brand"), fontWeight: "600", textDecoration: "none" },
   ".cm-completionDetail": {
@@ -446,7 +446,7 @@ const composerTheme = EditorView.theme({
   },
   ".steer-cmd-info-title": {
     fontFamily: "var(--sheet-font-mono)",
-    fontSize: "var(--text-ui-sm)",
+    fontSize: "var(--text-ui-sm-half)",
     fontWeight: "600",
     color: token("popover-foreground"),
   },

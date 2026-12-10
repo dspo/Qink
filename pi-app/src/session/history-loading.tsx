@@ -337,17 +337,17 @@ function BootChecklist() {
       {/* 已加载内容：技能与扩展的名单照 Pi TUI 的启动横幅输出（dim 小字换行，
           字号/字族跟正文块同一套）。只在有内容时渲染，名单超长由换行自然收纳 */}
       <If when={!!resources && skills.length > 0}>
-        <Text class="text-ui-base leading-[18px] text-faint" style={{ fontFamily: SHEET_FONT, fontWeight: "var(--font-weight-regular)" }}>
+        <Text class="text-ui-base leading-[18px] text-faint" style={{ fontFamily: SHEET_FONT, fontWeight: "var(--font-weight-light)" }}>
           {skills.join(" · ")}
         </Text>
       </If>
       <If when={!!resources && extensions.length > 0}>
-        <Text class="text-ui-base leading-[18px] text-faint" style={{ fontFamily: SHEET_FONT, fontWeight: "var(--font-weight-regular)" }}>
+        <Text class="text-ui-base leading-[18px] text-faint" style={{ fontFamily: SHEET_FONT, fontWeight: "var(--font-weight-light)" }}>
           {extensions.join(" · ")}
         </Text>
       </If>
       <If when={!!resources && !resources.trusted}>
-        <Text class="text-ui-base leading-[18px] text-destructive" style={{ fontFamily: SHEET_FONT, fontWeight: "var(--font-weight-regular)" }}>
+        <Text class="text-ui-base leading-[18px] text-destructive" style={{ fontFamily: SHEET_FONT, fontWeight: "var(--font-weight-light)" }}>
           {t(K.session.bootUntrusted)}
         </Text>
       </If>

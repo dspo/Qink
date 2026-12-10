@@ -264,7 +264,7 @@ function PlanItemRow(props: { sessionId: string; todo: Todo; onPromote?: () => v
           class="h-6 items-center justify-center rounded-(--radius-control) border border-line px-2 hover:bg-hover active:opacity-70"
           onPress={props.onPromote}
         >
-          <Text class="text-ui-2xs text-muted-foreground">{t(K.plan.promote)}</Text>
+          <Text class="text-ui-2xs-half text-muted-foreground">{t(K.plan.promote)}</Text>
         </View>
       </If>
       <View
@@ -351,7 +351,7 @@ function SubPlanBody(props: { run: SubagentRun; now: number; openSheet: OpenShee
         <NoPlanLine run={props.run} now={props.now} openSheet={props.openSheet} />
       </If>
       <If when={loose.length > 0}>
-        <Text class="px-3 pb-0.5 pt-1.5 text-ui-2xs text-faint">{t(K.plan.loose)}</Text>
+        <Text class="px-3 pb-0.5 pt-1.5 text-ui-2xs-half text-faint">{t(K.plan.loose)}</Text>
         {loose.map((todo) => (
           <ReadOnlyItem key={todo.id} runId={runId} todo={todo} />
         ))}
@@ -395,7 +395,7 @@ function MainPlanTodos(props: { sessionId: string; plan: TodoFile; indented: boo
       style={props.indented ? { gap: "var(--space-1)", ...TREE_INDENT } : { gap: "var(--space-1)" }}
     >
       <If when={props.plan.todos.length > 0}>
-        <Text class="px-3 pb-0.5 pt-1.5 text-ui-2xs text-faint">{t(K.plan.loose)}</Text>
+        <Text class="px-3 pb-0.5 pt-1.5 text-ui-2xs-half text-faint">{t(K.plan.loose)}</Text>
         {props.plan.todos.map((todo) => (
           <PlanItemRow
             key={todo.id}
@@ -463,7 +463,7 @@ function GroupHeader(props: {
           {props.excerpt}
         </Text>
         <If when={!!props.verdict && props.status === "settled"}>
-          <Text testID={`agent-verdict-${props.groupKey}`} class="flex-none text-ui-2xs text-faint" numberOfLines={1}>
+          <Text testID={`agent-verdict-${props.groupKey}`} class="flex-none text-ui-2xs-half text-faint" numberOfLines={1}>
             {props.verdict}
           </Text>
         </If>
@@ -707,7 +707,7 @@ export function AgentPlanSection(props: {
         actions={
           <View class="flex-none flex-row items-center gap-1.5">
             <If when={record()?.enabled === false && hasPlanItems}>
-              <Text testID="plan-banner-disabled" class="text-ui-2xs text-faint" style={{ flex: "none" }}>
+              <Text testID="plan-banner-disabled" class="text-ui-2xs-half text-faint" style={{ flex: "none" }}>
                 {t(K.plan.disabled)}
               </Text>
             </If>
@@ -753,14 +753,14 @@ export function AgentPlanSection(props: {
         body={
           <>
             <If when={!!subRecord()?.error}>
-              <Text testID="subagent-op-failed" class="px-3 pt-1.5 text-ui-2xs text-faint">
+              <Text testID="subagent-op-failed" class="px-3 pt-1.5 text-ui-2xs-half text-faint">
                 {t(K.subagents.opFailed, { reason: subRecord()?.error ?? "" })}
               </Text>
             </If>
             {/* 空态能力守恒：节开着两清单全空 → 一句安静话（添加/派发形仍在底栏） */}
             <If when={bothEmpty}>
               <View testID="agent-plan-empty" class="items-center justify-center px-3 py-6">
-                <Text class="text-center text-ui-xs leading-[17px] text-muted-foreground">
+                <Text class="text-center text-ui-xs-half leading-[17px] text-muted-foreground">
                   {failure() ?? t(K.agentPlan.empty)}
                 </Text>
               </View>
@@ -789,7 +789,7 @@ export function AgentPlanSection(props: {
                   />
                 </If>
                 <If when={!!failure()}>
-                  <Text testID="plan-op-failed" class="px-3 pb-1.5 text-ui-2xs text-faint">
+                  <Text testID="plan-op-failed" class="px-3 pb-1.5 text-ui-2xs-half text-faint">
                     {t(K.plan.opFailed, { reason: failure() ?? "" })}
                   </Text>
                 </If>

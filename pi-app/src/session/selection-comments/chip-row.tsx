@@ -43,11 +43,11 @@ function SelectionChip(props: { sessionId: string; item: SelectionCommentItem; i
     >
       <NumberBadge value={index + 1} variant={annotationVariantOf(comment)} />
       <View class="min-w-0 flex-1 flex-col" style={{ gap: "var(--space-1)" }}>
-        <Text numberOfLines={2} class="break-words whitespace-pre-wrap text-ui-xs leading-[16px]" style={{ color: comment ? token("muted-foreground") : token("foreground") }} tooltip={item.text}>
+        <Text numberOfLines={2} class="break-words whitespace-pre-wrap text-ui-xs-half leading-[16px]" style={{ color: comment ? token("muted-foreground") : token("foreground") }} tooltip={item.text}>
           {item.text}
         </Text>
         {comment ? (
-          <Text numberOfLines={3} testID={`selection-chip-comment-${index + 1}`} class="break-words whitespace-pre-wrap text-ui-xs leading-[16px] font-medium text-foreground">
+          <Text numberOfLines={3} testID={`selection-chip-comment-${index + 1}`} class="break-words whitespace-pre-wrap text-ui-xs-half leading-[16px] font-medium text-foreground">
             {comment}
           </Text>
         ) : (

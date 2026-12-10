@@ -20,10 +20,9 @@
 @import "@steer/theme/theme.css";
 
 /* Bundled faces, single-sourced from @steer/theme/assets/fonts (SIL OFL 1.1,
- * license text alongside each family). Geist variable covers the declared
- * weight range; JetBrains Mono ships static Regular/Bold/Italic (true italic
- * for inline code; BoldItalic stays native-terminal-only). Bare package urls
- * resolve through Vite in dev and emit fixed-name assets into the qrc dist. */
+ * license text alongside each family). Geist / Geist Mono variable faces
+ * cover the declared weight range. Bare package urls resolve through Vite in
+ * dev and emit fixed-name assets into the qrc dist. */
 @font-face {
   font-family: "Geist";
   src: url("@steer/theme/assets/fonts/geist/Geist-Variable.woff2") format("woff2");
@@ -32,25 +31,19 @@
   font-display: swap;
 }
 @font-face {
-  font-family: "JetBrains Mono";
-  src: url("@steer/theme/assets/fonts/jetbrains-mono/JetBrainsMono-Regular.ttf") format("truetype");
-  font-weight: 400;
+  font-family: "Geist Mono";
+  src: url("@steer/theme/assets/fonts/geist-mono/GeistMono-Variable.woff2") format("woff2");
+  font-weight: 100 900;
   font-style: normal;
   font-display: swap;
 }
-@font-face {
-  font-family: "JetBrains Mono";
-  src: url("@steer/theme/assets/fonts/jetbrains-mono/JetBrainsMono-Bold.ttf") format("truetype");
-  font-weight: 700;
-  font-style: normal;
-  font-display: swap;
-}
-@font-face {
-  font-family: "JetBrains Mono";
-  src: url("@steer/theme/assets/fonts/jetbrains-mono/JetBrainsMono-Italic.ttf") format("truetype");
-  font-weight: 400;
-  font-style: italic;
-  font-display: swap;
+
+/* sheet 等宽分叉（用户拍板，恢复 pi-app 自身字体方案）：sheet 内容等宽用
+ * Geist Mono；codespace / QML 壳维持 @steer/theme 共享 token 的 JetBrains
+ * Mono（终端字体链亦为 JBM），本覆盖仅作用于 pi-app 页面。 */
+:root {
+  --sheet-font-mono: "Geist Mono", ui-monospace, Menlo, Consolas,
+    "Liberation Mono", monospace;
 }
 
 /* DOM-primitive defaults live in the base layer: Tailwind's utilities layer
@@ -155,7 +148,8 @@
   --font-sheet: var(--sheet-font);
   --font-sheet-mono: var(--sheet-font-mono);
 
-  /* fontSize namespace: text-ui-2xs … text-reading-lg utilities */
+  /* fontSize namespace: text-ui-2xs … text-reading-lg（含 pi-app sheet
+   * 半档与 md-h1 恢复档）utilities */
   --text-ui-2xs: var(--text-ui-2xs);
   --text-ui-xs: var(--text-ui-xs);
   --text-ui-sm: var(--text-ui-sm);
@@ -163,6 +157,13 @@
   --text-ui-lg: var(--text-ui-lg);
   --text-reading-base: var(--text-reading-base);
   --text-reading-lg: var(--text-reading-lg);
+  --text-ui-2xs-half: var(--text-ui-2xs-half);
+  --text-ui-xs-half: var(--text-ui-xs-half);
+  --text-ui-sm-half: var(--text-ui-sm-half);
+  --text-md-h1: var(--text-md-h1);
+  /* font-weight-light 不进命名空间映射：消费点全部直接读 :root 的真值
+   * （rv_ABZ05P/th_VYXPP5——同名自引用在 Tailwind 内置 font-light 键下
+   * 是个顺序陷阱），这里也不需要 font-light 工具类。 */
 
   /* borderRadius namespace: rounded-small / rounded-control / rounded-card /
    * rounded-full utilities (the rounded-(--radius-*) shorthand also works) */

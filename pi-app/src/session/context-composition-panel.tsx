@@ -181,7 +181,7 @@ export function ContextCompositionPanel(props: { sessionId: string }) {
   if (!data || !supported) {
     return (
       <View testID="context-composition" class="gap-2 p-3">
-        <Text testID="context-composition-empty" class="text-ui-xs leading-[16px] text-faint">
+        <Text testID="context-composition-empty" class="text-ui-xs-half leading-[16px] text-faint">
           {t(K.session.context.unsupported)}
         </Text>
       </View>

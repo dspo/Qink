@@ -32,7 +32,9 @@ tree-sitter-go                   v0.25.0   MIT              https://github.com/t
 tree-sitter-markdown             v0.5.4    MIT              https://github.com/tree-sitter-grammars/tree-sitter-markdown/archive/refs/tags/v0.5.4.tar.gz
 tree-sitter-typescript (+tsx)    v0.23.2   MIT              https://github.com/tree-sitter/tree-sitter-typescript/archive/refs/tags/v0.23.2.tar.gz
 libghostty-vt (vendored 预编译)  1.0.x     MIT              third_party/ghostty-vt/README.md
-JetBrains Mono (mono + 终端)     v2.304    OFL-1.1          theme/assets/fonts/jetbrains-mono/JetBrainsMono-OFL.txt
+JetBrains Mono (codespace/QML 壳/终端) v2.304 OFL-1.1      theme/assets/fonts/jetbrains-mono/JetBrainsMono-OFL.txt
+Geist (web UI 正文)              variable  OFL-1.1          theme/assets/fonts/geist/Geist-OFL.txt
+Geist Mono (pi-app sheet 等宽)   variable  OFL-1.1          theme/assets/fonts/geist-mono/GeistMono-OFL.txt
 
 # 例外披露：tree-sitter 核心内嵌 Unicode 表 = Unicode-DFS-2016（宽松许可，
 # 非 copyleft，不触 GPL 红线）。核对入口：任一语法库 parser.c 头部

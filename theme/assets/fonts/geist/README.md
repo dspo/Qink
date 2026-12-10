@@ -4,6 +4,8 @@
 资产唯一存放点（`@steer/theme`），消费面：pi-app / codespace-app 的
 `@font-face` 经包 url 引用可变 woff2，Vite 以固定名进 dist。QML 壳不加载
 Geist（壳 UI 走系统字体，web 页面字体不依赖宿主注册）。
+pi-app 等宽分叉 Geist Mono 见 `../geist-mono/README.md`；其余等宽消费面
+（codespace、QML 壳、终端）统一 JetBrains Mono（`../jetbrains-mono/`）。
 
 ## 来源与许可
 
