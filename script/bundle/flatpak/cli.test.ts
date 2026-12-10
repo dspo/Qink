@@ -16,7 +16,6 @@ describe("parseArgs", () => {
       expect(r.config.bundle).toBe("/repo/dist/Steer.flatpak");
       expect(r.config.buildDir).toBe("/repo/build-bundle-flatpak");
       expect(r.config.logDir).toBe("/repo/build-bundle-flatpak/logs");
-      expect(r.config.manifest).toBe("/repo/script/bundle/flatpak/app.steer.desktop.yml");
       expect(APP_ID).toBe("app.steer.desktop");
     }
   });

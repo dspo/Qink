@@ -19,6 +19,7 @@
 | [openidea-removal.md](openidea-removal.md) | OpenIDEA 集成全量移除的决策记录：为什么删、实测事实归档、用户自配 IDE MCP 配方 |
 | [subapp-framework.md](subapp-framework.md) | sub-app 框架详设（提案 v3，两轮评审修订待复审）：Surface/Runtime/Capability/Manifest 四概念、宿主 C++ 底座、SDK 边界、设置写者（topLevel 规则）、指标面随消费方交付、迁移序列；评审证据见 [reviews/](reviews/) |
 | [design-language.md](design-language.md) | 全端视觉统一规范：Zu 设计性格、token 三层与单源生成、图标正典裁决、spinner taxonomy、阅读语域与可达性裁决、护栏门禁 |
+| [linux-dev-env.md](linux-dev-env.md) | Linux 开发环境怎么搭：工具链清单与来源、Qt 6.12 WebEngine 的坑、glibc 断层为什么决定打包必须在沙箱内、宿主 dev 构建的 cmake 形态 |
 
 ## 落地位置
 

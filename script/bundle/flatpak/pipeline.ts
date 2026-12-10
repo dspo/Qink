@@ -102,6 +102,16 @@ export async function pipeline(ctx: Ctx): Promise<{ result: string; bundle: stri
   // 产物（cfg.bundle）与日志（cfg.logDir）仍在调用方工作区。
   const root = src.root;
   const appDir = `${cfg.tree}/files`; // flatpak-builder 的 /app 落地目录
+  // staging 锚定构建源根（不是 cfg.staging）：manifest 里 `../../../build-bundle-
+  // flatpak/staging` 相对 manifest 目录解析，tag 模式下 manifest 在临时 worktree
+  // 里，staging 必须同树，否则沙箱读不到。工作区模式两者同值。
+  const stageDir = `${root}/build-bundle-flatpak/staging`;
+  // manifest 同理锚定构建源：tag 树用自己的 manifest（旧 tag 树若无此文件，
+  // 在这里给出明确错误，而不是用调用方的新 manifest 去编旧代码）
+  const manifest = `${root}/script/bundle/flatpak/app.steer.desktop.yml`;
+  if (!existsSync(manifest)) {
+    throw new Error(`flatpak manifest not found in the build source: ${manifest} (tag predates flatpak bundling?)`);
+  }
 
   // ---- [1/6] 预检 --------------------------------------------------------
   r.emit({ t: "phase", index: 1, total: PHASES, title: "Preflight" });
@@ -179,32 +189,32 @@ export async function pipeline(ctx: Ctx): Promise<{ result: string; bundle: stri
   // ---- [3/6] Stage（Qt + bun + 版本事实 → 沙箱可读的 staging）------------
   r.emit({ t: "phase", index: 3, total: PHASES, title: "Stage" });
   rmSync(cfg.buildDir, { recursive: true, force: true });
-  mkdirSync(cfg.staging, { recursive: true });
+  mkdirSync(stageDir, { recursive: true });
   mkdirSync(cfg.logDir, { recursive: true });
   mkdirSync(cfg.outDir, { recursive: true });
   await runner.runFn(
     `stage Qt prefix → staging/qt6 (${dirSizeHuman(qtPrefix)})`,
     "stage_qt",
     (out) => {
-      cpQt(qtPrefix, `${cfg.staging}/qt6`, out);
-      assertUsableQt(`${cfg.staging}/qt6`);
+      cpQt(qtPrefix, `${stageDir}/qt6`, out);
+      assertUsableQt(`${stageDir}/qt6`);
     },
   );
   // bun 二进制只服务沙箱内构建（cmake configure 的 manifest 聚合与 vite 构建），
   // manifest 把它装进沙箱 /usr/local/bin，不进 /app 产物
   const bunBin = (await $`which bun`.text()).trim();
-  await $`cp ${bunBin} ${cfg.staging}/bun && chmod +x ${cfg.staging}/bun`.quiet();
+  await $`cp ${bunBin} ${stageDir}/bun && chmod +x ${stageDir}/bun`.quiet();
   // 版本事实源注入（tag 模式 = tag 本身）：manifest 的 cmake 步按此取值
-  writeFileSync(`${cfg.staging}/VERSION`, src.version);
-  writeFileSync(`${cfg.staging}/cmake-extra-args`, cfg.cmakeExtraArgs);
-  r.emit({ t: "detail", text: `staged: qt6 (${dirSizeHuman(`${cfg.staging}/qt6`)}), bun, VERSION=${src.version}` });
+  writeFileSync(`${stageDir}/VERSION`, src.version);
+  writeFileSync(`${stageDir}/cmake-extra-args`, cfg.cmakeExtraArgs);
+  r.emit({ t: "detail", text: `staged: qt6 (${dirSizeHuman(`${stageDir}/qt6`)}), bun, VERSION=${src.version}` });
 
   // ---- [4/6] Build（flatpak-builder 沙箱内组装 /app）---------------------
   r.emit({ t: "phase", index: 4, total: PHASES, title: "Build" });
   const verbose = cfg.verbose ? ["--verbose"] : [];
   await runner.run(
     "flatpak-builder: assemble /app in sandbox (Qt deploy, cmake build, sidecar)",
-    [...cfg.builderArgv, ...verbose, "--force-clean", "--repo", cfg.repo, cfg.tree, cfg.manifest],
+    [...cfg.builderArgv, ...verbose, "--force-clean", "--repo", cfg.repo, cfg.tree, manifest],
     { cwd: root },
   );
   if (!existsSync(`${appDir}/bin/Steer`)) {

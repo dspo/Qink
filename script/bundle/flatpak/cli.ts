@@ -18,11 +18,9 @@ export interface Config {
   buildDir: string;
   /** 出包单文件 bundle（flatpak build-bundle 产物），与 mac 的 Steer.dmg 同位。 */
   bundle: string;
-  staging: string;
   repo: string;
   tree: string;
   logDir: string;
-  manifest: string;
   /** STEER_QT_PREFIX 覆盖；null = 管线期在 ~/Qt/ 下探测最新 gcc_64 安装树。 */
   qtPrefixArg: string | null;
   /** STEER_FLATPAK_BUILDER 覆盖（空白分隔 argv 前缀）；缺省 flatpak run org.flatpak.Builder。 */
@@ -109,11 +107,9 @@ export function parseArgs(
   const config: Config = {
     install, open, verbose, gitTag, outDir, root, buildDir,
     bundle: `${outDir}/Steer.flatpak`,
-    staging: `${buildDir}/staging`,
     repo: `${buildDir}/repo`,
     tree: `${buildDir}/flatpak-build`,
     logDir: `${buildDir}/logs`,
-    manifest: `${root}/script/bundle/flatpak/app.steer.desktop.yml`,
     qtPrefixArg: env.STEER_QT_PREFIX?.trim() || null,
     builderArgv,
     cmakeExtraArgs: env.STEER_CMAKE_EXTRA_ARGS ?? "",
