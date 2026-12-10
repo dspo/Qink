@@ -69,7 +69,10 @@ C++20 harness runtime engine（机制底座）+ QuickJS 可插拔 agent 业务�
 
 ## 构建与测试
 
-- CMake ≥ 3.24 + Ninja，C++20；依赖 FetchContent pinned（quickjs-ng / libuv / simdjson）+ 系统 libcurl。
-- `cmake -S . -B build -G Ninja && cmake --build build && (cd build && ctest --output-on-failure)`。
+- CMake ≥ 3.24 + Ninja，C++20；quickjs-ng 由 FetchContent pinned（v0.18.0），
+  libuv / simdjson / xxhash / curl 走 vcpkg 清单（宿主 `vcpkg.json` 的
+  builtin-baseline + overrides，见宿主 `docs/dependency-management.md`）。
+- 独立构建同样要求 vcpkg 工具链：
+  `cmake -S . -B build -G Ninja -DCMAKE_TOOLCHAIN_FILE=$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake && cmake --build build && (cd build && ctest --output-on-failure)`。
 - `build/` 与 `sessions/` 已 gitignore。
 - 验收三套：`acceptance`（内核）/ `llm_parse`（wire 解析）/ `e2e`（mock Anthropic SSE 全链路，无需真实 key）。

@@ -10,8 +10,13 @@
 ## 开发环境（macOS）
 
 ```sh
-brew install qt ninja cmake
+brew install cmake ninja pkg-config
+sh script/setup-qt.sh      # Qt 官方二进制 6.12.1 + qt5compat 到 ~/Qt（首次约 2GB 下载）
+sh script/setup-vcpkg.sh   # vcpkg 清单依赖（libuv/simdjson/xxhash/curl + openssl；curl 端口用 pkg-config 探测系统库）
 ```
+
+随后按两脚本末尾打印的指引设 `QT_ROOT_DIR` 与 `VCPKG_ROOT`（政策与台账见
+`docs/dependency-management.md`）。
 
 ## 构建
 
@@ -19,13 +24,13 @@ brew install qt ninja cmake
 # thinking 引擎（src/thinking）是独立 bun 包，不在根 workspaces；首次克隆需单独装依赖，
 # 否则 configure 期 esbuild 守卫会 FATAL_ERROR（业务层 TS 构建需要 esbuild）。
 (cd src/thinking && bun install --frozen-lockfile)
-make dev        # 增量构建并直接运行开发态应用（首次会自动 configure）
+make dev        # 增量构建并直接运行开发态应用（首次 configure 会触发 vcpkg install）
 ```
 
 或手动：
 
 ```sh
-cmake -B build -G Ninja
+cmake --preset macos
 cmake --build build
 ```
 

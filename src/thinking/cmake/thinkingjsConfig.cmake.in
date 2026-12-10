@@ -6,12 +6,12 @@
 #
 # 传递依赖：harness 的公共头直接 include quickjs.h / uv.h，静态链接还需要
 # qjs / libuv / simdjson / xxHash / libcurl。
-#   - add_subdirectory / FetchContent 消费（首选）：依赖由本仓内联 FetchContent
-#     构建，不使用本文件。
-#   - 安装态消费：要求同一安装前缀内存在各依赖自带的 CMake 包；本仓根
-#     CMakeLists 的 install 段会把它们随前缀一并安装（quickjs 的 qjsConfig.cmake、
-#     libuv 的 libuvConfig.cmake、simdjson 与 xxHash 的 config）。libcurl 例外：
-#     始终使用宿主系统库（find_dependency(CURL)）。
+#   - add_subdirectory / FetchContent 消费（首选）：依赖由本仓内联构建
+#     （quickjs）或 vcpkg 工具链的清单包（libuv/simdjson/xxHash/curl），
+#     不使用本文件。
+#   - 安装态消费：quickjs 依赖同前缀的 qjsConfig.cmake（本仓 install 段随
+#     前缀安装）；libuv/simdjson/xxHash/curl 为 vcpkg imported 目标，按各自
+#     包名 find_dependency 解析（工具链文件保证搜索路径）。
 include(CMakeFindDependencyMacro)
 
 # 同前缀优先：宿主可能通过 thinkingjs_DIR 而非 CMAKE_PREFIX_PATH 找到本包，
@@ -24,18 +24,30 @@ find_dependency(libuv CONFIG)
 find_dependency(simdjson CONFIG)
 find_dependency(xxHash CONFIG)
 
+# libuv 目标名防御式选择（与构建期 HARNESS_LIBUV_TARGET 同款）：端口按
+# triplet 形态导出 uv_a（静态）/uv（动态）之一，两边要对上导出面引用。
+if(TARGET libuv::uv_a)
+    set(_thinkingjs_libuv_target libuv::uv_a)
+elseif(TARGET libuv::uv)
+    set(_thinkingjs_libuv_target libuv::uv)
+else()
+    set(_thinkingjs_libuv_target "")
+endif()
+
 # 依赖包可能因版本/命名差异提供不同的目标名；thinkingjs-targets.cmake 按
 # 构建树同名目标导出，这里提前给出可诊断的失败信息。
 foreach(_thinkingjs_dep_target
-        qjs libuv::uv_a simdjson::simdjson xxHash::xxhash CURL::libcurl)
+        qjs ${_thinkingjs_libuv_target} simdjson::simdjson xxHash::xxhash CURL::libcurl)
     if(NOT TARGET ${_thinkingjs_dep_target})
         message(FATAL_ERROR
             "thinkingjs: 依赖目标 ${_thinkingjs_dep_target} 未定义。"
-            "安装态消费需要同一前缀内的依赖包（或改用 add_subdirectory / "
-            "FetchContent 形态，依赖由 thinking.js 内联构建）。")
+            "安装态消费需要依赖包在位（libuv 端口导出面见"
+            " vcpkg_installed 的 usage 文件；或改用 add_subdirectory / "
+            "FetchContent 形态，依赖由 thinking.js 内联构建与 vcpkg 清单解析）。")
     endif()
 endforeach()
 unset(_thinkingjs_dep_target)
+unset(_thinkingjs_libuv_target)
 
 include("${CMAKE_CURRENT_LIST_DIR}/thinkingjs-targets.cmake")
 

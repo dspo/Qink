@@ -28,7 +28,9 @@
 
 ```bash
 bun install                                              # TS 构建依赖（esbuild/typescript）
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug    # FetchContent: quickjs-ng/libuv/simdjson/xxhash + 系统 libcurl
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug \
+  -DCMAKE_TOOLCHAIN_FILE=$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake
+# quickjs-ng 走 FetchContent；libuv/simdjson/xxhash/curl 走 vcpkg 清单
 cmake --build build                                      # 自动 esbuild TS→business/*.js
 (cd build && ctest --output-on-failure)                  # 13 套
 bun run typecheck                                        # tsc --noEmit

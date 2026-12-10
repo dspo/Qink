@@ -115,7 +115,7 @@ async function ensureEsctest2() {
  * conformance failure. */
 function buildDriver() {
   if (!existsSync(join(ROOT, "build", "CMakeCache.txt"))) {
-    fail("no build tree — run `cmake -B build -G Ninja` (or `make dev`) first");
+    fail("no build tree — run `cmake --preset macos` (or `make dev`) first");
   }
   const built = Bun.spawnSync(["cmake", "--build", join(ROOT, "build"), "--target", "conformance_test"], {
     cwd: ROOT,

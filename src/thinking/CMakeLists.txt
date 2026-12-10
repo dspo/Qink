@@ -118,7 +118,14 @@ function(harness_target_build_flags target)
     endif()
 endfunction()
 
-# ---- 第三方依赖：最新稳定 tag，pinned（MIT，无 GPLv3 传染）----
+# ---- 第三方依赖（四层取料第 2/3 层，Steer.app docs/dependency-management.md）----
+# quickjs-ng：保持源码吸收（FetchContent，例外 D1）——vcpkg 端口滞后在
+# 0.16.x，「没有合意版本」口径归第 3 层；回迁触发器：vcpkg ≥ 0.18 时迁。
+# libuv/simdjson/xxhash/curl：vcpkg 清单模式（根 vcpkg.json 的
+# builtin-baseline + overrides），本工程经 find_package(CONFIG) 消费。
+# 独立形态契约：top-level 构建同样要求注入 vcpkg 工具链
+# （-DCMAKE_TOOLCHAIN_FILE=$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake），
+# 否则下方四个 find_package 无法命中。
 include(FetchContent)
 set(FETCHCONTENT_QUIET OFF)
 
@@ -129,10 +136,8 @@ if(PROJECT_IS_TOP_LEVEL)
 endif()
 set(QJS_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 set(QJS_BUILD_TESTS OFF CACHE BOOL "" FORCE)
-set(LIBUV_BUILD_TESTS OFF CACHE BOOL "" FORCE)
-set(LIBUV_BUILD_BENCH OFF CACHE BOOL "" FORCE)
 # 吸收态（子项目）关闭 quickjs 的 install（qjs/qjsc/头/Config 不喷进宿主前缀）；
-# 顶层保留 ON 以支持独立 install/find_package 消费。libuv/simdjson 上游无 install 开关。
+# 顶层保留 ON 以支持独立 install/find_package 消费。
 if(NOT PROJECT_IS_TOP_LEVEL)
     set(QJS_ENABLE_INSTALL OFF CACHE BOOL "" FORCE)
 endif()
@@ -141,36 +146,25 @@ FetchContent_Declare(quickjs
     GIT_REPOSITORY https://github.com/quickjs-ng/quickjs
     GIT_TAG        v0.18.0
     GIT_SHALLOW    TRUE)
-FetchContent_Declare(libuv
-    GIT_REPOSITORY https://github.com/libuv/libuv
-    GIT_TAG        v1.53.0
-    GIT_SHALLOW    TRUE)
-set(SIMDJSON_BUILD_TESTS OFF CACHE BOOL "" FORCE)
-set(SIMDJSON_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
-FetchContent_Declare(simdjson
-    GIT_REPOSITORY https://github.com/simdjson/simdjson
-    GIT_TAG        v3.13.0
-    GIT_SHALLOW    TRUE)
-# xxHash（M2-b hashline tag 指纹）：MIT；只要 lib，不要 xxhsum CLI。
-# v0.8.4 起 CMake 工程移到 build/cmake 子目录 → SOURCE_SUBDIR 指入。
-set(XXHASH_BUILD_XXHSUM OFF CACHE BOOL "" FORCE)
-FetchContent_Declare(xxhash
-    GIT_REPOSITORY https://github.com/Cyan4973/xxHash
-    GIT_TAG        v0.8.4
-    GIT_SHALLOW    TRUE
-    SOURCE_SUBDIR  build/cmake)
-# xxHash 被 bundle（非根工程）时默认跳过自己的 install/export。
-# 顶层安装态：thinkingjsConfig.cmake 需 find_dependency(xxHash)，故关 bundled 模式，
-#   让它随安装前缀产出 xxHashConfig.cmake + xxHash::xxhash（MIT，无传染风险）。
-# 吸收态（子项目）：开 bundled 模式跳过 xxHash install，避免污染宿主前缀。
-if(PROJECT_IS_TOP_LEVEL)
-    set(XXHASH_BUNDLED_MODE OFF)
-else()
-    set(XXHASH_BUNDLED_MODE ON)
-endif()
-FetchContent_MakeAvailable(quickjs libuv simdjson xxhash)
+FetchContent_MakeAvailable(quickjs)
 
-# ---- libcurl：系统库（HTTPS 传输，M1 LLM SDK）----
+# ---- libuv/simdjson/xxhash：vcpkg 清单包（与 curl 同流程）----
+find_package(libuv CONFIG REQUIRED)
+find_package(simdjson CONFIG REQUIRED)
+find_package(xxHash CONFIG REQUIRED)
+# libuv 目标名防御式选择：端口按 triplet 形态导出 uv_a（静态）/uv（动态）
+# 两个名字之一（vcpkg_installed usage 实查），用在场者
+if(TARGET libuv::uv_a)
+    set(HARNESS_LIBUV_TARGET libuv::uv_a)
+elseif(TARGET libuv::uv)
+    set(HARNESS_LIBUV_TARGET libuv::uv)
+else()
+    message(FATAL_ERROR
+        "vcpkg 的 libuv 包既没导出 libuv::uv_a 也没导出 libuv::uv"
+        "（端口导出面可能变更，核对 vcpkg_installed 的 usage 文件）")
+endif()
+
+# ---- libcurl：vcpkg 清单包（HTTPS 传输，M1 LLM SDK）----
 find_package(CURL REQUIRED)
 
 # ---- libharness：headless 核心静态库（不依赖 Qt，可链入 Steer，§16.2）----
@@ -219,26 +213,23 @@ add_library(harness STATIC
     src/harness/plugin/plugin_module.cpp)
 target_include_directories(harness PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>
-    $<BUILD_INTERFACE:${quickjs_SOURCE_DIR}>
-    $<BUILD_INTERFACE:${libuv_SOURCE_DIR}/include>)
+    $<BUILD_INTERFACE:${quickjs_SOURCE_DIR}>)
 # 安装态 include 由 install(TARGETS ... INCLUDES DESTINATION) 统一给出。
-# 构建树链接 FetchContent 目标（qjs / uv_a / ...）；安装态链接的是各依赖
-# 自带 CMake 包定义的同语义目标（qjs / libuv::uv_a / simdjson::simdjson /
-# xxHash::xxhash / CURL::libcurl），由 thinkingjsConfig.cmake 先行 find_dependency。
-# 两套名字以 BUILD/INSTALL 接口隔离，install(EXPORT) 才不会因第三方目标
-# 不在本导出集而失败；公共头直接 include quickjs.h / uv.h，这些目标同时
-# 提供所需头文件路径。
+# 链接口径：
+#   quickjs 仍是源码吸收（例外 D1），BUILD 树链 FetchContent 目标 qjs，
+#   安装态链同前缀 qjsConfig.cmake 的同名目标——qjs 保留 BUILD/INSTALL 双面。
+#   libuv/simdjson/xxHash/curl 是 vcpkg imported 目标，构建树与安装态同名
+#   同存在（工具链文件保证搜索路径），不再需要 BUILD/INSTALL 生成器表达式
+#   隔离；install(EXPORT) 引用 imported 目标是合法出口，消费方由
+#   thinkingjsConfig.cmake 的 find_dependency 先行提供。公共头直接 include
+#   quickjs.h / uv.h，qjs 与 libuv 目标自带所需头文件接口路径。
 target_link_libraries(harness PUBLIC
     $<BUILD_INTERFACE:qjs>
-    $<BUILD_INTERFACE:uv_a>
-    $<BUILD_INTERFACE:simdjson::simdjson>
-    $<BUILD_INTERFACE:xxhash>
-    $<BUILD_INTERFACE:CURL::libcurl>
     $<INSTALL_INTERFACE:qjs>
-    $<INSTALL_INTERFACE:libuv::uv_a>
-    $<INSTALL_INTERFACE:simdjson::simdjson>
-    $<INSTALL_INTERFACE:xxHash::xxhash>
-    $<INSTALL_INTERFACE:CURL::libcurl>
+    ${HARNESS_LIBUV_TARGET}
+    simdjson::simdjson
+    xxHash::xxhash
+    CURL::libcurl
     PRIVATE harness_plugin_common)
 # engine:crypto 的 Linux 后端（OpenSSL EVP，见 crypto/crypto_module.cpp）：macOS 走
 # CommonCrypto 不需要。只链 Crypto（libcrypto）；静态库经 target 传递给 Steer。
@@ -816,10 +807,8 @@ if(HARNESS_BUILD_TESTS)
 
     # ---- 工具链 smoke ----
     add_executable(harness_smoke tests/smoke.cpp)
-    target_include_directories(harness_smoke PRIVATE
-        ${quickjs_SOURCE_DIR}
-        ${libuv_SOURCE_DIR}/include)
-    target_link_libraries(harness_smoke PRIVATE qjs uv_a)
+    target_include_directories(harness_smoke PRIVATE ${quickjs_SOURCE_DIR})
+    target_link_libraries(harness_smoke PRIVATE qjs ${HARNESS_LIBUV_TARGET})
     harness_target_build_flags(harness_smoke)
 endif()
 
@@ -828,15 +817,14 @@ endif()
 # 1) 构建树（首选）：宿主 add_subdirectory / FetchContent 本仓，依赖由本仓内联
 #    FetchContent 构建，宿主直接 target_link_libraries(... thinkingjs::harness)。
 # 2) 安装态（次要）：cmake --install 把 harness + 公共头 + 本包 Config 装进前缀；
-#    harness 的传递依赖复用各依赖自带的 CMake 包（quickjs 的 qjsConfig.cmake、
-#    libuv、simdjson、xxHash 均随同一前缀安装），thinkingjsConfig.cmake 里
-#    find_dependency 后再 include thinkingjs-targets.cmake；libcurl 走宿主系统库。
-#    注意：依赖的 install 规则由上游项目在 configure 期定义，cmake --install 需要
+#    harness 的传递依赖：quickjs 仍随本仓内联构建（同前缀产出 qjsConfig.cmake），
+#    libuv/simdjson/xxHash/curl 为 vcpkg imported 目标（独立前缀），由
+#    thinkingjsConfig.cmake 的 find_dependency 按各自包名解析。
+#    注意：quickjs 的 install 规则由上游项目在 configure 期定义，cmake --install 需要
 #    一次完整构建（含 quickjs 的 qjs/qjsc 等上游工具产物），不能只 build harness 后安装。
-# 吸收态（子项目）install 守卫：thinking 自身 install 块整体只在顶层生效；quickjs/xxHash
-#    经开关在子项目关闭 install（见 FetchContent 段）。libuv/simdjson 上游无 install 开关，
-#    其 install 规则仍会随裸 cmake --install 落地——故吸收态宿主打包必须选择性安装
-#    （install(TARGETS Steer) 或 --component），禁止裸 cmake --install 整个构建树。
+# 吸收态（子项目）install 守卫：thinking 自身 install 块整体只在顶层生效；quickjs
+#    经开关在子项目关闭 install（见 FetchContent 段）。libuv/simdjson/xxHash/curl
+#    是 imported 目标、无 install 规则，不会污染宿主前缀。
 if(PROJECT_IS_TOP_LEVEL)
 include(CMakePackageConfigHelpers)
 

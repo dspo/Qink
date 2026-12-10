@@ -47,8 +47,31 @@ export async function pipeline(ctx: Ctx): Promise<{ result: string; dmg: string 
     }
   }
 
+  // 工具链取料（四层取料，docs/dependency-management.md）：本工程 configure
+  // 需要 vcpkg 工具链（第 2 层清单包）与 Qt 前缀（第 1 层官方二进制）。
+  // 打包不走 CMakePresets（binaryDir 固定 build/、且 --git-tag 模式要在旧 tag
+  // 树里构建，旧树没有本文件），故按环境变量显式传参：
+  //   VCPKG_ROOT   必填（树内有 vcpkg.json 时）：vcpkg manifest 工具链
+  //   QT_ROOT_DIR  可选：Qt 官方二进制根（不设则回落到 CMake 默认搜索，
+  //                与 Homebrew /opt/homebrew 的旧行为一致）
+  // 旧 tag 树没有 vcpkg.json，不受此项约束（其依赖由树内 FetchContent 自给）。
+  const treeArgs: string[] = [];
+  if (existsSync(`${root}/vcpkg.json`)) {
+    const vcpkgRoot = process.env.VCPKG_ROOT;
+    if (!vcpkgRoot || !existsSync(`${vcpkgRoot}/scripts/buildsystems/vcpkg.cmake`)) {
+      throw new Error(
+        "VCPKG_ROOT must point at a bootstrapped vcpkg checkout (this tree has vcpkg.json): "
+        + "run `sh script/setup-vcpkg.sh` then export VCPKG_ROOT=$HOME/.steer-tools/vcpkg",
+      );
+    }
+    treeArgs.push(`-DCMAKE_TOOLCHAIN_FILE=${vcpkgRoot}/scripts/buildsystems/vcpkg.cmake`);
+  }
+  const qtRootDir = process.env.QT_ROOT_DIR;
+  if (qtRootDir) treeArgs.push(`-DCMAKE_PREFIX_PATH=${qtRootDir}`);
+
   // ---- [2/6] 依赖（下载 + 就位）-----------------------------------------
-  // 先下载依赖再编译：bun install 装 JS 依赖；configure 内 FetchContent 拉 C++ 依赖。
+  // 先下载依赖再编译：bun install 装 JS 依赖；configure 内 FetchContent 拉 C++ 依赖，
+  // 清单包（libuv/simdjson/xxhash/curl）由 vcpkg 工具链按 vcpkg.json 安装。
   r.emit({ t: "phase", index: 2, total: PHASES, title: "Dependencies" });
   // 构建树全清：旧 CMakeCache 可能指向别的 Qt，旧目标文件也不留
   rmSync(cfg.buildDir, { recursive: true, force: true });
@@ -58,10 +81,11 @@ export async function pipeline(ctx: Ctx): Promise<{ result: string; dmg: string 
   // thinkingjs 是独立 bun 工程（非根 workspace），自带 esbuild + bun.lock，根 install 不覆盖
   await runner.run("bun install: thinkingjs (frozen-lockfile)", ["bun", "install", "--frozen-lockfile"], { cwd: `${root}/src/thinking` });
   const conf = await runner.run(
-    "cmake configure: Release/Ninja, fetch C++ dependencies",
+    "cmake configure: Release/Ninja, vcpkg manifest + fetched C++ dependencies",
     [
       // -S 显式锚定构建源（tag 模式 = 临时 worktree），不依赖进程 cwd
       "cmake", "-S", root, "-B", cfg.buildDir, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release",
+      ...treeArgs,
       // 版本单一事实源注入（version.ts 推导）：About/plist/TERM_PROGRAM_VERSION
       // 同源；旧 tag 树不认该变量时由 source.ts 的 project() VERSION 重写兼容
       `-DSTEER_VERSION_OVERRIDE=${src.version}`,

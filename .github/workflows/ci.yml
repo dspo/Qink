@@ -27,10 +27,13 @@ name: ci
 #
 # 版本 pin（AGENTS.md「喜新厌旧」：能 pin 的显式 pin，浮动的注明浮动来源）：
 #   bun 1.4.5   = bun.lock 的写出者（本地 `bun --version` 同值）
-#   Qt 6.12.1   = Qt 官方开源二进制最新稳定（aqt 官方源；ubuntu-24.04 仓库里的
-#                 Qt 6.4 不满足 CMakeLists 的 REQUIRES 6.12，所以 Linux 腿不用 apt）
-#   mac Qt      = brew formula qt（README 开发环境同款，跟随上游漂浮，≥6.12 由
-#                 CMakeLists 兜底）
+#   Qt 6.12.1   = Qt 官方开源二进制最新稳定，两腿同走 install-qt-action（与
+#                 script/setup-qt.sh 的 QT_VERSION 双锚同源；ubuntu-24.04 仓库
+#                 里的 Qt 6.4 不满足 CMakeLists 的 REQUIRES 6.12，不用 apt；
+#                 macOS 也不再用 brew qt 漂浮来源）
+#   vcpkg       = vcpkg.json 的 builtin-baseline（下方 checkout ref 与之同值
+#                 同源双锚；包版本 overrides 一并列在 vcpkg.json，政策见
+#                 docs/dependency-management.md）
 #   Node        = runner 镜像自带（自检桩以 `#!/usr/bin/env node` 拉起）
 #
 # checks_pass 是分支保护要求的 check 之一：always() fan-in，skipped 算绿，
@@ -63,6 +66,11 @@ jobs:
       QT_QPA_PLATFORM: offscreen
       QT_QUICK_BACKEND: software
       QTWEBENGINE_CHROMIUM_FLAGS: "--no-sandbox --disable-gpu --disable-dev-shm-usage"
+      # vcpkg 清单模式（CMakePresets.json 的 toolchainFile 指向它）+ 二进制缓存。
+      # 缓存用 files 后端挂 actions/cache（见下方 vcpkg binary cache 步骤）：
+      # x-gha 后端已被 vcpkg 移除（本 pin 的 baseline 直接报 removed），不要用。
+      VCPKG_ROOT: ${{ github.workspace }}/vcpkg
+      VCPKG_BINARY_SOURCES: "clear;files,${{ github.workspace }}/vcpkg-binary-cache,read-write"
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -100,18 +108,40 @@ jobs:
       - name: Install system dependencies
         # aqt 的 Qt 自带 Qt 库本身，缺的是 WebEngine(Chromium) 的系统运行时：
         # NSS 是硬依赖，ALSA/X11 扩展是 Chromium 的链接面；ubuntu-24.04 镜像
-        # 已带 mesa/GL 与基础 X11 栈。索引过期才 update（镜像自带索引基本够用）。
+        # 已带 mesa/GL 与基础 X11 栈。（libcurl 由 vcpkg 清单提供，不再装
+        # libcurl4-openssl-dev。）索引过期才 update（镜像自带索引基本够用）。
         run: |
           pkgs=(
             libnss3 libnspr4 libasound2t64
             libxcomposite1 libxdamage1 libxrandr2 libxtst6 libxkbcommon0 libgbm1
-            # thinking.js harness 走系统 libcurl（macOS 自带；Linux 要显式装）
-            libcurl4-openssl-dev
           )
           if ! sudo apt-get -o Acquire::Retries=3 install -y -qq --no-install-recommends "${pkgs[@]}"; then
             sudo apt-get update -qq
             sudo apt-get -o Acquire::Retries=3 install -y -qq --no-install-recommends "${pkgs[@]}"
           fi
+
+      - name: vcpkg toolchain (pinned baseline)
+        # checkout 的 ref 与 vcpkg.json 的 builtin-baseline 同值（同源双锚），
+        # 本地引导走 script/setup-vcpkg.sh（同一份单一事实源）。
+        uses: actions/checkout@v7
+        with:
+          repository: microsoft/vcpkg
+          ref: 3a05e733cb7f1740214b9e3476b6bf5b7a6aaae6
+          path: vcpkg
+
+      - name: Bootstrap vcpkg
+        run: sh vcpkg/bootstrap-vcpkg.sh
+
+      - name: vcpkg binary cache (files backend)
+        # vcpkg 二进制缓存：files 后端写本地目录，actions/cache 负责跨 run 持久化。
+        # key 里 hashFiles('vcpkg.json') 同时覆盖 baseline 与 overrides——清单不变
+        # 即命中（OpenSSL/curl 首编 15–30 分钟随之省掉）。
+        uses: actions/cache@v6
+        with:
+          path: vcpkg-binary-cache
+          key: vcpkg-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('vcpkg.json') }}
+          restore-keys: |
+            vcpkg-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Install Qt 6.12.1
         uses: jurplel/install-qt-action@v4
@@ -125,7 +155,9 @@ jobs:
           cache-key-prefix: "qt-6.12.1-linux"
 
       - name: Configure (cmake)
-        run: cmake -B build -G Ninja
+        # preset（CMakePresets.json）：带 vcpkg 工具链（清单模式）与
+        # CMAKE_PREFIX_PATH=$QT_ROOT_DIR（install-qt-action 设置的环境变量）。
+        run: cmake --preset linux
 
       - name: Build
         run: cmake --build build
@@ -160,6 +192,9 @@ jobs:
       # 不让自检窗口弹到 runner 的 GUI 会话上；Makefile 明确 offscreen 可用，
       # grabWindow 抓帧也不受影响。
       QT_QPA_PLATFORM: offscreen
+      # vcpkg 清单模式（与 Linux 腿同款：工具链 + files 后端的 actions/cache）。
+      VCPKG_ROOT: ${{ github.workspace }}/vcpkg
+      VCPKG_BINARY_SOURCES: "clear;files,${{ github.workspace }}/vcpkg-binary-cache,read-write"
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -172,9 +207,10 @@ jobs:
         # 同 Linux 腿（make lint 同源）；host/metrics 无应用头依赖，纯 grep，先走
         run: sh script/check-host-boundary.sh
 
-      - name: Install build tools (qt / ninja / cmake)
-        # README 开发环境同款三件套；镜像可能已带其中若干，brew 幂等。
-        run: brew install qt ninja cmake
+      - name: Install build tools (ninja / cmake)
+        # README 开发环境同款；Qt 不再来自 brew（漂浮来源已淘汰），走下方
+        # install-qt-action 官方二进制。镜像可能已带其中若干，brew 幂等。
+        run: brew install ninja cmake
 
       - name: Install bun
         uses: oven-sh/setup-bun@v2
@@ -186,10 +222,39 @@ jobs:
           bun install --frozen-lockfile
           cd src/thinking && bun install --frozen-lockfile
 
-      - name: Point cmake at Homebrew Qt
-        # brew 的 qt 是 keg-only：CMakeLists 不写死前缀，靠环境变量喂
-        # （本地 configure 的 CMAKE_PREFIX_PATH 也是这个来源）。
-        run: echo "CMAKE_PREFIX_PATH=$(brew --prefix qt)" >> "$GITHUB_ENV"
+      - name: vcpkg toolchain (pinned baseline)
+        # checkout 的 ref 与 vcpkg.json 的 builtin-baseline 同值（同源双锚，
+        # 与 Linux 腿同款）。
+        uses: actions/checkout@v7
+        with:
+          repository: microsoft/vcpkg
+          ref: 3a05e733cb7f1740214b9e3476b6bf5b7a6aaae6
+          path: vcpkg
+
+      - name: Bootstrap vcpkg
+        run: sh vcpkg/bootstrap-vcpkg.sh
+
+      - name: vcpkg binary cache (files backend)
+        # 与 Linux 腿同款：files 后端 + actions/cache 持久化（x-gha 已移除）。
+        uses: actions/cache@v6
+        with:
+          path: vcpkg-binary-cache
+          key: vcpkg-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('vcpkg.json') }}
+          restore-keys: |
+            vcpkg-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Install Qt 6.12.1
+        # 与 Linux 腿同源同版本（script/setup-qt.sh 双锚）：官方二进制统一
+        # 三平台，淘汰 brew qt 漂浮来源。action 会设 QT_ROOT_DIR/PATH，
+        # preset 的 CMAKE_PREFIX_PATH 从它取值。
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: "6.12.1"
+          # qt5compat = Core5Compat（Scintilla QTextCodec 路径），与 Linux 腿
+          # 同 modules。
+          modules: qt5compat
+          cache: true
+          cache-key-prefix: "qt-6.12.1-macos"
 
       # sidecar 是 macOS 应用真正 spawn 的东西，按它的发布形态构建并冒烟；
       # copy-skills / check-version 的断言都在这一步生效。
@@ -200,7 +265,8 @@ jobs:
         run: bun run smoke:dist
 
       # 六种组合一条命令（含 REAL_HARNESS 与 RESTORE 重启环，判据含退出码）；
-      # make 会先 configure + build（CMAKE_PREFIX_PATH 已在环境里）。
+      # make 会先 cmake --preset macos（vcpkg 工具链 + QT_ROOT_DIR 已在环境里）
+      # 再 build，然后跑自检。
       - name: Selftest (all six combinations)
         run: make selftest-all
 

@@ -1,20 +1,40 @@
-# ---- vendored libghostty-vt：预编译产物包装成 imported target ----
-# 只做 clean-room 包装，不从源码构建（1.0.x 源码构建要 Zig 0.17.x，日常开发
-# 不碰 Zig，见 docs/terminal-architecture.md §5.3）。版本/来源/sha256/许可
-# 与各平台目录约定见本目录 README.md。
+# ---- libghostty-vt：预编译产物包装成 imported target（clean-room 胶水）----
+# 只做包装，不从源码构建（1.0.x 源码构建要 Zig 0.17.x，日常开发不碰 Zig，
+# 见 docs/terminal-architecture.md §5.3）。版本/来源/路线（FetchContent，
+# 四层取料第 3 层例外 D3，docs/dependency-management.md）/sha256 双锚/许可
+# 见本目录 README.md；macOS 的 Headers 与 .a 从根 CMakeLists 解包出的
+# xcframework slice 取（${ghostty_vt_SOURCE_DIR}）；Linux 的 .a 为 vendored
+# （本目录 linux/lib/，D3 例外——上游不发 Linux 预编译，见 README）。
+
+# xcframework 布局（实测 1.0.2）：zip 内顶层为 ghostty-vt.xcframework/，另含
+# macos-arm64_x86_64（x86_64+arm64 universal 单片，lipo 实测）与两个 ios
+# slice（不消费）。FetchContent 解包时剥除单层顶层目录（同本仓 tree-sitter
+# 段行为，实测）：macos slice 直接落在 ${ghostty_vt_SOURCE_DIR} 下；防御式
+# 双路径兼容不剥层的行为（老 CMake 变体）。
+if(EXISTS "${ghostty_vt_SOURCE_DIR}/macos-arm64_x86_64/libghostty-vt.a")
+    set(GHOSTTY_VT_MACOS_SLICE "${ghostty_vt_SOURCE_DIR}/macos-arm64_x86_64")
+elseif(EXISTS "${ghostty_vt_SOURCE_DIR}/ghostty-vt.xcframework/macos-arm64_x86_64/libghostty-vt.a")
+    set(GHOSTTY_VT_MACOS_SLICE "${ghostty_vt_SOURCE_DIR}/ghostty-vt.xcframework/macos-arm64_x86_64")
+else()
+    message(FATAL_ERROR
+        "没找到 macos-arm64_x86_64 slice（${ghostty_vt_SOURCE_DIR} 下）。"
+        "FetchContent 解包布局与预期不符（升级 xcframework 后 slice 目录名"
+        "可能变，按 third_party/ghostty-vt/README.md 升级流程核对）。")
+endif()
 
 # GLOBAL：imported target 默认只在创建目录及以下可见，Steer 在父目录链接
 add_library(ghostty-vt::ghostty-vt STATIC IMPORTED GLOBAL)
 
 set_target_properties(ghostty-vt::ghostty-vt PROPERTIES
-    INTERFACE_INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}/include"
+    INTERFACE_INCLUDE_DIRECTORIES "${GHOSTTY_VT_MACOS_SLICE}/Headers"
 )
 
-# 平台安装树按目录隔离（macos/ / windows/ / linux/），新平台 vendoring 后
-# 在此补分支；缺树时 FATAL_ERROR 指路而不是含糊的链接错误
+# 平台按 xcframework slice 隔离（macOS）；Windows 仍待 vendoring（届时补
+# 分支），Linux 走 vendored linux/lib（见下）；缺树时 FATAL_ERROR 指路而不是
+# 含糊的链接错误
 if(APPLE)
     set_target_properties(ghostty-vt::ghostty-vt PROPERTIES
-        IMPORTED_LOCATION "${CMAKE_CURRENT_SOURCE_DIR}/macos/lib/libghostty-vt.a"
+        IMPORTED_LOCATION "${GHOSTTY_VT_MACOS_SLICE}/libghostty-vt.a"
     )
 elseif(WIN32)
     message(FATAL_ERROR

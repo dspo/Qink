@@ -4,13 +4,13 @@ APP_BIN   := $(BUILD_DIR)/Steer.app/Contents/MacOS/Steer
 .PHONY: dev selftest selftest-all lint conformance conformance-gate clean
 
 dev:
-	@[ -f $(BUILD_DIR)/CMakeCache.txt ] || cmake -B $(BUILD_DIR) -G Ninja
+	@[ -f $(BUILD_DIR)/CMakeCache.txt ] || cmake --preset macos
 	cmake --build $(BUILD_DIR)
 	./$(APP_BIN)
 
 # STEER_SELFTEST=1 跑自检（src/selftest.cpp），终端看 PASS/FAIL 输出
 selftest:
-	@[ -f $(BUILD_DIR)/CMakeCache.txt ] || cmake -B $(BUILD_DIR) -G Ninja
+	@[ -f $(BUILD_DIR)/CMakeCache.txt ] || cmake --preset macos
 	cmake --build $(BUILD_DIR)
 	STEER_SELFTEST=1 ./$(APP_BIN)
 
@@ -51,7 +51,7 @@ selftest:
 # 崩溃回归锚须真窗（threaded render loop 才有被测面）：offscreen 恒 SKIP。
 # CI macOS 腿同命令（覆写 job 级 offscreen）；本地跑会短暂弹窗。
 selftest-fuzz:
-	@[ -f $(BUILD_DIR)/CMakeCache.txt ] || cmake -B $(BUILD_DIR) -G Ninja
+	@[ -f $(BUILD_DIR)/CMakeCache.txt ] || cmake --preset macos
 	cmake --build $(BUILD_DIR)
 	@if [ -n "$$QT_QPA_PLATFORM" ]; then \
 		printf '\033[33;1m[warn]\033[0m QT_QPA_PLATFORM=%s 在环境里：崩溃回归锚（SC 组真窗用例）会静默 SKIP，等于没跑。真跑请 unset 后再来。\n' "$$QT_QPA_PLATFORM"; \
@@ -59,7 +59,7 @@ selftest-fuzz:
 	STEER_SELFTEST=1 STEER_SELFTEST_SCINTILLA_SPLIT_FUZZ=1 ./$(APP_BIN)
 
 selftest-all:
-	@[ -f $(BUILD_DIR)/CMakeCache.txt ] || cmake -B $(BUILD_DIR) -G Ninja
+	@[ -f $(BUILD_DIR)/CMakeCache.txt ] || cmake --preset macos
 	cmake --build $(BUILD_DIR)
 	STEER_SELFTEST=1 ./$(APP_BIN)
 	STEER_SELFTEST=1 STEER_SELFTEST_QUIT_OPEN=1 ./$(APP_BIN)
@@ -88,12 +88,12 @@ lint:
 # （首次下载 esctest2 到 ~/.cache/steer-conformance，与 nsh-pi 共享缓存）；
 # 全量约 1 分钟。vendored ghostty-vt 切片只有 macOS，本组仅 macOS 可跑。
 conformance:
-	@[ -f $(BUILD_DIR)/CMakeCache.txt ] || cmake -B $(BUILD_DIR) -G Ninja
+	@[ -f $(BUILD_DIR)/CMakeCache.txt ] || cmake --preset macos
 	cmake --build $(BUILD_DIR) --target conformance_test
 	bun script/conformance.mjs esctest
 
 conformance-gate:
-	@[ -f $(BUILD_DIR)/CMakeCache.txt ] || cmake -B $(BUILD_DIR) -G Ninja
+	@[ -f $(BUILD_DIR)/CMakeCache.txt ] || cmake --preset macos
 	cmake --build $(BUILD_DIR) --target conformance_test
 	bun script/conformance.mjs esctest --gate=p0
 

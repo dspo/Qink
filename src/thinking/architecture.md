@@ -1170,7 +1170,10 @@ CMakeLists.txt      architecture.md
 ### 17.3 构建与运行
 
 ```bash
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug   # FetchContent: quickjs-ng v0.18.0 / libuv v1.53.0
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug \
+  -DCMAKE_TOOLCHAIN_FILE=$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake
+# quickjs-ng v0.18.0 走 FetchContent；libuv 1.53.0 / simdjson 3.13.0 /
+# xxhash 0.8.4 / curl 走宿主 vcpkg.json 的清单包（版本由 overrides 钉）
 cmake --build build
 (cd build && ctest --output-on-failure)                 # P0 验收
 ./build/harness business/demo_agent.js                  # 示例 agent（JSONL 事件 → stdout，日志 → stderr）

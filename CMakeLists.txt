@@ -8,6 +8,37 @@ project(Steer VERSION 0.1.0 LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
+# ---- 依赖工具链门禁（四层取料第 2 层，docs/dependency-management.md）----
+# libuv/simdjson/xxhash/curl 来自 vcpkg 清单模式（vcpkg.json）：工具链文件
+# 负责清单 install 与搜索路径，没有它继续跑只会在半路报含糊的
+# find_package 错误，configure 期就指路引导。
+if(NOT DEFINED VCPKG_TOOLCHAIN)
+    message(FATAL_ERROR
+        "未检测到 vcpkg 工具链（VCPKG_TOOLCHAIN 未定义）。请按序执行：\n"
+        "  sh script/setup-vcpkg.sh        # 引导 vcpkg 并钉到 vcpkg.json baseline\n"
+        "  export VCPKG_ROOT=\"$HOME/.steer-tools/vcpkg\"\n"
+        "  sh script/setup-qt.sh           # Qt 官方二进制 6.12.1（含 qt5compat）\n"
+        "  export QT_ROOT_DIR=...          # 取上一条脚本末尾打印的值\n"
+        "然后以 cmake --preset macos|linux|windows configure。\n"
+        "若是有既有 build/ 的旧工程（本改造前 configure 的）：先删掉 build/ 再按\n"
+        "上面重配——CMake 不支持在既有 cache 上切换工具链。"
+        "政策与台账见 docs/dependency-management.md。")
+elseif(STEER_PRESET_CONFIGURE AND NOT DEFINED ENV{QT_ROOT_DIR})
+    # preset 是受管 configure 入口，它承诺 QT_ROOT_DIR 提供 Qt 官方二进制前缀。
+    # 环境变量缺失时 $env{QT_ROOT_DIR} 展开成空 CMAKE_PREFIX_PATH，错误会推迟到
+    # find_package(Qt6) 半路报含糊的 Could not find Qt6——与上面 vcpkg 缺失被
+    # configure 期指路的体验对称。
+    # 只对带 STEER_PRESET_CONFIGURE 标记的调用生效（CMakePresets.json 置位）：
+    # script/bundle/pipeline.ts 显式传参而非走 preset（旧 tag 树不读 preset，
+    # 且 macOS 上允许回落 CMake 默认搜索的 Homebrew Qt），不受本守卫约束。
+    message(FATAL_ERROR
+        "QT_ROOT_DIR 未设置（preset 用它给 CMAKE_PREFIX_PATH）。先执行：\n"
+        "  sh script/setup-qt.sh     # 安装 Qt 官方二进制 6.12.1 + qt5compat\n"
+        "  export QT_ROOT_DIR=...    # 取脚本末尾打印的值（含 lib/cmake/Qt6 的目录）\n"
+        "否则 CMake 会在 find_package(Qt6) 处报含糊错误。"
+        "政策见 docs/dependency-management.md。")
+endif()
+
 # Widgets：Qt.labs.platform（托盘）在无原生托盘实现的平台走 Widgets 回退，
 # Qt 文档要求使用该模块的应用链接 QtWidgets 并以 QApplication 起步
 # ShaderTools：集成终端渲染管线的 .qsb（qt_add_shaders，PR4）
@@ -23,18 +54,53 @@ qt_standard_project_setup(REQUIRES 6.12)
 # qt_standard_project_setup 顺手 include 的巧合（评审 r2 nit 2）
 include(GNUInstallDirs)
 
-# ---- vendored libghostty-vt：集成终端 VT 仿真（clean-room 包装，非源码引入）----
+# ---- 第三方工件 FetchContent（四层取料第 3 层，docs/dependency-management.md）----
+# 上游发布工件（URL+SHA256 钉版）configure 期解包消费；SOURCE_SUBDIR 指向
+# 不存在的目录 = 只解包不执行（tree-sitter 族确立的既有模式）。SHA256 双锚
+# 纪律：此处的 URL_HASH 与 third_party/*/README.md 台账值必须同值；下载实算
+# 不符即停，对照上游发布页核实后再动，不得猜。
+include(FetchContent)
+set(FETCHCONTENT_QUIET OFF)
+
+# ghostty-vt：macOS 26MB 预编译 .a 不再入库（checkout 成本），改拉上游官方
+# release 的 xcframework（macos slice 为 x86_64+arm64 universal 单片，ios
+# slice 解包后不消费）。胶水（imported target + smoke）仍在
+# third_party/ghostty-vt/，台账升级流程见其 README.md（例外 D3）。
+FetchContent_Declare(ghostty_vt
+    URL https://release.files.ghostty.org/libghostty-vt/1.0.2/ghostty-vt-1.0.2.xcframework.zip
+    URL_HASH SHA256=15477209ce86ad1c944f217e925c84acf796ecc51aba7a935aaa1a7769890bd6
+    DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+    SOURCE_SUBDIR _upstream_no_cmake
+    EXCLUDE_FROM_ALL
+)
+FetchContent_MakeAvailable(ghostty_vt)
+
+# scintilla 5.7.0：vendor 源码树退场，改拉官方 tgz（FetchContent 剔除单层
+# 顶层目录，src/include/qt 直接落 ${scintilla_SOURCE_DIR}，同 tree-sitter
+# 段行为）；胶水 CMake 平移到 cmake/scintilla/。台账（版本/SHA256/许可/裁剪
+# 清单）见 third_party/scintilla/README.md。
+FetchContent_Declare(scintilla
+    URL https://www.scintilla.org/scintilla570.tgz
+    URL_HASH SHA256=cc9a20bb7ce9fdd8f4ef32a7ba69fa252fcab47f80a149acaa4f5dd597ea1d01
+    DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+    SOURCE_SUBDIR _upstream_cmake_not_used
+    EXCLUDE_FROM_ALL
+)
+FetchContent_MakeAvailable(scintilla)
+
+# ---- libghostty-vt：集成终端 VT 仿真（clean-room 包装，非源码引入）----
 # 预编译静态库的 imported target（ghostty-vt::ghostty-vt）与 smoke 校验目标
-# 在子目录里定义；版本/来源/sha256/许可见 third_party/ghostty-vt/README.md
+# 在子目录里定义；版本/来源/sha256/许可与 FetchContent 路线见
+# third_party/ghostty-vt/README.md
 add_subdirectory(third_party/ghostty-vt)
 
-# ---- vendored scintilla 5.7.0：Composer 输入区编辑引擎（官方 Qt port
-# ScintillaEditBase，HPND 式宽松许可；来源/版本/裁剪/SPDX 见
-# third_party/scintilla/README.md，胶水 CMake 为本仓库自写）----
+# ---- scintilla 5.7.0：Composer 输入区编辑引擎（官方 Qt port
+# ScintillaEditBase，HPND 式宽松许可；来源/版本/路线/裁剪/SPDX 见
+# third_party/scintilla/README.md，胶水 CMake 在 cmake/scintilla/、本仓库自写）----
 # 消费面 src/backend/editor/SteerScintillaEdit（光栅代理，隐藏宿主 +
 # QWidget::render + Qt 事件全量转发——纯 QQuickWindow 应用无 widgets-in-QML
 # 场景通路，QQuickWidget 无法作 QML 视觉子件）
-add_subdirectory(third_party/scintilla)
+add_subdirectory(cmake/scintilla)
 
 # ---- tree-sitter 语法高亮（P2，thinking sheet UI 方案 §3.2）：核心 + 语法库白名单 ----
 # 许可实证（逐仓 tag LICENSE 核验，全 MIT；核心内嵌 Unicode 数据为 Unicode-DFS-2016

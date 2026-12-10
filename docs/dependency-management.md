@@ -1,0 +1,145 @@
+# 依赖与工具链管理（四层取料）
+
+本文是 Steer.app 原生侧（根 CMake 工程 + src/thinking 子项目）的依赖政策与台账。
+web 侧（bun workspaces）不在此管辖，见根 package.json / bun.lock。
+
+## 政策：四层取料
+
+按依赖性质分四层，每层有自己的钉版与升级纪律：
+
+| 层 | 取料路线 | 覆盖范围 | 钉法 |
+|---|---|---|---|
+| 1 | Qt 官方开源二进制（aqt / install-qt-action） | Qt 6.12.1 + qt5compat 模块 | 版本号双锚：`script/setup-qt.sh` 的 `QT_VERSION` 与 `.github/workflows/ci.yml` install-qt-action `version`（互指同源，升级同 PR 同步改） |
+| 2 | vcpkg 清单模式（manifest mode） | libuv / simdjson / xxhash / curl | `vcpkg.json`：`builtin-baseline` 钉 registry 快照 commit + `overrides` 钉包版本（首轮与原工程 FetchContent 同版）；curl 不 override，取 baseline 最新 |
+| 3 | FetchContent 兜底（URL+SHA256 钉上游发布工件） | vcpkg 没有合意版本的包：quickjs-ng、tree-sitter 族、scintilla、ghostty-vt | URL 指上游官方发布工件 + SHA256 双锚纪律（见下）；SOURCE_SUBDIR 指不存在目录 = 只解包不执行（tree-sitter 族先例） |
+| 4 | vendor / 资产 | 字体（JetBrains Mono / Geist / KaTeX）、vendor JS（KaTeX 包装 / mermaid / happy-dom） | 各目录 README 台账，范围外不动 |
+
+### 平台口径
+
+- Qt：三平台统一官方二进制（macOS 不再用 brew qt；Linux 不用发行版仓库的旧 Qt）。
+  Windows 的 Qt 官方二进制是 /MD 运行时，因此 Windows preset 钉
+  `VCPKG_TARGET_TRIPLET=x64-windows-static-md`（静态第三方库但 MD 兼容 CRT，
+  与 Qt 同运行时混链才成立）。osx / linux 默认 triplet 已是静态，不写死。
+- curl 的 TLS 后端：走 vcpkg 端口的默认 `ssl` feature（按平台解析）：Windows
+  = schannel + sspi（系统 TLS，免 OpenSSL 交叉合规面）；macOS / Linux 默认
+  OpenSSL 后端（Apache-2.0，无许可证红线）。端口无独立 schannel feature，
+  清单里不写 features（语义已由端口默认给足）。
+
+### 二进制缓存（CI 的慢包提速）
+
+vcpkg 清单 install 的大头是 OpenSSL / curl 的首次源码构建（15–30 分钟）。两腿
+都用 **files 后端 + `actions/cache`**：
+
+- job 级 `VCPKG_BINARY_SOURCES: "clear;files,${{ github.workspace }}/vcpkg-binary-cache,read-write"`；
+- 一个 `actions/cache@v6` 步骤挂 `vcpkg-binary-cache`，key 含
+  `${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('vcpkg.json') }}`——
+  baseline 与 overrides 都在该文件，清单不变即命中。
+
+**不要用 `x-gha` 后端**：vcpkg 在其后续版本里已移除该后端（本仓 pin 的
+baseline `3a05e73` 直接报 `The 'x-gha' binary caching backend has been
+removed`）。需要共享缓存时可换 NuGet feed（vcpkg 文档的下一步建议），但对本
+工程四包规模，files + `actions/cache` 已足够且不引外部服务。缓存缺失属非致命：
+vcpkg 回退源码构建，CI 只是变慢不会变红。
+
+### 构建类型（无 CMAKE_BUILD_TYPE 时的口径）
+
+preset 不设 `CMAKE_BUILD_TYPE`，与改造前 `cmake -B build -G Ninja` 的开发口径
+一致（全工程未优化）。相应地 vcpkg 解析 **debug** 变体静态库（链接行可见
+`libcurl-d.a` 与 `debug/lib/libuv.a`），与未优化的自身代码同档；分发走
+`script/bundle-mac`，它在 `script/bundle/pipeline.ts` 里显式传
+`-DCMAKE_BUILD_TYPE=Release`，届时自动取 release 变体。要调优化档就改一处，
+两边（自身代码与 vcpkg 包）同时对齐，不会出现混合配置。
+
+### 升级注意：既有 build/ 必须删除重建
+
+工具链注入是 configure 期的一次性事实，CMake 不支持在既有 cache 上切换
+`CMAKE_TOOLCHAIN_FILE`。本改造之前遗留的 `build/`（或 `build-bundle/`）直接
+`cmake --build` 会在重跑 configure 时撞上 vcpkg 门禁并得到指路信息，此时
+`rm -rf build/` 后按 preset 重配即可。
+
+## 台账（依赖 → 路线 → 钉版）
+
+| 依赖 | 版本 | 路线 | 钉法位置 | 许可 |
+|---|---|---|---|---|
+| Qt6（Quick/WebEngine/...） | 6.12.1 | 第 1 层 | setup-qt.sh + ci.yml 双锚 | LGPL v3（动态链接） |
+| libuv | 1.53.0 | 第 2 层 | vcpkg.json overrides | MIT 等宽松（BSD-2/3） |
+| simdjson | 3.13.0 | 第 2 层 | vcpkg.json overrides | Apache-2.0 |
+| xxhash | 0.8.4 | 第 2 层 | vcpkg.json overrides | BSD-2-Clause |
+| curl | 8.23.0（随 baseline） | 第 2 层 | vcpkg.json baseline（不 override） | curl license（MIT 衍生） |
+| OpenSSL（curl 传递依赖） | 随 baseline | 第 2 层 | 由 vcpkg 解析 | Apache-2.0 |
+| quickjs-ng | v0.18.0 | 第 3 层例外 D1 | src/thinking/CMakeLists.txt FetchContent | MIT |
+| tree-sitter core | v0.27.2 | 第 3 层例外 D2 | 根 CMakeLists FetchContent | MIT |
+| tree-sitter 语法库 ×10 | 见根 CMakeLists 白名单注释 | 第 3 层例外 D2 | 根 CMakeLists FetchContent | MIT（逐仓实证） |
+| scintilla | 5.7.0 | 第 3 层 | 根 CMakeLists FetchContent + cmake/scintilla 胶水 | HPND 式宽松（License.txt 随分发） |
+| ghostty-vt | vt-1.0.2 | 第 3 层例外 D3 | 根 CMakeLists FetchContent + third_party/ghostty-vt 胶水 | MIT + 双许可内置件（LICENSES/） |
+
+### SHA256 双锚纪律（第 3 层通用）
+
+URL 必须指上游官方发布工件（发布页 / 官网直下，不用第三方镜像）；SHA256 有
+两处锚点——FetchContent 的 `URL_HASH` 与对应台账（third_party/*/README.md）。
+两处必须同值；手工校验时以下载实算为准，与上游发布页披露值比对。**实算不符
+立即停下核对上游发布页，不得猜、不得改 hash 迁就。**
+
+## 定案例外（为什么不在第 2 层）
+
+### D1：quickjs-ng 保持源码吸收（FetchContent v0.18.0）
+
+vcpkg 端口停留在 0.16.2（滞后两个 minor），不满足「与现工程同版或更新」的
+合意口径，按政策归第 3 层。harness 侧对 qjs 保留 BUILD/INSTALL 双面
+（quickjs 仍是源码吸收，安装态依赖同前缀的 qjsConfig.cmake）。
+**回迁触发器：vcpkg 端口 ≥ 0.18 时迁第 2 层**（vcpkg.json overrides + 删
+FetchContent_Declare），届时同步收敛 BUILD/INSTALL 双面。
+
+### D2：tree-sitter 族整体保持 FetchContent（零改动）
+
+核心 0.27.2 + 10 语法库的既有形态是：上游不发布带 CMake 的消费包，端口形态
+为「不提供 highlights.scm 查询 + 走上游 CMake」，与我们的 ABI 白名单形态
+（直编仓库内已生成的 parser.c/scanner.c、查询随 qrc 进包）不合——迁 vcpkg
+要么丢查询要么改 ABI，成本>收益。既有 URL+SHA256 钉法本就满足第 3 层纪律，
+保持现状。
+
+### D3：ghostty-vt 从 vendor 预编译 .a 迁 FetchContent
+
+预编译产物（上游官方 release 的 xcframework，macos slice 为 x86_64+arm64
+universal 单片）不再入库（26MB .a 的 checkout 成本）；改为第 3 层
+FetchContent：
+URL `https://release.files.ghostty.org/libghostty-vt/1.0.2/ghostty-vt-1.0.2.xcframework.zip`，
+SHA256 `15477209ce86ad1c944f217e925c84acf796ecc51aba7a935aaa1a7769890bd6`。
+胶水（imported target + smoke 头/库一致性断言）仍在
+`third_party/ghostty-vt/CMakeLists.txt`；许可证随包义务不变（LICENSE、
+LICENSES/ 随分发，qrc 的 terminfo 路径不变）。scintilla 5.7.0 同批从 vendor
+源码树迁第 3 层（官方 tgz，胶水移到 `cmake/scintilla/`），消费方零改动。
+
+## 例行刷新 SOP
+
+### vcpkg baseline 前进（月度或需要某端口更新时）
+
+1. `git ls-remote https://github.com/microsoft/vcpkg HEAD` 取新 commit；
+2. `vcpkg.json` 的 `builtin-baseline` 改为新值，`script/setup-vcpkg.sh` 重跑
+   （fetch + checkout 幂等）；
+3. overrides 按需提升（见下）；curl 等未 override 包自动随 baseline；
+4. 干净 configure + 全量 ctest 过绿后提交（同时核对 macOS/Linux 两侧端口
+   在新 baseline 可构建）。
+
+### overrides 提升
+
+overrides 的语义是「钉住不动」，提升 = 显式改版本号并过回归；不写 overrides
+的包（curl）跟随 baseline 漂浮，属预期行为。首轮 overrides 与原工程
+FetchContent 版本一致（libuv 1.53.0 / simdjson 3.13.0 / xxhash 0.8.4），
+后续提升按「喜新厌旧、最新稳定版」政策逐包推进，一次一包过 ctest。
+
+### Qt 6.12.x 小步跟升
+
+1. `script/setup-qt.sh` 的 `QT_VERSION` 与 `ci.yml` install-qt-action
+   `version`/`cache-key-prefix` 同 PR 同步改（双锚纪律）；
+2. `CMakeLists.txt` 的 `find_package(Qt6 6.12 ...)` 下限与
+   `qt_standard_project_setup(REQUIRES 6.12)` 不动（6.12.x 满足）；
+3. 本机 `sh script/setup-qt.sh` 重装后全量构建 + ctest。
+
+## 历史决策存档
+
+- 2026-12（本 PR）：引入 vcpkg 清单模式 + CMakePresets + setup 脚本；
+  scintilla / ghostty-vt 迁第 3 层；libuv/simdjson/xxhash/curl 迁第 2 层。
+  此前形态：libuv/simdjson/xxhash/quickjs 全走 src/thinking 的
+  FetchContent（GIT_TAG 钉版），scintilla/ghostty-vt 为 vendor 源码树
+  （git 历史可查）。

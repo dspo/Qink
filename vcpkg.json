@@ -1,0 +1,19 @@
+{
+  "name": "steer",
+  "version-string": "0.1.0",
+  "dependencies": [
+    "libuv",
+    "simdjson",
+    "xxhash",
+    {
+      "name": "curl",
+      "$comment": "TLS 后端走端口默认 ssl feature（按 platform 解析）：Windows=schannel+sspi，macOS/Linux=OpenSSL。本端口无独立 schannel feature（显式 backend feature 只有 gnutls/openssl/wolfssl 等备用档），故不写 features。"
+    }
+  ],
+  "builtin-baseline": "3a05e733cb7f1740214b9e3476b6bf5b7a6aaae6",
+  "overrides": [
+    { "name": "libuv", "version": "1.53.0" },
+    { "name": "simdjson", "version": "3.13.0" },
+    { "name": "xxhash", "version": "0.8.4" }
+  ]
+}
