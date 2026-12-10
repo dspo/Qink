@@ -16,8 +16,13 @@
 全五态已接入构建（1207 issue_3）：
 
 - **CMake / QRC**：`CMakeLists.txt` 的 `brand-mascot` 段（`PREFIX /steer/brand/mascot`）
-  登记全部五个 SVG，随宿主打包；终端启动空白期占位（TerminalSheet §7.2）消费
-  `meerkat-thinking.svg`。
+  登记全部五个 SVG，随宿主打包（资产与打包完整性的事实源）。
+- **QML 宿主**：不直接加载 SVG——`stroke="currentColor"` 在 Image 下没有 CSS
+  上下文，Qt SVG 兜底成黑（暗色主题隐身），`MultiEffect` 着色也救不了
+  （colorization 保源亮度）。`meerkat-thinking` 的 path d 原样登记进语义图标
+  单源 `@steer/icons`（`icons/src/registry.ts` → 生成 `Steer/Glyph.qml`），
+  终端启动空白期占位（TerminalSheet §7.2）用 `Glyph { tint: Theme.mutedForeground }`
+  画，随明暗主题翻面；描边宽随注册表规则（24 盒 1.8，资产是 2）。
 - **pi-app**：`src/ui/mascot.tsx` 以 inline symbol 落地同一组路径（24×24 / stroke 2 /
   currentColor），合并 plan 节按 Agent 状态映射消费（working→thinking、settled→happy、
   failed→dead、aborted·interrupted→sleepy、queued·idle→default），身份色 muted、

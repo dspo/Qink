@@ -285,6 +285,11 @@ Item {
         return JSON.stringify({ web: ShellStore.kindSpecs.web, subsession: ShellStore.kindSpecs.subsession })
     }
 
+    // 主题翻面探针（外观断言用）：Theme.dark 是可写测试缝
+    //（AppearanceController 头注），自检经此读/写后自行复位
+    function themeDark() { return Theme.dark }
+    function setThemeDark(dark) { Theme.dark = dark }
+
     // 终止契约义务探针：forceHook 是否已登记（graceful kind 必须登记）
     function terminalForceHooked(sheetId) {
         let lc = ShellStore.lifecycleFor(sheetId)

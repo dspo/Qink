@@ -3,6 +3,7 @@
 #include <QtQuick/QSGNode>
 
 #include <QColor>
+#include <QImage>
 #include <QRect>
 #include <QSize>
 #include <QVector>
@@ -36,7 +37,8 @@ struct TerminalCellInstance
 static_assert(sizeof(TerminalCellInstance) == 64, "实例布局与展开逻辑约定必须一致");
 
 // 一帧快照：由 buildTerminalFrame 从 GhosttyRenderState 读出（GUI 线程、
-// updatePaintNode 期），此后与 vt 状态解耦，可安全在渲染线程消费。
+// updatePolish 期），此后与 vt 状态、GlyphAtlas 都解耦——渲染线程在
+// updatePaintNode 只收这份不可变数据（GUI 阻塞期读安全）。
 struct TerminalFrameData
 {
     int cols = 0;
@@ -85,7 +87,8 @@ struct TerminalFrameOptions
 };
 
 // 从 render-state 快照构建一帧（含经 atlas 光栅化取得字形 UV——miss 时光栅化，
-// 因此必须在 GUI 线程调用；行/格数据只在下一次 render_state_update 前有效，
+// 因此只许 GUI 线程调用：QFont/QTextLayout/QPainter 不是渲染线程安全的，
+// Debug 构建入口有线程断言；行/格数据只在下一次 render_state_update 前有效，
 // 读完即走）。state 为空或 atlas 未 configure 时返回 false。
 bool buildTerminalFrame(GhosttyRenderState state, GlyphAtlas *atlas,
                         TerminalFrameData *out,
@@ -116,17 +119,27 @@ Q_QUICK_EXPORT QSGMaterial *terminalCreateBgMaterial();
 
 // 渲染器（渲染核心迁移公共 Scene Graph API，docs/terminal-architecture.md
 // §6.1/§6.3——GuiPrivate 归零）：
-//   * TerminalFrameNode（QSGNode 根）挂两个 QSGGeometryNode：背景趟（不透明
-//     材质）+ 字形趟（Blending 材质），提交顺序保证背景在下、字形在上。
-//   * QSG 公共 API 无 instancing：CPU 把每个 cell 实例展开为 4 个
-//     TriangleStrip 顶点（pos2/uv2/fg4/bg4，48B）。dirty 策略 v1 = FULL 同前：
-//     每帧全量重建顶点数据（网格 ≤ 数万顶点，两趟两个批，代价可控）。
-//   * atlas 纹理：代数变化即整幅重建（createTextureFromImage 快照；公共 API
-//     没有子图更新面）。全量上传代价有界（atlas ≤ 数 MB，仅在键入造成
-//     rasterize 的帧发生），见 §6.3 的权衡记录。
+//   * TerminalFrameNode（QSGNode 根）挂三个 QSGGeometryNode：整幅背景 +
+//     背景趟（不透明材质）+ 字形趟（Blending 材质），提交顺序保证背景在下、
+//     字形在上。
+//   * QSG 公共 API 无 instancing：CPU 把每个 cell 实例展开为 6 个三角列表
+//     顶点（pos2/uv2/fg4/bg4，48B）。dirty 策略 = FULL：每帧全量重建顶点
+//     数据（网格 ≤ 数万顶点，两趟两个批，代价可控）。节点不携带跨帧差分
+//     状态——屏幕恒等于最近一帧的函数，漏一次同步也不会粘住旧内容。
+//   * 线程契约（纯函数化的核心）：帧与 atlas 快照由 GUI 线程在 updatePolish
+//     产出（TerminalItem::rebuildFrame），setFrame 只在 updatePaintNode
+//     （渲染线程、GUI 阻塞期）收值——不碰 vt 快照、不碰 GlyphAtlas、不启停
+//     计时器。真实窗口下 updatePaintNode 是渲染线程（Qt 文档契约），这些
+//     事在那里做是越界的。
+//   * atlas 纹理：atlasImage 是建帧当刻的 atlas 位图快照（QImage 写时复制，
+//     与 frame 的 UV 同代），atlasVersion 变化即整幅重建纹理
+//     （createTextureFromImage；公共 API 没有子图更新面）。全量上传代价
+//     有界（atlas ≤ 数 MB，仅在键入造成 rasterize 的帧发生），见 §6.3 的
+//     权衡记录。
 //   * 坐标系：帧数据是设备像素（y 向下），÷ dpr 折成 item 逻辑坐标再进
 //     QSGGeometry（QSG 顶点是 item 本地坐标）；整幅背景 quad 取代 QRhi
 //     路径的 clear color（视觉等价：原 clear 覆盖的目标区即 item 全区）。
+//     dpr 由调用方传入（建帧折算用的那一个），不在渲染线程回读窗口属性。
 //   * blending：字形趟按场景图约定输出 premultiplied alpha（着色器内 rgb×a），
 //     视觉与 QRhi 路径的 SrcAlpha 混合一致。
 //   * v1 范围同前：光标 block/bar/underline/hollow + 闪烁相位、选区反色
@@ -136,15 +149,20 @@ class TerminalFrameNode final : public QSGNode
 public:
     ~TerminalFrameNode() override;
 
-    // 完整一帧（渲染线程、GUI 阻塞期执行——atlas 光栅化/GUI 对象只读访问
-    // 都在合法窗口内）。frame 可为空帧（session 未就绪）：只画整幅背景。
-    // itemPx：item 逻辑尺寸（整幅背景 quad + dpr 折算输入）。
+    // 完整一帧（只在 updatePaintNode 调用——渲染线程、GUI 阻塞期：GUI 线程
+    // 此刻不会改写 frame/atlasImage，只读访问安全）。frame 可为空帧（session
+    // 未就绪）：只画整幅背景。
+    //   itemPx：item 逻辑尺寸（整幅背景 quad 的尺寸输入）
+    //   dpr：帧的设备像素 ÷ dpr = item 逻辑坐标（QSG 顶点坐标系）
+    //   atlasImage / atlasVersion：atlas 快照与其代数（null = 尚无内容）
     void setFrame(const TerminalFrameData &frame, QQuickWindow *window,
-                  GlyphAtlas *atlas, const QSizeF &itemPx);
+                  const QSizeF &itemPx, qreal dpr, const QImage &atlasImage,
+                  quint64 atlasVersion);
 
 private:
     void ensureNodes();
-    void syncAtlasTexture(QQuickWindow *window, GlyphAtlas *atlas);
+    void syncAtlasTexture(QQuickWindow *window, const QImage &atlasImage,
+                          quint64 atlasVersion);
     static void buildCellGeometry(QSGGeometryNode *node,
                                   const QVector<TerminalCellInstance> &instances,
                                   float invDpr);

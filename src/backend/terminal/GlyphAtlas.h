@@ -17,7 +17,8 @@
 // 「codepoint/字素簇 + 样式变体 → atlas 矩形 + 像素」的自研缓存，渲染层的
 // 唯一纹理内容来源。约定：
 //   * **只在 GUI 线程使用**（QFont/QTextLayout/QImage 都不是渲染线程安全的，
-//     §8：渲染线程只经 synchronize 在 GUI 阻塞期来取增量，本类自己不碰线程）。
+//     §8：渲染线程经 updatePaintNode 在 GUI 阻塞期只拿位图快照，本类自己
+//     不碰线程）。
 //   * shaping 走 Qt 文本栈：QTextLayout（内置 HarfBuzz）做字素簇整形，
 //     整簇一次光栅化进同一槽位——emoji ZWJ 组合、带附加符号的组合字素
 //     天然成片；等宽单字符就是簇长度 1 的平凡情形。

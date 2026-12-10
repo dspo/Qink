@@ -13,6 +13,9 @@
 //      网格断言 100x30（esctest2 的 ResizeChars 组是恒等比较，测不出未生效）
 //   8. 程序化 resize 单轴：CSI 8;0;100t → 只有列变（rows 维持 24），
 //      0=维持现值是库契约，哨兵不得用「宽或高≤0」语义判定在途
+//   9. 只动光标态/默认色的输出也发帧：DECSCUSR / DECTCEM / OSC 12 / OSC 10
+//      在库里不置 dirty（update 后 dirty=FALSE，快照却已翻）——每步必须
+//      等到 frameReady 且快照字段到位（只认 dirty 的节拍会把它们吞掉）
 #include "TerminalSession.h"
 
 #include "Pty.h"
@@ -27,11 +30,30 @@
 
 #include <cstdio>
 #include <functional>
+#include <iterator>
 #include <unistd.h>
 
 namespace {
 
 constexpr int kGlobalWatchdogMs = 240 * 1000;
+
+// 相位 9 的步进表：每步一段「只动光标态/默认色」的序列与它在快照里的
+// 落点（步 0 是基线文字）。夹具每收到一个确认字节才发下一步（dd 读
+// 1 字节），步与步之间确定性分隔
+struct InvisibleStep {
+    const char *seq;
+    const char *name;
+};
+
+constexpr InvisibleStep kInvisibleSteps[] = {
+    {"A", "基线文字"},
+    {"\033[5 q", "DECSCUSR 5（blinking 光标）"},
+    {"\033[?25l", "DECTCEM 关（藏光标）"},
+    {"\033[?25h", "DECTCEM 开（显光标）"},
+    {"\033]12;#ff0000\007", "OSC 12（光标色）"},
+    {"\033]10;#0000ff\007", "OSC 10（默认前景色）"},
+};
+constexpr int kInvisibleStepMs = 1500;
 
 // DA1 应答的核心字节（TerminalSession 显式认领 VT520 身份后实证整串
 // ESC[?65;22c 共 9 字节；conformance 65 + 特性 22，handleDeviceAttributes）。
@@ -102,6 +124,7 @@ public:
             [this] { phaseKeyMouse(); },
             [this] { phaseProgramResizeBoth(); },
             [this] { phaseProgramResizeSingleAxis(); },
+            [this] { phaseInvisibleChanges(); },
         };
 
         std::fprintf(stdout, "session_test: TerminalSession headless 回归开始（Unix 路径，QCoreApplication 无 GUI）\n");
@@ -368,7 +391,8 @@ private:
         auto *s = newSession();
         connect(s, &TerminalSession::started, this, [s] {
             QTimer::singleShot(300, s, [s] {
-                s->sendKey(GHOSTTY_KEY_ACTION_PRESS, GHOSTTY_KEY_BACKSPACE, 0);
+                s->sendKey({ .action = GHOSTTY_KEY_ACTION_PRESS,
+                    .key = GHOSTTY_KEY_BACKSPACE });
             });
         });
         // 轮询推进（步进存成员：相位函数立即返回，局部量不能被延时 lambda 引用）
@@ -467,6 +491,125 @@ private:
             {QStringLiteral("-c"), QStringLiteral("printf '\\033[8;0;100t'")});
     }
 
+    // 9. 只动光标态/默认色的输出也发帧：库对 DECSCUSR、DECTCEM、OSC 12、
+    //    OSC 10 不置 dirty（update 后 dirty=FALSE，快照里的 blinking /
+    //    visible / 光标色 / 默认前景却已翻），只认 dirty 的帧节拍会把这类
+    //    变化卡到下一段可见输出才顺带进帧——blinking 光标的节拍器起不
+    //    来、光标藏了还画在屏上。夹具逐步发（确认字节触发下一步），每步
+    //    必须等到 frameReady 且快照字段到位；帧消费（markFrameConsumed）
+    //    照 TerminalItem::consumeFrame 的样子做，不让上一步的 dirty 蒙混
+    void phaseInvisibleChanges()
+    {
+        beginPhase("9. 光标态/默认色变化也发帧（dirty=FALSE）", 20000);
+        auto *s = newSession();
+        connect(spyPty(s), &Pty::readyRead, this, [this](const QByteArray &b) {
+            m_acc += b;
+        });
+        QString script = QStringLiteral(
+            "stty -echo -icanon; printf 'R'; "
+            "step() { dd bs=1 count=1 2>/dev/null >/dev/null; printf \"$1\"; }; ");
+        for (const InvisibleStep &step : kInvisibleSteps)
+            script += QStringLiteral("step '%1'; ").arg(QLatin1String(step.seq));
+        script += QStringLiteral("sleep 30");
+        // 快照落点：本步的序列必须在 render-state 里留下预期字段
+        auto snapshotOk = [s](int step) -> bool {
+            GhosttyRenderState st = s->renderState();
+            GhosttyRenderStateCursor cursor = {};
+            cursor.size = sizeof(GhosttyRenderStateCursor);
+            ghostty_render_state_get(st, GHOSTTY_RENDER_STATE_DATA_CURSOR, &cursor);
+            switch (step) {
+            case 1: return cursor.blinking;
+            case 2: return !cursor.visible;
+            case 3: return cursor.visible;
+            case 4: {
+                bool hasColor = false;
+                ghostty_render_state_get(st,
+                    GHOSTTY_RENDER_STATE_DATA_COLOR_CURSOR_HAS_VALUE, &hasColor);
+                return hasColor;
+            }
+            case 5: {
+                GhosttyColorRgb fg = {};
+                ghostty_render_state_get(st,
+                    GHOSTTY_RENDER_STATE_DATA_COLOR_FOREGROUND, &fg);
+                return fg.r == 0 && fg.g == 0 && fg.b == 0xff;
+            }
+            default: return true;
+            }
+        };
+        auto *poll = new QTimer(s);
+        connect(poll, &QTimer::timeout, this, [this, s, poll, snapshotOk] {
+            if (m_phaseDone)
+                return;
+            if (m_stepPending == -1) {
+                // 夹具就绪（R 在 stty 之后打印）：起第一步
+                if (!m_acc.contains('R'))
+                    return;
+                m_stepPending = 0;
+                s->markFrameConsumed();
+                m_framesAtStep = m_frames;
+                m_stepStartMs = m_elapsed.elapsed();
+                TerminalSession::TerminalKeyEvent advance;
+                advance.key = GHOSTTY_KEY_A;
+                advance.utf8 = "x";
+                s->sendKey(advance);
+                return;
+            }
+            if (m_frames == m_framesAtStep) {
+                if (m_elapsed.elapsed() - m_stepStartMs < kInvisibleStepMs)
+                    return;
+                GhosttyRenderStateDirty dirty = GHOSTTY_RENDER_STATE_DIRTY_FALSE;
+                ghostty_render_state_get(s->renderState(),
+                    GHOSTTY_RENDER_STATE_DATA_DIRTY, &dirty);
+                fail(QStringLiteral("步 %1/%2（%3）%4ms 内无 frameReady（dirty=%5）")
+                         .arg(m_stepPending + 1)
+                         .arg(int(std::size(kInvisibleSteps)))
+                         .arg(QLatin1String(kInvisibleSteps[m_stepPending].name))
+                         .arg(kInvisibleStepMs)
+                         .arg(int(dirty)));
+                s->terminate(500);
+                return;
+            }
+            const int step = m_stepPending;
+            if (!snapshotOk(step)) {
+                fail(QStringLiteral("步 %1（%2）：frameReady 到了但快照字段没翻")
+                         .arg(step + 1)
+                         .arg(QLatin1String(kInvisibleSteps[step].name)));
+                s->terminate(500);
+                return;
+            }
+            s->markFrameConsumed();
+            m_stepPending = step + 1;
+            if (m_stepPending == int(std::size(kInvisibleSteps))) {
+                s->terminate(500);
+                return;
+            }
+            m_framesAtStep = m_frames;
+            m_stepStartMs = m_elapsed.elapsed();
+            TerminalSession::TerminalKeyEvent advance;
+            advance.key = GHOSTTY_KEY_A;
+            advance.utf8 = "x";
+            s->sendKey(advance);
+        });
+        poll->start(20);
+        connect(s, &TerminalSession::exited, this, [this, s, poll](int code) {
+            poll->stop();
+            const bool ok = m_stepPending == int(std::size(kInvisibleSteps));
+            if (ok)
+                pass(QStringLiteral("exited=%1 %2 步各自触发 frameReady 且快照字段到位")
+                         .arg(code)
+                         .arg(int(std::size(kInvisibleSteps))));
+            else
+                fail(QStringLiteral("exited=%1 只走到步 %2/%3")
+                         .arg(code)
+                         .arg(m_stepPending + 1)
+                         .arg(int(std::size(kInvisibleSteps))));
+            s->deleteLater();
+        });
+        m_stepPending = -1;
+        s->start(QStringLiteral("/bin/sh"), m_cwd, m_env, 80, 24,
+            {QStringLiteral("-c"), script});
+    }
+
     // ---- 状态 ----
     QTimer *m_heart = nullptr;
     std::vector<std::function<void()>> m_phases;
@@ -479,6 +622,9 @@ private:
     int m_ticks = 0;
     int m_ticksAtStart = 0;
     int m_step = 0; // keyMouse 相位的轮询步进
+    int m_stepPending = 0; // 相位 9：正在等帧的步号（-1 = 夹具未就绪）
+    int m_framesAtStep = 0;
+    qint64 m_stepStartMs = 0;
     bool m_startedSeen = false;
     QString m_title;
     QString m_pwd;

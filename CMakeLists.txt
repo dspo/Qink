@@ -1215,6 +1215,23 @@ set_target_properties(pty_test PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
 )
 
+# ---- ptysize_test：spawn 后子进程立即可读 winsize 回归 ----
+# 纯控制台 QCoreApplication，绝不打开 GUI；经 steer-terminal 静态库共用与
+# Steer 同一份 Pty 源码。盯 macOS slave 首开归零坑：临时 slave 必须跨
+# spawn 存活，否则快子进程（stty size / TUI init）读到 0x0 落回默认网格。
+# 验证命令：cmake --build build && ./build/ptysize_test（逐条 PASS/FAIL，
+# 退出码非 0 即失败）
+qt_add_executable(ptysize_test
+    src/backend/terminal/ptysize_test.cpp
+)
+target_link_libraries(ptysize_test PRIVATE
+    steer-terminal
+)
+# 输出目录固定到构建根（同 pty_test 约定）
+set_target_properties(ptysize_test PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+)
+
 # ---- session_test：TerminalSession vt 编排 headless 回归（PR3）----
 # 纯控制台 QCoreApplication，绝不打开 GUI；经 steer-terminal 共用与 Steer
 # 同一份 Pty/TerminalSession 源码 + vendored 静态库。验证命令：
@@ -1226,6 +1243,51 @@ target_link_libraries(session_test PRIVATE
     steer-terminal
 )
 set_target_properties(session_test PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+)
+
+# ---- input_test：终端输入统一批 headless 回归（focus 上报 / shift 不消费 /
+# AltGr·Option 文本消费 / keypad 物理键位 / 键表扩充 / 全按键鼠标 + 水平
+# 滚轮 / RESET 回调 / TERMINFO_NAME / IME 组合守卫）----
+# QGuiApplication + offscreen（绝不打开窗口；合成 QKeyEvent/QInputMethodEvent
+# 直投 TerminalItem 的事件路径，IME 守卫断言需要真实 item）。自带
+# TerminalItem.cpp（QML 入口件不入 steer-terminal，render_test 同款）。
+# 验证命令：cmake --build build && QT_QPA_PLATFORM=offscreen ./build/input_test
+#（逐条 PASS/FAIL，退出码非 0 即失败）
+qt_add_executable(input_test
+    src/backend/terminal/input_test.cpp
+    src/backend/terminal/TerminalItem.cpp
+)
+target_link_libraries(input_test PRIVATE
+    steer-terminal
+    # QQuickItem 基类链（TerminalItem 事件路径直投）与 QApplication::beep
+    # 空守卫（attentionBeep 的 Widgets 依赖）
+    Qt6::Quick
+    Qt6::Widgets
+)
+set_target_properties(input_test PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+)
+
+# ---- item_test：TerminalItem 集成面 headless 回归（启动防线 / spawn 失败
+# 透传 / ⌘V 图片转发 + 文本粘贴回归锚）----
+# QGuiApplication + offscreen（绝不打开窗口；合成 QKeyEvent 直投 TerminalItem
+# 事件路径，闭环断言走真 PTY——input_test 同款夹具）。自带 TerminalItem.cpp
+#（QML 入口件不入 steer-terminal，render_test 同款）。
+# 验证命令：cmake --build build && QT_QPA_PLATFORM=offscreen ./build/item_test
+#（逐条 PASS/FAIL，退出码非 0 即失败）
+qt_add_executable(item_test
+    src/backend/terminal/item_test.cpp
+    src/backend/terminal/TerminalItem.cpp
+)
+target_link_libraries(item_test PRIVATE
+    steer-terminal
+    # QQuickItem 基类链（TerminalItem 事件路径直投）与 QApplication::beep
+    # 空守卫（attentionBeep 的 Widgets 依赖）
+    Qt6::Quick
+    Qt6::Widgets
+)
+set_target_properties(item_test PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
 )
 
@@ -1516,6 +1578,36 @@ target_link_libraries(osc_wiring_test PRIVATE
 set_target_properties(osc_wiring_test PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
 )
+
+# ---- 终端测试 ctest 注册（GPU-free 组）：此前这些目标只有头注释里的手工
+# 验证命令，ctest 从未跑过它们。注册进根 ctest 后 CI 两条腿的 ctest 步骤
+# 直接覆盖。环境与各目标头注释一致：全部 offscreen（断言在 vt/session/
+# 输入映射层，无 GL）；render_test 的像素组需要 GL（offscreen 平台起不了
+# GL 上下文），以 STEER_RENDER_TEST_SKIP_PIXELS=1 只跑帧逻辑组——真像素
+# 验证归 make terminal-tests（cocoa 真平台 + --dpr 1/--dpr 2 双腿 + 真窗
+# sheet 自检）。conformance_test 不注册：由 script/conformance.mjs 驱动
+#（make conformance-gate，需要 python3 + 网络，非纯 ctest 形态）。
+# 守护条件与目标完全一致（目标本身无平台 if 包裹；非 Apple 的 configure
+# 在 third_party/ghostty-vt——steer-terminal 的依赖——就 FATAL_ERROR，走
+# 不到这里）。if(TARGET) 兜注册与目标定义的解耦（目标被未来平台守护挪走
+# 时注册随之跳过，而不是 generate 期报未知目标）
+if(TARGET pty_test)
+    add_test(NAME pty_test COMMAND pty_test)
+    add_test(NAME ptysize_test COMMAND ptysize_test)
+    add_test(NAME session_test COMMAND session_test)
+    add_test(NAME env_test COMMAND env_test)
+    add_test(NAME experience_test COMMAND experience_test)
+    add_test(NAME title_test COMMAND title_test)
+    add_test(NAME osc_wiring_test COMMAND osc_wiring_test)
+    add_test(NAME input_test COMMAND input_test)
+    add_test(NAME item_test COMMAND item_test)
+    set_tests_properties(pty_test ptysize_test session_test env_test experience_test
+        title_test osc_wiring_test input_test item_test PROPERTIES
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+    add_test(NAME render_test COMMAND render_test)
+    set_tests_properties(render_test PROPERTIES
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen;STEER_RENDER_TEST_SKIP_PIXELS=1")
+endif()
 
 # ---- execworld_test：SteerExecutionWorld 围栏 headless 回归（P0b-1）----
 # 纯控制台进程，零 Qt 依赖（直链 thinking harness 静态库，SteerExecutionWorld

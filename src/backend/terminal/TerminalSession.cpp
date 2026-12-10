@@ -19,6 +19,8 @@
 #include <QProcessEnvironment>
 #include <QUrl>
 
+#include <algorithm>
+
 namespace {
 
 // 单块喂食上限（§5.2：64KB 初始预算）与单轮块数预算（一轮 1 MiB，超出让出
@@ -261,6 +263,10 @@ void TerminalSession::start(const QString &shellPath, const QString &cwd,
     // handleDeviceAttributes——不认领则内核默认 62，与内核 VT4+ 语义脱节
     ghostty_terminal_set(m_terminal, GHOSTTY_TERMINAL_OPT_DEVICE_ATTRIBUTES,
         reinterpret_cast<const void *>(&TerminalSession::trampolineDeviceAttributes));
+    // RESET（RIS / ESC c）：vt 已重置完才回调（terminal.h：TITLE/PWD_CHANGED
+    // 不为清空补发），外显状态在这里自己跟上（见 handleReset）
+    ghostty_terminal_set(m_terminal, GHOSTTY_TERMINAL_OPT_RESET,
+        reinterpret_cast<const void *>(&TerminalSession::trampolineReset));
     // DECRQCRA（XTCHECKSUM）屏幕校验和应答：库默认关，理由是安全边界——
     // 头文件明说这是屏幕回读通道（程序可逐格 checksum 读回整屏，包括先前
     // 程序的输出）。我们选择对齐 xterm 默认开（扩展位 23 = checksumExtension
@@ -317,6 +323,18 @@ void TerminalSession::launchShell(const QMap<QString, QString> &base,
                                   const QString &shellPath, const QString &cwd,
                                   const QStringList &args)
 {
+    // XTGETTCAP TN 查询应答身份（terminal.h OPT_TERMINFO_NAME，数据被库拷贝
+    // 入终端，栈上 QByteArray 存活到调用返回即可）：与应用经 TERM 广播的名字
+    // 一致（Pty::start 注入的就是 TermProfile::term()）——程序按 TN 查到与
+    // TERM 相同的条目名，能力表两边对齐。不设则库对 TN 查询零应答
+    const QByteArray termName = TermProfile::term().toUtf8();
+    const GhosttyString termInfoName = {
+        reinterpret_cast<const uint8_t *>(termName.constData()),
+        size_t(termName.size()),
+    };
+    ghostty_terminal_set(m_terminal, GHOSTTY_TERMINAL_OPT_TERMINFO_NAME,
+        &termInfoName);
+
     const QProcessEnvironment inherited = QProcessEnvironment::systemEnvironment();
     // 先在 QString 映射上合并 + locale 兜底，再转 QVariantMap 喂 Pty
     QMap<QString, QString> merged;
@@ -397,23 +415,38 @@ void TerminalSession::resize(int cols, int rows)
     updateRenderState();
 }
 
-void TerminalSession::sendKey(GhosttyKeyAction action, GhosttyKey key,
-                              GhosttyMods mods, const QByteArray &utf8Text,
-                              uint32_t unshiftedCodepoint)
+void TerminalSession::sendKey(const TerminalKeyEvent &event)
 {
     if (!m_terminal || !m_keyEncoder || !m_keyEvent)
+        return;
+    // IME 组合守卫的最后一道（composing 事件属于输入法通道，绝不编码）。
+    // 在边界显式做、不交给库：composing 位对输出有无抑制，头文件没有承诺
+    //（当前库对 composing 事件零输出，input_test 有行为记录）——守卫不
+    // 依赖它，库行为变了组合中的键照样进不了 Pty
+    if (event.composing)
         return;
 
     // 跟随终端当前模式（Kitty 协议 flags、cursor key 应用模式等），
     // 每事件前同步一次，代价可忽略且保证不漂移
     ghostty_key_encoder_set_from_terminal(m_keyEncoder, m_terminal);
-    ghostty_key_event_set_action(m_keyEvent, action);
-    ghostty_key_event_set_key(m_keyEvent, key);
-    ghostty_key_event_set_mods(m_keyEvent, mods);
-    ghostty_key_event_set_unshifted_codepoint(m_keyEvent, unshiftedCodepoint);
+    ghostty_key_event_set_action(m_keyEvent, event.action);
+    ghostty_key_event_set_key(m_keyEvent, event.key);
+    // 文本生成消费掉的修饰（AltGr/Option 产文本）按 effective mods 送：
+    // kitty 路径本就按 consumed 掩码（探针：altgr'@' consumed=CA 两态皆
+    // 0x40），但 vendored legacy 路径的 ctrl 映射不采纳 consumed（探针：
+    // mods=CTRL|ALT + consumed=CA + text '@' → 0x00 ctrl 映射垃圾）——
+    // 在边界统一掩掉才能让德语 AltGr+Q 在 legacy 模式也送 "@" 而非 NUL。
+    // consumedMods 照常上报给 encoder（kitty 模式的掩码依据）
+    const GhosttyMods effectiveMods = event.mods & ~event.consumedMods;
+    ghostty_key_event_set_mods(m_keyEvent, effectiveMods);
+    ghostty_key_event_set_consumed_mods(m_keyEvent, event.consumedMods);
+    ghostty_key_event_set_unshifted_codepoint(m_keyEvent,
+                                              event.unshiftedCodepoint);
+    // composing 不设：组合中的事件已在上面整体拒收，走到这里的 composing
+    // 恒为 false（事件对象复用，不会残留上一次的位）
     const GhosttyString text = {
-        reinterpret_cast<const uint8_t *>(utf8Text.constData()),
-        size_t(utf8Text.size()),
+        reinterpret_cast<const uint8_t *>(event.utf8.constData()),
+        size_t(event.utf8.size()),
     };
     ghostty_key_event_set_utf8(m_keyEvent, text);
 
@@ -438,6 +471,31 @@ void TerminalSession::sendKey(GhosttyKeyAction action, GhosttyKey key,
             int(written)));
     }
     // 无输出的修饰键等：written==0，静默
+}
+
+void TerminalSession::sendFocus(bool gained)
+{
+    if (!m_terminal)
+        return;
+    // 模式门（terminal.h DATA_MODE 契约：先填 mode 再 get）：程序没开
+    // DECSET 1004 时绝不写 CSI I/O——对 shell 命令行这是纯垃圾注入
+    GhosttyTerminalModeConfig mode = {};
+    mode.mode = GHOSTTY_MODE_FOCUS_EVENT;
+    if (ghostty_terminal_get(m_terminal, GHOSTTY_TERMINAL_DATA_MODE, &mode)
+            != GHOSTTY_SUCCESS
+        || !mode.value)
+        return;
+    // CSI I / CSI O 共 4 字节，栈上缓冲绰绰有余
+    uint8_t buf[8];
+    size_t written = 0;
+    if (ghostty_focus_encode(
+            gained ? GHOSTTY_FOCUS_GAINED : GHOSTTY_FOCUS_LOST, buf,
+            sizeof(buf), &written)
+        == GHOSTTY_SUCCESS
+        && written > 0) {
+        handleWritePty(QByteArray(reinterpret_cast<const char *>(buf),
+            int(written)));
+    }
 }
 
 void TerminalSession::sendMouse(GhosttyMouseAction action,
@@ -474,13 +532,15 @@ QByteArray TerminalSession::encodeMouse(GhosttyMouseAction action,
     ghostty_mouse_encoder_set(m_mouseEncoder,
         GHOSTTY_MOUSE_ENCODER_OPT_SIZE, &size);
     // 「任一按键按下」随 press/release 在本地维护（motion 拖拽报告需要）；
-    // 事件都从本类过手，状态不会漂
+    // 事件都从本类过手，状态不会漂。计数而非布尔翻转：中/右/侧键与左键
+    // 并按时，先释放的键不得把「任一按下」提前清掉
     if (action == GHOSTTY_MOUSE_ACTION_PRESS)
-        m_mouseAnyPressed = true;
+        ++m_mousePressedCount;
     else if (action == GHOSTTY_MOUSE_ACTION_RELEASE)
-        m_mouseAnyPressed = false;
+        m_mousePressedCount = (std::max)(0, m_mousePressedCount - 1);
+    const bool anyPressed = m_mousePressedCount > 0;
     ghostty_mouse_encoder_set(m_mouseEncoder,
-        GHOSTTY_MOUSE_ENCODER_OPT_ANY_BUTTON_PRESSED, &m_mouseAnyPressed);
+        GHOSTTY_MOUSE_ENCODER_OPT_ANY_BUTTON_PRESSED, &anyPressed);
     // 同格 motion 去重（xterm/Ghostty 默认行为，头文件建议开）
     const bool trackLastCell = true;
     ghostty_mouse_encoder_set(m_mouseEncoder,
@@ -516,12 +576,34 @@ bool TerminalSession::sendMouseWheel(bool up, GhosttyMods mods,
                                      const QSizeF &surfaceSize,
                                      const QSizeF &cellSize)
 {
-    // wheel 约定映射：button 4 = 向上、button 5 = 向下（xterm 语义，编码器
-    // 同款）。press+release 成对（SGR 协议要求成对报告）；release 编码要
-    // 无条件跑——encodeMouse 在 PRESS 后把 anyPressed 置 true，提前返回会
-    // 把状态残留成「按着」，后续 motion 事件全部带错位标记
-    const GhosttyMouseButton wheelButton =
-        up ? GHOSTTY_MOUSE_BUTTON_FOUR : GHOSTTY_MOUSE_BUTTON_FIVE;
+    return sendMouseWheel(up ? MouseWheelFlow::Up : MouseWheelFlow::Down, mods,
+        surfacePos, surfaceSize, cellSize);
+}
+
+bool TerminalSession::sendMouseWheel(MouseWheelFlow flow, GhosttyMods mods,
+                                     const QPointF &surfacePos,
+                                     const QSizeF &surfaceSize,
+                                     const QSizeF &cellSize)
+{
+    // wheel 约定映射（xterm 语义，编码器同款）：button 4/5 = 垂直上/下，
+    // button 6/7 = 水平左/右。press+release 成对（SGR 协议要求成对报告）；
+    // release 编码要无条件跑——encodeMouse 在 PRESS 后把按下计数 +1，提前
+    // 返回会把状态残留成「按着」，后续 motion 事件全部带错位标记
+    GhosttyMouseButton wheelButton = GHOSTTY_MOUSE_BUTTON_FOUR;
+    switch (flow) {
+    case MouseWheelFlow::Up:
+        wheelButton = GHOSTTY_MOUSE_BUTTON_FOUR;
+        break;
+    case MouseWheelFlow::Down:
+        wheelButton = GHOSTTY_MOUSE_BUTTON_FIVE;
+        break;
+    case MouseWheelFlow::Left:
+        wheelButton = GHOSTTY_MOUSE_BUTTON_SIX;
+        break;
+    case MouseWheelFlow::Right:
+        wheelButton = GHOSTTY_MOUSE_BUTTON_SEVEN;
+        break;
+    }
     const QByteArray press = encodeMouse(GHOSTTY_MOUSE_ACTION_PRESS, wheelButton,
         mods, surfacePos, surfaceSize, cellSize);
     const QByteArray release = encodeMouse(GHOSTTY_MOUSE_ACTION_RELEASE,
@@ -1077,6 +1159,12 @@ void TerminalSession::trampolineProgressReport(GhosttyTerminal terminal,
     static_cast<TerminalSession *>(userdata)->handleProgressReport(report);
 }
 
+void TerminalSession::trampolineReset(GhosttyTerminal terminal, void *userdata)
+{
+    Q_UNUSED(terminal);
+    static_cast<TerminalSession *>(userdata)->handleReset();
+}
+
 void TerminalSession::handleBell()
 {
     // 听觉半边（系统提示音）在 TerminalItem::attentionBeep——纯仿真层不碰
@@ -1243,6 +1331,19 @@ void TerminalSession::handleProgressReport(
     emit progressChanged();
 }
 
+void TerminalSession::handleReset()
+{
+    // RIS（ESC c）落在 vt 全量重置之后（terminal.h 契约：TITLE/PWD_CHANGED
+    // 不为清空补发、PROGRESS_REPORT 的 REMOVE 先于本回调）。标题 OSC 源随
+    // 重置作废——TUI 崩溃后 reset，页签不该残留它设的标题，回落合成链
+    // （前台命令 > cwd）；cwd 是进程事实，重置不改变它，源保留
+    m_oscTitle.clear();
+    publishTitleIfChanged();
+    // 进度态不在此处动：库在 RESET 前已发 REMOVE 的 PROGRESS_REPORT 回调，
+    // handleProgressReport 按「同值去重」落定并按需发信号（残留的忙碌指示
+    // 由那条路径解除）
+}
+
 // ---- 背压消费（§5.2）：≤64KB 一块，预算让出，落定刷快照 ----
 
 void TerminalSession::drainOutput(const QByteArray &batch)
@@ -1269,6 +1370,7 @@ void TerminalSession::consumeFeed()
         ghostty_terminal_vt_write(m_terminal,
             reinterpret_cast<const uint8_t *>(base + m_feedPos), size_t(n));
         m_feedPos += n;
+        m_fedSinceRender = true;
         ++chunks;
         // CSI 8 t 可能在本块中途触发 RESIZE_WINDOW 暂存：块落定即应用，
         // 后续字节按新网格解释（流序语义，esctest 的 XtermWinops/DECCOLM
@@ -1327,6 +1429,15 @@ void TerminalSession::updateRenderState()
     GhosttyRenderStateDirty dirty = GHOSTTY_RENDER_STATE_DIRTY_FALSE;
     ghostty_render_state_get(m_renderState, GHOSTTY_RENDER_STATE_DATA_DIRTY,
         &dirty);
-    if (dirty != GHOSTTY_RENDER_STATE_DIRTY_FALSE)
+    // 发帧判据 = dirty != FALSE ∨ 喂过字节。库的 dirty 是给增量渲染器用的
+    //「哪些行变了」，对只动光标态/默认色的序列恒报 FALSE（探针：单独的
+    // DECSCUSR、CSI ?25l/h、OSC 12、OSC 10 之后 update 的 dirty 都是 0，
+    // 快照里的 blinking/visible/前景色却已翻）——只认它，这类变化要等下
+    // 一段可见输出才顺带进帧。喂过字节即「快照可能变了」，宁可多建
+    // 一帧（隐藏时 refresh 本就早退，不付代价）
+    const bool changed =
+        m_fedSinceRender || dirty != GHOSTTY_RENDER_STATE_DIRTY_FALSE;
+    m_fedSinceRender = false;
+    if (changed)
         emit frameReady();
 }

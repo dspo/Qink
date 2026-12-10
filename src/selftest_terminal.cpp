@@ -1,5 +1,6 @@
 // 自检 TERMINAL 组合：终端 sheet 集成（入口探针 / 注册语义 / graceful 终止 /
-// forceHook 兜底 / 不驱逐 / restore never）。从 selftest.cpp 纯移动。
+// forceHook 兜底 / 不驱逐 / restore never / 真窗闪烁与焦点释放 / spawn 失败
+// 可见与狐獴着色）。
 #include "selftest_util.h"
 
 namespace SteerSelfTest {
@@ -8,10 +9,12 @@ namespace SteerSelfTest {
 // 入口三处探针、注册语义（qml 承载 / restore never / graceful(5000)）、
 // graceful 终止闭环（drain → needsTime → proceed → terminate → exited →
 // done → 摘页签）、forceHook 强释兜底（trap 脚本吞 SIGHUP/TERM 模拟
-// terminate 不应答）、不驱逐（切换容器终端进程存活）、restore never 投影滤除。
-// 像素不在自检（render_test 已覆盖）；Makefile 另以 QT_QUICK_BACKEND=
-// software 重跑本组，验证 software 后备下 session 照常跑、占位随标记叠显。
-// 本组不触 Pi 后端（夹具容器不带 WebEngine 页），早于基础场景返回
+// terminate 不应答）、不驱逐（切换容器终端进程存活）、restore never 投影滤除、
+// TS9 真窗回归探针（blinking 节拍器 + 隐藏即交还焦点）、TS10 spawn 失败可见
+// + 狐獴着色像素。格子内容的像素验证归 render_test；本组只有狐獴着色一处
+// 像素断言。Makefile 另以 QT_QUICK_BACKEND=software 重跑本组，验证 software
+// 后备下 session 照常跑、占位随标记叠显。本组不触 Pi 后端（夹具容器不带
+// WebEngine 页），早于基础场景返回
 int runTerminalSheet(QQuickWindow *window, QQuickItem *selfTest)
 {
     const bool softwareExpected = window->rendererInterface()->graphicsApi()
@@ -220,6 +223,228 @@ int runTerminalSheet(QQuickWindow *window, QQuickItem *selfTest)
     check(waitUntil([&] { return processGone(exitPid); }, 8000),
           "自然退出：子进程消亡（资源回收，无残留）");
     QFile::remove(exitShellPath);
+
+    // TS9. 真窗闪烁回归探针（两相帧管线）：blinking 光标 + 至少一帧后，闪烁
+    // 节拍器必须活着。这是「光标在真窗会闪」的机器化形态——旧管线在真窗
+    //（threaded render loop）下帧建于渲染线程，QTimer::start 报「Timers
+    // cannot be started from another thread」、节拍器从未跑起来（光标常亮
+    // 不闪）；offscreen basic loop 两种管线都能过，此探针只有真窗才区分。
+    // 节拍器在跑 = 帧在 GUI 线程建过 ∧ vt 报 blinking ∧ item 可见，三事同证。
+    // 夹具在内容静默 1s 后**单独**发 CSI 5 q（DECSCUSR 5，SP 是中间字节）：
+    // 库对只动光标样的序列不置 dirty（direct-API 探针实证：dirty 恒 FALSE，
+    // 快照却已带 blinking 位），改样式必须靠「喂过字节就发帧」的帧节拍
+    // 独自把节拍器叫起来——与内容配对输出会把这条通路蒙混过去（回归锚：
+    // session_test 第 9 条）
+    const QString blinkShellPath = QDir::tempPath()
+        + QStringLiteral("/steer-selftest-blink-shell-%1.sh")
+              .arg(QCoreApplication::applicationPid());
+    {
+        QFile blinkShell(blinkShellPath);
+        if (blinkShell.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+            blinkShell.write("#!/bin/sh\n"
+                             "printf 'BLINK\\n'\n"
+                             "sleep 1\n"
+                             "printf '\\033[5 q'\n"
+                             "while :; do sleep 3600; done\n");
+            blinkShell.setPermissions(QFile::ReadOwner | QFile::WriteOwner
+                                      | QFile::ExeOwner | QFile::ExeGroup
+                                      | QFile::ExeOther);
+        }
+    }
+    const QString cid5 = call(selfTest, "setupTerminalContainer").toString();
+    const QString blinkId = call(selfTest, "setupTerminal", blinkShellPath, {}, 1).toString();
+    QPointer<QQuickItem> blinkBody;
+    const bool blinkReady = waitUntil([&] {
+        blinkBody = bodyOf(blinkId);
+        return blinkBody != nullptr;
+    })
+        && waitUntil([&] { return blinkBody && blinkBody->property("sessionStarted").toBool(); },
+                     10000);
+    check(blinkReady, "闪烁夹具：终端起跑");
+    const qint64 blinkPid = blinkBody ? blinkBody->property("sessionPid").toLongLong() : -1;
+    QQuickItem *termItem = blinkBody
+        ? findItem(blinkBody.data(), QStringLiteral("terminalItem")) : nullptr;
+    check(termItem != nullptr, "闪烁夹具：TerminalItem 就位（objectName 探针）");
+    QTimer *blinkTimer = termItem
+        ? termItem->findChild<QTimer *>(QStringLiteral("terminalBlinkTimer")) : nullptr;
+    check(blinkTimer != nullptr, "闪烁夹具：节拍器按 objectName 可探");
+    check(blinkTimer && waitUntil([&] { return blinkTimer->isActive(); }, 5000),
+          "blinking 光标：闪烁节拍器在跑（真窗回归探针）");
+    // 隐藏即交还焦点（TerminalItem ItemVisibleHasChanged）：Qt 对不可见 item
+    // 保留键盘焦点，切容器后键击不得落进看不见的 shell——必须显式释放；
+    // 切回 shown → forceActiveFocus（onShownChanged）续用
+    check(waitUntil([&] { return termItem && termItem->hasActiveFocus(); }, 5000),
+          "焦点释放夹具：终端持 activeFocus");
+    call(selfTest, "setupTerminalContainer"); // 切到新空容器，body 隐入后台
+    pump(200);
+    check(termItem && !termItem->hasActiveFocus(),
+          "隐藏即交还焦点：切容器后 activeFocus 撤离");
+    call(selfTest, "openContainerById", cid5, {}, 1);
+    check(waitUntil([&] { return termItem && termItem->hasActiveFocus(); }, 5000),
+          "切回终端容器：shown → forceActiveFocus 续用");
+    // 显式归档仍走 drain 优雅释放：子进程无残留
+    call(selfTest, "archiveContainer", cid5, {}, 1);
+    check(waitUntil([&] { return call(selfTest, "isArchived", cid5, {}, 1).toBool(); },
+                    8000),
+          "闪烁夹具收尾：drain 优雅释放完成");
+    check(waitUntil([&] { return processGone(blinkPid); }, 8000),
+          "闪烁夹具收尾：子进程清场（无残留）");
+    QFile::remove(blinkShellPath);
+
+    // TS10. spawn 失败可见（TerminalItem::failed 透传）：壳路径不存在 →
+    // startError 非空（占位文案换失败原因）、失败之后不再有迟到的 started；
+    // onFailed 把 busy/进度通道清回初值；关页签走 onProceed 的「从未起跑」
+    // 分支——proceed 一到即 finishRelease 发 done，drain 不空等 exited
+    const QString cid6 = call(selfTest, "setupTerminalContainer").toString();
+    const QString failId = call(selfTest, "setupTerminal",
+        QStringLiteral("/nonexistent/steer-selftest-missing-shell"), {}, 1).toString();
+    QPointer<QQuickItem> failBody;
+    const bool failBodyReady = waitUntil([&] {
+        failBody = bodyOf(failId);
+        return failBody != nullptr;
+    });
+    check(failBodyReady, "失败夹具：body 就位");
+    const bool failedSeen = waitUntil([&] {
+        return failBody && !failBody->property("startError").toString().isEmpty();
+    }, 15000);
+    check(failedSeen, "spawn 失败：failed 透传 startError（非空原因）");
+    // 失败后再给一段静默窗：started 不得迟到（比如失败后悄悄换兜底壳
+    // 重试）——这是「failed 是终态」的契约，不是「初值恰好是 false」
+    pump(500);
+    check(failBody && !failBody->property("sessionStarted").toBool()
+              && failBody->property("sessionPid").toInt() == -1,
+          "spawn 失败：failed 是终态（静默 500ms 后仍无 started、无 pid）");
+
+    // onFailed 的清理要验得实：shell 从未起跑，没有 OSC 9;4 通路能把
+    // busy/进度通道置起来——不先写脏的话「清干净了」恒真。这里把三个通道
+    // 写成脏值，再从 TerminalItem 直接发一次 failed（QML onFailed 的唯一
+    // 入口；真实失败已经到过，再发一次验的是 handler 本身），断言全部回初值
+    QQuickItem *failTerm = failBody
+        ? findItem(failBody.data(), QStringLiteral("terminalItem")) : nullptr;
+    QObject *failHandle = failBody
+        ? failBody->property("handle").value<QObject *>() : nullptr;
+    if (failTerm && failHandle) {
+        failHandle->setProperty("busy", true);
+        failHandle->setProperty("progressError", true);
+        failHandle->setProperty("progressPercent", 42);
+        const QString probeReason = QStringLiteral("selftest-onFailed-probe");
+        QMetaObject::invokeMethod(failTerm, "failed", Qt::DirectConnection,
+                                  Q_ARG(QString, probeReason));
+        check(failBody->property("startError").toString() == probeReason,
+              "spawn 失败：onFailed 落 startError（handler 直发探针）");
+        check(!failHandle->property("busy").toBool()
+                  && !failHandle->property("progressError").toBool()
+                  && failHandle->property("progressPercent").toInt() == -1,
+              "spawn 失败：onFailed 清 busy/进度通道（先写脏再验）");
+    } else {
+        check(false, "spawn 失败：TerminalItem / handle 可探（onFailed 探针的前置）");
+    }
+
+    // 失败占位常驻 → 狐獴必须可见、且着主题墨色（GPU 后端；software 后备
+    // 由上层占位盖住，不验）。狐獴经语义图标单源画（@steer/icons → Glyph，
+    // Canvas 描边色 = tint）。grabWindow 读回渲染帧：狐獴屏幕矩形内必须有
+    // tint 色的不透明像素（线稿可见），其余不透明像素必须落在底色↔tint
+    // 的颜色盒内——不得有 currentColor 兜底出来的黑描边（旧画法在暗色主题
+    // 下隐身）；明暗两套主题各验一遍（Theme.dark 是可写测试缝）
+    if (!softwareExpected) {
+        QQuickItem *mascot = failBody
+            ? findItem(failBody.data(), QStringLiteral("terminalStartupMascot")) : nullptr;
+        check(mascot != nullptr, "失败占位：狐獴 Glyph 就位（objectName 探针）");
+        const QQuickItem *placeholder = failBody
+            ? findItem(failBody.data(), QStringLiteral("terminalStartupPlaceholder")) : nullptr;
+        const bool darkBefore = call(selfTest, "themeDark").toBool();
+        struct MascotPixels {
+            int opaque = 0;
+            int tinted = 0; // ≈ tint
+            int alien = 0;  // 落在底色↔tint 颜色盒之外的不透明像素（黑描边一类）
+            QColor tint;
+        };
+        // 描边像素必须落在底色与 tint 张成的颜色盒里（各通道 ∈
+        // [min(bg,tint) − 12, max(bg,tint) + 12]）：抗锯齿边缘是两者的混合，
+        // 无论按哪种伽马混合都留在盒内；黑色描边（currentColor 兜底）则低于
+        // 盒底——暗色底 #131316 离黑只有十几级，用「纯黑像素」当判据会把底色
+        // 自己算进去
+        const auto outsideTintBox = [](const QColor &c, const QColor &bg, const QColor &tint) {
+            const int cVal[3] = { c.red(), c.green(), c.blue() };
+            const int bgVal[3] = { bg.red(), bg.green(), bg.blue() };
+            const int tintVal[3] = { tint.red(), tint.green(), tint.blue() };
+            for (int i = 0; i < 3; ++i) {
+                const int lo = (std::min)(bgVal[i], tintVal[i]) - 12;
+                const int hi = (std::max)(bgVal[i], tintVal[i]) + 12;
+                if (cVal[i] < lo || cVal[i] > hi)
+                    return true;
+            }
+            return false;
+        };
+        // 翻主题 → 等重绘 → 读回狐獴屏幕矩形里的像素分类（底色取占位
+        // Rectangle 的 color）。重绘不靠固定等待：反复 grabWindow 直到线稿
+        // 像素（≈ 当前 tint）出现——Glyph 是 Canvas，换色要等下一帧重画，
+        // 固定 pump 在负载下会读到旧主题的描边，tinted 与 alien 同时假红
+        auto sampleMascot = [&](bool dark) {
+            MascotPixels m;
+            call(selfTest, "setThemeDark", dark, {}, 1);
+            if (!mascot || !mascot->isVisible() || !placeholder)
+                return m;
+            m.tint = mascot->property("tint").value<QColor>();
+            const QColor &tint = m.tint;
+            const QColor bg = placeholder->property("color").value<QColor>();
+            const qreal scale = window->width() > 0
+                ? qreal(window->grabWindow().width()) / window->width() : 1.0;
+            const QRectF sceneRect = mascot->mapRectToScene(mascot->boundingRect());
+            const QRect area(int(sceneRect.left() * scale), int(sceneRect.top() * scale),
+                             int(sceneRect.width() * scale), int(sceneRect.height() * scale));
+            auto measure = [&](const QImage &grab) {
+                MascotPixels out;
+                out.tint = tint;
+                for (int y = area.top(); y <= area.bottom() && y < grab.height(); ++y) {
+                    for (int x = area.left(); x <= area.right() && x < grab.width(); ++x) {
+                        const QColor c = grab.pixelColor(x, y);
+                        if (c.alpha() < 200)
+                            continue;
+                        ++out.opaque;
+                        if (qAbs(c.red() - tint.red()) <= 16
+                                && qAbs(c.green() - tint.green()) <= 16
+                                && qAbs(c.blue() - tint.blue()) <= 16) {
+                            ++out.tinted;
+                        } else if (outsideTintBox(c, bg, tint)) {
+                            ++out.alien;
+                        }
+                    }
+                }
+                return out;
+            };
+            // 等待条件：当前主题的描边像素出现（下一帧重画后成立）
+            waitUntil([&] {
+                m = measure(window->grabWindow());
+                return m.tinted >= 60;
+            }, 5000);
+            return m;
+        };
+        // 线稿狐獴 64×64 逻辑像素：描边像素不少于几十个，异色像素为零
+        const auto mascotOk = [](const MascotPixels &m) {
+            return m.tinted >= 60 && m.alien == 0;
+        };
+        const auto describe = [](const MascotPixels &m) {
+            return QStringLiteral("不透明 %1 描边色 %2 异色 %3")
+                .arg(m.opaque).arg(m.tinted).arg(m.alien);
+        };
+        const MascotPixels darkPixels = sampleMascot(true);
+        qDebug().noquote() << "      （暗色主题：" << describe(darkPixels) << "）";
+        check(mascotOk(darkPixels),
+              "失败占位：狐獴可见且着暗色主题墨色（非 currentColor 兜底黑）");
+        const MascotPixels lightPixels = sampleMascot(false);
+        qDebug().noquote() << "      （亮色主题：" << describe(lightPixels) << "）";
+        check(mascotOk(lightPixels), "失败占位：狐獴可见且着亮色主题墨色（随主题翻面）");
+        check(darkPixels.tint != lightPixels.tint, "失败占位：两套主题的描边色不同（绑定随主题翻面）");
+        call(selfTest, "setThemeDark", darkBefore, {}, 1);
+    }
+    call(selfTest, "closeOnlySheet");
+    check(waitUntil([&] {
+              return !call(selfTest, "hasOpenSheet", failId, {}, 1).toBool()
+                  && call(selfTest, "isArchived", cid6, {}, 1).toBool()
+                  && call(selfTest, "drainPhase").toString() == QLatin1String("idle");
+          }, 15000),
+          "spawn 失败关页签：proceed 即 done、drain 完成归档（不空等 exited）");
 
     QDir(qEnvironmentVariable("STEER_STATE_ROOT")).removeRecursively();
     qDebug().noquote() << (s_failures == 0 ? "SELFTEST OK" : "SELFTEST FAILED");

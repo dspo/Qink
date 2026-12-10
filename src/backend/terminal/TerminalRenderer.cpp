@@ -1,5 +1,7 @@
 #include "TerminalRenderer.h"
 
+#include <QCoreApplication>
+#include <QThread>
 #include <QtQuick/QSGGeometry>
 #include <QtQuick/QSGGeometryNode>
 #include <QtQuick/QSGMaterial>
@@ -38,6 +40,19 @@ const QSGGeometry::AttributeSet &cellAttributeSet()
 // 材质类型单例（批处理器按 type 聚合同材质节点；静态存储期）
 QSGMaterialType terminalBgType;
 QSGMaterialType terminalGlyphType;
+
+// 建帧的线程护栏（Debug 断言）：vt 快照读取与 atlas 光栅化
+//（QFont/QTextLayout/QPainter）都是 GUI 线程私有事。真实窗口下
+// updatePaintNode 是渲染线程（Qt 文档契约）——帧从那条路建过：
+// consumeFrame 里的 QTimer 启停会报「Timers cannot be started from another
+// thread」而静默失效。走错门在这里当场炸出来
+void assertGuiThread()
+{
+    const QCoreApplication *app = QCoreApplication::instance();
+    const bool onGuiThread = app && QThread::currentThread() == app->thread();
+    Q_ASSERT(onGuiThread);
+    Q_UNUSED(onGuiThread); // release 构建断言被编译掉
+}
 
 // updateUniformData 共用体：场景图反射出 uniform 块（qt_Matrix，64B），
 // 矩阵脏时按偏移 0 写入 combinedMatrix
@@ -248,6 +263,7 @@ void appendSolidQuads(QVector<TerminalCellInstance> *instances,
 bool buildTerminalFrame(GhosttyRenderState state, GlyphAtlas *atlas,
                         TerminalFrameData *out, const TerminalFrameOptions &options)
 {
+    assertGuiThread();
     if (!state || !atlas || !out || atlas->cellWidth() <= 0 || atlas->cellHeight() <= 0)
         return false;
 
@@ -577,18 +593,18 @@ void TerminalFrameNode::ensureNodes()
     appendChildNode(m_glyphNode); // 后挂者后画：字形叠在背景上
 }
 
-void TerminalFrameNode::syncAtlasTexture(QQuickWindow *window, GlyphAtlas *atlas)
+void TerminalFrameNode::syncAtlasTexture(QQuickWindow *window,
+                                         const QImage &atlasImage, quint64 atlasVersion)
 {
-    if (!window || !atlas || atlas->image().isNull()
-        || atlas->version() == m_atlasVersion)
+    if (!window || atlasImage.isNull() || atlasVersion == m_atlasVersion)
         return;
-    m_atlasVersion = atlas->version();
-    // 快照语义：QImage 是 COW 共享，此后 GUI 线程继续光栅化 atlas 会让
-    // atlas 侧 detach，这里留下的共享位就是当前帧的稳定快照；公共 API 没有
-    // 子图更新面（QSGPlainTexture::setImage 私有），代数变化即整幅重建——
-    // 全量上传代价有界（atlas ≤ 数 MB，仅键入产生新字形的帧发生），§6.3
-    // 权衡记录
-    QSGTexture *fresh = window->createTextureFromImage(atlas->image());
+    m_atlasVersion = atlasVersion;
+    // atlasImage 是 GUI 线程建帧当刻留下的位图句柄（QImage 写时复制）：GUI
+    // 线程此刻被阻塞，之后即使继续光栅化 atlas 也只会让自己 detach，这里
+    // 交给纹理的位不会在脚下变。公共 API 没有子图更新面，代数变化即整幅
+    // 重建——全量上传代价有界（atlas ≤ 数 MB，仅键入产生新字形的帧发生），
+    // §6.3 权衡记录
+    QSGTexture *fresh = window->createTextureFromImage(atlasImage);
     if (!fresh)
         return;
     if (m_atlasTexture)
@@ -651,12 +667,12 @@ void TerminalFrameNode::buildCellGeometry(QSGGeometryNode *node,
 }
 
 void TerminalFrameNode::setFrame(const TerminalFrameData &frame, QQuickWindow *window,
-                                 GlyphAtlas *atlas, const QSizeF &itemPx)
+                                 const QSizeF &itemPx, qreal dpr,
+                                 const QImage &atlasImage, quint64 atlasVersion)
 {
     ensureNodes();
-    syncAtlasTexture(window, atlas);
+    syncAtlasTexture(window, atlasImage, atlasVersion);
 
-    qreal dpr = window ? window->effectiveDevicePixelRatio() : 1.0;
     if (dpr <= 0.0)
         dpr = 1.0;
     const float invDpr = float(1.0 / dpr);
@@ -666,16 +682,15 @@ void TerminalFrameNode::setFrame(const TerminalFrameData &frame, QQuickWindow *w
     // 节点：与 cells 同批时，「首 quad 覆盖全 item」在深度启用路径上会吞掉
     // 后续 quad（合批渲染器的边界优化分支，本机 GL 实证）
     const QColor bgColor = frame.bgColor.isValid() ? frame.bgColor : QColor(0, 0, 0);
-    QVector<TerminalCellInstance> backdrop(1);
-    (*backdrop.data()).x = 0;
-    (*backdrop.data()).y = 0;
-    (*backdrop.data()).w = float(itemPx.width() * dpr);
-    (*backdrop.data()).h = float(itemPx.height() * dpr);
-    (*backdrop.data()).bg[0] = float(bgColor.redF());
-    (*backdrop.data()).bg[1] = float(bgColor.greenF());
-    (*backdrop.data()).bg[2] = float(bgColor.blueF());
-    (*backdrop.data()).bg[3] = 1.0f;
-    buildCellGeometry(m_backdropNode, backdrop, invDpr);
+    TerminalCellInstance backdrop;
+    backdrop.w = float(itemPx.width() * dpr);
+    backdrop.h = float(itemPx.height() * dpr);
+    backdrop.bg[0] = float(bgColor.redF());
+    backdrop.bg[1] = float(bgColor.greenF());
+    backdrop.bg[2] = float(bgColor.blueF());
+    backdrop.bg[3] = 1.0f;
+    const QVector<TerminalCellInstance> backdropCells{backdrop};
+    buildCellGeometry(m_backdropNode, backdropCells, invDpr);
     buildCellGeometry(m_bgNode, frame.instances, invDpr);
     buildCellGeometry(m_glyphNode, frame.instances, invDpr);
 }

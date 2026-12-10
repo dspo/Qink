@@ -18,6 +18,9 @@
   more、sidebar、sort、caret-down、caret-right、chevron-left、chevron-right、
   pulse、pi、check、plus、minus（diff 保留 QML 加减线几何）。
 - gear：lucide「settings」原样（24 盒，见下方许可台账）。
+- meerkat-thinking：品牌狐獴「思考中」（24 盒，path d 原样取自
+  `resources/brand/mascot/meerkat-thinking.svg`，QML 侧终端占位消费；
+  SVG 的 currentColor 在 Image 下被 Qt SVG 兜底成黑，故经 Glyph 取主题色）。
 - 新增：circle、circle-slash、arrow-up、arrow-down（镜像）、chevron-up；
   send 为 arrow-up 别名。
 - 单侧独有全部注册：sparkles/claude/codex/copilot/expand（QML 系）、

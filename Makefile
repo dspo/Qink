@@ -1,7 +1,7 @@
 BUILD_DIR := build
 APP_BIN   := $(BUILD_DIR)/Steer.app/Contents/MacOS/Steer
 
-.PHONY: dev selftest selftest-all lint conformance conformance-gate clean
+.PHONY: dev selftest selftest-all terminal-tests lint conformance conformance-gate clean
 
 dev:
 	@[ -f $(BUILD_DIR)/CMakeCache.txt ] || cmake --preset macos
@@ -77,6 +77,40 @@ selftest-all:
 	QT_QPA_PLATFORM=offscreen STEER_SELFTEST=1 STEER_SELFTEST_CAPABILITIES=1 ./$(APP_BIN)
 	STEER_SELFTEST=1 STEER_SELFTEST_REAL_HARNESS=1 ./$(APP_BIN)
 	STEER_SELFTEST=1 STEER_SELFTEST_REAL_HARNESS=1 STEER_SELFTEST_QUIT_OPEN=1 ./$(APP_BIN)
+
+# 终端测试一条命令（ctest 注册组 + render_test DPR 双腿 + 真窗 sheet 自检）：
+#   1) ctest 终端注册组：GPU-free 回归（pty/ptysize/session/env/experience/
+#      title/osc_wiring/input/item + render_test 帧逻辑组）。与 CI 两条腿的
+#      ctest 步骤同源；各测试自带 ENVIRONMENT（QT_QPA_PLATFORM=offscreen），
+#      会覆写本 make 的同名环境变量，所以 CI macOS 腿的 job 级 offscreen
+#      也不影响这组的行为；
+#   2) render_test --dpr 1：像素组（QQuickRenderControl + GL 离屏 FBO）钉在
+#      有效 DPR 恰为 1 的腿上。像素组必须真平台：offscreen 平台建不了 GL
+#      上下文（OpenGL 读回路径起不来），测不到自定义 QSGMaterial；cocoa 的
+#      隐藏窗口从不 show()，不弹窗；
+#   3) render_test --dpr 2：同 2 的 2× 腿。两腿各自定标 QT_SCALE_FACTOR（不
+#      够就 re-exec 自身）、打印实跑 DPR 并断言，宿主显示器是 1× 还是 2×
+#      都跑得出同一结论；
+#   4) 真窗终端 sheet 自检：threaded render loop 只在真窗存在（offscreen 是
+#      basic 循环，全在 GUI 线程），帧管线的线程纪律、狐獴着色像素只有真窗
+#      才验得到（offscreen 下场景图落 software 后备）。本地跑会短暂弹真窗
+#      （约 1 分钟）；不想弹就 QT_QPA_PLATFORM=offscreen 前缀——但那等于没跑 4。
+# 2/3/4 显式覆写 QT_QPA_PLATFORM=cocoa，环境里 export 什么都不影响。
+# BUILD_DIR 可覆写（目录须已 configure——preset 固定配置 build/）：
+#   make terminal-tests BUILD_DIR=build-tests。
+# 兜底 configure 与其余目标同走 preset（vcpkg 工具链 + QT_ROOT_DIR）：裸
+# cmake -B 会被根 CMakeLists 的工具链门禁 FATAL_ERROR 挡下。
+terminal-tests:
+	@[ -f $(BUILD_DIR)/CMakeCache.txt ] || cmake --preset macos
+	cmake --build $(BUILD_DIR)
+	@echo "== [1/4] ctest 终端注册组（offscreen）"
+	ctest --test-dir $(BUILD_DIR) --output-on-failure -R '^(pty|ptysize|session|env|experience|title|osc_wiring|input|item|render)_test$$'
+	@echo "== [2/4] render_test --dpr 1（cocoa 隐藏窗，DPR 1 腿）"
+	QT_QPA_PLATFORM=cocoa $(BUILD_DIR)/render_test --dpr 1
+	@echo "== [3/4] render_test --dpr 2（cocoa 隐藏窗，DPR 2 腿）"
+	QT_QPA_PLATFORM=cocoa $(BUILD_DIR)/render_test --dpr 2
+	@echo "== [4/4] 真窗终端 sheet 自检（短暂弹窗）"
+	QT_QPA_PLATFORM=cocoa STEER_SELFTEST=1 STEER_SELFTEST_TERMINAL_SHEET=1 ./$(APP_BIN)
 
 lint:
 	sh script/check-thinking-boundary.sh

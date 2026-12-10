@@ -19,6 +19,11 @@
 //     内缩：边缘留白 ≥ padding、底色满幅、边缘格鼠标映射（坐标 +pad 取样）。
 // 逐条 PASS/FAIL，任一失败退出码非 0。环境变量：
 //   STEER_RENDER_TEST_SKIP_PIXELS = 1（跳过像素组，用于无 GL 的 CI）
+// DPR 腿（make terminal-tests / 像素回归）：--dpr N 把有效 DPR 钉在恰为 N
+//   （1 或 2）——不等于时 re-exec 自身并改写 QT_SCALE_FACTOR（cocoa 实测：
+//   QScreen::devicePixelRatio 已把 scale 合成在内，故新 scale = 旧 scale ×
+//   N ÷ 屏幕 dpr），父进程不跑测试只透传退出码；像素组打印实跑 DPR 并
+//   断言等于请求值，宿主显示器 1×/2× 都跑得出同结论。
 #include "GlyphAtlas.h"
 #include "TerminalFont.h"
 #include "TerminalItem.h"
@@ -30,6 +35,7 @@
 #include <QDir>
 #include <QElapsedTimer>
 #include <QEventLoop>
+#include <QFileInfo>
 #include <QFontInfo>
 #include <QGuiApplication>
 #include <QImage>
@@ -38,11 +44,14 @@
 #include <QOpenGLContext>
 #include <QOpenGLFunctions>
 #include <QOffscreenSurface>
+#include <QProcess>
 #include <QQuickGraphicsConfiguration>
 #include <QQuickGraphicsDevice>
 #include <QQuickRenderControl>
 #include <QQuickRenderTarget>
 #include <QQuickWindow>
+#include <QScopeGuard>
+#include <QScreen>
 #include <QStringList>
 #include <QThread>
 #include <QTimer>
@@ -343,6 +352,40 @@ struct GlHarness {
         return image.flipped(Qt::Orientation::Vertical);
     }
 
+    // 帧外重建渲染目标（全屏 TUI 阶段的缩放腿）：窗口逻辑尺寸变化后 RT 纹理
+    // 与读回 FBO 按新 deviceSize 重开。与 create 的 sceneGraphInitialized
+    // 路径同一套折算/装配；setRenderTarget 只许在 beginFrame 之外调（调用
+    // 点都在两次 renderFrame 之间，天然帧外）
+    void resize(const QSize &sz)
+    {
+        size = sz;
+        window->setGeometry(0, 0, sz.width(), sz.height());
+        if (!gl->makeCurrent(surface))
+            return;
+        if (fbo)
+            fns->glDeleteFramebuffers(1, &fbo);
+        if (colorTex)
+            fns->glDeleteTextures(1, &colorTex);
+        const qreal dpr = window->effectiveDevicePixelRatio();
+        deviceSize = QSize(int(size.width() * dpr), int(size.height() * dpr));
+        fns->glGenTextures(1, &colorTex);
+        fns->glBindTexture(GL_TEXTURE_2D, colorTex);
+        fns->glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, deviceSize.width(),
+                          deviceSize.height(), 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        fns->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        fns->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        fns->glGenFramebuffers(1, &fbo);
+        fns->glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+        fns->glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D,
+                                    colorTex, 0);
+        if (fns->glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
+            return;
+        // RT 携带 dpr（create 同款注释）：否则场景图投影按 1× 画
+        QQuickRenderTarget rt = QQuickRenderTarget::fromOpenGLTexture(colorTex, deviceSize);
+        rt.setDevicePixelRatio(dpr);
+        window->setRenderTarget(rt);
+    }
+
     void destroy()
     {
         delete item;
@@ -376,13 +419,13 @@ struct GlHarness {
 // 安全净化——终端输入语义如此），样式统一烤进 printf 夹具从 shell 输出正门
 // 进入 vt
 TerminalItem *spawnStageItem(GlHarness &harness, const char *cmd, const QString &cwd,
-                             bool *okOut)
+                             bool *okOut, QQuickItem *parentItem = nullptr)
 {
     delete harness.item; // 上一阶段 item（QQuickItem 析构经 SG 正常回收其节点树）
     harness.item = nullptr;
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
 
-    auto *item = new TerminalItem(harness.window->contentItem());
+    auto *item = new TerminalItem(parentItem ? parentItem : harness.window->contentItem());
     harness.item = item;
     item->setSize(QSizeF(harness.size));
 
@@ -651,7 +694,9 @@ void runFrameLogicTests(GlyphAtlas *atlas, const QString &cwd)
 
     // sendKey 键盘闭环：'a' 写 Pty → 行纪律回显 → vt 格子 'a' + 光标 6；
     // BACKSPACE → 行纪律擦除 → 光标回 5 且 'a' 被空格覆盖
-    session->sendKey(GHOSTTY_KEY_ACTION_PRESS, GHOSTTY_KEY_A, 0, QByteArray("a"));
+    session->sendKey({ .action = GHOSTTY_KEY_ACTION_PRESS,
+        .key = GHOSTTY_KEY_A,
+        .utf8 = QByteArray("a") });
     bool typedSeen = false;
     bool backspaceSent = false;
     bool backspaceSeen = false;
@@ -665,7 +710,8 @@ void runFrameLogicTests(GlyphAtlas *atlas, const QString &cwd)
             typedSeen = true;
         if (typedSeen && !backspaceSent) {
             backspaceSent = true;
-            session->sendKey(GHOSTTY_KEY_ACTION_PRESS, GHOSTTY_KEY_BACKSPACE, 0);
+            session->sendKey({ .action = GHOSTTY_KEY_ACTION_PRESS,
+                .key = GHOSTTY_KEY_BACKSPACE });
         }
         if (typedSeen && row0.startsWith(QLatin1String("HELLO ")))
             backspaceSeen = true;
@@ -1103,7 +1149,9 @@ void runClipboardShortcutIntegration(const QString &cwd)
     // 物理 Ctrl+V 已作为终端输入进 tty（canonical literal-next，修复后三平台
     // 同款——macOS 物理 ⌃ 此前被误编 SUPER 静默丢弃），发一个普通字符消费
     // 它，避免把后面的 Ctrl+C 也当成被引用的字面量
-    item.session()->sendKey(GHOSTTY_KEY_ACTION_PRESS, GHOSTTY_KEY_X, 0, QByteArray("x"));
+    item.session()->sendKey({ .action = GHOSTTY_KEY_ACTION_PRESS,
+        .key = GHOSTTY_KEY_X,
+        .utf8 = QByteArray("x") });
 
 #if defined(Q_OS_MACOS)
     // 物理 Ctrl 组合进 shell（修复回归，直接验用户场景）：物理 ⌃A（Qt 报
@@ -1199,9 +1247,79 @@ void runClipboardShortcutIntegration(const QString &cwd)
 #endif
 }
 
+// ---- 隐藏期/网格折算断言的帮手 ----
+
+// 实例逐字段相等（隐藏期「帧未变」断言；memcmp 不行——float 字段之外的
+// padding 字节在两份独立构建的实例里不保证一致）
+bool instanceEqual(const TerminalCellInstance &a, const TerminalCellInstance &b)
+{
+    return a.x == b.x && a.y == b.y && a.w == b.w && a.h == b.h && a.u0 == b.u0
+        && a.v0 == b.v0 && a.u1 == b.u1 && a.v1 == b.v1 && a.fg[0] == b.fg[0]
+        && a.fg[1] == b.fg[1] && a.fg[2] == b.fg[2] && a.fg[3] == b.fg[3]
+        && a.bg[0] == b.bg[0] && a.bg[1] == b.bg[1] && a.bg[2] == b.bg[2]
+        && a.bg[3] == b.bg[3];
+}
+
+// 帧快照相等：TerminalFrameData 无 operator==，逐字段比（隐藏期任何偷跑的
+// 重建都会在这里现形）
+bool frameEqual(const TerminalFrameData &a, const TerminalFrameData &b)
+{
+    return a.cols == b.cols && a.rows == b.rows && a.cellPx == b.cellPx
+        && a.bgColor == b.bgColor && a.fgColor == b.fgColor
+        && a.cursorColor == b.cursorColor && a.cursor.visible == b.cursor.visible
+        && a.cursor.inViewport == b.cursor.inViewport && a.cursor.x == b.cursor.x
+        && a.cursor.y == b.cursor.y && a.cursor.wideTail == b.cursor.wideTail
+        && a.cursor.blinking == b.cursor.blinking && a.cursor.style == b.cursor.style
+        && a.instances.size() == b.instances.size()
+        && std::equal(a.instances.cbegin(), a.instances.cend(), b.instances.cbegin(),
+                      instanceEqual);
+}
+
+// 帧摘要（失败消息用：一行读出网格/光标/实例数/atlas 代数）
+QString describeFrame(const TerminalFrameData &frame, quint64 atlasVersion)
+{
+    return QStringLiteral("grid %1x%2 cursor(%3,%4) inst %5 atlas v%6")
+        .arg(frame.cols)
+        .arg(frame.rows)
+        .arg(frame.cursor.x)
+        .arg(frame.cursor.y)
+        .arg(frame.instances.size())
+        .arg(atlasVersion);
+}
+
+// DPR 双算回归钉（像素组通用）：item 的网格折算必须满足
+//   cols·cellW ≤ (itemWidth·dpr − 2·pad) < (cols+1)·cellW（rows 同式）。
+// 全部量纲是设备像素（cellW/pad 已折过 dpr）：宽度再乘一次 dpr 即双算，
+// 网格必然偏大、右下角采样越界——--dpr 1 / --dpr 2 两腿全量像素组各跑
+// 一遍，与全屏 TUI 阶段的 resize 腿一起把这个错夹死
+void checkGridMath(const TerminalItem *item, qreal dpr, const char *name)
+{
+    const qreal cw = item->cellWidth();
+    const qreal ch = item->cellHeight();
+    const qreal pad = item->padding() * dpr;
+    const qreal gridW = item->width() * dpr - 2 * pad;
+    const qreal gridH = item->height() * dpr - 2 * pad;
+    const int cols = item->cols();
+    const int rows = item->rows();
+    const bool colsOk = cols * cw <= gridW && gridW < (cols + 1) * cw;
+    const bool rowsOk = rows * ch <= gridH && gridH < (rows + 1) * ch;
+    check(colsOk && rowsOk, name,
+          QStringLiteral("cols=%1 rows=%2 cell=%3x%4 pad=%5 item=%6x%7 dpr=%8 grid=%9x%10")
+              .arg(cols)
+              .arg(rows)
+              .arg(cw)
+              .arg(ch)
+              .arg(pad, 0, 'f', 1)
+              .arg(item->width())
+              .arg(item->height())
+              .arg(dpr)
+              .arg(gridW, 0, 'f', 1)
+              .arg(gridH, 0, 'f', 1));
+}
+
 // ---- 像素断言（QQuickRenderControl + OpenGL，全公开 API）----
 
-void runPixelTests(GlyphAtlas *atlas, const QString &cwd)
+void runPixelTests(GlyphAtlas *atlas, const QString &cwd, int requestedDpr)
 {
     GlHarness harness;
     if (!harness.create(QSize(360, 240))) {
@@ -1210,7 +1328,34 @@ void runPixelTests(GlyphAtlas *atlas, const QString &cwd)
         harness.destroy();
         return;
     }
-    check(true, "像素：GL render control 初始化");
+    std::printf("INFO 像素：GL render control 初始化成功\n");
+
+    // 阶段游标 + 作用域守卫：像素组里任何提前退出（夹具未就绪、item 没起
+    // 来……）都先留一行 SKIP 说明从哪个阶段起没跑，再拆除 harness（GL
+    // 上下文 / FBO 不泄漏）——不能让失败路径既跳过后半段又看不出跳过了
+    // 什么。全部阶段跑完时游标清空，只留拆除的 INFO
+    const char *stageRunning = "Stage A";
+    const auto teardown = qScopeGuard([&] {
+        if (stageRunning)
+            std::printf("SKIP 像素：自「%s」起的阶段未执行（前面有失败或夹具未就绪）\n",
+                        stageRunning);
+        harness.destroy();
+        std::printf("INFO 像素：harness 已拆除\n");
+    });
+
+    // DPR 腿的实跑锚点：渲染目标尺寸是 size × effectiveDevicePixelRatio 折出
+    // 的（sceneGraphInitialized 路径），这里的窗口 DPR 就是像素断言的权威
+    // 量纲——打印 + 断言与 --dpr 请求一致，宿主显示器的原生 DPR 无关紧要
+    const qreal windowDpr = harness.window->effectiveDevicePixelRatio();
+    std::printf("INFO 像素：窗口有效 DPR %g，读回目标 %dx%d\n", windowDpr,
+                harness.deviceSize.width(), harness.deviceSize.height());
+    if (requestedDpr > 0)
+        check(qAbs(windowDpr - requestedDpr) < 0.01, "像素：窗口有效 DPR 等于请求腿",
+              QStringLiteral("请求 %1 实际 %2（读回目标 %3x%4）")
+                  .arg(requestedDpr)
+                  .arg(windowDpr)
+                  .arg(harness.deviceSize.width())
+                  .arg(harness.deviceSize.height()));
 
     check(harness.window->rendererInterface()->graphicsApi()
               == QSGRendererInterface::GraphicsApi::OpenGL,
@@ -1248,9 +1393,10 @@ void runPixelTests(GlyphAtlas *atlas, const QString &cwd)
         // 以「格原点 = pad」计；底色满幅不受影响
         const int pad = int(item->padding() * harness.window->effectiveDevicePixelRatio());
         check(pad > 0, "像素：padding 折设备像素就位", QString::number(pad));
+        checkGridMath(item, harness.window->effectiveDevicePixelRatio(),
+                      "像素：Stage A 网格折算恰为 floor（DPR 双算回归钉）");
 
         const QImage grab = snap("Stage A 基板");
-    grab.save(QStringLiteral("/tmp/stageA.png"));
         if (!grab.isNull()) {
             const QColor corner = grab.pixelColor(2, 2);
             check(colorNear(corner, frame.bgColor), "像素：背景精确（左上角）",
@@ -1307,7 +1453,9 @@ void runPixelTests(GlyphAtlas *atlas, const QString &cwd)
         }
 
         // 键入 'a' → 墨水进 (7,0)；BACKSPACE → 光标回位
-        item->session()->sendKey(GHOSTTY_KEY_ACTION_PRESS, GHOSTTY_KEY_A, 0, QByteArray("a"));
+        item->session()->sendKey({ .action = GHOSTTY_KEY_ACTION_PRESS,
+            .key = GHOSTTY_KEY_A,
+            .utf8 = QByteArray("a") });
         const bool typed = waitForFrameCondition(item->session(), item->glyphAtlas(),
             [](const TerminalFrameData &f) { return f.cursor.x == 8; });
         check(typed, "像素：sendKey 'a' 回显进 vt");
@@ -1320,7 +1468,8 @@ void runPixelTests(GlyphAtlas *atlas, const QString &cwd)
                 check(aInk > 12, "像素：'a' 墨水进入光标格", QString::number(aInk));
             }
         }
-        item->session()->sendKey(GHOSTTY_KEY_ACTION_PRESS, GHOSTTY_KEY_BACKSPACE, 0);
+        item->session()->sendKey({ .action = GHOSTTY_KEY_ACTION_PRESS,
+            .key = GHOSTTY_KEY_BACKSPACE });
         const bool backspaced = waitForFrameCondition(item->session(), item->glyphAtlas(),
             [](const TerminalFrameData &f) { return f.cursor.x == 7; });
         check(backspaced, "像素：BACKSPACE 光标回位");
@@ -1380,6 +1529,7 @@ void runPixelTests(GlyphAtlas *atlas, const QString &cwd)
         }
     }
 
+    stageRunning = "Stage B（bar 光标）";
     // ---- Stage B：DECSCUSR bar 光标 ----
     {
         bool ok = true;
@@ -1412,6 +1562,7 @@ void runPixelTests(GlyphAtlas *atlas, const QString &cwd)
         }
     }
 
+    stageRunning = "Stage C（underline 光标）";
     // ---- Stage C：DECSCUSR underline 光标 ----
     {
         bool ok = true;
@@ -1443,6 +1594,7 @@ void runPixelTests(GlyphAtlas *atlas, const QString &cwd)
         }
     }
 
+    stageRunning = "Stage D（CJK 宽字符）";
     // ---- Stage D：CJK 宽字符 ----
     {
         bool ok = true;
@@ -1468,6 +1620,7 @@ void runPixelTests(GlyphAtlas *atlas, const QString &cwd)
         }
     }
 
+    stageRunning = "Stage E（padding 鼠标映射）";
     // ---- Stage E：padding 鼠标映射（#6：边缘格点选闭环，合成鼠标事件走
     // TerminalItem 真实事件路径——cellAt 减 padding 折算）----
     {
@@ -1524,14 +1677,269 @@ void runPixelTests(GlyphAtlas *atlas, const QString &cwd)
         item->session()->clearSelection();
     }
 
-    harness.destroy();
-    check(true, "像素：harness 拆除无崩溃");
+    stageRunning = "Stage F（全屏 TUI 夹具）";
+    // ---- Stage F：全屏 TUI 夹具（真 PTY 回放 fixtures/fullscreen_tui.sh）----
+    // 契约：子进程按真实 winsize 画满幅画面、SIGWINCH 整屏重画（Claude Code
+    // 一类全屏 TUI 的行为模型）。断言全链一致——子进程眼里的尺寸（水印
+    // fixture RxC）== item 网格（rows/cols）== 可视网格（像素采样）：四角
+    // 蓝框、侧边绿框、logo 橙块、输入框品红描边、框内与 padding 带默认底。
+    // winsize 漏发 / vt 网格 ≠ 可视网格 / DPR 双算，任何一处都让采样色对
+    // 不上（尤其右下角 (R−1,C−1)）。缩放两条腿（放大/缩小）重断同一组格子
+    // =「全屏 TUI 跟随窗口缩放」。256 色取 vt 默认调色板的标准值
+    //（21=#0000FF、46=#00FF00、208=#FF8700、201=#FF00FF）。
+    {
+        // 夹具路径从源码树推导（__FILE__ 与本文件同目录的 fixtures/）：不
+        // 硬编码绝对路径，任何检出位置/CI 都成立。CMake/Ninja 以绝对路径
+        // 编译，__FILE__ 即检出树内的绝对路径
+        const QString fixturePath =
+            QFileInfo(QStringLiteral(__FILE__)).dir()
+                .filePath(QStringLiteral("fixtures/fullscreen_tui.sh"));
+        check(QFileInfo::exists(fixturePath), "像素：全屏 TUI 夹具就位", fixturePath);
+        if (QFileInfo::exists(fixturePath)) {
+            // 900×520 逻辑 px：两条 DPR 腿的网格都远超夹具下限（13 行 × 25
+            // 列），logo/输入框/状态行全有富余落位
+            harness.resize(QSize(900, 520));
+            const QString cmd = QStringLiteral("exec sh '%1'").arg(fixturePath);
+            bool ok = true;
+            TerminalItem *item =
+                spawnStageItem(harness, cmd.toUtf8().constData(), cwd, &ok);
+            if (!ok || !item)
+                return;
+
+            // 等「水印 == 当下 item 网格」：轮询里用实时的 rows/cols 组装期望
+            // 水印，两端同一刻相等才算就位（子进程 winsize == 可视网格）。
+            // needle 不带空格：readRows 的行匹配口径是剥掉全部空格再 contains
+            //（宽字符尾格空格干扰），水印行剥完是 fixture29x110。resize 腿
+            // 先等 80ms debounce 落 session resize，再等 SIGWINCH 重画，
+            // kWaitTimeoutMs 足够
+            auto tuiSettled = [&](const QString &label) -> bool {
+                QElapsedTimer timer;
+                timer.start();
+                while (!timer.hasExpired(kWaitTimeoutMs)) {
+                    const QString needle = QStringLiteral("fixture%1x%2")
+                                               .arg(item->rows())
+                                               .arg(item->cols());
+                    const QStringList rows = readRows(item->session()->renderState());
+                    for (const QString &row : rows) {
+                        if (QString(row).remove(QLatin1Char(' ')).contains(needle))
+                            return true;
+                    }
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                    QThread::msleep(10);
+                }
+                const QStringList rows = readRows(item->session()->renderState());
+                QStringList trimmed;
+                for (const QString &row : rows)
+                    trimmed.append(row.trimmed());
+                check(false, QStringLiteral("像素：%1").arg(label).toUtf8().constData(),
+                      QStringLiteral("item 网格 %1x%2，vt 里无对应水印；vt=%3")
+                          .arg(item->rows())
+                          .arg(item->cols())
+                          .arg(trimmed.join(QStringLiteral("|"))));
+                return false;
+            };
+
+            // 256 色按 vt 默认调色板（6 级立方刻度 0/95/135/175/215/255，非
+            // 线性 255×n/5）：21=#0000FF、46=#00FF00、208=#FF8700（帧实例
+            // bg 实证）、201=#FF00FF
+            const QColor kBlue(0x00, 0x00, 0xFF);    // 256 色 21
+            const QColor kGreen(0x00, 0xFF, 0x00);   // 256 色 46
+            const QColor kOrange(0xFF, 0x87, 0x00);  // 256 色 208
+            const QColor kMagenta(0xFF, 0x00, 0xFF); // 256 色 201
+
+            // 格心像素断言（device px：pad + (格 + 0.5)·cell）。失败消息带
+            // 「读回色 / 期望色 / 格位」，日志自含诊断
+            auto checkCellColor = [&](const QImage &grab, int row, int col,
+                                      const QColor &expected, const QString &name) {
+                const qreal padPx =
+                    item->padding() * harness.window->effectiveDevicePixelRatio();
+                const int x = int(padPx + (col + 0.5) * item->cellWidth());
+                const int y = int(padPx + (row + 0.5) * item->cellHeight());
+                const QColor actual = grab.pixelColor(x, y);
+                check(colorNear(actual, expected), name.toUtf8().constData(),
+                      QStringLiteral("cell (%1,%2) 读回 %3 期望 %4")
+                          .arg(row)
+                          .arg(col)
+                          .arg(actual.name(QColor::HexArgb),
+                               expected.name(QColor::HexArgb)));
+            };
+
+            // 一组完整断言（首尺寸 + 两条缩放腿各跑一遍）
+            auto assertTuiFrame = [&](const QString &label) {
+                const QImage grab = snap(label.toUtf8().constData());
+                if (grab.isNull())
+                    return;
+                const int R = item->rows();
+                const int C = item->cols();
+                const QString tag = QStringLiteral("像素：%1").arg(label);
+                checkGridMath(item, harness.window->effectiveDevicePixelRatio(),
+                              QStringLiteral("%1 网格折算恰为 floor（DPR 双算回归钉）")
+                                  .arg(tag)
+                                  .toUtf8()
+                                  .constData());
+                // 四角蓝底满行（顶/底边框）
+                checkCellColor(grab, 0, 0, kBlue, tag + "：角 (0,0) 蓝底");
+                checkCellColor(grab, 0, C - 1, kBlue, tag + "：角 (0,C-1) 蓝底");
+                checkCellColor(grab, R - 1, 0, kBlue, tag + "：角 (R-1,0) 蓝底");
+                checkCellColor(grab, R - 1, C - 1, kBlue,
+                               tag + "：右下角 (R-1,C-1) 蓝底（全屏 TUI 满幅钉）");
+                // 中行首末格绿底（左右边框）
+                checkCellColor(grab, R / 2, 0, kGreen, tag + "：中行首格绿底");
+                checkCellColor(grab, R / 2, C - 1, kGreen, tag + "：中行末格绿底");
+                // logo 橙块 3×10（rows 2–4 × cols 2–11）：首/中/末三格
+                checkCellColor(grab, 2, 2, kOrange, tag + "：logo (2,2) 橙底");
+                checkCellColor(grab, 3, 6, kOrange, tag + "：logo (3,6) 橙底");
+                checkCellColor(grab, 4, 11, kOrange, tag + "：logo (4,11) 橙底");
+                // 输入框品红描边：上沿 R−6 与下沿 R−4 的两角（cols 2 / C−2）
+                checkCellColor(grab, R - 6, 2, kMagenta, tag + "：输入框上沿左角品红");
+                checkCellColor(grab, R - 6, C - 2, kMagenta, tag + "：输入框上沿右角品红");
+                checkCellColor(grab, R - 4, 2, kMagenta, tag + "：输入框下沿左角品红");
+                checkCellColor(grab, R - 4, C - 2, kMagenta, tag + "：输入框下沿右角品红");
+                // 框内默认底：提示行 R−5，col 18 避开 "> type here"
+                //（cols 3…14）与左右竖边（cols 2 / C−2）
+                const TerminalFrameData frame = item->frame();
+                checkCellColor(grab, R - 5, 18, frame.bgColor, tag + "：输入框内部默认底");
+                // padding 带（网格外侧）：底色满幅延伸到边（#6）
+                const qreal padPx =
+                    item->padding() * harness.window->effectiveDevicePixelRatio();
+                const QColor band = grab.pixelColor(int(padPx / 2), int(padPx / 2));
+                check(colorNear(band, frame.bgColor),
+                      QStringLiteral("%1：padding 带默认底（底色满幅）").arg(tag)
+                          .toUtf8()
+                          .constData(),
+                      QStringLiteral("读回 %1 期望 %2")
+                          .arg(band.name(QColor::HexArgb),
+                               frame.bgColor.name(QColor::HexArgb)));
+            };
+
+            if (!tuiSettled(QStringLiteral("全屏 TUI 水印与网格一致（900x520）")))
+                return; // 拆除与「SKIP 未执行阶段」留痕由入口的作用域守卫兜底
+            assertTuiFrame(QStringLiteral("全屏 TUI 首尺寸 900x520"));
+
+            // 放大腿：窗口 + item 同步变大，SIGWINCH 重画后重断同一组格子
+            harness.resize(QSize(1000, 600));
+            item->setSize(QSizeF(1000, 600));
+            if (!tuiSettled(QStringLiteral("全屏 TUI 水印跟随放大（1000x600）")))
+                return; // 同上：守卫兜住拆除与 SKIP 留痕
+            assertTuiFrame(QStringLiteral("全屏 TUI 放大 1000x600"));
+
+            // 缩小腿：仍高于夹具下限（13 行 × 25 列），满幅画面必须收进新网格
+            harness.resize(QSize(720, 420));
+            item->setSize(QSizeF(720, 420));
+            if (!tuiSettled(QStringLiteral("全屏 TUI 水印跟随缩小（720x420）")))
+                return; // 同上：守卫兜住拆除与 SKIP 留痕
+            assertTuiFrame(QStringLiteral("全屏 TUI 缩小 720x420"));
+        }
+    }
+
+    stageRunning = "Stage G（隐藏即不建帧）";
+    // ---- Stage G：隐藏即不建帧（refresh 的 !isVisible 闸）----
+    // 后台页签的终端持续输出不付 shaping/光栅化：隐藏期间新输出只进 vt，
+    // 帧与 atlas 代数都不动；回场下一次 renderFrame 无条件补建
+    //（ItemVisibleHasChanged → polish）。直接 setVisible 与祖先隐藏（包一层
+    // 父 Item 藏父）两条路径同断言。
+    {
+        bool ok = true;
+        TerminalItem *item = spawnStageItem(harness, "printf 'HELLO'; cat", cwd, &ok);
+        if (!ok || !item)
+            return;
+        check(waitForRowText(item->session(), QStringLiteral("HELLO")),
+              "像素：隐藏夹具 HELLO 就绪");
+        harness.renderFrame(); // 建首帧（光标 (5,0)）
+        const TerminalFrameData before = item->frame();
+        const quint64 atlasBefore = item->glyphAtlas()->version();
+        check(before.cursor.x == 5, "像素：隐藏夹具首帧光标 (5,0)",
+              QString::number(before.cursor.x));
+
+        item->setVisible(false);
+        // 隐藏期间新输出：sendKey 'a' → tty 回显进 vt（frameReady → refresh
+        // 早退，不建帧）
+        item->session()->sendKey({ .action = GHOSTTY_KEY_ACTION_PRESS,
+            .key = GHOSTTY_KEY_A,
+            .utf8 = QByteArray("a") });
+        check(waitForRowText(item->session(), QStringLiteral("HELLOa")),
+              "像素：隐藏期间新输出进 vt");
+        harness.renderFrame(); // polish 会跑；updatePolish 的 !isVisible 闸跳过建帧
+        check(frameEqual(before, item->frame())
+                  && item->glyphAtlas()->version() == atlasBefore,
+              "像素：隐藏期不建帧（帧不变 + atlas 代数不进）",
+              QStringLiteral("前 %1，后 %2（atlas v%3 → v%4）")
+                  .arg(describeFrame(before, atlasBefore),
+                       describeFrame(item->frame(), item->glyphAtlas()->version())));
+
+        item->setVisible(true);
+        harness.renderFrame(); // ItemVisibleHasChanged → polish → 无条件补建
+        check(!frameEqual(before, item->frame()) && item->frame().cursor.x == 6,
+              "像素：回场补建帧（'a' 落格、光标 (6,0)）",
+              describeFrame(item->frame(), item->glyphAtlas()->version()));
+
+        // 祖先隐藏路径：isVisible 反映有效可见性（祖先不可见即隐藏），同一
+        // 套闸。spawnStageItem 会 delete harness.item——这里 nested 随
+        // wrapper 一起析构，先把指针摘掉防下一阶段二次 delete
+        auto *wrapper = new QQuickItem(harness.window->contentItem());
+        ok = true;
+        TerminalItem *nested =
+            spawnStageItem(harness, "printf 'BEEF'; cat", cwd, &ok, wrapper);
+        if (!ok || !nested) {
+            harness.item = nullptr;
+            delete wrapper;
+            return;
+        }
+        check(waitForRowText(nested->session(), QStringLiteral("BEEF")),
+              "像素：祖先隐藏夹具 BEEF 就绪");
+        harness.renderFrame();
+        const TerminalFrameData beforeAncestor = nested->frame();
+        const quint64 atlasAncestor = nested->glyphAtlas()->version();
+
+        wrapper->setVisible(false);
+        nested->session()->sendKey({ .action = GHOSTTY_KEY_ACTION_PRESS,
+            .key = GHOSTTY_KEY_B,
+            .utf8 = QByteArray("b") });
+        check(waitForRowText(nested->session(), QStringLiteral("BEEFb")),
+              "像素：祖先隐藏期间新输出进 vt");
+        harness.renderFrame();
+        check(frameEqual(beforeAncestor, nested->frame())
+                  && nested->glyphAtlas()->version() == atlasAncestor,
+              "像素：祖先隐藏期不建帧（帧不变 + atlas 代数不进）",
+              QStringLiteral("前 %1，后 %2")
+                  .arg(describeFrame(beforeAncestor, atlasAncestor),
+                       describeFrame(nested->frame(),
+                                     nested->glyphAtlas()->version())));
+        wrapper->setVisible(true);
+        harness.renderFrame();
+        check(!frameEqual(beforeAncestor, nested->frame())
+                  && nested->frame().cursor.x == 5,
+              "像素：祖先回场补建帧（'b' 落格、光标 (5,0)）",
+              describeFrame(nested->frame(), nested->glyphAtlas()->version()));
+
+        harness.item = nullptr; // nested 随 wrapper 析构，别让下一阶段再 delete
+        delete wrapper;
+    }
+    stageRunning = nullptr; // 全部阶段跑完：守卫只拆除、不留 SKIP
 }
 
 } // namespace
 
 int main(int argc, char **argv)
 {
+    // ---- DPR 腿参数（--dpr N）：像素断言要求有效 DPR 恰为 N（1 或 2），与
+    // 宿主显示器是 1× 还是 2× 无关。合成语义实测钉死（cocoa，Qt high-dpi
+    // 文档的「scale × native」在屏幕面）：QScreen::devicePixelRatio() 已把
+    // QT_SCALE_FACTOR 合成在内（2× 屏上 scale 0.5 的子代 screen dpr 报
+    // 1.0——本测试一次实跑实证），窗口 effectiveDevicePixelRatio() 与之相
+    // 等；native = screen dpr ÷ 当前 scale。请求值 ≠ 当前值时 re-exec 自身
+    // 并设 QT_SCALE_FACTOR = scale × N / screen dpr。父进程不跑测试、只透
+    // 传子进程退出码；--dpr-child 是子代标记（新 scale 是 N 与 native 的纯
+    // 函数，不振荡）
+    int requestedDpr = 0;
+    bool dprChild = false;
+    for (int i = 1; i < argc; ++i) {
+        if (std::strcmp(argv[i], "--dpr") == 0 && i + 1 < argc)
+            requestedDpr = QString::fromLocal8Bit(argv[++i]).toInt();
+        else if (std::strcmp(argv[i], "--dpr-child") == 0)
+            dprChild = true;
+    }
+
     // 绝不开桌面窗口：平台未显式指定时强制 offscreen。注意：offscreen 平台
     // 插件不支持创建 GL 上下文，像素组需要真实平台（macOS 默认 cocoa 的
     // 隐藏窗口，从不 show()）——要跑像素组时显式 QT_QPA_PLATFORM=cocoa
@@ -1539,6 +1947,74 @@ int main(int argc, char **argv)
         qputenv("QT_QPA_PLATFORM", "offscreen");
 
     QGuiApplication app(argc, argv);
+
+    // DPR 腿：当前有效值 ≠ 请求值就 re-exec（父进程不跑测试，等子进程结束
+    // 按其退出码退出；看门狗归子进程自己起）
+    if (requestedDpr > 0) {
+        const QScreen *screen = QGuiApplication::primaryScreen();
+        if (!screen) {
+            std::printf("FAIL DPR 腿：无主屏幕\n");
+            return 2;
+        }
+        const qreal screenDpr = screen->devicePixelRatio();
+        const qreal scale = qEnvironmentVariableIsSet("QT_SCALE_FACTOR")
+            ? qEnvironmentVariable("QT_SCALE_FACTOR").toDouble()
+            : 1.0;
+        // screen dpr 已含 scale（见上），它就是有效 DPR
+        const qreal effective = screenDpr;
+        std::printf("INFO DPR 腿：请求 %d，screen dpr %g（QT_SCALE_FACTOR %g，native %g）= 有效 %g%s\n",
+                    requestedDpr, screenDpr, scale, screenDpr / scale, effective,
+                    dprChild ? "（子代）" : "");
+        if (qAbs(effective - requestedDpr) > 0.01) {
+            if (dprChild) {
+                // 子代不再 re-exec：父代设的 scale 是 N 与 native 的纯函数，到
+                // 这里说明合成语义与预期不符——让像素组的 DPR 断言带实测值
+                // 红出来，不静默跑错腿
+                std::printf("FAIL DPR 腿：子代实跑有效 DPR %g ≠ 请求 %d\n", effective,
+                            requestedDpr);
+                ++g_failures;
+            } else {
+                QProcess child;
+                // 子进程输出直通父进程终端：PASS/FAIL 逐条可见（QProcess 默认
+                // 捕获，CI 日志会看不到子代的任何输出）
+                child.setProcessChannelMode(QProcess::ForwardedChannels);
+                QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+                // 定标 N：native × newScale = N → newScale = scale × N /
+                // screen dpr（screen dpr 已含当前 scale）；覆写环境里已有的
+                // QT_SCALE_FACTOR
+                env.insert(QStringLiteral("QT_SCALE_FACTOR"),
+                    QString::number(scale * requestedDpr / screenDpr, 'g', 9));
+                child.setProcessEnvironment(env);
+                child.setProgram(QCoreApplication::applicationFilePath());
+                QStringList childArgs;
+                for (int i = 1; i < argc; ++i)
+                    childArgs << QString::fromLocal8Bit(argv[i]);
+                childArgs << QStringLiteral("--dpr-child");
+                child.setArguments(childArgs);
+                child.start();
+                if (!child.waitForStarted(10 * 1000)) {
+                    std::printf("FAIL DPR 腿：re-exec 启动失败\n");
+                    return 2;
+                }
+                if (!child.waitForFinished(10 * 60 * 1000)) {
+                    child.kill();
+                    child.waitForFinished(5 * 1000);
+                    std::printf("FAIL DPR 腿：re-exec 子进程超时（10min）\n");
+                    return 2;
+                }
+                // exitCode() 只在 NormalExit 下有效：被信号收掉的子进程
+                //（GL 拆除段崩溃正是这条腿要抓的形态）在 Qt 里返回的是信号
+                // 号，直接透传会把崩溃报成绿
+                if (child.exitStatus() != QProcess::NormalExit) {
+                    std::printf("FAIL DPR 腿：re-exec 子进程被信号收掉（signal %d）\n",
+                                child.exitCode());
+                    return 2;
+                }
+                std::printf("INFO DPR 腿：子进程退出码 %d\n", child.exitCode());
+                return child.exitCode(); // 走到这里必是 NormalExit（信号退出在上面判掉）
+            }
+        }
+    }
 
     QTimer watchdog;
     watchdog.setSingleShot(true);
@@ -1595,7 +2071,7 @@ int main(int argc, char **argv)
     if (qEnvironmentVariableIsSet("STEER_RENDER_TEST_SKIP_PIXELS"))
         std::printf("SKIP 像素组（STEER_RENDER_TEST_SKIP_PIXELS=1）\n");
     else
-        runPixelTests(&atlas, cwd);
+        runPixelTests(&atlas, cwd, requestedDpr);
 
     if (g_failures == 0)
         std::printf("ALL PASS\n");

@@ -7,6 +7,8 @@
 //   4. terminate 宽限：terminate(500) 在宽限内 exited
 //   5. 进程树清理：terminate 后 leader 与整个进程组消亡（kill(pid,0) 断言）
 //   6. 背压洪泛：yes|head 20 万行——批次合并到达、事件循环不饿死、字节收全
+//   7. spawn 后立即可读 winsize：子进程首指令 stty size 读到请求的 rows/cols
+//      （macOS slave 首开归零坑；20 连发版归 ptysize_test 专测）
 #include "Pty.h"
 
 #include <QCoreApplication>
@@ -48,6 +50,7 @@ public:
             [this] { phaseTerminate(); },
             [this] { phaseTree(); },
             [this] { phaseFlood(); },
+            [this] { phaseWinsize(); },
         };
 
         std::fprintf(stdout, "pty_test: PTY 层 headless 回归开始（Unix 路径，QCoreApplication 无 GUI）\n");
@@ -258,6 +261,33 @@ private:
         });
         p->start(QStringLiteral("/bin/sh"), QString(), m_env, 80, 24,
                  {QStringLiteral("-c"), QStringLiteral("yes | head -n 200000")});
+    }
+
+    void phaseWinsize()
+    {
+        beginPhase("7. spawn 后立即可读 winsize", 8000);
+        Pty *p = newPty();
+        connect(p, &Pty::readyRead, this, [this](const QByteArray &b) {
+            m_acc += b;
+        });
+        connect(p, &Pty::exited, this, [this, p](int code) {
+            // stty size 输出「rows cols\r\n」（tty ONLCR）；trim 后应为
+            // 「40 100」。读到「0 0」即踩中 macOS slave 首开归零——spawn
+            // 前临时 slave 不能先关（详见 ptysize_test 的 20 连发版）
+            const QString out = QString::fromUtf8(m_acc.trimmed());
+            if (code == 0 && out == QStringLiteral("40 100"))
+                pass(QStringLiteral("exited=0 stty→「40 100」（首指令即读到请求尺寸）"));
+            else
+                fail(QStringLiteral("exited=%1 stty→「%2」（bytes=%3）")
+                         .arg(code)
+                         .arg(out.isEmpty() ? QStringLiteral("<空>") : out)
+                         .arg(m_acc.size()));
+            p->deleteLater();
+        });
+        // 无 sleep 无前置命令：stty size 是子进程第一条指令，测的正是
+        // 「spawn 返回前 winsize 是否已被首开归零清掉」这个窗口
+        p->start(QStringLiteral("/bin/sh"), QString(), m_env, 100, 40,
+                 {QStringLiteral("-c"), QStringLiteral("stty size")});
     }
 
     // ---- 状态 ----

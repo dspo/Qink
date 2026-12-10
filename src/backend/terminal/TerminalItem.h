@@ -8,6 +8,9 @@
 #include "GlyphAtlas.h"
 #include "TerminalFont.h"
 #include "TerminalRenderer.h"
+// TerminalKeyEvent（mapKeyEvent 的返回类型）随本头可见；本头此前只前向声明
+// TerminalSession，mapKeyEvent 提为纯函数后需要完整类型
+#include "TerminalSession.h"
 
 // vendored key.h 同样漏了 extern "C" 包裹（TerminalSession.h 顶部注释同款
 // 问题）——消费侧包装；若本类先于 TerminalSession.h 被包含，裸 include 会让
@@ -24,16 +27,27 @@ class TerminalSession;
 
 // 集成终端渲染入口 item（PR4a 渲染核心 + PR4b 输入与视觉，
 // docs/terminal-architecture.md §6/§6.4/§8）：
-//   * QQuickItem 子类（GUI 线程，QML_ELEMENT，ItemHasContents），
-//     updatePaintNode 在 GUI 阻塞期建帧 + 交给 TerminalFrameNode；几何变化
+//   * QQuickItem 子类（GUI 线程，QML_ELEMENT，ItemHasContents），几何变化
 //     按字形度量折算 cols/rows → session.resize + setCellPixelSize；
-//     session.frameReady → update()。网格相对 item 边缘内缩 padding（#6：
-//     底色满幅、文字内缩，边缘字符易点选）——折算/建帧/输入映射/IME 矩形
-//     四处共用同一 padding。
+//     网格相对 item 边缘内缩 padding（#6：底色满幅、文字内缩，边缘字符
+//     易点选）——折算/建帧/输入映射/IME 矩形四处共用同一 padding。
+//   * 帧节拍（两相，线程纪律）：凡是帧内容可能变了的入口（session.frameReady、
+//     闪烁相位、resize、padding/字体度量/DPR 变化、滚动、选区、preedit）
+//     一律 refresh() = polish()；updatePolish() 在 GUI 线程跑 rebuildFrame()
+//     （读 vt 快照 → shaping/光栅化进 GlyphAtlas → consumeFrame 消脏/同步
+//     光标态/启停闪烁计时器/updateInputMethod），产出不可变帧 m_frame +
+//     atlas 快照，末尾 update()；updatePaintNode 只把 m_frame 交给
+//     TerminalFrameNode。屏幕恒等于「最近一次快照的函数」，不带跨帧差分
+//     状态（漏一次同步就永久粘住的那类缺陷从结构上不存在）。
+//     真实窗口下 updatePaintNode 是渲染线程（Qt 文档契约）——建帧与
+//     QTimer/updateInputMethod 绝不走那条路，Debug 构建有线程断言。
+//   * 隐藏即不建帧：refresh() 在 !isVisible() 时直接返回（后台页签的终端
+//     持续输出不付 shaping/光栅化，也不叫醒窗口），ItemVisibleHasChanged
+//     回到可见时无条件补建一帧。
 //   * 拥有 GlyphAtlas（GUI 线程光栅化）与 TerminalSession（子对象）；渲染
-//     侧只在 updatePaintNode（GUI 阻塞期）经 renderState() 建帧 +
-//     consumeFrame 消脏，其余时刻绝不触碰。渲染走公共 Scene Graph API
-//     （自定义 QSGMaterial，GuiPrivate 归零，§6.3）。
+//     线程只在 updatePaintNode（GUI 阻塞期）读 m_frame 与 atlas 快照，
+//     其余时刻绝不触碰。渲染走公共 Scene Graph API（自定义 QSGMaterial，
+//     GuiPrivate 归零，§6.3）。
 //   * 键盘：KeyPress/KeyRelease → mapKey/mapModifiers → session.sendKey
 //     （Qt::Key 是布局相关逻辑键，GhosttyKey 是物理键——单表 kQtKeyTable
 //     覆盖 US 布局主键位 + unshifted 字面码点，表外 fallback UNIDENTIFIED
@@ -47,13 +61,19 @@ class TerminalSession;
 //     codepoint 时 ⌃字母在该模式下零输出）；剪贴板快捷路径按「Qt 平台
 //     标准键」识别（macOS ⌘C/⌘V/⌘A，由 QKeySequence 封装 Qt 在 macOS 上
 //     Ctrl/Cmd 的位交换；其余平台 Ctrl+Shift+C/V + Shift+Insert 粘贴别名），
-//     物理 ⌃V / ⌃C 不会被误当成剪贴板快捷键（#11）。
+//     物理 ⌃V / ⌃C 不会被误当成剪贴板快捷键（#11）；⌘V 遇图片-only 剪贴板
+//     没有文本可粘——改投一对物理 ⌃V（TUI 的图片粘贴触发键是 control+v）。
 //   * IME（§6.4）：ItemAcceptsInputMethod + ImCursorRectangle 返回光标 cell
 //     相对 item 的矩形（候选框跟随终端光标）；inputMethodEvent 的 commit 串
 //     走键盘同路径，preedit（组合中文本）在光标处 overlay 渲染、不进 vt。
-//   * 鼠标：左键 press/motion/release → session.sendMouse（TUI 跟踪模式
-//     编码）+ session 选区手势（拖拽/双击词/三击行）；滚轮优先 wheel 编码
-//     （跟踪模式），无跟踪落本地滚回。
+//   * 鼠标：全按键 press/motion/release → session.sendMouse（TUI 跟踪模式
+//     编码；无跟踪时编码器零输出，事件只吞掉不传播）+ session 选区手势
+//     （仅左键：拖拽/双击词/三击行）；滚轮优先 wheel 编码（跟踪模式；
+//     垂直 4/5，水平 6/7），垂直无跟踪落本地滚回、水平无跟踪零动作。
+//     焦点：有效焦点（active focus + 窗口活动）变化沿上报 mode 1004
+//     （CSI I / CSI O，session.sendFocus 按终端模式门住）；隐藏即交还键盘
+//     焦点——Qt 文档明言不可见 item 继续收键并保留焦点，切容器后键击不得
+//     落进看不见的 shell，回场聚焦跟随仍由 shown → forceActiveFocus 承担。
 //   * 光标闪烁：vt 报 blinking 时 QTimer 500ms 半周期翻转，相位经
 //     frameOptions 进建帧；击键重置相位（用户在看即常亮）。
 //   * software 后备：自定义 QSGMaterial 在 QT_QUICK_BACKEND=software 下
@@ -88,19 +108,40 @@ public:
     explicit TerminalItem(QQuickItem *parent = nullptr);
     ~TerminalItem() override;
 
-    // ---- 渲染器协作（synchronize 的 GUI 阻塞期调用）----
+    // ---- 渲染器协作 ----
     TerminalSession *session() const { return m_session; }
     GlyphAtlas *glyphAtlas() { return &m_atlas; }
+    // 帧内容可能变了：请求在 GUI 线程（updatePolish）重建一帧。幂等可合并
+    // ——同一帧内的多次请求只建一次；隐藏期间不建帧，重新可见时补建。
+    // session.frameReady 等所有帧内容入口都走这里，不直接 update()
+    //（单独 update() 只会让渲染线程再贴一遍旧帧）
+    void refresh();
+    // 最近一帧（rebuildFrame 产出；updatePaintNode 消费的同一份）。
+    // GUI 线程只读访问（测试断言帧内容用；渲染线程只在 GUI 阻塞期读）
+    const TerminalFrameData &frame() const { return m_frame; }
     // 完整一帧画完：消脏 + 用帧回传同步光标状态（ImCursorRectangle 定位、
     // 闪烁计时跟随 vt 的 blinking 模式）
     void consumeFrame(const TerminalFrameData &frame);
-    // 建帧附加状态：preedit overlay + 闪烁相位（synchronize 期调用）
+    // 建帧附加状态：preedit overlay + 闪烁相位（GUI 线程建帧时取）
     TerminalFrameOptions frameOptions() const;
     // 光标闪烁相位（blinking 光标「亮半周期」为 true）
     bool cursorBlinkOn() const { return m_cursorBlinkOn; }
 
-    // 起 shell（cols/rows 就绪前调用会挂起到首帧网格就位后执行）
+    // 起 shell（启动防线）：网格达下限（kStartupMinCols×kStartupMinRows）才
+    // 真正 spawn——全屏 TUI 在极小网格 spawn 会错初始化。item 尚无几何时
+    // 折算出的网格是占位的 1×1，请求挂起等布局送来真实网格；达下限立即起
+    //（正常路径无附加延迟）。几何已到但网格不足下限（极小分栏、布局动画
+    // 中）：网格稳定 kStartupSettleMs 后按当前网格起；几何迟迟不到：
+    // kStartupFallbackMs 到点按当前网格强起，页签不永远停在「启动中」。
+    // 挂起期间重复调用只更新参数（计时以首个请求起算）；session 起跑后
+    // 的调用忽略（一实例一起）
     Q_INVOKABLE void start(const QString &shellPath, const QString &cwd = {});
+
+    // 启动防线的三个常量：测试与文档引用同一份（阈值不各写一遍）
+    static constexpr int kStartupMinCols = 20;
+    static constexpr int kStartupMinRows = 6;
+    static constexpr int kStartupSettleMs = 150;
+    static constexpr int kStartupFallbackMs = 2000;
 
     // ---- sheet 集成接线（TerminalSheet 消费，PR5）----
     // 按 §4.4 销毁子进程（透传 session → Pty；graceMs=0 立即强释，契约的
@@ -144,6 +185,20 @@ public:
     // 功能键/表外键位回 0（编码器走 kitty_entries 功能键表或照旧缺席）
     static uint32_t unshiftedCodepoint(Qt::Key key);
 
+    // Qt 键事件 → 编码事件（纯函数，headless 测试直接断言）：keypad 分流
+    // （KeypadModifier → NUMPAD_* 物理键位）、修饰映射、文本消费判定
+    // （AltGr/Option 产文本时置 consumedMods）全部集中在这里，事件处理器
+    // 只投递。preeditActive：IME 组合期间到达的事件打 composing 标（守卫
+    // 的数据面）。release 事件不带布局文本（与 sendKeyEvent 旧约定一致）
+    static TerminalSession::TerminalKeyEvent mapKeyEvent(
+        GhosttyKeyAction action, const QKeyEvent &event,
+        bool preeditActive = false);
+
+    // Qt 鼠标按钮 → 编码器按钮（mouse/event.h 语义：FOUR/FIVE 已被垂直
+    // 滚轮占用，侧键 back/forward 落 EIGHT/NINE；纯函数，headless 测试
+    // 直接断言）
+    static GhosttyMouseButton mapMouseButton(Qt::MouseButton button);
+
     // 剪贴板快捷键分类（#11；纯函数，headless 测试直接断言）：
     // macOS 走 QKeySequence 标准键（⌘C/⌘V/⌘A——Qt 在 macOS 上把物理 ⌘ 报成
     // Qt::ControlModifier、物理 ⌃ 报成 Qt::MetaModifier，靠 MetaModifier 猜
@@ -168,15 +223,21 @@ signals:
     void progressChanged();
     // session 信号透传（QML 消费）：started 供 body 取 pid 探针 / 自检等起跑；
     // exited 是终止契约 done() 的前置（proceed → terminate → exited → done）；
+    // failed 是 spawn 失败的唯一告知面（壳路径不存在等，started 永远不来）
+    // ——没有它失败页签的占位停在「启动中」，QML 落 startError 文案；
     // bell/通知（§4.7 parity，payload 卫生已在 TerminalSession 做）由
     // TerminalSheet 落页签脉冲与品牌 tray 气泡
     void started();
     void exited(int code);
+    void failed(const QString &reason);
     void bellReceived();
     void notificationReceived(const QString &title, const QString &body);
 
 protected:
-    // 渲染帧入口（渲染线程、GUI 阻塞期）：建帧 + 消脏 + 交给 TerminalFrameNode
+    // polish 相位（GUI 线程，先于 sync）：建帧 + 末尾 update()。帧内容入口
+    // 一律 refresh() → polish()，这里才碰 vt 快照/atlas/计时器/IME
+    void updatePolish() override;
+    // 渲染帧入口（渲染线程、GUI 阻塞期）：只把 m_frame 交给 TerminalFrameNode
     QSGNode *updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *data) override;
     void geometryChange(const QRectF &newGeometry, const QRectF &oldGeometry) override;
     void itemChange(ItemChange change, const ItemChangeData &value) override;
@@ -194,6 +255,12 @@ private:
     // 尚未刷新）；其余调用点按 window()->effectiveDevicePixelRatio() 取
     void applyFontMetrics(qreal dprOverride = -1.0);
     void syncGridSize();      // 几何 × 字形度量 → cols/rows → session resize
+    // start 请求的落点（网格达下限 / 兜底到点共用）：防重复 + 停兜底表 +
+    // session.start（网格用当前 cols/rows，兜底路径允许小于下限）
+    void startPendingSession();
+    // 建帧（只许 updatePolish 在 GUI 线程调）：读 vt 快照 → shaping/光栅化
+    // → consumeFrame → 帧与 atlas 快照入库。session 未就绪时保留上一帧
+    void rebuildFrame();
     void sendKeyEvent(GhosttyKeyAction action, QKeyEvent *event);
     void checkSoftwareBackend();
     // item 逻辑坐标 → surface 设备像素（鼠标/滚轮事件的编码坐标系）
@@ -208,7 +275,15 @@ private:
     QSizeF cellPixelSize() const;
     // item 逻辑坐标 → viewport 格坐标（越界钳到网格内）
     QPoint cellAt(const QPointF &itemPos) const;
-    void restartCursorBlink(); // 击键重置闪烁相位（亮起并重新计时）
+    // 击键重置闪烁相位（亮起并重新计时）
+    void restartCursorBlink();
+    // 闪烁节拍器启停收敛：只在「vt 要求闪烁 + item 可见」时跑（隐藏期不
+    // 建帧，相位无需推进）。blinking 模式或可见性变化沿各调一次
+    void syncBlinkTimer();
+    // 有效焦点变化沿（mode 1004 上报）：item 持 active focus 且窗口活动。
+    // activeFocusChanged 与窗口 activeChanged 两路都汇到这里，变化才发
+    // session.sendFocus
+    void updateFocusReporting();
 
     GlyphAtlas m_atlas;
     TerminalSession *m_session = nullptr; // 子对象：析构由 QObject 层收尸
@@ -230,10 +305,31 @@ private:
     // release 对称吞掉，避免半截 key-up 进编码器；非 macOS 的
     // Ctrl+Shift+C 无选区会回落普通编码（记 None），其 release 也照常投递
     ClipboardShortcut m_consumedShortcut = ClipboardShortcut::None;
+    // 已上报的有效焦点（mode 1004，sendFocus 的去重面）。-1 = 尚未上报过
+    //（首次不落盘的 false 也照报，让程序拿到确定的初始态）；窗口失活时
+    // Qt 保留 activeFocus，必须连窗口 isActive 一并判定（后台窗口里的
+    // 终端 sheet 不得抢报 CSI I）
+    int m_reportedFocus = -1;
     // start 前网格未就绪的挂起参数（QML Component.onCompleted 早于布局时）
     QString m_pendingShellPath;
     QString m_pendingCwd;
     bool m_startRequested = false;
+    // 启动防线的两只单发计时器（到点都走 startPendingSession）：
+    // m_startSettle——几何已到但网格不足下限，网格稳定 kStartupSettleMs 就
+    // 按当前（小）网格起，极小分栏不必白等兜底期；网格/几何一变即重计。
+    // m_startFallback——请求挂起的硬上限 kStartupFallbackMs，几何迟迟不
+    // 到也按当前网格强起
+    QTimer *m_startSettle = nullptr;
+    QTimer *m_startFallback = nullptr;
+    // 请求已交给 session（含异步环境探针在途）：后续 start() 不再接新参
+    //（session 契约一实例一起，重启由上层新建实例）
+    bool m_sessionStartSent = false;
+
+    // ---- 帧管线（GUI 线程产出，渲染线程只在 updatePaintNode 读）----
+    TerminalFrameData m_frame;        // 最近一帧（rebuildFrame 产出）
+    QImage m_atlasImage;              // 建帧当刻的 atlas 位图句柄（与 m_frame 的 UV 同代）
+    quint64 m_atlasVersion = 0;       // m_atlasImage 的代数
+    qreal m_frameDpr = 1.0;           // 建帧当刻的 DPR（渲染线程只读它，不查窗口）
 
     // ---- PR4b：IME / 光标闪烁 / 滚动累计 ----
     QString m_preeditText; // 组合中文本（overlay 渲染源，不进 vt）

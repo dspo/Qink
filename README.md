@@ -92,6 +92,8 @@ open build/Steer.app        # macOS bundle
 ```sh
 make conformance         # report-only（esctest2 全量约 1 分钟，刷新 evidence）
 make conformance-gate    # --gate=p0，CI 同命令
+make terminal-tests      # 终端全部测试：ctest 终端组 + render_test 像素双 DPR 腿 + 真窗终端自检
+                        # （第 4 段会弹窗约 1 分钟；docs/terminal-architecture.md §12）
 ```
 
 ## 目录结构

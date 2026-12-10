@@ -29,10 +29,13 @@ extern "C" {
 #include <ghostty/vt/color.h>
 }
 
+// 焦点上报编码（mode 1004 的 CSI I / CSI O；focus.h 自带 extern "C" 包裹，
+// 与 modes.h 一样直接 include——本块只兜 key/mouse 等漏包裹的头）
+#include <ghostty/vt/focus.h>
+// 模式号打包（GHOSTTY_MODE_FOCUS_EVENT 的查询与 DEC/ANSI 归类）
+#include <ghostty/vt/modes.h>
 #include <ghostty/vt/render.h>
 #include <ghostty/vt/terminal.h>
-
-class Pty;
 
 class Pty;
 
@@ -55,7 +58,10 @@ class Pty;
 //      DEVICE_ATTRIBUTES（DA 身份显式认领 VT520：conformance 65 + 特性 22，
 //      device_type 64——内核应答本就是 VT520 级语义，身份对齐后下游按
 //      等级分支的程序与内核行为一致，esctest2 的等级推导也依赖它）
-//      TITLE_CHANGED / PWD_CHANGED（OSC 0/2、OSC 7）转 Qt 信号。标题
+//      TITLE_CHANGED / PWD_CHANGED（OSC 0/2、OSC 7）转 Qt 信号；RESET
+//      （RIS/ESC c）清 OSC 标题源重发布（cwd 源保留，进度态由库前置的
+//      REMOVE 回调落定）；TERMINFO_NAME 铸成 TermProfile::term()——
+//      XTGETTCAP TN 查询应答与 TERM 环境变量同一身份。标题
 //      三源合成（#5 重做）：OSC 源 + Pty 前台命令行源 + cwd 缺省源，
 //      有效标题=OSC>前台命令>cwd，合成结果变才发 titleChanged（Windows 无
 //      追踪源即 OSC>cwd）。应用层能力接线（§4.7 parity，PR6）：BELL 转
@@ -67,8 +73,8 @@ class Pty;
 //      paste 事件（mode 5522）——paste 到开了该模式的 TUI 改送事件、程序
 //      后续经 granted 读回剪贴板（terminal.h 契约），非 granted 读不受影响；
 //   4. render-state 暴露给渲染层（PR4）：frameReady() 通知 + renderState()
-//      访问器，TerminalItem 在 synchronize()（GUI 线程阻塞）里读快照建行
-//      缓冲，画完整帧后 markFrameConsumed() 消脏。
+//      访问器，TerminalItem 在 updatePolish()（GUI 线程）读快照建帧，
+//      建完整帧后 markFrameConsumed() 消脏。
 //   5. 选区/粘贴（PR4b）：ghostty_selection_gesture_* 解释左键手势（单击
 //      cell 拖拽、双击词、三击行），formatter 提取选区文本供 Cmd+C 复制，
 //      ghostty_terminal_paste 承担 Cmd+V（bracketed paste/危险文本清洗由
@@ -80,6 +86,25 @@ class TerminalSession : public QObject {
     Q_OBJECT
 
 public:
+    // 键盘事件的编码入参（Qt 侧映射的产物，TerminalItem::mapKeyEvent 产出）。
+    // 原 sendKey 5 个叠加默认参的形态到 5 为止——再添字段一律走本 struct
+    //（注释承诺的兑现），调用方用指定初始化器按字段名给值
+    struct TerminalKeyEvent
+    {
+        GhosttyKeyAction action = GHOSTTY_KEY_ACTION_PRESS;
+        GhosttyKey key = GHOSTTY_KEY_UNIDENTIFIED; // 物理键位（W3C code 语义）
+        GhosttyMods mods = 0;
+        // 被文本生成消费掉的修饰（kitty 规范 consumed 语义：产了文本的
+        // 修饰不再上报）。TerminalItem::mapKeyEvent 判定：macOS Option 产字
+        // → ALT；Windows/Linux AltGr → CTRL|ALT；Shift 把字符变了（Shift+A
+        // 的 "A"）→ SHIFT（Shift+Space 文本同字，不消费）。sendKey 边界按
+        // mods & ~consumedMods 送编码器
+        GhosttyMods consumedMods = 0;
+        QByteArray utf8;                 // 平台布局生成的文本（可为空）
+        uint32_t unshiftedCodepoint = 0; // kitty CSI u 字面码点；0 = 缺席
+        bool composing = false;          // IME 组合中（事件属于输入法通道）
+    };
+
     explicit TerminalSession(QObject *parent = nullptr);
     ~TerminalSession() override;
 
@@ -108,15 +133,19 @@ public:
     Q_INVOKABLE void resize(int cols, int rows);
 
     // 键盘事件编码：encoder 先 set_from_terminal 跟随终端模式（Kitty 协议
-    // flags、cursor key 模式等），再编码成转义序列写 Pty。utf8Text 是平台
-    // 侧按当前布局生成的文本（可为空；功能键传空由编码器用逻辑键推导）；
+    // flags、cursor key 模式等），再编码成转义序列写 Pty。utf8 是平台侧按
+    // 当前布局生成的文本（可为空；功能键传空由编码器用逻辑键推导）；
     // unshiftedCodepoint 是无 shift 的字面 Unicode 码点（kitty CSI u 编码
-    // 必需；0 = 缺席，功能键/表外键位）。仅 C++ 消费（PR4 TerminalItem 的
-    // KeyPress 路径），不走 QML。注：参数已 5 个——再添字段时改传参
-    // struct，不再叠默认参。
-    void sendKey(GhosttyKeyAction action, GhosttyKey key, GhosttyMods mods,
-                 const QByteArray &utf8Text = {},
-                 uint32_t unshiftedCodepoint = 0);
+    // 必需；0 = 缺席，功能键/表外键位）。仅 C++ 消费（TerminalItem 的
+    // KeyPress 路径），不走 QML。
+    void sendKey(const TerminalKeyEvent &event);
+
+    // 焦点上报（mode 1004）：先查终端的 FOCUS_EVENT 模式，开了才把
+    // gained/lost 经 ghostty_focus_encode 写回 Pty（CSI I / CSI O）。没开
+    // 模式的程序收到这两个序列是往命令行注入垃圾，必须门住。有效焦点的
+    // 判定（item 有 active focus 且窗口活动）在 TerminalItem，这里只管
+    // 「模式门 + 编码 + 写回」
+    void sendFocus(bool gained);
 
     // 鼠标事件编码：encoder 先 set_from_terminal 跟随跟踪模式与格式（SGR 等），
     // 再按 surface 几何把像素位置折算成格子坐标编码写 Pty。surfaceSize 是
@@ -169,11 +198,20 @@ public:
     // 真有内容写进 Pty。
     bool pasteText(const QString &text);
 
-    // 滚轮：优先按鼠标事件编码（TUI 跟踪模式下 wheel = button 4/5 的
-    // press+release 对）。tracking NONE 时编码器零输出 → 返回 false，调用
-    // 方落本地滚回（scrollViewport）；有输出返回 true（已写 Pty）。
+    // 滚轮方向（sendMouseWheel 的编码约定，xterm 语义）：Up/Down = button
+    // 4/5（垂直滚轮），Left/Right = button 6/7（水平滚轮，TUI 横向滚动的
+    // 标准载体）；编码器按按下位置加 64/66 偏移出 SGR 协议按钮
+    enum class MouseWheelFlow { Up, Down, Left, Right };
+
+    // 滚轮：优先按鼠标事件编码（TUI 跟踪模式下 wheel = button 4/5（或 6/7）
+    // 的 press+release 对）。tracking NONE 时编码器零输出 → 返回 false，调用
+    // 方落本地滚回（scrollViewport，仅垂直滚轮有本地滚回；水平滚轮零动作）；
+    // 有输出返回 true（已写 Pty）。bool 形式是既有垂直滚轮入口（Up/Down）
     bool sendMouseWheel(bool up, GhosttyMods mods, const QPointF &surfacePos,
                         const QSizeF &surfaceSize, const QSizeF &cellSize);
+    bool sendMouseWheel(MouseWheelFlow flow, GhosttyMods mods,
+                        const QPointF &surfacePos, const QSizeF &surfaceSize,
+                        const QSizeF &cellSize);
 
     // vt terminal 句柄（选区手势 free 时要传最近一次用的 terminal——
     // selection.h 的手势释放契约；仅析构编排用）
@@ -185,14 +223,14 @@ public:
     // 子进程 pid（透传 Pty；未起时 -1。诊断/自检探针用）
     qint64 pid() const;
 
-    // ---- render-state 暴露（PR4 TerminalItem::synchronize 消费）----
+    // ---- render-state 暴露（PR4 TerminalItem::updatePolish 消费）----
 
-    // 当前帧快照句柄（GUI 线程持有，synchronize 同在 GUI 线程所以直读安全；
-    // 行/格数据只在下一次 update 之前有效——synchronize 里建完行缓冲即走）。
-    // dirty 三态、行迭代器、光标、调色板都经 ghostty_render_state_get 读。
+    // 当前帧快照句柄（GUI 线程持有，只许 GUI 线程读；行/格数据只在下一次
+    // update 之前有效——建完帧即走）。dirty 三态、行迭代器、光标、调色板
+    // 都经 ghostty_render_state_get 读。
     GhosttyRenderState renderState() const { return m_renderState; }
 
-    // 完整一帧画完后消脏（ghostty_render_state_clean）：全局 dirty 归 FALSE、
+    // 完整一帧建完后消脏（ghostty_render_state_clean）：全局 dirty 归 FALSE、
     // 清逐行 dirty 旗。部分消费者不要调，改用 render_state_set/row_set。
     void markFrameConsumed() { ghostty_render_state_clean(m_renderState); }
 
@@ -233,8 +271,11 @@ signals:
     void titleChanged(const QString &title);
     // OSC 7 / OSC 9 / OSC 1337 工作目录变化（路径原样，可能是 file:// URI）
     void pwdChanged(const QString &pwd);
-    // drain 落定（或 resize/exited）后 render-state 更新且 dirty!=FALSE——
-    // 渲染层该画新帧了。PR4 接 frameReady → item.update()。
+    // render-state 更新且「快照可能变了」——渲染层该画新帧了。判据是
+    // dirty!=FALSE **或** 自上次通知后喂过字节：库的 dirty 只是增量渲染
+    // 提示，不是快照变化的完备信号（DECSCUSR/光标显隐/OSC 10/12 改了帧
+    // 内容却 dirty=FALSE，探针实证）。TerminalItem 接 frameReady →
+    // refresh()（GUI 线程 polish 建帧，不直接 update）。
     void frameReady();
     // 子进程退出确认（exitCode 约定与 Pty 一致：0 正常，>0 退出码/信号号，-1 异常）
     void exited(int code);
@@ -266,6 +307,7 @@ private:
     static void trampolineProgressReport(GhosttyTerminal terminal,
                                          void *userdata,
                                          const GhosttyTerminalProgressReport *report);
+    static void trampolineReset(GhosttyTerminal terminal, void *userdata);
     // ghostty_terminal_paste 的 MIME 读取回调与它的借用上下文（仅 paste
     // 调用栈内存活：data 指向 pasteText 栈上的 QByteArray，pos 是已读游标）
     struct PasteContextView
@@ -289,6 +331,10 @@ private:
     void handleDesktopNotification(
         const GhosttyTerminalDesktopNotification *notification);
     void handleProgressReport(const GhosttyTerminalProgressReport *report);
+    // RIS（ESC c）后的外显状态收尾：清 OSC 标题源并重发布合成标题（cwd
+    // 源保留——重置不改变进程所在目录）；进度态由库在 RESET 前先发的
+    // REMOVE 回调落定（terminal.h 契约），此处不再动
+    void handleReset();
     // 标题合成（#5 重做）：有效标题 = OSC 非空 ? 它 :（前台命令非空 ? 它 :
     // cwd 缺省）；合成结果变化才 emit titleChanged（三个来源共用这一个出口）
     void publishTitleIfChanged();
@@ -301,8 +347,9 @@ private:
     // 一轮消费：按 kFeedChunkBytes 一块喂 vt_write，最多 kFeedRoundChunks 块，
     // 超预算把剩余排队让出事件循环（键鼠/关闭插队），落定才刷快照
     void consumeFeed();
-    // ghostty_render_state_update + 读 dirty；!=FALSE 时 emit frameReady。
-    // 只在 GUI 线程调（§8：渲染线程只 synchronize 读快照，不 update）。
+    // ghostty_render_state_update + 读 dirty；dirty!=FALSE 或本轮喂过字节
+    // （m_fedSinceRender）时 emit frameReady。只在 GUI 线程调（§8：渲染
+    // 线程只 synchronize 读快照，不 update）。
     void updateRenderState();
     // 鼠标事件编码为转义序列（sendMouse / sendMouseWheel 共用；零输出 =
     // 跟踪模式不上报，调用方据此区分）
@@ -351,6 +398,11 @@ private:
     // O(n²) 搬移，一轮结束统一压实一次）
     QByteArray m_feed;
     qsizetype m_feedPos = 0;
+    // 自上次 updateRenderState 后喂过 vt 字节：快照可能变了，dirty=FALSE
+    // 也要发帧。库对「只动光标态/默认色」的序列不置 dirty（DECSCUSR、
+    // DECTCEM、OSC 10/12 实测），只认 dirty 会让这类变化卡到下一次输出
+    // 才进帧——blinking 光标的节拍器因此起不来、光标藏了还画在屏上
+    bool m_fedSinceRender = false;
 
     int m_cellWidthPx = 0;
     int m_cellHeightPx = 0;
@@ -367,7 +419,10 @@ private:
     int m_pendingProgramCols = 0;
     int m_pendingProgramRows = 0;
     bool m_startCalled = false;
-    bool m_mouseAnyPressed = false; // encoder ANY_BUTTON_PRESSED 选项的本地追踪
+    // encoder ANY_BUTTON_PRESSED 选项的本地追踪：按下的键位数（press 计入
+    // release 计出）。多键并按时「任一键按下」要保持 true，不能像原先布尔
+    // 翻转那样被后释放的键提前清掉
+    int m_mousePressedCount = 0;
 
     // start 参数暂存（探针路径）：登录 shell 环境解析就绪后 launchShell 用
     QString m_pendingShellPath;

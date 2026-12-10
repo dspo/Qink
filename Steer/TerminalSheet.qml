@@ -11,11 +11,12 @@ import QtQuick
 //     原样复位；forceHook = terminate(0) 宽限到点强释兜底。自然退出（用户
 //     敲 exit，#4）页签同样回收：exited 时相态 idle → closeSheetById 走
 //     产品关闭路径，任何退出码都关。
-//   - 常驻：切容器/切页签不销毁——session 继续跑；隐藏时 frame 不可见，
-//     Qt Quick 跳过不可见 item 的渲染，但 TerminalItem 不按 shown 门控
-//     update()（shown 仅驱动聚焦跟随），body 自身不随隐藏卸载。
-//   - software 渲染后备（§6.3）：QQuickRhiItem 在 QT_QUICK_BACKEND=software
-//     下不工作——叠占位提示，session 照常跑（lifecycle/自检不依赖渲染）。
+//   - 常驻：切容器/切页签不销毁——session 继续跑；TerminalItem 按
+//     isVisible 门控建帧（后台页签的持续输出不付 shaping/光栅化），shown
+//     仅驱动聚焦跟随，body 自身不随隐藏卸载。
+//   - software 渲染后备（§6.3）：TerminalItem 的自定义 QSGMaterial 在
+//     QT_QUICK_BACKEND=software 下不可渲染——叠占位提示，session 照常跑
+//    （lifecycle/自检不依赖渲染）。
 Item {
     id: root
 
@@ -59,18 +60,31 @@ Item {
     property bool sessionStarted: false
     property bool sessionExited: false
     property int exitCode: 0
+    // spawn 失败原因（onFailed 落入，占位文案消费；空 = 无失败）
+    property string startError: ""
     // 子进程 pid（started 时取样；显式关闭优雅释放断言的锚）
     property int sessionPid: -1
 
     TerminalItem {
         id: term
         anchors.fill: parent
+        // 自检按名字定位本 item（TERMINAL_SHEET 组：闪烁节拍器/焦点释放探针）
+        objectName: "terminalItem"
 
         // 聚焦态上报外壳：全局快捷键（Ctrl+N 等）在终端聚焦时让路给 shell 键道
         onActiveFocusChanged: ShellStore.terminalInputFocused = term.activeFocus && root.shown
         onStarted: {
             root.sessionStarted = true
             root.sessionPid = term.pid()
+        }
+        // spawn 失败（壳路径不存在等）：started 不会来，占位常驻——文案换
+        // 失败原因（startError），busy/进度通道顺手清干净（onExited 同款
+        // 收尾；失败路径这些位通常从未被 OSC 置起，清是防序列化意外）
+        onFailed: function(reason) {
+            root.startError = reason
+            root.handle.busy = false
+            root.handle.progressError = false
+            root.handle.progressPercent = -1
         }
         onExited: function(code) {
             root.sessionExited = true
@@ -132,35 +146,30 @@ Item {
         visible: !root.sessionStarted
         color: Theme.background
 
-        // 狐獴是 currentColor stroke 风（resources/brand/mascot/README：跟随
-        // 文字色）；Image 无 CSS 上下文，Qt SVG 对 currentColor 兜底黑色——
-        // 暗色主题直接隐身。构造期一次性取回 qrc 文本，把 currentColor 换成
-        // 主题墨色喂 data URL（资源在内存，同步取无代价）
-        readonly property string mascotUrl: {
-            const xhr = new XMLHttpRequest()
-            xhr.open("GET", "qrc:///steer/brand/mascot/meerkat-thinking.svg", false)
-            xhr.send()
-            const svg = xhr.responseText.replace(/currentColor/g, Theme.mutedForeground)
-            return "data:image/svg+xml;utf8," + encodeURIComponent(svg)
-        }
-
+        // 狐獴走语义图标单源（@steer/icons 注册表 → Glyph，Canvas 数据驱动）：
+        // tint 绑主题墨色，随明暗翻面，software 后端同样可画。此前的两种
+        // 画法都不成立——同步 XHR 读 qrc 把 currentColor 换色喂 data URL：
+        // Qt 默认禁 file/qrc 的 XHR，data URL 恒空，狐獴从不显示；直接把
+        // SVG 喂 Image：Qt SVG 把 currentColor 兜底成黑（暗色主题隐身），
+        // layer + MultiEffect 着色也救不了（colorization 保源亮度，黑线稿
+        // 仍是黑——读回像素实证）
         Column {
             anchors.centerIn: parent
             spacing: Theme.space6
 
-            Image {
+            Glyph {
+                // 自检按名字定位（TERMINAL_SHEET 组：着色像素探针）
+                objectName: "terminalStartupMascot"
                 anchors.horizontalCenter: parent.horizontalCenter
-                source: startupPlaceholder.mascotUrl
-                // 2× 逻辑尺寸铸 SVG 位图（DPR≤2 屏都锐利；矢量放大无代价）
-                sourceSize: Qt.size(128, 128)
-                width: 64
-                height: 64
-                fillMode: Image.PreserveAspectFit
-                asynchronous: true
+                name: "meerkat-thinking"
+                tint: Theme.mutedForeground
+                size: 64
             }
             Text {
                 anchors.horizontalCenter: parent.horizontalCenter
-                text: qsTr("终端启动中…")
+                text: root.startError !== ""
+                      ? qsTr("终端启动失败：%1").arg(root.startError)
+                      : qsTr("终端启动中…")
                 font.pixelSize: Theme.uiSm
                 color: Theme.mutedForeground
             }

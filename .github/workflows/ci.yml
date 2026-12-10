@@ -282,6 +282,22 @@ jobs:
           QT_QPA_PLATFORM: cocoa
         run: make selftest-fuzz
 
+      - name: Terminal tests (ctest group + DPR pixel legs + real-window sheet)
+        # 终端测试一条命令（Makefile terminal-tests，四件事）：
+        #   1) ctest 终端注册组（GPU-free）——测试自带 offscreen ENVIRONMENT，
+        #      job 级 env 在这一步被覆写成 cocoa 也不影响这组；
+        #   2/3) render_test --dpr 1 / --dpr 2 像素腿——必须覆写 cocoa：
+        #      offscreen 平台建不了 GL 上下文，测不到自定义 QSGMaterial
+        #      （QQuickRenderControl 的 OpenGL 读回路径起不来）；两腿各自
+        #      打印实跑 DPR 并断言，runner 显示器是 1× 还是 2× 都夹得住
+        #      DPR 双算回归；
+        #   4) 真窗终端 sheet 自检：threaded render loop 只在真窗存在
+        #      （offscreen 是 basic 循环，全在 GUI 线程；同上面 fuzz 步骤的
+        #      理由），帧管线的线程纪律只有真窗验得到。
+        env:
+          QT_QPA_PLATFORM: cocoa
+        run: make terminal-tests
+
       - name: Cache esctest2 (pin-keyed)
         # 缓存 pin 的 esctest2 tarball 与解包目录：required check 不该因
         # 上游 5xx/限流现场下载失败而红（红的原因与终端行为无关）。

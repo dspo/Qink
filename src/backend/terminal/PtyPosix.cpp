@@ -152,7 +152,10 @@ QString foregroundCommandLine(pid_t pgid)
 //     线程状态，躲开多线程 fork 的锁继承坑（forkpty/fork+posix_openpt 一并否决）；
 //   * 子进程自己 addopen slave（不带 O_NOCTTY）：会话首进程 open tty 时自动
 //     获得控制终端，不需要 TIOCSCTTY，也不需要 helper binary；
-//   * termios/winsize 在 spawn 前经临时打开的 slave（O_NOCTTY）设好再关；
+//   * termios/winsize 在 spawn 前经临时打开的 slave（O_NOCTTY|O_CLOEXEC）
+//     设好，并持有到 spawn 返回才关——macOS 内核在 slave 全关后的首次 open
+//     把 winsize 归零，spawn 前先关会让子进程的 open 清掉刚设的尺寸
+//     （ptysize_test 固化此回归）；
 //   * argv/envp 全部在父进程构建完毕再 spawn。
 // ---------------------------------------------------------------------------
 QString Pty::spawnProcess(const QString &shellPath, const QStringList &args,
@@ -181,9 +184,14 @@ QString Pty::spawnProcess(const QString &shellPath, const QStringList &args,
             .arg(QString::fromLocal8Bit(std::strerror(e)));
     }
 
-    // 2) 临时打开 slave 设 termios / winsize（O_NOCTTY：父进程不抢控制终端），
-    //    设完就关——控制终端由子进程 addopen 时获取
-    int slave = ::open(slaveName, O_RDWR | O_NOCTTY);
+    // 2) 临时打开 slave 设 termios / winsize（O_NOCTTY：父进程不抢控制终端；
+    //    控制终端由子进程 addopen 时获取，不受影响）。这个 fd 刻意不在此处关、
+    //    持有到 posix_spawn 返回：macOS 内核在「slave 全关后再 open」的瞬间
+    //    把 winsize 归零，若 spawn 前就关，子进程 open 时 tty 已全关，刚设好
+    //    的尺寸被清掉——快子进程（stty size、TUI init）第一条指令读到 0x0，
+    //    落回默认网格。全程持有一个 slave fd 则 tty 永不全关，归零不触发；
+    //    O_CLOEXEC 保证它绝不漏进子进程（子进程的 0/1/2 由 addopen 落位）
+    int slave = ::open(slaveName, O_RDWR | O_NOCTTY | O_CLOEXEC);
     if (slave < 0) {
         const int e = errno;
         ::close(master);
@@ -201,7 +209,6 @@ QString Pty::spawnProcess(const QString &shellPath, const QStringList &args,
     ws.ws_col = static_cast<unsigned short>(cols);
     ws.ws_row = static_cast<unsigned short>(rows);
     ::ioctl(slave, TIOCSWINSZ, &ws); // winsize 在 spawn 前设好
-    ::close(slave);
 
     // 3) file actions：fd 0/1/2 全部落到 slave
     posix_spawn_file_actions_t fa;
@@ -270,6 +277,7 @@ QString Pty::spawnProcess(const QString &shellPath, const QStringList &args,
             const int e = errno;
             ::posix_spawn_file_actions_destroy(&fa);
             ::posix_spawnattr_destroy(&attr);
+            ::close(slave); // 临时 slave 与 master 同生共死（含失败路径）
             ::close(master);
             return QStringLiteral("chdir(cwd) 失败：%1")
                 .arg(QString::fromLocal8Bit(std::strerror(e)));
@@ -279,6 +287,8 @@ QString Pty::spawnProcess(const QString &shellPath, const QStringList &args,
     pid_t pid = -1;
     const int rc = ::posix_spawn(&pid, shell.constData(), &fa, &attr,
                                  argv.data(), envp.data());
+    ::close(slave); // spawn 已返回（file actions 已执行完）：临时 slave 使命结束，
+                    // 成败两路都走到这里，不留泄漏
     if (needChdir && hadPrevCwd)
         ::chdir(prevCwd.constData()); // 尽力恢复；失败不影响本函数结果
 

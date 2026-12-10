@@ -173,6 +173,27 @@ export const registry = {
     fill: [],
   },
 
+  // ---- brand mascot (24-box) ----
+  // Meerkat "thinking" state: path d verbatim from
+  // resources/brand/mascot/meerkat-thinking.svg (circles via circlePath). QML
+  // surfaces draw it through Glyph so it follows Theme tint; the SVG asset's
+  // stroke="currentColor" has no CSS context under an Image (Qt SVG falls back
+  // to black — invisible on dark). Stroke width follows the registry rule (1.8
+  // on the 24 box; the asset itself is 2).
+  "meerkat-thinking": {
+    box: 24,
+    stroke: [
+      "M8.5 3.5a5.5 5.5 0 0 1 7 0",
+      "M4.5 13C4.5 9 7.8 6.5 12 6.5s7.5 2.5 7.5 6.5c0 4-3.2 7.5-7.5 7.5S4.5 17 4.5 13Z",
+      "M4.6 11.5a2 2 0 0 0-1.6 2c0 1 .7 1.8 1.7 2",
+      "M19.4 11.5a2 2 0 0 1 1.6 2c0 1-.7 1.8-1.7 2",
+      circlePath(9, 13, 1.2),
+      circlePath(15, 13, 1.2),
+      "M11.5 16.5h1",
+    ],
+    fill: [],
+  },
+
   // ---- additions ----
   circle: { box: 20, stroke: [circlePath(10, 10, 6.5)], fill: [] },
   "circle-slash": { box: 20, stroke: [circlePath(10, 10, 6.5), "M5.4 14.6 L14.6 5.4"], fill: [] },
