@@ -31,10 +31,17 @@ try {
 }
 
 console.log(`[build] version=${version}`);
+// 交叉目标按宿主平台取（bun compile 缺省即宿主，但显式写出保持可审计）：
+// darwin 维持 bun-darwin-arm64 现状（Apple Silicon 开发机）；Linux 取
+// bun-linux-<arch>（flatpak 打包与 Linux dev 都要本机可执行的 sidecar）。
+// bun 的 arch 命名是 x86_64/arm64，与 process.arch 的 x64/arm64 差一处要映射。
+const hostArch = process.arch === "x64" ? "x86_64" : process.arch;
+const target =
+  process.platform === "darwin" ? "bun-darwin-arm64" : `bun-${process.platform}-${hostArch}`;
 execFileSync(
   "bun",
   [
-    "build", "--compile", "--target=bun-darwin-arm64",
+    "build", "--compile", `--target=${target}`,
     `--define=ZU_BUILD_VERSION=${JSON.stringify(version)}`,
     "src/main.ts", "--outfile", "dist/zu",
   ],

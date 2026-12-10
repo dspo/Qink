@@ -88,8 +88,6 @@ modules:
   - name: steer
     buildsystem: simple
     build-commands:
-      # 诊断（临时）：krb5 是否随 qt 模块进 /app/lib，构建沙箱 loader 路径是什么
-      - sh -c 'echo DIAG-LDLIB=$LD_LIBRARY_PATH; ls -la /app/lib | grep -E "krb5|k5crypto|com_err|keyutils"; ldd /run/build/steer/staging/qt6/libexec/qmlimportscanner 2>&1 | grep -E "krb5|not found"'
       # staging/cmake-extra-args 由管线按 STEER_CMAKE_EXTRA_ARGS 写入（空白分隔；
       # 与 mac 前端同契约：argv 数组无 shell，路径禁含空格）。$(cat …) 借 sh -c
       # 词切分传参，空文件 = 零额外参数。构建期 Qt 用 staging 里的 6.12.0 完整树
