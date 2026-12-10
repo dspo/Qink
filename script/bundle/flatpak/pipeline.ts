@@ -6,7 +6,7 @@
 // 主动日志一律英文，且专业、严肃、准确：标签如实反映实际构建器，不臆断、不口语化。
 import { $ } from "bun";
 import {
-  existsSync, lstatSync, rmSync, mkdirSync, writeFileSync, readdirSync, statSync,
+  existsSync, lstatSync, rmSync, mkdirSync, writeFileSync, readFileSync, readdirSync, statSync,
 } from "node:fs";
 import { join } from "node:path";
 import { homedir } from "node:os";
@@ -168,6 +168,8 @@ export async function pipeline(ctx: Ctx): Promise<{ result: string; bundle: stri
 
   // ---- [2/6] 依赖（宿主侧：下载 + sidecar 就位）--------------------------
   r.emit({ t: "phase", index: 2, total: PHASES, title: "Dependencies" });
+  // Runner 从本阶段开始落步骤日志，目录先行（mac 管线同纪律）
+  mkdirSync(cfg.logDir, { recursive: true });
   // frozen-lockfile：依赖严格按 bun.lock 钉死，不同步宁可失败也不漂移
   await runner.run("bun install: workspace (frozen-lockfile)", ["bun", "install", "--frozen-lockfile"], { cwd: root });
   // thinkingjs 是独立 bun 工程（非根 workspace），自带 esbuild + bun.lock，根 install 不覆盖
@@ -198,6 +200,7 @@ export async function pipeline(ctx: Ctx): Promise<{ result: string; bundle: stri
     (out) => {
       cpQt(qtPrefix, `${stageDir}/qt6`, out);
       assertUsableQt(`${stageDir}/qt6`);
+      return stageKrb5Closure(stageDir);
     },
   );
   // bun 二进制只服务沙箱内构建（cmake configure 的 manifest 聚合与 vite 构建），
@@ -206,8 +209,33 @@ export async function pipeline(ctx: Ctx): Promise<{ result: string; bundle: stri
   await $`cp ${bunBin} ${stageDir}/bun && chmod +x ${stageDir}/bun`.quiet();
   // 版本事实源注入（tag 模式 = tag 本身）：manifest 的 cmake 步按此取值
   writeFileSync(`${stageDir}/VERSION`, src.version);
-  writeFileSync(`${stageDir}/cmake-extra-args`, cfg.cmakeExtraArgs);
-  r.emit({ t: "detail", text: `staged: qt6 (${dirSizeHuman(`${stageDir}/qt6`)}), bun, VERSION=${src.version}` });
+  // ---- 沙箱无网络：FetchContent 依赖离线供给 ------------------------------
+  // flatpak-builder 构建沙箱按设计无网络（flathub 纪律，无放行旗标），FetchContent
+  // 依赖改由 staging 离线供给：依赖名直接从 CMakeLists 的 FetchContent_Declare
+  // 解析（单一 pin 源，加依赖不落双处）。FC 承载面 = 根 CMakeLists + src/thinking
+  //（全仓仅这两处；将来别的子目录再引 FC 时沙箱会以同款 missing-source-dir 快速
+  // 失败暴露，扩这个清单即可）。-src 树优先复用宿主构建树 build/_deps（configure
+  // 期已下载且过 URL_HASH/git tag 校验），缺了才在宿主跑一次 deps-fetch configure
+  // 补齐。沙箱 cmake 经 FETCHCONTENT_SOURCE_DIR_<NAME> 指入（跳过下载，信任
+  // staging 副本——副本本身来自已校验的下载）。路径禁含空格（与 mac 前端 argv
+  // 契约同源）。
+  const fcManifests = ["CMakeLists.txt", "src/thinking/CMakeLists.txt"];
+  const fcNames = [
+    ...new Set(
+      fcManifests.flatMap((rel) =>
+        [...readFileSync(`${root}/${rel}`, "utf8").matchAll(/^\s*FetchContent_Declare\((\w+)/gm)].map((m) => m[1]!),
+      ),
+    ),
+  ];
+  if (fcNames.length === 0) throw new Error("no FetchContent_Declare found in CMakeLists; offline deps staging cannot proceed");
+  await stageDeps(runner, root, stageDir, fcNames, qtPrefix, (line) => r.emit({ t: "detail", text: line }));
+  // 沙箱内路径（不是宿主 stageDir）：flatpak-builder 把模块构建目录固定挂载在
+  // /run/build/<module>，steer 模块的 staging dir source 即 /run/build/steer/staging
+  const fcArgs = fcNames
+    .map((n) => `-DFETCHCONTENT_SOURCE_DIR_${n.toUpperCase()}=/run/build/steer/staging/deps/${n}-src`)
+    .join(" ");
+  writeFileSync(`${stageDir}/cmake-extra-args`, `${cfg.cmakeExtraArgs} ${fcArgs}`.trim());
+  r.emit({ t: "detail", text: `staged: qt6 (${dirSizeHuman(`${stageDir}/qt6`)}), bun, deps (${fcNames.length} fetchcontent), VERSION=${src.version}` });
 
   // ---- [4/6] Build（flatpak-builder 沙箱内组装 /app）---------------------
   r.emit({ t: "phase", index: 4, total: PHASES, title: "Build" });
@@ -273,7 +301,7 @@ export async function pipeline(ctx: Ctx): Promise<{ result: string; bundle: stri
   rmSync(cfg.bundle, { force: true });
   await runner.run(
     `flatpak build-bundle: ${cfg.bundle}`,
-    ["flatpak", "build-bundle", "--compression=zstd", cfg.repo, cfg.bundle, APP_ID],
+    ["flatpak", "build-bundle", cfg.repo, cfg.bundle, APP_ID],
   );
   let result = cfg.bundle;
   if (cfg.install || cfg.open) {
@@ -291,6 +319,88 @@ export async function pipeline(ctx: Ctx): Promise<{ result: string; bundle: stri
     r.emit({ t: "detail", text: `launched ${APP_ID} (pid ${proc.pid})` });
   }
   return { result, bundle: cfg.bundle };
+}
+
+/** FetchContent 依赖离线备料：优先复用宿主构建树 _deps，缺则 deps-fetch configure 补齐。
+ * 产出 staging/deps/<name>-src（fetchNames 逐一齐备才算成，靠 marker 断言不留半套）。 */
+async function stageDeps(
+  runner: Runner,
+  root: string,
+  stageDir: string,
+  fetchNames: string[],
+  qtPrefix: string,
+  detail: (line: string) => void,
+): Promise<void> {
+  const depsDir = `${stageDir}/deps`;
+  const hostDeps = `${root}/build/_deps`;
+  const allStaged = () => fetchNames.every((n) => existsSync(`${depsDir}/${n}-src`));
+  if (!allStaged()) {
+    // 复用源：宿主构建树（同一 pin、已过 URL_HASH 校验、零下载）
+    const copyFrom = fetchNames.every((n) => existsSync(`${hostDeps}/${n}-src`)) ? hostDeps : null;
+    if (copyFrom !== null) {
+      detail(`fetchcontent deps: reusing host build tree (${hostDeps})`);
+    } else {
+      // 宿主一次 configure 按 CMakeLists 单一 pin 源下载校验（FETCHCONTENT_QUIET
+      // 关掉安静模式与主构建同观感）；产物 _deps/<name>-src 拷出
+      const fetchBuild = `${root}/build-bundle-flatpak/deps-fetch`;
+      await runner.run(
+        "cmake configure (deps-fetch): populate FetchContent deps on host",
+        ["cmake", "-S", root, "-B", fetchBuild, "-G", "Ninja",
+         "-DCMAKE_BUILD_TYPE=Release", `-DCMAKE_PREFIX_PATH=${qtPrefix}`],
+        { cwd: root },
+      );
+      detail(`fetchcontent deps: populated via ${fetchBuild}/_deps`);
+    }
+    mkdirSync(depsDir, { recursive: true });
+    for (const n of fetchNames) {
+      const src = `${copyFrom ?? `${root}/build-bundle-flatpak/deps-fetch/_deps`}/${n}-src`;
+      if (!existsSync(src)) {
+        throw new Error(`fetchcontent dep source tree missing after populate: ${src}`);
+      }
+      const dest = `${depsDir}/${n}-src`;
+      if (!existsSync(dest)) {
+        const proc = Bun.spawnSync({ cmd: ["cp", "-a", src, dest], stdout: "pipe", stderr: "pipe" });
+        if (proc.exitCode !== 0) {
+          throw new Error(`cp -a ${src} ${dest} failed (exit ${proc.exitCode})`);
+        }
+      }
+    }
+  }
+  // 终检：不留半套（deps 目录从 stage 起点是全新的，半套只会来自拷贝中断）
+  const missing = fetchNames.filter((n) => !existsSync(`${depsDir}/${n}-src`));
+  if (missing.length > 0) throw new Error(`staged deps incomplete: missing ${missing.join(", ")}`);
+  detail(`fetchcontent deps staged: ${fetchNames.length} trees → staging/deps/`);
+}
+
+/** Qt6Network（aqt 的 RHEL 构建二进制）直链 gssapi/krb5 家族，而 KDE Sdk 按
+ * flathub 纪律不带 kerberos；krb5 又依赖 libcrypto.so.4（F45 = OpenSSL 4，
+ * Sdk 是 3.x，soname 不同代）——构建期工具（qmlimportscanner 等 host tools）
+ * 与运行期（随包 libQt6Network + TLS 后端 dlopen libssl.so.4）都缺不得。从
+ * 宿主 /usr/lib64 拷闭包进 staging/qt6/lib：qt 模块随 *.so* 一并布进
+ * /app/lib，两边一次解决。全部库 GLIBC 符号上限实测 ≤2.38，低于 runtime
+ * （2.42），载入安全；宿主 glibc/OpenSSL 再升级时重验（docs/linux-dev-env.md
+ * 的 glibc 断层节）。 */
+const HOST_LIB_SHIMS = [
+  "libgssapi_krb5.so.2", "libkrb5.so.3", "libk5crypto.so.3",
+  "libkrb5support.so.0", "libcom_err.so.2", "libkeyutils.so.1",
+  "libcrypto.so.4", "libssl.so.4",
+];
+
+async function stageKrb5Closure(stageDir: string): Promise<void> {
+  for (const lib of HOST_LIB_SHIMS) {
+    const src = `/usr/lib64/${lib}`;
+    if (!existsSync(src)) {
+      throw new Error(`host is missing ${src} (krb5-libs?); the staged Qt build/runtime tools need it`);
+    }
+    const dest = `${stageDir}/qt6/lib/${lib}`;
+    if (!existsSync(dest)) {
+      // -L 解引用：/usr/lib64/<soname> 是符号链接，原样拷会带出悬空链接
+      const proc = Bun.spawnSync({ cmd: ["cp", "-aL", src, dest], stdout: "pipe", stderr: "pipe" });
+      if (proc.exitCode !== 0) {
+        throw new Error(`cp -aL ${src} ${dest} failed (exit ${proc.exitCode})`);
+      }
+    }
+  }
 }
 
 /** cp -a 全量拷贝（ditto 的 Linux 对应物），via cp 以保留符号链接。 */

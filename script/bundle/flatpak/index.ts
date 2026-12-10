@@ -11,7 +11,8 @@ import { StepError } from "../events";
 import { resolveSource, verifyTag, type BuildSource } from "../source";
 
 async function main(): Promise<void> {
-  const root = resolve(import.meta.dir, "..", "..", "..", "..");
+  // script/bundle/flatpak/ → 仓库根（bundle → script → root，三级）
+  const root = resolve(import.meta.dir, "..", "..", "..");
   const parsed = parseArgs(process.argv.slice(2), root);
   if (parsed.kind === "help") {
     process.stdout.write(USAGE + "\n");

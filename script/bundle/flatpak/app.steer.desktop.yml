@@ -40,12 +40,17 @@ finish-args:
   # 沙箱仍在（文档级权衡：渲染进程失去双层隔离，直到我们引入 zypak 或 runtime
   # 未来直接带）。
   - --env=QTWEBENGINE_DISABLE_SANDBOX=1
+# 出包前的 /app 清理：bun 只服务沙箱内构建（装 /app/bin，PATH 优先），不随包分发
+cleanup:
+  - /bin/bun
 modules:
-  # ---- bun：只进构建沙箱，不进 /app 产物 ----
+  # ---- bun：只进构建沙箱，不进 /app 产物（见顶部 cleanup）----
   - name: bun
     buildsystem: simple
     build-commands:
-      - install -m 0755 staging/bun /usr/local/bin/bun
+      # 构建沙箱 /usr 只读（KDE 6.11 Sdk），构建期工具一律进 /app/bin
+      - mkdir -p /app/bin
+      - install -m 0755 staging/bun /app/bin/bun
     sources:
       - type: dir
         path: ../../../build-bundle-flatpak/staging
@@ -83,10 +88,14 @@ modules:
   - name: steer
     buildsystem: simple
     build-commands:
+      # 诊断（临时）：krb5 是否随 qt 模块进 /app/lib，构建沙箱 loader 路径是什么
+      - sh -c 'echo DIAG-LDLIB=$LD_LIBRARY_PATH; ls -la /app/lib | grep -E "krb5|k5crypto|com_err|keyutils"; ldd /run/build/steer/staging/qt6/libexec/qmlimportscanner 2>&1 | grep -E "krb5|not found"'
       # staging/cmake-extra-args 由管线按 STEER_CMAKE_EXTRA_ARGS 写入（空白分隔；
       # 与 mac 前端同契约：argv 数组无 shell，路径禁含空格）。$(cat …) 借 sh -c
-      # 词切分传参，空文件 = 零额外参数。
-      - cmake -S src -B buildflat -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH=/app -DSTEER_VERSION_OVERRIDE="$(cat staging/VERSION)" $(cat staging/cmake-extra-args)
+      # 词切分传参，空文件 = 零额外参数。构建期 Qt 用 staging 里的 6.12.0 完整树
+      #（cmake config 在那儿；/app 只布了运行期 .so，指 /app 会落到 runtime 的
+      # 6.11）；链接的是裸 soname，运行期由 /app/lib 经 LD_LIBRARY_PATH 解析。
+      - cmake -S src -B buildflat -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$(pwd)/staging/qt6" -DSTEER_VERSION_OVERRIDE="$(cat staging/VERSION)" $(cat staging/cmake-extra-args)
       - cmake --build buildflat
       - cmake --install buildflat --prefix /app
       # sidecar 随包（与 macOS Contents/Helpers 同形布局：PiSessionLink 以

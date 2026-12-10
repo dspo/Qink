@@ -35,3 +35,6 @@ __pycache__/
 
 # ucs-detect 全量转储（268KB 且每次测量重写）：本地留档，摘要进 conformance.json
 docs/evidence/ucs-detect.json
+
+# script/bundle-flatpak 的 flatpak-builder 工作目录（scratch，产物在 build-bundle-flatpak/）
+.flatpak-builder/
