@@ -20,6 +20,12 @@
 
 #if defined(Q_OS_LINUX)
 #include <dlfcn.h>
+#if defined(STEER_HAVE_DBUS)
+#include <QDBusConnection>
+#include <QDBusInterface>
+#include <QDBusObjectPath>
+#include <QDBusReply>
+#endif
 #endif
 
 QObject *NativeFolderPicker::create(QQmlEngine *qmlEngine, QJSEngine *jsEngine)
@@ -61,13 +67,14 @@ using gtk_file_chooser_set_select_multiple_t = void (*)(GtkWidget *chooser, gboo
 using gtk_dialog_run_t = gint (*)(GtkWidget *dialog);
 using gtk_file_chooser_get_uris_t = GSList *(*)(GtkWidget *chooser);
 using gtk_widget_destroy_t = void (*)(GtkWidget *widget);
-using g_free_t = void (*)(gpointer mem);
+using g_free_t = void (*)(void *mem);   // gpointer 即 void*（ABI 签名照 glib 写死）
 using g_slist_free_t = void (*)(GSList *list);
 
 // GTK3 面板：同步嵌套 gtk_dialog_run（GTK 应用的原生习惯——嵌的是 GTK 自己的
 // glib 循环，与 Qt 的 glib 分发器共享主上下文；这与 macOS「不许再嵌模态循环」
 // 是两套平台约定，见类注释）。可用性不足（无 GTK 库 / 无符号 / 无显示环境 /
-// 对话框建不出来）返回 false 交 portal 接力。
+// 对话框建不出来）返回 false 交 portal 接力。TU 本地自由函数（匿名命名空间），
+// 不入类接口——头文件里没有它的成员声明。
 bool gtkPickFolders(const QString &title, QStringList *paths)
 {
     void *gtk = dlopen("libgtk-3.so.0", RTLD_LAZY | RTLD_LOCAL);

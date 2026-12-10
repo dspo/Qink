@@ -42,9 +42,6 @@ signals:
 
 private:
 #if defined(Q_OS_LINUX)
-    // GTK3 dlopen 面板：可用返回 true（paths 允许为空 = 取消），不可用返回
-    // false 交 portal 接力
-    bool gtkPickFolders(const QString &title, QStringList *paths);
     // portal 发起：回执异步走 portalResponse（Request 路径先建好连接再发起）
     bool portalPick(const QString &title);
     // portal Response 信号回执（先于 OpenFile 连接，避免句柄竞态）
