@@ -52,7 +52,7 @@ flowchart TB
 ```
 src/backend/terminal/
     Pty.h / Pty.cpp             平台无关接口（QObject，信号驱动）
-    PtyPosix.cpp                macOS / Linux：posix_spawn
+    PtyPosix.cpp                macOS：fork+setsid+子进程 open slave；Linux：posix_spawn
     PtyConPty.cpp               Windows 11：ConPTY + Job Object
     TerminalSession.h/.cpp      vt 接线、IO 编排、键鼠编码、OSC 标题、终止裁决
     TerminalItem.h/.cpp         QQuickItem 子类（QML_ELEMENT，ItemHasContents）：帧管线 + 输入映射
@@ -80,9 +80,9 @@ third_party/ghostty-vt/         vendored 安装树（按平台），find_package
 
 env 注入复用登录 shell 环境解析（Dock 启动也能拿到用户 PATH）。解析机制收敛在共享 helper `LoginShellEnv`（src/backend/LoginShellEnv.h/.cpp），PiSessionLink 与 TerminalSession 消费同一份，不另写一套；探针按登录 shell 路径进程内缓存 + 应用启动预热，首个终端起跑时多半已就绪；`env` 与 `args` 都为空（真实终端场景）才异步探针（并等待 TermProfile 的 TERM/terminfo 探针，§4.7），显式传 env / args 的脚手架与测试保持同步启动。
 
-### 4.2 Unix：posix_spawn，彻底绕开 fork
+### 4.2 Unix：Linux posix_spawn；macOS fork（ctty 语义）
 
-**多线程 fork 的锁继承是真坑**：子进程只继承调用线程，其他线程持有的 malloc/Qt/dyld 锁永久锁死；fork↔exec 之间只允许 async-signal-safe 调用【文档】POSIX。但 `forkpty` = openpty + fork + login_tty，换成 `posix_openpt + grantpt + unlockpt + ptsname` **仍然要 fork**——风险来自 fork 本身，与打开 PTY 的 API 正交。正解是 `posix_spawn`：glibc 走 `clone(CLONE_VM|CLONE_VFORK)`、macOS 内核辅助，不在调用者地址空间复制线程状态【文档】。
+**多线程 fork 的锁继承是真坑**：子进程只继承调用线程，其他线程持有的 malloc/Qt/dyld 锁永久锁死；fork↔exec 之间只允许 async-signal-safe 调用【文档】POSIX。但 `forkpty` = openpty + fork + login_tty，换成 `posix_openpt + grantpt + unlockpt + ptsname` **仍然要 fork**——风险来自 fork 本身，与打开 PTY 的 API 正交。正解是 `posix_spawn`：glibc 走 `clone(CLONE_VM|CLONE_VFORK)`、macOS 内核辅助，不在调用者地址空间复制线程状态【文档】。**macOS 例外**：posix_spawn 的 file actions 与 SETSID 先后不可赌，addopen 拿不到控制终端（zsh 恒 `??`），无 ctty 则内核 SIGWINCH 无处投、全屏 TUI 不重绘（resize 缺陷根因）；macOS 改走 fork，子进程内只做 async-signal-safe 调用后立即 execve，锁继承坑由「fork↔exec 间仅 async-signal-safe」契约兜住。
 
 配方（父进程内完成全部准备，子进程路径由 spawn 辅助执行）：
 
@@ -92,7 +92,8 @@ grantpt(master); unlockpt(master);
 const char *slave_name = ptsname(master);
 
 // 临时打开 slave 设 termios / winsize（O_NOCTTY：父进程不抢控制终端）。
-// 这个 fd 要持有到 posix_spawn 返回才关，见下方「winsize 首开归零」
+// 这个 fd 要持有到子进程持有 slave 才关（Linux: posix_spawn 返回；
+// macOS: ready pipe 回传），见下方「winsize 首开归零」
 int slave = open(slave_name, O_RDWR | O_NOCTTY | O_CLOEXEC);
 struct termios tio; tcgetattr(slave, &tio);
 tio.c_iflag |= IUTF8;                 // 退格按 UTF-8 字素边界擦除
@@ -120,9 +121,9 @@ posix_spawn(&pid, shell_path, &fa, &attr, argv, envp);
 close(slave);   // file actions 已执行完，临时 slave 使命结束（成败两路都关）
 ```
 
-- `POSIX_SPAWN_SETSID`：macOS SDK `sys/spawn.h` 有（0x0400）【实测】；glibc ≥ 2.29 有【文档】。setsid 在 file actions 之前生效，addopen 时子进程已是会话首进程。
-- **winsize 首开归零（macOS，ptysize_test 固化回归）**【实测】：macOS 内核在「slave 全部 fd 关闭后的首次 open」把 pty 的 winsize 清成 0×0；`close()` 本身不清。早先的配方设完 `TIOCSWINSZ` 就 `close(slave)`，子进程 addopen 时 tty 已全关，刚设好的尺寸被清掉——子进程第一条指令（`stty size`、TUI init）读到 0 0，TUI 落回默认网格（「TUI 不认窗口尺寸 / 全屏布局错位」的本因；未修前 130×100 起 20 次 `stty size` 全部回 `0 0`，确定性非时序）。修法是让 tty 全程不全关：临时 slave 以 `O_CLOEXEC` 打开（不漏进子进程，子进程的 0/1/2 仍由 addopen 落位），持有到 `posix_spawn` 返回才关。**不**在 spawn 后对 master 补一次 `TIOCSWINSIZE`——那仍是和快子进程赛跑，且会给刚起跑的程序多发一次 SIGWINCH。
-- **macOS ctty 自动获取已实测**：spike 用上述配方起 `/bin/sh`，`ps -o pid,tty,stat` 显示 `ttysNNN` + `Rs+`（`+` = 控制终端前台进程组）；向 master 写 `\x03`，子进程被 SIGINT 终止——ctty 绑定与信号路径全通【实测】。xnu 与 Linux 一样对会话首进程的 open 自动分配 ctty，**不需要**显式 `TIOCSCTTY`，更不需要 helper binary；fork+setsid+TIOCSCTTY 仅作对照验证，不是 macOS 必需分支。PR2 补 Linux 实机与交互式 Ctrl+Z / vim 挂起恢复验证。
+- `POSIX_SPAWN_SETSID`：macOS SDK `sys/spawn.h` 有（0x0400）【实测】；glibc ≥ 2.29 有【文档】。**macOS 上 setsid 与 file actions 的先后不可赌**：早期 spike 用 `/bin/sh` 观察到 ctty 自动获取，误记为「setsid 先于 file actions」；resize 缺陷排查中以 `ps -o tty=` 矩阵复测，`/bin/zsh`（`-c`/`-l`/`-i` 全组合）恒 `??`（无控制终端），`/bin/sh` 偶得——addopen 打开 slave 时子进程尚非会话首进程，ctty 不授予。故 **macOS 改走 fork**（见下条），非 macOS 保持 posix_spawn。
+- **winsize 首开归零（macOS，ptysize_test 固化回归）**【实测】：macOS 内核在「slave 全部 fd 关闭后的首次 open」把 pty 的 winsize 清成 0×0；`close()` 本身不清。早先的配方设完 `TIOCSWINSZ` 就 `close(slave)`，子进程 addopen 时 tty 已全关，刚设好的尺寸被清掉——子进程第一条指令（`stty size`、TUI init）读到 0 0，TUI 落回默认网格（「TUI 不认窗口尺寸 / 全屏布局错位」的本因；未修前 130×100 起 20 次 `stty size` 全部回 `0 0`，确定性非时序）。修法是让 tty 全程不全关：临时 slave 以 `O_CLOEXEC` 打开（不漏进子进程，子进程的 0/1/2 仍由 addopen 落位），持有到子进程确已持有 slave 才关（Linux 为 `posix_spawn` 返回；macOS fork 变体为 ready pipe 回传，见下条）。**不**在 spawn 后对 master 补一次 `TIOCSWINSIZE`——那仍是和快子进程赛跑，且会给刚起跑的程序多发一次 SIGWINCH。
+- **macOS ctty 与 SIGWINCH 投递（resize 缺陷根因，ptysize_test ctty 相位固化回归）**【实测】：无 ctty 则 tty 没有前台进程组，内核随 `TIOCSWINSZ` 投的 SIGWINCH 无处可落；宿主显式 `kill(shell_pid)` 只打到 shell，打不到它的子进程（claude / pi 一系全屏 TUI）→ TUI 永不按新尺寸重绘，vt 被 resize 截断/补白后旧画面留存＝「屏随 sheet 边缘平移 / 右缘像被擦除 / 敲键、再 resize、切页签都救不回、只有重开才好」。对照实验（python：setsid 后子进程自己 open slave）zsh 稳定持有 ctty，且 ioctl  alone 即送达子进程 trap——证明内核投递在有 ctty 时完好。修法：macOS 走 fork，子进程内 `setsid()` → 自己 `open(slave, O_RDWR)`（会话首进程、不带 O_NOCTTY → 内核授 ctty，**不需要** `TIOCSCTTY`/helper）→ dup2 → chdir → execve，全 async-signal-safe，符合多线程进程 fork 后立即 exec 的契约；父进程经 pipe 等子进程持有 slave 后才放临时 fd（保住 winsize 首开归零回归）。exec 结局经第二根 CLOEXEC pipe 回传（成功=EOF，失败=errno），保住「spawn 失败 → failed 透传」回归（item_test / TS10）。
 - `IUTF8`：macOS SDK 确认存在（`0x00004000 /* maintain state for UTF-8 VERASE */`）【实测】，Linux 同有【文档】。
 - argv/envp 全部在父进程构建完毕再 spawn；spawn 后父进程只持 master。
 - 读线程阻塞 `read(master)`；master 关闭后读到 EOF/EIO 即退出。
@@ -382,7 +383,7 @@ v2 再加「前台作业在跑 → askUser」：Unix 可 `tcgetpgrp(master)` 判
 
 | 项 | 状态 | 缓解 |
 |---|---|---|
-| posix_spawn 子进程 ctty 获取 | 【实测】macOS 已验（ctty 绑定 + SIGINT 全通） | PR2 补 Linux 实机 + 交互式 Ctrl+Z / vim 挂起恢复 |
+| 子进程 ctty 获取 | 【实测】macOS posix_spawn 配方对 zsh 不成立（恒 ??），已改 fork+setsid+子进程 open slave（§4.2）；Linux posix_spawn 待实机 | ptysize_test ctty 相位固化；PR2 补 Linux 实机 + 交互式 Ctrl+Z / vim 挂起恢复 |
 | ConPTY 销毁顺序与 drain 行为 | 【先例】未本机验证 | PR2 spike：起 `ping -t` 类持续输出进程验证关闭不卡死 |
 | GUI 事件队列洪泛（yes/cat） | 设计已防（§5.2） | 源端合并 + 单飞通知 + 64KB 让出；PR3 压测验证输入不饿死 |
 | GUI 线程仿真吞吐 | 【推断】 | PR3 profiling：`yes` / 大文件 cat 压测，阻塞再拆线程 |
@@ -393,6 +394,7 @@ v2 再加「前台作业在跑 → askUser」：Unix 可 `tcgetpgrp(master)` 判
 | Zig 工具链进 CI | 一次性成本 | 签名 tarball + 离线 deps，产物 vendored |
 | shaping 正确性（字素簇/宽字符） | 自研厚度 | PR4 夹具：录制字节流 + 期望格子断言 |
 | 子进程启动时 winsize 为 0×0（macOS slave 首开归零） | 【实测】已修（§4.2） | ptysize_test 20 连发 + pty_test 相位 7 固化回归 |
+| 子进程无控制终端 → 内核 SIGWINCH 无处投 → 全屏 TUI 不随 resize 重绘（macOS） | 【实测】已修（§4.2） | ptysize_test ctty 相位（zsh 子进程 ps tty 不得 ??；RED=main 恒 ?? / GREEN=fork 补 ctty）+ item_test spawn 失败透传 |
 | 建帧跑到渲染线程（真实窗口 threaded 渲染循环） | 【实测】已修（§6.1） | 帧只在 updatePolish 构建 + Debug 线程断言；真窗终端自检 TS9（blinking 节拍器探针）覆盖渲染线程路径，`make terminal-tests` 每次都跑 |
 | 只动光标态/默认色的输出不置 dirty（DECSCUSR、光标显隐、OSC 10/12） | 【实测】已修（§5.2） | 发帧判据改为「dirty≠FALSE 或喂过字节」；session_test 第 9 条 + TS9（内容静默后单独发 `CSI 5 q`） |
 | offscreen 下场景图落 software 后备 | 【实测】 | 终端渲染器在 offscreen 自检里根本不出帧：像素与线程纪律只能靠 cocoa 的 render_test 双 DPR 腿 + 真窗终端自检（`make terminal-tests` 的 2–4 段），CI macOS 腿已接 |
@@ -403,7 +405,7 @@ v2 再加「前台作业在跑 → askUser」：Unix 可 `tcgetpgrp(master)` 判
 | PR | 内容 | 验收 |
 |---|---|---|
 | 1 | vendored libghostty-vt + CMake 接线 + LICENSE 文本 | 三平台 configure/build 过；smoke 打印 headers/library 版本一致 |
-| 2 | Pty 层（posix_spawn + ConPTY + Job Object + 销毁顺序） | macOS ctty/SIGINT 已 spike 验，固化回归；Linux 实机 + ConPTY 销毁 spike；loopback 单测（echo/resize/terminate）；pty_test |
+| 2 | Pty 层（Linux posix_spawn / macOS fork + ConPTY + Job Object + 销毁顺序） | macOS ctty/SIGWINCH 已固化回归（ctty 相位）；Linux 实机 + ConPTY 销毁 spike；loopback 单测（echo/resize/terminate）；pty_test |
 | 3 | TerminalSession vt 接线（GUI 线程仿真 + 队列投递 + OSC） | 录制字节流确定性单测（session_test）；profiling 报告 |
 | 4 | GlyphAtlas + TerminalRenderer + TerminalItem | 视觉自检（render_test 像素断言）：ASCII/CJK/emoji/选区/光标/滚动；输入与 IME 在 PR4b |
 | 5 | Sheet 集成（registry/host/lifecycle/入口）+ 文档入册 | TERMINAL_SHEET 组（注册/lifecycle/入口/持久化/software 后备）；`make lint && make selftest-all` 绿 |
@@ -430,7 +432,7 @@ v2 再加「前台作业在跑 → askUser」：Unix 可 `tcgetpgrp(master)` 判
   首测暴露并修复的产品级接线缺口：OPT_SIZE / OPT_DEVICE_ATTRIBUTES（VT520）/
   OPT_XT_CHECKSUM_REPORT / OPT_RESIZE_WINDOW 四个嵌入式回调未装，XTWINOPS
   查询零应答、DECXCPR/DECCOLM 语义错位（详见 §13）。
-- **单测**：vt 字节流夹具（确定性，不依赖真实 shell，session_test）；Pty loopback（`/bin/sh -c` / `cmd /c`，pty_test）；ctty 绑定 + SIGINT 投递回归（macOS spike 已验，PR2 固化）；渲染像素断言走 QQuickRenderControl + OpenGL 离屏 FBO 读回（render_test 像素组，全程公开 API）。剪贴板快捷键（#11）在 render_test 断言平台映射（macOS ⌘C/⌘V/⌘A 由 `QKeySequence` 标准键识别，物理 ⌃V 不误触、⌃C 继续送 SIGINT；非 macOS Ctrl+Shift+C/V + Shift+Insert），并在 offscreen 平台跑端到端（进程内剪贴板，不碰系统剪贴板）。修饰键物理键位映射（#11 后续）在 render_test 断言平台守卫：mapModifiers（macOS 物理 ⌃ 报 Meta→CTRL、物理 ⌘ 报 Control→SUPER、修饰键本体 Key 随同交换）、`unshiftedCodepoint` 表（与 mapKey 同一张 kQtKeyTable）、端到端三道：物理 ⌃A 进 tty（legacy ECHOCTL 回显 ^A）、kitty 协议 fixture（`CSI > 1u` push 后 ⌃A 按 CSI 97;5u 编码）与合成 Ctrl+C（⌘C 无选区）在协议下按 CSI 99;5u 编码。
+- **单测**：vt 字节流夹具（确定性，不依赖真实 shell，session_test）；Pty loopback（`/bin/sh -c` / `cmd /c`，pty_test）；ctty 绑定 + SIGWINCH 投递回归（macOS fork 补 ctty，ptysize_test ctty 相位固化）；渲染像素断言走 QQuickRenderControl + OpenGL 离屏 FBO 读回（render_test 像素组，全程公开 API）。剪贴板快捷键（#11）在 render_test 断言平台映射（macOS ⌘C/⌘V/⌘A 由 `QKeySequence` 标准键识别，物理 ⌃V 不误触、⌃C 继续送 SIGINT；非 macOS Ctrl+Shift+C/V + Shift+Insert），并在 offscreen 平台跑端到端（进程内剪贴板，不碰系统剪贴板）。修饰键物理键位映射（#11 后续）在 render_test 断言平台守卫：mapModifiers（macOS 物理 ⌃ 报 Meta→CTRL、物理 ⌘ 报 Control→SUPER、修饰键本体 Key 随同交换）、`unshiftedCodepoint` 表（与 mapKey 同一张 kQtKeyTable）、端到端三道：物理 ⌃A 进 tty（legacy ECHOCTL 回显 ^A）、kitty 协议 fixture（`CSI > 1u` push 后 ⌃A 按 CSI 97;5u 编码）与合成 Ctrl+C（⌘C 无选区）在协议下按 CSI 99;5u 编码。
 - **终端测试一条命令 `make terminal-tests`**（CI macOS 腿同命令，`BUILD_DIR` 可覆写）：① ctest 终端注册组（pty / ptysize / session / env / experience / title / osc_wiring / input / item / render 帧逻辑组，全部 offscreen、无 GPU 依赖，随 `ctest` 步骤跑）；② `render_test --dpr 1`；③ `render_test --dpr 2`——像素组经 QQuickRenderControl + GL 离屏 FBO 读回，`--dpr N` 把有效 DPR 钉在恰为 N（不等则改 `QT_SCALE_FACTOR` re-exec 自身；cocoa 实测 `QScreen::devicePixelRatio` 已含 scale），宿主显示器是 1× 还是 2× 都跑得出同结论；④ 真窗终端 sheet 自检（cocoa，本地会弹窗约 1 分钟）。像素腿与 ④ 必须 cocoa：offscreen 建不了 GL 上下文，且是 basic 渲染循环、场景图落 software 后备。
 - **render_test 像素组的新钉**（两腿全量）：Stage A 与每个尺寸上的网格折算断言 `cols·cellW ≤ 可视宽 < (cols+1)·cellW`（抓 DPR 双算）；Stage F 全屏 TUI 夹具（`fixtures/fullscreen_tui.sh`：按真实 winsize 画满幅——四边框、logo 块、输入框、`fixture <rows>x<cols>` 水印，SIGWINCH 重画）经真实 PTY 回放，断言「子进程眼里的尺寸 == item 网格 == 可视像素」，并在放大/缩小两条缩放腿上重断；Stage G 隐藏即不建帧（自身隐藏与祖先隐藏两条路径：帧与 atlas 代数都不动，回场补建）。故意删掉夹具的底边框行，三条尺寸的底部两角全部按「读回色 / 期望色 / 格位」报红。门禁自身的口径（review rv_81RDQ6）：DPR 腿的 re-exec 父进程先看子进程 `exitStatus()` 再透传退出码（被信号收掉的崩溃不得报成绿）；像素组任何提前退出都经作用域守卫拆除 harness，并留一行 `SKIP 像素：自「…」起的阶段未执行` 说明哪些阶段没跑。
 - **其余新测试**：`ptysize_test`（130×100 网格 20 连发 `stty size`，抓 winsize 首开归零）；`input_test`（117 项：纯函数映射、编码器行为矩阵、焦点/kitty/legacy/鼠标经真实 PTY 的闭环、RESET、XTGETTCAP TN、IME 组合守卫）；`item_test`（macOS 上 23 项：启动防线四条路径、⌘V 图片转发、文本粘贴回归锚、spawn 失败透传；进程内置 `STEER_PI_NO_LOGIN_ENV=1` 隔离登录 shell 探针，组 2 只在 macOS 编译）；`session_test` 第 9 条（dirty=FALSE 的输出也发帧）。
@@ -441,9 +443,9 @@ v2 再加「前台作业在跑 → askUser」：Unix 可 `tcgetpgrp(master)` 判
 
 - 三层解耦：PTY / VT 仿真 / 渲染各自可替换；仿真是状态机不是「内核」，渲染器只消费快照。
 - PTY 自持 clean-room，否 ptyqt（停更 + Qt5 + WinPty 优先）与一切 GPL 候选。
-- Unix 启动用 posix_spawn，否 forkpty 与 fork+posix_openpt（换名不换 fork，不解决锁继承）；ctty 靠子进程 addopen 获取，不靠父进程 dup2。
+- Unix 启动：Linux 用 posix_spawn，否 forkpty 与 fork+posix_openpt（换名不换 fork，不解决锁继承）；**macOS 用 fork**（posix_spawn 的 file actions 与 SETSID 先后不可赌，addopen 拿不到 ctty），子进程内仅 async-signal-safe 调用后立即 execve；ctty 靠子进程 setsid 后自己 open slave 获取，不靠父进程 dup2。
 - IUTF8 + VERASE=0x7f；termios/winsize 在 spawn 前设好。
-- macOS ctty 自动获取已实测（posix_spawn SETSID + addopen，无需 TIOCSCTTY / helper binary）；SIGINT 路径同验。
+- macOS ctty 是 SIGWINCH 投递的前提（无 ctty 则 tty 无前台进程组，内核随 TIOCSWINSZ 的信号无处投，全屏 TUI 不重绘）；早期「posix_spawn SETSID + addopen 自动获 ctty」的 spike 结论只对 /bin/sh 成立、对 zsh 不成立，已被 ctty 回归锚推翻并修正（§4.2）。
 - 读线程→仿真做源端背压合并：累积缓冲 + 单飞通知 + 64KB 让出，防 QMetaCallEvent 洪泛饿死输入。
 - IME v1 必做：ItemAcceptsInputMethod + ImCursorRectangle 候选框跟随 + preedit overlay。
 - 子进程身份注入（三平台）：TERM 按 TermProfile 探针（Unix 优先 xterm-ghostty + vendored terminfo 本地装，回退 xterm-256color；Windows 恒 xterm-256color）、TERM_PROGRAM=ghostty + TERM_PROGRAM_VERSION=构建版本（身份即能力契约）、COLORTERM=truecolor；Windows UTF-8 终端侧恒成立，遗留代码页不做 hack。

@@ -146,12 +146,16 @@ QString foregroundCommandLine(pid_t pgid)
 } // namespace
 
 // ---------------------------------------------------------------------------
-// 启动：docs/terminal-architecture.md §4.2 配方原样。
-// 关键点（macOS 本机 spike 已验，PR2 固化为回归）：
-//   * 全程不用 fork——posix_spawn 由内核/克隆辅助，不复制调用者地址空间的
-//     线程状态，躲开多线程 fork 的锁继承坑（forkpty/fork+posix_openpt 一并否决）；
-//   * 子进程自己 addopen slave（不带 O_NOCTTY）：会话首进程 open tty 时自动
-//     获得控制终端，不需要 TIOCSCTTY，也不需要 helper binary；
+// 启动：docs/terminal-architecture.md §4.2 配方。
+// 关键点（macOS 本机 spike 已验，PR2 / resize 修复固化为回归）：
+//   * 非 macOS 用 posix_spawn（不复制调用者地址空间线程状态，躲开多线程 fork
+//     的锁继承坑）；**macOS 例外走 fork**：posix_spawn 的 file actions 与
+//     SETSID 顺序不可赌，addopen 拿不到控制终端（zsh 一系 ps tty 恒 ??）。无
+//     ctty 则 tty 没有前台进程组，内核随 TIOCSWINSZ 投的 SIGWINCH 无处可落，
+//     全屏 TUI（claude/pi）永不按新尺寸重绘 =「屏随边缘平移 / 右缘擦除 /
+//     重开才好」根因。fork 子进程内只做 async-signal-safe 调用后立即 execve；
+//   * 子进程 setsid 后自己 open slave（不带 O_NOCTTY）：会话首进程 open tty
+//     时自动获得控制终端，不需要 TIOCSCTTY，也不需要 helper binary；
 //   * termios/winsize 在 spawn 前经临时打开的 slave（O_NOCTTY|O_CLOEXEC）
 //     设好，并持有到 spawn 返回才关——macOS 内核在 slave 全关后的首次 open
 //     把 winsize 归零，spawn 前先关会让子进程的 open 清掉刚设的尺寸
@@ -210,30 +214,7 @@ QString Pty::spawnProcess(const QString &shellPath, const QStringList &args,
     ws.ws_row = static_cast<unsigned short>(rows);
     ::ioctl(slave, TIOCSWINSZ, &ws); // winsize 在 spawn 前设好
 
-    // 3) file actions：fd 0/1/2 全部落到 slave
-    posix_spawn_file_actions_t fa;
-    ::posix_spawn_file_actions_init(&fa);
-    // 关键：不带 O_NOCTTY 的 addopen——子进程（已 SETSID 为会话首进程）
-    // open tty 时内核自动分配控制终端
-    ::posix_spawn_file_actions_addopen(&fa, 0, slaveName, O_RDWR, 0);
-    ::posix_spawn_file_actions_adddup2(&fa, 0, 1);
-    ::posix_spawn_file_actions_adddup2(&fa, 0, 2);
-
-    // 4) attr：SIGPIPE/SIGINT 等恢复默认处置；解除 Qt 可能阻塞的信号掩码；
-    //    SETSID 让子进程自成会话/进程组（杀树靠 kill(-pid) 覆盖孙进程）
-    posix_spawnattr_t attr;
-    ::posix_spawnattr_init(&attr);
-    sigset_t allSignals;
-    sigfillset(&allSignals); // macOS 上是宏，不能带 :: 前缀
-    ::posix_spawnattr_setsigdefault(&attr, &allSignals);
-    sigset_t noSignals;
-    sigemptyset(&noSignals);
-    ::posix_spawnattr_setsigmask(&attr, &noSignals);
-    ::posix_spawnattr_setflags(&attr,
-                               POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK
-                                   | POSIX_SPAWN_SETSID);
-
-    // 5) argv/envp 父进程构建完毕（先建 QByteArray 存储，再建指针表）
+    // 3) argv/envp 父进程构建完毕（先建 QByteArray 存储，再建指针表）
     std::vector<QByteArray> argvStorage;
     argvStorage.reserve(args.size() + 1);
     argvStorage.push_back(shell);
@@ -255,10 +236,170 @@ QString Pty::spawnProcess(const QString &shellPath, const QStringList &args,
         envp.push_back(const_cast<char *>(b.constData()));
     envp.push_back(nullptr);
 
-    // cwd：POSIX 的 posix_spawn 没有 cwd 参数，可移植的 addchdir(_np) 是
-    // macOS 26+/glibc 扩展，不赌。父进程 chdir → spawn → chdir 回来，窗口
-    // 微秒级（其他线程这瞬间用相对路径会受影响；Qt GUI 侧一律绝对路径，
-    // 可接受）。失败即启动失败，不静默落在错目录里。
+    const QByteArray cwdUtf8 = cwd.toUtf8();
+
+#if defined(Q_OS_MACOS)
+    // macOS：posix_spawn 的 file actions 与 SETSID 的执行顺序拿不到控制终端
+    // （addopen 先于 setsid 时子进程尚非会话首进程；实测 zsh 一系 ps tty 恒 ??，
+    // /bin/sh 却偶得——顺序不可赌）。无 ctty 则 tty 没有前台进程组，内核随
+    // TIOCSWINSZ 投的 SIGWINCH 无处可落，全屏 TUI（claude/pi）永不按新尺寸重绘
+    // =「屏随边缘平移 / 右缘擦除 / 重开才好」根因。对照实验（setsid 后子进程
+    // 自己 open slave）zsh 稳定持有 ctty，故走 fork：子进程内只做
+    // async-signal-safe 调用（setsid/open/dup2/chdir/execve），符合多线程进程
+    // fork 后立即 exec 的契约
+    int ready[2];
+    int execOk[2]; // CLOEXEC：exec 成功即 EOF；失败回传 errno（spawn 失败可见）
+    if (::pipe(execOk) != 0) {
+        const int e = errno;
+        ::close(slave);
+        ::close(master);
+        return QStringLiteral("pipe 失败：%1")
+            .arg(QString::fromLocal8Bit(std::strerror(e)));
+    }
+    if (::pipe(ready) != 0) {
+        ::close(execOk[0]);
+        ::close(execOk[1]);
+        const int e = errno;
+        ::close(slave);
+        ::close(master);
+        return QStringLiteral("pipe 失败：%1")
+            .arg(QString::fromLocal8Bit(std::strerror(e)));
+    }
+    pid_t pid = ::fork();
+    if (pid == 0) {
+        // 子进程：async-signal-safe only
+        ::close(ready[0]);
+        ::close(execOk[0]);
+        ::close(master);
+        sigset_t noSignals;
+        sigemptyset(&noSignals);
+        ::sigprocmask(SIG_SETMASK, &noSignals, nullptr);
+        // SIG_IGN 穿越 execve 存活：全量恢复默认处置（对齐 posix_spawn
+        // SETSIGDEF 语义），不只 SIGPIPE
+        for (int sig = 1; sig < NSIG; ++sig)
+            ::signal(sig, SIG_DFL);
+        // pipe 回传统一 EINTR 重试：极端竞态下短写会把 exec 失败误判成功
+        auto writeFull = [](int fd, const int &value) {
+            const char *buf = reinterpret_cast<const char *>(&value);
+            size_t left = sizeof(value);
+            while (left > 0) {
+                const ssize_t n = ::write(fd, buf, left);
+                if (n < 0 && errno == EINTR)
+                    continue;
+                if (n <= 0)
+                    return;
+                buf += n;
+                left -= size_t(n);
+            }
+        };
+        // 失败经 pipe 回传 errno：父进程据此发 failed（spawn 失败可见回归），
+        // 不能只 _exit 让父进程误收 exited
+        int status = 0;
+        if (::setsid() < 0) {
+            status = errno ? errno : EPERM;
+            writeFull(ready[1], status);
+            ::_exit(127);
+        }
+        // 会话首进程 open 不带 O_NOCTTY → 内核分配控制终端（ctty 语义归位）
+        const int fd = ::open(slaveName, O_RDWR);
+        if (fd < 0) {
+            status = errno ? errno : EIO;
+            writeFull(ready[1], status);
+            ::_exit(127);
+        }
+        ::dup2(fd, 0);
+        ::dup2(fd, 1);
+        ::dup2(fd, 2);
+        if (fd > 2)
+            ::close(fd);
+        ::close(slave); // 父进程临时 slave 的副本（O_CLOEXEC 兜底之外的显式关）
+        if (!cwdUtf8.isEmpty() && ::chdir(cwdUtf8.constData()) != 0) {
+            status = errno ? errno : EIO; // 失败即启动失败（与 Linux 分支一致）
+            writeFull(ready[1], status);
+            ::_exit(127);
+        }
+        writeFull(ready[1], status); // 0=slave 已持有，父可放临时 fd
+        ::close(ready[1]);
+        ::fcntl(execOk[1], F_SETFD, FD_CLOEXEC); // exec 成功自动关 → 父读 EOF
+        ::execve(shell.constData(), argv.data(), envp.data());
+        status = errno ? errno : ENOENT; // exec 失败（壳路径不存在等）回传
+        writeFull(execOk[1], status);
+        ::_exit(127);
+    }
+    ::close(ready[1]);
+    ::close(execOk[1]);
+    if (pid < 0) {
+        const int e = errno;
+        ::close(ready[0]);
+        ::close(execOk[0]);
+        ::close(slave);
+        ::close(master);
+        return QStringLiteral("fork 失败：%1")
+            .arg(QString::fromLocal8Bit(std::strerror(e)));
+    }
+    // 等子进程 open slave 后再放临时 fd：tty 全程不全关，winsize 不归零。
+    // 子进程失败（setsid/open/execve）回传 errno → 走 failed 透传
+    int status = 0;
+    ssize_t got = 0;
+    while (got < ssize_t(sizeof(status))) {
+        const ssize_t n = ::read(ready[0], reinterpret_cast<char *>(&status) + got,
+                                 sizeof(status) - size_t(got));
+        if (n < 0 && errno == EINTR)
+            continue;
+        if (n <= 0)
+            break; // 子进程早夭：按 exited 收尸路径处理
+        got += n;
+    }
+    ::close(ready[0]);
+    ::close(slave);
+    if (got == ssize_t(sizeof(status)) && status != 0) {
+        ::close(execOk[0]);
+        ::close(master);
+        ::waitpid(pid, nullptr, 0); // 子进程已 _exit：收尸，不留僵尸
+        return QStringLiteral("spawn 失败（exec=\"%1\"）：%2")
+            .arg(shellPath, QString::fromLocal8Bit(std::strerror(status)));
+    }
+    // exec 结局：EOF=成功；读到 errno=execve 失败（壳路径不存在等）→ failed 透传
+    int execErr = 0;
+    got = 0;
+    while (got < ssize_t(sizeof(execErr))) {
+        const ssize_t n = ::read(execOk[0], reinterpret_cast<char *>(&execErr) + got,
+                                 sizeof(execErr) - size_t(got));
+        if (n < 0 && errno == EINTR)
+            continue;
+        if (n <= 0)
+            break;
+        got += n;
+    }
+    ::close(execOk[0]);
+    if (got == ssize_t(sizeof(execErr)) && execErr != 0) {
+        ::close(master);
+        ::waitpid(pid, nullptr, 0); // 子进程已 _exit：收尸，不留僵尸
+        return QStringLiteral("spawn 失败（exec=\"%1\"）：%2")
+            .arg(shellPath, QString::fromLocal8Bit(std::strerror(execErr)));
+    }
+#else
+    // 非 macOS：posix_spawn（glibc 的 setsid 先于 file actions，ctty 语义正确）
+    posix_spawn_file_actions_t fa;
+    ::posix_spawn_file_actions_init(&fa);
+    ::posix_spawn_file_actions_addopen(&fa, 0, slaveName, O_RDWR, 0);
+    ::posix_spawn_file_actions_adddup2(&fa, 0, 1);
+    ::posix_spawn_file_actions_adddup2(&fa, 0, 2);
+
+    posix_spawnattr_t attr;
+    ::posix_spawnattr_init(&attr);
+    sigset_t allSignals;
+    sigfillset(&allSignals);
+    ::posix_spawnattr_setsigdefault(&attr, &allSignals);
+    sigset_t noSignals;
+    sigemptyset(&noSignals);
+    ::posix_spawnattr_setsigmask(&attr, &noSignals);
+    ::posix_spawnattr_setflags(&attr,
+                               POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK
+                                   | POSIX_SPAWN_SETSID);
+
+    // cwd：posix_spawn 无 cwd 参数，可移植 addchdir(_np) 是扩展不赌；父进程
+    // chdir → spawn → chdir 回来（微秒级窗口，Qt GUI 侧一律绝对路径）
     QByteArray prevCwd;
     bool hadPrevCwd = false;
     const bool needChdir = !cwd.isEmpty();
@@ -273,11 +414,11 @@ QString Pty::spawnProcess(const QString &shellPath, const QStringList &args,
             prevCwd = QByteArray(buf.data());
             hadPrevCwd = true;
         }
-        if (::chdir(cwd.toUtf8().constData()) != 0) {
+        if (::chdir(cwdUtf8.constData()) != 0) {
             const int e = errno;
             ::posix_spawn_file_actions_destroy(&fa);
             ::posix_spawnattr_destroy(&attr);
-            ::close(slave); // 临时 slave 与 master 同生共死（含失败路径）
+            ::close(slave);
             ::close(master);
             return QStringLiteral("chdir(cwd) 失败：%1")
                 .arg(QString::fromLocal8Bit(std::strerror(e)));
@@ -287,19 +428,17 @@ QString Pty::spawnProcess(const QString &shellPath, const QStringList &args,
     pid_t pid = -1;
     const int rc = ::posix_spawn(&pid, shell.constData(), &fa, &attr,
                                  argv.data(), envp.data());
-    ::close(slave); // spawn 已返回（file actions 已执行完）：临时 slave 使命结束，
-                    // 成败两路都走到这里，不留泄漏
+    ::close(slave);
     if (needChdir && hadPrevCwd)
-        ::chdir(prevCwd.constData()); // 尽力恢复；失败不影响本函数结果
-
+        ::chdir(prevCwd.constData());
     ::posix_spawn_file_actions_destroy(&fa);
     ::posix_spawnattr_destroy(&attr);
-
     if (rc != 0) {
         ::close(master);
         return QStringLiteral("posix_spawn 失败（exec=\"%1\"）：%2")
             .arg(shellPath, QString::fromLocal8Bit(std::strerror(rc)));
     }
+#endif
 
     m_masterFd = master;
     m_pid = pid;
@@ -330,7 +469,15 @@ void Pty::resizePlatform(int cols, int rows)
     ws.ws_col = static_cast<unsigned short>(cols);
     ws.ws_row = static_cast<unsigned short>(rows);
     ::ioctl(m_masterFd, TIOCSWINSZ, &ws);
-    ::kill(static_cast<pid_t>(m_pid), SIGWINCH); // 前台 TUI 收到后自行重绘
+    // 内核随 TIOCSWINSZ 向 tty 前台进程组投 SIGWINCH。历史缺陷：macOS 旧
+    // posix_spawn 配方下子进程不持 ctty（ps tty 恒 ??），tty 无前台进程组，
+    // 内核那一发无处可投；只 kill(shell pid) 打不到 shell 的子进程（claude/pi
+    // 全屏 TUI）→ TUI 不重绘（§4.2 已修：fork 补 ctty）。组 kill 兜底覆盖
+    // 「无 ctty / job control 未把 TUI 移出 shell 组」的残余情形；有 ctty 且
+    // job control 生效时 TUI 自成前台组，内核投递已覆盖，组 kill 只及 shell
+    // 组（后台 job 收 SIGWINCH 无害，回前台自会重绘）
+    ::kill(static_cast<pid_t>(m_pid), SIGWINCH);
+    ::kill(-static_cast<pid_t>(m_pid), SIGWINCH);
 }
 
 // 读线程主体：poll 以 50ms 为拍看停机旗（析构兜底），可读即读。

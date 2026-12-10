@@ -11,7 +11,7 @@
     "ours": 0,
     "knownOurs": 0,
     "p0Failing": 0,
-    "measured": "2026-12-08",
+    "measured": "2026-12-10",
     "against": "bun script/conformance.mjs"
   },
   "ucs-detect": {

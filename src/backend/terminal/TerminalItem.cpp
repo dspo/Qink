@@ -22,6 +22,16 @@
 #include <algorithm>
 
 namespace {
+// trace 用：沿父链找 terminalSheet 的 sheetId（区分多 sheet 时帧归属）
+QString traceSheetId(QQuickItem *item)
+{
+    for (QQuickItem *p = item; p; p = p->parentItem()) {
+        const QVariant v = p->property("sheetId");
+        if (v.isValid())
+            return v.toString();
+    }
+    return QStringLiteral("-");
+}
 #if defined(Q_OS_WIN)
 constexpr char kFallbackShell[] = "cmd.exe";
 #else
@@ -464,6 +474,12 @@ TerminalItem::TerminalItem(QQuickItem *parent)
     connect(m_resizeDebounce, &QTimer::timeout, this, [this] {
         if (!m_session)
             return;
+        if (qEnvironmentVariableIsSet("STEER_TERMINAL_TRACE")) {
+            qDebug().noquote() << QStringLiteral("[term] debounce resize -> %1x%2 obj=%3 vis=%4 sheet=%5")
+                .arg(m_cols).arg(m_rows)
+                .arg(reinterpret_cast<quintptr>(this), 0, 16).arg(isVisible())
+            .arg(traceSheetId(this));
+        }
         m_session->resize(m_cols, m_rows);
         refresh();
     });
@@ -551,6 +567,14 @@ void TerminalItem::rebuildFrame()
     m_atlasImage = QImage();
     TerminalFrameData frame;
     if (buildTerminalFrame(m_session->renderState(), &m_atlas, &frame, frameOptions())) {
+        if (qEnvironmentVariableIsSet("STEER_TERMINAL_TRACE")
+            && (frame.cols != m_frame.cols || frame.rows != m_frame.rows)) {
+            qDebug().noquote() << QStringLiteral("[term] frame grid %1x%2 -> %3x%4 dpr=%5 obj=%6 vis=%7 sheet=%8")
+                .arg(m_frame.cols).arg(m_frame.rows).arg(frame.cols).arg(frame.rows)
+                .arg(devicePixelRatio())
+                .arg(reinterpret_cast<quintptr>(this), 0, 16).arg(isVisible())
+            .arg(traceSheetId(this));
+        }
         consumeFrame(frame);
         m_frame = frame;
     }
@@ -704,6 +728,16 @@ void TerminalItem::syncGridSize()
     const qreal padPx = m_padding * dpr;
     const int cols = qMax(1, int((width() * dpr - 2 * padPx) / m_atlas.cellWidth()));
     const int rows = qMax(1, int((height() * dpr - 2 * padPx) / m_atlas.cellHeight()));
+    // 诊断逃生舱（同 STEER_METRICS_DUMP 先例）：resize 链逐跳落日志，现场
+    // 「屏随边缘平移 / 右缘擦除」一类问题靠它定位断在哪一跳
+    if (qEnvironmentVariableIsSet("STEER_TERMINAL_TRACE")) {
+        qDebug().noquote() << QStringLiteral("[term] syncGrid item=%1x%2 dpr=%3 cell=%4x%5 -> %6x%7 (was %8x%9) obj=%10 vis=%11 sheet=%12")
+            .arg(width()).arg(height()).arg(dpr)
+            .arg(m_atlas.cellWidth()).arg(m_atlas.cellHeight())
+            .arg(cols).arg(rows).arg(m_cols).arg(m_rows)
+            .arg(reinterpret_cast<quintptr>(this), 0, 16).arg(isVisible())
+            .arg(traceSheetId(this));
+    }
     if (cols != m_cols || rows != m_rows) {
         m_cols = cols;
         m_rows = rows;

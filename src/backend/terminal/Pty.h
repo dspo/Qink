@@ -15,8 +15,8 @@ class QTimer;
 
 // 集成终端的自持 PTY 薄抽象（clean-room，docs/terminal-architecture.md §4）。
 // 每终端一个实例，职责只有三件事：
-//   1. 铸 PTY 并起子进程——Unix 走 posix_spawn 配方（§4.2，不用 fork），
-//      Windows 走 ConPTY + Job Object（§4.3）；
+//   1. 铸 PTY 并起子进程——Linux 走 posix_spawn、macOS 走 fork+setsid
+//      补 ctty（§4.2），Windows 走 ConPTY + Job Object（§4.3）；
 //   2. 双向搬字节——每 PTY 一个阻塞读线程，字节追加进互斥锁保护的累积
 //      缓冲，仅当「无在途通知」标志 false→true 时投一次 queued drain 到
 //      GUI 线程（源端背压合并，§5.2），防 yes/cat 洪泛把 QMetaCallEvent

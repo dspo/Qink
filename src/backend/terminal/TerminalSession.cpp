@@ -406,6 +406,10 @@ void TerminalSession::resize(int cols, int rows)
         return;
     m_cols = cols;
     m_rows = rows;
+    if (qEnvironmentVariableIsSet("STEER_TERMINAL_TRACE")) {
+        qDebug().noquote() << QStringLiteral("[term] session resize %1x%2 cell=%3x%4")
+            .arg(cols).arg(rows).arg(m_cellWidthPx).arg(m_cellHeightPx);
+    }
     // vt 侧 resize（reflow + FULL dirty）；整数去重在 Pty 侧（§4.6 第一道闸）
     ghostty_terminal_resize(m_terminal, uint16_t(cols), uint16_t(rows),
         uint32_t(m_cellWidthPx), uint32_t(m_cellHeightPx));

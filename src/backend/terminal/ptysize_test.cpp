@@ -13,6 +13,9 @@
 #include "Pty.h"
 
 #include <QCoreApplication>
+#include <QProcess>
+#include <QDir>
+#include <QFile>
 #include <QPointer>
 #include <QProcessEnvironment>
 #include <QTimer>
@@ -65,6 +68,8 @@ private:
                 runNextIteration();
             else if (!m_summaryDone)
                 phaseSummary();
+            else if (!m_cttyDone)
+                phaseCtty();
             else if (!m_resizeDone)
                 phaseResize();
             else
@@ -144,6 +149,63 @@ private:
         nextStep();
     }
 
+    // ---- 矩阵 2.5：子进程必须持有控制终端（ctty）----
+    // macOS posix_spawn 的 file actions 与 SETSID 顺序不可赌：addopen 打开
+    // slave 时子进程尚非会话首进程 → 拿不到 ctty（zsh 一系 ps tty 恒 ??，
+    // /bin/sh 却偶得）。无 ctty 则 tty 没有前台进程组，内核随 TIOCSWINSZ 投的
+    // SIGWINCH 无处可落，全屏 TUI（claude/pi）永不按新尺寸重绘 =「屏随边缘
+    // 平移 / 右缘擦除 / 重开才好」根因。PtyPosix macOS 走 fork：setsid 后子进程
+    // 自己 open slave 补获 ctty（对照实验实证）。锚：ps tty 不得为 ??
+    void phaseCtty()
+    {
+        m_cttyDone = true;
+        QPointer<Pty> p = new Pty(this);
+        connect(p, &Pty::failed, this, [this, p](const QString &reason) {
+            report(false, QStringLiteral("ctty：子进程持有控制终端"),
+                   QStringLiteral("启动失败：%1").arg(reason));
+            if (p)
+                p->deleteLater();
+            nextStep();
+        });
+        p->start(QStringLiteral("/bin/zsh"), QString(), m_env, 80, 24,
+                 {QStringLiteral("-l"), QStringLiteral("-c"), QStringLiteral("sleep 2")});
+        if (!p) // failed 同步发射并已 deleteLater：不再建定时器（防 UAF/双计数）
+            return;
+        const qint64 pid = p->pid();
+        auto *poll = new QTimer(this);
+        auto *deadline = new QTimer(this);
+        poll->setInterval(50);
+        deadline->setSingleShot(true);
+        auto finishCtty = [this, p, poll, deadline](bool ok, const QString &detail) {
+            poll->stop();
+            deadline->stop();
+            poll->deleteLater();
+            deadline->deleteLater();
+            report(ok, QStringLiteral("ctty：子进程持有控制终端"), detail);
+            if (p) {
+                p->terminate(0);
+                p->deleteLater();
+            }
+            nextStep();
+        };
+        connect(poll, &QTimer::timeout, this, [pid, finishCtty] {
+            QProcess ps;
+            ps.start(QStringLiteral("ps"),
+                     {QStringLiteral("-o"), QStringLiteral("tty="),
+                      QStringLiteral("-p"), QString::number(pid)});
+            if (!ps.waitForFinished(500))
+                return;
+            const QString tty = QString::fromUtf8(ps.readAllStandardOutput()).trimmed();
+            if (!tty.isEmpty() && tty != QLatin1String("??"))
+                finishCtty(true, QStringLiteral("ps tty=%1").arg(tty));
+        });
+        connect(deadline, &QTimer::timeout, this, [finishCtty] {
+            finishCtty(false, QStringLiteral("超时：ps tty 恒 ??（无控制终端）"));
+        });
+        deadline->start(3000);
+        poll->start();
+    }
+
     // ---- 矩阵 3：resize 后 stty size 跟上 ----
     void phaseResize()
     {
@@ -197,7 +259,7 @@ private:
 
     void finish()
     {
-        const int total = kIterations + 2;
+        const int total = kIterations + 3; // 20 迭代 + 汇总 + ctty + resize
         std::fprintf(stdout, "RESULT: %d/%d PASS\n", total - failures, total);
         std::fflush(stdout);
         QCoreApplication::exit(failures == 0 ? 0 : 1);
@@ -211,6 +273,7 @@ private:
     int m_iterationFails = 0;
     bool m_iterDone = false;
     bool m_summaryDone = false;
+    bool m_cttyDone = false;
     bool m_resizeDone = false;
 };
 

@@ -3,7 +3,44 @@
 // 可见与狐獴着色）。
 #include "selftest_util.h"
 
+#include "TerminalItem.h"
+#include "TerminalSession.h"
+
 namespace SteerSelfTest {
+
+// render-state 快照读成文本行（session_test / 真窗探针同款）：TS11 用夹具
+// 水印核对子进程感知尺寸
+static QStringList terminalSheetRows(GhosttyRenderState state)
+{
+    QStringList rows;
+    GhosttyRenderStateRowIterator it = nullptr;
+    if (ghostty_render_state_row_iterator_new(nullptr, &it) != GHOSTTY_SUCCESS)
+        return rows;
+    GhosttyRenderStateRowCells cells = nullptr;
+    ghostty_render_state_row_cells_new(nullptr, &cells);
+    ghostty_render_state_get(state, GHOSTTY_RENDER_STATE_DATA_ROW_ITERATOR, &it);
+    while (ghostty_render_state_row_iterator_next(it)) {
+        QString line;
+        if (ghostty_render_state_row_get(it, GHOSTTY_RENDER_STATE_ROW_DATA_CELLS, &cells)
+            == GHOSTTY_SUCCESS) {
+            while (ghostty_render_state_row_cells_next(cells)) {
+                uint8_t buf[64];
+                GhosttyBuffer utf8 = { buf, sizeof(buf), 0 };
+                if (ghostty_render_state_row_cells_get(cells,
+                        GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_GRAPHEMES_UTF8, &utf8)
+                        == GHOSTTY_SUCCESS && utf8.len > 0) {
+                    line += QString::fromUtf8(reinterpret_cast<const char *>(buf), qsizetype(utf8.len));
+                } else {
+                    line += QLatin1Char(' ');
+                }
+            }
+        }
+        rows.append(line);
+    }
+    ghostty_render_state_row_cells_free(cells);
+    ghostty_render_state_row_iterator_free(it);
+    return rows;
+}
 
 // ---- TERMINAL_SHEET. 终端 sheet 集成（STEER_SELFTEST_TERMINAL_SHEET=1）：
 // 入口三处探针、注册语义（qml 承载 / restore never / graceful(5000)）、
@@ -445,6 +482,94 @@ int runTerminalSheet(QQuickWindow *window, QQuickItem *selfTest)
                   && call(selfTest, "drainPhase").toString() == QLatin1String("idle");
           }, 15000),
           "spawn 失败关页签：proceed 即 done、drain 完成归档（不空等 exited）");
+
+    // TS11. sheet 层小幅 resize 跟随（用户现场：claude 全屏 TUI 稍改 sheet
+    // 高宽即整屏错乱）：三层尺寸必须同收敛——
+    //   1) item 几何 == body 几何：SheetHost 投影/分隔柄节流/滑动不得粘旧
+    //      尺寸（body 冻在旧值时 item 网格折算永远旧值，画布背景却已新尺寸）；
+    //   2) vt 网格 == item 网格：syncGridSize → debounce → session resize 链；
+    //   3) 子进程感知尺寸 == item 网格：全屏夹具 SIGWINCH 重画水印，winsize
+    //      漏发则水印停旧值——claude 现场「内容沉底、顶部全空」正是子进程按
+    //      旧尺寸作画的屏形（矮屏藏横幅、输入框贴它自己的底）。
+    // 裸 item 腿（render_test Stage F）只覆盖 2/3；sheet 投影层此前无回归锚。
+    // 小幅序列净位移回起点；每步等 debounce(80ms) + 子进程重绘落定再断。
+    const QString rzFixturePath = QFileInfo(QStringLiteral(__FILE__)).dir()
+        .filePath(QStringLiteral("backend/terminal/fixtures/fullscreen_tui.sh"));
+    check(QFileInfo::exists(rzFixturePath),
+          QStringLiteral("resize 夹具：全屏 TUI 夹具就位（%1）").arg(rzFixturePath));
+    const QString rzWrapper = QDir::tempPath()
+        + QStringLiteral("/steer-selftest-rz-shell-%1.sh").arg(QCoreApplication::applicationPid());
+    {
+        QFile f(rzWrapper);
+        if (f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+            f.write(QByteArray("#!/bin/sh\nexec sh '") + rzFixturePath.toUtf8() + "'\n");
+            f.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner
+                             | QFile::ExeGroup | QFile::ExeOther);
+        }
+    }
+    const QString cid7 = call(selfTest, "setupTerminalContainer").toString();
+    const QString rzId = call(selfTest, "setupTerminal", rzWrapper, {}, 1).toString();
+    // 诊断形态加分屏（man-2 坏屏形出现在 terminal+codespace 分屏）：
+    // 右 pane 落 codespace，左 pane 终端被收窄
+    QPointer<QQuickItem> rzBody;
+    const bool rzReady = waitUntil([&] { rzBody = bodyOf(rzId); return rzBody != nullptr; })
+        && waitUntil([&] { return rzBody && rzBody->property("sessionStarted").toBool(); }, 10000);
+    check(rzReady, "resize 夹具：终端起跑");
+    auto *rzItem = rzBody ? qobject_cast<TerminalItem *>(
+        findItem(rzBody.data(), QStringLiteral("terminalItem"))) : nullptr;
+    check(rzItem != nullptr, "resize 夹具：TerminalItem 就位");
+    auto watermarkOk = [&] {
+        if (!rzItem || !rzItem->session())
+            return false;
+        const QString needle = QStringLiteral("fixture%1x%2").arg(rzItem->rows()).arg(rzItem->cols());
+        for (const QString &row : terminalSheetRows(rzItem->session()->renderState())) {
+            if (QString(row).remove(QLatin1Char(' ')).contains(needle))
+                return true;
+        }
+        return false;
+    };
+    check(rzItem && waitUntil(watermarkOk, 8000),
+          "resize 夹具：首尺寸水印 == item 网格");
+    const QSize rzStart = window->size();
+    const struct RzStep { int dw, dh; const char *name; } rzSteps[] = {
+        { +6, +4, "+6x+4" }, { -8, -6, "-8x-6" }, { +12, 0, "+12x0" },
+        { 0, +10, "0x+10" }, { -10, -8, "-10x-8" },
+    };
+    for (const RzStep &s : rzSteps) {
+        window->resize(window->width() + s.dw, window->height() + s.dh);
+        pump(700); // debounce 80ms + 夹具 SIGWINCH 重绘落定
+        const QString tag = QString::fromUtf8(s.name);
+        const bool geomOk = rzBody && rzItem
+            && qFuzzyCompare(rzItem->width(), rzBody->width())
+            && qFuzzyCompare(rzItem->height(), rzBody->height());
+        check(geomOk,
+              QStringLiteral("resize%1：item 几何 == body 几何（item %2x%3 / body %4x%5）")
+                  .arg(tag)
+                  .arg(rzItem ? rzItem->width() : -1).arg(rzItem ? rzItem->height() : -1)
+                  .arg(rzBody ? rzBody->width() : -1).arg(rzBody ? rzBody->height() : -1));
+        uint16_t vc = 0, vr = 0;
+        if (rzItem && rzItem->session()) {
+            ghostty_render_state_get(rzItem->session()->renderState(),
+                                     GHOSTTY_RENDER_STATE_DATA_COLS, &vc);
+            ghostty_render_state_get(rzItem->session()->renderState(),
+                                     GHOSTTY_RENDER_STATE_DATA_ROWS, &vr);
+        }
+        check(rzItem && int(vc) == rzItem->cols() && int(vr) == rzItem->rows(),
+              QStringLiteral("resize%1：vt 网格 == item 网格（vt %2x%3 / item %4x%5）")
+                  .arg(tag).arg(vc).arg(vr)
+                  .arg(rzItem ? rzItem->cols() : -1).arg(rzItem ? rzItem->rows() : -1));
+        check(waitUntil(watermarkOk, 4000),
+              QStringLiteral("resize%1：水印 == item 网格（winsize 抵达子进程）").arg(tag));
+    }
+    window->resize(rzStart);
+    pump(400);
+    call(selfTest, "closeOnlySheet");
+    check(waitUntil([&] {
+              return !call(selfTest, "hasOpenSheet", rzId, {}, 1).toBool()
+                  && call(selfTest, "isArchived", cid7, {}, 1).toBool();
+          }, 15000),
+          "resize 夹具收尾：drain 完成归档");
+    QFile::remove(rzWrapper);
 
     QDir(qEnvironmentVariable("STEER_STATE_ROOT")).removeRecursively();
     qDebug().noquote() << (s_failures == 0 ? "SELFTEST OK" : "SELFTEST FAILED");
