@@ -8,7 +8,12 @@ set -e
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
 
-[ -f build/Steer/qmldir ] || { echo "需先完成一次 cmake 构建（build/Steer/qmldir）" >&2; exit 1; }
+# 主模块 qmldir 产出目录：macOS 在 build/Steer（可执行是 bundle 无撞名）；
+# Linux 可执行文件占用了 build/Steer，模块产物挪到 build/Steer-qml
+#（CMakeLists 主模块 OUTPUT_DIRECTORY 段）
+QMLMOD=build/Steer
+[ "$(uname)" = "Darwin" ] || QMLMOD=build/Steer-qml
+[ -f "$QMLMOD/qmldir" ] || { echo "需先完成一次 cmake 构建（$QMLMOD/qmldir）" >&2; exit 1; }
 [ -x "$(command -v qmltestrunner)" ] || { echo "找不到 qmltestrunner（需 Qt bin 在 PATH）" >&2; exit 1; }
 
 TESTMOD=build/testmod
@@ -18,8 +23,8 @@ TESTMOD=build/testmod
 rm -rf "$TESTMOD/Steer"
 mkdir -p "$TESTMOD/Steer/thinking/annotate" "$TESTMOD/Steer/thinking/suggest" build/shots/finish
 
-cp build/Steer/qmldir "$TESTMOD/Steer/qmldir"
-cp build/Steer/Steer.qmltypes "$TESTMOD/Steer/Steer.qmltypes"
+cp "$QMLMOD/qmldir" "$TESTMOD/Steer/qmldir"
+cp "$QMLMOD/Steer.qmltypes" "$TESTMOD/Steer/Steer.qmltypes"
 cp Steer/*.qml "$TESTMOD/Steer/"
 cp Steer/*.js "$TESTMOD/Steer/"
 cp Steer/thinking/*.qml Steer/thinking/*.js "$TESTMOD/Steer/thinking/"

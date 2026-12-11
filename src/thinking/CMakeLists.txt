@@ -240,6 +240,14 @@ target_link_libraries(harness PUBLIC
     $<INSTALL_INTERFACE:xxHash::xxhash>
     $<INSTALL_INTERFACE:CURL::libcurl>
     PRIVATE harness_plugin_common)
+# engine:crypto 的 Linux 后端（OpenSSL EVP，见 crypto/crypto_module.cpp）：macOS 走
+# CommonCrypto 不需要。只链 Crypto（libcrypto）；静态库经 target 传递给 Steer。
+# 独立安装态消费方（thinkingjsConfig.cmake 的 find_dependency 清单）在 Linux 上
+# 需同步补 find_dependency(OpenSSL)——本期安装态消费只发生在 macOS，暂不动它。
+if(UNIX AND NOT APPLE)
+    find_package(OpenSSL REQUIRED COMPONENTS Crypto)
+    target_link_libraries(harness PUBLIC OpenSSL::Crypto)
+endif()
 # std::expected（jsonl.h 接口）需 C++23；harness 及其消费者统一升级
 target_compile_features(harness PUBLIC cxx_std_23)
 target_compile_options(harness PRIVATE -Wall -Wextra -Wpedantic)

@@ -22,10 +22,13 @@ elseif(WIN32)
         "上游预编译 ghostty-vt.dll 与导入库放入 third_party/ghostty-vt/"
         "windows/lib/，并在本文件补 WIN32 分支。")
 elseif(UNIX)
-    message(FATAL_ERROR
-        "ghostty-vt 的 Linux 安装树尚未 vendoring。请按 README.md 的布局把"
-        "上游预编译 libghostty-vt.so.1 放入 third_party/ghostty-vt/linux/"
-        "lib/，并在本文件补 UNIX 分支。")
+    # 上游不发 Linux 预编译（发布物只有 Apple xcframework / Windows DLL / wasm
+    # 与源码 tarball）：Linux slice 按上游 PACKAGING-LIBGHOSTTY.md 规范从源码
+    # tarball 一次性构建后 vendoring（只取静态库，macOS 同构；构建参数与
+    # sha256 台账见本目录 README.md）。
+    set_target_properties(ghostty-vt::ghostty-vt PROPERTIES
+        IMPORTED_LOCATION "${CMAKE_CURRENT_SOURCE_DIR}/linux/lib/libghostty-vt.a"
+    )
 else()
     message(FATAL_ERROR
         "不支持的平台 ${CMAKE_SYSTEM_NAME}：ghostty-vt vendoring 只覆盖 "

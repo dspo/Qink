@@ -9,7 +9,7 @@
 | 层 | 选型 | 判定 | 依据 |
 |---|---|---|---|
 | PTY | 自持薄抽象（POSIX + ConPTY） | ✅ | Qt 生态无社区认可的在维护库：ptyqt MIT 但 2022-04 停更、52 star、vcpkg port 依赖 **qt5-base**、WinPty 优先【源码】vcpkg.json；其余候选 0 star 或 GPL-3.0-only（红线）。主流终端均自持 PTY 层【先例】 |
-| VT 仿真 | libghostty-vt 1.0.x | ✅ | MIT；独立 semver + SONAME + ABI golden CI；render-state API 专为「自带渲染器」设计；预编译覆盖三平台【文档】PACKAGING-LIBGHOSTTY.md |
+| VT 仿真 | libghostty-vt 1.0.x | ✅ | MIT；独立 semver + SONAME + ABI golden CI；render-state API 专为「自带渲染器」设计；预编译只覆盖 Apple/Windows/wasm——Linux 从签名源码 tarball 规范构建后 vendored（见 §5.3 与 third_party/ghostty-vt/README.md）【文档】PACKAGING-LIBGHOSTTY.md |
 | 渲染 | QQuickItem + 自定义 QSGMaterial/QSGGeometryNode | ✅ | Qt 6 公共 Scene Graph API（全程无私有模块依赖），Metal/D3D11/Vulkan/GL 一套代码；GUI 线程建帧、渲染线程消费的同形契约经 updatePaintNode（GUI 阻塞期）保持【文档】Qt docs |
 | PTY 备选 | ptyqt / qtermwidget / vnm_terminal | ❌ | 停更且 Qt5 / GPL / GPL-3.0-only |
 | 渲染备选 | QSGRenderNode 裸用 / QQuickFramebufferObject | ❌ | 前者无公共稳定契约；后者绑死 OpenGL |
@@ -242,7 +242,7 @@ ResumeThread(pi.hThread)
 - 锁定 `vt-1.0.x`（当前 1.0.2）；semver + SONAME 纪律，minor/patch 升级无需重链【文档】。
 - CI 从签名源码 tarball + 离线 deps tarball 构建（minisign 验签）， pinned Zig 版本（1.0.x 要 0.17.x）；产物按平台 vendored 进 `third_party/ghostty-vt/<platform>/` 安装树。**日常开发不碰 Zig**。
 - CMake：`find_package(ghostty-vt 1.0 REQUIRED)`，vendored imported target 由 **`steer-terminal` 静态库 PUBLIC 链接**（复杂度隔离施工第四项：PTY/探针/仿真/渲染/字体编译归属 `steer-terminal`，Steer 经 `target_link_libraries(Steer PRIVATE steer-terminal)` 传递获取，不再直链），`CMAKE_PREFIX_PATH` 指向 vendored 树。
-- macOS：dylib 进 bundle Frameworks，`@rpath` 安装名修正；Windows：gnu ABI 构建的 `ghostty-vt.dll` + import lib，**MSVC 经 import library 链接，上游 CI 验证过**【文档】；Linux：`libghostty-vt.so.1`。
+- macOS：dylib 进 bundle Frameworks，`@rpath` 安装名修正；Windows：gnu ABI 构建的 `ghostty-vt.dll` + import lib，**MSVC 经 import library 链接，上游 CI 验证过**【文档】；Linux：**上游不发预编译**——源码 tarball 构建 `libghostty-vt.a` 静态库 vendored 进 `linux/lib/`（静态链接无运行期 so 部署、无 glibc 版本符号约束），构建参数与 sha256 台账见 `third_party/ghostty-vt/README.md`。
 - Windows **aarch64 是 Tier 2**（构建未测试）【文档】——若 Win11 arm64 进支持矩阵需自测。
 
 ## 6. 渲染层（Qt Quick 公共 Scene Graph + 自定义材质）

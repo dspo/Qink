@@ -1,0 +1,12 @@
+#!/bin/sh
+# Linux/flatpak 打包入口（薄 shim）：实际编排已迁到 script/bundle/flatpak/（bun + TypeScript，
+# 与 script/bundle 的 mac 前端共用 version/source/run/events/UI）。
+# 用法/flags/env 契约与 bundle-mac 同形：script/bundle-flatpak [-i] [-o] [-v] [--git-tag <tag>] [out-dir]
+#   （out-dir 默认 dist），-i 安装进用户 flatpak 安装库，-o 打包后启动（无 -i 时先静默补装，
+#   flatpak 应用只能从安装库启动），-v 透传工具链原始输出，--git-tag 以已存在的 git tag 构建
+#   （临时 worktree，版本=tag），-h 帮助；STEER_QT_PREFIX 覆盖 Qt 安装树（缺省 ~/Qt/ 下
+#   最新 gcc_64），STEER_FLATPAK_BUILDER 覆盖打包器命令（缺省
+#   "flatpak run org.flatpak.Builder"），STEER_CMAKE_EXTRA_ARGS 注入沙箱 cmake 额外参数，
+#   NO_COLOR 去色。详见 script/bundle/flatpak/cli.ts。
+# 许可随包校验在管线审计段统一执行（工作区/tag 两模式同门槛），shim 不再重复。
+bun "$(cd "$(dirname "$0")" && pwd)/bundle/flatpak/index.ts" "$@" || exit $?

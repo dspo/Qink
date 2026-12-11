@@ -344,9 +344,20 @@ qt_add_executable(Steer
     "${STEER_GEIST_FONT_DIR}/Geist-OFL.txt"
 )
 
+# Linux：可执行文件 build/Steer 与本模块默认输出目录 build/Steer/ 同路撞车
+#（macOS 可执行在 bundle 里无碰撞）——非 Apple 平台把 QML 模块产物挪到
+# Steer-qml（render2_shots 的 OUTPUT_DIRECTORY 消歧同思路）；run-qml-tests.sh
+# 的模块副本拷贝按 uname 同步取对应目录。
+if(APPLE)
+    set(STEER_QML_MODULE_DIR "${CMAKE_CURRENT_BINARY_DIR}/Steer")
+else()
+    set(STEER_QML_MODULE_DIR "${CMAKE_CURRENT_BINARY_DIR}/Steer-qml")
+endif()
+
 qt_add_qml_module(Steer
     URI Steer
     VERSION 1.0
+    OUTPUT_DIRECTORY "${STEER_QML_MODULE_DIR}"
     SOURCES
         src/backend/Workspaces.h
         src/backend/Workspaces.cpp
