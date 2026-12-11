@@ -7,7 +7,8 @@
 #     对 Qt 6.12 构建（沙箱内编译保证 glibc 与 runtime 一致——宿主 F45 glibc
 #     2.44 > runtime 2.42，宿主编译产物在 runtime 里会撞符号版本）。
 #   * bun 不在 Sdk 里：管线把 bun 二进制放进 staging，bun 模块装进沙箱
-#     /usr/local/bin（只服务沙箱内 cmake 的 manifest 聚合与 vite 构建，不进 /app）。
+#     /app/bin（只服务沙箱内 cmake 的 manifest 聚合与 vite 构建，不进 /app 产物，
+#     cleanup 在出包前移除）。
 #   * node_modules / pi-harness/dist 由管线在宿主构建源树内先行就位（frozen
 #     lockfile / bun compile），dir source 以 symlink 方式进沙箱，构建直读。
 #   * 版本事实源走 staging/VERSION（--git-tag 模式 = tag 本身），cmake 步注入

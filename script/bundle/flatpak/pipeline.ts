@@ -204,7 +204,7 @@ export async function pipeline(ctx: Ctx): Promise<{ result: string; bundle: stri
     },
   );
   // bun 二进制只服务沙箱内构建（cmake configure 的 manifest 聚合与 vite 构建），
-  // manifest 把它装进沙箱 /usr/local/bin，不进 /app 产物
+  // manifest 把它装进沙箱 /app/bin（cleanup 出包前移除），不进 /app 产物
   const bunBin = (await $`which bun`.text()).trim();
   await $`cp ${bunBin} ${stageDir}/bun && chmod +x ${stageDir}/bun`.quiet();
   // 版本事实源注入（tag 模式 = tag 本身）：manifest 的 cmake 步按此取值
