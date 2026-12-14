@@ -54,20 +54,16 @@ export function t(key: string, options: { locale?: string; [name: string]: unkno
 }
 
 /**
- * 键常量：扁平键（app.*.*）。键集是 Pi 模块
- * （modules/pi/*.tsx）与 ui/*.tsx 实际引用到的全集——Composer / 工具卡 / 对话框
- * 等后续任务只消费、不再改这张表。
+ * 键常量：扁平键（app.*.*），产品代码一律经这里取键（不写字面量键）。键集是
+ * 会话界面实际引用到的全集：加文案先在 zh-CN（源语言）与 en 各补一行，再来这里
+ * 登记键；没有引用的键随手删——文案表靠「有键必有文案」的一致性测试兜底。
  */
 export const K = {
   engine: {
     retry: "app.engine.retry",
   },
   subagents: {
-    count: "app.subagents.count",
-    title: "app.subagents.title",
-    empty: "app.subagents.empty",
     abort: "app.subagents.abort",
-    transcript: "app.subagents.transcript",
     /** 本仓库补的键：名册面板的关闭、手动派发表单与动作失败的安静行 */
     dispatch: "app.subagents.dispatch",
     dispatchAgent: "app.subagents.dispatchAgent",
@@ -83,16 +79,42 @@ export const K = {
      *  queued+running 进前者，四种终态进后者。中文的「运行中」与 status chip 的
      * running 同词不同键（status chip 是「这一行现在什么态」，分区是「这些行归哪堆」），
      * 所以分区标题的 testID 必定单独给（自检按 testID 断言，不按文案） */
-    groupRunning: "app.subagents.groupRunning",
-    groupFinished: "app.subagents.groupFinished",
     /** 行钮的 aria-label：直达只读页签这个动作本身 */
-    openSession: "app.subagents.openSession",
     /** 合并节（1207 issue_3）：↗ 镜像图标钮的 tooltip/aria（去文本化后保留文案） */
     openMirror: "app.subagents.openMirror",
-    /** 无 plan 投影时 0/0 的 tooltip（去文本化保留文案） */
-    noPlan: "app.subagents.noPlan",
-    /** 底栏 ➤ 派发形开关图标钮的 tooltip/aria（全文案） */
+    /** 节头纸飞机钮（展开委派面板）的 tooltip/aria（全文案） */
     dispatchToggle: "app.subagents.dispatchToggle",
+    /** 委派面板：模型 / 思考档位两个下拉的名字与「不覆盖」那一项 */
+    dispatchModel: "app.subagents.dispatchModel",
+    dispatchThinking: "app.subagents.dispatchThinking",
+    dispatchDefault: "app.subagents.dispatchDefault",
+  },
+  /** Dispatch 工具行（trace 泳道的派发卡）：行首动词按「动作 × 阶段」，正文两个小标签 */
+  traceBg: {
+    /** 后台 bash 命令行（background_bash 卡） */
+    running: "app.trace.bg.running",
+    stopped: "app.trace.bg.stopped",
+    stop: "app.trace.bg.stop",
+    openLog: "app.trace.bg.openLog",
+    truncated: "app.trace.bg.truncated",
+    outputLabel: "app.trace.bg.outputLabel",
+  },
+  traceDispatch: {
+    spawnDispatching: "app.trace.dispatch.spawnDispatching",
+    spawnDispatched: "app.trace.dispatch.spawnDispatched",
+    spawnFailed: "app.trace.dispatch.spawnFailed",
+    resumeDispatching: "app.trace.dispatch.resumeDispatching",
+    resumeDispatched: "app.trace.dispatch.resumeDispatched",
+    resumeFailed: "app.trace.dispatch.resumeFailed",
+    injectDispatching: "app.trace.dispatch.injectDispatching",
+    injectDispatched: "app.trace.dispatch.injectDispatched",
+    injectFailed: "app.trace.dispatch.injectFailed",
+    abortDispatching: "app.trace.dispatch.abortDispatching",
+    abortDispatched: "app.trace.dispatch.abortDispatched",
+    abortFailed: "app.trace.dispatch.abortFailed",
+    /** 展开正文：「任务」全文与「结果」泳道的小标签 */
+    taskLabel: "app.trace.dispatch.taskLabel",
+    resultLabel: "app.trace.dispatch.resultLabel",
   },
   /** 合并节：plan bar × subagents bar 合并为按 Agent 分组的 plan 视图（1207 issue_3） */
   agentPlan: {
@@ -100,8 +122,10 @@ export const K = {
     banner: "app.agentPlan.banner",
     /** 节开着但计划与名册全空时的一句安静话（能力守恒） */
     empty: "app.agentPlan.empty",
-    /** 组头 caret / 主体的 aria-label（组级开合） */
-    toggleGroup: "app.agentPlan.toggleGroup",
+    /** 主 Agent 头行的状态文字：空闲 / 全部完成（在飞复用 subagents.running）——
+     *  名册的 queued「排队中」说的是子代理排队，主 Agent 的 idle 不借用那个词 */
+    mainIdle: "app.agentPlan.mainIdle",
+    mainDone: "app.agentPlan.mainDone",
     /** 多 Agent 态标题的两个统计 chip（取代旧聚合）：chip 文案 + tooltip/aria 全文案 */
     runStat: "app.agentPlan.runStat",
     runStatLabel: "app.agentPlan.runStatLabel",
@@ -109,10 +133,10 @@ export const K = {
     mainStatLabel: "app.agentPlan.mainStatLabel",
   },
   plan: {
-    add: "app.plan.add",
     addPlaceholder: "app.plan.addPlaceholder",
-    banner: "app.plan.banner",
-    empty: "app.plan.empty",
+    /** 追加待办编辑器的提交 / 取消钮（委派面板的取消钮复用 cancel） */
+    add: "app.plan.add",
+    cancel: "app.plan.cancel",
     loose: "app.plan.loose",
     promote: "app.plan.promote",
     remove: "app.plan.remove",
@@ -133,27 +157,19 @@ export const K = {
     /** 摘要右侧聚合的 tooltip/aria（主计划进度 · 运行中子代理数） */
     aggLabel: "app.plan.aggLabel",
   },
-  external: {
-    pi: "app.external.pi",
-  },
   tool: {
     running: "app.tool.running",
     done: "app.tool.done",
     failed: "app.tool.failed",
-    moreLines: "app.tool.moreLines",
     fullOutput: "app.tool.fullOutput",
-    openFullOutput: "app.tool.openFullOutput",
     copyCommand: "app.tool.copyCommand",
     copyOutput: "app.tool.copyOutput",
-    copyContent: "app.tool.copyContent",
     copyDiff: "app.tool.copyDiff",
-    copyResults: "app.tool.copyResults",
     copyInput: "app.tool.copyInput",
     openFile: "app.tool.openFile",
     output: "app.tool.output",
   },
   session: {
-    running: "app.session.running",
     loading: "app.session.loading",
     /** 热重开的加载屏标题（无装载阶段可播：runtime 活着，只差快照与转录） */
     restoring: "app.session.restoring",
@@ -175,27 +191,20 @@ export const K = {
     /** 压缩进行中（issue_10）：页脚进行中行；压缩摘要 note 的来源标签 */
     compacting: "app.session.compacting",
     compactionLabel: "app.session.compactionLabel",
-    hidden: "app.session.hidden",
     model: "app.session.model",
     effort: "app.session.effort",
+    /** 档位菜单的搜索框占位（与模型菜单同一套浮层交互） */
     modelsLoading: "app.session.modelsLoading",
     modelsEmpty: "app.session.modelsEmpty",
     modelsError: "app.session.modelsError",
-    modelsNoCredentials: "app.session.modelsNoCredentials",
-    modelsNoCatalog: "app.session.modelsNoCatalog",
-    modelsNoChat: "app.session.modelsNoChat",
-    reconnectFailed: "app.session.reconnectFailed",
-    startFailed: "app.session.startFailed",
+    /** 模型选择器的搜索框占位（W5 定稿：点开即聚焦搜索） */
+    modelsSearch: "app.session.modelsSearch",
     startRetry: "app.session.startRetry",
     startPhaseProcess: "app.session.startPhaseProcess",
-    startPhaseHandshake: "app.session.startPhaseHandshake",
-    startPhaseSession: "app.session.startPhaseSession",
-    authStored: "app.session.authStored",
-    authEnvironment: "app.session.authEnvironment",
-    authKey: "app.session.authKey",
-    authCommand: "app.session.authCommand",
-    authNone: "app.session.authNone",
-    elicitationTitle: "app.session.elicitationTitle",
+    elicitationConfirm: "app.session.elicitationConfirm",
+    elicitationEditor: "app.session.elicitationEditor",
+    elicitationInput: "app.session.elicitationInput",
+    elicitationSelect: "app.session.elicitationSelect",
     waitingConfirmation: "app.session.waitingConfirmation",
     /** 待答计数与跳转（issue_14，本仓库补的键）：等待条的「待答 n」与「去回答」 */
     waitingCount: "app.session.waitingCount",
@@ -206,6 +215,7 @@ export const K = {
     /** 暂存停靠（运行中发送三态的客户端队列，本仓库补的键） */
     staging: "app.session.staging",
     stagingPaused: "app.session.stagingPaused",
+    stagingPausedHint: "app.session.stagingPausedHint",
     stagingClear: "app.session.stagingClear",
     stagingSendNow: "app.session.stagingSendNow",
     stagingEdit: "app.session.stagingEdit",
@@ -218,6 +228,9 @@ export const K = {
     /** user 横幅 20 行钳制（1207 issue_4）：图标 chip 的 tooltip/aria 文案（去文本化，a11y 不回归） */
     bannerExpand: "app.session.bannerExpand",
     bannerCollapse: "app.session.bannerCollapse",
+    /** skill 调用标签（设计规格 §6）：临时展开/收起 skill 全文的文案 */
+    skillExpand: "app.session.skillExpand",
+    skillCollapse: "app.session.skillCollapse",
     /** subagent 交付横幅的来源签（issue_7）：来源词 + 运行 id / 运行数 */
     subagentSource: "app.session.subagentSource",
     subagentSourceRuns: "app.session.subagentSourceRuns",
@@ -253,6 +266,14 @@ export const K = {
     bootToolsDetail: "app.session.bootToolsDetail",
     bootMcpsDetail: "app.session.bootMcpsDetail",
     bootSubagentsDetail: "app.session.bootSubagentsDetail",
+    /** 装载块（v2 §9.5，对话开头的一块内容）：标题、编辑窗口提示、空面、扩展错误、警告与错误合计、无投影的诚实空态 */
+    loadoutTrigger: "app.session.loadoutTrigger",
+    loadoutTitle: "app.session.loadoutTitle",
+    loadoutEditableHint: "app.session.loadoutEditableHint",
+    loadoutEmptyFace: "app.session.loadoutEmptyFace",
+    loadoutExtensionErrors: "app.session.loadoutExtensionErrors",
+    loadoutTrouble: "app.session.loadoutTrouble",
+    loadoutUnavailable: "app.session.loadoutUnavailable",
     /** 初始化 loadout 面板（issue_21 阶段 B + issue_24 树/列表）：面标签/行交互/子代理配置 */
     loadout: {
       faceContext: "app.session.loadout.faceContext",
@@ -274,9 +295,17 @@ export const K = {
       removeSubtree: "app.session.loadout.removeSubtree",
       removeSubtreeLocked: "app.session.loadout.removeSubtreeLocked",
       restoreSubtree: "app.session.loadout.restoreSubtree",
-      /** 无分隔符方案路径的合成组根（扩展 inline / 内置扩展与子代理） */
-      groupInline: "app.session.loadout.groupInline",
-      groupBuiltin: "app.session.loadout.groupBuiltin",
+      /** 来源三级分组的分组行文案（面 → 作用域 → 提供方 → 条目；纯函数不落文案） */
+      scopeProject: "app.session.loadout.scopeProject",
+      scopeUser: "app.session.loadout.scopeUser",
+      scopeBuiltin: "app.session.loadout.scopeBuiltin",
+      scopeOther: "app.session.loadout.scopeOther",
+      providerBuiltin: "app.session.loadout.providerBuiltin",
+      providerBuiltinTools: "app.session.loadout.providerBuiltinTools",
+      providerHost: "app.session.loadout.providerHost",
+      /** 提供方行的小标签：Pi 包的本地来源与扩展文件（npm/git 不翻译） */
+      tagLocal: "app.session.loadout.tagLocal",
+      tagExtension: "app.session.loadout.tagExtension",
       locked: "app.session.loadout.locked",
       configure: "app.session.loadout.configure",
       popoverTitle: "app.session.loadout.popoverTitle",
@@ -316,16 +345,7 @@ export const K = {
     },
   },
   banner: {
-    context: "app.banner.context",
-    skills: "app.banner.skills",
-    extensions: "app.banner.extensions",
     warnings: "app.banner.warnings",
-    warning: "app.banner.warning",
-  },
-  trust: {
-    title: "app.trust.title",
-    accept: "app.trust.accept",
-    decline: "app.trust.decline",
   },
   ask: {
     /** 问题卡（重设计）：卡的无障碍名、分页读数、chevron 标签 */
@@ -372,12 +392,14 @@ export const K = {
     confirm: "app.dialog.confirm",
     cancel: "app.dialog.cancel",
   },
-  editor: {
-    hover: "app.editor.hover",
+  elicit: {
+    /** 扩展界面请求卡（对话内的确认 / 选择 / 输入 / 编辑）的操作提示 */
+    selectHint: "app.elicit.selectHint",
+    inputHint: "app.elicit.inputHint",
+    editorHint: "app.elicit.editorHint",
   },
   visualize: {
     open: "app.visualize.open",
-    compare: "app.visualize.compare",
     openBefore: "app.visualize.openBefore",
     localScripts: "app.visualize.localScripts",
   },
@@ -402,7 +424,26 @@ export const K = {
     sentTitle: "app.selections.sentTitle",
   },
   sheet: {
-    sessionTitle: "app.sheet.session.title",
     planTitle: "app.sheet.plan.title",
+  },
+  /** Markdown 正文（代码围栏的复制钮） */
+  markdown: {
+    copyCode: "app.markdown.copyCode",
+  },
+  /**
+   * 组件层（components/ui 的 generated 件）的通用文案：关闭、复制、加载、
+   * 分页钮、命令面板等缺省字面量。键只增不改——已有调用方按键消费。
+   */
+  ui: {
+    close: "app.ui.close",
+    copy: "app.ui.copy",
+    copied: "app.ui.copied",
+    loading: "app.ui.loading",
+    commandPalette: "app.ui.commandPalette",
+    searchCommand: "app.ui.searchCommand",
+    /** 输出预览终端（components/ui/terminal）：加载占位、加载失败（%{error}）、回到最新的跳转钮 */
+    terminalLoading: "app.ui.terminalLoading",
+    terminalFailed: "app.ui.terminalFailed",
+    terminalLatest: "app.ui.terminalLatest",
   },
 } as const;

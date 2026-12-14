@@ -5,7 +5,7 @@
  * 别的条目。
  */
 import { restoreSelectionCommentAt, removeSelectionCommentAt } from "../../store/selection-comments";
-import { showToast } from "../../ui/toast";
+import { showToast } from "@/components/ui/toast";
 import { K, t } from "../../ui/i18n";
 
 /** 撤销窗口：删除后 6 秒内可撤销，其余编号自动补位、撤销后恢复 */
@@ -22,7 +22,6 @@ export function deleteSelectionCommentWithUndo(
     message: t(K.selections.deleted),
     actionLabel: t(K.selections.undo),
     durationMs: options.durationMs ?? ANNOTATION_UNDO_MS,
-    dedupeKey: `selection-comment-delete:${sessionId}:${itemId}`,
     onAction: () => {
       if (!restoreSelectionCommentAt(sessionId, removed)) {
         // 撤销被拒（窗口内作用域又满了）：提示而不静默丢

@@ -20,6 +20,7 @@ import type {
   LoadoutFaceEdit,
   LoadoutFaceId,
   LoadoutMcpsFace,
+  LoadoutOrigin,
   LoadoutSetCommand,
   SessionLoadout,
   SubagentLoadoutOverride,
@@ -85,7 +86,46 @@ function stringListMapOf(value: unknown): Record<string, string[]> | null | unde
   return map;
 }
 
-/** 一面的最小形状：四件套全是字符串数组；paths 可选（树分组用，issue_24） */
+/** 一条来源的最小形状（contracts 的 LoadoutOrigin）：scope/kind/id 必给且取值
+ *  合法，label/detail/via 可选字符串；形状不对返回 null */
+function originOf(raw: unknown): LoadoutOrigin | null {
+  if (!isRecord(raw)) return null;
+  if (typeof raw.id !== "string" || raw.id === "") return null;
+  if (raw.scope !== "project" && raw.scope !== "user" && raw.scope !== "builtin") return null;
+  if (raw.kind !== "ecosystem" && raw.kind !== "package" && raw.kind !== "extension" && raw.kind !== "builtin") return null;
+  if (raw.label !== undefined && typeof raw.label !== "string") return null;
+  if (raw.detail !== undefined && typeof raw.detail !== "string") return null;
+  if (raw.via !== undefined && raw.via !== "npm" && raw.via !== "git" && raw.via !== "local") return null;
+  const origin: LoadoutOrigin = { scope: raw.scope, kind: raw.kind, id: raw.id };
+  if (raw.label !== undefined) origin.label = raw.label;
+  if (raw.detail !== undefined) origin.detail = raw.detail;
+  if (raw.via !== undefined) origin.via = raw.via;
+  return origin;
+}
+
+/**
+ * 名字 → 来源的映射（作用域 → 提供方分组用）：缺席合法（旧后端，页面平铺
+ * 兜底）；在场则**任一条**形状不对整张丢（平铺兜底），与「富化在场则形状
+ * 须对」的纪律一致。只保留 available 里的名字——投影外的名字画不到，不收。
+ */
+function originsOf(
+  value: unknown,
+  available: readonly string[],
+): Record<string, LoadoutOrigin> | null | undefined {
+  if (value === undefined) return undefined;
+  if (!isRecord(value)) return null;
+  const origins: Record<string, LoadoutOrigin> = {};
+  for (const [name, entry] of Object.entries(value)) {
+    const origin = originOf(entry);
+    if (!origin) return null;
+    if (available.includes(name)) origins[name] = origin;
+  }
+  return origins;
+}
+
+/** 一面的最小形状：四件套全是字符串数组；paths/origins 可选富化（分组用，issue_24）。
+ *  origins 在场但形状不对时丢整张（平铺兜底），面本身照收——分组只是富化，不能
+ *  因它把整条投影拒掉 */
 function faceOf(raw: unknown): LoadoutFace | null {
   if (!isRecord(raw)) return null;
   const available = stringListOf(raw.available);
@@ -95,7 +135,15 @@ function faceOf(raw: unknown): LoadoutFace | null {
   if (!available || !items || !removed || !locked) return null;
   const paths = stringMapOf(raw.paths);
   if (paths === null) return null;
-  return { available, items, removed, locked, ...(paths ? { paths } : {}) };
+  const origins = originsOf(raw.origins, available);
+  return {
+    available,
+    items,
+    removed,
+    locked,
+    ...(paths ? { paths } : {}),
+    ...(origins ? { origins } : {}),
+  };
 }
 
 /** mcps 面在四件套之外另有 tools 目录与 removedTools（双粒度，issue_24） */

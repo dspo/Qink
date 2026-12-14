@@ -1,21 +1,21 @@
 /**
  * store/composer 规格测试（docs/composer-dock.md §5 四条规格的可测部分）：
  * 双向同步协议（doc→store / store→doc）、取走清空、独立信号根（键入不驱动
- * 对话树）、撤销一致性、入列回执与风琴单值、队列空退场只清队列。
- * IME composing 门与同帧收敛走查代码 + 目视（happy-dom 无真实组合输入）。
+ * 对话树）、撤销一致性、入列与开合解耦（W6 staging：暂存不再折叠）、unbind
+ * 的取舍。IME composing 门与同帧收敛走查代码 + 目视（happy-dom 无真实组合输入）。
  */
 import { describe, expect, test, beforeEach, afterEach } from "bun:test";
 import { act, cleanup, render } from "@testing-library/react";
 import { EditorView } from "@steer/editor/view";
 import { undo } from "@steer/editor/commands";
 import { FakeSessionBridge } from "../bridge/fake";
-import { ChatComposer } from "../session/composer/input";
+import { ChatComposer } from "../session/composer/composer";
 import { useReactive } from "../ui/reactive";
 import {
   appendComposerDraft,
   composerFor,
   resetComposers,
-  setComposerPlanDraft,
+  setPlanAddDraft,
   setComposerPendingSubmit,
   setOpenSection,
   takeComposerPayload,
@@ -149,7 +149,7 @@ describe("同步协议：store 为真源，CM6 为 view", () => {
   });
 });
 
-describe("入列回执与风琴单值", () => {
+describe("入列与开合解耦（W6 staging：暂存逐行堆放、不再折叠）", () => {
   async function bindStreaming() {
     const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
     bindBridge(bridge);
@@ -160,47 +160,49 @@ describe("入列回执与风琴单值", () => {
     return bridge;
   }
 
-  test("queue/steer 入列：同一笔写入展开队列、关其他节", async () => {
+  test("queue/steer 入列不动任何开合位：没开的节保持没开，开着的计划节保持开", async () => {
     await bindStreaming();
-    setOpenSection(SESSION, "plan");
     act(() => queueMessage("排一条"));
-    expect(composerFor(SESSION).openSection).toBe("queue");
-    setOpenSection(SESSION, "plan");
+    expect(composerFor(SESSION).openSection).toBeNull();
     act(() => steerMessage("引导一条"));
-    expect(composerFor(SESSION).openSection).toBe("queue");
+    expect(composerFor(SESSION).openSection).toBeNull();
+    setOpenSection(SESSION, "plan");
+    act(() => queueMessage("再排一条"));
+    expect(composerFor(SESSION).openSection).toBe("plan");
+    act(() => steerMessage("再引导一条"));
+    expect(composerFor(SESSION).openSection).toBe("plan");
   });
 
-  test("interrupt 不经暂存：不触发入列回执", async () => {
+  test("interrupt 不经暂存：不动开合位", async () => {
     await bindStreaming();
     setOpenSection(SESSION, "plan");
     act(() => interruptMessage("打断"));
     expect(composerFor(SESSION).openSection).toBe("plan");
   });
 
-  test("队列空退场只清队列：计划/子代理的开合不受牵连", async () => {
+  test("队列增删不清开合位：计划节的开合不受暂存牵连", async () => {
     await bindStreaming();
-    act(() => queueMessage("甲"));
     setOpenSection(SESSION, "plan");
+    act(() => queueMessage("甲"));
     act(() => clearStaging());
     expect(composerFor(SESSION).openSection).toBe("plan");
     act(() => queueMessage("乙"));
-    expect(composerFor(SESSION).openSection).toBe("queue");
-    act(() => clearStaging());
-    expect(composerFor(SESSION).openSection).toBeNull();
+    expect(composerFor(SESSION).openSection).toBe("plan");
   });
 
   test("unbind 取舍：纯 UI 态（开合/排队发送）随桥撤下，草稿/附件/节草稿保留", async () => {
     await bindStreaming();
+    setOpenSection(SESSION, "plan");
     act(() => queueMessage("排一条"));
     appendComposerDraft(SESSION, "未完成的输入", []);
-    setComposerPlanDraft(SESSION, "半句计划");
+    setPlanAddDraft(SESSION, "main", "半句计划");
     setComposerPendingSubmit(SESSION, { mod: true, shift: false, alt: false });
-    expect(composerFor(SESSION).openSection).toBe("queue");
+    expect(composerFor(SESSION).openSection).toBe("plan");
     unbind();
     const after = composerFor(SESSION);
     expect(after.openSection).toBeNull();
     expect(after.pendingSubmit).toBeNull();
     expect(after.draft).toBe("未完成的输入");
-    expect(after.planDraft).toBe("半句计划");
+    expect(after.planAddDrafts.main).toBe("半句计划");
   });
 });

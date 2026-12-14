@@ -17,6 +17,7 @@ import {
   transcriptRows,
   visibleBranch,
   type Entry,
+  type ModelChangeEntry,
   type NoteEntry,
   type SessionEntry,
   type ToolEntry,
@@ -258,7 +259,7 @@ describe("快照与当前分支", () => {
     expect(twice.entries.length).toBe(1);
   });
 
-  test("custom_message 与 branch_summary 成 note 行，状态条目不成行", () => {
+  test("custom_message 与 branch_summary 成 note 行，纯状态条目不成行（model_change 另见「模型切换分隔行」）", () => {
     const note: SessionEntry = {
       type: "custom_message",
       id: entryId(),
@@ -341,6 +342,32 @@ describe("快照与当前分支", () => {
       message: { ...message, content: [] },
     } as JsonAgentSessionEvent);
     expect(empty.entries.length).toBe(0);
+  });
+
+  test("无 timestamp 的 custom 消息：兜底 id 推进 seq，两条先后到达都落账、id 不重复", () => {
+    // 形状不合规（缺 timestamp）的 custom 消息是另一条防线里的输入：兜底 id 取自
+    // seq。只读不写回的话两条会铸出同一个 id，第二条被幂等去重吞掉
+    const notice = (text: string) =>
+      ({ type: "message_end", message: { role: "custom", customType: "zu/notice", content: [{ type: "text", text }], display: true } }) as unknown as JsonAgentSessionEvent;
+    let state = reduceEvent(emptyTranscript(), notice("第一条"));
+    state = reduceEvent(state, notice("第二条"));
+    const notes = state.entries.filter((row) => row.kind === "note");
+    expect(notes.map((row) => (row as unknown as { text: string }).text)).toEqual(["第一条", "第二条"]);
+    const ids = notes.map((row) => row.id);
+    expect(new Set(ids).size).toBe(2);
+    expect(state.seq).toBe(2);
+    // 交付横幅泳道同款：两条无 timestamp 的交付各成一行
+    const completion = (run: string) =>
+      ({
+        type: "message_end",
+        message: { role: "custom", customType: "zu.subagent.completion", content: [{ type: "text", text: `done ${run}` }], display: true, details: { runs: [run] } },
+      }) as unknown as JsonAgentSessionEvent;
+    let banners = reduceEvent(emptyTranscript(), completion("run-1"));
+    banners = reduceEvent(banners, completion("run-2"));
+    expect(banners.entries.filter((row) => row.kind === "subagent").map((row) => row.id)).toEqual([
+      "custom:zu.subagent.completion:1",
+      "custom:zu.subagent.completion:2",
+    ]);
   });
 
   test("快照 custom_message：zu.subagent.completion 成 subagent 横幅行（带 entryId 与 runs），其余 custom 仍成 note", () => {
@@ -1379,5 +1406,345 @@ describe("transcriptRows 的身份缓存", () => {
   test("无状态返回稳定的空数组", () => {
     expect(transcriptRows(undefined)).toBe(transcriptRows(undefined));
     expect(transcriptRows(undefined)).toEqual([]);
+  });
+});
+
+// --- 模型切换分隔行（issues-1209 #3） -------------------------------------------
+//
+// 事实面（对照 Pi SDK 1.5.0 与 pi-harness 的 runtime-model-switch 回归）：
+// - setModel 在切换当刻就落 model_change 条目（带当时的 timestamp），不做同值
+//   判断；正在流式的那条回复要到 message_end 才落消息条目——所以落盘顺序是
+//   「切换在前、在途消息在后」。
+// - 助手消息的 timestamp 是它开始的时刻（请求发出时写入，之后不改）。
+// 于是「在途」= 开始时刻早于切换时刻；分隔行只落在切换之后才开始的第一条
+// 助手行上方。
+
+function modelChangeEntry(parentId: string | null, modelId: string, at?: number, provider = "anthropic"): SessionEntry {
+  return {
+    type: "model_change",
+    id: entryId(),
+    parentId,
+    timestamp: new Date(at ?? nextTs()).toISOString(),
+    provider,
+    modelId,
+  } as unknown as SessionEntry;
+}
+
+/** 行序列速记：assistant:<model>（草稿加注）、model:<provider>/<id>、其余给 kind */
+function outline(state: TranscriptState): string[] {
+  return rowsOf(state).map((row) => {
+    if (row.kind === "model") return `model:${row.provider}/${row.modelId}`;
+    if (row.kind === "assistant") return `assistant:${row.pi?.model?.id ?? "?"}${row.pi?.settled ? "" : "(draft)"}`;
+    return row.kind;
+  });
+}
+
+function replay(entries: SessionEntry[]): TranscriptState {
+  return visibleBranch(entries, entries[entries.length - 1]!.id).reduce((state, entry) => reduceEntry(state, entry), emptyTranscript());
+}
+
+/** 助手消息的线上事件；message_start 与随后的 message_end 带同一个消息对象 */
+function assistantEvent(type: "message_start" | "message_end", message: Record<string, unknown>): JsonAgentSessionEvent {
+  return { type, message } as JsonAgentSessionEvent;
+}
+
+describe("模型切换分隔行（issues-1209 #3）", () => {
+  test("切换后新模型的首条回复上方出分隔行：行 id 取条目 id，没有可搜的文本，重放不重复", () => {
+    const ask = userEntry("问", null);
+    const first = assistantEntry(ask.id, [{ type: "text", text: "旧模型的答复" }]);
+    const change = modelChangeEntry(first.id, "claude-y");
+    const again = userEntry("再问", change.id);
+    const second = assistantEntry(again.id, [{ type: "text", text: "新模型的答复" }], { model: "claude-y" });
+    const state = replay([ask, first, change, again, second]);
+    // 切换之后用户又发了一条：消息留在分隔行上方，分隔行紧贴新模型的回复
+    expect(outline(state)).toEqual(["user", "assistant:claude-x", "user", "model:anthropic/claude-y", "assistant:claude-y"]);
+    const row = state.entries[3] as ModelChangeEntry;
+    expect(row.id).toBe(change.id);
+    expect(row.pi?.entryId).toBe(change.id);
+    expect(entryText(row)).toBe("");
+    expect(state.pendingModel).toBeUndefined();
+    // 同一条目再到达一次（entry_appended 跟在快照之后）：不重复
+    expect(reduceEntry(state, change)).toBe(state);
+  });
+
+  test("运行中切换：切换当刻在流式的那条回复与它的工具卡留在分隔行上方", () => {
+    const ask = userEntry("跑一下", null);
+    const change = modelChangeEntry(ask.id, "claude-y");
+    const inflight = assistantEntry(change.id, [
+      { type: "text", text: "先看一眼" },
+      { type: "toolCall", id: "toolu_1", name: "read", arguments: { path: "/a" } },
+    ]);
+    // 切换发生在它流式期间：开始时刻在前，切换时刻在后
+    change.timestamp = new Date(messageOf(inflight).timestamp! + 500).toISOString();
+    const result = toolResultEntry(inflight.id, "toolu_1", "内容");
+    const next = assistantEntry(result.id, [{ type: "text", text: "换模型后的结论" }], { model: "claude-y" });
+    const state = replay([ask, change, inflight, result, next]);
+    expect(outline(state)).toEqual(["user", "assistant:claude-x", "tool", "model:anthropic/claude-y", "assistant:claude-y"]);
+  });
+
+  test("切换后还没有新模型的回复：分隔行排在转录末尾，先不占 entries", () => {
+    const ask = userEntry("问", null);
+    const first = assistantEntry(ask.id, [{ type: "text", text: "答复" }]);
+    const change = modelChangeEntry(first.id, "claude-y");
+    const waiting = replay([ask, first, change]);
+    expect(outline(waiting)).toEqual(["user", "assistant:claude-x", "model:anthropic/claude-y"]);
+    expect(waiting.entries.map((row) => row.kind)).toEqual(["user", "assistant"]);
+    expect(waiting.pendingModel?.row.id).toBe(change.id);
+    expect(waiting.pendingModel?.at).toBe(Date.parse(change.timestamp));
+    expect(waiting.pendingModel?.confirmed).toBe(true);
+  });
+
+  test("不是见条目就画：会话开头的初始选择、重选当前模型、选了又切回都不成行", () => {
+    // 新建会话时恢复上次的选型：会话开头就是一条 model_change，之前没有任何产出
+    const initial = modelChangeEntry(null, "claude-x");
+    const ask = userEntry("问", initial.id);
+    const first = assistantEntry(ask.id, [{ type: "text", text: "答复" }]);
+    const reselect = modelChangeEntry(first.id, "claude-x");
+    const away = modelChangeEntry(reselect.id, "claude-y");
+    const back = modelChangeEntry(away.id, "claude-x");
+    const state = replay([initial, ask, first, reselect, away, back]);
+    expect(outline(state)).toEqual(["user", "assistant:claude-x"]);
+    expect(state.pendingModel).toBeUndefined();
+    // 会话开头：条目到了、首条回复还没来——它是不是初始选择要等那条回复来定，
+    // 定下来之前不画
+    const beforeFirst = replay([initial, ask]);
+    expect(outline(beforeFirst)).toEqual(["user"]);
+    expect(beforeFirst.pendingModel?.confirmed).toBe(false);
+  });
+
+  test("选择没变就不重画：分隔行之后重选同一个不成行（路由模型的回复记的是物理模型，按时间也认）", () => {
+    const ask = userEntry("问", null);
+    const first = assistantEntry(ask.id, [{ type: "text", text: "答复" }]);
+    const change = modelChangeEntry(first.id, "auto");
+    const again = userEntry("再问", change.id);
+    // auto 是路由型选择：回复的 provider/model 是路由到的物理模型 claude-x
+    const routed = assistantEntry(again.id, [{ type: "text", text: "路由后的答复" }]);
+    const reselect = modelChangeEntry(routed.id, "auto");
+    const state = replay([ask, first, change, again, routed, reselect]);
+    expect(outline(state)).toEqual(["user", "assistant:claude-x", "user", "model:anthropic/auto", "assistant:claude-x"]);
+    expect(state.pendingModel).toBeUndefined();
+  });
+
+  test("流式中：切换之后开始的草稿画在分隔行下方，切换当刻在流式的旧草稿画在上方；定稿即落成行", () => {
+    const ask = userEntry("问", null);
+    const base = replay([ask]);
+    const inflightStart = nextTs();
+    const switchAt = inflightStart + 500;
+    const streaming = reduceEvent(base, assistantEvent("message_start", assistantMessage([], { timestamp: inflightStart })));
+    const switched = reduceEvent(
+      streaming,
+      { type: "entry_appended", entry: modelChangeEntry(ask.id, "claude-y", switchAt) } as JsonAgentSessionEvent,
+    );
+    // 旧模型的在途草稿在分隔行上方，分隔行排在末尾
+    expect(outline(switched)).toEqual(["user", "assistant:claude-x(draft)", "model:anthropic/claude-y"]);
+    const inflightDone = reduceEvent(
+      switched,
+      assistantEvent("message_end", assistantMessage([{ type: "text", text: "在途的那条收口" }], { timestamp: inflightStart })),
+    );
+    expect(outline(inflightDone)).toEqual(["user", "assistant:claude-x", "model:anthropic/claude-y"]);
+    // 新模型开始回复：分隔行紧贴它的草稿上方
+    const nextStart = nextTs();
+    const drafting = reduceEvent(
+      inflightDone,
+      assistantEvent("message_start", assistantMessage([], { model: "claude-y", timestamp: nextStart })),
+    );
+    expect(outline(drafting)).toEqual(["user", "assistant:claude-x", "model:anthropic/claude-y", "assistant:claude-y(draft)"]);
+    const done = reduceEvent(
+      drafting,
+      assistantEvent("message_end", assistantMessage([{ type: "text", text: "新模型的答复" }], { model: "claude-y", timestamp: nextStart })),
+    );
+    expect(outline(done)).toEqual(["user", "assistant:claude-x", "model:anthropic/claude-y", "assistant:claude-y"]);
+    expect(done.entries.map((row) => row.kind)).toEqual(["user", "assistant", "model", "assistant"]);
+    expect(done.pendingModel).toBeUndefined();
+  });
+
+  test("两条路同归：同一串事实经事件流与经条目重放得到同一行序；重载合并不重复", () => {
+    const ask = userEntry("跑一下", null);
+    const change = modelChangeEntry(ask.id, "claude-y");
+    const inflight = assistantEntry(change.id, [
+      { type: "text", text: "先看一眼" },
+      { type: "toolCall", id: "toolu_1", name: "read", arguments: { path: "/a" } },
+    ]);
+    const inflightStart = messageOf(inflight).timestamp!;
+    change.timestamp = new Date(inflightStart + 500).toISOString();
+    const result = toolResultEntry(inflight.id, "toolu_1", "内容");
+    const next = assistantEntry(result.id, [{ type: "text", text: "换模型后的结论" }], { model: "claude-y" });
+    const branch = [ask, change, inflight, result, next];
+
+    // 实时：在途消息先开始流式，切换条目经 entry_appended 到达（SDK 若把它送上事件线）
+    let live = replay([ask]);
+    const feed = (event: JsonAgentSessionEvent) => {
+      live = reduceEvent(live, event);
+    };
+    const inflightContent = messageOf(inflight).content as Array<Record<string, unknown>>;
+    const nextContent = messageOf(next).content as Array<Record<string, unknown>>;
+    const nextStart = messageOf(next).timestamp!;
+    feed(assistantEvent("message_start", assistantMessage([], { timestamp: inflightStart })));
+    feed({ type: "entry_appended", entry: change });
+    feed(assistantEvent("message_end", assistantMessage(inflightContent, { timestamp: inflightStart })));
+    feed({
+      type: "message_end",
+      message: { role: "toolResult", toolCallId: "toolu_1", toolName: "read", content: [{ type: "text", text: "内容" }], isError: false, timestamp: nextTs() },
+    });
+    feed(assistantEvent("message_start", assistantMessage([], { model: "claude-y", timestamp: nextStart })));
+    feed(assistantEvent("message_end", assistantMessage(nextContent, { model: "claude-y", timestamp: nextStart })));
+
+    const snapshot = replay(branch);
+    const expected = ["user", "assistant:claude-x", "tool", "model:anthropic/claude-y", "assistant:claude-y"];
+    expect(outline(snapshot)).toEqual(expected);
+    expect(outline(live)).toEqual(expected);
+    // 重载合并：实时层已落的分隔行与快照重建的同一条按行 id 对上，不重复
+    const merged = mergeSnapshot(live, visibleBranch(branch, next.id));
+    expect(outline(merged)).toEqual(expected);
+    expect(merged.entries.filter((row) => row.kind === "model")).toHaveLength(1);
+  });
+
+  test("重载合并：快照还没含这次切换时保留实时的待落点；已含则以快照为准，只画一条", () => {
+    const ask = userEntry("问", null);
+    const first = assistantEntry(ask.id, [{ type: "text", text: "答复" }]);
+    const change = modelChangeEntry(first.id, "claude-y");
+    const live = reduceEvent(replay([ask, first]), { type: "entry_appended", entry: change });
+    expect(live.pendingModel?.row.id).toBe(change.id);
+    // 滞后的快照（切换之前拍的）里没有这条条目：实时的待落点保留
+    const stale = mergeSnapshot(live, visibleBranch([ask, first], first.id));
+    expect(outline(stale)).toEqual(["user", "assistant:claude-x", "model:anthropic/claude-y"]);
+    expect(stale.pendingModel?.row.id).toBe(change.id);
+    // 快照已含且新模型已回复：以重建为准，实时的待落点不再多画一条
+    const again = userEntry("再问", change.id);
+    const second = assistantEntry(again.id, [{ type: "text", text: "新模型的答复" }], { model: "claude-y" });
+    const fresh = mergeSnapshot(live, visibleBranch([ask, first, change, again, second], second.id));
+    expect(outline(fresh)).toEqual(["user", "assistant:claude-x", "user", "model:anthropic/claude-y", "assistant:claude-y"]);
+    expect(fresh.pendingModel).toBeUndefined();
+    expect(fresh.entries.filter((row) => row.kind === "model")).toHaveLength(1);
+  });
+});
+
+// --- skill 调用还原（§6：转录里只显示命令与参数） ------------------------------
+//
+// Pi SDK 把 /skill:<name> <args> 在 prompt() 里原地展开（_expandSkillCommand），
+// 落盘与回放的用户消息都是展开全文。归约在剥批注尾块的同一出口反解：text 只留
+// 参数，name/body/location 落 invocation。实时 message_end 与快照条目走同一条
+// settleUserRow，两路同形是构造保证。
+
+/** 照 SDK 的 _expandSkillCommand 原样拼一份展开文本（形状即契约） */
+function expandLikeSdk(name: string, location: string, baseDir: string, body: string, args: string): string {
+  const block = `<skill name="${name}" location="${location}">\nReferences are relative to ${baseDir}.\n\n${body}\n</skill>`;
+  return args ? `${block}\n\n${args}` : block;
+}
+
+describe("skill 调用还原（§6）", () => {
+  const EXPANDED = expandLikeSdk(
+    "review",
+    "/home/x/.pi/skills/review/SKILL.md",
+    "/home/x/.pi/skills/review",
+    "先读 src/，再按步骤检查。\n1. 看清单\n2. 出报告",
+    "修复登录页",
+  );
+  const INVOCATION = {
+    name: "review",
+    args: "修复登录页",
+    body: "先读 src/，再按步骤检查。\n1. 看清单\n2. 出报告",
+    location: "/home/x/.pi/skills/review/SKILL.md",
+  };
+
+  test("message_end 带展开文本：行 text 是参数，invocation 全量（name/body/location）", () => {
+    let state = emptyTranscript();
+    state = reduceEvent(state, { type: "message_end", message: { role: "user", content: EXPANDED, timestamp: 1000 } } as JsonAgentSessionEvent);
+    expect(state.entries.length).toBe(1);
+    const row = state.entries[0] as unknown as UserEntry;
+    expect(row.id).toBe("user:1000");
+    expect(row.text).toBe("修复登录页");
+    expect(row.invocation).toEqual(INVOCATION);
+  });
+
+  test("快照条目路径还原出同一行：两路逐字段相同", () => {
+    const entry = userEntry(EXPANDED, null);
+    const state = reduceEntry(emptyTranscript(), entry);
+    const fromSnapshot = state.entries[0] as unknown as UserEntry;
+    expect(fromSnapshot.text).toBe("修复登录页");
+    expect(fromSnapshot.invocation).toEqual(INVOCATION);
+    // 实时路（message_end）与快照路（reduceEntry）对同一文本产出同一行内容
+    const live = reduceEvent(
+      emptyTranscript(),
+      { type: "message_end", message: { role: "user", content: EXPANDED, timestamp: messageOf(entry).timestamp } } as JsonAgentSessionEvent,
+    );
+    expect(fromSnapshot).toEqual({ ...(live.entries[0] as unknown as UserEntry), pi: fromSnapshot.pi });
+  });
+
+  test("裸命令（无参数）：text 空串但行仍在，invocation.args 也是空串", () => {
+    const wire = expandLikeSdk("review", "/l/SKILL.md", "/l", "正文", "");
+    const state = reduceEvent(
+      emptyTranscript(),
+      { type: "message_end", message: { role: "user", content: wire, timestamp: 1000 } } as JsonAgentSessionEvent,
+    );
+    expect(state.entries.length).toBe(1);
+    const row = state.entries[0] as unknown as UserEntry;
+    expect(row.text).toBe("");
+    expect(row.invocation).toEqual({ name: "review", args: "", body: "正文", location: "/l/SKILL.md" });
+  });
+
+  test("普通文本与未知技能的透传原样成行，不带 invocation", () => {
+    for (const content of ["普通消息", "/skill:nope 参数", "/skill:nope"]) {
+      const state = reduceEvent(
+        emptyTranscript(),
+        { type: "message_end", message: { role: "user", content, timestamp: 1000 } } as JsonAgentSessionEvent,
+      );
+      const row = state.entries[0] as unknown as UserEntry;
+      expect(row.text).toBe(content);
+      expect(row.invocation).toBeUndefined();
+    }
+  });
+
+  test("照样子写的文本（形状某处不像）不误认：整段按普通消息显示", () => {
+    // 模型仿写的 <skill> 块：说明行缺句点，端到端对不上就不吃正文
+    const lookalike = '<skill name="review" location="/l">\nReferences are relative to /l\n\n正文\n</skill>\n\n参数';
+    const state = reduceEvent(
+      emptyTranscript(),
+      { type: "message_end", message: { role: "user", content: lookalike, timestamp: 1000 } } as JsonAgentSessionEvent,
+    );
+    expect((state.entries[0] as unknown as UserEntry).text).toBe(lookalike);
+    expect((state.entries[0] as unknown as UserEntry).invocation).toBeUndefined();
+  });
+
+  test("展开文本带批注尾块：先剥尾块再还原调用——quotes 在、text 是参数", () => {
+    const wire = `${EXPANDED}\n\n# userselect:\n\`\`\`userselect\n[{"text":"出报告"}]\n\`\`\``;
+    const state = reduceEvent(
+      emptyTranscript(),
+      { type: "message_end", message: { role: "user", content: wire, timestamp: 1000 } } as JsonAgentSessionEvent,
+    );
+    expect(state.entries.length).toBe(1);
+    const row = state.entries[0] as unknown as UserEntry;
+    expect(row.text).toBe("修复登录页");
+    expect(row.quotes).toEqual([{ text: "出报告" }]);
+    expect(row.invocation).toEqual(INVOCATION);
+  });
+
+  test("乐观行（name/args 的猜测）被认领：整行按落盘文本重建，invocation 补齐 body/location", () => {
+    let state = emptyTranscript();
+    state = {
+      ...state,
+      entries: [{ kind: "user", id: "pending:1", text: "修复登录页", invocation: { name: "review", args: "修复登录页" } }],
+    };
+    state = reduceEvent(state, { type: "message_end", message: { role: "user", content: EXPANDED, timestamp: 1000 } } as JsonAgentSessionEvent);
+    expect(state.entries.length).toBe(1);
+    const row = state.entries[0] as unknown as UserEntry;
+    expect(row.id).toBe("user:1000");
+    expect(row.text).toBe("修复登录页");
+    expect(row.invocation).toEqual(INVOCATION);
+    expect(row.pi).toEqual({ at: 1000, settled: true });
+  });
+
+  test("乐观行猜错了（SDK 透传未知技能）：认领时以落盘文本为准，猜测的 invocation 撤掉", () => {
+    let state = emptyTranscript();
+    state = {
+      ...state,
+      entries: [{ kind: "user", id: "pending:1", text: "参数", invocation: { name: "nope", args: "参数" } }],
+    };
+    state = reduceEvent(state, { type: "message_end", message: { role: "user", content: "/skill:nope 参数", timestamp: 1000 } } as JsonAgentSessionEvent);
+    expect(state.entries.length).toBe(1);
+    const row = state.entries[0] as unknown as UserEntry;
+    expect(row.id).toBe("user:1000");
+    expect(row.text).toBe("/skill:nope 参数");
+    expect(row.invocation).toBeUndefined();
   });
 });

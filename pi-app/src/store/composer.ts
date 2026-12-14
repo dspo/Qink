@@ -9,7 +9,7 @@
  * 草稿落 views 则每次按键失效整棵对话树（composer.test 的 usage-patch 不变量）。
  *
  * CM6 是草稿的 view 而非真源：doc→store 投影经 onDraftChange（同值不写回）；
- * store→doc 经 input.tsx 的同步 effect（setText 写前比对防回环，IME composing
+ * store→doc 经 session/composer/composer.tsx 的同步 effect（setText 写前比对防回环，IME composing
  * 期间延后到 compositionend——规格 2/3）。程序化写入进 CM6 历史（规格 4），
  * ⌘Z 经 doc→store 投影保持一致。
  *
@@ -42,8 +42,13 @@ export interface SubmitModifiers {
 /** 停靠节开合的单值表达：单值即风琴不变量（不可能两节同开）。
  * 1207 issue_3：plan bar × subagents bar 合并为按 Agent 分组的一节，统一用
  * "plan" 键；"subagents" 节键随之退役。"subagent-results" 是子代理结果
- * 暂存节（待引导只读卡，bars/subagent-results）。 */
-export type OpenSection = "queue" | "plan" | "subagent-results" | null;
+ * 暂存节（待引导只读卡，bars/subagent-results）。"queue" 也已退役（W6
+ * staging）：暂存逐行堆放、恒可见，不再是折叠节，开合与它无关。 */
+export type OpenSection = "plan" | "subagent-results" | null;
+
+/** 计划节里开着的那个内联编辑器（至多一个，单值即互斥）：某个 agent 头行下
+ *  「追加待办」（group = 组键：主 "main" 或 runId），或节头的「委派」面板。 */
+export type PlanInline = { kind: "add"; group: string } | { kind: "dispatch" };
 
 export interface ComposerState {
   draft: string;
@@ -57,11 +62,18 @@ export interface ComposerState {
   openSection: OpenSection;
   /** 聚焦请求计数：编辑移回/预填等 store 侧动作经它通知 input 聚焦编辑器 */
   focusSeq: number;
-  /** 计划添加草稿 / 派发形草稿：住 store 而非节组件——极矮视口 bar 区退场
-   * （组件卸载）时正在输入的文字不丢，与草稿/附件同生命周期 */
-  planDraft: string;
+  /** 计划节的内联编辑器：哪个开着（纯 UI 态，随桥撤下）与各自的草稿。草稿住
+   *  store 而非节组件——极矮视口 bar 区退场（组件卸载）时正在输入的文字不丢，
+   *  与草稿/附件同生命周期 */
+  planInline: PlanInline | null;
+  /** 「追加待办」草稿，按组键各一份 */
+  planAddDrafts: Record<string, string>;
   dispatchAgent: string;
   dispatchTask: string;
+  /** 本次委派的模型 / 思考档位：没选（空串）或面板的「默认」项 = 不覆盖（随代理
+   *  定义与本对话配置） */
+  dispatchModel: string;
+  dispatchThinking: string;
 }
 
 const BLANK: ComposerState = {
@@ -72,9 +84,12 @@ const BLANK: ComposerState = {
   pendingSubmit: null,
   openSection: null,
   focusSeq: 0,
-  planDraft: "",
+  planInline: null,
+  planAddDrafts: {},
   dispatchAgent: "",
   dispatchTask: "",
+  dispatchModel: "",
+  dispatchThinking: "",
 };
 
 export const composers = signal<Record<string, ComposerState>>({});
@@ -101,7 +116,7 @@ export function setComposerDraft(id: string, text: string): void {
   patchComposer(id, { draft: text });
 }
 
-/** 风琴开合：单值替换，开一个自然关其他。入列回执也走这里 */
+/** 风琴开合：单值替换，开一个自然关其他（只服务可折叠的计划/结果节） */
 export function setOpenSection(id: string, section: OpenSection): void {
   if (composerFor(id).openSection === section) return;
   patchComposer(id, { openSection: section });
@@ -175,17 +190,29 @@ export function setComposerPendingSubmit(id: string, modifiers?: SubmitModifiers
   patchComposer(id, { pendingSubmit: { modifiers } });
 }
 
-/** 计划添加草稿（节组件卸载不丢） */
-export function setComposerPlanDraft(id: string, text: string): void {
-  if (composerFor(id).planDraft === text) return;
-  patchComposer(id, { planDraft: text });
+/** 计划节内联编辑器的开合（单值：开一个自然关另一个；同值不写回） */
+export function setPlanInline(id: string, inline: PlanInline | null): void {
+  // 同值不写回：两个字面量键序固定，序列化比对即可（union 上没有公共的 group 可取）
+  if (JSON.stringify(composerFor(id).planInline) === JSON.stringify(inline)) return;
+  patchComposer(id, { planInline: inline });
 }
 
-/** 派发形草稿（agent/task 两键） */
-export function setComposerDispatchDraft(id: string, patch: { agent?: string; task?: string }): void {
+/** 「追加待办」草稿（按组键；节组件卸载不丢） */
+export function setPlanAddDraft(id: string, group: string, text: string): void {
+  if (composerFor(id).planAddDrafts[group] === text) return;
+  patchComposer(id, { planAddDrafts: { ...composerFor(id).planAddDrafts, [group]: text } });
+}
+
+/** 委派面板的草稿（agent / task / model / thinking） */
+export function setComposerDispatchDraft(
+  id: string,
+  patch: { agent?: string; task?: string; model?: string; thinking?: string },
+): void {
   const next: Partial<ComposerState> = {};
   if (patch.agent !== undefined) next.dispatchAgent = patch.agent;
   if (patch.task !== undefined) next.dispatchTask = patch.task;
+  if (patch.model !== undefined) next.dispatchModel = patch.model;
+  if (patch.thinking !== undefined) next.dispatchThinking = patch.thinking;
   patchComposer(id, next);
 }
 
@@ -193,7 +220,7 @@ export function setComposerDispatchDraft(id: string, patch: { agent?: string; ta
  * 跨重载存活是好事（与 staging「随桥撤下」的语义不同：队列是投递承诺，
  * 草稿是用户未完成的输入）。见 unbind 的调用点。 */
 export function unbindComposerUi(id: string): void {
-  patchComposer(id, { openSection: null, pendingSubmit: null });
+  patchComposer(id, { openSection: null, pendingSubmit: null, planInline: null });
 }
 
 export function clearComposerPendingSubmit(id: string): void {

@@ -1,7 +1,9 @@
 #!/usr/bin/env node
 // 脚本化的 Pi 测试后端：按真实线协议（docs/pi-harness-protocol.md）说话，
-// 让真实前端页面脱离模型与凭据做端到端验证。只依赖 Node 内置模块，
-// 用 node 直接运行；宿主用环境变量 STEER_PI_HARNESS 指向它。
+// 让真实前端页面脱离模型与凭据做端到端验证。只依赖运行环境自带的能力（node
+// 内置模块或 Web 标准 API），用 node 直接运行；宿主用环境变量 STEER_PI_HARNESS
+// 指向它。pi-app 的设计样板页另有一种用法：在浏览器里 import 本文件、用
+// createHarness 在页面进程内起同一份后端（不落 stdin/stdout）。
 //
 // 与真实实现（pi-harness/src/mux.ts、runtime.ts、subagent-mirror.ts）的行为对照：
 //   - 一行一帧：「路由 + 空格 + JSON」，UTF-8；stdout 只有协议，日志走 stderr；
@@ -36,6 +38,8 @@
 // 与真实 runtime 的已知差异（刻意的简化，测试前端不需要更多）：
 //   - 会话状态只在内存：close 即丢弃（真实 mux 保留 id/cwd 供休眠后重新附着）；
 //   - 无会话文件落盘，get_state 不返回 sessionFile；
+//   - abort 立即应答（真实 runtime 等 session.abort() 落定——内部 waitForIdle——
+//     才应答；停车提问不理会 abort，所以真后端在提问落定之前不应答）；
 //   - confirm / input 剧本的界面请求发在助手消息之前、不包在工具执行里：真实
 //     后端的这类请求来自工具执行期间的扩展；
 //   - 子代理中止的「稍后落定」由名册读取触发（Q45）：真后端由 runner 返回时
@@ -50,14 +54,19 @@
 //   bash-fail:       bash 非零退出（isError + appendStatus 的退出码文本）
 //   bash-truncated:  bash 输出被截断（details.truncation + fullOutputPath + 提示行）
 //   bash-stream:     执行期间发 tool_execution_update 累计快照
+//   bash-chain:      bash 长命令（单行多个 && 串起来的构建链，重定向 + tail + 清理）
+//   bash-heredoc:    bash 多行命令（python 字面脚本的 heredoc，统计 data-testid 输出 JSON）
 //   read:            真实 read 工具（截断分支 + details.truncation）
 //   edit:            真实 edit 工具（details = { diff, patch, firstChangedLine }）
 //   write:           真实 write 工具（details 缺省）
 //   confirm: / input:  回答前先发一条 confirm / input 界面请求
+//   select: / editor:  同上，分别是 select（三选一）与 editor（带预填的多行）
 //   custom:          用户消息之后、助手消息之前发一条真实的 entry_appended
 //                    （扩展自定义条目，形状照 appendCustomEntry），其余与默认剧本一致
 //   ask:             模型发起结构化提问（zu.ask 公告经 entry_appended 推卡），
-//                    停车等 _zu/ask/answer，落定后写 zu.ask.answer 收据再收尾
+//                    停车等 _zu/ask/answer，落定后写 zu.ask.answer 收据再收尾。
+//                    单纯 abort 不结算停车提问（照真后端，见 askBody）；用户新消息
+//                    接管（_zu/interrupt）以 supersede 哨兵结算：收据 + pending ack
 //   todos:           模型经 todo_add / todo_update 建共享计划（工具结果原生带
 //                    details.plan），_zu/todos/list|write 服务计划面板的读写
 //   title:           会话标题生命周期（对照 pi-harness/src/title/）：首个 prompt
@@ -70,9 +79,16 @@
 //                    zu.subagent.completion 自定义消息（message_end 到页面、
 //                    custom_message 条目落快照，同文），_zu/subagents/* 读写
 //                    同一份内存事实
+//   bg:              模型把命令放到后台跑（background_bash → task_output → 再起一个
+//                    自己会结束的 → task_stop），看后台命令行从运行到结束的四种落点；
+//                    假后端不真的执行命令，按命令形状演一段带 ANSI 色与 \r 进度行的输出
 //   subagent-fail:   往同一份名册再种一条 status "failed" 的运行（终态条目照
 //                    zu.delivery 的 settled/aborted 同路），给「失败红点」留一条
 //                    确定性的行：其只读页签的 handle.failed 必亮、busy 不亮
+//   dispatch:        模型经 dispatch 工具一轮落四个调用，看全派发卡的四种落点：
+//                    spawn（正在派发→已派发·运行中）、spawn wait=true（已派发·
+//                    已完成）、abort（已停止）、未知 agent（isError 失败）；
+//                    zu.dispatch/zu.delivery 条目与名册同源（_zu/subagents/*）
 //   fail:            以 stopReason "error" 结束并带 errorMessage
 //   long:            持续流出约 20 秒，用来测中止
 //   bulk:            一轮里落 45 对 user/assistant 消息（无流式延迟），填充长转录
@@ -81,22 +97,55 @@
 //                    供「图渲染不出网」断言
 //   thinking:        思考流式段（段落与紧列表交替的 Markdown）后同消息文本
 //                    收尾，供思考泳道排版验收（列表条目继承根部基调）
+//   /skill:<name> …  skill 命令：名字是 SKILL_NAME（scripted-skill）时用户消息
+//                    按 SDK 展开形落账（_expandSkillCommand 原样形状，展开即
+//                    appendMessageEntry 的那条），正文与快照同文——自检据此断言
+//                    「页面只显示命令与参数」；别的名字原样透传（未知技能 SDK
+//                    不展开），给「透传即普通消息」留一条确定性的行
 // 工具场景的 result/details 逐字段对照 Pi 1.5.0 内置工具源码
 // （dist/core/tools 的 bash.js / read.js / edit.js / edit-diff.js / write.js）。
-
-import { pathToFileURL } from "node:url";
+//
+// 另有一种按会话 id 的夹具：id 以 gallery 开头的会话（样板页的富数据会话，
+// docs/pi-app-v2-design.md §13）在创建时落一条覆盖全部行型的转录预设（工具
+// 回合、ask 既定答案、计划备注、子代理交付、skill 展开形、压缩边界、模型切换
+// ——条目形状复用上述剧本的夹具常量），模型目录与 provider 清单换成三
+// provider 六模型（deepseek 显示名与 id 同串，供「同名只画一行」的分支），
+// 装载进度的 resources 阶段带 tools/mcps/subagents 三新面与多条诊断，
+// _zu/loadout/*、_zu/context/composition、_zu/files/suggest、compact 等样板页
+// 会发的命令给足确定数据。非样板会话的一切行为不变（进度载荷逐字节同形）。
 
 // ── 环境与常量 ─────────────────────────────────────────────────────
 
+/**
+ * 这份后端有两种宿主：node 进程（stdin 帧，自检与脚本测试走这条）与浏览器页面
+ * （pi-app 的设计样板页在进程内嵌 createHarness，见文件头的夹具说明）。后者没有
+ * process / Buffer，取环境与量字节都走这两个与宿主无关的入口。
+ */
+function scriptEnv() {
+  if (typeof process !== "undefined" && process.env) return process.env;
+  return globalThis.__STEER_SCRIPT_ENV__ ?? {};
+}
+
+/** 默认会话的 cwd：node 下取进程工作目录，浏览器里没有这个概念，落根目录 */
+function defaultCwd() {
+  return typeof process !== "undefined" && typeof process.cwd === "function" ? process.cwd() : "/";
+}
+
+/** UTF-8 字节数：与 utf8ByteLength(字符串) 逐一等价（孤立代理项都按 U+FFFD 计 3 字节） */
+const utf8Encoder = new TextEncoder();
+function utf8ByteLength(text) {
+  return utf8Encoder.encode(text).length;
+}
+
 /** 每段增量之间的间隔（毫秒）。用函数读，测试在 spawn 前改环境即可生效 */
 function scriptDelayMs() {
-  const parsed = Number(process.env.STEER_SCRIPT_DELAY_MS);
+  const parsed = Number(scriptEnv().STEER_SCRIPT_DELAY_MS);
   return Number.isFinite(parsed) && parsed >= 0 ? parsed : 20;
 }
 
 /** STEER_SCRIPT_HISTORY=1 时，get_entries 返回两条预置的历史条目 */
 function historyEnabled() {
-  return process.env.STEER_SCRIPT_HISTORY === "1";
+  return scriptEnv().STEER_SCRIPT_HISTORY === "1";
 }
 
 /** 协议版本：与 contracts/src/frame.ts 的 PROTOCOL_VERSION 一致（2 = 附着进度通知） */
@@ -174,9 +223,9 @@ export const BASH_TRUNCATION = {
   truncated: true,
   truncatedBy: "lines",
   totalLines: BASH_TOTAL_LINES,
-  totalBytes: Buffer.byteLength(BASH_FULL_OUTPUT),
+  totalBytes: utf8ByteLength(BASH_FULL_OUTPUT),
   outputLines: 2000,
-  outputBytes: Buffer.byteLength(BASH_TRUNCATED_OUTPUT),
+  outputBytes: utf8ByteLength(BASH_TRUNCATED_OUTPUT),
   lastLinePartial: false,
   firstLineExceedsLimit: false,
   maxLines: 2000,
@@ -206,6 +255,73 @@ export const BASH_STREAM_SNAPSHOTS = [
 export const BASH_STREAM_CLOSING_TEXT = "流式输出已收到，这是收尾文本。";
 export const BASH_STREAM_STRUCTURED = { output: BASH_STREAM_OUTPUT, truncated: false, exit_code: 0, wall_time_seconds: 0.1 };
 
+// 长命令：单行、多个 && 串起来的真实构建链（cd → 装依赖 → 类型检查 → 跑测试
+// 并重定向日志 → tail 日志 → 清理）。零退出、多行输出——供「收拢只露首行、
+// 展开折行仍可读、宽窄三档不横向溢出」的目视评审与渲染断言。
+export const BASH_CHAIN_COMMAND =
+  'cd packages/web && bun install --frozen-lockfile && bunx tsc --noEmit > /tmp/web-typecheck.log 2>&1 && bun test > /tmp/web-test.log 2>&1 && echo "== typecheck ==" && tail -n 2 /tmp/web-typecheck.log && echo "== tests ==" && tail -n 6 /tmp/web-test.log && rm /tmp/web-typecheck.log /tmp/web-test.log';
+export const BASH_CHAIN_OUTPUT = [
+  "== typecheck ==",
+  "no errors — packages/web 编译干净",
+  "== tests ==",
+  "✓ compose 提交后清空草稿",
+  "✓ compose 流式里排队插话",
+  "✓ compose 中止回收附件",
+  "",
+  "17 pass, 0 fail",
+].join("\n");
+export const BASH_CHAIN_CLOSING_TEXT = "链式命令已执行完成（依赖、类型检查、测试全绿），这是收尾文本。";
+export const BASH_CHAIN_STRUCTURED = { output: BASH_CHAIN_OUTPUT, truncated: false, exit_code: 0, wall_time_seconds: 1.8 };
+
+// 多行命令（python 字面脚本）：`python3 - <<'PY' … PY` 的 heredoc——换行与缩进
+// 都在 command 参数原文里，供「展开原样保留换行缩进、收拢只露首个非空行」的
+// 断言；脚本 10–20 行、带缩进与空行，输出几行 JSON。
+export const BASH_HEREDOC_COMMAND = [
+  "python3 - <<'PY'",
+  "import json",
+  "from pathlib import Path",
+  "",
+  "total = 0",
+  "per_file = {}",
+  'for path in sorted(Path("src").rglob("*.tsx")):',
+  '    count = sum(line.count("data-testid=") for line in path.read_text(encoding="utf-8").splitlines())',
+  "    if count:",
+  "        per_file[str(path)] = count",
+  "        total += count",
+  "",
+  'print(json.dumps({"total": total, "files": per_file}, ensure_ascii=False, indent=2))',
+  "PY",
+].join("\n");
+export const BASH_HEREDOC_OUTPUT = [
+  "{",
+  '  "total": 87,',
+  '  "files": {',
+  '    "src/session/page/session-page.tsx": 31,',
+  '    "src/session/trace/tool-row.tsx": 24,',
+  '    "src/ui/list.tsx": 32',
+  "  }",
+  "}",
+].join("\n");
+export const BASH_HEREDOC_CLOSING_TEXT = "统计脚本已执行完成，data-testid 的分布就是上面的 JSON，这是收尾文本。";
+export const BASH_HEREDOC_STRUCTURED = { output: BASH_HEREDOC_OUTPUT, truncated: false, exit_code: 0, wall_time_seconds: 0.3 };
+
+// 多行命令（shell 脚本）：`set -euo pipefail` + for 循环 + 条件的巡检脚本，
+// 输出带 `== dir` 分段。只在样板会话的转录预设里出场（没有对应的前缀剧本）。
+export const BASH_SCRIPT_COMMAND = [
+  "set -euo pipefail",
+  "for dir in pi-app framework editor; do",
+  '  if [ -d "$dir/src" ]; then',
+  '    echo "== $dir =="',
+  '    find "$dir/src" -type f | wc -l',
+  "  else",
+  '    echo "== $dir == (no src, skip)"',
+  "  fi",
+  "done",
+  'echo "== all done =="',
+].join("\n");
+export const BASH_SCRIPT_OUTPUT = ["== pi-app ==", "214", "== framework ==", "96", "== editor ==", "38", "== all done =="].join("\n");
+export const BASH_SCRIPT_STRUCTURED = { output: BASH_SCRIPT_OUTPUT, truncated: false, exit_code: 0, wall_time_seconds: 0.2 };
+
 // ── read（read.js）：schema { path, offset?, limit? }；截断时文本带
 //    「Use offset=N to continue」提示，details 只带 truncation ──
 export const READ_PATH = "docs/large-manual.md";
@@ -220,9 +336,9 @@ export const READ_TRUNCATION = {
   truncated: true,
   truncatedBy: "lines",
   totalLines: READ_TOTAL_LINES,
-  totalBytes: Buffer.byteLength(READ_FULL_CONTENT),
+  totalBytes: utf8ByteLength(READ_FULL_CONTENT),
   outputLines: 2000,
-  outputBytes: Buffer.byteLength(READ_TRUNCATED_CONTENT),
+  outputBytes: utf8ByteLength(READ_TRUNCATED_CONTENT),
   lastLinePartial: false,
   firstLineExceedsLimit: false,
   maxLines: 2000,
@@ -310,6 +426,8 @@ const TOOL_CLOSING_TEXTS = {
   "bash-fail": BASH_FAIL_CLOSING_TEXT,
   "bash-truncated": BASH_TRUNCATED_CLOSING_TEXT,
   "bash-stream": BASH_STREAM_CLOSING_TEXT,
+  "bash-chain": BASH_CHAIN_CLOSING_TEXT,
+  "bash-heredoc": BASH_HEREDOC_CLOSING_TEXT,
   read: READ_CLOSING_TEXT,
   edit: EDIT_CLOSING_TEXT,
   write: WRITE_CLOSING_TEXT,
@@ -338,6 +456,23 @@ const TOOL_RESULTS = {
     structuredContent: BASH_STREAM_STRUCTURED,
     isError: false,
   },
+  "bash-chain": {
+    content: [{ type: "text", text: BASH_CHAIN_OUTPUT }],
+    structuredContent: BASH_CHAIN_STRUCTURED,
+    isError: false,
+  },
+  "bash-heredoc": {
+    content: [{ type: "text", text: BASH_HEREDOC_OUTPUT }],
+    structuredContent: BASH_HEREDOC_STRUCTURED,
+    isError: false,
+  },
+  // bash-script 只进样板会话的转录预设（无前缀剧本），TOOL_INVOCATIONS /
+  // TOOL_CLOSING_TEXTS 因此没有它的键
+  "bash-script": {
+    content: [{ type: "text", text: BASH_SCRIPT_OUTPUT }],
+    structuredContent: BASH_SCRIPT_STRUCTURED,
+    isError: false,
+  },
   read: {
     content: [{ type: "text", text: READ_TEXT }],
     details: { truncation: READ_TRUNCATION },
@@ -361,6 +496,8 @@ const TOOL_INVOCATIONS = {
   "bash-fail": { name: "bash", args: { command: BASH_FAIL_COMMAND }, updates: [] },
   "bash-truncated": { name: "bash", args: { command: BASH_TRUNCATED_COMMAND }, updates: [] },
   "bash-stream": { name: "bash", args: { command: BASH_STREAM_COMMAND }, updates: BASH_STREAM_SNAPSHOTS },
+  "bash-chain": { name: "bash", args: { command: BASH_CHAIN_COMMAND }, updates: [] },
+  "bash-heredoc": { name: "bash", args: { command: BASH_HEREDOC_COMMAND }, updates: [] },
   read: { name: "read", args: { path: READ_PATH }, updates: [] },
   edit: { name: "edit", args: { path: EDIT_ARGS.path, edits: EDIT_ARGS.edits }, updates: [] },
   write: { name: "write", args: { path: WRITE_PATH, content: WRITE_CONTENT }, updates: [] },
@@ -371,6 +508,11 @@ const CONFIRM_TITLE = "确认继续？";
 const CONFIRM_MESSAGE = "这是 confirm 剧本的确认框。";
 const INPUT_TITLE = "请输入内容";
 const INPUT_PLACEHOLDER = "在这里输入";
+const SELECT_TITLE = "选一个部署目标";
+const SELECT_OPTIONS = ["本地开发环境", "预发布环境", "生产环境"];
+const EDITOR_TITLE = "改一下提交说明";
+const EDITOR_PREFILL = "修复：空列表上的 reduce 抛错";
+const EDITOR_OK_TEXT = "已按你的修改更新。";
 const INPUT_OK_TEXT = "已收到你的输入，本轮正常结束。";
 const CANCEL_TEXT = "收到取消，本轮到此为止。";
 
@@ -419,6 +561,8 @@ export const ASK_QUESTIONS = [
 ];
 export const ASK_CANCELLED_TEXT = "The user dismissed the question. Continue without an answer.";
 export const ASK_ACK_TEXT = "The user has not answered yet. Continue without it; the answer will arrive as its own message.";
+/** supersede 哨兵（对照 interactions.ts 的 SUPERSEDE_RESPONSE）：收据与等待者拿到的同一个值 */
+export const ASK_SUPERSEDE_RESPONSE = { action: "supersede" };
 export const ASK_CLOSING_TEXT = "已收到你的选择，这是提问剧本的收尾文本。";
 
 /** 收据里保留的答案（selftest 据此断言后端真的收到了 accept 与答案） */
@@ -472,9 +616,62 @@ export const SUBAGENTS_FAIL_CLOSING_TEXT = "名册已同步一条失败的运行
 function scriptedStaleExecution(runId, expected, live) {
   return `stale execution for run ${runId}: expected ${expected}, live ${live ?? "(none)"}`;
 }
+/**
+ * `_zu/todos/write` 的 runId 定向拒受理原话（照 pi-harness/src/subagents.ts 的
+ * appendToRunPlan——进应答 error，假后端不一致自检就看不到真机同款）。
+ */
+const SUBAGENT_RUN_NOT_LIVE_ERROR = "run is not live";
+const SUBAGENT_RUN_PLAN_ADD_ONLY_ERROR = 'only "add" ops are supported for a run\'s plan';
+/**
+ * per-dispatch 覆写（`_zu/subagents/dispatch` 的 model/thinking）的字段校验：
+ * 逐字照 pi-harness/src/loadout.ts 的 validateSubagentOverrideFields（同词表、
+ * 同合法值、同错误原话），坏值不受理、不起运行。
+ */
+function scriptedOverrideFieldError(model, thinking) {
+  if (model !== undefined && (typeof model !== "string" || !model.includes("/"))) {
+    return `override 模型必须是 "provider/model-id" 形式，收到 "${String(model)}"`;
+  }
+  if (thinking !== undefined && (typeof thinking !== "string" || !ALL_THINKING_LEVELS.includes(thinking))) {
+    return `override thinking 档位 "${String(thinking)}" 无效（可选 off/minimal/low/medium/high/xhigh/max）`;
+  }
+  return null;
+}
 /** 完成消息（formatCompletionBatch 的单运行形状）：进对话上下文的那一条 */
 export const SUBAGENTS_COMPLETION_TEXT = `Subagent results:\n\n## ${SUBAGENTS_RUN_SETTLED} · worker · settled\nTask: ${SUBAGENTS_TASK_SETTLED}\nOutput:\n${SUBAGENTS_OUTPUT}`;
 export const SUBAGENTS_CLOSING_TEXT = "名册已同步，这是子代理剧本的收尾文本。";
+
+// ── dispatch: 剧本（模型经 dispatch 工具派发子代理：四个调用看全卡的四种落点）──
+// runId/task 与真后端逐字段对齐（pi-harness/src/subagents.ts 的 registerTool 与
+// unknownAgent）；runId 定死供测试断言（同 runId 重跑先撤旧记录再落新，幂等）。
+
+export const DISPATCH_SCOUT_AGENT = "scout";
+export const DISPATCH_SCOUT_TASK = "把 src 下所有 clamp 的调用点列成清单";
+export const DISPATCH_SCOUT_RUN_ID = "run-dispatch-scout";
+/** ① 的 execution_end 文本（照真后端 `dispatched ${run.agent} as ${run.runId}`） */
+export const DISPATCH_SCOUT_RESULT_TEXT = `dispatched scout as ${DISPATCH_SCOUT_RUN_ID}`;
+export const DISPATCH_WORKER_AGENT = "worker";
+export const DISPATCH_WORKER_TASK = "按清单补齐 clamp 的边界测试";
+export const DISPATCH_WORKER_RUN_ID = "run-dispatch-worker";
+/** ② wait=true 的 execution_end 文本（照真后端：settled 的 output） */
+export const DISPATCH_WORKER_OUTPUT = "clamp 的边界测试补齐了：空区间、反转区间与单点区间各一条，全部通过。";
+export const DISPATCH_GHOST_AGENT = "ghost";
+export const DISPATCH_GHOST_TASK = "试一个不存在的代理";
+/**
+ * 未知 agent 的报错原文（照 pi-harness/src/subagents.ts 的 unknownAgent：名字 +
+ * 可用名单 join；默认名单 worker/scout/planner/reviewer）。
+ */
+export const DISPATCH_UNKNOWN_AGENT_ERROR = `unknown agent: ${DISPATCH_GHOST_AGENT}; available: worker, scout, planner, reviewer`;
+export const DISPATCH_CLOSING_TEXT = "四个派发调用都落定了，这是 dispatch 剧本的收尾文本。";
+/** 样板会话预设里三条 dispatch 样例后的收尾文本 */
+export const DISPATCH_GALLERY_CLOSING_TEXT = "派发的三条例子都落定了，这是样板会话的派发样例收尾。";
+/**
+ * 剧本的时间常量（STEER_SCRIPT_DELAY_MS=20 档的原值，ms）：① 的「正在派发」
+ * 可见窗、② wait=true 的执行期、③④ 的短停。实际停顿按延迟档缩放
+ * （dispatchDelayMs：2ms 档约 1/10，0 档即走），常量本身供测试断言与文档。
+ */
+export const DISPATCH_SPAWN_VISIBLE_MS = 1200;
+export const DISPATCH_WAIT_SETTLE_MS = 5000;
+export const DISPATCH_SETTLE_MS = 400;
 
 // ── 共享 TODO 计划（todos: 剧本与 _zu/todos/*）──────────────────────
 // 形状照 pi-harness/src/todos/core.ts（TodoFile/Todo/TodoOp 与失败原因码）；
@@ -736,7 +933,448 @@ export const SCRIPTED_MODELS = [
   },
 ];
 
-/** get_commands 的应答：SlashCommandInfo 形状（sourceInfo 必填） */
+/**
+ * 脚本化的 provider 清单（`_zu/providers/list`，与真后端同形）：只有 id 与
+ * 显示名。显示名故意与 id 不同——夹具与自检据此区分「第一行显示名、第二行
+ * id」。另列一个目录里当前没有模型的 provider：清单不按凭据过滤。
+ */
+export const SCRIPTED_PROVIDERS = [
+  { id: "scripted", name: "Scripted（剧本后端）" },
+  { id: "anthropic", name: "Anthropic" },
+];
+
+// ── 样板会话（gallery）夹具 ─────────────────────────────────────────
+// pi-app 的设计样板页（docs/pi-app-v2-design.md §13）用 gallery 开头的会话 id
+// 开会话：get_entries 给一份覆盖全部行型的转录预设，模型目录、provider 显示名、
+// 装载六面、上下文组成、命令清单都给足数据。转录预设完全确定（无随机、不取
+// Date.now()——时间戳从 GALLERY_BASE_MS 逐步推进），C++ 自检可用同一会话断言。
+// 唯一的例外是名册里 run 的时刻：取 now 相对值（见 GALLERY_RUNNING_FOR_MS）。
+
+/** 样板会话的判别：会话 id 以 gallery 开头即样板会话 */
+export function isGallerySession(id) {
+  return typeof id === "string" && id.startsWith("gallery");
+}
+
+/** 预设时间轴的起点与步长：条目时间戳逐一递增，值完全确定 */
+export const GALLERY_BASE_MS = 1_764_515_200_000;
+const GALLERY_STEP_MS = 1_000;
+
+/** 样板会话的会话名（get_state.sessionName 与 zu.session_title 条目同值） */
+export const GALLERY_SESSION_NAME = "重写 clamp 的边界测试";
+
+/**
+ * 样板会话的模型目录：三个 provider 各两台。首台是会话的当前模型（get_state
+ * 返回非默认模型），也是转录预设里 model_change 之后各条助手消息的产出者。
+ */
+export const GALLERY_MODELS = [
+  {
+    id: "claude-sonnet-4-5",
+    name: "Claude Sonnet 4.5",
+    api: "anthropic-messages",
+    provider: "anthropic",
+    baseUrl: "https://api.anthropic.com",
+    input: ["text", "image"],
+    cost: { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 },
+    reasoning: true,
+    contextWindow: 200_000,
+    maxTokens: 64_000,
+    type: "chat",
+  },
+  {
+    id: "claude-opus-4-8",
+    name: "Claude Opus 4.8",
+    api: "anthropic-messages",
+    provider: "anthropic",
+    baseUrl: "https://api.anthropic.com",
+    input: ["text", "image"],
+    cost: { input: 15, output: 75, cacheRead: 1.5, cacheWrite: 18.75 },
+    reasoning: true,
+    contextWindow: 200_000,
+    maxTokens: 32_000,
+    type: "chat",
+  },
+  {
+    id: "deepseek-chat",
+    name: "DeepSeek Chat",
+    api: "openai-completions",
+    provider: "deepseek",
+    baseUrl: "https://api.deepseek.com/v1",
+    input: ["text"],
+    cost: { input: 0.27, output: 1.1, cacheRead: 0.07, cacheWrite: 0 },
+    reasoning: false,
+    contextWindow: 128_000,
+    maxTokens: 8_192,
+    type: "chat",
+  },
+  {
+    id: "deepseek-reasoner",
+    name: "DeepSeek Reasoner",
+    api: "openai-completions",
+    provider: "deepseek",
+    baseUrl: "https://api.deepseek.com/v1",
+    input: ["text"],
+    cost: { input: 0.55, output: 2.19, cacheRead: 0.14, cacheWrite: 0 },
+    reasoning: true,
+    contextWindow: 128_000,
+    maxTokens: 8_192,
+    type: "chat",
+  },
+  {
+    id: "qwen3-max",
+    name: "Qwen3 Max",
+    api: "openai-completions",
+    provider: "bailian",
+    baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1",
+    input: ["text"],
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    reasoning: true,
+    contextWindow: 131_072,
+    maxTokens: 16_384,
+    type: "chat",
+  },
+  {
+    id: "qwen3-coder-plus",
+    name: "Qwen3 Coder Plus",
+    api: "openai-completions",
+    provider: "bailian",
+    baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1",
+    input: ["text"],
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    reasoning: false,
+    contextWindow: 1_000_000,
+    maxTokens: 65_536,
+    type: "chat",
+  },
+];
+
+/**
+ * 样板会话的 provider 清单：显示名与目录的 provider 一一对应。deepseek 的
+ * 显示名故意等于 id——模型选择器据此演示「同名同 id 只画一行」的分支。
+ */
+export const GALLERY_PROVIDERS = [
+  { id: "anthropic", name: "Anthropic" },
+  { id: "deepseek", name: "deepseek" },
+  { id: "bailian", name: "百炼" },
+];
+
+/** 样板会话里 model_change 条目的切换目标（当前模型在目录里的位置） */
+export const GALLERY_MODEL_CHANGE = { provider: "anthropic", modelId: "claude-sonnet-4-5" };
+
+/**
+ * 样板会话的富 Markdown 助手正文：列表、围栏代码块、表格、行内与块级公式、
+ * mermaid 围栏——正文渲染的主要分支一条不缺（对照设计样板页 SAMPLE 的分支集）。
+ */
+export const GALLERY_MARKDOWN_REPLY = [
+  "## clamp 的改动思路",
+  "",
+  "边界测试按 **三类非法输入** 组织，先给结论，再逐条展开：",
+  "",
+  "- `min > max`：区间为空，按向下界语义返回 `min`",
+  "- `NaN` 入参：原样返回，不静默改成 0",
+  "- 区间端点相等：常数函数，任何输入都返回该端点",
+  "",
+  "核心实现保持一行：",
+  "",
+  "```ts",
+  "export function clamp(value: number, min: number, max: number): number {",
+  "  if (Number.isNaN(value)) return value;",
+  "  const lo = Math.min(min, max);",
+  "  const hi = Math.max(min, max);",
+  "  return Math.min(Math.max(value, lo), hi);",
+  "}",
+  "```",
+  "",
+  "各分支的期望值：",
+  "",
+  "| 输入 | min | max | 期望 |",
+  "| --- | --- | --- | --- |",
+  "| `5` | 10 | 2 | `10` |",
+  "| `NaN` | 0 | 1 | `NaN` |",
+  "| `-3` | -2 | 8 | `-2` |",
+  "",
+  "误差模型用行内公式 $\\varepsilon = |x - \\mathrm{clamp}(x)|$ 描述，展开成块级：",
+  "",
+  "$$",
+  "\\mathrm{clamp}(x, a, b) = \\min\\bigl(\\max(x, \\min(a, b)), \\max(a, b)\\bigr)",
+  "$$",
+  "",
+  "测试矩阵的覆盖关系如下图：",
+  "",
+  "```mermaid",
+  "flowchart LR",
+  "  A[clamp 测试] --> B{区间非法?}",
+  "  B -->|是| C[期望 min]",
+  "  B -->|否| D{NaN 输入?}",
+  "  D -->|是| E[期望 NaN]",
+  "  D -->|否| F[常规夹取]",
+  "```",
+  "",
+  "以上结论对应「脚本化回复」的编排，完毕。",
+].join("\n");
+
+/** 样板会话里 model_change 之前的产出者（切给 claude 之前的 deepseek 台） */
+const GALLERY_PRE_SWITCH_MODEL = { provider: "deepseek", modelId: "deepseek-chat" };
+
+/** 样板会话的 skill 调用：SDK 展开形落账（expandScriptedSkill 的输入） */
+export const GALLERY_SKILL_COMMAND = "/skill:scripted-skill review 一下这次改动";
+
+/** 样板会话里已落定的提问答案（zu.ask.answer 收据与工具结果共用同一份） */
+export const GALLERY_ASK_RESPONSE = {
+  action: "accept",
+  answers: [{ kind: "option", labels: ["SQLite"] }, { kind: "option", labels: ["Redis", "不加"] }],
+};
+
+/** 样本会话里用户经计划面板补进共享 TODO 计划的条目标题（zu.plan.note 的素材） */
+export const GALLERY_PLAN_NOTE_TITLE = "计划面板的验收清单";
+
+/**
+ * 计划备注的正文：拼接逐字对齐 pi-harness/src/todos/steer.ts 的
+ * noteFor（add）+ formatPlanNotes——真实后端用户编辑计划时进对话的那条
+ * zu.plan.note 自定义消息就是这一形。
+ */
+export function galleryPlanNoteText(title) {
+  return [
+    "The user just edited the shared TODO plan:",
+    `- added "${title}"`,
+    "Re-read the plan (todo_list) before you continue.",
+  ].join("\n");
+}
+
+/** 样板会话的压缩摘要条目素材（tokensBefore 与转录体量同量级的确定值） */
+export const GALLERY_COMPACTION_SUMMARY =
+  "前面的对话从梳理仓库结构开始，确认了 clamp 改动范围：先修非法区间与 NaN 的边界，" +
+  "再补测试矩阵。更早的条目已折叠进本摘要，其后是保留的原文。";
+export const GALLERY_COMPACTION_TOKENS_BEFORE = 18_432;
+
+/**
+ * 样板会话的 toolCall id：同会话多个工具卡按 id 区分，逐一可断言。真实后端里
+ * toolCall id 每次调用唯一，页面也按它把执行事件并进对应的卡——所以预设里的
+ * 每一个都必须与实时剧本的常量（ASK_TOOL_CALL_ID 等）不同：否则样板页上再跑
+ * 一次同名剧本，新的调用会被并进预设里那张旧卡，眼前什么都不出现
+ */
+export const GALLERY_TOOL_CALL_IDS = {
+  bashOk: "toolcall-gallery-bash-ok",
+  bashFail: "toolcall-gallery-bash-fail",
+  bashTruncated: "toolcall-gallery-bash-truncated",
+  bashChain: "toolcall-gallery-bash-chain",
+  bashHeredoc: "toolcall-gallery-bash-heredoc",
+  bashScript: "toolcall-gallery-bash-script",
+  bgServer: "toolcall-gallery-bg-server",
+  bgBuild: "toolcall-gallery-bg-build",
+  read: "toolcall-gallery-read",
+  edit: "toolcall-gallery-edit",
+  write: "toolcall-gallery-write",
+  ask: "toolcall-gallery-ask",
+  todoAdd: "toolcall-gallery-todo_add",
+  todoUpdate: "toolcall-gallery-todo_update",
+  visualize: "toolcall-gallery-visualize",
+  dispatchScout: "toolcall-gallery-dispatch-scout",
+  dispatchWorker: "toolcall-gallery-dispatch-worker",
+  dispatchGhost: "toolcall-gallery-dispatch-ghost",
+};
+
+/** 样板会话的子代理世代：与名册种子一一对应（exec-N，与 nextExecutionId 同格式） */
+export const GALLERY_EXECUTIONS = { running: "exec-1", settled: "exec-2" };
+
+/** 样板会话在飞 run 的已跑时长（ms）：名册时刻取 now 相对值——时长是计划节头行
+ *  状态文字的一部分，挂在转录那条预设时间轴（2025-12）上会显示成一年多。名册不在
+ *  转录条目里，get_entries 快照的确定性不受影响。 */
+export const GALLERY_RUNNING_FOR_MS = 42_000;
+
+/** 样板会话 scout 的计划投影：只读计划体的样例（一组三步，走到第二步）——计划节
+ *  里 agent → todos 两级视图的样例数据。worker 那条不带计划（只有头行的样例）。 */
+export const GALLERY_SCOUT_PLAN = {
+  v: 1,
+  todos: [],
+  groups: [
+    {
+      id: "g-scout",
+      title: "摸清失败红点的来路",
+      todos: [
+        { id: "scout-1", title: "读失败用例与最近两次改动", status: "done", origin: "agent" },
+        { id: "scout-2", title: "定位红点的触发路径", status: "in_progress", origin: "agent" },
+        { id: "scout-3", title: "汇报来路与修复建议", status: "pending", origin: "agent" },
+      ],
+    },
+  ],
+};
+
+/** 样板会话的 @ 文件补全候选：固定的相对路径清单（枚举序） */
+export const GALLERY_SUGGEST_PATHS = [
+  "AGENTS.md",
+  "README.md",
+  "docs/pi-harness-protocol.md",
+  "docs/pi-app-v2-design.md",
+  "pi-app/src/store/sessions.ts",
+  "pi-app/src/store/transcript.ts",
+  "pi-app/src/session/slash.ts",
+  "script/scripted-pi-harness.mjs",
+  "script/scripted-pi-harness.test.mjs",
+  "src/session/page/session-page.tsx",
+  "src/components/markdown/index.tsx",
+];
+
+/** 样板里的用户家目录（来源缩写里的 `~` 指它；不是真用户） */
+const DEMO_HOME = "/Users/demo";
+
+/** 程序内置的提供方（照 pi-harness/src/loadout.ts 的 BUILTIN_ORIGIN） */
+const BUILTIN_ORIGIN = Object.freeze({ scope: "builtin", kind: "builtin", id: "builtin" });
+
+/** 约定位置（目录、配置文件）作为一个提供方：id 是绝对路径，label 是缩写 */
+function ecosystemOrigin(path, scope, label) {
+  return { scope, kind: "ecosystem", id: path, label, detail: path };
+}
+
+/** 扩展注册的东西（工具、MCP server）归到注册它的扩展 */
+function extensionOrigin(path) {
+  return { scope: "builtin", kind: "extension", id: path };
+}
+
+/**
+ * 非样板会话技能面的填充（alpha/beta 供自检读名字，bulk-fill-* 把装载块撑到
+ * 数百 px）的来源：都在用户的一个技能目录里——「几十个技能的组」的观感样例
+ */
+function fillSkillOrigins() {
+  const origin = ecosystemOrigin(`${DEMO_HOME}/.pi/agent/skills`, "user", "~/.pi/agent/skills");
+  return Object.fromEntries(["alpha", "beta", ...Array.from({ length: 120 }, (_, i) => `bulk-fill-skill-${i}`)].map((name) => [name, { ...origin }]));
+}
+
+/**
+ * 样板会话的装载六面目录（_zu/loadout/get 的底稿，真实后端是 attach 时捕捉的
+ * 发现事实）。paths 给技能与子代理的文件全路径；mcps 带 per-server 工具目录
+ * （双粒度）；origins 给五面的来源（作用域 → 提供方分组用，照 loadout.ts 的
+ * captureLoadoutCatalog 口径）——用户作用域下技能有两个提供方（约定目录
+ * `~/.agents/skills` 与一个 npm 包），工具面内置作用域下核心工具与三个宿主
+ * 扩展并列，其余作用域各只有一个提供方（页面不单列那一行）。cwd 进 context
+ * 路径，其余固定。
+ */
+export function galleryLoadoutCatalog(cwd) {
+  const userMcpConfig = `${DEMO_HOME}/.pi/agent/mcp.json`;
+  const echoPath = `${cwd}/.pi/extensions/scripted-echo.ts`;
+  return {
+    context: [`${cwd}/AGENTS.md`, `${cwd}/pi-app/AGENTS.md`],
+    skills: ["scripted-skill", "surge", "daily", "commit-lint"],
+    paths: {
+      skills: {
+        "scripted-skill": "/tmp/scripted-skills/scripted-skill/SKILL.md",
+        surge: "/Users/demo/.agents/skills/surge/SKILL.md",
+        daily: "/Users/demo/.zcode/cli/plugins/cache/official/daily/0.5.3/skills/daily/SKILL.md",
+        "commit-lint": `${cwd}/.agents/skills/commit-lint/SKILL.md`,
+      },
+      subagents: {
+        scout: "builtin:scout",
+        worker: `${cwd}/.pi/agents/worker.md`,
+        planner: `${cwd}/.pi/agents/planner.md`,
+      },
+    },
+    tools: ["read", "edit", "write", "bash", "grep", "find", "ls", "todo_add", "todo_update", "todo_list", "ask_user_question", "visualize"],
+    mcps: ["github", "sqlite"],
+    mcpTools: {
+      github: ["mcp__github__create_issue", "mcp__github__list_issues", "mcp__github__search_code"],
+      sqlite: ["mcp__sqlite__query", "mcp__sqlite__list_tables"],
+    },
+    extensions: [
+      "<inline:zu:visualize>",
+      "<inline:zu:ask>",
+      "<inline:zu:todos>",
+      "<inline:zu:queue>",
+      "<inline:zu:context>",
+      "<inline:zu:title>",
+      echoPath,
+    ],
+    subagents: ["scout", "worker", "planner"],
+    origins: {
+      skills: {
+        // 宿主带来的测试素材：没有安装位置 → 内置
+        "scripted-skill": BUILTIN_ORIGIN,
+        surge: ecosystemOrigin(`${DEMO_HOME}/.agents/skills`, "user", "~/.agents/skills"),
+        // 插件 cache 里的技能：包（npm）提供
+        daily: { scope: "user", kind: "package", id: "npm:@zcode-official/daily@0.5.3", label: "@zcode-official/daily", via: "npm" },
+        "commit-lint": ecosystemOrigin(`${cwd}/.agents/skills`, "project", ".agents/skills"),
+      },
+      tools: {
+        ...Object.fromEntries(["read", "edit", "write", "bash", "grep", "find", "ls"].map((name) => [name, BUILTIN_ORIGIN])),
+        ...Object.fromEntries(["todo_add", "todo_update", "todo_list"].map((name) => [name, extensionOrigin("<inline:zu:todos>")])),
+        ask_user_question: extensionOrigin("<inline:zu:ask>"),
+        visualize: extensionOrigin("<inline:zu:visualize>"),
+      },
+      mcps: {
+        github: ecosystemOrigin(userMcpConfig, "user", "~/.pi/agent/mcp.json"),
+        sqlite: ecosystemOrigin(userMcpConfig, "user", "~/.pi/agent/mcp.json"),
+      },
+      extensions: {
+        ...Object.fromEntries(
+          ["<inline:zu:visualize>", "<inline:zu:ask>", "<inline:zu:todos>", "<inline:zu:queue>", "<inline:zu:context>", "<inline:zu:title>"].map((name) => [name, BUILTIN_ORIGIN]),
+        ),
+        [echoPath]: ecosystemOrigin(`${cwd}/.pi/extensions`, "project", ".pi/extensions"),
+      },
+      subagents: {
+        scout: BUILTIN_ORIGIN,
+        worker: ecosystemOrigin(`${cwd}/.pi/agents`, "project", ".pi/agents"),
+        planner: ecosystemOrigin(`${cwd}/.pi/agents`, "project", ".pi/agents"),
+      },
+    },
+  };
+}
+
+/**
+ * 装载面的锁定集（照 loadout.ts 的 isLockedExtensionPath：宿主 inline 锁定，
+ * 唯一例外 zu:title）。锁定项不可移除，set 拒绝。技能面也带一个锁定样例
+ * （scripted-skill 是剧本自检的素材，删了它 ask 卡形状就没人担保）——真实
+ * 后端技能没有锁定语义，这是样板页演示锁行的刻意伸展。
+ */
+function galleryLockedNames(face) {
+  if (face === "extensions") {
+    return ["<inline:zu:visualize>", "<inline:zu:ask>", "<inline:zu:todos>", "<inline:zu:queue>", "<inline:zu:context>"];
+  }
+  if (face === "skills") return ["scripted-skill"];
+  return [];
+}
+
+/** 子代理 override 的样例（worker 定到 opus + high effort）：_zu/loadout/get 的现值 */
+export const GALLERY_SUBAGENT_OVERRIDES = { worker: { model: "anthropic/claude-opus-4-8", thinking: "high" } };
+
+/** 目录模型 → value（provider/id）→ 支持档（照 loadout.ts 的 modelLevelsOf 语义） */
+function scriptedModelLevels(models) {
+  const ladder = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+  const levels = {};
+  for (const model of models) {
+    levels[`${model.provider}/${model.id}`] = model.reasoning ? ladder.slice(0, 5) : ["off"];
+  }
+  return levels;
+}
+
+// ── skill 命令（agent-session.js 的 _expandSkillCommand）：样例技能的目录事实
+//    与展开函数。真实 SDK 在 prompt() 里把 /skill:<name> <args> 原地展开成
+//    `<skill name location> + 说明行 + 空行 + 正文 + </skill>`（可选 `\n\n+参数`），
+//    落盘与回放的用户消息都是展开文本；这里照同一段拼接逐字复刻，属性值原样
+//    插入不做转义。样例只此一份（名字对不上就透传原文，与 SDK 的未知技能同路）。
+export const SKILL_NAME = "scripted-skill";
+export const SKILL_LOCATION = "/tmp/scripted-skills/scripted-skill/SKILL.md";
+export const SKILL_BASE_DIR = "/tmp/scripted-skills/scripted-skill";
+export const SKILL_BODY = [
+  "按仓库的提交规范起草 commit message。",
+  "1. 读 git diff 与近期提交",
+  "2. 只写一行主题，正文补要点",
+].join("\n");
+
+/**
+ * /skill: 命令的 SDK 展开形：名字对上 SKILL_NAME 才展开（切法逐字对齐
+ * `_expandSkillCommand`：名字取第一个空格之前、参数取其余并 trim），否则原样
+ * 返回。导出给测试做全文比对——页面自检的「只显示命令与参数」断言以此为准。
+ */
+export function expandScriptedSkill(text) {
+  if (!text.startsWith("/skill:")) return text;
+  const spaceIndex = text.indexOf(" ");
+  const name = spaceIndex === -1 ? text.slice(7) : text.slice(7, spaceIndex);
+  const args = spaceIndex === -1 ? "" : text.slice(spaceIndex + 1).trim();
+  if (name !== SKILL_NAME) return text;
+  const skillBlock = `<skill name="${SKILL_NAME}" location="${SKILL_LOCATION}">\nReferences are relative to ${SKILL_BASE_DIR}.\n\n${SKILL_BODY}\n</skill>`;
+  return args ? `${skillBlock}\n\n${args}` : skillBlock;
+}
+
+/** get_commands 的应答：SlashCommandInfo 形状（sourceInfo 必填）。三类汇齐——
+ *  prompt 模板、扩展命令、技能广告——与真实 runtime 的 get_commands 同构 */
 const SCRIPTED_COMMANDS = [
   {
     name: "scripted",
@@ -744,16 +1382,67 @@ const SCRIPTED_COMMANDS = [
     source: "prompt",
     sourceInfo: { path: "inline:scripted", source: "inline", scope: "temporary", origin: "top-level" },
   },
+  {
+    name: "review-notes",
+    description: "按仓库评审清单过一遍当前 diff",
+    source: "prompt",
+    sourceInfo: { path: "inline:review-notes", source: "inline", scope: "temporary", origin: "top-level" },
+  },
+  {
+    // 扩展命令（source "extension"）：宿主 inline 与用户包各一条
+    name: "export-session",
+    description: "导出当前会话为 Markdown",
+    source: "extension",
+    sourceInfo: { path: "/tmp/scripted-extensions/export-session.ts", source: "local", scope: "user", origin: "top-level" },
+  },
+  {
+    name: "a2ui-demo",
+    description: "发一条 A2UI 声明式界面",
+    source: "extension",
+    sourceInfo: { path: "<inline:zu:a2ui>", source: "inline", scope: "temporary", origin: "top-level" },
+  },
+  {
+    // skill 命令的广告（source "skill"）：SDK 的命令广告与 /skill: 展开读的是
+    // 同一份技能目录——页面的乐观行凭这条把「参数先行」的显示提前到认领之前
+    name: `skill:${SKILL_NAME}`,
+    description: "脚本化技能（/skill: 剧本用）",
+    source: "skill",
+    sourceInfo: { path: SKILL_LOCATION, source: "local", scope: "project", origin: "top-level" },
+  },
+  {
+    name: "skill:surge",
+    description: "网络与代理的应急诊断手册",
+    source: "skill",
+    sourceInfo: { path: "/Users/demo/.agents/skills/surge/SKILL.md", source: "local", scope: "user", origin: "top-level" },
+  },
+  {
+    name: "skill:commit-lint",
+    description: "按仓库规范校验提交说明",
+    source: "skill",
+    sourceInfo: { path: `${defaultCwd()}/.agents/skills/commit-lint/SKILL.md`, source: "local", scope: "project", origin: "top-level" },
+  },
 ];
 
 // ── 小工具 ─────────────────────────────────────────────────────────
 
+/** 日志：node 下写 stderr（stdout 只有协议）；浏览器里落控制台 */
 function log(...parts) {
-  process.stderr.write(`[scripted-pi-harness] ${parts.join(" ")}\n`);
+  const line = `[scripted-pi-harness] ${parts.join(" ")}`;
+  if (typeof process !== "undefined" && process.stderr) process.stderr.write(`${line}\n`);
+  else console.error(line);
 }
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/** `_zu/interrupt` 等上一轮落定的上限；结算停车提问后正常只需几毫秒，到顶是兜底 */
+const INTERRUPT_IDLE_TIMEOUT_MS = 5000;
+
+/** 上限（毫秒）：测试经 STEER_SCRIPT_INTERRUPT_TIMEOUT_MS 调短 */
+function interruptIdleTimeoutMs() {
+  const parsed = Number(scriptEnv().STEER_SCRIPT_INTERRUPT_TIMEOUT_MS);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : INTERRUPT_IDLE_TIMEOUT_MS;
 }
 
 /** 把全文切成增量：按行尾切，拼接即全文（测试比对全文的依据） */
@@ -852,7 +1541,11 @@ class ScriptedSession {
     this.leafId = null;
     this.entrySeq = 0;
     this.uiSeq = 0;
-    this.model = SCRIPTED_MODELS[0];
+    // 模型目录与 provider 清单：样板会话用 gallery 夹具，其余会话用剧本夹具
+    //（现值/应答由 session.models / session.providers 出，互不串台）
+    this.models = isGallerySession(id) ? GALLERY_MODELS : SCRIPTED_MODELS;
+    this.providers = isGallerySession(id) ? GALLERY_PROVIDERS : SCRIPTED_PROVIDERS;
+    this.model = this.models[0];
     this.thinkingLevel = "off";
     this.steeringMode = "all";
     this.followUpMode = "all";
@@ -876,11 +1569,28 @@ class ScriptedSession {
     /** 子代理名册（subagents: 剧本与 _zu/subagents/* 的内存事实；真实后端在管理器内存 + 全局索引） */
     this.subagentRuns = [];
     this.subagentSeq = 0;
+    /** 后台 bash 任务（bg: 剧本、样板会话与 _zu/tasks/* 的内存事实；真实后端见
+     * pi-harness/src/bgtasks.ts）。键是 taskId；每条带滴答计时器 */
+    this.bgTasks = new Map();
+    this.bgSeq = 0;
     /** 已受理但终态未写的中止（Q45）：照 manager 的 LiveRun.aborted——能力位当场
      * 收回；集合里只放「已 started 且还在等落定」的行，名册读取结算时摘除 */
     this.subagentAbortRequested = new Set();
     /** 世代序号（Q45）：真后端用 randomUUID，这里用可断言的序号（内容无人解析） */
     this.subagentExecutionSeq = 0;
+    // ── 初始化 loadout（issue_21 的脚本化面）：pending 移除集 + MCP 工具粒度
+    //    移除集 + subagent override，首条 prompt 受理时定稿（editable 翻假）
+    this.loadoutCatalog = galleryLoadoutCatalog(cwd);
+    this.gallerySession = isGallerySession(id);
+    this.loadoutRemoved = { context: new Set(), skills: new Set(), tools: new Set(), mcps: new Set(), extensions: new Set(), subagents: new Set() };
+    this.loadoutRemovedTools = new Set();
+    // 已设置的 override（worker 定到 opus + high effort）：样板页 effort 选项的数据源。
+    // 只种给样板会话——普通会话（自检、开发走查的 fresh session）一打开就是
+    // 「0 处待定改动」，页脚装载钮不带计数
+    this.loadoutOverrides = new Map(isGallerySession(id) ? Object.entries(GALLERY_SUBAGENT_OVERRIDES) : []);
+    this.loadoutEditable = true;
+    /** _zu/context/composition 的修订号：每次应答单调递增（消费方按它丢旧） */
+    this.compositionRevision = 0;
     // 在途一轮的事件行缓存（对照 runtime.ts 的 turnLines）：窗口从最近的
     // agent_start 起、到 agent_settled 止；超限后置 turnCapped，放弃缓存不再重放
     this.turnLines = [];
@@ -888,6 +1598,7 @@ class ScriptedSession {
     this.turnRecording = false;
     this.turnCapped = false;
     this.presetHistory();
+    if (isGallerySession(id)) this.presetGallery();
   }
 
   /**
@@ -914,6 +1625,434 @@ class ScriptedSession {
     this.entries.push(first, second);
     this.entrySeq = 2;
     this.leafId = second.id;
+  }
+
+  /**
+   * 样板会话（gallery）的富转录预设：会话创建时把一条覆盖全部行型的对话落进
+   * 条目链（不发 entry_appended——历史是既成事实，页面按协议先 get_entries 取
+   * 快照，与 presetHistory 同一纪律）。条目形状全部复用各剧本的夹具常量与构造
+   * 函数（TOOL_RESULTS / EDIT_ARGS / ASK_QUESTIONS / expandScriptedSkill / …），
+   * 只是时间戳换成 GALLERY_BASE_MS 起的确定值——消息 timestamp 是行身份键
+   * （user:<ts>/assistant:<ts>），逐条递增不撞；条目 timestamp 与消息同刻。
+   *
+   * 这条纪律对后台任务同样成立：种子只动任务表，它的四条历史条目也经下面的
+   * push 落链（seedBackgroundTasks）——构造期不往会话路由发任何一帧，页面的
+   * 第一批会话帧只会是 open-ok 之后的事（样板页先订阅再 open，发早了它真收得到）。
+   */
+  presetGallery() {
+    const preSwitch = this.models.find((m) => m.provider === GALLERY_PRE_SWITCH_MODEL.provider && m.id === GALLERY_PRE_SWITCH_MODEL.modelId);
+    const current = this.models.find((m) => m.provider === GALLERY_MODEL_CHANGE.provider && m.id === GALLERY_MODEL_CHANGE.modelId);
+    if (!preSwitch || !current) return;
+    this.model = current;
+    this.titleState = { title: GALLERY_SESSION_NAME, source: "custom" };
+
+    let at = GALLERY_BASE_MS;
+    const nextMs = () => {
+      at += GALLERY_STEP_MS;
+      return at;
+    };
+    /** 一条条目落链：id 顺延 entrySeq，parentId 链到当前 leaf，时间戳确定 */
+    const push = (fields, ms) => {
+      this.entrySeq += 1;
+      const entry = {
+        ...fields,
+        id: `e${this.entrySeq}`,
+        parentId: this.leafId,
+        timestamp: new Date(ms).toISOString(),
+      };
+      this.entries.push(entry);
+      this.leafId = entry.id;
+      return entry;
+    };
+    /** 消息条目：夹具函数铸形，时间戳换成确定值（extra 后置覆盖） */
+    const userEntry = (text, ms) => push({ type: "message", message: { ...userMessage(text), timestamp: ms } }, ms);
+    const assistantEntry = (model, content, stopReason, ms, extra = {}) =>
+      push({ type: "message", message: assistantMessage(model, content, stopReason, { ...extra, timestamp: ms }) }, ms);
+    const toolResultEntry = (toolCallId, toolName, content, details, isError, durationMs, ms) =>
+      push(
+        { type: "message", message: { ...toolResultMessage(toolCallId, toolName, content, details, isError, durationMs), timestamp: ms } },
+        ms,
+      );
+    /** 一次工具回合：助手（思考+调用）→ 结果消息，形状照 toolBody 的消息面 */
+    const toolTurn = (model, toolCallId, toolName, args, result, ms) => {
+      const callMs = nextMs();
+      assistantEntry(model, [{ type: "thinking", thinking: TOOL_THINKING_TEXT }, { type: "toolCall", id: toolCallId, name: toolName, arguments: { ...args } }], "toolUse", callMs);
+      const resultMs = nextMs();
+      toolResultEntry(toolCallId, toolName, result.content, result.details, result.isError === true, 12, resultMs);
+      return resultMs;
+    };
+    /** 工具回合的收尾文本行 */
+    const closing = (model, text) => assistantEntry(model, [{ type: "text", text }], "stop", nextMs());
+
+    // ── 压缩前的旧对话（会被 compaction 折叠，presence 只为链条完整）──
+    const firstMs = nextMs();
+    userEntry("先看看仓库结构，梳理一下 clamp 相关的模块。", firstMs);
+    // 会话标题：用户早时改的名（custom 来源），快照恢复与 get_state 同值
+    push({ type: "custom", customType: "zu.session_title", data: { v: 1, title: GALLERY_SESSION_NAME, source: "custom" } }, nextMs());
+    closing(preSwitch, "仓库结构看过了：clamp 在 src/utils/clamp.ts，测试在 tests/clamp.test.ts。");
+    const secondUserMs = nextMs();
+    const keptFrom = userEntry("好，按这个范围继续。", secondUserMs);
+    closing(preSwitch, "好的，我按非法区间与 NaN 两条线推进。");
+    // 压缩边界：firstKeptEntryId 之前的条目被摘要掉（visibleBranch 的裁决）——
+    // 保留从第二条用户消息起的原文，更早的一轮折进摘要
+    const compactionMs = nextMs();
+    push(
+      {
+        type: "compaction",
+        summary: GALLERY_COMPACTION_SUMMARY,
+        firstKeptEntryId: keptFrom.id,
+        tokensBefore: GALLERY_COMPACTION_TOKENS_BEFORE,
+      },
+      compactionMs,
+    );
+
+    // ── 压缩之后：富 Markdown 正文（思考块 + 列表/代码/表格/公式/mermaid）──
+    userEntry("总结一下 clamp 的改动思路，排版规范一点。", nextMs());
+    assistantEntry(
+      preSwitch,
+      [
+        { type: "thinking", thinking: THINKING_THOUGHTS_TEXT },
+        { type: "text", text: GALLERY_MARKDOWN_REPLY },
+      ],
+      "stop",
+      nextMs(),
+    );
+
+    // 模型切换：分隔行落在切换后第一条助手行上方（reducer 的 reduceModelChange）
+    const switchMs = nextMs();
+    push({ type: "model_change", provider: GALLERY_MODEL_CHANGE.provider, modelId: GALLERY_MODEL_CHANGE.modelId }, switchMs);
+
+    // ── 工具回合：bash 成功 / 失败（exit 3）/ 截断、read 截断、edit、write ──
+    userEntry("跑一下构建确认没问题。", nextMs());
+    toolTurn(current, GALLERY_TOOL_CALL_IDS.bashOk, "bash", { command: BASH_COMMAND }, TOOL_RESULTS.tools, nextMs());
+    closing(current, BASH_CLOSING_TEXT);
+    userEntry("失败与截断的分支也各来一次。", nextMs());
+    toolTurn(current, GALLERY_TOOL_CALL_IDS.bashFail, "bash", { command: BASH_FAIL_COMMAND }, TOOL_RESULTS["bash-fail"], nextMs());
+    closing(current, BASH_FAIL_CLOSING_TEXT);
+    toolTurn(current, GALLERY_TOOL_CALL_IDS.bashTruncated, "bash", { command: BASH_TRUNCATED_COMMAND }, TOOL_RESULTS["bash-truncated"], nextMs());
+    closing(current, BASH_TRUNCATED_CLOSING_TEXT);
+    // 长命令与多行脚本（&& 长链 / python heredoc / shell 脚本）：三行相邻排布，
+    // 供宽窄三档、深浅两主题视评审 execute 行的收拢与展开
+    userEntry("长命令与多行脚本也各来一次。", nextMs());
+    toolTurn(current, GALLERY_TOOL_CALL_IDS.bashChain, "bash", { command: BASH_CHAIN_COMMAND }, TOOL_RESULTS["bash-chain"], nextMs());
+    toolTurn(current, GALLERY_TOOL_CALL_IDS.bashHeredoc, "bash", { command: BASH_HEREDOC_COMMAND }, TOOL_RESULTS["bash-heredoc"], nextMs());
+    toolTurn(current, GALLERY_TOOL_CALL_IDS.bashScript, "bash", { command: BASH_SCRIPT_COMMAND }, TOOL_RESULTS["bash-script"], nextMs());
+    // 后台命令两条（与任务表同源）：一条开发服务器还在跑，一条构建已结束
+    this.seedBackgroundTasks(push, nextMs);
+    toolTurn(current, GALLERY_TOOL_CALL_IDS.bgServer, "background_bash", { command: BG_SERVER_COMMAND }, { content: [{ type: "text", text: `started ${BG_SERVER_TASK}: ${BG_SERVER_COMMAND}` }], details: { task: this.bgTaskSnapshotOf(BG_SERVER_TASK) } }, nextMs());
+    toolTurn(current, GALLERY_TOOL_CALL_IDS.bgBuild, "background_bash", { command: BG_BUILD_COMMAND }, { content: [{ type: "text", text: `${BG_BUILD_TASK} · exited (code 0)` }], details: { task: this.bgTaskSnapshotOf(BG_BUILD_TASK) } }, nextMs());
+    // 在跑的那条：清单里的起跑时刻取「现在之前一会儿」（名册种子同款），行上的活
+    // 时长才是像样的数——上面落账的条目与工具结果保持确定值，不受影响
+    this.bgTasks.get(BG_SERVER_TASK).record.startedAt = Date.now() - GALLERY_RUNNING_FOR_MS;
+    toolTurn(current, GALLERY_TOOL_CALL_IDS.read, "read", { path: READ_PATH }, TOOL_RESULTS.read, nextMs());
+    closing(current, READ_CLOSING_TEXT);
+    userEntry("把版本号升一下，并生成一份配置。", nextMs());
+    toolTurn(current, GALLERY_TOOL_CALL_IDS.edit, "edit", { path: EDIT_ARGS.path, edits: EDIT_ARGS.edits }, TOOL_RESULTS.edit, nextMs());
+    closing(current, EDIT_CLOSING_TEXT);
+    toolTurn(current, GALLERY_TOOL_CALL_IDS.write, "write", { path: WRITE_PATH, content: WRITE_CONTENT }, TOOL_RESULTS.write, nextMs());
+    closing(current, WRITE_CLOSING_TEXT);
+
+    // ── 结构化提问（ask: 剧本的既定答案）：公告 → 收据 → 结果消息 → 收尾 ──
+    userEntry("数据库与缓存这两件事直接问我吧。", nextMs());
+    const askCallMs = nextMs();
+    assistantEntry(current, [{ type: "toolCall", id: GALLERY_TOOL_CALL_IDS.ask, name: "ask_user_question", arguments: { questions: ASK_QUESTIONS } }], "toolUse", askCallMs);
+    push({ type: "custom", customType: "zu.ask", data: { toolCallId: GALLERY_TOOL_CALL_IDS.ask, args: { questions: ASK_QUESTIONS } } }, nextMs());
+    push({ type: "custom", customType: "zu.ask.answer", data: { toolCallId: GALLERY_TOOL_CALL_IDS.ask, response: GALLERY_ASK_RESPONSE } }, nextMs());
+    const askEnvelope = askEnvelopeText(ASK_QUESTIONS, GALLERY_ASK_RESPONSE.answers);
+    toolResultEntry(GALLERY_TOOL_CALL_IDS.ask, "ask_user_question", [{ type: "text", text: askEnvelope }], { kind: "answers", answers: GALLERY_ASK_RESPONSE.answers }, false, 1, nextMs());
+    closing(current, ASK_CLOSING_TEXT);
+
+    // ── 共享 TODO 计划：todo_add / todo_update 工具卡 + 用户编辑的 zu.plan.note ──
+    userEntry("把这两步排进共享计划。", nextMs());
+    const emptyPlan = { v: 1, todos: [], groups: [] };
+    const added = applyScriptedTodoOp(emptyPlan, { kind: "add", title: TODO_SCRIPT_ADD_TITLE, origin: "agent" });
+    const updated = applyScriptedTodoOp(added.plan, { kind: "update", id: TODO_SCRIPT_UPDATE_ID, status: "in_progress" });
+    toolTurn(current, GALLERY_TOOL_CALL_IDS.todoAdd, "todo_add", { title: TODO_SCRIPT_ADD_TITLE }, { content: [{ type: "text", text: formatScriptedPlan(added.plan) }], details: { plan: added.plan } }, nextMs());
+    toolTurn(current, GALLERY_TOOL_CALL_IDS.todoUpdate, "todo_update", { id: TODO_SCRIPT_UPDATE_ID, status: "in_progress" }, { content: [{ type: "text", text: formatScriptedPlan(updated.plan) }], details: { plan: updated.plan } }, nextMs());
+    push(
+      {
+        type: "custom_message",
+        customType: "zu.plan.note",
+        content: [{ type: "text", text: galleryPlanNoteText(GALLERY_PLAN_NOTE_TITLE) }],
+        display: true,
+      },
+      nextMs(),
+    );
+    closing(current, TODO_SCRIPT_CLOSING_TEXT);
+    // 计划的现值 = 模型的两次调用 + 用户面板补的那条（_zu/todos/list 的应答源）
+    const noted = applyScriptedTodoOp(updated.plan, { kind: "add", title: GALLERY_PLAN_NOTE_TITLE, origin: "user" });
+    this.plan = noted.plan;
+
+    // ── 交付物展示（visualize）与子代理交付（zu.dispatch/zu.delivery + completion）──
+    userEntry("把落地页的改版展示出来。", nextMs());
+    const visualizeMs = nextMs();
+    assistantEntry(current, [{ type: "toolCall", id: GALLERY_TOOL_CALL_IDS.visualize, name: "visualize", arguments: { type: "file", path: VISUALIZE_PATH, before: VISUALIZE_BEFORE_PATH, caption: VISUALIZE_CAPTION } }], "toolUse", visualizeMs);
+    toolResultEntry(GALLERY_TOOL_CALL_IDS.visualize, "visualize", [{ type: "text", text: VISUALIZE_RESULT_TEXT }], { ...VISUALIZE_DETAILS }, false, 1, nextMs());
+    closing(current, VISUALIZE_CLOSING_TEXT);
+
+    // ── Dispatch 工具行（三条已落定的样例，先于子代理交付横幅——因果是：模型
+    //    派 scout（还在跑）、spawn worker 且 wait=true 拿到了产出、再试一个不
+    //    存在的 agent 吃了失败；随后那组 zu.dispatch/zu.delivery/completion 是
+    //    同一份事实的名册刷新信号与交付横幅）。task 与名册种子的 task 完全相等
+    //    （关联规则③），details.run.runId 与名册同 id（关联规则①）。
+    //    details.run 是转录内容：startedAt 用预设时间轴的确定值（两次构建逐字节
+    //    一致，不取 Date.now()），captainId 取本会话。 ──
+    const dispatchScoutRun = {
+      runId: SUBAGENTS_RUN_RUNNING,
+      captainId: this.id,
+      agent: "scout",
+      task: SUBAGENTS_TASK_RUNNING,
+      status: "running",
+      startedAt: GALLERY_BASE_MS + 60_000,
+      collected: false,
+      execution: GALLERY_EXECUTIONS.running,
+    };
+    const dispatchWorkerRun = {
+      runId: SUBAGENTS_RUN_SETTLED,
+      captainId: this.id,
+      agent: "worker",
+      task: SUBAGENTS_TASK_SETTLED,
+      status: "settled",
+      startedAt: GALLERY_BASE_MS + 90_000,
+      settledAt: GALLERY_BASE_MS + 125_000,
+      verdict: "completed",
+      output: SUBAGENTS_OUTPUT,
+      collected: true,
+      execution: GALLERY_EXECUTIONS.settled,
+    };
+    userEntry("派个 scout 查调用点，再让 worker 等结果收尾；顺带试试不存在的代理。", nextMs());
+    toolTurn(
+      current,
+      GALLERY_TOOL_CALL_IDS.dispatchScout,
+      "dispatch",
+      { agent: "scout", task: SUBAGENTS_TASK_RUNNING },
+      { content: [{ type: "text", text: `dispatched scout as ${SUBAGENTS_RUN_RUNNING}` }], details: { run: dispatchScoutRun } },
+      nextMs(),
+    );
+    closing(current, "scout 已在跑，我让 worker 等它要的结果再收尾。");
+    toolTurn(
+      current,
+      GALLERY_TOOL_CALL_IDS.dispatchWorker,
+      "dispatch",
+      { agent: "worker", task: SUBAGENTS_TASK_SETTLED, wait: true },
+      { content: [{ type: "text", text: SUBAGENTS_OUTPUT }], details: { run: dispatchWorkerRun } },
+      nextMs(),
+    );
+    closing(current, "worker 交付了；名单外的名字只会失败，也落一条给你看。");
+    toolTurn(
+      current,
+      GALLERY_TOOL_CALL_IDS.dispatchGhost,
+      "dispatch",
+      { agent: "ghost", task: DISPATCH_GHOST_TASK },
+      { content: [{ type: "text", text: DISPATCH_UNKNOWN_AGENT_ERROR }], details: {}, isError: true },
+      nextMs(),
+    );
+    closing(current, DISPATCH_GALLERY_CLOSING_TEXT);
+    userEntry("派个 scout 摸一遍失败红点的来路，再让 worker 收个尾。", nextMs());
+    push({ type: "custom", customType: "zu.dispatch", data: { runId: SUBAGENTS_RUN_RUNNING, agent: "scout", task: SUBAGENTS_TASK_RUNNING } }, nextMs());
+    push(
+      {
+        type: "custom",
+        customType: "zu.delivery",
+        data: { runId: SUBAGENTS_RUN_SETTLED, status: "settled", verdict: "completed", summary: SUBAGENTS_OUTPUT.slice(0, 2000) },
+      },
+      nextMs(),
+    );
+    push(
+      {
+        type: "custom_message",
+        customType: "zu.subagent.completion",
+        content: [{ type: "text", text: SUBAGENTS_COMPLETION_TEXT }],
+        display: true,
+        details: { runs: [SUBAGENTS_RUN_SETTLED] },
+      },
+      nextMs(),
+    );
+    closing(current, SUBAGENTS_CLOSING_TEXT);
+    // 名册与交付条目同源（照 seedSubagents 的记录形状），世代用 GALLERY_EXECUTIONS。
+    // 时刻不挂预设时间轴，取 now 相对值（时长要上计划节的头行，见
+    // GALLERY_RUNNING_FOR_MS）；scout 带计划投影，worker 不带
+    this.subagentExecutionSeq = 2;
+    this.subagentRuns.push(
+      {
+        runId: SUBAGENTS_RUN_RUNNING,
+        captainId: this.id,
+        agent: "scout",
+        task: SUBAGENTS_TASK_RUNNING,
+        status: "running",
+        startedAt: Date.now() - GALLERY_RUNNING_FOR_MS,
+        plan: GALLERY_SCOUT_PLAN,
+        execution: GALLERY_EXECUTIONS.running,
+      },
+      {
+        runId: SUBAGENTS_RUN_SETTLED,
+        captainId: this.id,
+        agent: "worker",
+        task: SUBAGENTS_TASK_SETTLED,
+        status: "settled",
+        startedAt: Date.now() - 95_000,
+        settledAt: Date.now() - 60_000,
+        verdict: "completed",
+        output: SUBAGENTS_OUTPUT,
+        collected: true,
+        execution: GALLERY_EXECUTIONS.settled,
+      },
+    );
+
+    // ── skill 调用（SDK 展开形落账）与扩展自定义条目（custom: 剧本同款）──
+    const skillMs = nextMs();
+    userEntry(expandScriptedSkill(GALLERY_SKILL_COMMAND), skillMs);
+    closing(current, "review 完了：边界用例补齐，风险集中在 visualize 的路径校验。");
+    userEntry("再看看扩展自定义条目的展示。", nextMs());
+    push({ type: "custom", customType: CUSTOM_ENTRY_CUSTOMTYPE, data: CUSTOM_ENTRY_DATA }, nextMs());
+    closing(current, "扩展条目已收到，这是样板会话的收尾。");
+  }
+
+  // ── 初始化 loadout（_zu/loadout/* 的脚本化面）──────────────────────
+
+  /** 投影给页面（_zu/loadout/get 与 set 成功应答同形；形状照 loadout.ts 的 projection） */
+  loadoutProjection() {
+    const face = (id) => {
+      const available = [...this.loadoutCatalog[id]];
+      // 非样板会话的技能面补既有断言面与填充（v1 时它们在 resources 的技能名单里）：
+      // alpha/beta 供自检读名字，bulk-fill-* 把转录开头的装载块撑到数百 px——
+      // SC19 高横幅死带回归的确定性前提。v2 的装载块画的是投影，不在投影里画不到
+      if (id === "skills" && !this.gallerySession) {
+        available.push("alpha", "beta", ...Array.from({ length: 120 }, (_, i) => `bulk-fill-skill-${i}`));
+      }
+      const removed = this.loadoutRemoved[id];
+      const locked = galleryLockedNames(id).filter((name) => available.includes(name));
+      const paths = id === "skills" ? this.loadoutCatalog.paths?.skills : id === "subagents" ? this.loadoutCatalog.paths?.subagents : undefined;
+      // 来源只给五面（上下文不带）；非样板会话的填充技能补上自己的来源
+      let origins = id === "context" ? undefined : this.loadoutCatalog.origins?.[id];
+      if (origins && id === "skills" && !this.gallerySession) origins = { ...fillSkillOrigins(), ...origins };
+      return {
+        available,
+        items: available.filter((name) => !removed.has(name)),
+        removed: [...removed],
+        locked,
+        ...(paths ? { paths: { ...paths } } : {}),
+        ...(origins ? { origins } : {}),
+      };
+    };
+    const overrides = {};
+    for (const [name, value] of this.loadoutOverrides) overrides[name] = { ...value };
+    return {
+      editable: this.loadoutEditable,
+      faces: {
+        context: face("context"),
+        skills: face("skills"),
+        tools: face("tools"),
+        mcps: {
+          ...face("mcps"),
+          tools: { ...this.loadoutCatalog.mcpTools },
+          removedTools: [...this.loadoutRemovedTools],
+        },
+        extensions: face("extensions"),
+        subagents: { ...face("subagents"), overrides, levels: scriptedModelLevels(this.models) },
+      },
+    };
+  }
+
+  /** 首条 prompt 受理即定稿（照 runtime 的 applyLoadoutBeforePrompt：成败都翻旗） */
+  finalizeLoadout() {
+    this.loadoutEditable = false;
+  }
+
+  /**
+   * 应用一次 set 的增量编辑（形状与拒绝路径照 loadout.ts 的 apply 折叠实现）：
+   * 先整条校验再提交，失败不留半截状态。mcps 名字吃两粒度（server 或
+   * "server/工具短名"），锁定项拒绝，override 校验 model 形式与 thinking 档位。
+   */
+  loadoutApply(edit) {
+    if (!edit || typeof edit !== "object") return { ok: false, error: "edit 必须是对象" };
+    const faces = ["context", "skills", "tools", "mcps", "extensions", "subagents"];
+    const planned = [];
+    for (const faceId of faces) {
+      const faceEdit = edit[faceId];
+      if (faceEdit === undefined) continue;
+      if (!faceEdit || typeof faceEdit !== "object") return { ok: false, error: `${faceId} 必须是 { remove?: string[], add?: string[] }` };
+      const catalog = new Set(this.loadoutCatalog[faceId]);
+      for (const name of Array.isArray(faceEdit.remove) ? faceEdit.remove : []) {
+        if (typeof name !== "string") return { ok: false, error: `${faceId} 的 remove 必须是字符串数组` };
+        if (faceId === "mcps") {
+          const parsed = this.planMcpName(name);
+          if (!parsed.ok) return parsed;
+          planned.push({ faceId, name: parsed.server, remove: true, ...(parsed.tool ? { tool: parsed.tool } : {}) });
+          continue;
+        }
+        if (!catalog.has(name)) return { ok: false, error: `未知的 ${faceId} 名字 "${name}"` };
+        if (galleryLockedNames(faceId).includes(name)) return { ok: false, error: `"${name}" 是锁定项，不可移除` };
+        planned.push({ faceId, name, remove: true });
+      }
+      for (const name of Array.isArray(faceEdit.add) ? faceEdit.add : []) {
+        if (typeof name !== "string") return { ok: false, error: `${faceId} 的 add 必须是字符串数组` };
+        if (faceId === "mcps") {
+          const parsed = this.planMcpName(name);
+          if (!parsed.ok) return parsed;
+          planned.push({ faceId, name: parsed.server, remove: false, ...(parsed.tool ? { tool: parsed.tool } : {}) });
+          continue;
+        }
+        if (!catalog.has(name)) return { ok: false, error: `未知的 ${faceId} 名字 "${name}"` };
+        planned.push({ faceId, name, remove: false });
+      }
+    }
+    const overridesEdit = edit.subagents?.overrides;
+    if (overridesEdit !== undefined && (!overridesEdit || typeof overridesEdit !== "object")) {
+      return { ok: false, error: "subagents.overrides 必须是 { [name]: { model?, thinking? } | null }" };
+    }
+    const plannedOverrides = [];
+    for (const [name, value] of Object.entries(overridesEdit ?? {})) {
+      if (!this.loadoutCatalog.subagents.includes(name)) return { ok: false, error: `override 未知的子代理 "${name}"` };
+      if (value !== null && value !== undefined) {
+        if (typeof value !== "object") return { ok: false, error: `override "${name}" 必须是 { model?, thinking? } | null` };
+        const fieldError = scriptedOverrideFieldError(value.model, value.thinking);
+        if (fieldError) return { ok: false, error: fieldError };
+      }
+      plannedOverrides.push([name, value ?? null]);
+    }
+    for (const { faceId, name, remove, tool } of planned) {
+      if (tool) {
+        if (remove) this.loadoutRemovedTools.add(`${name}/${tool}`);
+        else this.loadoutRemovedTools.delete(`${name}/${tool}`);
+        continue;
+      }
+      if (remove) this.loadoutRemoved[faceId].add(name);
+      else this.loadoutRemoved[faceId].delete(name);
+    }
+    for (const [name, value] of plannedOverrides) {
+      if (value === null) this.loadoutOverrides.delete(name);
+      else {
+        const merged = { ...this.loadoutOverrides.get(name), ...value };
+        if (merged.model === undefined && merged.thinking === undefined) this.loadoutOverrides.delete(name);
+        else this.loadoutOverrides.set(name, merged);
+      }
+    }
+    return { ok: true };
+  }
+
+  /** mcps 面一个名字的两粒度解析（照 loadout.ts 的 planMcpName） */
+  planMcpName(name) {
+    if (this.loadoutCatalog.mcps.includes(name)) return { ok: true, server: name };
+    const slash = name.indexOf("/");
+    if (slash > 0) {
+      const server = name.slice(0, slash);
+      const tool = name.slice(slash + 1);
+      if (this.loadoutCatalog.mcps.includes(server)) {
+        const known = this.loadoutCatalog.mcpTools?.[server] ?? [];
+        // 全名的工具短名：`mcp__<server>__<tool>` 的余段（照 mcpToolShortName）
+        const shortOf = (full) => {
+          const rest = full.slice("mcp__".length);
+          const index = rest.indexOf("__");
+          return index > 0 ? rest.slice(index + 2) : undefined;
+        };
+        if (tool && known.some((full) => shortOf(full) === tool)) {
+          return { ok: true, server, tool };
+        }
+        return { ok: false, error: `MCP server "${server}" 没有工具 "${tool}"` };
+      }
+    }
+    return { ok: false, error: `未知的 mcps 名字 "${name}"` };
   }
 
   /** 出站一行（信纸的原始 JSON 行；信封由 emitLine 统一拼） */
@@ -961,7 +2100,7 @@ class ScriptedSession {
     }
     if (!this.turnRecording || this.turnCapped) return;
     // +1：重放时每行的换行开销也计入上限
-    const bytes = Buffer.byteLength(line) + 1;
+    const bytes = utf8ByteLength(line) + 1;
     if (this.turnBytes + bytes > MAX_TURN_BUFFER_BYTES) {
       this.turnCapped = true;
       this.turnLines = [];
@@ -1107,11 +2246,189 @@ class ScriptedSession {
   /** 会话释放：未决的界面请求与停车提问按取消结算，run 的步骤检查 closed 后自停 */
   dispose() {
     this.closed = true;
+    // 后台任务的滴答停掉（照真后端的进程退出全杀；这里不落条目——会话已关）
+    for (const live of this.bgTasks.values()) {
+      if (live.timer) clearTimeout(live.timer);
+      live.timer = null;
+      if (live.record.status === "running") {
+        live.record.status = "killed";
+        live.record.endedAt = Date.now();
+      }
+    }
     for (const resolve of this.uiResolvers.values()) resolve({ type: "extension_ui_response", cancelled: true });
     this.uiResolvers.clear();
     this.pendingUI.clear();
     for (const ask of this.asks.values()) ask.resolve({ action: "cancel" });
     this.asks.clear();
+  }
+
+  // ── 后台 bash 任务（background_bash / task_output / task_stop 与 _zu/tasks/*）──
+  //
+  // 命令不真的执行（页面进程里没有 shell）：按命令的形状演一段确定的输出。
+  // 含 watch / dev / serve / tail -f 的命令一直跑，每拍追加一行；其余滴
+  // BG_SHORT_TICKS 拍后退出。命令末尾的 `exit N` 决定退出码（缺省 0）。输出里
+  // 带 ANSI 色（绿/暗）与 \r 进度行，给终端预览验收用。记录形状逐字段照
+  // pi-harness/src/bgtasks.ts 的 BackgroundTask。
+
+  /**
+   * 起一个后台任务：登记记录、落 zu.task（phase started）、开始滴答
+   */
+  bgStart(command, now = Date.now()) {
+    const live = this.bgRegister(command, now);
+    this.appendCustomEntry("zu.task", bgTaskData("started", live.record));
+    this.bgSchedule(live);
+    return { ...live.record };
+  }
+
+  /**
+   * 登记一个后台任务（只动任务表）。不落条目、不发事件、不排滴答——落账与播报
+   * 是 live 路径（bgStart / bgFinish）的事；样板预设只要这份状态，它的历史条目
+   * 由自己按预设时间轴落链（见 seedBackgroundTasks）
+   */
+  bgRegister(command, now) {
+    this.bgSeq += 1;
+    const taskId = `bg-${this.bgSeq}`;
+    // 会话标识：样板会话用定值（预设要两次构建逐字节一致，记录里不能嵌真 id）
+    const sessionLabel = isGallerySession(this.id) ? "gallery" : this.id;
+    const record = {
+      taskId,
+      sessionId: sessionLabel,
+      command,
+      cwd: this.cwd,
+      status: "running",
+      exitCode: null,
+      startedAt: now,
+      outputFile: `/tmp/steer-scripted/tasks/${sessionLabel}/${taskId}.log`,
+      bytes: 0,
+      droppedBytes: 0,
+    };
+    const live = { record, parts: [], tick: 0, modelCursor: 0, timer: null, exitCode: bgExitCodeOf(command), longRunning: BG_LONG_RUNNING_COMMAND.test(command) };
+    this.bgTasks.set(taskId, live);
+    return live;
+  }
+
+  /** 下一拍（延迟档与 dispatch 剧本同一把尺） */
+  bgSchedule(live) {
+    live.timer = setTimeout(() => this.bgTick(live), dispatchDelayMs(BG_TICK_MS));
+  }
+
+  /** 滴一拍：追加一行；短命令滴够拍数就自己结束 */
+  bgTick(live) {
+    if (this.closed || live.record.status !== "running") return;
+    const line = bgLineOf(live);
+    live.parts.push(line);
+    live.record.bytes += utf8ByteLength(line);
+    live.tick += 1;
+    if (!live.longRunning && live.tick >= BG_SHORT_TICKS) {
+      this.bgFinish(live, "exited", live.exitCode);
+      return;
+    }
+    this.bgSchedule(live);
+  }
+
+  /** 落定（只动任务表）：停滴答、改记录 */
+  bgSettle(live, status, exitCode, now) {
+    if (live.timer) clearTimeout(live.timer);
+    live.timer = null;
+    live.record.status = status;
+    live.record.exitCode = exitCode;
+    live.record.endedAt = now;
+  }
+
+  /** 落定：改记录、落 zu.task（phase exited）与给模型的完成通知（不唤醒） */
+  bgFinish(live, status, exitCode, now = Date.now()) {
+    this.bgSettle(live, status, exitCode, now);
+    this.appendCustomEntry("zu.task", bgTaskData("exited", live.record));
+    // 完成通知照 subagents.ts 的 sendMessage：display 的自定义消息，message_end
+    // 到页面、custom_message 条目落快照，两路同文
+    const message = bgCompletionMessage(live.record, now);
+    this.outEvent({ type: "message_start", message });
+    this.outEvent({ type: "message_end", message });
+    this.appendEntry(bgCompletionEntry(message));
+  }
+
+  /** 停任务（已在终态的原样返回）；未知 taskId 返回 undefined */
+  bgStop(taskId) {
+    const live = this.bgTasks.get(taskId);
+    if (!live) return undefined;
+    if (live.record.status === "running") this.bgFinish(live, "killed", null);
+    return { ...live.record };
+  }
+
+  /**
+   * 样板会话的任务种子：一条开发服务器在跑（预设落完真的会滴答——样板页上
+   * 看得到输出实时增长），一条构建已结束（八行输出一次滴完再落定）。
+   *
+   * 只动任务表；四条历史条目经 `push` 按预设时间轴落链（时刻取确定值——两次
+   * 构建逐字节一致）。不走 bgStart / bgFinish：预设是既成事实，不发事件（构造期
+   * 页面还没 open，会话路由上一帧都不该有），也不取墙钟。条目形状与 live 路径
+   * 共用同一组构造函数（bgTaskData / bgCompletionMessage）。
+   */
+  seedBackgroundTasks(push, nextMs) {
+    const server = this.bgRegister(BG_SERVER_COMMAND, GALLERY_BASE_MS + 150_000);
+    push({ type: "custom", customType: "zu.task", data: bgTaskData("started", server.record) }, nextMs());
+    const build = this.bgRegister(BG_BUILD_COMMAND, GALLERY_BASE_MS + 151_000);
+    push({ type: "custom", customType: "zu.task", data: bgTaskData("started", build.record) }, nextMs());
+    for (let index = 0; index < BG_SHORT_TICKS; index += 1) {
+      const line = bgLineOf(build);
+      build.parts.push(line);
+      build.record.bytes += utf8ByteLength(line);
+      build.tick += 1;
+    }
+    this.bgSettle(build, "exited", build.exitCode, GALLERY_BASE_MS + 152_000);
+    push({ type: "custom", customType: "zu.task", data: bgTaskData("exited", build.record) }, nextMs());
+    push(bgCompletionEntry(bgCompletionMessage(build.record, GALLERY_BASE_MS + 152_000)), nextMs());
+    // 在跑的那条：预设落完才开始滴答（之后的事件照常发出，不受预设静默影响）
+    this.bgSchedule(server);
+  }
+
+  /**
+   * 样板预设落账用的记录快照：转录里的工具结果只要一个静态的形状（不像 bg:
+   * 剧本要跟随事实），给「在跑」与「已结束」两种定型的记录。
+   */
+  bgTaskSnapshotOf(taskId) {
+    const live = this.bgTasks.get(taskId);
+    if (!live) return undefined;
+    return { ...live.record };
+  }
+
+  /** 任务记录快照；未知返回 undefined */
+  bgTask(taskId) {
+    const live = this.bgTasks.get(taskId);
+    return live ? { ...live.record } : undefined;
+  }
+
+  /** 任务清单：最近的在前 */
+  bgList() {
+    return [...this.bgTasks.values()]
+      .map((live) => ({ ...live.record }))
+      .sort((a, b) => b.startedAt - a.startedAt || b.taskId.localeCompare(a.taskId, "en", { numeric: true }));
+  }
+
+  /** 模型侧读取（task_output）：自上次以来的新输出，游标按字符推进 */
+  bgModelRead(taskId, maxBytes = 16 * 1024) {
+    const live = this.bgTasks.get(taskId);
+    if (!live) return undefined;
+    const text = live.parts.join("").slice(live.modelCursor, live.modelCursor + maxBytes);
+    live.modelCursor += text.length;
+    return { text, task: { ...live.record }, terminal: live.record.status !== "running" };
+  }
+
+  /** 页面读取（_zu/tasks/read）：按字节偏移的原始字节（base64） */
+  bgReadChunk(taskId, offset, maxBytes = 32 * 1024) {
+    const live = this.bgTasks.get(taskId);
+    if (!live) return undefined;
+    const bytes = utf8Encoder.encode(live.parts.join(""));
+    const take = Math.max(0, Math.min(bytes.length - offset, maxBytes));
+    return {
+      taskId,
+      status: live.record.status,
+      size: bytes.length,
+      chunk: base64OfBytes(bytes.subarray(offset, offset + take)),
+      nextOffset: take > 0 ? offset + take : offset,
+      exitCode: live.record.exitCode,
+      truncated: false,
+    };
   }
 
   // ── 结构化提问（ask_user_question） ───────────────────────────────
@@ -1154,6 +2471,22 @@ class ScriptedSession {
     }
     if (this.hasAskReceipt(toolCallId)) return "late";
     return "none";
+  }
+
+  /**
+   * 用户的新消息接管本轮（对照 AnswerRegistry.supersedeAll）：每个停车提问以
+   * supersede 哨兵结算——先写收据（提问退休，重开不再种成卡）再唤醒等待者，
+   * ask 正文据此回 pending ack 的工具结果并结束本轮。`_zu/interrupt` 受理前必经
+   * （真后端 runInterrupt 的第一步）：停车提问不理会 abort 旗标，不先结算它，
+   * 「等上一轮落定」就永远等不到。
+   */
+  supersedeAsks() {
+    const waiting = [...this.asks.entries()];
+    this.asks.clear();
+    for (const [toolCallId, ask] of waiting) {
+      this.appendCustomEntry("zu.ask.answer", { toolCallId, response: { ...ASK_SUPERSEDE_RESPONSE } });
+      ask.resolve({ ...ASK_SUPERSEDE_RESPONSE });
+    }
   }
 
   // ── 共享 TODO 计划（_zu/todos/* 与 todo_* 工具共用同一份内存事实） ──
@@ -1224,6 +2557,47 @@ class ScriptedSession {
         summary: SUBAGENTS_OUTPUT.slice(0, 2000),
       });
     }
+  }
+
+  /**
+   * dispatch: 剧本的落册（与 manager.spawn 同构的事实面）：新运行直接 running
+   * （剧本里「已开始执行」才发 zu.dispatch，与真后端一致）+ 派发条目（页面的
+   * 名册刷新信号）。runId 由剧本定死供断言；同 runId 重跑先撤旧记录再落新——
+   * 真后端每次 spawn 铸新 runId，假后端用固定 id，替换语义保持剧本可重入。
+   */
+  subagentBeginScripted(agent, task, runId) {
+    this.subagentRuns = this.subagentRuns.filter((candidate) => candidate.runId !== runId);
+    const run = {
+      runId,
+      captainId: this.id,
+      agent,
+      task,
+      status: "running",
+      startedAt: Date.now(),
+      collected: false,
+      execution: this.nextExecutionId(),
+    };
+    this.subagentRuns.push(run);
+    this.appendCustomEntry("zu.dispatch", { runId: run.runId, agent, task });
+    return structuredClone(run);
+  }
+
+  /**
+   * dispatch: 剧本里的落定（真后端 runner 返回时 settle() 的同笔事实）：改写名册
+   * 行（status/settledAt/verdict/output，settled 的结果被 wait 认领 collected）+
+   * 交付条目（status/verdict/summary 照 manager.settle）。返回落定后的记录副本
+   * （dispatch 工具结果的 details.run，wait=true 的形状）。
+   */
+  subagentSettleScripted(runId, status, verdict, output) {
+    const run = this.subagentRuns.find((candidate) => candidate.runId === runId);
+    if (!run) return undefined;
+    run.status = status;
+    run.settledAt = Date.now();
+    run.verdict = verdict;
+    if (output !== undefined) run.output = output;
+    if (status === "settled") run.collected = true;
+    this.appendCustomEntry("zu.delivery", { runId, status, verdict, summary: (output ?? "").slice(0, 2000) });
+    return structuredClone(run);
   }
 
   /**
@@ -1367,6 +2741,31 @@ class ScriptedSession {
     return structuredClone(run);
   }
 
+  /**
+   * runId 定向的计划追加（`_zu/todos/write` 带 runId，照 manager.appendToRunPlan）：
+   * 活检（queued/running 算 live，与真后端的在飞表同口径——已受理中止但未落定的
+   * 行也还在飞）→ 世代比对（与 abort/inject 同纪律）→ 只收 add → 改该行存储的
+   * plan（缺席按空计划起，与名册投影「无 plan」的降级同源）并回写入后的现状。
+   * 没有真子会话可 steer：plan note 无处可发，条目已在名册行的 plan 里。
+   */
+  subagentPlanAppend(runId, op, execution) {
+    const run = this.subagentRuns.find((candidate) => candidate.runId === runId);
+    if (!run || (run.status !== "queued" && run.status !== "running")) {
+      return { ok: false, error: SUBAGENT_RUN_NOT_LIVE_ERROR };
+    }
+    if (execution && run.execution !== execution) {
+      return { ok: false, error: scriptedStaleExecution(runId, execution, run.execution) };
+    }
+    if (typeof op !== "object" || op === null || op.kind !== "add") {
+      return { ok: false, error: SUBAGENT_RUN_PLAN_ADD_ONLY_ERROR };
+    }
+    const plan = run.plan ?? { v: 1, todos: [], groups: [] };
+    const result = applyScriptedTodoOp(plan, op);
+    if (!result.ok) return { ok: false, error: result.reason };
+    run.plan = result.plan;
+    return { ok: true, plan: structuredClone(run.plan) };
+  }
+
   // ── 队列 ─────────────────────────────────────────────────────────
 
   enqueue(kind, text) {
@@ -1457,14 +2856,19 @@ async function runTurn(session, text, runMessages, images = []) {
 
   session.outEvent({ type: "turn_start" });
 
+  const kind = scriptFor(text).kind;
+  // skill 命令的用户消息按 SDK 的展开形落账：真实后端在 prompt() 里原地展开，
+  // message_end 与会话文件里都是展开文本（agent-session.js 的 _expandSkillCommand
+  // 先于一切排队/落盘）；其余剧本用户消息就是原文
+  const persistedText = kind === "skill" ? expandScriptedSkill(text) : text;
+
   // 用户消息与真实 loop 一致：message_start → message_end；条目只落账不广播
-  const userMsg = userMessage(text, images);
+  const userMsg = userMessage(persistedText, images);
   session.outEvent({ type: "message_start", message: userMsg });
   session.outEvent({ type: "message_end", message: userMsg });
   session.appendMessageEntry(userMsg);
   runMessages.push(userMsg);
 
-  const kind = scriptFor(text).kind;
   switch (kind) {
     case "fail":
       return await textBody(session, opts, { text: FAIL_TEXT, stopReason: "error", errorMessage: FAIL_ERROR_MESSAGE });
@@ -1480,6 +2884,10 @@ async function runTurn(session, text, runMessages, images = []) {
       return await dialogBody(session, opts, "confirm");
     case "input":
       return await dialogBody(session, opts, "input");
+    case "select":
+      return await dialogBody(session, opts, "select");
+    case "editor":
+      return await dialogBody(session, opts, "editor");
     case "custom":
       return await customBody(session, opts);
     case "ask":
@@ -1494,10 +2902,16 @@ async function runTurn(session, text, runMessages, images = []) {
       return await subagentsBody(session, opts);
     case "subagent-fail":
       return await subagentFailBody(session, opts);
+    case "dispatch":
+      return await dispatchBody(session, opts);
+    case "bg":
+      return await bgBody(session, opts);
     case "tools":
     case "bash-fail":
     case "bash-truncated":
     case "bash-stream":
+    case "bash-chain":
+    case "bash-heredoc":
     case "read":
     case "edit":
     case "write":
@@ -1624,8 +3038,16 @@ async function customBody(session, opts) {
 
 /**
  * ask: 正文：助手发起 ask_user_question 工具调用 → 公告停车等页面作答 →
- * 收到答案后回工具结果与收据 → 第二轮收尾文本。中止/取消也以一条合法
- * toolResult 收束，绝不让页面或后端卡在等待里。
+ * 收到答案后回工具结果与收据 → 第二轮收尾文本。停车由三种方式结算，每种都以
+ * 一条合法 toolResult 收束（对照 pi-harness 的 interactions.ts 与 ask.ts）：
+ *   - 答案（`_zu/ask/answer` 的 accept）→ answers envelope，续第二轮；
+ *   - supersede 哨兵（用户的新消息接管：`_zu/interrupt`，或页面经
+ *     `_zu/ask/answer` 送来 action supersede）→ pending ack，本轮到此为止；
+ *   - 取消（页面关卡 → cancelled；dispose 也唤醒等待者，但会话已关不再出帧）。
+ * 单纯 abort **不**结算停车提问——照真后端：ask 的 execute 故意忽略 abort，被
+ * 中断的一轮让提问保持待答，之后的答案仍经 live 投递落地（runtime.ts 的
+ * gracefulDispose 注释、runtime-ask-dispose.test.ts）。挂起的界面请求不同，
+ * 它们绑了 abort signal，abort 即取消。
  */
 async function askBody(session, opts) {
   const { runMessages, model, stopRequested, markAborted } = opts;
@@ -1678,8 +3100,10 @@ async function askBody(session, opts) {
   runMessages.push(resultMessage);
   session.outEvent({ type: "turn_end", message: callMessage, toolResults: [resultMessage] });
 
-  // 中止或用户打字取代：没有第二轮，run 收束
-  if (stopRequested() || superseded) return { aborted: superseded || session.abortRequested };
+  // 中止或用户打字取代：没有第二轮的收尾文本。被中止的 run 到此收束；被用户
+  // 打字取代的 run 不算中止——接管本轮的新消息（受理时已入队）由 runScript
+  // 接着当下一轮跑（照真实 loop：supersede 的 ack 之后轮到排队的新消息）
+  if (stopRequested() || superseded) return { aborted: session.abortRequested };
 
   // ── turn 2：收尾文本 ──
   session.outEvent({ type: "turn_start" });
@@ -1826,6 +3250,335 @@ async function subagentsBody(session, opts) {
   return { aborted: closing.stopReason === "aborted" };
 }
 
+/** dispatch: 剧本的一次停顿：小步睡（50ms），流中观察到中止立即收手（返回 false，
+ *  调用方以 abortedTurn 收束——dialog/ask 同纪律）。步长固定，时序确定。 */
+async function dispatchPause(opts, ms) {
+  const step = 50;
+  for (let waited = 0; waited < ms; waited += step) {
+    if (opts.stopRequested()) return false;
+    await sleep(Math.min(step, ms - waited));
+  }
+  return !opts.stopRequested();
+}
+
+// ── 后台 bash 剧本（bg:）的夹具 ──────────────────────────────────────────
+
+/** bg: 剧本的收尾文本 */
+export const BG_CLOSING_TEXT = "后台的两条命令都处理完了：构建自己结束，开发服务器按你的要求停掉。";
+
+/** 后台任务的滴答间隔（人看档）；测试档按延迟尺缩短 */
+export const BG_TICK_MS = 400;
+/** 短命令滴几拍后自己结束 */
+export const BG_SHORT_TICKS = 8;
+/** 一直跑的命令（开发服务器、watcher）：命令里带这些词就不自己结束 */
+const BG_LONG_RUNNING_COMMAND = /\b(watch|dev|serve|tail\s+-f)\b/;
+/** bg: 剧本里先起的那个长跑命令（样板会话的运行中任务同它） */
+export const BG_SERVER_COMMAND = "bun run dev";
+/** bg: 剧本里随后起的、会自己结束的命令 */
+export const BG_BUILD_COMMAND = "bun run build";
+/** 剧本里的任务号（会话内从 1 起编） */
+export const BG_SERVER_TASK = "bg-1";
+export const BG_BUILD_TASK = "bg-2";
+
+/** 命令末尾的 `exit N` 决定退出码；缺省 0 */
+function bgExitCodeOf(command) {
+  const match = /exit\s+(\d+)\s*$/.exec(command);
+  return match ? Number(match[1]) : 0;
+}
+
+/**
+ * 第 tick 拍追加的输出：长跑命令先出启动横幅再逐拍出请求行（带 ANSI 绿色与
+ * 暗色）；短命令用 \r 进度行从 0% 走到 100%，再出收尾行。
+ */
+function bgLineOf(live) {
+  const tick = live.tick;
+  if (live.longRunning) {
+    const banner = ["> vite v7.1.2  ready in 214 ms\n", "  ➜  Local:   http://localhost:5173/\n", "  ➜  Network: use --host to expose\n"];
+    if (tick < banner.length) return banner[tick];
+    return `\x1b[32m${tick % 5 === 0 ? "GET" : "POST"}\x1b[39m /api/items \x1b[1m${200 + (tick % 3) * 11}\x1b[22m \x1b[2m${3 + (tick % 7)}ms\x1b[22m\n`;
+  }
+  if (tick === 0) return "> tsc --noEmit && vite build\n";
+  if (tick <= BG_SHORT_TICKS - 3) {
+    const pct = Math.round(((tick - 1) / (BG_SHORT_TICKS - 4)) * 100);
+    return `\r  building… ${String(pct).padStart(3, " ")}% `;
+  }
+  if (tick === BG_SHORT_TICKS - 2) return "\n\x1b[32m✓\x1b[39m built in 1.24s\n";
+  return "\x1b[32m✓\x1b[39m 12 modules transformed.\n";
+}
+
+/** 完成通知的文本（照 bgtasks.ts 的 completionTextOf） */
+function bgCompletionText(task) {
+  const ended = task.status === "exited" ? `exit ${task.exitCode}` : "已停止";
+  return `后台任务 ${task.taskId} 已结束：${ended} · ${task.command}`;
+}
+
+/** zu.task 条目的 data（起跑 started / 落定 exited）：live 路径与样板预设共用同一形状 */
+function bgTaskData(phase, record) {
+  return { v: 1, phase, task: { ...record } };
+}
+
+/**
+ * 任务落定时给模型的完成通知：display 的自定义消息，message_end 到页面、
+ * custom_message 条目落快照，两路同文（照 subagents.ts 的 sendMessage）
+ */
+function bgCompletionMessage(record, now) {
+  return {
+    role: "custom",
+    customType: "zu.task.completion",
+    content: [{ type: "text", text: bgCompletionText(record) }],
+    display: true,
+    details: { task: { ...record } },
+    timestamp: now,
+  };
+}
+
+/** 完成通知落进快照的条目字段（custom_message）；id / parentId / timestamp 由落账方补 */
+function bgCompletionEntry(message) {
+  return { type: "custom_message", customType: message.customType, content: message.content, display: message.display, details: message.details };
+}
+
+/** 字节 → base64：node 走 Buffer，页面进程走 btoa */
+function base64OfBytes(bytes) {
+  if (typeof process !== "undefined" && typeof Buffer !== "undefined") return Buffer.from(bytes).toString("base64");
+  let binary = "";
+  for (let index = 0; index < bytes.length; index += 1) binary += String.fromCharCode(bytes[index]);
+  return btoa(binary);
+}
+
+/** 延迟档缩放：STEER_SCRIPT_DELAY_MS=20（人看）全延时，2ms 档（测试）约 1/10，
+ *  0 档即走。常量原值见 DISPATCH_*_MS。 */
+function dispatchDelayMs(ms) {
+  const scale = Math.min(1, Math.max(0, scriptDelayMs() / 20));
+  return Math.round(ms * scale);
+}
+
+/**
+ * 一次 dispatch 工具调用（消息对与事件照 todoToolCall 的骨架）：调用块 →
+ * tool_execution_start →（start 钩子）→ 停一拍 →（settled 钩子）→
+ * tool_execution_end + 结果消息。end 是 { content, details?, isError? }；钩子
+ * 在停顿之后、结果事件之前落剧本事实（条目与名册的改写），顺序与真后端的
+ * 「条目先到、工具结果后回」一致。执行中途被中止：abortedTurn 收束。
+ */
+async function dispatchToolCall(session, opts, toolCallId, args, plan, runMessages) {
+  // 工具名缺省是 dispatch；bg: 剧本借同一副骨架落 background_bash / task_output / task_stop
+  const toolName = plan.toolName ?? "dispatch";
+  const { model } = opts;
+  session.outEvent({ type: "message_start", message: pendingAssistant(model) });
+  session.outUpdate({ type: "toolcall_start", contentIndex: 0, id: toolCallId, toolName });
+  const toolCall = { type: "toolCall", id: toolCallId, name: toolName, arguments: { ...args } };
+  session.outUpdate({ type: "toolcall_end", contentIndex: 0, toolCall });
+  const callMessage = assistantMessage(model, [toolCall], "toolUse");
+  session.outEvent({ type: "message_end", message: callMessage });
+  session.appendMessageEntry(callMessage);
+  runMessages.push(callMessage);
+  session.outEvent({ type: "tool_execution_start", toolCallId, toolName, args: { ...args } });
+
+  if (plan.start) plan.start();
+  if (!(await dispatchPause(opts, dispatchDelayMs(plan.settleMs)))) return await abortedTurn(session, opts);
+  if (plan.settled) plan.settled();
+
+  const isError = plan.end.isError === true;
+  const endDetails = typeof plan.end.details === "function" ? plan.end.details() : plan.end.details;
+  const endResult = {
+    content: plan.end.content,
+    ...(endDetails !== undefined ? { details: endDetails } : {}),
+    isError,
+  };
+  session.outEvent({ type: "tool_execution_end", toolCallId, toolName, result: endResult, isError, durationMs: 1 });
+  const resultMessage = toolResultMessage(toolCallId, toolName, endResult.content, endResult.details, isError, 1);
+  session.outEvent({ type: "message_start", message: resultMessage });
+  session.outEvent({ type: "message_end", message: resultMessage });
+  session.appendMessageEntry(resultMessage);
+  runMessages.push(resultMessage);
+  session.outEvent({ type: "turn_end", message: callMessage, toolResults: [resultMessage] });
+  return { aborted: false };
+}
+
+/**
+ * bg: 正文：模型把命令放到后台跑，一轮里看全后台命令行的四种落点——
+ *   ① background_bash 起一个长跑命令（bun run dev）：execution_start 后落
+ *      zu.task（started）、任务开始滴答，execution_end 回 started + { task }
+ *      （此后行上是「运行中」+ 活时长 + 停止钮）；
+ *   ② 停一拍让输出滴出来，task_output 读到新输出（文本是输出本身）；
+ *   ③ 再起一个会自己结束的命令（bun run build）：等它滴完，结果带回
+ *      exit 0 与 { task }（照真后端「起跑后 100ms 内已退出则一并带回」）；
+ *   ④ task_stop 停掉 ①，名册同步 killed、落 zu.task（exited）与完成通知。
+ * 随后收尾文本。任务与 _zu/tasks/* 读写同一份内存事实。
+ */
+async function bgBody(session, opts) {
+  const { runMessages } = opts;
+  const server = await dispatchToolCall(
+    session,
+    opts,
+    "toolcall-scripted-bg-server",
+    { command: BG_SERVER_COMMAND },
+    {
+      toolName: "background_bash",
+      settleMs: 200,
+      start: () => session.bgStart(BG_SERVER_COMMAND),
+      end: {
+        content: [{ type: "text", text: `started ${BG_SERVER_TASK}: ${BG_SERVER_COMMAND}` }],
+        details: () => ({ task: session.bgTask(BG_SERVER_TASK) }),
+      },
+    },
+    runMessages,
+  );
+  if (server.aborted) return server;
+
+  if (!(await dispatchPause(opts, dispatchDelayMs(BG_TICK_MS * 4)))) return await abortedTurn(session, opts);
+  const read = session.bgModelRead(BG_SERVER_TASK);
+  const output = await dispatchToolCall(
+    session,
+    opts,
+    "toolcall-scripted-bg-output",
+    { taskId: BG_SERVER_TASK },
+    {
+      toolName: "task_output",
+      settleMs: 300,
+      end: { content: [{ type: "text", text: read.text }], details: () => ({ task: session.bgTask(BG_SERVER_TASK) }) },
+    },
+    runMessages,
+  );
+  if (output.aborted) return output;
+
+  const build = await dispatchToolCall(
+    session,
+    opts,
+    "toolcall-scripted-bg-build",
+    { command: BG_BUILD_COMMAND },
+    {
+      toolName: "background_bash",
+      settleMs: BG_TICK_MS * BG_SHORT_TICKS + 200,
+      start: () => session.bgStart(BG_BUILD_COMMAND),
+      end: {
+        content: [{ type: "text", text: `${BG_BUILD_TASK} · exited (code 0)` }],
+        details: () => ({ task: session.bgTask(BG_BUILD_TASK) }),
+      },
+    },
+    runMessages,
+  );
+  if (build.aborted) return build;
+
+  const stop = await dispatchToolCall(
+    session,
+    opts,
+    "toolcall-scripted-bg-stop",
+    { taskId: BG_SERVER_TASK },
+    {
+      toolName: "task_stop",
+      settleMs: 300,
+      settled: () => session.bgStop(BG_SERVER_TASK),
+      end: { content: [{ type: "text", text: `stopped ${BG_SERVER_TASK}` }], details: () => ({ task: session.bgTask(BG_SERVER_TASK) }) },
+    },
+    runMessages,
+  );
+  if (stop.aborted) return stop;
+
+  const message = await streamAssistantText(session, opts, chunkText(BG_CLOSING_TEXT));
+  session.outEvent({ type: "turn_end", message, toolResults: [] });
+  return { aborted: message.stopReason === "aborted" };
+}
+
+/**
+ * dispatch: 正文：模型经 dispatch 工具一轮里依次落四个调用，看全卡上的四种落点——
+ *   ① spawn scout（不带 wait）：execution_start 后停一拍（卡上「正在派发」可见），
+ *      再落 zu.dispatch 条目 + 名册 running 行（与 _zu/subagents/* 同一份内存
+ *      事实），execution_end 回 `dispatched scout as <runId>` + { run }——此后
+ *      卡上有名册状态文字与 ↗；
+ *   ② spawn worker、wait=true：start 立刻 zu.dispatch（running）→ 停一拍 →
+ *      zu.delivery + 名册落定（wait 认领 collected），execution_end 文本是
+ *      worker 的产出、details { run: settled }（照真后端 manager.wait+claim）；
+ *   ③ abort ①的 scout：start → 停一拍 → end `aborted <runId>` +
+ *      { runId, status: "aborted" }，名册同步 aborted、落 zu.delivery；
+ *   ④ spawn 一个不存在的 agent：start → 停一拍 → end isError、details {}，文本
+ *      照真后端 unknownAgent 的报错原文（DISPATCH_UNKNOWN_AGENT_ERROR）。
+ * 随后收尾文本。名册与 _zu/subagents/* 读写同一份事实（subagents: 剧本同源）。
+ */
+async function dispatchBody(session, opts) {
+  const { runMessages } = opts;
+  const scout = await dispatchToolCall(
+    session,
+    opts,
+    "toolcall-scripted-dispatch-spawn",
+    { action: "spawn", agent: DISPATCH_SCOUT_AGENT, task: DISPATCH_SCOUT_TASK },
+    {
+      settleMs: DISPATCH_SPAWN_VISIBLE_MS,
+      settled: () => session.subagentBeginScripted(DISPATCH_SCOUT_AGENT, DISPATCH_SCOUT_TASK, DISPATCH_SCOUT_RUN_ID),
+      end: {
+        content: [{ type: "text", text: DISPATCH_SCOUT_RESULT_TEXT }],
+        // details.run：落册记录此刻的快照（真后端应答是当时的副本；不 clone 会
+        // 被后面的 abort 追溯改写已落账的工具结果）
+        details: () => {
+          const live = session.subagentRuns.find((candidate) => candidate.runId === DISPATCH_SCOUT_RUN_ID);
+          return { run: live ? structuredClone(live) : undefined };
+        },
+      },
+    },
+    runMessages,
+  );
+  if (scout.aborted) return scout;
+
+  const worker = await dispatchToolCall(
+    session,
+    opts,
+    "toolcall-scripted-dispatch-wait",
+    { action: "spawn", agent: DISPATCH_WORKER_AGENT, task: DISPATCH_WORKER_TASK, wait: true },
+    {
+      settleMs: DISPATCH_WAIT_SETTLE_MS,
+      start: () => session.subagentBeginScripted(DISPATCH_WORKER_AGENT, DISPATCH_WORKER_TASK, DISPATCH_WORKER_RUN_ID),
+      settled: () => session.subagentSettleScripted(DISPATCH_WORKER_RUN_ID, "settled", "completed", DISPATCH_WORKER_OUTPUT),
+      end: {
+        content: [{ type: "text", text: DISPATCH_WORKER_OUTPUT }],
+        details: () => {
+          const live = session.subagentRuns.find((candidate) => candidate.runId === DISPATCH_WORKER_RUN_ID);
+          return { run: live ? structuredClone(live) : undefined };
+        },
+      },
+    },
+    runMessages,
+  );
+  if (worker.aborted) return worker;
+
+  const abort = await dispatchToolCall(
+    session,
+    opts,
+    "toolcall-scripted-dispatch-abort",
+    { action: "abort", runId: DISPATCH_SCOUT_RUN_ID },
+    {
+      settleMs: DISPATCH_SETTLE_MS,
+      settled: () => session.subagentSettleScripted(DISPATCH_SCOUT_RUN_ID, "aborted", "aborted", "cancelled by user"),
+      end: {
+        content: [{ type: "text", text: `aborted ${DISPATCH_SCOUT_RUN_ID}` }],
+        details: () => ({ runId: DISPATCH_SCOUT_RUN_ID, status: "aborted" }),
+      },
+    },
+    runMessages,
+  );
+  if (abort.aborted) return abort;
+
+  const ghost = await dispatchToolCall(
+    session,
+    opts,
+    "toolcall-scripted-dispatch-fail",
+    { action: "spawn", agent: DISPATCH_GHOST_AGENT, task: DISPATCH_GHOST_TASK },
+    {
+      settleMs: DISPATCH_SETTLE_MS,
+      end: {
+        content: [{ type: "text", text: DISPATCH_UNKNOWN_AGENT_ERROR }],
+        details: {},
+        isError: true,
+      },
+    },
+    runMessages,
+  );
+  if (ghost.aborted) return ghost;
+
+  session.outEvent({ type: "turn_start" });
+  const closing = await streamAssistantText(session, opts, chunkText(DISPATCH_CLOSING_TEXT));
+  session.outEvent({ type: "turn_end", message: closing, toolResults: [] });
+  return { aborted: closing.stopReason === "aborted" };
+}
+
 /**
  * subagent-fail: 正文（A.9）：往**同一份**名册再种一条 status "failed" 的落定运行
  * （条目照 settled/aborted 同路经 entry_appended 触发页面名册刷新），随后收尾文本
@@ -1898,15 +3651,22 @@ async function longBody(session, opts) {
   return { aborted: message.stopReason === "aborted" };
 }
 
-/** confirm / input 正文：先发界面请求等应答，再按应答走文本收尾 */
+/** confirm / select / input / editor 正文：先发界面请求等应答，再按应答走文本收尾 */
 async function dialogBody(session, opts, kind) {
   let replyText;
+  const answered = (response) => !response?.cancelled && typeof response?.value === "string";
   if (kind === "confirm") {
     const response = await session.uiDialog("confirm", { title: CONFIRM_TITLE, message: CONFIRM_MESSAGE });
     replyText = response?.cancelled || response?.confirmed !== true ? CANCEL_TEXT : DEFAULT_REPLY_TEXT;
+  } else if (kind === "select") {
+    const response = await session.uiDialog("select", { title: SELECT_TITLE, options: SELECT_OPTIONS });
+    replyText = answered(response) ? `部署目标定为：${response.value}` : CANCEL_TEXT;
+  } else if (kind === "editor") {
+    const response = await session.uiDialog("editor", { title: EDITOR_TITLE, prefill: EDITOR_PREFILL });
+    replyText = answered(response) ? EDITOR_OK_TEXT : CANCEL_TEXT;
   } else {
     const response = await session.uiDialog("input", { title: INPUT_TITLE, placeholder: INPUT_PLACEHOLDER });
-    replyText = response?.cancelled || typeof response?.value !== "string" ? CANCEL_TEXT : INPUT_OK_TEXT;
+    replyText = answered(response) ? INPUT_OK_TEXT : CANCEL_TEXT;
   }
   if (opts.stopRequested()) {
     // 等待期间被中止：下一次请求会被取消，助手消息以 aborted 收束
@@ -1929,8 +3689,8 @@ async function abortedTurn(session, opts) {
 }
 
 /**
- * 工具场景正文（tools / bash-fail / bash-truncated / bash-stream / read /
- * edit / write 共用同一骨架），跨两个 turn：turn 1 是「助手（思考+工具调用）
+ * 工具场景正文（tools / bash-fail / bash-truncated / bash-stream / bash-chain /
+ * bash-heredoc / read / edit / write 共用同一骨架），跨两个 turn：turn 1 是「助手（思考+工具调用）
  * → 工具执行 → 工具结果消息」，turn 2 是收尾文本。工具结果消息也走
  * message_start/message_end（条目只落账，对照 agent-loop 的
  * emitToolResultMessage）。
@@ -2042,15 +3802,20 @@ async function toolBody(session, opts, scenarioKey) {
 /** 按 prompt 的 message 选剧本（文本完全确定） */
 export function scriptFor(message) {
   if (typeof message !== "string") return { kind: "text" };
+  if (message.startsWith("/skill:")) return { kind: "skill" };
   if (message.startsWith("tools:")) return { kind: "tools" };
   if (message.startsWith("bash-fail:")) return { kind: "bash-fail" };
   if (message.startsWith("bash-truncated:")) return { kind: "bash-truncated" };
   if (message.startsWith("bash-stream:")) return { kind: "bash-stream" };
+  if (message.startsWith("bash-chain:")) return { kind: "bash-chain" };
+  if (message.startsWith("bash-heredoc:")) return { kind: "bash-heredoc" };
   if (message.startsWith("read:")) return { kind: "read" };
   if (message.startsWith("edit:")) return { kind: "edit" };
   if (message.startsWith("write:")) return { kind: "write" };
   if (message.startsWith("confirm:")) return { kind: "confirm" };
   if (message.startsWith("input:")) return { kind: "input" };
+  if (message.startsWith("select:")) return { kind: "select" };
+  if (message.startsWith("editor:")) return { kind: "editor" };
   if (message.startsWith("custom:")) return { kind: "custom" };
   if (message.startsWith("ask:")) return { kind: "ask" };
   if (message.startsWith("todos:")) return { kind: "todos" };
@@ -2058,12 +3823,120 @@ export function scriptFor(message) {
   if (message.startsWith("visualize:")) return { kind: "visualize" };
   if (message.startsWith("subagents:")) return { kind: "subagents" };
   if (message.startsWith("subagent-fail:")) return { kind: "subagent-fail" };
+  if (message.startsWith("dispatch:")) return { kind: "dispatch" };
+  if (message.startsWith("bg:")) return { kind: "bg" };
   if (message.startsWith("fail:")) return { kind: "fail" };
   if (message.startsWith("long:")) return { kind: "long" };
   if (message.startsWith("bulk:")) return { kind: "bulk" };
   if (message.startsWith("mermaid:")) return { kind: "mermaid" };
   if (message.startsWith("thinking:")) return { kind: "thinking" };
   return { kind: "text" };
+}
+
+// ── 上下文组成与 @ 文件建议（_zu/context/composition、_zu/files/suggest）────────
+
+/** 细类别 → 粗类别的固定投影（照 context/classify.ts 的 COARSE_OF） */
+const COMPOSITION_COARSE_OF = {
+  system_prompt: "system_prompt",
+  tool_prompt: "system_tools",
+  skills: "skills",
+  instructions: "other",
+  reminders: "other",
+  system_tool_schemas: "system_tools",
+  extension_tool_schemas: "system_tools",
+  mcp_tool_schemas: "mcp_tools",
+  compact_summary: "messages",
+  messages: "messages",
+};
+
+/** 粗类别的展示序（照 classify.ts 的 COARSE_ORDER） */
+const COMPOSITION_COARSE_ORDER = ["messages", "system_tools", "mcp_tools", "other", "skills", "system_prompt"];
+
+/**
+ * 上下文组成的脚本化夹具：细类别带下钻条目，粗投影按 COARSE_OF 汇总（比例按
+ * chars 口径），cache 给一个稳定的命中率。数值确定；measuredAt/revision 是
+ * 每次「现在测」的事实，不算内容。
+ */
+function scriptedComposition(session) {
+  const fine = [
+    { id: "system_prompt", items: [{ name: "preamble", tokens: 1200 }, { name: "rules", tokens: 700 }, { name: "docs", tokens: 500 }] },
+    { id: "tool_prompt", items: [{ name: "tools", tokens: 900 }] },
+    { id: "skills", items: [{ name: "scripted-skill", tokens: 400 }, { name: "surge", tokens: 320 }] },
+    { id: "instructions", items: [{ name: "AGENTS.md", tokens: 600 }] },
+    { id: "reminders", items: [{ name: "auto-compaction", tokens: 180 }] },
+    { id: "system_tool_schemas", items: [{ name: "bash", tokens: 620 }, { name: "read", tokens: 540 }, { name: "edit", tokens: 580 }, { name: "write", tokens: 460 }, { name: "grep", tokens: 340 }] },
+    { id: "extension_tool_schemas", items: [{ name: "todo_list", tokens: 380 }, { name: "visualize", tokens: 420 }] },
+    { id: "mcp_tool_schemas", items: [{ name: "mcp__github__create_issue", tokens: 300 }, { name: "mcp__sqlite__query", tokens: 260 }] },
+    { id: "messages", items: [{ name: "user", tokens: 6400 }, { name: "assistant", tokens: 8900 }, { name: "toolResult:bash", tokens: 3200 }, { name: "toolResult:read", tokens: 2400 }] },
+  ].map((category) => ({
+    ...category,
+    tokens: category.items.reduce((sum, item) => sum + item.tokens, 0),
+    chars: category.items.reduce((sum, item) => sum + item.tokens, 0) * 4,
+  }));
+  const coarseMap = new Map();
+  for (const category of fine) {
+    const coarseId = COMPOSITION_COARSE_OF[category.id];
+    const existing = coarseMap.get(coarseId) ?? { tokens: 0, chars: 0 };
+    existing.tokens += category.tokens;
+    existing.chars += category.chars;
+    coarseMap.set(coarseId, existing);
+  }
+  const coarse = COMPOSITION_COARSE_ORDER.filter((id) => coarseMap.has(id)).map((id) => ({ id, ...coarseMap.get(id) }));
+  const estimatedTokens = fine.reduce((sum, category) => sum + category.tokens, 0);
+  const contextWindow = session.model.contextWindow ?? 128_000;
+  return {
+    enabled: true,
+    revision: session.compositionRevision,
+    phase: "request",
+    measuredAt: Date.now(),
+    tokenMethod: "estimated",
+    model: { providerId: session.model.provider, modelId: session.model.id, contextWindow },
+    estimatedTokens,
+    providerInputTokens: 52_310,
+    providerContextTokens: 54_318,
+    freeTokens: Math.max(0, contextWindow - estimatedTokens),
+    categories: fine,
+    coarse,
+    cache: { hitRate: 0.86, read: 41_820, write: 6_790, input: 52_310 },
+    contextUsage: { tokens: estimatedTokens, contextWindow, percent: Math.round((estimatedTokens / contextWindow) * 1000) / 10, usageTokens: 52_310 },
+  };
+}
+
+/**
+ * @ 文件建议（_zu/files/suggest）：固定相对路径清单上的大小写不敏感子序列
+ * 匹配，排序照 files.ts 的分层（basename 命中 > 目录段命中 > 纯子序列，层内
+ * 先短后字典序）。清单枚举序即 GALLERY_SUGGEST_PATHS（已是字典序）。
+ */
+function scriptedFileSuggest(query, limit) {
+  const cap = typeof limit === "number" && Number.isFinite(limit) && limit > 0 ? Math.floor(limit) : 50;
+  const needle = String(query).toLowerCase();
+  // 空查询 = 枚举序（照 files.ts：不排序不匹配），cap 收口
+  if (!needle) return { paths: GALLERY_SUGGEST_PATHS.slice(0, cap), truncated: false };
+  const matched = GALLERY_SUGGEST_PATHS.filter((path) => {
+    let index = 0;
+    for (const ch of needle) {
+      index = path.toLowerCase().indexOf(ch, index);
+      if (index === -1) return false;
+      index += 1;
+    }
+    return true;
+  });
+  const basename = (path) => {
+    const slash = path.lastIndexOf("/");
+    return slash === -1 ? path : path.slice(slash + 1);
+  };
+  const rank = (path) => {
+    const lower = path.toLowerCase();
+    const base = basename(lower);
+    if (base.startsWith(needle)) return 0;
+    if (base.includes(needle)) return 1;
+    if (lower.slice(0, lower.length - base.length).includes(needle)) return 2;
+    return 3;
+  };
+  const paths = [...matched]
+    .sort((a, b) => rank(a) - rank(b) || a.length - b.length || (a < b ? -1 : a > b ? 1 : 0))
+    .slice(0, cap);
+  return { paths, truncated: false };
 }
 
 // ── 信纸分发 ───────────────────────────────────────────────────────
@@ -2078,6 +3951,7 @@ const IMPLEMENTED = new Set([
   "set_model",
   "set_thinking_level",
   "set_session_name",
+  "compact",
   "prompt",
   "steer",
   "follow_up",
@@ -2087,11 +3961,19 @@ const IMPLEMENTED = new Set([
   "_zu/ask/answer",
   "_zu/interrupt",
   "_zu/queue/rebuild",
+  "_zu/providers/list",
   "_zu/todos/list",
   "_zu/todos/write",
   "_zu/subagents/list",
   "_zu/subagents/dispatch",
   "_zu/subagents/abort",
+  "_zu/tasks/list",
+  "_zu/tasks/read",
+  "_zu/tasks/stop",
+  "_zu/context/composition",
+  "_zu/files/suggest",
+  "_zu/loadout/get",
+  "_zu/loadout/set",
 ]);
 
 function dispatchLetter(session, letter) {
@@ -2157,11 +4039,15 @@ async function handleCommand(session, command, commandId, type) {
       }
       // ── 模型与档位 ──
       case "get_available_models": {
-        session.outPayload(successResponse(commandId, type, { models: SCRIPTED_MODELS }));
+        session.outPayload(successResponse(commandId, type, { models: session.models }));
+        return;
+      }
+      case "_zu/providers/list": {
+        session.outPayload(successResponse(commandId, type, { providers: session.providers }));
         return;
       }
       case "set_model": {
-        const model = SCRIPTED_MODELS.find((m) => m.provider === command.provider && m.id === command.modelId);
+        const model = session.models.find((m) => m.provider === command.provider && m.id === command.modelId);
         if (!model) {
           session.outPayload(errorResponse(commandId, type, `unknown model ${command.provider}/${command.modelId}`));
           return;
@@ -2191,14 +4077,21 @@ async function handleCommand(session, command, commandId, type) {
       // ── 对话 ──
       case "prompt": {
         // 应答时机与真实 runtime 一致：受理时就回，带 disposition，不等整轮结束
+        // 用户敲了自己的下一句：每个停车提问以 supersede 哨兵结算（对照真实
+        // runtime——每条受理的 prompt 都先 supersedeAll，这条消息接管本轮）。
+        // 停车提问不理会 abort 旗标，不先结算它，排队的新消息就要等到有人作答
+        session.supersedeAsks();
         if (session.streaming) {
-          // 流式期间受理：入队（streamingBehavior 决定队列），应答 queued
+          // 流式期间受理：入队（streamingBehavior 决定队列），应答 queued。
+          // 上一轮因上面的结算落定后，排队的新消息才开跑
           session.enqueue(command.streamingBehavior === "steer" ? "steer" : "followUp", command.message);
           session.outPayload(successResponse(commandId, type, { disposition: "queued" }));
           return;
         }
         // 标题窗口在受理前开（对照真实 runtime：onPrompt 先于 session.prompt）
         if (scriptFor(command.message).kind === "title") session.noteFirstPrompt(command.message);
+        // 首条 prompt 受理即 loadout 定稿（issue_21）：成败都翻旗，此后 set 拒绝
+        session.finalizeLoadout();
         session.outPayload(successResponse(commandId, type, { disposition: "started" }));
         void runScript(session, command.message, command.images ?? []);
         return;
@@ -2209,6 +4102,34 @@ async function handleCommand(session, command, commandId, type) {
           return;
         }
         session.outPayload(successResponse(commandId, type));
+        return;
+      }
+      case "compact": {
+        // 压缩：摘要条目落账（entry_appended 是页面的唯一清信号，与真实
+        // session.compact 同序——compaction_start → 条目 → compaction_end），
+        // 应答带 CompactionResult 形状（summary/firstKeptEntryId/tokensBefore）。
+        // 空会话按 SDK 的拒绝回失败；可重复压缩（再折一刀，保留尾段）。
+        const keptCount = 4;
+        const messages = session.entries.filter((entry) => entry.type === "message");
+        if (messages.length === 0) {
+          session.outPayload(errorResponse(commandId, type, "nothing to compact: session has no messages"));
+          return;
+        }
+        session.outEvent({ type: "compaction_start", reason: "manual" });
+        const keepFrom = Math.max(0, session.entries.length - keptCount);
+        const firstKeptEntryId = session.entries[keepFrom].id;
+        const tokensBefore = Math.ceil(utf8ByteLength(JSON.stringify(session.entries)) / 4);
+        const keptBytes = utf8ByteLength(JSON.stringify(session.entries.slice(keepFrom)));
+        const summary =
+          `已把前 ${keepFrom} 条折叠成摘要，保留最近 ${session.entries.length - keepFrom} 条原文。` +
+          (typeof command.customInstructions === "string" && command.customInstructions.trim()
+            ? `（自定义指令：${command.customInstructions.trim()}）`
+            : "");
+        const entry = session.appendEntry({ type: "compaction", summary, firstKeptEntryId, tokensBefore });
+        session.outEvent({ type: "entry_appended", entry });
+        const result = { summary, firstKeptEntryId, tokensBefore, estimatedTokensAfter: Math.ceil(keptBytes / 4) };
+        session.outEvent({ type: "compaction_end", reason: "manual", result, aborted: false, willRetry: false });
+        session.outPayload(successResponse(commandId, type, result));
         return;
       }
       case "steer": {
@@ -2223,9 +4144,13 @@ async function handleCommand(session, command, commandId, type) {
         return;
       }
       case "abort": {
-        // 立即应答；在跑的剧本在下个步骤间隙观察到旗标后以 aborted 收尾
+        // 立即应答；在跑的剧本在下个步骤间隙观察到旗标后以 aborted 收尾。
+        // 停车的提问不在这里结算——照真后端（runtime.ts 的 abort 只调
+        // session.abort()，不碰信箱；ask 的 execute 故意忽略 abort）：被中断的
+        // 一轮让提问保持待答，之后的答案仍经 live 投递落地。要让它退休走
+        // `_zu/interrupt`（supersede）或关会话（dispose）
         session.abortRequested = true;
-        // 挂起的界面请求若正等着，按取消结算，让剧本走取消分支收束
+        // 挂起的界面请求若正等着，按取消结算（真后端的界面请求绑 abort signal）
         for (const resolve of session.uiResolvers.values()) resolve({ type: "extension_ui_response", cancelled: true });
         session.outPayload(successResponse(commandId, type));
         return;
@@ -2250,17 +4175,27 @@ async function handleCommand(session, command, commandId, type) {
         return;
       }
       case "_zu/interrupt": {
-        // 原子接管：abort 在跑的剧本 → 等落定 → 起新 run。与真实 runtime 的
-        // abort（内部 waitForIdle）→ prompt 同序。
+        // 原子接管：结算停车提问 → abort 在跑的剧本 → 等落定 → 起新 run。与真实
+        // runtime 的 runInterrupt 同序（supersedeAll → abort → park → prompt）。
+        // 第一步不能省：ask 的正文不理会 abort 旗标（见 askBody），不先结算它，
+        // 下面「等落定」只能等到超时。
         const message = typeof command.message === "string" ? command.message : "";
         if (!message.trim()) {
           session.outPayload(errorResponse(commandId, type, "message is required"));
           return;
         }
+        session.supersedeAsks();
         session.abortRequested = true;
         for (const resolve of session.uiResolvers.values()) resolve({ type: "extension_ui_response", cancelled: true });
-        const deadline = Date.now() + 5000;
+        const deadline = Date.now() + interruptIdleTimeoutMs();
         while (session.streaming && Date.now() < deadline) await sleep(10);
+        if (session.streaming || session.closed) {
+          // 上一轮迟迟不落定：不回 started——runScript 见 streaming 会直接返回，
+          // 那个 started 什么都不启动，页面却以为新的一轮起来了。照真后端
+          // 「interrupt 未被受理」的失败应答
+          session.outPayload(errorResponse(commandId, type, "interrupt 未被受理"));
+          return;
+        }
         session.outPayload(successResponse(commandId, type, { disposition: "started" }));
         void runScript(session, message, command.images ?? []);
         return;
@@ -2282,7 +4217,21 @@ async function handleCommand(session, command, commandId, type) {
         return;
       }
       case "_zu/todos/write": {
-        // 面板的唯一写通道：成功回写后的计划，失败的 error 是 core 的原因码
+        // 面板的唯一写通道：成功回写后的计划，失败的 error 是 core 的原因码。
+        // runId 定向（照 runtime.ts 同名 case）：非空 runId = 写一个在飞运行
+        // 自己的计划（活检/世代比对/只收 add 归 subagentPlanAppend）；缺省走
+        // captain 的计划，与旧行为一致。
+        const runId = typeof command.runId === "string" ? command.runId : "";
+        if (runId) {
+          const execution = typeof command.execution === "string" && command.execution ? command.execution : undefined;
+          const appended = session.subagentPlanAppend(runId, command.op, execution);
+          if (!appended.ok) {
+            session.outPayload(errorResponse(commandId, type, appended.error));
+            return;
+          }
+          session.outPayload(successResponse(commandId, type, { plan: appended.plan }));
+          return;
+        }
         const written = session.todosWrite(command.op);
         if (!written.ok) {
           session.outPayload(errorResponse(commandId, type, written.reason));
@@ -2291,17 +4240,64 @@ async function handleCommand(session, command, commandId, type) {
         session.outPayload(successResponse(commandId, type, { plan: written.plan }));
         return;
       }
+      case "_zu/tasks/list": {
+        session.outPayload(successResponse(commandId, type, { tasks: session.bgList() }));
+        return;
+      }
+      case "_zu/tasks/read": {
+        // 页面预览的拉取道：原始字节、base64（照 runtime.ts 的同名 case）
+        const taskId = typeof command.taskId === "string" ? command.taskId : "";
+        const offset = typeof command.offset === "number" && Number.isInteger(command.offset) && command.offset >= 0 ? command.offset : Number.NaN;
+        if (!taskId || !Number.isInteger(offset)) {
+          session.outPayload(errorResponse(commandId, type, "taskId and a non-negative integer offset are required"));
+          return;
+        }
+        const maxBytes = typeof command.maxBytes === "number" && Number.isFinite(command.maxBytes) ? command.maxBytes : undefined;
+        const chunk = session.bgReadChunk(taskId, offset, maxBytes);
+        if (!chunk) {
+          session.outPayload(errorResponse(commandId, type, `unknown task: ${taskId}`));
+          return;
+        }
+        session.outPayload(successResponse(commandId, type, chunk));
+        return;
+      }
+      case "_zu/tasks/stop": {
+        const taskId = typeof command.taskId === "string" ? command.taskId : "";
+        if (!taskId) {
+          session.outPayload(errorResponse(commandId, type, "taskId is required"));
+          return;
+        }
+        const task = session.bgStop(taskId);
+        if (!task) {
+          session.outPayload(errorResponse(commandId, type, `unknown task: ${taskId}`));
+          return;
+        }
+        session.outPayload(successResponse(commandId, type, { task }));
+        return;
+      }
       case "_zu/subagents/list": {
         // 投影面：先结算待落定的中止，再现算能力位（Q45：execution 来自记录，stopControl 不落记录）
         session.outPayload(successResponse(commandId, type, { runs: session.subagentListRuns() }));
         return;
       }
       case "_zu/subagents/dispatch": {
-        // 面板的手动派发：与真实 runtime 一样只受理 agent+task（wait 页面不用）
+        // 面板的手动派发：与真实 runtime 一样受理 agent+task（wait 页面不用）。
+        // model/thinking 是本次派发的覆写（真后端只作用于这一个运行；假后端
+        // 没有子会话，覆写无处消费）：校验与 loadout override 同词表同原话，
+        // 坏值不受理、不起运行；模型还得在本会话的模型目录里（照 set_model）。
         const agent = typeof command.agent === "string" ? command.agent : "";
         const task = typeof command.task === "string" ? command.task : "";
         if (!agent || !task) {
           session.outPayload(errorResponse(commandId, type, "agent and task are required"));
+          return;
+        }
+        const overrideError = scriptedOverrideFieldError(command.model, command.thinking);
+        if (overrideError) {
+          session.outPayload(errorResponse(commandId, type, overrideError));
+          return;
+        }
+        if (command.model !== undefined && !session.models.some((m) => `${m.provider}/${m.id}` === command.model)) {
+          session.outPayload(errorResponse(commandId, type, `override 模型 "${String(command.model)}" 不在模型目录里`));
           return;
         }
         session.outPayload(successResponse(commandId, type, { run: session.subagentDispatch(agent, task) }));
@@ -2328,6 +4324,39 @@ async function handleCommand(session, command, commandId, type) {
           return;
         }
         session.outPayload(successResponse(commandId, type, { runId, status: aborted.run.status }));
+        return;
+      }
+      case "_zu/context/composition": {
+        // existing-only 的 enabled:false 分支在本后端不存在（会话必在内存）；
+        // 修订号每次单调递增，消费方按它丢旧
+        session.compositionRevision += 1;
+        session.outPayload(successResponse(commandId, type, scriptedComposition(session)));
+        return;
+      }
+      case "_zu/files/suggest": {
+        // composer @ 文件补全：cwd 不入参（路由自带），查询与上限形状不对按缺省走
+        const query = typeof command.query === "string" ? command.query : "";
+        const limit = typeof command.limit === "number" && Number.isFinite(command.limit) && command.limit > 0 ? Math.floor(command.limit) : undefined;
+        session.outPayload(successResponse(commandId, type, scriptedFileSuggest(query, limit)));
+        return;
+      }
+      case "_zu/loadout/get": {
+        session.outPayload(successResponse(commandId, type, session.loadoutProjection()));
+        return;
+      }
+      case "_zu/loadout/set": {
+        // 已定稿整条拒绝（文案照 runtime.ts 的同名 case）；其余按六面折叠应用，
+        // 成功回更新后的投影（页面的编辑权威就是这条应答）
+        if (!session.loadoutEditable) {
+          session.outPayload(errorResponse(commandId, type, "loadout 已定稿（首条消息已发送）：初始化只读，再改请新开会话"));
+          return;
+        }
+        const applied = session.loadoutApply(command);
+        if (!applied.ok) {
+          session.outPayload(errorResponse(commandId, type, applied.error));
+          return;
+        }
+        session.outPayload(successResponse(commandId, type, session.loadoutProjection()));
         return;
       }
       default: {
@@ -2675,37 +4704,66 @@ function handleControl(emitLine, letter, sessions, mirrors) {
         return;
       }
       sessions.set(id, new ScriptedSession(id, cwd, emitLine));
+      // loadoutFinal：样板页的富转录会话是既成事实的对话（首条消息早已受理），
+      // 装载按定稿给——否则那条会话永远停在「首条消息前可编辑」。缺省不带这个
+      // 开关时语义照旧：首条 prompt 受理才定稿
+      if (request.loadoutFinal === true) sessions.get(id).finalizeLoadout();
       // 附着进度（协议 §4.2）：与真实 harness 同语义——每个会话独立装载，新建
       // 与重开一律 models + resources 两阶段先于 open 应答；载荷确定性（耗时用
-      // 固定值，与自检桩一致），SC 组可断言加载屏播报与横幅的内容
+      // 固定值，与自检桩一致），SC 组可断言加载屏播报与横幅的内容。样板会话
+      // （gallery）按目录给三新面（tools/mcps/subagents）与多条诊断，非样板
+      // 会话的载荷逐字节保持原样（C++ 自检断言它）
+      const gallery = isGallerySession(id);
       emitLine(PROCESS_ROUTE, JSON.stringify({
         op: "progress",
         id,
         phase: "models",
         elapsedMs: 1,
-        providers: ["scripted"],
-        models: 3,
+        providers: gallery ? GALLERY_PROVIDERS.map((provider) => provider.id) : ["scripted"],
+        models: gallery ? GALLERY_MODELS.length : 3,
       }));
       emitLine(PROCESS_ROUTE, JSON.stringify({
         op: "progress",
         id,
         phase: "resources",
         elapsedMs: 2,
-        contextFiles: [`${cwd}/AGENTS.md`],
+        contextFiles: gallery ? [`${cwd}/AGENTS.md`, `${cwd}/pi-app/AGENTS.md`] : [`${cwd}/AGENTS.md`],
         // 技能名单：alpha/beta 是既有断言面；bulk-fill-* 是撑高横幅的填充
         // （SC19 高横幅死带回归的确定性前提：header inset 必须超过虚拟化
         // overscan 8 行的覆盖，死带才会露出），自检组不关心具体名单
         skills: ["alpha", "beta", ...Array.from({ length: 120 }, (_, i) => `bulk-fill-skill-${i}`)],
         // 一条带出处的技能警告：横幅的警告段要能答「是哪个技能」（User）
-        skillWarnings: [
-          {
-            path: `${cwd}/.agents/skills/surge/SKILL.md`,
-            message: "name contains invalid characters (must be lowercase a-z, 0-9, hyphens only)",
-          },
-        ],
+        skillWarnings: gallery
+          ? [
+              {
+                path: `${cwd}/.agents/skills/surge/SKILL.md`,
+                message: "name contains invalid characters (must be lowercase a-z, 0-9, hyphens only)",
+              },
+              {
+                path: `${cwd}/.agents/skills/commit-lint/SKILL.md`,
+                message: "frontmatter missing field: description",
+              },
+            ]
+          : [
+              {
+                path: `${cwd}/.agents/skills/surge/SKILL.md`,
+                message: "name contains invalid characters (must be lowercase a-z, 0-9, hyphens only)",
+              },
+            ],
         extensions: ["scripted-echo"],
-        extensionErrors: [],
+        // 扩展诊断：样板页给两条（横幅与装载清单的红字），非样板保持空
+        extensionErrors: gallery
+          ? ["extension /tmp/scripted-extensions/export-session.ts failed to load: SyntaxError: unexpected token"]
+          : [],
         trusted: true,
+        // 装载六面的三新面（contracts ResourcesBootData，issue_21；旧宿主缺省）
+        ...(gallery
+          ? {
+              tools: ["read", "edit", "write", "bash", "grep", "find", "ls", "todo_add", "todo_update", "todo_list", "ask_user_question", "visualize"],
+              mcps: ["github", "sqlite"],
+              subagents: ["scout", "worker", "planner"],
+            }
+          : {}),
       }));
       emitLine(PROCESS_ROUTE, JSON.stringify({ op: "open", id, ok: true }));
       return;
@@ -2746,7 +4804,7 @@ function handleControl(emitLine, letter, sessions, mirrors) {
         op: "status", id, ok: true,
         running, turnRunning: running, bashRunning: false, compacting: false,
         pendingUICount: existing ? existing.pendingUI.size : 0,
-        pendingAskCount: 0, subagentRunning: false,
+        pendingAskCount: existing ? existing.asks.size : 0, subagentRunning: false,
         ...(running ? { summary: "脚本化一轮在跑" } : {}),
       }));
       return;
@@ -2795,7 +4853,7 @@ export function createHarness(emitLine) {
     }
     if (id === DEFAULT_SESSION_ID) {
       // 默认会话的 cwd 已知（进程工作目录），允许自动附着
-      const created = new ScriptedSession(id, process.cwd(), emitLine);
+      const created = new ScriptedSession(id, defaultCwd(), emitLine);
       sessions.set(id, created);
       dispatchLetter(created, paper);
       return;
@@ -2856,7 +4914,10 @@ function main() {
   log(`就绪，pid: ${process.pid}，delay: ${scriptDelayMs()}ms`);
 }
 
-// 直接运行才进主流程；被测试 import 时只导出常量与纯函数
-const invokedDirectly =
-  process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href;
-if (invokedDirectly) main();
+// 直接运行才进主流程；被 import 时只导出常量与纯函数（浏览器里没有 process，
+// 永不进主流程——样板页在进程内直接用 createHarness）。node:url 是 node 专属，
+// 按需动态取：静态 import 会让这份文件在浏览器里连求值都过不去
+if (typeof process !== "undefined" && process.argv[1] !== undefined) {
+  const { pathToFileURL } = await import("node:url");
+  if (import.meta.url === pathToFileURL(process.argv[1]).href) main();
+}

@@ -1,12 +1,22 @@
-import { StrictMode } from "react";
+/**
+ * pi-app 的入口：语言读一次、接 Markdown 宿主、挂会话页。
+ *
+ * 页面不依赖路由——桥才是地址（会话 id 与只读形态都读桥），所以没有路由库。
+ * 宿主装载页面用的 URL 形状不变（#/containers/<容器 id>/pi-sessions/<会话 id>，
+ * 只读页签 /containers/<容器 id>/subsessions/<船长 id>/<运行 id> 或 /subsessions/…），
+ * 对页面只是定位式：哪条形状装进来的都是同一张会话页。
+ *
+ * 不包 StrictMode（设计规格 §4）：Base UI 1.9 在开发模式的双重挂载下会把对话框
+ * 的嵌套计数算错，Esc 随之失效。
+ */
 import { createRoot } from "react-dom/client";
-import { HashRouter, Route, Routes } from "react-router";
-import { configureMarkdownHost, primeHighlighter } from "@steer/markdown";
-import { PiSessionPage } from "./app";
+import { configureMarkdownHost, primeHighlighter } from "@/components/markdown";
+import { PiSessionPage } from "@/session/page/session-page";
 import { openLink } from "./bridge/open-link";
 import { dark } from "./store/sessions";
 import { followSystemLocale } from "./ui/i18n";
-import "./app.css";
+import "@/styles/globals.css";
+import "@/styles/base.css";
 
 // 语言读一次系统设置；运行中不跟随（话不在指针下变语言）
 followSystemLocale();
@@ -19,21 +29,4 @@ configureMarkdownHost({
 // shiki 高亮器在后台装；就绪前代码块先落普通 <pre>，就绪后组件自动重渲染
 primeHighlighter();
 
-// hash 路由：页面经 qrc 装载，path 路由没有文件系统可依靠。
-// 会话页在功能上不依赖路由参数（桥才是地址），路由只是给宿主留的定位方式。
-createRoot(document.getElementById("root")!).render(
-  <StrictMode>
-    <HashRouter>
-      <Routes>
-        <Route path="/containers/:containerId/pi-sessions/:sessionId" element={<PiSessionPage />} />
-        {/* 子代理只读页签（kind subsession）的路由形状：宿主侧 pageUrl 走两段
-            （/containers/<cid>/subsessions/<captainId>/<runId>，无容器时退回
-            /subsessions/<captainId>/<runId>）；与上面同口径——页面功能不依赖路由
-            参数（桥才是地址，只读形态读桥的 readOnly），这两条只是给宿主的定位式 */}
-        <Route path="/containers/:containerId/subsessions/:captainId/:runId" element={<PiSessionPage />} />
-        <Route path="/subsessions/:captainId/:runId" element={<PiSessionPage />} />
-        <Route path="*" element={<PiSessionPage />} />
-      </Routes>
-    </HashRouter>
-  </StrictMode>,
-);
+createRoot(document.getElementById("root")!).render(<PiSessionPage />);

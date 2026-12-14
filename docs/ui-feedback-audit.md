@@ -1,5 +1,13 @@
 # 全 app 点击反馈与 hover 揭示布局契约审计清单
 
+> **历史文档（pi-app v1 基线）。** 这份审计的对象是 pi-app v1 的界面文件与 `ui/theme.css`，
+> 它们已随 v2 重写删除；文中的 pi-app 路径、CSS 规则与回归测试
+> `pi-app/src/ui/feedback-audit.test.tsx` 不复存在。契约条文（§1）本身不过时，v2 的
+> 界面件按 shadcn/ui 的 hover / active / focus-visible 变体落实同一套要求。QML 部分与
+> `tests/qml/tst_ClickFeedback.qml` 仍然有效。
+>
+> 以下为 v1 期原文。
+
 > 验收回执：issues-1208 issue_3「全 app 按钮/控件点击反馈通盘复查」＋
 > issues-1207 issue_6 残留「hover 揭示控件布局契约全量自查」。
 > 审计基线：main @ f6c819b；审计方式：系统化枚举（pi-app 全部 `onPress`/`onClick`

@@ -1,0 +1,20 @@
+/* 应用文档的地基：页面等于 sheet 的尺寸——高度链锁到视口，文档级滚动关掉（滚动只
+ * 属于页面里的列表）。绝对定位的弹层溢出视口时会把文档撑出双向滚动条，所以 body
+ * 必须 overflow:hidden；弹层自己做碰撞避让（Base UI）。
+ *
+ * 只给应用文档用（生产入口与样板页的 dev/live.html）；gallery.html 自己是一张可
+ * 滚动的长页，不引入这一份。 */
+html,
+body,
+#root {
+  height: 100%;
+}
+/* 页面根自己也是一列 flex：会话页（flex-1 min-h-0）要靠它拿到确定的高度，
+   高度链才锁得到转录列表——否则列表按内容撑高，输入道被挤出视口 */
+#root {
+  display: flex;
+  flex-direction: column;
+}
+body {
+  overflow: hidden;
+}

@@ -42,8 +42,10 @@ import { suggestFiles } from "./files";
 import {
   SessionLoadoutState,
   captureLoadoutCatalog,
+  captureMcpCatalog,
   emptyLoadoutCatalog,
   modelLevelsOf,
+  validateSubagentOverrideFields,
   type LoadoutCatalog,
 } from "./loadout";
 import type { BootProgressReporter, SessionRuntime } from "./mux";
@@ -58,6 +60,12 @@ import {
   type SubagentNoteSink,
 } from "./subagents";
 import { askExtensionEntry, type AskExtensionHost } from "./extensions/ask";
+import {
+  backgroundTaskManagerFor,
+  backgroundTasksExtension,
+  type BackgroundTaskManager,
+  type BackgroundTaskNoteSink,
+} from "./bgtasks";
 import { abortClassificationExtension } from "./extensions/abort-classification";
 import { quoteProjectionExtension } from "./extensions/quote-projection";
 import { artifactsExtension, ARTIFACTS_RULE } from "./extensions/artifacts";
@@ -398,6 +406,18 @@ export interface SubagentsSurface {
 }
 
 /**
+ * 后台任务的会话面：`_zu/tasks/list|read|stop` 命令。管理器按**会话 id**经
+ * `backgroundTaskManagerFor` 的进程内注册表建键，生命周期长于 runtime——
+ * 休眠/关闭与 loadout 定稿重建（扩展实例重载）都拿到同一个实例，任务与
+ * 模型侧读游标不丢；runtime.dispose 只解绑投递口（事件攒到重附着再冲刷）。
+ * 后台任务**不计入**忙判定（sleepable/liveState/status 全不看它）——会话
+ * 可以带着在跑的任务休眠，这是本能力的目的之一；与 Q36 的子代理语义相反。
+ */
+export interface TasksSurface {
+  manager: BackgroundTaskManager;
+}
+
+/**
  * 标题写面构造（attach 与 loadout 重建共用）：关掉 title 扩展时不调用。
  * 权威从会话条目恢复；写入口优先扩展 appendEntry（才发 entry_appended），
  * 镜像原生 sessionName。complete 读会话当前模型（重建后指向新会话）。
@@ -524,6 +544,7 @@ export class PiSessionRuntime implements SessionRuntime {
   private answers?: AnswerRegistry;
   private todos: TodosSurface;
   private readonly subagents?: SubagentsSurface;
+  private readonly tasks?: TasksSurface;
   private queue?: QueueSurface;
   private title?: SessionTitleSurface;
   private readonly context: ContextCompositionTracker;
@@ -590,6 +611,7 @@ export class PiSessionRuntime implements SessionRuntime {
     queue?: QueueSurface,
     title?: SessionTitleSurface,
     context?: ContextCompositionTracker,
+    tasks?: TasksSurface,
   ) {
     this.id = options.id;
     this.cwd = options.cwd;
@@ -603,6 +625,7 @@ export class PiSessionRuntime implements SessionRuntime {
     this.stateDir = zuStateDir(options.agentDir ?? getAgentDir());
     this.todos = todos ?? todosSurfaceFor(session, options, this.stateDir, true);
     this.subagents = subagents;
+    this.tasks = tasks;
     this.queue = queue;
     // 无写面 = title 扩展被关（或测试直构）：自动命名整体不在，改名回落原生
     this.title = title;
@@ -699,6 +722,11 @@ export class PiSessionRuntime implements SessionRuntime {
       const askBridge: AskExtensionHost = { current: null, appendEntry: null };
       const queueHost: QueueExtensionHost = { current: null };
       const titleBridge: TitleExtensionHost = { appendEntry: null };
+      // 后台任务的管理器按会话 id 从进程内注册表取：runtime 休眠重附着与
+      // loadout 定稿重建都拿到同一个实例（任务与读游标跨它们存活）；条目与
+      // 完成通知的投递口由扩展工厂装载时绑定，runtime.dispose 解绑。
+      const bgNotes: BackgroundTaskNoteSink = { appendEntry: null, sendMessage: null };
+      const tasksManager = backgroundTaskManagerFor(options.id, stateDir, options.log);
       // 上下文组成追踪器先于装配建出：context 扩展工厂在资源装配期就要挂
       // 事件钩子；runtime 构造时接同一个实例
       const contextTracker = new ContextCompositionTracker();
@@ -745,6 +773,7 @@ export class PiSessionRuntime implements SessionRuntime {
         // 换成引用材料块＋批注语义说明，持久化与 UI 历史不动
         quoteProjectionExtension(),
         dispatchExtension(subagentManager, options.id, () => sessionRef.session?.isIdle ?? true, subagentNotes),
+        backgroundTasksExtension(tasksManager, bgNotes, options.cwd),
         ...composed.factories,
         ...(options.extensionFactories ?? []),
       ];
@@ -866,6 +895,7 @@ export class PiSessionRuntime implements SessionRuntime {
         queueSurface,
         title,
         contextTracker,
+        { manager: tasksManager },
       );
       runtime.modelMemoryLive = modelMemoryLive;
       // loadout（issue_21）：桥/引用注入实例（首条 prompt 重建会话时换绑用），
@@ -931,7 +961,8 @@ export class PiSessionRuntime implements SessionRuntime {
    * 会话面（存储根与引导端口），测 `_zu/todos/*` 与反向引导；`subagents`
    * 可注入子代理管理器，测 `_zu/subagents/*` 与空闲判定；`queue` 可注入引导
    * 账本，测 `_zu/queue/rebuild` 与 `_zu/interrupt`；`context` 可注入上下文
-   * 组成追踪器，测 `_zu/context/composition` 的快照/预演切换。
+   * 组成追踪器，测 `_zu/context/composition` 的快照/预演切换；`tasks` 可注入
+   * 后台任务管理器，测 `_zu/tasks/*` 与「任务不计入忙」。
    */
   static fromSession(
     session: AgentSession,
@@ -943,9 +974,10 @@ export class PiSessionRuntime implements SessionRuntime {
     queue?: QueueSurface,
     title?: SessionTitleSurface,
     context?: ContextCompositionTracker,
+    tasks?: TasksSurface,
   ): PiSessionRuntime {
     const resolvedServices = services ?? ({ agentDir: options.agentDir ?? getAgentDir() } as AgentSessionServices);
-    return new PiSessionRuntime(resolvedServices, session, options, undefined, answers, todos, subagents, queue, title, context);
+    return new PiSessionRuntime(resolvedServices, session, options, undefined, answers, todos, subagents, queue, title, context, tasks);
   }
 
   // ── 活动状态分量（终止谓词）：sleepable 由它们组合，行为与拆分前一致 ──
@@ -979,6 +1011,9 @@ export class PiSessionRuntime implements SessionRuntime {
       // Q36：主会话空闲但子代理还在跑时不算空闲——休眠/回收不能误杀
       !this.subagentRunning
     );
+    // 后台 bash 任务（this.tasks）刻意**不**进这个判定：会话可以带着在跑的
+    // 任务休眠（本能力的目的之一），与 Q36 的子代理语义相反。任务随进程
+    // 退出被杀（bgtasks.ts 文件头），休眠不停它。
   }
 
   /**
@@ -1143,6 +1178,10 @@ export class PiSessionRuntime implements SessionRuntime {
     this.todos.steer.clear();
     // 在途标题 sidecar 随会话中止：写回 CAS 之前先查 disposed。
     this.title?.dispose();
+    // 后台任务的投递口解绑（已经没有会话可投递）：任务继续跑（见
+    // TasksSurface——任务比 runtime 活得长），攒下的事件在重附着的工厂
+    // 重新绑定时冲刷。任务本体只在进程退出路径被杀（mux.disposeAll）。
+    this.tasks?.manager.unbindDelivery();
     // 子代理级联：活运行标记 interrupted 并释放子会话；内存里的运行随
     // 会话一起消失，落定的仍在 index.json 与转录文件里。
     this.subagents?.manager.dispose();
@@ -1475,11 +1514,12 @@ export class PiSessionRuntime implements SessionRuntime {
 
   /**
    * `_zu/*` 命令：ask 的提问信箱（协议 §4.3）、todos 的计划面板与子代理的
-   * 名册/转录/手动派发/中止、composer 的 `@` 文件建议。ask 的推送不在这里——
-   * 问题以 `zu.ask` 自定义条目经原生 `entry_appended` 到页面（Q35）；todos
-   * 的推送同样走原生事件：用户编辑经 `zu.plan.note` 消息进入对话并唤醒模型。
-   * 子代理的名册刷新经 `zu.dispatch`/`zu.delivery` 条目（appendEntry →
-   * entry_appended），完成消息本身是一条进入对话的 custom message。
+   * 名册/转录/手动派发/中止、composer 的 `@` 文件建议、模型目录的 provider
+   * 显示名。ask 的推送不在这里——问题以 `zu.ask` 自定义条目经原生
+   * `entry_appended` 到页面（Q35）；todos 的推送同样走原生事件：用户编辑经
+   * `zu.plan.note` 消息进入对话并唤醒模型。子代理的名册刷新经
+   * `zu.dispatch`/`zu.delivery` 条目（appendEntry → entry_appended），完成
+   * 消息本身是一条进入对话的 custom message。
    */
   private async dispatchZu(
     type: string,
@@ -1509,6 +1549,18 @@ export class PiSessionRuntime implements SessionRuntime {
         this.reply(commandId, type, delivered);
         return;
       }
+      case "_zu/providers/list": {
+        // 显示名由模型运行时合成（内置目录名、models.json 自定义或覆盖时写的
+        // name；没写就是 id），与 get_available_models 的 provider id 同源。
+        // 不按凭据过滤：哪些可选由目录定，页面按 id 对上取名字。Pi 原生的
+        // get_available_models 只带 id，显示名不在信纸里，所以走扩展层。
+        this.reply(commandId, type, {
+          providers: this.services.modelRuntime
+            .getProviders()
+            .map(({ id, name }) => ({ id, name })),
+        });
+        return;
+      }
       case "_zu/todos/list": {
         this.reply(commandId, type, {
           enabled: this.todos.enabled,
@@ -1520,6 +1572,25 @@ export class PiSessionRuntime implements SessionRuntime {
         // 面板是这条命令的唯一调用方：每次成功写入都是一次用户编辑，除
         // 写入文件外还要反向引导模型（工具启用时）。失败时把 core 的原因码
         // 直接作为 error 回——与工具错误共用同一套词汇。
+        // runId 定向（非空字符串 = 目标在飞子代理）：活检、世代比对、只收
+        // add、写子会话的计划文件并 steer 子会话——事实全在管理器
+        // appendToRunPlan，这里只解析线形状与转发。缺省（或空/非字符串）走
+        // captain 自己的计划，与旧行为逐字节相同。
+        const runId = typeof command.runId === "string" ? command.runId : "";
+        if (runId) {
+          if (!this.subagents) {
+            this.reply(commandId, type, "subagents unavailable", false);
+            return;
+          }
+          const execution = typeof command.execution === "string" && command.execution ? command.execution : undefined;
+          const result = await this.subagents.manager.appendToRunPlan(runId, command.op, execution);
+          if (!result.ok) {
+            this.reply(commandId, type, result.error, false);
+            return;
+          }
+          this.reply(commandId, type, { plan: result.plan });
+          return;
+        }
         const root = todosRoot(this.todos.stateDir);
         const before = readPlan(this.id, root);
         const result = applyTodoOp(this.id, root, command.op);
@@ -1559,7 +1630,9 @@ export class PiSessionRuntime implements SessionRuntime {
       }
       case "_zu/subagents/dispatch": {
         // 面板的手动派发：与模型的 `dispatch` 工具走同一个管理器，落定后
-        // 照常进主会话的下一个可交付点。
+        // 照常进主会话的下一个可交付点。model/thinking 是本次派发的覆写
+        // （只作用于这一个运行，不进本对话 override）：校验与 loadout
+        // override 同词表，坏值不受理、不起运行。
         if (!this.subagents) {
           this.reply(commandId, type, "subagents unavailable", false);
           return;
@@ -1570,8 +1643,29 @@ export class PiSessionRuntime implements SessionRuntime {
           this.reply(commandId, type, "agent and task are required", false);
           return;
         }
+        const overrideError = validateSubagentOverrideFields(command.model, command.thinking);
+        if (overrideError) {
+          this.reply(commandId, type, overrideError, false);
+          return;
+        }
+        // 格式对了还得是目录里的：runner 对认不出的模型名静默回落主会话模型
+        // （subagents.ts 建子会话处的 `?? model`），用户点的却是另一个模型。
+        // 照 set_model 的口径拒收；错误原话脚本后端逐字照。走到这里 model
+        // 要么缺席要么是带 `/` 的字符串（上面的校验已挡掉其余形状）
+        const dispatchModel = typeof command.model === "string" ? command.model : undefined;
+        if (dispatchModel !== undefined && !this.modelInCatalog(dispatchModel)) {
+          this.reply(commandId, type, `override 模型 "${dispatchModel}" 不在模型目录里`, false);
+          return;
+        }
+        const override: SubagentLoadoutOverride | undefined =
+          dispatchModel === undefined && command.thinking === undefined
+            ? undefined
+            : {
+                ...(dispatchModel !== undefined ? { model: dispatchModel } : {}),
+                ...(command.thinking !== undefined ? { thinking: command.thinking as string } : {}),
+              };
         try {
-          const run = this.subagents.manager.spawn(this.id, agent, task);
+          const run = this.subagents.manager.spawn(this.id, agent, task, override);
           if (command.wait === true) {
             const settled = await this.subagents.manager.wait(run.runId);
             this.subagents.manager.claim([run.runId]);
@@ -1691,9 +1785,9 @@ export class PiSessionRuntime implements SessionRuntime {
           }
           if (faceParsed.edit) edit.subagents = faceParsed.edit;
         }
-        // MCP 工具目录活读（review 修复）：planMcpName 的双粒度校验吃当前
-        // getAllTools 的 mcp__ 工具（捕捉期底稿恒空，晚注册的工具由此可编辑）
-        this.loadoutState.refreshMcpTools(this.session.getAllTools().map((tool) => tool.name));
+        // MCP 目录活读：planMcpName 的双粒度校验吃当前 getAllTools 的 mcp__ 工具
+        // （捕捉期底稿恒空，晚注册的工具与 server 由此可编辑）
+        this.refreshLoadoutMcp();
         const result = this.loadoutState.apply({ ...edit, ...(overrides !== undefined ? { subagents: { ...edit.subagents, overrides } } : {}) });
         if (!result.ok) {
           this.reply(commandId, type, result.error, false);
@@ -1702,6 +1796,58 @@ export class PiSessionRuntime implements SessionRuntime {
         // override 直达 manager：spawn 期消费（本对话 override > 定义 > captain 默认）
         if (overrides) this.subagents?.manager.applyAgentOverrides(overrides);
         this.reply(commandId, type, this.loadoutProjection());
+        return;
+      }
+      case "_zu/tasks/list": {
+        // 页面的任务清单：最近的在前。与模型的 task_output/task_stop 同一个
+        // 管理器（按会话 id 的进程内注册表），面板看到的就是模型看到的。
+        if (!this.tasks) {
+          this.reply(commandId, type, "tasks unavailable", false);
+          return;
+        }
+        this.reply(commandId, type, { tasks: this.tasks.manager.list() });
+        return;
+      }
+      case "_zu/tasks/read": {
+        // 页面预览的固定间隔拉取：原始字节、base64 应答（多字节字符被偏移
+        // 切断也不坏）。拉不推：控制面与会话事件共用一条管道，逐块推输出
+        // 是洪水；read 刻意便宜（单次一个文件区间读）。
+        if (!this.tasks) {
+          this.reply(commandId, type, "tasks unavailable", false);
+          return;
+        }
+        const readTaskId = typeof command.taskId === "string" ? command.taskId : "";
+        const offset = typeof command.offset === "number" ? command.offset : Number.NaN;
+        if (!readTaskId || !Number.isInteger(offset) || offset < 0) {
+          this.reply(commandId, type, "taskId and a non-negative integer offset are required", false);
+          return;
+        }
+        const readMax =
+          typeof command.maxBytes === "number" && Number.isFinite(command.maxBytes) ? command.maxBytes : undefined;
+        const chunk = this.tasks.manager.readChunk(readTaskId, offset, readMax);
+        if (!chunk) {
+          this.reply(commandId, type, `unknown task: ${readTaskId}`, false);
+          return;
+        }
+        this.reply(commandId, type, chunk);
+        return;
+      }
+      case "_zu/tasks/stop": {
+        if (!this.tasks) {
+          this.reply(commandId, type, "tasks unavailable", false);
+          return;
+        }
+        const stopTaskId = typeof command.taskId === "string" ? command.taskId : "";
+        if (!stopTaskId) {
+          this.reply(commandId, type, "taskId is required", false);
+          return;
+        }
+        const stopped = this.tasks.manager.stop(stopTaskId);
+        if (!stopped) {
+          this.reply(commandId, type, `unknown task: ${stopTaskId}`, false);
+          return;
+        }
+        this.reply(commandId, type, { task: this.tasks.manager.task(stopTaskId) ?? stopped });
         return;
       }
       default:
@@ -1873,6 +2019,18 @@ export class PiSessionRuntime implements SessionRuntime {
   }
 
   /**
+   * `provider/id` 在不在模型目录里（set_model 同口径的 getModel：注册表查得到
+   * 就算在，凭据可用性另算——不可用会在运行里以请求失败浮出来）。services
+   * 缺省的装配（fromSession 不带 services）没有 modelRuntime，无从核对，按在处理。
+   */
+  private modelInCatalog(fullId: string): boolean {
+    const runtime = this.services.modelRuntime;
+    if (!runtime) return true;
+    const slash = fullId.indexOf("/");
+    return runtime.getModel(fullId.slice(0, slash), fullId.slice(slash + 1)) !== undefined;
+  }
+
+  /**
    * 会话是否已落盘：sessionFile 属性在新建时就指向预定路径，但 Pi 到首条
    * user/assistant 消息才真写文件——存在性才是「SDK 持久化已接管」的事实。
    */
@@ -1891,10 +2049,26 @@ export class PiSessionRuntime implements SessionRuntime {
     return !this.loadoutFinalized && !this.sessionPersisted();
   }
 
+  /**
+   * MCP 目录活读：server 名单与来源取「捕捉值 ∪ 当前扩展登记表」——扩展在
+   * session_start 或更晚才 `pi.registerMcpServer` 的 server 由此进目录（开关
+   * 与工具粒度才够得着）；per-server 工具分组用当前会话的活工具表重算。
+   */
+  private refreshLoadoutMcp(): void {
+    this.loadoutState.refreshMcp(
+      captureMcpCatalog({
+        loaded: this.services.resourceLoader.getExtensions(),
+        agentDir: this.services.agentDir,
+        cwd: this.cwd,
+        projectTrusted: this.loadoutTrusted,
+      }),
+      this.session.getAllTools().map((tool) => tool.name),
+    );
+  }
+
   private loadoutProjection(): SessionLoadout {
-    // MCP 工具目录活读（review 修复）：捕捉早于 bindExtensions，底稿的
-    // mcpTools 恒空——投影前用活工具表重算（晚注册的 mcp__ 工具进树/双粒度）
-    this.loadoutState.refreshMcpTools(this.session.getAllTools().map((tool) => tool.name));
+    // MCP 目录活读（见 refreshLoadoutMcp）
+    this.refreshLoadoutMcp();
     const projection = this.loadoutState.projection(this.loadoutEditable());
     // per-model thinking 档随面返回（popover effort 选项来源，User 定稿：不硬编码七档）
     projection.faces.subagents.levels = modelLevelsOf(this.services.modelRuntime.getAvailableSnapshot());

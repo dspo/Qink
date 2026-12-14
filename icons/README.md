@@ -1,7 +1,7 @@
 # @steer/icons
 
 语义图标唯一声明点：`src/registry.ts`（name → box + stroke/fill 的 SVG path d）
-单源供给两端——
+单源供给 QML 壳与 codespace-app——
 
 | 消费面 | 形态 |
 |---|---|
@@ -13,7 +13,8 @@
 
 ## 几何正典（用户裁决）
 
-- pi-app 系：chat、terminal、branch、search、folder、file、copy。
+- pi-app 系：chat、terminal、branch、search、folder、file、copy（pi-app v1 期的
+  消费面；v2 起改用 lucide-react，这一组不再有 pi-app 消费方）。
 - QML 系：close、code、tree、alert、stop、globe、reload、commit、archive、
   more、sidebar、sort、caret-down、caret-right、chevron-left、chevron-right、
   pulse、pi、check、plus、minus（diff 保留 QML 加减线几何）。
@@ -24,10 +25,11 @@
 - 新增：circle、circle-slash、arrow-up、arrow-down（镜像）、chevron-up；
   send 为 arrow-up 别名。
 - 单侧独有全部注册：sparkles/claude/codex/copilot/expand（QML 系）、
-  pencil/bolt/steer/chevrons-down/chevrons-up/lock（pi 系）。
+  pencil/bolt/steer/chevrons-down/chevrons-up/lock（pi 系，同上，现无 Web 消费方）。
 
 stroke 宽度以 20 盒 1.5 为基准随盒换算（24 盒发射 1.8），任意渲染尺寸下
-光学粗细一致。pi-app 的 glyphs.tsx 本阶段不动，迁移由后续工程接线。
+光学粗细一致。pi-app v2 的图标是 `lucide-react`（ISC，整库依赖，台账在
+pi-app/README.md），不取本包。
 
 ## transpiler（src/path.ts）
 

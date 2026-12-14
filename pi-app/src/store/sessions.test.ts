@@ -31,6 +31,7 @@ import {
   subagentAbortPending,
   pendingUi,
   pendingAnswerCount,
+  providerNameOf,
   queueMessage,
   removeEntry,
   planCurrentItem,
@@ -59,10 +60,10 @@ import {
   writeTodo,
   type SessionView,
 } from "./sessions";
-import { deliveredSubagentRuns, transcriptRows } from "./transcript";
+import { deliveredSubagentRuns, transcriptRows, type ModelChangeEntry } from "./transcript";
 import { composerFor, setOpenSection } from "./composer";
 import { askJumpSeq } from "./ask-drafts";
-import type { SelectionCommentItem } from "./selection-comments";
+import { appendSelectionComment, selectionCommentsFor, type SelectionCommentItem } from "./selection-comments";
 
 const SESSION = "11111111-2222-3333-4444-555555555555";
 
@@ -166,9 +167,11 @@ describe("快照加载与当前分支", () => {
     const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
     bindBridge(bridge);
     // 启动顺序：模型目录排最前（应答按序回来，目录先于 loaded 翻转落进
-    // store，composer 挂载时已在，首点 picker 零等待），快照两连发跟后
+    // store，composer 挂载时已在，首点 picker 零等待），provider 的显示名紧随
+    // 目录（同样先于快照落定），快照两连发跟后
     expect(bridge.sent.map((line) => JSON.parse(line).type)).toEqual([
       "get_available_models",
+      "_zu/providers/list",
       "get_state",
       "get_entries",
     ]);
@@ -190,6 +193,40 @@ describe("快照加载与当前分支", () => {
     const rows = transcriptRows(view.transcript);
     expect(rows.map((row) => row.kind)).toEqual(["user", "assistant"]);
     expect((rows[0] as { kind: string; text: string }).text).toBe("问题");
+  });
+
+  test("换模型后重取条目快照：转录落出模型切换分隔行；这次重取不剪批注（issues-1209 #3）", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    bindBridge(bridge);
+    const root = messageEntry("user", "问题", null);
+    const reply = messageEntry("assistant", [{ type: "text", text: "答复" }], root.id);
+    await loadSnapshot(bridge, [root, reply], reply.id);
+    // 批注锚在一条快照里还没有的实时行上（流式定稿行）：换模型的重取不删行，
+    // 不能把它当失锚剪掉——剪除只属于 rewind/retry/分支切换
+    appendSelectionComment(SESSION, { messageId: "assistant:live-only", text: "在途行上的批注" });
+    expect(transcriptRows(viewFor(SESSION)!.transcript).map((row) => row.kind)).toEqual(["user", "assistant"]);
+
+    // 后端在 set_model 里落了 model_change 条目；线上没有切换事件，靠重取快照拿到
+    const change = {
+      type: "model_change",
+      id: "entry_mc",
+      parentId: reply.id,
+      timestamp: new Date(messageTs + 500).toISOString(),
+      provider: "anthropic",
+      modelId: "claude-y",
+    };
+    const choosing = chooseSessionModel(SESSION, "anthropic", "claude-y");
+    respond(bridge, "set_model", { ...STATE_DATA.model, id: "claude-y" });
+    expect(await choosing).toBe(true);
+    // 切换成功即发出一次 get_entries（启动快照那回之外的第二回）
+    expect(bridge.sent.filter((line) => JSON.parse(line).type === "get_entries")).toHaveLength(2);
+    respond(bridge, "get_entries", { entries: [root, reply, change], leafId: change.id });
+    await tick();
+    const rows = transcriptRows(viewFor(SESSION)!.transcript);
+    // 新模型还没回复：分隔行排在转录末尾
+    expect(rows.map((row) => row.kind)).toEqual(["user", "assistant", "model"]);
+    expect((rows[2] as ModelChangeEntry).modelId).toBe("claude-y");
+    expect(selectionCommentsFor(SESSION).map((entry) => entry.text)).toEqual(["在途行上的批注"]);
   });
 
   test("分支岔路时只渲染根到 leafId 的路径", async () => {
@@ -237,9 +274,10 @@ describe("快照命令的超时（后端活着但不回应答）", () => {
     expect(view.sessionState).toBe("interrupted");
     expect(view.error).toContain("无应答");
     // 超时路径不拉档位与命令清单（它们等快照成功后才发）；模型目录是绑定即发的
-    // 预取且排最前，不依赖快照
+    // 预取且排最前，不依赖快照（provider 显示名紧随其后）
     expect(bridge.sent.map((line) => JSON.parse(line).type)).toEqual([
       "get_available_models",
+      "_zu/providers/list",
       "get_state",
       "get_entries",
     ]);
@@ -1015,9 +1053,10 @@ describe("斜杠命令清单（get_commands）", () => {
     const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
     bindBridge(bridge);
     // 启动顺序：命令清单快照应答之前不发（此前清单从未被拉过，斜杠候选只剩
-    // 本地三条）；模型目录预取排最前
+    // 本地三条）；模型目录预取排最前，provider 显示名紧随
     expect(bridge.sent.map((line) => JSON.parse(line).type)).toEqual([
       "get_available_models",
+      "_zu/providers/list",
       "get_state",
       "get_entries",
     ]);
@@ -1052,6 +1091,34 @@ describe("桥的 dark 属性", () => {
 });
 
 describe("模型选择器", () => {
+  const MODEL = (provider: string, id: string, name: string) => ({
+    id,
+    name,
+    api: "openai-completions",
+    provider,
+    baseUrl: "",
+    input: ["text"],
+    cost: {},
+    contextWindow: 128000,
+    maxTokens: 4096,
+    reasoning: false,
+  });
+  const PROVIDER_NAMES = [
+    { id: "anthropic", name: "Anthropic" },
+    { id: "acme", name: "Acme 自建" },
+    { id: "plain", name: "plain" },
+  ];
+  const outline = (id = SESSION) =>
+    (sessionModels.value[id]?.data?.providers ?? []).map((provider) => `${provider.id}→${provider.name}`);
+  const CATALOG = [MODEL("anthropic", "claude-x", "Claude X"), MODEL("acme", "acme-one", "Acme One"), MODEL("plain", "p1", "P1")];
+
+  /** 回注一条失败应答给 bridge 上最早发出的指定命令 */
+  function fail(bridge: FakeSessionBridge, commandType: string, error: string): void {
+    const line = bridge.sent.findLast((candidate) => JSON.parse(candidate).type === commandType);
+    if (!line) throw new Error(`桥上没有发出过 ${commandType}`);
+    bridge.pushLine(JSON.stringify({ id: JSON.parse(line).id, type: "response", command: commandType, success: false, error }));
+  }
+
   test("get_available_models 按提供方分组，状态机走 loading → ready", async () => {
     const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
     bindBridge(bridge);
@@ -1070,6 +1137,128 @@ describe("模型选择器", () => {
     expect(models.data?.providers.map((provider) => provider.id)).toEqual(["anthropic", "openai"]);
     expect(models.data?.current?.id).toBe("claude-x");
     expect(models.data?.thinkingLevel).toBe("medium");
+  });
+
+  test("provider 行：第一行显示名、第二行 id（显示名已在时建组直接用上）", async () => {
+    // Pi 原生的 get_available_models 只带 provider id；显示名走 _zu/providers/list
+    // （内置目录名、models.json 的 name；没写 name 的自定义 provider 就是 id）
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    bindBridge(bridge);
+    await loadSnapshot(bridge, [], null);
+    // 目录排最前，显示名紧随（启动顺序，见 bindBridge）；应答按发送序回来
+    expect(bridge.sent.slice(0, 2).map((line) => JSON.parse(line).type)).toEqual(["get_available_models", "_zu/providers/list"]);
+    respond(bridge, "_zu/providers/list", { providers: PROVIDER_NAMES });
+    respond(bridge, "get_available_models", { models: CATALOG });
+    await tick();
+    expect(sessionModels.value[SESSION]!.status).toBe("ready");
+    expect(outline()).toEqual(["anthropic→Anthropic", "acme→Acme 自建", "plain→plain"]);
+    expect(providerNameOf("anthropic")).toBe("Anthropic");
+    // 清单里没有的 provider 取不到名字：回 id，不编
+    expect(providerNameOf("deepseek")).toBe("deepseek");
+  });
+
+  test("目录先落定、显示名后到：行上先按 id 画，名字到了翻过来（换新值发布，订阅方重读）", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    bindBridge(bridge);
+    await loadSnapshot(bridge, [], null);
+    const loading = loadSessionModels();
+    respond(bridge, "get_available_models", { models: CATALOG });
+    await loading;
+    // 显示名还没到：第一行暂按 id——不是把 id 当名字，是名字在路上
+    expect(outline()).toEqual(["anthropic→anthropic", "acme→acme", "plain→plain"]);
+    const before = sessionModels.value;
+    respond(bridge, "_zu/providers/list", { providers: PROVIDER_NAMES });
+    await tick();
+    expect(sessionModels.value).not.toBe(before);
+    expect(outline()).toEqual(["anthropic→Anthropic", "acme→Acme 自建", "plain→plain"]);
+    // 目录里的模型原样保留：翻的只是分组上的名字
+    expect(sessionModels.value[SESSION]!.data?.providers.map((group) => group.models.map((model) => model.id))).toEqual([
+      ["claude-x"],
+      ["acme-one"],
+      ["p1"],
+    ]);
+  });
+
+  test("显示名拿不到（后端拒绝 / 形状不对）：目录照常就绪，行上按 id 画；重拉目录时再试", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    bindBridge(bridge);
+    await loadSnapshot(bridge, [], null);
+    const first = loadSessionModels();
+    respond(bridge, "get_available_models", { models: CATALOG });
+    await first;
+    fail(bridge, "_zu/providers/list", "unknown command: _zu/providers/list");
+    await tick();
+    expect(sessionModels.value[SESSION]!.status).toBe("ready");
+    expect(outline()).toEqual(["anthropic→anthropic", "acme→acme", "plain→plain"]);
+
+    // 重拉（force）：显示名一并重发；这次形状不对仍按 id 画
+    const retry = loadSessionModels(SESSION, true);
+    respond(bridge, "_zu/providers/list", { nope: 1 });
+    respond(bridge, "get_available_models", { models: CATALOG });
+    await retry;
+    await tick();
+    expect(outline()).toEqual(["anthropic→anthropic", "acme→acme", "plain→plain"]);
+
+    // 再重拉：拿到了
+    const third = loadSessionModels(SESSION, true);
+    respond(bridge, "_zu/providers/list", { providers: PROVIDER_NAMES });
+    respond(bridge, "get_available_models", { models: CATALOG });
+    await third;
+    await tick();
+    expect(outline()).toEqual(["anthropic→Anthropic", "acme→Acme 自建", "plain→plain"]);
+  });
+
+  test("目录可复用而显示名在途：两条都不重发；应答到了照翻", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    bindBridge(bridge);
+    await loadSnapshot(bridge, [], null);
+    const first = loadSessionModels();
+    respond(bridge, "get_available_models", { models: CATALOG });
+    await first;
+    const sent = bridge.sent.length;
+    await loadSessionModels();
+    expect(bridge.sent).toHaveLength(sent);
+    respond(bridge, "_zu/providers/list", { providers: PROVIDER_NAMES });
+    await tick();
+    expect(outline()).toEqual(["anthropic→Anthropic", "acme→Acme 自建", "plain→plain"]);
+  });
+
+  test("目录可复用而显示名上一次没拿到：只补发显示名，不重拉目录", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    bindBridge(bridge);
+    await loadSnapshot(bridge, [], null);
+    const first = loadSessionModels();
+    respond(bridge, "get_available_models", { models: CATALOG });
+    await first;
+    fail(bridge, "_zu/providers/list", "后端一时没答上");
+    await tick();
+    const catalogSent = bridge.sent.filter((line) => JSON.parse(line).type === "get_available_models").length;
+    await loadSessionModels();
+    expect(bridge.sent.filter((line) => JSON.parse(line).type === "get_available_models")).toHaveLength(catalogSent);
+    expect(bridge.sent.filter((line) => JSON.parse(line).type === "_zu/providers/list")).toHaveLength(2);
+    respond(bridge, "_zu/providers/list", { providers: PROVIDER_NAMES });
+    await tick();
+    expect(outline()).toEqual(["anthropic→Anthropic", "acme→Acme 自建", "plain→plain"]);
+  });
+
+  test("换绑：旧桥悬着的显示名请求不挡新桥；旧桥晚到的应答作废", async () => {
+    // unbind 不作废旧 client 的未决命令——旧桥的应答永不到，在途位按 client 认
+    const stale = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    bindBridge(stale);
+    const OTHER = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+    const bridge = new FakeSessionBridge(OTHER, "/tmp/workdir");
+    bindBridge(bridge);
+    expect(bridge.sent.slice(0, 2).map((line) => JSON.parse(line).type)).toEqual(["get_available_models", "_zu/providers/list"]);
+    respond(bridge, "get_available_models", { models: CATALOG });
+    respond(bridge, "_zu/providers/list", { providers: PROVIDER_NAMES });
+    await tick();
+    expect(outline(OTHER)).toEqual(["anthropic→Anthropic", "acme→Acme 自建", "plain→plain"]);
+
+    // 旧桥这时候才回话：不是当前绑定问的，不落
+    respond(stale, "_zu/providers/list", { providers: [{ id: "anthropic", name: "旧桥的说法" }] });
+    await tick();
+    expect(outline(OTHER)).toEqual(["anthropic→Anthropic", "acme→Acme 自建", "plain→plain"]);
+    expect(providerNameOf("anthropic")).toBe("Anthropic");
   });
 });
 
@@ -2470,5 +2659,147 @@ describe("子代理交付收敛（zu.subagent.completion）", () => {
     expect(deliveredSubagentRuns(custom({ runs: "nope" }) as never)).toBeUndefined();
     expect(deliveredSubagentRuns(custom({ runs: ["run-a"] }, "zu.ask") as never)).toBeUndefined();
     expect(deliveredSubagentRuns(custom({ runs: ["run-a", "run-b"] }) as never)).toEqual(["run-a", "run-b"]);
+  });
+
+  test("unbind 撤下未到点的重拉：换绑后旧会话的计时器不在新桥上发名册请求", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    await bindWithRuns(bridge);
+    // 交付 message_end 一到即乐观置 collected；权威重拉排在一拍之后
+    bridge.pushLine(deliveryLine(["run-a"]));
+    expect(subagentsFor(SESSION)!.runs.every((run) => run.collected)).toBe(true);
+    // 那一拍到来之前桥被拆下（换绑/卸载）
+    unbind();
+    // 换绑另一场会话：旧计时器若还活着，会在这座新桥上发 _zu/subagents/list
+    const OTHER = "99999999-8888-7777-6666-555555555555";
+    const next = new FakeSessionBridge(OTHER, "/tmp/workdir");
+    bindBridge(next);
+    await tick();
+    await tick();
+    // 新桥上只有启动序列的四连发；快照未应答，装载期的名册预取还没轮到
+    expect(next.sent.map((line) => JSON.parse(line).type)).toEqual([
+      "get_available_models",
+      "_zu/providers/list",
+      "get_state",
+      "get_entries",
+    ]);
+  });
+});
+
+describe("引导对账的已知边角：同文多条（reconcileSteer 按全文认领）", () => {
+  test("两条同文引导、后端注入最老一条：退休错位（留下的是已注入的较早那条），但行数与退场时机不变、话不丢", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    bindBridge(bridge);
+    await loadSnapshot(bridge, [], null);
+    bridge.pushLine(JSON.stringify({ type: "agent_start" })); // 进入 streaming：引导落暂存
+    steerMessage("同一段话");
+    steerMessage("同一段话");
+    expect(stagingFor(SESSION).entries.map((entry) => entry.steerAck)).toEqual([false, false]);
+    // 后端两条都收录
+    bridge.pushLine(JSON.stringify({ type: "queue_update", steering: ["同一段话", "同一段话"], followUp: [] }));
+    expect(stagingFor(SESSION).entries.map((entry) => entry.steerAck)).toEqual([true, true]);
+
+    // 后端注入最老一条：队列里剩的是较新那条，但对账按暂存序认领——留下的
+    // 是较早（已注入）的那条，退休的是较晚（仍在队列）的那条。只换身份
+    const [older, newer] = stagingFor(SESSION).entries;
+    bridge.pushLine(JSON.stringify({ type: "queue_update", steering: ["同一段话"], followUp: [] }));
+    expect(stagingFor(SESSION).entries.map((entry) => entry.id)).toEqual([older.id]);
+    expect(newer.id).not.toBe(older.id);
+    // 行数仍与后端队列一致（一条待注入）；已注入的话本体经消息条目落转录，
+    // 不依赖暂存行的去留——话不丢
+    bridge.pushLine(
+      JSON.stringify({ type: "entry_appended", entry: messageEntry("user", "同一段话", null) }),
+    );
+    expect(transcriptRows(viewFor(SESSION)!.transcript).filter((row) => row.kind === "user")).toHaveLength(1);
+    expect(stagingFor(SESSION).entries).toHaveLength(1);
+
+    // 较新那条也被注入：队列清空，留下的行随即退休——退场时机与对齐无误时相同
+    bridge.pushLine(JSON.stringify({ type: "queue_update", steering: [], followUp: [] }));
+    expect(stagingFor(SESSION).entries).toHaveLength(0);
+  });
+});
+
+describe("skill 乐观行（§6：认领前后显示一致）", () => {
+  const SKILL_COMMANDS = [
+    {
+      name: "scripted",
+      description: "演示命令",
+      source: "prompt",
+      sourceInfo: { path: "inline:scripted", source: "inline", scope: "temporary", origin: "top-level" },
+    },
+    {
+      name: "skill:review",
+      description: "代码评审技能",
+      source: "skill",
+      sourceInfo: { path: "/home/x/.pi/skills/review/SKILL.md", source: "local", scope: "project", origin: "top-level" },
+    },
+  ];
+  const EXPANDED = `<skill name="review" location="/home/x/.pi/skills/review/SKILL.md">\nReferences are relative to /home/x/.pi/skills/review.\n\n先读 src/，再按步骤检查。\n</skill>\n\n修复登录页`;
+
+  async function boundWithCommands(bridge: FakeSessionBridge, commands: unknown[] = SKILL_COMMANDS): Promise<void> {
+    bindBridge(bridge);
+    await loadSnapshot(bridge, [], null);
+    respond(bridge, "get_commands", { commands });
+    await tick();
+  }
+
+  test("已知技能：乐观行 text 是参数、invocation 只有 name/args；线上 prompt 仍是原文", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    await boundWithCommands(bridge);
+    send("/skill:review 修复登录页");
+    const rows = transcriptRows(viewFor(SESSION)!.transcript);
+    expect(rows.length).toBe(1);
+    const row = rows[0] as { kind: string; text: string; invocation?: { name: string; args: string } };
+    expect(row.text).toBe("修复登录页");
+    expect(row.invocation).toEqual({ name: "review", args: "修复登录页" });
+    // 线上不掺假：SDK 要拿到原样命令才能展开
+    const prompt = JSON.parse(bridge.sent.findLast((line) => JSON.parse(line).type === "prompt")!);
+    expect(prompt.message).toBe("/skill:review 修复登录页");
+  });
+
+  test("已知技能无参数：乐观行 text 空串但 invocation 在", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    await boundWithCommands(bridge);
+    send("/skill:review");
+    const row = transcriptRows(viewFor(SESSION)!.transcript)[0] as { text: string; invocation?: { name: string; args: string } };
+    expect(row.text).toBe("");
+    expect(row.invocation).toEqual({ name: "review", args: "" });
+  });
+
+  test("清单里没有的技能名：乐观行按普通文本落（SDK 会原样透传）", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    await boundWithCommands(bridge);
+    send("/skill:nope 参数");
+    const row = transcriptRows(viewFor(SESSION)!.transcript)[0] as { text: string; invocation?: unknown };
+    expect(row.text).toBe("/skill:nope 参数");
+    expect(row.invocation).toBeUndefined();
+  });
+
+  test("清单缺席（get_commands 没应答）：同一命令也不猜", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    bindBridge(bridge);
+    await loadSnapshot(bridge, [], null);
+    send("/skill:review 修复登录页");
+    const row = transcriptRows(viewFor(SESSION)!.transcript)[0] as { text: string; invocation?: unknown };
+    expect(row.text).toBe("/skill:review 修复登录页");
+    expect(row.invocation).toBeUndefined();
+  });
+
+  test("落盘展开文本认领乐观行：一行、invocation 补齐 body/location", async () => {
+    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    await boundWithCommands(bridge);
+    send("/skill:review 修复登录页");
+    bridge.pushLine(JSON.stringify({ type: "message_end", message: { role: "user", content: EXPANDED, timestamp: 1000 } }));
+    const rows = transcriptRows(viewFor(SESSION)!.transcript);
+    expect(rows.length).toBe(1);
+    const row = rows[0] as { kind: string; id: string; text: string; invocation?: Record<string, string>; pi?: { settled?: boolean } };
+    expect(row.id).toBe("user:1000");
+    expect(row.pi?.settled).toBe(true);
+    expect(row.text).toBe("修复登录页");
+    expect(row.invocation).toEqual({
+      name: "review",
+      args: "修复登录页",
+      body: "先读 src/，再按步骤检查。",
+      location: "/home/x/.pi/skills/review/SKILL.md",
+    });
   });
 });

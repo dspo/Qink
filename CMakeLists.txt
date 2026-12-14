@@ -359,13 +359,14 @@ set_source_files_properties(${STEER_ICON_MACOS} PROPERTIES
 # provenance/license ledgers live in each family directory). Defined early:
 # qt_add_executable collects the OFL texts as bundle resources. License file
 # names carry the family prefix so flat distribution dirs never collide.
+# pi-app's web fonts are the exception: they are npm package assets
+# (@fontsource-variable), carried with their own license texts in the
+# pi-app-font-licenses section below.
 set(STEER_TERMINAL_FONT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/theme/assets/fonts/jetbrains-mono")
 set(STEER_GEIST_FONT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/theme/assets/fonts/geist")
-set(STEER_GEIST_MONO_FONT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/theme/assets/fonts/geist-mono")
 set_source_files_properties(
     "${STEER_TERMINAL_FONT_DIR}/JetBrainsMono-OFL.txt"
     "${STEER_GEIST_FONT_DIR}/Geist-OFL.txt"
-    "${STEER_GEIST_MONO_FONT_DIR}/GeistMono-OFL.txt"
     PROPERTIES MACOSX_PACKAGE_LOCATION "Resources")
 
 # ---- steer-terminal：集成终端静态库（复杂度隔离施工第四项）----
@@ -449,7 +450,6 @@ qt_add_executable(Steer
     # bundle Resources; qrc + Unix install cover the other forms)
     "${STEER_TERMINAL_FONT_DIR}/JetBrainsMono-OFL.txt"
     "${STEER_GEIST_FONT_DIR}/Geist-OFL.txt"
-    "${STEER_GEIST_MONO_FONT_DIR}/GeistMono-OFL.txt"
 )
 
 # Linux：可执行文件 build/Steer 与本模块默认输出目录 build/Steer/ 同路撞车
@@ -738,8 +738,8 @@ qt_add_shaders(Steer "terminal-render-shaders"
 
 # ---- pi-app 前端接线：前端产物是原生应用的构建输入 ----
 # 前端在仓库根 bun run build:pi-app 构建，产物 pi-app/dist/ 原样打进资源。
-# 增量用 stamp 文件：依赖集合（pi-app 源码与配置、contracts 源码、根清单与
-# 锁文件）没变就不重跑。rcc 打包经 add_dependencies 排在 stamp 之后——
+# 增量用 stamp 文件：依赖集合（pi-app 源码与配置、进 dist 的 workspace 源码、
+# 根清单与锁文件）没变就不重跑。rcc 打包经 add_dependencies 排在 stamp 之后——
 # 产物先建好再打包，顺序由目标级依赖保证（CMake 文档：顶层目标之间的
 # 依赖，cmake --build 先完成被依赖目标），不靠 configure 与构建的巧合次序。
 find_program(STEER_BUN_EXECUTABLE bun)
@@ -787,19 +787,20 @@ if(NOT STEER_PI_APP_FILES)
 endif()
 
 set(STEER_PI_APP_STAMP "${CMAKE_CURRENT_BINARY_DIR}/pi-app-build.stamp")
+# 进 dist 的 workspace 源码：pi-app 自身、线上契约（@steer/pi-contracts）、
+# CM6 内核（@steer/editor）、进程内桥（@steer/web-sdk）。字体来自 npm 包资产
+# （随根清单与锁文件），不再有随包的字体目录与令牌 css。
 file(GLOB_RECURSE STEER_PI_APP_INPUTS CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/pi-app/src/*"
     "${CMAKE_CURRENT_SOURCE_DIR}/contracts/src/*"
-    # Font assets and the generated token css reach dist through the app's
-    # css url()/@import — changes must retrigger the frontend build
-    "${CMAKE_CURRENT_SOURCE_DIR}/theme/assets/fonts/*"
+    "${CMAKE_CURRENT_SOURCE_DIR}/editor/src/*"
+    "${CMAKE_CURRENT_SOURCE_DIR}/framework/web-sdk/src/*"
 )
 list(APPEND STEER_PI_APP_INPUTS
     "${CMAKE_CURRENT_SOURCE_DIR}/pi-app/index.html"
     "${CMAKE_CURRENT_SOURCE_DIR}/pi-app/vite.config.ts"
     "${CMAKE_CURRENT_SOURCE_DIR}/pi-app/tsconfig.json"
     "${CMAKE_CURRENT_SOURCE_DIR}/pi-app/package.json"
-    "${CMAKE_CURRENT_SOURCE_DIR}/theme/theme.css"
     "${CMAKE_CURRENT_SOURCE_DIR}/package.json"
     "${CMAKE_CURRENT_SOURCE_DIR}/bun.lock"
 )
@@ -831,6 +832,25 @@ qt_add_resources(Steer "pi-app-page"
     PREFIX "/steer/pi-app"
     BASE "${STEER_PI_APP_DIST}"
     FILES ${STEER_PI_APP_FILES}
+)
+
+# pi-app 产物里带着 fontsource 的 Geist / Geist Mono web 字体（woff2）：OFL-1.1
+# 要求字体自带的版权声明与许可文本随字体分发。两份文本逐字节取自两个包的
+# LICENSE（台账与实证见 pi-app/licenses/README.md），照其余字体许可的三种分发
+# 形态携带：macOS 进 bundle Resources/licenses/、qrc 给其余形态、Unix 安装落
+# doc/steer/licenses。产物里的 KaTeX 字体的版权声明与原生数学字体的 OFL.txt
+# 抬头一致，那份文本随 math-fonts 资源段携带。
+set(STEER_PI_APP_GEIST_LICENSE "${CMAKE_CURRENT_SOURCE_DIR}/pi-app/licenses/Geist-Fontsource-OFL.txt")
+set(STEER_PI_APP_GEIST_MONO_LICENSE "${CMAKE_CURRENT_SOURCE_DIR}/pi-app/licenses/GeistMono-Fontsource-OFL.txt")
+if(APPLE)
+    set_source_files_properties(${STEER_PI_APP_GEIST_LICENSE} ${STEER_PI_APP_GEIST_MONO_LICENSE}
+        PROPERTIES MACOSX_PACKAGE_LOCATION "Resources/licenses")
+    target_sources(Steer PRIVATE ${STEER_PI_APP_GEIST_LICENSE} ${STEER_PI_APP_GEIST_MONO_LICENSE})
+endif()
+qt_add_resources(Steer "pi-app-font-licenses"
+    PREFIX "/steer/pi-app/licenses"
+    BASE "${CMAKE_CURRENT_SOURCE_DIR}/pi-app/licenses"
+    FILES ${STEER_PI_APP_GEIST_LICENSE} ${STEER_PI_APP_GEIST_MONO_LICENSE}
 )
 
 # ---- codespace-app 前端接线（镜像 pi-app）：产物打进 qrc，页面经进程内桥读 fs ----
@@ -985,18 +1005,14 @@ qt_add_resources(Steer "terminal-fonts"
     FILES ${STEER_TERMINAL_FONT_FILES}
 )
 
-# Geist / Geist Mono (web UI fonts) ship inside the web dist via css url();
-# only their OFL texts need native qrc seats so every distribution form
-# carries the license (Geist Mono serves the pi-app sheet mono divergence).
+# Geist (codespace web UI font) ships inside the web dist via css url();
+# only its OFL text needs a native qrc seat so every distribution form
+# carries the license. pi-app's Geist / Geist Mono come from fontsource and
+# are covered by pi-app-font-licenses above.
 qt_add_resources(Steer "geist-font-license"
     PREFIX "/steer/fonts/geist"
     BASE "${STEER_GEIST_FONT_DIR}"
     FILES "${STEER_GEIST_FONT_DIR}/Geist-OFL.txt"
-)
-qt_add_resources(Steer "geist-mono-font-license"
-    PREFIX "/steer/fonts/geist-mono"
-    BASE "${STEER_GEIST_MONO_FONT_DIR}"
-    FILES "${STEER_GEIST_MONO_FONT_DIR}/GeistMono-OFL.txt"
 )
 
 # ---- 数学内嵌字体（P2）：KaTeX 11 字面（OFL-1.1，TTF name 表实证）----
@@ -2119,13 +2135,15 @@ endif()
 # OFL-1.1 许可文本随字体分发（macOS 走上面的 bundle Resources；Unix 安装
 # 落共享文档目录。Windows 便携包打包时同样应随包携带本文件）。
 # KaTeX 数学字体同款义务：文本也在 qrc 内（math-fonts 资源段）随包携带。
-# JetBrains/Geist 许可带家族前缀名，flat 目录里不与 KaTeX 的 OFL.txt 撞名
+# JetBrains/Geist 许可带家族前缀名，flat 目录里不与 KaTeX 的 OFL.txt 撞名。
+# pi-app 的 fontsource Geist 两份另算（字体文件自带的版权行不同，见
+# pi-app/licenses/README.md），文件名以 Fontsource 区分。
 if(UNIX)
     install(FILES "${STEER_TERMINAL_FONT_DIR}/JetBrainsMono-OFL.txt"
         DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/steer/licenses)
     install(FILES "${STEER_GEIST_FONT_DIR}/Geist-OFL.txt"
         DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/steer/licenses)
-    install(FILES "${STEER_GEIST_MONO_FONT_DIR}/GeistMono-OFL.txt"
+    install(FILES ${STEER_PI_APP_GEIST_LICENSE} ${STEER_PI_APP_GEIST_MONO_LICENSE}
         DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/steer/licenses)
     install(FILES "${STEER_MATH_FONT_DIR}/OFL.txt"
         DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/steer/licenses)

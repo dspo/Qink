@@ -3,16 +3,20 @@
 # @steer/icons) means consumers carry no raw color/size literals. Exits 1 on
 # any violation; --report prints counts and exits 0 for migration windows.
 #
+# Scope: the QML shell and codespace-app. pi-app is exempt — its session page
+# carries its own design system (docs/pi-app-v2-design.md), so the web
+# categories below do not scan it.
+#
 # Categories:
 #   1. Raw hex in Steer/**/*.qml (whitelist: generated Theme.qml, TitleBar
 #      traffic-light trio — macOS window controls are platform colors).
 #   2. Glyph-like Unicode in any QML string literal — covers text: bindings
 #      and helper return values alike (typographic marks such as ⇥ ❝ ◇ are
 #      not in the set; comment lines are exempt).
-#   3. Arbitrary text-[Npx] font sizes in the web apps.
-#   4. Bare hex in the web apps (CSS custom-property declaration lines and
+#   3. Arbitrary text-[Npx] font sizes in codespace-app.
+#   4. Bare hex in codespace-app (CSS custom-property declaration lines and
 #      the file-icon domain ledger are exempt; tests are exempt).
-#   5. Numeric inline fontSize in the web apps (sizes come from type tokens).
+#   5. Numeric inline fontSize in codespace-app (sizes come from type tokens).
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
 LC_ALL=en_US.UTF-8
@@ -42,17 +46,17 @@ qml_hex=$(grep -rEn "$HEX" Steer --include='*.qml' 2>/dev/null \
 qml_glyphs=$(grep -rEn "(\"[^\"]*[$GLYPHS][^\"]*\"|'[^']*[$GLYPHS][^']*')" Steer --include='*.qml' 2>/dev/null \
     | grep -vE ':[0-9]+:[[:space:]]*(//|\*|/\*)' || true)
 
-web_sizes=$(grep -rEn 'text-\[[0-9.]+px\]' pi-app/src codespace-app/src 2>/dev/null \
+web_sizes=$(grep -rEn 'text-\[[0-9.]+px\]' codespace-app/src 2>/dev/null \
     | grep -vE '\.test\.(ts|tsx):' || true)
 
-web_hex=$(grep -rEn "$HEX" pi-app/src codespace-app/src \
+web_hex=$(grep -rEn "$HEX" codespace-app/src \
     --include='*.ts' --include='*.tsx' --include='*.css' 2>/dev/null \
     | grep -vE ':[0-9]+:[[:space:]]*--[a-zA-Z0-9_-]+:' \
     | grep -vE '^codespace-app/src/file-icon\.ts:' \
     | grep -vE '\.test\.(ts|tsx):' \
     | grep -vE ':[0-9]+:[[:space:]]*(//|\*|/\*)' || true)
 
-web_fontsize=$(grep -rEn 'fontSize: *[0-9]' pi-app/src codespace-app/src \
+web_fontsize=$(grep -rEn 'fontSize: *[0-9]' codespace-app/src \
     --include='*.ts' --include='*.tsx' 2>/dev/null \
     | grep -vE '\.test\.(ts|tsx):' || true)
 

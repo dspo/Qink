@@ -1137,6 +1137,115 @@ describe("execution generation", () => {
   });
 });
 
+/**
+ * per-dispatch 覆写（`_zu/subagents/dispatch` 的 model/thinking）：只作用于这一
+ * 次 spawn 的优先级链——本次覆写 > 本对话 override > frontmatter > captain
+ * 默认。链上前三级的断言照 runtime-loadout.test.ts 的同类写法（捕获传给
+ * runner 的有效定义），最后一级走真 runner 的接缝实证。
+ */
+describe("per-dispatch override", () => {
+  function capturingRunner(): { runner: SubagentRunner; inputs: SubagentRunnerInput[] } {
+    const inputs: SubagentRunnerInput[] = [];
+    return {
+      inputs,
+      runner: {
+        async run(input) {
+          inputs.push(input);
+          return { output: "done", aborted: false, sessionPath: join(tmpdir(), `${input.run.runId}.jsonl`) };
+        },
+      },
+    };
+  }
+
+  test("per-dispatch beats conversation override beats frontmatter; fields merge per name", async () => {
+    const root = workspace();
+    const agentsDir = join(root, "agent", "agents");
+    writeAgent(agentsDir, "loader.md", "name: loader\nmodel: def/def-model\nthinking: low\n", "load things");
+    const { runner, inputs } = capturingRunner();
+    const manager = new SubagentManager(spyHost(root).host, runner);
+
+    // 会话级 override 与本次覆写同时在场：本次赢，且按字段合并——只给 model
+    // 时 thinking 仍从会话级沿用，反之亦然。
+    manager.applyAgentOverrides({ loader: { model: "conv/conv-model", thinking: "medium" } });
+    const first = manager.spawn("cap-1", "loader", "one", { model: "per/per-model" });
+    await manager.wait(first.runId);
+    expect(inputs[0]!.definition.model).toBe("per/per-model");
+    expect(inputs[0]!.definition.thinking).toBe("medium");
+    const second = manager.spawn("cap-1", "loader", "two", { thinking: "high" });
+    await manager.wait(second.runId);
+    expect(inputs[1]!.definition.model).toBe("conv/conv-model");
+    expect(inputs[1]!.definition.thinking).toBe("high");
+
+    // 不带本次覆写：旧链原样（会话级 override > frontmatter）
+    const third = manager.spawn("cap-1", "loader", "three");
+    await manager.wait(third.runId);
+    expect(inputs[2]!.definition.model).toBe("conv/conv-model");
+    expect(inputs[2]!.definition.thinking).toBe("medium");
+
+    // 清掉会话级再不带本次覆写：frontmatter
+    manager.applyAgentOverrides({ loader: null });
+    const fourth = manager.spawn("cap-1", "loader", "four");
+    await manager.wait(fourth.runId);
+    expect(inputs[3]!.definition.model).toBe("def/def-model");
+    expect(inputs[3]!.definition.thinking).toBe("low");
+
+    // 本次覆写不进会话级 override map：下一次同名派发不带字段就照旧
+    const fifth = manager.spawn("cap-1", "loader", "five", { model: "per/per-model", thinking: "max" });
+    await manager.wait(fifth.runId);
+    const sixth = manager.spawn("cap-1", "loader", "six");
+    await manager.wait(sixth.runId);
+    expect(inputs[5]!.definition.model).toBe("def/def-model");
+    expect(inputs[5]!.definition.thinking).toBe("low");
+  });
+
+  test("captain default still applies below the chain (real runner seam)", async () => {
+    const root = workspace();
+    const captainModel = { provider: "cap-provider", id: "cap-model" };
+    const captainSession = {
+      sessionFile: "",
+      model: captainModel,
+      thinkingLevel: "medium",
+      modelRuntime: undefined,
+    };
+    const host = testHost(root, {
+      captainFor: (id) => ({
+        id,
+        path: join(root, "captain.jsonl"),
+        cwd: root,
+        session: captainSession as unknown as AgentSession,
+      }),
+    });
+    const captured: Array<Record<string, unknown>> = [];
+    const runner = createSubagentRunner({ agentDir: join(root, "agent") }, {
+      createServices: async () => ({ agentDir: join(root, "agent") }) as never,
+      createSession: async (options) => {
+        captured.push(options as unknown as Record<string, unknown>);
+        return {
+          session: {
+            state: { messages: [] },
+            prompt: async () => {},
+            subscribe: () => () => {},
+            dispose: () => {},
+          } as unknown as AgentSession,
+        };
+      },
+    });
+    const manager = new SubagentManager(host, runner);
+
+    // 本次覆写只给 thinking：模型仍走 captain 默认（定义与两级 override 都无 model）
+    const first = manager.spawn("cap-1", "worker", "one", { thinking: "high" });
+    await manager.wait(first.runId);
+    expect(captured[0]!.thinkingLevel).toBe("high");
+    expect(captured[0]!.model).toBe(captainModel);
+
+    // 什么都不覆写：captain 默认原样（省略字段 = 旧行为）
+    const second = manager.spawn("cap-1", "worker", "two");
+    await manager.wait(second.runId);
+    expect(captured[1]!.thinkingLevel).toBe("medium");
+    expect(captured[1]!.model).toBe(captainModel);
+  });
+});
+
 describe("turn cap", () => {
   test("a max_turns run is steered once at the cap and aborted on the next turn", async () => {
     const root = workspace();
@@ -1566,7 +1675,14 @@ describe("depth defence", () => {
     const root = workspace();
     const { runner, captured, serviceOptions } = capturingRunner({ agentDir: join(root, "agent") });
     await runner.run(runInput(root));
-    expect(captured[0]!.excludeTools).toEqual(["dispatch", "list_agents"]);
+    // 后台 bash 三工具同样排除：后台任务的归属是主会话（两级规则）。
+    expect(captured[0]!.excludeTools).toEqual([
+      "dispatch",
+      "list_agents",
+      "background_bash",
+      "task_output",
+      "task_stop",
+    ]);
     // 用户包仍全挡（noExtensions）；inline 带常开的 abort 分类守卫与批注
     // 投影守卫 + 选择性装载的 todos（issue_3 阶段 A2），其余 zu 扩展不进子会话。
     const loaderOptions = loaderOptionsOf(serviceOptions);
@@ -1592,7 +1708,8 @@ describe("depth defence", () => {
     writeFileSync(join(stateDir, "settings.json"), JSON.stringify({ disabledExtensions: ["todos"] }));
     const { runner, captured, serviceOptions } = capturingRunner({ agentDir: join(root, "agent"), stateDir });
     await runner.run(runInput(root));
-    expect(captured[0]!.excludeTools).toEqual(["dispatch", "list_agents"]);
+    // 后台 bash 三工具同样排除（任务归属主会话）
+    expect(captured[0]!.excludeTools).toEqual(["dispatch", "list_agents", "background_bash", "task_output", "task_stop"]);
     const loaderOptions = loaderOptionsOf(serviceOptions);
     expect(loaderOptions.noExtensions).toBe(true);
     expect(loaderOptions.extensionFactories).toHaveLength(2);

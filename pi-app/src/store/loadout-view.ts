@@ -1,7 +1,8 @@
 /**
- * loadout 明细的视图开合态：目录级 collapsedRows（每会话每面每节点）与分区级
- * sectionOpenStates（每会话每分区，横幅明细的警告段共用这一仓），连同读/写
- * 函数一起放在 store（状态与 read-modify-write 同址，组件只负责画）。
+ * loadout 明细的视图开合态：装载块整块的 blockOpenOverrides（每会话一条）、
+ * 目录级 collapsedRows（每会话每面每节点）与分区级 sectionOpenStates（每会话
+ * 每分区，警告段共用这一仓），连同读/写函数一起放在 store（状态与
+ * read-modify-write 同址，组件只负责画）。
  *
  * 纯 UI、不持久化，但按 pi 会话 id 建键活在模块级——List 的 header 会被窗口化，
  * 状态不能放行里。生命周期归 store：unbind / resetStore 一并清（resetStore 先走
@@ -24,6 +25,28 @@ export const collapsedRows = signal<Record<string, boolean>>({});
 /** 分区级开合位：每会话一张 { faceId | "warnings": open }，缺席随 editable 推导 */
 export const sectionOpenStates = signal<Record<string, Record<string, boolean>>>({});
 
+/**
+ * 装载块整块的开合覆写（装载块是对话开头的一块内容，见 session/loadout/
+ * loadout-block.tsx）：每会话一条，缺席随 editable——编辑态（首条消息前）缺省
+ * 展开，让人看得到、改得动；定稿态缺省收起成一行摘要。
+ */
+export const blockOpenOverrides = signal<Record<string, boolean>>({});
+
+/** 装载块的生效开合：显式选择优先，缺省随 editable */
+export function blockOpen(sessionId: string, editable: boolean): boolean {
+  return blockOpenOverrides.value[sessionId] ?? editable;
+}
+
+/** 落装载块的显式开合（调用方按「生效状态」决定要不要翻） */
+export function setBlockOpen(sessionId: string, open: boolean): void {
+  blockOpenOverrides.value = { ...blockOpenOverrides.value, [sessionId]: open };
+}
+
+/** 翻转装载块开合：对生效状态取反 */
+export function toggleBlockOpen(sessionId: string, editable: boolean): void {
+  setBlockOpen(sessionId, !blockOpen(sessionId, editable));
+}
+
 /** 分区的生效开合：显式记录优先，缺省随 editable */
 export function sectionOpen(sessionId: string, sectionKey: string, editable: boolean): boolean {
   return sectionOpenStates.value[sessionId]?.[sectionKey] ?? editable;
@@ -42,8 +65,9 @@ function rowKey(sessionId: string, face: string, nodeId: string): string {
 }
 
 /**
- * 目录行的生效折叠：显式覆写优先，缺省由调用方给（根展开一级，更深收起——
- * 默认口径是视图层的结构知识，不搬进 store）。
+ * 目录行（分组行与 server 行）的生效折叠：显式覆写优先，缺省由调用方给
+ * （装载块的分组行缺省全展开，调用方传 false——默认口径是视图层的结构知识，
+ * 不搬进 store）。
  */
 export function rowCollapsed(sessionId: string, face: string, nodeId: string, defaultCollapsed: boolean): boolean {
   return collapsedRows.value[rowKey(sessionId, face, nodeId)] ?? defaultCollapsed;
@@ -56,16 +80,23 @@ export function toggleRowCollapsed(sessionId: string, face: string, nodeId: stri
   collapsedRows.value = { ...collapsedRows.value, [key]: !current };
 }
 
-/** 清一个会话的全部分区开合记录（定稿转换 editable true→false 时调） */
+/**
+ * 清一个会话的整块与分区开合记录（定稿转换 editable true→false 时调）：定稿
+ * 一刻回到缺省口径——整块收起成一行摘要、六面全折叠。编辑态里用户拨过的
+ * 开合是「首条消息前调整装载」这件事的一部分，事毕即弃。
+ */
 export function clearSectionStates(sessionId: string): void {
-  if (!(sessionId in sectionOpenStates.value)) return;
-  const next = { ...sectionOpenStates.value };
-  delete next[sessionId];
-  sectionOpenStates.value = next;
+  const nextSections = { ...sectionOpenStates.value };
+  delete nextSections[sessionId];
+  sectionOpenStates.value = nextSections;
+  const nextBlocks = { ...blockOpenOverrides.value };
+  delete nextBlocks[sessionId];
+  blockOpenOverrides.value = nextBlocks;
 }
 
 /** 清全部视图开合态（unbind / resetStore 调：桥拆掉即回到默认口径） */
 export function resetLoadoutViewState(): void {
   collapsedRows.value = {};
   sectionOpenStates.value = {};
+  blockOpenOverrides.value = {};
 }

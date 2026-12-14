@@ -43,10 +43,11 @@ import {
   type CompletionSource,
 } from "@steer/editor/autocomplete";
 import { defaultKeymap, history, historyKeymap, insertNewlineAndIndent } from "@steer/editor/commands";
-import type { SubmitModifiers } from "../ui/input";
+// 提交修饰键的形状住 store（领域状态；ui/input 只是从它转发）——本模块不引 v1 的
+// ui/* 界面文件
+import type { SubmitModifiers } from "../store/composer";
 import type { SlashCommand } from "./slash";
 import { K, t } from "../ui/i18n";
-import { token } from "../ui/tokens";
 
 // --- info 面板定位（纯函数，positionInfo 单测直接打这里）---------------------
 
@@ -333,43 +334,45 @@ function composerKeymap(onSubmit: (modifiers: SubmitModifiers) => void) {
   );
 }
 
-// --- 主题（pi-app 令牌，明暗跟随 CSS 变量）------------------------------------
+// --- 主题（v2 令牌：globals.css 的裸 CSS 变量，明暗跟随 [data-theme]）----------
 
 /**
- * 编辑器与补全弹层的主题。全部吃 pi-app 的 CSS 变量，明暗主题即换即随。
- * 选择器用 `.cm-tooltip.cm-tooltip-autocomplete` 双类前缀压过 baseTheme 的
- * `&light …` 规则（theme 规则挂载在后，特异性打平或更高即赢）。tooltip 容器
- * 不设 overflow:hidden——info 面板是它 left:100% 的子元素，窄视口还要伸出弹层。
+ * 编辑器与补全弹层的主题。全部吃 globals.css 声明的 v2 令牌（--foreground、
+ * --popover、--border、--primary…），明暗主题即换即随。选择器用
+ * `.cm-tooltip.cm-tooltip-autocomplete` 双类前缀压过 baseTheme 的 `&light …`
+ * 规则（theme 规则挂载在后，特异性打平或更高即赢）。tooltip 容器不设
+ * overflow:hidden——info 面板是它 left:100% 的子元素，窄视口还要伸出弹层。
  *
- * 字体契约（issue_4）：输入体（scroller/content/line/placeholder 经 inherit）
- * 走等宽 --sheet-font-mono，对齐终端/代码输入惯例；补全弹层与 slash 菜单含
- * 描述文本，比例更易读，故弹层容器显式回 --sheet-font 压住根的等宽继承
- * （命令名 completionLabel / info-title 仍各自显式等宽，是代码形标签）。
+ * 排版（v2 刻度）：输入体 13px/20px 等宽（Geist Mono，等宽档），对齐终端/代码
+ * 输入惯例；补全弹层含描述文本，比例更易读，弹层容器显式回 Geist Sans 压住根
+ * 的等宽继承（命令名 completionLabel / info-title 仍各自显式等宽，是代码形标签）。
  */
 const composerTheme = EditorView.theme({
   "&": {
-    fontSize: "var(--text-ui-lg)",
-    fontFamily: "var(--sheet-font-mono)",
+    fontSize: "13px",
+    fontFamily: "var(--font-mono)",
+    lineHeight: "20px",
     maxHeight: "240px",
     minHeight: "48px",
     backgroundColor: "transparent",
-    color: token("foreground"),
+    color: "var(--foreground)",
     width: "100%",
   },
-  ".cm-scroller": { overflowY: "auto", fontFamily: "inherit", lineHeight: "21px" },
-  ".cm-content": { padding: "var(--space-2) var(--space-1)", caretColor: token("primary") },
-  ".cm-line": { padding: "0", "&::selection": { backgroundColor: token("brand") } },
+  ".cm-scroller": { overflowY: "auto", fontFamily: "inherit", lineHeight: "20px" },
+  ".cm-content": { padding: "6px 8px", caretColor: "var(--primary)" },
+  ".cm-line": { padding: "0", "&::selection": { backgroundColor: "var(--brand-tint)" } },
   "&.cm-focused": { outline: "none" },
-  ".cm-placeholder": { color: token("faint") },
-  // 弹层壳：popover 视觉（与 ui/dropdown 同一语言）；比例字体压住根等宽继承
+  ".cm-placeholder": { color: "var(--faint)" },
+  // 弹层壳：popover 视觉（与 shadcn 弹层同一语言：popover 底、border 描边、
+  // shadow-md 投影）；比例字体压住根等宽继承
   ".cm-tooltip.cm-tooltip-autocomplete": {
-    fontFamily: "var(--sheet-font)",
-    backgroundColor: token("popover"),
-    color: token("popover-foreground"),
-    border: `1px solid ${token("border")}`,
-    borderRadius: token("radius"),
-    boxShadow: "var(--elevation-2)",
-    padding: "var(--space-2)",
+    fontFamily: "var(--font-sans)",
+    backgroundColor: "var(--popover)",
+    color: "var(--popover-foreground)",
+    border: "1px solid var(--border)",
+    borderRadius: "var(--radius)",
+    boxShadow: "0 4px 6px -1px rgb(0 0 0 / 0.1), 0 2px 4px -2px rgb(0 0 0 / 0.1)",
+    padding: "4px",
     overflow: "visible",
   },
   ".cm-tooltip.cm-tooltip-autocomplete > ul": {
@@ -383,51 +386,51 @@ const composerTheme = EditorView.theme({
   ".cm-tooltip.cm-tooltip-autocomplete > ul > li": {
     display: "flex",
     alignItems: "center",
-    gap: "var(--space-5)",
-    padding: "var(--space-3) var(--space-5)",
-    borderRadius: "var(--radius-small)",
+    gap: "8px",
+    padding: "4px 6px",
+    borderRadius: "calc(var(--radius) * 0.6)",
     cursor: "pointer",
   },
   ".cm-tooltip.cm-tooltip-autocomplete > ul > li:hover": {
-    backgroundColor: token("hover"),
+    backgroundColor: "var(--accent)",
   },
   ".cm-tooltip.cm-tooltip-autocomplete > ul > li[aria-selected]": {
-    backgroundColor: token("accent"),
-    color: token("accent-foreground"),
+    backgroundColor: "var(--accent)",
+    color: "var(--accent-foreground)",
   },
   ".cm-tooltip.cm-tooltip-autocomplete > ul > completion-section": {
     display: "block",
-    padding: "var(--space-3) var(--space-5) var(--space-2)",
-    fontSize: "var(--text-ui-xs)",
+    padding: "4px 6px 2px",
+    fontSize: "11px",
     fontWeight: "600",
     letterSpacing: "0.06em",
-    color: token("faint"),
+    color: "var(--faint)",
     opacity: "1",
   },
   ".cm-completionLabel": {
     flex: "0 0 auto",
-    fontFamily: "var(--sheet-font-mono)",
-    fontSize: "var(--text-ui-sm-half)",
+    fontFamily: "var(--font-mono)",
+    fontSize: "13px",
   },
-  ".cm-completionMatchedText": { color: token("brand"), fontWeight: "600", textDecoration: "none" },
+  ".cm-completionMatchedText": { color: "var(--primary)", fontWeight: "600", textDecoration: "none" },
   ".cm-completionDetail": {
     marginLeft: "0",
     flex: "1 1 auto",
     minWidth: "0",
     fontStyle: "normal",
-    fontSize: "var(--text-ui-sm)",
-    color: token("faint"),
+    fontSize: "12px",
+    color: "var(--muted-foreground)",
     overflow: "hidden",
     textOverflow: "ellipsis",
     whiteSpace: "nowrap",
   },
-  ".steer-cmd-icon": { display: "inline-flex", flex: "0 0 auto", color: token("faint") },
+  ".steer-cmd-icon": { display: "inline-flex", flex: "0 0 auto", color: "var(--faint)" },
   ".cm-completionInfo": {
-    backgroundColor: token("popover"),
-    color: token("popover-foreground"),
-    border: `1px solid ${token("border")}`,
-    borderRadius: token("radius"),
-    boxShadow: "var(--elevation-2)",
+    backgroundColor: "var(--popover)",
+    color: "var(--popover-foreground)",
+    border: "1px solid var(--border)",
+    borderRadius: "var(--radius)",
+    boxShadow: "0 4px 6px -1px rgb(0 0 0 / 0.1), 0 2px 4px -2px rgb(0 0 0 / 0.1)",
     padding: "0",
     whiteSpace: "normal",
   },
@@ -439,30 +442,30 @@ const composerTheme = EditorView.theme({
   ".steer-cmd-info": {
     display: "flex",
     flexDirection: "column",
-    gap: "var(--space-4)",
-    padding: "var(--space-5) var(--space-6)",
-    fontSize: "var(--text-ui-sm)",
-    lineHeight: "1.65",
+    gap: "8px",
+    padding: "8px 12px",
+    fontSize: "12px",
+    lineHeight: "1.6",
   },
   ".steer-cmd-info-title": {
-    fontFamily: "var(--sheet-font-mono)",
-    fontSize: "var(--text-ui-sm-half)",
+    fontFamily: "var(--font-mono)",
+    fontSize: "13px",
     fontWeight: "600",
-    color: token("popover-foreground"),
+    color: "var(--popover-foreground)",
   },
   ".steer-cmd-info-desc": {
-    fontSize: "var(--text-ui-sm)",
-    color: token("muted-foreground"),
+    fontSize: "12px",
+    color: "var(--muted-foreground)",
     whiteSpace: "pre-line",
   },
   ".steer-cmd-info-hint": {
-    borderTop: `1px solid ${token("line")}`,
-    paddingTop: "var(--space-4)",
-    fontSize: "var(--text-ui-xs)",
-    color: token("faint"),
+    borderTop: "1px solid var(--line)",
+    paddingTop: "8px",
+    fontSize: "11px",
+    color: "var(--faint)",
   },
   ".cm-tooltip.cm-tooltip-autocomplete > ul > li[aria-selected] .steer-cmd-icon": {
-    color: token("accent-foreground"),
+    color: "var(--accent-foreground)",
   },
 });
 
@@ -478,6 +481,12 @@ export interface ComposerEditor {
    * 写前与 doc 比对——相同即无操作，updateListener 不再回写 draft（防回环）。
    */
   setText(text: string): void;
+  /**
+   * 在光标处插入一段文本（多行照插）。粘贴图片时同一剪贴板里的纯文字由这里
+   * 落进输入框——默认粘贴已被附件管线拦下，不补这一下文字就随拦截丢了。
+   * 插入后光标落在插入文本之后。
+   */
+  insertText(text: string): void;
   focus(): void;
   setPlaceholder(text: string): void;
   destroy(): void;
@@ -599,6 +608,9 @@ export function createComposerView(options: {
         // 「光标到末尾接着输入」；清空后的位置无所谓
         selection: { anchor: text.length },
       });
+    },
+    insertText: (text: string) => {
+      view.dispatch(view.state.replaceSelection(text));
     },
     focus: () => view.focus(),
     setPlaceholder: (text: string) => {

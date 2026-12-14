@@ -1,7 +1,7 @@
 /**
- * nsh 的 Clipboard 在 DOM 侧的等价物：copyText 写系统剪贴板，成功与否以
- * boolean 回答。Qt WebEngine 里剪贴板 API 默认会挂起（权限由宿主处理，
- * 另一个任务），这里给超时兜底，绝不永久等待；失败退回 execCommand。
+ * copyText 写系统剪贴板，成功与否以 boolean 回答（会话页所有复制钮共用）。
+ * Qt WebEngine 里剪贴板 API 默认会挂起（权限由宿主处理），这里给超时兜底，
+ * 绝不永久等待；失败退回 execCommand。
  */
 
 /** 写入超时：超过即视为环境不支持，走回退 */

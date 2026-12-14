@@ -1,5 +1,6 @@
 // 双侧令牌同步门禁：Steer/Theme.qml 与 theme/theme.css 同源于 @steer/theme
-// (tokens.ts)——QML 外壳与 Web 面（pi-app 经 @import 消费 theme.css）共用一套
+// (tokens.ts)——QML 外壳与 Web 面（codespace-app 经 @import 消费 theme.css；pi-app v2
+// 豁免，不消费）共用一套
 // 设计系统语义色，同一语义在两侧必须同值。本测试固化三件事：
 //   1) MAP 里每对令牌，浅/深两套逐值相等；
 //   2) QML 每个 color property 必须登记在 MAP 或 QML_SIDE_ONLY（新令牌漏登记即红）；

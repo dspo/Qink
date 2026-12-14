@@ -1,8 +1,10 @@
 /**
  * List 原语的测试：贴底判定与窗口化是纯函数；窗口化与「追加不重建已挂载行」
- * 经注入的视口高度/测量值驱动（happy-dom 没有布局）。
+ * 经注入的视口高度/测量值驱动（happy-dom 没有布局）；钉底经注入的视口高与
+ * 可变的 scrollHeight 驱动。
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { useState, type ReactNode } from "react";
 import { act, cleanup, render } from "@testing-library/react";
 import { List, isFollowingBottom, rowOffsets, windowRange, type ListRef } from "./list";
 
@@ -232,6 +234,34 @@ describe("内容前缀 inset：scrollToIndex / measureScrollPosition / measureLa
     expect(api!.rowElement(0)).not.toBeNull();
     expect(api!.rowElement(0)!.dataset.listKey).toBe("row-0");
     expect(api!.rowElement(39)).toBeNull();
+  });
+
+  test("rowScrollTop 按 DOM 实测给贴齐位置（行顶对齐容器顶，与 scrollToIndex 同落点），不经偏移表；窗口外或无布局为 null", () => {
+    let api: import("./list").ListRef | null = null;
+    const view = render(
+      <List
+        each={ITEMS}
+        keyExtractor={(item) => item.id}
+        estimatedItemSize={72}
+        testHooks={HOOKS}
+        ref={(node) => {
+          api = node;
+        }}
+      >
+        {(item) => <div data-testid={item().id} />}
+      </List>,
+    );
+    const scroller = view.container.firstElementChild as HTMLElement;
+    scroller.scrollTop = 1000;
+    // happy-dom 没有布局（rect 全 0）：量不出位置，null（调用方退回偏移表）
+    expect(api!.rowScrollTop(1)).toBeNull();
+    // 行的真实位置与偏移表故意不符（表里 row-1 起点估 72，DOM 实测在 150）
+    scroller.getBoundingClientRect = () => ({ top: 20, height: 200 }) as DOMRect;
+    api!.rowElement(1)!.getBoundingClientRect = () => ({ top: 150, height: 72 }) as DOMRect;
+    // 1000 + (150 - 20) = 1130（与 scrollToIndex 同落点：行顶贴容器顶，header 滚出）；
+    // 按表会是 inset 60 + 72 = 132
+    expect(api!.rowScrollTop(1)).toBe(1130);
+    expect(api!.rowScrollTop(39)).toBeNull();
   });
 });
 
@@ -515,7 +545,7 @@ describe("reflow 窗口顶换算：scrollTop 扣 inset（高横幅死带回归�
           each={empty}
           keyExtractor={(entry) => entry.id}
           estimatedItemSize={10}
-          contentStyle={{ paddingVertical: 20, gap: 10 }}
+          contentStyle={{ paddingTop: 20, paddingBottom: 20, gap: 10 }}
           header={<div data-testid="head" />}
           testHooks={{ viewportHeight: 400 }}
         >
@@ -532,7 +562,7 @@ describe("reflow 窗口顶换算：scrollTop 扣 inset（高横幅死带回归�
           each={[{ id: "row-a" }]}
           keyExtractor={(entry) => entry.id}
           estimatedItemSize={10}
-          contentStyle={{ paddingVertical: 20, gap: 10 }}
+          contentStyle={{ paddingTop: 20, paddingBottom: 20, gap: 10 }}
           header={<div data-testid="head" />}
           testHooks={{ viewportHeight: 400 }}
         >
@@ -575,5 +605,212 @@ describe("reflow 窗口顶换算：scrollTop 扣 inset（高横幅死带回归�
       globalThis.cancelAnimationFrame = originalCancel;
       (globalThis as { ResizeObserver?: unknown }).ResizeObserver = RealResizeObserver;
     }
+  });
+});
+
+describe("钉底 stickToBottom", () => {
+  const ITEMS = Array.from({ length: 40 }, (_, i) => ({ id: `row-${i}` }));
+
+  /** happy-dom 没有布局：视口恒 400，内容高可变（grow 改它） */
+  function withLayout(scroller: HTMLElement): { grow(to: number): void } {
+    let height = 2000;
+    Object.defineProperty(scroller, "clientHeight", { value: 400, configurable: true });
+    Object.defineProperty(scroller, "scrollHeight", { get: () => height, configurable: true });
+    return {
+      grow: (to) => {
+        height = to;
+      },
+    };
+  }
+
+  function list(each: Array<{ id: string }>, stickToBottom: boolean, footer?: ReactNode) {
+    return (
+      <List each={each} keyExtractor={(item) => item.id} estimatedItemSize={72} testHooks={{ viewportHeight: 400 }} stickToBottom={stickToBottom} footer={footer}>
+        {(item) => <div data-testid={item().id} />}
+      </List>
+    );
+  }
+
+  test("挂载即按到底；不钉时滚动位置不动", () => {
+    const stuck = render(list(ITEMS, true));
+    const scroller = stuck.container.firstElementChild as HTMLElement;
+    withLayout(scroller);
+    expect(scroller.scrollTop).toBe(0); // 挂载时内容高还是 0，按在 0
+    stuck.unmount();
+
+    const free = render(list(ITEMS, false));
+    const freeScroller = free.container.firstElementChild as HTMLElement;
+    withLayout(freeScroller);
+    expect(freeScroller.scrollTop).toBe(0);
+  });
+
+  test("翻开跟随位即按到底（点回底浮标）；翻开之前内容长高不动", () => {
+    const view = render(list(ITEMS, false));
+    const scroller = view.container.firstElementChild as HTMLElement;
+    const layout = withLayout(scroller);
+    scroller.scrollTop = 300;
+    layout.grow(2400);
+    view.rerender(list(ITEMS, false));
+    expect(scroller.scrollTop).toBe(300); // 没在跟随：长高不拽人
+    view.rerender(list(ITEMS, true));
+    expect(scroller.scrollTop).toBe(2000); // 2400 - 400
+  });
+
+  test("跟随中：行数变化后重新按底；关掉跟随位后不再按", () => {
+    const view = render(list(ITEMS, true));
+    const scroller = view.container.firstElementChild as HTMLElement;
+    withLayout(scroller);
+    scroller.scrollTop = 100;
+    view.rerender(list([...ITEMS, { id: "row-40" }], true));
+    expect(scroller.scrollTop).toBe(1600); // 2000 - 400
+    scroller.scrollTop = 100;
+    view.rerender(list([...ITEMS, { id: "row-40" }], false));
+    expect(scroller.scrollTop).toBe(100);
+  });
+
+  test("钉底后内容异步长高（没有提交）：滚动事件发现位置还停在上一次按到的地方，就地重按；位置被滚走过则照实上报、跟随解除", () => {
+    // 照会话页的规则用它：滚动事件按落点重判跟随位
+    const seen: Array<{ offset: number; content: number }> = [];
+    function Owner(props: { each: Array<{ id: string }> }) {
+      const [stick, setStick] = useState(true);
+      return (
+        <List
+          each={props.each}
+          keyExtractor={(item) => item.id}
+          estimatedItemSize={72}
+          testHooks={{ viewportHeight: 400 }}
+          stickToBottom={stick}
+          onScroll={(event) => {
+            seen.push({ offset: event.offset.y, content: event.contentSize.height });
+            setStick(isFollowingBottom(event.offset.y, event.size.height, event.contentSize.height));
+          }}
+        >
+          {(item) => <div data-testid={item().id} />}
+        </List>
+      );
+    }
+    const view = render(<Owner each={ITEMS} />);
+    const scroller = view.container.firstElementChild as HTMLElement;
+    const layout = withLayout(scroller);
+    // 行数变化 → 钉底按到 2000 - 400
+    view.rerender(<Owner each={[...ITEMS, { id: "row-40" }]} />);
+    expect(scroller.scrollTop).toBe(1600);
+    // 行内异步渲染撑高了内容（没有新的提交）：这时派发的滚动事件读到的是 1600 + 400 < 2300
+    layout.grow(2300);
+    act(() => {
+      scroller.dispatchEvent(new Event("scroll"));
+    });
+    // 就地重按：对外报的位置已经在新的底上（跟随不被误解除，之后的钉底照旧）
+    expect(scroller.scrollTop).toBe(1900);
+    expect(seen.at(-1)).toEqual({ offset: 1900, content: 2300 });
+    layout.grow(2600);
+    view.rerender(<Owner each={[...ITEMS, { id: "row-40" }, { id: "row-41" }]} />);
+    expect(scroller.scrollTop).toBe(2200);
+    // 位置被滚走过（不等于上一次按到的位置）：照实上报，不往回拽；跟随位随之解除
+    scroller.scrollTop = 1200;
+    act(() => {
+      scroller.dispatchEvent(new Event("scroll"));
+    });
+    expect(scroller.scrollTop).toBe(1200);
+    expect(seen.at(-1)).toEqual({ offset: 1200, content: 2600 });
+    // 跟随已解除：内容再长也不按
+    layout.grow(2900);
+    view.rerender(<Owner each={[...ITEMS, { id: "row-40" }, { id: "row-41" }, { id: "row-42" }]} />);
+    expect(scroller.scrollTop).toBe(1200);
+    // 滚回底部：跟随恢复，就地重按
+    scroller.scrollTop = 2500;
+    act(() => {
+      scroller.dispatchEvent(new Event("scroll"));
+    });
+    layout.grow(3100);
+    view.rerender(<Owner each={[...ITEMS, { id: "row-40" }, { id: "row-41" }, { id: "row-42" }, { id: "row-43" }]} />);
+    expect(scroller.scrollTop).toBe(2700);
+  });
+
+  test("钉底时关掉浏览器的滚动锚定，不钉时交还", () => {
+    const view = render(list(ITEMS, true));
+    const scroller = view.container.firstElementChild as HTMLElement;
+    expect(scroller.style.overflowAnchor).toBe("none");
+    view.rerender(list(ITEMS, false));
+    expect(scroller.style.overflowAnchor).toBe("");
+  });
+
+  describe("布局源观察：实测行高到位、页脚长高、视口被挤扁", () => {
+    /** happy-dom 没有 ResizeObserver：注入一个可手动触发的桩（只记实例与 target） */
+    class FakeResizeObserver {
+      static instances: FakeResizeObserver[] = [];
+      targets = new Set<Element>();
+      constructor(private readonly cb: (entries: Array<{ target: Element }>) => void) {
+        FakeResizeObserver.instances.push(this);
+      }
+      observe(el: Element): void {
+        this.targets.add(el);
+      }
+      unobserve(el: Element): void {
+        this.targets.delete(el);
+      }
+      disconnect(): void {
+        this.targets.clear();
+      }
+      /** 行观察器按 entry 取目标；占位观察器不看参数 */
+      emit(el?: Element): void {
+        this.cb(el ? [{ target: el }] : []);
+      }
+    }
+    const RealResizeObserver = (globalThis as { ResizeObserver?: unknown }).ResizeObserver;
+    beforeEach(() => {
+      FakeResizeObserver.instances = [];
+      (globalThis as { ResizeObserver?: unknown }).ResizeObserver = FakeResizeObserver;
+    });
+    afterEach(() => {
+      (globalThis as { ResizeObserver?: unknown }).ResizeObserver = RealResizeObserver;
+    });
+
+    /** 结构：rowsLayer > rowWrapper（ref、data-list-key）> div[data-testid] */
+    const wrapperOf = (view: ReturnType<typeof render>, id: string) => view.container.querySelector(`[data-testid=${id}]`)!.parentElement as HTMLElement;
+
+    test("行挂出来实测到位（version 推进）后按回底部：滚动一次到底落在估算的底上，不够", async () => {
+      const view = render(list(ITEMS, true));
+      const scroller = view.container.firstElementChild as HTMLElement;
+      const layout = withLayout(scroller);
+      // 行观察器在窗口里第一批行挂上时建立
+      const rowObserver = FakeResizeObserver.instances.find((observer) => [...observer.targets].some((el) => (el as HTMLElement).dataset?.listKey));
+      expect(rowObserver).toBeDefined();
+      // 行还没实测、内容按估算算：此刻按在 2000 - 400
+      view.rerender(list([...ITEMS, { id: "row-40" }], true));
+      expect(scroller.scrollTop).toBe(1600);
+      // 钉底后的挂载窗口是尾部那段行（视口 400 + 两侧 8 行缓冲），取窗口里的一行
+      // 实测：RO 回调 rAF 让一帧记账，version 推进后重新按底
+      layout.grow(2600);
+      const wrapper = wrapperOf(view, "row-30");
+      Object.defineProperty(wrapper, "offsetHeight", { value: 500, configurable: true });
+      await act(async () => {
+        rowObserver!.emit(wrapper);
+        await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+      });
+      expect(scroller.scrollTop).toBe(2200);
+    });
+
+    test("页脚长高、视口被挤扁：观察通知里同步钉底（不等下一帧）", () => {
+      const view = render(list(ITEMS, true, <div data-testid="foot" />));
+      const scroller = view.container.firstElementChild as HTMLElement;
+      const layout = withLayout(scroller);
+      // 占位观察器：盯页脚占位与滚动容器（钉底时才观察容器）
+      const slotObserver = FakeResizeObserver.instances.find((observer) => observer.targets.has(scroller));
+      expect(slotObserver).toBeDefined();
+      expect([...slotObserver!.targets].some((el) => el.querySelector?.("[data-testid=foot]"))).toBe(true);
+      expect(scroller.scrollTop).toBe(0);
+      layout.grow(2400);
+      slotObserver!.emit();
+      expect(scroller.scrollTop).toBe(2000);
+    });
+
+    test("不钉底时滚动容器不入观察（它的尺寸只关系到钉底）", () => {
+      const view = render(list(ITEMS, false, <div data-testid="foot" />));
+      const scroller = view.container.firstElementChild as HTMLElement;
+      const slotObserver = FakeResizeObserver.instances.find((observer) => [...observer.targets].some((el) => el.querySelector?.("[data-testid=foot]")));
+      expect(slotObserver).toBeDefined();
+      expect(slotObserver!.targets.has(scroller)).toBe(false);
+    });
   });
 });

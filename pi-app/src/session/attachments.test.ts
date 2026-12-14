@@ -189,12 +189,12 @@ describe("剪贴板多表示仲裁", () => {
   });
 
   test("纯截图（无文本表示）：拦默认进附件管线", () => {
-    expect(arbitratePaste(clipboard([image]))).toEqual({ kind: "attach", files: [image] });
+    expect(arbitratePaste(clipboard([image]))).toEqual({ kind: "attach", files: [image], text: "" });
   });
 
-  test("图片 + 无表格证据的普通文本：图片优先", () => {
+  test("图片 + 无表格证据的普通文本：图片进附件管线，文字随结果带回", () => {
     const data = clipboard([image], { plain: "一段普通文字", html: '<p>一段普通文字</p><img src="x.png">' });
-    expect(arbitratePaste(data)).toEqual({ kind: "attach", files: [image] });
+    expect(arbitratePaste(data)).toEqual({ kind: "attach", files: [image], text: "一段普通文字" });
   });
 
   test("没有图片文件：与图片无关，什么都不做", () => {

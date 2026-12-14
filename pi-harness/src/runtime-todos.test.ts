@@ -8,12 +8,18 @@
  */
 
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AgentSession } from "@earendil-works/pi-coding-agent";
 import { bundledSkillDir } from "./registry";
 import { PiSessionRuntime, planNoteInjector, type TodosSurface } from "./runtime";
+import {
+  SubagentManager,
+  type SubagentCaptain,
+  type SubagentHost,
+  type SubagentRunner,
+} from "./subagents";
 import { ZU_SETTINGS_FILE, zuStateDir } from "./settings";
 import { EMPTY_PLAN, applyTodoOp, readPlan, todosRoot } from "./todos/core";
 import { PLAN_NOTE_TYPE, PlanSteer } from "./todos/steer";
@@ -276,6 +282,221 @@ describe("_zu/todos 命令", () => {
     await settle();
     expect((responseFor(emitted, "_zu/todos/list").data as { enabled: boolean }).enabled).toBe(false);
     runtime.dispose();
+  });
+});
+
+/**
+ * runId 定向的计划写入（`_zu/todos/write` 带 runId）：面板往一个在飞子代理
+ * 的计划里追加。runtime 只解析线形状；活检/世代比对/只收 add/写文件/steer
+ * 子会话都在管理器（appendToRunPlan）。runtime 要同时挂 todos 与 subagents
+ * 两个面——captain 路径的 steer 走会话自己的面，runId 路径的 steer 走子会话。
+ */
+describe("runId 定向的计划写入", () => {
+  /** 收信的假子会话：inject 的落点（真后端是 sendUserMessage({deliverAs:"steer"})）。 */
+  class FakeChildSession {
+    injected: Array<{ message: string; options?: Record<string, unknown> }> = [];
+
+    async sendUserMessage(message: string, options?: Record<string, unknown>) {
+      this.injected.push({ message, options });
+      return true;
+    }
+
+    async abort(): Promise<void> {}
+
+    dispose(): void {}
+
+    state = { messages: [] };
+  }
+
+  /**
+   * 建一个挂在给定状态根上的管理器：runner 给每个运行 attach 一个假子会话并
+   * 卡住，由测试放行。host.stateDir 显式给 stateDir——run 的计划文件与
+   * captain 同一根，按 runId 键控。
+   */
+  function planRunManager(stateDir: string) {
+    const releases: Array<() => void> = [];
+    const children: FakeChildSession[] = [];
+    const runner: SubagentRunner = {
+      async run(input) {
+        const child = new FakeChildSession();
+        children.push(child);
+        input.attach(child as unknown as AgentSession);
+        await new Promise<void>((resolve) => releases.push(resolve));
+        return { output: `done ${input.task}`, aborted: false, sessionPath: join(tmpdir(), `${input.run.runId}.jsonl`) };
+      },
+    };
+    const host: SubagentHost = {
+      agentDir: join(stateDir, "agent"),
+      stateDir,
+      log: () => {},
+      captainFor: (id): SubagentCaptain => ({
+        id,
+        path: join(stateDir, "captain.jsonl"),
+        cwd: stateDir,
+        session: new FakePlanSession() as unknown as AgentSession,
+      }),
+      settledRuns: () => [],
+      saveSettled: () => {},
+      appendCaptainNote: () => {},
+      projectTrusted: () => true,
+    };
+    return { manager: new SubagentManager(host, runner), releases, children };
+  }
+
+  /** runtime 同时挂计划面与子代理面：captain 的 steer 与 run 的写共用这套夹具。 */
+  function makeRuntimeWithSubagents(
+    session: FakePlanSession,
+    id: string,
+    stateDir: string,
+    manager: SubagentManager,
+  ) {
+    const emitted: string[] = [];
+    const runtime = PiSessionRuntime.fromSession(
+      session as unknown as AgentSession,
+      optionsOf(id, emitted),
+      undefined,
+      undefined,
+      surfaceOf(session, stateDir, true),
+      { manager },
+    );
+    return { runtime, emitted };
+  }
+
+  test("running 的运行：计划落盘、子会话收到 steer、应答计划现状；带对世代受理", async () => {
+    const stateDir = tempDir("zu-todos-run-");
+    const session = new FakePlanSession();
+    const { manager, releases, children } = planRunManager(stateDir);
+    const { runtime, emitted } = makeRuntimeWithSubagents(session, "cap-run", stateDir, manager);
+    const run = manager.spawn("cap-run", "scout", "research");
+    await settle(); // pump 同步置 running，runner 已 attach 子会话
+
+    runtime.handleLetter(
+      `{"id":"1","type":"_zu/todos/write","op":{"kind":"add","title":"Child step","origin":"user"},"runId":"${run.runId}","execution":"${run.execution}"}`,
+    );
+    await settle();
+
+    const reply = replyOf(emitted[0]);
+    expect(reply).toMatchObject({ id: "1", command: "_zu/todos/write", success: true });
+    const plan = (reply.data as { plan: { todos: Array<{ title: string; origin: string }> } }).plan;
+    expect(plan.todos[0]).toMatchObject({ title: "Child step", origin: "user" });
+    // 计划文件与 captain 同一根、按 runId 键控（子会话 id 即 runId）。
+    expect(readPlan(run.runId, todosRoot(stateDir)).todos[0]!.title).toBe("Child step");
+    // steer 进子会话（照 captain 面板编辑同款备注），deliverAs steer。
+    expect(children[0]!.injected).toHaveLength(1);
+    expect(children[0]!.injected[0]!.options).toEqual({ deliverAs: "steer" });
+    const text = children[0]!.injected[0]!.message;
+    expect(text).toContain("The user just edited the shared TODO plan:");
+    expect(text).toContain(`- added "Child step"`);
+    expect(text).toContain("Re-read the plan (todo_list) before you continue.");
+    // captain 自己的会话没被碰：这条编辑是给子代理的。
+    expect(session.messages).toHaveLength(0);
+    runtime.dispose();
+    for (const release of releases) release();
+  });
+
+  test("queued 的运行：计划落盘、不 steer（子会话未建，条目已在它将读的文件里）", async () => {
+    const stateDir = tempDir("zu-todos-queued-");
+    const session = new FakePlanSession();
+    const { manager, releases, children } = planRunManager(stateDir);
+    const { runtime, emitted } = makeRuntimeWithSubagents(session, "cap-queued", stateDir, manager);
+    // 五个：四个占槽，第五个排队。
+    const runs = Array.from({ length: 5 }, (_, index) => manager.spawn("cap-queued", "scout", `task ${index}`));
+    await settle();
+    const queued = manager.run(runs[4]!.runId)!;
+    expect(queued.status).toBe("queued");
+
+    runtime.handleLetter(
+      `{"id":"1","type":"_zu/todos/write","op":{"kind":"add","title":"Queued step"},"runId":"${runs[4]!.runId}"}`,
+    );
+    await settle();
+
+    expect(replyOf(emitted[0])).toMatchObject({ success: true });
+    expect(readPlan(runs[4]!.runId, todosRoot(stateDir)).todos[0]!.title).toBe("Queued step");
+    // 没有任何子会话被 steer（排队的运行一个会话都还没建）。
+    expect(children.every((child) => child.injected.length === 0)).toBe(true);
+    runtime.dispose();
+    for (const release of releases) release();
+  });
+
+  test("非在飞的运行（落定/未知）回 run is not live", async () => {
+    const stateDir = tempDir("zu-todos-notlive-");
+    const session = new FakePlanSession();
+    const { manager, releases, children } = planRunManager(stateDir);
+    const { runtime, emitted } = makeRuntimeWithSubagents(session, "cap-notlive", stateDir, manager);
+    const run = manager.spawn("cap-notlive", "scout", "will settle");
+    releases[0]!();
+    await manager.wait(run.runId);
+
+    runtime.handleLetter(
+      `{"id":"1","type":"_zu/todos/write","op":{"kind":"add","title":"Late"},"runId":"${run.runId}"}`,
+    );
+    await settle();
+    expect(replyOf(emitted[0])).toMatchObject({ command: "_zu/todos/write", success: false, error: "run is not live" });
+
+    runtime.handleLetter('{"id":"2","type":"_zu/todos/write","op":{"kind":"add","title":"Nobody"},"runId":"run-nope"}');
+    await settle();
+    expect(replyOf(emitted[1])).toMatchObject({ success: false, error: "run is not live" });
+    // 没有子会话被 steer，captain 计划也没被写。
+    expect(children.every((child) => child.injected.length === 0)).toBe(true);
+    expect(readPlan("cap-notlive", todosRoot(stateDir))).toEqual(EMPTY_PLAN);
+    runtime.dispose();
+  });
+
+  test("非 add op 回明确错误；stale execution 拒受理且什么都不改", async () => {
+    const stateDir = tempDir("zu-todos-refuse-");
+    const session = new FakePlanSession();
+    const { manager, releases, children } = planRunManager(stateDir);
+    const { runtime, emitted } = makeRuntimeWithSubagents(session, "cap-refuse", stateDir, manager);
+    const run = manager.spawn("cap-refuse", "scout", "research");
+    await settle();
+    const planPath = join(todosRoot(stateDir), `${run.runId}.json`);
+    // 初始没有计划文件：两次拒受理后也不得有（什么都不改）。
+    expect(existsSync(planPath)).toBe(false);
+
+    // 只收 add：其余 op 是 captain 面板的词汇。
+    runtime.handleLetter(
+      `{"id":"1","type":"_zu/todos/write","op":{"kind":"remove","id":"t-1"},"runId":"${run.runId}"}`,
+    );
+    await settle();
+    expect(replyOf(emitted[0])).toMatchObject({
+      success: false,
+      error: 'only "add" ops are supported for a run\'s plan',
+    });
+
+    // 世代不对：与 abort/inject 同一句原话，文件与子会话都不动。
+    runtime.handleLetter(
+      `{"id":"2","type":"_zu/todos/write","op":{"kind":"add","title":"Stale step"},"runId":"${run.runId}","execution":"exec-stale"}`,
+    );
+    await settle();
+    expect(replyOf(emitted[1])).toMatchObject({
+      success: false,
+      error: `stale execution for run ${run.runId}: expected exec-stale, live ${run.execution}`,
+    });
+    expect(existsSync(planPath)).toBe(false);
+    expect(children[0]!.injected).toHaveLength(0);
+    runtime.dispose();
+    for (const release of releases) release();
+  });
+
+  test("runId 缺省照旧走 captain 自己的计划（旧行为逐字节不变）", async () => {
+    const stateDir = tempDir("zu-todos-captain-");
+    const session = new FakePlanSession();
+    const { manager, releases, children } = planRunManager(stateDir);
+    const { runtime, emitted } = makeRuntimeWithSubagents(session, "cap-default", stateDir, manager);
+    const run = manager.spawn("cap-default", "scout", "running elsewhere");
+    await settle();
+
+    runtime.handleLetter('{"id":"1","type":"_zu/todos/write","op":{"kind":"add","title":"Captain step"}}');
+    await settle();
+    const reply = replyOf(emitted[0]);
+    expect(reply).toMatchObject({ success: true });
+    expect((reply.data as { plan: { todos: Array<{ title: string }> } }).plan.todos[0]!.title).toBe("Captain step");
+    // captain 的会话收到 steer；子会话没有。
+    expect(session.messages).toHaveLength(1);
+    expect(children[0]!.injected).toHaveLength(0);
+    expect(readPlan(run.runId, todosRoot(stateDir))).toEqual(EMPTY_PLAN);
+    runtime.dispose();
+    for (const release of releases) release();
   });
 });
 

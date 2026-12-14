@@ -15,7 +15,6 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AgentSession, AgentSessionServices } from "@earendil-works/pi-coding-agent";
-import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import type { SessionLoadout } from "@steer/pi-contracts";
 import { findPiSessionFile, PiSessionRuntime } from "./runtime";
 import { sanitizeMcpServerSegment, SessionLoadoutState, type LoadoutCatalog } from "./loadout";
@@ -233,6 +232,17 @@ describe("初始化 loadout（issue_21 阶段 A）", () => {
       for (const face of ["context", "skills", "tools", "mcps", "subagents"] as const) {
         expect(loadout.faces[face].locked).toEqual([]);
       }
+      // 来源随面带出（真 SDK 的 sourceInfo）：临时目录里的 alpha/beta 与宿主随包
+      // 的 todos 技能没有安装位置 → 内置；核心工具 → 内置；todo_* 归注册它的宿主
+      // 扩展；内置子代理与宿主 inline 扩展 → 内置；上下文面不带
+      expect(loadout.faces.skills.origins?.alpha).toEqual({ scope: "builtin", kind: "builtin", id: "builtin" });
+      expect(loadout.faces.skills.origins?.todos).toEqual({ scope: "builtin", kind: "builtin", id: "builtin" });
+      expect(loadout.faces.tools.origins?.read).toEqual({ scope: "builtin", kind: "builtin", id: "builtin" });
+      expect(loadout.faces.tools.origins?.todo_add).toEqual({ scope: "builtin", kind: "extension", id: "<inline:zu:todos>" });
+      expect(loadout.faces.tools.origins?.tool_search).toEqual({ scope: "builtin", kind: "extension", id: "builtin:tool-search" });
+      expect(loadout.faces.subagents.origins?.scout).toEqual({ scope: "builtin", kind: "builtin", id: "builtin" });
+      expect(loadout.faces.extensions.origins?.["<inline:zu:visualize>"]).toEqual({ scope: "builtin", kind: "builtin", id: "builtin" });
+      expect(loadout.faces.context.origins).toBeUndefined();
       runtime.dispose();
     } finally {
       fx.close();
@@ -412,17 +422,25 @@ describe("初始化 loadout（issue_21 阶段 A）", () => {
     }
   });
 
-  test("MCP 工具目录活读（review 修复）：投影与 set 校验用当前 getAllTools 重算，晚注册的 mcp__ 工具可编辑", async () => {
+  test("MCP 目录活读：投影与 set 校验用当前 getAllTools 重算；登记表里晚注册的 server 进目录", async () => {
     // fromSession 直构：假会话的 getAllTools 就是「bindExtensions 完成后」的
-    // 活工具表——底稿捕捉期没有它，投影/set 必须现算
+    // 活工具表——底稿捕捉期没有它，投影/set 必须现算；装载器的结果是当下的
+    // 登记表——session_start 才注册的 server（late）在捕捉之后才出现
     const fakeSession = {
       sessionFile: undefined,
       subscribe: () => () => {},
-      getAllTools: () => [{ name: "read" }, { name: "mcp__docs__search" }, { name: "mcp__docs__fetch" }],
+      getAllTools: () => [{ name: "read" }, { name: "mcp__docs__search" }, { name: "mcp__docs__fetch" }, { name: "mcp__late__lookup" }],
     } as unknown as AgentSession;
+    // agentDir 用临时目录：活读会读它的 mcp.json，夹具不碰真实的 ~/.pi
     const services = {
-      agentDir: getAgentDir(),
+      agentDir: tempDir("zu-loadout-mcp-live-"),
       modelRuntime: { getAvailableSnapshot: () => [] },
+      resourceLoader: {
+        getExtensions: () => ({
+          extensions: [{ path: "<inline:zu:late>", sourceInfo: { scope: "temporary", origin: "top-level", source: "inline" } }],
+          runtime: { mcpServers: { list: () => [{ name: "late", extensionPath: "<inline:zu:late>" }] } },
+        }),
+      },
     } as unknown as AgentSessionServices;
     const emitted: string[] = [];
     const runtime = PiSessionRuntime.fromSession(
@@ -441,15 +459,22 @@ describe("初始化 loadout（issue_21 阶段 A）", () => {
     };
     const catalog = (runtime as unknown as { loadoutCatalog: LoadoutCatalog }).loadoutCatalog;
     (runtime as unknown as { loadoutState: SessionLoadoutState }).loadoutState = new SessionLoadoutState(catalog);
-    // 投影活读：per-server 工具目录重算进投影
+    // 投影活读：per-server 工具目录重算进投影；晚注册的 server 排在捕捉值之后，
+    // 归到注册它的扩展
     const fetched = await rpc(runtime, emitted, { type: "_zu/loadout/get" });
-    expect((fetched.data as unknown as SessionLoadout).faces.mcps.tools).toEqual({
+    const mcps = (fetched.data as unknown as SessionLoadout).faces.mcps;
+    expect(mcps.tools).toEqual({
       docs: ["mcp__docs__search", "mcp__docs__fetch"],
+      late: ["mcp__late__lookup"],
     });
-    // set 校验活读：工具粒度 remove 可受理（底稿期会按未知名字拒绝）
-    const removed = await rpc(runtime, emitted, { type: "_zu/loadout/set", mcps: { remove: ["docs/search"] } });
+    expect(mcps.available).toEqual(["docs", "late"]);
+    expect(mcps.origins).toEqual({ late: { scope: "builtin", kind: "extension", id: "<inline:zu:late>" } });
+    // set 校验活读：工具粒度 remove 可受理（底稿期会按未知名字拒绝）；晚注册的
+    // server 整个可移除
+    const removed = await rpc(runtime, emitted, { type: "_zu/loadout/set", mcps: { remove: ["docs/search", "late"] } });
     expect(removed.success).toBe(true);
     expect((removed.data as unknown as SessionLoadout).faces.mcps.removedTools).toEqual(["docs/search"]);
+    expect((removed.data as unknown as SessionLoadout).faces.mcps.removed).toEqual(["late"]);
     runtime.dispose();
   });
 
@@ -542,7 +567,7 @@ describe("初始化 loadout（issue_21 阶段 A）", () => {
     expect(state.excludeTools()).toContain(`mcp__${sanitizeMcpServerSegment("weird name.x")}__*`);
   });
 
-  test("refreshMcpTools：活工具表重算 per-server 分组覆盖底稿；planMcpName 吃活数据", () => {
+  test("refreshMcp：活工具表重算 per-server 分组覆盖底稿；名单是捕捉值 ∪ 活登记表，来源合并；planMcpName 吃活数据", () => {
     const state = new SessionLoadoutState({
       context: [],
       skills: [],
@@ -555,12 +580,25 @@ describe("初始化 loadout（issue_21 阶段 A）", () => {
     expect(state.projection(true).faces.mcps.tools).toBeUndefined();
     expect(state.apply({ mcps: { remove: ["docs/search"] } }).ok).toBe(false);
     // 活读晚注册的 mcp__ 工具：目录、投影与校验同时吃到
-    state.refreshMcpTools(["read", "mcp__docs__search", "mcp__docs__fetch"]);
+    state.refreshMcp({ servers: ["docs", "bare"] }, ["read", "mcp__docs__search", "mcp__docs__fetch"]);
     expect(state.projection(true).faces.mcps.tools).toEqual({ docs: ["mcp__docs__search", "mcp__docs__fetch"] });
     expect(state.apply({ mcps: { remove: ["docs/search"] } })).toEqual({ ok: true });
     expect(state.projection(true).faces.mcps.removedTools).toEqual(["docs/search"]);
-    // server 名单仍取捕捉值：活表里工具消失（重算）即收窄，无工具 server 是叶子
-    state.refreshMcpTools(["read"]);
+    // 登记表里新出现的 server 追加在捕捉值之后并带上来源；捕捉值里已移除的
+    // server 即使从登记表消失也留着（移除集里的名字不能凭空变未知）
+    state.apply({ mcps: { remove: ["bare"] } });
+    state.refreshMcp(
+      { servers: ["docs", "late"], origins: { late: { scope: "user", kind: "extension", id: "/x/ext.ts" }, docs: { scope: "user", kind: "ecosystem", id: "/a/mcp.json" } } },
+      ["read", "mcp__docs__search", "mcp__late__lookup"],
+    );
+    expect(state.projection(true).faces.mcps.available).toEqual(["docs", "bare", "late"]);
+    expect(state.projection(true).faces.mcps.origins).toEqual({
+      docs: { scope: "user", kind: "ecosystem", id: "/a/mcp.json" },
+      late: { scope: "user", kind: "extension", id: "/x/ext.ts" },
+    });
+    expect(state.apply({ mcps: { add: ["bare"] } })).toEqual({ ok: true });
+    // 活表里工具消失（重算）即收窄，无工具 server 是叶子
+    state.refreshMcp({ servers: ["docs", "late"] }, ["read"]);
     expect(state.projection(true).faces.mcps.tools).toEqual({});
     expect(state.apply({ mcps: { remove: ["docs/search"] } }).ok).toBe(false);
   });

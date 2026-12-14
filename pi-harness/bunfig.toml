@@ -1,0 +1,4 @@
+# pi-harness 的 bun test 配置：预载把状态根钉到临时目录（根目录的 bun test
+# 不经过这里，同一个预载也挂在根 bunfig.toml 上）
+[test]
+preload = ["./src/test-preload.ts"]

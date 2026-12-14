@@ -2,22 +2,36 @@
 // Bun），写 stdin、读 stdout，按线协议断言。这样跑的就是宿主将面对的那个进程。
 import { describe, test, expect, afterEach } from "bun:test";
 import { spawn } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import {
+  ASK_ACK_TEXT,
   ASK_QUESTIONS,
+  ASK_SUPERSEDE_RESPONSE,
   ASK_TOOL_CALL_ID,
   BULK_PAIRS,
+  createHarness,
   MERMAID_REPLY_TEXT,
   BASH_COMMAND,
   BASH_CLOSING_TEXT,
+  BASH_CHAIN_CLOSING_TEXT,
+  BASH_CHAIN_COMMAND,
+  BASH_CHAIN_OUTPUT,
+  BASH_CHAIN_STRUCTURED,
   BASH_FAIL_COMMAND,
   BASH_FAIL_TEXT,
   BASH_FAIL_OUTPUT,
   BASH_FAIL_STRUCTURED,
   BASH_FULL_OUTPUT,
   BASH_FULL_OUTPUT_PATH,
+  BASH_HEREDOC_COMMAND,
+  BASH_HEREDOC_OUTPUT,
+  BASH_HEREDOC_STRUCTURED,
   BASH_OK_STRUCTURED,
   BASH_OUTPUT,
+  BASH_SCRIPT_COMMAND,
+  BASH_SCRIPT_OUTPUT,
+  BASH_SCRIPT_STRUCTURED,
   BASH_STREAM_COMMAND,
   BASH_STREAM_OUTPUT,
   BASH_STREAM_SNAPSHOTS,
@@ -39,6 +53,7 @@ import {
   READ_TEXT,
   READ_TRUNCATION,
   SCRIPTED_MODELS,
+  SCRIPTED_PROVIDERS,
   SUBAGENT_MIRROR_READ_ONLY_ERROR,
   SUBAGENTS_COMPLETION_TEXT,
   SUBAGENTS_CLOSING_TEXT,
@@ -51,6 +66,17 @@ import {
   SUBAGENTS_RUN_FAILED,
   SUBAGENTS_TASK_FAILED,
   SUBAGENTS_FAILED_OUTPUT,
+  BG_BUILD_TASK,
+  BG_BUILD_COMMAND,
+  BG_SERVER_TASK,
+  BG_SERVER_COMMAND,
+  DISPATCH_SCOUT_RUN_ID,
+  DISPATCH_SCOUT_RESULT_TEXT,
+  DISPATCH_WORKER_RUN_ID,
+  DISPATCH_WORKER_OUTPUT,
+  DISPATCH_UNKNOWN_AGENT_ERROR,
+  DISPATCH_CLOSING_TEXT,
+  DISPATCH_GHOST_TASK,
   TOOL_CALL_ID,
   THINKING_REPLY_TEXT,
   THINKING_THOUGHTS_TEXT,
@@ -64,11 +90,35 @@ import {
   VISUALIZE_PATH,
   VISUALIZE_RESULT_TEXT,
   VISUALIZE_TOOL_CALL_ID,
+  SKILL_BASE_DIR,
+  SKILL_BODY,
+  SKILL_LOCATION,
+  SKILL_NAME,
   WRITE_CLOSING_TEXT,
   WRITE_CONTENT,
   WRITE_PATH,
   WRITE_RESULT_TEXT,
+  expandScriptedSkill,
+  GALLERY_ASK_RESPONSE,
+  GALLERY_BASE_MS,
+  GALLERY_COMPACTION_SUMMARY,
+  GALLERY_COMPACTION_TOKENS_BEFORE,
+  GALLERY_EXECUTIONS,
+  GALLERY_RUNNING_FOR_MS,
+  GALLERY_SCOUT_PLAN,
+  GALLERY_MARKDOWN_REPLY,
+  GALLERY_MODEL_CHANGE,
+  GALLERY_MODELS,
+  GALLERY_PLAN_NOTE_TITLE,
+  GALLERY_PROVIDERS,
+  GALLERY_SESSION_NAME,
+  GALLERY_SKILL_COMMAND,
+  GALLERY_SUGGEST_PATHS,
+  GALLERY_TOOL_CALL_IDS,
+  galleryPlanNoteText,
+  scriptFor,
 } from "./scripted-pi-harness.mjs";
+import { SCENARIO_GROUPS, scenarioPrefix } from "../pi-app/src/dev/gallery/shared.ts";
 
 const SCRIPT_PATH = fileURLToPath(new URL("./scripted-pi-harness.mjs", import.meta.url));
 
@@ -710,6 +760,48 @@ describe("scripted-pi-harness", () => {
     await harness.close();
   });
 
+  test("bash-chain 剧本：多个 && 串起来的长命令，零退出多行输出", async () => {
+    const harness = await runScenario("bash-chain:演示");
+    assertToolSequence(harness, "2");
+    const { start, end, resultMessage, resultEntry } = await toolFrames(harness, "3");
+    expect(start.args).toEqual({ command: BASH_CHAIN_COMMAND });
+    expect(end.isError).toBe(false);
+    expect(end.result.content[0].text).toBe(BASH_CHAIN_OUTPUT);
+    expect(end.result.structuredContent).toEqual(BASH_CHAIN_STRUCTURED);
+    expect(end.durationMs).toBeGreaterThan(0);
+    expect(resultMessage.content).toEqual(end.result.content);
+    expect(Object.keys(resultMessage)).not.toContain("details");
+    expect(resultEntry.message).toEqual(resultMessage);
+    // 形状契约：单行命令、&& 至少 4 个；输出至少 5 行
+    expect(BASH_CHAIN_COMMAND.includes("\n")).toBe(false);
+    expect(BASH_CHAIN_COMMAND.split("&&").length).toBeGreaterThanOrEqual(5);
+    expect(BASH_CHAIN_OUTPUT.split("\n").length).toBeGreaterThanOrEqual(5);
+    const closing = harness.frames.map((f) => f.payload).filter((p) => p.type === "message_end");
+    expect(closing.at(-1).message.content[0].text).toBe(BASH_CHAIN_CLOSING_TEXT);
+    await harness.close();
+  });
+
+  test("bash-heredoc 剧本：python 字面脚本的多行命令，输出 JSON", async () => {
+    const harness = await runScenario("bash-heredoc:演示");
+    assertToolSequence(harness, "2");
+    const { start, end, resultMessage, resultEntry } = await toolFrames(harness, "3");
+    expect(start.args).toEqual({ command: BASH_HEREDOC_COMMAND });
+    expect(end.isError).toBe(false);
+    expect(end.result.content[0].text).toBe(BASH_HEREDOC_OUTPUT);
+    expect(end.result.structuredContent).toEqual(BASH_HEREDOC_STRUCTURED);
+    expect(resultMessage.content).toEqual(end.result.content);
+    expect(Object.keys(resultMessage)).not.toContain("details");
+    expect(resultEntry.message).toEqual(resultMessage);
+    // 形状契约：heredoc 定界符与行数（10 行以上、带缩进与空行）；输出是合法 JSON
+    expect(BASH_HEREDOC_COMMAND.startsWith("python3 - <<'PY'\n")).toBe(true);
+    expect(BASH_HEREDOC_COMMAND.endsWith("\nPY")).toBe(true);
+    expect(BASH_HEREDOC_COMMAND.split("\n").length).toBeGreaterThanOrEqual(10);
+    expect(BASH_HEREDOC_COMMAND).toContain("\n\n");
+    expect(BASH_HEREDOC_COMMAND).toContain('\n    count = sum(');
+    expect(JSON.parse(BASH_HEREDOC_OUTPUT)).toEqual({ total: 87, files: expect.any(Object) });
+    await harness.close();
+  });
+
   test("read 剧本：截断分支带 offset 提示与 details.truncation", async () => {
     const harness = await runScenario("read:演示");
     assertToolSequence(harness, "2");
@@ -991,8 +1083,124 @@ describe("scripted-pi-harness", () => {
       "取消后的收尾消息",
     );
     expect(messageEnd.payload.message.content[0].text).toContain("取消");
+
+    // select：选项来自剧本，选中的字符串随应答送回后收尾
+    harness.letter("s1", { id: "3", type: "prompt", message: "select:选个环境" });
+    await harness.nextResponse("3");
+    const select = await harness.next(
+      (f) => f.payload.type === "extension_ui_request" && f.payload.method === "select",
+      "select 请求",
+    );
+    expect(select.payload.options).toEqual(["本地开发环境", "预发布环境", "生产环境"]);
+    harness.letter("s1", { type: "extension_ui_response", id: select.payload.id, value: "预发布环境" });
+    const selectEnd = await harness.next(
+      (f) => onSession("s1")(f) && f.payload.type === "message_end" && f.payload.message.role === "assistant",
+      "select 收尾消息",
+    );
+    expect(selectEnd.payload.message.content[0].text).toContain("预发布环境");
+
+    // editor：带预填，修改后的全文随应答送回
+    harness.letter("s1", { id: "4", type: "prompt", message: "editor:改一下" });
+    await harness.nextResponse("4");
+    const editor = await harness.next(
+      (f) => f.payload.type === "extension_ui_request" && f.payload.method === "editor",
+      "editor 请求",
+    );
+    expect(editor.payload.prefill).toContain("reduce");
+    harness.letter("s1", { type: "extension_ui_response", id: editor.payload.id, value: `${editor.payload.prefill}，并补了用例` });
+    const editorEnd = await harness.next(
+      (f) => onSession("s1")(f) && f.payload.type === "message_end" && f.payload.message.role === "assistant",
+      "editor 收尾消息",
+    );
+    expect(editorEnd.payload.message.content[0].text).toContain("更新");
     await harness.close();
   });
+
+  test("bg: 剧本与 _zu/tasks/*：起跑即返回、输出逐拍增长、读到 base64 原始字节、停止落 killed", async () => {
+    const harness = startHarness();
+    await openSession(harness, "s1");
+    harness.letter("s1", { id: "1", type: "prompt", message: "bg:起个开发服务器" });
+    await harness.nextResponse("1");
+    const onS1 = onSession("s1");
+
+    // ① background_bash 起长跑命令：zu.task（started）先到，结果带回 running 的任务记录
+    const started = await harness.next(
+      (f) => onS1(f) && f.payload.type === "entry_appended" && f.payload.entry.customType === "zu.task" && f.payload.entry.data.phase === "started",
+      "zu.task started",
+    );
+    expect(started.payload.entry.data.task).toMatchObject({ taskId: BG_SERVER_TASK, command: BG_SERVER_COMMAND, status: "running", exitCode: null });
+    const serverEnd = await harness.next(
+      (f) => onS1(f) && f.payload.type === "tool_execution_end" && f.payload.toolName === "background_bash",
+      "background_bash 结果",
+    );
+    expect(serverEnd.payload.result.details.task.status).toBe("running");
+    expect(serverEnd.payload.result.content[0].text).toContain(BG_SERVER_TASK);
+
+    // ② task_output：等输出滴出来后读，文本就是新输出（启动横幅在内）
+    const outputEnd = await harness.next(
+      (f) => onS1(f) && f.payload.type === "tool_execution_end" && f.payload.toolName === "task_output",
+      "task_output 结果",
+    );
+    expect(outputEnd.payload.result.content[0].text).toContain("ready in 214 ms");
+
+    // ③ 再起一个会自己结束的命令：滴完即落 zu.task（exited）与完成通知，随后
+    //    工具结果才回（条目先到、结果后回，与真后端同序）
+    const buildExit = await harness.next(
+      (f) => onS1(f) && f.payload.type === "entry_appended" && f.payload.entry.customType === "zu.task" && f.payload.entry.data.task.taskId === BG_BUILD_TASK && f.payload.entry.data.phase === "exited",
+      "zu.task exited",
+    );
+    expect(buildExit.payload.entry.data.task).toMatchObject({ status: "exited", exitCode: 0 });
+    const completion = await harness.next(
+      (f) => onS1(f) && f.payload.type === "message_end" && f.payload.message.role === "custom" && f.payload.message.customType === "zu.task.completion",
+      "完成通知",
+    );
+    expect(completion.payload.message.content[0].text).toContain(`后台任务 ${BG_BUILD_TASK} 已结束：exit 0`);
+    const buildEnd = await harness.next(
+      (f) => onS1(f) && f.payload.type === "tool_execution_end" && f.payload.toolName === "background_bash" && f.payload.result.details?.task?.taskId === BG_BUILD_TASK,
+      "短命令的结果",
+    );
+    expect(buildEnd.payload.result.details.task).toMatchObject({ taskId: BG_BUILD_TASK, status: "exited", exitCode: 0 });
+    expect(buildEnd.payload.result.details.task.bytes).toBeGreaterThan(0);
+
+    // ④ task_stop：长跑的那条落 killed——zu.task（exited，status killed）先到，结果后回
+    const serverExit = await harness.next(
+      (f) => onS1(f) && f.payload.type === "entry_appended" && f.payload.entry.customType === "zu.task" && f.payload.entry.data.task.taskId === BG_SERVER_TASK && f.payload.entry.data.phase === "exited",
+      "长跑任务被停的 zu.task",
+    );
+    expect(serverExit.payload.entry.data.task.status).toBe("killed");
+    const stopEnd = await harness.next(
+      (f) => onS1(f) && f.payload.type === "tool_execution_end" && f.payload.toolName === "task_stop",
+      "task_stop 结果",
+    );
+    expect(stopEnd.payload.result.details.task.status).toBe("killed");
+
+    // 命令面：list 最近的在前；read 是 base64 的原始字节（含 ANSI 转义与 \r）；未知任务回失败
+    harness.letter("s1", { id: "2", type: "_zu/tasks/list" });
+    const list = await harness.nextResponse("2");
+    expect(list.payload.data.tasks.map((task) => [task.taskId, task.status, task.exitCode])).toEqual([
+      [BG_BUILD_TASK, "exited", 0],
+      [BG_SERVER_TASK, "killed", null],
+    ]);
+    harness.letter("s1", { id: "3", type: "_zu/tasks/read", taskId: BG_BUILD_TASK, offset: 0 });
+    const read = await harness.nextResponse("3");
+    expect(read.payload.data).toMatchObject({ taskId: BG_BUILD_TASK, status: "exited", size: read.payload.data.nextOffset, exitCode: 0, truncated: false });
+    const decoded = Buffer.from(read.payload.data.chunk, "base64").toString("utf8");
+    expect(decoded).toContain("built in 1.24s");
+    expect(decoded).toContain("\r");
+    expect(decoded).toContain("\x1b[32m");
+    // 偏移 1：接着读，不重不漏
+    harness.letter("s1", { id: "4", type: "_zu/tasks/read", taskId: BG_BUILD_TASK, offset: 1 });
+    const sliced = await harness.nextResponse("4");
+    expect(Buffer.from(sliced.payload.data.chunk, "base64").toString("utf8")).toBe(decoded.slice(1));
+    harness.letter("s1", { id: "5", type: "_zu/tasks/read", taskId: "bg-99", offset: 0 });
+    const unknown = await harness.nextResponse("5");
+    expect(unknown.payload.success).toBe(false);
+    // 已在终态的任务再停：原样返回，不算错
+    harness.letter("s1", { id: "6", type: "_zu/tasks/stop", taskId: BG_BUILD_TASK });
+    const again = await harness.nextResponse("6");
+    expect(again.payload.data.task.status).toBe("exited");
+    await harness.close();
+  }, 20_000);
 
   test("fail 剧本：以 stopReason error 结束并带 errorMessage", async () => {
     const harness = startHarness();
@@ -1266,6 +1474,25 @@ describe("scripted-pi-harness", () => {
     await harness.close();
   });
 
+  test("空会话的计划从零建：list 回空计划，write add 落第一条（计划节空态的入口）", async () => {
+    const harness = startHarness();
+    await openSession(harness, "s1");
+    // 没跑过 todos: 剧本：list 回 enabled true + 空计划（内存事实的初值）
+    harness.letter("s1", { id: "1", type: "_zu/todos/list" });
+    expect((await harness.nextResponse("1")).payload.data).toEqual({ enabled: true, plan: { v: 1, todos: [], groups: [] } });
+    // 计划节空态「+」走的路：add 不要求计划已存在——它就是建计划的那个 op
+    harness.letter("s1", { id: "2", type: "_zu/todos/write", op: { kind: "add", title: "从零的第一条", origin: "user" } });
+    const written = await harness.nextResponse("2");
+    expect(written.payload.success).toBe(true);
+    expect(written.payload.data.plan.todos).toEqual([
+      { id: "t-1", title: "从零的第一条", status: "pending", origin: "user" },
+    ]);
+    // list 再读：add 落下的事实
+    harness.letter("s1", { id: "3", type: "_zu/todos/list" });
+    expect((await harness.nextResponse("3")).payload.data.plan).toEqual(written.payload.data.plan);
+    await harness.close();
+  });
+
   test("subagents: 剧本：running+settled 种入名册，完成消息双路同文，_zu/subagents/* 读写同一份事实", async () => {
     const harness = startHarness();
     await openSession(harness, "s1");
@@ -1421,6 +1648,184 @@ describe("scripted-pi-harness", () => {
     expect(lateAbort.payload.error).toBe(
       `stale execution for run ${queuedRow.runId}: expected ${queuedRow.execution}, live (none)`,
     );
+    await harness.close();
+  });
+
+  test("dispatch: 剧本：四个 dispatch 调用依次落定，条目与名册同源，未知 agent 照真后端报错", async () => {
+    const harness = startHarness();
+    await openSession(harness, "s1");
+    harness.letter("s1", { id: "1", type: "prompt", message: "dispatch: 派发子代理" });
+    await harness.nextResponse("1");
+    await harness.next((f) => onSession("s1")(f) && f.payload.type === "agent_settled", "agent_settled");
+
+    // 四次调用的消息对：assistant（toolCall dispatch）×4 + 工具结果 ×4，依次落定
+    const calls = harness
+      .frameAll((f) => onSession("s1")(f) && f.payload.type === "message_end" && f.payload.message.role === "assistant")
+      .map((f) => f.payload.message.content.find((block) => block.type === "toolCall" && block.name === "dispatch"))
+      .filter(Boolean);
+    expect(calls.map((call) => call.arguments)).toEqual([
+      { action: "spawn", agent: "scout", task: expect.any(String) },
+      { action: "spawn", agent: "worker", task: expect.any(String), wait: true },
+      { action: "abort", runId: DISPATCH_SCOUT_RUN_ID },
+      { action: "spawn", agent: "ghost", task: DISPATCH_GHOST_TASK },
+    ]);
+
+    // execution_end 四连：① running 的 run、② settled 的 run（wait 认领 collected）、
+    // ③ abort 的 runId+status、④ isError + details {}（文本逐字照真后端 unknownAgent）
+    const ends = harness.frameAll((f) => onSession("s1")(f) && f.payload.type === "tool_execution_end" && f.payload.toolName === "dispatch");
+    expect(ends).toHaveLength(4);
+    const [spawnEnd, waitEnd, abortEnd, failEnd] = ends.map((f) => f.payload);
+    expect(spawnEnd.isError).toBe(false);
+    expect(spawnEnd.result.content[0].text).toBe(DISPATCH_SCOUT_RESULT_TEXT);
+    expect(spawnEnd.result.details.run).toMatchObject({ runId: DISPATCH_SCOUT_RUN_ID, agent: "scout", status: "running" });
+    expect(waitEnd.result.content[0].text).toBe(DISPATCH_WORKER_OUTPUT);
+    expect(waitEnd.result.details.run).toMatchObject({ runId: expect.any(String), agent: "worker", status: "settled", collected: true });
+    expect(abortEnd.result.content[0].text).toBe(`aborted ${DISPATCH_SCOUT_RUN_ID}`);
+    expect(abortEnd.result.details).toEqual({ runId: DISPATCH_SCOUT_RUN_ID, status: "aborted" });
+    expect(failEnd.isError).toBe(true);
+    expect(failEnd.result.content[0].text).toBe(DISPATCH_UNKNOWN_AGENT_ERROR);
+    expect(failEnd.result.details).toEqual({});
+
+    // 刷新信号两条派发在前、两条交付在后：①② 的 zu.dispatch 落在各自 execution_end
+    // 之前，worker 的 settled 交付与 scout 的 aborted 交付（③）随后
+    const signals = harness
+      .frameAll(
+        (f) =>
+          onSession("s1")(f) &&
+          f.payload.type === "entry_appended" &&
+          (f.payload.entry.customType === "zu.dispatch" || f.payload.entry.customType === "zu.delivery"),
+      )
+      .map((f) => [f.payload.entry.customType, f.payload.entry.data.runId ?? f.payload.entry.data.agent]);
+    expect(signals).toEqual([
+      ["zu.dispatch", DISPATCH_SCOUT_RUN_ID],
+      ["zu.dispatch", DISPATCH_WORKER_RUN_ID],
+      ["zu.delivery", DISPATCH_WORKER_RUN_ID],
+      ["zu.delivery", DISPATCH_SCOUT_RUN_ID],
+    ]);
+
+    // 工具结果消息的 isError（④）与快照条目双路一致
+    const failResult = harness.frameAll(
+      (f) => onSession("s1")(f) && f.payload.type === "message_end" && f.payload.message.role === "toolResult" && f.payload.message.isError === true,
+    );
+    expect(failResult).toHaveLength(1);
+    expect(failResult[0].payload.message.content[0].text).toBe(DISPATCH_UNKNOWN_AGENT_ERROR);
+
+    // 收尾文本在最后
+    const assistantEnds = harness
+      .frameAll((f) => onSession("s1")(f) && f.payload.type === "message_end" && f.payload.message.role === "assistant" && f.payload.message.content.some((b) => b.type === "text"))
+      .map((f) => f.payload.message);
+    expect(assistantEnds[assistantEnds.length - 1].content[0].text).toBe(DISPATCH_CLOSING_TEXT);
+
+    // 名册与工具结果同源：scout aborted、worker settled（_zu/subagents/list 可读）
+    harness.letter("s1", { id: "2", type: "_zu/subagents/list" });
+    const roster = (await harness.nextResponse("2")).payload.data.runs;
+    const byAgent = new Map(roster.map((run) => [run.agent, run]));
+    expect(byAgent.get("scout")).toMatchObject({ status: "aborted", verdict: "aborted" });
+    expect(byAgent.get("worker")).toMatchObject({ status: "settled", verdict: "completed", collected: true, output: DISPATCH_WORKER_OUTPUT });
+    await harness.close();
+  });
+
+  test("v2 交互：dispatch 的 model/thinking 覆写同词表校验；_zu/todos/write 的 runId 定向写运行计划", async () => {
+    const harness = startHarness();
+    await openSession(harness, "s1");
+    harness.letter("s1", { id: "1", type: "prompt", message: "subagents:派个活" });
+    await harness.nextResponse("1");
+    await harness.next((f) => f.payload.type === "agent_settled", "agent_settled");
+
+    // dispatch 覆写：坏值与 loadout override 校验同词表同原话，不受理、不起运行
+    harness.letter("s1", { id: "2", type: "_zu/subagents/dispatch", agent: "planner", task: "排计划", model: "no-slash" });
+    const badModel = await harness.nextResponse("2");
+    expect(badModel.payload.success).toBe(false);
+    expect(badModel.payload.error).toBe(`override 模型必须是 "provider/model-id" 形式，收到 "no-slash"`);
+    harness.letter("s1", { id: "3", type: "_zu/subagents/dispatch", agent: "planner", task: "排计划", thinking: "turbo" });
+    const badThinking = await harness.nextResponse("3");
+    expect(badThinking.payload.success).toBe(false);
+    expect(badThinking.payload.error).toBe(`override thinking 档位 "turbo" 无效（可选 off/minimal/low/medium/high/xhigh/max）`);
+
+    // 格式对但不在本会话模型目录里：照 set_model 的口径拒收（真后端同款——
+    // 认不出的模型名会被静默换成主会话模型），不起运行
+    harness.letter("s1", { id: "3b", type: "_zu/subagents/dispatch", agent: "planner", task: "排计划", model: "anthropic/claude-opus-4-8" });
+    const unknownModel = await harness.nextResponse("3b");
+    expect(unknownModel.payload.success).toBe(false);
+    expect(unknownModel.payload.error).toBe('override 模型 "anthropic/claude-opus-4-8" 不在模型目录里');
+
+    // 好值照常受理（真后端覆写只作用于这一次运行；假后端没有子会话，收下即过）
+    harness.letter("s1", {
+      id: "4",
+      type: "_zu/subagents/dispatch",
+      agent: "planner",
+      task: "排计划",
+      model: "scripted/scripted-max",
+      thinking: "high",
+    });
+    const dispatched = await harness.nextResponse("4");
+    expect(dispatched.payload.success).toBe(true);
+    const run = dispatched.payload.data.run;
+    expect(run.status).toBe("queued");
+
+    // runId 定向写：queued 运行的计划按 runId 键控（缺席按空计划起），回写后现状
+    harness.letter("s1", {
+      id: "5",
+      type: "_zu/todos/write",
+      op: { kind: "add", title: "追上去", origin: "user" },
+      runId: run.runId,
+    });
+    const appended = await harness.nextResponse("5");
+    expect(appended.payload.success).toBe(true);
+    expect(appended.payload.data.plan).toEqual({
+      v: 1,
+      todos: [{ id: "t-1", title: "追上去", status: "pending", origin: "user" }],
+      groups: [],
+    });
+    // 名册行带同一份 plan（真后端由计划存储现读投影，假后端就是行上这份）
+    harness.letter("s1", { id: "6", type: "_zu/subagents/list" });
+    const listed = (await harness.nextResponse("6")).payload.data.runs.find((candidate) => candidate.runId === run.runId);
+    expect(listed.plan).toEqual(appended.payload.data.plan);
+
+    // 非 add op：明确错误，计划不动
+    harness.letter("s1", { id: "7", type: "_zu/todos/write", op: { kind: "remove", id: "t-1" }, runId: run.runId });
+    const nonAdd = await harness.nextResponse("7");
+    expect(nonAdd.payload.success).toBe(false);
+    expect(nonAdd.payload.error).toBe('only "add" ops are supported for a run\'s plan');
+
+    // stale execution：与 abort/inject 同一句原话，拒受理且 plan 不动；带对世代受理
+    harness.letter("s1", {
+      id: "8",
+      type: "_zu/todos/write",
+      op: { kind: "add", title: "迟到的一笔" },
+      runId: run.runId,
+      execution: "exec-stale",
+    });
+    const stale = await harness.nextResponse("8");
+    expect(stale.payload.success).toBe(false);
+    expect(stale.payload.error).toBe(`stale execution for run ${run.runId}: expected exec-stale, live ${run.execution}`);
+    harness.letter("s1", {
+      id: "9",
+      type: "_zu/todos/write",
+      op: { kind: "add", title: "带对世代的一笔" },
+      runId: run.runId,
+      execution: run.execution,
+    });
+    const withExec = await harness.nextResponse("9");
+    expect(withExec.payload.success).toBe(true);
+    expect(withExec.payload.data.plan.todos.map((todo) => todo.title)).toEqual(["追上去", "带对世代的一笔"]);
+
+    // 非 live（落定行 / 未知 runId）：run is not live
+    harness.letter("s1", { id: "10", type: "_zu/todos/write", op: { kind: "add", title: "迟到" }, runId: SUBAGENTS_RUN_SETTLED });
+    expect((await harness.nextResponse("10")).payload).toMatchObject({ success: false, error: "run is not live" });
+    harness.letter("s1", { id: "11", type: "_zu/todos/write", op: { kind: "add", title: "没有这行" }, runId: "run-nope" });
+    expect((await harness.nextResponse("11")).payload).toMatchObject({ success: false, error: "run is not live" });
+
+    // captain 通道不受影响：不带 runId 写的还是会话自己的计划
+    harness.letter("s1", { id: "12", type: "_zu/todos/write", op: { kind: "add", title: "会话自己的步" } });
+    expect((await harness.nextResponse("12")).payload.data.plan.todos[0].title).toBe("会话自己的步");
+
+    // 落定之后再写：queued 行被 abort 落定后不再 live
+    harness.letter("s1", { id: "13", type: "_zu/subagents/abort", runId: run.runId, execution: run.execution });
+    expect((await harness.nextResponse("13")).payload.data).toEqual({ runId: run.runId, status: "aborted" });
+    harness.letter("s1", { id: "14", type: "_zu/todos/write", op: { kind: "add", title: "停了再写" }, runId: run.runId });
+    expect((await harness.nextResponse("14")).payload).toMatchObject({ success: false, error: "run is not live" });
+
     await harness.close();
   });
 
@@ -1616,6 +2021,15 @@ describe("scripted-pi-harness", () => {
     const modelsReply = await harness.nextResponse("1");
     expect(modelsReply.payload.data.models).toEqual(SCRIPTED_MODELS);
 
+    // provider 的显示名走扩展层（Pi 原生目录只带 provider id）：与真后端同形，
+    // 且覆盖目录里出现过的每个 provider
+    harness.letter("s1", { id: "providers", type: "_zu/providers/list" });
+    const providersReply = await harness.nextResponse("providers");
+    expect(providersReply.payload.success).toBe(true);
+    expect(providersReply.payload.data.providers).toEqual(SCRIPTED_PROVIDERS);
+    const listed = new Set(providersReply.payload.data.providers.map((provider) => provider.id));
+    expect(SCRIPTED_MODELS.every((model) => listed.has(model.provider))).toBe(true);
+
     harness.letter("s1", { id: "2", type: "get_available_thinking_levels" });
     const levelsReply = await harness.nextResponse("2");
     expect(levelsReply.payload.data.levels).toEqual(["off", "minimal", "low", "medium", "high"]);
@@ -1702,6 +2116,166 @@ describe("scripted-pi-harness", () => {
     const reply = await harness.nextResponse("i");
     expect(reply.payload.success).toBe(false);
     await harness.close();
+  });
+
+  // ── ask 停车 × 中断：对照 pi-harness 的 runtime-ask-dispose.test.ts（「dispose 与
+  // interrupt 的分界」）与 runtime.ts 的 runInterrupt。单纯 abort 不结算停车提问是
+  // 真后端的刻意设计（ask 的 execute 故意忽略 abort）；interrupt 受理的第一步是
+  // supersedeAll。脚本后端照同一形状走 ──
+  const askReceipt = (f) => onSession("s1")(f) && f.payload.type === "entry_appended" && f.payload.entry.customType === "zu.ask.answer";
+  const askToolEnd = (f) => onSession("s1")(f) && f.payload.type === "tool_execution_end" && f.payload.toolCallId === ASK_TOOL_CALL_ID;
+  const statusOf = (harness, id) => harness.next((f) => f.route === "/process" && f.payload.op === "status" && f.payload.id === id, `status ${id}`);
+
+  test("ask 停车期间 abort：提问保持待答、不写收据、run 不落定；之后的答案照常活投递", async () => {
+    const harness = startHarness();
+    await openSession(harness, "s1");
+    const onS1 = onSession("s1");
+    harness.letter("s1", { id: "p", type: "prompt", message: "ask:被中断的" });
+    await harness.nextResponse("p");
+    await harness.next((f) => onS1(f) && f.payload.type === "entry_appended" && f.payload.entry.customType === "zu.ask", "zu.ask 公告");
+
+    // abort 立即应答，但停车提问不动：没有收据、工具不结束、本轮不落定
+    harness.letter("s1", { id: "a", type: "abort" });
+    await harness.nextResponse("a");
+    await harness.expectNone(
+      (f) => onS1(f) && ["agent_settled", "agent_end", "tool_execution_end"].includes(f.payload.type),
+      "abort 之后的收束帧",
+      400,
+    );
+    expect(harness.frameAll(askReceipt)).toHaveLength(0);
+    harness.letter("s1", { id: "pend", type: "_zu/ask/pending" });
+    expect((await harness.nextResponse("pend")).payload.data).toEqual({ asks: [{ toolCallId: ASK_TOOL_CALL_ID, args: { questions: ASK_QUESTIONS } }] });
+    // 终止 drain 的裁决数据：仍在跑，待答计数如实
+    harness.control({ op: "status", id: "s1" });
+    expect((await statusOf(harness, "s1")).payload).toMatchObject({ running: true, turnRunning: true, pendingAskCount: 1 });
+
+    // 之后的答案照常活投递：写收据、唤醒工具、以 answers envelope 的工具结果收束，本轮落定
+    const response = { action: "accept", answers: [{ kind: "option", labels: ["SQLite"] }, { kind: "custom", text: "再说" }] };
+    harness.letter("s1", { id: "ans", type: "_zu/ask/answer", toolCallId: ASK_TOOL_CALL_ID, response });
+    const receipt = await harness.next(askReceipt, "zu.ask.answer 收据");
+    expect(receipt.payload.entry.data).toEqual({ toolCallId: ASK_TOOL_CALL_ID, response });
+    expect((await harness.nextResponse("ans")).payload.data).toEqual({ delivered: "live" });
+    const end = await harness.next(askToolEnd, "工具结果");
+    expect(end.payload.result.details).toEqual({ kind: "answers", answers: response.answers });
+    await harness.next((f) => onS1(f) && f.payload.type === "agent_settled", "agent_settled");
+    harness.control({ op: "status", id: "s1" });
+    expect((await statusOf(harness, "s1")).payload).toMatchObject({ running: false, pendingAskCount: 0 });
+    await harness.close();
+  });
+
+  test("ask 停车期间 _zu/interrupt：先以 supersede 结算停车提问（收据 + pending ack），上一轮落定后才应答 started，新 run 真正起跑", async () => {
+    const harness = startHarness();
+    await openSession(harness, "s1");
+    const onS1 = onSession("s1");
+    harness.letter("s1", { id: "p", type: "prompt", message: "ask:被打断的" });
+    await harness.nextResponse("p");
+    await harness.next((f) => onS1(f) && f.payload.type === "entry_appended" && f.payload.entry.customType === "zu.ask", "zu.ask 公告");
+
+    const sentAt = Date.now();
+    harness.letter("s1", { id: "i", type: "_zu/interrupt", message: "新的一句" });
+    // 结算次序照真后端 runInterrupt：supersedeAll（收据）→ 工具回 pending ack → 本轮落定 → 应答
+    const receipt = await harness.next(askReceipt, "supersede 收据");
+    expect(receipt.payload.entry.data).toEqual({ toolCallId: ASK_TOOL_CALL_ID, response: ASK_SUPERSEDE_RESPONSE });
+    const ack = await harness.next(askToolEnd, "pending ack 工具结果");
+    expect(ack.payload.result).toEqual({ content: [{ type: "text", text: ASK_ACK_TEXT }], details: { kind: "ack" } });
+    expect(ack.payload.isError).toBe(false);
+    const turnEnd = await harness.next((f) => onS1(f) && f.payload.type === "turn_end" && f.payload.message?.role === "assistant", "被打断回合的 turn_end");
+    expect(turnEnd.payload.toolResults.map((message) => message.details)).toEqual([{ kind: "ack" }]);
+    const settled = await harness.next((f) => onS1(f) && f.payload.type === "agent_settled", "被打断的 run 落定");
+    expect(settled.payload.aborted).toBe(true);
+    const reply = await harness.nextResponse("i");
+    expect(reply.payload).toMatchObject({ command: "_zu/interrupt", success: true, data: { disposition: "started" } });
+    // 先落定再应答；停车提问当场结算，不等满兜底时限（此前要等满 5 秒）
+    expect(harness.frames.indexOf(settled)).toBeLessThan(harness.frames.indexOf(reply));
+    expect(Date.now() - sentAt).toBeLessThan(2000);
+
+    // 新 run 真的起来了：用户消息是打断的那句
+    await harness.next(
+      (f) => onS1(f) && f.payload.type === "message_end" && f.payload.message?.role === "user" && JSON.stringify(f.payload.message.content).includes("新的一句"),
+      "打断消息进转录",
+    );
+    const newRunSettled = await harness.next((f) => onS1(f) && f.payload.type === "agent_settled", "新 run 落定");
+    expect(newRunSettled.payload.aborted).toBe(false);
+
+    // 信箱已清；之后的 prompt 照常开跑
+    harness.letter("s1", { id: "pend", type: "_zu/ask/pending" });
+    expect((await harness.nextResponse("pend")).payload.data).toEqual({ asks: [] });
+    harness.letter("s1", { id: "p2", type: "prompt", message: "之后的一句" });
+    expect((await harness.nextResponse("p2")).payload.data).toEqual({ disposition: "started" });
+    await harness.next(
+      (f) => onS1(f) && f.payload.type === "message_end" && f.payload.message?.role === "user" && JSON.stringify(f.payload.message.content).includes("之后的一句"),
+      "下一条 prompt 开跑",
+    );
+    const again = await harness.next((f) => onS1(f) && f.payload.type === "agent_settled", "下一条 prompt 落定");
+    expect(again.payload.aborted).toBe(false);
+    await harness.close();
+  });
+
+  test("ask 停车期间发普通 prompt：停车提问以 supersede 结算，新消息接管本轮接着跑（照真后端：受理即 supersedeAll）", async () => {
+    const harness = startHarness();
+    await openSession(harness, "s1");
+    const onS1 = onSession("s1");
+    harness.letter("s1", { id: "p", type: "prompt", message: "ask:被打断的" });
+    await harness.nextResponse("p");
+    await harness.next((f) => onS1(f) && f.payload.type === "entry_appended" && f.payload.entry.customType === "zu.ask", "zu.ask 公告");
+
+    harness.letter("s1", { id: "q", type: "prompt", message: "新的一句" });
+    // 受理即结算（照真后端 supersedeAll 先于 prompt 落地）：收据 + pending ack
+    const receipt = await harness.next(askReceipt, "supersede 收据");
+    expect(receipt.payload.entry.data).toEqual({ toolCallId: ASK_TOOL_CALL_ID, response: ASK_SUPERSEDE_RESPONSE });
+    expect((await harness.nextResponse("q")).payload.data).toEqual({ disposition: "queued" });
+    const ack = await harness.next(askToolEnd, "pending ack 工具结果");
+    expect(ack.payload.result.details).toEqual({ kind: "ack" });
+    // 没有被中止：接管本轮的新消息紧跟着进转录、作为下一轮跑完，run 才落定
+    await harness.next(
+      (f) => onS1(f) && f.payload.type === "message_end" && f.payload.message?.role === "user" && JSON.stringify(f.payload.message.content).includes("新的一句"),
+      "接管本轮的消息进转录",
+    );
+    const settled = await harness.next((f) => onS1(f) && f.payload.type === "agent_settled", "run 落定");
+    expect(settled.payload.aborted).toBe(false);
+    // 信箱已清；之后的 prompt 照常开跑
+    harness.letter("s1", { id: "pend", type: "_zu/ask/pending" });
+    expect((await harness.nextResponse("pend")).payload.data).toEqual({ asks: [] });
+    harness.letter("s1", { id: "p2", type: "prompt", message: "之后的一句" });
+    expect((await harness.nextResponse("p2")).payload.data).toEqual({ disposition: "started" });
+    await harness.next(
+      (f) => onS1(f) && f.payload.type === "message_end" && f.payload.message?.role === "user" && JSON.stringify(f.payload.message.content).includes("之后的一句"),
+      "下一条 prompt 开跑",
+    );
+    await harness.next((f) => onS1(f) && f.payload.type === "agent_settled", "下一条 prompt 落定");
+    await harness.close();
+  });
+
+  test("_zu/interrupt：上一轮迟迟不落定时回失败应答，不回不启动任何东西的 started", async () => {
+    // 白盒（进程内嵌）：把会话摆成「上一轮还在跑」。正常剧本在 abort 旗标与
+    // supersede 之后都会及时落定，走不到兜底分支——这里直接钉住它的应答形状
+    const previousTimeout = process.env.STEER_SCRIPT_INTERRUPT_TIMEOUT_MS;
+    process.env.STEER_SCRIPT_INTERRUPT_TIMEOUT_MS = "50";
+    try {
+      const frames = [];
+      let markReply;
+      const replied = new Promise((resolve) => {
+        markReply = resolve;
+      });
+      const harness = createHarness((route, line) => {
+        const payload = JSON.parse(line);
+        frames.push({ route, payload });
+        if (payload.type === "response" && payload.id === "i") markReply(payload);
+      });
+      harness.handleFrame("/process", JSON.stringify({ op: "open", id: "s1", cwd: "/tmp" }));
+      const session = harness.sessions.get("s1");
+      session.streaming = true;
+
+      harness.handleFrame("/sessions/s1", JSON.stringify({ id: "i", type: "_zu/interrupt", message: "新的一句" }));
+      // 应答文案照真后端 runInterrupt 受理失败的那一条
+      expect(await replied).toMatchObject({ id: "i", command: "_zu/interrupt", success: false, error: "interrupt 未被受理" });
+      expect(frames.some((f) => f.payload.type === "agent_start")).toBe(false);
+      session.streaming = false;
+      harness.disposeAll();
+    } finally {
+      if (previousTimeout === undefined) delete process.env.STEER_SCRIPT_INTERRUPT_TIMEOUT_MS;
+      else process.env.STEER_SCRIPT_INTERRUPT_TIMEOUT_MS = previousTimeout;
+    }
   });
 
   test("_zu/queue/rebuild：引导队列做成恰好这份列表", async () => {
@@ -1925,6 +2499,770 @@ describe("scripted-pi-harness", () => {
       "失败镜像 status",
     );
     expect(status.payload).toMatchObject({ ok: true, running: false, turnRunning: false });
+    await harness.close();
+  });
+
+  test("skill: 剧本：用户消息按 SDK 展开形落账，快照同文；未知技能透传原文", async () => {
+    const harness = startHarness();
+    await openSession(harness, "s1");
+
+    // 命令广告里有样例技能（source "skill"）：页面的乐观行凭它提前按参数显示
+    harness.letter("s1", { id: "0", type: "get_commands" });
+    const commands = (await harness.nextResponse("0")).payload.data.commands;
+    expect(commands.some((c) => c.source === "skill" && c.name === `skill:${SKILL_NAME}`)).toBe(true);
+
+    const command = "/skill:scripted-skill 请按技能办";
+    harness.letter("s1", { id: "1", type: "prompt", message: command });
+    await harness.nextResponse("1");
+    await harness.next((f) => f.payload.type === "agent_settled", "agent_settled");
+
+    // 用户 message_end 的文本是展开形（拼接逐字对齐 SDK 的 _expandSkillCommand），
+    // 参数落在闭合标签之后的 \n\n 之后；期望串不借 expandScriptedSkill 直接写死，
+    // 防止「实现与期望同一处写错」的自证
+    const expected =
+      `<skill name="${SKILL_NAME}" location="${SKILL_LOCATION}">\n` +
+      `References are relative to ${SKILL_BASE_DIR}.\n\n${SKILL_BODY}\n</skill>\n\n请按技能办`;
+    expect(expandScriptedSkill(command)).toBe(expected);
+    const userEnds = harness
+      .frameAll((f) => f.payload.type === "message_end" && f.payload.message.role === "user")
+      .map((f) => f.payload.message);
+    expect(userEnds).toHaveLength(1);
+    // 无图消息的 content 就是文本串（userMessage 夹具与真实 SDK 同形）
+    expect(userEnds[0].content).toBe(expected);
+    expect(expected.endsWith("\n\n请按技能办")).toBe(true);
+
+    // 快照重放同文：整条消息原样落账（timestamp 一致，页面靠它对齐实时行）
+    harness.letter("s1", { id: "2", type: "get_entries" });
+    const entries = (await harness.nextResponse("2")).payload.data.entries;
+    const snapshotUser = entries.map((e) => e.message).find((m) => m?.role === "user");
+    expect(snapshotUser.content).toBe(expected);
+
+    await harness.close();
+  });
+
+  test("skill: 剧本：未知技能原样透传（用户消息就是敲入的命令），无参命令不带参数尾巴", async () => {
+    const harness = startHarness();
+    await openSession(harness, "s1");
+    harness.letter("s1", { id: "1", type: "prompt", message: "/skill:nope 参数" });
+    await harness.nextResponse("1");
+    await harness.next((f) => f.payload.type === "agent_settled", "agent_settled");
+    const userEnds = harness
+      .frameAll((f) => f.payload.type === "message_end" && f.payload.message.role === "user")
+      .map((f) => f.payload.message);
+    expect(userEnds).toHaveLength(1);
+    expect(userEnds[0].content).toBe("/skill:nope 参数");
+
+    const harness2 = startHarness();
+    await openSession(harness2, "s2");
+    harness2.letter("s2", { id: "1", type: "prompt", message: "/skill:scripted-skill" });
+    await harness2.nextResponse("1");
+    await harness2.next((f) => f.payload.type === "agent_settled", "agent_settled");
+    const bare = harness2
+      .frameAll((f) => f.payload.type === "message_end" && f.payload.message.role === "user")
+      .map((f) => f.payload.message);
+    expect(bare[0].content).toBe(expandScriptedSkill("/skill:scripted-skill"));
+    expect(bare[0].content.endsWith("</skill>")).toBe(true);
+    await harness2.close();
+    await harness.close();
+  });
+
+  test("剧本清单 ↔ scriptFor 一一对应：SCENARIO_GROUPS 的每条消息都选中预期的剧本", () => {
+    // 清单在 pi-app/src/dev/gallery/shared.ts（样板页的剧本菜单），分派在 scriptFor
+    // ——两边手写，这里钉住不漂移：带前缀的必须选中一个非默认剧本（前缀打错字会
+    // 静默落回默认文本），无前缀的必须是默认剧本。
+    for (const group of SCENARIO_GROUPS) {
+      for (const item of group.items) {
+        const kind = scriptFor(item.message).kind;
+        if (scenarioPrefix(item.message) === "") expect(kind).toBe("text");
+        else expect(kind).not.toBe("text");
+      }
+    }
+    // 关键前缀逐条点名（新增剧本时在此补一行，与清单同段）
+    expect(scriptFor("dispatch: 派发子代理").kind).toBe("dispatch");
+    expect(scriptFor("subagents: 派发").kind).toBe("subagents");
+    expect(scriptFor("todos: 写个计划").kind).toBe("todos");
+    // 无中生有的前缀落回默认文本，不吃掉相邻前缀
+    expect(scriptFor("dispatchx: nope").kind).toBe("text");
+    expect(scriptFor("随便说点什么").kind).toBe("text");
+  });
+});
+
+// 进程内嵌：pi-app 的设计样板页在浏览器里 import 本文件、用 createHarness 起同一份
+// 后端（docs/pi-app-v2-design.md §13）。这里钉住两件事——嵌入 API 走得通，以及文件
+// 在 main() 之外不碰 node 专属 API（碰了样板页连求值都过不去）。
+describe("scripted-pi-harness：进程内嵌", () => {
+  test("createHarness：hello → open → 进度两阶段 → open ok，与会话命令，同步可取", () => {
+    const frames = [];
+    const harness = createHarness((route, line) => frames.push({ route, payload: JSON.parse(line) }));
+    const control = (payload) => {
+      const before = frames.length;
+      harness.handleFrame("/process", JSON.stringify(payload));
+      // handleControl 同步应答：这一帧返回时它的应答已经发出
+      return frames.slice(before);
+    };
+
+    const hello = control({ op: "hello" });
+    expect(hello).toEqual([{ route: "/process", payload: { op: "hello", ok: true, piVersion: "scripted", protocolVersion: 2 } }]);
+
+    const opened = control({ op: "open", id: "embed-1", cwd: "/work/proj" });
+    expect(opened.map((f) => f.payload.op)).toEqual(["progress", "progress", "open"]);
+    expect(opened[0].payload.phase).toBe("models");
+    expect(opened[1].payload.phase).toBe("resources");
+    expect(opened[2].payload).toEqual({ op: "open", id: "embed-1", ok: true });
+
+    const before = frames.length;
+    harness.handleFrame("/sessions/embed-1", JSON.stringify({ id: "1", type: "get_state" }));
+    const reply = frames.slice(before);
+    expect(reply).toHaveLength(1);
+    expect(reply[0].route).toBe("/sessions/embed-1");
+    expect(reply[0].payload).toMatchObject({ id: "1", command: "get_state", success: true });
+    expect(reply[0].payload.data.sessionId).toBe("embed-1");
+
+    // disposeAll 幂等，之后会话不复存在
+    harness.disposeAll();
+    harness.disposeAll();
+    expect(harness.sessions.size).toBe(0);
+  });
+
+  test("main() 之外不碰 node 专属 API：没有静态 node: import，process 只经守卫过的入口", () => {
+    const source = readFileSync(SCRIPT_PATH, "utf8");
+    const mainStart = source.indexOf("\nfunction main() {");
+    expect(mainStart).toBeGreaterThan(0);
+    const head = source.slice(0, mainStart);
+    const tail = source.slice(source.indexOf("\n}\n", mainStart) + 3);
+    // main() 之后只剩主流程块：node:url 在那里按需动态取，且以 process 的存在为门
+    expect(tail).toContain('await import("node:url")');
+    expect(tail).toContain('typeof process !== "undefined"');
+    // main() 之前：静态 node: import 一处都不许有（浏览器里求值即抛）
+    expect(/^import\s[^\n]*from\s+"node:/m.test(head)).toBe(false);
+    // main() 之前出现 process. / Buffer. 的代码行，必须自带「有 process 才取」的守卫
+    const offenders = head
+      .split("\n")
+      .map((line, index) => ({ line: index + 1, text: line }))
+      .filter(({ text }) => /(^|[^.\w$])(process\.|Buffer\.)/.test(text))
+      .filter(({ text }) => !/^\s*(\/\/|\*)/.test(text))
+      .filter(({ text }) => !/typeof process[^\n]*!== "undefined"/.test(text))
+      .map(({ line, text }) => `${line}: ${text.trim()}`);
+    expect(offenders).toEqual([]);
+  });
+});
+
+
+// ── 样板会话（gallery）：富转录预设与样板数据 ──────────────────────────
+// 进程内直驱（同步可取）：open 一条 gallery 开头的会话，按信纸 id 断言应答。
+// 转录预设经真实归约的行型断言在 pi-app 侧做（sanity 脚本与组件测试），这里
+// 断言线上的条目形状与确定性——归约消费的字段逐一钉住。
+describe("scripted-pi-harness：样板会话（gallery）", () => {
+  /** 进程内开一条会话并收集帧：handleFrame 同步应答，按信纸 id 取应答 */
+  function embedded(cwd = "/work/proj") {
+    const frames = [];
+    const harness = createHarness((route, line) => frames.push({ route, payload: JSON.parse(line) }));
+    const control = (payload) => {
+      const before = frames.length;
+      harness.handleFrame("/process", JSON.stringify(payload));
+      return frames.slice(before);
+    };
+    /** 发一条会话信纸并取它的应答（handleCommand 在首个 await 前同步出应答） */
+    const letter = (sessionId, payload) => {
+      const before = frames.length;
+      harness.handleFrame(`/sessions/${sessionId}`, JSON.stringify(payload));
+      return frames.slice(before);
+    };
+    const replyOf = (sessionId, commandId) =>
+      frames.find((f) => f.route === `/sessions/${sessionId}` && f.payload.id === commandId)?.payload;
+    control({ op: "open", id: "gallery-1", cwd });
+    return { harness, frames, control, letter, replyOf };
+  }
+
+  function galleryEntries(embeddedState) {
+    embeddedState.letter("gallery-1", { id: "snap", type: "get_entries" });
+    const reply = embeddedState.replyOf("gallery-1", "snap");
+    expect(reply.success).toBe(true);
+    return reply.data;
+  }
+
+  test("进度两阶段：gallery 给三 provider、三新面与多条诊断；非 gallery 的载荷不含三新面", () => {
+    const frames = [];
+    const harness = createHarness((route, line) => frames.push({ route, payload: JSON.parse(line) }));
+
+    harness.handleFrame("/process", JSON.stringify({ op: "open", id: "gallery-1", cwd: "/work/proj" }));
+    const models = frames.find((f) => f.payload.op === "progress" && f.payload.phase === "models").payload;
+    expect(models).toEqual({
+      op: "progress",
+      id: "gallery-1",
+      phase: "models",
+      elapsedMs: 1,
+      providers: ["anthropic", "deepseek", "bailian"],
+      models: GALLERY_MODELS.length,
+    });
+    const resources = frames.find((f) => f.payload.op === "progress" && f.payload.phase === "resources").payload;
+    expect(resources.tools).toEqual(expect.arrayContaining(["bash", "read", "edit", "write"]));
+    expect(resources.mcps).toEqual(["github", "sqlite"]);
+    expect(resources.subagents).toEqual(["scout", "worker", "planner"]);
+    expect(resources.skillWarnings).toHaveLength(2);
+    expect(resources.skillWarnings[0].path).toBe("/work/proj/.agents/skills/surge/SKILL.md");
+    expect(resources.extensionErrors).toHaveLength(1);
+    expect(resources.contextFiles).toEqual(["/work/proj/AGENTS.md", "/work/proj/pi-app/AGENTS.md"]);
+
+    // 非 gallery 会话：载荷保持原样（三新面键不出场，警告与错误单条/空）
+    frames.length = 0;
+    harness.handleFrame("/process", JSON.stringify({ op: "open", id: "s1", cwd: "/work/proj" }));
+    const plainResources = frames.find((f) => f.payload.op === "progress" && f.payload.phase === "resources").payload;
+    expect(Object.keys(plainResources).sort()).toEqual(
+      ["contextFiles", "elapsedMs", "extensionErrors", "extensions", "id", "op", "phase", "skillWarnings", "skills", "trusted"].sort(),
+    );
+    expect(plainResources.contextFiles).toEqual(["/work/proj/AGENTS.md"]);
+    expect(plainResources.skillWarnings).toHaveLength(1);
+    expect(plainResources.extensionErrors).toEqual([]);
+    const plainModels = frames.find((f) => f.payload.op === "progress" && f.payload.phase === "models").payload;
+    expect(plainModels).toEqual({ op: "progress", id: "s1", phase: "models", elapsedMs: 1, providers: ["scripted"], models: 3 });
+    harness.disposeAll();
+  });
+
+  test("富转录预设：条目型覆盖、parentId 链完整、时间戳严格递增、两次构建逐字节一致", () => {
+    const state = embedded();
+    const { entries, leafId } = galleryEntries(state);
+
+    // 条目型覆盖：消息、压缩、模型切换、扩展自定义条目、custom_message
+    const tally = entries.reduce((acc, entry) => ((acc[entry.type] = (acc[entry.type] ?? 0) + 1), acc), {});
+    expect(tally).toEqual({ message: 68, compaction: 1, model_change: 1, custom: 9, custom_message: 3 });
+    expect(leafId).toBe(entries[entries.length - 1].id);
+
+    // parentId 链完整：从 leaf 走回根恰好收齐全量条目（无断链、无环）
+    const byId = new Map(entries.map((entry) => [entry.id, entry]));
+    let cursor = byId.get(leafId);
+    const chain = [];
+    while (cursor) {
+      chain.push(cursor);
+      cursor = cursor.parentId ? byId.get(cursor.parentId) : undefined;
+    }
+    chain.reverse();
+    expect(chain).toHaveLength(entries.length);
+
+    // 时间戳严格递增：条目 timestamp 与消息 timestamp（行身份键）都不许撞
+    let lastMs = 0;
+    for (const entry of chain) {
+      const ms = Date.parse(entry.timestamp);
+      expect(ms).toBeGreaterThan(lastMs);
+      if (entry.message) expect(entry.message.timestamp).toBeGreaterThan(lastMs);
+      lastMs = Math.max(lastMs, ms, entry.message?.timestamp ?? 0);
+    }
+
+    // 确定性：另一条 gallery 会话的预设逐字节一致（无随机、不取 Date.now()）。
+    // 唯一会话间不同的是 dispatch 样例 details.run.captainId（指回本会话，↗ 开
+    // 只读页签要用真 id）——比对前按会话身份归一化；时间轴与内容零漂移照钉。
+    const normalize = (text) => text.replaceAll('"captainId":"gallery-1"', '"captainId":"<gid>"').replaceAll('"captainId":"gallery-2"', '"captainId":"<gid>"');
+    state.control({ op: "open", id: "gallery-2", cwd: "/work/proj" });
+    state.letter("gallery-2", { id: "snap2", type: "get_entries" });
+    const again = state.replyOf("gallery-2", "snap2").data;
+    expect(again.entries.map((entry) => entry.id)).toEqual(entries.map((entry) => entry.id));
+    expect(normalize(JSON.stringify(again.entries))).toBe(normalize(JSON.stringify(entries)));
+
+    // 非 gallery 会话的快照不变：空转录起步
+    state.control({ op: "open", id: "s1", cwd: "/work/proj" });
+    state.letter("s1", { id: "plain", type: "get_entries" });
+    expect(state.replyOf("s1", "plain").data).toEqual({ entries: [], leafId: null });
+    state.harness.disposeAll();
+  });
+
+  test("预设静默：open 样板会话时 open-ok 之前会话路由零帧；历史只进快照，在跑的任务照常滴答", async () => {
+    // 滴答调快（与子进程用例同一档）：在跑的开发服务器每拍约 40ms 追加一行
+    const previousDelay = process.env.STEER_SCRIPT_DELAY_MS;
+    process.env.STEER_SCRIPT_DELAY_MS = "2";
+    try {
+      const state = embedded();
+      // 从 open 帧到 open-ok：只有 /process 路由的进度两阶段与应答。样板页先订阅再
+      // open，构造期若往会话路由发帧它真收得到——此前任务种子经 bgStart / bgFinish
+      // 在这里发了 5 帧（3 条 entry_appended 带构造期墙钟时间戳 + 完成通知的消息对）
+      expect(state.frames.map((f) => `${f.route} ${f.payload.op}`)).toEqual(["/process progress", "/process progress", "/process open"]);
+      expect(state.frames[2].payload).toMatchObject({ op: "open", id: "gallery-1", ok: true });
+
+      // 预设的四条任务历史只在快照里：起跑 ×2、落定 ×1、完成通知 ×1，时间戳都在预设时间轴上
+      const taskEntries = galleryEntries(state).entries.filter(
+        (entry) => entry.customType === "zu.task" || entry.customType === "zu.task.completion",
+      );
+      expect(taskEntries.map((entry) => [entry.type, entry.data?.phase])).toEqual([
+        ["custom", "started"],
+        ["custom", "started"],
+        ["custom", "exited"],
+        ["custom_message", undefined],
+      ]);
+      expect(taskEntries.every((entry) => Date.parse(entry.timestamp) >= GALLERY_BASE_MS)).toBe(true);
+      expect(taskEntries.map((entry) => Date.parse(entry.timestamp))).toEqual([...taskEntries.map((entry) => Date.parse(entry.timestamp))].sort((a, b) => a - b));
+
+      // 页面的任务清单取自 _zu/tasks/list（权威），不靠预设期间的事件：两条都在，
+      // 起跑时刻最近的在前（在跑的那条取「现在之前一会儿」）
+      const listTasks = (commandId) => {
+        state.letter("gallery-1", { id: commandId, type: "_zu/tasks/list" });
+        return state.replyOf("gallery-1", commandId).data.tasks;
+      };
+      const before = listTasks("tasks-before");
+      expect(before.map((task) => [task.taskId, task.status])).toEqual([
+        [BG_SERVER_TASK, "running"],
+        [BG_BUILD_TASK, "exited"],
+      ]);
+
+      // 在跑的那条没有被预设静默波及：预设落完照常滴答，输出实时增长
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      const after = listTasks("tasks-after");
+      const grew = after.find((task) => task.taskId === BG_SERVER_TASK);
+      expect(grew.status).toBe("running");
+      expect(grew.bytes).toBeGreaterThan(before.find((task) => task.taskId === BG_SERVER_TASK).bytes);
+      state.harness.disposeAll();
+    } finally {
+      if (previousDelay === undefined) delete process.env.STEER_SCRIPT_DELAY_MS;
+      else process.env.STEER_SCRIPT_DELAY_MS = previousDelay;
+    }
+  });
+
+  test("预设的行型形状：工具结果、ask 收据、skill 展开形、计划备注、子代理交付、压缩与切换", () => {
+    const state = embedded();
+    const { entries } = galleryEntries(state);
+    const messages = entries.filter((entry) => entry.type === "message").map((entry) => entry.message);
+    const toolResults = messages.filter((message) => message.role === "toolResult");
+    const toolCallOf = (toolCallId) => {
+      for (const message of messages) {
+        if (message.role !== "assistant") continue;
+        const block = message.content.find((candidate) => candidate.type === "toolCall" && candidate.id === toolCallId);
+        if (block) return { message, block };
+      }
+      return undefined;
+    };
+    const resultOf = (toolCallId) => toolResults.find((message) => message.toolCallId === toolCallId);
+
+    // 工具回合：思考块 + 调用块 + 结果消息（形状与各剧本夹具逐字段一致）
+    const bashOk = resultOf(GALLERY_TOOL_CALL_IDS.bashOk);
+    expect(bashOk.content).toEqual([{ type: "text", text: BASH_OUTPUT }]);
+    expect(bashOk.isError).toBe(false);
+    expect(toolCallOf(GALLERY_TOOL_CALL_IDS.bashOk).block.arguments).toEqual({ command: BASH_COMMAND });
+    expect(toolCallOf(GALLERY_TOOL_CALL_IDS.bashOk).message.content[0].type).toBe("thinking");
+
+    const bashFail = resultOf(GALLERY_TOOL_CALL_IDS.bashFail);
+    expect(bashFail.isError).toBe(true);
+    expect(bashFail.content).toEqual([{ type: "text", text: BASH_FAIL_TEXT }]);
+
+    const truncated = resultOf(GALLERY_TOOL_CALL_IDS.bashTruncated);
+    expect(truncated.details).toEqual({ truncation: BASH_TRUNCATION, fullOutputPath: BASH_FULL_OUTPUT_PATH });
+
+    // 长命令与多行脚本：三个相邻的 bash 回合，命令原文（含换行缩进）与多行输出同源
+    const bashChain = resultOf(GALLERY_TOOL_CALL_IDS.bashChain);
+    expect(bashChain.isError).toBe(false);
+    expect(bashChain.content).toEqual([{ type: "text", text: BASH_CHAIN_OUTPUT }]);
+    expect(toolCallOf(GALLERY_TOOL_CALL_IDS.bashChain).block.arguments).toEqual({ command: BASH_CHAIN_COMMAND });
+    const bashHeredoc = resultOf(GALLERY_TOOL_CALL_IDS.bashHeredoc);
+    expect(bashHeredoc.isError).toBe(false);
+    expect(bashHeredoc.content).toEqual([{ type: "text", text: BASH_HEREDOC_OUTPUT }]);
+    expect(toolCallOf(GALLERY_TOOL_CALL_IDS.bashHeredoc).block.arguments).toEqual({ command: BASH_HEREDOC_COMMAND });
+    const bashScript = resultOf(GALLERY_TOOL_CALL_IDS.bashScript);
+    expect(bashScript.isError).toBe(false);
+    expect(bashScript.content).toEqual([{ type: "text", text: BASH_SCRIPT_OUTPUT }]);
+    expect(toolCallOf(GALLERY_TOOL_CALL_IDS.bashScript).block.arguments).toEqual({ command: BASH_SCRIPT_COMMAND });
+
+    const read = resultOf(GALLERY_TOOL_CALL_IDS.read);
+    expect(read.details).toEqual({ truncation: READ_TRUNCATION });
+    expect(read.content[0].text).toBe(READ_TEXT);
+
+    const edit = resultOf(GALLERY_TOOL_CALL_IDS.edit);
+    expect(edit.details).toEqual({ diff: EDIT_DIFF, patch: EDIT_PATCH, firstChangedLine: EDIT_FIRST_CHANGED_LINE });
+    expect(toolCallOf(GALLERY_TOOL_CALL_IDS.edit).block.arguments).toEqual({ path: EDIT_ARGS.path, edits: EDIT_ARGS.edits });
+
+    const write = resultOf(GALLERY_TOOL_CALL_IDS.write);
+    expect(write.content).toEqual([{ type: "text", text: WRITE_RESULT_TEXT }]);
+    expect(write.details).toBeUndefined();
+
+    const visualize = resultOf(GALLERY_TOOL_CALL_IDS.visualize);
+    expect(visualize.details).toEqual({ ...VISUALIZE_DETAILS });
+    expect(visualize.content[0].text).toBe(VISUALIZE_RESULT_TEXT);
+
+    // 富 Markdown 正文：思考块 + 列表/代码/表格/公式/mermaid 的主要分支
+    const markdownMessage = messages.find(
+      (message) => message.role === "assistant" && message.content.some((block) => block.type === "text" && block.text.includes("```mermaid")),
+    );
+    expect(markdownMessage.content[0]).toEqual({ type: "thinking", thinking: THINKING_THOUGHTS_TEXT });
+    const markdownText = markdownMessage.content.find((block) => block.type === "text").text;
+    expect(markdownText).toBe(GALLERY_MARKDOWN_REPLY);
+    expect(GALLERY_MARKDOWN_REPLY).toContain("| --- |");
+    expect(GALLERY_MARKDOWN_REPLY).toContain("$");
+    expect(GALLERY_MARKDOWN_REPLY).toContain("$$");
+    expect(GALLERY_MARKDOWN_REPLY).toContain("```ts");
+
+    // ask 既定答案：公告条目、收据条目与工具结果三件同源
+    const customEntries = entries.filter((entry) => entry.type === "custom");
+    const announce = customEntries.find((entry) => entry.customType === "zu.ask");
+    expect(announce.data).toEqual({ toolCallId: GALLERY_TOOL_CALL_IDS.ask, args: { questions: ASK_QUESTIONS } });
+    const receipt = customEntries.find((entry) => entry.customType === "zu.ask.answer");
+    expect(receipt.data).toEqual({ toolCallId: GALLERY_TOOL_CALL_IDS.ask, response: GALLERY_ASK_RESPONSE });
+    const askResult = resultOf(GALLERY_TOOL_CALL_IDS.ask);
+    expect(askResult.details).toEqual({ kind: "answers", answers: GALLERY_ASK_RESPONSE.answers });
+    expect(askResult.content[0].text).toContain("SQLite");
+    expect(askResult.content[0].text).toContain("User has answered your questions");
+
+    // 计划备注（zu.plan.note，display true）与共享计划的现值同源
+    const planNote = entries.find((entry) => entry.type === "custom_message" && entry.customType === "zu.plan.note");
+    expect(planNote.display).toBe(true);
+    expect(planNote.content).toEqual([{ type: "text", text: galleryPlanNoteText(GALLERY_PLAN_NOTE_TITLE) }]);
+
+    // 子代理交付（zu.subagent.completion）与名册种子同源；名册可读
+    const completion = entries.find(
+      (entry) => entry.type === "custom_message" && entry.customType === "zu.subagent.completion",
+    );
+    expect(completion.display).toBe(true);
+    expect(completion.content[0].text).toBe(SUBAGENTS_COMPLETION_TEXT);
+    expect(completion.details).toEqual({ runs: [SUBAGENTS_RUN_SETTLED] });
+    state.letter("gallery-1", { id: "roster", type: "_zu/subagents/list" });
+    const runs = state.replyOf("gallery-1", "roster").data.runs;
+    expect(runs.map((run) => [run.runId, run.status])).toEqual([
+      [SUBAGENTS_RUN_RUNNING, "running"],
+      [SUBAGENTS_RUN_SETTLED, "settled"],
+    ]);
+    expect(runs[0].execution).toBe(GALLERY_EXECUTIONS.running);
+    // 名册时刻取 now 相对值（时长上计划节头行，不挂转录的预设时间轴）——先于下面的
+    // toMatchObject 读：bun 的 toMatchObject 会把 expect.any 匹配器对象写回被测字段
+    const runningFor = Date.now() - runs[0].startedAt;
+    expect(runningFor).toBeGreaterThanOrEqual(GALLERY_RUNNING_FOR_MS - 1000);
+    expect(runningFor).toBeLessThan(60_000);
+    expect(runs[1].settledAt - runs[1].startedAt).toBe(35_000);
+    expect(runs[1]).toMatchObject({ verdict: "completed", output: SUBAGENTS_OUTPUT, settledAt: expect.any(Number) });
+    // scout 带计划投影（agent → todos 两级视图的样例数据）；worker 不带（只有头行的样例）
+    expect(runs[0].plan).toEqual(GALLERY_SCOUT_PLAN);
+    expect(runs[1].plan).toBeUndefined();
+
+    // Dispatch 工具行（三条已落定的样例）：结果与名册种子同源，task 完全相等
+    // （页面卡片的关联规则③据此对上），failed 例 details {}
+    const dispatchScout = resultOf(GALLERY_TOOL_CALL_IDS.dispatchScout);
+    expect(dispatchScout.isError).toBe(false);
+    expect(dispatchScout.content).toEqual([{ type: "text", text: `dispatched scout as ${SUBAGENTS_RUN_RUNNING}` }]);
+    expect(dispatchScout.details.run).toMatchObject({ runId: SUBAGENTS_RUN_RUNNING, agent: "scout", task: SUBAGENTS_TASK_RUNNING, status: "running" });
+    expect(toolCallOf(GALLERY_TOOL_CALL_IDS.dispatchScout).block.arguments).toEqual({ agent: "scout", task: SUBAGENTS_TASK_RUNNING });
+
+    const dispatchWorker = resultOf(GALLERY_TOOL_CALL_IDS.dispatchWorker);
+    expect(dispatchWorker.isError).toBe(false);
+    expect(dispatchWorker.content).toEqual([{ type: "text", text: SUBAGENTS_OUTPUT }]);
+    expect(dispatchWorker.details.run).toMatchObject({ runId: SUBAGENTS_RUN_SETTLED, agent: "worker", status: "settled", collected: true });
+    expect(toolCallOf(GALLERY_TOOL_CALL_IDS.dispatchWorker).block.arguments).toEqual({ agent: "worker", task: SUBAGENTS_TASK_SETTLED, wait: true });
+
+    const dispatchGhost = resultOf(GALLERY_TOOL_CALL_IDS.dispatchGhost);
+    expect(dispatchGhost.isError).toBe(true);
+    expect(dispatchGhost.content).toEqual([{ type: "text", text: DISPATCH_UNKNOWN_AGENT_ERROR }]);
+    expect(dispatchGhost.details).toEqual({});
+
+    // 因果位置：三条 dispatch 行都在子代理交付横幅（zu.subagent.completion）之前
+    const indexOfEntryBy = (predicate) => entries.findIndex(predicate);
+    const completionIndex = indexOfEntryBy((entry) => entry.type === "custom_message" && entry.customType === "zu.subagent.completion");
+    const dispatchScoutIndex = indexOfEntryBy((entry) => entry.type === "message" && entry.message.toolCallId === GALLERY_TOOL_CALL_IDS.dispatchScout);
+    const dispatchWorkerIndex = indexOfEntryBy((entry) => entry.type === "message" && entry.message.toolCallId === GALLERY_TOOL_CALL_IDS.dispatchWorker);
+    const dispatchGhostIndex = indexOfEntryBy((entry) => entry.type === "message" && entry.message.toolCallId === GALLERY_TOOL_CALL_IDS.dispatchGhost);
+    expect(dispatchScoutIndex).toBeGreaterThan(-1);
+    expect(dispatchScoutIndex).toBeLessThan(completionIndex);
+    expect(dispatchWorkerIndex).toBeLessThan(completionIndex);
+    expect(dispatchGhostIndex).toBeLessThan(completionIndex);
+
+    // details.run 是转录内容：startedAt 是预设时间轴上的确定值（逐字节可复现），
+    // captainId 指回本会话
+    expect(typeof dispatchScout.details.run.startedAt).toBe("number");
+    expect(dispatchScout.details.run.startedAt).toBeLessThan(Date.parse(entries[0].timestamp) + 10 * 60_000);
+    expect(dispatchScout.details.run.captainId).toBe("gallery-1");
+
+    // skill 调用按 SDK 展开形落账（快照与线上同文）
+    const skillUser = messages.find((message) => message.role === "user" && typeof message.content === "string" && message.content.includes("<skill"));
+    expect(skillUser.content).toBe(expandScriptedSkill(GALLERY_SKILL_COMMAND));
+
+    // 会话标题（zu.session_title，custom 来源）与 get_state 的 sessionName 同值
+    const titleEntry = customEntries.find((entry) => entry.customType === "zu.session_title");
+    expect(titleEntry.data).toEqual({ v: 1, title: GALLERY_SESSION_NAME, source: "custom" });
+    state.letter("gallery-1", { id: "state", type: "get_state" });
+    const stateReply = state.replyOf("gallery-1", "state").data;
+    expect(stateReply.sessionName).toBe(GALLERY_SESSION_NAME);
+    expect(stateReply.model.id).toBe(GALLERY_MODEL_CHANGE.modelId);
+
+    // 模型切换：切换条目之前有 deepseek 的产出、之后全是 claude 的产出
+    const modelChange = entries.find((entry) => entry.type === "model_change");
+    expect(modelChange.provider).toBe(GALLERY_MODEL_CHANGE.provider);
+    expect(modelChange.modelId).toBe(GALLERY_MODEL_CHANGE.modelId);
+    const changeIndex = entries.findIndex((entry) => entry.id === modelChange.id);
+    const beforeSwitch = entries.find(
+      (entry) => entry.type === "message" && entry.message.role === "assistant" && entry.message.provider === "deepseek",
+    );
+    expect(beforeSwitch).toBeDefined();
+    expect(entries.findIndex((entry) => entry.id === beforeSwitch.id)).toBeLessThan(changeIndex);
+    const afterSwitch = entries.slice(changeIndex + 1).map((entry) => entry.message).filter((message) => message?.role === "assistant");
+    expect(afterSwitch.length).toBeGreaterThan(0);
+    for (const message of afterSwitch) expect(message.provider).toBe(GALLERY_MODEL_CHANGE.provider);
+    state.harness.disposeAll();
+  });
+
+  test("模型目录：三 provider 显示名（deepseek 同名演示），set_model 收目录内任一模型", () => {
+    const state = embedded();
+    state.letter("gallery-1", { id: "models", type: "get_available_models" });
+    expect(state.replyOf("gallery-1", "models").data.models).toEqual(GALLERY_MODELS);
+
+    state.letter("gallery-1", { id: "providers", type: "_zu/providers/list" });
+    const providers = state.replyOf("gallery-1", "providers").data.providers;
+    expect(providers).toEqual(GALLERY_PROVIDERS);
+    // 显示名与 id 同串（deepseek）→ 页面只画一行；中文显示名（bailian）→ 两行
+    const deepseek = providers.find((provider) => provider.id === "deepseek");
+    expect(deepseek.name).toBe(deepseek.id);
+    expect(providers.find((provider) => provider.id === "bailian").name).toBe("百炼");
+    const listed = new Set(providers.map((provider) => provider.id));
+    expect(GALLERY_MODELS.every((model) => listed.has(model.provider))).toBe(true);
+
+    // 目录内任一模型可切（含非首 provider），切完落 model_change 条目
+    state.letter("gallery-1", { id: "set", type: "set_model", provider: "bailian", modelId: "qwen3-max" });
+    const setReply = state.replyOf("gallery-1", "set");
+    expect(setReply.success).toBe(true);
+    expect(setReply.data.id).toBe("qwen3-max");
+    state.letter("gallery-1", { id: "entries", type: "get_entries" });
+    const types = state.replyOf("gallery-1", "entries").data.entries.map((entry) => entry.type);
+    expect(types[types.length - 1]).toBe("model_change");
+    state.letter("gallery-1", { id: "set2", type: "set_model", provider: "scripted", modelId: "scripted-mini" });
+    expect(state.replyOf("gallery-1", "set2").success).toBe(false);
+    state.harness.disposeAll();
+  });
+
+  test("装载六面：投影带树深度与锁定集，set 按双粒度折叠，定稿后整条拒绝", () => {
+    const state = embedded();
+    state.letter("gallery-1", { id: "get", type: "_zu/loadout/get" });
+    const loadout = state.replyOf("gallery-1", "get").data;
+    expect(loadout.editable).toBe(true);
+    const faces = loadout.faces;
+    // 六面键序即面板分区次序
+    expect(Object.keys(faces)).toEqual(["context", "skills", "tools", "mcps", "extensions", "subagents"]);
+    // 树深度：技能跨项目与插件 cache 两个根（版本段供折叠），子代理覆盖 builtin 与文件
+    expect(faces.context.items).toEqual(expect.arrayContaining(["/work/proj/AGENTS.md", "/work/proj/pi-app/AGENTS.md"]));
+    expect(Object.keys(faces.skills.paths)).toEqual(["scripted-skill", "surge", "daily", "commit-lint"]);
+    expect(faces.skills.paths.daily).toContain("/0.5.3/skills/daily/SKILL.md");
+    expect(faces.skills.locked).toEqual(["scripted-skill"]);
+    // 来源：五面各带一张（上下文不带）——用户作用域下技能有约定目录与 npm 包两个提供方，
+    // 工具归注册它的扩展，MCP 归 mcp.json，子代理的 builtin 定义归内置
+    expect(faces.context.origins).toBeUndefined();
+    expect(faces.skills.origins).toEqual({
+      "scripted-skill": { scope: "builtin", kind: "builtin", id: "builtin" },
+      surge: { scope: "user", kind: "ecosystem", id: "/Users/demo/.agents/skills", label: "~/.agents/skills", detail: "/Users/demo/.agents/skills" },
+      daily: { scope: "user", kind: "package", id: "npm:@zcode-official/daily@0.5.3", label: "@zcode-official/daily", via: "npm" },
+      "commit-lint": { scope: "project", kind: "ecosystem", id: "/work/proj/.agents/skills", label: ".agents/skills", detail: "/work/proj/.agents/skills" },
+    });
+    expect(faces.tools.origins.read).toEqual({ scope: "builtin", kind: "builtin", id: "builtin" });
+    expect(faces.tools.origins.todo_add).toEqual({ scope: "builtin", kind: "extension", id: "<inline:zu:todos>" });
+    expect(faces.mcps.origins.github).toEqual({
+      scope: "user",
+      kind: "ecosystem",
+      id: "/Users/demo/.pi/agent/mcp.json",
+      label: "~/.pi/agent/mcp.json",
+      detail: "/Users/demo/.pi/agent/mcp.json",
+    });
+    expect(faces.extensions.origins["/work/proj/.pi/extensions/scripted-echo.ts"]).toEqual({
+      scope: "project",
+      kind: "ecosystem",
+      id: "/work/proj/.pi/extensions",
+      label: ".pi/extensions",
+      detail: "/work/proj/.pi/extensions",
+    });
+    expect(faces.extensions.origins["<inline:zu:ask>"]).toEqual({ scope: "builtin", kind: "builtin", id: "builtin" });
+    expect(faces.subagents.origins).toEqual({
+      scout: { scope: "builtin", kind: "builtin", id: "builtin" },
+      worker: { scope: "project", kind: "ecosystem", id: "/work/proj/.pi/agents", label: ".pi/agents", detail: "/work/proj/.pi/agents" },
+      planner: { scope: "project", kind: "ecosystem", id: "/work/proj/.pi/agents", label: ".pi/agents", detail: "/work/proj/.pi/agents" },
+    });
+    expect(faces.mcps.tools).toEqual({
+      github: ["mcp__github__create_issue", "mcp__github__list_issues", "mcp__github__search_code"],
+      sqlite: ["mcp__sqlite__query", "mcp__sqlite__list_tables"],
+    });
+    expect(faces.extensions.locked).toEqual(expect.arrayContaining(["<inline:zu:ask>"]));
+    expect(faces.extensions.locked).not.toContain("<inline:zu:title>");
+    expect(faces.subagents.paths.scout).toBe("builtin:scout");
+    expect(faces.subagents.overrides).toEqual({ worker: { model: "anthropic/claude-opus-4-8", thinking: "high" } });
+    expect(faces.subagents.levels["anthropic/claude-sonnet-4-5"]).toEqual(["off", "minimal", "low", "medium", "high"]);
+    expect(faces.subagents.levels["deepseek/deepseek-chat"]).toEqual(["off"]);
+
+    // set：工具移除 → 投影折叠；加回 → 恢复
+    state.letter("gallery-1", { id: "set", type: "_zu/loadout/set", tools: { remove: ["read"] } });
+    const removed = state.replyOf("gallery-1", "set").data;
+    expect(removed.editable).toBe(true);
+    expect(removed.faces.tools.removed).toEqual(["read"]);
+    expect(removed.faces.tools.items).not.toContain("read");
+    state.letter("gallery-1", { id: "set2", type: "_zu/loadout/set", tools: { add: ["read"] } });
+    expect(state.replyOf("gallery-1", "set2").data.faces.tools.removed).toEqual([]);
+
+    // set：MCP 双粒度（server/tool 编码），server 名单不动
+    state.letter("gallery-1", { id: "set3", type: "_zu/loadout/set", mcps: { remove: ["sqlite/query"] } });
+    const toolRemoved = state.replyOf("gallery-1", "set3").data.faces.mcps;
+    expect(toolRemoved.removedTools).toEqual(["sqlite/query"]);
+    expect(toolRemoved.removed).toEqual([]);
+    expect(toolRemoved.items).toContain("sqlite");
+    state.letter("gallery-1", { id: "set4", type: "_zu/loadout/set", mcps: { add: ["sqlite/query"] } });
+    expect(state.replyOf("gallery-1", "set4").data.faces.mcps.removedTools).toEqual([]);
+
+    // set：override 合并（保留 worker 的 thinking）与清除
+    state.letter("gallery-1", { id: "set5", type: "_zu/loadout/set", subagents: { overrides: { scout: { model: "bailian/qwen3-max" } } } });
+    const overrides = state.replyOf("gallery-1", "set5").data.faces.subagents.overrides;
+    expect(overrides.scout).toEqual({ model: "bailian/qwen3-max" });
+    expect(overrides.worker).toEqual({ model: "anthropic/claude-opus-4-8", thinking: "high" });
+    state.letter("gallery-1", { id: "set6", type: "_zu/loadout/set", subagents: { overrides: { scout: null } } });
+    expect(state.replyOf("gallery-1", "set6").data.faces.subagents.overrides.scout).toBeUndefined();
+
+    // 拒绝路径：锁定项、未知名字、未知工具、坏的 override 模型
+    const expectRejected = (id, payload, errorPart) => {
+      state.letter("gallery-1", { id, type: "_zu/loadout/set", ...payload });
+      const reply = state.replyOf("gallery-1", id);
+      expect(reply.success).toBe(false);
+      expect(reply.error).toContain(errorPart);
+    };
+    expectRejected("r1", { extensions: { remove: ["<inline:zu:ask>"] } }, "锁定项");
+    expectRejected("r2", { skills: { remove: ["scripted-skill"] } }, "锁定项");
+    expectRejected("r3", { tools: { remove: ["nope"] } }, "未知的 tools 名字");
+    expectRejected("r4", { mcps: { remove: ["github/nope"] } }, "没有工具");
+    expectRejected("r5", { subagents: { overrides: { ghost: null } } }, "override 未知的子代理");
+    expectRejected("r6", { subagents: { overrides: { scout: { model: "qwen3-max" } } } }, "provider/model-id");
+
+    // 非 gallery 会话同样有这条命令（共享路径）
+    state.control({ op: "open", id: "s1", cwd: "/work/proj" });
+    state.letter("s1", { id: "plain", type: "_zu/loadout/get" });
+    expect(state.replyOf("s1", "plain").data.editable).toBe(true);
+    // 样板的子代理 override 只种给样板会话（样板页档位选项的数据源）：普通会话
+    // 一打开没有待定改动——页脚装载钮不带计数
+    expect(Object.keys(faces.subagents.overrides)).toEqual(["worker"]);
+    const plain = state.replyOf("s1", "plain").data;
+    expect(plain.faces.subagents.overrides).toEqual({});
+    for (const face of Object.values(plain.faces)) expect(face.removed).toEqual([]);
+    expect(plain.faces.mcps.removedTools).toEqual([]);
+    // 普通会话的技能面带自检用的断言面与填充（装载块的高度前提），样板会话不带
+    expect(plain.faces.skills.items.slice(4, 6)).toEqual(["alpha", "beta"]);
+    expect(plain.faces.skills.items.at(-1)).toBe("bulk-fill-skill-119");
+    expect(faces.skills.items).not.toContain("alpha");
+
+    // 首条 prompt 受理即定稿：投影翻只读，set 整条拒绝（文案照 runtime）
+    state.letter("gallery-1", { id: "prompt", type: "prompt", message: "你好" });
+    expect(state.replyOf("gallery-1", "prompt").data.disposition).toBe("started");
+    state.letter("gallery-1", { id: "get2", type: "_zu/loadout/get" });
+    expect(state.replyOf("gallery-1", "get2").data.editable).toBe(false);
+    expectRejected("r7", { tools: { remove: ["bash"] } }, "已定稿");
+    state.harness.disposeAll();
+  });
+
+  test("open 带 loadoutFinal：样板会话的装载按定稿给（既成事实的对话），set 整条拒绝", () => {
+    const state = embedded();
+    state.control({ op: "open", id: "gallery-final", cwd: "/work/proj", loadoutFinal: true });
+    state.letter("gallery-final", { id: "get", type: "_zu/loadout/get" });
+    expect(state.replyOf("gallery-final", "get").data.editable).toBe(false);
+    state.letter("gallery-final", { id: "set", type: "_zu/loadout/set", tools: { remove: ["read"] } });
+    const reply = state.replyOf("gallery-final", "set");
+    expect(reply.success).toBe(false);
+    expect(reply.error).toContain("已定稿");
+    // 不带开关的会话缺省仍是编辑态（首条 prompt 受理才定稿）
+    state.control({ op: "open", id: "gallery-plain", cwd: "/work/proj" });
+    state.letter("gallery-plain", { id: "get", type: "_zu/loadout/get" });
+    expect(state.replyOf("gallery-plain", "get").data.editable).toBe(true);
+    state.harness.disposeAll();
+  });
+
+  test("_zu/context/composition：类别下钻、粗投影与命中率，修订号单调递增", () => {
+    const state = embedded();
+    state.letter("gallery-1", { id: "c1", type: "_zu/context/composition" });
+    const first = state.replyOf("gallery-1", "c1").data;
+    expect(first.enabled).toBe(true);
+    expect(first.revision).toBe(1);
+    expect(first.phase).toBe("request");
+    expect(first.tokenMethod).toBe("estimated");
+    expect(first.model).toEqual({ providerId: GALLERY_MODEL_CHANGE.provider, modelId: GALLERY_MODEL_CHANGE.modelId, contextWindow: expect.any(Number) });
+    expect(first.cache.hitRate).toBeGreaterThan(0);
+    expect(first.providerInputTokens).toBeGreaterThan(0);
+    // 细类别带下钻条目，粗投影按投影表汇总且无零值
+    expect(first.categories.length).toBeGreaterThan(4);
+    for (const category of first.categories) {
+      expect(category.tokens).toBeGreaterThan(0);
+      expect(category.items.length).toBeGreaterThan(0);
+    }
+    const sumOf = (coarseId) =>
+      first.categories
+        .filter((category) => category.id === coarseId)
+        .reduce((sum, category) => sum + category.tokens, 0);
+    const messages = first.coarse.find((coarse) => coarse.id === "messages");
+    expect(messages.tokens).toBe(sumOf("messages"));
+    expect(first.estimatedTokens).toBe(first.categories.reduce((sum, category) => sum + category.tokens, 0));
+    expect(first.freeTokens).toBe(first.model.contextWindow - first.estimatedTokens);
+
+    // 修订号每次单调递增
+    state.letter("gallery-1", { id: "c2", type: "_zu/context/composition" });
+    expect(state.replyOf("gallery-1", "c2").data.revision).toBe(2);
+    state.harness.disposeAll();
+  });
+
+  test("_zu/files/suggest：子序列匹配、分层排序与上限", () => {
+    const state = embedded();
+    const suggest = (id, query, limit) => {
+      state.letter("gallery-1", { id, type: "_zu/files/suggest", query, ...(limit !== undefined ? { limit } : {}) });
+      return state.replyOf("gallery-1", id).data;
+    };
+    // 空查询 = 枚举序全量
+    expect(suggest("all", "")).toEqual({ paths: GALLERY_SUGGEST_PATHS, truncated: false });
+    // basename 命中的排最前（transcript.ts 是子序列匹配里的 basename 命中），
+    // 纯子序列命中的（script/…）随后
+    const trans = suggest("trans", "trans");
+    expect(trans.paths[0]).toBe("pi-app/src/store/transcript.ts");
+    expect(trans.paths).toContain("script/scripted-pi-harness.test.mjs");
+    // 不命中的查询回空表
+    expect(suggest("none", "zzz-not-there").paths).toEqual([]);
+    // 上限收口
+    expect(suggest("limit", "", 2).paths).toHaveLength(2);
+    state.harness.disposeAll();
+  });
+
+  test("get_commands：prompt 模板、扩展命令与技能广告三类汇齐（样例技能仍在）", () => {
+    const state = embedded();
+    state.letter("gallery-1", { id: "cmds", type: "get_commands" });
+    const commands = state.replyOf("gallery-1", "cmds").data.commands;
+    expect(commands[0].name).toBe("scripted");
+    const sources = new Set(commands.map((command) => command.source));
+    expect(sources).toEqual(new Set(["prompt", "extension", "skill"]));
+    expect(commands.some((command) => command.source === "extension" && command.name === "export-session")).toBe(true);
+    expect(commands.some((command) => command.source === "skill" && command.name === `skill:${SKILL_NAME}`)).toBe(true);
+    expect(commands.every((command) => command.sourceInfo && typeof command.sourceInfo.path === "string")).toBe(true);
+    state.harness.disposeAll();
+  });
+});
+
+// ── 样板会话之外的新命令（所有会话）：compact ──────────────────────────
+describe("scripted-pi-harness：compact", () => {
+  test("compact：compaction_start → 摘要条目（entry_appended）→ compaction_end，应答是 CompactionResult", async () => {
+    const harness = startHarness();
+    await openSession(harness, "s1");
+    harness.letter("s1", { id: "1", type: "prompt", message: "你好" });
+    await harness.nextResponse("1");
+    await harness.next((f) => f.payload.type === "agent_settled", "agent_settled");
+
+    harness.letter("s1", { id: "2", type: "compact", customInstructions: "保留工具调用细节" });
+    const start = await harness.next((f) => f.payload.type === "compaction_start", "compaction_start");
+    expect(start.payload.reason).toBe("manual");
+    const appended = await harness.next(
+      (f) => f.payload.type === "entry_appended" && f.payload.entry.type === "compaction",
+      "compaction 条目",
+    );
+    expect(appended.payload.entry.summary).toContain("保留工具调用细节");
+    expect(typeof appended.payload.entry.tokensBefore).toBe("number");
+    const end = await harness.next((f) => f.payload.type === "compaction_end", "compaction_end");
+    expect(end.payload).toMatchObject({ reason: "manual", aborted: false, willRetry: false });
+    const reply = await harness.nextResponse("2");
+    expect(reply.payload.success).toBe(true);
+    expect(reply.payload.data).toEqual(end.payload.result);
+    expect(typeof reply.payload.data.firstKeptEntryId).toBe("string");
+    expect(reply.payload.data.estimatedTokensAfter).toBeGreaterThan(0);
+
+    // 条目进了快照，firstKeptEntryId 指向链上真实存在的条目
+    harness.letter("s1", { id: "3", type: "get_entries" });
+    const entries = (await harness.nextResponse("3")).payload.data.entries;
+    const compaction = entries.find((entry) => entry.type === "compaction");
+    expect(compaction).toBeDefined();
+    expect(entries.some((entry) => entry.id === compaction.firstKeptEntryId)).toBe(true);
+    await harness.close();
+  });
+
+  test("compact 空会话回失败", async () => {
+    const harness = startHarness();
+    await openSession(harness, "s1");
+    harness.letter("s1", { id: "1", type: "compact" });
+    const reply = await harness.nextResponse("1");
+    expect(reply.payload.success).toBe(false);
+    expect(reply.payload.error).toContain("nothing to compact");
     await harness.close();
   });
 });

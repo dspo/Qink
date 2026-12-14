@@ -1,10 +1,11 @@
 # @steer/theme
 
-设计语言唯一声明点：`src/tokens.ts` 一张表生成两份 checked-in 产物——
+设计语言唯一声明点（QML 壳与 codespace-app；pi-app 豁免，见
+`docs/pi-app-v2-design.md`）：`src/tokens.ts` 一张表生成两份 checked-in 产物——
 
 | 产物 | 消费面 |
 |---|---|
-| `theme/theme.css` | Web 面（`:root` 浅色 + `[data-theme="dark"]` 深色；pi-app / codespace-app 迁移后以此替换各自手写 token 块） |
+| `theme/theme.css` | Web 面（`:root` 浅色 + `[data-theme="dark"]` 深色）：codespace-app |
 | `Steer/Theme.qml` | QML 外壳 singleton（浅/深语义色 + 几何/字阶/间距/动效维度） |
 
 改值只动 `tokens.ts`，然后 `bun run gen:design`。`test/alignment.test.ts`
@@ -24,16 +25,15 @@
 
 ## 字体资产（assets/fonts/）
 
-全端字体资产唯一存放点。sans 面全端 Geist；等宽面分叉：pi-app sheet 用
-Geist Mono（用户拍板恢复 pi-app 自身字体方案，docs/design-language.md §5），
-codespace / QML 壳 / 原生终端统一 JetBrains Mono。`package.json` exports
-`"./assets/fonts/*"` 暴露资产子路径，web 端 `@font-face` 以包 url 引用
-（Vite 解析，固定名进 dist）。
+全端字体资产唯一存放点。sans 面 Geist，等宽面 JetBrains Mono。
+**pi-app 不在本台账里**：它豁免于全应用的视觉统一（docs/design-language.md），
+web 字体取自 npm 包资产 `@fontsource-variable/geist` 与 `geist-mono`，许可文本随
+`pi-app/licenses/` 走。`package.json` exports `"./assets/fonts/*"` 暴露资产子路径，
+web 端 `@font-face` 以包 url 引用（Vite 解析，固定名进 dist）。
 
 | 目录 | 资产 | 消费面 |
 |---|---|---|
-| `assets/fonts/geist/` | Geist-Variable.woff2 + Geist-OFL.txt + README.md（来源/SHA256） | pi-app / codespace-app 的 `@font-face`（UI 正文） |
-| `assets/fonts/geist-mono/` | GeistMono-Variable.woff2 + GeistMono-OFL.txt + README.md（来源/SHA256） | pi-app `@font-face`（sheet 等宽，含行内代码/代码卡） |
+| `assets/fonts/geist/` | Geist-Variable.woff2 + Geist-OFL.txt + README.md（来源/SHA256） | codespace-app 的 `@font-face`（UI 正文） |
 | `assets/fonts/jetbrains-mono/` | Regular/Bold/Italic/BoldItalic 四静态 ttf + JetBrainsMono-OFL.txt + README.md（来源/SHA256） | codespace web `@font-face`；QML app 级 FontLoader（`Steer/Main.qml`，`Theme.monoFont` 由此解析）；原生终端 `TerminalFont.cpp` 经 qrc `/steer/fonts/jetbrains-mono` 注册四字面 |
 
 许可文本带家族前缀名，flat 分发目录（macOS bundle Resources、Unix
@@ -43,9 +43,7 @@ web dist 只携带字体本体。
 ## 维度
 
 颜色（语义/状态/meerkat 吉祥物/git-diff 领域色）、几何（radius 族）、
-字阶（ui 10–14 / reading 15–16，含 pi-app sheet 半档 10.5/11.5/12.5 与
-md-h1 17，css-only，QML 暂不消费）、字重（300/400/500/600，300 仅 pi-app
-sheet 消费）、
+字阶（ui 10–14 / reading 15–16）、字重（400/500/600）、
 间距（space-1..8 = 2/4/8/12/16/24/32/48）、海拔（elevation-1/2/3 box-shadow
 串，QML 暂不消费）、动效（120/180/260ms + enter/exit easing）。
 

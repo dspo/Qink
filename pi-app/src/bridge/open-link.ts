@@ -12,7 +12,7 @@
  *
  * 页面侧判别是第一道闸（危险 scheme 不出页面），宿主 ShellBridge 的 scheme
  * 白名单是终审（isAllowedExternalUrl / isAllowedSheetUrl）——两道都收口，
- * 与 DOMPurify 的消毒纪律同向：模型可控的 URL 永远过白名单。
+ * 与 Markdown 管线的消毒纪律同向：模型可控的 URL 永远过白名单。
  */
 import { isMacPlatform } from "../ui/platform";
 import { openBrowserSheet, openExternal } from "./shell";

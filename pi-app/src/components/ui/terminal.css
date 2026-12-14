@@ -1,0 +1,25 @@
+/*
+ * 输出预览终端的容器样式。xterm 自己的样式表（xterm.css）随组件按需加载；
+ * 这里只补与页面协调的部分：
+ * - 底色由容器的 bg-inset 给：xterm 给视口与画面写的内联底色（主题色）在这里
+ *   压成透明，内边距区域才不会露出一圈黑框；
+ * - 内边距；
+ * - 不画滚动条（应用一律不画），往上翻靠滚轮与触控板。
+ */
+.terminal-host .xterm {
+  height: 100%;
+  padding: 6px 8px;
+}
+.terminal-host .xterm .xterm-viewport,
+.terminal-host .xterm .xterm-screen {
+  background-color: transparent !important;
+}
+.terminal-host .xterm .xterm-viewport {
+  scrollbar-width: none;
+}
+.terminal-host .xterm .xterm-viewport::-webkit-scrollbar {
+  display: none;
+}
+.terminal-host .xterm .xterm-scrollable-element .scrollbar {
+  display: none;
+}

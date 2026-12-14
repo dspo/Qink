@@ -15,11 +15,19 @@
  *              prefers-color-scheme，变化时经 onDarkChanged 通知
  *              （仅开发夹具如此；生产页面只读桥的 dark，纪律不变）
  *   ?reset=1   连上夹具先发 {"op":"reset"}，换一个干净的后端
+ *   ?harness=<port>  夹具的端口（缺省 5179）：并行开发时每个 worktree 各起
+ *              一个夹具（STEER_DEV_HARNESS_PORT），页面指到自己的那一个
  */
 import type { BootState, SessionBridge } from "./types";
 
-/** 夹具的 WS 地址（bun run dev:harness 监听处；端口可用 STEER_DEV_HARNESS_PORT 改，页面侧同步改这里） */
-const DEV_HARNESS_URL = "ws://127.0.0.1:5179";
+/** 夹具的缺省 WS 地址（bun run dev:harness 的监听处） */
+const DEFAULT_DEV_HARNESS_URL = "ws://127.0.0.1:5179";
+
+/** 夹具的 WS 地址：`?harness=<port>` 指到别的夹具，其余（缺省、非纯数字）走缺省端口 */
+function devHarnessUrl(): string {
+  const port = new URLSearchParams(window.location.search).get("harness");
+  return port && /^\d{1,5}$/.test(port) ? `ws://127.0.0.1:${port}` : DEFAULT_DEV_HARNESS_URL;
+}
 
 type LineHandler = (jsonLine: string) => void;
 type ExitHandler = (exitCode: number) => void;
@@ -45,7 +53,7 @@ export function connectDevBridge(): Promise<SessionBridge> {
   return new Promise<SessionBridge>((resolve, reject) => {
     let socket: WebSocket;
     try {
-      socket = new WebSocket(DEV_HARNESS_URL);
+      socket = new WebSocket(devHarnessUrl());
     } catch (failure) {
       reject(failureOf(failure));
       return;
@@ -55,7 +63,7 @@ export function connectDevBridge(): Promise<SessionBridge> {
     socket.onerror = () => {
       if (settled) return;
       settled = true;
-      reject(new Error(`开发夹具没连上（${DEV_HARNESS_URL}）：先运行 bun run dev:harness（或 bun run dev:all）`));
+      reject(failureOf(undefined, devHarnessUrl()));
     };
     socket.onopen = () => {
       if (settled) return;
@@ -65,8 +73,8 @@ export function connectDevBridge(): Promise<SessionBridge> {
   });
 }
 
-function failureOf(failure: unknown): Error {
-  return new Error(`开发夹具没连上（ws://127.0.0.1:5179）：先运行 bun run dev:harness（或 bun run dev:all）。${failure instanceof Error ? failure.message : ""}`);
+function failureOf(failure: unknown, url: string = DEFAULT_DEV_HARNESS_URL): Error {
+  return new Error(`开发夹具没连上（${url}）：先运行 bun run dev:harness（或 bun run dev:all）。${failure instanceof Error ? failure.message : ""}`);
 }
 
 /** WS 已开：发 bind（?reset=1 先 reset），把服务端消息接到 SessionBridge 的信号上 */

@@ -220,14 +220,19 @@ export function hasTableTextEvidence(text: string | null | undefined, html: stri
 }
 
 /**
- * 粘贴事件的仲裁结果：`attach` 拦默认并进图片管线；`text` 放行文本；`ignore`
- * 与图片无关（没有图片文件，什么都不做）。
+ * 粘贴事件的仲裁结果：`attach` 拦默认并进图片管线（`text` 是同一剪贴板里的
+ * 纯文字——默认粘贴被拦下后由调用方把它落进输入框，不随拦截一起丢掉）；
+ * `text` 放行文本；`ignore` 与图片无关（没有图片文件，什么都不做）。
  */
-export type PasteDecision = { kind: "ignore" } | { kind: "attach"; files: File[] } | { kind: "text" };
+export type PasteDecision =
+  | { kind: "ignore" }
+  | { kind: "attach"; files: File[]; text: string }
+  | { kind: "text" };
 
 /**
  * 剪贴板里同时有图片与表格文本时，文本优先：把表格粘贴成图片是错的。
- * 截图/图片复制没有表格证据，照旧进附件管线。
+ * 截图/图片复制没有表格证据，照旧进附件管线；同在的普通文字（网页上连同
+ * 说明一起选中复制的图）随结果带回，调用方负责落进输入框。
  */
 export function arbitratePaste(data: DataTransfer | null | undefined): PasteDecision {
   const files = imageFilesFromClipboard(data);
@@ -239,8 +244,9 @@ export function arbitratePaste(data: DataTransfer | null | undefined): PasteDeci
       return "";
     }
   };
-  if (hasTableTextEvidence(read("text/plain"), read("text/html"))) return { kind: "text" };
-  return { kind: "attach", files };
+  const plain = read("text/plain");
+  if (hasTableTextEvidence(plain, read("text/html"))) return { kind: "text" };
+  return { kind: "attach", files, text: plain };
 }
 
 // --- 浏览器编解码（单测用假的 codec，真引擎用这一份） -------------------------

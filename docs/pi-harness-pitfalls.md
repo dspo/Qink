@@ -18,7 +18,7 @@
 
 7. **常规消息没有 `entry_appended`。**【源码】Pi 1.5.0 只对特殊条目发 `entry_appended`，用户、助手、工具结果消息落盘时不发。按「每条消息后跟一条 `entry_appended`」写的前端会让用户的消息永远等不到认领、被助手回复挤到后面；更坏的是照同一错误前提写的测试桩会让单测与自检全绿。对策：实时行以 `message_end` 定稿，快照按消息 `timestamp` 对齐；测试桩照真实协议（不给消息发 `entry_appended`）；端到端断言转录的 DOM 顺序。
 
-8. **给 mermaid 的产物再套一层 SVG 消毒，节点标签会全丢。**【实测】DOMPurify 3.5.0 的 SVG profile 不认 `<foreignObject>`，连内容整段剥掉；mermaid 默认用 `<foreignObject>` 承载标签，于是 flowchart / class / state / ER / mindmap 画出来是一堆空盒子（sequence / pie / gantt 用 `<text>`，不受影响——只测这几类发现不了）。bun 的测试环境跑不了真 mermaid，手写「产物形状」的单测照样全绿。对策：产物直接内联，依赖 mermaid 的 `securityLevel: "strict"`（主流做法）；要动这条路径，先在真浏览器里把十类图各画一遍。
+8. **给 mermaid 的产物再套一层 SVG 消毒，节点标签会全丢。**（v2 的管线不再用 DOMPurify——消毒走 hast，mermaid 产物照样不经第二层消毒，教训不变。）【实测】DOMPurify 3.5.0 的 SVG profile 不认 `<foreignObject>`，连内容整段剥掉；mermaid 默认用 `<foreignObject>` 承载标签，于是 flowchart / class / state / ER / mindmap 画出来是一堆空盒子（sequence / pie / gantt 用 `<text>`，不受影响——只测这几类发现不了）。bun 的测试环境跑不了真 mermaid，手写「产物形状」的单测照样全绿。对策：产物直接内联，依赖 mermaid 的 `securityLevel: "strict"`（主流做法）；要动这条路径，先在真浏览器里把十类图各画一遍。
 
 9. **mermaid 解析失败会往页面里插一张错误图。**【实测】默认配置下 `mermaid.render` 失败时把「Syntax error in text」的炸弹图插进 `document.body`，聊天页底下多出一大块。对策：`suppressErrorRendering: true`，失败由调用方处理（留代码占位）；每张图的渲染各自 try/catch，一张坏图不挡后面的图。
 
@@ -75,7 +75,7 @@
 - **开发与测试。**前端产物是原生应用的构建输入：`cmake --build` 自动跑前端构建（源码没变不重跑），改前端不用手工重建。在浏览器里开发页面用开发夹具（脚本化后端经一个本地 WebSocket 服务扮演宿主，见[前端](pi-harness-frontend.md)）；端到端自检经 `runJavaScript` 驱动真实页面，不需要 CDP。【实测】
 - **许可声明。**Bun 静态链接了 LGPL-2 的 JavaScriptCore，随包要有第三方声明和重链接说明。
 - **编译目标。**【源码】目前只构建过 `bun-darwin-arm64`。其余四个目标上后端零验证。
-- **测试环境与打包产物对 CommonJS 的互操作不一致。**【实测】TypeScript 编译出的 CommonJS 包（`exports.default = fn`、没有 ESM 入口，例如 `@vscode/markdown-it-katex`）在 `bun test` 里默认导入是函数，在打包产物里按 Node 语义是整个 `exports` 对象——页面在 Qt WebEngine 里启动即抛 `TypeError: x.apply is not a function`，而单测全绿。对策：导入处显式归一（函数则直接用，否则取 `.default`）；自检 P 组的「JS 控制台无错误」判据负责在真实引擎里抓住这一类问题，无头 Chrome 加载产物可以在更早的阶段复现。
+- **测试环境与打包产物对 CommonJS 的互操作不一致。**（例子里的 `@vscode/markdown-it-katex` 已随 v1 的 Markdown 管线退役；教训对任何 CommonJS 依赖都成立。）【实测】TypeScript 编译出的 CommonJS 包（`exports.default = fn`、没有 ESM 入口，例如 `@vscode/markdown-it-katex`）在 `bun test` 里默认导入是函数，在打包产物里按 Node 语义是整个 `exports` 对象——页面在 Qt WebEngine 里启动即抛 `TypeError: x.apply is not a function`，而单测全绿。对策：导入处显式归一（函数则直接用，否则取 `.default`）；自检 P 组的「JS 控制台无错误」判据负责在真实引擎里抓住这一类问题，无头 Chrome 加载产物可以在更早的阶段复现。
 - **产物文件名必须固定。**【实测】宿主把 `pi-app/dist` 逐文件嵌进 qrc：入口恒为 `app.js`、CSS 恒为 `app.css`，延迟加载的重依赖（mermaid、shiki、katex）各自成 chunk、文件名由 `manualChunks` 定，不随内容哈希。
 - **前端构建与 rcc 同一次构建会慢一拍。**【实测】ninja 在构建开始时判定脏净；rcc 的输入若只是「恰好会被另一步更新的文件」，同一次构建里它拿到的是上一份 dist。把 dist 声明为前端构建步的 `OUTPUT` 才链式调度到位。表现为「改了 CSS 但应用里还是旧样式」，再构建一次才好。
 - **文档级滚动条是弹出层溢出的信号。**【实测】body overflow 默认 visible 时，绝对定位的菜单/对话框溢出视口会把文档撑出双向滚动条，浏览器并自动滚动去显示弹出层——看起来像「页面不跟 sheet 尺寸」。锁 body overflow 与高度链，弹出层做视口内避让。

@@ -9,9 +9,13 @@
  *   app.js / app.css      入口与样式（宿主硬编码引用）
  *   katex.js / shiki.js / mermaid.js   固定名的重依赖 chunk
  *   chunk-*.js            rolldown 的拆分（含 mermaid 预拆图型的 facade，
- *                         文件名已剥哈希）与运行时胶水
- *   *.woff2 / *.ttf       bundled font assets (css url() from @steer/theme,
- *                         fixed-name at the dist root)
+ *                         文件名已剥哈希）与运行时胶水；xterm.js 与 addon-fit
+ *                         也是其中两个（输出预览终端，展开时才加载）
+ *   chunk-xterm.css       xterm 的样式表（随它的 JS 懒加载）
+ *   *.woff2               字体（css url() 引入的 npm 包资产：Geist 与 Geist Mono
+ *                         来自 @fontsource-variable，KaTeX 字体来自 katex；文件名
+ *                         保持原名落在 dist 根，KaTeX 的带下划线）；只有 woff2
+ *                         ——@font-face 里的 woff/ttf 回退来源在构建时摘掉
  * 清单本身落在 script/dist-manifest.json；内容变化时跑
  * `bun run build && node script/check-dist.mjs --write` 重新生成后 review。
  */
@@ -25,16 +29,15 @@ const manifestPath = join(root, "script", "dist-manifest.json");
 
 const NAME_RULES = [
   /^index\.html$/,
-  // Bundled fonts enter via css url() from @steer/theme/assets/fonts; the
-  // vite assetFileNames convention keeps them fixed-name at the dist root.
-  // License text travels at the app level (CMake qrc/bundle/install), not
-  // in the web dist.
-  /^[A-Za-z0-9-]+\.woff2$/,
-  /^[A-Za-z0-9-]+\.ttf$/,
+  // 字体经 css url() 从 npm 包资产进 dist；assetFileNames 约定保持原名、落在
+  // dist 根。许可文本随应用走（CMake 的 qrc/bundle/install），不进 web dist。
+  /^[A-Za-z0-9_-]+\.woff2$/,
   /^app\.js$/,
   /^app\.css$/,
   /^(katex|shiki|mermaid)\.js$/,
   /^chunk-[A-Za-z0-9._-]+\.js$/,
+  // 懒加载 chunk 自己的样式（输出预览终端：xterm 的样式表随它的 JS 一起加载）
+  /^chunk-xterm\.css$/,
 ];
 
 /** 收集 dist 下相对 dist 的全部文件路径（递归，跳过目录与 sourcemap） */

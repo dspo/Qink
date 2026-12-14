@@ -11,6 +11,8 @@
 | [pi-harness-protocol.md](pi-harness-protocol.md) | 页面与后端之间的线上约定 |
 | [pi-harness-cli.md](pi-harness-cli.md) | `zu` CLI 的子命令、退出码、注入词汇与机器契约 |
 | [pi-harness-frontend.md](pi-harness-frontend.md) | 会话 sheet 的前端怎么做 |
+| [pi-app-v2-design.md](pi-app-v2-design.md) | 会话页 v2 的设计规格：选型、令牌与排版、组件层契约、Markdown 管线、界面方向、目录与产物契约、交互式样板页 |
+| [composer-dock.md](composer-dock.md) | 会话页底部停靠区的结构、开合语法与高度预算（v2 的规格出处是 pi-app-v2-design.md §9.4） |
 | [pi-harness-pitfalls.md](pi-harness-pitfalls.md) | 已确认的坑、已排除的担心、还没验证的事 |
 | [sheet-handle-protocol.md](sheet-handle-protocol.md) | 页签标题等表现元数据从哪来，body 怎么上报（属性上报协议） |
 | [sheet-termination-protocol.md](sheet-termination-protocol.md) | sheet 关闭/归档/退出时怎么体面收尾（终止契约与两相 drain） |
@@ -39,6 +41,7 @@
 | 画布布局持久化与恢复（v1 格式、restore 策略） | `src/backend/Workspaces.{h,cpp}`、`Steer/ShellStore.qml`、`Steer/RestoreGateSheet.qml` |
 | 集成终端（PTY / VT 仿真 / GPU 渲染 / sheet 集成） | `src/backend/terminal/`、`Steer/TerminalSheet.qml`、`Steer/SheetHost.qml`、`Steer/SheetRegistry.qml` |
 | 设计语言单源（token / 图标 / 共享组件）与生成产物 | `theme/`、`icons/`、`ui/`；`Steer/Theme.qml`、`Steer/Glyph.qml`、`theme/theme.css`（生成，`bun run gen:design`） |
+| pi-app v2 的设计样板页（仅开发可见；可交互的会话页跑在页面进程内的脚本化后端上） | `pi-app/dev/gallery.html`、`pi-app/dev/live.html`、`pi-app/src/dev/` |
 | 外观设置与视觉门禁 | `Steer/AppearanceController.qml`、`src/backend/host/AppRegistry.cpp`（host 分区）、`script/design-lint.sh`、`script/theme-token-sync.test.mjs` |
 
 ```sh

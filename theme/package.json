@@ -16,5 +16,5 @@
     "typecheck": "tsc --noEmit",
     "generate": "bun scripts/generate.mjs"
   },
-  "description": "设计语言唯一声明点：tokens.ts 单源生成 theme.css（Web 面）与 Steer/Theme.qml（QML 外壳），alignment 测试钉死产物与逐字值"
+  "description": "设计语言唯一声明点（QML 壳与 codespace-app；pi-app 豁免）：tokens.ts 单源生成 theme.css（Web 面）与 Steer/Theme.qml（QML 外壳），alignment 测试逐字节钉死产物"
 }

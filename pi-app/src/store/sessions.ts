@@ -11,6 +11,7 @@
 import { batch, effect, signal } from "@preact/signals-core";
 import {
   appendUserSelectTail,
+  parseSkillCommand,
   type AskAnswerData,
   type AskPendingData,
   type AskQuestion,
@@ -32,6 +33,10 @@ import {
   type SubagentRun,
   type SubagentStatus,
   type SubagentsListData,
+  type TasksListData,
+  type TasksReadData,
+  type TasksStopData,
+  type ZuBackgroundTask,
   type Todo,
   type TodoFile,
   type TodoGroup,
@@ -314,18 +319,39 @@ export function planErrorOf(id: string): string | undefined {
 /**
  * 把用户的一次面板编辑送回后端（`_zu/todos/write`）。成功以应答的 plan 更新
  * 投影——不做乐观补丁，后端是权威；失败把原因码放上投影安静展示，返回 false。
+ *
+ * `run` 给出时写的是一条在飞子代理运行的计划（计划节里该 agent 头行的「+」）：
+ * 只支持追加（`add`），`execution` 是该行 `stopControl` 带来的期望世代（Q45，
+ * 缺省不带键）。计划文件归那条运行，页面的名册投影不就地改——成功后重拉一次
+ * 名册（`run.plan` 是名册行上的只读投影）；失败原因落名册的安静失败行。
  */
-export async function writeTodo(id: string, op: TodoOp): Promise<boolean> {
+export async function writeTodo(
+  id: string,
+  op: TodoOp,
+  run?: { runId: string; execution?: string },
+): Promise<boolean> {
   const client = clientOf();
   if (!client || boundId.value !== id) return false;
-  try {
-    const reply = await client.request({ type: "_zu/todos/write", op });
-    if (!reply.success) {
+  const fail = (reason: unknown): boolean => {
+    if (run) patchSubagentsError(id, reason);
+    else {
       // 失败的 error 就是 core 的 TodoOpReason 原因码，原样给视图
-      const reason = (reply as { error?: unknown }).error;
       const current = sessionPlans.value[id];
       if (current) patchPlan(id, { ...current, error: typeof reason === "string" ? reason : "write failed" });
-      return false;
+    }
+    return false;
+  };
+  try {
+    const reply = await client.request({
+      type: "_zu/todos/write",
+      op,
+      ...(run?.runId ? { runId: run.runId } : {}),
+      ...(run?.execution ? { execution: run.execution } : {}),
+    });
+    if (!reply.success) return fail((reply as { error?: unknown }).error);
+    if (run) {
+      await loadSubagents(id);
+      return true;
     }
     const plan = planOf(dataOf<TodosWriteData>(reply)?.plan);
     if (!plan) return false;
@@ -334,9 +360,7 @@ export async function writeTodo(id: string, op: TodoOp): Promise<boolean> {
     return true;
   } catch (failure) {
     // 后端死/已断：失败上视图，下一次工具事件或装载会给回诚实结果
-    const current = sessionPlans.value[id];
-    if (current) patchPlan(id, { ...current, error: messageOf(failure) });
-    return false;
+    return fail(messageOf(failure));
   }
 }
 
@@ -635,6 +659,17 @@ function syncSubagentResultsSection(id: string): void {
 const deliveryRepullTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
 /**
+ * 清掉全部重拉计时器。unbind 走这里：计时器只随绑定存在——到点的重拉
+ * （loadSubagents）用的是**当时闭包里的会话 id**与**此刻绑定着的 client**，桥
+ * 拆掉之后若还活着，会在后来绑上的桥上发 `_zu/subagents/list`，把新会话的
+ * 应答落进旧 id 的名册投影。resetStore 经 unbind 同路，不另清一遍。
+ */
+function clearDeliveryRepulls(): void {
+  for (const timer of deliveryRepullTimers.values()) clearTimeout(timer);
+  deliveryRepullTimers.clear();
+}
+
+/**
  * 一次交付的客户端收敛：zu.subagent.completion 的 message_end 到达（handleEvent
  * 是唯一同时知道会话 id 与事件的地方），对应 runId 乐观置 collected——结果暂存
  * 卡即刻退场，转录里的 subagent 横幅接管显示。再安排一拍后的权威重拉：flush
@@ -731,15 +766,33 @@ export async function abortSubagentRun(id: string, runId: string, execution?: st
  * 手动派发（`_zu/subagents/dispatch`，不带 wait）：与模型的 dispatch 工具走
  * 同一个管理器，四个并发槽与 FIFO 队列同一套。成功后重拉一次名册让面板立即
  * 有行——随后到达的 zu.dispatch 条目会再刷新一次，等值守卫在视图侧。
+ *
+ * `override` 是这一次运行的模型 / 思考档位（委派面板的两个下拉）：优先级
+ * 本次 > 本对话 override > 代理定义 > captain 默认。空串不带键（随既有口径）。
+ * 这里不走 `_zu/loadout/set` 的本对话 override——那条命令在首条消息发出后
+ * 整条被拒，而手动委派恰恰发生在此后的会话里。
  */
-export async function dispatchSubagentRun(id: string, agent: string, task: string): Promise<boolean> {
+export async function dispatchSubagentRun(
+  id: string,
+  agent: string,
+  task: string,
+  override: { model?: string; thinking?: string } = {},
+): Promise<boolean> {
   const client = clientOf();
   if (!client || boundId.value !== id) return false;
   const agentName = agent.trim();
   const taskText = task.trim();
   if (!agentName || !taskText) return false;
+  const model = override.model?.trim() ?? "";
+  const thinking = override.thinking?.trim() ?? "";
   try {
-    const reply = await client.request({ type: "_zu/subagents/dispatch", agent: agentName, task: taskText });
+    const reply = await client.request({
+      type: "_zu/subagents/dispatch",
+      agent: agentName,
+      task: taskText,
+      ...(model ? { model } : {}),
+      ...(thinking ? { thinking } : {}),
+    });
     if (!reply.success) {
       patchSubagentsError(id, (reply as { error?: unknown }).error ?? "dispatch failed");
       return false;
@@ -860,8 +913,8 @@ export const pendingUi = signal<Record<string, PendingUiRequest>>({});
 /**
  * 跨 sheet 注意力请求（issue_14）：宿主发现另一会话进入阻塞待答且其页签
  * 非聚焦时，挑一座可见会话桥递来（bridge.onAttentionRequested）。store 只
- * 投影不弹窗（UI 无关纪律）；app.tsx 订阅它弹 toast。seq 单调递增，同会话
- * 连续提醒也能被读侧区分（toast 自身按 dedupeKey 去重）。
+ * 投影不弹窗（UI 无关纪律）；PiSessionPage 订阅它弹 toast。seq 单调递增，同会话
+ * 连续提醒也能被读侧区分（toast 是单横幅：后一条顶替前一条并重置计时）。
  */
 export const attentionRequest = signal<{ seq: number; sessionId: string; title: string } | null>(null);
 let attentionSeq = 0;
@@ -881,7 +934,7 @@ export const extensionEvents = signal<ExtensionEvent[]>([]);
 export const bootPhases = signal<BootState[]>([]);
 
 /**
- * 最近一次装载的事实（横幅明细的数据源，session-banner 的已装载清单）：
+ * 最近一次装载的事实（转录开头装载块的数据源）：
  * 订阅即得桥的 bootState 现值（含上一轮装载的保留值，晚连不丢），之后 NOTIFY
  * 增量追加；**绑定时不清、null 不清**——它描述的是「本会话装载了什么」，
  * 跨页签切换/后端退出保留最后已知清单是正确语义（与播报的分野见 bootPhases）。
@@ -914,9 +967,8 @@ function patchStaging(id: string, patch: Partial<StagingState>): void {
 }
 
 function setStagingEntries(id: string, entries: StagingEntry[]): void {
+  // 暂存不再是折叠节（W6 staging）：条目增删不牵动任何开合位
   patchStaging(id, { entries });
-  // 队列空即退场（无残留操作）：开合单值若指向队列则清 null（不动计划/子代理）
-  if (entries.length === 0 && composerFor(id).openSection === "queue") setOpenSection(id, null);
 }
 
 /**
@@ -1155,6 +1207,7 @@ export function unbind(): void {
   // 会重发（与 handleBackendExited 同一语义）
   const previous = binding;
   clearAllUiRequestTimers();
+  clearDeliveryRepulls();
   if (previous) dropPendingUi(previous.id);
   previous?.unsubscribe();
   // composer 的纯 UI 态（开合/排队发送）随桥撤下；草稿/附件/节草稿有意保留
@@ -1264,6 +1317,8 @@ async function loadSnapshot(id: string, client: RpcClient): Promise<void> {
     void loadPlan(id);
     // 名册的初始装载：横幅有运行才画，面板打开也只在有投影后画内容
     void loadSubagents(id);
+    // 后台任务清单的初始装载：转录里的后台命令行从这里取状态
+    void loadSessionTasks(id);
     // 初始化 loadout 的另一拉取时机（issue_21）：open 的快照落定即拉——
     // boot 播报缺席（快路径 attach）时面板仍有着落
     void loadSessionLoadout(id);
@@ -1301,7 +1356,7 @@ function applySessionState(id: string, response: RpcResponse): string | null {
 }
 
 /** 快照的 get_entries；返回失败原因，形状正确则为 null */
-function applyEntries(id: string, response: RpcResponse): string | null {
+function applyEntries(id: string, response: RpcResponse, options: { prune?: boolean } = {}): string | null {
   if (!response.success) return null;
   const data = dataOf<{ entries?: unknown; leafId?: unknown }>(response);
   if (!data || !Array.isArray(data.entries)) return "get_entries 的应答形状不对（缺 entries 数组）";
@@ -1325,15 +1380,37 @@ function applyEntries(id: string, response: RpcResponse): string | null {
   patchView(id, { transcript, customEntries: [...snapshotCustom, ...liveOnly] });
   // rewind/retry/分支切换的剪除点：活性集合取重建分支（后端权威）——mergeSnapshot
   // 会把被删的行以带回行身份在转录里多活一阵，不能据此判断存活；known 给剪除前
-  // 的实时行集合，快照滞后的实时新行（乐观行、流式定稿行）不在分支里不算已删
-  pruneSelectionCommentsBySources(
-    id,
-    branchRowIds(branch),
-    new Set((current?.transcript.entries ?? []).map((row) => row.id)),
-  );
+  // 的实时行集合，快照滞后的实时新行（乐观行、流式定稿行）不在分支里不算已删。
+  // 只为补行的重取（换模型）不剪：它不删行，运行中重取时在途的行还不在分支里
+  if (options.prune !== false) {
+    pruneSelectionCommentsBySources(
+      id,
+      branchRowIds(branch),
+      new Set((current?.transcript.entries ?? []).map((row) => row.id)),
+    );
+  }
   // 标题权威条目随快照恢复：重载/重启后页签名字从这里来
   projectTitle(id);
   return null;
+}
+
+/**
+ * 只重取条目快照（get_entries），不给会话态。换模型后转录里的分隔行靠它落位：
+ * 线上没有模型切换事件（SDK 的 model_select 只发扩展面），条目是唯一来源——
+ * 与换模型既有的「重拉档位、重拉上下文组成」同一收尾。失败不影响切换本身，
+ * 下一次快照（重载、重试）自愈。
+ */
+async function refreshEntries(id: string): Promise<void> {
+  const client = clientOf();
+  if (!client) return;
+  try {
+    const response = await withSnapshotTimeout(client, { type: "get_entries" });
+    batch(() => {
+      applyEntries(id, response, { prune: false });
+    });
+  } catch {
+    // 后端没应答：分隔行等下一次快照
+  }
 }
 
 /** 会话条目的最小形状：带字符串 id 与 type 的对象 */
@@ -1458,6 +1535,9 @@ function handleEvent(id: string, event: ZuJsonAgentSessionEvent): void {
         // 名册的刷新信号：派发（zu.dispatch）与落定（zu.delivery）条目经原生
         // entry_appended 到达即重拉清单——不轮询（subagents.ts 的 appendCaptainNote）
         if (SUBAGENT_ENTRY_TYPES.has(event.entry.customType)) void loadSubagents(id);
+        // 后台任务同理：起跑（phase started）与结束（phase exited）各有一条 zu.task
+        // 条目。条目自带任务记录——先按它就地更新，再重拉对账
+        if (event.entry.customType === "zu.task") applyTaskEntry(id, event.entry.data);
       }
       break;
     default:
@@ -1882,6 +1962,125 @@ function resumeAfterAnswer(id: string): void {
   patchView(id, { sessionState: current.streaming ? "streaming" : "ready" });
 }
 
+// --- 后台 bash 任务（_zu/tasks/*） ---------------------------------------------
+//
+// 模型经 `background_bash` 放到后台跑的命令（pi-harness/src/bgtasks.ts）。清单
+// 是转录里后台命令行的状态来源：会话装载时 list 一次；起跑与结束各有一条
+// `zu.task` 自定义条目经原生 entry_appended 到达，条目自带任务记录——按它就地
+// 更新后再重拉对账（与名册同一套事件驱动纪律，不轮询）。输出预览走
+// readTaskOutput：展开预览的终端按固定间隔拉字节区间（拉不推，见 Q50）。
+
+/** 一个会话的后台任务投影：最近的在前（后端给的次序） */
+export interface SessionTasks {
+  tasks: ZuBackgroundTask[];
+}
+
+/** 每个会话的任务投影，按 pi 会话 id */
+export const sessionTasks = signal<Record<string, SessionTasks>>({});
+
+/** 一个会话的任务；还没有任何应答时 undefined */
+export function tasksFor(id: string | null | undefined): SessionTasks | undefined {
+  return id ? sessionTasks.value[id] : undefined;
+}
+
+/** 某个任务的记录（按 taskId）；清单没到或没有这个任务时 undefined */
+export function backgroundTaskFor(id: string | null | undefined, taskId: string | undefined): ZuBackgroundTask | undefined {
+  return taskId ? tasksFor(id)?.tasks.find((task) => task.taskId === taskId) : undefined;
+}
+
+/** 记录的形状闸：taskId 与 status 是字面量才采信（契约见 contracts/src/zu.ts） */
+function backgroundTaskOf(raw: unknown): ZuBackgroundTask | null {
+  if (!raw || typeof raw !== "object") return null;
+  const task = raw as Record<string, unknown>;
+  if (typeof task.taskId !== "string" || !task.taskId) return null;
+  if (task.status !== "running" && task.status !== "exited" && task.status !== "killed") return null;
+  return task as unknown as ZuBackgroundTask;
+}
+
+function sortTasks(tasks: ZuBackgroundTask[]): ZuBackgroundTask[] {
+  // 最近的在前：起跑时间降序，同毫秒按任务号
+  return [...tasks].sort((a, b) => b.startedAt - a.startedAt || b.taskId.localeCompare(a.taskId, "en", { numeric: true }));
+}
+
+/**
+ * 会话装载的任务清单（`_zu/tasks/list`）。拿不到（旧后端）就不建投影——转录里
+ * 没有后台命令行可画，这是诚实的结果。
+ */
+async function loadSessionTasks(id: string): Promise<void> {
+  const client = clientOf();
+  // 只读镜像没有任务面（_zu/tasks/* 会被逐条回绝），预取闸先拦下
+  if (!client || !views.value[id] || prefetchBlocked()) return;
+  try {
+    const response = await client.request({ type: "_zu/tasks/list" });
+    if (!response.success) return;
+    const raw = dataOf<TasksListData>(response)?.tasks;
+    if (!Array.isArray(raw)) return;
+    sessionTasks.value = { ...sessionTasks.value, [id]: { tasks: sortTasks(raw.map(backgroundTaskOf).filter((t): t is ZuBackgroundTask => t !== null)) } };
+  } catch {
+    // 未决命令被作废等：留待下一条 zu.task 条目
+  }
+}
+
+/**
+ * `zu.task` 条目到达：按条目自带的记录就地更新（status/bytes/exitCode 立刻对），
+ * 再重拉对账（条目与清单同源，重拉只会确认）。形状不对的记录丢弃，只重拉。
+ */
+function applyTaskEntry(id: string, data: unknown): void {
+  const task = backgroundTaskOf(data && typeof data === "object" ? (data as { task?: unknown }).task : undefined);
+  if (task) {
+    const current = sessionTasks.value[id]?.tasks ?? [];
+    const rest = current.filter((candidate) => candidate.taskId !== task.taskId);
+    sessionTasks.value = { ...sessionTasks.value, [id]: { tasks: sortTasks([task, ...rest]) } };
+  }
+  void loadSessionTasks(id);
+}
+
+/**
+ * 读任务的输出（`_zu/tasks/read`）：从字节偏移 `offset` 起的原始字节（base64）。
+ * 终端预览按固定间隔调它接力（nextOffset → 下一次的 offset）。失败或未知任务
+ * 回 null——调用方按「这一拍没读到」处理，下一拍再试。
+ */
+export async function readTaskOutput(
+  sessionId: string,
+  taskId: string,
+  offset: number,
+  maxBytes?: number,
+): Promise<TasksReadData | null> {
+  const client = clientOf();
+  if (!client || boundId.value !== sessionId) return null;
+  try {
+    const reply = await client.request({
+      type: "_zu/tasks/read",
+      taskId,
+      offset: Math.max(0, Math.floor(offset)),
+      ...(maxBytes ? { maxBytes } : {}),
+    });
+    if (!reply.success) return null;
+    const data = dataOf<TasksReadData>(reply);
+    return data && typeof data.chunk === "string" && Number.isFinite(data.nextOffset) ? data : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 停一个后台任务（`_zu/tasks/stop`）。不做乐观改状态——后端是权威，应答带回
+ * 的记录与随后的 zu.task 条目更新清单。
+ */
+export async function stopBackgroundTask(sessionId: string, taskId: string): Promise<boolean> {
+  const client = clientOf();
+  if (!client || boundId.value !== sessionId) return false;
+  try {
+    const reply = await client.request({ type: "_zu/tasks/stop", taskId });
+    if (!reply.success) return false;
+    const task = backgroundTaskOf(dataOf<TasksStopData>(reply)?.task);
+    if (task) applyTaskEntry(sessionId, { task });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 // --- 动作 --------------------------------------------------------------------
 
 /** 发一条 prompt（quotes＝随消息发出的对话批注，可见正文之外走 userselect 尾块）：
@@ -1946,8 +2145,6 @@ export function queueMessage(text: string, images: RpcImageContent[] = [], quote
   batch(() => {
     setStagingEntries(id, [...stagingFor(id).entries, entry]);
     patchStaging(id, { paused: false });
-    // 入列回执（v3.2）：同一笔写入里展开队列、关其他节（风琴单值）
-    setOpenSection(id, "queue");
   });
 }
 
@@ -1984,7 +2181,6 @@ export function steerMessage(text: string, images: RpcImageContent[] = [], quote
   batch(() => {
     setStagingEntries(id, [...stagingFor(id).entries, entry]);
     patchStaging(id, { paused: false });
-    setOpenSection(id, "queue");
   });
   steerRpc(id, entry.id, entry.wire ?? trimmed, images);
 }
@@ -2021,7 +2217,6 @@ function steerIdleSend(id: string, trimmed: string, images: RpcImageContent[], q
         batch(() => {
           setStagingEntries(id, [...stagingFor(id).entries, entry]);
           patchStaging(id, { paused: false });
-          setOpenSection(id, "queue");
           patchView(id, { streaming: true, interrupted: false, error: undefined, sessionState: "streaming" });
         });
         return;
@@ -2054,7 +2249,6 @@ function steerIdleSend(id: string, trimmed: string, images: RpcImageContent[], q
       batch(() => {
         setStagingEntries(id, [...stagingFor(id).entries, entry]);
         patchStaging(id, { paused: false });
-        setOpenSection(id, "queue");
         patchView(id, { error: messageOf(failure) });
       });
     });
@@ -2353,6 +2547,18 @@ export function clearStaging(): void {
  * 引导对账（queue_update）：后端引导文本是权威。已确认收录（steerAck）的条目
  * 若不再在后端队列里＝已注入退休；未确认的若出现在后端队列里＝补确认。
  * 先补确认再退休，避免「刚发 steer 还没收录」被误判成已投递。
+ *
+ * 已知边角（同文多条，留账）：对账按全文 indexOf，分不清队列里的某一处同文
+ * 对应哪一条暂存条目。后端先入先注入，队列里剩下的本应是较新的几条；这里按
+ * 暂存序认领，两条都已确认时留下的是较早（已注入）的那条、退休的是较晚（仍
+ * 在队列）的那条——退休错位，但只换身份、不丢行：留下的同文行数与后端队列
+ * 里的同文条数一致，直到队列里不再有同文才退休干净；注入的话本体另经消息
+ * 条目落转录，与暂存行的去留无关。同文即同 wire（批注相同），可见面无差别
+ * （只有图片不在 wire 里，可能随留下的那条走）。改成「较晚的先认领」在两条
+ * 都已确认时更贴后端语义，但较晚那条还在途（未收录）时会顶掉仍在队列里的
+ * 较早那条；rebuild 失败回滚又会把条目补回暂存末尾（rollbackSteerEntries）
+ * ——暂存序并不总等于后端序。两种认领序各错一半、后果同级（都只是换身份），
+ * 故维持现状，以本注与单测钉住。
  */
 function reconcileSteer(id: string, steeringTexts: readonly string[]): void {
   // 重建在途：中间 queue_update 不是权威，放行（应答后 alignSteerAfterRebuild 对齐）
@@ -2370,7 +2576,8 @@ function reconcileSteer(id: string, steeringTexts: readonly string[]): void {
       entries.push(entry);
       continue;
     }
-    // 引导按线上全文对账（后端队列存的是 wire；无批注时 wire 缺省＝text）
+    // 引导按线上全文对账（后端队列存的是 wire；无批注时 wire 缺省＝text）。
+    // 同文多条时这一处 indexOf 认的是最早的未认领项（见函数注释的已知边角）
     const index = remaining.indexOf(entry.wire ?? entry.text);
     if (entry.steerAck) {
       if (index === -1) {
@@ -2574,6 +2781,12 @@ export async function stop(): Promise<void> {
  * 用户消息的 message_end 到达时原地认领重键（transcript.ts 的 settleUserRow）。
  * 流式中发出的行标 queued（appendAt 让本轮产出排在它前面）。请求失败也不删
  * 行——话不能悄悄丢——错误挂在视图上安静展示。
+ *
+ * skill 命令（§6）的乐观行按「参数先行」落：SDK 在落盘时才展开，认领前的显示
+ * 靠猜。「已知技能」的判据是会话广告的命令清单（get_commands 的 source "skill"）——
+ * SDK 的命令广告与展开读的是同一份技能目录，清单里有 `skill:<name>` 才猜；清单
+ * 是快照落定后拉的（loadCommands），缺席或没列上的名字一律按普通文本落。猜错
+ * 无害：认领以落盘文本为准整行重建（settleUserRow），至多认领前一瞬显示回原文。
  */
 function optimisticUser(
   id: string,
@@ -2586,10 +2799,16 @@ function optimisticUser(
   if (!current) return "";
   optimisticSeq += 1;
   const rowId = `pending:${optimisticSeq}`;
+  const command = parseSkillCommand(text);
+  const known =
+    command !== null &&
+    current.commands.some((entry) => entry.source === "skill" && entry.name === `skill:${command.name}`);
+  const invocation = known && command ? { name: command.name, args: command.args } : undefined;
   const row: UserEntry = {
     kind: "user",
     id: rowId,
-    text,
+    text: invocation ? invocation.args : text,
+    ...(invocation ? { invocation } : {}),
     ...(images.length > 0 ? { images } : {}),
     ...(quotes.length > 0 ? { quotes: quotes.map(({ text, comment }) => ({ text, ...(comment ? { comment } : {}) })) } : {}),
     ...(queued ? { queued: true } : {}),
@@ -2664,8 +2883,96 @@ function patchModels(id: string, next: SessionModelsState): void {
 }
 
 /**
- * 模型选择器的数据（get_available_models）。就绪的列表复用到 force；
- * 在途的加载共享；空列表不缓存——凭据配置好之后下一次打开就能找到。
+ * provider id → 显示名。Pi 原生的 get_available_models 只带模型自己的 provider
+ * id（信纸一个字段不改），显示名由 `_zu/providers/list` 给：后端的模型运行时
+ * 合成的名字——内置目录名（Anthropic、GitHub Copilot…）、models.json 里自定义
+ * 或覆盖时写的 name；没写就是 id。同一个 agent 目录下的会话共用一份。
+ *
+ * 显示名独立于模型目录到达：拿不到（旧后端、瞬时失败）就先按 id 画行上的第一
+ * 行，不拖累目录本身；到了再翻。
+ */
+const providerNames = signal<Readonly<Record<string, string>>>({});
+let providerNamesLoaded = false;
+/**
+ * 在途的一次问的是哪座 client。换绑后旧桥的应答永不到（unbind 不作废未决命令），
+ * 不能让它占着在途位挡住新桥——所以按 client 认，不记全局的 Promise
+ */
+let providerNamesInFlight: RpcClient | null = null;
+
+/** `_zu/providers/list` 的 data 是后端送来的不可信输入：逐项验形状，坏项丢弃 */
+function providerNamesOf(data: unknown): Record<string, string> {
+  const list = (data as { providers?: unknown } | null)?.providers;
+  if (!Array.isArray(list)) return {};
+  const names: Record<string, string> = {};
+  for (const entry of list) {
+    if (typeof entry !== "object" || entry === null) continue;
+    const { id, name } = entry as { id?: unknown; name?: unknown };
+    if (typeof id === "string" && id && typeof name === "string") names[id] = name;
+  }
+  return names;
+}
+
+/** 显示名到了：已就绪的目录把分组上的名字翻过来（行上第一行随之更新） */
+function applyProviderNames(names: Readonly<Record<string, string>>): void {
+  const next: typeof sessionModels.value = {};
+  let changed = false;
+  for (const [id, state] of Object.entries(sessionModels.value)) {
+    const providers = state.data?.providers;
+    if (!providers) {
+      next[id] = state;
+      continue;
+    }
+    const renamed = providers.map((provider) => {
+      const name = names[provider.id] ?? provider.id;
+      return name === provider.name ? provider : { ...provider, name };
+    });
+    if (renamed.every((provider, index) => provider === providers[index])) {
+      next[id] = state;
+      continue;
+    }
+    changed = true;
+    next[id] = { ...state, data: { ...state.data, providers: renamed } };
+  }
+  if (changed) sessionModels.value = next;
+}
+
+/**
+ * 拉 provider 显示名：同一座 client 在途共享，成功过一次就不重拉（force 除外）。
+ * 不返回 Promise——没有调用方等它，目录与它互不等待
+ */
+function loadProviderNames(client: RpcClient | null, force: boolean): void {
+  if (!client) return;
+  if (providerNamesInFlight === client) return;
+  if (providerNamesLoaded && !force) return;
+  providerNamesInFlight = client;
+  void (async () => {
+    try {
+      const response = await client.request({ type: "_zu/providers/list" });
+      const names = providerNamesOf(dataOf(response));
+      if (Object.keys(names).length === 0) throw new Error("_zu/providers/list 的应答形状不对（缺 providers）");
+      // 换绑/重置后晚到的应答作废：它回答的不是当前这次绑定问的后端
+      if (clientOf() !== client) return;
+      providerNames.value = names;
+      providerNamesLoaded = true;
+      applyProviderNames(names);
+    } catch {
+      // 显示名拿不到（拒绝、形状不对）：行上先按 id 画，下次加载目录再试；
+      // 目录本身不受影响
+    } finally {
+      if (providerNamesInFlight === client) providerNamesInFlight = null;
+    }
+  })();
+}
+
+/** provider 的显示名（没拿到显示名时就是 id） */
+export function providerNameOf(provider: string): string {
+  return providerNames.value[provider] ?? provider;
+}
+
+/**
+ * 模型选择器的数据（get_available_models + `_zu/providers/list` 的显示名）。就绪
+ * 的列表复用到 force；在途的加载共享；空列表不缓存——凭据配置好之后下一次
+ * 打开就能找到。
  */
 export async function loadSessionModels(id = boundId.value, force = false): Promise<void> {
   if (!id) return;
@@ -2673,15 +2980,23 @@ export async function loadSessionModels(id = boundId.value, force = false): Prom
   if (prefetchBlocked()) return;
   const current = sessionModels.value[id];
   const reusable = current?.status === "ready" && (current.data?.providers.length ?? 0) > 0;
-  if (!force && (reusable || current?.status === "loading")) return;
+  if (!force && (reusable || current?.status === "loading")) {
+    // 目录可复用，但显示名还没拿到过（旧后端或上一次瞬时失败）：补一次
+    if (!providerNamesLoaded) loadProviderNames(clientOf(), false);
+    return;
+  }
   const client = clientOf();
   if (!client) {
     patchModels(id, { status: "error", error: "桥未连接" });
     return;
   }
   patchModels(id, { status: "loading" });
+  // 目录排最前（见 bindBridge 的启动顺序），显示名紧随其后发，两者互不等待：
+  // 应答按序回来，目录落定后名字才到也来得及翻（applyProviderNames）
+  const catalog = client.request({ type: "get_available_models" });
+  loadProviderNames(client, force);
   try {
-    const response = await client.request({ type: "get_available_models" });
+    const response = await catalog;
     if (!response.success) throw new Error((response as { error?: string }).error || "get_available_models 失败");
     const data = dataOf<{ models?: unknown }>(response);
     if (!data || !Array.isArray(data.models)) throw new Error("get_available_models 的应答形状不对（缺 models 数组）");
@@ -2689,7 +3004,9 @@ export async function loadSessionModels(id = boundId.value, force = false): Prom
     for (const model of data.models as NonNullable<RpcSessionState["model"]>[]) {
       let group = providers.find((entry) => entry.id === model.provider);
       if (!group) {
-        group = { id: model.provider, name: model.provider, models: [] };
+        // 第一行是显示名（`_zu/providers/list`），第二行才是 id；没拿到显示名
+        // 时两行同为 id——不是把 id 当名字用，是显示名还没到
+        group = { id: model.provider, name: providerNames.value[model.provider] ?? model.provider, models: [] };
         providers.push(group);
       }
       group.models.push({
@@ -2715,7 +3032,11 @@ export async function loadSessionModels(id = boundId.value, force = false): Prom
   }
 }
 
-/** 换模型（set_model）；应答的 Model 立即折进视图，档位列表随模型可能变化，重新拉取 */
+/**
+ * 换模型（set_model）；应答的 Model 立即折进视图，档位列表随模型可能变化，重新拉取。
+ * 成功后重取一次条目快照：转录里的模型切换分隔行来自落盘的 model_change 条目
+ *（线上没有切换事件），见 refreshEntries
+ */
 export async function chooseSessionModel(id: string, provider: string, modelId: string): Promise<boolean> {
   const client = clientOf();
   if (!id || !provider || !modelId || !client) return false;
@@ -2736,6 +3057,7 @@ export async function chooseSessionModel(id: string, provider: string, modelId: 
     // 旧模型的测量不再描述新窗口：清掉 usage 专线的 contextUsage，环与头条
     // 回未知态直到下一次响应（或面板重拉的新测量）
     patchUsage(id, { contextUsage: undefined });
+    void refreshEntries(id);
     return true;
   } catch (failure) {
     patchView(id, { error: messageOf(failure) });
@@ -2860,15 +3182,16 @@ export function resetStore(): void {
   views.value = {};
   sessionUsage.value = {};
   sessionModels.value = {};
+  providerNames.value = {};
+  providerNamesLoaded = false;
   sessionPlans.value = {};
   sessionContextComposition.value = {};
   compositionOpen.clear();
   compositionInFlight.clear();
   compositionDirty.clear();
   sessionSubagents.value = {};
+  sessionTasks.value = {};
   subagentAbortPending.value = {};
-  for (const timer of deliveryRepullTimers.values()) clearTimeout(timer);
-  deliveryRepullTimers.clear();
   sessionLoadouts.value = {};
   pendingUi.value = {};
   attentionRequest.value = null;

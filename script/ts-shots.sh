@@ -34,7 +34,7 @@ tree-sitter-typescript (+tsx)    v0.23.2   MIT              https://github.com/t
 libghostty-vt (vendored 预编译)  1.0.x     MIT              third_party/ghostty-vt/README.md
 JetBrains Mono (codespace/QML 壳/终端) v2.304 OFL-1.1      theme/assets/fonts/jetbrains-mono/JetBrainsMono-OFL.txt
 Geist (web UI 正文)              variable  OFL-1.1          theme/assets/fonts/geist/Geist-OFL.txt
-Geist Mono (pi-app sheet 等宽)   variable  OFL-1.1          theme/assets/fonts/geist-mono/GeistMono-OFL.txt
+Geist Mono (pi-app web 字体，fontsource) variable OFL-1.1   pi-app/licenses/GeistMono-Fontsource-OFL.txt（Geist 同理，Geist-Fontsource-OFL.txt）
 
 # 例外披露：tree-sitter 核心内嵌 Unicode 表 = Unicode-DFS-2016（宽松许可，
 # 非 copyleft，不触 GPL 红线）。核对入口：任一语法库 parser.c 头部

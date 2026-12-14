@@ -36,6 +36,7 @@ import {
   type StatusControlResponse,
 } from "@steer/pi-contracts";
 import { deliverAttachUIResponse } from "./ui-channel";
+import { disposeAllBackgroundTasks } from "./bgtasks";
 import type { SubagentMirrorSource } from "./subagent-mirror";
 
 /** 每会话 runtime 的最小接口（真实实现见 runtime.ts，测试用假实现） */
@@ -53,7 +54,12 @@ export interface SessionRuntime {
   handleLetter(letter: string): void;
   /** 释放底层资源（Pi 会话、事件订阅） */
   dispose(): void | Promise<void>;
-  /** 休眠前提：没有 turn 在跑、没有未决界面请求、没有后台 bash、没有 live 子代理 */
+  /**
+   * 休眠前提：没有 turn 在跑、没有未决界面请求、没有前台 bash（SDK 的
+   * `bash` 工具）、没有 live 子代理。后台 bash 任务（bgtasks.ts）**不在**
+   * 前提里——会话可以带着在跑的后台任务休眠（那是本能力的目的之一），
+   * 与 live 子代理（Q36 计入忙）刻意相反。
+   */
   readonly sleepable: boolean;
   /** 终止裁决用的活动状态（控制面 status）：各分量与折叠后的 running */
   status(): SessionActivity;
@@ -263,9 +269,14 @@ export class Mux {
     this.dispatchSession(parsed.sessionId as string, parsed.letter);
   }
 
-  /** EOF / 退出：等在途的附着落定，再释放全部 runtime */
+  /** EOF / 退出：杀后台任务、等在途的附着落定，再释放全部 runtime */
   async disposeAll(): Promise<void> {
     this.stopTimer();
+    // 后台 bash 全杀（SIGTERM → 宽限 1s → SIGKILL，终态同步写索引）与下面的
+    // 会话释放**并行**跑：串行加上 1 秒宽限就会顶破宿主关 stdin 后的 2 秒等待
+    // 窗口（会话释放的宽限 1500ms 已按窗口定死）。任务不跨进程存活是定案
+    // 语义（bgtasks.ts 文件头）；没有任务的进程上这是一次空转。
+    const taskKills = disposeAllBackgroundTasks();
     // 在途的附着先等完（否则 runtime 会在释放之后才建出来，漏掉资源）
     for (;;) {
       const attaching = [...this.entries.values()]
@@ -283,6 +294,7 @@ export class Mux {
       }
     }
     await Promise.all(jobs);
+    await taskKills;
   }
 
   /** 活着的 runtime 数（休眠条目不算） */

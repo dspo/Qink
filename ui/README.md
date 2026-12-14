@@ -1,19 +1,22 @@
 # @steer/ui
 
 共享浮层组件包：dialog / dropdown / popover / toast 四件＋滚动渐隐提示
-（scroll-more），pi-app 与 codespace-app 消费**同一实现**，视觉规格单源于
-`src/ui.css`（全部走 `@steer/theme` 语义 token，无裸色值/裸字号）。抽自
-pi-app/src/ui（设计语言统一 Phase 2）；pi 侧原路径门面化，session 零改动。
+（scroll-more），视觉规格单源于 `src/ui.css`（全部走 `@steer/theme` 语义
+token，无裸色值/裸字号）。抽自 pi-app v1 的 src/ui（设计语言统一 Phase 2）。
+
+**消费方只有 codespace-app。** pi-app v2 豁免于全应用的视觉统一，界面层换成
+自己的 shadcn/ui 组件层（docs/pi-app-v2-design.md），不再依赖本包；popover 与
+toast 两个入口是为 pi-app v1 加的，现在没有消费方（见下）。
 
 ## 导出面（子路径 1:1）
 
 | 子路径 | 内容 | 受众 |
 |---|---|---|
-| `./dialog` | `Dialog`（portal＋焦点圈定＋Esc/遮罩 onCancel 语义）、`ConfirmDialog`（destructive 确认闸门）、`DialogChangeReason` | 两端 |
-| `./dropdown` | Radix DropdownMenu 封装：`DropdownMenu`/`Trigger`/`Content`/`Item`/`Sub*`/`Separator`/`Label`/`Note`，一律非模态 | 两端 |
-| `./popover` | Radix Popover 封装：`Popover`/`PopoverTrigger`/`PopoverContent`，一律非模态，宽度由调用方定 | pi-app（codespace 暂无消费） |
-| `./toast` | `showToast`/`dismissToast`/`ToastHost`：单横幅＋可选动作，模块级 signal，同 dedupeKey 重置计时 | pi-app（codespace 暂无反馈需求，不 invent） |
-| `./scroll-more` | `useScrollMore`/`ScrollFade`：滚动条全隐藏契约下的可滚方向渐隐提示 | 两端（pi 的 List/折叠节经门面消费） |
+| `./dialog` | `Dialog`（portal＋焦点圈定＋Esc/遮罩 onCancel 语义）、`ConfirmDialog`（destructive 确认闸门）、`DialogChangeReason` | codespace-app |
+| `./dropdown` | Radix DropdownMenu 封装：`DropdownMenu`/`Trigger`/`Content`/`Item`/`Sub*`/`Separator`/`Label`/`Note`，一律非模态 | codespace-app |
+| `./popover` | Radix Popover 封装：`Popover`/`PopoverTrigger`/`PopoverContent`，一律非模态，宽度由调用方定 | 无（pi-app v1 专用；v2 起不消费） |
+| `./toast` | `showToast`/`dismissToast`/`ToastHost`：单横幅＋可选动作，模块级 signal，同 dedupeKey 重置计时 | 无（pi-app v1 专用；v2 起不消费） |
+| `./scroll-more` | `useScrollMore`/`ScrollFade`：滚动条全隐藏契约下的可滚方向渐隐提示 | 包内（dropdown） |
 | `./ui.css` | 视觉规格单源（steer-* 类）；组件模块自带 side-effect 导入，宿主无需手动接线 | 自动 |
 
 ## 宿主接线
@@ -32,14 +35,14 @@ pi-app/src/ui（设计语言统一 Phase 2）；pi 侧原路径门面化，sessi
   | `./popover` | `@radix-ui/react-popover` |
 
   codespace-app 只消费 dialog/dropdown/scroll-more，故其 package.json 不预补
-  signals / radix-popover；pi-app 全入口消费，两者皆供。
+  signals / radix-popover。popover / toast 两个入口目前没有消费方（为 pi-app v1
+  而加）：包内测试仍钉着契约，去留随下一个消费方定——codespace 的 QML 原生重构
+  不会复用它们。
 - `ui.css` 规则落在 `@layer components`（文件头部显式声明
-  `theme, base, components, utilities` 层序，与加载顺序无关）：pi 的 Tailwind
-  utilities 与宿主未分层样式仍可覆盖组件默认（如 `DropdownMenuNote
+  `theme, base, components, utilities` 层序，与加载顺序无关）：宿主的 Tailwind
+  utilities 与未分层样式仍可覆盖组件默认（如 `DropdownMenuNote
   className="text-destructive"`、`PopoverContent className="w-[320px]"`）。
-- pi-app 门面（`src/ui/dialog.tsx` 等）保持 nsh 属性面（`class`/`StyleObject`
-  数字落 px），内部映射到包的 DOM 原生 props（`className`/`CSSProperties`）；
-  i18n 不在包内——文案一律 label props，pi 门面侧传 `t()`。
+- i18n 不在包内——文案一律 label props，由消费方传 `t()`。
 - codespace-app：组操作/归类菜单走 `./dropdown`（Radix 非模态：外点/Esc 关闭、
   焦点归还触发器，手搓 `.row-menu`＋backdrop 退役）；destructive 动作
   （删除分组、应用 rebase、替换全部、amend 重写 HEAD）一律经 `ConfirmDialog`
@@ -58,15 +61,15 @@ pi-app/src/ui（设计语言统一 Phase 2）；pi 侧原路径门面化，sessi
   （`--accent` 底色）＋active 透明度；勾选占位恒在（行不跳）；宽度内容驱动＋
   下限＋Radix 视口上限；滚动条隐藏、截断方向渐隐（data-scroll-more/fade）。
 - 动效尊重 `prefers-reduced-motion`（ui.css 媒体查询关动画/过渡）。
-- 回归测试：包内 `test/`（组件契约）＋ pi-app `ui/dropdown.test.tsx`、
-  `ui/feedback-audit.test.tsx`（门面与 ui.css 规格审查）＋ codespace-app
+- 回归测试：包内 `test/`（组件契约）＋ codespace-app
   `feedback-audit.test.ts`（消费面规格＋手搓菜单退役＋destructive 确认闸门）。
 
-## 留在 pi-app 的部分
+## 与 pi-app 的关系
 
-`list`（虚拟化，pi 专属）、`collapsible`、`input`、`nsh`（DOM DSL 原语）、
-`glyphs` 门面（@steer/icons）、`i18n`、`tokens`/`reactive` 等 pi 表面助手不
-入包；`scroll-more` 入包后 pi 侧同样是门面（List/折叠节消费路径不变）。
+pi-app v1 曾经门面消费本包（`src/ui/{dialog,dropdown,popover,toast,scroll-more}`），
+v2 起不再依赖：界面件是它自己的 `src/components/ui/*`（shadcn/ui，Base UI 底座），
+虚拟化列表与滚动渐隐自给自足（`src/ui/list.tsx`、`src/ui/scroll-fade.tsx`，
+后者与本包的 scroll-more 同源）。
 
 ## 成员依赖台账（许可审计事实面）
 

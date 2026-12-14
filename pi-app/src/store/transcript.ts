@@ -1,8 +1,9 @@
 /**
  * 转录的行模型与归约：Pi 的线上消息（会话条目 + 事件流）进，行出。
  * 行形状：UserEntry / AssistantEntry / ToolEntry / NoteEntry / SubagentEntry /
- * TranscriptDraft / TranscriptState。归约是纯函数：快照重放（visibleBranch 逐条 reduceEntry）与实时事件
- * （reduceEvent）走同一条路，落进行里的就是线上说的。
+ * ModelChangeEntry / TranscriptDraft / TranscriptState。归约是纯函数：快照重放
+ * （visibleBranch 逐条 reduceEntry）与实时事件（reduceEvent）走同一条路，落进行里的
+ * 就是线上说的。
  *
  * 行的生命周期（对照 Pi SDK 1.5.0 源码核实，agent-session.js 的 _handleAgentEvent
  * 在 message_end 里先 _emit 再 appendMessage 落盘，之后**没有** entry_appended——
@@ -18,8 +19,19 @@
  * 条目只在两处出现：get_entries 快照（reduceEntry）与特殊条目（entry_appended
  * 对 type:"message" 的条目 1.5.0 不会发；若到了——未来 SDK 或脚本化夹具——
  * 按 entryId 幂等确认，只补 pi.entryId，绝不产生重复行）。
+ * - 模型切换（model_change 条目）成轻量分隔行：切模型当刻条目就落盘，而正在
+ *   流式的那条回复要到结束才落——分隔行不照落盘顺序画，只落在「切换之后才
+ *   开始的第一条助手行」上方（reduceModelChange）。
  */
-import { parseUserSelectTail, type JsonAgentSessionEvent, type RpcImageContent, type RpcResponse, type UserSelectQuote } from "@steer/pi-contracts";
+import {
+  parseSkillInvocation,
+  parseUserSelectTail,
+  type JsonAgentSessionEvent,
+  type RpcImageContent,
+  type RpcResponse,
+  type SkillInvocation,
+  type UserSelectQuote,
+} from "@steer/pi-contracts";
 
 /** get_entries 应答里的条目与叶 id——线上类型的唯一定义在 @steer/pi-contracts */
 type GetEntriesData = Extract<RpcResponse, { command: "get_entries"; success: true }>["data"];
@@ -60,6 +72,14 @@ export interface DiffBlock {
   newText: string;
 }
 
+/**
+ * 用户行上的 skill 调用还原事实（§6：skill 命令在转录里只显示命令与参数）。
+ * name/args 必有（发送即知，乐观行也带）；body/location 由落盘文本的解析补齐
+ * （contracts 的 SkillInvocation 全量形状）——缺省表示还没被落盘文本确认过。
+ */
+export type UserInvocation = Pick<SkillInvocation, "name" | "args"> &
+  Partial<Pick<SkillInvocation, "body" | "location">>;
+
 /** 用户自己的消息 */
 export interface UserEntry {
   kind: "user";
@@ -78,6 +98,14 @@ export interface UserEntry {
    * text 字段只存剥掉尾块后的可见正文，引用块由 UserBanner 按 quotes 渲染。
    */
   quotes?: UserSelectQuote[];
+  /**
+   * skill 调用的还原：Pi SDK 把 `/skill:<name> <args>` 原地展开落盘（<skill>
+   * 全文加参数，agent-session.js 的 _expandSkillCommand），text 只留参数，其余
+   * 事实落这里——实时 message_end 与快照条目同一条归约路（settleUserRow 的
+   * 唯一出口），两路同形是构造保证，旧会话重载即得。呈现（技能标签、展开正文、
+   * 复制格式）归视图层；本层只保证事实可还原。
+   */
+  invocation?: UserInvocation;
   /**
    * 流式中发出的乐观行（steer、follow_up、流式期间的 prompt）排队在本轮产出之后：
    * appendAt 只让过带这个标记的行。空闲时发出的首条消息不标——无论事件顺序如何
@@ -147,6 +175,19 @@ export interface SubagentEntry {
 }
 
 /**
+ * 一次模型切换（`model_change` 条目）：转录里的轻量分隔行（issues-1209 #3）。
+ * 只在新选择与之前的选择或产出不同时成行，且永远紧贴新模型第一条回复的
+ * 上方——落点规则见 reduceModelChange。
+ */
+export interface ModelChangeEntry {
+  kind: "model";
+  id: string;
+  provider: string;
+  modelId: string;
+  pi?: PiMeta;
+}
+
+/**
  * 未来的行种类从这里并入（declaration merging，与 Pi SDK 的 CustomAgentMessages
  * 同一模式）：新行（例如承载 A2UI 声明式界面的行）在需要它的模块里
  *
@@ -156,12 +197,12 @@ export interface SubagentEntry {
  *     }
  *   }
  *
- * Entry 随之扩展，现有四种行与通用逻辑（摆放、渲染、搜索）不用改。
+ * Entry 随之扩展，现有几种行与通用逻辑（摆放、渲染、搜索）不用改。
  * 约定：kind 用字面量、id 必带——字面量保证既有判别收窄不被稀释。
  */
 export interface EntryKinds {}
 
-export type Entry = UserEntry | AssistantEntry | ToolEntry | NoteEntry | SubagentEntry | EntryKinds[keyof EntryKinds];
+export type Entry = UserEntry | AssistantEntry | ToolEntry | NoteEntry | SubagentEntry | ModelChangeEntry | EntryKinds[keyof EntryKinds];
 
 /** 还在流式输出的那条助手消息；对应条目到达时并入它（settle） */
 export interface TranscriptDraft {
@@ -171,12 +212,29 @@ export interface TranscriptDraft {
   pi?: PiMeta;
 }
 
+/**
+ * 落了盘、还没等到落点的模型切换：分隔行等着落在「切换之后才开始的第一条
+ * 助手行」上方；那条还没来时排在转录末尾。
+ */
+export interface PendingModelChange {
+  row: ModelChangeEntry;
+  /** 切换当刻（条目 timestamp 的毫秒值）；解析不出则此后第一条助手行即落点 */
+  at?: number;
+  /**
+   * 切换之前确有模型的产出。会话开头恢复上次的选择也落条目，而此前没有任何
+   * 产出——那不是切换，不成行。流式中切换时，在途的那条回复在落盘顺序上
+   * 排在条目之后，要等它落进来才确认；确认之前不画。
+   */
+  confirmed: boolean;
+}
+
 /** 一个会话的转录 */
 export interface TranscriptState {
   entries: Entry[];
   draft: TranscriptDraft | null;
   /** 临时行与通知行的本地 id 铸造 */
   seq: number;
+  pendingModel?: PendingModelChange;
 }
 
 export function emptyTranscript(): TranscriptState {
@@ -303,7 +361,18 @@ export function mergeSnapshot(live: TranscriptState, branch: SessionEntry[]): Tr
     entries,
     draft: live.draft,
     seq: Math.max(rebuilt.seq, live.seq),
+    // 待落点的模型切换以重建为准；快照里压根没有那条条目（切换之后才拍的旧
+    // 快照）时，实时层的才保留——有那条条目就该由重建说话，不管它判成行还是
+    // 判不成，实时层的都不能再多画一条
+    pendingModel: rebuilt.pendingModel ?? livePendingModel(live, branch),
   };
+}
+
+/** 快照没覆盖到的实时层待落点切换：条目不在分支里才保留 */
+function livePendingModel(live: TranscriptState, branch: SessionEntry[]): PendingModelChange | undefined {
+  const pending = live.pendingModel;
+  if (!pending) return undefined;
+  return branch.some((entry) => entry.id === pending.row.id) ? undefined : pending;
 }
 
 /** 身份键：工具卡按 toolCallId，消息行按 kind:timestamp（timestamp 缺失则对不上），其余按行 id */
@@ -358,9 +427,11 @@ export function reduceEntry(state: TranscriptState, entry: SessionEntry): Transc
       }
       return insertNote(state, { id: entry.id, text });
     }
+    case "model_change":
+      return reduceModelChange(state, entry);
     default:
-      // thinking_level_change / model_change / usage / label / session_info /
-      // context_edit / custom 是会话状态，不是转录行。
+      // thinking_level_change / usage / label / session_info / context_edit /
+      // custom 是会话状态，不是转录行。
       return state;
   }
 }
@@ -423,10 +494,18 @@ function settleUserRow(
   // quotes——乐观行（可见正文 + quotes）与本条消息（正文 + 尾块）在认领比对时
   // 因此同口径（parse 在先，row.text === text 才比得上）
   const parsed = parseUserSelectTail(facts.text);
-  const text = parsed.visible;
+  // skill 调用（§6）在剥尾块的同一出口、同一顺序之后还原：SDK 把 `/skill:` 命令
+  // 原地展开成 <skill> 全文加参数，批注尾块跟着参数走——先剥尾块才剥得出净的
+  // 参数，顺序反了尾块会并进参数、批注就丢了。还原成功的行 text 只留参数，
+  // name/body/location 落 invocation；对不上的（模型仿写、未知技能透传）按普通
+  // 消息显示。认领比对因此同口径：乐观行的 text 也是参数（sessions 的乐观行）
+  const invocation = parseSkillInvocation(parsed.visible);
+  const text = invocation ? invocation.args : parsed.visible;
   const quotes = parsed.quotes.length > 0 ? parsed.quotes : undefined;
   const images = facts.images ?? [];
-  if (!text && images.length === 0 && !quotes) return state;
+  // 裸 skill 命令（/skill:name，无参数）还原出的 text 是空串，也是合法的一条：
+  // 判空看文本、图片、批注与调用
+  if (!text && images.length === 0 && !quotes && !invocation) return state;
   const at = typeof facts.at === "number" && Number.isFinite(facts.at) ? facts.at : undefined;
   // 同一条目（entryId）已经收进来过：幂等去重
   if (
@@ -465,7 +544,17 @@ function settleUserRow(
     if (index >= 0) {
       const next = [...base.entries];
       if (target.action === "claim") {
-        next[index] = { kind: "user", id, text, ...(images.length > 0 ? { images } : {}), ...(quotes ? { quotes } : {}), pi };
+        // 整行按落盘文本重建：乐观行的猜测（invocation 只有 name/args）就此被
+        // 全量还原取代，猜错（SDK 透传）时 invocation 自然缺席
+        next[index] = {
+          kind: "user",
+          id,
+          text,
+          ...(images.length > 0 ? { images } : {}),
+          ...(quotes ? { quotes } : {}),
+          ...(invocation ? { invocation } : {}),
+          pi,
+        };
         return { ...base, entries: next };
       }
       const row = target.row;
@@ -492,6 +581,7 @@ function settleUserRow(
     text,
     ...(images.length > 0 ? { images } : {}),
     ...(quotes ? { quotes } : {}),
+    ...(invocation ? { invocation } : {}),
     pi,
   });
   return { ...base, entries: next };
@@ -858,12 +948,16 @@ function reduceMessageEnd(state: TranscriptState, message: unknown): TranscriptS
     const text = textOfContent(custom.content);
     const customType = typeof custom.customType === "string" ? custom.customType : "custom";
     const numericAt = typeof custom.timestamp === "number" && Number.isFinite(custom.timestamp) ? custom.timestamp : undefined;
-    const id = `custom:${customType}:${numericAt ?? state.seq + 1}`;
+    // 无 timestamp 时兜底 id 取自 seq，并与 insertNote 同款把 seq 推进一格：只读
+    // 不写的话，两条无 timestamp 的 custom 消息先后到达会铸出同一个 id，第二条
+    // 被下面的幂等去重静默吞掉
+    const base = numericAt !== undefined ? state : { ...state, seq: state.seq + 1 };
+    const id = `custom:${customType}:${numericAt ?? base.seq}`;
     // 同一条消息重复到达（重放/双送）：按 id 幂等
     if (state.entries.some((row) => row.id === id)) return state;
     // subagent 交付走横幅泳道；其余 custom 消息保持通知泳道（issue_7）
     if (customType === SUBAGENT_COMPLETION_TYPE) {
-      return insertSubagentRow(state, {
+      return insertSubagentRow(base, {
         id,
         text,
         runs: subagentRunsOf(custom.details),
@@ -872,7 +966,7 @@ function reduceMessageEnd(state: TranscriptState, message: unknown): TranscriptS
       });
     }
     if (!text) return state;
-    return insertNote(state, { id, text });
+    return insertNote(base, { id, text });
   }
   return state;
 }
@@ -1097,20 +1191,119 @@ export function deliveredSubagentRuns(event: JsonAgentSessionEvent): string[] | 
   return subagentRunsOf(message.details);
 }
 
+// --- 模型切换分隔行（issues-1209 #3） -------------------------------------------
+
+/** 模型的同一性比较面：分隔行给它的目标，助手行给产出它的模型 */
+interface ModelRef {
+  provider: string;
+  modelId: string;
+}
+
+function sameModel(a: ModelRef | undefined, b: ModelRef | undefined): boolean {
+  return a !== undefined && b !== undefined && a.provider === b.provider && a.modelId === b.modelId;
+}
+
+/** 行对应的模型：分隔行与助手行有，其余没有 */
+function modelOfRow(row: Entry): { model: ModelRef; kind: "model" | "assistant" } | undefined {
+  if (row.kind === "model") return { model: { provider: row.provider, modelId: row.modelId }, kind: "model" };
+  if (row.kind === "assistant" && row.pi?.model) {
+    return { model: { provider: row.pi.model.provider, modelId: row.pi.model.id }, kind: "assistant" };
+  }
+  return undefined;
+}
+
+/**
+ * 归约一条 model_change。SDK 的 setModel 不做同值判断，重选当前模型、空会话
+ * 上恢复上次的选择都会落条目——分隔行只在选择确实变了、且切换之前确有模型
+ * 的产出时才出现：
+ * - 与待落点的切换是同一个：不变；
+ * - 与上一个分隔行是同一个（那之后没再换过）：没有新的切换；
+ * - 与最近一次产出的模型是同一个：切回原样，不算切换。
+ * 此前没有任何产出时先不判：会话的第一条回复流式中切换，切换之前同样没有
+ * 落行的产出——是不是初始选择，等下一条助手行来定（见 placeAssistantRow）。
+ * 成行的分隔行先挂在 pendingModel 上等落点。
+ */
+function reduceModelChange(state: TranscriptState, entry: Extract<SessionEntry, { type: "model_change" }>): TranscriptState {
+  const target: ModelRef = { provider: entry.provider, modelId: entry.modelId };
+  if (sameModel(state.pendingModel?.row, target)) return state;
+  // 从末尾往回找：上一个分隔行的目标、最近一条助手行的模型
+  let selected: ModelRef | undefined;
+  let produced: ModelRef | undefined;
+  for (let index = state.entries.length - 1; index >= 0 && (!selected || !produced); index -= 1) {
+    const found = modelOfRow(state.entries[index]!);
+    if (!found) continue;
+    if (found.kind === "model") selected ??= found.model;
+    else produced ??= found.model;
+  }
+  if (sameModel(selected, target) || sameModel(produced, target)) {
+    // 没有新的切换：此前挂着待落点的（选了别的又改了主意）一并清掉
+    return state.pendingModel ? { ...state, pendingModel: undefined } : state;
+  }
+  const at = Date.parse(entry.timestamp);
+  return {
+    ...state,
+    pendingModel: {
+      row: { kind: "model", id: entry.id, provider: entry.provider, modelId: entry.modelId, pi: { entryId: entry.id } },
+      at: Number.isFinite(at) ? at : undefined,
+      // 实时路径上此刻正在流式的草稿就是切换之前的产出；快照重放没有草稿，
+      // 在途的那条要等它落进来（见 placeAssistantRow）
+      confirmed: produced !== undefined || state.draft !== null,
+    },
+  };
+}
+
+/**
+ * 这条助手行是切换之后才开始的那一条吗。助手消息的 timestamp 是它开始的
+ * 时刻（请求发出时写入，之后不改），条目的 timestamp 是切换当刻：开始时刻
+ * 不早于切换时刻，就是切换之后才开始。时刻缺失一律当作是——分隔行宁可
+ * 早落，也不压在切换当刻还在流式的那条回复下方干等。
+ */
+function startedAfterSwitch(pending: PendingModelChange, row: { pi?: PiMeta }): boolean {
+  const since = pending.at;
+  const started = row.pi?.at;
+  return since === undefined || started === undefined || started >= since;
+}
+
+/**
+ * 把一条助手行落进 entries 的 at 处，待落点的模型切换据此定位：
+ * - 切换之后才开始的一条：分隔行落在同一处、排在它前面，并就此落成行。
+ *   若切换此前未经确认（之前没有任何产出），它等的就是会话开头的初始
+ *   选择——不成行。
+ * - 切换当刻还在流式的旧消息：留在分隔行上方；它正是切换之前的产出，
+ *   未确认的切换由它确认。
+ */
+function placeAssistantRow(state: TranscriptState, entries: Entry[], at: number, row: AssistantEntry): TranscriptState {
+  const pending = state.pendingModel;
+  if (!pending) {
+    entries.splice(at, 0, row);
+    return { ...state, entries };
+  }
+  if (!startedAfterSwitch(pending, row)) {
+    entries.splice(at, 0, row);
+    return { ...state, entries, pendingModel: pending.confirmed ? pending : { ...pending, confirmed: true } };
+  }
+  if (!pending.confirmed) {
+    entries.splice(at, 0, row);
+    return { ...state, entries, pendingModel: undefined };
+  }
+  entries.splice(at, 0, pending.row, row);
+  return { ...state, entries, pendingModel: undefined };
+}
+
 // --- settle 与草稿 ----------------------------------------------------------
 
 function flushDraft(state: TranscriptState, exceptId?: string): TranscriptState {
   const draft = state.draft;
   if (!draft || draft.id === exceptId) return state;
   const entries = [...state.entries];
-  entries.splice(appendAt(entries), 0, {
+  const settled: AssistantEntry = {
     kind: "assistant",
     id: draft.id,
     text: draft.text,
     ...(draft.thoughts ? { thoughts: draft.thoughts } : {}),
     ...(draft.pi ? { pi: { ...draft.pi } } : {}),
-  });
-  return { ...state, entries, draft: null };
+  };
+  return { ...placeAssistantRow(state, entries, appendAt(entries), settled), draft: null };
 }
 
 function insertAssistantRow(
@@ -1136,14 +1329,18 @@ function insertAssistantRow(
     }
     break;
   }
-  entries.splice(at, 0, {
-    kind: "assistant",
-    id,
-    text,
-    ...(thoughts ? { thoughts } : {}),
-    pi,
-  });
-  return { ...state, entries };
+  return placeAssistantRow(
+    state,
+    entries,
+    at,
+    {
+      kind: "assistant",
+      id,
+      text,
+      ...(thoughts ? { thoughts } : {}),
+      pi,
+    },
+  );
 }
 
 /** 消息侧的 pi 元事实；entryId 只有条目路径（快照/entry_appended）才带，settled 在 message_end 即真 */
@@ -1202,8 +1399,9 @@ export function branchRowIds(branch: SessionEntry[]): Set<string> {
 
 /**
  * 渲染的行：已落行的条目加草稿；草稿排在本轮排队消息的乐观行之前。
+ * 待落点的模型切换排在末尾——除非新模型的草稿已经在写，那就紧贴它上方。
  * TranscriptState 不可变（每次 reduce 产出新对象），按状态身份缓存结果——
- * 一次渲染里同一个状态会被读多次（chat-view 的多处 entries()），不重复做
+ * 一次渲染里同一个状态会被读多次（会话页的多处 entries()），不重复做
  * 全量 map；行的身份也由此稳定（同一状态两次取行是同一数组）。
  */
 const rowsCache = new WeakMap<TranscriptState, Entry[]>();
@@ -1213,15 +1411,18 @@ export function transcriptRows(state: TranscriptState | undefined): Entry[] {
   if (!state) return EMPTY_ROWS;
   const cached = rowsCache.get(state);
   if (cached) return cached;
-  let rows: Entry[];
-  if (!state.draft) {
-    rows = state.entries.map(normalizeEntry);
-  } else {
-    const at = appendAt(state.entries);
-    rows = [...state.entries.slice(0, at), draftEntry(state.draft), ...state.entries.slice(at)].map(normalizeEntry);
+  const entries = state.entries;
+  const draftAt = state.draft ? appendAt(entries) : -1;
+  const rows: Entry[] =
+    draftAt < 0 ? [...entries] : [...entries.slice(0, draftAt), draftEntry(state.draft!), ...entries.slice(draftAt)];
+  const pending = state.pendingModel;
+  if (pending?.confirmed) {
+    const draft = draftAt >= 0 ? (rows[draftAt]! as AssistantEntry) : undefined;
+    rows.splice(draft && startedAfterSwitch(pending, draft) ? draftAt : rows.length, 0, pending.row);
   }
-  rowsCache.set(state, rows);
-  return rows;
+  const normalized = rows.map(normalizeEntry);
+  rowsCache.set(state, normalized);
+  return normalized;
 }
 
 function normalizeEntry(entry: Entry): Entry {

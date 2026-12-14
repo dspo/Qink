@@ -5,19 +5,24 @@
  * 投影的 tools 目录与 removedTools、paths 随面带出（skills/subagents）；
  * captureLoadoutCatalog 的 skills path（SDK Skill.filePath）、subagents 定义
  * path（builtin 给 `builtin:<name>`）、getAllTools 的 mcp__ 名按消毒 server
- * 段分组。夹具全在临时目录，绝不写真实 ~/.pi。
+ * 段分组；来源归类（作用域 → 提供方）：Pi 包 source 串、路径缩写、五面 origins
+ * （技能/扩展按 sourceInfo、工具归注册它的扩展、MCP 归 mcp.json 或注册它的
+ * 扩展、子代理归定义目录）与投影随面带出。夹具全在临时目录，绝不写真实 ~/.pi。
  * 真 SDK 全链路（prompt 定稿/重建/override）在 runtime-loadout.test.ts。
  */
 import { afterEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 import type { AgentSession, AgentSessionServices } from "@earendil-works/pi-coding-agent";
 import type { SessionLoadout } from "@steer/pi-contracts";
 import {
+  abbreviatePath,
   captureLoadoutCatalog,
   groupMcpToolsByServer,
   mcpToolShortName,
+  packageSourceOf,
+  readMcpServerFiles,
   SessionLoadoutState,
   type LoadoutCatalog,
   supportedThinkingLevelsOf,
@@ -225,6 +230,217 @@ describe("captureLoadoutCatalog（issue_24 目录富化）", () => {
     expect(catalog.extensions).toEqual(["<inline:zu:ask>", join(cwd, "exts", "echo.ts")]);
     // 上下文面本就路径为身份
     expect(catalog.context).toEqual([join(cwd, "AGENTS.md")]);
+  });
+});
+
+describe("来源归类（作用域 → 提供方，契约 LoadoutOrigin）", () => {
+  test("packageSourceOf：npm 去版本留包名（scoped 包的 @ 不误切）、git 取末段去 .git 与 ref、本地取目录名", () => {
+    expect(packageSourceOf("npm:pi-foo@1.2.3")).toEqual({ label: "pi-foo", via: "npm" });
+    expect(packageSourceOf("npm:@acme/pi-tools@^2.0.0")).toEqual({ label: "@acme/pi-tools", via: "npm" });
+    expect(packageSourceOf("git:https://github.com/acme/pi-pack.git#v1")).toEqual({ label: "pi-pack", via: "git" });
+    expect(packageSourceOf("git:acme/pi-pack")).toEqual({ label: "pi-pack", via: "git" });
+    expect(packageSourceOf("https://github.com/acme/pi-pack")).toEqual({ label: "pi-pack", via: "git" });
+    expect(packageSourceOf("git@github.com:acme/pi-pack.git")).toEqual({ label: "pi-pack", via: "git" });
+    expect(packageSourceOf("/Users/x/packs/pi-pack")).toEqual({ label: "pi-pack", via: "local" });
+    expect(packageSourceOf("C:\\packs\\pi-pack")).toEqual({ label: "pi-pack", via: "local" });
+  });
+
+  test("abbreviatePath：项目内给相对路径、家目录起 ~、其余原样；前缀同名不算在内", () => {
+    const cwd = "/Users/x/proj";
+    const home = "/Users/x";
+    expect(abbreviatePath("/Users/x/proj/.agents/skills", cwd, home)).toBe(`.agents${sep}skills`);
+    expect(abbreviatePath("/Users/x/proj", cwd, home)).toBe(".");
+    expect(abbreviatePath("/Users/x/.pi/agent/skills", cwd, home)).toBe(`~${sep}.pi${sep}agent${sep}skills`);
+    expect(abbreviatePath(home, cwd, home)).toBe("~");
+    expect(abbreviatePath("/opt/skills", cwd, home)).toBe("/opt/skills");
+    // `/Users/x/proj-other/…` 是 cwd 的前缀邻居，不在项目内
+    expect(abbreviatePath("/Users/x/proj-other/.agents", cwd, home)).toBe(`~${sep}proj-other${sep}.agents`);
+  });
+
+  test("五面 origins：技能/扩展按 sourceInfo（包、约定目录、内置），工具归注册它的扩展，MCP 归 mcp.json 或扩展，子代理归定义目录", () => {
+    const root = tempDir("zu-loadout-origin-");
+    const home = join(root, "home");
+    const agentDir = join(home, ".pi", "agent");
+    const cwd = join(root, "proj");
+    mkdirSync(join(agentDir, "agents"), { recursive: true });
+    mkdirSync(cwd, { recursive: true });
+    writeFileSync(join(agentDir, "mcp.json"), JSON.stringify({ mcpServers: { "web-search": { command: "x" }, fetch: { command: "y" } } }));
+    writeFileSync(
+      join(agentDir, "agents", "loader.md"),
+      "---\nname: loader\ndescription: fixture loader\n---\n\nLoad.\n",
+    );
+    const user = { scope: "user", origin: "top-level", source: "auto" };
+    const project = { scope: "project", origin: "top-level", source: "auto" };
+    const pkgUser = { scope: "user", origin: "package", source: "npm:pi-foo@1.2.3" };
+    const synthetic = { scope: "temporary", origin: "top-level", source: "inline" };
+    const echoPath = join(agentDir, "extensions", "echo.ts");
+    const projPath = join(cwd, ".pi", "extensions", "proj.ts");
+    const pkgIndexPath = join(agentDir, "npm", "node_modules", "pi-foo", "index.ts");
+    const extensions = [
+      { path: "<inline:zu:todos>", hidden: false, sourceInfo: synthetic, tools: new Map([["todo_add", {}]]) },
+      { path: "builtin:codemode", hidden: true, sourceInfo: synthetic, tools: new Map([["codemode", {}]]) },
+      { path: echoPath, hidden: false, sourceInfo: user, tools: new Map([["echo", {}]]) },
+      // 同名冲突：后装载的扩展也注册 echo——先装载者赢
+      { path: projPath, hidden: false, sourceInfo: project, tools: new Map([["echo", {}], ["proj_tool", {}]]) },
+      { path: pkgIndexPath, hidden: false, sourceInfo: pkgUser, tools: new Map([["foo_tool", {}]]) },
+    ];
+    const services = {
+      resourceLoader: {
+        getExtensions: () => ({
+          extensions,
+          // 扩展注册的 MCP：jira 是新的；web-search 与 mcp.json 同名（以 mcp.json 为准）；坏条目滤掉
+          runtime: {
+            mcpServers: {
+              list: () => [
+                { name: "jira", extensionPath: pkgIndexPath },
+                { name: "web-search", extensionPath: projPath },
+                { name: 42 },
+              ],
+            },
+          },
+        }),
+        getSkills: () => ({
+          skills: [
+            { name: "alpha", filePath: join(home, ".agents", "skills", "alpha", "SKILL.md"), sourceInfo: user },
+            { name: "beta", filePath: join(cwd, ".agents", "skills", "beta", "SKILL.md"), sourceInfo: project },
+            { name: "gamma", filePath: join(agentDir, "npm", "node_modules", "pi-foo", "skills", "gamma", "SKILL.md"), sourceInfo: pkgUser },
+            // settings 直填的任意路径：没有约定根，落在它实际的目录上
+            { name: "adhoc", filePath: join(root, "opt", "skills", "adhoc", "SKILL.md"), sourceInfo: { scope: "user", origin: "top-level", source: "local" } },
+            // 宿主随包带来的技能：temporary 作用域，没有安装位置 → 内置
+            { name: "bundled", filePath: join(root, "app", "skills", "bundled", "SKILL.md"), sourceInfo: { scope: "temporary", origin: "top-level", source: "cli" } },
+            // 没有 sourceInfo：来源不明，不给
+            { name: "mystery", filePath: join(agentDir, "skills", "mystery", "SKILL.md") },
+          ],
+          diagnostics: [],
+        }),
+        getAgentsFiles: () => ({ agentsFiles: [] }),
+      },
+    } as unknown as AgentSessionServices;
+    const session = {
+      getAllTools: () => [
+        { name: "read" },
+        { name: "bash" },
+        { name: "todo_add" },
+        { name: "codemode" },
+        { name: "echo" },
+        { name: "proj_tool" },
+        { name: "foo_tool" },
+        { name: "mcp__web_search__search" },
+      ],
+    } as Pick<AgentSession, "getAllTools">;
+    const catalog = captureLoadoutCatalog({ services, session, cwd, agentDir, projectTrusted: false, home });
+    const origins = catalog.origins!;
+
+    // 技能：约定目录（缩写标签）、包、任意目录；来源不明的不在表里
+    expect(origins.skills).toEqual({
+      alpha: { scope: "user", kind: "ecosystem", id: join(home, ".agents", "skills"), label: `~${sep}.agents${sep}skills`, detail: join(home, ".agents", "skills") },
+      beta: { scope: "project", kind: "ecosystem", id: join(cwd, ".agents", "skills"), label: `.agents${sep}skills`, detail: join(cwd, ".agents", "skills") },
+      gamma: { scope: "user", kind: "package", id: "npm:pi-foo@1.2.3", label: "pi-foo", via: "npm" },
+      adhoc: { scope: "user", kind: "ecosystem", id: join(root, "opt", "skills"), label: join(root, "opt", "skills"), detail: join(root, "opt", "skills") },
+      bundled: { scope: "builtin", kind: "builtin", id: "builtin" },
+    });
+    // 工具：没有扩展注册的是内置；其余归注册它的扩展（包里的扩展归包，detail 指出文件；同名先装载者赢）
+    expect(catalog.tools).toEqual(["read", "bash", "todo_add", "codemode", "echo", "proj_tool", "foo_tool"]);
+    expect(origins.tools).toEqual({
+      read: { scope: "builtin", kind: "builtin", id: "builtin" },
+      bash: { scope: "builtin", kind: "builtin", id: "builtin" },
+      todo_add: { scope: "builtin", kind: "extension", id: "<inline:zu:todos>" },
+      codemode: { scope: "builtin", kind: "extension", id: "builtin:codemode" },
+      echo: { scope: "user", kind: "extension", id: echoPath },
+      proj_tool: { scope: "project", kind: "extension", id: projPath },
+      foo_tool: { scope: "user", kind: "package", id: "npm:pi-foo@1.2.3", label: "pi-foo", via: "npm", detail: pkgIndexPath },
+    });
+    // MCP：mcp.json 的在前（归那份文件），扩展注册的新名字追加在后（归注册它的扩展/包）；同名以 mcp.json 为准
+    expect(catalog.mcps).toEqual(["web-search", "fetch", "jira"]);
+    expect(origins.mcps).toEqual({
+      "web-search": { scope: "user", kind: "ecosystem", id: join(agentDir, "mcp.json"), label: `~${sep}.pi${sep}agent${sep}mcp.json`, detail: join(agentDir, "mcp.json") },
+      fetch: { scope: "user", kind: "ecosystem", id: join(agentDir, "mcp.json"), label: `~${sep}.pi${sep}agent${sep}mcp.json`, detail: join(agentDir, "mcp.json") },
+      jira: { scope: "user", kind: "package", id: "npm:pi-foo@1.2.3", label: "pi-foo", via: "npm", detail: pkgIndexPath },
+    });
+    // 扩展面：hidden 不进；inline 归内置，文件扩展按包或所在目录
+    expect(catalog.extensions).toEqual(["<inline:zu:todos>", echoPath, projPath, pkgIndexPath]);
+    expect(origins.extensions).toEqual({
+      "<inline:zu:todos>": { scope: "builtin", kind: "builtin", id: "builtin" },
+      [echoPath]: { scope: "user", kind: "ecosystem", id: join(agentDir, "extensions"), label: `~${sep}.pi${sep}agent${sep}extensions`, detail: join(agentDir, "extensions") },
+      [projPath]: { scope: "project", kind: "ecosystem", id: join(cwd, ".pi", "extensions"), label: `.pi${sep}extensions`, detail: join(cwd, ".pi", "extensions") },
+      [pkgIndexPath]: { scope: "user", kind: "package", id: "npm:pi-foo@1.2.3", label: "pi-foo", via: "npm" },
+    });
+    // 子代理：内置定义归内置，文件定义归定义目录
+    expect(origins.subagents).toEqual({
+      worker: { scope: "builtin", kind: "builtin", id: "builtin" },
+      scout: { scope: "builtin", kind: "builtin", id: "builtin" },
+      planner: { scope: "builtin", kind: "builtin", id: "builtin" },
+      reviewer: { scope: "builtin", kind: "builtin", id: "builtin" },
+      loader: { scope: "user", kind: "ecosystem", id: join(agentDir, "agents"), label: `~${sep}.pi${sep}agent${sep}agents`, detail: join(agentDir, "agents") },
+    });
+    // 上下文面不带来源（路径本身就是位置）
+    expect("context" in origins).toBe(false);
+  });
+
+  test("两份 mcp.json：项目的同名条目决定来源；未受信时不读项目文件", () => {
+    const root = tempDir("zu-loadout-mcpfiles-");
+    const agentDir = join(root, "agent");
+    const cwd = join(root, "project");
+    mkdirSync(join(agentDir), { recursive: true });
+    mkdirSync(join(cwd, ".pi"), { recursive: true });
+    writeFileSync(join(agentDir, "mcp.json"), JSON.stringify({ mcpServers: { shared: { command: "a" }, globalOnly: { command: "b" } } }));
+    writeFileSync(join(cwd, ".pi", "mcp.json"), JSON.stringify({ mcpServers: { shared: { command: "c" }, projectOnly: { command: "d" } } }));
+    const files = readMcpServerFiles(agentDir, cwd, true);
+    expect(files.map((file) => [file.scope, file.servers])).toEqual([
+      ["user", ["shared", "globalOnly"]],
+      ["project", ["shared", "projectOnly"]],
+    ]);
+    expect(readMcpServerFiles(agentDir, cwd, false).map((file) => file.scope)).toEqual(["user"]);
+
+    const services = {
+      resourceLoader: {
+        getExtensions: () => ({ extensions: [] }),
+        getSkills: () => ({ skills: [], diagnostics: [] }),
+        getAgentsFiles: () => ({ agentsFiles: [] }),
+      },
+    } as unknown as AgentSessionServices;
+    const session = { getAllTools: () => [] } as Pick<AgentSession, "getAllTools">;
+    const catalog = captureLoadoutCatalog({ services, session, cwd, agentDir, projectTrusted: true, home: root });
+    expect(catalog.mcps).toEqual(["shared", "globalOnly", "projectOnly"]);
+    expect(catalog.origins?.mcps).toEqual({
+      shared: { scope: "project", kind: "ecosystem", id: join(cwd, ".pi", "mcp.json"), label: `.pi${sep}mcp.json`, detail: join(cwd, ".pi", "mcp.json") },
+      projectOnly: { scope: "project", kind: "ecosystem", id: join(cwd, ".pi", "mcp.json"), label: `.pi${sep}mcp.json`, detail: join(cwd, ".pi", "mcp.json") },
+      globalOnly: { scope: "user", kind: "ecosystem", id: join(agentDir, "mcp.json"), label: `~${sep}agent${sep}mcp.json`, detail: join(agentDir, "mcp.json") },
+    });
+  });
+
+  test("投影各面带 origins（拷贝）；目录没有 origins 的面不带", () => {
+    const root = tempDir("zu-loadout-origin-proj-");
+    const agentDir = join(root, "agent");
+    const cwd = join(root, "project");
+    const echoPath = join(cwd, ".pi", "extensions", "echo.ts");
+    const services = {
+      resourceLoader: {
+        getExtensions: () => ({
+          extensions: [{ path: echoPath, hidden: false, sourceInfo: { scope: "project", origin: "top-level", source: "auto" }, tools: new Map([["echo", {}]]) }],
+        }),
+        getSkills: () => ({ skills: [], diagnostics: [] }),
+        getAgentsFiles: () => ({ agentsFiles: [{ path: join(cwd, "AGENTS.md"), content: "# x" }] }),
+      },
+    } as unknown as AgentSessionServices;
+    const session = { getAllTools: () => [{ name: "echo" }, { name: "read" }] } as Pick<AgentSession, "getAllTools">;
+    const catalog = captureLoadoutCatalog({ services, session, cwd, agentDir, projectTrusted: true, home: root });
+    const projection: SessionLoadout = new SessionLoadoutState(catalog).projection(true);
+    expect(projection.faces.extensions.origins).toEqual({
+      [echoPath]: { scope: "project", kind: "ecosystem", id: join(cwd, ".pi", "extensions"), label: `.pi${sep}extensions`, detail: join(cwd, ".pi", "extensions") },
+    });
+    expect(projection.faces.tools.origins).toEqual({
+      echo: { scope: "project", kind: "extension", id: echoPath },
+      read: { scope: "builtin", kind: "builtin", id: "builtin" },
+    });
+    // 带出来的是拷贝：改投影不回写目录
+    projection.faces.tools.origins!.read.scope = "user";
+    expect(catalog.origins?.tools?.read?.scope).toBe("builtin");
+    expect(projection.faces.context.origins).toBeUndefined();
+    // 空目录（测试直构 runtime）没有 origins：各面不带
+    const bare = new SessionLoadoutState({ context: [], skills: [], tools: [], mcps: [], extensions: [], subagents: [] }).projection(true);
+    expect(bare.faces.skills.origins).toBeUndefined();
+    expect(bare.faces.mcps.origins).toBeUndefined();
   });
 });
 

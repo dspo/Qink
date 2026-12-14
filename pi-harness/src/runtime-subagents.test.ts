@@ -14,6 +14,7 @@ import { join } from "node:path";
 import { PROCESS_ROUTE, sessionRoute } from "@steer/pi-contracts";
 import type {
   AgentSession,
+  AgentSessionServices,
   CreateAgentSessionFromServicesOptions,
 } from "@earendil-works/pi-coding-agent";
 import { createAgentSessionFromServices } from "@earendil-works/pi-coding-agent";
@@ -26,6 +27,7 @@ import {
   type SubagentHost,
   type SubagentRun,
   type SubagentRunner,
+  type SubagentRunnerInput,
 } from "./subagents";
 import { todosRoot, writePlan, type TodoFile } from "./todos/core";
 
@@ -140,17 +142,30 @@ function managerFor(
   return new SubagentManager(host, runner);
 }
 
+/** 只带模型目录的 services：dispatch 覆写的模型要在这里认得才算数 */
+function catalogServices(...fullIds: string[]): AgentSessionServices {
+  const known = new Set(fullIds);
+  return {
+    agentDir: "/tmp",
+    modelRuntime: {
+      getModel: (provider: string, modelId: string) =>
+        known.has(`${provider}/${modelId}`) ? { provider, id: modelId } : undefined,
+    },
+  } as unknown as AgentSessionServices;
+}
+
 function makeRuntime(
   session: FakeSession,
   id: string,
   emitted: string[],
   manager?: SubagentManager,
+  services?: AgentSessionServices,
 ): PiSessionRuntime {
   const surface: SubagentsSurface | undefined = manager ? { manager } : undefined;
   return PiSessionRuntime.fromSession(
     session as unknown as AgentSession,
     optionsOf(id, emitted),
-    undefined,
+    services,
     undefined,
     undefined,
     surface,
@@ -283,6 +298,79 @@ describe("_zu/subagents 命令", () => {
     manager.flushCompletions({ triggerTurn: false });
     expect(sent).toHaveLength(0);
     runtime.dispose();
+  });
+
+  test("dispatch 的 model/thinking 本次覆写：坏值回 loadout 同款原话且不起运行；好值只作用于这一次", async () => {
+    const root = tempDir("zu-subs-override-");
+    const emitted: string[] = [];
+    const calls: SubagentRunnerInput[] = [];
+    const runner: SubagentRunner = {
+      async run(input) {
+        calls.push(input);
+        return { output: "done", aborted: false, sessionPath: join(tmpdir(), `${input.run.runId}.jsonl`) };
+      },
+    };
+    const manager = managerFor(root, new FakeSession(), runner);
+    const runtime = makeRuntime(new FakeSession(), "subs-override", emitted, manager, catalogServices("per/per-model"));
+    manager.applyAgentOverrides({ scout: { model: "conv/conv-model", thinking: "low" } });
+
+    // 坏 model / 坏 thinking：原话与 loadout override 校验同款，不受理、不起运行
+    runtime.handleLetter('{"id":"1","type":"_zu/subagents/dispatch","agent":"scout","task":"t","model":"no-slash"}');
+    await settle();
+    expect(replyById(emitted, "1")).toMatchObject({
+      command: "_zu/subagents/dispatch",
+      success: false,
+      error: `override 模型必须是 "provider/model-id" 形式，收到 "no-slash"`,
+    });
+    runtime.handleLetter('{"id":"2","type":"_zu/subagents/dispatch","agent":"scout","task":"t","thinking":"turbo"}');
+    await settle();
+    expect(replyById(emitted, "2")).toMatchObject({
+      success: false,
+      error: `override thinking 档位 "turbo" 无效（可选 off/minimal/low/medium/high/xhigh/max）`,
+    });
+    // 格式对但不在模型目录里：runner 对认不出的名字静默回落主会话模型，
+    // 用户点的却是另一个模型——照 set_model 的口径拒收
+    runtime.handleLetter('{"id":"5","type":"_zu/subagents/dispatch","agent":"scout","task":"t","model":"gone/gone-model"}');
+    await settle();
+    expect(replyById(emitted, "5")).toMatchObject({
+      success: false,
+      error: 'override 模型 "gone/gone-model" 不在模型目录里',
+    });
+    expect(manager.hasLiveRuns()).toBe(false);
+    expect(calls).toHaveLength(0);
+
+    // 好值照常受理，且本次覆写只作用于这一次：下一条不带字段回到会话级 override
+    runtime.handleLetter(
+      '{"id":"3","type":"_zu/subagents/dispatch","agent":"scout","task":"t","model":"per/per-model","thinking":"high"}',
+    );
+    await settle();
+    expect(replyById(emitted, "3").success).toBe(true);
+    expect(calls[0]!.definition.model).toBe("per/per-model");
+    expect(calls[0]!.definition.thinking).toBe("high");
+    runtime.handleLetter('{"id":"4","type":"_zu/subagents/dispatch","agent":"scout","task":"t"}');
+    await settle();
+    expect(replyById(emitted, "4").success).toBe(true);
+    expect(calls[1]!.definition.model).toBe("conv/conv-model");
+    expect(calls[1]!.definition.thinking).toBe("low");
+  });
+
+  test("dispatch 的模型目录核对只认 modelRuntime：没有它的装配（fromSession 不带 services）不核对", async () => {
+    const root = tempDir("zu-subs-catalog-");
+    const emitted: string[] = [];
+    const calls: SubagentRunnerInput[] = [];
+    const runner: SubagentRunner = {
+      async run(input) {
+        calls.push(input);
+        return { output: "done", aborted: false, sessionPath: join(tmpdir(), `${input.run.runId}.jsonl`) };
+      },
+    };
+    const manager = managerFor(root, new FakeSession(), runner);
+    const runtime = makeRuntime(new FakeSession(), "subs-catalog", emitted, manager);
+
+    runtime.handleLetter('{"id":"1","type":"_zu/subagents/dispatch","agent":"scout","task":"t","model":"any/thing"}');
+    await settle();
+    expect(replyById(emitted, "1").success).toBe(true);
+    expect(calls[0]!.definition.model).toBe("any/thing");
   });
 
   test("abort 停排队运行；dispose 级联把活运行标 interrupted", async () => {
@@ -610,9 +698,12 @@ describe("真 SDK 子会话", () => {
       expect(capture.child!.getToolDefinition("ask_user_question")).toBeUndefined();
       expect(capture.child!.getToolDefinition("visualize")).toBeUndefined();
       // dispatch / list_agents 不在：excludeTools 两级规则兜底（装了扩展也
-      // 不能派发或列出）。
+      // 不能派发或列出）。后台 bash 三工具同样不在（任务归属主会话）。
       expect(capture.child!.getToolDefinition("dispatch")).toBeUndefined();
       expect(capture.child!.getToolDefinition("list_agents")).toBeUndefined();
+      expect(capture.child!.getToolDefinition("background_bash")).toBeUndefined();
+      expect(capture.child!.getToolDefinition("task_output")).toBeUndefined();
+      expect(capture.child!.getToolDefinition("task_stop")).toBeUndefined();
       // 官方内置扩展（tool_search）也不随子会话装载：这是 `noExtensions`
       // 路径的直接证据（主会话的官方装载见 extensions-smoke）。codemode
       // 本来就不注册，这里顺带确认它没有被别处装进来。

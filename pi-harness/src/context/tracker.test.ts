@@ -213,7 +213,8 @@ describe("ContextCompositionTracker revision", () => {
 
 describe("draft-preview 无副作用", () => {
   test("预演只读会话状态，不改消息/工具/条目", () => {
-    const tracker = new ContextCompositionTracker();
+    // 固定时钟：读数带 measuredAt，两次读跨过毫秒边界时「两次一致」会偶发失败
+    const tracker = new ContextCompositionTracker({ now: () => 1_700_000_000_000 });
     const session = new FakeSession();
     const messagesRef = session.messages;
     const messagesJson = JSON.stringify(session.messages);

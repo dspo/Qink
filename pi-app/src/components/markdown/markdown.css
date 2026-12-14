@@ -1,0 +1,454 @@
+/*
+ * Markdown 正文的排版。Streamdown 的默认部件带一套 Tailwind 排版类，这里
+ * 用它挂在元素上的 data-streamdown 钩子整体换成 pi-app v2 的规则（v0 聊天
+ * 正文的节奏，见 docs/pi-app-v2-design.md §3）。本文件不在任何 @layer 里：
+ * 未分层声明压得过 Tailwind 的 utilities 层，不必拼优先级。
+ *
+ * 根上的节奏模型：块与块之间靠各块自己的上下外边距，首块顶、末块底归零
+ * （Streamdown 根上的 space-y-4 在这里一并清掉）。块轴的留白写物理属性
+ * （margin-top / bottom）：应用没有竖排，与逻辑属性等价，而 happy-dom 的
+ * 计算样式不展开逻辑属性——组件测试要靠它取真实级联的结果。
+ *
+ * 字号全部由根上的两个变量推导（--md-size / --md-leading）：调用方改这两个
+ * 变量就能整体换一档密度（思考泳道、对照档），块内比例不散。
+ */
+
+/* --- 根 ----------------------------------------------------------------------- */
+
+.md-root {
+  /*
+   * 三个基变量不在这里定义、只取回退值：定义了就成了本元素自己的值，调用方
+   * 在外层设的档位被它挡住。派生变量在根上一次算出。
+   */
+  --md-size-value: var(--md-size, 14px);
+  --md-leading-value: var(--md-leading, 22px);
+  --md-mono-size-value: var(--md-mono-size, 13px);
+  --md-tight-leading: calc(var(--md-leading-value) - 4px);
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: var(--md-size-value);
+  line-height: var(--md-leading-value);
+  font-weight: 400;
+  color: var(--foreground);
+}
+
+.md-root > [data-md-root] {
+  display: flex;
+  flex-direction: column;
+}
+
+/*
+ * 没被下面的规则接管的块一律归零（Streamdown 根上的 space-y-4 不在这里起
+ * 作用）。:where 把优先级压到只剩 .md-root，按块类型定的外边距都压得过它
+ * ——早先写成 `.md-root > [data-md-root] > *`，它压过了引用块与分割线。
+ */
+.md-root :where([data-md-root] > *) {
+  margin-top: 0;
+  margin-bottom: 0;
+}
+
+/* --- 节奏 --------------------------------------------------------------------- */
+
+.md-root [data-md-root] > p {
+  margin-top: 6px;
+  margin-bottom: 6px;
+}
+
+/*
+ * 首块顶、末块底归零。按块类型定的外边距带着标签名或属性，通配的那条压不过
+ * 它们，归零要靠伪类这一组；末段留 4 的底边距。
+ */
+.md-root [data-md-root] > :first-child {
+  margin-top: 0;
+}
+
+.md-root [data-md-root] > :last-child {
+  margin-bottom: 0;
+}
+
+.md-root [data-md-root] > p:last-child {
+  margin-bottom: 4px;
+}
+
+/* 贴边挂载面（自带内边距的气泡、泳道）：末段的底边距也归零，内外留白不叠 */
+.md-root[data-md-flush] [data-md-root] > :last-child {
+  margin-bottom: 0;
+}
+
+.md-root [data-streamdown^="heading"] {
+  margin-top: 12px;
+  margin-bottom: 4px;
+}
+
+.md-root :is(ul, ol)[data-streamdown],
+.md-root blockquote {
+  margin-top: 6px;
+  margin-bottom: 6px;
+}
+
+.md-root li {
+  margin-top: 2px;
+  margin-bottom: 2px;
+}
+
+/* 嵌套在条目、单元格里的块：上下各 4；同层子列表 2 */
+.md-root :is(li, blockquote, td, th) > :is(p, blockquote, .md-fence, [data-streamdown="table-wrapper"], [data-streamdown="image-wrapper"]) {
+  margin-top: 4px;
+  margin-bottom: 4px;
+}
+
+.md-root :is(li, blockquote, td, th) > :is(ul, ol)[data-streamdown] {
+  margin-top: 2px;
+  margin-bottom: 2px;
+}
+
+.md-root :is(li, blockquote, td, th) > p:first-child {
+  margin-top: 0;
+}
+
+.md-root :is(li, blockquote, td, th) > p:last-child {
+  margin-bottom: 0;
+}
+
+/* 代码块、图、表：比段落之间多留一点 */
+.md-root .md-fence,
+.md-root [data-streamdown="table-wrapper"],
+.md-root [data-streamdown="image-wrapper"] {
+  margin-top: 10px;
+  margin-bottom: 10px;
+}
+
+.md-root .md-fence-mermaid > .md-fence {
+  margin-top: 0;
+  margin-bottom: 0;
+}
+
+.md-root hr {
+  margin-top: 12px;
+  margin-bottom: 12px;
+}
+
+/* 空段落不占位（流式中间态、图片被剥后的空壳） */
+.md-root p:empty {
+  display: none;
+}
+
+/* --- 墨色与字重 --------------------------------------------------------------- */
+
+.md-root :is(h1, h2, h3, h4, h5, h6)[data-streamdown^="heading"] {
+  font-family: var(--font-heading);
+  font-weight: 600;
+  color: var(--foreground);
+}
+
+/* 转录内照 v0 聊天正文的规则：h1 大一档，h2 起与正文同字号 */
+.md-root [data-streamdown="heading-1"] {
+  font-size: calc(var(--md-size-value) + 2px);
+  line-height: var(--md-leading-value);
+  letter-spacing: -0.02em;
+}
+
+.md-root :is(h2, h3, h4, h5, h6)[data-streamdown^="heading"] {
+  font-size: var(--md-size-value);
+  line-height: var(--md-tight-leading);
+  letter-spacing: -0.02em;
+}
+
+/* 粗体靠字重分层，不变色。钩子落在元素上（Streamdown 的 strong 部件是
+ * span，不是 strong 元素——选择器带标签名就永远匹配不上） */
+.md-root [data-streamdown="strong"] {
+  font-weight: 500;
+  color: inherit;
+}
+
+/* --- 列表与引用 --------------------------------------------------------------- */
+
+.md-root ul[data-streamdown] {
+  list-style: disc;
+}
+
+.md-root ul ul[data-streamdown] {
+  list-style: circle;
+}
+
+.md-root ul ul ul[data-streamdown] {
+  list-style: square;
+}
+
+.md-root ol[data-streamdown] {
+  list-style: decimal;
+}
+
+.md-root :is(ul, ol)[data-streamdown] {
+  padding-inline-start: 1.45em;
+}
+
+/* 条目的间距只由外边距出（上面定的 2）：Streamdown 给条目垫的 py 一并清掉 */
+.md-root li[data-streamdown="list-item"] {
+  padding-top: 0;
+  padding-bottom: 0;
+  padding-inline-start: 0;
+}
+
+.md-root li.task-list-item {
+  list-style: none;
+  margin-inline-start: -1.45em;
+}
+
+.md-root li.task-list-item > input[type="checkbox"] {
+  margin-inline-end: 6px;
+  accent-color: var(--primary);
+  vertical-align: -1px;
+}
+
+.md-root blockquote[data-streamdown] {
+  border-inline-start: 3px solid var(--line);
+  padding-inline-start: 12px;
+  color: var(--muted-foreground);
+  font-style: normal;
+}
+
+/* GFM alerts：抬成提示框 */
+.md-root blockquote.md-alert {
+  border-inline-start-width: 3px;
+  border-radius: var(--radius-sm);
+  background: var(--inset);
+  padding: 8px 12px;
+  color: var(--foreground);
+}
+
+.md-root .md-alert-note {
+  border-inline-start-color: var(--info);
+}
+
+.md-root .md-alert-tip {
+  border-inline-start-color: var(--success);
+}
+
+.md-root .md-alert-important {
+  border-inline-start-color: var(--primary);
+}
+
+.md-root .md-alert-warning {
+  border-inline-start-color: var(--warning);
+}
+
+.md-root .md-alert-caution {
+  border-inline-start-color: var(--destructive);
+}
+
+.md-root hr[data-streamdown] {
+  border: none;
+  border-top: 1px solid var(--line);
+}
+
+/* --- 链接 --------------------------------------------------------------------- */
+
+/* 正文色加下划线；悬停与键盘聚焦才转强调色（颜色之外另有下划线粗细的变化） */
+.md-root a[data-streamdown="link"] {
+  color: inherit;
+  text-decoration: underline;
+  text-decoration-color: color-mix(in oklch, var(--foreground) 35%, transparent);
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+
+.md-root a[data-streamdown="link"]:hover,
+.md-root a[data-streamdown="link"]:focus-visible {
+  color: var(--primary);
+  text-decoration-color: currentColor;
+  text-decoration-thickness: 2px;
+}
+
+.md-root a[data-streamdown="link"]:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+  border-radius: 2px;
+}
+
+/* --- 代码 --------------------------------------------------------------------- */
+
+.md-root [data-streamdown="inline-code"] {
+  font-family: var(--font-mono);
+  font-size: calc(var(--md-size-value) * 0.93);
+  color: var(--code);
+  background: var(--inset);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 1px 4px;
+}
+
+/* 围栏容器：Streamdown 的 CodeBlock 与流入中的素代码块同一套钩子 */
+.md-root .md-fence {
+  position: relative;
+  min-width: 0;
+}
+
+.md-root [data-streamdown="code-block"] {
+  position: relative;
+  margin-top: 0;
+  margin-bottom: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--inset);
+  padding: 0;
+  gap: 0;
+  overflow: hidden;
+}
+
+.md-root [data-streamdown="code-block-header"] {
+  display: flex;
+  align-items: center;
+  height: 28px;
+  padding-inline: 12px;
+  border-bottom: 1px solid var(--line);
+  color: var(--muted-foreground);
+  font-size: 11px;
+  line-height: 16px;
+  font-family: var(--font-mono);
+  text-transform: lowercase;
+}
+
+.md-root [data-streamdown="code-block-body"] {
+  margin: 0;
+  padding: 8px 0 8px 12px;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  color: var(--foreground);
+  font-size: var(--md-mono-size-value);
+  line-height: 20px;
+}
+
+.md-root [data-streamdown="code-block-body"] pre {
+  margin: 0;
+  background: transparent;
+  font-family: var(--font-mono);
+  font-size: var(--md-mono-size-value);
+  line-height: 20px;
+  tab-size: 2;
+}
+
+.md-root [data-streamdown="code-block-body"] code {
+  font-family: inherit;
+  font-size: inherit;
+  background: transparent;
+  padding: 0;
+}
+
+/* 复制钮：悬停或键盘聚焦才出现 */
+.md-root .md-fence-copy {
+  position: absolute;
+  top: 3px;
+  inset-inline-end: 4px;
+  z-index: 1;
+  color: var(--muted-foreground);
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+
+.md-root .md-fence:hover > .md-fence-copy,
+.md-root .md-fence-copy:focus-visible {
+  opacity: 1;
+}
+
+/* --- 表格 --------------------------------------------------------------------- */
+
+/*
+ * 表格的框由内层容器负责（白底、描边、圆角，过宽时在其中横向滚动）。包裹层
+ * 的部件默认样式带一圈底色加 8px 内边距，框外再套一层框：这里整层退掉。
+ */
+.md-root [data-streamdown="table-wrapper"] {
+  padding: 0;
+  border-width: 0;
+  border-style: none;
+  background-color: transparent;
+}
+
+.md-root table[data-streamdown="table"] {
+  border: none;
+  font-size: inherit;
+  line-height: inherit;
+}
+
+.md-root [data-streamdown="table-header"] {
+  background: var(--raised);
+}
+
+.md-root :is([data-streamdown="table-header-cell"], [data-streamdown="table-cell"]) {
+  padding: 6px 12px;
+  font-size: inherit;
+  line-height: var(--md-tight-leading);
+}
+
+.md-root [data-streamdown="table-cell"] {
+  font-weight: 400;
+}
+
+/* --- 图片与公式 --------------------------------------------------------------- */
+
+.md-root [data-streamdown="image-wrapper"] {
+  display: block;
+}
+
+.md-root img[data-streamdown="image"],
+.md-root img.md-svg-image {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  border-radius: var(--radius-md);
+}
+
+.md-root [data-streamdown="image"] {
+  border: 1px solid var(--line);
+}
+
+.md-root [data-streamdown="image-blocked"] {
+  color: var(--muted-foreground);
+}
+
+.md-root .md-fence-mermaid {
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--inset);
+}
+
+.md-root .md-mermaid {
+  padding: 8px;
+  overflow-x: auto;
+}
+
+.md-root .md-fence-mermaid > .md-mermaid {
+  border: none;
+}
+
+.md-root .md-mermaid svg {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin-inline: auto;
+}
+
+.md-root .katex-display {
+  margin-top: 6px;
+  margin-bottom: 6px;
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+
+/* --- 流式光标 ----------------------------------------------------------------- */
+
+.md-root .md-caret-slot {
+  display: inline-block;
+}
+
+/* --- 动效偏好 ----------------------------------------------------------------- */
+
+@media (prefers-reduced-motion: reduce) {
+  .md-root .md-fence-copy {
+    transition: none;
+  }
+}

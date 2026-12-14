@@ -22,13 +22,18 @@
  */
 
 import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { homedir } from "node:os";
+import { isAbsolute, relative, sep } from "node:path";
+import { dirname, join } from "node:path";
 import type { AgentSession, AgentSessionServices } from "@earendil-works/pi-coding-agent";
 import type {
   LoadoutFace,
   LoadoutFaceEdit,
   LoadoutFaceId,
   LoadoutMcpsFace,
+  LoadoutOrigin,
+  LoadoutPackageSource,
+  LoadoutScope,
   SessionLoadout,
   SubagentLoadoutOverride,
 } from "@steer/pi-contracts";
@@ -36,6 +41,9 @@ import { discoverAgents } from "./subagents";
 
 /** 六个面，顺序即投影的键序 */
 export const LOADOUT_FACES = ["context", "skills", "tools", "mcps", "extensions", "subagents"] as const;
+
+/** 带来源的五面（上下文不带：文件路径本身就是位置） */
+export type LoadoutOriginFace = Exclude<LoadoutFaceId, "context">;
 
 /** 一个面的全量目录（发现即入目录；可添加池的上限） */
 export interface LoadoutCatalog {
@@ -51,6 +59,11 @@ export interface LoadoutCatalog {
    *（context/extensions 的名字本就是路径）。
    */
   paths?: { skills?: Record<string, string>; subagents?: Record<string, string> };
+  /**
+   * 名字 → 来源（作用域 → 提供方两级分组用），五面各一张。可选：缺省时页面
+   * 平铺整面。
+   */
+  origins?: Partial<Record<LoadoutOriginFace, Record<string, LoadoutOrigin>>>;
   /**
    * 每个 MCP server 的工具名目录（issue_24 双粒度）：会话 getAllTools 里
    * `mcp__<server>__<tool>` 全名按消毒 server 段分组（server 原名 → 全名
@@ -133,41 +146,174 @@ export function isLockedExtensionPath(path: string): boolean {
 }
 
 /**
- * 读 MCP server 名目录：全局 `<agentDir>/mcp.json` + 受信项目的
- * `.pi/mcp.json`（与 SDK mcp 扩展的同名发现口径一致：项目同名条目覆盖全局）。
- * 只取 `mcpServers` 下的名字（值为对象的才认）；`enabled:false` 的 server 也
- * 入目录——它是配置停用而非发现缺席，UI 的开关对它同样成立。SDK 的
- * loadMcpConfig 不在包根导出，这里按其文档化的发现口径自读（Clean Room）。
- *
- * 刻意只读名字、不复刻 SDK 的 config 校验（缺 command/url 的条目、`-`/`_`
- * 撞名）：那些条目 SDK 装载期报错并跳过，这里会留一行「幽灵 server」——对它
- * 开关只是多一条排除模式，无实际效果。取舍是避免把校验逻辑抄成第二份真相
- * （要精判就在 SDK 侧暴露诊断，而不是在这里猜）。
+ * 一份 mcp.json：位置、作用域与它声明的 server 名（两份各自的原样，未合并）。
+ * 来源归类要知道一个名字最终由哪份文件定义，所以先按文件读再合并。
  */
-export function readMcpServerNames(agentDir: string, cwd: string, projectTrusted: boolean): string[] {
-  const order: string[] = [];
-  const seen = new Set<string>();
-  const collect = (path: string, replace: boolean): void => {
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(readFileSync(path, "utf8"));
-    } catch {
-      return;
-    }
-    const servers = (parsed as { mcpServers?: unknown }).mcpServers;
-    if (!servers || typeof servers !== "object" || Array.isArray(servers)) return;
-    for (const [name, value] of Object.entries(servers)) {
-      if (typeof value !== "object" || value === null) continue;
-      if (replace && seen.has(name)) continue; // 项目只覆盖全局同名，不新增重复
-      if (!seen.has(name)) {
-        seen.add(name);
-        order.push(name);
-      }
-    }
+export interface McpServerFile {
+  path: string;
+  scope: "user" | "project";
+  servers: string[];
+}
+
+function readMcpServerNamesOf(path: string): string[] {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(readFileSync(path, "utf8"));
+  } catch {
+    return [];
+  }
+  const servers = (parsed as { mcpServers?: unknown }).mcpServers;
+  if (!servers || typeof servers !== "object" || Array.isArray(servers)) return [];
+  return Object.entries(servers)
+    .filter(([, value]) => typeof value === "object" && value !== null)
+    .map(([name]) => name);
+}
+
+/** 两份 mcp.json 各自的 server 名：全局 `<agentDir>/mcp.json` 恒在，项目的 `.pi/mcp.json` 只在受信时读 */
+export function readMcpServerFiles(agentDir: string, cwd: string, projectTrusted: boolean): McpServerFile[] {
+  const userPath = join(agentDir, "mcp.json");
+  const projectPath = join(cwd, ".pi", "mcp.json");
+  return [
+    { path: userPath, scope: "user", servers: readMcpServerNamesOf(userPath) },
+    ...(projectTrusted ? [{ path: projectPath, scope: "project" as const, servers: readMcpServerNamesOf(projectPath) }] : []),
+  ];
+}
+
+// ── 来源归类（作用域 → 提供方；契约见 LoadoutOrigin） ─────────────────────
+
+/** 程序内置的提供方：SDK 内置工具、内置与宿主 inline 扩展、内置子代理定义共用一个 */
+const BUILTIN_ORIGIN: LoadoutOrigin = { scope: "builtin", kind: "builtin", id: "builtin" };
+
+/** 技能与扩展的 sourceInfo（SDK SourceInfo）里归类用到的字段 */
+interface SourcedInfo {
+  scope?: string;
+  origin?: string;
+  source?: string;
+}
+
+/**
+ * SDK 的作用域 → 契约作用域：project / user 照搬；其余（temporary——宿主
+ * inline、`builtin:` 合成路径、CLI 临时路径）没有安装位置，一律算内置。
+ */
+function scopeOf(scope: string | undefined): LoadoutScope {
+  return scope === "project" || scope === "user" ? scope : "builtin";
+}
+
+/** SDK 的合成路径（`builtin:<name>`、`<inline:…>`）：不指任何文件（source-info.js 的 isSyntheticPath 同口径） */
+function isSyntheticPath(path: string): boolean {
+  return path.startsWith("builtin:") || path.startsWith("<");
+}
+
+/** 引用串的最后一段路径（去 `.git`、`#ref`、`?query`、尾分隔符）：git 包的显示名 */
+function tailOfReference(reference: string): string {
+  const clean = reference.split(/[?#]/)[0]!.replace(/[\\/]+$/, "");
+  const tail = clean.split(/[\\/]/).filter(Boolean).pop() ?? reference;
+  return tail.replace(/\.git$/, "") || reference;
+}
+
+/**
+ * Pi 包的 source 串 → 显示名与来源类型（package-manager 的 parseSource 同
+ * 口径：`npm:` 前缀、本地路径、其余按 git URL）。npm 的 spec 是
+ * `name@version` 或 `@scope/name@version`：版本前最后一个 @ 之前是包名。
+ */
+export function packageSourceOf(source: string): { label: string; via: LoadoutPackageSource } {
+  if (source.startsWith("npm:")) {
+    const spec = source.slice("npm:".length).trim();
+    const versionAt = spec.indexOf("@", spec.startsWith("@") ? 1 : 0);
+    return { label: versionAt > 0 ? spec.slice(0, versionAt) : spec, via: "npm" };
+  }
+  if (source.startsWith("git:") || /^https?:\/\//.test(source) || /^[^@/]+@[^:]+:/.test(source)) {
+    return { label: tailOfReference(source.replace(/^git:/, "")), via: "git" };
+  }
+  const local = source.split(/[\\/]/).filter(Boolean).pop() ?? source;
+  return { label: local || source, via: "local" };
+}
+
+/**
+ * 路径缩写（提供方显示名）：项目内 → 相对路径（`.agents/skills`）；家目录内
+ * → `~/…`；其余原样。跨盘（Windows）或不在这两处之下的不算「在内」。
+ */
+export function abbreviatePath(path: string, cwd: string, home: string): string {
+  const under = (base: string): string | undefined => {
+    const rel = relative(base, path);
+    return rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel) ? rel : undefined;
   };
-  collect(join(agentDir, "mcp.json"), false);
-  if (projectTrusted) collect(join(cwd, ".pi", "mcp.json"), true);
-  return order;
+  const inProject = under(cwd);
+  if (inProject !== undefined) return inProject === "" ? "." : inProject;
+  const inHome = under(home);
+  if (inHome !== undefined) return inHome === "" ? "~" : `~${sep}${inHome}`;
+  return path;
+}
+
+/** 约定位置（目录或配置文件）作为一个提供方：id 是绝对路径，标签是缩写 */
+function ecosystemOf(path: string, scope: LoadoutScope, cwd: string, home: string): LoadoutOrigin {
+  return { scope, kind: "ecosystem", id: path, label: abbreviatePath(path, cwd, home), detail: path };
+}
+
+/**
+ * 约定目录里的一个文件型资源（技能目录、扩展文件）的提供方：来自包就是包；
+ * 有安装位置（项目、用户）就是它所在的目录；没有安装位置（宿主随包带来的
+ * 技能是 temporary 作用域）就是内置。sourceInfo 缺席（旧装载器、测试桩）=
+ * 来源不明：不给来源，页面归「其他」，不猜。
+ */
+function fileOrigin(dir: string, info: SourcedInfo | undefined, cwd: string, home: string): LoadoutOrigin | undefined {
+  if (!info) return undefined;
+  const scope = scopeOf(info.scope);
+  if (info.origin === "package" && info.source) {
+    return { scope, kind: "package", id: info.source, ...packageSourceOf(info.source) };
+  }
+  if (scope === "builtin") return BUILTIN_ORIGIN;
+  return ecosystemOf(dir, scope, cwd, home);
+}
+
+/** 扩展面里一个扩展的提供方：内置与宿主 inline 归内置，文件扩展按包或所在目录 */
+function extensionOrigin(path: string, info: SourcedInfo | undefined, cwd: string, home: string): LoadoutOrigin | undefined {
+  if (isSyntheticPath(path)) return BUILTIN_ORIGIN;
+  return fileOrigin(dirname(path), info, cwd, home);
+}
+
+/**
+ * 一个扩展注册出来的东西（工具、MCP server）归谁：最外层的安装单元——扩展
+ * 来自包就是那个包（detail 指出包里是哪个文件注册的），否则是扩展文件自己
+ * （内置与宿主 inline 扩展也是「扩展」，归内置作用域）。来源不明返回空。
+ */
+function providerOfExtension(
+  path: string,
+  info: SourcedInfo | undefined,
+  cwd: string,
+  home: string,
+): LoadoutOrigin | undefined {
+  if (isSyntheticPath(path)) return { scope: "builtin", kind: "extension", id: path };
+  if (!info) return undefined;
+  const scope = scopeOf(info.scope);
+  if (info.origin === "package" && info.source) {
+    return { scope, kind: "package", id: info.source, ...packageSourceOf(info.source), detail: path };
+  }
+  return { scope, kind: "extension", id: path };
+}
+
+/** 扩展运行期登记表（`pi.registerMcpServer`）里的一条 */
+interface RegisteredMcpServer {
+  name: string;
+  extensionPath: string;
+}
+
+/** 读扩展注册的 MCP server；装载结果没有 runtime、登记表形状不对都当没有 */
+function registeredMcpServersOf(loaded: unknown): RegisteredMcpServer[] {
+  const registry = (loaded as { runtime?: { mcpServers?: { list?: () => unknown } } } | undefined)?.runtime
+    ?.mcpServers;
+  let servers: unknown;
+  try {
+    servers = registry?.list?.();
+  } catch {
+    return [];
+  }
+  if (!Array.isArray(servers)) return [];
+  return servers.flatMap((server) =>
+    typeof server?.name === "string" && typeof server.extensionPath === "string"
+      ? [{ name: server.name, extensionPath: server.extensionPath }]
+      : [],
+  );
 }
 
 /** override thinking 档位的合法值（SDK ThinkingLevel 联合的字面量镜像） */
@@ -180,6 +326,22 @@ const THINKING_LEVELS: ReadonlySet<string> = new Set([
   "xhigh",
   "max",
 ]);
+
+/**
+ * 子代理 override（本对话的 `subagents.overrides` 与 per-dispatch 的
+ * `_zu/subagents/dispatch` model/thinking）的字段校验：同一套词表与合法值，
+ * 坏值回应答 error 原话，合法回 null。形状与取值都在这一处——apply 的
+ * override 分支与 runtime 的命令面都只调它，不自带第二份事实。
+ */
+export function validateSubagentOverrideFields(model: unknown, thinking: unknown): string | null {
+  if (model !== undefined && (typeof model !== "string" || !model.includes("/"))) {
+    return `override 模型必须是 "provider/model-id" 形式，收到 "${String(model)}"`;
+  }
+  if (thinking !== undefined && (typeof thinking !== "string" || !THINKING_LEVELS.has(thinking))) {
+    return `override thinking 档位 "${String(thinking)}" 无效（可选 off/minimal/low/medium/high/xhigh/max）`;
+  }
+  return null;
+}
 
 /** 校验失败的原因：错误应答的 error 原话（稳定可断言） */
 export type LoadoutEditResult = { ok: true } | { ok: false; error: string };
@@ -217,14 +379,25 @@ export class SessionLoadoutState {
   }
 
   /**
-   * MCP 工具目录活读（review 修复）：attach 捕捉目录早于 bindExtensions，
-   * 当时 session.getAllTools() 还没有 mcp__ 工具——底稿的 mcpTools 恒空。
-   * 投影与 set 校验（planMcpName）前用当前会话的活工具表重算 per-server
-   * 分组整体覆盖；server 名单仍取捕捉值（mcp.json 发现口径，运行期不变），
-   * 晚注册的 mcp__ 工具由此进入目录、双粒度校验与投影。
+   * MCP 目录活读（review 修复 + 扩展晚注册）：attach 捕捉目录早于
+   * bindExtensions，当时 session.getAllTools() 还没有 mcp__ 工具——底稿的
+   * mcpTools 恒空；扩展在 session_start 或更晚才注册的 server 那时也还不在
+   * 登记表。投影与 set 校验（planMcpName）前用当前登记表（captureMcpCatalog）
+   * 与会话的活工具表重算：server 名单 = 捕捉值 ∪ 当前登记表（次序不变，新名字
+   * 排在后；消失的留着——移除集里的名字不能凭空变未知），per-server 分组与
+   * 来源整体覆盖。
    */
-  refreshMcpTools(toolNames: readonly string[]): void {
-    this.catalog = { ...this.catalog, mcpTools: groupMcpToolsByServer(this.catalog.mcps, toolNames) };
+  refreshMcp(live: { servers: readonly string[]; origins?: Record<string, LoadoutOrigin> }, toolNames: readonly string[]): void {
+    const servers = [...this.catalog.mcps];
+    for (const name of live.servers) {
+      if (!servers.includes(name)) servers.push(name);
+    }
+    this.catalog = {
+      ...this.catalog,
+      mcps: servers,
+      mcpTools: groupMcpToolsByServer(servers, toolNames),
+      origins: { ...this.catalog.origins, mcps: { ...this.catalog.origins?.mcps, ...live.origins } },
+    };
   }
 
   /** 是否没有任何 pending 编辑（首条 prompt 走此短路，不重建会话） */
@@ -314,15 +487,8 @@ export class SessionLoadoutState {
       for (const [name, value] of Object.entries(subagentOverrides)) {
         if (!catalog.has(name)) return { ok: false, error: `override 未知的子代理 "${name}"` };
         if (value !== null) {
-          if (value.model !== undefined && !value.model.includes("/")) {
-            return { ok: false, error: `override 模型必须是 "provider/model-id" 形式，收到 "${value.model}"` };
-          }
-          if (value.thinking !== undefined && !THINKING_LEVELS.has(value.thinking)) {
-            return {
-              ok: false,
-              error: `override thinking 档位 "${value.thinking}" 无效（可选 off/minimal/low/medium/high/xhigh/max）`,
-            };
-          }
+          const fieldError = validateSubagentOverrideFields(value.model, value.thinking);
+          if (fieldError) return { ok: false, error: fieldError };
         }
         plannedOverrides.push([name, value]);
       }
@@ -383,6 +549,7 @@ export class SessionLoadoutState {
           : id === "subagents"
             ? this.catalog.paths?.subagents
             : undefined;
+      const origins = id === "context" ? undefined : this.catalog.origins?.[id];
       return {
         available,
         items: available.filter((name) => !removed.has(name)),
@@ -391,6 +558,9 @@ export class SessionLoadoutState {
         locked: id === "extensions" ? available.filter(isLockedExtensionPath) : [],
         // 发现路径随面带出（树分组用）；缺省时名字即路径
         ...(paths ? { paths: { ...paths } } : {}),
+        // 来源随面带出（作用域 → 提供方分组用）；缺省时页面平铺。逐条拷贝：
+        // 投影是送出去的数据，不与目录共用对象
+        ...(origins ? { origins: Object.fromEntries(Object.entries(origins).map(([name, origin]) => [name, { ...origin }])) } : {}),
       };
     };
     const overrides: Record<string, SubagentLoadoutOverride> = {};
@@ -414,10 +584,65 @@ export class SessionLoadoutState {
 }
 
 /**
- * attach 时捕捉一次全量目录：上下文/技能/扩展来自装载器（过滤 hidden 扩展），
+ * MCP 面的目录：mcp.json 发现的 server（全局在前，项目的同名条目覆盖）+ 扩展
+ * 登记表里新注册的 server（排在后；同名以 mcp.json 为准，与 SDK mcp 扩展同
+ * 口径），连同各自的来源。attach 捕捉与运行期活读共用这一份口径。
+ */
+export function captureMcpCatalog(input: {
+  /** resourceLoader.getExtensions() 的结果（扩展数组 + 共享 runtime 的登记表） */
+  loaded: unknown;
+  agentDir: string;
+  cwd: string;
+  projectTrusted: boolean;
+  /** 家目录（提供方显示名的 `~` 缩写用）；缺省 os.homedir() */
+  home?: string;
+}): { servers: string[]; origins: Record<string, LoadoutOrigin> } {
+  const cwd = input.cwd;
+  const home = input.home ?? homedir();
+  const mcpFiles = readMcpServerFiles(input.agentDir, cwd, input.projectTrusted);
+  const registered = registeredMcpServersOf(input.loaded);
+  const extensions = (input.loaded as { extensions?: Array<{ path: string; sourceInfo?: SourcedInfo }> } | undefined)
+    ?.extensions;
+  const servers: string[] = [];
+  const seen = new Set<string>();
+  const origins: Record<string, LoadoutOrigin> = {};
+  for (const file of mcpFiles) {
+    const origin = ecosystemOf(file.path, file.scope, cwd, home);
+    for (const name of file.servers) {
+      // 项目文件在后：同名以它为准；次序仍是先见者在前
+      origins[name] = origin;
+      if (!seen.has(name)) {
+        seen.add(name);
+        servers.push(name);
+      }
+    }
+  }
+  for (const server of registered) {
+    if (!seen.has(server.name)) {
+      seen.add(server.name);
+      servers.push(server.name);
+    }
+    if (server.name in origins) continue;
+    const owner = extensions?.find((extension) => extension.path === server.extensionPath);
+    const origin = providerOfExtension(server.extensionPath, owner?.sourceInfo, cwd, home);
+    if (origin) origins[server.name] = origin;
+  }
+  return { servers, origins };
+}
+
+/**
+ * attach 时捕捉一次全量目录：上下文/技能/扩展来自装载器（扩展面过滤 hidden），
  * 工具来自会话注册表（`mcp__*` 另入 mcps 面，并按 server 分组成工具目录），
  * MCP server 名与子代理定义从各自目录读。目录是编辑的底稿也是 boot payload
- * 三新面的来源；paths/mcpTools 是 issue_24 树分组与双粒度的底稿。
+ * 三新面的来源；paths/mcpTools 是 issue_24 树分组与双粒度的底稿；origins 是
+ * 作用域 → 提供方分组的底稿：
+ * - 技能、扩展读 SDK 的 sourceInfo：来自包（origin=package）归包，否则归所在
+ *   的约定目录；内置与宿主 inline 扩展归内置；
+ * - 工具归到注册它的扩展（包里的扩展归包）；没有任何扩展注册的是程序内置。
+ *   同名冲突先装载者赢，与 SDK 的冲突口径一致；
+ * - MCP server 归到定义它的 mcp.json，或注册它的扩展（见 captureMcpCatalog；
+ *   会话开始后才注册的由运行期活读补上，见 SessionLoadoutState.refreshMcp）；
+ * - 子代理归到定义所在目录，内置定义归内置。
  */
 export function captureLoadoutCatalog(input: {
   services: AgentSessionServices;
@@ -425,16 +650,57 @@ export function captureLoadoutCatalog(input: {
   cwd: string;
   agentDir: string;
   projectTrusted: boolean;
+  /** 家目录（提供方显示名的 `~` 缩写用）；缺省 os.homedir() */
+  home?: string;
 }): LoadoutCatalog {
   const loader = input.services.resourceLoader;
-  const extensionPaths = loader
-    .getExtensions()
-    .extensions.filter((extension) => !extension.hidden)
-    .map((extension) => extension.path);
-  const skills = loader.getSkills().skills;
+  const cwd = input.cwd;
+  const home = input.home ?? homedir();
+  const loaded = loader.getExtensions() as {
+    extensions: Array<{ path: string; hidden?: boolean; sourceInfo?: SourcedInfo; tools?: Map<string, unknown> }>;
+    runtime?: unknown;
+  };
+  const extensions = loaded.extensions;
+  const skills = loader.getSkills().skills as Array<{ name: string; filePath: string; sourceInfo?: SourcedInfo }>;
   const agents = discoverAgents(input.cwd, input.agentDir, input.projectTrusted);
-  const servers = readMcpServerNames(input.agentDir, input.cwd, input.projectTrusted);
+  const mcp = captureMcpCatalog({ loaded, agentDir: input.agentDir, cwd, projectTrusted: input.projectTrusted, home });
   const allToolNames = input.session.getAllTools().map((tool) => tool.name);
+  const tools = allToolNames.filter((name) => !isMcpToolName(name));
+
+  // 技能的提供方：技能目录的上一级（`…/skills`）
+  const skillOrigins: Record<string, LoadoutOrigin> = {};
+  for (const skill of skills) {
+    const origin = fileOrigin(dirname(dirname(skill.filePath)), skill.sourceInfo, cwd, home);
+    if (origin) skillOrigins[skill.name] = origin;
+  }
+  // 工具的提供方：先全归内置，再按装载序让扩展认领（同名先装载者赢）
+  const toolOrigins: Record<string, LoadoutOrigin> = {};
+  for (const name of tools) toolOrigins[name] = BUILTIN_ORIGIN;
+  const claimed = new Set<string>();
+  for (const extension of extensions) {
+    if (!(extension.tools instanceof Map) || extension.tools.size === 0) continue;
+    const provider = providerOfExtension(extension.path, extension.sourceInfo, cwd, home);
+    if (!provider) continue;
+    for (const toolName of extension.tools.keys()) {
+      if (claimed.has(toolName) || !(toolName in toolOrigins)) continue;
+      claimed.add(toolName);
+      toolOrigins[toolName] = provider;
+    }
+  }
+  const extensionOrigins: Record<string, LoadoutOrigin> = {};
+  for (const extension of extensions) {
+    if (extension.hidden) continue;
+    const origin = extensionOrigin(extension.path, extension.sourceInfo, cwd, home);
+    if (origin) extensionOrigins[extension.path] = origin;
+  }
+  const subagentOrigins: Record<string, LoadoutOrigin> = {};
+  for (const agent of agents) {
+    subagentOrigins[agent.name] =
+      agent.source === "builtin" || !agent.path
+        ? BUILTIN_ORIGIN
+        : ecosystemOf(dirname(agent.path), agent.source === "project" ? "project" : "user", cwd, home);
+  }
+
   return {
     context: loader.getAgentsFiles().agentsFiles.map((file) => file.path),
     skills: skills.map((skill) => skill.name),
@@ -444,11 +710,18 @@ export function captureLoadoutCatalog(input: {
       // builtin 定义无文件：给 `builtin:<name>`（来源分组用它），文件定义给全路径
       subagents: Object.fromEntries(agents.map((agent) => [agent.name, agent.path ?? `builtin:${agent.name}`])),
     },
-    tools: allToolNames.filter((name) => !isMcpToolName(name)),
-    mcps: servers,
-    mcpTools: groupMcpToolsByServer(servers, allToolNames),
-    extensions: extensionPaths,
+    tools,
+    mcps: mcp.servers,
+    mcpTools: groupMcpToolsByServer(mcp.servers, allToolNames),
+    extensions: extensions.filter((extension) => !extension.hidden).map((extension) => extension.path),
     subagents: agents.map((agent) => agent.name),
+    origins: {
+      skills: skillOrigins,
+      tools: toolOrigins,
+      mcps: mcp.origins,
+      extensions: extensionOrigins,
+      subagents: subagentOrigins,
+    },
   };
 }
 

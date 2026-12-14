@@ -1,216 +1,313 @@
 # pi-app：Pi 会话页前端
 
-会话 sheet 的 React 应用。内核层（桥适配、RPC 客户端、Store）、界面地基
-（设计令牌、DOM 原语、markdown 管线）与对话界面（转录列表、工具卡、
-Composer、扩展对话框、菜单、斜杠、复制按钮等）都已就位。本包的 Store
-产出会话视图模型，组件直接读这里的 signals。
+会话 sheet 的 React 应用。界面是 v2：React 19 + Tailwind CSS 4 + shadcn/ui（Base UI
+底座），流式内容走 Streamdown + Shiki，字体与排版以 Geist 为基。设计规格、选型依据
+与实测记录在 [docs/pi-app-v2-design.md](../docs/pi-app-v2-design.md)；本文只写
+「代码怎么组织、怎么改、怎么验」。
 
-层级与数据流：
+内核层（桥适配、RPC 客户端、Store）与界面层分开：Store 把 Pi 的事件流和会话记录
+归约成视图模型，界面组件直接读 Store 的 signals。Store 是投影，权威在后端和会话文件。
+
+## 分层
 
 ```text
-QWebChannel 桥（宿主，桥即地址）          src/bridge/
+QWebChannel 桥（宿主，桥即地址）                src/bridge/
   ↓ 纯 Pi JSON 行
-RPC 客户端（命令 id 配对、按形状分流）    src/rpc/
+RPC 客户端（命令 id 配对、按形状分流）          src/rpc/
   ↓ response / extension_ui_request / 事件
-Store（signals；归约成视图模型）          src/store/
+Store（signals；归约成视图模型）                src/store/
   ↓ views / sessionModels / pendingUi / extensionEvents / dark
-界面地基（令牌 / 原语 / Markdown / 骨架）  src/ui/、src/markdown/、src/app.tsx
-对话界面（转录 / 工具卡 / Composer / 扩展对话框）  src/session/
+会话页（页面壳 → 对话面 → 转录 + 停靠区）       src/session/
+  ↑ 组件层（shadcn/ui 生成件与对话原语）        src/components/ui/
+  ↑ Markdown（Streamdown 的加固包装）           src/components/markdown/
+设计系统（字体、令牌、刻度）                    src/styles/globals.css
 ```
 
 ## 目录结构
 
 ```text
 pi-app/
-├─ index.html、vite.config.ts、tsconfig.json、package.json、bunfig.toml
+├─ index.html                 页面壳（内联 data: favicon，离线确定）
+├─ vite.config.ts             构建与产物命名约定（见「构建与产物」）
+├─ components.json            shadcn CLI 配置（base-nova 风格，别名 @/…）
+├─ tsconfig.json、package.json、bunfig.toml
+├─ licenses/                  随包字体的许可文本与台账（OFL-1.1）
+├─ dev/
+│  ├─ gallery.html            设计样板页（仅开发可见，生产构建不含）
+│  ├─ live.html               样板页里的会话文档：产品页面 + 页面进程内的脚本化后端
+│  ├─ harness-server.mjs      浏览器开发夹具：WS 服务扮演宿主，驱动脚本化后端
+│  └─ all.mjs                 bun run dev:all：夹具与 Vite 并行
+├─ script/
+│  ├─ check-dist.mjs          产物清单校验（门禁；--write 重新生成）
+│  └─ dist-manifest.json      产物清单（校验基线）
 └─ src/
-   ├─ main.tsx                入口：hash 路由、语言读一次、后台装 shiki 高亮器
-   ├─ app.tsx                 会话页（SessionPage）：路由 → ChatView；桥错误面与主题绑定
-   ├─ app.css                 Tailwind 入口：@import 主题与 Markdown 排版
-   ├─ test-preload.ts         组件测试的 DOM 预载（bunfig [test] preload）
-   ├─ types.d.ts              无类型声明的第三方件的最小声明
-   ├─ bridge/types.ts         SessionBridge 接口（真桥/假桥同形）
-   ├─ bridge/qwebchannel.ts   连接通道里 id 为 piSession 的对象
-   ├─ bridge/fake.ts          测试假桥
+   ├─ main.tsx                入口：语言、Markdown 宿主配置、高亮预热、挂 PiSessionPage
+   ├─ test-preload.ts         组件测试的 DOM 预载（bunfig 的 [test] preload）
+   ├─ licenses.test.ts        随包字体的许可文本与安装的包逐字节一致
+   ├─ styles/
+   │  ├─ globals.css          设计系统：字体、令牌、刻度、标题工具类、滚动条规则
+   │  ├─ base.css             应用文档的地基（高度链锁到视口，文档级滚动关掉）
+   │  └─ chrome.test.ts       滚动条规则的形状契约
+   ├─ bridge/                 SessionBridge 接口、QWebChannel 连接、外壳通道（shell）、
+   │                          链接打开语义（open-link）、测试假桥（fake）、开发桥（dev）
    ├─ rpc/client.ts           RpcClient：命令补 id、应答配对、按形状分流
-   ├─ store/transcript.ts     转录行模型与纯归约
-   ├─ store/sessions.ts       会话 store（signals）：视图、动作、挂起请求、扩展缝、dark
-   ├─ ui/theme.css            设计令牌 + Tailwind @theme inline
-   ├─ ui/tokens.ts            token("name") 助手（→ var(--name)，联合类型保拼写）
-   ├─ session/                对话界面：chat-view / entry-row / tool-block /
-   │                          thinking-block / composer / composer-editor（CM6 内核工厂）/
-   │                          elicitation / slash / copy-button /
-   │                          session-banner / history-loading / tool-cards（注册表）
-   ├─ ui/nsh.tsx              DOM 原语：View / Text / Scroll / If / Each
-   ├─ ui/list.tsx             List：虚拟化转录列表（动态行高、贴底跟随、窗口化纯函数）
-   ├─ ui/dropdown.tsx         Radix DropdownMenu 的带样式封装（portal、碰撞避让、键盘漫游）
-   ├─ ui/input.tsx            Input（受控、multiline 自动增高、IME 组合期回车不提交）
-   ├─ ui/dialog.tsx           Dialog（portal、焦点圈、Esc/遮罩 onCancel）
-   ├─ ui/collapsible.tsx      Collapsible（reveal 高度过渡，reduceMotion 不动）
-   ├─ ui/glyphs.tsx           Glyph（内联 SVG）/ Dot / Chip / motionStyle / 阴影 / reduceMotion
-   ├─ ui/fonts.ts             SHEET_FONT / SHEET_MONO（字体栈见下「字体」）
-   ├─ ui/clipboard.ts         copyText（带超时兜底的剪贴板写入）
-   ├─ ui/i18n.ts              K + t() 模型（zh-CN/en，扁平键 app.session.*）
-   ├─ ui/locales/             文案表（zh-CN 源语言 + en）
-   ├─ ui/reactive.ts          useReactive()：组件读 signal 的订阅基座（见对照表）
-  ├─ （markdown 渲染 → 顶层包 @steer/markdown，见 markdown/README.md）
-   └─ bridge/dev.ts           开发桥：仅 DEV 分支动态 import，生产整棵摇掉
-├─ dev/harness-server.mjs     浏览器开发夹具：WS 服务扮演宿主，驱动脚本化后端
-└─ script/check-dist.mjs      产物清单校验（校验基线；宿主扫目录嵌 qrc）
+   ├─ store/                  sessions、transcript、composer、staging、loadout、
+   │                          loadout-view、ask-drafts、selection-comments
+   ├─ components/
+   │  ├─ ui/                  shadcn/ui 生成件 + 对话原语（code-block、trace、
+   │  │                       prompt-card、terminal、toast）+ 契约测试
+   │  ├─ picker.tsx           可过滤下拉浮层的共享件（PickerMenu / PickerList）：
+   │  │                       composer 模型 / 档位菜单、委派面板、装载块子代理配置共用
+   │  │                       （档位这类几项的短列表 searchable={false}：无搜索框，
+   │  │                       点开即聚焦列表、当前项预高亮）
+   │  └─ markdown/            Markdown 组件、围栏渲染器、代码高亮、mermaid、KaTeX、排版
+   ├─ session/                会话页（见下表）
+   ├─ ui/                     list（虚拟化列表）、scroll-fade、motion（减少动效的
+   │                          偏好信号）、i18n 与 locales、reactive、clipboard、
+   │                          mascot、platform
+   └─ dev/                    样板页与 live 会话文档的入口（不在生产入口的模块图里）
 ```
 
-## 界面约定（给移植任务）
+会话页 `src/session/`：
 
-### 令牌与主题
-
-- `ui/theme.css` 落了  `app/theme.json` 的 light/dark 全套令牌（值原样），
-  经 `@theme inline` 暴露成 Tailwind 的 `--color-*`： 的类名字符串
-  （`bg-background`、`text-muted-foreground`、`border-line`、`bg-hover`、
-  `bg-inset`、`text-code`、`text-brand`、`bg-up/30`…）**原样可用**；
-  `rounded-(--radius)` 这类任意值写法要求的 `--radius/--radius-card/--radius-control`
-  定义在 `:root`。
-- `token("name")` 在 DOM 里就是 `var(--name)`；`ui/tokens.ts` 提供同名助手，
-  名字是令牌表的联合类型。
-- 主题切换：`<html data-theme="dark|light">` 由 Store 的 `dark` signal 决定
-  （绑定桥时取 `bridge.dark`，`onDarkChanged` 跟随）；`color-scheme` 由
-  theme.css 跟随 `data-theme`，滚动条、输入框等原生部件随之切换。
-  **不读 prefers-color-scheme**。会话页挂载即绑定（`useThemeBinding`）。
-- 与 `Steer/Theme.qml` 的令牌差异见 `docs` 侧的任务汇报；以 nsh 的 theme.json
-  为准，Theme.qml 未动。
-
-### 字体
-
-sheet 内容用 Geist（正文）/ Geist Mono（代码）。等宽家族是 pi-app 的**有名分分叉**
-（用户拍板恢复 pi-app 自身字体方案，docs/design-language.md §5；codespace 与
-QML 壳维持 JetBrains Mono），在 `ui/theme.css` 以 `:root` 覆盖
-`--sheet-font-mono` 落地，`@steer/theme` 共享 token 不动。字体资产**单源在
-`@steer/theme/assets/fonts/`**（SIL OFL 1.1，许可文本与来源台账随家族目录），
-`ui/theme.css` 顶部 `@font-face` 以包 url 引用（Vite 解析，固定名进 dist；
-许可文本由宿主 CMake 随 bundle/qrc/install 携带，不进 web dist）。
-`--sheet-font`/`--sheet-font-mono` 是「品牌字体优先 + 系统字体回退」的栈，
-覆盖不到的字形（如 CJK）落到 macOS/Windows/Linux 各自的系统面。
-宿主 QML 壳的 `Theme.monoFont` 为 JetBrains Mono（Main.qml app 级
-FontLoader），与页面分叉（见上）；页面字体仍不依赖宿主注册。
-`ui/fonts.ts` 的 `SHEET_FONT`/`SHEET_MONO` 即这两个 var 的引用。
-
-### DOM 原语（ui/nsh.tsx、ui/glyphs.tsx）
-
-移植的载体，不是 nsh 模拟器——只实现会话界面实际用到的名字与最小语义，
-TSX 近乎原样搬过来（结构、prop 名、类名字符串都保留）。已实现：
-
-| nsh | 这里的实现 |
-|---|---|
-| `View` | `div`，默认 flex 列、不收缩。**默认走 base 层类（`data-nsh-view`），不写内联**——内联会压过 Tailwind 的 `flex-row` 等工具类，nsh「类可覆盖默认」的语义就丢了；调用方 `style` 仍走内联压过类 |
-| `Text` | `span`（嵌套 Text 即行内 span）；`numberOfLines`（prop 或 style）落 line-clamp |
-| `Scroll` | overflow auto 容器；`contentClass`/`contentStyle` 有则包内容层 |
-| `If` | `when` + `else`；函数 children 收 `when` 的 accessor |
-| `Each` | `of` + `keyOf` + 函数 children（项与下标都是 accessor）。**nsh 的属性名 `key` 被 React 保留剥走，移植时写 `keyOf`** |
-| `List` | `ui/list.tsx`：虚拟化（窗口化 + overscan）、行高 ResizeObserver 实测、`scrollToEnd`/`onScroll`（offset/size/contentSize）、header/footer；偏移表在测量后重算（version 进 memo 依赖） |
-| `Menu` / `MenuItem` / `Submenu` | `ui/dropdown.tsx`：Radix UI DropdownMenu（MIT）+ 本仓库令牌样式。portal 到 body（不受祖先 overflow 裁剪）、floating-ui 碰撞避让且随视口 resize/scroll 重算、键盘漫游与焦点管理；**非模态**（一次点击即切换菜单）；宽度随内容自适应（`w-max` 上下限、`collisionPadding` 8）；内容被截断时渐隐提示（`data-scroll-more`）；菜单内不出现滚动条 |
-| `Input` | `ui/input.tsx`：受控 value/onChange、multiline 自动增高、submitBehavior 三档、**IME 组合期回车不提交**、placeholderColor/selectionColor 走伪元素 |
-| `Dialog` | `ui/dialog.tsx`：portal 到 body、aria-modal、焦点圈与归还、Esc/遮罩走 onCancel |
-| `Collapsible` | `ui/collapsible.tsx`：open/reveal/content/children，高度过渡，reduceMotion 时静止 |
-| `Glyph` | 内联 SVG（20×20 盒、stroke 1.5、round cap/join；stop/more 等填充点照原画）。`GlyphName` 联合类型原样 |
-| `Dot` / `Chip` / `motionStyle` / `shadowCard/Raised/Dialog/Inset` | ui/glyphs.tsx，按  ui.tsx 原样 |
-| `reduceMotion` | `matchMedia("(prefers-reduced-motion: reduce)")` 的 signal |
-| `token(name)` | `ui/tokens.ts` → `var(--name)` |
-| `Clipboard` | `ui/clipboard.ts` 的 `copyText(text): Promise<boolean>`（超时兜底 + execCommand 回退）。宿主侧：`javascriptCanAccessClipboard` 开、`javascriptCanPaste` 关（页面不用 readText），`ClipboardReadWrite` 权限请求只放行本应用 qrc 来源（PiSessionSheet.qml） |
-| i18n | `ui/i18n.ts` 的 `K` + `t()`；键是扁平键（`app.session.*`），zh-CN 源语言，`navigator.language` 起值、运行中可用 `setLocale` 覆盖 |
-
-公共透传：`testID` → `data-testid`、`tooltip` → `title`、
-`accessibilityLabel` → `aria-label`、`onPress` → click（`disabled` 拦截）。
-
-### nsh 写法 → 本仓库写法（对照表）
-
-移植 TSX 时按这张表替换，其余（类名、结构、文案键）原样：
-
-| nsh | 本仓库 | 说明 |
+| 目录 | 文件 | 职责 |
 |---|---|---|
-| `import { View } from "nsh"` | `import { View } from "../ui/nsh"` | 原语都在 ui/ 下 |
-| `import { signal, computed, batch } from "nsh"` | `from "@preact/signals-core"` | 模块外状态照旧 |
-| 组件内 `const x = signal(0)` | `const x = useSignal(0)` | 组件内每实例状态 |
-| `effect(() => { … })`（组件内） | `useSignalEffect(() => { … })` 或 `useEffect` + core 的 `effect`（返回 dispose 作 cleanup） | app.tsx 的 useThemeBinding 是范例 |
-| 组件里读 `x.value` 自动订阅 | **先调 `useReactive()`**，再读 `.value` | signals-react 3.x 的自动订阅依赖 Babel transform（bun test/构建没挂它），官方 fallback 是 `useSignals()`，包成 `ui/reactive.ts` |
-| `cleanup(() => …)` | effect 返回值里清理 | |
-| `TextView`（markdown） | `ui/markdown` 的 `Markdown` | 属性面见下节 |
-| `List`（虚拟化转录列表） | `ui/list.tsx` | 语义对照 nsh 的 ListProps/ListRef |
-| `Menu` / `Dialog` / `Input` / `Collapsible` | `ui/dropdown.tsx`（Radix）/ `dialog.tsx` / `input.tsx` / `collapsible.tsx` | |
-| `Canvas` / `Overlay` | 未实现 | 加载动画改内联 SVG；弹出层用 Menu/Dialog 的绝对定位 |
-| `<If when={x}>{x!.foo}</If>` | **改函数 children**：`<If when={x}>{() => …x!.foo…}</If>` | nsh 的 JSX children 惰性求值，React 的即时求值——可空解引用放在普通 children 里会在 when 为假时崩 |
-| `token("name")` | 同名，`ui/tokens.ts` | |
-| `locale()` / `followSystemLocale()` | 同名，`ui/i18n.ts` | |
+| `page/` | `session-page.tsx`（`PiSessionPage` / `SessionSurface` / `Conversation`）、`loading.tsx`、`status-lines.tsx`、`composer-dock.tsx` | 页面壳与状态分派、加载页与播报清单、页脚安静话、停靠区（列宽的唯一持有者） |
+| `transcript/` | `entry-row.tsx`、`user-bubble.tsx`、`assistant-row.tsx`、`note-row.tsx`、`model-separator.tsx`、`copy-button.tsx`、`image-viewer.tsx`、`banner-clamp.css` | 转录行分派与各行型 |
+| `trace/` | `tool-row.tsx`、`thinking.tsx`、`ask-result-card.tsx`、`visualize-card.tsx`、`dispatch-card.tsx`、`background-card.tsx` | 工具行、思考泳道、工具结果卡、派发卡与后台命令行 |
+| `rail/` | `message-rail.tsx` | 用户消息导航 rail |
+| `selection/`、`selection-comments/` | `layer.tsx`、`marks.tsx`、`editor-card.tsx`、`number-badge.tsx`、`chips.tsx`；`anchor.ts`、`gating.ts`、`position.ts`、`undo.ts` | 选区批注的编排层与纯逻辑 |
+| `composer/` | `composer.tsx`、`staging.tsx`、`model-picker.tsx`、`thinking-picker.tsx`、`context-usage.tsx`、`attachments.tsx`、`status.tsx`、`bars/agent-colors.ts` | 输入道、暂存行、页脚三件、附件条、安静小行 |
+| `plan/` | `plan-section.tsx`、`subagent-results.tsx`、`section.tsx` | 计划节、子代理结果节、停靠区折叠节外壳 |
+| `loadout/` | `loadout-block.tsx`、`loadout-faces.tsx`、`loadout-subagent-config.tsx`、`subagent-options.ts`（子代理的档位与覆写规则，本对话配置与委派面板共用；模型目录的条目与初值同出 `model-options.tsx`） | 装载块（对话开头的内容） |
+| `elicitation/` | `ask-card.tsx`、`elicitation-card.tsx`、`use-prompt-jump.ts` | 待答的卡（提问卡、扩展的确认 / 选择 / 输入 / 编辑请求卡），挂在转录末尾 |
+| （顶层） | `composer-editor.ts`（CM6 内核）、`attachments.ts`、`slash.ts`、`tool-cards.ts`、`loadout-tree.ts`、`extension-names.ts`、`token-format.ts`、`model-options.tsx`（模型选择浮层的条目形状：composer 模型菜单、委派面板、装载块子代理配置同一份组头 / 条目 / 搜索串与触发钮文案） | 纯逻辑与内核工厂 |
 
-### Markdown（@steer/markdown，仓库顶层 markdown/ 包）
+## 设计系统（styles/globals.css）
 
-`Markdown` 组件的属性面对齐 nsh 的 `TextView`（entry-row.tsx 的用法）：
-`markdown`、`options={{ streaming }}`（半开语法按闭合显示：未闭合围栏/行内
-记号/数学块补全）、`selectable`、`classes`/`styles`（按部件：root、
-heading1–6、code、codeBlock、codeBlockCode、link、blockquote、alert…）、
-`streamingCaret`、`codeBlockScrollbar`（本实现默认无滚动条）、
-`onLinkPress({ url, modifiers })`（**只上报不导航**，
-事件委托在根上 preventDefault；缺省打开行为由宿主 configureMarkdownHost({ openLink, theme? }) 注入，pi-app 在 main.tsx 接桥）。
+pi-app **豁免于全应用的视觉统一**（[design-language.md](../docs/design-language.md)）：
+令牌、字体、图标自成一套，全部在 `globals.css` 声明，不取 `@steer/theme`、`@steer/icons`。
 
-- 技术栈：markdown-it（`html: false`）+ GFM 表格/任务列表/脚注（内建 +
-  markdown-it-task-lists / markdown-it-footnote）+ GFM alerts（仓库内小规则，
-  `> [!NOTE]` 等抬成 `.md-alert-*` 并剥前缀）+ KaTeX（`output: "mathml"`，
-  **不随包带字体**）+ shiki（`shiki/core` 细粒度 17 语言、双主题 CSS 变量，
-  不阻塞首屏：就绪前落普通 `<pre>`，就绪后自动重渲染）。
-- 安全：原始 HTML 关闭；最终 HTML 过 DOMPurify（html + mathMl profile，
-  `<style>` 明确禁掉）；`<script>`/事件属性/`javascript:` 不生效；`<img>` 只
-  放行 `data:image/(png|jpeg|gif|webp)`，其余删 src 保留 alt
-  （`allowRemoteImages` 开关默认关，开了也只放行 http/https）。`svg` 围栏
-  按图片嵌入：源码先规整成独立的 SVG 文档，整份编进
-  `<img src="data:image/svg+xml,…">`——图片里的 SVG 文档是平台级沙箱（不
-  执行脚本、不加载任何外部资源、不响应交互、样式不外泄、画不出自己的
-  盒子），不需要再做任何过滤。
-- **块级 memo**：文档按顶层 token 块切分，块的成品 HTML 以「装饰的值 + 块源
-  文本」为键缓存；追加文本时前缀块源文本不变 → 缓存命中 → React.memo 让
-  已渲染块的 DOM 节点身份不变，只有末尾正在增长的块重渲染。装饰（部件
-  classes/styles、图片开关）**按值比较**：调用方每次渲染现写
-  内联 `styles={{…}}` 也不会让缓存作废（markdown.test.tsx 有证明，断言的是
-  块内的段落节点——外层块的 div 由 React 持有，身份天然不变）。mermaid 的
-  装配 effect 以「未画出的图源码集合」为依赖：流式期间别的块在长，不会把
-  已经在画的图取消掉重来。
-- **fence 注册表**（扩展是硬要求）：
+- **令牌**：shadcn 的语义变量集（`background`、`foreground`、`card`、`popover`、
+  `primary`、`muted`、`accent`、`border`、`input`、`ring`、`destructive`、`success`、
+  `warning`、`info`…）加本页专用的 `line`、`inset`、`raised`、`hover`、`faint`、
+  `brand`、`code`，经 `@theme inline` 暴露成 Tailwind 的 `--color-*`——写类名就是
+  `bg-background`、`text-muted-foreground`、`border-line`。值见规格 §2。
+- **主题**：`<html data-theme="dark">` 由 Store 的 `dark` signal 决定（绑桥时取
+  `bridge.dark`，`onDarkChanged` 跟随）。shadcn 的 `dark:` 变体绑定到同一个选择器，
+  Shiki 的双主题、mermaid 的主题、KaTeX 的错误色都跟着它走。**不读
+  `prefers-color-scheme`**（它反映系统，不反映应用主题）。
+- **字体**：Geist Sans（正文与标题）与 Geist Mono（代码、工具输出、输入框、度量
+  数字），资产取自 npm 包 `@fontsource-variable/geist` 与 `geist-mono`，只取 latin
+  与 latin-ext 两个字区。中文落到各平台的系统字体，`Steer CJK Fallback` 这条
+  `@font-face` 用 `ascent-override` / `descent-override` 把行盒对齐到 Geist 的度量。
+  许可文本随应用走，见 [licenses/README.md](licenses/README.md)。
+- **刻度**：不重映射 Tailwind 默认档位（shadcn 生成件保持设计原貌）；另补
+  `text-2xs`（11/16）与 `text-3xs`（10/14）。标题一律用工具类 `text-heading-14/16/20/24`
+  （Geist Sans、semibold、字距随字号分两段），不自己拼字号行高。
+- **Markdown 正文的换档**：根上的字号全部由 `--md-size` / `--md-leading` /
+  `--md-mono-size` 推导（默认 14 / 22 / 13），调用方在外层设变量即可整体换一档。
+- **不画滚动条**：全局 `scrollbar-width: none`（滚动能力完整保留）。这条规则必须
+  留在 `@layer` 之外——未分层的作者样式才压得过第三方样式表；`styles/chrome.test.ts`
+  钉住。内容被裁时的「还有更多」提示用 `ui/scroll-fade.tsx`。
+- **动效的 keyframes 自给自足**：`globals.css` 自声明 `staging-flash`（暂存入列的
+  闪光）、`shimmer`（进行中的微光）、`breathe`（进行中的呼吸：计划节名册与 dispatch
+  卡的狐獴）。内联 `animation` 不引用 Tailwind 自带的 keyframes 名（`pulse` 等）——
+  那些只随 `animate-*` 工具类被用到才输出，引用它们等于隐性依赖别的文件；
+  `styles/chrome.test.ts` 钉住内联引用的 keyframes 都在 `globals.css` 有声明、且不与
+  自带的撞名。
+- **文档地基**（`styles/base.css`）：页面恒等于 sheet 的尺寸——高度链锁到视口，
+  `body overflow: hidden`，滚动只属于页内的列表。gallery.html 是一张可滚动的长页，
+  不引这一份。
+- **应用入口不包 `StrictMode`**：Base UI 1.9 的弹层在开发模式的双重挂载下会把
+  嵌套计数算错，Esc 随之失效（对话框上实测，对话框退役后弹层走同一套嵌套计数，
+  纪律保留）；生产构建没有双重挂载。
+
+## 组件层（components/ui/）
+
+shadcn/ui 的生成件（base-nova 风格，配置在 `components.json`）加四件对话原语。
+样式全走上面的令牌，类名合并用 `cn`（shadcn 官方的 `cn` 包）。
+
+| 去向 | 件 |
+|---|---|
+| 产品代码在用 | button、button-group、input、input-group、textarea、badge、separator、spinner、popover、dropdown-menu、command（`cmdk`）、select、collapsible、code-block、trace、prompt-card、terminal、toast（pi-app 没有对话框组件：待答的卡画在转录里，看图面是就地展开的查看器） |
+| 只在样板页展出（长期样式样板，不进产品包） | accordion、alert、card、checkbox、item、kbd、progress、skeleton、switch、table、tabs、toggle、toggle-group、tooltip |
+| 仅契约测试 | context-menu（见下） |
+
+对话原语四件不是 shadcn 的标准件：`code-block`（带行号与复制钮的代码块，工具行
+展开体用）、`trace`（`Trace` / `TraceCollapsible`，thinking 与工具调用用；触发条
+右侧不放尖角，折叠暗示是颜色过渡——静默次要色，hover / 键盘聚焦提亮到前景色）、
+`prompt-card`（待答的卡：提问卡与扩展请求卡共用，画在转录末尾；pi-app 不设对话框）、`terminal`（只读的输出预览终端，xterm.js 懒加载）、`toast`（单横幅吐司
+`ToastHost` / `showToast`，与 v1 同一接口）。
+
+生成件一律经过校准，重新生成后要逐条对齐（四份契约测试钉住）：
+
+- **非模态**：菜单、选择器、弹层打开时背景仍可交互、不盖蒙层、不锁滚动。Base UI
+  1.9 的 Menu 与 Select 缺省是模态，组件层把 `modal={false}` 包成默认值
+  （`non-modal.test.tsx`）。**例外是右键菜单**：Base UI 1.9 的 ContextMenu 在类型上
+  就不接受 `modal`，始终带一层蒙层——所以产品代码不用它，只留一件把「它做不到
+  非模态」钉成契约。
+- **关闭与焦点**：Esc 关闭并把焦点还回触发器（`esc-focus.test.tsx`）。pi-app 不设
+  确认对话框：要用户当场回应的请求都是对话里的卡（`prompt-card`，设计规格 §9.9）。
+- **标题用 `text-heading-16`**，且不残留与它打架的字号行高类（`headings.test.tsx`）。
+- **只有桌面版式**：shadcn 原件的 `sm:` 断点两侧是手机与桌面两套版式，pi-app 的
+  视口是桌面 sheet（常见 360–560px），落在断点的手机侧。组件层删去手机分支：页脚
+  横排靠右、标题左对齐，sheet 拖宽拖窄不换版式。
+- **文案走 i18n**：生成件里不允许硬编码英文，可见字符串经 `t(K.ui.*)` 取
+  （`i18n.test.tsx`）；复制钮走应用自己的 `copyText`（Qt WebEngine 里
+  `navigator.clipboard` 会挂起，`copyText` 有超时与 `execCommand` 回退）。
+- 弹层在视口内避让，内容再长也不画滚动条。
+
+## Markdown（components/markdown/）
+
+`Markdown` 是 Streamdown 的加固包装，会话页的全部 Markdown 挂载面（助手回复、
+user 气泡、思考泳道）共用。属性面：
+
+| 属性 | 说明 |
+|---|---|
+| `markdown` | 文档本身（CommonMark + GFM）；空值渲染空根 |
+| `options.streaming` / `options.breaks` | 流式时补全半开语法；单换行即换行（用户的话与思考泳道用，助手正文默认软换行） |
+| `selectable`、`streamingCaret` | 文本可选可复制；流式光标内联在最后一块后面 |
+| `onLinkPress({ url, modifiers })` | 链接被按下时只上报，不打开任何东西（覆盖宿主配置的缺省打开） |
+| `allowRemoteImages` | 放行远程图片。默认关：模型来源的内容不发网络请求 |
+| `flush` | 贴边挂载（自带内边距的面，如 user 气泡）：末段的底边距归零 |
+| `className`、`style`、`testID` | 根容器 |
+
+- **管线**（规格 §5）：remark 走 gfm → codeMeta → breaks → cjk → math 语法；rehype 走
+  sanitize → harden → GFM alert 抬升 → KaTeX 渲染。`a`、`img`、`code` 三个带行为的
+  部件由包装层接管。
+- **安全基线**：不装 `rehype-raw`（原始 HTML 落为文本）；`rehype-sanitize` 用
+  Streamdown 的 schema，只追加图片的 `data:` 协议；其上再过收紧的 `rehype-harden`。
+  `<style>` 永不放行。位图 data URI（png/jpeg/gif/webp/bmp/avif）放行，其余来源的
+  图片落替代文字。链接从不自己导航：单击委托宿主的 `openLink`（集成浏览器或系统
+  浏览器，危险 scheme 拒绝），`#` 开头的脚注锚点在文档内跳转。
+- **流式**：恒为块模式，追加文本只重渲染末块，前面块的 DOM 身份不变；半开语法由
+  remend 补全。末尾围栏没闭合时，块内的染色与画图先欠着，闭合那一刻再做。
+- **围栏注册表**（扩展缝）：
 
   ```ts
-  import { registerFence } from "@steer/markdown";
-  const off = registerFence("mylang", (code, lang) => `<b>受控 HTML</b>`);
+  import { registerFence } from "@/components/markdown";
+  const off = registerFence("mylang", MyFence); // React 组件，收 { code, language, meta, incomplete }
   ```
 
-  同步返回 HTML 片段——**受信内容，原样进文档，不经过消毒**；返回 `null`
-  表示「不归我画」，退回普通代码块。产物从不进入待消毒的字符串：块的
-  HTML 里只留一个空壳（`data-md-slot`），最终消毒与图片过滤做完之后才放
-  回壳里，所以嵌套在列表、引用里的围栏同样成立。内置两个：`svg`（输出
-  一个 `<img>`，把不可信的 SVG 关进图片沙箱）与 `mermaid`（先显示代码
-  占位，组件 effect 里延迟加载库、围栏闭合后渲染，产物直接内联——与 
-  等主流做法一致，依赖 mermaid 的 `securityLevel: "strict"`；不要再在外面
-  套 DOMPurify 的 SVG profile，它会把 `<foreignObject>` 整段剥掉，节点标签
-  全丢）。渲染走模块级串行队列，一张图失败留代码、不挡后面的图。异步
-  渲染器的模式同 mermaid：注册一个输出占位容器的 renderer，容器由组件侧
-  （或你自己的 effect）装配。
-- **A2UI 接缝**：本包未装 `@a2ui/react`。注意它依赖 markdown-it `^14`，
-  接入时必须与本仓库（markdown-it 15）统一到同一个大版本。扩展消息走
-  Store 的 `customEntries(id, customType)` / `extensionEvents`（README 下文），
-  界面挂载可复用 mermaid 的「占位容器 + 组件侧装配」模式。
+  渲染器是 React 组件，产物直接是受信的 React 子树，不经过消毒字符串。应用注册的
+  同名渲染器优先于内置，`off()` 注销后回到内置；应用渲染器什么都没画时外层退回
+  普通代码块。内置两个：`svg`（整份文档进 `<img>`，平台级沙箱）与 `mermaid`（围栏
+  闭合后延迟装载、串行画图、strict、主题跟随并换主题重画、画不出留代码块）。
+- **代码高亮**：自写的 `CodeHighlighterPlugin`，用 `shiki/core` 精选 53 种语言装进
+  固定的 `shiki.js`，不阻塞首屏——就绪前代码块先落普通 `<pre>`，就绪后自动重渲染。
+  不用官方的 `@streamdown/code`（它把 361 种语言各拆一个懒加载模块，规格 §12）。
+- **KaTeX**：行内 `$…$` 与块级 `$$…$$`，HTML 输出并随包带字体（三平台一致：MathML
+  的观感取决于系统有没有数学字体）。
+- **宿主配置**：`configureMarkdownHost({ openLink, theme })` 在入口调一次，全挂载面
+  生效；`theme` 是 get + subscribe 形状，mermaid 跟着换主题重画。未配置时诚实降级
+  （链接点击 warn 一次、不导航）。
+- **GFM alert**（`> [!NOTE]` 等）抬成带色条的提示框；代码块右上有复制钮（悬停或
+  键盘聚焦才出现）。
 
-### 会话页骨架（src/app.tsx）
+## 会话页
 
-结构：转录区在上、composer 停底部。三态：桥连不上
-（`bridge-error` + 重试）、快照在途（`session-loading`）、会话中断
-（`session-error` + 重试，`sessionState === "interrupted"` 且带原因）。绑定
-只在页面装载时发生一次（`useBindOnce` → `bindBridgeFromHost()`；测试直接
-`bindBridge(FakeSessionBridge)`）。稳定的 `data-testid`：`session-page`、
-`transcript`、`composer`、`bridge-error`、`session-error`（端到端自检 SC 组
-靠它们定位）。
+结构：转录在上、停靠区在下，**没有会话头**（规格 §9）。页面自上而下只有这两块，
+装载清单是转录开头的一块内容。三层导出：
+
+- `Conversation`：一个会话的对话面——转录（虚拟化列表、开头的装载块、导航 rail、
+  批注编排层、回底浮标、页脚的安静话）加停靠区。
+- `SessionSurface`：按加载状态分派——快照飞行中画加载页，快照都没拿到画失败面，
+  之后是对话（待答的卡在转录末尾）。样板页直接挂它。
+- `PiSessionPage`：生产入口——绑定桥、主题绑定、跨 sheet 注意力、桥失败面。
+
+页面不依赖路由库：桥才是地址（会话 id 与只读形态都读桥）。宿主装载页面用的 URL
+形状不变，对页面只是定位式。绑定只在页面装载时发生一次（`useBindOnce` →
+`bindBridgeFromHost()`；测试与样板页直接 `bindBridge(桥)`）。
+
+### 几条关键行为
+
+- **贴底**（`ui/list.tsx` 的 `stickToBottom`）：虚拟化列表的 scrollHeight 一开始按
+  估算行高算，行挂出来、实测到位后还会长，所以「滚一次到底」会落在估算的底上。
+  钉底不是一个滚动命令，而是每次布局可能变化之后（行数、实测行高、视口与
+  header/footer 的高度、调用方翻开跟随位）都把滚动位置重按到底；跟随时关掉浏览器
+  的滚动锚定。跟随位归调用方，按滚动事件与用户输入维护。空转录不钉底：新会话从头
+  看装载块。
+- **rail 跳转按 DOM 实测贴齐**：`List.rowScrollTop(index)` 给出「行顶贴齐滚动容器
+  顶」的裸 scrollTop，与 `scrollToIndex` 的 align-start 同一落点，不经偏移表（行
+  没挂载或容器没有布局可量时返回 `null`）。目标行已挂载就 smooth 过去；没挂载先
+  瞬跳落估高，行挂载后对齐，修正距离超过一屏的那次也瞬跳。贴齐后约 1.2 秒的看护
+  里，目标行上方的内容变了（实测高度落表、代码高亮这类异步行高）就重新贴齐，
+  用户一有滚动输入立即收（`session/rail/message-rail.tsx`）。
+- **装载块**：转录列表的 header。收起是一行摘要（标题、各面生效数、警告与错误
+  合计、编辑窗口提示或定稿锁），展开是警告段加六面分区（上下文、技能、工具、MCP、
+  扩展、子代理，按键序堆叠、各自可折叠，没有 tab）。除上下文外的五面按
+  「面 → 作用域 → 提供方 → 条目」三级分组（contracts 的 `LoadoutOrigin`；单提供方
+  作用域省略提供方行，旧后端没有 origins 时平铺兜底；`session/loadout-tree.ts` 是
+  分组/计数的纯函数），分组行与 MCP 的 server 行缺省全展开、caret 可收起。首条消息
+  受理前可编辑，受理后定稿只读。可折叠的头行（摘要行、警告头、面头）右侧不放
+  尖角：折叠暗示是颜色过渡——行文字静默次要色，hover / 键盘聚焦提亮到前景色
+  （警告头保语义色，按不透明度 85% → 100% 提亮）。开合位 per-session 存
+  `store/loadout-view`——List 的
+  header 会被窗口化，状态不放行里。页脚不设装载钮——回看是低频操作，滚到转录开头
+  即可（`session/loadout/`，规格 §9.5）。
+- **skill 调用只显示命令与参数**：Pi SDK 在 `prompt()` 内把 `/skill:<name> args`
+  原地展开成 `<skill …>…全文…</skill>` 加参数，落盘与回放都是展开文本。修法只改
+  呈现：`@steer/pi-contracts` 的 `parseSkillInvocation(text)` 在 `store/transcript.ts`
+  剥批注尾块的同一出口解析，`UserEntry.text` 只留参数，另带
+  `invocation: { name, args, body?, location? }`。实时 `message_end` 与历史快照共用
+  同一归约，旧会话立即生效。呈现是气泡顶部一行技能标签，标签可临时展开全文
+  （`user-skill-tag` / `user-skill-toggle` / `user-skill-body`）；复制与导航 rail 的
+  摘要气泡都给 `/skill:<name> <args>`（契约层的 `skillCommandText`，口径只此一处）。
+  依据由 pi-harness 过真 SDK 钉住
+  （`runtime-skill-expansion.test.ts`），SDK 升级改了展开形时那条先红。
+- **模型切换分隔行**：`model_change` 条目归约成轻量行 `ModelChangeEntry`。不是见
+  条目就画——重选当前模型、会话开头的初始选择都不成行；分隔行永远紧贴「切换之后
+  才开始的第一条助手回复」上方（按时间判，不按落盘顺序，规格 §7）。可聚焦，键盘
+  聚焦时标签由次要色提亮到前景色。页面切换成功后
+  重取一次 `get_entries`（线上没有切换事件，条目是唯一来源）。
+- **选区批注**：批注文本不放被批注处，放 composer 的 chip 行（W5 定稿：集中管理，
+  也看得清它随哪条消息、走哪条发送道）。三条发送道都带走当前批注，暂存条目冻结
+  批注，编辑移回时 chip 复现；行为规格在 `session/selection-comments/`。
+- **暂存逐行堆放**：不折叠、没有摘要行开关——对暂存的操作是高频的，没有一行藏在
+  展开体里。每条一行：道别圆点、单行文本（点击即编辑移回）、图片缩略、冻结的批注，
+  行尾四个动作钮恒可见。入列回执是新行滚入可视盒并闪光一拍（`session/composer/staging.tsx`）。
+- **只读形态**（子代理转录页签，判据是桥的 `readOnly`）：composer 那一整块不渲染
+  （不是 disabled、不留假输入框），批注编排层、elicitation 弹层与 pane 级图片 drop
+  一并退场；转录侧全留，下方给一行安静的页脚（模型 · 档位）。
+
+### data-testid 契约
+
+C++ 自检的 SC 组（`src/selftest_pi.cpp`）与移植过来的组件测试靠这些名字定位。
+表面没变的沿用 v1 的名字；新表面另起。带 `${…}` 的是动态后缀。
+
+| 区域 | testID |
+|---|---|
+| 页面壳 | `session-page`（页面根）、`session-pane`（对话面容器）、`transcript`（转录区）、`session-transcript`（转录滚动容器）、`composer`（停靠区根）、`session-composer`（输入道）、`session-back-to-bottom`、`session-image-drop`、`session-readonly-footer`、`session-interrupted`、`session-compacting` |
+| 加载与失败 | `session-loading`、`boot-checklist`、`boot-phase-{starting,models,context,skills,subagents,tools,mcps,extensions}`、`bridge-error`、`bridge-retry`、`session-error`、`session-retry` |
+| 转录行 | `entry-${kind}`（行根；kind 为 user / assistant / tool / note / subagent / model）、`assistant-markdown`、`streaming-caret`、`entry-capped`、`entry-show-all`、`entry-error`、`entry-copy`（只在最终回复上）、`model-separator`、`session-note`、`note-compaction-label`、`subagent-source` |
+| user 气泡 | `user-skill-tag`、`user-skill-toggle`、`user-skill-body`、`user-images`、`user-image-${i}`、`user-quotes`、`user-quote-${n}`、`user-quotes-title`、`banner-clamp`、`banner-clamp-box`、`banner-clamp-chip`、`banner-clamp-fade` |
+| 工具行 | `tool-call`、`tool-card`、`tool-body`、`tool-command`、`tool-params`、`tool-diff`、`tool-diff-summary`、`tool-output`、`tool-full-output`、`tool-full-output-path`、`tool-exit`、`tool-duration`、`tool-total-lines`、`tool-open-file`、`tool-running`、`tool-footer`、`tool-preview`、`tool-error`、`tool-fallback` |
+| 思考泳道 | `thinking`、`thinking-toggle-${entryId}`、`thinking-body` |
+| 工具结果卡 | `ask-result-card` 及 `ask-result-*`（body、toggle、count、title、summary、state、answer、notes、supplement、chips、lean、collapsible、empty、custom-${i}、discuss-${i}、unanswered-${i}）；`visualize-card` 及 `visualize-*`（open、open-before、path、filename、diff-note、scripts-note）；`dispatch-card` 及 `dispatch-*`（toggle、verb、agent、task、status、mirror、body、task-full、output——`agent` 名册未到时显示 runId、次要色；`status` 只在关联到名册运行且非「正在…」阶段画；`mirror` 在触发条外面） |
+| 后台命令行 | `bg-card`、`bg-toggle`、`bg-command`、`bg-status`（带 `data-status`：running / exited / killed）、`bg-elapsed`、`bg-exit`、`bg-size`、`bg-stop`、`bg-body`、`bg-terminal`（`-loading` / `-failed` / `-jump`）、`bg-task-id`、`bg-truncated`、`bg-open-log` |
+| 看图面（就地展开） | `image-viewer`（舞台与根是同一个元素，可聚焦）、`image-viewer-image`（`data-zoom` 标缩放倍数）、`image-viewer-close`、`image-viewer-counter`、`image-viewer-previous`、`image-viewer-next` |
+| 导航 rail | `message-rail`、`message-rail-list`、`message-rail-tick-${i}`、`message-rail-popover`、`message-rail-popover-assistant` |
+| 选区批注 | `transcript-root`、`transcript-rows`、`selection-toolbar`、`selection-annotate`、`selection-copy`、`selection-toolbar-warning`、`selection-marks`、`selection-mark-${n}`、`selection-comment-card`、`selection-comment-input`、`selection-comment-error`、`selection-comment-quote`、`selection-chip-row`、`selection-chip-header`、`selection-chip-${n}`、`selection-chip-comment-${n}`、`selection-chip-add-comment-${n}`、`selection-chip-remove-${n}` |
+| 输入道 | `session-editor-host`、`session-send`、`session-send-caret`、`session-stop`、`session-attachments`、`session-attachment-${id}`、`session-attachment-remove-${id}`、`session-attachment-retry-${id}`、`session-image-notice`、`session-status`、`session-widget`（多块时 `session-widget-${key}`）、`session-no-model`、`session-no-model-retry`、`session-waiting`、`session-waiting-count`、`session-waiting-jump` |
+| 模型与档位 | `model-picker`、`model-menu`、`model-search`、`model-provider-${providerId}`、`model-${provider}-${modelId}`、`model-reason`、`model-retry`、`effort-picker`、`effort-menu`、`effort-${level}`（模型 / 档位菜单是 `components/picker.tsx` 的同一个浮层，档位不带搜索框；委派面板的模型与档位浮层见「计划与子代理」行） |
+| 上下文占用 | `session-context-trigger`、`session-context-ring-arc`、`context-bar`、`context-estimated`、`context-phase`、`context-segment`、`context-composition`、`context-composition-popover`、`context-composition-empty`、`context-category-${rowId}`、`context-items-${rowId}`、`context-more-${rowId}`、`context-cache-hit` |
+| 暂存 | `session-staging`、`session-staging-head`、`session-staging-paused`、`session-staging-clear`、`session-staging-entry-${id}`、`session-staging-text-${id}`、`session-staging-images-${id}`、`session-staging-quotes-${id}` |
+| 计划与子代理 | `agent-plan`（节根；**可操作会话常驻**——非只读镜像则无论有无待办/子代理、投影到没到，节头都在）、`agent-groups`（按 Agent 分组的容器）、`agent-plan-*`（`banner` / `spinner` / `ticker` / `ticker-col` / `static` / `done` / `empty`（空态一句话：无待办也无 runs 且无内联编辑器开着时画） / `run-chip` / `main-chip` / `agg`（单 Agent 态聚合 n/m，计划空着不画））、`agent-group-${groupKey}`、`agent-head-${groupKey}`（有计划项时是开合钮）、`agent-caret-${groupKey}`（仅可展开的组才有）、`agent-pulse-${groupKey}`、`agent-chip-main` / `subagent-chip-${runId}`（头行的可见状态文字，`data-status` 标六态）、`agent-prog-${groupKey}`（无计划项不画）、`agent-frame-${key}`（多帧时节尾另有第一帧的克隆 `agent-frame-${key}-loop`，滚动播报靠它单向循环）、`agent-tree-main`（主组的 todos 挂接容器）、`agent-add-${groupKey}`（头行的「+」：主组与在飞 sub 才有）、`plan-flat`（单 Agent 平铺容器）、`plan-group-${id}`、`plan-item-${id}`、`plan-toggle-${id}`、`plan-promote-${id}`、`plan-remove-${id}`、`plan-add-toggle`（平铺形态的「+」，在节头；节收着时点它先展开节）、`plan-add-input` / `plan-add` / `plan-add-cancel`（主组的追加编辑器：多行 textarea、提交、收起；平铺与分组形态同名）、`subplan-add-input-${runId}` / `subplan-add-${runId}` / `subplan-add-cancel-${runId}`（在飞 sub 的追加编辑器，经 runId 写该运行的计划）、`plan-op-failed`、`plan-banner-disabled`、`agent-dispatch-toggle`（节头纸飞机，`aria-expanded`）、`subagent-dispatch`（委派面板）、`subagent-dispatch-agent`（代理下拉的 trigger；无 loadout 投影时是手输 input）、`subagent-dispatch-agent-${name}`、`subagent-dispatch-model` / `subagent-dispatch-model-menu` / `subagent-dispatch-model-search` / `subagent-dispatch-model-default` / `subagent-dispatch-model-${provider/id}`（模型是 composer 同款浮层，field 紧凑形）、`subagent-dispatch-thinking` / `subagent-dispatch-thinking-menu` / `subagent-dispatch-thinking-default` / `subagent-dispatch-thinking-${level}`（档位是同一个组件的不带搜索框形）、`subagent-dispatch-task`（多行 textarea）、`subagent-dispatch-send`、`subagent-dispatch-cancel`、`subagent-abort-${groupKey}`、`subagent-mirror-${groupKey}`、`subagent-op-failed`、`subplan-tree-${runId}`、`subplan-group-${runId}-${id}`、`subplan-toggle-${runId}-${todoId}`、`subplan-item-${runId}-${todoId}`、`session-subagent-results`、`session-subagent-results-mirror-${runId}`、`session-subagent-results-row-${runId}` |
+| 装载块 | `loadout-block`、`loadout-block-title`、`loadout-block-summary`、`loadout-block-toggle`、`loadout-block-body`、`loadout-block-editable`、`loadout-block-finalized`、`loadout-block-trouble`、`loadout-warnings`、`loadout-faces`、`banner-warnings-head`、`banner-warnings-body`、`loadout-extension-errors-head`、`loadout-extension-errors-body`、`loadout-untrusted`、`loadout-unavailable` |
+| 装载块六面树 | `init-loadout-face-${face}`、`init-loadout-face-head-${face}`、`init-loadout-face-title-${face}`、`init-loadout-tree-${face}`、`init-loadout-row-${face}`、`init-loadout-name-${face}`、`init-loadout-caret-${face}`、`init-loadout-badge-${face}`、`init-loadout-cnt-${face}`、`init-loadout-cfg-${face}`、`init-loadout-lock-${face}`、`init-loadout-readonly-${face}`；节点级 `init-loadout-pop-${nodeId}`、`init-loadout-check-${face}-${nodeId}`（行首的三态勾选框，role=checkbox，aria-checked 取 true/false/mixed；编辑态才有）、`init-loadout-tag-${face}-${nodeId}`（提供方行小标签）、`init-loadout-caption-${face}-${nodeId}`（作用域行被省略提供方的说明文字）；行节点的 nodeId：叶子 = 编辑载荷原始名字，分组行 = `scope:<scope>`（`project`/`user`/`builtin`/`other`）与 `provider:<scope>:<originId>`，MCP server 行 = server 名；子代理配置弹层 `init-loadout-model-${name}`、`init-loadout-model-filter-${name}`、`init-loadout-model-opt-${name}`、`init-loadout-effort-${name}`、`init-loadout-save-${name}`、`init-loadout-cancel-${name}`、`init-loadout-reset-${name}` |
+| 提问卡（转录末尾） | `ask-card`、`ask-header`、`ask-progress`、`ask-prev`、`ask-next`、`ask-option-${i}`、`ask-recommended-${i}`、`ask-other`、`ask-other-row`、`ask-submit`、`ask-ignore` |
+| 扩展请求卡（转录末尾） | `session-elicitation`（带 `data-method`）、`elicit-kind`、`elicit-accept`、`elicit-decline`、`elicit-input`、`elicit-input-row`、`elicit-yes`、`elicit-no`、`elicit-option-${value}` |
+
+改名字前先搜 `src/selftest_pi.cpp`：那里按字面量引用了其中一部分。
 
 ## 启动顺序（docs/pi-harness-protocol.md §5）
 
-`bindBridge(bridge)`：接上桥的信号 → 发 `get_state` 与 `get_entries` 取快照
-→ `get_entries` 的条目按「根到 leafId 的当前分支」重放（`visibleBranch`，压缩处
-按 Pi 自己的 buildContextEntries 规则截断）→ `loaded` 置位、`sessionState` 就绪。
-之后实时内容靠 agent 事件流（**常规消息落盘不发 `entry_appended`**，见下）；
-页面重载时宿主重新 `open`，再走一遍快照。
+`bindBridge(bridge)`：接上桥的信号 → 发 `get_state` 与 `get_entries` 取快照 →
+`get_entries` 的条目按「根到 leafId 的当前分支」重放（`visibleBranch`，压缩处按 Pi
+自己的 buildContextEntries 规则截断）→ `loaded` 置位、`sessionState` 就绪。之后实时
+内容靠 agent 事件流（**常规消息落盘不发 `entry_appended`**，见下）；页面重载时宿主
+重新 `open`，再走一遍快照。
 
 ### 线上事件时序（对照 Pi SDK 1.5.0 源码核实，归约按它设计）
 
@@ -242,27 +339,39 @@ agent_start → turn_start
    为空数组，然后 `agent_end`、`agent_settled(aborted: true)`——部分文本照常落行，
    不产生工具卡，会话回 `"ready"`（用户自己按的停，不是 `"interrupted"`）。
 
-## Store 的 API（src/store/sessions.ts）
+## Store（src/store/）
+
+Store 按关注点拆成几个模块，`sessions.ts` 是入口（它反向 import 其余模块，单向
+依赖）。会话级的 UI 态（草稿、附件、停靠节开合、装载块开合）都在独立的信号根里，
+**不落 `views`**——`patchView` 换 `views.value` 身份，草稿落进去的话每次按键都会
+失效整棵对话树。
 
 | 读 | 说明 |
 |---|---|
 | `views` / `viewFor(id)` | 会话投影，按 pi 会话 id |
-| `boundId` | 当前绑定的会话 id（桥的 sessionId 即视图的键；路由参数只是装饰） |
-| `sessionModels` | 模型选择器：`{ status, data?, error? }` |
-| `pendingUi` | 等待应答的界面请求：`{ sessionId, request, toolCallId? }`。请求带 `timeout`（毫秒）时页面侧计时，到点撤卡、重算会话态、**不发应答**（见下） |
-| `extensionEvents` | 扩展事件流（见下「A2UI 预留缝」） |
-| `customEntries(id, customType?)` | 按 customType 读 type 为 "custom" 的会话条目；实时到达的条目按条目 id 去重、与快照合并 |
-| `bridgeError` | 连接桥本身失败的原因（不在 Qt 宿主里等） |
-| `dark` | 外壳主题（绑定时取桥，`onDarkChanged` 跟随） |
+| `boundId` | 当前绑定的会话 id（桥的 sessionId 即视图的键） |
+| `sessionReadOnly` | 只读形态（桥的 `readOnly`） |
+| `sessionModels` | 模型选择器的目录：`{ status, data?, error? }` |
+| `pendingUi` | 等待应答的界面请求：`{ sessionId, request, toolCallId? }` |
+| `attentionRequest` | 跨 sheet 的注意力请求（issue_14）：另一会话阻塞待答而它的页签没聚焦时，宿主挑一座可见的会话桥递过来；页面据此弹吐司 |
+| `extensionEvents`、`customEntries(id, customType?)` | 扩展缝（见下「A2UI 预留缝」） |
+| `bootPhases` / `bootFacts` | 装载进度：本次绑定后活到的阶段（加载页播报）/ 最近一次装载的事实（装载块的数据源） |
+| `staging` / `stagingFor(id)` | 暂存条目 |
+| `sessionPlans` / `planFor(id)`、`sessionSubagents` / `subagentsFor(id)` | 计划与子代理名册的投影 |
+| `sessionContextComposition`、`sessionUsage` / `usageFor(id)` | 上下文组成、用量专线 |
+| `bridgeError`、`dark` | 桥本身失败的原因；外壳主题 |
 
 | 动作 | 说明 |
 |---|---|
-| `bindBridgeFromHost()` | 连 QWebChannel 并绑定（页面挂载时一次） |
-| `send(text)` / `steer(text)` / `followUp(text)` | 发 prompt / steer / follow_up（乐观行 + 收领已处理） |
+| `bindBridgeFromHost()` / `bindBridge(桥)` / `unbind()` / `retrySession(id)` | 绑定与重试 |
+| `send` | 发 prompt（运行中由 Pi 自己决定排队还是立即注入）；三个发送动作都收 `(text, images, quotes)`，乐观行 + 收领已处理 |
+| `queueMessage`、`steerMessage`、`interruptMessage` | 三条发送道：排队（运行中落暂存，空闲直发）、引导（`steer`）、打断（`_zu/interrupt` 原子接管） |
+| `sendEntryNow`、`fastTrackFirst`、`toggleEntrySteer`、`removeEntry`、`takeEntryForEdit`、`clearStaging` | 暂存条目的操作：立即发送、空草稿 Enter 发队首、引导⇄排队互转、移除、编辑移回（冻结的批注随之回到 composer）、清空 |
 | `stop()` | abort |
-| `answerSelect(id, value)` / `cancelUi(id)` / `respondUi(id, build)` | 应答界面请求 |
-| `loadSessionModels(id?, force?)` / `chooseSessionModel(id, p, m)` / `setThinkingLevel(id, level)` | 模型与档位 |
-| `loadCommands(id?)` | 斜杠命令清单（Pi 广告的命令在内）；快照落定后 Store 自动调用，无需界面驱动 |
+| `answerAsk(id, toolCallId, response)` / `respondUi(requestId, build)` / `answerSelect` / `cancelUi` | 应答提问与界面请求 |
+| `loadSessionModels` / `chooseSessionModel` / `setThinkingLevel` / `loadCommands` / `suggestSessionFiles` | 模型、档位、命令与文件补全 |
+| `loadContextComposition`、`writeTodo(id, op, run?)`（`run` = `{ runId, execution? }` 时写那条在飞运行的计划，只收 add）、`renameSession`、`noteSession`、`abortSubagentRun`、`dispatchSubagentRun(id, agent, task, override?)`（`override.model` / `override.thinking` 是本次派发的覆写）、`compactSession(id, customInstructions?)` | 上下文组成、计划、会话名、子代理、压缩 |
+| `takeEditorText(id)` | 取走 `set_editor_text` 带来的预填（取走即清） |
 
 两条超时都在页面侧结算：
 
@@ -274,10 +383,11 @@ agent_start → turn_start
 
 ### 视图模型
 
-转录行模型（store/transcript.ts）：
-`UserEntry`、`AssistantEntry`、`ToolEntry`、`NoteEntry`、`TranscriptDraft`、
-`TranscriptState`（含 `appendAt` 的摆放语义、`pending:` 乐观行、settle 认领）。
-`PiMeta`、`ToolMeta`、`ToolStatus`、`DiffBlock` 另见各类型注释。填充差异：
+转录行模型（store/transcript.ts）：六种内建行 `UserEntry`、`AssistantEntry`、
+`ToolEntry`、`NoteEntry`、`SubagentEntry`（子代理交付）、`ModelChangeEntry`（模型
+切换），加一层流式草稿（`TranscriptDraft`）与 `TranscriptState`（含 `appendAt` 的
+摆放语义、`pending:` 乐观行、settle 认领）。`PiMeta`、`ToolMeta`、`ToolStatus`、
+`DiffBlock` 另见各类型注释。填充差异：
 
 - `PiMeta.model`：来自消息本身的 provider/model。
 - `ToolEntry.title`：这条线上没有 distro 生成的标题，恒为工具名；界面层想更好看
@@ -289,16 +399,13 @@ agent_start → turn_start
 - 行的定稿：助手行以 `message_end` 定稿（不是条目到达）；落盘条目只在快照里出现，
   按消息 `timestamp` 对回实时行（Pi 的常规消息不发 `entry_appended`）。
 
-会话视图（SessionView）的字段：`id`、`path`、
-`cwd`、`name`、`transcript`、`streaming`、`compacting`、`interrupted`、`loaded`、`loading`、
-`model`（SessionModelInfo）、`thinkingLevel`、`configOptions`、`commands`、
-`queued`、`sessionState`
-（六值枚举一致）、`error`。例外：`usage`（pi-ai Usage 原样）与
-`contextUsage`（SessionContextUsage，tokens 按 Pi 自己的 calculateContextTokens
-同式）不进 SessionView——它们走**用量专线** `sessionUsage`（`usageFor(id)` 读）：
-流式期间 message_update 的高频 usage patch 只换这条 signal，不整体替换 views，
-订阅 views 的界面（composer、对话树）不随 token 读数抖动；读用量的组件自己
-订阅专线（composer 页脚的上下文读数是唯一消费面）。
+会话视图（SessionView）的字段：`id`、`path`、`cwd`、`name`、`transcript`、
+`streaming`、`compacting`、`interrupted`、`loaded`、`loading`、`model`（SessionModelInfo）、
+`thinkingLevel`、`configOptions`、`commands`、`queued`、`sessionState`（六值枚举一致）、
+`error`。例外：`usage`（pi-ai Usage 原样）与 `contextUsage`（SessionContextUsage，
+tokens 按 Pi 自己的 calculateContextTokens 同式）不进 SessionView——它们走**用量专线**
+`sessionUsage`（`usageFor(id)` 读）：流式期间 message_update 的高频 usage patch 只换
+这条 signal，不整体替换 views，订阅 views 的界面不随 token 读数抖动。
 
 **本包自定的字段与差异**：
 
@@ -306,11 +413,11 @@ agent_start → turn_start
 |---|---|
 | `customEntries` | type 为 "custom" 的会话条目原样保留（分支顺序，按条目 id 去重、与快照合并）；A2UI 声明式界面消息大概率落在这 |
 | `editorText` | `set_editor_text` 带来的 composer 预填：一次性信箱，composer 经 `takeEditorText(id)` 取走即清（命令语义：每到达一次应用一次，组件重挂不会重现过期的预填）；应用时写入输入框并聚焦 |
-| `status` | `setStatus` 请求的状态文字，按 statusKey；composer 停靠栈（dock）一行安静状态文字（`session-status`），多键以「 · 」连接 |
+| `status` | `setStatus` 请求的状态文字，按 statusKey；输入道一行安静状态文字（`session-status`），多键以「 · 」连接 |
 | `widgets` | `setWidget` 请求的只读文本行（`session-widget`）：默认在输入框上方，`placement: "belowEditor"` 时在输入框与页脚之间，按 widgetKey |
-| `configOptions` | 这条线路没有 ACP 选择器，用 Pi 自己的数据合成：快照就绪后发 `get_available_thinking_levels`，产出 id 为 `"thought_level"` 的一项（形状：name "Thinking"、options 的 name 即档位字符串、currentValue 跟随 `thinkingLevel`）；`set_thinking_level` 成功与 `thinking_level_changed` 事件刷新现值，换模型后重新拉取。模型选择不走 configOptions（读 `model` 与 `sessionModels`） |
+| `configOptions` | 这条线路没有 ACP 选择器，用 Pi 自己的数据合成：快照就绪后发 `get_available_thinking_levels`，产出 id 为 `"thought_level"` 的一项；`set_thinking_level` 成功与 `thinking_level_changed` 事件刷新现值，换模型后重新拉取。模型选择不走 configOptions（读 `model` 与 `sessionModels`） |
 | `sessionState` | 不产生 `"dead"`（本链路按需拉起进程，失败用 `"interrupted"` 表达）；快照失败也是 `"interrupted"` |
-| `compacting` | 压缩进行中（issue_10）：`compaction_start` 置位，`compaction_end` 或 compaction 条目到达清（boundary-draft 路径不发 end，双清幂等）；快照 `get_state` 的 `isCompacting` 种初值。页脚画安静的进行中行（`session-compacting`）。压缩摘要落 note 泳道但带来源标识（`NoteEntry.source: "compaction"`，archive 图标 + 「压缩摘要」标签）；`/compact [instructions]` 的自定义指令经 RPC `customInstructions` 透传（Pi TUI parity） |
+| `compacting` | 压缩进行中（issue_10）：`compaction_start` 置位，`compaction_end` 或 compaction 条目到达清（boundary-draft 路径不发 end，双清幂等）；快照 `get_state` 的 `isCompacting` 种初值。页脚画安静的进行中行（`session-compacting`）。压缩摘要落 note 泳道但带来源标识（`NoteEntry.source: "compaction"`，「压缩摘要」标签）；`/compact [instructions]` 的自定义指令经 RPC `customInstructions` 透传（Pi TUI parity） |
 
 ### 重载时序（宿主现状）
 
@@ -322,121 +429,160 @@ agent_start → turn_start
 
 ### A2UI 预留缝（User 定的扩展要求）
 
-1. **custom 条目**：`entry_appended`/快照里 type 为 `"custom"` 的条目不进转录但
-   不丢，原样存在 `viewFor(id).customEntries`（分支顺序，实时条目按条目 id
-   去重并与快照合并）；`customEntries(id, customType)` 是读取/订阅入口。
-2. **扩展事件流**：`extensionEvents` signal 收两种线上不认识的负载——method 不在
-   九种已知界面请求之列的 `extension_ui_request`（kind `"uiRequest"`），以及 type
-   不在已知事件之列的行（kind `"line"`）。不报错，保留最近 500 条（环上限，防长寿命 sheet 无界增长），页面可订阅。没有 `type`
-   字段的行视为畸形帧，按 transport.md §3.2 丢弃。
-3. **行种类**：新增转录行（例如承载界面的行）用 declaration merging 并入
-   `EntryKinds`（store/transcript.ts，与 Pi SDK 的 `CustomAgentMessages` 同一模式）：
+三处接缝，接入时对齐 remark / rehype 的大版本（管线基座是 Streamdown，没有
+markdown-it）：
+
+1. **Markdown 的围栏注册表**：`registerFence(language, 组件)`，见上。
+2. **custom 条目与扩展事件流**：`entry_appended`/快照里 type 为 `"custom"` 的条目
+   不进转录但不丢，原样存在 `viewFor(id).customEntries`；`extensionEvents` signal
+   收两种线上不认识的负载——method 不在已知界面请求之列的 `extension_ui_request`
+   （kind `"uiRequest"`），以及 type 不在已知事件之列的行（kind `"line"`）。不报错，
+   保留最近 500 条（环上限，防长寿命 sheet 无界增长）。没有 `type` 字段的行视为
+   畸形帧，按 transport.md §3.2 丢弃。
+3. **行种类**：新增转录行用 declaration merging 并入 `EntryKinds`（store/transcript.ts，
+   与 Pi SDK 的 `CustomAgentMessages` 同一模式）：
    `declare module "<路径>/transcript" { interface EntryKinds { surface: { kind: "surface"; id: string; … } } }`。
-   约定 kind 用字面量、id 必带；四种内建行与通用逻辑（摆放/渲染/搜索）不用改。
-   transcript.test.ts 里有完整示例。
+   约定 kind 用字面量、id 必带；六种内建行与通用逻辑（摆放/渲染/搜索）不用改。
 
 ## 测试
 
 ```sh
 bun install                       # 仓库根
 bun run test:pi-app               # = cd pi-app && bun test（DOM 组件测试）
-bun test ./pi-harness ./contracts # 后端与 contracts（根 bunfig，无 DOM）
-bun test                          # 两者都跑（根 package.json 的 test 同款）
-bun run typecheck                 # 三包 tsc --noEmit
+./node_modules/.bin/tsc --noEmit  # cd pi-app；类型检查
+bun test                          # 仓库根：全部包（test:pi-app 是其中一段）
 ```
 
-组件测试文件 `*.test.tsx` 与源码同目录；`pi-app/bunfig.toml` 的 `[test]
-preload` 注册 happy-dom 全局、关闭延迟装载的重依赖（shiki/mermaid——测试
-断言结构）、把 DOMPurify 换到 jsdom 的 window（happy-dom 的 DOM 实现与
-DOMPurify 不全兼容，白名单会坏；生产用真实 WebView 的 window，无此问题）。
+- 组件测试文件 `*.test.tsx` 与源码同目录；`pi-app/bunfig.toml` 的 `[test] preload`
+  指到 `src/test-preload.ts`——先登记 happy-dom 的全局，再动态加载其余模块。
+  **次序要紧**：`@floating-ui/react-dom` 在求值时用 `typeof document` 定死 isClient，
+  DOM 还没登记就加载，它永远按服务端走，Base UI 的弹层在测试里再也打不开。
+- 预载里关掉了延迟装载的重依赖（`setLazyLibsEnabled(false)`：shiki、mermaid）——
+  测试断言结构，不拉大库；Markdown 的宿主接线与生产入口同款。
+- happy-dom 没有布局：`WheelEvent` 认 `deltaY` 不认 `ctrlKey`，`requestAnimationFrame`
+  由定时器驱动。窗口化与贴底判定在 `ui/list.tsx` 里是导出的纯函数，List 留了
+  `testHooks` 注入视口高度与测量值；跳转对齐用假的 List 句柄测
+  （`message-rail.test.tsx`）。
+- 组件里读 signal 之前先调 `useReactive()`（`ui/reactive.ts`）：signals-react 3.x 的
+  自动订阅依赖 Babel transform，`bun test` 与构建管线都没挂，两边一致的做法是显式
+  订阅。
+- 三处手工同步的面各有兜底：文案表一致性（`ui/i18n.test.ts`：`K` 的每个键两份文案
+  表都有、键集相同、`%{参数}` 两边一致）、随包字体的许可文本（`licenses.test.ts`）、
+  产物清单（`check-dist.mjs`）。
 
 ## 构建与产物
 
 宿主扫 `pi-app/dist` 目录嵌进 qrc（CMake `file(GLOB_RECURSE …
-CONFIGURE_DEPENDS)`）；产物清单是**校验基线**，不是宿主的读取源——入口
-chunk 恒为 `app.js`、CSS 恒为 `app.css`、路径相对（`base: "./"`）。重依赖
-独立 chunk、文件名固定：`manualChunks` 命名 + `chunkFileNames` 函数
-（mermaid 包内部预拆的图型 facade 剥掉内容哈希）。`bun run build` 末尾接
-`node script/check-dist.mjs` 守这道门禁（清单 `script/dist-manifest.json`，
-内容变化时 `--write` 重新生成后 review）：vite 哪天吐个带哈希的 chunk，
-构建当场失败，不会让宿主少嵌一个文件。
+CONFIGURE_DEPENDS)`）；产物清单是**校验基线**，不是宿主的读取源——入口恒为
+`app.js`、CSS 恒为 `app.css`、路径相对（`base: "./"`）。重依赖独立 chunk、文件名
+固定：`manualChunks` 命名 + `chunkFileNames` 函数（mermaid 包内部预拆的图型 facade
+剥掉内容哈希）。`bun run build` 末尾接 `node script/check-dist.mjs` 守这道门禁
+（清单 `script/dist-manifest.json`，内容变化时 `--write` 重新生成后 review）：vite
+哪天吐个带哈希的 chunk，构建当场失败，不会让宿主少嵌一个文件。
 
-CMake configure 期就会构建前端（`build:pi-app`），缺 bun/vite 即
-`FATAL_ERROR`——纯 C++/QML 改动也需要整套 JS 工具链在场（Q26 的取舍：
-产物与宿主同构建，不留「忘了重构建前端」的缝）。
-实测清单（`bun run build`）：
+两处构建期改写：`@font-face` 的 woff / ttf 回退来源一律摘掉（PostCSS 声明级改写，
+WebEngine 只取 woff2，另两份约 900KB 是死重）；资源一律落文件，不做 base64 内联
+（清单以文件为单位校验）。
+
+CMake configure 期就会构建前端（`build:pi-app`），缺 bun/vite 即 `FATAL_ERROR`——
+纯 C++/QML 改动也需要整套 JS 工具链在场（产物与宿主同构建，不留「忘了重构建
+前端」的缝）。进 dist 的 workspace 源码（本包、`contracts/src`、`editor/src`、
+`framework/web-sdk/src`）都在 stamp 的依赖集合里。
+
+实测清单（体积为 2026-12-11 的实测；文件数以 `script/dist-manifest.json` 现数为准，
+共 56 个文件；量级参考）：
 
 | 文件 | 体积 | 说明 |
 |---|---|---|
-| `index.html` | 0.6 kB | 页面壳（内联 data: favicon） |
-| `app.js` | 481 kB | 入口（React、Store、原语、界面） |
-| `app.css` | 21 kB | Tailwind + 令牌 + Markdown 排版 + @font-face |
-| `katex.js` | 521 kB | 数学（MathML 输出，不带字体） |
-| `shiki.js` | 1267 kB | 高亮（动态 import，代码块闭合后才加载） |
-| `mermaid.js` | 4907 kB | 图（动态 import；含全部图型与 langium，后续可按需裁剪） |
-| `chunk-*.js` ×17 | 各 ~50 B | mermaid 图型 facade + 运行时胶水 |
-| `Geist-Variable.woff2` + `GeistMono-Variable.woff2` | ≈140 kB（69,488 + 71,212 B） | 字体资产（@steer/theme 单源，css url 进 dist；许可文本由宿主携带，dist 不含 ttf/许可） |
+| `index.html` | 1 kB | 页面壳（内联 data: favicon） |
+| `app.js` | 1.74 MB | 入口（React、Store、组件层、Streamdown、KaTeX 插件） |
+| `app.css` | 173 kB | Tailwind + 令牌 + Markdown 排版 + KaTeX 样式 + `@font-face` |
+| `chunk-xterm.css` | 未实测 | 输出预览终端（xterm）的样式，随它的 JS 懒加载 |
+| `katex.js` | 519 kB | 数学（HTML 输出，随主包加载） |
+| `shiki.js` | 3.18 MB | 高亮（动态 import，首个代码块出现才加载；53 种语言） |
+| `mermaid.js` | 5.12 MB | 图（动态 import；含全部图型与 langium） |
+| `chunk-*.js` ×21 | 几十字节到数百 kB | rolldown 运行时、高亮胶水、mermaid 图型 facade；另两个是输出预览终端的 xterm.js 本体（`chunk-xterm2.js`，展开时才加载）与 `chunk-addon-fit.js`，体积未实测 |
+| `*.woff2` ×28 | 约 425 kB | 字体：Geist 与 Geist Mono 八件（约 171 kB）、KaTeX 二十件（约 254 kB） |
 
 ```sh
 bun install            # 仓库根
 cd pi-app && bun run typecheck && bun run build && bun run check:dist
 ```
 
-## 对话界面（session/）与有意偏差
-
-组件按参考设计近乎原样落地（结构、类名、testID、文案键
-保留）。数据层照实适配本线的 Pi 原生 RPC，不做转接层。有意偏差：
-
-- **工具卡的「在编辑器打开」「打开完整输出」不画**：依赖外壳给 sheet 应用的
-  打开文件通道（尚未有）；截断事实行保留总行数。
-- **`⋯` 菜单的三条 lanes 做成真的**：排队/引导切换下一次提交走 follow_up 还是
-  steer，中断即 stop（nsh 源码里这三条只合菜单）。
-- **斜杠本地命令只留 /model、/thinking、/compact、/quit、/rename**（Pi 原生
-  compact 命令；/quit 经外壳通道关本 sheet；/rename 经 set_session_name 改
-  会话标题）；/clear、/new、/resume 依赖外壳通道，不画。
-- **会话横幅只画模型与思考档位**：`pi <版本>`、skills/extensions/warnings 计数
-  这条线上没有数据源。
-- **composer 的扩展请求落点**：`set_editor_text` 是命令，到达即预填草稿并
-  聚焦（预填从 store 取走即清）；`setStatus` 渲染成停靠栈（dock）一行安静状态文字（`session-status`，多键
-  「 · 」连接）；`setWidget` 渲染成只读文本行（`session-widget`），默认在
-  输入框上方、`placement: "belowEditor"` 时在输入框与页脚之间；斜杠命令的
-  描述按当前语言懒取（切语言后下次展开候选即新文案）。
-- 单条助手文本超 10 万字符只渲染开头，「显示全部」按条目 id 展开。
-
 ## 端到端自检（SC 组）与浏览器开发夹具
 
-- 自检 SC 组（`STEER_SELFTEST_SCRIPTED_HARNESS=1`，已入 `make selftest-all`）：
-  脚本化后端驱动真实页面——事件序列、中止、隐藏再切回的重放、
-  composer 打字 + 真实鼠标发送、剪贴板写入、错误行、全程 JS 控制台无错误。
-  真实鼠标命中虚拟化列表由工具卡折叠柄断言；复制按钮用 DOM click 触发
-  （行高沉降期的瞬态重叠会让真实点击落空），权限放行与 writeText 仍走真实路径。
-- 浏览器开发夹具：`bun run dev:harness`（WS 服务扮演宿主：懒启动、hello/open、
-  路由信封、命令排队、重载重放）+ Vite dev server；页面 DEV 分支经 `bridge/dev.ts`
-  连它。URL 参数 `?session=`、`?cwd=`、`?dark=1|0`、`?reset=1`。
-  `bun run dev:all` 并行起两者（仓库根 `bun run dev:pi-app`）。
+- **自检 SC 组**（`STEER_SELFTEST_SCRIPTED_HARNESS=1`，已入 `make selftest-all`）：
+  脚本化后端驱动真实页面——桥层断言事件序列、中止、界面请求的重发与重放、隐藏
+  再切回的重放；DOM 层断言 composer 打字 + 真实鼠标发送、装载块开合、模型菜单
+  （`model-search` 聚焦、provider 行两行文案）、暂存行、skill 调用、模型分隔线、
+  导航 rail 贴齐、高装载块下的死带、剪贴板写入、全程 JS 控制台无错误。真实鼠标
+  命中虚拟化列表由具体的行内控件断言；复制按钮用 DOM click 触发（行高沉降期的
+  瞬态重叠会让真实点击落空），权限放行与 writeText 仍走真实路径。真窗跑法与
+  offscreen 跑同样的检查，但要求测试窗口真的上屏（日志开头 `[SC 环境]` 行里
+  `exposed` 为 true；否则页面视口是 0×0 且不出帧，见
+  [docs/pi-harness-frontend.md](../docs/pi-harness-frontend.md) §9.3）。不弹窗的跑法：
+
+  ```sh
+  cmake --build build
+  QT_QPA_PLATFORM=offscreen STEER_SELFTEST=1 STEER_SELFTEST_SCRIPTED_HARNESS=1 ./build/Steer.app/Contents/MacOS/Steer
+  ```
+
+- **设计样板页**（目视验收的入口，不需要另起服务）：
+
+  ```sh
+  cd pi-app && bun run dev --host 127.0.0.1 --port 5199 --strictPort
+  # 浏览器打开 http://127.0.0.1:5199/dev/gallery.html
+  ```
+
+  首节就是**可交互的会话页**：跑的是产品页面（`SessionSurface`），数据来自页面
+  进程内的脚本化后端（`src/dev/gallery/mock-backend.ts`）。可以发消息、从剧本菜单
+  挑一段、选模型与档位、开合装载块、选中正文做批注、流式里排队、回答提问卡；容器
+  宽度可切 420 / 560 / 820，模拟 sheet 被挤窄。往下是刻度、正文 14 与 16 对照、
+  中英混排、组件、Markdown、user 气泡各一节，右上角切浅深。会话 id 以 `gallery`
+  开头的会话拿到一份覆盖全部行型的转录预设（C++ 自检也用它）。
+- **开发夹具**：`bun run dev:all`（仓库根 `bun run dev:pi-app`）并行起
+  `dev/harness-server.mjs`（WS 服务扮演宿主：懒启动、hello/open、路由信封、命令
+  排队、重载重放）与 Vite dev server；此时 `/` 上的生产页面经开发桥
+  （`bridge/dev.ts`，只在 `import.meta.env.DEV` 分支动态 import，生产构建整棵摇掉）
+  连 node 进程里的脚本化后端。URL 参数 `?session=`、`?cwd=`、`?dark=1|0`、`?reset=1`、
+  `?harness=<port>`（夹具用 `STEER_DEV_HARNESS_PORT` 换了端口时把页面指到它——并行开发时
+  每个 worktree 各起一套夹具与 Vite，互不抢端口）。
+- **剧本**按 prompt 的前缀选，文本确定、载荷逐字段照 Pi 1.5.0 的源码（清单在
+  `script/scripted-pi-harness.mjs` 的文件头注释）：`tools:`、`bash-fail:`、
+  `bash-truncated:`、`bash-stream:`、`bash-chain:`、`bash-heredoc:`、`read:`、`edit:`、
+  `write:`、`confirm:`、`input:`、
+  `custom:`、`ask:`、`todos:`、`title:`、`visualize:`、`subagents:`、`subagent-fail:`、
+  `dispatch:`（模型经 dispatch 工具落四个调用，看全派发卡的四种落点：正在派发 →
+  已派发·运行中、wait=true 的已完成、abort 的已停止、未知 agent 的失败）、
+  `fail:`、`long:`、`bulk:`、`mermaid:`、`thinking:`，`/skill:<name> …` 是 skill 调用，
+  其余落 `text`。端到端自检与手工验证用同一套。
 
 ## 依赖
+
+版本范围声明在 `pi-app/package.json`（运行时依赖 exact pin），具体版本锁在仓库根
+的 `bun.lock`；传递依赖的许可以锁文件为准。选型依据见规格 §1 与决策记录 Q48。
 
 | 包 | 版本 | 许可 | 用途 |
 |---|---|---|---|
 | react / react-dom | 19.3.1 | MIT | UI |
-| react-router | 8.5.3 | MIT | hash 路由 |
-| @preact/signals-core | 1.14.5 | MIT | signals 与 effect |
-| @preact/signals-react | 3.12.0 | MIT | 组件订阅（经 ui/reactive.ts 的 useSignals） |
-| @steer/pi-contracts | workspace | 私有 | 线上行与 RPC 形状 |
-| @steer/markdown | workspace | 私有（第一方） | Markdown 渲染管线包（解析/消毒/围栏/高亮/mermaid 成员许可与版本见 markdown/README.md 台账） |
-| @steer/editor | workspace | 私有（第一方） | CM6 唯一声明点（成员八件 MIT，版本/许可台账见 editor/README.md；经子路径 1:1 透传，pi-app 不直接解析 @codemirror/*） |
-| @radix-ui/react-dropdown-menu | 2.2.1 | MIT | 菜单行为（portal、碰撞避让、键盘漫游）；样式自写 |
-| vite | 8.4.0 | MIT | 构建 |
-| @vitejs/plugin-react | 6.3.0 | MIT | React 插件 |
-| tailwindcss / @tailwindcss/vite | 4.3.5 | MIT | 样式 |
-| typescript | 5.9.3 | Apache-2.0 | 类型检查 |
-| happy-dom / @happy-dom/global-registrator | 21.0.4 | MIT | 组件测试的 DOM |
-| jsdom | 31.0.1 | MIT | 测试里给 DOMPurify 当根 window |
-| @testing-library/react | 16.3.3 | MIT | 组件测试 |
-| @types/react、@types/react-dom、@types/jsdom | 19.3.3 / 19.3.0 / latest | MIT | 类型 |
-
-插件的 peer 依赖核实过：`@shikijs/markdown-it` 与 `@vscode/markdown-it-katex`
-peer 的是可选的 `markdown-it-async ^2.2.0`（不 peer markdown-it 本体），与
-markdown-it 15 无冲突；`@shikijs/markdown-it` 因设计上绑定 markdown-it-async
-分叉而**未采用**（改用 shiki 同步 `codeToHtml`），依赖已卸载。
+| @base-ui/react | 1.9.0 | MIT | 无样式的行为底座（菜单、弹层、选择器） |
+| shadcn（dev） | 4.24.1 | MIT | 组件生成 CLI |
+| cn | 0.5.2 | MIT | 类名合并（shadcn 官方，clsx + tailwind-merge 的替代） |
+| class-variance-authority | 0.7.1 | Apache-2.0 | 变体 |
+| cmdk | 1.1.1 | MIT | Command（模型选择器、剧本菜单的搜索） |
+| lucide-react | 1.89.0 | ISC | 图标（整库依赖，按需导入） |
+| @xterm/xterm、@xterm/addon-fit | 6.0.0、0.11.0 | MIT | 后台任务输出的预览终端（动态 import，展开时才加载；样式表单独成 `chunk-xterm.css`） |
+| tw-animate-css | 1.4.0 | MIT | 进出场动效 |
+| tailwindcss（dev） / @tailwindcss/vite | 4.3.5 | MIT | 样式 |
+| @preact/signals-core / @preact/signals-react | 1.14.5 / 3.12.0 | MIT | signals 与组件订阅 |
+| streamdown、@streamdown/math、@streamdown/cjk | 2.8.2 / 1.1.0 / 1.0.6 | Apache-2.0 | 流式 Markdown 与两个插件 |
+| shiki | 4.6.1 | MIT | 代码高亮 |
+| katex | 0.19.1 | MIT | 公式（字体的 OFL 文本见 licenses/） |
+| mermaid | 12.4.1 | MIT | 图 |
+| rehype-harden / remark-breaks | 1.1.9 / 4.0.0 | MIT | 链接与图片来源加固 / 单换行即换行 |
+| @fontsource-variable/geist、geist-mono | 5.3.1 | OFL-1.1 | 字体资产 |
+| @steer/pi-contracts、@steer/editor、@steer/web-sdk | workspace | 私有（第一方） | 线上行与 RPC 形状；CM6 唯一声明点（经子路径 1:1 透传，本包不直接解析 `@codemirror/*`）；通道连接 |
+| vite（dev） / @vitejs/plugin-react | 8.4.0 / 6.3.0 | MIT | 构建 |
+| typescript（dev） | 7.0.2 | Apache-2.0 | 类型检查 |
+| happy-dom / @happy-dom/global-registrator（dev） | 21.0.4 | MIT | 组件测试的 DOM |
+| @testing-library/react（dev） | 16.3.3 | MIT | 组件测试 |

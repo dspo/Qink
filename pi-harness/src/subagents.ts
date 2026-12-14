@@ -44,7 +44,8 @@ import { quoteProjectionExtension } from "./extensions/quote-projection";
 import { todosExtensionEntry } from "./extensions/todos";
 import { composeExtensions } from "./registry";
 import { readZuSettings, zuStateDir } from "./settings";
-import { readPlan, todosRoot, type Todo, type TodoFile } from "./todos/core";
+import { applyTodoOp, readPlan, todosRoot, type Todo, type TodoFile } from "./todos/core";
+import { formatPlanNotes, noteFor, planEditFacts } from "./todos/steer";
 import type { SubagentLoadoutOverride } from "@steer/pi-contracts";
 import type {
   SubagentMirrorFace,
@@ -196,6 +197,13 @@ interface LiveRun {
   definition: AgentDefinition;
   task: string;
   resume: boolean;
+  /**
+   * 本次派发的覆写（页面 `_zu/subagents/dispatch` 的 model/thinking，可缺省）：
+   * 只作用于这一代执行，不进本对话的 override map——下次同名派发不带字段就
+   * 照旧。消费点在 `execute()` 的定义解析：本次覆写 > 会话级 override >
+   * frontmatter > captain 默认。
+   */
+  dispatchOverride?: SubagentLoadoutOverride;
   session: AgentSession | null;
   aborted: boolean;
   /** 已经占住并发槽（排队的运行还没有）。 */
@@ -515,8 +523,10 @@ export function createSubagentRunner(
         ...(model ? { model } : {}),
         thinkingLevel: (definition.thinking as Parameters<AgentSession["setThinkingLevel"]>[0]) ?? captain.session.thinkingLevel,
         ...(definition.tools ? { tools: definition.tools } : {}),
-        // 纵深防御：子会话装了 todos，也绝不能派发或列出（两级规则）。
-        excludeTools: ["dispatch", "list_agents"],
+        // 纵深防御：子会话装了 todos，也绝不能派发或列出（两级规则）；
+        // 后台 bash 三工具同样排除——后台任务的归属是主会话（任务按会话 id
+        // 记账、完成通知发给主会话的模型），子代理没有它们的生产者/消费者面。
+        excludeTools: ["dispatch", "list_agents", "background_bash", "task_output", "task_stop"],
       });
       const session = created.session;
       childRef.session = session;
@@ -861,14 +871,28 @@ export class SubagentManager {
     for (const name of removals) this.agentRemovals.add(name.trim().toLowerCase());
   }
 
-  /** 定义 + 本对话 override 的有效定义（无 override 时原样返回，不拷贝）。 */
-  private definitionWithOverrides(definition: AgentDefinition): AgentDefinition {
+  /**
+   * 定义 + 两级覆写的有效定义：会话级 override 盖 frontmatter，本次派发的
+   * 覆写再盖会话级（优先级 本次覆写 > 本对话 override > frontmatter > captain
+   * 默认——最后一级由 runner 兜底）。两级都缺（或都无此名字的 override）时
+   * 原样返回，不拷贝。字段按名字独立覆写：本次只给 model 时，thinking 仍从
+   * 下一级沿用。
+   */
+  private definitionWithOverrides(definition: AgentDefinition, dispatchOverride?: SubagentLoadoutOverride): AgentDefinition {
     const override = this.agentOverrides.get(definition.name);
-    if (!override) return definition;
+    if (!override && !dispatchOverride) return definition;
+    const conversation = override
+      ? {
+          ...definition,
+          ...(override.model !== undefined ? { model: override.model } : {}),
+          ...(override.thinking !== undefined ? { thinking: override.thinking } : {}),
+        }
+      : definition;
+    if (!dispatchOverride) return conversation;
     return {
-      ...definition,
-      ...(override.model !== undefined ? { model: override.model } : {}),
-      ...(override.thinking !== undefined ? { thinking: override.thinking } : {}),
+      ...conversation,
+      ...(dispatchOverride.model !== undefined ? { model: dispatchOverride.model } : {}),
+      ...(dispatchOverride.thinking !== undefined ? { thinking: dispatchOverride.thinking } : {}),
     };
   }
 
@@ -1010,8 +1034,12 @@ export class SubagentManager {
     this.flushCompletions({ triggerTurn: false });
   }
 
-  /** 起一个新运行，并在模型这一轮结束前返回受理。 */
-  spawn(captainId: string, agentName: string, task: string): SubagentRun {
+  /**
+   * 起一个新运行，并在模型这一轮结束前返回受理。`override` 是页面手动派发的
+   * 本次覆写（model/thinking，可缺省）：只作用于这一个运行，不进本对话的
+   * override map；缺省时与旧调用面逐字节同行为。
+   */
+  spawn(captainId: string, agentName: string, task: string, override?: SubagentLoadoutOverride): SubagentRun {
     const captain = this.host.captainFor(captainId);
     if (!captain) throw new Error("captain session is not open");
     const agents = this.agentsFor(captain);
@@ -1026,7 +1054,7 @@ export class SubagentManager {
       startedAt: Date.now(),
       collected: false,
     };
-    this.begin(captain, definition, run, task, false);
+    this.begin(captain, definition, run, task, false, override);
     return run;
   }
 
@@ -1064,6 +1092,7 @@ export class SubagentManager {
     run: SubagentRun,
     task: string,
     resume: boolean,
+    dispatchOverride?: SubagentLoadoutOverride,
   ): void {
     // 每次执行铸一个新世代（spawn 与 resume 都从这里进，两条路天然分开）。
     const execution = nextExecutionId();
@@ -1084,6 +1113,7 @@ export class SubagentManager {
       definition,
       task,
       resume,
+      ...(dispatchOverride ? { dispatchOverride } : {}),
       session: null,
       aborted: false,
       started: false,
@@ -1121,9 +1151,10 @@ export class SubagentManager {
 
   private async execute(entry: LiveRun): Promise<void> {
     const { run, captain, task, resume } = entry;
-    // spawn 期解析（issue_21）：本对话 override 覆写定义 frontmatter，captain
-    // 默认仍由 runner 兜底（definition.model/thinking 缺省时的回落链不动）。
-    const definition = this.definitionWithOverrides(entry.definition);
+    // spawn 期解析（issue_21 + 本次派发覆写）：优先级 本次覆写 > 本对话
+    // override > 定义 frontmatter，captain 默认仍由 runner 兜底（definition.
+    // model/thinking 缺省时的回落链不动；模型解析逻辑本身不变，只变优先级）。
+    const definition = this.definitionWithOverrides(entry.definition, entry.dispatchOverride);
     try {
       const result = await this.runner.run({
         run,
@@ -1239,6 +1270,49 @@ export class SubagentManager {
     }
     if (!entry?.session) throw new Error("run is not live");
     await entry.session.sendUserMessage(message, { deliverAs: "steer" });
+  }
+
+  /**
+   * 往一个在飞运行的计划里追加一条（`_zu/todos/write` 的 runId 定向路径）：
+   * 活检（queued/running 都算 live）→ 世代比对（与 abort/inject 同纪律，带了
+   * 期望世代就必须是当前执行）→ 只收 add（页面只往运行计划里追加）→ 写该
+   * 运行的计划文件（与 captain 同一根，按 runId 键控，子会话 id 即 runId）→
+   * 子会话已建（running）时照 captain 面板编辑同款发一条 plan note steer，
+   * 还在排队时不发（条目已在它将读的计划文件里）。
+   *
+   * runtime 只做线形状解析，这条路径的事实与拒受理都归管理器：失败回
+   * `{ ok:false, error }`，error 就是应答 error 的原话（applyTodoOp 的原因码
+   * 或上面的拒受理原话），成功带写入后的计划。绝不改 run 记录与名册。
+   */
+  async appendToRunPlan(
+    runId: string,
+    op: unknown,
+    execution?: string,
+  ): Promise<{ ok: true; plan: TodoFile } | { ok: false; error: string }> {
+    const entry = this.live.get(runId);
+    if (!entry) return { ok: false, error: "run is not live" };
+    if (execution && entry.execution !== execution) {
+      return { ok: false, error: staleExecutionMessage(runId, execution, entry.execution) };
+    }
+    if (typeof op !== "object" || op === null || (op as { kind?: unknown }).kind !== "add") {
+      return { ok: false, error: 'only "add" ops are supported for a run\'s plan' };
+    }
+    const root = todosRoot(this.host.stateDir ?? zuStateDir(this.host.agentDir));
+    const before = readPlan(runId, root);
+    const result = applyTodoOp(runId, root, op);
+    if (!result.ok) return { ok: false, error: result.reason };
+    if (entry.session) {
+      const note = noteFor(planEditFacts(op, before));
+      if (note) {
+        try {
+          await entry.session.sendUserMessage(formatPlanNotes([note]), { deliverAs: "steer" });
+        } catch (error) {
+          // 文件已写成；steer 失败不打回这次编辑（照 PlanSteer 的容忍口径）。
+          this.host.log(`subagent plan steer failed: ${error instanceof Error ? error.message : String(error)}`);
+        }
+      }
+    }
+    return { ok: true, plan: result.file };
   }
 
   /**

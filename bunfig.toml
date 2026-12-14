@@ -2,5 +2,11 @@
 # 扫描根——发现阶段仍遍历整棵 cwd 树。打包产物（dist*/，含 Steer.app 框架符号
 # 链接）与 CMake 构建树（build*/）会让发现阶段失控（实测 OOM）；这些目录里不
 # 可能有测试源，发现阶段直接跳过。源码目录的测试不受影响。
+# 可能有测试源，发现阶段直接跳过。源码目录的测试不受影响。
+#
+# preload：pi-harness 的测试预载把状态根（STEER_STATE_DIR）钉到临时目录——起真
+# 会话的测试不会把任务、计划写进开发机的真实状态目录。别的包不读这个变量，挂
+# 着无感。
 [test]
 pathIgnorePatterns = ["**/dist/**", "**/dist-*/**", "**/build/**", "**/build-*/**"]
+preload = ["./pi-harness/src/test-preload.ts"]

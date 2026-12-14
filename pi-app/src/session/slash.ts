@@ -4,7 +4,7 @@
  * 做得到的五个：/model（开模型菜单；带 provider/id 参数直调 set_model）、
  * /thinking（循环档位；带参数 set 到指定档）、/compact
  * （Pi 原生 compact 命令；可附自定义指令，Pi TUI parity）、/quit（经外壳通道关本 sheet）、/rename
- * （Pi 原生 set_session_name，harness 路由为 custom 标题来源）。nsh 的 /clear、
+ * （Pi 原生 set_session_name，harness 路由为 custom 标题来源）。参考设计里的 /clear、
  * /new、/resume 依赖外壳的视图与搜索通道（docs/pi-harness-frontend.md §5.3），
  * 这条线上不画。
  * 其余一律原样进 prompt，由 Pi 自己的分发器决定。本地命令的描述不在模块求值

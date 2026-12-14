@@ -1,32 +1,38 @@
 /**
- * nsh 的 `List`（虚拟化转录列表）在本仓库的实现。选型说明：优先评估了
+ * 虚拟化列表（转录用它；导航 rail 的刻度序列也是它）。选型说明：优先评估了
  * @tanstack/react-virtual（最新稳定 3.x，MIT、React 19 兼容），但它的窗口化
  * 完全建立在真实布局上（ResizeObserver + 滚动容器测量），happy-dom 没有布局，
  * 虚拟项永远为空——「窗口化计算/贴底判定做成可单测的纯函数、给 List 留测试
- * 可注入的视口高度与测量值」这条硬要求满足不了，所以按 nsh 声明的语义自己写：
- * 行高动态测量（ResizeObserver，缺席或无布局时退化为全渲染）、追加行不重建
- * 已挂载行（key 取 keyExtractor）、窗口化与贴底判定是本模块导出的纯函数。
+ * 可注入的视口高度与测量值」这条硬要求满足不了，所以自己写：行高动态测量
+ * （ResizeObserver，缺席或无布局时退化为全渲染）、追加行不重建已挂载行（key
+ * 取 keyExtractor）、窗口化与贴底判定是本模块导出的纯函数。
  *
- * 语义对照 nsh 的声明（index.d.ts 的 ListProps/ListRef）与 chat-view.tsx 的
- * 用法：each / keyExtractor / estimatedItemSize / header / footer / empty /
- * contentClass / contentStyle（内边距与 gap）/ onScroll（事件带
- * offset/size/contentSize）/ testID / ref（scrollToEnd、scrollTo、
- * scrollToOffset、scrollToIndex、measureScrollPosition）。separator、sticky、
- * refresh、loadMore 这批 nsh 有而转录界面用不到的属性没有实现。
+ * 属性面（props 的名字沿用 v1——移植过来的测试与消费方少改）：each /
+ * keyExtractor / estimatedItemSize / header / footer / empty / children /
+ * class / contentClass / contentStyle / fadeSurface / onScroll（事件带
+ * offset/size/contentSize）/ stickToBottom / testID / ref（scrollToEnd、
+ * scrollTo、scrollToOffset、scrollToIndex、measureScrollPosition、
+ * measureLayout、rowElement）/ testHooks。样式就是 React 的 CSSProperties；
+ * 内容层的内边距建议写在 contentClass 里，行间的 gap 写在 contentStyle
+ * （**必须是数字**，偏移表按它算）。
+ *
+ * 钉底（stickToBottom，转录跟流用）：虚拟化列表的 scrollHeight 一开始是按
+ * 估算行高算的，行挂出来、实测到位后还会长——「滚一次到底」落在估算的底上，
+ * 下一轮测量就把它甩离底部。所以钉底不是一个滚动命令，而是每次布局可能变化
+ * 之后（行数、实测行高、视口与 header/footer 的高度、调用方翻开跟随位）都
+ * 把滚动位置重按到底；跟随时关掉浏览器的滚动锚定（它会把位置补偿回旧锚点，
+ * 与钉底互相拉扯）。跟随位本身归调用方：按滚动事件与用户输入维护，传进来。
  */
-import { useCallback, useLayoutEffect, useMemo, useReducer, useRef, useState, type ReactNode, type Ref } from "react";
-import type { StyleObject } from "./nsh";
-import { expandStyle } from "./nsh";
-import { ScrollFade, useScrollMore } from "./scroll-more";
+import { useCallback, useLayoutEffect, useMemo, useReducer, useRef, useState, type CSSProperties, type ReactNode, type Ref } from "react";
+import { ScrollFade, useScrollMore } from "./scroll-fade";
 
 // --- 纯函数（单测面） ---------------------------------------------------------
 
-/** 贴底判定的阈值（px）：与 nsh chat-view 的 onScroll 判定一致（40） */
+/** 贴底判定的阈值（px）：距底不足这么多算贴着（v1 同值） */
 export const FOLLOW_BOTTOM_THRESHOLD = 40;
 
 /**
- * 视口是否贴在内容底部：nsh chat-view 的判据
- * `offset.y + size.height >= contentSize.height - 40`。
+ * 视口是否贴在内容底部：`offset.y + size.height >= contentSize.height - 40`。
  */
 export function isFollowingBottom(
   offsetY: number,
@@ -91,7 +97,7 @@ export function windowRange(
 
 // --- 组件 ---------------------------------------------------------------------
 
-/** nsh 的 ScrollEvent 子集（onScroll 的负载） */
+/** 滚动事件的负载（onScroll 回调的参数；名字沿用 v1） */
 export interface ListScrollEvent {
   offset: { x: number; y: number };
   /** 滚动视口自己的尺寸 */
@@ -100,7 +106,7 @@ export interface ListScrollEvent {
   contentSize: { width: number; height: number };
 }
 
-/** nsh 的 ListRef 子集（转录界面用到与声明对齐的方法面）。
+/** ref 面的方法（名字与坐标口径沿用 v1——导航 rail、页面壳都按它用）。
  * 坐标口径：scrollToOffset / scrollToIndex / measureScrollPosition 都是
  * **行区相对**（内部补 inset，即 header+内边距前缀），三者自洽——
  * scrollToOffset(offsets[i] + measureScrollPosition().offset) 回到原位；
@@ -117,6 +123,13 @@ export interface ListRef {
   measureLayout(): { inset: number; offsets: number[]; viewport: number } | null;
   /** 行的挂载锚（窗口化外的行不在 DOM 里，返回 null；跳转前判 mounting 用） */
   rowElement(index: number): HTMLElement | null;
+  /**
+   * 行顶贴齐滚动容器顶时的裸 scrollTop（与 scrollToIndex 的 align-start 同一
+   * 落点），按 DOM 实测——不经偏移表：没量过的行在表里是估高，按表对齐会差出
+   * 估高误差。行未挂载（窗口化外）或容器没有布局可量（happy-dom 的 rect 全 0）
+   * 返回 null，调用方退回按表的 scrollToIndex。
+   */
+  rowScrollTop(index: number): number | null;
 }
 
 /** 测试注入点：happy-dom 没有布局，注入视口高度与已测行高来驱动窗口化 */
@@ -137,13 +150,20 @@ export interface ListProps<T> {
   empty?: ReactNode;
   children?: (item: () => T, index: () => number) => ReactNode;
   class?: string;
-  style?: StyleObject;
+  style?: CSSProperties;
   contentClass?: string;
-  contentStyle?: StyleObject;
+  /** 内边距与 gap；gap 必须是数字（偏移表按它算），其余照 CSSProperties */
+  contentStyle?: CSSProperties;
   /** Opt-in edge-fade affordance: the surface color the fade gradients start
    * from (the scroll container's background). When set, a fade appears at each
    * scrollable edge (scroll-more semantics); scrollbars stay hidden globally. */
   fadeSurface?: string;
+  /**
+   * 钉在底部：为 true 时，内容增长、实测行高到位、视口或 header/footer 变高、
+   * 以及这个值翻开的那一刻，滚动位置都重按到底（瞬时）。跟随位由调用方按
+   * 滚动事件与用户输入维护后传进来。
+   */
+  stickToBottom?: boolean;
   onScroll?: (event: ListScrollEvent) => void;
   testID?: string;
   ref?: Ref<ListRef>;
@@ -153,8 +173,8 @@ export interface ListProps<T> {
 /** 视口外两侧多挂几行，滚动时不露白 */
 const ROW_OVERSCAN = 8;
 
-/** contentStyle 里的 gap 转数字（转录界面写的是 10；其他单位按 0 处理） */
-function gapOf(style: StyleObject | undefined): number {
+/** contentStyle 里的 gap 转数字（写了别的单位按 0 处理——偏移表要的是像素数） */
+function gapOf(style: CSSProperties | undefined): number {
   const gap = style?.gap;
   return typeof gap === "number" ? gap : 0;
 }
@@ -164,13 +184,13 @@ function gapOf(style: StyleObject | undefined): number {
  * inset 缓存只在这些值变化时失效。用字符串而不是数字，是为了不把
  * `"20px" → "30px"` 这类变化都归成 0 而漏掉失效。
  */
-function padKeyOf(style: StyleObject | undefined): string {
-  return String(style?.paddingTop ?? style?.paddingVertical ?? "");
+function padKeyOf(style: CSSProperties | undefined): string {
+  return String(style?.paddingTop ?? "");
 }
 
-/** header / footer 的占位包装（行间距由内容层的 flex gap 统一给）；header 占位挂观察器用 */
-function Slot(props: { style?: StyleObject; children?: ReactNode; ref?: Ref<HTMLDivElement | null> }) {
-  return <div ref={props.ref} style={expandStyle(props.style)}>{props.children}</div>;
+/** header / footer 的占位包装（行间距由内容层的 flex gap 统一给）；占位挂观察器用 */
+function Slot(props: { style?: CSSProperties; children?: ReactNode; ref?: Ref<HTMLDivElement | null> }) {
+  return <div ref={props.ref} style={props.style}>{props.children}</div>;
 }
 
 export function List<T>(props: ListProps<T>) {
@@ -302,28 +322,65 @@ export function List<T>(props: ListProps<T>) {
     reflow();
   }, [reflow, count, version]);
 
-  // header 高度变化（横幅展开/折叠、定稿自动折叠、boot 明细到达）不改 count/
-  // version 也不发滚动事件：观察 header 占位高度，变了就作废 inset 缓存并重算
-  // 窗口——否则窗口停在旧 inset 口径上，正文顶部留一条死带直到下次滚动
-  const headerRef = useRef<HTMLDivElement | null>(null);
-  const hasHeader = props.header !== undefined;
+  // 钉底：位置直接写到滚动容器上——瞬时（跟流、回底都不做平滑骑行：虚拟化
+  // 列表的平滑滚动目标是发出那一刻的 scrollHeight，途中行还在挂载实测，骑到
+  // 的是估算的底），也不依赖 scrollTo 存在（测试 DOM）
+  const stick = props.stickToBottom ?? false;
+  // 观察器回调里读 ref（渲染期同步刷新），不吃闭包里的旧值
+  const stickRef = useRef(stick);
+  stickRef.current = stick;
+  /** 上一次钉底按到的位置：滚动事件据此分辨「内容又长了」与「有人滚走了」 */
+  const lastPinTop = useRef(-1);
+  const pinToBottom = useCallback((): void => {
+    const el = scrollRef.current;
+    if (!el) return;
+    // 内容不足一屏时按在 0
+    const top = Math.max(0, el.scrollHeight - el.clientHeight);
+    lastPinTop.current = top;
+    if (el.scrollTop !== top) el.scrollTop = top;
+  }, []);
+  // 每次布局可能变化后重按：行数变化（追加）、实测行高到位（version）、
+  // 跟随位翻开（stick 翻 true：点回底浮标、发送、滚回阈值内）。按完就地重算
+  // 窗口——钉底把视口挪到了另一段行上，那一段要在同一次提交里挂出来，否则
+  // 首帧画的还是旧 scrollTop 那段、底部一片空白
   useLayoutEffect(() => {
-    const node = headerRef.current;
-    if (!node || typeof ResizeObserver === "undefined") return;
+    if (!stick) return;
+    pinToBottom();
+    reflow();
+  }, [stick, count, version, pinToBottom, reflow]);
+
+  // 占位与视口的尺寸变化（横幅展开/折叠、页脚的安静话出现、composer 长高把
+  // 视口挤扁）不改 count/version 也不发滚动事件：观察这几处，变了就作废
+  // inset 缓存、重算窗口——否则窗口停在旧 inset 口径上，正文顶部留一条死带
+  // 直到下次滚动；钉底时还要按回底部，否则差着变高的那一段。滚动容器只在
+  // 钉底时观察（它的尺寸只关系到钉底）
+  const headerRef = useRef<HTMLDivElement | null>(null);
+  const footerRef = useRef<HTMLDivElement | null>(null);
+  const showSlots = !(count === 0 && props.empty !== undefined);
+  const hasHeader = showSlots && !!props.header;
+  const hasFooter = showSlots && !!props.footer;
+  useLayoutEffect(() => {
+    const targets = [headerRef.current, footerRef.current, stick ? scrollRef.current : null].filter(
+      (node): node is HTMLDivElement => node !== null,
+    );
+    if (targets.length === 0 || typeof ResizeObserver === "undefined") return;
     let frame = 0;
     const observer = new ResizeObserver(() => {
-      // header 高度变了：inset 缓存作废（下一次 contentInsetOf 现量一次）
+      // 占位高度变了：inset 缓存作废（下一次 contentInsetOf 现量一次）
       insetRef.current = null;
+      // 钉底同步按回：观察通知在上屏前派发，这一跳不露出来。改的是滚动位置
+      // 不是尺寸，不会级联出新的观察通知
+      if (stickRef.current) pinToBottom();
       // rAF 让一帧再重算：RO 回调内同步 bump 重渲染会让未交付的观察通知
       // 级联成「ResizeObserver loop completed with undelivered notifications」
-      // 控制台错误（SCRIPTED 组的无错误门拦它）；晚一帧无感
+      // 控制错误（SCRIPTED 组的无错误门拦它）；晚一帧无感
       if (frame) cancelAnimationFrame(frame);
       frame = requestAnimationFrame(() => {
         frame = 0;
         reflow();
       });
     });
-    observer.observe(node);
+    for (const node of targets) observer.observe(node);
     return () => {
       observer.disconnect();
       // 已排队的那一帧也要取消：卸载后再跑会对已卸载组件 bump（评审 N4）
@@ -331,7 +388,7 @@ export function List<T>(props: ListProps<T>) {
       frame = 0;
       insetRef.current = null;
     };
-  }, [reflow, hasHeader]);
+  }, [reflow, pinToBottom, hasHeader, hasFooter, stick]);
 
   // ref 面：滚动命令都落在滚动容器上
   const api = useMemo<ListRef>(() => {
@@ -378,6 +435,16 @@ export function List<T>(props: ListProps<T>) {
         const key = keyOf(index);
         return rowsRef.current?.querySelector<HTMLElement>(`[data-list-key="${CSS.escape(key)}"]`) ?? null;
       },
+      rowScrollTop: (index) => {
+        const el = scrollRef.current;
+        const row = rowsRef.current?.querySelector<HTMLElement>(`[data-list-key="${CSS.escape(keyOf(index))}"]`);
+        if (!el || !row) return null;
+        const elRect = el.getBoundingClientRect();
+        const rowRect = row.getBoundingClientRect();
+        // 无布局环境（happy-dom）rect 全 0：量不出位置，交给调用方退回偏移表
+        if (elRect.height === 0 && rowRect.height === 0) return null;
+        return el.scrollTop + rowRect.top - elRect.top;
+      },
     };
     // offsets 变了，滚动目标也变；api 每次重算
   }, [offsets, count, viewportOf, contentInsetOf, keyOf]);
@@ -423,6 +490,13 @@ export function List<T>(props: ListProps<T>) {
   const onScroll = useCallback(
     (event: { currentTarget: HTMLDivElement }) => {
       const el = event.currentTarget;
+      // 钉底期间的一帧窗口：钉底之后、这次滚动事件派发之前，行里的异步渲染（高亮、
+      // 公式、图）又把内容撑高了。位置还停在上一次按到的地方却不在底上，那只可能
+      // 是内容长了——不是谁滚走的（用户或程序一滚，位置就不再等于它）。就地重按，
+      // 否则这次事件被调用方读成「离开了底部」，跟随被误解除
+      if (stickRef.current && el.scrollTop === lastPinTop.current && el.scrollTop + el.clientHeight < el.scrollHeight) {
+        pinToBottom();
+      }
       props.onScroll?.({
         offset: { x: el.scrollLeft, y: el.scrollTop },
         size: { width: el.clientWidth, height: el.clientHeight },
@@ -430,7 +504,7 @@ export function List<T>(props: ListProps<T>) {
       });
       reflow();
     },
-    [props.onScroll, reflow],
+    [props.onScroll, reflow, pinToBottom],
   );
 
   const range = rangeRef.current;
@@ -444,7 +518,17 @@ export function List<T>(props: ListProps<T>) {
       data-testid={props.testID}
       data-scroll-more={props.fadeSurface !== undefined ? more : undefined}
       className={props.class}
-      style={{ ...{ display: "flex", flexDirection: "column", overflowY: "auto", flexShrink: 0 }, ...expandStyle(props.style) }}
+      style={{
+        display: "flex",
+        flexDirection: "column",
+        overflowY: "auto",
+        flexShrink: 0,
+        // 钉底期间关掉浏览器的滚动锚定：行重排时它会把位置补偿回旧锚点，
+        // 与钉底互相拉扯（表现为跟流途中掉离底部）。不钉时交还，读历史时
+        // 上方行的实测变化由它兜住
+        overflowAnchor: stick ? "none" : undefined,
+        ...props.style,
+      }}
       onScroll={onScroll}
     >
       {props.fadeSurface !== undefined && (more === "top" || more === "both") ? (
@@ -452,7 +536,7 @@ export function List<T>(props: ListProps<T>) {
       ) : null}
       <div
         className={props.contentClass}
-        style={{ ...expandStyle(props.contentStyle), display: "flex", flexDirection: "column", flex: 1 }}
+        style={{ display: "flex", flexDirection: "column", flex: 1, ...props.contentStyle }}
       >
         {count === 0 && props.empty !== undefined ? (
           props.empty
@@ -479,7 +563,7 @@ export function List<T>(props: ListProps<T>) {
                 })}
               </div>
             ) : null}
-            {props.footer ? <Slot>{props.footer}</Slot> : null}
+            {props.footer ? <Slot ref={footerRef}>{props.footer}</Slot> : null}
           </>
         )}
       </div>

@@ -1,0 +1,409 @@
+/*
+ * pi-app v2 设计系统。
+ *
+ * pi-app 豁免于全应用的视觉统一（见 docs/design-language.md 的豁免口径），令牌在此
+ * 自给自足。字体与排版参照 v0（Vercel）的方案：
+ *
+ * - 字体：Geist Sans（正文与标题）+ Geist Mono（代码、工具输出、输入框、度量数字），
+ *   可变字重 100–900，带真斜体，npm 包 @fontsource-variable。只取 latin 与 latin-ext
+ *   两个字区——产物嵌 qrc，按字区按需下载没有意义，其余字区无人消费。
+ * - 字重：400 正文、500 强调、600 标题、450 用于大号展示标题；不用 300。
+ * - 渲染：抗锯齿、不做合成粗斜（可变轴上真字重真斜体都有）、必需连字开。
+ * - 主题：<html data-theme="dark"> 由桥的 dark 属性驱动，不读 prefers-color-scheme。
+ */
+
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+
+/* Streamdown 及其插件的类名写在各自 dist 的 JS 里，Tailwind 要显式扫描才会生成 */
+@source "../../node_modules/streamdown/dist/*.js";
+@source "../../node_modules/@streamdown/math/dist/*.js";
+@source "../../node_modules/@streamdown/cjk/dist/*.js";
+
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
+
+@font-face {
+  font-family: "Geist Variable";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 900;
+  src: url("@fontsource-variable/geist/files/geist-latin-wght-normal.woff2") format("woff2-variations");
+}
+@font-face {
+  font-family: "Geist Variable";
+  font-style: italic;
+  font-display: swap;
+  font-weight: 100 900;
+  src: url("@fontsource-variable/geist/files/geist-latin-wght-italic.woff2") format("woff2-variations");
+}
+@font-face {
+  font-family: "Geist Variable";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 900;
+  src: url("@fontsource-variable/geist/files/geist-latin-ext-wght-normal.woff2") format("woff2-variations");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304,
+    U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0,
+    U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+@font-face {
+  font-family: "Geist Variable";
+  font-style: italic;
+  font-display: swap;
+  font-weight: 100 900;
+  src: url("@fontsource-variable/geist/files/geist-latin-ext-wght-italic.woff2") format("woff2-variations");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304,
+    U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0,
+    U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+@font-face {
+  font-family: "Geist Mono Variable";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 900;
+  src: url("@fontsource-variable/geist-mono/files/geist-mono-latin-wght-normal.woff2") format("woff2-variations");
+}
+@font-face {
+  font-family: "Geist Mono Variable";
+  font-style: italic;
+  font-display: swap;
+  font-weight: 100 900;
+  src: url("@fontsource-variable/geist-mono/files/geist-mono-latin-wght-italic.woff2") format("woff2-variations");
+}
+@font-face {
+  font-family: "Geist Mono Variable";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 900;
+  src: url("@fontsource-variable/geist-mono/files/geist-mono-latin-ext-wght-normal.woff2") format("woff2-variations");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304,
+    U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0,
+    U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+@font-face {
+  font-family: "Geist Mono Variable";
+  font-style: italic;
+  font-display: swap;
+  font-weight: 100 900;
+  src: url("@fontsource-variable/geist-mono/files/geist-mono-latin-ext-wght-italic.woff2") format("woff2-variations");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304,
+    U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0,
+    U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+
+/*
+ * 中文字体回退。Geist 没有汉字，中文落到各平台的系统字体；它们的行盒度量各不相同
+ * （Windows 的 Microsoft YaHei 尤其偏高），这里把行盒对齐到 Geist 的度量
+ * （ascent 94.56% / descent 27.76%，与 v0 给 Geist 回退字体用的校正值同源），
+ * 中英混排时行高不被系统字体撑开、基线不漂。
+ */
+@font-face {
+  font-family: "Steer CJK Fallback";
+  src: local("PingFang SC"), local("Hiragino Sans GB"), local("Microsoft YaHei"),
+    local("Noto Sans CJK SC"), local("Noto Sans SC"), local("Source Han Sans SC");
+  ascent-override: 94.56%;
+  descent-override: 27.76%;
+  line-gap-override: 0%;
+}
+
+@theme inline {
+  --font-sans: "Geist Variable", "Steer CJK Fallback", ui-sans-serif, system-ui, -apple-system,
+    "Segoe UI", sans-serif, "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol",
+    "Noto Color Emoji";
+  --font-heading: var(--font-sans);
+  --font-mono: "Geist Mono Variable", "Steer CJK Fallback", ui-monospace, SFMono-Regular,
+    Menlo, Consolas, monospace;
+
+  /* 微标签档：11px/16px 与 10px/14px，补在 Tailwind 默认刻度之下 */
+  --text-2xs: 0.6875rem;
+  --text-2xs--line-height: 1rem;
+  --text-3xs: 0.625rem;
+  --text-3xs--line-height: 0.875rem;
+
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-success: var(--success);
+  --color-success-foreground: var(--success-foreground);
+  --color-warning: var(--warning);
+  --color-warning-foreground: var(--warning-foreground);
+  --color-info: var(--info);
+  --color-info-foreground: var(--info-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-sidebar: var(--sidebar);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-raised: var(--raised);
+  --color-inset: var(--inset);
+  --color-line: var(--line);
+  --color-hover: var(--hover);
+  --color-faint: var(--faint);
+  --color-brand: var(--brand);
+  --color-code: var(--code);
+
+  /* 像素猫鼬的墨色（加载页精灵的数据色，值照 v1 theme/theme.css 浅深两套） */
+  --color-meerkat-outline: var(--meerkat-outline);
+  --color-meerkat-body: var(--meerkat-body);
+  --color-meerkat-belly: var(--meerkat-belly);
+  --color-meerkat-eye: var(--meerkat-eye);
+  --color-meerkat-tail: var(--meerkat-tail);
+
+  --radius-xs: 0.25rem;
+  --radius-sm: calc(var(--radius) * 0.6);
+  --radius-md: calc(var(--radius) * 0.8);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) * 1.2);
+  --radius-2xl: calc(var(--radius) * 1.4);
+  --radius-3xl: calc(var(--radius) * 1.8);
+  --radius-4xl: calc(var(--radius) * 2.2);
+}
+
+:root {
+  color-scheme: light;
+  --radius: 0.625rem;
+
+  --background: #ffffff;
+  --foreground: #000000;
+  --card: #ffffff;
+  --card-foreground: var(--foreground);
+  --popover: #ffffff;
+  --popover-foreground: var(--foreground);
+  --primary: #6d5ae0;
+  --primary-foreground: #ffffff;
+  --secondary: var(--raised);
+  --secondary-foreground: var(--foreground);
+  --muted: #f2f2f4;
+  --muted-foreground: #66666b;
+  --accent: #f1eefc;
+  --accent-foreground: #1d1d1f;
+  --destructive: #d93848;
+  --destructive-foreground: #ffffff;
+  --success: #1a8f5f;
+  --success-foreground: #ffffff;
+  --warning: #b26a00;
+  --warning-foreground: #ffffff;
+  --info: #3d63d1;
+  --info-foreground: #ffffff;
+  --border: #dedee3;
+  --input: #d7d7dc;
+  --ring: #b8b0e8;
+  --sidebar: #f4f4f6;
+  --sidebar-foreground: #000000;
+  --inset: #f7f7f9;
+  --raised: #f6f6f8;
+  --line: #e4e4e8;
+  --hover: #f0f0f3;
+  --faint: #8b8b91;
+  --brand: #6d5ae0;
+  --brand-tint: rgba(109, 90, 224, 0.12);
+  --code: #41424a;
+  --meerkat-outline: #4a3626;
+  --meerkat-body: #c89b6d;
+  --meerkat-belly: #e6c79c;
+  --meerkat-eye: #3b2a20;
+  --meerkat-tail: #5a4532;
+  --scrim: rgba(17, 17, 20, 0.38);
+  --shadow: rgba(20, 18, 40, 0.08);
+  --shadow-strong: rgba(20, 18, 40, 0.14);
+  --shadow-inset: rgba(20, 18, 40, 0.06);
+  /* Agent 身份色的明度主题档（agent-colors.ts 的 hsl() 引用它；浅底要压暗、
+     深底要提亮）。改值前先跑 agent-colors 的对比度门禁测试。 */
+  --agent-fg-l: 42%;
+}
+
+[data-theme="dark"] {
+  color-scheme: dark;
+  --background: #131316;
+  --foreground: #e8e8ea;
+  --card: #1b1b1f;
+  --card-foreground: var(--foreground);
+  --popover: #1e1e23;
+  --popover-foreground: var(--foreground);
+  --primary: #8b7cf6;
+  --primary-foreground: #14121c;
+  --secondary: var(--raised);
+  --secondary-foreground: var(--foreground);
+  --muted: #232327;
+  --muted-foreground: #a0a0a8;
+  --accent: #2a2340;
+  --accent-foreground: #f2f1f7;
+  --destructive: #ff6170;
+  --destructive-foreground: #14121c;
+  --success: #45d49a;
+  --success-foreground: #0b1f17;
+  --warning: #ffb547;
+  --warning-foreground: #1f1503;
+  --info: #7ea8ff;
+  --info-foreground: #14121c;
+  --border: #2d2d33;
+  --input: #34343a;
+  --ring: #6e6e78;
+  --sidebar: #17171b;
+  --sidebar-foreground: var(--foreground);
+  --inset: #101013;
+  --raised: #202024;
+  --line: #26262b;
+  --hover: #202025;
+  --faint: #6f6f78;
+  --brand: #8b7cf6;
+  --brand-tint: rgba(139, 124, 246, 0.16);
+  --code: #d9dde3;
+  --meerkat-outline: #8a6c4a;
+  --meerkat-body: #c89b6d;
+  --meerkat-belly: #e6c79c;
+  --meerkat-eye: #2b1f18;
+  --meerkat-tail: #8a6c4a;
+  --scrim: rgba(0, 0, 0, 0.55);
+  --shadow: rgba(0, 0, 0, 0.4);
+  --shadow-strong: rgba(0, 0, 0, 0.55);
+  --shadow-inset: rgba(0, 0, 0, 0.35);
+  --agent-fg-l: 68%;
+}
+
+/*
+ * Geist 标题刻度（移植 v0 的 text-heading-N，取会话页用得到的四档）。
+ * 一律 Geist Sans、semibold；字距随字号分两段：20px 及以下 -0.02em，24px 起 -0.04em。
+ */
+@utility text-heading-14 {
+  font-family: var(--font-heading);
+  font-weight: var(--font-weight-semibold);
+  font-size: 0.875rem;
+  line-height: 1.25rem;
+  letter-spacing: -0.02em;
+}
+@utility text-heading-16 {
+  font-family: var(--font-heading);
+  font-weight: var(--font-weight-semibold);
+  font-size: 1rem;
+  line-height: 1.5rem;
+  letter-spacing: -0.02em;
+}
+@utility text-heading-20 {
+  font-family: var(--font-heading);
+  font-weight: var(--font-weight-semibold);
+  font-size: 1.25rem;
+  line-height: 1.625rem;
+  letter-spacing: -0.02em;
+}
+@utility text-heading-24 {
+  font-family: var(--font-heading);
+  font-weight: var(--font-weight-semibold);
+  font-size: 1.5rem;
+  line-height: 2rem;
+  letter-spacing: -0.04em;
+}
+
+/* 暂存入列回执的闪光：新行底色从 brand 淡色一闪淡出（消费侧配 motion-reduce:animate-none） */
+@keyframes staging-flash {
+  from {
+    background-color: var(--brand-tint);
+  }
+  to {
+    background-color: transparent;
+  }
+}
+@utility animate-staging-flash {
+  animation: staging-flash 600ms ease-out;
+}
+
+/* 进行中的微光：文字上一道亮带缓缓扫过（trace 的运行态标题、dispatch 卡的
+ * 「正在…」动词）。背景渐变裁进文字：底色用主题档的 muted-foreground、亮带用
+ * foreground（不能用 currentColor——工具类自己把 color 置成透明供 background-clip
+ * 用，currentColor 会取到那个 transparent，整条渐变跟着透明、文字消失）。
+ * 消费侧配 motion-reduce:shimmer-none 退位为静态文字。 */
+@keyframes shimmer {
+  /* 100% → 0%（背景图 200% 宽）：图恒全覆盖元素，只有亮带单向扫过——
+   * 位置越出 [0,100%] 会让 no-repeat 的图滑出元素，文字（color: transparent）
+   * 就整段消失 */
+  from {
+    background-position: 100% 0;
+  }
+  to {
+    background-position: 0% 0;
+  }
+}
+@utility shimmer {
+  padding-bottom: 1px;
+  background-image: linear-gradient(90deg, var(--shimmer-base, var(--muted-foreground)) 42%, var(--shimmer-hi, var(--foreground)) 50%, var(--shimmer-base, var(--muted-foreground)) 58%);
+  background-size: 200% 100%;
+  background-repeat: no-repeat;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: shimmer 2.4s linear infinite;
+}
+@utility shimmer-none {
+  animation: none;
+  background-image: none;
+  color: inherit;
+}
+
+/* 呼吸（进行中的狐獴：计划节名册与 dispatch 卡）：不透明度 1 ⇄ 0.5 缓入缓出。
+ * 曲线与 Tailwind 自带的 pulse 相同，但不借那个名字——Tailwind 的 @keyframes pulse
+ * 只在 animate-pulse 工具类被用到时才随主题变量输出，内联 animation 里写的名字
+ * 不在它的扫描面里：写 `pulse` 等于隐性依赖别的文件恰好用了 animate-pulse，那些
+ * 用法删光时呼吸静默失效；再声明一份同名的 pulse 则是两份规则抢名字（连带改掉
+ * animate-pulse 的曲线）。所以自声明一个不撞名的 breathe，无条件输出。消费侧用
+ * 内联 animation 给时长与缓动（1600ms ease-in-out），reduce-motion 由 ui/motion.ts
+ * 的信号在 JS 侧关停。引用与声明的一致由 styles/chrome.test.ts 钉住。 */
+@keyframes breathe {
+  50% {
+    opacity: 0.5;
+  }
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  html {
+    @apply font-sans;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+    /* 可变轴上真字重、真斜体都有，不做合成粗斜 */
+    font-synthesis: none;
+    /* 必需连字开、上下文替代关（v0 的全局设置）。v0 另开的 Geist ss11 样式替代组
+       在 fontsource 的 Geist 上是空操作——叠字对照实测 ss00–ss20 对拉丁字形均无
+       可见差异（同一方法下 tnum / frac 能看出差异），不引入 */
+    font-feature-settings: "rlig" 1, "calt" 0;
+  }
+  body {
+    @apply bg-background text-foreground text-sm leading-5;
+  }
+  button:not(:disabled),
+  [role="button"]:not(:disabled) {
+    cursor: pointer;
+  }
+}
+
+/* 滚动条一律不画（User 原话：「我讨厌滚动条」）：滚动能力完整保留，只停绘制。
+   规则必须留在 @layer 之外——未分层的作者样式在级联里压过一切 layer（含
+   Tailwind 的 utilities）与第三方样式表里未分层的滚动条规则；写进 base 层，
+   任何一处未分层的 ::-webkit-scrollbar 都能把它顶掉。契约由 chrome.test.ts 钉住 */
+*,
+*::before,
+*::after {
+  scrollbar-width: none;
+}
+
+*::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
+}

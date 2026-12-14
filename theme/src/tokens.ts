@@ -1,12 +1,14 @@
 /**
- * Single source of truth for the Zu design language (all surfaces).
+ * Single source of truth for the Zu design language (QML shell + codespace-app).
  *
  * Two checked-in artifacts are generated from this table:
  *   - theme/theme.css  (:root light + [data-theme="dark"] overrides)
  *   - Steer/Theme.qml  (QML singleton, same semantics)
  * Regenerate with `bun run gen:design`; alignment tests pin the artifacts
- * byte-for-byte and pin the CSS values verbatim against the legacy
- * pi-app/src/ui/theme.css token block until that file is retired.
+ * byte-for-byte.
+ *
+ * pi-app is exempt: its session page carries its own design system
+ * (docs/pi-app-v2-design.md) and declares its tokens locally.
  *
  * Notation contract: CSS values stay literal (var()/color-mix()/rgba()
  * references resolve at the use site, so dark overrides propagate through
@@ -225,13 +227,6 @@ export const sections: readonly Section[] = [
       { css: "text-ui-lg", light: "14px", qml: "uiLg", qmlType: "int", qmlLight: "14" },
       { css: "text-reading-base", light: "15px", qml: "readingBase", qmlType: "int", qmlLight: "15" },
       { css: "text-reading-lg", light: "16px", qml: "readingLg", qmlType: "int", qmlLight: "16" },
-      // pi-app sheet 半档（用户拍板恢复 pi-app 自身密度；QML 壳暂不消费）。
-      { css: "text-ui-2xs-half", light: "10.5px" },
-      { css: "text-ui-xs-half", light: "11.5px" },
-      { css: "text-ui-sm-half", light: "12.5px" },
-      // pi-app sheet md 标题一（entry-row heading1，恢复 17px/22px）。
-      { css: "text-md-h1", light: "17px" },
-      { css: "font-weight-light", light: "300", comment: "pi-app sheet 正文基调（thinking/md light 300）" },
       { css: "font-weight-regular", light: "400", qml: "weightRegular", qmlType: "int" },
       { css: "font-weight-medium", light: "500", qml: "weightMedium", qmlType: "int" },
       { css: "font-weight-semibold", light: "600", qml: "weightSemibold", qmlType: "int" },

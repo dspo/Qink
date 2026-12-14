@@ -44,7 +44,10 @@ selftest:
 # 终端两组（7/8）与代码空间、子代理只读页签、设置窗、capabilities 组是纯 headless 生命周期组，
 # 恒以 offscreen 前缀跑（断言在模型/桥层，不需要真实屏幕）；其余组合
 # 会显示真实的窗口。不想让它弹出来（比如正在用这台机器），前面加
-# QT_QPA_PLATFORM=offscreen：不显示窗口，其余照常。
+# QT_QPA_PLATFORM=offscreen：不显示窗口，其余照常（CI macOS 腿即此跑法）。
+# 真窗跑法要求窗口真的上屏：开在看不见的 Space、被全屏应用盖住时窗口不
+# expose，页面视口是 0×0 且不出帧，SC 组会成片失败——SC 日志开头的
+# [SC 环境] 行里 exposed 必须为 true，否则这次跑法不算数。
 # 另有 STEER_SELFTEST_SHOT_DIR=<目录>：在切页签的瞬间抓帧序存进该目录
 # （QQuickWindow::grabWindow 读回渲染帧，offscreen 下也能用），用来目检
 # sheet 滑动中间态与页签条几何，不需要真实屏幕。

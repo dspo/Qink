@@ -1,6 +1,9 @@
 # Steer 设计语言（Zu）统一规范
 
-全端（QML 壳 + pi-app + codespace-app）视觉的唯一规范。token 与图标的**唯一声明点**是
+QML 壳与 codespace-app 视觉的唯一规范。**pi-app 豁免**（用户拍板）：会话页自成一套
+设计系统（[pi-app-v2-design.md](pi-app-v2-design.md)），令牌、字体、图标都在 pi-app
+内声明，不取 `@steer/theme` 与 `@steer/icons`，也不在 `design-lint` 的扫描范围内。
+token 与图标的**唯一声明点**是
 `@steer/theme`（`theme/src/tokens.ts`）与 `@steer/icons`（`icons/src/registry.ts`）；
 `Steer/Theme.qml`、`Steer/Glyph.qml`、`theme/theme.css`、React `Glyph` 均为生成产物
 （`bun run gen:design`），alignment 测试逐字节钉死。**手改生成产物 = 破红线**。
@@ -29,14 +32,12 @@ primitives（tokens.ts 内原始值，唯一允许 hex 处）
   → domain（git-*/diff-*、meerkat-*、sheetsQuad*、graph-lane*、file-icon 品牌色、agent 色相）
 ```
 
-- 字阶：`ui-2xs 10 / ui-xs 11 / ui-sm 12 / ui-base 13 / ui-lg 14 / reading-base 15 / reading-lg 16`，
-  另有 pi-app sheet 半档（css-only，QML 暂不消费）：`ui-2xs-half 10.5 / ui-xs-half 11.5 / ui-sm-half 12.5`、
-  `md-h1 17`；字重 `light 300（仅 pi-app sheet） / regular 400 / medium 500 / semibold 600`
-  （KaTeX 粗体 700 是排版参数，例外保留）。
+- 字阶：`ui-2xs 10 / ui-xs 11 / ui-sm 12 / ui-base 13 / ui-lg 14 / reading-base 15 / reading-lg 16`；
+  字重 `regular 400 / medium 500 / semibold 600`（KaTeX 粗体 700 是排版参数，例外保留）。
   字阶映射规则：同值直取，其余最近档、tie 取小；9/10 → ui-2xs；chrome 标题 15/16 → ui-lg。
 - 决策记录（归档裁决）：chrome 标题 15/16 → uiLg(14) 共七处——ConfirmDialog、TerminationDialog、
   ProjectDialog、PlaceholderSheet、RestoreGateSheet、TerminalSheet（GPU 提示）、AboutContent。
-  阅读语域只锁转录/markdown 正文（reading-base 15 起；pi-app sheet 转录语域按 §5 分叉取 ui-base 13/18px/light 300），
+  阅读语域只锁转录/markdown 正文（reading-base 15 起），
   对话框/页签/关于页标题属 chrome，紧凑档收口，不为标题单独开字阶。
 - 间距十档：`2/4/6/8/10/12/16/24/32/48`。映射规则：同值直取，其余最近档、tie 取小；
   像素调谐几何（页签药丸/轨道、分隔柄、红绿灯避让等）保留字面量并注 `tuned`。
@@ -48,7 +49,8 @@ primitives（tokens.ts 内原始值，唯一允许 hex 处）
 ## 3. 图标
 
 注册表按**语义名**键控，一名一形；20 盒 stroke 1.5 圆头圆角为基准语音（24 盒条目按盒换算 stroke）。
-正典裁决（用户拍板）：pi-app 系取 chat/terminal/branch/search/folder/file/copy；QML 系取
+正典裁决（用户拍板）：pi-app 系取 chat/terminal/branch/search/folder/file/copy（v1 期的
+消费面；pi-app v2 改用 lucide-react，见 §5）；QML 系取
 close/code/tree/alert/stop/globe/reload/commit/archive/more/sidebar/sort/caret-*/chevron-*/pulse/pi/check/plus/minus；
 **gear 取 lucide settings（ISC，台账见 icons/README.md）**；diff 保持 QML 加减线。
 字符图标（✓✕×↑↓▸○⊘↻⋯⇄←●✎⌕◐）全退役换注册字形（◐ → circle-half：圆描边 + 左半圆填充）；
@@ -71,7 +73,10 @@ codespace 文件型形状区分度由 braces/text/hash/markup/sliders/image 恢�
 ## 5. 字体与可达性
 
 - UI 全端 Geist（OFL 随包）；等宽统一 JetBrains Mono（OFL，终端已随包）——资产单源收口见交付清理。
-- **分叉（用户拍板）**：pi-app sheet 等宽恢复 Geist Mono（可变 woff2，`theme/assets/fonts/geist-mono/`），正文/思考基调恢复 sheet 密度（ui-base 13px/18px、light 300，含 sheet 半档 10.5/11.5/12.5 与 md-h1 17）；codespace 与 QML 壳维持 JetBrains Mono 与阅读语域 15/400/1.6。落地方式：等宽经 `ui/theme.css` 的 `:root` 覆盖 `--sheet-font-mono`（不改共享 token 值）；密度档以**新增 css-only token** 进 `@steer/theme`（仅追加、不改既有令牌，QML 侧暂不消费，alignment 测试照常钉字节）——不用同名覆盖（`--accent 别名遮蔽`教训）。共用组件面（@steer/ui dropdown 等）保持统一档，不随 pi-app 分叉。
+- **pi-app 豁免（用户拍板）**：会话页按 [pi-app-v2-design.md](pi-app-v2-design.md) 自成一套——
+  Geist Sans / Geist Mono（可变字重、真斜体，npm 包 `@fontsource-variable`）、自己的字阶与
+  密度、lucide 图标。既有的 sheet 半档与 `light 300` 令牌随之从 `@steer/theme` 退役；
+  QML 壳、codespace 与原生终端维持 JetBrains Mono 与阅读语域 15/400/1.6。
 - 焦点环全端 `2px primary + offset 2`（WCAG ≥3:1；浅色 ring 淡紫对比不足，退役为焦点色）。
   豁免口径：输入类控件（TextField/ComboBox/SpinBox 等）焦点指示 = 1px border 色交换（primary），
   外环会与原 border 叠双框，鼠标点击出焦点指示是惯例；按钮/菜单类 = 2px primary 外环 offset 2
@@ -87,7 +92,8 @@ codespace 文件型形状区分度由 braces/text/hash/markup/sliders/image 恢�
 ## 6. 护栏
 
 - `script/design-lint.sh`：QML 裸 hex / 图标 Unicode / web 任意字号 / web 裸 hex 计数门禁
-  （白名单：TitleBar 红绿灯系统惯例色、codespace graph-lane domain 声明、file-icon 品牌色、测试文件）。
+  （web 各项只扫 codespace-app，pi-app 豁免；白名单：TitleBar 红绿灯系统惯例色、
+  codespace graph-lane domain 声明、file-icon 品牌色、测试文件）。
 - `script/theme-token-sync.test.mjs`：QML ↔ theme.css 语义色逐值同步。
 - `theme/test/alignment.test.ts`、`icons/test/alignment.test.ts`：生成产物重跑幂等钉死。
 - `icons/test/path.test.ts`：SVG d → Canvas transpiler（arc→bezier 误差 <0.05）。
@@ -95,6 +101,7 @@ codespace 文件型形状区分度由 braces/text/hash/markup/sliders/image 恢�
 ## 7. 消费面结构
 
 - QML：`Theme.*` / `Glyph`；设置页宿主统一渲染契约（subapp-framework §6.4）。
-- web：`@import "@steer/theme/theme.css"`；pi-app 保留 @font-face/@layer base/@theme inline 门面；
-  codespace 别名层保持 BEM 消费不断（`--muted` 语义修正为文字色）。
-- 共享组件：`@steer/ui`（dialog/dropdown/popover/toast/按钮规格），pi-app 与 codespace 同消费。
+- web（codespace-app）：`@import "@steer/theme/theme.css"`，别名层保持 BEM 消费不断
+  （`--muted` 语义修正为文字色）。
+- 共享组件：`@steer/ui`（dialog/dropdown/popover/toast/按钮规格），codespace 消费；
+  pi-app 用自己的 shadcn/ui 组件层。
