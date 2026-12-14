@@ -32,7 +32,7 @@ import { focusSession } from "@/bridge/shell";
 import { Button } from "@/components/ui/button";
 import { showToast, ToastHost } from "@/components/ui/toast";
 import { cn } from "cn";
-import { EntryRow, Caret, finalReplyId } from "@/session/transcript/entry-row";
+import { EntryRow, Caret, turnFinalReplyIds } from "@/session/transcript/entry-row";
 import { MessageRail } from "@/session/rail/message-rail";
 import { SelectionCommentLayer } from "@/session/selection/layer";
 import { AskCard } from "@/session/elicitation/ask-card";
@@ -256,8 +256,9 @@ export function Conversation(props: { id: string }) {
               entry={entry}
               streaming={() => streaming() && index() === entries().length - 1 && entry().kind === "assistant"}
               isLast={() => index() === entries().length - 1}
-              // 复制钮只给最终回复；中间文字要拷贝就直接选中
-              copyable={() => entry().id === finalReplyId(entries())}
+              // 复制钮只给每一轮的轮末回复：中间文字要拷贝就直接选中，进行中的
+              // 一轮等结束才给
+              copyable={() => turnFinalReplyIds(entries(), streaming()).has(entry().id)}
             />
           )}
         </List>

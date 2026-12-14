@@ -280,7 +280,7 @@ C++ 自检的 SC 组（`src/selftest_pi.cpp`）与移植过来的组件测试靠
 |---|---|
 | 页面壳 | `session-page`（页面根）、`session-pane`（对话面容器）、`transcript`（转录区）、`session-transcript`（转录滚动容器）、`composer`（停靠区根）、`session-composer`（输入道）、`session-back-to-bottom`、`session-image-drop`、`session-readonly-footer`、`session-interrupted`、`session-compacting` |
 | 加载与失败 | `session-loading`、`boot-checklist`、`boot-phase-{starting,models,context,skills,subagents,tools,mcps,extensions}`、`bridge-error`、`bridge-retry`、`session-error`、`session-retry` |
-| 转录行 | `entry-${kind}`（行根；kind 为 user / assistant / tool / note / subagent / model）、`assistant-markdown`、`streaming-caret`、`entry-capped`、`entry-show-all`、`entry-error`、`entry-copy`（只在最终回复上）、`model-separator`、`session-note`、`note-compaction-label`、`subagent-source` |
+| 转录行 | `entry-${kind}`（行根；kind 为 user / assistant / tool / note / subagent / model）、`assistant-markdown`、`streaming-caret`、`entry-capped`、`entry-show-all`、`entry-error`、`entry-copy`（只在轮末回复上：每一轮最后一条有字的助手文字、且其后没有工具调用；进行中的一轮不设）、`model-separator`、`session-note`、`note-compaction-label`、`subagent-source` |
 | user 气泡 | `user-skill-tag`、`user-skill-toggle`、`user-skill-body`、`user-images`、`user-image-${i}`、`user-quotes`、`user-quote-${n}`、`user-quotes-title`、`banner-clamp`、`banner-clamp-box`、`banner-clamp-chip`、`banner-clamp-fade` |
 | 工具行 | `tool-call`、`tool-card`、`tool-body`、`tool-command`、`tool-params`、`tool-diff`、`tool-diff-summary`、`tool-output`、`tool-full-output`、`tool-full-output-path`、`tool-exit`、`tool-duration`、`tool-total-lines`、`tool-open-file`、`tool-running`、`tool-footer`、`tool-preview`、`tool-error`、`tool-fallback` |
 | 思考泳道 | `thinking`、`thinking-toggle-${entryId}`、`thinking-body` |

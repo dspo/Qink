@@ -8,7 +8,7 @@
  * 行的种类是每次渲染现取的响应式分支，绝不在组件体里对种类做一次性快照。
  * `streaming` 标记本轮还在写的尾行；`isLast` 标记它是转录的最后一行
  * （ask 结果卡据此默认展开、之后自动折叠——trace 任务的消费面）；`copyable`
- * 标记它是最终回复（复制钮的唯一去处，见 finalReplyId）。
+ * 标记它是轮末回复（复制钮的唯一去处，见 turnFinalReplyIds）。
  */
 import type { ReactNode } from "react";
 import { useReactive } from "@/ui/reactive";
@@ -20,22 +20,51 @@ import { ToolBlock } from "@/session/trace/tool-row";
 import { UserBanner } from "./user-bubble";
 
 /**
- * 最终回复：转录里最后一条有字的助手文字。复制钮只给它——一轮里夹在工具
- * 调用之间的中间文字不设复制钮，要拷贝就直接选中。按行数组记结果：
- * transcriptRows 对同一份转录状态返回同一个数组，不必每行重扫。
+ * 轮末回复：每一轮里最后一条有字的助手文字，且它后面到下一轮开始之前没有
+ * 工具调用。复制钮只给它——一轮里夹在工具调用之间的中间文字不设复制钮，
+ * 要拷贝就直接选中。一轮从 user / subagent 条目开始；note、model 不打断一轮，
+ * 也不算工具调用。
+ *
+ * 流式中排队的用户消息（带 `queued` 的 user 条目）不算一轮的开始：本轮后续
+ * 的产出仍排在它前面，它被后端认领、标记消失后才成为轮的边界。
+ *
+ * 已经结束的轮（后面出现了新的一轮）照此判定。转录末尾所在的这一轮还在
+ * 进行时（`streaming`）不判：它最后一条有字的文字后面可能还会跟上工具调用，
+ * 那它就是中间消息——等这一轮结束（`streaming` 为假）才给，保证复制钮不会
+ * 先出现在中间消息上再消失。以工具调用收尾的一轮没有轮末回复，谁都不给。
+ *
+ * 按行数组记结果：transcriptRows 对同一份转录状态返回同一个数组，不必每行
+ * 重扫；键同时看行数组身份与 `streaming`（同一份行数组在两个值下各记一份）。
  */
-const finalReplyCache = new WeakMap<Entry[], string | null>();
+const turnFinalCache = new WeakMap<Entry[], [ReadonlySet<string> | undefined, ReadonlySet<string> | undefined]>();
 
-export function finalReplyId(entries: Entry[]): string | undefined {
-  const cached = finalReplyCache.get(entries);
-  if (cached !== undefined) return cached ?? undefined;
-  let found: string | null = null;
-  for (let index = entries.length - 1; index >= 0 && found === null; index -= 1) {
-    const entry = entries[index]!;
-    if (entry.kind === "assistant" && entry.text) found = entry.id;
+export function turnFinalReplyIds(entries: Entry[], streaming: boolean): ReadonlySet<string> {
+  const slot = streaming ? 1 : 0;
+  const cached = turnFinalCache.get(entries)?.[slot];
+  if (cached) return cached;
+  const ids = new Set<string>();
+  // 正向扫：pending 是本轮目前最后一条有字的助手行，且它之后还没有出现工具
+  // 调用——工具调用一来它就成了中间消息（清空），后面再来一条有字的文字就由
+  // 新的顶替（前一条也是中间消息）
+  let pending: string | undefined;
+  for (const entry of entries) {
+    if (entry.kind === "subagent" || (entry.kind === "user" && !entry.queued)) {
+      // 一轮从这里开始：上一轮到此结束，它的轮末回复定下来（排队中的用户
+      // 消息不算，本轮还在它前面继续产出）
+      if (pending !== undefined) ids.add(pending);
+      pending = undefined;
+    } else if (entry.kind === "tool") {
+      pending = undefined;
+    } else if (entry.kind === "assistant" && entry.text) {
+      pending = entry.id;
+    }
   }
-  finalReplyCache.set(entries, found);
-  return found ?? undefined;
+  // 末尾这一轮：进行中就不判
+  if (pending !== undefined && !streaming) ids.add(pending);
+  const pair = turnFinalCache.get(entries) ?? [undefined, undefined];
+  pair[slot] = ids;
+  turnFinalCache.set(entries, pair);
+  return ids;
 }
 
 /** 流式回复的光标：内联在末块之后（Markdown 的 streamingCaret）、或独立
@@ -55,7 +84,7 @@ export function EntryRow(props: {
   entry: () => Entry;
   streaming: () => boolean;
   isLast: () => boolean;
-  /** 这一行是不是最终回复：是才给复制钮 */
+  /** 这一行是不是轮末回复：是才给复制钮 */
   copyable?: () => boolean;
 }): ReactNode {
   useReactive();

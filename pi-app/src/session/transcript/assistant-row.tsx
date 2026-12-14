@@ -1,15 +1,16 @@
 /**
  * 一条助手回复：折叠起来的思考（ThinkingBlock，trace 任务）、Markdown 正文、
- * 超长截断的展开、错误行、最终回复 settle 后的复制钮。
+ * 超长截断的展开、错误行、轮末回复 settle 后的复制钮。
  *
  * 本线的增补（坑清单 docs/pi-harness-pitfalls.md §2「超大会话内容」，Pi 上游
  * #12416 的先例）：单条助手文本超过上限时只渲染开头、给「显示全部」的展开。
  * 开合位按条目 id 活在模块表里——虚拟化列表会卸载行，行组件的 state 活不过
  * 窗口化回收（开合状态的同款约定）。
  *
- * 复制钮只给最终回复（转录里最后一条有字的回复，由装配面经 `copyable`
- * 标记）：一轮里夹在工具调用之间的中间文字不设，要拷贝就直接选中。它常在
- * DOM 并占着位置（设计规格 §9.8），hover / focus-within 才上墨。
+ * 复制钮只给轮末回复（每一轮最后一条有字的回复、其后没有工具调用；由装配
+ * 面经 `copyable` 标记，判定见 turnFinalReplyIds）：一轮里夹在工具调用之间的
+ * 中间文字不设，要拷贝就直接选中。它常在 DOM 并占着位置（设计规格 §9.8），
+ * hover / focus-within 才上墨。
  */
 import type { ReactNode } from "react";
 import { signal } from "@preact/signals-core";

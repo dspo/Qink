@@ -99,7 +99,7 @@ describe("错误行", () => {
 });
 
 describe("复制钮（settle 后）", () => {
-  test("不是最终回复（copyable 为假）：中间文字 settle 后也不设复制钮", () => {
+  test("不是轮末回复（copyable 为假）：中间文字 settle 后也不设复制钮", () => {
     const settled = entry({ text: "先看一眼文件", pi: { settled: true } as AssistantEntry["pi"] });
     const page = render(<AssistantRow entry={() => settled} streaming={() => false} copyable={() => false} />);
     expect(page.getByTestId("assistant-markdown").textContent).toContain("先看一眼文件");
