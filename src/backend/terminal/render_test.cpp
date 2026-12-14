@@ -806,6 +806,90 @@ void runFrameLogicTests(GlyphAtlas *atlas, const QString &cwd)
           "PR4b：selectAll 覆盖 HELLO");
     session->clearSelection();
 
+    // ---- 双击取词的 CJK 词边界回归（#双击 address 选中半行）----
+    // 判别性用例 = 全角冒号分词、全角 ！ 分词、CJK 文件名、左/右漂并集四条
+    // （上游默认表下它们全红）；address/approve-with-comments 两条在默认表
+    // 下同样通过，价值是 ASCII 语义不回退护栏。上游默认边界是纯 ASCII——
+    // 「结论：approve-with-comments」粘成 27 列巨词，双击选词与双击拖拽的
+    // 词并集都跨半行。残余边界见 TerminalSession kWordBoundaryCodepoints
+    // 注释（本表是标点分词，非 UAX #29）
+    FixtureSession wordSel = startFixture(80, 24,
+        "printf '结论：approve-with-comments (address comments and self-merge)"
+        "\\n太好了！我们赢了。\\n报告（终稿）.md'; cat",
+        cwd);
+    check(wordSel.ok, "session CJK 取词启动");
+    if (wordSel.ok) {
+        check(waitForRowText(wordSel.session.get(),
+                  QStringLiteral("approve-with-comments")),
+              "vt 收全 CJK 取词行");
+        TerminalSession *wsSession = wordSel.session.get();
+        wsSession->setCellPixelSize(atlas->cellWidth(), atlas->cellHeight());
+        // 行位（视口顶起）：取词行 0 / 太好了行 1 / 报告行 2。列位：
+        // 结论：=0-5（宽字符双格），approve-with-comments=6-26，空格 27，
+        // '(' 28，address=29-35，comments=37-44；太好了！=0-7（！6-7），
+        // 我们=8-11；报告=0-3，（终稿）=4-11，.md=12-14
+        const int wordRow = 0;
+        wsSession->selectWordAt(31, wordRow);
+        check(wsSession->selectionText().trimmed() == QLatin1String("address"),
+              "CJK 行双击取词：address 单词（ASCII 不回退护栏，非判别用例）",
+              wsSession->selectionText());
+        wsSession->selectWordAt(0, wordRow);
+        check(wsSession->selectionText().trimmed() == QStringLiteral("结论"),
+              "CJK 行双击取词：全角冒号是边界 → 结论（判别用例）",
+              wsSession->selectionText());
+        wsSession->selectWordAt(6, wordRow);
+        check(wsSession->selectionText().trimmed()
+                  == QLatin1String("approve-with-comments"),
+              "CJK 行双击取词：连字符保持词内（ASCII 不回退护栏）",
+              wsSession->selectionText());
+        // 手势双击 + 释放前左漂 3 格（真实误触路径，判别用例）：词并集必须
+        // 止于相邻词（approve-with-comments (address），不得吞进「结论：」
+        wsSession->selectionPress(31, wordRow, 1000,
+            QPointF(31 * cw + cw / 2.0, wordRow * ch + ch / 2.0));
+        wsSession->selectionRelease(31, wordRow);
+        wsSession->selectionPress(31, wordRow, 1250,
+            QPointF(31 * cw + cw / 2.0, wordRow * ch + ch / 2.0));
+        check(wsSession->hasSelection()
+                  && wsSession->selectionText().trimmed()
+                      == QLatin1String("address"),
+              "CJK 行手势双击 = address", wsSession->selectionText());
+        wsSession->selectionDrag(26, wordRow, 1300,
+            QPointF(26 * cw + cw / 2.0, wordRow * ch + ch / 2.0), 640, 400);
+        check(wsSession->selectionText().trimmed()
+                  == QLatin1String("approve-with-comments (address"),
+              "CJK 行双击左漂：词并集止于相邻词（不吞「结论：」）",
+              wsSession->selectionText());
+        wsSession->selectionRelease(26, wordRow);
+        // 右漂对称用例（判别用例，钉并集上界）：向右漂进 comments，
+        // 并集 = address comments，不得越过空格吞进更远内容
+        wsSession->selectionPress(31, wordRow, 2000,
+            QPointF(31 * cw + cw / 2.0, wordRow * ch + ch / 2.0));
+        wsSession->selectionRelease(31, wordRow);
+        wsSession->selectionPress(31, wordRow, 2250,
+            QPointF(31 * cw + cw / 2.0, wordRow * ch + ch / 2.0));
+        wsSession->selectionDrag(38, wordRow, 2300,
+            QPointF(38 * cw + cw / 2.0, wordRow * ch + ch / 2.0), 640, 400);
+        check(wsSession->selectionText().trimmed()
+                  == QLatin1String("address comments"),
+              "CJK 行双击右漂：词并集上界 = address comments",
+              wsSession->selectionText());
+        wsSession->selectionRelease(38, wordRow);
+        // 全角句子终止符分词（判别用例，th_04PQK4）：！是边界，双击不吞
+        // 「太好了」；「我们赢了」整段取到是连续汉字无标点的既定残余边界
+        // （标点分词非 UAX #29，见 kWordBoundaryCodepoints 注释）
+        wsSession->selectWordAt(8, wordRow + 1);
+        check(wsSession->selectionText().trimmed() == QStringLiteral("我们赢了"),
+              "全角 ！ 分词：左边界生效不吞 太好了（汉字连续段整段取=残余边界）",
+              wsSession->selectionText());
+        // CJK 文件名文档性用例（th_3NGNM4）：含全角括号的文件名被（）
+        // 切开——中文分句优先于整名双击的有意取舍
+        wsSession->selectWordAt(0, wordRow + 2);
+        check(wsSession->selectionText().trimmed() == QStringLiteral("报告"),
+              "CJK 文件名取舍：报告（终稿）.md 双击 = 报告（有意取舍）",
+              wsSession->selectionText());
+        wsSession->clearSelection();
+    }
+
     // ---- PR4b：复制粘贴闭环（bracketed paste）----
     session->selectLineAt(0, 0);
     check(session->selectionText().trimmed() == QLatin1String("HELLO"),

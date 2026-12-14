@@ -216,7 +216,7 @@ ResumeThread(pi.hThread)
 | 配色（Paper 默认主题） | `ghostty_terminal_set OPT_COLOR_FOREGROUND/BACKGROUND/PALETTE` + `ghostty_color_parse` / `ghostty_color_palette_default`（铸 vt 后即设，渲染层读 render-state 自动生效） |
 | 键盘/鼠标编码 | `ghostty_key_encoder_* / ghostty_mouse_encoder_*`（`set_from_terminal` 跟随终端模式） |
 | 滚回滚动 | `ghostty_terminal_scroll_viewport` |
-| 选区 | `ghostty_terminal_select_word / line / all`、`ghostty_selection_gesture_*` |
+| 选区 | `ghostty_terminal_select_word / line / all`、`ghostty_selection_gesture_*`；取词边界显式传本仓 CJK 友好码点表（TerminalSession `kWordBoundaryCodepoints`）——上游默认边界是纯 ASCII，CJK/全角标点不分词，双击选词与双击拖拽的词并集在中文混排输出里跨半行。残余边界：本表是标点分词而非 UAX #29 词切分，无标点的纯中文长句仍整句选中、emoji 与相邻汉字粘连（有意取舍，见表注释） |
 | 粘贴 | `ghostty_terminal_paste`（bracketed paste 由 vt 处理） |
 | 尺寸应答（XTWINOPS） | `OPT_SIZE` 回调：CSI 14/16/18/19 t 与 mode 2048 的应答源（嵌入式职责，不装则查询零应答）；网格读内核当前值（DECCOLM 如实反映），像素尺寸取字形度量 |
 | DA 身份 | `OPT_DEVICE_ATTRIBUTES`：显式认领 VT520（conformance 65 + 特性 22，device_type 64）——内核应答本就是 VT4+ 级语义，身份对齐后下游等级分支（esctest2 getVTLevel、ncurses 协商）与内核行为一致 |
@@ -315,7 +315,7 @@ CJK 是核心用户群，IME 是 v1 必做项，不是 v2：
 | 布局文本 | 只有「非空且无 C0/C1 控制符」的 text 才算产了文本 | macOS ⌃C 的 text 是 `"\x03"`：不剥掉则被当成 produced，ctrl+c 在 legacy 下编成 `CSI 3;5u`（C0 形态文本也违反 vendored `set_utf8` 契约） |
 | 小键盘 | `Qt::KeypadModifier` 在场的数字/运算/回车 → `GHOSTTY_KEY_NUMPAD_*` 物理键位，丢弃布局文本 | kitty 闭环回显 `CSI 57400u`（NUMPAD_1 专属号）。macOS 方向键也带 KeypadModifier，查表落空回主区映射 |
 | 键表补齐 | F13–F25、PrintScreen / ScrollLock / Pause、AltGr → ALT_RIGHT | — |
-| 鼠标 | 左 / 中 / 右 / 前进 / 后退五个键全收；只有左键做选区，其余按键在跟踪模式下编码 | SGR 闭环：中键 `<1;…M`、右键 `<2;…M`、后退 `<128;…M`、前进 `<129;…M`（X11 编号） |
+| 鼠标 | 左 / 中 / 右 / 前进 / 后退五个键全收；只有左键做选区，其余按键在跟踪模式下编码；垂直滚轮转发给跟踪 TUI 时清选区（TUI 滚动是清屏重画，文字锚定的选区会陈旧地钉在屏位——与键盘滚动清选区同语义） | SGR 闭环：中键 `<1;…M`、右键 `<2;…M`、后退 `<128;…M`、前进 `<129;…M`（X11 编号） |
 | 滚轮 | 跟踪模式下纵向 → button 4/5、横向 → button 6/7（`MouseWheelFlow`，press+release 成对）；纵向无跟踪落本地滚回，横向无跟踪零动作 | SGR 闭环 `CSI <66;…M` / `CSI <67;…M`；无跟踪返回 false |
 | 焦点上报（mode 1004） | 有效焦点 = item 活跃焦点 **且** 宿主窗口活跃（`activeFocusChanged` 与 `QWindow::activeChanged` 两路边沿汇到 `updateFocusReporting`，按值去重）；只在终端自己开了 1004 时发 `CSI I` / `CSI O` | Qt 在窗口失活时保留 activeFocus，单查 `hasActiveFocus` 会让后台窗口里的终端抢报；对没开 1004 的 shell 命令行，CSI I/O 是纯垃圾注入 |
 | RESET（`ESC c`） | `OPT_RESET` 回调清 OSC 标题源并重发布；cwd 源保留 | terminal.h 契约：TITLE/PWD_CHANGED 不为清空补发；进度态由库前置的 REMOVE 回调落定 |

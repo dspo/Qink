@@ -14,6 +14,10 @@
 #include "TerminalItem.h"
 #include "TerminalSession.h"
 
+#include <ghostty/vt.h>
+#include <ghostty/vt/render.h>
+#include <ghostty/vt/selection.h>
+
 #include <QClipboard>
 #include <QByteArray>
 #include <QCoreApplication>
@@ -25,14 +29,17 @@
 #include <QGuiApplication>
 #include <QImage>
 #include <QKeyEvent>
+#include <QMouseEvent>
 #include <QMimeData>
 #include <QProcessEnvironment>
 #include <QStringList>
 #include <QThread>
 #include <QTimer>
 #include <QVariantMap>
+#include <QWheelEvent>
 
 #include <chrono>
+#include <string>
 #include <cstdio>
 #include <memory>
 #include <utility>
@@ -136,6 +143,60 @@ QKeyEvent cmdV(QEvent::Type type)
     return QKeyEvent(type, Qt::Key_V, Qt::ControlModifier);
 }
 #endif // Q_OS_MACOS
+
+// 渲染快照里带选区标记的首个视口行：行号 + 行文本（组 4 滚动锚定断言面；
+// scrollViewport 内部已刷 render state，直接读即可）
+struct SelectionRowView
+{
+    int row = -1;
+    QString text;
+};
+
+SelectionRowView findSelectionRow(TerminalSession *session)
+{
+    SelectionRowView found;
+    // 不在此处 update：消费方（scrollViewport/选区安装）已刷过快照，直接读
+    GhosttyRenderState state = session->renderState();
+    GhosttyRenderStateRowIterator rowIt = nullptr;
+    GhosttyRenderStateRowCells cells = nullptr;
+    if (ghostty_render_state_row_iterator_new(nullptr, &rowIt) != GHOSTTY_SUCCESS
+        || ghostty_render_state_row_cells_new(nullptr, &cells) != GHOSTTY_SUCCESS) {
+        ghostty_render_state_row_cells_free(cells);
+        ghostty_render_state_row_iterator_free(rowIt);
+        return found;
+    }
+    ghostty_render_state_get(state, GHOSTTY_RENDER_STATE_DATA_ROW_ITERATOR, &rowIt);
+    int rowIdx = 0;
+    while (ghostty_render_state_row_iterator_next(rowIt)) {
+        if (ghostty_render_state_row_get(rowIt, GHOSTTY_RENDER_STATE_ROW_DATA_CELLS,
+                &cells) != GHOSTTY_SUCCESS)
+            break;
+        GhosttyRenderStateRowSelection rowSelection =
+            GHOSTTY_INIT_SIZED(GhosttyRenderStateRowSelection);
+        const bool hasSel = ghostty_render_state_row_get(rowIt,
+            GHOSTTY_RENDER_STATE_ROW_DATA_SELECTION, &rowSelection)
+            == GHOSTTY_SUCCESS;
+        if (hasSel) {
+            QString text;
+            while (ghostty_render_state_row_cells_next(cells)) {
+                uint8_t utf8[256];
+                GhosttyBuffer buf = { utf8, sizeof(utf8), 0 };
+                if (ghostty_render_state_row_cells_get(cells,
+                        GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_GRAPHEMES_UTF8,
+                        &buf) == GHOSTTY_SUCCESS && buf.len > 0)
+                    text.append(QString::fromUtf8(
+                        reinterpret_cast<const char *>(utf8), qsizetype(buf.len)));
+            }
+            found.row = rowIdx;
+            found.text = text;
+            break;
+        }
+        ++rowIdx;
+    }
+    ghostty_render_state_row_cells_free(cells);
+    ghostty_render_state_row_iterator_free(rowIt);
+    return found;
+}
 
 } // namespace
 
@@ -357,6 +418,222 @@ int main(int argc, char *argv[])
             failedSeen ? failReason : QStringLiteral("10s 内未收到 failed"));
         check(!started, "failed 路径无 started");
         check(item.pid() == -1, "失败路径无可探 pid");
+    }
+
+    // ---- 组 4：双击取词端到端（合成鼠标事件过真实 cellAt→selectionPress
+    //      链）+ 选区滚动锚定（滚回滚动后标记随文本移动）----
+    {
+        std::printf("---- 组 4：双击取词端到端 + 选区滚动锚定 ----\n");
+        // 40 行历史 + 取词行（CJK）+ 6 行尾巴 + R 标记：取词行落在视口内、
+        // 上方有滚回、下方有内容（向上滚后仍在视口）
+        ScriptItem f = startScriptItem(
+            "i=1; while [ $i -le 40 ]; do echo \"line$i filler\"; i=$((i+1)); done; "
+            "printf '结论：approve-with-comments (address comments and self-merge)\\n'; "
+            "i=1; while [ $i -le 6 ]; do echo \"tail$i filler\"; i=$((i+1)); done; "
+            "printf 'R'; exec cat",
+            cwd, QVariantMap{});
+        check(f.ok, "组 4 item 启动");
+        if (f.ok) {
+            TerminalItem *item = f.item.get();
+            TerminalSession *s = item->session();
+            const bool ready = waitForFixtureReady(f);
+            check(ready && item->cellWidth() > 0 && item->cellHeight() > 0,
+                "组 4 夹具就绪（行落格 + cell 度量）");
+            if (ready && item->cellWidth() > 0) {
+                const qreal cw = item->cellWidth();
+                const qreal ch = item->cellHeight();
+                const qreal pad = TerminalItem::kDefaultPadding;
+                // 列位：结论：=0-5（宽字符双格），approve-with-comments=6-26，
+                // 空格 27，'(' 28，address=29-35；点词中部（col 31-32 中点）。
+                // 行位：取词行 = 视口倒数第 8 行（下方 6 tail + R 标记行）
+                const int wordRow = item->rows() - 8;
+                const QPointF wordPos(pad + (29 + 3.5) * cw,
+                                      wordRow * ch + ch / 2.0);
+
+                // 4a. 真实 cellAt 链双击取词：像素 → cellAt → 手势词选
+                //（合成事件带显式时间戳，与真实事件同语义）
+                QMouseEvent p1(QEvent::MouseButtonPress, wordPos,
+                    Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+                p1.setTimestamp(1000);
+                QCoreApplication::sendEvent(item, &p1);
+                QMouseEvent r1(QEvent::MouseButtonRelease, wordPos,
+                    Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+                r1.setTimestamp(1005);
+                QCoreApplication::sendEvent(item, &r1);
+                QMouseEvent p2(QEvent::MouseButtonPress, wordPos,
+                    Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+                p2.setTimestamp(1250);
+                QCoreApplication::sendEvent(item, &p2);
+                check(s->selectionText().trimmed() == QStringLiteral("address"),
+                    "端到端双击（真实 cellAt 链）= address",
+                    s->selectionText());
+
+                // 4b. 释放前左漂 3 格（真实误触路径）：词并集止于相邻词
+                const QPointF driftPos(pad + (26 + 0.5) * cw,
+                                       wordRow * ch + ch / 2.0);
+                QMouseEvent drag(QEvent::MouseMove, driftPos,
+                    Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+                QCoreApplication::sendEvent(item, &drag);
+                check(s->selectionText().trimmed()
+                        == QStringLiteral("approve-with-comments (address"),
+                    "端到端双击左漂：词并集止于相邻词（不吞「结论：」）",
+                    s->selectionText());
+                QMouseEvent r2(QEvent::MouseButtonRelease, driftPos,
+                    Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+                QCoreApplication::sendEvent(item, &r2);
+
+                // 4c. 滚回滚动锚定：向上滚 3 行，选区标记必须随文本移到
+                // wordRow+3（钉在原视口行 = 回归失败）
+                const SelectionRowView before = findSelectionRow(s);
+                check(before.row == wordRow
+                          && before.text.contains(QStringLiteral("address")),
+                    "滚动锚定基线：标记在取词行",
+                    QStringLiteral("row=%1 text=%2").arg(before.row).arg(before.text));
+                s->scrollViewport(-3);
+                const SelectionRowView after = findSelectionRow(s);
+                check(after.row == wordRow + 3
+                          && after.text.contains(QStringLiteral("address")),
+                    "滚回滚动后标记随文本移到 wordRow+3",
+                    QStringLiteral("row=%1 (want %2) text=%3")
+                        .arg(after.row).arg(wordRow + 3).arg(after.text));
+                s->clearSelection();
+            }
+        }
+
+        // 4d. 滚轮被 TUI 接管时清选区（陈旧底纹治理）：Pi 界面内滚轮滚
+        // 动的真实路径是「跟踪模式 → wheel 转发 → TUI 清屏重画」，文字
+        // 锚定的选区会陈旧地钉在屏位——滚动即放弃阅读位置，转发时清
+        // （与键盘滚动清选区同语义）。对照：无跟踪（滚回）选区保留且随行
+        {
+            ScriptItem t = startScriptItem(
+                "printf 'R\\033[?1002h\\033[?1006h'; stty -echo -icanon; exec cat -v",
+                cwd, QVariantMap{});
+            check(t.ok && waitForFixtureReady(t), "4d 跟踪夹具（?1002h）就绪");
+            if (t.ok) {
+                TerminalSession *ts = t.item->session();
+                ts->selectWordAt(0, 0);
+                check(ts->hasSelection(), "4d 跟踪夹具：建选区");
+                // 合成滚轮走真实 wheelEvent（编码转发 + 清选区 + 刷新全链）
+                QWheelEvent wheel(QPointF(0, 0), QPointF(0, 0), QPoint(0, 0),
+                    QPoint(0, -120), Qt::NoButton, Qt::NoModifier,
+                    Qt::ScrollUpdate, false);
+                QCoreApplication::sendEvent(t.item.get(), &wheel);
+                check(!ts->hasSelection(),
+                    "4d 跟踪滚轮转发 → 选区清除（陈旧底纹治理）");
+            }
+            ScriptItem u = startScriptItem(
+                "printf 'R'; stty -echo -icanon; exec cat -v", cwd, QVariantMap{});
+            check(u.ok && waitForFixtureReady(u), "4d 无跟踪夹具就绪");
+            if (u.ok) {
+                TerminalSession *us = u.item->session();
+                us->selectWordAt(0, 0);
+                const bool forwarded = us->sendMouseWheel(true, 0,
+                    QPointF(0, 0), QSizeF(720, 480), QSizeF(9, 18));
+                check(!forwarded, "4d 无跟踪：滚轮不转发（落本地滚回）");
+                check(us->hasSelection(), "4d 滚回滚轮 → 选区保留");
+            }
+        }
+    }
+
+    // ---- 组 4e：词边界表 vs 库内建默认（内容断言，th_KXE8GG）----
+    // 「ASCII 基线 == 上游默认 17 件」是这张表最承重的假设（传入集合是
+    // 替换：缺 0x0020 双击即整行选中），而上游只承诺 ABI/semver 不承诺
+    // 默认表不变。逐码点喂裸库（不传显式边界）"aaCbb" 对 col0 取词：
+    // 取词止于 "aa" ⇔ 该码点是库默认边界。ASCII 基线必须全真、扩展项必须
+    // 全假——任一方向破裂 = bump 改了默认集合，按 third_party/ghostty-vt/
+    // README.md 升级流程重探默认边界并复核本表。
+    {
+        std::printf("---- 组 4e：词边界表 vs 库内建默认 ----\n");
+        const GhosttyCodepoints table = TerminalSession::wordBoundaryCodepoints();
+        auto utf8Of = [](uint32_t cp) {
+            std::string s;
+            if (cp < 0x80) {
+                s += char(cp);
+            } else if (cp < 0x800) {
+                s += char(0xC0 | (cp >> 6));
+                s += char(0x80 | (cp & 0x3F));
+            } else if (cp < 0x10000) {
+                s += char(0xE0 | (cp >> 12));
+                s += char(0x80 | ((cp >> 6) & 0x3F));
+                s += char(0x80 | (cp & 0x3F));
+            } else {
+                s += char(0xF0 | (cp >> 18));
+                s += char(0x80 | ((cp >> 12) & 0x3F));
+                s += char(0x80 | ((cp >> 6) & 0x3F));
+                s += char(0x80 | (cp & 0x3F));
+            }
+            return s;
+        };
+        // 裸库默认下 select_word(col0) 的止点列：1（= "aa"）⇔ cp 是默认边界
+        auto defaultEndX = [utf8Of](uint32_t cp) -> int {
+            GhosttyTerminal t = nullptr;
+            GhosttyRenderState st = nullptr;
+            if (ghostty_terminal_new(nullptr, &t, 80, 24) != GHOSTTY_SUCCESS
+                || ghostty_render_state_new(nullptr, &st) != GHOSTTY_SUCCESS) {
+                if (t)
+                    ghostty_terminal_free(t);
+                return -1;
+            }
+            const std::string line = "aa" + utf8Of(cp) + "bb";
+            ghostty_terminal_vt_write(t,
+                reinterpret_cast<const uint8_t *>(line.data()), line.size());
+            GhosttyPoint point = {};
+            point.tag = GHOSTTY_POINT_TAG_VIEWPORT;
+            point.value.coordinate.x = 0;
+            point.value.coordinate.y = 0;
+            GhosttyGridRef ref = {};
+            ghostty_terminal_grid_ref(t, point, &ref);
+            GhosttyTerminalSelectWordOptions options =
+                GHOSTTY_INIT_SIZED(GhosttyTerminalSelectWordOptions);
+            options.ref = ref;
+            GhosttySelection selection = {};
+            int endX = -1;
+            if (ghostty_terminal_select_word(t, &options, &selection)
+                == GHOSTTY_SUCCESS) {
+                ghostty_terminal_set(t, GHOSTTY_TERMINAL_OPT_SELECTION, &selection);
+                if (ghostty_render_state_update(st, t) == GHOSTTY_SUCCESS) {
+                    GhosttyRenderStateRowIterator rowIt = nullptr;
+                    ghostty_render_state_row_iterator_new(nullptr, &rowIt);
+                    ghostty_render_state_get(st,
+                        GHOSTTY_RENDER_STATE_DATA_ROW_ITERATOR, &rowIt);
+                    if (ghostty_render_state_row_iterator_next(rowIt)) {
+                        GhosttyRenderStateRowSelection sel =
+                            GHOSTTY_INIT_SIZED(GhosttyRenderStateRowSelection);
+                        if (ghostty_render_state_row_get(rowIt,
+                                GHOSTTY_RENDER_STATE_ROW_DATA_SELECTION, &sel)
+                            == GHOSTTY_SUCCESS)
+                            endX = int(sel.end_x);
+                    }
+                    ghostty_render_state_row_iterator_free(rowIt);
+                }
+            }
+            ghostty_render_state_free(st);
+            ghostty_terminal_free(t);
+            return endX;
+        };
+        int asciiChecked = 0;
+        int extChecked = 0;
+        QString bad;
+        for (size_t i = 0; i < table.len; ++i) {
+            const uint32_t cp = table.ptr[i];
+            const int endX = defaultEndX(cp);
+            const bool isDefaultBoundary = endX == 1;
+            if (cp < 0x80) {
+                ++asciiChecked;
+                if (!isDefaultBoundary)
+                    bad += QStringLiteral(" U+%1应属默认边界(止点=%2)")
+                               .arg(cp, 4, 16, QChar('0')).arg(endX);
+            } else {
+                ++extChecked;
+                if (isDefaultBoundary)
+                    bad += QStringLiteral(" U+%1不应属默认边界")
+                               .arg(cp, 4, 16, QChar('0'));
+            }
+        }
+        check(asciiChecked == 17 && bad.isEmpty(),
+              "词边界表 vs 库默认：ASCII 基线 17 项全为默认边界，扩展项全非",
+              QStringLiteral("ascii=%1 ext=%2 偏差：%3")
+                  .arg(asciiChecked).arg(extChecked).arg(bad));
     }
 
     std::printf("RESULT: %d/%d PASS\n", g_checks - g_failures, g_checks);

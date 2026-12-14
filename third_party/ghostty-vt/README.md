@@ -114,4 +114,10 @@ libm / libgcc builtins，如 `__extenddftf2`），GCC 驱动默认全给，纯 C
    Linux：按下文 Linux vendoring 节从源码 tarball 重出 `.a` 入库，更新该节
    SHA256 台账（上游仅此路线，无预编译可拉）；
 3. 构建 `ghostty_vt_smoke` 并运行，确认 headers 与 library 版本一致（退出 0）；
-4. 1.0.x 内升级零源码改动；major 升级按 PR 评审走。
+4. **重探默认词边界**（1.0.x 也要做）：上游只承诺 ABI/semver，不承诺内建
+   词边界表不变，而 TerminalSession 的取词边界表以「ASCII 基线 == 内建
+   默认 17 件」为承重前提（传入集合是替换而非追加，缺 0x0020 即双击整行）。
+   跑 `item_test` 组 4e（逐码点对照裸库默认的内容断言）即自动核验；红了
+   就黑盒重探默认集合（逐码点喂 "aaCbb" 对 a 取词），同步改
+   TerminalSession.cpp 的 kWordBoundaryCodepoints 基线段与注释；
+5. 1.0.x 内升级零源码改动；major 升级按 PR 评审走。

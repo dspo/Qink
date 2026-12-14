@@ -20,6 +20,8 @@
 #include <QUrl>
 
 #include <algorithm>
+#include <cstdint>
+#include <iterator>
 
 namespace {
 
@@ -32,6 +34,64 @@ constexpr int kFeedRoundChunks = 16;
 // 文档：默认 10,000 字节向上取整到一页），桌面终端给 64 MiB——按压缩页后的
 // resident 字节计，量级与主流终端相当
 constexpr size_t kScrollbackMaxBytes = size_t(64) * 1024 * 1024;
+
+// ---- 双击取词的词边界码点集（select_word / 选区手势 PRESS·DRAG 三处消费）----
+// 上游 vendored libghostty-vt 1.0.2 的内建默认边界是**精确 17 个 ASCII**：
+// space " $ ' ( ) , : ; < > [ ] ` { | }（黑盒逐码点提取；非 ASCII 一律词内
+// ——连全角空格 U+3000 都不分词）。传入集合是**替换**而非追加：这张表一旦
+// 缺 0x0020，双击退化成整行选中。基线与库默认的等价关系不是口头事实，
+// item_test 组 4e 用内容断言钉死（逐码点对照裸库默认），升库腐烂在此暴露；
+// 升级流程另见 third_party/ghostty-vt/README.md 的「重探默认边界」步骤。
+//
+// 扩展规则（按优先级，后规则不得覆盖前规则）：
+//   1. CJK 句读/句子终止符进边界（。！？、；：等）——全角形式不是 POSIX
+//      路径/URI 字符集成员，「镜像 ASCII」在这批码点上换不来任何文件名
+//      语义，只换来中文散文分句失效（！？曾因镜像漏收，太好了！我们赢了
+//      会整句巨词），故不问镜像直接收；
+//   2. 其余全角标点按 ASCII 对应物归类——ASCII 边界的全角镜像（（）［］
+//      ｛｝｜＂＄＇｀＜＞）进边界，ASCII 词内字符的全角镜像（＃％＆＊＋－
+//      ．／＝＠＿）保持词内。注意这批只对纯 ASCII 形态的路径/URL 语义
+//      有意义：含全角标点的 CJK 文件名（报告（终稿）.md）会被这些标点
+//      切开——中文分句优先于整名双击，有意取舍（render_test 有文档性
+//      用例钉住）；
+//   3. 排版标点进边界：弯引号/破折号/省略号/间隔号/NBSP/度/参考记号等
+//      （NBSP 与全角空格同属空白类，空白必分词）；
+//   4. 文字类保持词内（连续文字整词选中）：汉字/假名/谚文、々〇ー、
+//      全角字母数字。
+// 残余边界（勿把「CJK 友好」读成「中文按词选」）：本表是**标点分词**，
+// 不是 UAX #29 词切分——无标点的纯中文长句仍整句选中（终端复制路径/
+// 日志行往往正想要这个）；emoji 与相邻汉字同属词内会粘连。混排行
+// （中文 + ASCII 词）的跨半行巨词已被本表消灭。
+constexpr uint32_t kWordBoundaryCodepoints[] = {
+    // ASCII 基线（= 上游默认边界，逐字对齐；item_test 4e 内容断言守卫）
+    0x0020, 0x0022, 0x0024, 0x0027, 0x0028, 0x0029, 0x002C, 0x003A,
+    0x003B, 0x003C, 0x003E, 0x005B, 0x005D, 0x0060, 0x007B, 0x007C,
+    0x007D,
+    // 排版标点 + 空白类（NBSP、§ «» ° · –—― ‘’‚ ""„ • ‥ … ‹› ※）
+    0x00A0, 0x00A7, 0x00AB, 0x00B0, 0x00B7, 0x2013, 0x2014, 0x2015,
+    0x2018, 0x2019, 0x201A, 0x201C, 0x201D, 0x201E, 0x2022, 0x2025,
+    0x2026, 0x2039, 0x203A, 0x203B,
+    // CJK 符号（全角空格、顿号句号、〈〉《》「」『』【】〖〗、浪线、间隔号）
+    0x3000, 0x3001, 0x3002, 0x3008, 0x3009, 0x300A, 0x300B, 0x300C,
+    0x300D, 0x300E, 0x300F, 0x3010, 0x3011, 0x3016, 0x3017, 0x301C,
+    0x3030, 0x30FB,
+    // 全角形式：句子终止符 ！？（规则 1）与 ASCII 边界字符的全角镜像
+    // （规则 2）；半角片假名标点 ｡｢｣､･ 同批
+    0xFF01, 0xFF02, 0xFF04, 0xFF07, 0xFF08, 0xFF09, 0xFF0C, 0xFF1A,
+    0xFF1B, 0xFF1C, 0xFF1E, 0xFF1F, 0xFF3B, 0xFF3D, 0xFF40, 0xFF5B,
+    0xFF5C, 0xFF5D, 0xFF5E, 0xFF61, 0xFF62, 0xFF63, 0xFF64, 0xFF65,
+};
+
+// 表必须严格递增：防重复/错序（th_2Q8BPF），给将来的二分查找留前提
+constexpr bool wordBoundaryTableSorted()
+{
+    for (size_t i = 1; i < std::size(kWordBoundaryCodepoints); ++i) {
+        if (kWordBoundaryCodepoints[i] <= kWordBoundaryCodepoints[i - 1])
+            return false;
+    }
+    return true;
+}
+static_assert(wordBoundaryTableSorted(), "词边界表必须严格递增且无重复");
 
 // ---- Paper 默认主题（#8）：唯一主题、无配置入口 ----
 // 色值是本仓库的主题事实数据：取自 Otty Paper 主题的 RGB 取值（clean-room
@@ -667,6 +727,17 @@ void TerminalSession::ensureSelectionGesture()
         GHOSTTY_SELECTION_GESTURE_EVENT_TYPE_DRAG);
     ghostty_selection_gesture_event_new(nullptr, &m_gestureReleaseEvent,
         GHOSTTY_SELECTION_GESTURE_EVENT_TYPE_RELEASE);
+    // 词边界不变量在事件创建处一次设死：set() 把码点拷进事件自有存储
+    // （selection.h 契约），事件对象复用期间常驻。不随 press/drag 每帧
+    // 重复 set（DRAG 在 mouse-move 频率上）；将来补 AUTOSCROLL_TICK /
+    // DEEP_PRESS 事件时同样在创建处设，别漏（见 terminal-architecture §选区）
+    const GhosttyCodepoints boundaries = wordBoundaryCodepoints();
+    ghostty_selection_gesture_event_set(m_gesturePressEvent,
+        GHOSTTY_SELECTION_GESTURE_EVENT_OPT_WORD_BOUNDARY_CODEPOINTS,
+        &boundaries);
+    ghostty_selection_gesture_event_set(m_gestureDragEvent,
+        GHOSTTY_SELECTION_GESTURE_EVENT_OPT_WORD_BOUNDARY_CODEPOINTS,
+        &boundaries);
 }
 
 void TerminalSession::installSelection(const GhosttySelection &selection)
@@ -836,6 +907,17 @@ void TerminalSession::copySelectionIfAny()
         QGuiApplication::clipboard()->setText(text);
 }
 
+// 词边界码点表（唯一事实源在 kWordBoundaryCodepoints 的注释块）。三个取词
+// 入口（selectWordAt / 手势 PRESS / 手势 DRAG）必须同源，别绕过本 helper
+// 直取表——将来表变成运行时派生时只有 helper 一处要改
+GhosttyCodepoints TerminalSession::wordBoundaryCodepoints()
+{
+    GhosttyCodepoints codepoints = {};
+    codepoints.ptr = kWordBoundaryCodepoints;
+    codepoints.len = std::size(kWordBoundaryCodepoints);
+    return codepoints;
+}
+
 void TerminalSession::selectWordAt(int col, int row)
 {
     if (!m_terminal)
@@ -843,6 +925,11 @@ void TerminalSession::selectWordAt(int col, int row)
     GhosttyTerminalSelectWordOptions options =
         GHOSTTY_INIT_SIZED(GhosttyTerminalSelectWordOptions);
     options.ref = makeGridRef(col, row);
+    // 词边界用本仓集合（见 kWordBoundaryCodepoints 注释），不落上游
+    // 纯 ASCII 默认（中文输出里 CJK 标点不分词，词选跨半行）
+    const GhosttyCodepoints boundaries = wordBoundaryCodepoints();
+    options.boundary_codepoints = boundaries.ptr;
+    options.boundary_codepoints_len = boundaries.len;
     GhosttySelection selection = {};
     if (ghostty_terminal_select_word(m_terminal, &options, &selection)
             == GHOSTTY_SUCCESS) {

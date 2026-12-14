@@ -1250,6 +1250,14 @@ void TerminalItem::wheelEvent(QWheelEvent *event)
     // 零输出（tracking NONE）才落本地滚回
     if (m_session->sendMouseWheel(angleY > 0, mapModifiers(event->modifiers()),
                                   device, surface, cellPixelSize())) {
+        // 滚轮被 TUI 接管 = TUI 滚它自己的视口（清屏重画，格子不动），
+        // 文字锚定的选区会陈旧地钉在屏位。滚动即放弃阅读位置——与键盘
+        // 滚动清选区（主流终端语义，keyPressEvent 同款）一致，滚轮转发
+        // 也清。本地滚回分支不清：文字真实移动，选区随行
+        if (m_session->hasSelection()) {
+            m_session->clearSelection();
+            refresh();
+        }
         event->accept();
         return;
     }

@@ -181,6 +181,12 @@ public:
     Q_INVOKABLE void selectLineAt(int col, int row);
     Q_INVOKABLE void selectAll();
 
+    // 取词边界码点表（词分词语义的唯一事实源，表与策略见
+    // TerminalSession.cpp 的 kWordBoundaryCodepoints 注释）。公开给测试：
+    // item_test 组 4e 用它把「ASCII 基线 == 库内建默认」钉成逐码点内容
+    // 断言——升库时上游若改默认边界，在此暴露而不是静默腐烂
+    static GhosttyCodepoints wordBoundaryCodepoints();
+
     // 选区手势（左键按下/拖拽/释放，docs/terminal-architecture.md §5.1）。
     // 内部经 ghostty_selection_gesture_* 维护点击序列状态：press 携带事件
     // 时间戳与重复点击距离/间隔阈值，同一位置的连击由手势识别为双击（词
