@@ -9,7 +9,7 @@
  * - 开合位按 toolCallId 存模块 signal——虚拟化列表会回收行，状态不活在行里；
  * - 整个触发条（头）是开合的点击目标，拖选文本不触发（点击与拖选是两种
  *   交互，选区落在本行内时点击不算）；页脚是唯一一行 chrome（状态、耗时、
- *   退出码、打开文件、复制），与正文之间一条发丝线；正文里不带状态——
+ *   退出码、打开文件、复制），不加分割线；正文里不带状态——
  *   命令以 `$` 开头，不是状态 glyph；
  * - pi 截断了输出时点名总行数；「打开完整输出」依赖外壳的编辑器 sheet，
  *   不画按钮，只落路径备查；「打开文件」走外壳通道（read/edit/write、
@@ -137,8 +137,6 @@ function CompactTool(props: { entry: () => ToolEntry }): ReactNode {
         </TraceCollapsibleContent>
       </TraceCollapsible>
       <TruncatedNote entry={entry} />
-      {/* 唯一行 chrome 前的发丝线：几乎看不见，但把页脚与正文分开 */}
-      <div className="h-px bg-line opacity-70" />
       <Footer entry={entry} />
     </div>
   );
