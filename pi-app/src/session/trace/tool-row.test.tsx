@@ -1,14 +1,15 @@
 /**
  * 工具行（Trace）的组件测试：收拢/展开、页脚的状态/耗时/退出码、edit 的
- * 红绿 diff 与汇总、截断事实行、注册卡分派、复制动作。v1 的
+ * 红绿 diff 与汇总、截断事实（收拢紧凑计数 + 展开正文事实行）、页脚列
+ * 网格与无分割线的结构钉、注册卡分派、复制动作。v1 的
  * session/tool-block.test.tsx 是行为规格——用例逐条移植，装配从 ChatView
  * 换成手造 ToolEntry 夹具直接渲染（行为断言不变，查询随 v2 的实现调整：
  * diff 的红绿行在 CodeBlockLine 的 data-variant 上，不在文本的 -/+ 前缀里）。
  */
 import { beforeEach, afterEach, describe, expect, test } from "bun:test";
-import { act, cleanup, fireEvent, render } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, within } from "@testing-library/react";
 import { registerToolCard, toolCardFor } from "@/session/tool-cards";
-import { ToolBlock, openFileTarget } from "./tool-row";
+import { COL_GAP, GUTTER, ICON_SLOT, ToolBlock, openFileTarget } from "./tool-row";
 import type { ToolEntry } from "@/store/transcript";
 
 // happy-dom 下动画 promise 永不完成，Collapsible 的退出动画会卡住不卸载；
@@ -229,8 +230,8 @@ describe("通用行：edit 的红绿 diff", () => {
   });
 });
 
-describe("通用行：页脚", () => {
-  test("截断事实行：总行数点名、完整输出路径备查，不画打开完整输出（依赖外壳通道）", () => {
+describe("通用行：截断事实", () => {
+  test("收拢点名紧凑计数（可扫描性不随开合消失）；展开正文里是完整事实行——总行数与路径；不画打开完整输出（依赖外壳通道）", () => {
     const page = renderTool(
       tool({
         toolCallId: "t4",
@@ -242,12 +243,19 @@ describe("通用行：页脚", () => {
         meta: { truncated: true, totalLines: 2600, fullOutputPath: "/tmp/x.log" },
       }),
     );
-    // 收拢态也点名：v1 同位（截断事实不随开合消失）
+    // 收拢态：触发条尾部的紧凑计数（与 diff 汇总同槽位语言）——「哪条 bash
+    // 吞了 2600 行」扫转录时可见，v1 的「收拢态也点名」以更轻的形态保留
+    expect(page.queryByTestId("tool-truncated-count")!.textContent).toContain("2600");
+    act(() => fireEvent.click(page.queryByTestId("tool-toggle")!));
+    // 展开态：完整事实行随正文（总行数/路径是这份被截断正文的属性，不是行 chrome）
     expect(page.queryByTestId("tool-total-lines")!.textContent).toContain("2600");
     expect(page.queryByTestId("tool-full-output-path")!.textContent).toBe("/tmp/x.log");
+    expect(page.queryByTestId("tool-total-lines")!.closest("[data-testid=tool-body]")).not.toBeNull();
     expect(page.queryByTestId("tool-open-full")).toBeNull();
   });
+});
 
+describe("通用行：页脚", () => {
   test("执行中：Spinner 在页脚（tool-running），无耗时与退出码", () => {
     const page = renderTool(
       tool({
@@ -263,6 +271,42 @@ describe("通用行：页脚", () => {
     expect(page.queryByTestId("tool-duration")).toBeNull();
     expect(page.queryByTestId("tool-exit")).toBeNull();
     expect(page.queryByTestId("tool-footer")).not.toBeNull();
+  });
+
+  test("整行不带分割线段：常态与截断态各全行扫一次（「不加线」定案的结构钉）", () => {
+    // 全行扫而非只看页脚前驱：把线画回正文侧（tool-body 之后）同样落在页脚
+    // 上方，前驱钉挡不住；code-block/trace/spinner 今天都没有 h-px 线段元素
+    const hasRule = (row: HTMLElement) =>
+      Array.from(row.querySelectorAll("*")).some((el) => /h-px/.test(el.className) && /bg-line|bg-border/.test(el.className));
+    const plain = renderTool(
+      tool({ toolCallId: "t9", toolKind: "execute", name: "bash", title: "bash", rawInput: { command: "echo hi" }, output: "hi" }),
+    );
+    expect(hasRule(within(plain.container).getByTestId("tool-call"))).toBe(false);
+    // 同例第二 render 不卸载：用 within() 把查询限在新容器里，卸载交给 afterEach
+    const truncated = renderTool(
+      tool({
+        toolCallId: "ta",
+        toolKind: "execute",
+        name: "bash",
+        title: "bash",
+        rawInput: { command: "cat log" },
+        output: "…",
+        meta: { truncated: true, totalLines: 2600, fullOutputPath: "/tmp/x.log" },
+      }),
+    );
+    expect(hasRule(within(truncated.container).getByTestId("tool-call"))).toBe(false);
+  });
+
+  test("页脚排在与触发条同一副列网格上：GUTTER/ICON_SLOT/COL_GAP 从常量取值（单一断言点）", () => {
+    const page = renderTool(
+      tool({ toolCallId: "tb", toolKind: "execute", name: "bash", title: "bash", rawInput: { command: "echo hi" }, output: "hi" }),
+    );
+    // glyph 光学中心 12px（GUTTER 4 + ICON_SLOT 16/2）与触发条引导 icon 同列；
+    // 耗时起点 24px（4 + 16 + COL_GAP 4）与触发条标题列同列——算术见常量块
+    expect(within(page.container).getByTestId("tool-status").className).toContain(ICON_SLOT);
+    const footer = within(page.container).getByTestId("tool-footer");
+    expect(footer.className).toContain(GUTTER);
+    expect(footer.className).toContain(COL_GAP);
   });
 
   test("失败：警标在页脚；read 已落定带路径时给打开文件钮，执行中不给", () => {
