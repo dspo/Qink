@@ -64,7 +64,7 @@ zu launch [--agent claude|codex|copilot] [--provider <p>] [--model <id>]
 
 spawn 两态：直连（stdio inherit、SIGINT/SIGTERM 转发、退出码透传、信号死
 128+sig）；`--pty` 走 PTY 中继（Bun FFI + C shim，零 native 依赖）：raw
-态与恢复矩阵、winsize 轮询权威、水位反压（死读端零丢包）、退出码同上。
+态与恢复矩阵、winsize 轮询权威、水位反压（死读端零丢包；信号转发后的逃生窗口除外——窗口内不设反压，输出超过 8 MiB 硬上限时丢最旧）、退出码同上。
 
 ## zu send
 

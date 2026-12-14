@@ -66,6 +66,11 @@ const TRAILING_DRAIN_MS = 120;
 
 /** 转发 SIGTERM/SIGINT 后等待子进程退出的期限，超时 SIGKILL（spike 同值 5s）。 */
 const SIG_FORWARD_DEADLINE_MS = 5000;
+/**
+ * 逃生窗口的余量：信号转发之后到子进程落定之前，内侧照常抽水（见 tick 里
+ * 「逃生窗口」的说明）。SIGKILL 发出后再留这么久。
+ */
+const ESCAPE_SETTLE_MS = 1000;
 
 /**
  * stdout 方向输出缓冲**硬上限**：8 MiB（纯防御性界）。
@@ -424,10 +429,13 @@ function pumpSession(ctx: SessionCtx): Promise<PtySessionResult> {
 
     // ---- 信号 handler（进程级，会话结束即卸载）----
     let forwardDeadline = 0;
+    let escapeUntil = 0;
     const onSigForward = (sig: number): void => {
       try {
         libc().kill(pid, sig);
-        forwardDeadline = Date.now() + SIG_FORWARD_DEADLINE_MS;
+        const now = Date.now();
+        forwardDeadline = now + SIG_FORWARD_DEADLINE_MS;
+        escapeUntil = forwardDeadline + ESCAPE_SETTLE_MS;
         onEvent({ type: "signal-forwarded", sig });
       } catch {
         // 转发失败不中断泵
@@ -552,7 +560,22 @@ function pumpSession(ctx: SessionCtx): Promise<PtySessionResult> {
         // pending 停在水位附近、无限期等待——内存有界（~水位级），事件循环与
         // 信号处理保持存活（SIGTERM 逃生 / 终端死亡内核 SIGHUP 兜底），优于
         // spike 的阻塞写（冻结事件循环）与无界缓冲两种坏结局。
-        const congested = outSink.queue.pending >= OUTPUT_HIGH_WATERMARK_BYTES;
+        //
+        // 逃生窗口例外：信号转发之后、子进程落定之前不设反压，照常抽内侧。
+        // 来由（观察与推断分开说）：
+        // - 观察到（macOS 27.2 / arm64，bash 3.2.57，机器有负载时约一半的运行）：
+        //   读端死透、子进程正阻塞在写上时收到 SIGTERM，子进程随后停在退出态
+        //   （ps 里是 E 态），waitpid 一直不返回；5s 后补发的 SIGKILL 在接下来的
+        //   10s 内也没等到落定。加上本窗口之后，同样的复现不再出现。
+        // - 推断（没有做内核一级的验证）：子进程的退出要等 pty 输出队列排空，而
+        //   死读端下的反压让队列一直是满的，退出因此走不完；已经在退出途中的
+        //   进程也不再被后来的信号推动。别的环境里同样的超时也可能另有原因
+        //   （例如慢载下等待、尾抽与退出冲刷的累计耗时先到测试上限）——本窗口
+        //   针对的是前一种，对后一种无害。
+        // 窗口内输出进有界缓冲（硬上限仍兜底，超出丢最旧）；正常情况下子进程
+        // 只在退出前再吐出 pty 缓冲里那一点，到不了上限。
+        const escaping = now < escapeUntil;
+        const congested = !escaping && outSink.queue.pending >= OUTPUT_HIGH_WATERMARK_BYTES;
         const atHardCap = outSink.queue.pending >= MAX_OUTPUT_QUEUE_BYTES;
         // atHardCap 在水位反压下按构造不可达（纯防御：若未来回归导致缓冲
         // 失控，丢最旧保内存有界，宁丢不爆）。
@@ -574,6 +597,7 @@ function pumpSession(ctx: SessionCtx): Promise<PtySessionResult> {
         if (forwardDeadline !== 0 && status === null && now > forwardDeadline) {
           forwardDeadline = 0;
           libc().kill(pid, SIGKILL);
+          escapeUntil = now + ESCAPE_SETTLE_MS;
         }
 
         const st = reaped(pid);
