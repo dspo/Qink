@@ -199,6 +199,55 @@ Item {
             codespaceBridge.attached = false
         }
 
+        function test_clientSetPropertyWritesHost() {
+            // 页面客户端写属性（qwebchannel.js 的属性 setter 发 type 9 setProperty）：
+            // 对象 id 是 WebChannel.id "sheet"，属性下标从初始化应答里查（不写死）。
+            // 这正是 pi-app 的 sheet.pageState = json 走的路径。
+            transport.poke(JSON.stringify({ id: 1, type: 3, data: [] }))
+            tryVerify(function() { return transport.messages().length > 0 })
+            const surface = function(from) {
+                const msgs = transport.messages()
+                for (let i = msgs.length - 1; i >= from; i--) {
+                    const top = JSON.parse(msgs[i])
+                    if (top.data && top.data.sheet && top.data.sheet.properties)
+                        return top.data.sheet
+                }
+                return null
+            }
+            const pageStateOf = function(surface) {
+                for (let i = 0; i < surface.properties.length; i++) {
+                    if (surface.properties[i][1] === "pageState")
+                        return surface.properties[i]
+                }
+                return null
+            }
+            const first = surface(0)
+            verify(!!first)
+            const prop = pageStateOf(first)
+            verify(!!prop)
+            const propIndex = prop[0]
+            compare(prop[3], "")
+
+            // 客户端写 → 宿主属性 setter 收到
+            const written = '{"v":1,"draft":"从页面写"}'
+            transport.poke(JSON.stringify({ id: 2, type: 9, object: "sheet", property: propIndex, value: written }))
+            tryVerify(function() { return sheetBridge.pageState === written })
+
+            // 重连的页面（新客户端的初始化应答）在属性元组第 4 项读到现值——
+            // 页面重载后靠它接上
+            const beforeInit = transport.messages().length
+            transport.poke(JSON.stringify({ id: 3, type: 3, data: [] }))
+            tryVerify(function() { return transport.messages().length > beforeInit })
+            const reconnected = surface(beforeInit)
+            verify(!!reconnected)
+            const after = pageStateOf(reconnected)
+            verify(!!after)
+            compare(after[3], written)
+
+            // 复位：别的用例拿空页状态当起点
+            sheetBridge.pageState = ""
+        }
+
         function test_webChannelPublishSurface() {
             // 页面客户端初始化探测（spike 同款：type 3 + 空 data），宿主回
             // 初始化应答，内含各 WebChannel.id 对象的发布面（属性/方法/信号元组）
