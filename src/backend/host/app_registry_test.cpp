@@ -6,8 +6,12 @@
 //   2. 未知 kind 兜底逐字等于现 SheetRegistry.qml default 分支（无 title/glyph）
 //   3. app()/apps()/settingsSections()/metricDecls() 读面
 //   4. parseManifests fail-safe：整体非法 → 空注册表；单份应用非法（缺必填/
-//      类型错/kind 撞名）→ 该应用禁用 + qWarning，其余应用不受影响
+//      类型错/kind 撞名/sidecar 声明字段 distDir/singleton/framing/devOnly/bundle）
+//      → 该应用禁用 + qWarning，其余应用不受影响；合法新字段原样保留
 //   5. QML 单例纪律：create() 经引擎注册后 singletonInstance 取同一实例
+//   6. 开发态入口（issues-1210 issue_2 §5「仅开发态」）：devMenu 门（env
+//      STEER_DEV_MENU=1，构造时读一次）与 devSurfaces（runtime.devOnly 应用的
+//      surface，声明序，含可选 title/glyph）
 // 验证：ctest -R app_registry 或 ./build/app_registry_test
 #include "host/AppRegistry.h"
 
@@ -90,6 +94,27 @@ void checkBadAppDisabled(const QJsonObject &bad, const QString &what)
     check(!s_warnings.isEmpty(), what + QStringLiteral("：伴随 qWarning"));
 }
 
+// 合法 sidecar runtime（新字段齐备的基线：fail-safe 夹具的变异基底）
+QJsonObject goodSidecar()
+{
+    return QJsonObject {
+        {QStringLiteral("type"), QStringLiteral("sidecar")},
+        {QStringLiteral("binary"), QStringLiteral("zu")},
+        {QStringLiteral("distDir"), QStringLiteral("pi-harness/dist")},
+        {QStringLiteral("envOverride"), QStringLiteral("STEER_X")},
+        {QStringLiteral("protocolVersion"), 2},
+        {QStringLiteral("singleton"), true},
+    };
+}
+
+// 坏应用挂上给定 runtime 后走「禁用坏的、保住好的」
+void checkSidecarRuntimeDisabled(const QJsonObject &runtime, const QString &what)
+{
+    QJsonObject bad = goodApp(QStringLiteral("bad"), QStringLiteral("badkind"));
+    bad.insert(QStringLiteral("runtime"), runtime);
+    checkBadAppDisabled(bad, what);
+}
+
 // golden 锁现状：spec 逐字段比对（title/glyph 传空 QString 表示「必须缺席」）
 void checkSpec(const AppRegistry &reg, const QString &kind, const QString &hosting,
                const QString &restore, const QString &termination, double graceMs,
@@ -148,6 +173,11 @@ int main(int argc, char *argv[])
     checkSpec(reg, QStringLiteral("thinking"), QStringLiteral("qml"), QStringLiteral("auto"),
               QStringLiteral("graceful"), 8000, QStringLiteral("Thinking"), QStringLiteral("pulse"),
               QStringLiteral("thinking"));
+    // 算式演示（qink-plugin-shell 演示，issues-1210 issue_2）：qml 承载、无状态
+    // restore never、进程随 sheet 生命周期 termination immediate / graceMs 0
+    checkSpec(reg, QStringLiteral("calc"), QStringLiteral("qml"), QStringLiteral("never"),
+              QStringLiteral("immediate"), 0, QStringLiteral("算式演示"), QStringLiteral("hash"),
+              QStringLiteral("calc"));
 
     // 未知 kind 兜底：逐字等于现 SheetRegistry.qml default 分支（5 键，无 title/glyph/appId）
     const QVariantMap fallback = reg.surfaceSpec(QStringLiteral("no-such-kind"));
@@ -183,11 +213,11 @@ int main(int argc, char *argv[])
                 crossOk = false;
         }
     }
-    check(crossChecked == 7 && crossOk, QStringLiteral("7 kind 对 qrc JSON 逐字段交叉核对"));
+    check(crossChecked == 8 && crossOk, QStringLiteral("8 kind 对 qrc JSON 逐字段交叉核对"));
 
     // ---- 3. app()/apps()/settingsSections()/metricDecls() ----
     const QVariantList apps = reg.apps();
-    check(apps.size() == 6, QStringLiteral("apps() 共 6 应用"));
+    check(apps.size() == 7, QStringLiteral("apps() 共 7 应用"));
     check(reg.app(QStringLiteral("pi")).value(QStringLiteral("runtime")).toMap()
                   .value(QStringLiteral("type")).toString() == QStringLiteral("sidecar"),
           QStringLiteral("app(pi).runtime.type == sidecar"));
@@ -246,6 +276,31 @@ int main(int argc, char *argv[])
     check(reg.metricDecls(QStringLiteral("browser")).isEmpty()
               && reg.metricDecls(QStringLiteral("no-such-app")).isEmpty(),
           QStringLiteral("无声明/未知 appId 的 metricDecls 为空"));
+
+    // ---- 3b. 开发态入口：devMenu 门 + devSurfaces 清单 ----
+    // 默认无 env：门关（release 用户不见「开发」菜单）；devSurfaces 与门无关，
+    // 只按 runtime.devOnly 筛——现网只有 calc 一条，逐字段核对（声明序、可选
+    // title/glyph 在场、hosting 原样）。pi 是 singleton 非 devOnly、browser 无
+    // runtime，都不得混进来
+    check(!reg.devMenu(), QStringLiteral("devMenu 默认 false（无 STEER_DEV_MENU）"));
+    const QVariantList devSurfaces = reg.devSurfaces();
+    bool devOnlyCalc = devSurfaces.size() == 1;
+    if (devOnlyCalc) {
+        const QVariantMap s = devSurfaces.value(0).toMap();
+        devOnlyCalc = s.value(QStringLiteral("appId")).toString() == QStringLiteral("calc")
+            && s.value(QStringLiteral("kind")).toString() == QStringLiteral("calc")
+            && s.value(QStringLiteral("title")).toString() == QStringLiteral("算式演示")
+            && s.value(QStringLiteral("glyph")).toString() == QStringLiteral("hash")
+            && s.value(QStringLiteral("hosting")).toString() == QStringLiteral("qml")
+            && s.size() == 5;
+    }
+    check(devOnlyCalc, QStringLiteral("devSurfaces == [calc]（appId/kind/title/glyph/hosting）"));
+    // =1 才算开（与 STEER_PI_NO_LOGIN_ENV=1 同款语义）：空串/其他值不生效
+    qputenv("STEER_DEV_MENU", "1");
+    check(AppRegistry().devMenu(), QStringLiteral("devMenu：STEER_DEV_MENU=1 → true"));
+    qputenv("STEER_DEV_MENU", "yes");
+    check(!AppRegistry().devMenu(), QStringLiteral("devMenu：STEER_DEV_MENU=非 1 → false"));
+    qunsetenv("STEER_DEV_MENU");
 
     // ---- 4. parseManifests fail-safe ----
     // 整体非法 → 空注册表 + qWarning
@@ -351,8 +406,10 @@ int main(int argc, char *argv[])
     full.insert(QStringLiteral("runtime"), QJsonObject {
         {QStringLiteral("type"), QStringLiteral("sidecar")},
         {QStringLiteral("binary"), QStringLiteral("zu")},
+        {QStringLiteral("distDir"), QStringLiteral("pi-harness/dist")},
         {QStringLiteral("envOverride"), QStringLiteral("STEER_X")},
         {QStringLiteral("protocolVersion"), 2},
+        {QStringLiteral("singleton"), true},
     });
     full.insert(QStringLiteral("settings"), QJsonObject {
         {QStringLiteral("sections"), QJsonArray { QJsonObject {
@@ -371,6 +428,100 @@ int main(int argc, char *argv[])
               && data.settingsSections.size() == 1
               && data.settingsSections.value(0).toMap().value(QStringLiteral("appId")).toString() == QStringLiteral("full"),
           QStringLiteral("runtime/settings/metrics 齐备的合法应用正常注册"));
+
+    // sidecar 声明新字段（qink-plugin-shell）：缺 distDir / 缺 singleton 禁用；
+    // framing 词汇外或非字符串、devOnly 非布尔、bundle 形状错禁用（可选字段的
+    // 「缺省合法、present 必须合法」与 loginShellEnv 同款）
+    QJsonObject runtime = goodSidecar();
+    runtime.remove(QStringLiteral("distDir"));
+    checkSidecarRuntimeDisabled(runtime, QStringLiteral("sidecar 缺 distDir"));
+
+    runtime = goodSidecar();
+    runtime.insert(QStringLiteral("distDir"), QStringLiteral(""));
+    checkSidecarRuntimeDisabled(runtime, QStringLiteral("sidecar distDir 空串"));
+
+    runtime = goodSidecar();
+    runtime.remove(QStringLiteral("singleton"));
+    checkSidecarRuntimeDisabled(runtime, QStringLiteral("sidecar 缺 singleton"));
+
+    runtime = goodSidecar();
+    runtime.insert(QStringLiteral("singleton"), QStringLiteral("true"));
+    checkSidecarRuntimeDisabled(runtime, QStringLiteral("sidecar singleton 非布尔"));
+
+    runtime = goodSidecar();
+    runtime.insert(QStringLiteral("framing"), QStringLiteral("crlf"));
+    checkSidecarRuntimeDisabled(runtime, QStringLiteral("sidecar framing 词汇外"));
+
+    runtime = goodSidecar();
+    runtime.insert(QStringLiteral("framing"), 42);
+    checkSidecarRuntimeDisabled(runtime, QStringLiteral("sidecar framing 非字符串"));
+
+    runtime = goodSidecar();
+    runtime.insert(QStringLiteral("devOnly"), QStringLiteral("yes"));
+    checkSidecarRuntimeDisabled(runtime, QStringLiteral("sidecar devOnly 非布尔"));
+
+    runtime = goodSidecar();
+    runtime.insert(QStringLiteral("bundle"), QStringLiteral("photon_rs_bg.wasm"));
+    checkSidecarRuntimeDisabled(runtime, QStringLiteral("sidecar bundle 非对象"));
+
+    runtime = goodSidecar();
+    runtime.insert(QStringLiteral("bundle"), QJsonArray { QStringLiteral("skills") });
+    checkSidecarRuntimeDisabled(runtime, QStringLiteral("sidecar bundle 为数组"));
+
+    runtime = goodSidecar();
+    runtime.insert(QStringLiteral("bundle"), QJsonObject { {QStringLiteral("files"), QStringLiteral("photon_rs_bg.wasm")} });
+    checkSidecarRuntimeDisabled(runtime, QStringLiteral("sidecar bundle.files 非数组"));
+
+    runtime = goodSidecar();
+    runtime.insert(QStringLiteral("bundle"), QJsonObject { {QStringLiteral("dirs"), QJsonArray { QStringLiteral("skills"), 1 } } });
+    checkSidecarRuntimeDisabled(runtime, QStringLiteral("sidecar bundle.dirs 元素非字符串"));
+
+    runtime = goodSidecar();
+    runtime.insert(QStringLiteral("bundle"), QJsonObject { {QStringLiteral("files"), QJsonValue(QJsonValue::Null)} });
+    checkSidecarRuntimeDisabled(runtime, QStringLiteral("sidecar bundle.files 为 null"));
+
+    // 合法新字段全部在场：应用正常注册，字段值原样保留（插件与打包脚本按此读）
+    runtime = goodSidecar();
+    runtime.insert(QStringLiteral("binary"), QStringLiteral("calc"));
+    runtime.insert(QStringLiteral("distDir"), QStringLiteral("demos/shell-calc/dist"));
+    runtime.insert(QStringLiteral("singleton"), false);
+    runtime.insert(QStringLiteral("framing"), QStringLiteral("length-prefix"));
+    runtime.insert(QStringLiteral("devOnly"), true);
+    runtime.insert(QStringLiteral("bundle"), QJsonObject {
+        {QStringLiteral("files"), QJsonArray { QStringLiteral("photon_rs_bg.wasm") }},
+        {QStringLiteral("dirs"), QJsonArray { QStringLiteral("skills") }},
+    });
+    QJsonObject declared = goodApp(QStringLiteral("declared"), QStringLiteral("declaredkind"));
+    declared.insert(QStringLiteral("runtime"), runtime);
+    s_warnings.clear();
+    data = parseManifests(aggregate(QJsonArray { declared }));
+    check(data.apps.size() == 1 && data.surfaceByKind.contains(QStringLiteral("declaredkind"))
+              && s_warnings.isEmpty(),
+          QStringLiteral("sidecar 新字段全部在场的合法应用正常注册、无告警"));
+    const QVariantMap declaredRuntime = data.apps.value(0).toMap().value(QStringLiteral("runtime")).toMap();
+    const QVariantMap declaredBundle = declaredRuntime.value(QStringLiteral("bundle")).toMap();
+    check(declaredRuntime.value(QStringLiteral("binary")).toString() == QStringLiteral("calc")
+              && declaredRuntime.value(QStringLiteral("distDir")).toString() == QStringLiteral("demos/shell-calc/dist")
+              && declaredRuntime.value(QStringLiteral("singleton")).toBool() == false
+              && declaredRuntime.value(QStringLiteral("framing")).toString() == QStringLiteral("length-prefix")
+              && declaredRuntime.value(QStringLiteral("devOnly")).toBool() == true
+              && declaredRuntime.contains(QStringLiteral("bundle"))
+              && declaredRuntime.value(QStringLiteral("bundle")).typeId() == QMetaType::QVariantMap,
+          QStringLiteral("sidecar 新字段值原样保留：binary/distDir/singleton/framing/devOnly/bundle"));
+    check(declaredBundle.value(QStringLiteral("files")).toStringList() == QStringList { QStringLiteral("photon_rs_bg.wasm") }
+              && declaredBundle.value(QStringLiteral("dirs")).toStringList() == QStringList { QStringLiteral("skills") },
+          QStringLiteral("sidecar bundle.files/dirs 原样保留（字符串数组）"));
+
+    // 可选字段缺席时不凭空出现（读侧按 contains 判缺省，不能被 null/空值误导）
+    runtime = goodSidecar();
+    QJsonObject minimal = goodApp(QStringLiteral("minimal"), QStringLiteral("minimalkind"));
+    minimal.insert(QStringLiteral("runtime"), runtime);
+    data = parseManifests(aggregate(QJsonArray { minimal }));
+    const QVariantMap minimalRuntime = data.apps.value(0).toMap().value(QStringLiteral("runtime")).toMap();
+    check(data.apps.size() == 1 && !minimalRuntime.contains(QStringLiteral("framing"))
+              && !minimalRuntime.contains(QStringLiteral("devOnly"))
+              && !minimalRuntime.contains(QStringLiteral("bundle")),
+          QStringLiteral("sidecar 可选字段缺席时不凭空出现"));
 
     // ---- 5. QML 单例纪律：引擎缓存同一实例，自行 new 得到的是新实例 ----
     // 宏路径（QML_ELEMENT + QML_SINGLETON 带默认构造）在 Qt 6.12 走 Constructor

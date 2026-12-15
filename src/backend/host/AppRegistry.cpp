@@ -39,6 +39,34 @@ bool optionalString(const QJsonValue &v)
     return v.isUndefined() || v.isString();
 }
 
+// 可选字符串数组字段：缺省合法，present 必须是 string 数组（元素 null/数字都算类型错）
+bool optionalStringArray(const QJsonValue &v)
+{
+    if (v.isUndefined())
+        return true;
+    if (!v.isArray())
+        return false;
+    for (const auto &e : v.toArray()) {
+        if (!e.isString())
+            return false;
+    }
+    return true;
+}
+
+// sidecar 旁件声明（随包 wasm / 技能目录，相对 distDir）：缺省合法；present 必须是对象，
+// files/dirs 为可选字符串数组。打包脚本按此拷贝（script/bundle/macho.ts placeSidecar），
+// 形状错了拷贝就会拿错路径——与 binary 一样按 fail-safe 禁用
+bool validSidecarBundle(const QJsonValue &v)
+{
+    if (v.isUndefined())
+        return true;
+    if (!v.isObject())
+        return false;
+    const QJsonObject b = v.toObject();
+    return optionalStringArray(b.value(QLatin1String("files")))
+        && optionalStringArray(b.value(QLatin1String("dirs")));
+}
+
 bool validSurface(const QJsonObject &s, QString *reason)
 {
     if (!isNonEmptyString(s.value(QLatin1String("kind")))) {
@@ -114,9 +142,10 @@ bool validApp(const QJsonObject &a, QString *reason)
         const QString type = r.value(QLatin1String("type")).toString();
         if (type == QLatin1String("sidecar")) {
             if (!isNonEmptyString(r.value(QLatin1String("binary")))
+                || !isNonEmptyString(r.value(QLatin1String("distDir")))
                 || !isNonEmptyString(r.value(QLatin1String("envOverride")))
                 || !isIntegral(r.value(QLatin1String("protocolVersion")), false)) {
-                *reason = QStringLiteral("sidecar runtime missing binary/envOverride/protocolVersion");
+                *reason = QStringLiteral("sidecar runtime missing binary/distDir/envOverride/protocolVersion");
                 return false;
             }
             if (!optionalString(r.value(QLatin1String("controlRoute")))) {
@@ -126,6 +155,28 @@ bool validApp(const QJsonObject &a, QString *reason)
             const QJsonValue loginShellEnv = r.value(QLatin1String("loginShellEnv"));
             if (!loginShellEnv.isUndefined() && !loginShellEnv.isBool()) {
                 *reason = QStringLiteral("sidecar loginShellEnv not a bool");
+                return false;
+            }
+            // 单实例（宿主监管）/ 多实例（前端 spawn）两种模型的所有权与退出语义截然不同，
+            // 没有安全缺省：缺 singleton 与类型错同样禁用（与 TypeBox 必填一致）
+            if (!r.value(QLatin1String("singleton")).isBool()) {
+                *reason = QStringLiteral("sidecar runtime missing singleton or not a bool");
+                return false;
+            }
+            // 分帧词汇表与 TypeBox 的 framing 字面量并集同步（docs/subapp-framework.md §5.2）
+            const QJsonValue framing = r.value(QLatin1String("framing"));
+            if (!framing.isUndefined()
+                && !isOneOf(framing, {QStringLiteral("newline"), QStringLiteral("length-prefix")})) {
+                *reason = QStringLiteral("sidecar framing invalid");
+                return false;
+            }
+            const QJsonValue devOnly = r.value(QLatin1String("devOnly"));
+            if (!devOnly.isUndefined() && !devOnly.isBool()) {
+                *reason = QStringLiteral("sidecar devOnly not a bool");
+                return false;
+            }
+            if (!validSidecarBundle(r.value(QLatin1String("bundle")))) {
+                *reason = QStringLiteral("sidecar bundle not an object with string-array files/dirs");
                 return false;
             }
         } else if (type == QLatin1String("in-process-engine")) {
@@ -270,6 +321,9 @@ QObject *AppRegistry::create(QQmlEngine *qmlEngine, QJSEngine *jsEngine)
 AppRegistry::AppRegistry(QObject *parent)
     : QObject(parent)
 {
+    // 开发态入口的门：只在 STEER_DEV_MENU=1 时开（与 STEER_PI_NO_LOGIN_ENV=1 同款
+    // 「=1 才算」语义，误设为空串/其他值不生效）。release 用户不会设它，菜单不现
+    m_devMenu = qEnvironmentVariableIntValue("STEER_DEV_MENU") == 1;
     // 「:/前缀/路径」形态最稳（qrc:/// 在个别线程/时机探测失败过，
     // MermaidService::readQrcText 同款纪律）：同一份 qrc 资源
     QFile f(QStringLiteral(":/steer/apps/manifests.json"));
@@ -357,6 +411,35 @@ QVariantList AppRegistry::settingsSections() const
 QVariantList AppRegistry::metricDecls(const QString &appId) const
 {
     return app(appId).value(QStringLiteral("metrics")).toList();
+}
+
+QVariantList AppRegistry::devSurfaces() const
+{
+    // runtime.devOnly === true 的应用：每个 surface 一条，字段取 surface 自身
+    // （kind/hosting/title/glyph 原样，可选字段缺席时不凭空出现）+ 归属 appId。
+    // 遍历 m_data.apps 即 manifest 声明序；非法应用已在 parseManifests 禁用，
+    // 不会出现在这里（fail-safe：坏声明不进菜单）
+    QVariantList out;
+    for (const QVariant &entry : m_data.apps) {
+        const QVariantMap app = entry.toMap();
+        const QVariantMap runtime = app.value(QStringLiteral("runtime")).toMap();
+        if (runtime.value(QStringLiteral("devOnly")).toBool() != true)
+            continue;
+        const QString appId = app.value(QStringLiteral("id")).toString();
+        for (const QVariant &s : app.value(QStringLiteral("surfaces")).toList()) {
+            const QVariantMap surface = s.toMap();
+            QVariantMap item;
+            item.insert(QStringLiteral("appId"), appId);
+            item.insert(QStringLiteral("kind"), surface.value(QStringLiteral("kind")).toString());
+            if (surface.contains(QStringLiteral("title")))
+                item.insert(QStringLiteral("title"), surface.value(QStringLiteral("title")));
+            if (surface.contains(QStringLiteral("glyph")))
+                item.insert(QStringLiteral("glyph"), surface.value(QStringLiteral("glyph")));
+            item.insert(QStringLiteral("hosting"), surface.value(QStringLiteral("hosting")).toString());
+            out.append(item);
+        }
+    }
+    return out;
 }
 
 } // namespace steer::host

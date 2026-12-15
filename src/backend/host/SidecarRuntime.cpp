@@ -7,6 +7,7 @@
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QMetaMethod>
 #include <QTimer>
 
 #ifdef Q_OS_UNIX
@@ -19,7 +20,9 @@ namespace steer::host {
 SidecarRuntime::SidecarRuntime(const SidecarSpec &spec, QObject *parent)
     : QObject(parent)
     , m_spec(spec)
-    , m_maxLineBytes(spec.maxLineBytes)
+    , m_framer(SidecarFramer::create(spec.framing, spec.maxLineBytes))
+    , m_controlRouteBytes(spec.controlRoute.toUtf8())
+    , m_hostRouteBytes(spec.hostRoute.toUtf8())
 {
     // 应用退出：优雅结束后端（关 stdin → 宽限 → 终止）。headless（无
     // QCoreApplication 实例）下不接——析构 stop 兜底仍在
@@ -106,6 +109,12 @@ void SidecarRuntime::startEnvProbe()
     LoginShellEnv::requestEnvironment(this, [this](const QMap<QString, QString> &env) {
         m_probedEnv = env;
         m_envProbePending = false;
+        // 探测期间 stop 了：这次拉起作废（作废帧已通知）；下一条新帧会清掉
+        // 标记并重新排队拉起
+        if (m_startCancelled) {
+            m_startCancelled = false;
+            return;
+        }
         ensureProcess();
     });
 }
@@ -150,34 +159,18 @@ void SidecarRuntime::startBackend(const QString &program)
         m_outQueue.clear();
     });
     connect(m_proc, &QProcess::readyReadStandardOutput, this, [this] {
-        m_outBuf += m_proc->readAllStandardOutput();
-        while (true) {
-            const int nl = m_outBuf.indexOf('\n');
-            if (nl < 0)
+        // 先切帧再分发：分帧器在 feed 内同步消费进程缓冲；分发途中若嵌套回到
+        // 这里（槽内 stop() 的 waitForFinished 会再触发 readyRead），各持一份
+        // 局部帧表，不会重发已分发的帧
+        QList<QByteArray> frames;
+        m_framer->feed(m_proc->readAllStandardOutput(), &frames);
+        QProcess *const proc = m_proc;
+        for (const QByteArray &frame : std::as_const(frames)) {
+            // 分发途中进程被收尾（握手失败 / 槽内 stop）：剩余帧随缓冲一起
+            // 作废——与抽取前「收尾清空半行缓冲、循环自然结束」一致
+            if (m_proc != proc)
                 break;
-            const QByteArray frame = m_outBuf.left(nl);
-            m_outBuf.remove(0, nl + 1);
-            if (m_discarding) {
-                // 之前半行超限：它的余部丢到这个换行为止，只丢这一段
-                m_discarding = false;
-                continue;
-            }
-            if (frame.size() > m_maxLineBytes) {
-                // 已经完整取出的一整行超限：只丢这一行，不置丢弃标记
-                //（下一帧是无关的正常帧，必须照常分发）
-                qWarning().noquote() << "SidecarRuntime: 单行超过上限（"
-                                     << m_maxLineBytes << "B），整行丢弃";
-                continue;
-            }
-            dispatchLine(QString::fromUtf8(frame));
-        }
-        if (m_outBuf.size() > m_maxLineBytes) {
-            // 半行超限：清掉已到的部分，余部丢到下一个换行为止
-            if (!m_discarding)
-                qWarning().noquote() << "SidecarRuntime: 单行超过上限（"
-                                     << m_maxLineBytes << "B），整行丢弃";
-            m_outBuf.clear();
-            m_discarding = true;
+            dispatchFrame(frame);
         }
     });
     connect(m_proc, &QProcess::readyReadStandardError, this, [this] {
@@ -206,20 +199,30 @@ void SidecarRuntime::startBackend(const QString &program)
     m_proc->start();
 }
 
+// hello 帧按声明的分帧包装（换行分帧下与抽取前逐字节相同）
 QByteArray SidecarRuntime::helloFrame() const
 {
-    return (m_spec.controlRoute + QLatin1String(" {\"op\":\"hello\"}\n")).toUtf8();
+    return m_framer->wrap((m_spec.controlRoute + QLatin1String(" {\"op\":\"hello\"}")).toUtf8());
 }
 
 void SidecarRuntime::sendLine(const QString &line)
 {
-    const QByteArray frame = (line + u'\n').toUtf8();
+    sendFrame(line.toUtf8());
+}
+
+void SidecarRuntime::sendFrame(const QByteArray &frameBody)
+{
+    // 队列存已包装的帧字节（含分帧标记）：就绪后原样写出，removeQueuedFrames
+    // 的谓词看到的与线上的形状一致（换行分帧下仍以 \n 结尾）
+    const QByteArray frame = m_framer->wrap(frameBody);
     if (m_running && m_proc) {
         m_proc->write(frame);
         return;
     }
     // 进程未运行（含探测中/启动中）：排队，启动后写在 hello 之后
     m_outQueue.append(frame);
+    // 新帧到达即重新表达启动意图：探针回调若带着 stop 的取消标记，不再取消
+    m_startCancelled = false;
     // 后端不可用（找不到程序、握手失败过）时，ensureProcess 会连同这一帧
     // 一起作废并通知，队列不积压
     ensureProcess();
@@ -233,31 +236,57 @@ void SidecarRuntime::removeQueuedFrames(const std::function<bool(const QByteArra
     }
 }
 
-// 入站分帧后的路由切分：控制路由（spec.controlRoute）归通用层拦截 hello、
-// 其余 JSON 解析后转发应用；数据面按第一个空格切 route/letter 盲转发。
-// 无空格行 route="" letter=整行（default 会话兜底语义归应用 Link）
-void SidecarRuntime::dispatchLine(const QString &line)
+// 入站分帧后的路由切分：帧体 = address + ' ' + payload，按**第一个空格**切
+//（address 不含空格、可为空；无空格帧 address="" payload=整帧——Pi 既有
+//「裸行落 default」语义保持）。切分在字节上做：空格（0x20）不会出现在 UTF-8
+// 多字节序列里，与抽取前按 QString 切分等价。控制路由归通用层拦截 hello、
+// 其余 JSON 解析后转发应用；宿主路由（spec.hostRoute）JSON 解析后经 hostLine
+// 转发；其余帧字节面盲转发，文本面只在其有连接时才解码发出。
+// JSON 直接吃字节（RFC 8259 要求 UTF-8）：非法 UTF-8 的控制/宿主行按解析失败
+// 告警丢弃（抽取前先经 QString 解码、非法字节替换成 U+FFFD 后还能解析——
+// Bun 侧 JSON.stringify 恒输出合法 UTF-8，Pi 不会触发）
+void SidecarRuntime::dispatchFrame(const QByteArray &frame)
 {
-    const int sp = line.indexOf(u' ');
-    const QString route = sp < 0 ? line : line.left(sp);
-    const QString paper = sp < 0 ? QString() : line.mid(sp + 1);
+    const int sp = frame.indexOf(' ');
+    const QByteArray addressBytes = sp < 0 ? QByteArray() : frame.left(sp);
+    const QByteArray payload = sp < 0 ? frame : frame.mid(sp + 1);
 
-    if (route == m_spec.controlRoute) {
-        const QJsonObject obj = QJsonDocument::fromJson(paper.toUtf8()).object();
+    if (addressBytes == m_controlRouteBytes) {
+        const QJsonObject obj = QJsonDocument::fromJson(payload).object();
         if (obj.isEmpty()) {
-            qWarning().noquote() << "SidecarRuntime: 控制行解析失败，丢弃：" << paper.left(80);
+            qWarning().noquote() << "SidecarRuntime: 控制行解析失败，丢弃："
+                                 << QString::fromUtf8(payload).left(80);
             return;
         }
-        const QVariantMap payload = QJsonObject(obj).toVariantMap();
+        const QVariantMap payloadMap = QJsonObject(obj).toVariantMap();
         if (obj.value(QLatin1String("op")).toString() == QLatin1String("hello")) {
-            handleHello(payload);
+            handleHello(payloadMap);
             return;
         }
-        emit appControlLine(payload);
+        emit appControlLine(payloadMap);
         return;
     }
 
-    emit lineReceived(sp < 0 ? QString() : route, sp < 0 ? line : paper);
+    // 空宿主路由不设（空地址是公共频道，不能拿它当路由）；与控制路由同名时
+    // 控制路由优先（上面已 return）
+    if (!m_hostRouteBytes.isEmpty() && addressBytes == m_hostRouteBytes) {
+        const QJsonObject obj = QJsonDocument::fromJson(payload).object();
+        if (obj.isEmpty()) {
+            qWarning().noquote() << "SidecarRuntime: 宿主行解析失败，丢弃："
+                                 << QString::fromUtf8(payload).left(80);
+            return;
+        }
+        emit hostLine(QJsonObject(obj).toVariantMap());
+        return;
+    }
+
+    const QString address = QString::fromUtf8(addressBytes);
+    emit frameReceived(address, payload);
+    // 文本面只在此信号有连接时才解码发出（字节面消费者不付 UTF-8 解码代价）
+    static const QMetaMethod lineReceivedMethod =
+        QMetaMethod::fromSignal(&SidecarRuntime::lineReceived);
+    if (isSignalConnected(lineReceivedMethod))
+        emit lineReceived(address, QString::fromUtf8(payload));
 }
 
 // hello 应答拦截（框架控制 op，历史例外留在应用控制路由）：版本匹配 →
@@ -307,12 +336,11 @@ void SidecarRuntime::failStartup(const QString &reason)
 
 // 进程终止（正常退出/崩溃/启动失败/握手失败）的统一收尾：作废队列并通知、
 // 标未运行、发 exited
-void SidecarRuntime::finishProcess(int exitCode)
+void SidecarRuntime::finishProcess(int exitCode, bool notifyExited)
 {
     const bool wasRunning = m_running;
     m_running = false;
-    m_outBuf.clear();
-    m_discarding = false;
+    m_framer->reset(); // 半帧与超限丢弃状态不带到下一次
     if (!m_outQueue.isEmpty()) {
         const QList<QByteArray> dropped = m_outQueue;
         m_outQueue.clear();
@@ -324,7 +352,8 @@ void SidecarRuntime::finishProcess(int exitCode)
     }
     if (wasRunning)
         emit runningChanged();
-    emit exited(exitCode);
+    if (notifyExited)
+        emit exited(exitCode);
 }
 
 void SidecarRuntime::clearHandshakeBlacklist()
@@ -332,11 +361,43 @@ void SidecarRuntime::clearHandshakeBlacklist()
     m_handshakeFailedPath.clear();
 }
 
-// 主动结束（应用退出的 aboutToQuit 与析构也走同一条路，幂等）
+// 未启动时 stop 的半边：探针在途则置取消标记（回调不再拉起），排队帧作废并
+// 通知（信号集与「启动中拟断」同口径：不发 exited）
+void SidecarRuntime::cancelPendingStart()
+{
+    if (m_envProbePending)
+        m_startCancelled = true;
+    if (!m_outQueue.isEmpty()) {
+        const QList<QByteArray> dropped = m_outQueue;
+        m_outQueue.clear();
+        emit pendingFramesDropped(dropped);
+    }
+}
+
+// 主动结束（应用退出的 aboutToQuit 与析构也走同一条路，幂等；未在跑时的
+// 两条路径见头文件 stop 注释）
 void SidecarRuntime::stop()
 {
-    if (!m_running || !m_proc)
+    if (!m_proc) {
+        // 未启动（探针在途或仅排队）：取消这次拉起，作废排队帧并通知
+        cancelPendingStart();
         return;
+    }
+    if (!m_running) {
+        // 启动中（started 未到）：还不能走关 stdin 的优雅路，直接拟断进程组。
+        // 进程从未在消费者眼前跑起来，与「探针在途 stop」同口径：只作废排队帧
+        // 并通知，不发 exited（exited 的语义是「进程终止」）。拟断 QProcess 的
+        // 信号避免与下面的收尾双跑
+        QObject::disconnect(m_proc, nullptr, this, nullptr);
+#ifdef Q_OS_UNIX
+        if (m_proc->processId() > 0)
+            ::kill(-m_proc->processId(), SIGKILL);
+#endif
+        m_proc->kill();
+        m_proc->waitForFinished(1000);
+        finishProcess(0, /*notifyExited=*/false);
+        return;
+    }
     // 关 stdin 即可让后端干净退出（坑清单 §6），最多等宽限，超时杀进程组
     m_proc->closeWriteChannel();
     if (!m_proc->waitForFinished(m_spec.quitWaitMs)) {

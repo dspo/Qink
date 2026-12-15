@@ -2,7 +2,7 @@
 // 语义检查失败 throw Error（index 负责发 error 事件并退出）；步骤失败由 Runner 抛 StepError。
 // 主动日志一律英文，且专业、严肃、准确：标签如实反映实际构建器，不臆断、不口语化。
 import {
-  existsSync, lstatSync, rmSync, mkdirSync, readFileSync, accessSync, constants, copyFileSync,
+  existsSync, lstatSync, rmSync, mkdirSync, readFileSync, copyFileSync,
 } from "node:fs";
 import { basename, dirname } from "node:path";
 import { $ } from "bun";
@@ -11,6 +11,7 @@ import type { Renderer } from "./events";
 import type { Runner } from "./run";
 import { git, type BuildSource } from "./source";
 import { parseFetchDep } from "./progress";
+import { loadManifestText } from "../check-surface-dispatch";
 import * as macho from "./macho";
 
 export interface Ctx {
@@ -87,7 +88,8 @@ export async function pipeline(ctx: Ctx): Promise<{ result: string; dmg: string 
   // 源码侧操作（依赖安装/构建/sidecar）一律锚定构建源；tag 模式下是临时
   // worktree，产物（cfg.app/dmg）与日志（cfg.logDir）仍在调用方工作区。
   const root = src.root;
-  const paths: macho.MachoPaths = { app: cfg.app, macos: cfg.macos, helpers: cfg.helpers };
+  // sidecars 在 Deploy 阶段 placeSidecar 后填入；之前的步骤（WebEngine helper 修复）不看它
+  const paths: macho.MachoPaths = { app: cfg.app, macos: cfg.macos, helpers: cfg.helpers, sidecars: [] };
 
   // ---- [1/6] 预检 --------------------------------------------------------
   r.emit({ t: "phase", index: 1, total: PHASES, title: "Preflight" });
@@ -171,20 +173,26 @@ export async function pipeline(ctx: Ctx): Promise<{ result: string; dmg: string 
   r.emit({ t: "detail", text: `Qt: ${qtPrefix}` });
 
   // ---- [3/6] 构建（同工具链分步）----------------------------------------
-  // pi-harness（bun compile）→ pi-app/codespace（vite）→ thinkingjs 业务（esbuild）→ 原生（ninja）
+  // 随包 sidecar（bun compile）→ pi-app/codespace（vite）→ thinkingjs 业务（esbuild）→ 原生（ninja）
   r.emit({ t: "phase", index: 3, total: PHASES, title: "Build" });
-  // pi-harness dist 全清重建：copy-wasm 缺 wasm 只警告，残留旧文件会顶包
+  // 随包 sidecar 的构建：现只有 pi-harness 一个（bun compile + copy-wasm + copy-skills，由其
+  // build 脚本产出 dist/{zu,photon_rs_bg.wasm,skills}）。产物位置与旁件以 manifest 声明为准
+  // （下面按声明预检、Deploy 按声明拷贝），这里不写死「只有 pi-harness」的语义。
+  // dist 全清重建：copy-wasm 缺 wasm 只警告，残留旧文件会顶包
   rmSync(`${root}/pi-harness/dist`, { recursive: true, force: true });
   await runner.run("bun build: pi-harness sidecar (compile, wasm, skills)", ["bun", "run", "build"], { cwd: `${root}/pi-harness` });
-  const harnessBin = `${root}/pi-harness/dist/zu`;
-  if (!existsSync(harnessBin)) throw new Error("pi-harness/dist/zu missing or not executable");
-  accessSync(harnessBin, constants.X_OK);
-  // photon wasm 与 harness 本体一样是 app 的一部分：缺了拒绝出包
-  for (const w of macho.WASMS) {
-    if (!existsSync(`${root}/pi-harness/dist/${w}`)) throw new Error(`pi-harness/dist/${w} missing; copy-wasm could not locate it (verify bun install completed)`);
-  }
-  // 随包技能与 harness 同源：缺了它扩展会宣传一个不存在的技能
-  if (!existsSync(`${root}/pi-harness/dist/skills/todos/SKILL.md`)) throw new Error("pi-harness/dist/skills missing; copy-skills did not run");
+  // 按声明预检随包 sidecar（devOnly 的不进包）：二进制可执行、旁件 files/dirs 在场——缺了拒绝
+  // 出包并点名应用与项。manifest 事实源走 gen 脚本临时生成（loadManifestText，与
+  // check-surface-dispatch 同源：不读 configure 产物），同一份文本 Deploy 阶段复用
+  const manifestText = loadManifestText(root);
+  const sidecarDecls = macho.bundledSidecars(manifestText);
+  macho.verifySidecarArtifacts(root, sidecarDecls);
+  r.emit({
+    t: "detail",
+    text: sidecarDecls.length > 0
+      ? `bundled sidecars declared: ${sidecarDecls.map((d) => `${d.appId} (${d.distDir}/${d.binary})`).join(", ")}`
+      : "no bundled sidecar declared (all sidecar runtimes are devOnly or none exist)",
+  });
   await runner.run("vite build: pi-app", ["cmake", "--build", cfg.buildDir, "--target", "pi-app-build"]);
   await runner.run("vite build: codespace-app", ["cmake", "--build", cfg.buildDir, "--target", "codespace-build"]);
   await runner.run("esbuild: thinkingjs business (business/*.js)", ["cmake", "--build", cfg.buildDir, "--target", "business-build"]);
@@ -210,11 +218,15 @@ export async function pipeline(ctx: Ctx): Promise<{ result: string; dmg: string 
     "fix_webengine_helper",
     (out) => macho.fixWebengineHelper(paths, out),
   );
-  // sidecar 排在 macdeployqt 之后：其内建签名会把 wasm 当嵌套代码报错；最后统一签名
+  // sidecar 排在 macdeployqt 之后：其内建签名会把 wasm 当嵌套代码报错；最后统一签名。
+  // 按 manifest 声明拷贝（Build 阶段已预检），返回的二进制名进 paths：后续审计枚举与
+  // 签名逐个处理
   await runner.runFn(
     "sidecar: install into Contents/Helpers",
     "place_sidecar",
-    () => macho.placeSidecar(root, cfg.helpers),
+    async (out) => {
+      paths.sidecars = await macho.placeSidecar(root, cfg.helpers, manifestText, out);
+    },
   );
   // 许可随包（HPND/MIT 随附义务）：按构建源实际在场的组件强制——旧 tag 树可能
   // 尚无 Resources/licenses  bundling 段，或组件本身晚于该 tag 引入（如 v0.1.1

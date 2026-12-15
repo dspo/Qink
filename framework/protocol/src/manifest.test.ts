@@ -17,7 +17,14 @@ const validManifest = {
       glyph: "chat",
     },
   ],
-  runtime: { type: "sidecar", binary: "zu", envOverride: "STEER_PI_HARNESS", protocolVersion: 2 },
+  runtime: {
+    type: "sidecar",
+    binary: "zu",
+    distDir: "pi-harness/dist",
+    envOverride: "STEER_PI_HARNESS",
+    protocolVersion: 2,
+    singleton: true,
+  },
   capabilities: ["settings.read"],
   settings: {
     sections: [
@@ -172,7 +179,15 @@ describe("validateManifest 严格化负例（评审 th_062BNQ）", () => {
   test("runtime sidecar 可选键拼错 loginShellEnvi 拒（union 各支严格化）", () => {
     const bad = {
       ...validManifest,
-      runtime: { type: "sidecar", binary: "zu", envOverride: "X", protocolVersion: 2, loginShellEnvi: true },
+      runtime: {
+        type: "sidecar",
+        binary: "zu",
+        distDir: "pi-harness/dist",
+        envOverride: "X",
+        protocolVersion: 2,
+        singleton: true,
+        loginShellEnvi: true,
+      },
     };
     const result = validateManifest(bad);
     expect(result.ok).toBe(false);
@@ -225,6 +240,139 @@ describe("validateManifest 严格化负例（评审 th_062BNQ）", () => {
     const result = validateManifest(withSettingsField({ key: "count", type: "number", label: "计数", default: 5, min: 10, max: 0 }));
     expect(result.ok).toBe(false);
     expect(result.issues.some((i) => i.field === "/settings/sections/0/fields/0/min" && i.reason.includes("大于"))).toBe(true);
+  });
+});
+
+/** 替换 runtime 的便利构造（sidecar 声明字段正反例直驱） */
+const withRuntime = (runtime: unknown) => ({ ...validManifest, runtime });
+/** 合法 sidecar runtime 的最小样本（必填齐备、可选全缺） */
+const MINIMAL_SIDECAR = {
+  type: "sidecar",
+  binary: "zu",
+  distDir: "pi-harness/dist",
+  envOverride: "STEER_PI_HARNESS",
+  protocolVersion: 2,
+  singleton: true,
+};
+
+describe("sidecar runtime 声明字段（qink-plugin-shell 简报 §5：distDir/singleton/framing/devOnly/bundle）", () => {
+  test("正例：必填齐备、可选全缺 → 过，可选字段不凭空出现", () => {
+    const result = validateManifest(withRuntime(MINIMAL_SIDECAR), "subapps/pi.ts");
+    expect(result.ok).toBe(true);
+    expect(result.issues).toEqual([]);
+    const runtime = result.manifest?.runtime as Record<string, unknown>;
+    expect(runtime.distDir).toBe("pi-harness/dist");
+    expect(runtime.singleton).toBe(true);
+    expect("framing" in runtime).toBe(false);
+    expect("devOnly" in runtime).toBe(false);
+    expect("bundle" in runtime).toBe(false);
+  });
+
+  test("正例：全部可选字段在场（length-prefix / devOnly / bundle files+dirs）→ 过且值原样保留", () => {
+    const result = validateManifest(
+      withRuntime({
+        ...MINIMAL_SIDECAR,
+        binary: "calc",
+        distDir: "demos/shell-calc/dist",
+        singleton: false,
+        framing: "length-prefix",
+        devOnly: true,
+        bundle: { files: ["photon_rs_bg.wasm"], dirs: ["skills"] },
+      }),
+    );
+    expect(result.ok).toBe(true);
+    const runtime = result.manifest?.runtime as Record<string, unknown>;
+    expect(runtime.singleton).toBe(false);
+    expect(runtime.framing).toBe("length-prefix");
+    expect(runtime.devOnly).toBe(true);
+    expect(runtime.bundle).toEqual({ files: ["photon_rs_bg.wasm"], dirs: ["skills"] });
+  });
+
+  test("正例：framing 显式 newline、bundle 只有 files 或只有 dirs → 过", () => {
+    for (const runtime of [
+      { ...MINIMAL_SIDECAR, framing: "newline" },
+      { ...MINIMAL_SIDECAR, bundle: { files: ["a.wasm"] } },
+      { ...MINIMAL_SIDECAR, bundle: { dirs: ["skills"] } },
+    ]) {
+      const result = validateManifest(withRuntime(runtime));
+      expect(result.ok).toBe(true);
+    }
+  });
+
+  test("反例：缺 distDir / 缺 singleton（必填，两种生命周期模型没有安全缺省）→ 拒并点名缺的字段", () => {
+    const { distDir: _distDir, ...noDistDir } = MINIMAL_SIDECAR;
+    const { singleton: _singleton, ...noSingleton } = MINIMAL_SIDECAR;
+    // union 各支逐支报错：sidecar 支的 required 错误落在 /runtime（对象级），其余支的
+    // 噪声（in-process-engine 要求 engine 等）与既有 hosting 负例同款，只认点名的那条
+    for (const [runtime, missing] of [
+      [noDistDir, "distDir"],
+      [noSingleton, "singleton"],
+    ] as const) {
+      const result = validateManifest(withRuntime(runtime), "subapps/bad.ts");
+      expect(result.ok).toBe(false);
+      const issue = result.issues.find(
+        (candidate) => candidate.field === "/runtime" && candidate.reason.includes(missing),
+      );
+      expect(issue?.file).toBe("subapps/bad.ts");
+      expect(issue?.reason).toContain("required");
+    }
+  });
+
+  test("反例：framing 枚举外（crlf）→ 拒，错误附允许值", () => {
+    const result = validateManifest(withRuntime({ ...MINIMAL_SIDECAR, framing: "crlf" }), "subapps/bad.ts");
+    expect(result.ok).toBe(false);
+    const framingIssues = result.issues.filter((candidate) => candidate.field === "/runtime/framing");
+    expect(framingIssues.length).toBeGreaterThan(0);
+    expect(framingIssues.some((issue) => issue.reason.includes("newline"))).toBe(true);
+    expect(framingIssues.some((issue) => issue.reason.includes("length-prefix"))).toBe(true);
+  });
+
+  test("反例：singleton 非布尔（\"yes\" / 缺省）、devOnly 非布尔 → 拒", () => {
+    for (const [runtime, field] of [
+      [{ ...MINIMAL_SIDECAR, singleton: "yes" }, "/runtime/singleton"],
+      [{ ...MINIMAL_SIDECAR, singleton: 1 }, "/runtime/singleton"],
+      [{ ...MINIMAL_SIDECAR, devOnly: "yes" }, "/runtime/devOnly"],
+    ] as const) {
+      const result = validateManifest(withRuntime(runtime));
+      expect(result.ok).toBe(false);
+      expect(result.issues.some((candidate) => candidate.field === field)).toBe(true);
+    }
+  });
+
+  test("反例：bundle 形状错（files 非数组 / dirs 元素非字符串 / 拼错键 filez / bundle 非对象）→ 拒", () => {
+    for (const [runtime, field] of [
+      [{ ...MINIMAL_SIDECAR, bundle: { files: "photon_rs_bg.wasm" } }, "/runtime/bundle/files"],
+      [{ ...MINIMAL_SIDECAR, bundle: { dirs: ["skills", 42] } }, "/runtime/bundle/dirs/1"],
+      [{ ...MINIMAL_SIDECAR, bundle: { filez: ["a.wasm"] } }, "/runtime/bundle"],
+      [{ ...MINIMAL_SIDECAR, bundle: ["a.wasm"] }, "/runtime/bundle"],
+    ] as const) {
+      const result = validateManifest(withRuntime(runtime));
+      expect(result.ok).toBe(false);
+      expect(result.issues.some((candidate) => candidate.field === field)).toBe(true);
+    }
+  });
+
+  test("反例：可选键拼错 singlton / devOny / framming / bundl → 拒（严格化，不静默失效）", () => {
+    for (const misspelled of ["singlton", "devOny", "framming", "bundl"]) {
+      const result = validateManifest(withRuntime({ ...MINIMAL_SIDECAR, [misspelled]: true }));
+      expect(result.ok).toBe(false);
+      expect(result.issues.some((candidate) => candidate.reason.includes(misspelled))).toBe(true);
+    }
+  });
+
+  test("反例：空串（binary / distDir / envOverride / controlRoute / bundle 元素）→ 拒，与运行时 fail-safe 的非空判定同口径", () => {
+    for (const [runtime, field] of [
+      [{ ...MINIMAL_SIDECAR, binary: "" }, "/runtime/binary"],
+      [{ ...MINIMAL_SIDECAR, distDir: "" }, "/runtime/distDir"],
+      [{ ...MINIMAL_SIDECAR, envOverride: "" }, "/runtime/envOverride"],
+      [{ ...MINIMAL_SIDECAR, controlRoute: "" }, "/runtime/controlRoute"],
+      [{ ...MINIMAL_SIDECAR, bundle: { files: [""] } }, "/runtime/bundle/files/0"],
+      [{ ...MINIMAL_SIDECAR, bundle: { dirs: [""] } }, "/runtime/bundle/dirs/0"],
+    ] as const) {
+      const result = validateManifest(withRuntime(runtime), "subapps/empty.ts");
+      expect(result.ok).toBe(false);
+      expect(result.issues.some((candidate) => candidate.field === field)).toBe(true);
+    }
   });
 });
 

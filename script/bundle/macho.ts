@@ -1,19 +1,29 @@
-// Mach-O 自包含审计与修复：从 sh 版一比一移植。
+// Mach-O 自包含审计与修复：从 sh 版一比一移植；随包 sidecar 的放置按 manifest 声明
+// （bundledSidecars / placeSidecar，qink-plugin-shell 简报 §5——打包脚本对 pi-harness 零特判）。
 // 外部工具经 Bun.$（otool / install_name_tool / find / codesign / ditto），
 // 文件判定经 node:fs。依赖解析 resolveRef 是纯函数（exists 可注入）便于单测。
 import { $ } from "bun";
 import {
-  existsSync, readdirSync, rmSync, mkdirSync, cpSync, symlinkSync, readFileSync,
+  existsSync, readdirSync, rmSync, mkdirSync, cpSync, symlinkSync, readFileSync, accessSync, statSync, constants,
 } from "node:fs";
 import { join, basename, dirname } from "node:path";
+import { loadManifestText } from "../check-surface-dispatch";
 
 export interface MachoPaths {
   app: string;
   macos: string;
   helpers: string;
+  /**
+   * Helpers 里已放置的 sidecar 二进制名（placeSidecar 的返回值）：Mach-O 枚举/审计与
+   * ad-hoc 签名逐个处理，不写死 zu。放置前为空（fixWebengineHelper 不看它）
+   */
+  sidecars: string[];
 }
 
-/** 随包 wasm（与 harness 本体同源；扩展时往这里加）。 */
+/**
+ * 随包 wasm 名单：只剩 flatpak 管线（flatpak/pipeline.ts，沙箱 install 段仍写死 pi-harness）
+ * 在用；mac 管线已改按 manifest 的 runtime.bundle.files 声明拷贝与预检（bundledSidecars）
+ */
 export const WASMS = ["photon_rs_bg.wasm"];
 
 async function findLines(argv: string[]): Promise<string[]> {
@@ -30,7 +40,7 @@ async function findDylibs(dir: string): Promise<string[]> {
 
 /** enumerate_macho：主程序 + sidecar + 各 framework 二进制 + 散 dylib + 插件 + helper。 */
 export async function enumerateMacho(p: MachoPaths): Promise<string[]> {
-  const out: string[] = [`${p.macos}/Steer`, `${p.helpers}/zu`];
+  const out: string[] = [`${p.macos}/Steer`, ...p.sidecars.map((binary) => `${p.helpers}/${binary}`)];
   const fwDir = `${p.app}/Contents/Frameworks`;
   if (existsSync(fwDir)) {
     for (const name of readdirSync(fwDir)) {
@@ -183,13 +193,147 @@ export async function fixWebengineHelper(p: MachoPaths, out: (l: string) => void
   }
 }
 
-/** sidecar 进 Contents/Helpers（排在 macdeployqt 之后，统一签名前）。 */
-export async function placeSidecar(root: string, helpers: string): Promise<void> {
+/** manifests.json 里随包 sidecar 的读侧投影（形状事实源：@steer/protocol/manifest 的 RuntimeDecl sidecar 支） */
+export interface SidecarDecl {
+  appId: string;
+  /** 产物名，进 Contents/Helpers 后的文件名（Helpers 是平铺的：跨应用不得重名） */
+  binary: string;
+  /** 开发树产物目录，相对仓库根 */
+  distDir: string;
+  /** 单文件旁件，相对 distDir */
+  bundleFiles: string[];
+  /** 整目录旁件，相对 distDir */
+  bundleDirs: string[];
+}
+
+/**
+ * 从 manifests.json 文本取随包 sidecar 声明（devOnly 的剔除：仅开发态，不进包）。
+ * manifest 在 configure 期已过 TypeBox 深度校验，这里只兜「源树早于 distDir/bundle 字段」
+ * 的旧 tag——那种树的产物位置无处可查，报错指引用该 tag 自带的打包管线出包，
+ * 不静默猜 pi-harness/dist。
+ */
+export function bundledSidecars(manifestText: string): SidecarDecl[] {
+  let doc: unknown;
+  try {
+    doc = JSON.parse(manifestText);
+  } catch (error) {
+    throw new Error(`manifests.json parse failed: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  const apps = (doc as { apps?: unknown }).apps;
+  if (!Array.isArray(apps)) throw new Error("manifests.json: apps is not an array");
+  const decls: SidecarDecl[] = [];
+  const owners = new Map<string, string>();
+  for (const app of apps) {
+    const runtime = (app as { runtime?: unknown }).runtime;
+    if (runtime === null || typeof runtime !== "object" || (runtime as { type?: unknown }).type !== "sidecar")
+      continue;
+    const appId = String((app as { id?: unknown }).id ?? "(unknown app)");
+    const r = runtime as Record<string, unknown>;
+    if (r.devOnly === true) continue;
+    const binary = r.binary;
+    const distDir = r.distDir;
+    if (typeof binary !== "string" || binary.length === 0 || typeof distDir !== "string" || distDir.length === 0) {
+      throw new Error(
+        `app ${appId}: sidecar runtime lacks binary/distDir (this source tree predates the manifest fields; `
+          + "package such a tag with the pipeline shipped in that tag)",
+      );
+    }
+    const owner = owners.get(binary);
+    if (owner !== undefined) {
+      throw new Error(`app ${appId}: sidecar binary "${binary}" already declared by app ${owner} (Helpers is flat; binaries must be uniquely named)`);
+    }
+    owners.set(binary, appId);
+    const bundle = typeof r.bundle === "object" && r.bundle !== null ? (r.bundle as Record<string, unknown>) : {};
+    const stringList = (value: unknown, field: string): string[] => {
+      if (value === undefined) return [];
+      if (!Array.isArray(value) || value.some((entry) => typeof entry !== "string")) {
+        throw new Error(`app ${appId}: sidecar runtime bundle.${field} must be an array of strings`);
+      }
+      return value as string[];
+    };
+    const bundleFiles = stringList(bundle.files, "files");
+    const bundleDirs = stringList(bundle.dirs, "dirs");
+    // 旁件也落同一个平铺的 Helpers：跨应用重名的 file/dir 会被 cpSync / ditto 静默
+    // 合并覆盖——与 binary 同一张 owners 表登记，重名即拒并点名双方
+    for (const path of [...bundleFiles, ...bundleDirs]) {
+      const pathOwner = owners.get(path);
+      if (pathOwner !== undefined) {
+        throw new Error(`app ${appId}: sidecar bundle path "${path}" already declared by app ${pathOwner} (Helpers is flat; bundle files/dirs must be uniquely named)`);
+      }
+      owners.set(path, appId);
+    }
+    decls.push({
+      appId,
+      binary,
+      distDir,
+      bundleFiles,
+      bundleDirs,
+    });
+  }
+  return decls;
+}
+
+/**
+ * 随包 sidecar 产物预检：二进制在且可执行、旁件文件在场、旁件目录在场且非空。缺了即抛，
+ * 点名是哪个应用的哪一项（管线在 sidecar 构建之后调用；此前写死
+ * pi-harness/dist/{zu,photon_rs_bg.wasm,skills}，新增 sidecar 得改这里）。
+ */
+export function verifySidecarArtifacts(root: string, decls: readonly SidecarDecl[]): void {
+  for (const decl of decls) {
+    const dist = `${root}/${decl.distDir}`;
+    const label = `app ${decl.appId} (${decl.distDir}/${decl.binary}, declared in subapps/${decl.appId}.ts)`;
+    const binary = `${dist}/${decl.binary}`;
+    if (!existsSync(binary)) throw new Error(`${label}: binary missing`);
+    try {
+      accessSync(binary, constants.X_OK);
+    } catch {
+      throw new Error(`${label}: binary is not executable`);
+    }
+    for (const file of decl.bundleFiles) {
+      if (!existsSync(`${dist}/${file}`)) throw new Error(`${label}: bundle file "${file}" missing`);
+    }
+    for (const dir of decl.bundleDirs) {
+      const abs = `${dist}/${dir}`;
+      // 非空：声明了整目录旁件却拷出空目录，等于构建脚本半途而废（等价于旧检查
+      // skills/todos/SKILL.md 在场的语义，但不写死具体文件）
+      if (!existsSync(abs) || !statSync(abs).isDirectory()) throw new Error(`${label}: bundle dir "${dir}" missing`);
+      if (readdirSync(abs).length === 0) throw new Error(`${label}: bundle dir "${dir}" is empty`);
+    }
+  }
+}
+
+/**
+ * sidecar 进 Contents/Helpers（排在 macdeployqt 之后，统一签名前）。按 manifest 声明拷贝：
+ * `${root}/${distDir}/${binary}` → `Helpers/<binary>`；旁件 files 同名落 Helpers（子目录先建），
+ * 旁件 dirs 整目录 ditto（保留可执行位/符号链接等元数据）→ `Helpers/<dir>`，sidecar 运行时
+ * 按 dirname(execPath)/<dir> 找（pi-harness registry.skillsBase 同款布局）。devOnly 的不进包。
+ * 返回已放置的二进制名（→ MachoPaths.sidecars，审计枚举与签名逐个处理）。
+ * manifestText 可注入供单测；缺省走 gen 脚本临时生成（loadManifestText：不读 build 产物，
+ * 与 check-surface-dispatch 同理，评审 th_W5G58D）。
+ */
+export async function placeSidecar(
+  root: string,
+  helpers: string,
+  manifestText: string = loadManifestText(root),
+  out: (line: string) => void = () => {},
+): Promise<string[]> {
   mkdirSync(helpers, { recursive: true });
-  cpSync(`${root}/pi-harness/dist/zu`, `${helpers}/zu`);
-  for (const w of WASMS) cpSync(`${root}/pi-harness/dist/${w}`, `${helpers}/${w}`);
-  // 技能放可执行文件旁：registry.ts skillsBase() 读 dirname(execPath)/skills
-  await $`ditto ${`${root}/pi-harness/dist/skills`} ${`${helpers}/skills`}`.quiet();
+  const placed: string[] = [];
+  for (const decl of bundledSidecars(manifestText)) {
+    const dist = `${root}/${decl.distDir}`;
+    cpSync(`${dist}/${decl.binary}`, `${helpers}/${decl.binary}`);
+    placed.push(decl.binary);
+    for (const file of decl.bundleFiles) {
+      const target = `${helpers}/${file}`;
+      mkdirSync(dirname(target), { recursive: true });
+      cpSync(`${dist}/${file}`, target);
+    }
+    for (const dir of decl.bundleDirs) {
+      await $`ditto ${`${dist}/${dir}`} ${`${helpers}/${dir}`}`.quiet();
+    }
+    out(`placed sidecar ${decl.binary} (app ${decl.appId}): ${decl.bundleFiles.length} bundle file(s), ${decl.bundleDirs.length} bundle dir(s)`);
+  }
+  return placed;
 }
 
 /** 剪掉不可加载插件，返回被剪插件名（basename 去 .dylib 去 lib 前缀）。 */
@@ -233,9 +377,11 @@ export async function cleanupDeadModules(
   }
 }
 
-/** ad-hoc 签名：先 sidecar，再整包，最后校验。 */
+/** ad-hoc 签名：先 sidecar（Helpers 里每个已放置的二进制），再整包，最后校验。 */
 export async function signBundle(p: MachoPaths): Promise<void> {
-  await $`codesign --force --sign - ${`${p.helpers}/zu`}`.quiet();
+  for (const binary of p.sidecars) {
+    await $`codesign --force --sign - ${`${p.helpers}/${binary}`}`.quiet();
+  }
   await $`codesign --force --deep --sign - ${p.app}`.quiet();
   await $`codesign --verify --deep --strict ${p.app}`.quiet();
 }

@@ -227,6 +227,9 @@ int runSettings(QQuickWindow *window, QQuickItem *selfTest);
 // selftest_util.h——同款所有权纪律）
 int runCapabilities(QQuickWindow *window, QQuickItem *selfTest);
 
+// SHELL_PLUGIN 组合入口（定义见 selftest_shell_plugin.cpp；声明同上放这里）
+int runShellPlugin(QQuickWindow *window, QQuickItem *selfTest);
+
 int run(QQmlApplicationEngine *engine)
 {
     QQuickWindow *window = nullptr;
@@ -278,6 +281,8 @@ int run(QQmlApplicationEngine *engine)
         return runSettings(window, selfTest);
     if (qEnvironmentVariableIsSet("STEER_SELFTEST_CAPABILITIES"))
         return runCapabilities(window, selfTest);
+    if (qEnvironmentVariableIsSet("STEER_SELFTEST_SHELL_PLUGIN"))
+        return runShellPlugin(window, selfTest);
 
     runShellGroups(window, selfTest, canvas);
     return runPiGroups(window, selfTest);

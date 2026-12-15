@@ -42,6 +42,11 @@ class AppRegistry : public QObject {
     QML_ELEMENT
     QML_SINGLETON
 
+    // 开发态入口的门（issues-1210 issue_2 §5「仅开发态」）：env STEER_DEV_MENU=1 时
+    // 为 true，宿主据此显示「开发」菜单（devSurfaces 的入口）；release 用户不见。
+    // 启动读一次、不随运行时变，故 CONSTANT
+    Q_PROPERTY(bool devMenu READ devMenu CONSTANT)
+
 public:
     // QML 单例入口。注意：本类带默认构造时引擎不经过 create() 直接实例化，
     // C++ 侧要用同一实例须向 QML 引擎要（QQmlEngine::singletonInstance），
@@ -67,8 +72,19 @@ public:
     // appId → metrics 声明数组（无声明/未知 appId 返回空列表）
     Q_INVOKABLE QVariantList metricDecls(const QString &appId) const;
 
+    // 开发态菜单开关（STEER_DEV_MENU=1）
+    bool devMenu() const { return m_devMenu; }
+
+    // 仅开发态（manifest runtime.devOnly === true）应用的 surface 清单，供宿主
+    // 「开发」菜单逐项开页签（issues-1210 issue_2 §5：演示 sub-app 不进常规
+    // 「新建」菜单，也不随包发布——打包脚本按同一声明跳过）。每条
+    // {appId, kind, title?, glyph?, hosting}，按 manifest 声明序；title/glyph
+    // 仅 surface 声明了才有（与 surfaceByKind 同款可选性）。无 devOnly 应用 → 空
+    Q_INVOKABLE QVariantList devSurfaces() const;
+
 private:
     ManifestData m_data;
+    bool m_devMenu = false;
 };
 
 } // namespace steer::host

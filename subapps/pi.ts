@@ -38,12 +38,29 @@ export default {
       glyph: "branch",
     },
   ],
-  // 两个 surface 共享一个 runtime：Bun 单文件子进程（产物名 "zu"，d9edcc6 更名后）
+  // 两个 surface 共享一个 runtime：Bun 单文件子进程（产物名 "zu"，d9edcc6 更名后）。
+  // 声明字段是宿主插件（qink-plugin-shell）与打包脚本的共同事实源：开发态按
+  // STEER_SOURCE_DIR/distDir/binary 找产物，打包按 distDir/bundle 取件，不再各自写死。
   runtime: {
     type: "sidecar",
     binary: "zu",
+    // 开发树产物目录（相对仓库根）：pi-harness 的 bun compile 产物落 dist/，
+    // 与 STEER_PI_HARNESS_DEV_PATH 编译定义（CMakeLists）指向同一文件
+    distDir: "pi-harness/dist",
     envOverride: "STEER_PI_HARNESS",
     protocolVersion: 2,
+    // 单实例：一个 zu 进程服务全部会话，由宿主监管（PiSessionLink 持有 SidecarRuntime，
+    // 懒启 + hello 握手 + 退出收尾）；不是前端每次 spawn 的多实例模型
+    singleton: true,
+    // framing 缺省 newline：既有按行分帧（docs/pi-harness-transport.md），不另声明
+    bundle: {
+      // 旁件与 zu 同源，缺一件 app 就不完整（打包预检拒绝出包）：
+      // photon wasm 是 Pi SDK 图片处理运行时要用的资产（copy-wasm 从 bun 隔离 store
+      // 取到 dist）；skills 是随包技能目录——编译后 registry.skillsBase() 读
+      // dirname(execPath)/skills，不在旁边扩展就会宣传一个不存在的技能
+      files: ["photon_rs_bg.wasm"],
+      dirs: ["skills"],
+    },
   },
   capabilities: [
     "shell.openExternal",

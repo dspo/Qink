@@ -40,16 +40,42 @@ export const SurfaceDecl = Type.Object({
 }, STRICT);
 export type SurfaceDecl = Static<typeof SurfaceDecl>;
 
+/**
+ * sidecar 随包旁件声明：相对 distDir 的路径，打包脚本按声明拷贝（script/bundle/macho.ts
+ * placeSidecar）。声明而非脚本写死，是为了「新增 sidecar = 加一份 manifest」——
+ * 打包脚本对 pi-harness 零特判（qink-plugin-shell 简报 §5）。
+ */
+export const SidecarBundleDecl = Type.Object({
+  // 元素非空：空串路径对两层校验都没有意义（打包按它拼路径，只会拼出目录本身）
+  files: Type.Optional(Type.Array(Type.String({ minLength: 1 }))), // 单文件旁件，如 photon_rs_bg.wasm
+  dirs: Type.Optional(Type.Array(Type.String({ minLength: 1 }))), // 整目录旁件（ditto），如随包技能目录 skills
+}, STRICT);
+
 /** 运行时声明：四 archetype，数据面不统一（统一生命周期/注册/指标/设置/能力） */
 export const RuntimeDecl = Type.Union([
   Type.Object({
     // sidecar：Bun 单文件子进程
     type: Type.Literal("sidecar"),
-    binary: Type.String(), // 产物名 "zu"（d9edcc6 更名后）
-    envOverride: Type.String(), // "STEER_PI_HARNESS"
+    // 四个路径/键名字段非空：configure 期与运行时 fail-safe（AppRegistry / 插件声明
+    // 解析按非空判）口径一致——空串过了 configure 却在运行时让整个应用消失
+    binary: Type.String({ minLength: 1 }), // 产物名 "zu"（d9edcc6 更名后）
+    // 开发树产物目录（相对仓库根）：宿主开发态按 STEER_SOURCE_DIR 拼路径、打包脚本按
+    // 声明取件——同一字段喂两处，不再各自写死 pi-harness/dist
+    distDir: Type.String({ minLength: 1 }),
+    envOverride: Type.String({ minLength: 1 }), // "STEER_PI_HARNESS"
     protocolVersion: Type.Integer(), // hello 期望版本（现 pi = 2）
-    controlRoute: Type.Optional(Type.String()), // 应用控制路由，缺省 "/process"
+    controlRoute: Type.Optional(Type.String({ minLength: 1 })), // 应用控制路由，缺省 "/process"
     loginShellEnv: Type.Optional(Type.Boolean()), // 缺省 true
+    // 句柄生命周期（qink-plugin-shell 简报 §0）：true = 单实例，宿主监管一个进程服务
+    // 多个会话/频道（Pi 是这种）；false = 多实例，前端每次 spawn 一个。必填——两种
+    // 模型的所有权与退出语义截然不同，没有安全的缺省
+    singleton: Type.Boolean(),
+    // 分帧方式由 sidecar 声明（线协议不绑定序列化，简报 §2）：缺省按换行；
+    // length-prefix = 4 字节大端长度 + 帧体。握手帧也按此分帧
+    framing: Type.Optional(Type.Union([Type.Literal("newline"), Type.Literal("length-prefix")])),
+    // 仅开发态：打包脚本跳过拷贝与预检（演示 sidecar 复用宿主插件接口但不随包）
+    devOnly: Type.Optional(Type.Boolean()), // 缺省 false
+    bundle: Type.Optional(SidecarBundleDecl),
   }, STRICT),
   Type.Object({
     // 进程内 JS 引擎（thinkingjs / quickjs-ng）
@@ -60,6 +86,7 @@ export const RuntimeDecl = Type.Union([
   Type.Object({ type: Type.Literal("webengine") }, STRICT), // Chromium 宿主设施
 ]);
 export type RuntimeDecl = Static<typeof RuntimeDecl>;
+export type SidecarBundleDecl = Static<typeof SidecarBundleDecl>;
 
 /** 指标声明：Prometheus 形数据模型，无传输层（§9.1） */
 export const MetricDecl = Type.Object({

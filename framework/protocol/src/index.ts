@@ -11,6 +11,7 @@ export * from "./host";
 export type {
   SurfaceDecl,
   RuntimeDecl,
+  SidecarBundleDecl,
   MetricDecl,
   SettingsSchema,
   SubAppManifest,

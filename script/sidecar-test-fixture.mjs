@@ -1,23 +1,62 @@
 #!/usr/bin/env node
-// SidecarRuntime 的最小假 sidecar（sidecar_runtime_test 专用夹具，仅依赖 Node
-// 内置模块；与 stub-pi-harness.mjs 无关，不改现有桩）。线协议同款「路由 + 空格
-// + JSON」一行一帧，但路由词汇是夹具自己的：
+// SidecarRuntime 的最小假 sidecar（sidecar_runtime_test 与 shell_plugin_test 共用
+// 夹具，仅依赖 Node 内置模块；与 stub-pi-harness.mjs 无关，不改现有桩）。帧体同款
+// 「路由 + 空格 + 负载」，分帧按 FIXTURE_FRAMING 选（缺省换行；length-prefix = 4
+// 字节大端无符号长度 + 帧体，两种模式的宿主行为对齐 SidecarFraming）。路由词汇是夹具
+// 自己的：
 //   - 控制路由 /ctl：hello 应答（版本可经 FIXTURE_PROTOCOL_VERSION 改写）、
 //     ping→pong、crash（自杀 SIGSEGV）、huge/halfhuge（超限分帧探针）、
+//     splitframe/bigsplit（一帧拆两次写：跨读重组 / 超长帧丢弃不失步探针）、
 //     stderrflood、hang（忽略 stdin 关闭 + 派生孙进程）、envreport、nospace、
-//     badcontrol、unknownroute；
-//   - 数据路由 /data：原样回显负载（就绪前排队按序写出的判据）；
-//   - 首条收到的 stdin 行打到 stderr（hello 必须是第一行的判据）；
+//     badcontrol、badhost、unknownroute；
+//   - 宿主路由 /host：echo op 应答 {"op":"echo","ok":true}（原负载字段一并带回）；
+//     channel.open（qink-plugin-shell 的频道建立 op）应答
+//     {"op":"channel.open","ok":true,"address":…}，FIXTURE_CHANNEL_OPEN_FAIL=1 时
+//     回 ok:false,error:"fixture"；channel.close 应答 {"op":"channel.close","ok":true,
+//     "address":…} 后**向该地址补发一帧**（模拟关闭前已在途的帧：宿主应告警丢弃且
+//     不失步）；每次 channel.open/close 都记 stderr（宿主侧经 stderrTail 计数，判
+//     getChannel 不重发 open）；
+//   - 数据路由 /data：原样回显负载 JSON；地址为空（公共频道）、以 /bin/ 开头、或不以
+//     / 开头（频道地址，如 uuid）的帧：帧体逐字节原样回显到同一地址（二进制 / 含
+//     \n 负载的判据，任何分帧都适用）；
+//   - 首条收到的帧体打到 stderr（hello 必须是第一帧的判据）；
 //   - stdin 结束即退出码 0（hang 模式除外）。
 import { spawn } from "node:child_process";
 
-let buf = "";
-let firstLine = null;
-let hangMode = false;
-process.stdin.setEncoding("utf8");
+const framing = process.env.FIXTURE_FRAMING === "length-prefix" ? "length-prefix" : "newline";
+const HEADER_BYTES = 4;
 
+let buf = Buffer.alloc(0);
+let firstFrame = null;
+let hangMode = false;
+// stdin 按 raw Buffer 收：二进制负载（NUL / 非法 UTF-8）经 utf8 字符串会被改写
+
+// 一帧的字节形态（含分帧标记）。body 可为 string 或 Buffer（二进制必须走 Buffer）
+function framed(body) {
+  const b = Buffer.isBuffer(body) ? body : Buffer.from(body, "utf8");
+  if (framing === "length-prefix") {
+    const head = Buffer.alloc(HEADER_BYTES);
+    head.writeUInt32BE(b.length, 0);
+    return Buffer.concat([head, b]);
+  }
+  return Buffer.concat([b, Buffer.from("\n")]);
+}
+function writeFrame(body) {
+  process.stdout.write(framed(body));
+}
+// 一帧拆两次写：先写整帧字节的前 cut 字节，30ms 后补余部（宿主须跨读重组）
+function writeFrameSplit(body, cut, after) {
+  const bytes = framed(body);
+  process.stdout.write(bytes.subarray(0, cut));
+  setTimeout(() => {
+    process.stdout.write(bytes.subarray(cut));
+    after?.();
+  }, 30);
+}
+// 拆写点从帧头之后起算（换行分帧无帧头）
+const headLen = framing === "length-prefix" ? HEADER_BYTES : 0;
 function emit(route, payload) {
-  process.stdout.write(`${route} ${JSON.stringify(payload)}\n`);
+  writeFrame(`${route} ${JSON.stringify(payload)}`);
 }
 function log(...parts) {
   process.stderr.write("[fixture] " + parts.join(" ") + "\n");
@@ -53,14 +92,27 @@ function handle(route, paper) {
         emit("/data", { marker: "huge", pad: "x".repeat(4096) });
         emit("/data", { marker: "after-huge" });
         return;
-      case "halfhuge":
-        // 半行超限：先写远超上限的半行（无换行），30ms 后补余部与换行，
-        // 再发正常行——宿主应丢到换行为止且不失步
-        process.stdout.write("/data " + "y".repeat(600));
+      case "halfhuge": {
+        // 半帧超限：先写远超上限的半帧（无分帧尾），30ms 后补余部，再发正常
+        // 帧——宿主应丢到帧边界为止且不失步
+        const bytes = framed("/data " + "y".repeat(600) + "z".repeat(10));
+        const cut = headLen + "/data ".length + 600;
+        process.stdout.write(bytes.subarray(0, cut));
         setTimeout(() => {
-          process.stdout.write("z".repeat(10) + "\n");
+          process.stdout.write(bytes.subarray(cut));
           emit("/data", { marker: "after-half" });
         }, 30);
+        return;
+      }
+      case "splitframe":
+        // 一帧拆两次写（帧头 / 帧体前段先到，余部后到）：宿主须跨读重组
+        writeFrameSplit("/bin/split written in two parts\nwith a newline", headLen + 12);
+        return;
+      case "bigsplit":
+        // 超长帧（2 KiB 负载）拆两次写、随后紧跟正常帧：宿主应丢整帧且不失步
+        writeFrameSplit("/bin/big " + "x".repeat(2048), headLen + 1000, () =>
+          emit("/bin/after", { ok: true }),
+        );
         return;
       case "stderrflood":
         for (let i = 0; i < 250; i++) log(`flood-${i}`);
@@ -90,21 +142,52 @@ function handle(route, paper) {
         emit(route, { op: "reported", ok: true });
         return;
       case "nospace":
-        // 无空格行：宿主应发 route="" letter=整行
-        process.stdout.write("bareline\n");
+        // 无空格帧：宿主应发 address="" payload=整帧
+        writeFrame("bareline");
         return;
       case "badcontrol":
         // 控制路由非 JSON：宿主告警丢弃，管道不失步
-        process.stdout.write("/ctl not-json-at-all\n");
+        writeFrame("/ctl not-json-at-all");
+        return;
+      case "badhost":
+        // 宿主路由非 JSON：宿主告警丢弃，管道不失步
+        writeFrame("/host not-json-at-all");
         return;
       case "unknownroute":
-        // 未知路由：数据面盲转发（route/letter 切分归通用层，兜底归应用）
+        // 未知路由：数据面盲转发（address/payload 切分归通用层，兜底归应用）
         emit("/other", { marker: "unknown-route" });
         return;
       default:
         emit(route, { op: msg.op ?? "", ok: false, error: "fixture: unknown op" });
         return;
     }
+  }
+  if (route === "/host") {
+    // 宿主路由（docs/subapp-framework.md §5.2 框架路由）：echo 应答 ok:true，
+    // 原负载字段一并带回（宿主 hostLine 的 JSON 解析判据）
+    if (msg.op === "echo") {
+      emit(route, { ...msg, ok: true });
+      return;
+    }
+    // qink-plugin-shell 的频道 op（简报 §2）：建立应答回到同一 /host，address 原样带回
+    if (msg.op === "channel.open") {
+      log(`channel.open address=${msg.address} params=${JSON.stringify(msg.params ?? {})}`);
+      if (process.env.FIXTURE_CHANNEL_OPEN_FAIL === "1") {
+        emit(route, { op: "channel.open", ok: false, address: msg.address, error: "fixture" });
+        return;
+      }
+      emit(route, { op: "channel.open", ok: true, address: msg.address });
+      return;
+    }
+    if (msg.op === "channel.close") {
+      log(`channel.close address=${msg.address}`);
+      emit(route, { op: "channel.close", ok: true, address: msg.address });
+      // 关闭前已在途的一帧：宿主侧频道已注销，应告警丢弃且管道不失步
+      writeFrame(`${msg.address} {"late":"frame-after-close"}`);
+      return;
+    }
+    emit(route, { op: msg.op ?? "", ok: false, error: "fixture: unknown op" });
+    return;
   }
   if (route === "/data") {
     emit("/data", { echo: msg });
@@ -113,21 +196,44 @@ function handle(route, paper) {
   log("unknown route:", route);
 }
 
+function dispatchFrame(body) {
+  if (firstFrame === null) {
+    firstFrame = body;
+    log(`first=${body.toString("utf8")}`);
+  }
+  const sp = body.indexOf(0x20);
+  const route = (sp < 0 ? body : body.subarray(0, sp)).toString("utf8");
+  const paper = sp < 0 ? "" : body.subarray(sp + 1).toString("utf8");
+  if (route === "" || route.startsWith("/bin/") || !route.startsWith("/")) {
+    // 回显：公共频道（地址为空，帧体以空格开头）、/bin/* 地址、频道地址（不以 /
+    // 开头，如 uuid）——整个帧体逐字节回到同一地址（不经字符串，保住 NUL /
+    // 非法 UTF-8 / \n）
+    writeFrame(body);
+    return;
+  }
+  handle(route, paper);
+}
+
 process.stdin.on("data", (chunk) => {
-  buf += chunk;
-  let nl;
-  while ((nl = buf.indexOf("\n")) >= 0) {
-    const line = buf.slice(0, nl).replace(/\r$/, "");
-    buf = buf.slice(nl + 1);
-    if (!line) continue;
-    if (firstLine === null) {
-      firstLine = line;
-      log(`first=${line}`);
+  buf = Buffer.concat([buf, chunk]);
+  for (;;) {
+    let body;
+    if (framing === "length-prefix") {
+      if (buf.length < HEADER_BYTES) return;
+      const len = buf.readUInt32BE(0);
+      if (buf.length < HEADER_BYTES + len) return; // 帧体未到齐
+      body = buf.subarray(HEADER_BYTES, HEADER_BYTES + len);
+      buf = buf.subarray(HEADER_BYTES + len);
+    } else {
+      const nl = buf.indexOf(0x0a);
+      if (nl < 0) return;
+      let end = nl;
+      if (end > 0 && buf[end - 1] === 0x0d) end -= 1; // 容忍 CRLF
+      body = buf.subarray(0, end);
+      buf = buf.subarray(nl + 1);
     }
-    const sp = line.indexOf(" ");
-    const route = sp < 0 ? line : line.slice(0, sp);
-    const paper = sp < 0 ? "" : line.slice(sp + 1);
-    handle(route, paper);
+    if (body.length === 0) continue;
+    dispatchFrame(body);
   }
 });
 
@@ -140,4 +246,4 @@ process.stdin.on("end", () => {
   process.exit(0);
 });
 
-log("fixture ready, pid:", process.pid);
+log("fixture ready, pid:", process.pid, "framing:", framing);

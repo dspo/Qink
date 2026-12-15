@@ -16,6 +16,13 @@ ApplicationWindow {
     color: Theme.sidebar
     flags: Qt.Window | Qt.FramelessWindowHint
 
+    // macOS 判定。Qt 6.12 的 Qt.platform.os 在 macOS 上的值是 "osx"（实测 cocoa /
+    // offscreen 均如此，bench 的 SteerScintillaEdit 同用 "osx"）；曾写成 === "macos"
+    // 恒假，原生应用菜单（About/设置）从未创建、mac 上全靠托盘兜底。两个拼写都认，
+    // Qt 哪天改成 "macos" 也不受影响。开发菜单（STEER_DEV_MENU）要落原生菜单栏，
+    // 必须先把这扇门修好
+    readonly property bool isMac: Qt.platform.os === "osx" || Qt.platform.os === "macos"
+
     // JetBrains Mono faces behind Theme.monoFont, registered app-wide at
     // startup — shell code surfaces resolve the family before any terminal
     // exists (the native TerminalFont registration is lazy, terminal-scoped).
@@ -26,7 +33,7 @@ ApplicationWindow {
     // File 菜单首项 About（manox 非 mac 菜单栏同形）。托盘在位时整行隐藏，
     // 主窗零额外 UI；macOS 走原生应用菜单 About 角色项，不双摆
     menuBar: MenuBar {
-        visible: Qt.platform.os !== "macos" && !tray.available
+        visible: !appWin.isMac && !tray.available
         Menu {
             title: qsTr("文件")
             MenuItem {
@@ -43,6 +50,38 @@ ApplicationWindow {
                 onTriggered: appWin.close()
             }
         }
+        // 开发菜单（非 mac 兜底形态；macOS 原生菜单栏见下方 Labs.MenuBar）：项为
+        // AppRegistry.devSurfaces（manifest runtime.devOnly 的应用 surface），触发
+        // 即开页签。Controls 的 Menu 收 Repeater 生成的条目，声明式即可
+        Menu {
+            // 自检探针（与 mac 原生菜单的 objectName 区分：两者在本机可能同时存在）
+            objectName: "devMenuControls"
+            title: qsTr("开发")
+            visible: appWin.devMenuShown
+            Repeater {
+                model: appWin.devSurfaces
+                StyledMenuItem {
+                    required property var modelData
+                    text: modelData.title
+                    onTriggered: appWin.openDevSurface(modelData.kind)
+                }
+            }
+        }
+    }
+
+    // ---- 开发态入口（issues-1210 issue_2 §5「仅开发态」）----
+    // 门：AppRegistry.devMenu（env STEER_DEV_MENU=1，release 用户不见）；项：
+    // AppRegistry.devSurfaces（仅 devOnly 应用，现网只有算式演示）。启动后静态，
+    // 缓存一次供两处菜单绑定；无 devOnly 应用时菜单整体不现（空菜单是噪声）
+    readonly property var devSurfaces: AppRegistry.devSurfaces()
+    readonly property bool devMenuShown: AppRegistry.devMenu && devSurfaces.length > 0
+    // 开页签的落点：有活动容器时在其活动组追加（与常规「新建」同路）；无活动
+    // 容器（首次启动、全归档）先铸一个——instantiate 需要归属容器
+    function openDevSurface(kind) {
+        if (ShellStore.activeContainerId === "")
+            ShellStore.createContainerWithPage("", kind)
+        else
+            ShellStore.instantiate(kind, ShellStore.activeNodeNid)
     }
 
     function toggleMaximize() {
@@ -155,8 +194,8 @@ ApplicationWindow {
         // Ctrl+N 是 shell emacs 模式 next-line：macOS 只留 ⌘N（物理 ⌃N 进终端）；
         // Linux/Win 终端聚焦时整条让路（Ctrl+N / Super+N 都是终端常用键），
         // 其余场合照旧开新建项目
-        sequences: Qt.platform.os === "macos" ? ["Meta+N"] : ["Ctrl+N", "Meta+N"]
-        enabled: Qt.platform.os === "macos" || !ShellStore.terminalInputFocused
+        sequences: appWin.isMac ? ["Meta+N"] : ["Ctrl+N", "Meta+N"]
+        enabled: appWin.isMac || !ShellStore.terminalInputFocused
         onActivated: ShellStore.projectDialogOpen = true
     }
 
@@ -168,7 +207,7 @@ ApplicationWindow {
     // AboutRole 项落应用菜单顶部，只含该顶的父菜单被系统整根隐藏，无空菜单残影。
     // MenuBar 继承 QtObject（无 visible 门控），条件创建用 Loader。
     Loader {
-        active: Qt.platform.os === "macos"
+        active: appWin.isMac
         sourceComponent: Labs.MenuBar {
             Labs.Menu {
                 title: qsTr("Steer")
@@ -182,6 +221,36 @@ ApplicationWindow {
                     role: Labs.MenuItem.PreferencesRole
                     text: qsTr("设置…")
                     onTriggered: ShellStore.settingsOpen = true
+                }
+            }
+            // 开发菜单（macOS 原生菜单栏形态）。Qt.labs.platform 的 Menu 是
+            // QObject 系（items 只收 MenuItem，默认属性 data 只在完成时扫一遍），
+            // 容不下 Repeater/Instantiator 声明式生成——devSurfaces 启动后静态，
+            // 完成时按声明序铸条目 addItem 即可。条目模板作显式属性声明
+            //（ContainerDrain.connComp 同款），不落进 Menu 的 data
+            Labs.Menu {
+                id: devMenu
+
+                // 自检探针
+                objectName: "devMenu"
+                title: qsTr("开发")
+                visible: appWin.devMenuShown
+
+                property Component itemComp: Component {
+                    Labs.MenuItem {
+                        property string kind: ""
+                        onTriggered: appWin.openDevSurface(kind)
+                    }
+                }
+
+                Component.onCompleted: {
+                    const surfaces = appWin.devSurfaces
+                    for (let i = 0; i < surfaces.length; i++) {
+                        const item = devMenu.itemComp.createObject(devMenu, {
+                            text: surfaces[i].title, kind: surfaces[i].kind
+                        })
+                        devMenu.addItem(item)
+                    }
                 }
             }
         }
@@ -223,12 +292,12 @@ ApplicationWindow {
             // 内容与侧栏；非 macOS 托盘缺失时由下方菜单栏兜底
             Labs.MenuItem {
                 text: qsTr("关于 Steer")
-                visible: Qt.platform.os !== "macos"
+                visible: !appWin.isMac
                 onTriggered: ShellStore.aboutOpen = true
             }
             Labs.MenuItem {
                 text: qsTr("设置…")
-                visible: Qt.platform.os !== "macos"
+                visible: !appWin.isMac
                 onTriggered: ShellStore.settingsOpen = true
             }
             Labs.MenuItem {

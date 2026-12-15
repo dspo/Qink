@@ -442,6 +442,8 @@ qt_add_executable(Steer
     src/selftest_pi.cpp
     src/selftest_settings.cpp
     src/selftest_shell.cpp
+    # qink-plugin-shell 端到端组（算式演示 sheet × Bun sidecar，issues-1210 issue_2 §6）
+    src/selftest_shell_plugin.cpp
     src/selftest_terminal.cpp
     src/selftest_thinking.cpp
     ${STEER_ICON_MACOS}
@@ -483,6 +485,25 @@ qt_add_qml_module(Steer
         # 分帧/stderr 尾部/宽限杀进程组。普通 QObject 非 QML 暴露，应用 Link 组合它
         src/backend/host/SidecarRuntime.h
         src/backend/host/SidecarRuntime.cpp
+        # sidecar 分帧层（插件 qink-plugin-shell 铺传输层，docs/subapp-framework.md
+        # §5.2）：帧体 ↔ 字节流的包装/拆分，换行（Pi 既有）与长度前缀可声明，
+        # 超限丢弃语义两者逐条一致；纯 C++ 无 QObject，SidecarRuntime 与后续插件共用
+        src/backend/host/SidecarFraming.h
+        src/backend/host/SidecarFraming.cpp
+        # qink-plugin-shell 插件本体（issues-1210 issue_2，docs 见 subapp-framework.md
+        # 插件节）：SidecarPlugin（QML 单例入口：instance/spawn + 唯一权限闸门
+        # permit）+ SidecarProcess（进程级句柄：公共频道 + 频道表 + /host 频道 op）
+        # + SidecarChannel（频道级句柄，QML 可创建供 WebChannel.id 注册）+ 声明解析
+        #（manifest runtime 块读侧，纯函数）。只组合 SidecarRuntime/SidecarFraming 与
+        # 引擎 AppRegistry 单例，不 include 应用头（check-host-boundary.sh 扩面 plugins/）
+        src/backend/plugins/shell/SidecarDeclarations.h
+        src/backend/plugins/shell/SidecarDeclarations.cpp
+        src/backend/plugins/shell/SidecarChannel.h
+        src/backend/plugins/shell/SidecarChannel.cpp
+        src/backend/plugins/shell/SidecarProcess.h
+        src/backend/plugins/shell/SidecarProcess.cpp
+        src/backend/plugins/shell/SidecarPlugin.h
+        src/backend/plugins/shell/SidecarPlugin.cpp
         # manifest 运行时读侧（sub-app 框架 PR1 任务 2b，docs/subapp-framework.md
         # §5.1）：构造读 qrc manifests.json（configure 期聚合），fail-safe 兜底；
         # QML 单例（PiSessionLink 同款 create/singletonInstance 纪律），启动后静态
@@ -634,6 +655,9 @@ qt_add_qml_module(Steer
         # 集成终端 sheet body（PR5）：TerminalItem + handle/lifecycle 接线 +
         # software 后备占位（docs/terminal-architecture.md §7）
         Steer/TerminalSheet.qml
+        # 算式演示 sheet body（qink-plugin-shell 演示前端，issues-1210 issue_2 §6）：
+        # SidecarPlugin.spawn 多实例拉 Bun sidecar，公共频道一行算式换一行结果
+        Steer/CalcSheet.qml
         Steer/ProjectDialog.qml
         Steer/ConfirmDialog.qml
         Steer/PlaceholderSheet.qml
@@ -1071,7 +1095,10 @@ set_target_properties(Steer PROPERTIES
 # （<TsHighlighter.h>/<AnsiHighlighter.h>）；host/ 同理（任务 2b 起
 # <AppRegistry.h>/<SheetBridgeBase.h> 进 QML 注册面）
 target_include_directories(Steer PRIVATE src/backend src/backend/terminal src/backend/codespace
-    src/backend/mermaid src/backend/host Steer/thinking/math Steer/thinking/hl)
+    src/backend/mermaid src/backend/host src/backend/plugins/shell Steer/thinking/math Steer/thinking/hl)
+# src/backend/plugins/shell：qmltyperegistrar 生成的 steer_qmltyperegistrations.cpp 按基名
+# include（<SidecarChannel.h> 等，受 __has_include 保护）——目录不在包含路径里，插件
+# 三个 QML 类型就会被静默跳过、命名空间解析失败（与 host/ 同目录同款纪律）
 
 # tree-sitter 核心 + 语法库静态表（P2，方案 §3.2：+~5.6MB 量级静态成本，
 # 白名单 10 语言全 MIT 实证；queries 已按上文名单进 qrc）
@@ -1384,12 +1411,17 @@ set_target_properties(env_test PROPERTIES
 #（script/sidecar-test-fixture.mjs，与 pi 桩无关）经真实管道驱动：握手 ok/
 # 版本不匹配拉黑（换路径可再试）/就绪前排队按序写出/崩溃 exitCode=信号号/
 # 整行半行超限丢弃不失步/stderr 尾部/stop 宽限杀进程组/pendingFramesDropped
-# 负载/hostEnv 最后写。与 Steer 共用同一份 SidecarRuntime/LoginShellEnv 源码。
+# 负载/hostEnv 最后写；分帧层泛化后新增：分帧器纯逻辑（相位 0）/长度前缀分帧
+# 下握手、字节面往返（含 \n 与非 UTF-8）、跨读重组、超长帧丢弃不失步（相位 10）/
+# 宿主路由 /host 行 → hostLine（相位 11）/换行分帧下字节面与文本面同帧同切分
+#（相位 12）/未起跑时 stop 取消在途拉起并作废排队帧（相位 13）。与 Steer 共用
+# 同一份 SidecarRuntime/SidecarFraming/LoginShellEnv 源码。
 # 验证命令：cmake --build build && ./build/sidecar_runtime_test（逐条 PASS/FAIL，
 # 退出码非 0 即失败）
 qt_add_executable(sidecar_runtime_test
     src/backend/host/sidecar_runtime_test.cpp
     src/backend/host/SidecarRuntime.cpp
+    src/backend/host/SidecarFraming.cpp
 )
 target_include_directories(sidecar_runtime_test PRIVATE src/backend src/backend/host)
 target_compile_definitions(sidecar_runtime_test PRIVATE
@@ -1405,6 +1437,53 @@ set_target_properties(sidecar_runtime_test PROPERTIES
     AUTOMOC ON
 )
 add_test(NAME sidecar_runtime COMMAND sidecar_runtime_test)
+
+# ---- shell_plugin_test：qink-plugin-shell 插件本体 headless 回归（issue_2 任务 B）----
+# 纯控制台 QCoreApplication，绝不打开 GUI；复用 sidecar_runtime_test 的假 sidecar
+#（script/sidecar-test-fixture.mjs：channel.open/close 应答、频道地址回显）经真实
+# 管道驱动，声明经 SidecarPlugin::setDeclarations 注入（无引擎时 AppRegistry 不可得）：
+# instance 幂等且 spawn 被拒（相位 1）/spawn 两次不同 pid 且 instance 被拒（2）/未知
+# id → nullptr（3）/公共频道 text+bytes 往返（4）/newChannel → opened、频道收发与
+# 隔离（5）/getChannel 找回同一活频道、频道销毁后 get 不重发 open（6）/filter（7）/
+# close → closed 且后续帧告警丢弃不失步（8）/openFailed（9）/startFailed·
+# pendingDropped·exited 传播到频道（10）/length-prefix 声明下往返含 \n 负载（11）/
+# permit 恒 true（12）/parseSidecarDeclarations 正反例（13）。与 Steer 共用同一份
+# SidecarRuntime/SidecarFraming/LoginShellEnv/plugins/shell 源码。
+# 验证命令：cmake --build build --target shell_plugin_test && ./build/shell_plugin_test
+#（逐条 PASS/FAIL，退出码非 0 即失败）
+qt_add_executable(shell_plugin_test
+    src/backend/plugins/shell/shell_plugin_test.cpp
+    src/backend/host/SidecarRuntime.cpp
+    src/backend/host/SidecarFraming.cpp
+    # SidecarPlugin 经引擎 AppRegistry 单例懒取声明（symbols 要链进来；headless 下无引擎，
+    # 构造函数不跑、不读 qrc）
+    src/backend/host/AppRegistry.cpp
+    src/backend/plugins/shell/SidecarDeclarations.cpp
+    src/backend/plugins/shell/SidecarChannel.cpp
+    src/backend/plugins/shell/SidecarProcess.cpp
+    src/backend/plugins/shell/SidecarPlugin.cpp
+)
+target_include_directories(shell_plugin_test PRIVATE src/backend src/backend/host)
+# STEER_SOURCE_DIR：SidecarProcess 的开发树产物候选（manifest distDir/binary），
+# 相位 2 走 devPath 解析夹具（sidecar_runtime_test 夹具同款纪律）
+target_compile_definitions(shell_plugin_test PRIVATE
+    "STEER_SOURCE_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}\""
+)
+target_link_libraries(shell_plugin_test PRIVATE
+    Qt6::Core
+    # QML_ELEMENT/QML_SINGLETON 注解、QJSValue filter 与 QQmlEngine 所有权接口需要 QtQml
+    Qt6::Qml
+    # LoginShellEnv 对象库（sidecar 测试不拖入 ghostty/Quick，直链对象库）
+    steer-login-shell-env
+)
+set_target_properties(shell_plugin_test PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+    AUTOMOC ON
+)
+add_test(NAME shell_plugin COMMAND shell_plugin_test)
+# offscreen 不弹窗；STEER_PI_NO_LOGIN_ENV=1 走快路径（声明 loginShellEnv=false 同款）
+set_tests_properties(shell_plugin PROPERTIES
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen;STEER_PI_NO_LOGIN_ENV=1")
 
 # ---- app_registry_test：AppRegistry manifest 读侧 headless 回归
 #（sub-app 框架 PR1 任务 2b，docs/subapp-framework.md §5.1/§4.3）----
@@ -1502,6 +1581,8 @@ if(TARGET Qt6::QuickTest)
             src/backend/PiSessionLink.cpp
             src/backend/host/SidecarRuntime.h
             src/backend/host/SidecarRuntime.cpp
+            src/backend/host/SidecarFraming.h
+            src/backend/host/SidecarFraming.cpp
             src/backend/LoginShellEnv.h
             src/backend/LoginShellEnv.cpp
             src/backend/codespace/CodespaceBridge.h

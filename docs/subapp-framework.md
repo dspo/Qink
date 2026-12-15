@@ -103,7 +103,7 @@ flowchart LR
 
 1. **宿主不解应用负载。** pi 的盲透传纪律（[pi-harness-architecture.md](pi-harness-architecture.md) §3）升级为框架宪法：宿主核心只认四种东西——manifest（声明）、信封地址（路由）、框架控制 op（hello / metrics，§5.2）、生命周期契约信号。应用负载（Pi JSON、fs 请求、VT 字节流）永远 opaque。**推论：谁解释语义，谁拥有计数器**（§9.2）。
 2. **数据面不统一，生命周期统一。** 三种 archetype 的失败模型与线程模型本质不同（进程边界 / 线程边界 / 进程内直调），强行共同接口是错的。统一的是：注册、终止 drain、handle 上报、指标模型、设置契约、能力声明。
-3. **依赖方向 app → host，永不反向。** `src/backend/host/` 与 `src/backend/metrics/` 不得 include 任何应用头（PiSessionLink.h、ThinkingLink.h、terminal/*、codespace/*、mermaid/*）；`check-host-boundary.sh` 已交付（接 make lint 与 CI，LoginShellEnv.h 作共享机制白名单——SidecarRuntime 与 TerminalSession 共用，归宿主公共品），照搬 `check-thinking-boundary.sh` 纪律。
+3. **依赖方向 app → host，永不反向。** `src/backend/host/`、`src/backend/plugins/` 与 `src/backend/metrics/` 不得 include 任何应用头（PiSessionLink.h、ThinkingLink.h、terminal/*、codespace/*、mermaid/*）；`check-host-boundary.sh` 已交付（接 make lint 与 CI，LoginShellEnv.h 作共享机制白名单——SidecarRuntime 与 TerminalSession 共用，归宿主公共品），照搬 `check-thinking-boundary.sh` 纪律。插件（§5.7）依赖 host，host 不依赖插件。
 
 ### 3.3 框架与应用设计的优先级
 
@@ -139,10 +139,23 @@ const RuntimeDecl = Type.Union([
   Type.Object({                             // sidecar：Bun 单文件子进程
     type: Type.Literal("sidecar"),
     binary: Type.String(),                  // 产物名 "zu"（d9edcc6 更名后）
+    distDir: Type.String(),                 // 开发树产物目录（相对仓库根）：宿主开发态与打包脚本同一字段喂两处
     envOverride: Type.String(),             // "STEER_PI_HARNESS"
     protocolVersion: Type.Integer(),        // hello 期望版本（现 pi = 2）
     controlRoute: Type.Optional(Type.String()),  // 应用控制路由，缺省 "/process"
     loginShellEnv: Type.Optional(Type.Boolean()), // 缺省 true
+    // 进程级句柄模型（qink-plugin-shell）：true 单实例（宿主监管，一个进程服务多个会话/频道，Pi）；
+    // false 多实例（前端每次 spawn）。必填——两种模型的所有权与退出语义截然不同，没有安全缺省。
+    // 与已删除的 surface 级 singleton（§13）不是一回事：那个说 sheet 幂等，这个说进程
+    singleton: Type.Boolean(),
+    framing: Type.Optional(Type.Union([     // 分帧由 sidecar 声明（线协议不绑定序列化）：缺省 newline；
+      Type.Literal("newline"),             // length-prefix = 4 字节大端长度 + 帧体，握手帧同此
+      Type.Literal("length-prefix")])),
+    devOnly: Type.Optional(Type.Boolean()), // 仅开发态：打包跳过（缺省 false）
+    bundle: Type.Optional(Type.Object({     // 随包旁件，相对 distDir，打包按声明拷贝（script/bundle/macho.ts）
+      files: Type.Optional(Type.Array(Type.String())),  // 如 photon_rs_bg.wasm
+      dirs: Type.Optional(Type.Array(Type.String())),   // 整目录，如 skills
+    })),
   }),
   Type.Object({                             // 进程内 JS 引擎（thinkingjs / quickjs-ng）
     type: Type.Literal("in-process-engine"),
@@ -195,8 +208,8 @@ export default {
     { kind: "subsession", hosting: "web-app", restore: "never",
       termination: "graceful", graceMs: 2000, title: "子代理会话", glyph: "branch" },
   ],
-  runtime: { type: "sidecar", binary: "zu", envOverride: "STEER_PI_HARNESS",
-             protocolVersion: 2 },
+  runtime: { type: "sidecar", binary: "zu", distDir: "pi-harness/dist", envOverride: "STEER_PI_HARNESS",
+             protocolVersion: 2, singleton: true, bundle: { files: ["photon_rs_bg.wasm"], dirs: ["skills"] } },
   capabilities: ["shell.openExternal", "shell.openFile", "shell.openFileInBrowser",
                  "shell.openBrowserSheet", "shell.closeSheet", "shell.openSubagentSheet",
                  "shell.focusSession", "metrics.report"],
@@ -369,6 +382,8 @@ struct SidecarSpec {                 // 由 manifest runtime 声明 + 编译期 
     QStringList argv;
     int protocolVersion = 0;         // hello 应答期望值
     QString controlRoute = u"/process"_qs;   // 应用控制路由
+    QString hostRoute = u"/host"_qs;         // 框架路由（频道 op 等，§5.7）；空 = 不设
+    SidecarFraming framing = SidecarFraming::Newline;   // 分帧方式（manifest runtime.framing）
     int maxLineBytes = 32 * 1024 * 1024;
     int stderrTailLines = 200;
     int quitWaitMs = 2000;
@@ -385,21 +400,26 @@ class SidecarRuntime : public QObject {   // 非 QML 暴露，应用 Link 持有
     Q_OBJECT
 public:
     explicit SidecarRuntime(const SidecarSpec &spec, QObject *parent = nullptr);
-    void sendLine(const QString &line);   // 就绪前排队，就绪后按序写出
+    void sendFrame(const QByteArray &frameBody);   // 字节面：address + ' ' + payload，就绪前排队
+    void sendLine(const QString &line);            // 文本面 = sendFrame(line.toUtf8())（Pi 现用）
     void stop();                          // 关 stdin → quitWaitMs → 杀进程组
     bool running() const;
     qint64 pid() const;
     QString stderrTail() const;
 signals:
     void ready(const QVariantMap &helloReply);
-    void lineReceived(const QString &route, const QString &letter);  // 数据面盲转发
+    void frameReceived(const QString &address, const QByteArray &payload);  // 字节面盲转发
+    void lineReceived(const QString &route, const QString &letter);  // 文本面 = frameReceived 的 UTF-8 视图
     void appControlLine(const QVariantMap &payload);                 // 应用控制 op
+    void hostLine(const QVariantMap &payload);                       // 框架路由 /host 的 JSON 行
     void exited(int exitCode);            // 信号终止时 exitCode = 信号号（Qt 实测语义）
     void startFailed(const QString &reason);
     void runningChanged();
     void stderrTailChanged();
 };
 ```
+
+**分帧层泛化（2026-12-14，插件 qink-plugin-shell 铺路，§5.7）**：按行分帧搬进 `SidecarFraming`（纯 C++ 分帧器：`Newline` 逐字搬自原实现；`LengthPrefix` = 4 字节大端长度 + 帧体，帧头超限即按计数跳过不失步），`SidecarSpec.framing` 声明（缺省换行，Pi 不受影响）；帧体 = `address + ' ' + payload`（按第一个空格切，无空格帧 address 为空 = 公共频道），控制路由之外新增框架路由 `/host`（`hostLine`，JSON 解析后转发）；出站 `sendFrame` 字节面、`sendLine` 文本面；`lineReceived` 只在有连接时才解码发出。Pi 的文本面逐字保持，`sidecar_runtime_test` 原 9 相位 + 新 5 相位（0 / 10 / 11 / 12 / 13）全绿【实测】。
 
 职责迁移表（**主路径**行为逐条保持，出处为**抽取前** PiSessionLink 实现与 [pi-harness-transport.md](pi-harness-transport.md) §6；错误/边界路径三处无害偏移见下方注）：
 
@@ -414,7 +434,7 @@ signals:
 | 路由表（sessionId ↔ 桥，QPointer，1:1 约束）、`/sessions/<id>` 信封加减 | **留 PiSessionLink** |
 | 控制面 open / close / status / progress / activity 语义、openSent 协调、bootState/activity 转发 | **留 PiSessionLink**（经 appControlLine 接收） |
 
-**错误/边界路径三处无害偏移**（合并后复审 th_1HQX9M 实测对照，主路径不受影响）：① hello 版本不匹配时旧代码先把应答版本写进属性发一次 piVersionChanged 再判不匹配（瞬时暴露便于诊断），新代码不写不发、只由 onExited 发一次；② 收尾跨信号序由 piVersionChanged→runningChanged→backendExited 变为 runningChanged→piVersionChanged→backendExited（绑定求值延迟到事件循环，观测不可达，自检无跨信号序断言）；③ 裸 `/sessions/x`（无空格无负载）旧投空信纸给会话 x，新归一为 default 兜底（协议帧恒带 JSON 负载，桩与真实后端均不产生此形）。
+**错误/边界路径三处无害偏移**（合并后复审 th_1HQX9M 实测对照，主路径不受影响）：① hello 版本不匹配时旧代码先把应答版本写进属性发一次 piVersionChanged 再判不匹配（瞬时暴露便于诊断），新代码不写不发、只由 onExited 发一次；② 收尾跨信号序由 piVersionChanged→runningChanged→backendExited 变为 runningChanged→piVersionChanged→backendExited（绑定求值延迟到事件循环，观测不可达，自检无跨信号序断言）；③ 裸 `/sessions/x`（无空格无负载）旧投空信纸给会话 x，新归一为 default 兜底（协议帧恒带 JSON 负载，桩与真实后端均不产生此形）。分帧层泛化再添两处，同样只在违规输入下可见：④ 裸 `/process`（无空格无负载）归数据面（address 为空），不再当控制行解析失败丢弃；⑤ 控制/宿主行 JSON 直接吃字节，非法 UTF-8 按解析失败丢弃（旧先经 QString 解码替换再解析；Bun 侧恒输出合法 UTF-8）。
 
 **框架 op v1 只有两个，新 op 走专用路由**（评审 P2：保留字与应用 op 共用命名空间贴红线太近）：
 
@@ -516,6 +536,36 @@ signals:
 - **ProcessInventory（清单面）**：进程树 + 角色 + renderer↔sheet 关联（按 SheetHandle 上报的 renderProcessPid 反查 open sheets，填 sheet 标题与状态）。**高基数瞬态明细归这里，不进指标系列**（§9.1）。只读本 app 进程树；角色未分类不猜（显示 WebEngine，faint）。
 - 平台特性探测（`caps.gpu` 等）归 SystemMonitorBackend.caps()，经宿主特性面供给 surface 条件渲染（§8.3）。
 
+### 5.7 插件（plugin）与 qink-plugin-shell（issues-1210 issue_2，2026-12-14）
+
+**插件是什么**：宿主能力的打包单位，**编译期注册**（与子应用同一条纪律：运行时不扫描、不动态加载；Tauri 的插件同样是编进应用的 crate）。一个插件由四件东西组成：
+
+1. **宿主侧 C++ 对象**：入口单例（`QML_ELEMENT` + `QML_SINGLETON`，QML 前端直接调用）+ 句柄对象（`QML_ELEMENT`；网页前端在 sheet 里声明它并挂 `WebChannel.id`，经 Qt 自带的桥调用，结果用信号发回）。从网页一侧看，插件是夹在 QWebChannel 和 sidecar 之间的**通用原生后端**：只做传递（监管进程、握手、切分消息、按地址投递），不实现功能、不看消息内容。
+2. **一个封闭的操作词汇**（日志、文档与将来的权限声明共用）。
+3. **一处权限闸门 `permit(op, appId)`**：v1 **不做「操作/范围」校验机制，等同允许所有操作与范围**（User 2026-12-14），但全部可执行操作都经此一处——将来按应用在 manifest `capabilities` 里声明的权限加「操作」（允许哪些命令）与「范围」（参数取值限定，写法参考 Tauri 的 scope）两层判定时，只改这里。
+4. **源码在 `src/backend/plugins/<name>/`**（namespace `steer::plugin`），进 Steer QML 模块 SOURCES，受 §3.2 红线 3 的边界守卫约束（插件依赖 host，host 不依赖插件）。插件 id 沿 Tauri 命名惯例：`qink-plugin-<name>`。
+
+不拆成独立 QML 模块 / 链接单元：本仓库的 qrc 打包模型下，第二个 QML 模块要付 macdeployqt 部署与静态导入的代价，换来的只是目录隔离——目录 + 命名空间 + 边界守卫已给出同等边界；出现第二个插件且有独立分发需求时再议。
+
+**qink-plugin-shell**（sidecar 类子应用的前后端通信，源码 `src/backend/plugins/shell/`）：
+
+- **适用范围**：后端是独立进程的两种形态（原生前端 × sidecar、网页前端 × sidecar）。原生后端（codespace、终端、监视器）用 Qt 自带方式（§3.1），不经插件。
+- **两级句柄**（通信句柄与 sidecar 生命周期分离，manifest `runtime.singleton` 声明进程模型）：
+
+  | 句柄 | 取得 | 语义 |
+  |---|---|---|
+  | 进程级 `SidecarProcess` | 单实例：`SidecarPlugin.instance(appId)`（宿主监管、进程内唯一、父为插件）；多实例：`SidecarPlugin.spawn(appId, {argv, cwd})`（每次新进程，前端自管生命周期，析构即 stop） | 直接写 = 写**公共频道**（帧体地址为空）；进程事件 `ready` / `exited` / `startFailed` / `pendingDropped` |
+  | 频道级 `SidecarChannel` | `newChannel(params)` / `establish(params)` = **new**：生成不透明地址 + 通知 sidecar 建立（一步完成）；`getChannel(address)` / `attach(address)` = **get**：找回不重建（页面重载续接） | 带地址的帧只投本频道（结构隔离，其他频道收不到）；`opened` / `openFailed`（应答可选）/ `messageReceived` / `closed` |
+
+  不防止跨频道读写（同一应用内部无此安全顾虑）；提供 `filter` 接收端过滤，它不改变投递规则——消息仍按地址送达，一个句柄只收自己的。
+- **线协议三层**（通道 / 分帧 / 信封，报文永远 opaque）：通道 = `SidecarRuntime`（§5.2：进程监管、握手、排队、收尾）；分帧 = `SidecarFraming`，由 sidecar 在 manifest `runtime.framing` 声明（`newline` 缺省，Pi 不受影响；`length-prefix` = 4 字节大端长度 + 帧体，握手帧同此分帧）；信封 = 帧体 `address + ' ' + payload`（按第一个空格切，无空格帧 address 为空 = 公共频道）。
+- **宿主路由 `/host`**（框架 op，遵守 §5.2「新 op 走专用路由」）：`{"op":"channel.open","address","params"}`、`{"op":"channel.close","address"}`；sidecar 应答可选：`{"op":"channel.open","ok":true|false,"address","error"?}` → 频道 `opened` / `openFailed`。应用自己的控制 op 仍走 `controlRoute`（原样 `controlReceived`）。
+- **字节面为主、文本面为辅**【实测】Qt 6.12.1：QML 里 `QByteArray` ↔ JS `ArrayBuffer`（JS 字符串可作实参；`Uint8Array` 视图不行；QML 的 JS 引擎没有 TextDecoder）；QWebChannel 里 `QByteArray` 以 UTF-8 **字符串**过桥（二进制不安全）。因此句柄同时给字节面 `sendBytes` / `bytesReceived` 与文本面 `send` / `messageReceived`（= 字节面的 UTF-8 编解码），同一帧先发 bytes 再发 text。**不绑定序列化方式**：JSON、二进制还是别的由通信双方约定；持续的大量数据（如视频流转码）不走消息通道，写文件或另寻直连，通道只传通知（终端字节流由宿主自己消费，是例外）。
+- **声明来源**：manifest `runtime` 块（§4.2）——`distDir`（开发树产物目录，相对仓库根：开发态宿主按 `STEER_SOURCE_DIR/distDir/binary` 找产物，打包脚本按同一字段取件）、`singleton`（两种句柄模型，必填）、`framing`、`devOnly`（仅开发态：打包跳过；其 surface 进「开发」菜单，`STEER_DEV_MENU=1` 才显示）、`bundle{files,dirs}`（随包旁件）。按 **appId** 查找（一个子应用一个 sidecar）；声明之外的 id 无从启动。
+- **演示**（证明这条路走得通）：`subapps/calc.ts` + `demos/shell-calc/`（Bun + `@steer/sidecar-sdk`，多实例 spawn，公共频道，一行算式换一行结果，`devOnly`）+ `Steer/CalcSheet.qml`；入口：`STEER_DEV_MENU=1` 启动后菜单栏「开发 → 算式演示」。它只验证「原生前端 × sidecar」；「网页前端 × sidecar」随 Pi 迁移（issues-1208 issue_8）首次实测，届时随消费方交付 `@steer/web-sdk` 绑定与 sidecar-sdk 的 `/host` 回调（此刻 SDK 把 `/host` 行当 default 会话信纸交应用，演示不建频道不可达）。
+- **Pi 现状**：仍走 `SidecarRuntime` 的文本面（`sendLine` / `lineReceived` / `appControlLine`），行为零变化；迁移到插件是 issue_8，迁移期间两套通信并存。
+- **测试**：`shell_plugin_test`（headless，13 相位：单实例/多实例/未知 id/公共频道/频道 new-get-隔离-filter-close/应答失败/传播/length-prefix/闸门/声明解析）+ selftest `STEER_SELFTEST_SHELL_PLUGIN=1`（offscreen：真 QML 前端经插件 spawn 真演示 sidecar，四条算式 + 关页签进程消失）。
+
 ## 6. QML 框架面
 
 ### 6.1 不变的部分与一处扩展
@@ -581,6 +631,7 @@ flowchart TB
 - **单实例对齐**：bun 当前是 **isolated 布局**（`node_modules/.bun` 内容寻址库【源码】，非 hoist——v1 措辞纠正）；同版本单实例结论仍成立。全部 `workspace:*`，typebox 钉 1.3.27 全工作区对齐；bump 须同 PR（CM6 教训）。
 - contracts 的 `frame.ts` 迁往 protocol 根入口后原位置留 re-export，现有导入零改动；frame 测试随迁。
 - **根 package.json 的 test / typecheck 是逐包手写链**（评审 P3）：新增包必须同步进链，PR 验收含此项。
+- **演示 sidecar 包**（2026-12-14，§5.7）：`demos/*` 是 workspace 组；`demos/shell-calc` 是 qink-plugin-shell 的演示后端（吃 `@steer/sidecar-sdk`），仅开发态构建（manifest `devOnly`）——根 `bun run build` 含 `build:calc`，打包脚本按声明跳过。
 
 ### 7.2 sidecar-sdk（Bun 侧，PR3）
 
@@ -811,6 +862,11 @@ SettingsWindow 按 AppRegistry.settingsSections() 列分区；字段变更 → S
 | app_registry_test（新，C++） | 运行时兜底、未知 kind fallback、重复 kind 拒绝、坏 manifest 禁用不崩 |
 | sheet_bridge_base（新，qmltestrunner） | 继承链 dark/title NOTIFY、WebChannel.id 注册（评审 spike 已实测通过，回归固化即可） |
 | settings_store_test（新，C++） | settings.json 原子写、浅合并、**未知键保留**、**topLevel 提升规则**、分区 schema 校验、stateRoot 隔离；**golden 双向锁定**：与 pi-harness settings.test.ts 共用同一份夹具（写侧产物 / 读侧解释） |
+| shell_plugin_test（新，C++，§5.7） | 脚本桩驱动插件：instance 幂等 / spawn 拒 singleton / 公共频道 text+bytes 往返 / 频道 new-get-隔离-filter-close / open 应答失败 / startFailed·pendingDropped·exited 传播到频道 / length-prefix 分帧含 `\n` 负载 / 权限闸门恒放行 / 声明解析正反例 |
+| sidecar_runtime_test（扩相位，§5.2） | 分帧器纯逻辑（逐字节/整块喂入、reset）、length-prefix 握手与双向帧（含非 UTF-8 字节、超长帧丢弃不失步）、`/host` 行 → hostLine、newline 下 frameReceived 与 lineReceived 同切分、未起跑 stop（探针在途取消拉起 + 排队帧作废，下一条帧再拉起） |
+| host 边界守卫（扩面，§3.2） | `src/backend/plugins/` 视同 host：不得 include 应用头 |
+| 分派守卫（扩面，§6.2） | `calc` 进 `DISPATCH_EXPECTATIONS`（body `calcC`、hosting `qml`） |
+| selftest SHELL_PLUGIN 组（新，offscreen） | `STEER_SELFTEST_SHELL_PLUGIN=1`：开发菜单声明在册 → instantiate calc → 真 QML 前端经插件 spawn 演示 sidecar → 四条算式（含错误行）→ 关页签进程消失（需先 `bun run build:calc`） |
 | registry_test（新，C++ headless） | 假时钟采样断言、OpenMetrics golden 文本对比、系列上限拒新、未声明名/标签键/值域外拒绝（other 桶映射）、rate 重置检测、**CPU 聚合单调性**（进程生灭/PID 复用差分不掉拍） |
 | protocol / SDK（bun） | 校验器正反例、分帧测试随迁、sidecar 握手/控制分发、web-sdk 连接（迁现有 qwebchannel.test.ts）、dev 降级两策略、**指标名跨出处唯一**（_host.ts 与应用 manifest 重名拒）、**typebox 单实例 realpath 断言**（各工作区解析同一份，「同 PR」从约定变门禁）、**扩展名册同步**（pi.ts enumValues 覆盖 pi-harness 名册） |
 | 声明==接线断言（selftest） | web-app surface 的 channel registeredObjects ≡ manifest shell.* 声明 |
@@ -883,6 +939,18 @@ SettingsWindow 按 AppRegistry.settingsSections() 列分区；字段变更 → S
 - 评审证据入库 docs/reviews/（含 spike 源码与日志）；监视器方案入库并带失效声明。
 - typebox bump 跟 pi-coding-agent 传递钉版走；单实例从约定变门禁（realpath 断言测试）。
 
+### 定（插件系统与 qink-plugin-shell，2026-12-14，issues-1210 issue_2）
+
+- **插件 = 编译期注册的宿主能力包**：入口单例 + 句柄对象 + 操作词汇 + 一处权限闸门；源码在 `src/backend/plugins/<name>/`，进 Steer QML 模块，受边界守卫约束（§5.7）。不拆独立 QML 模块（qrc 打包模型下代价大于收益）。
+- **权限不建机制、留口子**（User 2026-12-14）：不引入「操作/范围」两层校验，`permit()` 恒放行（等同允许所有操作与范围）；全部可执行操作经此一处，将来按 capabilities 加判定只改这里。
+- **通信句柄与 sidecar 生命周期分离**：单实例（宿主监管）/ 多实例（前端 spawn）由 manifest `runtime.singleton` 声明；**两级句柄**（进程级 = 公共频道，频道级 = 不透明地址，new 一步建立、get 找回不重建），频道隔离是结构保证而非页面端过滤；`filter` 仅为接收端过滤。
+- **不绑定序列化**：接口按字节收发，文本面是字节面的 UTF-8 视图；分帧方式由 sidecar 声明（`newline` 缺省 / `length-prefix`），握手帧同此分帧；控制与数据分开，持续大量数据不走消息通道（终端字节流由宿主消费是例外）。
+- **线协议三层**：通道（SidecarRuntime）/ 分帧（SidecarFraming）/ 信封（帧体 = `address + ' ' + payload`，空地址 = 公共频道）；框架 op 走 `/host`（channel.open / channel.close），应用控制 op 仍走 `controlRoute`。
+- **插件只服务后端是独立进程的形态**；原生后端用 Qt 自带方式。不照搬 Tauri「每进程一管道、消息不带地址」的通信方式（本项目一进程服务多会话）。
+- **演示不加网页前端**（User 2026-12-14）：calc 演示只验证「原生前端 × sidecar」；「网页前端 × sidecar」随 Pi 迁移（issue_8）首次实测，`@steer/web-sdk` 绑定与 sidecar-sdk 的 `/host` 回调随消费方交付。
+- **仅开发态的 sidecar 走声明**：manifest `devOnly` → 打包跳过；随包 sidecar 与旁件按声明拷贝（`distDir` / `bundle{files,dirs}`），打包脚本对 pi-harness 零特判；`devOnly` 应用的 surface 进 `STEER_DEV_MENU=1` 的「开发」菜单。
+- **传输层原地泛化而非另起一套**：`SidecarRuntime` 字节面 + 可声明分帧 + 宿主路由，Pi 的文本面逐字保持（五处偏移全在违规输入下可见），`sidecar_runtime_test` 全绿；Pi 迁移到插件是 issue_8。
+
 ### 否
 
 - 否「一个子应用一个 sheet」的捆版模型（pi 双 kind、mermaid 无 sheet 反例）。
@@ -899,6 +967,10 @@ SettingsWindow 按 AppRegistry.settingsSections() 列分区；字段变更 → S
 - 否 settings.get / log op、JSON Schema 导出、capability 执法机器进 v1（无消费方）。
 - 否 dev 假桥语义统一（吞掉 pi-app 真实连接失败）。
 - 否先于框架写就的应用设计原样实施（冲突处应用适配框架，§3.3）。
+- 否 v1 实现「操作/范围」权限校验机制（留口子，等同全部允许；§5.7）。
+- 否把插件拆成独立 QML 模块 / 运行时动态加载的插件容器（编译期注册已够；第三方分发仍是 §13 非目标）。
+- 否现在发 web-sdk 插件绑定与 sidecar-sdk `/host` 回调（无消费方；Pi 迁移时随消费方交付）。
+- 否页面端过滤替代频道隔离（回到「每个 sheet 收到全部消息」）；否 Tauri 式「每进程一管道」通信照搬。
 
 ## 14. 开放问题（复审时拍板）
 

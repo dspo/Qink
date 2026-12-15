@@ -45,7 +45,8 @@ Item {
                 web: webC,
                 wasm: webC,
                 terminal: terminalC,
-                thinking: thinkingC
+                thinking: thinkingC,
+                calc: calcC
             })
 
             // ---- 换页签滑动 ----
@@ -201,6 +202,20 @@ Item {
                 }
             }
             // qmllint enable incompatible-type
+
+            // 算式演示（qink-plugin-shell 演示，issues-1210 issue_2 §6）：QML 原生前端
+            // × Bun sidecar，body 自己 SidecarPlugin.spawn 多实例拉进程、公共频道
+            // 一行算式换一行结果。只注入 sheetId/handle；restore never /
+            // termination immediate 由 subapps/calc.ts 声明——无状态、进程随 sheet
+            // 生命周期（析构 stop），不需要 lifecycle 处理器与 forceHook。入口只有
+            // 开发态菜单（AppRegistry.devSurfaces），不进常规「新建」菜单
+            Component {
+                id: calcC
+                CalcSheet {
+                    sheetId: frame.sheetId
+                    handle: frame.handle
+                }
+            }
         }
     }
 }

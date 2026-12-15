@@ -1,0 +1,411 @@
+#include "SidecarProcess.h"
+
+#include "SidecarChannel.h"
+#include "SidecarPlugin.h"
+
+#include <QDebug>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QPointer>
+#include <QSet>
+#include <QUuid>
+#include <QQmlEngine>
+
+namespace steer::plugin {
+
+namespace {
+
+// 宿主路由（框架路由，docs/subapp-framework.md §5.2）：频道 op 的词汇归本插件，
+// 路由名沿用 SidecarSpec 缺省；这里单点定义，拼出站帧与识别队列里的 open 共用
+constexpr char kHostRoute[] = "/host";
+
+} // namespace
+
+bool filterAccepts(const QJSValue &filter, const QString &text)
+{
+    if (!filter.isCallable())
+        return true;
+    const QJSValue verdict = filter.call(QJSValueList{QJSValue(text)});
+    if (verdict.isError()) {
+        qWarning().noquote() << "SidecarPlugin: filter 抛错，按不发处理："
+                             << verdict.toString() << "text =" << text.left(80);
+        return false;
+    }
+    return verdict.toBool();
+}
+
+QJSValue normalizeFilter(const QJSValue &filter, const char *who)
+{
+    if (filter.isCallable() || filter.isUndefined() || filter.isNull())
+        return filter;
+    qWarning() << who << ": filter 须为函数，忽略非函数值";
+    return QJSValue();
+}
+
+SidecarProcess::SidecarProcess(const SidecarDeclaration &decl, const SidecarSpawnOptions &options,
+                               SidecarPlugin *plugin, QObject *parent)
+    : QObject(parent)
+    , m_decl(decl)
+    , m_plugin(plugin)
+    , m_runtime(new steer::host::SidecarRuntime(makeSpec(decl, options), this))
+{
+    connectRuntime();
+}
+
+SidecarProcess::SidecarProcess(const SidecarDeclaration &decl, QObject *parent)
+    : SidecarProcess(decl, SidecarSpawnOptions{}, nullptr, parent)
+{
+}
+
+SidecarProcess::~SidecarProcess()
+{
+    // 先解除全部活频道的关系：命令式建的子频道（父为本句柄）稍后在 ~QObject 的
+    // deleteChildren 里析构，频道里的 QPointer 到那时已随 ~QObject 开头失效、注销
+    // 本来就落空；这里显式 orphan() 是把「频道进入无进程态」提前到成员还活着时
+    // 做，不靠 Qt 的析构次序兜底（QML 拥有的、比本句柄活得久的频道同理）
+    const QList<SidecarChannel *> channels = liveChannels();
+    for (SidecarChannel *channel : channels)
+        channel->orphan();
+    m_channels.clear();
+    // runtime 在这里、成员还活着时收掉，不留给 ~QObject 的 deleteChildren：
+    // 它的析构会走 stop()（运行中即 closeWriteChannel + waitForFinished →
+    // finishProcess）。Qt 6.12 实测：~QObject 删子对象前已切断到本对象的连接，槽
+    // 不会被调用；但这是 Qt 内部次序的恩惠，不是契约一一显式断连 + 删除让
+    // 「析构即 stop、析构不发信号」不依赖它（shell_plugin_test 相位 14 钉住）
+    m_runtime->disconnect(this);
+    delete m_runtime;
+    m_runtime = nullptr;
+}
+
+// 按声明 + 选项装配 SidecarSpec：程序路径候选（env 覆盖键 → bundle 候选 →
+// 开发树产物）、控制路由、协议版本、分帧、登录环境、工作目录。宿主路由用
+// spec 缺省 /host（框架路由，频道 op 的词汇归本插件）
+steer::host::SidecarSpec SidecarProcess::makeSpec(const SidecarDeclaration &decl,
+                                                  const SidecarSpawnOptions &options)
+{
+    steer::host::SidecarSpec spec;
+    spec.envOverride = decl.envOverride;
+    // bundle 候选相对 applicationDirPath：macOS 包 Contents/MacOS/Steer →
+    // ../Helpers/<binary>；其余布局同目录（PiSessionLink 既有候选同款）
+    spec.bundleCandidates = QStringList{QStringLiteral("../Helpers/") + decl.binary, decl.binary};
+#ifdef STEER_SOURCE_DIR
+    // 开发树产物（manifest distDir/binary 相对仓库根，编译期源码根拼接）：
+    // 只在本机源码树存在时命中，用户机器上不存在即无害；bundle 候选排在前面
+    spec.devPath = QStringLiteral(STEER_SOURCE_DIR) + u'/' + decl.distDir + u'/' + decl.binary;
+#endif
+    spec.argv = options.argv;
+    spec.protocolVersion = decl.protocolVersion;
+    spec.controlRoute = decl.controlRoute;
+    spec.hostRoute = QString::fromLatin1(kHostRoute);
+    spec.loginShellEnv = decl.loginShellEnv;
+    spec.framing = decl.framing;
+    spec.workingDir = options.workingDir;
+    return spec;
+}
+
+void SidecarProcess::connectRuntime()
+{
+    // 属性面经 runtime 信号转发；数据面/宿主路由/收尾按插件词汇解释
+    connect(m_runtime, &steer::host::SidecarRuntime::ready, this, [this](const QVariantMap &helloReply) {
+        m_helloReply = helloReply;
+        emit ready(helloReply);
+    });
+    connect(m_runtime, &steer::host::SidecarRuntime::runningChanged,
+            this, &SidecarProcess::runningChanged);
+    connect(m_runtime, &steer::host::SidecarRuntime::stderrTailChanged,
+            this, &SidecarProcess::stderrTailChanged);
+    connect(m_runtime, &steer::host::SidecarRuntime::appControlLine,
+            this, &SidecarProcess::controlReceived);
+    connect(m_runtime, &steer::host::SidecarRuntime::hostLine,
+            this, &SidecarProcess::onHostLine);
+    connect(m_runtime, &steer::host::SidecarRuntime::frameReceived,
+            this, &SidecarProcess::onFrameReceived);
+    connect(m_runtime, &steer::host::SidecarRuntime::exited,
+            this, &SidecarProcess::onExited);
+    connect(m_runtime, &steer::host::SidecarRuntime::startFailed,
+            this, &SidecarProcess::onStartFailed);
+    connect(m_runtime, &steer::host::SidecarRuntime::pendingFramesDropped,
+            this, &SidecarProcess::onPendingFramesDropped);
+}
+
+void SidecarProcess::setFilter(const QJSValue &filter)
+{
+    if (m_filter.strictlyEquals(filter))
+        return;
+    m_filter = normalizeFilter(filter, "SidecarProcess");
+    emit filterChanged();
+}
+
+// —— 频道表 ——
+
+// 惰性清理空槽并给活频道快照：QML 拥有的频道随时可能销毁，表里只留 QPointer
+QList<SidecarChannel *> SidecarProcess::liveChannels()
+{
+    QList<SidecarChannel *> out;
+    for (auto it = m_channels.begin(); it != m_channels.end();) {
+        if (it.value().isNull())
+            it = m_channels.erase(it);
+        else {
+            out.append(it.value().data());
+            ++it;
+        }
+    }
+    return out;
+}
+
+bool SidecarProcess::hasChannel(const QString &address)
+{
+    liveChannels();
+    return m_channels.contains(address);
+}
+
+bool SidecarProcess::registerChannel(SidecarChannel *channel)
+{
+    liveChannels();
+    const QString address = channel->address();
+    if (address.isEmpty())
+        return false;
+    const QPointer<SidecarChannel> existing = m_channels.value(address);
+    if (existing) {
+        if (existing != channel) {
+            qWarning().noquote() << "SidecarProcess: 频道地址重复登记，拒绝：appId ="
+                                 << m_decl.appId << "address =" << address;
+            return false;
+        }
+        return true; // 已是自己（幂等）
+    }
+    m_channels.insert(address, channel);
+    return true;
+}
+
+void SidecarProcess::unregisterChannel(SidecarChannel *channel)
+{
+    const auto it = m_channels.constFind(channel->address());
+    if (it != m_channels.constEnd() && it.value() == channel)
+        m_channels.erase(it);
+}
+
+// —— 建频道 / 找频道 ——
+
+SidecarChannel *SidecarProcess::newChannel(const QVariantMap &params)
+{
+    // 命令式建的频道归本句柄（QObject 父子所有权），close 后 deleteLater
+    auto *channel = new SidecarChannel(this);
+    channel->m_deleteOnClose = true;
+    channel->setProcess(this);
+    if (openChannel(channel, params).isEmpty()) {
+        channel->deleteLater();
+        return nullptr;
+    }
+    // 有引擎时显式声明 CppOwnership：父在 C++ 侧的对象不能被 GC 收走
+    if (qmlEngine(this))
+        QQmlEngine::setObjectOwnership(channel, QQmlEngine::CppOwnership);
+    return channel;
+}
+
+QString SidecarProcess::openChannel(SidecarChannel *channel, const QVariantMap &params)
+{
+    if (!permitted(QStringLiteral("channel.new"))) {
+        qWarning() << "SidecarProcess: channel.new 被权限闸门拒绝，appId =" << m_decl.appId;
+        return QString();
+    }
+    const QString address = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    if (!channel->adoptAddress(address))
+        return QString();
+    sendHostOp(QStringLiteral("channel.open"), address, params);
+    return address;
+}
+
+SidecarChannel *SidecarProcess::getChannel(const QString &address)
+{
+    if (address.isEmpty()) {
+        qWarning() << "SidecarProcess: getChannel 缺地址";
+        return nullptr;
+    }
+    if (!permitted(QStringLiteral("channel.get"))) {
+        qWarning() << "SidecarProcess: channel.get 被权限闸门拒绝，appId =" << m_decl.appId;
+        return nullptr;
+    }
+    const QList<SidecarChannel *> channels = liveChannels();
+    for (SidecarChannel *channel : channels) {
+        if (channel->address() == address)
+            return channel; // 活频道原样返回（同一对象，同一组信号连接）
+    }
+    // 没有活频道：只建句柄登记，不通知 sidecar（找回不重建）
+    auto *channel = new SidecarChannel(this);
+    channel->m_deleteOnClose = true;
+    channel->setProcess(this);
+    if (!channel->adoptAddress(address)) {
+        channel->deleteLater();
+        return nullptr;
+    }
+    if (qmlEngine(this))
+        QQmlEngine::setObjectOwnership(channel, QQmlEngine::CppOwnership);
+    return channel;
+}
+
+// —— 出站 ——
+
+void SidecarProcess::send(const QString &text)
+{
+    sendBytes(text.toUtf8());
+}
+
+void SidecarProcess::sendBytes(const QByteArray &bytes)
+{
+    sendToChannel(QString(), bytes);
+}
+
+void SidecarProcess::sendToChannel(const QString &address, const QByteArray &payload)
+{
+    if (!permitted(QStringLiteral("send"))) {
+        qWarning() << "SidecarProcess: send 被权限闸门拒绝，appId =" << m_decl.appId;
+        return;
+    }
+    // 帧体 = address + ' ' + payload；address 空 = 公共频道（帧体以空格开头）
+    m_runtime->sendFrame(address.toUtf8() + ' ' + payload);
+}
+
+void SidecarProcess::sendHostOp(const QString &op, const QString &address,
+                                const QVariantMap &params)
+{
+    QJsonObject req{{QLatin1String("op"), op}, {QLatin1String("address"), address}};
+    if (!params.isEmpty())
+        req.insert(QLatin1String("params"), QJsonObject::fromVariantMap(params));
+    m_runtime->sendFrame(QByteArrayLiteral(kHostRoute) + ' '
+                         + QJsonDocument(req).toJson(QJsonDocument::Compact));
+}
+
+void SidecarProcess::cancelQueuedChannelOpen(const QString &address)
+{
+    m_runtime->removeQueuedFrames([this, &address](const QByteArray &wrapped) {
+        const QByteArray body = m_runtime->unwrapFrame(wrapped);
+        const int sp = body.indexOf(' ');
+        if (sp < 0 || body.left(sp) != QByteArrayLiteral(kHostRoute))
+            return false;
+        const QJsonObject o = QJsonDocument::fromJson(body.mid(sp + 1)).object();
+        return o.value(QLatin1String("op")) == QLatin1String("channel.open")
+            && o.value(QLatin1String("address")) == address;
+    });
+}
+
+void SidecarProcess::stop()
+{
+    if (!permitted(QStringLiteral("stop"))) {
+        qWarning() << "SidecarProcess: stop 被权限闸门拒绝，appId =" << m_decl.appId;
+        return;
+    }
+    // 主动停不算握手失败：清掉拉黑标记，之后允许再拉起（PiSessionLink::stopBackend 同款）
+    m_runtime->clearHandshakeBlacklist();
+    m_runtime->stop();
+}
+
+bool SidecarProcess::permitted(const QString &op) const
+{
+    // 无插件（headless 直驱形态）：无闸门可问，等同放行——v1 本就全放行
+    return !m_plugin || m_plugin->permit(op, m_decl.appId);
+}
+
+// —— 入站 ——
+
+// 数据面帧（runtime 已按第一个空格切好 address/payload）：命中活频道只投该
+// 频道；address 空 = 本句柄公共频道（经 filter）；其余告警丢弃，管道不失步
+void SidecarProcess::onFrameReceived(const QString &address, const QByteArray &payload)
+{
+    if (address.isEmpty()) {
+        const QString text = QString::fromUtf8(payload);
+        if (!filterAccepts(m_filter, text))
+            return;
+        emit bytesReceived(payload);
+        emit messageReceived(text);
+        return;
+    }
+    const QList<SidecarChannel *> channels = liveChannels();
+    for (SidecarChannel *channel : channels) {
+        if (channel->address() == address) {
+            channel->deliver(payload);
+            return;
+        }
+    }
+    qWarning().noquote() << "SidecarProcess: 丢弃未知地址的帧，appId =" << m_decl.appId
+                         << "address =" << address;
+}
+
+// 宿主路由行：channel.open 的应答归宿主消费（按应答里的 address 找频道发
+// opened/openFailed，无对应频道告警丢弃）；其余原样 hostReceived（如
+// channel.close 的 ack）
+void SidecarProcess::onHostLine(const QVariantMap &msg)
+{
+    if (msg.value(QLatin1String("op")).toString() == QLatin1String("channel.open")) {
+        const QString address = msg.value(QLatin1String("address")).toString();
+        const QList<SidecarChannel *> channels = liveChannels();
+        for (SidecarChannel *channel : channels) {
+            if (channel->address() != address)
+                continue;
+            if (msg.value(QLatin1String("ok")).toBool())
+                channel->notifyOpened();
+            else
+                channel->notifyOpenFailed(msg.value(QLatin1String("error")).toString());
+            return;
+        }
+        qWarning().noquote() << "SidecarProcess: channel.open 应答无对应频道，丢弃，appId ="
+                             << m_decl.appId << "address =" << address;
+        return;
+    }
+    emit hostReceived(msg);
+}
+
+// 队列作废：已包装帧 → 帧体（unwrapFrame，分帧知识归分帧器）→ 按第一个空格取
+// 地址。命中的频道各发一次 pendingDropped（一批里同一频道可能有多帧）；
+// 其余（含空地址、无活频道的地址）本句柄发一次
+void SidecarProcess::onPendingFramesDropped(const QList<QByteArray> &frames)
+{
+    if (frames.isEmpty())
+        return;
+    QSet<QString> notified;
+    bool own = false;
+    for (const QByteArray &wrapped : frames) {
+        const QByteArray body = m_runtime->unwrapFrame(wrapped);
+        const int sp = body.indexOf(' ');
+        const QString address = sp < 0 ? QString() : QString::fromUtf8(body.left(sp));
+        if (address.isEmpty()) {
+            own = true;
+            continue;
+        }
+        if (notified.contains(address))
+            continue; // 同一批里该频道已通知过
+        bool hit = false;
+        const QList<SidecarChannel *> channels = liveChannels();
+        for (SidecarChannel *channel : channels) {
+            if (channel->address() == address) {
+                channel->notifyPendingDropped();
+                notified.insert(address);
+                hit = true;
+                break;
+            }
+        }
+        if (!hit)
+            own = true;
+    }
+    if (own)
+        emit pendingDropped();
+}
+
+// 进程级事件：本句柄先发，再转发给全部活频道（QML 侧先做进程级收尾，频道级再跟）
+void SidecarProcess::onExited(int exitCode)
+{
+    emit exited(exitCode);
+    const QList<SidecarChannel *> channels = liveChannels();
+    for (SidecarChannel *channel : channels)
+        channel->notifyExited(exitCode);
+}
+
+void SidecarProcess::onStartFailed(const QString &reason)
+{
+    emit startFailed(reason);
+    const QList<SidecarChannel *> channels = liveChannels();
+    for (SidecarChannel *channel : channels)
+        channel->notifyStartFailed(reason);
+}
+
+} // namespace steer::plugin

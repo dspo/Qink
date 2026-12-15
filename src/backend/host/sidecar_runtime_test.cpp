@@ -2,6 +2,8 @@
 //（sub-app 框架 PR1 任务 2a，docs/subapp-framework.md §5.2/§11.4）。
 // 纯控制台 QCoreApplication，绝不打开 GUI。自写最小假 sidecar
 //（script/sidecar-test-fixture.mjs，与 pi 桩无关）经真实管道驱动：
+//   0. 分帧器纯逻辑（不起进程）：wrap → feed 逐字节/整块切帧一致、超限帧丢弃
+//      不失步、reset 丢掉半帧（换行与长度前缀两种分帧各跑一遍）
 //   1. 握手 ok（ready 负载）+ 就绪前排队按序写出（hello 必须是第一行）+
 //      控制路由非 hello 行转发 + 无空格行 route=""/未知路由切分 + 控制行
 //      解析失败丢弃不失步
@@ -16,7 +18,17 @@
 //   8. 启动不可用：找不到程序 startFailed / FailedToStart exited(-1)，
 //      pendingFramesDropped 负载逐字
 //   9. hostEnv 最后写不被应用环境盖掉 + workingDir/argv 显式装配
+//  10. 长度前缀分帧（spec.framing=LengthPrefix + FIXTURE_FRAMING）：握手、
+//      sendFrame/frameReceived 往返逐字节（含空格/\n/NUL/非 UTF-8）、跨读重组、
+//      超长帧丢弃不失步、宿主路由照常、作废负载是已包装帧（含帧头）
+//  11. 宿主路由 /host：JSON 行 → hostLine；非法 JSON 告警丢弃不失步；不进
+//      数据面；hostRoute 按 spec 声明
+//  12. 换行分帧下 frameReceived 与 lineReceived 同帧同切分；只连字节面
+//      （不连 lineReceived）照常到达
+//  13. 未起跑时的 stop：探针在途 → 取消这次拉起（回调不再起进程）+ 排队帧
+//      作废并通知；下一条新帧重新拉起，作废的帧不复活（Unix）
 // 验证：ctest -R sidecar_runtime 或 ./build/sidecar_runtime_test
+#include "SidecarFraming.h"
 #include "SidecarRuntime.h"
 
 #include <QCoreApplication>
@@ -37,6 +49,8 @@
 #include <cstdio>
 #include <functional>
 
+using steer::host::SidecarFramer;
+using steer::host::SidecarFraming;
 using steer::host::SidecarRuntime;
 using steer::host::SidecarSpec;
 
@@ -77,22 +91,33 @@ QString fixturePath()
 }
 
 // 信号录制面：每个相位挂一份新 runtime
+typedef QPair<QString, QByteArray> Frame;
 struct Recorder {
     QList<QVariantMap> ready;
-    QList<QPair<QString, QString>> lines;
+    QList<QPair<QString, QString>> lines;   // 文本面 lineReceived
+    QList<Frame> frames;                    // 字节面 frameReceived
     QList<QVariantMap> control;
+    QList<QVariantMap> host;                 // 宿主路由 hostLine
     QList<int> exits;
     QStringList startFails;
     QList<QList<QByteArray>> dropped;
 
-    void attach(SidecarRuntime *rt)
+    // textFace=false：故意不连 lineReceived（字节面消费者），验证字节面不依赖
+    // 文本面的连接
+    void attach(SidecarRuntime *rt, bool textFace = true)
     {
         QObject::connect(rt, &SidecarRuntime::ready, rt,
                          [this](const QVariantMap &m) { ready.append(m); });
-        QObject::connect(rt, &SidecarRuntime::lineReceived, rt,
-                         [this](const QString &r, const QString &l) { lines.append({r, l}); });
+        if (textFace) {
+            QObject::connect(rt, &SidecarRuntime::lineReceived, rt,
+                             [this](const QString &r, const QString &l) { lines.append({r, l}); });
+        }
+        QObject::connect(rt, &SidecarRuntime::frameReceived, rt,
+                         [this](const QString &a, const QByteArray &p) { frames.append({a, p}); });
         QObject::connect(rt, &SidecarRuntime::appControlLine, rt,
                          [this](const QVariantMap &m) { control.append(m); });
+        QObject::connect(rt, &SidecarRuntime::hostLine, rt,
+                         [this](const QVariantMap &m) { host.append(m); });
         QObject::connect(rt, &SidecarRuntime::exited, rt,
                          [this](int code) { exits.append(code); });
         QObject::connect(rt, &SidecarRuntime::startFailed, rt,
@@ -168,6 +193,65 @@ void stopAndExpectZero(SidecarRuntime &rt, Recorder &rec, const QString &phase)
           phase + QStringLiteral("：stop 关 stdin 干净退出（exitCode=0）"));
 }
 
+// 字节面：首个命中地址的帧下标（无则 -1）
+int frameIndex(const Recorder &rec, const QString &address)
+{
+    for (int i = 0; i < rec.frames.size(); ++i)
+        if (rec.frames.at(i).first == address)
+            return i;
+    return -1;
+}
+
+bool hasFrameAddress(const Recorder &rec, const QString &address)
+{
+    return frameIndex(rec, address) >= 0;
+}
+
+// 分帧器纯逻辑：wrap 出的字节流喂回去，逐字节与整块两种喂法切出的帧体一致
+void checkFramerRoundTrip(SidecarFraming framing, const QString &name)
+{
+    // 空帧体 / 二进制（NUL 与非法 UTF-8）/ 前导空格 / 超限帧（上限 512）夹在
+    // 中间 / 紧随的正常帧。换行分帧的帧体不能含 \n，长度前缀可以——后者多带
+    // 一个含 \n 的帧体验证负载不分帧
+    QList<QByteArray> expected{
+        QByteArrayLiteral("/a {\"x\":1}"),
+        QByteArray(),
+        QByteArray::fromHex("00fffe80c3a9"),
+    };
+    if (framing == SidecarFraming::LengthPrefix)
+        expected.append(QByteArrayLiteral("nl\ninside\n"));
+    expected.append(QByteArrayLiteral("tail"));
+
+    auto framer = SidecarFramer::create(framing, 512);
+    QByteArray stream;
+    for (int i = 0; i < expected.size(); ++i) {
+        if (i == 2)
+            stream += framer->wrap(QByteArray(600, 'q')); // 超限帧：只丢它
+        stream += framer->wrap(expected.at(i));
+    }
+
+    QList<QByteArray> out;
+    for (char c : std::as_const(stream))
+        framer->feed(QByteArray(1, c), &out);
+    check(out == expected,
+          name + QStringLiteral("：逐字节喂入，超限帧丢弃、其余帧体逐字节一致"));
+
+    out.clear();
+    framer = SidecarFramer::create(framing, 512);
+    framer->feed(stream, &out);
+    check(out == expected, name + QStringLiteral("：整块喂入与逐字节一致"));
+
+    // reset：半帧在缓冲时复位，残留不带到下一段
+    out.clear();
+    auto framer4 = SidecarFramer::create(framing, 512);
+    const QByteArray half = framer4->wrap(QByteArrayLiteral("stale half"));
+    framer4->feed(half.left(half.size() - 1), &out);
+    framer4->reset();
+    framer4->feed(framer4->wrap(QByteArrayLiteral("after reset")), &out);
+    check(out == QList<QByteArray>{QByteArrayLiteral("after reset")},
+          name + QStringLiteral("：reset 丢掉缓冲中的半帧"));
+}
+
 } // namespace
 
 int main(int argc, char **argv)
@@ -182,6 +266,22 @@ int main(int argc, char **argv)
     qputenv("STEER_PI_NO_LOGIN_ENV", QByteArrayLiteral("1"));
     qputenv("STEER_SIDECAR_FIXTURE", fixturePath().toUtf8());
     qunsetenv("FIXTURE_PROTOCOL_VERSION");
+    qunsetenv("FIXTURE_FRAMING");
+
+    // ---- 0. 分帧器纯逻辑（不起进程；换行与长度前缀各跑一遍）----
+    checkFramerRoundTrip(SidecarFraming::Newline, QStringLiteral("换行分帧"));
+    checkFramerRoundTrip(SidecarFraming::LengthPrefix, QStringLiteral("长度前缀分帧"));
+    {
+        // 长度前缀的超限在帧头就判定：帧头声明 600 B（上限 512）→ 整帧按计数跳过，
+        // 分两次到也不失步；帧体一字不缓冲
+        auto framer = SidecarFramer::create(SidecarFraming::LengthPrefix, 512);
+        const QByteArray big = framer->wrap(QByteArray(600, 'q')) + framer->wrap(QByteArrayLiteral("next"));
+        QList<QByteArray> out;
+        framer->feed(big.left(4 + 100), &out); // 帧头 + 帧体前 100 B
+        framer->feed(big.mid(4 + 100), &out);  // 余部 + 下一帧
+        check(out == QList<QByteArray>{QByteArrayLiteral("next")},
+              QStringLiteral("长度前缀分帧：超限帧分批到达按计数跳完，紧跟的帧照常切出"));
+    }
 
     // ---- 1. 握手 ok + 就绪前排队按序写出 + 控制面转发 + 切分边界 ----
     {
@@ -457,6 +557,192 @@ int main(int argc, char **argv)
         qunsetenv("STEER_SIDECAR_HOSTKEY");
         qunsetenv("STEER_SIDECAR_APPKEY");
     }
+
+    // ---- 10. 长度前缀分帧：握手 + 字节面往返 + 跨读重组 + 超长帧丢弃不失步 ----
+    {
+        qputenv("FIXTURE_FRAMING", QByteArrayLiteral("length-prefix"));
+        SidecarSpec spec = baseSpec();
+        spec.framing = SidecarFraming::LengthPrefix;
+        SidecarRuntime rt(spec);
+        Recorder rec;
+        rec.attach(&rt);
+        check(waitReady(rt, rec),
+              QStringLiteral("长度前缀分帧：握手 ok（hello 按声明分帧写出）"));
+        check(rt.stderrTail().contains(
+                  QStringLiteral("[fixture] first=/ctl {\"op\":\"hello\"}")),
+              QStringLiteral("长度前缀分帧：hello 是写出的第一帧"));
+
+        // 负载含空格 / 制表 / \n / \r / NUL / 非法 UTF-8 / 合法多字节：逐字节相等
+        const QByteArray payload = QByteArrayLiteral("sp ace\ttab nl\nnext cr\r nul")
+            + QByteArray(1, '\0') + QByteArrayLiteral(" end ")
+            + QByteArray::fromHex("fffe80c3a9e4bda0");
+        rt.sendFrame(QByteArrayLiteral("/bin/echo ") + payload);
+        check(waitUntil([&] { return frameIndex(rec, QStringLiteral("/bin/echo")) >= 0; })
+                  && rec.frames.at(frameIndex(rec, QStringLiteral("/bin/echo"))).second == payload,
+              QStringLiteral("字节面往返：address 按第一个空格切出，payload 逐字节相等"));
+
+        // 公共频道（address 为空：帧体以空格开头）
+        rt.sendFrame(QByteArrayLiteral(" public hello"));
+        check(waitUntil([&] { return hasFrameAddress(rec, QString()); })
+                  && rec.frames.at(frameIndex(rec, QString()))
+                      == Frame{QString(), QByteArrayLiteral("public hello")},
+              QStringLiteral("公共频道：address 为空、payload 为空格后的负载"));
+
+        // 跨读重组：夹具把一帧拆两次写（帧头 + 前段，30ms 后余部）
+        rt.sendLine(QStringLiteral("/ctl {\"op\":\"splitframe\"}"));
+        check(waitUntil([&] { return hasFrameAddress(rec, QStringLiteral("/bin/split")); })
+                  && rec.frames.at(frameIndex(rec, QStringLiteral("/bin/split")))
+                      == Frame{QStringLiteral("/bin/split"),
+                               QByteArrayLiteral("written in two parts\nwith a newline")},
+              QStringLiteral("跨读重组：帧头与帧体分批到达，负载含 \\n 逐字节还原"));
+
+        // 超长帧：上限 512，2 KiB 帧分两次写到 → 丢整帧且不失步
+        rt.setMaxLineBytes(512);
+        rt.sendLine(QStringLiteral("/ctl {\"op\":\"bigsplit\"}"));
+        check(waitUntil([&] { return hasFrameAddress(rec, QStringLiteral("/bin/after")); }),
+              QStringLiteral("超长帧分批到达：紧跟的正常帧照常到达（不失步）"));
+        check(!hasFrameAddress(rec, QStringLiteral("/bin/big")),
+              QStringLiteral("超长帧（2 KiB > 512 B）被丢弃"));
+        bool leaked = false;
+        for (const Frame &f : std::as_const(rec.frames))
+            if (f.first.startsWith(QLatin1Char('x')) || f.second.startsWith(QByteArray(64, 'x')))
+                leaked = true;
+        check(!leaked, QStringLiteral("超长帧余部不漏进分发"));
+        rt.sendLine(QStringLiteral("/ctl {\"op\":\"ping\"}"));
+        check(waitUntil([&] { return hasControlOp(rec, "pong"); }),
+              QStringLiteral("超限丢弃后管道不失步"));
+        rt.setMaxLineBytes(32 * 1024 * 1024);
+
+        // 宿主路由与分帧无关
+        rt.sendLine(QStringLiteral("/host {\"op\":\"echo\",\"seq\":1}"));
+        check(waitUntil([&] { return !rec.host.isEmpty(); })
+                  && rec.host.last().value(QLatin1String("op")).toString() == QLatin1String("echo")
+                  && rec.host.last().value(QLatin1String("ok")).toBool()
+                  && rec.host.last().value(QLatin1String("seq")).toInt() == 1,
+              QStringLiteral("长度前缀分帧：宿主路由行 JSON 解析后经 hostLine 转发"));
+        check(rec.frames.size() == 4 && !hasFrameAddress(rec, QStringLiteral("/host")),
+              QStringLiteral("宿主路由不进数据面（字节面只收到 4 帧：echo/public/split/after）"));
+        stopAndExpectZero(rt, rec, QStringLiteral("相位 10"));
+        qunsetenv("FIXTURE_FRAMING");
+
+        // 队列作废负载是已包装帧：长度前缀下 = 4 字节大端帧头 + 帧体
+        qputenv("STEER_SIDECAR_FIXTURE", QByteArrayLiteral(""));
+        SidecarRuntime queued(spec);
+        Recorder qrec;
+        qrec.attach(&queued);
+        queued.sendFrame(QByteArrayLiteral("/data x"));
+        check(waitUntil([&] { return qrec.startFails.size() == 1; })
+                  && qrec.dropped == QList<QList<QByteArray>>{
+                      QList<QByteArray>{QByteArray::fromHex("00000007") + QByteArrayLiteral("/data x")}},
+              QStringLiteral("长度前缀分帧：作废负载是已包装帧（帧头 + 帧体）"));
+        qputenv("STEER_SIDECAR_FIXTURE", fixturePath().toUtf8());
+    }
+
+    // ---- 11. 宿主路由 /host：JSON 行 → hostLine；非法 JSON 告警丢弃不失步 ----
+    {
+        SidecarRuntime rt(baseSpec());
+        Recorder rec;
+        rec.attach(&rt);
+        check(waitReady(rt, rec), QStringLiteral("相位 11 前置：就绪"));
+        rt.sendLine(QStringLiteral("/host {\"op\":\"echo\",\"seq\":1}"));
+        check(waitUntil([&] { return rec.host.size() == 1; })
+                  && rec.host.last().value(QLatin1String("op")).toString() == QLatin1String("echo")
+                  && rec.host.last().value(QLatin1String("ok")).toBool()
+                  && rec.host.last().value(QLatin1String("seq")).toInt() == 1,
+              QStringLiteral("宿主路由行：JSON 载荷经 hostLine 转发"));
+        const int controlBefore = rec.control.size();
+        rt.sendLine(QStringLiteral("/ctl {\"op\":\"badhost\"}"));
+        pump(400);
+        check(rec.host.size() == 1 && rec.control.size() == controlBefore,
+              QStringLiteral("宿主路由非法 JSON：告警丢弃，不发 hostLine"));
+        check(!hasFrameAddress(rec, QStringLiteral("/host")),
+              QStringLiteral("宿主路由不进数据面（frameReceived/lineReceived 都收不到）"));
+        rt.sendLine(QStringLiteral("/host {\"op\":\"echo\"}"));
+        check(waitUntil([&] { return rec.host.size() == 2; }),
+              QStringLiteral("非法宿主行之后管道不失步"));
+        check(rec.control.size() == controlBefore,
+              QStringLiteral("宿主路由不进控制面（appControlLine 收不到）"));
+        stopAndExpectZero(rt, rec, QStringLiteral("相位 11"));
+
+        // hostRoute 按 spec 声明：自定义路由命中、缺省 /host 退回数据面
+        SidecarSpec spec = baseSpec();
+        spec.hostRoute = QStringLiteral("/framework");
+        SidecarRuntime custom(spec);
+        Recorder crec;
+        crec.attach(&custom);
+        check(waitReady(custom, crec), QStringLiteral("自定义宿主路由：握手 ok"));
+        custom.sendLine(QStringLiteral("/host {\"op\":\"echo\"}"));
+        check(waitUntil([&] { return hasFrameAddress(crec, QStringLiteral("/host")); })
+                  && crec.frames.last().second == QByteArrayLiteral("{\"op\":\"echo\",\"ok\":true}")
+                  && crec.host.isEmpty(),
+              QStringLiteral("自定义宿主路由：/host 退回数据面（夹具原样应答），不发 hostLine"));
+        stopAndExpectZero(custom, crec, QStringLiteral("相位 11（自定义路由）"));
+    }
+
+    // ---- 12. 换行分帧：字节面与文本面同帧同切分；只连字节面照常到达 ----
+    {
+        SidecarRuntime rt(baseSpec());
+        Recorder rec;
+        rec.attach(&rt);
+        check(waitReady(rt, rec), QStringLiteral("相位 12 前置：就绪"));
+        rt.sendLine(QStringLiteral("/data {\"n\":1}"));
+        rt.sendLine(QStringLiteral("/ctl {\"op\":\"nospace\"}"));
+        rt.sendLine(QStringLiteral("/ctl {\"op\":\"unknownroute\"}"));
+        check(waitUntil([&] { return rec.frames.size() >= 3; }) && rec.frames == QList<Frame>{
+                      Frame{QStringLiteral("/data"), QByteArrayLiteral("{\"echo\":{\"n\":1}}")},
+                      Frame{QString(), QByteArrayLiteral("bareline")},
+                      Frame{QStringLiteral("/other"), QByteArrayLiteral("{\"marker\":\"unknown-route\"}")}},
+              QStringLiteral("字节面：按第一个空格切 address/payload；无空格帧 address 为空、payload 为整帧"));
+        bool same = rec.lines.size() == rec.frames.size();
+        for (int i = 0; same && i < rec.frames.size(); ++i)
+            same = rec.lines.at(i).first == rec.frames.at(i).first
+                && rec.lines.at(i).second == QString::fromUtf8(rec.frames.at(i).second);
+        check(same, QStringLiteral("文本面与字节面同帧同切分（route=address、letter=payload）"));
+        stopAndExpectZero(rt, rec, QStringLiteral("相位 12"));
+
+        SidecarRuntime bytesOnly(baseSpec());
+        Recorder brec;
+        brec.attach(&bytesOnly, /*textFace=*/false);
+        check(waitReady(bytesOnly, brec), QStringLiteral("仅连字节面：握手 ok"));
+        bytesOnly.sendLine(QStringLiteral("/data {\"n\":2}"));
+        check(waitUntil([&] { return hasFrameAddress(brec, QStringLiteral("/data")); })
+                  && brec.frames.last().second == QByteArrayLiteral("{\"echo\":{\"n\":2}}"),
+              QStringLiteral("不连 lineReceived：字节面照常到达"));
+        stopAndExpectZero(bytesOnly, brec, QStringLiteral("相位 12（仅字节面）"));
+    }
+
+    // ---- 13. 未起跑时的 stop：探针在途取消拉起 + 队列作废；新帧再拉起 ----
+#ifdef Q_OS_UNIX
+    {
+        const QByteArray shellBefore = qgetenv("SHELL");
+        qunsetenv("STEER_PI_NO_LOGIN_ENV");
+        qputenv("SHELL", QByteArrayLiteral("/bin/sh"));
+        SidecarSpec spec = baseSpec();
+        spec.loginShellEnv = true;
+        SidecarRuntime rt(spec);
+        Recorder rec;
+        rec.attach(&rt);
+        rt.sendLine(QStringLiteral("/data {\"n\":13}")); // 触发探针（在途，进程未起）
+        rt.stop();                                        // 未起跑：取消这次拉起
+        check(waitUntil([&] { return !rec.dropped.isEmpty(); })
+                  && rec.dropped.last() == QList<QByteArray>{QByteArrayLiteral("/data {\"n\":13}\n")},
+              QStringLiteral("探针在途 stop：排队帧作废并通知，负载逐字"));
+        // 探针回调最迟在此前后到达：不得拉起
+        pump(800);
+        check(!rt.running() && rt.pid() == 0 && rec.ready.isEmpty() && rec.exits.isEmpty(),
+              QStringLiteral("探针在途 stop：回调不再拉起（不发 ready / exited）"));
+        rt.sendLine(QStringLiteral("/data {\"n\":14}"));
+        check(waitReady(rt, rec) && waitUntil([&] { return echoIndex(rec, 14) >= 0; }),
+              QStringLiteral("stop 后的下一条帧重新拉起并写出"));
+        check(echoIndex(rec, 13) == -1, QStringLiteral("作废的帧不复活"));
+        stopAndExpectZero(rt, rec, QStringLiteral("相位 13"));
+        if (shellBefore.isEmpty())
+            qunsetenv("SHELL");
+        else
+            qputenv("SHELL", shellBefore);
+        qputenv("STEER_PI_NO_LOGIN_ENV", QByteArrayLiteral("1"));
+    }
+#endif
 
     qDebug().noquote() << (s_failures == 0 ? "SIDECAR_RUNTIME_TEST OK" : "SIDECAR_RUNTIME_TEST FAILED");
     return s_failures == 0 ? 0 : 1;
