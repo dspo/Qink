@@ -23,7 +23,7 @@
   单源 `@steer/icons`（`icons/src/registry.ts` → 生成 `Steer/Glyph.qml`），
   终端启动空白期占位（TerminalSheet §7.2）用 `Glyph { tint: Theme.mutedForeground }`
   画，随明暗主题翻面；描边宽随注册表规则（24 盒 1.8，资产是 2）。
-- **pi-app**：`src/ui/mascot.tsx` 以 inline symbol 落地同一组路径（24×24 / stroke 2 /
-  currentColor），合并 plan 节按 Agent 状态映射消费（working→thinking、settled→happy、
-  failed→dead、aborted·interrupted→sleepy、queued·idle→default），身份色 muted、
-  状态色由状态 chip 承担不双重编码。
+- **pi-app**：合并 plan 节与 dispatch 卡的 agent 状态图标已改 lucide Bot / BotCheck
+  （`src/session/agent-icon.tsx`），不再消费 `ui/mascot.tsx`（已删除）；加载页的像素
+  狐獴（`session/page/loading.tsx`）与 QML 终端启动占位（`TerminalSheet.qml`）仍
+  各自使用狐獴视觉。

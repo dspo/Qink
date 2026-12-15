@@ -85,7 +85,7 @@ cd /Users/chenzhongrun/projects/dspo/Steer.app.worktrees/pr_pi_app_v2/pi-app && 
   user 气泡沿用 4px。
 - **既有裁决延续**：不画滚动条（滚动能力完整保留）、尊重 `prefers-reduced-motion`。
 - **动效的 keyframes 自给自足**：`globals.css` 自声明 `staging-flash`、`shimmer`、
-  `breathe`（进行中的呼吸：计划节名册与 dispatch 卡的狐獴），不借 Tailwind 自带的
+  `breathe`（进行中的呼吸：计划节名册与 dispatch 卡的 agent 图标），不借 Tailwind 自带的
   名字。Tailwind 的 `@keyframes pulse` 等只随 `animate-*` 工具类被用到才输出，内联
   `animation` 写那些名字等于隐性依赖别的文件恰好用了那个工具类；`styles/chrome.test.ts`
   钉住——内联引用的 keyframes 都在 `globals.css` 有声明，且不与自带的撞名。
@@ -539,7 +539,7 @@ JSON 预览），而是一张自带状态的单行卡（`session/trace/dispatch-
 - **行的形态**（trace 泳道里的一行，与工具行同族但自成一张卡）：
 
   ```
-  [狐獴 16px] 已派发 scout · 检查 src 下所有 clamp 调用点…（截断）        运行中  [↗]
+  [bot 16px] 已派发 scout · 检查 src 下所有 clamp 调用点…（截断）        运行中  [↗]
   ```
 
   - 行首动词（次要色）按「动作 × 阶段」：
@@ -553,10 +553,10 @@ JSON 预览），而是一张自带状态的单行卡（`session/trace/dispatch-
 
     英文对照 Dispatching/Dispatched/Dispatch failed、Resuming/Resumed/Resume failed、
     Sending message/Message sent/Message failed、Stopping/Stopped/Stop failed。
-  - 名字：agent 名，font-semibold、Agent 身份色——与计划节名册同一套索引
-    （`subagentColorIndexOf`：主 0、子按 startedAt 升序，抽在 agent-colors.ts，
-    名册与这张卡共用，同一个子代理两处同色）。还没关联到运行（abort/inject 只知
-    runId、名册未到）时显示 runId，次要色、不加粗。
+  - 名字：agent 名，font-semibold、状态色——与计划节名册同一套状态语义
+    （进行中 `--info` 蓝、完成 `--success` 绿、失败 `--destructive`、其余静默；
+    不再按 agent 随机分配身份色）。还没关联到运行（abort/inject 只知 runId、
+    名册未到）时显示 runId，次要色、不加粗。
   - 摘录：task 的首个非空行，次要色截断；失败时摘录位放失败原因（output 首行）。
   - 行尾状态文字照名册 StatusText 的形（text-2xs tabular-nums、STATUS_TONE 同源，
     抽在 `session/plan/subagent-status.ts`），内容是该运行的名册状态文案
@@ -564,11 +564,10 @@ JSON 预览），而是一张自带状态的单行卡（`session/trace/dispatch-
   - ↗ 镜像钮：只在关联到名册运行时出现，形与动作照名册 MirrorButton，放在触发条
     **外面**（它不是开合的一部分）；开只读镜像页签
     （`openSheet(captainId || sessionId, runId, task)`，测试注记录器）。
-  - 狐獴：mascotState 同名册映射（running→thinking、settled→happy、failed→dead、
-    aborted/interrupted→sleepy、queued→default）；关联运行时着身份色、running 带
-    同款呼吸（`breathe` 1600ms，reduce-motion 关；keyframes 由 `globals.css` 自声明，
-    见 §2）；「正在…」未关联 → 次要色 default；
-    失败 → dead + 次要色。
+  - 图标：lucide Bot / BotCheck（`session/agent-icon.tsx`，与计划节名册共用）；
+    关联运行照名册状态色，running 带同款呼吸（`breathe` 1600ms，reduce-motion 关；
+    keyframes 由 `globals.css` 自声明，见 §2）；「正在…」未关联 → 进行中蓝；
+    失败 → Bot + destructive。
 - **阶段推导**（`dispatchViewOf` 纯函数，单测钉死）：entry.status failed 恒为
   failed；关联到名册运行恒为 dispatched（wait=true 时工具调用还 in_progress，但
   `zu.dispatch` 条目已让名册先到——行上就该是「已派发 · 运行中」）；否则在飞是
@@ -614,9 +613,9 @@ JSON 预览），而是一张自带状态的单行卡（`session/trace/dispatch-
 ## 10. 目录
 
 - **保留**（路径不变）：`ui/list.tsx`（样式面换成 React 的 `CSSProperties`，不再依赖
-  nsh）、`ui/i18n.ts` 与 locales、`ui/reactive.ts`、`ui/clipboard.ts`、`ui/mascot.tsx`、
+  nsh）、`ui/i18n.ts` 与 locales、`ui/reactive.ts`、`ui/clipboard.ts`、
   `ui/platform.ts`（桥判定平台）；`session/composer-editor.ts`；纯逻辑模块
-  `session/attachments.ts`、`loadout-tree.ts`、`agent-colors.ts`、`slash.ts`、
+  `session/attachments.ts`、`loadout-tree.ts`、`slash.ts`、
   `tool-cards.ts`、`selection-comments/{anchor,gating,position}.ts`（`undo.ts` 留下，
   改接 v2 的吐司）；内核层 `bridge/`、`rpc/`、`store/`。
 - **自给自足的替身**：`ui/scroll-fade.tsx`（`useScrollMore` / `ScrollFade`）——与

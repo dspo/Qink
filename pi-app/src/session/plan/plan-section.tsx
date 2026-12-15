@@ -10,23 +10,32 @@
  * 归属的画法（两级视图的全部语法，几何常量见下）：
  * - 一个 agent 一组；分隔线（divide-y）只画在组与组之间，绝不夹在 agent 与它
  *   自己的 todos 之间；
- * - 每个 agent 一条专属色竖线：从吉祥物正下方起，贯到它最后一条待办的圆心止；
- *   待办的勾选圆骑在线上（圆底遮线，轨道式）——todos 视觉上「挂在这条线上」；
- * - caret 在左（树的惯例），与吉祥物同属头行；待办文字与 agent 名同列对齐；
+ * - 每个 agent 一条**状态色**竖线（进行中蓝 / 完成绿 / 失败红 / 其余安静）：从
+ *   agent 图标正下方起，贯到它最后一条待办的圆心止；待办的图标骑在线上（圆底遮线，
+ *   轨道式）——todos 视觉上「挂在这条线上」；
+ * - caret 在左（树的惯例），与 agent 图标同属头行；待办文字与 agent 名同列对齐；
  * - 没有 plan 投影的 run 无从展开：不画 caret，头行不是按钮，只剩 ↗ / 中止。
+ *
+ * 视觉语言：agent 图标用 lucide Bot / BotCheck，名字、状态文字与竖线统一走状态色
+ * （进行中 --info 蓝、完成/已交付 --success 绿、失败 destructive、其余安静），不再
+ * 给 agent 随机分配身份色；running 图标呼吸（breathe，keyframes 自声明在
+ * globals.css，1.6s，reduceMotion 关停）。todo 三态图标：未执行 Circle / 进行中
+ * 蓝色 CircleChevronsRight / 已完成绿色 CircleCheckBig（--info / --success）。
+ *
+ * 两级层级（todos 的分组）：散件在前（与分组共存时立「草稿」小标签）；分组标题
+ * 更重且带 done/total 与状态词，组内条目二级缩进——平铺用左侧引导线，轨道用第二
+ * 条竖线 + 主→子分支，父子关系一眼可辨。
  *
  * 头行不挂 hover 提示（原生 title 提示词已移除）：状态是可见的安静文字（running
  * 带活时长），prompt 摘录随名折行、最多两行，全文在只读镜像页签。title 只留给
- * 纯图标动作钮（↗ / 中止 / 提升 / 删除）。身份色：agent-colors.ts——7 基色轮转
- * ±6° 抖动、明度走 --agent-fg-l 主题档（globals.css）；running 狐獴呼吸（breathe，
- * keyframes 自声明在 globals.css，1.6s，reduceMotion 关停）。标题统计：多 Agent 态
- * 两 chip「运行 n/m」「主任务
- * a/b」；单 Agent 态保留 n/m。todo 三态图标（done 绿底白勾 / in_progress 蓝点 /
- * pending 空心）。
+ * 纯图标动作钮（↗ / 中止 / 提升 / 删除）。标题统计：多 Agent 态两 chip「运行
+ * n/m」「主任务 a/b」；单 Agent 态保留 n/m。
  *
  * 展开默认：主组有计划项即开（与单 Agent 形态「展开即见计划」一致）；在飞的 sub
- * （queued/running）首次出现时默认开、落定的默认收——缺省值在该组首次出现时定下，
- * 之后状态变化不翻转用户眼前的开合。节开合归 store 单值风琴，组开合是组级 signal。
+ * （queued/running）默认开、落定收。已完成的 sub（settled/failed/aborted/
+ * interrupted）收纳在「查看更多」开关之后——一次展开才见组行，组行二次展开才见
+ * todos；已交付（settled 或 collected）的 sub 不再显示自己的 todos 与进度。节开合
+ * 归 store 单值风琴，组开合是组级 signal，收纳开关是组内 signal。
  *
  * 折叠摘要 = ticker：spinner 任一 working 即转；标题区垂直 slide 播放 working
  * Agent（主恒首、running sub 按 startedAt 升序）的当前动作，约 3s/帧、**单向**
@@ -36,8 +45,8 @@
  * （全完成绿点态）；reduceMotion 不自动播。
  *
  * 展开体分组：主 Agent 恒首，plan 全部编辑能力内迁（勾选重开/删除/promote/
- * 添加；行的提升与删除 hover 或聚焦时揭示）；在飞 sub（startedAt 升序）；落定
- * sub 最新在前。sub 组只读（勾选不可点，防跨会话误写）。
+ * 添加；行的提升与删除 hover 或聚焦时揭示）；在飞 sub（startedAt 升序）在上；
+ * 已完成 sub 收纳在「查看更多」后、最新在前。sub 组只读（勾选不可点，防跨会话误写）。
  *
  * 两个写入口都是按需展开的内联编辑器（没有常驻表单）：节头最右的纸飞机钮展开
  * **委派面板**（代理 / 模型 / 思考档位三个选择器 + 多行委托事项；模型与档位是
@@ -54,12 +63,23 @@
  */
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useSignal } from "@preact/signals-react";
-import { ArrowUpRight, Check, ChevronRight, CornerDownRight, Plus, Send, Square, X } from "lucide-react";
+import {
+  ArrowUpRight,
+  Check,
+  ChevronRight,
+  Circle,
+  CircleCheckBig,
+  CircleChevronsRight,
+  CornerDownRight,
+  Plus,
+  Send,
+  Square,
+  X,
+} from "lucide-react";
 import { K, t } from "@/ui/i18n";
 import { useReactive } from "@/ui/reactive";
-import { Mascot, mascotState } from "@/ui/mascot";
-import { AGENT_COLOR, AGENT_SPINE, agentColorStyle, subagentColorIndexOf } from "@/session/composer/bars/agent-colors";
-import { STATUS_TONE, statusLabel } from "@/session/plan/subagent-status";
+import { AgentIcon } from "@/session/agent-icon";
+import { STATUS_SPINE_TONE, STATUS_TONE, statusLabel, subagentTodosHidden } from "@/session/plan/subagent-status";
 import { openSubagentSheet } from "@/bridge/shell";
 import {
   abortInFlight,
@@ -99,7 +119,7 @@ import {
   overrideValue,
 } from "@/session/loadout/subagent-options";
 import { isMacPlatform } from "@/ui/platform";
-import type { SubagentRun, SubagentStatus, Todo, TodoFile } from "@steer/pi-contracts";
+import type { SubagentRun, SubagentStatus, Todo, TodoFile, TodoGroup } from "@steer/pi-contracts";
 import { cn } from "cn";
 import { reducedMotion } from "@/ui/motion";
 import { DockSection } from "./section";
@@ -115,30 +135,33 @@ const TICKER_SLIDE_MS = 200;
 
 // --- agent → todos 的挂接几何（px）------------------------------------------------
 //
-// 头行自左向右：caret 槽 | 间距 | 吉祥物 | 间距 | 名。竖线的 x 落在吉祥物的中心线
-// 上，故挂接容器的左缘 = 吉祥物中心；待办的勾选圆绝对定位骑在容器左缘（圆心 =
+// 头行自左向右：caret 槽 | 间距 | agent 图标 | 间距 | 名。竖线的 x 落在图标中心线
+// 上，故挂接容器的左缘 = 图标中心；待办的图标绝对定位骑在容器左缘（圆心 =
 // 线心），文字从「半圆 + 间距」起——恰与 agent 名同列：
 //
-//   ▸  [狐獴]  scout · 找一下名册的入口              运行中 42s  1/3  ↗ ■
+//   ▸  [bot]  scout · 找一下名册的入口              运行中 42s  1/3  ↗ ■
 //          ┊
 //          ◉  读失败用例
 //          ┊
-//          ●  定位触发路径
+//          ○  定位触发路径
 const CARET_W = 14;
 const LEAD_GAP = 6;
-const MASCOT_W = 16;
+const AGENT_ICON_W = 16;
 /** 头行的上下内边距（与行高 16 相加恰是 min-h-7 的 28——行高不由 min-height 撑） */
 const HEAD_PAD_Y = 6;
-/** 竖线中心相对组左缘的 x（caret 槽 + 间距 + 吉祥物半径）与线宽 */
-const SPINE_X = CARET_W + LEAD_GAP + MASCOT_W / 2;
+/** 竖线中心相对组左缘的 x（caret 槽 + 间距 + 图标半径）与线宽 */
+const SPINE_X = CARET_W + LEAD_GAP + AGENT_ICON_W / 2;
 const SPINE_W = 2;
-/** 头行那一段竖线的起点：吉祥物底缘（内边距 + 吉祥物边长）——caret 与吉祥物只占
+/** 头行那一段竖线的起点：图标底缘（内边距 + 图标边长）——caret 与图标只占
  *  头行的第一行，折成两行也不动，故是常量 */
-const SPINE_HEAD_TOP = HEAD_PAD_Y + MASCOT_W;
+const SPINE_HEAD_TOP = HEAD_PAD_Y + AGENT_ICON_W;
 const TOGGLE_W = 14;
-/** 待办文字起点：轨道排布 = 半圆 + 间距（圆骑线）；平铺排布 = 圆 + 间距（圆在流内） */
+/** 待办文字起点：轨道排布 = 半圆 + 间距（图标骑线）；平铺排布 = 图标 + 间距（图标在流内） */
 const TRACK_TEXT_X = TOGGLE_W / 2 + 7;
 const FLAT_TEXT_X = TOGGLE_W + 8;
+/** 组内条目的二级缩进（轨道排布 = 第二条竖线相对 agent 主竖线的偏移；
+ *  平铺排布走左边框 + 内边距，不占这个常量） */
+const GROUP_INDENT = 14;
 /** 追加编辑器的虚线圆圆心离编辑器行顶的距离 = 框内第一行文字的圆心（边框 1 +
  *  上内边距 8 + 半行 8）：圆与第一行文字齐 */
 const ADD_CIRCLE_MID = 17;
@@ -205,8 +228,7 @@ function BrailleSpinner(props: { active: boolean; testID?: string }) {
 }
 
 /** 头行状态文字：六态文案直接可见（不靠颜色、不靠 hover），色调走共享的
- *  STATUS_TONE（failed destructive，其余安静）——语义由狐獴表情 + 文字承担，
- *  颜色不重复编码。running 带活时长。 */
+ *  STATUS_TONE（进行中蓝、完成绿、失败红、其余安静）。running 带活时长。 */
 function StatusText(props: { status: SubagentStatus; text: string; elapsed?: string; testID: string }) {
   return (
     <span
@@ -288,34 +310,51 @@ function formatDuration(ms: number): string {
   return `${Math.floor(s / 86400)}d${Math.floor((s % 86400) / 3600)}h`;
 }
 
-/** 竖线的一段：挂接容器里的每一行自画自己这一段（末行只画到行高一半 = 勾选圆的
- * 圆心），线长随行数自然伸缩、不量高度。内联样式：测试断言 background 引用
- * --agent-h，类名在 happy-dom 里读不到。 */
-function SpineSeg(props: { end?: boolean }) {
+/** 主脊柱的一段（agent 竖线）：每一行自画自己这一段（末行只画到行高一半 =
+ *  待办图标圆心），线长随行数自然伸缩、不量高度。indent = 组内条目让开主
+ *  竖线的二级缩进。颜色走状态色（进行中蓝、完成绿……）。 */
+function MainSpine(props: { end?: boolean; tone: string; indent?: number }) {
+  const indent = props.indent ?? 0;
   return (
     <span
       aria-hidden="true"
       data-spine={props.end ? "end" : "through"}
-      className="absolute top-0"
-      style={{ left: -SPINE_W / 2, width: SPINE_W, height: props.end ? "50%" : "100%", background: AGENT_SPINE }}
+      className={cn("absolute top-0", props.tone)}
+      style={{ left: -indent - SPINE_W / 2, width: SPINE_W, height: props.end ? "50%" : "100%" }}
     />
   );
 }
 
-/** 勾选圆的三态外观（主/sub 共用）：done 绿底白勾 / in_progress 蓝点 / pending 空心 */
-function toggleFace(todo: Todo): ReactNode {
-  if (todo.status === "done") return <Check className="size-[9px] text-background" aria-hidden="true" />;
-  if (todo.status === "in_progress") return <span className="size-[7px] rounded-full bg-info" aria-hidden="true" />;
-  return null;
+/** 组内二级竖线（分组层级）：骑在组内容缩进后的轨道上，末条只到图标圆心 */
+function SubSpine(props: { end?: boolean; tone: string }) {
+  return (
+    <span
+      aria-hidden="true"
+      data-subspine={props.end ? "end" : "through"}
+      className={cn("absolute top-0", props.tone)}
+      style={{ left: -SPINE_W / 2, width: SPINE_W, height: props.end ? "50%" : "100%" }}
+    />
+  );
 }
 
-/** 勾选圆的壳：圆底不透明——骑线时遮住身后的竖线（轨道上的节点）。track = 骑在
- *  agent 竖线上（绝对定位，圆心 = 容器左缘）；否则在行内流式排布。 */
-function toggleClass(todo: Todo, opts: { track: boolean; interactive: boolean }): string {
+/** todo 三态图标（主/sub 共用）：未执行 Circle / 进行中蓝 CircleChevronsRight /
+ *  已完成绿 CircleCheckBig */
+function TodoStateIcon(props: { status: Todo["status"] }) {
+  if (props.status === "done") {
+    return <CircleCheckBig data-todo-icon="done" className="size-3.5 text-success" aria-hidden="true" />;
+  }
+  if (props.status === "in_progress") {
+    return <CircleChevronsRight data-todo-icon="in-progress" className="size-3.5 text-info" aria-hidden="true" />;
+  }
+  return <Circle data-todo-icon="pending" className="size-3.5 text-faint" aria-hidden="true" />;
+}
+
+/** 待办图标的壳：圆底不透明——骑线时遮住身后的竖线（轨道上的节点）。track =
+ *  骑在 agent 竖线上（绝对定位，圆心 = 容器左缘）；否则在行内流式排布。 */
+function toggleClass(opts: { track: boolean; interactive: boolean }): string {
   return cn(
-    "flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-full border",
+    "flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-full bg-background group-hover:bg-hover",
     opts.track && "absolute top-1/2 z-10 -translate-y-1/2",
-    todo.status === "done" ? "border-success bg-success" : "border-line bg-background",
     opts.interactive && "cursor-pointer hover:opacity-75 active:opacity-70",
   );
 }
@@ -325,15 +364,22 @@ function toggleClass(todo: Todo, opts: { track: boolean; interactive: boolean })
 const ROW_ACTION =
   "group-hover:flex group-focus-within:flex hidden h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground hover:text-foreground active:opacity-70 focus-visible:bg-hover focus-visible:outline-none";
 
-/** 计划的一行（主 plan 可编辑 / sub 只读 × 轨道 / 平铺，四种组合同一件）：勾选圆、
- *  标题（最多两行）、来源轻量标记；可编辑时删除恒在 DOM、hover 或行内聚焦才显，
- *  散件另有「提升为任务」。勾是命令不是本地翻转——点击发 update op，等应答的
- *  计划回来重画。 */
+/** 计划的一行（主 plan 可编辑 / sub 只读 × 轨道 / 平铺，四种组合同一件）：三态
+ *  图标、标题（最多两行）、来源轻量标记；可编辑时删除恒在 DOM、hover 或行内
+ *  聚焦才显，散件另有「提升为任务」。勾是命令不是本地翻转——点击发 update op，
+ *  等应答的计划回来重画。 */
 function TodoRow(props: {
   todo: Todo;
   track: boolean;
-  /** 轨道的末行：线段只画到本行一半（= 圆心），线到此为止 */
+  /** 组内条目：轨道排布骑在二级竖线上，平铺排布让开组左边的引导线 */
+  inGroup?: boolean;
+  firstInGroup?: boolean;
+  /** 该 agent 的状态色类（竖线用，与 STATUS_TONE 同语义） */
+  tone: string;
+  /** 主脊柱的末行：线段只画到本行一半（= 图标圆心），线到此为止 */
   end: boolean;
+  /** 组内二级竖线的末行 */
+  subEnd?: boolean;
   testID: string;
   toggleTestID: string;
   /** 传入即可编辑（主 plan）：勾选发 update op、删除发 remove op */
@@ -351,10 +397,22 @@ function TodoRow(props: {
   return (
     <div
       data-testid={props.testID}
-      className={cn("group relative flex min-h-6 items-center rounded-md pr-1.5 hover:bg-hover", !props.track && "gap-2 pl-1.5")}
+      className={cn(
+        "group relative flex min-h-6 items-center rounded-md pr-1.5 hover:bg-hover",
+        !props.track && (props.inGroup ? "gap-2 pl-0" : "gap-2 pl-1.5"),
+      )}
       style={props.track ? { paddingLeft: TRACK_TEXT_X } : undefined}
     >
-      {props.track ? <SpineSeg end={props.end} /> : null}
+      {props.track ? <MainSpine end={props.end} tone={props.tone} indent={props.inGroup ? GROUP_INDENT : 0} /> : null}
+      {props.track && props.inGroup ? <SubSpine end={props.subEnd} tone={props.tone} /> : null}
+      {props.track && props.inGroup && props.firstInGroup ? (
+        <span
+          aria-hidden="true"
+          data-branch="true"
+          className={cn("absolute top-1/2 -translate-y-1/2", props.tone)}
+          style={{ left: -GROUP_INDENT, width: GROUP_INDENT, height: SPINE_W }}
+        />
+      ) : null}
       <div
         role={edit ? "button" : undefined}
         tabIndex={edit ? 0 : undefined}
@@ -363,10 +421,10 @@ function TodoRow(props: {
         aria-checked={done}
         onClick={edit ? flip : undefined}
         onKeyDown={edit ? onActivate(flip) : undefined}
-        className={toggleClass(todo, { track: props.track, interactive: !!edit })}
+        className={toggleClass({ track: props.track, interactive: !!edit })}
         style={props.track ? { left: -TOGGLE_W / 2 } : undefined}
       >
-        {toggleFace(todo)}
+        <TodoStateIcon status={todo.status} />
       </div>
       <span className={cn("line-clamp-2 min-w-0 flex-1 text-xs leading-4", done ? "text-muted-foreground" : "text-foreground")}>{todo.title}</span>
       {todo.origin === "user" ? <span className="shrink-0 text-3xs text-faint">{t(K.plan.byYou)}</span> : null}
@@ -402,100 +460,166 @@ function TodoRow(props: {
   );
 }
 
-/** 分区标签行（计划组标题 / 「草稿」，主/sub 共用）：灰色小字，不占交互位；轨道
- *  排布时竖线从行后穿过（线不断） */
-function LabelRow(props: { testID?: string; title: string; note?: string; track: boolean; end: boolean }) {
+/** 「草稿」分区标签（只在散件与分组同时存在时立，避免只有散件时标签是噪声）；
+ *  轨道排布时主竖线从行后穿过（线不断） */
+function LooseLabelRow(props: { title: string; track: boolean; tone: string }) {
   return (
     <div
-      data-testid={props.testID}
       className={cn("relative flex min-h-6 items-center pr-1.5", !props.track && "pl-1.5")}
-      style={{ paddingLeft: props.track ? TRACK_TEXT_X : FLAT_TEXT_X }}
+      style={props.track ? { paddingLeft: TRACK_TEXT_X } : undefined}
     >
-      {props.track ? <SpineSeg end={props.end} /> : null}
+      {props.track ? <MainSpine tone={props.tone} /> : null}
       <span className="min-w-0 truncate text-2xs font-medium text-muted-foreground">{props.title}</span>
-      {/* 标题是 flex 子项（块盒），本项的前导空格会被折叠——间距用 padding 给 */}
-      {props.note ? <span className="shrink-0 pl-1 text-3xs text-faint">{`· ${props.note}`}</span> : null}
     </div>
   );
 }
 
-type PlanRow =
-  | { kind: "label"; key: string; testID?: string; title: string; note?: string }
-  | { kind: "todo"; key: string; todo: Todo; promote: boolean };
+/** 分组标题行：比条目更重（semibold + 前景色）并给完成数 + 状态词（蓝/绿语义色）；
+ *  轨道排布时骑在 agent 主竖线上，组内条目在它下方二级缩进。 */
+function GroupHeaderRow(props: {
+  group: TodoGroup;
+  testID: string;
+  track: boolean;
+  tone: string;
+  end: boolean;
+}) {
+  const status = planGroupStatus(props.group);
+  const done = props.group.todos.filter((todo) => todo.status === "done").length;
+  const total = props.group.todos.length;
+  const statusText = t(status === "done" ? K.plan.groupDone : status === "active" ? K.plan.groupActive : K.plan.groupPending);
+  const statusTone = status === "done" ? "text-success" : status === "active" ? "text-info" : "text-faint";
+  return (
+    <div
+      data-testid={props.testID}
+      className={cn("relative flex min-h-6 items-center gap-1.5 rounded-md pr-1.5", !props.track && "pl-1.5")}
+      style={props.track ? { paddingLeft: TRACK_TEXT_X } : undefined}
+    >
+      {props.track ? <MainSpine end={props.end} tone={props.tone} /> : null}
+      <span className="min-w-0 flex-1 truncate text-2xs font-semibold text-foreground">{props.group.title}</span>
+      {total > 0 ? (
+        <span className="shrink-0 text-3xs tabular-nums text-faint">{`${done}/${total}`}</span>
+      ) : null}
+      <span className={cn("shrink-0 text-3xs", statusTone)}>{statusText}</span>
+    </div>
+  );
+}
 
-/** 计划拍平成行：散件在前（仅当同时有分组时才立「草稿」标签——只有散件时标签是
- *  噪声），其后每组「标题行 + 组内条目」 */
-function planRows(plan: TodoFile, groupTestID: (groupId: string) => string | undefined): PlanRow[] {
-  const rows: PlanRow[] = [];
-  if (plan.todos.length > 0 && plan.groups.length > 0) rows.push({ kind: "label", key: "loose", title: t(K.plan.loose) });
-  for (const todo of plan.todos) rows.push({ kind: "todo", key: todo.id, todo, promote: true });
-  for (const group of plan.groups) {
-    const status = planGroupStatus(group);
-    rows.push({
-      kind: "label",
-      key: `group:${group.id}`,
-      testID: groupTestID(group.id),
-      title: group.title,
-      note: t(status === "done" ? K.plan.groupDone : status === "active" ? K.plan.groupActive : K.plan.groupPending),
-    });
-    for (const todo of group.todos) rows.push({ kind: "todo", key: todo.id, todo, promote: false });
-  }
-  return rows;
+/** 一个分组（二级层级）：组标题 + 组内条目。组内条目在平铺形态走左侧引导线 +
+ *  缩进；轨道形态缩进一档、改骑二级竖线（主竖线在更左侧继续贯穿），层级一眼可辨。 */
+function TodoGroup(props: {
+  group: TodoGroup;
+  track: boolean;
+  tone: string;
+  groupTestID: string;
+  itemTestID: (id: string) => string;
+  toggleTestID: (id: string) => string;
+  /** 这是最后一个顶层节点：主竖线在组末终结 */
+  lastTop: boolean;
+  edit?: { sessionId: string };
+}) {
+  const hasTodos = props.group.todos.length > 0;
+  return (
+    <div className={cn("flex flex-col", !props.track && "mt-1 first:mt-0")}>
+      <GroupHeaderRow
+        group={props.group}
+        testID={props.groupTestID}
+        track={props.track}
+        tone={props.tone}
+        end={!hasTodos && props.lastTop}
+      />
+      {hasTodos ? (
+        <div
+          data-group-body={props.group.id}
+          className={cn("relative flex flex-col", !props.track && "ml-1.5 border-l border-line pl-2")}
+          style={props.track ? { marginLeft: GROUP_INDENT } : undefined}
+        >
+          {props.group.todos.map((todo, index) => (
+            <TodoRow
+              key={todo.id}
+              todo={todo}
+              track={props.track}
+              inGroup
+              firstInGroup={index === 0}
+              tone={props.tone}
+              end={props.lastTop && index === props.group.todos.length - 1}
+              subEnd={index === props.group.todos.length - 1}
+              testID={props.itemTestID(todo.id)}
+              toggleTestID={props.toggleTestID(todo.id)}
+              edit={props.edit ? { sessionId: props.edit.sessionId } : undefined}
+            />
+          ))}
+        </div>
+      ) : null}
+    </div>
+  );
 }
 
 /** 计划体（双形态、主/sub 共用）：track = 挂在 agent 竖线上（容器左缘 = 线心）；
- *  平铺 = 无组头直达（单 Agent 形态） */
+ *  平铺 = 无组头直达（单 Agent 形态）。散件在前（仅当同时有分组时才立「草稿」
+ *  标签），其后每组「标题行 + 二级缩进的组内条目」。 */
 function PlanRows(props: {
   plan: TodoFile;
   testID: string;
   track: boolean;
+  tone: string;
   itemTestID: (id: string) => string;
   toggleTestID: (id: string) => string;
-  groupTestID: (groupId: string) => string | undefined;
+  groupTestID: (groupId: string) => string;
   /** 传入即可编辑（主 plan） */
   edit?: { sessionId: string };
 }) {
-  const rows = planRows(props.plan, props.groupTestID);
+  const plan = props.plan;
+  const showLooseLabel = plan.todos.length > 0 && plan.groups.length > 0;
+  const lastTopIsGroup = plan.groups.length > 0;
   return (
     <div
       data-testid={props.testID}
       className={cn("flex flex-col", !props.track && "pb-1")}
       style={props.track ? { marginLeft: SPINE_X } : undefined}
     >
-      {rows.map((row, index) =>
-        row.kind === "label" ? (
-          <LabelRow key={row.key} testID={row.testID} title={row.title} note={row.note} track={props.track} end={index === rows.length - 1} />
-        ) : (
-          <TodoRow
-            key={row.key}
-            todo={row.todo}
-            track={props.track}
-            end={index === rows.length - 1}
-            testID={props.itemTestID(row.todo.id)}
-            toggleTestID={props.toggleTestID(row.todo.id)}
-            edit={
-              props.edit
-                ? {
-                    sessionId: props.edit.sessionId,
-                    onPromote: row.promote ? () => void writeTodo(props.edit!.sessionId, { kind: "promote", id: row.todo.id }) : undefined,
-                  }
-                : undefined
-            }
-          />
-        ),
-      )}
+      {showLooseLabel ? <LooseLabelRow title={t(K.plan.loose)} track={props.track} tone={props.tone} /> : null}
+      {plan.todos.map((todo, index) => (
+        <TodoRow
+          key={todo.id}
+          todo={todo}
+          track={props.track}
+          tone={props.tone}
+          end={!lastTopIsGroup && index === plan.todos.length - 1}
+          testID={props.itemTestID(todo.id)}
+          toggleTestID={props.toggleTestID(todo.id)}
+          edit={
+            props.edit
+              ? {
+                  sessionId: props.edit.sessionId,
+                  onPromote: () => void writeTodo(props.edit!.sessionId, { kind: "promote", id: todo.id }),
+                }
+              : undefined
+          }
+        />
+      ))}
+      {plan.groups.map((group, index) => (
+        <TodoGroup
+          key={group.id}
+          group={group}
+          track={props.track}
+          tone={props.tone}
+          groupTestID={props.groupTestID(group.id)}
+          itemTestID={props.itemTestID}
+          toggleTestID={props.toggleTestID}
+          lastTop={index === plan.groups.length - 1}
+          edit={props.edit}
+        />
+      ))}
     </div>
   );
 }
 
-/** 一个 agent 一组（主/sub 同构）。头行：左 caret（树惯例）+ 狐獴（专属色，running
- *  呼吸）+ 名与摘录（折行最多两行）+ 状态文字 + 进度 + ↗/中止（↗/中止自己截停
- *  冒泡，不开合）。有展开体（tree）时头行才是开合钮、才画 caret；竖线的头行段从
- *  吉祥物底缘接到行底，展开体的左缘正落在同一条线上。 */
+/** 一个 agent 一组（主/sub 同构）。头行：左 caret（树惯例）+ 状态图标（Bot /
+ *  BotCheck，running 呼吸）+ 名与摘录（折行最多两行）+ 状态文字 + 进度 + ↗/中止
+ *  （↗/中止自己截停冒泡，不开合）。有展开体（tree）时头行才是开合钮、才画 caret；
+ *  竖线的头行段从图标底缘接到行底，展开体的左缘正落在同一条线上。 */
 function AgentGroup(props: {
   groupKey: string;
-  /** 身份色索引（agent-colors.ts）：主 0、子按 startedAt 升序——狐獴、名与竖线的着色 */
-  colorIndex: number;
   name: string;
   excerpt: string;
   status: SubagentStatus;
@@ -521,7 +645,7 @@ function AgentGroup(props: {
   return (
     <div
       data-testid={`agent-group-${props.groupKey}`}
-      style={agentColorStyle(props.colorIndex)}
+      data-status={props.status}
       className={cn("flex flex-col", props.open && expandable ? "pb-2" : "pb-1")}
     >
       {/* 头行是网格：第一行 = 名字的第一行（行高 16），caret 与吉祥物只占第一行——摘录
@@ -541,7 +665,7 @@ function AgentGroup(props: {
         style={{
           gridTemplateColumns: [
             `${CARET_W}px`,
-            `${MASCOT_W}px`,
+            `${AGENT_ICON_W}px`,
             "minmax(0,1fr)",
             "auto",
             // 动作钮一列：没有 ↗/中止（主组）就不立这一列，免得白留一道列间距
@@ -552,17 +676,17 @@ function AgentGroup(props: {
         }}
       >
         {(props.open && expandable) || props.inline ? (
-          // 头行这一段线：从吉祥物底缘到行底，接上挂接容器或内联编辑器（绝对定位，
+          // 头行这一段线：从图标底缘到行底，接上挂接容器或内联编辑器（绝对定位，
           // 画在 hover 底色之上）
           <span
             aria-hidden="true"
             data-spine="head"
-            className="absolute bottom-0"
-            style={{ left: SPINE_X - SPINE_W / 2, top: SPINE_HEAD_TOP, width: SPINE_W, background: AGENT_SPINE }}
+            className={cn("absolute bottom-0", STATUS_SPINE_TONE[props.status])}
+            style={{ left: SPINE_X - SPINE_W / 2, top: SPINE_HEAD_TOP, width: SPINE_W }}
           />
         ) : null}
         {/* caret 展开旋转 90°；reduce-motion 无过渡。不可展开时留等宽空槽——各行
-            吉祥物对齐——但不占 caret 的 testID（有 testID 即「可展开」） */}
+            图标对齐——但不占 caret 的 testID（有 testID 即「可展开」） */}
         <span
           data-testid={expandable ? `agent-caret-${props.groupKey}` : undefined}
           aria-hidden="true"
@@ -577,12 +701,10 @@ function AgentGroup(props: {
           className="flex h-4 flex-none items-center"
           style={{ animation: props.status === "running" && !reducedMotion.value ? "breathe 1600ms ease-in-out infinite" : undefined }}
         >
-          <Mascot state={mascotState(props.status)} size={MASCOT_W} tint={AGENT_COLOR} />
+          <AgentIcon status={props.status} size={AGENT_ICON_W} />
         </div>
         <span className="row-span-2 line-clamp-2 min-w-0 text-xs leading-4">
-          <span className="font-semibold" style={{ color: AGENT_COLOR }}>
-            {props.name}
-          </span>
+          <span className={cn("font-semibold", STATUS_TONE[props.status])}>{props.name}</span>
           {props.excerpt ? <span className="text-muted-foreground">{` · ${props.excerpt}`}</span> : null}
         </span>
         <span className="row-span-2 flex shrink-0 items-center gap-1.5">
@@ -647,10 +769,12 @@ function HeaderIconButton(props: { testID: string; label: string; onPress: () =>
 /** 「追加待办」的内联编辑器（主 plan 与在飞 sub 共用）：多行文本，每行一条（title
  *  是单行字段——契约里存前把空白压成单个空格，所以一行一条不丢字）；Enter 换行，
  *  ⌘/Ctrl+Enter 或「添加」钮提交。轨道排布下骑在该 agent 的竖线上：虚线圆占着
- *  勾选圆的位置、对齐框内第一行文字，像一条还没落盘的待办；框让开竖线、左缘对齐
+ *  待办图标的位置、对齐框内第一行文字，像一条还没落盘的待办；框让开竖线、左缘对齐
  *  待办文字列。后面没有别的行时线止于这个圆（末行规则）。 */
 function AddComposer(props: {
   track: boolean;
+  /** 该 agent 的状态色类（竖线用） */
+  tone: string;
   /** 轨道上它是最后一行：线段只画到虚线圆的圆心 */
   last: boolean;
   testIDs: { input: string; submit: string; cancel: string };
@@ -674,11 +798,11 @@ function AddComposer(props: {
           <span
             aria-hidden="true"
             data-spine="end"
-            className="absolute top-0"
-            style={{ left: -SPINE_W / 2, width: SPINE_W, height: ADD_CIRCLE_MID, background: AGENT_SPINE }}
+            className={cn("absolute top-0", props.tone)}
+            style={{ left: -SPINE_W / 2, width: SPINE_W, height: ADD_CIRCLE_MID }}
           />
         ) : (
-          <SpineSeg />
+          <MainSpine tone={props.tone} />
         )
       ) : null}
       {props.track ? (
@@ -688,7 +812,7 @@ function AddComposer(props: {
           style={{ left: -TOGGLE_W / 2, top: ADD_CIRCLE_MID - TOGGLE_W / 2 }}
         />
       ) : null}
-      {/* 框让开竖线 / 勾选圆：左缘对齐待办文字列。框 = 文本区 + 底部动作行：动作行在
+      {/* 框让开竖线 / 待办图标：左缘对齐待办文字列。框 = 文本区 + 底部动作行：动作行在
           流内，文本长到上限在框里滚也不会从钮底下穿过去；焦点环由框统一画 */}
       <div
         className="min-w-0 flex-1 rounded-lg border border-input bg-background shadow-xs has-focus-visible:border-ring has-focus-visible:ring-3 has-focus-visible:ring-ring/50"
@@ -960,10 +1084,6 @@ export function AgentPlanSection(props: {
   const multiAgent = () => runs().length > 0;
   // 「运行 n/m」chip 分子：主 Agent 按 mainStatus 计入（与 ticker 帧同一口径），名册全体计入分母
   const runningTotal = () => (mainStatus() === "running" ? 1 : 0) + runningCount();
-  // agent 身份色索引：主 0，子按 startedAt 升序 1..n——纯函数在 agent-colors.ts
-  // （名册与转录里的 dispatch 卡共用，同一个 run 两处同色）
-  const colorIndexOf = (runId: string): number => subagentColorIndexOf(runs(), runId);
-
   // ticker 帧序：主恒首（working 时），running sub 按 startedAt 升序；settled/queued 不播
   const frames = (): Frame[] => {
     const out: Frame[] = [];
@@ -1042,18 +1162,12 @@ export function AgentPlanSection(props: {
     return () => clearInterval(timer);
   }, [props.open, hasRunning]);
 
-  // 组级开合：显式开合存 signal；缺省值按「该组首次出现时的状态」定下、记在 ref 里
-  // ——主组有计划项即开（与单 Agent 形态「展开即见计划」一致），sub 在飞开、落定收。
-  // 定下后不随状态变化重算：run 落定时不收合用户正看着的计划。节开合仍归 store
-  // 单值风琴。
+  // 组级开合：显式开合存 signal；缺省值按当前状态定——主组有计划项即开（与单 Agent
+  // 形态「展开即见计划」一致），sub 在飞开、落定收（落定已收纳在「查看更多」后面）。
+  // 节开合仍归 store 单值风琴。
   const groupOpen = useSignal<Record<string, boolean>>({});
-  const groupDefault = useRef(new Map<string, boolean>());
-  const isGroupOpen = (key: string, fallback: boolean) => {
-    const explicit = groupOpen.value[key];
-    if (explicit !== undefined) return explicit;
-    if (!groupDefault.current.has(key)) groupDefault.current.set(key, fallback);
-    return groupDefault.current.get(key)!;
-  };
+  const showFinished = useSignal(false);
+  const isGroupOpen = (key: string, fallback: boolean) => groupOpen.value[key] ?? fallback;
   const toggleGroup = (key: string, fallback: boolean) => {
     groupOpen.value = { ...groupOpen.value, [key]: !isGroupOpen(key, fallback) };
   };
@@ -1078,9 +1192,15 @@ export function AgentPlanSection(props: {
   // hasRows：编辑器之后**此刻**还有没有可见行（决定竖线止于虚线圆还是穿过去）。
   // 分组形态里树体只在组展开时画：组收着时编辑器就是组内末行，哪怕该组有计划
   // 项——所以调用处传的是组的 open（有计划项 ∧ 组此刻展开），不是「有无计划项」
-  const addComposer = (group: string, run?: { runId: string; execution?: string }, hasRows = true) => (
+  const addComposer = (
+    group: string,
+    run: { runId: string; execution?: string } | undefined,
+    hasRows: boolean,
+    status: SubagentStatus,
+  ) => (
     <AddComposer
       track={multiAgent()}
+      tone={STATUS_SPINE_TONE[status]}
       last={!hasRows}
       testIDs={{
         input: run ? `subplan-add-input-${run.runId}` : "plan-add-input",
@@ -1149,8 +1269,63 @@ export function AgentPlanSection(props: {
     const plan = file();
     return (plan ? planCurrentItem(plan)?.title : null) ?? "";
   };
+  // 一个 run 组（在飞与已完成收纳区共用）：已交付（settled/collected）的 sub 不再
+  // 展示它的 todos 与进度；其余可展开看自己的计划。
+  const renderRunGroup = (run: SubagentRun) => {
+    const hideTodos = subagentTodosHidden(run);
+    const progress = !hideTodos && run.plan ? planProgress(run.plan) : { done: 0, total: 0 };
+    const has = !hideTodos && !!run.plan && planHasItems(run.plan);
+    const open = has && isGroupOpen(run.runId, isActive(run));
+    const target = run.stopControl ? { runId: run.runId, execution: run.stopControl.execution } : { runId: run.runId };
+    return (
+      <AgentGroup
+        key={run.runId}
+        groupKey={run.runId}
+        name={run.agent}
+        excerpt={run.task}
+        status={run.status}
+        statusText={statusLabel(run.status)}
+        elapsed={run.status === "running" ? formatDuration(now - run.startedAt) : undefined}
+        progress={progress}
+        tree={
+          run.plan && has ? (
+            <PlanRows
+              plan={run.plan}
+              track
+              tone={STATUS_SPINE_TONE[run.status]}
+              testID={`subplan-tree-${run.runId}`}
+              itemTestID={(id) => `subplan-item-${run.runId}-${id}`}
+              toggleTestID={(id) => `subplan-toggle-${run.runId}-${id}`}
+              groupTestID={(id) => `subplan-group-${run.runId}-${id}`}
+            />
+          ) : undefined
+        }
+        // 落定的 run 没有 future：不给「+」
+        inline={addOpenFor(run.runId) ? addComposer(run.runId, target, open, run.status) : null}
+        add={isActive(run) ? () => toggleAdd(run.runId) : undefined}
+        open={open}
+        onToggle={() => toggleGroup(run.runId, isActive(run))}
+        mirror={() => openSheet(run.captainId || sid, run.runId, run.task)}
+        stop={
+          run.stopControl
+            ? {
+                pending: abortInFlight(sid, run.runId, run.stopControl.execution),
+                onPress: () => {
+                  const stop = run.stopControl;
+                  if (stop) void abortSubagentRun(sid, stop.runId, stop.execution);
+                },
+              }
+            : undefined
+        }
+      />
+    );
+  };
 
   if (!shown()) return null;
+  const active = activeRuns();
+  const finished = finishedRuns();
+  const mainStat = mainStatus();
+  const mainTone = STATUS_SPINE_TONE[mainStat];
   return (
     <DockSection
       testID="agent-plan"
@@ -1275,7 +1450,7 @@ export function AgentPlanSection(props: {
           ) : null}
           {/* 平铺形态的「追加待办」编辑器：计划还空着时也在（第一条待办就是从这加的） */}
           {planReady && !multiAgent() && addOpenFor("main") ? (
-            <div className="pt-0.5 pb-1">{addComposer("main", undefined, hasPlanItems)}</div>
+            <div className="pt-0.5 pb-1">{addComposer("main", undefined, hasPlanItems, mainStat)}</div>
           ) : null}
           {/* 空态能力守恒：节开着两清单全空 → 一句安静话（「+」与纸飞机仍在节头；
               追加编辑器开着时那句让位） */}
@@ -1285,100 +1460,93 @@ export function AgentPlanSection(props: {
             </div>
           ) : null}
           {/* 双形态：仅主 Agent → Plan todos（平铺无组头直达，追加编辑器与列表同列）；有其他
-              agents → agents-plan_todos（按 Agent 分组：主恒首，其后在飞 sub、落定 sub）。
+              agents → agents-plan_todos（按 Agent 分组：主恒首、在飞 sub 在上；已完成的
+              sub 收纳到「查看更多」之后，二次展开才显示组行，组本身默认收起）。
               分隔线只在组与组之间（divide-y）——agent 与它自己的 todos 之间没有线 */}
           {groupsShown ? (
-            <div data-testid="agent-groups" className="divide-y divide-line">
-              {mainShown && !multiAgent() ? (
-                <div className="flex flex-col pb-1">
-                  <PlanRows
-                    plan={file() ?? { v: 1, todos: [], groups: [] }}
-                    track={false}
-                    testID="plan-flat"
-                    itemTestID={(id) => `plan-item-${id}`}
-                    toggleTestID={(id) => `plan-toggle-${id}`}
-                    groupTestID={(id) => `plan-group-${id}`}
-                    edit={{ sessionId: sid }}
-                  />
-                </div>
-              ) : null}
-              {mainShown && multiAgent() ? (
-                <AgentGroup
-                  groupKey="main"
-                  colorIndex={0}
-                  name={MAIN_AGENT}
-                  excerpt={mainExcerpt()}
-                  status={mainStatus()}
-                  statusText={mainStatusLabel(mainStatus())}
-                  progress={mainProg()}
-                  tree={
-                    hasPlanItems ? (
-                      <PlanRows
-                        plan={file() ?? { v: 1, todos: [], groups: [] }}
-                        track
-                        testID="agent-tree-main"
-                        itemTestID={(id) => `plan-item-${id}`}
-                        toggleTestID={(id) => `plan-toggle-${id}`}
-                        groupTestID={(id) => `plan-group-${id}`}
-                        edit={{ sessionId: sid }}
-                      />
-                    ) : undefined
-                  }
-                  inline={addOpenFor("main") ? addComposer("main", undefined, mainGroupOpen) : null}
-                  add={() => toggleAdd("main")}
-                  open={mainGroupOpen}
-                  onToggle={() => toggleGroup("main", true)}
-                />
-              ) : null}
-              {[...activeRuns(), ...finishedRuns()].map((run) => {
-                const progress = run.plan ? planProgress(run.plan) : { done: 0, total: 0 };
-                const has = !!run.plan && planHasItems(run.plan);
-                const open = has && isGroupOpen(run.runId, isActive(run));
-                const target = run.stopControl ? { runId: run.runId, execution: run.stopControl.execution } : { runId: run.runId };
-                return (
+            <>
+              <div data-testid="agent-groups" className="divide-y divide-line">
+                {mainShown && !multiAgent() ? (
+                  <div className="flex flex-col pb-1">
+                    <PlanRows
+                      plan={file() ?? { v: 1, todos: [], groups: [] }}
+                      track={false}
+                      tone={mainTone}
+                      testID="plan-flat"
+                      itemTestID={(id) => `plan-item-${id}`}
+                      toggleTestID={(id) => `plan-toggle-${id}`}
+                      groupTestID={(id) => `plan-group-${id}`}
+                      edit={{ sessionId: sid }}
+                    />
+                  </div>
+                ) : null}
+                {mainShown && multiAgent() ? (
                   <AgentGroup
-                    key={run.runId}
-                    groupKey={run.runId}
-                    colorIndex={colorIndexOf(run.runId)}
-                    name={run.agent}
-                    excerpt={run.task}
-                    status={run.status}
-                    statusText={statusLabel(run.status)}
-                    elapsed={run.status === "running" ? formatDuration(now - run.startedAt) : undefined}
-                    progress={progress}
+                    groupKey="main"
+                    name={MAIN_AGENT}
+                    excerpt={mainExcerpt()}
+                    status={mainStat}
+                    statusText={mainStatusLabel(mainStat)}
+                    progress={mainProg()}
                     tree={
-                      run.plan && has ? (
+                      hasPlanItems ? (
                         <PlanRows
-                          plan={run.plan}
+                          plan={file() ?? { v: 1, todos: [], groups: [] }}
                           track
-                          testID={`subplan-tree-${run.runId}`}
-                          itemTestID={(id) => `subplan-item-${run.runId}-${id}`}
-                          toggleTestID={(id) => `subplan-toggle-${run.runId}-${id}`}
-                          groupTestID={(id) => `subplan-group-${run.runId}-${id}`}
+                          tone={mainTone}
+                          testID="agent-tree-main"
+                          itemTestID={(id) => `plan-item-${id}`}
+                          toggleTestID={(id) => `plan-toggle-${id}`}
+                          groupTestID={(id) => `plan-group-${id}`}
+                          edit={{ sessionId: sid }}
                         />
                       ) : undefined
                     }
-                    // 落定的 run 没有 future：不给「+」
-                    inline={addOpenFor(run.runId) ? addComposer(run.runId, target, open) : null}
-                    add={isActive(run) ? () => toggleAdd(run.runId) : undefined}
-                    open={open}
-                    onToggle={() => toggleGroup(run.runId, isActive(run))}
-                    mirror={() => openSheet(run.captainId || sid, run.runId, run.task)}
-                    stop={
-                      run.stopControl
-                        ? {
-                            pending: abortInFlight(sid, run.runId, run.stopControl.execution),
-                            onPress: () => {
-                              const stop = run.stopControl;
-                              if (stop) void abortSubagentRun(sid, stop.runId, stop.execution);
-                            },
-                          }
-                        : undefined
-                    }
+                    inline={addOpenFor("main") ? addComposer("main", undefined, mainGroupOpen, mainStat) : null}
+                    add={() => toggleAdd("main")}
+                    open={mainGroupOpen}
+                    onToggle={() => toggleGroup("main", true)}
                   />
-                );
-              })}
-            </div>
+                ) : null}
+                {active.map(renderRunGroup)}
+              </div>
+              {finished.length > 0 ? (
+                <div className="mt-0.5 flex flex-col">
+                  <div
+                    role="button"
+                    tabIndex={0}
+                    data-testid="agent-finished-toggle"
+                    aria-expanded={showFinished.value}
+                    aria-label={showFinished.value ? t(K.agentPlan.finishedHide) : t(K.agentPlan.finishedShow)}
+                    onClick={() => (showFinished.value = !showFinished.value)}
+                    onKeyDown={onActivate(() => (showFinished.value = !showFinished.value))}
+                    className="flex cursor-pointer items-center gap-1.5 rounded-md px-1.5 py-1 text-2xs text-muted-foreground transition-colors duration-100 hover:bg-hover hover:text-foreground active:opacity-70 focus-visible:bg-hover focus-visible:outline-none motion-reduce:transition-none"
+                  >
+                    <ChevronRight
+                      className={cn(
+                        "size-2.5 flex-none text-faint transition-transform duration-100 motion-reduce:transition-none",
+                        showFinished.value && "rotate-90",
+                      )}
+                      aria-hidden="true"
+                    />
+                    <span className="min-w-0 flex-1 truncate">
+                      {showFinished.value ? t(K.agentPlan.finishedHide) : t(K.agentPlan.finishedShow)}
+                    </span>
+                    <span
+                      data-testid="agent-finished-count"
+                      className="flex-none rounded-full border border-line bg-muted px-1.5 text-3xs leading-4 tabular-nums text-muted-foreground"
+                    >
+                      {finished.length}
+                    </span>
+                  </div>
+                  {showFinished.value ? (
+                    <div data-testid="agent-finished-groups" className="divide-y divide-line">
+                      {finished.map(renderRunGroup)}
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
+            </>
           ) : null}
           {failure() ? (
             <div data-testid="plan-op-failed" className="pb-1.5 text-3xs text-faint">

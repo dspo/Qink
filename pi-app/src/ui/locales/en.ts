@@ -45,6 +45,8 @@ export const en: Record<string, string> = {
   "app.agentPlan.runStatLabel": "Running agents / total agents (incl. main)",
   "app.agentPlan.mainStat": "Main plan %{done}/%{total}",
   "app.agentPlan.mainStatLabel": "Main agent tasks done / total planned",
+  "app.agentPlan.finishedShow": "Show more completed subagents",
+  "app.agentPlan.finishedHide": "Hide completed subagents",
   "app.plan.addPlaceholder": "One todo per line, %{mod}↵ to add",
   "app.plan.add": "Add",
   "app.plan.cancel": "Cancel",

@@ -15,7 +15,7 @@ token 与图标的**唯一声明点**是
 冷静的工具，克制的品牌：
 
 1. **语义优先于外观**——消费面只引语义 token（`surface/foreground/interactive/feedback-*`），
-   不写长相值。领域惯例色（git/diff、文件类型品牌色、DAG 泳道、agent 身份色）显式归 domain 层。
+   不写长相值。领域惯例色（git/diff、文件类型品牌色、DAG 泳道、agent 状态色）显式归 domain 层。
 2. **海拔即层级**——inset（侧栏）→ elevation-1（卡片）→ 2（弹层）→ 3（对话框）；
    层级靠海拔与字重，不靠边框堆叠。
 3. **一套字阶、两种语域**——UI chrome 紧凑档（10/11/12/13/14）；阅读内容（对话转录、

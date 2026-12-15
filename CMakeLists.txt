@@ -985,9 +985,8 @@ qt_add_resources(Steer "brand-icons"
 
 # 品牌狐獴（resources/brand/mascot/，24×24 stroke 风 currentColor 资产；
 # README 见同目录）：终端启动空白期占位（TerminalSheet，§7.2）消费
-# meerkat-thinking.svg；合并 plan 节（1207 issue_3）按 Agent 状态消费全五态
-# （default/thinking/happy/dead/sleepy），pi-app 侧 inline symbol 落地、源文件
-# 一并进 qrc 供宿主/QML 与打包完整性。
+# meerkat-thinking.svg；pi-app 合并 plan 节的 agent 图标已改 lucide Bot / BotCheck，
+# 其余四态作为备用素材一并进 qrc 供宿主/QML 与打包完整性。
 qt_add_resources(Steer "brand-mascot"
     PREFIX "/steer/brand/mascot"
     BASE resources/brand/mascot

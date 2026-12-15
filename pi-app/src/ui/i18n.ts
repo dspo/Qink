@@ -131,6 +131,9 @@ export const K = {
     runStatLabel: "app.agentPlan.runStatLabel",
     mainStat: "app.agentPlan.mainStat",
     mainStatLabel: "app.agentPlan.mainStatLabel",
+    /** 已完成 subagents 的收纳开关（类似查看更多，二次展开才见组行） */
+    finishedShow: "app.agentPlan.finishedShow",
+    finishedHide: "app.agentPlan.finishedHide",
   },
   plan: {
     addPlaceholder: "app.plan.addPlaceholder",

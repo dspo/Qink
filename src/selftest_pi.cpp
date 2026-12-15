@@ -3314,7 +3314,7 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
             // 不轮询），完成消息（zu.subagent.completion 自定义消息）进转录的
             // 通知泳道；摘要行点击开非模态节（无遮罩、composer 可聚焦、节底
             // 不压停靠栈，同 SC16 的三条断言），run 行的状态是可见文字（aria-label
-            // 与本体同文，不只靠颜色与狐獴表情；文案随 locale，断言只锁结构），
+            // 与本体同文，不只靠颜色与状态图标；文案随 locale，断言只锁结构），
             // 分隔线只在组与组之间、头行不挂原生 title（hover 提示词退役）。
             // testid 面随 867c2a0 remap：独立 subagent-banner/subagent-list 已
             // 退役——名册合并进 agent-plan 节（按 Agent 分组），开合断言改按
@@ -3356,12 +3356,23 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
             }, 10000);
             const bool rosterClickedBanner = clickTestID(QStringLiteral("agent-plan-banner"));
             // 开合 = section 单一开合面（aria-expanded）＋名册组行在场：running
-            // 组默认展开、settled 组默认收起但组行恒在（两 run 都进名册）
+            // 组默认展开；已完成的 settled 被收纳在「查看更多」开关后（未展开时
+            // 组行不在 DOM，开关 aria-expanded=false）
             const bool rosterPanelOpen = waitUntil([&] {
                 return pageEval(QStringLiteral(
                     "(() => { const b = document.querySelector('[data-testid=agent-plan-banner]');"
+                    " const f = document.querySelector('[data-testid=agent-finished-toggle]');"
                     " return b && b.getAttribute('aria-expanded') === 'true'"
                     "  && !!document.querySelector('[data-testid=agent-group-run-selftest-running]')"
+                    "  && f && f.getAttribute('aria-expanded') === 'false'"
+                    "  && !document.querySelector('[data-testid=agent-group-run-selftest-settled]') ? 'true' : 'false'; })()"))
+                    == QLatin1String("true");
+            }, 5000);
+            const bool rosterFinishedClicked = revealAndClickTestID(QStringLiteral("agent-finished-toggle"));
+            const bool finishedRevealed = waitUntil([&] {
+                return pageEval(QStringLiteral(
+                    "(() => { const f = document.querySelector('[data-testid=agent-finished-toggle]');"
+                    " return f && f.getAttribute('aria-expanded') === 'true'"
                     "  && !!document.querySelector('[data-testid=agent-group-run-selftest-settled]') ? 'true' : 'false'; })()"))
                     == QLatin1String("true");
             }, 5000);
@@ -3374,7 +3385,7 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
                     " return 'false'; })()"))
                     == QLatin1String("true");
             }, 8000);
-            // run 行的状态文字：可见（不靠颜色/狐獴表情）——判据锁 aria-label 非空、
+            // run 行的状态文字：可见（不靠颜色/状态图标）——判据锁 aria-label 非空、
             // 与本体文字同文（running 的本体 = 状态词 + 活时长，故用前缀判）、
             // data-status 标状态、不挂原生 title；两行状态不同
             const QString chipRunningLabel = pageEval(QStringLiteral(
@@ -3649,8 +3660,18 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
                     && o.value("command").toString() == QLatin1String("_zu/subagents/abort")
                     && o.value("success").toBool();
             }, 0, 8000);
-            // 名册按交付条目回画：running 行的 chip 变化（zu.delivery → 重拉 → 重渲染）
-            const bool abortRepainted = waitUntil([&] {
+            // 名册按交付条目回画：aborted 的运行从在飞区收进已完成收纳（计数
+            // 1→2，在飞 chip 退场），再展开「查看更多」验它的状态文字已变
+            const bool abortTucked = waitUntil([&] {
+                return pageEval(QStringLiteral(
+                    "(() => { const el = document.querySelector('[data-testid=subagent-chip-run-selftest-running]');"
+                    " const count = document.querySelector('[data-testid=agent-finished-count]');"
+                    " return !el && count && count.textContent.trim() === '2' ? 'true' : 'false'; })()"))
+                    == QLatin1String("true");
+            }, 8000);
+            const bool abortFinishedRevealed = abortTucked
+                && revealAndClick(QStringLiteral("agent-finished-toggle"));
+            const bool abortRepainted = abortFinishedRevealed && waitUntil([&] {
                 return pageEval(QStringLiteral(
                     "(() => { const el = document.querySelector('[data-testid=subagent-chip-run-selftest-running]');"
                     " if (!el) return 'false';"
@@ -3669,15 +3690,17 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
                     == QLatin1String("true");
             }, 5000);
             const bool subagentsOk = subagentsSettled && rosterBannerShown && rosterClickedBanner && rosterPanelOpen && completionShown
+                && rosterFinishedClicked && finishedRevealed
                 && chipsOk && groupSeparatorsOk && rosterNoScrim && rosterClickedComposer && rosterComposerFocusable && rosterGeometryOk
                 && scSubPlacement && scSubDomOk && scCaptainIntact
                 && scAddButtonsOk && scDispatchOpened && scDispatchCancelled && scRunAddClicked && scRunEditorShown
                 && scRunTyped && scRunSubmitted && scRunAddsApplied && scRunAddShown
-                && clickedAbort && abortReceived && abortRepainted
+                && clickedAbort && abortReceived && abortTucked && abortRepainted
                 && clickedRosterClose && rosterClosed;
             if (!subagentsOk)
                 qDebug().noquote() << "    [SC16e 诊断] settled =" << subagentsSettled << "banner =" << rosterBannerShown
                                    << "openClick =" << rosterClickedBanner << "panel =" << rosterPanelOpen
+                                   << "finishedClick =" << rosterFinishedClicked << "finishedRevealed =" << finishedRevealed
                                    << "completion =" << completionShown << "chips =" << chipsOk
                                    << chipRunningLabel << chipSettledLabel
                                    << "separators =" << groupSeparators
@@ -3694,10 +3717,11 @@ int runPiGroups(QQuickWindow *window, QQuickItem *selfTest)
                                    << "runSubmitted =" << scRunSubmitted << "runAddsApplied =" << scRunAddsApplied
                                    << "runAddShown =" << scRunAddShown
                                    << "abortClick =" << clickedAbort << "abortRcvd =" << abortReceived
+                                   << "abortTucked =" << abortTucked
                                    << "repaint =" << abortRepainted << "closeClick =" << clickedRosterClose
                                    << "closed =" << rosterClosed
                                    << "body =" << pageEval(QStringLiteral("document.body.innerText.slice(0, 400)"));
-            check(subagentsOk, "SCRIPTED：子代理名册入合并节（867c2a0），摘要行开合折叠节（无遮罩/composer 可聚焦/节在停靠栈内输入上方），chip aria-label 与 tooltip 一致，完成消息进子代理横幅泳道（issue_7）；↗ 镜像钮直达只读页签（id 即镜像地址/kind/落 captain 容器/频道按镜像地址登记且 sheet 只读，子页签无 composer 且转录含运行任务），关子页签不 drain captain（频道与页签仍在、后端未收 captain 的 close），重载后重开节：头行「+」只在该追加的 agent 上、纸飞机开合委派面板，在飞 sub 的「+」展开内联编辑器、多行文本每行一条经 _zu/todos/write(runId) 落进该运行的计划，再真实点击中止→后端收到 abort 且名册回画");
+            check(subagentsOk, "SCRIPTED：子代理名册入合并节（867c2a0），摘要行开合折叠节（无遮罩/composer 可聚焦/节在停靠栈内输入上方），已完成 sub 收纳在「查看更多」后（二次展开才见组行），chip aria-label 与 tooltip 一致，完成消息进子代理横幅泳道（issue_7）；↗ 镜像钮直达只读页签（id 即镜像地址/kind/落 captain 容器/频道按镜像地址登记且 sheet 只读，子页签无 composer 且转录含运行任务），关子页签不 drain captain（频道与页签仍在、后端未收 captain 的 close），重载后重开节：头行「+」只在该追加的 agent 上、纸飞机开合委派面板，在飞 sub 的「+」展开内联编辑器、多行文本每行一条经 _zu/todos/write(runId) 落进该运行的计划，再真实点击中止→后端收到 abort 且名册回画（aborted 收进已完成收纳，展开后状态文字变）");
             // SC20. 待答的卡、后台命令行与派发卡（v2：pi-app 不设对话框）。
             // confirm 剧本的界面请求画在转录末尾——session-elicitation 落在
             // session-transcript 里、页面上没有 role=dialog——真实点「确认」→ 后端

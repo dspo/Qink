@@ -2,11 +2,12 @@
  * dispatch 工具行（trace 泳道的派发卡）：模型经 dispatch 工具派发/续派/注入/
  * 停止子代理，转录里不再是一整行 JSON 扳手行，而是一张自带状态的单行卡——
  *
- *   [狐獴] 已派发 scout · 检查 src 下所有 clamp 调用点…        运行中  [↗]
+ *   [bot] 已派发 scout · 检查 src 下所有 clamp 调用点…        运行中  [↗]
  *
  * 行首动词按「动作 × 阶段」（正在派发/已派发/派发失败…，进行中带 shimmer、失败
- * destructive）；名字是 agent 名（font-semibold，身份色与计划节名册同一套映射，
- * 同一个子代理两处同色；还没关联到运行时显示 runId，次要色）；摘录是 task 的
+ * destructive）；图标是 lucide Bot / BotCheck，名字与状态文字走同一套状态色
+ * （进行中蓝、完成绿、失败红，不再按 agent 随机分配身份色；还没关联到运行时
+ * 显示 runId，次要色）；摘录是 task 的
  * 首个非空行（失败时让位给失败原因）；行尾是名册六态的状态文字（statusLabel/
  * STATUS_TONE 与名册同源，「正在…」阶段没有）；↗ 开只读镜像页签，放在触发条
  * 外面——它不是开合的一部分。没有 footer（状态已在行上），没有右侧尖角（触发条
@@ -30,9 +31,8 @@ import { ArrowUpRight } from "lucide-react";
 import { cn } from "cn";
 import { K, t } from "@/ui/i18n";
 import { useReactive } from "@/ui/reactive";
-import { Mascot, mascotState } from "@/ui/mascot";
 import { reducedMotion } from "@/ui/motion";
-import { AGENT_COLOR, agentColorStyle, subagentColorIndexOf } from "@/session/composer/bars/agent-colors";
+import { AgentIcon } from "@/session/agent-icon";
 import { STATUS_TONE, statusLabel } from "@/session/plan/subagent-status";
 import { subagentsFor } from "@/store/sessions";
 import { openSubagentSheet } from "@/bridge/shell";
@@ -183,8 +183,8 @@ export function setDispatchOpenSheet(fn: OpenSheet | undefined): void {
 
 // ── 卡体 ─────────────────────────────────────────────────────────────────
 
-/** 吉祥物边长：与计划节名册头行同款（plan-section 的 MASCOT_W） */
-const MASCOT_W = 16;
+/** agent 状态图标边长：与计划节名册头行同款（plan-section 的 AGENT_ICON_W） */
+const AGENT_ICON_W = 16;
 
 /** 展开正文与正文标签同度的等宽小字 */
 const FACTS = "font-mono text-2xs leading-4 text-faint";
@@ -212,8 +212,6 @@ export function DispatchCard(props: ToolCardProps): ReactNode {
   const runs = () => subagentsFor(props.sessionId)?.runs ?? [];
   const view = () => dispatchViewOf({ status: props.status, rawInput: props.rawInput, output: props.output ?? "", meta: { details: props.details } }, runs());
   const run = () => view().run;
-  // 身份色索引与名册同一份映射（找不到回 0）：只有关联到运行才真的用色
-  const colorIndex = () => (run() ? subagentColorIndexOf(runs(), run()!.runId) : 0);
   const verb = () => t(VERB_KEYS[view().action][view().phase]);
   const excerpt = () => (view().phase === "failed" ? view().reason ?? "" : firstLine(view().task));
   // 行尾状态文字：该运行的名册六态（「正在…」阶段没有；没关联到也没有）
@@ -235,13 +233,14 @@ export function DispatchCard(props: ToolCardProps): ReactNode {
     const head = [verb(), view().display].filter(Boolean).join(" ");
     return [head, excerpt(), status()].filter(Boolean).join(" · ");
   };
-  // 狐獴：表情照名册映射；未关联时「正在…」default、失败 dead；running 呼吸
-  const face = () => (run() ? mascotState(run()!.status) : view().phase === "failed" ? "dead" : "default");
-  const tint = () => (run() ? AGENT_COLOR : "var(--muted-foreground)");
+  // 状态图标：关联运行照名册六态；未关联时进行中（正在派发）按进行中蓝、失败红、
+  // 其余安静；running 呼吸
+  const iconStatus = () =>
+    run() ? run()!.status : view().phase === "failed" ? "failed" : view().phase === "dispatching" ? "running" : "queued";
   const pulsing = () => run()?.status === "running" && !reducedMotion.value;
 
   return (
-    <div ref={rootRef} data-testid="dispatch-card" className="select-text" style={agentColorStyle(colorIndex())}>
+    <div ref={rootRef} data-testid="dispatch-card" className="select-text">
       {/* ↗ 与触发条同线：容器顶对齐（展开后正文变高，居中会让钮飘到卡中部），
           钮自身 20px 在 24px 的首行里微调 2px 居中 */}
       <div className="flex min-w-0 items-start gap-1">
@@ -254,7 +253,7 @@ export function DispatchCard(props: ToolCardProps): ReactNode {
           >
             {/* running 呼吸：keyframes 是 globals.css 自声明的 breathe（不借 Tailwind 的 pulse） */}
             <span aria-hidden="true" className="mt-0.5 flex size-4 flex-none items-center" style={{ animation: pulsing() ? "breathe 1600ms ease-in-out infinite" : undefined }}>
-              <Mascot state={face()} size={MASCOT_W} tint={tint()} />
+              <AgentIcon status={iconStatus()} size={AGENT_ICON_W} />
             </span>
             <span
               data-testid="dispatch-verb"
@@ -268,8 +267,12 @@ export function DispatchCard(props: ToolCardProps): ReactNode {
             {view().display ? (
               <span
                 data-testid="dispatch-agent"
-                className={cn("min-w-0 flex-none truncate font-semibold", view().displayIsRunId && "font-normal text-muted-foreground")}
-                style={view().displayIsRunId ? undefined : { color: run() ? AGENT_COLOR : "var(--muted-foreground)" }}
+                className={cn(
+                  "min-w-0 flex-none truncate",
+                  view().displayIsRunId
+                    ? "font-normal text-muted-foreground"
+                    : cn("font-semibold", run() ? STATUS_TONE[run()!.status] : "text-muted-foreground"),
+                )}
               >
                 {view().display}
               </span>

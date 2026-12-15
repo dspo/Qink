@@ -2,7 +2,7 @@
  * dispatch 卡的组件测试：阶段推导纯函数（四种 action × 三个 phase、三级关联
  * 规则、details 形状不合法不崩）、行形态（动词/名字/摘录/状态文字/↗ 的有无）、
  * 开合（默认收拢、展开出任务全文/运行事实/结果泳道、无右侧尖角）、读屏形状、
- * 身份色与名册索引一致、↗ 走注入口且不触发行开合、注册表的 always 分派
+ * 状态图标（Bot/BotCheck）与状态色（进行中蓝/完成绿/失败红）、↗ 走注入口且不触发行开合、注册表的 always 分派
  * （pending 无 details 也走卡）。happy-dom 无布局：截断与 shimmer 观感留目视
  * 验收，不造假绿。
  */
@@ -12,7 +12,6 @@ import type { SubagentRun } from "@steer/pi-contracts";
 import { resetStore, sessionSubagents } from "@/store/sessions";
 import { setLocale } from "@/ui/i18n";
 import { reducedMotion } from "@/ui/motion";
-import { agentHue, subagentColorIndexOf } from "@/session/composer/bars/agent-colors";
 import { toolCardAlways, toolCardFor, type ToolCardProps } from "@/session/tool-cards";
 import { ToolBlock } from "./tool-row";
 import { DispatchCard, dispatchViewOf, resetDispatchExpansion, setDispatchOpenSheet, type OpenSheet } from "./dispatch-card";
@@ -183,16 +182,6 @@ describe("阶段推导（dispatchViewOf 纯函数）", () => {
   });
 });
 
-describe("身份色索引（subagentColorIndexOf，名册与卡共用）", () => {
-  test("主 0、子按 startedAt 升序 1..n；找不到回 0；数组顺序不影响", () => {
-    const runs = [run({ runId: "b", startedAt: 200 }), run({ runId: "a", startedAt: 100 })];
-    expect(subagentColorIndexOf(runs, "a")).toBe(1);
-    expect(subagentColorIndexOf(runs, "b")).toBe(2);
-    expect(subagentColorIndexOf(runs, "zzz")).toBe(0);
-    expect(subagentColorIndexOf([...runs].reverse(), "b")).toBe(2);
-  });
-});
-
 describe("卡渲染", () => {
   beforeEach(() => {
     resetStore();
@@ -222,7 +211,7 @@ describe("卡渲染", () => {
     expect(node("dispatch-body")).toBeNull();
   });
 
-  test("已派发（名册命中）：动词/名字/状态文字/↗ 在，名字用身份色，↗ 在触发条外", () => {
+  test("已派发（名册命中）：动词/名字/状态文字/↗ 在，进行中名字与状态走蓝色，↗ 在触发条外", () => {
     seedRuns([run({ runId: "run-1", status: "running" })]);
     const view = dispatchViewOf(entry({ status: "completed", meta: { details: { run: { runId: "run-1" } } } }), [{ ...run() }]);
     expect(view.phase).toBe("dispatched");
@@ -230,11 +219,14 @@ describe("卡渲染", () => {
     expect(node("dispatch-verb")!.textContent).toBe("已派发");
     expect(node("dispatch-verb")!.className).not.toContain("shimmer");
     expect(node("dispatch-status")!.textContent).toBe("运行中");
-    expect(node("dispatch-status")!.className).toContain("text-foreground");
-    // 名字着身份色：色相 = 名册索引 1（内联样式引用 --agent-h）
-    expect(node("dispatch-agent")!.getAttribute("style")).toContain("var(--agent-h)");
-    const hue = agentHue(subagentColorIndexOf([run({ runId: "run-1" })], "run-1"));
-    expect(node("dispatch-card")!.getAttribute("style")).toContain(`--agent-h: ${hue}`);
+    expect(node("dispatch-status")!.className).toContain("text-info");
+    // 名字走状态色（进行中蓝），不再有随机的内联身份色
+    expect(node("dispatch-agent")!.className).toContain("text-info");
+    expect(node("dispatch-agent")!.getAttribute("style")).toBeNull();
+    expect(node("dispatch-card")!.getAttribute("style")).toBeNull();
+    const icon = node("dispatch-toggle")!.querySelector("[data-agent-icon]")!;
+    expect(icon.getAttribute("data-agent-icon")).toBe("bot");
+    expect(icon.className).toContain("text-info");
     // ↗ 是触发条的兄弟（不在触发条里面）
     const mirror = node("dispatch-mirror")!;
     expect(node("dispatch-toggle")!.contains(mirror)).toBe(false);
@@ -242,8 +234,26 @@ describe("卡渲染", () => {
     expect(mirror.parentElement!.contains(node("dispatch-toggle")!)).toBe(true);
   });
 
-  test("running 狐獴呼吸：内联 animation 引用 globals.css 自声明的 breathe；落定的不挂；reduceMotion 关停", () => {
-    // 狐獴包在触发条里第一个 aria-hidden 的槽里
+  test("已完成状态：BotCheck 绿；失败状态：Bot 红", () => {
+    seedRuns([run({ runId: "run-1", status: "settled" })]);
+    const doneEntry = entry({ status: "completed", meta: { details: { run: { runId: "run-1" } } } });
+    render(<DispatchCard {...cardProps({ status: "completed", entry: doneEntry })} />);
+    const doneIcon = node("dispatch-toggle")!.querySelector("[data-agent-icon]")!;
+    expect(doneIcon.getAttribute("data-agent-icon")).toBe("bot-check");
+    expect(doneIcon.className).toContain("text-success");
+    expect(node("dispatch-agent")!.className).toContain("text-success");
+    expect(node("dispatch-status")!.className).toContain("text-success");
+    cleanup();
+    seedRuns([]);
+    const failed = entry({ status: "failed", output: "boom", rawInput: { agent: "ghost", task: "t" } });
+    render(<DispatchCard {...cardProps({ status: "failed", output: failed.output, entry: failed })} />);
+    const failIcon = node("dispatch-toggle")!.querySelector("[data-agent-icon]")!;
+    expect(failIcon.getAttribute("data-agent-icon")).toBe("bot");
+    expect(failIcon.className).toContain("text-destructive");
+  });
+
+  test("running agent 图标呼吸：内联 animation 引用 globals.css 自声明的 breathe；落定的不挂；reduceMotion 关停", () => {
+    // agent 图标包在触发条里第一个 aria-hidden 的槽里
     const mascot = () => node("dispatch-toggle")!.querySelector<HTMLElement>('[aria-hidden="true"]')!;
     const running = cardProps({ status: "completed", entry: entry({ status: "completed", meta: { details: { run: { runId: "run-1" } } } }) });
     seedRuns([run({ runId: "run-1", status: "running" })]);
@@ -275,7 +285,7 @@ describe("卡渲染", () => {
     expect(node("dispatch-task")!.textContent).toContain("clamp");
   });
 
-  test("派发失败：动词 destructive、摘录位放失败原因、狐獴 dead、无 ↗", () => {
+  test("派发失败：动词 destructive、摘录位放失败原因、图标红、无 ↗", () => {
     seedRuns([]);
     const failed = entry({ status: "failed", output: "unknown agent: ghost; available: worker", rawInput: { agent: "ghost", task: "试一下" } });
     const page = render(<DispatchCard {...cardProps({ status: "failed", output: failed.output, entry: failed })} />);
@@ -309,7 +319,7 @@ describe("卡渲染", () => {
     }
   });
 
-  test("无右侧尖角：触发条里只有狐獴一只 svg（TraceCollapsibleTrigger 的尾随尖角不进本卡）", () => {
+  test("无右侧尖角：触发条里只有 agent 图标一只 svg（TraceCollapsibleTrigger 的尾随尖角不进本卡）", () => {
     const page = render(<DispatchCard {...cardProps()} />);
     const svgs = node("dispatch-toggle")!.querySelectorAll("svg");
     expect(svgs).toHaveLength(1);

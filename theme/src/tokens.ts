@@ -208,13 +208,6 @@ export const sections: readonly Section[] = [
       },
       { css: "shadow-inset", light: "rgba(20, 18, 40, 0.06)", dark: "rgba(0, 0, 0, 0.35)" },
       { css: "toast", light: "#ffffff", dark: "#1e1e23" },
-      {
-        css: "agent-fg-l",
-        light: "42%",
-        dark: "68%",
-        comment:
-          "Lightness base for agent identity colors (hsl() references in pi-app agent-colors). Every base hue x light/dark x (background, muted) stays >= 4.5:1 — run the agent-colors contrast tests before changing this value.",
-      },
     ],
   },
   {

@@ -77,8 +77,6 @@
   --shadow-strong: rgba(20, 18, 40, 0.14);
   --shadow-inset: rgba(20, 18, 40, 0.06);
   --toast: #ffffff;
-  /* Lightness base for agent identity colors (hsl() references in pi-app agent-colors). Every base hue x light/dark x (background, muted) stays >= 4.5:1 — run the agent-colors contrast tests before changing this value. */
-  --agent-fg-l: 42%;
 
   /* Type scale */
   --text-ui-2xs: 10px;
@@ -181,7 +179,6 @@
   --shadow-strong: rgba(0, 0, 0, 0.55);
   --shadow-inset: rgba(0, 0, 0, 0.35);
   --toast: #1e1e23;
-  --agent-fg-l: 68%;
   --git-modified: #d9b64a;
   --git-added: #57ab5a;
   --git-untracked: #6cc070;

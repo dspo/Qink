@@ -221,9 +221,6 @@
   --shadow: rgba(20, 18, 40, 0.08);
   --shadow-strong: rgba(20, 18, 40, 0.14);
   --shadow-inset: rgba(20, 18, 40, 0.06);
-  /* Agent 身份色的明度主题档（agent-colors.ts 的 hsl() 引用它；浅底要压暗、
-     深底要提亮）。改值前先跑 agent-colors 的对比度门禁测试。 */
-  --agent-fg-l: 42%;
 }
 
 [data-theme="dark"] {
@@ -272,7 +269,6 @@
   --shadow: rgba(0, 0, 0, 0.4);
   --shadow-strong: rgba(0, 0, 0, 0.55);
   --shadow-inset: rgba(0, 0, 0, 0.35);
-  --agent-fg-l: 68%;
 }
 
 /*
@@ -353,7 +349,7 @@
   color: inherit;
 }
 
-/* 呼吸（进行中的狐獴：计划节名册与 dispatch 卡）：不透明度 1 ⇄ 0.5 缓入缓出。
+/* 呼吸（进行中的 agent 图标：计划节名册与 dispatch 卡）：不透明度 1 ⇄ 0.5 缓入缓出。
  * 曲线与 Tailwind 自带的 pulse 相同，但不借那个名字——Tailwind 的 @keyframes pulse
  * 只在 animate-pulse 工具类被用到时才随主题变量输出，内联 animation 里写的名字
  * 不在它的扫描面里：写 `pulse` 等于隐性依赖别的文件恰好用了 animate-pulse，那些

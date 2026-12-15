@@ -48,6 +48,8 @@ export const zhCN: Record<string, string> = {
   "app.agentPlan.runStatLabel": "正在运行的 agents 数 / 全部 agents 数（含主 Agent）",
   "app.agentPlan.mainStat": "主任务 %{done}/%{total}",
   "app.agentPlan.mainStatLabel": "主 Agent 已完成任务数 / 计划总任务数",
+  "app.agentPlan.finishedShow": "查看更多已完成的子代理",
+  "app.agentPlan.finishedHide": "收起已完成的子代理",
   "app.plan.addPlaceholder": "每行一条待办，%{mod}↵ 添加",
   "app.plan.add": "添加",
   "app.plan.cancel": "取消",
