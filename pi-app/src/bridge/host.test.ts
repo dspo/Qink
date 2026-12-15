@@ -200,8 +200,57 @@ describe("退出与失败信号", () => {
     channel.exited.emit(1);
     channel.startFailed.emit();
     expect(seen).toEqual([9, 0, -1]);
-    expect(channel.exited.connected).toBe(0);
-    expect(channel.startFailed.connected).toBe(0);
+    // 退订只摘本回调：exited / startFailed 上还留着桥内「已发过 open」复位的
+    // 那条订阅（connectHostBridge 挂的），所以连接数恒为 1
+    expect(channel.exited.connected).toBe(1);
+    expect(channel.startFailed.connected).toBe(1);
+  });
+
+  test("后端退出/启动失败/open 失败后下一条发送先 establish 再 send（同旧宿主 m_openSent）；等 ack 期间不重复", async () => {
+    const channel = fakeChannel({ established: true });
+    useChannel({ channel: channel.raw, sheet: fakeSheetBridge().raw });
+    const bridge = await connectHostBridge();
+    // 冷启绑定已 establish 过一次（[{}]，复用 sheet 的 cwd）：当下发送不再补
+    channel.calls.length = 0;
+    bridge.send('{"type":"get_state"}');
+    expect(channel.calls).toEqual([["send", ['{"type":"get_state"}']]]);
+
+    // 空闲回收（exited(0)）：下一条发送先重新 establish 再 send；ack 未到（等
+    // opened）期间的第二条发送不重复 establish
+    channel.calls.length = 0;
+    channel.exited.emit(0);
+    bridge.send('{"type":"prompt"}');
+    bridge.send('{"type":"peek"}');
+    expect(channel.calls).toEqual([
+      ["establish", [{}]],
+      ["send", ['{"type":"prompt"}']],
+      ["send", ['{"type":"peek"}']],
+    ]);
+
+    // open 失败复位：重试的发送再 establish 一次
+    channel.calls.length = 0;
+    channel.openFailed.emit("cwd 不存在");
+    bridge.send('{"type":"retry"}');
+    expect(channel.calls).toEqual([
+      ["establish", [{}]],
+      ["send", ['{"type":"retry"}']],
+    ]);
+
+    // 启动失败复位：同样先 establish
+    channel.calls.length = 0;
+    channel.startFailed.emit("no program");
+    bridge.send('{"type":"retry-2"}');
+    expect(channel.calls).toEqual([
+      ["establish", [{}]],
+      ["send", ['{"type":"retry-2"}']],
+    ]);
+
+    // opened 置位：exited 复位之后先收到 opened（迟到的 ack），发送不再补 establish
+    channel.calls.length = 0;
+    channel.exited.emit(0);
+    channel.opened.emit();
+    bridge.send('{"type":"x"}');
+    expect(channel.calls).toEqual([["send", ['{"type":"x"}']]]);
   });
 
   test("openFailed(reason) → onOpenFailed（非串转字符串）；pendingDropped → onPendingDropped", async () => {

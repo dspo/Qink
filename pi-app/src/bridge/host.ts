@@ -76,6 +76,25 @@ export async function connectHostBridge(): Promise<SessionBridge> {
   sheet.attach();
   channel.establish();
 
+  // 「已发过 open」（同旧宿主桥的 m_openSent）：后端退出 / 启动失败 / open 失败后
+  // 复位——下一条发送先重新 establish（复用频道上次 open 的参数 = cwd，后端重新
+  // 拉起并 open），不然进程空闲退出后的第一条命令会被后端回「session not opened」
+  //（旧宿主桥的 send 就是这么补的）。等 ack 期间不复位：幂等 open 会重放在途一轮、
+  // 重发未决界面请求，重复发没有意义
+  let openSent = true;
+  channel.on("opened", () => {
+    openSent = true;
+  });
+  channel.on("exited", () => {
+    openSent = false;
+  });
+  channel.on("startFailed", () => {
+    openSent = false;
+  });
+  channel.on("openFailed", () => {
+    openSent = false;
+  });
+
   let startingAnnounced = false;
   return {
     get sessionId() {
@@ -84,7 +103,13 @@ export async function connectHostBridge(): Promise<SessionBridge> {
     get dark() {
       return sheet.dark;
     },
-    send: (jsonLine) => channel.send(jsonLine),
+    send: (jsonLine) => {
+      if (!openSent) {
+        openSent = true;
+        channel.establish();
+      }
+      channel.send(jsonLine);
+    },
     onLine: (handler: LineHandler) => channel.on("message", (text) => handler(String(text))),
     onDarkChanged: (handler: DarkHandler) => sheet.onDarkChanged(handler),
     onBootProgress: (handler: BootLiveHandler) => {
