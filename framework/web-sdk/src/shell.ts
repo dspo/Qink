@@ -1,9 +1,8 @@
 /**
  * 外壳宿主 API 客户端（§7.3 / §8.1）：宿主侧是 ShellBridge
  * （src/backend/ShellBridge.{h,cpp}），经 QWebChannel 注册在对象名 shell 下。
- * 必须的四个方法与通道原有一一对应；openFileInBrowser / openSubagentSheet /
- * focusSession 后到（visualize 卡 / 名册行 / issue_14 注意力），旧宿主可以
- * 没有——可选成员不在形状判据里。
+ * 必须的四个方法与通道原有一一对应；openFileInBrowser / openSubagentSheet
+ * 后到（visualize 卡 / 名册行），旧宿主可以没有——可选成员不在形状判据里。
  */
 import { connectChannel } from "./qwebchannel";
 
@@ -17,9 +16,6 @@ export interface ShellApiClient {
   /** 开（或聚焦）一条子代理运行的只读页签：页面只递 captainId / runId 两段与标题，
    * 镜像地址由宿主自己拼（ShellStore.openSubsessionSheet） */
   openSubagentSheet?(captainId: string, runId: string, title: string): void;
-  /** 聚焦一个待答会话的页签（issue_14 注意力 toast 的点击动作）：页面只递
-   * 会话 uuid，开容器/活页签/ask 跳转全在宿主（ShellStore.focusSessionSheet） */
-  focusSession?(sessionId: string): void;
 }
 
 /**

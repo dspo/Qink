@@ -1052,6 +1052,256 @@ void runShellGroups(QQuickWindow *window, QQuickItem *selfTest, QQuickItem *canv
         pump(20);
     }
 
+    // ---- HOSTTOAST. 宿主级 toast（issues-1207 issue_7）：阻塞待答注意力全覆盖，
+    // 不依赖活着的会话页。纯 QML/状态探针（直接写 handle 状态，不依赖后端事件）；
+    // 视觉层用 findItem 核对 HostToastLayer/HostToast 真渲染卡片。----
+    {
+        call(selfTest, "setupOneWeb");
+        const QString cid = call(selfTest, "activeContainerId").toString();
+        const QString sidA = call(selfTest, "firstSheetOfContainer", cid, {}, 1).toString();
+        const QString sidB = call(selfTest, "openBrowserWithUrl",
+                                  QStringLiteral("about:blank"), {}, 1).toString();
+        check(!cid.isEmpty() && !sidA.isEmpty() && !sidB.isEmpty() && sidA != sidB,
+              "HOSTTOAST：两个 web sheet 就位（B 活跃、A 隐藏）");
+        // 窗口活跃态探针：焦点页短路要在活跃态下验证（Main.qml 的 Binding 会在
+        // 真实 active 变化时回写；这里若落 false 用测试缝置真）
+        if (!call(selfTest, "hostWindowActive").toBool())
+            call(selfTest, "setHostWindowActive", true, {}, 1);
+        const auto toasts = [&]() {
+            return QJsonDocument::fromJson(
+                call(selfTest, "hostToastsJson").toString().toUtf8()).array();
+        };
+        const auto countNamed = [](QQuickItem *root, const QString &name) {
+            int n = 0;
+            std::function<void(QQuickItem *)> walk = [&](QQuickItem *item) {
+                if (!item)
+                    return;
+                if (item->objectName() == name)
+                    n++;
+                const auto kids = item->childItems();
+                for (QQuickItem *child : kids)
+                    walk(child);
+            };
+            walk(root);
+            return n;
+        };
+        const auto collectNamed = [](QQuickItem *root, const QString &name) {
+            QList<QQuickItem *> out;
+            std::function<void(QQuickItem *)> walk = [&](QQuickItem *item) {
+                if (!item)
+                    return;
+                if (item->objectName() == name)
+                    out.append(item);
+                const auto kids = item->childItems();
+                for (QQuickItem *child : kids)
+                    walk(child);
+            };
+            walk(root);
+            return out;
+        };
+        const auto clearStatus = [&](const QString &sheetId) {
+            call(selfTest, "setSheetStatus", sheetId, QStringLiteral("{}"), 2);
+            pump(20);
+        };
+
+        // 聚焦页不弹：活跃可见的 B 进入 waiting 不弹宿主 toast
+        call(selfTest, "setSheetStatus", sidB, QStringLiteral("{\"waiting\":true}"), 2);
+        pump(30);
+        check(toasts().isEmpty(), "HOSTTOAST：聚焦页进入 waiting 不弹宿主 toast");
+        clearStatus(sidB);
+
+        // 隐藏的 A 进入 waiting → 宿主 toast（逐会话 key、warn 左条、驻留可关）
+        call(selfTest, "setSheetStatus", sidA,
+             QStringLiteral("{\"waiting\":true,\"busy\":true}"), 2);
+        pump(30);
+        {
+            const QJsonArray items = toasts();
+            const QJsonObject t = items.size() == 1 ? items.at(0).toObject() : QJsonObject{};
+            check(items.size() == 1
+                      && t["key"].toString() == "attention:" + sidA
+                      && t["severity"].toString() == QLatin1String("warn")
+                      && t["sticky"].toBool() && t["dismissible"].toBool()
+                      && t["hasAction"].toBool()
+                      && t["message"].toString().contains(QStringLiteral("待你回答"))
+                      && t["actionLabel"].toString() == QStringLiteral("去回答"),
+                  "HOSTTOAST：隐藏 sheet 的 waiting 上升沿弹宿主 toast（attention key/warn/驻留/动作）");
+        }
+        // 视觉层在场：layer 常驻、卡片文字可见（真 QML 层，不是只改状态）
+        {
+            QQuickItem *layer = findItem(window->contentItem(), QStringLiteral("hostToastLayer"));
+            QQuickItem *card = findItem(window->contentItem(), QStringLiteral("hostToastCard"));
+            QQuickItem *msg = findItem(window->contentItem(), QStringLiteral("hostToastMessage"));
+            check(layer && layer->isVisible() && card && card->isVisible() && msg
+                      && msg->property("text").toString().contains(QStringLiteral("待你回答")),
+                  "HOSTTOAST：宿主 toast 层渲染卡片与文案（HostToastLayer/HostToast）");
+        }
+
+        // 第二个隐藏会话等待 → 逐条堆叠（不聚合、不互相顶替）
+        const QString sidC = call(selfTest, "openBrowserWithUrl",
+                                  QStringLiteral("about:blank"), {}, 1).toString();
+        check(!sidC.isEmpty(), "HOSTTOAST：打开第三个 web sheet 使 B 隐藏");
+        call(selfTest, "setSheetStatus", sidB, QStringLiteral("{\"waiting\":true}"), 2);
+        pump(30);
+        {
+            const QJsonArray items = toasts();
+            check(items.size() == 2, "HOSTTOAST：多会话等待逐条堆叠（不聚合）");
+            const int cardCount = countNamed(window->contentItem(), QStringLiteral("hostToastCard"));
+            check(cardCount == 2, "HOSTTOAST：视觉上逐条渲染两张卡片");
+        }
+        // waiting 回落 → 对应 toast 撤下（reconcile 同步）
+        clearStatus(sidB);
+        {
+            const QJsonArray items = toasts();
+            check(items.size() == 1
+                      && items.at(0).toObject()["key"].toString() == "attention:" + sidA,
+                  "HOSTTOAST：waiting 回落撤下对应 toast（其余保留）");
+        }
+        // 点击主操作：先撤 toast，再聚焦目标 sheet 并请求 ask 跳转
+        call(selfTest, "activateHostToast", "attention:" + sidA, {}, 1);
+        pump(20);
+        check(toasts().isEmpty()
+                  && call(selfTest, "pendingAskJump", sidA, {}, 1).toBool(),
+              "HOSTTOAST：点击 toast 撤下并聚焦目标 sheet（ask 跳转入待投表）");
+
+        // 同一次等待手动关闭后不重弹（Busy 变化等其它状态回调不算新上升沿）；
+        // 回落再上升沿才是新的一轮
+        clearStatus(sidA);
+        const QString sidD = call(selfTest, "openBrowserWithUrl",
+                                  QStringLiteral("about:blank"), {}, 1).toString();
+        check(!sidD.isEmpty(), "HOSTTOAST：打开第四个 web sheet 使 A 再次隐藏");
+        call(selfTest, "setSheetStatus", sidA, QStringLiteral("{\"waiting\":true}"), 2);
+        pump(20);
+        check(toasts().size() == 1, "HOSTTOAST：新等待轮次再次弹 toast");
+        call(selfTest, "dismissHostToast", "attention:" + sidA, {}, 1);
+        pump(20);
+        check(toasts().isEmpty(), "HOSTTOAST：手动关闭撤下 toast");
+        call(selfTest, "setSheetStatus", sidA,
+             QStringLiteral("{\"waiting\":true,\"busy\":true}"), 2);
+        pump(20);
+        check(toasts().isEmpty(), "HOSTTOAST：同一轮等待手动关闭后不因其它状态回调重弹");
+        clearStatus(sidA);
+        call(selfTest, "setSheetStatus", sidA, QStringLiteral("{\"waiting\":true}"), 2);
+        pump(20);
+        check(toasts().size() == 1, "HOSTTOAST：waiting 回落再上升沿开启新轮次重弹");
+
+        // 通用调用面：调用方可覆盖行为参数，同 key 替换、动作回调、自动消失
+        call(selfTest, "clearHostToasts");
+        clearStatus(sidA);
+        call(selfTest, "showHostToast",
+             QStringLiteral("{\"key\":\"probe:1\",\"message\":\"已保存\",\"actionLabel\":\"撤销\","
+                            "\"severity\":\"info\",\"durationMs\":40,\"probeAction\":true}"),
+             {}, 1);
+        pump(10);
+        {
+            const QJsonArray items = toasts();
+            const QJsonObject t = items.size() == 1 ? items.at(0).toObject() : QJsonObject{};
+            check(items.size() == 1 && t["key"].toString() == QLatin1String("probe:1")
+                      && t["severity"].toString() == QLatin1String("info")
+                      && t["sticky"].toBool() == false && t["hasAction"].toBool(),
+                  "HOSTTOAST：通用 showHostToast 行为参数生效（severity/duration/回调）");
+        }
+        call(selfTest, "activateHostToast", "probe:1", {}, 1);
+        pump(10);
+        check(toasts().isEmpty()
+                  && call(selfTest, "hostToastProbeActionsCount").toInt() == 1,
+              "HOSTTOAST：点击通用 toast 先撤再执行动作回调");
+        call(selfTest, "showHostToast",
+             QStringLiteral("{\"key\":\"probe:auto\",\"message\":\"短暂\",\"durationMs\":30}"),
+             {}, 1);
+        pump(10);
+        check(toasts().size() == 1, "HOSTTOAST：自动消失前在场");
+        pump(120);
+        check(toasts().isEmpty(), "HOSTTOAST：durationMs 到点自动消失");
+        call(selfTest, "showHostToast",
+             QStringLiteral("{\"key\":\"probe:keep\",\"message\":\"驻留\",\"sticky\":true,"
+                            "\"dismissible\":false,\"durationMs\":20}"),
+             {}, 1);
+        pump(100);
+        {
+            const QJsonArray items = toasts();
+            const QJsonObject t = items.size() == 1 ? items.at(0).toObject() : QJsonObject{};
+            check(items.size() == 1 && t["sticky"].toBool() && t["dismissible"].toBool() == false,
+                  "HOSTTOAST：sticky 不自动消失、dismissible=false 透传");
+        }
+        call(selfTest, "showHostToast",
+             QStringLiteral("{\"key\":\"probe:keep\",\"message\":\"替换\",\"sticky\":true}"),
+             {}, 1);
+        pump(10);
+        {
+            const QJsonArray items = toasts();
+            const QJsonObject t = items.size() == 1 ? items.at(0).toObject() : QJsonObject{};
+            check(items.size() == 1 && t["message"].toString() == QStringLiteral("替换"),
+                  "HOSTTOAST：同 key 原地替换（不叠第二条）");
+        }
+        // durationMs 非有限值回落默认 4000（NaN 不交给 Timer）
+        call(selfTest, "clearHostToasts");
+        call(selfTest, "showHostToast",
+             QStringLiteral("{\"key\":\"probe:nan\",\"message\":\"NaN\","
+                            "\"durationMs\":\"oops\",\"sticky\":true}"),
+             {}, 1);
+        pump(10);
+        {
+            const QJsonArray items = toasts();
+            const QJsonObject t = items.size() == 1 ? items.at(0).toObject() : QJsonObject{};
+            check(items.size() == 1 && t["durationMs"].toDouble() == 4000.0,
+                  "HOSTTOAST：durationMs 非有限值回落默认 4000");
+        }
+        call(selfTest, "clearHostToasts");
+
+        // attention 堆叠上限 3：第 4 个等待会话到来撤最旧（仍逐条不聚合）
+        const QString sidE = call(selfTest, "openBrowserWithUrl",
+                                  QStringLiteral("about:blank"), {}, 1).toString();
+        check(!sidE.isEmpty(), "HOSTTOAST：打开第五个 web sheet 使 D 隐藏");
+        const QStringList waitSids{sidA, sidB, sidC, sidD};
+        for (const QString &ws : waitSids) {
+            call(selfTest, "setSheetStatus", ws, QStringLiteral("{\"waiting\":true}"), 2);
+            pump(20);
+        }
+        {
+            const QJsonArray items = toasts();
+            check(items.size() == 3, "HOSTTOAST：attention 堆叠上限 3（超出不涨）");
+            if (items.size() == 3) {
+                check(items.at(0).toObject()["key"].toString() == "attention:" + sidB
+                          && items.at(1).toObject()["key"].toString() == "attention:" + sidC
+                          && items.at(2).toObject()["key"].toString() == "attention:" + sidD,
+                      "HOSTTOAST：超限撤最旧（A 被 B/C/D 顶替，仍逐条）");
+            }
+        }
+        // 收尾注意力状态（含 E 在后续用例前归零）
+        for (const QString &ws : waitSids)
+            clearStatus(ws);
+        call(selfTest, "clearHostToasts");
+
+        // delegate 持久：撤一条其余卡片不重建（int 模型寻址，不整体 regenerate）
+        call(selfTest, "showHostToast",
+             QStringLiteral("{\"key\":\"probe:p1\",\"message\":\"甲\",\"sticky\":true}"),
+             {}, 1);
+        call(selfTest, "showHostToast",
+             QStringLiteral("{\"key\":\"probe:p2\",\"message\":\"乙\",\"sticky\":true}"),
+             {}, 1);
+        pump(20);
+        {
+            const QList<QQuickItem *> before =
+                collectNamed(window->contentItem(), QStringLiteral("hostToastCard"));
+            call(selfTest, "dismissHostToast", "probe:p2", {}, 1);
+            pump(20);
+            const QList<QQuickItem *> after =
+                collectNamed(window->contentItem(), QStringLiteral("hostToastCard"));
+            check(before.size() == 2 && after.size() == 1
+                      && before.at(0) == after.at(0),
+                  "HOSTTOAST：撤一条 toast 其余卡片 delegate 不重建（不重放入场动画）");
+        }
+
+        // 收尾：清掉全部 toast 与状态，不带注意力状态进入后续用例
+        call(selfTest, "clearHostToasts");
+        clearStatus(sidA);
+        clearStatus(sidB);
+        clearStatus(sidC);
+        clearStatus(sidD);
+        clearStatus(sidE);
+        pump(20);
+    }
+
     // ---- PJ. 项目软删除（issue #1）：确认前不动资源，确认后对项目内全部 sheet
     // 走一次 kind-blind 终止 drain → registry 归档容器 + projects 标记 deleted；
     // membership/布局保留，侧栏不再渲染（issue #9），同名同目录可再建

@@ -134,6 +134,14 @@ ApplicationWindow {
         id: appearance
     }
 
+    // 主窗活跃态回写 store：宿主 toast 的「可见 + 活跃」聚焦页短路
+    //（issues-1207 issue_7，与 WebAppSheet.visibleActive 同口径）
+    Binding {
+        target: ShellStore
+        property: "windowActive"
+        value: appWin.active
+    }
+
     Rectangle {
         width: 0
         height: 0
@@ -479,6 +487,13 @@ ApplicationWindow {
                 onCancelRequested: ShellStore.drain.cancelDrain()
             }
         }
+    }
+
+    // 宿主级 toast 层（issues-1207 issue_7）：窗口级常驻、不依赖任何 sheet 页
+    // 生命周期；压在面板/对话框之上（只卡片接鼠标，空白处不拦输入）
+    HostToastLayer {
+        anchors.fill: parent
+        z: 600
     }
 
     // ---- 无边框窗口的边缘缩放（手动实现，光标屏幕坐标 = 窗口坐标 + 本地坐标）----

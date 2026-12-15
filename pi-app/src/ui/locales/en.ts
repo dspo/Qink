@@ -134,8 +134,6 @@ export const en: Record<string, string> = {
   "app.session.waitingConfirmation": "Waiting for your confirmation",
   "app.session.waitingCount": "%{n} pending",
   "app.session.waitingJump": "Answer now",
-  "app.session.attentionWaiting": "Session \"%{name}\" is waiting for your answer",
-  "app.session.attentionAction": "Open",
   "app.session.staging": "Staged · %{count}",
   "app.session.stagingPaused": "Paused",
   "app.session.stagingPausedHint": "Won't auto-send after you stop",

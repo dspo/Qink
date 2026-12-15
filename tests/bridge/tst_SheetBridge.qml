@@ -160,9 +160,9 @@ Item {
             compare(sheetNoticedSpy.count, 1)
             compare(sheetNoticedSpy.signalArguments[0][0], "steer.jumpToPending")
             const data = { sessionId: "abc", title: "会话甲" }
-            sheetBridge.notice("steer.attention", data)
+            sheetBridge.notice("steer.jumpToPending", data)
             compare(sheetNoticedSpy.count, 2)
-            compare(sheetNoticedSpy.signalArguments[1][0], "steer.attention")
+            compare(sheetNoticedSpy.signalArguments[1][0], "steer.jumpToPending")
             compare(sheetNoticedSpy.signalArguments[1][1].sessionId, "abc")
             compare(sheetNoticedSpy.signalArguments[1][1].title, "会话甲")
         }

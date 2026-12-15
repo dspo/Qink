@@ -377,28 +377,19 @@ describe("信纸桥：主题、标题与宿主通知", () => {
     expect(bridge.loadPageState()).toBe('{"v":1}');
   });
 
-  test("steer.attention → onAttentionRequested({ sessionId: data.address, title })；steer.jumpToPending → onAskJump；别的通知不派发", async () => {
+  test("steer.jumpToPending → onAskJump；别的通知不派发（含已移除的 steer.attention）", async () => {
     const sheet = fakeSheetBridge();
     useChannel({ channel: fakeChannel().raw, sheet: sheet.raw });
     const bridge = await connectHostBridge();
-    const attention: Array<{ sessionId: string; title: string }> = [];
     let jumps = 0;
-    const offAttention = bridge.onAttentionRequested((info) => attention.push(info));
     const offJump = bridge.onAskJump(() => {
       jumps += 1;
     });
     sheet.noticed.emit("steer.attention", { sheetId: "session:abc", address: "abc", title: "会话甲" });
     sheet.noticed.emit("steer.jumpToPending", {});
     sheet.noticed.emit("steer.somethingElse", { address: "x" });
-    sheet.noticed.emit("steer.attention", null);
-    offAttention();
     offJump();
-    sheet.noticed.emit("steer.attention", { address: "abc", title: "会话甲" });
     sheet.noticed.emit("steer.jumpToPending", {});
-    expect(attention).toEqual([
-      { sessionId: "abc", title: "会话甲" },
-      { sessionId: "", title: "" },
-    ]);
     expect(jumps).toBe(1);
   });
 

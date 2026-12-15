@@ -487,6 +487,52 @@ Item {
         ShellStore.flushNotices(sheetId)
     }
 
+    // ---- 宿主级 toast 用例（src/selftest_shell.cpp 的 HOSTTOAST 组）----
+
+    // 当前 toast 列表快照（不含函数句柄；动作看 key → 函数表）
+    function hostToastsJson() {
+        const out = []
+        const model = ShellStore.hostToasts
+        for (let i = 0; i < model.count; i++) {
+            const t = model.get(i)
+            out.push({
+                key: t.key, message: t.message, actionLabel: t.actionLabel,
+                severity: t.severity, sticky: t.sticky, dismissible: t.dismissible,
+                durationMs: t.durationMs,
+                hasAction: ShellStore.hostToastActions[t.key] !== undefined
+            })
+        }
+        return JSON.stringify(out)
+    }
+    function showHostToast(optsJson) {
+        const o = JSON.parse(optsJson)
+        ShellStore.showHostToast({
+            key: o.key,
+            message: o.message,
+            actionLabel: o.actionLabel || "",
+            severity: o.severity || "",
+            sticky: o.sticky === true,
+            dismissible: o.dismissible !== false,
+            durationMs: o.durationMs,
+            action: o.probeAction === true ? function() { selfTestRoot.hostToastProbeActions++ } : null
+        })
+    }
+    property int hostToastProbeActions: 0
+    function hostToastProbeActionsCount() { return hostToastProbeActions }
+    function activateHostToast(key) { ShellStore.activateHostToast(key) }
+    function dismissHostToast(key) { ShellStore.dismissHostToast(key) }
+    function dismissWaitingAttention(sheetId) { ShellStore.dismissWaitingAttention(sheetId) }
+    function clearHostToasts() {
+        const keys = []
+        const model = ShellStore.hostToasts
+        for (let i = 0; i < model.count; i++)
+            keys.push(model.get(i).key)
+        for (let i = 0; i < keys.length; i++)
+            ShellStore.dismissHostToast(keys[i])
+    }
+    function hostWindowActive() { return ShellStore.windowActive }
+    function setHostWindowActive(active) { ShellStore.windowActive = active === true }
+
     // ---- thinking sheet 用例（src/selftest.cpp 的 THINKING_SHEET 组）----
 
     // 在指定项目里建 thinking 页（真实入口 createContainerWithPage；sid 可覆写

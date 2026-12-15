@@ -17,7 +17,6 @@ type NotifyHandler = () => void;
 type DarkHandler = (dark: boolean) => void;
 type BootLiveHandler = (state: BootState) => void;
 type BootFactHandler = (state: BootProgress) => void;
-type AttentionHandler = (info: { sessionId: string; title: string }) => void;
 
 export class FakeSessionBridge implements SessionBridge {
   readonly lineHandlers: LineHandler[] = [];
@@ -29,7 +28,6 @@ export class FakeSessionBridge implements SessionBridge {
   /** 事实流订阅者（订阅即得现值，语义见 onBootFacts） */
   readonly bootFactHandlers: BootFactHandler[] = [];
   readonly askJumpHandlers: NotifyHandler[] = [];
-  readonly attentionHandlers: AttentionHandler[] = [];
   /** 页面发出去的每一行，按序保留 */
   readonly sent: string[] = [];
   /** 页面上报的会话标题，按序保留 */
@@ -160,15 +158,5 @@ export class FakeSessionBridge implements SessionBridge {
   /** 测试推一次跳转请求（宿主 steer.jumpToPending 通知的同款语义：到达即跳） */
   emitAskJump(): void {
     for (const handler of [...this.askJumpHandlers]) handler();
-  }
-
-  onAttentionRequested(handler: AttentionHandler): () => void {
-    this.attentionHandlers.push(handler);
-    return () => this.attentionHandlers.splice(this.attentionHandlers.indexOf(handler), 1);
-  }
-
-  /** 测试推一次跨 sheet 注意力提醒（另一会话待答） */
-  emitAttentionRequested(sessionId: string, title: string): void {
-    for (const handler of [...this.attentionHandlers]) handler({ sessionId, title });
   }
 }

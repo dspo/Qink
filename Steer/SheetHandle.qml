@@ -53,9 +53,9 @@ QtObject {
     // 通道后置 true，视图卸载即复位——隐藏即卸载）。宿主 → 页面的通知只投给
     // 活页面；没有活页面时先留在 ShellStore 的待投表里，等它变 true 再补投
     property bool pageAttached: false
-    // 宿主 → 页面的通知（如跨 sheet 提醒 steer.attention、跳转 steer.jumpToPending）：
-    // name 是框架级词汇（宿主定），data 不透明原样投递；WebAppSheet 转给 sheet 桥
-    // 的 notice()。非 web-app 承载的 sheet 无人接，发了无事
+    // 宿主 → 页面的通知（如跳转 steer.jumpToPending）：name 是框架级词汇（宿主
+    // 定），data 不透明原样投递；WebAppSheet 转给 sheet 桥的 notice()。非 web-app
+    // 承载的 sheet 无人接，发了无事
     signal noticeRequested(string name, var data)
 
     onTitleChanged: {

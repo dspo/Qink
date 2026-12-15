@@ -30,6 +30,9 @@ QtObject {
     property bool aboutOpen: false
     // 设置独立顶窗（侧栏底部齿轮 / 应用菜单唤起，docs/subapp-framework.md §6.4）
     property bool settingsOpen: false
+    // 主窗口是否活跃（Main.qml 绑定 appWin.active）：宿主 toast 的「可见 + 活跃」
+    // 聚焦页短路与 WebAppSheet.visibleActive 同口径（issues-1207 issue_7）
+    property bool windowActive: true
 
     // ---- 活动画布 ----
     property string activeContainerId: ""
@@ -219,8 +222,10 @@ QtObject {
     }
 
     // SheetHandle 状态上报（busy/unread/failed/lastActiveAt）的派生回调：
-    // 只重算容器行四列，不碰布局（状态不是持久化布局的一部分）
+    // 只重算容器行四列，不碰布局（状态不是持久化布局的一部分）；waiting
+    // 上升沿的宿主 toast 裁决也在同一条回调上（issues-1207 issue_7）
     function handleStatusChanged(sheetId) {
+        syncWaitingAttention(sheetId)
         updateStatusCounts()
     }
 
@@ -1081,9 +1086,227 @@ QtObject {
                 activityVersion++
             }
         }
+        reconcileHostToasts()
     }
 
-    // ---- 跨 sheet 注意力与跳转（issue_14；宿主通用：只认 SheetHandle）----
+    // ---- 宿主级 toast（issues-1207 issue_7）----
+    // 状态单源在这里：窗口级常驻层（HostToastLayer，挂 Main.qml）只负责画。
+    // 条目是 ListModel 行（Repeater 原生增量增删/改行，不因别条变更重建全部
+    // delegate——其余卡片不重放入场动画、autoDismiss 计时不被 churn 重置）；
+    // 动作回调不属可序列化角色，存 key → 函数表 hostToastActions。
+    // 角色（调用方可覆盖行为参数，视觉/动效令牌归宿主）：
+    //   key / seq（每次展示/替换递增；卡片据此重装计时，非 QML 属性名冲突）/
+    //   message / actionLabel / severity（"warn"|"info"|""）/
+    //   durationMs（默认 4000；非有限值回落 4000；<=0 不自动消失）/
+    //   sticky / dismissible
+    property ListModel hostToasts: ListModel {}
+    property var hostToastActions: ({})
+    property int hostToastSeq: 0
+    // attention toast 同时最多 3 条（逐条堆叠；超出撤最旧，容器行/页签的 waiting
+    // 外显不受影响；被撤会话 waitingSeen 仍真，下一轮回落再上升才是新轮次）
+    readonly property int maxAttentionToasts: 3
+
+    function hostToastIndex(key) {
+        const k = String(key)
+        for (let i = 0; i < hostToasts.count; i++) {
+            if (String(hostToasts.get(i).key) === k)
+                return i
+        }
+        return -1
+    }
+
+    // 展示或替换一条宿主 toast（同 key 原地更新行）；返回 key
+    function showHostToast(options) {
+        const opts = options || {}
+        const seq = hostToastSeq + 1
+        hostToastSeq = seq
+        const key = opts.key !== undefined && String(opts.key) !== ""
+            ? String(opts.key) : "toast:" + seq
+        const rawDuration = opts.durationMs === undefined ? 4000 : Number(opts.durationMs)
+        const row = {
+            key: key,
+            seq: seq,
+            message: String(opts.message || ""),
+            actionLabel: opts.actionLabel ? String(opts.actionLabel) : "",
+            severity: opts.severity === "warn" || opts.severity === "info" ? opts.severity : "",
+            sticky: opts.sticky === true,
+            dismissible: opts.dismissible !== false,
+            durationMs: Number.isFinite(rawDuration) ? rawDuration : 4000
+        }
+        const at = hostToastIndex(key)
+        if (at >= 0) {
+            // 原地更新（ListModel 行 dataChanged → 对应 delegate 复用，seq 最后
+            // 写让计时在载荷落定后重置一次）
+            const roles = ["key", "message", "actionLabel", "severity", "sticky",
+                           "dismissible", "durationMs", "seq"]
+            for (let i = 0; i < roles.length; i++)
+                hostToasts.setProperty(at, roles[i], row[roles[i]])
+        } else {
+            hostToasts.append(row)
+        }
+        if (typeof opts.action === "function")
+            hostToastActions = Object.assign({}, hostToastActions, {[key]: opts.action})
+        else if (hostToastActions[key] !== undefined) {
+            const next = Object.assign({}, hostToastActions)
+            delete next[key]
+            hostToastActions = next
+        }
+        return key
+    }
+
+    function dismissHostToast(key) {
+        const k = String(key)
+        const at = hostToastIndex(k)
+        if (at < 0)
+            return
+        hostToasts.remove(at)
+        if (hostToastActions[k] !== undefined) {
+            const next = Object.assign({}, hostToastActions)
+            delete next[k]
+            hostToastActions = next
+        }
+    }
+
+    // 点击主操作：先撤再执行（回调里可能再弹一条，如撤销被拒后的提示）
+    function activateHostToast(key) {
+        const k = String(key)
+        if (hostToastIndex(k) < 0)
+            return
+        const action = hostToastActions[k]
+        dismissHostToast(k)
+        if (typeof action === "function")
+            action()
+    }
+
+    // ---- 阻塞待答注意力（issues-1207 issue_7，取代 issue_14 的页面 toast 道）----
+    // 事实单源是 SheetHandle.waiting（写侧 WebAppSheet 按频道 state 裁决）。
+    // 宿主在 waiting 上升沿触发一次：该 sheet 非「可见 + 活跃」时弹宿主 toast
+    //（聚焦页不弹）；逐会话去重（key=attention:<sheetId>）。waiting 回落/失败/
+    // 关闭撤下，下一次上升沿才是新的一轮。手动关闭只关本次展示，不抑制后续
+    // 新的等待轮次。
+    property var waitingSeen: ({})
+
+    // sheet 是否在活动画布上处于显示位置（活动容器 + 非空画布 + 缩放组 + 所在
+    // tabs 组的活页签）：与 SheetHost 投影 place===0 同口径
+    function sheetShownInActiveCanvas(sheetId) {
+        if ((sheetContainer[sheetId] || "") !== activeContainerId)
+            return false
+        const viewRoot = zoomedNid !== "" ? (nodeByNid(zoomedNid) || layout) : layout
+        if (!viewRoot)
+            return false
+        let shown = false
+        function walk(node) {
+            if (!node || shown)
+                return
+            if (node.type === "tabs") {
+                const idx = node.sheets.indexOf(sheetId)
+                if (idx >= 0 && idx === activeFor(node.nid))
+                    shown = true
+                return
+            }
+            for (let i = 0; i < node.children.length; i++)
+                walk(node.children[i])
+        }
+        walk(viewRoot)
+        return shown
+    }
+
+    // 「可见 + 活跃」：sheet 在活动画布可见且主窗口活跃（与 WebAppSheet
+    // visibleActive 同口径）
+    function sheetAttentionVisibleActive(sheetId) {
+        return windowActive && sheetShownInActiveCanvas(sheetId)
+    }
+
+    // attention toast 上限：新会话 toast 到来前若已满 3 条，先撤最旧的一条
+    //（逐条不聚合；仅当新 key 尚未在场时修剪，同 key 替换不误删别的）
+    function trimAttentionToastsForNew(key) {
+        if (hostToastIndex(key) >= 0)
+            return
+        const attentionKeys = []
+        for (let i = 0; i < hostToasts.count; i++) {
+            const k = String(hostToasts.get(i).key)
+            if (k.startsWith("attention:"))
+                attentionKeys.push(k)
+        }
+        while (attentionKeys.length >= maxAttentionToasts)
+            dismissHostToast(attentionKeys.shift())
+    }
+
+    function showWaitingAttention(sheetId) {
+        const h = sheetHandles[sheetId]
+        if (h === undefined || !h.waiting || h.failed)
+            return
+        const title = h.title !== "" ? h.title : sheetId
+        const key = "attention:" + sheetId
+        trimAttentionToastsForNew(key)
+        showHostToast({
+            key: key,
+            message: qsTr("会话「%1」待你回答").arg(title),
+            actionLabel: qsTr("去回答"),
+            severity: "warn",
+            sticky: true,
+            dismissible: true,
+            action: function() { focusAttentionSheet(sheetId) }
+        })
+    }
+
+    function dismissWaitingAttention(sheetId) {
+        dismissHostToast("attention:" + String(sheetId))
+    }
+
+    // 注意力 toast 点击落点：聚焦 sheet 本身，再请求跳到首张待答卡（页面不在
+    // 时经 pendingNotices 补投）
+    function focusAttentionSheet(sheetId) {
+        const hit = focusSheet(sheetId)
+        if (hit !== "")
+            requestAskJump(hit)
+    }
+
+    // 状态回调驱动（SheetHandle.waiting/failed 变化）：上升沿触发一次；回落/
+    // 失败清掉已见标记并撤下；可见活跃的 sheet 同轮不再重弹
+    function syncWaitingAttention(sheetId) {
+        const h = sheetHandles[sheetId]
+        if (h === undefined) {
+            clearWaitingSeen(sheetId)
+            dismissWaitingAttention(sheetId)
+            return
+        }
+        const active = h.waiting && !h.failed
+        const seen = waitingSeen[sheetId] === true
+        if (active && !seen) {
+            waitingSeen = Object.assign({}, waitingSeen, {[sheetId]: true})
+            if (!sheetAttentionVisibleActive(sheetId))
+                showWaitingAttention(sheetId)
+        } else if (!active) {
+            if (seen)
+                clearWaitingSeen(sheetId)
+            dismissWaitingAttention(sheetId)
+        }
+    }
+
+    function clearWaitingSeen(sheetId) {
+        if (waitingSeen[sheetId] === undefined)
+            return
+        const next = Object.assign({}, waitingSeen)
+        delete next[sheetId]
+        waitingSeen = next
+    }
+
+    // 兜底对账（updateStatusCounts 每次跑）：句柄已销毁 / waiting 回落 / failed
+    // 的注意力 toast 撤下，已见标记清掉
+    function reconcileHostToasts() {
+        const ids = Object.keys(waitingSeen)
+        for (let i = 0; i < ids.length; i++) {
+            const sid = ids[i]
+            const h = sheetHandles[sid]
+            if (h === undefined || !h.waiting || h.failed) {
+                clearWaitingSeen(sid)
+                dismissWaitingAttention(sid)
+            }
+        }
+    }
+
+    // ---- 跨 sheet 跳转通知（issue_14 余下的 ask 跳转面）----
 
     // 待投通知表：sheetId → [{ name, data }]。宿主 → 页面的通知经 handle 的
     // noticeRequested 发出，但只有活页面收得到（WebAppSheet 转给 sheet 桥，页面
@@ -1091,8 +1314,8 @@ QtObject {
     // 时调 flushNotices 补投；sheet 真关闭时随句柄消亡（syncOpenSheets）
     property var pendingNotices: ({})
 
-    // 聚焦待答会话页签后请求跳到首张待答 ask 卡（focusSessionSheet 调）：页面
-    // 活着立即投，否则入表等补投
+    // 聚焦待答 sheet 后请求跳到首张待答 ask 卡（注意力 toast 点击 / 旧
+    // focusSessionSheet 调）：页面活着立即投，否则入表等补投
     function requestAskJump(sheetId) {
         queueNotice(sheetId, "steer.jumpToPending", {})
     }
@@ -1120,69 +1343,18 @@ QtObject {
             h.noticeRequested(queued[i].name, queued[i].data)
     }
 
-    // sheet 的承载方式（manifest hosting；未登记 kind 兜底 qml）
-    function hostingOf(id) {
-        return AppRegistry.surfaceSpec(handleFor(id).kind).hosting
-    }
-
-    // 某 sheet 进入阻塞待答且其页签非当前聚焦（写侧 WebAppSheet 按 visibleActive
-    // 短路）时，挑一座可见的 web-app 页发 steer.attention 通知（页面弹 toast
-    //「会话 X 待你回答」，点击经 ShellBridge.focusSession 回到待答者）。页面隐藏
-    // 即卸载，toast 只能住在活着的页面里：候选 = 当前画布各 tabs 组的活页签
-    //（zoom 时只有被缩放组可见），优先最近激活组；排除待答者自己；只挑 hosting
-    // "web-app" 且页面活着的（pageAttached）——toast 的呈现归页面，宿主不认
-    // 应用；没有活页面时容器行/页签的 waiting 态仍在，不另造宿主 toast
-    function requestWaitingAttention(sheetId) {
-        const candidates = []
-        const consider = function(sid) {
-            if (sid && sid !== sheetId && hostingOf(sid) === "web-app"
-                    && handleFor(sid).pageAttached)
-                candidates.push(sid)
-        }
-        if (zoomedNid !== "") {
-            const zoomNode = nodeByNid(zoomedNid)
-            if (zoomNode)
-                consider(zoomNode.sheets[activeFor(zoomedNid)])
-        } else {
-            walkTree(layout, function(node) {
-                consider(node.sheets[activeFor(node.nid)])
-            })
-        }
-        if (candidates.length === 0)
-            return
-        let host = ""
-        const focusNode = nodeByNid(activeNodeNid)
-        if (focusNode) {
-            const sid = focusNode.sheets[activeFor(activeNodeNid)]
-            if (candidates.indexOf(sid) >= 0)
-                host = sid
-        }
-        if (host === "")
-            host = candidates[0]
-        // address = sheet id 去 kind 前缀（会话的 uuid / 镜像的 captain/run）：页面聚焦
-        // 目标时经 shell.focusSession 回传的就是它，不必自己剥前缀
-        const at = String(sheetId).indexOf(":")
-        handleFor(host).noticeRequested("steer.attention", {
-            sheetId: sheetId,
-            address: at >= 0 ? String(sheetId).substring(at + 1) : String(sheetId),
-            title: handleFor(sheetId).title
-        })
-    }
-
-    // 聚焦一个待答会话的页签（toast 点击的落点，经 ShellBridge.focusSession）：
-    // focus-or-create 的 focus 半边——会话页必然已存在（待答才会被提醒），
-    // 查不到归属就返回 ""，不猜不新建。落定后请求跳到首张待答 ask 卡
-    function focusSessionSheet(sessionId) {
-        const id = "session:" + String(sessionId)
-        if (!sheetHandles[id])
+    // 聚焦一个已存在的 sheet 页签：开其所属容器 + 活页签 + 退出占屏缩放；
+    // 查不到归属就返回 ""，不猜不新建
+    function focusSheet(sheetId) {
+        if (!sheetHandles[sheetId])
             return ""
-        const ownCid = String(sheetContainer[id] || "")
+        const ownCid = String(sheetContainer[sheetId] || "")
         if (ownCid !== "" && ownCid !== activeContainerId)
             openContainer(ownCid)
         let nid = ""
         let idx = -1
         walkTree(layout, function(node) {
-            const at = node.sheets.indexOf(id)
+            const at = node.sheets.indexOf(sheetId)
             if (at >= 0 && nid === "") {
                 nid = node.nid
                 idx = at
@@ -1196,8 +1368,17 @@ QtObject {
         setActive(nid, idx)
         updateCounts()
         flushPersist()   // 聚焦是明确意图：照 openSubsessionSheet 的落盘纪律
-        requestAskJump(id)
-        return id
+        return sheetId
+    }
+
+    // 聚焦一个待答会话的页签（旧入口，保留给自检与既有调用）：落定后请求跳到
+    // 首张待答 ask 卡（页面不在时经 pendingNotices 补投）
+    function focusSessionSheet(sessionId) {
+        const id = "session:" + String(sessionId)
+        const hit = focusSheet(id)
+        if (hit !== "")
+            requestAskJump(id)
+        return hit
     }
 
     // 常驻 body 集合 = 活动画布 + 全部被搁置画布的 sheet；增量同步保 body。
@@ -1268,6 +1449,9 @@ QtObject {
                     delete n[cur]
                     pendingNotices = n
                 }
+                // 注意力 toast / 已见标记随真关闭消亡
+                clearWaitingSeen(cur)
+                dismissWaitingAttention(cur)
                 continue
             }
             i++

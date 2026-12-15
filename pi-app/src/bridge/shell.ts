@@ -84,20 +84,6 @@ export async function openSubagentSheet(captainId: string, runId: string, title:
 }
 
 /**
- * 请外壳聚焦一个待答会话的页签（issue_14 跨 sheet 注意力 toast 的点击动作）。
- * 开容器、活页签、跳到首张待答 ask 卡全在宿主（ShellStore.focusSessionSheet）；
- * 页面只递会话 uuid。宿主缺席时（开发夹具 / 旧宿主）无操作并留一行日志。
- */
-export async function focusSession(sessionId: string): Promise<void> {
-  const host = await shell();
-  if (host?.focusSession) {
-    host.focusSession(sessionId);
-    return;
-  }
-  console.info("[shell] 没有外壳通道，忽略聚焦会话页签：", sessionId);
-}
-
-/**
  * 在应用内浏览器 sheet 打开工作区文件（visualize 卡的 web 可渲染交付物）：
  * 相对路径由宿主按会话 cwd 解析成 file:// 再走 openBrowserSheet 的白名单。
  * 旧宿主没有这个入口时，页面自己拼 file://（cwd 只有宿主知道，这里只能按

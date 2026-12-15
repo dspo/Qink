@@ -6,7 +6,7 @@
  *   导航 rail、批注编排层、回底浮标、页脚的安静话）加停靠区（composer-dock）。
  * - `SessionSurface`：按加载状态分派——replay 飞行中画加载页，快照都没拿到画失败
  *   面，之后是对话；外加扩展请求的对话框。样板页（dev/live.html）直接挂它。
- * - `PiSessionPage`：生产入口——绑定桥、主题绑定、跨 sheet 注意力、桥失败面。
+ * - `PiSessionPage`：生产入口——绑定桥、主题绑定、桥失败面。
  *
  * 状态分派照实映射：loading && !loaded 是加载页；interrupted 且没 loaded 是加载
  * 失败面（retrySession 重发 get_state / get_entries）；loaded 之后的 interrupted /
@@ -27,11 +27,10 @@ import { K, t } from "@/ui/i18n";
 import { List, isFollowingBottom, type ListRef, type ListScrollEvent } from "@/ui/list";
 import { useReactive } from "@/ui/reactive";
 import { addComposerFiles } from "@/store/composer";
-import { attentionRequest, bindBridgeFromHost, boundId, bridgeError, dark, pendingAnswerCount, retrySession, sessionReadOnly, viewFor } from "@/store/sessions";
+import { bindBridgeFromHost, boundId, bridgeError, dark, pendingAnswerCount, retrySession, sessionReadOnly, viewFor } from "@/store/sessions";
 import { transcriptRows, type Entry } from "@/store/transcript";
-import { focusSession } from "@/bridge/shell";
 import { Button } from "@/components/ui/button";
-import { showToast, ToastHost } from "@/components/ui/toast";
+import { ToastHost } from "@/components/ui/toast";
 import { cn } from "cn";
 import { EntryRow, Caret, turnFinalReplyIds } from "@/session/transcript/entry-row";
 import { MessageRail } from "@/session/rail/message-rail";
@@ -352,28 +351,6 @@ function useBindOnce(): void {
   }, []);
 }
 
-/**
- * 跨 sheet 注意力 toast（issue_14）：另一会话进入阻塞待答且其页签非聚焦时，
- * 宿主挑本页递来 attentionRequest。点击经 shell.focusSession 回去。同会话连续
- * 提醒只是换文案并从头重置计时——单横幅顶替，横幅节点复用，不连闪两遍。
- */
-function useAttentionToast(): void {
-  useEffect(() => {
-    let lastSeq = 0;
-    return effect(() => {
-      const request = attentionRequest.value;
-      if (!request || request.seq === lastSeq) return;
-      lastSeq = request.seq;
-      showToast({
-        message: t(K.session.attentionWaiting, { name: request.title || request.sessionId }),
-        actionLabel: t(K.session.attentionAction),
-        onAction: () => void focusSession(request.sessionId),
-        durationMs: 8000,
-      });
-    });
-  }, []);
-}
-
 /** 桥连不上（不在 Qt 宿主里等）：页面只给原因与重试 */
 function BridgeErrorFace(props: { reason: string; onRetry: () => void }) {
   return (
@@ -393,7 +370,6 @@ export function PiSessionPage() {
   useReactive();
   useThemeBinding();
   useBindOnce();
-  useAttentionToast();
   const bridgeFailure = bridgeError.value;
   const id = boundId.value;
   const retry = () => void bindBridgeFromHost();

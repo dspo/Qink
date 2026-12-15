@@ -599,6 +599,8 @@ qt_add_qml_module(Steer
         Steer/SheetLifecycle.qml
         Steer/ContainerDrain.qml
         Steer/TerminationDialog.qml
+        Steer/HostToast.qml
+        Steer/HostToastLayer.qml
         # 关于 Steer 独立顶窗（应用菜单/侧栏入口唤起）：内容面图标 + 版本
         # 标题行 + provenance 纵轴 + 复制，事实源 AboutInfo 单例
         Steer/AboutContent.qml

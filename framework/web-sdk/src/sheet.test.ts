@@ -146,10 +146,10 @@ describe("SheetBridgeClient 面", () => {
     const sheet = await connectSheetBridge();
     const seen: Array<[string, Record<string, unknown>]> = [];
     const off = sheet.onNotice((name, data) => seen.push([name, data]));
-    host.noticed.emit("steer.attention", { sessionId: "session-1" });
+    host.noticed.emit("steer.jumpToPending", { sessionId: "session-1" });
     off();
     host.noticed.emit("steer.jumpToPending", { sessionId: "session-2" });
-    expect(seen).toEqual([["steer.attention", { sessionId: "session-1" }]]);
+    expect(seen).toEqual([["steer.jumpToPending", { sessionId: "session-1" }]]);
     expect(host.noticed.connected).toBe(0);
   });
 
@@ -159,10 +159,10 @@ describe("SheetBridgeClient 面", () => {
     const sheet = await connectSheetBridge();
     const seen: Array<[string, Record<string, unknown>]> = [];
     sheet.onNotice((name, data) => seen.push([name, data]));
-    host.noticed.emit("steer.attention", null);
+    host.noticed.emit("steer.jumpToPending", null);
     host.noticed.emit(42, "opaque");
     expect(seen).toEqual([
-      ["steer.attention", {}],
+      ["steer.jumpToPending", {}],
       ["42", {}],
     ]);
   });

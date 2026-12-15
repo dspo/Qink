@@ -55,8 +55,8 @@ public:
     // 页面 → 宿主：页面接上通道后调一次，attached = true
     Q_INVOKABLE void attach();
 
-    // 宿主 → 页面的通知：name 是框架级词汇（宿主定，如 steer.attention、
-    // steer.jumpToPending），data 不透明原样投递。实现就是发 noticed(name, data)
+    // 宿主 → 页面的通知：name 是框架级词汇（宿主定，如 steer.jumpToPending），
+    // data 不透明原样投递。实现就是发 noticed(name, data)
     // ——信号是页面订阅的面，方法让 QML 侧（sheet）与 C++ 侧同一个入口
     Q_INVOKABLE void notice(const QString &name, const QVariantMap &data);
 

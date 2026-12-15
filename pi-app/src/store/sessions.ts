@@ -934,14 +934,6 @@ export const sessionReadOnly = computed<boolean>(() => {
 export const sessionModels = signal<Record<string, SessionModelsState>>({});
 /** 等待用户应答的界面请求，按请求 id */
 export const pendingUi = signal<Record<string, PendingUiRequest>>({});
-/**
- * 跨 sheet 注意力请求（issue_14）：宿主发现另一会话进入阻塞待答且其页签
- * 非聚焦时，挑一座可见会话桥递来（bridge.onAttentionRequested）。store 只
- * 投影不弹窗（UI 无关纪律）；PiSessionPage 订阅它弹 toast。seq 单调递增，同会话
- * 连续提醒也能被读侧区分（toast 是单横幅：后一条顶替前一条并重置计时）。
- */
-export const attentionRequest = signal<{ seq: number; sessionId: string; title: string } | null>(null);
-let attentionSeq = 0;
 /** 扩展事件流：未知 method 的界面请求与未知 type 的行都进这里（按序保留） */
 export const extensionEvents = signal<ExtensionEvent[]>([]);
 /**
@@ -1243,12 +1235,6 @@ export function bindBridge(bridge: SessionBridge): void {
     }),
     // 外壳主题跟随信纸桥：绑定即初值，切换信号驱动（不读 prefers-color-scheme）
     bridge.onDarkChanged((value) => (dark.value = value)),
-    // 跨 sheet 注意力（issue_14）：另一会话阻塞待答，宿主挑本页弹 toast。
-    // store 只落投影，弹窗归页面（UI 无关纪律）
-    bridge.onAttentionRequested((info) => {
-      attentionSeq += 1;
-      attentionRequest.value = { seq: attentionSeq, sessionId: info.sessionId, title: info.title };
-    }),
     // ask 跳转（issue_14）：宿主聚焦本页后递 steer.jumpToPending 通知 → 本地
     // 跳转意图（AskCard 滚动 + flash）。通知是事件不是属性：页面不在时宿主
     // 攒着、attach 时补投，到达即跳，没有「绑定现值作基准」一说
@@ -3401,8 +3387,6 @@ export function resetStore(): void {
   subagentAbortPending.value = {};
   sessionLoadouts.value = {};
   pendingUi.value = {};
-  attentionRequest.value = null;
-  attentionSeq = 0;
   resetComposers();
   resetAskDrafts();
   extensionEvents.value = [];

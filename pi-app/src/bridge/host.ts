@@ -11,8 +11,8 @@
  *   就是进程还没起，页面自己合成一次；
  * - 退出 / 失败：exited(code) 与 startFailed()（按 -1）→ onBackendExited；
  *   openFailed(reason) → onOpenFailed；pendingDropped() → onPendingDropped；
- * - 主题与标题归信纸桥（dark / title）；宿主通知 steer.attention /
- *   steer.jumpToPending → onAttentionRequested / onAskJump。
+ * - 主题与标题归信纸桥（dark / title）；宿主通知 steer.jumpToPending →
+ *   onAskJump（跨 sheet 注意力 toast 归宿主窗口级层，页面不再收）。
  *
  * 连接次序：attach 先于 establish。attach 让宿主知道有活页面（隐藏即卸载；
  * 页面不在时宿主攒下的通知在 attach 时补投，所以通知的派发在 attach 之前就
@@ -26,7 +26,6 @@ import { connectSheetBridge, type SheetBridgeClient } from "@steer/web-sdk";
 import type { BootProgress, BootState, ChannelStateData, SessionBridge } from "./types";
 
 /** 框架级通知名（宿主 ShellStore 发，经信纸桥投给页面；data 不透明原样交付） */
-const NOTICE_ATTENTION = "steer.attention";
 const NOTICE_JUMP_TO_PENDING = "steer.jumpToPending";
 
 type LineHandler = (jsonLine: string) => void;
@@ -36,7 +35,6 @@ type NotifyHandler = () => void;
 type DarkHandler = (dark: boolean) => void;
 type BootLiveHandler = (state: BootState) => void;
 type BootFactHandler = (state: BootProgress) => void;
-type AttentionHandler = (info: { sessionId: string; title: string }) => void;
 
 /** 线上载荷是不可信输入：phase 认识才收（starting 由页面合成，不从线上收） */
 function bootOf(raw: unknown): BootProgress | null {
@@ -61,15 +59,9 @@ export async function connectHostBridge(): Promise<SessionBridge> {
 
   // 通知的派发先于 attach 挂好：attach 会让宿主补投页面不在时攒下的通知
   //（WebAppSheet 的 onAttachedChanged → flushNotices），晚挂就漏掉补投的跳转
-  const attentionHandlers: AttentionHandler[] = [];
   const jumpHandlers: NotifyHandler[] = [];
-  sheet.onNotice((name, data) => {
-    if (name === NOTICE_ATTENTION) {
-      // 通知带 sheetId（session:<uuid>）与 address（去 kind 前缀 = 频道地址）：
-      // 页面聚焦待答会话时原样回传 shell.focusSession，不自己剥前缀
-      const info = { sessionId: String(data.address ?? ""), title: String(data.title ?? "") };
-      for (const handler of [...attentionHandlers]) handler(info);
-    } else if (name === NOTICE_JUMP_TO_PENDING) {
+  sheet.onNotice((name) => {
+    if (name === NOTICE_JUMP_TO_PENDING) {
       for (const handler of [...jumpHandlers]) handler();
     }
   });
@@ -161,10 +153,6 @@ export async function connectHostBridge(): Promise<SessionBridge> {
     onAskJump: (handler: NotifyHandler) => {
       jumpHandlers.push(handler);
       return () => unsubscribe(jumpHandlers, handler);
-    },
-    onAttentionRequested: (handler: AttentionHandler) => {
-      attentionHandlers.push(handler);
-      return () => unsubscribe(attentionHandlers, handler);
     },
   };
 }

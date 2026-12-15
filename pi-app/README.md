@@ -357,7 +357,6 @@ Store 按关注点拆成几个模块，`sessions.ts` 是入口（它反向 impor
 | `sessionReadOnly` | 只读形态：当前绑定视图 `readOnly` 的派生（快照 `get_state` 的 `readOnly`） |
 | `sessionModels` | 模型选择器的目录：`{ status, data?, error? }` |
 | `pendingUi` | 等待应答的界面请求：`{ sessionId, request, toolCallId? }` |
-| `attentionRequest` | 跨 sheet 的注意力请求（issue_14）：另一会话阻塞待答而它的页签没聚焦时，宿主挑一座可见的会话桥递过来；页面据此弹吐司 |
 | `extensionEvents`、`customEntries(id, customType?)` | 扩展缝（见下「A2UI 预留缝」） |
 | `bootPhases` / `bootFacts` | 装载进度：本次绑定后活到的阶段（加载页播报）/ 最近一次装载的事实（装载块的数据源） |
 | `staging` / `stagingFor(id)` | 暂存条目 |

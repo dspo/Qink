@@ -137,8 +137,6 @@ export const zhCN: Record<string, string> = {
   "app.session.waitingConfirmation": "等待你的确认",
   "app.session.waitingCount": "待答 %{n}",
   "app.session.waitingJump": "去回答",
-  "app.session.attentionWaiting": "会话「%{name}」待你回答",
-  "app.session.attentionAction": "去回答",
   "app.session.staging": "暂存 · %{count}",
   "app.session.stagingPaused": "已暂停",
   "app.session.stagingPausedHint": "停止后不会自动发送",

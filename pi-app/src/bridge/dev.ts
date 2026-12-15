@@ -209,10 +209,9 @@ function wireBridge(
     },
     // 夹具的协议里没有这条（作废走 backendExited），给空实现
     onPendingDropped: () => () => {},
-    // 浏览器夹具里没有宿主（issue_14 的 ask 跳转/跨 sheet 注意力都来自宿主
-    // 的信纸桥通知），给空实现；页面自己的「去回答」按钮仍可用
+    // 浏览器夹具里没有宿主（issue_14 的 ask 跳转来自宿主的信纸桥通知），
+    // 给空实现；页面自己的「去回答」按钮仍可用
     onAskJump: () => () => {},
-    onAttentionRequested: () => () => {},
     // 浏览器里没有页签可上报：标题只留在 Store 的视图里
     reportTitle: () => {},
     // 浏览器夹具没有宿主那座桥：页面状态备忘退化成内存变量（dev 里刷新网页就

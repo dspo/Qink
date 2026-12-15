@@ -70,13 +70,6 @@ public:
     Q_INVOKABLE bool openSubagentSheet(const QString &captainId, const QString &runId,
                                        const QString &title);
 
-    // 请外壳聚焦一个待答会话的页签（issue_14 跨 sheet 注意力 toast 的点击动作）：
-    // 页面只递会话 uuid（不含 session: 前缀），宿主自己拼 sheetId 并开容器/活页签
-    //（ShellStore.focusSessionSheet），随后请求跳到首张待答 ask 卡。id 纪律照
-    // 镜像地址段：非空、不含 ':' '/' 与空白，越界即拒并记日志。桥只发信号，
-    // 不碰画布与持久化
-    Q_INVOKABLE bool focusSession(const QString &sessionId);
-
 signals:
     // 外壳侧监听（WebAppSheet.qml）：新开浏览器 sheet。用信号而不是在
     // C++ 里反向取 QML 单例——桥不该知道画布
@@ -86,8 +79,6 @@ signals:
     // 开（或聚焦）一个子代理只读页签：参数序与 ShellStore.openSubsessionSheet 一致
     void subagentSheetRequested(const QString &captainId, const QString &runId,
                                 const QString &title);
-    // 聚焦待答会话页签（issue_14）：参数是会话 uuid，外壳侧拼 sheetId
-    void sessionFocusRequested(const QString &sessionId);
     void cwdChanged();
 
 private:

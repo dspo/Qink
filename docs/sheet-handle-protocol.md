@@ -101,7 +101,7 @@ onSomeStateChanged: handle.title = …
 
 读侧（侧栏容器行）按容器树汇总计数：`runningCount` / `waitingCount` / `unreadCount` / `errorCount` / `lastActiveAt`，写入 `containersModel` 行角色；waiting 段用 PixelSpinner 的 waiting 变体（本家 info 色）+ 计数 + tooltip「n 个会话待你回答」，running 段的 spinner 变体按优先级取（error > waiting > working）；页签侧 waiting 画 warn 琥珀点（与未读蓝圈/错误红点区分）+ tooltip「待你回答」。状态不是布局：聚合**不**触发 layouts 落盘，也不走 `schedulePersist`；`lastActiveAt` 前进时只按容器节流（≥10s）调用 `Workspaces.touchActivity` 推进 registry 的 `updatedAt`（保留 `activeContainerId`）。侧栏刷新分两档：计数变化即时（`statusVersion`），`lastActiveAt` 只以 ≥30s 低频驱动「最近」分组的排序刷新（`activityVersion`），避免运行中每秒重建列表。
 
-**跨 sheet 注意力与 ask 跳转（issue_14）**：会话进入阻塞的上升沿且其页签非「可见 + 活跃」时，`WebAppSheet` 请 `ShellStore.requestWaitingAttention` 挑一座可见的 web-app 页（各 tabs 组活页签，优先最近激活组；排除待答者自己；只挑 hosting `web-app` 且 `handle.pageAttached` 的）经 `handle.noticeRequested("steer.attention", { sheetId, address, title })` 发通知，`WebAppSheet` 转给 sheet 桥的 `notice()`，页面弹 toast「会话 X 待你回答」；聚焦页不弹。点击经 `ShellBridge.focusSession` → `ShellStore.focusSessionSheet`（开容器/活页签）+ `requestAskJump`（`steer.jumpToPending`）；页面活着即时投，否则留在 `ShellStore.pendingNotices` 待投表里，等页面 `attach()`（`pageAttached` 变 true）或频道 `opened` 时 `flushNotices` 补投——通知带 `address`（sheet id 去 kind 前缀 = 频道地址），页面聚焦时原样回传，不必自己剥前缀。整条链宿主通用：只认 `SheetHandle`，不认 Pi。
+**跨 sheet 注意力（issues-1207 issue_7）与 ask 跳转（issue_14）**：阻塞待答的跨 sheet 提醒由宿主窗口级 toast 层呈现（`HostToastLayer`，挂 `Main.qml`，常驻不依赖任何 sheet 页生命周期）。事实单源是 `handle.waiting`：`ShellStore.handleStatusChanged` 在 waiting 上升沿且该 sheet 非「可见 + 活跃」时展示 `attention:<sheetId>` toast（逐会话去重；聚焦页不弹；waiting 回落/失败/关闭撤下；同一次等待手动关闭后不重弹）。点击落点 `focusSheet(sheetId)` + `requestAskJump`（`steer.jumpToPending`）——通知经 `noticeRequested` → sheet 桥 `notice()` 投给页面；页面活着即时投，否则留在 `ShellStore.pendingNotices` 待投表里，等页面 `attach()`（`pageAttached` 变 true）或频道 `opened` 时 `flushNotices` 补投。整条链宿主通用：只认 `SheetHandle`，不认 Pi。宿主 toast 是通用宿主设施（`showHostToast` 行为参数：`durationMs`/`sticky`/`dismissible`/`actionLabel`/`action`/`severity`），本条不向子应用开放对外接口，未来事件总线按框架级语义接通。attention toast 同时最多 3 条（逐条堆叠；超出撤最旧，容器行/页签 waiting 外显不变）。
 
 **子代理只读页签（kind `subsession`）的口径差异**：同一个 `WebAppSheet` 承载，manifest surface 声明 `readOnly: true`，由它派生：`unread` 与 `waiting` **不适用**——镜像的 `pendingAskCount` 恒 0 且查看器没有「等人」语义，turn 收尾沿也不算新动静（写侧收敛在 `reportUnread()` 一处，对只读 surface 短路）。`busy` 与 `failed` 照镜像活动亮：`running` = 那条 run 在飞，`lastTurnFailed` = run 本身失败（是页签自己的事实，不是 captain 的）。读侧仍不按 kind 特判——上表字段对两种页签一律成立。
 
@@ -120,7 +120,7 @@ onSomeStateChanged: handle.title = …
 
 | 成员 | 方向 | 语义 |
 |---|---|---|
-| `pageAttached`（bool） | body → 宿主 | `WebAppSheet` 用 `Binding` 绑到 sheet 桥 `SheetBridge.attached`：页面每次加载成功、连上 WebChannel 后调 `attach()` 置 true，视图卸载（隐藏即卸载）时写回 false。`ShellStore.flushNotices` 只在它为 true 时投递；`requestWaitingAttention` 只挑它为 true 的候选页 |
-| `noticeRequested(name, data)`（信号） | 宿主 → body | `ShellStore` 发，`WebAppSheet` 收到后转给 sheet 桥的 `notice(name, data)`，页面经 `@steer/web-sdk` 的 `onNotice` 订阅。`name` 是框架级词汇（宿主定，现为 `steer.attention`、`steer.jumpToPending`），`data` 不透明原样投递 |
+| `pageAttached`（bool） | body → 宿主 | `WebAppSheet` 用 `Binding` 绑到 sheet 桥 `SheetBridge.attached`：页面每次加载成功、连上 WebChannel 后调 `attach()` 置 true，视图卸载（隐藏即卸载）时写回 false。`ShellStore.flushNotices` 只在它为 true 时投递；宿主 toast 不依赖页面（无活页面也可读 `handle.waiting` 弹出） |
+| `noticeRequested(name, data)`（信号） | 宿主 → body | `ShellStore` 发，`WebAppSheet` 收到后转给 sheet 桥的 `notice(name, data)`，页面经 `@steer/web-sdk` 的 `onNotice` 订阅。`name` 是框架级词汇（宿主定，现为 `steer.jumpToPending`），`data` 不透明原样投递 |
 
 没投出的通知留在 `ShellStore.pendingNotices`（sheetId → `[{ name, data }]`），等页面 `attach()` 或频道 `opened` 时补投，sheet 真关闭时随句柄消亡。非 web-app 承载的 sheet 没人接 `noticeRequested`，发了无事。

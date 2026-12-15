@@ -99,8 +99,8 @@ Item {
     property bool transportFailed: false
     // 上一份频道状态是否在跑：running → 非 running 是 unread 的事件沿
     property bool prevRunning: false
-    // 上一份频道状态是否阻塞待答：false → true 且不可见时请求跨 sheet 注意力
-    //（issue_14，只在上升沿请一次，不随状态重报重弹）
+    // 上一份频道状态是否阻塞待答：false → true 且不可见时留未读（注意力 toast
+    // 的上升沿由宿主 ShellStore 消费 handle.waiting，issues-1207 issue_7）
     property bool prevWaiting: false
 
     // ---- 频道（路由的落点，常驻不进 Loader）----
@@ -185,18 +185,13 @@ Item {
         function onCloseSheetRequested() {
             ShellStore.closeSheetById(root.sheetId)
         }
-        // 名册行直达 / 待答注意力 toast 的点击动作（Pi 页面的两个外壳动作，
-        // 能力声明在 subapps/pi.ts）：落点是 ShellStore 的通用入口（按 kind 与
-        // sheet id 找页签，不认应用）；只读页没有作答面与名册，不接
+        // 名册行直达（Pi 页面的外壳动作，能力声明在 subapps/pi.ts）：落点是
+        // ShellStore 的通用入口（按 kind 与 sheet id 找页签，不认应用）；只读页
+        // 没有作答面与名册，不接
         function onSubagentSheetRequested(captainId, runId, title) {
             if (root.readOnlySurface)
                 return
             ShellStore.openSubsessionSheet(captainId, runId, title)
-        }
-        function onSessionFocusRequested(sessionId) {
-            if (root.readOnlySurface)
-                return
-            ShellStore.focusSessionSheet(sessionId)
         }
     }
 
@@ -376,18 +371,19 @@ Item {
         root.handle.busy = !root.transportFailed && running
         root.handle.lastActiveAt = channel.lastActiveAt || Date.now()
 
-        // 跨 sheet 注意力：进入阻塞的上升沿且本页非「可见 + 活跃」时，请
-        // ShellStore 挑一座可见页弹 toast；聚焦页不弹（visibleActive 短路）
-        if (waiting && !root.prevWaiting && !root.visibleActive && !failed)
-            ShellStore.requestWaitingAttention(root.sheetId)
+        // 跨 sheet 注意力 toast 由宿主 ShellStore 消费 handle.waiting 上升沿
+        //（issues-1207 issue_7）：页面不再挑宿主页转递，写侧只上报状态
         root.prevRunning = running
         root.prevWaiting = waiting
     }
 
-    // 可见 + 活跃时清未读；window.active 变化与 shown 变化都走这里
+    // 可见 + 活跃时清未读；window.active 变化与 shown 变化都走这里。已经聚焦
+    // 到待答会话（或切回窗口正看着它）时，本轮注意力 toast 随之撤下
     function clearUnreadWhenVisible() {
-        if (root.visibleActive)
+        if (root.visibleActive) {
             root.reportUnread(false)
+            ShellStore.dismissWaitingAttention(root.sheetId)
+        }
     }
 
     // transport 级失败：活动立刻收口，未读按「turn 在跑时出事」补上（只读页经

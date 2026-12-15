@@ -82,7 +82,6 @@ export default {
     "shell.openBrowserSheet",
     "shell.closeSheet",
     "shell.openSubagentSheet",
-    "shell.focusSession",
     "metrics.report",
   ],
   settings: {

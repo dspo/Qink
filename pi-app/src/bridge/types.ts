@@ -86,11 +86,4 @@ export interface SessionBridge {
    * 攒着、attach 时补投——没有「绑定现值作基准」一说，到达即跳
    */
   onAskJump(handler: () => void): () => void;
-  /**
-   * 另一会话进入阻塞待答的注意力提醒（信纸桥通知 steer.attention，宿主挑
-   * 可见会话页投递，issue_14）：sessionId 是待答会话的频道地址（通知的
-   * address 字段），页面据此弹 toast「会话 X 待你回答」，点击经
-   * shell.focusSession 回去
-   */
-  onAttentionRequested(handler: (info: { sessionId: string; title: string }) => void): () => void;
 }

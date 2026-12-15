@@ -42,7 +42,7 @@ function loadQWebChannelScript(): Promise<void> {
 /**
  * QWebChannel 的信号订阅：connect 挂回调，disconnect 摘掉；包成退订函数。
  * 回调原样收到信号的全部参数——单参信号与双参信号（如
- * attentionRequested(sessionId, title)）同一入口，不再分 subscribe/subscribe2。
+ * noticed(name, data)）同一入口，不再分 subscribe/subscribe2。
  */
 export function subscribe(signal: QtSignal, cb: (...args: unknown[]) => void): () => void {
   signal.connect(cb);

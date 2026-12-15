@@ -8,7 +8,6 @@ import { FakeSessionBridge } from "../bridge/fake";
 import {
   answerAsk,
   answerSelect,
-  attentionRequest,
   bindBridge,
   bootFacts,
   bootPhases,
@@ -2455,24 +2454,9 @@ describe("quotes-only 三道门", () => {
   });
 });
 
-/** 待答注意力与 ask 跳转的 store 投影（issue_14）：桥信号 → 信号根，
- * 弹窗/滚动归 UI（页面 / AskCard），这里只断言投影与退订纪律 */
-describe("待答注意力与 ask 跳转（issue_14）", () => {
-  test("宿主注意力提醒落 attentionRequest（seq 单调递增，频道地址与标题原样）", async () => {
-    const bridge = new FakeSessionBridge(SESSION);
-    bindBridge(bridge);
-    expect(attentionRequest.value).toBeNull();
-    bridge.emitAttentionRequested("other-session", "别的会话");
-    expect(attentionRequest.value).toMatchObject({ sessionId: "other-session", title: "别的会话" });
-    const first = attentionRequest.value!.seq;
-    bridge.emitAttentionRequested("other-session", "别的会话");
-    expect(attentionRequest.value!.seq).toBeGreaterThan(first);
-    unbind();
-    expect(attentionRequest.value).not.toBeNull(); // 投影保留，退订后不再更新
-    bridge.emitAttentionRequested("third", "第三个");
-    expect(attentionRequest.value!.sessionId).toBe("other-session");
-  });
-
+/** ask 跳转的 store 投影（issue_14）：桥信号 → 信号根，滚动归 UI（AskCard），
+ * 这里只断言投影与退订纪律（跨 sheet 注意力 toast 已归宿主窗口级层） */
+describe("ask 跳转（issue_14）", () => {
   test("宿主的 jumpToPending 通知到达 → 本地跳转意图（事件不是属性，没有基准）；退订后不再跟随", async () => {
     const bridge = new FakeSessionBridge(SESSION);
     bindBridge(bridge);

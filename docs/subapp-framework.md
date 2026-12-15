@@ -227,7 +227,7 @@ export default {
              protocolVersion: 3, singleton: true, bundle: { files: ["photon_rs_bg.wasm"], dirs: ["skills"] } },
   capabilities: ["shell.openExternal", "shell.openFile", "shell.openFileInBrowser",
                  "shell.openBrowserSheet", "shell.closeSheet", "shell.openSubagentSheet",
-                 "shell.focusSession", "metrics.report"],
+                 "metrics.report"],
   settings: { sections: [{ id: "pi", title: "Pi 会话", fields: [
     // topLevel: true → 写到 settings.json 根键（读者只认顶层，§5.5 提升规则）
     { key: "disabledExtensions", type: "string-set", label: "禁用的扩展", topLevel: true,
@@ -339,7 +339,6 @@ classDiagram
         +openExternal(url)
         +openFile(path)
         +closeSheet()
-        +focusSession(id)
     }
     class WebAppSheet {
         <<QML 组件，Steer/WebAppSheet.qml>>
@@ -510,7 +509,7 @@ signals:
 ```
 
 - `attached` / `attach()`：页面每次加载成功、连上通道后调一次；视图卸载（隐藏即卸载）时 WebAppSheet 写回 false。宿主据此判断「这座桥后面有没有活页面」——宿主 → 页面的通知只投给已连接的页面，没投的留在 ShellStore 待投表里等补投；handle 的 `pageAttached` 跟着它（[sheet-handle-protocol.md](sheet-handle-protocol.md) §9）。
-- `notice(name, data)` / `noticed`：name 是框架级词汇（宿主定，现为 `steer.attention`、`steer.jumpToPending`），data 不透明原样投递。实现就是发信号——信号是页面订阅的面，方法让 QML 侧（sheet）与 C++ 侧同一个入口。跨 sheet 提醒与 ask 跳转因此宿主通用，ShellStore 不认 Pi。
+- `notice(name, data)` / `noticed`：name 是框架级词汇（宿主定，现为 `steer.jumpToPending`），data 不透明原样投递。实现就是发信号——信号是页面订阅的面，方法让 QML 侧（sheet）与 C++ 侧同一个入口。ask 跳转因此宿主通用，ShellStore 不认 Pi；跨 sheet 注意力 toast 已由宿主窗口级层直接消费 `handle.waiting`（issues-1207 issue_7）。
 - `pageState`：**页面状态备忘**——页面被卸载（隐藏即卸载）或重载后还要接着用的东西（页面自己的不透明文本，宿主不解析）放这里。槽住在这座 per-sheet 的桥里：桥随 `WebAppSheet` 存活、卸载只拆 `WebEngineView`，所以跨页面重载仍在；sheet 关闭随桥销毁；只在内存，应用重启清空。页面重连时在 QWebChannel 初始化应答里读到现值（与 dark/title 同款属性同步）。pi-app 用它存 composer 未完成的输入（草稿/就绪附件/批注作用域/节草稿/派发草稿）与失败的消息行（`store/page-state.ts`）。
 - `dark` 不走 WebEngine 的 colorScheme 设置——本机 Qt WebEngine 6.140 的 QML WebEngineSettings 没有这个属性【实测】，带 NOTIFY 的属性经 QWebChannel 同步给页面。
 - `CodespaceBridge : public SheetBridge`（QML_ELEMENT）：root / uiState / request / response / watch / fsChanged 留子类，经 WebAppSheet 的 `extraBridges` 扩展槽以 `"codespace"` 注册。Pi 不再有专属桥：页面经 `@steer/plugin-shell` 直接消费频道（§7.4）。
@@ -793,7 +792,7 @@ thinking 业务 JS 跑在 QuickJS worker 里，没有 Bun API；它的「SDK」�
 
 | capability id | 供给面 | 现状执法点（不变） |
 |---|---|---|
-| shell.openExternal / openFile / openFileInBrowser / openBrowserSheet / closeSheet / openSubagentSheet / focusSession | ShellBridge（web-app channel 并列注册） | scheme 白名单、路径解析校验、id 段纪律、桥只发信号不碰画布【源码】`ShellBridge.h` |
+| shell.openExternal / openFile / openFileInBrowser / openBrowserSheet / closeSheet / openSubagentSheet | ShellBridge（web-app channel 并列注册） | scheme 白名单、路径解析校验、id 段纪律、桥只发信号不碰画布【源码】`ShellBridge.h` |
 | fs.read | CodespaceBridge request/watch | root 沙箱 canonicalize + 前缀包含，越界即拒 |
 | exec.world | SteerExecutionWorld（thinking seam provider） | workspace 围栏 + writable_roots fail-closed + 线程/cwd 路由 |
 | metrics.report / metrics.read | Registry / MetricsBus | 声明校验 + 标签基数纪律（§9.1） |
