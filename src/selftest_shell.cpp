@@ -996,11 +996,11 @@ void runShellGroups(QQuickWindow *window, QQuickItem *selfTest, QQuickItem *canv
         pump(20);
         const QJsonObject expanded = QJsonDocument::fromJson(
             call(selfTest, "statusProbeJson").toString().toUtf8()).object();
-        check(expanded["height"].toInt() == 46 && expanded["runningShown"].toBool()
+        check(expanded["height"].toInt() == 48 && expanded["runningShown"].toBool()
                   && expanded["waitingShown"].toBool()
                   && expanded["unreadShown"].toBool() && expanded["errorShown"].toBool()
                   && expanded["spinnerVariant"].toString() == QLatin1String("error"),
-              "STATUS：行高恒两行（46）且计数分段点亮；spinner 变体 error 优先");
+              "STATUS：行高恒两行（48 = 46 卡 + 2 间距）且计数分段点亮；spinner 变体 error 优先");
         // issue_5：数量裸数字无「+」前缀（running/waiting/unread/error 四处）
         check(expanded["runningText"].toString() == QLatin1String("1")
                   && expanded["waitingText"].toString() == QLatin1String("1")
@@ -1026,7 +1026,7 @@ void runShellGroups(QQuickWindow *window, QQuickItem *selfTest, QQuickItem *canv
         pump(20);
         const QJsonObject collapsed = QJsonDocument::fromJson(
             call(selfTest, "statusProbeJson").toString().toUtf8()).object();
-        check(collapsed["height"].toInt() == 46 && !collapsed["runningShown"].toBool()
+        check(collapsed["height"].toInt() == 48 && !collapsed["runningShown"].toBool()
                   && !collapsed["waitingShown"].toBool()
                   && !collapsed["unreadShown"].toBool() && !collapsed["errorShown"].toBool()
                   && collapsed["spinnerVariant"].toString() == QLatin1String("working"),

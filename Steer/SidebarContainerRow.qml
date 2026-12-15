@@ -3,7 +3,9 @@ import QtQuick
 import QtQuick.Controls
 
 // 容器行：选中态（卡片底 + 描边 + 左缘 primary 竖条）+ 两行布局
-// （标题 / 常显状态行）+ hover 归档按钮。状态行构成：
+// （标题 / 常显状态行）+ hover 归档按钮。层级方案 A：项目分组内的行
+// 卡片左缩进 16（缩进槽画 1px 导引线，首尾行让位），行高 48 = 46 卡 + 2 间距；
+// 搜索 / 最近等无分组面的行保持全宽（grouped = false）。状态行构成：
 // [四格 icon] 面板数 [PixelSpinner] 运行数 [waiting 环] 待答数 [蓝圈] 未读数
 // [红点] 错误数——面板数恒显，其余分段按计数点亮；行高固定两行，不随计数
 // 跳变。展示态优先级（issue_14）：error > waiting > running——计数分桶互斥
@@ -23,6 +25,10 @@ Item {
     required property real lastActiveAt
     // 已归档行：点击恢复（unarchive）而非打开，按钮是恢复而非归档
     required property bool archived
+    // 是否位于项目分组内（缩进 + 导引线）；groupFirst/groupLast 决定导引线首尾让位
+    required property bool grouped
+    required property bool groupFirst
+    required property bool groupLast
 
     readonly property bool selected: !archived && ShellStore.activeContainerId === rowRoot.containerId
     // 状态行分段可见性（自检探针读取）。不绑分段 .visible——它读的是有效
@@ -58,7 +64,7 @@ Item {
     HoverHandler { id: rowHover }
 
     width: ListView.view ? ListView.view.width - 16 : 0
-    height: 46
+    height: 48
     x: 8
     // 按压反馈落在行根（旧写法把 opacity 绑在 MouseArea 上——透明件不可见，
     // 反馈是死绑定；issue_3 审计修复）
@@ -75,9 +81,25 @@ Item {
         archiveBtn.disarm()
     }
 
+    // 组内导引线：落在缩进槽中线（行坐标 x=8 → 侧栏绝对 x=16），只覆盖
+    // 本组子行；首行从 y=2 起、末行收在卡片底（y=46），相邻行线段连续
+    Rectangle {
+        visible: rowRoot.grouped
+        x: Theme.space4
+        y: rowRoot.groupFirst ? 2 : 0
+        width: 1
+        height: rowRoot.height - (rowRoot.groupFirst ? 2 : 0) - (rowRoot.groupLast ? 2 : 0)
+        color: Theme.line
+        Accessible.ignored: true
+    }
+
     Rectangle {
         id: rowBg
-        anchors.fill: parent
+        anchors.top: parent.top
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.leftMargin: rowRoot.grouped ? Theme.space7 : 0
+        height: 46
         radius: Theme.radiusRow
         color: rowRoot.selected ? Theme.card
             : (rowMouse.containsMouse ? Theme.hover : Theme.hoverOff)
@@ -90,10 +112,11 @@ Item {
 Canvas {
 id: accent
 visible: rowRoot.selected
-anchors.fill: parent
+anchors.fill: rowBg
 antialiasing: true
 onVisibleChanged: requestPaint()
 onHeightChanged: requestPaint()
+onWidthChanged: requestPaint()
 Component.onCompleted: requestPaint()
 onPaint: {
 const ctx = getContext("2d")
@@ -123,9 +146,9 @@ ctx.fillRect(0, 0, 3, h)
     }
 
     Column {
-        anchors.verticalCenter: parent.verticalCenter
-        anchors.left: parent.left
-        anchors.right: parent.right
+        anchors.verticalCenter: rowBg.verticalCenter
+        anchors.left: rowBg.left
+        anchors.right: rowBg.right
         anchors.leftMargin: Theme.space6
         anchors.rightMargin: Theme.space8
         spacing: Theme.space1
@@ -271,9 +294,9 @@ ctx.fillRect(0, 0, 3, h)
     // 无需确认。drain busy 忽略语义在 ShellStore/drain 侧，此处不重复。
     IconButton {
         visible: rowRoot.archived
-        anchors.right: parent.right
+        anchors.right: rowBg.right
         anchors.rightMargin: Theme.space3
-        anchors.verticalCenter: parent.verticalCenter
+        anchors.verticalCenter: rowBg.verticalCenter
         width: 20
         baseSize: 24
         name: "reload"
@@ -286,9 +309,9 @@ ctx.fillRect(0, 0, 3, h)
         id: archiveBtn
         objectName: "archiveButton"
         visible: !rowRoot.archived
-        anchors.right: parent.right
+        anchors.right: rowBg.right
         anchors.rightMargin: Theme.space3
-        anchors.verticalCenter: parent.verticalCenter
+        anchors.verticalCenter: rowBg.verticalCenter
         normalWidth: 20
         baseSize: 24
         name: "archive"

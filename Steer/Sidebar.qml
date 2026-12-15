@@ -143,13 +143,17 @@ Rectangle {
                 continue
             let isOpen = !sidebarRoot.collapsed[p.id]
             out.push(sidebarRoot.row("project",
-                { name: p.name, count: list.length, open: isOpen, path: p.id }))
+                { name: p.name, count: list.length, open: isOpen, path: p.id,
+                  topGap: out.length > 0 ? 12 : 0 }))
             if (isOpen) {
                 if (list.length === 0)
                     out.push(sidebarRoot.row("empty", { detail: qsTr("这个项目还没有容器。") }))
                 else
-                    list.forEach(function(c) {
-                        out.push(sidebarRoot.row("container", sidebarRoot.containerRowExtra(c)))
+                    list.forEach(function(c, idx) {
+                        out.push(sidebarRoot.row("container", Object.assign(
+                            sidebarRoot.containerRowExtra(c),
+                            { grouped: true, groupFirst: idx === 0,
+                              groupLast: idx === list.length - 1 })))
                     })
             }
         }
@@ -157,13 +161,17 @@ Rectangle {
         let chats = all.filter(function(c) { return c.projectId === "" && matches(c, qsTr("聊天")) })
         let chatsOpen = !sidebarRoot.collapsed["__chats__"]
         out.push(sidebarRoot.row("project",
-            { name: qsTr("聊天"), count: chats.length, open: chatsOpen, isChats: true, path: "__chats__" }))
+            { name: qsTr("聊天"), count: chats.length, open: chatsOpen, path: "__chats__",
+              topGap: out.length > 0 ? 12 : 0 }))
         if (chatsOpen) {
             if (chats.length === 0)
                 out.push(sidebarRoot.row("empty", { detail: qsTr("这个项目还没有容器。") }))
             else
-                chats.forEach(function(c) {
-                    out.push(sidebarRoot.row("container", sidebarRoot.containerRowExtra(c)))
+                chats.forEach(function(c, idx) {
+                    out.push(sidebarRoot.row("container", Object.assign(
+                        sidebarRoot.containerRowExtra(c),
+                        { grouped: true, groupFirst: idx === 0,
+                          groupLast: idx === chats.length - 1 })))
                 })
         }
 
@@ -176,9 +184,10 @@ Rectangle {
     function row(type, extra) {
         return Object.assign({
             type: type,
-            name: "", count: 0, open: false, path: "", isChats: false,
+            name: "", count: 0, open: false, path: "", topGap: 0,
             title: "", cwd: "", sheetCount: 0, containerId: "",
             label: "", detail: "", archived: false,
+            grouped: false, groupFirst: false, groupLast: false,
             runningCount: 0, waitingCount: 0, unreadCount: 0, errorCount: 0, lastActiveAt: 0
         }, extra)
     }
@@ -350,21 +359,40 @@ Rectangle {
             DelegateChoice {
                 roleValue: "project"
 
-                SidebarProjectHeader {
-                    onMenuRequested: function(anchor, path) {
-                        sidebarRoot.headerPlusAnchorPath = path
-                        headerPlusMenu.popupBelowRightEdgeOf(anchor, 6)
-                    }
-                    onActionsRequested: function(anchor, path) {
-                        if (path === "__chats__")
-                            return   // 「聊天」不是真实项目：没有可动作项
-                        sidebarRoot.projectActionsAnchorPath = path
-                        projectActionsMenu.popupBelowRightEdgeOf(anchor, 6)
-                    }
-                    onToggled: function(path, wasOpen) {
-                        let c = Object.assign({}, sidebarRoot.collapsed)
-                        c[path] = wasOpen
-                        sidebarRoot.collapsed = c
+                // 项目包裹 Item 给分组头顶部留组间呼吸（topGap，首个分组为 0），
+                // 头部自身 28 高 + 底部 2 间距（height = topGap + 30）
+                Item {
+                    id: projectWrap
+                    required property string name
+                    required property int count
+                    required property bool open
+                    required property string path
+                    required property int topGap
+
+                    width: ListView.view ? ListView.view.width : 0
+                    height: projectWrap.topGap + 30
+
+                    SidebarProjectHeader {
+                        y: projectWrap.topGap
+                        name: projectWrap.name
+                        count: projectWrap.count
+                        open: projectWrap.open
+                        path: projectWrap.path
+                        onMenuRequested: function(anchor, path) {
+                            sidebarRoot.headerPlusAnchorPath = path
+                            headerPlusMenu.popupBelowRightEdgeOf(anchor, 6)
+                        }
+                        onActionsRequested: function(anchor, path) {
+                            if (path === "__chats__")
+                                return   // 「聊天」不是真实项目：没有可动作项
+                            sidebarRoot.projectActionsAnchorPath = path
+                            projectActionsMenu.popupBelowRightEdgeOf(anchor, 6)
+                        }
+                        onToggled: function(path, wasOpen) {
+                            let c = Object.assign({}, sidebarRoot.collapsed)
+                            c[path] = wasOpen
+                            sidebarRoot.collapsed = c
+                        }
                     }
                 }
             }
@@ -445,11 +473,12 @@ Rectangle {
                     required property string detail
 
                     width: ListView.view ? ListView.view.width : 0
-                    leftPadding: 20
-                    topPadding: 4
-                    bottomPadding: 4
+                    // 对齐缩进后的容器标题 x=36（8 行边距 + 16 缩进 + 12 卡内距）
+                    leftPadding: Theme.space4 + Theme.space7 + Theme.space6
+                    topPadding: 2
+                    bottomPadding: 2
                     text: emptyRoot.detail
-                    font.pixelSize: Theme.uiXs
+                    font.pixelSize: Theme.uiSm
                     color: Theme.faint
                 }
             }

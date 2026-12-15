@@ -391,6 +391,9 @@ Item {
             sheetCount: 1
             containerId: "probe"
             archived: false
+            grouped: false
+            groupFirst: false
+            groupLast: false
             runningCount: 0
             waitingCount: 0
             unreadCount: 0
