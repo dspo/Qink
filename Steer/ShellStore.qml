@@ -1083,52 +1083,69 @@ QtObject {
         }
     }
 
-    // ---- 跨 sheet 注意力与 ask 跳转（issue_14）----
+    // ---- 跨 sheet 注意力与跳转（issue_14；宿主通用：只认 SheetHandle）----
 
-    // 待投递的 ask 跳转请求：sheetId → true。聚焦时目标页可能正在重载（隐藏
-    // 即卸载），即时信号会落空；open ok 到达时由目标 sheet 消费补投
-    property var pendingAskJumps: ({})
-    signal askJumpRequested(string sheetId)
+    // 待投通知表：sheetId → [{ name, data }]。宿主 → 页面的通知经 handle 的
+    // noticeRequested 发出，但只有活页面收得到（WebAppSheet 转给 sheet 桥，页面
+    // 隐藏即卸载）：目标页没附着时先入表，WebAppSheet 在页面附着 / 频道 opened
+    // 时调 flushNotices 补投；sheet 真关闭时随句柄消亡（syncOpenSheets）
+    property var pendingNotices: ({})
 
+    // 聚焦待答会话页签后请求跳到首张待答 ask 卡（focusSessionSheet 调）：页面
+    // 活着立即投，否则入表等补投
     function requestAskJump(sheetId) {
-        pendingAskJumps = Object.assign({}, pendingAskJumps, {[sheetId]: true})
-        askJumpRequested(sheetId)
+        queueNotice(sheetId, "steer.jumpToPending", {})
     }
 
-    // 消费即清（一次性意图，不粘住后续无关重载）
-    function consumeAskJump(sheetId) {
-        if (pendingAskJumps[sheetId] !== true)
-            return false
-        const next = Object.assign({}, pendingAskJumps)
-        delete next[sheetId]
-        pendingAskJumps = next
-        return true
+    // 入表并尝试投出（页面活着即投即清）
+    function queueNotice(sheetId, name, data) {
+        const queued = pendingNotices[sheetId] || []
+        pendingNotices = Object.assign({}, pendingNotices,
+            {[sheetId]: queued.concat([{ name: name, data: data }])})
+        flushNotices(sheetId)
     }
 
-    // 会话进入阻塞待答且其页签非当前聚焦（写侧 PiSessionSheet 按 visibleActive
-    // 短路）时，挑一座可见的会话页弹 toast「会话 X 待你回答」。页面隐藏即
-    // 卸载，toast 只能住在活着的页面里：候选 = 当前画布各 tabs 组的活页签
-    //（zoom 时只有被缩放组可见），优先最近激活组；排除待答者自己；只挑
-    // kind session（只读镜像页没有作答面，不当信使）；桥未连接（pageOpen
-    // false）不投——没有活页面时容器行/页签的 waiting 态仍在，不另造宿主 toast
-    function requestWaitingAttention(sheetId) {
-        const uuid = sheetId.indexOf("session:") === 0 ? sheetId.substring(8) : ""
-        if (uuid === "")
+    // 把该 sheet 的待投通知按序全部投出；页面没附着则原样留着，等下一次
+    function flushNotices(sheetId) {
+        const queued = pendingNotices[sheetId]
+        if (queued === undefined)
             return
-        const title = handleFor(sheetId).title
+        const h = handleFor(sheetId)
+        if (!h.pageAttached)
+            return
+        const next = Object.assign({}, pendingNotices)
+        delete next[sheetId]
+        pendingNotices = next
+        for (let i = 0; i < queued.length; i++)
+            h.noticeRequested(queued[i].name, queued[i].data)
+    }
+
+    // sheet 的承载方式（manifest hosting；未登记 kind 兜底 qml）
+    function hostingOf(id) {
+        return AppRegistry.surfaceSpec(handleFor(id).kind).hosting
+    }
+
+    // 某 sheet 进入阻塞待答且其页签非当前聚焦（写侧 WebAppSheet 按 visibleActive
+    // 短路）时，挑一座可见的 web-app 页发 steer.attention 通知（页面弹 toast
+    //「会话 X 待你回答」，点击经 ShellBridge.focusSession 回到待答者）。页面隐藏
+    // 即卸载，toast 只能住在活着的页面里：候选 = 当前画布各 tabs 组的活页签
+    //（zoom 时只有被缩放组可见），优先最近激活组；排除待答者自己；只挑 hosting
+    // "web-app" 且页面活着的（pageAttached）——toast 的呈现归页面，宿主不认
+    // 应用；没有活页面时容器行/页签的 waiting 态仍在，不另造宿主 toast
+    function requestWaitingAttention(sheetId) {
         const candidates = []
+        const consider = function(sid) {
+            if (sid && sid !== sheetId && hostingOf(sid) === "web-app"
+                    && handleFor(sid).pageAttached)
+                candidates.push(sid)
+        }
         if (zoomedNid !== "") {
             const zoomNode = nodeByNid(zoomedNid)
-            if (zoomNode) {
-                const sid = zoomNode.sheets[activeFor(zoomedNid)]
-                if (sid && sid !== sheetId && handleFor(sid).kind === "session")
-                    candidates.push(sid)
-            }
+            if (zoomNode)
+                consider(zoomNode.sheets[activeFor(zoomedNid)])
         } else {
             walkTree(layout, function(node) {
-                const sid = node.sheets[activeFor(node.nid)]
-                if (sid && sid !== sheetId && handleFor(sid).kind === "session")
-                    candidates.push(sid)
+                consider(node.sheets[activeFor(node.nid)])
             })
         }
         if (candidates.length === 0)
@@ -1142,9 +1159,14 @@ QtObject {
         }
         if (host === "")
             host = candidates[0]
-        const bridge = PiSessionLink.bridgeFor(host.substring(8))
-        if (bridge !== null && bridge.pageOpen)
-            bridge.notifyAttention(uuid, title)
+        // address = sheet id 去 kind 前缀（会话的 uuid / 镜像的 captain/run）：页面聚焦
+        // 目标时经 shell.focusSession 回传的就是它，不必自己剥前缀
+        const at = String(sheetId).indexOf(":")
+        handleFor(host).noticeRequested("steer.attention", {
+            sheetId: sheetId,
+            address: at >= 0 ? String(sheetId).substring(at + 1) : String(sheetId),
+            title: handleFor(sheetId).title
+        })
     }
 
     // 聚焦一个待答会话的页签（toast 点击的落点，经 ShellBridge.focusSession）：
@@ -1240,11 +1262,11 @@ QtObject {
                     delete g[cur]
                     restoredGates = g
                 }
-                // 未投递的 ask 跳转请求随真关闭消亡（页都没了，跳无可跳）
-                if (pendingAskJumps[cur] !== undefined) {
-                    let j = Object.assign({}, pendingAskJumps)
-                    delete j[cur]
-                    pendingAskJumps = j
+                // 待投通知随真关闭消亡（页都没了，投无可投）
+                if (pendingNotices[cur] !== undefined) {
+                    let n = Object.assign({}, pendingNotices)
+                    delete n[cur]
+                    pendingNotices = n
                 }
                 continue
             }
@@ -1366,12 +1388,21 @@ QtObject {
         })
     }
 
-    // 铸 sheet id：session 用「session:<uuid>」（uuid 由客户端先铸，是持久身份，
-    // 重开应用后靠它找回会话文件——docs/pi-harness-architecture.md §6）；
-    // 其余 kind 沿用「kind:容器-序号」（容器 id 现为持久 id，sheet id 随之稳定）
+    // 铸 sheet id：地址型 kind（session）用「kind:<地址>」——地址 = sheet 的
+    // 持久身份，重开应用后靠它找回会话文件（docs/pi-harness-architecture.md
+    // §6），先铸后开频道；uuid 由插件铸（QML 没有 uuid 函数；进程句柄懒建，
+    // 不拉起进程）。插件给不出句柄（manifest 未声明 singleton sidecar，原因在
+    // SidecarPlugin.lastError）时退回时间戳 + 随机串——sheet 仍能以无频道形态
+    // 打开，不让一个铸 id 的 TypeError 把实例化整条路打崩。其余 kind 沿用
+    //「kind:容器-序号」（容器 id 现为持久 id，sheet id 随之稳定）
     function castSheetId(kind, cid) {
-        if (kind === "session")
-            return "session:" + PiSessionLink.newSessionId()
+        if (kind === "session") {
+            const process = SidecarPlugin.instance(String(AppRegistry.surfaceSpec(kind).appId || ""))
+            if (process !== null)
+                return "session:" + process.mintAddress()
+            console.warn("SheetStore.castSheetId：插件给不出进程句柄，会话地址退回时间戳——", SidecarPlugin.lastError)
+            return "session:" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6)
+        }
         let n = 0
         let ids = Object.keys(sheetHandles)
         for (let i = 0; i < ids.length; i++) {
@@ -1476,10 +1507,10 @@ QtObject {
     }
 
     // 打开（或聚焦）一个子代理的只读页签。sheetId 就是镜像地址
-    // `subsession:<captainId>/<runId>`：PiSessionSheet 的派生式对它原样透传，故
-    // id 即路由事实（描述符 params 里的 captainId/runId 只是给 body 的便利种子）。
-    // focus-or-create：同一条 run 恒一个页签——路由表按 id 与桥 1:1，重复附着会被
-    // 告警拒（PiSessionLink::attachBridge）。
+    // `subsession:<captainId>/<runId>`：WebAppSheet 的地址 = sheet id 去 kind 前缀，
+    // 对它原样透传，故 id 即路由事实（描述符 params 里的 captainId/runId 只是
+    // 给 body 的便利种子）。focus-or-create：同一条 run 恒一个页签——频道按
+    // 地址 1:1，地址撞车会被插件告警拒（SidecarChannel 地址 1:1 纪律）。
     // 落点：captain 页签所在容器的同一个 tabs 组（查不到归属容器就返回 ""，不猜
     // 活动容器——查看器开在被查看者旁边才是语义）。返回页签 id（"" = 未打开）
     function openSubsessionSheet(captainId, runId, title) {

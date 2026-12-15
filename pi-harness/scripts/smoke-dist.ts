@@ -1,7 +1,8 @@
 /**
  * 编译产物的冒烟脚本：驱动 dist/zu，隔离 HOME 与 agent 目录，
- * 不调模型。断言 hello 的 piVersion 等于锁定的 SDK 版本、stdin EOF 后
- * 以退出码 0 退出，以及随包技能落在可执行文件旁（skillsBase 的编译布局）。
+ * 不调模型。断言 hello 的 piVersion 等于锁定的 SDK 版本、protocolVersion 为 3、
+ * 未打开频道的信纸按 Pi 形状回失败（线协议 v3：帧地址即频道地址），stdin EOF
+ * 后以退出码 0 退出，以及随包技能落在可执行文件旁（skillsBase 的编译布局）。
  *
  * 用法：先 `bun run build`，再 `bun run smoke:dist`。
  */
@@ -52,7 +53,7 @@ const expect = (condition: boolean, message: string): void => {
 };
 
 proc.stdin.write('/process {"op":"hello"}\n');
-proc.stdin.write('/sessions/never-opened {"id":"9","type":"get_state"}\n');
+proc.stdin.write('never-opened {"id":"9","type":"get_state"}\n');
 proc.stdin.end();
 
 const code = await new Promise<number | null>((resolve) => proc.once("exit", resolve));
@@ -68,10 +69,10 @@ try {
 }
 expect(hello.op === "hello" && hello.ok === true, "hello ok:true");
 expect(hello.piVersion === PI_SDK_VERSION, `piVersion === ${PI_SDK_VERSION}（实际 ${String(hello.piVersion)}）`);
-expect(hello.protocolVersion === 2, "protocolVersion === 2");
+expect(hello.protocolVersion === 3, "protocolVersion === 3");
 expect(
-  lines[1] === '/sessions/never-opened {"id":"9","type":"response","command":"get_state","success":false,"error":"session not opened"}',
-  "未打开的会话回失败应答",
+  lines[1] === 'never-opened {"id":"9","type":"response","command":"get_state","success":false,"error":"session not opened"}',
+  "未打开的频道回失败应答（帧地址即频道地址，没有 /sessions/ 前缀）",
 );
 expect(code === 0, `退出码 0（实际 ${String(code)}）`);
 expect(stderr.includes("stdin EOF"), "EOF 收尾日志在 stderr");

@@ -1,10 +1,11 @@
 /**
- * 会话展示态折叠（issue_14）：activity 快照的 state 字段是宿主四面
+ * 会话展示态折叠（issue_14）：channel.state 的 state 字段是宿主四面
  * （容器行/页签/composer/跨 sheet 注意力）共用的单一事实源，优先级
- * error > waiting > running > ready 在这里锁死。
+ * error > waiting > running > ready 在这里锁死。通知形状由 channelStateOp
+ * 单一出口构造：键序即线协议键序，只带在场的键。
  */
 import { describe, expect, test } from "bun:test";
-import { foldSessionState, sessionActivity, type SessionLiveState } from "./index";
+import { DEFAULT_SESSION_ID, channelStateOp, foldSessionState, type SessionLiveState } from "./index";
 
 function live(patch: Partial<SessionLiveState> = {}): SessionLiveState {
   return {
@@ -58,14 +59,38 @@ describe("foldSessionState 优先级", () => {
   });
 });
 
-describe("sessionActivity 通知形状", () => {
-  test("state 随快照折叠下发，其余字段平铺原样", () => {
-    const message = sessionActivity("s1", live({ pendingAskCount: 1, running: true, turnRunning: true }));
-    expect(message.op).toBe("activity");
-    expect(message.id).toBe("s1");
-    expect(message.state).toBe("waiting");
-    expect(message.pendingAskCount).toBe(1);
-    expect(message.running).toBe(true);
-    expect(message.lastActiveAt).toBe(1_000_000);
+describe("channelStateOp 通知形状（/host channel.state 的 Pi 侧单一出口）", () => {
+  test("state 随活态折叠；summary / lastActiveAt 是顶层框架字段，live 进 data", () => {
+    const snapshot = live({ pendingAskCount: 1, running: true, turnRunning: true, summary: "后台命令执行中 · 1 个待答提问" });
+    const notice = channelStateOp("s1", foldSessionState(snapshot), {
+      summary: snapshot.summary,
+      lastActiveAt: snapshot.lastActiveAt,
+      data: { live: snapshot },
+    });
+    expect(notice.op).toBe("channel.state");
+    expect(notice.address).toBe("s1");
+    expect(notice.state).toBe("waiting");
+    expect(notice.summary).toBe("后台命令执行中 · 1 个待答提问");
+    expect(notice.lastActiveAt).toBe(1_000_000);
+    expect(notice.data).toEqual({ live: snapshot });
+  });
+
+  test("只带在场的键，键序即线协议键序（op, address, state, summary, lastActiveAt, data）", () => {
+    expect(JSON.stringify(channelStateOp("s1", "loading"))).toBe('{"op":"channel.state","address":"s1","state":"loading"}');
+    expect(JSON.stringify(channelStateOp("s1", "loading", { data: { boot: { phase: "models", elapsedMs: 3, providers: [], models: 0 } } }))).toBe(
+      '{"op":"channel.state","address":"s1","state":"loading","data":{"boot":{"phase":"models","elapsedMs":3,"providers":[],"models":0}}}',
+    );
+    expect(JSON.stringify(channelStateOp("s1", "ready", { lastActiveAt: 1, data: {} }))).toBe(
+      '{"op":"channel.state","address":"s1","state":"ready","lastActiveAt":1}',
+    );
+    // summary 空串算在场（人话由 runtime 拼，空串是调用方的事，构造函数不替它判断）
+    expect(JSON.stringify(channelStateOp("", "error", { summary: "" }))).toBe(
+      '{"op":"channel.state","address":"","state":"error","summary":""}',
+    );
+  });
+
+  test("公共频道：默认会话 id 是 Pi 的概念，住 contracts 而非 @steer/protocol", () => {
+    expect(DEFAULT_SESSION_ID).toBe("default");
+    expect(channelStateOp("", "ready").address).toBe("");
   });
 });

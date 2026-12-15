@@ -87,7 +87,7 @@ const PROVIDER_NAMES = [
 
 /** 绑定 + 快照 + 挂组件 */
 async function mount(): Promise<{ bridge: FakeSessionBridge; page: ReturnType<typeof render> }> {
-  const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+  const bridge = new FakeSessionBridge(SESSION);
   bindBridge(bridge);
   respond(bridge, "get_state", STATE_DATA);
   respond(bridge, "get_entries", { entries: [], leafId: null });
@@ -199,7 +199,7 @@ describe("模型选择器", () => {
   });
 
   test("无模型时触发钮是占位文案", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     bindBridge(bridge);
     respond(bridge, "get_state", { ...STATE_DATA, model: undefined });
     respond(bridge, "get_entries", { entries: [], leafId: null });
@@ -292,7 +292,7 @@ describe("模型选择器", () => {
   });
 
   test("菜单开着时点 effort 触发器一次即切换（关旧开新，非模态）", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     bindBridge(bridge);
     respond(bridge, "get_state", STATE_DATA);
     respond(bridge, "get_entries", { entries: [], leafId: null });

@@ -5,26 +5,36 @@
  * 进 SDK 的（与具体应用无关）：
  * - 行写序列化 + drain 背压 + flush（LineWriter）；
  * - stdin 分帧 + 超限丢弃 + EOF 尾（readStdinLines）；
+ * - 线协议 v3 分帧（@steer/protocol parseFrame）：信封 = 地址 + 空格 + 负载，
+ *   地址即频道地址（不再有 /sessions/ 前缀），无空格整帧 = 公共频道（地址 ""）；
  * - hello 握手编排：host 发控制路由 op:hello → SDK 调应用提供的内容字段 →
  *   拼 {op:"hello", ok:true, ...内容, protocolVersion} 写回（hello 是历史例外，
  *   留在应用控制路由 /process，§5.2）；
+ * - 频道面编排（/host）：channel.open / channel.close → 调应用的 channels 回调，
+ *   resolve → {op, address, ok:true}，抛错 → ok:false + error 原话；
+ *   channelState 给应用一个「报告状态」的调用；
  * - shutdown 编排（幂等：应用清理 → flush → exit）与信号接线
  *   （SIGINT/SIGTERM → 0，uncaughtException → 1）。
  *
- * 留应用侧的：会话路由、控制面 open/close/status/progress/activity 语义、
- * 镜像、活动快照、业务计数——SDK 只认信封与框架 op，应用负载永不解释
- * （盲透传宪法）。非 hello 的控制信纸**原样**交应用回调：invalid JSON 与
- * unknown op 的应答词汇是应用语义，SDK 不代答。
+ * 留应用侧的：频道含义（open/close 对应用意味着什么——建会话？装载清单？）、
+ * 控制面 open/close/status/progress/activity 语义、镜像、活动快照、业务计数——
+ * SDK 只认信封与框架 op，应用负载永不解释（盲透传宪法）。非 hello 的控制
+ * 负载**原样**交应用回调：invalid JSON 与 unknown op 的应答词汇是应用语义，
+ * SDK 不代答；数据面负载同样原样交 onChannelMessage。
  *
- * 指标推送（pushMetric / /host metrics）不在本 SDK 面：宿主 /host 拦截与
- * MetricsBus 随 PR-M1 落地，API 未经消费验证不先发（docs §11.4，评审 th_4RHEHP）。
+ * metrics op 的推送（/host metrics）仍不在本 SDK 面：宿主 /host 拦截与
+ * MetricsBus 随 PR-M1 落地，API 未经消费验证不先发（docs §11.4，评审
+ * th_4RHEHP）——channel.state 走 /host 是频道面，见上。
  */
 
 import {
+  HOST_ROUTE,
   MAX_FRAME_BYTES,
   PROCESS_ROUTE,
   frameLine,
   parseFrame,
+  type ChannelState,
+  type ChannelStateOp,
 } from "@steer/protocol";
 import { LineWriter, type LineWriterOutput } from "./line-writer";
 import { readStdinLines } from "./stdin";
@@ -32,13 +42,38 @@ import { readStdinLines } from "./stdin";
 export { LineWriter, type LineWriterOutput } from "./line-writer";
 export { readStdinLines, type StdinFramerOptions } from "./stdin";
 
+/**
+ * 应用的频道面：/host 的 channel.open / channel.close 落到这里。
+ *
+ * SDK 只管编排应答：回调 resolve → {op, address, ok:true}；抛错 → ok:false +
+ * error（错误原话）；没有提供 channels → ok:false + "channels not supported"。
+ * op 的**含义**归应用（开一个频道 = 建 Pi 会话？装载清单？SDK 不解释），
+ * params 原样转交（缺省为空对象）。回调 resolve 之前写到同一频道上的行
+ * （重放、loading 状态）先于应答出去（同一 stdout 顺序）：宿主收到 ok:true
+ * 时已经看到它们。
+ */
+export interface SidecarChannels {
+  open(address: string, params: Record<string, unknown>): void | Promise<void>;
+  close(address: string, params: Record<string, unknown>): void | Promise<void>;
+}
+
+/** channelState 的可选字段：只带在场的键（data 空对象视为不在场） */
+export interface ChannelStateOptions {
+  /** 一句话人话：宿主终止询问对话框直接用 */
+  summary?: string;
+  /** epoch ms：最近一次活动时刻，宿主 unread / 在不在跑的判定依据 */
+  lastActiveAt?: number;
+  /** 对宿主不透明，原样转交页面 */
+  data?: Record<string, unknown>;
+}
+
 export interface SidecarHostOptions {
   /** 应用标识（缺省日志前缀用；日志走 stderr 是约定不是 op） */
   appId: string;
   /** hello 应答的 protocolVersion 字段（框架字段，SDK 盖戳） */
   protocolVersion: number;
   /**
-   * 应用控制路由，缺省 "/process"。驱动**入站识别**（信封头 === controlRoute
+   * 应用控制路由，缺省 "/process"。驱动**入站识别**（信封地址 === controlRoute
    * 判为控制行）与 hello 应答的出站信封——对齐 C++ SidecarSpec.controlRoute
    * 语义（评审 th_HGYX3K：同名同义，入站不再写死 /process）。
    */
@@ -51,6 +86,8 @@ export interface SidecarHostOptions {
    * 宿主按握手失败 fail-fast（评审 th_48TXF9）。
    */
   hello?: () => Record<string, unknown>;
+  /** 频道面（/host channel.open / channel.close 的应用侧；语义见 SidecarChannels） */
+  channels?: SidecarChannels;
   /** 日志（缺省 console.error 带 [appId] 前缀；应用可注入自己的前缀） */
   log?: (line: string) => void;
   /** 入站字节流（缺省 Bun.stdin.stream()；测试注入假流） */
@@ -68,18 +105,28 @@ export interface SidecarHostOptions {
 export interface SidecarHost {
   /** 启动 stdin 分帧循环 + 信号接线（SIGINT/SIGTERM/uncaughtException） */
   start(): void;
-  /** 入站一行：\r 修剪 + 跳空行 + 分帧 + hello 编排 + 应用回调 */
+  /** 入站一行：\r 修剪 + 跳空行 + 分帧 + hello / 频道编排 + 应用回调 */
   handleLine(line: string): void;
-  /** 应用控制面回调：非 hello 的控制信纸原样交付（SDK 不解释应用词汇） */
-  onAppControl(cb: (letter: string) => void): void;
-  /** 会话行回调：信封上的会话 id + 信纸 */
-  onSessionLine(cb: (sessionId: string, letter: string) => void): void;
-  /** 出站一帧：序列化 + drain 背压；Promise 在本行写完时 resolve */
-  write(route: string, letter: string): Promise<void>;
+  /** 应用控制面回调：非 hello 的控制负载原样交付（SDK 不解释应用词汇） */
+  onAppControl(cb: (payload: string) => void): void;
+  /** 频道数据面回调：信封上的地址（"" = 公共频道）+ 负载，原样交付 */
+  onChannelMessage(cb: (address: string, payload: string) => void): void;
+  /**
+   * 向宿主报告频道状态（/host channel.state）：summary 给宿主的终止询问对话框、
+   * lastActiveAt 给宿主的活动判定、data 对宿主不透明（页面自解）。只带在场的键
+   * （data 空对象视为不在场）。
+   */
+  channelState(address: string, state: ChannelState, opts?: ChannelStateOptions): Promise<void>;
+  /** 向一个地址写一帧：序列化 + drain 背压；Promise 在本行写完时 resolve */
+  write(address: string, payload: string): Promise<void>;
   /** 出站已带信封的行（应用复用器的 emit 接缝：归属由应用保证，SDK 只串行写） */
   writeLine(framedLine: string): void;
   /** 幂等收尾：应用清理 → flush → exit */
   shutdown(code: number): Promise<void>;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
 }
 
 export function createSidecarHost(options: SidecarHostOptions): SidecarHost {
@@ -91,13 +138,14 @@ class SidecarHostImpl implements SidecarHost {
   private readonly controlRoute: string;
   private readonly protocolVersion: number;
   private readonly hello?: () => Record<string, unknown>;
+  private readonly channels?: SidecarChannels;
   private readonly onCleanup?: () => void | Promise<void>;
   private readonly exit: (code: number) => void;
   private readonly maxFrameBytes: number;
   private readonly stdin?: AsyncIterable<Uint8Array>;
   private readonly writer: LineWriter;
-  private appControlCb?: (letter: string) => void;
-  private sessionCb?: (sessionId: string, letter: string) => void;
+  private appControlCb?: (payload: string) => void;
+  private channelCb?: (address: string, payload: string) => void;
   private shuttingDown = false;
 
   constructor(options: SidecarHostOptions) {
@@ -105,6 +153,7 @@ class SidecarHostImpl implements SidecarHost {
     this.controlRoute = options.controlRoute ?? PROCESS_ROUTE;
     this.protocolVersion = options.protocolVersion;
     this.hello = options.hello;
+    this.channels = options.channels;
     this.onCleanup = options.onCleanup;
     this.exit = options.exit ?? ((code) => process.exit(code));
     this.maxFrameBytes = options.maxFrameBytes ?? MAX_FRAME_BYTES;
@@ -140,57 +189,122 @@ class SidecarHostImpl implements SidecarHost {
   handleLine(rawLine: string): void {
     const line = rawLine.replace(/\r$/, "");
     if (line.length === 0) return;
-    // 入站控制路由识别按 controlRoute（对齐 C++ SidecarRuntime::dispatchLine），
-    // 不写死 parseFrame 的 /process 词汇——自定义 controlRoute 握手才配得上对。
-    const sp = line.indexOf(" ");
-    const head = sp < 0 ? line : line.slice(0, sp);
-    if (head === this.controlRoute) {
-      const letter = sp < 0 ? "" : line.slice(sp + 1);
-      // hello 是框架 op（历史例外留在应用控制路由）：SDK 编排应答，内容字段
-      // 由应用提供。其余一律原样交应用——invalid JSON / unknown op 的日志与
-      // 应答词汇归应用（复用器），SDK 不代答、不重复解释。
-      let request: unknown;
-      try {
-        request = JSON.parse(letter);
-      } catch {
-        // 不是合法 JSON：交应用按它的词汇应答
-      }
-      if (typeof request === "object" && request !== null && (request as { op?: unknown }).op === "hello") {
-        // hello 回调抛错不能吞掉应答（评审 th_48TXF9）：宿主握手无超时，
-        // 不应答会永远停在「running 但未 ready」。应答 ok:false 且不带
-        // protocolVersion——宿主按版本不匹配走现成的握手失败路径
-        //（kill + 拉黑 + exited(-1)），fail-fast 且日志落在宿主侧。
-        let content: Record<string, unknown>;
-        try {
-          content = this.hello?.() ?? {};
-        } catch (error) {
-          const message = error instanceof Error ? error.message : String(error);
-          this.log(`hello 内容回调抛错：${message}`);
-          this.writeLine(frameLine(this.controlRoute, JSON.stringify({ op: "hello", ok: false, error: message })));
-          return;
-        }
-        this.writeLine(
-          frameLine(this.controlRoute, JSON.stringify({ op: "hello", ok: true, ...content, protocolVersion: this.protocolVersion })),
-        );
+    // 分帧按 controlRoute（对齐 C++ SidecarRuntime::dispatchLine），不写死
+    // parseFrame 的 /process 词汇——自定义 controlRoute 握手才配得上对。
+    const frame = parseFrame(line, this.controlRoute);
+    switch (frame.kind) {
+      case "control":
+        this.handleControl(frame.payload);
         return;
-      }
-      this.appControlCb?.(letter);
-      return;
+      case "host":
+        // open/close 回调可异步：handleLine 保持同步，应答在回调 settle 后写出；
+        // 兜住 reject 是为了不让未处理拒绝触发 uncaughtException → shutdown(1)
+        void this.handleHost(frame.payload).catch((error) => {
+          this.log(`/host 处理失败：${error instanceof Error ? (error.stack ?? error.message) : String(error)}`);
+        });
+        return;
+      case "data":
+        // 地址原样（空串 = 公共频道也是原样），负载永不解释
+        this.channelCb?.(frame.address, frame.payload);
+        return;
     }
-    const parsed = parseFrame(line);
-    this.sessionCb?.(parsed.sessionId as string, parsed.letter);
   }
 
-  onAppControl(cb: (letter: string) => void): void {
+  /** 控制路由：hello 是框架 op（历史例外留在应用控制路由），SDK 编排应答 */
+  private handleControl(payload: string): void {
+    // hello 的内容字段由应用提供。其余一律原样交应用——invalid JSON / unknown
+    // op 的日志与应答词汇归应用（复用器），SDK 不代答、不重复解释。
+    let request: unknown;
+    try {
+      request = JSON.parse(payload);
+    } catch {
+      // 不是合法 JSON：交应用按它的词汇应答
+    }
+    if (isRecord(request) && request.op === "hello") {
+      // hello 回调抛错不能吞掉应答（评审 th_48TXF9）：宿主握手无超时，
+      // 不应答会永远停在「running 但未 ready」。应答 ok:false 且不带
+      // protocolVersion——宿主按版本不匹配走现成的握手失败路径
+      //（kill + 拉黑 + exited(-1)），fail-fast 且日志落在宿主侧。
+      let content: Record<string, unknown>;
+      try {
+        content = this.hello?.() ?? {};
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        this.log(`hello 内容回调抛错：${message}`);
+        this.writeLine(frameLine(this.controlRoute, JSON.stringify({ op: "hello", ok: false, error: message })));
+        return;
+      }
+      this.writeLine(
+        frameLine(this.controlRoute, JSON.stringify({ op: "hello", ok: true, ...content, protocolVersion: this.protocolVersion })),
+      );
+      return;
+    }
+    this.appControlCb?.(payload);
+  }
+
+  /**
+   * /host 编排：channel.open / channel.close 调应用的 channels 回调并应答
+   * {op, address, ok, error?}；其余（含不是合法 JSON 的行、地址不是字符串）
+   * 应答 ok:false——宿主对 /host 请求等的是应答，沉默会让它挂在「等 sidecar
+   * 确认」上（hello 的教训，评审 th_48TXF9）。unknown op 的应答里 op 原样回显，
+   * 读不出 op 时为 null。
+   */
+  private async handleHost(payload: string): Promise<void> {
+    let request: unknown;
+    try {
+      request = JSON.parse(payload);
+    } catch {
+      // 不是合法 JSON：下面按 unknown op 应答
+    }
+    const record = isRecord(request) ? request : {};
+    const op = typeof record.op === "string" ? record.op : null;
+    if (op !== "channel.open" && op !== "channel.close") {
+      await this.write(HOST_ROUTE, JSON.stringify({ op, ok: false, error: "unknown host op" }));
+      return;
+    }
+    const address = record.address;
+    if (typeof address !== "string") {
+      await this.write(HOST_ROUTE, JSON.stringify({ op, address, ok: false, error: "address must be a string" }));
+      return;
+    }
+    const channels = this.channels;
+    const handler = channels?.[op === "channel.open" ? "open" : "close"];
+    if (!channels || !handler) {
+      await this.write(HOST_ROUTE, JSON.stringify({ op, address, ok: false, error: "channels not supported" }));
+      return;
+    }
+    const params = isRecord(record.params) ? record.params : {};
+    try {
+      // this 绑回 channels 对象：应用用方法语法写字段时 this 不丢
+      await handler.call(channels, address, params);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      this.log(`${op}（${address}）回调抛错：${message}`);
+      await this.write(HOST_ROUTE, JSON.stringify({ op, address, ok: false, error: message }));
+      return;
+    }
+    await this.write(HOST_ROUTE, JSON.stringify({ op, address, ok: true }));
+  }
+
+  onAppControl(cb: (payload: string) => void): void {
     this.appControlCb = cb;
   }
 
-  onSessionLine(cb: (sessionId: string, letter: string) => void): void {
-    this.sessionCb = cb;
+  onChannelMessage(cb: (address: string, payload: string) => void): void {
+    this.channelCb = cb;
   }
 
-  write(route: string, letter: string): Promise<void> {
-    this.writer.write(frameLine(route, letter));
+  async channelState(address: string, state: ChannelState, opts: ChannelStateOptions = {}): Promise<void> {
+    // 键序即线协议键序（op, address, state, summary, lastActiveAt, data）；只带在场的键
+    const notice: ChannelStateOp = { op: "channel.state", address, state };
+    if (opts.summary !== undefined) notice.summary = opts.summary;
+    if (opts.lastActiveAt !== undefined) notice.lastActiveAt = opts.lastActiveAt;
+    if (opts.data !== undefined && Object.keys(opts.data).length > 0) notice.data = opts.data;
+    await this.write(HOST_ROUTE, JSON.stringify(notice));
+  }
+
+  write(address: string, payload: string): Promise<void> {
+    this.writer.write(frameLine(address, payload));
     return this.writer.flush();
   }
 

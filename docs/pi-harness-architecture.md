@@ -10,21 +10,21 @@
 flowchart TB
     subgraph Host["Steer 进程"]
         Shell["QML 外壳：Sidebar、CanvasView、TabGroup、SheetHost"]
-        Bridge["C++ 桥：分帧、按会话路由、进程生命周期"]
+        Bridge["宿主 C++：qink-plugin-shell（进程监管、频道表、按地址路由）+ SheetBridge（主题/标题/通知）"]
         Shell --> Bridge
     end
     subgraph Page["页面：每个 sheet 一个 WebEngineView"]
-        UI["assistant-ui"]
+        UI["React"]
         Store["Store：把 Pi 事件归约成消息"]
         UI --> Store
     end
     subgraph Backend["后端：Bun 单文件，一个进程"]
-        Entry["复用器：路由 + 控制面"]
+        Entry["复用器：频道表 + 状态报告"]
         Pi["每会话一个 Pi runtime +  扩展"]
         Entry --> Pi
     end
-    Store <-->|"QWebChannel，纯 Pi JSON"| Bridge
-    Bridge <-->|"stdin/stdout，路由前缀 + 纯 Pi JSON"| Entry
+    Store <-->|"@steer/plugin-shell 封装的 QWebChannel，纯 Pi JSON"| Bridge
+    Bridge <-->|"stdin/stdout，地址 + 纯 Pi JSON"| Entry
     Pi --> Files["~/.pi 会话文件"]
 ```
 
@@ -83,9 +83,9 @@ Steer.app/
 
 入口要自己写，它是一个**复用器**。Pi 的 `runRpcMode` 把进程的 stdin 与 stdout 绑在一个会话上，一个进程只有一个活动会话；不能直接跑 N 份绑死 stdout 的 `runRpcMode`。新入口：
 
-- 给**每个会话 runtime 一个独立的、绑定 id 的输出口**，复用器据此知道每条出站行是谁寄的，加上路由前缀。命令词汇、应答形状、事件、界面请求照 Pi 的 `rpc-mode.js` 逐条对应。
-- 一条**控制路由 `/process`** 管会话开/关与握手，不混进 Pi 数据面。
-- 会话路由 `/sessions/<id>` 上承载纯 Pi 命令和 `_zu/*` 扩展。
+- 给**每个会话 runtime 一个独立的、绑定地址的输出口**，复用器据此知道每条出站行是谁寄的，加上信封地址。命令词汇、应答形状、事件、界面请求照 Pi 的 `rpc-mode.js` 逐条对应。
+- 开/关频道不自己定义 op：宿主经 `/host` 发 `channel.open` / `channel.close`，`@steer/sidecar-sdk` 编排应答，复用器只提供 `channels.open / close` 两个回调；装载与运行态经 `/host` 的 `channel.state` 报告（`channelState()`）。控制路由 `/process` 只剩握手 `hello`。
+- 数据行 `<address> <负载>` 上承载纯 Pi 命令和 `_zu/*` 扩展：地址就是频道地址（Pi 的会话 id），没有 `/sessions/` 前缀（线协议 v3，Pi 原生对接 qink-plugin-shell 时改；之前是路由前缀 + 控制面 open/close/status/progress/activity 五个 op）。
 
 细节见[线协议](pi-harness-protocol.md) §2 与 §4。ACP SDK 的依赖不再需要。
 

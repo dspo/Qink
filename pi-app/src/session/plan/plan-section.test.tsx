@@ -18,7 +18,7 @@ import { useSignal } from "@preact/signals-react";
 import { join } from "node:path";
 import type { SubagentRun, TodoFile } from "@steer/pi-contracts";
 import { FakeSessionBridge } from "../../bridge/fake";
-import { bindBridge, loadSessionModels, resetStore, sessionReadOnly } from "../../store/sessions";
+import { bindBridge, loadSessionModels, resetStore, views } from "../../store/sessions";
 import { useReactive } from "../../ui/reactive";
 import { mascotState } from "../../ui/mascot";
 import { setLocale } from "../../ui/i18n";
@@ -146,6 +146,12 @@ async function bind(bridge: FakeSessionBridge, opts: BindOpts = {}): Promise<voi
   await act(async () => { await tick(); });
 }
 
+/** 把视图的 readOnly 翻转（快照 get_state 的事实落视图后的效果；sessionReadOnly 是它的派生） */
+function setReadOnly(value: boolean): void {
+  const view = views.value[SESSION]!;
+  views.value = { ...views.value, [SESSION]: { ...view, readOnly: value } };
+}
+
 /** 开合受控的挂载壳（模拟 dock 风琴消费）：摘要点击真的开合；openSheet 递记录器 */
 function Harness(props: { initialOpen?: boolean; opened?: string[][] }) {
   useReactive();
@@ -163,7 +169,7 @@ function Harness(props: { initialOpen?: boolean; opened?: string[][] }) {
 /** 多 Agent 态展开挂载（默认名册 + 主计划），openSheet 递记录器 */
 async function mountOpenGroups(runs: SubagentRun[] = RUNS, plan: TodoFile = PLAN) {
   const opened: string[][] = [];
-  const bridge = new FakeSessionBridge(SESSION, "/tmp");
+  const bridge = new FakeSessionBridge(SESSION);
   await bind(bridge, { plan, runs });
   render(<Harness initialOpen opened={opened} />);
   return { bridge, opened };
@@ -175,51 +181,51 @@ afterEach(() => { cleanup(); setLocale("zh-CN"); reducedMotion.value = false; je
 describe("出场谓词（可操作会话节头常驻）", () => {
   test("常驻：无论清单空不空、投影到没到，出场都真；条目与名册不再决定节头生死", async () => {
     // 两清单全空且收起 → 节头仍在（派发/追加待办的唯一常驻入口不缺席）
-    const b3 = new FakeSessionBridge(SESSION, "/tmp");
+    const b3 = new FakeSessionBridge(SESSION);
     await bind(b3, { plan: EMPTY_PLAN, runs: [] });
     expect(agentPlanSectionVisible(SESSION, false)).toBe(true);
     cleanup(); resetStore();
     // 投影未到（enabled unknown / 名册缺席）→ 节头仍在，等投影落地补内容
-    const b4 = new FakeSessionBridge(SESSION, "/tmp");
+    const b4 = new FakeSessionBridge(SESSION);
     bindBridge(b4);
     respond(b4, "get_state", STATE_DATA); respond(b4, "get_entries", { entries: [], leafId: null });
     await act(async () => { await tick(); });
     expect(agentPlanSectionVisible(SESSION, false)).toBe(true);
     cleanup(); resetStore();
     // 仅 plan 有条目（无名册）
-    const b1 = new FakeSessionBridge(SESSION, "/tmp");
+    const b1 = new FakeSessionBridge(SESSION);
     await bind(b1, { plan: PLAN, runs: [] });
     expect(agentPlanSectionVisible(SESSION, false)).toBe(true);
     cleanup(); resetStore();
     // 仅 runs 非空（plan 空）
-    const b2 = new FakeSessionBridge(SESSION, "/tmp");
+    const b2 = new FakeSessionBridge(SESSION);
     await bind(b2, { plan: EMPTY_PLAN, runs: RUNS });
     expect(agentPlanSectionVisible(SESSION, false)).toBe(true);
   });
 
   test("只读镜像维持现状：投影缺席不画；旧谓词（条目 ∨ runs ∨ open）兜底", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp");
+    const bridge = new FakeSessionBridge(SESSION);
     await bind(bridge, { plan: EMPTY_PLAN, runs: [] });
-    act(() => { sessionReadOnly.value = true; });
+    act(() => { setReadOnly(true); });
     // 镜像没有这些面（投影天然缺席）——收起不画
     expect(agentPlanSectionVisible(SESSION, false)).toBe(false);
     expect(agentPlanSectionVisible(SESSION, true)).toBe(true); // open 计入（旧谓词原文）
     // 回到可操作：同一状态重新可见
-    act(() => { sessionReadOnly.value = false; });
+    act(() => { setReadOnly(false); });
     expect(agentPlanSectionVisible(SESSION, false)).toBe(true);
     cleanup(); resetStore();
     // 有条目/有 runs 的镜像页（历史遗留投影）照旧画
-    const b2 = new FakeSessionBridge(SESSION, "/tmp");
+    const b2 = new FakeSessionBridge(SESSION);
     await bind(b2, { plan: PLAN, runs: RUNS });
-    act(() => { sessionReadOnly.value = true; });
+    act(() => { setReadOnly(true); });
     expect(agentPlanSectionVisible(SESSION, false)).toBe(true);
-    act(() => { sessionReadOnly.value = false; });
+    act(() => { setReadOnly(false); });
   });
 });
 
 describe("空态常驻（无待办也无子代理）", () => {
   test("节头常驻且可用：收起态有「+」与纸飞机、没有 0/0 假计数；收合不再退场", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp");
+    const bridge = new FakeSessionBridge(SESSION);
     await bind(bridge, { plan: EMPTY_PLAN, runs: [] });
     const page = render(<Harness />);
     // 常驻节头：收起态也在，两个写入口都在节头上
@@ -243,7 +249,7 @@ describe("空态常驻（无待办也无子代理）", () => {
   });
 
   test("空态「+」真的可用：收着先展开节、从零 add 落盘、条目上平铺", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp");
+    const bridge = new FakeSessionBridge(SESSION);
     await bind(bridge, { plan: EMPTY_PLAN, runs: [] });
     const page = render(<Harness />);
     act(() => fireEvent.click(node("plan-add-toggle")!));
@@ -263,7 +269,7 @@ describe("空态常驻（无待办也无子代理）", () => {
   });
 
   test("投影未到：节头先画（纸飞机可用），「+」等 list 应答才画", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp");
+    const bridge = new FakeSessionBridge(SESSION);
     bindBridge(bridge);
     respond(bridge, "get_state", STATE_DATA); respond(bridge, "get_entries", { entries: [], leafId: null });
     await act(async () => { await tick(); });
@@ -285,7 +291,7 @@ describe("空态常驻（无待办也无子代理）", () => {
   });
 
   test("todos 扩展被关（enabled false）：通道仍在，「+」照常可加；有项时 faint 徽标", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp");
+    const bridge = new FakeSessionBridge(SESSION);
     await bind(bridge, { plan: EMPTY_PLAN, enabled: false, runs: [] });
     render(<Harness />);
     // 入口诚实：通道活着（`_zu/todos/*` 与扩展无关），「+」照画、点了真的能加
@@ -304,7 +310,7 @@ describe("折叠摘要 ticker", () => {
   /** 多 working 挂载（主 PLAN in_progress + 两 running sub），fake timers 驱动帧 */
   async function mountTicker(runs: SubagentRun[] = [RUN_A1, RUN_A2], plan: TodoFile = PLAN) {
     jest.useFakeTimers();
-    const bridge = new FakeSessionBridge(SESSION, "/tmp");
+    const bridge = new FakeSessionBridge(SESSION);
     bindBridge(bridge);
     respond(bridge, "get_state", STATE_DATA); respond(bridge, "get_entries", { entries: [], leafId: null });
     await act(async () => { await flush(); });
@@ -423,7 +429,7 @@ describe("折叠摘要 ticker", () => {
     expect(colTransform()).toBe(before); // 单帧不推进
     cleanup(); jest.useRealTimers(); resetStore();
     // 无 working：主全 done + 无 running sub → 静态摘要 + 绿点
-    const b2 = new FakeSessionBridge(SESSION, "/tmp");
+    const b2 = new FakeSessionBridge(SESSION);
     await bind(b2, { plan: PLAN_ALL_DONE, runs: [RUNS[2]!] });
     const p2 = render(<Harness />);
     expect(p2.queryByTestId("agent-plan-done")).not.toBeNull();
@@ -462,7 +468,7 @@ describe("折叠摘要 ticker", () => {
   });
 
   test("单 Agent 态（无子 agent）标题保留旧聚合 n/m，两 chip 不渲染", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp");
+    const bridge = new FakeSessionBridge(SESSION);
     await bind(bridge, { plan: PLAN, runs: [] });
     render(<Harness initialOpen />);
     expect(node("agent-plan-agg")!.textContent).toContain("1/4");
@@ -474,7 +480,7 @@ describe("折叠摘要 ticker", () => {
 describe("展开体分组与组级开合", () => {
   async function mountOpen(runs: SubagentRun[] = RUNS, plan: TodoFile = PLAN) {
     const opened: string[][] = [];
-    const bridge = new FakeSessionBridge(SESSION, "/tmp");
+    const bridge = new FakeSessionBridge(SESSION);
     await bind(bridge, { plan, runs });
     const page = render(<Harness initialOpen opened={opened} />);
     return { bridge, opened, page };
@@ -500,7 +506,7 @@ describe("展开体分组与组级开合", () => {
   });
 
   test("默认开合按该组首次出现时的状态定下：running 落定后不收合用户正看着的计划", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp");
+    const bridge = new FakeSessionBridge(SESSION);
     await bind(bridge, { plan: PLAN, runs: [RUN_A1] });
     render(<Harness initialOpen />);
     expect(node("subplan-item-run-a1-s-2")).not.toBeNull(); // 在飞：默认开
@@ -586,7 +592,7 @@ describe("展开体分组与组级开合", () => {
 
 describe("头行状态文字 + 狐獴状态映射", () => {
   test("状态文字六态可见（不只靠颜色/狐獴表情）：textContent 与 aria-label 同文，data-status 标状态，不挂 title", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp");
+    const bridge = new FakeSessionBridge(SESSION);
     await bind(bridge);
     render(<Harness initialOpen />);
     const labels: Record<string, [string, string]> = {
@@ -616,14 +622,14 @@ describe("头行状态文字 + 狐獴状态映射", () => {
   });
 
   test("主 Agent 同映射：在飞 thinking、全完成 happy（多 Agent 态才有主组头）；状态文字是主 Agent 的三态", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp");
+    const bridge = new FakeSessionBridge(SESSION);
     await bind(bridge, { plan: PLAN, runs: [RUN_A1] });
     render(<Harness initialOpen />);
     // 主组头狐獴存在（状态映射由 mascotState 单测覆盖，这里验主组也画狐獴）
     expect(node("agent-head-main")!.querySelector("svg")).not.toBeNull();
     expect(node("agent-chip-main")!.textContent).toBe("运行中");
     cleanup(); resetStore();
-    const b2 = new FakeSessionBridge(SESSION, "/tmp");
+    const b2 = new FakeSessionBridge(SESSION);
     await bind(b2, { plan: PLAN_ALL_DONE, runs: [RUNS[2]!] });
     render(<Harness initialOpen />);
     expect(node("agent-head-main")!.querySelector("svg")).not.toBeNull();
@@ -632,7 +638,7 @@ describe("头行状态文字 + 狐獴状态映射", () => {
   });
 
   test("主 Agent 空闲不借用名册的「排队中」", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp");
+    const bridge = new FakeSessionBridge(SESSION);
     // 有待办、无进行项、不在流式 → idle
     const idle: TodoFile = { v: 1, todos: [{ id: "t-9", title: "待办", status: "pending", origin: "agent" }], groups: [] };
     await bind(bridge, { plan: idle, runs: [RUNS[2]!] });
@@ -644,7 +650,7 @@ describe("头行状态文字 + 狐獴状态映射", () => {
 describe("↗ 镜像入口与三分交互", () => {
   async function mountOpen(runs: SubagentRun[] = RUNS) {
     const opened: string[][] = [];
-    const bridge = new FakeSessionBridge(SESSION, "/tmp");
+    const bridge = new FakeSessionBridge(SESSION);
     await bind(bridge, { runs });
     render(<Harness initialOpen opened={opened} />);
     return { bridge, opened };
@@ -739,7 +745,7 @@ describe("↗ 镜像入口与三分交互", () => {
 
 describe("sub 组只读 + 无 plan 降级", () => {
   test("sub plan 投影勾选不可点（防跨会话误写）：无 role=button、点击不发 write", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp");
+    const bridge = new FakeSessionBridge(SESSION);
     await bind(bridge);
     render(<Harness initialOpen />);
     const tog = node("subplan-toggle-run-r-s-2")!; // run-r 在飞：组默认开着
@@ -757,7 +763,7 @@ describe("sub 组只读 + 无 plan 降级", () => {
   });
 
   test("无 plan 投影：不画计划体，任务摘录与时长都在头行（running 带活时长，settled 安静）", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp");
+    const bridge = new FakeSessionBridge(SESSION);
     await bind(bridge);
     render(<Harness initialOpen />);
     expect(node("agent-head-run-q")!.textContent).toContain("排队中");
@@ -769,7 +775,7 @@ describe("sub 组只读 + 无 plan 降级", () => {
   });
 
   test("终态 run 带 plan 投影：settled 组展开显示终态进度 3/3", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp");
+    const bridge = new FakeSessionBridge(SESSION);
     await bind(bridge);
     render(<Harness initialOpen />);
     expect(node("agent-prog-run-s")!.textContent).toBe("3/3");
@@ -781,7 +787,7 @@ describe("sub 组只读 + 无 plan 降级", () => {
 
 describe("主 plan 编辑能力守恒（原 PlanPanel 内迁）", () => {
   async function mountOpen(plan: TodoFile = PLAN) {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp");
+    const bridge = new FakeSessionBridge(SESSION);
     await bind(bridge, { plan, runs: [] });
     render(<Harness initialOpen />);
     return bridge;
@@ -887,12 +893,12 @@ describe("主 plan 编辑能力守恒（原 PlanPanel 内迁）", () => {
   });
 
   test("enabled false 给 faint 提示；全 done 折叠摘要常驻绿勾 + 全部完成 n/n", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp");
+    const bridge = new FakeSessionBridge(SESSION);
     await bind(bridge, { plan: PLAN, enabled: false, runs: [] });
     const page = render(<Harness />);
     expect(page.queryByTestId("plan-banner-disabled")!.textContent).toContain("已关");
     cleanup(); resetStore();
-    const b2 = new FakeSessionBridge(SESSION, "/tmp");
+    const b2 = new FakeSessionBridge(SESSION);
     await bind(b2, { plan: PLAN_ALL_DONE, runs: [] });
     const p2 = render(<Harness />);
     expect(p2.queryByTestId("agent-plan-done")).not.toBeNull();
@@ -910,7 +916,7 @@ describe("主 plan 编辑能力守恒（原 PlanPanel 内迁）", () => {
 
 describe("委派面板（节头纸飞机展开；没有常驻表单）", () => {
   test("纸飞机展开/收起面板；节收着时先展开节；点它不冒泡到摘要行", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp");
+    const bridge = new FakeSessionBridge(SESSION);
     await bind(bridge);
     const page = render(<Harness />);
     expect(node("subagent-dispatch")).toBeNull();
@@ -927,7 +933,7 @@ describe("委派面板（节头纸飞机展开；没有常驻表单）", () => {
   });
 
   test("面板紧挨节头：画在名册之前（列表长时不必滚到节底）；Esc 收起面板、草稿留着", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp");
+    const bridge = new FakeSessionBridge(SESSION);
     await bind(bridge);
     render(<Harness initialOpen />);
     act(() => fireEvent.click(node("agent-dispatch-toggle")!));
@@ -944,7 +950,7 @@ describe("委派面板（节头纸飞机展开；没有常驻表单）", () => {
   });
 
   test("agent/task 原样上桥（trim），成功后面板收起；空白不发；普通 Enter 换行", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp");
+    const bridge = new FakeSessionBridge(SESSION);
     await bind(bridge);
     render(<Harness initialOpen />);
     expect(node("subagent-dispatch-agent")).toBeNull(); // 面板没开：什么都不画
@@ -974,7 +980,7 @@ describe("委派面板（节头纸飞机展开；没有常驻表单）", () => {
   });
 
   test("模型 / 档位选了就随派发上桥，「默认」不带键；档位选项随所选模型", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp");
+    const bridge = new FakeSessionBridge(SESSION);
     await bind(bridge);
     render(<Harness initialOpen />);
     act(() => fireEvent.click(node("agent-dispatch-toggle")!));
@@ -988,7 +994,7 @@ describe("委派面板（节头纸飞机展开；没有常驻表单）", () => {
   });
 
   test("模型 / 档位选择器与 composer 同一套浮层交互：真点开菜单选条目，换不支持档位的模型档位复位「默认」", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp");
+    const bridge = new FakeSessionBridge(SESSION);
     await bind(bridge);
     // levels 投影：claude-x 只支持 low/medium/high，acme/mini 只支持 off
     await act(async () => {
@@ -1064,7 +1070,7 @@ describe("委派面板（节头纸飞机展开；没有常驻表单）", () => {
   });
 
   test("档位草稿与所选模型脱节时不上桥：模型不支持的档位不带键（支持的照常带）", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp");
+    const bridge = new FakeSessionBridge(SESSION);
     await bind(bridge);
     // levels 投影：claude-x 只支持 low/medium/high
     await act(async () => { respond(bridge, "_zu/loadout/get", loadoutData()); await tick(); });
@@ -1090,7 +1096,7 @@ describe("委派面板（节头纸飞机展开；没有常驻表单）", () => {
   });
 
   test("有 loadout 投影：代理是下拉（可委派的代理名单），模型按 provider 分组", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp");
+    const bridge = new FakeSessionBridge(SESSION);
     await bind(bridge);
     await act(async () => { respond(bridge, "_zu/loadout/get", loadoutData()); await tick(); });
     render(<Harness initialOpen />);
@@ -1106,7 +1112,7 @@ describe("委派面板（节头纸飞机展开；没有常驻表单）", () => {
   });
 
   test("派发失败原因安静一行（面板不收，草稿还在）；名册动作失败与主 plan 写失败各行其道", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp");
+    const bridge = new FakeSessionBridge(SESSION);
     await bind(bridge, { runs: [] });
     render(<Harness initialOpen />);
     act(() => fireEvent.click(node("agent-dispatch-toggle")!));
@@ -1134,7 +1140,7 @@ describe("委派面板（节头纸飞机展开；没有常驻表单）", () => {
 
 describe("每个 agent 头行的「+」：往谁的计划里追加", () => {
   test("多 Agent 态：主组与在飞 sub 的头行有「+」，落定的没有；平铺形态的「+」在节头", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp");
+    const bridge = new FakeSessionBridge(SESSION);
     await bind(bridge, { plan: PLAN, runs: RUNS });
     render(<Harness initialOpen />);
     expect(node("agent-add-main")).not.toBeNull();
@@ -1145,7 +1151,7 @@ describe("每个 agent 头行的「+」：往谁的计划里追加", () => {
     expect(node("agent-add-main")!.getAttribute("title")).toContain("添加计划项");
     expect(node("plan-add-toggle")).toBeNull(); // 节头不再放主计划的「+」
     cleanup(); resetStore();
-    const b2 = new FakeSessionBridge(SESSION, "/tmp");
+    const b2 = new FakeSessionBridge(SESSION);
     await bind(b2, { plan: PLAN, runs: [] });
     render(<Harness initialOpen />);
     expect(node("agent-add-main")).toBeNull();
@@ -1199,7 +1205,7 @@ describe("每个 agent 头行的「+」：往谁的计划里追加", () => {
     act(() => fireEvent.click(node("subplan-add-run-r")!));
     expect(lastWrite(bridge)).toMatchObject({ runId: "run-r", execution: "exec-r", op: { kind: "add", title: "给 scout 追加的一条", origin: "user" } });
     cleanup(); resetStore();
-    const b2 = new FakeSessionBridge(SESSION, "/tmp");
+    const b2 = new FakeSessionBridge(SESSION);
     await bind(b2, { plan: PLAN, runs: [RUNS[1]!] });
     render(<Harness initialOpen />);
     act(() => fireEvent.click(node("agent-add-main")!));
@@ -1211,7 +1217,7 @@ describe("每个 agent 头行的「+」：往谁的计划里追加", () => {
   });
 
   test("往落定的 run 写会被后端拒：原因落名册的安静失败行，编辑器与草稿留着", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp");
+    const bridge = new FakeSessionBridge(SESSION);
     // 用一条「看着在飞、实则后端已落定」的行模拟竞态
     await bind(bridge, { plan: PLAN, runs: [RUNS[1]!] });
     render(<Harness initialOpen />);
@@ -1226,7 +1232,7 @@ describe("每个 agent 头行的「+」：往谁的计划里追加", () => {
 });
 describe("双形态 + 树形挂接 + agent 身份色 + 呼吸", () => {
   test("仅主 Agent 退化为 Plan todos：无组头平铺直达，无缩进引导容器", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp");
+    const bridge = new FakeSessionBridge(SESSION);
     await bind(bridge, { plan: PLAN, runs: [] });
     render(<Harness initialOpen />);
     expect(node("agent-group-main")).toBeNull();
@@ -1237,7 +1243,7 @@ describe("双形态 + 树形挂接 + agent 身份色 + 呼吸", () => {
   });
 
   test("有子 agent 升级为 agents-plan_todos：主恒首、主组默认开；todos 挂在 agent 的专属色竖线上", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp");
+    const bridge = new FakeSessionBridge(SESSION);
     await bind(bridge, { plan: PLAN, runs: [RUN_A1] });
     render(<Harness initialOpen />);
     const groups = Array.from(document.body.querySelectorAll("[data-testid^=agent-group-]")).map(
@@ -1268,7 +1274,7 @@ describe("双形态 + 树形挂接 + agent 身份色 + 呼吸", () => {
   });
 
   test("分隔线只在组与组之间：组根没有底边线，线由容器的 divide-y 画", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp");
+    const bridge = new FakeSessionBridge(SESSION);
     await bind(bridge, { plan: PLAN, runs: [RUN_A1] });
     render(<Harness initialOpen />);
     expect(node("agent-groups")!.className).toContain("divide-y");
@@ -1283,7 +1289,7 @@ describe("双形态 + 树形挂接 + agent 身份色 + 呼吸", () => {
   });
 
   test("agent 身份色：主 0、子按 startedAt 升序；组头挂 --agent-h/--agent-s 变量", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp");
+    const bridge = new FakeSessionBridge(SESSION);
     await bind(bridge, { plan: EMPTY_PLAN, runs: [RUN_A1, RUN_A2] });
     render(<Harness initialOpen />);
     const styleOf = (id: string) => (node(`agent-group-${id}`) as HTMLElement).getAttribute("style") ?? "";
@@ -1297,7 +1303,7 @@ describe("双形态 + 树形挂接 + agent 身份色 + 呼吸", () => {
   });
 
   test("狐獴着身份色走 CSS：stroke 恒 currentColor，tint 落 style.color（展示属性吃不了 var()）", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp");
+    const bridge = new FakeSessionBridge(SESSION);
     await bind(bridge, { plan: EMPTY_PLAN, runs: [RUN_A1] });
     render(<Harness initialOpen />);
     const svg = node("agent-head-main")!.querySelector("svg")!;
@@ -1310,21 +1316,21 @@ describe("双形态 + 树形挂接 + agent 身份色 + 呼吸", () => {
   });
 
   test("running 狐獴呼吸动画：running 挂 breathe（globals.css 自声明的 keyframes）、settled 不挂；reduceMotion 关停", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp");
+    const bridge = new FakeSessionBridge(SESSION);
     await bind(bridge, { plan: EMPTY_PLAN, runs: [RUN_A1, RUNS[2]!] });
     render(<Harness initialOpen />);
     expect((node("agent-pulse-run-a1") as HTMLElement).style.animation).toBe("breathe 1600ms ease-in-out infinite");
     expect((node("agent-pulse-run-s") as HTMLElement).style.animation).toBe("");
     cleanup(); resetStore();
     reducedMotion.value = true;
-    const b2 = new FakeSessionBridge(SESSION, "/tmp");
+    const b2 = new FakeSessionBridge(SESSION);
     await bind(b2, { plan: EMPTY_PLAN, runs: [RUN_A1] });
     render(<Harness initialOpen />);
     expect((node("agent-pulse-run-a1") as HTMLElement).style.animation).toBe("");
   });
 
   test("todo 三态图标守恒：done 绿底白勾 / in_progress 蓝点 / pending 空心", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp");
+    const bridge = new FakeSessionBridge(SESSION);
     await bind(bridge, { plan: PLAN, runs: [] });
     render(<Harness initialOpen />);
     // t-1 done：aria-checked=true 且有白勾 svg

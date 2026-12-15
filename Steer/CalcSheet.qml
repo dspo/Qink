@@ -34,7 +34,7 @@ Item {
     // 最近一条结果（自检读）；发出但未得到应答时不更新
     property string lastResult: ""
     // 失败说明（spawn 拒绝 / startFailed 的 reason / 非 0 退出）；空 = 无失败。
-    // 可写：握手成功即清（PiSessionSheet.transportFailed 同款「open ok 是唯一
+    // 可写：握手成功即清（WebAppSheet.transportFailed 同款「opened 是唯一
     // 可靠恢复信号」）
     property string lastError: ""
     // 在途行索引（FIFO：sidecar 一行算式换一行结果，应答按序回填）。整体换新

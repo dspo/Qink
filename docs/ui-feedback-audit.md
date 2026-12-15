@@ -154,10 +154,10 @@ A=active/pressed 响应；「修复」列为本 PR 处置。
 | Omnibox | Steer/Omnibox.qml | 纯输入面 | 不适用 |
 | SheetHandle | Steer/SheetHandle.qml | QtObject 元数据句柄，非交互面 | 不适用 |
 | RestoreGateSheet/AboutContent | Steer/*.qml | 复用 ActionButton | 随共享件 |
-| CodespaceSheet/PiSessionSheet/TerminalSheet/PlaceholderSheet | Steer/*.qml | 无独立 MouseArea，复用共享控件 | 随共享件 |
+| WebAppSheet/TerminalSheet/PlaceholderSheet | Steer/*.qml | 无独立 MouseArea，复用共享控件（CodespaceSheet/PiSessionSheet 已并入 WebAppSheet） | 随共享件 |
 | SheetsIcon/CountBadge/Glyph/ContentCard/PixelGrid/PixelSpinner/Spinner | Steer/*.qml | 展示件 | 不适用 |
 | CanvasDragOverlay | Steer/CanvasDragOverlay.qml | 拖拽幽灵展示 | 不适用 |
-| ShellStore/SheetHost/SheetRegistry/SheetLifecycle/ContainerDrain/BrowserProfile/BrowserUa/CodespaceProfile/PiSessionProfile/Theme | Steer/*.qml | 逻辑/组合/配置面 | 不适用 |
+| ShellStore/SheetHost/SheetRegistry/SheetLifecycle/ContainerDrain/BrowserProfile/BrowserUa/WebAppProfile/Theme | Steer/*.qml | 逻辑/组合/配置面 | 不适用 |
 
 ### 3.2 病症面（本 PR 修复）
 

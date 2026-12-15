@@ -59,7 +59,7 @@ import {
   SUBAGENTS_CLOSING_TEXT,
   SUBAGENTS_OUTPUT,
   SUBAGENTS_RUN_RUNNING,
-  SUBSESSION_ADDRESS_PREFIX,
+  mirrorAddress,
   SUBAGENTS_RUN_SETTLED,
   SUBAGENTS_TASK_RUNNING,
   SUBAGENTS_TASK_SETTLED,
@@ -122,26 +122,40 @@ import { SCENARIO_GROUPS, scenarioPrefix } from "../pi-app/src/dev/gallery/share
 
 const SCRIPT_PATH = fileURLToPath(new URL("./scripted-pi-harness.mjs", import.meta.url));
 
-/** 按第一个空格切一行（与 contracts/src/frame.ts 的分帧一致） */
+/** 按第一个空格切一行（与 contracts/src/frame.ts 的 parseFrame 一致）：v3 地址即频道地址，无空格整帧地址为 ""（公共频道） */
 function splitFrame(line) {
   const spaceIndex = line.indexOf(" ");
-  if (spaceIndex === -1) return { route: line, letter: "" };
-  return { route: line.slice(0, spaceIndex), letter: line.slice(spaceIndex + 1) };
+  if (spaceIndex === -1) return { address: "", letter: line };
+  return { address: line.slice(0, spaceIndex), letter: line.slice(spaceIndex + 1) };
 }
 
-/** 被测后端的子进程包装：逐行解析「路由 + JSON」，供游标式断言 */
+/** 被测后端的子进程包装：逐行解析「地址 + JSON」（v3：地址即频道地址），供游标式断言 */
 class Harness {
   constructor(env = {}) {
     this.proc = spawn("node", [SCRIPT_PATH], {
       env: { ...process.env, STEER_SCRIPT_DELAY_MS: "2", ...env },
       stdio: ["pipe", "pipe", "pipe"],
     });
-    /** 全部已到的帧：{ route, payload } */
+    /** 全部已到的帧：{ address, payload }；address 是 /process、/host 或会话 id */
     this.frames = [];
     /** 消费游标：next() 从这里向后找 */
     this.cursor = 0;
     this.stdoutBuf = "";
     this.waiters = [];
+    /** stderr 的日志行（[scripted-pi-harness] 前缀已去）：open/close 的计数日志在这里断言；
+     * 只收集不消费会让管道缓冲填满后卡住子进程 */
+    this.stderrLines = [];
+    this.stderrBuf = "";
+    this.proc.stderr.setEncoding("utf8");
+    this.proc.stderr.on("data", (chunk) => {
+      this.stderrBuf += chunk;
+      let newlineIndex;
+      while ((newlineIndex = this.stderrBuf.indexOf("\n")) >= 0) {
+        const line = this.stderrBuf.slice(0, newlineIndex);
+        this.stderrBuf = this.stderrBuf.slice(newlineIndex + 1);
+        if (line.length > 0) this.stderrLines.push(line.replace(/^\[scripted-pi-harness\] /, ""));
+      }
+    });
     this.proc.stdout.setEncoding("utf8");
     this.proc.stdout.on("data", (chunk) => {
       this.stdoutBuf += chunk;
@@ -150,14 +164,14 @@ class Harness {
         const line = this.stdoutBuf.slice(0, newlineIndex);
         this.stdoutBuf = this.stdoutBuf.slice(newlineIndex + 1);
         if (line.length === 0) continue;
-        const { route, letter } = splitFrame(line);
+        const { address, letter } = splitFrame(line);
         let payload;
         try {
           payload = JSON.parse(letter);
         } catch {
           throw new Error(`非合法 JSON 的信纸：${letter.slice(0, 200)}`);
         }
-        this.#push({ route, payload });
+        this.#push({ address, payload });
       }
     });
     this.exited = new Promise((resolve) => this.proc.on("exit", (code) => resolve(code)));
@@ -177,18 +191,23 @@ class Harness {
     }
   }
 
-  send(route, payload) {
-    this.proc.stdin.write(`${route} ${JSON.stringify(payload)}\n`);
+  send(address, payload) {
+    this.proc.stdin.write(`${address} ${JSON.stringify(payload)}\n`);
   }
 
-  /** 发一条控制行 */
+  /** 发一条控制行（/process：v3 只剩 hello） */
   control(payload) {
     this.send("/process", payload);
   }
 
-  /** 发一条会话信纸 */
+  /** 发一条宿主行（/host：channel.open / channel.close） */
+  host(payload) {
+    this.send("/host", payload);
+  }
+
+  /** 发一条会话信纸（地址就是会话 id，没有 /sessions/ 前缀） */
   letter(sessionId, payload) {
-    this.send(`/sessions/${sessionId}`, payload);
+    this.send(sessionId, payload);
   }
 
   /** 等下一条匹配的帧（从游标向后；已有帧立即返回） */
@@ -250,16 +269,16 @@ class Harness {
   }
 }
 
-/** 会话路由的帧过滤器 */
+/** 会话频道的帧过滤器（只看数据面：/host 上的 channel.state 不算） */
 function onSession(sessionId) {
-  return (f) => f.route === `/sessions/${sessionId}`;
+  return (f) => f.address === sessionId;
 }
 
-/** 打开一个会话并等 open 应答 */
+/** 打开一个会话（/host channel.open，cwd 走 params）并等 channel.open 应答 */
 async function openSession(harness, id, cwd = "/tmp") {
-  harness.control({ op: "open", id, cwd });
+  harness.host({ op: "channel.open", address: id, params: { cwd } });
   const reply = await harness.next(
-    (f) => f.route === "/process" && f.payload.op === "open" && f.payload.id === id,
+    (f) => f.address === "/host" && f.payload.op === "channel.open" && f.payload.address === id,
     `open ${id} 的应答`,
   );
   return reply.payload;
@@ -283,84 +302,151 @@ afterEach(async () => {
 });
 
 describe("scripted-pi-harness", () => {
-  test("hello / open / close 的应答形状", async () => {
+  test("hello / channel.open / channel.close 的应答形状", async () => {
     const harness = startHarness();
     harness.control({ op: "hello" });
-    const hello = await harness.next((f) => f.route === "/process" && f.payload.op === "hello", "hello 应答");
-    expect(hello.payload).toEqual({ op: "hello", ok: true, piVersion: "scripted", protocolVersion: 2 });
+    const hello = await harness.next((f) => f.address === "/process" && f.payload.op === "hello", "hello 应答");
+    expect(hello.payload).toEqual({ op: "hello", ok: true, piVersion: "scripted", protocolVersion: 3 });
 
-    // open 应答前有两阶段装载进度（与真实 harness 同序）
-    harness.control({ op: "open", id: "s1", cwd: "/work/proj" });
-    const models = await harness.next((f) => f.route === "/process" && f.payload.op === "progress" && f.payload.phase === "models", "models 进度");
-    expect(models.payload).toMatchObject({ op: "progress", id: "s1", phase: "models", providers: ["scripted"], models: 3 });
-    const resources = await harness.next((f) => f.route === "/process" && f.payload.op === "progress" && f.payload.phase === "resources", "resources 进度");
-    expect(resources.payload).toMatchObject({
-      op: "progress",
-      id: "s1",
-      phase: "resources",
-      contextFiles: ["/work/proj/AGENTS.md"],
-      // bulk-fill-* 是撑高横幅的填充（SC19 死带回归前提），断言面只锁 alpha/beta 在场
-      skills: expect.arrayContaining(["alpha", "beta"]),
-      extensions: ["scripted-echo"],
-      trusted: true,
+    // channel.open 应答前有两阶段装载通知（与真实 harness 同序）：state "loading" +
+    // data.boot，旧 progress 的字段原样搬进 data.boot
+    harness.host({ op: "channel.open", address: "s1", params: { cwd: "/work/proj" } });
+    const models = await harness.next((f) => f.address === "/host" && f.payload.op === "channel.state" && f.payload.data?.boot?.phase === "models", "models 装载通知");
+    expect(models.payload).toEqual({
+      op: "channel.state",
+      address: "s1",
+      state: "loading",
+      data: { boot: { phase: "models", elapsedMs: 1, providers: ["scripted"], models: 3 } },
     });
-    const openReply = await harness.next((f) => f.route === "/process" && f.payload.op === "open" && f.payload.id === "s1", "open 应答");
-    expect(openReply.payload).toEqual({ op: "open", id: "s1", ok: true });
+    const resources = await harness.next((f) => f.address === "/host" && f.payload.op === "channel.state" && f.payload.data?.boot?.phase === "resources", "resources 装载通知");
+    expect(resources.payload).toMatchObject({
+      op: "channel.state",
+      address: "s1",
+      state: "loading",
+      data: {
+        boot: {
+          phase: "resources",
+          elapsedMs: 2,
+          contextFiles: ["/work/proj/AGENTS.md"],
+          // bulk-fill-* 是撑高横幅的填充（SC19 死带回归前提），断言面只锁 alpha/beta 在场
+          skills: expect.arrayContaining(["alpha", "beta"]),
+          extensions: ["scripted-echo"],
+          trusted: true,
+        },
+      },
+    });
+    const openReply = await harness.next((f) => f.address === "/host" && f.payload.op === "channel.open" && f.payload.address === "s1", "open 应答");
+    expect(openReply.payload).toEqual({ op: "channel.open", address: "s1", ok: true });
 
-    harness.control({ op: "close", id: "s1" });
-    const close = await harness.next((f) => f.route === "/process" && f.payload.op === "close", "close 应答");
-    expect(close.payload).toEqual({ op: "close", id: "s1", ok: true });
+    harness.host({ op: "channel.close", address: "s1" });
+    const close = await harness.next((f) => f.address === "/host" && f.payload.op === "channel.close", "close 应答");
+    expect(close.payload).toEqual({ op: "channel.close", address: "s1", ok: true });
 
     // close 后再 open = 重开会话：每个会话独立装载，同样 models + resources
-    harness.control({ op: "open", id: "s1", cwd: "/work/proj" });
-    const reopenModels = await harness.next((f) => f.route === "/process" && f.payload.op === "progress" && f.payload.phase === "models", "重开 models 进度");
-    expect(reopenModels.payload).toMatchObject({ op: "progress", id: "s1", phase: "models", providers: ["scripted"], models: 3 });
-    const reopenResources = await harness.next((f) => f.route === "/process" && f.payload.op === "progress" && f.payload.phase === "resources", "重开 resources 进度");
-    expect(reopenResources.payload).toMatchObject({ op: "progress", id: "s1", phase: "resources", skills: expect.arrayContaining(["alpha", "beta"]) });
-    const reopenReply = await harness.next((f) => f.route === "/process" && f.payload.op === "open" && f.payload.id === "s1", "重开应答");
-    expect(reopenReply.payload).toEqual({ op: "open", id: "s1", ok: true });
+    harness.host({ op: "channel.open", address: "s1", params: { cwd: "/work/proj" } });
+    const reopenModels = await harness.next((f) => f.address === "/host" && f.payload.op === "channel.state" && f.payload.data?.boot?.phase === "models", "重开 models 装载通知");
+    expect(reopenModels.payload).toMatchObject({ op: "channel.state", address: "s1", state: "loading", data: { boot: { providers: ["scripted"], models: 3 } } });
+    const reopenResources = await harness.next((f) => f.address === "/host" && f.payload.op === "channel.state" && f.payload.data?.boot?.phase === "resources", "重开 resources 装载通知");
+    expect(reopenResources.payload).toMatchObject({ data: { boot: { skills: expect.arrayContaining(["alpha", "beta"]) } } });
+    const reopenReply = await harness.next((f) => f.address === "/host" && f.payload.op === "channel.open" && f.payload.address === "s1", "重开应答");
+    expect(reopenReply.payload).toEqual({ op: "channel.open", address: "s1", ok: true });
+
+    // 成功的 open 按地址计数并记 stderr（与 [mux] close 同家族）：重开是同地址的第二次，
+    // close 的日志带着 graceMs——宿主自检（SC5 切回重载）据此断言后端真的又收了一次 open
+    harness.host({ op: "channel.open", address: "s1" });
+    await harness.next((f) => f.address === "/host" && f.payload.op === "channel.open" && f.payload.address === "s1", "幂等重开应答");
+    const openLog = harness.stderrLines.filter((line) => line.startsWith("[mux] open s1 #"));
+    expect(openLog).toEqual(["[mux] open s1 #1", "[mux] open s1 #2", "[mux] open s1 #3"]);
+    expect(harness.stderrLines).toContain("[mux] close s1，graceMs: 0");
 
     await harness.close();
   });
 
-  test("status 三态：空闲 / 在跑 / 已释放（终止 drain 的裁决数据）", async () => {
+  test("/host 的拒答词汇与 SDK 同形：未知 op、非法 JSON、地址不是字符串", async () => {
+    const harness = startHarness();
+    harness.host({ op: "bogus", address: "s1" });
+    harness.proc.stdin.write('/host not json\n');
+    harness.host({ op: "channel.open", address: 42 });
+    const badAddress = await harness.next((f) => f.payload.error === "address must be a string", "地址不是字符串的应答");
+    expect(badAddress.payload).toEqual({ op: "channel.open", address: 42, ok: false, error: "address must be a string" });
+    const unknown = harness.frameAll((f) => f.payload.error === "unknown host op").map((f) => f.payload.op);
+    expect(unknown).toEqual(["bogus", null]);
+    await harness.close();
+  });
+
+  test("channel.state 三态：空闲 / 在跑 / 释放后收口（终止 drain 的裁决数据，取代旧 status）", async () => {
     const harness = startHarness({ STEER_SCRIPT_DELAY_MS: "5" });
     await openSession(harness, "s1");
-    const statusOf = (id) => harness.next((f) => f.route === "/process" && f.payload.op === "status" && f.payload.id === id, "status 应答");
+    const stateOf = (state) => harness.next((f) => f.address === "/host" && f.payload.op === "channel.state" && f.payload.address === "s1" && f.payload.state === state, `state ${state}`);
 
-    // 空闲：刚 open，没有在跑的一轮
-    harness.control({ op: "status", id: "s1" });
-    expect((await statusOf("s1")).payload).toMatchObject({ ok: true, running: false, turnRunning: false });
+    // 空闲：刚 open，没有在跑的一轮——首个心跳拍出 ready（等值不重发）
+    const idle = (await stateOf("ready")).payload;
+    expect(idle).toMatchObject({ state: "ready", data: { live: { running: false, turnRunning: false, pendingUICount: 0, pendingAskCount: 0, lastTurnFailed: false } } });
+    expect(typeof idle.lastActiveAt).toBe("number");
+    expect(idle.summary).toBeUndefined();
 
-    // 在跑：long 剧本流出增量后查询，running 为真且带人话 summary
+    // 在跑：long 剧本流出增量后，running 为真且带人话 summary（终止询问对话框用）
     harness.letter("s1", { id: "2", type: "prompt", message: "long:" });
     await harness.nextResponse("2");
-    await harness.next((f) => f.payload.type === "message_update", "第一个增量");
-    harness.control({ op: "status", id: "s1" });
-    const busy = (await statusOf("s1")).payload;
-    expect(busy).toMatchObject({ ok: true, running: true, turnRunning: true });
+    await harness.next((f) => onSession("s1")(f) && f.payload.type === "message_update", "第一个增量");
+    const busy = (await stateOf("running")).payload;
+    expect(busy).toMatchObject({ state: "running", data: { live: { running: true, turnRunning: true } } });
     expect(typeof busy.summary).toBe("string");
 
-    // 收尾后回空闲
+    // 收尾后回 ready
     harness.letter("s1", { id: "3", type: "abort" });
     await harness.nextResponse("3");
-    await harness.next((f) => f.payload.type === "agent_settled", "agent_settled");
-    harness.control({ op: "status", id: "s1" });
-    expect((await statusOf("s1")).payload).toMatchObject({ ok: true, running: false });
+    await harness.next((f) => onSession("s1")(f) && f.payload.type === "agent_settled", "agent_settled");
+    expect((await stateOf("ready")).payload).toMatchObject({ data: { live: { running: false, turnRunning: false } } });
 
-    // 已释放：close 之后按空闲应答（mux 同形，不报错）
-    harness.control({ op: "close", id: "s1" });
-    await harness.next((f) => f.route === "/process" && f.payload.op === "close", "close 应答");
-    harness.control({ op: "status", id: "s1" });
-    expect((await statusOf("s1")).payload).toMatchObject({ ok: true, running: false });
+    // 释放：close 的收口快照先于应答（与真 mux 的 disposeRuntime 同序），活动全灭、
+    // lastActiveAt 保留
+    const before = harness.frames.length;
+    harness.host({ op: "channel.close", address: "s1" });
+    await harness.next((f) => f.address === "/host" && f.payload.op === "channel.close", "close 应答");
+    const final = harness.frames.slice(before).find((f) => f.payload.op === "channel.state" && f.address === "s1");
+    // 等值不重发：收尾后已是 ready 且没有新活动，收口快照与上一条等值 → 不再有
+    expect(final).toBeUndefined();
 
+    await harness.close();
+  });
+
+  test("close 时在跑：收口快照 state ready 先于 close 应答", async () => {
+    const harness = startHarness({ STEER_SCRIPT_DELAY_MS: "5" });
+    await openSession(harness, "s1");
+    harness.letter("s1", { id: "2", type: "prompt", message: "long:" });
+    await harness.nextResponse("2");
+    await harness.next((f) => f.address === "/host" && f.payload.op === "channel.state" && f.payload.address === "s1" && f.payload.state === "running", "running 通知");
+    const before = harness.frames.length;
+    harness.host({ op: "channel.close", address: "s1", params: { graceMs: 2000 } });
+    const closeReply = await harness.next((f) => f.address === "/host" && f.payload.op === "channel.close", "close 应答");
+    const frames = [];
+    for (const f of harness.frames.slice(before, harness.frames.indexOf(closeReply) + 1)) {
+      if (f.address === "/host" && f.payload.address === "s1") frames.push(f.payload);
+    }
+    // 顺序：收口 channel.state（活动全灭）→ close 应答
+    expect(frames.map((f) => f.op)).toEqual(["channel.state", "channel.close"]);
+    expect(frames[0]).toMatchObject({ state: "ready", data: { live: { running: false, turnRunning: false, lastTurnFailed: false } } });
+    expect(frames[0].summary).toBeUndefined();
+    expect(typeof frames[0].lastActiveAt).toBe("number");
+    await harness.close();
+  });
+
+  test("fail 剧本：最后一轮失败让 channel.state 亮 error，下一轮 agent_start 清位", async () => {
+    const harness = startHarness();
+    await openSession(harness, "s1");
+    harness.letter("s1", { id: "2", type: "prompt", message: "fail:演示" });
+    await harness.nextResponse("2");
+    await harness.next((f) => onSession("s1")(f) && f.payload.type === "agent_settled", "agent_settled");
+    const failed = await harness.next((f) => f.address === "/host" && f.payload.op === "channel.state" && f.payload.address === "s1" && f.payload.state === "error", "error 通知");
+    expect(failed.payload).toMatchObject({ data: { live: { running: false, lastTurnFailed: true } } });
     await harness.close();
   });
 
   test("未 open 的会话得到 Pi 形状的失败应答", async () => {
     const harness = startHarness();
     harness.letter("nope", { id: "9", type: "get_state" });
-    const reply = await harness.next((f) => f.route === "/sessions/nope", "失败应答");
+    const reply = await harness.next((f) => f.address === "nope", "失败应答");
     expect(reply.payload).toEqual({
       id: "9",
       type: "response",
@@ -410,7 +496,12 @@ describe("scripted-pi-harness", () => {
     // message_start/message_end → 助手消息流 → turn_end → agent_end →
     // agent_settled。常规消息不发 entry_appended（条目只在 get_entries 里）。
     const startIndex = harness.frames.findIndex((f) => f.payload.id === "2" && f.payload.type === "response");
-    const events = harness.frames.slice(startIndex + 1).map((f) => f.payload.type);
+    // 只取会话数据面：/host 的 channel.state 活态通知不是会话事件（计时器在负载下
+    // 可能落在这一窗里，type 为 undefined 会把序列断言搅红）
+    const events = harness.frames
+      .slice(startIndex + 1)
+      .filter((f) => f.address === "s1")
+      .map((f) => f.payload.type);
     const updates = events.filter((t) => t === "message_update").length;
     expect(events).toEqual([
       "agent_start",
@@ -919,9 +1010,9 @@ describe("scripted-pi-harness", () => {
     const buffered = harness.frames.length;
 
     // 阻塞中再次 open：先重放在途一轮的全部事件行，再重发未决请求，最后应答
-    harness.control({ op: "open", id: "s1", cwd: "/tmp" });
+    harness.host({ op: "channel.open", address: "s1", params: { cwd: "/tmp" } });
     const reopen = await harness.next(
-      (f) => f.route === "/process" && f.payload.op === "open" && f.payload.id === "s1",
+      (f) => f.address === "/host" && f.payload.op === "channel.open" && f.payload.address === "s1",
       "重放后的 open 应答",
     );
     const reopenIndex = harness.frames.indexOf(reopen);
@@ -931,21 +1022,20 @@ describe("scripted-pi-harness", () => {
     );
     const reSelectIndex = harness.frames.indexOf(confirmFrames[1]);
     expect(confirmFrames.length).toBe(2);
-    const replay = harness.frames.slice(buffered, reSelectIndex);
+    // 只看会话频道：/host 上的 channel.state（活态心跳）会穿插，不属于重放
+    const replay = harness.frames.slice(buffered, reSelectIndex).filter(onSession("s1"));
 
     // 重放从「最近的 agent_start」起、到阻塞前最后一条事件行为止（界面请求
-    // 不在缓存里，对照 runtime.ts 只记事件订阅的行），与首次发出的行逐行相同；
-    // 重放段里没有控制行
+    // 不在缓存里，对照 runtime.ts 只记事件订阅的行），与首次发出的行逐行相同
     const recorded = harness.frames
       .slice(runStart, buffered)
-      .filter((f) => f.payload.type !== "extension_ui_request");
+      .filter((f) => onSession("s1")(f) && f.payload.type !== "extension_ui_request");
     expect(replay.length).toBe(recorded.length);
     expect(replay[0].payload.type).toBe("agent_start");
     for (let i = 0; i < replay.length; i += 1) {
-      expect(replay[i].route).toBe("/sessions/s1");
+      expect(replay[i].address).toBe("s1");
       expect(replay[i].payload).toEqual(recorded[i].payload);
     }
-    expect(replay.some((f) => f.route === "/process")).toBe(false);
     expect(reSelectIndex).toBeLessThan(reopenIndex);
 
     // 用同一个 id 应答重发的 confirm：阻塞中的剧本继续走完
@@ -954,13 +1044,13 @@ describe("scripted-pi-harness", () => {
 
     // 一轮结束（agent_settled）后缓存即弃：再 open 不重放
     const beforeReopen = harness.frames.length;
-    harness.control({ op: "open", id: "s1", cwd: "/tmp" });
+    harness.host({ op: "channel.open", address: "s1", params: { cwd: "/tmp" } });
     const reopen2 = await harness.next(
-      (f) => f.route === "/process" && f.payload.op === "open" && f.payload.id === "s1",
+      (f) => f.address === "/host" && f.payload.op === "channel.open" && f.payload.address === "s1",
       "第二轮的 open 应答",
     );
     const between = harness.frames.slice(beforeReopen, harness.frames.indexOf(reopen2));
-    expect(between.filter((f) => f.route === "/sessions/s1")).toEqual([]);
+    expect(between.filter((f) => f.address === "s1")).toEqual([]);
 
     await harness.close();
   }, 25_000);
@@ -1303,7 +1393,12 @@ describe("scripted-pi-harness", () => {
 
     // 其余事件序列与默认剧本一致，entry_appended 恰好一条、插在用户消息之后
     const startIndex = harness.frames.findIndex((f) => f.payload.id === "2" && f.payload.type === "response");
-    const events = harness.frames.slice(startIndex + 1).map((f) => f.payload.type);
+    // 只取会话数据面：/host 的 channel.state 活态通知不是会话事件（计时器在负载下
+    // 可能落在这一窗里，type 为 undefined 会把序列断言搅红）
+    const events = harness.frames
+      .slice(startIndex + 1)
+      .filter((f) => f.address === "s1")
+      .map((f) => f.payload.type);
     const updates = events.filter((t) => t === "message_update").length;
     expect(events).toEqual([
       "agent_start",
@@ -2075,11 +2170,11 @@ describe("scripted-pi-harness", () => {
     await harness.close();
   });
 
-  test("无路由的行落到 default 会话（Pi RpcClient 兼容）", async () => {
+  test("无空格的整帧落 default 会话（公共频道，Pi RpcClient 兼容）", async () => {
     const harness = startHarness();
-    // 不 open，直接发无路由的信纸（整行 JSON）
+    // 不 open，直接发无地址的信纸（整行 JSON，没有前导空格）
     harness.proc.stdin.write('{"id":"1","type":"get_state"}\n');
-    const reply = await harness.next((f) => f.route === "/sessions/default", "default 会话的应答");
+    const reply = await harness.next((f) => f.address === "default", "default 会话的应答");
     expect(reply.payload).toMatchObject({ id: "1", type: "response", command: "get_state", success: true });
     expect(reply.payload.data.sessionId).toBe("default");
     await harness.close();
@@ -2124,7 +2219,8 @@ describe("scripted-pi-harness", () => {
   // supersedeAll。脚本后端照同一形状走 ──
   const askReceipt = (f) => onSession("s1")(f) && f.payload.type === "entry_appended" && f.payload.entry.customType === "zu.ask.answer";
   const askToolEnd = (f) => onSession("s1")(f) && f.payload.type === "tool_execution_end" && f.payload.toolCallId === ASK_TOOL_CALL_ID;
-  const statusOf = (harness, id) => harness.next((f) => f.route === "/process" && f.payload.op === "status" && f.payload.id === id, `status ${id}`);
+  // 终止 drain 的裁决数据（v3：channel.state 通知取代 status 应答）：按折叠后的 state 等一条快照
+  const stateOf = (harness, id, state) => harness.next((f) => f.address === "/host" && f.payload.op === "channel.state" && f.payload.address === id && f.payload.state === state, `state ${state}`);
 
   test("ask 停车期间 abort：提问保持待答、不写收据、run 不落定；之后的答案照常活投递", async () => {
     const harness = startHarness();
@@ -2145,9 +2241,8 @@ describe("scripted-pi-harness", () => {
     expect(harness.frameAll(askReceipt)).toHaveLength(0);
     harness.letter("s1", { id: "pend", type: "_zu/ask/pending" });
     expect((await harness.nextResponse("pend")).payload.data).toEqual({ asks: [{ toolCallId: ASK_TOOL_CALL_ID, args: { questions: ASK_QUESTIONS } }] });
-    // 终止 drain 的裁决数据：仍在跑，待答计数如实
-    harness.control({ op: "status", id: "s1" });
-    expect((await statusOf(harness, "s1")).payload).toMatchObject({ running: true, turnRunning: true, pendingAskCount: 1 });
+    // 终止 drain 的裁决数据：仍在跑（turn 在跑）、待答计数如实——等人走 state "waiting"
+    expect((await stateOf(harness, "s1", "waiting")).payload).toMatchObject({ data: { live: { running: true, turnRunning: true, pendingAskCount: 1 } } });
 
     // 之后的答案照常活投递：写收据、唤醒工具、以 answers envelope 的工具结果收束，本轮落定
     const response = { action: "accept", answers: [{ kind: "option", labels: ["SQLite"] }, { kind: "custom", text: "再说" }] };
@@ -2158,8 +2253,7 @@ describe("scripted-pi-harness", () => {
     const end = await harness.next(askToolEnd, "工具结果");
     expect(end.payload.result.details).toEqual({ kind: "answers", answers: response.answers });
     await harness.next((f) => onS1(f) && f.payload.type === "agent_settled", "agent_settled");
-    harness.control({ op: "status", id: "s1" });
-    expect((await statusOf(harness, "s1")).payload).toMatchObject({ running: false, pendingAskCount: 0 });
+    expect((await stateOf(harness, "s1", "ready")).payload).toMatchObject({ data: { live: { running: false, pendingAskCount: 0 } } });
     await harness.close();
   });
 
@@ -2262,11 +2356,11 @@ describe("scripted-pi-harness", () => {
         frames.push({ route, payload });
         if (payload.type === "response" && payload.id === "i") markReply(payload);
       });
-      harness.handleFrame("/process", JSON.stringify({ op: "open", id: "s1", cwd: "/tmp" }));
+      harness.handleFrame("/host", JSON.stringify({ op: "channel.open", address: "s1", params: { cwd: "/tmp" } }));
       const session = harness.sessions.get("s1");
       session.streaming = true;
 
-      harness.handleFrame("/sessions/s1", JSON.stringify({ id: "i", type: "_zu/interrupt", message: "新的一句" }));
+      harness.handleFrame("s1", JSON.stringify({ id: "i", type: "_zu/interrupt", message: "新的一句" }));
       // 应答文案照真后端 runInterrupt 受理失败的那一条
       expect(await replied).toMatchObject({ id: "i", command: "_zu/interrupt", success: false, error: "interrupt 未被受理" });
       expect(frames.some((f) => f.payload.type === "agent_start")).toBe(false);
@@ -2304,53 +2398,47 @@ describe("scripted-pi-harness", () => {
     await harness.close();
   });
 
-  // 只读镜像面（subsession: 地址）。形状逐条对齐真后端
+  // 只读镜像面（<captainId>/<runId> 地址，v3 不再带 subsession: 前缀）。形状逐条对齐真后端
   // （pi-harness/src/subagent-mirror.ts + mux.ts 的 attachMirror）：进张、字段名、
   // 错误文案不许两边各说各话（本仓库自检面的纪律）。
-  test("subsession 镜像面：open 不带 progress、status/activity 从名册现算、写面统一拒、close 不碰 captain", async () => {
+  test("镜像面：open 不带 loading、channel.state 从名册现算、写面统一拒、close 不碰 captain", async () => {
     const harness = startHarness();
     await openSession(harness, "cap-1");
     harness.letter("cap-1", { id: "1", type: "prompt", message: "subagents:派个活" });
     await harness.nextResponse("1");
     await harness.next((f) => f.payload.type === "agent_settled", "agent_settled");
 
-    const mirrorId = `${SUBSESSION_ADDRESS_PREFIX}cap-1/${SUBAGENTS_RUN_RUNNING}`;
-    harness.control({ op: "open", id: mirrorId, cwd: "/work/proj" });
+    const mirrorId = mirrorAddress("cap-1", SUBAGENTS_RUN_RUNNING);
+    harness.host({ op: "channel.open", address: mirrorId, params: { cwd: "/work/proj" } });
     const openReply = await harness.next(
-      (f) => f.route === "/process" && f.payload.op === "open" && f.payload.id === mirrorId,
+      (f) => f.address === "/host" && f.payload.op === "channel.open" && f.payload.address === mirrorId,
       "镜像 open 应答",
     );
-    // 应答就是「同串的 {op, id, ok:true}」（同 mux）；cwd 只过非空闸，值不被解释
-    expect(openReply.payload).toEqual({ op: "open", id: mirrorId, ok: true });
-    // 镜像**不发 progress**：真 attachMirror 不经 onProgress（协议 §4.2）
-    expect(harness.frameAll((f) => f.payload.op === "progress" && f.payload.id === mirrorId)).toHaveLength(0);
+    // 应答就是「同地址的 {op, address, ok:true}」（同 mux）；cwd 值不被解释
+    expect(openReply.payload).toEqual({ op: "channel.open", address: mirrorId, ok: true });
+    // 镜像**不发 loading**：真 attachMirror 不经 onProgress（协议 §4.2）
+    expect(harness.frameAll((f) => f.address === "/host" && f.payload.op === "channel.state" && f.payload.address === mirrorId && f.payload.data?.boot !== undefined)).toHaveLength(0);
 
-    // 活态从名册记录现算：在飞→running/turnRunning 同真，只读面其余恒否
+    // 活态从名册记录现算（取代旧 status / activity）：在飞→state running，data.live 的
+    // running/turnRunning 同真，只读面其余恒否；summary 是人话（照 SubagentMirror.status()）
     const activity = await harness.next(
-      (f) => f.payload.op === "activity" && f.payload.id === mirrorId,
-      "镜像 activity 通知",
+      (f) => f.address === "/host" && f.payload.op === "channel.state" && f.payload.address === mirrorId,
+      "镜像 channel.state 通知",
     );
     expect(activity.payload).toMatchObject({
-      running: true, turnRunning: true, bashRunning: false, compacting: false,
-      pendingUICount: 0, pendingAskCount: 0, subagentRunning: false, lastTurnFailed: false,
+      op: "channel.state", address: mirrorId, state: "running", summary: "子代理运行中",
+      data: { live: {
+        running: true, turnRunning: true, bashRunning: false, compacting: false,
+        pendingUICount: 0, pendingAskCount: 0, subagentRunning: false, lastTurnFailed: false,
+      } },
     });
     expect(typeof activity.payload.lastActiveAt).toBe("number");
-
-    // status（终止谓词）：同样只给「这条 run 在飞」，summary 是人话
-    harness.control({ op: "status", id: mirrorId });
-    const status = await harness.next(
-      (f) => f.route === "/process" && f.payload.op === "status" && f.payload.id === mirrorId,
-      "镜像 status 应答",
-    );
-    expect(status.payload).toMatchObject({
-      op: "status", id: mirrorId, ok: true, running: true, turnRunning: true,
-      pendingAskCount: 0, subagentRunning: false,
-    });
+    expect(activity.payload.lastActiveAt).toBe(activity.payload.data.live.lastActiveAt);
 
     // get_entries：给的是**原样 Pi 会话条目**（parentId 链 + leafId），不是压扁面
     harness.letter(mirrorId, { id: "m1", type: "get_entries" });
     const entries = await harness.nextResponse("m1");
-    expect(entries.route).toBe(`/sessions/${mirrorId}`);
+    expect(entries.address).toBe(mirrorId);
     expect(entries.payload).toMatchObject({ type: "response", command: "get_entries", success: true });
     const rows = entries.payload.data.entries;
     expect(rows.map((row) => [row.type, row.message.role])).toEqual([["message", "user"]]);
@@ -2358,10 +2446,11 @@ describe("scripted-pi-harness", () => {
     expect(rows[0].parentId).toBe(null);
     expect(entries.payload.data.leafId).toBe(rows[0].id);
 
-    // get_state：事实字段（假后端不落盘，故无 sessionFile）
+    // get_state：事实字段（假后端不落盘，故无 sessionFile）+ readOnly: true（镜像
+    // 一处盖戳，页面据此走只读形态；与真后端 subagent-mirror.ts 同形）
     harness.letter(mirrorId, { id: "m2", type: "get_state" });
     expect((await harness.nextResponse("m2")).payload.data).toEqual({
-      sessionId: SUBAGENTS_RUN_RUNNING, messageCount: 1,
+      sessionId: SUBAGENTS_RUN_RUNNING, messageCount: 1, readOnly: true,
     });
 
     // 写面逐条统一拒：同一句文案，不假装「这条命令不认识」
@@ -2382,12 +2471,12 @@ describe("scripted-pi-harness", () => {
     }
 
     // close：同串 ok（镜像表项即刻释放，不看 graceMs：没有在途工作可等）
-    harness.control({ op: "close", id: mirrorId, graceMs: 2000 });
+    harness.host({ op: "channel.close", address: mirrorId, params: { graceMs: 2000 } });
     const close = await harness.next(
-      (f) => f.route === "/process" && f.payload.op === "close" && f.payload.id === mirrorId,
+      (f) => f.address === "/host" && f.payload.op === "channel.close" && f.payload.address === mirrorId,
       "镜像 close 应答",
     );
-    expect(close.payload).toEqual({ op: "close", id: mirrorId, ok: true });
+    expect(close.payload).toEqual({ op: "channel.close", address: mirrorId, ok: true });
     // 不牵连：captain 的会话面照旧（名册仍可读），镜像表项已摸
     harness.letter("cap-1", { id: "8", type: "_zu/subagents/list" });
     const roster = await harness.nextResponse("8");
@@ -2399,7 +2488,7 @@ describe("scripted-pi-harness", () => {
     await harness.close();
   });
 
-  test("subsession 镜像面：非法地址与不在名册的 run 显式失败（文案逐字同真后端）", async () => {
+  test("镜像面：非法地址与不在名册的 run 显式失败（文案逐字同真后端）", async () => {
     const harness = startHarness();
     await openSession(harness, "cap-2");
     harness.letter("cap-2", { id: "1", type: "prompt", message: "subagents:派个活" });
@@ -2407,42 +2496,44 @@ describe("scripted-pi-harness", () => {
     await harness.next((f) => f.payload.type === "agent_settled", "agent_settled");
 
     // 形状不对（runId 段里还有 '/'）：照 SubagentMirror 构造器的抛错原话
-    const badShape = `${SUBSESSION_ADDRESS_PREFIX}cap-2/one/two`;
-    harness.control({ op: "open", id: badShape, cwd: "/work/proj" });
+    const badShape = "cap-2/one/two";
+    harness.host({ op: "channel.open", address: badShape, params: { cwd: "/work/proj" } });
     expect((await harness.next(
-      (f) => f.payload.op === "open" && f.payload.id === badShape, "非法地址的 open 应答",
-    )).payload).toEqual({ op: "open", id: badShape, ok: false, error: `invalid subagent mirror address: ${badShape}` });
+      (f) => f.payload.op === "channel.open" && f.payload.address === badShape, "非法地址的 open 应答",
+    )).payload).toEqual({ op: "channel.open", address: badShape, ok: false, error: `invalid subagent mirror address: ${badShape}` });
 
     // 地址合法但名册没这条 run：不创建、不拿空快照冒充成功
-    const unknown = `${SUBSESSION_ADDRESS_PREFIX}cap-2/run-404`;
-    harness.control({ op: "open", id: unknown, cwd: "/work/proj" });
+    const unknown = "cap-2/run-404";
+    harness.host({ op: "channel.open", address: unknown, params: { cwd: "/work/proj" } });
     expect((await harness.next(
-      (f) => f.payload.op === "open" && f.payload.id === unknown, "未知 run 的 open 应答",
+      (f) => f.payload.op === "channel.open" && f.payload.address === unknown, "未知 run 的 open 应答",
     )).payload).toEqual({
-      op: "open", id: unknown, ok: false,
+      op: "channel.open", address: unknown, ok: false,
       error: "run run-404 is not in the roster of captain cap-2",
     });
 
     // captain 本身不在本机（没有可查的名册）：同样显式失败
-    const noCaptain = `${SUBSESSION_ADDRESS_PREFIX}ghost-9/run-1`;
-    harness.control({ op: "open", id: noCaptain, cwd: "/work/proj" });
+    const noCaptain = "ghost-9/run-1";
+    harness.host({ op: "channel.open", address: noCaptain, params: { cwd: "/work/proj" } });
     expect((await harness.next(
-      (f) => f.payload.op === "open" && f.payload.id === noCaptain, "无 captain 的 open 应答",
+      (f) => f.payload.op === "channel.open" && f.payload.address === noCaptain, "无 captain 的 open 应答",
     )).payload).toEqual({
-      op: "open", id: noCaptain, ok: false,
+      op: "channel.open", address: noCaptain, ok: false,
       error: "no subagent roster available for captain ghost-9",
     });
 
-    // 镜像地址也过 open 的非空闸（mux 同形：缺 cwd 先回既有错误）
-    expect(await openSession(harness, `${SUBSESSION_ADDRESS_PREFIX}cap-2/${SUBAGENTS_RUN_SETTLED}`, "")).toMatchObject({
-      op: "open", ok: false, error: "open requires id and cwd",
+    // params.cwd 缺省不拒（v3 的 params 可为空对象）：夹具回进程工作目录，镜像本就不解释 cwd
+    expect(await openSession(harness, mirrorAddress("cap-2", SUBAGENTS_RUN_SETTLED), "")).toMatchObject({
+      op: "channel.open", ok: true,
     });
+    harness.host({ op: "channel.close", address: mirrorAddress("cap-2", SUBAGENTS_RUN_SETTLED) });
+    await harness.next((f) => f.address === "/host" && f.payload.op === "channel.close", "close 应答");
     await harness.close();
   });
   // subagent-fail: 剧本（A.9）：往同一份名册再加一条 status "failed" 的落定运行。
   // 镜像的 lastTurnFailed 只从运行记录现算（不读会话文件），所以「失败红点」这条
   // 事实必须有名册里的一条真失败行才钉得住——selftest 的 SUBSESSION 组据此断。
-  test("subagent-fail: 剧本：名册多一条 failed 终态行，镜像 activity 亮 lastTurnFailed、转录以 error 收场", async () => {
+  test("subagent-fail: 剧本：名册多一条 failed 终态行，镜像 channel.state 亮 error、转录以 error 收场", async () => {
     const harness = startHarness();
     await openSession(harness, "cap-3");
     harness.letter("cap-3", { id: "1", type: "prompt", message: "subagents:派个活" });
@@ -2473,16 +2564,18 @@ describe("scripted-pi-harness", () => {
     expect(deliveries).toHaveLength(1);
     expect(deliveries[0].payload.entry.data).toMatchObject({ status: "failed", verdict: "failed" });
 
-    // 镜像面活态：running 不亮、lastTurnFailed 亮（页签的 busy / failed 红点由此而来）
-    const mirrorId = `${SUBSESSION_ADDRESS_PREFIX}cap-3/${SUBAGENTS_RUN_FAILED}`;
-    expect(await openSession(harness, mirrorId)).toMatchObject({ op: "open", id: mirrorId, ok: true });
+    // 镜像面活态：running 不亮、lastTurnFailed 亮 → state "error"（页签的 busy / failed 红点由此而来）
+    const mirrorId = mirrorAddress("cap-3", SUBAGENTS_RUN_FAILED);
+    expect(await openSession(harness, mirrorId)).toMatchObject({ op: "channel.open", address: mirrorId, ok: true });
     const activity = await harness.next(
-      (f) => f.payload.op === "activity" && f.payload.id === mirrorId,
-      "失败镜像 activity",
+      (f) => f.address === "/host" && f.payload.op === "channel.state" && f.payload.address === mirrorId,
+      "失败镜像 channel.state",
     );
     expect(activity.payload).toMatchObject({
-      running: false, turnRunning: false, lastTurnFailed: true,
+      op: "channel.state", address: mirrorId, state: "error",
+      data: { live: { running: false, turnRunning: false, lastTurnFailed: true } },
     });
+    expect(activity.payload.summary).toBeUndefined();
 
     // 转录：user（任务）+ assistant 以 stopReason "error" 收场，errorMessage 是失败原因
     harness.letter(mirrorId, { id: "m1", type: "get_entries" });
@@ -2492,13 +2585,8 @@ describe("scripted-pi-harness", () => {
     expect(entries[1].message.stopReason).toBe("error");
     expect(entries[1].message.errorMessage).toBe(SUBAGENTS_FAILED_OUTPUT);
 
-    // 终止谓词：终态行不在飞（关页签即 settled，不问用户）
-    harness.control({ op: "status", id: mirrorId });
-    const status = await harness.next(
-      (f) => f.route === "/process" && f.payload.op === "status" && f.payload.id === mirrorId,
-      "失败镜像 status",
-    );
-    expect(status.payload).toMatchObject({ ok: true, running: false, turnRunning: false });
+    // 终止裁决：终态行不在飞（data.live.running false，关页签即 settled，不问用户）
+    expect(activity.payload.data.live.running).toBe(false);
     await harness.close();
   });
 
@@ -2591,30 +2679,31 @@ describe("scripted-pi-harness", () => {
 // 后端（docs/pi-app-v2-design.md §13）。这里钉住两件事——嵌入 API 走得通，以及文件
 // 在 main() 之外不碰 node 专属 API（碰了样板页连求值都过不去）。
 describe("scripted-pi-harness：进程内嵌", () => {
-  test("createHarness：hello → open → 进度两阶段 → open ok，与会话命令，同步可取", () => {
+  test("createHarness：hello → channel.open → loading 两阶段 → open ok，与会话命令，同步可取", () => {
     const frames = [];
-    const harness = createHarness((route, line) => frames.push({ route, payload: JSON.parse(line) }));
-    const control = (payload) => {
+    const harness = createHarness((address, line) => frames.push({ address, payload: JSON.parse(line) }));
+    /** 发一帧并取它同步引出的帧（控制面与宿主路由都在 handleFrame 返回前应答） */
+    const sent = (address, payload) => {
       const before = frames.length;
-      harness.handleFrame("/process", JSON.stringify(payload));
-      // handleControl 同步应答：这一帧返回时它的应答已经发出
+      harness.handleFrame(address, JSON.stringify(payload));
       return frames.slice(before);
     };
 
-    const hello = control({ op: "hello" });
-    expect(hello).toEqual([{ route: "/process", payload: { op: "hello", ok: true, piVersion: "scripted", protocolVersion: 2 } }]);
+    const hello = sent("/process", { op: "hello" });
+    expect(hello).toEqual([{ address: "/process", payload: { op: "hello", ok: true, piVersion: "scripted", protocolVersion: 3 } }]);
 
-    const opened = control({ op: "open", id: "embed-1", cwd: "/work/proj" });
-    expect(opened.map((f) => f.payload.op)).toEqual(["progress", "progress", "open"]);
-    expect(opened[0].payload.phase).toBe("models");
-    expect(opened[1].payload.phase).toBe("resources");
-    expect(opened[2].payload).toEqual({ op: "open", id: "embed-1", ok: true });
+    const opened = sent("/host", { op: "channel.open", address: "embed-1", params: { cwd: "/work/proj" } });
+    expect(opened.map((f) => f.payload.op)).toEqual(["channel.state", "channel.state", "channel.open"]);
+    expect(opened.map((f) => f.address)).toEqual(["/host", "/host", "/host"]);
+    expect(opened[0].payload.data.boot.phase).toBe("models");
+    expect(opened[1].payload.data.boot.phase).toBe("resources");
+    expect(opened[2].payload).toEqual({ op: "channel.open", address: "embed-1", ok: true });
 
     const before = frames.length;
-    harness.handleFrame("/sessions/embed-1", JSON.stringify({ id: "1", type: "get_state" }));
+    harness.handleFrame("embed-1", JSON.stringify({ id: "1", type: "get_state" }));
     const reply = frames.slice(before);
     expect(reply).toHaveLength(1);
-    expect(reply[0].route).toBe("/sessions/embed-1");
+    expect(reply[0].address).toBe("embed-1");
     expect(reply[0].payload).toMatchObject({ id: "1", command: "get_state", success: true });
     expect(reply[0].payload.data.sessionId).toBe("embed-1");
 
@@ -2656,22 +2745,25 @@ describe("scripted-pi-harness：样板会话（gallery）", () => {
   /** 进程内开一条会话并收集帧：handleFrame 同步应答，按信纸 id 取应答 */
   function embedded(cwd = "/work/proj") {
     const frames = [];
-    const harness = createHarness((route, line) => frames.push({ route, payload: JSON.parse(line) }));
-    const control = (payload) => {
+    const harness = createHarness((address, line) => frames.push({ address, payload: JSON.parse(line) }));
+    /** 发一帧宿主/控制路由的请求，取它同步引出的帧 */
+    const control = (address, payload) => {
       const before = frames.length;
-      harness.handleFrame("/process", JSON.stringify(payload));
+      harness.handleFrame(address, JSON.stringify(payload));
       return frames.slice(before);
     };
     /** 发一条会话信纸并取它的应答（handleCommand 在首个 await 前同步出应答） */
     const letter = (sessionId, payload) => {
       const before = frames.length;
-      harness.handleFrame(`/sessions/${sessionId}`, JSON.stringify(payload));
+      harness.handleFrame(sessionId, JSON.stringify(payload));
       return frames.slice(before);
     };
     const replyOf = (sessionId, commandId) =>
-      frames.find((f) => f.route === `/sessions/${sessionId}` && f.payload.id === commandId)?.payload;
-    control({ op: "open", id: "gallery-1", cwd });
-    return { harness, frames, control, letter, replyOf };
+      frames.find((f) => f.address === sessionId && f.payload.id === commandId)?.payload;
+    /** 宿主路由的请求（channel.open / channel.close） */
+    const host = (payload) => control("/host", payload);
+    host({ op: "channel.open", address: "gallery-1", params: { cwd } });
+    return { harness, frames, control, host, letter, replyOf };
   }
 
   function galleryEntries(embeddedState) {
@@ -2681,21 +2773,27 @@ describe("scripted-pi-harness：样板会话（gallery）", () => {
     return reply.data;
   }
 
-  test("进度两阶段：gallery 给三 provider、三新面与多条诊断；非 gallery 的载荷不含三新面", () => {
+  test("loading 两阶段：gallery 给三 provider、三新面与多条诊断；非 gallery 的载荷不含三新面", () => {
     const frames = [];
-    const harness = createHarness((route, line) => frames.push({ route, payload: JSON.parse(line) }));
+    const harness = createHarness((address, line) => frames.push({ address, payload: JSON.parse(line) }));
 
-    harness.handleFrame("/process", JSON.stringify({ op: "open", id: "gallery-1", cwd: "/work/proj" }));
-    const models = frames.find((f) => f.payload.op === "progress" && f.payload.phase === "models").payload;
+    harness.handleFrame("/host", JSON.stringify({ op: "channel.open", address: "gallery-1", params: { cwd: "/work/proj" } }));
+    const models = frames.find((f) => f.address === "/host" && f.payload.op === "channel.state" && f.payload.data?.boot?.phase === "models").payload;
+    // 信封是 /host channel.state（state loading），旧 progress 的字段原样在 data.boot 里
     expect(models).toEqual({
-      op: "progress",
-      id: "gallery-1",
-      phase: "models",
-      elapsedMs: 1,
-      providers: ["anthropic", "deepseek", "bailian"],
-      models: GALLERY_MODELS.length,
+      op: "channel.state",
+      address: "gallery-1",
+      state: "loading",
+      data: {
+        boot: {
+          phase: "models",
+          elapsedMs: 1,
+          providers: ["anthropic", "deepseek", "bailian"],
+          models: GALLERY_MODELS.length,
+        },
+      },
     });
-    const resources = frames.find((f) => f.payload.op === "progress" && f.payload.phase === "resources").payload;
+    const resources = frames.find((f) => f.address === "/host" && f.payload.op === "channel.state" && f.payload.data?.boot?.phase === "resources").payload.data.boot;
     expect(resources.tools).toEqual(expect.arrayContaining(["bash", "read", "edit", "write"]));
     expect(resources.mcps).toEqual(["github", "sqlite"]);
     expect(resources.subagents).toEqual(["scout", "worker", "planner"]);
@@ -2706,16 +2804,49 @@ describe("scripted-pi-harness：样板会话（gallery）", () => {
 
     // 非 gallery 会话：载荷保持原样（三新面键不出场，警告与错误单条/空）
     frames.length = 0;
-    harness.handleFrame("/process", JSON.stringify({ op: "open", id: "s1", cwd: "/work/proj" }));
-    const plainResources = frames.find((f) => f.payload.op === "progress" && f.payload.phase === "resources").payload;
+    harness.handleFrame("/host", JSON.stringify({ op: "channel.open", address: "s1", params: { cwd: "/work/proj" } }));
+    const plainResources = frames.find((f) => f.address === "/host" && f.payload.op === "channel.state" && f.payload.data?.boot?.phase === "resources").payload.data.boot;
     expect(Object.keys(plainResources).sort()).toEqual(
-      ["contextFiles", "elapsedMs", "extensionErrors", "extensions", "id", "op", "phase", "skillWarnings", "skills", "trusted"].sort(),
+      ["contextFiles", "elapsedMs", "extensionErrors", "extensions", "phase", "skillWarnings", "skills", "trusted"].sort(),
     );
     expect(plainResources.contextFiles).toEqual(["/work/proj/AGENTS.md"]);
     expect(plainResources.skillWarnings).toHaveLength(1);
     expect(plainResources.extensionErrors).toEqual([]);
-    const plainModels = frames.find((f) => f.payload.op === "progress" && f.payload.phase === "models").payload;
-    expect(plainModels).toEqual({ op: "progress", id: "s1", phase: "models", elapsedMs: 1, providers: ["scripted"], models: 3 });
+    const plainModels = frames.find((f) => f.address === "/host" && f.payload.op === "channel.state" && f.payload.data?.boot?.phase === "models").payload;
+    expect(plainModels).toEqual({ op: "channel.state", address: "s1", state: "loading", data: { boot: { phase: "models", elapsedMs: 1, providers: ["scripted"], models: 3 } } });
+    harness.disposeAll();
+  });
+
+  test("运行态 channel.state 随行保留装载载荷（照 mux 的 lastBoot）：会话带 data.boot，镜像不带", () => {
+    const frames = [];
+    const harness = createHarness((address, line) => frames.push({ address, payload: JSON.parse(line) }));
+
+    harness.handleFrame("/host", JSON.stringify({ op: "channel.open", address: "s1", params: { cwd: "/work/proj" } }));
+    const loadingBoot = frames.find((f) => f.address === "/host" && f.payload.state === "loading" && f.payload.data?.boot?.phase === "resources").payload.data.boot;
+    // 心跳拍的活态（或任一出站后的拍）：data 是 { boot, live }，boot 与装载通知里那份逐字相同
+    // ——宿主整份替换 stateData，不随行就等于把保留值丢了（页面热重开后 onBootFacts 订阅即读）
+    harness.sessions.get("s1").pushActivity();
+    const live = frames.filter((f) => f.address === "/host" && f.payload.address === "s1" && f.payload.data?.live);
+    expect(live.length).toBeGreaterThan(0);
+    for (const f of live) {
+      expect(f.payload.data.boot).toEqual(loadingBoot);
+      expect(f.payload.data.live.running).toBe(false);
+    }
+    // open 计数：进程内也读得到（子进程跑法看 stderr 的 [mux] open）
+    expect(harness.openCounts.get("s1")).toBe(1);
+    harness.handleFrame("/host", JSON.stringify({ op: "channel.open", address: "s1" }));
+    expect(harness.openCounts.get("s1")).toBe(2);
+    // 镜像：open 不带 loading、活态也不随行 boot（SUBSESSION 组断言 stateData 不含 boot）。
+    // 镜像要名册里有在飞运行才建得起来：经 _zu/subagents/dispatch 同步种一条（runId 从应答取）
+    harness.handleFrame("s1", JSON.stringify({ id: "d1", type: "_zu/subagents/dispatch", agent: "scout", task: "在飞的 queued 行" }));
+    const dispatched = frames.find((f) => f.address === "s1" && f.payload.id === "d1").payload.data.run.runId;
+    const mirrorId = `s1/${dispatched}`;
+    harness.handleFrame("/host", JSON.stringify({ op: "channel.open", address: mirrorId, params: { cwd: "/work/proj" } }));
+    harness.mirrors.get(mirrorId).pushActivity();
+    const mirrorStates = frames.filter((f) => f.address === "/host" && f.payload.address === mirrorId && f.payload.op === "channel.state");
+    expect(mirrorStates.length).toBeGreaterThan(0);
+    for (const f of mirrorStates) expect(f.payload.data.boot).toBeUndefined();
+    expect(harness.openCounts.get(mirrorId)).toBe(1);
     harness.disposeAll();
   });
 
@@ -2752,14 +2883,14 @@ describe("scripted-pi-harness：样板会话（gallery）", () => {
     // 唯一会话间不同的是 dispatch 样例 details.run.captainId（指回本会话，↗ 开
     // 只读页签要用真 id）——比对前按会话身份归一化；时间轴与内容零漂移照钉。
     const normalize = (text) => text.replaceAll('"captainId":"gallery-1"', '"captainId":"<gid>"').replaceAll('"captainId":"gallery-2"', '"captainId":"<gid>"');
-    state.control({ op: "open", id: "gallery-2", cwd: "/work/proj" });
+    state.host({ op: "channel.open", address: "gallery-2", params: { cwd: "/work/proj" } });
     state.letter("gallery-2", { id: "snap2", type: "get_entries" });
     const again = state.replyOf("gallery-2", "snap2").data;
     expect(again.entries.map((entry) => entry.id)).toEqual(entries.map((entry) => entry.id));
     expect(normalize(JSON.stringify(again.entries))).toBe(normalize(JSON.stringify(entries)));
 
     // 非 gallery 会话的快照不变：空转录起步
-    state.control({ op: "open", id: "s1", cwd: "/work/proj" });
+    state.host({ op: "channel.open", address: "s1", params: { cwd: "/work/proj" } });
     state.letter("s1", { id: "plain", type: "get_entries" });
     expect(state.replyOf("s1", "plain").data).toEqual({ entries: [], leafId: null });
     state.harness.disposeAll();
@@ -2771,11 +2902,11 @@ describe("scripted-pi-harness：样板会话（gallery）", () => {
     process.env.STEER_SCRIPT_DELAY_MS = "2";
     try {
       const state = embedded();
-      // 从 open 帧到 open-ok：只有 /process 路由的进度两阶段与应答。样板页先订阅再
-      // open，构造期若往会话路由发帧它真收得到——此前任务种子经 bgStart / bgFinish
+      // 从 open 帧到 open-ok：只有 /host 路由的 loading 两阶段与应答。样板页先订阅再
+      // open，构造期若往会话频道发帧它真收得到——此前任务种子经 bgStart / bgFinish
       // 在这里发了 5 帧（3 条 entry_appended 带构造期墙钟时间戳 + 完成通知的消息对）
-      expect(state.frames.map((f) => `${f.route} ${f.payload.op}`)).toEqual(["/process progress", "/process progress", "/process open"]);
-      expect(state.frames[2].payload).toMatchObject({ op: "open", id: "gallery-1", ok: true });
+      expect(state.frames.map((f) => `${f.address} ${f.payload.op}`)).toEqual(["/host channel.state", "/host channel.state", "/host channel.open"]);
+      expect(state.frames[2].payload).toMatchObject({ op: "channel.open", address: "gallery-1", ok: true });
 
       // 预设的四条任务历史只在快照里：起跑 ×2、落定 ×1、完成通知 ×1，时间戳都在预设时间轴上
       const taskEntries = galleryEntries(state).entries.filter(
@@ -3115,7 +3246,7 @@ describe("scripted-pi-harness：样板会话（gallery）", () => {
     expectRejected("r6", { subagents: { overrides: { scout: { model: "qwen3-max" } } } }, "provider/model-id");
 
     // 非 gallery 会话同样有这条命令（共享路径）
-    state.control({ op: "open", id: "s1", cwd: "/work/proj" });
+    state.host({ op: "channel.open", address: "s1", params: { cwd: "/work/proj" } });
     state.letter("s1", { id: "plain", type: "_zu/loadout/get" });
     expect(state.replyOf("s1", "plain").data.editable).toBe(true);
     // 样板的子代理 override 只种给样板会话（样板页档位选项的数据源）：普通会话
@@ -3141,7 +3272,7 @@ describe("scripted-pi-harness：样板会话（gallery）", () => {
 
   test("open 带 loadoutFinal：样板会话的装载按定稿给（既成事实的对话），set 整条拒绝", () => {
     const state = embedded();
-    state.control({ op: "open", id: "gallery-final", cwd: "/work/proj", loadoutFinal: true });
+    state.host({ op: "channel.open", address: "gallery-final", params: { cwd: "/work/proj", loadoutFinal: true } });
     state.letter("gallery-final", { id: "get", type: "_zu/loadout/get" });
     expect(state.replyOf("gallery-final", "get").data.editable).toBe(false);
     state.letter("gallery-final", { id: "set", type: "_zu/loadout/set", tools: { remove: ["read"] } });
@@ -3149,7 +3280,7 @@ describe("scripted-pi-harness：样板会话（gallery）", () => {
     expect(reply.success).toBe(false);
     expect(reply.error).toContain("已定稿");
     // 不带开关的会话缺省仍是编辑态（首条 prompt 受理才定稿）
-    state.control({ op: "open", id: "gallery-plain", cwd: "/work/proj" });
+    state.host({ op: "channel.open", address: "gallery-plain", params: { cwd: "/work/proj" } });
     state.letter("gallery-plain", { id: "get", type: "_zu/loadout/get" });
     expect(state.replyOf("gallery-plain", "get").data.editable).toBe(true);
     state.harness.disposeAll();

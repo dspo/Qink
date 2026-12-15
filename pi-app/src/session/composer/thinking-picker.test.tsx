@@ -60,7 +60,7 @@ const STATE_DATA = {
 
 /** 绑定 + 快照；withLevels=false 时不回档位选择器的应答（无选择器形态） */
 async function mount(withLevels = true): Promise<{ bridge: FakeSessionBridge; page: ReturnType<typeof render> }> {
-  const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+  const bridge = new FakeSessionBridge(SESSION);
   bindBridge(bridge);
   respond(bridge, "get_state", STATE_DATA);
   respond(bridge, "get_entries", { entries: [], leafId: null });
@@ -157,7 +157,7 @@ describe("思考档位控件", () => {
   });
 
   test("连档位都没有：纯标签画 off（v1 兜底）", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     bindBridge(bridge);
     respond(bridge, "get_state", { ...STATE_DATA, thinkingLevel: undefined, model: undefined });
     respond(bridge, "get_entries", { entries: [], leafId: null });

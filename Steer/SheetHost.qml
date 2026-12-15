@@ -1,5 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
+import QtWebChannel
 
 // SheetHost：sheet body 的持久层（nsh sheet-host 架构的移植）。
 // body 归注册表所有、按 sheetId 常驻；画布只决定它放在哪、是否显示。
@@ -35,13 +36,13 @@ Item {
             }
 
             // 显式 kind→Component 分派表（docs/subapp-framework.md §6.2）：
-            // 每 kind 一个条目，session/subsession 共享 sessionC、web/wasm 共享
+            // 每 kind 一个条目，session/subsession 共享 webAppC、web/wasm 共享
             // webC；未知 kind 落 placeholderC。漂移守卫
             // script/check-surface-dispatch.ts 断言 manifest kinds ≡ 本表键。
             readonly property var bodyByKind: ({
-                session: sessionC,
-                subsession: sessionC,
-                codespace: codespaceC,
+                session: webAppC,
+                subsession: webAppC,
+                codespace: webAppCodespaceC,
                 web: webC,
                 wasm: webC,
                 terminal: terminalC,
@@ -137,26 +138,40 @@ Item {
                 }
             }
 
-            // 对话（Pi 会话）：sheetId 与是否正被显示由宿主注入；cwd 由
-            // PiSessionSheet 按 sheetId 查容器得到
+            // WebEngine 承载的子应用（hosting "web-app"，浏览器除外）：通用
+            // WebAppSheet 按 manifest 工作（入口 URL、runtime、surface 策略全在
+            // subapps/<id>.ts），Pi 的对话与子代理只读页签都是它，宿主 QML 里没有
+            // 应用的专属文件；sheetId 与是否正被显示由宿主注入，工作目录由
+            // WebAppSheet 按 sheetId 查容器得到
             Component {
-                id: sessionC
-                PiSessionSheet {
+                id: webAppC
+                WebAppSheet {
                     sheetId: frame.sheetId
                     shown: frame.proj.shown
                     handle: frame.handle
                     lifecycle: frame.lifecycle
+                    seed: frame.seed
                 }
             }
 
-            // 代码空间：sheetId/shown/root 由宿主注入（root 取描述符 params.root）
+            // 代码空间：同一个 WebAppSheet，差异只剩「经扩展槽挂自己的 fs 桥」——
+            // 桥在调用方声明并挂 WebChannel.id（QWebChannel 只能注册带附加属性的
+            // 对象），root 取描述符 params.root；dark/title/attached 归 sheet 桥管，
+            // 这里不绑。QML 不能在三元式里声明对象，故单独一个 Component
             Component {
-                id: codespaceC
-                CodespaceSheet {
+                id: webAppCodespaceC
+                WebAppSheet {
                     sheetId: frame.sheetId
                     shown: frame.proj.shown
                     handle: frame.handle
-                    root: frame.seed.root || ""
+                    lifecycle: frame.lifecycle
+                    seed: frame.seed
+                    extraBridges: [
+                        CodespaceBridge {
+                            root: frame.seed.root || ""
+                            WebChannel.id: "codespace"
+                        }
+                    ]
                 }
             }
 
@@ -184,7 +199,7 @@ Item {
             // （thinkingjs 接线篇 §11 的 mock→real 互换在此落点——数据面归
             // ThinkingPort 单例，real 模式经 ThinkingLink；open/forceHook/表现三态/
             // 终止编排都在 body 内自带，宿主只注入 sheetId/shown/handle/lifecycle
-            // 与种子 workspaceRoot，与 PiSessionSheet 同款）。objectName 是自检的
+            // 与种子 workspaceRoot，与 WebAppSheet 同款）。objectName 是自检的
             // UI 探针（转录行数等），不参与任何协议。
             // ThinkingSheet 在 thinking/ 子目录经 import Steer 解析 SheetHandle/
             // SheetLifecycle，与根目录同名文件类型在 qmllint 里是双重身份（运行时

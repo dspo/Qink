@@ -68,6 +68,16 @@
         "typescript": "7.0.2",
       },
     },
+    "framework/plugin-shell": {
+      "name": "@steer/plugin-shell",
+      "dependencies": {
+        "@steer/web-sdk": "workspace:*",
+      },
+      "devDependencies": {
+        "@types/bun": "1.4.5",
+        "typescript": "7.0.2",
+      },
+    },
     "framework/protocol": {
       "name": "@steer/protocol",
       "dependencies": {
@@ -111,6 +121,7 @@
         "@preact/signals-react": "3.12.0",
         "@steer/editor": "workspace:*",
         "@steer/pi-contracts": "workspace:*",
+        "@steer/plugin-shell": "workspace:*",
         "@steer/web-sdk": "workspace:*",
         "@streamdown/cjk": "1.0.6",
         "@streamdown/math": "1.1.0",
@@ -642,6 +653,8 @@
     "@steer/pi-contracts": ["@steer/pi-contracts@workspace:contracts"],
 
     "@steer/pi-harness": ["@steer/pi-harness@workspace:pi-harness"],
+
+    "@steer/plugin-shell": ["@steer/plugin-shell@workspace:framework/plugin-shell"],
 
     "@steer/protocol": ["@steer/protocol@workspace:framework/protocol"],
 

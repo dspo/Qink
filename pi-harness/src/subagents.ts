@@ -61,7 +61,7 @@ import type {
  * 一条消息的最小文本视图（角色 + 拼平的 text 块 + 时刻）。
  *
  * 来历：它原本是压扁转录通道 `_zu/subagents/transcript` 的应答面（contracts 的同名
- * 类型），那条通道已整条退役（转录走 `subsession:` 的只读镜像会话面）。类型留下是
+ * 类型），那条通道已整条退役（转录走 `<captainId>/<runId>` 地址的只读镜像会话面）。类型留下是
  * 因为它还有另一个消费者：`finalOutput()` 靠它从一轮的消息里挑最后一句助手话作为
  * 运行结果。**它不再是任何给页面的面**——给页面的一律是原样 Pi 条目。
  */
@@ -700,12 +700,14 @@ function liveMirrorFace(entry: LiveRun, session: AgentSession): SubagentMirrorFa
       ...(session.model ? { model: session.model } : {}),
       ...(session.thinkingLevel ? { thinkingLevel: session.thinkingLevel } : {}),
       isStreaming: session.isStreaming,
+      // 子会话的工作目录从会话管理器证实（= captain 的 cwd，建子会话时写进头）
+      ...(session.sessionManager.getCwd() ? { cwd: session.sessionManager.getCwd() } : {}),
     }),
     subscribe: (listener) => session.subscribe(listener),
   };
 }
 
-/** 排队中的子会话面：什么都没有，但记录可证（与 `mirrorFileResolution` 的空读同语义）。 */
+/** 排队中的子会话面：什么都没有，但记录可证（与 `mirrorFileResolution` 的空读同语义）。工作目录证不了，不带 */
 function pendingMirrorFace(entry: LiveRun): SubagentMirrorFace {
   return {
     execution: entry.execution,
@@ -736,6 +738,8 @@ function fileMirrorFace(path: string, run: SubagentRun | undefined): SubagentMir
         sessionId: manager.getSessionId(),
         ...(manager.getSessionFile() ? { sessionFile: manager.getSessionFile() } : {}),
         messageCount: (manager.buildSessionContext().messages ?? []).length,
+        // 工作目录从转录文件头证实（会话建立时写下的 cwd）
+        ...(manager.getCwd() ? { cwd: manager.getCwd() } : {}),
       };
     },
   };
@@ -1485,7 +1489,7 @@ export class SubagentManager {
   }
 
   /**
-   * 只读镜像通道（`subsession:` 地址）的数据源：把一个运行给成**原样的 Pi 会话面**。
+   * 只读镜像通道（`<captainId>/<runId>` 地址）的数据源：把一个运行给成**原样的 Pi 会话面**。
    * 三源裁决（live 会话 / 排队空读 / 落定读文件）就是镜像自己的一条路（见
    * `mirrorFileResolution`），与退役前的压扁通道 `_zu/subagents/transcript` 同源，
    * 区别只在于给的是会话条目 + 事件订阅而不是拼平后的纯文本。

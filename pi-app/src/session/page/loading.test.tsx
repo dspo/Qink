@@ -1,7 +1,8 @@
 /**
  * 加载页（v2）的组件测试：直接渲染 HistoryLoading，store 夹具用
- * FakeSessionBridge + bindBridge——桥的保留现值置在绑定之前 = 热重开，
- * emitBootProgress 推活阶段 = 冷启动/唤醒重附着的播报。用例移植 v1
+ * FakeSessionBridge + bindBridge——频道已开且报过状态、data.boot 预置 = 热重开
+ * （保留现值只进事实），emitBootProgress 推活阶段 = 冷启动/唤醒重附着的播报，
+ * 冷频道（未开、未报过状态）绑定即合成「正在启动」。用例移植 v1
  * session.test.tsx「会话横幅与加载面」里的加载四案；精灵槽位钩子、boot
  * 三新面与标题回退是这里的补充断言。页面壳的挂载/卸载分派归
  * session-page.test.tsx（快照落定加载屏整页卸载在那边已钉住）。
@@ -28,19 +29,25 @@ function respond(bridge: FakeSessionBridge, commandType: string, data: unknown):
   bridge.pushLine(JSON.stringify({ id: command.id, type: "response", command: commandType, success: true, data }));
 }
 
-/** 一份 resources 载荷（默认可信、无内容、旧宿主形状：缺新三面） */
-function resourcesState(overrides: Partial<ResourcesBootState> = {}): BootState {
-  return {
-    phase: "resources",
-    contextFiles: [],
-    skills: [],
-    skillWarnings: [],
-    extensions: [],
-    extensionErrors: [],
-    trusted: true,
-    elapsedMs: 5,
-    ...overrides,
-  };
+/** 一份 resources 载荷（默认可信、无内容；harness 恒带新三面，缺省空清单） */
+function resourcesState(overrides: Partial<ResourcesBootState> = {}): ResourcesBootState {
+  // Object.assign 而非对象展开：展开会把可选覆盖项的类型（含 undefined）并进结果
+  return Object.assign(
+    {
+      phase: "resources",
+      contextFiles: [],
+      skills: [],
+      skillWarnings: [],
+      extensions: [],
+      extensionErrors: [],
+      trusted: true,
+      tools: [],
+      mcps: [],
+      subagents: [],
+      elapsedMs: 5,
+    } satisfies ResourcesBootState,
+    overrides,
+  );
 }
 
 const STATE_DATA = {
@@ -84,22 +91,40 @@ beforeEach(() => {
 afterEach(() => cleanup());
 
 describe("加载页", () => {
-  test("从未装载：像素猫鼬 + 装载中标题，无播报清单", () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+  test("冷频道（进程未起）：绑定即合成「正在启动」行，标题装载中", () => {
+    const bridge = new FakeSessionBridge(SESSION);
     bindBridge(bridge);
     const page = render(<HistoryLoading id={SESSION} />);
     expect(page.queryByTestId("session-loading")).not.toBeNull();
     expect(page.queryByTestId("session-loading-sprite")).not.toBeNull();
-    // 没有活阶段就没有播报清单；也没有装载事实 = 从没装载过（新建会话、
-    // 绑定前的首帧）——没有历史可恢复，标题只能是装载中
+    // 频道还没开也没报过状态 = 进程未起：桥在订阅时合成 starting（旧宿主在
+    // 首条命令发出时合成，现在归页面），清单只有这一行在转
+    expect(page.getByTestId("boot-phase-starting")).not.toBeNull();
+    expect(page.queryByTestId("boot-phase-models")).not.toBeNull();
+    expect(page.getByTestId("session-loading").textContent).toContain("正在加载对话…");
+    expect(page.getByTestId("session-loading").textContent).not.toContain("正在恢复对话…");
+  });
+
+  test("频道已报过状态但没有装载事实（如只读镜像页）：像素猫鼬 + 装载中标题，无播报清单", () => {
+    const bridge = new FakeSessionBridge(SESSION);
+    bridge.established = true;
+    bridge.state = "ready";
+    bindBridge(bridge);
+    const page = render(<HistoryLoading id={SESSION} />);
+    expect(page.queryByTestId("session-loading")).not.toBeNull();
+    expect(page.queryByTestId("session-loading-sprite")).not.toBeNull();
+    // 没有活阶段就没有播报清单；也没有装载事实 = 从没装载过——没有历史可
+    // 恢复，标题只能是装载中
     expect(page.queryByTestId("boot-checklist")).toBeNull();
     expect(page.getByTestId("session-loading").textContent).toContain("正在加载对话…");
     expect(page.getByTestId("session-loading").textContent).not.toContain("正在恢复对话…");
   });
 
-  test("热重开：桥的保留现值只进装载事实，加载屏标题走恢复中、不回放播报清单", () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
-    // 页面重载订阅时桥还持有上一轮装载的现值（宿主保留语义）
+  test("热重开：频道的保留现值只进装载事实，加载屏标题走恢复中、不回放播报清单", () => {
+    const bridge = new FakeSessionBridge(SESSION);
+    // 页面重载订阅时频道已开、报过 ready，data.boot 还留着上一轮装载的现值
+    bridge.established = true;
+    bridge.state = "ready";
     bridge.bootState = resourcesState({ contextFiles: ["/tmp/workdir/AGENTS.md"], skills: ["alpha"], elapsedMs: 128 });
     bindBridge(bridge);
     const page = render(<HistoryLoading id={SESSION} />);
@@ -112,11 +137,11 @@ describe("加载页", () => {
   });
 
   test("加载屏播报附着进度：阶段勾选与已加载内容", () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     bindBridge(bridge);
     const page = render(<HistoryLoading id={SESSION} />);
+    // starting 已由桥在订阅时合成；模型目录到达后 starting 行退场
     act(() => {
-      bridge.emitBootProgress({ phase: "starting" });
       bridge.emitBootProgress({ phase: "models", providers: ["anthropic", "openai"], models: 42, elapsedMs: 320 });
     });
     expect(page.queryByTestId("boot-checklist")).not.toBeNull();
@@ -151,7 +176,7 @@ describe("加载页", () => {
   });
 
   test("未信任项目的播报带提示行，只染红不改字号", () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     bindBridge(bridge);
     const page = render(<HistoryLoading id={SESSION} />);
     act(() => {
@@ -167,8 +192,8 @@ describe("加载页", () => {
     expect(hint.className).toContain("text-destructive");
   });
 
-  test("boot 三新面：payload 带了才画三行（旧宿主缺省不画）", () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+  test("boot 三新面：resources 到达即画三行，计数照 payload", () => {
+    const bridge = new FakeSessionBridge(SESSION);
     bindBridge(bridge);
     const page = render(<HistoryLoading id={SESSION} />);
     act(() => {
@@ -182,21 +207,21 @@ describe("加载页", () => {
     expect(page.getByTestId("boot-phase-subagents").textContent).toContain("2");
   });
 
-  test("boot 三新面：旧宿主的 resources 缺载荷，三行不画、既有播报照常", () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+  test("boot 三新面：空清单也画（harness 恒带三面，计数 0 是诚实结果），既有播报照常", () => {
+    const bridge = new FakeSessionBridge(SESSION);
     bindBridge(bridge);
     const page = render(<HistoryLoading id={SESSION} />);
     act(() => {
       bridge.emitBootProgress(resourcesState({ contextFiles: ["/tmp/workdir/AGENTS.md"], skills: ["alpha", "beta"] }));
     });
-    expect(page.queryByTestId("boot-phase-tools")).toBeNull();
-    expect(page.queryByTestId("boot-phase-mcps")).toBeNull();
-    expect(page.queryByTestId("boot-phase-subagents")).toBeNull();
+    expect(page.getByTestId("boot-phase-tools").textContent).toContain("0");
+    expect(page.getByTestId("boot-phase-mcps").textContent).toContain("0");
+    expect(page.getByTestId("boot-phase-subagents").textContent).toContain("0");
     expect(page.getByTestId("boot-checklist").textContent).toContain("alpha · beta");
   });
 
   test("精灵槽位钩子：idle 帧眼斑齐全，blink 帧眼斑塌掉（鼻梁的墨点仍在）", () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     bindBridge(bridge);
     const page = render(<HistoryLoading id={SESSION} />);
     // F0 的 E 斑 8 格 + d 点 6 格 = 14 格眼色；blink 塌掉 E 斑只剩 d 点 6 格
@@ -213,7 +238,7 @@ describe("加载页", () => {
     expect(page.getByTestId("session-loading").textContent).toContain("unbound-");
     page.unmount();
     // 绑定后的空白视图同样没有名字：仍退到 id
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     bindBridge(bridge);
     const bound = render(<HistoryLoading id={SESSION} />);
     expect(bound.getByTestId("session-loading").textContent).toContain(SESSION.slice(0, 8));

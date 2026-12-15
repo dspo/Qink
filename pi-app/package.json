@@ -18,6 +18,7 @@
     "@preact/signals-react": "3.12.0",
     "@steer/editor": "workspace:*",
     "@steer/pi-contracts": "workspace:*",
+    "@steer/plugin-shell": "workspace:*",
     "@steer/web-sdk": "workspace:*",
     "@streamdown/cjk": "1.0.6",
     "@streamdown/math": "1.1.0",

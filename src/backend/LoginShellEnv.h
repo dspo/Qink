@@ -8,7 +8,7 @@
 
 class QObject;
 
-// 登录 shell 环境解析（PiSessionLink 与集成终端共用，docs/terminal-architecture.md
+// 登录 shell 环境解析（SidecarRuntime 与集成终端共用，docs/terminal-architecture.md
 // §4.1/§4.7）。从 Finder/Dock 或图标启动时，应用继承的环境只有系统给的那一份，
 // 用户的 PATH、代理、凭据都在 shell 配置里；子进程（pi-harness 后端、终端
 // shell）缺了 PATH 连 starship/node/git 都找不到。

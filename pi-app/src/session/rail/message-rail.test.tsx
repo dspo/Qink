@@ -116,7 +116,7 @@ async function mountThreePairs(enabled?: (on: boolean) => void) {
 
 /** 只落快照不渲染（给自带假 List 的装配用）：数据同 mountThreePairs */
 async function seedThreePairs() {
-  const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+  const bridge = new FakeSessionBridge(SESSION);
   bindBridge(bridge);
   const entries: Array<Record<string, unknown>> = [];
   let parent: string | null = null;
@@ -357,7 +357,7 @@ describe("气泡避让与 rail 自滚", () => {
 
 describe("rail 装配与交互", () => {
   test("单条提问也画 rail（issue #10）；没有提问不画；三条的刻度数/aria 就位", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     bindBridge(bridge);
     respond(bridge, "get_state", STATE_DATA);
     respond(bridge, "get_entries", {
@@ -382,7 +382,7 @@ describe("rail 装配与交互", () => {
     // 没有提问就没有刻度（零刻度没有可指的东西）；换一个会话 id，避免上一条
     // 快照的行被 mergeSnapshot 的实时层语义带回来
     const emptyId = "rail-empty";
-    const emptyBridge = new FakeSessionBridge(emptyId, "/tmp/workdir");
+    const emptyBridge = new FakeSessionBridge(emptyId);
     bindBridge(emptyBridge);
     respond(emptyBridge, "get_state", { ...STATE_DATA, sessionId: emptyId });
     respond(emptyBridge, "get_entries", { entries: [], leafId: null });
@@ -526,7 +526,7 @@ describe("rail 装配与交互", () => {
   });
 
   test("纯图片消息的气泡给「N 张图片」而非泛泛兜底", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     bindBridge(bridge);
     const u0 = { type: "message", id: "u0", parentId: null, timestamp: "2026-11-27T00:00:00.000Z", message: { role: "user", content: "带图的前问", timestamp: 1 } };
     const a0 = { type: "message", id: "a0", parentId: "u0", timestamp: "2026-11-27T00:00:00.000Z", message: { role: "assistant", content: [{ type: "text", text: "答" }], provider: "anthropic", model: "claude-x", stopReason: "stop", timestamp: 2 } };
@@ -549,7 +549,7 @@ describe("rail 装配与交互", () => {
   });
 
   test("skill 调用的预览气泡给 `/skill:<name> <args>`（与气泡复制同口径）；点击仍按行下标跳转", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     bindBridge(bridge);
     // 落盘是 SDK 的展开形（设计规格 §6）：store 归约出 invocation，text 只留参数
     const body = "按仓库规范评审这份改动，注意并发边界。";

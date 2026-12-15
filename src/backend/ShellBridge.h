@@ -5,7 +5,7 @@
 #include <QtQml/qqml.h>
 
 // 会话页 → 外壳的通道（docs/pi-harness-decisions.md Q37）：一个 sheet 一座桥，
-// 与 PiSessionBridge 并列注册进同一个 QWebChannel（对象名 shell）。
+// 与 SheetBridge（sheet 桥）并列注册进同一个 QWebChannel（对象名 shell）。
 //
 // 威胁模型：页面是受信的 qrc 应用，模型输出不能直接调桥——动作只来自显式
 // UI 点击（工具卡的「打开文件」等）或用户亲手发出的命令（/quit）；桥不执行
@@ -17,13 +17,13 @@
 // 见 openSubagentSheet。
 //
 // 必须 QML 可创建（QML_ELEMENT，不是单例）：QWebChannel 只能注册带 WebChannel.id
-// 附加属性的对象，与 PiSessionBridge 同因（docs/pi-harness-transport.md §3.3）。
+// 附加属性的对象，与 SheetBridge 同因（docs/pi-harness-transport.md §3.3）。
 class ShellBridge : public QObject {
     Q_OBJECT
     QML_ELEMENT
 
-    // 会话工作目录：openFile 的相对路径按它解析（由 PiSessionSheet 注入，
-    // ~ 已在容器取 cwd 时展开）
+    // 页面工作目录：openFile 的相对路径按它解析（由 WebAppSheet 注入，~ 已在
+    // 容器取 cwd 时展开）
     Q_PROPERTY(QString cwd READ cwd WRITE setCwd NOTIFY cwdChanged)
 
 public:
@@ -78,7 +78,7 @@ public:
     Q_INVOKABLE bool focusSession(const QString &sessionId);
 
 signals:
-    // 外壳侧监听（PiSessionSheet.qml）：新开浏览器 sheet。用信号而不是在
+    // 外壳侧监听（WebAppSheet.qml）：新开浏览器 sheet。用信号而不是在
     // C++ 里反向取 QML 单例——桥不该知道画布
     void browserSheetRequested(const QString &url);
     // 关闭本桥所属的 sheet（/quit）：处理器闭包自己的 sheetId，见上

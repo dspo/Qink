@@ -17,6 +17,7 @@ import { K, t } from "@/ui/i18n";
 import { reducedMotion } from "@/ui/motion";
 import { useReactive } from "@/ui/reactive";
 import { bootFacts, bootPhases, viewFor } from "@/store/sessions";
+import type { ModelsBootState, ResourcesBootState } from "@/bridge/types";
 import { extensionLabels } from "@/session/extension-names";
 
 const GRID_W = 12;
@@ -171,7 +172,7 @@ export function HistoryLoading(props: { id: string }) {
   );
 }
 
-// ── 附着进度播报（协议 §4.2 的 op:"progress" → 桥 bootState → store.bootPhases）──
+// ── 附着进度播报（协议 §4.2：channel.state loading 的 data.boot → 桥 onBootProgress → store.bootPhases）──
 //
 // 冷启动链（登录环境解析 → 进程拉起 → attach：模型目录 / 资源装载）在页面侧
 // 原本完全无感，只有一行「正在加载对话」。这里把到达的每个阶段播报出来并带上
@@ -216,23 +217,24 @@ function basenames(paths: string[]): string | undefined {
 
 /**
  * 播报清单：启动 → 模型目录 → 上下文 → 技能 → 扩展（→ 工具/MCP/子代理，
- * issue_21 的 boot 三新面；旧宿主缺省时不画这三行），本次绑定期内活到的每个
- * 阶段到达即勾选并摘要其内容（技能/扩展名单照 Pi TUI 的启动横幅输出）。热重开
- * （runtime 活着，重开只差快照）没有阶段可画，加载屏自然只剩恢复中一行——
- * 播报的语义是「正在装载什么」，不是「曾经装载过什么」。每个会话独立装载、
- * 独立播报。本屏只借 bootFacts 的存在读写标题两态（有无可恢复的历史），不画
- * 任何事实内容。
+ * issue_21 的 boot 三新面），本次绑定期内活到的每个阶段到达即勾选并摘要其
+ * 内容（技能/扩展名单照 Pi TUI 的启动横幅输出）。首行「正在启动」是桥在绑定后
+ * 合成的（频道未开且未报过状态 = 进程未起）。热重开（runtime 活着，重开只差
+ * 快照）没有阶段可画，加载屏自然只剩恢复中一行——播报的语义是「正在装载
+ * 什么」，不是「曾经装载过什么」。每个会话独立装载、独立播报。本屏只借
+ * bootFacts 的存在读写标题两态（有无可恢复的历史），不画任何事实内容。
  */
 function BootChecklist() {
   useReactive();
   const phases = bootPhases.value;
   if (phases.length === 0) return null;
-  const models = phases.findLast((phase) => phase.phase === "models");
-  const resources = phases.findLast((phase) => phase.phase === "resources");
+  // 契约的 BootProgress 是交叉型，判别不自动收窄：显式谓词按 phase 取成员形状
+  const models = phases.findLast((phase): phase is ModelsBootState => phase.phase === "models");
+  const resources = phases.findLast((phase): phase is ResourcesBootState => phase.phase === "resources");
   const starting = phases.some((phase) => phase.phase === "starting");
   const skillsDone = !!resources;
   const skills = resources?.skills ?? [];
-  // boot 三新面（contracts ResourcesBootData）：旧宿主不带就不画对应行
+  // boot 三新面（contracts ResourcesBootData）：harness 恒带，照计数画
   const tools = resources?.tools;
   const mcps = resources?.mcps;
   const subagents = resources?.subagents;
@@ -283,20 +285,18 @@ function BootChecklist() {
             : undefined
         }
       />
-      {/* 工具 / MCP / 子代理（issue_21 boot 三新面）：payload 缺省（旧宿主）不画 */}
-      {resources && tools !== undefined ? (
-        <BootRow testID="boot-phase-tools" label={t(K.session.bootTools)} done={!!resources} detail={t(K.session.bootToolsDetail, { count: tools.length })} />
-      ) : null}
-      {resources && mcps !== undefined ? (
-        <BootRow testID="boot-phase-mcps" label={t(K.session.bootMcps)} done={!!resources} detail={t(K.session.bootMcpsDetail, { count: mcps.length })} />
-      ) : null}
-      {resources && subagents !== undefined ? (
-        <BootRow
-          testID="boot-phase-subagents"
-          label={t(K.session.bootSubagents)}
-          done={!!resources}
-          detail={t(K.session.bootSubagentsDetail, { count: subagents.length })}
-        />
+      {/* 工具 / MCP / 子代理（issue_21 boot 三新面） */}
+      {tools && mcps && subagents ? (
+        <>
+          <BootRow testID="boot-phase-tools" label={t(K.session.bootTools)} done={!!resources} detail={t(K.session.bootToolsDetail, { count: tools.length })} />
+          <BootRow testID="boot-phase-mcps" label={t(K.session.bootMcps)} done={!!resources} detail={t(K.session.bootMcpsDetail, { count: mcps.length })} />
+          <BootRow
+            testID="boot-phase-subagents"
+            label={t(K.session.bootSubagents)}
+            done={!!resources}
+            detail={t(K.session.bootSubagentsDetail, { count: subagents.length })}
+          />
+        </>
       ) : null}
       {/* 已加载内容：技能与扩展的名单照 Pi TUI 的启动横幅输出（淡墨小字换行，
           字号与正文块同一套）。只在有内容时渲染，名单超长由换行自然收纳 */}

@@ -60,7 +60,7 @@ afterEach(() => {
 
 describe("会话页生产入口", () => {
   test("绑定即把桥的 dark 写进 <html data-theme>，切换跟随", () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     bridge.dark = true;
     bindBridge(bridge);
     const view = render(<PiSessionPage />);
@@ -73,7 +73,7 @@ describe("会话页生产入口", () => {
   });
 
   test("快照在途画加载面；快照好了画转录与 composer", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     bindBridge(bridge);
     const view = render(<PiSessionPage />);
     expect(view.queryByTestId("session-loading")).not.toBeNull();
@@ -89,7 +89,7 @@ describe("会话页生产入口", () => {
   });
 
   test("会话建立失败（interrupted）画 session-error 带重试", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     bindBridge(bridge);
     const view = render(<PiSessionPage />);
     await act(async () => {
@@ -101,9 +101,9 @@ describe("会话页生产入口", () => {
   });
 
   test("桥连不上画 bridge-error（不在 Qt 宿主里等）", () => {
-    bridgeError.value = "没有 qwebchannel";
+    bridgeError.value = "不在 Qt 宿主里";
     const view = render(<PiSessionPage />);
-    expect(view.getByTestId("bridge-error").textContent).toContain("没有 qwebchannel");
+    expect(view.getByTestId("bridge-error").textContent).toContain("不在 Qt 宿主里");
   });
 });
 
@@ -112,7 +112,7 @@ describe("会话页生产入口", () => {
  * 「聚焦 sheet 不弹」的裁决在宿主侧，页面只画递来的提醒 */
 describe("跨 sheet 注意力 toast（issue_14）", () => {
   test("宿主提醒 → toast 带会话名与动作；点击走 focusSession（无宿主降级留日志）", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     bindBridge(bridge);
     const page = render(<PiSessionPage />);
     await act(async () => {

@@ -74,7 +74,7 @@ function pushTaskEntry(bridge: FakeSessionBridge, phase: "started" | "exited", r
 
 /** 最小绑定：快照落定即可（清单与读取都要求会话已绑定） */
 async function mountBridge(): Promise<FakeSessionBridge> {
-  const bridge = new FakeSessionBridge(SESSION, "/tmp");
+  const bridge = new FakeSessionBridge(SESSION);
   const { bindBridge } = await import("@/store/sessions");
   bindBridge(bridge);
   respond(bridge, "get_state", {

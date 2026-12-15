@@ -11,7 +11,6 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { PROCESS_ROUTE, sessionRoute } from "@steer/pi-contracts";
 import type {
   AgentSession,
   AgentSessionServices,
@@ -265,7 +264,7 @@ describe("_zu/subagents 命令", () => {
     expect(listed.map((entry) => entry.runId)).toEqual([run.runId]);
 
     // 压扁的 `_zu/subagents/transcript` 已整条退役：runtime 不再认这条命令，
-    // 落到「未知命令」的失败应答（转录的唯一来源是 subsession 镜像面的 get_entries）
+    // 落到「未知命令」的失败应答（转录的唯一来源是只读镜像面的 get_entries）
     runtime.handleLetter('{"id":"3","type":"_zu/subagents/transcript","runId":"no-such-run"}');
     await settle();
     expect(replyOf(emitted[2]).success).toBe(false);
@@ -520,7 +519,7 @@ describe("空闲判定计入 live 子代理（Q36）", () => {
       onQuit: () => {},
     });
     try {
-      mux.handleLine(`${PROCESS_ROUTE} ${JSON.stringify({ op: "open", id: "subs-mux", cwd: root })}`);
+      await mux.handleHostOp("channel.open", "subs-mux", { cwd: root });
       await waitFor(() => mux.liveRuntimeCount === 1, "runtime attached");
 
       const run = manager.spawn("subs-mux", "scout", "long task");

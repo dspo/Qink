@@ -181,7 +181,7 @@ async function mountWithMenus() {
 }
 
 async function mount() {
-  const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+  const bridge = new FakeSessionBridge(SESSION);
   bindBridge(bridge);
   respond(bridge, "get_state", STATE_DATA);
   respond(bridge, "get_entries", { entries: [], leafId: null });
@@ -415,7 +415,7 @@ describe("Composer 发送三态与三条发送道", () => {
 
 describe("Composer 渲染隔离", () => {
   test("流式 usage patch 不驱动 composer 重渲染：渲染次数不随 chunk 增长", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     bindBridge(bridge);
     respond(bridge, "get_state", STATE_DATA);
     respond(bridge, "get_entries", { entries: [], leafId: null });

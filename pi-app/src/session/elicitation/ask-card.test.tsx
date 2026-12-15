@@ -113,7 +113,7 @@ function noAskCommand(bridge: FakeSessionBridge): boolean {
 }
 
 async function mount(questions = QUESTIONS, toolCallId = "tc-1") {
-  const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+  const bridge = new FakeSessionBridge(SESSION);
   bindBridge(bridge);
   respond(bridge, "get_state", STATE_DATA);
   respond(bridge, "get_entries", { entries: [], leafId: null });
@@ -433,7 +433,7 @@ describe("AskCard", () => {
 });
 
 /** 注意力描边与跳转 flash（issue_14）：pending 期间左缘 warn 竖条常显；
- * requestAskJump / 宿主 askJumpSeq 递增 → 滚到卡 + warn 光环闪现。
+ * requestAskJump / 宿主的 jumpToPending 通知到达 → 滚到卡 + warn 光环闪现。
  * v2 的描边是类（静息 border-l-warning 左缘竖条 / 注意力 ring-2 ring-warning），断言查类名。 */
 describe("AskCard 注意力与跳转（issue_14）", () => {
   test("pending 期间左缘 warn 竖条常显；跳转 flash 光环出现并到点自散", async () => {
@@ -461,9 +461,8 @@ describe("AskCard 注意力与跳转（issue_14）", () => {
     expect(card.className).toContain("border-l-warning");
   });
 
-  test("宿主 askJumpSeq 递增触发跳转；绑定时的现值是基准（不重放旧意图）", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
-    bridge.askJumpSeq = 5; // 绑定前宿主已递过 5 次：重载不重放
+  test("宿主的 jumpToPending 通知到达触发跳转（通知是事件：到达即跳，没有绑定基准）", async () => {
+    const bridge = new FakeSessionBridge(SESSION);
     bindBridge(bridge);
     respond(bridge, "get_state", STATE_DATA);
     respond(bridge, "get_entries", { entries: [], leafId: null });

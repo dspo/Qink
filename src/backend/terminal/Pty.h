@@ -33,7 +33,7 @@ class QTimer;
 //      线程并发安全；读写线程纪律不变（读线程不碰任何 GUI 态）。
 // 不做 VT 仿真、不做渲染、不了解 sheet——依赖方向单向
 // （TerminalSheet → TerminalItem → TerminalSession → Pty）。
-// exitCode 约定与 PiSessionLink 一致：0 正常退出；大于 0 是退出码或终止
+// exitCode 约定与 SidecarRuntime 一致：0 正常退出；大于 0 是退出码或终止
 // 它的信号号；-1 启动失败或收尸异常。
 class Pty : public QObject {
     Q_OBJECT

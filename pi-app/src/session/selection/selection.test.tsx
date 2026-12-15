@@ -515,7 +515,7 @@ describe("send path with quotes", () => {
   ];
 
   async function mount() {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     bindBridge(bridge);
     respond(bridge, "get_state", STATE_DATA);
     respond(bridge, "get_entries", { entries: [], leafId: null });
@@ -558,7 +558,7 @@ describe("send path with quotes", () => {
 
 describe("提交取走整表作用域", () => {
   test("send 取走整表：prompt 带尾块、chip 行消失", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     bindBridge(bridge);
     respond(bridge, "get_state", STATE_DATA);
     respond(bridge, "get_entries", { entries: [], leafId: null });
@@ -909,7 +909,7 @@ describe("rewind/retry 失锚剪除（P3）", () => {
   };
 
   test("快照重投影后来源行没了：作用域批注与已发送灰标各自剪除，活着的行不剪", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     bindBridge(bridge);
     respond(bridge, "get_state", STATE_DATA);
     respond(bridge, "get_entries", { entries: [ENTRY_A, ENTRY_B], leafId: "entry-2" });

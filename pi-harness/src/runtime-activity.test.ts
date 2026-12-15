@@ -2,12 +2,24 @@ import { describe, expect, test } from "bun:test";
 import type { AgentSession, ExtensionUIContext } from "@earendil-works/pi-coding-agent";
 import { PiSessionRuntime } from "./runtime";
 
-/** 假 session：测试直接驱动订阅器发事件，并手动改主会话的三个活动分量 */
+/** 假 session：测试直接驱动订阅器发事件，并手动改主会话的三个活动分量；
+ * 其余字段是 get_state 要读的事实（带缺省值，用例按需改） */
 class FakeActivitySession {
   private listener: ((event: unknown) => void) | null = null;
   idle = true;
   bash = false;
   compacting = false;
+  model = undefined;
+  thinkingLevel = "off";
+  isStreaming = false;
+  steeringMode = "all" as const;
+  followUpMode = "all" as const;
+  sessionFile = undefined;
+  sessionId = "activity-1";
+  sessionName = undefined;
+  autoCompactionEnabled = true;
+  messages: unknown[] = [];
+  pendingMessageCount = 0;
 
   subscribe(listener: (event: unknown) => void): () => void {
     this.listener = listener;
@@ -62,7 +74,7 @@ function uiOf(runtime: PiSessionRuntime): ExtensionUIContext {
   return (runtime as unknown as { uiContext: () => ExtensionUIContext }).uiContext();
 }
 
-describe("runtime 的容器行活态（activity）", () => {
+describe("runtime 的容器行活态（channel.state 的 data.live）", () => {
   test("初始空闲；每个事件刷新 lastActiveAt；markActive 心跳续期", () => {
     const clock = { value: 1_000 };
     const session = new FakeActivitySession();
@@ -105,7 +117,26 @@ describe("runtime 的容器行活态（activity）", () => {
     });
   });
 
-  test("pending 界面请求不计入 liveState.running，但 status 的终止谓词照旧算在跑", async () => {
+  test("summary 是活跃分量拼成的人话：在跑的分量逐个点名，空闲不带", () => {
+    const clock = { value: 1_000 };
+    const session = new FakeActivitySession();
+    const runtime = makeRuntime(session, clock);
+
+    expect(runtime.liveState().summary).toBeUndefined();
+    session.idle = false;
+    expect(runtime.liveState().summary).toBe("正在运行 turn");
+    session.bash = true;
+    expect(runtime.liveState().summary).toBe("正在运行 turn · 后台命令执行中");
+    // 压缩期间 turn 不单独点名（压缩就是 turn 在跑时的收尾动作）
+    session.compacting = true;
+    expect(runtime.liveState().summary).toBe("正在压缩上下文 · 后台命令执行中");
+    session.idle = true;
+    session.compacting = false;
+    session.bash = false;
+    expect(runtime.liveState().summary).toBeUndefined();
+  });
+
+  test("pending 界面请求不计入 liveState.running，但 summary 点名待应答（终止裁决读人话）", async () => {
     const clock = { value: 1_000 };
     const session = new FakeActivitySession();
     const runtime = makeRuntime(session, clock);
@@ -119,8 +150,8 @@ describe("runtime 的容器行活态（activity）", () => {
       turnRunning: false,
       pendingUICount: 1,
     });
-    // 终止裁决保守：有人等着应答也算「别急着退出」
-    expect(runtime.status()).toMatchObject({ running: true, pendingUICount: 1 });
+    // 「在算」与「等人」分开：running 不含 pending，但人话告诉宿主有人在等
+    expect(runtime.liveState().summary).toBe("1 个待应答请求");
   });
 
   test("assistant message_end 以最后一条为准：error 置位，stop/length/aborted 清位", () => {
@@ -165,5 +196,22 @@ describe("runtime 的容器行活态（activity）", () => {
       message: { role: "toolResult", stopReason: "error", errorMessage: "tool failed" },
     });
     expect(runtime.liveState().lastTurnFailed).toBe(false);
+  });
+});
+
+describe("get_state 的事实字段", () => {
+  test("带本会话的 cwd（Pi 的 RpcSessionState 没有，harness 自己加）；真实会话不带 readOnly", () => {
+    const emitted: string[] = [];
+    const runtime = PiSessionRuntime.fromSession(new FakeActivitySession() as unknown as AgentSession, {
+      id: "state-1",
+      cwd: "/tmp/proj",
+      out: (line) => emitted.push(line),
+      log: () => {},
+    });
+    runtime.handleLetter('{"id":"1","type":"get_state"}');
+    const reply = JSON.parse(emitted[0]!) as { data: Record<string, unknown> };
+    expect(reply.data).toMatchObject({ sessionId: "activity-1", messageCount: 0, cwd: "/tmp/proj" });
+    expect("readOnly" in reply.data).toBe(false);
+    runtime.dispose();
   });
 });

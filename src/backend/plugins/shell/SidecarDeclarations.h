@@ -33,7 +33,7 @@ struct SidecarDeclaration {
 
 // 分帧词汇表：manifest runtime.framing 的两个合法名 ↔ 枚举。「未声明」不在这
 // 里判（缺省换行是调用方按字段缺席决定的，见 parseSidecarDeclarations）；名字
-// 不在表内 *ok=false 并回退换行（Pi 既有线协议；与 SidecarFramer::create 的
+// 不在表内 *ok=false 并回退换行（既有文本行协议；与 SidecarFramer::create 的
 // 坏值兜底同一口径——宁可继续按既有协议跑，也不让一个坏值把管道卡死）
 steer::host::SidecarFraming parseSidecarFraming(const QString &name, bool *ok);
 

@@ -85,14 +85,21 @@ public:
     QJSValue filter() const { return m_filter; }
     void setFilter(const QJSValue &filter);
 
-    // new：生成地址（uuid 去括号）、登记、发 channel.open；应答经频道的
-    // opened()/openFailed() 回来。频道父为本句柄（CppOwnership）。经权限闸门
-    // op "channel.new"
+    // new：铸新地址、登记、发 channel.open；应答经频道的 opened()/openFailed()
+    // 回来。频道父为本句柄（CppOwnership）。经权限闸门 op "channel.new"
     Q_INVOKABLE SidecarChannel *newChannel(const QVariantMap &params = {});
+
+    // 纯铸造：uuid 去括号，不建频道、不发帧。调用方的地址要在建频道之前就定下来时
+    // 用它（Pi 的会话 id 是 sheet 的持久身份，sheet id 落盘在前，开频道在后）
+    Q_INVOKABLE QString mintAddress() const;
 
     // get：活频道原样返回；否则建句柄按地址登记，不通知 sidecar（找回不重建）。
     // 空地址 → nullptr。经权限闸门 op "channel.get"
     Q_INVOKABLE SidecarChannel *getChannel(const QString &address);
+
+    // 只读查找：活频道或 nullptr，**不建句柄**（getChannel 会顺手建一个，与 sheet
+    // 声明式持有的频道撞地址 1:1）。QML 绑定与自检探针用
+    Q_INVOKABLE SidecarChannel *findChannel(const QString &address) const;
 
     // 公共频道（address ""）：帧体 = ' ' + 负载。文本面 = UTF-8 编解码。
     // 经权限闸门 op "send"
@@ -103,6 +110,9 @@ public:
     // 经权限闸门 op "stop"
     Q_INVOKABLE void stop();
 
+    // 自检/诊断旋钮（非 QML 面）：入站单帧上限，转给分帧器
+    void setMaxLineBytes(int bytes) { m_runtime->setMaxLineBytes(bytes); }
+
     // —— 频道面（SidecarChannel 经 friend 调用；不是 QML 面）——
     // 活频道是否占用该地址（惰性清理空槽后判）
     bool hasChannel(const QString &address);
@@ -110,8 +120,13 @@ public:
     bool registerChannel(SidecarChannel *channel);
     // 从表里摘掉自己（条目不是自己时不动——地址已被后来者登记的边界）
     void unregisterChannel(SidecarChannel *channel);
-    // establish 的进程半边：新地址、adoptAddress 登记、发 channel.open
+    // establish 的进程半边：地址已设则用它（调用方的地址在前、开频道在后的形态；
+    // 重发 channel.open 也走这里——幂等 open 的重发面），未设才铸新地址；登记、
+    // 发 channel.open。params 为空 = 复用该频道上次 open 的参数
     QString openChannel(SidecarChannel *channel, const QVariantMap &params);
+    // 宿主自定键刷新：STEER_STATE_DIR（宿主的状态根，对全部 sidecar 的约定）值随
+    // 进程环境而变（自检 qputenv 隔离），每次冷启前重算写进 runtime spec
+    void ensureHostEnv();
     // 向指定地址写（帧体 = address + ' ' + 负载）；address 空 = 公共频道
     void sendToChannel(const QString &address, const QByteArray &payload);
     // /host JSON 行：{"op":op,"address":address[,"params":params]}（params 非空才带）

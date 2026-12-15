@@ -3,27 +3,40 @@
  * 在页面进程内跑一份——剧本、线上形状、启动握手与 node 进程那种用法是同一份
  * 代码。页面侧（桥、RPC、store、组件）一行不改：样板页里跑的就是产品页面。
  *
- * 握手照宿主（dev/harness-server.mjs 与 PiSessionLink）的次序：页面先绑定并订阅，
- * 之后才 hello → 校验协议版本 → open → 进度两阶段 → open ok 放行排队的页面命令。
- * 附着进度因此是活到达的（新会话的加载屏有播报可画），与真机新开会话同形。
+ * 线协议 v3：帧 = 地址 + 空格 + 负载，地址就是频道地址（Pi 的会话 id），不再有
+ * /sessions/ 前缀；频道 op 走 /host。握手照宿主（dev/harness-server.mjs 与宿主的
+ * 频道面）的次序：页面先绑定并订阅，之后才 hello（/process）→ 校验协议版本 →
+ * channel.open（/host，cwd 走 params）→ loading 两阶段（channel.state 的
+ * data.boot）→ open ok 放行排队的页面命令。装载进度因此是活到达的（新会话的
+ * 加载屏有播报可画），与真机新开会话同形。
  *
  * 仅开发可见：createHarness 经动态 import 取，生产构建整棵摇掉。
  */
 import { FakeSessionBridge } from "../../bridge/fake";
-import type { BootState } from "../../bridge/types";
+import type { BootProgress } from "../../bridge/types";
 
 /** 脚本化后端的进程内入口（createHarness 的返回形状，见该文件末尾） */
 interface ScriptedHarness {
-  handleFrame(route: string, letter: string): void;
+  handleFrame(address: string, letter: string): void;
   disposeAll(): void;
 }
 
 const PROCESS_ROUTE = "/process";
-const SESSION_ROUTE_PREFIX = "/sessions/";
-/** 与 contracts/src/frame.ts 的 PROTOCOL_VERSION 一致（2 = 附着进度通知） */
-const PROTOCOL_VERSION = 2;
+const HOST_ROUTE = "/host";
+/** 与 contracts/src/frame.ts 的 PROTOCOL_VERSION 一致（3 = 频道化：地址即频道地址，频道 op 走 /host） */
+const PROTOCOL_VERSION = 3;
 
 type ControlMessage = Record<string, unknown>;
+
+/** /host 上的 channel.state 通知：装载各阶段带 data.boot，运行态带 data.live（对宿主不透明） */
+interface ChannelStateMessage extends ControlMessage {
+  op: "channel.state";
+  address: string;
+  state: "loading" | "ready" | "running" | "waiting" | "error";
+  summary?: string;
+  lastActiveAt?: number;
+  data?: { boot?: BootProgress; live?: Record<string, unknown> };
+}
 
 /** 样板页的桥：页面发的行转给进程内的后端（其余与测试假桥同形） */
 class MockSessionBridge extends FakeSessionBridge {
@@ -42,7 +55,7 @@ export interface MockBackend {
   bridge: MockSessionBridge;
   /**
    * 走启动握手。页面要先 bindBridge 再调它——进度是活到达的，早于订阅就没人
-   * 收（事实流回放不到新会话的那两阶段）。可重复调：已有会话上的 open 幂等，
+   * 收（事实流回放不到新会话的那两阶段）。可重复调：已有频道上的 open 幂等，
    * 在途一轮会按序重放
    */
   attach(): Promise<void>;
@@ -51,6 +64,7 @@ export interface MockBackend {
 }
 
 export interface MockBackendOptions {
+  /** 频道地址（Pi 的会话 id）：数据面按它投递，/host 的 channel.open 也按它开 */
   sessionId: string;
   cwd: string;
   /**
@@ -70,64 +84,67 @@ export async function createMockBackend(options: MockBackendOptions): Promise<Mo
   // .mjs 没有类型声明；这里只用到 createHarness
   // @ts-expect-error -- 仓库根的脚本化后端，故意不进 pi-app 的依赖图
   const mod = (await import("../../../../script/scripted-pi-harness.mjs")) as {
-    createHarness: (emit: (route: string, line: string) => void) => ScriptedHarness;
+    createHarness: (emit: (address: string, line: string) => void) => ScriptedHarness;
   };
-  const bridge = new MockSessionBridge(options.sessionId, options.cwd);
-  const route = `${SESSION_ROUTE_PREFIX}${options.sessionId}`;
-  /** 控制面最近一条应答：handleControl 在 handleFrame 返回前同步发出 */
-  let controlReply: ControlMessage | null = null;
+  // 会话身份 = 频道地址（桥即地址）；cwd 只随 channel.open 的参数走，不随桥
+  const bridge = new MockSessionBridge(options.sessionId);
+  const address = options.sessionId;
+  /** 控制路由 / 宿主路由最近一条应答：后端在 handleFrame 返回前同步发出 */
+  let reply: ControlMessage | null = null;
 
-  const harness = mod.createHarness((emittedRoute, line) => {
-    if (emittedRoute === route) {
+  const harness = mod.createHarness((emitted, line) => {
+    if (emitted === address) {
       bridge.pushLine(line);
       return;
     }
-    if (emittedRoute !== PROCESS_ROUTE) return;
+    if (emitted !== HOST_ROUTE) return;
     let message: ControlMessage;
     try {
       message = JSON.parse(line) as ControlMessage;
     } catch {
       return;
     }
-    if (message.op === "progress") {
-      // 与宿主同形：去掉 op / id，余下就是 BootState
-      const { op: _op, id: _id, ...state } = message;
-      bridge.emitBootProgress(state as BootState);
+    if (message.op === "channel.state") {
+      // 装载各阶段照宿主同形：state "loading" 的 data.boot 就是 BootState，喂桥的
+      // bootState（真桥 host.ts 也只认 loading 活态；运行态随行的保留 boot 不算新阶段，
+      // 转发会让 bootPhases 重复追加）；运行态（data.live）的页面消费面这里不转发
+      const state = (message as ChannelStateMessage & { state?: unknown }).state;
+      const boot = state === "loading" ? (message as ChannelStateMessage).data?.boot : undefined;
+      if (boot) bridge.emitBootProgress(boot);
       return;
     }
-    controlReply = message;
+    reply = message;
   });
 
-  /** 发一条控制面帧并取它的应答（同步） */
-  const control = (payload: ControlMessage): ControlMessage | null => {
-    controlReply = null;
-    harness.handleFrame(PROCESS_ROUTE, JSON.stringify(payload));
-    return controlReply;
+  /** 发一帧到控制/宿主路由并取它的应答（同步） */
+  const request = (route: string, payload: ControlMessage): ControlMessage | null => {
+    reply = null;
+    harness.handleFrame(route, JSON.stringify(payload));
+    return reply;
   };
 
   return {
     bridge,
     async attach() {
-      const hello = control({ op: "hello" });
+      const hello = request(PROCESS_ROUTE, { op: "hello" });
       if (hello?.protocolVersion !== PROTOCOL_VERSION) {
         bridge.emitOpenFailed(`协议版本不符：后端 ${String(hello?.protocolVersion)}，期望 ${PROTOCOL_VERSION}`);
         return;
       }
       if (options.attachDelayMs) await new Promise((resolve) => setTimeout(resolve, options.attachDelayMs));
-      const opened = control({
-        op: "open",
-        id: options.sessionId,
-        cwd: options.cwd,
-        ...(options.loadoutFinal ? { loadoutFinal: true } : {}),
+      const opened = request(HOST_ROUTE, {
+        op: "channel.open",
+        address,
+        params: { cwd: options.cwd, ...(options.loadoutFinal ? { loadoutFinal: true } : {}) },
       });
       if (opened?.ok !== true) {
         bridge.emitOpenFailed(String(opened?.error ?? "open 失败"));
         return;
       }
-      // 就绪：open 之前排队的页面命令按序放行，之后来的直接投递
+      // 就绪：open 之前排队的页面命令按序放行，之后来的直接投递（地址就是会话 id）
       const pending = bridge.queue;
       bridge.queue = [];
-      bridge.deliver = (line) => harness.handleFrame(route, line);
+      bridge.deliver = (line) => harness.handleFrame(address, line);
       for (const entry of pending) bridge.deliver(entry);
     },
     dispose() {

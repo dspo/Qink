@@ -1,9 +1,11 @@
 /**
  * 子代理会话的**只读镜像通道**（read-only mirror）。
  *
- * 地址：宿主用 sheetId `subsession:<captainId>/<runId>`。PiSessionSheet 的派生式
- * 对它原样透传，所以到达复用器的信封是 `/sessions/subsession:<captainId>/<runId>`，
- * 控制面 `open` 的 `id` 同串——判别全在 harness，宿主侧零改动。
+ * 地址：`<captainId>/<runId>`——宿主的通用规则「频道地址 = sheet id 去掉
+ * `kind:` 前缀」（sheet id `subsession:<captainId>/<runId>`），WebAppSheet 按它
+ * 开频道，到达复用器的信封就是 `<captainId>/<runId> <负载>`，channel.open 的
+ * address 同串——判别全在 harness（地址含 `/`：uuid 不含，所以带 `/` 的一律
+ * 先问镜像工厂，绝不递到 runtime 工厂），宿主侧零改动。
  *
  * 为什么镜像一条会话，而不是新造一条「读子代理转录」的 RPC 通道：子会话本来
  * 就是真 Pi 会话（`SessionManager.create(captain.cwd, dir, { id: runId })`），
@@ -13,8 +15,9 @@
  *
  * 三条纪律：
  * - **只读**：写面命令一律显式拒绝（`read-only subagent session`），应答文案
- *   逐条一致；放行的只有 `get_state` / `get_entries` / `get_messages`。
- * - **不创建**：解析不出既有的子会话就 `open` 失败并带上原因，绝不
+ *   逐条一致；放行的只有 `get_state` / `get_entries` / `get_messages`，其中
+ *   `get_state` 恒带 `readOnly: true`（真实会话不带），页面据此走只读形态。
+ * - **不创建**：解析不出既有的子会话就 channel.open 失败并带上原因，绝不
  *   `SessionManager.create` 出一条不存在的空会话（「不创建占位
  *   session」纪律；`SubagentManager.transcript()` 的「空转录会被误当成
  *   一次成功读取」同样适用）。
@@ -27,12 +30,9 @@
  */
 
 import type { AgentSessionEvent } from "@earendil-works/pi-coding-agent";
-import type { RpcResponse, SessionActivity, SessionLiveState } from "@steer/pi-contracts";
+import type { RpcResponse, SessionLiveState } from "@steer/pi-contracts";
 import type { SessionRuntime } from "./mux";
 import type { SubagentStatus } from "./subagents";
-
-/** 镜像地址的前缀（宿主侧的 kind 名） */
-export const SUBSESSION_ADDRESS_PREFIX = "subsession:";
 
 /** 写面拒绝的统一文案：页面与测试都按它断言，别改措辞 */
 export const SUBAGENT_MIRROR_READ_ONLY_ERROR = "read-only subagent session";
@@ -53,30 +53,29 @@ export interface SubagentMirrorAddress {
 }
 
 /**
- * 解析 `subsession:<captainId>/<runId>`。不是这个形状就返回 undefined——
- * 复用器据此把「含 `:` 但不是镜像地址」的 id 判成非法会话 id。
+ * 解析 `<captainId>/<runId>`（恰好两段）。不是这个形状就返回 undefined——
+ * 复用器据此把「含 `/` 但不是镜像地址」的地址判成非法。
  *
- * 段内不许再出现 `:` 或 `/`（runId/captainId 都是本仓库自己铸造的 id，不含
- * 这两个字符），也不许含空格（信封按第一个空格切路由，带空格根本回不来）。
+ * 段不许为空、不许含空格（信封按第一个空格切，带空格根本回不来），也不许
+ * 是 `.` 或 `..`：它们会让数据源把别处的目录当成某个 captain 的子代理根
+ * （`subagents/<captainId>/` 的 `<captainId>` 位，`..` 即上跳一级）。物理路径闸
+ * （subagents.ts）是第二道，两道独立，不合并。captainId 是 uuid、runId 是本仓库
+ * 自己铸造的 id，都不含 `/`，所以第二个 `/` 一出现就不是镜像地址。
  */
-export function parseSubagentMirrorAddress(id: string): SubagentMirrorAddress | undefined {
-  if (!id.startsWith(SUBSESSION_ADDRESS_PREFIX)) return undefined;
-  const rest = id.slice(SUBSESSION_ADDRESS_PREFIX.length);
-  const slash = rest.indexOf("/");
-  if (slash <= 0 || slash === rest.length - 1) return undefined;
-  const captainId = rest.slice(0, slash);
-  const runId = rest.slice(slash + 1);
+export function parseSubagentMirrorAddress(address: string): SubagentMirrorAddress | undefined {
+  const slash = address.indexOf("/");
+  if (slash <= 0 || slash === address.length - 1) return undefined;
+  if (address.indexOf("/", slash + 1) !== -1) return undefined;
+  const captainId = address.slice(0, slash);
+  const runId = address.slice(slash + 1);
   for (const part of [captainId, runId]) {
-    if (part.includes(":") || part.includes("/") || part.includes(" ")) return undefined;
-    // `.` 与 `..` 不是合法的 id 段：它们会让数据源把别处的目录当成某个 captain
-    // 的子代理根（`subagents/<captainId>/` 的 `<captainId>` 位，`..` 即上跳一级）。
-    // 物理路径闸（subagents.ts）是第二道，两道独立，不合并。
+    if (part.includes(" ")) return undefined;
     if (part === "." || part === "..") return undefined;
   }
   return { captainId, runId };
 }
 
-/** 一个运行的活态字段（`status`/`liveState` 现算用；不读会话文件） */
+/** 一个运行的活态字段（`liveState` 现算用；不读会话文件） */
 export interface SubagentMirrorRecord {
   /** 运行状态词汇；名册里没这条 run 时 `unknown` */
   status: SubagentStatus | "unknown";
@@ -97,6 +96,8 @@ export interface SubagentMirrorFacts {
   thinkingLevel?: string;
   /** 只有 live 会话面才可能带：子会话此刻是否在流式中 */
   isStreaming?: boolean;
+  /** 子会话的工作目录：从 live 会话对象或转录文件头证实得了才带（排队中证不了） */
+  cwd?: string;
 }
 
 /**
@@ -135,7 +136,7 @@ export interface SubagentMirrorSource {
 }
 
 export interface SubagentMirrorDeps {
-  /** 完整镜像地址 */
+  /** 完整镜像地址（`<captainId>/<runId>`） */
   id: string;
   /** 镜像自己的出站口（复用器绑定的闭包；绝不复用 captain 的口） */
   out: (line: string) => void;
@@ -180,7 +181,7 @@ export class SubagentMirror implements SessionRuntime {
 
   /**
    * 建立镜像。**附着时刻就裁决**：解析不出既有的子会话直接抛，复用器的
-   * `open` 据此回 `ok:false` 并带上原因——不静默建会话、不空快照冒充成功。
+   * channel.open 据此回 `ok:false` 并带上原因——不静默建会话、不空快照冒充成功。
    */
   static create(deps: SubagentMirrorDeps): SubagentMirror {
     const mirror = new SubagentMirror(deps);
@@ -248,23 +249,9 @@ export class SubagentMirror implements SessionRuntime {
     return true;
   }
 
-  /** 终止谓词：在飞（queued/running 且未落定）就算 running，其余分量恒为否 */
-  status(): SessionActivity {
-    const { running, queued } = this.activity();
-    return {
-      running,
-      turnRunning: running,
-      bashRunning: false,
-      compacting: false,
-      pendingUICount: 0,
-      pendingAskCount: 0,
-      subagentRunning: false,
-      ...(running ? { summary: queued ? "子代理排队中" : "子代理运行中" } : {}),
-    };
-  }
-
   /**
-   * 容器行活态：同样从运行记录现算；`lastTurnFailed` 即 run.status === failed。
+   * 容器行活态：从运行记录现算；`lastTurnFailed` 即 run.status === failed，
+   * `summary` 是在飞的人话（宿主终止询问对话框直接用，不在飞不带）。
    *
    * 这条也是**换代重挂的唯一触发点**（`syncGeneration()`）：复用器每 1s 对每个
    * 活 runtime 调一次 `liveState()`（mux.ts 的 `tickActivity` 既有纪律），镜像
@@ -273,7 +260,7 @@ export class SubagentMirror implements SessionRuntime {
    */
   liveState(): SessionLiveState {
     this.syncGeneration();
-    const { running, failed, lastActiveAt } = this.activity();
+    const { running, queued, failed, lastActiveAt } = this.activity();
     return {
       running,
       turnRunning: running,
@@ -284,6 +271,7 @@ export class SubagentMirror implements SessionRuntime {
       subagentRunning: false,
       lastTurnFailed: failed,
       lastActiveAt,
+      ...(running ? { summary: queued ? "子代理排队中" : "子代理运行中" } : {}),
     };
   }
 
@@ -458,7 +446,9 @@ export class SubagentMirror implements SessionRuntime {
     try {
       switch (type) {
         case "get_state": {
-          this.reply(commandId, type, this.faceOrThrow().facts());
+          // readOnly 恒为 true 且由镜像一处盖戳（不靠数据源）：页面据此走只读
+          // 形态，不再由宿主喂属性；真实会话不带这个字段
+          this.reply(commandId, type, { ...this.faceOrThrow().facts(), readOnly: true });
           return;
         }
         case "get_entries": {

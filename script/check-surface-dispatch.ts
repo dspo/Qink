@@ -4,7 +4,7 @@
  * 断言「manifest kinds ≡ SheetHost bodyByKind 分派表 keys」（双向相等），并逐 kind
  * 核对分派表 body 与 manifest hosting 是否匹配守卫期望表 DISPATCH_EXPECTATIONS：
  * 新增子应用 = manifest + body 文件 + 分派表条目 + 期望表条目，任一侧漂移即 exit 1
- * 并列差异。把某 kind 的 hosting 改错（如 session 改成 qml）而 body 仍是 sessionC，
+ * 并列差异。把某 kind 的 hosting 改错（如 session 改成 qml）而 body 仍是 webAppC，
  * 装载方式（SheetHost heavy/asynchronous/gated 按 hosting 推导）与 body 错配——
  * 期望表带 hosting，守卫出声（评审 th_W5G58D）。
  *
@@ -30,9 +30,12 @@ import { fileURLToPath } from "node:url";
  * 值逐字转录 subapps/*.ts 的 hosting 与 SheetHost.qml bodyByKind 的 Component。
  */
 export const DISPATCH_EXPECTATIONS: Readonly<Record<string, { body: string; hosting: string }>> = {
-  session: { body: "sessionC", hosting: "web-app" },
-  subsession: { body: "sessionC", hosting: "web-app" },
-  codespace: { body: "codespaceC", hosting: "web-app" },
+  // hosting "web-app" 一律通用 WebAppSheet：session/subsession 共享 webAppC；codespace
+  // 单独 webAppCodespaceC（同一个 WebAppSheet，只多挂自己的 fs 桥——QML 不能在
+  // 三元式里声明对象，扩展槽的元素只能在 dedicated Component 里声明）
+  session: { body: "webAppC", hosting: "web-app" },
+  subsession: { body: "webAppC", hosting: "web-app" },
+  codespace: { body: "webAppCodespaceC", hosting: "web-app" },
   web: { body: "webC", hosting: "web" },
   wasm: { body: "webC", hosting: "web" },
   terminal: { body: "terminalC", hosting: "qml" },
@@ -42,7 +45,7 @@ export const DISPATCH_EXPECTATIONS: Readonly<Record<string, { body: string; host
 
 export interface DispatchEntry {
   kind: string;
-  /** 分派表指向的 Component 名（如 sessionC） */
+  /** 分派表指向的 Component 名（如 webAppC） */
   body: string;
 }
 

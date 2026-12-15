@@ -2,11 +2,13 @@
 //（sub-app 框架 PR1 任务 2b，docs/subapp-framework.md §5.1/§4.3）。
 // 纯控制台 QCoreApplication，绝不打开 GUI。覆盖：
 //   1. 已知 kind 的 surfaceSpec 逐字段等于 manifests.json（golden 锁现状 +
-//      对 qrc 原始 JSON 逐字段交叉核对，含 appId 注入与 title/glyph 可选性）
+//      对 qrc 原始 JSON 逐字段交叉核对，含 appId 注入与 title/glyph/readOnly
+//      可选性）
 //   2. 未知 kind 兜底逐字等于现 SheetRegistry.qml default 分支（无 title/glyph）
-//   3. app()/apps()/settingsSections()/metricDecls() 读面
+//   3. app()/apps()/settingsSections()/metricDecls() 读面（含 webApp.entry 入口）
 //   4. parseManifests fail-safe：整体非法 → 空注册表；单份应用非法（缺必填/
-//      类型错/kind 撞名/sidecar 声明字段 distDir/singleton/framing/devOnly/bundle）
+//      类型错/kind 撞名/sidecar 声明字段 distDir/singleton/framing/devOnly/bundle、
+//      surface readOnly 非布尔、webApp 形状错）
 //      → 该应用禁用 + qWarning，其余应用不受影响；合法新字段原样保留
 //   5. QML 单例纪律：create() 经引擎注册后 singletonInstance 取同一实例
 //   6. 开发态入口（issues-1210 issue_2 §5「仅开发态」）：devMenu 门（env
@@ -24,6 +26,7 @@
 #include <QtQml/qqml.h>
 
 #include <cstdio>
+#include <optional>
 
 using steer::host::AppRegistry;
 using steer::host::ManifestData;
@@ -115,16 +118,20 @@ void checkSidecarRuntimeDisabled(const QJsonObject &runtime, const QString &what
     checkBadAppDisabled(bad, what);
 }
 
-// golden 锁现状：spec 逐字段比对（title/glyph 传空 QString 表示「必须缺席」）
+// golden 锁现状：spec 逐字段比对（title/glyph 传空 QString 表示「必须缺席」；
+// readOnly 有值表示「在场且等于」，nullopt 表示「必须缺席」）
 void checkSpec(const AppRegistry &reg, const QString &kind, const QString &hosting,
                const QString &restore, const QString &termination, double graceMs,
-               const QString &title, const QString &glyph, const QString &appId)
+               const QString &title, const QString &glyph, const QString &appId,
+               std::optional<bool> readOnly = std::nullopt)
 {
     const QVariantMap spec = reg.surfaceSpec(kind);
     int expectedKeys = 6; // kind/hosting/restore/termination/graceMs/appId
     if (!title.isNull())
         ++expectedKeys;
     if (!glyph.isNull())
+        ++expectedKeys;
+    if (readOnly.has_value())
         ++expectedKeys;
     bool ok = spec.size() == expectedKeys
         && spec.value(QStringLiteral("kind")).toString() == kind
@@ -141,6 +148,11 @@ void checkSpec(const AppRegistry &reg, const QString &kind, const QString &hosti
         ok = ok && spec.value(QStringLiteral("glyph")).toString() == glyph;
     else
         ok = ok && !spec.contains(QStringLiteral("glyph"));
+    // 只读旗标在场才出现（与 title/glyph 同款可选性）：WebAppSheet 按 contains 判
+    if (readOnly.has_value())
+        ok = ok && spec.value(QStringLiteral("readOnly")).toBool() == *readOnly;
+    else
+        ok = ok && !spec.contains(QStringLiteral("readOnly"));
     check(ok, QStringLiteral("surfaceSpec(%1) golden 逐字段").arg(kind));
 }
 
@@ -164,9 +176,10 @@ int main(int argc, char *argv[])
     checkSpec(reg, QStringLiteral("session"), QStringLiteral("web-app"), QStringLiteral("auto"),
               QStringLiteral("graceful"), 10000, QStringLiteral("对话"), QStringLiteral("chat"),
               QStringLiteral("pi"));
+    // 子代理只读页签：readOnly 在场（terminal 等其余 kind 必须缺席，逐条经 checkSpec）
     checkSpec(reg, QStringLiteral("subsession"), QStringLiteral("web-app"), QStringLiteral("never"),
               QStringLiteral("graceful"), 2000, QStringLiteral("子代理会话"), QStringLiteral("branch"),
-              QStringLiteral("pi"));
+              QStringLiteral("pi"), std::optional<bool>(true));
     checkSpec(reg, QStringLiteral("terminal"), QStringLiteral("qml"), QStringLiteral("never"),
               QStringLiteral("graceful"), 5000, QStringLiteral("终端"), QStringLiteral("terminal"),
               QStringLiteral("terminal"));
@@ -224,6 +237,16 @@ int main(int argc, char *argv[])
     check(reg.app(QStringLiteral("mermaid")).value(QStringLiteral("surfaces")).toList().isEmpty(),
           QStringLiteral("app(mermaid).surfaces 为空（无 surface 的 runtime 锚点）"));
     check(reg.app(QStringLiteral("no-such-app")).isEmpty(), QStringLiteral("未知 appId 返回空 map"));
+    // web-app 入口：Pi 迁移 qink-plugin-shell 后通用 WebAppSheet 按 manifest 取 url；
+    // 没有 web-app surface 的应用不声明（不凭空出现）
+    check(reg.app(QStringLiteral("pi")).value(QStringLiteral("webApp")).toMap()
+                  .value(QStringLiteral("entry")).toString() == QStringLiteral("qrc:///steer/pi-app/index.html"),
+          QStringLiteral("app(pi).webApp.entry == pi-app 入口"));
+    check(reg.app(QStringLiteral("codespace")).value(QStringLiteral("webApp")).toMap()
+                  .value(QStringLiteral("entry")).toString() == QStringLiteral("qrc:///steer/codespace-app/index.html"),
+          QStringLiteral("app(codespace).webApp.entry == codespace-app 入口"));
+    check(!reg.app(QStringLiteral("terminal")).contains(QStringLiteral("webApp")),
+          QStringLiteral("app(terminal) 无 webApp（可选键缺席不凭空出现）"));
 
     const QVariantList sections = reg.settingsSections();
     // Host appearance section is built in (appId host, host-first ordering);
@@ -363,6 +386,10 @@ int main(int argc, char *argv[])
         {QStringLiteral("graceMs"), QJsonValue(1.5)},
         {QStringLiteral("graceMs"), QJsonValue(QStringLiteral("0"))},
         {QStringLiteral("title"), QJsonValue(42)},
+        // 只读旗标：present 必须是 bool（"yes" / 1 / null 都算类型错）
+        {QStringLiteral("readOnly"), QJsonValue(QStringLiteral("yes"))},
+        {QStringLiteral("readOnly"), QJsonValue(1)},
+        {QStringLiteral("readOnly"), QJsonValue(QJsonValue::Null)},
     };
     for (const auto &pair : badSurfaceFields) {
         bad = goodApp(QStringLiteral("bad"), QStringLiteral("badkind"));
@@ -380,6 +407,36 @@ int main(int argc, char *argv[])
     surfaces.replace(0, surface);
     bad.insert(QStringLiteral("surfaces"), surfaces);
     checkBadAppDisabled(bad, QStringLiteral("surface 缺 graceMs"));
+
+    // webApp 入口形状：非对象 / entry 空串 / entry 缺失禁用；合法的 entry 原样保留
+    // 在 apps()（WebAppSheet 据此取 url）
+    const QList<QPair<QJsonValue, QString>> badWebApps = {
+        {QJsonValue(QStringLiteral("qrc:///steer/x/index.html")), QStringLiteral("非对象")},
+        {QJsonValue(QJsonObject { {QStringLiteral("entry"), QStringLiteral("")} }), QStringLiteral("entry 空串")},
+        {QJsonValue(QJsonObject {}), QStringLiteral("entry 缺失")},
+    };
+    for (const auto &[badWebApp, what] : badWebApps) {
+        bad = goodApp(QStringLiteral("bad"), QStringLiteral("badkind"));
+        bad.insert(QStringLiteral("webApp"), badWebApp);
+        checkBadAppDisabled(bad, QStringLiteral("webApp %1").arg(what));
+    }
+    QJsonObject web = goodApp(QStringLiteral("web"), QStringLiteral("webkind"));
+    QJsonArray webSurfaces = web.value(QStringLiteral("surfaces")).toArray();
+    QJsonObject webSurface = webSurfaces.at(0).toObject();
+    webSurface.insert(QStringLiteral("hosting"), QStringLiteral("web-app"));
+    webSurface.insert(QStringLiteral("readOnly"), true);
+    webSurfaces.replace(0, webSurface);
+    web.insert(QStringLiteral("surfaces"), webSurfaces);
+    web.insert(QStringLiteral("webApp"), QJsonObject { {QStringLiteral("entry"), QStringLiteral("qrc:///steer/x/index.html")} });
+    s_warnings.clear();
+    const ManifestData webData = parseManifests(aggregate(QJsonArray { web }));
+    check(webData.apps.size() == 1 && s_warnings.isEmpty()
+              && webData.apps.value(0).toMap().value(QStringLiteral("webApp")).toMap()
+                     .value(QStringLiteral("entry")).toString() == QStringLiteral("qrc:///steer/x/index.html"),
+          QStringLiteral("webApp 合法：应用正常注册、entry 原样保留、无告警"));
+    check(webData.surfaceByKind.value(QStringLiteral("webkind")).value(QStringLiteral("readOnly")).toBool() == true
+              && webData.surfaceByKind.value(QStringLiteral("webkind")).value(QStringLiteral("hosting")).toString() == QStringLiteral("web-app"),
+          QStringLiteral("surface readOnly: true 原样进 surfaceByKind（在场才出现）"));
 
     // kind 撞名：跨应用与同应用内重复，后到者禁用
     s_warnings.clear();

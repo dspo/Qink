@@ -56,7 +56,7 @@ struct SidecarSpec {
     QMap<QString, QString> hostEnv;
 };
 
-// 通用 sidecar 进程监管（抽自 PiSessionLink：主路径语义逐条保持，错误/边界
+// 通用 sidecar 进程监管（最初抽自 Pi 会话链路：主路径语义逐条保持，错误/边界
 // 路径三处无害偏移，见 docs §5.2 迁移表；评审 th_1HQX9M）：懒启动 + 启动前
 // 排队 + 登录环境一次性异步探针 + hello 握手版本校验（失败按程序路径拉黑）+
 // 按声明分帧（SidecarFraming，缺省换行：整帧超限丢一帧/半帧超限丢到帧边界）+
@@ -108,7 +108,7 @@ public:
     // 清「握手失败不再自动重启」标记（stopBackend 语义：之后允许再拉起）
     void clearHandshakeBlacklist();
 
-    // 入站单帧上限旋钮（仅自检/诊断调小用）。名字保留（PiSessionLink 的调用面
+    // 入站单帧上限旋钮（仅自检/诊断调小用）。名字保留（既有调用面
     // 不变），内部转给分帧器
     void setMaxLineBytes(int bytes) { m_framer->setMaxFrameBytes(bytes); }
 

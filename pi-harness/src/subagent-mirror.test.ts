@@ -191,7 +191,7 @@ function harness(
   const logs: string[] = [];
   const source = options.source ?? new FakeSource();
   const mirror = SubagentMirror.create({
-    id: options.id ?? "subsession:cap-1/run-1",
+    id: options.id ?? "cap-1/run-1",
     out: (line) => lines.push(line),
     log: (line) => logs.push(line),
     resolve: options.resolve ?? (() => source),
@@ -222,29 +222,30 @@ const liveFace = { live: true } as const;
 // ── 地址判别 ────────────────────────────────────────────────────────────
 
 describe("镜像地址判别", () => {
-  test("subsession:<captainId>/<runId> 解析成两段", () => {
-    expect(parseSubagentMirrorAddress("subsession:cap-1/run-9")).toEqual({ captainId: "cap-1", runId: "run-9" });
+  test("<captainId>/<runId>（sheet id 去 kind: 前缀）解析成两段", () => {
+    expect(parseSubagentMirrorAddress("cap-1/run-9")).toEqual({ captainId: "cap-1", runId: "run-9" });
   });
 
-  test("其余形状一律不认：交给复用器的硬闸", () => {
+  test("其余形状一律不认：交给复用器的硬闸（含 `/` 但不是两段）", () => {
     for (const id of [
       "s1",
-      "subsession:cap-1",
-      "subsession:/run-1",
-      "subsession:cap-1/",
-      "subsession:cap-1/run/1",
-      "subsession:cap:1/run-1",
-      "other:cap-1/run-1",
-      "subsession:cap 1/run-1",
-      "subsession:",
+      "cap-1",
+      "/run-1",
+      "cap-1/",
+      "cap-1/run/1",
+      "cap 1/run-1",
+      "cap-1/run 1",
       "",
+      "../run-1",
+      "./run-1",
+      "cap-1/..",
     ]) {
       expect(parseSubagentMirrorAddress(id)).toBeUndefined();
     }
   });
 
   test("地址坏了建不出镜像：显式抛，不静默给空快照", () => {
-    expect(() => harness({ id: "subsession:no-slash" })).toThrow(/invalid subagent mirror address/);
+    expect(() => harness({ id: "cap-1-no-slash" })).toThrow(/invalid subagent mirror address/);
   });
 });
 
@@ -270,7 +271,7 @@ describe("open 快照只读：三态各有其路", () => {
     expect(h.responseFor("get_messages")).toMatchObject({ success: true, data: { messages: [] } });
   });
 
-  test("live：get_state 带全部事实字段", () => {
+  test("live：get_state 带全部事实字段，外加镜像自己盖的 readOnly: true", () => {
     const source = new FakeSource({
       face: {
         ...liveFace,
@@ -281,6 +282,7 @@ describe("open 快照只读：三态各有其路", () => {
           model: { provider: "p", id: "m" },
           thinkingLevel: "medium",
           isStreaming: true,
+          cwd: "/proj",
         },
       },
     });
@@ -298,15 +300,17 @@ describe("open 快照只读：三态各有其路", () => {
         model: { provider: "p", id: "m" },
         thinkingLevel: "medium",
         isStreaming: true,
+        cwd: "/proj",
+        readOnly: true,
       },
     });
   });
 
-  test("没有现值的字段不进 get_state 的应答（页面按缺省降级）", () => {
+  test("没有现值的字段不进 get_state 的应答（页面按缺省降级）；readOnly 不依赖数据源", () => {
     const source = new FakeSource({ face: { ...liveFace, facts: { sessionId: "run-1", messageCount: 0 } } });
     const h = harness({ source });
     letter(h.mirror, "get_state");
-    expect(h.responseFor("get_state")?.data).toEqual({ sessionId: "run-1", messageCount: 0 });
+    expect(h.responseFor("get_state")?.data).toEqual({ sessionId: "run-1", messageCount: 0, readOnly: true });
   });
 
   test("落定：只读打开转录文件答快照，无事件流", () => {
@@ -347,11 +351,14 @@ describe("open 快照只读：三态各有其路", () => {
 
     letter(h.mirror, "get_state");
     // sessionFile 是 canonical 路径：物理路径闸两侧 realpath，macOS 的 /var→/private/var
-    // 前缀因此如实归一（真实状态下 `~/.steer` 不是链接，这就是原路径）
+    // 前缀因此如实归一（真实状态下 `~/.steer` 不是链接，这就是原路径）；
+    // cwd 从转录文件头证实，readOnly 由镜像盖戳
     expect(h.responseFor("get_state")?.data).toEqual({
       sessionId: "run-1",
       sessionFile: realpathSync(file),
       messageCount: 1,
+      cwd: root,
+      readOnly: true,
     });
 
     expect(h.mirror.liveState()).toMatchObject({
@@ -369,7 +376,7 @@ describe("open 快照只读：三态各有其路", () => {
     const file = join(dir, "1735689600000_run-7.jsonl");
     writeSessionFile(file, "run-7", root);
     const h = harness({
-      id: "subsession:cap-1/run-7",
+      id: "cap-1/run-7",
       resolve: createSubagentMirrorResolver({ stateDir: () => root, captain: () => undefined }),
     });
     letter(h.mirror, "get_entries");
@@ -386,7 +393,7 @@ describe("open 快照只读：三态各有其路", () => {
     const root = mkdtempSync(join(tmpdir(), "zu-mirror-"));
     expect(() =>
       harness({
-        id: "subsession:cap-1/nope",
+        id: "cap-1/nope",
         resolve: createSubagentMirrorResolver({ stateDir: () => root, captain: () => undefined }),
       }),
     ).toThrow("run nope is not in the roster of captain cap-1");
@@ -398,7 +405,7 @@ describe("open 快照只读：三态各有其路", () => {
     const manager = new SubagentManager(host.host, blockingRunner);
     const runs = Array.from({ length: 5 }, (_, index) => manager.spawn("cap-1", "scout", `task ${index}`));
     const queued = runs[4]!;
-    const h = harness({ id: `subsession:cap-1/${queued.runId}`, resolve: () => manager.mirrorSource() });
+    const h = harness({ id: `cap-1/${queued.runId}`, resolve: () => manager.mirrorSource() });
     letter(h.mirror, "get_entries");
     expect(h.responseFor("get_entries")?.data).toEqual({ entries: [], leafId: null });
     expect(h.mirror.liveState().running).toBe(true);
@@ -424,7 +431,7 @@ describe("open 快照只读：三态各有其路", () => {
     });
     const resumed = manager.resume("cap-1", "run-3", "more");
     // 子会话还在建（runner 未 attach），但上一代的转录可证：不给空快照
-    const h = harness({ id: `subsession:cap-1/${resumed.runId}`, resolve: () => manager.mirrorSource() });
+    const h = harness({ id: `cap-1/${resumed.runId}`, resolve: () => manager.mirrorSource() });
     letter(h.mirror, "get_entries");
     expect((h.responseFor("get_entries")?.data as { entries: SessionEntry[] }).entries.map((e) => e.id)).toEqual([
       "e1",
@@ -627,7 +634,7 @@ describe("生命周期：只摘自己的订阅", () => {
     letter(h.mirror, "get_entries");
     expect(h.responseFor("get_entries")).toMatchObject({
       success: false,
-      error: "session subsession:cap-1/run-1 disposed",
+      error: "session cap-1/run-1 disposed",
     });
   });
 
@@ -640,7 +647,7 @@ describe("生命周期：只摘自己的订阅", () => {
     // spawn 自己会写一条 zu.dispatch 注记：拿建镜像之前的长度作基准
     const notesBefore = host.notes.length;
     const savesBefore = host.saves.length;
-    const h = harness({ id: `subsession:cap-1/${run.runId}`, resolve: () => manager.mirrorSource() });
+    const h = harness({ id: `cap-1/${run.runId}`, resolve: () => manager.mirrorSource() });
     await h.mirror.gracefulDispose(5_000);
     expect(child.children[0]!.session.aborts).toEqual([]);
     expect(child.children[0]!.session.disposes).toEqual([]);
@@ -657,13 +664,39 @@ describe("生命周期：只摘自己的订阅", () => {
     const run = manager.spawn("cap-1", "scout", "look");
     const notesBefore = host.notes.length;
     const savesBefore = host.saves.length;
-    const h = harness({ id: `subsession:cap-1/${run.runId}`, resolve: () => manager.mirrorSource() });
+    const h = harness({ id: `cap-1/${run.runId}`, resolve: () => manager.mirrorSource() });
     letter(h.mirror, "get_entries");
     expect(h.responseFor("get_entries")?.success).toBe(true);
     // 读一遍转录不构成认领：collected 仍是 spawn 时的 false，也不回写索引
     expect(manager.run(run.runId)?.collected).toBe(false);
     expect(host.saves).toHaveLength(savesBefore);
     expect(host.notes).toHaveLength(notesBefore);
+  });
+
+  test("live 面的 get_state：cwd 从子会话对象证实（= captain 的 cwd），readOnly 恒 true", () => {
+    const root = mkdtempSync(join(tmpdir(), "zu-mirror-"));
+    const host = managerHost(root);
+    const child = controlledRunner();
+    const manager = new SubagentManager(host.host, child.runner);
+    const run = manager.spawn("cap-1", "scout", "look");
+    const h = harness({ id: `cap-1/${run.runId}`, resolve: () => manager.mirrorSource() });
+    letter(h.mirror, "get_state");
+    expect(h.responseFor("get_state")?.data).toMatchObject({ sessionId: run.runId, cwd: root, readOnly: true });
+  });
+
+  test("排队中的 run（子会话未建）：cwd 证不了就不带，readOnly 仍 true", () => {
+    const root = mkdtempSync(join(tmpdir(), "zu-mirror-"));
+    const host = managerHost(root);
+    const manager = new SubagentManager(host.host, blockingRunner);
+    const runs = Array.from({ length: 5 }, (_, index) => manager.spawn("cap-1", "scout", `task ${index}`));
+    const queued = runs[4]!;
+    expect(manager.run(queued.runId)?.status).toBe("queued");
+    const h = harness({ id: `cap-1/${queued.runId}`, resolve: () => manager.mirrorSource() });
+    letter(h.mirror, "get_state");
+    const data = h.responseFor("get_state")?.data as Record<string, unknown>;
+    expect(data).toMatchObject({ sessionId: queued.runId, messageCount: 0, readOnly: true });
+    expect("cwd" in data).toBe(false);
+    manager.dispose();
   });
 
   test("captainId 与地址不符：显式失败（不让一个 captain 的镜像读到别人的子会话）", () => {
@@ -673,14 +706,14 @@ describe("生命周期：只摘自己的订阅", () => {
     const manager = new SubagentManager(host.host, child.runner);
     const run = manager.spawn("cap-1", "scout", "look");
     expect(() =>
-      harness({ id: `subsession:cap-2/${run.runId}`, resolve: () => manager.mirrorSource() }),
+      harness({ id: `cap-2/${run.runId}`, resolve: () => manager.mirrorSource() }),
     ).toThrow(/does not belong to captain cap-2/);
   });
 });
 
 // ── 活态：从运行记录现算 ────────────────────────────────────────────────
 
-describe("活态：status 与 liveState 现算于运行记录", () => {
+describe("活态：liveState 现算于运行记录", () => {
   const base = {
     bashRunning: false,
     compacting: false,
@@ -689,20 +722,20 @@ describe("活态：status 与 liveState 现算于运行记录", () => {
     subagentRunning: false,
   };
 
-  test("running 的 run：running 与 turnRunning 同义，status 带人话", () => {
+  test("running 的 run：running 与 turnRunning 同义，人话是运行中", () => {
     const h = harness({
       source: new FakeSource({
         face: { ...liveFace },
         record: { status: "running", startedAt: 1_000, execution: "exec-1" },
       }),
     });
-    expect(h.mirror.status()).toEqual({ ...base, running: true, turnRunning: true, summary: "子代理运行中" });
     expect(h.mirror.liveState()).toEqual({
       ...base,
       running: true,
       turnRunning: true,
       lastTurnFailed: false,
       lastActiveAt: 1_000,
+      summary: "子代理运行中",
     });
   });
 
@@ -710,20 +743,19 @@ describe("活态：status 与 liveState 现算于运行记录", () => {
     const h = harness({
       source: new FakeSource({ face: { ...liveFace }, record: { status: "queued", startedAt: 1_000 } }),
     });
-    expect(h.mirror.status().summary).toBe("子代理排队中");
-    expect(h.mirror.liveState().running).toBe(true);
+    expect(h.mirror.liveState()).toMatchObject({ running: true, summary: "子代理排队中" });
   });
 
-  test("failed 的 run：lastTurnFailed 置位且不在跑", () => {
+  test("failed 的 run：lastTurnFailed 置位且不在跑，人话退场", () => {
     const h = harness({
       source: new FakeSource({
         face: { live: false },
         record: { status: "failed", startedAt: 1_000, settledAt: 2_500 },
       }),
     });
-    expect(h.mirror.liveState()).toMatchObject({ running: false, lastTurnFailed: true, lastActiveAt: 2_500 });
-    expect(h.mirror.status().running).toBe(false);
-    expect(h.mirror.status().summary).toBeUndefined();
+    const live = h.mirror.liveState();
+    expect(live).toMatchObject({ running: false, lastTurnFailed: true, lastActiveAt: 2_500 });
+    expect(live.summary).toBeUndefined();
   });
 
   test("落定即不在跑：settledAt 说了算（崩溃遗留的 running 形状不算在飞）", () => {
@@ -759,8 +791,7 @@ describe("活态：status 与 liveState 现算于运行记录", () => {
     const h = harness({ source });
     const subscribes = source.subscribes;
     const unsubscribes = source.unsubscribes;
-    for (let i = 0; i < 8; i++) h.mirror.liveState();
-    h.mirror.status();
+    for (let i = 0; i < 9; i++) h.mirror.liveState();
     // 快照字段读的是 record（不碰会话文件）
     expect(source.recordReads).toBe(9);
     // 世代未变：resolve 照例发生（换代检测的代价），但订阅一次都没动过
@@ -939,14 +970,14 @@ describe("物理路径闸：转录必须在 subagents/<captainId>/ 之下", () =
     symlinkSync(outside, join(dir, "1735689600000_run-9.jsonl"));
     expect(() =>
       harness({
-        id: "subsession:cap-1/run-9",
+        id: "cap-1/run-9",
         resolve: createSubagentMirrorResolver({ stateDir: () => root, captain: () => undefined }),
       }),
     ).toThrow("run run-9: its transcript cannot be resolved inside the subagent root of captain cap-1");
   });
 
   test("地址段是 `.` 或 `..`：不认成镜像地址（与路径闸是两道独立闸）", () => {
-    for (const id of ["subsession:../run-1", "subsession:./run-1", "subsession:cap-1/.."]) {
+    for (const id of ["../run-1", "./run-1", "cap-1/.."]) {
       expect(parseSubagentMirrorAddress(id)).toBeUndefined();
     }
   });
@@ -969,7 +1000,7 @@ describe("SubagentManager.mirrorSource：三源裁决升格成会话面", () => 
     const child = controlledRunner();
     const manager = new SubagentManager(host.host, child.runner);
     const run = manager.spawn("cap-1", "scout", "look");
-    const h = harness({ id: `subsession:cap-1/${run.runId}`, resolve: () => manager.mirrorSource() });
+    const h = harness({ id: `cap-1/${run.runId}`, resolve: () => manager.mirrorSource() });
     expect(child.children[0]!.session.listeners).toHaveLength(1);
 
     letter(h.mirror, "get_state");
@@ -1002,7 +1033,7 @@ describe("SubagentManager.mirrorSource：三源裁决升格成会话面", () => 
       settledAt: 2_000,
       sessionPath: file,
     });
-    const h = harness({ id: "subsession:cap-1/run-2", resolve: () => manager.mirrorSource() });
+    const h = harness({ id: "cap-1/run-2", resolve: () => manager.mirrorSource() });
     letter(h.mirror, "get_entries");
     expect((h.responseFor("get_entries")?.data as { entries: SessionEntry[] }).entries.map((e) => e.id)).toEqual([
       "e1",
@@ -1013,7 +1044,7 @@ describe("SubagentManager.mirrorSource：三源裁决升格成会话面", () => 
   test("名册里没这条 run：显式失败", () => {
     const root = mkdtempSync(join(tmpdir(), "zu-mirror-"));
     const manager = new SubagentManager(managerHost(root).host, settledRunner);
-    expect(() => harness({ id: "subsession:cap-1/ghost", resolve: () => manager.mirrorSource() })).toThrow(
+    expect(() => harness({ id: "cap-1/ghost", resolve: () => manager.mirrorSource() })).toThrow(
       /not in the roster/,
     );
   });
@@ -1046,7 +1077,7 @@ function writeSessionFile(path: string, sessionId: string, cwd: string): void {
 }
 
 /** 假子会话：镜像要用的会话面全在这儿（条目、消息、订阅），并记录 abort/dispose 次数 */
-function fakeChildSession(sessionId: string): FakeChildSession {
+function fakeChildSession(sessionId: string, cwd?: string): FakeChildSession {
   const listeners: Array<(event: AgentSessionEvent) => void> = [];
   const aborts: number[] = [];
   const disposes: number[] = [];
@@ -1061,6 +1092,7 @@ function fakeChildSession(sessionId: string): FakeChildSession {
       getEntries: (): SessionEntry[] =>
         [{ type: "message", id: "e1", parentId: null, timestamp: "1", message: { role: "user" } } as unknown as SessionEntry],
       getLeafId: () => "e1",
+      ...(cwd !== undefined ? { getCwd: () => cwd } : {}),
     },
     subscribe: (listener: (event: AgentSessionEvent) => void) => {
       listeners.push(listener);
@@ -1132,7 +1164,8 @@ function controlledRunner(): {
   const children: Array<{ input: SubagentRunnerInput; session: FakeChildSession }> = [];
   const runner: SubagentRunner = {
     async run(input) {
-      const session = fakeChildSession(input.run.runId);
+      // 子会话的工作目录就是 captain 的（建子会话时定下）：live 面的 get_state 据此带 cwd
+      const session = fakeChildSession(input.run.runId, input.captain.cwd);
       children.push({ input, session });
       input.attach(session.session);
       await new Promise<void>(() => {

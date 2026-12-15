@@ -60,7 +60,7 @@ function respond(bridge: FakeSessionBridge, type: string, data: unknown, success
 }
 
 async function mountSnapshot(): Promise<FakeSessionBridge> {
-  const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+  const bridge = new FakeSessionBridge(SESSION);
   bindBridge(bridge);
   bridge.pushLine(JSON.stringify({ id: "s", type: "response", command: "get_state", success: true, data: STATE_DATA }));
   bridge.pushLine(JSON.stringify({ id: "e", type: "response", command: "get_entries", success: true, data: { entries: [], leafId: null } }));
@@ -103,7 +103,7 @@ describe("排队道：客户端暂存与自动投递", () => {
   });
 
   test("空闲时排队降级为普通发送", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     bindBridge(bridge);
     bridge.pushLine(JSON.stringify({ id: "s", type: "response", command: "get_state", success: true, data: STATE_DATA }));
     bridge.pushLine(JSON.stringify({ id: "e", type: "response", command: "get_entries", success: true, data: { entries: [], leafId: null } }));

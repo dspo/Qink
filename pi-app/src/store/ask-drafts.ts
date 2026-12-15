@@ -110,8 +110,9 @@ export function resetAskDrafts(): void {
 /**
  * ask 跳转意图（issue_14）：单调递增序号，AskCard 订阅后滚到首张待答卡
  * 并 flash 高亮（不强制 auto-scroll 转录）。两个来源：composer 等待条的
- * 「去回答」按钮；宿主经桥 askJumpSeq 递来的跨 sheet 跳转（toast 点击）。
- * 与草稿同居本模块（ask 卡的纯 UI 态，独立信号根，不落 views）。
+ * 「去回答」按钮；宿主经信纸桥 steer.jumpToPending 通知递来的跨 sheet 跳转
+ * （toast 点击聚焦后，桥的 onAskJump）。与草稿同居本模块（ask 卡的纯 UI 态，
+ * 独立信号根，不落 views）。
  */
 export const askJumpSeq = signal(0);
 

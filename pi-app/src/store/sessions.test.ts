@@ -157,14 +157,14 @@ beforeEach(() => {
 });
 
 async function boundView(): Promise<SessionView> {
-  const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+  const bridge = new FakeSessionBridge(SESSION);
   bindBridge(bridge);
   return (await tick(), viewFor(SESSION)!);
 }
 
 describe("快照加载与当前分支", () => {
   test("get_state 与 get_entries 的快照折进视图，分支路径成行", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     bindBridge(bridge);
     // 启动顺序：模型目录排最前（应答按序回来，目录先于 loaded 翻转落进
     // store，composer 挂载时已在，首点 picker 零等待），provider 的显示名紧随
@@ -196,7 +196,7 @@ describe("快照加载与当前分支", () => {
   });
 
   test("换模型后重取条目快照：转录落出模型切换分隔行；这次重取不剪批注（issues-1209 #3）", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     bindBridge(bridge);
     const root = messageEntry("user", "问题", null);
     const reply = messageEntry("assistant", [{ type: "text", text: "答复" }], root.id);
@@ -230,7 +230,7 @@ describe("快照加载与当前分支", () => {
   });
 
   test("分支岔路时只渲染根到 leafId 的路径", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     bindBridge(bridge);
     const root = messageEntry("user", "第一条", null);
     const main = messageEntry("assistant", [{ type: "text", text: "主干" }], root.id);
@@ -241,7 +241,7 @@ describe("快照加载与当前分支", () => {
   });
 
   test("快照失败把错误放上视图", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     bindBridge(bridge);
     const stateCommand = JSON.parse(bridge.sent.find((line) => JSON.parse(line).type === "get_state")!);
     bridge.pushLine(JSON.stringify({ id: stateCommand.id, type: "response", command: "get_state", success: false, error: "会话未打开" }));
@@ -258,7 +258,7 @@ describe("快照命令的超时（后端活着但不回应答）", () => {
   afterEach(() => jest.useRealTimers());
 
   test("15 秒无应答按快照失败处理：中断面给原因，retrySession 可恢复", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     // fake timers 要在绑定之前装：快照的超时计时器在 bindBridge 的同步前缀里创建
     jest.useFakeTimers();
     bindBridge(bridge);
@@ -294,7 +294,7 @@ describe("快照命令的超时（后端活着但不回应答）", () => {
 
 describe("应答形状不对（后端的应答是不可信输入）", () => {
   test("get_entries 缺 entries 数组：按失败处理，会话落中断面并给出原因", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     bindBridge(bridge);
     // 自检的测试桩就是这样回的：success:true，data:{stub:true}
     respond(bridge, "get_state", STATE_DATA);
@@ -308,7 +308,7 @@ describe("应答形状不对（后端的应答是不可信输入）", () => {
   });
 
   test("get_entries 的条目不是对象：同样按失败处理", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     bindBridge(bridge);
     respond(bridge, "get_state", STATE_DATA);
     respond(bridge, "get_entries", { entries: [null], leafId: null });
@@ -320,7 +320,7 @@ describe("应答形状不对（后端的应答是不可信输入）", () => {
   });
 
   test("get_state 缺 data：按失败处理，也不去拉档位列表", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     bindBridge(bridge);
     const command = JSON.parse(bridge.sent.find((line) => JSON.parse(line).type === "get_state")!);
     bridge.pushLine(JSON.stringify({ id: command.id, type: "response", command: "get_state", success: true }));
@@ -331,7 +331,7 @@ describe("应答形状不对（后端的应答是不可信输入）", () => {
   });
 
   test("get_available_models 缺 models 数组：选择器落 error，不抛", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     bindBridge(bridge);
     const loading = loadSessionModels(SESSION);
     respond(bridge, "get_available_models", { nope: 1 });
@@ -341,7 +341,7 @@ describe("应答形状不对（后端的应答是不可信输入）", () => {
   });
 
   test("get_available_thinking_levels 与 get_commands 形状不对：保持现状，不抛", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     bindBridge(bridge);
     respond(bridge, "get_state", STATE_DATA);
     respond(bridge, "get_entries", { entries: [], leafId: null });
@@ -360,7 +360,7 @@ describe("应答形状不对（后端的应答是不可信输入）", () => {
 
 describe("发送与去重", () => {
   test("send 先落乐观行再发 prompt；用户消息事件把它原地认领（无条目）", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     bindBridge(bridge);
     await loadSnapshot(bridge, [], null);
 
@@ -391,7 +391,7 @@ describe("发送与去重", () => {
   });
 
   test("脚本化夹具的 entry_appended（旧时序）到达：同一行幂等确认，不重复", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     bindBridge(bridge);
     await loadSnapshot(bridge, [], null);
     send("你好");
@@ -405,7 +405,7 @@ describe("发送与去重", () => {
   });
 
   test("一轮的 message_update/message_end 只留一行（无条目）", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     bindBridge(bridge);
     const root = messageEntry("user", "问题", null);
     await loadSnapshot(bridge, [root], root.id);
@@ -441,7 +441,7 @@ describe("发送与去重", () => {
   });
 
   test("contextUsage 是不可信输入：形状不对丢弃、缺省保持；换模型清掉旧测量", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     bindBridge(bridge);
     await loadSnapshot(bridge, [], null);
     const push = (contextUsage: unknown) =>
@@ -475,7 +475,7 @@ describe("发送与去重", () => {
   });
 
   test("压缩落定与前缀变更条目清 contextUsage：头条与小环回未知态直到下一次响应", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     bindBridge(bridge);
     await loadSnapshot(bridge, [], null);
     const MEASURED = { tokens: 90000, contextWindow: 200000, percent: 45, usageTokens: 88000 };
@@ -532,7 +532,7 @@ describe("发送与去重", () => {
   });
 
   test("防御性处理器行为：branch_summary/model_change 的假想 entry_appended 也清 contextUsage（1.5.0 真实系统不发）", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     bindBridge(bridge);
     await loadSnapshot(bridge, [], null);
     const MEASURED = { tokens: 90000, contextWindow: 200000, percent: 45, usageTokens: 88000 };
@@ -564,7 +564,7 @@ describe("发送与去重", () => {
   });
 
   test("prompt 被拒（success:false）把等待中的一轮标失败，行不丢", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     bindBridge(bridge);
     await loadSnapshot(bridge, [], null);
     send("没有凭据也要看得见");
@@ -582,7 +582,7 @@ describe("发送与去重", () => {
   });
 
   test("stop 发 abort；agent_settled 收 streaming", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     bindBridge(bridge);
     await loadSnapshot(bridge, [], null);
     send("跑着");
@@ -595,7 +595,7 @@ describe("发送与去重", () => {
   });
 
   test("被中止的一轮（实测时序）：stopReason aborted 落行、无工具卡、agent_settled(aborted) 回就绪", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     bindBridge(bridge);
     await loadSnapshot(bridge, [], null);
     send("跑着");
@@ -650,7 +650,7 @@ describe("发送与去重", () => {
 
 describe("工具调用与挂起的界面请求", () => {
   test("select 请求挂起等应答，应答送回 extension_ui_response", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     bindBridge(bridge);
     await loadSnapshot(bridge, [], null);
 
@@ -676,7 +676,7 @@ describe("工具调用与挂起的界面请求", () => {
   });
 
   test("notify 不等应答，直接进转录；setTitle 折进视图名", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     bindBridge(bridge);
     await loadSnapshot(bridge, [], null);
     bridge.pushLine(JSON.stringify({ type: "extension_ui_request", id: "n1", method: "notify", message: "压缩开始", notifyType: "info" }));
@@ -705,7 +705,7 @@ describe("界面请求的 timeout（页面侧计时）", () => {
   }
 
   test("到点撤下请求与会话的等待面，不发应答（后端已自行取消）", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     bindBridge(bridge);
     await loadSnapshot(bridge, [], null);
     jest.useFakeTimers();
@@ -724,7 +724,7 @@ describe("界面请求的 timeout（页面侧计时）", () => {
   });
 
   test("流式中到点回 streaming，不落回 ready", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     bindBridge(bridge);
     await loadSnapshot(bridge, [], null);
     jest.useFakeTimers();
@@ -737,7 +737,7 @@ describe("界面请求的 timeout（页面侧计时）", () => {
   });
 
   test("timeout 缺省的请求不过期；用户晚点应答照常送回", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     bindBridge(bridge);
     await loadSnapshot(bridge, [], null);
     jest.useFakeTimers();
@@ -754,14 +754,14 @@ describe("界面请求的 timeout（页面侧计时）", () => {
   });
 
   test("解绑撤下挂起的请求并清计时器：换绑后到点不扰动新绑定", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     bindBridge(bridge);
     await loadSnapshot(bridge, [], null);
     jest.useFakeTimers();
     bridge.pushLine(selectLine("req_old", 1000));
     expect(Object.keys(pendingUi.value)).toEqual(["req_old"]);
     // 换绑：旧会话的等待面与计时器一并撤下（旧桥已断，这些请求再也应答不了）
-    const next = new FakeSessionBridge("next-session", "/tmp/workdir");
+    const next = new FakeSessionBridge("next-session");
     bindBridge(next);
     respond(next, "get_state", STATE_DATA);
     respond(next, "get_entries", { entries: [], leafId: null });
@@ -774,7 +774,7 @@ describe("界面请求的 timeout（页面侧计时）", () => {
   });
 
   test("正常应答与后端退出都清计时器：到点不再扰动会话态", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     bindBridge(bridge);
     await loadSnapshot(bridge, [], null);
     jest.useFakeTimers();
@@ -798,7 +798,7 @@ describe("界面请求的 timeout（页面侧计时）", () => {
 
 describe("失败信号", () => {
   test("backendExited 非 0：在途轮标失败，界面请求撤下", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     bindBridge(bridge);
     await loadSnapshot(bridge, [], null);
     send("跑着");
@@ -816,7 +816,7 @@ describe("失败信号", () => {
   });
 
   test("backendExited 0（空闲回收）：安静回到就绪", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     bindBridge(bridge);
     await loadSnapshot(bridge, [], null);
     bridge.emitBackendExited(0);
@@ -825,7 +825,7 @@ describe("失败信号", () => {
   });
 
   test("openFailed：标失败并给原因", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     bindBridge(bridge);
     await loadSnapshot(bridge, [], null);
     send("hi");
@@ -837,7 +837,7 @@ describe("失败信号", () => {
   });
 
   test("pendingDropped：在途命令失败，会话回到中断面", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     bindBridge(bridge);
     await loadSnapshot(bridge, [], null);
     send("hi");
@@ -856,7 +856,7 @@ describe("重载时序（宿主现状：open 先重放在途一轮，快照应�
   }
 
   test("实时行先于快照到达：按身份键合并，每条一份、id 沿用实时行、entryId 补上", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     bindBridge(bridge);
     // 在途一轮的事件行先到（open 的重放；常规消息不带条目）
     const earlier = messageEntry("user", "早前的问题", null); // 只在快照里（重放不覆盖之前的分支）
@@ -904,7 +904,7 @@ describe("重载时序（宿主现状：open 先重放在途一轮，快照应�
   });
 
   test("草稿未落盘时快照到达：草稿与执行中的卡保留，后续 message_end 照常定稿", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     bindBridge(bridge);
     const earlier = messageEntry("user", "早前的问题", null);
     const userEntryRow = messageEntry("user", "跑着", earlier.id);
@@ -941,7 +941,7 @@ describe("重载时序（宿主现状：open 先重放在途一轮，快照应�
 
 describe("configOptions（档位选择器）", () => {
   test("get_available_thinking_levels 产出 thought_level 项（PiConfigOption 形状）", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     bindBridge(bridge);
     await loadSnapshot(bridge, [], null);
     expect(bridge.sent.some((line) => JSON.parse(line).type === "get_available_thinking_levels")).toBe(true);
@@ -965,7 +965,7 @@ describe("configOptions（档位选择器）", () => {
   });
 
   test("set_thinking_level 成功刷新 currentValue；换模型后重新拉档位列表", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     bindBridge(bridge);
     await loadSnapshot(bridge, [], null);
     respond(bridge, "get_available_thinking_levels", { levels: ["off", "medium", "high"] });
@@ -991,25 +991,31 @@ describe("configOptions（档位选择器）", () => {
   });
 });
 
-describe("装载播报与装载事实（bootPhases/bootFacts，协议 §4.2 经桥 bootState 转发）", () => {
-  test("活阶段按到达序进两 store；null 清播报不清事实", () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+describe("装载播报与装载事实（bootPhases/bootFacts，协议 §4.2：channel.state loading 的 data.boot 经桥转发）", () => {
+  test("活阶段按到达序进两 store；后端退出清播报不清事实", () => {
+    const bridge = new FakeSessionBridge(SESSION);
     bindBridge(bridge);
-    bridge.emitBootProgress({ phase: "starting" });
+    // 冷启动：绑定后频道还没开也没报过状态，桥合成「正在启动」进活流（不进
+    // 事实——事实只认线上载荷）
+    expect(bootPhases.value.map((phase) => phase.phase)).toEqual(["starting"]);
+    expect(bootFacts.value).toEqual([]);
     bridge.emitBootProgress({ phase: "models", providers: ["anthropic"], models: 3, elapsedMs: 12 });
     expect(bootPhases.value.map((phase) => phase.phase)).toEqual(["starting", "models"]);
-    expect(bootFacts.value.map((phase) => phase.phase)).toEqual(["starting", "models"]);
-    // null = 宿主清空（后端退出/open 失败）：播报清零（重试会重播），事实保留
-    //（横幅的已装载明细跨后端退出一直有得画）
-    bridge.emitBootProgress(null);
+    expect(bootFacts.value.map((phase) => phase.phase)).toEqual(["models"]);
+    // 后端退出 = 装载没在进行：播报清零（重试会重播），事实保留（横幅的已装载
+    // 明细跨后端退出一直有得画）
+    bridge.emitBackendExited(9);
     expect(bootPhases.value).toEqual([]);
-    expect(bootFacts.value.map((phase) => phase.phase)).toEqual(["starting", "models"]);
+    expect(bootFacts.value.map((phase) => phase.phase)).toEqual(["models"]);
   });
 
-  test("热重开：桥的保留现值只进事实（横幅），不进播报（加载屏不回放上一轮装载）", () => {
-    // 页面重载订阅时桥还持有上一轮装载的现值（宿主保留语义）：它是「本会话
-    // 最近装载了什么」的正确事实，但不是「本次重开正在装载什么」——播报不回放
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+  test("热重开：频道的保留现值只进事实（横幅），不进播报（加载屏不回放上一轮装载）", () => {
+    // 页面重载订阅时频道已开、报过 ready，data.boot 还留着上一轮装载的现值
+    // （宿主保留语义）：它是「本会话最近装载了什么」的正确事实，但不是
+    // 「本次重开正在装载什么」——播报不回放，也不合成「正在启动」
+    const bridge = new FakeSessionBridge(SESSION);
+    bridge.established = true;
+    bridge.state = "ready";
     bridge.bootState = {
       phase: "resources",
       contextFiles: ["/tmp/workdir/AGENTS.md"],
@@ -1018,6 +1024,9 @@ describe("装载播报与装载事实（bootPhases/bootFacts，协议 §4.2 经�
       extensions: ["echo.ts"],
       extensionErrors: [],
       trusted: true,
+      tools: [],
+      mcps: [],
+      subagents: [],
       elapsedMs: 128,
     };
     bindBridge(bridge);
@@ -1033,14 +1042,25 @@ describe("装载播报与装载事实（bootPhases/bootFacts，协议 §4.2 经�
     expect(bootFacts.value.map((phase) => phase.phase)).toEqual(["resources", "models"]);
   });
 
+  test("后端休眠后重载：频道未开但留着旧状态——不合成「正在启动」，首份 loading 报告照收", () => {
+    const bridge = new FakeSessionBridge(SESSION);
+    bridge.state = "ready";
+    bindBridge(bridge);
+    expect(bootPhases.value).toEqual([]);
+    bridge.emitBootProgress({ phase: "models", providers: ["anthropic"], models: 3, elapsedMs: 12 });
+    expect(bootPhases.value.map((phase) => phase.phase)).toEqual(["models"]);
+  });
+
   test("重新绑定：播报清零重来，事实跨绑定保留", () => {
-    const first = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const first = new FakeSessionBridge(SESSION);
     bindBridge(first);
     first.emitBootProgress({ phase: "models", providers: ["anthropic"], models: 3, elapsedMs: 12 });
-    expect(bootPhases.value.map((phase) => phase.phase)).toEqual(["models"]);
-    // 换绑（页面重载）：播报清零；新桥的保留现值只进事实（同阶段去重：
-    // 上一轮的 models 被本轮现值顶替，不再堆积）
-    const second = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    expect(bootPhases.value.map((phase) => phase.phase)).toEqual(["starting", "models"]);
+    // 换绑（页面重载）：播报清零；新桥已开且报过状态，保留现值只进事实（同阶段
+    // 去重：上一轮的 models 被本轮现值顶替，不再堆积）
+    const second = new FakeSessionBridge(SESSION);
+    second.established = true;
+    second.state = "ready";
     second.bootState = { phase: "models", providers: [], models: 0, elapsedMs: 4 };
     bindBridge(second);
     expect(bootPhases.value).toEqual([]);
@@ -1050,7 +1070,7 @@ describe("装载播报与装载事实（bootPhases/bootFacts，协议 §4.2 经�
 
 describe("斜杠命令清单（get_commands）", () => {
   test("快照落定后才拉；应答折进 view.commands（slash 补全的数据源）", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     bindBridge(bridge);
     // 启动顺序：命令清单快照应答之前不发（此前清单从未被拉过，斜杠候选只剩
     // 本地三条）；模型目录预取排最前，provider 显示名紧随
@@ -1078,7 +1098,7 @@ describe("斜杠命令清单（get_commands）", () => {
 
 describe("桥的 dark 属性", () => {
   test("可读、darkChanged 可订阅、退订生效", () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     expect(bridge.dark).toBe(false);
     const seen: boolean[] = [];
     const off = bridge.onDarkChanged((dark) => seen.push(dark));
@@ -1120,7 +1140,7 @@ describe("模型选择器", () => {
   }
 
   test("get_available_models 按提供方分组，状态机走 loading → ready", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     bindBridge(bridge);
     await loadSnapshot(bridge, [], null);
     const loading = loadSessionModels();
@@ -1142,7 +1162,7 @@ describe("模型选择器", () => {
   test("provider 行：第一行显示名、第二行 id（显示名已在时建组直接用上）", async () => {
     // Pi 原生的 get_available_models 只带 provider id；显示名走 _zu/providers/list
     // （内置目录名、models.json 的 name；没写 name 的自定义 provider 就是 id）
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     bindBridge(bridge);
     await loadSnapshot(bridge, [], null);
     // 目录排最前，显示名紧随（启动顺序，见 bindBridge）；应答按发送序回来
@@ -1158,7 +1178,7 @@ describe("模型选择器", () => {
   });
 
   test("目录先落定、显示名后到：行上先按 id 画，名字到了翻过来（换新值发布，订阅方重读）", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     bindBridge(bridge);
     await loadSnapshot(bridge, [], null);
     const loading = loadSessionModels();
@@ -1180,7 +1200,7 @@ describe("模型选择器", () => {
   });
 
   test("显示名拿不到（后端拒绝 / 形状不对）：目录照常就绪，行上按 id 画；重拉目录时再试", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     bindBridge(bridge);
     await loadSnapshot(bridge, [], null);
     const first = loadSessionModels();
@@ -1209,7 +1229,7 @@ describe("模型选择器", () => {
   });
 
   test("目录可复用而显示名在途：两条都不重发；应答到了照翻", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     bindBridge(bridge);
     await loadSnapshot(bridge, [], null);
     const first = loadSessionModels();
@@ -1224,7 +1244,7 @@ describe("模型选择器", () => {
   });
 
   test("目录可复用而显示名上一次没拿到：只补发显示名，不重拉目录", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     bindBridge(bridge);
     await loadSnapshot(bridge, [], null);
     const first = loadSessionModels();
@@ -1243,10 +1263,10 @@ describe("模型选择器", () => {
 
   test("换绑：旧桥悬着的显示名请求不挡新桥；旧桥晚到的应答作废", async () => {
     // unbind 不作废旧 client 的未决命令——旧桥的应答永不到，在途位按 client 认
-    const stale = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const stale = new FakeSessionBridge(SESSION);
     bindBridge(stale);
     const OTHER = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
-    const bridge = new FakeSessionBridge(OTHER, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(OTHER);
     bindBridge(bridge);
     expect(bridge.sent.slice(0, 2).map((line) => JSON.parse(line).type)).toEqual(["get_available_models", "_zu/providers/list"]);
     respond(bridge, "get_available_models", { models: CATALOG });
@@ -1308,7 +1328,7 @@ describe("结构化提问（ask_user_question）", () => {
   }
 
   test("entry_appended 的 zu.ask 挂卡；收据到达即退休", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     bindBridge(bridge);
     await loadSnapshot(bridge, [], null);
 
@@ -1325,7 +1345,7 @@ describe("结构化提问（ask_user_question）", () => {
   });
 
   test("快照落定后 _zu/ask/pending 种卡（seeded）；已在推送里挂上的不降级", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     bindBridge(bridge);
     await loadSnapshot(bridge, [], null);
     // 推送先到（活等待者），随后信箱扫描也会列出同一条：按 toolCallId 去重
@@ -1353,7 +1373,7 @@ describe("结构化提问（ask_user_question）", () => {
   });
 
   test("answerAsk 把结构化答案送上 _zu/ask/answer；卡片等收据退休", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     bindBridge(bridge);
     await loadSnapshot(bridge, [], null);
     pushEntry(bridge, announce("tc-1"));
@@ -1373,7 +1393,7 @@ describe("结构化提问（ask_user_question）", () => {
   });
 
   test("delivered:none 的答案撤下孤儿卡", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     bindBridge(bridge);
     await loadSnapshot(bridge, [], null);
     pushEntry(bridge, announce("tc-orphan"));
@@ -1386,7 +1406,7 @@ describe("结构化提问（ask_user_question）", () => {
   });
 
   test("send 退休活卡由后端 supersedeAll 结算；seeded 卡补发 supersede 哨兵", async () => {
-    const live = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const live = new FakeSessionBridge(SESSION);
     bindBridge(live);
     await loadSnapshot(live, [], null);
     pushEntry(live, announce("tc-live"));
@@ -1396,7 +1416,7 @@ describe("结构化提问（ask_user_question）", () => {
     expect(live.sent.map((line) => JSON.parse(line).type)).toContain("prompt");
     unbind();
 
-    const seeded = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const seeded = new FakeSessionBridge(SESSION);
     bindBridge(seeded);
     await loadSnapshot(seeded, [], null);
     respond(seeded, "_zu/ask/pending", { asks: [{ toolCallId: "tc-seed", args: { questions: QUESTIONS } }] });
@@ -1413,7 +1433,7 @@ describe("结构化提问（ask_user_question）", () => {
   });
 
   test("引导（运行中）对活卡补 supersede；排队纯暂存不立即结算（投递时才结算）", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     bindBridge(bridge);
     await loadSnapshot(bridge, [], null);
     bridge.pushLine(JSON.stringify({ type: "agent_start" })); // 进入 streaming
@@ -1450,7 +1470,7 @@ describe("发送三道引擎裁决（空闲岔的陈旧分叉免疫）", () => {
   }
 
   test("Enter 空闲岔：prompt 恒带 streamingBehavior followUp；引擎闲 ACK started 照常直发", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     bindBridge(bridge);
     await loadSnapshot(bridge, [], null);
 
@@ -1465,7 +1485,7 @@ describe("发送三道引擎裁决（空闲岔的陈旧分叉免疫）", () => {
   });
 
   test("Enter 空闲岔陈旧（引擎本就在跑）：ACK queued → 乐观行就地转 queued，不再硬拒砖死", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     bindBridge(bridge);
     await loadSnapshot(bridge, [], null);
 
@@ -1480,7 +1500,7 @@ describe("发送三道引擎裁决（空闲岔的陈旧分叉免疫）", () => {
   });
 
   test("⌘Enter 空闲岔陈旧（引擎忙）：ACK queued 后才落暂存待引导，queue_update 对账退休", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     bindBridge(bridge);
     await loadSnapshot(bridge, [], null);
 
@@ -1508,7 +1528,7 @@ describe("发送三道引擎裁决（空闲岔的陈旧分叉免疫）", () => {
   });
 
   test("⌘Enter 空闲岔不陈旧（引擎闲）：ACK started 直发，全程不落暂存", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     bindBridge(bridge);
     await loadSnapshot(bridge, [], null);
 
@@ -1522,7 +1542,7 @@ describe("发送三道引擎裁决（空闲岔的陈旧分叉免疫）", () => {
   });
 
   test("⇧⌘Enter 空闲岔陈旧（引擎忙拒裸 prompt）：升级 _zu/interrupt 接管，不落错误不降级排队", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     bindBridge(bridge);
     await loadSnapshot(bridge, [], null);
 
@@ -1545,7 +1565,7 @@ describe("发送三道引擎裁决（空闲岔的陈旧分叉免疫）", () => {
   });
 
   test("⇧⌘Enter 空闲岔不陈旧（引擎闲）：裸 prompt 直发不受忙拒升级影响", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     bindBridge(bridge);
     await loadSnapshot(bridge, [], null);
 
@@ -1559,7 +1579,7 @@ describe("发送三道引擎裁决（空闲岔的陈旧分叉免疫）", () => {
 
 describe("扩展缝（A2UI 预留）", () => {
   test("custom 条目原样保留在分支顺序里，可按 customType 读取", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     bindBridge(bridge);
     const root = messageEntry("user", "问题", null);
     const a2ui = { type: "custom", id: "c1", parentId: root.id, timestamp: "2026-11-27T00:00:01.000Z", customType: "a2ui/message", data: { surface: "one" } };
@@ -1587,7 +1607,7 @@ describe("扩展缝（A2UI 预留）", () => {
   });
 
   test("快照应答前经 entry_appended 到达的 custom 条目按 id 合并，不被快照覆盖", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     bindBridge(bridge);
     const root = messageEntry("user", "问题", null);
     const snap = { type: "custom", id: "c1", parentId: root.id, timestamp: "2026-11-27T00:00:01.000Z", customType: "a2ui/message", data: { surface: "snap" } };
@@ -1608,7 +1628,7 @@ describe("扩展缝（A2UI 预留）", () => {
   });
 
   test("未知 method 的界面请求与未知 type 的行进扩展事件流，不报错也不丢", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     bindBridge(bridge);
     await loadSnapshot(bridge, [], null);
     bridge.pushLine(JSON.stringify({ type: "extension_ui_request", id: "x1", method: "a2ui/render", surface: { component: "panel" } }));
@@ -1623,7 +1643,7 @@ describe("扩展缝（A2UI 预留）", () => {
   });
 
   test("扩展事件环保留最近 500 条（评审 nit 6：长寿命 sheet 不无界增长）", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     bindBridge(bridge);
     await loadSnapshot(bridge, [], null);
     for (let i = 0; i < 505; i += 1) bridge.pushLine(JSON.stringify({ type: "evt", seq: i }));
@@ -1635,7 +1655,7 @@ describe("扩展缝（A2UI 预留）", () => {
 
 describe("未知的行", () => {
   test("未知事件与畸形 JSON 都不报错、不动视图", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     bindBridge(bridge);
     await loadSnapshot(bridge, [], null);
     const before = JSON.stringify(views.value);
@@ -1646,7 +1666,7 @@ describe("未知的行", () => {
   });
 
   test("unbind 后不再收线；resetStore 清空", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     bindBridge(bridge);
     expect(boundId.value).toBe(SESSION);
     unbind();
@@ -1660,7 +1680,7 @@ describe("未知的行", () => {
 
 describe("主题", () => {
   test("绑定取桥的 dark 初值，onDarkChanged 跟随，resetStore 归位", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     bridge.dark = true;
     bindBridge(bridge);
     expect(dark.value).toBe(true);
@@ -1672,47 +1692,62 @@ describe("主题", () => {
   });
 });
 
-describe("只读形态（桥的 readOnly 属性）", () => {
-  test("绑定取桥的 readOnly、unbind 与 resetStore 归位；假桥缺省 false", async () => {
-    const writable = new FakeSessionBridge(SESSION, "/tmp/workdir");
-    // 缺省 false：不给旗标的桥就是可写页（与真桥同形）
-    expect(writable.readOnly).toBe(false);
-    bindBridge(writable);
+describe("只读形态（快照 get_state 的 readOnly）", () => {
+  test("拿快照前 false；get_state 带 readOnly:true 落视图并派生 sessionReadOnly；换绑归零，resetStore 归位", async () => {
+    const bridge = new FakeSessionBridge(SESSION);
+    bindBridge(bridge);
+    // 拿快照前 readOnly 未知：视图 false（与 cwd 空串同款）
+    expect(viewFor(SESSION)!.readOnly).toBe(false);
     expect(sessionReadOnly.value).toBe(false);
-
-    const mirror = new FakeSessionBridge(SESSION, "/tmp/workdir");
-    mirror.readOnly = true;
-    bindBridge(mirror);
+    respond(bridge, "get_state", { ...STATE_DATA, readOnly: true, cwd: "/tmp/workdir" });
+    respond(bridge, "get_entries", { entries: [], leafId: null });
+    await tick();
+    expect(viewFor(SESSION)!.readOnly).toBe(true);
     expect(sessionReadOnly.value).toBe(true);
+    // cwd 同在快照里落视图
+    expect(viewFor(SESSION)!.cwd).toBe("/tmp/workdir");
 
-    // 换绑：bindBridge 先走 unbind，形态不留在上一座桥上
-    bindBridge(writable);
+    // 换绑：bindBridge 先走 unbind 并把视图的 readOnly/cwd 归零——形态不留在
+    // 上一座桥上，等新快照再定
+    const next = new FakeSessionBridge(SESSION);
+    bindBridge(next);
     expect(sessionReadOnly.value).toBe(false);
+    expect(viewFor(SESSION)!.cwd).toBe("");
 
-    unbind();
-    expect(sessionReadOnly.value).toBe(false);
-    mirror.readOnly = true;
-    bindBridge(mirror);
+    respond(next, "get_state", { ...STATE_DATA, readOnly: true });
+    respond(next, "get_entries", { entries: [], leafId: null });
+    await tick();
+    expect(sessionReadOnly.value).toBe(true);
     resetStore();
     expect(sessionReadOnly.value).toBe(false);
   });
 
-  test("只读不发自动请求、不写标题：预取与 renameSession 都短路，快照只走两条", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
-    bridge.readOnly = true;
+  test("只读不发自动请求、不写标题：快照后的预取与 renameSession 短路；快照前的模型目录预取照发但不落 error 态", async () => {
+    const bridge = new FakeSessionBridge(SESSION);
     bindBridge(bridge);
-    await loadSnapshot(bridge, [], null);
+    respond(bridge, "get_state", { ...STATE_DATA, readOnly: true });
+    respond(bridge, "get_entries", { entries: [], leafId: null });
+    await tick();
     const types = bridge.sent.map((line) => JSON.parse(line).type as string);
     expect(types.filter((type) => type === "get_state" || type === "get_entries")).toHaveLength(2);
+    // 快照落定后的预取一律不发（预取闸读视图的 readOnly）
     for (const prefetch of [
       "get_commands",
-      "get_available_models",
       "get_available_thinking_levels",
       "_zu/ask/pending",
       "_zu/todos/list",
       "_zu/subagents/list",
+      "_zu/tasks/list",
+      "_zu/loadout/get",
     ])
       expect(types).not.toContain(prefetch);
+    // 模型目录的预取排在绑定（早于快照）：readOnly 未知时照发——镜像回绝的应答
+    // 不落 error 态（composer 不渲染，没有读目录的界面）
+    expect(types).toContain("get_available_models");
+    const catalog = JSON.parse(bridge.sent.find((line) => JSON.parse(line).type === "get_available_models")!);
+    bridge.pushLine(JSON.stringify({ id: catalog.id, type: "response", command: "get_available_models", success: false, error: "read-only subagent session" }));
+    await tick();
+    expect(sessionModels.value[SESSION]?.status).not.toBe("error");
     // 标题：快照的 sessionName 不写桥的 title（页签名归宿主的描述符）
     expect(bridge.titles).toEqual([]);
     // 改名路同样短路（只读页没有改名入口，但页面侧不能留一条能发出去的写命令）
@@ -1722,7 +1757,7 @@ describe("只读形态（桥的 readOnly 属性）", () => {
 
 describe("title 上报的等值守卫", () => {
   test("同名不重报：流式期间 views 反复变化，reportTitle 只走一次 IPC", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     bindBridge(bridge);
     await loadSnapshot(bridge, [], null);
     // 快照的 sessionName 报一次
@@ -1758,7 +1793,7 @@ describe("共享 TODO 计划（todos）", () => {
   }
 
   test("装载时 _zu/todos/list 取初始：enabled 与 plan 落投影，当前项与组状态推导", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     // 首答之前投影不存在（enabled unknown，横幅不画）
     bindBridge(bridge);
     await loadSnapshot(bridge, [], null);
@@ -1776,14 +1811,14 @@ describe("共享 TODO 计划（todos）", () => {
   });
 
   test("enabled:false（todos 扩展被关）也落投影：通道保留，面板仍可编辑", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     await bindWithPlan(bridge, PLAN, false);
     expect(planFor(SESSION)!.enabled).toBe(false);
     expect(planFor(SESSION)!.plan).toEqual(PLAN);
   });
 
   test("todo_* 工具结束：result.details.plan 换投影；别的工具的 details 不看", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     await bindWithPlan(bridge);
     const after = {
       ...PLAN,
@@ -1827,7 +1862,7 @@ describe("共享 TODO 计划（todos）", () => {
   });
 
   test("writeTodo 应用 op：命令原样上桥，应答的 plan 更新投影（无乐观补丁）", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     await bindWithPlan(bridge);
     const after = {
       ...PLAN,
@@ -1847,7 +1882,7 @@ describe("共享 TODO 计划（todos）", () => {
   });
 
   test("writeTodo 失败：error 上的原因码落投影安静展示，计划保持后端现状", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     await bindWithPlan(bridge);
     const sending = writeTodo(SESSION, { kind: "promote", id: "t-404" });
     const line = bridge.sent.findLast((candidate) => JSON.parse(candidate).type === "_zu/todos/write");
@@ -1859,7 +1894,7 @@ describe("共享 TODO 计划（todos）", () => {
   });
 
   test("形状不对的 plan 宁可不投影（不可信输入的纪律）", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     bindBridge(bridge);
     await loadSnapshot(bridge, [], null);
     respond(bridge, "_zu/todos/list", { enabled: true, plan: { v: 2, todos: [], groups: [] } });
@@ -1868,7 +1903,7 @@ describe("共享 TODO 计划（todos）", () => {
   });
 
   test("条目缺 status/origin 按默认补齐，不整体丢弃", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     bindBridge(bridge);
     await loadSnapshot(bridge, [], null);
     respond(bridge, "_zu/todos/list", { enabled: true, plan: { v: 1, todos: [{ id: "t-9", title: "好的" }], groups: [] } });
@@ -1889,7 +1924,7 @@ describe("会话标题（zu.session_title 权威条目）", () => {
   const appendedLine = (entry: Record<string, unknown>) => JSON.stringify({ type: "entry_appended", entry });
 
   test("增量权威条目驱动投影与上报", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     bindBridge(bridge);
     await loadSnapshot(bridge, [], null);
     expect(bridge.titles).toEqual(["测试会话"]);
@@ -1899,7 +1934,7 @@ describe("会话标题（zu.session_title 权威条目）", () => {
   });
 
   test("快照恢复标题：最后一条合法权威条目赢", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     bindBridge(bridge);
     await loadSnapshot(
       bridge,
@@ -1914,7 +1949,7 @@ describe("会话标题（zu.session_title 权威条目）", () => {
   });
 
   test("坏形状与空标题不动 name（占位不覆盖真值）", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     bindBridge(bridge);
     await loadSnapshot(bridge, [titleEntry("t1", { v: 1, title: "真标题", source: "custom" })], "t1");
     const before = bridge.titles.length;
@@ -1926,7 +1961,7 @@ describe("会话标题（zu.session_title 权威条目）", () => {
   });
 
   test("renameSession：命令原样上桥，应答驱动回画（无乐观补丁）", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     bindBridge(bridge);
     await loadSnapshot(bridge, [], null);
     const sending = renameSession(SESSION, "  我的会话  ");
@@ -1943,7 +1978,7 @@ describe("会话标题（zu.session_title 权威条目）", () => {
   });
 
   test("renameSession：空白名页面侧先拒；未绑定会话拒绝", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     bindBridge(bridge);
     await loadSnapshot(bridge, [], null);
     const sentBefore = bridge.sent.length;
@@ -1953,7 +1988,7 @@ describe("会话标题（zu.session_title 权威条目）", () => {
   });
 
   test("renameSession 失败应答回 false，投影不动", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     bindBridge(bridge);
     await loadSnapshot(bridge, [], null);
     const sending = renameSession(SESSION, "新名字");
@@ -1998,7 +2033,7 @@ describe("子代理名册（_zu/subagents/*）", () => {
   }
 
   test("装载时 _zu/subagents/list 取初始：runs 落投影", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     // 首答之前投影不存在（横幅不画）
     bindBridge(bridge);
     await loadSnapshot(bridge, [], null);
@@ -2009,7 +2044,7 @@ describe("子代理名册（_zu/subagents/*）", () => {
   });
 
   test("形状不对的清单宁可不投影；坏条目丢掉、好条目保留（不可信输入的纪律）", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     bindBridge(bridge);
     await loadSnapshot(bridge, [], null);
     // 整体不是数组：不投影
@@ -2032,7 +2067,7 @@ describe("子代理名册（_zu/subagents/*）", () => {
   });
 
   test("zu.dispatch / zu.delivery 条目经 entry_appended 触发重拉；别的 custom 条目不触发", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     await bindWithRuns(bridge);
     const listsBefore = bridge.sent.filter((line) => JSON.parse(line).type === "_zu/subagents/list").length;
     const appended = (customType: string, id: string) =>
@@ -2054,7 +2089,7 @@ describe("子代理名册（_zu/subagents/*）", () => {
   });
 
   test("abortSubagentRun：命令原样上桥，成功后重拉名册", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     await bindWithRuns(bridge);
     const sending = abortSubagentRun(SESSION, "run-1");
     const line = bridge.sent.findLast((candidate) => JSON.parse(candidate).type === "_zu/subagents/abort");
@@ -2070,7 +2105,7 @@ describe("子代理名册（_zu/subagents/*）", () => {
   });
 
   test("abortSubagentRun 失败：原因上投影安静展示；未绑定的会话拒绝", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     await bindWithRuns(bridge);
     const sending = abortSubagentRun(SESSION, "run-404");
     const line = bridge.sent.findLast((candidate) => JSON.parse(candidate).type === "_zu/subagents/abort");
@@ -2082,7 +2117,7 @@ describe("子代理名册（_zu/subagents/*）", () => {
   });
 
   test("abortSubagentRun 带期望世代：execution 上桥；缺省时线上不出现 execution 键（Q45）", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     await bindWithRuns(bridge);
     const abortLines = () => bridge.sent.filter((candidate) => JSON.parse(candidate).type === "_zu/subagents/abort");
     // 带世代：runId 与 execution 一同上线
@@ -2106,7 +2141,7 @@ describe("子代理名册（_zu/subagents/*）", () => {
   });
 
   test("abortSubagentRun 在途门：未出结论不重发，结论后放开；resetStore 清门（Q45）", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     await bindWithRuns(bridge);
     const abortLines = () => bridge.sent.filter((candidate) => JSON.parse(candidate).type === "_zu/subagents/abort");
     const first = abortSubagentRun(SESSION, "run-1", "exec-1");
@@ -2140,7 +2175,7 @@ describe("子代理名册（_zu/subagents/*）", () => {
   });
 
   test("execution 与 stopControl 的形状校验：非空串才收、runId 必须与本行同指，否则能力位整字段丢（Q45）", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     const base = { captainId: SESSION, agent: "scout", task: "找一下入口", status: "running", startedAt: 100 };
     const rows = [
       { ...base, runId: "run-blank-exec", execution: "" },
@@ -2176,7 +2211,7 @@ describe("子代理名册（_zu/subagents/*）", () => {
   });
 
   test("dispatchSubagentRun：agent/task trim 后上桥，成功重拉名册；空白拒绝", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     await bindWithRuns(bridge);
     const sending = dispatchSubagentRun(SESSION, " worker ", "  新任务  ");
     const line = bridge.sent.findLast((candidate) => JSON.parse(candidate).type === "_zu/subagents/dispatch");
@@ -2195,7 +2230,7 @@ describe("子代理名册（_zu/subagents/*）", () => {
   });
 
   test("dispatchSubagentRun 失败（未知代理）：原因上投影，名册不动", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     await bindWithRuns(bridge);
     const sending = dispatchSubagentRun(SESSION, "ghost", "任务");
     const line = bridge.sent.findLast((candidate) => JSON.parse(candidate).type === "_zu/subagents/dispatch");
@@ -2243,7 +2278,7 @@ describe("上下文组成（_zu/context/composition）", () => {
   }
 
   test("打开拉一次，应答落投影；关闭后 wire 事件不再拉", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     await opened(bridge);
     expect(compositionRequests(bridge)).toBe(1);
     expect(contextCompositionFor(SESSION)?.enabled).toBe(true);
@@ -2263,7 +2298,7 @@ describe("上下文组成（_zu/context/composition）", () => {
   });
 
   test("revision 丢弃：晚到的旧修订不覆盖新投影", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     await opened(bridge);
     bridge.pushLine(JSON.stringify({ type: "agent_settled", aborted: false }));
     await tick();
@@ -2278,7 +2313,7 @@ describe("上下文组成（_zu/context/composition）", () => {
   });
 
   test("单在途 + 合并：在途期间的事件不并发轰后端，应答后补拉一次", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     bindBridge(bridge);
     await loadSnapshot(bridge, [], null);
     setContextCompositionOpen(SESSION, true);
@@ -2295,7 +2330,7 @@ describe("上下文组成（_zu/context/composition）", () => {
   });
 
   test("enabled:false / 失败 → 空态；关闭后在途应答不落投影", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     await opened(bridge);
     bridge.pushLine(JSON.stringify({ type: "agent_settled", aborted: false }));
     await tick();
@@ -2321,7 +2356,7 @@ describe("上下文组成（_zu/context/composition）", () => {
   });
 
   test("换模型应答是变更信号：面板开着即重拉（pi 无独立 model_change wire 事件）", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     await opened(bridge);
     const choosing = chooseSessionModel(SESSION, "anthropic", "claude-y");
     respond(bridge, "set_model", { ...STATE_DATA.model, id: "claude-y" });
@@ -2331,15 +2366,16 @@ describe("上下文组成（_zu/context/composition）", () => {
   });
 
   test("只读镜像不预取；resetStore 清投影与打开位", async () => {
-    const mirror = new FakeSessionBridge(SESSION, "/tmp/workdir");
-    mirror.readOnly = true;
+    const mirror = new FakeSessionBridge(SESSION);
     bindBridge(mirror);
-    await loadSnapshot(mirror, [], null);
+    respond(mirror, "get_state", { ...STATE_DATA, readOnly: true });
+    respond(mirror, "get_entries", { entries: [], leafId: null });
+    await tick();
     setContextCompositionOpen(SESSION, true);
     expect(compositionRequests(mirror)).toBe(0);
     resetStore();
     expect(sessionContextComposition.value).toEqual({});
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     await opened(bridge);
     expect(contextCompositionFor(SESSION)?.enabled).toBe(true);
     resetStore();
@@ -2352,7 +2388,7 @@ describe("quotes-only 三道门", () => {
   const sentOf = (bridge: FakeSessionBridge) => bridge.sent.map((line) => JSON.parse(line));
 
   test("send quotes-only：prompt 尾块非空，乐观行带 quotes、正文空；三者全空仍拒发", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     bindBridge(bridge);
     await loadSnapshot(bridge, [], null);
     send("", [], QUOTES);
@@ -2367,7 +2403,7 @@ describe("quotes-only 三道门", () => {
   });
 
   test("运行中：queueMessage quotes-only 入暂存；steerMessage quotes-only 走引导道（wire 非空可认领）", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     bindBridge(bridge);
     await loadSnapshot(bridge, [], null);
     bridge.pushLine(JSON.stringify({ type: "agent_start" }));
@@ -2383,7 +2419,7 @@ describe("quotes-only 三道门", () => {
   });
 
   test("运行中：interruptMessage quotes-only 经 _zu/interrupt 带尾块", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     bindBridge(bridge);
     await loadSnapshot(bridge, [], null);
     bridge.pushLine(JSON.stringify({ type: "agent_start" }));
@@ -2395,7 +2431,7 @@ describe("quotes-only 三道门", () => {
   });
 
   test("toggleEntrySteer：排队→引导经 wire（批注尾块不丢）；quotes-only 亦可转", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     bindBridge(bridge);
     await loadSnapshot(bridge, [], null);
     bridge.pushLine(JSON.stringify({ type: "agent_start" }));
@@ -2420,10 +2456,10 @@ describe("quotes-only 三道门", () => {
 });
 
 /** 待答注意力与 ask 跳转的 store 投影（issue_14）：桥信号 → 信号根，
- * 弹窗/滚动归 UI（app.tsx / AskCard），这里只断言投影与基准纪律 */
+ * 弹窗/滚动归 UI（页面 / AskCard），这里只断言投影与退订纪律 */
 describe("待答注意力与 ask 跳转（issue_14）", () => {
-  test("宿主注意力提醒落 attentionRequest（seq 单调递增，会话与标题原样）", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+  test("宿主注意力提醒落 attentionRequest（seq 单调递增，频道地址与标题原样）", async () => {
+    const bridge = new FakeSessionBridge(SESSION);
     bindBridge(bridge);
     expect(attentionRequest.value).toBeNull();
     bridge.emitAttentionRequested("other-session", "别的会话");
@@ -2437,11 +2473,10 @@ describe("待答注意力与 ask 跳转（issue_14）", () => {
     expect(attentionRequest.value!.sessionId).toBe("other-session");
   });
 
-  test("宿主 askJumpSeq 递增 → 本地跳转意图；绑定现值是基准（不重放旧意图）", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
-    bridge.askJumpSeq = 7;
+  test("宿主的 jumpToPending 通知到达 → 本地跳转意图（事件不是属性，没有基准）；退订后不再跟随", async () => {
+    const bridge = new FakeSessionBridge(SESSION);
     bindBridge(bridge);
-    expect(askJumpSeq.value).toBe(0); // 重载不重放
+    expect(askJumpSeq.value).toBe(0);
     bridge.emitAskJump();
     expect(askJumpSeq.value).toBe(1);
     bridge.emitAskJump();
@@ -2452,7 +2487,7 @@ describe("待答注意力与 ask 跳转（issue_14）", () => {
   });
 
   test("pendingAnswerCount：待答提问 + 挂起界面请求，与 waitingUser 谓词同源", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     bindBridge(bridge);
     await loadSnapshot(bridge, [], null);
     expect(pendingAnswerCount(SESSION)).toBe(0);
@@ -2500,7 +2535,7 @@ describe("compact 命令与压缩进行中态（issue_10）", () => {
   const COMPACTION_RESULT = { summary: "摘要", firstKeptEntryId: "e1", tokensBefore: 90000 };
 
   test("compactSession 透传 customInstructions；裸调用不带字段（Pi TUI parity）", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     bindBridge(bridge);
     await loadSnapshot(bridge, [], null);
     const withInstructions = compactSession(SESSION, "重点保留接口约定");
@@ -2520,7 +2555,7 @@ describe("compact 命令与压缩进行中态（issue_10）", () => {
   });
 
   test("SDK 拒绝照实落 view.error（error note 机制不变），不夹带排队语义", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     bindBridge(bridge);
     await loadSnapshot(bridge, [], null);
     const rejecting = compactSession(SESSION);
@@ -2533,7 +2568,7 @@ describe("compact 命令与压缩进行中态（issue_10）", () => {
   });
 
   test("compaction_start 置位 compacting；compaction_end 清（成功/中止都清）", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     bindBridge(bridge);
     await loadSnapshot(bridge, [], null);
     expect(viewFor(SESSION)!.compacting).toBe(false);
@@ -2549,7 +2584,7 @@ describe("compact 命令与压缩进行中态（issue_10）", () => {
   });
 
   test("boundary-draft 路径：compaction 条目到达清 compacting（双清幂等），摘要行带来源标识", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     bindBridge(bridge);
     await loadSnapshot(bridge, [], null);
     bridge.pushLine(JSON.stringify({ type: "compaction_start", reason: "threshold" }));
@@ -2568,7 +2603,7 @@ describe("compact 命令与压缩进行中态（issue_10）", () => {
   });
 
   test("get_state 的 isCompacting 种初值：压缩途中重载仍有进行中态，end 清", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     bindBridge(bridge);
     respond(bridge, "get_state", { ...STATE_DATA, isCompacting: true });
     respond(bridge, "get_entries", { entries: [], leafId: null });
@@ -2608,7 +2643,7 @@ describe("子代理交付收敛（zu.subagent.completion）", () => {
   }
 
   test("交付批 message_end：乐观置 collected（暂存卡即刻退场）＋一拍后权威重拉", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     await bindWithRuns(bridge);
     // 待交付投影只含未 collected 的终态行
     expect(subagentStagingRuns(SESSION).map((run) => run.runId)).toEqual(["run-a"]);
@@ -2630,7 +2665,7 @@ describe("子代理交付收敛（zu.subagent.completion）", () => {
   });
 
   test("权威重拉收干净同一批也不留幽灵开合位：结果节退场即清 openSection", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     await bindWithRuns(bridge);
     expect(subagentStagingRuns(SESSION).map((run) => run.runId)).toEqual(["run-a"]);
     setOpenSection(SESSION, "subagent-results");
@@ -2662,7 +2697,7 @@ describe("子代理交付收敛（zu.subagent.completion）", () => {
   });
 
   test("unbind 撤下未到点的重拉：换绑后旧会话的计时器不在新桥上发名册请求", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     await bindWithRuns(bridge);
     // 交付 message_end 一到即乐观置 collected；权威重拉排在一拍之后
     bridge.pushLine(deliveryLine(["run-a"]));
@@ -2671,7 +2706,7 @@ describe("子代理交付收敛（zu.subagent.completion）", () => {
     unbind();
     // 换绑另一场会话：旧计时器若还活着，会在这座新桥上发 _zu/subagents/list
     const OTHER = "99999999-8888-7777-6666-555555555555";
-    const next = new FakeSessionBridge(OTHER, "/tmp/workdir");
+    const next = new FakeSessionBridge(OTHER);
     bindBridge(next);
     await tick();
     await tick();
@@ -2687,7 +2722,7 @@ describe("子代理交付收敛（zu.subagent.completion）", () => {
 
 describe("引导对账的已知边角：同文多条（reconcileSteer 按全文认领）", () => {
   test("两条同文引导、后端注入最老一条：退休错位（留下的是已注入的较早那条），但行数与退场时机不变、话不丢", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     bindBridge(bridge);
     await loadSnapshot(bridge, [], null);
     bridge.pushLine(JSON.stringify({ type: "agent_start" })); // 进入 streaming：引导落暂存
@@ -2743,7 +2778,7 @@ describe("skill 乐观行（§6：认领前后显示一致）", () => {
   }
 
   test("已知技能：乐观行 text 是参数、invocation 只有 name/args；线上 prompt 仍是原文", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     await boundWithCommands(bridge);
     send("/skill:review 修复登录页");
     const rows = transcriptRows(viewFor(SESSION)!.transcript);
@@ -2757,7 +2792,7 @@ describe("skill 乐观行（§6：认领前后显示一致）", () => {
   });
 
   test("已知技能无参数：乐观行 text 空串但 invocation 在", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     await boundWithCommands(bridge);
     send("/skill:review");
     const row = transcriptRows(viewFor(SESSION)!.transcript)[0] as { text: string; invocation?: { name: string; args: string } };
@@ -2766,7 +2801,7 @@ describe("skill 乐观行（§6：认领前后显示一致）", () => {
   });
 
   test("清单里没有的技能名：乐观行按普通文本落（SDK 会原样透传）", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     await boundWithCommands(bridge);
     send("/skill:nope 参数");
     const row = transcriptRows(viewFor(SESSION)!.transcript)[0] as { text: string; invocation?: unknown };
@@ -2775,7 +2810,7 @@ describe("skill 乐观行（§6：认领前后显示一致）", () => {
   });
 
   test("清单缺席（get_commands 没应答）：同一命令也不猜", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     bindBridge(bridge);
     await loadSnapshot(bridge, [], null);
     send("/skill:review 修复登录页");
@@ -2785,7 +2820,7 @@ describe("skill 乐观行（§6：认领前后显示一致）", () => {
   });
 
   test("落盘展开文本认领乐观行：一行、invocation 补齐 body/location", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     await boundWithCommands(bridge);
     send("/skill:review 修复登录页");
     bridge.pushLine(JSON.stringify({ type: "message_end", message: { role: "user", content: EXPANDED, timestamp: 1000 } }));

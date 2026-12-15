@@ -68,7 +68,7 @@ int main(int argc, char *argv[])
         // 自检开始写工作区状态（容器/布局持久化），把状态根强制隔离到临时目录
         // ——无视外部导出的 STEER_STATE_ROOT：RESTORE 夹具会覆盖并递归删除
         // 状态根，绝不能落在真实 ~/.steer 或开发者自定的状态根上。
-        // PiSessionLink 在后端启动时另行读环境（P 组会在拉起后端前 unset 回
+        // sidecar 在后端启动时另行读环境（P 组会在拉起后端前 unset 回
         // 默认路径），与这里的隔离互不干扰。桩后端路径也在装载前定好，
         // 恢复夹具的会话一创建就能按需拉起
         const QString root = QDir::tempPath()

@@ -29,7 +29,7 @@ function tick(): Promise<void> {
 }
 
 async function mountStaging() {
-  const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+  const bridge = new FakeSessionBridge(SESSION);
   bindBridge(bridge);
   // 运行中才排队（空闲直发）：与 v1 queue-section.test 同款 agent_start
   bridge.pushLine(JSON.stringify({ type: "agent_start" }));
@@ -282,7 +282,7 @@ describe("StagingRows", () => {
       return originalRect.call(this);
     };
     try {
-      const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+      const bridge = new FakeSessionBridge(SESSION);
       bindBridge(bridge);
       bridge.pushLine(JSON.stringify({ type: "agent_start" }));
       // 滚动父容器：行挂在 overflow-y:auto 的容器里

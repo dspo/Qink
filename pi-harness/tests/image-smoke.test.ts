@@ -1,7 +1,8 @@
 /**
  * 图片链路的真实 runtime 冒烟（Q40）：子进程驱动入口（src/main.ts），给一个
- * 本机假 provider 的 models.json（openai-completions + 流式 SSE），走 open →
- * get_state → prompt（带一张小 PNG 的 images）→ get_entries → EOF。
+ * 本机假 provider 的 models.json（openai-completions + 流式 SSE），走 /host
+ * channel.open → get_state → prompt（带一张小 PNG 的 images）→ get_entries → EOF
+ * （线协议 v3：帧地址即频道地址）。
  *
  * 断言三件事：模型目录把 input 报成 text+image；prompt 被受理（success:true,
  * disposition:started）；会话条目里的用户消息保留 image 内容块（SDK 的
@@ -12,7 +13,7 @@ import { expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { PROCESS_ROUTE, sessionRoute } from "@steer/pi-contracts";
+import { HOST_ROUTE, PROCESS_ROUTE, parseFrame } from "@steer/pi-contracts";
 
 const ENTRY = join(import.meta.dir, "..", "src", "main.ts");
 const SESSION_ID = "image-smoke-session";
@@ -105,10 +106,10 @@ async function runImageSmoke(providerPort: number): Promise<ImageSmokeRun> {
     proc.stdin.write(line + "\n");
   };
   const letter = (payload: unknown): string => JSON.stringify(payload);
-  const route = sessionRoute(SESSION_ID);
+  const route = SESSION_ID;
 
   send(`${PROCESS_ROUTE} ${letter({ op: "hello" })}`);
-  send(`${PROCESS_ROUTE} ${letter({ op: "open", id: SESSION_ID, cwd })}`);
+  send(`${HOST_ROUTE} ${letter({ op: "channel.open", address: SESSION_ID, params: { cwd } })}`);
   send(`${route} ${letter({ id: "1", type: "get_state" })}`);
   send(
     `${route} ${letter({
@@ -142,11 +143,11 @@ test("真实 runtime 冒烟：带图片的 prompt 被受理，会话条目保留
     if (run.exitCode !== 0) throw new Error(`子进程退出码 ${run.exitCode}\n${run.stderrText}`);
     expect(run.exitCode).toBe(0);
 
-    const route = sessionRoute(SESSION_ID);
-    const prefixLength = route.length + 1;
+    // 会话应答：帧地址就是频道地址（v3 没有 /sessions/ 前缀）
     const responses = run.stdoutLines
-      .filter((line) => line.startsWith(route + " "))
-      .map((line) => JSON.parse(line.slice(prefixLength)) as Record<string, unknown>)
+      .map((line) => parseFrame(line))
+      .filter((frame) => frame.kind === "data" && frame.address === SESSION_ID)
+      .map((frame) => JSON.parse(frame.payload) as Record<string, unknown>)
       .filter((message) => message.type === "response");
     const byId = new Map(responses.map((response) => [String(response.id), response]));
 

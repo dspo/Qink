@@ -329,9 +329,9 @@ set(HARNESS_BUILD_CLI ON CACHE BOOL "thinking CLI（构建期测试 runner，不
 enable_testing()
 add_subdirectory(src/thinking)
 
-set_source_files_properties(Steer/Theme.qml Steer/ShellStore.qml Steer/SheetRegistry.qml Steer/PiSessionProfile.qml
-    Steer/CodespaceProfile.qml Steer/BrowserUa.qml Steer/BrowserProfile.qml Steer/Omnibox.qml Steer/PixelGrid.qml
-    Steer/thinking/ThinkingPort.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE
+set_source_files_properties(Steer/Theme.qml Steer/ShellStore.qml Steer/SheetRegistry.qml Steer/WebAppProfile.qml
+    Steer/BrowserUa.qml Steer/BrowserProfile.qml
+    Steer/Omnibox.qml Steer/PixelGrid.qml Steer/thinking/ThinkingPort.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE
 )
 
 # NativeFolderPicker 的 macOS 分册是 Obj-C++（NSOpenPanel）：.cpp 以
@@ -379,7 +379,7 @@ set_source_files_properties(
 #     qt_add_qml_module 里做类型注册（QML 面唯一终端类型；Q_PROPERTY 全
 #     原语，无自定义类型暴露），经本库公开头消费；render_test 同理自带它
 #     （QQuickRenderControl 验证路径需要真实 Item）。
-#   * LoginShellEnv 拆独立 OBJECT 库：TerminalSession（本库）与 PiSessionLink、
+#   * LoginShellEnv 拆独立 OBJECT 库：TerminalSession（本库）与 SidecarRuntime、
 #     sidecar_runtime_test 三方共享的 helper——对象库单一编译，Steer 与终端
 #     测试经 steer-terminal PUBLIC 传递拿对象，sidecar 测试直链本对象库而
 #     不拖入 ghostty/Quick。（既有第四份副本：sheet_bridge_base_runner 台架
@@ -476,11 +476,7 @@ qt_add_qml_module(Steer
         # GTK3(dlopen) → xdg-desktop-portal(QtDBus) → QML FolderDialog 降级
         src/backend/NativeFolderPicker.h
         src/backend/NativeFolderPicker.cpp
-        src/backend/PiSessionLink.h
-        src/backend/PiSessionLink.cpp
-        src/backend/PiSessionBridge.h
-        src/backend/PiSessionBridge.cpp
-        # 通用 sidecar 进程监管（sub-app 框架 PR1 任务 2a，抽自 PiSessionLink，
+        # 通用 sidecar 进程监管（sub-app 框架 PR1 任务 2a，最初抽自 Pi 会话链路，
         # docs/subapp-framework.md §5.2）：懒启动/排队/登录环境探针/hello 握手/
         # 分帧/stderr 尾部/宽限杀进程组。普通 QObject 非 QML 暴露，应用 Link 组合它
         src/backend/host/SidecarRuntime.h
@@ -506,9 +502,13 @@ qt_add_qml_module(Steer
         src/backend/plugins/shell/SidecarPlugin.cpp
         # manifest 运行时读侧（sub-app 框架 PR1 任务 2b，docs/subapp-framework.md
         # §5.1）：构造读 qrc manifests.json（configure 期聚合），fail-safe 兜底；
-        # QML 单例（PiSessionLink 同款 create/singletonInstance 纪律），启动后静态
+        # QML 单例（create/singletonInstance 纪律），启动后静态
         src/backend/host/AppRegistry.h
         src/backend/host/AppRegistry.cpp
+        # 宿主状态根（STEER_STATE_ROOT 或 ~/.steer）：Workspaces 与 qink-plugin-shell
+        #（给全部 sidecar 注入 STEER_STATE_DIR）共用一个出处，自由函数
+        src/backend/host/StateRoot.h
+        src/backend/host/StateRoot.cpp
         # settings.json 写者（sub-app 框架 PR2 任务 A，docs/subapp-framework.md
         # §5.5/§10）：补既有 ~/.steer/settings.json 共享契约缺失的写者（读侧
         # pi-harness 装配层已在）。topLevel 提升规则 + schema 校验 + 未知键保留
@@ -516,12 +516,13 @@ qt_add_qml_module(Steer
         # 纪律），schema 经引擎 AppRegistry 单例懒取
         src/backend/host/SettingsStore.h
         src/backend/host/SettingsStore.cpp
-        # sheet 桥公共面基类（任务 2b，§5.3）：dark/title 自两座 archetype 桥上移，
-        # QML_ELEMENT + QML_UNCREATABLE（带原因串，评审 spike A 标准写法）；
-        # PiSessionBridge / CodespaceBridge 继承它，WebChannel 发布面含继承属性
-        src/backend/host/SheetBridgeBase.h
-        src/backend/host/SheetBridgeBase.cpp
-        # 登录 shell 环境解析（PiSessionLink 与集成终端共用的自由函数 helper，
+        # web sheet 的宿主集成面（任务 2b 起为基类，Pi 迁移 qink-plugin-shell 后
+        # 转为可直接创建：WebAppSheet 声明它挂 WebChannel.id "sheet"）：
+        # dark/title/attached/notice；CodespaceBridge 继承它，WebChannel 发布面
+        # 含继承属性与方法
+        src/backend/host/SheetBridge.h
+        src/backend/host/SheetBridge.cpp
+        # 登录 shell 环境解析（SidecarRuntime 与集成终端共用的自由函数 helper，
         # 终端子进程缺 PATH/HOME/locale 修复的共享基座，docs/terminal-architecture.md §4.1/§4.7）
         # ——编译归属 steer-login-shell-env 对象库（经 steer-terminal PUBLIC 传入），
         # 三方共享单一编译，清单不再在此罗列
@@ -647,11 +648,11 @@ qt_add_qml_module(Steer
         # 地址栏 omnibox（1207 issue_1）：Chrome 启发式判定 + Google search /
         # AI Mode（udm=50）拼接纯单例（照 BrowserUa 先例，零 WebEngine 依赖）
         Steer/Omnibox.qml
-        Steer/PiSessionProfile.qml
-        Steer/PiSessionSheet.qml
-        # 代码空间 sheet body 与 profile（本期只读预览）
-        Steer/CodespaceProfile.qml
-        Steer/CodespaceSheet.qml
+        # WebEngine 承载的子应用 sheet 通用 body + 其共用 profile（Pi 迁移
+        # qink-plugin-shell：hosting "web-app" 的 kind 一律 WebAppSheet，差异全在
+        # manifest；off-the-record，与浏览器 sheet 的 BrowserProfile 隔离）
+        Steer/WebAppSheet.qml
+        Steer/WebAppProfile.qml
         # 集成终端 sheet body（PR5）：TerminalItem + handle/lifecycle 接线 +
         # software 后备占位（docs/terminal-architecture.md §7）
         Steer/TerminalSheet.qml
@@ -812,12 +813,13 @@ endif()
 
 set(STEER_PI_APP_STAMP "${CMAKE_CURRENT_BINARY_DIR}/pi-app-build.stamp")
 # 进 dist 的 workspace 源码：pi-app 自身、线上契约（@steer/pi-contracts）、
-# CM6 内核（@steer/editor）、进程内桥（@steer/web-sdk）。字体来自 npm 包资产
-# （随根清单与锁文件），不再有随包的字体目录与令牌 css。
+# CM6 内核（@steer/editor）、频道客户端（@steer/plugin-shell，经 @steer/web-sdk
+# 连通道）。字体来自 npm 包资产（随根清单与锁文件），不再有随包的字体目录与令牌 css。
 file(GLOB_RECURSE STEER_PI_APP_INPUTS CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/pi-app/src/*"
     "${CMAKE_CURRENT_SOURCE_DIR}/contracts/src/*"
     "${CMAKE_CURRENT_SOURCE_DIR}/editor/src/*"
+    "${CMAKE_CURRENT_SOURCE_DIR}/framework/plugin-shell/src/*"
     "${CMAKE_CURRENT_SOURCE_DIR}/framework/web-sdk/src/*"
 )
 list(APPEND STEER_PI_APP_INPUTS
@@ -1093,7 +1095,7 @@ set_target_properties(Steer PROPERTIES
 # terminal/ 也要进 include 路径：qmltyperegistration 生成的注册代码按
 # <Pty.h> 角括号找头文件（与其余 backend 头同等待遇）；hl/ 同理
 # （<TsHighlighter.h>/<AnsiHighlighter.h>）；host/ 同理（任务 2b 起
-# <AppRegistry.h>/<SheetBridgeBase.h> 进 QML 注册面）
+# <AppRegistry.h>/<SheetBridge.h> 进 QML 注册面）
 target_include_directories(Steer PRIVATE src/backend src/backend/terminal src/backend/codespace
     src/backend/mermaid src/backend/host src/backend/plugins/shell Steer/thinking/math Steer/thinking/hl)
 # src/backend/plugins/shell：qmltyperegistrar 生成的 steer_qmltyperegistrations.cpp 按基名
@@ -1190,7 +1192,8 @@ else()
         "@earendil-works/pi-coding-agent pin。")
 endif()
 
-# 开发态后端路径与源码树路径（自检据此定位测试桩；STEER_PI_HARNESS 可覆盖）
+# 源码树路径（自检据此定位测试桩）。sidecar 产物的开发态路径由 manifest 的
+# distDir/binary 接管（SidecarProcess 解析），不再按应用注入编译定义
 # STEER_THINKING_BUSINESS_ENTRY：thinking 业务入口（business/agent.js，构建产物在
 # 源树 business/ 下，gitignore）；运行时可用环境变量 STEER_THINKING_ENTRY 覆盖。
 # 交付态 .qbc 入口切换归 P0c 双态（接线方案 §8.2）。
@@ -1198,7 +1201,6 @@ endif()
 # project VERSION 回退，恒 v 前缀）——About 窗口与
 # TERM_PROGRAM_VERSION 子进程身份注入（§4.7，身份即能力契约；Pty.cpp 消费）共用。
 target_compile_definitions(Steer PRIVATE
-    "STEER_PI_HARNESS_DEV_PATH=\"${CMAKE_CURRENT_SOURCE_DIR}/pi-harness/dist/zu\""
     "STEER_SOURCE_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}\""
     "STEER_THINKING_BUSINESS_ENTRY=\"${CMAKE_CURRENT_SOURCE_DIR}/src/thinking/business/agent.js\""
     # 版本事实源（About 窗口，见上方注入段）
@@ -1458,12 +1460,13 @@ qt_add_executable(shell_plugin_test
     # SidecarPlugin 经引擎 AppRegistry 单例懒取声明（symbols 要链进来；headless 下无引擎，
     # 构造函数不跑、不读 qrc）
     src/backend/host/AppRegistry.cpp
+    src/backend/host/StateRoot.cpp
     src/backend/plugins/shell/SidecarDeclarations.cpp
     src/backend/plugins/shell/SidecarChannel.cpp
     src/backend/plugins/shell/SidecarProcess.cpp
     src/backend/plugins/shell/SidecarPlugin.cpp
 )
-target_include_directories(shell_plugin_test PRIVATE src/backend src/backend/host)
+target_include_directories(shell_plugin_test PRIVATE src/backend src/backend/host src/backend/plugins/shell)
 # STEER_SOURCE_DIR：SidecarProcess 的开发树产物候选（manifest distDir/binary），
 # 相位 2 走 devPath 解析夹具（sidecar_runtime_test 夹具同款纪律）
 target_compile_definitions(shell_plugin_test PRIVATE
@@ -1532,6 +1535,7 @@ add_test(NAME app_registry COMMAND app_registry_test)
 qt_add_executable(settings_store_test
     src/backend/host/settings_store_test.cpp
     src/backend/host/SettingsStore.cpp
+    src/backend/host/StateRoot.cpp
     src/backend/host/AppRegistry.cpp
 )
 target_include_directories(settings_store_test PRIVATE src/backend src/backend/host)
@@ -1553,15 +1557,18 @@ set_target_properties(settings_store_test PROPERTIES
 )
 add_test(NAME settings_store COMMAND settings_store_test)
 
-# ---- sheet_bridge_base_qmltest：SheetBridgeBase 继承 + WebChannel 发布面回归
-#（sub-app 框架 PR1 任务 2b，docs/subapp-framework.md §5.3，评审 r2 附录 A）----
+# ---- sheet_bridge_base_qmltest：sheet 桥（SheetBridge）+ 插件句柄的 WebChannel
+# 发布面回归（sub-app 框架 PR1 任务 2b 起，Pi 迁移 qink-plugin-shell 后 sheet 桥
+# 转为可直接创建的宿主集成面；docs/subapp-framework.md §5.3，评审 r2 附录 A）----
 # Qt Quick Test 自定义入口（ime_guards_runner 同款范式）：桥类型经本目标的
-# qt_add_qml_module（URI SteerHost）静态注册——与主应用同一条 QML_ELEMENT/
-# QML_UNCREATABLE 真实注册路径；断言全在 QML 用例（tests/bridge/tst_SheetBridgeBase.qml）：
-# 子类继承 dark/title 且 NOTIFY 生效/基类名注册但不可创建（原因串）/
-# piSession/codespace 发布面含继承属性与子类自有面（FakeTransport 捕获初始化
-# 应答）。目录纪律同 tests/ime：stock qmltestrunner -input 递归子目录且注不了
-# C++ 类型，本组用例独立在 tests/bridge/（不入 tests/qml/）。
+# qt_add_qml_module（URI SteerHost）静态注册——与主应用同一条 QML_ELEMENT
+# 真实注册路径；断言全在 QML 用例（tests/bridge/tst_SheetBridge.qml：
+# SheetBridge {} 直接创建并挂 WebChannel.id "sheet"、attached/notice/noticed
+# 发布面、子类继承 dark/title 且 NOTIFY 生效、codespace 发布面含继承属性
+# 与子类自有面；tests/bridge/tst_SidecarChannelWebChannel.qml：插件
+# 句柄的发布面）。FakeTransport 捕获初始化应答。目录纪律同 tests/ime：stock
+# qmltestrunner -input 递归子目录且注不了 C++ 类型，本组用例独立在 tests/bridge/
+#（不入 tests/qml/）。
 # 验证：ctest -R sheet_bridge_base_qmltest
 find_package(Qt6 COMPONENTS QuickTest QUIET)
 if(TARGET Qt6::QuickTest)
@@ -1572,13 +1579,9 @@ if(TARGET Qt6::QuickTest)
         URI SteerHost
         VERSION 1.0
         SOURCES
-            src/backend/host/SheetBridgeBase.h
-            src/backend/host/SheetBridgeBase.cpp
-            src/backend/PiSessionBridge.h
-            src/backend/PiSessionBridge.cpp
-            # PiSessionBridge 惰性取链路单例：编译面带上 Link 与其监管底座
-            src/backend/PiSessionLink.h
-            src/backend/PiSessionLink.cpp
+            src/backend/host/SheetBridge.h
+            src/backend/host/SheetBridge.cpp
+            # sidecar 进程监管底座：SidecarProcess（下方插件句柄）组合它
             src/backend/host/SidecarRuntime.h
             src/backend/host/SidecarRuntime.cpp
             src/backend/host/SidecarFraming.h
@@ -1593,10 +1596,25 @@ if(TARGET Qt6::QuickTest)
             src/backend/codespace/ChangelistStore.cpp
             # 假传输（QWebChannelAbstractTransport）：捕获发布面的证据面
             tests/bridge/faketransport.h
+            # qink-plugin-shell 的句柄（Pi 迁移的「网页前端 × sidecar」发布面回归，
+            # tst_SidecarChannelWebChannel.qml）：进程句柄懒取引擎 AppRegistry 单例，
+            # 编译面带上注册表
+            src/backend/host/AppRegistry.h
+            src/backend/host/AppRegistry.cpp
+            src/backend/host/StateRoot.h
+            src/backend/host/StateRoot.cpp
+            src/backend/plugins/shell/SidecarDeclarations.h
+            src/backend/plugins/shell/SidecarDeclarations.cpp
+            src/backend/plugins/shell/SidecarChannel.h
+            src/backend/plugins/shell/SidecarChannel.cpp
+            src/backend/plugins/shell/SidecarProcess.h
+            src/backend/plugins/shell/SidecarProcess.cpp
+            src/backend/plugins/shell/SidecarPlugin.h
+            src/backend/plugins/shell/SidecarPlugin.cpp
     )
-    # qmltyperegistrations 以裸文件名探头包含（<SheetBridgeBase.h> 等）
+    # qmltyperegistrations 以裸文件名探头包含（<SheetBridge.h> 等）
     target_include_directories(sheet_bridge_base_runner PRIVATE
-        src/backend src/backend/host src/backend/codespace tests/bridge)
+        src/backend src/backend/host src/backend/codespace src/backend/plugins/shell tests/bridge)
     target_compile_definitions(sheet_bridge_base_runner PRIVATE
         SHEET_BRIDGE_TEST_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/bridge")
     target_link_libraries(sheet_bridge_base_runner PRIVATE

@@ -1,10 +1,14 @@
 #!/usr/bin/env bun
 // 浏览器边的开发夹具：在普通浏览器的 Vite dev server 下扮演 Qt 宿主——
-// PiSessionLink 的懒启动、hello 握手与版本校验、open、路由信封，加上
+// 频道面的懒启动、hello 握手与版本校验、channel.open、路由信封，加上
 // 「open 之前到达的页面命令先排队」。后端用仓库已有的脚本化测试后端
 // script/scripted-pi-harness.mjs（相对仓库根解析），进程跨 WebSocket
 // 连接保活；页面重载＝新连接再 bind 一遍，open 幂等，脚本化后端会重放
 // 在途一轮的事件行并重发未决界面请求——与「隐藏 sheet 再切回」同流程。
+//
+// 线协议 v3：帧 = 地址 + 空格 + 负载，地址就是频道地址（Pi 的会话 id），没有
+// /sessions/ 前缀；公共频道（Pi 的 default 会话）写法是前导空格 ` {…}`；hello 走
+// /process，channel.open 与 channel.state 通知走 /host。
 //
 // 启动：bun run dev:harness（pi-app 目录），监听 127.0.0.1:5179，
 // 端口可用环境变量 STEER_DEV_HARNESS_PORT 覆盖。
@@ -25,8 +29,10 @@ const PORT = Number(process.env.STEER_DEV_HARNESS_PORT) || 5179;
 const HOSTNAME = "127.0.0.1";
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const HARNESS_SCRIPT = path.join(REPO_ROOT, "script", "scripted-pi-harness.mjs");
-/** 与 contracts/src/frame.ts 的 PROTOCOL_VERSION、后端脚本的值一致（2 = 附着进度通知） */
-const EXPECTED_PROTOCOL_VERSION = 2;
+/** 与 contracts/src/frame.ts 的 PROTOCOL_VERSION、后端脚本的值一致（3 = 频道化：地址即频道地址，频道 op 走 /host） */
+const EXPECTED_PROTOCOL_VERSION = 3;
+const PROCESS_ROUTE = "/process";
+const HOST_ROUTE = "/host";
 
 // ── 后端状态（跨连接保活）───────────────────────────────────────────
 
@@ -54,10 +60,15 @@ function sendPage(payload) {
   sendTo(bound, payload);
 }
 
-/** 宿主的 writeRouted：一行「路由 + 空格 + JSON」写进后端 stdin */
+/** 宿主的写出口：一帧「地址 + 空格 + JSON」写进后端 stdin */
 function writeProc(frame) {
   if (!proc || !proc.stdin.writable) return;
   proc.stdin.write(frame.endsWith("\n") ? frame : `${frame}\n`);
+}
+
+/** 向一个频道地址写一条页面信纸；地址为空即公共频道（前导空格，Pi 的 default 会话） */
+function writeChannel(address, line) {
+  writeProc(`${address} ${line}`);
 }
 
 /** 懒启动：只在需要时拉起，透传 STEER_SCRIPT_* 环境变量，日志走本进程 stderr */
@@ -114,14 +125,14 @@ function killBackend() {
   proc.kill("SIGKILL");
 }
 
-/** {"op":"bind"}：绑定会话——写 hello，等应答后写 open（都幂等，重载即重走一遍） */
+/** {"op":"bind"}：绑定会话——写 hello，等应答后写 channel.open（都幂等，重载即重走一遍） */
 function bind(ws, sessionId, cwd) {
   bound = ws;
   wantBind = { sessionId, cwd };
   openRequested = false;
   ready = false;
   spawnBackend();
-  if (proc) writeProc('/process {"op":"hello"}');
+  if (proc) writeProc(`${PROCESS_ROUTE} ${JSON.stringify({ op: "hello" })}`);
 }
 
 /** {"op":"reset"}：关停后端、清空状态（换一个干净的后端；下次 bind/命令再拉起） */
@@ -134,10 +145,10 @@ function resetBackend() {
   killBackend();
 }
 
-/** {"op":"send"}：就绪则写成 /sessions/<id> 路由帧；未就绪先排队（宿主如此）；
- * 进程不在则懒启动（宿主的 ensureProcess：下一条命令把进程拉起来） */
+/** {"op":"send"}：就绪则按绑定的频道地址写成数据帧（地址就是会话 id）；未就绪先排队
+ * （宿主如此）；进程不在则懒启动（宿主的 ensureProcess：下一条命令把进程拉起来） */
 function pageSend(ws, line) {
-  if (!ws.data.sessionId) {
+  if (!ws.data.sessionId && ws.data.sessionId !== "") {
     log("未 bind 就 send，丢弃");
     return;
   }
@@ -146,22 +157,22 @@ function pageSend(ws, line) {
     wantBind = { sessionId: ws.data.sessionId, cwd: ws.data.cwd ?? "/tmp" };
     openRequested = false;
     spawnBackend();
-    if (proc) writeProc('/process {"op":"hello"}');
+    if (proc) writeProc(`${PROCESS_ROUTE} ${JSON.stringify({ op: "hello" })}`);
   }
-  if (ready) writeProc(`/sessions/${ws.data.sessionId} ${line}`);
+  if (ready) writeChannel(ws.data.sessionId, line);
   else {
     log("open 未就绪，排队一条页面命令");
     outQueue.push(line);
   }
 }
 
-/** 后端 stdout 的一行：按第一个空格切「路由 + 信纸」（与 contracts 的分帧一致） */
+/** 后端 stdout 的一行：按第一个空格切「地址 + 信纸」（与 contracts 的 parseFrame 一致；无空格整帧地址为 ""） */
 function handleBackendLine(line) {
   const spaceIndex = line.indexOf(" ");
-  const route = spaceIndex === -1 ? line : line.slice(0, spaceIndex);
-  const letter = spaceIndex === -1 ? "" : line.slice(spaceIndex + 1);
+  const address = spaceIndex === -1 ? "" : line.slice(0, spaceIndex);
+  const letter = spaceIndex === -1 ? line : line.slice(spaceIndex + 1);
 
-  if (route === "/process") {
+  if (address === PROCESS_ROUTE) {
     let message;
     try {
       message = JSON.parse(letter);
@@ -180,45 +191,56 @@ function handleBackendLine(line) {
       }
       if (wantBind && !openRequested) {
         openRequested = true;
-        writeProc(`/process ${JSON.stringify({ op: "open", id: wantBind.sessionId, cwd: wantBind.cwd })}`);
+        // 频道 op 走 /host：地址就是会话 id，cwd 归应用参数
+        writeProc(`${HOST_ROUTE} ${JSON.stringify({ op: "channel.open", address: wantBind.sessionId, params: { cwd: wantBind.cwd } })}`);
       }
       return;
     }
-    // 附着进度（协议 §4.2）：转发给页面（op:"bootProgress"），页面画加载播报；
-    // 唤醒重附着的进度照发——转录已就绪的页面无处渲染它，自然静默
-    if (message.op === "progress") {
-      const { op: _op, id: _id, ...state } = message;
-      sendPage({ op: "bootProgress", state });
+    return; // 其余控制行由服务端消费
+  }
+
+  if (address === HOST_ROUTE) {
+    let message;
+    try {
+      message = JSON.parse(letter);
+    } catch {
+      log("宿主行不是 JSON：", letter.slice(0, 120));
       return;
     }
-    if (message.op === "open") {
+    // 装载各阶段（协议 §4.2）：channel.state state "loading" 的 data.boot 转发给页面
+    // （op:"bootProgress"），页面画加载播报；唤醒重附着的进度照发——转录已就绪的
+    // 页面无处渲染它，自然静默。运行态（data.live）的页面消费面随 pi-app 的 v3 改造
+    // 接上，dev 夹具先不转发
+    if (message.op === "channel.state") {
+      // 只认 loading 活态（与真桥 host.ts 同口径：运行态随行的保留 boot 不是新阶段）
+      if (message.state === "loading" && message.data?.boot) sendPage({ op: "bootProgress", state: message.data.boot });
+      return;
+    }
+    if (message.op === "channel.open") {
       if (message.ok === true) {
         ready = true;
         const queued = outQueue;
         outQueue = [];
         // ready 同时是「会话就绪」：页面据此放行排队信纸。**不等于清播报**：
-        // 宿主的 bootState 保留现值（PiSessionLink：open 成功不清），dev 照此
-        // 保留，「事实跨重连保留」的横幅行为才在 dev 里看得到
+        // 宿主的 bootState 保留现值（open 成功不清），dev 照此保留，「事实跨重连
+        // 保留」的横幅行为才在 dev 里看得到
         sendPage({ op: "ready" });
-        for (const pending of queued) writeProc(`/sessions/${wantBind.sessionId} ${pending}`);
+        for (const pending of queued) writeChannel(wantBind.sessionId, pending);
       } else {
-        // open 失败（控制应答归宿主，不投信纸）：经 openFailed 转告页面；
+        // open 失败（宿主路由的应答归宿主，不投信纸）：经 openFailed 转告页面；
         // 重试就是重发命令——重新 bind 会再走一遍 hello/open
         sendPage({ op: "openFailed", reason: String(message.error ?? "open 失败") });
       }
       return;
     }
-    return; // close / unknown op 由服务端消费
+    return; // channel.close / channel.state 运行态由服务端消费
   }
 
-  if (route.startsWith("/sessions/")) {
-    const id = route.slice("/sessions/".length);
-    // 信纸原样交给页面（页面不该看见路由信封）；只投当前绑定中的会话
-    if (wantBind && id === wantBind.sessionId) sendPage({ op: "line", line: letter });
-    else log(`忽略未绑定会话 ${id} 的信纸`);
-    return;
-  }
-  log("未知路由：", route);
+  // 数据面：地址就是会话 id（空地址 = 公共频道 → default 会话）；信纸原样交给页面
+  // （页面不该看见路由信封）；只投当前绑定中的会话
+  const id = address.length > 0 ? address : "default";
+  if (wantBind && id === wantBind.sessionId) sendPage({ op: "line", line: letter });
+  else log(`忽略未绑定会话 ${id} 的信纸`);
 }
 
 // ── WebSocket 服务 ─────────────────────────────────────────────────
@@ -241,11 +263,12 @@ const server = Bun.serve({
       }
       switch (message?.op) {
         case "bind": {
+          // sessionId 允许空串（公共频道 → default 会话）：?? 只补 undefined/null
           const sessionId = String(message.sessionId ?? "dev-session");
           const cwd = String(message.cwd ?? "/tmp");
           ws.data.sessionId = sessionId;
           ws.data.cwd = cwd;
-          log(`bind：session ${sessionId}，cwd ${cwd}`);
+          log(`bind：address ${sessionId || "(公共频道)"}，cwd ${cwd}`);
           bind(ws, sessionId, cwd);
           return;
         }

@@ -66,7 +66,7 @@ class ThinkingLink : public QObject {
     QML_SINGLETON
 
 public:
-    // QML 单例入口（PiSessionLink 同款惯例：C++ 侧用同一实例须向引擎要，
+    // QML 单例入口（QML 单例通例：C++ 侧用同一实例须向引擎要，
     // 不要自行 new——否则两份 Engine、两套 worker 线程）。
     static QObject *create(QQmlEngine *qmlEngine, QJSEngine *jsEngine);
 

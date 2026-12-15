@@ -199,8 +199,8 @@ export function Markdown(props: MarkdownProps) {
     (event: ReactMouseEvent<HTMLDivElement>) => {
       const anchor = event.target instanceof Element ? event.target.closest("a") : null;
       if (!anchor) return;
-      // 链接一律不交给页面自身：页面跑在 hash 路由上，锚点导航会把路由冲掉；
-      // 外链的去向由宿主定
+      // 链接一律不交给页面自身：页内锚点自己滚（页面没有路由可冲，但转录里
+      // 的 # 引用也不该改地址），其余去向由宿主定（外链白名单在宿主终审）
       event.preventDefault();
       const url = anchor.getAttribute("href") ?? "";
       if (url.startsWith("#")) {

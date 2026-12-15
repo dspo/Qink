@@ -31,9 +31,9 @@ class AppRegistry;
 // set 从空对象重建；声明字段现值类型/值域不合也回落 default（与 pi-harness
 // 忽略坏字段同一解释口径）。
 //
-// QML 单例纪律与 AppRegistry/PiSessionLink 同款：带默认构造时引擎不经
+// QML 单例纪律与 AppRegistry 同款：带默认构造时引擎不经
 // create() 直接实例化，C++ 侧取同一实例须向引擎要（QQmlEngine::singletonInstance），
-// 不得自行 new。schema 经引擎 AppRegistry 单例懒取（PiSessionBridge::ensureLink
+// 不得自行 new。schema 经引擎 AppRegistry 单例懒取（SidecarPlugin::declarations
 // 同款纪律），不自行 new 第二份注册表。
 class SettingsStore : public QObject {
     Q_OBJECT
@@ -46,8 +46,8 @@ public:
     // 不要自行 new——否则会出现两份写者（AppRegistry 同款纪律）。
     static QObject *create(QQmlEngine *qmlEngine, QJSEngine *jsEngine);
 
-    // 生产形态：状态根 STEER_STATE_ROOT 或 ~/.steer（与 Workspaces/PiSessionLink
-    // stateRoot 同源）；schema 懒取自引擎 AppRegistry 单例
+    // 生产形态：状态根 STEER_STATE_ROOT 或 ~/.steer（与 Workspaces / SidecarProcess 的
+    // STEER_STATE_DIR 注入同源）；schema 懒取自引擎 AppRegistry 单例
     explicit SettingsStore(QObject *parent = nullptr);
 
     // headless 直驱形态（settings_store_test）：显式 schema + 状态根，不依赖

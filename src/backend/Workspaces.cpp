@@ -1,5 +1,7 @@
 #include "Workspaces.h"
 
+#include "host/StateRoot.h"
+
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -8,24 +10,12 @@
 #include <QJsonObject>
 #include <QRandomGenerator>
 #include <QSaveFile>
-#include <QStandardPaths>
 #include <QDateTime>
 #include <QThreadPool>
 
 #include <optional>
 
 namespace {
-
-QString stateRoot()
-{
-    // 工作区状态根：与 Zu 一致，缺省 ~/.steer
-    QString root = qEnvironmentVariable("STEER_STATE_ROOT");
-    if (root.isEmpty()) {
-        root = QDir(QStandardPaths::writableLocation(QStandardPaths::HomeLocation))
-                   .filePath(".steer");
-    }
-    return root;
-}
 
 QJsonObject readJson(const QString &path)
 {
@@ -281,7 +271,7 @@ void runAsync(Workspaces *target, Compute compute, Deliver deliver)
 
 Workspaces::Workspaces(QObject *parent)
     : QObject(parent)
-    , m_root(stateRoot())
+    , m_root(steer::host::stateRoot())
 {
     const QString root = m_root;
     runAsync(this,
@@ -552,4 +542,14 @@ QVariantMap Workspaces::loadContainerLayout(const QString &containerId)
     if (obj.isEmpty() || obj.value("v").toInt() != 1)
         return {};
     return obj.toVariantMap();
+}
+
+QString Workspaces::expandPath(const QString &path) const
+{
+    const QString home = QDir::homePath();
+    if (path == QLatin1String("~"))
+        return home;
+    if (path.startsWith(QLatin1String("~/")))
+        return home + path.mid(1);
+    return path;
 }

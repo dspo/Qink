@@ -10,6 +10,7 @@ import { runDispatch } from "./headless";
 import { runLaunch } from "./launch";
 import { AGENT_KEYS } from "./picker";
 import { runModels } from "./models";
+import { enterRunCwd } from "../pi-env";
 import { runRunProtocol } from "../run";
 import { runSend } from "./send";
 import { PI_SDK_VERSION } from "../version";
@@ -106,6 +107,9 @@ export function unknownSubcommandMessage(input: string): string {
 /**
  * 分发入口：argv[0] 是子命令（缺省 = run）。返回进程退出码（run 模式的
  * Promise 不 resolve，由 shutdown 的 process.exit 收尾）。
+ *
+ * run（含裸 zu）先进家目录再起协议：default 会话的 cwd 是进程工作目录，旧宿主
+ * 把 sidecar 的工作目录设成家目录，现在归它自己设（pi-env.ts 的 enterRunCwd）。
  */
 export async function routeZuArgv(argv: string[]): Promise<number> {
   const head = argv[0];
@@ -114,11 +118,14 @@ export async function routeZuArgv(argv: string[]): Promise<number> {
     if (process.stdin.isTTY) {
       process.stderr.write("已进入 run 协议模式；交互启动用 zu launch，子命令见 zu -h\n");
     }
+    enterRunCwd();
     return runRunProtocol([]);
   }
   const rest = argv.slice(1);
   switch (head) {
     case "run":
+      // 参数不合法时 runRunProtocol 自己拒（exit 2）——那条路不动工作目录
+      if (rest.length === 0) enterRunCwd();
       return runRunProtocol(rest);
     case "launch":
       return runLaunch(rest);

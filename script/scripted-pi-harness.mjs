@@ -5,17 +5,25 @@
 // 指向它。pi-app 的设计样板页另有一种用法：在浏览器里 import 本文件、用
 // createHarness 在页面进程内起同一份后端（不落 stdin/stdout）。
 //
-// 与真实实现（pi-harness/src/mux.ts、runtime.ts、subagent-mirror.ts）的行为对照：
-//   - 一行一帧：「路由 + 空格 + JSON」，UTF-8；stdout 只有协议，日志走 stderr；
-//   - 控制面 /process：hello / open / close / status。open 幂等：先按序重放在途一轮的
-//     事件行（agent_start 起记、agent_settled 止清空，8 MiB 上限，对照
-//     runtime.ts 的 recordTurnLine/turnReplayLines），再重发未决界面请求，
-//     最后应答 open；
-//   - 会话路由 /sessions/<id>：只服务 open 过的会话，未 open 的回 Pi 形状的
-//     失败应答（与 mux.replySessionFailure 同形）；无路由的行落到 default 会话；
-//   - `subsession:<captainId>/<runId>` 是**只读镜像地址**（subagent-mirror.ts，
-//     决策记录 Q46）：镜像在复用器表里独立占一项，open 不带 progress、close 立即
-//     释放且不碰 captain，status/activity 从名册记录现算，写面统一回
+// 与真实实现（pi-harness/src/mux.ts、runtime.ts、subagent-mirror.ts）的行为对照（线协议
+// v3，docs/pi-harness-protocol.md）：
+//   - 一行一帧：「地址 + 空格 + JSON」，UTF-8；地址就是频道地址（Pi 的会话 id），没有
+//     /sessions/ 前缀，无空格整帧是公共频道（地址 ""，落 default 会话）；stdout 只有
+//     协议，日志走 stderr；
+//   - 控制路由 /process：只剩 hello；
+//   - 宿主路由 /host：channel.open / channel.close 的应答与 channel.state 状态通知
+//     （装载各阶段 state:"loading" + data.boot；运行态 state 为 foldSessionState 的折叠
+//     + lastActiveAt + data.live，装载载荷随行保留——照 mux.ts 的 lastBoot，页面重载
+//     后订阅即读得到；取代旧 progress / activity；status 已删）。open 幂等：
+//     先按序重放在途一轮的事件行（agent_start 起记、agent_settled 止清空，8 MiB 上限，
+//     对照 runtime.ts 的 recordTurnLine/turnReplayLines），再重发未决界面请求，
+//     最后应答 channel.open；每次成功的 open 按地址计数并记 stderr（[mux] open <地址>
+//     #<n>，与 [mux] close 同家族），宿主自检据此断言「切回重载后频道又收一次 open」；
+//   - 频道 <id>：只服务 open 过的会话，未 open 的回 Pi 形状的
+//     失败应答（与 mux.replySessionFailure 同形）；
+//   - `<captainId>/<runId>` 是**只读镜像地址**（subagent-mirror.ts，
+//     决策记录 Q46）：镜像在复用器表里独立占一项，open 不带 loading、close 立即
+//     释放且不碰 captain，channel.state 从名册记录现算，写面统一回
 //     "read-only subagent session"（见下方「只读镜像通道」一节）；
 //   - prompt 在受理时就应答（带 disposition），流式内容走事件；
 //   - 事件用 Pi 的线上形式（toJsonEvent 之后）：message_update 只带 usage 与
@@ -46,7 +54,8 @@
 //     `settle()`，这里没有 runner。可观测语义两边同构（已 started 的行受理后应答
 //     仍是 running、能力位当场收回、queued 行同步落定），只是终态写入的时机不同。
 //   - 镜像没有子会话对象：不发 Pi 事件行（幂等 open 无东西可重放），页面转录靠
-//     get_entries 快照；get_state 不返 sessionFile（本后端不落盘）。
+//     get_entries 快照；get_state 不返 sessionFile（本后端不落盘），但与真后端同样
+//     恒带 readOnly: true。
 //
 // 剧本按 prompt 的 message 前缀选择，文本完全确定（不含随机）：
 //   默认 / text:     纯文本一轮（标题、列表、表格、围栏代码块、行内代码）
@@ -148,14 +157,14 @@ function historyEnabled() {
   return scriptEnv().STEER_SCRIPT_HISTORY === "1";
 }
 
-/** 协议版本：与 contracts/src/frame.ts 的 PROTOCOL_VERSION 一致（2 = 附着进度通知） */
-const PROTOCOL_VERSION = 2;
+/** 协议版本：与 contracts/src/frame.ts 的 PROTOCOL_VERSION 一致（3 = 频道化：地址即频道地址，频道 op 走 /host） */
+const PROTOCOL_VERSION = 3;
 
 /** 在途一轮事件行缓存的上限（与 pi-harness/src/runtime.ts 一致），超限放弃重放 */
 const MAX_TURN_BUFFER_BYTES = 8 * 1024 * 1024;
 
 const PROCESS_ROUTE = "/process";
-const SESSION_ROUTE_PREFIX = "/sessions/";
+const HOST_ROUTE = "/host";
 const DEFAULT_SESSION_ID = "default";
 
 /**
@@ -1534,9 +1543,20 @@ class ScriptedSession {
   constructor(id, cwd, emitLine) {
     this.id = id;
     this.cwd = cwd;
-    this.route = SESSION_ROUTE_PREFIX + id;
+    // 出站地址：v3 起就是会话 id 本身（没有 /sessions/ 前缀）
+    this.address = id;
     // 出站口：绑定会话 id 的输出口（真实 mux 靠输出口身份归属，这里同构）
     this.emitLine = emitLine;
+    // 容器行活态（对照 mux 的 pushActivity / tickActivity）：每次出站刷新 lastActiveAt，
+    // 心跳拍快照、与上次推的等值不重发；lastTurnFailed 以最后一条助手 message_end 的
+    // stopReason === "error" 为准，agent_start 清位（与真实 mux 同规则）
+    this.lastActiveAt = Date.now();
+    this.lastTurnFailed = false;
+    this.lastActivity = null;
+    this.activityTimer = setInterval(() => this.pushActivity(), activityHeartbeatMs());
+    /** 最近一次附着的装载载荷（channel.state 的 data.boot）：跨休眠保留（照 mux 的 lastBoot），
+     * 活态报告随行带上——页面重载后 onBootFacts 订阅即读现值，热重开的装载块画得出上一轮装载 */
+    this.lastBoot = undefined;
     this.entries = [];
     this.leafId = null;
     this.entrySeq = 0;
@@ -2055,10 +2075,11 @@ class ScriptedSession {
     return { ok: false, error: `未知的 mcps 名字 "${name}"` };
   }
 
-  /** 出站一行（信纸的原始 JSON 行；信封由 emitLine 统一拼） */
+  /** 出站一行（信纸的原始 JSON 行；信封由 emitLine 统一拼）。出站即活动（照 mux 的 out） */
   out(line) {
     if (this.closed) return;
-    this.emitLine(this.route, line);
+    this.lastActiveAt = Date.now();
+    this.emitLine(this.address, line);
   }
 
   /** 出站一个对象形式的信纸 */
@@ -2074,7 +2095,71 @@ class ScriptedSession {
   outEvent(event) {
     const line = JSON.stringify(event);
     this.recordTurnLine(line, event.type);
+    // lastTurnFailed 的裁决点（照 mux）：agent_start 清位，助手 message_end 定位
+    if (event.type === "agent_start") this.lastTurnFailed = false;
+    if (event.type === "message_end" && event.message?.role === "assistant") {
+      this.lastTurnFailed = event.message.stopReason === "error";
+    }
     this.out(line);
+  }
+
+  /**
+   * 容器行活态快照（照 SessionRuntime.liveState()）：running 只折叠**物理在跑**的分量
+   * （turn / 后台 bash / 在飞子代理），不含等人（界面请求、停车提问）——那两个走
+   * state "waiting"（foldSessionState：error > waiting > running > ready）
+   */
+  liveState() {
+    const running = this.streaming;
+    const bashRunning = [...this.bgTasks.values()].some((live) => live.record.status === "running");
+    const subagentRunning = this.subagentRuns.some(
+      (run) => (run.status === "queued" || run.status === "running") && run.settledAt === undefined,
+    );
+    return {
+      running: running || bashRunning || subagentRunning,
+      turnRunning: running,
+      bashRunning,
+      compacting: false,
+      pendingUICount: this.pendingUI.size,
+      pendingAskCount: this.asks.size,
+      subagentRunning,
+      lastTurnFailed: this.lastTurnFailed,
+      lastActiveAt: this.lastActiveAt,
+    };
+  }
+
+  /**
+   * 快照变化才发（等值不重发），channel.state 走 /host、按本会话的地址投；summary 给宿主的
+   * 终止询问对话框。装载载荷随行（照 mux 的 pushActivity：data = { boot?, live }）——
+   * lastBoot 跨休眠保留，宿主的 stateData 整份替换，不随行就等于把保留值丢了
+   */
+  pushActivity(state = this.liveState()) {
+    if (this.lastActivity && sameLiveState(this.lastActivity, state)) return;
+    this.lastActivity = state;
+    const folded = foldSessionState(state);
+    this.emitLine(HOST_ROUTE, JSON.stringify({
+      op: "channel.state",
+      address: this.id,
+      state: folded,
+      ...(state.running ? { summary: "脚本化一轮在跑" } : {}),
+      lastActiveAt: state.lastActiveAt,
+      data: { ...(this.lastBoot !== undefined ? { boot: this.lastBoot } : {}), live: state },
+    }));
+  }
+
+  /** runtime 释放后的收口快照（照 mux 的 finalActivity）：物理活动全灭，失败与最后活动保留 */
+  finalActivity(snapshot = this.liveState()) {
+    const base = snapshot ?? this.lastActivity;
+    return {
+      running: false,
+      turnRunning: false,
+      bashRunning: false,
+      compacting: false,
+      pendingUICount: 0,
+      pendingAskCount: 0,
+      subagentRunning: false,
+      lastTurnFailed: base?.lastTurnFailed ?? false,
+      lastActiveAt: base?.lastActiveAt ?? this.lastActiveAt,
+    };
   }
 
   /** 在途一轮已发出的事件行（按序、原样）。一轮不在跑或超限放弃缓存时为空 */
@@ -2245,7 +2330,12 @@ class ScriptedSession {
 
   /** 会话释放：未决的界面请求与停车提问按取消结算，run 的步骤检查 closed 后自停 */
   dispose() {
+    // 释放前取一次活态快照（照 mux 的 disposeRuntime）：收口快照的失败红点与最后活动
+    // 时刻以它为底，不受下面清空的影响
+    const snapshot = this.liveState();
     this.closed = true;
+    // 活态心跳停掉（收口快照在最后补发）
+    clearInterval(this.activityTimer);
     // 后台任务的滴答停掉（照真后端的进程退出全杀；这里不落条目——会话已关）
     for (const live of this.bgTasks.values()) {
       if (live.timer) clearTimeout(live.timer);
@@ -2260,6 +2350,8 @@ class ScriptedSession {
     this.pendingUI.clear();
     for (const ask of this.asks.values()) ask.resolve({ action: "cancel" });
     this.asks.clear();
+    // 收口快照（照 mux 的 disposeRuntime）：物理活动全灭，失败与最后活动保留
+    this.pushActivity(this.finalActivity(snapshot));
   }
 
   // ── 后台 bash 任务（background_bash / task_output / task_stop 与 _zu/tasks/*）──
@@ -4014,6 +4106,9 @@ async function handleCommand(session, command, commandId, type) {
             steeringMode: session.steeringMode,
             followUpMode: session.followUpMode,
             sessionId: session.id,
+            // 会话工作目录：真实 harness 的 get_state 补了 cwd（contracts ZuSessionState），
+            // 页面从快照读 cwd；夹具同形
+            cwd: session.cwd,
             ...(session.titleState ? { sessionName: session.titleState.title } : {}),
             autoCompactionEnabled: true,
             messageCount: session.messageCount,
@@ -4368,10 +4463,10 @@ async function handleCommand(session, command, commandId, type) {
   }
 }
 
-// ── 只读镜像通道（subsession: 地址）─────────────────────────────
+// ── 只读镜像通道（<captainId>/<runId> 地址）────────────────────────
 // 形状逐条照 `pi-harness/src/subagent-mirror.ts` 的真实应答（真后端与假后端同构
-// 是本仓库自检面的纪律）：地址判别、写面拒绝文案、open/close/status/activity
-// 四行与 get_state/get_entries 的载荷字段。两处刻意的简化（都是假后端本来就有的
+// 是本仓库自检面的纪律）：地址判别、写面拒绝文案、open/close/channel.state
+// 三行与 get_state/get_entries 的载荷字段。两处刻意的简化（都是假后端本来就有的
 // 口径，见文件头「与真实 runtime 的已知差异」）：
 //   - 数据源只有一源：真后端三源裁决（live 子会话 / 落定读转录文件 / 不可证显式
 //     失败），这里只从 captain 会话的内存名册（subagentRuns）读——没有 captain 或
@@ -4379,29 +4474,25 @@ async function handleCommand(session, command, commandId, type) {
 //   - 没有子会话对象，所以镜像**不发 Pi 事件行**（在途缓存恒空、幂等 open 无
 //     东西可重放），页面转录靠 get_entries 快照；活态仍从名册记录现算。
 
-/** 镜像地址的前缀（宿主侧的 kind 名，同 subagent-mirror.ts 的 SUBSESSION_ADDRESS_PREFIX） */
-export const SUBSESSION_ADDRESS_PREFIX = "subsession:";
-
 /** 写面拒绝的统一文案：逐字照 subagent-mirror.ts 的 SUBAGENT_MIRROR_READ_ONLY_ERROR */
 export const SUBAGENT_MIRROR_READ_ONLY_ERROR = "read-only subagent session";
 
-/** 镜像活态的心跳间隔：真 mux 每 1s tickActivity，这里跟 STEER_SCRIPT_DELAY_MS 缩放（只改节奏，不改语义） */
-function mirrorHeartbeatMs() {
-  return Math.max(scriptDelayMs() * 10, 50);
+/** 镜像地址的拼法（测试与自检用）：<captainId>/<runId> */
+export function mirrorAddress(captainId, runId) {
+  return `${captainId}/${runId}`;
 }
 
 /**
- * 解析 `subsession:<captainId>/<runId>`（逐条照 parseSubagentMirrorAddress）：
- * 不是这个形状返回 undefined。段内不许再出现 ':' 或 '/'，也不许含空格（信封按
- * 第一个空格切路由），也不认 '.'/'..'（地址闸与物理路径闸是两道独立的闸）。
+ * 解析镜像地址 `<captainId>/<runId>`（逐条照 parseSubagentMirrorAddress）：不是这个
+ * 形状返回 undefined。段内不许再出现 ':' 或 '/'，也不许含空格（信封按第一个空格
+ * 切地址），也不认 '.'/'..'（地址闸与物理路径闸是两道独立的闸）。
  */
-export function parseSubsessionAddress(id) {
-  if (typeof id !== "string" || !id.startsWith(SUBSESSION_ADDRESS_PREFIX)) return undefined;
-  const rest = id.slice(SUBSESSION_ADDRESS_PREFIX.length);
-  const slash = rest.indexOf("/");
-  if (slash <= 0 || slash === rest.length - 1) return undefined;
-  const captainId = rest.slice(0, slash);
-  const runId = rest.slice(slash + 1);
+export function parseSubsessionAddress(address) {
+  if (typeof address !== "string") return undefined;
+  const slash = address.indexOf("/");
+  if (slash <= 0 || slash === address.length - 1) return undefined;
+  const captainId = address.slice(0, slash);
+  const runId = address.slice(slash + 1);
   for (const part of [captainId, runId]) {
     if (part.includes(":") || part.includes("/") || part.includes(" ")) return undefined;
     if (part === "." || part === "..") return undefined;
@@ -4409,8 +4500,16 @@ export function parseSubsessionAddress(id) {
   return { captainId, runId };
 }
 
-/** 活态快照等值比较（对照 mux 的 sameLiveState：等值不重发） */
-function sameMirrorState(a, b) {
+/** 镜像地址的判别：含 '/' 即按镜像地址解析（真实 mux 的判别同形：普通会话 id 是 uuid，不含 '/'） */
+function isMirrorAddress(address) {
+  return typeof address === "string" && address.includes("/");
+}
+
+/**
+ * 活态快照等值比较（对照 mux 的 sameLiveState）：等值不重发。lastErrorMessage 不在
+ * 比较面（随 lastTurnFailed 一起变）
+ */
+function sameLiveState(a, b) {
   return (
     a.running === b.running &&
     a.turnRunning === b.turnRunning &&
@@ -4422,6 +4521,22 @@ function sameMirrorState(a, b) {
     a.lastTurnFailed === b.lastTurnFailed &&
     a.lastActiveAt === b.lastActiveAt
   );
+}
+
+/** 展示态折叠（照 contracts 的 foldSessionState：error > waiting > running > ready） */
+function foldSessionState(state) {
+  if (state.lastTurnFailed) return "error";
+  if (state.pendingUICount > 0 || state.pendingAskCount > 0) return "waiting";
+  if (state.running) return "running";
+  return "ready";
+}
+
+/**
+ * 活态心跳间隔：真 mux 每 1s tickActivity 一次，这里跟 STEER_SCRIPT_DELAY_MS 缩放
+ * （只改节奏，不改语义）
+ */
+function activityHeartbeatMs() {
+  return Math.max(scriptDelayMs() * 10, 50);
 }
 
 /**
@@ -4462,7 +4577,8 @@ class ScriptedMirror {
     this.captainId = captainId;
     this.runId = runId;
     this.sessions = sessions;
-    this.route = SESSION_ROUTE_PREFIX + id;
+    // 出站地址：v3 起就是镜像地址本身（没有 /sessions/ 前缀）
+    this.address = id;
     this.emitLine = emitLine;
     /** 附着时刻：记录给不出时刻时的稳定兑底（拿 now 兑会让 activity 每秒漂） */
     this.attachedAt = Date.now();
@@ -4472,7 +4588,7 @@ class ScriptedMirror {
     this.faceOrThrow();
     // 活态心跳（对照 mux 的 tickActivity → liveState）：镜像不自己拉定时器也能
     // 被宿主的 close 结算，这里需要它把名册的在飞→落定沿推给页面
-    this.timer = setInterval(() => this.pushActivity(), mirrorHeartbeatMs());
+    this.timer = setInterval(() => this.pushActivity(), activityHeartbeatMs());
   }
 
   /** 名册里这条 run（只查已活着的 captain，绝不拉起它） */
@@ -4510,21 +4626,6 @@ class ScriptedMirror {
     };
   }
 
-  /** 终止谓词（照 SubagentMirror.status()）：在飞即 running，其余分量恒为否 */
-  status() {
-    const { running, queued } = this.activity();
-    return {
-      running,
-      turnRunning: running,
-      bashRunning: false,
-      compacting: false,
-      pendingUICount: 0,
-      pendingAskCount: 0,
-      subagentRunning: false,
-      ...(running ? { summary: queued ? "子代理排队中" : "子代理运行中" } : {}),
-    };
-  }
-
   /** 容器行活态（照 SubagentMirror.liveState()）：lastTurnFailed 即 run 失败 */
   liveState() {
     const { running, failed, lastActiveAt } = this.activity();
@@ -4541,24 +4642,33 @@ class ScriptedMirror {
     };
   }
 
-  /** 快照变化才发（等值不重发），信封走 /process、按镜像自己的地址投 */
+  /**
+   * 快照变化才发（等值不重发）：channel.state 走 /host、按镜像自己的地址投，
+   * summary 照 SubagentMirror.status() 的人话（在飞才有）
+   */
   pushActivity(state = this.liveState()) {
     if (this.disposed) return;
-    if (this.lastActivity && sameMirrorState(this.lastActivity, state)) return;
+    if (this.lastActivity && sameLiveState(this.lastActivity, state)) return;
     this.lastActivity = state;
-    // state 折叠照 contracts 的 foldSessionState（error > waiting > running > ready）
-    const folded = state.lastTurnFailed ? "error"
-      : (state.pendingUICount > 0 || state.pendingAskCount > 0) ? "waiting"
-      : state.running ? "running" : "ready";
-    this.emitLine(PROCESS_ROUTE, JSON.stringify({ op: "activity", id: this.id, ...state, state: folded }));
+    const { queued } = this.activity();
+    const summary = state.running ? (queued ? "子代理排队中" : "子代理运行中") : undefined;
+    this.emitLine(HOST_ROUTE, JSON.stringify({
+      op: "channel.state",
+      address: this.id,
+      state: foldSessionState(state),
+      ...(summary !== undefined ? { summary } : {}),
+      lastActiveAt: state.lastActiveAt,
+      data: { live: state },
+    }));
   }
 
   /** 释放 = 摸心跳 + 推一份收口活态（物理活动全灭，失败与最后活动保留） */
   dispose() {
     if (this.disposed) return;
-    this.disposed = true;
     clearInterval(this.timer);
     const base = this.lastActivity ?? this.liveState();
+    // 收口快照先发（pushActivity 在 disposed 后早退），再置 disposed——与真 mux 的
+    // disposeRuntime 同序：收口 channel.state 先于 close 应答
     this.pushActivity({
       running: false,
       turnRunning: false,
@@ -4570,19 +4680,21 @@ class ScriptedMirror {
       lastTurnFailed: base.lastTurnFailed ?? false,
       lastActiveAt: base.lastActiveAt ?? this.attachedAt,
     });
+    this.disposed = true;
   }
 
-  /** 镜像的 get_state 事实（真后端的 file 面同形；假后端不落盘故无 sessionFile） */
+  /** 镜像的 get_state 事实（真后端的 file 面同形；假后端不落盘故无 sessionFile）。readOnly 恒为 true
+   * 且由镜像一处盖戳（不靠数据源，照 subagent-mirror.ts）：页面据此走只读形态 */
   facts() {
     const run = this.faceOrThrow();
-    return { sessionId: this.runId, messageCount: mirrorEntries(run).length };
+    return { sessionId: this.runId, messageCount: mirrorEntries(run).length, readOnly: true };
   }
 
   reply(commandId, command, data, success = true) {
     const line = success
       ? JSON.stringify(successResponse(commandId, command, data))
       : JSON.stringify(errorResponse(commandId, command, String(data)));
-    this.emitLine(this.route, line);
+    this.emitLine(this.address, line);
   }
 
   handleLetter(letter) {
@@ -4638,9 +4750,10 @@ class ScriptedMirror {
   }
 }
 
-// ── 控制面 /process ────────────────────────────────────────────────
+// ── 控制路由 /process：只剩 hello ───────────────────────────────────
 
-function handleControl(emitLine, letter, sessions, mirrors) {
+/** 控制行：hello 应答；不是合法 JSON 回 op "unknown"，其余控制负载按未知 op 拒（status 已随 v3 删除） */
+function handleProcess(emitLine, letter) {
   let request;
   try {
     request = JSON.parse(letter);
@@ -4649,171 +4762,204 @@ function handleControl(emitLine, letter, sessions, mirrors) {
     emitLine(PROCESS_ROUTE, JSON.stringify({ op: "unknown", ok: false, error: "invalid control json" }));
     return;
   }
-  switch (request?.op) {
-    case "hello": {
-      emitLine(PROCESS_ROUTE, JSON.stringify({ op: "hello", ok: true, piVersion: "scripted", protocolVersion: PROTOCOL_VERSION }));
+  if (request?.op === "hello") {
+    emitLine(PROCESS_ROUTE, JSON.stringify({ op: "hello", ok: true, piVersion: "scripted", protocolVersion: PROTOCOL_VERSION }));
+    return;
+  }
+  log(`未知控制操作：${letter.slice(0, 200)}`);
+  emitLine(PROCESS_ROUTE, JSON.stringify({ op: request?.op ?? "unknown", ok: false, error: "unknown op" }));
+}
+
+// ── 宿主路由 /host：channel.open / channel.close ─────────────────────
+// 应答词汇与 sidecar-sdk 的编排同形（真后端经 SDK 得到同一组形状）：回调 resolve →
+// {op, address, ok:true}，抛错 → ok:false + 错误原话；不是合法 JSON / 未知 op 回
+// "unknown host op"，地址不是字符串回 "address must be a string"。装载各阶段与运行态
+// 都以 channel.state 通知先行（同一 stdout 顺序：宿主收到 ok:true 时已经看到它们）
+
+function handleHost(emitLine, letter, sessions, mirrors, openCounts) {
+  let request;
+  let op;
+  try {
+    request = JSON.parse(letter);
+    op = typeof request?.op === "string" ? request.op : null;
+  } catch {
+    request = {};
+    op = null;
+  }
+  if (op !== "channel.open" && op !== "channel.close") {
+    emitLine(HOST_ROUTE, JSON.stringify({ op, ok: false, error: "unknown host op" }));
+    return;
+  }
+  const address = request.address;
+  if (typeof address !== "string") {
+    emitLine(HOST_ROUTE, JSON.stringify({ op, address, ok: false, error: "address must be a string" }));
+    return;
+  }
+  const params = request.params && typeof request.params === "object" ? request.params : {};
+  if (op === "channel.open") {
+    openChannel(emitLine, address, params, sessions, mirrors, openCounts);
+  } else {
+    closeChannel(emitLine, address, params, sessions, mirrors);
+  }
+}
+
+/**
+ * channel.open：镜像地址（含 '/'）走只读镜像通道，其余走会话工厂。params 归应用
+ * 解释——这里认 cwd 与 loadoutFinal；cwd 缺省回进程工作目录（真 mux 回 chatCwd()，
+ * 夹具没有状态根的概念）。每次成功的 open 按地址计数并记 stderr 一行
+ * （[mux] open <地址> #<n>，与 [mux] close 同家族）：新建与幂等重开都计——
+ * 宿主自检据此断言「页面切回重载后频道又收了一次 open」，不用去猜重放的行
+ */
+function openChannel(emitLine, address, params, sessions, mirrors, openCounts) {
+  const cwd = typeof params.cwd === "string" && params.cwd.length > 0 ? params.cwd : defaultCwd();
+  // 成功的 open：按地址计数（新建与幂等重开都计）并记 stderr，再应答 ok
+  const openOk = () => {
+    const count = (openCounts.get(address) ?? 0) + 1;
+    openCounts.set(address, count);
+    log(`[mux] open ${address} #${count}`);
+    emitLine(HOST_ROUTE, JSON.stringify({ op: "channel.open", address, ok: true }));
+  };
+  // 镜像地址：真实 mux 的判别是「地址含 '/'」（uuid 会话 id 不含），那条硬闸保证这种
+  // 地址绝不递到普通附着路。镜像**不发 loading**：attachMirror 不经 onProgress（协议 §4.2）
+  if (isMirrorAddress(address)) {
+    const parsed = parseSubsessionAddress(address);
+    if (!parsed) {
+      // 含 '/' 但形状不对：逐字照 SubagentMirror 构造器的抛错
+      log(`[mux] open ${address} 失败：非法镜像地址`);
+      emitLine(HOST_ROUTE, JSON.stringify({ op: "channel.open", address, ok: false, error: `invalid subagent mirror address: ${address}` }));
       return;
     }
-    case "open": {
-      const { id, cwd } = request;
-      if (typeof id !== "string" || id.length === 0 || typeof cwd !== "string" || cwd.length === 0) {
-        log("open 缺少 id 或 cwd");
-        emitLine(PROCESS_ROUTE, JSON.stringify({ op: "open", id, ok: false, error: "open requires id and cwd" }));
-        return;
-      }
-      // 镜像地址：`subsession:` 前缀走只读镜像通道（真实 mux 的判别是「id 含 :」，
-      // 那条硬闸保证这种 id 绝不递到普通附着路）。镜像**不发 progress**：
-      // attachMirror 不经 onProgress（协议 §4.2）。cwd 只过非空闸，值不被解释
-      if (id.startsWith(SUBSESSION_ADDRESS_PREFIX)) {
-        const address = parseSubsessionAddress(id);
-        if (!address) {
-          // 带前缀但形状不对：逐字照 SubagentMirror 构造器的抛错
-          log(`[mux] open ${id} 失败：非法镜像地址`);
-          emitLine(PROCESS_ROUTE, JSON.stringify({ op: "open", id, ok: false, error: `invalid subagent mirror address: ${id}` }));
-          return;
-        }
-        const attached = mirrors.get(id);
-        if (attached && !attached.disposed) {
-          // 幂等：已附着的镜像不重建（没事件流可重放，直接应答）
-          emitLine(PROCESS_ROUTE, JSON.stringify({ op: "open", id, ok: true }));
-          return;
-        }
-        try {
-          mirrors.set(id, new ScriptedMirror(id, address.captainId, address.runId, sessions, emitLine));
-        } catch (error) {
-          const message = error instanceof Error ? error.message : String(error);
-          log(`[mux] open ${id} 失败：${message}`);
-          emitLine(PROCESS_ROUTE, JSON.stringify({ op: "open", id, ok: false, error: message }));
-          return;
-        }
-        emitLine(PROCESS_ROUTE, JSON.stringify({ op: "open", id, ok: true }));
-        return;
-      }
-      const existing = sessions.get(id);
-      if (existing && !existing.closed) {
-        // 幂等：先按序重放在途一轮的事件行（页面重载后重建流式中的消息，
-        // 与 get_entries 快照按 id 去重），再重发未决的界面请求，最后应答
-        // open——宿主以这条应答为「会话就绪」，重放必须赶在它前面
-        for (const line of existing.turnReplayLines()) {
-          emitLine(existing.route, line);
-        }
-        for (const pending of existing.pendingUI.values()) {
-          emitLine(existing.route, JSON.stringify(pending));
-        }
-        emitLine(PROCESS_ROUTE, JSON.stringify({ op: "open", id, ok: true }));
-        return;
-      }
-      sessions.set(id, new ScriptedSession(id, cwd, emitLine));
-      // loadoutFinal：样板页的富转录会话是既成事实的对话（首条消息早已受理），
-      // 装载按定稿给——否则那条会话永远停在「首条消息前可编辑」。缺省不带这个
-      // 开关时语义照旧：首条 prompt 受理才定稿
-      if (request.loadoutFinal === true) sessions.get(id).finalizeLoadout();
-      // 附着进度（协议 §4.2）：与真实 harness 同语义——每个会话独立装载，新建
-      // 与重开一律 models + resources 两阶段先于 open 应答；载荷确定性（耗时用
-      // 固定值，与自检桩一致），SC 组可断言加载屏播报与横幅的内容。样板会话
-      // （gallery）按目录给三新面（tools/mcps/subagents）与多条诊断，非样板
-      // 会话的载荷逐字节保持原样（C++ 自检断言它）
-      const gallery = isGallerySession(id);
-      emitLine(PROCESS_ROUTE, JSON.stringify({
-        op: "progress",
-        id,
+    const attached = mirrors.get(address);
+    if (attached && !attached.disposed) {
+      // 幂等：已附着的镜像不重建（没事件流可重放，直接应答）
+      openOk();
+      return;
+    }
+    try {
+      mirrors.set(address, new ScriptedMirror(address, parsed.captainId, parsed.runId, sessions, emitLine));
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      log(`[mux] open ${address} 失败：${message}`);
+      emitLine(HOST_ROUTE, JSON.stringify({ op: "channel.open", address, ok: false, error: message }));
+      return;
+    }
+    openOk();
+    return;
+  }
+  const existing = sessions.get(address);
+  if (existing && !existing.closed) {
+    // 幂等：先按序重放在途一轮的事件行（页面重载后重建流式中的消息，
+    // 与 get_entries 快照按 id 去重），再重发未决的界面请求，最后应答
+    // open——宿主以这条应答为「会话就绪」，重放必须赶在它前面
+    for (const line of existing.turnReplayLines()) {
+      emitLine(existing.address, line);
+    }
+    for (const pending of existing.pendingUI.values()) {
+      emitLine(existing.address, JSON.stringify(pending));
+    }
+    openOk();
+    return;
+  }
+  sessions.set(address, new ScriptedSession(address, cwd, emitLine));
+  // loadoutFinal：样板页的富转录会话是既成事实的对话（首条消息早已受理），
+  // 装载按定稿给——否则那条会话永远停在「首条消息前可编辑」。缺省不带这个
+  // 开关时语义照旧：首条 prompt 受理才定稿
+  if (params.loadoutFinal === true) sessions.get(address).finalizeLoadout();
+  // 附着进度（协议 §4.2）：与真实 harness 同语义——每个会话独立装载，新建
+  // 与重开一律 models + resources 两阶段先于 open 应答；载荷确定性（耗时用
+  // 固定值，与自检桩一致），SC 组可断言加载屏播报与横幅的内容。样板会话
+  // （gallery）按目录给三新面（tools/mcps/subagents）与多条诊断，非样板
+  // 会话的载荷逐字节保持原样（C++ 自检断言它）
+  const gallery = isGallerySession(address);
+  emitLine(HOST_ROUTE, JSON.stringify({
+    op: "channel.state",
+    address,
+    state: "loading",
+    data: {
+      boot: {
         phase: "models",
         elapsedMs: 1,
         providers: gallery ? GALLERY_PROVIDERS.map((provider) => provider.id) : ["scripted"],
         models: gallery ? GALLERY_MODELS.length : 3,
-      }));
-      emitLine(PROCESS_ROUTE, JSON.stringify({
-        op: "progress",
-        id,
-        phase: "resources",
-        elapsedMs: 2,
-        contextFiles: gallery ? [`${cwd}/AGENTS.md`, `${cwd}/pi-app/AGENTS.md`] : [`${cwd}/AGENTS.md`],
-        // 技能名单：alpha/beta 是既有断言面；bulk-fill-* 是撑高横幅的填充
-        // （SC19 高横幅死带回归的确定性前提：header inset 必须超过虚拟化
-        // overscan 8 行的覆盖，死带才会露出），自检组不关心具体名单
-        skills: ["alpha", "beta", ...Array.from({ length: 120 }, (_, i) => `bulk-fill-skill-${i}`)],
-        // 一条带出处的技能警告：横幅的警告段要能答「是哪个技能」（User）
-        skillWarnings: gallery
-          ? [
-              {
-                path: `${cwd}/.agents/skills/surge/SKILL.md`,
-                message: "name contains invalid characters (must be lowercase a-z, 0-9, hyphens only)",
-              },
-              {
-                path: `${cwd}/.agents/skills/commit-lint/SKILL.md`,
-                message: "frontmatter missing field: description",
-              },
-            ]
-          : [
-              {
-                path: `${cwd}/.agents/skills/surge/SKILL.md`,
-                message: "name contains invalid characters (must be lowercase a-z, 0-9, hyphens only)",
-              },
-            ],
-        extensions: ["scripted-echo"],
-        // 扩展诊断：样板页给两条（横幅与装载清单的红字），非样板保持空
-        extensionErrors: gallery
-          ? ["extension /tmp/scripted-extensions/export-session.ts failed to load: SyntaxError: unexpected token"]
-          : [],
-        trusted: true,
-        // 装载六面的三新面（contracts ResourcesBootData，issue_21；旧宿主缺省）
-        ...(gallery
-          ? {
-              tools: ["read", "edit", "write", "bash", "grep", "find", "ls", "todo_add", "todo_update", "todo_list", "ask_user_question", "visualize"],
-              mcps: ["github", "sqlite"],
-              subagents: ["scout", "worker", "planner"],
-            }
-          : {}),
-      }));
-      emitLine(PROCESS_ROUTE, JSON.stringify({ op: "open", id, ok: true }));
-      return;
-    }
-    case "close": {
-      const { id } = request;
-      // 镜像的 close：只摸自己那份订阅，**绝不级联 captain、也不打断那条 run**
-      // （Q46「不级联」）。真 mux 的 atIdleBoundary 对镜像恒真（sleepable 且无
-      // pendingUI），故不看 graceMs 都是立即释放；close 应答先于收口 activity
-      const mirror = mirrors.get(id);
-      if (mirror) {
-        emitLine(PROCESS_ROUTE, JSON.stringify({ op: "close", id, ok: true }));
-        mirrors.delete(id);
-        queueMicrotask(() => mirror.dispose());
-        return;
-      }
-      const existing = sessions.get(id);
-      if (existing) {
-        existing.dispose();
-        sessions.delete(id);
-      }
-      emitLine(PROCESS_ROUTE, JSON.stringify({ op: "close", id, ok: true }));
-      return;
-    }
-    case "status": {
-      // 终止 drain 的裁决数据（docs/sheet-termination-protocol.md）：running
-      // 权威是会话的 streaming 旗标；已释放/不认识的 id 按空闲（mux 同形）
-      const { id } = request;
-      const mirror = mirrors.get(id);
-      if (mirror) {
-        // 镜像谓词照 SubagentMirror.status()：在飞即 running，其余分量恒为否
-        emitLine(PROCESS_ROUTE, JSON.stringify({ op: "status", id, ok: true, ...mirror.status() }));
-        return;
-      }
-      const existing = sessions.get(id);
-      const running = !!existing && existing.streaming;
-      emitLine(PROCESS_ROUTE, JSON.stringify({
-        op: "status", id, ok: true,
-        running, turnRunning: running, bashRunning: false, compacting: false,
-        pendingUICount: existing ? existing.pendingUI.size : 0,
-        pendingAskCount: existing ? existing.asks.size : 0, subagentRunning: false,
-        ...(running ? { summary: "脚本化一轮在跑" } : {}),
-      }));
-      return;
-    }
-    default: {
-      log(`未知控制操作：${letter.slice(0, 200)}`);
-      emitLine(PROCESS_ROUTE, JSON.stringify({ op: request?.op ?? "unknown", ok: false, error: "unknown op" }));
-    }
+      },
+    },
+  }));
+  const resourcesBoot = {
+    phase: "resources",
+    elapsedMs: 2,
+    contextFiles: gallery ? [`${cwd}/AGENTS.md`, `${cwd}/pi-app/AGENTS.md`] : [`${cwd}/AGENTS.md`],
+    // 技能名单：alpha/beta 是既有断言面；bulk-fill-* 是撑高横幅的填充
+    // （SC19 高横幅死带回归的确定性前提：header inset 必须超过虚拟化
+    // overscan 8 行的覆盖，死带才会露出），自检组不关心具体名单
+    skills: ["alpha", "beta", ...Array.from({ length: 120 }, (_, i) => `bulk-fill-skill-${i}`)],
+    // 一条带出处的技能警告：横幅的警告段要能答「是哪个技能」（User）
+    skillWarnings: gallery
+      ? [
+          {
+            path: `${cwd}/.agents/skills/surge/SKILL.md`,
+            message: "name contains invalid characters (must be lowercase a-z, 0-9, hyphens only)",
+          },
+          {
+            path: `${cwd}/.agents/skills/commit-lint/SKILL.md`,
+            message: "frontmatter missing field: description",
+          },
+        ]
+      : [
+          {
+            path: `${cwd}/.agents/skills/surge/SKILL.md`,
+            message: "name contains invalid characters (must be lowercase a-z, 0-9, hyphens only)",
+          },
+        ],
+    extensions: ["scripted-echo"],
+    // 扩展诊断：样板页给两条（横幅与装载清单的红字），非样板保持空
+    extensionErrors: gallery
+      ? ["extension /tmp/scripted-extensions/export-session.ts failed to load: SyntaxError: unexpected token"]
+      : [],
+    trusted: true,
+    // 装载六面的三新面（contracts ResourcesBootData，issue_21；旧宿主缺省）
+    ...(gallery
+      ? {
+          tools: ["read", "edit", "write", "bash", "grep", "find", "ls", "todo_add", "todo_update", "todo_list", "ask_user_question", "visualize"],
+          mcps: ["github", "sqlite"],
+          subagents: ["scout", "worker", "planner"],
+        }
+      : {}),
+  };
+  // 装载载荷留在会话上：之后的活态报告随行带上（跨休眠保留，与 pushActivity 注释同款）
+  sessions.get(address).lastBoot = resourcesBoot;
+  emitLine(HOST_ROUTE, JSON.stringify({
+    op: "channel.state",
+    address,
+    state: "loading",
+    data: { boot: resourcesBoot },
+  }));
+  openOk();
+}
+
+/**
+ * channel.close：params.graceMs 只记日志（夹具没有「优雅等待落定」的时序，一律立即
+ * 释放；真 mux 的 busy + graceMs 路径由自检桩的 busy- 前缀驱动）
+ */
+function closeChannel(emitLine, address, params, sessions, mirrors) {
+  log(`[mux] close ${address}，graceMs: ${params.graceMs ?? 0}`);
+  // 镜像的 close：只摸自己那份订阅，**绝不级联 captain、也不打断那条 run**
+  // （Q46「不级联」）。真 mux 的 atIdleBoundary 对镜像恒真（sleepable 且无
+  // pendingUI），故不看 graceMs 都是立即释放；收口 channel.state 先于 close 应答
+  //（与真 mux 的 disposeRuntime 同序）
+  const mirror = mirrors.get(address);
+  if (mirror) {
+    mirrors.delete(address);
+    mirror.dispose();
+    emitLine(HOST_ROUTE, JSON.stringify({ op: "channel.close", address, ok: true }));
+    return;
   }
+  // 会话的 close：释放（收口 channel.state 先行）再应答——与真 mux 的 disposeRuntime 同序
+  const existing = sessions.get(address);
+  if (existing) {
+    existing.dispose();
+    sessions.delete(address);
+  }
+  emitLine(HOST_ROUTE, JSON.stringify({ op: "channel.close", address, ok: true }));
 }
 
 // ── 入口 ───────────────────────────────────────────────────────────
@@ -4822,45 +4968,43 @@ export function createHarness(emitLine) {
   const sessions = new Map();
   /** 只读镜像表项（keyed by 镜像地址）：与 captain 的会话表项互不影响 */
   const mirrors = new Map();
+  /** 每个地址成功 open 的累计次数（新建与幂等重开都计；日志 [mux] open 的数据源） */
+  const openCounts = new Map();
 
-  /** 处理一行入站帧（已按第一个空格切好路由与信纸） */
-  const handleFrame = (route, letter) => {
-    if (route === PROCESS_ROUTE) {
-      handleControl(emitLine, letter, sessions, mirrors);
+  /** 处理一行入站帧（已按第一个空格切好地址与信纸） */
+  const handleFrame = (address, letter) => {
+    if (address === PROCESS_ROUTE) {
+      handleProcess(emitLine, letter);
       return;
     }
-    let id;
-    let paper = letter;
-    if (route.startsWith(SESSION_ROUTE_PREFIX)) {
-      const rest = route.slice(SESSION_ROUTE_PREFIX.length);
-      // 与 contracts/src/frame.ts 的 parseFrame 一致：空 id 落默认会话
-      id = rest.length > 0 && !rest.includes(" ") ? rest : DEFAULT_SESSION_ID;
-    } else {
-      // 无路由前缀：整行都是信纸，落默认会话（Pi 自带 RpcClient 兼容）
-      id = DEFAULT_SESSION_ID;
-      paper = `${route} ${letter}`.trim();
+    if (address === HOST_ROUTE) {
+      handleHost(emitLine, letter, sessions, mirrors, openCounts);
+      return;
     }
+    // 频道数据面：地址就是会话 id（与 contracts/src/frame.ts 的 parseFrame 一致：
+    // 无空格整帧地址为 ""，落默认会话——Pi 自带 RpcClient 兼容）
+    const id = address.length > 0 ? address : DEFAULT_SESSION_ID;
     // 镜像地址的信纸只走镜像自己：不进 captain 的路由、不碰 captain 的会话面
     const mirror = mirrors.get(id);
     if (mirror) {
-      mirror.handleLetter(paper);
+      mirror.handleLetter(letter);
       return;
     }
     const existing = sessions.get(id);
     if (existing && !existing.closed) {
-      dispatchLetter(existing, paper);
+      dispatchLetter(existing, letter);
       return;
     }
     if (id === DEFAULT_SESSION_ID) {
       // 默认会话的 cwd 已知（进程工作目录），允许自动附着
       const created = new ScriptedSession(id, defaultCwd(), emitLine);
       sessions.set(id, created);
-      dispatchLetter(created, paper);
+      dispatchLetter(created, letter);
       return;
     }
     // 从未 open 过：不自动新建（复用器不知道它的 cwd），回 Pi 形状的失败应答
-    const { id: letterId, type } = letterIdentity(paper);
-    emitLine(SESSION_ROUTE_PREFIX + id, JSON.stringify(errorResponse(letterId, type, "session not opened")));
+    const { id: letterId, type } = letterIdentity(letter);
+    emitLine(id, JSON.stringify(errorResponse(letterId, type, "session not opened")));
   };
 
   return {
@@ -4869,6 +5013,8 @@ export function createHarness(emitLine) {
     sessions,
     /** 镜像表（测试与自检用） */
     mirrors,
+    /** 每个地址成功 open 的累计次数（测试与自检用；进程内样板页读它，子进程跑法看 stderr 的 [mux] open） */
+    openCounts,
     /** stdin 结束：释放全部会话与镜像（幂等，timers 随 dispose 摘除——不漏定时器否则进程不退） */
     disposeAll() {
       for (const mirror of mirrors.values()) mirror.dispose();
@@ -4879,18 +5025,18 @@ export function createHarness(emitLine) {
   };
 }
 
-/** 按第一个空格切一行（与 contracts/src/frame.ts 的分帧一致） */
+/** 按第一个空格切一行（与 contracts/src/frame.ts 的 parseFrame 一致）：无空格整帧地址为 ""（公共频道） */
 function splitFrame(line) {
   const spaceIndex = line.indexOf(" ");
-  if (spaceIndex === -1) return { route: line, letter: "" };
-  return { route: line.slice(0, spaceIndex), letter: line.slice(spaceIndex + 1) };
+  if (spaceIndex === -1) return { address: "", letter: line };
+  return { address: line.slice(0, spaceIndex), letter: line.slice(spaceIndex + 1) };
 }
 
 function main() {
   if (historyEnabled()) log("STEER_SCRIPT_HISTORY=1：新会话预置两条历史条目");
   // emitLine 收到的是信纸的原始 JSON 行（重放要按字节原样重发，不再序列化）
-  const harness = createHarness((route, line) => {
-    process.stdout.write(`${route} ${line}\n`);
+  const harness = createHarness((address, line) => {
+    process.stdout.write(`${address} ${line}\n`);
   });
 
   let buffer = "";
@@ -4902,8 +5048,8 @@ function main() {
       const line = buffer.slice(0, newlineIndex).replace(/\r$/, "");
       buffer = buffer.slice(newlineIndex + 1);
       if (line.length === 0) continue;
-      const { route, letter } = splitFrame(line);
-      harness.handleFrame(route, letter);
+      const { address, letter } = splitFrame(line);
+      harness.handleFrame(address, letter);
     }
   });
   process.stdin.on("end", () => {

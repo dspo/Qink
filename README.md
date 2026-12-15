@@ -125,19 +125,17 @@ make terminal-tests      # 终端全部测试：ctest 终端组 + render_test �
 ```
 CMakeLists.txt      构建入口
 src/main.cpp        应用入口（QuickStyle Basic + QtWebEngineQuick 初始化）
-src/selftest.cpp    STEER_SELFTEST=1 自检驱动（合成鼠标 + 桥管道用例）；
+src/selftest.cpp    STEER_SELFTEST=1 自检驱动（合成鼠标 + 频道管道用例）；
                     STEER_SELFTEST_REAL_HARNESS=1 接真实后端做端到端，
                     STEER_SELFTEST_QUIT_OPEN=1 验证开着会话页正常退出
                     （判据含进程退出码），make selftest-all 一条命令跑全部组合
 src/backend/        C++ 后端：Workspaces 读写 ~/.steer 持久化业务数据
                     （registry.json 容器 + projects.json 项目/membership + layouts 布局；
                     新建项目/容器、归档、开合写穿、画布布局 v1 落盘与读回，
-                    QSaveFile 原子写）；
-                    PiSessionLink 为 Pi 会话后端 sidecar 的进程级链路（懒启动、
-                    stdin/stdout 一行一帧、按路由前缀分发到各 sheet 的桥），
-                    PiSessionBridge 为每 sheet 一座的 QWebChannel 桥：open 失败
-                    （控制应答 ok:false）经 openFailed 通知页面，进程退出时启动
-                    队列里的未发命令经 pendingDropped 通知页面
+                    QSaveFile 原子写）；host/ 是宿主底座（AppRegistry 读 manifest、
+                    SidecarRuntime 监管 sidecar 进程、SheetBridge 给 web sheet 主题/标题/通知），
+                    plugins/shell/ 是 qink-plugin-shell（SidecarPlugin/SidecarProcess/SidecarChannel：
+                    频道表、按地址路由、/host 频道 op；Pi 会话后端经它说话）
 Steer/              QML 模块（目录镜像 URI，qt_add_qml_module 规范）
 Steer/Main.qml      无边框窗口外壳（红绿灯 / 手动拖动与边缘缩放 / 侧栏开关）
 Steer/Theme.qml     语义 token（浅/深两套，来自 Zu 设计系统）
@@ -149,11 +147,12 @@ Steer/SheetHost.qml   sheet body 持久层：body 按 sheetId 常驻、画布只
                     （切容器/切页签不销毁 body——Web 页后台保活不重载）；
                     manual 恢复的门控在这里分派（RestoreGateSheet ↔ 真 body）
 Steer/WebSheet.qml    WebEngine 承载（web/wasm 通道）
-Steer/PiSessionProfile.qml  会话页共用 WebEngineProfile 单例（off-the-record，
+Steer/WebAppProfile.qml  web-app 类 sheet 共用的 WebEngineProfile（按应用一个，off the record，
                     不与浏览器 sheet 共用存储与权限）
-Steer/PiSessionSheet.qml  「对话」sheet body：pi-app 前端产物（qrc）+ 专属桥
-                    （WebChannel.id 为 piSession）；隐藏即卸载视图，桥常驻，
-                    body 创建即 open（auto 恢复的后台装载）
+Steer/WebAppSheet.qml  web-app 类 sheet 的通用 body（Pi 对话 / 子代理只读页签 / 代码空间共用）：
+                    按 manifest 找入口与 runtime，声明频道（SidecarChannel）/ sheet 桥 / shell 桥
+                    注册给页面（shell 桥只给声明了 shell.* 的应用）；隐藏即卸载视图，频道常驻，
+                    restore auto 的 body 创建即 establish（后台装载）；应用差异全在 subapps/*.ts
 Steer/RestoreGateSheet.qml  manual 恢复占位页（重新打开 / 关闭），与未实现
                     kind 的 PlaceholderSheet 是两回事
 Steer/TitleBar.qml    40pt 顶栏
@@ -171,7 +170,12 @@ script/lint.sh       qmllint 全量检查（make lint）
 script/conformance.mjs  终端一致性编排（pin 下载/基线切分/P0 门禁/evidence，
                     make conformance 入口；驱动为 conformance_test）
 
-contracts/           前端与后端共享的线协议类型与分帧函数（@steer/pi-contracts）
+contracts/           Pi 的线协议类型（状态快照形状等，@steer/pi-contracts；分帧函数已迁 framework/protocol，这里是 re-export 垫片）
+framework/           子应用框架的 TS 包：protocol/（@steer/protocol：分帧、/host 频道 op 类型、manifest schema）、
+                    sidecar-sdk/（Bun sidecar 入口机制：hello 与频道 op 编排）、web-sdk/（页面侧 QWebChannel 连接、
+                    信纸桥与外壳桥客户端、dev 降级）、plugin-shell/（@steer/plugin-shell：频道的页面侧绑定，零运行时依赖）
+subapps/             子应用 manifest（pi.ts、codespace.ts…）：surface / runtime / capabilities / settings / metrics 声明，
+                    configure 期生成 AppRegistry 产物
 pty/                 zu CLI 的 PTY 中继（@steer/pty，Bun 平台能力层：bun:ffi + bun:cc 运行时
                     C shim，产品消费面 pty/src/index.ts；Qt 侧真正的集成终端在
                     src/backend/terminal/）
@@ -179,11 +183,12 @@ editor/              CM6 依赖闸门与命名空间收口（@steer/editor：@co
                     子路径 1:1 透传；不提供编辑器抽象，台账见 editor/README.md）
 pi-harness/          Pi 会话后端 sidecar：复用器、runtime、信任判定、入口；产物 dist/ 不入库
 pi-app/              会话页前端（React + TypeScript + Vite + Tailwind，界面层 shadcn/ui、
-                    正文 Streamdown，设计规格 docs/pi-app-v2-design.md；经 QWebChannel 桥说话；
+                    正文 Streamdown，设计规格 docs/pi-app-v2-design.md；经 @steer/plugin-shell 的频道
+                    与 @steer/web-sdk 的信纸桥说话，不感知 WebChannel；
                     产物 dist/ 由 CMake 接线打进 qrc，不入库）
 codespace-app/       代码空间前端（React + Vite，CM6 编辑器经 @steer/editor；产物 dist/ 同上）
 package.json         Bun workspaces（contracts、pty、editor、pi-harness、pi-app、
-                    codespace-app、framework/protocol、framework/sidecar-sdk、framework/web-sdk）
+                    codespace-app、framework/protocol、framework/sidecar-sdk、framework/web-sdk、framework/plugin-shell）
                     与脚本，依赖锁定在 bun.lock
 docs/                设计文档：pi-harness 集成（入口 docs/README.md）、
                     canvas-persistence.md 画布布局与 sheet 恢复的持久化协议、

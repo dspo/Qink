@@ -7,6 +7,10 @@ export default {
   schemaVersion: 1,
   id: "pi",
   version: "0.1.2",
+  // web-app 入口（Pi 迁移 qink-plugin-shell：两个 surface 共用通用 WebAppSheet，
+  // 宿主 QML 里没有 Pi 专属的 sheet）。不带 hash 路由——页面从频道的 address
+  // 知道自己是谁（桥才是地址）
+  webApp: { entry: "qrc:///steer/pi-app/index.html" },
   surfaces: [
     // restore auto：容器装载即后台重建 body——会话 id 是持久身份
     // （docs/canvas-persistence.md）。
@@ -19,8 +23,8 @@ export default {
       title: "对话",
       glyph: "chat",
     },
-    // 子代理只读页签：同 web-app 承载（PiSessionSheet body + 桥），地址是
-    // 只读镜像 `subsession:<captainId>/<runId>`（docs/pi-harness-decisions.md Q46）。
+    // 子代理只读页签：同 web-app 承载（通用 WebAppSheet，频道由它声明、地址 = sheet id
+    // 去 kind 前缀），地址是只读镜像 `subsession:<captainId>/<runId>`（docs/pi-harness-decisions.md Q46）。
     // restore never 是 User 拍板「参考 ：subagent tabs 只存 renderer 内存，
     // 不跨刷新恢复」——镜像地址本身随时可以从名册重算，落盘没有意义。
     // graceful 是因为镜像在后端占一条表项和一个事件订阅：不摘就挂到进程退出。
@@ -33,6 +37,11 @@ export default {
       termination: "graceful",
       graceMs: 2000,
       title: "子代理会话",
+      // 只读镜像：通用 sheet 的三条规则全由此派生——不计 unread（看的是别人的
+      // 转录，没有自己错过的东西）、终止不问用户直接 needsTime（关一个查看器没有
+      // 可打断的工作，Q46「不牵连」）、页面从自己的后端读 readOnly。sheet 侧不认
+      // subsession 这个 kind
+      readOnly: true,
       // 图标沿用名册那一行的 "branch"（Glyph.qml 已有同名图形，
       // 页签与名册行认得同一件事），无需新画（转录自 ShellStore.kindSpecs）
       glyph: "branch",
@@ -44,13 +53,17 @@ export default {
   runtime: {
     type: "sidecar",
     binary: "zu",
-    // 开发树产物目录（相对仓库根）：pi-harness 的 bun compile 产物落 dist/，
-    // 与 STEER_PI_HARNESS_DEV_PATH 编译定义（CMakeLists）指向同一文件
+    // 开发树产物目录（相对仓库根）：pi-harness 的 bun compile 产物落 dist/。开发态的
+    // 程序路径由宿主按 STEER_SOURCE_DIR/distDir/binary 推导（SidecarRuntime 的 devPath
+    // 候选），打包按 distDir/bundle 取件，不再各自写死。
     distDir: "pi-harness/dist",
     envOverride: "STEER_PI_HARNESS",
-    protocolVersion: 2,
-    // 单实例：一个 zu 进程服务全部会话，由宿主监管（PiSessionLink 持有 SidecarRuntime，
-    // 懒启 + hello 握手 + 退出收尾）；不是前端每次 spawn 的多实例模型
+    // v3 = 频道化：信封地址即频道地址（无 /sessions/ 前缀）、控制面只剩 hello、
+    // 频道 op（channel.open/close/state）走 /host（@steer/protocol PROTOCOL_VERSION）
+    protocolVersion: 3,
+    // 单实例：一个 zu 进程服务全部会话，由宿主监管（qink-plugin-shell 的 SidecarPlugin
+    // 持有唯一的 SidecarProcess，组合 SidecarRuntime：懒启 + hello 握手 + 退出收尾）；
+    // 不是前端每次 spawn 的多实例模型
     singleton: true,
     // framing 缺省 newline：既有按行分帧（docs/pi-harness-transport.md），不另声明
     bundle: {
@@ -105,8 +118,8 @@ export default {
     ],
   },
   metrics: [
-    // 声明归属 pi 应用；写入方分层（docs §9.2）：sessions_active 由宿主侧适配器
-    // PiSessionLink 计（控制面事实），其余由 mux 计（信纸语义，/host metrics 推送）。
+    // 声明归属 pi 应用；写入方分层（docs §9.2）：sessions_active 由宿主侧计（频道
+    // open/close 的控制面事实），其余由 mux 计（信纸语义，/host metrics 推送）。
     { name: "steer_sessions_active", kind: "gauge", help: "活会话 runtime 数" },
     {
       name: "steer_messages_total",

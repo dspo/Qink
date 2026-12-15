@@ -43,7 +43,7 @@ const STATE_DATA = {
 };
 
 async function mount() {
-  const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+  const bridge = new FakeSessionBridge(SESSION);
   bindBridge(bridge);
   respond(bridge, "get_state", STATE_DATA);
   respond(bridge, "get_entries", { entries: [], leafId: null });

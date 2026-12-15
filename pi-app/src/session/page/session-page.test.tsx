@@ -71,7 +71,7 @@ const STATE_DATA = {
 
 /** 绑定并灌一份 user → assistant 的快照，渲染会话页 */
 async function mountLoaded(withModel = true) {
-  const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+  const bridge = new FakeSessionBridge(SESSION);
   bindBridge(bridge);
   const user = messageEntry("user", "问题", null);
   const assistant = messageEntry("assistant", [{ type: "text", text: "答复" }], user.id);
@@ -85,14 +85,13 @@ async function mountLoaded(withModel = true) {
   return { bridge, page };
 }
 
-/** 绑一座只读桥（判据在桥不在地址——页面不许解析 sessionId）并灌镜像形状的快照 */
+/** 绑一座镜像会话并灌只读快照（判据在 get_state 的 readOnly，不在地址——页面不许解析 sessionId） */
 async function mountReadOnly(state: Record<string, unknown> = { sessionId: "run-ro", messageCount: 2 }) {
-  const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
-  bridge.readOnly = true;
+  const bridge = new FakeSessionBridge(SESSION);
   bindBridge(bridge);
   const user = messageEntry("user", "子任务", null);
   const assistant = messageEntry("assistant", [{ type: "text", text: "子答复" }], user.id);
-  respond(bridge, "get_state", state);
+  respond(bridge, "get_state", { ...state, readOnly: true });
   respond(bridge, "get_entries", { entries: [user, assistant], leafId: assistant.id });
   await tick();
   const page = render(<SessionSurface id={SESSION} />);
@@ -110,7 +109,7 @@ afterEach(() => cleanup());
 
 describe("会话页骨架", () => {
   test("加载中画加载页；快照落定后是对话页，且没有会话头", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     bindBridge(bridge);
     const page = render(<SessionSurface id={SESSION} />);
     expect(page.getByTestId("session-loading")).toBeTruthy();
@@ -130,7 +129,7 @@ describe("会话页骨架", () => {
   });
 
   test("快照失败（从未 loaded）画 session-error 面，重试调 retrySession", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     bindBridge(bridge);
     const stateCommand = JSON.parse(bridge.sent.find((line) => JSON.parse(line).type === "get_state")!);
     bridge.pushLine(JSON.stringify({ id: stateCommand.id, type: "response", command: "get_state", success: false, error: "会话未打开" }));
@@ -359,21 +358,22 @@ describe("只读形态（子代理转录页签）", () => {
     expect(footer.textContent).toContain("high");
   });
 
-  test("只读不发自动请求：快照两条照发，其余预取一条不上桥", async () => {
+  test("只读不发自动请求：快照两条照发，快照落定后的预取一条不上桥（之前的模型目录预取照发）", async () => {
     const { bridge } = await mountReadOnly();
     const types = bridge.sent.map((line) => JSON.parse(line).type as string);
     expect(types).toContain("get_state");
     expect(types).toContain("get_entries");
-    for (const prefetch of ["get_commands", "get_available_models", "get_available_thinking_levels", "_zu/providers/list", "_zu/ask/pending", "_zu/todos/list", "_zu/subagents/list"]) {
+    // 模型目录排在绑定（早于快照）：readOnly 未知时照发，镜像回绝不落投影
+    expect(types).toContain("get_available_models");
+    for (const prefetch of ["get_commands", "get_available_thinking_levels", "_zu/ask/pending", "_zu/todos/list", "_zu/subagents/list", "_zu/tasks/list", "_zu/loadout/get"]) {
       expect(types).not.toContain(prefetch);
     }
   });
 
   test("只读不写标题：页签名归宿主描述符，快照给了 sessionName 也不上报", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
-    bridge.readOnly = true;
+    const bridge = new FakeSessionBridge(SESSION);
     bindBridge(bridge);
-    respond(bridge, "get_state", { ...STATE_DATA, sessionName: "子会话旧名" });
+    respond(bridge, "get_state", { ...STATE_DATA, sessionName: "子会话旧名", readOnly: true });
     respond(bridge, "get_entries", { entries: [], leafId: null });
     await act(async () => {
       await tick();
@@ -406,9 +406,8 @@ describe("只读形态（子代理转录页签）", () => {
     expect(page.getByTestId("session-image-drop").textContent).toBeTruthy();
   });
 
-  test("加载失败面与重试语义不改：只读页同样拿得到重试入口", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
-    bridge.readOnly = true;
+  test("加载失败面与重试语义不改：get_state 都失败（只读形态无从判定）同样拿得到重试入口", async () => {
+    const bridge = new FakeSessionBridge(SESSION);
     bindBridge(bridge);
     // 快照两条都失败（镜像地址解不出数据源时就是这个形状）
     for (const type of ["get_state", "get_entries"]) {

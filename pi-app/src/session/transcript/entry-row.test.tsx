@@ -133,7 +133,7 @@ const STATE_DATA = {
 
 /** 绑定并灌一份快照（get_state + get_entries），再挂上 harness */
 async function mountSnapshot(entries: unknown[], leafId: string) {
-  const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+  const bridge = new FakeSessionBridge(SESSION);
   bindBridge(bridge);
   respond(bridge, "get_state", STATE_DATA);
   respond(bridge, "get_entries", { entries, leafId });
@@ -333,7 +333,7 @@ describe("装配面（store 夹具 + List harness）", () => {
       "按仓库规范评审这份改动。\n" +
       "</skill>\n\n" +
       "列出风险点";
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     bindBridge(bridge);
     const user = { type: "message", id: "t_skill", parentId: null, timestamp: "2026-11-27T00:00:00.000Z", message: { role: "user", content: expanded, timestamp: 3 } };
     respond(bridge, "get_state", STATE_DATA);

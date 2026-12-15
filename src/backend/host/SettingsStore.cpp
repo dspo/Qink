@@ -1,5 +1,7 @@
 #include "host/SettingsStore.h"
 
+#include "host/StateRoot.h"
+
 #include "host/AppRegistry.h"
 
 #include <QDir>
@@ -18,18 +20,6 @@
 
 namespace steer::host {
 namespace {
-
-QString stateRoot()
-{
-    // 状态根：与 Workspaces/PiSessionLink 的 stateRoot() 同源
-    //（STEER_STATE_ROOT，缺省 ~/.steer）
-    QString root = qEnvironmentVariable("STEER_STATE_ROOT");
-    if (root.isEmpty()) {
-        root = QDir(QStandardPaths::writableLocation(QStandardPaths::HomeLocation))
-                   .filePath(".steer");
-    }
-    return root;
-}
 
 // 读宽容（pi-harness/src/settings.ts readRawSettings 同款契约）：文件缺失、
 // 坏 JSON、根不是对象一律当空对象——手工编辑也算合理输入，绝不阻止读。
@@ -205,7 +195,7 @@ QVariantList SettingsStore::sections() const
 {
     if (m_explicitSchema)
         return m_sections;
-    // 引擎 AppRegistry 单例懒取（PiSessionBridge::ensureLink 同款纪律）：
+    // 引擎 AppRegistry 单例懒取（SidecarPlugin::declarations 同款纪律）：
     // 构造时 qmlEngine(this) 尚不可用，首次读写时才向引擎要同一份注册表
     if (!m_registry && qmlEngine(this)) {
         m_registry = qmlEngine(this)->singletonInstance<AppRegistry *>(

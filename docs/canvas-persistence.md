@@ -31,7 +31,7 @@
 
 | restore | 语义 | 例 | 保存侧 | 装载侧 |
 |---|---|---|---|---|
-| `auto` | 容器装载即后台重建 body | session | 照常落描述符 | body 真装载；PiSessionSheet 创建即 open（幂等），页签即便不在第一屏、会话 runtime 也在后台建立 |
+| `auto` | 容器装载即后台重建 body | session | 照常落描述符 | body 真装载；WebAppSheet 创建即 `establish({ cwd })`（幂等的 channel.open），页签即便不在第一屏、会话 runtime 也在后台建立 |
 | `manual` | 恢复为占位，用户裁决 | web / wasm | 照常落描述符 | 挂恢复门（`restoredGates`），body = RestoreGateSheet，页签标题 = titleCache；「重新打开」→ `liftGate` 换真 body（web 从 `params.url` 起航）；「关闭」→ `closeSheetById` 走产品路径 |
 | `never` | 不恢复 | 集成终端 / 子代理只读页签（subsession） | 投影滤除 | 看不见它 |
 
@@ -84,9 +84,9 @@
 
 ## 10. 自检
 
-- **主链隔离**：STEER_SELFTEST 下 main.cpp 把 STEER_STATE_ROOT 指向临时目录（自检从只读变写盘后，不能碰真实 ~/.steer）；PiSessionLink 在后端启动时另行读环境，P 组拉起前 unset 的时序不受影响。
-- **X 组**（STEER_SELFTEST_RESTORE=1）：引擎装载前 `seedRestoreFixture` 播夹具（活动容器分屏两组：session auto + web manual 带 titleCache/params.url；另有从未打开的容器 fixture-2），断言树与激活态还原、桥登记（后台真实装载）、挂门、titleCache → 页签、占位页就位；liftGate 换真 body 且 url 种子生效；关闭立即持久化（web 摘除、分屏折叠为单组）；归档从未打开的容器磁盘布局原样保留（N1 回归）；归档活动容器置位且布局文件保留。`make selftest-all` 的组合 3。
-- **Y 组**（主链内）：不驱逐 × 快照回场——7 个容器（1 会话 + 6 web）全部常驻，往返回场断言句柄持续登记（kind 不落占位）、会话桥持续登记（body 从未销毁）、未挂门的页签不误挂门。
+- **主链隔离**：STEER_SELFTEST 下 main.cpp 把 STEER_STATE_ROOT 指向临时目录（自检从只读变写盘后，不能碰真实 ~/.steer）；插件在每次冷启 sidecar 前经 `steer::host::stateRoot()` 重算 `STEER_STATE_DIR`（`SidecarProcess::ensureHostEnv`），P 组拉起前 unset 的时序不受影响。
+- **X 组**（STEER_SELFTEST_RESTORE=1）：引擎装载前 `seedRestoreFixture` 播夹具（活动容器分屏两组：session auto + web manual 带 titleCache/params.url；另有从未打开的容器 fixture-2），断言树与激活态还原、频道登记（后台真实装载，探针经 `SidecarProcess::findChannel`）、挂门、titleCache → 页签、占位页就位；liftGate 换真 body 且 url 种子生效；关闭立即持久化（web 摘除、分屏折叠为单组）；归档从未打开的容器磁盘布局原样保留（N1 回归）；归档活动容器置位且布局文件保留。`make selftest-all` 的组合 3。
+- **Y 组**（主链内）：不驱逐 × 快照回场——7 个容器（1 会话 + 6 web）全部常驻，往返回场断言句柄持续登记（kind 不落占位）、会话频道持续登记（body 从未销毁）、未挂门的页签不误挂门。
 - 夹具安全：自检状态下状态根**强制**隔离到临时目录（无视外部导出的 STEER_STATE_ROOT——RESTORE 夹具会覆盖并删除状态根）。
 
 ## 11. 定案记录

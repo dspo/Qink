@@ -11,7 +11,7 @@ flowchart LR
     subgraph Writers["写侧：各 sheet 的 body"]
         Web["WebSheet（title 标签）"]
         Term["TerminalSheet（cwd / OSC 序列）"]
-        Session["PiSessionSheet（标题权威条目 → reportTitle）"]
+        Session["WebAppSheet（Pi 会话 / 子代理只读页：sheet 桥 title → handle）"]
         Qml["QML 原生 body（Binding / onXChanged）"]
     end
     H["SheetHandle：每 sheet 一个<br/>ShellStore 所有，SheetHost 注入"]
@@ -24,7 +24,7 @@ flowchart LR
 ```
 
 - 依赖单向：body → handle → 读侧。没有 UI-to-UI 依赖，也没有按 hosting 类型内建标题规则的特判；连 sheet 的承载方式（原生 QML 还是 WebEngine）都不影响页签侧协议。
-- `SheetHandle` 是 QtObject（`Steer/SheetHandle.qml`），字段：`sheetId`、`kind`、`title`、`glyph`、`icon`（图像 URL）、`busy` / `waiting` / `unread` / `failed` / `lastActiveAt`（状态通道，§9）、`bellAt` / `progressPercent` / `progressError`（终端 body 的扩展状态写入口，§9 终端行）；`badge` 是预留扩展位。
+- `SheetHandle` 是 QtObject（`Steer/SheetHandle.qml`），字段：`sheetId`、`kind`、`title`、`glyph`、`icon`（图像 URL）、`busy` / `waiting` / `unread` / `failed` / `lastActiveAt`（状态通道，§9）、`bellAt` / `progressPercent` / `progressError`（终端 body 的扩展状态写入口，§9 终端行）、`pageAttached` 与信号 `noticeRequested(name, data)`（宿主 → 页面的通知面，§9 末）；`badge` 是预留扩展位。
 - 曾经的方案（页签经 `ShellStore.sheetInfo()` 取 ListModel 条目）废弃：`ListModel.get()` 返回的对象【文档】明确「不保证保持有效，不该用于属性绑定或跨修改存储」，标题一旦动态化该路径即失效。现在唯一注册表是 `ShellStore.sheetHandles`（id → handle），`handleFor(id)` 供宿主与读侧查表。
 
 ## 3. 所有权与生命周期
@@ -59,7 +59,7 @@ body 与 handle 同以 `openSheetsModel` 移除为生命周期终点，同一触
 |---|---|---|---|---|
 | web 浏览器 | 页面的 title 标签（`WebEngineView.title`，【文档】read-only，反映 `<title>` 内容） | `onTitleChanged` 赋值 | 空则维持上一值 | 已落地（示范） |
 | web 承载的编辑器/应用（Monaco 等） | body 自己的文档模型（页面的 `<title>` 常是无意义固定串） | 属性变化赋值 | 文件名 → 初值 | 未实现 |
-| 对话（session） | harness 标题权威（`zu.session_title` 条目：first_input 截断 / generated sidecar / custom 改名），原生 sessionName 镜像 | 页面 store 投影 → 桥 `reportTitle` → `onTitleChanged` 赋值 | 初值（「对话 N」）；空/坏标题不覆盖真值 | 已落地 |
+| 对话（session） | harness 标题权威（`zu.session_title` 条目：first_input 截断 / generated sidecar / custom 改名），原生 sessionName 镜像 | 页面 store 投影 → `reportTitle` → 信纸桥 `title`（`@steer/web-sdk` 的 `connectSheetBridge`）→ `SheetBridge.onTitleChanged` 赋值 | 初值（「对话 N」）；空/坏标题不覆盖真值 | 已落地 |
 | 集成终端 | host 侧 cwd、job 表，或进程内的 OSC 序列 | PTY 事件赋值 | cwd → 初值 | 已落地（OSC 0/2 → handle.title，空值维持上一值） |
 | QML 原生 | body 自己派生 | `Binding { target: handle }` 或 `onXChanged` | 初值 | 未实现 |
 | 占位 sheet（未实现 kind） | 无 | 不上报 | 静态初值 | 已落地 |
@@ -87,23 +87,23 @@ onSomeStateChanged: handle.title = …
 
 ## 9. 状态通道（busy / waiting / unread / failed / lastActiveAt）
 
-会话页是首个写侧（issue #2；waiting 是 issue_14 补的第五个字段）。数据源是 harness 控制面的 `activity` 通知（[pi-harness-protocol.md](pi-harness-protocol.md) §4.2），桥把它转成 `PiSessionBridge.activity`，`PiSessionSheet` 做展示侧裁决后写入自己的 handle：
+会话页是首个写侧（issue #2；waiting 是 issue_14 补的第五个字段）。数据源是 sidecar 经 `/host` 报告的 `channel.state`（[pi-harness-protocol.md](pi-harness-protocol.md) §4.2），落在频道句柄 `SidecarChannel` 的 `state` / `stateSummary` / `lastActiveAt` / `stateData` 属性上；`WebAppSheet.applyState` 只用三个框架级字段做展示侧裁决后写入自己的 handle（`stateData` 对宿主不透明，不读）：
 
 | 字段 | 语义 | 写侧口径 |
 |---|---|---|
-| `busy` | 物理在跑 | `turnRunning \|\| bashRunning \|\| compacting \|\| subagentRunning`；pending 界面请求与待答提问不算（它们是「等人」，走 waiting），阻塞待答时 busy 压灭（issue_14 优先级） |
-| `waiting` | 阻塞待人（issue_14） | activity 的 `state === "waiting"`（contracts `foldSessionState`：`pendingUICount > 0 \|\| pendingAskCount > 0`，与页面 `waitingUser` 谓词同语义；旧后端无 state 字段时按计数兑底）。failed 时压灭（error 优先）；只读镜像恒 false |
-| `unread` | 用户还没看到的新动静 | 主 agent `turnRunning` 由 true→false，或 `pendingAskCount > 0`，且当前不是「sheet 可见 + 窗口活跃」时置位；变为可见+活跃、或用户开新一轮时清除。与 `busy`/`waiting` 可同时亮 |
-| `failed` | 需要用户看一眼的失败 | 主 agent 最后一轮以 `stopReason === "error"` 结束（assistant `message_end` 以最后一条为准，`agent_start` 清位）；transport 级失败（open 失败、后端启动失败/异常退出、未写出的命令作废）也进同一个红点，open ok 是可靠恢复信号 |
-| `lastActiveAt` | 最近活动时刻（epoch ms） | 每个 Pi 事件刷新；后台子代理长跑没有主事件时，后端每 30s 心跳续期。`real` 承载毫秒时间戳（int 不够） |
+| `busy` | 物理在跑 | 频道 `state === "running"`（复用器折叠：turn / 后台 bash / 压缩 / live 子代理；pending 界面请求与待答提问不算——它们是「等人」，走 waiting），阻塞待答时 busy 压灭（issue_14 优先级）；transport 失败时也压灭 |
+| `waiting` | 阻塞待人（issue_14） | 频道 `state === "waiting"`（contracts `foldSessionState`：`pendingUICount > 0 \|\| pendingAskCount > 0`，与页面 `waitingUser` 谓词同语义；折叠在后端一处盖戳，宿主不再自己拼谓词）。failed 时压灭（error 优先）；只读 surface 恒 false |
+| `unread` | 用户还没看到的新动静 | 频道 `state` 由 `running` 变为非 `running`，或进入 `waiting`，且当前不是「sheet 可见 + 窗口活跃」时置位；变为可见+活跃、或用户开新一轮时清除。与 `busy`/`waiting` 可同时亮 |
+| `failed` | 需要用户看一眼的失败 | 频道 `state === "error"`（主 agent 最后一轮以 `stopReason === "error"` 结束，复用器折叠）；transport 级失败（open 失败、后端启动失败/异常退出、未写出的命令作废——`openFailed` / `startFailed` / `pendingDropped` / 非零 `exited`）并进同一个红点，`opened` 是唯一可靠的恢复信号（页面加载成功只说明 WebEngine 加载成功） |
+| `lastActiveAt` | 最近活动时刻（epoch ms） | 频道 `lastActiveAt`（随每份状态报告；后台子代理长跑没有主事件时，后端每 30s 心跳续期）；未报过用当前时刻兜底。`real` 承载毫秒时间戳（int 不够） |
 
 **展示态优先级（issue_14）**：`failed > waiting > busy`，与 contracts `foldSessionState`（error > waiting > running > ready）同款。写侧先压（waiting 时 busy 灭、failed 时 waiting 灭），读侧聚合再按同一优先级分桶——一个 sheet 只进一个计数桶，阻塞待答不被画成「运行中」。
 
 读侧（侧栏容器行）按容器树汇总计数：`runningCount` / `waitingCount` / `unreadCount` / `errorCount` / `lastActiveAt`，写入 `containersModel` 行角色；waiting 段用 PixelSpinner 的 waiting 变体（本家 info 色）+ 计数 + tooltip「n 个会话待你回答」，running 段的 spinner 变体按优先级取（error > waiting > working）；页签侧 waiting 画 warn 琥珀点（与未读蓝圈/错误红点区分）+ tooltip「待你回答」。状态不是布局：聚合**不**触发 layouts 落盘，也不走 `schedulePersist`；`lastActiveAt` 前进时只按容器节流（≥10s）调用 `Workspaces.touchActivity` 推进 registry 的 `updatedAt`（保留 `activeContainerId`）。侧栏刷新分两档：计数变化即时（`statusVersion`），`lastActiveAt` 只以 ≥30s 低频驱动「最近」分组的排序刷新（`activityVersion`），避免运行中每秒重建列表。
 
-**跨 sheet 注意力与 ask 跳转（issue_14）**：会话进入阻塞的上升沿且其页签非「可见 + 活跃」时，`PiSessionSheet` 请 `ShellStore.requestWaitingAttention` 挑一座可见的会话页（各 tabs 组活页签，优先最近激活组；排除待答者自己；只挑 kind session 且桥 `pageOpen`）经 `PiSessionBridge.notifyAttention` 弹页面 toast「会话 X 待你回答」；聚焦页不弹。点击经 `ShellBridge.focusSession` → `ShellStore.focusSessionSheet`（开容器/活页签）+ `requestAskJump`；目标页已连接时即时投（`askJumpRequested` 信号），在重载时留待投递标记由 open ok 补投，桥的 `askJumpSeq` 递增驱动页面滚到首张待答 ask 卡并 flash。
+**跨 sheet 注意力与 ask 跳转（issue_14）**：会话进入阻塞的上升沿且其页签非「可见 + 活跃」时，`WebAppSheet` 请 `ShellStore.requestWaitingAttention` 挑一座可见的 web-app 页（各 tabs 组活页签，优先最近激活组；排除待答者自己；只挑 hosting `web-app` 且 `handle.pageAttached` 的）经 `handle.noticeRequested("steer.attention", { sheetId, address, title })` 发通知，`WebAppSheet` 转给 sheet 桥的 `notice()`，页面弹 toast「会话 X 待你回答」；聚焦页不弹。点击经 `ShellBridge.focusSession` → `ShellStore.focusSessionSheet`（开容器/活页签）+ `requestAskJump`（`steer.jumpToPending`）；页面活着即时投，否则留在 `ShellStore.pendingNotices` 待投表里，等页面 `attach()`（`pageAttached` 变 true）或频道 `opened` 时 `flushNotices` 补投——通知带 `address`（sheet id 去 kind 前缀 = 频道地址），页面聚焦时原样回传，不必自己剥前缀。整条链宿主通用：只认 `SheetHandle`，不认 Pi。
 
-**子代理只读页签（kind `subsession`）的口径差异**：同一 `PiSessionSheet` body 承载，但 `unread` 与 `waiting` **不适用**——镜像的 `pendingAskCount` 恒 0 且查看器没有「等人」语义，turn 收尾沿也不算新动静（写侧收敛在 `reportUnread()` 一处，对只读页短路；waiting 同处短路）。`busy` 与 `failed` 照镜像活动亮：`running` = 那条 run 在飞，`lastTurnFailed` = run 本身失败（是页签自己的事实，不是 captain 的）。读侧仍不按 kind 特判——上表字段对两种页签一律成立。
+**子代理只读页签（kind `subsession`）的口径差异**：同一个 `WebAppSheet` 承载，manifest surface 声明 `readOnly: true`，由它派生：`unread` 与 `waiting` **不适用**——镜像的 `pendingAskCount` 恒 0 且查看器没有「等人」语义，turn 收尾沿也不算新动静（写侧收敛在 `reportUnread()` 一处，对只读 surface 短路）。`busy` 与 `failed` 照镜像活动亮：`running` = 那条 run 在飞，`lastTurnFailed` = run 本身失败（是页签自己的事实，不是 captain 的）。读侧仍不按 kind 特判——上表字段对两种页签一律成立。
 
 **终端 body 的写入口（PR6 OSC 接线，docs/terminal-architecture.md §4.7 parity）**：与上表同通道、另有三个扩展字段，全部由 `TerminalSheet` 一处写：
 
@@ -115,3 +115,12 @@ onSomeStateChanged: handle.title = …
 | `progressError` | 进度错误态 | OSC 9;4 state ERROR → true，其余 false；页签底缘整条 destructive。不写 `failed`（那是 sheet 级失败语义，进度错误是程序自报的瞬态任务状态） |
 
 页签条（TabGroup）本轮不同步 session spinner，保持现状（§8 读侧组合优先级仍是后续接入项）；终端的 bell 脉冲与进度条是 PR6 落地的页签级读侧，绑定 `handle` 属性直读、不按 kind 特判。
+
+**宿主 → 页面的通知面（`pageAttached` / `noticeRequested`，web-app 类 sheet）**：handle 不只是 body → 读侧的上报口，还是宿主 → 页面的投递口。Pi 原生对接 qink-plugin-shell 后跨 sheet 提醒与 ask 跳转要宿主通用化（`ShellStore` 不认 Pi），而页面隐藏即卸载、toast 只能住在活页面里，所以需要知道「这座 sheet 后面有没有活页面」：
+
+| 成员 | 方向 | 语义 |
+|---|---|---|
+| `pageAttached`（bool） | body → 宿主 | `WebAppSheet` 用 `Binding` 绑到 sheet 桥 `SheetBridge.attached`：页面每次加载成功、连上 WebChannel 后调 `attach()` 置 true，视图卸载（隐藏即卸载）时写回 false。`ShellStore.flushNotices` 只在它为 true 时投递；`requestWaitingAttention` 只挑它为 true 的候选页 |
+| `noticeRequested(name, data)`（信号） | 宿主 → body | `ShellStore` 发，`WebAppSheet` 收到后转给 sheet 桥的 `notice(name, data)`，页面经 `@steer/web-sdk` 的 `onNotice` 订阅。`name` 是框架级词汇（宿主定，现为 `steer.attention`、`steer.jumpToPending`），`data` 不透明原样投递 |
+
+没投出的通知留在 `ShellStore.pendingNotices`（sheetId → `[{ name, data }]`），等页面 `attach()` 或频道 `opened` 时补投，sheet 真关闭时随句柄消亡。非 web-app 承载的 sheet 没人接 `noticeRequested`，发了无事。

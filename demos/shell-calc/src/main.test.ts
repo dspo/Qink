@@ -67,11 +67,18 @@ test("负载自带前导空白（宿主拼帧时多出的空格）被 trim", asy
   expect(out.chunks).toEqual([" 3\n"]);
 });
 
-test("裸行（无地址前缀，Pi 既有语义）同样落 default 会话", async () => {
+// 协议 v3：按第一个空格切地址——只有无空格整帧才是公共频道（地址 ""）；带空格的
+// 裸行会被切成「地址 + 负载」，所以宿主给公共频道拼帧必须带前导空格（如上）
+test("无空格裸行落公共频道；带空格裸行按首空格切成地址 + 负载（v3）", async () => {
   const { host, out } = makeCalc();
-  host.handleLine("2 * 3");
+  host.handleLine("2*3");
   await tick();
   expect(out.chunks).toEqual([" 6\n"]);
+  out.chunks.length = 0;
+  host.handleLine("2 * 3"); // 地址 "2"、负载 "* 3"：算式出错，错误帧仍回公共频道（演示不认地址）
+  await tick();
+  expect(out.chunks).toHaveLength(1);
+  expect(out.chunks[0]?.startsWith(" 错误：")).toBe(true);
 });
 
 /** start() 会往 process 挂 SIGINT / SIGTERM / uncaughtException 监听；收尾摘掉本测试新增的，不污染测试进程 */

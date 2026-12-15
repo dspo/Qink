@@ -8,8 +8,8 @@
 // 现状：main.cpp 只保留文档契约的廉价半边（AA_ShareOpenGLContexts 必须先于
 // QGuiApplication/首个 QPlatformOpenGLContext 落定，Qt 文档明言 initialize()
 // 与该 attribute 同效），Chromium 引导推迟到首个 web sheet 实例化时由
-// ensureInitialized() 触发（PiSessionSheet/CodespaceSheet 的 Component.onCompleted
-// 接线；视图本体在 Loader 内，本调用先于 WebEngineView 构造成立）。
+// ensureInitialized() 触发（WebAppSheet 的 Component.onCompleted 接线、浏览器
+// 经 BrowserProfile 单例；视图本体在 Loader 内，本调用先于 WebEngineView 构造成立）。
 //
 // A/B 纪律（方案 §6 真机数据驱动）：懒化是否采纳由 firstframe-probe 真机采样
 //（ttf / max / p95）对照表决定；web sheet 功能回归（selftest CODESPACE/TERMINAL

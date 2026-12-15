@@ -271,14 +271,16 @@ describe("后台任务不计入忙（Q36 语义不误伤）", () => {
     expect(runtime.liveState().subagentRunning).toBe(false);
     // FakeSession 没有 isBashRunning：前台 bash 分量缺席（falsy），后台任务没有混进来
     expect(runtime.liveState().bashRunning).toBeFalsy();
-    const status = runtime.status();
-    expect(status.running).toBe(false);
-    expect(status.summary).toBeUndefined();
+    const live = runtime.liveState();
+    expect(live.running).toBe(false);
+    // 后台任务不进人话（与 sleepable 同口径：它可以带着任务休眠）
+    expect(live.summary).toBeUndefined();
     // 对照组：Q36 既有语义仍在——turn 在跑时不休眠
     const session = (runtime as unknown as { session: FakeSession }).session;
     session.idle = false;
     expect(runtime.sleepable).toBe(false);
-    expect(runtime.status().running).toBe(true);
+    expect(runtime.liveState().running).toBe(true);
+    expect(runtime.liveState().summary).toBe("正在运行 turn");
     session.idle = true;
     expect(runtime.sleepable).toBe(true);
     runtime.dispose();

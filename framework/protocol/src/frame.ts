@@ -1,73 +1,64 @@
 /**
- * 线上分帧：一行 = 路由信封 + 一个空格 + 信纸（纯 Pi RPC JSON 行）。
- * 见 docs/pi-harness-protocol.md §2、§5。
+ * 线上分帧（协议 v3）：一行 = 地址 + 一个空格 + 负载（信封 address + " " +
+ * payload）。地址就是频道地址（Pi 的会话 id），不再有 /sessions/ 前缀；无空格
+ * 的整帧地址为空（公共频道）。见 docs/pi-harness-protocol.md §2、§5。
  */
 
-/** 会话路由前缀：`/sessions/<id>` */
-export const SESSION_ROUTE_PREFIX = "/sessions/";
+import { HOST_ROUTE } from "./host";
 
-/** 进程控制路由 */
+/** 应用控制路由的缺省值（SidecarHostOptions.controlRoute / SidecarSpec.controlRoute 可改）；v3 起只剩 hello */
 export const PROCESS_ROUTE = "/process";
-
-/** 无路由前缀的入站行落到这个默认会话（Pi 自带 RpcClient 兼容） */
-export const DEFAULT_SESSION_ID = "default";
 
 /** 单行上限：32 MiB */
 export const MAX_FRAME_BYTES = 32 * 1024 * 1024;
 
-/** 控制协议版本（hello 应答里的 protocolVersion）。2 = 新增附着进度通知 op:"progress" */
-export const PROTOCOL_VERSION = 2;
+/**
+ * 控制协议版本（hello 应答里的 protocolVersion）。
+ * - 2 = 新增附着进度通知 op:"progress"；
+ * - 3 = 频道化：信封地址即频道地址（不再有 /sessions/ 前缀）、控制路由只剩
+ *   hello、频道 op（channel.open / channel.close / channel.state）走 /host。
+ */
+export const PROTOCOL_VERSION = 3;
 
-/** 会话 id 的路由形式 */
-export function sessionRoute(id: string): string {
-  return SESSION_ROUTE_PREFIX + id;
-}
+/** 帧种类：host = 框架路由 /host；control = 应用控制路由（缺省 /process）；data = 频道数据面 */
+export type FrameKind = "host" | "control" | "data";
 
 /** 一帧的解析结果 */
 export interface ParsedFrame {
-  /** 会话 id（kind 为 session 时）——信封上的收件人 */
-  sessionId?: string;
-  /** 进程路由（kind 为 process 时恒为 "/process"） */
-  processRoute?: string;
-  /** 帧种类 */
-  kind: "session" | "process";
-  /** 信纸：路由前缀之后的纯 JSON 行（无路由时是整行） */
-  letter: string;
+  kind: FrameKind;
+  /** 信封上的地址：data 帧是频道地址（无空格整帧为 ""，公共频道）；host / control 帧是对应路由本身 */
+  address: string;
+  /** 负载：地址之后的整段（含空格原样保留）；无空格整帧时就是整行 */
+  payload: string;
 }
 
-/** 把路由与信纸拼成一帧（出站方向：复用器给会话行加前缀，控制应答加 /process） */
-export function frameLine(route: string, letter: string): string {
-  return `${route} ${letter}`;
+/** 向一个地址拼一帧（出站方向：复用器给频道行加地址，控制应答加 /process；地址为空产出前导空格） */
+export function frameLine(address: string, payload: string): string {
+  return `${address} ${payload}`;
 }
 
 /**
- * 按第一个空格切出一行里的路由与信纸。
+ * 按第一个空格切出一行里的地址与负载。
  *
- * - `/process …` → 控制行。
- * - `/sessions/<id> …` → 会话行（id 不含空格，切分无歧义）。
- * - 其余（不以已知路由开头）：整行是信纸，落到默认会话——Pi 自带的
- *   `RpcClient` 不加修改就能驱动后端。
+ * - `/host …` → host 行（框架 op：频道 open/close、metrics）。
+ * - `<controlRoute> …` → control 行（hello）。
+ * - 其余 `<address> …` → data 行：address 就是频道地址，原样交付，不认任何前缀。
+ * - 无空格：整行是负载，address 为 ""（公共频道）——Pi 自带的 RpcClient 不加
+ *   修改就能驱动后端。注意无空格的整行即使形如 `/process` 也不是控制行
+ *   （没有负载的控制帧没有意义）。
  */
-export function parseFrame(line: string): ParsedFrame {
+export function parseFrame(line: string, controlRoute: string = PROCESS_ROUTE): ParsedFrame {
   const spaceIndex = line.indexOf(" ");
-  const head = spaceIndex === -1 ? line : line.slice(0, spaceIndex);
-  if (head === PROCESS_ROUTE) {
-    return {
-      kind: "process",
-      processRoute: PROCESS_ROUTE,
-      letter: spaceIndex === -1 ? "" : line.slice(spaceIndex + 1),
-    };
+  if (spaceIndex === -1) {
+    return { kind: "data", address: "", payload: line };
   }
-  if (head.startsWith(SESSION_ROUTE_PREFIX)) {
-    const id = head.slice(SESSION_ROUTE_PREFIX.length);
-    if (id.length > 0 && !id.includes(" ")) {
-      return {
-        kind: "session",
-        sessionId: id,
-        letter: spaceIndex === -1 ? "" : line.slice(spaceIndex + 1),
-      };
-    }
+  const address = line.slice(0, spaceIndex);
+  const payload = line.slice(spaceIndex + 1);
+  if (address === HOST_ROUTE) {
+    return { kind: "host", address, payload };
   }
-  // 无路由前缀：整行都是信纸，落默认会话
-  return { kind: "session", sessionId: DEFAULT_SESSION_ID, letter: line };
+  if (address === controlRoute) {
+    return { kind: "control", address, payload };
+  }
+  return { kind: "data", address, payload };
 }

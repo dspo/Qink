@@ -11,7 +11,7 @@
 ## 分层
 
 ```text
-QWebChannel 桥（宿主，桥即地址）                src/bridge/
+宿主桥（@steer/plugin-shell 频道 + @steer/web-sdk 信纸桥，桥即地址）  src/bridge/
   ↓ 纯 Pi JSON 行
 RPC 客户端（命令 id 配对、按形状分流）          src/rpc/
   ↓ response / extension_ui_request / 事件
@@ -48,8 +48,8 @@ pi-app/
    │  ├─ globals.css          设计系统：字体、令牌、刻度、标题工具类、滚动条规则
    │  ├─ base.css             应用文档的地基（高度链锁到视口，文档级滚动关掉）
    │  └─ chrome.test.ts       滚动条规则的形状契约
-   ├─ bridge/                 SessionBridge 接口、QWebChannel 连接、外壳通道（shell）、
-   │                          链接打开语义（open-link）、测试假桥（fake）、开发桥（dev）
+   ├─ bridge/                 SessionBridge 接口、宿主桥适配（host：频道 + 信纸桥 → Pi 的桥面）、
+   │                          外壳通道（shell）、链接打开语义（open-link）、测试假桥（fake）、开发桥（dev）
    ├─ rpc/client.ts           RpcClient：命令补 id、应答配对、按形状分流
    ├─ store/                  sessions、transcript、composer、staging、loadout、
    │                          loadout-view、ask-drafts、selection-comments
@@ -216,8 +216,11 @@ user 气泡、思考泳道）共用。属性面：
   之后是对话（待答的卡在转录末尾）。样板页直接挂它。
 - `PiSessionPage`：生产入口——绑定桥、主题绑定、跨 sheet 注意力、桥失败面。
 
-页面不依赖路由库：桥才是地址（会话 id 与只读形态都读桥）。宿主装载页面用的 URL
-形状不变，对页面只是定位式。绑定只在页面装载时发生一次（`useBindOnce` →
+页面没有路由：桥才是地址——会话身份是频道的 address（`channel.address`），cwd 与
+只读形态读后端 `get_state` 快照；宿主装载页面用的是不带 hash 路由的入口 URL。页面
+不感知 WebChannel：频道经 `@steer/plugin-shell`、信纸桥（主题 / 标题 / 宿主通知）经
+`@steer/web-sdk` 消费，`bridge/host.ts` 把两者适配成 `SessionBridge`（attach 后
+establish 让后端重放在途一轮）。绑定只在页面装载时发生一次（`useBindOnce` →
 `bindBridgeFromHost()`；测试与样板页直接 `bindBridge(桥)`）。
 
 ### 几条关键行为
@@ -267,7 +270,8 @@ user 气泡、思考泳道）共用。属性面：
 - **暂存逐行堆放**：不折叠、没有摘要行开关——对暂存的操作是高频的，没有一行藏在
   展开体里。每条一行：道别圆点、单行文本（点击即编辑移回）、图片缩略、冻结的批注，
   行尾四个动作钮恒可见。入列回执是新行滚入可视盒并闪光一拍（`session/composer/staging.tsx`）。
-- **只读形态**（子代理转录页签，判据是桥的 `readOnly`）：composer 那一整块不渲染
+- **只读形态**（子代理转录页签，判据是快照 `get_state` 的 `readOnly`，落在视图的
+  `readOnly` 上；拿快照前为 false）：composer 那一整块不渲染
   （不是 disabled、不留假输入框），批注编排层、elicitation 弹层与 pane 级图片 drop
   一并退场；转录侧全留，下方给一行安静的页脚（模型 · 档位）。
 
@@ -306,8 +310,8 @@ C++ 自检的 SC 组（`src/selftest_pi.cpp`）与移植过来的组件测试靠
 `bindBridge(bridge)`：接上桥的信号 → 发 `get_state` 与 `get_entries` 取快照 →
 `get_entries` 的条目按「根到 leafId 的当前分支」重放（`visibleBranch`，压缩处按 Pi
 自己的 buildContextEntries 规则截断）→ `loaded` 置位、`sessionState` 就绪。之后实时
-内容靠 agent 事件流（**常规消息落盘不发 `entry_appended`**，见下）；页面重载时宿主
-重新 `open`，再走一遍快照。
+内容靠 agent 事件流（**常规消息落盘不发 `entry_appended`**，见下）；页面重载时自己
+重新 `establish`（`connectHostBridge` 里 attach → establish → 快照），再走一遍快照。
 
 ### 线上事件时序（对照 Pi SDK 1.5.0 源码核实，归约按它设计）
 
@@ -349,8 +353,8 @@ Store 按关注点拆成几个模块，`sessions.ts` 是入口（它反向 impor
 | 读 | 说明 |
 |---|---|
 | `views` / `viewFor(id)` | 会话投影，按 pi 会话 id |
-| `boundId` | 当前绑定的会话 id（桥的 sessionId 即视图的键） |
-| `sessionReadOnly` | 只读形态（桥的 `readOnly`） |
+| `boundId` | 当前绑定的会话 id（频道地址即视图的键） |
+| `sessionReadOnly` | 只读形态：当前绑定视图 `readOnly` 的派生（快照 `get_state` 的 `readOnly`） |
 | `sessionModels` | 模型选择器的目录：`{ status, data?, error? }` |
 | `pendingUi` | 等待应答的界面请求：`{ sessionId, request, toolCallId? }` |
 | `attentionRequest` | 跨 sheet 的注意力请求（issue_14）：另一会话阻塞待答而它的页签没聚焦时，宿主挑一座可见的会话桥递过来；页面据此弹吐司 |
@@ -419,9 +423,11 @@ tokens 按 Pi 自己的 calculateContextTokens 同式）不进 SessionView——
 | `sessionState` | 不产生 `"dead"`（本链路按需拉起进程，失败用 `"interrupted"` 表达）；快照失败也是 `"interrupted"` |
 | `compacting` | 压缩进行中（issue_10）：`compaction_start` 置位，`compaction_end` 或 compaction 条目到达清（boundary-draft 路径不发 end，双清幂等）；快照 `get_state` 的 `isCompacting` 种初值。页脚画安静的进行中行（`session-compacting`）。压缩摘要落 note 泳道但带来源标识（`NoteEntry.source: "compaction"`，「压缩摘要」标签）；`/compact [instructions]` 的自定义指令经 RPC `customInstructions` 透传（Pi TUI parity） |
 
-### 重载时序（宿主现状）
+### 重载时序
 
-页面连上通道后的第一条命令触发 open，open 会先重放在途一轮的全部事件行
+页面接上通道后先 `sheet.attach()` 再 `channel.establish()`（= 宿主的 `channel.open`，
+不带参数 = 复用 sheet 开频道时的 cwd；宿主不在加载成功时替页面 open——那会抢在
+通道就绪之前，重放的行会丢），open 会先重放在途一轮的全部事件行
 （页面据此建实时行），页面自己发的 `get_entries` 快照应答在其后才到。Store 按
 `mergeSnapshot` 合并：快照从分支重建，按（role, timestamp）与 `toolCallId` 对回
 实时行——沿用实时行的 id、补 `entryId`；对不上的实时层（草稿、未消化的乐观行、
@@ -487,7 +493,7 @@ WebEngine 只取 woff2，另两份约 900KB 是死重）；资源一律落文件
 CMake configure 期就会构建前端（`build:pi-app`），缺 bun/vite 即 `FATAL_ERROR`——
 纯 C++/QML 改动也需要整套 JS 工具链在场（产物与宿主同构建，不留「忘了重构建
 前端」的缝）。进 dist 的 workspace 源码（本包、`contracts/src`、`editor/src`、
-`framework/web-sdk/src`）都在 stamp 的依赖集合里。
+`framework/plugin-shell/src`、`framework/web-sdk/src`）都在 stamp 的依赖集合里。
 
 实测清单（体积为 2026-12-11 的实测；文件数以 `script/dist-manifest.json` 现数为准，
 共 56 个文件；量级参考）：
@@ -511,7 +517,9 @@ cd pi-app && bun run typecheck && bun run build && bun run check:dist
 
 ## 端到端自检（SC 组）与浏览器开发夹具
 
-- **自检 SC 组**（`STEER_SELFTEST_SCRIPTED_HARNESS=1`，已入 `make selftest-all`）：
+- **自检 SC 组**（`STEER_SELFTEST_SCRIPTED_HARNESS=1`，已入 `make selftest-all`；
+  Pi 原生对接 qink-plugin-shell 的 MR 里暂为 SKIP + `TODO(selftest-migration)`，归自检
+  迁移任务按频道面重做，以下是迁移后的探针面）：
   脚本化后端驱动真实页面——桥层断言事件序列、中止、界面请求的重发与重放、隐藏
   再切回的重放；DOM 层断言 composer 打字 + 真实鼠标发送、装载块开合、模型菜单
   （`model-search` 聚焦、provider 行两行文案）、暂存行、skill 调用、模型分隔线、
@@ -541,8 +549,9 @@ cd pi-app && bun run typecheck && bun run build && bun run check:dist
   中英混排、组件、Markdown、user 气泡各一节，右上角切浅深。会话 id 以 `gallery`
   开头的会话拿到一份覆盖全部行型的转录预设（C++ 自检也用它）。
 - **开发夹具**：`bun run dev:all`（仓库根 `bun run dev:pi-app`）并行起
-  `dev/harness-server.mjs`（WS 服务扮演宿主：懒启动、hello/open、路由信封、命令
-  排队、重载重放）与 Vite dev server；此时 `/` 上的生产页面经开发桥
+  `dev/harness-server.mjs`（WS 服务扮演宿主：懒启动、hello 握手、`channel.open` /
+  `channel.close` 应答、`channel.state` 转发、地址信封（线协议 v3）、open 前到达的
+  命令排队、重载重放）与 Vite dev server；此时 `/` 上的生产页面经开发桥
   （`bridge/dev.ts`，只在 `import.meta.env.DEV` 分支动态 import，生产构建整棵摇掉）
   连 node 进程里的脚本化后端。URL 参数 `?session=`、`?cwd=`、`?dark=1|0`、`?reset=1`、
   `?harness=<port>`（夹具用 `STEER_DEV_HARNESS_PORT` 换了端口时把页面指到它——并行开发时
@@ -581,7 +590,7 @@ cd pi-app && bun run typecheck && bun run build && bun run check:dist
 | mermaid | 12.4.1 | MIT | 图 |
 | rehype-harden / remark-breaks | 1.1.9 / 4.0.0 | MIT | 链接与图片来源加固 / 单换行即换行 |
 | @fontsource-variable/geist、geist-mono | 5.3.1 | OFL-1.1 | 字体资产 |
-| @steer/pi-contracts、@steer/editor、@steer/web-sdk | workspace | 私有（第一方） | 线上行与 RPC 形状；CM6 唯一声明点（经子路径 1:1 透传，本包不直接解析 `@codemirror/*`）；通道连接 |
+| @steer/pi-contracts、@steer/editor、@steer/plugin-shell、@steer/web-sdk | workspace | 私有（第一方） | 线上行与 RPC 形状；CM6 唯一声明点（经子路径 1:1 透传，本包不直接解析 `@codemirror/*`）；频道客户端（qink-plugin-shell 的页面侧绑定）；信纸桥 / 外壳桥客户端与 dev 降级 |
 | vite（dev） / @vitejs/plugin-react | 8.4.0 / 6.3.0 | MIT | 构建 |
 | typescript（dev） | 7.0.2 | Apache-2.0 | 类型检查 |
 | happy-dom / @happy-dom/global-registrator（dev） | 21.0.4 | MIT | 组件测试的 DOM |

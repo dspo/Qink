@@ -8,7 +8,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { closeSheet, focusSession, openBrowserSheet, openExternal, openFile, openFileInBrowser } from "./shell";
 
-/** 通道里的对象表：每个用例按需放 shell（连接由 qwebchannel.ts 缓存，表本身不变） */
+/** 通道里的对象表：每个用例按需放 shell（连接由 @steer/web-sdk 缓存，表本身不变） */
 const objects: Record<string, unknown> = {};
 let opened: unknown[][] = [];
 let infos: unknown[][] = [];

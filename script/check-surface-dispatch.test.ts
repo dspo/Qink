@@ -23,9 +23,9 @@ const FIXTURE_QML = `
 Item {
     delegate: Item {
         readonly property var bodyByKind: ({
-            session: sessionC,
-            subsession: sessionC,
-            codespace: codespaceC,
+            session: webAppC,
+            subsession: webAppC,
+            codespace: webAppCodespaceC,
             web: webC,
             wasm: webC,
             terminal: terminalC,
@@ -104,7 +104,7 @@ describe("check-surface-dispatch 守卫", () => {
     expect(result.onlyInManifest).toEqual(["thinking"]);
   });
 
-  test("反例：hosting 改错（session web-app→qml）而 body 仍 sessionC → 红（评审 th_W5G58D）", () => {
+  test("反例：hosting 改错（session web-app→qml）而 body 仍 webAppC → 红（评审 th_W5G58D）", () => {
     const manifest = JSON.stringify({
       schemaVersion: 1,
       apps: [
@@ -122,7 +122,7 @@ describe("check-surface-dispatch 守卫", () => {
   });
 
   test("反例：body 指到别的 Component（session: otherC）键仍对 → 红", () => {
-    const qml = FIXTURE_QML.replace("session: sessionC", "session: otherC");
+    const qml = FIXTURE_QML.replace("session: webAppC", "session: otherC");
     const result = checkDispatch(qml, fixtureManifest(KINDS));
     expect(result.ok).toBe(false);
     expect(result.mismatches.some((m) => m.kind === "session" && m.reason.includes("body"))).toBe(true);
@@ -138,7 +138,7 @@ describe("check-surface-dispatch 守卫", () => {
   });
 
   test("反例：字面量内注释冒充键（// fake: fakeC）不被当成键", () => {
-    const qml = FIXTURE_QML.replace("session: sessionC,", "session: sessionC,\n            // fake: fakeC");
+    const qml = FIXTURE_QML.replace("session: sessionC,", "session: webAppC,\n            // fake: fakeC");
     expect(extractDispatchKinds(qml)).toEqual(KINDS);
     const result = checkDispatch(qml, fixtureManifest(KINDS));
     expect(result.ok).toBe(true);
@@ -163,7 +163,8 @@ describe("check-surface-dispatch 守卫", () => {
   test("extractDispatchEntries 提取 kind+body 对（声明序）", () => {
     const entries = extractDispatchEntries(FIXTURE_QML);
     expect(entries.map((e) => e.kind)).toEqual(KINDS);
-    expect(entries.find((e) => e.kind === "session")?.body).toBe("sessionC");
+    expect(entries.find((e) => e.kind === "session")?.body).toBe("webAppC");
+    expect(entries.find((e) => e.kind === "codespace")?.body).toBe("webAppCodespaceC");
     expect(entries.find((e) => e.kind === "wasm")?.body).toBe("webC");
   });
 });

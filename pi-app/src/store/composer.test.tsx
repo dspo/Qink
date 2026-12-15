@@ -51,7 +51,7 @@ function respond(bridge: FakeSessionBridge, commandType: string, data: unknown):
 }
 
 async function mountComposer() {
-  const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+  const bridge = new FakeSessionBridge(SESSION);
   bindBridge(bridge);
   respond(bridge, "get_state", STATE_DATA);
   respond(bridge, "get_entries", { entries: [], leafId: null });
@@ -131,7 +131,7 @@ describe("同步协议：store 为真源，CM6 为 view", () => {
       probeRenders += 1;
       return null;
     }
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     bindBridge(bridge);
     respond(bridge, "get_state", STATE_DATA);
     respond(bridge, "get_entries", { entries: [], leafId: null });
@@ -151,7 +151,7 @@ describe("同步协议：store 为真源，CM6 为 view", () => {
 
 describe("入列与开合解耦（W6 staging：暂存逐行堆放、不再折叠）", () => {
   async function bindStreaming() {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     bindBridge(bridge);
     respond(bridge, "get_state", { ...STATE_DATA, isStreaming: true });
     respond(bridge, "get_entries", { entries: [], leafId: null });

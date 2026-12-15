@@ -41,9 +41,9 @@
 ## 3. 结构
 
 - **一个 sheet 一个视图，一个 React 应用实例。** 一个视图对应一个渲染进程。
-- **分层。** 桥适配（`bridge/`）把 QWebChannel 对象包成 `SessionBridge` 接口，RPC 客户端（`rpc/`）给命令配 id、按形状分流，Store（`store/`）归约。界面分三层：组件层（`components/ui/`，shadcn/ui 生成件与四件对话原语）、Markdown（`components/markdown/`）、会话页（`session/`），都只读 signals、只调动作。设计系统（令牌、字体、刻度）在 `styles/globals.css`。页面发的、收的都是纯 Pi JSON 行，地址在宿主侧的路由信封上。
+- **分层。** 桥适配（`bridge/host.ts`）把 `@steer/plugin-shell` 的频道客户端与 `@steer/web-sdk` 的信纸桥包成 `SessionBridge` 接口（页面不感知 WebChannel，Pi 原生对接 qink-plugin-shell 后改），RPC 客户端（`rpc/`）给命令配 id、按形状分流，Store（`store/`）归约。界面分三层：组件层（`components/ui/`，shadcn/ui 生成件与四件对话原语）、Markdown（`components/markdown/`）、会话页（`session/`），都只读 signals、只调动作。设计系统（令牌、字体、刻度）在 `styles/globals.css`。页面发的、收的都是纯 Pi JSON 行，地址在宿主侧的路由信封上。
 - **界面按 shadcn/ui 重做，功能一项不丢。** `session/` 下按页面壳、转录行、工具行与思考泳道、导航 rail、选区批注、输入道、计划与子代理、装载块、待答的卡分目录；数据层照实适配 Pi 原生 RPC。保留 v1 的五处交互（user 气泡的表面样式、导航 rail、批注放在 composer、composer 的无边框外观与选择器位置、暂存逐行可见）。pi-app 豁免于全应用的视觉统一，令牌自成一套。
-- **桥即地址。** 页面不依赖路由库。宿主装载页面用的 URL 形状（`/containers/<容器 id>/pi-sessions/<会话 id>`）对页面只是定位式，视图的键是桥的 `sessionId` 属性。
+- **频道即地址。** 页面不依赖路由库，宿主装载页面用的入口 URL 不带 hash 路由（Pi 原生对接 qink-plugin-shell 后改，之前是 `/containers/<容器 id>/pi-sessions/<会话 id>` 的定位式路由）；视图的键是频道的 `address`（`channel.address`，即 Pi 的会话 id）。
 - **Store 是投影。** 页面任何时候都可以丢弃，重建时先连通道，发 `get_state` 与 `get_entries` 取快照；实时内容靠 agent 事件流（常规消息落盘不发 `entry_appended`，见 §4.2）。
 - **消息列表是线性的。** Pi 的会话是树（分支、切换、上下文压缩），首版只呈现当前分支。
 
@@ -139,14 +139,14 @@ agent_start → turn_start
 
 ### 4.5 重载时的到达顺序
 
-页面重载后，宿主让页面接上通道后的第一条命令去触发 `open`，后端在 `open` 上重放在途一轮的全部事件行、重发未决的界面请求，页面的快照应答在其后才到。Store 按 `mergeSnapshot` 合并：快照从分支重建，按（role, timestamp）与 `toolCallId` 对回重放建出的实时行，沿用实时行的 id、补 `entryId`；实时层（草稿、未消化的乐观行、执行中的卡、快照里还没有的定稿行）带回来。界面不需要关心这个先后。
+页面重载后，页面接上通道先 `sheet.attach()`（让宿主知道有活页面，补投它不在时攒下的通知）再 `channel.establish()`（= `channel.open`，不带参数 = 复用宿主开频道时的 cwd），后端在 open 上重放在途一轮的全部事件行、重发未决的界面请求，页面的快照应答在其后才到。Store 按 `mergeSnapshot` 合并：快照从分支重建，按（role, timestamp）与 `toolCallId` 对回重放建出的实时行，沿用实时行的 id、补 `entryId`；实时层（草稿、未消化的乐观行、执行中的卡、快照里还没有的定稿行）带回来。界面不需要关心这个先后。
 
-**附着进度更早。** **每个会话独立装载**（User 定案：用户视角里每个对话都装载自己的资源，新建与历史会话同一套呈现，后端的进程复用与模型目录缓存不泄漏到 UI）：每次 attach 后端在 open 应答之前发两阶段 `progress`（协议 §4.2），经桥的 `bootState` 属性/信号投给 Store——**投给两个消费面，语义不同**（热重开修订，User 定案：恢复历史 ≠ 重新初始化）：
+**附着进度更早。** **每个会话独立装载**（User 定案：用户视角里每个对话都装载自己的资源，新建与历史会话同一套呈现，后端的进程复用与模型目录缓存不泄漏到 UI）：每次 attach 后端在 open 应答之前发两阶段 `channel.state`（`state: "loading"` + `data.boot`，协议 §4.2），页面从频道客户端的 `state` 事件与 `stateData` 现值读（`onBootProgress` / `onBootFacts`）——**投给两个消费面，语义不同**（热重开修订，User 定案：恢复历史 ≠ 重新初始化）：
 
-- **播报清单（`bootPhases`）**：加载页把它们画成逐行勾选的播报——启动、模型目录、上下文、技能、扩展，技能与扩展名单照 Pi TUI 启动横幅输出。它**只累积本次绑定期间活到的阶段**：绑定时清零，且订阅不回放桥的保留现值——bootState 是保留值，热重开（页签切回，页面重载）时回放它会把上一轮装载的清单画进本次加载屏（用户看到「技能 87 项 ✓」以为在重装，实际只是快照飞行），属事实错误。热重开的加载屏因此只剩「正在恢复对话…」一行；冷启动与唤醒重附着（runtime 休眠后重装，阶段活到达）照常播报。标题两态不只看活阶段：无活阶段时以 `bootFacts` 有无分辨「热重开（桥有保留现值，有历史可恢复）」与「从未装载过（新建会话、绑定后的首帧——`bootFacts` 为空）」，后者画「正在加载对话…」，不让「恢复」落到没有历史可恢复的对话上。
-- **装载事实（`bootFacts`）**：转录开头那块**装载块**的数据源——上下文、技能、工具、MCP、扩展、子代理六面的已装载清单与技能警告、扩展错误，默认展开、可折叠，与 pi TUI 的启动横幅同一语义。它订阅即得 bootState 现值（含上一轮装载的保留值，晚连不丢），绑定时不清、后端退出不清——它描述的是「本会话装载了什么」，跨页签切换/页面重连保留最后已知清单是正确语义。
+- **播报清单（`bootPhases`）**：加载页把它们画成逐行勾选的播报——启动、模型目录、上下文、技能、扩展，技能与扩展名单照 Pi TUI 启动横幅输出。它**只累积本次绑定期间活到的阶段**：绑定时清零，且 `onBootProgress` 只收订阅后的 state 事件、不回放现值——`data.boot` 是保留值（复用器跨休眠保留），热重开（页签切回，页面重载）时回放它会把上一轮装载的清单画进本次加载屏（用户看到「技能 87 项 ✓」以为在重装，实际只是快照飞行），属事实错误。热重开的加载屏因此只剩「正在恢复对话…」一行；冷启动与唤醒重附着（runtime 休眠后重装，阶段活到达）照常播报。标题两态不只看活阶段：无活阶段时以 `bootFacts` 有无分辨「热重开（桥有保留现值，有历史可恢复）」与「从未装载过（新建会话、绑定后的首帧——`bootFacts` 为空）」，后者画「正在加载对话…」，不让「恢复」落到没有历史可恢复的对话上。
+- **装载事实（`bootFacts`）**：转录开头那块**装载块**的数据源——上下文、技能、工具、MCP、扩展、子代理六面的已装载清单与技能警告、扩展错误，默认展开、可折叠，与 pi TUI 的启动横幅同一语义。它订阅即读 `stateData.boot` 现值（`onBootFacts`；含上一轮装载的保留值，晚连不丢），绑定时不清、后端退出不清——它描述的是「本会话装载了什么」，跨页签切换/页面重连保留最后已知清单是正确语义。
 
-bootState 现值保留到下一次 attach 才覆盖（open ok 不清空）：warm 进程里 attach（几十毫秒）远早于页面连上 QWebChannel（约 1 秒），清空会让页面永远读不到装载清单。已知降级（如实）：附着进行中页面重载，播报清单缺席——订阅现值分不清「在飞装载」与「上一轮装载」，装载块不受影响。模型目录的预取也从 composer 挂载提前到绑定：`get_available_models` 跟着快照命令进 attach 期间的队列，open ok 一放行就应答，用户首点模型 picker 时目录多半已在。紧随目录再发一条 `_zu/providers/list`（协议 §4.3）取 provider 显示名——选择器的 provider 行第一行显示名、第二行 id（原生目录只带 id，此前两行都画 id 就是这个缺口）；两者互不等待，显示名拿不到时第一行暂按 id 画、目录本身不受影响，下次加载目录再试。
+`data.boot` 现值保留到下一次 attach 才覆盖（宿主与频道都不清空）：warm 进程里 attach（几十毫秒）远早于页面连上 WebChannel（约 1 秒），清空会让页面永远读不到装载清单。已知降级（如实）：附着进行中页面重载，播报清单缺席——订阅现值分不清「在飞装载」与「上一轮装载」，装载块不受影响。模型目录的预取也从 composer 挂载提前到绑定：`get_available_models` 跟着快照命令进 attach 期间的队列，open ok 一放行就应答，用户首点模型 picker 时目录多半已在。紧随目录再发一条 `_zu/providers/list`（协议 §4.3）取 provider 显示名——选择器的 provider 行第一行显示名、第二行 id（原生目录只带 id，此前两行都画 id 就是这个缺口）；两者互不等待，显示名拿不到时第一行暂按 id 画、目录本身不受影响，下次加载目录再试。
 
 ### 4.6 应答是不可信输入
 
@@ -237,7 +237,7 @@ pi-app 豁免于全应用的视觉统一：令牌在 `globals.css` 自成一套�
 
 `Markdown` 组件（`components/markdown/index.tsx`）是 Streamdown 的加固包装，助手回复、user 气泡、思考泳道共用。属性面：`markdown`、`options.streaming` / `options.breaks`、`selectable`、`streamingCaret`、`allowRemoteImages`、`flush`、链接只上报（`onLinkPress`）。
 
-- **安全。** 模型输出是不可信输入：不装 `rehype-raw`（原始 HTML 落为文本）；`rehype-sanitize` 之外再过一道收紧的 `rehype-harden`，`<style>` 永不放行，`<script>`、事件属性、`javascript:` 链接一律不生效。链接的点击被拦下，只交给宿主的 `openLink`（集成浏览器或系统浏览器、危险 scheme 拒绝），页面跑在 hash 路由上，从不自己导航。`<img>` 默认只放行位图的 data URI：远程地址可以当追踪信标，不发请求（开关 `allowRemoteImages` 默认关）。`svg` 围栏不内联：整份文档进 `<img>` 的 data URL——图片里的 SVG 文档是平台级沙箱（不执行脚本、不加载外部资源、不响应交互、样式不外泄、画不出自己的盒子）。
+- **安全。** 模型输出是不可信输入：不装 `rehype-raw`（原始 HTML 落为文本）；`rehype-sanitize` 之外再过一道收紧的 `rehype-harden`，`<style>` 永不放行，`<script>`、事件属性、`javascript:` 链接一律不生效。链接的点击被拦下，只交给宿主的 `openLink`（集成浏览器或系统浏览器、危险 scheme 拒绝），页面是不带路由的入口 URL，从不自己导航。`<img>` 默认只放行位图的 data URI：远程地址可以当追踪信标，不发请求（开关 `allowRemoteImages` 默认关）。`svg` 围栏不内联：整份文档进 `<img>` 的 data URL——图片里的 SVG 文档是平台级沙箱（不执行脚本、不加载外部资源、不响应交互、样式不外泄、画不出自己的盒子）。
 - **围栏注册表。** `registerFence(lang, 组件)` 按围栏语言注册渲染器，新增一种语言不改管线。渲染器是 React 组件，产物直接是受信的 React 子树，不经过消毒字符串；什么都没画时外层退回普通代码块。内置 `svg`（图片沙箱）与 `mermaid`（围栏闭合后延迟加载库并渲染，产物直接内联——依赖库的 strict 级别；套第二层 SVG 消毒会丢节点标签，见[坑清单](pi-harness-pitfalls.md) §1）。公式走 `@streamdown/math`，HTML 输出并随包带字体（纯 MathML 的观感取决于系统有没有数学字体）。
 - **流式。** 恒为块模式：追加文本只重渲染末块，前面块的 DOM 身份不变；半开语法由 remend 补全后按闭合显示；末尾围栏没闭合时块内的染色与画图先欠着，闭合那一刻再做。
 - **代码高亮。** 自写的 Shiki 插件，精选 53 种语言进固定的 `shiki.js`，不阻塞首屏：就绪前代码块先落普通的 `<pre>`，就绪后重渲染。双主题，跟随 `data-theme`。不用官方的 `@streamdown/code`（361 种语言各拆一个懒加载模块，规格 §12）。
@@ -286,13 +286,13 @@ pi-app 豁免于全应用的视觉统一：令牌在 `globals.css` 自成一套�
 页面只在 Qt 里才能连上桥。两条路让它在 Vite dev server 下也能跑：
 
 - **设计样板页**（`bun run dev`，打开 `/dev/gallery.html`，不需要另起服务）：首节是可交互的会话页，跑的就是产品页面，数据来自页面进程内的脚本化后端——仓库的脚本化测试后端（`script/scripted-pi-harness.mjs`）可在浏览器里 import，剧本、线上形状、启动握手与 node 进程那种用法是同一份代码。控制条在 iframe 外面，容器宽度可切以模拟被挤窄的 sheet。往下是刻度、正文对照、中英混排、组件、Markdown、user 气泡各一节。详见规格 §13。
-- **开发夹具**（`bun run dev:all`）：一个本地服务（`dev/harness-server.mjs`）扮演宿主，spawn 脚本化测试后端，做 hello 握手、`open`、路由信封，经 WebSocket 与页面说话；`/` 上的生产页面在开发构建里发现不在 Qt 宿主时连它。刷新页面等于「隐藏 sheet 再切回」：后端跨连接保活，再 `open` 时重放在途一轮。生产构建把开发桥整棵摇掉。
+- **开发夹具**（`bun run dev:all`）：一个本地服务（`dev/harness-server.mjs`）扮演宿主，spawn 脚本化测试后端，做 hello 握手、`channel.open` / `channel.close` 应答、`channel.state` 转发与地址信封（线协议 v3），经 WebSocket 与页面说话；`/` 上的生产页面在开发构建里发现不在 Qt 宿主时连它。刷新页面等于「隐藏 sheet 再切回」：后端跨连接保活，再 `establish` 时重放在途一轮。生产构建把开发桥整棵摇掉。
 
 剧本按 prompt 的前缀选（`tools:`、`bash-fail:`、`bash-truncated:`、`bash-stream:`、`read:`、`edit:`、`write:`、`confirm:`、`input:`、`custom:`、`ask:`、`todos:`、`title:`、`visualize:`、`subagents:`、`subagent-fail:`、`fail:`、`long:`、`bulk:`、`mermaid:`、`thinking:`；`/skill:<name>` 是 skill 调用，其余落 `text`），载荷逐字段照 Pi 1.5.0 的源码，文本确定。端到端自检与手工验证用同一套。
 
 ### 9.3 端到端自检（SC 组）
 
-`STEER_SELFTEST_SCRIPTED_HARNESS=1`（已入 `make selftest-all`）：脚本化后端驱动真实页面，桥层断言事件序列（条目紧跟各自 `message_end`）、中止、界面请求的重发与重放、隐藏再切回的重放；DOM 层断言 composer 打字 + 真实鼠标发送、装载块开合、模型菜单（搜索框聚焦、provider 分组头两行）、暂存逐行、skill 调用只显示命令与参数、模型分隔行、导航 rail、剪贴板写入、错误行、全程 JS 控制台无错误。合成鼠标走标准 item 交付；打字经原生 value setter + input 事件（React 受控输入认这个）。
+`STEER_SELFTEST_SCRIPTED_HARNESS=1`（已入 `make selftest-all`；Pi 原生对接 qink-plugin-shell 后本组按频道面与 `@steer/plugin-shell` 重做，以下是迁移后的探针面）：脚本化后端驱动真实页面，桥层断言事件序列（条目紧跟各自 `message_end`）、中止、界面请求的重发与重放、隐藏再切回的重放；DOM 层断言 composer 打字 + 真实鼠标发送、装载块开合、模型菜单（搜索框聚焦、provider 分组头两行）、暂存逐行、skill 调用只显示命令与参数、模型分隔行、导航 rail、剪贴板写入、错误行、全程 JS 控制台无错误。合成鼠标走标准 item 交付；打字经原生 value setter + input 事件（React 受控输入认这个）。
 
 虚拟化列表的两个实测坑：窗口外的行不挂载，滚到目标要逐屏搜索再收敛；行高测量沉降期的瞬态重叠会让真实点击落到邻行——SC 组以工具卡折叠柄断言真实命中，复制按钮用 DOM click 触发（权限与写入仍走真实路径）。List 的偏移表必须在测量后重算（memo 依赖带 version），否则高于估算的行永久重叠。
 

@@ -9,15 +9,15 @@
  * - 前端 processHandle.send("1 + 2") → 宿主拼公共频道帧体 " 1 + 2"
  *   （帧体 = address + 空格 + 负载；address 为空 = 公共频道——issue_2 线协议
  *   定稿，宿主 SidecarRuntime 按第一个空格切分）；
- * - SDK handleLine → parseFrame：帧体首字符即空格 → head 为空，不命中
- *   /process 与 /sessions/ → 落 default 会话，letter 就是算式本体；
+ * - SDK handleLine → parseFrame（协议 v3）：帧体首字符即空格 → address 为 ""
+ *   （公共频道），kind 为 data → onChannelMessage("", 算式本体)；
  * - host.write("", result) 产出 " <结果>" 帧 → 宿主按第一个空格切出
  *   address "" → 投回进程级句柄的 messageReceived（公共频道）。
  *
  * 无会话、无频道、无状态：每行独立求值；进程随 sheet 生命周期（manifest
- * restore never / termination immediate）。本演示不建频道，宿主不会发
- * /host 帧——SDK 的 parseFrame 目前把 /host 行也当 default 会话信纸，
- * 将来用到频道时随 Pi 迁移在 SDK 侧加 /host 回调（issue_2 简报 §7）。
+ * restore never / termination immediate）。本演示不建频道、不提供 channels，
+ * 宿主不会发 /host 帧；即便收到 channel.open，SDK 也会代答 ok:false +
+ * "channels not supported"，演示不用自己应对。
  * stdout 只写协议，日志全走 stderr（SDK 约定）。
  */
 
@@ -34,10 +34,10 @@ const PROTOCOL_VERSION = 1;
  */
 export function createCalcHost(overrides: Partial<SidecarHostOptions> = {}): SidecarHost {
   const host = createSidecarHost({ appId: "calc", protocolVersion: PROTOCOL_VERSION, ...overrides });
-  host.onSessionLine((_sessionId, line) => {
+  host.onChannelMessage((_address, payload) => {
     // write 的 Promise 在本行写完时 resolve；写失败由 SDK 的 LineWriter 记日志
     // 不抛，故不必 await——回调保持同步，下一帧照常接
-    void host.write("", evaluate(line.trim()));
+    void host.write("", evaluate(payload.trim()));
   });
   return host;
 }

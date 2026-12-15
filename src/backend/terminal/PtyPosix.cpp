@@ -538,7 +538,7 @@ void Pty::reapAndPostExit()
     }
     if (!reaped)
         return;
-    // 退出码约定（同 PiSessionLink）：WEXITSTATUS 正常退出码；
+    // 退出码约定（同 SidecarRuntime）：WEXITSTATUS 正常退出码；
     // WIFSIGNALED 报信号号（如 Ctrl+C 报 SIGINT=2）
     int code = -1;
     if (WIFEXITED(status))

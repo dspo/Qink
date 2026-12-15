@@ -19,7 +19,7 @@
 | [canvas-persistence.md](canvas-persistence.md) | 画布布局怎么落盘、重开怎么按 restore 策略还原（持久化协议） |
 | [terminal-architecture.md](terminal-architecture.md) | 集成终端分几层、PTY/VT 仿真/渲染各怎么做、sheet 怎么接（已落地） |
 | [openidea-removal.md](openidea-removal.md) | OpenIDEA 集成全量移除的决策记录：为什么删、实测事实归档、用户自配 IDE MCP 配方 |
-| [subapp-framework.md](subapp-framework.md) | sub-app 框架详设（提案 v3，两轮评审修订待复审）：Surface/Runtime/Capability/Manifest 四概念、宿主 C++ 底座、SDK 边界、设置写者（topLevel 规则）、指标面随消费方交付、迁移序列；评审证据见 [reviews/](reviews/) |
+| [subapp-framework.md](subapp-framework.md) | sub-app 框架详设（已落地：PR1–PR3 + 监视器切片 + qink-plugin-shell 插件 + Pi 原生对接）：Surface/Runtime/Capability/Manifest 四概念、宿主 C++ 底座、SDK 边界、设置写者（topLevel 规则）、指标面随消费方交付、插件与两级句柄、迁移序列；评审证据见 [reviews/](reviews/) |
 | [design-language.md](design-language.md) | 全端视觉统一规范：Zu 设计性格、token 三层与单源生成、图标正典裁决、spinner taxonomy、阅读语域与可达性裁决、护栏门禁 |
 | [linux-dev-env.md](linux-dev-env.md) | Linux 开发环境怎么搭：工具链清单与来源、Qt 6.12 WebEngine 的坑、glibc 断层为什么决定打包必须在沙箱内、宿主 dev 构建的 cmake 形态 |
 
@@ -30,9 +30,11 @@
 | 内容 | 位置 |
 |---|---|
 | 后端：复用器、runtime、信任判定、入口 | `pi-harness/src/` |
-| 线协议的类型与分帧函数 | `contracts/src/` |
-| 宿主：进程级链路，每 sheet 一个的桥 | `src/backend/PiSessionLink.{h,cpp}`、`src/backend/PiSessionBridge.{h,cpp}` |
-| 会话 sheet 与它的 profile | `Steer/PiSessionSheet.qml`、`Steer/PiSessionProfile.qml` |
+| 线协议的类型与分帧函数 | `framework/protocol/src/`（`@steer/protocol`；`contracts/src/frame.ts` 是 re-export 垫片，Pi 的状态快照形状仍在 `contracts/src/control.ts`） |
+| 宿主：sidecar 进程监管（`SidecarRuntime`）、sheet 桥（`SheetBridge`） | `src/backend/host/` |
+| 宿主：qink-plugin-shell 插件（进程级 / 频道级句柄、频道表、`/host` 频道 op） | `src/backend/plugins/shell/`；设计见 [subapp-framework.md](subapp-framework.md) §5.7 |
+| web-app 类 sheet 的通用 body 与共用的 profile（Pi 对话 / 子代理只读页签 / 代码空间共用一份） | `Steer/WebAppSheet.qml`、`Steer/WebAppProfile.qml`；应用差异在 `subapps/pi.ts`、`subapps/codespace.ts` |
+| 页面侧 SDK（频道客户端 / 信纸桥与外壳桥客户端 / dev 降级）与 sidecar-sdk | `framework/plugin-shell/`、`framework/web-sdk/`、`framework/sidecar-sdk/` |
 | 会话页前端（React 应用）与它的构建接线 | `pi-app/`、`CMakeLists.txt`（前端产物打进 qrc） |
 | 测试桩、脚本化测试后端与自检 | `script/stub-pi-harness.mjs`、`script/scripted-pi-harness.mjs`、`src/selftest.cpp` |
 | SheetHandle 与首个上报方（web 浏览器） | `Steer/SheetHandle.qml`、`Steer/ShellStore.qml`、`Steer/WebSheet.qml` |
@@ -72,10 +74,10 @@ make lint && make selftest-all                        # 宿主，自检的分层
 | 后端 | 仓库里 `pi-harness/` 构建出的 Bun 单文件进程，也就是 sidecar。根目录的 `src/backend/` 是 Qt 的 C++ 类，不是这里说的后端 |
 | 宿主 | Steer 的 Qt 进程，包括 QML 外壳和 C++ 桥 |
 | 页面 | 跑在 `WebEngineView` 里的 React 应用 |
-| 桥 | 宿主里每个 sheet 一个的 QObject，经 QWebChannel 连到页面。桥本身就是该 sheet 的地址 |
-| 复用器 | 后端入口里把一条 stdin/stdout 管道分给多个会话 runtime 的部分，并管控制面 |
-| 信封 / 路由层 | 行首的路由前缀（`/sessions/<id>` 或 `/process`），只在共享管道上出现；负载是纯 Pi JSON |
-| 控制面 | 复用器自己的会话开/关与握手消息，走 `/process`，不混进 Pi 负载 |
+| 桥 | 宿主里注册进 sheet 的 QWebChannel 的 QObject。**频道**（`SidecarChannel`，qink-plugin-shell）是该 sheet 到 sidecar 的路由落点，频道地址即 sheet id 去 kind 前缀；**sheet 桥**（`SheetBridge`）是宿主 ↔ 页面的框架级面（主题 / 标题 / 在不在 / 通知）；应用自带的桥走 WebAppSheet 的扩展槽 |
+| 复用器 | 后端入口里把一条 stdin/stdout 管道分给多个会话 runtime 的部分，并管状态报告 |
+| 信封 / 路由层 | 行首的地址（信封），只在共享管道上出现：数据行是频道地址（Pi 的会话 id，或空 = 公共频道），另有 `/process`、`/host` 两个控制路由字面量；负载是纯 Pi JSON |
+| 控制面 | 宿主 ↔ 后端之间不混进 Pi 负载的消息：握手 `hello` 走 `/process`（历史例外）；频道的开 / 关与状态报告（`channel.open` / `channel.close` / `channel.state`）走 `/host` |
 | Pi RPC | Pi 自带的 RPC 模式，stdin 与 stdout 上的 JSON 行协议。线协议以它为准 |
 | ACP | Agent Client Protocol。不采用 |
 | AG-UI | Agent-User Interaction Protocol，事件流协议。不采用 |

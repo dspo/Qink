@@ -20,7 +20,8 @@ struct ManifestData {
     // 有效应用的完整 manifest（JSON→QVariant，字段逐字保持）
     QVariantList apps;
     // kind → surface spec：{kind, hosting, restore, termination, graceMs,
-    // title?, glyph?, appId}（title/glyph 仅声明了才有；appId 是归属应用）
+    // title?, glyph?, readOnly?, appId}（title/glyph/readOnly 仅声明了才有；
+    // appId 是归属应用）。surface 对象逐字带出，WebAppSheet 按 contains 判缺省
     QHash<QString, QVariantMap> surfaceByKind;
     // 带 settings 的应用分区声明（扁平化，每条含 appId：{appId, id, title, fields}）
     QVariantList settingsSections;
@@ -34,7 +35,7 @@ ManifestData parseManifests(const QByteArray &json);
 
 // manifest 的运行时读侧（docs/subapp-framework.md §5.1）：构造时读
 // qrc:/steer/apps/manifests.json（configure 期聚合生成，任务一），启动后静态，
-// 无 NOTIFY。QML 单例纪律与 PiSessionLink 同款：带默认构造时引擎不经 create()
+// 无 NOTIFY。QML 单例纪律（与 AppRegistry 外的各单例同款）：带默认构造时引擎不经 create()
 // 直接实例化，C++ 侧取同一实例须向引擎要（QQmlEngine::singletonInstance），
 // 不得自行 new。
 class AppRegistry : public QObject {
@@ -50,7 +51,7 @@ class AppRegistry : public QObject {
 public:
     // QML 单例入口。注意：本类带默认构造时引擎不经过 create() 直接实例化，
     // C++ 侧要用同一实例须向 QML 引擎要（QQmlEngine::singletonInstance），
-    // 不要自行 new——否则会出现两份注册表（PiSessionLink 同款纪律）。
+    // 不要自行 new——否则会出现两份注册表（QML 单例通例）。
     static QObject *create(QQmlEngine *qmlEngine, QJSEngine *jsEngine);
 
     explicit AppRegistry(QObject *parent = nullptr);

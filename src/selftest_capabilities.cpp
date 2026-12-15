@@ -22,13 +22,13 @@ QObject *engineSingleton(QQuickItem *anchor, const char *name)
 }
 
 // body objectName（SheetHost 分派表的落点组件）。新 web-app kind 须在此与下方
-// 夹具分支同步登记，否则本组红——名册漂移守卫的一部分
+// 夹具分支同步登记，否则本组红——名册漂移守卫的一部分。hosting "web-app" 一律
+// 通用 WebAppSheet（session/subsession/codespace 同一个 objectName）
 QString bodyNameForKind(const QString &kind)
 {
-    if (kind == QLatin1String("session") || kind == QLatin1String("subsession"))
-        return QStringLiteral("piSessionSheet");
-    if (kind == QLatin1String("codespace"))
-        return QStringLiteral("codespaceSheet");
+    if (kind == QLatin1String("session") || kind == QLatin1String("subsession")
+        || kind == QLatin1String("codespace"))
+        return QStringLiteral("webAppSheet");
     return QString();
 }
 
@@ -87,7 +87,7 @@ int runCapabilities(QQuickWindow *window, QQuickItem *selfTest)
     QTemporaryDir tmp;
     check(tmp.isValid(), "CAP 夹具：临时目录铸好");
 
-    PiSessionLink *link = qobject_cast<PiSessionLink *>(
+    auto *process = qobject_cast<steer::plugin::SidecarProcess *>(
         call(selfTest, "piLink").value<QObject *>());
 
     // ---- 接线面：逐 surface 经产品路径建 body，探针读 channel 注册面 ----
@@ -161,7 +161,7 @@ int runCapabilities(QQuickWindow *window, QQuickItem *selfTest)
     }
 
     // 收尾：停后端（session/subsession 夹具拉起过桩），清隔离状态根
-    stopBackendAndWait(link, "CAP 收尾：后端已退出");
+    stopBackendAndWait(process, "CAP 收尾：后端已退出");
     QDir(qEnvironmentVariable("STEER_STATE_ROOT")).removeRecursively();
     qDebug().noquote() << (s_failures == 0 ? "SELFTEST OK" : "SELFTEST FAILED");
     return s_failures == 0 ? 0 : 1;

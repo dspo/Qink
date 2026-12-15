@@ -5,12 +5,12 @@ import QtWebEngine
 
 // 浏览器 sheet 专用 WebEngineProfile（issue_13）——第三方页身份边界：
 // Chrome 兼容别名（UA 请求头 / navigator.userAgent）+ window.chrome 最小
-// 存在性 shim 只挂本 profile。第一方页（PiSessionProfile/CodespaceProfile）
-// 保持引擎默认 UA、零注入，不夹带；cookie/缓存/权限记录同样互不相通
+// 存在性 shim 只挂本 profile。第一方 web-app 页（WebAppProfile，全应用共用
+// 一份）保持引擎默认 UA、零注入，不夹带；cookie/缓存/权限记录同样互不相通
 //（坑清单 §2 profile 共用纪律）。
-// 与两第一方 profile 的 off-the-record 不同，本 profile 持久化（storageName）：
+// 与 WebAppProfile 的 off-the-record 不同，本 profile 持久化（storageName）：
 // 集成浏览器是真实浏览面，站点登录态须跨启动存续（改前走默认 profile 即持久）。
-// QML 单例承载（QT_QML_SINGLETON_TYPE），同 PiSessionProfile 模式。
+// QML 单例承载（QT_QML_SINGLETON_TYPE），同 WebAppProfile 模式。
 WebEngineProfile {
     id: root
 

@@ -215,7 +215,7 @@ QVariantList ReadPiModels(SteerExecutionWorld &world, const QString &agentDir) {
 }  // namespace
 
 QObject *ThinkingLink::create(QQmlEngine *qmlEngine, QJSEngine *jsEngine) {
-    // 单例所有权归 QML 引擎（PiSessionLink 同款：jsEngine 持有，C++ 不自行管理）。
+    // 单例所有权归 QML 引擎（QML 单例通例：jsEngine 持有，C++ 不自行管理）。
     Q_UNUSED(qmlEngine)
     Q_UNUSED(jsEngine)
     return new ThinkingLink(nullptr);

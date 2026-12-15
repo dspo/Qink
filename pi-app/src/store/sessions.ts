@@ -5,10 +5,11 @@
  * get_state 与 get_entries 取快照，转录行以 agent 事件为准（message_end
  * 即定稿），快照经 mergeSnapshot 与实时层按身份键合并。
  *
- * 一个页面一座桥，桥就是地址（路由参数只是装饰）：绑定桥的 sessionId
- * 即视图的键。页面发的、收的都是纯 Pi JSON。
+ * 一个页面一座桥，桥就是地址：绑定桥的 sessionId（频道地址）即视图的键，
+ * 页面地址不带路由。cwd 与只读形态是后端的事实，读 get_state 快照。
+ * 页面发的、收的都是纯 Pi JSON。
  */
-import { batch, effect, signal } from "@preact/signals-core";
+import { batch, computed, effect, signal } from "@preact/signals-core";
 import {
   appendUserSelectTail,
   parseSkillCommand,
@@ -45,9 +46,10 @@ import {
   type TodosWriteData,
   type UserSelectQuote,
   type ZuJsonAgentSessionEvent,
+  type ZuSessionState,
 } from "@steer/pi-contracts";
 import { connectWithDevFallback } from "@steer/web-sdk";
-import { adaptSessionBridge } from "../bridge/qwebchannel";
+import { connectHostBridge } from "../bridge/host";
 import type { BootState, SessionBridge } from "../bridge/types";
 import { RpcClient, RpcFailure } from "../rpc/client";
 import { loadSessionLoadout, resetLoadoutRequests, sessionLoadouts } from "./loadout";
@@ -371,7 +373,7 @@ export async function writeTodo(
  */
 export async function renameSession(id: string, name: string): Promise<boolean> {
   const client = clientOf();
-  if (!client || boundId.value !== id || prefetchBlocked()) return false;
+  if (!client || boundId.value !== id || prefetchBlocked(id)) return false;
   const trimmed = name.trim();
   if (!trimmed) return false;
   try {
@@ -395,7 +397,7 @@ export function noteSession(id: string, text: string): void {
  */
 async function loadPlan(id: string): Promise<void> {
   const client = clientOf();
-  if (!client || !views.value[id] || prefetchBlocked()) return;
+  if (!client || !views.value[id] || prefetchBlocked(id)) return;
   try {
     const response = await client.request({ type: "_zu/todos/list" });
     if (!response.success) return;
@@ -477,7 +479,7 @@ export function setContextCompositionOpen(id: string, open: boolean): void {
  */
 export async function loadContextComposition(id: string): Promise<void> {
   const client = clientOf();
-  if (!client || !views.value[id] || prefetchBlocked()) return;
+  if (!client || !views.value[id] || prefetchBlocked(id)) return;
   if (compositionInFlight.has(id)) {
     compositionDirty.add(id);
     return;
@@ -626,7 +628,7 @@ function subagentRunsOf(raw: unknown): SubagentRun[] | null {
 async function loadSubagents(id: string): Promise<void> {
   const client = clientOf();
   // 只读镜像没有名册面（_zu/subagents/list 会被逐条回绝），预取闸先拦下
-  if (!client || !views.value[id] || prefetchBlocked()) return;
+  if (!client || !views.value[id] || prefetchBlocked(id)) return;
   try {
     const response = await client.request({ type: "_zu/subagents/list" });
     if (!response.success) return;
@@ -809,7 +811,16 @@ export async function dispatchSubagentRun(
 export type SessionView = {
   id: string;
   path: string;
+  /** 会话工作目录：快照 get_state 的 cwd（ZuSessionState），拿到快照前为空串 */
   cwd: string;
+  /**
+   * 只读形态：快照 get_state 的 readOnly === true（ZuSessionState；子代理的
+   * 只读镜像通道恒带，真实会话不带），拿到快照前为 false。这是页面侧唯一的
+   * 只读判据——输入面退场、自动预取闸、不写标题都读它；页面不解析 sessionId、
+   * 不看地址形状（「桥才是地址」的延伸）。它不是桥的属性：宿主不知道后端
+   * 给谁开了镜像面，后端才知道。一座桥一个结论（附着时定，不中途翻转）
+   */
+  readOnly: boolean;
   name: string;
   /** 转录（transcript.ts）：列表的行 */
   transcript: TranscriptState;
@@ -883,29 +894,31 @@ function patchUsage(id: string, patch: Partial<SessionUsageState>): void {
   const current = sessionUsage.value[id] ?? { usage: null };
   sessionUsage.value = { ...sessionUsage.value, [id]: { ...current, ...patch } };
 }
-/** 外壳主题是否为深色：绑定时取桥的 dark 属性，onDarkChanged 跟随切换 */
+/** 外壳主题是否为深色：绑定时取桥的 dark，onDarkChanged 跟随切换 */
 export const dark = signal<boolean>(false);
-/**
- * 当前绑定的桥是否只读：绑定时取桥的 readOnly 属性（与 dark 同源同口径），
- * 解绑/复位回 false。这就是页面侧唯一的只读判据——页面不解析 sessionId、不看
- * `subsession:` 前缀（「桥才是地址」的延伸）。
- *
- * 一座桥一个结论（宿主在附着时按页签 kind 写定，不中途翻转），所以只取绑定时
- * 的现值，不订阅 NOTIFY。真桥的只读面是后端的只读镜像通道
- * （pi-harness/src/subagent-mirror.ts）：写命令逐条回绝，页面提前让输入面退场
- * 只是不让用户去撞那句「read-only subagent session」。
- */
-export const sessionReadOnly = signal<boolean>(false);
 
 /**
- * 只读页的自动预取闸（A.3）。绑定的桥是子代理只读镜像时，除 get_state/get_entries
+ * 只读页的自动预取闸（A.3）：读视图的 readOnly（快照 get_state 的事实，见
+ * SessionView.readOnly）。会话是子代理只读镜像时，除 get_state/get_entries
  * （转录的来源）外一律不发自动请求：镜像对写面与其他命令逐条回
- * 「read-only subagent session」，发了只是白往返、还把失败落进投影。档位/模型目录、
- * 斜杠命令、待答提问、计划、名册都是「主会话才有的上下文」，镜像没有这些面。
+ * 「read-only subagent session」，发了只是白往返、还把失败落进投影。档位/模型
+ * 目录、斜杠命令、待答提问、计划、名册都是「主会话才有的上下文」，镜像没有
+ * 这些面。快照落定前 readOnly 未知（false）：绑定时的模型目录预取会照发，
+ * 应答落定后发现只读的，结果不落投影（见 loadSessionModels）
  */
-function prefetchBlocked(): boolean {
-  return sessionReadOnly.value;
+function prefetchBlocked(id: string): boolean {
+  return views.value[id]?.readOnly === true;
 }
+
+/**
+ * 当前绑定会话是否只读：视图 readOnly 的派生投影（界面读它分流输入面、
+ * 名册的派发面、初始化 loadout 的编辑面）。事实源只有一处——快照 get_state
+ * 落下的 SessionView.readOnly；没有绑定（boundId 为空）就没有形态可判
+ */
+export const sessionReadOnly = computed<boolean>(() => {
+  const id = boundId.value;
+  return id ? views.value[id]?.readOnly === true : false;
+});
 /** 模型选择器的加载状态与数据，按会话 id */
 export const sessionModels = signal<Record<string, SessionModelsState>>({});
 /** 等待用户应答的界面请求，按请求 id */
@@ -921,22 +934,25 @@ let attentionSeq = 0;
 /** 扩展事件流：未知 method 的界面请求与未知 type 的行都进这里（按序保留） */
 export const extensionEvents = signal<ExtensionEvent[]>([]);
 /**
- * 当前绑定会话的装载播报（协议 §4.2 的 op:"progress"，经桥 bootState 转发）。
- * **只累积本次绑定期间活到的阶段**：绑定时清零，且订阅不回放桥的现值——
- * bootState 是保留值（上次装载的阶段跨重连可读），热重开时回放它会把「恢复
+ * 当前绑定会话的装载播报（协议 §4.2：channel.state loading 的 data.boot，经桥
+ * onBootProgress 转发）。
+ * **只累积本次绑定期间活到的阶段**：绑定时清零，且订阅不回放频道的现值——
+ * data.boot 是保留值（上次装载的阶段跨重连可读），热重开时回放它会把「恢复
  * 历史」画成「重新装载」（用户视角的事实错误：技能/上下文早已是对话的一
  * 部分）。加载屏（HistoryLoading）据此画播报清单；无活阶段时再由 bootFacts
  * 是否存在分两态：有事实 = 热重开（画「恢复中」），无事实 = 从没装载过
  *（新建会话/绑定前首帧，画「加载中」）——「恢复」不得用在无历史可恢复处。
  * 唤醒重附着（runtime 休眠后重装）的阶段是活到达的，照收照画——那是真的
- * 在装载；后端退出/open 失败的清空通知（null）到达时同步清零。
+ * 在装载；后端退出 / open 失败时同步清零（handleBackendExited /
+ * handleOpenFailed；重试会重播）。首个「正在启动」是页面在绑定后合成的
+ * （频道还没开也没报过状态，见 bridge/host.ts）。
  */
 export const bootPhases = signal<BootState[]>([]);
 
 /**
  * 最近一次装载的事实（转录开头装载块的数据源）：
- * 订阅即得桥的 bootState 现值（含上一轮装载的保留值，晚连不丢），之后 NOTIFY
- * 增量追加；**绑定时不清、null 不清**——它描述的是「本会话装载了什么」，
+ * 订阅即得频道 data.boot 的现值（含上一轮装载的保留值，晚连不丢），之后每次
+ * 状态报告重报；**绑定时不清、不在场不清**——它描述的是「本会话装载了什么」，
  * 跨页签切换/后端退出保留最后已知清单是正确语义（与播报的分野见 bootPhases）。
  * 按阶段去重后追加（每阶段只留最新一份，上限即阶段种数）：消费者只取
  * findLast，重复堆积没有对应语义；页签级多次重连不再无界增长（评审 nit）。
@@ -1022,11 +1038,13 @@ interface Binding {
 let binding: Binding | null = null;
 let optimisticSeq = 0;
 
-function blankView(id: string, cwd = ""): SessionView {
+function blankView(id: string): SessionView {
   return {
     id,
     path: "",
-    cwd,
+    // cwd / readOnly 是快照 get_state 的事实：拿到快照前空串 / false
+    cwd: "",
+    readOnly: false,
     name: "",
     transcript: emptyTranscript(),
     streaming: false,
@@ -1057,11 +1075,13 @@ function patchTranscript(id: string, reduce: (state: TranscriptState) => Transcr
   if (transcript !== current.transcript) patchView(id, { transcript });
 }
 
-/** 连接桥并绑定（页面挂载时调用一次）：Qt 宿主里走 QWebChannel；开发构建
- * 且不在宿主里时走开发夹具（dev.ts 整棵只在 DEV 分支动态 import，生产构建
- * 摇掉）；其余维持原路径——连接器在 qwebchannel.js 加载失败后 reject，
- * bridgeError 由那个异步失败来报（不在宿主里的同步检查会过早覆盖
- * bridgeError，app.test.tsx 的 bridge-error 断言依赖这个时序）。
+/** 连接桥并绑定（页面挂载时调用一次）：Qt 宿主里经 @steer/plugin-shell
+ * 取频道、@steer/web-sdk 取信纸桥（bridge/host.ts 的连接器，attach 后
+ * establish 让后端重放在途一轮）；开发构建且不在宿主里时走开发夹具（dev.ts
+ * 整棵只在 DEV 分支动态 import，生产构建摇掉）；其余维持原路径——不在 Qt
+ * 宿主里时连接器异步 reject（web-sdk 注入的通道脚本加载失败），bridgeError 由
+ * 那个异步失败来报（同步检查会过早覆盖 bridgeError，bridge-error 的断言依赖
+ * 这个时序）。
  * 降级策略 transport-missing（web-sdk，§7.3）：仅 transport 缺失时降假桥，
  * 真实连接失败原样上报——与 codespace 的 dev-connect-failure 各保现状。 */
 /** StrictMode 下 useBindOnce 的 effect 双跑会并发调两次：in-flight 门让并发
@@ -1078,14 +1098,13 @@ export function bindBridgeFromHost(): Promise<void> {
 async function doBindBridgeFromHost(): Promise<void> {
   try {
     const bridge = await connectWithDevFallback<SessionBridge>(
-      "piSession",
+      connectHostBridge,
       // DEV 才有夹具（动态 import 整棵在生产构建摇掉）；null = 生产无降级，
       // transport 缺失时连接器异步 reject，维持原错误时序
       import.meta.env.DEV
         ? async () => (await import("../bridge/dev")).connectDevBridge()
         : null,
       "transport-missing",
-      adaptSessionBridge,
     );
     bindBridge(bridge);
     bridgeError.value = null;
@@ -1112,13 +1131,15 @@ export async function retrySession(id: string): Promise<void> {
 /** 绑定一座桥：接上信号，按启动顺序取快照（get_state + get_entries） */
 export function bindBridge(bridge: SessionBridge): void {
   unbind();
+  // 会话身份 = 频道地址（桥即地址）：绑定桥的 sessionId 即视图的键
   const id = bridge.sessionId;
   boundId.value = id;
-  // 播报清零先于订阅：播报只画本次绑定的活阶段（桥的现值回放归横幅事实，
-  // 见 bootFacts 的订阅——它不消费清零，也不参与清零次序）
+  // 播报清零先于订阅：播报只画本次绑定的活阶段（频道的保留现值回放归横幅
+  // 事实，见 bootFacts 的订阅——它不消费清零，也不参与清零次序）
   bootPhases.value = [];
-  if (!views.value[id]) views.value = { ...views.value, [id]: blankView(id, bridge.cwd) };
-  patchView(id, { cwd: bridge.cwd, loading: true, sessionState: "starting" });
+  if (!views.value[id]) views.value = { ...views.value, [id]: blankView(id) };
+  // cwd / readOnly 随绑定归零：它们是本次快照的事实，不沿上一座桥的旧值
+  patchView(id, { cwd: "", readOnly: false, loading: true, sessionState: "starting" });
   const client = new RpcClient(
     { send: (line) => bridge.send(line) },
     {
@@ -1132,54 +1153,47 @@ export function bindBridge(bridge: SessionBridge): void {
     bridge.onOpenFailed((reason) => batch(() => handleOpenFailed(id, reason, client))),
     bridge.onPendingDropped(() => batch(() => handlePendingDropped(id, client))),
     // 装载播报（活流，不含订阅现值——见 onBootProgress 的注释）：按到达顺序
-    // 累积，null（宿主清空：后端退出/open 失败）同步清零。加载屏读 bootPhases
-    // 画播报清单；唤醒重附着的阶段是活到达的，照收照画
+    // 累积；首个 starting 是桥在订阅时合成的（频道还没开）。加载屏读 bootPhases
+    // 画播报清单；唤醒重附着的阶段是活到达的，照收照画。后端退出 / open
+    // 失败的清零在 handleBackendExited / handleOpenFailed（桥不再发 null）
     bridge.onBootProgress((state) => {
-      if (!state) {
-        bootPhases.value = [];
-        return;
-      }
       bootPhases.value = [...bootPhases.value, state];
       // 初始化 loadout 的拉取时机之一（issue_21）：resources 到达（六面目录
       // 就绪）即拉——编辑面板在播报清单旁候着。拉不到不建投影，诚实缺面板
       if (state.phase === "resources") void loadSessionLoadout(id);
     }),
-    // 装载事实（订阅即得现值 + 增量，null 不清）：横幅明细的数据源，跨重连
-    // 保留最后已知清单；按阶段去重（每阶段最新一份，见 bootFacts 注释）
+    // 装载事实（订阅即得现值 + 之后每次状态报告重报，不在场不清）：横幅明细
+    // 的数据源，跨重连保留最后已知清单；按阶段去重（每阶段最新一份，见
+    // bootFacts 注释）
     bridge.onBootFacts((state) => {
-      if (!state) return;
       bootFacts.value = [...bootFacts.value.filter((phase) => phase.phase !== state.phase), state];
     }),
-    // 外壳主题跟随桥：绑定即初值，NOTIFY 信号驱动切换（不读 prefers-color-scheme）
+    // 外壳主题跟随信纸桥：绑定即初值，切换信号驱动（不读 prefers-color-scheme）
     bridge.onDarkChanged((value) => (dark.value = value)),
     // 跨 sheet 注意力（issue_14）：另一会话阻塞待答，宿主挑本页弹 toast。
-    // store 只落投影，弹窗归 app.tsx（UI 无关纪律）
+    // store 只落投影，弹窗归页面（UI 无关纪律）
     bridge.onAttentionRequested((info) => {
       attentionSeq += 1;
       attentionRequest.value = { seq: attentionSeq, sessionId: info.sessionId, title: info.title };
     }),
-    // ask 跳转（issue_14）：宿主递增 askJumpSeq（toast 点击聚焦后）→ 本地
-    // 跳转意图（AskCard 滚动 + flash）。以绑定时的现值为基准，只对后续
-    // 递增起跳——重载不重放旧意图（宿主的待投递标记经 open ok 补投）
-    (() => {
-      let lastAskJump = bridge.askJumpSeq;
-      return bridge.onAskJumpSeq((seq) => {
-        if (seq > lastAskJump) requestAskJump();
-        lastAskJump = seq;
-      });
-    })(),
+    // ask 跳转（issue_14）：宿主聚焦本页后递 steer.jumpToPending 通知 → 本地
+    // 跳转意图（AskCard 滚动 + flash）。通知是事件不是属性：页面不在时宿主
+    // 攒着、attach 时补投，到达即跳，没有「绑定现值作基准」一说
+    bridge.onAskJump(() => requestAskJump()),
     // 会话名上报给宿主（页签句柄）：快照的 sessionName 与扩展 setTitle 都落
     // view.name，这里跟着报；空名不报（写侧语义：空值维持上一值）。
     // 等值守卫：views 是粗粒度 signal，流式期间每个事件都触发 effect 重跑，
-    // 同名不重报——QWebChannel 属性写入每条一次 IPC，省掉无谓的往返
+    // 同名不重报——信纸桥属性写入每条一次 IPC，省掉无谓的往返
     (() => {
       let lastReported: string | undefined;
       return effect(() => {
-        // 只读页不写标题：页签名归宿主的描述符（开页签时已按任务文本给）。镜像的
-        // get_state 只回事实字段，本来也拿不到 sessionName——这道闸把「拿不到」
-        // 变成「不发」，不依赖后端少给一个字段
-        if (bridge.readOnly) return;
-        const name = views.value[id]?.name;
+        const view = views.value[id];
+        // 只读页不写标题：页签名归宿主的描述符（开页签时已按任务文本给）。
+        // 镜像的 get_state 只回事实字段，本来也拿不到 sessionName——这道闸把
+        // 「拿不到」变成「不发」，不依赖后端少给一个字段。readOnly 与 name 同在
+        // 一份快照里落视图：effect 重跑时两者同时可见，不会抢在只读位之前写
+        if (view?.readOnly) return;
+        const name = view?.name;
         if (name && name !== lastReported) {
           lastReported = name;
           bridge.reportTitle(name);
@@ -1188,8 +1202,6 @@ export function bindBridge(bridge: SessionBridge): void {
     })(),
   ];
   dark.value = bridge.dark;
-  // 只读形态先定下来：loadSnapshot 与后续的预取都要按它分流（见 sessionReadOnly 注释）
-  sessionReadOnly.value = bridge.readOnly;
   binding = { bridge, client, id, unsubscribe: () => unsubs.forEach((off) => off()) };
   // 模型目录**排最前**（预取提前到绑定，原在 composer 挂载时问，而挂载以快照
   // 落定为前提）：attach 完成后应答按发送序回来——目录先落 store，get_state/
@@ -1226,8 +1238,6 @@ export function unbind(): void {
     // 组成面板的打开位随桥撤下：旧会话不再做事件驱动刷新
     compositionOpen.delete(previous.id);
   }
-  // 只读位随桥一起放下：一座桥一个结论，没有绑定就没有形态可判（resetStore 同此）
-  sessionReadOnly.value = false;
   binding = null;
   // loadout 明细的视图开合态也是会话内的内存态：桥拆下就回默认口径（编辑态
   // 全展开/定稿态全折叠），不让旧桥的显式开合追着同一 sessionId 进入新连接；
@@ -1340,7 +1350,7 @@ function dataOf<T>(response: RpcResponse): T | null {
 /** 快照的 get_state；返回失败原因，形状正确则为 null */
 function applySessionState(id: string, response: RpcResponse): string | null {
   if (!response.success) return null;
-  const state = dataOf<RpcSessionState>(response);
+  const state = dataOf<ZuSessionState>(response);
   if (!state) return "get_state 的应答形状不对（缺 data）";
   patchView(id, {
     ...(state.model ? { model: modelInfoOfModel(state.model) } : {}),
@@ -1351,6 +1361,11 @@ function applySessionState(id: string, response: RpcResponse): string | null {
     queued: state.pendingMessageCount,
     ...(state.sessionFile ? { path: state.sessionFile } : {}),
     ...(state.sessionName ? { name: state.sessionName } : {}),
+    // 会话工作目录：真实会话恒带，镜像只在能证实时带（拿不到维持空串）
+    ...(typeof state.cwd === "string" ? { cwd: state.cwd } : {}),
+    // 只读形态：镜像恒带 readOnly:true，真实会话不带（=== true 防脏值）——
+    // 快照落定的这一刻预取闸才开始分流，之前的预取（模型目录）已照发
+    readOnly: state.readOnly === true,
   });
   return null;
 }
@@ -1755,7 +1770,7 @@ function handleAskEntry(id: string, entry: CustomEntry): void {
  */
 async function loadPendingAsks(id: string): Promise<void> {
   const client = clientOf();
-  if (!client || !views.value[id] || prefetchBlocked()) return;
+  if (!client || !views.value[id] || prefetchBlocked(id)) return;
   try {
     const response = await client.request({ type: "_zu/ask/pending" });
     if (!response.success) return;
@@ -1897,9 +1912,12 @@ function expireUiRequest(sessionId: string, requestId: string): void {
 // --- 桥的失败信号 ------------------------------------------------------------
 
 function handleBackendExited(id: string, exitCode: number, client: RpcClient): void {
-  // 未决的命令与界面请求都作废；界面请求在重新 open 时由后端重发
+  // 未决的命令与界面请求都作废；界面请求在重新 open 时由后端重发。
+  // 装载播报同步清零（与旧宿主 clearBootState 同语义）：进程没了装载就没在
+  // 进行，加载屏不该继续画一串永远到不了下一阶段的行；重试/重绑会重播
   client.failPending("backendExited", `后端进程退出（exitCode ${exitCode}）`);
   dropPendingUi(id);
+  bootPhases.value = [];
   const current = views.value[id];
   if (!current) return;
   if (exitCode === 0) {
@@ -1918,6 +1936,8 @@ function handleBackendExited(id: string, exitCode: number, client: RpcClient): v
 function handleOpenFailed(id: string, reason: string, client: RpcClient): void {
   client.failPending("openFailed", `会话建立失败：${reason}`);
   dropPendingUi(id);
+  // 装载播报清零：这次建立没成，装载没有发生（重试会重播）
+  bootPhases.value = [];
   patchView(id, {
     streaming: false,
     interrupted: true,
@@ -2009,7 +2029,7 @@ function sortTasks(tasks: ZuBackgroundTask[]): ZuBackgroundTask[] {
 async function loadSessionTasks(id: string): Promise<void> {
   const client = clientOf();
   // 只读镜像没有任务面（_zu/tasks/* 会被逐条回绝），预取闸先拦下
-  if (!client || !views.value[id] || prefetchBlocked()) return;
+  if (!client || !views.value[id] || prefetchBlocked(id)) return;
   try {
     const response = await client.request({ type: "_zu/tasks/list" });
     if (!response.success) return;
@@ -2977,7 +2997,7 @@ export function providerNameOf(provider: string): string {
 export async function loadSessionModels(id = boundId.value, force = false): Promise<void> {
   if (!id) return;
   // 只读页不预取目录（composer 不渲染，没有读目录的界面）：不发请求也不落 error 态
-  if (prefetchBlocked()) return;
+  if (prefetchBlocked(id)) return;
   const current = sessionModels.value[id];
   const reusable = current?.status === "ready" && (current.data?.providers.length ?? 0) > 0;
   if (!force && (reusable || current?.status === "loading")) {
@@ -3028,6 +3048,10 @@ export async function loadSessionModels(id = boundId.value, force = false): Prom
       },
     });
   } catch (failure) {
+    // 在途期间快照落定出只读（RpcClient 对 success:false 一律 reject）：composer
+    // 不渲染，镜像的回绝不落 error 态——与「只读页不预取目录」同一承诺，只是
+    // 这里慢了一拍（readOnly 是快照的事实，绑定时未知）
+    if (prefetchBlocked(id)) return;
     patchModels(id, { status: "error", error: messageOf(failure) });
   }
 }
@@ -3088,7 +3112,7 @@ export async function setThinkingLevel(id: string, level: SessionThinkingLevel):
  */
 async function loadThinkingLevels(id: string): Promise<void> {
   const client = clientOf();
-  if (!client || !views.value[id] || prefetchBlocked()) return;
+  if (!client || !views.value[id] || prefetchBlocked(id)) return;
   try {
     const response = await client.request({ type: "get_available_thinking_levels" });
     if (!response.success) return;
@@ -3126,7 +3150,7 @@ function patchThoughtConfig(id: string, currentValue: SessionThinkingLevel): voi
 /** 斜杠命令清单（get_commands），composer 的补全用 */
 export async function loadCommands(id = boundId.value): Promise<void> {
   const client = clientOf();
-  if (!id || !client || prefetchBlocked()) return;
+  if (!id || !client || prefetchBlocked(id)) return;
   try {
     const response = await client.request({ type: "get_commands" });
     if (!response.success) return;
@@ -3178,7 +3202,6 @@ export function resetStore(): void {
   boundId.value = null;
   bridgeError.value = null;
   dark.value = false;
-  sessionReadOnly.value = false;
   views.value = {};
   sessionUsage.value = {};
   sessionModels.value = {};

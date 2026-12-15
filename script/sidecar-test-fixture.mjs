@@ -13,8 +13,18 @@
 //     channel.open（qink-plugin-shell 的频道建立 op）应答
 //     {"op":"channel.open","ok":true,"address":…}，FIXTURE_CHANNEL_OPEN_FAIL=1 时
 //     回 ok:false,error:"fixture"；channel.close 应答 {"op":"channel.close","ok":true,
-//     "address":…} 后**向该地址补发一帧**（模拟关闭前已在途的帧：宿主应告警丢弃且
-//     不失步）；每次 channel.open/close 都记 stderr（宿主侧经 stderrTail 计数，判
+//     "address":…} 之前**先向该地址补发一帧**（模拟关闭前已在途的帧：等待 ack 期间宿主
+//     应照常投递给该频道）；FIXTURE_CLOSE_EXIT=1 时 channel.close 不回 ack 直接
+//     process.exit(3)（close 等待期间进程退出的探针：宿主应先 exited 再 closed 收口）；
+//     channel.close 记 stderr 时 params 非空则逐键附在后面（如 graceMs=5）；
+//   - 频道数据帧的负载是 {"reportState":{…}} 时：把 reportState 的内容作为 /host
+//     channel.state 发回（address = 该频道；data/summary/lastActiveAt 按需带，模拟
+//     sidecar 的可缺省字段）——宿主数据面没有通往 /ctl 的入口（公共频道帧体带空
+//     地址前缀），状态报告探针只能从频道侧发起；{"reportHost":{…}} 把整条对象原样
+//     作为 /host 行发回（补一条迟到/多余的应答的探针）；
+//   - 启动时把 STEER_STATE_DIR 打到 stderr（[fixture-state-dir] <值>，宿主侧经
+//     stderrTail 判注入）；
+//   - 每次 channel.open/close 都记 stderr（宿主侧经 stderrTail 计数，判
 //     getChannel 不重发 open）；
 //   - 数据路由 /data：原样回显负载 JSON；地址为空（公共频道）、以 /bin/ 开头、或不以
 //     / 开头（频道地址，如 uuid）的帧：帧体逐字节原样回显到同一地址（二进制 / 含
@@ -180,10 +190,17 @@ function handle(route, paper) {
       return;
     }
     if (msg.op === "channel.close") {
-      log(`channel.close address=${msg.address}`);
-      emit(route, { op: "channel.close", ok: true, address: msg.address });
-      // 关闭前已在途的一帧：宿主侧频道已注销，应告警丢弃且管道不失步
+      const params = msg.params ?? {};
+      log(`channel.close address=${msg.address}${Object.keys(params).map((k) => ` ${k}=${JSON.stringify(params[k])}`).join("")}`);
+      if (process.env.FIXTURE_CLOSE_EXIT === "1") {
+        // close 等待期间进程退出：不回 ack，直接退
+        log("exiting on channel.close (FIXTURE_CLOSE_EXIT)");
+        process.exit(3);
+      }
+      // 关闭前已在途的一帧：先于 ack 写出（同一 stdout 缓冲，宿主按序读到），宿主侧
+      // 频道等 ack 期间尚未注销，应照常投递给该频道
       writeFrame(`${msg.address} {"late":"frame-after-close"}`);
+      emit(route, { op: "channel.close", ok: true, address: msg.address });
       return;
     }
     emit(route, { op: msg.op ?? "", ok: false, error: "fixture: unknown op" });
@@ -207,7 +224,26 @@ function dispatchFrame(body) {
   if (route === "" || route.startsWith("/bin/") || !route.startsWith("/")) {
     // 回显：公共频道（地址为空，帧体以空格开头）、/bin/* 地址、频道地址（不以 /
     // 开头，如 uuid）——整个帧体逐字节回到同一地址（不经字符串，保住 NUL /
-    // 非法 UTF-8 / \n）
+    // 非法 UTF-8 / \n）。例外：频道地址 + {"reportState":{…}} 是测试侧请求的状态
+    // 报告（宿主的数据面没有通往 /ctl 的入口：公共频道帧体带空地址前缀），夹具把
+    // reportState 的内容作为 /host channel.state 发回（地址 = 该频道）
+    if (sp > 0 && !route.startsWith("/") && sp < body.length && body[sp + 1] === 0x7b /* '{' */) {
+      try {
+        const paper = JSON.parse(body.subarray(sp + 1).toString("utf8"));
+        if (paper && typeof paper === "object" && paper.reportState) {
+          writeFrame(`/host ${JSON.stringify({ op: "channel.state", address: route, ...paper.reportState })}`);
+          return;
+        }
+        // reportHost：把整条对象原样作为 /host 行发回（测试侧探针：例如对非关闭中的
+        // 频道补一条迟到的 channel.close ack，验证宿主忽略它）
+        if (paper && typeof paper === "object" && paper.reportHost) {
+          writeFrame(`/host ${JSON.stringify(paper.reportHost)}`);
+          return;
+        }
+      } catch {
+        // 不是 JSON：落回回显
+      }
+    }
     writeFrame(body);
     return;
   }
@@ -247,3 +283,6 @@ process.stdin.on("end", () => {
 });
 
 log("fixture ready, pid:", process.pid, "framing:", framing);
+// 宿主注入的 STEER_STATE_DIR（宿主状态根，随每次冷启重算）：宿主侧经 stderrTail 判
+if (process.env.STEER_STATE_DIR !== undefined)
+  process.stderr.write(`[fixture-state-dir] ${process.env.STEER_STATE_DIR}\n`);

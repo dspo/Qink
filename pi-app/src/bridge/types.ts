@@ -1,96 +1,88 @@
 /**
- * 桥的页面侧接口：真桥（QWebChannel）与测试假桥同形。
- * 成员以 src/backend/PiSessionBridge.h 为准（docs/pi-harness-transport.md §3.1）：
- * 方法 send(jsonLine)；信号 lineReceived(jsonLine)、backendExited(exitCode)、
- * openFailed(reason)、pendingDropped()、bootStateChanged()；属性 sessionId、cwd、
- * bootState。页面发的、收的都是纯 Pi JSON 行——地址全在宿主侧的路由信封上。
+ * 桥的页面侧接口：真桥（host.ts）与测试假桥（fake.ts）、开发桥（dev.ts）同形。
+ *
+ * 页面不感知 WebChannel（讨论稿 pi-migrate-plugin-shell-discussion.md §1–§3、
+ * §5）：宿主的频道对象经 @steer/plugin-shell 的 SidecarChannelClient 消费，
+ * 信纸桥（主题 / 标题 / 通知）经 @steer/web-sdk 的 SheetBridgeClient 消费；
+ * 本文件只是 Pi 自己的推导——哪些频道事件归页面、装载播报怎么从频道状态
+ * 派生。页面发的、收的都是纯 Pi JSON 行（地址前缀在宿主侧加）。
+ *
+ * 不在桥上的三个事实（曾在旧宿主桥 PiSessionBridge 上）：
+ * - 会话身份 = 频道地址（sessionId 读 channel.address，页面不解析）；
+ * - cwd 与只读形态是后端的事实：get_state 应答的 ZuSessionState
+ *   （contracts/src/rpc.ts）带 cwd / readOnly，视图按快照设置——拿快照前
+ *   cwd 为空串、readOnly 为 false。只读判定一律读视图，**不许解析
+ *   sessionId**——地址的形状是宿主与后端之间的事。
  */
+import type { BootProgress, ChannelStateData, ModelsBootData, ResourcesBootData } from "@steer/pi-contracts";
 
 /**
- * 会话装载进度现值（控制面 op:"progress" 的转发，协议 §4.2；bootState 属性）。
- * 每个会话独立装载（新建与历史一样，用户视角无复用）：
- * phase: starting = 宿主在拉起后端（登录环境解析 + 进程冷启）；
- * models = LLM 目录就绪；resources = 上下文 + 技能 + 扩展就绪。
- * elapsedMs 各阶段都有；open ok 后宿主保留现值（下一次 attach 才覆盖）。
+ * 装载播报的一个阶段。models / resources 就是 contracts 的 BootProgress
+ * （control.ts：harness 经 channel.state 的 data.boot 报告，phase 与载荷
+ * 字段平铺在同一层）；starting 是页面合成的——旧宿主在进程未起时合成
+ * 「正在启动」，现在归页面（host.ts：绑定后频道还没开、也没报过状态）。
  */
-export type BootState = {
-  phase: "starting";
-} | {
-  phase: "models";
-  providers: string[];
-  models: number;
-  elapsedMs: number;
-} | {
-  phase: "resources";
-  contextFiles: string[];
-  skills: string[];
-  /** 技能诊断带出处（path = 出错技能的 SKILL.md，缺失时缺省） */
-  skillWarnings: Array<{ path?: string; message: string }>;
-  extensions: string[];
-  extensionErrors: string[];
-  trusted: boolean;
-  /** 工具名全量（contracts ResourcesBootData 的新三面，issue_21；旧宿主缺省） */
-  tools?: string[];
-  /** MCP server 名 */
-  mcps?: string[];
-  /** 子代理定义名 */
-  subagents?: string[];
-  elapsedMs: number;
-};
+export type BootState = { phase: "starting" } | BootProgress;
 
-/** resources 阶段的载荷（会话横幅的已装载清单数据源） */
-export type ResourcesBootState = Extract<BootState, { phase: "resources" }>;
+/**
+ * resources 阶段的载荷（会话横幅的已装载清单数据源）：BootProgress 的
+ * resources 成员按 phase 展开写——契约里它是「公共字段 & (models | resources)
+ * 的交叉型，Extract 收不出成员（得 never），这里把 phase 字面量钉死，
+ * 按 phase === "resources" 判别后就是这份形状
+ */
+export type ResourcesBootState = { phase: "resources"; elapsedMs: number } & ResourcesBootData;
+
+/** models 阶段的载荷（同上，按 phase 判别后的形状） */
+export type ModelsBootState = { phase: "models"; elapsedMs: number } & ModelsBootData;
+
+/** channel.state 随附的数据（对宿主不透明，页面自解）：boot 装载载荷、live 活态快照 */
+export type { BootProgress, ChannelStateData };
 
 export interface SessionBridge {
-  /** Pi 会话 id（uuid，不含 session: 前缀） */
+  /** Pi 会话 id = 频道地址（不透明字符串，页面不解析） */
   readonly sessionId: string;
-  /** 会话工作目录 */
-  readonly cwd: string;
-  /** 外壳主题是否为深色（宿主同步，见 PiSessionBridge.h 的 dark 属性） */
+  /** 外壳主题是否为深色（信纸桥同步，见 host.ts） */
   readonly dark: boolean;
-  /**
-   * 本桥是否只读（宿主同步，见 PiSessionBridge.h 的 readOnly 属性，与 dark 同款
-   * 口径）：true = 后端是子代理的只读镜像通道（docs/pi-harness-decisions.md Q46），
-   * 页面据此让输入面整块退场。只读形态一律读这一条，**不许解析 sessionId**——
-   * 「桥才是地址」的延伸：地址的形状是宿主与后端之间的事实。值随桥的生死而定，
-   * 一座桥一个结论（attach 后不会翻转），故不需要 NOTIFY 订阅
-   */
-  readonly readOnly: boolean;
-  /** 会话附着进度现值（宿主转发控制面 progress；空对象 = 无播报） */
-  readonly bootState: BootState | null;
-  /** 页面 → 宿主：一条纯 Pi JSON 行 */
+  /** 页面 → 后端：一条纯 Pi JSON 行 */
   send(jsonLine: string): void;
-  /** 宿主 → 页面：去掉路由前缀的信纸（纯 Pi JSON 行） */
+  /** 后端 → 页面：一条纯 Pi JSON 行 */
   onLine(handler: (jsonLine: string) => void): () => void;
-  /** 外壳主题切换（dark 属性的 NOTIFY） */
+  /** 外壳主题切换 */
   onDarkChanged(handler: (dark: boolean) => void): () => void;
   /**
-   * 附着进度的**活**变化（bootState 属性的 NOTIFY，不含订阅现值）：只收本次
-   * 绑定之后到达的阶段——加载屏的播报清单用。宿主的 bootState 是保留现值
-   * （上次装载的阶段跨重连可读），直接回放会把上一轮的清单画进本次加载屏
-   * （热重开被画成重新装载，事实错误），故这里刻意不给现值。
+   * 装载的**活**阶段（只收订阅之后到达的）：加载屏的播报清单用。频道的
+   * data.boot 是保留值（上次装载的阶段跨重连可读），回放会把上一轮的
+   * 清单画进本次加载屏（热重开被画成重新装载，事实错误），故这里刻意不
+   * 给现值；绑定后频道还没开也没报过状态，先合成一次 starting。后端退出 /
+   * open 失败时的清零归 store（桥不再发 null）。
    */
-  onBootProgress(handler: (state: BootState | null) => void): () => void;
+  onBootProgress(handler: (state: BootState) => void): () => void;
   /**
-   * 附着进度的事实流（订阅即得现值，晚连不丢）：横幅明细（已装载的上下文/
-   * 技能/扩展/警告名单）用——它描述的是「本会话最近一次装载了什么」，取
-   * bootState 现值（含上次装载的保留值）是正确语义；null 不清事实，跨后端
-   * 退出保留最后已知清单。
+   * 装载的事实流（订阅即得现值，晚连不丢）：横幅明细（已装载的上下文 /
+   * 技能 / 扩展 / 警告名单）用——它描述的是「本会话最近一次装载了什么」，
+   * 取 data.boot 现值（含上次装载的保留值）是正确语义；之后每次状态报告
+   * 都重读现值重报（同一份载荷重复到达由调用方按阶段去重）。
    */
-  onBootFacts(handler: (state: BootState | null) => void): () => void;
-  /** 页面 → 宿主：会话标题（写桥的 title 属性，sheet 上报给页签句柄） */
+  onBootFacts(handler: (state: BootProgress) => void): () => void;
+  /** 页面 → 宿主：会话标题（写信纸桥的 title，宿主转写给页签句柄） */
   reportTitle(title: string): void;
-  /** 后端进程退出/启动失败；0 是空闲回收，大于 0 是退出码或信号号，-1 是启动失败 */
+  /** 后端进程退出 / 启动失败；0 是空闲回收，大于 0 是退出码，-1 是启动失败 */
   onBackendExited(handler: (exitCode: number) => void): () => void;
-  /** 控制面 open 应答 ok:false 时经桥转告；重试就是重发命令，桥会重新 open */
+  /** 频道 open 应答 ok:false 时经频道转告；重试就是重发命令 */
   onOpenFailed(handler: (reason: string) => void): () => void;
   /** 本会话有在途命令被作废（进程退出时还没写出，或后端不可用），应答永远不会来 */
   onPendingDropped(handler: () => void): () => void;
-  /** ask 跳转序号现值（宿主 → 页面，issue_14）：绑定时的基准，只对后续递增起跳 */
-  readonly askJumpSeq: number;
-  /** ask 跳转序号变化（askJumpSeq 属性的 NOTIFY）：宿主请本页滚到首张待答 ask 卡 */
-  onAskJumpSeq(handler: (seq: number) => void): () => void;
-  /** 另一会话进入阻塞待答的注意力提醒（宿主挑可见会话页投递，issue_14）：
-   * 页面据此弹 toast「会话 X 待你回答」，点击经 shell.focusSession 回去 */
+  /**
+   * 宿主请本页滚到首张待答 ask 卡（信纸桥通知 steer.jumpToPending：聚焦
+   * 待答会话页签后的跳转，issue_14）。通知是事件不是属性：页面不在时宿主
+   * 攒着、attach 时补投——没有「绑定现值作基准」一说，到达即跳
+   */
+  onAskJump(handler: () => void): () => void;
+  /**
+   * 另一会话进入阻塞待答的注意力提醒（信纸桥通知 steer.attention，宿主挑
+   * 可见会话页投递，issue_14）：sessionId 是待答会话的频道地址（通知的
+   * address 字段），页面据此弹 toast「会话 X 待你回答」，点击经
+   * shell.focusSession 回去
+   */
   onAttentionRequested(handler: (info: { sessionId: string; title: string }) => void): () => void;
 }

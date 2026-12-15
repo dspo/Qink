@@ -1,6 +1,6 @@
 #pragma once
 
-#include "host/SheetBridgeBase.h"
+#include "host/SheetBridge.h"
 
 #include <QObject>
 #include <QString>
@@ -12,7 +12,7 @@
 class QFileSystemWatcher;
 class QTimer;
 
-// 代码空间页与宿主之间的桥：一个 sheet 一座桥（同 PiSessionBridge 的 per-sheet 纪律）。
+// 代码空间页与宿主之间的桥：一个 sheet 一座桥（SheetBridge 的 per-sheet 纪律）。
 // 页面经 QWebChannel（WebChannel.id 为 codespace）调 request() 发 fs 请求，宿主在
 // 进程内做 QDir/QFile 读取（非 sidecar、非独立进程），经 response() 投回结果。
 // 本期只读：readDir / readText / probe / readImage / readRange；写侧随编辑阶段加。
@@ -22,9 +22,10 @@ class QTimer;
 //
 // 必须 QML 可创建（QML_ELEMENT，不是单例）：QWebChannel 只能注册带 WebChannel.id
 // 附加属性的对象（docs/pi-harness-transport.md §3.3）。
-// dark/title 公共面在基类 SheetBridgeBase（docs/subapp-framework.md §5.3）：
-// 继承的属性/信号经 QWebChannel 发布面原样同步给页面（评审 spike A/C 实测）。
-class CodespaceBridge : public steer::host::SheetBridgeBase {
+// dark/title/attached/notice 公共面在基类 SheetBridge（docs/subapp-framework.md
+// §5.3）：继承的属性/信号/方法经 QWebChannel 发布面原样同步给页面（评审 spike
+// A/C 实测）。
+class CodespaceBridge : public steer::host::SheetBridge {
     Q_OBJECT
     QML_ELEMENT
 

@@ -5,9 +5,9 @@
 
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import { readZuSettings, ZU_SETTINGS_FILE, zuStateDir } from "./settings";
+import { readZuSettings, CHAT_DIR_NAME, chatCwd, ZU_SETTINGS_FILE, zuStateDir } from "./settings";
 
 const roots: string[] = [];
 
@@ -44,6 +44,25 @@ describe("zuStateDir", () => {
   test("应用注入 STEER_STATE_DIR 时用它", () => {
     process.env.STEER_STATE_DIR = "/home/me/.steer";
     expect(zuStateDir("/home/me/.pi/agent")).toBe("/home/me/.steer");
+  });
+});
+
+describe("chatCwd", () => {
+  const previous = process.env.STEER_STATE_DIR;
+  beforeEach(() => { delete process.env.STEER_STATE_DIR; });
+  afterEach(() => {
+    if (previous === undefined) delete process.env.STEER_STATE_DIR;
+    else process.env.STEER_STATE_DIR = previous;
+  });
+
+  test("没有覆盖时落 ~/.steer/__chat__（宿主状态根的缺省），不按 agent 目录派生", () => {
+    expect(chatCwd()).toBe(join(homedir(), ".steer", "__chat__"));
+    expect(CHAT_DIR_NAME).toBe("__chat__");
+  });
+
+  test("应用注入 STEER_STATE_DIR 时与 zuStateDir 同源：状态根下挂 __chat__", () => {
+    process.env.STEER_STATE_DIR = "/home/me/.steer";
+    expect(chatCwd()).toBe("/home/me/.steer/__chat__");
   });
 });
 

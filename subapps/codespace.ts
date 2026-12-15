@@ -6,6 +6,9 @@ export default {
   schemaVersion: 1,
   id: "codespace",
   version: "0.1.2",
+  // web-app 入口：与 Pi 共用通用 WebAppSheet，codespace 的差异只剩「经扩展槽挂
+  // 自己的 fs 桥」（SheetHost 的 extraBridges）
+  webApp: { entry: "qrc:///steer/codespace-app/index.html" },
   surfaces: [
     // 代码空间：web-app 承载（codespace-app 页面 + 进程内桥），无子进程
     // 故终止 immediate；跨启动恢复 auto（root 在描述符 params）

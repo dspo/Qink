@@ -25,6 +25,8 @@ const validManifest = {
     protocolVersion: 2,
     singleton: true,
   },
+  // web-app surface 的入口（hosting "web-app" ⇒ 必须声明，见语义规则）
+  webApp: { entry: "qrc:///steer/demo-app/index.html" },
   capabilities: ["settings.read"],
   settings: {
     sections: [
@@ -376,6 +378,69 @@ describe("sidecar runtime 声明字段（qink-plugin-shell 简报 §5：distDir/
   });
 });
 
+describe("surface readOnly 与 webApp.entry（Pi 迁移 qink-plugin-shell：差异全进 manifest）", () => {
+  test("正例：readOnly: true + webApp.entry 在场 → 过且值原样保留；缺席的 readOnly 不凭空出现", () => {
+    const result = validateManifest(
+      {
+        ...validManifest,
+        surfaces: [
+          validManifest.surfaces[0],
+          { ...validManifest.surfaces[0], kind: "demo-mirror", readOnly: true },
+        ],
+        webApp: { entry: "qrc:///steer/demo-app/index.html" },
+      },
+      "subapps/demo.ts",
+    );
+    expect(result.ok).toBe(true);
+    expect(result.issues).toEqual([]);
+    expect(result.manifest?.webApp?.entry).toBe("qrc:///steer/demo-app/index.html");
+    expect(result.manifest?.surfaces[1].readOnly).toBe(true);
+    expect("readOnly" in (result.manifest?.surfaces[0] as object)).toBe(false);
+  });
+
+  test("反例：readOnly 非布尔（\"yes\" / 1）→ 拒，定位到字段", () => {
+    for (const readOnly of ["yes", 1, null]) {
+      const result = validateManifest({
+        ...validManifest,
+        surfaces: [{ ...validManifest.surfaces[0], readOnly }],
+      });
+      expect(result.ok).toBe(false);
+      expect(result.issues.some((issue) => issue.field === "/surfaces/0/readOnly")).toBe(true);
+    }
+  });
+
+  test("反例：webApp 非对象 / entry 空串 / entry 缺失 / 拼错键 entryy → 拒", () => {
+    for (const [webApp, field] of [
+      ["qrc:///steer/demo-app/index.html", "/webApp"],
+      [{ entry: "" }, "/webApp/entry"],
+      [{}, "/webApp"],
+      [{ entryy: "qrc:///steer/demo-app/index.html" }, "/webApp"],
+    ] as const) {
+      const result = validateManifest({ ...validManifest, webApp }, "subapps/bad.ts");
+      expect(result.ok).toBe(false);
+      expect(result.issues.some((issue) => issue.field === field)).toBe(true);
+    }
+  });
+
+  test("反例：manifest 顶层键拼错 webap 拒（严格化，不静默失效）", () => {
+    const result = validateManifest({ ...validManifest, webap: { entry: "qrc:///x/" } });
+    expect(result.ok).toBe(false);
+    expect(result.issues.some((issue) => issue.reason.includes("webap"))).toBe(true);
+  });
+
+  test("反例：hosting 'web-app' 的 surface 缺 webApp.entry → 拒（通用 WebAppSheet 没有入口就是空白页）", () => {
+    const { webApp: _omitted, ...withoutWebApp } = validManifest;
+    const result = validateManifest(withoutWebApp, "subapps/bad.ts");
+    expect(result.ok).toBe(false);
+    const issue = result.issues.find((candidate) => candidate.field === "/surfaces/0/hosting");
+    expect(issue?.file).toBe("subapps/bad.ts");
+    expect(issue?.reason).toContain("webApp.entry");
+    // 同一份 manifest 把 hosting 改成 qml 就不再要求入口（规则只约束 web-app）
+    const qml = { ...withoutWebApp, surfaces: [{ ...validManifest.surfaces[0], hosting: "qml" }] };
+    expect(validateManifest(qml).ok).toBe(true);
+  });
+});
+
 describe("指标命名约定与标签基数纪律（评审 th_A7JFKW / §9.1）", () => {
   test("指标名非 steer_ 前缀 / 非 snake_case（\"Sessions Active\"）拒", () => {
     const result = validateManifest(withMetrics([{ name: "Sessions Active", kind: "gauge", help: "x" }]));
@@ -560,5 +625,19 @@ describe("真实 subapps 注册表（漂移守卫）", () => {
     expect(result.apps.map((app) => app.id)).toEqual(ids);
     const kinds = result.apps.flatMap((app) => app.surfaces.map((surface) => surface.kind)).sort();
     expect(kinds).toEqual(["codespace", "session", "subsession", "terminal", "thinking", "wasm", "web"]);
+  });
+
+  test("web-app 类 kind 的入口与只读旗标在 manifest 里（通用 WebAppSheet 据此工作）", async () => {
+    const load = async (id: string) => (await import(`../../../subapps/${id}.ts`)).default;
+    const pi = await load("pi");
+    const codespace = await load("codespace");
+    const terminal = await load("terminal");
+    expect(pi.webApp.entry).toBe("qrc:///steer/pi-app/index.html");
+    expect(codespace.webApp.entry).toBe("qrc:///steer/codespace-app/index.html");
+    // 只读镜像：subsession 声明 readOnly，主会话不声明
+    expect(pi.surfaces.find((s: { kind: string }) => s.kind === "subsession").readOnly).toBe(true);
+    expect("readOnly" in pi.surfaces.find((s: { kind: string }) => s.kind === "session")).toBe(false);
+    // 无 web-app surface 的应用不声明 webApp
+    expect("webApp" in terminal).toBe(false);
   });
 });

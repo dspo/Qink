@@ -28,7 +28,7 @@ namespace steer::plugin {
 // 声明是可执行 sidecar 的白名单：manifest 没声明的无从启动（§2.6）。
 // 权限：唯一闸门 permit()，全部可执行操作经它一处，v1 恒放行（设计口子）。
 //
-// QML 单例纪律与 PiSessionLink/AppRegistry 同款：带默认构造时引擎不经 create()
+// QML 单例纪律与 AppRegistry 同款：带默认构造时引擎不经 create()
 // 直接实例化，C++ 侧要用同一实例须向 QML 引擎要
 //（QQmlEngine::singletonInstance），不要自行 new——否则会出现两份插件、两套
 // 单实例句柄表。声明经引擎 AppRegistry 单例懒取（构造时 qmlEngine(this) 尚

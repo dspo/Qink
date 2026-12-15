@@ -57,7 +57,7 @@ QStringList parsePaths(const QString &json)
 } // namespace
 
 CodespaceBridge::CodespaceBridge(QObject *parent)
-    : steer::host::SheetBridgeBase(parent)
+    : steer::host::SheetBridge(parent)
 {
     m_watcher = new QFileSystemWatcher(this);
     m_debounce = new QTimer(this);

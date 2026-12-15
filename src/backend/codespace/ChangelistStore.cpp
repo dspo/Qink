@@ -1,5 +1,7 @@
 #include "ChangelistStore.h"
 
+#include "host/StateRoot.h"
+
 #include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
@@ -12,19 +14,11 @@
 #include <QUuid>
 
 namespace {
-QString stateRoot()
-{
-    QString root = qEnvironmentVariable("STEER_STATE_ROOT");
-    if (root.isEmpty())
-        root = QDir(QStandardPaths::writableLocation(QStandardPaths::HomeLocation)).filePath(QStringLiteral(".steer"));
-    return root;
-}
-
 QString storePath(const QString &root)
 {
     const QString hash = QString::fromUtf8(
         QCryptographicHash::hash(root.toUtf8(), QCryptographicHash::Sha1).toHex());
-    return QDir(stateRoot()).filePath(QStringLiteral("codespace/") + hash + QStringLiteral("/changelists.json"));
+    return QDir(steer::host::stateRoot()).filePath(QStringLiteral("codespace/") + hash + QStringLiteral("/changelists.json"));
 }
 
 const QString kDefaultId = QStringLiteral("default");

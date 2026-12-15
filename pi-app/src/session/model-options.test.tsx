@@ -28,7 +28,7 @@ function respond(bridge: FakeSessionBridge, commandType: string, data: unknown):
 
 /** 绑定 + 快照 + 模型目录（两个 provider：anthropic 带显示名，acme 带显示名） */
 async function mountCatalog(): Promise<void> {
-  const bridge = new FakeSessionBridge(SESSION, "/tmp");
+  const bridge = new FakeSessionBridge(SESSION);
   bindBridge(bridge);
   respond(bridge, "get_state", {
     model: undefined,

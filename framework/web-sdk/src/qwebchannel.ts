@@ -2,9 +2,10 @@
  * QWebChannel 连接机制（docs/subapp-framework.md §7.3）：qwebchannel.js 按需
  * 注入（qrc:///qtwebchannel/qwebchannel.js，宿主资源）、按 transport 身份键控
  * 的通道连接缓存、取对象包成 typed、信号订阅退订。pi-app 与 codespace-app
- * 曾各持一份完全相同的本代码，统一于此；各应用的专有桥面（SessionBridge /
- * CodespaceBridge 适配）留应用侧，经 connectBridge / connectWithDevFallback
- * 的 adapt 接缝接入。
+ * 曾各持一份完全相同的本代码，统一于此；本包的插件包（@steer/plugin-shell）
+ * 与信纸桥客户端经 connectChannel / subscribe / isQtSignal 建在这上面，
+ * codespace-app 的专有桥面（CodespaceBridge 适配）留应用侧，经 connectBridge /
+ * connectWithDevFallback 的 adapt 接缝接入。
  */
 
 declare global {
@@ -54,6 +55,16 @@ export function subscribe(signal: QtSignal, cb: (...args: unknown[]) => void): (
   };
 }
 
+/** 是不是一个 QWebChannel 信号（有 connect / disconnect）：桥客户端做形状判据用 */
+export function isQtSignal(value: unknown): value is QtSignal {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    typeof (value as QtSignal).connect === "function" &&
+    typeof (value as QtSignal).disconnect === "function"
+  );
+}
+
 let channel: { transport: unknown; promise: Promise<Record<string, unknown>> } | null = null;
 
 /**
@@ -99,13 +110,4 @@ export async function connectBridge<T extends object>(
   const raw = objects[channelId];
   if (!raw) throw new Error(`通道里没有 ${channelId} 对象`);
   return adapt ? adapt(raw) : (raw as T);
-}
-
-/**
- * 信纸桥基类的页面侧形状（与收窄后的 SheetBridgeBase 对齐：仅 dark/title
- * 上移，§11.1）。各应用桥接口自行含这两个成员；专有面留应用。
- */
-export interface SheetBridgeClient {
-  dark: boolean;
-  title: string;
 }

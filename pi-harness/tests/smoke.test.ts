@@ -1,8 +1,9 @@
 /**
  * 真实 runtime 的冒烟测试：经子进程驱动入口（src/main.ts），隔离 HOME 与
- * agent 目录，不调任何模型。依次 hello、open（临时 cwd）、get_state、
- * get_commands、get_entries、get_available_thinking_levels，然后 EOF，
- * 断言退出码 0 与各应答形状。
+ * agent 目录，不调任何模型。依次 hello、/host channel.open（临时 cwd）、
+ * get_state、get_commands、get_entries、get_available_thinking_levels，然后
+ * EOF，断言退出码 0 与各应答形状（线协议 v3：帧地址即频道地址，装载与活态经
+ * /host channel.state 报告）。
  *
  * 入站是顺序处理的：open 的 attaching 期间到达的信纸在复用器里排队，
  * 附着完成后按序处理，所以出站顺序确定，可以一次性收集后断言。
@@ -13,7 +14,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { VERSION } from "@earendil-works/pi-coding-agent";
-import { PROCESS_ROUTE, sessionRoute } from "@steer/pi-contracts";
+import { HOST_ROUTE, PROCESS_ROUTE, parseFrame } from "@steer/pi-contracts";
 
 const ENTRY = join(import.meta.dir, "..", "src", "main.ts");
 const SESSION_ID = "smoke-session";
@@ -48,10 +49,10 @@ async function runSmoke(): Promise<SmokeRun> {
     proc.stdin.write(line + "\n");
   };
   const letter = (payload: unknown): string => JSON.stringify(payload);
-  const route = sessionRoute(SESSION_ID);
+  const route = SESSION_ID;
 
   send(`${PROCESS_ROUTE} ${letter({ op: "hello" })}`);
-  send(`${PROCESS_ROUTE} ${letter({ op: "open", id: SESSION_ID, cwd })}`);
+  send(`${HOST_ROUTE} ${letter({ op: "channel.open", address: SESSION_ID, params: { cwd } })}`);
   send(`${route} ${letter({ id: "1", type: "get_state" })}`);
   send(`${route} not-json-at-all`);
   send(`${route} ${letter({ id: "2", type: "get_commands" })}`);
@@ -72,48 +73,49 @@ async function runSmoke(): Promise<SmokeRun> {
   return { exitCode, stdoutLines, stderrText };
 }
 
-test("真实 runtime 冒烟：hello → open → 状态/命令/条目/档位 → EOF 退出码 0", async () => {
+test("真实 runtime 冒烟：hello → channel.open → 状态/命令/条目/档位 → EOF 退出码 0", async () => {
   const run = await runSmoke();
 
   expect(run.exitCode).toBe(0);
   expect(run.stdoutLines.length).toBeGreaterThanOrEqual(7);
 
-  // 控制应答都带 /process 前缀，会话应答都带 /sessions/<id> 前缀
-  const route = sessionRoute(SESSION_ID);
-  const processLines = run.stdoutLines.filter((line) => line.startsWith(PROCESS_ROUTE + " "));
-  const sessionLines = run.stdoutLines.filter((line) => line.startsWith(route + " "));
-  // activity 是 1s reconcile 的活态通知，出现位置随计时器/释放时机浮动：
-  // 单独摘出来断言，控制应答的既有序列按固定顺序检查
-  const processPayloads = processLines.map(
-    (line) => JSON.parse(line.slice(PROCESS_ROUTE.length + 1)) as Record<string, unknown>,
-  );
-  const activityLines = processPayloads.filter((msg) => msg.op === "activity");
-  const controlLines = processLines.filter((_, i) => processPayloads[i]!.op !== "activity");
-  // hello → progress(models) → progress(resources) → open ok：附着进度先于 open 应答
-  expect(controlLines).toHaveLength(4);
-  expect(sessionLines).toHaveLength(6);
-  expect(run.stdoutLines.every((line) => line.startsWith(PROCESS_ROUTE + " ") || line.startsWith(route + " "))).toBe(
-    true,
-  );
+  // 控制面只有 hello（/process）；频道 op 的应答与状态报告在 /host；会话应答的帧地址就是频道地址
+  const frames = run.stdoutLines.map((line) => parseFrame(line));
+  const processFrames = frames.filter((frame) => frame.kind === "control");
+  const hostNotices = frames
+    .filter((frame) => frame.kind === "host")
+    .map((frame) => JSON.parse(frame.payload) as Record<string, unknown>);
+  const sessionFrames = frames.filter((frame) => frame.kind === "data" && frame.address === SESSION_ID);
+  // channel.state 是 1s reconcile 的活态通知，出现位置随计时器/释放时机浮动：
+  // 单独摘出来断言，/host 的 open 应答按固定位置检查
+  const states = hostNotices.filter((msg) => msg.op === "channel.state");
+  const hostReplies = hostNotices.filter((msg) => msg.op !== "channel.state");
+  // hello → loading(models) → loading(resources) → open ok：装载进度先于 open 应答
+  expect(processFrames).toHaveLength(1);
+  expect(hostReplies).toEqual([{ op: "channel.open", address: SESSION_ID, ok: true }]);
+  expect(sessionFrames).toHaveLength(6);
+  expect(frames.every((frame) => frame.kind !== "data" || frame.address === SESSION_ID)).toBe(true);
   // 容器行活态：会话释放时至少一条收口快照（活动全灭）
-  expect(activityLines.length).toBeGreaterThanOrEqual(1);
-  expect(activityLines[activityLines.length - 1]).toMatchObject({ op: "activity", id: SESSION_ID, running: false });
+  expect(states.length).toBeGreaterThanOrEqual(3);
+  const lastState = states[states.length - 1]!;
+  expect(lastState).toMatchObject({ op: "channel.state", address: SESSION_ID, state: "ready" });
+  expect((lastState.data as { live: { running: boolean } }).live.running).toBe(false);
 
   // 1. hello：SDK 版本与协议版本
-  const hello = JSON.parse(controlLines[0]!.slice(PROCESS_ROUTE.length + 1)) as Record<string, unknown>;
-  expect(hello).toMatchObject({ op: "hello", ok: true, protocolVersion: 2 });
+  const hello = JSON.parse(processFrames[0]!.payload) as Record<string, unknown>;
+  expect(hello).toMatchObject({ op: "hello", ok: true, protocolVersion: 3 });
   expect(hello.piVersion).toBe(VERSION);
 
-  // 2-3. 装载进度：隔离 agent 目录没有凭据与外部资源，模型目录为空；resources
-  // 阶段已装载常开扩展族（提示节/artifacts 守卫/派发/todos/ask 以
-  // inline 工厂进清单）与随包技能 todos
-  const models = JSON.parse(controlLines[1]!.slice(PROCESS_ROUTE.length + 1)) as Record<string, unknown>;
-  expect(models).toMatchObject({ op: "progress", id: SESSION_ID, phase: "models", providers: [], models: 0 });
-  expect(typeof models.elapsedMs).toBe("number");
-  const resources = JSON.parse(controlLines[2]!.slice(PROCESS_ROUTE.length + 1)) as Record<string, unknown>;
-  expect(resources).toMatchObject({
-    op: "progress",
-    id: SESSION_ID,
+  // 2-3. 装载进度（channel.state loading，data.boot）：隔离 agent 目录没有凭据与
+  // 外部资源，模型目录为空；resources 阶段已装载常开扩展族（提示节/artifacts
+  // 守卫/派发/todos/ask 以 inline 工厂进清单）与随包技能 todos
+  const loading = states.filter((msg) => msg.state === "loading");
+  expect(loading).toHaveLength(2);
+  const models = loading[0]!.data as { boot: Record<string, unknown> };
+  expect(models.boot).toMatchObject({ phase: "models", providers: [], models: 0 });
+  expect(typeof models.boot.elapsedMs).toBe("number");
+  const resources = loading[1]!.data as { boot: Record<string, unknown> };
+  expect(resources.boot).toMatchObject({
     phase: "resources",
     contextFiles: [],
     skills: ["todos"],
@@ -121,16 +123,14 @@ test("真实 runtime 冒烟：hello → open → 状态/命令/条目/档位 →
     extensionErrors: [],
     trusted: true,
   });
-  expect(Array.isArray(resources.extensions)).toBe(true);
-  expect((resources.extensions as string[]).length).toBeGreaterThan(0);
+  expect(Array.isArray(resources.boot.extensions)).toBe(true);
+  expect((resources.boot.extensions as string[]).length).toBeGreaterThan(0);
 
-  // 4. open
-  const open = JSON.parse(controlLines[3]!.slice(PROCESS_ROUTE.length + 1)) as Record<string, unknown>;
-  expect(open).toMatchObject({ op: "open", id: SESSION_ID, ok: true });
+  // 4. channel.open 的应答（sidecar-sdk 编排）
+  expect(hostReplies[0]).toEqual({ op: "channel.open", address: SESSION_ID, ok: true });
 
-  // 3-8. 会话应答按序（同一路由 FIFO）
-  const prefixLength = route.length + 1;
-  const responses = sessionLines.map((line) => JSON.parse(line.slice(prefixLength)) as Record<string, unknown>);
+  // 3-8. 会话应答按序（同一频道 FIFO）
+  const responses = sessionFrames.map((frame) => JSON.parse(frame.payload) as Record<string, unknown>);
 
   // get_state
   const state = responses[0]!;
@@ -217,10 +217,9 @@ test("历史会话重开同样发两阶段装载进度（每会话独立装载�
     },
   });
   const stdoutTextPromise = new Response(proc.stdout).text();
-  const route = sessionRoute(sessionId);
   proc.stdin.write(`${PROCESS_ROUTE} ${JSON.stringify({ op: "hello" })}\n`);
-  proc.stdin.write(`${PROCESS_ROUTE} ${JSON.stringify({ op: "open", id: sessionId, cwd })}\n`);
-  proc.stdin.write(`${route} ${JSON.stringify({ id: "1", type: "get_state" })}\n`);
+  proc.stdin.write(`${HOST_ROUTE} ${JSON.stringify({ op: "channel.open", address: sessionId, params: { cwd } })}\n`);
+  proc.stdin.write(`${sessionId} ${JSON.stringify({ id: "1", type: "get_state" })}\n`);
   proc.stdin.end();
   const exitCode = await proc.exited;
   const stdoutLines = (await stdoutTextPromise).split("\n").filter((line) => line.length > 0);
@@ -229,22 +228,23 @@ test("历史会话重开同样发两阶段装载进度（每会话独立装载�
   rmSync(cwd, { recursive: true, force: true });
 
   expect(exitCode).toBe(0);
-  // hello 应答 + models + resources + open ok：历史会话重开与新建同一套。
-  // activity 通知位置随计时器/释放时机浮动，单独摘出（见上文冒烟用例）
-  const processLines = stdoutLines
-    .filter((line) => line.startsWith(PROCESS_ROUTE + " "))
-    .filter((line) => {
-      const msg = JSON.parse(line.slice(PROCESS_ROUTE.length + 1)) as Record<string, unknown>;
-      return msg.op !== "activity";
-    });
-  expect(processLines).toHaveLength(4);
-  const models = JSON.parse(processLines[1]!.slice(PROCESS_ROUTE.length + 1)) as Record<string, unknown>;
-  expect(models).toMatchObject({ op: "progress", id: sessionId, phase: "models" });
-  const resources = JSON.parse(processLines[2]!.slice(PROCESS_ROUTE.length + 1)) as Record<string, unknown>;
-  expect(resources).toMatchObject({ op: "progress", id: sessionId, phase: "resources", trusted: true });
-  expect(resources.skills).toEqual(["todos"]);
-  const open = JSON.parse(processLines[3]!.slice(PROCESS_ROUTE.length + 1)) as Record<string, unknown>;
-  expect(open).toMatchObject({ op: "open", id: sessionId, ok: true });
+  // hello 应答 + loading(models) + loading(resources) + open ok：历史会话重开与新建
+  // 同一套。channel.state 的活态通知位置随计时器/释放时机浮动，只摘 loading 断言
+  const frames = stdoutLines.map((line) => parseFrame(line));
+  const processFrames = frames.filter((frame) => frame.kind === "control");
+  const hostNotices = frames
+    .filter((frame) => frame.kind === "host")
+    .map((frame) => JSON.parse(frame.payload) as Record<string, unknown>);
+  const loading = hostNotices.filter((msg) => msg.op === "channel.state" && msg.state === "loading");
+  const replies = hostNotices.filter((msg) => msg.op !== "channel.state");
+  expect(processFrames).toHaveLength(1);
+  expect(loading).toHaveLength(2);
+  const models = loading[0]!.data as { boot: Record<string, unknown> };
+  expect(models.boot).toMatchObject({ phase: "models" });
+  const resources = loading[1]!.data as { boot: Record<string, unknown> };
+  expect(resources.boot).toMatchObject({ phase: "resources", trusted: true });
+  expect(resources.boot.skills).toEqual(["todos"]);
+  expect(replies).toEqual([{ op: "channel.open", address: sessionId, ok: true }]);
   expect(stdoutLines.every((line) => !line.includes('"kind"'))).toBe(true);
   expect(stderrText).toContain("stdin EOF");
 }, 60_000);

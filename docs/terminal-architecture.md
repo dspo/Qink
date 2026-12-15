@@ -78,7 +78,7 @@ third_party/ghostty-vt/         vendored 安装树（按平台），find_package
 | `terminate(graceMs)` | 按 §4.4 顺序销毁；`exited(code)` 信号收尾 |
 | `readyRead(QByteArray)` | 读线程经队列投递的输出字节 |
 
-env 注入复用登录 shell 环境解析（Dock 启动也能拿到用户 PATH）。解析机制收敛在共享 helper `LoginShellEnv`（src/backend/LoginShellEnv.h/.cpp），PiSessionLink 与 TerminalSession 消费同一份，不另写一套；探针按登录 shell 路径进程内缓存 + 应用启动预热，首个终端起跑时多半已就绪；`env` 与 `args` 都为空（真实终端场景）才异步探针（并等待 TermProfile 的 TERM/terminfo 探针，§4.7），显式传 env / args 的脚手架与测试保持同步启动。
+env 注入复用登录 shell 环境解析（Dock 启动也能拿到用户 PATH）。解析机制收敛在共享 helper `LoginShellEnv`（src/backend/LoginShellEnv.h/.cpp），sidecar 侧（`steer::host::SidecarRuntime`，qink-plugin-shell 的 `SidecarProcess` 组合它；PR1 时代是 PiSessionLink）与 TerminalSession 消费同一份，不另写一套；探针按登录 shell 路径进程内缓存 + 应用启动预热，首个终端起跑时多半已就绪；`env` 与 `args` 都为空（真实终端场景）才异步探针（并等待 TermProfile 的 TERM/terminfo 探针，§4.7），显式传 env / args 的脚手架与测试保持同步启动。
 
 ### 4.2 Unix：Linux posix_spawn；macOS fork（ctty 语义）
 

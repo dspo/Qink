@@ -75,6 +75,11 @@ public:
     // 由 QML 侧走 legacy 迁移路径
     Q_INVOKABLE QVariantMap loadContainerLayout(const QString &containerId);
 
+    // registry 路径简写的展开：容器 cwd 落盘可能是 `~/.steer/__chat__`（聊天
+    // 分组的缺省），要绝对路径的消费者（sheet 给 sidecar 的工作目录）经此展开；
+    // 无前导 `~` 原样返回，空串原样返回空串
+    Q_INVOKABLE QString expandPath(const QString &path) const;
+
 signals:
     // { projects: [...], containers: [...], activeContainerId: string }
     void stateReady(const QVariantMap &state);

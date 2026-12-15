@@ -93,7 +93,24 @@ bool validSurface(const QJsonObject &s, QString *reason)
         *reason = QStringLiteral("surface title/glyph not a string");
         return false;
     }
+    // 只读旗标：缺省合法，present 必须是 bool（与 TypeBox 的 Optional(Boolean) 同口径）
+    const QJsonValue readOnly = s.value(QLatin1String("readOnly"));
+    if (!readOnly.isUndefined() && !readOnly.isBool()) {
+        *reason = QStringLiteral("surface readOnly not a bool");
+        return false;
+    }
     return true;
+}
+
+// web app 入口声明：可缺省（没有 web-app surface 的应用不声明）；present 必须是
+// { entry: 非空 string }——空串没有可加载的页面，与 TypeBox 的 minLength(1) 同口径
+bool validWebApp(const QJsonValue &v)
+{
+    if (v.isUndefined())
+        return true;
+    if (!v.isObject())
+        return false;
+    return isNonEmptyString(v.toObject().value(QLatin1String("entry")));
 }
 
 bool validApp(const QJsonObject &a, QString *reason)
@@ -119,6 +136,11 @@ bool validApp(const QJsonObject &a, QString *reason)
     for (const auto &s : surfaces.toArray()) {
         if (!s.isObject() || !validSurface(s.toObject(), reason))
             return false;
+    }
+    // webApp 入口：缺省合法；present 必须是 entry 非空的对象（WebAppSheet 据此取 url）
+    if (!validWebApp(a.value(QLatin1String("webApp")))) {
+        *reason = QStringLiteral("webApp not an object with a non-empty entry");
+        return false;
     }
     const QJsonValue capabilities = a.value(QLatin1String("capabilities"));
     if (!capabilities.isArray()) {
@@ -310,7 +332,7 @@ ManifestData parseManifests(const QByteArray &json)
 }
 
 // 带默认构造的 QML_SINGLETON，引擎不经过 create() 直接实例化（与引擎自身
-// 行为一致）；C++ 侧取单例须向 QML 引擎要，不要 new 第二份（PiSessionLink 同款）
+// 行为一致）；C++ 侧取单例须向 QML 引擎要，不要 new 第二份（QML 单例通例）
 QObject *AppRegistry::create(QQmlEngine *qmlEngine, QJSEngine *jsEngine)
 {
     Q_UNUSED(qmlEngine)

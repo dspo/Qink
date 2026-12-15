@@ -36,6 +36,10 @@ export const SurfaceDecl = Type.Object({
   graceMs: Type.Integer({ minimum: 0 }),
   title: Type.Optional(Type.String()), // 静态初值源串；缺省走 id 前缀兜底（wasm 现状）
   glyph: Type.Optional(Type.String()), // 缺省 "file"（ShellStore.qml:389/421 兜底语义保持）
+  // 只读查看器类 surface（如子代理镜像页）：不计 unread、终止时不问用户直接
+  // needsTime、页面从自己的后端读 readOnly——三条都由这一个旗标派生，sheet 侧
+  // 不认具体 kind。缺省 false（可交互的会话面）
+  readOnly: Type.Optional(Type.Boolean()),
   // 不设 singleton 字段：ensureSheet 本就按 id 幂等，固定 id 即单例（二轮复审 P3）
 }, STRICT);
 export type SurfaceDecl = Static<typeof SurfaceDecl>;
@@ -63,7 +67,7 @@ export const RuntimeDecl = Type.Union([
     // 声明取件——同一字段喂两处，不再各自写死 pi-harness/dist
     distDir: Type.String({ minLength: 1 }),
     envOverride: Type.String({ minLength: 1 }), // "STEER_PI_HARNESS"
-    protocolVersion: Type.Integer(), // hello 期望版本（现 pi = 2）
+    protocolVersion: Type.Integer(), // hello 期望版本（现 pi = 3：频道化，见 frame.ts PROTOCOL_VERSION）
     controlRoute: Type.Optional(Type.String({ minLength: 1 })), // 应用控制路由，缺省 "/process"
     loginShellEnv: Type.Optional(Type.Boolean()), // 缺省 true
     // 句柄生命周期（qink-plugin-shell 简报 §0）：true = 单实例，宿主监管一个进程服务
@@ -146,6 +150,14 @@ export const SettingsSchema = Type.Object({
 }, STRICT);
 export type SettingsSchema = Static<typeof SettingsSchema>;
 
+/** web app 入口声明：hosting "web-app" 的 sheet 共用通用 WebAppSheet，差异全在 manifest */
+export const WebAppDecl = Type.Object({
+  // 入口 URL（如 qrc:///steer/pi-app/index.html）。不带 hash 路由——页面从频道的
+  // address 知道自己是谁（桥才是地址）；非空：空串没有可加载的页面
+  entry: Type.String({ minLength: 1 }),
+}, STRICT);
+export type WebAppDecl = Static<typeof WebAppDecl>;
+
 /** 子应用 manifest：编译期注册，configure 期聚合（§4.3） */
 export const SubAppManifest = Type.Object({
   schemaVersion: Type.Literal(1),
@@ -153,6 +165,8 @@ export const SubAppManifest = Type.Object({
   version: Type.String(),
   surfaces: Type.Array(SurfaceDecl), // 可为空（mermaid）
   runtime: Type.Optional(RuntimeDecl), // 可缺省（monitor：纯消费方）
+  // hosting "web-app" 的 surface 由它给入口 URL；没有 web-app surface 的应用不声明
+  webApp: Type.Optional(WebAppDecl),
   capabilities: Type.Array(Type.String()), // §8 词汇表 + 声明==接线断言
   settings: Type.Optional(SettingsSchema), // §10，sections/fields 自定义形状
   metrics: Type.Optional(Type.Array(MetricDecl)),
@@ -185,7 +199,8 @@ const FORBIDDEN_LABEL_KEY_PARTS = ["sessionid", "path", "url", "uri", "title"] a
  * 校验单份 manifest：先 TypeBox 形状校验（含 additionalProperties 严格化），再语义规则——
  * §10.1 enum/string-set 字段 enumValues 必填、default 须落在声明值域内；
  * default 按 type 交叉校验（与 SettingsStore::validFieldValue 同规则，评审 th_062BNQ）；
- * enumValues.value 单字段内唯一、min <= max；指标命名/标签基数纪律（§9.1，评审 th_A7JFKW）。
+ * enumValues.value 单字段内唯一、min <= max；指标命名/标签基数纪律（§9.1，评审 th_A7JFKW）；
+ * hosting "web-app" 的 surface 须声明 webApp.entry（通用 WebAppSheet 的入口）。
  * 错误定位到字段（JSON Pointer）；file 由调用方传入以便聚合时定位到文件。
  */
 export function validateManifest(value: unknown, file?: string): ManifestValidation {
@@ -295,6 +310,16 @@ export function validateManifest(value: unknown, file?: string): ManifestValidat
           issues.push(located(`${at}/default`, `默认值 ${JSON.stringify(def)} 不在 enumValues 值域内`));
         }
       }
+    }
+  }
+
+  // hosting "web-app" 的 surface 必须有入口：通用 WebAppSheet 按 webApp.entry 取
+  // url，缺了就是一张空白页——configure 期拒，不让它进 manifests.json
+  for (const [si, surface] of manifest.surfaces.entries()) {
+    if (surface.hosting === "web-app" && manifest.webApp?.entry === undefined) {
+      issues.push(
+        located(`/surfaces/${si}/hosting`, `hosting "web-app" 的 surface 须声明 webApp.entry（通用 WebAppSheet 的入口）`),
+      );
     }
   }
 

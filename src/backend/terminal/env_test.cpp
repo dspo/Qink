@@ -15,7 +15,7 @@
 //      缓存、后续复用」语义
 //   4. STEER_PI_NO_LOGIN_ENV=1 兜底：不探针（金丝雀不出现），继承环境齐全 +
 //      locale 全缺 → 精确断言兜底 LANG=en_US.UTF-8
-// 假设：登录 shell 是 POSIX 系（zsh/bash/dash），与 PiSessionLink 探针的
+// 假设：登录 shell 是 POSIX 系（zsh/bash/dash），与 SidecarRuntime 探针的
 // 既有约束一致
 #include "LoginShellEnv.h"
 #include "TerminalSession.h"

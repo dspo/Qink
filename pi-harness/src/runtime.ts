@@ -34,7 +34,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { existsSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
-import type { ContextUsageSnapshot, ModelsBootData, ResourcesBootData, SessionActivity, SessionLiveState, SessionLoadout, SubagentLoadoutOverride, ZuJsonAgentSessionEvent } from "@steer/pi-contracts";
+import type { ContextUsageSnapshot, ModelsBootData, ResourcesBootData, SessionLiveState, SessionLoadout, SubagentLoadoutOverride, ZuJsonAgentSessionEvent } from "@steer/pi-contracts";
 import type { LoadoutFaceEdit, LoadoutFaceId } from "@steer/pi-contracts";
 import { visiblePromptOf } from "./userselect";
 import { hostExtensionsFirst } from "./host-extensions";
@@ -576,7 +576,7 @@ export class PiSessionRuntime implements SessionRuntime {
   private disposed = false;
   // loadout 重建会换会话对象：重订阅后回填（构造器置初值）
   private unsubscribe: () => void = () => {};
-  // 容器行活态（控制面 activity 通知）：最后一轮主 agent 是否以 error 结束，
+  // 容器行活态（/host channel.state 的 data.live）：最后一轮主 agent 是否以 error 结束，
   // 与最近一次事件的活动时刻。lastTurnFailed 以最后一条 assistant message_end
   // 的 stopReason 重算（error 置位、其余清位），agent_start 清位；
   // aborted / length / 工具报错都不算。
@@ -900,7 +900,7 @@ export class PiSessionRuntime implements SessionRuntime {
       runtime.modelMemoryLive = modelMemoryLive;
       // loadout（issue_21）：桥/引用注入实例（首条 prompt 重建会话时换绑用），
       // 捕捉全量目录，resources 阶段的 boot payload 富化 tools/mcps/subagents
-      // 三面后发出（仍先于本会话的 open 应答）。
+      // 三面后发出（仍先于本频道的 channel.open 应答）。
       runtime.sessionRef = sessionRef;
       runtime.servicesRef = servicesRef;
       runtime.askBridge = askBridge;
@@ -1016,51 +1016,13 @@ export class PiSessionRuntime implements SessionRuntime {
     // 退出被杀（bgtasks.ts 文件头），休眠不停它。
   }
 
-  /**
-   * 终止裁决用的活动状态（控制面 status，docs/sheet-termination-protocol.md）。
-   * running 是各分量的折叠；sheet 实现者据此决定立即退出 / 处理后事 / 问用户。
-   * summary 是活跃分量拼成的人话，询问对话框直接用。
-   */
-  status(): SessionActivity {
-    const turnRunning = this.turnRunning;
-    const bashRunning = this.bashRunning;
-    const compacting = this.compacting;
-    const pendingUICount = this.pendingUICount;
-    const pendingAskCount = this.pendingAskCount;
-    const subagentRunning = this.subagentRunning;
-    const running =
-      turnRunning ||
-      bashRunning ||
-      compacting ||
-      pendingUICount > 0 ||
-      pendingAskCount > 0 ||
-      subagentRunning;
-    const parts: string[] = [];
-    if (turnRunning && !compacting) parts.push("正在运行 turn");
-    if (compacting) parts.push("正在压缩上下文");
-    if (bashRunning) parts.push("后台命令执行中");
-    if (subagentRunning) parts.push("子代理运行中");
-    if (pendingUICount > 0) parts.push(`${pendingUICount} 个待应答请求`);
-    if (pendingAskCount > 0) parts.push(`${pendingAskCount} 个待答提问`);
-    return {
-      running,
-      turnRunning,
-      bashRunning,
-      compacting,
-      pendingUICount,
-      pendingAskCount,
-      subagentRunning,
-      summary: parts.length > 0 ? parts.join(" · ") : undefined,
-    };
-  }
-
   /** 未决的对话类界面请求（open 幂等时重发，页面重载后找回） */
   pendingUIRequests(): unknown[] {
     return this.uiChannel.pendingRequests();
   }
 
   /**
-   * 只读镜像通道（`subsession:` 地址）查本子会话子代理名册的入口：复用器经
+   * 只读镜像通道（`<captainId>/<runId>` 地址）查本会话子代理名册的入口：复用器经
    * `SessionRuntime.subagentMirror` 拿到它，**只查询、不拉起**（按需启动纪律）。
    * 没挂子代理面（测试直构或管理器未建）时为 undefined，镜像据此显式失败。
    */
@@ -1084,7 +1046,7 @@ export class PiSessionRuntime implements SessionRuntime {
     return measured;
   }
 
-  // ── 容器行活态（控制面 activity 通知）──
+  // ── 容器行活态（/host channel.state 的 data.live）──
   /** 事件驱动的活态跟踪：每个事件刷新 lastActiveAt；错误判定只看主 agent 的 message_end */
   private trackActivity(event: AgentSessionEvent): void {
     this.lastActiveAt = this.now();
@@ -1107,24 +1069,37 @@ export class PiSessionRuntime implements SessionRuntime {
   }
 
   /**
-   * 容器行活态快照（mux 的 activity 通知用）：running 只折叠物理在跑的分量，
-   * 与 status() 的终止谓词（pending 也算在跑）刻意不同。
+   * 容器行活态快照（复用器经 /host channel.state 下发）：running 只折叠物理
+   * 在跑的分量；summary 是活跃分量拼成的一句话人话（宿主终止询问对话框直接
+   * 用——控制面 status 退役后终止裁决读最近一次状态报告，人话跟着快照走），
+   * 空闲 / ready 不带。
    */
   liveState(): SessionLiveState {
     const turnRunning = this.turnRunning;
     const bashRunning = this.bashRunning;
     const compacting = this.compacting;
+    const pendingUICount = this.pendingUICount;
+    const pendingAskCount = this.pendingAskCount;
+    const subagentRunning = this.subagentRunning;
+    const parts: string[] = [];
+    if (turnRunning && !compacting) parts.push("正在运行 turn");
+    if (compacting) parts.push("正在压缩上下文");
+    if (bashRunning) parts.push("后台命令执行中");
+    if (subagentRunning) parts.push("子代理运行中");
+    if (pendingUICount > 0) parts.push(`${pendingUICount} 个待应答请求`);
+    if (pendingAskCount > 0) parts.push(`${pendingAskCount} 个待答提问`);
     return {
-      running: turnRunning || bashRunning || compacting || this.subagentRunning,
+      running: turnRunning || bashRunning || compacting || subagentRunning,
       turnRunning,
       bashRunning,
       compacting,
-      pendingUICount: this.pendingUICount,
-      pendingAskCount: this.pendingAskCount,
-      subagentRunning: this.subagentRunning,
+      pendingUICount,
+      pendingAskCount,
+      subagentRunning,
       lastTurnFailed: this.lastTurnFailed,
       ...(this.lastErrorMessage !== undefined ? { lastErrorMessage: this.lastErrorMessage } : {}),
       lastActiveAt: this.lastActiveAt,
+      ...(parts.length > 0 ? { summary: parts.join(" · ") } : {}),
     };
   }
 
@@ -1367,6 +1342,8 @@ export class PiSessionRuntime implements SessionRuntime {
         }
         // ── 状态与历史 ──
         case "get_state": {
+          // cwd 是 harness 自己加的事实字段（Pi 的 RpcSessionState 没有）：页面
+          // 据它显示会话的工作目录，也据此回退 chatCwd 的场景。真实会话不带 readOnly
           this.reply(commandId, type, {
             model: this.session.model,
             thinkingLevel: this.session.thinkingLevel,
@@ -1380,6 +1357,7 @@ export class PiSessionRuntime implements SessionRuntime {
             autoCompactionEnabled: this.session.autoCompactionEnabled,
             messageCount: this.session.messages.length,
             pendingMessageCount: this.session.pendingMessageCount,
+            cwd: this.cwd,
           });
           return;
         }

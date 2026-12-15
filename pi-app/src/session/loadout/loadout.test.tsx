@@ -27,7 +27,7 @@ import { bindBridge, resetStore } from "@/store/sessions";
 import { loadoutFor, loadSessionLoadout, loadoutStateOf } from "@/store/loadout";
 import { blockOpen, sectionOpen, setBlockOpen, toggleSection } from "@/store/loadout-view";
 import { setLocale } from "@/ui/i18n";
-import type { BootState } from "../../bridge/types";
+import type { ResourcesBootState } from "../../bridge/types";
 
 const globalFlags = globalThis as { BASE_UI_ANIMATIONS_DISABLED?: boolean };
 globalFlags.BASE_UI_ANIMATIONS_DISABLED = true;
@@ -199,31 +199,37 @@ function legacyData(): Record<string, unknown> {
 }
 
 /** 一份带两条技能警告 + 一条扩展错误 + 未信任的 boot resources（警告段测试用） */
-function warnBoot(overrides: Partial<Extract<BootState, { phase: "resources" }>> = {}): BootState {
-  return {
-    phase: "resources",
-    contextFiles: [],
-    skills: ["alpha"],
-    skillWarnings: [{ path: "/tmp/w/SKILL.md", message: "bad name" }, { message: "无出处警告" }],
-    extensions: [],
-    extensionErrors: ["boom.ts failed to load"],
-    trusted: false,
-    elapsedMs: 5,
-    ...overrides,
-  };
+function warnBoot(overrides: Partial<ResourcesBootState> = {}): ResourcesBootState {
+  // Object.assign 而非对象展开：展开会把可选覆盖项的类型（含 undefined）并进结果
+  return Object.assign(
+    {
+      phase: "resources",
+      contextFiles: [],
+      skills: ["alpha"],
+      skillWarnings: [{ path: "/tmp/w/SKILL.md", message: "bad name" }, { message: "无出处警告" }],
+      extensions: [],
+      extensionErrors: ["boom.ts failed to load"],
+      trusted: false,
+      tools: [],
+      mcps: [],
+      subagents: [],
+      elapsedMs: 5,
+    } satisfies ResourcesBootState,
+    overrides,
+  );
 }
 
 interface MountOptions {
   data?: unknown;
   /** 不答 `_zu/loadout/get`（旧后端/拉取未答的窗口） */
   answerLoadout?: boolean;
-  boot?: BootState;
+  boot?: ResourcesBootState;
 }
 
 /** 绑定 + 快照 + 模型目录 + loadout get 应答落投影（装载块各用例共用） */
 async function mountSession(options: MountOptions = {}): Promise<{ sessionId: string; bridge: FakeSessionBridge }> {
   const sessionId = `loadout-${++sessionSeq}`;
-  const bridge = new FakeSessionBridge(sessionId, "/tmp/workdir");
+  const bridge = new FakeSessionBridge(sessionId);
   bindBridge(bridge);
   respond(bridge, "get_state", { ...STATE_DATA, sessionId });
   respond(bridge, "get_entries", { entries: [], leafId: null });
@@ -1061,7 +1067,7 @@ describe("子代理配置弹层（嵌套 Popover）", () => {
 
   test("切会话配置弹层不泄漏（评审 nit 17）：面板实例换 sessionId 即收起，树行仍在", async () => {
     const sessionIdA = `pop-a-${++sessionSeq}`;
-    const bridge = new FakeSessionBridge(sessionIdA, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(sessionIdA);
     bindBridge(bridge);
     respond(bridge, "get_state", { ...STATE_DATA, sessionId: sessionIdA });
     respond(bridge, "get_entries", { entries: [], leafId: null });
@@ -1179,7 +1185,7 @@ describe("定稿只读（editable=false，两态同 UI）", () => {
 
   test("多会话分区开合互不串（模块级 per-session 记录）：A 显式收起 skills，B 默认全展开，换回 A 记录还在", async () => {
     const sessionIdA = `sec-a-${++sessionSeq}`;
-    const bridge = new FakeSessionBridge(sessionIdA, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(sessionIdA);
     bindBridge(bridge);
     respond(bridge, "get_state", { ...STATE_DATA, sessionId: sessionIdA });
     respond(bridge, "get_entries", { entries: [], leafId: null });
@@ -1216,7 +1222,7 @@ describe("store 层不变量（定稿清仓与代次闸，评审 M2/P3-6）", ()
     // 不渲染任何组件：只有桥 + store 道。装载块被窗口化卸载时没有观察者，
     // 定稿应答（editable false）靠 store/loadout 的 patchLoadout 清显式记录
     const sessionId = `finalize-store-${++sessionSeq}`;
-    const bridge = new FakeSessionBridge(sessionId, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(sessionId);
     bindBridge(bridge);
     respond(bridge, "get_state", { ...STATE_DATA, sessionId });
     respond(bridge, "get_entries", { entries: [], leafId: null });
@@ -1257,7 +1263,7 @@ describe("store 层不变量（定稿清仓与代次闸，评审 M2/P3-6）", ()
 
   test("乱序拉取按代次作废：旧 editable:true 晚到不把定稿翻回编辑态", async () => {
     const sessionId = `pulls-${++sessionSeq}`;
-    const bridge = new FakeSessionBridge(sessionId, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(sessionId);
     bindBridge(bridge);
     respond(bridge, "get_state", { ...STATE_DATA, sessionId });
     respond(bridge, "get_entries", { entries: [], leafId: null });

@@ -171,7 +171,7 @@ QList<SidecarDeclaration> parseSidecarDeclarations(const QVariantList &apps)
         }
         decl.singleton = singleton.toBool();
 
-        // framing 可选，缺省换行（Pi 既有线协议）；写了就必须在词汇表内
+        // framing 可选，缺省换行（既有文本行协议）；写了就必须在词汇表内
         const QVariant framing = runtime.value(QStringLiteral("framing"));
         if (framing.isValid()) {
             bool framingOk = false;

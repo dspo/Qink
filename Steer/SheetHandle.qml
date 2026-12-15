@@ -8,8 +8,10 @@ import QtQuick
 //     SheetHost 注入给 body，body 写、读侧只读，依赖单向 body → handle → UI。
 //   - 写侧规则：last-writer-wins；来源/兜底/节流是各 body 的语义，留给自己；
 //     卫生（控制字符剥离、截断）集中在本对象写入口。
-//   - 状态通道：busy / unread / failed / lastActiveAt 由 body（当前是会话页）
+//   - 状态通道：busy / unread / failed / lastActiveAt 由 body（当前是 WebAppSheet）
 //     按运行时事实写入，侧栏容器行聚合读；状态变化只重算读侧，不落盘布局。
+//   - 通知面：pageAttached / noticeRequested 是宿主 → 页面的投递口（web-app
+//     类 sheet），ShellStore 的跨 sheet 提醒与跳转只经它，不认应用。
 QtObject {
     id: handle
 
@@ -24,7 +26,7 @@ QtObject {
     // ---- 状态通道（docs/sheet-handle-protocol.md §9）----
     // 物理在跑（turn / 后台 bash / 压缩 / 子代理；pending 不算，走 waiting）。
     // 优先级（issue_14）：failed > waiting > busy——阻塞待答的会话写侧就把
-    // busy 压灭（PiSessionSheet.applyActivity），读侧聚合再按同一优先级分桶
+    // busy 压灭（WebAppSheet.applyState），读侧聚合再按同一优先级分桶
     property bool busy: false
     // 阻塞待人（issue_14）：pending 界面请求或待答提问非零（activity 的
     // state==="waiting"，与页面 waitingUser 谓词同语义）。与 unread 不互斥：
@@ -45,6 +47,16 @@ QtObject {
     // 一处写齐，页签画底缘进度条、侧栏走 busy 聚合
     property int progressPercent: -1
     property bool progressError: false
+
+    // ---- 宿主 → 页面的通知面（web-app 类 sheet）----
+    // 这座 sheet 后面有没有活页面：WebAppSheet 绑 sheet 桥的 attached（页面接上
+    // 通道后置 true，视图卸载即复位——隐藏即卸载）。宿主 → 页面的通知只投给
+    // 活页面；没有活页面时先留在 ShellStore 的待投表里，等它变 true 再补投
+    property bool pageAttached: false
+    // 宿主 → 页面的通知（如跨 sheet 提醒 steer.attention、跳转 steer.jumpToPending）：
+    // name 是框架级词汇（宿主定），data 不透明原样投递；WebAppSheet 转给 sheet 桥
+    // 的 notice()。非 web-app 承载的 sheet 无人接，发了无事
+    signal noticeRequested(string name, var data)
 
     onTitleChanged: {
         const clean = _sanitize(title)

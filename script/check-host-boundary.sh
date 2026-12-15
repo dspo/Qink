@@ -4,8 +4,8 @@
 #
 # 框架宪法：依赖方向 app → host，永不反向。src/backend/host/、src/backend/plugins/
 # 与 src/backend/metrics/（若存在）是宿主底座，不得 include 任何应用头——
-# PiSessionLink.h / ThinkingLink.h / terminal/* / codespace/* / mermaid/* /
-# editor/* / execworld/* 等应用侧后端头。
+# 应用侧后端头——ThinkingLink.h / terminal/* / codespace/* / mermaid/* /
+# editor/* / execworld/* 等。
 # 本脚本照 check-thinking-boundary.sh 范式，是 CI 与 make lint 上的硬断言：
 #   ① 应用头基名集合 = src/backend 下 host/、plugins/ 与 metrics/ 之外的全部
 #      .h/.hpp，剔除共享机制白名单；host/plugins/metrics 源码 include 命中即

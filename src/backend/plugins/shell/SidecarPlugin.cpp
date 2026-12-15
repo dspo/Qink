@@ -33,7 +33,7 @@ std::optional<QStringList> asQStringList(const QVariant &v)
 } // namespace
 
 // 带默认构造的 QML_SINGLETON，引擎不经过 create() 直接实例化（与引擎自身
-// 行为一致）；C++ 侧取单例须向 QML 引擎要，不要 new 第二份（PiSessionLink 同款）
+// 行为一致）；C++ 侧取单例须向 QML 引擎要，不要 new 第二份（QML 单例通例）
 QObject *SidecarPlugin::create(QQmlEngine *qmlEngine, QJSEngine *jsEngine)
 {
     Q_UNUSED(qmlEngine)
@@ -49,8 +49,8 @@ SidecarPlugin::SidecarPlugin(QObject *parent)
 const QList<SidecarDeclaration> &SidecarPlugin::declarations() const
 {
     if (!m_declarationsLoaded) {
-        // 引擎 AppRegistry 单例懒取（PiSessionBridge::ensureLink / SettingsStore
-        // 同款纪律）：构造时 qmlEngine(this) 尚不可用，首次需要时才要同一份注册表
+        // 引擎 AppRegistry 单例懒取（SettingsStore 同款纪律）：构造时 qmlEngine(this)
+        // 尚不可用，首次需要时才要同一份注册表
         QQmlEngine *engine = qmlEngine(this);
         auto *registry = engine ? engine->singletonInstance<steer::host::AppRegistry *>(
                                       QStringLiteral("Steer"), QStringLiteral("AppRegistry"))

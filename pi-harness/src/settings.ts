@@ -13,12 +13,16 @@
  */
 
 import { readFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import type { ZuExtensionSettings } from "./registry";
 
 /** 应用在状态目录里的设置文件名。 */
 export const ZU_SETTINGS_FILE = "settings.json";
+
+/** 聊天容器的会话目录名（状态根下）：open 不带 cwd 时的回退落点 */
+export const CHAT_DIR_NAME = "__chat__";
 
 /**
  * 应用的状态根，正常是 `~/.steer`。应用拉起后端时注入 `STEER_STATE_DIR`；
@@ -27,6 +31,20 @@ export const ZU_SETTINGS_FILE = "settings.json";
 export function zuStateDir(agentDir: string = getAgentDir()): string {
   const explicit = process.env.STEER_STATE_DIR?.trim();
   return explicit ? explicit : join(agentDir, "..", "zu");
+}
+
+/**
+ * 聊天容器的会话工作目录：`<STEER_STATE_DIR 或 ~/.steer>/__chat__`。
+ *
+ * channel.open 的 params.cwd 为空时的回退（宿主的聊天 sheet 不替 sidecar 算 cwd，
+ * WebAppSheet 传空串）：旧宿主 PiSessionLink::open 展开后自己拼 `stateRoot()/__chat__`
+ * 再传给后端，v3 起归 harness——复用器的 open 路径在 params.cwd 为空时调它。
+ * 与 zuStateDir 同源读 STEER_STATE_DIR；没注入时聊天容器落 ~/.steer 而不是
+ * zuStateDir 的 agent 目录派生（宿主的状态根缺省就是 ~/.steer，两边对得上）。
+ */
+export function chatCwd(): string {
+  const explicit = process.env.STEER_STATE_DIR?.trim();
+  return join(explicit ? explicit : join(homedir(), ".steer"), CHAT_DIR_NAME);
 }
 
 /**

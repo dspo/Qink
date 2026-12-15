@@ -40,7 +40,7 @@ const STATE_DATA = {
 
 /** 绑好假桥再渲染（WaitingRow 读 views 与 pendingUi） */
 async function mountWaiting() {
-  const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+  const bridge = new FakeSessionBridge(SESSION);
   bindBridge(bridge);
   respond(bridge, "get_state", STATE_DATA);
   respond(bridge, "get_entries", { entries: [], leafId: null });

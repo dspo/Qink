@@ -148,17 +148,17 @@ int runRestore(QQuickWindow *window, QQuickItem *selfTest)
     }
     check(activeOk, "RESTORE：激活态随树还原");
 
-    // auto：会话 body 常驻、桥登记（后台真实装载——桥常驻，视图随后才加载）
-    PiSessionLink *link = qobject_cast<PiSessionLink *>(
+    // auto：会话 body 常驻、频道登记（后台真实装载——频道常驻，视图随后才加载）
+    auto *process = qobject_cast<steer::plugin::SidecarProcess *>(
         call(selfTest, "piLink").value<QObject *>());
-    check(link != nullptr, "RESTORE 夹具：拿得到 PiSessionLink");
-    const bool sessLive = link && waitUntil([&] {
+    check(process != nullptr, "RESTORE 夹具：拿得到 Pi 的 sidecar 进程句柄");
+    const bool sessLive = process && waitUntil([&] {
         const QJsonArray openArr = QJsonDocument::fromJson(
             call(selfTest, "openSheetIdsJson").toString().toUtf8()).array();
         return openArr.contains(sessionId)
-            && link->bridgeFor(sessionId.mid(qstrlen("session:"))) != nullptr;
+            && process->findChannel(sessionId.mid(qstrlen("session:"))) != nullptr;
     }, 10000);
-    check(sessLive, "RESTORE：auto 策略——会话 body 常驻、桥登记（后台真实装载）");
+    check(sessLive, "RESTORE：auto 策略——会话 body 常驻、频道登记（后台真实装载）");
 
     // manual：挂门、不真装载；titleCache 作为 handle 初值落到页签
     check(call(selfTest, "sheetGated", webId, {}, 1).toBool(),
@@ -213,10 +213,10 @@ int runRestore(QQuickWindow *window, QQuickItem *selfTest)
               && !persisted["sheets"].toObject().contains(webId),
           "RESTORE：关闭 sheet 立即持久化（web 摘除、分屏折叠为单组）");
 
-    // auto 会话照常关闭（释放运行时，桥注销）
+    // auto 会话照常关闭（释放运行时，频道注销）
     call(selfTest, "closeSheet", sessionId, {}, 1);
-    const bool sessClosed = !link || waitUntil([&] {
-        return link->bridgeFor(sessionId.mid(qstrlen("session:"))) == nullptr;
+    const bool sessClosed = !process || waitUntil([&] {
+        return process->findChannel(sessionId.mid(qstrlen("session:"))) == nullptr;
     }, 5000);
     check(sessClosed, "RESTORE：auto 会话关闭释放运行时");
 
@@ -255,7 +255,7 @@ int runRestore(QQuickWindow *window, QQuickItem *selfTest)
           "RESTORE：归档保留布局文件（归档可逆）");
 
     // 收尾：停后端、清夹具目录，不留进程不留目录
-    stopBackendAndWait(link, "QUIT 收尾：后端已退出");
+    stopBackendAndWait(process, "QUIT 收尾：后端已退出");
     QDir(stateRoot).removeRecursively();
 
     qDebug().noquote() << (s_failures == 0 ? "SELFTEST OK" : "SELFTEST FAILED");

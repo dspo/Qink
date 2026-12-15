@@ -89,7 +89,7 @@ function imageFile(index: number): File {
 }
 
 async function mount(input: string[] = ["text", "image"], prepare: (file: Blob) => Promise<PreparedResult> = fakePrepare) {
-  const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+  const bridge = new FakeSessionBridge(SESSION);
   bindBridge(bridge);
   respond(bridge, "get_state", stateData(input));
   respond(bridge, "get_entries", { entries: [], leafId: null });
@@ -210,7 +210,7 @@ describe("composer 图片粘贴", () => {
   });
 
   test("读不出来的图留在条上可重试/移除，不影响同批的其他图", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     bindBridge(bridge);
     respond(bridge, "get_state", stateData(["text", "image"]));
     respond(bridge, "get_entries", { entries: [], leafId: null });

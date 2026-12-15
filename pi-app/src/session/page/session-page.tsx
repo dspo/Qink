@@ -12,7 +12,8 @@
  * 失败面（retrySession 重发 get_state / get_entries）；loaded 之后的 interrupted /
  * error 是转录页脚的安静话（转录活得比它久）。
  *
- * 只读形态（子代理转录页签，判据是 store 的 sessionReadOnly，即桥的 readOnly）：
+ * 只读形态（子代理转录页签，判据是 store 的 sessionReadOnly，即快照 get_state 的
+ * readOnly 落在视图上的事实）：
  * composer 那一整块不渲染——不是 disabled、不留假输入框，只读性由无法输入本身
  * 表达；一并退场的是批注编排层、待答的卡（提问卡与扩展请求卡）与 pane 级
  * 图片 drop。转录侧全留。

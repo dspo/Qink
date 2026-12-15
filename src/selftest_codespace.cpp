@@ -32,10 +32,10 @@ int runCodespace(QQuickWindow *window, QQuickItem *selfTest)
 
     QQuickItem *csBody = nullptr;
     const bool csBodyReady = waitUntil([&] {
-        csBody = findSheetBody(window, QStringLiteral("codespaceSheet"), csId);
+        csBody = findSheetBody(window, QStringLiteral("webAppSheet"), csId);
         return csBody != nullptr;
     });
-    check(csBodyReady && csBody, "body 就位（codespaceSheet）");
+    check(csBodyReady && csBody, "body 就位（webAppSheet）");
 
     QStringList csChannelIds;
     if (csBody) {

@@ -16,10 +16,11 @@
 //      channel.open（stderr 计数）、再 send 仍收到回显
 //   7. filter：频道 filter 丢弃含 "drop" 的 payload → bytes 与 text 都不发；进程级同理；
 //      非函数 filter 视同未设
-//   8. close() → 夹具收到 channel.close（hostReceived 收到 ack + stderr）、closed() 发出、
-//      命令式句柄 deleteLater；夹具补发的在途帧不投给任何句柄，之后公共频道照常（不失步）
+//   8. close → 运行中等夹具 ack 才 closed()（等待期间 established 不变、本频道的帧照常
+//      投递）；ack 经频道收口不再上 hostReceived、夹具 stderr 记录；命令式句柄 deleteLater；
+//      关闭后向该地址的帧告警丢弃、管道不失步
 //   9. openFailed：FIXTURE_CHANNEL_OPEN_FAIL=1 下 newChannel → openFailed("fixture")；
-//      同句柄可再 establish 换新地址
+//      同句柄可再 establish（地址复用，不铸新）
 //  10. startFailed/pendingDropped/exited 传播到频道：找不到程序 → startFailed、作废的 open
 //      落进程级、频道 send 作废落频道；FailedToStart → exited(-1) 传播；stop → exited(0)
 //      传播、established=false；进程没跑时 close 不拉起
@@ -31,6 +32,20 @@
 //      非 sidecar 忽略、重复 id 先到先得、C++ 注入形态照收）+ parseSidecarFraming 词汇表
 //  14. 运行中销毁（析构即 stop）：析构期不发 exited / runningChanged / pendingDropped，
 //      进程退出无残留，不重启（runtime 在成员还活着时断连并收掉的析构次序回归）
+//  15. establish 指定地址：先写 address 再 establish({cwd}) → channel.open 带该地址与 params；
+//      opened 后再 establish() → 再收一条 channel.open，地址相同、params 复用
+//  16. close 等 ack 带 params：close({graceMs}) → 夹具 stderr 记录；ack 前 closed==0、
+//      established 仍 true；ack 后 closed==1、established=false
+//  17. close 等待期间进程退出：夹具直接退出 → exited 先发、closed 后发
+//  18. channel.state：state/stateData 到位、stateChanged 一次、stateReceived 一次且含
+//      op/address；summary/lastActiveAt 可选字段到位、缺省时保持上次值；等值重发不发
+//      stateChanged 但 stateReceived 照发
+//  19. findChannel：未知地址 → nullptr 且不建句柄（再查仍 nullptr）；活频道 → 同一对象
+//  20. mintAddress：uuid 形态（无花括号）、两次不同、findChannel(它) 为 nullptr
+//  21. STEER_STATE_DIR 注入：夹具启动时把 STEER_STATE_DIR 打到 stderr；qputenv 后冷启 →
+//      新值；改环境变量、stop、再写一帧冷启 → 再新值（每次冷启前重算）
+//  22. 关闭中强制 close（graceMs 0）重发一次且只发一次（forceHook 的意图不能被
+//      「关闭中」吞掉）；非关闭中频道的迟到 channel.close ack 被忽略
 // 验证：ctest -R shell_plugin 或 ./build/shell_plugin_test
 #include "plugins/shell/SidecarChannel.h"
 #include "plugins/shell/SidecarDeclarations.h"
@@ -45,7 +60,11 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QPointer>
+#include <QRegularExpression>
+#include <QTemporaryDir>
 #include <QTimer>
+
+#include <algorithm>
 
 #ifdef Q_OS_UNIX
 #include <errno.h>
@@ -140,9 +159,14 @@ struct ChanRec {
     int opened = 0;
     QStringList openFailed;
     int closed = 0;
+    // closed() 发出那一刻的 established 现值（命令式句柄随后 deleteLater，事后探不到）
+    bool establishedAtClosed = true;
     QList<int> exits;
     QStringList startFails;
     int dropped = 0;
+    int stateChanged = 0;
+    QList<QVariantMap> states;      // stateReceived 原样
+    QStringList order;              // 事件次序录制（exited / closed / stateChanged / stateReceived）
 };
 using ChanRecPtr = std::shared_ptr<ChanRec>;
 
@@ -156,12 +180,27 @@ ChanRecPtr watch(SidecarChannel *channel)
     QObject::connect(channel, &SidecarChannel::opened, channel, [rec] { ++rec->opened; });
     QObject::connect(channel, &SidecarChannel::openFailed, channel,
                      [rec](const QString &r) { rec->openFailed.append(r); });
-    QObject::connect(channel, &SidecarChannel::closed, channel, [rec] { ++rec->closed; });
-    QObject::connect(channel, &SidecarChannel::exited, channel,
-                     [rec](int code) { rec->exits.append(code); });
+    QObject::connect(channel, &SidecarChannel::closed, channel, [rec, channel] {
+        ++rec->closed;
+        rec->establishedAtClosed = channel->established();
+        rec->order.append(QStringLiteral("closed"));
+    });
+    QObject::connect(channel, &SidecarChannel::exited, channel, [rec](int code) {
+        rec->exits.append(code);
+        rec->order.append(QStringLiteral("exited"));
+    });
     QObject::connect(channel, &SidecarChannel::startFailed, channel,
                      [rec](const QString &r) { rec->startFails.append(r); });
     QObject::connect(channel, &SidecarChannel::pendingDropped, channel, [rec] { ++rec->dropped; });
+    QObject::connect(channel, &SidecarChannel::stateChanged, channel, [rec] {
+        ++rec->stateChanged;
+        rec->order.append(QStringLiteral("stateChanged"));
+    });
+    QObject::connect(channel, &SidecarChannel::stateReceived, channel,
+                     [rec](const QVariantMap &m) {
+                         rec->states.append(m);
+                         rec->order.append(QStringLiteral("stateReceived"));
+                     });
     return rec;
 }
 
@@ -215,6 +254,18 @@ QList<SidecarDeclaration> testDeclarations()
 qsizetype openCount(const QString &stderrTail)
 {
     return stderrTail.count(QStringLiteral("[fixture] channel.open"));
+}
+
+// 夹具启动时把 STEER_STATE_DIR 打到 stderr（[fixture-state-dir] <值>）：判注入随环境变
+QString stateDirSeen(const QString &stderrTail)
+{
+    static const QRegularExpression re(QStringLiteral("\\[fixture-state-dir\\] (.*)"));
+    // 多次冷启取最后一次（stderrTail 是尾部拼接，最新一次启动在最后）
+    QRegularExpressionMatchIterator matches = re.globalMatch(stderrTail);
+    QString last;
+    while (matches.hasNext())
+        last = matches.next().captured(1);
+    return last;
 }
 
 // 进程已遇出（Unix：kill(pid, 0) 报 ESRCH）
@@ -429,7 +480,7 @@ int main(int argc, char **argv)
               QStringLiteral("非函数 filter 视同未设（告警忽略）"));
     }
 
-    // ---- 8. close → closed + 夹具 ack；在途帧不投给任何句柄且不失步 ----
+    // ---- 8. close 运行中等 ack 才 closed；等待期间帧照常投递；关闭后不失步 ----
     {
         std::unique_ptr<SidecarProcess> p(plugin.spawn(QStringLiteral("m")));
         ProcRecPtr rec = watch(p.get());
@@ -440,33 +491,43 @@ int main(int argc, char **argv)
         check(waitUntil([&] { return cr->opened > 0 && orr->opened > 0; }),
               QStringLiteral("相位 8 前置：两个频道 opened"));
         const QString addr = ch->address();
-        const int hostBefore = rec->host.size();
         QPointer<SidecarChannel> closing = ch;
         ch->close();
-        check(cr->closed == 1 && closing && !closing->established(),
-              QStringLiteral("close 同步发 closed()、established=false"));
-        check(waitUntil([&] { return rec->host.size() > hostBefore; })
-                  && rec->host.last().value(QLatin1String("op")).toString()
-                      == QLatin1String("channel.close")
-                  && rec->host.last().value(QLatin1String("ok")).toBool()
-                  && rec->host.last().value(QLatin1String("address")).toString() == addr,
-              QStringLiteral("close → 夹具 channel.close ack 经 hostReceived"));
-        check(p->stderrTail().contains(
-                  QStringLiteral("[fixture] channel.close address=%1").arg(addr)),
-              QStringLiteral("夹具 stderr 记录 channel.close"));
+        // 运行中：close 发出去后等 ack，closed() 不发、established 不动（等待期间仍
+        // 是已建立的频道，sidecar 的收口状态帧照常投递）
+        check(cr->closed == 0 && closing && closing->established(),
+              QStringLiteral("close 后立即：closed==0、established 仍为 true（等 ack）"));
+        check(waitUntil([&] { return p->stderrTail().contains(
+                  QStringLiteral("[fixture] channel.close address=%1").arg(addr)); }),
+              QStringLiteral("夹具收到 channel.close（stderr 记录）"));
+        // stderr 行与 ack 几乎同时到达，顺序不定：这里只判「close 发出后 closed 不再
+        // 同步发出」（上面已判），不在 stderr 与 ack 之间插 closed 断言
+        // 夹具在 ack 之前向该地址补发一帧（关闭前已在途）：等待期间投递给本频道
+        check(waitUntil([&] { return cr->closed == 1; }) && !cr->establishedAtClosed,
+              QStringLiteral("ack 到达 → closed()==1、收口时 established=false"));
+        // ack 不再上 hostReceived（归宿主消费：收口）
+        pump(100);
+        check(std::none_of(rec->host.cbegin(), rec->host.cend(), [](const QVariantMap &m) {
+                  return m.value(QLatin1String("op")).toString() == QLatin1String("channel.close");
+              }),
+              QStringLiteral("channel.close ack 不上 hostReceived（归宿主消费）"));
+        check(cr->msgs.contains(QStringLiteral("{\"late\":\"frame-after-close\"}"))
+                  && cr->bytes.contains("{\"late\":\"frame-after-close\"}"),
+              QStringLiteral("等待期间夹具补发的在途帧投给本频道（不再「不投给任何句柄」）"));
         check(waitUntil([&] { return closing.isNull(); }),
               QStringLiteral("命令式建的频道 close 后 deleteLater"));
         const int procMsgs = rec->msgs.size();
         const int procBytes = rec->bytes.size();
         const int otherMsgs = orr->msgs.size();
         const int otherBytes = orr->bytes.size();
-        pump(400); // 夹具在 close 后补发的一帧（关闭前已在途）此时已到
+        pump(400);
         check(rec->msgs.size() == procMsgs && rec->bytes.size() == procBytes
                   && orr->msgs.size() == otherMsgs && orr->bytes.size() == otherBytes,
-              QStringLiteral("关闭后向该地址的帧不投给任何句柄（进程级/其他频道都收不到）"));
+              QStringLiteral("在途帧只投本频道：进程级/其他频道都收不到"));
+        // 已收口的地址：此后再向它写帧（sidecar 违规）告警丢弃、不失步
         p->send(QStringLiteral("after close"));
         check(waitUntil([&] { return rec->msgs.contains(QStringLiteral("after close")); }),
-              QStringLiteral("告警丢弃后管道不失步"));
+              QStringLiteral("管道不失步"));
         const qsizetype opens = openCount(p->stderrTail());
         SidecarChannel *again = p->getChannel(addr);
         pump(200);
@@ -496,10 +557,11 @@ int main(int argc, char **argv)
         p->stop();
         check(waitUntil([&] { return !rec->exits.isEmpty(); }) && rec->exits.last() == 0,
               QStringLiteral("相位 9：stop 干净退出"));
+        // 同句柄再 establish：地址已设则复用（不铸新），懒重启的新进程 ack → opened
         const QString secondAddr = ch->establish();
-        check(secondAddr != firstAddr && ch->address() == secondAddr
+        check(secondAddr == firstAddr && ch->address() == firstAddr
                   && waitUntil([&] { return cr->opened > 0; }) && ch->established(),
-              QStringLiteral("同句柄可再 establish：换新地址，懒重启的新进程 ack → opened"));
+              QStringLiteral("同句柄可再 establish：地址复用（重发面），懒重启的新进程 ack → opened"));
     }
 
     // ---- 10. startFailed / pendingDropped / exited 传播到频道 ----
@@ -700,6 +762,230 @@ int main(int argc, char **argv)
               QStringLiteral("析构即 stop：进程遇出（无残留）"));
         check(r->readyCount == 1 && r->msgs == QStringList{QStringLiteral("alive")},
               QStringLiteral("析构途中不重启进程（无第二次握手）"));
+    }
+
+    // ---- 15. establish 指定地址：地址在前、开频道在后；再 establish 复用地址与 params ----
+    {
+        std::unique_ptr<SidecarProcess> p(plugin.spawn(QStringLiteral("m")));
+        ProcRecPtr rec = watch(p.get());
+        // sheet 的形态：会话 id 先落盘，频道地址随之确定，再开频道
+        const QString sheetId = QStringLiteral("captain/run-042");
+        auto *ch = new SidecarChannel(); // QML 声明式同款：无父、自管
+        ch->setProcess(p.get());
+        ch->setAddress(sheetId);
+        check(ch->address() == sheetId && p->findChannel(sheetId) == ch && !ch->established(),
+              QStringLiteral("先写 address：登记到进程频道表、未 established"));
+        ChanRecPtr cr = watch(ch);
+        const QString got = ch->establish({{QStringLiteral("cwd"), QStringLiteral("/x")}});
+        check(got == sheetId && ch->address() == sheetId,
+              QStringLiteral("establish 返回已写的地址（不铸新）"));
+        check(waitUntil([&] { return cr->opened > 0; }) && ch->established(),
+              QStringLiteral("夹具 ack → opened"));
+        check(p->stderrTail().contains(QStringLiteral(
+                  "[fixture] channel.open address=%1 params={\"cwd\":\"/x\"}").arg(sheetId)),
+              QStringLiteral("channel.open 带该地址与 params"));
+        // 再 establish（页面重载后重放在途一轮）：同地址、params 复用上次
+        const qsizetype opens = openCount(p->stderrTail());
+        const QString again = ch->establish();
+        check(again == sheetId && waitUntil([&] { return openCount(p->stderrTail()) >= opens + 1; })
+                  && cr->opened >= 2,
+              QStringLiteral("再 establish()：夹具再收一条 channel.open、地址相同"));
+        check(p->stderrTail().count(QStringLiteral(
+                  "[fixture] channel.open address=%1 params={\"cwd\":\"/x\"}").arg(sheetId)) == 2,
+              QStringLiteral("params 复用上次（{cwd:/x}）"));
+        ch->close();
+        check(waitUntil([&] { return cr->closed == 1; }), QStringLiteral("收尾：close 等 ack 收口"));
+        delete ch;
+    }
+
+    // ---- 16. close 等 ack 带 params ----
+    {
+        std::unique_ptr<SidecarProcess> p(plugin.spawn(QStringLiteral("m")));
+        SidecarChannel *ch = p->newChannel();
+        ChanRecPtr cr = watch(ch);
+        check(waitUntil([&] { return cr->opened > 0; }), QStringLiteral("相位 16 前置：opened"));
+        ch->close({{QStringLiteral("graceMs"), 5}});
+        check(cr->closed == 0 && ch->established(),
+              QStringLiteral("close({graceMs:5}) 后立即：closed==0、established 仍 true"));
+        // 夹具 stderr 记 params（与 ack 同时到达，顺序不定：只判记录本身，不在中间插 closed 断言）
+        const QString addr16 = ch->address();
+        check(waitUntil([&] {
+                  return p->stderrTail().contains(
+                      QStringLiteral("[fixture] channel.close address=%1 graceMs=5").arg(addr16));
+              }),
+              QStringLiteral("夹具 stderr 记录 channel.close graceMs=5（params 原样）"));
+        check(waitUntil([&] { return cr->closed == 1; }) && !cr->establishedAtClosed,
+              QStringLiteral("ack 后 closed==1、收口时 established=false"));
+    }
+
+    // ---- 17. close 等待期间进程退出：exited 先发、closed 后发 ----
+    {
+        // 夹具收到 channel.close 后直接退出（FIXTURE_CLOSE_EXIT=1），ack 不回
+        qputenv("FIXTURE_CLOSE_EXIT", QByteArrayLiteral("1"));
+        std::unique_ptr<SidecarProcess> p(plugin.spawn(QStringLiteral("m")));
+        ProcRecPtr rec = watch(p.get());
+        QPointer<SidecarChannel> ch = p->newChannel();
+        ChanRecPtr cr = watch(ch);
+        check(waitUntil([&] { return cr->opened > 0; }), QStringLiteral("相位 17 前置：opened"));
+        ch->close();
+        check(waitUntil([&] { return !rec->exits.isEmpty(); }) && waitUntil([&] { return cr->closed == 1; }),
+              QStringLiteral("夹具退出 → 进程 exited、频道 closed 收口"));
+        check(cr->exits.size() == 1 && cr->order == QStringList{QStringLiteral("exited"), QStringLiteral("closed")},
+              QStringLiteral("次序：先 exited 再 closed"));
+        check(waitUntil([&] { return ch.isNull(); }), QStringLiteral("命令式句柄 deleteLater"));
+        qunsetenv("FIXTURE_CLOSE_EXIT");
+    }
+
+    // ---- 18. channel.state：状态报告与可选 summary/lastActiveAt ----
+    {
+        std::unique_ptr<SidecarProcess> p(plugin.spawn(QStringLiteral("m")));
+        SidecarChannel *ch = p->newChannel();
+        ChanRecPtr cr = watch(ch);
+        check(waitUntil([&] { return cr->opened > 0; }), QStringLiteral("相位 18 前置：opened"));
+        const QString addr = ch->address();
+        check(ch->state().isEmpty() && ch->stateData().isEmpty() && ch->stateSummary().isEmpty()
+                  && ch->lastActiveAt() == 0,
+              QStringLiteral("从未报告：state/summary 空、stateData 空、lastActiveAt=0"));
+        // 状态报告探针：向本频道发 {"reportState":{…}}，夹具把内容作为 /host channel.state
+        // 发回（地址 = 本频道）。data/summary/lastActiveAt 只在 withOptional 时带（可缺省字段）
+        auto report = [&](const QString &state, const QVariantMap &data, const QString &summary,
+                          qint64 lastActiveAt, bool withOptional) {
+            QVariantMap reportState{{QStringLiteral("state"), state}, {QStringLiteral("data"), data}};
+            if (withOptional) {
+                reportState.insert(QStringLiteral("summary"), summary);
+                reportState.insert(QStringLiteral("lastActiveAt"), lastActiveAt);
+            }
+            ch->send(QString::fromUtf8(QJsonDocument::fromVariant(
+                QVariantMap{{QStringLiteral("reportState"), reportState}}).toJson(QJsonDocument::Compact)));
+        };
+        report(QStringLiteral("running"), QVariantMap{{QStringLiteral("x"), 1}}, QStringLiteral("Thinking"),
+               1700000000000LL, true);
+        check(waitUntil([&] { return cr->states.size() == 1; }),
+              QStringLiteral("夹具 channel.state → stateReceived 一次"));
+        check(!cr->states.isEmpty() && ch->state() == QLatin1String("running")
+                  && ch->stateData() == QVariantMap{{QStringLiteral("x"), 1}}
+                  && ch->stateSummary() == QLatin1String("Thinking")
+                  && ch->lastActiveAt() == 1700000000000LL,
+              QStringLiteral("state==running、stateData=={x:1}、summary/lastActiveAt 到位"));
+        check(cr->stateChanged == 1 && cr->order == QStringList{QStringLiteral("stateChanged"), QStringLiteral("stateReceived")},
+              QStringLiteral("stateChanged 一次、先于 stateReceived"));
+        check(!cr->states.isEmpty()
+                  && cr->states.first().value(QLatin1String("op")).toString() == QLatin1String("channel.state")
+                  && cr->states.first().value(QLatin1String("address")).toString() == addr,
+              QStringLiteral("stateReceived 含 op/address（原样）"));
+        // 缺省字段：不带 summary/lastActiveAt → 保持上次值
+        report(QStringLiteral("waiting"), QVariantMap(), QString(), 0, false);
+        check(waitUntil([&] { return cr->states.size() == 2; }) && ch->state() == QLatin1String("waiting")
+                  && ch->stateSummary() == QLatin1String("Thinking") && ch->lastActiveAt() == 1700000000000LL
+                  && cr->stateChanged == 2,
+              QStringLiteral("不带 summary/lastActiveAt 的一条：state 更新、两属性保持上次值"));
+        // 等值重发：不发 stateChanged，stateReceived 照发
+        report(QStringLiteral("waiting"), QVariantMap(), QString(), 0, false);
+        check(waitUntil([&] { return cr->states.size() == 3; }) && cr->stateChanged == 2,
+              QStringLiteral("等值重发：stateChanged 不发、stateReceived 照发"));
+        ch->close();
+        check(waitUntil([&] { return cr->closed == 1; }), QStringLiteral("收尾：close"));
+    }
+
+    // ---- 19. findChannel：只读查找，不建句柄 ----
+    {
+        std::unique_ptr<SidecarProcess> p(plugin.spawn(QStringLiteral("m")));
+        SidecarChannel *ch = p->newChannel();
+        ChanRecPtr cr = watch(ch);
+        check(waitUntil([&] { return cr->opened > 0; }), QStringLiteral("相位 19 前置：opened"));
+        check(p->findChannel(QStringLiteral("no-such-address")) == nullptr
+                  && p->findChannel(QStringLiteral("no-such-address")) == nullptr
+                  && p->findChannel(ch->address()) == ch
+                  && p->findChannel(QString()) == nullptr,
+              QStringLiteral("findChannel：未知地址 nullptr 且不建（再查仍 nullptr）、活频道同一对象、空地址 nullptr"));
+        SidecarChannel *ch2 = p->newChannel();
+        ChanRecPtr cr2 = watch(ch2);
+        check(waitUntil([&] { return cr2->opened > 0; }), QStringLiteral("相位 19 前置：第二个 opened"));
+        const QString addr2 = ch2->address();
+        ch2->close();
+        check(waitUntil([&] { return cr2->closed == 1; }) && p->findChannel(addr2) == nullptr,
+              QStringLiteral("收口后 findChannel 不再命中（已注销）"));
+        ch->close();
+        check(waitUntil([&] { return cr->closed == 1; }), QStringLiteral("收尾"));
+    }
+
+    // ---- 20. mintAddress：uuid 去括号 ----
+    {
+        std::unique_ptr<SidecarProcess> p(plugin.spawn(QStringLiteral("m")));
+        const QRegularExpression uuidRe(QStringLiteral("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"));
+        const QString a = p->mintAddress();
+        const QString b = p->mintAddress();
+        check(uuidRe.match(a).hasMatch() && uuidRe.match(b).hasMatch() && a != b,
+              QStringLiteral("mintAddress：uuid 形态（无花括号）、两次不同"));
+        check(p->findChannel(a) == nullptr && !p->running(),
+              QStringLiteral("mintAddress 不建频道、不发帧（进程未拉起）"));
+    }
+
+    // ---- 21. STEER_STATE_DIR 注入：随 STEER_STATE_ROOT 环境变量，每次冷启前重算 ----
+    {
+        QTemporaryDir tmp1;
+        QTemporaryDir tmp2;
+        check(tmp1.isValid() && tmp2.isValid(), QStringLiteral("相位 21 前置：临时目录"));
+        const QString savedRoot = qEnvironmentVariable("STEER_STATE_ROOT");
+        std::unique_ptr<SidecarProcess> p(plugin.spawn(QStringLiteral("m")));
+        ProcRecPtr rec = watch(p.get());
+        qputenv("STEER_STATE_ROOT", tmp1.path().toUtf8());
+        p->send(QStringLiteral("warm 1"));
+        check(waitUntil([&] { return rec->msgs.contains(QStringLiteral("warm 1")); }),
+              QStringLiteral("冷启 1：就绪"));
+        check(stateDirSeen(p->stderrTail()) == tmp1.path(),
+              QStringLiteral("冷启 1：夹具启动时 STEER_STATE_DIR = <tmp1>"));
+        qputenv("STEER_STATE_ROOT", tmp2.path().toUtf8());
+        p->stop();
+        check(waitUntil([&] { return !rec->exits.isEmpty(); }), QStringLiteral("stop"));
+        p->send(QStringLiteral("warm 2"));
+        check(waitUntil([&] { return rec->msgs.contains(QStringLiteral("warm 2")); }),
+              QStringLiteral("冷启 2：就绪"));
+        check(stateDirSeen(p->stderrTail()) == tmp2.path(),
+              QStringLiteral("冷启 2：STEER_STATE_DIR 换成 <tmp2>（每次冷启前重算）"));
+        // 运行中改环境变量不重启：注入只在下一次冷启生效（不偷换活进程的环境）
+        qputenv("STEER_STATE_ROOT", tmp1.path().toUtf8());
+        pump(200);
+        check(p->running() && stateDirSeen(p->stderrTail()) == tmp2.path(),
+              QStringLiteral("运行中改环境变量：活进程不变"));
+        // 恢复：自检隔离不泄漏到后续相位
+        if (savedRoot.isNull())
+            qunsetenv("STEER_STATE_ROOT");
+        else
+            qputenv("STEER_STATE_ROOT", savedRoot.toUtf8());
+    }
+
+    // ---- 22. 关闭中强制 close 重发；非关闭中频道的迟到 close ack 被忽略 ----
+    {
+        std::unique_ptr<SidecarProcess> p(plugin.spawn(QStringLiteral("m")));
+        SidecarChannel *ch = p->newChannel();
+        ChanRecPtr cr = watch(ch);
+        check(waitUntil([&] { return cr->opened > 0; }), QStringLiteral("相位 22 前置：opened"));
+        const QString addr22 = ch->address();
+
+        // 非关闭中频道收到 channel.close ack：忽略（不注销、不 closed、仍 established）
+        ch->send(QStringLiteral("{\"reportHost\":{\"op\":\"channel.close\",\"address\":\"%1\",\"ok\":true}}").arg(addr22));
+        pump(250);
+        check(cr->closed == 0 && ch->established() && p->findChannel(addr22) == ch,
+              QStringLiteral("非关闭中的 channel.close ack 被忽略（仍 established、未注销、closed 不发）"));
+
+        // 优雅 close 之后宽限到点的强制 close（graceMs 0）：重发一次 channel.close。
+        // 三条 close 在同一同步块发出（ack 未到、频道未注销，句柄仍活着）：ack 到会
+        // finishClose + deleteLater，之后再碰 ch 就是悬空指针
+        ch->close({{QStringLiteral("graceMs"), 5}});
+        ch->close({{QStringLiteral("graceMs"), 0}});
+        ch->close({{QStringLiteral("graceMs"), 0}});   // 再发一次：只重发一次
+        check(waitUntil([&] {
+                  return p->stderrTail().contains(
+                      QStringLiteral("[fixture] channel.close address=%1 graceMs=0").arg(addr22));
+              }),
+              QStringLiteral("关闭中的 close({graceMs:0}) 重发一次（夹具收到 graceMs=0）"));
+        pump(200);
+        check(p->stderrTail().count(
+                  QStringLiteral("[fixture] channel.close address=%1 graceMs=0").arg(addr22)) == 1,
+              QStringLiteral("强制 close 只重发一次（后续重复 close 忽略）"));
+        check(waitUntil([&] { return cr->closed == 1; }),
+              QStringLiteral("收口：closed 恰好一次"));
     }
 
     // 收尾：单实例主动停一次（析构兜底之外再验一次 exited(0) 路径）

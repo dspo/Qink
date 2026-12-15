@@ -13,7 +13,17 @@ export type {
   JsonAgentSessionEvent,
 } from "@earendil-works/pi-coding-agent";
 
-import type { RpcCommand as PiRpcCommand } from "@earendil-works/pi-coding-agent";
+import type { RpcCommand as PiRpcCommand, RpcSessionState } from "@earendil-works/pi-coding-agent";
+
+/**
+ * harness 的 `get_state` 应答 data：Pi 的 `RpcSessionState` 之上加两个可选
+ * 字段（Pi SDK 没有，harness 自己加；Pi 的字段一个不改）：
+ * - `cwd`：本会话的工作目录。真实会话恒带；只读镜像只在能从 live 会话对象或
+ *   转录文件头证实时带（排队中证不了就不带）——「get_state 诚实」口径不变；
+ * - `readOnly: true`：只读镜像通道恒带，真实会话不带（页面据此走只读形态，
+ *   不再由宿主喂属性）。
+ */
+export type ZuSessionState = RpcSessionState & { cwd?: string; readOnly?: true };
 
 // Pi 1.5.0 的根入口没有导出图片内容块的名字（它在 pi-ai 里叫 ImageContent），
 // 但 RpcCommand 的 images 字段就是同一类型：{ type: "image", data, mimeType }。

@@ -53,26 +53,35 @@ Item {
     // 属性上报协议读侧探针：sheet 当前标题与图标（W 组用）
     function sheetTitle(sheetId) { return ShellStore.handleFor(sheetId).title }
     function sheetIcon(sheetId) { return ShellStore.handleFor(sheetId).icon }
-    function piLink() { return PiSessionLink }
+    // Pi 的进程级句柄（qink-plugin-shell 单实例；进程在首条出站帧到达时才拉起，
+    // 这里只是取句柄）。C++ 自检经它 findChannel / running / stop / helloReply
+    function piLink() {
+        return SidecarPlugin.instance(AppRegistry.surfaceSpec("session").appId)
+    }
 
-    // open 失败通知路径的夹具：对 id「fail-xyz」的桥（桩对该 id 的 open 故意回
+    // open 失败通知路径的夹具：对地址「fail-xyz」的频道（桩对该地址的 open 故意回
     // ok:false），不进任何 WebChannel，只为验证宿主把控制应答失败转告页面
-    PiSessionBridge {
-        id: openFailBridge
-        sessionId: "fail-xyz"
-        cwd: "/tmp"
+    //（频道的 openFailed）。process 属性的类型工具局限同 WebAppSheet，局部豁免
+    SidecarChannel {
+        id: openFailChannel
+        // qmllint disable missing-type
+        process: selfTestRoot.piLink()
+        // qmllint enable missing-type
+        address: "fail-xyz"
     }
-    function failBridge() { return openFailBridge }
+    function failBridge() { return openFailChannel }
 
-    // 附着进度转发路径的夹具：id「boot-xyz」的桥，不进任何 WebChannel——独立
-    // 探针桥的记录器只看本桥信号，与页面会话的断言互不干扰（桩对每次 open 都
-    // 回 progress，幂等早退除外）。只为验证 progress → bootState → open ok 后保留现值
-    PiSessionBridge {
-        id: bootProbeBridge
-        sessionId: "boot-xyz"
-        cwd: "/tmp"
+    // 附着进度转发路径的夹具：地址「boot-xyz」的频道，不进任何 WebChannel——独立
+    // 探针频道的记录器只看本频道信号，与页面会话的断言互不干扰（桩对每次 open 都
+    // 回 progress，幂等早退除外）。只为验证 progress → 状态报告 → open ok 后保留现值
+    SidecarChannel {
+        id: bootProbeChannel
+        // qmllint disable missing-type
+        process: selfTestRoot.piLink()
+        // qmllint enable missing-type
+        address: "boot-xyz"
     }
-    function bootBridge() { return bootProbeBridge }
+    function bootBridge() { return bootProbeChannel }
 
     // 常驻 body 层当前持有的 sheetId 列表
     function openSheetIdsJson() {
@@ -146,7 +155,7 @@ Item {
     function openContainerById(cid) { ShellStore.openContainer(cid) }
 
     // ---- 终止契约用例（src/selftest.cpp 的 TERMINATE 组）----
-    // 指定 sheet id 建会话容器（busy-/nostatus-/neverclose- 前缀驱动桩探针）
+    // 指定 sheet id 建会话容器（busy-/crash-/neverclose- 前缀驱动桩探针）
     function setupSessionId(sid) { ShellStore.createContainerWithPage("", "session", sid) }
     function drainPhase() { return ShellStore.drain.phase }
     function drainContinue() { ShellStore.drain.continueDrain() }
@@ -235,10 +244,10 @@ Item {
         return ShellStore.openSubsessionSheet(captainId, runId, title)
     }
 
-    // 桥的只读旗标（QML 视角的探针：页面消费的同一属性）；未登记 id 回 false
-    function bridgeReadOnly(sheetId) {
-        const b = PiSessionLink.bridgeFor(sheetId)
-        return b !== null ? b.readOnly === true : false
+    // sheet 的只读旗标（manifest surface readOnly：只读镜像页由它派生「不计 unread、
+    // 终止不问用户」，页面从自己的后端读同一事实）；未登记 id 回 false
+    function sheetReadOnly(sheetId) {
+        return AppRegistry.surfaceSpec(ShellStore.handleFor(sheetId).kind).readOnly === true
     }
 
     // ---- 终端 sheet 用例（src/selftest.cpp 的 TERMINAL_SHEET 组）----
@@ -335,7 +344,7 @@ Item {
         return ids.length > 0 ? ids[0] : ""
     }
 
-    // 直接写 handle 的状态通道（不经 PiSessionSheet/后端）：聚合与展开的纯 QML 探针
+    // 直接写 handle 的状态通道（不经 WebAppSheet/后端）：聚合与展开的纯 QML 探针
     function setSheetStatus(sheetId, statusJson) {
         const s = JSON.parse(statusJson)
         const h = ShellStore.handleFor(sheetId)
@@ -359,7 +368,7 @@ Item {
         })
     }
 
-    // 单个 sheet 的状态通道快照（activity → 桥 → PiSessionSheet → handle 的端到端探针）
+    // 单个 sheet 的状态通道快照（channel.state → WebAppSheet → handle 的端到端探针）
     function sheetStatusJson(sheetId) {
         const h = ShellStore.handleFor(sheetId)
         return JSON.stringify({
@@ -452,19 +461,30 @@ Item {
 
     // ---- 待答注意力与 ask 跳转（issue_14）----
 
+    // sheet 后面有没有活页面（WebAppSheet 把信纸桥的 attached 绑到句柄：页面接上
+    // 通道后置 true，视图卸载即复位）。待投通知只投给活页面——WAITFOCUS 的
+    // 「曾加载页签隐藏后复位」与补投夹具用它
+    function sheetPageAttached(sheetId) {
+        return ShellStore.handleFor(sheetId).pageAttached
+    }
+
     // 聚焦待答会话页签（toast 点击的同款落点）；返回命中的 sheetId（"" = 未命中）
     function focusSessionSheet(sessionId) {
         return ShellStore.focusSessionSheet(sessionId)
     }
 
-    // 待投递的 ask 跳转标记（consume 前的探针）
+    // 待投的跳转通知是否在表（目标页未附着时留下，补投前的探针）
     function pendingAskJump(sheetId) {
-        return ShellStore.pendingAskJumps[sheetId] === true
+        const queued = ShellStore.pendingNotices[sheetId] || []
+        for (let i = 0; i < queued.length; i++)
+            if (queued[i].name === "steer.jumpToPending")
+                return true
+        return false
     }
 
-    // 消费一次跳转标记（模拟目标 sheet 的投递路径，返回是否命中）
-    function consumeAskJump(sheetId) {
-        return ShellStore.consumeAskJump(sheetId)
+    // 模拟目标 sheet 的补投路径（页面附着 / 频道 opened 时 WebAppSheet 调的同款）
+    function flushNotices(sheetId) {
+        ShellStore.flushNotices(sheetId)
     }
 
     // ---- thinking sheet 用例（src/selftest.cpp 的 THINKING_SHEET 组）----

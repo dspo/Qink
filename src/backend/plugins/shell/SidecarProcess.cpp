@@ -2,6 +2,7 @@
 
 #include "SidecarChannel.h"
 #include "SidecarPlugin.h"
+#include "host/StateRoot.h"
 
 #include <QDebug>
 #include <QJsonDocument>
@@ -20,7 +21,6 @@ namespace {
 constexpr char kHostRoute[] = "/host";
 
 } // namespace
-
 bool filterAccepts(const QJSValue &filter, const QString &text)
 {
     if (!filter.isCallable())
@@ -49,6 +49,8 @@ SidecarProcess::SidecarProcess(const SidecarDeclaration &decl, const SidecarSpaw
     , m_plugin(plugin)
     , m_runtime(new steer::host::SidecarRuntime(makeSpec(decl, options), this))
 {
+    // 宿主自定键首次装配（冷启前 sendToChannel/sendHostOp 还会刷新）
+    ensureHostEnv();
     connectRuntime();
 }
 
@@ -86,7 +88,7 @@ steer::host::SidecarSpec SidecarProcess::makeSpec(const SidecarDeclaration &decl
     steer::host::SidecarSpec spec;
     spec.envOverride = decl.envOverride;
     // bundle 候选相对 applicationDirPath：macOS 包 Contents/MacOS/Steer →
-    // ../Helpers/<binary>；其余布局同目录（PiSessionLink 既有候选同款）
+    // ../Helpers/<binary>；其余布局同目录（既有候选同款）
     spec.bundleCandidates = QStringList{QStringLiteral("../Helpers/") + decl.binary, decl.binary};
 #ifdef STEER_SOURCE_DIR
     // 开发树产物（manifest distDir/binary 相对仓库根，编译期源码根拼接）：
@@ -203,16 +205,29 @@ SidecarChannel *SidecarProcess::newChannel(const QVariantMap &params)
     return channel;
 }
 
+QString SidecarProcess::mintAddress() const
+{
+    // 纯铸造：不建频道、不发帧。调用方的地址要在建频道之前就定下来时用
+    return QUuid::createUuid().toString(QUuid::WithoutBraces);
+}
+
 QString SidecarProcess::openChannel(SidecarChannel *channel, const QVariantMap &params)
 {
     if (!permitted(QStringLiteral("channel.new"))) {
         qWarning() << "SidecarProcess: channel.new 被权限闸门拒绝，appId =" << m_decl.appId;
         return QString();
     }
-    const QString address = QUuid::createUuid().toString(QUuid::WithoutBraces);
-    if (!channel->adoptAddress(address))
-        return QString();
-    sendHostOp(QStringLiteral("channel.open"), address, params);
+    // 地址已设（调用方的地址在前：sheet 的会话 id / mintAddress）则直接用，不铸新
+    // 的——重发 channel.open（幂等 open 的重发面）也走这里，地址不变
+    if (channel->address().isEmpty()) {
+        if (!channel->adoptAddress(mintAddress()))
+            return QString();
+    }
+    // 参数非空就记下（下次省略时复用），为空复用上次 open 的参数
+    if (!params.isEmpty())
+        channel->m_openParams = params;
+    const QString address = channel->address();
+    sendHostOp(QStringLiteral("channel.open"), address, channel->m_openParams);
     return address;
 }
 
@@ -244,6 +259,17 @@ SidecarChannel *SidecarProcess::getChannel(const QString &address)
     return channel;
 }
 
+// 只读查找：活频道或 nullptr，不建句柄（getChannel 会顺手建一个，与 sheet 声明
+// 式持有的频道撞地址 1:1）。表里可能有已销毁频道的空槽，惰性清理后再查
+SidecarChannel *SidecarProcess::findChannel(const QString &address) const
+{
+    // liveChannels() 会清理空槽，是写操作；const 面上只读遍历，空槽视同不存在
+    const auto it = m_channels.constFind(address);
+    if (it == m_channels.constEnd())
+        return nullptr;
+    return it.value().data();
+}
+
 // —— 出站 ——
 
 void SidecarProcess::send(const QString &text)
@@ -256,12 +282,22 @@ void SidecarProcess::sendBytes(const QByteArray &bytes)
     sendToChannel(QString(), bytes);
 }
 
+void SidecarProcess::ensureHostEnv()
+{
+    // 宿主自定键：STEER_STATE_DIR 对全部 sidecar 是同一个约定（宿主状态根），
+    // 值随进程环境而变（自检 qputenv 隔离）——每次冷启前重算，不缓存
+    m_runtime->setHostEnv({{QStringLiteral("STEER_STATE_DIR"), steer::host::stateRoot()}});
+}
+
 void SidecarProcess::sendToChannel(const QString &address, const QByteArray &payload)
 {
     if (!permitted(QStringLiteral("send"))) {
         qWarning() << "SidecarProcess: send 被权限闸门拒绝，appId =" << m_decl.appId;
         return;
     }
+    // 进程没跑：这一帧会触发冷启，先刷新宿主自定键（runtime 起进程时读 spec）
+    if (!m_runtime->running())
+        ensureHostEnv();
     // 帧体 = address + ' ' + payload；address 空 = 公共频道（帧体以空格开头）
     m_runtime->sendFrame(address.toUtf8() + ' ' + payload);
 }
@@ -269,6 +305,9 @@ void SidecarProcess::sendToChannel(const QString &address, const QByteArray &pay
 void SidecarProcess::sendHostOp(const QString &op, const QString &address,
                                 const QVariantMap &params)
 {
+    // 同 sendToChannel：/host 帧也会触发冷启，先刷新宿主自定键
+    if (!m_runtime->running())
+        ensureHostEnv();
     QJsonObject req{{QLatin1String("op"), op}, {QLatin1String("address"), address}};
     if (!params.isEmpty())
         req.insert(QLatin1String("params"), QJsonObject::fromVariantMap(params));
@@ -295,7 +334,7 @@ void SidecarProcess::stop()
         qWarning() << "SidecarProcess: stop 被权限闸门拒绝，appId =" << m_decl.appId;
         return;
     }
-    // 主动停不算握手失败：清掉拉黑标记，之后允许再拉起（PiSessionLink::stopBackend 同款）
+    // 主动停不算握手失败：清掉拉黑标记，之后允许再拉起（stop 语义）
     m_runtime->clearHandshakeBlacklist();
     m_runtime->stop();
 }
@@ -331,13 +370,16 @@ void SidecarProcess::onFrameReceived(const QString &address, const QByteArray &p
                          << "address =" << address;
 }
 
-// 宿主路由行：channel.open 的应答归宿主消费（按应答里的 address 找频道发
-// opened/openFailed，无对应频道告警丢弃）；其余原样 hostReceived（如
-// channel.close 的 ack）
+// 宿主路由行：频道 op 的应答归宿主消费——channel.open 按 address 找频道发
+// opened/openFailed；channel.close 是 ack，找到活频道即收口（finishClose），找不到
+// 静默（forceHook 路径下 sheet 已销毁、ack 迟到是正常收尾，不告警），ok:false
+// 告警一行但仍收口；channel.state 是 sidecar 的状态报告，找到活频道转发
+// notifyState，找不到告警丢弃。其余原样 hostReceived（如 echo 应答）
 void SidecarProcess::onHostLine(const QVariantMap &msg)
 {
-    if (msg.value(QLatin1String("op")).toString() == QLatin1String("channel.open")) {
-        const QString address = msg.value(QLatin1String("address")).toString();
+    const QString op = msg.value(QLatin1String("op")).toString();
+    const QString address = msg.value(QLatin1String("address")).toString();
+    if (op == QLatin1String("channel.open")) {
         const QList<SidecarChannel *> channels = liveChannels();
         for (SidecarChannel *channel : channels) {
             if (channel->address() != address)
@@ -349,6 +391,42 @@ void SidecarProcess::onHostLine(const QVariantMap &msg)
             return;
         }
         qWarning().noquote() << "SidecarProcess: channel.open 应答无对应频道，丢弃，appId ="
+                             << m_decl.appId << "address =" << address;
+        return;
+    }
+    if (op == QLatin1String("channel.close")) {
+        const QList<SidecarChannel *> channels = liveChannels();
+        for (SidecarChannel *channel : channels) {
+            if (channel->address() != address)
+                continue;
+            if (!msg.value(QLatin1String("ok")).toBool()) {
+                // sidecar 没办成也收口：宿主侧的 close 是单向意图，不留着等它
+                qWarning().noquote() << "SidecarProcess: channel.close 应答 ok:false，仍收口，appId ="
+                                     << m_decl.appId << "address =" << address << "error ="
+                                     << msg.value(QLatin1String("error")).toString();
+            }
+            // 只对关闭中的频道收口：关闭中重复 close 已重发、或强制 close 之后
+            // ack 可能迟到/重复；同地址重新附着的新频道不该被旧 ack 注销
+            if (channel->m_closing) {
+                channel->finishClose();
+            } else {
+                qWarning().noquote() << "SidecarProcess: channel.close 应答无关闭中的频道，忽略，appId ="
+                                     << m_decl.appId << "address =" << address;
+            }
+            return;
+        }
+        // 找不到活频道：ack 迟到（频道已随 sheet 销毁）是正常收尾，不告警
+        return;
+    }
+    if (op == QLatin1String("channel.state")) {
+        const QList<SidecarChannel *> channels = liveChannels();
+        for (SidecarChannel *channel : channels) {
+            if (channel->address() != address)
+                continue;
+            channel->notifyState(msg);
+            return;
+        }
+        qWarning().noquote() << "SidecarProcess: channel.state 无对应频道，丢弃，appId ="
                              << m_decl.appId << "address =" << address;
         return;
     }

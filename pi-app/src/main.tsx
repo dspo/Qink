@@ -1,10 +1,10 @@
 /**
  * pi-app 的入口：语言读一次、接 Markdown 宿主、挂会话页。
  *
- * 页面不依赖路由——桥才是地址（会话 id 与只读形态都读桥），所以没有路由库。
- * 宿主装载页面用的 URL 形状不变（#/containers/<容器 id>/pi-sessions/<会话 id>，
- * 只读页签 /containers/<容器 id>/subsessions/<船长 id>/<运行 id> 或 /subsessions/…），
- * 对页面只是定位式：哪条形状装进来的都是同一张会话页。
+ * 页面没有路由——桥才是地址：会话身份是频道的 address（@steer/plugin-shell），
+ * cwd 与只读形态读后端 get_state 的快照。宿主装载页面用的是 manifest 的入口 URL
+ * （qrc:///steer/pi-app/index.html，不带 hash 路由，Steer/WebAppSheet.qml）；
+ * 同一个地址装进哪个 sheet 都是同一张会话页，页签的差异在频道的 address 上。
  *
  * 不包 StrictMode（设计规格 §4）：Base UI 1.9 在开发模式的双重挂载下会把对话框
  * 的嵌套计数算错，Esc 随之失效。

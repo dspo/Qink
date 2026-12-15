@@ -109,7 +109,7 @@ function compositionData(overrides: Record<string, unknown> = {}): Record<string
 
 /** 绑定 + 快照 + 打开面板拉一次 + 应答落投影，然后挂面板 */
 async function mountPanel(data: unknown): Promise<{ bridge: FakeSessionBridge; page: ReturnType<typeof render> }> {
-  const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+  const bridge = new FakeSessionBridge(SESSION);
   bindBridge(bridge);
   respond(bridge, "get_state", STATE_DATA);
   respond(bridge, "get_entries", { entries: [], leafId: null });
@@ -328,7 +328,7 @@ describe("上下文组成面板", () => {
 describe("上下文触发器（ContextUsageTrigger × Popover，纯图标）", () => {
   /** 绑定 + 快照 + 挂触发器 + 推一条带同口径测量的 usage */
   async function mountTrigger(): Promise<{ bridge: FakeSessionBridge; page: ReturnType<typeof render> }> {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     bindBridge(bridge);
     respond(bridge, "get_state", STATE_DATA);
     respond(bridge, "get_entries", { entries: [], leafId: null });
@@ -349,7 +349,7 @@ describe("上下文触发器（ContextUsageTrigger × Popover，纯图标）", (
   }
 
   test("触发器常驻纯图标：无测量时也在（环弧长 0），无数字读数", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     bindBridge(bridge);
     respond(bridge, "get_state", STATE_DATA);
     respond(bridge, "get_entries", { entries: [], leafId: null });
@@ -419,7 +419,7 @@ describe("上下文触发器（ContextUsageTrigger × Popover，纯图标）", (
     resetStore();
 
     // 触屏：pointerdown 记触屏，click 切换（开）
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     bindBridge(bridge);
     respond(bridge, "get_state", STATE_DATA);
     respond(bridge, "get_entries", { entries: [], leafId: null });
@@ -517,7 +517,7 @@ describe("上下文触发器（ContextUsageTrigger × Popover，纯图标）", (
   });
 
   test("渲染隔离：流式 usage patch 只重渲染触发器这一枚图标（renderProbe 计数回归）", async () => {
-    const bridge = new FakeSessionBridge(SESSION, "/tmp/workdir");
+    const bridge = new FakeSessionBridge(SESSION);
     bindBridge(bridge);
     respond(bridge, "get_state", STATE_DATA);
     respond(bridge, "get_entries", { entries: [], leafId: null });
