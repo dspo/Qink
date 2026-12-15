@@ -66,6 +66,14 @@ export interface SessionBridge {
   onBootFacts(handler: (state: BootProgress) => void): () => void;
   /** 页面 → 宿主：会话标题（写信纸桥的 title，宿主转写给页签句柄） */
   reportTitle(title: string): void;
+  /**
+   * 页面状态备忘（信纸桥的 pageState，不透明文本）：宿主替本页留的一份
+   * 槽，页面被卸载（隐藏即卸载）后要接着用的东西放这里——composer 未完成
+   * 的输入、失败的消息行。跨页面重载仍在（桥随 sheet 存活），sheet 关闭随
+   * 桥销毁，应用重启清空。内容由页面自己定义（store/page-state.ts）
+   */
+  loadPageState(): string;
+  savePageState(state: string): void;
   /** 后端进程退出 / 启动失败；0 是空闲回收，大于 0 是退出码，-1 是启动失败 */
   onBackendExited(handler: (exitCode: number) => void): () => void;
   /** 频道 open 应答 ok:false 时经频道转告；重试就是重发命令 */

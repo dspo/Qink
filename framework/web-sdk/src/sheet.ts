@@ -21,6 +21,7 @@ interface SheetBridgeRaw {
   dark: unknown;
   title: unknown;
   attached: unknown;
+  pageState?: unknown;
   attach(this: unknown): void;
   notice(this: unknown, name: string, data: Record<string, unknown>): void;
   noticed: QtSignal;
@@ -55,6 +56,13 @@ export interface SheetBridgeClient {
   title: string;
   /** 页面是否已接上通道（attach() 置 true；视图卸载时宿主写回 false） */
   readonly attached: boolean;
+  /**
+   * 页面状态备忘：宿主替本页留的一份不透明文本（页面被卸载/重载后要接着用的
+   * 东西——composer 草稿、失败的消息行）。槽住宿主那座 per-sheet 的桥里：
+   * 跨页面重载仍在，sheet 关闭随桥销毁；应用重启清空。旧宿主没有这个属性时
+   * 读写退化为空串 / 无操作
+   */
+  pageState: string;
   /** 页面接上通道后调一次（每次页面加载成功后都要调） */
   attach(): void;
   /** 宿主 → 页面的通知：name 是框架级词汇（宿主定），data 不透明原样交付 */
@@ -85,6 +93,13 @@ export async function connectSheetBridge(channelId = "sheet"): Promise<SheetBrid
     },
     get attached() {
       return !!raw.attached;
+    },
+    get pageState() {
+      return String(raw.pageState ?? "");
+    },
+    set pageState(value: string) {
+      // 与 title 同款：赋值即 QWebChannel 的属性写，宿主 SheetBridge 的 setter 接住
+      raw.pageState = value;
     },
     attach() {
       raw.attach();

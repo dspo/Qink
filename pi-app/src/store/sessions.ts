@@ -9,10 +9,11 @@
  * 页面地址不带路由。cwd 与只读形态是后端的事实，读 get_state 快照。
  * 页面发的、收的都是纯 Pi JSON。
  */
-import { batch, computed, effect, signal } from "@preact/signals-core";
+import { batch, computed, effect, signal, untracked } from "@preact/signals-core";
 import {
   appendUserSelectTail,
   parseSkillCommand,
+  skillCommandText,
   type AskAnswerData,
   type AskPendingData,
   type AskQuestion,
@@ -59,6 +60,7 @@ import {
   deliveredSubagentRuns,
   emptyTranscript,
   insertNote,
+  isPendingId,
   KNOWN_EVENT_TYPES,
   mergeSnapshot,
   reduceEntry,
@@ -69,14 +71,23 @@ import {
   type TranscriptState,
   type UserEntry,
 } from "./transcript";
-import { composerFor, resetComposers, setOpenSection, unbindComposerUi } from "./composer";
+import {
+  composerFor,
+  composers,
+  resetComposers,
+  setOpenSection,
+  unbindComposerUi,
+} from "./composer";
 import { clearAskDraft, requestAskJump, resetAskDrafts } from "./ask-drafts";
 import {
   pruneSelectionCommentsBySources,
   recordSentSelectionComments,
   restoreSelectionComments,
+  selectionComments,
+  selectionCommentsFor,
   type SelectionCommentItem,
 } from "./selection-comments";
+import { hydratePageState, RESTORED_ROW_PREFIX, serializePageState } from "./page-state";
 
 /** 会话条目里 type 为 "custom" 的条目（customType + data 原样保留） */
 export type CustomEntry = Extract<SessionEntry, { type: "custom" }>;
@@ -1038,6 +1049,13 @@ interface Binding {
 let binding: Binding | null = null;
 let optimisticSeq = 0;
 
+// 页面状态（宿主 SheetBridge.pageState）：已经还原过的会话（每页每会话只还原一次——
+// 重绑/重试不重放，免得把恢复出来的行加两遍）与待快照落定后补挂的失败态（值 =
+// 错误文案，空串 = 只有失败行没有文案）；落盘去抖的计时器（unbind 时清掉）
+const hydratedPageStates = new Set<string>();
+const restoredFailures = new Map<string, string>();
+let pageStateTimer: ReturnType<typeof setTimeout> | null = null;
+
 function blankView(id: string): SessionView {
   return {
     id,
@@ -1120,12 +1138,55 @@ async function doBindBridgeFromHost(): Promise<void> {
  */
 export async function retrySession(id: string): Promise<void> {
   if (binding && binding.id === id) {
+    // 失败的消息行还在（乐观行没被后端认领）：重试 = 按原文重发它们（撤下失败
+    // 行与错误，重走发送道）——这是 prompt 失败后「重试」的语义
+    if (resendFailedRows(id)) return;
     // 重试即清中断位：再失败会由失败路径重新置上
     patchView(id, { loading: true, error: undefined, interrupted: false, sessionState: "starting" });
     await loadSnapshot(id, binding.client);
     return;
   }
   await bindBridgeFromHost();
+}
+
+/**
+ * 重发失败的消息行（prompt 失败留下的 pending: 乐观用户行）：撤下这些行与错误/
+ * 中断位，按原文重走发送道——图片原样，批注从行上冻结的 quotes（text + comment）
+ * 还原（无锚点，不进「已发送」灰标）。没有失败行返回 false（retrySession 落回
+ * 「重取快照」的既有语义）。
+ */
+function resendFailedRows(id: string): boolean {
+  const current = views.value[id];
+  // 只在「真失败态」重发：快照已落定 + 有错误文案 + 不在流式。
+  // - 快照没落定（loaded 为假）时「重试」该走重取快照（失败面是快照错误，不是消息行）
+  // - 流式中 / queued 行是在途、已受理的投递，重发会把已发出去的消息再发一遍
+  // - 别的错误（后端退出、abort 失败）不归「失败的消息行」语义
+  if (!current || !current.loaded || !current.error || current.streaming) return false;
+  // 失败态里的 pending 行都算（含 queued：流式中打断失败留下的行 — 打断 RPC
+  // 失败时那一轮已被判失败，这条 queued 行同样是没送达的失败消息）
+  const failed = current.transcript.entries.filter(
+    (row): row is UserEntry => row.kind === "user" && isPendingId(row.id),
+  );
+  if (failed.length === 0) return false;
+  batch(() => {
+    patchTranscript(id, (state) => ({
+      ...state,
+      entries: state.entries.filter((row) => !(row.kind === "user" && isPendingId(row.id))),
+    }));
+    patchView(id, { error: undefined, interrupted: false, sessionState: "ready" });
+  });
+  for (const row of failed) {
+    const quotes: SelectionCommentItem[] = (row.quotes ?? []).map((quote, index) => ({
+      id: `resend:${row.id}:${index}`,
+      messageId: "",
+      text: quote.text,
+      ...(quote.comment ? { comment: quote.comment } : {}),
+    }));
+    // skill 调用行：text 只存参数，命令形是 /skill:<name> <args>（逆运算在 contracts）
+    const text = row.invocation ? skillCommandText(row.invocation) : row.text;
+    turnCommand("prompt", text, row.images ?? [], quotes);
+  }
+  return true;
 }
 
 /** 绑定一座桥：接上信号，按启动顺序取快照（get_state + get_entries） */
@@ -1140,6 +1201,18 @@ export function bindBridge(bridge: SessionBridge): void {
   if (!views.value[id]) views.value = { ...views.value, [id]: blankView(id) };
   // cwd / readOnly 随绑定归零：它们是本次快照的事实，不沿上一座桥的旧值
   patchView(id, { cwd: "", readOnly: false, loading: true, sessionState: "starting" });
+  // 页面状态（宿主 SheetBridge.pageState）：页面被卸载（隐藏即卸载）或重载后接着
+  // 用的东西——composer 未完成的输入与失败的消息行。composer/批注直接写回 store；
+  // 失败行先落转录（mergeSnapshot 会把快照覆盖不了的实时行带回来），错误文案等
+  // 快照落定再挂（applyRestoredFailure）
+  if (!hydratedPageStates.has(id)) {
+    hydratedPageStates.add(id);
+    const restored = hydratePageState(id, bridge.loadPageState());
+    if (restored) {
+      patchTranscript(id, (state) => ({ ...state, entries: [...state.entries, ...restored.rows] }));
+      restoredFailures.set(id, restored.error ?? "");
+    }
+  }
   const client = new RpcClient(
     { send: (line) => bridge.send(line) },
     {
@@ -1201,6 +1274,51 @@ export function bindBridge(bridge: SessionBridge): void {
       });
     })(),
   ];
+  // 页面状态落盘：composer/批注变即写（小文档、一次属性写，不设去抖窗口——页面
+  // 随时可能被卸载（隐藏即卸载），窗口里的字就丢了）；视图侧（失败行与错误文案）
+  // 随流式 token 动，去抖 200ms 再写。只在真变了才写（串行化后比对）。
+  // 带图片附件 / 失败行图片时文档可达数 MB（base64）：这类大文档每键过一次 IPC
+  // 太贵，也走 200ms 去抖（阈值 64 KiB）
+  (() => {
+    let last = "";
+    const write = () => {
+      if (pageStateTimer !== null) {
+        clearTimeout(pageStateTimer);
+        pageStateTimer = null;
+      }
+      const next = untracked(() => pageStateSnapshot(id));
+      if (next === last) return;
+      last = next;
+      bridge.savePageState(next);
+    };
+    const schedule = () => {
+      if (pageStateTimer === null) pageStateTimer = setTimeout(write, 200);
+    };
+    unsubs.push(
+      effect(() => {
+        void composers.value[id];
+        void selectionComments.value[id];
+        const next = untracked(() => pageStateSnapshot(id));
+        if (next === last) return;
+        if (next.length > 64 * 1024) {
+          schedule();
+          return;
+        }
+        if (pageStateTimer !== null) {
+          clearTimeout(pageStateTimer);
+          pageStateTimer = null;
+        }
+        last = next;
+        bridge.savePageState(next);
+      }),
+    );
+    unsubs.push(
+      effect(() => {
+        void views.value[id];
+        schedule();
+      }),
+    );
+  })();
   dark.value = bridge.dark;
   binding = { bridge, client, id, unsubscribe: () => unsubs.forEach((off) => off()) };
   // 模型目录**排最前**（预取提前到绑定，原在 composer 挂载时问，而挂载以快照
@@ -1213,11 +1331,74 @@ export function bindBridge(bridge: SessionBridge): void {
   void loadSnapshot(id, client);
 }
 
+/** 页面状态快照（store/page-state.ts 的 serializePageState 的原料）：composer 未
+ * 完成的输入 + 批注作用域 + 转录里还没被后端认领的乐观用户行（失败的消息行）+
+ * 视图错误文案 */
+function pageStateSnapshot(id: string): string {
+  const view = views.value[id];
+  // 失败行只在真失败态（中断位）才落：流式期间的 in-flight 乐观行不是失败
+  //（重载时后端可能已受理并落盘——带回去会与快照条目重复，还会让后续同文消息被
+  // stale pending 行认领）。queued 行不排除：失败态里的 queued 行是打断失败等
+  // 路径留下的、同样没送达的消息（打断 RPC 失败那一轮已被判失败）
+  const failedMode = view !== undefined && view.interrupted === true;
+  const failedRows =
+    view && failedMode
+      ? view.transcript.entries.filter(
+          (row): row is UserEntry => row.kind === "user" && isPendingId(row.id),
+        )
+      : [];
+  return serializePageState({
+    composer: composerFor(id),
+    quotes: selectionCommentsFor(id),
+    failedRows,
+    ...(view?.error ? { error: view.error } : {}),
+  });
+}
+
+/** 页面状态恢复的失败态（loadSnapshot 落定后调用）：把失败行的错误与中断位挂回
+ *（与失败当时同形：错误行 + 重试）；先把「后端其实已受理」的恢复行按同文对掉。
+ * 快照没成（未 loaded）时不消耗——等下一次快照落定时再挂（快照失败面由
+ * loadSnapshot 的失败分支给出，不叠）。流式中 / 无错误文案时不挂断态。 */
+function applyRestoredFailure(id: string): void {
+  if (!restoredFailures.has(id)) return;
+  const current = views.value[id];
+  if (!current || !current.loaded) return;
+  const restoreError = restoredFailures.get(id) ?? "";
+  restoredFailures.delete(id);
+  const restoredRows = current.transcript.entries.filter(
+    (row): row is UserEntry => row.kind === "user" && row.id.startsWith(RESTORED_ROW_PREFIX),
+  );
+  if (restoredRows.length > 0) {
+    // 同文而已落盘的（非 pending）用户行存在 → 那条消息后端已受理：恢复行撤掉，
+    // 不两条并存、也不让它被后续同文消息认领
+    const confirmed = new Set(
+      current.transcript.entries
+        .filter((row): row is UserEntry => row.kind === "user" && !isPendingId(row.id))
+        .map((row) => row.text),
+    );
+    const stale = restoredRows.filter((row) => confirmed.has(row.text));
+    if (stale.length > 0) {
+      const drop = new Set(stale.map((row) => row.id));
+      patchTranscript(id, (state) => ({
+        ...state,
+        entries: state.entries.filter((row) => !drop.has(row.id)),
+      }));
+    }
+    if (stale.length === restoredRows.length) return; // 全部已受理：失败态也就没了
+  }
+  if (!restoreError || current.streaming) return;
+  patchView(id, { interrupted: true, error: restoreError, sessionState: "interrupted" });
+}
+
 export function unbind(): void {
   // 换绑/卸载时撤掉旧会话的界面请求：计时器清掉（到点不该再扰动新绑定的状态），
   // 挂起的等待面一并撤下——旧桥已断，这些请求再也应答不了；后端在重新 open 时
   // 会重发（与 handleBackendExited 同一语义）
   const previous = binding;
+  if (pageStateTimer !== null) {
+    clearTimeout(pageStateTimer);
+    pageStateTimer = null;
+  }
   clearAllUiRequestTimers();
   clearDeliveryRepulls();
   if (previous) dropPendingUi(previous.id);
@@ -1333,6 +1514,9 @@ async function loadSnapshot(id: string, client: RpcClient): Promise<void> {
     // boot 播报缺席（快路径 attach）时面板仍有着落
     void loadSessionLoadout(id);
     if (stateUsable) void loadThinkingLevels(id);
+    // 页面状态恢复的失败态（失败行 + 错误）在快照落定后挂回——放这里而不是
+    // bindBridge 的 .then：重试（retrySession）走的也是 loadSnapshot
+    applyRestoredFailure(id);
   });
 }
 
@@ -3228,4 +3412,6 @@ export function resetStore(): void {
   bootPhases.value = [];
   bootFacts.value = [];
   optimisticSeq = 0;
+  hydratedPageStates.clear();
+  restoredFailures.clear();
 }

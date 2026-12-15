@@ -117,6 +117,10 @@ dispatchModel, dispatchThinking }`，与 stagingFor 同构。
   成功才清事项（失败时草稿都在，改一改可以再发）。
 - **unbind 取舍**：纯 UI 态（openSection/pendingSubmit）随桥撤下；草稿/附件/节草稿
   有意保留——队列是投递承诺（随桥撤下），草稿是用户未完成的输入（跨重载存活是好事）。
+  **跨重载存活的落点**（2026-12-15，`store/page-state.ts`）：页面被卸载（隐藏即卸载）会丢
+  整个 JS 堆，故这几样经宿主 `SheetBridge.pageState`（per-sheet 的不透明文本槽，随
+  WebAppSheet 存活）落盘、重载时还原——草稿、就绪附件、批注作用域、节草稿、派发草稿，
+  连同失败的消息行（`pending:` 乐观行 + 错误文案，重载后仍可「重试」= 重发原文/图/批注）。
 - 跨组件命令式脚手架（useImperativeHandle / composerRef）全删；drop 与编辑移回都是
   store 写。SubmitModifiers 定义住 store 侧，输入道反向引类型。
 

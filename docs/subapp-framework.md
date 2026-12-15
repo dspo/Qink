@@ -499,17 +499,19 @@ class SheetBridge : public QObject {      // steer::host，src/backend/host/Shee
     Q_PROPERTY(bool dark READ dark WRITE setDark NOTIFY darkChanged)         // 外壳主题（sheet 绑 Theme.dark）
     Q_PROPERTY(QString title READ title WRITE setTitle NOTIFY titleChanged) // 页面 → 宿主，sheet 转写 handle
     Q_PROPERTY(bool attached READ attached WRITE setAttached NOTIFY attachedChanged) // 页面活着与否
+    Q_PROPERTY(QString pageState READ pageState WRITE setPageState NOTIFY pageStateChanged) // 页面状态备忘（不透明文本）
 public:
     Q_INVOKABLE void attach();            // 页面接上通道后调一次，attached = true
     Q_INVOKABLE void notice(const QString &name, const QVariantMap &data);  // 宿主 → 页面的通知
 signals:
-    void darkChanged(); void titleChanged(); void attachedChanged();
+    void darkChanged(); void titleChanged(); void attachedChanged(); void pageStateChanged();
     void noticed(const QString &name, const QVariantMap &data);            // 页面订阅的面
 };
 ```
 
 - `attached` / `attach()`：页面每次加载成功、连上通道后调一次；视图卸载（隐藏即卸载）时 WebAppSheet 写回 false。宿主据此判断「这座桥后面有没有活页面」——宿主 → 页面的通知只投给已连接的页面，没投的留在 ShellStore 待投表里等补投；handle 的 `pageAttached` 跟着它（[sheet-handle-protocol.md](sheet-handle-protocol.md) §9）。
 - `notice(name, data)` / `noticed`：name 是框架级词汇（宿主定，现为 `steer.attention`、`steer.jumpToPending`），data 不透明原样投递。实现就是发信号——信号是页面订阅的面，方法让 QML 侧（sheet）与 C++ 侧同一个入口。跨 sheet 提醒与 ask 跳转因此宿主通用，ShellStore 不认 Pi。
+- `pageState`：**页面状态备忘**——页面被卸载（隐藏即卸载）或重载后还要接着用的东西（页面自己的不透明文本，宿主不解析）放这里。槽住在这座 per-sheet 的桥里：桥随 `WebAppSheet` 存活、卸载只拆 `WebEngineView`，所以跨页面重载仍在；sheet 关闭随桥销毁；只在内存，应用重启清空。页面重连时在 QWebChannel 初始化应答里读到现值（与 dark/title 同款属性同步）。pi-app 用它存 composer 未完成的输入（草稿/就绪附件/批注作用域/节草稿/派发草稿）与失败的消息行（`store/page-state.ts`）。
 - `dark` 不走 WebEngine 的 colorScheme 设置——本机 Qt WebEngine 6.140 的 QML WebEngineSettings 没有这个属性【实测】，带 NOTIFY 的属性经 QWebChannel 同步给页面。
 - `CodespaceBridge : public SheetBridge`（QML_ELEMENT）：root / uiState / request / response / watch / fsChanged 留子类，经 WebAppSheet 的 `extraBridges` 扩展槽以 `"codespace"` 注册。Pi 不再有专属桥：页面经 `@steer/plugin-shell` 直接消费频道（§7.4）。
 - `ShellBridge` 不继承——host API 桥（无 dark/title 面），与频道、sheet 桥并列注册（`"shell"`）。
@@ -735,6 +737,7 @@ export interface SheetBridgeClient {
   readonly dark: boolean;          // 宿主同步，变化经 onDarkChanged
   title: string;                   // 页面写回宿主（QWebChannel 可写属性），宿主转写 sheet handle
   readonly attached: boolean;      // attach() 置 true；视图卸载时宿主写回 false
+  pageState: string;               // 页面状态备忘（宿主 SheetBridge.pageState）：读现值 / 赋值写回
   attach(): void;                  // 页面每次加载成功、连上通道后调一次
   onNotice(cb: (name: string, data: Record<string, unknown>) => void): () => void;
   onDarkChanged(cb: (dark: boolean) => void): () => void;
@@ -779,7 +782,7 @@ export async function connectSidecarChannel(channelId = "channel"): Promise<Side
 - **establish / close 显式传 `{}`**：不给 QWebChannel 少参的调用形态留隐患（`QVariantMap` 缺省参数是 C++ 侧语义，过桥不保证）；宿主收到空对象同样复用上次的 open 参数。
 - **不从 `@steer/protocol` 导入**：状态词汇与 lastActiveAt / summary 的含义见 `host.ts` 的 `ChannelStateOp`，这里只在注释里指向——页面侧包零运行时依赖，与 web-sdk 同款纪律。
 - **形状判据**：缺 send / establish / close 方法或缺 messageReceived 信号 reject（文案照 shell 的口吻）；其余信号在 `on()` 订阅时点名抛错，不静默。宿主侧的 process / filter / attach / sendBytes / bytesReceived / stateReceived 是 QML 或字节面的成员，页面不用，不在客户端面。
-- **消费方**：pi-app（§5.7 的 Pi 迁移）；`SheetBridgeClient`（dark / title / attached / notice）不在这——它跟 sidecar 无关，归 web-sdk（§7.3）。
+- **消费方**：pi-app（§5.7 的 Pi 迁移）；`SheetBridgeClient`（dark / title / attached / pageState / notice）不在这——它跟 sidecar 无关，归 web-sdk（§7.3）。
 
 ### 7.5 QuickJS 面（thinking / mermaid）：不发 Bun SDK
 
@@ -956,7 +959,7 @@ SettingsWindow 按 AppRegistry.settingsSections() 列分区；字段变更 → S
 |---|---|
 | sidecar_runtime_test（新，C++） | 脚本桩驱动：握手 ok/版本不匹配拉黑、就绪前排队、崩溃 exitCode=信号号、超长行丢弃不失步、stderr 尾部、退出宽限杀进程组、登录环境叠加规则（LoginShellEnv 既有测试不动） |
 | app_registry_test（新，C++） | 运行时兜底、未知 kind fallback、重复 kind 拒绝、坏 manifest 禁用不崩 |
-| sheet_bridge_base_qmltest（qmltestrunner，`tests/bridge/`） | `tst_SheetBridge`：SheetBridge 直接创建、dark / title / attached NOTIFY、`notice()` → `noticed`、子类 CodespaceBridge 继承后发布面含基类成员；`tst_SidecarChannelWebChannel`：FakeTransport 捕获初始化应答，钉住 `SidecarChannel` / `SidecarProcess` 的 WebChannel 发布面（属性 / 方法 / 信号名单；filter 是 QJSValue、process 是 QObject* 的形态）——Pi 迁移的「网页前端 × sidecar」首次实测面，`@steer/plugin-shell` 的形状判据靠它 |
+| sheet_bridge_base_qmltest（qmltestrunner，`tests/bridge/`） | `tst_SheetBridge`：SheetBridge 直接创建、dark / title / attached / pageState NOTIFY、`notice()` → `noticed`、子类 CodespaceBridge 继承后发布面含基类成员；`tst_SidecarChannelWebChannel`：FakeTransport 捕获初始化应答，钉住 `SidecarChannel` / `SidecarProcess` 的 WebChannel 发布面（属性 / 方法 / 信号名单；filter 是 QJSValue、process 是 QObject* 的形态）——Pi 迁移的「网页前端 × sidecar」首次实测面，`@steer/plugin-shell` 的形状判据靠它 |
 | settings_store_test（新，C++） | settings.json 原子写、浅合并、**未知键保留**、**topLevel 提升规则**、分区 schema 校验、stateRoot 隔离；**golden 双向锁定**：与 pi-harness settings.test.ts 共用同一份夹具（写侧产物 / 读侧解释） |
 | shell_plugin_test（新，C++，§5.7） | 脚本桩驱动插件，21 相位：instance 幂等 / spawn 拒 singleton / 公共频道 text+bytes 往返 / 频道 new-get-隔离-filter-close / open 应答失败 / startFailed·pendingDropped·exited 传播到频道 / length-prefix 分帧含 `\n` 负载 / 权限闸门恒放行 / 声明解析正反例 / 运行中销毁不发信号不重启（析构次序）/ **15–21（Pi 迁移补）**：establish 指定地址与复用 params、close 等 ack 带 params、等待期间进程退出（exited 先 closed 后）、channel.state → 频道属性（summary / lastActiveAt 可缺省）、findChannel 不建句柄、mintAddress uuid 去括号、STEER_STATE_DIR 随 STEER_STATE_ROOT 每次冷启前重算 |
 | sidecar_runtime_test（扩相位，§5.2） | 分帧器纯逻辑（逐字节/整块喂入、reset）、length-prefix 握手与双向帧（含非 UTF-8 字节、超长帧丢弃不失步）、`/host` 行 → hostLine、newline 下 frameReceived 与 lineReceived 同切分、未起跑 stop（探针在途取消拉起 + 排队帧作废，下一条帧再拉起） |
@@ -1060,6 +1063,13 @@ SettingsWindow 按 AppRegistry.settingsSections() 列分区；字段变更 → S
 - **`hostEnv` 经 `steer::host::stateRoot()`**：宿主对全部 sidecar 注入 `STEER_STATE_DIR`（每次冷启前重算，自检 `STEER_STATE_ROOT` 隔离到临时目录）；`PI_CODING_AGENT_DIR` 与 run 的工作目录不再由宿主算，归 pi-harness 自己（`pi-env.ts`）；`channel.open` 不带 cwd 时 `__chat__` 回退也归 pi-harness。
 - **「声明 == 接线」不因通用 sheet 而破**：shell 桥只给 manifest 声明了 `shell.*` 的应用注册；频道只给 sidecar 类 runtime。
 - **一个 MR 交付**：插件能力、线协议、通用 sheet、SDK、pi-app / pi-harness 改线、桩与夹具同 PR；C++ 自检只做机械改写保证编译链接，探针面迁移归单独任务（如实记在 §11.5）。
+
+### 定（页面状态跨重载：SheetBridge.pageState，2026-12-15）
+
+- **页面状态备忘住宿主 `SheetBridge.pageState`**：per-sheet 的不透明文本槽——桥随 WebAppSheet 存活（隐藏即卸载只拆 WebEngineView），所以跨页面重载仍在；sheet 关闭随桥销毁；**只在内存**，应用重启清空（「临时内容」语义，不落盘，不另立状态目录）。
+- **pi-app 存什么**（`pi-app/src/store/page-state.ts`）：composer 未完成的输入（草稿、就绪附件、对话批注作用域、计划节追加草稿、派发面板草稿）+ 失败的消息行（`pending:` 乐观行含图片与批注 + 错误文案）；纯 UI 态（openSection / planInline / pendingSubmit）与 staging 队列不存（随桥撤下，docs/composer-dock.md §5）。
+- **失败行的「重试」= 重发**：`retrySession` 见到失败行时按原文（文本 / 图片 / 批注尾块）重发并撤下失败行与错误；没有失败行时仍是「重取快照」的既有语义。重载还原后失败行与错误行与失败当时同形（会话态 interrupted）。
+- **写时机**：composer / 批注变即写（不等去抖——页面随时可能被卸载，去抖窗口里的字会丢）；视图侧（失败行 / 错误文案）随流式 token 动，去抖 200ms；带图片附件 / 失败行图片的大文档（>64 KiB）同样走 200ms 去抖（每键数 MB 过 IPC 太贵）；快照文本相同不重复写；清空后写空串（清掉的草稿不复活）。
 
 ### 否
 

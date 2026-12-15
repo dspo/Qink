@@ -50,6 +50,11 @@ Item {
         signalName: "noticed"
     }
     SignalSpy {
+        id: sheetPageStateSpy
+        target: sheetBridge
+        signalName: "pageStateChanged"
+    }
+    SignalSpy {
         id: codespaceDarkSpy
         target: codespaceBridge
         signalName: "darkChanged"
@@ -162,6 +167,26 @@ Item {
             compare(sheetNoticedSpy.signalArguments[1][1].title, "会话甲")
         }
 
+        function test_pageStateReadWrite() {
+            // 页面状态备忘：不透明文本，等值不重发（NOTIFY 只在真变化时）；
+            // 一个 sheet 一座桥，槽住桥里（跨页面重载仍在）
+            compare(sheetBridge.pageState, "")
+            sheetPageStateSpy.clear()
+            sheetBridge.pageState = '{"v":1,"draft":"草稿"}'
+            compare(sheetBridge.pageState, '{"v":1,"draft":"草稿"}')
+            compare(sheetPageStateSpy.count, 1)
+            sheetBridge.pageState = '{"v":1,"draft":"草稿"}'
+            compare(sheetPageStateSpy.count, 1)
+            sheetBridge.pageState = ""
+            compare(sheetBridge.pageState, "")
+            compare(sheetPageStateSpy.count, 2)
+            // 子类继承同款
+            compare(codespaceBridge.pageState, "")
+            codespaceBridge.pageState = "cos"
+            compare(codespaceBridge.pageState, "cos")
+            codespaceBridge.pageState = ""
+        }
+
         function test_perInstanceState() {
             codespaceBridge.dark = true
             codespaceBridge.title = "代码空间"
@@ -193,7 +218,7 @@ Item {
             verify(!!surface.sheet)
             verify(!!surface.codespace)
 
-            // sheet：直接注册的通用面——属性 dark/title/attached（objectName 是
+            // sheet：直接注册的通用面——属性 dark/title/attached/pageState（objectName 是
             // QObject 自带的，发布面原样带；NOTIFY 以信号下标挂在属性上，不单列
             // 进 signals）、方法 attach/notice、信号 noticed。发布面同时列方法/
             // 信号的名与签名两种形态，故按名查
@@ -201,7 +226,7 @@ Item {
                         + " methods=" + JSON.stringify(surface.sheet.methods)
                         + " signals=" + JSON.stringify(surface.sheet.signals))
             const sheetProps = surface.sheet.properties.map(function(tuple) { return tuple[1] })
-            compare(sheetProps.slice().sort(), ["attached", "dark", "objectName", "title"])
+            compare(sheetProps.slice().sort(), ["attached", "dark", "objectName", "pageState", "title"])
             const sheetMethods = surface.sheet.methods.map(function(tuple) { return tuple[0] })
             verify(sheetMethods.indexOf("notice") !== -1)
             verify(sheetMethods.indexOf("attach") !== -1)

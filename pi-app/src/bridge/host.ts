@@ -141,6 +141,12 @@ export async function connectHostBridge(): Promise<SessionBridge> {
     reportTitle: (title) => {
       sheet.title = title;
     },
+    // 页面状态备忘就是信纸桥的 pageState 属性（宿主 SheetBridge 的那只槽）：读
+    // 现值（QWebChannel 初始化应答已同步）／赋值写回
+    loadPageState: () => sheet.pageState,
+    savePageState: (state) => {
+      sheet.pageState = state;
+    },
     // 启动失败（startFailed）按 -1：与旧宿主 backendExited(-1) 同口径
     onBackendExited: (handler: ExitHandler) => {
       const offExited = channel.on("exited", (code) => handler(Number(code)));

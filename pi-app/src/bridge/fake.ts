@@ -34,6 +34,10 @@ export class FakeSessionBridge implements SessionBridge {
   readonly sent: string[] = [];
   /** 页面上报的会话标题，按序保留 */
   readonly titles: string[] = [];
+  /** 宿主留的页面状态备忘（真宿主里是 SheetBridge.pageState）：测试可直接预置 */
+  pageState = "";
+  /** savePageState 写过的次数（断言持久化是否落笔） */
+  pageStateWrites = 0;
   /** 外壳主题（测试里直接改再 emitDarkChanged） */
   dark = false;
   /** 频道是否已开（channel.open 应答 ok）：热重开的页面绑定前就是 true */
@@ -59,6 +63,15 @@ export class FakeSessionBridge implements SessionBridge {
 
   reportTitle(title: string): void {
     this.titles.push(title);
+  }
+
+  loadPageState(): string {
+    return this.pageState;
+  }
+
+  savePageState(state: string): void {
+    this.pageState = state;
+    this.pageStateWrites += 1;
   }
 
   onLine(handler: LineHandler): () => void {

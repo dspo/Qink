@@ -33,6 +33,14 @@ void SheetBridge::setAttached(bool attached)
     emit attachedChanged();
 }
 
+void SheetBridge::setPageState(const QString &pageState)
+{
+    if (m_pageState == pageState)
+        return;
+    m_pageState = pageState;
+    emit pageStateChanged();
+}
+
 void SheetBridge::attach()
 {
     setAttached(true);

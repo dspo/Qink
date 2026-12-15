@@ -106,6 +106,7 @@ function fakeSheetBridge(options: { onAttach?: () => void } = {}) {
       title = value;
     },
     attached: false,
+    pageState: "",
     attach() {
       calls.push(["attach", []]);
       raw.attached = true;
@@ -363,6 +364,17 @@ describe("信纸桥：主题、标题与宿主通知", () => {
     bridge.reportTitle("Pi · 主会话");
     expect(seen).toEqual([true, false]);
     expect(sheet.raw.title).toBe("Pi · 主会话");
+  });
+
+  test("loadPageState / savePageState 映射信纸桥的 pageState（读现值、赋值写回）", async () => {
+    const sheet = fakeSheetBridge();
+    sheet.raw.pageState = '{"v":1,"draft":"旧的"}';
+    useChannel({ channel: fakeChannel().raw, sheet: sheet.raw });
+    const bridge = await connectHostBridge();
+    expect(bridge.loadPageState()).toBe('{"v":1,"draft":"旧的"}');
+    bridge.savePageState('{"v":1}');
+    expect(sheet.raw.pageState).toBe('{"v":1}');
+    expect(bridge.loadPageState()).toBe('{"v":1}');
   });
 
   test("steer.attention → onAttentionRequested({ sessionId: data.address, title })；steer.jumpToPending → onAskJump；别的通知不派发", async () => {

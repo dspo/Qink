@@ -170,6 +170,54 @@ export function appendComposerDraft(id: string, text: string, images: RpcImageCo
   });
 }
 
+/** 页面状态（store/page-state.ts）恢复的一份 composer 未完成输入：只收可序列化
+ * 的部分——草稿、就绪附件、节草稿、派发草稿 */
+export interface RestoredComposerState {
+  draft?: string;
+  attachments?: Array<{ id: string; image: { mimeType: string; data: string } }>;
+  planAddDrafts?: Record<string, string>;
+  dispatch?: { agent?: string; task?: string; model?: string; thinking?: string };
+}
+
+/**
+ * 从页面状态恢复 composer（页面被卸载后重载的启动路径）：草稿写回、就绪附件
+ * 重建成就绪 chip（File 是空壳：只供渲染与再发，imageDataUri 只用 mimeType+data）、
+ * 节草稿与派发草稿还原。失败/占位的附件不跨重载（手头没有那份 File 了）。
+ */
+export function restoreComposerState(id: string, restored: RestoredComposerState): void {
+  const patch: Partial<ComposerState> = {};
+  if (typeof restored.draft === "string" && restored.draft.length > 0) patch.draft = restored.draft;
+  if (Array.isArray(restored.attachments) && restored.attachments.length > 0) {
+    const entries: AttachmentEntry[] = [];
+    for (const item of restored.attachments) {
+      const entryId = typeof item?.id === "string" ? item.id : "";
+      const image = item?.image;
+      if (!entryId || !image || typeof image.data !== "string" || typeof image.mimeType !== "string") continue;
+      // 序号接上：之后新加的附件 id 不能撞恢复出来的这些
+      const seq = Number.parseInt(entryId.split(":").pop() ?? "", 10);
+      if (Number.isFinite(seq) && seq > attachmentSeq) attachmentSeq = seq;
+      entries.push({
+        id: entryId,
+        status: "ready",
+        file: new File([], entryId),
+        image: { id: entryId, mimeType: image.mimeType, data: image.data, byteLength: image.data.length, width: 0, height: 0 },
+      });
+    }
+    if (entries.length > 0) patch.attachments = entries;
+  }
+  if (restored.planAddDrafts && Object.keys(restored.planAddDrafts).length > 0) {
+    patch.planAddDrafts = { ...restored.planAddDrafts };
+  }
+  if (restored.dispatch) {
+    const d = restored.dispatch;
+    if (typeof d.agent === "string") patch.dispatchAgent = d.agent;
+    if (typeof d.task === "string") patch.dispatchTask = d.task;
+    if (typeof d.model === "string") patch.dispatchModel = d.model;
+    if (typeof d.thinking === "string") patch.dispatchThinking = d.thinking;
+  }
+  if (Object.keys(patch).length > 0) patchComposer(id, patch);
+}
+
 /** 取走草稿与就绪附件（失败的留下可重试）；编辑器清空由 input 的同步协议落 */
 export function takeComposerPayload(id: string): { text: string; images: RpcImageContent[] } {
   const current = composerFor(id);

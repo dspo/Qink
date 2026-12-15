@@ -33,6 +33,12 @@ class SheetBridge : public QObject {
     // 宿主据此判断「这座桥后面有没有活页面」——宿主 → 页面的通知只投给已连接的
     // 页面（notice 落到没有页面的桥上就是静默丢失）
     Q_PROPERTY(bool attached READ attached WRITE setAttached NOTIFY attachedChanged)
+    // 页面状态备忘（页面 ↔ 宿主，不透明文本）：页面被卸载后还要接着用的东西
+    //（composer 未完成的输入、失败的消息行）放这里——宿主不解析内容。槽住在这座
+    // 桥里：桥随 WebAppSheet 存活、跨页面重载（隐藏即卸载只拆 WebEngineView），
+    // sheet 关闭随桥销毁；只在内存，应用重启清空。页面重连后在通道初始化应答里
+    // 读到现值（与 dark/title 同款属性同步）
+    Q_PROPERTY(QString pageState READ pageState WRITE setPageState NOTIFY pageStateChanged)
 
 public:
     explicit SheetBridge(QObject *parent = nullptr);
@@ -43,6 +49,8 @@ public:
     void setTitle(const QString &title);
     bool attached() const { return m_attached; }
     void setAttached(bool attached);
+    QString pageState() const { return m_pageState; }
+    void setPageState(const QString &pageState);
 
     // 页面 → 宿主：页面接上通道后调一次，attached = true
     Q_INVOKABLE void attach();
@@ -56,6 +64,7 @@ signals:
     void darkChanged();
     void titleChanged();
     void attachedChanged();
+    void pageStateChanged();
     // 宿主 → 页面：notice() 的投递面（name 框架级词汇，data 不透明）
     void noticed(const QString &name, const QVariantMap &data);
 
@@ -63,6 +72,7 @@ private:
     bool m_dark = false;
     QString m_title;
     bool m_attached = false;
+    QString m_pageState;
 };
 
 } // namespace steer::host

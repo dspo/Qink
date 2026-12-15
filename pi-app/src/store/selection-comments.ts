@@ -123,6 +123,9 @@ export function restoreSelectionComments(id: string, items: readonly SelectionCo
   for (const item of items) {
     const result = appendUserSelectItem(next, item, selectionCommentKey);
     if (result.ok) next = result.items;
+    // 序号接上：恢复出来的 id（sel:N）与新追加的不能撞号
+    const seq = Number.parseInt(String(item.id ?? "").replace(/^sel:/, ""), 10);
+    if (Number.isFinite(seq) && seq > itemSeq) itemSeq = seq;
   }
   patchScope(id, next);
 }

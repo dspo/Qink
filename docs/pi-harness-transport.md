@@ -30,7 +30,7 @@
 | 注册为 | 对象 | 干什么 |
 |---|---|---|
 | `"channel"` | `SidecarChannel`（qink-plugin-shell 的频道级句柄；sidecar 类应用才有） | **路由的落点，频道即地址**。属性 `address` / `established` / `state` / `stateData` / `lastActiveAt` / `stateSummary`；方法 `send(text)`、`establish(params)`、`close(params)`；信号 `messageReceived(text)`、`opened`、`openFailed(reason)`、`closed`、`exited(exitCode)`、`startFailed(reason)`、`pendingDropped`、`stateChanged` |
-| `"sheet"` | `SheetBridge`（宿主集成面，与 sidecar 无关） | `dark`（外壳主题是否为深色，sheet 绑 `Theme.dark`，QWebChannel 把带 NOTIFY 的属性同步给页面，页面据此切换浅色与深色；本机 Qt WebEngine 6.140 的 QML 设置里没有 colorScheme）；`title`（页面写回宿主，sheet 转写 handle）；`attached` / `attach()`（页面声明自己已接上通道）；`notice(name, data)` / `noticed(name, data)`（宿主 → 页面的通知） |
+| `"sheet"` | `SheetBridge`（宿主集成面，与 sidecar 无关） | `dark`（外壳主题是否为深色，sheet 绑 `Theme.dark`，QWebChannel 把带 NOTIFY 的属性同步给页面，页面据此切换浅色与深色；本机 Qt WebEngine 6.140 的 QML 设置里没有 colorScheme）；`title`（页面写回宿主，sheet 转写 handle）；`attached` / `attach()`（页面声明自己已接上通道）；`notice(name, data)` / `noticed(name, data)`（宿主 → 页面的通知）；`pageState`（页面状态备忘：不透明文本，跨页面重载仍在，sheet 关闭随桥销毁——pi-app 存 composer 未完成的输入与失败的消息行） |
 | `"shell"` | `ShellBridge`（host API 桥） | 页面向外壳请事：打开外部链接、文件、浏览器 sheet，关本 sheet，直达子代理页签，聚焦会话 |
 
 - 对象都带 `WebChannel.id` 附加属性。页面经 `@steer/plugin-shell` 的 `connectSidecarChannel()` 消费频道、经 `@steer/web-sdk` 的 `connectSheetBridge()` 消费 sheet 桥、经 `connectShellApi()` 消费 shell 桥——页面代码里没有 `qrc:///qtwebchannel/qwebchannel.js`，也不摸 Qt 对象。

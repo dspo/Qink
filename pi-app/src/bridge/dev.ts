@@ -45,6 +45,9 @@ type DevServerMessage =
   | { op: "backendExited"; exitCode: number }
   | { op: "bootProgress"; state: BootProgress };
 
+/** dev 夹具的页面状态备忘（没有宿主桥，退化成模块内存） */
+let devPageState = "";
+
 /** 连上开发夹具并绑定会话。连不上（没起 dev:harness）时 reject，错误信息写明怎么起。 */
 export function connectDevBridge(): Promise<SessionBridge> {
   const params = new URLSearchParams(window.location.search);
@@ -212,5 +215,11 @@ function wireBridge(
     onAttentionRequested: () => () => {},
     // 浏览器里没有页签可上报：标题只留在 Store 的视图里
     reportTitle: () => {},
+    // 浏览器夹具没有宿主那座桥：页面状态备忘退化成内存变量（dev 里刷新网页就
+    // 没了；真宿主的跨重载存活见 SheetBridge.pageState）
+    loadPageState: () => devPageState,
+    savePageState: (state) => {
+      devPageState = state;
+    },
   };
 }

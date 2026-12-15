@@ -40,6 +40,7 @@ function fakeSheetBridge(overrides: Record<string, unknown> = {}) {
     dark: false,
     title: "",
     attached: false,
+    pageState: "",
     attach(this: Record<string, unknown>) {
       calls.push(["attach", []]);
       this.attached = true;
@@ -164,6 +165,25 @@ describe("SheetBridgeClient 面", () => {
       ["steer.attention", {}],
       ["42", {}],
     ]);
+  });
+
+  test("pageState：读裸对象现值、赋值写回（可写属性的 setter 语义）；缺属性退化为空串", async () => {
+    const bridge = fakeSheetBridge({ pageState: '{"v":1}' });
+    useChannel({ sheet: bridge.raw });
+    const client = await connectSheetBridge();
+    expect(client.pageState).toBe('{"v":1}');
+    client.pageState = '{"v":1,"draft":"x"}';
+    expect(bridge.raw.pageState).toBe('{"v":1,"draft":"x"}');
+    expect(client.pageState).toBe('{"v":1,"draft":"x"}');
+
+    // 旧宿主没有 pageState 属性：读成空串，写不抛
+    const legacy = fakeSheetBridge();
+    delete legacy.raw.pageState;
+    useChannel({ sheet: legacy.raw });
+    const old = await connectSheetBridge();
+    expect(old.pageState).toBe("");
+    old.pageState = "x";
+    expect(legacy.raw.pageState).toBe("x");
   });
 
   test("onDarkChanged 是无参信号：回调读 dark 现值（宿主先更新属性再派发）", async () => {
