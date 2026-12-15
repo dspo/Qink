@@ -148,6 +148,7 @@ Pi 的扩展调用 `ctx.ui.confirm` 这类接口时，请求经这条通道到�
 | `channel.open` | 宿主 → 后端，`/host` | `{ op: "channel.open", address, params: { cwd? } }` | 按地址建立或附着会话 runtime。**幂等**：对已存在的会话再次 open 不重建，先按序重放在途一轮的事件行（从最近的 `agent_start` 到 `agent_settled`；缓存上限 8 MiB，超限放弃且不重放），再重发该会话未决的界面请求，最后 resolve 让 SDK 应答——宿主以那条应答为「会话就绪」，重放必须赶在它前面。页面重载后靠它重建流式中的那条消息、找回待应答的表单请求。`params.cwd` 缺省或空串时回退 `<状态根>/__chat__`（聊天容器的会话目录；状态根来自宿主注入的 `STEER_STATE_DIR`——聊天容器没有 cwd，宿主不替 sidecar 算）。已休眠的会话再次 open 以这次的 cwd 更新表项后重新附着。`address` 为镜像地址 `<captainId>/<runId>` 时建立的是**只读镜像会话**（§4.1）：不装配任何东西，因此没有 `loading` 状态；子会话不可证时回 `ok: false` 带原因，含 `/` 但不是这个形状的地址回 `invalid session id`。附着期间到达的信纸按序排队、在应答之前放行（它们的应答先于 `ok: true` 出去）；附着失败则每条排队信纸各回一条 Pi 形状的失败应答，再把原话交给应答 |
 | `channel.close` | 宿主 → 后端，`/host` | `{ op: "channel.close", address, params: { graceMs? } }` | 释放会话 runtime，内存归还，会话文件保留。也就是「休眠」。`graceMs` 省略或 0 立即释放；大于 0 且会话 busy 时走优雅路径（终止契约，docs/sheet-termination-protocol.md）：先置 closing 拒新命令（期间到达的命令回 `session closing`），再 abort 在途 turn、级联打断子代理，宽限内等落定才释放，应答在完成后发出——宿主以这条应答为「后事办完」的凭据（插件的频道句柄等它才注销并发 `closed()`）。未知地址也回 `ok: true`（幂等）。对镜像地址，`close` 只摘镜像自己的订阅，**永不** abort 或级联那条子代理运行，也永不影响 captain 会话（§4.1） |
 | `channel.state`（通知） | 后端 → 宿主，`/host` | `{ op: "channel.state", address, state, summary?, lastActiveAt?, data? }` | **频道状态报告**，取代 v2 的 `progress` 与 `activity` 两条通知。`state` 是封闭词汇 `loading / ready / running / waiting / error`；`summary`（一句话人话，宿主终止询问对话框直接用，空闲不带）与 `lastActiveAt`（epoch ms，最近一次活动时刻）是**框架级字段**，宿主消费；`data` 对宿主不透明，原样转交页面（装载清单、页脚从它派生）。只带在场的键，键序即上表的列序。三种来源见下 |
+| `event`（通知） | 后端 → 宿主，`/host` | `{ op: "event", address?, name, summary?, data? }` | **框架级事件**（issues-1208 issue_7；类型事实源 `framework/protocol/src/events.ts`）：`name` 是封闭框架词汇 `steer.attention` / `steer.attentionCleared` / `steer.workCompleted` / `steer.workFailed`（或应用自定义名）；`address` 是来源频道地址（**须为本进程活频道**，缺省 = 进程级事件）；`summary` 人话（`workFailed` 带失败原因）、`data` 对宿主不透明。宿主入口盖戳 `time` 并补 `appId`（声明）。与 `channel.state` 的分工：状态是电平快照（SheetHandle 状态型 UI），事件是边沿事实（注意力消费者：toast / badge / 系统通知）。**同一观察窗先 `channel.state` 后 `event`**：waiting 上升沿（含首份快照即 waiting）→ `steer.attention`，回落 → `steer.attentionCleared`；一轮 turn 落定（`agent_settled`，非 aborted）→ `steer.workCompleted` / `steer.workFailed`（`waiting→error` 时先 cleared 后 failed）。只读镜像不发事件 |
 
 应答形状统一是 `{ op, address, ok, error? }`，`op` 回显请求的 `channel.open` / `channel.close`。
 
@@ -156,6 +157,8 @@ Pi 的扩展调用 `ctx.ui.confirm` 这类接口时，请求经这条通道到�
 1. **装载**（`state: "loading"` + `data.boot`）：attach 的各阶段完成即报，先于同频道的 open 应答。**每个会话独立装载**（User 定案：用户视角里每个对话都装载自己的资源，后端的进程复用与模型目录缓存是实现细节，不泄漏到协议——没有 new/resume 之分）——每次 attach 发 `models`（LLM 目录就绪；载荷 `providers`、`models`）与 `resources`（上下文 + 技能 + 扩展一次装完；载荷 `contextFiles`、`skills`、`skillWarnings`（结构化，带出错技能的 SKILL.md 路径）、`extensions`、`extensionErrors`、`trusted`，以及同一装载期发现的三面目录 `tools`、`mcps`、`subagents`），`boot` 是 `{ phase, elapsedMs, …载荷 }` 平铺，页面在加载屏画播报清单，已装载清单在 composer 页脚的「装载」弹层里（上下文、技能、扩展、MCP、子代理、工具六面；只读镜像页没有这个入口）。命中活 runtime 的幂等 open 不发（那种 open 只重放与重发，没有装载发生）。**`boot` 跨休眠保留**：复用器表项里留着最近一次附着的载荷（与活态快照同款），页面重载、后端休眠后装载清单仍在，重新 attach 时整体换新。
 2. **活态**（`ready / running / waiting / error` + `data.live`）：复用器每 1s 对每个活 runtime 取一次快照（`tickActivity`），与上次推送比较，变化即发；`running` 时每 30s 心跳刷新 `lastActiveAt`（后台子代理长跑没有主事件也不至于显示成停滞）。`data.live` 是复用器的生命周期元数据：`running`（只折叠**物理在跑**的分量 turn / 后台 bash / 压缩 / live 子代理，**不含** pending 界面请求与待答提问——那两个是「等人」）、`turnRunning`、`bashRunning`、`compacting`、`pendingUICount`、`pendingAskCount`、`subagentRunning`、`lastTurnFailed`、`lastErrorMessage?`、`lastActiveAt`。`state` 是快照的优先级折叠（contracts `foldSessionState`，error > waiting > running > ready）：error = `lastTurnFailed`；waiting = `pendingUICount > 0 \|\| pendingAskCount > 0`（与页面 `waitingUser` 谓词同语义）；running = 物理在跑；否则 ready。复用器一处盖戳（真实 runtime、只读镜像与收口快照同盖），宿主四面（容器行/页签/composer/跨 sheet 注意力）直接消费。`lastTurnFailed` 只看主 agent 最后一轮：以最后一条 assistant `message_end` 的 `stopReason === "error"` 为准（error 置位、其余清位），`agent_start` 清位；aborted / length / 工具报错都不算。
 3. **收口**：runtime 释放时补发一条活动全灭的快照（物理分量与 pending 全灭，`lastTurnFailed` 与 `lastActiveAt` 保留，人话退场）——展示态按折叠规则是 `ready`，最后一轮失败过的会话则是 `error`，失败红点不因休眠而丢。
+
+**事件（边沿）不经 `channel.state`**：`steer.attention` / `steer.attentionCleared` / `steer.workCompleted` / `steer.workFailed` 走上表 `event` 行（attention 是对 `waiting` 电平的边沿，work* 来自 runtime 领域事实 `agent_settled`，不受 1s 采样影响；细节见 [subapp-framework.md](subapp-framework.md) §5.8）。
 
 **去重口径**：展示态、`summary`、`lastActiveAt`、全部分量与随行的 `boot` 载荷都比——`boot` 按引用比较（载荷只在 attach 时整体换新，引用相等即同一份装载）；等值不重发。通知而非应答，不配对请求；宿主只用框架级字段推 sheet handle（`running` → busy、`waiting` → waiting、`error` 或 transport 失败 → failed、不可见时 turn 收尾或进入 waiting → unread、`lastActiveAt`），`data` 原样交给页面。`subsession` 镜像地址的快照同样从运行记录现算：`running` = 该 run 在飞（`queued`/`running` 且未落定），`turnRunning` 同义，`bashRunning`/`compacting` 恒 false，`pendingUICount`/`pendingAskCount` 恒 0，`subagentRunning` 恒 false（子会话不能再派发，两级规则）；`lastTurnFailed` = `run.status === "failed"`，`lastActiveAt` = `settledAt ?? startedAt`（镜像没有自己的事件驱动活动时刻，心跳的 `markActive()` 对它是空操作——查看器开着不等于子代理在动）。
 
@@ -206,6 +209,8 @@ Pi 的扩展调用 `ctx.ui.confirm` 这类接口时，请求经这条通道到�
 
 状态文字、工作指示、标题、提示这类通知，走 Pi 扩展界面请求里现成的 `notify`、`setStatus`、`setWidget`、`setTitle`、`set_editor_text`。所以不需要新造一种后端到页面的通知消息。（Pi 原生没有 approval policy，工具审批线已整体移除，见决策记录 Q30、Q44。）
 
+（issues-1208 issue_7）`/host` 的 `event` 是给**宿主**的框架级事实（注意力 / 工作落定），不替代这里的页面级通知；notify / status 等页面通知不变。
+
 ## 5. 规则
 
 - **分帧**：一行一帧。数据行是「地址 + 空格 + JSON」，控制行是「`/process` 或 `/host` + 空格 + JSON」。UTF-8，单行上限 32 MiB。
@@ -228,6 +233,7 @@ Pi 的扩展调用 `ctx.ui.confirm` 这类接口时，请求经这条通道到�
 | 频道开/关 | 无 | 宿主路由 `/host` 的 `channel.open` / `channel.close`（宿主 ↔ 复用器，不混进 Pi 信纸） |
 | 握手 | 无 | 控制路由 `/process` 的 `hello` |
 | 状态报告 | 无 | `/host` 的 `channel.state`（装载与运行态；`data` 对宿主不透明） |
+| 框架级事件 | 无 | `/host` 的 `event`（attention / attentionCleared / workCompleted / workFailed；§5.8） |
 | 命令的 `id` | 可选 | 需要应答的命令必填 |
 | 扩展界面请求（select/confirm 等） | 原样发给客户端 | 同左，原样透传；无自建审批门（Q44） |
 | 扩展操作 | 没有 | `_zu/*` |

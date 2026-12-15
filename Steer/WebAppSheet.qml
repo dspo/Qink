@@ -99,8 +99,9 @@ Item {
     property bool transportFailed: false
     // 上一份频道状态是否在跑：running → 非 running 是 unread 的事件沿
     property bool prevRunning: false
-    // 上一份频道状态是否阻塞待答：false → true 且不可见时留未读（注意力 toast
-    // 的上升沿由宿主 ShellStore 消费 handle.waiting，issues-1207 issue_7）
+    // 上一份频道状态是否阻塞待答：false → true 且不可见时留未读（注意力 toast 的
+    // 事实来源已由 issues-1208 issue_7 迁到事件总线 steer.attention / AttentionRegistry；
+    // handle.waiting 电平仍供容器行/页签/终止询问）
     property bool prevWaiting: false
 
     // ---- 频道（路由的落点，常驻不进 Loader）----
@@ -371,8 +372,9 @@ Item {
         root.handle.busy = !root.transportFailed && running
         root.handle.lastActiveAt = channel.lastActiveAt || Date.now()
 
-        // 跨 sheet 注意力 toast 由宿主 ShellStore 消费 handle.waiting 上升沿
-        //（issues-1207 issue_7）：页面不再挑宿主页转递，写侧只上报状态
+        // 写侧只上报状态（handle.waiting 电平供容器行/页签/终止询问）；跨 sheet
+        // 注意力 toast 已改由事件总线 steer.attention / AttentionRegistry 驱动
+        //（issues-1207 issue_7 → issues-1208 issue_7）
         root.prevRunning = running
         root.prevWaiting = waiting
     }
@@ -504,6 +506,11 @@ Item {
         // 引导（WebEngineInit 单例幂等；调用必须先于 Loader 内 WebEngineView
         // 构造，onCompleted 次序天然成立）。无 web sheet 的启动全程不付此成本。
         WebEngineInit.ensureInitialized()
+        // 频道来源登记（issues-1208 issue_7）：事件只带频道地址，宿主据此把 address
+        // 解析回 sheetId；token 是本对象身份（同 sheetId 新旧实例交替销毁时不误删）。
+        // 必须早于 establish（频道一活就可能来事件）
+        if (root.hasChannel)
+            ShellStore.registerChannelSource(root.address, root.sheetId, root)
         // auto 恢复：body 常驻即开频道（幂等），不等页面——容器装载时即便页签
         // 不在第一屏，后端 runtime 也在后台建立（docs/canvas-persistence.md）；
         // 视图本身保持懒加载（每个 WebEngineView 是独立渲染进程）。页面接上
@@ -517,5 +524,10 @@ Item {
             else
                 root.lifecycle.done()
         }
+    }
+
+    Component.onDestruction: {
+        if (root.hasChannel)
+            ShellStore.unregisterChannelSource(root.address, root)
     }
 }

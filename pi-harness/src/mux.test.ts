@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { AgentSessionEvent } from "@earendil-works/pi-coding-agent";
 import { DEFAULT_SESSION_ID, PROCESS_ROUTE, frameLine, parseFrame, type SessionLiveState } from "@steer/pi-contracts";
-import { Mux, type MirrorFactory, type RuntimeFactory, type SessionRuntime } from "./mux";
+import { Mux, type MirrorFactory, type RuntimeFactory, type RuntimeFact, type SessionRuntime } from "./mux";
 import { chatCwd } from "./settings";
 import { UIDialogChannel, registerAttachChannel } from "./ui-channel";
 import {
@@ -25,6 +25,9 @@ class FakeRuntime implements SessionRuntime {
   pending: unknown[] = [];
   /** 在途一轮的事件行（真实实现见 runtime.ts 的本轮缓存） */
   replay: string[] = [];
+  /** 领域事实队列（真实实现见 runtime.ts 的 agent_settled 记录）；drainFacts 取走清空 */
+  facts: RuntimeFact[] = [];
+  drainFactsCalls = 0;
   /**
    * 只读镜像通道的数据源接缝（真实实现见 runtime.ts 的 `subagentMirror`）：
    * 镜像测试用它验证「只查询已活着的 captain」这条纪律。
@@ -82,6 +85,11 @@ class FakeRuntime implements SessionRuntime {
 
   turnReplayLines(): string[] {
     return this.replay;
+  }
+
+  drainFacts(): RuntimeFact[] {
+    this.drainFactsCalls += 1;
+    return this.facts.splice(0);
   }
 }
 
@@ -176,6 +184,13 @@ function hostNotices(emitted: string[]): Notice[] {
 function channelStates(emitted: string[], address?: string): Notice[] {
   return hostNotices(emitted).filter(
     (notice) => notice.op === "channel.state" && (address === undefined || notice.address === address),
+  );
+}
+
+/** 某频道（缺省全部）的 /host event 通知 */
+function eventNotices(emitted: string[], address?: string): Notice[] {
+  return hostNotices(emitted).filter(
+    (notice) => notice.op === "event" && (address === undefined || notice.address === address),
   );
 }
 
@@ -1124,6 +1139,297 @@ describe("状态报告 /host channel.state（取代 progress 与 activity）", (
     await settle();
     h.mux.tickActivity();
     expect(channelStates(h.emitted, "s1")).toHaveLength(count);
+    h.mux.stopTimer();
+  });
+});
+
+// ── 宿主事件/事实面：attention 边沿与 work 事实（/host event，设计 §7）──────
+
+function idleLive(patch: Partial<SessionLiveState> = {}): SessionLiveState {
+  return {
+    running: false,
+    turnRunning: false,
+    bashRunning: false,
+    compacting: false,
+    pendingUICount: 0,
+    pendingAskCount: 0,
+    subagentRunning: false,
+    lastTurnFailed: false,
+    lastActiveAt: 1_000_000,
+    ...patch,
+  };
+}
+
+describe("宿主事件：attention 边沿（channel.state 快照后发 /host event）", () => {
+  test("waiting 上升沿 → steer.attention（state 行在前，summary 透传、键序即线协议）", async () => {
+    const h = setup({ activityHeartbeatMs: 1_000_000 });
+    await h.mux.handleHostOp("channel.open", "s1", { cwd: "/tmp" });
+    const runtime = h.runtimes[0]!;
+    runtime.liveOverride = idleLive({ pendingAskCount: 1, lastActiveAt: 1_000_100, summary: "1 个待答提问" });
+    h.mux.tickActivity();
+
+    const notices = hostNotices(h.emitted);
+    expect(notices.map((notice) => notice.op)).toEqual(["channel.state", "event"]);
+    expect(notices[0]).toMatchObject({ op: "channel.state", address: "s1", state: "waiting", summary: "1 个待答提问" });
+    expect(notices[1]).toEqual({ op: "event", address: "s1", name: "steer.attention", summary: "1 个待答提问" });
+    expect(h.emitted[1]).toBe('/host {"op":"event","address":"s1","name":"steer.attention","summary":"1 个待答提问"}');
+    h.mux.stopTimer();
+  });
+
+  test("waiting 回落 → steer.attentionCleared（state 行在前）", async () => {
+    const h = setup({ activityHeartbeatMs: 1_000_000 });
+    await h.mux.handleHostOp("channel.open", "s1", { cwd: "/tmp" });
+    const runtime = h.runtimes[0]!;
+    runtime.liveOverride = idleLive({ pendingAskCount: 1, lastActiveAt: 1_000_100, summary: "1 个待答提问" });
+    h.mux.tickActivity();
+    const before = hostNotices(h.emitted).length;
+
+    runtime.liveOverride = idleLive({ lastActiveAt: 1_000_200 });
+    h.mux.tickActivity();
+    const after = hostNotices(h.emitted).slice(before);
+    expect(after.map((notice) => notice.op)).toEqual(["channel.state", "event"]);
+    expect(after[0]).toMatchObject({ op: "channel.state", address: "s1", state: "ready" });
+    expect(after[1]).toEqual({ op: "event", address: "s1", name: "steer.attentionCleared" });
+    expect("summary" in after[1]!).toBe(false);
+    h.mux.stopTimer();
+  });
+
+  test("首份快照即 waiting → 仍发 steer.attention（B1）；无 summary 则省略", async () => {
+    const h = setup({ activityHeartbeatMs: 1_000_000 });
+    await h.mux.handleHostOp("channel.open", "s1", { cwd: "/tmp" });
+    h.runtimes[0]!.liveOverride = idleLive({ pendingUICount: 1, lastActiveAt: 1_000_100 });
+    h.mux.tickActivity();
+
+    const notices = hostNotices(h.emitted);
+    expect(notices.map((notice) => notice.op)).toEqual(["channel.state", "event"]);
+    expect(notices[0]).toMatchObject({ op: "channel.state", address: "s1", state: "waiting" });
+    expect(notices[1]).toEqual({ op: "event", address: "s1", name: "steer.attention" });
+    expect("summary" in notices[1]!).toBe(false);
+    h.mux.stopTimer();
+  });
+
+  test("同 state 不重发：完全等值不重发，仅 summary / 活动时刻变化也只发 state", async () => {
+    const h = setup({ activityHeartbeatMs: 1_000_000 });
+    await h.mux.handleHostOp("channel.open", "s1", { cwd: "/tmp" });
+    const runtime = h.runtimes[0]!;
+    runtime.liveOverride = idleLive({ pendingAskCount: 1, lastActiveAt: 1_000_100, summary: "1 个待答提问" });
+    h.mux.tickActivity();
+    expect(hostNotices(h.emitted)).toHaveLength(2);
+
+    // 完全等值：一个行也不添
+    h.mux.tickActivity();
+    expect(hostNotices(h.emitted)).toHaveLength(2);
+
+    // state 仍 waiting（summary / 活动时刻变了）：只发 state 快照，不重发 attention
+    runtime.liveOverride = { ...runtime.liveOverride, lastActiveAt: 1_000_200, summary: "换了个说法" };
+    h.mux.tickActivity();
+    const notices = hostNotices(h.emitted);
+    expect(notices).toHaveLength(3);
+    expect(notices[2]).toMatchObject({ op: "channel.state", state: "waiting", summary: "换了个说法" });
+    expect(eventNotices(h.emitted, "s1")).toHaveLength(1);
+    h.mux.stopTimer();
+  });
+
+  test("公共频道：事件行不带 address（envelope 空串 → eventOp 省略 address）", async () => {
+    const h = setup({ activityHeartbeatMs: 1_000_000 });
+    await h.mux.handleHostOp("channel.open", "", { cwd: "/tmp" });
+    h.runtimes[0]!.liveOverride = idleLive({ pendingAskCount: 1, summary: "1 个待答提问" });
+    h.mux.tickActivity();
+    const event = eventNotices(h.emitted).at(-1)!;
+    expect(event).toEqual({ op: "event", name: "steer.attention", summary: "1 个待答提问" });
+    expect("address" in event).toBe(false);
+    expect(h.emitted.at(-1)).toBe('/host {"op":"event","name":"steer.attention","summary":"1 个待答提问"}');
+    h.mux.stopTimer();
+  });
+
+  test("收口快照：prev waiting → attentionCleared（且不带 work*）", async () => {
+    const h = setup({ activityHeartbeatMs: 1_000_000 });
+    await h.mux.handleHostOp("channel.open", "s1", { cwd: "/tmp" });
+    h.runtimes[0]!.liveOverride = idleLive({ pendingAskCount: 1, summary: "1 个待答提问" });
+    h.mux.tickActivity();
+    const before = hostNotices(h.emitted).length;
+
+    await h.mux.handleHostOp("channel.close", "s1", {});
+    await settle();
+    const after = hostNotices(h.emitted).slice(before);
+    expect(after.map((notice) => notice.op)).toEqual(["channel.state", "event"]);
+    expect(after[0]).toMatchObject({ state: "ready", data: { live: { pendingAskCount: 0 } } });
+    expect(after[1]).toEqual({ op: "event", address: "s1", name: "steer.attentionCleared" });
+    expect(
+      eventNotices(h.emitted).some(
+        (notice) => notice.name === "steer.workCompleted" || notice.name === "steer.workFailed",
+      ),
+    ).toBe(false);
+    h.mux.stopTimer();
+  });
+
+  test("重附着首份快照仍 waiting → 再发 steer.attention", async () => {
+    const h = setup({ activityHeartbeatMs: 1_000_000 });
+    await h.mux.handleHostOp("channel.open", "s1", { cwd: "/tmp" });
+    h.runtimes[0]!.liveOverride = idleLive({ pendingAskCount: 1, summary: "1 个待答提问" });
+    h.mux.tickActivity();
+    await h.mux.handleHostOp("channel.close", "s1", {});
+    await settle();
+
+    // 命令驱动重新附着：新的 runtime 首份快照仍是 waiting
+    h.mux.dispatchSession("s1", '{"id":"1","type":"get_state"}');
+    await settle();
+    expect(h.runtimes).toHaveLength(2);
+    h.runtimes[1]!.liveOverride = idleLive({ pendingAskCount: 1, lastActiveAt: 1_000_500, summary: "1 个待答提问" });
+    h.mux.tickActivity();
+
+    expect(eventNotices(h.emitted, "s1").map((notice) => notice.name)).toEqual([
+      "steer.attention",
+      "steer.attentionCleared",
+      "steer.attention",
+    ]);
+    const notices = hostNotices(h.emitted);
+    expect(notices.at(-2)).toMatchObject({ op: "channel.state", state: "waiting" });
+    expect(notices.at(-1)).toMatchObject({ op: "event", name: "steer.attention" });
+    h.mux.stopTimer();
+  });
+
+  test("只读镜像表项不发 attention / work 事件，也不 drain 事实", async () => {
+    const state: { runtime?: FakeRuntime } = {};
+    const h = setup({
+      activityHeartbeatMs: 1_000_000,
+      mirror: (address, out) => {
+        const runtime = new FakeRuntime(address, "/tmp", out);
+        state.runtime = runtime;
+        return runtime;
+      },
+    });
+    await h.mux.handleHostOp("channel.open", "cap-1/run-1", { cwd: "/tmp" });
+    const mirror = state.runtime!;
+    mirror.liveOverride = idleLive({ pendingAskCount: 1, lastActiveAt: 1_000_100, summary: "1 个待答提问" });
+    mirror.facts.push({ kind: "turnSettled", outcome: "completed" });
+    h.mux.tickActivity();
+
+    // 镜像照常报告 channel.state，但不产生事件、不取走事实
+    expect(channelStates(h.emitted, "cap-1/run-1")).toHaveLength(1);
+    expect(eventNotices(h.emitted)).toEqual([]);
+    expect(mirror.drainFactsCalls).toBe(0);
+    expect(mirror.facts).toHaveLength(1);
+
+    // 收口快照同样跳过
+    await h.mux.handleHostOp("channel.close", "cap-1/run-1", {});
+    await settle();
+    expect(eventNotices(h.emitted)).toEqual([]);
+    expect(mirror.facts).toHaveLength(1);
+    expect(mirror.drainFactsCalls).toBe(0);
+    h.mux.stopTimer();
+  });
+});
+
+describe("宿主事实：work 系列（runtime drainFacts → steer.workCompleted / workFailed）", () => {
+  test("completed → steer.workCompleted（不带 summary）；只 drain 一次", async () => {
+    const h = setup({ activityHeartbeatMs: 1_000_000 });
+    await h.mux.handleHostOp("channel.open", "s1", { cwd: "/tmp" });
+    const runtime = h.runtimes[0]!;
+    // 即使事实对象里误带 summary，completed 也不透传
+    runtime.facts.push({ kind: "turnSettled", outcome: "completed", summary: "不该出现" });
+    h.mux.tickActivity();
+
+    const notices = hostNotices(h.emitted);
+    expect(notices.map((notice) => notice.op)).toEqual(["channel.state", "event"]);
+    expect(notices[1]).toEqual({ op: "event", address: "s1", name: "steer.workCompleted" });
+    expect(runtime.facts).toEqual([]);
+
+    // 已 drain 清空：再 tick 不重发，直接 drainFacts 也回空
+    h.mux.tickActivity();
+    expect(eventNotices(h.emitted)).toHaveLength(1);
+    expect(runtime.drainFacts()).toEqual([]);
+    h.mux.stopTimer();
+  });
+
+  test("failed → steer.workFailed，summary 透传；无 summary 则省略", async () => {
+    const h = setup({ activityHeartbeatMs: 1_000_000 });
+    await h.mux.handleHostOp("channel.open", "s1", { cwd: "/tmp" });
+    const runtime = h.runtimes[0]!;
+    runtime.facts.push({ kind: "turnSettled", outcome: "failed", summary: "provider exploded" });
+    h.mux.tickActivity();
+    expect(eventNotices(h.emitted, "s1").at(-1)).toEqual({
+      op: "event",
+      address: "s1",
+      name: "steer.workFailed",
+      summary: "provider exploded",
+    });
+
+    runtime.facts.push({ kind: "turnSettled", outcome: "failed" });
+    h.mux.tickActivity();
+    const last = eventNotices(h.emitted, "s1").at(-1)!;
+    expect(last).toEqual({ op: "event", address: "s1", name: "steer.workFailed" });
+    expect("summary" in last).toBe(false);
+    h.mux.stopTimer();
+  });
+
+  test("dispose 前 drain 不丢：关闭时收口快照之后发出待 drain 的事实", async () => {
+    const h = setup({ activityHeartbeatMs: 1_000_000 });
+    await h.mux.handleHostOp("channel.open", "s1", { cwd: "/tmp" });
+    const runtime = h.runtimes[0]!;
+    runtime.liveOverride = idleLive({ running: true, turnRunning: true, lastActiveAt: 1_000_100 });
+    h.mux.tickActivity();
+    const before = hostNotices(h.emitted).length;
+
+    // 事实已记但还没被 tickActivity drain：close 走 disposeRuntime 收口快照后 drain
+    runtime.facts.push({ kind: "turnSettled", outcome: "completed" });
+    await h.mux.handleHostOp("channel.close", "s1", {});
+    await settle();
+    const after = hostNotices(h.emitted).slice(before);
+    expect(after.map((notice) => notice.op)).toEqual(["channel.state", "event"]);
+    expect(after[0]).toMatchObject({ op: "channel.state", address: "s1", state: "ready" });
+    expect(after[1]).toEqual({ op: "event", address: "s1", name: "steer.workCompleted" });
+    h.mux.stopTimer();
+  });
+
+  test("waiting→error 同帧：先 attentionCleared 后 workFailed（state 行最前）", async () => {
+    const h = setup({ activityHeartbeatMs: 1_000_000 });
+    await h.mux.handleHostOp("channel.open", "s1", { cwd: "/tmp" });
+    const runtime = h.runtimes[0]!;
+    runtime.liveOverride = idleLive({ pendingAskCount: 1, lastActiveAt: 1_000_100, summary: "1 个待答提问" });
+    h.mux.tickActivity();
+    const before = hostNotices(h.emitted).length;
+
+    runtime.liveOverride = idleLive({
+      lastTurnFailed: true,
+      lastErrorMessage: "provider exploded",
+      lastActiveAt: 1_000_200,
+    });
+    runtime.facts.push({ kind: "turnSettled", outcome: "failed", summary: "provider exploded" });
+    h.mux.tickActivity();
+
+    const after = hostNotices(h.emitted).slice(before);
+    expect(after.map((notice) => (notice.op === "event" ? notice.name : `${notice.op}:${notice.state}`))).toEqual([
+      "channel.state:error",
+      "steer.attentionCleared",
+      "steer.workFailed",
+    ]);
+    expect(after[2]).toEqual({
+      op: "event",
+      address: "s1",
+      name: "steer.workFailed",
+      summary: "provider exploded",
+    });
+    h.mux.stopTimer();
+  });
+
+  test("state 未变事实照发（不看采样 / 不依赖快照变化）", async () => {
+    const h = setup({ activityHeartbeatMs: 1_000_000 });
+    await h.mux.handleHostOp("channel.open", "s1", { cwd: "/tmp" });
+    const runtime = h.runtimes[0]!;
+    h.mux.tickActivity(); // 首份快照 ready
+    expect(hostNotices(h.emitted).map((notice) => notice.op)).toEqual(["channel.state"]);
+
+    runtime.facts.push({ kind: "turnSettled", outcome: "failed", summary: "caught in same frame" });
+    h.mux.tickActivity(); // live 完全没变：pushActivity 早退，drainFacts 照跑
+    const notices = hostNotices(h.emitted);
+    expect(notices.map((notice) => notice.op)).toEqual(["channel.state", "event"]);
+    expect(notices[1]).toEqual({
+      op: "event",
+      address: "s1",
+      name: "steer.workFailed",
+      summary: "caught in same frame",
+    });
     h.mux.stopTimer();
   });
 });

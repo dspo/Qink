@@ -47,7 +47,9 @@ struct SidecarSpawnOptions {
 // channel.open 应答、帧体地址），不看负载内容（宪法 §3.2）。
 // 入站路由：address 命中活频道 → 只投该频道；address "" → 本句柄公共频道
 //（经 filter）；其余 → 告警丢弃，管道不失步。/host 行：op=="channel.open"
-// → 按应答里的 address 找频道发 opened/openFailed；其余原样 hostReceived。
+// → 按应答里的 address 找频道发 opened/openFailed；channel.close / channel.state
+// 找活频道收口/转发；event（issues-1208 issue_7）过闸门 + 活频道校验后发布到宿主
+// EventBus（不进 hostReceived）；其余原样 hostReceived。
 // 队列作废（pendingFramesDropped）：unwrapFrame 还原帧体后按地址分发——命中
 // 的频道各发一次 pendingDropped，其余（含空地址）本句柄发 pendingDropped。
 // 头文件依赖方向：SidecarChannel.h 包含本头（它的 process 属性要完整类型），

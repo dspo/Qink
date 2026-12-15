@@ -32,21 +32,35 @@ import {
   PROCESS_ROUTE,
   PROTOCOL_VERSION,
   channelStateOp,
+  eventOp,
   frameLine,
   parseFrame,
   foldSessionState,
   type BootProgress,
   type ChannelState,
   type ChannelStateOptions,
+  type FrameworkEventName,
   type ModelsBootData,
   type ResourcesBootData,
   type RpcResponse,
   type SessionLiveState,
+  type SessionState,
 } from "@steer/pi-contracts";
 import { deliverAttachUIResponse } from "./ui-channel";
 import { disposeAllBackgroundTasks } from "./bgtasks";
 import { chatCwd as defaultChatCwd } from "./settings";
 import type { SubagentMirrorSource } from "./subagent-mirror";
+
+/**
+ * 领域事实（设计 §7.2）：一轮 turn 在真实领域跃迁点记录的一次性发生事实
+ * （work* 事件来源，不依赖 1s 采样）。镜像/假 runtime 不实现 = 无事实。
+ */
+export interface RuntimeFact {
+  kind: "turnSettled";
+  outcome: "completed" | "failed";
+  /** failed 时的失败人话（Pi: lastErrorMessage） */
+  summary?: string;
+}
 
 /** 每会话 runtime 的最小接口（真实实现见 runtime.ts，测试用假实现） */
 export interface SessionRuntime {
@@ -81,6 +95,11 @@ export interface SessionRuntime {
   gracefulDispose(graceMs: number): Promise<void>;
   /** 页面重载后找回未决的界面请求（如待应答的表单） */
   pendingUIRequests(): unknown[];
+  /**
+   * 领域事实队列（work* 事件来源）：取走并清空。**可选成员**——测试假 runtime
+   * 与只读镜像不实现 = 无事实。
+   */
+  drainFacts?(): RuntimeFact[];
   /**
    * 在途一轮已发出的线上事件行（按序、原样），页面重载后由幂等 open 重放，
    * 页面以它加 get_entries 快照重建流式中的消息。一轮不在跑
@@ -517,6 +536,7 @@ export class Mux {
         runtime.markActive();
       }
       this.pushActivity(entry, runtime.liveState(), now);
+      this.drainFacts(entry, runtime);
     }
   }
 
@@ -529,9 +549,10 @@ export class Mux {
   private pushActivity(entry: SessionEntry, live: SessionLiveState, now: number): void {
     const boot = entry.lastBoot;
     const state = foldSessionState(live);
+    const prevState = entry.lastLive ? foldSessionState(entry.lastLive) : undefined;
     if (
       entry.lastLive &&
-      foldSessionState(entry.lastLive) === state &&
+      prevState === state &&
       sameLiveState(entry.lastLive, live) &&
       sameBoot(entry.lastLiveBoot, boot)
     ) {
@@ -545,6 +566,62 @@ export class Mux {
       lastActiveAt: live.lastActiveAt,
       data: { ...(boot !== undefined ? { boot } : {}), live },
     });
+    this.emitAttentionEdges(entry, prevState, state, live.summary);
+  }
+
+  /**
+   * attention 边沿（设计 §4/§7.1）：可对账边沿，对应电平 waiting 的进入/离开。
+   * 镜像表项跳过（只读查看器不产生注意力）。规则：
+   * - 首份快照（prev undefined）且 next = waiting → attention（B1：恢复出来
+   *   的 parked ask 首份快照即 waiting）；
+   * - 非 waiting → waiting → attention；
+   * - waiting → 非 waiting → attentionCleared；
+   * - 其它（含同 state 重拍）无事件。
+   */
+  private emitAttentionEdges(
+    entry: SessionEntry,
+    prevState: SessionState | undefined,
+    state: SessionState,
+    summary: string | undefined,
+  ): void {
+    if (entry.mirror) return;
+    if (prevState === undefined) {
+      if (state === "waiting") this.emitEvent(entry, "steer.attention", summary);
+      return;
+    }
+    if (prevState === state) return;
+    if (state === "waiting") {
+      this.emitEvent(entry, "steer.attention", summary);
+    } else if (prevState === "waiting") {
+      this.emitEvent(entry, "steer.attentionCleared");
+    }
+  }
+
+  /**
+   * 领域事实 drain（设计 §7.2）：从 runtime 取走事实队列并依序发 work*。
+   * 镜像表项跳过；runtime 为空跳过。调用方必须传入保存的局部 runtime 引用
+   * ——disposeRuntime 开头已把 entry.runtime 置空。
+   */
+  private drainFacts(entry: SessionEntry, runtime: SessionRuntime | null): void {
+    if (entry.mirror || !runtime) return;
+    const facts = runtime.drainFacts?.() ?? [];
+    for (const fact of facts) {
+      if (fact.outcome === "failed") {
+        this.emitEvent(entry, "steer.workFailed", fact.summary);
+      } else {
+        this.emitEvent(entry, "steer.workCompleted");
+      }
+    }
+  }
+
+  /** 向宿主发一条事件（/host event）：公共频道地址为空串 → eventOp 不带 address */
+  private emitEvent(entry: SessionEntry, name: FrameworkEventName, summary?: string): void {
+    const address = envelopeOf(entry.address);
+    const op = eventOp(name, {
+      address,
+      ...(summary !== undefined ? { summary } : {}),
+    });
+    this.emit(frameLine(HOST_ROUTE, JSON.stringify(op)));
   }
 
   /** runtime 释放后的收口快照：物理活动全灭（人话随之退场），失败与最后活动保留 */
@@ -766,6 +843,8 @@ export class Mux {
       this.log(`[mux] 释放 ${entry.address} 出错：${String(error)}`);
     }
     this.pushActivity(entry, this.finalActivity(entry, snapshot), this.now());
+    // 关闭/退出前不丢刚落定的事实：收口快照后 drain，之后再无该 runtime
+    this.drainFacts(entry, runtime);
   }
 
   // ── 休眠、回收与退出计时 ───────────────────────────────────────────

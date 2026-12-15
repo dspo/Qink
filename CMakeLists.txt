@@ -331,7 +331,7 @@ add_subdirectory(src/thinking)
 
 set_source_files_properties(Steer/Theme.qml Steer/ShellStore.qml Steer/SheetRegistry.qml Steer/WebAppProfile.qml
     Steer/BrowserUa.qml Steer/BrowserProfile.qml
-    Steer/Omnibox.qml Steer/PixelGrid.qml Steer/thinking/ThinkingPort.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE
+    Steer/Omnibox.qml Steer/PixelGrid.qml Steer/AttentionRegistry.qml Steer/thinking/ThinkingPort.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE
 )
 
 # NativeFolderPicker 的 macOS 分册是 Obj-C++（NSOpenPanel）：.cpp 以
@@ -439,6 +439,7 @@ qt_add_executable(Steer
     # 自检按组合拆分（纯移动）：共享夹具/工具见 selftest_util.h，入口 run() 仍在 selftest.cpp
     src/selftest_capabilities.cpp
     src/selftest_codespace.cpp
+    src/selftest_events.cpp
     src/selftest_pi.cpp
     src/selftest_settings.cpp
     src/selftest_shell.cpp
@@ -514,6 +515,11 @@ qt_add_qml_module(Steer
         # 纪律），schema 经引擎 AppRegistry 单例懒取
         src/backend/host/SettingsStore.h
         src/backend/host/SettingsStore.cpp
+        # 宿主事件/事实面（issues-1208 issue_7，docs/subapp-framework.md §5.8）：
+        # 子应用向宿主广播框架/自定义事件的单向口（v1 是边沿事实面，不是跨应用
+        # 总线）；QML 单例（AppRegistry 同款 create/singletonInstance 纪律），仅 GUI 线程
+        src/backend/host/EventBus.h
+        src/backend/host/EventBus.cpp
         # web sheet 的宿主集成面（任务 2b 起为基类，Pi 迁移 qink-plugin-shell 后
         # 转为可直接创建：WebAppSheet 声明它挂 WebChannel.id "sheet"）：
         # dark/title/attached/notice；CodespaceBridge 继承它，WebChannel 发布面
@@ -595,6 +601,10 @@ qt_add_qml_module(Steer
         Steer/PixelGrid.qml
         Steer/ShellStore.qml
         Steer/SheetRegistry.qml
+        # 宿主注意力投影（issues-1208 issue_7，docs/subapp-framework.md §5.8）：
+        # EventBus 的 steer.attention / attentionCleared 事件 → 宿主唯一注意力登记
+        #（toast / badge / 系统通知只读它）
+        Steer/AttentionRegistry.qml
         Steer/SheetHandle.qml
         Steer/SheetLifecycle.qml
         Steer/ContainerDrain.qml
@@ -1440,12 +1450,8 @@ add_test(NAME sidecar_runtime COMMAND sidecar_runtime_test)
 # 纯控制台 QCoreApplication，绝不打开 GUI；复用 sidecar_runtime_test 的假 sidecar
 #（script/sidecar-test-fixture.mjs：channel.open/close 应答、频道地址回显）经真实
 # 管道驱动，声明经 SidecarPlugin::setDeclarations 注入（无引擎时 AppRegistry 不可得）：
-# instance 幂等且 spawn 被拒（相位 1）/spawn 两次不同 pid 且 instance 被拒（2）/未知
-# id → nullptr（3）/公共频道 text+bytes 往返（4）/newChannel → opened、频道收发与
-# 隔离（5）/getChannel 找回同一活频道、频道销毁后 get 不重发 open（6）/filter（7）/
-# close → closed 且后续帧告警丢弃不失步（8）/openFailed（9）/startFailed·
-# pendingDropped·exited 传播到频道（10）/length-prefix 声明下往返含 \n 负载（11）/
-# permit 恒 true（12）/parseSidecarDeclarations 正反例（13）。与 Steer 共用同一份
+# 相位 1–23（逐相位清单见 shell_plugin_test.cpp 文件头；23 = /host event op：活
+# 频道校验、appId 取声明、畸形丢弃）。与 Steer 共用同一份
 # SidecarRuntime/SidecarFraming/LoginShellEnv/plugins/shell 源码。
 # 验证命令：cmake --build build --target shell_plugin_test && ./build/shell_plugin_test
 #（逐条 PASS/FAIL，退出码非 0 即失败）
@@ -1456,6 +1462,9 @@ qt_add_executable(shell_plugin_test
     # SidecarPlugin 经引擎 AppRegistry 单例懒取声明（symbols 要链进来；headless 下无引擎，
     # 构造函数不跑、不读 qrc）
     src/backend/host/AppRegistry.cpp
+    # 宿主事件/事实面（issues-1208 issue_7）：SidecarPlugin 懒取引擎单例 /event op
+    # 发布（相位 23 经 setEventBus 注入）
+    src/backend/host/EventBus.cpp
     src/backend/host/StateRoot.cpp
     src/backend/plugins/shell/SidecarDeclarations.cpp
     src/backend/plugins/shell/SidecarChannel.cpp
@@ -1513,6 +1522,30 @@ set_target_properties(app_registry_test PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
 )
 add_test(NAME app_registry COMMAND app_registry_test)
+
+# ---- event_bus_test：宿主事件/事实面（EventBus）headless 回归
+#（issues-1208 issue_7，docs/subapp-framework.md §5.8）----
+# 纯控制台 QCoreApplication，绝不打开 GUI。覆盖：信封字段与 time 落窗/框架四词/
+# 可选键缺省省略/空 appId·name 丢弃 + 告警/未登记 steer.* 保留前缀丢弃/非 steer.
+# 自定义名透传/options 覆写 appId·name·time 无效/sheetId+address 同时非空丢弃/
+# 空串归一/非串 summary·非 map data 忽略/多订阅者同收/QML 单例 singletonInstance
+# 同实例 + QMetaObject 调 publish。
+# 验证命令：cmake --build build --target event_bus_test && ./build/event_bus_test
+#（逐条 PASS/FAIL，退出码非 0 即失败）
+qt_add_executable(event_bus_test
+    src/backend/host/event_bus_test.cpp
+    src/backend/host/EventBus.cpp
+)
+target_include_directories(event_bus_test PRIVATE src/backend src/backend/host)
+target_link_libraries(event_bus_test PRIVATE
+    Qt6::Core
+    # QML_ELEMENT/QML_SINGLETON 注解与引擎单例纪律验证需要 QtQml
+    Qt6::Qml
+)
+set_target_properties(event_bus_test PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+)
+add_test(NAME event_bus COMMAND event_bus_test)
 
 # ---- settings_store_test：SettingsStore settings.json 写者 headless 回归
 #（sub-app 框架 PR2 任务 A，docs/subapp-framework.md §5.5/§10/§11.5）----
@@ -1597,6 +1630,9 @@ if(TARGET Qt6::QuickTest)
             # 编译面带上注册表
             src/backend/host/AppRegistry.h
             src/backend/host/AppRegistry.cpp
+            # 宿主事件/事实面（issues-1208 issue_7）：SidecarPlugin 懒取引擎单例
+            src/backend/host/EventBus.h
+            src/backend/host/EventBus.cpp
             src/backend/host/StateRoot.h
             src/backend/host/StateRoot.cpp
             src/backend/plugins/shell/SidecarDeclarations.h

@@ -2,6 +2,7 @@
 
 #include "SidecarDeclarations.h"
 #include "SidecarProcess.h"
+#include "host/EventBus.h"
 
 #include <QHash>
 #include <QObject>
@@ -72,8 +73,17 @@ public:
     // headless 测试注入（无引擎时 AppRegistry 不可得）；注入后不再向引擎懒取
     void setDeclarations(const QList<SidecarDeclaration> &declarations);
 
+    // 宿主事件/事实面（issues-1208 issue_7 §6.2）：sidecar /host event op 的发布
+    // 目标。引擎 EventBus 单例懒取并缓存 QPointer（declarations() 同款纪律）；
+    // 引擎不可得时返回注入值或 nullptr（未注入 → nullptr，event 丢弃告警）
+    steer::host::EventBus *eventBus() const;
+
+    // headless 测试注入（无引擎时 EventBus 单例不可得；setDeclarations 同款）：
+    // 注入后不再向引擎懒取
+    void setEventBus(steer::host::EventBus *eventBus);
+
     // 权限口子（唯一闸门）：op ∈ {instance, spawn, channel.new, channel.get,
-    // send, close, stop}；appId 是声明里的应用。句柄侧的操作经
+    // send, close, stop, event}；appId 是声明里的应用。句柄侧的操作经
     // SidecarProcess::permitted 转调到这里——将来加校验只改这一处
     bool permit(const QString &op, const QString &appId);
 
@@ -95,6 +105,9 @@ private:
 
     mutable bool m_declarationsLoaded = false;
     mutable QList<SidecarDeclaration> m_declarations;
+    // EventBus 单例懒取缓存（mutable：eventBus() const 触发）+ headless 注入标记
+    mutable QPointer<steer::host::EventBus> m_eventBus;
+    bool m_eventBusInjected = false;
     QHash<QString, QPointer<SidecarProcess>> m_instances;
     QString m_lastError;
 };

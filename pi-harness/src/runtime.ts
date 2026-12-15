@@ -34,6 +34,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { existsSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { foldSessionState } from "@steer/pi-contracts";
 import type { ContextUsageSnapshot, ModelsBootData, ResourcesBootData, SessionLiveState, SessionLoadout, SubagentLoadoutOverride, ZuJsonAgentSessionEvent } from "@steer/pi-contracts";
 import type { LoadoutFaceEdit, LoadoutFaceId } from "@steer/pi-contracts";
 import { visiblePromptOf } from "./userselect";
@@ -48,7 +49,7 @@ import {
   validateSubagentOverrideFields,
   type LoadoutCatalog,
 } from "./loadout";
-import type { BootProgressReporter, SessionRuntime } from "./mux";
+import type { BootProgressReporter, RuntimeFact, SessionRuntime } from "./mux";
 import type { SubagentMirrorSource } from "./subagent-mirror";
 import { OFFICIAL_BUILTIN_EXTENSIONS } from "./official";
 import { DISPATCH_RULE, promptSectionExtension } from "./prompt-section";
@@ -583,6 +584,8 @@ export class PiSessionRuntime implements SessionRuntime {
   private lastTurnFailed = false;
   private lastErrorMessage: string | undefined;
   private lastActiveAt: number;
+  // 领域事实队列（work* 事件来源）：agent_settled 落定时记录，复用器 drain 取走
+  private readonly facts: RuntimeFact[] = [];
   // 在途一轮的事件行缓存（B2：页面重载后重建流式中的消息）。turnRecording
   // 标记窗口：从最近的 agent_start 起，到 agent_settled 止；超限后置 turnCapped，
   // 本轮不再缓存也不再重放
@@ -1056,6 +1059,11 @@ export class PiSessionRuntime implements SessionRuntime {
       this.lastErrorMessage = undefined;
       return;
     }
+    if (event.type === "agent_settled") {
+      // 一轮落定：记录领域事实（work* 事件的唯一来源，不依赖 1s 采样）
+      this.recordSettledFact(event.aborted === true);
+      return;
+    }
     if (event.type !== "message_end") return;
     const message = (event as { message?: { role?: string; stopReason?: string; errorMessage?: string } })
       .message;
@@ -1065,6 +1073,29 @@ export class PiSessionRuntime implements SessionRuntime {
       // 清位——「以 error 结束」指的是本轮的收尾消息，不是曾经出现过错误消息
       this.lastTurnFailed = message.stopReason === "error";
       this.lastErrorMessage = this.lastTurnFailed ? message.errorMessage || undefined : undefined;
+    }
+  }
+
+  /**
+   * agent_settled 落定事实（设计 §7.2）：
+   * - 用户中止（aborted）→ 不记（用户中止不是完成/失败）；
+   * - 最后一轮失败 → failed（summary = lastErrorMessage，若有）；
+   * - 落定时仍在等用户（waiting：parked ask / pending UI）→ 不记（由
+   *   attention 表达；用户应答后的下一轮落定再报完成）；
+   * - 其余 → completed（不带 summary）。
+   */
+  private recordSettledFact(aborted: boolean): void {
+    if (aborted) return;
+    if (this.lastTurnFailed) {
+      this.facts.push({
+        kind: "turnSettled",
+        outcome: "failed",
+        ...(this.lastErrorMessage !== undefined ? { summary: this.lastErrorMessage } : {}),
+      });
+      return;
+    }
+    if (foldSessionState(this.liveState()) !== "waiting") {
+      this.facts.push({ kind: "turnSettled", outcome: "completed" });
     }
   }
 
@@ -1111,6 +1142,11 @@ export class PiSessionRuntime implements SessionRuntime {
   /** 在途一轮已发出的事件行（按序、原样）。一轮不在跑或超限放弃缓存时为空 */
   turnReplayLines(): string[] {
     return this.turnCapped ? [] : this.turnLines;
+  }
+
+  /** 取走领域事实队列并清空（复用器 tickActivity / disposeRuntime drain） */
+  drainFacts(): RuntimeFact[] {
+    return this.facts.splice(0);
   }
 
   /** 记一行进在途一轮的缓存；窗口边界是 agent_start（重新开始）与 agent_settled（关闭） */

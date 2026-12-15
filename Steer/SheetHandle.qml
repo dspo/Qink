@@ -58,6 +58,16 @@ QtObject {
     // 承载的 sheet 无人接，发了无事
     signal noticeRequested(string name, var data)
 
+    // 事件发布（issues-1208 issue_7，宿主事件/事实面的 sheet 级 facade）：
+    // appId 按 kind 反查 manifest、sheetId 由本句柄带上——子应用不自报身份。
+    // options: { summary?, data? }（不透明附带数据，宿主不解释）。
+    // 事件语义见 @steer/protocol events.ts（封闭框架词汇以 steer. 为保留前缀）。
+    function publishEvent(name, options) {
+        const spec = SheetRegistry.spec(kind)
+        const appId = spec.appId !== undefined ? String(spec.appId) : ""
+        EventBus.publish(appId, String(name), Object.assign({}, options || {}, { sheetId: sheetId }))
+    }
+
     onTitleChanged: {
         const clean = _sanitize(title)
         if (clean !== title)

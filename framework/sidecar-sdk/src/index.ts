@@ -12,7 +12,8 @@
  *   留在应用控制路由 /process，§5.2）；
  * - 频道面编排（/host）：channel.open / channel.close → 调应用的 channels 回调，
  *   resolve → {op, address, ok:true}，抛错 → ok:false + error 原话；
- *   channelState 给应用一个「报告状态」的调用；
+ *   channelState 给应用一个「报告状态」的调用，emitEvent 给应用一个「上报
+ *   宿主事件/事实」的调用（/host event）；
  * - shutdown 编排（幂等：应用清理 → flush → exit）与信号接线
  *   （SIGINT/SIGTERM → 0，uncaughtException → 1）。
  *
@@ -31,6 +32,7 @@ import {
   HOST_ROUTE,
   MAX_FRAME_BYTES,
   PROCESS_ROUTE,
+  eventOp,
   frameLine,
   parseFrame,
   type ChannelState,
@@ -64,6 +66,16 @@ export interface ChannelStateOptions {
   /** epoch ms：最近一次活动时刻，宿主 unread / 在不在跑的判定依据 */
   lastActiveAt?: number;
   /** 对宿主不透明，原样转交页面 */
+  data?: Record<string, unknown>;
+}
+
+/** emitEvent 的可选字段：只带在场的键（address 空串 / data 空对象视同不在场） */
+export interface SidecarEventOptions {
+  /** 来源频道地址（必须是本进程活频道；缺省或空串 = 进程级事件） */
+  address?: string;
+  /** 可缺省人话（框架级字段：宿主只展示不解释） */
+  summary?: string;
+  /** 对宿主不透明 */
   data?: Record<string, unknown>;
 }
 
@@ -117,6 +129,11 @@ export interface SidecarHost {
    * （data 空对象视为不在场）。
    */
   channelState(address: string, state: ChannelState, opts?: ChannelStateOptions): Promise<void>;
+  /**
+   * 向宿主上报一条宿主事件/事实（/host event）：边沿事实（不是第二份状态），
+   * 只带在场的键（op, address, name, summary, data）；address 空串视同缺省。
+   */
+  emitEvent(name: string, opts?: SidecarEventOptions): Promise<void>;
   /** 向一个地址写一帧：序列化 + drain 背压；Promise 在本行写完时 resolve */
   write(address: string, payload: string): Promise<void>;
   /** 出站已带信封的行（应用复用器的 emit 接缝：归属由应用保证，SDK 只串行写） */
@@ -301,6 +318,11 @@ class SidecarHostImpl implements SidecarHost {
     if (opts.lastActiveAt !== undefined) notice.lastActiveAt = opts.lastActiveAt;
     if (opts.data !== undefined && Object.keys(opts.data).length > 0) notice.data = opts.data;
     await this.write(HOST_ROUTE, JSON.stringify(notice));
+  }
+
+  async emitEvent(name: string, opts: SidecarEventOptions = {}): Promise<void> {
+    // 键序与在场键口径由 eventOp 单一出口（op, address, name, summary, data）
+    await this.write(HOST_ROUTE, JSON.stringify(eventOp(name, opts)));
   }
 
   write(address: string, payload: string): Promise<void> {

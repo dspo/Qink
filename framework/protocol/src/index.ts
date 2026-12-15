@@ -8,6 +8,7 @@
 
 export * from "./frame";
 export * from "./host";
+export * from "./events";
 export type {
   SurfaceDecl,
   RuntimeDecl,

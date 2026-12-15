@@ -69,6 +69,26 @@ void SidecarPlugin::setDeclarations(const QList<SidecarDeclaration> &declaration
     m_declarationsLoaded = true;
 }
 
+steer::host::EventBus *SidecarPlugin::eventBus() const
+{
+    // 引擎 EventBus 单例懒取（declarations() 同款纪律）：构造时 qmlEngine(this)
+    // 尚不可用，首次需要时才向引擎要同一份；QPointer 缓存（注入后不再懒取）
+    if (!m_eventBus && !m_eventBusInjected) {
+        QQmlEngine *engine = qmlEngine(this);
+        if (engine) {
+            m_eventBus = engine->singletonInstance<steer::host::EventBus *>(
+                QStringLiteral("Steer"), QStringLiteral("EventBus"));
+        }
+    }
+    return m_eventBus.data();
+}
+
+void SidecarPlugin::setEventBus(steer::host::EventBus *eventBus)
+{
+    m_eventBus = eventBus;
+    m_eventBusInjected = true;
+}
+
 std::optional<SidecarDeclaration> SidecarPlugin::declarationFor(const QString &appId)
 {
     for (const SidecarDeclaration &decl : std::as_const(declarations())) {
@@ -180,7 +200,7 @@ bool SidecarPlugin::permit(const QString &op, const QString &appId)
     // 声明的 capabilities 判定「操作」与「范围」两层（写法参考 Tauri 的
     // scope）；现行等同允许所有操作与范围，恒放行。全部可执行操作都经此一处：
     // instance / spawn（本类）与 channel.new / channel.get / send / close / stop
-    //（句柄经 SidecarProcess::permitted 转调）——加校验时只改这里
+    // / event（句柄经 SidecarProcess::permitted 转调）——加校验时只改这里
     return true;
 }
 

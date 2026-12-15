@@ -536,6 +536,31 @@ Item {
     function hostWindowActive() { return ShellStore.windowActive }
     function setHostWindowActive(active) { ShellStore.windowActive = active === true }
 
+    // ---- 宿主事件/事实面用例（issues-1208 issue_7；selftest_events.cpp 的 EVENTS
+    // 组与 HOSTTOAST 组）----
+    // 经 sheet 级 facade 发事件（appId 宿主按 kind 填、sheetId 自动）
+    function publishSheetEvent(sheetId, name, summary) {
+        const h = ShellStore.handleFor(sheetId)
+        if (h === undefined)
+            return
+        h.publishEvent(name, summary !== "" ? { summary: summary } : {})
+    }
+    function attentionCount() { return AttentionRegistry.count() }
+    function attentionHas(sheetId) { return AttentionRegistry.has(sheetId, "") }
+    function attentionEntriesJson() { return JSON.stringify(AttentionRegistry.entriesList()) }
+    function channelSourceCount() { return Object.keys(ShellStore.channelSourceMap).length }
+    // 测试用频道来源登记（token = 本 SelfTest 对象身份，模拟 WebAppSheet 登记/注销）
+    function registerTestChannelSource(address, sheetId) {
+        ShellStore.registerChannelSource(address, sheetId, selfTestRoot)
+        return ShellStore.channelSourceMap[address] !== undefined
+    }
+    function unregisterTestChannelSource(address, wrongToken) {
+        ShellStore.unregisterChannelSource(address, wrongToken === true ? ShellStore : selfTestRoot)
+    }
+    function sheetIdForEventAddress(address) {
+        return ShellStore.sheetIdForEvent({ address: address })
+    }
+
     // ---- thinking sheet 用例（src/selftest.cpp 的 THINKING_SHEET 组）----
 
     // 在指定项目里建 thinking 页（真实入口 createContainerWithPage；sid 可覆写

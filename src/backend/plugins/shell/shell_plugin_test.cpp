@@ -46,14 +46,21 @@
 //      新值；改环境变量、stop、再写一帧冷启 → 再新值（每次冷启前重算）
 //  22. 关闭中强制 close（graceMs 0）重发一次且只发一次（forceHook 的意图不能被
 //      「关闭中」吞掉）；非关闭中频道的迟到 channel.close ack 被忽略
+//  23. /host event op（issues-1208 issue_7）：活频道发 event → EventBus 收到信封
+//      （appId=声明 id、address=活频道、name/summary/data 原样、time 盖戳），不进
+//      hostReceived；address 非活频道 / 缺·非串·空串 name → 丢弃；不带/空串 address
+//      → 信封无 address 键；自定义名照发；summary 非串·data 非 map 忽略；无总线
+//      丢弃告警；permit("event") 经闸门
 // 验证：ctest -R shell_plugin 或 ./build/shell_plugin_test
 #include "plugins/shell/SidecarChannel.h"
 #include "plugins/shell/SidecarDeclarations.h"
 #include "plugins/shell/SidecarPlugin.h"
 #include "plugins/shell/SidecarProcess.h"
+#include "host/EventBus.h"
 #include "host/SidecarFraming.h"
 
 #include <QCoreApplication>
+#include <QDateTime>
 #include <QEventLoop>
 #include <QJSEngine>
 #include <QJsonArray>
@@ -295,8 +302,16 @@ int main(int argc, char **argv)
     qunsetenv("FIXTURE_FRAMING");
     qunsetenv("FIXTURE_CHANNEL_OPEN_FAIL");
 
+    // 相位 23：宿主事件/事实面（EventBus）headless 注入（无引擎时单例不可得，
+    // setEventBus 注入；本总线跨既有相位存活，既有相位不发 event op）
+    steer::host::EventBus eventBus;
+    QList<QVariantMap> busEvents;
+    QObject::connect(&eventBus, &steer::host::EventBus::published, &eventBus,
+                     [&busEvents](const QVariantMap &event) { busEvents.append(event); });
+
     SidecarPlugin plugin;
     plugin.setDeclarations(testDeclarations());
+    plugin.setEventBus(&eventBus);
     ProcRecPtr srec; // 单实例 "s" 的录制面（相位 1 建，跨相位存活到收尾）
 
     // ---- 1. instance 幂等 / spawn 被拒 / 公共频道 / stop 后懒重启 ----
@@ -986,6 +1001,150 @@ int main(int argc, char **argv)
               QStringLiteral("强制 close 只重发一次（后续重复 close 忽略）"));
         check(waitUntil([&] { return cr->closed == 1; }),
               QStringLiteral("收口：closed 恰好一次"));
+    }
+
+    // ---- 23. /host event op：sidecar 事件 → 宿主 EventBus ----
+    {
+        check(plugin.permit(QStringLiteral("event"), QStringLiteral("m")),
+              QStringLiteral("permit(\"event\") 经权限闸门（v1 恒放行）"));
+        std::unique_ptr<SidecarProcess> p(plugin.spawn(QStringLiteral("m")));
+        ProcRecPtr rec = watch(p.get());
+        SidecarChannel *ch = p->newChannel();
+        ChanRecPtr cr = watch(ch);
+        check(waitUntil([&] { return cr->opened > 0; }),
+              QStringLiteral("相位 23 前置：opened"));
+        const QString addr = ch->address();
+
+        // 活频道发 reportHost：夹具把内容作为 /host 行发回（channel 数据面探针）
+        auto sendChannelHost = [&](const QVariantMap &hostLine) {
+            const QVariantMap payload{{QStringLiteral("reportHost"), hostLine}};
+            ch->send(QString::fromUtf8(
+                QJsonDocument::fromVariant(payload).toJson(QJsonDocument::Compact)));
+        };
+        // /ctl reporthost：夹具代发任意 /host 行（进程级/无地址事件探针）
+        auto sendCtlHost = [&](const QVariantMap &hostLine) {
+            const QVariantMap payload{{QStringLiteral("op"), QStringLiteral("reporthost")},
+                                      {QStringLiteral("payload"), hostLine}};
+            p->sendToChannel(QStringLiteral("/ctl"),
+                             QJsonDocument::fromVariant(payload).toJson(QJsonDocument::Compact));
+        };
+
+        // (a) 活频道 event：信封字段齐备（appId=声明 id、address=活频道）、time 盖戳、
+        //     进 EventBus 不进 hostReceived
+        const qint64 before = QDateTime::currentMSecsSinceEpoch();
+        const QVariantMap data{{QStringLiteral("k"), 1}};
+        sendChannelHost(QVariantMap{
+            {QStringLiteral("op"), QStringLiteral("event")},
+            {QStringLiteral("address"), addr},
+            {QStringLiteral("name"), QStringLiteral("steer.attention")},
+            {QStringLiteral("summary"), QStringLiteral("等你确认")},
+            {QStringLiteral("data"), data},
+        });
+        const bool gotEvent = waitUntil([&] { return busEvents.size() == 1; });
+        const qint64 after = QDateTime::currentMSecsSinceEpoch();
+        const QVariantMap ev = busEvents.value(0);
+        const qint64 evTime = ev.value(QStringLiteral("time")).toLongLong();
+        check(gotEvent && busEvents.size() == 1
+                  && ev.value(QStringLiteral("name")).toString() == QStringLiteral("steer.attention")
+                  && ev.value(QStringLiteral("appId")).toString() == QStringLiteral("m")
+                  && ev.value(QStringLiteral("address")).toString() == addr
+                  && ev.value(QStringLiteral("summary")).toString() == QStringLiteral("等你确认")
+                  && ev.value(QStringLiteral("data")).toMap() == data
+                  && evTime >= before && evTime <= after
+                  && !ev.contains(QStringLiteral("sheetId")),
+              QStringLiteral("活频道 /host event → EventBus 信封：appId=声明 id、address=活频道、name/summary/data 原样、time 盖戳"));
+        pump(150);
+        check(std::none_of(rec->host.cbegin(), rec->host.cend(), [](const QVariantMap &m) {
+                  return m.value(QLatin1String("op")).toString() == QLatin1String("event");
+              }),
+              QStringLiteral("event op 不进 hostReceived"));
+
+        // (b) address 非活频道 → 丢弃；不带 address + 自定义名（非 steer. 前缀）→ 照发且
+        //     无 address 键、可选键全缺省；顺序屏障：后面跟一条有效事件，只有它到达
+        const int n1 = busEvents.size();
+        sendCtlHost(QVariantMap{
+            {QStringLiteral("op"), QStringLiteral("event")},
+            {QStringLiteral("address"), QStringLiteral("no-such-channel")},
+            {QStringLiteral("name"), QStringLiteral("steer.attention")},
+            {QStringLiteral("summary"), QStringLiteral("invalid address")},
+        });
+        sendCtlHost(QVariantMap{
+            {QStringLiteral("op"), QStringLiteral("event")},
+            {QStringLiteral("name"), QStringLiteral("my.custom")},
+        });
+        check(waitUntil([&] { return busEvents.size() == n1 + 1; })
+                  && busEvents.last().value(QStringLiteral("name")).toString() == QStringLiteral("my.custom")
+                  && busEvents.last().value(QStringLiteral("appId")).toString() == QStringLiteral("m")
+                  && !busEvents.last().contains(QStringLiteral("address"))
+                  && !busEvents.last().contains(QStringLiteral("summary"))
+                  && !busEvents.last().contains(QStringLiteral("data"))
+                  && !busEvents.last().contains(QStringLiteral("sheetId"))
+                  && busEvents.last().value(QStringLiteral("time")).toLongLong() > 0,
+              QStringLiteral("address 非活频道 → 丢弃；不带 address + 自定义名照发（无 address 键、可选键缺省）"));
+
+        // (c) 空串 address 视同缺省（信封无 address 键）
+        const int n2 = busEvents.size();
+        sendCtlHost(QVariantMap{
+            {QStringLiteral("op"), QStringLiteral("event")},
+            {QStringLiteral("address"), QString()},
+            {QStringLiteral("name"), QStringLiteral("my.empty-address")},
+        });
+        check(waitUntil([&] { return busEvents.size() == n2 + 1; })
+                  && busEvents.last().value(QStringLiteral("name")).toString() == QStringLiteral("my.empty-address")
+                  && !busEvents.last().contains(QStringLiteral("address")),
+              QStringLiteral("address 空串视同缺省 → 信封无 address 键"));
+
+        // (d) 缺 name / 空串 name / 非串 name → 丢弃（后跟有效事件做顺序屏障）
+        const int n3 = busEvents.size();
+        sendCtlHost(QVariantMap{{QStringLiteral("op"), QStringLiteral("event")},
+                                {QStringLiteral("address"), addr},
+                                {QStringLiteral("summary"), QStringLiteral("no name")}});
+        sendCtlHost(QVariantMap{{QStringLiteral("op"), QStringLiteral("event")},
+                                {QStringLiteral("name"), QString()}});
+        sendCtlHost(QVariantMap{{QStringLiteral("op"), QStringLiteral("event")},
+                                {QStringLiteral("name"), 42}});
+        sendCtlHost(QVariantMap{{QStringLiteral("op"), QStringLiteral("event")},
+                                {QStringLiteral("name"), QStringLiteral("my.after-bad-name")}});
+        check(waitUntil([&] { return busEvents.size() == n3 + 1; })
+                  && busEvents.last().value(QStringLiteral("name")).toString() == QStringLiteral("my.after-bad-name"),
+              QStringLiteral("缺 name / 空串 name / 非串 name → 丢弃（只有后续有效事件到达）"));
+
+        // (e) summary 非字符串 / data 非 map → 忽略该键（事件照发）
+        const int n4 = busEvents.size();
+        sendCtlHost(QVariantMap{{QStringLiteral("op"), QStringLiteral("event")},
+                                {QStringLiteral("name"), QStringLiteral("my.bad-fields")},
+                                {QStringLiteral("summary"), 5},
+                                {QStringLiteral("data"), QStringLiteral("not-a-map")}});
+        check(waitUntil([&] { return busEvents.size() == n4 + 1; })
+                  && busEvents.last().value(QStringLiteral("name")).toString() == QStringLiteral("my.bad-fields")
+                  && !busEvents.last().contains(QStringLiteral("summary"))
+                  && !busEvents.last().contains(QStringLiteral("data")),
+              QStringLiteral("summary 非字符串 / data 非 map → 忽略该键（事件照发）"));
+
+        // (f) 无总线（未注入）→ 告警丢弃；以 /host echo 作顺序屏障确认该行已被处理
+        plugin.setEventBus(nullptr);
+        const int n5 = busEvents.size();
+        sendCtlHost(QVariantMap{{QStringLiteral("op"), QStringLiteral("event")},
+                                {QStringLiteral("name"), QStringLiteral("steer.workCompleted")}});
+        sendCtlHost(QVariantMap{{QStringLiteral("op"), QStringLiteral("echo")},
+                                {QStringLiteral("marker"), QStringLiteral("no-bus")}});
+        check(waitUntil([&] {
+                  return std::any_of(rec->host.cbegin(), rec->host.cend(), [](const QVariantMap &m) {
+                      return m.value(QLatin1String("op")).toString() == QLatin1String("echo")
+                          && m.value(QLatin1String("marker")).toString() == QLatin1String("no-bus");
+                  });
+              }) && busEvents.size() == n5,
+              QStringLiteral("无总线（未注入）→ 丢弃告警（顺序屏障确认已被处理，总线无新事件）"));
+        plugin.setEventBus(&eventBus);
+        // (g) 恢复注入后再发 → 照常到达
+        sendCtlHost(QVariantMap{{QStringLiteral("op"), QStringLiteral("event")},
+                                {QStringLiteral("name"), QStringLiteral("my.after-restore")}});
+        check(waitUntil([&] { return busEvents.size() == n5 + 1; })
+                  && busEvents.last().value(QStringLiteral("name")).toString() == QStringLiteral("my.after-restore"),
+              QStringLiteral("恢复总线注入后事件照常到达"));
+
+        ch->close();
+        check(waitUntil([&] { return cr->closed == 1; }), QStringLiteral("相位 23 收尾：close"));
     }
 
     // 收尾：单实例主动停一次（析构兜底之外再验一次 exited(0) 路径）

@@ -6,9 +6,12 @@
  * - 其余框架 op 都走专用路由 `/host`，应用路由词汇零污染：
  *   - metrics（sidecar → 宿主）：SidecarRuntime 拦截后转 MetricsBus；
  *   - 频道 op（协议 v3）：宿主 → sidecar 的 channel.open / channel.close，
- *     sidecar → 宿主的同名应答与 channel.state 状态通知。
+ *     sidecar → 宿主的同名应答与 channel.state 状态通知；
+ *   - event（宿主事件/事实面）：sidecar → 宿主的边沿事实（events.ts）。
  *   新 op 走专用路由，不与应用 op 共用命名空间（评审 P2）。
  */
+
+import type { EventOp } from "./events";
 
 /** 框架控制专用路由：框架 op 的信封地址（v1 metrics；v3 起还有频道 op） */
 export const HOST_ROUTE = "/host";
@@ -87,5 +90,5 @@ export interface ChannelStateOp {
   data?: Record<string, unknown>;
 }
 
-/** sidecar → 宿主的 /host 通知：频道应答 + 状态 + metrics */
-export type HostNotice = ChannelOpenReply | ChannelCloseReply | ChannelStateOp | HostMetricsOp;
+/** sidecar → 宿主的 /host 通知：频道应答 + 状态 + metrics + 事件 */
+export type HostNotice = ChannelOpenReply | ChannelCloseReply | ChannelStateOp | HostMetricsOp | EventOp;

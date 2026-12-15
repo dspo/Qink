@@ -417,6 +417,49 @@ test("channelState：只带部分键；data 空对象视为不在场", async () 
   ]);
 });
 
+// ── emitEvent：上报宿主事件/事实（/host event）─────────────────────────
+
+test("emitEvent：省略 opts 只写 op 与 name（/host event）", async () => {
+  const { host, out } = makeHost();
+  await host.emitEvent("steer.attentionCleared");
+  expect(out.chunks).toEqual(['/host {"op":"event","name":"steer.attentionCleared"}\n']);
+});
+
+test("emitEvent：address / summary / data 在场才带，键序即线协议键序", async () => {
+  const { host, out } = makeHost();
+  await host.emitEvent("steer.workFailed", { address: "s1", summary: "provider exploded", data: { turn: 3 } });
+  await host.emitEvent("steer.attention", { address: "s1", summary: "1 个待答提问" });
+  await host.emitEvent("steer.attention", { address: "", data: {} });
+  expect(out.chunks).toEqual([
+    '/host {"op":"event","address":"s1","name":"steer.workFailed","summary":"provider exploded","data":{"turn":3}}\n',
+    '/host {"op":"event","address":"s1","name":"steer.attention","summary":"1 个待答提问"}\n',
+    '/host {"op":"event","name":"steer.attention"}\n',
+  ]);
+});
+
+test("emitEvent：与 channelState 同形串行 flush（背压未放行前不 resolve，前一行写完才写）", async () => {
+  const { host, out } = makeHost();
+  out.block();
+  let firstResolved = false;
+  let secondResolved = false;
+  const first = host.emitEvent("steer.attention", { address: "s1", summary: "等你确认" }).then(() => (firstResolved = true));
+  const second = host.emitEvent("steer.attentionCleared", { address: "s1" }).then(() => (secondResolved = true));
+  await tick();
+  // 第一行被背压挂住：emitEvent 的 Promise 未 resolve，第二行也还没写出
+  expect(firstResolved).toBe(false);
+  expect(secondResolved).toBe(false);
+  expect(out.chunks).toEqual(['/host {"op":"event","address":"s1","name":"steer.attention","summary":"等你确认"}\n']);
+  out.drain();
+  await first;
+  await second;
+  expect(firstResolved).toBe(true);
+  expect(secondResolved).toBe(true);
+  expect(out.chunks).toEqual([
+    '/host {"op":"event","address":"s1","name":"steer.attention","summary":"等你确认"}\n',
+    '/host {"op":"event","address":"s1","name":"steer.attentionCleared"}\n',
+  ]);
+});
+
 // ── controlRoute 入站参数化（评审 th_HGYX3K：对齐 C++ 语义，不写死 /process）──
 
 test("自定义 controlRoute：入站识别与 hello 出站信封都用它；缺省 /process 退为数据面", async () => {

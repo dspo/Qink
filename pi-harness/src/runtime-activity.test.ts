@@ -199,6 +199,67 @@ describe("runtime 的容器行活态（channel.state 的 data.live）", () => {
   });
 });
 
+describe("runtime 的落定事实（agent_settled → RuntimeFact / work* 事件来源）", () => {
+  test("aborted 落定不记事实（即使最后一轮以 error 收尾）", () => {
+    const clock = { value: 1_000 };
+    const session = new FakeActivitySession();
+    const runtime = makeRuntime(session, clock);
+
+    session.emit(assistantEnd("error", "boom"));
+    session.emit({ type: "agent_settled", aborted: true });
+    expect(runtime.drainFacts()).toEqual([]);
+  });
+
+  test("最后一轮失败 → failed，summary = lastErrorMessage（无则省略）", () => {
+    const clock = { value: 1_000 };
+    const session = new FakeActivitySession();
+    const runtime = makeRuntime(session, clock);
+
+    session.emit(assistantEnd("error", "provider exploded"));
+    session.emit({ type: "agent_settled", aborted: false });
+    expect(runtime.drainFacts()).toEqual([
+      { kind: "turnSettled", outcome: "failed", summary: "provider exploded" },
+    ]);
+
+    // 没有 errorMessage：summary 缺省
+    session.emit({ type: "agent_start" });
+    session.emit(assistantEnd("error"));
+    session.emit({ type: "agent_settled", aborted: false });
+    expect(runtime.drainFacts()).toEqual([{ kind: "turnSettled", outcome: "failed" }]);
+  });
+
+  test("正常落定 → completed（不带 summary）；drainFacts 取走并清空", () => {
+    const clock = { value: 1_000 };
+    const session = new FakeActivitySession();
+    const runtime = makeRuntime(session, clock);
+
+    session.emit({ type: "agent_settled", aborted: false });
+    expect(runtime.drainFacts()).toEqual([{ kind: "turnSettled", outcome: "completed" }]);
+    expect(runtime.drainFacts()).toEqual([]);
+  });
+
+  test("落定时仍在等用户（waiting）→ 不记；应答后的下一轮落定再报 completed", async () => {
+    const clock = { value: 1_000 };
+    const session = new FakeActivitySession();
+    const runtime = makeRuntime(session, clock);
+
+    void uiOf(runtime).select("等你确认", ["a", "b"]).catch(() => {});
+    await Promise.resolve();
+    expect(runtime.liveState()).toMatchObject({ pendingUICount: 1 });
+    session.emit({ type: "agent_settled", aborted: false });
+    expect(runtime.drainFacts()).toEqual([]);
+
+    // 用户应答（待答归零）后的下一轮落定：报 completed
+    const pending = runtime.pendingUIRequests()[0] as { id: string };
+    runtime.handleLetter(JSON.stringify({ type: "extension_ui_response", id: pending.id, value: "a" }));
+    await Promise.resolve();
+    expect(runtime.liveState()).toMatchObject({ pendingUICount: 0 });
+    session.emit({ type: "agent_settled", aborted: false });
+    expect(runtime.drainFacts()).toEqual([{ kind: "turnSettled", outcome: "completed" }]);
+    runtime.dispose();
+  });
+});
+
 describe("get_state 的事实字段", () => {
   test("带本会话的 cwd（Pi 的 RpcSessionState 没有，harness 自己加）；真实会话不带 readOnly", () => {
     const emitted: string[] = [];

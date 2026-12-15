@@ -2,11 +2,13 @@
 
 #include "SidecarChannel.h"
 #include "SidecarPlugin.h"
+#include "host/EventBus.h"
 #include "host/StateRoot.h"
 
 #include <QDebug>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QMetaType>
 #include <QPointer>
 #include <QSet>
 #include <QUuid>
@@ -374,7 +376,10 @@ void SidecarProcess::onFrameReceived(const QString &address, const QByteArray &p
 // opened/openFailed；channel.close 是 ack，找到活频道即收口（finishClose），找不到
 // 静默（forceHook 路径下 sheet 已销毁、ack 迟到是正常收尾，不告警），ok:false
 // 告警一行但仍收口；channel.state 是 sidecar 的状态报告，找到活频道转发
-// notifyState，找不到告警丢弃。其余原样 hostReceived（如 echo 应答）
+// notifyState，找不到告警丢弃；event 是 sidecar → 宿主事件（issues-1208 issue_7
+// §6.2）：过权限闸门、name 必填、address 必须是本进程活频道（结构性防冒名），
+// 交给 SidecarPlugin::eventBus() 发布，不进 hostReceived。其余原样 hostReceived
+//（如 echo 应答）
 void SidecarProcess::onHostLine(const QVariantMap &msg)
 {
     const QString op = msg.value(QLatin1String("op")).toString();
@@ -428,6 +433,59 @@ void SidecarProcess::onHostLine(const QVariantMap &msg)
         }
         qWarning().noquote() << "SidecarProcess: channel.state 无对应频道，丢弃，appId ="
                              << m_decl.appId << "address =" << address;
+        return;
+    }
+    if (op == QLatin1String("event")) {
+        // sidecar → 宿主事件（design §6.2）：身份 appId 取声明（sidecar 报不了假
+        // 身份）；address 若在场必须是非空字符串且属于本进程活频道（只能给自家频道
+        // 署名），空串视同缺省；summary 非字符串 / data 非 map 忽略该键。不进
+        // hostReceived。校验失败一律告警丢弃
+        if (!permitted(QStringLiteral("event"))) {
+            qWarning().noquote() << "SidecarProcess: event 被权限闸门拒绝，appId =" << m_decl.appId;
+            return;
+        }
+        const QVariant nameValue = msg.value(QLatin1String("name"));
+        if (nameValue.typeId() != QMetaType::QString || nameValue.toString().isEmpty()) {
+            qWarning().noquote() << "SidecarProcess: 丢弃 event：name 缺失、非字符串或空串，appId ="
+                                 << m_decl.appId;
+            return;
+        }
+        const QString name = nameValue.toString();
+        QString eventAddress;
+        if (msg.contains(QLatin1String("address"))) {
+            const QVariant addressValue = msg.value(QLatin1String("address"));
+            if (addressValue.typeId() != QMetaType::QString) {
+                qWarning().noquote() << "SidecarProcess: 丢弃 event：address 非字符串，appId ="
+                                     << m_decl.appId;
+                return;
+            }
+            eventAddress = addressValue.toString();
+            if (!eventAddress.isEmpty() && !hasChannel(eventAddress)) {
+                qWarning().noquote() << "SidecarProcess: 丢弃 event：address 非本进程活频道，appId ="
+                                     << m_decl.appId << "address =" << eventAddress;
+                return;
+            }
+        }
+        QVariantMap options;
+        if (!eventAddress.isEmpty())
+            options.insert(QStringLiteral("address"), eventAddress);
+        if (msg.contains(QLatin1String("summary"))) {
+            const QVariant summary = msg.value(QLatin1String("summary"));
+            if (summary.typeId() == QMetaType::QString)
+                options.insert(QStringLiteral("summary"), summary);
+        }
+        if (msg.contains(QLatin1String("data"))) {
+            const QVariant data = msg.value(QLatin1String("data"));
+            if (data.typeId() == QMetaType::QVariantMap && !data.toMap().isEmpty())
+                options.insert(QStringLiteral("data"), data);
+        }
+        steer::host::EventBus *bus = m_plugin ? m_plugin->eventBus() : nullptr;
+        if (!bus) {
+            qWarning().noquote() << "SidecarProcess: 丢弃 event：宿主 EventBus 不可得（未注入），appId ="
+                                 << m_decl.appId;
+            return;
+        }
+        bus->publish(m_decl.appId, name, options);
         return;
     }
     emit hostReceived(msg);

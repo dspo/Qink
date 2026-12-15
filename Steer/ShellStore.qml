@@ -222,10 +222,9 @@ QtObject {
     }
 
     // SheetHandle 状态上报（busy/unread/failed/lastActiveAt）的派生回调：
-    // 只重算容器行四列，不碰布局（状态不是持久化布局的一部分）；waiting
-    // 上升沿的宿主 toast 裁决也在同一条回调上（issues-1207 issue_7）
+    // 只重算容器行四列，不碰布局（状态不是持久化布局的一部分）。注意力 toast 的
+    // 事件驱动改走 AttentionRegistry（issues-1208 issue_7），不再在这条回调上
     function handleStatusChanged(sheetId) {
-        syncWaitingAttention(sheetId)
         updateStatusCounts()
     }
 
@@ -1103,7 +1102,7 @@ QtObject {
     property var hostToastActions: ({})
     property int hostToastSeq: 0
     // attention toast 同时最多 3 条（逐条堆叠；超出撤最旧，容器行/页签的 waiting
-    // 外显不受影响；被撤会话 waitingSeen 仍真，下一轮回落再上升才是新轮次）
+    // 外显不受影响；被撤会话的注意力登记未删，下一轮 cleared→attention 才是新轮次）
     readonly property int maxAttentionToasts: 3
 
     function hostToastIndex(key) {
@@ -1178,13 +1177,89 @@ QtObject {
             action()
     }
 
-    // ---- 阻塞待答注意力（issues-1207 issue_7，取代 issue_14 的页面 toast 道）----
-    // 事实单源是 SheetHandle.waiting（写侧 WebAppSheet 按频道 state 裁决）。
-    // 宿主在 waiting 上升沿触发一次：该 sheet 非「可见 + 活跃」时弹宿主 toast
-    //（聚焦页不弹）；逐会话去重（key=attention:<sheetId>）。waiting 回落/失败/
-    // 关闭撤下，下一次上升沿才是新的一轮。手动关闭只关本次展示，不抑制后续
-    // 新的等待轮次。
-    property var waitingSeen: ({})
+    // ---- 频道来源登记（issues-1208 issue_7，宿主事件/事实面）----
+    // sidecar 事件只带频道地址（address）：WebAppSheet 建频道时把 sheetId 派生的
+    // 地址登记进来，宿主据此解析回 sheetId。token = WebAppSheet 根对象身份（同
+    // sheetId 新旧实例交替销毁时不会误删新登记）。
+    property var channelSourceMap: ({})
+    function registerChannelSource(address, sheetId, token) {
+        const a = String(address)
+        const sid = String(sheetId)
+        if (a === "" || sid === "")
+            return
+        channelSourceMap = Object.assign({}, channelSourceMap, {
+            [a]: { sheetId: sid, token: token }
+        })
+    }
+    function unregisterChannelSource(address, token) {
+        const a = String(address)
+        const cur = channelSourceMap[a]
+        if (cur === undefined || cur.token !== token)
+            return
+        const next = Object.assign({}, channelSourceMap)
+        delete next[a]
+        channelSourceMap = next
+        // 频道关了：同时清掉该地址可能残存的 channel: 条目（与 §8 同步；入口已不再
+        // 为解析不到 sheet 的 address 建条目，这里是双保险）
+        AttentionRegistry.dropAddress(a)
+    }
+    // 事件来源 → sheetId：进程内子应用由宿主 facade 填 sheetId；sidecar 事件按
+    // 频道地址查登记表。查不到返回 ""
+    function sheetIdForEvent(ev) {
+        if (ev.sheetId !== undefined && String(ev.sheetId) !== "")
+            return String(ev.sheetId)
+        const addr = ev.address !== undefined ? String(ev.address) : ""
+        if (addr === "")
+            return ""
+        const e = channelSourceMap[addr]
+        return e !== undefined ? e.sheetId : ""
+    }
+
+    // ---- 阻塞待答注意力（issues-1207 issue_7；issues-1208 issue_7 迁到事件+登记）----
+    // 事实来源：steer.attention / steer.attentionCleared 事件（框架级可对账边沿，
+    // Pi 的 waiting 电平边沿）——宿主把来源解析为 sheetId 后写入 AttentionRegistry
+    // （宿主唯一的注意力投影）；toast 只是它的呈现策略之一：该 sheet 非「可见 +
+    // 活跃」时弹（聚焦页不弹），解除/失败/关闭撤下。不再读 handle.waiting 电平
+    // （电平仍供容器行/页签/终止询问）。手动关闭只关本次展示（登记未删、电平不变
+    // 时来源不会再发 attention），cleared 后再 attention 才是新的一轮。
+    // 解析不到 sheet 的 attention 不入登记（无呈现对象、也无法与 cleared 配对；
+    // 频道注销后的晚到事件因此不会残留条目）。
+    function onFrameworkEvent(ev) {
+        if (ev.name === "steer.attention") {
+            const sid = sheetIdForEvent(ev)
+            if (sid === "")
+                return
+            AttentionRegistry.raise(String(ev.appId), sid,
+                                    ev.address !== undefined ? String(ev.address) : "")
+        } else if (ev.name === "steer.attentionCleared") {
+            AttentionRegistry.clear(sheetIdForEvent(ev),
+                                    ev.address !== undefined ? String(ev.address) : "")
+        }
+    }
+
+    property Connections eventBusConn: Connections {
+        target: EventBus
+        function onPublished(ev) { ShellStore.onFrameworkEvent(ev) }
+    }
+
+    function onAttentionRaised(entry) {
+        const sid = String(entry.sheetId || "")
+        if (sid === "")
+            return
+        if (!sheetAttentionVisibleActive(sid))
+            showWaitingAttention(sid)
+    }
+    function onAttentionCleared(entry) {
+        const sid = String(entry.sheetId || "")
+        if (sid !== "")
+            dismissWaitingAttention(sid)
+    }
+
+    property Connections attentionConn: Connections {
+        target: AttentionRegistry
+        function onRaised(entry) { ShellStore.onAttentionRaised(entry) }
+        function onCleared(entry) { ShellStore.onAttentionCleared(entry) }
+    }
 
     // sheet 是否在活动画布上处于显示位置（活动容器 + 非空画布 + 缩放组 + 所在
     // tabs 组的活页签）：与 SheetHost 投影 place===0 同口径
@@ -1234,7 +1309,7 @@ QtObject {
 
     function showWaitingAttention(sheetId) {
         const h = sheetHandles[sheetId]
-        if (h === undefined || !h.waiting || h.failed)
+        if (h === undefined || h.failed)
             return
         const title = h.title !== "" ? h.title : sheetId
         const key = "attention:" + sheetId
@@ -1262,46 +1337,22 @@ QtObject {
             requestAskJump(hit)
     }
 
-    // 状态回调驱动（SheetHandle.waiting/failed 变化）：上升沿触发一次；回落/
-    // 失败清掉已见标记并撤下；可见活跃的 sheet 同轮不再重弹
-    function syncWaitingAttention(sheetId) {
-        const h = sheetHandles[sheetId]
-        if (h === undefined) {
-            clearWaitingSeen(sheetId)
-            dismissWaitingAttention(sheetId)
-            return
-        }
-        const active = h.waiting && !h.failed
-        const seen = waitingSeen[sheetId] === true
-        if (active && !seen) {
-            waitingSeen = Object.assign({}, waitingSeen, {[sheetId]: true})
-            if (!sheetAttentionVisibleActive(sheetId))
-                showWaitingAttention(sheetId)
-        } else if (!active) {
-            if (seen)
-                clearWaitingSeen(sheetId)
-            dismissWaitingAttention(sheetId)
-        }
-    }
-
-    function clearWaitingSeen(sheetId) {
-        if (waitingSeen[sheetId] === undefined)
-            return
-        const next = Object.assign({}, waitingSeen)
-        delete next[sheetId]
-        waitingSeen = next
-    }
-
-    // 兜底对账（updateStatusCounts 每次跑）：句柄已销毁 / waiting 回落 / failed
-    // 的注意力 toast 撤下，已见标记清掉
+    // 兜底对账（updateStatusCounts 每次跑）：注意力登记的来源没了就删——sheet 句柄
+    // 已销毁或 failed（WebAppSheet 可能没来得及收 cleared：后端崩、transport 失败、
+    // 页关）；无 sheet 可解析的 channel: 条目在地址登记已注销时删（频道关了，不会
+    // 再有 cleared）。
     function reconcileHostToasts() {
-        const ids = Object.keys(waitingSeen)
-        for (let i = 0; i < ids.length; i++) {
-            const sid = ids[i]
-            const h = sheetHandles[sid]
-            if (h === undefined || !h.waiting || h.failed) {
-                clearWaitingSeen(sid)
-                dismissWaitingAttention(sid)
+        const entries = AttentionRegistry.entriesList()
+        for (let i = 0; i < entries.length; i++) {
+            const e = entries[i]
+            if (e.sheetId !== "") {
+                const h = sheetHandles[e.sheetId]
+                if (h === undefined || h.failed) {
+                    AttentionRegistry.dropSheet(e.sheetId)
+                    dismissWaitingAttention(e.sheetId)
+                }
+            } else if (e.address !== "" && channelSourceMap[e.address] === undefined) {
+                AttentionRegistry.dropAddress(e.address)
             }
         }
     }
@@ -1449,8 +1500,8 @@ QtObject {
                     delete n[cur]
                     pendingNotices = n
                 }
-                // 注意力 toast / 已见标记随真关闭消亡
-                clearWaitingSeen(cur)
+                // 注意力登记 / toast 随真关闭消亡
+                AttentionRegistry.dropSheet(cur)
                 dismissWaitingAttention(cur)
                 continue
             }

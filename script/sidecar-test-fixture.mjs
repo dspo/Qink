@@ -8,7 +8,8 @@
 //     ping→pong、crash（自杀 SIGSEGV）、huge/halfhuge（超限分帧探针）、
 //     splitframe/bigsplit（一帧拆两次写：跨读重组 / 超长帧丢弃不失步探针）、
 //     stderrflood、hang（忽略 stdin 关闭 + 派生孙进程）、envreport、nospace、
-//     badcontrol、badhost、unknownroute；
+//     badcontrol、badhost、unknownroute、reporthost（把 payload 原样作为 /host
+//     行发回，测试侧探针：任意 /host 行）；
 //   - 宿主路由 /host：echo op 应答 {"op":"echo","ok":true}（原负载字段一并带回）；
 //     channel.open（qink-plugin-shell 的频道建立 op）应答
 //     {"op":"channel.open","ok":true,"address":…}，FIXTURE_CHANNEL_OPEN_FAIL=1 时
@@ -166,6 +167,10 @@ function handle(route, paper) {
       case "unknownroute":
         // 未知路由：数据面盲转发（address/payload 切分归通用层，兜底归应用）
         emit("/other", { marker: "unknown-route" });
+        return;
+      case "reporthost":
+        // 把 payload 原样作为 /host 行发回（测试侧探针：sidecar → 宿主任意 /host 行）
+        emit("/host", msg.payload ?? {});
         return;
       default:
         emit(route, { op: msg.op ?? "", ok: false, error: "fixture: unknown op" });

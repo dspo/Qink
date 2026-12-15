@@ -6,6 +6,22 @@
 
 namespace SteerSelfTest {
 
+namespace {
+
+// 引擎单例取法（selftest_capabilities.cpp 同款纪律：向引擎要同一实例，不 new 第二份）
+QObject *engineSingleton(QQuickItem *anchor, const char *name)
+{
+    QQmlEngine *engine = qmlEngine(anchor);
+    if (!engine)
+        return nullptr;
+    const int tid = qmlTypeId("Steer", 1, 0, name);
+    if (tid < 0)
+        return nullptr;
+    return engine->singletonInstance<QObject *>(tid);
+}
+
+} // namespace
+
 // V6 组夹具：拦截 QDesktopServices 的系统拉起（setUrlHandler 要求收 QUrl
 // 参数的槽，lambda 不可），白名单断言只看 openExternal 返回值与 handler 是否
 // 收到 URL，不弹外部应用。类内 Q_OBJECT 由 AUTOMOC 经文末 selftest_shell.moc 处理
@@ -1053,7 +1069,8 @@ void runShellGroups(QQuickWindow *window, QQuickItem *selfTest, QQuickItem *canv
     }
 
     // ---- HOSTTOAST. 宿主级 toast（issues-1207 issue_7）：阻塞待答注意力全覆盖，
-    // 不依赖活着的会话页。纯 QML/状态探针（直接写 handle 状态，不依赖后端事件）；
+    // 不依赖活着的会话页。注意力事实经 EventBus 的 steer.attention /
+    // steer.attentionCleared 事件发布（issues-1208 issue_7 起不再写 handle.waiting）；
     // 视觉层用 findItem 核对 HostToastLayer/HostToast 真渲染卡片。----
     {
         call(selfTest, "setupOneWeb");
@@ -1103,17 +1120,46 @@ void runShellGroups(QQuickWindow *window, QQuickItem *selfTest, QQuickItem *canv
             call(selfTest, "setSheetStatus", sheetId, QStringLiteral("{}"), 2);
             pump(20);
         };
+        // 注意力事件经 EventBus（进程内入口）：source = sheetId（sheetIdForEvent 直命）
+        QObject *bus = engineSingleton(selfTest, "EventBus");
+        check(bus != nullptr, "HOSTTOAST：EventBus 单例就位");
+        const auto publishAttention = [&](const QString &sheetId, bool on) {
+            QVariantMap opts;
+            opts.insert(QStringLiteral("sheetId"), sheetId);
+            QMetaObject::invokeMethod(bus, "publish",
+                                      Q_ARG(QString, QStringLiteral("selftest")),
+                                      Q_ARG(QString, on ? QStringLiteral("steer.attention")
+                                                        : QStringLiteral("steer.attentionCleared")),
+                                      Q_ARG(QVariantMap, opts));
+            pump(20);
+        };
+        const auto publishEvent = [&](const QString &name, const QString &sourceSheetId) {
+            QVariantMap opts;
+            if (!sourceSheetId.isEmpty())
+                opts.insert(QStringLiteral("sheetId"), sourceSheetId);
+            QMetaObject::invokeMethod(bus, "publish",
+                                      Q_ARG(QString, QStringLiteral("selftest")),
+                                      Q_ARG(QString, name), Q_ARG(QVariantMap, opts));
+            pump(20);
+        };
+        const auto attentionCount = [&]() {
+            return call(selfTest, "attentionCount").toInt();
+        };
+        const auto attentionHas = [&](const QString &sheetId) {
+            return call(selfTest, "attentionHas", sheetId, {}, 1).toBool();
+        };
 
-        // 聚焦页不弹：活跃可见的 B 进入 waiting 不弹宿主 toast
-        call(selfTest, "setSheetStatus", sidB, QStringLiteral("{\"waiting\":true}"), 2);
-        pump(30);
-        check(toasts().isEmpty(), "HOSTTOAST：聚焦页进入 waiting 不弹宿主 toast");
-        clearStatus(sidB);
+        // 聚焦页不弹：活跃可见的 B 获得注意不弹宿主 toast（登记在）
+        publishAttention(sidB, true);
+        check(toasts().isEmpty() && attentionHas(sidB),
+              "HOSTTOAST：聚焦页获得注意不弹宿主 toast（登记在）");
+        publishAttention(sidB, false);
+        check(!attentionHas(sidB), "HOSTTOAST：attentionCleared 清除登记");
 
-        // 隐藏的 A 进入 waiting → 宿主 toast（逐会话 key、warn 左条、驻留可关）
-        call(selfTest, "setSheetStatus", sidA,
-             QStringLiteral("{\"waiting\":true,\"busy\":true}"), 2);
-        pump(30);
+        // 隐藏的 A 获得注意（busy 电平同时置真：toast 不再看电平）→ 宿主 toast
+        call(selfTest, "setSheetStatus", sidA, QStringLiteral("{\"busy\":true}"), 2);
+        publishAttention(sidA, true);
+        pump(10);
         {
             const QJsonArray items = toasts();
             const QJsonObject t = items.size() == 1 ? items.at(0).toObject() : QJsonObject{};
@@ -1140,16 +1186,16 @@ void runShellGroups(QQuickWindow *window, QQuickItem *selfTest, QQuickItem *canv
         const QString sidC = call(selfTest, "openBrowserWithUrl",
                                   QStringLiteral("about:blank"), {}, 1).toString();
         check(!sidC.isEmpty(), "HOSTTOAST：打开第三个 web sheet 使 B 隐藏");
-        call(selfTest, "setSheetStatus", sidB, QStringLiteral("{\"waiting\":true}"), 2);
-        pump(30);
+        publishAttention(sidB, true);
+        pump(10);
         {
             const QJsonArray items = toasts();
             check(items.size() == 2, "HOSTTOAST：多会话等待逐条堆叠（不聚合）");
             const int cardCount = countNamed(window->contentItem(), QStringLiteral("hostToastCard"));
             check(cardCount == 2, "HOSTTOAST：视觉上逐条渲染两张卡片");
         }
-        // waiting 回落 → 对应 toast 撤下（reconcile 同步）
-        clearStatus(sidB);
+        // 解除 → 对应 toast 撤下（事件驱动，不再靠电平对账同步）
+        publishAttention(sidB, false);
         {
             const QJsonArray items = toasts();
             check(items.size() == 1
@@ -1163,26 +1209,44 @@ void runShellGroups(QQuickWindow *window, QQuickItem *selfTest, QQuickItem *canv
                   && call(selfTest, "pendingAskJump", sidA, {}, 1).toBool(),
               "HOSTTOAST：点击 toast 撤下并聚焦目标 sheet（ask 跳转入待投表）");
 
-        // 同一次等待手动关闭后不重弹（Busy 变化等其它状态回调不算新上升沿）；
-        // 回落再上升沿才是新的一轮
+        // 同一次注意手动关闭后不重弹（重复 attention 被登记去重；其它状态变化不弹）；
+        // cleared→attention 才是新的一轮
+        publishAttention(sidA, false);
         clearStatus(sidA);
         const QString sidD = call(selfTest, "openBrowserWithUrl",
                                   QStringLiteral("about:blank"), {}, 1).toString();
         check(!sidD.isEmpty(), "HOSTTOAST：打开第四个 web sheet 使 A 再次隐藏");
-        call(selfTest, "setSheetStatus", sidA, QStringLiteral("{\"waiting\":true}"), 2);
-        pump(20);
-        check(toasts().size() == 1, "HOSTTOAST：新等待轮次再次弹 toast");
+        publishAttention(sidA, true);
+        pump(10);
+        check(toasts().size() == 1, "HOSTTOAST：新注意轮次再次弹 toast");
         call(selfTest, "dismissHostToast", "attention:" + sidA, {}, 1);
         pump(20);
         check(toasts().isEmpty(), "HOSTTOAST：手动关闭撤下 toast");
-        call(selfTest, "setSheetStatus", sidA,
-             QStringLiteral("{\"waiting\":true,\"busy\":true}"), 2);
-        pump(20);
-        check(toasts().isEmpty(), "HOSTTOAST：同一轮等待手动关闭后不因其它状态回调重弹");
+        call(selfTest, "setSheetStatus", sidA, QStringLiteral("{\"busy\":true}"), 2);
+        pump(10);
+        publishAttention(sidA, true);
+        check(toasts().isEmpty(), "HOSTTOAST：同一轮注意手动关闭后重复 attention / 状态回调不重弹");
+        publishAttention(sidA, false);
+        publishAttention(sidA, true);
+        check(toasts().size() == 1, "HOSTTOAST：cleared 后再 attention 开启新轮次重弹");
+
+        // 非框架事件名不弹；无来源 attention 不进登记；failed 句柄由对账撤下
+        publishAttention(sidA, false);
         clearStatus(sidA);
-        call(selfTest, "setSheetStatus", sidA, QStringLiteral("{\"waiting\":true}"), 2);
+        publishEvent(QStringLiteral("custom.event"), sidA);
+        check(toasts().isEmpty(), "HOSTTOAST：非框架事件名不弹 toast");
+        publishEvent(QStringLiteral("steer.attention"), QString());
+        check(toasts().isEmpty() && attentionCount() == 0,
+              "HOSTTOAST：无来源 attention 不进登记、不弹 toast");
+        publishAttention(sidA, true);
+        check(toasts().size() == 1 && attentionCount() == 1,
+              "HOSTTOAST：attention 登记 1 条");
+        call(selfTest, "setSheetStatus", sidA, QStringLiteral("{\"failed\":true}"), 2);
         pump(20);
-        check(toasts().size() == 1, "HOSTTOAST：waiting 回落再上升沿开启新轮次重弹");
+        check(toasts().isEmpty() && attentionCount() == 0,
+              "HOSTTOAST：failed 句柄由 reconcile 撤 toast 并删登记");
+        clearStatus(sidA);
+        pump(10);
 
         // 通用调用面：调用方可覆盖行为参数，同 key 替换、动作回调、自动消失
         call(selfTest, "clearHostToasts");
@@ -1253,10 +1317,8 @@ void runShellGroups(QQuickWindow *window, QQuickItem *selfTest, QQuickItem *canv
                                   QStringLiteral("about:blank"), {}, 1).toString();
         check(!sidE.isEmpty(), "HOSTTOAST：打开第五个 web sheet 使 D 隐藏");
         const QStringList waitSids{sidA, sidB, sidC, sidD};
-        for (const QString &ws : waitSids) {
-            call(selfTest, "setSheetStatus", ws, QStringLiteral("{\"waiting\":true}"), 2);
-            pump(20);
-        }
+        for (const QString &ws : waitSids)
+            publishAttention(ws, true);
         {
             const QJsonArray items = toasts();
             check(items.size() == 3, "HOSTTOAST：attention 堆叠上限 3（超出不涨）");
@@ -1268,8 +1330,10 @@ void runShellGroups(QQuickWindow *window, QQuickItem *selfTest, QQuickItem *canv
             }
         }
         // 收尾注意力状态（含 E 在后续用例前归零）
-        for (const QString &ws : waitSids)
+        for (const QString &ws : waitSids) {
+            publishAttention(ws, false);
             clearStatus(ws);
+        }
         call(selfTest, "clearHostToasts");
 
         // delegate 持久：撤一条其余卡片不重建（int 模型寻址，不整体 regenerate）
@@ -1299,6 +1363,8 @@ void runShellGroups(QQuickWindow *window, QQuickItem *selfTest, QQuickItem *canv
         clearStatus(sidC);
         clearStatus(sidD);
         clearStatus(sidE);
+        for (const QString &ws : QStringList{sidA, sidB, sidC, sidD, sidE})
+            publishAttention(ws, false);
         pump(20);
     }
 

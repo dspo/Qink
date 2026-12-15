@@ -509,7 +509,7 @@ signals:
 ```
 
 - `attached` / `attach()`：页面每次加载成功、连上通道后调一次；视图卸载（隐藏即卸载）时 WebAppSheet 写回 false。宿主据此判断「这座桥后面有没有活页面」——宿主 → 页面的通知只投给已连接的页面，没投的留在 ShellStore 待投表里等补投；handle 的 `pageAttached` 跟着它（[sheet-handle-protocol.md](sheet-handle-protocol.md) §9）。
-- `notice(name, data)` / `noticed`：name 是框架级词汇（宿主定，现为 `steer.jumpToPending`），data 不透明原样投递。实现就是发信号——信号是页面订阅的面，方法让 QML 侧（sheet）与 C++ 侧同一个入口。ask 跳转因此宿主通用，ShellStore 不认 Pi；跨 sheet 注意力 toast 已由宿主窗口级层直接消费 `handle.waiting`（issues-1207 issue_7）。
+- `notice(name, data)` / `noticed`：name 是框架级词汇（宿主定，现为 `steer.jumpToPending`），data 不透明原样投递。实现就是发信号——信号是页面订阅的面，方法让 QML 侧（sheet）与 C++ 侧同一个入口。ask 跳转因此宿主通用，ShellStore 不认 Pi；跨 sheet 注意力 toast 的注意力事实已改由宿主事件/事实面的 `steer.attention` / `steer.attentionCleared` 事件驱动（issues-1208 issue_7，§5.8；`handle.waiting` 电平仍供容器行/页签/终止询问）。
 - `pageState`：**页面状态备忘**——页面被卸载（隐藏即卸载）或重载后还要接着用的东西（页面自己的不透明文本，宿主不解析）放这里。槽住在这座 per-sheet 的桥里：桥随 `WebAppSheet` 存活、卸载只拆 `WebEngineView`，所以跨页面重载仍在；sheet 关闭随桥销毁；只在内存，应用重启清空。页面重连时在 QWebChannel 初始化应答里读到现值（与 dark/title 同款属性同步）。pi-app 用它存 composer 未完成的输入（草稿/就绪附件/批注作用域/节草稿/派发草稿）与失败的消息行（`store/page-state.ts`）。
 - `dark` 不走 WebEngine 的 colorScheme 设置——本机 Qt WebEngine 6.140 的 QML WebEngineSettings 没有这个属性【实测】，带 NOTIFY 的属性经 QWebChannel 同步给页面。
 - `CodespaceBridge : public SheetBridge`（QML_ELEMENT）：root / uiState / request / response / watch / fsChanged 留子类，经 WebAppSheet 的 `extraBridges` 扩展槽以 `"codespace"` 注册。Pi 不再有专属桥：页面经 `@steer/plugin-shell` 直接消费频道（§7.4）。
@@ -607,12 +607,34 @@ signals:
 
   不防止跨频道读写（同一应用内部无此安全顾虑）；提供 `filter` 接收端过滤，它不改变投递规则——消息仍按地址送达，一个句柄只收自己的。
 - **线协议三层**（通道 / 分帧 / 信封，报文永远 opaque）：通道 = `SidecarRuntime`（§5.2：进程监管、握手、排队、收尾）；分帧 = `SidecarFraming`，由 sidecar 在 manifest `runtime.framing` 声明（`newline` 缺省，Pi 不受影响；`length-prefix` = 4 字节大端长度 + 帧体，握手帧同此分帧）；信封 = 帧体 `address + ' ' + payload`（按第一个空格切，无空格帧 address 为空 = 公共频道）。
-- **宿主路由 `/host`**（框架 op，遵守 §5.2「新 op 走专用路由」）：宿主 → sidecar 的 `{"op":"channel.open","address","params"}`、`{"op":"channel.close","address","params"}`（params 原样，归应用解释：Pi 的 `cwd` / `graceMs`）；sidecar 的应答可选：`{"op":"channel.open","address","ok":true|false,"error"?}` → 频道 `opened` / `openFailed`，close 的同名应答 → 频道 `closed`；sidecar → 宿主还有状态通知 `{"op":"channel.state","address","state","summary","lastActiveAt","data"}` → 频道的 `state` / `stateData` / `stateSummary` / `lastActiveAt` 属性（宿主只消费三个框架级字段推 sheet handle，`data` 原样给页面）。类型事实源 `framework/protocol/src/host.ts`；sidecar-sdk 原生编排 open/close 的应答（应用只给 `channels.open / close` 回调与 `channelState()`）。应用自己的控制 op 仍走 `controlRoute`（原样 `controlReceived`；Pi 的 `/process` 因此只剩 hello）。
+- **宿主路由 `/host`**（框架 op，遵守 §5.2「新 op 走专用路由」）：宿主 → sidecar 的 `{"op":"channel.open","address","params"}`、`{"op":"channel.close","address","params"}`（params 原样，归应用解释：Pi 的 `cwd` / `graceMs`）；sidecar 的应答可选：`{"op":"channel.open","address","ok":true|false,"error"?}` → 频道 `opened` / `openFailed`，close 的同名应答 → 频道 `closed`；sidecar → 宿主还有状态通知 `{"op":"channel.state","address","state","summary","lastActiveAt","data"}` → 频道的 `state` / `stateData` / `stateSummary` / `lastActiveAt` 属性（宿主只消费三个框架级字段推 sheet handle，`data` 原样给页面）；sidecar → 宿主还有事件通知 `{"op":"event","address?","name","summary?","data?"}` → 宿主 EventBus（§5.8；`appId` 由插件按声明补、`address` 须为本进程活频道）。类型事实源 `framework/protocol/src/host.ts`（事件类型在 `events.ts`）；sidecar-sdk 原生编排 open/close 的应答（应用只给 `channels.open / close` 回调与 `channelState()` / `emitEvent()`）。应用自己的控制 op 仍走 `controlRoute`（原样 `controlReceived`；Pi 的 `/process` 因此只剩 hello）。
 - **字节面为主、文本面为辅**【实测】Qt 6.12.1：QML 里 `QByteArray` ↔ JS `ArrayBuffer`（JS 字符串可作实参；`Uint8Array` 视图不行；QML 的 JS 引擎没有 TextDecoder）；QWebChannel 里 `QByteArray` 以 UTF-8 **字符串**过桥（二进制不安全）。因此句柄同时给字节面 `sendBytes` / `bytesReceived` 与文本面 `send` / `messageReceived`（= 字节面的 UTF-8 编解码），同一帧先发 bytes 再发 text。**不绑定序列化方式**：JSON、二进制还是别的由通信双方约定；持续的大量数据（如视频流转码）不走消息通道，写文件或另寻直连，通道只传通知（终端字节流由宿主自己消费，是例外）。
 - **声明来源**：manifest `runtime` 块（§4.2）——`distDir`（开发树产物目录，相对仓库根：开发态宿主按 `STEER_SOURCE_DIR/distDir/binary` 找产物，打包脚本按同一字段取件）、`singleton`（两种句柄模型，必填）、`framing`、`devOnly`（仅开发态：打包跳过；其 surface 进「开发」菜单，`STEER_DEV_MENU=1` 才显示）、`bundle{files,dirs}`（随包旁件）。按 **appId** 查找（一个子应用一个 sidecar）；声明之外的 id 无从启动。
 - **演示已移除**（2026-12-15）：calc 子应用（`subapps/calc.ts` + `demos/shell-calc/` + `Steer/CalcSheet.qml`）是 qink-plugin-shell 的验证演示（「原生前端 × sidecar」：多实例 spawn + 公共频道，一行算式换一行结果，`devOnly`，入口 `STEER_DEV_MENU=1` 的「开发」菜单）；Pi 原生接线（同日）后「网页前端 × sidecar」有了真实消费者，演示使命完成、整体移除——「网页前端 × sidecar」的发布面回归用例 `tests/bridge/tst_SidecarChannelWebChannel.qml`（FakeTransport 捕获初始化应答，钉住频道对象的属性/方法/信号名单）保留。
 - **Pi 已迁移**（2026-12-15）：pi-app 经 `@steer/plugin-shell` 直接消费频道（§7.4），pi-harness 经 sidecar-sdk 的 `channels` 回调接 open/close、经 `channelState()` 报告状态；宿主里没有 Pi 的 C++ 或 QML 文件。`SidecarRuntime` 的文本面（`sendLine` / `lineReceived` / `appControlLine`）保留给 headless 测试与不走插件的调用方，生产路径只剩插件一条。
-- **测试**：`shell_plugin_test`（headless，21 相位：单实例/多实例/未知 id/公共频道/频道 new-get-隔离-filter-close/应答失败/传播/length-prefix/闸门/声明解析/运行中销毁/establish 指定地址与复用 params/close 等 ack 带 params/等待期间进程退出/channel.state/findChannel/mintAddress/STEER_STATE_DIR 注入）+ `sheet_bridge_base_runner`（qmltestrunner，`tst_SheetBridge` 与 `tst_SidecarChannelWebChannel`）。
+- **测试**：`shell_plugin_test`（headless，23 相位：单实例/多实例/未知 id/公共频道/频道 new-get-隔离-filter-close/应答失败/传播/length-prefix/闸门/声明解析/运行中销毁/establish 指定地址与复用 params/close 等 ack 带 params/等待期间进程退出/channel.state/findChannel/mintAddress/STEER_STATE_DIR 注入/event 事件（活频道校验、appId 取声明、畸形丢弃））+ `sheet_bridge_base_runner`（qmltestrunner，`tst_SheetBridge` 与 `tst_SidecarChannelWebChannel`）。
+
+### 5.8 宿主事件/事实面（EventBus，issues-1208 issue_7，2026-12-16）
+
+**定位**：子应用向宿主广播「框架级事实」的单向口——宿主与进程内子应用可订阅；**不是跨子应用消息总线**（无 sidecar 订阅、无寻址投递、无重放/持久化）。补的是此前缺的一轴「边沿事实」（不绑定存活 sheet/页面）：
+
+- `channel.state`（§5.2）= 电平快照：SheetHandle busy/waiting/unread/failed → 容器行/页签/终止询问；
+- 事件总线 = 边沿：注意力消费者（toast、badge、系统通知）。宿主**不从** `channel.state` 派生事件，注意力消费者不再读 `handle.waiting`。
+
+**信封（`@steer/protocol` `events.ts`）**：`{ name, appId, sheetId?, address?, summary?, time, data? }`。`name` 是框架封闭词汇（`steer.` 为保留前缀，未登记 `steer.*` 被总线丢弃）或应用自定义事件（照发，宿主忽略）；`appId` = manifest id（宿主断言）；来源分域：`sheetId`（进程内）/ `address`（sidecar 频道地址），至多一个在场；`summary` 可选人话；`time` 宿主入口盖戳；`data` 不透明。**两类事实**：`steer.attention` / `steer.attentionCleared` 是可对账边沿（对应持久电平的进入/离开，成对）；`steer.workCompleted` / `steer.workFailed` 是一次性发生事实（无电平可重建，at-most-once；`workFailed.summary` = 失败人话）。
+
+**EventBus**（`src/backend/host/EventBus.{h,cpp}`，QML 单例）：`publish(appId, name, { sheetId?, address?, summary?, data? })` + 信号 `published(event)`。仅 GUI 线程；不排队、不持久化、不重放。
+
+**两个入口**：
+
+- 进程内：QML 子应用用 sheet 级 facade `SheetHandle.publishEvent(name, { summary?, data? })`（宿主按 kind 反查 manifest 填 `appId`、自动填 `sheetId`——子应用不自报身份）；C++/框架/测试直接 `EventBus.publish`。
+- sidecar：`/host` 的 `event` op（sidecar-sdk `emitEvent(name, opts?)`）：插件补 `appId`（manifest 声明）、校验 `address` 属于本进程活频道（`hasChannel`；省略为进程级事件）、过 `permit("event")` 闸门后交 EventBus；`event` op 不进 `hostReceived`。
+
+**宿主注意力投影 `AttentionRegistry`**（`Steer/AttentionRegistry.qml` 单例）：事实（EventBus）→ 宿主投影（AttentionRegistry）→ 呈现（toast / badge / 系统通知）。ShellStore 是唯一写入方（它持来源解析：`channelSourceMap` 频道地址→sheetId 与存活对账）；消费者只读 `AttentionRegistry` 的 entries/raised/cleared，不各自维护映射与对账。句柄销毁 / failed / 真关闭 → `dropSheet` 兜底（`updateStatusCounts` 的 reconcile）。
+
+**Pi 发射（pi-harness）**：attention 边沿来自 mux 折叠状态机（`waiting` 上升沿，含首份快照即 waiting——恢复的 parked ask；回落发 cleared）；`workCompleted` / `workFailed` 来自 runtime 领域事实（`agent_settled`：aborted 不发；`lastTurnFailed` → failed 带 `lastErrorMessage` 人话；落定时仍在等用户则不发完成）。同一观察窗顺序：先 `channel.state` 快照、后事件（`waiting→error` 时先 `attentionCleared` 后 `workFailed`）。只读镜像不发事件。
+
+**纪律**：事件是边沿事实不是第二份状态；消费端不得用事件重建容器行/终止询问；`attentionCleared` 不撤销 `work*`；`work*` 不隐含注意清除；框架词必须任意子应用成立，不为单个应用加词。
 
 ## 6. QML 框架面
 
@@ -714,6 +736,7 @@ export interface SidecarHost {
   onSessionLine(cb: (sessionId: string, letter: string) => void): void;
   write(route: string, letter: string): Promise<void>;   // 序列化 + 背压，本行写完 resolve
   writeLine(framedLine: string): void;                   // 已带信封的行（应用 emit 接缝，只串行写）
+  emitEvent(name: string, opts?: { address?: string; summary?: string; data?: Record<string, unknown> }): Promise<void>;   // /host event（§5.8）
   shutdown(code: number): Promise<void>;                 // 幂等：清理 → flush → exit
 }
 ```
@@ -1068,15 +1091,25 @@ SettingsWindow 按 AppRegistry.settingsSections() 列分区；字段变更 → S
 - **失败行的「重试」= 重发**：`retrySession` 见到失败行时按原文（文本 / 图片 / 批注尾块）重发并撤下失败行与错误；没有失败行时仍是「重取快照」的既有语义。重载还原后失败行与错误行与失败当时同形（会话态 interrupted）。
 - **写时机**：composer / 批注变即写（不等去抖——页面随时可能被卸载，去抖窗口里的字会丢）；视图侧（失败行 / 错误文案）随流式 token 动，去抖 200ms；带图片附件 / 失败行图片的大文档（>64 KiB）同样走 200ms 去抖（每键数 MB 过 IPC 太贵）；快照文本相同不重复写；清空后写空串（清掉的草稿不复活）。
 
+### 定（宿主事件/事实面 EventBus，2026-12-16，issues-1208 issue_7）
+
+- **概念称「宿主事件/事实面」，实现名 `EventBus`；不是跨子应用消息总线**（无 sidecar 订阅/寻址/重放/持久化）——不补齐成 broker（无消费者，供给面不先于消费验证）。
+- **电平/边沿分工**：`channel.state` 独占状态型 UI（SheetHandle → 容器行/页签/终止询问）；事件独占注意力消费者（toast、badge、系统通知）。宿主不从电平派生事件；事件是边沿事实不是第二份状态。
+- **信封来源分域**：`sheetId`（进程内，宿主 facade 自动填）/ `address`（sidecar，须为本进程活频道）；`appId` 由宿主断言（manifest）；`summary` 人话、`data` 不透明、`time` 入口盖戳。
+- **框架词汇四词封闭集**：`steer.attention` / `steer.attentionCleared`（可对账边沿）+ `steer.workCompleted` / `steer.workFailed`（一次性发生事实）；`steer.` 保留前缀强制；不为单个应用加框架词；权限口只在插件 `permit("event")`。
+- **Pi 发射两类来源**：attention 边沿来自 mux 折叠状态机（含首份快照 waiting）；`work*` 来自 runtime `agent_settled` 领域事实（aborted 不发、失败带 `lastErrorMessage`、落定时仍在等用户不发完成）。
+- **宿主唯一注意力投影 `AttentionRegistry`**：ShellStore 写入（来源解析 + 存活对账），toast 读它呈现，未来 badge / 系统通知只读它，不各维护一份。
+- **撤销「否框架层统一 pi/thinking 事件词汇」**：按 P1 判据（是否依赖具体子应用，而非实例数）该理由不成立；「否现在就抽 EngineLink 基类」按同一判据重看：issue_8 后宿主已无 Pi 文件，无第三实例且策略各异，结论维持。
+
 ### 否
 
 - 否「一个子应用一个 sheet」的捆版模型（pi 双 kind、mermaid 无 sheet 反例）。
 - 否三种 runtime 统一数据面接口（terminal 过 JSON 行协议是性能自杀，thinking 假装 sidecar 是无谓序列化）。
-- 否现在就抽 EngineLink 基类（仅两个实例且策略各异，第三个出现再提炼）。
+- 否现在就抽 EngineLink 基类（仅两个实例且策略各异，第三个出现再提炼）。（2026-12-16 按 P1 判据重看：issue_8 后宿主已无 Pi 文件，无第三实例且策略各异，结论维持）
 - 否运行时动态加载 / 第三方分发（qrc 打包模型不支持，License 合规未审）。
 - 否生成 QML 分派代码 / Loader.source + parent 绑定 / setSource 一次性注入（评审实测：门禁、required、夹具、探针、作用域五处代价，换 6 行三元链不值）。
 - 否 manifest co-locate 各实现目录（pi 横跨三目录无唯一归属）。
-- 否框架层统一 pi/thinking 事件词汇（同构是应用层契约）。
+- ~~否框架层统一 pi/thinking 事件词汇（同构是应用层契约）~~ **已撤销**（见 2026-12-16「宿主事件/事实面 EventBus」的定：按 P1 判据，框架级事件词汇归框架；宿主只认封闭通用词汇，不认应用词汇）。
 - 否配置页由子应用自画再嵌入。
 - 否 instanceId（sheetId/sessionId）作指标维度（无界基数；明细归清单面）。
 - 否宿主 Link 解析信纸计业务数（宪法；监视器方案「信封层可见」是事实错误）。

@@ -38,6 +38,10 @@ selftest:
 #  14) capabilities 声明==接线（STEER_SELFTEST_CAPABILITIES=1，offscreen）：
 #      逐 web-app surface 核对 manifest shell.* 声明与 body WebChannel 注册面
 #      一致——声明必登记 shell（ShellBridge），未声明必不含（§8.2）。
+#  15) 宿主事件/事实面（STEER_SELFTEST_EVENTS=1，offscreen）：EventBus 进程内
+#      publish 往返（信封字段/time/来源分域/保留前缀校验）、SheetHandle.publishEvent
+#      facade 自动填 appId，事件驱动的 AttentionRegistry 与宿主 toast 集成
+#      （issues-1208 issue_7）。
 # T 组（STEER_SELFTEST_QUIT_OPEN=1）开着会话页走正常退出，判据除 PASS/FAIL 外
 # 还包括进程退出码：引擎销毁阶段若崩溃，进程以信号退出（如 139），
 # PASS 行全绿也判失败。后两种组合需要先有 pi-harness/dist/zu。
@@ -78,6 +82,7 @@ selftest-all:
 	QT_QPA_PLATFORM=offscreen STEER_SELFTEST=1 STEER_SELFTEST_THINKING_APPROVAL=1 ./$(APP_BIN)
 	QT_QPA_PLATFORM=offscreen STEER_SELFTEST=1 STEER_SELFTEST_SETTINGS=1 ./$(APP_BIN)
 	QT_QPA_PLATFORM=offscreen STEER_SELFTEST=1 STEER_SELFTEST_CAPABILITIES=1 ./$(APP_BIN)
+	QT_QPA_PLATFORM=offscreen STEER_SELFTEST=1 STEER_SELFTEST_EVENTS=1 ./$(APP_BIN)
 	STEER_SELFTEST=1 STEER_SELFTEST_REAL_HARNESS=1 ./$(APP_BIN)
 	STEER_SELFTEST=1 STEER_SELFTEST_REAL_HARNESS=1 STEER_SELFTEST_QUIT_OPEN=1 ./$(APP_BIN)
 
