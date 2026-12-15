@@ -7,8 +7,10 @@
  * `excludeTools`（两级规则），所以子代理不能再次派发。
  *
  * 每个主会话的运行为 FIFO 队列、四个并发槽；每个运行可用 agent 定义里的
- * `max_turns` 限轮。结果恰好交付一次：落定的运行进入主会话的下一个可交付
- * 点，除非模型已经通过 `list_agents` 或 `dispatch(wait:true)` 读过它。
+ * `max_turns` 限轮，且有一道 run 级 wall-clock 看门狗（`timeout_minutes`，
+ * 缺省 60 分钟）：到点中止会话、以 `failed (timeout)` 落定并照常投递唤醒，
+ * 跑飞/挂死的运行不沉默。结果恰好交付一次：落定的运行进入主会话的下一个
+ * 可交付点，除非模型已经通过 `list_agents` 或 `dispatch(wait:true)` 读过它。
  *
  * **执行世代（Q45）**：`runId` 在 `resume` 时沿用（同一个子代理会话文件的重
  * 开），所以它不能回答「哪一代执行」。每次执行另铸一个 `execution`，绑在
@@ -43,6 +45,7 @@ import { abortClassificationExtension } from "./extensions/abort-classification"
 import { quoteProjectionExtension } from "./extensions/quote-projection";
 import { todosExtensionEntry } from "./extensions/todos";
 import { composeExtensions } from "./registry";
+import { DEFAULT_TIMEOUT_MINUTES } from "./prompt-section";
 import { readZuSettings, zuStateDir } from "./settings";
 import { applyTodoOp, readPlan, todosRoot, type Todo, type TodoFile } from "./todos/core";
 import { formatPlanNotes, noteFor, planEditFacts } from "./todos/steer";
@@ -157,6 +160,8 @@ export interface AgentDefinition {
   thinking?: string;
   /** `max_turns`：工具调用超过这么多轮就收尾/中止。 */
   maxTurns?: number;
+  /** `timeout_minutes`：run 级 wall-clock 上限（分钟）；缺省 DEFAULT_TIMEOUT_MINUTES。 */
+  timeoutMinutes?: number;
   source: "builtin" | "personal" | "project";
   /**
    * 定义文件全路径（issue_24 loadout 树的来源分组用）；builtin 无文件，缺省。
@@ -215,6 +220,12 @@ interface LiveRun {
    */
   readonly execution: string;
   abortReason?: "user" | "archive" | "dispose";
+  /** run 级 wall-clock 看门狗（execute 起跑时上膛，落定/清理时撤）。 */
+  watchdog?: ReturnType<typeof setTimeout>;
+  /** 上膛时实际用的分钟数：报时与定时器用同一个值，不各自重算。 */
+  watchdogMinutes?: number;
+  /** max_turns 到顶触发的 abort：落定 verdict 记 "turn cap exceeded" 与用户中止区分。 */
+  turnCapped?: boolean;
   done: Promise<void>;
   release: () => void;
 }
@@ -239,13 +250,21 @@ export const MAX_DELIVERY_BATCH = 6;
 export const MAX_DELIVERY_OUTPUT = 50_000;
 /** 到轮数上限时给子代理的唯一一条 steer。 */
 export const WRAP_UP = "Stop calling tools now and reply with your final result.";
+/** setTimeout 能接受的最大延时（2^31-1 ms）；超出的 timeout_minutes 夹到顶。 */
+const MAX_TIMER_MS = 2_147_483_647;
 
+// builtin 的默认预算：worker 100 轮、只读三件套（scout/planner/reviewer）
+// 40 轮，与 60min wall-clock 看门狗（DEFAULT_TIMEOUT_MINUTES）配套——任务
+// 预期在 10–60 分钟内完成，几十轮内收尾。到顶先 steer 一次收尾，再 abort，
+// 落定 verdict 记 "turn cap exceeded"，与用户手动中止（verdict aborted）区分；
+// 个人/项目定义可用 frontmatter max_turns / timeout_minutes 覆写。
 const BUILTIN_AGENTS: AgentDefinition[] = [
   {
     name: "worker",
     description: "General-purpose subagent with the full coding tool set and an isolated context.",
     systemPrompt:
       "You are a worker subagent with full capabilities. Work autonomously on the delegated task, using the tools you need. Finish with a short report: what changed, which files, and anything the captain must know.",
+    maxTurns: 100,
     source: "builtin",
   },
   {
@@ -254,6 +273,7 @@ const BUILTIN_AGENTS: AgentDefinition[] = [
     systemPrompt:
       "You are a scout subagent. Read only: search, inspect and summarize. Do not modify files. Return the paths, symbols and facts the captain needs, compressed.",
     tools: ["read", "grep", "find", "ls"],
+    maxTurns: 40,
     source: "builtin",
   },
   {
@@ -262,6 +282,7 @@ const BUILTIN_AGENTS: AgentDefinition[] = [
     systemPrompt:
       "You are a planner subagent. Inspect the code read-only and return a concrete, ordered plan with file paths, risks and verification steps. Do not edit.",
     tools: ["read", "grep", "find", "ls"],
+    maxTurns: 40,
     source: "builtin",
   },
   {
@@ -270,6 +291,7 @@ const BUILTIN_AGENTS: AgentDefinition[] = [
     systemPrompt:
       "You are a reviewer subagent. Inspect the given change read-only and report correctness, edge cases and missing tests. End with a one-line verdict: pass or concerns.",
     tools: ["read", "grep", "find", "ls"],
+    maxTurns: 40,
     source: "builtin",
   },
 ];
@@ -298,6 +320,11 @@ function readAgents(dir: string, source: AgentDefinition["source"]): AgentDefini
         typeof rawMaxTurns === "number" && Number.isInteger(rawMaxTurns) && rawMaxTurns > 0
           ? rawMaxTurns
           : undefined;
+      const rawTimeout = frontmatter.timeout_minutes;
+      const timeoutMinutes =
+        typeof rawTimeout === "number" && Number.isFinite(rawTimeout) && rawTimeout > 0
+          ? rawTimeout
+          : undefined;
       agents.push({
         name: defined,
         description: String(frontmatter.description ?? ""),
@@ -306,6 +333,7 @@ function readAgents(dir: string, source: AgentDefinition["source"]): AgentDefini
         model: typeof frontmatter.model === "string" ? frontmatter.model : undefined,
         thinking: typeof frontmatter.thinking === "string" ? frontmatter.thinking : undefined,
         ...(maxTurns === undefined ? {} : { maxTurns }),
+        ...(timeoutMinutes === undefined ? {} : { timeoutMinutes }),
         source,
         path: join(dir, name),
       });
@@ -438,9 +466,18 @@ export function formatCompletionBatch(batch: SubagentRun[]): string {
       raw.length > MAX_DELIVERY_OUTPUT
         ? `${raw.slice(0, MAX_DELIVERY_OUTPUT)}\n[output truncated at ${MAX_DELIVERY_OUTPUT} characters]`
         : raw;
-    return `## ${run.runId} · ${run.agent} · ${run.status}\nTask: ${run.task}\nOutput:\n${output || "(no output)"}`;
+    const verdict = run.verdict && run.verdict !== run.status && run.verdict !== "completed" ? ` (${run.verdict})` : "";
+    return `## ${run.runId} · ${run.agent} · ${run.status}${verdict}\nTask: ${run.task}\nOutput:\n${output || "(no output)"}`;
   });
   return `Subagent results:\n\n${sections.join("\n\n")}`;
+}
+
+/** `dispatch(wait:true)` 的应答文本：非正常落定时先上一行 status (verdict) 状态头。 */
+function waitResultText(run: SubagentRun | undefined): string {
+  if (!run) return "(no output)";
+  const verdict = run.verdict && run.verdict !== run.status && run.verdict !== "completed" ? ` (${run.verdict})` : "";
+  const header = run.status === "settled" ? "" : `${run.status}${verdict}\n`;
+  return `${header}${run.output || "(no output)"}`;
 }
 
 /** 真实 runner 的 SDK 接缝；生产不注入。 */
@@ -1064,7 +1101,17 @@ export class SubagentManager {
     if (!captain) throw new Error("captain session is not open");
     if (this.live.has(runId)) throw new Error("run is still live");
     const previous = this.host.settledRuns().find((run) => run.runId === runId);
-    if (!previous?.sessionPath) throw new Error("settled run has no session file");
+    // 落定记录的 sessionPath 可能缺失（旧版本索引或被中断的终态）：与只读
+    // 镜像同源，退回按 runId 后缀在盘上找回转录（settle 已兜一次，这里给
+    // 旧索引再兜一层）。
+    const sessionPath =
+      previous?.sessionPath ??
+      (previous
+        ? deriveSubagentSessionFile(previous.captainId, previous.runId, {
+            stateDir: this.host.stateDir ?? zuStateDir(this.host.agentDir),
+          })
+        : undefined);
+    if (!previous || !sessionPath) throw new Error("settled run has no session file");
     const agents = this.agentsFor(captain);
     const definition = this.definitionFor(agents, previous.agent);
     if (!definition) throw this.unknownAgent(previous.agent, agents);
@@ -1072,6 +1119,7 @@ export class SubagentManager {
       // 落定副本先剥投影再续：索引混进的旧字段不得随 resume 重进新记录
       //（与 list()/run() 同一威胁模型，评审修复）。
       ...stripProjectionFields(previous),
+      sessionPath,
       task,
       status: "queued",
       startedAt: Date.now(),
@@ -1151,6 +1199,8 @@ export class SubagentManager {
 
   private async execute(entry: LiveRun): Promise<void> {
     const { run, captain, task, resume } = entry;
+    // 看门狗从真正起跑算起（排队不算），保证每个已开始的运行都有回音。
+    this.armWatchdog(entry);
     // spawn 期解析（issue_21 + 本次派发覆写）：优先级 本次覆写 > 本对话
     // override > 定义 frontmatter，captain 默认仍由 runner 兜底（definition.
     // model/thinking 缺省时的回落链不动；模型解析逻辑本身不变，只变优先级）。
@@ -1176,12 +1226,13 @@ export class SubagentManager {
       run.sessionPath = result.sessionPath || run.sessionPath;
       const status: SubagentStatus =
         run.status === "interrupted" ? "interrupted" : entry.aborted || result.aborted ? "aborted" : "settled";
-      this.settle(
-        entry,
-        status,
-        result.output,
-        status === "settled" ? (result.output.match(/verdict:\s*(.+)/i)?.[1] ?? "completed") : status,
-      );
+      const verdict =
+        status === "settled"
+          ? (result.output.match(/verdict:\s*(.+)/i)?.[1] ?? "completed")
+          : entry.turnCapped && !entry.abortReason
+            ? "turn cap exceeded"
+            : status;
+      this.settle(entry, status, result.output, verdict);
     } catch (error) {
       // 失败路径同样走闸门：过期一代撞上的错不能盖在新执行身上。
       if (this.dropStale(entry, "runner failure")) return;
@@ -1203,6 +1254,7 @@ export class SubagentManager {
       // 已经不再调用工具：这一轮就是收尾，让它正常落定。
       if (info?.continuing === false) return "continue";
       entry.aborted = true;
+      entry.turnCapped = true;
       return "abort";
     }
     if (state.turns >= cap && info?.continuing && !state.wrapped) {
@@ -1217,8 +1269,13 @@ export class SubagentManager {
    * 的级联与 runner 的正常落定走同一道门，不会绕过。
    */
   private settle(entry: LiveRun, status: SubagentStatus, output: string, verdict: string = status): void {
+    this.disarmWatchdog(entry);
     if (this.dropStale(entry, "settle")) return;
     const run = entry.run;
+    // 转录路径的统一兜底：看门狗/archive/dispose 的终态没走 runner 正常返回，
+    // 但会话文件按 runId 后缀就在盘上——resume() 与只读镜像都读这条路径。
+    const transcript = this.transcriptPath(entry);
+    if (transcript) run.sessionPath = transcript;
     this.live.delete(run.runId);
     this.turns.delete(run.runId);
     run.status = status;
@@ -1259,6 +1316,53 @@ export class SubagentManager {
     const entry = this.live.get(runId);
     if (entry) await entry.done;
     return this.run(runId);
+  }
+
+  /** 给一个刚开始执行的运行上膛 run 级 wall-clock 看门狗。 */
+  private armWatchdog(entry: LiveRun): void {
+    const minutes = entry.definition.timeoutMinutes ?? DEFAULT_TIMEOUT_MINUTES;
+    const timer = setTimeout(() => this.onWatchdog(entry), Math.min(minutes * 60_000, MAX_TIMER_MS));
+    // 不扣住事件循环：挂着的运行不该让进程/测试退出时等 60 分钟。
+    timer.unref?.();
+    entry.watchdog = timer;
+    entry.watchdogMinutes = minutes;
+  }
+
+  private disarmWatchdog(entry: LiveRun): void {
+    if (!entry.watchdog) return;
+    clearTimeout(entry.watchdog);
+    entry.watchdog = undefined;
+  }
+
+  /** 这次执行的转录路径：记录 > 活会话 > 按 runId 后缀从盘上找回。 */
+  private transcriptPath(entry: LiveRun): string | undefined {
+    const run = entry.run;
+    if (run.sessionPath) return run.sessionPath;
+    if (entry.session?.sessionFile) return entry.session.sessionFile;
+    const stateDir = this.host.stateDir ?? zuStateDir(this.host.agentDir);
+    return deriveSubagentSessionFile(run.captainId, run.runId, { stateDir });
+  }
+
+  /**
+   * 看门狗到点：跑飞/挂死的运行不能沉默。在世代闸门内以 `failed (timeout)`
+   * 落定（不动 abortReason，照常进 pending 投递唤醒），再叫停还在跑的子会话；
+   * runner 的迟到终态由世代闸门丢掉。回音带上转录指针，便于继续/续跑。
+   */
+  private onWatchdog(entry: LiveRun): void {
+    entry.watchdog = undefined;
+    if (this.dropStale(entry, "watchdog")) return;
+    const minutes = entry.watchdogMinutes ?? DEFAULT_TIMEOUT_MINUTES;
+    entry.aborted = true;
+    void Promise.resolve()
+      .then(() => entry.session?.abort())
+      .catch((error) => {
+        this.host.log(
+          `subagent abort after timeout failed: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      });
+    const transcript = this.transcriptPath(entry);
+    const pointer = transcript ? `\nTranscript: ${transcript}` : "";
+    this.settle(entry, "failed", `timed out after ${minutes} min and was aborted${pointer}`, "timeout");
   }
 
   async inject(runId: string, message: string, execution?: string): Promise<void> {
@@ -1425,6 +1529,7 @@ export class SubagentManager {
   dispose(): void {
     this.disposed = true;
     for (const entry of this.live.values()) {
+      this.disarmWatchdog(entry);
       entry.abortReason = "dispose";
       entry.run.status = "interrupted";
       entry.aborted = true;
@@ -1502,6 +1607,10 @@ export function dispatchExtension(
       description:
         "Dispatch a subagent run in an isolated context. Without a runId, spawn `agent` with `task`. Builtin agents: worker, scout, planner, reviewer. Projects can add names in .pi/agents or .agents/agents; personal definitions live in the agent directory's agents/ folder. With a settled runId and a task, resume it. action=inject sends a message to a live run; action=abort stops it. Every execution carries its own `execution` id (list_agents prints it; a resume mints a new one under the same runId): pass it to abort/inject so a stale command cannot stop or message a newer run — a mismatch is refused. Returns the run id immediately unless wait=true. At most four runs execute per captain; the rest queue. Read a result with wait=true or list_agents — both claim it so it is delivered only once.",
       promptSnippet: "dispatch a subagent run (worker, scout, planner, reviewer) / resume / inject / abort",
+      promptGuidelines: [
+        "dispatch returns the run id immediately unless wait=true; wait=true blocks until that run settles and returns its output with a status/verdict header when the run did not settle normally.",
+        "dispatch action=resume reopens a settled run by runId; the transcript path in a timeout reply names the file you can inspect or resume.",
+      ],
       parameters: Type.Object({
         action: Type.Optional(
           Type.Union([
@@ -1548,7 +1657,7 @@ export function dispatchExtension(
             if (params.wait === true) {
               const settled = await manager.wait(run.runId);
               manager.claim([run.runId]);
-              return textResult(settled?.output ?? "(no output)", { run: settled });
+              return textResult(waitResultText(settled), { run: settled });
             }
             return textResult(`resumed ${run.runId} (${run.agent})`, { run });
           }
@@ -1559,7 +1668,7 @@ export function dispatchExtension(
           if (params.wait === true) {
             const settled = await manager.wait(run.runId);
             manager.claim([run.runId]);
-            return textResult(settled?.output ?? "(no output)", { run: settled });
+            return textResult(waitResultText(settled), { run: settled });
           }
           return textResult(`dispatched ${run.agent} as ${run.runId}`, { run });
         } catch (error) {
@@ -1573,6 +1682,9 @@ export function dispatchExtension(
       label: "List subagents",
       description:
         "List the captain's subagent runs: live and settled, with status, output, and each run's `execution` generation (abort/inject take it as `execution`; a stale one is refused). Live runs that can still be stopped are marked [stoppable]. Reading a settled run claims its result.",
+      promptGuidelines: [
+        "list_agents lists the captain's runs (live and settled) and claims settled results; use it between steps — runs stopped by the user are visible here even though they are not pushed to you.",
+      ],
       parameters: Type.Object({}),
       async execute() {
         const runs = manager.list({ captainId });

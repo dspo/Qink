@@ -23,6 +23,7 @@ import {
   BackgroundTaskManager,
   DEFAULT_DRAIN_GRACE_MS,
   DEFAULT_KILL_GRACE_MS,
+  MAX_WAIT_SECONDS,
   backgroundTasksExtension,
   completionTextOf,
   type BackgroundTaskNoteSink,
@@ -169,6 +170,26 @@ function fakeProcessOps(platform: NodeJS.Platform) {
     taskkills: () => spawns.filter((call) => call.command.endsWith("taskkill.exe")),
   };
 }
+
+describe("工具契约：后台任务的等待语义与实现一致", () => {
+  test("完成通知不唤醒空闲会话；有界等待的指引住在 task_output 指南里", () => {
+    const root = workspace();
+    const manager = makeManager(root);
+    const { tools } = bindTools(manager, root);
+    // 事实：完成通知是 triggerTurn:false——不能对模型承诺「结束回合等通知到达」。
+    const description = tools.get("background_bash")!.description ?? "";
+    expect(description).toContain("does not wake an idle session");
+    expect(description).toContain("task_output");
+    const guidelines = tools.get("task_output")!.promptGuidelines ?? [];
+    for (const line of guidelines) expect(line).toContain("task_output");
+    const joined = guidelines.join(" ");
+    expect(joined).toContain("do not wake an idle session");
+    expect(joined).toContain("bounded wait");
+    // 60 秒写死在文案里会与 MAX_WAIT_SECONDS 漂移：文案数字与常量绑定。
+    expect(joined).toContain(`up to ${MAX_WAIT_SECONDS} seconds`);
+    expect(tools.get("task_output")!.description ?? "").toContain(`max ${MAX_WAIT_SECONDS}`);
+  });
+});
 
 describe("BackgroundTaskManager.start", () => {
   test("立即返回、taskId 每会话递增、输出文件落盘且 stdout/stderr 都进", async () => {

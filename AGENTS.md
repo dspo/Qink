@@ -47,7 +47,7 @@
 - 交付 PR 如涉及 UI UX 体验变更，应当告知用户如何目视验收（给出运行应用的命令行和目视验收要点）。给用户相关路径时用绝对路径。
 - User 描述 GUI / UI / UX / Qt 时用语可能不准确，Agent 应尽力理解其意图，并在本轮结束时向 User 提出术语纠正，避免错误概念累积。
 - 跑测试等操作时，非必要不弹窗 `QT_QPA_PLATFORM=offscreen` 以避免骚扰 User。但不排除非要弹窗的情况。
-- 后台任务（Bash、Subagents 等）必须定时探测其状态或限制最大期限，避免后台卡死、失控而不知。
+- 后台任务（Bash、Subagents 等）必须有界等待或定期探测其状态，避免后台卡死、失控而不知。等待是 harness 原语，不是 shell 命令：前台工具调用只用于「必须先完成才能继续的工作」，禁止跑任何只为耗时或盯外部事件的命令（sleep、watch、轮询……枚举不尽，判据是意图而非命令名），busy 的回合收不到完成消息、结果只会积压。等 subagent：`dispatch(wait:true)`，或派发后结束回合等 harness 唤醒——自行结束的运行（settled / failed / timeout / `turn cap exceeded`）会投递并唤醒你，用户从 UI 停掉的运行只入册、不唤醒（下一回合 `list_agents` 查看）；超时回音带 Transcript 指针，可据此 inspect/resume；缺省看门狗 60min（agent 定义 frontmatter 的 `timeout_minutes` 可覆写）；等的是子代理的回复而不是它的 worktree/提交——run 活着时 workspace 是半成品态，先读回复，落定后再检查。后台 bash 的完成通知是 `triggerTurn:false`，不唤醒空闲会话：要结果用 `task_output` 有界 wait（≤60s）或下一回合巡检；回合间用 `list_agents` 巡检。
 
 ## 集成约定
 

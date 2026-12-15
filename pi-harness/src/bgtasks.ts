@@ -1036,7 +1036,7 @@ export function backgroundTasksExtension(
       name: "background_bash",
       label: "Run in background",
       description:
-        "Start a shell command in the background in the session directory and return immediately with a task id (bg-1, bg-2, …). Its output is appended to a per-task file while it runs; read new output with task_output and stop it with task_stop. Use this for long-running commands whose completion you do not need before continuing: dev servers, watchers, long builds, batch jobs. A completion notice tells you when it exits. At most eight background tasks run per session. The command runs in its own process tree, so task_stop stops the whole tree, children included. Run the long-running command directly, without `&`, `nohup` or `disown`: the task is already in the background, and a task ends when its shell exits.",
+        "Start a shell command in the background in the session directory and return immediately with a task id (bg-1, bg-2, …). Its output is appended to a per-task file while it runs; read new output with task_output and stop it with task_stop. Use this for long-running commands whose completion you do not need before continuing: dev servers, watchers, long builds, batch jobs. A completion notice tells you when it exits, but it does not wake an idle session: read the task with task_output (bounded wait) when you need the result soon. At most eight background tasks run per session. The command runs in its own process tree, so task_stop stops the whole tree, children included. Run the long-running command directly, without `&`, `nohup` or `disown`: the task is already in the background, and a task ends when its shell exits.",
       promptSnippet: "run a shell command in the background and continue without waiting",
       promptGuidelines: [
         "Use background_bash for long-running commands (dev servers, watchers, long builds) whose output you do not need right away; the session stays free while the command runs.",
@@ -1089,16 +1089,17 @@ export function backgroundTasksExtension(
       name: "task_output",
       label: "Read background task output",
       description:
-        "Read the new output of a background task (background_bash) since your last read — a per-task cursor is kept for you, so repeated reads continue where the last one stopped. wait: seconds to block for new output or task exit before returning (max 60, default 0 = return immediately). maxBytes: cap for one read (default 16 KiB, max 64 KiB); anything beyond is left for the next read. Returns the task status; once the task has ended you also get its exit code. Unknown taskId is an error.",
+        `Read the new output of a background task (background_bash) since your last read — a per-task cursor is kept for you, so repeated reads continue where the last one stopped. wait: seconds to block for new output or task exit before returning (max ${MAX_WAIT_SECONDS}, default 0 = return immediately). maxBytes: cap for one read (default 16 KiB, max 64 KiB); anything beyond is left for the next read. Returns the task status; once the task has ended you also get its exit code. Unknown taskId is an error.`,
       promptSnippet: "read new output of a background task",
       promptGuidelines: [
         "Use task_output to check on a background task's progress; pass wait (a few seconds) to pause for output instead of busy-polling.",
+        `task_output's wait blocks up to ${MAX_WAIT_SECONDS} seconds for new output or task exit; background_bash completion notices do not wake an idle session, so pass a bounded wait when you need the result soon or check back on your next turn.`,
         "A task_output read with no new output means the command produced nothing since your last read — not that it finished; check the returned status.",
       ],
       parameters: Type.Object({
         taskId: Type.String({ description: "Task id from background_bash (e.g. bg-1)" }),
         wait: Type.Optional(
-          Type.Number({ description: "Seconds to wait for new output or task exit (max 60; default 0)" }),
+          Type.Number({ description: `Seconds to wait for new output or task exit (max ${MAX_WAIT_SECONDS}; default 0)` }),
         ),
         maxBytes: Type.Optional(
           Type.Number({ description: "Max bytes returned in this read (default 16384, max 65536)" }),

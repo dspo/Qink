@@ -31,6 +31,7 @@ import {
   type SubagentRunnerInput,
 } from "./subagents";
 import { bundledSkillDir } from "./registry";
+import { DEFAULT_TIMEOUT_MINUTES, DISPATCH_RULE } from "./prompt-section";
 import { readPlan, todosRoot, writePlan, type TodoFile } from "./todos/core";
 
 const roots: string[] = [];
@@ -270,6 +271,22 @@ describe("agent definitions", () => {
     expect(agents.find((agent) => agent.name === "bad")?.maxTurns).toBeUndefined();
     expect(agents.find((agent) => agent.name === "worse")?.maxTurns).toBeUndefined();
   });
+
+  test("builtin agents carry default max_turns; timeout_minutes parses, malformed drops to default", () => {
+    const root = workspace();
+    const agentDir = join(root, "agent");
+    writeAgent(join(agentDir, "agents"), "slow.md", "name: slow\ntimeout_minutes: 2.5\n", "slow");
+    writeAgent(join(agentDir, "agents"), "bad.md", "name: bad\ntimeout_minutes: 0\n", "bad");
+    writeAgent(join(agentDir, "agents"), "worse.md", "name: worse\ntimeout_minutes: soon\n", "worse");
+    const agents = discoverAgents(root, agentDir, false);
+    expect(agents.find((agent) => agent.name === "worker")?.maxTurns).toBe(100);
+    for (const name of ["scout", "planner", "reviewer"]) {
+      expect(agents.find((agent) => agent.name === name)?.maxTurns).toBe(40);
+    }
+    expect(agents.find((agent) => agent.name === "slow")?.timeoutMinutes).toBe(2.5);
+    expect(agents.find((agent) => agent.name === "bad")?.timeoutMinutes).toBeUndefined();
+    expect(agents.find((agent) => agent.name === "worse")?.timeoutMinutes).toBeUndefined();
+  });
 });
 
 /** 假 ExtensionAPI：只收集 registerTool 的条目，事件注册空转。 */
@@ -279,6 +296,7 @@ function fakeExtensionPi() {
     {
       description?: string;
       promptSnippet?: string;
+      promptGuidelines?: string[];
       execute: (
         toolCallId: string,
         params: Record<string, unknown>,
@@ -308,6 +326,62 @@ describe("dispatch tool contract", () => {
     }
     expect(dispatch.description).toContain(".pi/agents");
     expect(dispatch.description).toContain(".agents/agents");
+  });
+
+  test("等待纪律：全局规则是意图级，工具指南各自点名工具且同源", () => {
+    const root = workspace();
+    const manager = new SubagentManager(testHost(root), holdRunner().runner);
+    const { pi, tools } = fakeExtensionPi();
+    dispatchExtension(manager, "cap-1")(pi);
+
+    // 全局等待规则只住在 zu-dispatch 节：意图判据而非命令黑名单（sleep、
+    // watch、轮询只是例子——枚举不完，明天还有 gh watch 等 CI）。
+    expect(DISPATCH_RULE).toContain("not a shell command");
+    expect(DISPATCH_RULE).toContain("intent, not the command name");
+    expect(DISPATCH_RULE).toContain(`${DEFAULT_TIMEOUT_MINUTES} minutes`);
+    expect(DISPATCH_RULE).toContain("timeout_minutes");
+    expect(DISPATCH_RULE).toContain("frontmatter");
+    expect(DISPATCH_RULE).toContain("worktree");
+    expect(DISPATCH_RULE).toContain("turn cap exceeded");
+    expect(DISPATCH_RULE).toContain("does not wake you");
+    // 工具指南扁平进 <rules>，每条自己点名工具（pi docs/extensions.md）；
+    // 全局纪律已住 DISPATCH_RULE，这里只留工具自身的参数事实，不逐句复述。
+    const dispatchGuidelines = tools.get("dispatch")!.promptGuidelines ?? [];
+    expect(dispatchGuidelines.length).toBeGreaterThanOrEqual(2);
+    for (const line of dispatchGuidelines) expect(line).toContain("dispatch");
+    expect(dispatchGuidelines.join(" ")).toContain("wait=true");
+    expect(dispatchGuidelines.join(" ")).toContain("transcript");
+    expect(dispatchGuidelines.join(" ")).not.toContain("not a shell command");
+    expect(dispatchGuidelines.join(" ")).not.toContain("worktree");
+    const listGuidelines = tools.get("list_agents")!.promptGuidelines ?? [];
+    for (const line of listGuidelines) expect(line).toContain("list_agents");
+    expect(listGuidelines.join(" ")).toContain("stopped by the user");
+    // AGENTS.md 与本仓库文案同源：缺省数字与常量绑定，并同步用户中止/转录指针事实。
+    const agentsMd = readFileSync(join(import.meta.dir, "..", "..", "AGENTS.md"), "utf8");
+    expect(agentsMd).toContain(`${DEFAULT_TIMEOUT_MINUTES}min`);
+    expect(agentsMd).toContain("只入册、不唤醒");
+    expect(agentsMd).toContain("Transcript");
+  });
+
+  test("dispatch(wait:true) surfaces a non-settled run's status and verdict", async () => {
+    const root = workspace();
+    const agentDir = join(root, "agent");
+    writeAgent(join(agentDir, "agents"), "capped.md", "name: capped\nmax_turns: 2\n", "capped");
+    const runner: SubagentRunner = {
+      async run(input) {
+        input.onTurn({ continuing: true });
+        input.onTurn({ continuing: true });
+        input.onTurn({ continuing: true });
+        return { output: "half done", aborted: true, sessionPath: join(root, "run.jsonl") };
+      },
+    };
+    const manager = new SubagentManager(testHost(root), runner);
+    const { pi, tools } = fakeExtensionPi();
+    dispatchExtension(manager, "cap-1")(pi);
+    const result = await tools.get("dispatch")!.execute("tc-1", { agent: "capped", task: "loop", wait: true });
+    expect(result.isError).toBeUndefined();
+    expect(result.content[0]!.text).toContain("aborted (turn cap exceeded)");
+    expect(result.content[0]!.text).toContain("half done");
   });
 
   test("an unknown agent reports every available name, project agents included", async () => {
@@ -1263,6 +1337,9 @@ describe("turn cap", () => {
     const settled = await manager.wait(run.runId);
     expect(actions).toEqual(["continue", "continue", "wrap-up", "abort"]);
     expect(settled?.status).toBe("aborted");
+    // 轮数到顶与用户手动 abort 区分：verdict 记 "turn cap exceeded"。
+    expect(settled?.verdict).toBe("turn cap exceeded");
+    expect(formatCompletionBatch([settled!])).toContain("aborted (turn cap exceeded)");
   });
 
   test("a capped run that stops calling tools on the next turn keeps its result", async () => {
@@ -1304,6 +1381,191 @@ describe("turn cap", () => {
     expect(actions).toEqual(["continue", "continue"]);
     expect(settled?.status).toBe("settled");
     expect(settled?.verdict).toBe("pass");
+    // 正常落定不印 "(completed)" 尾巴（缺省 verdict 与 settled 同义）；reviewer 的 verdict 仍可见。
+    const completion = formatCompletionBatch([settled!]);
+    expect(completion).toContain("· settled (pass)");
+    expect(completion).not.toContain("(completed)");
+  });
+});
+
+describe("run watchdog", () => {
+  /** 收完成消息的 promise：比轮询稳，不靠猜定时器什么时候跑完。 */
+  function deliveryProbe() {
+    const sent: Array<{ batch: SubagentRun[]; triggerTurn: boolean }> = [];
+    let resolveSent: () => void = () => {};
+    const sentOnce = new Promise<void>((resolve) => {
+      resolveSent = resolve;
+    });
+    const binding = {
+      send: (batch: SubagentRun[], options: { triggerTurn: boolean }) => {
+        sent.push({ batch, triggerTurn: options.triggerTurn });
+        resolveSent();
+        return true;
+      },
+      isIdle: () => true,
+    };
+    return { sent, sentOnce, binding };
+  }
+
+  test("a run past timeout_minutes settles failed (timeout), wakes the captain with a transcript pointer, and drops the late runner result", async () => {
+    const root = workspace();
+    const agentDir = join(root, "agent");
+    // 0.005 分钟 = 300ms：看门狗是 wall-clock 定时器，测试不等一分钟。
+    writeAgent(join(agentDir, "agents"), "slow.md", "name: slow\ntimeout_minutes: 0.005\n", "slow");
+    const stateDir = join(root, "state");
+    const spies = spyHost(root);
+    spies.host.stateDir = stateDir;
+    const held = holdRunner();
+    const manager = new SubagentManager(spies.host, held.runner);
+    const probe = deliveryProbe();
+    manager.setDelivery(probe.binding);
+    const run = manager.spawn("cap-1", "slow", "hang forever");
+    // 会话文件按 runId 后缀落盘（真实 runner 的落点）：超时落定应把它找回来。
+    const transcript = join(stateDir, "subagents", "cap-1", `1_${run.runId}.jsonl`);
+    mkdirSync(join(stateDir, "subagents", "cap-1"), { recursive: true });
+    writeFileSync(transcript, "");
+    const settled = await manager.wait(run.runId);
+    expect(settled?.status).toBe("failed");
+    expect(settled?.verdict).toBe("timeout");
+    expect(settled?.output).toContain("timed out after 0.005 min");
+    expect(settled?.output).toContain(`Transcript: ${transcript}`);
+    expect(settled?.sessionPath).toBe(transcript);
+    const completion = formatCompletionBatch([settled!]);
+    expect(completion).toContain("failed (timeout)");
+    expect(completion).not.toContain("(completed)");
+    // 空闲的 captain 被完成消息唤醒：超时也是回音，不是沉默。
+    await probe.sentOnce;
+    expect(probe.sent).toHaveLength(1);
+    expect(probe.sent[0]!.triggerTurn).toBe(true);
+    expect(probe.sent[0]!.batch[0]!.status).toBe("failed");
+    // 迟到的 runner 落定被世代闸门丢掉，不能翻案。
+    held.releases[0]!();
+    await Bun.sleep(10);
+    expect(manager.run(run.runId)?.status).toBe("failed");
+    expect(manager.run(run.runId)?.verdict).toBe("timeout");
+  });
+
+  test("a timed-out run keeps its transcript path and can be resumed; the new generation re-arms the watchdog", async () => {
+    const root = workspace();
+    const agentDir = join(root, "agent");
+    writeAgent(join(agentDir, "agents"), "slow.md", "name: slow\ntimeout_minutes: 0.005\n", "slow");
+    const stateDir = join(root, "state");
+    const spies = spyHost(root);
+    spies.host.stateDir = stateDir;
+    const held = holdRunner();
+    const manager = new SubagentManager(spies.host, held.runner);
+    const first = manager.spawn("cap-1", "slow", "hang forever");
+    const transcript = join(stateDir, "subagents", "cap-1", `1_${first.runId}.jsonl`);
+    mkdirSync(join(stateDir, "subagents", "cap-1"), { recursive: true });
+    writeFileSync(transcript, "");
+    const timedOut = await manager.wait(first.runId);
+    expect(timedOut?.status).toBe("failed");
+    expect(timedOut?.sessionPath).toBe(transcript);
+    // 落定记录带转录路径，dispatch 契约的 resume 才不是空话。
+    const resumed = manager.resume("cap-1", first.runId, "try again");
+    expect(resumed.execution).not.toBe(first.execution);
+    const second = await manager.wait(resumed.runId);
+    expect(second?.status).toBe("failed");
+    expect(second?.verdict).toBe("timeout");
+    expect(second?.execution).toBe(resumed.execution);
+    held.releases[0]!();
+    held.releases[1]!();
+    await Bun.sleep(10);
+  });
+
+  test("resume falls back to the transcript suffix when a settled record lost its path", async () => {
+    const root = workspace();
+    const stateDir = join(root, "state");
+    const host = testHost(root, { stateDir });
+    const runId = "run-legacy";
+    const transcript = join(stateDir, "subagents", "cap-1", `1_${runId}.jsonl`);
+    mkdirSync(join(stateDir, "subagents", "cap-1"), { recursive: true });
+    writeFileSync(transcript, "");
+    host.saveSettled({
+      runId,
+      captainId: "cap-1",
+      agent: "scout",
+      task: "old run",
+      status: "failed",
+      startedAt: 1,
+      verdict: "timeout",
+      output: "timed out",
+      collected: true,
+    });
+    let capturedPath: string | undefined;
+    const runner: SubagentRunner = {
+      async run(input) {
+        capturedPath = input.run.sessionPath;
+        return { output: "ok", aborted: false, sessionPath: input.run.sessionPath ?? "" };
+      },
+    };
+    const manager = new SubagentManager(host, runner);
+    const resumed = manager.resume("cap-1", runId, "continue");
+    expect(resumed.sessionPath).toBe(transcript);
+    const settled = await manager.wait(resumed.runId);
+    expect(settled?.status).toBe("settled");
+    expect(capturedPath).toBe(transcript);
+  });
+
+  test("a queued run is not armed until it actually starts", async () => {
+    const root = workspace();
+    const agentDir = join(root, "agent");
+    writeAgent(join(agentDir, "agents"), "slow.md", "name: slow\ntimeout_minutes: 0.005\n", "slow");
+    const held = holdRunner();
+    const manager = new SubagentManager(testHost(root), held.runner);
+    const filling = [0, 1, 2, 3].map((i) => manager.spawn("cap-1", "scout", `fill ${i}`));
+    const queued = manager.spawn("cap-1", "slow", "wait for a slot");
+    await Bun.sleep(400);
+    // 排队 400ms > 0.005min(300ms)：若在 begin 就上膛，这里已经被幽灵超时落定。
+    expect(manager.run(queued.runId)?.status).toBe("queued");
+    const aborted = await manager.abort(queued.runId);
+    expect(aborted.status).toBe("aborted");
+    for (const release of held.releases) release();
+    await Promise.all(filling.map((run) => manager.wait(run.runId)));
+  });
+
+  test("archive and dispose disarm the watchdog (no ghost settlement after teardown)", async () => {
+    const root = workspace();
+    const agentDir = join(root, "agent");
+    writeAgent(join(agentDir, "agents"), "slow.md", "name: slow\ntimeout_minutes: 0.005\n", "slow");
+
+    const archivedSpies = spyHost(root);
+    const archivedHeld = holdRunner();
+    const archivedManager = new SubagentManager(archivedSpies.host, archivedHeld.runner);
+    const archived = archivedManager.spawn("cap-1", "slow", "archive me");
+    await Bun.sleep(0);
+    await archivedManager.archiveCaptain("cap-1");
+    archivedHeld.releases[0]!();
+
+    const disposedSpies = spyHost(root);
+    const disposedHeld = holdRunner();
+    const disposedManager = new SubagentManager(disposedSpies.host, disposedHeld.runner);
+    disposedManager.spawn("cap-1", "slow", "dispose me");
+    await Bun.sleep(0);
+    disposedManager.dispose();
+    disposedHeld.releases[0]!();
+
+    // 等过 300ms 的看门狗点：撤膛后不应留下幽灵定时器去跑 onWatchdog。
+    await Bun.sleep(400);
+    expect(archivedManager.run(archived.runId)?.status).toBe("interrupted");
+    const ghost = [...archivedSpies.logs, ...disposedSpies.logs].filter((line) => line.includes("watchdog"));
+    expect(ghost).toEqual([]);
+  });
+
+  test("an aborted-by-user run is settled as aborted, not timeout", async () => {
+    const root = workspace();
+    const agentDir = join(root, "agent");
+    writeAgent(join(agentDir, "agents"), "slow.md", "name: slow\ntimeout_minutes: 5\n", "slow");
+    const held = holdRunner();
+    const manager = new SubagentManager(testHost(root), held.runner);
+    const run = manager.spawn("cap-1", "slow", "stop me");
+    await Bun.sleep(0);
+    const result = await manager.abort(run.runId);
+    expect(result.status).toBe("running");
+    held.releases[0]!();
+    const settled = await manager.wait(run.runId);
+    expect(settled?.status).toBe("aborted");
+    expect(settled?.verdict).not.toBe("timeout");
   });
 });
 
