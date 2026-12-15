@@ -84,12 +84,6 @@ int main(int argc, char *argv[])
             SteerSelfTest::seedRestoreFixture();
         if (qEnvironmentVariableIsSet("STEER_SELFTEST_PLACEHOLDER"))
             SteerSelfTest::seedPlaceholderFixture();
-        // SHELL_PLUGIN 组（算式演示，qink-plugin-shell 端到端）：开发态入口门开。
-        // AppRegistry 单例在 Main 装载时构造（ShellStore.kindSpecs 首次读它），
-        // devMenu 在构造里读 env——必须赶在 engine.loadFromModule("Steer", "Main")
-        // 之前置位，否则菜单不现、自检的开发菜单探针落空
-        if (qEnvironmentVariableIsSet("STEER_SELFTEST_SHELL_PLUGIN"))
-            qputenv("STEER_DEV_MENU", "1");
     }
 
     engine.loadFromModule("Steer", "Main");

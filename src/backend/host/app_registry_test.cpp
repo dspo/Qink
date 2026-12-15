@@ -30,6 +30,7 @@
 
 using steer::host::AppRegistry;
 using steer::host::ManifestData;
+using steer::host::devSurfaces;
 using steer::host::parseManifests;
 
 namespace {
@@ -186,11 +187,6 @@ int main(int argc, char *argv[])
     checkSpec(reg, QStringLiteral("thinking"), QStringLiteral("qml"), QStringLiteral("auto"),
               QStringLiteral("graceful"), 8000, QStringLiteral("Thinking"), QStringLiteral("pulse"),
               QStringLiteral("thinking"));
-    // 算式演示（qink-plugin-shell 演示，issues-1210 issue_2）：qml 承载、无状态
-    // restore never、进程随 sheet 生命周期 termination immediate / graceMs 0
-    checkSpec(reg, QStringLiteral("calc"), QStringLiteral("qml"), QStringLiteral("never"),
-              QStringLiteral("immediate"), 0, QStringLiteral("算式演示"), QStringLiteral("hash"),
-              QStringLiteral("calc"));
 
     // 未知 kind 兜底：逐字等于现 SheetRegistry.qml default 分支（5 键，无 title/glyph/appId）
     const QVariantMap fallback = reg.surfaceSpec(QStringLiteral("no-such-kind"));
@@ -226,11 +222,11 @@ int main(int argc, char *argv[])
                 crossOk = false;
         }
     }
-    check(crossChecked == 8 && crossOk, QStringLiteral("8 kind 对 qrc JSON 逐字段交叉核对"));
+    check(crossChecked == 7 && crossOk, QStringLiteral("7 kind 对 qrc JSON 逐字段交叉核对"));
 
     // ---- 3. app()/apps()/settingsSections()/metricDecls() ----
     const QVariantList apps = reg.apps();
-    check(apps.size() == 7, QStringLiteral("apps() 共 7 应用"));
+    check(apps.size() == 6, QStringLiteral("apps() 共 6 应用"));
     check(reg.app(QStringLiteral("pi")).value(QStringLiteral("runtime")).toMap()
                   .value(QStringLiteral("type")).toString() == QStringLiteral("sidecar"),
           QStringLiteral("app(pi).runtime.type == sidecar"));
@@ -301,23 +297,13 @@ int main(int argc, char *argv[])
           QStringLiteral("无声明/未知 appId 的 metricDecls 为空"));
 
     // ---- 3b. 开发态入口：devMenu 门 + devSurfaces 清单 ----
-    // 默认无 env：门关（release 用户不见「开发」菜单）；devSurfaces 与门无关，
-    // 只按 runtime.devOnly 筛——现网只有 calc 一条，逐字段核对（声明序、可选
-    // title/glyph 在场、hosting 原样）。pi 是 singleton 非 devOnly、browser 无
-    // runtime，都不得混进来
+    // 默认无 env：门关（release 用户不见「开发」菜单）。devSurfaces 与门无关，
+    // 只按 runtime.devOnly 筛——现网无 devOnly 应用（算式演示已移除，
+    // qink-plugin-shell 由 pi 子应用真实接线），qrc 注册表的 devSurfaces 为空；
+    // 过滤正例由 §4 的合成 devOnly 夹具经自由函数直驱（AppRegistry.h 与
+    // parseManifests 同款抽法）。pi 是 singleton 非 devOnly、browser 无 runtime
     check(!reg.devMenu(), QStringLiteral("devMenu 默认 false（无 STEER_DEV_MENU）"));
-    const QVariantList devSurfaces = reg.devSurfaces();
-    bool devOnlyCalc = devSurfaces.size() == 1;
-    if (devOnlyCalc) {
-        const QVariantMap s = devSurfaces.value(0).toMap();
-        devOnlyCalc = s.value(QStringLiteral("appId")).toString() == QStringLiteral("calc")
-            && s.value(QStringLiteral("kind")).toString() == QStringLiteral("calc")
-            && s.value(QStringLiteral("title")).toString() == QStringLiteral("算式演示")
-            && s.value(QStringLiteral("glyph")).toString() == QStringLiteral("hash")
-            && s.value(QStringLiteral("hosting")).toString() == QStringLiteral("qml")
-            && s.size() == 5;
-    }
-    check(devOnlyCalc, QStringLiteral("devSurfaces == [calc]（appId/kind/title/glyph/hosting）"));
+    check(reg.devSurfaces().isEmpty(), QStringLiteral("devSurfaces：qrc 现网无 devOnly 应用 → 空"));
     // =1 才算开（与 STEER_PI_NO_LOGIN_ENV=1 同款语义）：空串/其他值不生效
     qputenv("STEER_DEV_MENU", "1");
     check(AppRegistry().devMenu(), QStringLiteral("devMenu：STEER_DEV_MENU=1 → true"));
@@ -539,8 +525,8 @@ int main(int argc, char *argv[])
 
     // 合法新字段全部在场：应用正常注册，字段值原样保留（插件与打包脚本按此读）
     runtime = goodSidecar();
-    runtime.insert(QStringLiteral("binary"), QStringLiteral("calc"));
-    runtime.insert(QStringLiteral("distDir"), QStringLiteral("demos/shell-calc/dist"));
+    runtime.insert(QStringLiteral("binary"), QStringLiteral("demo"));
+    runtime.insert(QStringLiteral("distDir"), QStringLiteral("demos/demo/dist"));
     runtime.insert(QStringLiteral("singleton"), false);
     runtime.insert(QStringLiteral("framing"), QStringLiteral("length-prefix"));
     runtime.insert(QStringLiteral("devOnly"), true);
@@ -557,8 +543,8 @@ int main(int argc, char *argv[])
           QStringLiteral("sidecar 新字段全部在场的合法应用正常注册、无告警"));
     const QVariantMap declaredRuntime = data.apps.value(0).toMap().value(QStringLiteral("runtime")).toMap();
     const QVariantMap declaredBundle = declaredRuntime.value(QStringLiteral("bundle")).toMap();
-    check(declaredRuntime.value(QStringLiteral("binary")).toString() == QStringLiteral("calc")
-              && declaredRuntime.value(QStringLiteral("distDir")).toString() == QStringLiteral("demos/shell-calc/dist")
+    check(declaredRuntime.value(QStringLiteral("binary")).toString() == QStringLiteral("demo")
+              && declaredRuntime.value(QStringLiteral("distDir")).toString() == QStringLiteral("demos/demo/dist")
               && declaredRuntime.value(QStringLiteral("singleton")).toBool() == false
               && declaredRuntime.value(QStringLiteral("framing")).toString() == QStringLiteral("length-prefix")
               && declaredRuntime.value(QStringLiteral("devOnly")).toBool() == true
@@ -568,6 +554,18 @@ int main(int argc, char *argv[])
     check(declaredBundle.value(QStringLiteral("files")).toStringList() == QStringList { QStringLiteral("photon_rs_bg.wasm") }
               && declaredBundle.value(QStringLiteral("dirs")).toStringList() == QStringList { QStringLiteral("skills") },
           QStringLiteral("sidecar bundle.files/dirs 原样保留（字符串数组）"));
+
+    // devSurfaces 过滤正例（qrc 不可注入，自由函数直驱）：declared 带 devOnly
+    // true → 唯一入选，字段取 surface 自身 + 归属 appId；goodApp 基底无
+    // runtime，title/glyph 可选字段缺席时不凭空出现
+    const QVariantList devOnlyList = devSurfaces(data);
+    check(devOnlyList.size() == 1, QStringLiteral("devSurfaces 正例：仅 devOnly 应用入选"));
+    const QVariantMap devItem = devOnlyList.value(0).toMap();
+    check(devItem.value(QStringLiteral("appId")).toString() == QStringLiteral("declared")
+              && devItem.value(QStringLiteral("kind")).toString() == QStringLiteral("declaredkind")
+              && devItem.value(QStringLiteral("hosting")).toString() == QStringLiteral("qml")
+              && devItem.size() == 3,
+          QStringLiteral("devSurfaces 逐字段：appId/kind/hosting，无 title/glyph 凭空出现"));
 
     // 可选字段缺席时不凭空出现（读侧按 contains 判缺省，不能被 null/空值误导）
     runtime = goodSidecar();

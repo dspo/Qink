@@ -160,7 +160,7 @@ make selftest-all   # P、P 加 T、R、R 加 T；任何一次退出码不是 0 
 
 T 组判「不崩」只能靠进程退出码，所以 `selftest-all` 要检查退出码。R 组需要先构建后端，并调短后端的休眠和退出计时，这两个值由自检经环境变量传给子进程。
 
-**自检（迁移后）**：Pi 对接 qink-plugin-shell 后，`src/selftest_pi.cpp` 的 TERMINATE / SUBSESSION / P / WAITFOCUS / R / SC 各组已按频道与进程句柄重写（TERMINATE 的 T5 换成 failure-safe 的新口径「崩溃仍问」；SC 组的页面层断言经频道事件、`stateData` 与 `@steer/plugin-shell` 的页面事实；对照迁移前：`git show d14e390d:src/selftest_pi.cpp`），断言语义逐条保留、四条 DOM 断言之外没有删除；上表「证明什么」一列就是迁移后的探针面。SC 组是真窗用例：窗口未上屏（`exposed=false`，后台进程拉起的 App 抢不到前台时有之）按 0×0 排版、合成点击全落空——`[SC 环境]` 行如实打印，`exposed=true` 才算有效跑法；并发负载下合成鼠标偶有落空（既有 flake），`回归S1/S2` 中缝拖拽同款。此外能跑且绿的是：外壳默认组（shell groups）、RESTORE（频道登记/注销探针经 `findChannel`）、CODESPACE（`webAppSheet` 探针）、CAPABILITIES、SHELL_PLUGIN，以及 headless 的 `shell_plugin_test` / `sidecar_runtime_test` 与 qmltestrunner 的 `tst_SheetBridge` / `tst_SidecarChannelWebChannel`。
+**自检（迁移后）**：Pi 对接 qink-plugin-shell 后，`src/selftest_pi.cpp` 的 TERMINATE / SUBSESSION / P / WAITFOCUS / R / SC 各组已按频道与进程句柄重写（TERMINATE 的 T5 换成 failure-safe 的新口径「崩溃仍问」；SC 组的页面层断言经频道事件、`stateData` 与 `@steer/plugin-shell` 的页面事实；对照迁移前：`git show d14e390d:src/selftest_pi.cpp`），断言语义逐条保留、四条 DOM 断言之外没有删除；上表「证明什么」一列就是迁移后的探针面。SC 组是真窗用例：窗口未上屏（`exposed=false`，后台进程拉起的 App 抢不到前台时有之）按 0×0 排版、合成点击全落空——`[SC 环境]` 行如实打印，`exposed=true` 才算有效跑法；并发负载下合成鼠标偶有落空（既有 flake），`回归S1/S2` 中缝拖拽同款。此外能跑且绿的是：外壳默认组（shell groups）、RESTORE（频道登记/注销探针经 `findChannel`）、CODESPACE（`webAppSheet` 探针）、CAPABILITIES，以及 headless 的 `shell_plugin_test` / `sidecar_runtime_test` 与 qmltestrunner 的 `tst_SheetBridge` / `tst_SidecarChannelWebChannel`。
 
 R 组不发真实的模型请求。它关掉登录 shell 环境的解析，把各家模型的凭据从应用环境里摘掉，并断言后端选不出模型：没有凭据时 `get_state` 里的 `model.id` 是 `unknown`。【实测】断言不过就不发 `prompt`，否则这一条就真的打到模型上去了。
 

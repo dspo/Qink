@@ -442,8 +442,6 @@ qt_add_executable(Steer
     src/selftest_pi.cpp
     src/selftest_settings.cpp
     src/selftest_shell.cpp
-    # qink-plugin-shell 端到端组（算式演示 sheet × Bun sidecar，issues-1210 issue_2 §6）
-    src/selftest_shell_plugin.cpp
     src/selftest_terminal.cpp
     src/selftest_thinking.cpp
     ${STEER_ICON_MACOS}
@@ -656,9 +654,6 @@ qt_add_qml_module(Steer
         # 集成终端 sheet body（PR5）：TerminalItem + handle/lifecycle 接线 +
         # software 后备占位（docs/terminal-architecture.md §7）
         Steer/TerminalSheet.qml
-        # 算式演示 sheet body（qink-plugin-shell 演示前端，issues-1210 issue_2 §6）：
-        # SidecarPlugin.spawn 多实例拉 Bun sidecar，公共频道一行算式换一行结果
-        Steer/CalcSheet.qml
         Steer/ProjectDialog.qml
         Steer/ConfirmDialog.qml
         Steer/PlaceholderSheet.qml

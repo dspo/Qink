@@ -33,6 +33,13 @@ struct ManifestData {
 // 撞名）→ 该应用禁用 + qWarning，其余应用不受影响，外壳不崩。
 ManifestData parseManifests(const QByteArray &json);
 
+// devSurfaces 的纯过滤（docs/subapp-framework.md §5.1 开发态入口）：仅开发态
+//（manifest runtime.devOnly === true）应用的 surface 清单，每条
+// {appId, kind, title?, glyph?, hosting}，按 manifest 声明序；title/glyph
+// 仅 surface 声明了才有。抽成自由函数供 headless 测试直驱（qrc 不可运行时
+// 注入，与 parseManifests 同款纪律）；AppRegistry::devSurfaces 即本函数
+QVariantList devSurfaces(const ManifestData &data);
+
 // manifest 的运行时读侧（docs/subapp-framework.md §5.1）：构造时读
 // qrc:/steer/apps/manifests.json（configure 期聚合生成，任务一），启动后静态，
 // 无 NOTIFY。QML 单例纪律（与 AppRegistry 外的各单例同款）：带默认构造时引擎不经 create()

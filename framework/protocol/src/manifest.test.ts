@@ -274,8 +274,8 @@ describe("sidecar runtime 声明字段（qink-plugin-shell 简报 §5：distDir/
     const result = validateManifest(
       withRuntime({
         ...MINIMAL_SIDECAR,
-        binary: "calc",
-        distDir: "demos/shell-calc/dist",
+        binary: "demo",
+        distDir: "demos/demo/dist",
         singleton: false,
         framing: "length-prefix",
         devOnly: true,

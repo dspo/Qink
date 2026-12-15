@@ -40,7 +40,6 @@ export const DISPATCH_EXPECTATIONS: Readonly<Record<string, { body: string; host
   wasm: { body: "webC", hosting: "web" },
   terminal: { body: "terminalC", hosting: "qml" },
   thinking: { body: "thinkingC", hosting: "qml" },
-  calc: { body: "calcC", hosting: "qml" },
 };
 
 export interface DispatchEntry {

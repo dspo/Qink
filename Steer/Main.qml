@@ -71,7 +71,7 @@ ApplicationWindow {
 
     // ---- 开发态入口（issues-1210 issue_2 §5「仅开发态」）----
     // 门：AppRegistry.devMenu（env STEER_DEV_MENU=1，release 用户不见）；项：
-    // AppRegistry.devSurfaces（仅 devOnly 应用，现网只有算式演示）。启动后静态，
+    // AppRegistry.devSurfaces（仅 devOnly 应用）。启动后静态，
     // 缓存一次供两处菜单绑定；无 devOnly 应用时菜单整体不现（空菜单是噪声）
     readonly property var devSurfaces: AppRegistry.devSurfaces()
     readonly property bool devMenuShown: AppRegistry.devMenu && devSurfaces.length > 0

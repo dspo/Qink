@@ -38,14 +38,10 @@ selftest:
 #  14) capabilities 声明==接线（STEER_SELFTEST_CAPABILITIES=1，offscreen）：
 #      逐 web-app surface 核对 manifest shell.* 声明与 body WebChannel 注册面
 #      一致——声明必登记 shell（ShellBridge），未声明必不含（§8.2）。
-#  15) qink-plugin-shell 端到端（STEER_SELFTEST_SHELL_PLUGIN=1，offscreen）：算式
-#      演示 sheet（kind calc）× Bun sidecar——开发态菜单就位、多实例 spawn +
-#      公共频道求值往返、关页签进程无残留、程序不可用的失败与恢复。需要先
-#      bun run build:calc（demos/shell-calc/dist/calc）。
 # T 组（STEER_SELFTEST_QUIT_OPEN=1）开着会话页走正常退出，判据除 PASS/FAIL 外
 # 还包括进程退出码：引擎销毁阶段若崩溃，进程以信号退出（如 139），
 # PASS 行全绿也判失败。后两种组合需要先有 pi-harness/dist/zu。
-# 终端两组（7/8）与代码空间、子代理只读页签、设置窗、capabilities、shell_plugin 组是纯 headless 生命周期组，
+# 终端两组（7/8）与代码空间、子代理只读页签、设置窗、capabilities 组是纯 headless 生命周期组，
 # 恒以 offscreen 前缀跑（断言在模型/桥层，不需要真实屏幕）；其余组合
 # 会显示真实的窗口。不想让它弹出来（比如正在用这台机器），前面加
 # QT_QPA_PLATFORM=offscreen：不显示窗口，其余照常（CI macOS 腿即此跑法）。
@@ -82,7 +78,6 @@ selftest-all:
 	QT_QPA_PLATFORM=offscreen STEER_SELFTEST=1 STEER_SELFTEST_THINKING_APPROVAL=1 ./$(APP_BIN)
 	QT_QPA_PLATFORM=offscreen STEER_SELFTEST=1 STEER_SELFTEST_SETTINGS=1 ./$(APP_BIN)
 	QT_QPA_PLATFORM=offscreen STEER_SELFTEST=1 STEER_SELFTEST_CAPABILITIES=1 ./$(APP_BIN)
-	QT_QPA_PLATFORM=offscreen STEER_SELFTEST=1 STEER_SELFTEST_SHELL_PLUGIN=1 ./$(APP_BIN)
 	STEER_SELFTEST=1 STEER_SELFTEST_REAL_HARNESS=1 ./$(APP_BIN)
 	STEER_SELFTEST=1 STEER_SELFTEST_REAL_HARNESS=1 STEER_SELFTEST_QUIT_OPEN=1 ./$(APP_BIN)
 

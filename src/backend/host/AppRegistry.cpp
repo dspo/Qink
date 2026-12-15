@@ -435,14 +435,16 @@ QVariantList AppRegistry::metricDecls(const QString &appId) const
     return app(appId).value(QStringLiteral("metrics")).toList();
 }
 
-QVariantList AppRegistry::devSurfaces() const
+// devSurfaces 的纯过滤（headless 测试直驱，与 parseManifests 同款抽法）：
+// qrc 不可运行时注入，正例由合成 manifest 驱动（app_registry_test §4）
+QVariantList devSurfaces(const ManifestData &data)
 {
     // runtime.devOnly === true 的应用：每个 surface 一条，字段取 surface 自身
     // （kind/hosting/title/glyph 原样，可选字段缺席时不凭空出现）+ 归属 appId。
-    // 遍历 m_data.apps 即 manifest 声明序；非法应用已在 parseManifests 禁用，
+    // 遍历 data.apps 即 manifest 声明序；非法应用已在 parseManifests 禁用，
     // 不会出现在这里（fail-safe：坏声明不进菜单）
     QVariantList out;
-    for (const QVariant &entry : m_data.apps) {
+    for (const QVariant &entry : data.apps) {
         const QVariantMap app = entry.toMap();
         const QVariantMap runtime = app.value(QStringLiteral("runtime")).toMap();
         if (runtime.value(QStringLiteral("devOnly")).toBool() != true)
@@ -462,6 +464,11 @@ QVariantList AppRegistry::devSurfaces() const
         }
     }
     return out;
+}
+
+QVariantList AppRegistry::devSurfaces() const
+{
+    return steer::host::devSurfaces(m_data);
 }
 
 } // namespace steer::host

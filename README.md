@@ -65,30 +65,6 @@ bun test && bun run typecheck && bun run smoke:dist
 
 这几处菜单在 QML 里的 `objectName` 都以 `newSheetMenu` 开头，自检逐个查有没有漏掉「对话」。
 
-### 算式演示（qink-plugin-shell 演示）
-
-仓库里带一个「算式解释器」sidecar 演示（`demos/shell-calc/`），用来打通「QML 原生前端 ×
-Bun sidecar 后端」经插件 `qink-plugin-shell`（`SidecarPlugin.spawn` 多实例 + 公共频道）的
-通路：`Steer/CalcSheet.qml` 一行算式换一行结果，进程随 sheet 生命周期（关页签即停）。
-它是**仅开发态**的子应用（manifest `runtime.devOnly`，打包脚本跳过、不进常规「新建」菜单），
-入口是应用菜单栏的「开发」菜单：
-
-```sh
-bun run build:calc                          # 产出 demos/shell-calc/dist/calc
-STEER_DEV_MENU=1 ./build/Steer.app/Contents/MacOS/Steer   # 菜单栏「开发 → 算式演示」
-```
-
-没构建时页面会标红「后端不可用：backend program not found」，补上第一条命令后在页里再求值一次
-即可（每次求值都走一遍懒启动，不必重开；输入框不禁用，恢复路不断）。`STEER_CALC_SIDECAR` 可以
-换成别的程序。自检（offscreen，需要已构建）：
-
-```sh
-cmake --build build --target Steer
-QT_QPA_PLATFORM=offscreen STEER_SELFTEST=1 STEER_SELFTEST_SHELL_PLUGIN=1 ./build/Steer.app/Contents/MacOS/Steer
-```
-
-后端自身的测试与类型检查：`cd demos/shell-calc && bun test && bun run typecheck`。
-
 ## 运行
 
 ```sh

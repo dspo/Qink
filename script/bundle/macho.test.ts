@@ -63,11 +63,13 @@ const PI_RUNTIME = {
   singleton: true,
   bundle: { files: ["photon_rs_bg.wasm"], dirs: ["skills"] },
 };
-const CALC_RUNTIME = {
+/** devOnly 夹具：现网已无 devOnly 子应用（算式演示移除后），
+ * 「devOnly 不进包」的机制仍须有正例钉住——本夹具只服务打包过滤断言 */
+const DEV_ONLY_RUNTIME = {
   type: "sidecar",
-  binary: "calc",
-  distDir: "demos/shell-calc/dist",
-  envOverride: "STEER_CALC_SIDECAR",
+  binary: "demo",
+  distDir: "demos/demo/dist",
+  envOverride: "STEER_DEMO_SIDECAR",
   protocolVersion: 1,
   singleton: false,
   devOnly: true,
@@ -104,10 +106,10 @@ function fakeDist(root: string, distDir: string, binary: string, files: string[]
 }
 
 describe("bundledSidecars", () => {
-  test("只取非 devOnly 的 sidecar：pi 的 distDir/bundle 投影正确，calc（devOnly）/ webengine / 无 runtime 都不进", () => {
+  test("只取非 devOnly 的 sidecar：pi 的 distDir/bundle 投影正确，devOnly 夹具 / webengine / 无 runtime 都不进", () => {
     const decls = bundledSidecars(manifests([
       { id: "pi", runtime: PI_RUNTIME },
-      { id: "calc", runtime: CALC_RUNTIME },
+      { id: "demo", runtime: DEV_ONLY_RUNTIME },
       { id: "browser", runtime: { type: "webengine" } },
       { id: "mermaid" },
     ]));
@@ -204,18 +206,18 @@ describe("placeSidecar（按声明拷贝）", () => {
     const root = tmpRoot();
     const helpers = join(root, "out", "Helpers");
     fakeDist(root, "pi-harness/dist", "zu", ["photon_rs_bg.wasm"], []);
-    fakeDist(root, "demos/shell-calc/dist", "calc", [], []);
+    fakeDist(root, "demos/demo/dist", "demo", [], []);
     const lines: string[] = [];
     const placed = await placeSidecar(
       root,
       helpers,
-      manifests([{ id: "pi", runtime: PI_RUNTIME_FILES_ONLY }, { id: "calc", runtime: CALC_RUNTIME }]),
+      manifests([{ id: "pi", runtime: PI_RUNTIME_FILES_ONLY }, { id: "demo", runtime: DEV_ONLY_RUNTIME }]),
       (line) => lines.push(line),
     );
     expect(placed).toEqual(["zu"]);
     expect(existsSync(join(helpers, "zu"))).toBe(true);
     expect(existsSync(join(helpers, "photon_rs_bg.wasm"))).toBe(true);
-    expect(existsSync(join(helpers, "calc"))).toBe(false); // devOnly：不进包
+    expect(existsSync(join(helpers, "demo"))).toBe(false); // devOnly：不进包
     expect(lines.length).toBe(1);
     expect(lines[0]).toContain("zu");
     expect(lines[0]).toContain("app pi");
@@ -237,8 +239,8 @@ describe("placeSidecar（按声明拷贝）", () => {
   test("没有任何随包声明 → 返回空，不拷任何东西", async () => {
     const root = tmpRoot();
     const helpers = join(root, "out", "Helpers");
-    fakeDist(root, "demos/shell-calc/dist", "calc", [], []);
-    const placed = await placeSidecar(root, helpers, manifests([{ id: "calc", runtime: CALC_RUNTIME }]));
+    fakeDist(root, "demos/demo/dist", "demo", [], []);
+    const placed = await placeSidecar(root, helpers, manifests([{ id: "demo", runtime: DEV_ONLY_RUNTIME }]));
     expect(placed).toEqual([]);
     expect(existsSync(helpers) && readdirSync(helpers).length === 0).toBe(true);
   });

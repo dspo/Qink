@@ -18,7 +18,7 @@ namespace steer::plugin {
 // 留着是为了读侧与声明一一对应、headless 测试能整份比对
 struct SidecarDeclaration {
     QString appId;       // 查找键（一个子应用一个 sidecar）：manifest id
-    QString binary;      // 产物名："zu" / "calc"
+    QString binary;      // 产物名：现网随包 sidecar 只有 pi-harness 的 "zu"
     QString distDir;     // 开发树产物目录（相对仓库根）："pi-harness/dist"
     QString envOverride; // 程序路径覆盖键（绝对路径原样用）："STEER_PI_HARNESS"
     QString controlRoute;             // 应用控制路由（hello 留在这里），缺省 "/process"
