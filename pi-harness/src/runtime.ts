@@ -67,6 +67,7 @@ import {
   type BackgroundTaskManager,
   type BackgroundTaskNoteSink,
 } from "./bgtasks";
+import { boundedBashExtension, syncBashShellSettings, type BashShellSettings } from "./bounded-bash";
 import { abortClassificationExtension } from "./extensions/abort-classification";
 import { quoteProjectionExtension } from "./extensions/quote-projection";
 import { artifactsExtension, ARTIFACTS_RULE } from "./extensions/artifacts";
@@ -569,6 +570,8 @@ export class PiSessionRuntime implements SessionRuntime {
   private rebuildExtensionFactories: InlineExtension[] | null = null;
   private rebuildSkillPaths: string[] | null = null;
   private loadoutTrusted = true;
+  /** bounded bash 的可变壳设置：扩展工厂持有同一个对象，attach/rebuild 后回填 */
+  private bashShell: BashShellSettings | null = null;
   /** 原始装配选项：todosSurfaceFor 与标题面重建要用（cwd/log 等） */
   private readonly runtimeOptions: PiRuntimeOptions;
   // 首条消息前的选择记忆（issue_9）是否在盘上：置位期间盯着会话文件出现，
@@ -730,6 +733,9 @@ export class PiSessionRuntime implements SessionRuntime {
       // 完成通知的投递口由扩展工厂装载时绑定，runtime.dispose 解绑。
       const bgNotes: BackgroundTaskNoteSink = { appendEntry: null, sendMessage: null };
       const tasksManager = backgroundTaskManagerFor(options.id, stateDir, options.log);
+      // bounded bash 的壳设置持有对象：扩展工厂先注册工具，services 建出后
+      // 再把 settingsManager 的 shellPath / shellCommandPrefix 回填进来。
+      const bashShell: BashShellSettings = {};
       // 上下文组成追踪器先于装配建出：context 扩展工厂在资源装配期就要挂
       // 事件钩子；runtime 构造时接同一个实例
       const contextTracker = new ContextCompositionTracker();
@@ -777,6 +783,8 @@ export class PiSessionRuntime implements SessionRuntime {
         quoteProjectionExtension(),
         dispatchExtension(subagentManager, options.id, () => sessionRef.session?.isIdle ?? true, subagentNotes),
         backgroundTasksExtension(tasksManager, bgNotes, options.cwd),
+        // 覆盖内置 bash：有界等待 + 超时自动转后台（主会话模式）
+        boundedBashExtension({ cwd: options.cwd, manager: tasksManager, shell: bashShell }),
         ...composed.factories,
         ...(options.extensionFactories ?? []),
       ];
@@ -800,6 +808,7 @@ export class PiSessionRuntime implements SessionRuntime {
       }, (data) => {
         resourcesBoot = data;
       });
+      syncBashShellSettings(bashShell, services.settingsManager);
       servicesRef.services = services;
       // Pi 在首条消息之前不落盘：附着一个空会话会失败，这时按同一个 id 新建
       const existing = findPiSessionFile(options.id, agentDir);
@@ -901,6 +910,7 @@ export class PiSessionRuntime implements SessionRuntime {
         { manager: tasksManager },
       );
       runtime.modelMemoryLive = modelMemoryLive;
+      runtime.bashShell = bashShell;
       // loadout（issue_21）：桥/引用注入实例（首条 prompt 重建会话时换绑用），
       // 捕捉全量目录，resources 阶段的 boot payload 富化 tools/mcps/subagents
       // 三面后发出（仍先于本频道的 channel.open 应答）。
@@ -2132,6 +2142,7 @@ export class PiSessionRuntime implements SessionRuntime {
     const state = this.loadoutState;
     const removedExtensions = state.removedOf("extensions");
     const services = await this.assembleRebuiltServices();
+    if (this.bashShell) syncBashShellSettings(this.bashShell, services.settingsManager);
     // 竞速守卫（review 修复）：装配期间 runtime 已 dispose——旧会话已由
     // dispose 释放，新 services 尚未绑会话可直接弃置；此后不再碰 previous
     //（disposed 会话的 model/level 读取不可靠）。

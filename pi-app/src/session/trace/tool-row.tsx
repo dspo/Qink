@@ -31,7 +31,7 @@ import { K, t } from "@/ui/i18n";
 import { useReactive } from "@/ui/reactive";
 import { copyText } from "@/ui/clipboard";
 import { openFile } from "@/bridge/shell";
-import { toolCardFor, toolCardAlways } from "@/session/tool-cards";
+import { toolCardFor, toolCardShown, type ToolCardProps } from "@/session/tool-cards";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { CodeBlock, CodeBlockContent, CodeBlockLine } from "@/components/ui/code-block";
@@ -91,23 +91,23 @@ function formatDuration(ms: number): string {
  * （dispatch 的「正在派发」）任何阶段都走；否则通用行 */
 export function ToolBlock(props: { entry: () => ToolEntry; sessionId?: string; isLast: () => boolean }): ReactNode {
   useReactive();
-  const entry = () => props.entry();
-  const name = () => entry().name ?? "";
-  const Card = toolCardFor(name());
-  const cardShown = () => Card !== undefined && (toolCardAlways(name()) || entry().meta?.details !== undefined);
-  if (Card !== undefined && cardShown()) {
+  const current = props.entry();
+  const name = current.name ?? "";
+  const Card = toolCardFor(name);
+  const cardProps: ToolCardProps = {
+    name: current.name ?? current.title,
+    sessionId: props.sessionId,
+    entryId: current.id,
+    rawInput: current.rawInput,
+    details: current.meta?.details,
+    status: current.status,
+    output: current.output,
+    isLast: props.isLast(),
+  };
+  if (Card !== undefined && toolCardShown(name, cardProps)) {
     return (
       <div data-testid="tool-card" className="select-text">
-        <Card
-          name={entry().name ?? entry().title}
-          sessionId={props.sessionId}
-          entryId={entry().id}
-          rawInput={entry().rawInput}
-          details={entry().meta?.details}
-          status={entry().status}
-          output={entry().output}
-          isLast={props.isLast()}
-        />
+        <Card {...cardProps} />
       </div>
     );
   }

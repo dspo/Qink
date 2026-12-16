@@ -411,6 +411,17 @@ describe("真 SDK：三工具随会话装载、注册表实例一致", () => {
     for (const name of ["background_bash", "task_output", "task_stop"]) {
       expect(session.getToolDefinition(name)).toBeDefined();
     }
+    // 内置 bash 被 bounded bash 覆盖：主会话为自动转后台模式
+    const bashDefinition = session.getToolDefinition("bash") as
+      | {
+          description?: string;
+          execute: (toolCallId: string, params: Record<string, unknown>) => Promise<{ content: Array<{ text: string }> }>;
+        }
+      | undefined;
+    expect(bashDefinition?.description ?? "").toContain("Foreground wait is bounded");
+    expect(bashDefinition?.description ?? "").toContain("moved to the background");
+    const foreground = await bashDefinition!.execute("tc-fg", { command: "printf from-bash-override" });
+    expect(foreground.content[0]!.text).toContain("from-bash-override");
     // 工具经扩展工厂绑定的管理器 = 注册表按 (stateDir, sessionId) 给出的实例
     const manager = backgroundTaskManagerFor("bgtasks-sdk-1", stateDir, () => {});
     const bash = session.getToolDefinition("background_bash") as unknown as {

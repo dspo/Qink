@@ -2,10 +2,12 @@
  * 后台 bash：模型的 `background_bash` / `task_output` / `task_stop` 三工具、
  * 按会话 id 建键的任务管理器与磁盘存储。
  *
- * 与前台 bash（SDK 内置 `bash` 工具）并存：模型把长命令（开发服务器、
- * watcher、不需要等结果的构建）放进后台，立即拿回每会话自增的短 id
- * （`bg-1`…）继续别的事；输出持续落该任务的输出文件；页面经 `_zu/tasks/*`
- * 拉取预览（docs/pi-harness-protocol.md §4.3）。
+ * 配 bounded bash（bounded-bash.ts 同名覆盖内置 `bash`）：模型主动放后台，
+ * 或前台到预算被自动 promote 的进程，都进同一个管理器。正式任务领每会话
+ * 自增的短 id（`bg-1`…）继续别的事；输出持续落该任务的输出文件；页面经
+ * `_zu/tasks/*` 拉取预览（docs/pi-harness-protocol.md §4.3）。前台尚未转正
+ * 的任务用内部号 `fg-M`，不列清单、不落索引、不发事件，退出即清掉、到点
+ * promote 时才领 bg-N 号并迁文件/索引。
  *
  * 生命周期（定案语义）：
  * - 管理器按**会话 id**建键、进程内复用（`managerFor` 的注册表）：runtime
@@ -37,7 +39,7 @@
  *   休眠会误杀；后台任务就是为了会话能休眠）。会话可以带着在跑的任务休眠。
  *
  * 存储：`<zuStateDir>/tasks/<sessionId>/` 下每任务一个 `<taskId>.log` 加一份
- * 索引 `tasks.json`。输出文件每任务上限 16 MiB：超限后继续排空管道但不再
+ * 索引 `tasks.json`（未公告前台任务的 `fg-M.log` 不写索引，结束即清）。输出文件每任务上限 16 MiB：超限后继续排空管道但不再
  * 写盘，`bytes` 封顶、`droppedBytes` 继续计。每会话同时在跑的上限 8 个；
  * 索引只留最近 30 条，更早的连同日志一起清。
  */
@@ -158,6 +160,8 @@ interface LiveTask {
   killTimer: ReturnType<typeof setTimeout> | null;
   /** exit 之后等 close 的排空宽限计时器（到点按 exitCode 落定） */
   drainTimer: ReturnType<typeof setTimeout> | null;
+  /** 前台任务（未公告）的流式输出监听；后台任务为 null */
+  outputListener: ((chunk: Buffer) => void) | null;
 }
 
 /**
@@ -274,6 +278,19 @@ export interface ModelReadResult {
   chunkTruncated: boolean;
 }
 
+export interface ForegroundStartOptions {
+  cwd?: string;
+  env?: NodeJS.ProcessEnv;
+  shellPath?: string;
+  /** 每块输出回调（前台流式增量；promote 后仍会继续回调，由调用方自行停用） */
+  onOutput?: (chunk: Buffer) => void;
+}
+
+export interface ForegroundWaitResult {
+  status: "terminal" | "timeout";
+  task: BackgroundTask;
+}
+
 export interface PageReadResult {
   taskId: string;
   status: BackgroundTask["status"];
@@ -302,6 +319,8 @@ export class BackgroundTaskManager {
   private readonly modelCursors = new Map<string, number>();
   /** 下一个任务号（从磁盘索引的最大号之后续） */
   private nextSeq: number;
+  /** 未公告前台任务的内部号（fg-1…）：只在转正时才领正式 bg-N 号 */
+  private nextForegroundSeq = 1;
   /** 扩展绑定的投递口；runtime 释放后为 null（事件排队等重绑定） */
   private delivery: BackgroundTaskDelivery | null = null;
   /** 绑定缺席/投递失败时攒下的事件，重绑定即冲刷 */
@@ -310,6 +329,10 @@ export class BackgroundTaskManager {
   private cwd: string | null = null;
   /** 有新输出或任务终态时唤醒 task_output 的等待者 */
   private readonly waiters = new Map<string, Set<() => void>>();
+  /** 仅终态唤醒的等待者（前台有界等待用；不被普通输出块唤醒） */
+  private readonly terminalWaiters = new Map<string, Set<() => void>>();
+  /** 未公告的前台任务 id：不进 list/persist/事件，promote 后转正 */
+  private readonly unannounced = new Set<string>();
   /** 已落定、子进程仍握着管道的任务（见 LingeringTask）；close 到来即摘除 */
   private readonly lingering = new Map<string, LingeringTask>();
   private readonly ops: ProcessOps;
@@ -356,22 +379,27 @@ export class BackgroundTaskManager {
     return this.earlyExitMs;
   }
 
-  /** 任务清单（最近的在前）。 */
+  /** 任务清单（最近的在前）；未公告的前台任务不在此列。 */
   list(): BackgroundTask[] {
     return [...this.records.values()]
+      .filter((task) => !this.unannounced.has(task.taskId))
       .sort((a, b) => b.startedAt - a.startedAt || numericOf(b.taskId) - numericOf(a.taskId))
       .map((task) => ({ ...task }));
   }
 
-  /** 某一任务的记录快照；未知 id 返回 undefined。 */
+  /** 某一任务的记录快照；未知或未公告的前台任务返回 undefined。 */
   task(taskId: string): BackgroundTask | undefined {
+    if (this.unannounced.has(taskId)) return undefined;
     const record = this.records.get(taskId);
     return record ? { ...record } : undefined;
   }
 
-  /** 是否有在跑的任务（信息面用；**不**计入会话的忙判定）。 */
+  /** 是否有在跑的正式后台任务（信息面用；未公告前台任务不算，也**不**计入会话的忙判定）。 */
   hasRunningTasks(): boolean {
-    return this.live.size > 0;
+    for (const taskId of this.live.keys()) {
+      if (!this.unannounced.has(taskId)) return true;
+    }
+    return false;
   }
 
   /**
@@ -381,15 +409,151 @@ export class BackgroundTaskManager {
    * 抛错，且此时**还没有起任何进程**。
    */
   start(command: string, cwdOverride?: string): BackgroundTask {
-    if (this.live.size >= this.maxRunning) {
+    return this.spawnTask(command, { cwd: cwdOverride, announced: true });
+  }
+
+  /**
+   * 起一个**未公告**的前台任务（bounded bash）：进程、输出文件、终态与退出码
+   * 都走同一套生命周期，但不进清单、不落索引、不发 started/exited 事件。
+   * 调用方等 `waitForeground`：到预算前退出就 `releaseForeground` 清掉临时
+   * 记录与文件；到点仍在跑就 `promote` 转为正式后台任务（从此刻起可见、可
+   * 读、可停，输出文件从起跑起就完整落盘）。
+   */
+  startForeground(command: string, options: ForegroundStartOptions = {}): BackgroundTask {
+    return this.spawnTask(command, {
+      cwd: options.cwd,
+      env: options.env,
+      shellPath: options.shellPath,
+      announced: false,
+      onOutput: options.onOutput,
+    });
+  }
+
+  /**
+   * 等前台任务在预算内落定或到点。到点但仍在跑返回 status:"timeout"；终态
+   * 返回 status:"terminal"（含退出码）。墙钟用 Date.now（可注入时钟只管记账
+   * 时刻，不驱动等待）。
+   */
+  async waitForeground(taskId: string, budgetMs: number): Promise<ForegroundWaitResult> {
+    const deadline = Date.now() + Math.max(0, budgetMs);
+    for (;;) {
+      const record = this.records.get(taskId);
+      if (!record) throw new Error(`unknown foreground task: ${taskId}`);
+      if (record.status !== "running") return { status: "terminal", task: { ...record } };
+      const left = deadline - Date.now();
+      if (left <= 0) return { status: "timeout", task: { ...record } };
+      await this.waitTerminalOnce(taskId, left);
+    }
+  }
+
+  /** 等前台任务真正落定（abort / 硬超时杀进程之后用，不设预算）。 */
+  async waitForegroundTerminal(taskId: string): Promise<BackgroundTask | undefined> {
+    for (;;) {
+      const record = this.records.get(taskId);
+      if (!record) return undefined;
+      if (record.status !== "running") return { ...record };
+      await this.waitTerminalOnce(taskId, 1000);
+    }
+  }
+
+  /**
+   * 把未公告的前台任务转成正式后台任务：从此刻起进清单、落索引、发 started
+   * 事件；进程与输出文件不动（起跑时已开始写盘）。任务已终态或未知时原样
+   * 返回快照，不补公告。
+   */
+  promote(taskId: string): BackgroundTask | undefined {
+    const record = this.records.get(taskId);
+    if (!record) return undefined;
+    if (!this.unannounced.has(taskId)) return { ...record };
+    if (record.status !== "running") return { ...record };
+    const entry = this.live.get(taskId);
+    // 正式号在转正时现领（bg-N）：未公告的前台任务用独立 fg-M 号，不消耗
+    // background_bash 的短号序列；输出文件一并改名（Windows rename 可能失败，
+    // 失败则沿用 fg-M.log 路径，任务仍完整可用）。
+    const nextTaskId = `bg-${this.nextSeq}`;
+    this.nextSeq += 1;
+    const oldOutputFile = record.outputFile;
+    const nextOutputFile = join(sessionTasksDir(this.options.stateDir, this.options.sessionId), `${nextTaskId}.log`);
+    let outputFile = oldOutputFile;
+    try {
+      renameSync(oldOutputFile, nextOutputFile);
+      outputFile = nextOutputFile;
+    } catch (error) {
+      this.options.log(`foreground task rename failed (${String(error)}); keeping ${oldOutputFile}`);
+    }
+    record.taskId = nextTaskId;
+    record.outputFile = outputFile;
+    this.unannounced.delete(taskId);
+    this.records.delete(taskId);
+    this.records.set(nextTaskId, record);
+    if (entry) {
+      this.live.delete(taskId);
+      this.live.set(nextTaskId, entry);
+    }
+    const cursor = this.modelCursors.get(taskId) ?? 0;
+    this.modelCursors.delete(taskId);
+    this.modelCursors.set(nextTaskId, cursor);
+    const waiters = this.waiters.get(taskId);
+    if (waiters) {
+      this.waiters.delete(taskId);
+      this.waiters.set(nextTaskId, waiters);
+    }
+    const terminalWaiters = this.terminalWaiters.get(taskId);
+    if (terminalWaiters) {
+      this.terminalWaiters.delete(taskId);
+      this.terminalWaiters.set(nextTaskId, terminalWaiters);
+    }
+    this.emitEvent("started", record);
+    this.persist();
+    return { ...record };
+  }
+
+  /** 前台任务被 abort / 硬超时杀进程：立即 SIGKILL 整棵进程树（不设 TERM 宽限）。 */
+  killForeground(taskId: string): void {
+    const entry = this.live.get(taskId);
+    if (!entry) return;
+    this.killTree(entry, "SIGKILL");
+  }
+
+  /**
+   * 释放未公告的前台任务：删记录与临时输出文件。调用方须保证进程已落定
+   * （终态或已 promote 的不调用）；仍在跑的防御性地不动，避免丢跟踪。
+   */
+  releaseForeground(taskId: string): void {
+    if (!this.unannounced.has(taskId) || this.live.has(taskId)) return;
+    const record = this.records.get(taskId);
+    this.unannounced.delete(taskId);
+    this.records.delete(taskId);
+    this.modelCursors.delete(taskId);
+    if (record) {
+      try {
+        unlinkSync(record.outputFile);
+      } catch {
+        // 终态清理时已删或本来就没有
+      }
+    }
+  }
+
+  private spawnTask(
+    command: string,
+    options: {
+      cwd?: string;
+      env?: NodeJS.ProcessEnv;
+      shellPath?: string;
+      announced: boolean;
+      onOutput?: (chunk: Buffer) => void;
+    },
+  ): BackgroundTask {
+    const runningAnnounced = [...this.live.keys()].filter((taskId) => !this.unannounced.has(taskId)).length;
+    if (options.announced && runningAnnounced >= this.maxRunning) {
       throw new Error(
         `background task limit reached: at most ${this.maxRunning} tasks can run at once in this session (read or stop one with task_output / task_stop)`,
       );
     }
-    const cwd = cwdOverride ?? this.cwd ?? process.cwd();
+    const cwd = options.cwd ?? this.cwd ?? process.cwd();
     const dir = sessionTasksDir(this.options.stateDir, this.options.sessionId);
     mkdirSync(dir, { recursive: true });
-    const taskId = `bg-${this.nextSeq}`;
+    const taskId = options.announced ? `bg-${this.nextSeq}` : `fg-${this.nextForegroundSeq}`;
     const outputFile = join(dir, `${taskId}.log`);
     // 输出文件必须先于进程建好：建不出来就在这里抛，没有进程可漏。反过来
     // （先 spawn 再 open）一旦 open 失败，已经起跑的进程组不进 records/live、
@@ -397,7 +561,7 @@ export class BackgroundTaskManager {
     const fd = openSync(outputFile, "w");
     // shell 与参数照 SDK 的 getShellConfig()（与内置 bash 工具同一解析：
     // Unix 是 /bin/bash -c；仅旧 WSL bash 走 stdin 传输）
-    const shell = getShellConfig();
+    const shell = getShellConfig(options.shellPath);
     const stdinTransport = shell.commandTransport === "stdin";
     let child: ChildProcess;
     try {
@@ -406,7 +570,7 @@ export class BackgroundTaskManager {
         stdinTransport ? shell.args : [...shell.args, command],
         {
           cwd,
-          env: process.env,
+          env: options.env ?? process.env,
           // 与 SDK 前台 bash 同款，按平台闸：
           // - POSIX：独立进程组（pgid = 子进程 pid）——停任务杀整组，含命令
           //   自己再起的子进程；父进程退出也不受终端信号牵连。
@@ -428,7 +592,8 @@ export class BackgroundTaskManager {
       }
       throw error;
     }
-    this.nextSeq += 1;
+    if (options.announced) this.nextSeq += 1;
+    else this.nextForegroundSeq += 1;
     const record: BackgroundTask = {
       taskId,
       sessionId: this.options.sessionId,
@@ -450,6 +615,7 @@ export class BackgroundTaskManager {
       finalized: false,
       killTimer: null,
       drainTimer: null,
+      outputListener: options.onOutput ?? null,
     };
     if (stdinTransport) {
       // 写端提前关掉时 error 异步到达：消费掉（与 SDK 同款）
@@ -476,6 +642,10 @@ export class BackgroundTaskManager {
     this.records.set(taskId, record);
     this.live.set(taskId, entry);
     this.modelCursors.set(taskId, 0);
+    if (!options.announced) {
+      this.unannounced.add(taskId);
+      return { ...record };
+    }
     this.persist();
     this.emitEvent("started", record);
     return { ...record };
@@ -492,7 +662,7 @@ export class BackgroundTaskManager {
     opts: { waitSeconds?: number; maxBytes?: number } = {},
   ): Promise<ModelReadResult | null> {
     const record = this.records.get(taskId);
-    if (!record) return null;
+    if (!record || this.unannounced.has(taskId)) return null;
     const requested = opts.maxBytes ?? DEFAULT_MODEL_READ_BYTES;
     const maxBytes = Math.max(1, Math.min(Math.floor(requested), MAX_MODEL_READ_BYTES));
     const waitSeconds = Math.max(0, Math.min(opts.waitSeconds ?? 0, MAX_WAIT_SECONDS));
@@ -535,7 +705,7 @@ export class BackgroundTaskManager {
    */
   readChunk(taskId: string, offset: number, maxBytes?: number): PageReadResult | null {
     const record = this.records.get(taskId);
-    if (!record || !Number.isFinite(offset) || offset < 0 || !Number.isInteger(offset)) return null;
+    if (!record || this.unannounced.has(taskId) || !Number.isFinite(offset) || offset < 0 || !Number.isInteger(offset)) return null;
     const requested = maxBytes ?? DEFAULT_PAGE_READ_BYTES;
     const cap = Math.max(1, Math.min(Math.floor(requested), MAX_PAGE_READ_BYTES));
     const snapshot = { ...record };
@@ -582,7 +752,7 @@ export class BackgroundTaskManager {
    */
   stop(taskId: string): BackgroundTask | undefined {
     const record = this.records.get(taskId);
-    if (!record) return undefined;
+    if (!record || this.unannounced.has(taskId)) return undefined;
     const entry = this.live.get(taskId);
     if (!entry) return { ...record };
     this.killTree(entry, "SIGTERM");
@@ -713,6 +883,13 @@ export class BackgroundTaskManager {
       record.bytes += keep;
       record.droppedBytes += chunk.length - keep;
     }
+    if (entry.outputListener) {
+      try {
+        entry.outputListener(chunk);
+      } catch (error) {
+        this.options.log(`foreground bash output listener failed: ${String(error)}`);
+      }
+    }
     this.wake(record.taskId);
   }
 
@@ -736,9 +913,20 @@ export class BackgroundTaskManager {
     record.exitCode = killed ? null : entry.exitCode;
     record.endedAt = this.now();
     this.live.delete(record.taskId);
-    this.persist();
-    this.emitEvent("exited", record);
+    if (this.unannounced.has(record.taskId)) {
+      // 未公告的前台任务：不落盘、不发事件；输出文件由 SDK 的前台结果自带
+      // 临时文件兜底，这里直接清掉，避免留下无人认领的日志。
+      try {
+        unlinkSync(record.outputFile);
+      } catch {
+        // 删除失败不影响终态
+      }
+    } else {
+      this.persist();
+      this.emitEvent("exited", record);
+    }
     this.wake(record.taskId);
+    this.wakeTerminal(record.taskId);
   }
 
   /** 向任务的整棵进程树发信号（平台分支见 `killTreeWith`）。 */
@@ -901,6 +1089,36 @@ export class BackgroundTaskManager {
     for (const waiter of set) waiter();
   }
 
+  private waitTerminalOnce(taskId: string, maxMs: number): Promise<void> {
+    return new Promise((resolve) => {
+      const set = this.terminalWaiters.get(taskId) ?? new Set<() => void>();
+      this.terminalWaiters.set(taskId, set);
+      let done = false;
+      const waiter = () => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        set.delete(waiter);
+        resolve();
+      };
+      const timer = setTimeout(() => {
+        if (done) return;
+        done = true;
+        set.delete(waiter);
+        resolve();
+      }, Math.max(0, maxMs));
+      timer.unref?.();
+      set.add(waiter);
+    });
+  }
+
+  private wakeTerminal(taskId: string): void {
+    const set = this.terminalWaiters.get(taskId);
+    if (!set) return;
+    this.terminalWaiters.delete(taskId);
+    for (const waiter of set) waiter();
+  }
+
   /** 起跑/结束事件：条目进会话（页面刷新任务清单），结束另发完成通知。 */
   private emitEvent(kind: "started" | "exited", record: BackgroundTask): void {
     const snapshot = { ...record };
@@ -932,9 +1150,9 @@ export class BackgroundTaskManager {
     const dir = sessionTasksDir(this.options.stateDir, this.options.sessionId);
     try {
       mkdirSync(dir, { recursive: true });
-      const all = [...this.records.values()].sort(
-        (a, b) => b.startedAt - a.startedAt || numericOf(b.taskId) - numericOf(a.taskId),
-      );
+      const all = [...this.records.values()]
+        .filter((task) => !this.unannounced.has(task.taskId))
+        .sort((a, b) => b.startedAt - a.startedAt || numericOf(b.taskId) - numericOf(a.taskId));
       // 保留最近 N 条（在跑的任务绝不进清理候选——它必然是最新的一批，但
       // 不赌排序细节）；更早的连同日志一起清。
       const keep = new Set(all.slice(0, this.retention).map((task) => task.taskId));

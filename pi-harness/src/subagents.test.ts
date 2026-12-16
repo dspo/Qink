@@ -1945,15 +1945,17 @@ describe("depth defence", () => {
       "task_output",
       "task_stop",
     ]);
-    // 用户包仍全挡（noExtensions）；inline 带常开的 abort 分类守卫与批注
-    // 投影守卫 + 选择性装载的 todos（issue_3 阶段 A2），其余 zu 扩展不进子会话。
+    // 用户包仍全挡（noExtensions）；inline 带常开的 abort 分类守卫、批注投影
+    // 守卫与 bounded bash 守卫（硬超时） + 选择性装载的 todos（issue_3 阶段 A2），
+    // 其余 zu 扩展不进子会话。
     const loaderOptions = loaderOptionsOf(serviceOptions);
     expect(loaderOptions.noExtensions).toBe(true);
     expect(loaderOptions.appendSystemPrompt).toEqual(["you are a worker"]);
-    expect(loaderOptions.extensionFactories).toHaveLength(3);
+    expect(loaderOptions.extensionFactories).toHaveLength(4);
     expect(typeof loaderOptions.extensionFactories![0]).toBe("function");
     expect(typeof loaderOptions.extensionFactories![1]).toBe("function");
-    const todosFactory = loaderOptions.extensionFactories![2] as { name?: string; factory?: unknown };
+    expect(typeof loaderOptions.extensionFactories![2]).toBe("function");
+    const todosFactory = loaderOptions.extensionFactories![3] as { name?: string; factory?: unknown };
     expect(todosFactory.name).toBe("zu:todos");
     expect(typeof todosFactory.factory).toBe("function");
     // 技能随扩展进子会话：TODOS_RULE 让模型先读 todos 技能，技能必须可读。
@@ -1963,7 +1965,7 @@ describe("depth defence", () => {
     expect(captured[0]!.services).toEqual({});
   });
 
-  test("disabledExtensions 关掉 todos：子会话只剩 abort 与批注投影两个常开守卫，技能与提示节一起缺席", async () => {
+  test("disabledExtensions 关掉 todos：子会话只剩 abort、批注投影与 bounded bash 三个常开守卫，技能与提示节一起缺席", async () => {
     const root = workspace();
     const stateDir = join(root, "state");
     mkdirSync(stateDir, { recursive: true });
@@ -1974,9 +1976,10 @@ describe("depth defence", () => {
     expect(captured[0]!.excludeTools).toEqual(["dispatch", "list_agents", "background_bash", "task_output", "task_stop"]);
     const loaderOptions = loaderOptionsOf(serviceOptions);
     expect(loaderOptions.noExtensions).toBe(true);
-    expect(loaderOptions.extensionFactories).toHaveLength(2);
+    expect(loaderOptions.extensionFactories).toHaveLength(3);
     expect(typeof loaderOptions.extensionFactories![0]).toBe("function");
     expect(typeof loaderOptions.extensionFactories![1]).toBe("function");
+    expect(typeof loaderOptions.extensionFactories![2]).toBe("function");
     expect(loaderOptions.additionalSkillPaths).toBeUndefined();
   });
 });

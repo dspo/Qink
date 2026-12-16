@@ -401,6 +401,52 @@ describe("注册卡分派", () => {
     expect(ask.queryByTestId("fake-ask")).not.toBeNull();
   });
 
+  test("bash 自动转后台结果（details.task）条件走 BackgroundCard；普通 bash 结果仍落通用行", () => {
+    const backgrounded = renderTool(
+      tool({
+        toolCallId: "b1",
+        name: "bash",
+        title: "bash",
+        toolKind: "execute",
+        rawInput: { command: "bun run dev" },
+        meta: {
+          details: {
+            task: {
+              taskId: "bg-1",
+              sessionId: "s",
+              command: "bun run dev",
+              cwd: "/tmp",
+              status: "running",
+              exitCode: null,
+              startedAt: 1,
+              outputFile: "/tmp/state/tasks/s/bg-1.log",
+              bytes: 0,
+              droppedBytes: 0,
+            },
+          },
+        },
+      }),
+    );
+    expect(backgrounded.queryByTestId("tool-card")).not.toBeNull();
+    expect(backgrounded.queryByTestId("bg-card")).not.toBeNull();
+    expect(backgrounded.queryByTestId("bg-command")!.textContent).toContain("$ bun run dev");
+    backgrounded.unmount();
+
+    const foreground = renderTool(
+      tool({
+        toolCallId: "b2",
+        name: "bash",
+        title: "bash",
+        toolKind: "execute",
+        rawInput: { command: "ls" },
+        output: "a.txt",
+        meta: { details: { truncation: { truncated: false } } },
+      }),
+    );
+    expect(foreground.queryByTestId("tool-card")).toBeNull();
+    expect(foreground.queryByTestId("tool-call")).not.toBeNull();
+  });
+
   test("没有卡或没有 details 都落通用行", () => {
     const noDetails = renderTool(tool({ toolCallId: "r3", name: "visualize", title: "visualize", toolKind: "other" }));
     expect(noDetails.queryByTestId("tool-card")).toBeNull();

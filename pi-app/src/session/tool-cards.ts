@@ -32,18 +32,29 @@ export type ToolCardRenderer = (props: ToolCardProps) => ReactNode;
 /** 注册选项：always = 任何阶段都渲染（缺省只对「有 details 的结果」分派） */
 export interface ToolCardOptions {
   always?: boolean;
+  /**
+   * 条件分派：在 always/details 门槛之外再问一次；返回 false 时落回通用紧凑行。
+   * 用于 `bash` 这类混合工具——只有自动转后台的结果（details.task）才换卡，
+   * 普通前台结果仍走通用工具行。
+   */
+  when?: (props: ToolCardProps) => boolean;
 }
 
 interface Registration {
   renderer: ToolCardRenderer;
   always: boolean;
+  when?: (props: ToolCardProps) => boolean;
 }
 
 const renderers = new Map<string, Registration>();
 
 /** 按工具名注册；同名再注册是替换（最后一个模块赢） */
 export function registerToolCard(name: string, renderer: ToolCardRenderer, options?: ToolCardOptions): void {
-  renderers.set(name, { renderer, always: options?.always === true });
+  renderers.set(name, {
+    renderer,
+    always: options?.always === true,
+    ...(options?.when ? { when: options.when } : {}),
+  });
 }
 
 /** 按工具名取渲染器；没有注册返回 undefined */
@@ -54,4 +65,12 @@ export function toolCardFor(name: string): ToolCardRenderer | undefined {
 /** 这张卡是否声明了「任何阶段都渲染」 */
 export function toolCardAlways(name: string): boolean {
   return renderers.get(name)?.always ?? false;
+}
+
+/** 某工具在该 props 下是否走注册卡：无注册 → false；when 先于 always/details 门槛。 */
+export function toolCardShown(name: string, props: ToolCardProps): boolean {
+  const registration = renderers.get(name);
+  if (!registration) return false;
+  if (registration.when && !registration.when(props)) return false;
+  return registration.always || props.details !== undefined;
 }

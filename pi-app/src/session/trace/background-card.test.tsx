@@ -11,7 +11,7 @@ import { FakeSessionBridge } from "@/bridge/fake";
 import { setTerminalLoader, type TerminalModule } from "@/components/ui/terminal";
 import { resetStore, sessionTasks, tasksFor } from "@/store/sessions";
 import { setLocale } from "@/ui/i18n";
-import { toolCardAlways, toolCardFor, type ToolCardProps } from "@/session/tool-cards";
+import { toolCardAlways, toolCardFor, toolCardShown, type ToolCardProps } from "@/session/tool-cards";
 import { BackgroundCard, resetBackgroundExpansion } from "./background-card";
 
 const globalFlags = globalThis as { BASE_UI_ANIMATIONS_DISABLED?: boolean };
@@ -225,10 +225,23 @@ describe("后台命令行（background_bash 卡）", () => {
     expect(node("bg-truncated")).toBeNull();
   }, 10_000);
 
-  test("注册表：background_bash 声明 always——pending、没有 details 也走卡", () => {
+  test("注册表：background_bash 声明 always；bash 只在 details.task 形状合法时条件走卡", () => {
     expect(toolCardAlways("background_bash")).toBe(true);
     expect(toolCardFor("background_bash")).toBe(BackgroundCard);
+    expect(toolCardFor("bash")).toBe(BackgroundCard);
     expect(toolCardAlways("bash")).toBe(false);
+    // 自动转后台的 bash 结果 → 走后台卡
+    expect(toolCardShown("bash", cardProps({ name: "bash", details: { task: task() } }))).toBe(true);
+    // 普通前台 bash 结果（只有截断事实）或还没 details → 落回通用工具行
+    expect(toolCardShown("bash", cardProps({ name: "bash", details: { truncation: { truncated: true } } }))).toBe(false);
+    expect(toolCardShown("bash", cardProps({ name: "bash", details: undefined }))).toBe(false);
+  });
+
+  test("自动转后台的 bash 结果：同一张卡按 bash 命令与 tasks 记录渲染（运行中/停止钮）", () => {
+    render(<BackgroundCard {...cardProps({ name: "bash", details: { task: task() } })} />);
+    expect(node("bg-command")!.textContent).toBe("$ bun run dev");
+    expect(node("bg-status")!.getAttribute("data-status")).toBe("running");
+    expect(node("bg-stop")).not.toBeNull();
   });
 });
 

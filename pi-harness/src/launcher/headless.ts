@@ -17,8 +17,9 @@
  * - 会话落盘共享 + 末帧 sessionId 作为 GUI 续聊钩子。
  *
  * **headless 不装交互扩展**：ask/queue/title/todos 等 _zu 面需要宿主页面，
- * 一次性进程没有页面可交互。`noExtensions` 挡用户包与官方内置扩展，inline
- * 工厂一个不装——对照 subagents.ts 的子会话：那边装 abort-classification/
+ * 一次性进程没有页面可交互。`noExtensions` 挡用户包与官方内置扩展；inline
+ * 工厂只装 bounded bash（覆盖内置 bash、加默认超时；不依赖宿主页面，与
+ * subagents.ts 的子会话同款）——对照 subagents.ts：那边还装 abort-classification/
  * quote-projection/todos 是页面名册与投影要读的，这里没有任何读者。纯 Pi
  * 会话 + 定义 override；`excludeTools` 只是纵深防御（noExtensions 之后本无
  * dispatch 可言，防的是未来有人给 headless 加扩展面时忘了这条红线）。
@@ -40,6 +41,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { findPiSessionFile } from "../runtime";
 import { discoverAgents, finalOutput, WRAP_UP, type AgentDefinition } from "../subagents";
+import { boundedBashExtension, syncBashShellSettings, type BashShellSettings } from "../bounded-bash";
 import { resolveProjectTrust } from "../trust";
 
 /** `--model`/frontmatter `model` 解析出的会话模型（不引 pi-ai 的类型面）。 */
@@ -343,20 +345,26 @@ export async function runDispatch(argv: string[], deps: HeadlessDeps = {}): Prom
   }
 
   const makeServices = deps.createServices ?? createAgentSessionServices;
+  const settingsManager = SettingsManager.create(args.cwd, agentDir, { projectTrusted: decision.trusted });
+  const bashShell: BashShellSettings = {};
+  syncBashShellSettings(bashShell, settingsManager);
   let services: AgentSessionServices;
   try {
     services = await makeServices({
       cwd: args.cwd,
       agentDir,
-      settingsManager: SettingsManager.create(args.cwd, agentDir, { projectTrusted: decision.trusted }),
+      settingsManager,
       resourceLoaderOptions: {
         noExtensions: true,
+        // inline 工厂照常装载：bounded bash 覆盖内置 bash，加默认超时保护
+        extensionFactories: [boundedBashExtension({ cwd: args.cwd, shell: bashShell })],
         ...(definition ? { appendSystemPrompt: [definition.systemPrompt] } : {}),
       },
     });
   } catch (error) {
     return fail(`cannot assemble the session: ${messageOf(error)}`, 1);
   }
+  syncBashShellSettings(bashShell, services.settingsManager);
 
   // --continue：重开既有会话续跑（prompt 为新一轮）；解析不出就用法错误。
   let manager: SessionManager;

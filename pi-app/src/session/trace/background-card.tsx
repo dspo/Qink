@@ -1,6 +1,6 @@
 /**
- * background_bash 的工具行（trace 泳道的后台命令行）：模型把命令放到后台跑，
- * 转录里是一行命令加它此后的状态——
+ * background_bash 与自动转后台的 bash 的工具行（trace 泳道的后台命令行）：
+ * 模型把命令放到后台跑，转录里是一行命令加它此后的状态——
  *
  *   [▣] $ bun run dev                              ● 运行中 1m12s   [■]
  *
@@ -261,3 +261,6 @@ export function BackgroundCard(props: ToolCardProps): ReactNode {
 // 装配期注册（tool-row.tsx 引本模块）：always = 结果还没到时也走卡（命令一放下
 // 就是一行命令 + 运行中的状态）；同名再注册是替换，重载安全
 registerToolCard("background_bash", BackgroundCard, { always: true });
+// 前台 bash 到预算自动转后台的结果（details.task 形状合法）也走同一张卡；
+// 普通前台结果 details 只有 truncation/fullOutputPath，when=false 落回通用工具行。
+registerToolCard("bash", BackgroundCard, { when: (props) => taskOfDetails(props.details) !== undefined });

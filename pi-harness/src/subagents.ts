@@ -44,6 +44,7 @@ import {
 import { abortClassificationExtension } from "./extensions/abort-classification";
 import { quoteProjectionExtension } from "./extensions/quote-projection";
 import { todosExtensionEntry } from "./extensions/todos";
+import { boundedBashExtension, syncBashShellSettings, type BashShellSettings } from "./bounded-bash";
 import { composeExtensions } from "./registry";
 import { DEFAULT_TIMEOUT_MINUTES } from "./prompt-section";
 import { readZuSettings, zuStateDir } from "./settings";
@@ -520,6 +521,11 @@ export function createSubagentRunner(
               parentSession: parent || undefined,
             });
       const shared = captain.services;
+      // 有界 bash（硬超时模式）：子代理没有后台任务面，到预算直接杀进程并返回
+      // 超时错误；壳设置先取 captain 共享的 settingsManager，装配后再按子会话
+      // services 回填一次（测试注入的假 services 可能没有）。
+      const bashShell: BashShellSettings = {};
+      syncBashShellSettings(bashShell, shared?.settingsManager);
       // 分类守卫的会话引用：工厂在装配期执行，handler 在 message_end 才读
       const childRef: { session: AgentSession | null } = { session: null };
       // todos 按子会话 id（即 runId）建键：计划落点与名册投影的读取落点同源
@@ -544,11 +550,14 @@ export function createSubagentRunner(
             // 批注投影与主会话同一守卫：任务文本可能原样转发用户消息，
             // 尾块在子会话的模型边界同样要换成引用材料块
             quoteProjectionExtension(),
+            // 覆盖内置 bash：子代理的硬超时守卫（默认 120s / 上限 600s）
+            boundedBashExtension({ cwd: captain.cwd, shell: bashShell }),
             ...todosComposed.factories,
           ],
           ...(todosComposed.skillDirs.length > 0 ? { additionalSkillPaths: todosComposed.skillDirs } : {}),
         },
       });
+      syncBashShellSettings(bashShell, built.settingsManager);
       let model = captain.session.model;
       if (definition.model?.includes("/")) {
         const [provider, ...rest] = definition.model.split("/");
@@ -562,7 +571,8 @@ export function createSubagentRunner(
         ...(definition.tools ? { tools: definition.tools } : {}),
         // 纵深防御：子会话装了 todos，也绝不能派发或列出（两级规则）；
         // 后台 bash 三工具同样排除——后台任务的归属是主会话（任务按会话 id
-        // 记账、完成通知发给主会话的模型），子代理没有它们的生产者/消费者面。
+        // 记账、完成通知发给主会话的模型），子代理没有它们的生产者/消费者面；
+        // 子代理自己的 bash 走 bounded bash 的硬超时模式（boundedBashExtension）。
         excludeTools: ["dispatch", "list_agents", "background_bash", "task_output", "task_stop"],
       });
       const session = created.session;

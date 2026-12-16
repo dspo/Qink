@@ -590,7 +590,8 @@ JSON 预览），而是一张自带状态的单行卡（`session/trace/dispatch-
 ### 9.11 后台 bash 与输出预览
 
 后端是 `background_bash` / `task_output` / `task_stop` 三个工具与 `_zu/tasks/*`
-三条命令（决策 Q50；任务不跨 sidecar 进程存活、不计入会话的忙）。页面这边：
+三条命令（决策 Q50；任务不跨 sidecar 进程存活、不计入会话的忙）；主会话前台
+`bash` 到预算自动转后台后也进入同一任务管理器（决策 Q51）。页面这边：
 
 - **后台命令行**（`session/trace/background-card.tsx`，注册表声明 `always`：结果
   没到时也走卡）与工具行同一族——mono 13/20 的命令、同样的折叠暗示与开合位。

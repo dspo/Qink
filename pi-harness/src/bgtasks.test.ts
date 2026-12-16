@@ -780,3 +780,92 @@ function killedTask(root: string) {
     droppedBytes: 0,
   };
 }
+
+describe("未公告前台任务（bounded bash 的后端生命周期）", () => {
+  test("startForeground：不进清单/索引/事件，输出经 onOutput 流式回调；预算内退出后 release 清掉记录与文件", async () => {
+    const root = workspace();
+    const manager = makeManager(root);
+    const { entries, messages } = bindTools(manager, root);
+    const chunks: string[] = [];
+    const record = manager.startForeground("printf fg-live; sleep 0.15; printf done", {
+      onOutput: (chunk) => chunks.push(chunk.toString("utf8")),
+    });
+    expect(record.taskId).toBe("fg-1");
+    expect(manager.list()).toEqual([]);
+    expect(manager.task("fg-1")).toBeUndefined();
+    expect(manager.hasRunningTasks()).toBe(false);
+    // 未公告的 id 对模型控制面不可见
+    expect(await manager.readModelOutput("fg-1")).toBeNull();
+    expect(manager.readChunk("fg-1", 0)).toBeNull();
+    expect(manager.stop("fg-1")).toBeUndefined();
+    expect(existsSync(record.outputFile)).toBe(true);
+    const outcome = await manager.waitForeground("fg-1", 5000);
+    expect(outcome.status).toBe("terminal");
+    expect(outcome.task.status).toBe("exited");
+    expect(outcome.task.exitCode).toBe(0);
+    expect(chunks.join("")).toContain("fg-live");
+    expect(chunks.join("")).toContain("done");
+    // 未公告任务落定即删临时输出文件；记录等 release 再清
+    expect(existsSync(record.outputFile)).toBe(false);
+    manager.releaseForeground("fg-1");
+    expect(manager.list()).toEqual([]);
+    expect(entries).toEqual([]);
+    expect(messages).toEqual([]);
+  });
+
+  test("到预算仍在跑：promote 转为正式后台任务（进清单/落索引/发 started），进程不杀、输出文件完整承接之后退出", async () => {
+    const root = workspace();
+    const manager = makeManager(root);
+    const { entries, messages } = bindTools(manager, root);
+    const record = manager.startForeground("printf before; sleep 0.35; printf after");
+    expect(record.taskId).toBe("fg-1");
+    const outcome = await manager.waitForeground("fg-1", 100);
+    expect(outcome.status).toBe("timeout");
+    expect(outcome.task.status).toBe("running");
+    const promoted = manager.promote("fg-1");
+    expect(promoted).toMatchObject({ taskId: "bg-1", status: "running" });
+    expect(manager.list().map((t) => t.taskId)).toEqual(["bg-1"]);
+    expect(manager.hasRunningTasks()).toBe(true);
+    expect(manager.task("bg-1")?.status).toBe("running");
+    expect(entries.filter((e) => e.customType === "zu.task")).toHaveLength(1);
+    expect((entries[0]!.data as { phase: string }).phase).toBe("started");
+    // 索引已落盘：bg-1 在 tasks.json 里
+    expect(readFileSync(join(root, "tasks", "s1", "tasks.json"), "utf8")).toContain("bg-1");
+    // 模型现在能读到 promote 之前的输出（文件从起跑就在写）
+    const firstRead = await manager.readModelOutput("bg-1");
+    expect(firstRead?.text).toContain("before");
+    await waitTerminal(manager, "bg-1");
+    const settled = manager.task("bg-1")!;
+    expect(settled.status).toBe("exited");
+    expect(settled.exitCode).toBe(0);
+    expect(readFileSync(settled.outputFile, "utf8")).toContain("before");
+    expect(readFileSync(settled.outputFile, "utf8")).toContain("after");
+    await waitFor(() => messages.length >= 1, "promoted task completion message");
+    expect((messages[0]!.message as { content: Array<{ text: string }> }).content[0]!.text).toContain("bg-1");
+  });
+
+  test("killForeground：立即 SIGKILL 进程树，waitForegroundTerminal 收到 killed；release 清掉记录", async () => {
+    const root = workspace();
+    const manager = makeManager(root);
+    const { entries } = bindTools(manager, root);
+    const record = manager.startForeground("sleep 30");
+    manager.killForeground(record.taskId);
+    const terminal = await manager.waitForegroundTerminal(record.taskId);
+    expect(terminal?.status).toBe("killed");
+    expect(terminal?.exitCode).toBeNull();
+    manager.releaseForeground(record.taskId);
+    expect(manager.list()).toEqual([]);
+    expect(entries).toEqual([]);
+  });
+
+  test("并发上限只数正式后台任务：前台未公告任务不占名额，后台到上限后再 start 才抛错", () => {
+    const root = workspace();
+    const manager = makeManager(root, "s1", { maxRunning: 1 });
+    const foreground = manager.startForeground("sleep 0.3");
+    expect(foreground.taskId).toBe("fg-1");
+    const background = manager.start("sleep 0.3");
+    expect(background.taskId).toBe("bg-1");
+    expect(() => manager.start("true")).toThrow(/background task limit reached/);
+    manager.releaseForeground(foreground.taskId);
+  });
+});

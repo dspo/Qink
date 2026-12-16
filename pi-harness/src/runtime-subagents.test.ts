@@ -719,6 +719,10 @@ describe("真 SDK 子会话", () => {
       expect(capture.child!.getToolDefinition("codemode")).toBeUndefined();
       expect(capture.child!.getToolDefinition("tool_search")).toBeUndefined();
       expect(capture.child!.getToolDefinition("read")).toBeDefined();
+      // 子代理的 bash 被 bounded bash 覆盖：硬超时模式（默认 120s / 上限 600s，超时杀进程）
+      const childBash = capture.child!.getToolDefinition("bash") as { description?: string } | undefined;
+      expect(childBash?.description ?? "").toContain("Foreground wait is bounded");
+      expect(childBash?.description ?? "").toContain("killed");
       // agent 系统提示挂上了子会话。
       expect(capture.child!.systemPrompt).toContain("You are a worker subagent");
 
