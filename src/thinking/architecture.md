@@ -1483,6 +1483,7 @@ LLM 厂商（Anthropic `cache_control` / OpenAI prompt cache）缓存请求的**
 | 工具增删 | append-only delta，不动 tools 数组 | M14 |
 | 系统提示装配 | sections 稳定序；动态内容入尾部 | M14 |
 | retry / 流恢复 | **重放字节一致前缀**；流恢复从语义锚点重发，不重写已缓存前缀 | M11 |
+| **流级重试边界** | 已提交输出后的可重试错误**不自动重放、不降级**（只影响「是否重放」，不改变重放时的字节一致性）；**溢出是明文例外**，仍走 compact-and-retry | 见下方「流级重试边界」段 |
 | steering / follow-up | 用户消息**尾部追加**；仅在完整工具批后的模型请求边界 drain（绝不插在 tool_calls 与 results 之间） | M13 |
 | abort | 不 churn 持久前缀；中断 turn 落盘前缀一致 | M13 |
 | context_edit | **append-only**（targetId+replacement）；持久前缀字节不变，投影期应用 | M10 |
@@ -1491,6 +1492,15 @@ LLM 厂商（Anthropic `cache_control` / OpenAI prompt cache）缓存请求的**
 | resume / fork | resume 重建**字节一致** wire 前缀（缓存可暖）；fork = 新会话新缓存 | M10 |
 | 模型切换 | sanctioned 缓存重置（不同模型不同缓存键） | M15 |
 | cache warming | TTL 90% 处刷新（≥10s 裕量）；仅当 `continuationProbability×missCost − warmCost ≥ 阈值`；重放 `maxTokens=1` 字节一致；**budget-based thinking 不可重放**（budget 由 max_tokens 推导会改缓存键，须 adaptive thinking） | M16 |
+
+**流级重试边界（已提交输出后不重放）**。重试的前提是「重放无副作用」：一旦本次尝试已向用户流出内容，重放就不再是透明的。
+
+- **已提交输出** = 本次尝试收到首个非空 `text_delta` / `thinking_delta` / `toolcall_delta`，或任一 `toolcall_start`（工具调用块一开，模型已选定调用，重放会换 id / 改内容）。`message_start` / `usage` / 空 delta 不算——尚无对用户可见的内容流出，此前的失败仍按 M11 分类重试（逐位不变）。
+- **默认策略**：已提交输出后的错误（含 `errorType:"stream"` / `5xx` 等可重试类）**不自动重试、不切降级模型**（换模型重放同样会静默替换用户已见内容）：错误对象打 `streamedOutput: true` 标记、message 加 `STREAMED_OUTPUT_NOT_RETRIED` 前缀（原文案保留），以 `retry_suppressed` 观察事件留痕后上抛，走 fatal 路径（半截内容不落盘，与既有 fatal 行为一致）。
+- **hook 可覆盖**：`agent/request-error` 的 payload 新增 `streamedOutput`，listener 返回 `{action:"retry"}` 即显式要求重放（仍受 `maxRetries` 约束）；`abort` / `throw` 不变。无 listener 时行为即默认策略。
+- **溢出例外**：错误分类为 `overflow` 时**不受边界约束**，仍走 M12 compact-and-retry——compaction 改变的是上下文而非盲重放，且是溢出后唯一有意义的恢复路径（不压缩则必再溢出）。已提交输出后溢出的 case 仍保留 `streamedOutput` 标记并随 `context_overflow` 事件透出（`{message, streamedOutput}`），供观测/UI 辨识「半截内容已被压缩重放替换」。
+- **子 agent 同语义**（`subagent.ts` 无 request-error hook / 降级面：只打标 + 不重试，收敛为 isError 结果）。
+- **与「重放字节一致前缀」的关系**：边界只决定**是否**重放；一旦重放（未提交输出、或 hook 显式 retry），请求体仍逐字节一致（§20.3 不变量不受影响）。
 
 ### 20.4 核算与回归（硬验收）
 

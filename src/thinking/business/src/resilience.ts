@@ -102,6 +102,11 @@ export interface LlmErrorMeta {
   httpStatus?: number;
   retryAfterMs?: number;
   requestId?: string;
+  /**
+   * 流级重试边界（§20.3）：本次尝试失败前已向用户流出非空 delta。true 时默认策略
+   * 不自动重试、不降级（由 agent loop 打标；hook 仍可显式 retry 覆盖）。
+   */
+  streamedOutput?: boolean;
 }
 
 /** 从任意抛出值提取结构化错误字段（非对象/缺字段 → 空对象；纯函数，不抛）。 */
@@ -113,7 +118,52 @@ export function errorMetaOf(e: unknown): LlmErrorMeta {
   if (typeof o.httpStatus === "number") meta.httpStatus = o.httpStatus;
   if (typeof o.retryAfterMs === "number") meta.retryAfterMs = o.retryAfterMs;
   if (typeof o.requestId === "string") meta.requestId = o.requestId;
+  if (typeof o.streamedOutput === "boolean") meta.streamedOutput = o.streamedOutput;
   return meta;
+}
+
+// ---- 流级重试边界（§20.3「retry / 流恢复」）：已提交输出后的错误不自动重放 ----
+
+/**
+ * 已提交输出后流失败的错误文案前缀（fatal 面 / 子 agent 错误面据此可辨识；测试断言锚点）。
+ * 原错误文案保留在前缀之后，不覆盖具体原因。
+ */
+export const STREAMED_OUTPUT_NOT_RETRIED =
+  "stream failed after partial output; not retried automatically";
+
+/**
+ * 流事件是否构成「已提交输出」：首个非空 text / thinking / toolcall delta，或 toolcall_start
+ * （工具调用块一开，模型已选定调用；重放会换 id/改内容）。message_start / usage /
+ * 空 delta 不算——尚无任何对用户可见的内容流出，重放无副作用。
+ * 判据是**用户可见性**而非可回放性：thinking_delta 即使是 OpenAI reasoning summary 这类
+ * 仅展示、不进可回放块的思考流，用户已经看到，同样算提交。
+ */
+export function isCommittedOutputEvent(ev: { type: string; text?: string }): boolean {
+  switch (ev.type) {
+    case "text_delta":
+    case "thinking_delta":
+    case "toolcall_delta":
+      return typeof ev.text === "string" && ev.text !== "";
+    case "toolcall_start":
+      return true;
+    default:
+      return false;
+  }
+}
+
+/**
+ * 给已提交输出后的失败错误打标：对象错误就地补 streamedOutput=true（保留结构化字段与
+ * stack），非对象抛出值先包成 Error；Error 的 message 以 STREAMED_OUTPUT_NOT_RETRIED 作
+ * 前缀（原具体文案保留在后，空文案则仅前缀）。
+ */
+export function markStreamedOutput(e: unknown): Error & LlmErrorMeta {
+  const err = (e !== null && typeof e === "object" ? e : new Error(String(e))) as Error & LlmErrorMeta;
+  err.streamedOutput = true;
+  if (err instanceof Error) {
+    const original = typeof err.message === "string" ? err.message : "";
+    err.message = original === "" ? STREAMED_OUTPUT_NOT_RETRIED : `${STREAMED_OUTPUT_NOT_RETRIED}: ${original}`;
+  }
+  return err;
 }
 
 /**

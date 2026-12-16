@@ -16,6 +16,9 @@
 // fallback 链切换（emit model_fallback + router-state custom entry 落盘）。模型切换是
 // sanctioned 缓存重置（§20.3：不同模型不同缓存键）；同一模型的 retry 仍重发逐字节一致
 // 请求体（M11），切换后以新物理 model 重建请求。
+// 流级重试边界（§20.3）：本次尝试已向用户流出首个非空 delta 后失败 → 错误打标
+// streamedOutput，默认不重试、不降级（重放会静默丢弃用户已见内容）；agent/request-error
+// hook 可显式 retry 覆盖。未提交输出前的失败仍按 M11 分类重试（行为逐位不变）。
 // 换掉本文件即换业务，无需改 C++（可插拔证明）。
 import { clearTimeout, emit, exit, now, setTimeout, sleep, traceId } from "engine:runtime";
 import type { AbortSignal } from "engine:runtime";
@@ -47,7 +50,14 @@ import {
   replayWarming,
 } from "./warming.js";
 import type { CacheWarmingEvaluation, CacheWarmingPhase } from "./warming.js";
-import { DEFAULT_RETRY_POLICY, classifyError, errorMetaOf, retryDelayMs } from "./resilience.js";
+import {
+  DEFAULT_RETRY_POLICY,
+  classifyError,
+  errorMetaOf,
+  isCommittedOutputEvent,
+  markStreamedOutput,
+  retryDelayMs,
+} from "./resilience.js";
 import type { LlmErrorMeta, RetryPolicy } from "./resilience.js";
 import {
   ProviderRouter,
@@ -651,6 +661,9 @@ async function streamTurn(
     let text = "";
     let textIndex = -1;
     const toolCallAcc = new ToolCallAccumulator();
+    // 流级重试边界（§20.3）：首个非空 delta 即「已提交输出」——此后失败默认不重试、不降级
+    // （重放会静默丢弃用户已见内容并重新生成：内容可能不同、成本翻倍、UI 闪烁）。
+    let committed = false;
     // Anthropic extended thinking 块（按 contentIndex 归并；thinking_delta 仅展示流如
     // OpenAI reasoning summary 没有 thinking_start，不进入可回放块）。
     const thinkingBlocks = new Map<number, { text: string; signature: string; redactedData: string }>();
@@ -682,6 +695,7 @@ async function streamTurn(
         const ev = streamDecision !== undefined ? streamDecision.event : rawEvent;
         if (cfg.debug) emit("raw_event", { type: ev.type, raw: ev.raw });
         usage.observe(ev);
+        if (!committed && isCommittedOutputEvent(ev)) committed = true;
         if (ev.type === "text_delta") {
           if (textIndex < 0 && typeof ev.contentIndex === "number") textIndex = ev.contentIndex;
           text += ev.text || "";
@@ -805,14 +819,16 @@ async function streamTurn(
       // 取消：不归类、不重试——交给 agent loop 走 aborted 收尾（signal 是唯一判据）。
       if (scope.aborted) throw e;
       // 流错误 / transport 错误统一分类（优先结构化 errorType/httpStatus，缺失回退文案）。
+      // 先用原文案分类与征求 hook；只有真正走流级边界抑制时才 markStreamedOutput（加
+      // 「not retried」前缀）——溢出例外会被 compaction 重放，不能带与行为相反的前缀。
       const message = errorMessage(e);
       const meta = errorMetaOf(e);
       // agent/request-error（waterfall，M14-b）：listener 可覆盖 retry/abort/throw；
-      // 无注册 → undefined → 沿用 M11 默认分类（行为逐位一致）。
+      // 无注册 → undefined → 沿用默认策略（未提交输出时与 M11 分类逐位一致）。
       const errorDecision = await hooks.waterfall<
         RequestErrorEvent,
         RequestErrorDecision | undefined
-      >(HOOK_REQUEST_ERROR, { error: message, attempt, turn }, () => undefined);
+      >(HOOK_REQUEST_ERROR, { error: message, attempt, turn, streamedOutput: committed }, () => undefined);
       const action = errorDecision !== undefined ? errorDecision.action : undefined;
       if (action === "abort") {
         scope.abort(); // 交给 loop 走 aborted 优雅收尾（不归类、不重试）
@@ -820,10 +836,11 @@ async function streamTurn(
       }
       if (action === "throw") throw e;
       if (action === "retry") {
-        // listener 要求重试：仍受 maxRetries 约束（不给出无限重试面）；耗尽后上抛原错误。
+        // listener 显式要求重试：意图优先于流级边界，仍受 maxRetries 约束（不给出无限重试面）；
+        // 耗尽后上抛原错误。
         if (attempt > RETRY_POLICY.maxRetries) throw e;
         const delayMs = retryDelayMs(attempt, RETRY_POLICY, meta.retryAfterMs);
-        emit("retry", { attempt, reason: message, delayMs });
+        emit("retry", { attempt, reason: message, delayMs, streamedOutput: committed });
         usage.discardTurn(); // 失败尝试的半截用量不计入 turn（成功尝试从头累计）
         await sleep(delayMs);
         if (scope.aborted) throw new Error("aborted"); // 退避期间取消：不再重发
@@ -831,20 +848,32 @@ async function streamTurn(
       }
       const cls = classifyError(message, meta.httpStatus, meta.errorType);
       if (cls === "overflow") {
-        // 溢出重试无意义：交给上层上下文恢复（后续里程碑）；此处以可辨识错误终止本 turn。
-        emit("context_overflow", { message });
-        throw new Error("context_overflow: " + message);
+        // 溢出重试无意义：交给上层上下文恢复（M12 compactAndReload）。**溢出是流级重试边界的
+        // 明文例外**（§20.3）：compaction 改变的是上下文而非盲重放，是已提交输出后唯一有意义
+        // 的恢复路径；committed 时仍保留 streamedOutput 标记（观测/审计可辨）并随事件透出，
+        // 文案保持原始溢出原因（不带「not retried」前缀）。
+        const overflowErr = new Error("context_overflow: " + message) as Error & LlmErrorMeta;
+        if (committed) overflowErr.streamedOutput = true;
+        emit("context_overflow", { message, streamedOutput: committed });
+        throw overflowErr;
+      }
+      if (committed) {
+        // 已提交输出：即便可重试也不自动重放（不切模型、不重发）。错误打标 streamedOutput
+        // （message 加可辨识前缀，原文案保留）；下游默认不重试、不降级。
+        const err = markStreamedOutput(e);
+        emit("retry_suppressed", { attempt, reason: errorMessage(err), streamedOutput: true });
+        throw err;
       }
       if (cls === "retryable" && attempt <= RETRY_POLICY.maxRetries) {
         const delayMs = retryDelayMs(attempt, RETRY_POLICY, meta.retryAfterMs);
-        emit("retry", { attempt, reason: message, delayMs });
+        emit("retry", { attempt, reason: message, delayMs, streamedOutput: false });
         usage.discardTurn(); // 失败尝试的半截用量不计入 turn（成功尝试从头累计）
         await sleep(delayMs);
         // 退避 sleep 本身无取消面（引擎 sleep 是单次定时器）；醒来立即检查，取消后绝不重发。
         if (scope.aborted) throw new Error("aborted"); // 退避期间取消：不再重发
         continue; // 同一 body 重发；text/toolCalls/stopReason 为新尝试的局部状态
       }
-      throw e; // fatal 或重试耗尽：沿用既有致命路径
+      throw e; // fatal 或重试耗尽（未提交输出）：沿用既有致命路径，原错误不打标
     } finally {
       if (unregisterAbort !== null) unregisterAbort();
     }
@@ -854,6 +883,7 @@ async function streamTurn(
 // 单 turn 的模型降级（M15-c）：streamTurn 在重试耗尽（retryable）或 fatal 后，若降级链
 // 还有未尝试模型，则切换 active route 并以新物理 model 重建请求重放本 turn。
 //   - overflow 走 compaction（M12），不是降级；run 取消由 agent loop 收尾。
+//   - 已提交输出后的失败（streamedOutput 标记）不降级：换模型重放同样会静默替换用户已见内容。
 //   - tried 单调累积 → 每个模型每 run 最多尝试一次，降级有界无环。
 //   - 模型切换是 sanctioned 缓存重置（§20.3）：emit model_fallback 并落盘路由态；
 //     同一模型内部的 retry 仍由 streamTurn 重发字节一致 body（M11）。
@@ -869,6 +899,8 @@ async function streamTurnWithFallback(
       return await streamTurn(messages, usage, scope, turn, buildBody, activeRoute);
     } catch (e) {
       if (scope.aborted) throw e; // 取消：不归类、不降级
+      // 已提交输出（流级重试边界）：不切模型重放——用户已见内容不可静默替换。
+      if (errorMetaOf(e).streamedOutput === true) throw e;
       const message = errorMessage(e);
       const meta = errorMetaOf(e);
       // 溢出不是降级信号（M12 compact-and-retry 处理）；streamTurn 的 overflow 前缀

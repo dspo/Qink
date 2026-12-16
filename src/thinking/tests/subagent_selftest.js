@@ -8,6 +8,7 @@
 //   - 白名单：explore 子 agent 调用变异工具 → 固定 "tool not available" 错误面，execute
 //     根本不被触达（无副作用）；
 //   - 有界性：maxTurns 耗尽 → isError（该批工具不再执行）；retryable 错误经退避重试；
+//     已流出非空 delta 后的 retryable 错误不自动重放（流级重试边界，错误带 streamedOutput 标记）；
 //   - abort：signal 取消在途流（cancel 被调用）→ isError "aborted"。
 // 结果以 {"kind":"subagent_selftest",...} raw JSON 写 stdout（print），并 emit 事件。
 // 各阶段间 await sleep(0)：切续体重置引擎中断 SLA 时钟。
@@ -242,6 +243,23 @@ async function main() {
     await sleep(0);
   }
 
+  // ---- retry boundary：已流出非空 text_delta 后流截断（errorType:"stream"，retryable）→ 不重放 ----
+  {
+    let attempts = 0;
+    const run = makeDeps((_body, _turn, stream) => {
+      attempts++;
+      return stream([
+        { type: "text_delta", text: "partial" },
+        { type: "error", text: "", error: "stream ended before terminal event", errorType: "stream" },
+      ]);
+    }, { maxRetries: 3 }); // 预算充足：不重试只能是边界所致
+    const result = await runSubagentWith({ prompt: "cut me off" }, run.deps);
+    r.retryBoundaryOk =
+      attempts === 1 && result.isError === true &&
+      result.text.includes("not retried") && result.text.includes("stream ended");
+    await sleep(0);
+  }
+
   // ---- abort：signal 取消在途流（cancel 被调用）→ isError "aborted" ----
   {
     const controller = createAbortController();
@@ -371,7 +389,7 @@ async function main() {
 
   const allOk =
     r.registeredOk && r.poolOk && r.loopOk && r.restrictedOk && r.maxTurnsOk &&
-    r.retryOk && r.abortOk && r.wireOk && r.providerStateOk;
+    r.retryOk && r.retryBoundaryOk && r.abortOk && r.wireOk && r.providerStateOk;
   print(JSON.stringify({ kind: "subagent_selftest", ok: allOk, ...r }));
   emit("subagent_selftest", { ok: allOk }); // 事件观测面 marker
   if (!allOk) throw new Error("subagent_selftest failed: " + JSON.stringify(r));

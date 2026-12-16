@@ -18,10 +18,11 @@
 //                        system 字符串跨 turn 复用）；payload {sections}；listener 返回
 //                        {sections} 整体替换，undefined / next() → 直通。
 //   agent/request-error  waterfall — LLM 请求错误路径（流错误 / transport 错误统一入口）；
-//                        payload {error, attempt, turn}；listener 返回 {action}：
-//                        "retry"（有界重试，仍受 maxRetries 约束）/ "abort"（取消本 run，
-//                        走 aborted 优雅收尾）/ "throw"（立即上抛）；undefined → 沿用 M11
-//                        错误分类默认行为（无 listener 时行为与 M11 逐位一致）。
+//                        payload {error, attempt, turn, streamedOutput}；listener 返回 {action}：
+//                        "retry"（有界重试，仍受 maxRetries 约束；显式意图优先于流级重试
+//                        边界）/ "abort"（取消本 run，走 aborted 优雅收尾）/ "throw"（立即
+//                        上抛）；undefined → 沿用默认策略（已提交输出后的错误不自动重试 /
+//                        不降级，其余按 M11 错误分类；无 listener 时行为与 M11 逐位一致）。
 //   llm/stream           waterfall — 每个流事件（for await 内）观察/变换；payload {event}；
 //                        listener 返回 {event} 替换本事件，undefined / next() → 直通。
 //                        无 listener 时行为与直接消费引擎流逐位一致。
@@ -75,19 +76,22 @@ export interface SystemPromptAssembleDecision {
   sections: SystemSection[];
 }
 
-/** agent/request-error payload：错误文案 + 当前尝试序号（1-based）+ 当前 turn（1-based）。 */
+/** agent/request-error payload：错误文案 + 当前尝试序号（1-based）+ 当前 turn（1-based）+ 是否已提交输出。 */
 export interface RequestErrorEvent {
   error: string;
   attempt: number;
   turn: number;
+  /** 本次尝试是否已向用户流出非空 delta（true 时默认策略不自动重试；hook 仍可显式 retry）。 */
+  streamedOutput: boolean;
 }
 
 /**
  * agent/request-error 表态（waterfall 值）：
- * - "retry" → 有界重试（仍受 RETRY_POLICY.maxRetries 约束，耗尽后上抛）；
+ * - "retry" → 有界重试（仍受 RETRY_POLICY.maxRetries 约束，耗尽后上抛）；显式意图优先于
+ *   流级重试边界（payload.streamedOutput === true 时默认不重试）；
  * - "abort" → 取消本 run（scope.abort()），由 agent loop 走 aborted 优雅收尾；
  * - "throw" → 立即上抛原错误（跳过 M11 分类）。
- * undefined → 沿用 M11 默认分类（overflow / retryable / fatal）。
+ * undefined → 沿用默认策略（overflow / 已提交输出不重试 / retryable / fatal）。
  */
 export type RequestErrorAction = "retry" | "abort" | "throw";
 

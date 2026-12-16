@@ -64,6 +64,18 @@ TEXT_SSE = (
         "usage": {"output_tokens": 20}})
     + sse("message_stop", {"type": "message_stop"})
 )
+# 溢出在已流出部分文本之后才以 error 帧到达（流级重试边界的溢出例外：仍走 compact-and-retry）。
+OVERFLOW_AFTER_TEXT_SSE = (
+    sse("message_start", {"type": "message_start", "message": {"id": "msg_o", "usage": {
+        "input_tokens": 500, "output_tokens": 1}}})
+    + sse("content_block_start", {"type": "content_block_start", "index": 0,
+        "content_block": {"type": "text", "text": ""}})
+    + sse("content_block_delta", {"type": "content_block_delta", "index": 0,
+        "delta": {"type": "text_delta", "text": "partial before overflow"}})
+    + sse("error", {"type": "error", "error": {
+        "type": "invalid_request_error",
+        "message": "prompt is too long: 250000 tokens > 200000 maximum"}})
+)
 SUMMARY_SSE = (
     sse("message_start", {"type": "message_start", "message": {"id": "msg_s", "usage": {
         "input_tokens": 60, "output_tokens": 1}}})
@@ -144,6 +156,11 @@ class Handler(BaseHTTPRequestHandler):
                         "type": "invalid_request_error",
                         "message": "prompt is too long: 250000 tokens > 200000 maximum"}},
                         status=400)
+                else:
+                    self.send_sse(TEXT_SSE)
+            elif mode == "overflow_after_text":
+                if self.server.normal_requests == 1:
+                    self.send_sse(OVERFLOW_AFTER_TEXT_SSE)
                 else:
                     self.send_sse(TEXT_SSE)
             else:
@@ -327,6 +344,53 @@ def main():
                   "overflow.event_reason")
         streamed2 = "".join(e["payload"].get("delta", "") for e in evs2 if e["type"] == "message_update")
         check(FINAL_TEXT in streamed2, "overflow.final_text_after_recovery")
+
+        # ---------------- 剧本四：已提交输出后溢出 → 溢出例外（仍 compact-and-retry，保留 streamedOutput 标记） ----------------
+        # 流级重试边界（§20.3）对 overflow 明文豁免：compaction 改变上下文而非盲重放，是溢出后唯一
+        # 有意义的恢复路径。本剧本钉住：已流出 text 后收到 overflow error 帧 → 不走 retry_suppressed /
+        # fatal，仍压缩重放成功；context_overflow 事件携 streamedOutput=true 供观测辨识。
+        r = run(["new", "--cwd", "/tmp/proj", "--dir", tmp], base_env)
+        check(r.returncode == 0, "overflow_late.new_exit")
+        sid4 = json.loads(r.stdout.strip())["id"]
+        path4 = os.path.join(tmp, sid4 + ".jsonl")
+
+        server.mode = "ok"
+        r = run(["prompt", sid4, "SEED-QUESTION late overflow scenario?", "--script", AGENT, "--dir", tmp], small_env)
+        check(r.returncode == 0, "overflow_late.seed_exit")
+
+        server.mode = "overflow_after_text"
+        server.bodies = []
+        server.normal_requests = 0
+        server.summary_requests = 0
+        r = run(["prompt", sid4, "Continue after a late overflow.", "--script", AGENT, "--dir", tmp], small_env)
+        check(r.returncode == 0, "overflow_late.prompt_exit")
+        check(server.normal_requests == 2 and server.summary_requests == 1,
+              "overflow_late.one_recovery_two_normal_one_summary")
+
+        evs4 = events(r.stdout)
+        types4 = [e["type"] for e in evs4]
+        check("partial before overflow" in "".join(e["payload"].get("delta", "") for e in evs4
+                                                     if e["type"] == "message_update"),
+              "overflow_late.partial_text_streamed_before_overflow")
+        check("fatal" not in types4, "overflow_late.no_fatal")
+        check("retry_suppressed" not in types4, "overflow_late.no_retry_suppressed")
+        check(not any(e["type"] == "retry" for e in evs4), "overflow_late.no_retry_event")
+        co_events = [e for e in evs4 if e["type"] == "context_overflow"]
+        check(len(co_events) == 1 and co_events[0].get("payload", {}).get("streamedOutput") is True,
+              "overflow_late.context_overflow_event_flagged_streamed_output")
+        # 溢出例外的文案保持原始溢出原因：不带「not retried」前缀（它确实会被 compaction 重放）
+        if co_events:
+            co_msg = co_events[0].get("payload", {}).get("message", "")
+            check("prompt is too long" in co_msg and "not retried" not in co_msg,
+                  "overflow_late.context_overflow_message_original_no_not_retried_prefix")
+        check(sum(1 for e in evs4 if e["type"] == "compaction") == 1, "overflow_late.compaction_event_once")
+        streamed4 = "".join(e["payload"].get("delta", "") for e in evs4 if e["type"] == "message_update")
+        check(FINAL_TEXT in streamed4, "overflow_late.final_text_after_recovery")
+        records4 = session_records(path4)
+        check(sum(1 for e in records4 if e.get("type") == "compaction") == 1, "overflow_late.compaction_entry_persisted")
+        # 半截内容不落盘（与 fatal/重放行为一致）：只有 seed 与恢复后的完整 assistant 两条。
+        assistants4 = [e for e in records4 if e.get("type") == "message" and (e.get("message") or {}).get("role") == "assistant"]
+        check(len(assistants4) == 2, "overflow_late.partial_not_persisted")
 
     server.shutdown()
     print(f"\n{'ALL PASS' if FAIL == 0 else 'FAILED'} ({FAIL} failures)")

@@ -9,6 +9,12 @@ prompt-cache 前缀稳定）、发出 `retry` AgentEvent、失败尝试不产生
 断言：工具**未执行**（无真实副作用文件）、persist 的 tool_result 为合成失败结果
 （is_error=true + 固定文案）、观察事件 tool_execution_start/end 为失败态、对话
 well-formed（模型下一轮拿 tool_result 后正常收尾）。
+
+剧本三（committed boundary，§20.3 流级重试边界）：响应流出 text_delta "partial answer"
+后直接断连（无终止事件 → 引擎合成 errorType:"stream"，属可重试类）。
+断言：**不自动重试**（server 只收到 1 个请求、`retry` 事件 0 次）、`retry_suppressed`
+事件 1 次且 payload.streamedOutput === true、进程退出码非 0、`fatal` 事件 message 含
+"not retried"、半截内容不落盘（durable assistant 0 条，与既有 fatal 行为一致）。
 """
 import json
 import os
@@ -62,6 +68,17 @@ def truncated_sse(marker_path):
             "usage":{"output_tokens":40}})
         + sse("message_stop", {"type":"message_stop"})
     )
+
+# 已提交输出后截断：流出一段 text_delta 后直接断连（无 content_block_stop / message_delta /
+# message_stop）→ 引擎终态校验合成 errorType:"stream"（可重试类）。用于剧本三：证明
+# 流级重试边界生效（首个非空 delta 之后的可重试错误不自动重放）。
+TRUNC_AFTER_TEXT_SSE = (
+    sse("message_start", {"type":"message_start","message":{"id":"msg_c1","usage":{
+        "input_tokens":50,"output_tokens":1}}})
+    + sse("content_block_start", {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}})
+    + sse("content_block_delta", {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"partial answer"}})
+)
+PARTIAL_TEXT = "partial answer"
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -130,6 +147,10 @@ class Handler(BaseHTTPRequestHandler):
                 )
                 self.send_sse(TEXT_SSE if has_tool_result
                               else truncated_sse(self.server.trunc_marker))
+                return
+            if mode == "trunc_after_text":
+                # 每次都断连（不区分 hits）：若业务层错误地重放，raw_bodies 会多于 1 条。
+                self.send_sse(TRUNC_AFTER_TEXT_SSE)
                 return
             self.send_json({"error": "unexpected mode"}, status=500)
         except (BrokenPipeError, ConnectionResetError):
@@ -297,6 +318,64 @@ def main():
         check("Recovered after retry." in final_text, "trunc.final_text_after_failed_tool")
         check(sum(1 for m in msgs2 if m["role"] == "assistant") == 2,
               "trunc.conversation_well_formed_two_assistants")
+
+        # ---- 剧本三：已提交输出后流截断（errorType:"stream"，可重试类）→ 不自动重试 ----
+        r = run(["new", "--cwd", "/tmp/proj", "--dir", tmp], env)
+        check(r.returncode == 0, "boundary.new_exit")
+        sid3 = json.loads(r.stdout.strip())["id"]
+        path3 = os.path.join(tmp, sid3 + ".jsonl")
+
+        server.mode = "trunc_after_text"
+        server.bodies = []
+        server.raw_bodies = []
+        # 配下降级链：已提交输出后的失败也不得切模型重放（streamTurnWithFallback 同受边界约束）
+        r = run(["prompt", sid3, "Answer then get cut off.", "--script", AGENT, "--dir", tmp,
+                 "--fallback-models", "fallback-model-a,fallback-model-b"], env)
+        check(r.returncode != 0, "boundary.prompt_exit_nonzero")
+
+        evs3 = events(r.stdout)
+        types3 = [e["type"] for e in evs3]
+        # 已流出非空 text_delta 是边界的前提（否则剧本退化为剧本一语义）
+        text3 = "".join(e["payload"].get("delta", "") for e in evs3 if e["type"] == "message_update")
+        check(PARTIAL_TEXT in text3, "boundary.partial_text_streamed")
+        # 不重试、不降级：server 只收到 1 个请求；retry / model_fallback 事件 0 次；retry_suppressed 1 次且带标记
+        check(len(server.raw_bodies) == 1, "boundary.single_request_no_replay")
+        check(not any(e["type"] == "retry" for e in evs3), "boundary.no_retry_event")
+        check(not any(e["type"] == "model_fallback" for e in evs3), "boundary.no_model_fallback_event")
+        suppressed = [e for e in evs3 if e["type"] == "retry_suppressed"]
+        check(len(suppressed) == 1, "boundary.retry_suppressed_once")
+        if suppressed:
+            p = suppressed[0].get("payload", {})
+            check(p.get("streamedOutput") is True, "boundary.retry_suppressed_flagged")
+            check(p.get("attempt") == 1, "boundary.retry_suppressed_attempt_1")
+            check("stream ended" in (p.get("reason") or ""), "boundary.retry_suppressed_reason_keeps_original")
+        # 以 fatal 终止（turn 失败），message 含边界文案与原始错误文案
+        check("fatal" in types3 and "agent_end" not in types3, "boundary.fatal_terminates_run")
+        fatals = [e for e in evs3 if e["type"] == "fatal"]
+        if fatals:
+            msg = fatals[0].get("payload", {}).get("message", "")
+            check("not retried" in msg, "boundary.fatal_message_not_retried")
+            check("stream ended" in msg, "boundary.fatal_message_keeps_original")
+        # 半截内容不落盘（与既有 fatal 行为一致）：durable assistant 0 条
+        msgs3 = session_messages(path3)
+        check(sum(1 for m in msgs3 if m["role"] == "assistant") == 0, "boundary.no_durable_assistant")
+        # 失败尝试的半截用量不计入（无 usage 事件）
+        check(not any(e["type"] == "usage" for e in evs3), "boundary.usage_not_recorded")
+
+        # 剧本一回归：边界不影响「未提交输出前」的重试行为（503 → retry → 成功 仍全绿）
+        server.mode = "retry"
+        server.retry_hits = 0
+        server.bodies = []
+        server.raw_bodies = []
+        r = run(["prompt", sid3, "Say hello after the hiccup, again.", "--script", AGENT, "--dir", tmp], env)
+        check(r.returncode == 0, "boundary.pre_commit_retry_still_works_exit")
+        check(len(server.raw_bodies) == 2 and server.raw_bodies[0] == server.raw_bodies[1],
+              "boundary.pre_commit_retry_still_replays_identical_body")
+        evs3b = events(r.stdout)
+        check(sum(1 for e in evs3b if e["type"] == "retry") == 1
+              and not any(e["type"] == "retry_suppressed" for e in evs3b),
+              "boundary.pre_commit_retry_event_once_no_suppress")
+        check("fatal" not in [e["type"] for e in evs3b], "boundary.pre_commit_retry_completes")
 
     server.shutdown()
     print(f"\n{'ALL PASS' if FAIL == 0 else 'FAILED'} ({FAIL} failures)")

@@ -16,7 +16,8 @@
 // 的后台任务注册表。
 //
 // 有界性：maxTurns（缺省 30）限制子 loop 轮数；LLM retry 走 ./resilience 的分类/退避，
-// 最多 DEFAULT_RETRY_POLICY.maxRetries 次（可用 cfg.maxRetries 覆盖）；opts.signal 贯穿
+// 最多 DEFAULT_RETRY_POLICY.maxRetries 次（可用 cfg.maxRetries 覆盖）；流级重试边界同父 agent
+// （已流出非空 delta 后的失败不自动重放，错误带 streamedOutput 标记）；opts.signal 贯穿
 // 流取消（chat.cancel）与工具 dispatch（Bash 等可取消原语）。
 //
 // M22 子代理变体（architecture.md §19.6 M22；worktree/跨进程随 B2 延后）：
@@ -46,7 +47,14 @@ import {
 import type { LlmWire } from "./providers/wire.js";
 import type { CacheRetention } from "./providers/anthropic.js";
 import { currentRunScope } from "./control.js";
-import { DEFAULT_RETRY_POLICY, classifyError, errorMetaOf, retryDelayMs } from "./resilience.js";
+import {
+  DEFAULT_RETRY_POLICY,
+  classifyError,
+  errorMetaOf,
+  isCommittedOutputEvent,
+  markStreamedOutput,
+  retryDelayMs,
+} from "./resilience.js";
 import type { LlmErrorMeta } from "./resilience.js";
 import { ToolCallAccumulator } from "./stream-json.js";
 import { allTools, defineTool, dispatch, getTool, toolResultContent } from "./tools.js";
@@ -376,6 +384,9 @@ function parseArgsJson(argsJson: string): { args: unknown; error: string | null 
 
 // 单轮流式（含有界 retry）：请求体每轮只构造一次并序列化，重试重发同一字符串
 // （子前缀逐字节一致 → 子缓存命中）；usage 按事件喂子 accumulator。
+// 流级重试边界（§20.3，与父 agent 同语义）：首个非空 delta 后失败不自动重放——子 loop
+// 无 request-error hook / 降级面，只打标（streamedOutput）并以带标记的错误上抛，由
+// runSubagentWith 收敛为 isError 结果。
 async function streamChildTurn(
   request: ChildTurnRequest,
   deps: SubagentDeps,
@@ -388,6 +399,8 @@ async function streamChildTurn(
     const toolCallAcc = new ToolCallAccumulator();
     const providerStates: Array<{ provider: string; items: unknown[] }> = [];
     let stopReason = "end_turn";
+    // 已提交输出：首个非空 text/thinking/toolcall delta 或 toolcall_start 之后不再自动重试。
+    let committed = false;
     try {
       const stream = deps.stream({
         url: request.settings.url,
@@ -398,6 +411,7 @@ async function streamChildTurn(
       setActiveStream(stream);
       for await (const ev of stream) {
         usage.observe(ev);
+        if (!committed && isCommittedOutputEvent(ev)) committed = true;
         if (ev.type === "text_delta") {
           text += ev.text || "";
         } else if (ev.type === "toolcall_start") {
@@ -434,9 +448,10 @@ async function streamChildTurn(
     } catch (e) {
       setActiveStream(null);
       if (signal !== undefined && signal.aborted) throw e; // 取消：不归类、不重试
-      const message = errorMessage(e);
-      const meta = errorMetaOf(e);
-      if (classifyError(message, meta.httpStatus, meta.errorType) !== "retryable" || attempt > deps.maxRetries) throw e;
+      const err = committed ? markStreamedOutput(e) : e; // 已提交输出：打标后不重放
+      const message = errorMessage(err);
+      const meta = errorMetaOf(err);
+      if (committed || classifyError(message, meta.httpStatus, meta.errorType) !== "retryable" || attempt > deps.maxRetries) throw err;
       usage.discardTurn(); // 失败尝试的半截用量不计入子 turn
       await deps.sleep(retryDelayMs(attempt, DEFAULT_RETRY_POLICY, meta.retryAfterMs));
       if (signal !== undefined && signal.aborted) throw e; // 退避期间取消：不重发

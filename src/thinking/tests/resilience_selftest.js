@@ -5,8 +5,12 @@
 import { exit, print } from "engine:runtime";
 import {
   DEFAULT_RETRY_POLICY,
+  STREAMED_OUTPUT_NOT_RETRIED,
   classifyError,
+  errorMetaOf,
+  isCommittedOutputEvent,
   isContextOverflow,
+  markStreamedOutput,
   retryDelayMs,
 } from "../business/resilience.js";
 
@@ -102,6 +106,38 @@ check("fatal_error_type_protocol", classifyError("sse json parse: error", undefi
 check("fatal_quota_beats_network", classifyError("insufficient credits", undefined, "network") === "fatal");
 check("retryable_terminal_message_pattern", classifyError("stream ended before terminal event") === "retryable");
 check("fatal_network_with_400_status", classifyError("bad request", 400, "network") === "fatal");
+
+// ---- 5. 流级重试边界：已提交输出判定 / 错误打标（§20.3）----
+
+// 首个非空 delta 或 toolcall_start 即已提交；message_start / usage / 空 delta 不算
+check("committed_text_delta", isCommittedOutputEvent({ type: "text_delta", text: "a" }) === true);
+check("committed_text_delta_empty", isCommittedOutputEvent({ type: "text_delta", text: "" }) === false);
+check("committed_text_delta_undefined", isCommittedOutputEvent({ type: "text_delta" }) === false);
+check("committed_thinking_delta", isCommittedOutputEvent({ type: "thinking_delta", text: "h" }) === true);
+check("committed_toolcall_delta", isCommittedOutputEvent({ type: "toolcall_delta", text: "{" }) === true);
+check("committed_toolcall_start", isCommittedOutputEvent({ type: "toolcall_start", text: "" }) === true);
+check("not_committed_message_start", isCommittedOutputEvent({ type: "message_start" }) === false);
+check("not_committed_usage", isCommittedOutputEvent({ type: "usage", text: "" }) === false);
+check("not_committed_toolcall_end", isCommittedOutputEvent({ type: "toolcall_end", text: "" }) === false);
+check("not_committed_error", isCommittedOutputEvent({ type: "error", text: "" }) === false);
+
+// 打标：Error 就地（保留结构化字段 / 身份），message 加前缀且保留原文案
+const original = Object.assign(new Error("stream ended before terminal event"), { errorType: "stream" });
+const marked = markStreamedOutput(original);
+check("mark_same_object", marked === original);
+check("mark_flag_set", errorMetaOf(marked).streamedOutput === true && marked.streamedOutput === true);
+check("mark_keeps_error_type", errorMetaOf(marked).errorType === "stream");
+check("mark_message_prefixed",
+  marked.message === STREAMED_OUTPUT_NOT_RETRIED + ": stream ended before terminal event");
+check("mark_keeps_retryable_class", classifyError(marked.message, undefined, "stream") === "retryable");
+check("mark_empty_message_uses_prefix_only", markStreamedOutput(new Error("")).message === STREAMED_OUTPUT_NOT_RETRIED);
+// 非对象抛出值：包成 Error 再打标
+const wrapped = markStreamedOutput("boom");
+check("mark_wraps_primitive", wrapped instanceof Error && wrapped.streamedOutput === true &&
+  wrapped.message === STREAMED_OUTPUT_NOT_RETRIED + ": boom");
+// 未打标的错误：streamedOutput 缺省（不把 undefined 当 true）
+check("meta_streamed_output_absent", errorMetaOf(new Error("x")).streamedOutput === undefined);
+check("meta_streamed_output_boolean_only", errorMetaOf({ streamedOutput: "yes" }).streamedOutput === undefined);
 
 const ok = failures.length === 0;
 print(
