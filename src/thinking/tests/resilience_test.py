@@ -152,6 +152,13 @@ class Handler(BaseHTTPRequestHandler):
                 # 每次都断连（不区分 hits）：若业务层错误地重放，raw_bodies 会多于 1 条。
                 self.send_sse(TRUNC_AFTER_TEXT_SSE)
                 return
+            if mode == "fatal_code":
+                # 429 + invalid_api_key：仅看 HTTP 状态会判 retryable（应重试）；业务码表的 fatal 必须
+                # 把它判成 fatal → 不重试。码与 message 都刻意不命中任何文案正则
+                # （quota/rate limit/...）：只有业务码通道能得出 fatal——清空码表则落 429 → retryable。
+                self.send_json({"error": {"code": "invalid_api_key",
+                                          "message": "Request rejected for this account"}}, status=429)
+                return
             self.send_json({"error": "unexpected mode"}, status=500)
         except (BrokenPipeError, ConnectionResetError):
             pass
@@ -376,6 +383,31 @@ def main():
               and not any(e["type"] == "retry_suppressed" for e in evs3b),
               "boundary.pre_commit_retry_event_once_no_suppress")
         check("fatal" not in [e["type"] for e in evs3b], "boundary.pre_commit_retry_completes")
+
+        # ---- 剧本四：业务码优先于 HTTP 状态（429 + invalid_api_key → fatal，不重试）----
+        # 只靠 HTTP 状态 429 会判 retryable（重试到 maxRetries=5）；业务码表把 invalid_api_key 判成
+        # fatal → 只发 1 次。码与 message 均不命中任何文案正则 → 清空码表则本剧 FAIL（429→retryable）。
+        # 不配降级链（fatal 按 M15-c 设计仍可降级；本剧只钉「不重试」）。
+        r = run(["new", "--cwd", "/tmp/proj", "--dir", tmp], env)
+        check(r.returncode == 0, "quota.new_exit")
+        sid4 = json.loads(r.stdout.strip())["id"]
+        server.mode = "fatal_code"
+        server.bodies = []
+        server.raw_bodies = []
+        r = run(["prompt", sid4, "Answer if you can.", "--script", AGENT, "--dir", tmp], env)
+        check(r.returncode != 0, "quota.prompt_exit_nonzero")
+        evs4 = events(r.stdout)
+        types4 = [e["type"] for e in evs4]
+        check(len(server.raw_bodies) == 1, "quota.single_request_no_retry")
+        check(not any(e["type"] == "retry" for e in evs4), "quota.no_retry_event")
+        check(not any(e["type"] == "retry_suppressed" for e in evs4), "quota.no_retry_suppressed")
+        check("fatal" in types4 and "agent_end" not in types4, "quota.fatal_terminates_run")
+        fatals4 = [e for e in evs4 if e["type"] == "fatal"]
+        if fatals4:
+            msg4 = (fatals4[0].get("payload") or {}).get("message") or ""
+            check("invalid_api_key" in msg4, "quota.fatal_message_has_code")
+        # 反向对照：同一 429 若业务码是 rate_limit_exceeded（可重试码）→ 会重试。由剧本一-b 的
+        # retry_after 场景覆盖（429 + rate_limit_error → 重试成功），两者并立证明业务码确实参与分类。
 
     server.shutdown()
     print(f"\n{'ALL PASS' if FAIL == 0 else 'FAILED'} ({FAIL} failures)")

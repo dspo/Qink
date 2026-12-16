@@ -404,6 +404,7 @@ function streamErrorFromEvent(ev: StreamEvent): Error & LlmErrorMeta {
   if (ev.httpStatus !== undefined) err.httpStatus = ev.httpStatus;
   if (ev.retryAfterMs !== undefined) err.retryAfterMs = ev.retryAfterMs;
   if (ev.requestId !== undefined) err.requestId = ev.requestId;
+  if (ev.errorBody !== undefined) err.errorBody = ev.errorBody;
   return err;
 }
 
@@ -846,7 +847,7 @@ async function streamTurn(
         if (scope.aborted) throw new Error("aborted"); // 退避期间取消：不再重发
         continue; // 同一 body 重发；text/toolCalls/stopReason 为新尝试的局部状态
       }
-      const cls = classifyError(message, meta.httpStatus, meta.errorType);
+      const cls = classifyError(message, meta.httpStatus, meta.errorType, meta.errorBody);
       if (cls === "overflow") {
         // 溢出重试无意义：交给上层上下文恢复（M12 compactAndReload）。**溢出是流级重试边界的
         // 明文例外**（§20.3）：compaction 改变的是上下文而非盲重放，是已提交输出后唯一有意义
@@ -905,7 +906,7 @@ async function streamTurnWithFallback(
       const meta = errorMetaOf(e);
       // 溢出不是降级信号（M12 compact-and-retry 处理）；streamTurn 的 overflow 前缀
       // 与 classifyError 双保险。
-      if (classifyError(message, meta.httpStatus, meta.errorType) === "overflow" || isContextOverflowError(e)) throw e;
+      if (classifyError(message, meta.httpStatus, meta.errorType, meta.errorBody) === "overflow" || isContextOverflowError(e)) throw e;
       const next = router.nextFallback(activeModel, router.triedModels());
       if (next === null) throw e; // 降级链耗尽（或未配置）：上抛原错误走 fatal 路径
       const nextRoute = router.resolve(next);

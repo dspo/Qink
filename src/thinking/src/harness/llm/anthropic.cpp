@@ -44,6 +44,7 @@ void AnthropicAdapter::OnFrame(const SseFrame& frame, std::vector<StreamEvent>& 
         StreamEvent e;
         e.type = StreamEventType::Error;
         e.errorType = "provider";
+        e.errorBody = frame.data;  // 错误帧 data 原文（不受 includeRaw 门控：韧性层据此解析 provider 业务码）
         if (include_raw_) e.raw = frame.data;
         auto doc = Parser().parse(frame.data.data(), frame.data.size());
         simdjson::dom::element err;

@@ -1020,9 +1020,15 @@ Responses 用语义化 `event:` 行（response.output_text.delta 等）；Anthro
   Chat finish_reason / [DONE]；Responses completed/incomplete/failed / [DONE]）。流收束未见终态且未报错
   （干净 EOF 截断、非 SSE 200、代理截断）→ 合成 `errorType:"stream"` 的 Error 事件，**绝不当 end_turn 静默成功**。
 - **结构化错误面**：Error 事件携带 `errorType`（http / network / stream / protocol / provider）、
-  `httpStatus`、`retryAfterMs`（服务端 Retry-After 秒/HTTP-date 换算）、`requestId`；JS 韧性层
-  `classifyError(message, status, errorType)` / `retryDelayMs(..., retryAfterMs)` 优先用结构化字段，
-  缺失时回退文案 pattern（兼容旧路径）。
+  `httpStatus`、`retryAfterMs`（服务端 Retry-After 秒/HTTP-date 换算）、`requestId`、`errorBody`
+  （错误响应体：http 错误为响应体前 2KiB / provider SSE error 帧 data 原文，不受 includeRaw 门控）；
+  JS 韧性层 `classifyError(message, status, errorType, errorBody)` / `retryDelayMs(..., retryAfterMs)`
+  优先用结构化字段，缺失时回退文案 pattern（兼容旧路径）。
+- **provider 业务码分类**（§20.3）：`resilience.ts` 的 `PROVIDER_CODE_CLASS` 数据表把错误响应体里的
+  业务码映射为 `overflow | fatal | retryable`（`extractProviderCodes` 从 OpenAI `error.code` /
+  Anthropic `error.type` / Z.AI 数字 `code` 等形状提取）。判定顺序：文案 overflow → 业务码 overflow →
+  业务码 fatal → 配额文案 fatal → 明确 fatal 状态 → 可重试状态 → errorType → 可重试文案 → 业务码
+  retryable → fatal。**纪律：表只收可核实的协议事实，未知码忽略（不猜），回退既有分类。**
 - **并行工具调用**：toolcall 事件以 `contentIndex` 为块身份，可交错（start0…start1…end0…end1）；
   消费方（agent/subagent）用 `ToolCallAccumulator` 按 index 归并、finish 按 index 排序，不假设单游标嵌套。
 - **raw 逃生舱**：`raw` 帧透传仅 `ChatRequest.includeRaw:true`（业务 `--debug`）时开启；缺省不拷贝、
@@ -1513,6 +1519,12 @@ LLM 厂商（Anthropic `cache_control` / OpenAI prompt cache）缓存请求的**
 - **溢出例外**：错误分类为 `overflow` 时**不受边界约束**，仍走 M12 compact-and-retry——compaction 改变的是上下文而非盲重放，且是溢出后唯一有意义的恢复路径（不压缩则必再溢出）。已提交输出后溢出的 case 仍保留 `streamedOutput` 标记并随 `context_overflow` 事件透出（`{message, streamedOutput}`），供观测/UI 辨识「半截内容已被压缩重放替换」。
 - **子 agent 同语义**（`subagent.ts` 无 request-error hook / 降级面：只打标 + 不重试，收敛为 isError 结果）。
 - **与「重放字节一致前缀」的关系**：边界只决定**是否**重放；一旦重放（未提交输出、或 hook 显式 retry），请求体仍逐字节一致（§20.3 不变量不受影响）。
+
+**错误分类与业务码（§20.3）**。`classifyError` 的判定依赖三类事实：结构化 `errorType/httpStatus`、
+`errorBody` 里的 provider 业务码（`PROVIDER_CODE_CLASS` 数据表）、文案正则兜底。**业务码中的
+overflow/fatal 优先于 HTTP 状态**（例如 OpenAI `insufficient_quota` 即使 HTTP 429 也是 fatal 而非
+retryable；`context_length_exceeded` 即使 HTTP 400 也是 overflow 走 compaction）；**retryable 业务码
+是最后一道兜底**（状态、errorType、文案均未命中才生效）。表只收可核实的协议事实，未知码忽略。
 
 ### 20.4 核算与回归（硬验收）
 

@@ -199,7 +199,16 @@ int main() {
         AnthropicAdapter a;
         std::vector<StreamEvent> evs;
         a.OnFrame({"error", "{\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}"}, evs);
-        Check(evs.size() == 1 && evs[0].errorType == "provider", "anthropic.error_type_provider");
+        Check(evs.size() == 1 && evs[0].errorType == "provider" &&
+                  evs[0].errorBody.find("overloaded_error") != std::string::npos,
+              "anthropic.error_type_provider");
+        // errorBody 不受 includeRaw 门控：include_raw=false 时 raw 为空但 errorBody 仍在
+        AnthropicAdapter a_noraw(false);
+        std::vector<StreamEvent> nrevs;
+        a_noraw.OnFrame({"error", "{\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\"}}"}, nrevs);
+        Check(nrevs.size() == 1 && nrevs[0].errorBody.find("rate_limit_error") != std::string::npos &&
+                  nrevs[0].raw.empty(),
+              "anthropic.error_body_not_gated_by_include_raw");
         AnthropicAdapter b;
         std::vector<StreamEvent> devs;
         b.OnFrame({"message_start", "{bad json"}, devs);

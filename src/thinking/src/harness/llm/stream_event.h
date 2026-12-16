@@ -37,6 +37,9 @@ struct StreamEvent {
     int httpStatus = 0;
     int64_t retryAfterMs = 0;
     std::string requestId;
+    // 错误响应体（仅 Error 事件）：传输级 http 错误 = 响应体前 2048 字节；provider SSE error 帧 =
+    // 该帧 data 原文（JSON）。不受 includeRaw 门控（错误帧小而稀少，韧性层据此解析业务码）。
+    std::string errorBody;
     std::string raw;             // 原始帧 JSON 透传（仅 includeRaw/debug 逃生舱，§15.7）
     int64_t inputTokens = 0;     // MessageStart
     int64_t outputTokens = 0;    // Usage

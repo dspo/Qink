@@ -5,9 +5,11 @@
 import { exit, print } from "engine:runtime";
 import {
   DEFAULT_RETRY_POLICY,
+  PROVIDER_CODE_CLASS,
   STREAMED_OUTPUT_NOT_RETRIED,
   classifyError,
   errorMetaOf,
+  extractProviderCodes,
   isCommittedOutputEvent,
   isContextOverflow,
   markStreamedOutput,
@@ -138,6 +140,76 @@ check("mark_wraps_primitive", wrapped instanceof Error && wrapped.streamedOutput
 // 未打标的错误：streamedOutput 缺省（不把 undefined 当 true）
 check("meta_streamed_output_absent", errorMetaOf(new Error("x")).streamedOutput === undefined);
 check("meta_streamed_output_boolean_only", errorMetaOf({ streamedOutput: "yes" }).streamedOutput === undefined);
+
+// ---- provider 业务码分类（errorBody → 业务码 → 分类）----
+
+// extractProviderCodes：三种真实形状（OpenAI error.code / Anthropic error.type / Z.AI 数字 code）
+check("codes_openai", JSON.stringify(extractProviderCodes('{"error":{"code":"insufficient_quota","type":"insufficient_quota"}}')) ===
+  JSON.stringify(["insufficient_quota", "insufficient_quota"]));
+check("codes_anthropic", JSON.stringify(extractProviderCodes('{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}')) ===
+  JSON.stringify(["overloaded_error"]));
+check("codes_zai_numeric", JSON.stringify(extractProviderCodes('{"code":1308,"msg":"余额不足"}')) === JSON.stringify(["1308"]));
+check("codes_top_level_strings", extractProviderCodes('{"errcode":"E42","error_code":"X"}').join(",") === "e42,x");
+check("codes_empty_on_non_json", JSON.stringify(extractProviderCodes("HTTP 503: <html>")) === "[]");
+check("codes_empty_on_array", JSON.stringify(extractProviderCodes("[1,2]")) === "[]");
+check("codes_empty_on_undefined", JSON.stringify(extractProviderCodes(undefined)) === "[]");
+check("codes_error_not_object_ignored", JSON.stringify(extractProviderCodes('{"error":"boom"}')) === "[]");
+
+// 业务码优先于状态：429 + insufficient_quota 必须是 fatal（仅状态会判 retryable）
+// 文案刻意中性（不含 quota/billing/rate 等模式词）：只有业务码通道能得出 fatal（单靠 429 会 retryable）
+check("code_quota_429_fatal",
+  classifyError("HTTP 429: request rejected", 429, "http", '{"error":{"code":"insufficient_quota"}}') === "fatal");
+check("code_quota_400_fatal",
+  classifyError("HTTP 400: quota", 400, "http", '{"error":{"code":"insufficient_quota"}}') === "fatal");
+// 400 + context_length_exceeded → overflow（业务码 overflow 先于 fatal 状态）
+check("code_ctx_400_overflow",
+  classifyError("HTTP 400: too long", 400, "http", '{"error":{"code":"context_length_exceeded"}}') === "overflow");
+// 429 + rate_limit_exceeded → retryable（状态与码一致）
+check("code_rate_429_retryable",
+  classifyError("HTTP 429: slow", 429, "http", '{"error":{"code":"rate_limit_exceeded"}}') === "retryable");
+// provider 错误帧（无 http 状态）：overloaded_error → retryable
+check("code_overloaded_provider_retryable",
+  classifyError("Overloaded", undefined, "provider", '{"error":{"type":"overloaded_error","message":"Overloaded"}}') === "retryable");
+check("code_auth_401_fatal",
+  classifyError("invalid key", 401, "http", '{"error":{"type":"authentication_error"}}') === "fatal");
+check("code_permission_provider_fatal",
+  classifyError("forbidden", undefined, "provider", '{"error":{"type":"permission_error"}}') === "fatal");
+check("code_zai_1308_fatal",
+  classifyError("HTTP 400: 余额不足", 400, "http", '{"code":1308,"msg":"余额不足"}') === "fatal");
+// 未知码：忽略，回退状态分类（500 → retryable）
+check("code_unknown_falls_back_to_status",
+  classifyError("HTTP 500: oops", 500, "http", '{"error":{"code":"some_new_code"}}') === "retryable");
+// 非 JSON errorBody：回退文案分类
+check("code_non_json_falls_back_to_message",
+  classifyError("rate limit reached", 429, "http", "not json at all") === "retryable");
+// 表内每一条都在 classifyError 生效（数据驱动，且每条都有区分度）：
+// - retryable 条目：无状态 + provider errorType + 中性文案 → 无码会默认 fatal，必须靠码得 retryable；
+// - overflow/fatal 条目：status 429 + 中性文案 → 无码会 retryable，必须靠码得 overflow/fatal。
+check("code_table_every_entry_effective",
+  Object.entries(PROVIDER_CODE_CLASS).every(([code, cls]) => {
+    const body = JSON.stringify({ error: { code } });
+    return cls === "retryable"
+      ? classifyError("xyzzy", undefined, "provider", body) === "retryable"
+      : classifyError("xyzzy", 429, "http", body) === cls;
+  }));
+// OpenAI Responses response.failed 形状（response.error.{code,type}）
+check("codes_responses_failed_shape",
+  extractProviderCodes('{"type":"response.failed","response":{"error":{"code":"server_error","type":"server_error"}}}')
+    .includes("server_error"));
+check("classify_responses_failed_server_error",
+  classifyError("response failed", 500, "provider",
+    '{"type":"response.failed","response":{"error":{"code":"server_error"}}}') === "retryable");
+// 原型链键不得命中表（constructor / __proto__ 等）
+check("code_prototype_key_ignored",
+  classifyError("xyzzy", undefined, "provider", '{"error":{"code":"constructor"},"code":"rate_limit_exceeded"}') === "retryable");
+check("code_proto_key_ignored",
+  classifyError("xyzzy", undefined, "provider", '{"error":{"code":"__proto__"}}') === "fatal");
+// isContextOverflow 透传 errorBody
+check("is_overflow_by_code_body",
+  isContextOverflow("HTTP 400: bad", undefined, undefined, '{"error":{"code":"context_length_exceeded"}}') === true);
+// errorMetaOf 提取 errorBody
+check("meta_error_body",
+  errorMetaOf({ errorBody: '{"error":{"code":"x"}}' }).errorBody === '{"error":{"code":"x"}}');
 
 const ok = failures.length === 0;
 print(

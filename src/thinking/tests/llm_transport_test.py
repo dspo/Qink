@@ -122,12 +122,40 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
+            elif self.path.startswith("/http429_quota"):
+                # 429 + insufficient_quota：仅靠 HTTP 状态会判 retryable，业务码必须把它拉回 fatal
+                body = json.dumps({"error": {"code": "insufficient_quota",
+                                            "message": "You exceeded your current quota"}}).encode()
+                self.send_response(429)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
             elif self.path.startswith("/http429"):
-                body = json.dumps({"type": "error", "error": {"type": "rate_limit_error", "message": "rate limited"}}).encode()
+                # 含 provider 业务码（OpenAI 形状 error.code）：韧性层按业务码判可重试
+                body = json.dumps({"error": {"code": "rate_limit_exceeded", "type": "rate_limit_error",
+                                            "message": "rate limited"}}).encode()
                 self.send_response(429)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Retry-After", "7")
                 self.send_header("x-request-id", "req_abc")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            elif self.path.startswith("/http400_quota"):
+                # 400 + insufficient_quota：业务码 fatal（HTTP 400 本就 fatal；用 429 更见业务码优先级，见下）
+                body = json.dumps({"error": {"code": "insufficient_quota",
+                                            "message": "You exceeded your current quota"}}).encode()
+                self.send_response(400)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            elif self.path.startswith("/http400_ctx"):
+                body = json.dumps({"error": {"code": "context_length_exceeded",
+                                            "message": "This model's maximum context length is 128000 tokens"}}).encode()
+                self.send_response(400)
+                self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
@@ -237,6 +265,7 @@ def main():
             check(out.get("http429Ok") is True, "llm_transport.http_error_fields")
             check(out.get("providerErrorOk") is True, "llm_transport.provider_error_type")
             check(out.get("protocolErrorOk") is True, "llm_transport.protocol_error_type")
+            check(out.get("errorBodyOk") is True, "llm_transport.error_body_structured")
             check(out.get("rawGatingOk") is True, "llm_transport.raw_only_when_include_raw")
             # 多流并发（单 curl 线程核心命题）：burst(PAUSE)/cancel/两条完整流交错互不干扰；
             # StreamBegin/End 配平由下方 process_exits_promptly（wall < 30s）证明。

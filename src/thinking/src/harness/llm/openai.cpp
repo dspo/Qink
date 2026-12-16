@@ -37,6 +37,7 @@ StreamEvent ErrorEvent(std::string msg, const std::string& raw, bool include_raw
     e.type = StreamEventType::Error;
     e.error = std::move(msg);
     e.errorType = error_type;
+    e.errorBody = raw;  // 错误帧 data 原文（不受 includeRaw 门控：韧性层据此解析 provider 业务码）
     if (include_raw) e.raw = raw;
     return e;
 }

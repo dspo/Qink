@@ -102,6 +102,8 @@ export interface LlmErrorMeta {
   httpStatus?: number;
   retryAfterMs?: number;
   requestId?: string;
+  /** 错误响应体原文（Engine Error 事件 errorBody）：http 响应体前 2KiB / provider SSE error 帧。 */
+  errorBody?: string;
   /**
    * 流级重试边界（§20.3）：本次尝试失败前已向用户流出非空 delta。true 时默认策略
    * 不自动重试、不降级（由 agent loop 打标；hook 仍可显式 retry 覆盖）。
@@ -118,6 +120,7 @@ export function errorMetaOf(e: unknown): LlmErrorMeta {
   if (typeof o.httpStatus === "number") meta.httpStatus = o.httpStatus;
   if (typeof o.retryAfterMs === "number") meta.retryAfterMs = o.retryAfterMs;
   if (typeof o.requestId === "string") meta.requestId = o.requestId;
+  if (typeof o.errorBody === "string") meta.errorBody = o.errorBody;
   if (typeof o.streamedOutput === "boolean") meta.streamedOutput = o.streamedOutput;
   return meta;
 }
@@ -166,14 +169,99 @@ export function markStreamedOutput(e: unknown): Error & LlmErrorMeta {
   return err;
 }
 
+// ---- provider 业务码分类（§20.3）：错误响应体中的结构化码优先于文案正则 ----
+
 /**
- * 错误分类（结构化 errorType/status 优先，缺失时回退文案 pattern 解析 "HTTP 503" 形态）。
- * 判定顺序：overflow → 配额/计费 fatal → 明确 fatal 状态 → 可重试状态 →
- * 结构化 errorType（network/stream 可重试、protocol 致命）→ 可重试文案 → fatal。
+ * provider 业务码 → 错误分类的数据表。只收**可核实的协议事实**（公开文档 / 既有实现判定过
+ * 的场景）；表里没有的码一律忽略（不猜，回退状态/文案分类）。键为小写化后的字符串。
+ * 来源：OpenAI API error codes（error.code）；Anthropic error types（error.type）；
+ * Z.AI / BigModel 余额配额码（Pi SDK `NON_RETRYABLE_PROVIDER_LIMIT_ERROR_PATTERN` 以 1308 判
+ * 不可重试）。语义不明确/偏「请求体字节超限」之类的码不入表（如 Anthropic 413 request_too_large：
+ * 不映射为 overflow——compaction 不保证缩小请求体；落默认 fatal）。
  */
-export function classifyError(message: string, status?: number, errorType?: string): ErrorClass {
+export const PROVIDER_CODE_CLASS: Readonly<Record<string, ErrorClass>> = {
+  // OpenAI
+  insufficient_quota: "fatal",
+  context_length_exceeded: "overflow",
+  rate_limit_exceeded: "retryable",
+  server_error: "retryable",
+  invalid_api_key: "fatal",
+  account_deactivated: "fatal",
+  // Anthropic
+  overloaded_error: "retryable",
+  rate_limit_error: "retryable",
+  api_error: "retryable",
+  authentication_error: "fatal",
+  permission_error: "fatal",
+  not_found_error: "fatal",
+  // Z.AI / BigModel（数字码，字符串化后比较）
+  "1308": "fatal",
+};
+
+/**
+ * 从 Error 事件的 errorBody（JSON 文本）提取 provider 业务码候选（小写）。
+ * 兼容形状：OpenAI `{error:{code,type}}`、Anthropic `{error:{type}}`、Z.AI `{code}`（可为数字）、
+ * OpenAI Responses `response.failed` 的 `{response:{error:{code,type}}}`、`error.status`、
+ * 顶层 `{code,errcode,error_code}`。解析失败/非对象 → []（纯函数，不抛）。
+ */
+export function extractProviderCodes(errorBody: string | undefined): string[] {
+  if (errorBody === undefined || errorBody === "") return [];
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(errorBody);
+  } catch {
+    return [];
+  }
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return [];
+  const asRecord = (v: unknown): Record<string, unknown> =>
+    v !== null && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
+  const root = parsed as Record<string, unknown>;
+  const err = asRecord(root.error);
+  // OpenAI Responses `response.failed` 整帧形状：{type, response:{error:{code,type}}}
+  const respErr = asRecord(asRecord(root.response).error);
+  const out: string[] = [];
+  const push = (v: unknown): void => {
+    if (typeof v === "string" && v !== "") out.push(v.toLowerCase());
+    else if (typeof v === "number" && Number.isFinite(v)) out.push(String(v));
+  };
+  push(err.code);
+  push(err.type);
+  push(err.status);
+  push(respErr.code);
+  push(respErr.type);
+  push(root.code);
+  push(root.errcode);
+  push(root.error_code);
+  return out;
+}
+
+/** 业务码分类（表中首个命中的码生效；无命中 → undefined）。 */
+function classifyProviderCodes(errorBody: string | undefined): ErrorClass | undefined {
+  for (const code of extractProviderCodes(errorBody)) {
+    // hasOwn：原型链键（constructor/__proto__ 等）不得命中表
+    if (Object.hasOwn(PROVIDER_CODE_CLASS, code)) return PROVIDER_CODE_CLASS[code];
+  }
+  return undefined;
+}
+
+/**
+ * 错误分类（结构化 errorType/status/业务码优先，缺失时回退文案 pattern 解析 "HTTP 503" 形态）。
+ * 判定顺序：文案 overflow → 业务码 overflow → 业务码 fatal → 配额/计费文案 fatal →
+ * 明确 fatal 状态 → 可重试状态 → errorType（network/stream 可重试、protocol 致命）→
+ * 可重试文案 → 业务码 retryable → fatal。
+ * errorBody 为 Error 事件的错误响应体原文（可选；缺省行为与旧版逐位一致）。
+ */
+export function classifyError(
+  message: string,
+  status?: number,
+  errorType?: string,
+  errorBody?: string,
+): ErrorClass {
   const text = message ?? "";
   if (OVERFLOW_PATTERNS.some((re) => re.test(text))) return "overflow";
+  const byCode = classifyProviderCodes(errorBody);
+  if (byCode === "overflow") return "overflow";
+  if (byCode === "fatal") return "fatal";
   if (QUOTA_PATTERNS.some((re) => re.test(text))) return "fatal";
   const code = status ?? statusFromMessage(text);
   if (code !== undefined && FATAL_STATUS.has(code)) return "fatal";
@@ -183,6 +271,7 @@ export function classifyError(message: string, status?: number, errorType?: stri
     if (FATAL_ERROR_TYPES.has(errorType)) return "fatal";
   }
   if (RETRYABLE_PATTERNS.some((re) => re.test(text))) return "retryable";
+  if (byCode === "retryable") return "retryable";
   return "fatal";
 }
 
@@ -212,8 +301,9 @@ export function isContextOverflow(
   message: string,
   usage?: { input: number; cacheRead: number },
   contextWindow?: number,
+  errorBody?: string,
 ): boolean {
-  if (classifyError(message) === "overflow") return true;
+  if (classifyError(message, undefined, undefined, errorBody) === "overflow") return true;
   if (usage !== undefined && contextWindow !== undefined && contextWindow > 0) {
     return usage.input + usage.cacheRead > contextWindow;
   }

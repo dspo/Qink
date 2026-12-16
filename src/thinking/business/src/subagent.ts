@@ -368,6 +368,7 @@ function streamErrorFromEvent(ev: StreamEvent): Error & LlmErrorMeta {
   if (ev.httpStatus !== undefined) err.httpStatus = ev.httpStatus;
   if (ev.retryAfterMs !== undefined) err.retryAfterMs = ev.retryAfterMs;
   if (ev.requestId !== undefined) err.requestId = ev.requestId;
+  if (ev.errorBody !== undefined) err.errorBody = ev.errorBody;
   return err;
 }
 
@@ -451,7 +452,7 @@ async function streamChildTurn(
       const err = committed ? markStreamedOutput(e) : e; // 已提交输出：打标后不重放
       const message = errorMessage(err);
       const meta = errorMetaOf(err);
-      if (committed || classifyError(message, meta.httpStatus, meta.errorType) !== "retryable" || attempt > deps.maxRetries) throw err;
+      if (committed || classifyError(message, meta.httpStatus, meta.errorType, meta.errorBody) !== "retryable" || attempt > deps.maxRetries) throw err;
       usage.discardTurn(); // 失败尝试的半截用量不计入子 turn
       await deps.sleep(retryDelayMs(attempt, DEFAULT_RETRY_POLICY, meta.retryAfterMs));
       if (signal !== undefined && signal.aborted) throw e; // 退避期间取消：不重发

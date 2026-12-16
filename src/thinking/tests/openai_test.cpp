@@ -543,8 +543,16 @@ int main() {
         std::vector<StreamEvent> evs;
         a.OnFrame({"message", "{\"error\":{\"message\":\"boom\"}}"}, evs);
         Check(evs.size() == 1 && evs[0].type == StreamEventType::Error &&
-                  evs[0].errorType == "provider",
+                  evs[0].errorType == "provider" &&
+                  evs[0].errorBody == "{\"error\":{\"message\":\"boom\"}}",
               "openai_chat.error_type_provider");
+        // errorBody 不受 includeRaw 门控（诊断/业务码解析用），raw 仍受门控
+        OpenAIChatAdapter noraw(false);
+        std::vector<StreamEvent> nr;
+        noraw.OnFrame({"message", "{\"error\":{\"code\":\"rate_limit_exceeded\",\"message\":\"x\"}}"}, nr);
+        Check(nr.size() == 1 && nr[0].errorBody.find("rate_limit_exceeded") != std::string::npos &&
+                  nr[0].raw.empty(),
+              "openai_chat.error_body_not_gated_by_include_raw");
         OpenAIChatAdapter b;
         std::vector<StreamEvent> devs;
         b.OnFrame({"message", "{bad"}, devs);

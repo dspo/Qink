@@ -332,6 +332,8 @@ declare module "engine:llm" {
     retryAfterMs?: number;
     /** 服务端 request-id（诊断用，若有）。 */
     requestId?: string;
+    /** 错误响应体（error 事件携带）：传输级 http 错误为响应体前 2KiB；provider SSE error 帧为该帧 data 原文（JSON）。韧性层据此解析业务码。 */
+    errorBody?: string;
     /** 原始 wire 帧（仅 includeRaw:true 时随事件透传）。 */
     raw?: string;
   }

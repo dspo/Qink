@@ -191,6 +191,27 @@ async function structuredErrorTest() {
     provider[0].error === "Overloaded";
   const protocol = await collectErrors("/bad_sse");
   r.protocolErrorOk = protocol.length === 1 && protocol[0].errorType === "protocol";
+
+  // 错误响应体（errorBody）透传：JS 韧性层据此按 provider 业务码分类（不依赖文案）。
+  const quota429 = await collectErrors("/http429_quota");
+  const quota400 = await collectErrors("/http400_quota");
+  const ctx400 = await collectErrors("/http400_ctx");
+  const has = (evs, code) =>
+    evs.length === 1 && typeof evs[0].errorBody === "string" && evs[0].errorBody.includes(code);
+  r.errorBodyGot = {
+    http429: e && typeof e.errorBody === "string" ? e.errorBody.slice(0, 120) : null,
+    http429Quota: quota429[0] && typeof quota429[0].errorBody === "string" ? quota429[0].errorBody.slice(0, 120) : null,
+    provider: provider[0] && typeof provider[0].errorBody === "string" ? provider[0].errorBody.slice(0, 120) : null,
+  };
+  r.errorBodyOk =
+    e && typeof e.errorBody === "string" && e.errorBody.includes("rate_limit_exceeded") &&
+    has(quota429, "insufficient_quota") && quota429[0].httpStatus === 429 &&
+    has(quota400, "insufficient_quota") && quota400[0].httpStatus === 400 &&
+    has(ctx400, "context_length_exceeded") && ctx400[0].httpStatus === 400 &&
+    provider.length === 1 && typeof provider[0].errorBody === "string" &&
+    provider[0].errorBody.includes("overloaded_error") &&
+    // includeRaw 缺省关时 raw 仍不存在，但 errorBody 必须已在（不受门控）
+    provider[0].raw === undefined;
 }
 
 async function rawGatingTest() {
@@ -291,7 +312,8 @@ async function main() {
   const ok =
     r.configOk && r.reuseOk && r.cancelOk && r.timeoutOk && r.headerRejectOk && r.urlRejectOk &&
     r.doubleNextOk && r.burstOk && r.truncatedOk && r.json200Ok && r.http429Ok &&
-    r.providerErrorOk && r.protocolErrorOk && r.rawGatingOk && r.redirectOk && r.concurrentOk;
+    r.providerErrorOk && r.protocolErrorOk && r.rawGatingOk && r.redirectOk && r.concurrentOk &&
+    r.errorBodyOk;
   print(JSON.stringify({ kind: "llmtransporttest", ...r, ok }));
   exit(ok ? 0 : 1);
 }

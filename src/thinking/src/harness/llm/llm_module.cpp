@@ -58,6 +58,7 @@ struct TransportResult {
     int http_status = 0;
     std::string error;
     std::string error_type;  // http | network（adapter 自带 protocol/provider）
+    std::string body;        // http 错误的响应体前 2048 字节（供 JS 解析业务码）
 };
 
 struct LlmStream : std::enable_shared_from_this<LlmStream> {
@@ -80,6 +81,7 @@ struct LlmStream : std::enable_shared_from_this<LlmStream> {
     bool ended = false;
     std::string error;
     std::string error_type;
+    std::string error_body;  // http 错误的响应体（errorBody 事件面；仅 loop 线程）
     int http_status = 0;
     std::deque<llm::StreamEvent> events;       // 有界，帧粒度
     std::deque<llm::SseFrame> pending_frames;  // 消费完当前帧前的暂存
@@ -168,6 +170,7 @@ JSValue EventToJS(JSContext* ctx, const llm::StreamEvent& e) {
     if (e.httpStatus) JS_SetPropertyStr(ctx, o, "httpStatus", JS_NewInt32(ctx, e.httpStatus));
     if (e.retryAfterMs) JS_SetPropertyStr(ctx, o, "retryAfterMs", JS_NewInt64(ctx, e.retryAfterMs));
     if (!e.requestId.empty()) JS_SetPropertyStr(ctx, o, "requestId", JS_NewString(ctx, e.requestId.c_str()));
+    if (!e.errorBody.empty()) JS_SetPropertyStr(ctx, o, "errorBody", JS_NewString(ctx, e.errorBody.c_str()));
     if (!e.signature.empty()) JS_SetPropertyStr(ctx, o, "signature", JS_NewString(ctx, e.signature.c_str()));
     if (!e.redactedData.empty()) JS_SetPropertyStr(ctx, o, "redactedData", JS_NewString(ctx, e.redactedData.c_str()));
     if (!e.provider.empty()) JS_SetPropertyStr(ctx, o, "provider", JS_NewString(ctx, e.provider.c_str()));
@@ -309,6 +312,7 @@ void LlmStream::PullAndDeliver() {
             e.httpStatus = http_status;
             e.retryAfterMs = retry_after;
             e.requestId = rid;
+            e.errorBody = error_body;
             events.push_back(std::move(e));
         }
     }
@@ -384,6 +388,7 @@ void LlmStream::ApplyFinish(TransportResult&& r) {
     http_status = r.http_status;
     error = std::move(r.error);
     error_type = std::move(r.error_type);
+    error_body = std::move(r.body);
     finished = true;
     PullAndDeliver();
 }
@@ -539,6 +544,11 @@ void LlmStream::FinishOnCurl(CURLcode code, long http_code) {
         // I7：3xx 也归 HTTP 错误——不跟随重定向后响应体是 HTML，绝不能流进 SSE 解析变成「截断、可重试」。
         r.error_type = "http";
         r.error = "HTTP " + std::to_string(r.http_status) + ": " + body;
+        {
+            // 结构化错误体（JS 解析 provider 业务码）：仅错误响应按需取数（成功 SSE 不拷贝 2KiB）。
+            std::scoped_lock lk(mu);
+            r.body = raw_body.substr(0, 2048);
+        }
         if (r.http_status < 400) {
             r.error += " (redirect not followed; configure the final endpoint URL; Location: " +
                        redirect_to + ")";
@@ -762,7 +772,10 @@ JSValue LlmChat(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
         if (s->transfer_id == 0) {
             // CurlLoop 已析构（进程退出阶段才可能）：传输被丢弃、不会有回包，此处直接以 network
             // 错误收束，保证 for await 能落定、StreamBegin/End 配平。
-            s->ApplyFinish(TransportResult{CURLE_FAILED_INIT, 0, "llm transport unavailable", "network"});
+            s->ApplyFinish(TransportResult{.code = CURLE_FAILED_INIT,
+                                           .http_status = 0,
+                                           .error = "llm transport unavailable",
+                                           .error_type = "network"});
         }
     } catch (const std::exception& e) {
         // finalizer：RequestAbort（transfer_id 为 0 则跳过）/ StreamEnd / span 收尾，释放 JS 侧持有
