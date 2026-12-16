@@ -399,6 +399,28 @@ void OpenAIResponsesAdapter::OnFrame(const SseFrame& frame, std::vector<StreamEv
         CloseToolCalls(out);  // 非合规实现漏发 output_item.done：终态统一收尾
         simdjson::dom::element response;
         const bool has_response = GetChild(d, "response", response);
+        // response.completed 的完整 output items（reasoning/encrypted_content、function_call id、
+        // message phase）原样交还业务落盘，下一轮请求以 provider_state 块整体重放。
+        // incomplete（截断）不保留 provider_state（不完整的 function_call/arguments 不可回放）。
+        if (ev == "response.completed" && has_response) {
+            simdjson::dom::element output;
+            if (GetChild(response, "output", output) && output.is_array()) {
+                std::string state_json;
+                try {
+                    state_json = simdjson::minify(output);
+                } catch (...) {
+                    state_json.clear();
+                }
+                if (!state_json.empty()) {
+                    StreamEvent state;
+                    state.type = StreamEventType::ProviderState;
+                    state.provider = "openai-responses";
+                    state.providerData = std::move(state_json);
+                    if (include_raw_) state.raw = frame.data;
+                    out.push_back(std::move(state));
+                }
+            }
+        }
         StreamEvent usage;
         usage.type = StreamEventType::Usage;
         if (has_response) {

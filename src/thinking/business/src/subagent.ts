@@ -313,6 +313,8 @@ interface ChildTurn {
   text: string;
   toolCalls: ToolCallAcc[];
   stopReason: string;
+  /** 协议级回放状态（OpenAI Responses 等；用于子请求 provider_state 块回放）。 */
+  providerStates: Array<{ provider: string; items: unknown[] }>;
 }
 
 interface ChildTurnRequest {
@@ -384,6 +386,7 @@ async function streamChildTurn(
   for (let attempt = 1; ; attempt++) {
     let text = "";
     const toolCallAcc = new ToolCallAccumulator();
+    const providerStates: Array<{ provider: string; items: unknown[] }> = [];
     let stopReason = "end_turn";
     try {
       const stream = deps.stream({
@@ -404,6 +407,17 @@ async function streamChildTurn(
           toolCallAcc.delta(ev.contentIndex ?? 0, ev.text || "");
         } else if (ev.type === "toolcall_end") {
           toolCallAcc.end(ev.contentIndex ?? 0);
+        } else if (ev.type === "provider_state") {
+          if (ev.provider && ev.providerData) {
+            try {
+              const items: unknown = JSON.parse(ev.providerData);
+              if (Array.isArray(items) && items.length > 0) {
+                providerStates.push({ provider: ev.provider, items });
+              }
+            } catch {
+              // 畸形 provider 状态忽略：退回从 neutral 块重建请求体
+            }
+          }
         } else if (ev.type === "usage") {
           if (ev.stopReason) stopReason = ev.stopReason;
         } else if (ev.type === "error") {
@@ -416,7 +430,7 @@ async function streamChildTurn(
         name: tc.name,
         argsJson: tc.argsJson,
       }));
-      return { text, toolCalls, stopReason };
+      return { text, toolCalls, stopReason, providerStates };
     } catch (e) {
       setActiveStream(null);
       if (signal !== undefined && signal.aborted) throw e; // 取消：不归类、不重试
@@ -586,6 +600,9 @@ export async function runSubagentWith(
           name: tc.name,
           input: parseArgsJson(tc.argsJson).args,
         });
+      }
+      for (const state of outcome.providerStates) {
+        assistantBlocks.push({ type: "provider_state", provider: state.provider, items: state.items });
       }
       messages.push({ role: "assistant", content: assistantBlocks });
       usage.endTurn();

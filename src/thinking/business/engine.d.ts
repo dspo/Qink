@@ -289,6 +289,7 @@ declare module "engine:llm" {
       | "toolcall_delta"
       | "toolcall_end"
       | "usage"
+      | "provider_state"
       | "done"
       | "error";
     /** delta 文本（text/thinking/toolcall 参数增量；引擎恒为字符串，空增量给 ""）。 */
@@ -303,6 +304,10 @@ declare module "engine:llm" {
     signature?: string;
     /** redacted_thinking 块的 opaque data（thinking_end 携带，与 signature 互斥）。 */
     redactedData?: string;
+    /** provider_state 事件：协议级回放状态的 provider 标识（如 "openai-responses"）。 */
+    provider?: string;
+    /** provider_state 事件：原始回放状态 JSON（OpenAI Responses 为 response.output items 数组）。 */
+    providerData?: string;
     /** 停止原因（usage 事件携带，如 "end_turn" / "tool_use"；各 wire 归一为 Anthropic 词汇）。 */
     stopReason?: string;
     /** 输入 tokens（message_start / usage 事件携带；Anthropic 为未命中缓存的新增输入）。 */

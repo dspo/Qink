@@ -13,6 +13,7 @@ const char* StreamEventTypeName(StreamEventType t) {
         case StreamEventType::ToolCallDelta: return "toolcall_delta";
         case StreamEventType::ToolCallEnd: return "toolcall_end";
         case StreamEventType::Usage: return "usage";
+        case StreamEventType::ProviderState: return "provider_state";
         case StreamEventType::Done: return "done";
         case StreamEventType::Error: return "error";
     }

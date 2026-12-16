@@ -88,7 +88,14 @@ RESP_TOOL_SSE = (
                                                        "name": "get_weather", "arguments": "{\"city\":\"Paris\"}"}})
     + oai_event("response.completed", {"type": "response.completed", "response": {
         "id": "resp_1", "status": "completed",
-        "usage": {"input_tokens": 30, "output_tokens": 12, "total_tokens": 42}}})
+        "usage": {"input_tokens": 30, "output_tokens": 12, "total_tokens": 42},
+        "output": [
+            {"id": "rs_1", "type": "reasoning",
+             "summary": [{"type": "summary_text", "text": "Thinking."}],
+             "encrypted_content": "enc_1"},
+            {"id": "fc_1", "type": "function_call", "call_id": "call_xyz",
+             "name": "get_weather", "arguments": "{\"city\":\"Paris\"}", "status": "completed"},
+        ]}})
 )
 RESP_TEXT_SSE = (
     oai_event("response.created", {"type": "response.created", "response": {"id": "resp_2", "status": "in_progress"}})
@@ -277,11 +284,51 @@ def main():
             fcall = [i for i in items1 if i.get("type") == "function_call"]
             fout = [i for i in items1 if i.get("type") == "function_call_output"]
             check(len(fcall) == 1 and fcall[0].get("call_id") == "call_xyz"
+                  and fcall[0].get("id") == "fc_1"
                   and fcall[0].get("name") == "get_weather"
                   and json.loads(fcall[0].get("arguments", "{}")) == {"city": "Paris"},
                   "oaiagent.resp.function_call_item")
             check(len(fout) == 1 and fout[0].get("call_id") == "call_xyz"
                   and bool(fout[0].get("output")), "oaiagent.resp.function_call_output_item")
+            reasoning_items = [i for i in items1 if i.get("type") == "reasoning"]
+            check(len(reasoning_items) == 1 and reasoning_items[0].get("encrypted_content") == "enc_1"
+                  and reasoning_items[0].get("id") == "rs_1",
+                  "oaiagent.resp.provider_state_reasoning_replayed")
+            r_idx = next((i for i, item in enumerate(items1) if item.get("type") == "reasoning"), -1)
+            c_idx = next((i for i, item in enumerate(items1) if item.get("type") == "function_call"), -1)
+            check(r_idx >= 0 and c_idx >= 0 and r_idx < c_idx,
+                  "oaiagent.resp.provider_state_order")
+            # 会话 JSONL 持久化 provider_state（items 含 reasoning/encrypted_content）
+            path2 = os.path.join(tmp, sid2 + ".jsonl")
+            entries2 = [json.loads(l) for l in open(path2) if l.strip()]
+            persisted_state = [
+                b for e in entries2 if e.get("type") == "message"
+                and e.get("message", {}).get("role") == "assistant"
+                for b in e["message"].get("content", [])
+                if isinstance(b, dict) and b.get("type") == "provider_state"
+            ]
+            check(len(persisted_state) == 1
+                  and persisted_state[0].get("provider") == "openai-responses"
+                  and any(i.get("type") == "reasoning" and i.get("encrypted_content") == "enc_1"
+                          for i in persisted_state[0].get("items", [])),
+                  "oaiagent.resp.provider_state_persisted")
+
+        # ---- 4. Responses resume：持久化的 provider_state 继续随请求重放 ----
+        r = run(["prompt", sid2, "again?", "--script", AGENT, "--dir", tmp,
+                 "--wire-api", "openai-responses", "--endpoint", endpoint,
+                 "--apikey", "test-key", "--model", "mock-model",
+                 "--reasoning-effort", "low"], env)
+        check(r.returncode == 0, "oaiagent.resp.resume_exit")
+        check(len(server.resp_requests) == 3, "oaiagent.resp.resume_request")
+        if len(server.resp_requests) == 3:
+            items2 = server.resp_requests[2]["body"].get("input", [])
+            check(any(i.get("type") == "reasoning" and i.get("encrypted_content") == "enc_1"
+                      for i in items2),
+                  "oaiagent.resp.resume_replays_reasoning")
+            check(any(i.get("type") == "function_call" and i.get("id") == "fc_1" for i in items2)
+                  and any(i.get("type") == "function_call_output" and i.get("call_id") == "call_xyz"
+                          for i in items2),
+                  "oaiagent.resp.resume_replays_call_pair")
 
     server.shutdown()
     server.server_close()

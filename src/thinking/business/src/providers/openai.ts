@@ -9,7 +9,7 @@
 // M21：可选 responseFormat（JSON-schema constrained sampling）——Chat 映射 response_format，
 // Responses 映射 text.format；它是请求参数，不进入 system/tools/messages 前缀（缓存稳定）。
 // 纯函数、无引擎依赖（type-only import），可被任意业务/扩展直接复用。
-import type { ChatMessage, ContentBlock } from "../session.js";
+import type { ChatMessage, ContentBlock, ProviderStateBlock } from "../session.js";
 import type { AnthropicTool } from "../tools.js";
 import type { ResponseFormat } from "./response_format.js";
 
@@ -138,11 +138,22 @@ function chatMessages(messages: ChatMessage[]): JsonObject[] {
 
 // neutral 消息 → Responses input items；assistant 文本 = message(output_text)，
 // tool_use = function_call(call_id/name/arguments)，tool_result = function_call_output。
+// 若 assistant 消息带 provider_state（openai-responses）块，则**整段原样回放** provider
+// 返回的 output items（reasoning/encrypted_content、function_call id、message phase 等），
+// 不再从 neutral 块重建（避免重复且保持与推理项配对）。
 function responsesInput(messages: ChatMessage[]): JsonObject[] {
   const out: JsonObject[] = [];
   for (const m of messages) {
     const blocks = blocksOf(m.content);
     if (m.role === "assistant") {
+      const state = blocks.find(
+        (b): b is ProviderStateBlock =>
+          b.type === "provider_state" && b.provider === "openai-responses" && Array.isArray(b.items),
+      );
+      if (state !== undefined && state.items.length > 0) {
+        for (const item of state.items) out.push(item as JsonObject);
+        continue;
+      }
       for (const b of blocks) {
         if (b.type === "text" && b.text.length > 0) {
           out.push({

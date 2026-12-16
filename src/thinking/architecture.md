@@ -1036,6 +1036,12 @@ Responses 用语义化 `event:` 行（response.output_text.delta 等）；Anthro
   thinking budget、在 OpenAI 映射 `reasoning_effort` / `reasoning.effort(+summary:"auto")`；
   未设 effort 的 OpenAI agent 请求缺省 max tokens 8192（有 effort 时 budget+4096）。
   Anthropic prompt-cache warming 仅对 anthropic-messages 生效。
+- **协议级状态回放（OpenAI Responses）**：adapter 在 `response.completed` 发出
+  `provider_state` 事件（`provider:"openai-responses"`，`providerData` = `response.output`
+  原始 items JSON，含 reasoning/encrypted_content、function_call id、message phase）；
+  `response.incomplete` 截断不保留。业务 session 落 `provider_state` 块（不在 UI/文本投影/
+  压缩摘要中出现），`responsesInput` 遇到该块时整段原样重放 items（跳过 neutral 重建），
+  Anthropic/Chat wire 忽略该块；agent 与 subagent 子循环均捕获并持久化。
 - **推理块回放（Anthropic extended thinking）**：adapter 对 thinking 块发
   `thinking_start` / `thinking_delta` / `thinking_end`（`signature` 累积于块结束；
   `redacted_thinking` 走 `thinking_end.redactedData`）；业务 session 的 ContentBlock 增

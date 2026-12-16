@@ -68,6 +68,17 @@ export interface RedactedThinkingBlock {
 }
 
 /**
+ * 协议级回放状态（OpenAI Responses 等）：承载 provider 返回的原始 output items（reasoning/
+ * encrypted_content、function_call id、message phase 等），持久化后下一轮请求原样重放。
+ * 不参与 UI 展示/文本投影/压缩摘要；仅对应 wire 的请求构造消费。
+ */
+export interface ProviderStateBlock {
+  type: "provider_state";
+  provider: string;
+  items: unknown[];
+}
+
+/**
  * 工具装载新增 block（M14-b）：wire 上作为尾部 user 消息的 append-only delta 内容，
  * 不修改 system/tools 前缀（architecture.md §20.2）。持久化时以 custom_message 承载，
  * 结构化工具状态另由 system message 的 toolsAdded/toolsRemoved 表达（M10 格式）。
@@ -92,6 +103,7 @@ export type ContentBlock =
   | ImageBlock
   | ThinkingBlock
   | RedactedThinkingBlock
+  | ProviderStateBlock
   | ToolAdditionBlock
   | ToolRemovalBlock;
 

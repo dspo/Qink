@@ -92,6 +92,8 @@ function cacheControl(retention: CacheRetention): JsonObject | undefined {
 // signature 时回传（工具循环必需）；否则剥离（关闭 thinking 时带 thinking 块会被 API 拒）。
 // tool_result 的 rich 块数组递归还原（图像可嵌在 tool_result 内容里）；string 内容不变。
 function wireBlock(block: ContentBlock, allowThinking: boolean): JsonObject | null {
+  // 其它 wire 的协议级回放状态不注入 Anthropic Messages。
+  if (block.type === "provider_state") return null;
   if (block.type === "thinking") {
     if (!allowThinking) return null;
     const signature = block.signature ?? "";

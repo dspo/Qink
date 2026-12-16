@@ -553,6 +553,67 @@ int main() {
               "openai_chat.error_type_protocol");
     }
 
+    // ---- Responses provider_state：completed 的 response.output items 原样透出 ----
+    {
+        OpenAIResponsesAdapter a;
+        std::vector<StreamEvent> evs;
+        a.OnFrame({"response.completed",
+                   "{\"type\":\"response.completed\",\"response\":{\"status\":\"completed\","
+                   "\"usage\":{\"input_tokens\":5,\"output_tokens\":3},"
+                   "\"output\":[{\"id\":\"rs_1\",\"type\":\"reasoning\",\"summary\":[],"
+                   "\"encrypted_content\":\"enc_1\"},"
+                   "{\"id\":\"fc_1\",\"type\":\"function_call\",\"call_id\":\"call_xyz\","
+                   "\"name\":\"get_weather\",\"arguments\":\"{\\\"city\\\":\\\"Paris\\\"}\"}]}}"},
+                  evs);
+        const StreamEvent* state = nullptr;
+        for (const auto& e : evs) {
+            if (e.type == StreamEventType::ProviderState) state = &e;
+        }
+        bool parsed_ok = false;
+        if (state != nullptr && state->provider == "openai-responses") {
+            simdjson::dom::parser p;
+            auto doc = p.parse(state->providerData.data(), state->providerData.size());
+            if (!doc.error()) {
+                simdjson::dom::array arr;
+                if (doc.value().get(arr) == simdjson::SUCCESS) {
+                    int n = 0;
+                    bool saw_reasoning = false, saw_call_id = false;
+                    for (auto item : arr) {
+                        ++n;
+                        std::string_view type;
+                        if (item["type"].get(type) == simdjson::SUCCESS) {
+                            if (type == "reasoning") {
+                                std::string_view enc;
+                                if (item["encrypted_content"].get(enc) == simdjson::SUCCESS &&
+                                    enc == "enc_1")
+                                    saw_reasoning = true;
+                            } else if (type == "function_call") {
+                                std::string_view id;
+                                if (item["id"].get(id) == simdjson::SUCCESS && id == "fc_1")
+                                    saw_call_id = true;
+                            }
+                        }
+                    }
+                    parsed_ok = n == 2 && saw_reasoning && saw_call_id;
+                }
+            }
+        }
+        Check(state != nullptr && parsed_ok, "openai_responses.provider_state_output_items");
+    }
+    {
+        OpenAIResponsesAdapter a;
+        std::vector<StreamEvent> evs;
+        a.OnFrame({"response.incomplete",
+                   "{\"type\":\"response.incomplete\",\"response\":{\"status\":\"incomplete\","
+                   "\"incomplete_details\":{\"reason\":\"max_output_tokens\"},"
+                   "\"usage\":{\"input_tokens\":5,\"output_tokens\":3},"
+                   "\"output\":[{\"id\":\"fc_1\",\"type\":\"function_call\",\"call_id\":\"c\","
+                   "\"name\":\"f\",\"arguments\":\"{\"}]}}"},
+                  evs);
+        Check(CountType(evs, StreamEventType::ProviderState) == 0,
+              "openai_responses.provider_state_skipped_on_incomplete");
+    }
+
     std::printf("\n%s (%d failures)\n", g_fail == 0 ? "ALL PASS" : "FAILED", g_fail);
     return g_fail == 0 ? 0 : 1;
 }

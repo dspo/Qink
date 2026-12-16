@@ -199,6 +199,92 @@ check(
     effortReasoningOf("max") === "high",
 );
 
+// ---- 6. OpenAI Responses provider_state 回放（items 原样透传；其它 wire 忽略）----
+{
+  const stateItems = [
+    { id: "rs_1", type: "reasoning", summary: [], encrypted_content: "enc_1" },
+    {
+      id: "fc_1",
+      type: "function_call",
+      call_id: "call_xyz",
+      name: "get_weather",
+      arguments: '{"city":"Paris"}',
+    },
+  ];
+  const stateMessages = [
+    { role: "user", content: "weather?" },
+    {
+      role: "assistant",
+      content: [
+        { type: "thinking", thinking: "ignored" },
+        { type: "text", text: "ignored-rebuild" },
+        { type: "tool_use", id: "call_xyz", name: "get_weather", input: { city: "Paris" } },
+        { type: "provider_state", provider: "openai-responses", items: stateItems },
+      ],
+    },
+    { role: "user", content: [{ type: "tool_result", tool_use_id: "call_xyz", content: "21C" }] },
+  ];
+  const resp = buildOpenAIResponsesRequest({ model: "m", system: "s", messages: stateMessages });
+  const input = resp.input;
+  const reasoningIdx = input.findIndex((i) => i.type === "reasoning");
+  const callIdx = input.findIndex((i) => i.type === "function_call");
+  const fcalls = input.filter((i) => i.type === "function_call");
+  const fouts = input.filter((i) => i.type === "function_call_output");
+  check(
+    "responses_state_reasoning_replayed",
+    reasoningIdx >= 0 && input[reasoningIdx].encrypted_content === "enc_1",
+  );
+  check(
+    "responses_state_function_call_replayed_once",
+    fcalls.length === 1 && fcalls[0].id === "fc_1" && fcalls[0].call_id === "call_xyz",
+  );
+  check("responses_state_reasoning_before_call", reasoningIdx >= 0 && callIdx >= 0 && reasoningIdx < callIdx);
+  check(
+    "responses_state_skips_neutral_rebuild",
+    !JSON.stringify(input).includes("ignored-rebuild") &&
+      !JSON.stringify(input).includes("ignored") &&
+      fouts.length === 1 && fouts[0].call_id === "call_xyz",
+  );
+
+  // 无 provider_state 时回退 neutral 重建（向后兼容）
+  const neutralMessages = stateMessages.map((m) =>
+    m.role === "assistant"
+      ? { ...m, content: m.content.filter((b) => b.type !== "provider_state") }
+      : m,
+  );
+  const fallback = buildOpenAIResponsesRequest({ model: "m", system: "s", messages: neutralMessages });
+  const fbText = fallback.input.find(
+    (i) => i.type === "message" && JSON.stringify(i).includes("ignored-rebuild"),
+  );
+  const fbCall = fallback.input.find((i) => i.type === "function_call");
+  check(
+    "responses_state_fallback_neutral",
+    fbText !== undefined && fbCall !== undefined && fbCall.id === undefined &&
+      fbCall.call_id === "call_xyz",
+  );
+
+  // 其它 wire 忽略 provider_state（不泄漏原始状态/加密内容）
+  const anth = buildAnthropicBody({
+    model: "m",
+    system: "s",
+    messages: stateMessages,
+    thinking: { type: "enabled", budget_tokens: 1024 },
+  });
+  const anthJson = JSON.stringify(anth);
+  check(
+    "anthropic_ignores_provider_state",
+    anthJson.indexOf("provider_state") === -1 && anthJson.indexOf("enc_1") === -1 &&
+      anthJson.indexOf("call_xyz") !== -1,
+  );
+  const chat = buildOpenAIChatRequest({ model: "m", system: "s", messages: stateMessages });
+  const chatJson = JSON.stringify(chat);
+  check(
+    "openai_chat_ignores_provider_state",
+    chatJson.indexOf("provider_state") === -1 && chatJson.indexOf("enc_1") === -1 &&
+      chat.messages.some((m) => m.role === "assistant" && Array.isArray(m.tool_calls)),
+  );
+}
+
 const ok = failures.length === 0;
 print(JSON.stringify({ kind: "selftest", suite: "provider-wire", ok, failures, ...checks }));
 exit(ok ? 0 : 1);

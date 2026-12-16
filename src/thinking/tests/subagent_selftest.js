@@ -311,9 +311,67 @@ async function main() {
     await sleep(0);
   }
 
+  // ---- OpenAI Responses：子 loop 捕获 provider_state 并在下一轮请求原样重放 ----
+  {
+    configureSubagentLlm({
+      model: "oai-resp-model",
+      baseUrl: "https://api.openai.com",
+      apiKey: "sk-test",
+      wire: "openai-responses",
+    });
+    const rawRequests = [];
+    let streamCalls = 0;
+    const deps = {
+      stream(req) {
+        rawRequests.push(req);
+        streamCalls++;
+        if (streamCalls === 1) {
+          return scriptedStream([
+            { type: "toolcall_start", text: "", contentIndex: 0, toolCallId: "call_z",
+              toolName: "tjs_sa_ro" },
+            { type: "toolcall_delta", text: '{"q":"x"}', contentIndex: 0 },
+            { type: "toolcall_end", text: "", contentIndex: 0 },
+            {
+              type: "provider_state",
+              text: "",
+              provider: "openai-responses",
+              providerData: JSON.stringify([
+                { id: "rs_s", type: "reasoning", summary: [], encrypted_content: "enc_s" },
+                { id: "fc_s", type: "function_call", call_id: "call_z", name: "tjs_sa_ro",
+                  arguments: '{"q":"x"}' },
+              ]),
+            },
+            usageEvent("tool_use", { inputTokens: 1, outputTokens: 1 }),
+          ]);
+        }
+        return scriptedStream(textTurn("resp-final", { inputTokens: 1, outputTokens: 1 }));
+      },
+      execute: async () => ({ output: "NESTED-SECRET:tjs_sa_ro" }),
+      toolPool: subagentToolPool,
+      sleep: async () => {},
+      maxRetries: 0,
+    };
+    const result = await runSubagentWith({ prompt: "with state" }, deps);
+    configureSubagentLlm(null);
+    const req = rawRequests[0] || {};
+    const second = rawRequests[1] ? JSON.parse(rawRequests[1].body) : {};
+    const input = second.input || [];
+    r.providerStateOk =
+      result.isError === false && result.text === "resp-final" &&
+      req.wire === "openai-responses" &&
+      req.url === "https://api.openai.com/v1/responses" &&
+      input.some((i) => i.type === "reasoning" && i.encrypted_content === "enc_s" &&
+        i.id === "rs_s") &&
+      input.filter((i) => i.type === "function_call").length === 1 &&
+      input.some((i) => i.type === "function_call" && i.id === "fc_s" &&
+        i.call_id === "call_z") &&
+      input.some((i) => i.type === "function_call_output" && i.call_id === "call_z");
+    await sleep(0);
+  }
+
   const allOk =
     r.registeredOk && r.poolOk && r.loopOk && r.restrictedOk && r.maxTurnsOk &&
-    r.retryOk && r.abortOk && r.wireOk;
+    r.retryOk && r.abortOk && r.wireOk && r.providerStateOk;
   print(JSON.stringify({ kind: "subagent_selftest", ok: allOk, ...r }));
   emit("subagent_selftest", { ok: allOk }); // 事件观测面 marker
   if (!allOk) throw new Error("subagent_selftest failed: " + JSON.stringify(r));

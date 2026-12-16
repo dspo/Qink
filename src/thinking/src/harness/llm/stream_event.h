@@ -17,6 +17,7 @@ enum class StreamEventType {
     ToolCallDelta,    // content_block_delta: input_json_delta（arguments 碎片）
     ToolCallEnd,      // content_block_stop（tool_use 块结束）
     Usage,            // message_delta（输出 token / stop_reason）
+    ProviderState,    // 协议级回放状态（OpenAI Responses：response.output items 数组 JSON）
     Done,             // message_stop
     Error,            // error 事件 / 传输失败
 };
@@ -47,6 +48,11 @@ struct StreamEvent {
     // （redacted_thinking 块的 opaque data；与 signature 互斥）。
     std::string signature;
     std::string redactedData;
+    // ProviderState 事件面（OpenAI Responses）：provider = "openai-responses"；
+    // providerData = response.completed.response.output 的原始 items JSON 数组（含 reasoning/
+    // encrypted_content、function_call id、message phase），下一轮请求整体原样重放。
+    std::string provider;
+    std::string providerData;
 };
 
 const char* StreamEventTypeName(StreamEventType t);
