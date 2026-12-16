@@ -266,12 +266,14 @@ declare module "engine:llm" {
   export interface ChatRequest {
     /** 完整 endpoint URL。 */
     url: string;
-    /** header 列表，每行一条 "name: value"（libcurl 形状，稳健有序）。 */
+    /** header 列表，每行一条 "name: value"（libcurl 形状，稳健有序）；含 CR/LF 抛 TypeError。 */
     headerList?: string[];
     /** 请求体（JSON 字符串）。 */
     body: string;
     /** SSE wire 方言（缺省 anthropic-messages）；未知值抛可捕获 TypeError。 */
     wire?: LlmWire;
+    /** 可选请求级硬超时（毫秒）；缺省不限总时长（连接 30s / 空闲 300s 超时仍生效）。 */
+    timeoutMs?: number;
   }
   /** 流事件（C++ SSE 解析器产出；字段按事件类型部分出现）。 */
   export interface StreamEvent {

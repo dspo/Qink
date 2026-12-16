@@ -1,11 +1,16 @@
 // engine:llm 能力（MVP：Anthropic Messages；M5-b 起按 wire 选 OpenAI 两种方言）。
 // architecture.md §15.7 / §18 B1/B3。
-// 传输：后台 std::thread 跑 libcurl（阻塞 I/O 卸载），经 per-worker MPSC + uv_async 唤醒回 loop；
-// 消费驱动背压（raw/event 双有界队列）；cancel 经原子标志 + curl 进度回调秒级断 TCP。
-// JS 侧：llm.chat(req) → AsyncIterator<StreamEvent>，for await 消费；break/return 触发 cancel。
-// wire（req.wire，缺省 anthropic-messages）：anthropic-messages | openai-completions |
-// openai-responses —— 只换 SSE → StreamEvent 适配器；传输/背压/取消/生命周期完全共用。
-// 生命周期：shared_ptr<LlmStream>，投递任务与后台线程各持引用，finalizer 取消并 join，杜绝悬垂。
+// 传输：后台 std::thread 跑 libcurl multi（阻塞 I/O 卸载），经 per-worker MPSC + uv_async
+// 唤醒回 loop；消费驱动背压（raw 块/字节双上限 + events 帧粒度有界队列），写回调在队列
+// 满时阻塞于条件变量（TCP 背压自然传导）；cancel 置原子标志 + curl_multi_wakeup 立即
+// 唤醒 poll，进度回调兜底 → 毫秒级断 TCP。超时：connect 30s、低速 300s；无总时长上限，
+// 除非请求显式带 timeoutMs。CURLOPT_NOSIGNAL 适配多进程内多线程。
+// JS 侧：llm.chat(req) → AsyncIterator<StreamEvent>，for await 消费；break/return 触发
+// cancel。wire（req.wire，缺省 anthropic-messages）：anthropic-messages |
+// openai-completions | openai-responses —— 只换 SSE → StreamEvent 适配器；传输/背压/
+// 取消/生命周期完全共用。
+// 生命周期：shared_ptr<LlmStream>，投递任务与后台线程各持引用，finalizer 取消并 join，
+// 杜绝悬垂（取消后网络线程被 wakeup 立即打断，join 不再拖事件循环）。
 #include "harness/harness.h"
 #include "harness/llm/anthropic.h"
 #include "harness/llm/openai.h"
@@ -19,8 +24,10 @@
 #include <deque>
 #include <memory>
 #include <mutex>
+#include <string>
 #include <thread>
 #include <variant>
+#include <vector>
 
 namespace harness {
 
@@ -37,21 +44,30 @@ struct LlmStream : std::enable_shared_from_this<LlmStream> {
     JSContext* ctx = nullptr;
     std::string url, body;
     std::vector<std::string> headers;
+    long timeout_ms = 0;  // >0 → CURLOPT_TIMEOUT_MS；缺省不限总时长
 
     std::thread thread;
     std::atomic<bool> cancelled{false};
     std::atomic<bool> finished{false};
     bool flushed = false;
+    bool parser_flushed = false;
     bool ended = false;
     std::string error;
     std::string raw_body;  // 响应体片段（诊断非 2xx / 非 SSE 响应）
     long http_code = 0;
 
+    // curl multi 句柄：取消方需要线程安全地 curl_multi_wakeup，清理前在 multi_mu 下摘除。
+    std::mutex multi_mu;
+    CURLM* multi = nullptr;
+
     std::mutex mu;
     std::condition_variable cv;
-    std::deque<std::string> raw;                 // 后台 → loop（有界）
-    static constexpr size_t kMaxRaw = 64;
-    std::deque<llm::StreamEvent> events;         // loop 内（有界）
+    std::deque<std::string> raw;  // 后台 → loop（有界：块数 + 字节数）
+    size_t raw_bytes = 0;
+    static constexpr size_t kMaxRawChunks = 64;
+    static constexpr size_t kMaxRawBytes = 1024 * 1024;
+    std::deque<llm::StreamEvent> events;       // loop 内（有界，帧粒度）
+    std::deque<llm::SseFrame> pending_frames;  // loop 内（消费完当前帧前的暂存）
     static constexpr size_t kMaxEvents = 256;
     llm::SseParser parser;
     WireAdapter adapter;  // 默认 AnthropicAdapter（variant 首分支）
@@ -65,6 +81,13 @@ struct LlmStream : std::enable_shared_from_this<LlmStream> {
 
     void PullAndDeliver();
     void Cancel();
+    void WakeCurl();
+
+    [[nodiscard]] bool RawEmpty() {
+        std::scoped_lock lk(mu);
+        return raw.empty();
+    }
+
     void MaybeEnd() {
         if (!ended && finished.load() && flushed && events.empty() && !pending_next) {
             ended = true;
@@ -78,9 +101,16 @@ void LlmStream::EndSpanOnce() {
     if (span_ended) return;
     span_ended = true;
     obs::Attributes attrs;
-    if (cancelled.load()) attrs["llm.cancelled"] = "true";
+    const bool was_cancelled = cancelled.load();
+    if (was_cancelled) attrs["llm.cancelled"] = "true";
     if (!error.empty()) attrs["llm.error"] = error.substr(0, 512);
-    session->tracer.end_span(span_id, std::move(attrs), error.empty() ? "ok" : "error");
+    session->tracer.end_span(span_id, std::move(attrs),
+                             (!error.empty() || was_cancelled) ? "error" : "ok");
+}
+
+void LlmStream::WakeCurl() {
+    std::scoped_lock lk(multi_mu);
+    if (multi != nullptr) curl_multi_wakeup(multi);
 }
 
 JSValue EventToJS(JSContext* ctx, const llm::StreamEvent& e) {
@@ -122,34 +152,61 @@ JSValue ResolvedPromise(JSContext* ctx, JSValue value) {
 }
 
 // ---- loop 线程：拉取 raw → 解析 → 事件 → 投递给 JS ----
+// 背压：raw 满时后台写回调阻塞；events 满（帧粒度）时 loop 停止拉取 raw，写回调最终阻塞。
+// 单帧可能产出 0..n 个事件（如工具批收尾），故 events 上界按「帧」计，超出量以单帧产出为界。
 void LlmStream::PullAndDeliver() {
-    std::deque<std::string> chunks;
-    {
-        std::lock_guard<std::mutex> lk(mu);
-        while (!raw.empty() && events.size() < kMaxEvents) {
-            chunks.push_back(std::move(raw.front()));
-            raw.pop_front();
+    if (cancelled.load()) {
+        {
+            std::scoped_lock lk(mu);
+            raw.clear();
+            raw_bytes = 0;
         }
-        cv.notify_all();  // 解除生产者背压
+        cv.notify_all();
+        pending_frames.clear();
+        events.clear();
+        parser_flushed = true;
+        if (finished.load()) flushed = true;
+        MaybeEnd();
+        return;
     }
-    auto absorb = [this](std::vector<llm::SseFrame>& frames) {
+
+    std::vector<llm::SseFrame> parsed;
+    while (events.size() < kMaxEvents) {
+        if (pending_frames.empty()) {
+            std::string chunk;
+            {
+                std::scoped_lock lk(mu);
+                if (!raw.empty()) {
+                    chunk = std::move(raw.front());
+                    raw.pop_front();
+                    raw_bytes -= chunk.size();
+                }
+            }
+            if (!chunk.empty()) {
+                cv.notify_all();  // 解除生产者背压
+                parsed.clear();
+                parser.Feed(chunk, parsed);
+                for (auto& f : parsed) pending_frames.push_back(std::move(f));
+                continue;  // 本 chunk 可能未凑出完整帧：继续拉下一 chunk
+            }
+            if (finished.load() && !parser_flushed) {
+                parsed.clear();
+                parser.Flush(parsed);
+                parser_flushed = true;
+                for (auto& f : parsed) pending_frames.push_back(std::move(f));
+                if (!pending_frames.empty()) continue;
+            }
+            break;
+        }
+        llm::SseFrame frame = std::move(pending_frames.front());
+        pending_frames.pop_front();
         std::vector<llm::StreamEvent> evs;
-        std::visit(
-            [&frames, &evs](auto& a) {
-                for (auto& f : frames) a.OnFrame(f, evs);
-            },
-            adapter);
+        std::visit([&evs, &frame](auto& a) { a.OnFrame(frame, evs); }, adapter);
         for (auto& e : evs) events.push_back(std::move(e));
-    };
-    for (auto& c : chunks) {
-        std::vector<llm::SseFrame> frames;
-        parser.Feed(c, frames);
-        absorb(frames);
     }
-    if (finished.load() && raw.empty() && !flushed) {
-        std::vector<llm::SseFrame> frames;
-        parser.Flush(frames);
-        absorb(frames);
+
+    if (!flushed && finished.load() && RawEmpty() && parser_flushed && pending_frames.empty()) {
+        flushed = true;
         if (!error.empty()) {
             if (!error_counted) {
                 error_counted = true;
@@ -160,8 +217,8 @@ void LlmStream::PullAndDeliver() {
             e.error = error;
             events.push_back(std::move(e));
         }
-        flushed = true;
     }
+
     if (pending_next) {
         if (!events.empty()) {
             llm::StreamEvent e = std::move(events.front());
@@ -180,7 +237,15 @@ void LlmStream::PullAndDeliver() {
 
 void LlmStream::Cancel() {
     cancelled.store(true);
+    {
+        std::scoped_lock lk(mu);
+        raw.clear();
+        raw_bytes = 0;
+    }
     cv.notify_all();
+    WakeCurl();
+    pending_frames.clear();
+    events.clear();
     if (pending_next) {
         PendingPromise* pp = pending_next;
         pending_next = nullptr;
@@ -188,20 +253,28 @@ void LlmStream::Cancel() {
         JS_SetPropertyStr(ctx, err, "message", JS_NewString(ctx, "aborted"));
         RejectOnWorker(pp, err);
     }
+    if (finished.load()) {
+        parser_flushed = true;
+        flushed = true;
+    }
     MaybeEnd();
 }
 
-// ---- 后台线程：libcurl 阻塞传输 ----
+// ---- 后台线程：libcurl multi 阻塞传输（curl_multi_wakeup 可即时取消）----
 size_t WriteCb(char* ptr, size_t size, size_t nmemb, void* ud) {
     auto* s = static_cast<LlmStream*>(ud);
     size_t n = size * nmemb;
     std::unique_lock<std::mutex> lk(s->mu);
+    const bool full = s->raw.size() >= LlmStream::kMaxRawChunks || s->raw_bytes >= LlmStream::kMaxRawBytes;
     // 背压事件（llm.stream_backpressure_events）：生产者在满队列上阻塞即记一次。
-    if (s->raw.size() >= LlmStream::kMaxRaw && !s->cancelled.load())
-        obs::Metrics::Instance().inc("llm.stream_backpressure_events");
-    s->cv.wait(lk, [s] { return s->raw.size() < LlmStream::kMaxRaw || s->cancelled.load(); });
+    if (full && !s->cancelled.load()) obs::Metrics::Instance().inc("llm.stream_backpressure_events");
+    s->cv.wait(lk, [s] {
+        return s->cancelled.load() ||
+               (s->raw.size() < LlmStream::kMaxRawChunks && s->raw_bytes < LlmStream::kMaxRawBytes);
+    });
     if (s->cancelled.load()) return 0;  // 中止
     s->raw.emplace_back(ptr, n);
+    s->raw_bytes += n;
     if (s->raw_body.size() < 4096)
         s->raw_body.append(ptr, std::min(n, static_cast<size_t>(4096) - s->raw_body.size()));
     lk.unlock();
@@ -216,35 +289,82 @@ int ProgressCb(void* ud, curl_off_t, curl_off_t, curl_off_t, curl_off_t) {
 }
 
 void CurlRun(std::shared_ptr<LlmStream> s) {
-    CURL* curl = curl_easy_init();
-    if (!curl) {
-        s->error = "curl_easy_init failed";
+    CURL* easy = curl_easy_init();
+    CURLM* multi = curl_multi_init();
+    if (easy == nullptr || multi == nullptr) {
+        if (easy != nullptr) curl_easy_cleanup(easy);
+        if (multi != nullptr) curl_multi_cleanup(multi);
+        s->error = "curl init failed";
         s->finished.store(true);
         s->worker->post([s] { s->PullAndDeliver(); });
         return;
     }
     curl_slist* hdrs = nullptr;
     for (auto& h : s->headers) hdrs = curl_slist_append(hdrs, h.c_str());
-    curl_easy_setopt(curl, CURLOPT_URL, s->url.c_str());
-    curl_easy_setopt(curl, CURLOPT_POST, 1L);
-    curl_easy_setopt(curl, CURLOPT_POSTFIELDS, s->body.c_str());
-    curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE, static_cast<long>(s->body.size()));
-    curl_easy_setopt(curl, CURLOPT_HTTPHEADER, hdrs);
-    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, WriteCb);
-    curl_easy_setopt(curl, CURLOPT_WRITEDATA, s.get());
-    curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, ProgressCb);
-    curl_easy_setopt(curl, CURLOPT_XFERINFODATA, s.get());
-    curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
-    curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
-    curl_easy_setopt(curl, CURLOPT_TIMEOUT, 300L);
-    CURLcode res = curl_easy_perform(curl);
-    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &s->http_code);
+    curl_easy_setopt(easy, CURLOPT_URL, s->url.c_str());
+    curl_easy_setopt(easy, CURLOPT_POST, 1L);
+    curl_easy_setopt(easy, CURLOPT_POSTFIELDS, s->body.c_str());
+    curl_easy_setopt(easy, CURLOPT_POSTFIELDSIZE, static_cast<long>(s->body.size()));
+    curl_easy_setopt(easy, CURLOPT_HTTPHEADER, hdrs);
+    curl_easy_setopt(easy, CURLOPT_WRITEFUNCTION, WriteCb);
+    curl_easy_setopt(easy, CURLOPT_WRITEDATA, s.get());
+    curl_easy_setopt(easy, CURLOPT_XFERINFOFUNCTION, ProgressCb);
+    curl_easy_setopt(easy, CURLOPT_XFERINFODATA, s.get());
+    curl_easy_setopt(easy, CURLOPT_NOPROGRESS, 0L);
+    curl_easy_setopt(easy, CURLOPT_FOLLOWLOCATION, 1L);
+    // 重定向保留 POST（默认 301/302/303 会把 POST 降为 GET，SSE 端点不可接受）。
+    curl_easy_setopt(easy, CURLOPT_POSTREDIR, CURL_REDIR_POST_ALL);
+    // 多线程进程必须禁止 libcurl 使用 SIGALRM 等信号做超时。
+    curl_easy_setopt(easy, CURLOPT_NOSIGNAL, 1L);
+    curl_easy_setopt(easy, CURLOPT_CONNECTTIMEOUT, 30L);
+    // 空闲判死：连续 300s 无任何字节（ACK/keepalive/ping 会刷新）判超时；无总时长上限，
+    // 长思考 turn 不会被 300s 总超时误杀；需要硬上限时由 req.timeoutMs 显式给出。
+    curl_easy_setopt(easy, CURLOPT_LOW_SPEED_LIMIT, 1L);
+    curl_easy_setopt(easy, CURLOPT_LOW_SPEED_TIME, 300L);
+    if (s->timeout_ms > 0) curl_easy_setopt(easy, CURLOPT_TIMEOUT_MS, s->timeout_ms);
+
+    {
+        std::scoped_lock lk(s->multi_mu);
+        s->multi = multi;
+    }
+    curl_multi_add_handle(multi, easy);
+    CURLcode res = CURLE_OK;
+    if (s->cancelled.load()) {
+        res = CURLE_ABORTED_BY_CALLBACK;
+    } else {
+        int still_running = 1;
+        while (still_running && !s->cancelled.load()) {
+            CURLMcode mc = curl_multi_perform(multi, &still_running);
+            if (mc != CURLM_OK) {
+                s->error = std::string("curl multi error: ") + curl_multi_strerror(mc);
+                res = CURLE_FAILED_INIT;
+                break;
+            }
+            int queued = 0;
+            while (CURLMsg* msg = curl_multi_info_read(multi, &queued)) {
+                if (msg->msg == CURLMSG_DONE) res = msg->data.result;
+            }
+            if (!still_running || s->cancelled.load()) break;
+            // 有 socket 事件或 cancel 的 curl_multi_wakeup 时立即返回；1s 兜底轮询。
+            curl_multi_poll(multi, nullptr, 0, 1000, nullptr);
+        }
+        if (s->cancelled.load()) res = CURLE_ABORTED_BY_CALLBACK;
+    }
+    curl_easy_getinfo(easy, CURLINFO_RESPONSE_CODE, &s->http_code);
+    curl_multi_remove_handle(multi, easy);
+    {
+        std::scoped_lock lk(s->multi_mu);
+        s->multi = nullptr;
+    }
+    curl_multi_cleanup(multi);
     curl_slist_free_all(hdrs);
-    curl_easy_cleanup(curl);
-    if (s->http_code >= 400) {
-        s->error = "HTTP " + std::to_string(s->http_code) + ": " + s->raw_body.substr(0, 512);
-    } else if (res != CURLE_OK && !s->cancelled.load()) {
-        s->error = curl_easy_strerror(res);
+    curl_easy_cleanup(easy);
+    if (s->error.empty()) {
+        if (s->http_code >= 400) {
+            s->error = "HTTP " + std::to_string(s->http_code) + ": " + s->raw_body.substr(0, 512);
+        } else if (res != CURLE_OK && !s->cancelled.load()) {
+            s->error = curl_easy_strerror(res);
+        }
     }
     s->finished.store(true);
     s->worker->post([s] { s->PullAndDeliver(); });
@@ -259,6 +379,7 @@ LlmStream* StreamOf(JSValueConst v) {
 JSValue LlmNext(JSContext* ctx, JSValueConst this_val, int, JSValueConst*) {
     LlmStream* s = StreamOf(this_val);
     if (!s) return JS_ThrowTypeError(ctx, "stream released");
+    if (s->cancelled.load()) return ResolvedPromise(ctx, IterResult(ctx, JS_UNDEFINED, true));
     if (!s->events.empty()) {
         llm::StreamEvent e = std::move(s->events.front());
         s->events.pop_front();
@@ -267,8 +388,12 @@ JSValue LlmNext(JSContext* ctx, JSValueConst this_val, int, JSValueConst*) {
         return ResolvedPromise(ctx, result);
     }
     if (s->flushed) return ResolvedPromise(ctx, IterResult(ctx, JS_UNDEFINED, true));
+    if (s->pending_next != nullptr) {
+        return JS_ThrowTypeError(ctx, "llm stream next() already pending");
+    }
     JSValue funcs[2];
     JSValue promise = JS_NewPromiseCapability(ctx, funcs);
+    if (JS_IsException(promise)) return promise;
     auto* pp = new PendingPromise();
     pp->ctx = ctx;
     pp->resolve = funcs[0];
@@ -300,8 +425,14 @@ void StreamFinalizer(JSRuntime*, JSValueConst val) {
     if (!sp) return;
     LlmStream* s = sp->get();
     s->cancelled.store(true);
+    {
+        std::scoped_lock lk(s->mu);
+        s->raw.clear();
+        s->raw_bytes = 0;
+    }
     s->cv.notify_all();
-    if (s->thread.joinable()) s->thread.join();  // 等后台退出（已取消，秒级）
+    s->WakeCurl();
+    if (s->thread.joinable()) s->thread.join();  // wakeup 后毫秒级退出
     if (s->pending_next) {
         JS_FreeValue(s->ctx, s->pending_next->resolve);
         JS_FreeValue(s->ctx, s->pending_next->reject);
@@ -309,6 +440,8 @@ void StreamFinalizer(JSRuntime*, JSValueConst val) {
         delete s->pending_next;
         s->pending_next = nullptr;
     }
+    s->events.clear();
+    s->pending_frames.clear();
     if (!s->ended) {
         s->ended = true;
         s->worker->StreamEnd();
@@ -325,6 +458,9 @@ JSValue LlmChat(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
     s->session = sess;
     s->ctx = ctx;
     s->url = Stringify(ctx, JS_GetPropertyStr(ctx, argv[0], "url"));
+    if (!s->url.starts_with("http://") && !s->url.starts_with("https://")) {
+        return JS_ThrowTypeError(ctx, "llm.chat url must be http(s)");
+    }
     JSValue bodyVal = JS_GetPropertyStr(ctx, argv[0], "body");
     s->body = Stringify(ctx, bodyVal);
     JS_FreeValue(ctx, bodyVal);
@@ -343,7 +479,16 @@ JSValue LlmChat(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
     } else {
         return JS_ThrowTypeError(ctx, "unknown wire: %s", wire.c_str());
     }
-    // headers 以数组传入（["x-api-key: ...", ...]），稳健有序
+    // 可选硬超时（毫秒）；缺省 0 = 无总时长上限（connect/空闲超时仍生效）。
+    JSValue timeoutVal = JS_GetPropertyStr(ctx, argv[0], "timeoutMs");
+    if (!JS_IsUndefined(timeoutVal) && !JS_IsNull(timeoutVal)) {
+        int64_t timeout_ms = 0;
+        if (JS_ToInt64(ctx, &timeout_ms, timeoutVal) == 0 && timeout_ms > 0) {
+            s->timeout_ms = static_cast<long>(std::min<int64_t>(timeout_ms, 24L * 3600 * 1000));
+        }
+    }
+    JS_FreeValue(ctx, timeoutVal);
+    // headers 以数组传入（["x-api-key: ...", ...]），稳健有序；CR/LF 注入直接拒绝。
     JSValue harr = JS_GetPropertyStr(ctx, argv[0], "headerList");
     if (JS_IsObject(harr)) {
         JSValue lenv = JS_GetPropertyStr(ctx, harr, "length");
@@ -352,8 +497,13 @@ JSValue LlmChat(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
         JS_FreeValue(ctx, lenv);
         for (int i = 0; i < len; i++) {
             JSValue item = JS_GetPropertyUint32(ctx, harr, i);
-            s->headers.push_back(Stringify(ctx, item));
+            std::string h = Stringify(ctx, item);
             JS_FreeValue(ctx, item);
+            if (h.find_first_of("\r\n") != std::string::npos) {
+                JS_FreeValue(ctx, harr);
+                return JS_ThrowTypeError(ctx, "llm.chat header must not contain CR/LF");
+            }
+            s->headers.push_back(std::move(h));
         }
     }
     JS_FreeValue(ctx, harr);
@@ -367,6 +517,7 @@ JSValue LlmChat(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
     obs::Metrics::Instance().inc("llm.requests_total");
 
     JSValue obj = JS_NewObjectClass(ctx, g_stream_class);
+    if (JS_IsException(obj)) return obj;
     JS_SetOpaque(obj, new std::shared_ptr<LlmStream>(s));
     JS_SetPropertyStr(ctx, obj, "next", JS_NewCFunction(ctx, LlmNext, "next", 0));
     JS_SetPropertyStr(ctx, obj, "cancel", JS_NewCFunction(ctx, LlmCancel, "cancel", 0));
@@ -374,13 +525,30 @@ JSValue LlmChat(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
     JSValue sym = JS_GetGlobalObject(ctx);
     JSValue Symbol = JS_GetPropertyStr(ctx, sym, "Symbol");
     JSValue asyncIter = JS_GetPropertyStr(ctx, Symbol, "asyncIterator");
-    JS_SetProperty(ctx, obj, JS_ValueToAtom(ctx, asyncIter), JS_NewCFunction(ctx, LlmIter, "[Symbol.asyncIterator]", 0));
+    JSAtom iter_atom = JS_ValueToAtom(ctx, asyncIter);
+    if (iter_atom != JS_ATOM_NULL) {
+        JSValue iter_fn = JS_NewCFunction(ctx, LlmIter, "[Symbol.asyncIterator]", 0);
+        if (!JS_IsException(iter_fn)) {
+            JS_SetProperty(ctx, obj, iter_atom, iter_fn);
+        } else {
+            JS_FreeValue(ctx, JS_GetException(ctx));
+        }
+        JS_FreeAtom(ctx, iter_atom);
+    } else {
+        JS_FreeValue(ctx, JS_GetException(ctx));
+    }
     JS_FreeValue(ctx, asyncIter);
     JS_FreeValue(ctx, Symbol);
     JS_FreeValue(ctx, sym);
 
     s->worker->StreamBegin();  // 撑住事件循环直到流结束
-    s->thread = std::thread(CurlRun, s);
+    try {
+        s->thread = std::thread(CurlRun, s);
+    } catch (const std::exception& e) {
+        s->error = std::string("failed to start llm stream thread: ") + e.what();
+        JS_FreeValue(ctx, obj);  // finalizer 取消/收尾 span/StreamEnd，并释放 JS 侧持有
+        return JS_ThrowInternalError(ctx, "%s", s->error.c_str());
+    }
     return obj;
 }
 

@@ -521,10 +521,10 @@ public:
 **Round 5 细化（详见 §15.7，取代 Round 3 表述）**：标准 3 wire 解析下沉 C++ SDK（稳定 + 性能敏感），
 厂商方言留 JS（快速变化），经 extraHeaders/extraBody/raw 逃生舱 + 注册表保留可插拔：
 
-- **C++ `engine:llm` SDK**：三大标准 wire 请求 IR + SSE 状态机 → 统一 StreamEvent；libcurl multi + libuv 背压、cancel、退避；
-- **JS Provider 方言层**：厂商鉴权 Header / 前缀缓存标记 / 路由降级，热更新下发；
+- **C++ `engine:llm` SDK**：三大标准 wire 的 SSE 状态机 → 统一 StreamEvent；后台线程跑 libcurl multi，`curl_multi_wakeup` 毫秒级 cancel，连接 30s / 空闲 300s 超时，`CURLOPT_NOSIGNAL` 适配多线程；
+- **JS Provider 方言层**：厂商鉴权 Header / 请求体构造 / 前缀缓存标记 / 路由降级，热更新下发；
 - **长尾新协议**：JS 用 `engine:net.sse()` 原语自实现适配器，经注册表挂载；
-- 背压留 C++（有界 ring buffer + CURL_WRITEFUNC_PAUSE），否则慢 JS 消费者撑爆内存。
+- 背压留 C++（raw 块/字节双上限 + events 帧粒度有界队列；写回调在满队列上阻塞条件变量 → TCP 背压），否则慢 JS 消费者撑爆内存。
 
 ### 6.3 SSE 流式背压（新增关键设计）
 
@@ -535,11 +535,11 @@ LLM SSE stream (fast producer)
        │
        ▼
 ┌──────────────────┐
-│  C++ Ring Buffer │  ← 有界队列（如 4096 tokens）
+│  C++ 有界队列     │  ← raw（块/字节上限）+ events（帧粒度有界）
 │  (per-stream)    │
 └────────┬─────────┘
-         │ 满时暂停 socket read（uv_read_stop）
-         │ 空时恢复（uv_read_start）
+         │ 满时暂停读取（engine:llm：写回调阻塞条件变量 → curl 停读）
+         │ 空时恢复（消费驱动拉取）
          ▼
 ┌──────────────────┐
 │  JS AsyncIterator│  ← for await (const token of stream)
@@ -547,9 +547,9 @@ LLM SSE stream (fast producer)
 └──────────────────┘
 ```
 
-- C++ 侧维护有界 ring buffer，满时 `uv_read_stop`，TCP 背压自然传导到 LLM 服务端；
-- JS 侧通过 `AsyncIterator` 协议消费，每次 `next()` 从 buffer 取一批；
-- 取消时关闭 socket + 清空 buffer + reject 所有等待中的 `next()` Promise。
+- engine:llm 实现：后台线程 + libcurl multi；写回调在满队列（raw ≤64 块 / 1MiB）上阻塞条件变量，消费驱动暂停读取 → TCP 背压自然传导到 LLM 服务端；
+- JS 侧通过 `AsyncIterator` 协议消费，每次 `next()` 取一个事件（events 队列帧粒度有界 256）；
+- 取消（`cancel()` / `for await` break / finalizer）置原子标志 + `curl_multi_wakeup` 立即唤醒 poll，清空 buffer，挂起的 `next()` reject "aborted"，此后 `next()` → done。
 
 ---
 
@@ -992,8 +992,8 @@ Tier A 的能力调用是进程内 native binding，Tier B 是 RPC，业务代�
 
 | 层 | 职责 | 语言 |
 |---|---|---|
-| `engine:llm` C++ SDK | 三大标准 wire（openai-completions / openai-responses / anthropic-messages）：统一请求 IR、SSE 帧状态机、解析 → 统一 `StreamEvent{TextDelta\|ThinkingDelta\|ToolCallDelta\|Usage\|Done\|Error}`；libcurl multi + libuv 背压、毫秒级 cancel、429/503 退避 | C++（C++17） |
-| 共享传输核 | 通用 SSE 分帧（`\n\n`、`event:` 行、`data: [DONE]`）、RingBuffer 背压（CURL_WRITEFUNC_PAUSE / curl_easy_pause） | C++ |
+| `engine:llm` C++ SDK | 三大标准 wire（openai-completions / openai-responses / anthropic-messages）的 SSE 帧状态机 → 统一 `StreamEvent{MessageStart\|TextDelta\|ThinkingDelta\|ToolCallStart/Delta/End\|Usage\|Done\|Error}`；请求体由 JS 方言层构造（见下 ADR）；后台线程 + libcurl multi（`curl_multi_wakeup` 毫秒级 cancel、连接 30s / 空闲 300s 超时、`CURLOPT_NOSIGNAL`、重定向保留 POST）；消费驱动双有界队列（raw 块/字节 + events 帧粒度）条件变量背压；429/503 退避在 JS 韧性层 | C++（C++20） |
+| 共享传输核 | 通用 SSE 分帧（`\n\n`、`event:` 行、`data: [DONE]`）、双有界队列 + WriteCb 条件变量背压、curl multi 传输 | C++ |
 | JS Provider 方言层 | 各厂商/网关拦截器：extraHeaders / extraBody 深度合并、raw 帧透传消费、模型路由/降级；热更新下发 | TS/JS |
 | 新协议逃生舱 | 非标准长尾协议：业务用 `engine:net.sse()` 原语 + JS 适配器自实现，经注册表挂载 | JS |
 
@@ -1184,9 +1184,10 @@ cmake --build build
 **三套测试全过**（`ctest`）：`acceptance` 23 项（P0 内核）+ `llm_parse` 12 项（Anthropic SSE 半包/粘包/工具/错误）
 + `e2e` 22 项（真实流式 agent 循环 / 工具 / pi 格式落盘 / resume / cancel / CLI flags）。`JS_FreeRuntime` 无对象泄漏。
 
-传输关键设计：后台 `std::thread` 跑 curl，经 MPSC + `uv_async` 回 loop；**活跃流以 ref'd keepalive 句柄撑住事件循环**
-（`std::thread` 非 uv 句柄，否则 loop 提前退出、ctx 被提前释放）；消费驱动双有界队列背压；
-`shared_ptr` + `enable_shared_from_this` 保生命周期，finalizer 取消并 join 后台线程。
+传输关键设计：后台 `std::thread` 跑 curl multi，经 MPSC + `uv_async` 回 loop；**活跃流以 ref'd keepalive 句柄撑住事件循环**
+（`std::thread` 非 uv 句柄，否则 loop 提前退出、ctx 被提前释放）；消费驱动双有界队列背压（raw 块/字节 + events 帧粒度）；
+`shared_ptr` + `enable_shared_from_this` 保生命周期；取消经 `curl_multi_wakeup` 毫秒级打断网络等待，finalizer 取消并 join 后台线程
+（不再拖事件循环）；`CURLOPT_NOSIGNAL` + connect/空闲超时 + 可选 `timeoutMs`。
 
 ### 17.5 已知边界（后续阶段）
 

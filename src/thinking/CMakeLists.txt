@@ -440,6 +440,11 @@ if(HARNESS_BUILD_TESTS)
     target_link_libraries(harness_openai_test PRIVATE harness)
     harness_target_build_flags(harness_openai_test)
 
+    # ---- engine:llm 并发安全验收（多线程并发 SSE 解析；每线程 parser）----
+    add_executable(harness_llm_concurrency_test tests/llm_concurrency_test.cpp)
+    target_link_libraries(harness_llm_concurrency_test PRIVATE harness)
+    harness_target_build_flags(harness_llm_concurrency_test)
+
     # ---- M1 JSONL IO 原语单测 ----
     add_executable(harness_jsonl_test tests/jsonl_test.cpp)
     target_link_libraries(harness_jsonl_test PRIVATE harness)
@@ -498,6 +503,7 @@ if(HARNESS_BUILD_TESTS)
     add_test(NAME acceptance COMMAND harness_tests)
     add_test(NAME llm_parse COMMAND harness_llm_test)
     add_test(NAME openai_wire COMMAND harness_openai_test)
+    add_test(NAME llm_concurrency COMMAND harness_llm_concurrency_test)
     add_test(NAME jsonl COMMAND harness_jsonl_test)
     add_test(NAME hashline COMMAND harness_hashline_test)
     add_test(NAME process COMMAND harness_process_test)
@@ -655,6 +661,14 @@ if(HARNESS_BUILD_TESTS)
             list(APPEND HARNESS_E2E_ENV "HARNESS_DELIVERY_E2E=1")
         endif()
         set_tests_properties(e2e PROPERTIES ENVIRONMENT "${HARNESS_E2E_ENV}")
+
+        # engine:llm 传输/生命周期回归：cancel 延迟 / timeoutMs / 双 next / header 校验 /
+        # 背压慢消费（mock HTTP 端点，无需真实 key）。
+        add_test(NAME llm_transport
+                 COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/llm_transport_test.py)
+        set_tests_properties(llm_transport PROPERTIES
+            ENVIRONMENT "HARNESS_BIN=$<TARGET_FILE:harness_cli>"
+            TIMEOUT 120)
 
         # M9-b 前缀缓存回归：稳定布局（system/tools 恒定 + messages append-only）、
         # 断点位置、usage 核算与 obs 指标（mock Anthropic SSE，无需真实 key）。

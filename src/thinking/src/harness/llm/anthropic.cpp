@@ -6,7 +6,9 @@ namespace harness::llm {
 
 namespace {
 simdjson::dom::parser& Parser() {
-    static simdjson::dom::parser p;
+    // 每线程一个 parser：多会话/多 Worker 线程并发流式解析互不共享
+    //（simdjson DOM parser 非线程安全；同线程多次 OnFrame 串行复用安全）。
+    thread_local simdjson::dom::parser p;
     return p;
 }
 std::string GetStr(simdjson::dom::element el, const char* key) {
