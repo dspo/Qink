@@ -154,6 +154,7 @@ bool Worker::Init() {
         uv_loop_close(&loop_);
         return false;
     }
+    JS_SetRuntimeOpaque(rt_, new RuntimeClassIds());
     g_runtime_creations.fetch_add(1, std::memory_order_relaxed);
     JS_SetMemoryLimit(rt_, memory_limit);
     JS_SetMaxStackSize(rt_, 1024 * 1024);
@@ -172,6 +173,35 @@ bool Worker::Init() {
     uv_async_init(&loop_, &llm_keepalive_, [](uv_async_t*) {});
     uv_unref(reinterpret_cast<uv_handle_t*>(&llm_keepalive_));  // 有活跃流时再 ref
     return true;
+}
+
+// ---- 每 runtime 用户类 id 表（见 harness.h）----
+RuntimeClassIds* RuntimeClassesOf(JSRuntime* rt) {
+    return rt ? static_cast<RuntimeClassIds*>(JS_GetRuntimeOpaque(rt)) : nullptr;
+}
+
+JSClassID RegisterRuntimeClass(JSRuntime* rt, HarnessClassSlot slot, const JSClassDef* def) {
+    RuntimeClassIds* classes = RuntimeClassesOf(rt);
+    if (classes == nullptr || def == nullptr) return 0;
+    const std::size_t index = static_cast<std::size_t>(slot);
+    if (index >= static_cast<std::size_t>(HarnessClassSlot::Count)) return 0;
+    JSClassID& id = classes->ids[index];
+    if (id == 0) {
+        JSClassID fresh = 0;
+        JS_NewClassID(rt, &fresh);
+        if (fresh == 0) return 0;
+        if (JS_NewClass(rt, fresh, def) != 0) return 0;
+        id = fresh;
+    }
+    return id;
+}
+
+JSClassID RuntimeClassId(JSRuntime* rt, HarnessClassSlot slot) {
+    RuntimeClassIds* classes = RuntimeClassesOf(rt);
+    if (classes == nullptr) return 0;
+    const std::size_t index = static_cast<std::size_t>(slot);
+    if (index >= static_cast<std::size_t>(HarnessClassSlot::Count)) return 0;
+    return classes->ids[index];
 }
 
 void Worker::StreamBegin() {
@@ -423,8 +453,10 @@ void Worker::FreeRuntime() {
     // 插件子进程属于 runtime 生命周期：回收/停止前先卸载全部宿主（shutdown + reap），
     // 不把不可信子进程留给下一次 Init（无僵尸/无残留）。管理器对象本身随 Worker 存活。
     if (plugin_manager_) plugin_manager_->StopAll();
+    auto* classes = static_cast<RuntimeClassIds*>(JS_GetRuntimeOpaque(rt_));
     JS_RunGC(rt_);        // 回收循环引用，避免 gc_obj_list 残留
     JS_FreeRuntime(rt_);  // Debug 下 gc_obj_list 断言为泄漏硬验收
+    delete classes;       // runtime 已释放：回收 per-runtime class id 表
     rt_ = nullptr;
 }
 

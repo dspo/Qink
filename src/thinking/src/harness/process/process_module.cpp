@@ -102,8 +102,6 @@ struct ExecJob : std::enable_shared_from_this<ExecJob> {
 // 行队列有界（背压：读线程暂停排空管道，子进程写端自然阻塞），但仍定期探测退出，
 // 保证孙进程继承 stdout 时 exited 不被行消费进度拖住。
 
-JSClassID g_spawn_class = 0;
-
 constexpr std::size_t kMaxQueuedLines = 4096;
 constexpr std::size_t kReadChunkBytes = 16384;
 constexpr int kIdlePollMs = 100;       // 空闲轮询：退出探测与 finalizer join 的延迟上限
@@ -340,12 +338,13 @@ void SpawnReaderMain(std::shared_ptr<SpawnState> s) {
     }
 }
 
-std::shared_ptr<SpawnState>* SpawnHolder(JSValueConst value) {
-    return static_cast<std::shared_ptr<SpawnState>*>(JS_GetOpaque(value, g_spawn_class));
+std::shared_ptr<SpawnState>* SpawnHolder(JSContext* ctx, JSValueConst value) {
+    const JSClassID id = RuntimeClassId(JS_GetRuntime(ctx), HarnessClassSlot::Spawn);
+    return static_cast<std::shared_ptr<SpawnState>*>(JS_GetOpaque(value, id));
 }
 
 JSValue SpawnWrite(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv) {
-    auto* holder = SpawnHolder(this_val);
+    auto* holder = SpawnHolder(ctx, this_val);
     if (!holder || !*holder) return JS_ThrowTypeError(ctx, "write: not a ProcessHandle");
     if (argc < 1 || !JS_IsString(argv[0]))
         return JS_ThrowTypeError(ctx, "write(line) requires a string");
@@ -363,7 +362,7 @@ JSValue SpawnWrite(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst
 }
 
 JSValue SpawnReadLine(JSContext* ctx, JSValueConst this_val, int, JSValueConst*) {
-    auto* holder = SpawnHolder(this_val);
+    auto* holder = SpawnHolder(ctx, this_val);
     if (!holder || !*holder) return JS_ThrowTypeError(ctx, "readLine: not a ProcessHandle");
     SpawnState& s = **holder;
     if (!s.ctx_alive) return JS_Throw(ctx, PlainError(ctx, "spawn: process handle released"));
@@ -403,14 +402,15 @@ JSValue SpawnReadLine(JSContext* ctx, JSValueConst this_val, int, JSValueConst*)
 }
 
 JSValue SpawnKill(JSContext* ctx, JSValueConst this_val, int, JSValueConst*) {
-    auto* holder = SpawnHolder(this_val);
+    auto* holder = SpawnHolder(ctx, this_val);
     if (!holder || !*holder) return JS_ThrowTypeError(ctx, "kill: not a ProcessHandle");
     (*holder)->child->Kill();  // 幂等；整组 SIGKILL，退出经 exited 落定
     return JS_UNDEFINED;
 }
 
-void SpawnFinalizer(JSRuntime*, JSValueConst val) {
-    auto* holder = SpawnHolder(val);
+void SpawnFinalizer(JSRuntime* rt, JSValueConst val) {
+    const JSClassID id = RuntimeClassId(rt, HarnessClassSlot::Spawn);
+    auto* holder = static_cast<std::shared_ptr<SpawnState>*>(JS_GetOpaque(val, id));
     if (!holder) return;
     std::shared_ptr<SpawnState> state = std::move(*holder);
     delete holder;
@@ -459,7 +459,7 @@ JSValue ProcSpawn(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
     state->child = std::move(*spawned);
     auto holder = std::make_unique<std::shared_ptr<SpawnState>>(state);  // 先于 JS 引用分配
 
-    JsValue handle(ctx, JS_NewObjectClass(ctx, g_spawn_class));
+    JsValue handle(ctx, JS_NewObjectClass(ctx, RuntimeClassId(JS_GetRuntime(ctx), HarnessClassSlot::Spawn)));
     if (JS_IsException(handle.get())) return handle.release();  // state 析构 Kill+reap
 
     // exited Promise 同时是 handle 存活期的会话 pending 计数：drain 不会在子进程
@@ -554,7 +554,7 @@ bool ParseSignal(JSContext* ctx, JSValueConst options, process::ExecOptions* opt
         JS_FreeValue(ctx, signal);
         return true;
     }
-    AbortStatePtr state = AbortStateOf(signal);
+    AbortStatePtr state = AbortStateOf(ctx, signal);
     JS_FreeValue(ctx, signal);
     if (!state) {
         JS_ThrowTypeError(ctx, "exec: options.signal must be an AbortSignal");
@@ -655,14 +655,10 @@ int ProcessInit(JSContext* ctx, JSModuleDef* m) {
 }  // namespace
 
 void RegisterSpawnClass(JSRuntime* rt) {
-    // class id 进程全局、class_array per-runtime：id 分配一次，class_def 每个 runtime 都注册
-    //（多 Worker 池）。
-    static std::once_flag id_once;
-    std::call_once(id_once, [&] { JS_NewClassID(rt, &g_spawn_class); });
     JSClassDef def{};
     def.class_name = "ProcessHandle";
     def.finalizer = SpawnFinalizer;
-    JS_NewClass(rt, g_spawn_class, &def);
+    (void)RegisterRuntimeClass(rt, HarnessClassSlot::Spawn, &def);
 }
 
 JSModuleDef* LoadProcessModule(JSContext* ctx, const char* name) {

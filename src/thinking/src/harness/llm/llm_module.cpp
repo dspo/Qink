@@ -37,8 +37,6 @@ namespace harness {
 
 namespace {
 
-JSClassID g_stream_class = 0;
-
 // wire → 适配器（三方言同形接口：OnFrame(SseFrame, vector<StreamEvent>&)）。
 using WireAdapter = std::variant<llm::AnthropicAdapter, llm::OpenAIChatAdapter, llm::OpenAIResponsesAdapter>;
 
@@ -488,13 +486,14 @@ void CurlRun(std::shared_ptr<LlmStream> s) {
 }
 
 // ---- JS 绑定 ----
-LlmStream* StreamOf(JSValueConst v) {
-    auto* sp = static_cast<std::shared_ptr<LlmStream>*>(JS_GetOpaque(v, g_stream_class));
+LlmStream* StreamOf(JSContext* ctx, JSValueConst v) {
+    const JSClassID id = RuntimeClassId(JS_GetRuntime(ctx), HarnessClassSlot::LlmStream);
+    auto* sp = static_cast<std::shared_ptr<LlmStream>*>(JS_GetOpaque(v, id));
     return sp ? sp->get() : nullptr;
 }
 
 JSValue LlmNext(JSContext* ctx, JSValueConst this_val, int, JSValueConst*) {
-    LlmStream* s = StreamOf(this_val);
+    LlmStream* s = StreamOf(ctx, this_val);
     if (!s) return JS_ThrowTypeError(ctx, "stream released");
     if (s->cancelled.load()) return ResolvedPromise(ctx, IterResult(ctx, JS_UNDEFINED, true));
     if (!s->events.empty()) {
@@ -521,14 +520,14 @@ JSValue LlmNext(JSContext* ctx, JSValueConst this_val, int, JSValueConst*) {
     return promise;
 }
 
-JSValue LlmCancel(JSContext*, JSValueConst this_val, int, JSValueConst*) {
-    LlmStream* s = StreamOf(this_val);
+JSValue LlmCancel(JSContext* ctx, JSValueConst this_val, int, JSValueConst*) {
+    LlmStream* s = StreamOf(ctx, this_val);
     if (s) s->Cancel();
     return JS_UNDEFINED;
 }
 
 JSValue LlmReturn(JSContext* ctx, JSValueConst this_val, int, JSValueConst*) {
-    LlmStream* s = StreamOf(this_val);
+    LlmStream* s = StreamOf(ctx, this_val);
     if (s) s->Cancel();  // for await break → 取消
     return ResolvedPromise(ctx, IterResult(ctx, JS_UNDEFINED, true));
 }
@@ -537,8 +536,9 @@ JSValue LlmIter(JSContext* ctx, JSValueConst this_val, int, JSValueConst*) {
     return JS_DupValue(ctx, this_val);
 }
 
-void StreamFinalizer(JSRuntime*, JSValueConst val) {
-    auto* sp = static_cast<std::shared_ptr<LlmStream>*>(JS_GetOpaque(val, g_stream_class));
+void StreamFinalizer(JSRuntime* rt, JSValueConst val) {
+    const JSClassID id = RuntimeClassId(rt, HarnessClassSlot::LlmStream);
+    auto* sp = static_cast<std::shared_ptr<LlmStream>*>(JS_GetOpaque(val, id));
     if (!sp) return;
     LlmStream* s = sp->get();
     s->cancelled.store(true);
@@ -637,7 +637,7 @@ JSValue LlmChat(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
     });
     obs::Metrics::Instance().inc("llm.requests_total");
 
-    JSValue obj = JS_NewObjectClass(ctx, g_stream_class);
+    JSValue obj = JS_NewObjectClass(ctx, RuntimeClassId(JS_GetRuntime(ctx), HarnessClassSlot::LlmStream));
     if (JS_IsException(obj)) return obj;
     JS_SetOpaque(obj, new std::shared_ptr<LlmStream>(s));
     JS_SetPropertyStr(ctx, obj, "next", JS_NewCFunction(ctx, LlmNext, "next", 0));
@@ -683,14 +683,10 @@ int LlmInit(JSContext* ctx, JSModuleDef* m) {
 void RegisterLlmClass(JSRuntime* rt) {
     static std::once_flag curl_once;
     std::call_once(curl_once, [] { curl_global_init(CURL_GLOBAL_DEFAULT); });
-    // class id 进程全局、class_array per-runtime：id 分配一次，class_def 每个 runtime 都注册
-    //（多 Worker 池）。
-    static std::once_flag id_once;
-    std::call_once(id_once, [&] { JS_NewClassID(rt, &g_stream_class); });
     JSClassDef def{};
     def.class_name = "LlmStream";
     def.finalizer = StreamFinalizer;
-    JS_NewClass(rt, g_stream_class, &def);
+    (void)RegisterRuntimeClass(rt, HarnessClassSlot::LlmStream, &def);
 }
 
 JSModuleDef* LoadLlmModule(JSContext* ctx, const char* name) {

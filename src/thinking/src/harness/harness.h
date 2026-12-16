@@ -19,6 +19,7 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstddef>
 #include <cstdint>
 #include <deque>
 #include <functional>
@@ -340,6 +341,32 @@ JSModuleDef* LoadCryptoModule(JSContext* ctx, const char* name);   // M5-a：随
 JSModuleDef* LoadJsonModule(JSContext* ctx, const char* name);     // M5-a：simdjson 抽取
 JSModuleDef* LoadPluginModule(JSContext* ctx, const char* name);   // M7-c：第三方插件
 JSModuleDef* LoadObsModule(JSContext* ctx, const char* name);      // M8-a：trace/metrics/OTLP
+
+// ---- 每 runtime 用户类 id 表（QuickJS class id 是 per-runtime 分配的索引）----
+// 不是进程全局常量：每个 JSRuntime 的 class_array 独立，JS_NewClassID 从该 runtime 的
+// 分配器取号。Worker::Init 在运行时创建 RuntimeClassIds 并绑定到 JS runtime opaque，
+// 各 engine:* 模块在此注册/取用；runtime 释放时随 opaque 回收（不依赖“所有 runtime
+// 注册相同集合且顺序固定”的巧合）。
+enum class HarnessClassSlot : std::uint8_t {
+    LlmStream = 0,
+    CodemodeToolCall,
+    NetSse,
+    JsonDoc,
+    AbortSignal,
+    Spawn,
+    Count,
+};
+
+struct RuntimeClassIds {
+    JSClassID ids[static_cast<std::size_t>(HarnessClassSlot::Count)]{};
+};
+
+// 在当前 runtime 分配一个 per-runtime class id 并注册 class_def；返回该 runtime 的
+// class id（0 = runtime 未绑定 class 表 / 分配或注册失败）。
+JSClassID RegisterRuntimeClass(JSRuntime* rt, HarnessClassSlot slot, const JSClassDef* def);
+// 取当前 runtime 已注册的 class id（未绑定/未注册 → 0）。
+[[nodiscard]] JSClassID RuntimeClassId(JSRuntime* rt, HarnessClassSlot slot);
+
 void RegisterLlmClass(JSRuntime* rt);
 void RegisterCodemodeClass(JSRuntime* rt);  // codemode 工具桥接 sink 类（M4-b）
 void RegisterNetClass(JSRuntime* rt);       // net.sse 迭代器类 + curl 全局初始化（M5-a）
@@ -348,9 +375,9 @@ void RegisterAbortClass(JSRuntime* rt);     // AbortSignal 句柄类（M13-a）
 void RegisterSpawnClass(JSRuntime* rt);     // 长活子进程句柄类（finalizer kill+join）（M15-a）
 
 // ---- 取消原语（M13-a，abort.h）----
-// AbortSignal 对象 → 共享 AbortState（非信号对象返回 nullptr）；engine:process 用其
-// 从 options.signal 提取跨线程取消标志。
-[[nodiscard]] AbortStatePtr AbortStateOf(JSValueConst value);
+// AbortSignal 对象 → 共享 AbortState（非信号对象/跨 runtime 返回 nullptr）；engine:process/net
+// 用其从 options.signal 提取跨线程取消标志（需要 ctx 定位当前 runtime 的 class id）。
+[[nodiscard]] AbortStatePtr AbortStateOf(JSContext* ctx, JSValueConst value);
 // 可捕获的 AbortError（普通 Error，name="AbortError"，message="aborted"）。
 JSValue NewAbortError(JSContext* ctx);
 

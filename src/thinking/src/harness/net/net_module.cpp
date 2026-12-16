@@ -216,7 +216,6 @@ JSValue HeadersToJS(JSContext* ctx, const std::string& raw) {
 }
 
 // ---- sse：原始帧异步迭代器（LlmStream 同构，去 provider 适配器、yield 原始帧）----
-JSClassID g_sse_class = 0;
 
 struct NetSse : std::enable_shared_from_this<NetSse> {
     Worker* worker = nullptr;
@@ -370,13 +369,14 @@ void SseCurlRun(std::shared_ptr<NetSse> s) {
 }
 
 // ---- JS 绑定（sse 迭代器）----
-NetSse* SseOf(JSValueConst v) {
-    auto* sp = static_cast<std::shared_ptr<NetSse>*>(JS_GetOpaque(v, g_sse_class));
+NetSse* SseOf(JSContext* ctx, JSValueConst v) {
+    const JSClassID id = RuntimeClassId(JS_GetRuntime(ctx), HarnessClassSlot::NetSse);
+    auto* sp = static_cast<std::shared_ptr<NetSse>*>(JS_GetOpaque(v, id));
     return sp ? sp->get() : nullptr;
 }
 
 JSValue SseNext(JSContext* ctx, JSValueConst this_val, int, JSValueConst*) {
-    NetSse* s = SseOf(this_val);
+    NetSse* s = SseOf(ctx, this_val);
     if (!s) return JS_ThrowTypeError(ctx, "stream released");
     if (!s->frames.empty()) {
         llm::SseFrame f = std::move(s->frames.front());
@@ -406,14 +406,14 @@ JSValue SseNext(JSContext* ctx, JSValueConst this_val, int, JSValueConst*) {
     return promise;
 }
 
-JSValue SseCancel(JSContext*, JSValueConst this_val, int, JSValueConst*) {
-    NetSse* s = SseOf(this_val);
+JSValue SseCancel(JSContext* ctx, JSValueConst this_val, int, JSValueConst*) {
+    NetSse* s = SseOf(ctx, this_val);
     if (s) s->Cancel();
     return JS_UNDEFINED;
 }
 
 JSValue SseReturn(JSContext* ctx, JSValueConst this_val, int, JSValueConst*) {
-    NetSse* s = SseOf(this_val);
+    NetSse* s = SseOf(ctx, this_val);
     if (s) s->Cancel();  // for await break → 关闭连接
     return ResolvedPromise(ctx, IterResult(ctx, JS_UNDEFINED, true));
 }
@@ -422,8 +422,9 @@ JSValue SseIter(JSContext* ctx, JSValueConst this_val, int, JSValueConst*) {
     return JS_DupValue(ctx, this_val);
 }
 
-void SseFinalizer(JSRuntime*, JSValueConst val) {
-    auto* sp = static_cast<std::shared_ptr<NetSse>*>(JS_GetOpaque(val, g_sse_class));
+void SseFinalizer(JSRuntime* rt, JSValueConst val) {
+    const JSClassID id = RuntimeClassId(rt, HarnessClassSlot::NetSse);
+    auto* sp = static_cast<std::shared_ptr<NetSse>*>(JS_GetOpaque(val, id));
     if (!sp) return;
     NetSse* s = sp->get();
     s->cancelled.store(true);
@@ -527,7 +528,7 @@ bool ReadRequest(JSContext* ctx, JSValueConst arg, NetRequest* req) {
     // 可选取消信号（M13-a 形状）：AbortSignal → 共享 AbortState；显式非 AbortSignal → TypeError。
     JSValue signal = JS_GetPropertyStr(ctx, arg, "signal");
     if (!JS_IsUndefined(signal) && !JS_IsNull(signal)) {
-        AbortStatePtr state = AbortStateOf(signal);
+        AbortStatePtr state = AbortStateOf(ctx, signal);
         JS_FreeValue(ctx, signal);
         if (!state) {
             JS_ThrowTypeError(ctx, "net: signal must be an AbortSignal");
@@ -569,7 +570,7 @@ JSValue NetSseFn(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
     s->ctx = ctx;
     if (!ReadRequest(ctx, argv[0], &s->req)) return JS_EXCEPTION;
 
-    JSValue obj = JS_NewObjectClass(ctx, g_sse_class);
+    JSValue obj = JS_NewObjectClass(ctx, RuntimeClassId(JS_GetRuntime(ctx), HarnessClassSlot::NetSse));
     JS_SetOpaque(obj, new std::shared_ptr<NetSse>(s));
     JS_SetPropertyStr(ctx, obj, "next", JS_NewCFunction(ctx, SseNext, "next", 0));
     JS_SetPropertyStr(ctx, obj, "cancel", JS_NewCFunction(ctx, SseCancel, "cancel", 0));
@@ -577,8 +578,18 @@ JSValue NetSseFn(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
     JSValue sym = JS_GetGlobalObject(ctx);
     JSValue Symbol = JS_GetPropertyStr(ctx, sym, "Symbol");
     JSValue asyncIter = JS_GetPropertyStr(ctx, Symbol, "asyncIterator");
-    JS_SetProperty(ctx, obj, JS_ValueToAtom(ctx, asyncIter),
-                   JS_NewCFunction(ctx, SseIter, "[Symbol.asyncIterator]", 0));
+    const JSAtom iter_atom = JS_ValueToAtom(ctx, asyncIter);
+    if (iter_atom != JS_ATOM_NULL) {
+        JSValue iter_fn = JS_NewCFunction(ctx, SseIter, "[Symbol.asyncIterator]", 0);
+        if (!JS_IsException(iter_fn)) {
+            JS_SetProperty(ctx, obj, iter_atom, iter_fn);
+        } else {
+            JS_FreeValue(ctx, JS_GetException(ctx));
+        }
+        JS_FreeAtom(ctx, iter_atom);
+    } else {
+        JS_FreeValue(ctx, JS_GetException(ctx));
+    }
     JS_FreeValue(ctx, asyncIter);
     JS_FreeValue(ctx, Symbol);
     JS_FreeValue(ctx, sym);
@@ -605,14 +616,10 @@ int NetInit(JSContext* ctx, JSModuleDef* m) {
 void RegisterNetClass(JSRuntime* rt) {
     static std::once_flag curl_once;
     std::call_once(curl_once, [] { curl_global_init(CURL_GLOBAL_DEFAULT); });
-    // class id 进程全局、class_array per-runtime：id 分配一次，class_def 每个 runtime 都注册
-    //（多 Worker 池）。
-    static std::once_flag id_once;
-    std::call_once(id_once, [&] { JS_NewClassID(rt, &g_sse_class); });
     JSClassDef def{};
     def.class_name = "NetSse";
     def.finalizer = SseFinalizer;
-    JS_NewClass(rt, g_sse_class, &def);
+    (void)RegisterRuntimeClass(rt, HarnessClassSlot::NetSse, &def);
 }
 
 JSModuleDef* LoadNetModule(JSContext* ctx, const char* name) {

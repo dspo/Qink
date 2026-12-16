@@ -235,8 +235,6 @@ static JSValue StSet(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv)
 //（脱开 controller 调用仍有效）。
 namespace {
 
-JSClassID g_signal_class = 0;
-
 // 内部监听器数组属性名（非枚举；用户可见面之外的引擎私有槽）。
 constexpr const char* kListenersProp = "__abortListeners";
 
@@ -244,8 +242,9 @@ struct AbortSignalHandle {
     AbortStatePtr state;  // 与 engine:process 等原语共享的取消标志
 };
 
-AbortSignalHandle* SignalOf(JSValueConst value) {
-    return static_cast<AbortSignalHandle*>(JS_GetOpaque(value, g_signal_class));
+AbortSignalHandle* SignalOf(JSContext* ctx, JSValueConst value) {
+    const JSClassID id = RuntimeClassId(JS_GetRuntime(ctx), HarnessClassSlot::AbortSignal);
+    return static_cast<AbortSignalHandle*>(JS_GetOpaque(value, id));
 }
 
 // 内部监听器数组（缺失/被篡改 → 重建，绝不静默丢注册）。返回 owned 引用。
@@ -353,13 +352,13 @@ void ReportListenerError(JSContext* ctx, JSValue error) {
 //（JS_CFUNC_generic）：quickjs 以 argc=0 / this_val=对象 调用 getter，签名一致，
 // 免去 JSCFunction* 函数指针强转（-Wcast-function-type-mismatch）。
 JSValue SignalAbortedGetter(JSContext* ctx, JSValueConst this_val, int, JSValueConst*) {
-    AbortSignalHandle* handle = SignalOf(this_val);
+    AbortSignalHandle* handle = SignalOf(ctx, this_val);
     if (!handle) return JS_ThrowTypeError(ctx, "aborted: not an AbortSignal");
     return JS_NewBool(ctx, handle->state->aborted.load(std::memory_order_relaxed));
 }
 
 JSValue SignalThrowIfAborted(JSContext* ctx, JSValueConst this_val, int, JSValueConst*) {
-    AbortSignalHandle* handle = SignalOf(this_val);
+    AbortSignalHandle* handle = SignalOf(ctx, this_val);
     if (!handle) return JS_ThrowTypeError(ctx, "throwIfAborted: not an AbortSignal");
     if (handle->state->aborted.load(std::memory_order_relaxed))
         return JS_Throw(ctx, AbortError(ctx));
@@ -370,7 +369,7 @@ JSValue SignalThrowIfAborted(JSContext* ctx, JSValueConst this_val, int, JSValue
 // 已取消的信号不再登记（abort 事件已经派发过，DOM 同）。
 JSValue SignalAddEventListener(JSContext* ctx, JSValueConst this_val, int argc,
                                JSValueConst* argv) {
-    AbortSignalHandle* handle = SignalOf(this_val);
+    AbortSignalHandle* handle = SignalOf(ctx, this_val);
     if (!handle) return JS_ThrowTypeError(ctx, "addEventListener: not an AbortSignal");
     if (argc < 1 || !JS_IsString(argv[0]))
         return JS_ThrowTypeError(ctx, "addEventListener(type, fn): type must be a string");
@@ -390,20 +389,21 @@ JSValue SignalAddEventListener(JSContext* ctx, JSValueConst this_val, int argc,
 // controller.abort()（JS_NewCFunctionData 绑定 signal 对象于 func_data[0]）。
 JSValue ControllerAbort(JSContext* ctx, JSValueConst, int, JSValueConst*, int,
                         JSValueConst* func_data) {
-    if (AbortSignalHandle* handle = SignalOf(func_data[0])) {
+    if (AbortSignalHandle* handle = SignalOf(ctx, func_data[0])) {
         if (!FireAbort(ctx, func_data[0], handle)) return JS_EXCEPTION;
     }
     return JS_UNDEFINED;
 }
 
-void SignalFinalizer(JSRuntime*, JSValueConst val) {
+void SignalFinalizer(JSRuntime* rt, JSValueConst val) {
     // 无 JS 引用需要释放（监听器归 GC）；只需回收 C++ 句柄（shared_ptr 成员随之收尾）。
-    delete static_cast<AbortSignalHandle*>(JS_GetOpaque(val, g_signal_class));
+    const JSClassID id = RuntimeClassId(rt, HarnessClassSlot::AbortSignal);
+    delete static_cast<AbortSignalHandle*>(JS_GetOpaque(val, id));
 }
 
 JSValue RtCreateAbortController(JSContext* ctx, JSValueConst, int, JSValueConst*) {
     auto state = std::make_shared<AbortState>();
-    JsValue signal(ctx, JS_NewObjectClass(ctx, g_signal_class));
+    JsValue signal(ctx, JS_NewObjectClass(ctx, RuntimeClassId(JS_GetRuntime(ctx), HarnessClassSlot::AbortSignal)));
     if (JS_IsException(signal.get())) return signal.release();
     auto handle = std::make_unique<AbortSignalHandle>();
     handle->state = std::move(state);
@@ -435,22 +435,18 @@ JSValue RtCreateAbortController(JSContext* ctx, JSValueConst, int, JSValueConst*
 
 // AbortSignal 对象 → 共享 AbortState（非信号对象返回 nullptr）。engine:process 用它
 // 从 options.signal 提取跨线程取消标志。
-AbortStatePtr AbortStateOf(JSValueConst value) {
-    AbortSignalHandle* handle = SignalOf(value);
+AbortStatePtr AbortStateOf(JSContext* ctx, JSValueConst value) {
+    AbortSignalHandle* handle = SignalOf(ctx, value);
     return handle ? handle->state : nullptr;
 }
 
 JSValue NewAbortError(JSContext* ctx) { return AbortError(ctx); }
 
 void RegisterAbortClass(JSRuntime* rt) {
-    // class id 进程全局、class_array per-runtime：id 分配一次，class_def 每个 runtime 都注册
-    //（多 Worker 池）。
-    static std::once_flag id_once;
-    std::call_once(id_once, [&] { JS_NewClassID(rt, &g_signal_class); });
     JSClassDef def{};
     def.class_name = "AbortSignal";
     def.finalizer = SignalFinalizer;
-    JS_NewClass(rt, g_signal_class, &def);
+    (void)RegisterRuntimeClass(rt, HarnessClassSlot::AbortSignal, &def);
 }
 
 // ---- 模块注册 ----

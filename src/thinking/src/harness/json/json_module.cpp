@@ -20,15 +20,16 @@ namespace harness {
 
 namespace {
 
-JSClassID g_doc_class = 0;
-
 // 句柄：parser 持有解析缓冲（含 SIMD 填充），root 指向其中——必须同生共死。
 struct JsonDoc {
     simdjson::dom::parser parser;
     simdjson::dom::element root;
 };
 
-JsonDoc* DocOf(JSValueConst v) { return static_cast<JsonDoc*>(JS_GetOpaque(v, g_doc_class)); }
+JsonDoc* DocOf(JSContext* ctx, JSValueConst v) {
+    const JSClassID id = RuntimeClassId(JS_GetRuntime(ctx), HarnessClassSlot::JsonDoc);
+    return static_cast<JsonDoc*>(JS_GetOpaque(v, id));
+}
 
 JSValue PlainError(JSContext* ctx, const std::string& msg) {
     JSValue err = JS_NewError(ctx);  // PlainError（可捕获）
@@ -120,7 +121,7 @@ JSValue JsonParse(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
     size_t len = 0;
     const char* s = JS_ToCStringLen(ctx, &len, argv[0]);
     if (!s) return JS_EXCEPTION;
-    JSValue obj = JS_NewObjectClass(ctx, g_doc_class);
+    JSValue obj = JS_NewObjectClass(ctx, RuntimeClassId(JS_GetRuntime(ctx), HarnessClassSlot::JsonDoc));
     if (JS_IsException(obj)) {
         JS_FreeCString(ctx, s);
         return obj;
@@ -140,7 +141,7 @@ JSValue JsonParse(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
 
 JSValue JsonGet(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
     if (argc < 2) return JS_ThrowTypeError(ctx, "json.get(doc, pointer) requires doc and pointer");
-    JsonDoc* doc = DocOf(argv[0]);
+    JsonDoc* doc = DocOf(ctx, argv[0]);
     if (!doc) return JS_ThrowTypeError(ctx, "json.get: not a json document handle");
     if (!JS_IsString(argv[1])) return JS_ThrowTypeError(ctx, "json.get: pointer must be a string");
     size_t len = 0;
@@ -154,7 +155,7 @@ JSValue JsonGet(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
 JSValue JsonExtract(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
     if (argc < 2 || !JS_IsObject(argv[1]))
         return JS_ThrowTypeError(ctx, "json.extract(doc, pointers) requires doc and pointer array");
-    JsonDoc* doc = DocOf(argv[0]);
+    JsonDoc* doc = DocOf(ctx, argv[0]);
     if (!doc) return JS_ThrowTypeError(ctx, "json.extract: not a json document handle");
     JSValue lenv = JS_GetPropertyStr(ctx, argv[1], "length");
     int len = 0;
@@ -194,13 +195,14 @@ JSValue JsonExtract(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) 
 
 JSValue JsonMaterialize(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
     if (argc < 1) return JS_ThrowTypeError(ctx, "json.materialize(doc) requires doc");
-    JsonDoc* doc = DocOf(argv[0]);
+    JsonDoc* doc = DocOf(ctx, argv[0]);
     if (!doc) return JS_ThrowTypeError(ctx, "json.materialize: not a json document handle");
     return ElToJS(ctx, doc->root);
 }
 
-void DocFinalizer(JSRuntime*, JSValueConst val) {
-    delete DocOf(val);  // parser + element 一体释放（RAII 成员各自收尾）
+void DocFinalizer(JSRuntime* rt, JSValueConst val) {
+    const JSClassID id = RuntimeClassId(rt, HarnessClassSlot::JsonDoc);
+    delete static_cast<JsonDoc*>(JS_GetOpaque(val, id));  // parser + element 一体释放
 }
 
 int JsonInit(JSContext* ctx, JSModuleDef* m) {
@@ -214,14 +216,10 @@ int JsonInit(JSContext* ctx, JSModuleDef* m) {
 }  // namespace
 
 void RegisterJsonClass(JSRuntime* rt) {
-    // class id 进程全局、class_array per-runtime：id 分配一次，class_def 每个 runtime 都注册
-    //（多 Worker 池）。
-    static std::once_flag id_once;
-    std::call_once(id_once, [&] { JS_NewClassID(rt, &g_doc_class); });
     JSClassDef def{};
     def.class_name = "JsonDoc";
     def.finalizer = DocFinalizer;
-    JS_NewClass(rt, g_doc_class, &def);
+    (void)RegisterRuntimeClass(rt, HarnessClassSlot::JsonDoc, &def);
 }
 
 JSModuleDef* LoadJsonModule(JSContext* ctx, const char* name) {

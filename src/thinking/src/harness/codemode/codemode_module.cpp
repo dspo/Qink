@@ -33,8 +33,6 @@
 namespace harness {
 
 // worker.cpp Worker() 注册（per-runtime class id + def）。
-JSClassID g_tool_call_class = 0;
-
 namespace {
 
 // VM 线程物理栈：须显著大于沙箱 JS 栈预算（kStackLimitBytes = 1MiB）。quickjs 的
@@ -202,7 +200,7 @@ JSValue BuildResult(JSContext* ctx, const codemode::ExecResult& r) {
 }
 
 // ---- M4-b 工具桥接：toolCallback 派发面（全部仅主循环线程执行）----
-// 一次嵌套调用的落定出口状态。经 sink JS 对象（g_tool_call_class 实例）进入 Promise
+// 一次嵌套调用的落定出口状态。经 sink JS 对象（CodemodeToolCall 类实例）进入 Promise
 // reaction 链：reaction 存续 → sink 存续 → ToolCallState 存续 → job 存续，回调晚到
 // 也无悬垂；finalizer 释放 shared_ptr。
 struct ToolCallState {
@@ -212,24 +210,21 @@ struct ToolCallState {
     std::chrono::steady_clock::time_point started;
 };
 
-void ToolCallFinalizer(JSRuntime*, JSValueConst v) {
+void ToolCallFinalizer(JSRuntime* rt, JSValueConst v) {
     // delete shared_ptr 释放引用（投递链早于 GC 的情形由引用计数兜底）。
-    delete static_cast<std::shared_ptr<ToolCallState>*>(JS_GetOpaque(v, g_tool_call_class));
+    const JSClassID id = RuntimeClassId(rt, HarnessClassSlot::CodemodeToolCall);
+    delete static_cast<std::shared_ptr<ToolCallState>*>(JS_GetOpaque(v, id));
 }
 
 }  // namespace
 
-// per-runtime 注册（worker.cpp Worker() 调用，与 RegisterLlmClass 同 posture）。
-// class id 是进程全局的，class_array 是 per-runtime：id 只分配一次，但 class_def 必须
-// 在**每个** JSRuntime 注册——多 Worker share-nothing 池下每个 runtime 都要能用同一
-// id 创建实例，否则 finalizer 缺失 → ToolCallState/job 泄漏。
+// per-runtime 注册（worker.cpp Worker() 调用）：class id 由 RuntimeClassIds 表按 runtime
+// 分配（QuickJS class id 是 per-runtime 索引，不是进程全局常量）。
 void RegisterCodemodeClass(JSRuntime* rt) {
-    static std::once_flag id_once;
-    std::call_once(id_once, [&] { JS_NewClassID(rt, &g_tool_call_class); });
     JSClassDef def{};
     def.class_name = "CodemodeToolCall";
     def.finalizer = ToolCallFinalizer;
-    JS_NewClass(rt, g_tool_call_class, &def);
+    (void)RegisterRuntimeClass(rt, HarnessClassSlot::CodemodeToolCall, &def);
 }
 
 namespace {
@@ -420,7 +415,7 @@ class CodemodeJob : public std::enable_shared_from_this<CodemodeJob> {
         st->slot = slot;
         st->started = std::chrono::steady_clock::now();
 
-        JSValue sink = JS_NewObjectClass(ctx, g_tool_call_class);
+        JSValue sink = JS_NewObjectClass(ctx, RuntimeClassId(JS_GetRuntime(ctx), HarnessClassSlot::CodemodeToolCall));
         if (JS_IsException(sink)) {
             JS_FreeValue(ctx, sink);
             --in_flight;
@@ -456,7 +451,9 @@ class CodemodeJob : public std::enable_shared_from_this<CodemodeJob> {
 // fwd(state, ok, payload) —— toolCallback Promise 的落定出口（主循环微任务内）。
 JSValue OnToolSettled(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
     auto* holder = argc > 0
-                       ? static_cast<std::shared_ptr<ToolCallState>*>(JS_GetOpaque(argv[0], g_tool_call_class))
+                       ? static_cast<std::shared_ptr<ToolCallState>*>(
+                             JS_GetOpaque(argv[0], RuntimeClassId(JS_GetRuntime(ctx),
+                                                                 HarnessClassSlot::CodemodeToolCall)))
                        : nullptr;
     if (!holder || !holder->get()) return JS_ThrowTypeError(ctx, "codemode tool settle: invalid call state");
     const ToolCallState& st = *holder->get();

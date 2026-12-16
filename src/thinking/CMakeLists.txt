@@ -446,6 +446,11 @@ if(HARNESS_BUILD_TESTS)
     target_link_libraries(harness_llm_concurrency_test PRIVATE harness)
     harness_target_build_flags(harness_llm_concurrency_test)
 
+    # ---- QuickJS class id per-runtime 注册表验收 ----
+    add_executable(harness_runtime_classes_test tests/runtime_classes_test.cpp)
+    target_link_libraries(harness_runtime_classes_test PRIVATE harness)
+    harness_target_build_flags(harness_runtime_classes_test)
+
     # ---- M1 JSONL IO 原语单测 ----
     add_executable(harness_jsonl_test tests/jsonl_test.cpp)
     target_link_libraries(harness_jsonl_test PRIVATE harness)
@@ -505,6 +510,7 @@ if(HARNESS_BUILD_TESTS)
     add_test(NAME llm_parse COMMAND harness_llm_test)
     add_test(NAME openai_wire COMMAND harness_openai_test)
     add_test(NAME llm_concurrency COMMAND harness_llm_concurrency_test)
+    add_test(NAME runtime_classes COMMAND harness_runtime_classes_test)
     add_test(NAME jsonl COMMAND harness_jsonl_test)
     add_test(NAME hashline COMMAND harness_hashline_test)
     add_test(NAME process COMMAND harness_process_test)

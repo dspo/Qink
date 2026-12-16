@@ -96,7 +96,7 @@ M1-a `1cc68e4` / M1-b `9c14f55` / M2-a1 `c1810ce` / M2-a2 `b51dad1` / TS管线 `
 - quickjs-ng v0.18：`InternalError` 全 uncatchable（用 PlainError/TypeError/ReferenceError）；`JS_IsError(val)` 无 ctx 参；无 `JS_VALUE_GET_INT64`（用 `JS_ToInt64`）；`JS_NewPromiseCapability` 的 resolving_funcs 是 owned 引用（接管勿 Dup）；省略 `JS_AddIntrinsicEval` 会禁掉引擎自身 JS_Eval（须装 + 中和全局 eval）；loaded_modules 在 JSContext（每会话）。
 - macOS：`posix_spawn` 子端 fd 设了 CLOEXEC 会致 dup2 出的 IPC fd exec 后失效（清子端 CLOEXEC）；`send(MSG_NOSIGNAL)` 被拒（用 write + SIGPIPE ignore）；std::thread 默认 512KiB 栈 < quickjs 1MiB guard（用 8MiB pthread 栈 + JS_UpdateStackTop）；/tmp→/private/tmp symlink（路径测试用 weakly_canonical）。
 - 模块 Normalize 须 lexically_normal（否则同模块多实例，注册表分裂）。
-- 多运行时：JSClassID 进程全局但 class_array 每运行时（call_once 分配 ID + 每运行时 JS_NewClass）。
+- 多运行时：JSClassID 由每 runtime 的 RuntimeClassIds 表分配（绑定 JS runtime opaque；每个 runtime 注册自己的 class_def，runtime 释放时回收）。
 - **M9–M16 新坑**：quickjs-ng 无 `JS_ThrowError`（用 `JS_NewError` 构造 catchable Error，AbortError name）；AbortSignal 监听器若存 C++ native owned 引用且闭包捕获 controller→GC 不可追踪环泄漏（存 signal 的 GC 可追踪内部属性 `__abortListeners`，finalizer 只删 C++ 句柄）；getter 注册用 `JS_CFUNC_generic`（避 `-Wcast-function-type-mismatch`）；spawn Kill 与 reap 须串行化（exit_mu）避「reap 后 pid 复用再 kill」错杀；`Session::DecPending` 须 tearing_down 守卫（JS_FreeContext 内 finalizer 不再入队销毁 lambda，避 UAF）；fatal 退出码须单一出口 `exit(failed?1:0)`（勿 exit(1) 后被 exit(0) 覆盖）。
 
 ## 9. 下一步候选（非本仓必做）

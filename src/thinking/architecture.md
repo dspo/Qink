@@ -999,13 +999,13 @@ Tier A 的能力调用是进程内 native binding，Tier B 是 RPC，业务代�
 
 **三个扩展逃生舱（固化进 engine:llm 契约）**：
 
-1. 请求侧 `extraHeaders` / `extraBody`：C++ 先序列化标准字段，再深度合并 JS 传入的任意字典（厂商私有字段透传）。
-2. 响应侧 `StreamEvent.raw`：C++ 提取标准事件后，把未识别私有字段（计费/审核/citations）原始 JSON 透传给 JS。
-3. 注册表：标准 3 wire 内置 C++；长尾新协议 JS 适配器注册，业务无需改 C++。
+1. 请求侧：请求体由 JS 方言层构造（任意字段/extra 透传），headers 经 `headerList` 任意传入；C++ 不做字段白名单。
+2. 响应侧 `StreamEvent.raw`：仅 `includeRaw:true`（`--debug`）时透传原始帧；缺省不拷贝、不跨 JS 边界。
+3. 新协议：三种标准 wire 内置 C++ 传输核；长尾协议用 `engine:net.sse()` 原语 + JS 适配器实现，不改 C++。
 
 **ADR：LLM 协议分层边界**
 
-- C++ `engine:llm`：三大基础 wire 的传输/背压/标准事件解析 + extraHeaders/extraBody/raw 扩展点
+- C++ `engine:llm`：三大基础 wire 的传输/背压/标准事件解析；请求体/headers 由 JS 方言层构造（includeRaw/raw 逃生舱）
   （约 1500–2500 行；纯内存 SSE 状态机可用真实抓包做毫秒级单测，无网络依赖）。
 - JS Provider 层：厂商方言适配，随业务热更新发布。
 - 工具链：**C++20**（Steer 升级同步；`std::span`/`std::variant`/concepts 可用）。

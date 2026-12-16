@@ -6,7 +6,7 @@
 //  ④ 并发会话隔离（多调用线程并发提交；per-context global 互不泄漏；结果正确）
 //  ⑤ 延迟销毁（exit 后异步续体在池模式仍存活）
 //  ⑥ per-runtime JS class 注册：codemode 工具桥（sink 类 + finalizer）在每个 worker 上都可
-//     用且无泄漏（class id 进程全局、class_array per-runtime）
+//     用且无泄漏（class id/class_array 均 per-runtime，经 RuntimeClassIds 表）
 //  ⑦ 干净停机（Debug 下 JS_FreeRuntime 的 gc_obj_list 断言 = 无泄漏硬验收；线程全回收）
 #include "harness/harness.h"
 #include "harness/worker_pool.h"
@@ -248,7 +248,7 @@ static void TestDeferredDestroy() {
     Check(HasEvent(r, "after", "2"), "deferred_destroy.ctx_survived_exit");
 }
 
-// 每个 worker 都跑一次 codemode 工具桥：sink JS 对象（class id 进程全局）+ finalizer 只有在
+// 每个 worker 都跑一次 codemode 工具桥：sink JS 对象（per-runtime class id）+ finalizer 只有在
 // 该 runtime 注册了 class_def 时才生效。未按 runtime 注册会静默丢失 finalizer → ToolCallState
 // 引用链不释放 → 停机时 JS_FreeRuntime 的 gc_obj_list 断言失败。
 static void TestCodemodeBridgeOnEveryWorker() {
