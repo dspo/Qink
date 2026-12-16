@@ -4,9 +4,10 @@
 # 可能有测试源，发现阶段直接跳过。源码目录的测试不受影响。
 # 可能有测试源，发现阶段直接跳过。源码目录的测试不受影响。
 #
-# preload：pi-harness 的测试预载把状态根（STEER_STATE_DIR）钉到临时目录——起真
-# 会话的测试不会把任务、计划写进开发机的真实状态目录。别的包不读这个变量，挂
-# 着无感。
+# preload：pi-harness 的测试预载做测试环境隔离——摘掉状态根 STEER_STATE_DIR、
+# 宿主 provider 凭据/端点变量（ANTHROPIC_API_KEY 等，免得 SDK 把内置 provider
+# 当可用模型）与宿主 PI_* 会话变量，并把默认 PI_CODING_AGENT_DIR 钉到临时目录。
+# 全 workspace 的 bun test 都过这份预载；测试要用这些变量时自己设、自己恢复。
 [test]
 pathIgnorePatterns = ["**/dist/**", "**/dist-*/**", "**/build/**", "**/build-*/**"]
 preload = ["./pi-harness/src/test-preload.ts"]

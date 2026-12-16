@@ -11,6 +11,11 @@
  * 指到一个临时目录，没显式传 agent 目录的调用落在这里，按它派生的状态根
  * （<agent 目录>/../zu）也落在同一个临时目录里。
  *
+ * 也不继承开发机的模型凭据（issues-1209 issue_6 / issue_8）：ANTHROPIC_API_KEY
+ * 之类的 provider 环境变量会让 SDK 把带凭据的内置 provider 当作可用模型——
+ * 空模型目录的冒烟读到内置目录，真 SDK 测试里假 provider 的模型被默认模型
+ * 顶掉（子会话零输出）。清理名单见 test-env.ts。
+ *
  * 根目录的 `bun test` 不经过 pi-harness/bunfig.toml，所以根 bunfig.toml 也挂
  * 了本文件。
  */
@@ -18,8 +23,9 @@ import { afterAll } from "bun:test";
 import { mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { sanitizeTestEnv } from "./test-env";
 
-delete process.env.STEER_STATE_DIR;
+sanitizeTestEnv();
 
 const home = mkdtempSync(join(tmpdir(), "steer-test-home-"));
 const agent = join(home, "agent");

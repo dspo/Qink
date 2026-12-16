@@ -7,7 +7,7 @@
  * （临时 agent 目录与 cwd，不碰真实 ~/.pi）。
  */
 
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -501,6 +501,16 @@ describe("runId 定向的计划写入", () => {
 });
 
 describe("真 SDK：工具、技能与 _zu/todos", () => {
+  // 单独跑本文件（不经预载）也不能读/写开发机的 ~/.steer：不依赖宿主导出的
+  // STEER_STATE_DIR，zuStateDir(agentDir) 一律按临时 agent 目录派生
+  // （issues-1209 issue_6；与 settings / model-switch 等测试同一保存/恢复模式）。
+  const previousStateDir = process.env.STEER_STATE_DIR;
+  beforeEach(() => { delete process.env.STEER_STATE_DIR; });
+  afterEach(() => {
+    if (previousStateDir === undefined) delete process.env.STEER_STATE_DIR;
+    else process.env.STEER_STATE_DIR = previousStateDir;
+  });
+
   test("启用时六工具与随包技能随会话装载，工具写通道读", async () => {
     const root = tempDir("zu-todos-sdk-");
     const agentDir = join(root, "agent");

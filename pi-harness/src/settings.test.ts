@@ -67,6 +67,15 @@ describe("chatCwd", () => {
 });
 
 describe("readZuSettings", () => {
+  // 单独跑本文件（不经预载）也不能读/写开发机的 ~/.steer：与 zuStateDir 组
+  // 同一套保存/恢复（issues-1209 issue_6）
+  const previousStateDir = process.env.STEER_STATE_DIR;
+  beforeEach(() => { delete process.env.STEER_STATE_DIR; });
+  afterEach(() => {
+    if (previousStateDir === undefined) delete process.env.STEER_STATE_DIR;
+    else process.env.STEER_STATE_DIR = previousStateDir;
+  });
+
   test("文件缺失表示什么都没关", async () => {
     const { agentDir } = sandbox();
     expect(await readZuSettings(agentDir)).toEqual({ disabled: new Set(), raw: {} });
@@ -109,6 +118,13 @@ describe("readZuSettings", () => {
  * 与应用分区 pi）宽容留在 raw。
  */
 describe("settings golden（与 C++ 写侧共享夹具）", () => {
+  const previousStateDir = process.env.STEER_STATE_DIR;
+  beforeEach(() => { delete process.env.STEER_STATE_DIR; });
+  afterEach(() => {
+    if (previousStateDir === undefined) delete process.env.STEER_STATE_DIR;
+    else process.env.STEER_STATE_DIR = previousStateDir;
+  });
+
   test("读侧解释写侧产物：topLevel disabledExtensions 生效、未知键宽容", async () => {
     const golden = readFileSync(
       join(import.meta.dir, "..", "..", "tests", "fixtures", "settings-golden.json"),

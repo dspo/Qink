@@ -638,6 +638,8 @@ function realManager(root: string, session: FakeSession, capture?: { child?: Age
   const settled: SubagentRun[] = [];
   const host: SubagentHost = {
     agentDir: join(root, "agent"),
+    // 显式临时状态根：不读开发机的 STEER_STATE_DIR（issues-1209 issue_6）
+    stateDir: join(root, "state"),
     log: () => {},
     captainFor: (id): SubagentCaptain => ({
       id,
@@ -657,10 +659,17 @@ function realManager(root: string, session: FakeSession, capture?: { child?: Age
   const runner: SubagentRunner = {
     async run(input) {
       const real = createSubagentRunner(
-        { agentDir: join(root, "agent") },
+        { agentDir: join(root, "agent"), stateDir: join(root, "state") },
         {
           createSession: async (options: CreateAgentSessionFromServicesOptions) => {
-            const created = await createAgentSessionFromServices(options);
+            // 显式钉到假 provider（与 abort 分类 / quote 投影测试同一纪律）：
+            // 不依赖默认模型解析——宿主环境带真实 provider 凭据时 SDK 会把
+            // 内置默认模型顶到假 provider 前面（issues-1209 issue_8）。本夹具的
+            // FakeSession 没有 model 字段，不测 captain 模型继承（透传由
+            // subagents.test.ts 单测覆盖）；这里显式给 model 只为把默认模型
+            // 解析与宿主 env 隔离。
+            const pinned = options.model ?? options.services.modelRuntime.getModel("subs", "subs-test");
+            const created = await createAgentSessionFromServices(pinned ? { ...options, model: pinned } : options);
             if (capture) capture.child = created.session;
             return created;
           },
@@ -689,6 +698,7 @@ describe("真 SDK 子会话", () => {
 
       expect(settled?.status).toBe("settled");
       expect(settled?.output).toBe("child-ok");
+      expect(provider.requests.length).toBeGreaterThan(0);
       expect(capture.child).toBeDefined();
       // 工具面（issue_3 阶段 A2 守卫）：todos 选择性装载——子会话自己写自己的
       // 计划，名册投影因此有真实产出；其余需宿主页面的 zu 扩展仍排除。
