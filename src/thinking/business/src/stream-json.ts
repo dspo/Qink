@@ -1,11 +1,13 @@
 // 流式工具参数 JSON 容错层（业务层，M20）：模型 tool_use 的参数以 input_json_delta
 // 分片到达，累积串可能因输出截断、传输丢字节或 provider 方言差异而在尾部残缺。
-// 本模块提供两个纯函数（无 engine:* 依赖，可直接在沙箱内跑）：
+// 本模块提供三个纯函数（无 engine:* 依赖，可直接在沙箱内跑）：
 //   repairPartialJson — 把残缺尾部**结构性地**补成合法 JSON：闭合未完成的字符串
 //                       （处理转义）、按逆序闭合未闭合的数组/对象、丢弃尾部半截
 //                       token（悬空逗号 / 半截键 / 无值键值对 / 裸垃圾）；
 //   parseToolArgs     — 严格 JSON.parse 优先；失败后退回修复解析；仍不可救则返回
-//                       错误面（调用方据此**不执行**工具，绝不带垃圾参数执行）。
+//                       错误面（调用方据此**不执行**工具，绝不带垃圾参数执行）；
+//   previewToolArgs   — 流式预览：对**仍在累积**的参数串做尽力解析（同上但失败 → undefined），
+//                       仅供 UI/观测展示，**绝不**参与执行决策（执行只认收束后的 parseToolArgs）。
 // 安全边界：修复不猜测缺失语义（丢掉的 fragment 不会被虚构），且修复层自身绝不上抛
 // （任何输入都返回确定性字符串或空串）；是否执行由 agent loop 依据 parseToolArgs 决定。
 // 注意：工具参数属于 assistant 内容，不是请求前缀（§20），修复不影响已缓存前缀。
@@ -21,6 +23,15 @@ export interface ToolCallDraft {
   id: string;
   name: string;
   argsJson: string;
+}
+
+/** 流式参数预览快照（只读观察面，ToolCallAccumulator.preview 返回）：此刻累积串的尽力解析结果。 */
+export interface ToolCallPreview {
+  contentIndex: number;
+  id: string;
+  name: string;
+  /** 当前可解析的 JSON 值（结构修复后 JSON.parse 的值，**通常为对象**；空串/尚无键值对为 `{}`）。 */
+  args: unknown;
 }
 
 /**
@@ -46,6 +57,21 @@ export class ToolCallAccumulator {
     if (cur === undefined) return;
     this.done.push(cur);
     this.open.delete(contentIndex);
+  }
+
+  /**
+   * 流式参数预览（观察/展示用，绝不参与执行决策）：对 contentIndex 对应的块（在飞或已闭合）做
+   * 当前累积串的最佳努力解析（previewToolArgs）。未知块或当前前缀不可解析 → undefined。
+   * 每次调用对**当前**累积串做一遍修复解析（O(len)）——调用方应按需调用（如新字节跨过阈值、
+   * 或块收束时）；逐 delta 全量重解析是 O(n²)，长参数流上会拖慢事件循环（QuickJS interrupt SLA）。
+   * 收束后的最终值仍以 parseToolArgs 为准（完整合法 JSON 上两者一致；片段上是尽力而为的中间态）。
+   */
+  preview(contentIndex: number): ToolCallPreview | undefined {
+    const cur = this.open.get(contentIndex) ?? this.done.find((d) => d.contentIndex === contentIndex);
+    if (cur === undefined) return undefined;
+    const args = previewToolArgs(cur.argsJson);
+    if (args === undefined) return undefined;
+    return { contentIndex: cur.contentIndex, id: cur.id, name: cur.name, args };
   }
 
   /** 收束：未闭合块（异常/非标网关）按 index 兜底追加，整体按 contentIndex 排序。 */
@@ -108,6 +134,17 @@ export function parseToolArgs(accumulated: string): ToolArgsParse {
       return { ok: false, error: "malformed tool arguments: " + detail };
     }
   }
+}
+
+/**
+ * 流式参数预览：把**尚未完整**的参数累积串尽力解析为 JSON 值（通常为对象；结构修复后 JSON.parse）。
+ * 空串 → `{}`；此刻不可解析 → undefined。确定性、不抛。每次调用 O(len)。
+ * 仅用于展示/观测（UI 实时参数预览 / 参数损坏早发现）；执行路径永远走收束后的
+ * parseToolArgs——本函数的结果不得用于执行决策。
+ */
+export function previewToolArgs(partial: string): unknown | undefined {
+  const parsed = parseToolArgs(partial);
+  return parsed.ok ? parsed.value : undefined;
 }
 
 /**

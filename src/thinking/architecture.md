@@ -1462,11 +1462,13 @@ harness list                                      # 会话列表
 | **M17** ✅ | capability seam 三元组 + execution-world 收敛（架构旗舰） | 引擎 C++ | Definition/Provider/Consumer 形式化；fs/shell/subprocess/sandbox 收敛到一个可换 ExecutionWorld provider（local=现行为，remote 随 Steer）；seam 注册表 | 行为逐位不变（38 套绿） |
 | **M18** ✅ | tokenMeter + toolResultPruner seam（倾向 ） | 业务 | 独立 replay token 计量（provider usage 权威+估算兜底）；model-free 剪枝 seam，与 M12 microcompact 合流 | 剪枝不动已缓存前缀 |
 | **M19** ✅ | spill / artifact store（A2） | 业务+fs | 超 maxInlineTokens 全文落盘 + locator + 取回指引；spill_read 工具；存储失败保留原内联 | 内联截断+locator 稳定，全文在上下文外 |
-| **M20** ✅ | 流式工具参数 JSON 修复（A1） | 业务 | 增量容错解析（闭合开括号/字符串、丢尾部垃圾）；malformed 不执行；叠加 M11 截断保护 | 工具参数属 assistant 内容，非前缀 |
+| **M20** ✅ | 流式工具参数 JSON 修复（A1） | 业务 | 增量容错解析（闭合开括号/字符串、丢尾部垃圾）；malformed 不执行；叠加 M11 截断保护；**流式预览能力**（`previewToolArgs` + `ToolCallAccumulator.preview`，待消费者接线） | 工具参数属 assistant 内容，非前缀 |
 | **M21** ✅ | 结构化输出（A3） | 业务+provider | ToolDef.outputSchema + structuredContent（不进模型上下文）；constrained sampling（response_format/json_schema） | response_format 请求参数，配置稳定即缓存稳定 |
 | **M22** ✅ | 子代理变体（A4 宿主无关） | 业务 | history-seeded（继承父前缀共享缓存）/ background（task id + 完成通知经 M13 队列）/ messaging；worktree/跨进程随 B2 延后 | 子独立上下文；history-seeded 共享父前缀 |
 | **M23** ✅ | MCP 深度（A5 宿主无关） | 业务 | resources（list/read）+ sampling（桥 engine:llm）；prompts/elicitation/OAuth 随 B2 延后 | MCP 工具走 M14-b append-only delta |
 | **M24** ✅ | todo 模型工具 + reminder（A7） | 业务 | todo_write 会话级清单（整表替换，落 entry，跨 resume）；reminder 尾部 meta-user 注入 | reminder 尾部注入，不进前缀头部 |
+
+**流式参数预览（M20 增补）**：`stream-json.ts` 的 `previewToolArgs(partial)` 与 `ToolCallAccumulator.preview(contentIndex)` 对**仍在累积**的参数串做最佳努力解析（复用 `repairPartialJson`，不可解析 → undefined；每次调用 O(len)，调用方按需/节流调用）。**纯能力，不参与执行决策**——执行只认收束后的 `parseToolArgs`；完整合法 JSON 上预览与收束解析一致。依赖评估：不引入外部 partial-json 依赖（本仓 `repairPartialJson` 已覆盖同类容错语义，且执行路径必须与它同一套判定）。**暂无 agent 事件接线**：宿主事件队列（`ThinkingChannel.h` 的 `FrameBuffer`）只合帧 text/thinking delta，其它事件逐条透传且背压时优先丢 delta——无消费方时逐 delta 发全量预览快照只付费无收益；待有消费者时再按「节流 + 按 contentIndex last-wins 合帧 + UI 归约」接线。
 
 **顺序/依赖**：M17 seam 基础先行（M18/M19/M22 建于 seam）；M20/M21/M23/M24 业务独立项可穿插。M17 引擎层与业务项不同层可并行。
 **不做/延后**：A6 权限分级（保持两态）、世代迁移、request-series/freeze、可组合插件（维持现状）；B2 宿主耦合族待 Steer。
