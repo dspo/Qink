@@ -19,7 +19,8 @@
 // 决策，不作为计费/硬限制依据。真实用量优先消费 M9 usage（lastUsage 已计量前缀）。
 import { chat } from "engine:llm";
 import * as session from "./session.js";
-import { buildAnthropicBody } from "./providers/anthropic.js";
+import { buildRequestForWire } from "./providers/wire.js";
+import type { LlmWire } from "./providers/wire.js";
 import { UsageAccumulator } from "./usage.js";
 import type { Usage } from "./usage.js";
 import { DEFAULT_CAPACITY_RATIO, getPruner } from "./pruner.js";
@@ -197,10 +198,12 @@ export const SUMMARIZATION_SYSTEM_PROMPT =
 export interface SummaryOptions {
   /** 模型 id（原样下发）。 */
   model: string;
-  /** 完整 Messages endpoint URL。 */
+  /** 完整 LLM endpoint URL（按 wire 拼接后的 Messages/Chat/Responses）。 */
   url: string;
   /** header 列表（"name: value"，与正常 turn 同源）。 */
   headerList?: string[];
+  /** wire 方言（缺省 anthropic-messages；与当前 route 同源）。 */
+  wire?: LlmWire;
   /** summary 输出上限（缺省 4096）。 */
   maxSummaryTokens?: number;
 }
@@ -228,8 +231,10 @@ export async function generateSummary(
   const conversation = serializeConversation(messagesToSummarize);
   prompt += "\n\nConversation to summarize:\n" + (conversation === "" ? "(no messages)" : conversation);
 
+  const wire: LlmWire = opts.wire ?? "anthropic-messages";
   const body = JSON.stringify(
-    buildAnthropicBody({
+    buildRequestForWire({
+      wire,
       model: opts.model,
       messages: [{ role: "user", content: prompt }],
       system: SUMMARIZATION_SYSTEM_PROMPT,
@@ -242,7 +247,7 @@ export async function generateSummary(
   const usage = new UsageAccumulator();
   let text = "";
   let toolCalls = 0;
-  const stream = chat({ url: opts.url, headerList: opts.headerList, body });
+  const stream = chat({ url: opts.url, headerList: opts.headerList, wire, body });
   for await (const ev of stream) {
     usage.observe(ev);
     if (ev.type === "text_delta") text += ev.text || "";
@@ -268,10 +273,12 @@ export interface CompactionOptions {
   keepRecentTokens: number;
   /** 模型 id（summarization 请求）。 */
   model: string;
-  /** 完整 Messages endpoint URL。 */
+  /** 完整 LLM endpoint URL。 */
   url: string;
   /** header 列表（与正常 turn 同源）。 */
   headerList?: string[];
+  /** wire 方言（缺省 anthropic-messages；与当前 route 同源）。 */
+  wire?: LlmWire;
   /** 触发原因（"threshold" / "overflow"；仅用于观测，不落盘）。 */
   reason?: string;
   /** summary 输出上限（缺省 4096）。 */
@@ -398,6 +405,7 @@ export async function compactSession(
     model: opts.model,
     url: opts.url,
     headerList: opts.headerList,
+    wire: opts.wire,
     maxSummaryTokens: opts.maxSummaryTokens,
   });
 

@@ -1,0 +1,125 @@
+// Provider wire 公共接线（业务层，P3 泳道 M5-b 接线）：三种标准 wire 的统一
+// endpoint / header / 请求体分派。agent / subagent / compaction / mcp sampling 共用，
+// 避免各调用点各自硬编码 Anthropic 形状。
+//
+// 边界：只做「路线级」分派（wire → endpoint/headers/body builder），方言细节仍在
+// ./anthropic.ts 与 ./openai.ts；纯函数、无引擎依赖（type-only import 可复用。
+import type { ChatMessage } from "../session.js";
+import type { AnthropicTool } from "../tools.js";
+import { buildAnthropicBody } from "./anthropic.js";
+import type { AnthropicThinking, CacheRetention, ToolDeltas } from "./anthropic.js";
+import {
+  buildOpenAIChatRequest,
+  buildOpenAIResponsesRequest,
+  openAIChatUrl,
+  openAIHeaders,
+  openAIResponsesUrl,
+} from "./openai.js";
+import type { ResponseFormat } from "./response_format.js";
+
+/** 与 engine:llm 的 LlmWire 同集合。 */
+export type LlmWire = "anthropic-messages" | "openai-completions" | "openai-responses";
+
+export const SUPPORTED_WIRES: readonly LlmWire[] = [
+  "anthropic-messages",
+  "openai-completions",
+  "openai-responses",
+];
+
+export function isLlmWire(value: unknown): value is LlmWire {
+  return value === "anthropic-messages" || value === "openai-completions" || value === "openai-responses";
+}
+
+/** 归一 wire：空/未设 → fallback；未知值抛错（配错立即暴露，不静默降级）。 */
+export function resolveWire(value: string | undefined, fallback: LlmWire = "anthropic-messages"): LlmWire {
+  if (value === undefined || value === "") return fallback;
+  if (isLlmWire(value)) return value;
+  throw new Error("unsupported wire: " + value);
+}
+
+/** 无显式 baseUrl 时的厂商默认根。 */
+export function defaultBaseUrlForWire(wire: LlmWire): string {
+  return wire === "anthropic-messages" ? "https://api.anthropic.com" : "https://api.openai.com";
+}
+
+function messagesUrl(base: string): string {
+  const trimmed = base.replace(/\/+$/, "");
+  return trimmed.endsWith("/v1") ? trimmed + "/messages" : trimmed + "/v1/messages";
+}
+
+/** wire → 完整 endpoint URL（base 已含 /v1 则智能拼接，不重复）。 */
+export function endpointUrlForWire(wire: LlmWire, baseUrl: string): string {
+  if (wire === "anthropic-messages") return messagesUrl(baseUrl);
+  if (wire === "openai-completions") return openAIChatUrl(baseUrl);
+  return openAIResponsesUrl(baseUrl);
+}
+
+/** wire → 请求头（libcurl 形状，每行一条 "name: value"）。 */
+export function headersForWire(wire: LlmWire, apiKey: string): string[] {
+  if (wire === "anthropic-messages") {
+    return [
+      "content-type: application/json",
+      "x-api-key: " + apiKey,
+      "anthropic-version: 2023-06-01",
+    ];
+  }
+  return openAIHeaders(apiKey);
+}
+
+/** agent 业务对 OpenAI wire 的缺省输出上限（reasoning 未开启时；避免 1024 过小）。 */
+export const DEFAULT_OPENAI_AGENT_MAX_TOKENS = 8192;
+
+/** 一次请求的 neutral 参数（provider 方言各自取用所需子集）。 */
+export interface WireRequestParams {
+  wire: LlmWire;
+  model: string;
+  messages: ChatMessage[];
+  system?: string;
+  tools?: AnthropicTool[];
+  maxTokens?: number;
+  /** Anthropic extended thinking（OpenAI wire 忽略）。 */
+  thinking?: AnthropicThinking;
+  /** OpenAI reasoning effort（Anthropic wire 忽略）。 */
+  reasoningEffort?: "low" | "medium" | "high";
+  /** Anthropic 缓存断点保留级别（OpenAI 自动缓存，忽略）。 */
+  cacheRetention?: CacheRetention;
+  /** Anthropic 工具装载 append-only delta（OpenAI wire 忽略，直接用 tools 当前清单）。 */
+  toolDeltas?: ToolDeltas;
+  temperature?: number;
+  responseFormat?: ResponseFormat;
+  /** provider 私有字段逃生舱。 */
+  extra?: Record<string, unknown>;
+}
+
+/** 构造指定 wire 的请求体（对象；调用方 JSON.stringify）。 */
+export function buildRequestForWire(p: WireRequestParams): Record<string, unknown> {
+  if (p.wire === "anthropic-messages") {
+    const options: Parameters<typeof buildAnthropicBody>[0] = {
+      model: p.model,
+      messages: p.messages,
+      system: p.system ?? "",
+      tools: p.tools,
+    };
+    if (p.maxTokens !== undefined) options.maxTokens = p.maxTokens;
+    if (p.thinking !== undefined) options.thinking = p.thinking;
+    if (p.cacheRetention !== undefined) options.cacheRetention = p.cacheRetention;
+    if (p.toolDeltas !== undefined) options.toolDeltas = p.toolDeltas;
+    if (p.responseFormat !== undefined) options.responseFormat = p.responseFormat;
+    if (p.extra !== undefined) options.extra = p.extra;
+    return buildAnthropicBody(options);
+  }
+  const options: Parameters<typeof buildOpenAIChatRequest>[0] = {
+    model: p.model,
+    messages: p.messages,
+  };
+  if (p.system !== undefined) options.system = p.system;
+  if (p.tools !== undefined) options.tools = p.tools;
+  if (p.maxTokens !== undefined) options.maxTokens = p.maxTokens;
+  if (p.temperature !== undefined) options.temperature = p.temperature;
+  if (p.reasoningEffort !== undefined) options.reasoningEffort = p.reasoningEffort;
+  if (p.responseFormat !== undefined) options.responseFormat = p.responseFormat;
+  if (p.extra !== undefined) options.extra = p.extra;
+  return p.wire === "openai-completions"
+    ? buildOpenAIChatRequest(options)
+    : buildOpenAIResponsesRequest(options);
+}

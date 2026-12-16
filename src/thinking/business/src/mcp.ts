@@ -36,7 +36,13 @@ import { spawn } from "engine:process";
 import type { ProcessHandle } from "engine:process";
 import * as net from "engine:net";
 import { chat as llmChat } from "engine:llm";
-import { buildAnthropicBody } from "./providers/anthropic.js";
+import {
+  buildRequestForWire,
+  defaultBaseUrlForWire,
+  endpointUrlForWire,
+  headersForWire,
+  resolveWire,
+} from "./providers/wire.js";
 import type { ChatMessage, ContentBlock } from "./session.js";
 import { defineTool } from "./tools.js";
 import type { ToolResult, ToolSchema } from "./tools.js";
@@ -1219,14 +1225,8 @@ function samplingChatMessages(messages: McpSamplingMessage[]): ChatMessage[] {
   });
 }
 
-// 宿主 base url → Anthropic Messages endpoint（含 /v1 的 base 智能拼接，与 agent.js 同规则）。
-function anthropicMessagesUrl(base: string): string {
-  const trimmed = base.replace(/\/+$/, "");
-  return trimmed.endsWith("/v1") ? trimmed + "/messages" : trimmed + "/v1/messages";
-}
-
 /**
- * 缺省 sampling 桥：用宿主 __config 的 model/baseUrl/apiKey 构造最小 Anthropic 请求，
+ * 缺省 sampling 桥：用宿主 __config 的 model/baseUrl/apiKey/wire 构造最小 LLM 请求，
  * 经 engine:llm.chat 收流为纯文本。sampling 无工具、无缓存断点（一次性的 server 请求，
  * 不污染 agent 前缀缓存）。modelPreferences 是 server 的偏好提示，缺省策略保持宿主
  * 当前模型（不在采样路径做静默模型切换；注入自定义 sampling handler 可实现路由）。
@@ -1237,13 +1237,15 @@ async function defaultSamplingHandler(
   signal?: AbortSignal,
 ): Promise<McpSamplingResult> {
   const cfg: Record<string, string | undefined> = globalThis.__config || {};
+  const wire = resolveWire(cfg.wire);
   const model =
     cfg.model !== undefined && cfg.model !== "" ? cfg.model : "claude-sonnet-4-5";
   const base =
     cfg.baseUrl !== undefined && cfg.baseUrl !== ""
       ? cfg.baseUrl
-      : "https://api.anthropic.com";
-  const body = buildAnthropicBody({
+      : defaultBaseUrlForWire(wire);
+  const body = buildRequestForWire({
+    wire,
     model,
     messages: samplingChatMessages(request.messages),
     system: request.systemPrompt ?? "",
@@ -1256,12 +1258,9 @@ async function defaultSamplingHandler(
   if (Array.isArray(body["tools"]) && body["tools"].length === 0) delete body["tools"];
 
   const stream = llmChat({
-    url: anthropicMessagesUrl(base),
-    headerList: [
-      "content-type: application/json",
-      "x-api-key: " + (cfg.apiKey ?? ""),
-      "anthropic-version: 2023-06-01",
-    ],
+    url: endpointUrlForWire(wire, base),
+    headerList: headersForWire(wire, cfg.apiKey ?? ""),
+    wire,
     body: JSON.stringify(body),
   });
   if (signal !== undefined) {

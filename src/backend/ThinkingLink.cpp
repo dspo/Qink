@@ -144,9 +144,15 @@ QVariantList ReadPiModels(SteerExecutionWorld &world, const QString &agentDir) {
     for (auto it = providers.constBegin(); it != providers.constEnd(); ++it) {
         const QString providerId = it.key();
         const QJsonObject provider = it.value().toObject();
-        // 与 pi-config.ts 同口径：只列 anthropic-messages 且有 baseUrl/models 的
-        // custom providers（其它方言/覆盖面缺口由 model_source 事件如实上报）。
-        if (provider.value("api").toString() != QStringLiteral("anthropic-messages")) continue;
+        // 与 pi-config.ts 同口径：三种标准 wire（anthropic-messages / openai-completions /
+        // openai-responses）且带 baseUrl/models 的 custom providers（其它方言/覆盖面缺口由
+        // model_source 事件如实上报）。
+        const QString api = provider.value("api").toString();
+        if (api != QStringLiteral("anthropic-messages")
+            && api != QStringLiteral("openai-completions")
+            && api != QStringLiteral("openai-responses")) {
+            continue;
+        }
         if (provider.value("baseUrl").toString().isEmpty()) continue;
         const QJsonArray modelDefs = provider.value("models").toArray();
         if (modelDefs.isEmpty()) continue;

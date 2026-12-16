@@ -10,8 +10,8 @@
 //   F2 合成·损坏 JSON：双方都不崩溃、错误面存在
 //   F3 合成·modelOverrides：覆盖合并（name/contextWindow/reasoning）
 //   F4 真实 ~/.pi/agent（只读）：custom providers 成员与字段一致
-//   覆盖缺口记录：SDK 参照含 openai 系方言与内置 catalog，本仓刻意不纳入
-//   （wire MVP anthropic-messages；缺口经 buildModelSource().skipped 如实上报）
+//   覆盖范围：三种标准 wire api（anthropic-messages / openai-completions / openai-responses）
+//   纳入比对；其它方言与内置 catalog 不纳入（缺口经 buildModelSource().skipped 如实上报）
 import { readFileSync, existsSync, mkdtempSync, writeFileSync, mkdirSync } from "node:fs";
 import { tmpdir, homedir } from "node:os";
 import { join } from "node:path";
@@ -86,9 +86,10 @@ async function diffFixture(sdkPath, label, dir, providersDef) {
   // 损坏面：双方都不崩溃、错误面都存在。
   check(`${label}.ref_error_face`, reference.error === undefined || typeof reference.error === "string");
   if (mine.ok) {
-    // 参照里 anthropic-messages 的 custom provider 逐字段比对（本仓纳入面）。
+    // 参照里三种标准 wire 的 custom provider 逐字段比对（本仓纳入面）。
+    const SUPPORTED_APIS = new Set(["anthropic-messages", "openai-completions", "openai-responses"]);
     for (const [providerId, def] of Object.entries(providersDef ?? {})) {
-      if (def.api !== "anthropic-messages" || !Array.isArray(def.models) || def.models.length === 0) continue;
+      if (!SUPPORTED_APIS.has(def.api) || !Array.isArray(def.models) || def.models.length === 0) continue;
       const ref = reference.byProvider.get(providerId);
       if (ref === undefined) continue;
       compareProvider(`${label}.${providerId}`, mine.models.filter((m) => m.provider === providerId), ref);
@@ -139,6 +140,11 @@ async function main() {
       api: "openai-completions",
       baseUrl: "https://o.example",
       models: [{ id: "o-1", name: "O One" }],
+    },
+    openaiRespProv: {
+      api: "openai-responses",
+      baseUrl: "https://r.example",
+      models: [{ id: "r-1", name: "R One" }],
     },
   };
   writeFileSync(

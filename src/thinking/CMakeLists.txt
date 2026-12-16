@@ -329,6 +329,7 @@ if(HARNESS_BUILD_BUSINESS)
         "${CMAKE_CURRENT_SOURCE_DIR}/business/todo.js"
         "${CMAKE_CURRENT_SOURCE_DIR}/business/providers/anthropic.js"
         "${CMAKE_CURRENT_SOURCE_DIR}/business/providers/openai.js"
+        "${CMAKE_CURRENT_SOURCE_DIR}/business/providers/wire.js"
         "${CMAKE_CURRENT_SOURCE_DIR}/business/tools/spill.js"
         "${CMAKE_CURRENT_SOURCE_DIR}/business/tools/todo.js"
         "${CMAKE_CURRENT_SOURCE_DIR}/business/demo_agent.js"
@@ -655,6 +656,11 @@ if(HARNESS_BUILD_TESTS)
              COMMAND harness_cli run ${CMAKE_CURRENT_SOURCE_DIR}/tests/thinking_selftest.js)
     set_tests_properties(thinking PROPERTIES TIMEOUT 60)
 
+    # ---- Provider wire 公共接线纯函数自测（resolve/endpoint/headers/body 分派/effort 映射）----
+    add_test(NAME provider_wire
+             COMMAND harness_cli run ${CMAKE_CURRENT_SOURCE_DIR}/tests/openai_wire_selftest.js)
+    set_tests_properties(provider_wire PROPERTIES TIMEOUT 60)
+
     # ---- 端到端（内嵌 mock Anthropic SSE，无需真实 key）----
     find_package(Python3 COMPONENTS Interpreter)
     if(Python3_Interpreter_FOUND)
@@ -711,6 +717,14 @@ if(HARNESS_BUILD_TESTS)
         add_test(NAME todo_e2e
                  COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/todo_test.py)
         set_tests_properties(todo_e2e PROPERTIES
+            ENVIRONMENT "HARNESS_BIN=$<TARGET_FILE:harness_cli>"
+            TIMEOUT 120)
+
+        # OpenAI wire 接入 agent 业务端到端：Chat Completions / Responses 工具循环、
+        # headers/endpoint、effort 映射、resume 历史回放（mock OpenAI SSE，无需真实 key）。
+        add_test(NAME openai_agent_e2e
+                 COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/openai_agent_test.py)
+        set_tests_properties(openai_agent_e2e PROPERTIES
             ENVIRONMENT "HARNESS_BIN=$<TARGET_FILE:harness_cli>"
             TIMEOUT 120)
 

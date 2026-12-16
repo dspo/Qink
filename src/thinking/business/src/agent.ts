@@ -1,5 +1,5 @@
 // 真实 Agent 业务（第一方，ESM，可插拔）。architecture.md §18 C 组。
-// 经 engine:llm 调 Anthropic Messages（流式），工具循环，./session.js 落盘/恢复（pi 格式在 JS）。
+// 经 engine:llm 调 LLM（三种 wire 流式），工具循环，./session.js 落盘/恢复（pi 格式在 JS）。
 // M3-b1 起 loop 带 agent-loop 生命周期钩子（契约见 ./agent_hooks.js，总线见 ./hooks.js）：
 // 无 hooks 注册时行为与 M3-a 逐位一致（向后兼容）。
 // M3-b2 起 turn 内 tool_calls 经 ./scheduler.js 的 runBatch 批次调度（冲突 DAG + per-file
@@ -24,7 +24,16 @@ import { chat } from "engine:llm";
 import type { StreamEvent } from "engine:llm";
 import * as session from "./session.js";
 import type { ChatMessage, ContentBlock, SystemAgentMessage } from "./session.js";
-import { buildAnthropicBody } from "./providers/anthropic.js";
+import {
+  DEFAULT_OPENAI_AGENT_MAX_TOKENS,
+  buildRequestForWire,
+  defaultBaseUrlForWire,
+  endpointUrlForWire,
+  headersForWire,
+  isLlmWire,
+  resolveWire,
+} from "./providers/wire.js";
+import type { LlmWire } from "./providers/wire.js";
 import type { CacheRetention } from "./providers/anthropic.js";
 import { UsageAccumulator, cacheHitRate } from "./usage.js";
 import type { Usage } from "./usage.js";
@@ -106,12 +115,11 @@ import {
   configureSubagentParentHistory,
 } from "./subagent.js"; // task 工具（side-effect 注册，M16-b）+ 物理 route / 父历史（M22）注入
 import { DEFAULT_SPILL_MAX_INLINE_CHARS, configureSpill } from "./spill.js"; // M19 spill 存储/预算
-import { effortBudgetOf } from "./effort.js"; // reasoning effort 档位真源（UI 选择器同源）
+import { effortBudgetOf, effortReasoningOf } from "./effort.js"; // reasoning effort 档位真源（UI 选择器同源）
 
 const cfg: Record<string, string | undefined> = globalThis.__config || {};
-if ((cfg.wire || "anthropic-messages") !== "anthropic-messages") {
-  throw new Error("MVP only supports --wire-api anthropic-messages");
-}
+// cfg.wire：CLI/宿主显式方言；缺省 anthropic-messages（route.wire 优先于它）。
+const CFG_WIRE: LlmWire = resolveWire(cfg.wire);
 const cfgSessionPath = cfg.sessionPath;
 if (!cfgSessionPath) throw new Error("agent.js requires cfg.sessionPath (host session file)");
 const spath: string = cfgSessionPath;
@@ -134,13 +142,6 @@ setCurrentApprovalGate(approvalGate);
 const approvalEventField = (): Record<string, string> =>
   approvalGate.approvalMode === "ask" ? { approval: "ask" } : {};
 const MODEL: string = cfg.model || "claude-sonnet-4-5";
-const BASE: string = cfg.baseUrl || "https://api.anthropic.com";
-
-// endpoint 可能已含 /v1（如 https://opencode.ai/zen/go/v1）→ 智能拼接 messages 路径
-function messagesUrl(base: string): string {
-  base = base.replace(/\/+$/, "");
-  return base.endsWith("/v1") ? base + "/messages" : base + "/v1/messages";
-}
 
 // ---- Provider 路由/降级（M15-c）----
 // cfg.virtualModels = RouterConfig.routes JSON（虚拟模型 → 物理 route）；
@@ -151,39 +152,49 @@ const router = new ProviderRouter({
   fallbacks: parseFallbackModels(cfg.fallbackModels),
 });
 
-// route 缺省字段继承全局 cfg（baseUrl/apiKey）——路由只覆盖需要改写的部分。
-function routeUrl(route: ModelRoute): string {
-  return messagesUrl(route.baseUrl || BASE);
+// route 缺省字段继承全局 cfg（baseUrl/apiKey/wire）——路由只覆盖需要改写的部分。
+function routeWire(route: ModelRoute): LlmWire {
+  return resolveWire(route.wire ?? CFG_WIRE);
 }
 
-// 请求头（正常 turn / 降级 turn / summarization 同源；route.apiKey 缺省继承 cfg.apiKey）。
+function routeBaseUrl(route: ModelRoute, wire: LlmWire): string {
+  return route.baseUrl || cfg.baseUrl || defaultBaseUrlForWire(wire);
+}
+
+function routeUrl(route: ModelRoute): string {
+  const wire = routeWire(route);
+  return endpointUrlForWire(wire, routeBaseUrl(route, wire));
+}
+
+// 请求头（正常 turn / 降级 turn / summarization / warming 同源；route.apiKey 缺省继承 cfg.apiKey）。
 function llmHeaders(route: ModelRoute): string[] {
-  return [
-    "content-type: application/json",
-    "x-api-key: " + (route.apiKey || cfg.apiKey || ""),
-    "anthropic-version: 2023-06-01",
-  ];
+  return headersForWire(routeWire(route), route.apiKey || cfg.apiKey || "");
 }
 
 // 子 agent 缺省 LLM 配置（M16-b）：与父当前物理 route 同源——虚拟模型已解析、降级切换后
-// 同步更新；子 agent 缓存独立，但 model/baseUrl/apiKey 与父一致（同一 provider 路由）。
+// 同步更新；子 agent 缓存独立，但 model/baseUrl/apiKey/wire 与父一致（同一 provider 路由）。
 function subagentLlmConfig(route: ModelRoute): {
   model: string;
   baseUrl: string;
   apiKey: string;
+  wire: LlmWire;
 } {
+  const wire = routeWire(route);
   return {
     model: route.model,
-    baseUrl: route.baseUrl || BASE,
+    baseUrl: routeBaseUrl(route, wire),
     apiKey: route.apiKey || cfg.apiKey || "",
+    wire,
   };
 }
 
-// MVP 只支持 anthropic-messages：route.wire 是预留方言字段，配错即报错（不静默降级）。
+// 三种标准 wire（anthropic-messages / openai-completions / openai-responses）：
+// 配错 route.wire / cfg.wire 即报错（不静默降级）。
 function assertSupportedRoute(route: ModelRoute): void {
-  if (route.wire !== undefined && route.wire !== "anthropic-messages") {
+  if (route.wire !== undefined && !isLlmWire(route.wire)) {
     throw new Error("agent.js: unsupported route wire: " + route.wire);
   }
+  routeWire(route); // 校验 cfg.wire 回退值
 }
 
 // 当前选中模型（虚拟名/物理名）+ 物理 route：降级切换时成对更新；请求体、事件、落盘
@@ -403,6 +414,7 @@ interface LastRequestSnapshot {
   headers: string[];
   body: Record<string, unknown>;
   model: string;
+  wire: LlmWire;
   /** 请求成功时刻（engine:runtime.now，毫秒）：用于最老可暖年龄/空闲上限判定。 */
   at: number;
 }
@@ -483,6 +495,7 @@ export function cacheWarmingStatus(): CacheWarmingStatus {
   const request = lastRequest;
   const replayable =
     request !== null &&
+    request.wire === "anthropic-messages" &&
     CACHE_RETENTION !== "none" &&
     isCacheWarmingReplayable({ thinking: thinkingOf(request.body) });
   const context = warmingContext;
@@ -516,6 +529,7 @@ function startCacheWarming(lastUsage: Usage | undefined, signal: AbortSignal): v
   warmingContext = null;
   warmingDelayMs = null;
   if (!CACHE_WARMING_ENABLED || CACHE_RETENTION === "none" || lastRequest === null) return;
+  if (lastRequest.wire !== "anthropic-messages") return; // 仅 Anthropic 显式前缀缓存需 warming
   if (lastUsage === undefined || signal.aborted) return;
   if (!isCacheWarmingReplayable({ thinking: thinkingOf(lastRequest.body) })) return;
   const promptTokens = promptTokensOf(lastUsage);
@@ -648,6 +662,7 @@ async function streamTurn(
       const stream = chat({
         url: routeUrl(route),
         headerList: llmHeaders(route),
+        wire: routeWire(route),
         body,
         includeRaw: Boolean(cfg.debug),
       });
@@ -761,6 +776,7 @@ async function streamTurn(
         headers: llmHeaders(route),
         body: requestBody,
         model: route.model,
+        wire: routeWire(route),
         at: now(),
       };
       // assistant 消息记录**物理模型**（route.model，虚拟名已解析）——resume/审计可见
@@ -888,6 +904,7 @@ function compactionOptions(reason: string, route: ModelRoute, lastUsage?: Usage)
     model: route.model,
     url: routeUrl(route),
     headerList: llmHeaders(route),
+    wire: routeWire(route),
     reason,
   };
   if (lastUsage !== undefined) options.lastUsage = lastUsage;
@@ -1056,8 +1073,10 @@ async function main(input?: string, quotes?: unknown): Promise<void> {
       const deltaNotice = pendingToolDelta;
       pendingToolDelta = null;
       // reasoning effort（set_effort 会话存活期即时生效：cfg.reasoningEffort 由
-      // dispatch 运行期改写，每次请求现取；off/未设/非法 = 不注入 thinking）。
+      // dispatch 运行期改写，每次请求现取；off/未设/非法 = 不注入 thinking/reasoning）。
+      const wire = routeWire(route);
       const budget = effortBudgetOf(cfg.reasoningEffort);
+      const reasoningEffort = effortReasoningOf(cfg.reasoningEffort);
       const deltas =
         toolTracker.diverged || deltaNotice !== null
           ? {
@@ -1066,18 +1085,26 @@ async function main(input?: string, quotes?: unknown): Promise<void> {
               removals: deltaNotice !== null ? deltaNotice.removals : [],
             }
           : undefined;
-      const options: Parameters<typeof buildAnthropicBody>[0] = {
+      // Anthropic 要求 max_tokens > thinking.budget_tokens；OpenAI reasoning 未开启时
+      // 用 agent 缺省上限（8192），避免 provider 兜底 1024 在推理模型上截断。
+      const maxTokens =
+        budget !== undefined
+          ? budget + 4096
+          : wire === "anthropic-messages"
+            ? undefined
+            : DEFAULT_OPENAI_AGENT_MAX_TOKENS;
+      return buildRequestForWire({
+        wire,
         model: route.model, // 物理模型（虚拟名已由 router.resolve 解析）
         messages: currentMessages,
         system: systemPrompt,
         tools: [...toolTracker.currentTools],
-        // Anthropic 要求 max_tokens > thinking.budget_tokens
-        maxTokens: budget !== undefined ? budget + 4096 : undefined,
+        maxTokens,
         thinking: budget !== undefined ? { type: "enabled", budget_tokens: budget } : undefined,
+        reasoningEffort,
         cacheRetention: CACHE_RETENTION,
-      };
-      if (deltas !== undefined) options.toolDeltas = deltas;
-      return buildAnthropicBody(options);
+        ...(deltas !== undefined ? { toolDeltas: deltas } : {}),
+      });
     };
 
     // 落盘 + 进活跃序列（assistant / tool_result / steering / follow-up 共用）。

@@ -36,6 +36,11 @@ const MODELS = JSON.stringify({
       baseUrl: "https://o.example",
       models: [{ id: "o-1" }],
     },
+    googleProv: {
+      api: "google-generative-ai",
+      baseUrl: "https://g.example",
+      models: [{ id: "g-1" }],
+    },
     builtin: { modelOverrides: { "claude-x": { contextWindow: 1000000 } } },
   },
 });
@@ -71,8 +76,11 @@ check(
 );
 check(
   "skipped_dialect",
-  ok.skipped.some((s) => s.provider === "openaiProv" && s.reason.startsWith("wire_dialect_unsupported")),
+  ok.skipped.some((s) => s.provider === "googleProv" && s.reason.startsWith("wire_dialect_unsupported")),
 );
+check("openai_included", ok.models.some((m) => m.provider === "openaiProv" && m.id === "o-1"));
+check("routes_openai_wire", routes["openaiProv/o-1"]?.wire === "openai-completions");
+check("config_wire", ok.config.wire === "anthropic-messages");
 check("skipped_overrides_only", ok.skipped.some((s) => s.provider === "builtin" && s.reason === "no_api"));
 
 // ---- 2. key 绝不落清单/路由键（事件面同源字段） ----
@@ -94,7 +102,7 @@ check("corrupt_models", buildModelSource("{not json", AUTH, SETTINGS).error === 
 check("no_providers", buildModelSource("{}", AUTH, SETTINGS).error === "providers_missing");
 const unusable = buildModelSource(
   JSON.stringify({
-    providers: { openaiProv: { api: "openai-completions", baseUrl: "x", models: [{ id: "o" }] } },
+    providers: { googleProv: { api: "google-generative-ai", baseUrl: "x", models: [{ id: "g" }] } },
   }),
   AUTH,
   SETTINGS,
@@ -114,6 +122,7 @@ check(
   typeof host.virtualModels === "string" && host.virtualModels.includes("alpha/m-big"),
 );
 check("bootstrap_applies_key", host.apiKey === "sk-alpha-secret");
+check("bootstrap_applies_wire", host.wire === "anthropic-messages");
 host.model = "cli-default-model"; // CLI/env 预置缺省不挡 Pi 真源（注入即声明）
 bootstrapModelSource();
 check("bootstrap_overrides_cli_defaults", host.model === "alpha/m-big");

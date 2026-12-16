@@ -10,9 +10,8 @@
 // Node 侧 Pi SDK 为参照对同一组 fixture 逐字段比对（见该文件的差分矩阵）。
 //
 // 覆盖缺口（如实记录，README 语义在测试矩阵断言）：
-//   - 仅纳入 api === "anthropic-messages" 的 custom providers（wire MVP 由
-//     agent.ts:110/assertSupportedRoute 强制；openai 系方言 providers/openai.ts
-//     已具备 wire 层，但 router 接线归 agent.ts——本泳道不可触碰，记缺口）。
+//   - 纳入三种标准 wire api：anthropic-messages / openai-completions / openai-responses
+//     （与 engine:llm 的 wire 集合一致；其它 api 记 wire_dialect_unsupported skipped）。
 //   - 内置 models catalog（Pi 自带 provider 目录）不纳入：models.json 的
 //     modelOverrides-only provider（无 baseUrl/models）记 skipped。
 //   - apiKey 只认 auth.json {type:"api", key}；OAuth（type:"oauth"，refresh 需
@@ -80,7 +79,7 @@ export interface PickerModel {
   current: boolean;
 }
 
-/** 路由键（虚拟模型名）→ 物理 route；wire 恒 anthropic-messages（见缺口记录）。 */
+/** 路由键（虚拟模型名）→ 物理 route；wire 取 provider.api（三种标准 wire 之一）。 */
 export type PiRoutes = Record<string, ModelRoute>;
 
 /** 构建结果：ok=false 时 config 为空对象、error 说明原因（明确错误面，不抛异常）。 */
@@ -102,7 +101,11 @@ export interface ModelSourceResult {
 // 原型污染键：配置对象键出现时跳过（与 router.ts 同一口径）。
 const UNSAFE_KEYS: ReadonlySet<string> = new Set(["__proto__", "constructor", "prototype"]);
 
-const WIRE_SUPPORTED = "anthropic-messages";
+const SUPPORTED_WIRE_APIS: ReadonlySet<string> = new Set([
+  "anthropic-messages",
+  "openai-completions",
+  "openai-responses",
+]);
 // Pi 缺省窗口/输出上限（models.json 未写字段时的行为参照）。
 const DEFAULT_CONTEXT_WINDOW = 128000;
 const DEFAULT_MAX_TOKENS = 16384;
@@ -218,7 +221,7 @@ export function buildModelSource(
       skipped.push({ provider: providerId, reason: "no_api" });
       continue;
     }
-    if (provider.api !== WIRE_SUPPORTED) {
+    if (!SUPPORTED_WIRE_APIS.has(provider.api)) {
       skipped.push({ provider: providerId, reason: "wire_dialect_unsupported:" + provider.api });
       continue;
     }
@@ -253,7 +256,7 @@ export function buildModelSource(
       const route: ModelRoute = {
         model: model.id,
         baseUrl: provider.baseUrl,
-        wire: WIRE_SUPPORTED,
+        wire: provider.api,
       };
       if (hasKey) route.apiKey = apiKeys.get(providerId);
       routes[key] = route;
@@ -290,6 +293,7 @@ export function buildModelSource(
     model: selectedKey,
     baseUrl: typeof selectedRoute?.baseUrl === "string" ? selectedRoute.baseUrl : "",
     apiKey: apiKeys.get(selectedProviderId) ?? "",
+    wire: typeof selectedRoute?.wire === "string" ? selectedRoute.wire : "anthropic-messages",
     contextWindow: String(selectedModelDef?.contextWindow ?? DEFAULT_CONTEXT_WINDOW),
     virtualModels: JSON.stringify(routes),
     fallbackModels: JSON.stringify(siblings),
@@ -311,7 +315,7 @@ export function bootstrapModelSource(): ModelSourceResult | null {
   if (modelsText === "") return null;
   const result = buildModelSource(modelsText, cfg.piAuthJson ?? "", cfg.piSettingsJson ?? "");
   if (result.ok) {
-    for (const key of ["model", "baseUrl", "apiKey", "contextWindow", "virtualModels", "fallbackModels"] as const) {
+    for (const key of ["model", "baseUrl", "apiKey", "wire", "contextWindow", "virtualModels", "fallbackModels"] as const) {
       cfg[key] = result.config[key];
     }
   }

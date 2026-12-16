@@ -129,7 +129,7 @@ int main(int argc, char** argv) {
                      "\nWorker pool: --workers N (or HARNESS_WORKERS; default 0 = single inline worker)\n"
                      "\nAccess mode: --access-mode full-access|sandbox  --writable-roots a,b\n"
                      "  (or HARNESS_ACCESS_MODE / HARNESS_WRITABLE_ROOTS; default full-access)\n"
-                     "\nLLM flags (prompt/resume; env fallback): --wire-api anthropic-messages\n"
+                     "\nLLM flags (prompt/resume; env fallback): --wire-api anthropic-messages|openai-completions|openai-responses\n"
                      "  --endpoint URL  --apikey KEY  --model M  --reasoning-effort low|medium|high\n"
                      "  --cache-retention short|long|none  (or ANTHROPIC_CACHE_RETENTION; default short)\n"
                      "  --cache-warming on|off  --cache-ttl-ms N  --cache-warming-prices JSON\n"
@@ -203,9 +203,12 @@ int main(int argc, char** argv) {
             return 1;
         }
         auto cfg = LlmConfig(argc, argv, input, path);
-        if (cfg["wire"] != "anthropic-messages") {
-            std::fprintf(stderr, "MVP only supports --wire-api anthropic-messages (got: %s)\n",
-                         cfg["wire"].c_str());
+        const std::string wire = cfg["wire"];
+        if (wire != "anthropic-messages" && wire != "openai-completions" && wire != "openai-responses") {
+            std::fprintf(stderr,
+                         "unsupported --wire-api %s (supported: anthropic-messages|"
+                         "openai-completions|openai-responses)\n",
+                         wire.c_str());
             return 2;
         }
         return RunScript(script, cfg, argc, argv);

@@ -1029,6 +1029,13 @@ Responses 用语义化 `event:` 行（response.output_text.delta 等）；Anthro
   不跨 JS 边界，避免逐 delta 克隆整帧 JSON。
 - **取消**：`cancel()` / `for await` break 清空缓冲并即时收束（`StreamEnd`/span），挂起 `next()` reject
   `AbortError`（message "aborted"），此后 `next()` → done；并发/重复 `next()` 抛 TypeError。
+- **业务接线（三种 wire）**：`providers/wire.ts` 统一 `resolveWire`/endpoint/headers/
+  `buildRequestForWire`；agent / subagent / compaction / mcp sampling 共用（`route.wire`
+  优先 `cfg.wire`，缺省 anthropic-messages）。`pi-config` 纳入 openai-completions /
+  openai-responses provider 并把 wire 写回 config；`--reasoning-effort` 在 Anthropic 映射
+  thinking budget、在 OpenAI 映射 `reasoning_effort` / `reasoning.effort(+summary:"auto")`；
+  未设 effort 的 OpenAI agent 请求缺省 max tokens 8192（有 effort 时 budget+4096）。
+  Anthropic prompt-cache warming 仅对 anthropic-messages 生效。
 - **推理块回放（Anthropic extended thinking）**：adapter 对 thinking 块发
   `thinking_start` / `thinking_delta` / `thinking_end`（`signature` 累积于块结束；
   `redacted_thinking` 走 `thinking_end.redactedData`）；业务 session 的 ContentBlock 增

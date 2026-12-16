@@ -29,3 +29,15 @@ export function effortBudgetOf(raw: string | undefined): number | undefined {
   const budget = EFFORT_BUDGET[raw];
   return budget > 0 ? budget : undefined;
 }
+
+/**
+ * cfg.reasoningEffort → OpenAI reasoning_effort（Chat：reasoning_effort；Responses：
+ * reasoning.effort + summary:"auto"）；off/未设/非法 → undefined；max → high（OpenAI 档位
+ * 最高为 high，不臆造 xhigh）。
+ */
+export function effortReasoningOf(raw: string | undefined): "low" | "medium" | "high" | undefined {
+  if (!isEffortLevel(raw)) return undefined;
+  if (raw === "low" || raw === "medium" || raw === "high") return raw;
+  if (raw === "max") return "high";
+  return undefined;
+}

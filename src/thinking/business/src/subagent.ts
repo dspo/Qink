@@ -36,7 +36,14 @@ import { chat } from "engine:llm";
 import type { ChatRequest, ChatStream, StreamEvent } from "engine:llm";
 import { createAbortController, emit, sleep } from "engine:runtime";
 import type { AbortController, AbortSignal } from "engine:runtime";
-import { buildAnthropicBody } from "./providers/anthropic.js";
+import {
+  buildRequestForWire,
+  defaultBaseUrlForWire,
+  endpointUrlForWire,
+  headersForWire,
+  resolveWire,
+} from "./providers/wire.js";
+import type { LlmWire } from "./providers/wire.js";
 import type { CacheRetention } from "./providers/anthropic.js";
 import { currentRunScope } from "./control.js";
 import { DEFAULT_RETRY_POLICY, classifyError, errorMetaOf, retryDelayMs } from "./resilience.js";
@@ -126,6 +133,7 @@ export interface SubagentLlmDefaults {
   model: string;
   baseUrl: string;
   apiKey: string;
+  wire?: LlmWire;
 }
 
 // 父 agent 当前物理 route 的投影（M15-c 虚拟模型解析/降级切换后由 agent.ts 更新）。
@@ -139,32 +147,28 @@ export function configureSubagentLlm(defaults: SubagentLlmDefaults | null): void
 
 const cfg: Record<string, string | undefined> = globalThis.__config || {};
 
-// endpoint 可能已含 /v1（与 agent.ts 相同的智能拼接）。
-function messagesUrl(base: string): string {
-  const normalized = base.replace(/\/+$/, "");
-  return normalized.endsWith("/v1") ? normalized + "/messages" : normalized + "/v1/messages";
-}
-
 interface SubagentLlmSettings {
   model: string;
   url: string;
   headerList: string[];
+  wire: LlmWire;
 }
 
 function llmSettings(opts: SubagentOptions): SubagentLlmSettings {
+  const wire =
+    opts.wire !== undefined
+      ? resolveWire(opts.wire)
+      : resolveWire(routeDefaults?.wire ?? cfg.wire);
   const model = opts.model || routeDefaults?.model || cfg.model || "claude-sonnet-4-5";
   const baseUrl =
-    opts.baseUrl || routeDefaults?.baseUrl || cfg.baseUrl || "https://api.anthropic.com";
+    opts.baseUrl || routeDefaults?.baseUrl || cfg.baseUrl || defaultBaseUrlForWire(wire);
   const apiKey =
     opts.apiKey !== undefined ? opts.apiKey : (routeDefaults?.apiKey ?? cfg.apiKey ?? "");
   return {
     model,
-    url: messagesUrl(baseUrl),
-    headerList: [
-      "content-type: application/json",
-      "x-api-key: " + apiKey,
-      "anthropic-version: 2023-06-01",
-    ],
+    wire,
+    url: endpointUrlForWire(wire, baseUrl),
+    headerList: headersForWire(wire, apiKey),
   };
 }
 
@@ -259,6 +263,7 @@ export interface SubagentOptions {
   model?: string;
   baseUrl?: string;
   apiKey?: string;
+  wire?: string;
   /**
    * history-seeded（M22）：子 messages 以该前缀开头（随后追加 prompt 作为 user 消息）。
    * 前缀不写回、不修改；应与父已提交历史逐字节一致（见 parentSeedMessages 的缓存收益）。
@@ -384,6 +389,7 @@ async function streamChildTurn(
       const stream = deps.stream({
         url: request.settings.url,
         headerList: request.settings.headerList,
+        wire: request.settings.wire,
         body: request.body,
       });
       setActiveStream(stream);
@@ -542,7 +548,8 @@ export async function runSubagentWith(
 
       // 子请求体：确定性构造（无时间戳/随机数）→ 子前缀跨 turn 字节稳定。
       const body = JSON.stringify(
-        buildAnthropicBody({
+        buildRequestForWire({
+          wire: settings.wire,
           model: settings.model,
           messages,
           system,

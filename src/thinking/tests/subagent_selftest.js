@@ -16,6 +16,7 @@ import {
   DEFAULT_SUBAGENT_TYPE,
   SUBAGENT_SYSTEM_MARKER,
   SUBAGENT_TYPES,
+  configureSubagentLlm,
   defaultSubagentSystemPrompt,
   normalizeSubagentType,
   runSubagentWith,
@@ -272,9 +273,47 @@ async function main() {
     await sleep(0);
   }
 
+  // ---- OpenAI wire：子 agent 跟随父 route 的 wire / endpoint / headers / 请求体 ----
+  {
+    configureSubagentLlm({
+      model: "oai-model",
+      baseUrl: "https://api.openai.com",
+      apiKey: "sk-test",
+      wire: "openai-completions",
+    });
+    const rawRequests = [];
+    const deps = {
+      stream(req) {
+        rawRequests.push(req);
+        return scriptedStream(textTurn("oai-final", { inputTokens: 1, outputTokens: 1 }));
+      },
+      execute: async () => ({ output: "" }),
+      toolPool: subagentToolPool,
+      sleep: async () => {},
+      maxRetries: 0,
+    };
+    const result = await runSubagentWith({ prompt: "hello" }, deps);
+    configureSubagentLlm(null);
+    const req = rawRequests[0] || {};
+    const body = req.body ? JSON.parse(req.body) : {};
+    r.wireOk =
+      result.isError === false && result.text === "oai-final" &&
+      req.wire === "openai-completions" &&
+      typeof req.url === "string" && req.url === "https://api.openai.com/v1/chat/completions" &&
+      Array.isArray(req.headerList) &&
+      req.headerList.some((h) => h === "authorization: Bearer sk-test") &&
+      !req.headerList.some((h) => h.startsWith("x-api-key")) &&
+      body.model === "oai-model" && body.stream === true &&
+      typeof body.max_completion_tokens === "number" &&
+      Array.isArray(body.messages) && body.messages[0].role === "system" &&
+      Array.isArray(body.tools) &&
+      !JSON.stringify(body).includes("cache_control");
+    await sleep(0);
+  }
+
   const allOk =
     r.registeredOk && r.poolOk && r.loopOk && r.restrictedOk && r.maxTurnsOk &&
-    r.retryOk && r.abortOk;
+    r.retryOk && r.abortOk && r.wireOk;
   print(JSON.stringify({ kind: "subagent_selftest", ok: allOk, ...r }));
   emit("subagent_selftest", { ok: allOk }); // 事件观测面 marker
   if (!allOk) throw new Error("subagent_selftest failed: " + JSON.stringify(r));
