@@ -42,6 +42,11 @@ selftest:
 #      publish 往返（信封字段/time/来源分域/保留前缀校验）、SheetHandle.publishEvent
 #      facade 自动填 appId，事件驱动的 AttentionRegistry 与宿主 toast 集成
 #      （issues-1208 issue_7）。
+#  16) 系统通知（STEER_SELFTEST_NOTIFY=1，offscreen，macOS）：SystemNotifier 探针
+#      records/simulate → HostNotifier 策略（前台 toast / 后台系统通知不双弹、
+#      attentionCleared 撤下、切后台补发、work* 仅后台、点击定位、内联回复经
+#      steer.notificationReply 递回、终端 OSC 总是发 + 限流、来源关闭撤通知）
+#      （issues-1208 issue_6）。
 # T 组（STEER_SELFTEST_QUIT_OPEN=1）开着会话页走正常退出，判据除 PASS/FAIL 外
 # 还包括进程退出码：引擎销毁阶段若崩溃，进程以信号退出（如 139），
 # PASS 行全绿也判失败。后两种组合需要先有 pi-harness/dist/zu。
@@ -83,6 +88,7 @@ selftest-all:
 	QT_QPA_PLATFORM=offscreen STEER_SELFTEST=1 STEER_SELFTEST_SETTINGS=1 ./$(APP_BIN)
 	QT_QPA_PLATFORM=offscreen STEER_SELFTEST=1 STEER_SELFTEST_CAPABILITIES=1 ./$(APP_BIN)
 	QT_QPA_PLATFORM=offscreen STEER_SELFTEST=1 STEER_SELFTEST_EVENTS=1 ./$(APP_BIN)
+	QT_QPA_PLATFORM=offscreen STEER_SELFTEST=1 STEER_SELFTEST_NOTIFY=1 ./$(APP_BIN)
 	STEER_SELFTEST=1 STEER_SELFTEST_REAL_HARNESS=1 ./$(APP_BIN)
 	STEER_SELFTEST=1 STEER_SELFTEST_REAL_HARNESS=1 STEER_SELFTEST_QUIT_OPEN=1 ./$(APP_BIN)
 

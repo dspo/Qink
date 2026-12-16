@@ -12,7 +12,8 @@
  * - 退出 / 失败：exited(code) 与 startFailed()（按 -1）→ onBackendExited；
  *   openFailed(reason) → onOpenFailed；pendingDropped() → onPendingDropped；
  * - 主题与标题归信纸桥（dark / title）；宿主通知 steer.jumpToPending →
- *   onAskJump（跨 sheet 注意力 toast 归宿主窗口级层，页面不再收）。
+ *   onAskJump（跨 sheet 注意力 toast 归宿主窗口级层，页面不再收）；
+ *   steer.notificationReply 的 data.text → onNotificationReply（回复文本原样交付）。
  *
  * 连接次序：attach 先于 establish。attach 让宿主知道有活页面（隐藏即卸载；
  * 页面不在时宿主攒下的通知在 attach 时补投，所以通知的派发在 attach 之前就
@@ -27,11 +28,13 @@ import type { BootProgress, BootState, ChannelStateData, SessionBridge } from ".
 
 /** 框架级通知名（宿主 ShellStore 发，经信纸桥投给页面；data 不透明原样交付） */
 const NOTICE_JUMP_TO_PENDING = "steer.jumpToPending";
+const NOTICE_NOTIFICATION_REPLY = "steer.notificationReply";
 
 type LineHandler = (jsonLine: string) => void;
 type ExitHandler = (exitCode: number) => void;
 type ReasonHandler = (reason: string) => void;
 type NotifyHandler = () => void;
+type TextHandler = (text: string) => void;
 type DarkHandler = (dark: boolean) => void;
 type BootLiveHandler = (state: BootState) => void;
 type BootFactHandler = (state: BootProgress) => void;
@@ -60,9 +63,17 @@ export async function connectHostBridge(): Promise<SessionBridge> {
   // 通知的派发先于 attach 挂好：attach 会让宿主补投页面不在时攒下的通知
   //（WebAppSheet 的 onAttachedChanged → flushNotices），晚挂就漏掉补投的跳转
   const jumpHandlers: NotifyHandler[] = [];
-  sheet.onNotice((name) => {
+  const replyHandlers: TextHandler[] = [];
+  sheet.onNotice((name, data) => {
     if (name === NOTICE_JUMP_TO_PENDING) {
       for (const handler of [...jumpHandlers]) handler();
+      return;
+    }
+    // 内联回复的文本：仅认字符串（不 trim、不丢空串——空/空白语义由页面裁决）
+    if (name === NOTICE_NOTIFICATION_REPLY) {
+      const text = data?.text;
+      if (typeof text !== "string") return;
+      for (const handler of [...replyHandlers]) handler(text);
     }
   });
   sheet.attach();
@@ -153,6 +164,10 @@ export async function connectHostBridge(): Promise<SessionBridge> {
     onAskJump: (handler: NotifyHandler) => {
       jumpHandlers.push(handler);
       return () => unsubscribe(jumpHandlers, handler);
+    },
+    onNotificationReply: (handler: TextHandler) => {
+      replyHandlers.push(handler);
+      return () => unsubscribe(replyHandlers, handler);
     },
   };
 }

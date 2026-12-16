@@ -509,7 +509,7 @@ signals:
 ```
 
 - `attached` / `attach()`：页面每次加载成功、连上通道后调一次；视图卸载（隐藏即卸载）时 WebAppSheet 写回 false。宿主据此判断「这座桥后面有没有活页面」——宿主 → 页面的通知只投给已连接的页面，没投的留在 ShellStore 待投表里等补投；handle 的 `pageAttached` 跟着它（[sheet-handle-protocol.md](sheet-handle-protocol.md) §9）。
-- `notice(name, data)` / `noticed`：name 是框架级词汇（宿主定，现为 `steer.jumpToPending`），data 不透明原样投递。实现就是发信号——信号是页面订阅的面，方法让 QML 侧（sheet）与 C++ 侧同一个入口。ask 跳转因此宿主通用，ShellStore 不认 Pi；跨 sheet 注意力 toast 的注意力事实已改由宿主事件/事实面的 `steer.attention` / `steer.attentionCleared` 事件驱动（issues-1208 issue_7，§5.8；`handle.waiting` 电平仍供容器行/页签/终止询问）。
+- `notice(name, data)` / `noticed`：name 是框架级词汇（宿主定，现为 `steer.jumpToPending` / `steer.notificationReply`），data 不透明原样投递。实现就是发信号——信号是页面订阅的面，方法让 QML 侧（sheet）与 C++ 侧同一个入口。ask 跳转因此宿主通用，ShellStore 不认 Pi；跨 sheet 注意力 toast 的注意力事实已改由宿主事件/事实面的 `steer.attention` / `steer.attentionCleared` 事件驱动（issues-1208 issue_7，§5.8；`handle.waiting` 电平仍供容器行/页签/终止询问）。
 - `pageState`：**页面状态备忘**——页面被卸载（隐藏即卸载）或重载后还要接着用的东西（页面自己的不透明文本，宿主不解析）放这里。槽住在这座 per-sheet 的桥里：桥随 `WebAppSheet` 存活、卸载只拆 `WebEngineView`，所以跨页面重载仍在；sheet 关闭随桥销毁；只在内存，应用重启清空。页面重连时在 QWebChannel 初始化应答里读到现值（与 dark/title 同款属性同步）。pi-app 用它存 composer 未完成的输入（草稿/就绪附件/批注作用域/节草稿/派发草稿）与失败的消息行（`store/page-state.ts`）。
 - `dark` 不走 WebEngine 的 colorScheme 设置——本机 Qt WebEngine 6.140 的 QML WebEngineSettings 没有这个属性【实测】，带 NOTIFY 的属性经 QWebChannel 同步给页面。
 - `CodespaceBridge : public SheetBridge`（QML_ELEMENT）：root / uiState / request / response / watch / fsChanged 留子类，经 WebAppSheet 的 `extraBridges` 扩展槽以 `"codespace"` 注册。Pi 不再有专属桥：页面经 `@steer/plugin-shell` 直接消费频道（§7.4）。
@@ -635,6 +635,22 @@ signals:
 **Pi 发射（pi-harness）**：attention 边沿来自 mux 折叠状态机（`waiting` 上升沿，含首份快照即 waiting——恢复的 parked ask；回落发 cleared）；`workCompleted` / `workFailed` 来自 runtime 领域事实（`agent_settled`：aborted 不发；`lastTurnFailed` → failed 带 `lastErrorMessage` 人话；落定时仍在等用户则不发完成）。同一观察窗顺序：先 `channel.state` 快照、后事件（`waiting→error` 时先 `attentionCleared` 后 `workFailed`）。只读镜像不发事件。
 
 **纪律**：事件是边沿事实不是第二份状态；消费端不得用事件重建容器行/终止询问；`attentionCleared` 不撤销 `work*`；`work*` 不隐含注意清除；框架词必须任意子应用成立，不为单个应用加词。
+
+### 5.9 系统通知（issues-1208 issue_6，2026-12-16）
+
+**分层**：事实（EventBus 事件 / AttentionRegistry）→ 策略（`Steer/HostNotifier.qml` 单例）→ 平台落地（`steer::host::SystemNotifier`，`src/backend/host/SystemNotifier.{h,cpp}`）。宿主仍不理解应用词汇：文案只用事件 `summary` / 来源标题（`SheetHandle.title` → manifest surface 标题 → Steer）/ 事件种类生成，`data` 不解释。
+
+**呈现策略（2026-12-16 定）**：
+
+- `steer.attention`：主窗口活跃（前台）走 host toast（`AttentionRegistry` → ShellStore toast）；后台发系统通知（`attention:<sheetId>`，带回复动作）——同一事实不双弹。`steer.attentionCleared` / 来源关闭 → 撤下对应通知；前台发起注意、随后切后台 → 转后台时对仍活跃的注意力补发系统通知；回前台对仍活跃的注意补弹 toast。
+- `steer.workCompleted` / `steer.workFailed`：仅后台发系统通知（`work:<sheetId>`；`workFailed` 文案取事件 `summary`，`workCompleted` 生成「工作完成」）。
+- 终端 OSC 9 / OSC 777：显式通知语义，**总是**发系统通知（含前台）；`TerminalSheet.onNotificationReceived` → `HostNotifier.notifyTerminal(sheetId, title, body)`；同 sheet 1s 限流；无回复动作。非 macOS（`SystemNotifier.supported == false`）降级保留既有 tray 气泡（`ShellStore.requestTrayMessage` → `Main.qml` tray）；macOS 路径退场。
+- 点击通知 → `focusSheet(sheetId)`（attention 类再 `requestAskJump`，与 toast 点击同路）。**内联回复**（macOS `UNTextInputNotificationAction`，仅 attention / work* 通知带）→ 聚焦来源 sheet + 经框架级宿主→页面通知 **`steer.notificationReply`**（`data: { text }`）把文本递回来源页面（页面自决语义——pi-app：当作用户消息 `send(text)`，待答 ask 按既有「用户敲下一条消息」语义 supersede，readOnly / 空白忽略；终端通知不带回复动作）。
+- 同一来源固定 identifier（`attention:` / `work:` / `terminal:` + sheetId）→ 同 id 替换已投递通知；来源 sheet 真关闭 / 句柄消失 → `HostNotifier.dropSheet` 撤下该 sheet 的全部通知（attention 另经 `AttentionRegistry.cleared` 对账撤下）。
+
+**平台落地 `SystemNotifier`**（QML 单例，macOS 走 `UNUserNotificationCenter`；本 .cpp 在 APPLE 下以 `-x objective-c++` 编译、链接 `-framework UserNotifications`，照 `NativeFolderPicker` 先例）：`notify(identifier, title, body, withReply)` / `cancel(identifier)` + 信号 `activated(identifier)` / `replied(identifier, text)`；授权懒请求（首次 notify）；`UNTextInputNotificationAction` category `steer.reply`；`willPresent` 前台也显示横幅（终端 OSC 含前台语义）。非 macOS `supported=false`。
+
+**自检探针**：`STEER_SELFTEST=1` 下不触碰真实通知中心（不弹授权框、不投递），改记录 `records()`（notify / cancel）并以 `simulateActivate` / `simulateReply` 驱动同一条回调路径；SelfTest `STEER_SELFTEST_NOTIFY=1` 组（`src/selftest_notify.cpp`）覆盖上述策略路径（前台/后台分流、同事实不双弹、cleared 撤下、切后台补发（沿用 summary）、work* 仅后台、点击定位、内联回复递回并消费 active、终端 OSC 总是发 + 限流 + 点击、来源关闭撤 attention/work/terminal 全部通知、回前台补弹 toast 一次且手动关闭后窗口切换不重弹）。真机验收（真横幅 / 回复 / 授权弹窗 / 点击激活窗口时序）不走探针。
 
 ## 6. QML 框架面
 
@@ -1100,6 +1116,15 @@ SettingsWindow 按 AppRegistry.settingsSections() 列分区；字段变更 → S
 - **Pi 发射两类来源**：attention 边沿来自 mux 折叠状态机（含首份快照 waiting）；`work*` 来自 runtime `agent_settled` 领域事实（aborted 不发、失败带 `lastErrorMessage`、落定时仍在等用户不发完成）。
 - **宿主唯一注意力投影 `AttentionRegistry`**：ShellStore 写入（来源解析 + 存活对账），toast 读它呈现，未来 badge / 系统通知只读它，不各维护一份。
 - **撤销「否框架层统一 pi/thinking 事件词汇」**：按 P1 判据（是否依赖具体子应用，而非实例数）该理由不成立；「否现在就抽 EngineLink 基类」按同一判据重看：issue_8 后宿主已无 Pi 文件，无第三实例且策略各异，结论维持。
+
+### 定（系统通知，2026-12-16，issues-1208 issue_6）
+
+- **分层**：事件事实 → `HostNotifier`（策略）→ `SystemNotifier`（平台落地，macOS `UNUserNotificationCenter`；非 macOS `supported=false` 降级保留 tray 气泡）。
+- **前台 / 后台分流（同一事实不双弹）**：attention 前台走 host toast、后台发系统通知；`attentionCleared` 撤下；转后台对仍活跃注意补发、回前台补弹 toast。`work*` 仅后台发系统通知。终端 OSC 9/777 显式通知总是发系统通知（含前台），同 sheet 1s 限流、无回复动作。
+- **点击定位**：`focusSheet(sheetId)`（attention 类再 `requestAskJump`）。
+- **内联回复**：仅 attention / work* 通知带回复动作；回复文本经框架级宿主→页面通知 `steer.notificationReply`（`{ text }`）递回来源页面（页面自决：pi-app 当作用户消息 `send(text)`，ask 按既有语义 supersede）；宿主不理解应用词汇。
+- **文案**：只用事件 `summary`（`workFailed` = `lastErrorMessage`）/ 来源标题 / 事件种类生成，不解释 `data`。
+- **可测性**：`SystemNotifier` 探针模式（`STEER_SELFTEST`：records + simulate*），SelfTest NOTIFY 组覆盖策略；真通知中心只做真机目视验收。
 
 ### 否
 

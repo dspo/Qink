@@ -2454,6 +2454,49 @@ describe("quotes-only 三道门", () => {
   });
 });
 
+/** 系统通知内联回复：宿主把回复文本经桥递回来源页，store 当作当前会话的
+ * 用户消息发送（与 composer 发送同路）；只读镜像与空/空白文本忽略 */
+describe("系统通知内联回复", () => {
+  const promptsOf = (bridge: FakeSessionBridge) =>
+    bridge.sent.map((line) => JSON.parse(line)).filter((m) => m.type === "prompt");
+
+  test("回复文本经 send → prompt（与 composer 同路，先落乐观行）；空白与只读镜像忽略；退订后不再发送", async () => {
+    const bridge = new FakeSessionBridge(SESSION);
+    bindBridge(bridge);
+    await loadSnapshot(bridge, [], null);
+
+    bridge.emitNotificationReply("  继续  ");
+    const prompts = promptsOf(bridge);
+    expect(prompts.length).toBe(1);
+    expect(prompts[0].message).toBe("继续");
+    expect(viewFor(SESSION)!.streaming).toBe(true);
+    expect(viewFor(SESSION)!.sessionState).toBe("streaming");
+    const rows = viewFor(SESSION)!.transcript.entries.filter((row) => row.kind === "user");
+    expect(rows.at(-1)).toMatchObject({ kind: "user", text: "继续" });
+    expect((rows.at(-1) as { id?: string }).id).toMatch(/^pending:/);
+
+    // 空 / 纯空白文本忽略
+    bridge.emitNotificationReply("");
+    bridge.emitNotificationReply("   \n\t ");
+    expect(promptsOf(bridge).length).toBe(1);
+
+    // 退订后不再发送
+    unbind();
+    bridge.emitNotificationReply("退了");
+    expect(promptsOf(bridge).length).toBe(1);
+
+    // 只读镜像页忽略（不提交用户消息）
+    const mirror = new FakeSessionBridge(SESSION);
+    bindBridge(mirror);
+    respond(mirror, "get_state", { ...STATE_DATA, readOnly: true });
+    respond(mirror, "get_entries", { entries: [], leafId: null });
+    await tick();
+    expect(viewFor(SESSION)!.readOnly).toBe(true);
+    mirror.emitNotificationReply("镜像不能发");
+    expect(promptsOf(mirror).length).toBe(0);
+  });
+});
+
 /** ask 跳转的 store 投影（issue_14）：桥信号 → 信号根，滚动归 UI（AskCard），
  * 这里只断言投影与退订纪律（跨 sheet 注意力 toast 已归宿主窗口级层） */
 describe("ask 跳转（issue_14）", () => {

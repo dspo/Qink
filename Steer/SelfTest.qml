@@ -561,6 +561,19 @@ Item {
         return ShellStore.sheetIdForEvent({ address: address })
     }
 
+    // ---- 系统通知用例（src/selftest_notify.cpp 的 NOTIFY 组，issues-1208 issue_6）----
+    function clearNotifyRecords() { SystemNotifier.clearRecords() }
+    function notifyRecordsJson() { return JSON.stringify(SystemNotifier.records()) }
+    function simulateNotificationActivate(identifier) { SystemNotifier.simulateActivate(identifier) }
+    function simulateNotificationReply(identifier, text) { SystemNotifier.simulateReply(identifier, text) }
+    function notifyTerminal(sheetId, title, body) { HostNotifier.notifyTerminal(sheetId, title, body) }
+    function hostNotifierActiveJson() { return JSON.stringify(HostNotifier.active) }
+    function sheetShownInCanvas(sheetId) { return ShellStore.sheetShownInActiveCanvas(sheetId) }
+    function focusSheetProbe(sheetId) { return ShellStore.focusSheet(sheetId) }
+    function pendingNoticesJson(sheetId) {
+        return JSON.stringify(ShellStore.pendingNotices[sheetId] || [])
+    }
+
     // ---- thinking sheet 用例（src/selftest.cpp 的 THINKING_SHEET 组）----
 
     // 在指定项目里建 thinking 页（真实入口 createContainerWithPage；sid 可覆写

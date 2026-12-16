@@ -377,6 +377,28 @@ describe("信纸桥：主题、标题与宿主通知", () => {
     expect(bridge.loadPageState()).toBe('{"v":1}');
   });
 
+  test("steer.notificationReply 的 data.text → onNotificationReply；其它通知 / 缺 text / 非串不派发；退订后不再收", async () => {
+    const sheet = fakeSheetBridge();
+    useChannel({ channel: fakeChannel().raw, sheet: sheet.raw });
+    const bridge = await connectHostBridge();
+    const replies: string[] = [];
+    const offReply = bridge.onNotificationReply((text) => replies.push(text));
+    sheet.noticed.emit("steer.notificationReply", { text: "继续" });
+    // 原样交付：不 trim、不丢空串（空/空白语义由页面裁决）
+    sheet.noticed.emit("steer.notificationReply", { text: "  带空白  " });
+    sheet.noticed.emit("steer.notificationReply", { text: "" });
+    // 其它通知、data 缺 text、text 非字符串：不派发
+    sheet.noticed.emit("steer.jumpToPending", { text: "不该走这条" });
+    sheet.noticed.emit("steer.somethingElse", { text: "继续" });
+    sheet.noticed.emit("steer.notificationReply", {});
+    sheet.noticed.emit("steer.notificationReply", { text: 42 });
+    sheet.noticed.emit("steer.notificationReply", { text: null });
+    offReply();
+    sheet.noticed.emit("steer.notificationReply", { text: "退了" });
+    expect(replies).toEqual(["继续", "  带空白  ", ""]);
+    expect(sheet.noticed.connected).toBe(1);
+  });
+
   test("steer.jumpToPending → onAskJump；别的通知不派发（含已移除的 steer.attention）", async () => {
     const sheet = fakeSheetBridge();
     useChannel({ channel: fakeChannel().raw, sheet: sheet.raw });

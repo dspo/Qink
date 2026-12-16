@@ -116,10 +116,10 @@ Item {
             term.attentionBeep()
         }
         // OSC 9 / OSC 777 桌面通知（payload 卫生已在 TerminalSession 做）→
-        // 品牌 tray 气泡（ShellStore 信号 → Main.qml 托盘，跨平台最小实现；
-        // macOS 原生通知中心接驳为已记录缺口）
+        // HostNotifier：macOS 迁到系统通知中心（issues-1208 issue_6；显式通知语义，
+        // 总是发含前台）；非 macOS 降级保留 tray 气泡
         onNotificationReceived: function(title, body) {
-            ShellStore.requestTrayMessage(title, body)
+            HostNotifier.notifyTerminal(root.sheetId, title, body)
         }
         // OSC 9;4 进度（ConEmu 语义）→ handle 状态通道（§9 终端行）：
         // SET/INDETERMINATE/PAUSE 在跑 → busy（侧栏容器行 spinner 聚合外显）；

@@ -14,6 +14,7 @@ type LineHandler = (jsonLine: string) => void;
 type ExitHandler = (exitCode: number) => void;
 type ReasonHandler = (reason: string) => void;
 type NotifyHandler = () => void;
+type TextHandler = (text: string) => void;
 type DarkHandler = (dark: boolean) => void;
 type BootLiveHandler = (state: BootState) => void;
 type BootFactHandler = (state: BootProgress) => void;
@@ -28,6 +29,7 @@ export class FakeSessionBridge implements SessionBridge {
   /** 事实流订阅者（订阅即得现值，语义见 onBootFacts） */
   readonly bootFactHandlers: BootFactHandler[] = [];
   readonly askJumpHandlers: NotifyHandler[] = [];
+  readonly notificationReplyHandlers: TextHandler[] = [];
   /** 页面发出去的每一行，按序保留 */
   readonly sent: string[] = [];
   /** 页面上报的会话标题，按序保留 */
@@ -158,5 +160,15 @@ export class FakeSessionBridge implements SessionBridge {
   /** 测试推一次跳转请求（宿主 steer.jumpToPending 通知的同款语义：到达即跳） */
   emitAskJump(): void {
     for (const handler of [...this.askJumpHandlers]) handler();
+  }
+
+  onNotificationReply(handler: TextHandler): () => void {
+    this.notificationReplyHandlers.push(handler);
+    return () => this.notificationReplyHandlers.splice(this.notificationReplyHandlers.indexOf(handler), 1);
+  }
+
+  /** 测试推一次系统通知内联回复（宿主 steer.notificationReply 通知的同款语义） */
+  emitNotificationReply(text: string): void {
+    for (const handler of [...this.notificationReplyHandlers]) handler(text);
   }
 }

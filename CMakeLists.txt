@@ -331,7 +331,7 @@ add_subdirectory(src/thinking)
 
 set_source_files_properties(Steer/Theme.qml Steer/ShellStore.qml Steer/SheetRegistry.qml Steer/WebAppProfile.qml
     Steer/BrowserUa.qml Steer/BrowserProfile.qml
-    Steer/Omnibox.qml Steer/PixelGrid.qml Steer/AttentionRegistry.qml Steer/thinking/ThinkingPort.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE
+    Steer/Omnibox.qml Steer/PixelGrid.qml Steer/AttentionRegistry.qml Steer/HostNotifier.qml Steer/thinking/ThinkingPort.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE
 )
 
 # NativeFolderPicker 的 macOS 分册是 Obj-C++（NSOpenPanel）：.cpp 以
@@ -341,6 +341,9 @@ if(APPLE)
     # 列表形式（分号分隔）：整体字符串会被当成单个选项，clang 收到
     # "-x objective-c++" 连体报 language not recognized
     set_source_files_properties(src/backend/NativeFolderPicker.cpp PROPERTIES
+        COMPILE_OPTIONS "-x;objective-c++")
+    # SystemNotifier 的 macOS 分册同样是 Obj-C++（UserNotifications，issues-1208 issue_6）
+    set_source_files_properties(src/backend/host/SystemNotifier.cpp PROPERTIES
         COMPILE_OPTIONS "-x;objective-c++")
 endif()
 
@@ -440,6 +443,7 @@ qt_add_executable(Steer
     src/selftest_capabilities.cpp
     src/selftest_codespace.cpp
     src/selftest_events.cpp
+    src/selftest_notify.cpp
     src/selftest_pi.cpp
     src/selftest_settings.cpp
     src/selftest_shell.cpp
@@ -520,6 +524,11 @@ qt_add_qml_module(Steer
         # 总线）；QML 单例（AppRegistry 同款 create/singletonInstance 纪律），仅 GUI 线程
         src/backend/host/EventBus.h
         src/backend/host/EventBus.cpp
+        # 系统通知平台落地层（issues-1208 issue_6，docs/subapp-framework.md §5.9）：
+        # macOS UNUserNotificationCenter（Obj-C++，-x objective-c++）；其它平台
+        # supported=false（策略层降级）。QML 单例（create/singletonInstance 纪律）
+        src/backend/host/SystemNotifier.h
+        src/backend/host/SystemNotifier.cpp
         # web sheet 的宿主集成面（任务 2b 起为基类，Pi 迁移 qink-plugin-shell 后
         # 转为可直接创建：WebAppSheet 声明它挂 WebChannel.id "sheet"）：
         # dark/title/attached/notice；CodespaceBridge 继承它，WebChannel 发布面
@@ -605,6 +614,10 @@ qt_add_qml_module(Steer
         # EventBus 的 steer.attention / attentionCleared 事件 → 宿主唯一注意力登记
         #（toast / badge / 系统通知只读它）
         Steer/AttentionRegistry.qml
+        # 宿主系统通知策略（issues-1208 issue_6，docs/subapp-framework.md §5.9）：
+        # EventBus/AttentionRegistry → 前台 toast / 后台系统通知 / 终端 OSC；
+        # 点击定位 + 内联回复（steer.notificationReply）
+        Steer/HostNotifier.qml
         Steer/SheetHandle.qml
         Steer/SheetLifecycle.qml
         Steer/ContainerDrain.qml
@@ -1255,8 +1268,8 @@ if(TARGET Qt6::DBus)
     target_link_libraries(Steer PRIVATE Qt6::DBus)
 endif()
 if(APPLE)
-    # NSOpenPanel（AppKit）+ NSURL/NSString（Foundation）
-    target_link_libraries(Steer PRIVATE "-framework AppKit" "-framework Foundation")
+    # NSOpenPanel（AppKit）+ NSURL/NSString（Foundation）+ UNUserNotificationCenter（UserNotifications）
+    target_link_libraries(Steer PRIVATE "-framework AppKit" "-framework Foundation" "-framework UserNotifications")
 endif()
 if(WIN32)
     # CoCreateInstance/CoTaskMemFree（IFileOpenDialog）

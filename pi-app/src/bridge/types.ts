@@ -86,4 +86,11 @@ export interface SessionBridge {
    * 攒着、attach 时补投——没有「绑定现值作基准」一说，到达即跳
    */
   onAskJump(handler: () => void): () => void;
+  /**
+   * 系统通知内联回复的文本（信纸桥通知 steer.notificationReply 的 data.text）：
+   * 玩家在宿主系统通知里回复后，宿主把文本递回来源页面；页面自行决定语义
+   * （Pi：当作当前会话的用户消息发送）。空/纯空白文本由页面裁决忽略；
+   * data 缺 text 或 text 非字符串时桥不派发
+   */
+  onNotificationReply(handler: (text: string) => void): () => void;
 }

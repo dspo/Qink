@@ -1239,6 +1239,16 @@ export function bindBridge(bridge: SessionBridge): void {
     // 跳转意图（AskCard 滚动 + flash）。通知是事件不是属性：页面不在时宿主
     // 攒着、attach 时补投，到达即跳，没有「绑定现值作基准」一说
     bridge.onAskJump(() => requestAskJump()),
+    // 系统通知内联回复（宿主系统通知里敲的回复文本，经 steer.notificationReply
+    // 递回来源页）：当作当前会话的用户消息发送（与 composer 同一路 send →
+    // prompt；待答 ask 按「用户敲下一条消息」语义 supersede 结算）。只读镜像页
+    // 忽略；空/纯空白文本忽略
+    bridge.onNotificationReply((text) => {
+      if (views.value[id]?.readOnly) return;
+      const t = text.trim();
+      if (t === "") return;
+      send(t);
+    }),
     // 会话名上报给宿主（页签句柄）：快照的 sessionName 与扩展 setTitle 都落
     // view.name，这里跟着报；空名不报（写侧语义：空值维持上一值）。
     // 等值守卫：views 是粗粒度 signal，流式期间每个事件都触发 effect 重跑，

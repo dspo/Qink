@@ -1235,6 +1235,9 @@ QtObject {
             AttentionRegistry.clear(sheetIdForEvent(ev),
                                     ev.address !== undefined ? String(ev.address) : "")
         }
+        // 系统通知策略消费同一事件（issues-1208 issue_6）：HostNotifier 是 lazy
+        // 单例，经此处转发顺带保证它已实例化（其 Connections 随之生效）
+        HostNotifier.onFrameworkEvent(ev)
     }
 
     property Connections eventBusConn: Connections {
@@ -1246,8 +1249,15 @@ QtObject {
         const sid = String(entry.sheetId || "")
         if (sid === "")
             return
-        if (!sheetAttentionVisibleActive(sid))
+        // 后台 + 系统通知落地可用（macOS）：交 HostNotifier 发系统通知，不弹 toast
+        //（同一事实不双弹，issues-1208 issue_6）；其余（前台 / 非 macOS）按现状弹 toast
+        if (!windowActive && SystemNotifier.supported)
+            return
+        if (!sheetAttentionVisibleActive(sid)) {
             showWaitingAttention(sid)
+            // 本轮已弹过 toast：窗口活跃态来回切换不再由 HostNotifier 补弹（手动关闭不重弹）
+            HostNotifier.markToastShown(sid)
+        }
     }
     function onAttentionCleared(entry) {
         const sid = String(entry.sheetId || "")
@@ -1355,6 +1365,9 @@ QtObject {
                 AttentionRegistry.dropAddress(e.address)
             }
         }
+        // 系统通知对账（issues-1208 issue_6）：句柄消失 / failed 的 sheet 撤下其
+        // work:/terminal: 通知（attention 已由上循环 dropSheet → cleared 撤过）
+        HostNotifier.reconcile()
     }
 
     // ---- 跨 sheet 跳转通知（issue_14 余下的 ask 跳转面）----
@@ -1500,9 +1513,10 @@ QtObject {
                     delete n[cur]
                     pendingNotices = n
                 }
-                // 注意力登记 / toast 随真关闭消亡
+                // 注意力登记 / toast / 系统通知随真关闭消亡
                 AttentionRegistry.dropSheet(cur)
                 dismissWaitingAttention(cur)
+                HostNotifier.dropSheet(cur)
                 continue
             }
             i++
