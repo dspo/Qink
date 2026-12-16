@@ -49,11 +49,12 @@ std::string MapStopReason(std::string_view reason) {
     if (reason == "length" || reason == "max_output_tokens") return "max_tokens";
     return std::string(reason);
 }
-StreamEvent ErrorEvent(std::string msg, const std::string& raw) {
+StreamEvent ErrorEvent(std::string msg, const std::string& raw, bool include_raw, const char* error_type) {
     StreamEvent e;
     e.type = StreamEventType::Error;
     e.error = std::move(msg);
-    e.raw = raw;
+    e.errorType = error_type;
+    if (include_raw) e.raw = raw;
     return e;
 }
 }  // namespace
@@ -87,17 +88,18 @@ void OpenAIChatAdapter::CloseToolCalls(std::vector<StreamEvent>& out) {
 void OpenAIChatAdapter::OnFrame(const SseFrame& frame, std::vector<StreamEvent>& out) {
     if (frame.data.empty()) return;  // 空帧 / keepalive，跳过
     if (frame.data == "[DONE]") {
+        terminal_ = true;
         CloseToolCalls(out);  // 未收到 finish_reason 的流：收尾未闭合的工具块
         StreamEvent e;
         e.type = StreamEventType::Done;
-        e.raw = frame.data;
+        if (include_raw_) e.raw = frame.data;
         out.push_back(std::move(e));
         return;
     }
     auto doc = Parser().parse(frame.data.data(), frame.data.size());
     if (doc.error()) {
         out.push_back(ErrorEvent(std::string("sse json parse: ") + simdjson::error_message(doc.error()),
-                                 frame.data));
+                                 frame.data, include_raw_, "protocol"));
         return;
     }
     simdjson::dom::element d = doc.value();
@@ -107,7 +109,7 @@ void OpenAIChatAdapter::OnFrame(const SseFrame& frame, std::vector<StreamEvent>&
     if (GetChild(d, "error", err) && err.is_object()) {
         std::string msg = GetStr(err, "message");
         if (msg.empty()) msg = "openai error";
-        out.push_back(ErrorEvent(std::move(msg), frame.data));
+        out.push_back(ErrorEvent(std::move(msg), frame.data, include_raw_, "provider"));
         return;
     }
 
@@ -132,7 +134,7 @@ void OpenAIChatAdapter::OnFrame(const SseFrame& frame, std::vector<StreamEvent>&
             e.inputTokens = in_tok;
             e.outputTokens = out_tok;
             e.cacheReadTokens = cached_tok;
-            e.raw = frame.data;
+            if (include_raw_) e.raw = frame.data;
             out.push_back(std::move(e));
         }
         return;  // 无 choices（usage-only 帧已处理；其余忽略）
@@ -155,7 +157,7 @@ void OpenAIChatAdapter::OnFrame(const SseFrame& frame, std::vector<StreamEvent>&
             StreamEvent e;
             e.type = StreamEventType::ThinkingDelta;
             e.text = std::move(thinking);
-            e.raw = frame.data;
+            if (include_raw_) e.raw = frame.data;
             out.push_back(std::move(e));
             break;
         }
@@ -167,7 +169,7 @@ void OpenAIChatAdapter::OnFrame(const SseFrame& frame, std::vector<StreamEvent>&
             StreamEvent e;
             e.type = StreamEventType::TextDelta;
             e.text = std::move(content);
-            e.raw = frame.data;
+            if (include_raw_) e.raw = frame.data;
             out.push_back(std::move(e));
         }
 
@@ -190,7 +192,7 @@ void OpenAIChatAdapter::OnFrame(const SseFrame& frame, std::vector<StreamEvent>&
                     start.contentIndex = st.content_index;
                     start.toolCallId = st.id;
                     start.toolName = st.name;
-                    start.raw = frame.data;
+                    if (include_raw_) start.raw = frame.data;
                     out.push_back(std::move(start));
                     st.started = true;
                     if (!st.pending.empty()) {
@@ -209,7 +211,7 @@ void OpenAIChatAdapter::OnFrame(const SseFrame& frame, std::vector<StreamEvent>&
                     d_ev.type = StreamEventType::ToolCallDelta;
                     d_ev.contentIndex = st.content_index;
                     d_ev.text = std::move(args);
-                    d_ev.raw = frame.data;
+                    if (include_raw_) d_ev.raw = frame.data;
                     out.push_back(std::move(d_ev));
                 } else {
                     st.pending += args;
@@ -221,14 +223,17 @@ void OpenAIChatAdapter::OnFrame(const SseFrame& frame, std::vector<StreamEvent>&
     std::string finish = GetStr(choice, "finish_reason");
     if (!finish.empty() || has_usage) {
         // finish_reason 到达即工具块收尾（之后仅剩 usage / [DONE]）。
-        if (!finish.empty()) CloseToolCalls(out);
+        if (!finish.empty()) {
+            terminal_ = true;
+            CloseToolCalls(out);
+        }
         StreamEvent e;
         e.type = StreamEventType::Usage;
         e.inputTokens = in_tok;
         e.outputTokens = out_tok;
         e.cacheReadTokens = cached_tok;
         e.stopReason = MapStopReason(finish);
-        e.raw = frame.data;
+        if (include_raw_) e.raw = frame.data;
         out.push_back(std::move(e));
     }
 }
@@ -248,17 +253,18 @@ void OpenAIResponsesAdapter::CloseToolCalls(std::vector<StreamEvent>& out) {
 void OpenAIResponsesAdapter::OnFrame(const SseFrame& frame, std::vector<StreamEvent>& out) {
     if (frame.data.empty()) return;  // 空帧 / keepalive，跳过
     if (frame.data == "[DONE]") {    // Responses 本无此终止符；网关可能补一层兼容
+        terminal_ = true;
         CloseToolCalls(out);
         StreamEvent e;
         e.type = StreamEventType::Done;
-        e.raw = frame.data;
+        if (include_raw_) e.raw = frame.data;
         out.push_back(std::move(e));
         return;
     }
     auto doc = Parser().parse(frame.data.data(), frame.data.size());
     if (doc.error()) {
         out.push_back(ErrorEvent(std::string("sse json parse: ") + simdjson::error_message(doc.error()),
-                                 frame.data));
+                                 frame.data, include_raw_, "protocol"));
         return;
     }
     simdjson::dom::element d = doc.value();
@@ -272,10 +278,11 @@ void OpenAIResponsesAdapter::OnFrame(const SseFrame& frame, std::vector<StreamEv
         std::string msg = GetStr(d, "message");
         if (msg.empty()) msg = GetStrAt(d, "error", "message");
         if (msg.empty()) msg = "openai responses error";
-        out.push_back(ErrorEvent(std::move(msg), frame.data));
+        out.push_back(ErrorEvent(std::move(msg), frame.data, include_raw_, "provider"));
         return;
     }
     if (ev == "response.failed") {
+        terminal_ = true;
         std::string msg;
         simdjson::dom::element response;
         if (GetChild(d, "response", response)) {
@@ -283,7 +290,7 @@ void OpenAIResponsesAdapter::OnFrame(const SseFrame& frame, std::vector<StreamEv
             if (msg.empty()) msg = GetStrAt(response, "incomplete_details", "reason");
         }
         if (msg.empty()) msg = "response failed";
-        out.push_back(ErrorEvent(std::move(msg), frame.data));
+        out.push_back(ErrorEvent(std::move(msg), frame.data, include_raw_, "provider"));
         return;
     }
 
@@ -292,14 +299,14 @@ void OpenAIResponsesAdapter::OnFrame(const SseFrame& frame, std::vector<StreamEv
         e.type = StreamEventType::TextDelta;
         e.contentIndex = static_cast<int>(GetInt(d, "output_index"));
         e.text = GetStr(d, "delta");
-        e.raw = frame.data;
+        if (include_raw_) e.raw = frame.data;
         out.push_back(std::move(e));
     } else if (ev == "response.reasoning_summary_text.delta" || ev == "response.reasoning_text.delta") {
         StreamEvent e;
         e.type = StreamEventType::ThinkingDelta;
         e.contentIndex = static_cast<int>(GetInt(d, "output_index"));
         e.text = GetStr(d, "delta");
-        e.raw = frame.data;
+        if (include_raw_) e.raw = frame.data;
         out.push_back(std::move(e));
     } else if (ev == "response.reasoning_summary_part.done") {
         // 摘要分段边界：与 pi 一致补 "\n\n"，多段摘要不粘连。
@@ -307,7 +314,7 @@ void OpenAIResponsesAdapter::OnFrame(const SseFrame& frame, std::vector<StreamEv
         e.type = StreamEventType::ThinkingDelta;
         e.contentIndex = static_cast<int>(GetInt(d, "output_index"));
         e.text = "\n\n";
-        e.raw = frame.data;
+        if (include_raw_) e.raw = frame.data;
         out.push_back(std::move(e));
     } else if (ev == "response.output_item.added") {
         simdjson::dom::element item;
@@ -325,7 +332,7 @@ void OpenAIResponsesAdapter::OnFrame(const SseFrame& frame, std::vector<StreamEv
         start.toolCallId = GetStr(item, "call_id");
         if (start.toolCallId.empty()) start.toolCallId = GetStr(item, "id");
         start.toolName = GetStr(item, "name");
-        start.raw = frame.data;
+        if (include_raw_) start.raw = frame.data;
         out.push_back(std::move(start));
         // added 帧偶尔带初始 arguments（通常空串）：作为首个参数碎片下发。
         std::string args = GetStr(item, "arguments");
@@ -348,7 +355,7 @@ void OpenAIResponsesAdapter::OnFrame(const SseFrame& frame, std::vector<StreamEv
         e.type = StreamEventType::ToolCallDelta;
         e.contentIndex = idx;
         e.text = std::move(args);
-        e.raw = frame.data;
+        if (include_raw_) e.raw = frame.data;
         out.push_back(std::move(e));
     } else if (ev == "response.function_call_arguments.done") {
         int idx = static_cast<int>(GetInt(d, "output_index"));
@@ -362,7 +369,7 @@ void OpenAIResponsesAdapter::OnFrame(const SseFrame& frame, std::vector<StreamEv
         e.type = StreamEventType::ToolCallDelta;
         e.contentIndex = idx;
         e.text = std::move(args);
-        e.raw = frame.data;
+        if (include_raw_) e.raw = frame.data;
         out.push_back(std::move(e));
     } else if (ev == "response.output_item.done") {
         simdjson::dom::element item;
@@ -384,10 +391,11 @@ void OpenAIResponsesAdapter::OnFrame(const SseFrame& frame, std::vector<StreamEv
         StreamEvent end;
         end.type = StreamEventType::ToolCallEnd;
         end.contentIndex = idx;
-        end.raw = frame.data;
+        if (include_raw_) end.raw = frame.data;
         out.push_back(std::move(end));
         tools_.erase(idx);
     } else if (ev == "response.completed" || ev == "response.incomplete") {
+        terminal_ = true;
         CloseToolCalls(out);  // 非合规实现漏发 output_item.done：终态统一收尾
         simdjson::dom::element response;
         const bool has_response = GetChild(d, "response", response);
@@ -408,11 +416,11 @@ void OpenAIResponsesAdapter::OnFrame(const SseFrame& frame, std::vector<StreamEv
         } else {
             usage.stopReason = "end_turn";
         }
-        usage.raw = frame.data;
+        if (include_raw_) usage.raw = frame.data;
         out.push_back(std::move(usage));
         StreamEvent done;
         done.type = StreamEventType::Done;
-        done.raw = frame.data;
+        if (include_raw_) done.raw = frame.data;
         out.push_back(std::move(done));
     }
     // 其余响应事件（created/in_progress/text.done 等）忽略：不影响统一词汇。

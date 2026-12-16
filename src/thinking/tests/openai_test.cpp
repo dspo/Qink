@@ -6,6 +6,7 @@
 #include "simdjson.h"
 
 #include <cstdio>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -463,6 +464,93 @@ int main() {
         a.OnFrame({"response.output_text.delta", "{\"type\":\"response.output_text.delta\","}, evs);
         Check(evs.size() == 1 && evs[0].type == StreamEventType::Error,
               "openai_responses.parse_error_event");
+    }
+
+    // ---- 终态追踪 + include_raw ----
+    {
+        OpenAIChatAdapter a;
+        std::vector<StreamEvent> evs;
+        Check(!a.saw_terminal(), "openai_chat.saw_terminal_initial_false");
+        a.OnFrame({"message", "{\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\"},\"finish_reason\":null}]}"}, evs);
+        Check(!a.saw_terminal(), "openai_chat.saw_terminal_false_before_finish");
+        a.OnFrame({"message", "{\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}"}, evs);
+        Check(a.saw_terminal(), "openai_chat.saw_terminal_true_on_finish");
+    }
+    {
+        OpenAIChatAdapter a(false);
+        auto frames = ParseSliced(kChatTextSse, 4096);
+        std::vector<StreamEvent> evs;
+        for (const auto& f : frames) a.OnFrame(f, evs);
+        bool no_raw = true;
+        for (const auto& e : evs) if (!e.raw.empty()) no_raw = false;
+        Check(no_raw && a.saw_terminal(), "openai_chat.include_raw_false_omits_raw");
+    }
+    {
+        OpenAIResponsesAdapter a;
+        std::vector<StreamEvent> evs;
+        Check(!a.saw_terminal(), "openai_responses.saw_terminal_initial_false");
+        a.OnFrame({"response.completed",
+                   "{\"type\":\"response.completed\",\"response\":{\"status\":\"completed\","
+                   "\"usage\":{\"input_tokens\":1,\"output_tokens\":2}}}"},
+                  evs);
+        Check(a.saw_terminal(), "openai_responses.saw_terminal_true_on_completed");
+    }
+
+    // ---- Chat 并行 tool_calls：按 contentIndex 交错 start/delta，finish 统一收尾 ----
+    {
+        OpenAIChatAdapter a;
+        std::vector<StreamEvent> evs;
+        auto feed = [&](const char* data) { a.OnFrame({"message", data}, evs); };
+        feed("{\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_a\","
+             "\"function\":{\"name\":\"get_weather\",\"arguments\":\"\"}}]},\"finish_reason\":null}]}");
+        feed("{\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,"
+             "\"function\":{\"arguments\":\"{\\\"city\\\":\"}}]},\"finish_reason\":null}]}");
+        feed("{\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":1,\"id\":\"call_b\","
+             "\"function\":{\"name\":\"get_weather\",\"arguments\":\"{\\\"city\\\":\\\"Rome\\\"}\"}}]},"
+             "\"finish_reason\":null}]}");
+        feed("{\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,"
+             "\"function\":{\"arguments\":\"\\\"Paris\\\"}\"}}]},\"finish_reason\":null}]}");
+        feed("{\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}");
+        a.OnFrame({"message", "[DONE]"}, evs);
+
+        std::map<int, std::string> args;
+        std::map<int, std::string> ids;
+        int starts = 0, ends = 0;
+        bool end_pair_ok = true;
+        std::map<int, bool> started;
+        for (const auto& e : evs) {
+            if (e.type == StreamEventType::ToolCallStart) {
+                starts++;
+                ids[e.contentIndex] = e.toolCallId;
+                started[e.contentIndex] = true;
+            } else if (e.type == StreamEventType::ToolCallDelta) {
+                args[e.contentIndex] += e.text;
+            } else if (e.type == StreamEventType::ToolCallEnd) {
+                ends++;
+                if (!started[e.contentIndex]) end_pair_ok = false;
+            }
+        }
+        Check(starts == 2 && ends == 2 && end_pair_ok, "openai_chat.parallel_toolcall_blocks");
+        Check(ids[0] == "call_a" && ids[1] == "call_b", "openai_chat.parallel_toolcall_ids");
+        Check(args[0] == "{\"city\":\"Paris\"}" && args[1] == "{\"city\":\"Rome\"}",
+              "openai_chat.parallel_toolcall_args");
+        Check(a.saw_terminal(), "openai_chat.parallel_toolcall_terminal");
+    }
+
+    // ---- 错误事件结构化类型 ----
+    {
+        OpenAIChatAdapter a;
+        std::vector<StreamEvent> evs;
+        a.OnFrame({"message", "{\"error\":{\"message\":\"boom\"}}"}, evs);
+        Check(evs.size() == 1 && evs[0].type == StreamEventType::Error &&
+                  evs[0].errorType == "provider",
+              "openai_chat.error_type_provider");
+        OpenAIChatAdapter b;
+        std::vector<StreamEvent> devs;
+        b.OnFrame({"message", "{bad"}, devs);
+        Check(devs.size() == 1 && devs[0].type == StreamEventType::Error &&
+                  devs[0].errorType == "protocol",
+              "openai_chat.error_type_protocol");
     }
 
     std::printf("\n%s (%d failures)\n", g_fail == 0 ? "ALL PASS" : "FAILED", g_fail);

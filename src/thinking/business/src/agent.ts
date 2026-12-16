@@ -21,6 +21,7 @@ import { clearTimeout, emit, exit, now, setTimeout, sleep, traceId } from "engin
 import type { AbortSignal } from "engine:runtime";
 import { startSpan, endSpan, gauge, inc } from "engine:obs";
 import { chat } from "engine:llm";
+import type { StreamEvent } from "engine:llm";
 import * as session from "./session.js";
 import type { ChatMessage, ContentBlock, SystemAgentMessage } from "./session.js";
 import { buildAnthropicBody } from "./providers/anthropic.js";
@@ -37,8 +38,8 @@ import {
   replayWarming,
 } from "./warming.js";
 import type { CacheWarmingEvaluation, CacheWarmingPhase } from "./warming.js";
-import { DEFAULT_RETRY_POLICY, classifyError, retryDelayMs } from "./resilience.js";
-import type { RetryPolicy } from "./resilience.js";
+import { DEFAULT_RETRY_POLICY, classifyError, errorMetaOf, retryDelayMs } from "./resilience.js";
+import type { LlmErrorMeta, RetryPolicy } from "./resilience.js";
 import {
   ProviderRouter,
   loadRouterState,
@@ -87,7 +88,7 @@ import {
 } from "./tools.js";
 import type { AnthropicTool, ToolResult } from "./tools.js";
 import { runBatch } from "./scheduler.js";
-import { parseToolArgs } from "./stream-json.js";
+import { ToolCallAccumulator, parseToolArgs } from "./stream-json.js";
 import type { ToolArgsParse } from "./stream-json.js";
 import { ApprovalGate, DoomLoopGuard, RunScope, setCurrentApprovalGate, setCurrentRunScope } from "./control.js";
 import { loadPluginTools } from "./plugins.js"; // 第三方插件工具（M7-c；缺省不加载）
@@ -375,6 +376,16 @@ function errorMessage(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 
+// stream error 事件 → JS Error（携带结构化错误字段，供韧性层分类/退避）。
+function streamErrorFromEvent(ev: StreamEvent): Error & LlmErrorMeta {
+  const err = new Error(ev.error || "llm stream error") as Error & LlmErrorMeta;
+  if (ev.errorType !== undefined) err.errorType = ev.errorType;
+  if (ev.httpStatus !== undefined) err.httpStatus = ev.httpStatus;
+  if (ev.retryAfterMs !== undefined) err.retryAfterMs = ev.retryAfterMs;
+  if (ev.requestId !== undefined) err.requestId = ev.requestId;
+  return err;
+}
+
 // content 块数组的纯文本投影（text 块按序拼接；与 session.messageTextOf 同语义）。
 function contentTextOf(content: ContentBlock[]): string {
   const texts: string[] = [];
@@ -624,8 +635,7 @@ async function streamTurn(
 
   for (let attempt = 1; ; attempt++) {
     let text = "";
-    const toolCalls: ToolCallAcc[] = [];
-    let cur: ToolCallAcc | null = null;
+    const toolCallAcc = new ToolCallAccumulator();
     let stopReason = "end_turn";
     emit("message_start", { role: "assistant" });
     let unregisterAbort: (() => void) | null = null;
@@ -634,6 +644,7 @@ async function streamTurn(
         url: routeUrl(route),
         headerList: llmHeaders(route),
         body,
+        includeRaw: Boolean(cfg.debug),
       });
       // run 取消 → 显式中断在途传输（挂起的 next() reject "aborted"；已结束的流幂等无害）。
       // retry 之间解绑，监听不随尝试次数累积（引擎 signal 只有注册面，无 remove）。
@@ -655,16 +666,17 @@ async function streamTurn(
         } else if (ev.type === "thinking_delta") {
           emit("reasoning_update", { delta: ev.text || "" });
         } else if (ev.type === "toolcall_start") {
+          // 按 contentIndex 归并（并行工具调用块可交错：start0…start1…end0…end1）。
           // engine:llm 在 toolcall_start 恒携带 toolCallId/toolName（adapter 恒填，EventToJS 非空才写）
-          cur = { id: ev.toolCallId as string, name: ev.toolName as string, argsJson: "" };
+          toolCallAcc.start(ev.contentIndex ?? 0, ev.toolCallId as string, ev.toolName as string);
         } else if (ev.type === "toolcall_delta") {
-          if (cur) cur.argsJson += ev.text || "";
+          toolCallAcc.delta(ev.contentIndex ?? 0, ev.text || "");
         } else if (ev.type === "toolcall_end") {
-          if (cur) { toolCalls.push(cur); cur = null; }
+          toolCallAcc.end(ev.contentIndex ?? 0);
         } else if (ev.type === "usage") {
           if (ev.stopReason) stopReason = ev.stopReason;
         } else if (ev.type === "error") {
-          throw new Error(ev.error || "llm stream error");
+          throw streamErrorFromEvent(ev);
         }
       }
       // message_end 移交 main() 落盘后发行（B-4：携 entryId——live assistant 行的
@@ -673,8 +685,13 @@ async function streamTurn(
       // M20：流收束后统一解析参数（严格 → 尾部修复 → 拒绝）。修复成功的调用可执行；
       // malformed 由 agent loop 合成失败 tool_result（不执行）。assistant content 的
       // tool_use.input 必须是合法 JSON：不可救时落 {}（错误面在 tool_result）。
-      const finalized = toolCalls.map(
-        (tc): FinalizedToolCall => ({ ...tc, args: parseToolArgs(tc.argsJson) }),
+      const finalized = toolCallAcc.finish().map(
+        (tc): FinalizedToolCall => ({
+          id: tc.id,
+          name: tc.name,
+          argsJson: tc.argsJson,
+          args: parseToolArgs(tc.argsJson),
+        }),
       );
       const content: ContentBlock[] = [];
       if (text) content.push({ type: "text", text });
@@ -704,8 +721,9 @@ async function streamTurn(
     } catch (e) {
       // 取消：不归类、不重试——交给 agent loop 走 aborted 收尾（signal 是唯一判据）。
       if (scope.aborted) throw e;
-      // 流错误 / transport 错误统一分类（engine:llm 的 HTTP 错误形如 "HTTP 503: {...}"）。
+      // 流错误 / transport 错误统一分类（优先结构化 errorType/httpStatus，缺失回退文案）。
       const message = errorMessage(e);
+      const meta = errorMetaOf(e);
       // agent/request-error（waterfall，M14-b）：listener 可覆盖 retry/abort/throw；
       // 无注册 → undefined → 沿用 M11 默认分类（行为逐位一致）。
       const errorDecision = await hooks.waterfall<
@@ -721,21 +739,21 @@ async function streamTurn(
       if (action === "retry") {
         // listener 要求重试：仍受 maxRetries 约束（不给出无限重试面）；耗尽后上抛原错误。
         if (attempt > RETRY_POLICY.maxRetries) throw e;
-        const delayMs = retryDelayMs(attempt, RETRY_POLICY);
+        const delayMs = retryDelayMs(attempt, RETRY_POLICY, meta.retryAfterMs);
         emit("retry", { attempt, reason: message, delayMs });
         usage.discardTurn(); // 失败尝试的半截用量不计入 turn（成功尝试从头累计）
         await sleep(delayMs);
         if (scope.aborted) throw new Error("aborted"); // 退避期间取消：不再重发
         continue; // 同一 body 重发；text/toolCalls/stopReason 为新尝试的局部状态
       }
-      const cls = classifyError(message);
+      const cls = classifyError(message, meta.httpStatus, meta.errorType);
       if (cls === "overflow") {
         // 溢出重试无意义：交给上层上下文恢复（后续里程碑）；此处以可辨识错误终止本 turn。
         emit("context_overflow", { message });
         throw new Error("context_overflow: " + message);
       }
       if (cls === "retryable" && attempt <= RETRY_POLICY.maxRetries) {
-        const delayMs = retryDelayMs(attempt, RETRY_POLICY);
+        const delayMs = retryDelayMs(attempt, RETRY_POLICY, meta.retryAfterMs);
         emit("retry", { attempt, reason: message, delayMs });
         usage.discardTurn(); // 失败尝试的半截用量不计入 turn（成功尝试从头累计）
         await sleep(delayMs);
@@ -769,9 +787,10 @@ async function streamTurnWithFallback(
     } catch (e) {
       if (scope.aborted) throw e; // 取消：不归类、不降级
       const message = errorMessage(e);
+      const meta = errorMetaOf(e);
       // 溢出不是降级信号（M12 compact-and-retry 处理）；streamTurn 的 overflow 前缀
       // 与 classifyError 双保险。
-      if (classifyError(message) === "overflow" || isContextOverflowError(e)) throw e;
+      if (classifyError(message, meta.httpStatus, meta.errorType) === "overflow" || isContextOverflowError(e)) throw e;
       const next = router.nextFallback(activeModel, router.triedModels());
       if (next === null) throw e; // 降级链耗尽（或未配置）：上抛原错误走 fatal 路径
       const nextRoute = router.resolve(next);

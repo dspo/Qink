@@ -20,11 +20,15 @@
 #include <curl/curl.h>
 
 #include <algorithm>
+#include <cctype>
 #include <condition_variable>
+#include <ctime>
 #include <deque>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <variant>
 #include <vector>
@@ -45,6 +49,7 @@ struct LlmStream : std::enable_shared_from_this<LlmStream> {
     std::string url, body;
     std::vector<std::string> headers;
     long timeout_ms = 0;  // >0 → CURLOPT_TIMEOUT_MS；缺省不限总时长
+    bool include_raw = false;  // req.includeRaw：raw 帧透传（debug 诊断，缺省关闭）
 
     std::thread thread;
     std::atomic<bool> cancelled{false};
@@ -53,6 +58,11 @@ struct LlmStream : std::enable_shared_from_this<LlmStream> {
     bool parser_flushed = false;
     bool ended = false;
     std::string error;
+    std::string error_type;  // http | network | stream；adapter 自带 protocol/provider
+    int http_status = 0;
+    int64_t retry_after_ms = 0;  // 服务端 Retry-After（秒/HTTP-date 换算）
+    std::string request_id;      // 服务端 request-id（诊断）
+    bool saw_error_event = false;
     std::string raw_body;  // 响应体片段（诊断非 2xx / 非 SSE 响应）
     long http_code = 0;
 
@@ -86,6 +96,11 @@ struct LlmStream : std::enable_shared_from_this<LlmStream> {
     [[nodiscard]] bool RawEmpty() {
         std::scoped_lock lk(mu);
         return raw.empty();
+    }
+
+    // 是否已见到 wire 终态信号（由各 adapter 判定）；缺省 false 的流在收束时按截断报错。
+    [[nodiscard]] bool AdapterTerminalSeen() const {
+        return std::visit([](const auto& a) { return a.saw_terminal(); }, adapter);
     }
 
     void MaybeEnd() {
@@ -123,6 +138,10 @@ JSValue EventToJS(JSContext* ctx, const llm::StreamEvent& e) {
     if (!e.toolName.empty()) JS_SetPropertyStr(ctx, o, "toolName", JS_NewString(ctx, e.toolName.c_str()));
     if (!e.stopReason.empty()) JS_SetPropertyStr(ctx, o, "stopReason", JS_NewString(ctx, e.stopReason.c_str()));
     if (!e.error.empty()) JS_SetPropertyStr(ctx, o, "error", JS_NewString(ctx, e.error.c_str()));
+    if (!e.errorType.empty()) JS_SetPropertyStr(ctx, o, "errorType", JS_NewString(ctx, e.errorType.c_str()));
+    if (e.httpStatus) JS_SetPropertyStr(ctx, o, "httpStatus", JS_NewInt32(ctx, e.httpStatus));
+    if (e.retryAfterMs) JS_SetPropertyStr(ctx, o, "retryAfterMs", JS_NewInt64(ctx, e.retryAfterMs));
+    if (!e.requestId.empty()) JS_SetPropertyStr(ctx, o, "requestId", JS_NewString(ctx, e.requestId.c_str()));
     if (e.inputTokens) JS_SetPropertyStr(ctx, o, "inputTokens", JS_NewInt64(ctx, e.inputTokens));
     if (e.outputTokens) JS_SetPropertyStr(ctx, o, "outputTokens", JS_NewInt64(ctx, e.outputTokens));
     if (e.cacheReadTokens) JS_SetPropertyStr(ctx, o, "cacheReadTokens", JS_NewInt64(ctx, e.cacheReadTokens));
@@ -202,11 +221,29 @@ void LlmStream::PullAndDeliver() {
         pending_frames.pop_front();
         std::vector<llm::StreamEvent> evs;
         std::visit([&evs, &frame](auto& a) { a.OnFrame(frame, evs); }, adapter);
-        for (auto& e : evs) events.push_back(std::move(e));
+        for (auto& e : evs) {
+            if (e.type == llm::StreamEventType::Error) {
+                saw_error_event = true;
+                if (e.errorType.empty()) e.errorType = "provider";
+                if (e.requestId.empty()) e.requestId = request_id;
+                if (e.retryAfterMs == 0) e.retryAfterMs = retry_after_ms;
+                if (!error_counted) {
+                    error_counted = true;
+                    obs::Metrics::Instance().inc("llm.errors_total");
+                }
+            }
+            events.push_back(std::move(e));
+        }
     }
 
     if (!flushed && finished.load() && RawEmpty() && parser_flushed && pending_frames.empty()) {
         flushed = true;
+        // 终态校验：干净 EOF / 非 SSE 200 / 代理截断（没有终止事件且未报错）→ 合成可重试错误，
+        // 绝不当成 end_turn 静默成功。
+        if (error.empty() && !saw_error_event && !cancelled.load() && !AdapterTerminalSeen()) {
+            error = "stream ended before terminal event";
+            error_type = "stream";
+        }
         if (!error.empty()) {
             if (!error_counted) {
                 error_counted = true;
@@ -215,6 +252,10 @@ void LlmStream::PullAndDeliver() {
             llm::StreamEvent e;
             e.type = llm::StreamEventType::Error;
             e.error = error;
+            e.errorType = error_type.empty() ? "network" : error_type;
+            e.httpStatus = http_status;
+            e.retryAfterMs = retry_after_ms;
+            e.requestId = request_id;
             events.push_back(std::move(e));
         }
     }
@@ -250,6 +291,7 @@ void LlmStream::Cancel() {
         PendingPromise* pp = pending_next;
         pending_next = nullptr;
         JSValue err = JS_NewError(ctx);
+        JS_SetPropertyStr(ctx, err, "name", JS_NewString(ctx, "AbortError"));
         JS_SetPropertyStr(ctx, err, "message", JS_NewString(ctx, "aborted"));
         RejectOnWorker(pp, err);
     }
@@ -258,6 +300,67 @@ void LlmStream::Cancel() {
         flushed = true;
     }
     MaybeEnd();
+}
+
+// ---- 响应头捕获（Retry-After / request-id；仅 curl 线程写，loop 在 finished 后读）----
+bool HeaderNameEquals(std::string_view a, std::string_view b) {
+    if (a.size() != b.size()) return false;
+    for (size_t i = 0; i < a.size(); i++) {
+        if (std::tolower(static_cast<unsigned char>(a[i])) !=
+            std::tolower(static_cast<unsigned char>(b[i]))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+void ParseRetryAfter(LlmStream& s, std::string_view value) {
+    if (value.empty()) return;
+    bool digits = true;
+    for (char c : value) {
+        if (!std::isdigit(static_cast<unsigned char>(c))) {
+            digits = false;
+            break;
+        }
+    }
+    int64_t ms = 0;
+    if (digits) {
+        int64_t secs = 0;
+        for (char c : value) {
+            if (secs > (std::numeric_limits<int64_t>::max() - 9) / 10) return;
+            secs = secs * 10 + (c - '0');
+        }
+        if (secs > std::numeric_limits<int64_t>::max() / 1000) return;
+        ms = secs * 1000;
+    } else {
+        std::string text(value);
+        time_t t = curl_getdate(text.c_str(), nullptr);
+        if (t <= 0) return;
+        time_t now = std::time(nullptr);
+        ms = t > now ? static_cast<int64_t>(t - now) * 1000 : 0;
+    }
+    s.retry_after_ms = ms;
+}
+
+size_t HeaderCb(char* buffer, size_t size, size_t nitems, void* ud) {
+    auto* s = static_cast<LlmStream*>(ud);
+    const size_t n = size * nitems;
+    std::string_view line(buffer, n);
+    while (!line.empty() && (line.back() == '\r' || line.back() == '\n')) line.remove_suffix(1);
+    const size_t colon = line.find(':');
+    if (colon == std::string_view::npos) return n;
+    std::string_view name = line.substr(0, colon);
+    std::string_view value = line.substr(colon + 1);
+    while (!value.empty() && (value.front() == ' ' || value.front() == '\t')) value.remove_prefix(1);
+    while (!value.empty() && (value.back() == ' ' || value.back() == '\t')) value.remove_suffix(1);
+    if (HeaderNameEquals(name, "retry-after")) {
+        ParseRetryAfter(*s, value);
+    } else if (s->request_id.empty() &&
+               (HeaderNameEquals(name, "request-id") || HeaderNameEquals(name, "x-request-id") ||
+                HeaderNameEquals(name, "anthropic-request-id") || HeaderNameEquals(name, "openai-request-id"))) {
+        s->request_id = std::string(value);
+    }
+    return n;
 }
 
 // ---- 后台线程：libcurl multi 阻塞传输（curl_multi_wakeup 可即时取消）----
@@ -295,6 +398,7 @@ void CurlRun(std::shared_ptr<LlmStream> s) {
         if (easy != nullptr) curl_easy_cleanup(easy);
         if (multi != nullptr) curl_multi_cleanup(multi);
         s->error = "curl init failed";
+        s->error_type = "network";
         s->finished.store(true);
         s->worker->post([s] { s->PullAndDeliver(); });
         return;
@@ -308,6 +412,8 @@ void CurlRun(std::shared_ptr<LlmStream> s) {
     curl_easy_setopt(easy, CURLOPT_HTTPHEADER, hdrs);
     curl_easy_setopt(easy, CURLOPT_WRITEFUNCTION, WriteCb);
     curl_easy_setopt(easy, CURLOPT_WRITEDATA, s.get());
+    curl_easy_setopt(easy, CURLOPT_HEADERFUNCTION, HeaderCb);
+    curl_easy_setopt(easy, CURLOPT_HEADERDATA, s.get());
     curl_easy_setopt(easy, CURLOPT_XFERINFOFUNCTION, ProgressCb);
     curl_easy_setopt(easy, CURLOPT_XFERINFODATA, s.get());
     curl_easy_setopt(easy, CURLOPT_NOPROGRESS, 0L);
@@ -337,6 +443,7 @@ void CurlRun(std::shared_ptr<LlmStream> s) {
             CURLMcode mc = curl_multi_perform(multi, &still_running);
             if (mc != CURLM_OK) {
                 s->error = std::string("curl multi error: ") + curl_multi_strerror(mc);
+                s->error_type = "network";
                 res = CURLE_FAILED_INIT;
                 break;
             }
@@ -359,12 +466,17 @@ void CurlRun(std::shared_ptr<LlmStream> s) {
     curl_multi_cleanup(multi);
     curl_slist_free_all(hdrs);
     curl_easy_cleanup(easy);
+    s->http_status = s->http_code > 0 ? static_cast<int>(s->http_code) : 0;
     if (s->error.empty()) {
         if (s->http_code >= 400) {
+            s->error_type = "http";
             s->error = "HTTP " + std::to_string(s->http_code) + ": " + s->raw_body.substr(0, 512);
         } else if (res != CURLE_OK && !s->cancelled.load()) {
+            s->error_type = "network";
             s->error = curl_easy_strerror(res);
         }
+    } else if (s->error_type.empty()) {
+        s->error_type = "network";
     }
     s->finished.store(true);
     s->worker->post([s] { s->PullAndDeliver(); });
@@ -464,6 +576,10 @@ JSValue LlmChat(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
     JSValue bodyVal = JS_GetPropertyStr(ctx, argv[0], "body");
     s->body = Stringify(ctx, bodyVal);
     JS_FreeValue(ctx, bodyVal);
+    // raw 帧透传默认关闭（不拷贝/不跨边界）；debug 显式开 includeRaw。
+    JSValue rawVal = JS_GetPropertyStr(ctx, argv[0], "includeRaw");
+    s->include_raw = JS_ToBool(ctx, rawVal) > 0;
+    JS_FreeValue(ctx, rawVal);
     // wire 选择 SSE 方言适配器：缺省 anthropic-messages（既有行为逐位不变）。
     // 注意显式判 undefined/null：Stringify 对非字符串走 JSON.stringify，缺省会得到 "null"。
     JSValue wireVal = JS_GetPropertyStr(ctx, argv[0], "wire");
@@ -471,11 +587,11 @@ JSValue LlmChat(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
     if (!JS_IsUndefined(wireVal) && !JS_IsNull(wireVal)) wire = Stringify(ctx, wireVal);
     JS_FreeValue(ctx, wireVal);
     if (wire.empty() || wire == "anthropic-messages") {
-        s->adapter = llm::AnthropicAdapter{};
+        s->adapter = llm::AnthropicAdapter{s->include_raw};
     } else if (wire == "openai-completions") {
-        s->adapter = llm::OpenAIChatAdapter{};
+        s->adapter = llm::OpenAIChatAdapter{s->include_raw};
     } else if (wire == "openai-responses") {
-        s->adapter = llm::OpenAIResponsesAdapter{};
+        s->adapter = llm::OpenAIResponsesAdapter{s->include_raw};
     } else {
         return JS_ThrowTypeError(ctx, "unknown wire: %s", wire.c_str());
     }

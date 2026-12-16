@@ -4,7 +4,7 @@
 // 结果以 {"kind":"selftest","suite":"stream-json",...} raw JSON 写 stdout。
 // 纯函数无引擎依赖：本文件只做断言，失败退出码非零（ctest 直接可见）。
 import { exit, print } from "engine:runtime";
-import { parseToolArgs, repairPartialJson } from "../business/stream-json.js";
+import { ToolCallAccumulator, parseToolArgs, repairPartialJson } from "../business/stream-json.js";
 
 const failures = [];
 const checks = {};
@@ -160,6 +160,42 @@ check(
   "strict_result_not_mutated",
   parseToolArgs('{"a":1}').ok === true && deepEqual(parseToolArgs('{"a":1}').value, { a: 1 }),
 );
+
+// ---- 5. ToolCallAccumulator：并行/交错工具调用按 contentIndex 归并 ----
+
+{
+  const acc = new ToolCallAccumulator();
+  acc.start(0, "call_a", "get_weather");
+  acc.start(1, "call_b", "get_weather");
+  acc.delta(0, '{"city":');
+  acc.delta(1, '{"city":"Rome"}');
+  acc.delta(0, '"Paris"}');
+  acc.end(1);
+  acc.end(0);
+  const fin = acc.finish();
+  check(
+    "acc_parallel_interleaved",
+    fin.length === 2 &&
+      fin[0].contentIndex === 0 &&
+      fin[0].id === "call_a" &&
+      fin[0].argsJson === '{"city":"Paris"}' &&
+      fin[1].contentIndex === 1 &&
+      fin[1].id === "call_b" &&
+      fin[1].argsJson === '{"city":"Rome"}',
+  );
+}
+{
+  const acc = new ToolCallAccumulator();
+  acc.start(2, "call_c", "f");
+  acc.delta(2, '{"z":3');
+  acc.delta(9, "ignored"); // 未知 index 的 delta 忽略
+  acc.end(9); // 未知 index 的 end 忽略
+  const fin = acc.finish();
+  check(
+    "acc_unclosed_flushed_and_unknown_ignored",
+    fin.length === 1 && fin[0].id === "call_c" && fin[0].argsJson === '{"z":3',
+  );
+}
 
 const ok = failures.length === 0;
 print(

@@ -107,6 +107,22 @@ class Handler(BaseHTTPRequestHandler):
                 self.server.retry_hits += 1
                 self.send_sse(TEXT_SSE)
                 return
+            if mode == "retry_after":
+                if self.server.retry_hits == 0:
+                    self.server.retry_hits += 1
+                    body = json.dumps({"type": "error", "error": {
+                        "type": "rate_limit_error", "message": "Rate limited"}}).encode()
+                    self.send_response(429)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Retry-After", "2")
+                    self.send_header("x-request-id", "req_429")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                self.server.retry_hits += 1
+                self.send_sse(TEXT_SSE)
+                return
             if mode == "truncate":
                 has_tool_result = any(
                     isinstance(m.get("content"), list)
@@ -199,6 +215,28 @@ def main():
         msgs = session_messages(path)
         check(sum(1 for m in msgs if m["role"] == "assistant") == 1, "retry.single_durable_assistant")
         check(sum(1 for e in evs if e["type"] == "usage") == 1, "retry.failed_attempt_usage_discarded")
+
+        # ---- 剧本一-b：429 + Retry-After 驱动退避下界（结构化错误字段传导）----
+        r = run(["new", "--cwd", "/tmp/proj", "--dir", tmp], env)
+        check(r.returncode == 0, "retry_after.new_exit")
+        sid_ra = json.loads(r.stdout.strip())["id"]
+        server.mode = "retry_after"
+        server.retry_hits = 0
+        server.bodies = []
+        server.raw_bodies = []
+        t0 = time.monotonic()
+        r = run(["prompt", sid_ra, "Say hello after 429.", "--script", AGENT, "--dir", tmp], env)
+        elapsed_ra = time.monotonic() - t0
+        check(r.returncode == 0, "retry_after.prompt_exit")
+        evs_ra = events(r.stdout)
+        retries_ra = [e for e in evs_ra if e["type"] == "retry"]
+        check(len(retries_ra) == 1, "retry_after.event_emitted_once")
+        if retries_ra:
+            p = retries_ra[0].get("payload", {})
+            check(p.get("delayMs") == 2000, "retry_after.delay_honors_header")
+            check("429" in (p.get("reason") or ""), "retry_after.reason_reports_429")
+        check(elapsed_ra >= 1.8, "retry_after.slept_for_header_delay")
+        check(any(e["type"] == "agent_end" for e in evs_ra), "retry_after.completes")
 
         # ---- 剧本二：max_tokens 截断 + tool_use → 不执行工具，合成失败 tool_result ----
         r = run(["new", "--cwd", "/tmp/proj", "--dir", tmp], env)

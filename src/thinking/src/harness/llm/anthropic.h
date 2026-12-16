@@ -14,10 +14,17 @@ namespace harness::llm {
 
 class AnthropicAdapter {
 public:
+    // include_raw：是否把原始 SSE 帧 JSON 填进 event.raw（诊断逃生舱；缺省开，引擎缺省关）。
+    explicit AnthropicAdapter(bool include_raw = true) : include_raw_(include_raw) {}
+
     // 一个 SSE 帧 → 0..n 个 StreamEvent（追加到 out）。
     void OnFrame(const SseFrame& frame, std::vector<StreamEvent>& out);
+    // 是否已见到终止信号（message_stop / [DONE] / 带 stop_reason 的 message_delta）。
+    [[nodiscard]] bool saw_terminal() const { return terminal_; }
 
 private:
+    bool include_raw_ = true;
+    bool terminal_ = false;
     std::map<int, std::string> block_type_;  // index → text/thinking/tool_use
 };
 

@@ -15,6 +15,49 @@ export type ToolArgsParse =
   | { ok: true; value: unknown }
   | { ok: false; error: string };
 
+/** 一条仍在流式累积或已闭合的工具调用（按 contentIndex 配对块身份）。 */
+export interface ToolCallDraft {
+  contentIndex: number;
+  id: string;
+  name: string;
+  argsJson: string;
+}
+
+/**
+ * 流式工具调用累积器：按 contentIndex 归并 start/delta/end。
+ * 事件块可以交错（OpenAI Chat 并行 tool_calls：start0…start1…end0…end1），
+ * 不能假设单游标嵌套；finish() 按 contentIndex 升序返回，未闭合块兜底追加不静默丢失。
+ */
+export class ToolCallAccumulator {
+  private readonly open = new Map<number, ToolCallDraft>();
+  private readonly done: ToolCallDraft[] = [];
+
+  start(contentIndex: number, id: string, name: string): void {
+    this.open.set(contentIndex, { contentIndex, id, name, argsJson: "" });
+  }
+
+  delta(contentIndex: number, text: string): void {
+    const cur = this.open.get(contentIndex);
+    if (cur !== undefined) cur.argsJson += text;
+  }
+
+  end(contentIndex: number): void {
+    const cur = this.open.get(contentIndex);
+    if (cur === undefined) return;
+    this.done.push(cur);
+    this.open.delete(contentIndex);
+  }
+
+  /** 收束：未闭合块（异常/非标网关）按 index 兜底追加，整体按 contentIndex 排序。 */
+  finish(): ToolCallDraft[] {
+    for (const [index, cur] of [...this.open.entries()].sort((a, b) => a[0] - b[0])) {
+      this.done.push(cur);
+      this.open.delete(index);
+    }
+    return [...this.done].sort((a, b) => a.contentIndex - b.contentIndex);
+  }
+}
+
 /** 嵌套深度护栏：超深输入按「丢弃该层尾部」收敛，避免递归栈耗尽。 */
 const MAX_DEPTH = 256;
 

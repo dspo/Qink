@@ -94,6 +94,15 @@ check("overflow_usage_below_false", isContextOverflow("ok", { input: 100000, cac
 check("overflow_no_window_false", isContextOverflow("ok", { input: 999999, cacheRead: 0 }) === false);
 check("overflow_quota_not_overflow", isContextOverflow("insufficient credits") === false);
 
+// ---- 4. 结构化 errorType 分类（engine:llm Error 事件透传）----
+
+check("retryable_error_type_network", classifyError("Couldn't connect to server", undefined, "network") === "retryable");
+check("retryable_error_type_stream", classifyError("stream ended before terminal event", undefined, "stream") === "retryable");
+check("fatal_error_type_protocol", classifyError("sse json parse: error", undefined, "protocol") === "fatal");
+check("fatal_quota_beats_network", classifyError("insufficient credits", undefined, "network") === "fatal");
+check("retryable_terminal_message_pattern", classifyError("stream ended before terminal event") === "retryable");
+check("fatal_network_with_400_status", classifyError("bad request", 400, "network") === "fatal");
+
 const ok = failures.length === 0;
 print(
   JSON.stringify({

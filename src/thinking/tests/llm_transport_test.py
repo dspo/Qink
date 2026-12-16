@@ -79,6 +79,43 @@ class Handler(BaseHTTPRequestHandler):
                         self.wfile.flush()
                 self.wfile.write((BLOCK_STOP + MSG_DELTA + MSG_STOP).encode())
                 self.wfile.flush()
+            elif self.path.startswith("/simple"):
+                self.start_sse()
+                self.wfile.write((MSG_START + BLOCK_START + text_delta("ok") + BLOCK_STOP + MSG_DELTA + MSG_STOP).encode())
+                self.wfile.flush()
+            elif self.path.startswith("/truncated"):
+                self.start_sse()
+                self.wfile.write((MSG_START + BLOCK_START + text_delta("part")).encode())
+                self.wfile.flush()
+                # 干净关闭连接：没有 message_delta / message_stop（截断流）
+                self.close_connection = True
+            elif self.path.startswith("/json200"):
+                body = json.dumps({"type": "message", "content": [{"type": "text", "text": "hi"}]}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            elif self.path.startswith("/http429"):
+                body = json.dumps({"type": "error", "error": {"type": "rate_limit_error", "message": "rate limited"}}).encode()
+                self.send_response(429)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Retry-After", "7")
+                self.send_header("x-request-id", "req_abc")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            elif self.path.startswith("/provider_error"):
+                self.start_sse()
+                self.wfile.write(sse("error", {"type": "error", "error": {
+                    "type": "overloaded_error", "message": "Overloaded"}}).encode())
+                self.wfile.flush()
+                self.close_connection = True
+            elif self.path.startswith("/bad_sse"):
+                self.start_sse()
+                self.wfile.write(b"event: message_start\ndata: {bad json\n\n")
+                self.wfile.flush()
+                self.close_connection = True
             else:
                 self.send_response(404)
                 self.end_headers()
@@ -125,6 +162,12 @@ def main():
             check(out.get("urlRejectOk") is True, "llm_transport.url_scheme_rejected")
             check(out.get("doubleNextOk") is True, "llm_transport.concurrent_next_rejected")
             check(out.get("burstOk") is True, "llm_transport.backpressure_no_loss")
+            check(out.get("truncatedOk") is True, "llm_transport.truncated_stream_error")
+            check(out.get("json200Ok") is True, "llm_transport.non_sse_200_error")
+            check(out.get("http429Ok") is True, "llm_transport.http_error_fields")
+            check(out.get("providerErrorOk") is True, "llm_transport.provider_error_type")
+            check(out.get("protocolErrorOk") is True, "llm_transport.protocol_error_type")
+            check(out.get("rawGatingOk") is True, "llm_transport.raw_only_when_include_raw")
             if out.get("ok") is not True:
                 print("DEBUG " + json.dumps(out, ensure_ascii=False))
         check(wall < 30, "llm_transport.process_exits_promptly")

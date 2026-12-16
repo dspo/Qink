@@ -274,6 +274,8 @@ declare module "engine:llm" {
     wire?: LlmWire;
     /** 可选请求级硬超时（毫秒）；缺省不限总时长（连接 30s / 空闲 300s 超时仍生效）。 */
     timeoutMs?: number;
+    /** 是否把原始 wire 帧随事件透传（诊断用；缺省 false，不拷贝/不跨边界）。 */
+    includeRaw?: boolean;
   }
   /** 流事件（C++ SSE 解析器产出；字段按事件类型部分出现）。 */
   export interface StreamEvent {
@@ -289,6 +291,9 @@ declare module "engine:llm" {
       | "error";
     /** delta 文本（text/thinking/toolcall 参数增量；引擎恒为字符串，空增量给 ""）。 */
     text: string;
+    /** 内容块身份（Anthropic block index / OpenAI Responses output_index / Chat tool_calls index；
+     *  text_delta 无块 index 时缺省）。并行 toolcall 块可交错，消费方按此归并。 */
+    contentIndex?: number;
     /** 工具调用 id / 名（toolcall_* 事件携带）。 */
     toolCallId?: string;
     toolName?: string;
@@ -306,7 +311,15 @@ declare module "engine:llm" {
     cacheWrite1hTokens?: number;
     /** 错误消息（error 事件）。 */
     error?: string;
-    /** 原始 wire 帧（--debug 时随事件透传）。 */
+    /** 结构化错误类型（error 事件）：http / network / stream / protocol / provider。 */
+    errorType?: "http" | "network" | "stream" | "protocol" | "provider";
+    /** HTTP 状态码（errorType=http 时；0/缺省=无）。 */
+    httpStatus?: number;
+    /** 服务端 Retry-After 换算毫秒（有则给出，供退避层作为下界）。 */
+    retryAfterMs?: number;
+    /** 服务端 request-id（诊断用，若有）。 */
+    requestId?: string;
+    /** 原始 wire 帧（仅 includeRaw:true 时随事件透传）。 */
     raw?: string;
   }
   /**

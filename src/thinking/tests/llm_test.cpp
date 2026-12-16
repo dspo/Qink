@@ -173,6 +173,58 @@ int main() {
               "anthropic.robust_skip_empty_unknown");
     }
 
+    // 终态校验基础：message_stop / stop_reason 置 saw_terminal；截断流不置
+    {
+        auto frames = ParseSliced(kTextSse, 4096);
+        AnthropicAdapter a;
+        std::vector<StreamEvent> evs;
+        bool early = a.saw_terminal();
+        for (const auto& f : frames) a.OnFrame(f, evs);
+        Check(!early && a.saw_terminal(), "anthropic.saw_terminal_true_on_complete");
+        AnthropicAdapter t;
+        std::vector<StreamEvent> tevs;
+        t.OnFrame(frames[0], tevs);  // message_start only
+        t.OnFrame(frames[1], tevs);  // content_block_start
+        Check(!t.saw_terminal(), "anthropic.saw_terminal_false_on_truncated");
+    }
+
+    // 错误事件结构化类型：provider / protocol
+    {
+        AnthropicAdapter a;
+        std::vector<StreamEvent> evs;
+        a.OnFrame({"error", "{\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}"}, evs);
+        Check(evs.size() == 1 && evs[0].errorType == "provider", "anthropic.error_type_provider");
+        AnthropicAdapter b;
+        std::vector<StreamEvent> devs;
+        b.OnFrame({"message_start", "{bad json"}, devs);
+        Check(devs.size() == 1 && devs[0].type == StreamEventType::Error &&
+                  devs[0].errorType == "protocol",
+              "anthropic.error_type_protocol");
+    }
+
+    // include_raw=false 不填 raw 帧；默认 true 保留（测试默认行为不变）
+    {
+        auto frames = ParseSliced(kTextSse, 4096);
+        AnthropicAdapter a(false);
+        std::vector<StreamEvent> evs;
+        for (const auto& f : frames) a.OnFrame(f, evs);
+        bool no_raw = true;
+        bool saw_text = false;
+        for (const auto& e : evs) {
+            if (!e.raw.empty()) no_raw = false;
+            if (e.type == StreamEventType::TextDelta) saw_text = true;
+        }
+        Check(no_raw && saw_text, "anthropic.include_raw_false_omits_raw");
+        AnthropicAdapter b;
+        std::vector<StreamEvent> bevs;
+        for (const auto& f : frames) b.OnFrame(f, bevs);
+        bool has_raw = false;
+        for (const auto& e : bevs) {
+            if (!e.raw.empty()) has_raw = true;
+        }
+        Check(has_raw, "anthropic.include_raw_true_keeps_raw");
+    }
+
     std::printf("\n%s (%d failures)\n", g_fail == 0 ? "ALL PASS" : "FAILED", g_fail);
     return g_fail == 0 ? 0 : 1;
 }

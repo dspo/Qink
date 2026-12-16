@@ -1013,6 +1013,22 @@ Tier A 的能力调用是进程内 native binding，Tier B 是 RPC，业务代�
 三大 wire 关键差异（实现防坑）：Chat Completions 仅 `data:` 行 + `[DONE]`，tool arguments 按 index 拼碎片；
 Responses 用语义化 `event:` 行（response.output_text.delta 等）；Anthropic 强状态机
 （message_start → content_block_start/delta/stop → message_delta → message_stop）+ x-api-key/anthropic-version 头。
+
+**事件契约补充（终态 / 结构化错误 / 并行工具调用 / raw 开关）**：
+
+- **终态校验**：各 adapter 记录 `saw_terminal()`（Anthropic message_stop / 非空 stop_reason / [DONE]；
+  Chat finish_reason / [DONE]；Responses completed/incomplete/failed / [DONE]）。流收束未见终态且未报错
+  （干净 EOF 截断、非 SSE 200、代理截断）→ 合成 `errorType:"stream"` 的 Error 事件，**绝不当 end_turn 静默成功**。
+- **结构化错误面**：Error 事件携带 `errorType`（http / network / stream / protocol / provider）、
+  `httpStatus`、`retryAfterMs`（服务端 Retry-After 秒/HTTP-date 换算）、`requestId`；JS 韧性层
+  `classifyError(message, status, errorType)` / `retryDelayMs(..., retryAfterMs)` 优先用结构化字段，
+  缺失时回退文案 pattern（兼容旧路径）。
+- **并行工具调用**：toolcall 事件以 `contentIndex` 为块身份，可交错（start0…start1…end0…end1）；
+  消费方（agent/subagent）用 `ToolCallAccumulator` 按 index 归并、finish 按 index 排序，不假设单游标嵌套。
+- **raw 逃生舱**：`raw` 帧透传仅 `ChatRequest.includeRaw:true`（业务 `--debug`）时开启；缺省不拷贝、
+  不跨 JS 边界，避免逐 delta 克隆整帧 JSON。
+- **取消**：`cancel()` / `for await` break 清空缓冲并即时收束（`StreamEnd`/span），挂起 `next()` reject
+  `AbortError`（message "aborted"），此后 `next()` → done；并发/重复 `next()` 抛 TypeError。
 统一 StreamEvent 与 pi 的 AssistantMessageEvent 同构（附录 C），业务层照 pi 契约设计。
 
 ### 15.8 性能与工期影响

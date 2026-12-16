@@ -39,6 +39,7 @@ void AnthropicAdapter::OnFrame(const SseFrame& frame, std::vector<StreamEvent>& 
     const std::string& ev = frame.event;
     if (ev == "ping") return;
     if (frame.data == "[DONE]") {  // 兼容 OpenAI 终止符
+        terminal_ = true;
         StreamEvent e;
         e.type = StreamEventType::Done;
         out.push_back(std::move(e));
@@ -46,16 +47,18 @@ void AnthropicAdapter::OnFrame(const SseFrame& frame, std::vector<StreamEvent>& 
     }
 
     if (ev == "message_stop") {
+        terminal_ = true;
         StreamEvent e;
         e.type = StreamEventType::Done;
-        e.raw = frame.data;
+        if (include_raw_) e.raw = frame.data;
         out.push_back(std::move(e));
         return;
     }
     if (ev == "error") {
         StreamEvent e;
         e.type = StreamEventType::Error;
-        e.raw = frame.data;
+        e.errorType = "provider";
+        if (include_raw_) e.raw = frame.data;
         auto doc = Parser().parse(frame.data.data(), frame.data.size());
         if (!doc.error()) e.error = GetStr(doc.value()["error"], "message");
         if (e.error.empty()) e.error = "anthropic error";
@@ -72,8 +75,9 @@ void AnthropicAdapter::OnFrame(const SseFrame& frame, std::vector<StreamEvent>& 
     if (doc.error()) {
         StreamEvent e;
         e.type = StreamEventType::Error;
+        e.errorType = "protocol";
         e.error = std::string("sse json parse: ") + simdjson::error_message(doc.error());
-        e.raw = frame.data;
+        if (include_raw_) e.raw = frame.data;
         out.push_back(std::move(e));
         return;
     }
@@ -84,7 +88,7 @@ void AnthropicAdapter::OnFrame(const SseFrame& frame, std::vector<StreamEvent>& 
         e.type = StreamEventType::MessageStart;
         e.inputTokens = GetInt(d["message"]["usage"], "input_tokens");
         FillCacheUsage(d["message"]["usage"], e);
-        e.raw = frame.data;
+        if (include_raw_) e.raw = frame.data;
         out.push_back(std::move(e));
     } else if (ev == "content_block_start") {
         int idx = static_cast<int>(GetInt(d, "index"));
@@ -96,7 +100,7 @@ void AnthropicAdapter::OnFrame(const SseFrame& frame, std::vector<StreamEvent>& 
             e.contentIndex = idx;
             e.toolCallId = GetStr(d["content_block"], "id");
             e.toolName = GetStr(d["content_block"], "name");
-            e.raw = frame.data;
+            if (include_raw_) e.raw = frame.data;
             out.push_back(std::move(e));
         }
     } else if (ev == "content_block_delta") {
@@ -104,7 +108,7 @@ void AnthropicAdapter::OnFrame(const SseFrame& frame, std::vector<StreamEvent>& 
         std::string dt = GetStr(d["delta"], "type");
         StreamEvent e;
         e.contentIndex = idx;
-        e.raw = frame.data;
+        if (include_raw_) e.raw = frame.data;
         if (dt == "text_delta") {
             e.type = StreamEventType::TextDelta;
             e.text = GetStr(d["delta"], "text");
@@ -124,7 +128,7 @@ void AnthropicAdapter::OnFrame(const SseFrame& frame, std::vector<StreamEvent>& 
             StreamEvent e;
             e.type = StreamEventType::ToolCallEnd;
             e.contentIndex = idx;
-            e.raw = frame.data;
+            if (include_raw_) e.raw = frame.data;
             out.push_back(std::move(e));
         }
     } else if (ev == "message_delta") {
@@ -133,7 +137,8 @@ void AnthropicAdapter::OnFrame(const SseFrame& frame, std::vector<StreamEvent>& 
         e.outputTokens = GetInt(d["usage"], "output_tokens");
         FillCacheUsage(d["usage"], e);  // 部分网关把缓存计数放在 message_delta.usage：同样透出
         e.stopReason = GetStr(d["delta"], "stop_reason");
-        e.raw = frame.data;
+        if (!e.stopReason.empty()) terminal_ = true;
+        if (include_raw_) e.raw = frame.data;
         out.push_back(std::move(e));
     }
 }

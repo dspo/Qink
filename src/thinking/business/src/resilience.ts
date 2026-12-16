@@ -70,7 +70,14 @@ const RETRYABLE_PATTERNS: readonly RegExp[] = [
   /bad gateway/i,
   /gateway timeout/i,
   /\bupstream error\b/i,
+  // 流终止事件缺失（干净 EOF / 非 SSE 200 / 代理截断）：可重试（同请求体字节一致重放）。
+  /stream ended (?:before|without) terminal/i,
 ];
+
+// engine:llm Error 事件的结构化 errorType：网络/流截断可重试；协议解析错误致命。
+// HTTP 错误优先按 status 分类；provider 错误（SSE error 帧）仍走文案 pattern。
+const RETRYABLE_ERROR_TYPES: ReadonlySet<string> = new Set(["network", "stream"]);
+const FATAL_ERROR_TYPES: ReadonlySet<string> = new Set(["protocol"]);
 
 // 可重试 HTTP 状态：请求超时 / 冲突 / 限流 / 服务端过载（Anthropic 529 = overloaded）。
 const RETRYABLE_STATUS: ReadonlySet<number> = new Set([408, 409, 429, 500, 502, 503, 529]);
@@ -89,17 +96,42 @@ function statusFromMessage(message: string): number | undefined {
   return Number.isInteger(code) && code >= 100 && code <= 599 ? code : undefined;
 }
 
+/** engine:llm 错误事件附着在 JS Error 上的结构化字段（无则缺省）。 */
+export interface LlmErrorMeta {
+  errorType?: string;
+  httpStatus?: number;
+  retryAfterMs?: number;
+  requestId?: string;
+}
+
+/** 从任意抛出值提取结构化错误字段（非对象/缺字段 → 空对象；纯函数，不抛）。 */
+export function errorMetaOf(e: unknown): LlmErrorMeta {
+  if (e === null || typeof e !== "object") return {};
+  const o = e as Record<string, unknown>;
+  const meta: LlmErrorMeta = {};
+  if (typeof o.errorType === "string") meta.errorType = o.errorType;
+  if (typeof o.httpStatus === "number") meta.httpStatus = o.httpStatus;
+  if (typeof o.retryAfterMs === "number") meta.retryAfterMs = o.retryAfterMs;
+  if (typeof o.requestId === "string") meta.requestId = o.requestId;
+  return meta;
+}
+
 /**
- * 错误分类（pattern-based；status 优先，缺失时尝试从文案解析 "HTTP 503" 形态）。
- * 判定顺序：overflow → 配额/计费 fatal → 明确 fatal 状态 → 可重试状态/文案 → fatal。
+ * 错误分类（结构化 errorType/status 优先，缺失时回退文案 pattern 解析 "HTTP 503" 形态）。
+ * 判定顺序：overflow → 配额/计费 fatal → 明确 fatal 状态 → 可重试状态 →
+ * 结构化 errorType（network/stream 可重试、protocol 致命）→ 可重试文案 → fatal。
  */
-export function classifyError(message: string, status?: number): ErrorClass {
+export function classifyError(message: string, status?: number, errorType?: string): ErrorClass {
   const text = message ?? "";
   if (OVERFLOW_PATTERNS.some((re) => re.test(text))) return "overflow";
   if (QUOTA_PATTERNS.some((re) => re.test(text))) return "fatal";
   const code = status ?? statusFromMessage(text);
   if (code !== undefined && FATAL_STATUS.has(code)) return "fatal";
   if (code !== undefined && RETRYABLE_STATUS.has(code)) return "retryable";
+  if (errorType !== undefined) {
+    if (RETRYABLE_ERROR_TYPES.has(errorType)) return "retryable";
+    if (FATAL_ERROR_TYPES.has(errorType)) return "fatal";
+  }
   if (RETRYABLE_PATTERNS.some((re) => re.test(text))) return "retryable";
   return "fatal";
 }

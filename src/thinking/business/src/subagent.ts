@@ -33,13 +33,15 @@
 //   3) messaging：send_message 把 user 消息推入后台子 agent 的 inbox；子 loop 在每个
 //      模型请求边界 drain（尾部追加，已缓存前缀不动），支持运行中追加指令。
 import { chat } from "engine:llm";
-import type { ChatRequest, ChatStream } from "engine:llm";
+import type { ChatRequest, ChatStream, StreamEvent } from "engine:llm";
 import { createAbortController, emit, sleep } from "engine:runtime";
 import type { AbortController, AbortSignal } from "engine:runtime";
 import { buildAnthropicBody } from "./providers/anthropic.js";
 import type { CacheRetention } from "./providers/anthropic.js";
 import { currentRunScope } from "./control.js";
-import { DEFAULT_RETRY_POLICY, classifyError, retryDelayMs } from "./resilience.js";
+import { DEFAULT_RETRY_POLICY, classifyError, errorMetaOf, retryDelayMs } from "./resilience.js";
+import type { LlmErrorMeta } from "./resilience.js";
+import { ToolCallAccumulator } from "./stream-json.js";
 import { allTools, defineTool, dispatch, getTool, toolResultContent } from "./tools.js";
 import type { AnthropicTool, ToolResult } from "./tools.js";
 import { UsageAccumulator, zeroUsage } from "./usage.js";
@@ -344,6 +346,16 @@ function errorMessage(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 
+// stream error 事件 → JS Error（携带结构化错误字段，供韧性层分类/退避）。
+function streamErrorFromEvent(ev: StreamEvent): Error & LlmErrorMeta {
+  const err = new Error(ev.error || "llm stream error") as Error & LlmErrorMeta;
+  if (ev.errorType !== undefined) err.errorType = ev.errorType;
+  if (ev.httpStatus !== undefined) err.httpStatus = ev.httpStatus;
+  if (ev.retryAfterMs !== undefined) err.retryAfterMs = ev.retryAfterMs;
+  if (ev.requestId !== undefined) err.requestId = ev.requestId;
+  return err;
+}
+
 // tool_use 参数解析（子 loop 容错面）：坏 JSON 不掀翻整个子 loop——assistant block 以 {}
 // 承载，执行面合成 isError 结果，保证 tool_use ↔ tool_result 仍成对（子对话 well-formed）。
 function parseArgsJson(argsJson: string): { args: unknown; error: string | null } {
@@ -366,8 +378,7 @@ async function streamChildTurn(
 ): Promise<ChildTurn> {
   for (let attempt = 1; ; attempt++) {
     let text = "";
-    const toolCalls: ToolCallAcc[] = [];
-    let cur: ToolCallAcc | null = null;
+    const toolCallAcc = new ToolCallAccumulator();
     let stopReason = "end_turn";
     try {
       const stream = deps.stream({
@@ -381,33 +392,33 @@ async function streamChildTurn(
         if (ev.type === "text_delta") {
           text += ev.text || "";
         } else if (ev.type === "toolcall_start") {
-          cur = {
-            id: String(ev.toolCallId ?? ""),
-            name: String(ev.toolName ?? ""),
-            argsJson: "",
-          };
+          // 按 contentIndex 归并（并行工具调用块可交错）。
+          toolCallAcc.start(ev.contentIndex ?? 0, String(ev.toolCallId ?? ""), String(ev.toolName ?? ""));
         } else if (ev.type === "toolcall_delta") {
-          if (cur !== null) cur.argsJson += ev.text || "";
+          toolCallAcc.delta(ev.contentIndex ?? 0, ev.text || "");
         } else if (ev.type === "toolcall_end") {
-          if (cur !== null) {
-            toolCalls.push(cur);
-            cur = null;
-          }
+          toolCallAcc.end(ev.contentIndex ?? 0);
         } else if (ev.type === "usage") {
           if (ev.stopReason) stopReason = ev.stopReason;
         } else if (ev.type === "error") {
-          throw new Error(ev.error || "llm stream error");
+          throw streamErrorFromEvent(ev);
         }
       }
       setActiveStream(null);
+      const toolCalls: ToolCallAcc[] = toolCallAcc.finish().map((tc) => ({
+        id: tc.id,
+        name: tc.name,
+        argsJson: tc.argsJson,
+      }));
       return { text, toolCalls, stopReason };
     } catch (e) {
       setActiveStream(null);
       if (signal !== undefined && signal.aborted) throw e; // 取消：不归类、不重试
       const message = errorMessage(e);
-      if (classifyError(message) !== "retryable" || attempt > deps.maxRetries) throw e;
+      const meta = errorMetaOf(e);
+      if (classifyError(message, meta.httpStatus, meta.errorType) !== "retryable" || attempt > deps.maxRetries) throw e;
       usage.discardTurn(); // 失败尝试的半截用量不计入子 turn
-      await deps.sleep(retryDelayMs(attempt, DEFAULT_RETRY_POLICY));
+      await deps.sleep(retryDelayMs(attempt, DEFAULT_RETRY_POLICY, meta.retryAfterMs));
       if (signal !== undefined && signal.aborted) throw e; // 退避期间取消：不重发
       // 同一 body 重发；text/toolCalls/stopReason 为新尝试的局部状态
     }

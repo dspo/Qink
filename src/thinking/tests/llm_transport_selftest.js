@@ -104,15 +104,79 @@ async function burstTest() {
   r.burstOk = count === 300 && err === "";
 }
 
+async function collectErrors(path) {
+  const out = [];
+  try {
+    for await (const ev of chat({ url: base + path, headerList: headers, body: "{}" })) {
+      if (ev.type === "error") out.push(ev);
+    }
+  } catch (e) {
+    out.push({ type: "throw", error: String((e && e.message) || e) });
+  }
+  return out;
+}
+
+async function terminalTest() {
+  const truncated = await collectErrors("/truncated");
+  r.truncatedOk =
+    truncated.length === 1 &&
+    truncated[0].errorType === "stream" &&
+    /terminal/i.test(truncated[0].error || "");
+  const json200 = await collectErrors("/json200");
+  r.json200Ok = json200.length === 1 && json200[0].errorType === "stream";
+}
+
+async function structuredErrorTest() {
+  const httpEvs = await collectErrors("/http429");
+  const e = httpEvs[0];
+  r.http429Ok =
+    !!e &&
+    e.errorType === "http" &&
+    e.httpStatus === 429 &&
+    e.retryAfterMs === 7000 &&
+    e.requestId === "req_abc";
+  r.http429Got = e
+    ? {
+        errorType: e.errorType,
+        httpStatus: e.httpStatus,
+        retryAfterMs: e.retryAfterMs,
+        requestId: e.requestId,
+      }
+    : null;
+  const provider = await collectErrors("/provider_error");
+  r.providerErrorOk =
+    provider.length === 1 &&
+    provider[0].errorType === "provider" &&
+    provider[0].error === "Overloaded";
+  const protocol = await collectErrors("/bad_sse");
+  r.protocolErrorOk = protocol.length === 1 && protocol[0].errorType === "protocol";
+}
+
+async function rawGatingTest() {
+  let rawOff = true;
+  for await (const ev of chat({ url: base + "/simple", headerList: headers, body: "{}" })) {
+    if (ev.raw !== undefined) rawOff = false;
+  }
+  let rawOn = false;
+  for await (const ev of chat({ url: base + "/simple", headerList: headers, body: "{}", includeRaw: true })) {
+    if (typeof ev.raw === "string" && ev.raw.length > 0) rawOn = true;
+  }
+  r.rawGatingOk = rawOff && rawOn;
+}
+
 async function main() {
   await cancelTest();
   await timeoutTest();
   validationTest();
   await doubleNextTest();
   await burstTest();
+  await terminalTest();
+  await structuredErrorTest();
+  await rawGatingTest();
   const ok =
     r.configOk && r.cancelOk && r.timeoutOk && r.headerRejectOk && r.urlRejectOk &&
-    r.doubleNextOk && r.burstOk;
+    r.doubleNextOk && r.burstOk && r.truncatedOk && r.json200Ok && r.http429Ok &&
+    r.providerErrorOk && r.protocolErrorOk && r.rawGatingOk;
   print(JSON.stringify({ kind: "llmtransporttest", ...r, ok }));
   exit(ok ? 0 : 1);
 }

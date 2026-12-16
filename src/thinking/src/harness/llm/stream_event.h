@@ -27,7 +27,14 @@ struct StreamEvent {
     std::string toolName;        // ToolCallStart
     std::string stopReason;      // Usage / Done
     std::string error;           // Error
-    std::string raw;             // 原始帧 JSON 透传（逃生舱，§15.7）
+    // 结构化错误面（Error 事件）：JS 韧性层据此分类/退避，无需正则反解文案。
+    // errorType：http | network | stream | protocol | provider；httpStatus：HTTP 状态码（0=无）；
+    // retryAfterMs：服务端 Retry-After（秒或 HTTP-date 换算，0=无）；requestId：服务端请求 id（无=""）。
+    std::string errorType;
+    int httpStatus = 0;
+    int64_t retryAfterMs = 0;
+    std::string requestId;
+    std::string raw;             // 原始帧 JSON 透传（仅 includeRaw/debug 逃生舱，§15.7）
     int64_t inputTokens = 0;     // MessageStart
     int64_t outputTokens = 0;    // Usage
     int64_t cacheReadTokens = 0;     // prompt cache 命中（read）tokens
