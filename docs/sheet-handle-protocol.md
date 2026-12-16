@@ -109,12 +109,14 @@ onSomeStateChanged: handle.title = …
 
 | 字段 | 语义 | 写侧口径 |
 |---|---|---|
-| `busy` | 终端程序在跑可见进度 | OSC 9;4 state SET/INDETERMINATE/PAUSE → true，REMOVE → false；session 退出清 false。进容器行 `runningCount` 聚合（spinner） |
+| `busy` | 终端程序在跑可见进度 | OSC 9;4 state SET/INDETERMINATE/PAUSE → true，REMOVE → false；前台命令结束（shell 提示符返回）→ false（终端侧复位，issues-1210 issue_1）；session 退出清 false。进容器行 `runningCount` 聚合（spinner） |
 | `bellAt` | 页签注意力脉冲 | 每次终端 BEL 刷新为当前 epoch ms；页签读侧据变化重放一次短促 wash（不可见页签不补放——瞬态提醒，不积压）。不进容器行聚合 |
 | `progressPercent` | 确定态进度百分比 | OSC 9;4 state SET 且 percent ≥ 0 → 该值（0–100），其余 −1；页签底缘 2px 进度条按百分比铺宽 |
 | `progressError` | 进度错误态 | OSC 9;4 state ERROR → true，其余 false；页签底缘整条 destructive。不写 `failed`（那是 sheet 级失败语义，进度错误是程序自报的瞬态任务状态） |
 
 页签条（TabGroup）本轮不同步 session spinner，保持现状（§8 读侧组合优先级仍是后续接入项）；终端的 bell 脉冲与进度条是 PR6 落地的页签级读侧，绑定 `handle` 属性直读、不按 kind 特判。
+
+**前台命令结束清运行/进度态（issues-1210 issue_1）**：`TerminalSession` 在 `Pty::foregroundChanged` 的「运行→空闲」跳变（shell 提示符返回）时把进度态复位为 REMOVE（`progressState=0`、`progressPercent=-1`）并 `emit progressChanged`，`TerminalSheet.onProgressChanged` 随之把 `busy/progressError/progressPercent` 三字段清零——不依赖程序发 REMOVE（被 ⌃C 打断、崩溃、工具不发「完成」都清）；中途改名（vim→less，有→有）不清；会话退出/启动失败的清理保留（`onExited`/`onFailed`）。Windows 无前台检测（`foregroundChanged` 恒不发）保持现状。
 
 **宿主 → 页面的通知面（`pageAttached` / `noticeRequested`，web-app 类 sheet）**：handle 不只是 body → 读侧的上报口，还是宿主 → 页面的投递口。Pi 原生对接 qink-plugin-shell 后跨 sheet 提醒与 ask 跳转要宿主通用化（`ShellStore` 不认 Pi），而页面隐藏即卸载、toast 只能住在活页面里，所以需要知道「这座 sheet 后面有没有活页面」：
 

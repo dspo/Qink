@@ -183,6 +183,16 @@ TerminalSession::TerminalSession(QObject *parent)
             // foregroundChanged 只在名字变化时发，所以此谓词就是跳变检测
             if (wasRunning == command.isEmpty())
                 m_oscTitle.clear();
+            // 前台命令结束（运行→空闲：shell 提示符返回）：终端自己清除运行状态与
+            // 进度态（issues-1210 issue_1）——不依赖程序发 REMOVE（被 ⌃C 打断 /
+            // 崩溃 / 工具不发「完成」都可能没有）。与 handleProgressReport 同值去重
+            // 口径；改名（vim→less，运行→运行）不清。
+            if (wasRunning && command.isEmpty()
+                    && (m_progressState != 0 || m_progressPercent != -1)) {
+                m_progressState = 0;
+                m_progressPercent = -1;
+                emit progressChanged();
+            }
             publishTitleIfChanged();
         });
     connect(m_pty, &Pty::exited, this, [this](int code) {

@@ -199,7 +199,7 @@ ResumeThread(pi.hThread)
 | 剪贴板写 | OSC 52 / OSC 1337 Copy / kitty 5522 → `OPT_CLIPBOARD_WRITE` | ✅ 已接线 | 对齐 Ghostty clipboard-write=allow 默认（不做询问 UI）：首个 text/\* 表示 → QClipboard::setText；目的地按 X11 语义映射——STANDARD→Clipboard，SELECTION/PRIMARY→primary selection（QClipboard::Selection），平台无选区概念（macOS/Windows）落 UNSUPPORTED；contents_len=0 清空目的地；kitty 5522 事务上限（默认 64MiB）由 vt 层把守 |
 | 剪贴板读 | OSC 52 `?` / kitty 5522 → `OPT_CLIPBOARD_READ` | ⚠️ fail-closed | **已记录 parity 缺口**：Ghostty 默认 ask（询问 UI 未做前）——非 granted 读一律 DENIED（OSC 52 答空剪贴板 / OSC 5522 答 EPERM）；唯一例外 granted=true（kitty 粘贴流「用户刚粘贴完」的后续读与会话口令授权——拒绝会打破用户明示动作的粘贴，照契约供 text/plain）。注意：装此回调即启用 kitty paste 事件（mode 5522），paste 到开了该模式的 TUI 改送事件、程序经 granted 读回 |
 | 桌面通知 | OSC 9 / OSC 777 → `OPT_DESKTOP_NOTIFICATION` | ✅ 已接线 | TerminalSession.notificationReceived（标题/正文剥 C0/C1 控制符与 Cf 双向格式字符、截断 120/400）→ TerminalSheet.onNotificationReceived → HostNotifier.notifyTerminal(sheetId, title, body) → SystemNotifier（macOS UNUserNotificationCenter，系统通知中心；issues-1208 issue_6；同 sheet 1s 限流）——非 macOS 降级保留 tray showMessage（Qt.labs.platform） |
-| 进度报告 | OSC 9;4 → `OPT_PROGRESS_REPORT` | ✅ 已接线 | ConEmu 语义直通（0 REMOVE / 1 SET / 2 ERROR / 3 INDETERMINATE / 4 PAUSE，percent 库钳 -1…100，同值重发不刷信号）→ SheetHandle 状态通道：SET/INDETERMINATE/PAUSE → busy（侧栏容器行 spinner 聚合外显）、SET 带百分比 → progressPercent（页签底缘 2px 进度条）、ERROR → progressError（页签 destructive 条）；session 退出清残留 |
+| 进度报告 | OSC 9;4 → `OPT_PROGRESS_REPORT` | ✅ 已接线 | ConEmu 语义直通（0 REMOVE / 1 SET / 2 ERROR / 3 INDETERMINATE / 4 PAUSE，percent 库钳 -1…100，同值重发不刷信号）→ SheetHandle 状态通道：SET/INDETERMINATE/PAUSE → busy（侧栏容器行 spinner 聚合外显）、SET 带百分比 → progressPercent（页签底缘 2px 进度条）、ERROR → progressError（页签 destructive 条）；session 退出清残留；前台命令结束（shell 提示符返回，`foregroundChanged` 有→空）由终端复位进度态（置 REMOVE 态）并 emit progressChanged——不依赖程序发 REMOVE（被 ⌃C 打断 / 崩溃 / 不发完成都清），中途改名（vim→less，有→有）不清（issues-1210 issue_1） |
 | kitty graphics | CSI/OSC 图形协议 | ❌ 缺口 | vt 层可解析，v1 渲染器不画（§6.3），v2 再接（§8 遗留项） |
 | shell integration | OSC 1337 / DSC 133 语义提示 | ❌ 缺口 | 独立后续：未装 `OPT_SEMANTIC_PROMPT`，命令级四步事件（prompt/output/exit）不上报；标题（OSC 0/2）与进度（OSC 9;4）已按协议面独立接线，不依赖它 |
 
@@ -227,7 +227,7 @@ ResumeThread(pi.hThread)
 | 剪贴板写（OSC 52/1337/5522） | `OPT_CLIPBOARD_WRITE`（同步回调，回调内 reply）→ QClipboard（§4.7 parity） |
 | 剪贴板读（OSC 52 `?`/5522） | `OPT_CLIPBOARD_READ`（同步回调）→ granted 供读 / 否则 DENIED（§4.7 parity） |
 | 桌面通知（OSC 9/777） | `OPT_DESKTOP_NOTIFICATION` → notificationReceived → HostNotifier → SystemNotifier（macOS 系统通知中心；非 macOS tray showMessage） |
-| 进度（OSC 9;4） | `OPT_PROGRESS_REPORT` → progressChanged → SheetHandle busy/progressPercent/progressError |
+| 进度（OSC 9;4） | `OPT_PROGRESS_REPORT` → progressChanged → SheetHandle busy/progressPercent/progressError；前台命令结束（`foregroundChanged` 回空）→ 终端复位进度态（issues-1210 issue_1） |
 
 ### 5.2 线程归属：默认 GUI 线程仿真
 

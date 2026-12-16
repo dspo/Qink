@@ -445,7 +445,8 @@ private:
     QString m_cwdTitle;
     QString m_effectiveTitle;
 
-    // OSC 9;4 进度态（handleProgressReport 维护；progressChanged 同源）
+    // OSC 9;4 进度态（handleProgressReport 维护；前台命令结束——foregroundChanged
+    // 运行→空闲——时复位为 REMOVE 并 emit progressChanged；progressChanged 同源）
     int m_progressState = 0;    // REMOVE（无可见进度）
     int m_progressPercent = -1; // 未给百分比
 };

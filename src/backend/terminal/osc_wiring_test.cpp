@@ -12,6 +12,9 @@
 //      （WRITE_PTY → master → tty ECHO，session_test 相位 4 同款活证）
 //   4. 桌面通知：OSC 9（仅正文）/ OSC 777（标题+正文）/ 控制符剥离卫生
 //   5. OSC 9;4 进度：set(42) → remove → error → indeterminate 态机
+//   6. 前台命令结束清进度态（issues-1210 issue_1）：命令发过「进行中」后被 ⌃C
+//      打断（未发 REMOVE）→ shell 提示符返回（前台命令有→没有）→ 终端自己复位
+//      进度态（progressState=0/percent=-1，progressChanged 同源）
 // 验证命令：cmake --build build && ./build/osc_wiring_test
 #include "TerminalSession.h"
 
@@ -59,6 +62,7 @@ public:
             [this] { phaseClipboardRead(); },
             [this] { phaseNotifications(); },
             [this] { phaseProgress(); },
+            [this] { phaseProgressResetOnForegroundEnd(); },
         };
 
         std::fprintf(stdout, "osc_wiring_test: 应用层能力接线 headless 回归开始"
@@ -314,6 +318,69 @@ private:
                     "\\033]9;4;2\\007\\033]9;4;3\\007'")});
     }
 
+    // 6. 前台命令结束清进度态（issues-1210 issue_1）：程序发过「进行中」后
+    //    被 ⌃C 打断、没发 REMOVE——shell 提示符返回（前台命令有→没有）时，
+    //    终端自己把运行状态与进度态清掉（不依赖程序自报完成）
+    void phaseProgressResetOnForegroundEnd()
+    {
+        beginPhase("6. 前台命令结束清进度态", 20000);
+        m_step = 0;
+        m_fgRunning = false;
+        auto *s = newSession();
+        Pty *p = spyPty(s);
+        // 前置条件事件驱动：进度 (1;50) 到达 且 前台命令检出非空（sleep 已是
+        // 前台进程组）才发 ⌃C——不靠固定延时等 300ms 轮询（title_test 同款）
+        const auto maybeSendCtrlC = [this, p] {
+            if (m_phaseDone || m_step != 1 || !m_fgRunning)
+                return;
+            if (m_progress.isEmpty() || m_progress.last() != qMakePair(1, 50))
+                return;
+            m_step = 2;
+            p->write(QByteArrayLiteral("\x03"));
+        };
+        connect(p, &Pty::foregroundChanged, this, [this, maybeSendCtrlC](const QString &command) {
+            m_fgRunning = !command.isEmpty();
+            maybeSendCtrlC();
+        });
+        connect(s, &TerminalSession::progressChanged, this, [this, s, maybeSendCtrlC] {
+            m_progress.append({s->progressState(), s->progressPercent()});
+            if (m_phaseDone)
+                return;
+            if (m_step == 2 && m_progress.last() == qMakePair(0, -1)) {
+                if (s->progressState() == 0 && s->progressPercent() == -1)
+                    pass(QStringLiteral("命令被 ⌃C 打断、提示符返回 → progress=(0,-1) "
+                                       "清运行态（无需程序发 REMOVE）"));
+                else
+                    fail(QStringLiteral("progress=(0,-1) 但 getter 末值=(%1,%2)")
+                             .arg(s->progressState()).arg(s->progressPercent()));
+                s->deleteLater();
+                return;
+            }
+            maybeSendCtrlC();
+        });
+        connect(s, &TerminalSession::started, this, [this, p, s] {
+            // 交互 shell 起好后写入：发 set(1;50) 进度再 sleep 30 挂住前台命令
+            QTimer::singleShot(600, s, [this, p] {
+                if (m_phaseDone)
+                    return;
+                m_step = 1;
+                p->write(QByteArrayLiteral(
+                    "printf '\\033]9;4;1;50\\007'; sleep 30\n"));
+            });
+        });
+        connect(s, &TerminalSession::exited, this, [this, s](int code) {
+            if (m_phaseDone) {
+                s->deleteLater();
+                return;
+            }
+            fail(QStringLiteral("提前退出 code=%1 progress=%2")
+                     .arg(code).arg(m_progress.size()));
+            s->deleteLater();
+        });
+        s->start(QStringLiteral("/bin/sh"), m_cwd, m_env, 80, 24,
+            {QStringLiteral("-i")});
+    }
+
     // ---- 状态 ----
     std::vector<std::function<void()>> m_phases;
     size_t m_index = 0;
@@ -324,6 +391,8 @@ private:
     QString m_cwd;
 
     // 相位捕获（beginPhase 清零）
+    int m_step = 0;
+    bool m_fgRunning = false; // 相位 6：前台命令是否在跑（Pty::foregroundChanged）
     QByteArray m_acc;
     int m_bells = 0;
     QVector<QPair<QString, QString>> m_notifications;
@@ -349,6 +418,10 @@ int main(int argc, char *argv[])
     const QStringList keys = systemEnv.keys();
     for (const QString &k : keys)
         env.insert(k, systemEnv.value(k));
+    // 交互 shell 只读 ENV / BASH_ENV 决定 rc 文件：显式剥离保证夹具确定性
+    //（title_test 同款；sh -c 相位下无影响）
+    env.remove(QStringLiteral("ENV"));
+    env.remove(QStringLiteral("BASH_ENV"));
 
     // cwd 用规范路径（macOS /var → /private/var 符号链接）
     const QString cwd = QFileInfo(QDir::tempPath()).canonicalFilePath();
