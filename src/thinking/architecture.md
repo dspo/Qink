@@ -992,8 +992,8 @@ Tier A 的能力调用是进程内 native binding，Tier B 是 RPC，业务代�
 
 | 层 | 职责 | 语言 |
 |---|---|---|
-| `engine:llm` C++ SDK | 三大标准 wire（openai-completions / openai-responses / anthropic-messages）的 SSE 帧状态机 → 统一 `StreamEvent{MessageStart\|TextDelta\|ThinkingStart/Delta/End\|ToolCallStart/Delta/End\|Usage\|Done\|Error}`；请求体由 JS 方言层构造（见下 ADR）；后台线程 + libcurl multi（`curl_multi_wakeup` 毫秒级 cancel、连接 30s / 空闲 300s 超时、`CURLOPT_NOSIGNAL`、重定向保留 POST）；消费驱动双有界队列（raw 块/字节 + events 帧粒度）条件变量背压；429/503 退避在 JS 韧性层 | C++（C++20） |
-| 共享传输核 | 通用 SSE 分帧（`\n\n`、`event:` 行、`data: [DONE]`）、双有界队列 + WriteCb 条件变量背压、curl multi 传输 | C++ |
+| `engine:llm` C++ SDK | 三大标准 wire（openai-completions / openai-responses / anthropic-messages）的 SSE 帧状态机 → 统一 `StreamEvent{MessageStart\|TextDelta\|ThinkingStart/Delta/End\|ToolCallStart/Delta/End\|Usage\|Done\|Error}`；请求体由 JS 方言层构造（见下 ADR）；**进程级单 curl multi 线程**（`llm::CurlLoop`，连接缓存跨请求复用；取消经 Abort 命令毫秒级；连接 30s / 空闲 300s 超时、`CURLOPT_NOSIGNAL`、**不跟随重定向** + 协议限 http/https）；**暂停/恢复式背压**（raw 满 → `CURL_WRITEFUNC_PAUSE`，低水位 → `curl_easy_pause(CONT)`；events 帧粒度有界）；停机门禁（`Worker::PostGate`）保证 curl 线程晚于 Worker 停机/析构完成时不触碰 loop；429/503 退避在 JS 韧性层 | C++（C++20） |
+| 共享传输核 | 通用 SSE 分帧（`\n\n`、`event:` 行、`data: [DONE]`）、有界队列 + 暂停/恢复背压、`CurlLoop` 单 multi 线程传输 | C++ |
 | JS Provider 方言层 | 各厂商/网关拦截器：extraHeaders / extraBody 深度合并、raw 帧透传消费、模型路由/降级；热更新下发 | TS/JS |
 | 新协议逃生舱 | 非标准长尾协议：业务用 `engine:net.sse()` 原语 + JS 适配器自实现，经注册表挂载 | JS |
 
@@ -1050,6 +1050,18 @@ Responses 用语义化 `event:` 行（response.output_text.delta 等）；Anthro
   （工具循环下一请求必需），关闭时剥离（避免 API 拒绝）；无 signature 的展示块不注入 wire。
   OpenAI 系方言忽略 thinking 块。
 统一 StreamEvent 与 pi 的 AssistantMessageEvent 同构（附录 C），业务层照 pi 契约设计。
+
+**ADR：传输核单线程化（MR feat/llm_curl_loop）**。旧实现每请求一个 `std::thread` + 独立 `CURLM`，结束即 cleanup → 每请求新建 TCP+TLS 无连接复用；WriteCb 在满队列上阻塞条件变量；finalizer 里 `thread.join()` 阻塞事件循环；`FOLLOWLOCATION + CURL_REDIR_POST_ALL` 会把 `x-api-key` 等自定义头带到跨主机重定向目标（libcurl 跨主机只自动清 `Authorization`）。新架构不变量：
+
+- **I1 单一 curl 线程**：进程内唯一 `llm::CurlLoop`（函数局部 static，首次 `llm.chat` 懒起，常驻）拥有一个 `CURLM*` 与一个 `std::jthread`；所有 `curl_multi_*`/`curl_easy_*` 只在该线程执行，其他线程只能投命令（`Submit`/`Abort`/`Resume`，互斥队列）+ `curl_multi_wakeup`。连接缓存随 multi 常驻 → 跨请求复用。`Abort`/`Resume` 以单调递增的传输 id 为 key（不用 `CURL*`：easy cleanup 后地址可复用，迟到的 Abort 会误杀新传输）。
+- **I2 背压不阻塞**：WriteCb 发现 raw 满（≥64 块或 ≥1MiB）→ 置 `paused` 并返回 `CURL_WRITEFUNC_PAUSE`（不消费本块，curl 把 socket 移出 poll）；loop 侧 `PullAndDeliver` 拉到低水位（<32 块且 <512KiB）→ 清 `paused`、投 `Resume` → curl 线程 `curl_easy_pause(CONT)`。events 仍按帧粒度有界（256）。投递边沿触发（`deliver_posted` 在 `mu` 下与生产者 push 线性化：不丢唤醒、不重复投递）。若沿用阻塞式 WriteCb，一个慢消费者会卡死**所有**并发流——这是单线程化的前提性代价，必须用 pause/resume 换掉。
+- **I3 取消确定性**：`cancel()` / finalizer → `RequestAbort()`：`cancelled=true` + 清 raw + 投 `Abort{id}` + wakeup；curl 线程若发现 easy 仍在表 → 直接走完成路径（remove / cleanup / `OnDone(ABORTED_BY_CALLBACK)`）→ 毫秒级（实测 0–1ms，旧实现依赖 1s poll 兜底）；`ProgressCb` 返回 1 仅兜底。
+- **I4 停机安全**：传输结果（error / http_status / finished）**只在 loop 线程落地**（curl 线程经 `ApplyFinish` 任务回传）；`Worker::post` 重构为 `PostGate`（任务队列 + 停机标志 + 唤醒句柄同置一块，`shared_ptr` 持有）：`ShutdownLoop`/`StopInline` 第一件事在门禁锁下置 `stopping` 并摘 `wake`，此后投递一律丢弃（不 push、不 `uv_async_send` 已 close 的句柄），停机前已入队任务仍被 `ProcessQueue` 重扫消化；curl 线程持门禁块投递，Worker 析构后仍安全。每次 `Init` 新建门禁块——旧 runtime 的残留投递进不了新 runtime。finalizer **不再 join**。
+- **I5 生命周期**：`shared_ptr<LlmStream>` 引用方 = JS opaque + 在飞 `CurlLoop::Transfer` + 已投递任务 lambda；析构只销毁 mutex/deque/string/atomic 成员（可能在 curl 线程或 Worker 析构线程运行），不触碰 Worker/JS。`CurlLoop` 析构（进程退出）只清理残留 easy、不再回调 `OnDone`（宿主可能已析构）。
+- **I6 传输安全**：`CURLOPT_FOLLOWLOCATION 0`；`CURLOPT_PROTOCOLS_STR`/`CURLOPT_REDIR_PROTOCOLS_STR` = `http,https`。base URL 必须是最终端点。
+- **I7 3xx 归 HTTP 错误**：完成路径 `http_code >= 300 → errorType:"http"`，错误文案 `HTTP <code>: <body 前 512>`，3xx 追加 `(redirect not followed; configure the final endpoint URL; Location: …)`——不跟随重定向后响应体是 HTML，绝不能流进 SSE 解析变成「截断、可重试」。
+
+libcurl 构建（vcpkg 8.23.0，`buildtrees/curl/arm64-osx-rel/CMakeCache.txt`）：`ENABLE_THREADED_RESOLVER=ON`、`ENABLE_ARES=OFF`、OpenSSL 后端、HTTP/2 关闭。threaded resolver 保证 DNS 查询不阻塞 curl 线程（单线程化后这一点成为硬前提；若换同步 resolver 构建，一次 DNS 会卡住全部在飞流）。`engine:net.sse()` 仍是旧的每流线程模式（不在本 ADR 范围，后续可迁到 `CurlLoop`）。
 
 ### 15.8 性能与工期影响
 

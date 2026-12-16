@@ -134,17 +134,14 @@ Worker::Worker() { Init(); }
 bool Worker::Init() {
     {
         std::scoped_lock lk(thread_mu_);
-        stopping_.store(false, std::memory_order_relaxed);
+        // 新门禁块：旧 runtime 的残留投递（如在飞 llm 流的 curl 线程回包）永远丢弃，
+        // 进不了重建后 runtime 的队列。
+        gate_ = std::make_shared<PostGate>();
         thread_started_ = false;
         thread_running_ = false;
         thread_id_ = std::thread::id{};
     }
-    {
-        // 回收前投递但未执行的任务（如已取消流的回包）随旧 runtime 一并丢弃。
-        std::scoped_lock lk(mu_);
-        queue_.clear();
-        teardown_.clear();
-    }
+    teardown_.clear();  // 回收前投递但未执行的销毁任务随旧 runtime 一并丢弃（仅 loop 线程访问）
     sessions_.clear();
     depth_ = 0;
     active_streams_ = 0;
@@ -170,6 +167,10 @@ bool Worker::Init() {
     uv_async_init(&loop_, &wake_, OnWake);
     wake_.data = this;
     uv_unref(reinterpret_cast<uv_handle_t*>(&wake_));  // 不独自撑住 loop
+    {
+        std::scoped_lock lk(gate_->mu);
+        gate_->wake = &wake_;  // 门禁块就位：此后 post 可唤醒
+    }
     uv_async_init(&loop_, &llm_keepalive_, [](uv_async_t*) {});
     uv_unref(reinterpret_cast<uv_handle_t*>(&llm_keepalive_));  // 有活跃流时再 ref
     return true;
@@ -246,7 +247,7 @@ void Worker::ThreadMain(void* arg) {
 bool Worker::Start() {
     std::unique_lock lk(thread_mu_);
     if (thread_started_) return true;                  // 幂等
-    if (rt_ == nullptr || stopping_.load()) return false;  // 已停止：不可再启动
+    if (rt_ == nullptr || IsStopping()) return false;  // 已停止：不可再启动
     uv_thread_options_t opts{};
     opts.flags = UV_THREAD_HAS_STACK_SIZE;
     opts.stack_size = kWorkerThreadStackBytes;
@@ -392,7 +393,7 @@ void Worker::ForceCancelNow() {
 // 仅 loop 线程（depth_==0 的安全点）：强制取消本 Worker 上全部在途会话。
 // 取消复用 destroy_session_now 路径：取消 uv timer / 释放内建 pending（sleep 等）后释放 ctx。
 // 边界：llm/net/process/codemode 的原生异步作业由各模块持有自己的取消语义（如 llm 的
-// cancel()/finalizer join），本里程碑不引入跨模块取消协议；带此类作业的会话应先在 JS 侧
+// cancel()/finalizer 投 Abort 命令、不 join），本里程碑不引入跨模块取消协议；带此类作业的会话应先在 JS 侧
 // cancel 再进入回收，否则超时回收只能按既有 Stop 兜底语义释放 runtime。
 void Worker::ForceCancelSessions() {
     std::vector<Session*> pending_sessions = std::move(sessions_);
@@ -415,9 +416,16 @@ void Worker::ForceCancelSessions() {
 }
 
 void Worker::ShutdownLoop() {
+    // 停机门禁第一件事（须在 uv_close(wake_) 之前）：之后的 post（含 curl 线程的流回包）一律
+    // 丢弃，不再 uv_async_send 即将/已经 close 的句柄；停机前已入队的任务仍由 ProcessQueue
+    // 的 for(;;) 重扫处理完。
+    {
+        std::scoped_lock lk(gate_->mu);
+        gate_->stopping = true;
+        gate_->wake = nullptr;
+    }
     // loop 线程：先强制回收未完成会话（正常契约下为空；Engine 析构前所有 RunSession 已返回）。
     // 会话销毁可能触发 on_complete → 唤醒等待 future 的调用方，之后不得再碰该 Session。
-    stopping_.store(true);
     std::vector<Session*> leftovers = std::move(sessions_);
     sessions_.clear();
     for (Session* s : leftovers) {
@@ -433,8 +441,12 @@ void Worker::ShutdownLoop() {
 }
 
 void Worker::StopInline() {
-    if (stopping_.load()) return;
-    stopping_.store(true);
+    {
+        std::scoped_lock lk(gate_->mu);
+        if (gate_->stopping) return;
+        gate_->stopping = true;  // 须在 uv_close(wake_) 之前：之后 post 一律丢弃
+        gate_->wake = nullptr;
+    }
     // 兜底：正常路径会话均已销毁，此处只处理异常残留，避免 runtime 泄漏。
     std::vector<Session*> leftovers = std::move(sessions_);
     sessions_.clear();
@@ -450,6 +462,13 @@ void Worker::StopInline() {
 
 void Worker::FreeRuntime() {
     if (!rt_) return;
+    // 停机后残留在门禁队列里、不会再被执行的任务（内联停机路径：StopInline 先 close wake 再冲刷，
+    // 停机前入队的 llm 回包可能未被 ProcessQueue 消化）：丢弃并断环——lambda 持 shared_ptr<LlmStream>，
+    // LlmStream::gate 又指回同一 PostGate。丢弃后对应流的收尾由 finalizer（JS_FreeRuntime 内）配平。
+    {
+        std::scoped_lock lk(gate_->mu);
+        gate_->queue.clear();
+    }
     // 插件子进程属于 runtime 生命周期：回收/停止前先卸载全部宿主（shutdown + reap），
     // 不把不可信子进程留给下一次 Init（无僵尸/无残留）。管理器对象本身随 Worker 存活。
     if (plugin_manager_) plugin_manager_->StopAll();
@@ -484,11 +503,32 @@ JSContext* Worker::create_context(Session* s) {
 }
 
 void Worker::post(std::function<void()> fn) {
+    std::shared_ptr<PostGate> gate;
     {
-        std::lock_guard<std::mutex> lk(mu_);
-        queue_.push_back(std::move(fn));
+        std::scoped_lock lk(thread_mu_);
+        gate = gate_;
     }
-    uv_async_send(&wake_);
+    PostTo(gate, std::move(fn));
+}
+
+void Worker::PostTo(const std::shared_ptr<PostGate>& gate, std::function<void()> fn) {
+    if (!gate) return;
+    std::scoped_lock lk(gate->mu);
+    // 停机门禁：丢弃（不 push、不 uv_async_send）。持门禁块的后台线程在 Worker 停机、甚至
+    // 析构后走到这里都安全——只碰门禁块自身。
+    if (gate->stopping || gate->wake == nullptr) return;
+    gate->queue.push_back(std::move(fn));
+    uv_async_send(gate->wake);
+}
+
+std::shared_ptr<Worker::PostGate> Worker::post_gate() const {
+    std::scoped_lock lk(thread_mu_);
+    return gate_;
+}
+
+bool Worker::IsStopping() const {
+    std::scoped_lock lk(gate_->mu);
+    return gate_->stopping;
 }
 
 void Worker::OnWake(uv_async_t* h) {
@@ -499,8 +539,8 @@ void Worker::ProcessQueue() {
     for (;;) {
         std::deque<std::function<void()>> local;
         {
-            std::lock_guard<std::mutex> lk(mu_);
-            local.swap(queue_);
+            std::scoped_lock lk(gate_->mu);
+            local.swap(gate_->queue);
         }
         for (auto& fn : local) fn();
         if (depth_ == 0) {
@@ -509,9 +549,10 @@ void Worker::ProcessQueue() {
         }
         bool more;
         {
-            std::lock_guard<std::mutex> lk(mu_);
-            more = !queue_.empty() || (!teardown_.empty() && depth_ == 0);
+            std::scoped_lock lk(gate_->mu);
+            more = !gate_->queue.empty();
         }
+        more = more || (!teardown_.empty() && depth_ == 0);  // teardown_ 仅 loop 线程
         if (!more) break;
     }
 }
@@ -625,10 +666,7 @@ void Worker::destroy_session_now(Session* cs) {
 void Worker::drain_teardown() {
     if (depth_ != 0) return;
     std::deque<std::function<void()>> local;
-    {
-        std::lock_guard<std::mutex> lk(mu_);
-        local.swap(teardown_);
-    }
+    local.swap(teardown_);  // 仅 loop 线程访问
     for (auto& fn : local) fn();
 }
 

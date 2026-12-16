@@ -1,17 +1,38 @@
 // engine:llm 传输/生命周期自测（mock 端点经 --config baseUrl=...）：
-//   - cancel：流式中途 cancel() 快速返回、之后 next() → done、不再吐出缓冲事件；
+//   - 连接复用：连续两次 chat() 到 keep-alive 端点走同一 TCP 连接（Python 侧按客户端端口断言）；
+//   - cancel：流式中途 cancel() 毫秒级返回（Abort 命令）、之后 next() → done、不再吐出缓冲事件；
 //   - timeoutMs：请求级硬超时生效；取消/超时后进程能干净退出；
 //   - 双 next()：并发 next() 抛 TypeError（不泄漏 pending / 不挂住会话）；
 //   - header CR/LF 注入与非法 URL scheme 在发起前被拒绝；
-//   - 背压：快生产 + 慢消费（sleep）不丢事件、不挂死（raw/events 有界队列 + 消费驱动）。
+//   - 背压：快生产（> 1MiB）+ 慢消费（sleep）不丢事件、不挂死，且确实走了 PAUSE → RESume
+//     （llm.stream_backpressure_events ≥ 1）；
+//   - 禁重定向：302 归 HTTP 错误并附 Location 提示，鉴权头不跟随（Python 侧断言目标 0 请求）；
+//   - 多流并发：burst(PAUSE)/cancel/两条完整流同时在飞互不干扰，StreamBegin/End 配平（进程及时退出）。
 import { chat } from "engine:llm";
 import { exit, now, print, sleep } from "engine:runtime";
+import { metricsSnapshot } from "engine:obs";
 
 const cfg = globalThis.__config || {};
 const base = cfg.baseUrl || "";
 const headers = ["content-type: application/json", "x-api-key: x", "anthropic-version: 2023-06-01"];
 
 const r = { configOk: base !== "" };
+
+// 连续两次请求各收齐完整事件（message_stop）；是否复用连接由 Python 侧看 TCP 端口。
+async function reuseTest() {
+  async function one() {
+    let stop = false;
+    let err = "";
+    for await (const ev of chat({ url: base + "/simple", headerList: headers, body: "{}" })) {
+      if (ev.type === "error") err += ev.error || "error";
+      if (ev.type === "done") stop = true;
+    }
+    return stop && err === "";
+  }
+  const a = await one();
+  const b = await one();
+  r.reuseOk = a && b;
+}
 
 async function cancelTest() {
   const t0 = now();
@@ -86,10 +107,15 @@ async function doubleNextTest() {
 }
 
 async function burstTest() {
+  const bpBefore = metricsSnapshot().counters["llm.stream_backpressure_events"] || 0;
+  // 先起流、延迟 300ms 再消费：生产者把 events 灌满 256 帧后 loop 停拉 raw，剩余 ≥1MiB 必然把 raw
+  // 推到上限 → WriteCb PAUSE（确定性钉住暂停/恢复路径，不依赖 curl 投递与 loop 排空的相对速度）。
+  const stream = chat({ url: base + "/burst", headerList: headers, body: "{}" });
+  await sleep(300);
   let count = 0;
   let err = "";
   try {
-    for await (const ev of chat({ url: base + "/burst", headerList: headers, body: "{}" })) {
+    for await (const ev of stream) {
       if (ev.type === "error") err += ev.error || "error";
       if (ev.type === "text_delta") {
         count++;
@@ -101,7 +127,10 @@ async function burstTest() {
   }
   r.burstCount = count;
   r.burstErr = err;
-  r.burstOk = count === 300 && err === "";
+  // 暂停/恢复式背压：raw 满 → WriteCb PAUSE 记一次 backpressure 事件；拉到低水位 Resume，不丢事件。
+  r.burstBackpressureEvents =
+    (metricsSnapshot().counters["llm.stream_backpressure_events"] || 0) - bpBefore;
+  r.burstOk = count === 600 && err === "" && r.burstBackpressureEvents >= 1;
 }
 
 async function collectErrors(path) {
@@ -114,6 +143,18 @@ async function collectErrors(path) {
     out.push({ type: "throw", error: String((e && e.message) || e) });
   }
   return out;
+}
+
+async function redirectTest() {
+  const evs = await collectErrors("/redirect_other");
+  const e = evs[0];
+  r.redirectGot = e ? { errorType: e.errorType, httpStatus: e.httpStatus, error: e.error } : null;
+  r.redirectOk =
+    evs.length === 1 &&
+    e.errorType === "http" &&
+    e.httpStatus === 302 &&
+    /redirect not followed/.test(e.error || "") &&
+    /Location: http:\/\/127\.0\.0\.1:\d+\/stolen/.test(e.error || "");
 }
 
 async function terminalTest() {
@@ -164,7 +205,79 @@ async function rawGatingTest() {
   r.rawGatingOk = rawOff && rawOn;
 }
 
+// 多流同时在飞（单 curl 线程的核心命题，ADR I1/I2）：A 慢消费 burst（必 PAUSE→Resume）、B 中途
+// cancel、C/D 两个 keep-alive 完整流，Promise.all 并发交错。断言各自结果与单流时一致、互不干扰；
+// StreamBegin/End 配平由进程能及时退出证明（未配平则 keepalive ref 撑住 loop，Python 侧 wall 断言）。
+async function concurrentTest() {
+  const bpBefore = metricsSnapshot().counters["llm.stream_backpressure_events"] || 0;
+  const t0 = now();
+  const runBurst = async () => {
+    const stream = chat({ url: base + "/burst", headerList: headers, body: "{}" });
+    await sleep(300); // 让生产者先把 raw 推到上限（PAUSE），与其他流交错
+    let n = 0;
+    let err = "";
+    try {
+      for await (const ev of stream) {
+        if (ev.type === "error") err += ev.error || "error";
+        if (ev.type === "text_delta") {
+          n++;
+          if (n % 50 === 0) await sleep(2);
+        }
+      }
+    } catch (e) {
+      err = String((e && e.message) || e);
+    }
+    return { n, err };
+  };
+  const runCancel = async () => {
+    const stream = chat({ url: base + "/slow", headerList: headers, body: "{}" });
+    let got = 0;
+    let tCancel = 0;
+    for await (const ev of stream) {
+      if (ev.type === "text_delta") {
+        got++;
+        // 此刻 burst 已被 PAUSE（socket 移出 poll）：若 WriteCb 退回阻塞式，curl 线程会卡在 burst
+        // 的满队列上，cancel 被拖慢——在并发流暂停期间量 cancel→done 延迟，钉住 I2 的核心命题。
+        await sleep(150);
+        tCancel = now();
+        stream.cancel();
+      }
+    }
+    const cancelMs = Math.round(now() - tCancel);
+    const extra = await stream.next();
+    return { got, done: extra.done === true, cancelMs };
+  };
+  const runSimple = async () => {
+    let done = false;
+    let err = "";
+    for await (const ev of chat({ url: base + "/simple", headerList: headers, body: "{}" })) {
+      if (ev.type === "error") err += ev.error || "error";
+      if (ev.type === "done") done = true;
+    }
+    return { done, err };
+  };
+  const [burst, cancel, s1, s2] = await Promise.all([runBurst(), runCancel(), runSimple(), runSimple()]);
+  const elapsed = now() - t0;
+  r.concurrent = {
+    burstCount: burst.n,
+    burstErr: burst.err,
+    cancelGot: cancel.got,
+    cancelDone: cancel.done,
+    cancelMsWhileBurstPaused: cancel.cancelMs,
+    simple1Ok: s1.done && s1.err === "",
+    simple2Ok: s2.done && s2.err === "",
+    elapsedMs: Math.round(elapsed),
+  };
+  r.concurrentBackpressureEvents =
+    (metricsSnapshot().counters["llm.stream_backpressure_events"] || 0) - bpBefore;
+  r.concurrentOk =
+    burst.n === 600 && burst.err === "" && cancel.got === 1 && cancel.done && cancel.cancelMs < 500 &&
+    s1.done && s1.err === "" && s2.done && s2.err === "" &&
+    r.concurrentBackpressureEvents >= 1 && elapsed < 10000;
+}
+
 async function main() {
+  await reuseTest(); // 最先：连接复用断言要求 /simple 的前两次请求连续
   await cancelTest();
   await timeoutTest();
   validationTest();
@@ -173,10 +286,12 @@ async function main() {
   await terminalTest();
   await structuredErrorTest();
   await rawGatingTest();
+  await redirectTest();
+  await concurrentTest();
   const ok =
-    r.configOk && r.cancelOk && r.timeoutOk && r.headerRejectOk && r.urlRejectOk &&
+    r.configOk && r.reuseOk && r.cancelOk && r.timeoutOk && r.headerRejectOk && r.urlRejectOk &&
     r.doubleNextOk && r.burstOk && r.truncatedOk && r.json200Ok && r.http429Ok &&
-    r.providerErrorOk && r.protocolErrorOk && r.rawGatingOk;
+    r.providerErrorOk && r.protocolErrorOk && r.rawGatingOk && r.redirectOk && r.concurrentOk;
   print(JSON.stringify({ kind: "llmtransporttest", ...r, ok }));
   exit(ok ? 0 : 1);
 }

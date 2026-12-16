@@ -205,7 +205,27 @@ public:
     uv_loop_t* loop() { return &loop_; }
     JSRuntime* runtime() { return rt_; }
 
-    void post(std::function<void()> fn);  // 线程安全 MPSC 投递 + uv_async 唤醒（跨线程可用）
+    // 线程安全 MPSC 投递 + uv_async 唤醒（跨线程可用）。停机门禁（architecture.md §15.7 ADR I4）：
+    // ShutdownLoop / StopInline 置位 stopping 后一律丢弃（不 push、不 uv_async_send），停机前已入队
+    // 的任务仍被 ProcessQueue 重扫处理。调用方须保证 Worker 仍存活；可能比 Worker 活得久的
+    // 后台线程（curl 线程）改持 PostGate 经 PostTo 投递。
+    void post(std::function<void()> fn);
+
+    // 跨线程投递门禁块：任务队列 + 停机标志 + 唤醒句柄同置一块，由 shared_ptr 持有。后台线程
+    // （llm curl 线程）持门禁块投递时 Worker 可能已停机、甚至已析构（流 finalizer 只投 Abort
+    // 命令、不 join）：停机后一律丢弃，绝不触碰已关闭的 loop（uv_async_send 于已 close 的句柄
+    // 会 abort 进程）或已析构的 Worker。每次 Init 新建一块——旧 runtime 的残留投递永远进不了
+    // 新 runtime 的队列。
+    struct PostGate {
+        std::mutex mu;
+        std::deque<std::function<void()>> queue;  // 待执行任务（loop 线程消费）
+        uv_async_t* wake = nullptr;               // 停机时置空：非空才 uv_async_send
+        bool stopping = false;                    // 停机门禁：置位后 post 丢弃
+    };
+    // 任意线程；gate 所属 Worker 可能已析构（停机后丢弃，安全）。
+    static void PostTo(const std::shared_ptr<PostGate>& gate, std::function<void()> fn);
+    [[nodiscard]] std::shared_ptr<PostGate> post_gate() const;  // loop 线程调用
+
     void run();                           // 内联：uv_run（wake 已 unref，无活动句柄即返回）
     bool Start();                         // 独占线程模式：loop 在专属线程常驻（idle 阻塞 poll）
     void Stop();                          // 停止：线程模式投递关闭→join→释放；内联模式冲刷关闭
@@ -285,11 +305,10 @@ private:
     uv_async_t wake_{};
     uv_async_t llm_keepalive_{};
     int active_streams_ = 0;
-    std::mutex mu_;
-    std::deque<std::function<void()>> queue_;
-    std::deque<std::function<void()>> teardown_;
+    std::shared_ptr<PostGate> gate_;  // thread_mu_ 保护读写（Init 新建；post 复制后再投递）
+    std::deque<std::function<void()>> teardown_;  // 仅 loop 线程
     int depth_ = 0;
-    std::atomic<bool> stopping_{false};
+    [[nodiscard]] bool IsStopping() const;  // gate_->stopping（thread_mu_ 内读：Start 准入）
     // 本 worker 注册的会话（仅在 loop 线程访问：create_context/destroy/finish）。
     // 替代 MVP 的单会话 draining_ 指针；支持同一 worker 上并发多会话。
     std::vector<Session*> sessions_;

@@ -1,18 +1,30 @@
 // engine:llm 能力（MVP：Anthropic Messages；M5-b 起按 wire 选 OpenAI 两种方言）。
 // architecture.md §15.7 / §18 B1/B3。
-// 传输：后台 std::thread 跑 libcurl multi（阻塞 I/O 卸载），经 per-worker MPSC + uv_async
-// 唤醒回 loop；消费驱动背压（raw 块/字节双上限 + events 帧粒度有界队列），写回调在队列
-// 满时阻塞于条件变量（TCP 背压自然传导）；cancel 置原子标志 + curl_multi_wakeup 立即
-// 唤醒 poll，进度回调兜底 → 毫秒级断 TCP。超时：connect 30s、低速 300s；无总时长上限，
-// 除非请求显式带 timeoutMs。CURLOPT_NOSIGNAL 适配多进程内多线程。
+// 传输（§15.7「ADR：传输核单线程化」）：进程级单 curl multi 线程（llm::CurlLoop）承载全部请求，
+// 连接缓存随 multi 常驻 → 跨请求复用 TCP+TLS；每个 llm.chat 是 CurlLoop 的一个 Transfer，
+// setopt / 回调 / 完成均在 curl 线程，经 Worker 投递门禁块（Worker::PostTo）回 loop 线程。
+//  ① 背压不阻塞：WriteCb 发现 raw 队列满（≥64 块或 ≥1MiB）即置 paused 并返回
+//     CURL_WRITEFUNC_PAUSE（不消费本块，curl 保留并把 socket 移出 poll）；loop 侧拉到低水位
+//     （<32 块且 <512KiB）后清 paused、投 Resume 命令 → curl 线程 curl_easy_pause(CONT) 继续投递。
+//  ② 取消确定性：cancel() / finalizer → RequestAbort()：cancelled 置位 + 清 raw + 投 Abort 命令
+//     + curl_multi_wakeup；curl 线程直接走完成路径（remove / cleanup / OnDone），毫秒级；
+//     ProgressCb（cancelled 返回 1）仅兜底。
+//  ③ 停机安全：finalizer 不 join；curl 线程的回包经 Worker::PostTo 投递——停机门禁置位后一律
+//     丢弃，Worker 析构后持门禁块仍安全；LlmStream 析构不触碰 Worker/JS（可能在任意线程运行）。
+//  ④ 传输安全：不跟随重定向（CURLOPT_FOLLOWLOCATION 0）、协议限 http/https；3xx 归 HTTP 错误
+//     （附 Location 提示），杜绝 x-api-key 等自定义头被带到跨主机重定向目标。
+// 超时：connect 30s、低速 300s；无总时长上限，除非请求显式带 timeoutMs。CURLOPT_NOSIGNAL
+// 适配多进程内多线程。
 // JS 侧：llm.chat(req) → AsyncIterator<StreamEvent>，for await 消费；break/return 触发
 // cancel。wire（req.wire，缺省 anthropic-messages）：anthropic-messages |
 // openai-completions | openai-responses —— 只换 SSE → StreamEvent 适配器；传输/背压/
 // 取消/生命周期完全共用。
-// 生命周期：shared_ptr<LlmStream>，投递任务与后台线程各持引用，finalizer 取消并 join，
-// 杜绝悬垂（取消后网络线程被 wakeup 立即打断，join 不再拖事件循环）。
+// 生命周期：shared_ptr<LlmStream>，引用方 = JS opaque + CurlLoop 在飞 Transfer + 已投递任务
+// lambda。线程归属：传输结果（error / http_status / finished）只在 loop 线程落地（curl 线程
+// 经 ApplyFinish 任务回传）；raw / paused / 投递门 / 响应头快照受 mu 保护。
 #include "harness/harness.h"
 #include "harness/llm/anthropic.h"
+#include "harness/llm/curl_loop.h"
 #include "harness/llm/openai.h"
 #include "harness/llm/sse_parser.h"
 #include "harness/llm/stream_event.h"
@@ -21,7 +33,7 @@
 
 #include <algorithm>
 #include <cctype>
-#include <condition_variable>
+#include <cstdint>
 #include <ctime>
 #include <deque>
 #include <limits>
@@ -29,7 +41,7 @@
 #include <mutex>
 #include <string>
 #include <string_view>
-#include <thread>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -40,42 +52,37 @@ namespace {
 // wire → 适配器（三方言同形接口：OnFrame(SseFrame, vector<StreamEvent>&)）。
 using WireAdapter = std::variant<llm::AnthropicAdapter, llm::OpenAIChatAdapter, llm::OpenAIResponsesAdapter>;
 
+// curl 线程 → loop 线程的传输结果（FinishOnCurl 计算，ApplyFinish 落地）。
+struct TransportResult {
+    CURLcode code = CURLE_OK;
+    int http_status = 0;
+    std::string error;
+    std::string error_type;  // http | network（adapter 自带 protocol/provider）
+};
+
 struct LlmStream : std::enable_shared_from_this<LlmStream> {
-    Worker* worker = nullptr;
+    Worker* worker = nullptr;                  // 仅 loop 线程使用（StreamBegin/StreamEnd）
+    std::shared_ptr<Worker::PostGate> gate;    // 投递门禁块：跨线程投递；Worker 停机/析构后安全丢弃
     Session* session = nullptr;
     JSContext* ctx = nullptr;
     std::string url, body;
     std::vector<std::string> headers;
     long timeout_ms = 0;  // >0 → CURLOPT_TIMEOUT_MS；缺省不限总时长
     bool include_raw = false;  // req.includeRaw：raw 帧透传（debug 诊断，缺省关闭）
+    std::uint64_t transfer_id = 0;  // CurlLoop 传输 id（Resume/Abort 的 key）；仅 loop 线程读写
 
-    std::thread thread;
     std::atomic<bool> cancelled{false};
-    std::atomic<bool> finished{false};
+
+    // ---- 仅 loop 线程 ----
+    bool finished = false;  // 传输结果已落地（ApplyFinish）
     bool flushed = false;
     bool parser_flushed = false;
     bool ended = false;
     std::string error;
-    std::string error_type;  // http | network | stream；adapter 自带 protocol/provider
+    std::string error_type;
     int http_status = 0;
-    int64_t retry_after_ms = 0;  // 服务端 Retry-After（秒/HTTP-date 换算）
-    std::string request_id;      // 服务端 request-id（诊断）
-    bool saw_error_event = false;
-    std::string raw_body;  // 响应体片段（诊断非 2xx / 非 SSE 响应）
-    long http_code = 0;
-
-    // curl multi 句柄：取消方需要线程安全地 curl_multi_wakeup，清理前在 multi_mu 下摘除。
-    std::mutex multi_mu;
-    CURLM* multi = nullptr;
-
-    std::mutex mu;
-    std::condition_variable cv;
-    std::deque<std::string> raw;  // 后台 → loop（有界：块数 + 字节数）
-    size_t raw_bytes = 0;
-    static constexpr size_t kMaxRawChunks = 64;
-    static constexpr size_t kMaxRawBytes = 1024 * 1024;
-    std::deque<llm::StreamEvent> events;       // loop 内（有界，帧粒度）
-    std::deque<llm::SseFrame> pending_frames;  // loop 内（消费完当前帧前的暂存）
+    std::deque<llm::StreamEvent> events;       // 有界，帧粒度
+    std::deque<llm::SseFrame> pending_frames;  // 消费完当前帧前的暂存
     static constexpr size_t kMaxEvents = 256;
     llm::SseParser parser;
     WireAdapter adapter;  // 默认 AnthropicAdapter（variant 首分支）
@@ -85,11 +92,37 @@ struct LlmStream : std::enable_shared_from_this<LlmStream> {
     std::string span_id;
     bool span_ended = false;
     bool error_counted = false;
-    void EndSpanOnce();
+    bool saw_error_event = false;
 
-    void PullAndDeliver();
-    void Cancel();
-    void WakeCurl();
+    // ---- 受 mu 保护（curl 线程写 / loop 线程读写）----
+    std::mutex mu;
+    std::deque<std::string> raw;  // curl 线程 → loop（有界：块数 + 字节数）
+    size_t raw_bytes = 0;
+    static constexpr size_t kMaxRawChunks = 64;     // 高水位：达到即暂停生产者
+    static constexpr size_t kMaxRawBytes = 1024 * 1024;
+    static constexpr size_t kResumeRawChunks = 32;  // 低水位：双低于才 Resume
+    static constexpr size_t kResumeRawBytes = 512 * 1024;
+    bool paused = false;          // WriteCb 已返回 PAUSE，等待 loop 侧低水位 Resume
+    bool deliver_posted = false;  // 边沿触发投递门：true = 已有 PullAndDeliver 待执行/在飞
+    std::string raw_body;         // 响应体片段（诊断非 2xx / 非 SSE 响应）
+    int64_t retry_after_ms = 0;   // 服务端 Retry-After（秒/HTTP-date 换算）
+    std::string request_id;       // 服务端 request-id（诊断）
+
+    // ---- 仅 curl 线程 ----
+    std::string location;  // 3xx 的 Location 头（错误提示用）
+
+    // 析构不得触碰 Worker / JS（可能在 curl 线程或 Worker 析构线程上运行）：只有互斥量 /
+    // deque / string / atomic 成员销毁。成员声明即全部默认销毁，无需自定义。
+
+    void PullAndDeliver();                        // loop 线程
+    void ApplyFinish(TransportResult&& r);        // loop 线程
+    void Cancel();                                // loop 线程
+    void RequestAbort();                          // loop 线程（Cancel / finalizer）
+    [[nodiscard]] CURL* SetupCurl(curl_slist* hdrs);  // curl 线程（Transfer::Setup）
+    void FinishOnCurl(CURLcode code, long http_code);  // curl 线程（Transfer::OnDone）
+    void EndSpanOnce();                           // loop 线程
+    // 任意线程：经门禁块投递到 loop 线程（停机后丢弃；Worker 析构后仍安全）。
+    void Post(std::function<void()> fn) const { Worker::PostTo(gate, std::move(fn)); }
 
     [[nodiscard]] bool RawEmpty() {
         std::scoped_lock lk(mu);
@@ -102,7 +135,7 @@ struct LlmStream : std::enable_shared_from_this<LlmStream> {
     }
 
     void MaybeEnd() {
-        if (!ended && finished.load() && flushed && events.empty() && !pending_next) {
+        if (!ended && finished && flushed && events.empty() && !pending_next) {
             ended = true;
             EndSpanOnce();
             worker->StreamEnd();
@@ -119,11 +152,6 @@ void LlmStream::EndSpanOnce() {
     if (!error.empty()) attrs["llm.error"] = error.substr(0, 512);
     session->tracer.end_span(span_id, std::move(attrs),
                              (!error.empty() || was_cancelled) ? "error" : "ok");
-}
-
-void LlmStream::WakeCurl() {
-    std::scoped_lock lk(multi_mu);
-    if (multi != nullptr) curl_multi_wakeup(multi);
 }
 
 JSValue EventToJS(JSContext* ctx, const llm::StreamEvent& e) {
@@ -176,20 +204,23 @@ JSValue ResolvedPromise(JSContext* ctx, JSValue value) {
 }
 
 // ---- loop 线程：拉取 raw → 解析 → 事件 → 投递给 JS ----
-// 背压：raw 满时后台写回调阻塞；events 满（帧粒度）时 loop 停止拉取 raw，写回调最终阻塞。
-// 单帧可能产出 0..n 个事件（如工具批收尾），故 events 上界按「帧」计，超出量以单帧产出为界。
+// 背压（暂停/恢复式）：raw 满时 WriteCb 返回 PAUSE（不阻塞 curl 线程）；events 满（帧粒度）时
+// loop 停止拉取 raw，生产者最终暂停；拉到低水位后 Resume。单帧可能产出 0..n 个事件，故 events
+// 上界按「帧」计，超出量以单帧产出为界。
+// 收尾边沿触发（持 mu）：清投递门后重检——仍有 raw 可拉且无人置门，则自己再投一次；生产者
+// （WriteCb）在同一把锁下 push + 置门，二者线性化，不丢唤醒也不重复投递。
 void LlmStream::PullAndDeliver() {
     if (cancelled.load()) {
         {
             std::scoped_lock lk(mu);
             raw.clear();
             raw_bytes = 0;
+            paused = false;
         }
-        cv.notify_all();
         pending_frames.clear();
         events.clear();
         parser_flushed = true;
-        if (finished.load()) flushed = true;
+        if (finished) flushed = true;
         MaybeEnd();
         return;
     }
@@ -198,6 +229,7 @@ void LlmStream::PullAndDeliver() {
     while (events.size() < kMaxEvents) {
         if (pending_frames.empty()) {
             std::string chunk;
+            bool need_resume = false;
             {
                 std::scoped_lock lk(mu);
                 if (!raw.empty()) {
@@ -205,15 +237,20 @@ void LlmStream::PullAndDeliver() {
                     raw.pop_front();
                     raw_bytes -= chunk.size();
                 }
+                // 背压恢复：生产者已暂停且拉到低水位 → 清 paused，投 Resume（curl 线程 unpause）。
+                if (paused && raw.size() < kResumeRawChunks && raw_bytes < kResumeRawBytes) {
+                    paused = false;
+                    need_resume = true;
+                }
             }
+            if (need_resume) llm::CurlLoop::Resume(transfer_id);
             if (!chunk.empty()) {
-                cv.notify_all();  // 解除生产者背压
                 parsed.clear();
                 parser.Feed(chunk, parsed);
                 for (auto& f : parsed) pending_frames.push_back(std::move(f));
                 continue;  // 本 chunk 可能未凑出完整帧：继续拉下一 chunk
             }
-            if (finished.load() && !parser_flushed) {
+            if (finished && !parser_flushed) {
                 parsed.clear();
                 parser.Flush(parsed);
                 parser_flushed = true;
@@ -230,8 +267,12 @@ void LlmStream::PullAndDeliver() {
             if (e.type == llm::StreamEventType::Error) {
                 saw_error_event = true;
                 if (e.errorType.empty()) e.errorType = "provider";
-                if (e.requestId.empty()) e.requestId = request_id;
-                if (e.retryAfterMs == 0) e.retryAfterMs = retry_after_ms;
+                if (e.requestId.empty() || e.retryAfterMs == 0) {
+                    // 响应头快照由 curl 线程（HeaderCb）写入：持 mu 读取。
+                    std::scoped_lock lk(mu);
+                    if (e.requestId.empty()) e.requestId = request_id;
+                    if (e.retryAfterMs == 0) e.retryAfterMs = retry_after_ms;
+                }
                 if (!error_counted) {
                     error_counted = true;
                     obs::Metrics::Instance().inc("llm.errors_total");
@@ -241,8 +282,15 @@ void LlmStream::PullAndDeliver() {
         }
     }
 
-    if (!flushed && finished.load() && RawEmpty() && parser_flushed && pending_frames.empty()) {
+    if (!flushed && finished && RawEmpty() && parser_flushed && pending_frames.empty()) {
         flushed = true;
+        int64_t retry_after = 0;
+        std::string rid;
+        {
+            std::scoped_lock lk(mu);
+            retry_after = retry_after_ms;
+            rid = request_id;
+        }
         // 终态校验：干净 EOF / 非 SSE 200 / 代理截断（没有终止事件且未报错）→ 合成可重试错误，
         // 绝不当成 end_turn 静默成功。
         if (error.empty() && !saw_error_event && !cancelled.load() && !AdapterTerminalSeen()) {
@@ -259,8 +307,8 @@ void LlmStream::PullAndDeliver() {
             e.error = error;
             e.errorType = error_type.empty() ? "network" : error_type;
             e.httpStatus = http_status;
-            e.retryAfterMs = retry_after_ms;
-            e.requestId = request_id;
+            e.retryAfterMs = retry_after;
+            e.requestId = rid;
             events.push_back(std::move(e));
         }
     }
@@ -279,17 +327,39 @@ void LlmStream::PullAndDeliver() {
         }
     }
     MaybeEnd();
+
+    // 收尾边沿触发（见函数头注释）：仅在「还有 raw 可拉且 events 未满」时续投。
+    bool need_post = false;
+    {
+        std::scoped_lock lk(mu);
+        deliver_posted = false;
+        if (!ended && !raw.empty() && events.size() < kMaxEvents) {
+            deliver_posted = true;
+            need_post = true;
+        }
+    }
+    if (need_post) {
+        auto sp = shared_from_this();  // 投递任务持引用，杜绝悬垂
+        Post([sp] { sp->PullAndDeliver(); });
+    }
 }
 
-void LlmStream::Cancel() {
+// 取消的传输侧动作（I3）：任意线程安全；实际调用方为 loop 线程（Cancel / finalizer）。
+// cancelled 置位 → 清 raw → 投 Abort 命令并 wakeup：curl 线程若发现 easy 仍在表，直接走完成
+// 路径（毫秒级）；若已自然完成（竞争）则忽略。
+void LlmStream::RequestAbort() {
     cancelled.store(true);
     {
         std::scoped_lock lk(mu);
         raw.clear();
         raw_bytes = 0;
+        paused = false;
     }
-    cv.notify_all();
-    WakeCurl();
+    if (transfer_id != 0) llm::CurlLoop::Abort(transfer_id);
+}
+
+void LlmStream::Cancel() {
+    RequestAbort();
     pending_frames.clear();
     events.clear();
     if (pending_next) {
@@ -300,14 +370,24 @@ void LlmStream::Cancel() {
         JS_SetPropertyStr(ctx, err, "message", JS_NewString(ctx, "aborted"));
         RejectOnWorker(pp, err);
     }
-    if (finished.load()) {
+    if (finished) {
         parser_flushed = true;
         flushed = true;
     }
     MaybeEnd();
 }
 
-// ---- 响应头捕获（Retry-After / request-id；仅 curl 线程写，loop 在 finished 后读）----
+// loop 线程：传输结果落地（curl 线程经 FinishOnCurl 回传）。finished 置位后无条件拉取一次，
+// 把 EOF flush / 错误事件交付给 JS。
+void LlmStream::ApplyFinish(TransportResult&& r) {
+    if (finished) return;  // 传输只完成一次；防御
+    http_status = r.http_status;
+    error = std::move(r.error);
+    error_type = std::move(r.error_type);
+    finished = true;
+    PullAndDeliver();
+}
+
 bool HeaderNameEquals(std::string_view a, std::string_view b) {
     if (a.size() != b.size()) return false;
     for (size_t i = 0; i < a.size(); i++) {
@@ -346,7 +426,7 @@ void ParseRetryAfter(LlmStream& s, std::string_view value) {
     }
     s.retry_after_ms = ms;
 }
-
+// ---- 响应头捕获（Retry-After / request-id / Location；curl 线程写，持 mu）----
 size_t HeaderCb(char* buffer, size_t size, size_t nitems, void* ud) {
     auto* s = static_cast<LlmStream*>(ud);
     const size_t n = size * nitems;
@@ -358,36 +438,51 @@ size_t HeaderCb(char* buffer, size_t size, size_t nitems, void* ud) {
     std::string_view value = line.substr(colon + 1);
     while (!value.empty() && (value.front() == ' ' || value.front() == '\t')) value.remove_prefix(1);
     while (!value.empty() && (value.back() == ' ' || value.back() == '\t')) value.remove_suffix(1);
+    std::scoped_lock lk(s->mu);
     if (HeaderNameEquals(name, "retry-after")) {
         ParseRetryAfter(*s, value);
     } else if (s->request_id.empty() &&
                (HeaderNameEquals(name, "request-id") || HeaderNameEquals(name, "x-request-id") ||
                 HeaderNameEquals(name, "anthropic-request-id") || HeaderNameEquals(name, "openai-request-id"))) {
         s->request_id = std::string(value);
+    } else if (HeaderNameEquals(name, "location")) {
+        s->location = std::string(value);
     }
     return n;
 }
 
-// ---- 后台线程：libcurl multi 阻塞传输（curl_multi_wakeup 可即时取消）----
+// ---- curl 线程：响应体写回调（永不阻塞，I2）----
+// 队列满 → 置 paused（由不满变满记一次 llm.stream_backpressure_events）并返回 PAUSE，不消费
+// 本块；curl 保留该块、把 socket 移出 poll，等 loop 侧 Resume 后重投。n==0 是 unpause 后的
+// kick 空块：无数据可消费，返回 0（= n）即成功。
 size_t WriteCb(char* ptr, size_t size, size_t nmemb, void* ud) {
     auto* s = static_cast<LlmStream*>(ud);
-    size_t n = size * nmemb;
-    std::unique_lock<std::mutex> lk(s->mu);
-    const bool full = s->raw.size() >= LlmStream::kMaxRawChunks || s->raw_bytes >= LlmStream::kMaxRawBytes;
-    // 背压事件（llm.stream_backpressure_events）：生产者在满队列上阻塞即记一次。
-    if (full && !s->cancelled.load()) obs::Metrics::Instance().inc("llm.stream_backpressure_events");
-    s->cv.wait(lk, [s] {
-        return s->cancelled.load() ||
-               (s->raw.size() < LlmStream::kMaxRawChunks && s->raw_bytes < LlmStream::kMaxRawBytes);
-    });
-    if (s->cancelled.load()) return 0;  // 中止
-    s->raw.emplace_back(ptr, n);
-    s->raw_bytes += n;
-    if (s->raw_body.size() < 4096)
-        s->raw_body.append(ptr, std::min(n, static_cast<size_t>(4096) - s->raw_body.size()));
-    lk.unlock();
-    auto sp = s->shared_from_this();  // 投递任务持引用，杜绝悬垂
-    s->worker->post([sp] { sp->PullAndDeliver(); });
+    const size_t n = size * nmemb;
+    if (n == 0) return 0;
+    bool need_post = false;
+    {
+        std::scoped_lock lk(s->mu);
+        if (s->cancelled.load()) return 0;  // 兜底中止（主路径是 Abort 命令）
+        if (s->raw.size() >= LlmStream::kMaxRawChunks || s->raw_bytes >= LlmStream::kMaxRawBytes) {
+            if (!s->paused) {
+                s->paused = true;
+                obs::Metrics::Instance().inc("llm.stream_backpressure_events");
+            }
+            return CURL_WRITEFUNC_PAUSE;
+        }
+        s->raw.emplace_back(ptr, n);
+        s->raw_bytes += n;
+        if (s->raw_body.size() < 4096)
+            s->raw_body.append(ptr, std::min(n, static_cast<size_t>(4096) - s->raw_body.size()));
+        if (!s->deliver_posted) {  // 边沿触发：已有 PullAndDeliver 待执行/在飞则不重复投递
+            s->deliver_posted = true;
+            need_post = true;
+        }
+    }
+    if (need_post) {
+        auto sp = s->shared_from_this();  // 投递任务持引用，杜绝悬垂
+        s->Post([sp] { sp->PullAndDeliver(); });
+    }
     return n;
 }
 
@@ -396,35 +491,26 @@ int ProgressCb(void* ud, curl_off_t, curl_off_t, curl_off_t, curl_off_t) {
     return s->cancelled.load() ? 1 : 0;
 }
 
-void CurlRun(std::shared_ptr<LlmStream> s) {
+// ---- curl 线程：构造 easy（全部 setopt 在此；Transfer::Setup）----
+CURL* LlmStream::SetupCurl(curl_slist* hdrs) {
     CURL* easy = curl_easy_init();
-    CURLM* multi = curl_multi_init();
-    if (easy == nullptr || multi == nullptr) {
-        if (easy != nullptr) curl_easy_cleanup(easy);
-        if (multi != nullptr) curl_multi_cleanup(multi);
-        s->error = "curl init failed";
-        s->error_type = "network";
-        s->finished.store(true);
-        s->worker->post([s] { s->PullAndDeliver(); });
-        return;
-    }
-    curl_slist* hdrs = nullptr;
-    for (auto& h : s->headers) hdrs = curl_slist_append(hdrs, h.c_str());
-    curl_easy_setopt(easy, CURLOPT_URL, s->url.c_str());
+    if (easy == nullptr) return nullptr;
+    curl_easy_setopt(easy, CURLOPT_URL, url.c_str());
     curl_easy_setopt(easy, CURLOPT_POST, 1L);
-    curl_easy_setopt(easy, CURLOPT_POSTFIELDS, s->body.c_str());
-    curl_easy_setopt(easy, CURLOPT_POSTFIELDSIZE, static_cast<long>(s->body.size()));
-    curl_easy_setopt(easy, CURLOPT_HTTPHEADER, hdrs);
+    curl_easy_setopt(easy, CURLOPT_POSTFIELDS, body.c_str());
+    curl_easy_setopt(easy, CURLOPT_POSTFIELDSIZE, static_cast<long>(body.size()));
+    curl_easy_setopt(easy, CURLOPT_HTTPHEADER, hdrs);  // slist 由 LlmTransfer 持有至 easy cleanup
     curl_easy_setopt(easy, CURLOPT_WRITEFUNCTION, WriteCb);
-    curl_easy_setopt(easy, CURLOPT_WRITEDATA, s.get());
+    curl_easy_setopt(easy, CURLOPT_WRITEDATA, this);
     curl_easy_setopt(easy, CURLOPT_HEADERFUNCTION, HeaderCb);
-    curl_easy_setopt(easy, CURLOPT_HEADERDATA, s.get());
+    curl_easy_setopt(easy, CURLOPT_HEADERDATA, this);
     curl_easy_setopt(easy, CURLOPT_XFERINFOFUNCTION, ProgressCb);
-    curl_easy_setopt(easy, CURLOPT_XFERINFODATA, s.get());
+    curl_easy_setopt(easy, CURLOPT_XFERINFODATA, this);
     curl_easy_setopt(easy, CURLOPT_NOPROGRESS, 0L);
-    curl_easy_setopt(easy, CURLOPT_FOLLOWLOCATION, 1L);
-    // 重定向保留 POST（默认 301/302/303 会把 POST 降为 GET，SSE 端点不可接受）。
-    curl_easy_setopt(easy, CURLOPT_POSTREDIR, CURL_REDIR_POST_ALL);
+    // 传输安全（I6）：不跟随重定向——x-api-key 等自定义头不得被带到跨主机目标；3xx 归 HTTP 错误。
+    curl_easy_setopt(easy, CURLOPT_FOLLOWLOCATION, 0L);
+    curl_easy_setopt(easy, CURLOPT_PROTOCOLS_STR, "http,https");
+    curl_easy_setopt(easy, CURLOPT_REDIR_PROTOCOLS_STR, "http,https");
     // 多线程进程必须禁止 libcurl 使用 SIGALRM 等信号做超时。
     curl_easy_setopt(easy, CURLOPT_NOSIGNAL, 1L);
     curl_easy_setopt(easy, CURLOPT_CONNECTTIMEOUT, 30L);
@@ -432,60 +518,72 @@ void CurlRun(std::shared_ptr<LlmStream> s) {
     // 长思考 turn 不会被 300s 总超时误杀；需要硬上限时由 req.timeoutMs 显式给出。
     curl_easy_setopt(easy, CURLOPT_LOW_SPEED_LIMIT, 1L);
     curl_easy_setopt(easy, CURLOPT_LOW_SPEED_TIME, 300L);
-    if (s->timeout_ms > 0) curl_easy_setopt(easy, CURLOPT_TIMEOUT_MS, s->timeout_ms);
-
-    {
-        std::scoped_lock lk(s->multi_mu);
-        s->multi = multi;
-    }
-    curl_multi_add_handle(multi, easy);
-    CURLcode res = CURLE_OK;
-    if (s->cancelled.load()) {
-        res = CURLE_ABORTED_BY_CALLBACK;
-    } else {
-        int still_running = 1;
-        while (still_running && !s->cancelled.load()) {
-            CURLMcode mc = curl_multi_perform(multi, &still_running);
-            if (mc != CURLM_OK) {
-                s->error = std::string("curl multi error: ") + curl_multi_strerror(mc);
-                s->error_type = "network";
-                res = CURLE_FAILED_INIT;
-                break;
-            }
-            int queued = 0;
-            while (CURLMsg* msg = curl_multi_info_read(multi, &queued)) {
-                if (msg->msg == CURLMSG_DONE) res = msg->data.result;
-            }
-            if (!still_running || s->cancelled.load()) break;
-            // 有 socket 事件或 cancel 的 curl_multi_wakeup 时立即返回；1s 兜底轮询。
-            curl_multi_poll(multi, nullptr, 0, 1000, nullptr);
-        }
-        if (s->cancelled.load()) res = CURLE_ABORTED_BY_CALLBACK;
-    }
-    curl_easy_getinfo(easy, CURLINFO_RESPONSE_CODE, &s->http_code);
-    curl_multi_remove_handle(multi, easy);
-    {
-        std::scoped_lock lk(s->multi_mu);
-        s->multi = nullptr;
-    }
-    curl_multi_cleanup(multi);
-    curl_slist_free_all(hdrs);
-    curl_easy_cleanup(easy);
-    s->http_status = s->http_code > 0 ? static_cast<int>(s->http_code) : 0;
-    if (s->error.empty()) {
-        if (s->http_code >= 400) {
-            s->error_type = "http";
-            s->error = "HTTP " + std::to_string(s->http_code) + ": " + s->raw_body.substr(0, 512);
-        } else if (res != CURLE_OK && !s->cancelled.load()) {
-            s->error_type = "network";
-            s->error = curl_easy_strerror(res);
-        }
-    } else if (s->error_type.empty()) {
-        s->error_type = "network";
-    }
-    s->finished.store(true);
-    s->worker->post([s] { s->PullAndDeliver(); });
+    if (timeout_ms > 0) curl_easy_setopt(easy, CURLOPT_TIMEOUT_MS, timeout_ms);
+    return easy;
 }
+
+// ---- curl 线程：传输完成（Transfer::OnDone；easy 已 remove + cleanup）----
+// 只计算结果并投递给 loop 线程落地（ApplyFinish），本线程不写 error / http_status / finished。
+void LlmStream::FinishOnCurl(CURLcode code, long http_code) {
+    TransportResult r;
+    r.code = code;
+    r.http_status = http_code > 0 ? static_cast<int>(http_code) : 0;
+    std::string body;
+    std::string redirect_to;
+    {
+        std::scoped_lock lk(mu);
+        body = raw_body.substr(0, 512);
+        redirect_to = location;
+    }
+    if (r.http_status >= 300) {
+        // I7：3xx 也归 HTTP 错误——不跟随重定向后响应体是 HTML，绝不能流进 SSE 解析变成「截断、可重试」。
+        r.error_type = "http";
+        r.error = "HTTP " + std::to_string(r.http_status) + ": " + body;
+        if (r.http_status < 400) {
+            r.error += " (redirect not followed; configure the final endpoint URL; Location: " +
+                       redirect_to + ")";
+        }
+    } else if (code != CURLE_OK && !cancelled.load()) {
+        r.error_type = "network";
+        r.error = curl_easy_strerror(code);
+    }
+    auto sp = shared_from_this();
+    Post([sp, r = std::move(r)]() mutable { sp->ApplyFinish(std::move(r)); });
+}
+
+// curl_slist RAII：append 链式返回新表头，reset(release()) 保证任何路径都释放。
+struct SlistDeleter {
+    void operator()(curl_slist* p) const { curl_slist_free_all(p); }
+};
+using Slist = std::unique_ptr<curl_slist, SlistDeleter>;
+
+// CurlLoop 传输适配：持有流的引用（在飞期间保活）与 header slist（CURLOPT_HTTPHEADER 不拷贝，
+// 须活到 easy cleanup 之后）。回调均在 curl 线程。
+struct LlmTransfer final : llm::CurlLoop::Transfer {
+    explicit LlmTransfer(std::shared_ptr<LlmStream> stream) : s(std::move(stream)) {}
+    ~LlmTransfer() override = default;  // slist 随 RAII 释放（停机未回调 OnDone 时的兜底）
+
+    [[nodiscard]] CURL* Setup() override {
+        for (const auto& h : s->headers) hdrs.reset(curl_slist_append(hdrs.release(), h.c_str()));
+        CURL* easy = s->SetupCurl(hdrs.get());
+        if (easy == nullptr) {
+            // curl_easy_init 失败（仅 OOM）：不会有 OnDone，此处直接按 CurlLoop 契约收尾。
+            s->FinishOnCurl(CURLE_FAILED_INIT, 0);
+            hdrs.reset();
+            return nullptr;
+        }
+        return easy;
+    }
+
+    void OnDone(CURLcode code, long http_code) override {
+        s->FinishOnCurl(code, http_code);
+        hdrs.reset();  // easy 已 cleanup，slist 可释放
+    }
+
+private:
+    std::shared_ptr<LlmStream> s;
+    Slist hdrs;  // 仅 curl 线程
+};
 
 // ---- JS 绑定 ----
 LlmStream* StreamOf(JSContext* ctx, JSValueConst v) {
@@ -537,21 +635,14 @@ JSValue LlmReturn(JSContext* ctx, JSValueConst this_val, int, JSValueConst*) {
 JSValue LlmIter(JSContext* ctx, JSValueConst this_val, int, JSValueConst*) {
     return JS_DupValue(ctx, this_val);
 }
-
+// loop 线程（JS_FreeRuntime 内亦然，loop 可能已关）：只做 JS 清理 + RequestAbort + span 收尾。
+// 不 join：curl 线程毫秒级完成 Abort，回包经门禁块投递（停机则丢弃，Worker 析构后仍安全）。
 void StreamFinalizer(JSRuntime* rt, JSValueConst val) {
     const JSClassID id = RuntimeClassId(rt, HarnessClassSlot::LlmStream);
     auto* sp = static_cast<std::shared_ptr<LlmStream>*>(JS_GetOpaque(val, id));
     if (!sp) return;
     LlmStream* s = sp->get();
-    s->cancelled.store(true);
-    {
-        std::scoped_lock lk(s->mu);
-        s->raw.clear();
-        s->raw_bytes = 0;
-    }
-    s->cv.notify_all();
-    s->WakeCurl();
-    if (s->thread.joinable()) s->thread.join();  // wakeup 后毫秒级退出
+    s->RequestAbort();
     if (s->pending_next) {
         JS_FreeValue(s->ctx, s->pending_next->resolve);
         JS_FreeValue(s->ctx, s->pending_next->reject);
@@ -563,10 +654,10 @@ void StreamFinalizer(JSRuntime* rt, JSValueConst val) {
     s->pending_frames.clear();
     if (!s->ended) {
         s->ended = true;
-        s->worker->StreamEnd();
+        s->worker->StreamEnd();  // 对仍有效的成员做 flag 写，loop 已关亦无害
     }
     s->EndSpanOnce();  // 流对象销毁（含未消费完的 cancel/GC）也收尾 llm.chat span
-    delete sp;  // 释放引用；投递任务仍持有的引用保证任务安全跑完
+    delete sp;  // 释放 JS 侧引用；在飞 Transfer / 已投递任务仍持有的引用保证它们安全跑完
 }
 
 JSValue LlmChat(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
@@ -574,6 +665,7 @@ JSValue LlmChat(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
     Session* sess = static_cast<Session*>(JS_GetContextOpaque(ctx));
     auto s = std::make_shared<LlmStream>();
     s->worker = sess->worker;
+    s->gate = sess->worker->post_gate();  // 跨线程投递门禁块（curl 线程回包用）
     s->session = sess;
     s->ctx = ctx;
     s->url = Stringify(ctx, JS_GetPropertyStr(ctx, argv[0], "url"));
@@ -662,15 +754,20 @@ JSValue LlmChat(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
     }
     JS_FreeValue(ctx, asyncIter);
     JS_FreeValue(ctx, Symbol);
-    JS_FreeValue(ctx, sym);
-
     s->worker->StreamBegin();  // 撑住事件循环直到流结束
     try {
-        s->thread = std::thread(CurlRun, s);
+        // 交给进程级 curl 线程（连接复用）；transfer_id 同步赋值（curl 线程的回包经 loop 投递，
+        // 必在本函数返回后才执行）。
+        s->transfer_id = llm::CurlLoop::Submit(std::make_shared<LlmTransfer>(s));
+        if (s->transfer_id == 0) {
+            // CurlLoop 已析构（进程退出阶段才可能）：传输被丢弃、不会有回包，此处直接以 network
+            // 错误收束，保证 for await 能落定、StreamBegin/End 配平。
+            s->ApplyFinish(TransportResult{CURLE_FAILED_INIT, 0, "llm transport unavailable", "network"});
+        }
     } catch (const std::exception& e) {
-        s->error = std::string("failed to start llm stream thread: ") + e.what();
-        JS_FreeValue(ctx, obj);  // finalizer 取消/收尾 span/StreamEnd，并释放 JS 侧持有
-        return JS_ThrowInternalError(ctx, "%s", s->error.c_str());
+        // finalizer：RequestAbort（transfer_id 为 0 则跳过）/ StreamEnd / span 收尾，释放 JS 侧持有
+        JS_FreeValue(ctx, obj);
+        return JS_ThrowInternalError(ctx, "failed to start llm transfer: %s", e.what());
     }
     return obj;
 }

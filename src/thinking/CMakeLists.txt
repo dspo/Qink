@@ -194,6 +194,7 @@ add_library(harness STATIC
     src/harness/llm/sse_parser.cpp
     src/harness/llm/anthropic.cpp
     src/harness/llm/openai.cpp
+    src/harness/llm/curl_loop.cpp
     src/harness/llm/llm_module.cpp
     src/harness/io/jsonl.cpp
     src/harness/io/jsonl_module.cpp
