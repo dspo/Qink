@@ -199,12 +199,25 @@ Window {
                 const lightPath = root.shotPath("mermaid6-light.png")
                 console.log("MERMAID6 light saved:", result.saveToFile(lightPath), lightPath)
                 Theme.dark = true
-                darkSettle.restart()
+                darkWait.start()
             })
         }
     }
 
-    // 深色态留一拍让 Theme 绑定重绘落定（服务 SVG 不重渲——取证口径见头注）
+    // 深色态：Theme.dark 变化触发 MermaidBlock 重渲（缓存命中即刻回，clean
+    // 机器走新渲染）——先轮询服务块落定，再留一拍让 Theme 绑定重绘落定。
+    Timer {
+        id: darkWait
+        interval: 50
+        repeat: true
+        onTriggered: {
+            if (serviceBlock.servicePending)
+                return
+            stop()
+            darkSettle.restart()
+        }
+    }
+
     Timer {
         id: darkSettle
         interval: 500

@@ -41,6 +41,13 @@ const char *kSequence =
     "  用户->>服务器: 请求登录\n"
     "  服务器-->>用户: 返回令牌\n";
 
+// 亮→暗反向切换专用：不同源才能绕过 kSequence 的暗色磁盘缓存、真走 worker
+const char *kSequenceReverse =
+    "sequenceDiagram\n"
+    "  participant 甲\n"
+    "  participant 乙\n"
+    "  甲->>乙: 反向切换\n";
+
 const char *kClass =
     "classDiagram\n"
     "  class 订单 {\n"
@@ -135,6 +142,15 @@ int main(int argc, char **argv)
     check(!seqSvg.contains("<foreignObject"), "sequence 无 foreignObject 残留");
     check(!seqSvg.contains("<tspan"), "sequence 无 tspan 残留");
     check(seqSvg.contains("<text"), "sequence 有拍平 text");
+    // 配色双态（issues-1209 issue_7）：dark 态 actor 面改写为深色、actor 文本提亮，
+    // 不得残留浅色 actor 底。light 态相反（见下方 seq3 断言）——两者一起钉住
+    // dark→light 切换（同一 worker 的 mermaid.initialize/themeFor）不串色。
+    check(seqSvg.contains("fill=\"#202024\" stroke=\"#34343c\""),
+          "sequence(dark) actor 面为深色 #202024/#34343c");
+    check(seqSvg.contains("fill=\"#e8e8ea\""),
+          "sequence(dark) actor 文本提亮为 #e8e8ea");
+    check(!seqSvg.contains("fill=\"#eaeaea\""),
+          "sequence(dark) 不含浅色 actor 底 #eaeaea");
     std::printf("PERF sequence render=%.1fms flatten=%.2fms bytes=%lld %dx%d\n",
                 seq.renderMs, seq.flattenMs, static_cast<long long>(seqSvg.size()), seq.width,
                 seq.height);
@@ -176,6 +192,36 @@ int main(int argc, char **argv)
     check(seq2.svgPath == seq.svgPath, "缓存路径一致（同 hash）");
     const RenderOutcome seq3 = runRender(service, QString::fromUtf8(kSequence), false);
     check(!seq3.cached, "深浅色不同 hash（浅色独立渲染）");
+    check(seq3.error.isEmpty(), "sequence(light) 渲染无错误: " + seq3.error);
+    QFile seq3File(seq3.svgPath.toLocalFile());
+    QString seq3Svg;
+    if (seq3File.open(QIODevice::ReadOnly))
+        seq3Svg = QString::fromUtf8(seq3File.readAll());
+    check(seq3Svg.contains("<svg"), "sequence(light) SVG 含根元素");
+    // light 态必须回到默认浅色主题（actor 面 #eaeaea/#666、文本默认黑色）；
+    // 深色板残留任一颜色即意味着 themeFor(dark=false) 未把 dark 的
+    // themeVariables/themeCSS 清干净（issues-1209 issue_7 的病症）。
+    check(seq3Svg.contains("fill=\"#eaeaea\" stroke=\"#666\""),
+          "sequence(light) actor 面为浅色 #eaeaea/#666（暗→亮不串色）");
+    check(!seq3Svg.contains("#202024") && !seq3Svg.contains("#34343c")
+              && !seq3Svg.contains("#e8e8ea"),
+          "sequence(light) 无深色板残留（#202024/#34343c/#e8e8ea）");
+    check(!seq3Svg.contains("<foreignObject") && !seq3Svg.contains("<tspan"),
+          "sequence(light) 扁平化成立");
+
+    // 反向（亮→暗）再走一遍：换不同源避免命中 seq 的暗色磁盘缓存；钉住同一
+    // worker 亮→暗切换同样不串色（themeFor(dark=true) 深色板即时生效）。
+    const RenderOutcome seq4 = runRender(service, QString::fromUtf8(kSequenceReverse), true);
+    check(seq4.error.isEmpty(), "sequence(light→dark) 渲染无错误: " + seq4.error);
+    QFile seq4File(seq4.svgPath.toLocalFile());
+    QString seq4Svg;
+    if (seq4File.open(QIODevice::ReadOnly))
+        seq4Svg = QString::fromUtf8(seq4File.readAll());
+    check(seq4Svg.contains("fill=\"#202024\" stroke=\"#34343c\"")
+              && seq4Svg.contains("fill=\"#e8e8ea\""),
+          "sequence(light→dark) actor 面/文本回到深色板（亮→暗不串色）");
+    check(!seq4Svg.contains("fill=\"#eaeaea\""),
+          "sequence(light→dark) 不含浅色 actor 底 #eaeaea");
 
     // ---- 失败降级错误路径 ----
     const RenderOutcome bad = runRender(service, QStringLiteral("flowchart TD\n  A[坏 --> ???"), true);
