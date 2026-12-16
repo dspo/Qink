@@ -345,6 +345,9 @@ if(APPLE)
     # SystemNotifier 的 macOS 分册同样是 Obj-C++（UserNotifications，issues-1208 issue_6）
     set_source_files_properties(src/backend/host/SystemNotifier.cpp PROPERTIES
         COMPILE_OPTIONS "-x;objective-c++")
+    # DockBadge 的 macOS 分册同样是 Obj-C++（NSDockTile.badgeLabel，issues-1207 issue_2）
+    set_source_files_properties(src/backend/host/DockBadge.cpp PROPERTIES
+        COMPILE_OPTIONS "-x;objective-c++")
 endif()
 
 # ---- 品牌图标（resources/brand/，复用  crates/steer-app/resources 同品牌资产）----
@@ -444,6 +447,7 @@ qt_add_executable(Steer
     src/selftest_codespace.cpp
     src/selftest_events.cpp
     src/selftest_notify.cpp
+    src/selftest_badge.cpp
     src/selftest_pi.cpp
     src/selftest_settings.cpp
     src/selftest_shell.cpp
@@ -529,6 +533,10 @@ qt_add_qml_module(Steer
         # supported=false（策略层降级）。QML 单例（create/singletonInstance 纪律）
         src/backend/host/SystemNotifier.h
         src/backend/host/SystemNotifier.cpp
+        # dock 未读 badge 平台落地层（issues-1207 issue_2，docs/subapp-framework.md §5.10）：
+        # macOS NSApp.dockTile.badgeLabel（Obj-C++）；其它平台 supported=false 空操作
+        src/backend/host/DockBadge.h
+        src/backend/host/DockBadge.cpp
         # web sheet 的宿主集成面（任务 2b 起为基类，Pi 迁移 qink-plugin-shell 后
         # 转为可直接创建：WebAppSheet 声明它挂 WebChannel.id "sheet"）：
         # dark/title/attached/notice；CodespaceBridge 继承它，WebChannel 发布面

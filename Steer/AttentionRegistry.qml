@@ -8,7 +8,7 @@ import QtQuick
 // （可对账边沿：对应持久电平 waiting 的进入/离开，成对）。写入方只有 ShellStore
 // ——它持有来源解析（sheetId / 频道地址 → sheetId）与存活事实；本对象只是宿主
 // 唯一的那份投影状态（不依赖事件与 ShellStore，避免环）。
-// 消费者（toast 本期；badge / 系统通知后续）只读这里 + 订阅 raised/cleared，
+// 消费者（toast、系统通知、dock badge）只读这里 + 订阅 raised/cleared，
 // 各自只做呈现策略，不各自维护 source→sheet 映射与对账。
 //
 // 条目：{ key, appId, sheetId, address }
@@ -86,7 +86,7 @@ QtObject {
         return out
     }
 
-    // 某应用的注意条目（未来 badge 计数用）
+    // 某应用的注意条目（如 dock badge 按应用计数可用）
     function entriesOfApp(appId) {
         const out = []
         const id = String(appId)

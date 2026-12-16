@@ -233,6 +233,9 @@ int runEvents(QQuickWindow *window, QQuickItem *selfTest);
 // NOTIFY 组合入口（定义见 selftest_notify.cpp；同款所有权纪律）
 int runNotify(QQuickWindow *window, QQuickItem *selfTest);
 
+// BADGE 组合入口（定义见 selftest_badge.cpp；同款所有权纪律）
+int runBadge(QQuickWindow *window, QQuickItem *selfTest);
+
 int run(QQmlApplicationEngine *engine)
 {
     QQuickWindow *window = nullptr;
@@ -288,6 +291,8 @@ int run(QQmlApplicationEngine *engine)
         return runEvents(window, selfTest);
     if (qEnvironmentVariableIsSet("STEER_SELFTEST_NOTIFY"))
         return runNotify(window, selfTest);
+    if (qEnvironmentVariableIsSet("STEER_SELFTEST_BADGE"))
+        return runBadge(window, selfTest);
 
     runShellGroups(window, selfTest, canvas);
     return runPiGroups(window, selfTest);

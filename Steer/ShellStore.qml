@@ -33,12 +33,19 @@ QtObject {
     // 主窗口是否活跃（Main.qml 绑定 appWin.active）：宿主 toast 的「可见 + 活跃」
     // 聚焦页短路与 WebAppSheet.visibleActive 同口径（issues-1207 issue_7）
     property bool windowActive: true
+    // 窗口活跃态变化 → 重算 dock 未读 badge（不可见口径，issues-1207 issue_2）
+    onWindowActiveChanged: updateAttentionBadge()
 
     // ---- 活动画布 ----
     property string activeContainerId: ""
     property string zoomedNid: ""
     property string activeNodeNid: ""      // 最近激活的 tabs 节点（顶栏/空态实例化目标）
     property var activeMap: ({})           // nid → active index
+    // 页签激活（activeMap）/ 缩放切换（zoomedNid）这两条路径不经过 updateCounts：
+    // dock badge 重算挂这两个属性的变化（覆盖 activateTab / toggleZoom / TabGroup 对
+    // zoomedNid 的直接写入；issues-1207 issue_2）
+    onActiveMapChanged: updateAttentionBadge()
+    onZoomedNidChanged: updateAttentionBadge()
 
     // sheet 注册表：id → SheetHandle（运行时表现句柄；body 按属性上报协议写入，
     // 读侧只读——docs/sheet-handle-protocol.md）
@@ -1086,6 +1093,7 @@ QtObject {
             }
         }
         reconcileHostToasts()
+        updateAttentionBadge()
     }
 
     // ---- 宿主级 toast（issues-1207 issue_7）----
@@ -1269,6 +1277,7 @@ QtObject {
         target: AttentionRegistry
         function onRaised(entry) { ShellStore.onAttentionRaised(entry) }
         function onCleared(entry) { ShellStore.onAttentionCleared(entry) }
+        function onChanged() { ShellStore.updateAttentionBadge() }
     }
 
     // sheet 是否在活动画布上处于显示位置（活动容器 + 非空画布 + 缩放组 + 所在
@@ -1300,6 +1309,30 @@ QtObject {
     // visibleActive 同口径）
     function sheetAttentionVisibleActive(sheetId) {
         return windowActive && sheetShownInActiveCanvas(sheetId)
+    }
+
+    // ---- dock 未读 badge（issues-1207 issue_2，docs/subapp-framework.md §5.10）----
+    // 纯派生投影（不新增状态）：AttentionRegistry 中「当前对用户不可见」的注意力
+    // 条目数——即 !sheetAttentionVisibleActive（窗口活跃 && 来源页在活动画布可见）。
+    // 于是：应用后台全部计入；前台且来源页可见不计入；前台但来源页在别的页签/
+    // 容器仍计入。0 清除；>99 由平台层显示「99+」（DockBadge.setCount）。清除沿用
+    // AttentionRegistry（attentionCleared / 来源关闭 / 对账 dropSheet），不另立已读状态。
+    function attentionBadgeCount() {
+        const list = AttentionRegistry.entriesList()
+        let n = 0
+        for (let i = 0; i < list.length; i++) {
+            const e = list[i]
+            const sid = String(e.sheetId || "")
+            if (sid === "")
+                continue
+            if (!sheetAttentionVisibleActive(sid))
+                n++
+        }
+        return n
+    }
+
+    function updateAttentionBadge() {
+        DockBadge.setCount(attentionBadgeCount())
     }
 
     // attention toast 上限：新会话 toast 到来前若已满 3 条，先撤最旧的一条

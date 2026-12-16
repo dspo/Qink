@@ -47,6 +47,10 @@ selftest:
 #      attentionCleared 撤下、切后台补发、work* 仅后台、点击定位、内联回复经
 #      steer.notificationReply 递回、终端 OSC 总是发 + 限流、来源关闭撤通知）
 #      （issues-1208 issue_6）。
+#  17) dock 未读 badge（STEER_SELFTEST_BADGE=1，offscreen，macOS）：DockBadge 探针
+#      records → ShellStore 计数投影（AttentionRegistry 不可见条目数：后台计入 /
+#      前台+来源隐藏计入 / 前台+来源可见不计 / cleared / 多来源累加 / 窗口活跃切换
+#      重算 / 来源关闭不残留 / 99+ / 0 清除）（issues-1207 issue_2）。
 # T 组（STEER_SELFTEST_QUIT_OPEN=1）开着会话页走正常退出，判据除 PASS/FAIL 外
 # 还包括进程退出码：引擎销毁阶段若崩溃，进程以信号退出（如 139），
 # PASS 行全绿也判失败。后两种组合需要先有 pi-harness/dist/zu。
@@ -89,6 +93,7 @@ selftest-all:
 	QT_QPA_PLATFORM=offscreen STEER_SELFTEST=1 STEER_SELFTEST_CAPABILITIES=1 ./$(APP_BIN)
 	QT_QPA_PLATFORM=offscreen STEER_SELFTEST=1 STEER_SELFTEST_EVENTS=1 ./$(APP_BIN)
 	QT_QPA_PLATFORM=offscreen STEER_SELFTEST=1 STEER_SELFTEST_NOTIFY=1 ./$(APP_BIN)
+	QT_QPA_PLATFORM=offscreen STEER_SELFTEST=1 STEER_SELFTEST_BADGE=1 ./$(APP_BIN)
 	STEER_SELFTEST=1 STEER_SELFTEST_REAL_HARNESS=1 ./$(APP_BIN)
 	STEER_SELFTEST=1 STEER_SELFTEST_REAL_HARNESS=1 STEER_SELFTEST_QUIT_OPEN=1 ./$(APP_BIN)
 

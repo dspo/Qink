@@ -652,6 +652,16 @@ signals:
 
 **自检探针**：`STEER_SELFTEST=1` 下不触碰真实通知中心（不弹授权框、不投递），改记录 `records()`（notify / cancel）并以 `simulateActivate` / `simulateReply` 驱动同一条回调路径；SelfTest `STEER_SELFTEST_NOTIFY=1` 组（`src/selftest_notify.cpp`）覆盖上述策略路径（前台/后台分流、同事实不双弹、cleared 撤下、切后台补发（沿用 summary）、work* 仅后台、点击定位、内联回复递回并消费 active、终端 OSC 总是发 + 限流 + 点击、来源关闭撤 attention/work/terminal 全部通知、回前台补弹 toast 一次且手动关闭后窗口切换不重弹）。真机验收（真横幅 / 回复 / 授权弹窗 / 点击激活窗口时序）不走探针。
 
+### 5.10 dock 未读 badge（issues-1207 issue_2，2026-12-16）
+
+**定位**：badge 是宿主对「需要用户注意」类事件的呈现方式（计数），不是需要子应用配合的接口；子应用只广播 `steer.attention` / `steer.attentionCleared`，不知道 badge。**不新增状态**：badge 数是对宿主唯一注意力投影 `AttentionRegistry` 的纯派生投影。
+
+**计数口径**：`badge = AttentionRegistry 中「当前对用户不可见」的条目数`，即 `!sheetAttentionVisibleActive(sheetId)`（`= windowActive && sheetShownInActiveCanvas`）的条目计数；无 sheetId 的条目不计。于是：应用在后台 → 全部计入；应用在前台且来源页可见 → 不计入（回到应用看着该会话 badge 消失）；应用在前台但来源页在别的页签 / 容器 → 仍计入。0 清除；>99 显示「99+」。清除沿用 `AttentionRegistry`（`attentionCleared` / 来源关闭 / 对账 `dropSheet`），不另立「已读」状态；与 toast（前台不可见页）/ 系统通知（后台）并存——badge 是计数不是弹窗。
+
+**平台落地 `DockBadge`**（`src/backend/host/DockBadge.{h,cpp}`，QML 单例，macOS ObjC++ `NSApp.dockTile.badgeLabel`；`-x objective-c++`，AppKit 已链接；`setCount(int)`：<=0 清除 / >99「99+」/ 其余数字，同值去重；非 macOS `supported=false` → 空操作，显示到对应平台再议）。**自检探针**：`STEER_SELFTEST=1` 下不写真实 `NSDockTile`，改记录 `records()`（`{action:"setCount", count, label}`）；SelfTest `STEER_SELFTEST_BADGE=1` 组（`src/selftest_badge.cpp`）覆盖上述口径（后台计入、前台+隐藏计入、前台+可见不计、cleared、多来源累加、窗口活跃切换重算、页签激活 activateTab、缩放切换 toggleZoom、来源关闭不残留、99/100 边界与同值去重、0 清除）。真机验收（Dock 图标徽标，Cmd-Tab 随系统约定）不走探针。
+
+**重算触发点**（`Steer/ShellStore.qml`）：`updateAttentionBadge()` 在 `AttentionRegistry.changed`、`windowActive` 变化、`activeMap` / `zoomedNid` 变化（页签激活 `activateTab`/`setActive`、缩放切换 `toggleZoom` 与 TabGroup 对 `zoomedNid` 的直接写入——这两条路径不经过 `updateCounts`）、`updateStatusCounts()` 末尾（布局 / 切页 / 对账）调用。
+
 ## 6. QML 框架面
 
 ### 6.1 不变的部分与一处扩展
@@ -1114,7 +1124,7 @@ SettingsWindow 按 AppRegistry.settingsSections() 列分区；字段变更 → S
 - **信封来源分域**：`sheetId`（进程内，宿主 facade 自动填）/ `address`（sidecar，须为本进程活频道）；`appId` 由宿主断言（manifest）；`summary` 人话、`data` 不透明、`time` 入口盖戳。
 - **框架词汇四词封闭集**：`steer.attention` / `steer.attentionCleared`（可对账边沿）+ `steer.workCompleted` / `steer.workFailed`（一次性发生事实）；`steer.` 保留前缀强制；不为单个应用加框架词；权限口只在插件 `permit("event")`。
 - **Pi 发射两类来源**：attention 边沿来自 mux 折叠状态机（含首份快照 waiting）；`work*` 来自 runtime `agent_settled` 领域事实（aborted 不发、失败带 `lastErrorMessage`、落定时仍在等用户不发完成）。
-- **宿主唯一注意力投影 `AttentionRegistry`**：ShellStore 写入（来源解析 + 存活对账），toast 读它呈现，未来 badge / 系统通知只读它，不各维护一份。
+- **宿主唯一注意力投影 `AttentionRegistry`**：ShellStore 写入（来源解析 + 存活对账），toast / 系统通知 / dock badge 的呈现策略只读它，不各维护一份。
 - **撤销「否框架层统一 pi/thinking 事件词汇」**：按 P1 判据（是否依赖具体子应用，而非实例数）该理由不成立；「否现在就抽 EngineLink 基类」按同一判据重看：issue_8 后宿主已无 Pi 文件，无第三实例且策略各异，结论维持。
 
 ### 定（系统通知，2026-12-16，issues-1208 issue_6）
@@ -1125,6 +1135,13 @@ SettingsWindow 按 AppRegistry.settingsSections() 列分区；字段变更 → S
 - **内联回复**：仅 attention / work* 通知带回复动作；回复文本经框架级宿主→页面通知 `steer.notificationReply`（`{ text }`）递回来源页面（页面自决：pi-app 当作用户消息 `send(text)`，ask 按既有语义 supersede）；宿主不理解应用词汇。
 - **文案**：只用事件 `summary`（`workFailed` = `lastErrorMessage`）/ 来源标题 / 事件种类生成，不解释 `data`。
 - **可测性**：`SystemNotifier` 探针模式（`STEER_SELFTEST`：records + simulate*），SelfTest NOTIFY 组覆盖策略；真通知中心只做真机目视验收。
+
+### 定（dock 未读 badge，2026-12-16，issues-1207 issue_2）
+
+- **计数口径**：`AttentionRegistry` 中「当前对用户不可见」的条目数（`!sheetAttentionVisibleActive` = 非「窗口活跃 && 来源页在活动画布可见」）；后台全部计入、前台+来源页可见不计入、前台+来源页隐藏计入；0 清除、>99「99+」。
+- **不新增状态**：纯派生投影；清除沿用 AttentionRegistry（attentionCleared / 来源关闭 / 对账 dropSheet），不另立已读状态；与 toast / 系统通知并存（计数不是弹窗）。
+- **平台层 `DockBadge`**：macOS `NSApp.dockTile.badgeLabel`（ObjC++，同值去重）；非 macOS `supported=false` 空操作；`STEER_SELFTEST` 探针 records，自检 BADGE 组覆盖口径。
+- **重算点**：AttentionRegistry.changed / windowActive 变化 / activeMap·zoomedNid 变化（页签激活与缩放切换不经过 updateCounts） / updateStatusCounts 末尾。
 
 ### 否
 

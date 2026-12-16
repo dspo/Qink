@@ -48,6 +48,8 @@ Item {
 
     // 切页签走产品路径（SC 组的隐藏/切回夹具用）
     function activateTab(nid, idx) { ShellStore.activateTab(nid, idx) }
+    function toggleZoomProbe(nid) { ShellStore.toggleZoom(nid) }
+    function splitWithNewProbe(nid, side, kind) { ShellStore.splitWithNew(nid, side, kind) }
 
     function sheetKind(sheetId) { return ShellStore.handleFor(sheetId).kind }
     // 属性上报协议读侧探针：sheet 当前标题与图标（W 组用）
@@ -573,6 +575,10 @@ Item {
     function pendingNoticesJson(sheetId) {
         return JSON.stringify(ShellStore.pendingNotices[sheetId] || [])
     }
+
+    // ---- dock 未读 badge 用例（src/selftest_badge.cpp 的 BADGE 组，issues-1207 issue_2）----
+    function clearBadgeRecords() { DockBadge.clearRecords() }
+    function badgeRecordsJson() { return JSON.stringify(DockBadge.records()) }
 
     // ---- thinking sheet 用例（src/selftest.cpp 的 THINKING_SHEET 组）----
 
