@@ -266,7 +266,8 @@ jobs:
 
       # 六种组合一条命令（含 REAL_HARNESS 与 RESTORE 重启环，判据含退出码）；
       # make 会先 cmake --preset macos（vcpkg 工具链 + QT_ROOT_DIR 已在环境里）
-      # 再 build，然后跑自检。
+      # 再 build，然后跑自检。组合必须串行（同机并行会因剪贴板/输入焦点等
+      # OS 级共享资源互扰而产生假失败，issues-1209 issue_5）；勿拆成并行 step。
       - name: Selftest (all six combinations)
         run: make selftest-all
 

@@ -196,7 +196,11 @@ int runRestore(QQuickWindow *window, QQuickItem *selfTest)
     // 门解除：Loader 换真 body，描述符 url 作种子起航
     call(selfTest, "liftGate", webId, {}, 1);
     QQuickItem *webBody = nullptr;
+    const QString seedUrl = QStringLiteral("qrc:///steer/selftest-title/index.html");
+    // 等状态而非等对象：body 发现时 currentUrl 绑定可能尚未求值（读回 ""），
+    // 一并等到 url == 种子才算就位（issues-1209 issue_5 的断言竞态）
     const bool webReady = waitUntil([&] {
+        webBody = nullptr;
         std::function<void(QQuickItem *)> collect = [&](QQuickItem *item) {
             if (item->objectName() == QLatin1String("webSheet")) {
                 const QObject *h = item->property("handle").value<QObject *>();
@@ -207,11 +211,10 @@ int runRestore(QQuickWindow *window, QQuickItem *selfTest)
                 collect(child);
         };
         collect(window->contentItem());
-        return webBody != nullptr;
+        return webBody != nullptr
+            && webBody->property("currentUrl").toString() == seedUrl;
     });
-    check(webReady && webBody
-              && webBody->property("currentUrl").toString()
-                  == QStringLiteral("qrc:///steer/selftest-title/index.html"),
+    check(webReady && webBody,
           "RESTORE：门解除——body 换为 WebSheet，描述符 url 作种子起航");
     check(!call(selfTest, "sheetGated", webId, {}, 1).toBool(),
           "RESTORE：门解除后不再挂门");
@@ -381,7 +384,9 @@ void runShellGroups(QQuickWindow *window, QQuickItem *selfTest, QQuickItem *canv
     before = call(selfTest, "layoutJson").toString();
     {
         const QPointF from = realTabCenter(window, 0);
-        const QPointF to = realTabCenter(window, 1);
+        // 落点取页签 1 中心的右侧：中心恰是 barIndexAt 的插入槽分界（公式
+        // 正好 2.0，浮点/几何边界敏感，issues-1209 issue_5）；+8pt 仍在该页签内
+        const QPointF to = realTabCenter(window, 1) + QPointF(8, 0);
         mousePress(window, from);
         mouseMove(window, from + QPointF(8, 0));   // 越过 6pt 阈值
         mouseMove(window, to);

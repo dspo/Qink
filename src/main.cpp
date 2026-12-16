@@ -1,9 +1,11 @@
 #include <QApplication>
 #include <QDir>
 #include <QIcon>
+#include <QLockFile>
 #include <QQmlApplicationEngine>
 #include <QQuickStyle>
 #include <QtQml/qqml.h>
+#include <memory>
 #include "LoginShellEnv.h"
 #include "selftest.h"
 #include "terminal/TermProfile.h"
@@ -56,6 +58,12 @@ int main(int argc, char *argv[])
     LoginShellEnv::warmUp();
     TermProfile::warmUp();
 
+    // selftest 串行锁：必须在装载 Main QML（窗口创建/显示、抢焦点）之前拿到
+    //——同机 selftest 各组合/多实例一律串行（剪贴板、输入焦点等 OS 级共享
+    // 资源互扰，issues-1209 issue_5）。声明在 engine 之前、持有到进程退出
+    //（engine 先析构、锁后释），进程崩了由 QLockFile 按 PID 判陈旧自愈。
+    std::unique_ptr<QLockFile> selftestLock;
+
     QQmlApplicationEngine engine;
     QObject::connect(
         &engine,
@@ -65,6 +73,30 @@ int main(int argc, char *argv[])
         Qt::QueuedConnection);
 
     if (qEnvironmentVariableIsSet("STEER_SELFTEST")) {
+        // 用户隔离的锁文件名：按家目录的 base64url 取 key（不依赖可能缺省的
+        // USER/USERNAME 环境变量，同一用户的不同 shell/实例必落到同一锁）
+        const QByteArray key = QDir::homePath().toUtf8().toBase64(
+            QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals);
+        selftestLock = std::make_unique<QLockFile>(
+            QDir::tempPath() + QStringLiteral("/steer-selftest-") + QString::fromLatin1(key)
+            + QStringLiteral(".lock"));
+        selftestLock->setStaleLockTime(0);   // 只按 PID 判死锁，长跑不因超时被抢
+        if (!selftestLock->tryLock(0)) {
+            if (selftestLock->error() == QLockFile::LockFailedError) {
+                qWarning().noquote()
+                    << "selftest: 另一个 selftest 正在运行——同机 selftest 各组合一律串行，等它结束…";
+                if (!selftestLock->tryLock(15 * 60 * 1000)) {
+                    qWarning() << "selftest: 等待串行锁超时（15 分钟），退出";
+                    return 2;
+                }
+            } else {
+                // 锁文件建不了（如 TMPDIR 不可写）：不因此卡死自检，告警后继续
+                qWarning() << "selftest: 串行锁不可用（错误码" << selftestLock->error()
+                           << "），跳过并发保护继续";
+                selftestLock.reset();
+            }
+        }
+
         // 自检开始写工作区状态（容器/布局持久化），把状态根强制隔离到临时目录
         // ——无视外部导出的 STEER_STATE_ROOT：RESTORE 夹具会覆盖并递归删除
         // 状态根，绝不能落在真实 ~/.steer 或开发者自定的状态根上。

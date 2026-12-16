@@ -29,6 +29,7 @@
 #include <QPointer>
 #include <QSet>
 #include <QEventLoop>
+#include <QElapsedTimer>
 #include <QTimer>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -380,20 +381,38 @@ inline QPointF realTabCenter(QQuickWindow *window, int index)
     return target->mapToScene(r.center());
 }
 
-// 等页签委托数量与几何都就位（Repeater 重建 + 绑定 polish 是异步落地的）
+// 等页签委托数量与几何都就位并停稳：Repeater 重建是异步落地的，x 绑定还带
+// Behavior on x 补间（Theme.motionFast = 120ms）——画布宽度/槽位晚一拍落地
+// 时页签会从旧槽滑向新槽；只看 x>0 会在补间中途返回，realTabCenter 取到半路
+// 的中心、合成拖拽落点偏出插入槽（issues-1209 issue_5 的偶发失败）。故要求
+// 完整几何（x/y/w/h）按真实耗时连续 settleMs（> motionFast）不再变化才返回。
 inline bool waitTabsSettled(QQuickWindow *window, int expectedCount, int timeoutMs = 2000)
 {
-    for (int waited = 0; waited < timeoutMs; waited += 10) {
+    QList<qreal> lastGeom;
+    QElapsedTimer stable;
+    QElapsedTimer total;
+    total.start();
+    constexpr int sampleMs = 10;
+    constexpr int settleMs = 150;   // 盖过 Theme.motionFast（120ms）补间
+    while (total.elapsed() < timeoutMs) {
         QList<QQuickItem *> tabs;
         collectTabs(window->contentItem(), tabs);
         bool positioned = tabs.size() == expectedCount;
+        QList<qreal> geom;
         for (QQuickItem *item : tabs) {
-            if (item->property("index").toInt() < 0 || item->x() <= 0)
+            if (item->property("index").toInt() < 0 || item->x() <= 0
+                || item->width() <= 0)
                 positioned = false;
+            geom << item->x() << item->y() << item->width() << item->height();
         }
-        if (positioned)
-            return true;
-        pump(10);
+        if (positioned && geom == lastGeom) {
+            if (stable.elapsed() >= settleMs)
+                return true;
+        } else {
+            stable.restart();
+        }
+        lastGeom = geom;
+        pump(sampleMs);
     }
     qWarning() << "selftest: 页签几何超时未就位";
     return false;

@@ -238,6 +238,8 @@ int runBadge(QQuickWindow *window, QQuickItem *selfTest);
 
 int run(QQmlApplicationEngine *engine)
 {
+    // 注：自检串行锁在 main.cpp 装载 Main QML（建窗/抢焦点）之前就已取得，
+    // 持有到进程退出（issues-1209 issue_5；锁不在此处，免得建窗后才串行化）。
     QQuickWindow *window = nullptr;
     for (QObject *root : engine->rootObjects()) {
         if ((window = qobject_cast<QQuickWindow *>(root)))

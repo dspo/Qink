@@ -15,6 +15,10 @@ selftest:
 	STEER_SELFTEST=1 ./$(APP_BIN)
 
 # 一条命令跑全部自检组合，任何一种退出码非 0 即失败：
+# **各组合一律串行**（同机也不要并行跑多份 selftest / selftest-all）：剪贴板、
+# 输入焦点等 OS 级共享资源会互扰，并行跑出互不相同的假失败（issues-1209
+# issue_5）。src/main.cpp 在装载 Main QML（建窗/抢焦点）之前取用户级串行锁，
+# 等前一实例结束才开窗（进程崩了按 PID 判陈旧自愈）。
 #   1) 仅桩；2) 桩 + STEER_SELFTEST_QUIT_OPEN=1；3) 脚本化后端驱动真实页面；
 #   4) 桩 + STEER_SELFTEST_RESTORE=1（持久化重启环）；5) 真实后端；
 #   6) 真实后端 + QUIT_OPEN；
