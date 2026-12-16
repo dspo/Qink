@@ -22,8 +22,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-# 默认 build/harness；CMake 注入 HARNESS_BIN，使 build-delivery 的 ctest 跑本目录 CLI。
-HARNESS = os.environ.get("HARNESS_BIN") or os.path.join(ROOT, "build", "harness")
+from _harness_bin import HARNESS  # HARNESS_BIN env → monorepo build → 清晰报错
 AGENT = os.path.join(ROOT, "business", "agent.js")
 
 SUMMARY_TEXT = "SUMMARY-OK: goal, progress, and next steps were compacted."

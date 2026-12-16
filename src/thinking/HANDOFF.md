@@ -32,9 +32,13 @@ cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug \
   -DCMAKE_TOOLCHAIN_FILE=$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake
 # quickjs-ng 走 FetchContent；libuv/simdjson/xxhash/curl 走 vcpkg 清单
 cmake --build build                                      # 自动 esbuild TS→business/*.js
+# target 名辨析：`harness` 是静态库 target；CLI 可执行 target 是 `harness_cli`（OUTPUT_NAME `harness`）。
+# 只重建 CLI 用 `cmake --build build --target harness_cli`（`--target harness` 只出 libharness.a）。
+# monorepo 根构建时产物在 <repo>/build/src/thinking/harness；tests/*.py 经 tests/_harness_bin.py 定位
+# （HARNESS_BIN 优先，否则按上述路径探测，找不到给出构建命令而非 FileNotFoundError）。
 (cd build && ctest --output-on-failure)                  # 13 套
 bun run typecheck                                        # tsc --noEmit
-./build/harness run business/demo_agent.js               # 示例 agent（仅 engine:runtime，无需 LLM）
+./build/harness run business/demo_agent.js               # 示例 agent（仅 engine:runtime，无需 LLM）；cwd=src/thinking（business/*.js 在源码树）。独立构建时二进制是 ./build/harness，monorepo 根构建时是 <repo>/build/src/thinking/harness
 ```
 
 CLI 子命令：`run <script>` / `new --cwd D` / `prompt <sid> <text>` / `resume <sid> [text]` / `list`。

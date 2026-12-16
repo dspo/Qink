@@ -20,7 +20,7 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-HARNESS = os.environ.get("HARNESS_BIN") or os.path.join(ROOT, "build", "harness")
+from _harness_bin import HARNESS  # HARNESS_BIN env → monorepo build → 清晰报错
 AGENT = os.path.join(ROOT, "business", "agent.js")
 
 FAIL = 0

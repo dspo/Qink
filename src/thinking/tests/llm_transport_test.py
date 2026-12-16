@@ -13,7 +13,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-HARNESS = os.environ.get("HARNESS_BIN") or os.path.join(ROOT, "build", "harness")
+from _harness_bin import HARNESS  # HARNESS_BIN env → monorepo build → 清晰报错
 SELFTEST = os.path.join(ROOT, "tests", "llm_transport_selftest.js")
 
 FAIL = 0

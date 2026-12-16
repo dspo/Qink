@@ -29,7 +29,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-HARNESS = os.environ.get("HARNESS_BIN") or os.path.join(ROOT, "build", "harness")
+from _harness_bin import HARNESS  # HARNESS_BIN env → monorepo build → 清晰报错
 PROBE = os.path.join(ROOT, "business", "interactive_probe.js")
 EDIT_PROBE = os.path.join(ROOT, "business", "interactive_edit_probe.js")
 
