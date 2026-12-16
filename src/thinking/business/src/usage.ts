@@ -1,6 +1,6 @@
 // LLM 用量核算（业务层，M9-b；architecture.md §20.4）。
 // 消费 engine:llm 统一 StreamEvent 的用量字段，产出 turn / session 两级
-// {input, output, cacheRead, cacheWrite, cacheWrite1h} 与缓存命中率。
+// {input, output, reasoningTokens, cacheRead, cacheWrite, cacheWrite1h} 与缓存命中率。
 // 纯核算、不触引擎（指标与 AgentEvent 发射由 ./agent.ts 负责）。
 //
 // 语义：同一条响应内 message_start / usage 事件携带的是**累计快照**而非增量
@@ -12,6 +12,8 @@ import type { StreamEvent } from "engine:llm";
 export interface Usage {
   input: number;
   output: number;
+  /** 推理 token（output 的子集；OpenAI wire 携带，其余 wire 缺省 0）。 */
+  reasoningTokens: number;
   cacheRead: number;
   cacheWrite: number;
   cacheWrite1h: number;
@@ -19,7 +21,7 @@ export interface Usage {
 
 /** 全零用量。 */
 export function zeroUsage(): Usage {
-  return { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0 };
+  return { input: 0, output: 0, reasoningTokens: 0, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0 };
 }
 
 /** 两级用量相加（session 累计）。 */
@@ -27,6 +29,7 @@ export function addUsage(a: Usage, b: Usage): Usage {
   return {
     input: a.input + b.input,
     output: a.output + b.output,
+    reasoningTokens: a.reasoningTokens + b.reasoningTokens,
     cacheRead: a.cacheRead + b.cacheRead,
     cacheWrite: a.cacheWrite + b.cacheWrite,
     cacheWrite1h: a.cacheWrite1h + b.cacheWrite1h,
@@ -49,6 +52,7 @@ export class UsageAccumulator {
     const t = this.turn;
     if (ev.inputTokens !== undefined) t.input = ev.inputTokens;
     if (ev.outputTokens !== undefined) t.output = ev.outputTokens;
+    if (ev.reasoningTokens !== undefined) t.reasoningTokens = ev.reasoningTokens;
     if (ev.cacheReadTokens !== undefined) t.cacheRead = ev.cacheReadTokens;
     if (ev.cacheWriteTokens !== undefined) t.cacheWrite = ev.cacheWriteTokens;
     if (ev.cacheWrite1hTokens !== undefined) t.cacheWrite1h = ev.cacheWrite1hTokens;

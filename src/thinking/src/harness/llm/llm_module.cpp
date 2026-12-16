@@ -147,6 +147,8 @@ JSValue EventToJS(JSContext* ctx, const llm::StreamEvent& e) {
         JS_SetPropertyStr(ctx, o, "providerData", JS_NewString(ctx, e.providerData.c_str()));
     if (e.inputTokens) JS_SetPropertyStr(ctx, o, "inputTokens", JS_NewInt64(ctx, e.inputTokens));
     if (e.outputTokens) JS_SetPropertyStr(ctx, o, "outputTokens", JS_NewInt64(ctx, e.outputTokens));
+    if (e.reasoningTokens)
+        JS_SetPropertyStr(ctx, o, "reasoningTokens", JS_NewInt64(ctx, e.reasoningTokens));
     if (e.cacheReadTokens) JS_SetPropertyStr(ctx, o, "cacheReadTokens", JS_NewInt64(ctx, e.cacheReadTokens));
     if (e.cacheWriteTokens) JS_SetPropertyStr(ctx, o, "cacheWriteTokens", JS_NewInt64(ctx, e.cacheWriteTokens));
     if (e.cacheWrite1hTokens)

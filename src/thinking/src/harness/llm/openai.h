@@ -1,12 +1,14 @@
 // OpenAI wire 适配器（M5-b，architecture.md §15.7）：两种 SSE 形状 → 统一 StreamEvent。
 // 与 AnthropicAdapter 同一目标词汇（agent 业务不感知 provider 方言，只消费统一事件）。
 //   - Chat Completions：仅 `data:` 行（无 `event:`），`data: [DONE]` 终止；
-//     `choices[0].delta.content` → TextDelta，`delta.tool_calls[i]` 按 index 分片累积，
-//     `finish_reason` → Usage{stopReason}，顶层 `usage` → Usage{tokens}。
+//     `choices[0].delta.content` / `delta.refusal` → TextDelta，`delta.tool_calls[i]` 按 index 分片累积，
+//     `finish_reason` → Usage{stopReason}（content_filter/refusal 归一为 "refusal"），
+//     顶层 `usage` → Usage{tokens}（含 completion_tokens_details.reasoning_tokens）。
 //   - Responses：语义化 `event:` 行（response.*），按 output_index 分块；
-//     output_text.delta → TextDelta，function_call_arguments.delta → ToolCallDelta，
+//     output_text.delta / refusal.delta → TextDelta，function_call_arguments.delta → ToolCallDelta，
 //     output_item.added/done（function_call）→ ToolCallStart/End，
-//     reasoning_summary_text.delta → ThinkingDelta，response.completed → Usage + Done。
+//     reasoning_summary_text.delta → ThinkingDelta，response.completed → Usage + Done
+//     （incomplete_details.reason content_filter 归一为 "refusal"；usage.output_tokens_details.reasoning_tokens 透出）。
 // 解析错误以 Error 事件上报（可被 JS 捕获）；空帧/未知事件静默跳过。
 #pragma once
 

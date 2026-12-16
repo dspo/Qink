@@ -1,5 +1,7 @@
 #include "harness/llm/openai.h"
 
+#include "harness/llm/json_get.h"
+
 #include "simdjson.h"
 
 namespace harness::llm {
@@ -11,42 +13,23 @@ simdjson::dom::parser& Parser() {
     thread_local simdjson::dom::parser p;
     return p;
 }
-// 子对象取值：显式 get()（不抛异常）后再访问；缺失/类型不符时返回 false。
-// 注意不可返回默认构造的 element：simdjson debug 版对空 tape 的访问会断言。
-bool GetChild(simdjson::dom::element el, const char* key, simdjson::dom::element& out) {
-    return el[key].get(out) == simdjson::SUCCESS;
-}
-std::string GetStr(simdjson::dom::element el, const char* key) {
-    std::string_view v;
-    if (el[key].get(v) == simdjson::SUCCESS) return std::string(v);
-    return {};
-}
-int64_t GetInt(simdjson::dom::element el, const char* key) {
-    int64_t v = 0;
-    if (el[key].get(v) == simdjson::SUCCESS) return v;
-    return 0;
-}
-// 二级取值（el[obj_key][key]），中间层缺失时安全返回空值。
-std::string GetStrAt(simdjson::dom::element el, const char* obj_key, const char* key) {
-    simdjson::dom::element inner;
-    if (!GetChild(el, obj_key, inner)) return {};
-    return GetStr(inner, key);
-}
-int64_t GetIntAt(simdjson::dom::element el, const char* obj_key, const char* key) {
-    simdjson::dom::element inner;
-    if (!GetChild(el, obj_key, inner)) return 0;
-    return GetInt(inner, key);
-}
 // 自动前缀缓存命中数：chat 为 usage.prompt_tokens_details.cached_tokens，
 // Responses 为 usage.input_tokens_details.cached_tokens；缺失安全归零（无 cache-write 计数）。
 int64_t GetCachedTokens(simdjson::dom::element usage, const char* details_key) {
     return GetIntAt(usage, details_key, "cached_tokens");
 }
-// OpenAI finish_reason / Responses status → Anthropic 词汇（统一 StreamEvent 的 stopReason 面）。
+// 推理 token 用量：chat 为 usage.completion_tokens_details.reasoning_tokens，
+// Responses 为 usage.output_tokens_details.reasoning_tokens；缺失安全归零（outputTokens 的子集）。
+int64_t GetReasoningTokens(simdjson::dom::element usage, const char* details_key) {
+    return GetIntAt(usage, details_key, "reasoning_tokens");
+}
+// OpenAI finish_reason / Responses incomplete_details.reason → Anthropic stop_reason 词汇
+//（统一 StreamEvent 的 stopReason 面）。
 std::string MapStopReason(std::string_view reason) {
     if (reason == "stop" || reason == "end" || reason == "completed") return "end_turn";
     if (reason == "tool_calls" || reason == "function_call") return "tool_use";
     if (reason == "length" || reason == "max_output_tokens") return "max_tokens";
+    if (reason == "content_filter" || reason == "refusal") return "refusal";
     return std::string(reason);
 }
 StreamEvent ErrorEvent(std::string msg, const std::string& raw, bool include_raw, const char* error_type) {
@@ -118,12 +101,14 @@ void OpenAIChatAdapter::OnFrame(const SseFrame& frame, std::vector<StreamEvent>&
     int64_t in_tok = 0;
     int64_t out_tok = 0;
     int64_t cached_tok = 0;
+    int64_t reasoning_tok = 0;
     bool has_usage = false;
     if (GetChild(d, "usage", usage) && usage.is_object()) {
         has_usage = true;
         in_tok = GetInt(usage, "prompt_tokens");
         out_tok = GetInt(usage, "completion_tokens");
         cached_tok = GetCachedTokens(usage, "prompt_tokens_details");
+        reasoning_tok = GetReasoningTokens(usage, "completion_tokens_details");
     }
 
     simdjson::dom::element choice;
@@ -134,6 +119,7 @@ void OpenAIChatAdapter::OnFrame(const SseFrame& frame, std::vector<StreamEvent>&
             e.inputTokens = in_tok;
             e.outputTokens = out_tok;
             e.cacheReadTokens = cached_tok;
+            e.reasoningTokens = reasoning_tok;
             if (include_raw_) e.raw = frame.data;
             out.push_back(std::move(e));
         }
@@ -145,6 +131,7 @@ void OpenAIChatAdapter::OnFrame(const SseFrame& frame, std::vector<StreamEvent>&
         in_tok = GetInt(usage, "prompt_tokens");
         out_tok = GetInt(usage, "completion_tokens");
         cached_tok = GetCachedTokens(usage, "prompt_tokens_details");
+        reasoning_tok = GetReasoningTokens(usage, "completion_tokens_details");
     }
 
     simdjson::dom::element delta;
@@ -169,6 +156,17 @@ void OpenAIChatAdapter::OnFrame(const SseFrame& frame, std::vector<StreamEvent>&
             StreamEvent e;
             e.type = StreamEventType::TextDelta;
             e.text = std::move(content);
+            if (include_raw_) e.raw = frame.data;
+            out.push_back(std::move(e));
+        }
+
+        // 拒答文本（string）：与 Responses 的 response.refusal.delta 同义，归一为 TextDelta
+        //（contentIndex 同样缺省），不静默丢弃。
+        std::string refusal = GetStr(delta, "refusal");
+        if (!refusal.empty()) {
+            StreamEvent e;
+            e.type = StreamEventType::TextDelta;
+            e.text = std::move(refusal);
             if (include_raw_) e.raw = frame.data;
             out.push_back(std::move(e));
         }
@@ -232,6 +230,7 @@ void OpenAIChatAdapter::OnFrame(const SseFrame& frame, std::vector<StreamEvent>&
         e.inputTokens = in_tok;
         e.outputTokens = out_tok;
         e.cacheReadTokens = cached_tok;
+        e.reasoningTokens = reasoning_tok;
         e.stopReason = MapStopReason(finish);
         if (include_raw_) e.raw = frame.data;
         out.push_back(std::move(e));
@@ -427,8 +426,10 @@ void OpenAIResponsesAdapter::OnFrame(const SseFrame& frame, std::vector<StreamEv
             usage.inputTokens = GetIntAt(response, "usage", "input_tokens");
             usage.outputTokens = GetIntAt(response, "usage", "output_tokens");
             simdjson::dom::element usage_el;
-            if (GetChild(response, "usage", usage_el))
+            if (GetChild(response, "usage", usage_el)) {
                 usage.cacheReadTokens = GetCachedTokens(usage_el, "input_tokens_details");
+                usage.reasoningTokens = GetReasoningTokens(usage_el, "output_tokens_details");
+            }
         }
         std::string incomplete = has_response ? GetStrAt(response, "incomplete_details", "reason") : "";
         if (!incomplete.empty()) {

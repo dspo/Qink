@@ -79,6 +79,12 @@ static std::vector<SseFrame> ParseSliced(const std::string& s, size_t slice) {
     return frames;
 }
 
+static int CountType(const std::vector<StreamEvent>& evs, StreamEventType t) {
+    int n = 0;
+    for (const auto& e : evs) n += e.type == t ? 1 : 0;
+    return n;
+}
+
 static std::vector<StreamEvent> Adapt(const std::vector<SseFrame>& frames) {
     AnthropicAdapter a;
     std::vector<StreamEvent> evs;
@@ -306,6 +312,74 @@ int main() {
         }
         Check(start && end && idx == 0 && data == "opaque==" && evs.back().type == StreamEventType::Done,
               "anthropic.redacted_thinking_stream");
+    }
+
+    // ---- 健壮性：帧缺关键子对象（非合规网关）不崩、计数归零、不误报 Error ----
+    {
+        // message_start 缺 message 键：仍发 MessageStart（inputTokens=0），无 Error
+        AnthropicAdapter a;
+        std::vector<StreamEvent> evs;
+        a.OnFrame({"message_start", "{\"type\":\"message_start\"}"}, evs);
+        Check(evs.size() == 1 && evs[0].type == StreamEventType::MessageStart &&
+                  evs[0].inputTokens == 0 && evs[0].cacheReadTokens == 0 &&
+                  evs[0].cacheWriteTokens == 0 && evs[0].cacheWrite1hTokens == 0,
+              "anthropic.message_start_without_message_key_zero_tokens");
+        Check(CountType(evs, StreamEventType::Error) == 0, "anthropic.message_start_without_message_no_error");
+    }
+    {
+        // message 在、usage 缺：同上
+        AnthropicAdapter a;
+        std::vector<StreamEvent> evs;
+        a.OnFrame({"message_start", "{\"type\":\"message_start\",\"message\":{\"id\":\"msg_x\"}}"}, evs);
+        Check(evs.size() == 1 && evs[0].type == StreamEventType::MessageStart && evs[0].inputTokens == 0 &&
+                  CountType(evs, StreamEventType::Error) == 0,
+              "anthropic.message_start_without_usage_key_zero_tokens");
+    }
+    {
+        // content_block_start 缺 content_block：跳过；后续 stop 不崩
+        AnthropicAdapter a;
+        std::vector<StreamEvent> evs;
+        a.OnFrame({"content_block_start", "{\"type\":\"content_block_start\",\"index\":0}"}, evs);
+        a.OnFrame({"content_block_stop", "{\"type\":\"content_block_stop\",\"index\":0}"}, evs);
+        Check(evs.empty(), "anthropic.content_block_start_without_block_skipped");
+    }
+    {
+        // start 缺 content_block 被跳过后，同 index 的 signature_delta / stop 走 blocks_[idx]
+        // 默认构造的幻影块路径：不崩、不产事件、stop 时 erase（钉住 anthropic.cpp 的 operator[] 路径）。
+        AnthropicAdapter a;
+        std::vector<StreamEvent> evs;
+        a.OnFrame({"content_block_start", "{\"type\":\"content_block_start\",\"index\":0}"}, evs);
+        a.OnFrame({"content_block_delta",
+                   "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"signature_delta\","
+                   "\"signature\":\"sig\"}}"},
+                  evs);
+        a.OnFrame({"content_block_stop", "{\"type\":\"content_block_stop\",\"index\":0}"}, evs);
+        Check(evs.empty(), "anthropic.phantom_block_signature_delta_no_event_no_crash");
+    }
+    {
+        // content_block_delta 缺 delta：跳过，不误报 Error
+        AnthropicAdapter a;
+        std::vector<StreamEvent> evs;
+        a.OnFrame({"content_block_delta", "{\"type\":\"content_block_delta\",\"index\":0}"}, evs);
+        Check(evs.empty(), "anthropic.content_block_delta_without_delta_skipped");
+    }
+    {
+        // message_delta 缺 usage / delta：Usage 事件仍产出（0 token、无 stop_reason、不置终态）
+        AnthropicAdapter a;
+        std::vector<StreamEvent> evs;
+        a.OnFrame({"message_delta", "{\"type\":\"message_delta\"}"}, evs);
+        Check(evs.size() == 1 && evs[0].type == StreamEventType::Usage && evs[0].outputTokens == 0 &&
+                  evs[0].stopReason.empty() && !a.saw_terminal(),
+              "anthropic.message_delta_without_usage_delta");
+    }
+    {
+        // error 帧缺 error.message：回退通配文案，仍为 provider 错误
+        AnthropicAdapter a;
+        std::vector<StreamEvent> evs;
+        a.OnFrame({"error", "{\"type\":\"error\"}"}, evs);
+        Check(evs.size() == 1 && evs[0].type == StreamEventType::Error &&
+                  evs[0].errorType == "provider" && evs[0].error == "anthropic error",
+              "anthropic.error_frame_without_message_fallback");
     }
 
     std::printf("\n%s (%d failures)\n", g_fail == 0 ? "ALL PASS" : "FAILED", g_fail);

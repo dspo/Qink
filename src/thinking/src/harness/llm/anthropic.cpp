@@ -1,5 +1,7 @@
 #include "harness/llm/anthropic.h"
 
+#include "harness/llm/json_get.h"
+
 #include "simdjson.h"
 
 namespace harness::llm {
@@ -10,22 +12,6 @@ simdjson::dom::parser& Parser() {
     //（simdjson DOM parser 非线程安全；同线程多次 OnFrame 串行复用安全）。
     thread_local simdjson::dom::parser p;
     return p;
-}
-std::string GetStr(simdjson::dom::element el, const char* key) {
-    std::string_view v;
-    if (el[key].get(v) == simdjson::SUCCESS) return std::string(v);
-    return {};
-}
-int64_t GetInt(simdjson::dom::element el, const char* key) {
-    int64_t v = 0;
-    if (el[key].get(v) == simdjson::SUCCESS) return v;
-    return 0;
-}
-// 二级取值（el[obj_key][key]），中间层缺失时安全返回 0。
-int64_t GetIntAt(simdjson::dom::element el, const char* obj_key, const char* key) {
-    simdjson::dom::element inner;
-    if (el[obj_key].get(inner) != simdjson::SUCCESS) return 0;
-    return GetInt(inner, key);
 }
 // prompt-cache 用量（Anthropic usage）：命中 read / 写入 creation / 1h TTL 桶；缺失字段安全归零。
 void FillCacheUsage(simdjson::dom::element usage, StreamEvent& e) {
@@ -60,7 +46,8 @@ void AnthropicAdapter::OnFrame(const SseFrame& frame, std::vector<StreamEvent>& 
         e.errorType = "provider";
         if (include_raw_) e.raw = frame.data;
         auto doc = Parser().parse(frame.data.data(), frame.data.size());
-        if (!doc.error()) e.error = GetStr(doc.value()["error"], "message");
+        simdjson::dom::element err;
+        if (!doc.error() && GetChild(doc.value(), "error", err)) e.error = GetStr(err, "message");
         if (e.error.empty()) e.error = "anthropic error";
         out.push_back(std::move(e));
         return;
@@ -86,16 +73,22 @@ void AnthropicAdapter::OnFrame(const SseFrame& frame, std::vector<StreamEvent>& 
     if (ev == "message_start") {
         StreamEvent e;
         e.type = StreamEventType::MessageStart;
-        e.inputTokens = GetInt(d["message"]["usage"], "input_tokens");
-        FillCacheUsage(d["message"]["usage"], e);
+        // 逐层 GetChild：message / usage 任一层缺失（非合规网关）→ 计数归零，仍发 MessageStart
+        simdjson::dom::element message, usage;
+        if (GetChild(d, "message", message) && GetChild(message, "usage", usage)) {
+            e.inputTokens = GetInt(usage, "input_tokens");
+            FillCacheUsage(usage, e);
+        }
         if (include_raw_) e.raw = frame.data;
         out.push_back(std::move(e));
     } else if (ev == "content_block_start") {
+        simdjson::dom::element block;
+        if (!GetChild(d, "content_block", block)) return;  // 无块描述：无法判定块类型，跳过
         int idx = static_cast<int>(GetInt(d, "index"));
-        std::string bt = GetStr(d["content_block"], "type");
+        std::string bt = GetStr(block, "type");
         BlockState state;
         state.type = bt;
-        if (bt == "redacted_thinking") state.redacted_data = GetStr(d["content_block"], "data");
+        if (bt == "redacted_thinking") state.redacted_data = GetStr(block, "data");
         blocks_[idx] = state;
         if (bt == "thinking" || bt == "redacted_thinking") {
             StreamEvent e;
@@ -107,17 +100,19 @@ void AnthropicAdapter::OnFrame(const SseFrame& frame, std::vector<StreamEvent>& 
             StreamEvent e;
             e.type = StreamEventType::ToolCallStart;
             e.contentIndex = idx;
-            e.toolCallId = GetStr(d["content_block"], "id");
-            e.toolName = GetStr(d["content_block"], "name");
+            e.toolCallId = GetStr(block, "id");
+            e.toolName = GetStr(block, "name");
             if (include_raw_) e.raw = frame.data;
             out.push_back(std::move(e));
         }
     } else if (ev == "content_block_delta") {
+        simdjson::dom::element delta;
+        if (!GetChild(d, "delta", delta)) return;  // 无 delta 载荷：跳过
         int idx = static_cast<int>(GetInt(d, "index"));
-        std::string dt = GetStr(d["delta"], "type");
+        std::string dt = GetStr(delta, "type");
         if (dt == "signature_delta") {
             // 签名片段不单独产事件：累积到块状态，content_block_stop 时随 ThinkingEnd 发出。
-            blocks_[idx].signature += GetStr(d["delta"], "signature");
+            blocks_[idx].signature += GetStr(delta, "signature");
             return;
         }
         StreamEvent e;
@@ -125,13 +120,13 @@ void AnthropicAdapter::OnFrame(const SseFrame& frame, std::vector<StreamEvent>& 
         if (include_raw_) e.raw = frame.data;
         if (dt == "text_delta") {
             e.type = StreamEventType::TextDelta;
-            e.text = GetStr(d["delta"], "text");
+            e.text = GetStr(delta, "text");
         } else if (dt == "thinking_delta") {
             e.type = StreamEventType::ThinkingDelta;
-            e.text = GetStr(d["delta"], "thinking");
+            e.text = GetStr(delta, "thinking");
         } else if (dt == "input_json_delta") {
             e.type = StreamEventType::ToolCallDelta;
-            e.text = GetStr(d["delta"], "partial_json");
+            e.text = GetStr(delta, "partial_json");
         } else {
             return;  // 未知 delta 忽略
         }
@@ -163,9 +158,12 @@ void AnthropicAdapter::OnFrame(const SseFrame& frame, std::vector<StreamEvent>& 
     } else if (ev == "message_delta") {
         StreamEvent e;
         e.type = StreamEventType::Usage;
-        e.outputTokens = GetInt(d["usage"], "output_tokens");
-        FillCacheUsage(d["usage"], e);  // 部分网关把缓存计数放在 message_delta.usage：同样透出
-        e.stopReason = GetStr(d["delta"], "stop_reason");
+        simdjson::dom::element usage, delta;
+        if (GetChild(d, "usage", usage)) {
+            e.outputTokens = GetInt(usage, "output_tokens");
+            FillCacheUsage(usage, e);  // 部分网关把缓存计数放在 message_delta.usage：同样透出
+        }
+        if (GetChild(d, "delta", delta)) e.stopReason = GetStr(delta, "stop_reason");
         if (!e.stopReason.empty()) terminal_ = true;
         if (include_raw_) e.raw = frame.data;
         out.push_back(std::move(e));

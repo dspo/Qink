@@ -40,6 +40,7 @@ struct StreamEvent {
     std::string raw;             // 原始帧 JSON 透传（仅 includeRaw/debug 逃生舱，§15.7）
     int64_t inputTokens = 0;     // MessageStart
     int64_t outputTokens = 0;    // Usage
+    int64_t reasoningTokens = 0;     // 推理 token（Usage 携带；outputTokens 的子集，OpenAI wire 携带）
     int64_t cacheReadTokens = 0;     // prompt cache 命中（read）tokens
     int64_t cacheWriteTokens = 0;    // 写入 prompt cache（creation）的 tokens
     int64_t cacheWrite1hTokens = 0;  // cache creation 中 1h TTL 桶（Anthropic 扩展保留）

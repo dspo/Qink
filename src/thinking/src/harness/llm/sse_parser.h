@@ -21,6 +21,9 @@ public:
     void Flush(std::vector<SseFrame>& out);
 
 private:
+    // 单行处理（Feed 的完整行与 Flush 的无换行尾行共用，字段规则一致）：剥 \r、跳过注释行、
+    // 切字段名；空行 = 帧边界；仅 event/data 参与组帧（id/retry 等忽略且不计入 has_field_）。
+    void HandleLine(std::string_view line, std::vector<SseFrame>& out);
     void Dispatch(std::vector<SseFrame>& out);
     std::string buf_;
     std::string cur_event_;

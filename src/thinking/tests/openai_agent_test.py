@@ -52,7 +52,8 @@ CHAT_TOOL_SSE = (
     + oai_data({"id": "chatcmpl-mock", "choices": [{"index": 0, "delta": {"tool_calls": [
         {"index": 0, "function": {"arguments": "\"Paris\"}"}}]}, "finish_reason": None}]})
     + oai_data({"id": "chatcmpl-mock", "choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]})
-    + oai_data({"id": "chatcmpl-mock", "choices": [], "usage": {"prompt_tokens": 21, "completion_tokens": 13, "total_tokens": 34}})
+    + oai_data({"id": "chatcmpl-mock", "choices": [], "usage": {"prompt_tokens": 21, "completion_tokens": 13, "total_tokens": 34,
+                                                             "completion_tokens_details": {"reasoning_tokens": 7}}})
     + "data: [DONE]\n\n"
 )
 CHAT_TEXT_SSE = (
@@ -88,7 +89,8 @@ RESP_TOOL_SSE = (
                                                        "name": "get_weather", "arguments": "{\"city\":\"Paris\"}"}})
     + oai_event("response.completed", {"type": "response.completed", "response": {
         "id": "resp_1", "status": "completed",
-        "usage": {"input_tokens": 30, "output_tokens": 12, "total_tokens": 42},
+        "usage": {"input_tokens": 30, "output_tokens": 12, "total_tokens": 42,
+                 "output_tokens_details": {"reasoning_tokens": 5}},
         "output": [
             {"id": "rs_1", "type": "reasoning",
              "summary": [{"type": "summary_text", "text": "Thinking."}],
@@ -194,6 +196,10 @@ def main():
         text = "".join(e["payload"].get("delta", "") for e in evs if e["type"] == "message_update")
         check("sunny in Paris" in text, "oaiagent.chat.final_text")
         check(len(server.chat_requests) == 2, "oaiagent.chat.two_requests")
+        # usage.completion_tokens_details.reasoning_tokens → Usage.reasoningTokens → usage AgentEvent（C++→JS 全链）
+        chat_usage = [e["payload"] for e in evs if e["type"] == "usage"]
+        check(len(chat_usage) == 2 and chat_usage[0].get("reasoningTokens") == 7
+              and chat_usage[1].get("reasoningTokens", 0) == 0, "oaiagent.chat.reasoning_tokens_streamed")
         if len(server.chat_requests) == 2:
             r0, r1 = server.chat_requests
             check(all(x["path"] == "/v1/chat/completions" for x in server.chat_requests),
@@ -261,6 +267,9 @@ def main():
         text2 = "".join(e["payload"].get("delta", "") for e in evs2 if e["type"] == "message_update")
         check("sunny in Paris" in text2, "oaiagent.resp.final_text")
         check(len(server.resp_requests) == 2, "oaiagent.resp.two_requests")
+        # response.completed.usage.output_tokens_details.reasoning_tokens → Usage.reasoningTokens
+        resp_usage = [e["payload"] for e in evs2 if e["type"] == "usage"]
+        check(len(resp_usage) == 2 and resp_usage[0].get("reasoningTokens") == 5, "oaiagent.resp.reasoning_tokens_streamed")
         if len(server.resp_requests) == 2:
             q0, q1 = server.resp_requests
             check(all(x["path"] == "/v1/responses" for x in server.resp_requests),

@@ -614,6 +614,179 @@ int main() {
               "openai_responses.provider_state_skipped_on_incomplete");
     }
 
+    // ---- Chat：delta.refusal（拒答文本，string）→ TextDelta，与 Responses 同义 ----
+    {
+        OpenAIChatAdapter a;
+        std::vector<StreamEvent> evs;
+        a.OnFrame({"message",
+                   "{\"choices\":[{\"index\":0,\"delta\":{\"refusal\":\"I can't help with that.\"},"
+                   "\"finish_reason\":null}]}"},
+                  evs);
+        a.OnFrame({"message",
+                   "{\"choices\":[{\"index\":0,\"delta\":{\"refusal\":\" Sorry.\"},\"finish_reason\":null}]}"},
+                  evs);
+        std::string text;
+        bool idx_default = true;
+        for (const auto& e : evs) {
+            if (e.type != StreamEventType::TextDelta) continue;
+            text += e.text;
+            idx_default = idx_default && e.contentIndex < 0;  // Chat 文本块无 index：缺省
+        }
+        Check(evs.size() == 2 && text == "I can't help with that. Sorry." && idx_default,
+              "openai_chat.delta_refusal_to_text_delta");
+        Check(CountType(evs, StreamEventType::Error) == 0, "openai_chat.delta_refusal_no_error");
+    }
+    {
+        // content 与 refusal 同片：各产一帧，顺序 content → refusal
+        OpenAIChatAdapter a;
+        std::vector<StreamEvent> evs;
+        a.OnFrame({"message",
+                   "{\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Note: \","
+                   "\"refusal\":\"no\"},\"finish_reason\":null}]}"},
+                  evs);
+        Check(evs.size() == 2 && evs[0].type == StreamEventType::TextDelta &&
+                  evs[0].text == "Note: " && evs[1].type == StreamEventType::TextDelta &&
+                  evs[1].text == "no",
+              "openai_chat.delta_content_and_refusal_order");
+    }
+    {
+        // include_raw=false：refusal 帧同样不透 raw
+        OpenAIChatAdapter a(false);
+        std::vector<StreamEvent> evs;
+        a.OnFrame({"message", "{\"choices\":[{\"index\":0,\"delta\":{\"refusal\":\"no\"}}]}"}, evs);
+        Check(evs.size() == 1 && evs[0].raw.empty(), "openai_chat.delta_refusal_include_raw_false");
+    }
+
+    // ---- Chat：finish_reason:"content_filter" → Anthropic 词汇 "refusal" ----
+    {
+        OpenAIChatAdapter a;
+        std::vector<StreamEvent> evs;
+        a.OnFrame({"message",
+                   "{\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"content_filter\"}]}"},
+                  evs);
+        Check(evs.size() == 1 && evs[0].type == StreamEventType::Usage &&
+                  evs[0].stopReason == "refusal" && a.saw_terminal(),
+              "openai_chat.finish_reason_content_filter_maps_to_refusal");
+    }
+
+    // ---- Chat：usage.completion_tokens_details.reasoning_tokens → Usage.reasoningTokens ----
+    {
+        // 末尾 usage-only 帧（choices 为空）
+        OpenAIChatAdapter a;
+        std::vector<StreamEvent> evs;
+        a.OnFrame({"message",
+                   "{\"choices\":[],\"usage\":{\"prompt_tokens\":100,\"completion_tokens\":40,"
+                   "\"completion_tokens_details\":{\"reasoning_tokens\":30}}}"},
+                  evs);
+        Check(evs.size() == 1 && evs[0].type == StreamEventType::Usage &&
+                  evs[0].outputTokens == 40 && evs[0].reasoningTokens == 30,
+              "openai_chat.usage_reasoning_tokens");
+    }
+    {
+        // usage 与 finish_reason 同帧：同一 Usage 事件携带 stopReason + reasoningTokens
+        OpenAIChatAdapter a;
+        std::vector<StreamEvent> evs;
+        a.OnFrame({"message",
+                   "{\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],"
+                   "\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":5,"
+                   "\"completion_tokens_details\":{\"reasoning_tokens\":4}}}"},
+                  evs);
+        Check(evs.size() == 1 && evs[0].stopReason == "end_turn" && evs[0].reasoningTokens == 4,
+              "openai_chat.finish_frame_reasoning_tokens");
+    }
+    {
+        // 非标网关：usage 放 choice 内，同样透出
+        OpenAIChatAdapter a;
+        std::vector<StreamEvent> evs;
+        a.OnFrame({"message",
+                   "{\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\","
+                   "\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":5,"
+                   "\"completion_tokens_details\":{\"reasoning_tokens\":2}}}]}"},
+                  evs);
+        Check(evs.size() == 1 && evs[0].reasoningTokens == 2,
+              "openai_chat.choice_usage_reasoning_tokens");
+    }
+    {
+        // 缺 completion_tokens_details / reasoning_tokens → 归零
+        OpenAIChatAdapter a;
+        std::vector<StreamEvent> evs;
+        a.OnFrame({"message",
+                   "{\"choices\":[],\"usage\":{\"prompt_tokens\":100,\"completion_tokens\":40,"
+                   "\"completion_tokens_details\":{}}}"},
+                  evs);
+        Check(evs.size() == 1 && evs[0].reasoningTokens == 0,
+              "openai_chat.usage_reasoning_tokens_absent_zero");
+    }
+
+    // ---- Responses：response.refusal.delta → TextDelta（output_index 为块身份）----
+    {
+        OpenAIResponsesAdapter a;
+        std::vector<StreamEvent> evs;
+        a.OnFrame({"response.refusal.delta",
+                   "{\"type\":\"response.refusal.delta\",\"output_index\":0,\"item_id\":\"msg_1\","
+                   "\"delta\":\"I can't\"}"},
+                  evs);
+        a.OnFrame({"response.refusal.delta",
+                   "{\"type\":\"response.refusal.delta\",\"output_index\":0,\"item_id\":\"msg_1\","
+                   "\"delta\":\" help with that.\"}"},
+                  evs);
+        std::string text;
+        bool idx_ok = true;
+        for (const auto& e : evs) {
+            if (e.type != StreamEventType::TextDelta) continue;
+            text += e.text;
+            idx_ok = idx_ok && e.contentIndex == 0;
+        }
+        Check(evs.size() == 2 && text == "I can't help with that." && idx_ok,
+              "openai_responses.refusal_delta_to_text_delta");
+    }
+
+    // ---- Responses：incomplete_details.reason:"content_filter" → "refusal" ----
+    {
+        OpenAIResponsesAdapter a;
+        std::vector<StreamEvent> evs;
+        a.OnFrame({"response.incomplete",
+                   "{\"type\":\"response.incomplete\",\"response\":{\"status\":\"incomplete\","
+                   "\"incomplete_details\":{\"reason\":\"content_filter\"},"
+                   "\"usage\":{\"input_tokens\":5,\"output_tokens\":3}}}"},
+                  evs);
+        Check(evs.size() == 2 && evs[0].type == StreamEventType::Usage &&
+                  evs[0].stopReason == "refusal" && evs[1].type == StreamEventType::Done &&
+                  a.saw_terminal(),
+              "openai_responses.incomplete_content_filter_maps_to_refusal");
+    }
+
+    // ---- Responses：usage.output_tokens_details.reasoning_tokens → Usage.reasoningTokens ----
+    {
+        OpenAIResponsesAdapter a;
+        std::vector<StreamEvent> evs;
+        a.OnFrame({"response.completed",
+                   "{\"type\":\"response.completed\",\"response\":{\"status\":\"completed\","
+                   "\"usage\":{\"input_tokens\":90,\"output_tokens\":70,"
+                   "\"input_tokens_details\":{\"cached_tokens\":60},"
+                   "\"output_tokens_details\":{\"reasoning_tokens\":50}}}}"},
+                  evs);
+        bool usage_ok = false;
+        for (const auto& e : evs) {
+            if (e.type != StreamEventType::Usage) continue;
+            usage_ok = e.inputTokens == 90 && e.outputTokens == 70 && e.cacheReadTokens == 60 &&
+                       e.reasoningTokens == 50;
+        }
+        Check(usage_ok, "openai_responses.usage_reasoning_tokens");
+    }
+    {
+        // 缺 output_tokens_details → 归零（其余 usage 字段不受影响）
+        OpenAIResponsesAdapter a;
+        std::vector<StreamEvent> evs;
+        a.OnFrame({"response.completed",
+                   "{\"type\":\"response.completed\",\"response\":{\"status\":\"completed\","
+                   "\"usage\":{\"input_tokens\":9,\"output_tokens\":7}}}"},
+                  evs);
+        Check(evs.size() == 2 && evs[0].type == StreamEventType::Usage &&
+                  evs[0].reasoningTokens == 0 && evs[0].outputTokens == 7,
+              "openai_responses.usage_reasoning_tokens_absent_zero");
+    }
+
     std::printf("\n%s (%d failures)\n", g_fail == 0 ? "ALL PASS" : "FAILED", g_fail);
     return g_fail == 0 ? 0 : 1;
 }

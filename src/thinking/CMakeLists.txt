@@ -441,6 +441,11 @@ if(HARNESS_BUILD_TESTS)
     target_link_libraries(harness_openai_test PRIVATE harness)
     harness_target_build_flags(harness_openai_test)
 
+    # ---- 通用 SSE 帧解析器单测（Feed/Flush 字段规则一致、半包/粘包、多行 data）----
+    add_executable(harness_sse_parser_test tests/sse_parser_test.cpp)
+    target_link_libraries(harness_sse_parser_test PRIVATE harness)
+    harness_target_build_flags(harness_sse_parser_test)
+
     # ---- engine:llm 并发安全验收（多线程并发 SSE 解析；每线程 parser）----
     add_executable(harness_llm_concurrency_test tests/llm_concurrency_test.cpp)
     target_link_libraries(harness_llm_concurrency_test PRIVATE harness)
@@ -509,6 +514,7 @@ if(HARNESS_BUILD_TESTS)
     add_test(NAME acceptance COMMAND harness_tests)
     add_test(NAME llm_parse COMMAND harness_llm_test)
     add_test(NAME openai_wire COMMAND harness_openai_test)
+    add_test(NAME sse_parser COMMAND harness_sse_parser_test)
     add_test(NAME llm_concurrency COMMAND harness_llm_concurrency_test)
     add_test(NAME runtime_classes COMMAND harness_runtime_classes_test)
     add_test(NAME jsonl COMMAND harness_jsonl_test)

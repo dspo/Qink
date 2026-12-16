@@ -122,6 +122,8 @@ export interface UsageStats {
   cacheWrite: number;
   /** cache creation 中 1h TTL 桶（Anthropic 扩展；可选）。 */
   cacheWrite1h?: number;
+  /** 推理 token（output 的子集；OpenAI wire 携带，可选，缺省视为 0）。 */
+  reasoningTokens?: number;
   totalTokens?: number;
   cost?: number;
 }
@@ -979,6 +981,9 @@ function contextOf(entries: SessionEntry[], branch: SessionEntry[]): SessionCont
       usage.cacheWrite += e.usage.cacheWrite ?? 0;
       if (e.usage.cacheWrite1h !== undefined) {
         usage.cacheWrite1h = (usage.cacheWrite1h ?? 0) + e.usage.cacheWrite1h;
+      }
+      if (e.usage.reasoningTokens !== undefined) {
+        usage.reasoningTokens = (usage.reasoningTokens ?? 0) + e.usage.reasoningTokens;
       }
       if (e.usage.totalTokens !== undefined) {
         usage.totalTokens = (usage.totalTokens ?? 0) + e.usage.totalTokens;

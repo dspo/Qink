@@ -314,6 +314,8 @@ declare module "engine:llm" {
     inputTokens?: number;
     /** 输出 tokens（usage 事件携带，为该响应的累计快照）。 */
     outputTokens?: number;
+    /** 推理 token（usage 事件携带，outputTokens 的子集；OpenAI wire 携带）。 */
+    reasoningTokens?: number;
     /** prompt cache 命中（cache read）的 tokens（message_start / usage 事件携带）。 */
     cacheReadTokens?: number;
     /** 写入 prompt cache（cache creation）的 tokens（Anthropic wire 携带）。 */
