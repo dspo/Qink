@@ -225,6 +225,89 @@ int main() {
         Check(has_raw, "anthropic.include_raw_true_keeps_raw");
     }
 
+    // ---- Anthropic extended thinking：thinking_start/delta/end + signature（回放必需）----
+    {
+        static const char* kThinkingSse =
+            "event: message_start\n"
+            "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_th\",\"usage\":{\"input_tokens\":30}}}\n\n"
+            "event: content_block_start\n"
+            "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"\",\"signature\":\"\"}}\n\n"
+            "event: content_block_delta\n"
+            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"Let me \"}}\n\n"
+            "event: content_block_delta\n"
+            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"think.\"}}\n\n"
+            "event: content_block_delta\n"
+            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"signature_delta\",\"signature\":\"sig_abc\"}}\n\n"
+            "event: content_block_stop\n"
+            "data: {\"type\":\"content_block_stop\",\"index\":0}\n\n"
+            "event: content_block_start\n"
+            "data: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n"
+            "event: content_block_delta\n"
+            "data: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"text_delta\",\"text\":\"Answer\"}}\n\n"
+            "event: content_block_stop\n"
+            "data: {\"type\":\"content_block_stop\",\"index\":1}\n\n"
+            "event: message_delta\n"
+            "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":9}}\n\n"
+            "event: message_stop\n"
+            "data: {\"type\":\"message_stop\"}\n\n";
+        auto evs = Adapt(ParseSliced(kThinkingSse, 4096));
+        bool start = false, end = false;
+        int start_idx = -1, end_idx = -1, text_idx = -99;
+        std::string th, sig, text;
+        int thinking_end_count = 0;
+        for (const auto& e : evs) {
+            if (e.type == StreamEventType::ThinkingStart) {
+                start = true;
+                start_idx = e.contentIndex;
+            } else if (e.type == StreamEventType::ThinkingDelta) {
+                th += e.text;
+            } else if (e.type == StreamEventType::ThinkingEnd) {
+                ++thinking_end_count;
+                end = true;
+                end_idx = e.contentIndex;
+                sig = e.signature;
+            } else if (e.type == StreamEventType::TextDelta) {
+                text += e.text;
+                text_idx = e.contentIndex;
+            }
+        }
+        Check(start && start_idx == 0 && th == "Let me think." && end && end_idx == 0 &&
+                  sig == "sig_abc" && thinking_end_count == 1,
+              "anthropic.thinking_signature_stream");
+        Check(text == "Answer" && text_idx == 1, "anthropic.thinking_text_index");
+    }
+
+    // ---- redacted_thinking：thinking_end 携 opaque data ----
+    {
+        static const char* kRedactedSse =
+            "event: message_start\n"
+            "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_rd\",\"usage\":{\"input_tokens\":12}}}\n\n"
+            "event: content_block_start\n"
+            "data: {\"type\":\"content_block_start\",\"index\":0,"
+            "\"content_block\":{\"type\":\"redacted_thinking\",\"data\":\"opaque==\"}}\n\n"
+            "event: content_block_stop\n"
+            "data: {\"type\":\"content_block_stop\",\"index\":0}\n\n"
+            "event: message_delta\n"
+            "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},"
+            "\"usage\":{\"output_tokens\":3}}\n\n"
+            "event: message_stop\n"
+            "data: {\"type\":\"message_stop\"}\n\n";
+        auto evs = Adapt(ParseSliced(kRedactedSse, 4096));
+        bool start = false, end = false;
+        std::string data;
+        int idx = -1;
+        for (const auto& e : evs) {
+            if (e.type == StreamEventType::ThinkingStart) start = true;
+            if (e.type == StreamEventType::ThinkingEnd) {
+                end = true;
+                idx = e.contentIndex;
+                data = e.redactedData;
+            }
+        }
+        Check(start && end && idx == 0 && data == "opaque==" && evs.back().type == StreamEventType::Done,
+              "anthropic.redacted_thinking_stream");
+    }
+
     std::printf("\n%s (%d failures)\n", g_fail == 0 ? "ALL PASS" : "FAILED", g_fail);
     return g_fail == 0 ? 0 : 1;
 }

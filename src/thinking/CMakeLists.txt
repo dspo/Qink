@@ -650,6 +650,11 @@ if(HARNESS_BUILD_TESTS)
              COMMAND harness_cli run ${CMAKE_CURRENT_SOURCE_DIR}/tests/todo_selftest.js)
     set_tests_properties(todo PROPERTIES TIMEOUT 60)
 
+    # ---- Anthropic extended thinking 回放纯函数自测（provider 方言开/关/无签名/多块）----
+    add_test(NAME thinking
+             COMMAND harness_cli run ${CMAKE_CURRENT_SOURCE_DIR}/tests/thinking_selftest.js)
+    set_tests_properties(thinking PROPERTIES TIMEOUT 60)
+
     # ---- 端到端（内嵌 mock Anthropic SSE，无需真实 key）----
     find_package(Python3 COMPONENTS Interpreter)
     if(Python3_Interpreter_FOUND)
@@ -706,6 +711,14 @@ if(HARNESS_BUILD_TESTS)
         add_test(NAME todo_e2e
                  COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/todo_test.py)
         set_tests_properties(todo_e2e PROPERTIES
+            ENVIRONMENT "HARNESS_BIN=$<TARGET_FILE:harness_cli>"
+            TIMEOUT 120)
+
+        # Anthropic extended thinking 回放端到端：thinking+signature 落盘/工具循环回传/resume/
+        # 关闭 thinking 剥离（mock Anthropic SSE，无需真实 key）。
+        add_test(NAME thinking_replay_e2e
+                 COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/thinking_replay_test.py)
+        set_tests_properties(thinking_replay_e2e PROPERTIES
             ENVIRONMENT "HARNESS_BIN=$<TARGET_FILE:harness_cli>"
             TIMEOUT 120)
 

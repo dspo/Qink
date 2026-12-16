@@ -23,9 +23,16 @@ public:
     [[nodiscard]] bool saw_terminal() const { return terminal_; }
 
 private:
+    // 单块状态（index → 块类型 + 累积的 thinking 签名 / redacted data）。
+    struct BlockState {
+        std::string type;
+        std::string signature;
+        std::string redacted_data;
+    };
+
     bool include_raw_ = true;
     bool terminal_ = false;
-    std::map<int, std::string> block_type_;  // index → text/thinking/tool_use
+    std::map<int, BlockState> blocks_;
 };
 
 }  // namespace harness::llm

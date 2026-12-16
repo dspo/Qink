@@ -6,7 +6,9 @@ const char* StreamEventTypeName(StreamEventType t) {
     switch (t) {
         case StreamEventType::MessageStart: return "message_start";
         case StreamEventType::TextDelta: return "text_delta";
+        case StreamEventType::ThinkingStart: return "thinking_start";
         case StreamEventType::ThinkingDelta: return "thinking_delta";
+        case StreamEventType::ThinkingEnd: return "thinking_end";
         case StreamEventType::ToolCallStart: return "toolcall_start";
         case StreamEventType::ToolCallDelta: return "toolcall_delta";
         case StreamEventType::ToolCallEnd: return "toolcall_end";

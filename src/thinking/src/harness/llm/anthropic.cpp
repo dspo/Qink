@@ -93,8 +93,17 @@ void AnthropicAdapter::OnFrame(const SseFrame& frame, std::vector<StreamEvent>& 
     } else if (ev == "content_block_start") {
         int idx = static_cast<int>(GetInt(d, "index"));
         std::string bt = GetStr(d["content_block"], "type");
-        block_type_[idx] = bt;
-        if (bt == "tool_use") {
+        BlockState state;
+        state.type = bt;
+        if (bt == "redacted_thinking") state.redacted_data = GetStr(d["content_block"], "data");
+        blocks_[idx] = state;
+        if (bt == "thinking" || bt == "redacted_thinking") {
+            StreamEvent e;
+            e.type = StreamEventType::ThinkingStart;
+            e.contentIndex = idx;
+            if (include_raw_) e.raw = frame.data;
+            out.push_back(std::move(e));
+        } else if (bt == "tool_use") {
             StreamEvent e;
             e.type = StreamEventType::ToolCallStart;
             e.contentIndex = idx;
@@ -106,6 +115,11 @@ void AnthropicAdapter::OnFrame(const SseFrame& frame, std::vector<StreamEvent>& 
     } else if (ev == "content_block_delta") {
         int idx = static_cast<int>(GetInt(d, "index"));
         std::string dt = GetStr(d["delta"], "type");
+        if (dt == "signature_delta") {
+            // 签名片段不单独产事件：累积到块状态，content_block_stop 时随 ThinkingEnd 发出。
+            blocks_[idx].signature += GetStr(d["delta"], "signature");
+            return;
+        }
         StreamEvent e;
         e.contentIndex = idx;
         if (include_raw_) e.raw = frame.data;
@@ -119,12 +133,27 @@ void AnthropicAdapter::OnFrame(const SseFrame& frame, std::vector<StreamEvent>& 
             e.type = StreamEventType::ToolCallDelta;
             e.text = GetStr(d["delta"], "partial_json");
         } else {
-            return;  // 未知 delta（如 signature_delta）忽略
+            return;  // 未知 delta 忽略
         }
         out.push_back(std::move(e));
     } else if (ev == "content_block_stop") {
         int idx = static_cast<int>(GetInt(d, "index"));
-        if (block_type_[idx] == "tool_use") {
+        auto it = blocks_.find(idx);
+        if (it == blocks_.end()) return;
+        BlockState st = std::move(it->second);
+        blocks_.erase(it);
+        if (st.type == "thinking" || st.type == "redacted_thinking") {
+            StreamEvent e;
+            e.type = StreamEventType::ThinkingEnd;
+            e.contentIndex = idx;
+            if (st.type == "thinking") {
+                e.signature = std::move(st.signature);
+            } else {
+                e.redactedData = std::move(st.redacted_data);
+            }
+            if (include_raw_) e.raw = frame.data;
+            out.push_back(std::move(e));
+        } else if (st.type == "tool_use") {
             StreamEvent e;
             e.type = StreamEventType::ToolCallEnd;
             e.contentIndex = idx;

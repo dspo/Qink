@@ -10,7 +10,9 @@ namespace harness::llm {
 enum class StreamEventType {
     MessageStart,     // message_start（含输入 token）
     TextDelta,        // content_block_delta: text_delta
+    ThinkingStart,    // content_block_start: thinking / redacted_thinking（contentIndex）
     ThinkingDelta,    // content_block_delta: thinking_delta
+    ThinkingEnd,      // content_block_stop: thinking（signature）/ redacted_thinking（redactedData）
     ToolCallStart,    // content_block_start: tool_use（id/name）
     ToolCallDelta,    // content_block_delta: input_json_delta（arguments 碎片）
     ToolCallEnd,      // content_block_stop（tool_use 块结束）
@@ -40,6 +42,11 @@ struct StreamEvent {
     int64_t cacheReadTokens = 0;     // prompt cache 命中（read）tokens
     int64_t cacheWriteTokens = 0;    // 写入 prompt cache（creation）的 tokens
     int64_t cacheWrite1hTokens = 0;  // cache creation 中 1h TTL 桶（Anthropic 扩展保留）
+    // 推理块回放面（Anthropic extended thinking）：
+    // ThinkingEnd 携带 signature（thinking 块必须原样回传的签名）或 redactedData
+    // （redacted_thinking 块的 opaque data；与 signature 互斥）。
+    std::string signature;
+    std::string redactedData;
 };
 
 const char* StreamEventTypeName(StreamEventType t);

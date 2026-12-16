@@ -635,7 +635,12 @@ async function streamTurn(
 
   for (let attempt = 1; ; attempt++) {
     let text = "";
+    let textIndex = -1;
     const toolCallAcc = new ToolCallAccumulator();
+    // Anthropic extended thinking 块（按 contentIndex 归并；thinking_delta 仅展示流如
+    // OpenAI reasoning summary 没有 thinking_start，不进入可回放块）。
+    const thinkingBlocks = new Map<number, { text: string; signature: string; redactedData: string }>();
+    const finalizedThinking: Array<{ contentIndex: number; block: ContentBlock }> = [];
     let stopReason = "end_turn";
     emit("message_start", { role: "assistant" });
     let unregisterAbort: (() => void) | null = null;
@@ -661,10 +666,36 @@ async function streamTurn(
         if (cfg.debug) emit("raw_event", { type: ev.type, raw: ev.raw });
         usage.observe(ev);
         if (ev.type === "text_delta") {
+          if (textIndex < 0 && typeof ev.contentIndex === "number") textIndex = ev.contentIndex;
           text += ev.text || "";
           emit("message_update", { delta: ev.text || "" });
+        } else if (ev.type === "thinking_start") {
+          thinkingBlocks.set(ev.contentIndex ?? 0, { text: "", signature: "", redactedData: "" });
         } else if (ev.type === "thinking_delta") {
           emit("reasoning_update", { delta: ev.text || "" });
+          const acc = thinkingBlocks.get(ev.contentIndex ?? 0);
+          if (acc !== undefined) acc.text += ev.text || "";
+        } else if (ev.type === "thinking_end") {
+          const idx = ev.contentIndex ?? 0;
+          const acc = thinkingBlocks.get(idx) ?? { text: "", signature: "", redactedData: "" };
+          if (ev.signature) acc.signature = ev.signature;
+          if (ev.redactedData) acc.redactedData = ev.redactedData;
+          thinkingBlocks.delete(idx);
+          if (acc.redactedData !== "") {
+            finalizedThinking.push({
+              contentIndex: idx,
+              block: { type: "redacted_thinking", data: acc.redactedData },
+            });
+          } else {
+            finalizedThinking.push({
+              contentIndex: idx,
+              block: {
+                type: "thinking",
+                thinking: acc.text,
+                ...(acc.signature !== "" ? { signature: acc.signature } : {}),
+              },
+            });
+          }
         } else if (ev.type === "toolcall_start") {
           // 按 contentIndex 归并（并行工具调用块可交错：start0…start1…end0…end1）。
           // engine:llm 在 toolcall_start 恒携带 toolCallId/toolName（adapter 恒填，EventToJS 非空才写）
@@ -685,7 +716,8 @@ async function streamTurn(
       // M20：流收束后统一解析参数（严格 → 尾部修复 → 拒绝）。修复成功的调用可执行；
       // malformed 由 agent loop 合成失败 tool_result（不执行）。assistant content 的
       // tool_use.input 必须是合法 JSON：不可救时落 {}（错误面在 tool_result）。
-      const finalized = toolCallAcc.finish().map(
+      const toolDrafts = toolCallAcc.finish();
+      const finalized = toolDrafts.map(
         (tc): FinalizedToolCall => ({
           id: tc.id,
           name: tc.name,
@@ -693,16 +725,35 @@ async function streamTurn(
           args: parseToolArgs(tc.argsJson),
         }),
       );
-      const content: ContentBlock[] = [];
-      if (text) content.push({ type: "text", text });
-      for (const tc of finalized) {
-        content.push({
-          type: "tool_use",
-          id: tc.id,
-          name: tc.name,
-          input: displayedToolInput(tc.args),
+      // 按 contentIndex 排序组装 assistant content（thinking 块必须在 text/tool_use 之前，
+      // 保持与 Anthropic 响应块序一致，工具循环回传签名块时不被重排）。
+      const ordered: Array<{ contentIndex: number; seq: number; block: ContentBlock }> = [];
+      let seq = 0;
+      for (const item of finalizedThinking) {
+        ordered.push({ contentIndex: item.contentIndex, seq: seq++, block: item.block });
+      }
+      if (text) {
+        ordered.push({
+          contentIndex: textIndex >= 0 ? textIndex : -1,
+          seq: seq++,
+          block: { type: "text", text },
         });
       }
+      for (let i = 0; i < finalized.length; i++) {
+        const tc = finalized[i];
+        ordered.push({
+          contentIndex: toolDrafts[i].contentIndex,
+          seq: seq++,
+          block: {
+            type: "tool_use",
+            id: tc.id,
+            name: tc.name,
+            input: displayedToolInput(tc.args),
+          },
+        });
+      }
+      ordered.sort((a, b) => a.contentIndex - b.contentIndex || a.seq - b.seq);
+      const content: ContentBlock[] = ordered.map((item) => item.block);
       // 成功一次请求 = 该前缀已进入缓存：留作 warming 的字节一致重放源（M16-a）。
       // 只记成功响应：失败/降级尝试的 body 可能未建缓存，重放无意义。
       lastRequest = {

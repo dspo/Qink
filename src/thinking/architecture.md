@@ -992,7 +992,7 @@ Tier A 的能力调用是进程内 native binding，Tier B 是 RPC，业务代�
 
 | 层 | 职责 | 语言 |
 |---|---|---|
-| `engine:llm` C++ SDK | 三大标准 wire（openai-completions / openai-responses / anthropic-messages）的 SSE 帧状态机 → 统一 `StreamEvent{MessageStart\|TextDelta\|ThinkingDelta\|ToolCallStart/Delta/End\|Usage\|Done\|Error}`；请求体由 JS 方言层构造（见下 ADR）；后台线程 + libcurl multi（`curl_multi_wakeup` 毫秒级 cancel、连接 30s / 空闲 300s 超时、`CURLOPT_NOSIGNAL`、重定向保留 POST）；消费驱动双有界队列（raw 块/字节 + events 帧粒度）条件变量背压；429/503 退避在 JS 韧性层 | C++（C++20） |
+| `engine:llm` C++ SDK | 三大标准 wire（openai-completions / openai-responses / anthropic-messages）的 SSE 帧状态机 → 统一 `StreamEvent{MessageStart\|TextDelta\|ThinkingStart/Delta/End\|ToolCallStart/Delta/End\|Usage\|Done\|Error}`；请求体由 JS 方言层构造（见下 ADR）；后台线程 + libcurl multi（`curl_multi_wakeup` 毫秒级 cancel、连接 30s / 空闲 300s 超时、`CURLOPT_NOSIGNAL`、重定向保留 POST）；消费驱动双有界队列（raw 块/字节 + events 帧粒度）条件变量背压；429/503 退避在 JS 韧性层 | C++（C++20） |
 | 共享传输核 | 通用 SSE 分帧（`\n\n`、`event:` 行、`data: [DONE]`）、双有界队列 + WriteCb 条件变量背压、curl multi 传输 | C++ |
 | JS Provider 方言层 | 各厂商/网关拦截器：extraHeaders / extraBody 深度合并、raw 帧透传消费、模型路由/降级；热更新下发 | TS/JS |
 | 新协议逃生舱 | 非标准长尾协议：业务用 `engine:net.sse()` 原语 + JS 适配器自实现，经注册表挂载 | JS |
@@ -1029,6 +1029,13 @@ Responses 用语义化 `event:` 行（response.output_text.delta 等）；Anthro
   不跨 JS 边界，避免逐 delta 克隆整帧 JSON。
 - **取消**：`cancel()` / `for await` break 清空缓冲并即时收束（`StreamEnd`/span），挂起 `next()` reject
   `AbortError`（message "aborted"），此后 `next()` → done；并发/重复 `next()` 抛 TypeError。
+- **推理块回放（Anthropic extended thinking）**：adapter 对 thinking 块发
+  `thinking_start` / `thinking_delta` / `thinking_end`（`signature` 累积于块结束；
+  `redacted_thinking` 走 `thinking_end.redactedData`）；业务 session 的 ContentBlock 增
+  `thinking{thinking,signature?}` / `redacted_thinking{data}`（pi 格式兼容，落盘持久化）。
+  Anthropic 方言在 `thinking` 开启时按原块序回传带 signature 的 thinking / redacted_thinking
+  （工具循环下一请求必需），关闭时剥离（避免 API 拒绝）；无 signature 的展示块不注入 wire。
+  OpenAI 系方言忽略 thinking 块。
 统一 StreamEvent 与 pi 的 AssistantMessageEvent 同构（附录 C），业务层照 pi 契约设计。
 
 ### 15.8 性能与工期影响

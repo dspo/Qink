@@ -51,6 +51,23 @@ export interface ImageBlock {
 }
 
 /**
+ * Anthropic extended thinking 推理块（pi 内容块同形）。
+ * signature 为模型返回的签名，工具循环回传必须原样带回（thinking 开启时）；
+ * 缺少 signature 的块仅作展示/落盘，不注入 Anthropic wire。
+ */
+export interface ThinkingBlock {
+  type: "thinking";
+  thinking: string;
+  signature?: string;
+}
+
+/** redacted_thinking 块（opaque data 原样回传；不回显思考内容）。 */
+export interface RedactedThinkingBlock {
+  type: "redacted_thinking";
+  data: string;
+}
+
+/**
  * 工具装载新增 block（M14-b）：wire 上作为尾部 user 消息的 append-only delta 内容，
  * 不修改 system/tools 前缀（architecture.md §20.2）。持久化时以 custom_message 承载，
  * 结构化工具状态另由 system message 的 toolsAdded/toolsRemoved 表达（M10 格式）。
@@ -73,6 +90,8 @@ export type ContentBlock =
   | ToolUseBlock
   | ToolResultBlock
   | ImageBlock
+  | ThinkingBlock
+  | RedactedThinkingBlock
   | ToolAdditionBlock
   | ToolRemovalBlock;
 

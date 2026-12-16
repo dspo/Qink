@@ -28,6 +28,8 @@ function blocksTokens(blocks: readonly ContentBlock[]): number {
     else if (block.type === "tool_result")
       total += typeof block.content === "string" ? estimateTokens(block.content) : blocksTokens(block.content);
     else if (block.type === "image") total += IMAGE_TOKEN_ESTIMATE;
+    else if (block.type === "thinking") total += estimateTokens(block.thinking);
+    else if (block.type === "redacted_thinking") total += estimateTokens(block.data);
   }
   return total;
 }

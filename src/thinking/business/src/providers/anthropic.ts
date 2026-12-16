@@ -88,8 +88,20 @@ function cacheControl(retention: CacheRetention): JsonObject | undefined {
 
 // neutral 块 → wire block（浅拷贝：块字段随生成序稳定，且不回写调用方对象）。
 // image（M16-c）→ Anthropic image source：{type:"base64", media_type, data}。
+// thinking/redacted_thinking：仅当本次请求开启了 extended thinking 且 thinking 块带
+// signature 时回传（工具循环必需）；否则剥离（关闭 thinking 时带 thinking 块会被 API 拒）。
 // tool_result 的 rich 块数组递归还原（图像可嵌在 tool_result 内容里）；string 内容不变。
-function wireBlock(block: ContentBlock): JsonObject {
+function wireBlock(block: ContentBlock, allowThinking: boolean): JsonObject | null {
+  if (block.type === "thinking") {
+    if (!allowThinking) return null;
+    const signature = block.signature ?? "";
+    if (signature === "") return null; // 无签名的展示块不可回传
+    return { type: "thinking", thinking: block.thinking, signature };
+  }
+  if (block.type === "redacted_thinking") {
+    if (!allowThinking) return null;
+    return { type: "redacted_thinking", data: block.data };
+  }
   if (block.type === "image") {
     return {
       type: "image",
@@ -97,7 +109,10 @@ function wireBlock(block: ContentBlock): JsonObject {
     };
   }
   if (block.type === "tool_result" && typeof block.content !== "string") {
-    return { ...block, content: block.content.map((b) => wireBlock(b)) };
+    const content = block.content
+      .map((b) => wireBlock(b, allowThinking))
+      .filter((b): b is JsonObject => b !== null);
+    return { ...block, content };
   }
   return { ...block } as JsonObject;
 }
@@ -126,7 +141,7 @@ function wireTools(tools: AnthropicTool[], retention: CacheRetention): JsonObjec
 
 // messages → wire 数组：确定性归一后逐块还原；断点打在最后一条 user 消息的末块。
 // 前缀稳定性由「不重排 + 已提交消息不可变」保证：后续 turn 只在尾部追加。
-function wireMessages(messages: ChatMessage[], retention: CacheRetention): JsonObject[] {
+function wireMessages(messages: ChatMessage[], retention: CacheRetention, allowThinking: boolean): JsonObject[] {
   const normalized = normalizeMessages(messages);
   let lastUser = -1;
   for (let i = normalized.length - 1; i >= 0; i--) {
@@ -136,7 +151,9 @@ function wireMessages(messages: ChatMessage[], retention: CacheRetention): JsonO
     }
   }
   return normalized.map((msg, i) => {
-    const blocks = msg.content.map((block) => wireBlock(block));
+    const blocks = msg.content
+      .map((block) => wireBlock(block, allowThinking))
+      .filter((block): block is JsonObject => block !== null);
     const cc = i === lastUser ? cacheControl(retention) : undefined;
     if (cc && blocks.length > 0) blocks[blocks.length - 1].cache_control = cc;
     return { role: msg.role, content: blocks };
@@ -192,7 +209,7 @@ export function buildAnthropicBody(o: AnthropicRequestOptions): JsonObject {
     max_tokens: o.maxTokens ?? DEFAULT_MAX_TOKENS,
     stream: true, // 必需：否则 Anthropic 返回非流式 JSON，SSE 解析器拿不到帧
     system: systemBlocks(o.system, retention),
-    messages: wireMessages(messages, retention),
+    messages: wireMessages(messages, retention, o.thinking !== undefined),
     tools: wireTools(tools, retention),
   };
   if (o.thinking !== undefined) {

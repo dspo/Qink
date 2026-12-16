@@ -282,7 +282,9 @@ declare module "engine:llm" {
     type:
       | "message_start"
       | "text_delta"
+      | "thinking_start"
       | "thinking_delta"
+      | "thinking_end"
       | "toolcall_start"
       | "toolcall_delta"
       | "toolcall_end"
@@ -297,6 +299,10 @@ declare module "engine:llm" {
     /** 工具调用 id / 名（toolcall_* 事件携带）。 */
     toolCallId?: string;
     toolName?: string;
+    /** thinking 块签名（thinking_end 携带，Anthropic extended thinking 回传必需）。 */
+    signature?: string;
+    /** redacted_thinking 块的 opaque data（thinking_end 携带，与 signature 互斥）。 */
+    redactedData?: string;
     /** 停止原因（usage 事件携带，如 "end_turn" / "tool_use"；各 wire 归一为 Anthropic 词汇）。 */
     stopReason?: string;
     /** 输入 tokens（message_start / usage 事件携带；Anthropic 为未命中缓存的新增输入）。 */

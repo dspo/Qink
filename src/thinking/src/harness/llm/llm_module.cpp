@@ -142,6 +142,8 @@ JSValue EventToJS(JSContext* ctx, const llm::StreamEvent& e) {
     if (e.httpStatus) JS_SetPropertyStr(ctx, o, "httpStatus", JS_NewInt32(ctx, e.httpStatus));
     if (e.retryAfterMs) JS_SetPropertyStr(ctx, o, "retryAfterMs", JS_NewInt64(ctx, e.retryAfterMs));
     if (!e.requestId.empty()) JS_SetPropertyStr(ctx, o, "requestId", JS_NewString(ctx, e.requestId.c_str()));
+    if (!e.signature.empty()) JS_SetPropertyStr(ctx, o, "signature", JS_NewString(ctx, e.signature.c_str()));
+    if (!e.redactedData.empty()) JS_SetPropertyStr(ctx, o, "redactedData", JS_NewString(ctx, e.redactedData.c_str()));
     if (e.inputTokens) JS_SetPropertyStr(ctx, o, "inputTokens", JS_NewInt64(ctx, e.inputTokens));
     if (e.outputTokens) JS_SetPropertyStr(ctx, o, "outputTokens", JS_NewInt64(ctx, e.outputTokens));
     if (e.cacheReadTokens) JS_SetPropertyStr(ctx, o, "cacheReadTokens", JS_NewInt64(ctx, e.cacheReadTokens));
