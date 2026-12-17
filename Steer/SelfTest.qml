@@ -33,8 +33,7 @@ Item {
         ShellStore.sidebarWidth = w
     }
 
-    // 在指定组追加一个 thinking 页（Scintilla 拖拽 fuzz 夹具：同组双 thinking
-    // 页分屏后两侧都是光栅代理，拖分隔柄时代理面压力加倍）
+    // 在指定组追加一个 thinking 页（自检夹具：同组双 thinking 页分屏）
     function addThinkingTo(nid) {
         return ShellStore.instantiate("thinking", nid)
     }

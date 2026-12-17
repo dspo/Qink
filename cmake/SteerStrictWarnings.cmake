@@ -1,6 +1,6 @@
 # 项目 C++ 严格警告的统一施加入口（docs/cpp-qml-engineering-spec.md §1.1）。
 #
-# 仅对项目目标施加，第三方 FetchContent/vcpkg/Scintilla 目标不套。
+# 仅对项目目标施加，第三方 FetchContent/vcpkg 目标与 libs/quickmirror（自持警告集）不套。
 # 目录级用法（根 CMakeLists 在第三方 add_subdirectory 之后调用）：
 #   steer_enable_strict_warnings_directory()
 # 目标级用法（thinking 子工程 / 单目标）：

@@ -13,7 +13,7 @@ BENCH_DIR=build/bench
 SHOTS_DIR=build/shots/thinking
 # 整目录重建（run-qml-tests.sh testmod 同款）：纯 cp 覆盖会留源码已删/
 # 改名的幽灵组件，台架可能误加载旧文件假绿
-rm -rf "$BENCH_DIR/Steer"
+rm -rf "$BENCH_DIR/Steer" "$BENCH_DIR/QuickMirror"
 mkdir -p "$BENCH_DIR/Steer/thinking/suggest" "$SHOTS_DIR" "$BENCH_DIR/Steer/thinking/annotate"
 
 cp build/Steer/qmldir "$BENCH_DIR/Steer/qmldir"
@@ -30,14 +30,11 @@ cp -R Steer/thinking/mermaid "$BENCH_DIR/Steer/thinking/mermaid"
 cp Steer/thinking/annotate/*.qml "$BENCH_DIR/Steer/thinking/annotate/"
 sed -e '/^prefer /d' -e 's/ 1\.0 / /' -e 's| Steer/| |g' "$BENCH_DIR/Steer/qmldir" > "$BENCH_DIR/Steer/qmldir.tmp"
 mv "$BENCH_DIR/Steer/qmldir.tmp" "$BENCH_DIR/Steer/qmldir"
-# 编辑器子树（Composer → ScintillaInput 换装）：源拷贝 + 引擎件同签名垫片
-#（SteerScintillaEdit 是 QApplication 侧 C++ 件，qml 直跑以 TextEdit 垫片占位；
-# qmldir 内 C++ 声明削除，垫片经 ScintillaInput 同目录隐式解析）
-mkdir -p "$BENCH_DIR/Steer/thinking/editor"
-cp Steer/thinking/editor/ScintillaInput.qml "$BENCH_DIR/Steer/thinking/editor/"
-cp script/bench-shims/SteerScintillaEdit.qml "$BENCH_DIR/Steer/thinking/editor/SteerScintillaEdit.qml"
-sed -e '/^SteerScintillaEdit/d' "$BENCH_DIR/Steer/qmldir" > "$BENCH_DIR/Steer/qmldir.tmp"
-mv "$BENCH_DIR/Steer/qmldir.tmp" "$BENCH_DIR/Steer/qmldir"
+# 编辑器子树（Composer → EditorInput 换装）：源拷贝 + QuickMirror.Editor
+# 同签名垫片（qml 直跑载不了 C++ QML 模块，垫片模块放 import 根下）
+mkdir -p "$BENCH_DIR/Steer/thinking/editor" "$BENCH_DIR/QuickMirror/Editor"
+cp Steer/thinking/editor/EditorInput.qml "$BENCH_DIR/Steer/thinking/editor/"
+cp script/bench-shims/QuickMirror/Editor/EditorView.qml script/bench-shims/QuickMirror/Editor/qmldir "$BENCH_DIR/QuickMirror/Editor/"
 
 QML_BIN=${QML_BIN:-$ROOT/build/steer_qml_runner}
 

@@ -22,8 +22,8 @@ TESTMOD=build/testmod
 # 整目录重建（评审三轮应修项 6）：旧写法只清 math/mermaid、其余纯 cp 覆盖——
 # 源码已删/改名的组件在 testmod 留幽灵文件，用例可能误加载旧组件假绿。
 # rm -rf 后全量重拷（qmldir 剥离逻辑不变）。
-rm -rf "$TESTMOD/Steer"
-mkdir -p "$TESTMOD/Steer/thinking/annotate" "$TESTMOD/Steer/thinking/suggest" build/shots/finish
+rm -rf "$TESTMOD/Steer" "$TESTMOD/QuickMirror"
+mkdir -p "$TESTMOD/Steer/thinking/annotate" "$TESTMOD/Steer/thinking/suggest" "$TESTMOD/QuickMirror/Editor" build/shots/finish
 
 cp "$QMLMOD/qmldir" "$TESTMOD/Steer/qmldir"
 cp "$QMLMOD/Steer.qmltypes" "$TESTMOD/Steer/Steer.qmltypes"
@@ -37,14 +37,13 @@ cp -R Steer/thinking/mermaid "$TESTMOD/Steer/thinking/mermaid"
 cp Steer/thinking/annotate/*.qml "$TESTMOD/Steer/thinking/annotate/"
 # QuoteComposer 经模块 singleton 加载链拉起 suggest 子树：qml 随拷贝
 cp Steer/thinking/suggest/*.qml "$TESTMOD/Steer/thinking/suggest/"
-# 编辑器子树（Composer → ScintillaInput 换装；Wave3H 的 ThinkingSheet 用例
-# 实例化生产 sheet）：源拷贝 + 引擎件同签名垫片（SteerScintillaEdit 是
-# QApplication 侧 C++ 件，qmltestrunner 注不了，垫片经同目录隐式解析；
-# qmldir 内 C++ 声明削除——editfork/thinking shots 同款做法）
+# 编辑器子树（Composer → EditorInput 换装；Wave3H 的 ThinkingSheet 用例
+# 实例化生产 sheet）：源拷贝 + QuickMirror.Editor 同签名垫片（C++ QML 模块
+# 在自定义 runner 注不了，垫片模块放 import 根下）
 mkdir -p "$TESTMOD/Steer/thinking/editor"
-cp Steer/thinking/editor/ScintillaInput.qml "$TESTMOD/Steer/thinking/editor/"
-cp script/bench-shims/SteerScintillaEdit.qml "$TESTMOD/Steer/thinking/editor/SteerScintillaEdit.qml"
-sed -e '/^prefer /d' -e 's/ 1\.0 / /' -e 's| Steer/| |g' -e '/^SteerScintillaEdit/d' \
+cp Steer/thinking/editor/EditorInput.qml "$TESTMOD/Steer/thinking/editor/"
+cp script/bench-shims/QuickMirror/Editor/EditorView.qml script/bench-shims/QuickMirror/Editor/qmldir "$TESTMOD/QuickMirror/Editor/"
+sed -e '/^prefer /d' -e 's/ 1\.0 / /' -e 's| Steer/| |g' \
     "$TESTMOD/Steer/qmldir" > "$TESTMOD/Steer/qmldir.tmp"
 mv "$TESTMOD/Steer/qmldir.tmp" "$TESTMOD/Steer/qmldir"
 

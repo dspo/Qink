@@ -508,7 +508,6 @@ int runPlaceholder(QQuickItem *selfTest);
 int runRestore(QQuickWindow *window, QQuickItem *selfTest);
 int runTerminate(QQuickItem *selfTest);
 int runThinkingSheet(QQuickWindow *window, QQuickItem *selfTest);
-int runScintillaFuzz(QQuickWindow *window, QQuickItem *selfTest, QQuickItem *canvas);
 int runThinkingApproval(QQuickWindow *window, QQuickItem *selfTest);
 int runCodespace(QQuickWindow *window, QQuickItem *selfTest);
 int runTerminalSheet(QQuickWindow *window, QQuickItem *selfTest);

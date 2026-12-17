@@ -6,7 +6,7 @@ import Steer
 import "suggest"
 import "editor"
 
-// 输入区（编辑器级重写）：ScintillaInput（Scintilla 5.7 光栅代理包装），
+// 输入区（编辑器级重写）：EditorInput（QuickMirror EditorView 包装），
 // 键道/placeholder/行高语义同前（Enter 发送、Shift+Enter 换行、Ctrl+Z /
 // Ctrl+Shift+Z / Ctrl+Y 撤销重做）+ 引用 chips 槽 + 编辑器级 suggest 弹层
 //（/ 命令 · @ 文件，SuggestWidget 生产集成）。
@@ -402,17 +402,17 @@ Rectangle {
             }
         }
 
-        // 编辑器：ScintillaInput 包装面（placeholder 背景 Text 与编辑区同
+        // 编辑器：EditorInput 包装面（placeholder 背景 Text 与编辑区同
         // margins 单一源在包装内；透明融进卡面、聚焦不改卡边框、无焦点描边——
         // caret 即焦点指示）。多行自适应 + 高度帽（超出滚动）：原型 padding
         // 6px 8px、textarea min-height 34（border-box）/max 280、字号 14、
-        // 行高 1.5（Scintilla SCI extra ascent/descent 落地，非 TextEdit 家族）
+        // 行高 1.5（QuickMirror rowPitch 反解落地 21px）
         Item {
             id: inputWrap
             implicitHeight: input.implicitHeight
             Layout.fillWidth: true
 
-            ScintillaInput {
+            EditorInput {
                 id: input
                 anchors.fill: parent
                 // placeholder 文案随宿主状态换装（busy/引用态），可见性（空文本
@@ -423,10 +423,10 @@ Rectangle {
                 // 键道分派（包装 Keys.BeforeItem 内建）：1) suggest 开态优先喂
                 // handleKey（Enter 接受补全不发送）；2) undo/redo 键道；3) Enter
                 // IME 组合中不发送、无 Shift 上抛 sendRequested（fire 语义含
-                // quotes/sendMode 上抛宿主不变）、Shift+Enter 落回 Scintilla 换行
+                // quotes/sendMode 上抛宿主不变）、Shift+Enter 落回 EditorView 换行
                 keyHandler: (event) => suggest.handleKey(event)
-                Accessible.role: Accessible.Grouping // 外壳降普通 role（nit2，真接口在 C++ 真件）
-                Accessible.name: qsTr("消息输入框")
+                Accessible.role: Accessible.Grouping // 外壳降普通 role（nit2，真接口在 EditorView 真件）
+                Accessible.name: qsTr("消息输入区")
                 onSendRequested: root.fire()
             }
             // 键位提示已归位工具条行（右端、窄宽隐藏）——不浮于输入区、不压正文
@@ -829,8 +829,8 @@ Rectangle {
         }
     }
 
-    // 编辑面行高 1.5 已随 Scintilla 引擎落地（SCI_SETEXTRAASCENT/DESCENT，
-    // 见 SteerScintillaEdit::applyTypographicDefaults）；原 ComposerEditFormat
+    // 编辑面行高 1.5 已随 QuickMirror EditorView 落地（见
+    // EditorInput::syncLineHeight）；原 ComposerEditFormat
     // （TextEdit 家族 QQuickTextDocument 逐块补涂）随换装退役
 
     // 访问模式二档菜单（Controls Menu 即 StyledMenu——条目纯 [icon] label
@@ -994,7 +994,7 @@ Rectangle {
 
     // suggest 弹层：与 root 同坐标系（widget 自带 x/y/width/height 几何绑定，
     // 不加 anchors）；z 60 高于外点收起事件面（49）——候选行点击照常接受。
-    // editor 挂引擎件（包装内层 SteerScintillaEdit）：真焦点持有者，且其
+    // editor 挂引擎件（包装内层 QuickMirror EditorView）：真焦点持有者，且其
     // text/cursorPosition/inputMethodComposing 为 TextEdit 同口径读写属性
     SuggestWidget {
         id: suggest

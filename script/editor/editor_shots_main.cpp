@@ -1,10 +1,9 @@
-// editor_shots 主程序（Composer 输入区 Scintilla 重写验收台架，offscreen 不弹窗）：
-// 台架页含真实 C++ 类型（SteerScintillaEdit 需要 QApplication，qml 工具纯
-// QGuiApplication 装不了），故独立 main；QML 页在
-// qrc:/qt/qml/Steer/editor/EditorShots.qml，配置经上下文属性传文件路径。
-// 退出后按 config.compare 做 2x 锐度像素对照（边缘梯度均值，2x 显著高于
-// 1x 基帧 = dpr 校准实证），不达即非零退出。
+// editor_shots 主程序（Composer 输入区 QuickMirror 编辑器验收台架，offscreen
+// 不弹窗）：台架页含真实 C++ QML 模块 QuickMirror.Editor（EditorView），故独立
+// main；QML 页在 qrc:/qt/qml/Steer/editor/EditorShots.qml，配置经上下文属性
+// 传文件路径。退出后按 config.pixel 做主题通道真值对照，不达即非零退出。
 #include <QFile>
+#include <QGuiApplication>
 #include <QImage>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -12,38 +11,13 @@
 #include <QQmlContext>
 #include <QQuickWindow>
 #include <QTimer>
-#include <QtWidgets/QApplication>
 #include <cstdio>
-
-namespace {
-
-// 边缘梯度均值：全图水平相邻像素灰度差的绝对值平均（放大 1000 计）。
-// 原生 2x 光栅的墨缘陡峭（梯度高），1x 纹理 2x 放大的平滑插值梯度低——
-// 同文本同版式两次抓图的差值即锐度实证
-qint64 edgeGradientMean(const QImage &image, qreal *meanOut) {
-    if (image.isNull()) return -1;
-    const QImage gray = image.convertToFormat(QImage::Format_Grayscale8);
-    qint64 total = 0;
-    const int w = gray.width();
-    const int h = gray.height();
-    for (int y = 0; y < h; ++y) {
-        const uchar *line = gray.constScanLine(y);
-        for (int x = 1; x < w; ++x)
-            total += qAbs(static_cast<int>(line[x]) - static_cast<int>(line[x - 1]));
-    }
-    const qint64 count = static_cast<qint64>(w) * (h - 1 > 0 ? h : 1);
-    const qreal mean = count > 0 ? static_cast<qreal>(total) / static_cast<qreal>(count) : 0.0;
-    if (meanOut) *meanOut = mean;
-    return total;
-}
-
-}  // namespace
 
 int main(int argc, char **argv) {
     // QT_QUICK_BACKEND=software 下 Qt Quick 照常出帧；offscreen 平台保证不弹窗
     qputenv("QT_QPA_PLATFORM", "offscreen");
     qputenv("QT_QUICK_CONTROLS_STYLE", "Basic");
-    QApplication app(argc, argv);
+    QGuiApplication app(argc, argv);
 
     QString configPath;
     QQmlApplicationEngine engine;
@@ -81,24 +55,12 @@ int main(int argc, char **argv) {
         QFile cfgFile(configPath);
         if (cfgFile.open(QIODevice::ReadOnly)) {
             const QJsonObject cfg = QJsonDocument::fromJson(cfgFile.readAll()).object();
-            const QString sharpPath = cfg.value(QLatin1String("shot")).toString();
-            const QString basePath = cfg.value(QLatin1String("compare")).toString();
-            if (!sharpPath.isEmpty() && !basePath.isEmpty()) {
-                qreal sharpMean = 0.0;
-                qreal baseMean = 0.0;
-                edgeGradientMean(QImage(sharpPath), &sharpMean);
-                edgeGradientMean(QImage(basePath), &baseMean);
-                const bool pass = baseMean > 0 && sharpMean > baseMean * 1.10;
-                std::printf("BENCH sharp: base=%.4f twox=%.4f ratio=%.3f %s\n", baseMean, sharpMean,
-                            baseMean > 0 ? sharpMean / baseMean : 0.0, pass ? "PASS" : "FAIL");
-                std::fflush(stdout);
-                if (!pass) return 4;
-            }
+            const QString shotPath = cfg.value(QLatin1String("shot")).toString();
             // 评审 A1 像素真值门：cfg.pixel {x,y,r,g,b}（负坐标=距右/下缘偏移）
             // 抓帧逐通道对照——字节序互换在近灰主题下肉眼难辨，通道差取色必现形
             const QJsonObject px = cfg.value(QLatin1String("pixel")).toObject();
             if (!px.isEmpty()) {
-                const QImage img(sharpPath);
+                const QImage img(shotPath);
                 int x = px.value(QLatin1String("x")).toInt();
                 int y = px.value(QLatin1String("y")).toInt();
                 if (x < 0) x += img.width();

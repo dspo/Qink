@@ -1,8 +1,9 @@
-// integrate_shots 主程序（Composer × ScintillaInput 集成验收台架，offscreen
-// 不弹窗）：Composer 含真 C++ 引擎件（SteerScintillaEdit 需要 QApplication，
-// qml 工具纯 QGuiApplication 装不了），故独立 main；QML 页在
+// integrate_shots 主程序（Composer × EditorInput 集成验收台架，offscreen
+// 不弹窗）：Composer 含真 C++ 引擎件（QuickMirror.Editor 的 EditorView，静态
+// 链入本目标），故独立 main；QML 页在
 // qrc:/qt/qml/Steer/integrate/IntegrateShots.qml，配置经上下文属性传文件路径。
 #include <QFile>
+#include <QGuiApplication>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -11,7 +12,6 @@
 #include <QQmlContext>
 #include <QQuickWindow>
 #include <QTimer>
-#include <QtWidgets/QApplication>
 #include <cstdio>
 
 #include "../../src/backend/boundary/qt_ownership.h"
@@ -20,7 +20,7 @@ int main(int argc, char **argv) {
     // QT_QUICK_BACKEND=software 下 Qt Quick 照常出帧；offscreen 平台保证不弹窗
     qputenv("QT_QPA_PLATFORM", "offscreen");
     qputenv("QT_QUICK_CONTROLS_STYLE", "Basic");
-    QApplication app(argc, argv);
+    QGuiApplication app(argc, argv);
 
     QString configPath;
     QQmlApplicationEngine engine;

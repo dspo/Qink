@@ -228,12 +228,13 @@ export async function pipeline(ctx: Ctx): Promise<{ result: string; dmg: string 
       paths.sidecars = await macho.placeSidecar(root, cfg.helpers, manifestText, out);
     },
   );
-  // 许可随包（HPND/MIT 随附义务）：按构建源实际在场的组件强制——旧 tag 树可能
-  // 尚无 Resources/licenses  bundling 段，或组件本身晚于该 tag 引入（如 v0.1.1
-  // 无 Scintilla，无 HPND 义务）。必须在签名前补齐（Resources 进签名封印）；
-  // shim 尾部静态兜底只覆盖工作区模式，tag 模式的契约在这里按源树裁决。
+  // 许可随包（Apache-2.0/MIT 随附义务）：按构建源实际在场的组件强制——旧 tag 树
+  // 可能尚无 Resources/licenses  bundling 段，或组件本身晚于该 tag 引入（如
+  // v0.1.1 无 QuickMirror，无 Apache-2.0 义务）。必须在签名前补齐（Resources 进
+  // 签名封印）；shim 尾部静态兜底只覆盖工作区模式，tag 模式的契约在这里按源树裁决。
   const licenses: Array<[component: string, text: string, name: string]> = [
-    [`${root}/third_party/scintilla`, `${root}/third_party/scintilla/License.txt`, "License.txt"],
+    [`${root}/libs/quickmirror`, `${root}/libs/quickmirror/LICENSE`, "quickmirror-LICENSE"],
+    [`${root}/libs/quickmirror`, `${root}/libs/quickmirror/NOTICE`, "quickmirror-NOTICE"],
     [`${root}/third_party/ghostty-vt`, `${root}/third_party/ghostty-vt/LICENSE`, "LICENSE"],
   ];
   for (const [component, text, name] of licenses) {

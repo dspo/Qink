@@ -34,7 +34,7 @@ cp Steer/thinking/suggest/*.qml "$LINT_DIR/thinking/suggest/"
 cp -R Steer/thinking/math "$LINT_DIR/thinking/math"
 cp -R Steer/thinking/mermaid "$LINT_DIR/thinking/mermaid"
 cp Steer/thinking/annotate/*.qml "$LINT_DIR/thinking/annotate/"
-# thinking/editor/ 子目录同构拷贝（Composer 输入区 Scintilla 包装面）
+# thinking/editor/ 子目录同构拷贝（Composer 输入区 EditorInput 包装面）
 cp Steer/thinking/editor/*.qml "$LINT_DIR/thinking/editor/"
 
 # 源码路径改写：去掉版本号与 Steer/ 前缀（保留 typeinfo，它声明 C++ singleton）
@@ -49,7 +49,7 @@ mv "$LINT_DIR/qmldir.tmp" "$LINT_DIR/qmldir"
 # - .qmllint.ini 定档：MaxWarnings=0 让告警参与退出码；OnlyExplicitCategories=
 #   true 锁定类别清单，brew 浮动升级 Qt 冒出的新告警类别不偷袭门槛
 rc=0
-OUT=$(qmllint -i "$LINT_DIR/qmldir" "$LINT_DIR"/*.qml "$LINT_DIR"/thinking/*.qml \
+OUT=$(qmllint -I "$ROOT/build" -i "$LINT_DIR/qmldir" "$LINT_DIR"/*.qml "$LINT_DIR"/thinking/*.qml \
     "$LINT_DIR"/thinking/suggest/*.qml "$LINT_DIR"/thinking/math/*.qml \
     "$LINT_DIR"/thinking/mermaid/*.qml "$LINT_DIR"/thinking/annotate/*.qml \
     "$LINT_DIR"/thinking/editor/*.qml 2>&1) || rc=$?
@@ -63,7 +63,7 @@ fi
 # ---- 台架门禁扩面（评审三轮应修项）：script 全量台架 QML 纳入 qmllint ----
 # import Steer 经 -I build/lint 命中上面的源码拷贝（qmldir 改写 + typeinfo）。
 # 范围注记：
-# - bench-shims/SteerScintillaEdit.qml 已治本（四轮评审：包 TextEdit 的
+# - bench-shims/QuickMirror/Editor/EditorView.qml 已治本（包 TextEdit 的
 #   FocusScope，无继承冒充/属性覆写），纳入本门禁无豁免。
 # - .js 面：qmllint 只 lint QML 不 lint .js（仓库惯例；js 由 qmltest 与台架
 #   运行行使覆盖），此处拷贝 .js 仅为 import 解析。
@@ -71,13 +71,13 @@ fi
 #   （上下文属性注入 / Loader.item 静态 QObject / TsShots 运行期注册 C++
 #   模块无 qmldir），禁全局放宽。
 rc2=0
-OUT2=$(qmllint -I "$ROOT/build/lint" \
+OUT2=$(qmllint -I "$ROOT/build/lint" -I "$ROOT/build" \
     script/ThinkingBench.qml script/FixaShots.qml \
     script/ComposerShots.qml script/AnnotateShots.qml script/EditForkShots.qml \
     script/editor/EditorShots.qml script/integrate/IntegrateShots.qml \
     script/fixb/FixBShots.qml script/mathvisual/MathVisualShots.qml \
     script/render2/Render2Shots.qml script/ts/TsShotsView.qml \
-    script/bench-shims/SteerScintillaEdit.qml 2>&1) || rc2=$?
+    script/bench-shims/QuickMirror/Editor/EditorView.qml 2>&1) || rc2=$?
 if [ -n "$OUT2" ]; then
     echo "$OUT2"
 elif [ "$rc2" -ne 0 ]; then

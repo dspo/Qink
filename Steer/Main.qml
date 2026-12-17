@@ -17,7 +17,7 @@ ApplicationWindow {
     flags: Qt.Window | Qt.FramelessWindowHint
 
     // macOS 判定。Qt 6.12 的 Qt.platform.os 在 macOS 上的值是 "osx"（实测 cocoa /
-    // offscreen 均如此，bench 的 SteerScintillaEdit 同用 "osx"）；曾写成 === "macos"
+    // offscreen 均如此，bench 的 QuickMirror.Editor 垫片同用 "osx"）；曾写成 === "macos"
     // 恒假，原生应用菜单（About/设置）从未创建、mac 上全靠托盘兜底。两个拼写都认，
     // Qt 哪天改成 "macos" 也不受影响。开发菜单（STEER_DEV_MENU）要落原生菜单栏，
     // 必须先把这扇门修好

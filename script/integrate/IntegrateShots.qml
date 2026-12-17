@@ -3,7 +3,7 @@ import QtQuick
 import QtQuick.Controls.Basic
 import Steer
 
-// Composer × ScintillaInput 集成验收台架（QApplication 独跑，offscreen 不弹窗）：
+// Composer × EditorInput 集成验收台架（QGuiApplication 独跑，offscreen 不弹窗）：
 // 真引擎装配的完整 Composer（工具条 G2 面 + suggest + 外点收起 + IME）逐帧
 // 断言抓图。integrate_shots main 装载；配置走 JSON 文件路径（shotConfigPath）。
 // config: { "shot": "落盘路径", "light": true|false,
@@ -102,7 +102,8 @@ ApplicationWindow {
         }
         const input = composer.inputArea
         const ed = input.editor
-        ed.forceActiveFocus()
+        // 生产路径：宿主对输入区 FocusScope 调 forceActiveFocus（焦点转发给引擎件）
+        input.forceActiveFocus()
         // busy 先于宽变注入（可见性切换与宽变同拍会叠加重排触发）
         if (root.cfg.busy === true) {
             composer.busy = true
@@ -284,10 +285,10 @@ ApplicationWindow {
                 // 已去硬编码 21px 改 SCI_TEXTHEIGHT 实测）——台架期望随活面
                 // 同源，判据语义不变：帽 280 / 底 34 / 行框×行数 + 2×vPad(6)
                 const want = Math.min(280, Math.max(34,
-                    ed.lineHeightPx() * root.cfg.lines + 12))
+                    ed.lineHeightPx * root.cfg.lines + 12))
                 root.assertLine("multiline_height", input.implicitHeight === want,
                     "implicitHeight=" + input.implicitHeight + " want=" + want
-                    + " lh=" + ed.lineHeightPx())
+                    + " lh=" + ed.lineHeightPx)
                 // 卡高 = 输入区 + 工具条行(32) + 行距(6+2) + 上下 margin(16)
                 root.assertLine("multiline_card_grows",
                     composer.height >= input.implicitHeight + 50
@@ -321,6 +322,8 @@ ApplicationWindow {
                 "caretMid=" + caretMid + " phMid=" + phMid)
             root.assertLine("empty_state", ed.text === "" && !ed.composing,
                 "text=" + JSON.stringify(ed.text))
+            root.assertLine("empty_focus_forwarded", ed.activeFocus === true,
+                "edActive=" + ed.activeFocus + " inputActive=" + input.activeFocus)
         } else if (root.kind === "suggest") {
             // ③ 输入中 suggest 锚定：弹层开且整体悬于光标顶边（drop-up）
             const sug = composer.suggestWidget
@@ -339,10 +342,10 @@ ApplicationWindow {
             root.assertLine("ime_ph_hidden", !root.placeholderOf(input).visible,
                 "phVisible=" + root.placeholderOf(input).visible)
         } else if (root.kind === "mono") {
-            // ⑤ 行高落地：行框 21px ±1（14 × 1.5；Scintilla extra ascent/
-            // descent 整型像素平分，编辑器级重写泳道 editor 台架同口径）
-            root.assertLine("mono_line_height", Math.abs(ed.lineHeightPx() - 21) <= 1,
-                "lineHeightPx=" + ed.lineHeightPx())
+            // ⑤ 行高落地：行框 21px ±1（14 × 1.5；EditorView lineHeightPx
+            // 实测，editor 台架同口径）
+            root.assertLine("mono_line_height", Math.abs(ed.lineHeightPx - 21) <= 1,
+                "lineHeightPx=" + ed.lineHeightPx)
         } else if (root.kind === "toolbar") {
             // ⑥ 工具条 G2 面：busy 三段 + effort/模型/访问镜像注入读回
             root.assertLine("toolbar_busy_row", composer.busy && composer.sendMode === "steer",

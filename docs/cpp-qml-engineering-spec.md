@@ -1,6 +1,6 @@
 # C++ & QML 工程规约（Strict C++23 Subset）
 
-> 适用范围：本仓 One 级 C++ 目标（`src/backend/`、`src/thinking/`、根级测试/台架目标）与 `Steer/`、`script/` 下的 QML 源。`third_party/`、FetchContent/vcpkg 依赖、Scintilla 等第三方源码不受本规约约束（通过 CMake SYSTEM include 隔离警告）。Web 子应用（`pi-app/`、`framework/`、`subapps/` 等 TypeScript/JS 工程）按各自工程规范执行，不适用第 3.4 条 QML 约束。
+> 适用范围：本仓 One 级 C++ 目标（`src/backend/`、`src/thinking/`、根级测试/台架目标）与 `Steer/`、`script/` 下的 QML 源。`third_party/`、FetchContent/vcpkg 依赖、`libs/quickmirror/` 拷贝库等外来源码不受本规约约束（通过 CMake SYSTEM include 隔离警告）。Web 子应用（`pi-app/`、`framework/`、`subapps/` 等 TypeScript/JS 工程）按各自工程规范执行，不适用第 3.4 条 QML 约束。
 
 本规约是目标状态；存量债务按模块迁移。凡本规约允许的例外，**必须收口在本文列出的隔离边界内**，业务代码中不得散落 `// NOLINT`、全局宏开关或个人风格豁免。
 
@@ -17,7 +17,7 @@
 - 严格警告（仅项目目标，经 `cmake/SteerStrictWarnings.cmake` 统一施加，第三方/依赖目标不施加）：
   - GCC/Clang：`-Wall -Wextra -Wpedantic -Wshadow -Wnon-virtual-dtor -Wold-style-cast -Wcast-align -Woverloaded-virtual -Wconversion -Wsign-conversion -Werror`
   - MSVC：`/W4 /permissive- /WX`
-- 所有第三方头文件目录（FetchContent、vcpkg、Scintilla、quickjs、tree-sitter、ghostty-vt）对消费方必须标记为 `SYSTEM`，不得让第三方头文件警告污染项目门禁。
+- 所有第三方头文件目录（FetchContent、vcpkg、quickjs、tree-sitter、ghostty-vt）对消费方必须标记为 `SYSTEM`，不得让第三方头文件警告污染项目门禁。
 - 门禁：项目自身源码在 `-std=c++23` 下零警告（`-Werror` 已启用）。
 
 **异常与 RTTI**：不关闭例外、不关闭 RTTI（Qt MOC/QML、vcpkg 依赖需要）。项目业务逻辑不得用 C++ 异常做控制流；优先 `qobject_cast`（Qt MOC 元数据）而非 `dynamic_cast`；`dynamic_cast` 仅允许出现在测试或第三方边界。
@@ -109,7 +109,7 @@
 | BND-FFI | 与 C/QuickJS/OS ABI 直接交接的适配器文件（如 QuickJS opaque/finalizer 封装、`reinterpret_cast` 到 C 缓冲/ghostty-vt 适配） | `reinterpret_cast`、与 FFI 生命周期绑定的裸 `new`/`delete`、`JS_SetOpaque`/finalizer 释放 | 对上层只暴露 RAII 句柄/回调/`std::expected`；文件或函数标注 `BND-FFI` 注释 |
 | BND-QT-OVERRIDE | `src/backend/terminal/TerminalRenderer.cpp` 等实现 Qt 虚函数的适配类 | 非 const 引用参数（必须带 `override` 且签名由 Qt 决定） | 仅 override 签名本身；内部 helper 不用 `T&` 输出参数 |
 | BND-LOG | Qt 日志适配处 | `std::print` 不在 Qt 应用代码直接使用；工具链支持 `<print>` 的纯 C++ CLI 目标可用 | Qt 层用 `qCDebug`/`qCWarning`；纯 C++ 层用 `std::format` |
-| BND-QT-OWNERSHIP | `src/backend/boundary/qt_ownership.h`（`createQt<T>(args...)`） | Qt/QML 以裸所有权指针交接的创建面：QObject 父子节点、QML 单例 `create` 返回、QAccessible 工厂、QSG 场景图节点/材质/着色器/几何、QMimeData 剪贴板交接 | 业务代码只调用 `createQt<T>`；非 Qt 所有权成员一律 `std::unique_ptr` / `std::make_unique`（如 `SystemNotifier::Impl`、`SidecarProcess::m_runtime`、`SteerScintillaEdit::m_host`、`TerminalFrameNode` 材质） |
+| BND-QT-OWNERSHIP | `src/backend/boundary/qt_ownership.h`（`createQt<T>(args...)`） | Qt/QML 以裸所有权指针交接的创建面：QObject 父子节点、QML 单例 `create` 返回、QAccessible 工厂、QSG 场景图节点/材质/着色器/几何、QMimeData 剪贴板交接 | 业务代码只调用 `createQt<T>`；非 Qt 所有权成员一律 `std::unique_ptr` / `std::make_unique`（如 `SystemNotifier::Impl`、`SidecarProcess::m_runtime`、`TerminalFrameNode` 材质） |
 
 BND-SYS 的落地载体是 `src/thinking/src/harness/boundary/system.{h,cpp}`：`invokeCatching` 把异常转换为 `std::expected`，`invokeNoThrow` 用于 C/JS/Qt 回调边界，`startThread` 包装 `std::thread`/`std::jthread` 创建失败。
 
@@ -119,7 +119,7 @@ BND-QT-OVERRIDE 当前仅收口 `src/backend/terminal/TerminalRenderer.cpp` 中 
 
 BND-QT-OWNERSHIP 收口 Qt/QML 裸所有权交接口（`src/backend/boundary/qt_ownership.h` 的 `createQt<T>`），非 Qt 所有权一律 `std::unique_ptr` / `std::make_unique`；`harness/boundary/ffi.h` 的 `createCallbackState`/`destroyCallbackState` 收口 Promise/回调生命周期状态（如 `PendingPromise`）。`script/check-cpp-boundaries.py` 已禁止边界/测试之外的裸 `new`/`delete`。
 
-后端与 Qt / ghostty-vt / Scintilla / OS ABI 的跨界转换收口在 `src/backend/boundary/ffi.h`（字节/字符视图、布局兼容转换、C 回调/符号函数指针、Qt/JS 句柄与指针值），harness 侧 C 字节/指针令牌转换收口在 `src/thinking/src/harness/boundary/ffi.h`；业务文件不得再出现 `reinterpret_cast`。
+后端与 Qt / ghostty-vt / QuickMirror / OS ABI 的跨界转换收口在 `src/backend/boundary/ffi.h`（字节/字符视图、布局兼容转换、C 回调/符号函数指针、Qt/JS 句柄与指针值），harness 侧 C 字节/指针令牌转换收口在 `src/thinking/src/harness/boundary/ffi.h`；业务文件不得再出现 `reinterpret_cast`。
 
 `script/check-cpp-boundaries.py` 会扫描业务 C++ 代码，阻止 `try/catch/throw`、直接 `JS_*Opaque` 访问与 `reinterpret_cast` 在边界/测试之外重新出现（由 `make lint` 与 CI 执行）。
 

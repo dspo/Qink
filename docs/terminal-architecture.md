@@ -378,7 +378,7 @@ v2 再加「前台作业在跑 → askUser」：Unix 可 `tcgetpgrp(master)` 判
 | GUI 线程 | vt write / render_state_update / 建帧（`updatePolish`：读快照 + atlas shaping/光栅化 + 计时器 + updateInputMethod）/ 键鼠编码 / 终止编排 / OSC 标题 | 不做阻塞 IO |
 | 渲染线程 | `updatePaintNode`（GUI 阻塞期）：收不可变帧与 atlas 位图快照 → 建纹理、展开顶点、draw | 不读终端状态、不碰 QFont、不启停 QTimer、不调 updateInputMethod |
 
-与 Qt Quick Scene Graph 官方契约（item 在 GUI、`updatePaintNode` 在渲染侧且 GUI 阻塞）严丝合缝，不发明新线程模型。契约的另一半同样要守：`updatePaintNode` 里「只用带 QSG 前缀的类」——建帧曾放在那里，真实窗口（threaded 渲染循环）下 `QTimer::start` 跨线程静默失效（§6.1 的实证）。本仓库 Scintilla 编辑器项有同一类崩溃的前车之鉴（`SteerScintillaEdit.h` 线程纪律注）。
+与 Qt Quick Scene Graph 官方契约（item 在 GUI、`updatePaintNode` 在渲染侧且 GUI 阻塞）严丝合缝，不发明新线程模型。契约的另一半同样要守：`updatePaintNode` 里「只用带 QSG 前缀的类」——建帧曾放在那里，真实窗口（threaded 渲染循环）下 `QTimer::start` 跨线程静默失效（§6.1 的实证）。QuickMirror EditorView 走 QQuickItem 原生 `updatePaintNode` 场景图通路，不引入跨线程 UI 引擎触点。
 
 ## 9. v1 范围
 

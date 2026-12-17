@@ -9,9 +9,9 @@ web 侧（bun workspaces）不在此管辖，见根 package.json / bun.lock。
 
 | 层 | 取料路线 | 覆盖范围 | 钉法 |
 |---|---|---|---|
-| 1 | Qt 官方开源二进制（aqt / install-qt-action） | Qt 6.12.1 + qt5compat 模块 | 版本号双锚：`script/setup-qt.sh` 的 `QT_VERSION` 与 `.github/workflows/ci.yml` install-qt-action `version`（互指同源，升级同 PR 同步改） |
+| 1 | Qt 官方开源二进制（aqt / install-qt-action） | Qt 6.12.1（Core/Gui/Quick/Qml/QuickControls2/ShaderTools/WebEngine/WebChannel） | 版本号双锚：`script/setup-qt.sh` 的 `QT_VERSION` 与 `.github/workflows/ci.yml` install-qt-action `version`（互指同源，升级同 PR 同步改） |
 | 2 | vcpkg 清单模式（manifest mode） | libuv / simdjson / xxhash / curl | `vcpkg.json`：`builtin-baseline` 钉 registry 快照 commit + `overrides` 钉包版本（首轮与原工程 FetchContent 同版）；curl 不 override，取 baseline 最新 |
-| 3 | FetchContent 兜底（URL+SHA256 钉上游发布工件） | vcpkg 没有合意版本的包：quickjs-ng、tree-sitter 族、scintilla | URL 指上游官方发布工件 + SHA256 双锚纪律（见下）；SOURCE_SUBDIR 指不存在目录 = 只解包不执行（tree-sitter 族先例） |
+| 3 | FetchContent 兜底（URL+SHA256 钉上游发布工件） | vcpkg 没有合意版本的包：quickjs-ng、tree-sitter 族 | URL 指上游官方发布工件 + SHA256 双锚纪律（见下）；SOURCE_SUBDIR 指不存在目录 = 只解包不执行（tree-sitter 族先例） |
 | 4 | vendor / 资产 | 字体（JetBrains Mono / Geist / KaTeX）、vendor JS（KaTeX 包装 / mermaid / happy-dom）、ghostty-vt（D3 例外） | 各目录 README 台账，范围外不动；ghostty-vt 1.4.0 上游无官方预编译工件，三平台源码构建 vendored（见 D3） |
 
 ### 平台口径
@@ -90,7 +90,7 @@ preset 不设 `CMAKE_BUILD_TYPE`，与改造前 `cmake -B build -G Ninja` 的开
 | quickjs-ng | v0.18.0 | 第 3 层例外 D1 | src/thinking/CMakeLists.txt FetchContent | MIT |
 | tree-sitter core | v0.27.2 | 第 3 层例外 D2 | 根 CMakeLists FetchContent | MIT |
 | tree-sitter 语法库 ×10 | 见根 CMakeLists 白名单注释 | 第 3 层例外 D2 | 根 CMakeLists FetchContent | MIT（逐仓实证） |
-| scintilla | 5.7.0 | 第 3 层 | 根 CMakeLists FetchContent + cmake/scintilla 胶水 | HPND 式宽松（License.txt 随分发） |
+| QuickMirror（in-tree） | 母仓 commit f6fe78c | 树内拷贝（libs/quickmirror） | 随主仓源码；README/LICENSE/NOTICE 同目录 | Apache-2.0（含 CM6 MIT 移植与 tree-sitter 出处声明；LICENSE + NOTICE 随分发） |
 | ghostty-vt | vt-1.4.0（pin 83fb9562…，ABI `0.1.0-dev`） | 第 3 层例外 D3（三平台 vendored 安装树） | third_party/ghostty-vt/README.md + 胶水 CMakeLists | MIT + 内置件 LICENSES/（simdutf/highway/wuffs/uucode/terminfo） |
 
 ### SHA256 双锚纪律（第 3 层通用）
@@ -137,8 +137,7 @@ FetchContent_Declare），届时同步收敛 BUILD/INSTALL 双面。
 ABI 版本串独立于应用版本）与 major/minor/patch。来源/commit/构建命令/产物
 SHA256/架构说明与升级流程见 `third_party/ghostty-vt/README.md`；许可证
 （MIT + LICENSES/）随包分发义务不变（LICENSE、LICENSES/ 随分发，qrc 的
-terminfo 路径不变）。scintilla 5.7.0 同批从 vendor 源码树迁第 3 层（官方
-tgz，胶水移到 `cmake/scintilla/`），消费方零改动。
+terminfo 路径不变）。
 
 ## 例行刷新 SOP
 
@@ -168,11 +167,14 @@ FetchContent 版本一致（libuv 1.53.0 / simdjson 3.13.0 / xxhash 0.8.4），
 
 ## 历史决策存档
 
-- 2026-12（本 PR）：引入 vcpkg 清单模式 + CMakePresets + setup 脚本；
-  scintilla / ghostty-vt 迁第 3 层；libuv/simdjson/xxhash/curl 迁第 2 层。
+- 2026-12（编辑器换装）：Composer 输入区编辑引擎换为树内拷贝的 QuickMirror
+  （`libs/quickmirror/`，Apache-2.0，复用既有 tree-sitter 核心与 cpp grammar）；
+  原 Scintilla 引擎及其 FetchContent/胶水/许可随包链路整体移除，新增
+  `quickmirror-LICENSE` + `quickmirror-NOTICE` 随包分发。
+- 2026-12：引入 vcpkg 清单模式 + CMakePresets + setup 脚本；
+  ghostty-vt 迁第 3 层；libuv/simdjson/xxhash/curl 迁第 2 层。
   此前形态：libuv/simdjson/xxhash/quickjs 全走 src/thinking 的
-  FetchContent（GIT_TAG 钉版），scintilla/ghostty-vt 为 vendor 源码树
-  （git 历史可查）。
+  FetchContent（GIT_TAG 钉版），ghostty-vt 为 vendor 源码树（git 历史可查）。
 - 2026-12（vcpkg sibling MR）：checkout 安放位从 `~/.steer-tools/vcpkg`
   迁主仓根平级 `<主仓名>.vcpkg`（拓扑约定而非全局常量）；三处消费方
   （setup 脚本 / bundle 管线 / 根 CMakeLists）统一解析顺序 env → 规范位，

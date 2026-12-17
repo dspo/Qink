@@ -37,7 +37,7 @@ else
             *) continue ;;
         esac
         case "$f" in
-            third_party/*|build/*|build-*/*|node_modules/*|*/node_modules/*) continue ;;
+            third_party/*|libs/quickmirror/*|build/*|build-*/*|node_modules/*|*/node_modules/*) continue ;;
         esac
         printf '%s\n' "$f"
     done > "$TMPFILE"

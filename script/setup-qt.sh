@@ -1,5 +1,5 @@
 #!/bin/sh
-# 安装 Qt 官方开源二进制 6.12.1（含 qt5compat 模块）到 $HOME/Qt（aqtinstall）。
+# 安装 Qt 官方开源二进制 6.12.1 到 $HOME/Qt（aqtinstall）。
 #
 # 四层取料第 1 层（docs/dependency-management.md）：三平台统一 Qt 官方二进制，
 # 淘汰 macOS brew qt 漂浮来源；CI 走 jurplel/install-qt-action（同版本同模块），
@@ -15,7 +15,6 @@ set -eu
 
 # 与 .github/workflows/ci.yml install-qt-action version 同源（见文件头注释）
 QT_VERSION="6.12.1"
-QT_MODULE="qt5compat"
 QT_INSTALL_ROOT="$HOME/Qt"
 
 # host 按 uname 分派给 aqt（arch 不指定 = aqt 按该 host/desktop 组合的默认档，
@@ -73,8 +72,7 @@ fi
 if [ -n "$already_installed" ]; then
     echo "setup-qt: $QT_VERSION 已安装于 $already_installed，跳过下载。"
 else
-    # -m qt5compat：Scintilla QTextCodec 路径需要 Core5Compat（不在 desktop 基础包）
-    aqt install-qt "$AQT_HOST" desktop "$QT_VERSION" -m "$QT_MODULE" -O "$QT_INSTALL_ROOT"
+    aqt install-qt "$AQT_HOST" desktop "$QT_VERSION" -O "$QT_INSTALL_ROOT"
 fi
 
 # ---- 动态发现 arch 子目录（aqt 的目录名随 host/版本变：macos / gcc_64 /

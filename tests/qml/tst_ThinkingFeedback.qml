@@ -1,6 +1,6 @@
 // thinking 子树点击反馈审计（issues-1208 issue_3 / issues-1207 issue_6 返工）
 // 的注入级回归：可实例化件（无 C++ 单例依赖）的 hover/pressed 视觉响应。
-// 依赖 ThinkingLink/ThinkingPort/TsHighlighter/AnsiHighlighter/Scintilla 的面
+// 依赖 ThinkingLink/ThinkingPort/TsHighlighter/AnsiHighlighter/QuickMirror 的面
 //（TranscriptView/ToolCard/Composer/AnsiOutput/CodeCard 等）由构建门禁 +
 // qmllint + STEER_SELFTEST 承跑，清单见 docs/ui-feedback-audit.md §7。
 pragma ComponentBehavior: Bound

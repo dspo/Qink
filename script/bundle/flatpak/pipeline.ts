@@ -28,13 +28,14 @@ export interface Ctx {
 
 const PHASES = 6;
 
-/** 随包许可清单（OFL-1.1 / HPND / MIT 随附义务）：路径相对沙箱 /app。
+/** 随包许可清单（OFL-1.1 / Apache-2.0 / MIT 随附义务）：路径相对沙箱 /app。
  * 与根 CMakeLists 的 Unix install 段一一对应；缺一即拒包。 */
 const LICENSE_FILES = [
   "share/doc/steer/licenses/JetBrainsMono-OFL.txt",
   "share/doc/steer/licenses/Geist-OFL.txt",
   "share/doc/steer/licenses/OFL.txt",
-  "share/doc/steer/licenses/License.txt",
+  "share/doc/steer/licenses/quickmirror-LICENSE",
+  "share/doc/steer/licenses/quickmirror-NOTICE",
   "share/doc/steer/licenses/ghostty-vt-LICENSE",
 ];
 
@@ -50,7 +51,7 @@ export function resolveQtPrefix(cfg: Config): string {
   if (!existsSync(qtRoot)) {
     throw new Error(
       `no Qt installation found under ${qtRoot}; install Qt 6.12 (aqt: install-qt linux desktop ` +
-      `6.12.0 linux_gcc_64 -m qtwebengine qt5compat qtshadertools qtwebchannel qtpositioning qttasktree) ` +
+      `6.12.0 linux_gcc_64 -m qtwebengine qtshadertools qtwebchannel qtpositioning qttasktree) ` +
       `or set STEER_QT_PREFIX`,
     );
   }
@@ -251,14 +252,14 @@ export async function pipeline(ctx: Ctx): Promise<{ result: string; bundle: stri
 
   // ---- [5/6] Audit（自包含 + 随附义务核验，出包门禁）---------------------
   r.emit({ t: "phase", index: 5, total: PHASES, title: "Audit" });
-  // 许可随包（OFL/HPND/MIT 随附义务，cmake install 段落位）：缺一即失败。
+  // 许可随包（OFL/Apache-2.0/MIT 随附义务，cmake install 段落位）：缺一即失败。
   // 与 mac 前端的 shim 兜底不同，这里对工作区/tag 两模式统一执行（tag 树若尚未
   // 含某组件的 install 规则，审计会如实报缺——不静默放过）。
   const missingLicenses = LICENSE_FILES.filter((rel) => !existsSync(`${appDir}/${rel}`));
   if (missingLicenses.length > 0) {
     throw new Error(`license files missing from /app: ${missingLicenses.join(", ")}`);
   }
-  r.emit({ t: "detail", text: "licenses bundled: OFL ×3, scintilla (HPND), ghostty-vt (MIT)" });
+  r.emit({ t: "detail", text: "licenses bundled: OFL ×3, quickmirror (Apache-2.0 + NOTICE), ghostty-vt (MIT)" });
   // sidecar 与桌面集成核验
   for (const rel of [
     "Helpers/zu", `Helpers/${WASMS[0]}`, "Helpers/skills/todos/SKILL.md",

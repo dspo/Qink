@@ -23,8 +23,8 @@ BENCH_DIR=build/bench
 CONFIG=build/bench/bench-config.json
 # 整目录重建（run-qml-tests.sh testmod 同款）：纯 cp 覆盖会留源码已删/
 # 改名的幽灵组件，台架可能误加载旧文件假绿
-rm -rf "$BENCH_DIR/Steer"
-mkdir -p "$FIXC_DIR" "$BENCH_DIR/Steer/thinking/suggest" "$BENCH_DIR/Steer/thinking/annotate" "$BENCH_DIR/Steer/thinking/editor"
+rm -rf "$BENCH_DIR/Steer" "$BENCH_DIR/QuickMirror"
+mkdir -p "$FIXC_DIR" "$BENCH_DIR/Steer/thinking/suggest" "$BENCH_DIR/Steer/thinking/annotate" "$BENCH_DIR/Steer/thinking/editor" "$BENCH_DIR/QuickMirror/Editor"
 
 # bench 源拷贝（与 thinking-shots.sh 同构）
 cp build/Steer/qmldir "$BENCH_DIR/Steer/qmldir"
@@ -37,9 +37,9 @@ rm -rf "$BENCH_DIR/Steer/thinking/math" "$BENCH_DIR/Steer/thinking/mermaid"
 cp -R Steer/thinking/math "$BENCH_DIR/Steer/thinking/math"
 cp -R Steer/thinking/mermaid "$BENCH_DIR/Steer/thinking/mermaid"
 cp Steer/thinking/annotate/*.qml "$BENCH_DIR/Steer/thinking/annotate/"
-cp Steer/thinking/editor/ScintillaInput.qml "$BENCH_DIR/Steer/thinking/editor/"
-cp script/bench-shims/SteerScintillaEdit.qml "$BENCH_DIR/Steer/thinking/editor/SteerScintillaEdit.qml"
-sed -e '/^prefer /d' -e 's/ 1\.0 / /' -e 's| Steer/| |g' -e '/^SteerScintillaEdit/d' \
+cp Steer/thinking/editor/EditorInput.qml "$BENCH_DIR/Steer/thinking/editor/"
+cp script/bench-shims/QuickMirror/Editor/EditorView.qml script/bench-shims/QuickMirror/Editor/qmldir "$BENCH_DIR/QuickMirror/Editor/"
+sed -e '/^prefer /d' -e 's/ 1\.0 / /' -e 's| Steer/| |g' \
     "$BENCH_DIR/Steer/qmldir" > "$BENCH_DIR/Steer/qmldir.tmp"
 mv "$BENCH_DIR/Steer/qmldir.tmp" "$BENCH_DIR/Steer/qmldir"
 

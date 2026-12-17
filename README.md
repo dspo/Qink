@@ -11,7 +11,7 @@
 
 ```sh
 brew install cmake ninja pkg-config
-sh script/setup-qt.sh      # Qt 官方二进制 6.12.1 + qt5compat 到 ~/Qt（首次约 2GB 下载）
+sh script/setup-qt.sh      # Qt 官方二进制 6.12.1 到 ~/Qt（首次约 2GB 下载）
 sh script/setup-vcpkg.sh   # vcpkg 清单依赖（libuv/simdjson/xxhash/curl + openssl；curl 端口用 pkg-config 探测系统库）
 ```
 

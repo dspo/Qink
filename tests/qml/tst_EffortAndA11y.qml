@@ -3,10 +3,13 @@
 //      非法档严格不动（白名单单一源 effortLabels）；无 port 本地镜像兜底。
 //   2) suggest drop-up 不被裁：根卡 clip 恒关（clip 下沉工具条行），弹层
 //      越卡顶可见；I-206 极窄地板工具条 clip 收容溢出。
-//   3) IME 组合态双守卫：composing 与 inputMethodComposing 两独立源；
-//      组合中按键不进 suggest（handleKey 守卫）、不发送（键道守卫前移）。
-// 引擎件经 testmod 垫片（TextEdit 同签名）；真实 Scintilla 行为（clear 可
-// 撤销/读屏接口/O(1) 行数）由 steer_scintilla_edit_test 真装配路径验证。
+//   3) IME 组合态守卫：composing 与 inputMethodComposing 同源（QuickMirror
+//      EditorView 单真源）；组合中按键不进 suggest（handleKey 守卫）、不发送
+//      （键道守卫前移）。
+// 引擎件经 testmod QuickMirror.Editor 垫片（TextEdit 同签名）；EditorView 本体
+// 与真实 EditorInput.qml 的双向同步/高度链/syncLineHeight/keyHandler 由
+// quickmirror_editor_test（headless QQmlComponent 真件用例）覆盖，真实装配
+// 另由 editor_shots / integrate_shots / Steer 自检路径验证。
 pragma ComponentBehavior: Bound
 import QtQuick
 import QtTest
@@ -125,22 +128,18 @@ Item {
         name: "ComposingGuards"
         when: windowShown
 
-        function test_dual_guard_sources_independent() {
+        function test_composing_single_source() {
             const ed = comp.inputArea.editor
             const area = comp.inputArea
             ed.forceActiveFocus()
-            // 平台真源（垫片面可写）独立于合成位
-            ed.inputMethodComposing = true
-            verify(area.inputMethodComposing, "inputMethodComposing 读独立真源")
-            verify(area.composing, "composing 含真源")
-            ed.inputMethodComposing = false
-            verify(!area.composing, "真源复位")
-            // 合成位（composePreedit）独立于平台真源——两源分叉可测
+            ed.clear()
             ed.composePreedit("nihao")
-            verify(area.composing, "合成位置位 composing")
-            verify(!area.inputMethodComposing, "合成位不污染平台真源（双守卫独立）")
+            verify(area.composing, "composePreedit 置位 composing")
+            verify(area.inputMethodComposing, "inputMethodComposing 与 composing 同源")
+            verify(ed.text === "", "preedit 暂态不进对外 text")
             ed.commitPreedit("")
-            verify(!area.composing, "取消复位")
+            verify(!area.composing, "取消复位 composing")
+            verify(!area.inputMethodComposing, "取消复位 inputMethodComposing")
         }
 
         function test_composing_keys_bypass_suggest_and_send() {

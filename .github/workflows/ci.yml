@@ -151,10 +151,6 @@ jobs:
         uses: jurplel/install-qt-action@v4
         with:
           version: "6.12.1"
-          # addon 模块：qt5compat = Core5Compat（Scintilla QTextCodec 路径，不在
-          # desktop 基础包）。ShaderTools 经 main 侧 Linux 腿无 modules 恒绿实证
-          # 在 desktop 基础包内（五轮评审 minor6 纠正旧注释），不列入。
-          modules: qt5compat
           cache: true
           cache-key-prefix: "qt-6.12.1-linux"
 
@@ -258,9 +254,6 @@ jobs:
         uses: jurplel/install-qt-action@v4
         with:
           version: "6.12.1"
-          # qt5compat = Core5Compat（Scintilla QTextCodec 路径），与 Linux 腿
-          # 同 modules。
-          modules: qt5compat
           cache: true
           cache-key-prefix: "qt-6.12.1-macos"
 
@@ -283,14 +276,6 @@ jobs:
         # 同 Linux 腿：thinking 以 HARNESS_BUILD_TESTS=ON 并入根 ctest（51 套）。
         # make selftest-all 已 configure + build，build/ 就绪，此处直接跑回归。
         run: ctest --test-dir build --output-on-failure
-
-      - name: Scintilla split-phase drag fuzz (real window)
-        # 崩溃回归锚须真窗：offscreen 的 paint 恒在 GUI 线程，测不到被测面
-        #（组内恒 SKIP）。覆写 job 级 offscreen；macOS runner 有窗口会话。
-        env:
-          QT_QPA_PLATFORM: cocoa
-        run: make selftest-fuzz
-
       - name: Terminal tests (ctest group + DPR pixel legs + real-window sheet)
         # 终端测试一条命令（Makefile terminal-tests，四件事）：
         #   1) ctest 终端注册组（GPU-free）——测试自带 offscreen ENVIRONMENT，

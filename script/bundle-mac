@@ -6,7 +6,7 @@
 #   MACDEPLOYQT 覆盖 macdeployqt 路径，NO_COLOR 去色；VCPKG_ROOT 可选覆盖
 #   vcpkg checkout（缺省自动解析主仓根平级 <主仓名>.vcpkg）。详见 script/bundle/index.ts。
 bun "$(cd "$(dirname "$0")" && pwd)/bundle/index.ts" "$@" || exit $?
-# 许可随包校验（三轮评审阻断项 1，HPND/MIT 义务）：Scintilla License.txt 与
+# 许可随包校验（Apache-2.0/MIT 义务）：QuickMirror LICENSE/NOTICE 与
 # ghostty-vt LICENSE 必须在产物 bundle Resources/licenses/ 在场（根 CMakeLists
 # 许可段 target_sources + MACOSX_PACKAGE_LOCATION 收进构建 bundle，ditto 全量
 # 拷贝随之携带；此处 test -f 兜底，缺文件即打包失败）。-h 帮助路径无产物，跳过；
@@ -26,11 +26,12 @@ for arg in "$@"; do
         *) out="$arg" ;;
     esac
 done
-# tag 模式：许可契约由管线按构建源实际在场的组件裁决（旧 tag 可能无 Scintilla，
-# 静态双文件门槛会时代错置）；这里的静态兜底只覆盖工作区模式。
+# tag 模式：许可契约由管线按构建源实际在场的组件裁决（旧 tag 可能无 QuickMirror，
+# 静态文件门槛会时代错置）；这里的静态兜底只覆盖工作区模式。
 [ "$have_tag" = 1 ] && exit 0
 case "$out" in /*) ;; *) out="$root/$out" ;; esac
-for f in "$out/Steer.app/Contents/Resources/licenses/License.txt" \
+for f in "$out/Steer.app/Contents/Resources/licenses/quickmirror-LICENSE" \
+         "$out/Steer.app/Contents/Resources/licenses/quickmirror-NOTICE" \
          "$out/Steer.app/Contents/Resources/licenses/LICENSE"; do
     if [ ! -f "$f" ]; then
         printf 'bundle-mac: license missing from bundle: %s\n' "$f" >&2

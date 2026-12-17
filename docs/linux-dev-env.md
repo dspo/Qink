@@ -10,7 +10,7 @@
 | cmake | 4.5.1 | Kitware 官方二进制包解到 `~/.local/opt`，链 `~/.local/bin` | C++ 构建 |
 | ninja | 1.13.2 | 官方 release zip 同上 | C++ 构建 |
 | uv + aqtinstall | uv 0.13.13 / aqt 3.3.0 | uv 装 [astral.sh](https://astral.sh)；`uv venv ~/.venvs/aqt --python 3.13` + `uv pip install aqtinstall` | 安装官方 Qt 二进制 |
-| Qt | 6.12.0（gcc_64） | `aqt install-qt linux desktop 6.12.0 linux_gcc_64 -m qtwebengine qt5compat qtshadertools qtwebchannel qtpositioning qttasktree --outputdir ~/Qt` | 宿主 dev 构建 + flatpak 打包的 Qt 源 |
+| Qt | 6.12.0（gcc_64） | `aqt install-qt linux desktop 6.12.0 linux_gcc_64 -m qtwebengine qtshadertools qtwebchannel qtpositioning qttasktree --outputdir ~/Qt` | 宿主 dev 构建 + flatpak 打包的 Qt 源 |
 | zig | 0.17.1 | 官方 tarball `~/.local/opt` | **仅** vendoring ghostty-vt Linux slice 时用（见 `third_party/ghostty-vt/README.md`），日常开发不碰 |
 | libcurl（宿主 dev） | 系统包 / 8.24.0 | 主路径：`sudo dnf install -y libcurl-devel`；无 sudo 环境的备选：curl.se 源码自编 `./configure --prefix=$HOME/.local/opt/curl`（openssl/on、其余外部依赖全 off） | 宿主 dev 构建：`src/thinking` 的 `find_package(CURL REQUIRED)` 需要 libcurl 头与库。flatpak 打包不受此项影响（沙箱用 KDE Sdk 自带的 libcurl-devel） |
 | flatpak | 1.18.4 | 系统自带 | 打包/分发 |

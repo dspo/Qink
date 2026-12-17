@@ -1,5 +1,4 @@
-// 自检 THINKING 组合：thinking sheet 总装端到端（THS）、审批三态（THA）、
-// Composer Scintilla 代理宽度拖拽 fuzz（FUZZ，offscreen SKIP 留在 run()）。
+// 自检 THINKING 组合：thinking sheet 总装端到端（THS）、审批三态（THA）。
 // 从 selftest.cpp 纯移动。
 #include "selftest_util.h"
 
@@ -219,10 +218,9 @@ int runThinkingSheet(QQuickWindow *window, QQuickItem *selfTest) {
                                                 QStringLiteral("fix5_outside_after.png")),
                       "截图：fix5_outside_after.png 落盘（外点收起后）");
 
-                // TH5.7 行高 1.5 落地断言（Scintilla 换装后口径）：行框
-                // 21px = 14px × 1.5（引擎 SCI_SETEXTRAASCENT/DESCENT 落地，
-                // lineHeightPx 经 SCI_TEXTHEIGHT 量真）；喂两行文本后断言
-                // 行框，抓帧目视行距
+                // TH5.7 行高 1.5 落地断言（QuickMirror EditorView 口径）：行框
+                // 21px = 14px × 1.5（EditorInput 反解 lineHeight factor 落地，
+                // lineHeightPx = rowPitch 实测）；喂两行文本后断言行框，抓帧目视行距
                 QObject *composerInput = composerObj->property("inputArea").value<QObject *>();
                 check(composerInput != nullptr, "夹具：Composer 输入框句柄可达");
                 if (composerInput != nullptr) {
@@ -235,24 +233,22 @@ int runThinkingSheet(QQuickWindow *window, QQuickItem *selfTest) {
                               },
                               2000),
                           "夹具：两行文本就位（引擎文本落定）");
-                    // 引擎行高量测前等一拍（ SCI_TEXTHEIGHT 随布局异步落定；
-                    // 文本到位即读会偶发读到旧值——flake 实证）
+                    // 行高量测前等一拍（布局/字体度量落定）
                     {
                         QEventLoop loop;
                         QTimer::singleShot(120, &loop, &QEventLoop::quit);
                         loop.exec();
                     }
                     QObject *engineObj = composerInput->property("editor").value<QObject *>();
-                    check(engineObj != nullptr, "夹具：Scintilla 引擎件可达");
+                    check(engineObj != nullptr, "夹具：QuickMirror EditorView 可达");
                     bool lineHeight21 = false;
                     if (engineObj != nullptr) {
                         const QVariant lh = engineObj->property("lineHeightPx");
-                        // 容差 ±1：Scintilla 行框 = 字体基线行 + extra
-                        // ascent/descent 平分（整型像素），14×1.5 目标 21
-                        // 实量 20（编辑器级重写泳道 editor 台架同口径）
-                        lineHeight21 = lh.isValid() && qAbs(lh.toInt() - 21) <= 1;
+                        // 容差 ±1：EditorInput 反解 lineHeight factor 使行框落
+                        // 21px（14 × 1.5 目标；editor 台架同口径）
+                        lineHeight21 = lh.isValid() && qAbs(lh.toDouble() - 21.0) <= 1.0;
                     }
-                    check(lineHeight21, "行高：行框 21px ±1（14 × 1.5，SCI_TEXTHEIGHT 量真）");
+                    check(lineHeight21, "行高：行框 21px ±1（14 × 1.5，lineHeightPx 量真）");
                     check(window->grabWindow().save(shotDir + QLatin1Char('/') +
                                                     QStringLiteral("fix5_lineheight.png")),
                           "截图：fix5_lineheight.png 落盘（两行行距目视）");
@@ -626,117 +622,6 @@ int runThinkingApproval(QQuickWindow *window, QQuickItem *selfTest) {
     QMetaObject::invokeMethod(port, "close");
     waitUntil([&] { return call(selfTest, "thinkingActiveSessions").toInt() == 0; }, 10000);
     QDir(wsRoot).removeRecursively();
-    qDebug().noquote() << (s_failures == 0 ? "SELFTEST OK" : "SELFTEST FAILED");
-    return s_failures == 0 ? 0 : 1;
-}
-
-// ---- SCINTILLA_SPLIT_FUZZ. Composer Scintilla 代理 sheet 宽度拖拽 fuzz 回归
-//（STEER_SELFTEST_SCINTILLA_SPLIT_FUZZ=1）：用户真机报告「拖分隔柄调 sheet
-// 宽度直接 segfault」（进程日志先见 QObject::killTimer / ~QObject 跨线程告
-// 警）。根因面：光栅代理 paint() 在 QSGRenderThread 上直调 QWidget::render
-// ——Scintilla 全管线（paint 事件分发、caret/widen 内建 timer 启停）跨线程。
-// 环境守卫：被测面只在真实屏渲染（threaded render loop）下存在——offscreen
-// 的 paint 恒在 GUI 线程，跑不出意义，直接 SKIP；真实屏下窗口短暂可见属必
-// 然代价。驱动：thinking 页 + 同组第二 thinking 页 → 拖页签分屏 → 分隔柄合
-// 成鼠标连续多轮拖拽（sepDragging 节流跟随 + 松手全宽落定，代理
-// geometryChange 高频打入）+ 窗口宽度振荡轮（画布重投影路径）。断言：全程
-// 不崩（跑到收尾即活）、thinking body 仍在、引擎探针应答。
-int runScintillaFuzz(QQuickWindow *window, QQuickItem *selfTest, QQuickItem *canvas) {
-    qputenv("STEER_THINKING_ENTRY",
-            QByteArrayLiteral(STEER_SOURCE_DIR) +
-                QByteArrayLiteral("/src/backend/thinking_tests/fixtures/echo.js"));
-    const QString fuzzWs =
-        qEnvironmentVariable("STEER_STATE_ROOT") + QStringLiteral("/scintilla-fuzz-ws");
-    QDir().mkpath(fuzzWs);
-    const QString projRec =
-        call(selfTest, "createProject", QStringLiteral("scintilla-fuzz"), fuzzWs, 2).toString();
-    const QString pidF =
-        QJsonDocument::fromJson(projRec.toUtf8()).object().value(QStringLiteral("id")).toString();
-    check(!pidF.isEmpty(), "FUZZ 夹具：项目落盘");
-    const QString fuzzSheet = call(selfTest, "setupThinkingSheetIn", pidF, QString(), 2).toString();
-    check(call(selfTest, "hasOpenSheet", fuzzSheet, QVariant(), 1).toBool(),
-          "FUZZ 夹具：thinking 页在场");
-    check(waitUntil(
-              [&] {
-                  return findSheetBody(window, QStringLiteral("thinkingBody"), fuzzSheet) !=
-                         nullptr;
-              },
-              5000),
-          "FUZZ 夹具：thinking body 就位");
-
-    // 预置多行文本 + 点选编辑器持焦（caret tick 活跃，代理面全负荷）
-    QObject *composer0 = findSheetBody(window, QStringLiteral("thinkingBody"), fuzzSheet)
-                             ->property("composerItem")
-                             .value<QObject *>();
-    QObject *input0 = composer0 ? composer0->property("inputArea").value<QObject *>() : nullptr;
-    check(input0 != nullptr, "FUZZ 夹具：ScintillaInput 句柄可达");
-    if (input0 != nullptr) {
-        input0->setProperty("text", QStringLiteral("拖拽宽度压力行一\n行二\n行三\n行四"));
-        pump(100);
-        const QPointF editorSpot = qobject_cast<QQuickItem *>(input0)->mapToScene(QPointF(40, 20));
-        mousePress(window, editorSpot);
-        pump(20);
-        mouseRelease(window, editorSpot);
-        pump(60);
-    }
-
-    // 同组第二 thinking 页 → 拖页签去左缘分屏（两侧都是代理）
-    const qreal canvasH = canvas->property("height").toReal();
-    call(selfTest, "addThinkingTo", call(selfTest, "activeNid"), {}, 1);
-    pump(200);
-    dragTo(canvas, selfTest, 1, QPointF(10, canvasH * 0.6));
-    pump(300);
-    const QJsonArray fuzzKids = layout(selfTest)["children"].toArray();
-    check(fuzzKids.size() == 2, "FUZZ 夹具：分屏成组（左右两组）");
-
-    // 分隔柄连续拖拽（用户手势原样）：press → 高频 move → release，
-    // 往返多轮。缝位每轮重算（拖完布局已变，旧缝不在柄上）
-    const int kDragRounds = 24;
-    for (int round = 0; round < kDragRounds; round++) {
-        const QVariantMap gL =
-            call(canvas, "nodeGeom", fuzzKids.at(0).toObject()["nid"].toString(), 0, 1).toMap();
-        const QPointF seam =
-            canvas->mapToScene(QPointF(gL["x"].toReal() + gL["w"].toReal(), canvasH * 0.5));
-        const qreal dir = (round % 2 == 0) ? 1.0 : -1.0;
-        mousePress(window, seam);
-        pump(10);
-        for (int step = 1; step <= 30; step++) {
-            mouseMove(window, seam + QPointF(dir * step * 6.0, 0));
-            pump(8);
-        }
-        mouseRelease(window, seam + QPointF(dir * 180.0, 0));
-        pump(60);
-    }
-
-    // 窗口宽度振荡轮：画布重投影 → sheet 宽度逐帧变化（非拖柄的宽度面）
-    const QSize fuzzOldSize = window->size();
-    for (int round = 0; round < 20; round++) {
-        window->resize(
-            QSize(fuzzOldSize.width() + (round % 2 == 0 ? 220 : -220), fuzzOldSize.height()));
-        pump(16);
-    }
-    window->resize(fuzzOldSize);
-    pump(200);
-
-    // 活体断言：全程不崩（跑到此处即活）+ body/引擎探针应答
-    QPointer<QQuickItem> fuzzBody;
-    check(waitUntil(
-              [&] {
-                  fuzzBody = findSheetBody(window, QStringLiteral("thinkingBody"), fuzzSheet);
-                  return fuzzBody != nullptr;
-              },
-              5000),
-          "FUZZ：拖拽全程不崩，thinking body 仍在场");
-    QObject *composerF = fuzzBody ? fuzzBody->property("composerItem").value<QObject *>() : nullptr;
-    QObject *inputF = composerF ? composerF->property("inputArea").value<QObject *>() : nullptr;
-    QObject *engineF = inputF ? inputF->property("editor").value<QObject *>() : nullptr;
-    int lineHeightPx = 0;
-    const bool engineAlive =
-        engineF != nullptr &&
-        QMetaObject::invokeMethod(engineF, "lineHeightPx", Q_RETURN_ARG(int, lineHeightPx));
-    check(engineAlive, "FUZZ：Scintilla 引擎探针应答（代理活体）");
-
-    QDir(fuzzWs).removeRecursively();
     qDebug().noquote() << (s_failures == 0 ? "SELFTEST OK" : "SELFTEST FAILED");
     return s_failures == 0 ? 0 : 1;
 }

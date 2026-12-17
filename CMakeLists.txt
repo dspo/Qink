@@ -61,7 +61,7 @@ if(NOT DEFINED VCPKG_TOOLCHAIN)
         "未检测到 vcpkg 工具链（VCPKG_TOOLCHAIN 未定义）。请按序执行：\n"
         "  sh script/setup-vcpkg.sh   # 引导 vcpkg 到主仓根平级 <主仓名>.vcpkg 并钉 baseline\n"
         "                            # （configure 自动解析该位置，无需 export）\n"
-        "  sh script/setup-qt.sh      # Qt 官方二进制 6.12.1（含 qt5compat）\n"
+        "  sh script/setup-qt.sh      # Qt 官方二进制 6.12.1\n"
         "  export QT_ROOT_DIR=...     # 取上一条脚本末尾打印的值\n"
         "然后以 cmake --preset macos|linux|windows configure。\n"
         "自定义 vcpkg 安装可改用 export VCPKG_ROOT=<你的 checkout>。\n"
@@ -77,7 +77,7 @@ elseif(STEER_PRESET_CONFIGURE AND NOT DEFINED ENV{QT_ROOT_DIR})
     # 且 macOS 上允许回落 CMake 默认搜索的 Homebrew Qt），不受本守卫约束。
     message(FATAL_ERROR
         "QT_ROOT_DIR 未设置（preset 用它给 CMAKE_PREFIX_PATH）。先执行：\n"
-        "  sh script/setup-qt.sh     # 安装 Qt 官方二进制 6.12.1 + qt5compat\n"
+        "  sh script/setup-qt.sh     # 安装 Qt 官方二进制 6.12.1\n"
         "  export QT_ROOT_DIR=...    # 取脚本末尾打印的值（含 lib/cmake/Qt6 的目录）\n"
         "否则 CMake 会在 find_package(Qt6) 处报含糊错误。"
         "政策见 docs/dependency-management.md。")
@@ -90,7 +90,7 @@ endif()
 # §6.3），全程不触碰 GuiPrivate——不引入私有模块的版本绑定警告
 # 下限与实际开发/CI 的 Qt 对齐（pi-harness-pitfalls §5：下限低于开发版本会踩 API 漂移）
 # Shapes：mermaid flowchart 原生渲染（QtQuick.Shapes 矢量节点/边/菱形）
-find_package(Qt6 6.12 REQUIRED COMPONENTS Quick QuickControls2 QuickShapes WebEngineQuick WebChannel Widgets ShaderTools Gui Concurrent Core5Compat)
+find_package(Qt6 6.12 REQUIRED COMPONENTS Quick Qml QuickControls2 QuickShapes WebEngineQuick WebChannel Widgets ShaderTools Gui Concurrent)
 
 qt_standard_project_setup(REQUIRES 6.12)
 
@@ -111,32 +111,11 @@ set(FETCHCONTENT_QUIET OFF)
 # 预编译工件）。布局 third_party/ghostty-vt/{macos,linux,windows}/；来源/
 # commit/sha256/Zig 0.17.x/构建命令/产物校验和见 third_party/ghostty-vt/README.md。
 
-# scintilla 5.7.0：vendor 源码树退场，改拉官方 tgz（FetchContent 剔除单层
-# 顶层目录，src/include/qt 直接落 ${scintilla_SOURCE_DIR}，同 tree-sitter
-# 段行为）；胶水 CMake 平移到 cmake/scintilla/。台账（版本/SHA256/许可/裁剪
-# 清单）见 third_party/scintilla/README.md。
-FetchContent_Declare(scintilla
-    URL https://www.scintilla.org/scintilla570.tgz
-    URL_HASH SHA256=cc9a20bb7ce9fdd8f4ef32a7ba69fa252fcab47f80a149acaa4f5dd597ea1d01
-    DOWNLOAD_EXTRACT_TIMESTAMP TRUE
-    SOURCE_SUBDIR _upstream_cmake_not_used
-    EXCLUDE_FROM_ALL
-)
-FetchContent_MakeAvailable(scintilla)
-
 # ---- libghostty-vt：集成终端 VT 仿真（clean-room 包装，非源码引入）----
 # 预编译静态库的 imported target（ghostty-vt::ghostty-vt）与 smoke 校验目标
 # 在子目录里定义；版本/来源/sha256/许可与 FetchContent 路线见
 # third_party/ghostty-vt/README.md
 add_subdirectory(third_party/ghostty-vt)
-
-# ---- scintilla 5.7.0：Composer 输入区编辑引擎（官方 Qt port
-# ScintillaEditBase，HPND 式宽松许可；来源/版本/路线/裁剪/SPDX 见
-# third_party/scintilla/README.md，胶水 CMake 在 cmake/scintilla/、本仓库自写）----
-# 消费面 src/backend/editor/SteerScintillaEdit（光栅代理，隐藏宿主 +
-# QWidget::render + Qt 事件全量转发——纯 QQuickWindow 应用无 widgets-in-QML
-# 场景通路，QQuickWidget 无法作 QML 视觉子件）
-add_subdirectory(cmake/scintilla)
 
 # ---- tree-sitter 语法高亮（P2，thinking sheet UI 方案 §3.2）：核心 + 语法库白名单 ----
 # 许可实证（逐仓 tag LICENSE 核验，全 MIT；核心内嵌 Unicode 数据为 Unicode-DFS-2016
@@ -340,8 +319,15 @@ set(HARNESS_BUILD_CLI ON CACHE BOOL "thinking CLI（构建期测试 runner，不
 enable_testing()
 add_subdirectory(src/thinking)
 
+# ---- QuickMirror 编辑器底座（libs/quickmirror，树内拷贝 Apache-2.0）----
+# Composer 输入区编辑引擎：Core/Syntax/View/Editor 静态库 +
+# QML 模块 QuickMirror.Editor。依赖上文 FetchContent 的 tree-sitter /
+# ts_grammar_cpp。位于严格警告目录配置之前：沿用母仓自己的警告集
+# （libs/quickmirror/CMakeLists.txt 内），不叠加 Steer 额外告警项。
+add_subdirectory(libs/quickmirror)
+
 # ---- 项目 C++ 严格警告（docs/cpp-qml-engineering-spec.md §1.1）----
-# 第三方 add_subdirectory（ghostty-vt / scintilla / src/thinking 内的 FetchContent）
+# 第三方 add_subdirectory（ghostty-vt / src/thinking 内的 FetchContent）
 # 均已在此前处理完毕；目录级选项只作用于此后创建的本仓根目标。
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/SteerStrictWarnings.cmake")
 steer_enable_strict_warnings_directory()
@@ -634,14 +620,6 @@ qt_add_qml_module(Steer
         src/backend/ThinkingLink.h
         src/backend/ThinkingLink.cpp
         src/backend/ThinkingChannel.h
-        # Composer 输入区架构决策（Scintilla Widgets 引擎 + 光栅代理替代 QML
-        # TextEdit 的理由、两相线程纪律、IME 双守卫）：docs/editor-architecture.md
-        # Composer 输入区 Scintilla 引擎包装（编辑器级重写）：光栅代理
-        # （QQuickPaintedItem 包 ScintillaEditBase——Qt 无 widgets-in-QML
-        # 场景通路，QQuickWidget 无法作 QML 视觉子件，见包装头注）+
-        # IME 双守卫之引擎半边（composing）+ 补全锚定 helper
-        src/backend/editor/SteerScintillaEdit.h
-        src/backend/editor/SteerScintillaEdit.cpp
         # WebEngine 懒初始化单例（P3 泳道 J，首帧尾刺杠杆）：main.cpp 只留
         # AA_ShareOpenGLContexts（Qt 文档契约的廉价半边，先于 QGuiApplication），
         # Chromium 引导推迟到首个 web/web-app sheet 实例化（ensureInitialized 幂等）
@@ -776,10 +754,10 @@ qt_add_qml_module(Steer
         Steer/thinking/ThinkingCard.qml
         Steer/thinking/UserBubble.qml
         Steer/thinking/Composer.qml
-        # Composer 输入区 Scintilla 包装面（编辑器级重写）：placeholder 背景
-        # Text 单一 margins 源 + 键道分派（suggest handleKey 钩 / undo-redo /
+        # Composer 输入区 QuickMirror 包装面（EditorView 前脸）：placeholder
+        # 背景 Text 单一 margins 源 + 键道分派（suggest handleKey 钩 / undo-redo /
         # Enter 发送 · Shift+Enter 换行 · 组合中不发送）
-        Steer/thinking/editor/ScintillaInput.qml
+        Steer/thinking/editor/EditorInput.qml
         # 行级操作面（P3 泳道 I）：edit/retry/fork/rewind 命令组件（H 泳道经
         # TranscriptView.rowActionsComp 槽位注入；冻结契约 property var row +
         # signal action；决策经 ThinkingLink 运维面直调，回执走 event 信号）
@@ -831,6 +809,8 @@ qt_add_qml_module(Steer
         Steer/thinking/math/MathRichText.qml
         Steer/thinking/math/MathRenderItem.qml
         Steer/thinking/math/MathCache.qml
+    IMPORTS
+        TARGET quickmirror_editor
 )
 
 # 集成终端渲染 shader（PR4a）：Vulkan 风格 GLSL 440 经 qsb 产 .qsb，跨后端
@@ -1198,11 +1178,6 @@ target_link_libraries(Steer PRIVATE
     ${TS_GRAMMAR_LIBS}
 )
 
-# Composer 输入区包装头在 src/backend/editor/ 子目录：生成的
-# qmltyperegistrations 以 <SteerScintillaEdit.h> 探头包含，须把目录给到
-# include 路径（editor_shots 台架同款）
-target_include_directories(Steer PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/backend/editor")
-
 # ---- 版本事实源（About 窗口）----
 # 单一出处纪律（issues-1208 issue_4）：
 #   git tag 是版本单一事实源：script/bundle-mac 推导完整显示版本（v 前缀，
@@ -1303,8 +1278,6 @@ target_compile_definitions(Steer PRIVATE
 target_link_libraries(Steer PRIVATE
     Qt6::Quick
     Qt6::QuickControls2
-    # Composer 输入区编辑引擎（vendored scintilla 5.7.0 官方 Qt port）
-    Steer::scintilla
     # mermaid flowchart 原生渲染（QtQuick.Shapes；CMake 组件名 QuickShapes）
     Qt6::QuickShapes
     Qt6::WebEngineQuick
@@ -2526,22 +2499,33 @@ if(UNIX)
 endif()
 
 # ---- 第三方引擎许可文本随二进制分发（三轮评审阻断项 1）----
-# Scintilla License.txt（HPND 式：copyright notice 须出现在所有副本、许可声明
-# 须出现在 supporting documentation）与 ghostty-vt LICENSE（MIT 同款随附义务）
-# 照 OFL 现成模式：macOS 进 bundle Resources/licenses/（target_sources +
-# MACOSX_PACKAGE_LOCATION；cmake --install BUNDLE 与 script/bundle-mac 的
-# ditto 全量拷贝随之携带，shim 尾部 test -f 兜底校验）；Unix 安装落
-# doc/steer/licenses/（ghostty-vt 的裸 LICENSE 更名归属，避免与将来其他
-# 组件的 LICENSE 撞名）。Windows 便携包打包时同样应随包携带两文件。
-set(STEER_SCINTILLA_LICENSE "${CMAKE_CURRENT_SOURCE_DIR}/third_party/scintilla/License.txt")
+# QuickMirror（Apache-2.0 LICENSE + NOTICE：含 CodeMirror 6 MIT 移植与
+# tree-sitter MIT 出处声明）与 ghostty-vt LICENSE（MIT）照 OFL 现成模式：
+# macOS 进 bundle Resources/licenses/（target_sources + MACOSX_PACKAGE_LOCATION；
+# cmake --install BUNDLE 与 script/bundle-mac 的 ditto 全量拷贝随之携带，shim
+# 尾部 test -f 兜底校验）；Unix 安装落 doc/steer/licenses/（统一加组件前缀，
+# 避免与其他组件裸 LICENSE 撞名）。QuickMirror 的 LICENSE/NOTICE 在构建目录
+# 生成带前缀副本供 bundle 落盘（源文件保持原名）。
+set(STEER_QUICKMIRROR_LICENSE_SRC "${CMAKE_CURRENT_SOURCE_DIR}/libs/quickmirror/LICENSE")
+set(STEER_QUICKMIRROR_NOTICE_SRC "${CMAKE_CURRENT_SOURCE_DIR}/libs/quickmirror/NOTICE")
+set(STEER_QUICKMIRROR_LICENSE "${CMAKE_CURRENT_BINARY_DIR}/licenses/quickmirror-LICENSE")
+set(STEER_QUICKMIRROR_NOTICE "${CMAKE_CURRENT_BINARY_DIR}/licenses/quickmirror-NOTICE")
+configure_file("${STEER_QUICKMIRROR_LICENSE_SRC}" "${STEER_QUICKMIRROR_LICENSE}" COPYONLY)
+configure_file("${STEER_QUICKMIRROR_NOTICE_SRC}" "${STEER_QUICKMIRROR_NOTICE}" COPYONLY)
 set(STEER_GHOSTTY_VT_LICENSE "${CMAKE_CURRENT_SOURCE_DIR}/third_party/ghostty-vt/LICENSE")
 if(APPLE)
-    set_source_files_properties(${STEER_SCINTILLA_LICENSE} ${STEER_GHOSTTY_VT_LICENSE}
+    set_source_files_properties(${STEER_QUICKMIRROR_LICENSE} ${STEER_QUICKMIRROR_NOTICE}
+        ${STEER_GHOSTTY_VT_LICENSE}
         PROPERTIES MACOSX_PACKAGE_LOCATION "Resources/licenses")
-    target_sources(Steer PRIVATE ${STEER_SCINTILLA_LICENSE} ${STEER_GHOSTTY_VT_LICENSE})
+    target_sources(Steer PRIVATE ${STEER_QUICKMIRROR_LICENSE} ${STEER_QUICKMIRROR_NOTICE}
+        ${STEER_GHOSTTY_VT_LICENSE})
 endif()
 if(UNIX)
-    install(FILES "${STEER_SCINTILLA_LICENSE}"
+    install(FILES "${STEER_QUICKMIRROR_LICENSE_SRC}"
+        RENAME quickmirror-LICENSE
+        DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/steer/licenses)
+    install(FILES "${STEER_QUICKMIRROR_NOTICE_SRC}"
+        RENAME quickmirror-NOTICE
         DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/steer/licenses)
     install(FILES "${STEER_GHOSTTY_VT_LICENSE}"
         RENAME ghostty-vt-LICENSE
@@ -2618,52 +2602,45 @@ if(TARGET Qt6::QuickTest)
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_CONTROLS_STYLE=Basic")
 endif()
 
-# ---- steer_scintilla_edit_test：Composer 输入区 Scintilla 包装 headless 回归 ----
-# QApplication + offscreen（QWidget 构造硬依赖 QApplication）。覆盖 text/
-# cursorPosition UTF-16 口径、insertAt、undo/redo、IME 双守卫之引擎半边
-# （composePreedit/commitPreedit → composing 翻转、组合态 Return 不动文本）、
-# 补全锚定 helper（pointFromPosition 单调 + ImCursorRectangle 转发）、readOnly、
-# 主题重发冒烟。验证：ctest -R scintilla_edit 或 ./build/scintilla_edit_test
-qt_add_executable(scintilla_edit_test
-    src/backend/editor/steer_scintilla_edit_test.cpp
-    src/backend/editor/SteerScintillaEdit.h
-    src/backend/editor/SteerScintillaEdit.cpp
+# ---- quickmirror_editor_test：EditorView QML/编辑族契约 headless 回归 ----
+# 纯 QGuiApplication + offscreen（无 QApplication/QtWidgets 依赖）。覆盖
+# text/cursor/insertAt/clear/undo/redo/剪贴板族/IME 组合态/QML keyHandler/
+# autoClose 与主题开关/lineHeightPx。验证：ctest -R quickmirror_editor_test
+qt_add_executable(quickmirror_editor_test
+    tests/editor/tst_editor_view.cpp
 )
-target_include_directories(scintilla_edit_test PRIVATE src/backend)
-target_link_libraries(scintilla_edit_test PRIVATE
+# 真 EditorInput.qml 需要 import Steer（Theme 单例）；测试挂独立 URI=Steer
+# QML 模块副本（Theme 用 tests/editor/qml/Theme.qml 夹具，EditorInput 指真实源），
+# 经 IMPORTS TARGET 拉起 QuickMirror.Editor 模块。
+set_source_files_properties(tests/editor/qml/Theme.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
+qt_add_qml_module(quickmirror_editor_test
+    URI Steer
+    VERSION 1.0
+    # 独立模块副本防资源名与主应用 Steer 模块冲突
+    __QT_INTERNAL_DISAMBIGUATE_QMLDIR_RESOURCE
+    OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/quickmirror_editor_test-qml/Steer"
+    QML_FILES
+        tests/editor/qml/Theme.qml
+        Steer/thinking/editor/EditorInput.qml
+    IMPORTS
+        TARGET quickmirror_editor
+)
+target_link_libraries(quickmirror_editor_test PRIVATE
+    Qt6::Gui
     Qt6::Quick
-    Qt6::Widgets
-    # vendored scintilla 5.7.0 官方 Qt port（静态库）
-    Steer::scintilla
+    QuickMirror::Editor
 )
-set_target_properties(scintilla_edit_test PROPERTIES
+set_target_properties(quickmirror_editor_test PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
 )
-add_test(NAME scintilla_edit COMMAND scintilla_edit_test)
+add_test(NAME quickmirror_editor_test COMMAND quickmirror_editor_test)
+set_tests_properties(quickmirror_editor_test PROPERTIES
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+)
 
-# ---- scintilla_edit_guiapp_test：纯 QGuiApplication 进程降级守卫回归
-# （评审 M-2）。独立 main 起 QGuiApplication：qobject_cast<QApplication*>
-# 判空守卫须真降级——构造不崩、引擎面全空、编辑操作全空转（旧的
-# instance()==nullptr 判空守卫在此 SIGABRT）。ctest -R scintilla_edit 同命中
-qt_add_executable(scintilla_edit_guiapp_test
-    src/backend/editor/steer_scintilla_guiapp_test.cpp
-    src/backend/editor/SteerScintillaEdit.h
-    src/backend/editor/SteerScintillaEdit.cpp
-)
-target_include_directories(scintilla_edit_guiapp_test PRIVATE src/backend)
-target_link_libraries(scintilla_edit_guiapp_test PRIVATE
-    Qt6::Quick
-    Qt6::Widgets
-    Steer::scintilla
-)
-set_target_properties(scintilla_edit_guiapp_test PROPERTIES
-    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
-)
-add_test(NAME scintilla_edit_guiapp COMMAND scintilla_edit_guiapp_test)
-
-# ---- editor_shots：Composer 输入区 Scintilla 重写验收截图台架（offscreen 不弹
+# ---- editor_shots：Composer 输入区 QuickMirror 编辑器验收截图台架（offscreen 不弹
 # 窗，产物型不进 ctest）。render2_shots 同款独立 URI=Steer 模块副本（bench 页
-# + Theme + ScintillaInput + 包装 C++）。产物落 build/shots/editor/。
+# + Theme + EditorInput + QuickMirror.Editor 模块）。产物落 build/shots/editor/。
 # 运行：script/editor-shots.sh（worktree 根执行，逐帧写 config 再调本台架）
 qt_add_executable(editor_shots
     script/editor/editor_shots_main.cpp
@@ -2679,28 +2656,22 @@ qt_add_qml_module(editor_shots
     # 同 URI 模块副本防资源名撞车（render2_shots 同款）
     __QT_INTERNAL_DISAMBIGUATE_QMLDIR_RESOURCE
     OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/editor_shots-qml/Steer"
-    SOURCES
-        src/backend/editor/SteerScintillaEdit.h
-        src/backend/editor/SteerScintillaEdit.cpp
     QML_FILES
         script/editor/EditorShots.qml
         Steer/Theme.qml
-        Steer/thinking/editor/ScintillaInput.qml
+        Steer/thinking/editor/EditorInput.qml
+    IMPORTS
+        TARGET quickmirror_editor
 )
 target_link_libraries(editor_shots PRIVATE
     Qt6::Quick
     Qt6::QuickControls2
-    Qt6::Widgets
-    Steer::scintilla
 )
-# 生成的 qmltyperegistrations 以 <SteerScintillaEdit.h> 探头包含：
-# 头文件目录须在 include 路径上（Steer 主目标同款）
-target_include_directories(editor_shots PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/backend/editor")
 set_target_properties(editor_shots PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
 )
 
-# ---- integrate_shots：Composer × ScintillaInput 集成验收截图台架（offscreen
+# ---- integrate_shots：Composer × EditorInput 集成验收截图台架（offscreen
 # 不弹窗，产物型不进 ctest）。editor_shots 同款独立 URI=Steer 模块副本；页面
 # 装真引擎的完整 Composer（工具条 G2 面 + suggest + 外点收起 + IME）。产物落
 # build/shots/integrate/。运行：script/integrate-shots.sh
@@ -2720,13 +2691,13 @@ qt_add_qml_module(integrate_shots
     __QT_INTERNAL_DISAMBIGUATE_QMLDIR_RESOURCE
     OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/integrate_shots-qml/Steer"
     SOURCES
-        src/backend/editor/SteerScintillaEdit.h
-        src/backend/editor/SteerScintillaEdit.cpp
         Steer/thinking/suggest/SuggestSources.h
         Steer/thinking/suggest/SuggestSources.cpp
     QML_FILES
         script/integrate/IntegrateShots.qml
         Steer/Theme.qml
+        Steer/Glyph.qml
+        Steer/GlyphTable.js
         Steer/StyledMenu.qml
         Steer/StyledMenuItem.qml
         Steer/thinking/ModelPicker.qml
@@ -2735,16 +2706,15 @@ qt_add_qml_module(integrate_shots
         Steer/thinking/MockAgent.js
         Steer/thinking/suggest/SuggestTriggers.qml
         Steer/thinking/suggest/SuggestWidget.qml
-        Steer/thinking/editor/ScintillaInput.qml
+        Steer/thinking/editor/EditorInput.qml
+    IMPORTS
+        TARGET quickmirror_editor
 )
 target_link_libraries(integrate_shots PRIVATE
     Qt6::Quick
     Qt6::QuickControls2
-    Qt6::Widgets
-    Steer::scintilla
 )
 target_include_directories(integrate_shots PRIVATE
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/backend/editor"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/backend"
     "${CMAKE_CURRENT_SOURCE_DIR}/Steer/thinking/suggest")
 set_target_properties(integrate_shots PROPERTIES

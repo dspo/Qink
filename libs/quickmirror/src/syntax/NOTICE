@@ -1,0 +1,59 @@
+QuickMirror Syntax — 第三方代码出处声明
+=======================================
+
+本目录的语法层（quickmirror_syntax）在运行时与构建时依赖两个第三方项目，
+二者均为 MIT 许可（免费商用，允许修改与再分发，须保留版权与许可声明）：
+
+1. tree-sitter（运行时）
+
+  版本：0.27.2
+  来源：https://github.com/tree-sitter/tree-sitter
+  作者：Max Brunsfeld 等
+  许可：MIT AND Unicode-DFS-2016
+  引入方式：vcpkg 清单模式（`vcpkg.json`），CMake 目标
+    `unofficial::tree-sitter::tree-sitter`；源码不入本仓库。
+
+  tree-sitter 运行时内含 Unicode 数据（`lib/src/unicode/`），其许可为
+  Unicode Data Files and Software License（Unicode-DFS-2016），全文见
+  https://www.unicode.org/copyright.html 。分发的库文件须同时携带 MIT 与
+  Unicode 许可声明；vcpkg 端口在安装目录的 `share/tree-sitter/copyright`
+  中给出这两份文本。
+
+2. tree-sitter-cpp（C++ grammar）
+
+  版本：v0.23.4（tag）
+  来源：https://github.com/tree-sitter/tree-sitter-cpp
+  作者：Max Brunsfeld 等
+  许可：MIT
+  引入方式：CMake `FetchContent` 固定 v0.23.4 的 tag 归档并校验 SHA256，
+    构建时下载；不调用 grammar 自带的 CMake（那会依赖 tree-sitter-cli 重新
+    生成 parser），只把预生成的 `src/parser.c` / `src/scanner.c` 编成静态库
+    `tree_sitter_cpp_grammar`。源码不入本仓库。
+
+本目录的 `queries/cpp/highlights.scm` 是本项目自写的高亮查询数据（节点名
+取自 tree-sitter-cpp 的 `src/node-types.json`），不是从其它编辑器项目拷贝的
+代码/查询。grammar 自带的 `queries/highlights.scm` 仅在自研查询编译失败时
+作为兜底嵌入（构建时从 FetchContent 源目录读取），其许可随 grammar（MIT）。
+
+MIT License 文本（tree-sitter 与 tree-sitter-cpp 共用，版权年份不同）：
+
+  Copyright (c) 2018 Max Brunsfeld          （tree-sitter）
+  Copyright (c) 2014 Max Brunsfeld          （tree-sitter-cpp）
+
+  Permission is hereby granted, free of charge, to any person obtaining a
+  copy of this software and associated documentation files (the "Software"),
+  to deal in the Software without restriction, including without limitation
+  the rights to use, copy, modify, merge, publish, distribute, sublicense,
+  and/or sell copies of the Software, and to permit persons to whom the
+  Software is furnished to do so, subject to the following conditions:
+
+  The above copyright notice and this permission notice shall be included in
+  all copies or substantial portions of the Software.
+
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL
+  THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+  FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+  DEALINGS IN THE SOFTWARE.

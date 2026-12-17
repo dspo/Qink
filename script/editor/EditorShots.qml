@@ -3,15 +3,14 @@ import QtQuick
 import QtQuick.Controls.Basic
 import Steer
 
-// Composer 输入区 Scintilla 重写验收台架（脱离 shell 独跑，editor_shots 主程序
+// Composer 输入区 QuickMirror 编辑器验收台架（脱离 shell 独跑，editor_shots 主程序
 // 装载；配置走 JSON 文件路径——上下文属性 shotConfigPath 注入）。
 // config: { "shot": "落盘路径", "light": true|false,
 //           "text": "种子文本", "focus": true|false,
 //           "seed": [{op:"insert",at:0,s:"..."},{op:"undo"},{op:"redo"},
 //                    {op:"commit",s:"..."},{op:"preedit",s:"IME 组合串"},{op:"return"}],
-//           "width": 200, "dpr": 2（contentsScale 驱动）, "grabScale": 2（抓帧倍率）,
-//           "assert": "baseline|themetruth|mono|ime|undo|anchor|nofocus|wrap|sharp",
-//           "compare": "1x 基帧路径（sharp 对照，main 消费）",
+//           "width": 200, "grabScale": 2（抓帧倍率）,
+//           "assert": "baseline|themetruth|mono|ime|undo|anchor|nofocus|wrap",
 //           "pixel": {x,y,r,g,b}（themetruth 逐通道对照，main 消费） }
 ApplicationWindow {
     id: root
@@ -40,8 +39,8 @@ ApplicationWindow {
             color: Theme.background
         }
 
-        // 驱动句柄：ScintillaInput 实例（acceptance frames 的被摄体）
-        ScintillaInput {
+        // 驱动句柄：EditorInput 实例（acceptance frames 的被摄体）
+        EditorInput {
             id: input
             x: 16
             y: 16
@@ -106,8 +105,6 @@ ApplicationWindow {
                 ed.commitPreedit(op.s)
             else if (op.op === "preedit")
                 ed.composePreedit(op.s)
-            else if (op.op === "return")
-                ed.pressReturn()
         }
         if (root.cfg.text !== undefined)
             ed.text = root.cfg.text // QML 属性赋值（WRITE 方法非 invokable）
@@ -115,10 +112,6 @@ ApplicationWindow {
             input.width = root.cfg.width // 折行场景（评审 B-3）驱动宽度
         if (root.cfg.focus === false)
             stage.forceActiveFocus() // 失焦对照帧（无焦点描边纪律）
-        if (root.cfg.dpr !== undefined) {
-            ed.contentsScale = root.cfg.dpr // 2x 画布密度驱动（dpr 校准同通路）
-            ed.selectAll() // contentsScale 变化无专属事件钩：补一次 polish+update 收敛 textureSize
-        }
         shootTimer.restart()
     }
 
@@ -165,22 +158,15 @@ ApplicationWindow {
             // 逐通道对照（R/B 互换在此现形；近灰主题差 4 掩盖不了通道差 190）
             const fg = Qt.rgba(10 / 255, 200 / 255, 30 / 255, 1)
             const bg = Qt.rgba(200 / 255, 10 / 255, 30 / 255, 1)
-            ed.applyTheme(fg, bg, Qt.rgba(30 / 255, 10 / 255, 200 / 255, 1),
-                Qt.rgba(42 / 255, 35 / 255, 64 / 255, 1))
+            const selBg = Qt.rgba(30 / 255, 10 / 255, 200 / 255, 1)
+            ed.applyThemeColors(bg, fg, selBg, fg)
             // N-9：color 比较归队 Qt.colorEqual（仓库 20+ 处同型口径）
-            root.assertLine("themetruth_readback", Qt.colorEqual(ed.themeForeground(), fg),
-                "readback=" + ed.themeForeground())
-            // 抓编辑器 item 本身（窗口帧含卡外底色，采样点会落窗口背景）
-            const done = function(result) {
-                if (!result.saveToFile(root.shotPath)) {
-                    console.warn("BENCH save 失败:", root.shotPath)
-                    root.failCount++
-                }
-                console.log("BENCH saved:", root.shotPath)
-                root.finish()
-            }
-            if (!ed.grabToImage(done))
-                Qt.exit(1)
+            root.assertLine("themetruth_readback",
+                Qt.colorEqual(ed.foregroundColor, fg) && Qt.colorEqual(ed.backgroundColor, bg),
+                "fg=" + ed.foregroundColor + " bg=" + ed.backgroundColor)
+            // 抓整页（offscreen 软件后端不绘自定义场景图节点，直接抓 ed 会是
+            // 空白；颜色真值以 QML 读回断言为准）
+            root.shoot()
             return
         } else if (kind === "mono") {
             // ②等宽+行距：行框 21px（14 × 1.5），第二行 y 差 = 行框
@@ -191,20 +177,18 @@ ApplicationWindow {
                 Math.abs((p0l2.y - p0l1.y) - 21) <= 1,
                 "lineDelta=" + (p0l2.y - p0l1.y))
         } else if (kind === "ime") {
-            // ③组合态：composing 置位 + preedit 画布（Scintilla 内绘 preedit）
+            // ③组合态：composing 置位 + preedit 画布（QuickMirror preedit 暂态
+            // 不入对外 text；提交/取消收口）
             root.assertLine("ime_composing_on", ed.composing === true,
                 "composing=" + ed.composing)
-            // 组合态 Enter 不发送：引擎半边守卫吞键（无换行落入；preedit 以
-            // tentative 文本在 doc，由提交/取消收口——Scintilla inline IME 模型）
-            ed.pressReturn()
-            root.assertLine("ime_enter_guard", !ed.text.includes("\n"),
-                "textAfterReturn=" + JSON.stringify(ed.text))
+            root.assertLine("ime_preedit_not_in_text", ed.text === "",
+                "text=" + JSON.stringify(ed.text))
         } else if (kind === "undo") {
-            // ④undo/redo 键道：驱动钩走真路径（undo()=SCI_UNDO）
+            // ④undo/redo 键道：驱动钩走真路径（EditorView undo()）
             root.assertLine("undo_text", ed.text === "one ",
                 "text=" + JSON.stringify(ed.text))
         } else if (kind === "anchor") {
-            // ⑤补全锚定：widget 像素 → item 坐标 → 场景坐标映射单调且在框内
+            // ⑤补全锚定：item 坐标 → 场景坐标映射单调且在框内
             const p0 = ed.pointFromPosition(0)
             const p5 = ed.pointFromPosition(5)
             const cur = ed.cursorRectangle
@@ -222,17 +206,9 @@ ApplicationWindow {
                 "activeFocus=" + ed.activeFocus)
             // 无焦点描边：QML 包装面无任何 border 属性（纪律静态面），
             // 边界像素取底色断言由目视帧承担（editor-unfocused.png 对照）
-        } else if (kind === "sharp") {
-            // ⑥ dpr 校准：画布纹理密度 = 逻辑宽 × contentsScale × window dpr
-            //（syncCanvasDensity 钉死；offscreen 平台 window dpr = 1，故
-            // 纹理宽 = 逻辑宽 × dpr 配置）；锐度像素差由 main 在落盘后对照
-            //（config.compare 指向 1x 基帧，边缘梯度均值 2x 须显著更高）
-            const expect = Math.round(ed.width * (root.cfg.dpr || 1))
-            root.assertLine("sharp_canvas_density", ed.textureSize.width === expect,
-                "textureWidth=" + ed.textureSize.width + " expect=" + expect)
         } else if (kind === "wrap") {
             // ⑦软换行增高（评审 B-3/I-4）：宽 200 + 100+ 汉字单行 → 物理
-            // 行数恒 1、displayLineCount（SCI_WRAPCOUNT 求和）≥ 7、高度链
+            // 行数恒 1、displayLineCount（软换行视觉行数）≥ 7、高度链
             // 随折行增高至 ≥ 7*21+12 且 ≤ 280 帽
             root.assertLine("wrap_physical_lines", ed.lineCount === 1,
                 "physical=" + ed.lineCount)
@@ -254,9 +230,7 @@ ApplicationWindow {
             console.log("BENCH saved:", root.shotPath)
             root.finish()
         }
-        // grabScale 帧按倍数目标尺寸抓（QQuickPaintedItem 的 2x 纹理 1:1
-        // 进图，抓图环节不再降采样毁锐度；1x 纹理基帧同样 2x 抓，对照
-        // 同像素尺寸——差异只剩画布原生密度）
+        // grabScale 帧按倍数目标尺寸抓（截图尺幅对照用）
         const grabScale = root.cfg.grabScale || 1
         if (grabScale !== 1) {
             const scaled = Qt.size(Math.round(stage.width * grabScale),

@@ -287,15 +287,6 @@ int run(QQmlApplicationEngine *engine) {
     if (qEnvironmentVariableIsSet("STEER_SELFTEST_TERMINATE")) return runTerminate(selfTest);
     if (qEnvironmentVariableIsSet("STEER_SELFTEST_THINKING_SHEET"))
         return runThinkingSheet(window, selfTest);
-    if (qEnvironmentVariableIsSet("STEER_SELFTEST_SCINTILLA_SPLIT_FUZZ")) {
-        if (qEnvironmentVariable("QT_QPA_PLATFORM") == QLatin1String("offscreen")) {
-            qDebug().noquote() << "SKIP  SCINTILLA_SPLIT_FUZZ：offscreen 的 paint 恒在 GUI 线程"
-                                  "（threaded render loop 才有被测面）；真实屏下"
-                                  " STEER_SELFTEST_SCINTILLA_SPLIT_FUZZ=1 直跑本组";
-            return 0;  // 五轮评审 minor1：SKIP 即早退，不落穿跑全量默认组
-        }
-        return runScintillaFuzz(window, selfTest, canvas);
-    }
     if (qEnvironmentVariableIsSet("STEER_SELFTEST_THINKING_APPROVAL"))
         return runThinkingApproval(window, selfTest);
     if (qEnvironmentVariableIsSet("STEER_SELFTEST_CODESPACE"))

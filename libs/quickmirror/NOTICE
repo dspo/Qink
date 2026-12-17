@@ -1,0 +1,282 @@
+QuickMirror NOTICE
+==================
+
+This directory contains QuickMirror source code (Apache-2.0, see LICENSE),
+including clean-room/ported components attributed below.
+
+QuickMirror Core — 第三方代码出处声明
+=====================================
+
+本目录中的 Text 持久化 rope 实现移植自 CodeMirror 6：
+
+  文件：quickmirror/core/text.h, quickmirror/core/text.cpp
+  来源：@codemirror/state（CodeMirror 6 状态包）
+        dist/index.js 中的 Text / TextLeaf / TextNode / Line /
+        RawTextCursor / PartialTextCursor / LineCursor 及相关辅助函数
+        （textLength / appendText / sliceText / clip / TextNode.from 平衡算法）。
+  作者：Marijn Haverbeke
+  许可：MIT License（免费商用，允许修改与再分发，须保留版权与许可声明）
+  来源 URL：
+    https://github.com/codemirror/state
+    https://www.npmjs.com/package/@codemirror/state
+  测试参考：test/test-text.ts（同仓库，MIT），代表性用例已移植到
+    tests/core/tst_text.cpp，并在该文件头注明出处。
+
+移植说明：算法按 CM6 原样移植到 C++23 / QtCore（QString / QVector /
+std::shared_ptr），坐标口径保持 UTF-16 code unit。为适配本项目「越界一律
+clip 不崩」的约定，lineAt / line / iterLines 的入参由 CM6 的抛 RangeError
+改为夹取；其余结构、平衡策略、迭代器语义与 CM6 一致。
+
+本目录中的 ChangeDesc / ChangeSet（变更集）实现同样移植自 CodeMirror 6：
+
+  文件：quickmirror/core/changeset.h, quickmirror/core/changeset.cpp
+  来源：@codemirror/state（CodeMirror 6 状态包）
+        dist/index.js 中的 ChangeDesc / ChangeSet / SectionIter /
+        addSection / addInsert / iterChanges / mapSet / composeSets
+        及 MapMode 枚举。
+  作者：Marijn Haverbeke
+  许可：MIT License（免费商用，允许修改与再分发，须保留版权与许可声明）
+  来源 URL：
+    https://github.com/codemirror/state
+    https://www.npmjs.com/package/@codemirror/state
+  测试参考：test/test-change.ts（同仓库，MIT），代表性用例已移植到
+    tests/core/tst_changeset.cpp，并在该文件头注明出处。
+
+移植说明：sections 由 CM6 的扁平整数数组改为 (len, ins) 整数对数组；
+inserted 由稀疏数组改为稠密数组（每 section 一项，retain / 删除项为空
+Text），语义等价。mapSet / composeSets 的 SectionIter 双游标 + off 偏移、
+emitted / open 标志、OT 收敛律均按 CM6 原样移植。为适配本项目「越界一律
+clip 不崩」的约定，mapPos 的 pos 与 of 的 from/to 由 CM6 的抛 RangeError
+改为夹取；结构性前提不满足（apply 文档长度不符、of 内嵌 ChangeSet 长度
+不符、compose/map 两侧长度不匹配）仍抛 std::invalid_argument（对应 CM6
+的 RangeError / Error）。
+
+本目录中的 SelectionRange / EditorSelection（选区）与 Annotation /
+AnnotationType / StateEffect / StateEffectType（事务元数据与状态效应身份
+令牌）实现同样移植自 CodeMirror 6：
+
+  文件：quickmirror/core/selection.h, quickmirror/core/selection.cpp,
+        quickmirror/core/annotation.h, quickmirror/core/annotation.cpp
+  来源：@codemirror/state（CodeMirror 6 状态包）
+        dist/index.js 中的 SelectionRange / EditorSelection /
+        normalized / checkSelection / Annotation / AnnotationType /
+        StateEffect / StateEffectType / mapEffects 及 RangeFlag 位域。
+  作者：Marijn Haverbeke
+  许可：MIT License（免费商用，允许修改与再分发，须保留版权与许可声明）
+  来源 URL：
+    https://github.com/codemirror/state
+    https://www.npmjs.com/package/@codemirror/state
+  测试参考：test/test-selection.ts 与 test/test-state.ts（同仓库，MIT），
+    代表性用例已移植到 tests/core/tst_selection.cpp，并在该文件头注明出处。
+
+移植说明：SelectionRange 的 flags 位域（Inverted / AssocBefore /
+AssocAfter / Undirectional / BidiLevel）、map 的空 range assoc 与非空两端
+内亲和、EditorSelection 的 normalized 排序合并与 main 指向保持均按 CM6
+原样移植。SelectionRange 低层构造器照 CM6 原样存 from/to（允许 map 产生
+from>to 的交叉 range：非空 range 整段落入替换区时两端内亲和 +1/-1 会交叉，
+下一步 map 的亲和绑存储顺序，故不排序，否则多步 map 的 head 分叉）；
+from<=to 只对工厂 range/cursor 新建成立。为适配本项目「越界一律 clip 不崩」
+的约定：位置入参负值在工厂夹取到 0（本层无文档长度上下文，正向越界由上层
+checkSelection 负责），bidiLevel 夹取到 [0,6]；空 ranges、mainIndex / which
+越界等结构性前提不满足抛 std::invalid_argument（对应 CM6 的 RangeError）。
+
+Annotation / StateEffect 的类型擦除落地：CM6 用对象身份 + TS 编译期类型
+收窄，C++ 改为「类型化句柄（AnnotationType<T> / StateEffectType<V>，内部
+shared_ptr 到带唯一 id 的基类）+ 擦除值（shared_ptr<void>）」。typed 访问
+value<T>() 经 static_pointer_cast，并另存 std::type_index 做运行时类型守卫
+（T 不符抛 std::invalid_argument），把 CM6 的编译期防线补成运行时防线。
+StateEffect 额外持有类型基类 shared_ptr（携擦除 map 函数），map 返回
+nullopt 表示删除效应（对应 CM6 的 undefined）；恒等映射按 shared_ptr 指针
+身份复用原效应（CM6 按值相等，C++ 擦除值无法泛型比较，语义等价）。
+StateEffect.reconfigure / appendConfig 携带 Extension，见下方 T4 段落
+（quickmirror/core/extension.h）。
+
+本目录中的扩展机制（Slot / Extension / Prec / Compartment / StateField /
+Facet / Configuration / flatten / ensureAddr / Transaction 与多 spec 合并）
+实现同样移植自 CodeMirror 6：
+
+  文件：quickmirror/core/extension.h, quickmirror/core/extension.cpp,
+        quickmirror/core/state.h, quickmirror/core/state.cpp,
+        quickmirror/core/transaction.h, quickmirror/core/transaction.cpp
+  来源：@codemirror/state（CodeMirror 6 状态包）
+        dist/index.js 中的 Facet / FacetProvider / FacetProvider.dynamicSlot /
+        compareArray / ensureAll / dynamicFacetSlot / initField / StateField /
+        StateField.slot / Prec / PrecExtension / Compartment /
+        CompartmentInstance / Configuration / flatten / ensureAddr / getAddr /
+        StateEffect.reconfigure / appendConfig / Transaction /
+        mergeTransaction / resolveTransactionInner / resolveTransaction /
+        EditorState（构造 / field / update / applyTransaction / facet /
+        create）/ checkSelection 及 allowMultipleSelections facet。
+  作者：Marijn Haverbeke
+  许可：MIT License（免费商用，允许修改与再分发，须保留版权与许可声明）
+  来源 URL：
+    https://github.com/codemirror/state
+    https://www.npmjs.com/package/@codemirror/state
+  测试参考：test/test-facet.ts 与 test/test-state.ts（同仓库，MIT），全部
+    test-facet.ts 用例与代表性 test-state.ts 用例已移植到
+    tests/core/tst_extension.cpp 与 tests/core/tst_state.cpp，并在该文件头
+    注明出处。
+
+移植说明：flatten 的优先级桶 / 身份去重（数组、prec、compartment 实例、provider 按节点指针，字段按字段句柄）/ compartment 重复检测、
+Configuration.resolve 的地址分配与增量复用（providers 同数组、compare 相等
+复用旧值对象）、三路槽（provider / 聚合 / 字段）的 create / update /
+reconfigure 增量规则、ensureAddr 循环检测、applyTransaction 的中间态
+（reconfigure）+ 最终态（update）两段式，均按 CM6 原样移植。C++ 适配：
+值装箱为 shared_ptr<void> 指向的不可变对象，「未变」= 保留旧指针；
+Facet / FacetProvider / StateField 共用原子 id 计数器；比较函数缺省取
+operator==，类型不可比较且未提供时在 define 抛 std::invalid_argument；
+reconfigure 依赖同一性按装箱指针身份（与 CM6 的 === 等价，机制保证 compare
+相等时保留旧值对象）；initField 条目按对象身份比较（新的 init provider
+触发字段重新初始化）；变更范围在事务层校验（CM6 ChangeSet.of 的抛错规则
+前移，越界编辑抛 std::invalid_argument 而非静默夹取）；Transaction.time 为
+epoch 毫秒 qint64。CM6 的 mapPos TrackDel 返回 null 而 StateEffect.map 仅对
+undefined 删除效应；C++ 的 mapPos 以 optional<int> 表达，直接转发给效应 map
+表示删除效应，需要「保留空值效应」时用 StateEffectType<std::optional<int>>
+（详见 docs/design/extension-mechanism.md §5A.6）。
+
+本目录中的事务管线（ChangeSet::filter / joinRanges、TransactionSpec.filter、
+Transaction::addToHistory / remote、filterTransaction / extendTransaction、
+内置 facet：changeFilter / transactionFilter / transactionExtender /
+lineSeparator / tabSize / readOnly、EditorState 便捷方法：changes /
+replaceSelection / changeByRange / toText / sliceDoc / lineBreak / tabSize /
+readOnly 及 create 的行分隔拆行）实现同样移植自 CodeMirror 6：
+
+  文件：quickmirror/core/changeset.h, quickmirror/core/changeset.cpp
+        （filter / joinRanges 增补）, quickmirror/core/transaction.h,
+        quickmirror/core/transaction.cpp, quickmirror/core/state.h,
+        quickmirror/core/state.cpp, quickmirror/core/extension.h
+        （缺省比较对不可 == 输入的加固）
+  来源：@codemirror/state（CodeMirror 6 状态包）
+        dist/index.js 中的 ChangeSet.filter / joinRanges /
+        Transaction.addToHistory / Transaction.remote /
+        TransactionSpec.filter / filterTransaction / extendTransaction /
+        changeFilter / transactionFilter / transactionExtender /
+        lineSeparator / tabSize / readOnly 及 EditorState.create 的行分隔
+        拆行 / EditorState.changes / replaceSelection / changeByRange /
+        toText / sliceDoc / lineBreak。
+  作者：Marijn Haverbeke
+  许可：MIT License（免费商用，允许修改与再分发，须保留版权与许可声明）
+  来源 URL：
+    https://github.com/codemirror/state
+    https://www.npmjs.com/package/@codemirror/state
+  测试参考：test/test-state.ts（同仓库，MIT），其余相关用例移植到
+    tests/core/tst_pipeline.cpp，黄金值用例由真 CM6 6.7.6 运行得出。
+
+移植说明：ChangeRanges 由 CM6 的扁平整数数组改为成对 (from, to) 区间表，
+语义等价；changeFilter 的 false / true|undefined / 数组三态落为
+ChangeFilterResult 的 Cancel / Allow / Mask；transactionFilter 的
+「Transaction / [Transaction] / spec 数组 / 空值」返回收敛为
+variant<Transaction, vector<TransactionSpec>>，事务经 TransactionSpec::of
+转换；transactionExtender 的片段判空对应 CM6 的 Object.keys 判空。函数
+facet 的比较按 CM6 函数对象 === 身份语义取「恒变」，行分隔符经
+EditorState::toText 在构造 spec 时决定（ChangeSet::of 无需行分隔符），见
+docs/design/extension-mechanism.md §5A.11 / §5A.12。
+
+本目录中的撤销历史（history）实现移植自 CodeMirror 6 @codemirror/commands：
+
+  文件：quickmirror/core/history.h, quickmirror/core/history.cpp
+  来源：@codemirror/commands（CodeMirror 6 命令包）
+        dist/index.js 中的 history 部分：fromHistory / isolateHistory /
+        invertedEffects / historyConfig / historyField_ / history / cmd /
+        depth / hasSelection / HistEvent / updateBranch / isAdjacent /
+        eqSelectionShape / addSelection / popSelection / addMappingToBranch /
+        mapEvent / HistoryState。
+  作者：Marijn Haverbeke
+  许可：MIT License（免费商用，允许修改与再分发，须保留版权与许可声明）
+  来源 URL：
+    https://github.com/codemirror/commands
+    https://www.npmjs.com/package/@codemirror/commands
+  测试参考：test/test-history.ts（同仓库，MIT），除 JSON 序列化外的全部用例已
+    移植到 tests/core/tst_history.cpp，并在该文件头注明出处。
+
+移植说明：主体逐行对照 6.11.1；canUndoSelection / canRedoSelection 采用
+6.11.2（2026-11-25）的修复后语义（6.11.1 的 hasSelection 误读 branch[0]、
+canRedoSelection 误读 Done 侧，6.11.2 已修正；其余函数两版逐字节相同）。
+C++ 适配：BranchName 与 isolateHistory 的字符串值落为 enum class Branch /
+IsolateHistoryValue；userEvent 为 std::optional<QString>；命令由 view 形态的
+Command 改为「状态 → std::optional<Transaction>」的纯函数（不 dispatch、不建
+view）；historyConfig 的逐键合并（minDepth 取 max / newGroupDelay 取 min /
+joinToEvent 逻辑或）按 combineConfig 语义内联；HistoryState 以共享不可变
+实现体 + 指针身份对应 CM6 的对象同一性。不含 view 层接线（historyKeymap /
+domEventHandlers 的 beforeinput）与 toJSON / fromJSON 序列化（M1 范围外）。
+
+MIT License 要点（完整文本见 https://opensource.org/licenses/MIT）：
+
+  Copyright (C) Marijn Haverbeke
+
+  Permission is hereby granted, free of charge, to any person obtaining a
+  copy of this software and associated documentation files (the "Software"),
+  to deal in the Software without restriction, including without limitation
+  the rights to use, copy, modify, merge, publish, distribute, sublicense,
+  and/or sell copies of the Software, and to permit persons to whom the
+  Software is furnished to do so, subject to the following conditions:
+
+  The above copyright notice and this permission notice shall be included
+  in all copies or substantial portions of the Software.
+
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL
+  THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+  FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+  DEALINGS IN THE SOFTWARE.
+QuickMirror Syntax — 第三方代码出处声明
+=======================================
+
+本目录的语法层（quickmirror_syntax）在运行时与构建时依赖两个第三方项目，
+二者均为 MIT 许可（免费商用，允许修改与再分发，须保留版权与许可声明）：
+
+1. tree-sitter（运行时）
+
+  版本：0.27.2
+  来源：https://github.com/tree-sitter/tree-sitter
+  作者：Max Brunsfeld 等
+  许可：MIT AND Unicode-DFS-2016
+  引入方式：vcpkg 清单模式（`vcpkg.json`），CMake 目标
+    `unofficial::tree-sitter::tree-sitter`；源码不入本仓库。
+
+  tree-sitter 运行时内含 Unicode 数据（`lib/src/unicode/`），其许可为
+  Unicode Data Files and Software License（Unicode-DFS-2016），全文见
+  https://www.unicode.org/copyright.html 。分发的库文件须同时携带 MIT 与
+  Unicode 许可声明；vcpkg 端口在安装目录的 `share/tree-sitter/copyright`
+  中给出这两份文本。
+
+2. tree-sitter-cpp（C++ grammar）
+
+  版本：v0.23.4（tag）
+  来源：https://github.com/tree-sitter/tree-sitter-cpp
+  作者：Max Brunsfeld 等
+  许可：MIT
+  引入方式：CMake `FetchContent` 固定 v0.23.4 的 tag 归档并校验 SHA256，
+    构建时下载；不调用 grammar 自带的 CMake（那会依赖 tree-sitter-cli 重新
+    生成 parser），只把预生成的 `src/parser.c` / `src/scanner.c` 编成静态库
+    `tree_sitter_cpp_grammar`。源码不入本仓库。
+
+本目录的 `queries/cpp/highlights.scm` 是本项目自写的高亮查询数据（节点名
+取自 tree-sitter-cpp 的 `src/node-types.json`），不是从其它编辑器项目拷贝的
+代码/查询。grammar 自带的 `queries/highlights.scm` 仅在自研查询编译失败时
+作为兜底嵌入（构建时从 FetchContent 源目录读取），其许可随 grammar（MIT）。
+
+MIT License 文本（tree-sitter 与 tree-sitter-cpp 共用，版权年份不同）：
+
+  Copyright (c) 2018 Max Brunsfeld          （tree-sitter）
+  Copyright (c) 2014 Max Brunsfeld          （tree-sitter-cpp）
+
+  Permission is hereby granted, free of charge, to any person obtaining a
+  copy of this software and associated documentation files (the "Software"),
+  to deal in the Software without restriction, including without limitation
+  the rights to use, copy, modify, merge, publish, distribute, sublicense,
+  and/or sell copies of the Software, and to permit persons to whom the
+  Software is furnished to do so, subject to the following conditions:
+
+  The above copyright notice and this permission notice shall be included in
+  all copies or substantial portions of the Software.
+
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL
+  THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+  FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+  DEALINGS IN THE SOFTWARE.
