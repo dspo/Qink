@@ -13,6 +13,7 @@
 // execute 永不 reject —— partial output 保留。
 // 导出：execute(source, options?, toolCallback?) → Promise<ExecuteResult>。
 #include "harness/harness.h"
+#include "harness/boundary/qjs.h"
 #include "harness/codemode/codemode.h"
 
 #include <pthread.h>
@@ -62,12 +63,14 @@ class VmThread {
             pthread_attr_destroy(&attr);
             return false;
         }
-        // trampoline 接管所有权（C ABI 边界；快速路径 new/配对 delete，注释明示）。
-        auto* job = new std::decay_t<F>(std::forward<F>(fn));
-        const int rc = pthread_create(&tid_, &attr, &Trampoline<std::decay_t<F>>, job);
+        // trampoline 接管所有权（C ABI 边界：release 后由 pthread 回调收进 unique_ptr；
+        // 创建失败路径收回 unique_ptr，不散落裸 new/delete）。
+        auto job = std::make_unique<std::decay_t<F>>(std::forward<F>(fn));
+        auto* rawJob = job.release();
+        const int rc = pthread_create(&tid_, &attr, &Trampoline<std::decay_t<F>>, rawJob);
         pthread_attr_destroy(&attr);
         if (rc != 0) {
-            delete job;
+            job.reset(rawJob);
             return false;
         }
         started_ = true;
@@ -211,9 +214,9 @@ struct ToolCallState {
 };
 
 void ToolCallFinalizer(JSRuntime* rt, JSValueConst v) {
-    // delete shared_ptr 释放引用（投递链早于 GC 的情形由引用计数兜底）。
+    // 释放 opaque 持有的 shared_ptr 引用（投递链早于 GC 的情形由引用计数兜底）。
     const JSClassID id = RuntimeClassId(rt, HarnessClassSlot::CodemodeToolCall);
-    delete static_cast<std::shared_ptr<ToolCallState>*>(JS_GetOpaque(v, id));
+    static_cast<void>(boundary::quickjs::takeShared<ToolCallState>(v, id));
 }
 
 }  // namespace
@@ -423,7 +426,7 @@ class CodemodeJob : public std::enable_shared_from_this<CodemodeJob> {
             bridge->PushResult({call.call_id, false, "the tool call sink could not be created"});
             return;
         }
-        JS_SetOpaque(sink, new std::shared_ptr<ToolCallState>(std::move(st)));  // finalizer delete
+        boundary::quickjs::attachShared<ToolCallState>(sink, std::move(st));  // finalizer 释放引用
         JSValue cargs[5] = {tool_callback,
                             JS_NewStringLen(ctx, call.name.data(), call.name.size()),
                             args.get(),
@@ -450,13 +453,12 @@ class CodemodeJob : public std::enable_shared_from_this<CodemodeJob> {
 
 // fwd(state, ok, payload) —— toolCallback Promise 的落定出口（主循环微任务内）。
 JSValue OnToolSettled(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
-    auto* holder = argc > 0
-                       ? static_cast<std::shared_ptr<ToolCallState>*>(
-                             JS_GetOpaque(argv[0], RuntimeClassId(JS_GetRuntime(ctx),
-                                                                 HarnessClassSlot::CodemodeToolCall)))
-                       : nullptr;
-    if (!holder || !holder->get()) return JS_ThrowTypeError(ctx, "codemode tool settle: invalid call state");
-    const ToolCallState& st = *holder->get();
+    const JSClassID id =
+        RuntimeClassId(JS_GetRuntime(ctx), HarnessClassSlot::CodemodeToolCall);
+    ToolCallState* holder =
+        argc > 0 ? boundary::quickjs::borrowShared<ToolCallState>(argv[0], id) : nullptr;
+    if (!holder) return JS_ThrowTypeError(ctx, "codemode tool settle: invalid call state");
+    const ToolCallState& st = *holder;
     int ok = 0;
     if (argc > 1) JS_ToInt32(ctx, &ok, argv[1]);
     std::string payload;
@@ -476,7 +478,7 @@ JSValue OnToolSettled(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv
 JSValue CodemodeExecute(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
     if (argc < 1 || !JS_IsString(argv[0]))
         return JS_ThrowTypeError(ctx, "execute(source, options?, toolCallback?) requires a source string");
-    Session* sess = static_cast<Session*>(JS_GetContextOpaque(ctx));
+    Session* sess = boundary::quickjs::contextOpaque<Session>(ctx);
     auto job = std::make_shared<CodemodeJob>();
     job->worker = sess->worker;
     job->session = sess;

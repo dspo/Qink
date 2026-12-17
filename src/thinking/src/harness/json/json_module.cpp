@@ -7,6 +7,7 @@
 // 解析/指针错误全部可捕获（PlainError）；DOM element 指向 parser 内部缓冲，故句柄
 // 同时持有两者（JsonDoc 一体两字段）。所有转换在 loop 线程同步完成（simdjson 微秒级）。
 #include "harness/harness.h"
+#include "harness/boundary/qjs.h"
 
 #include "simdjson.h"
 
@@ -28,7 +29,7 @@ struct JsonDoc {
 
 JsonDoc* DocOf(JSContext* ctx, JSValueConst v) {
     const JSClassID id = RuntimeClassId(JS_GetRuntime(ctx), HarnessClassSlot::JsonDoc);
-    return static_cast<JsonDoc*>(JS_GetOpaque(v, id));
+    return boundary::quickjs::borrowOpaque<JsonDoc>(v, id);
 }
 
 JSValue PlainError(JSContext* ctx, const std::string& msg) {
@@ -135,7 +136,7 @@ JSValue JsonParse(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
         JS_FreeValue(ctx, obj);
         return JS_EXCEPTION;
     }
-    JS_SetOpaque(obj, doc.release());  // 所有权移交 JS 对象（finalizer 释放）
+    boundary::quickjs::attachOpaque(obj, std::move(doc));  // 所有权移交 JS 对象（finalizer 释放）
     return obj;
 }
 
@@ -202,7 +203,8 @@ JSValue JsonMaterialize(JSContext* ctx, JSValueConst, int argc, JSValueConst* ar
 
 void DocFinalizer(JSRuntime* rt, JSValueConst val) {
     const JSClassID id = RuntimeClassId(rt, HarnessClassSlot::JsonDoc);
-    delete static_cast<JsonDoc*>(JS_GetOpaque(val, id));  // parser + element 一体释放
+    // parser + element 一体释放
+    static_cast<void>(boundary::quickjs::takeOpaque<JsonDoc>(val, id));
 }
 
 int JsonInit(JSContext* ctx, JSModuleDef* m) {

@@ -10,6 +10,7 @@
 // 导出：exec(command, options?) → Promise<{stdout, stderr, exitCode, timedOut}>。
 // M13-a 取消：options.signal（AbortSignal）→ 提取共享 AbortState 作 ExecOptions::abort_flag；
 // abort() 后进程组整组 SIGKILL，Promise reject 可捕获 AbortError（message="aborted"）。
+#include "harness/boundary/qjs.h"
 #include "harness/boundary/system.h"
 #include "harness/exec_world.h"
 #include "harness/harness.h"
@@ -339,17 +340,17 @@ void SpawnReaderMain(std::shared_ptr<SpawnState> s) {
     }
 }
 
-std::shared_ptr<SpawnState>* SpawnHolder(JSContext* ctx, JSValueConst value) {
+SpawnState* SpawnHolder(JSContext* ctx, JSValueConst value) {
     const JSClassID id = RuntimeClassId(JS_GetRuntime(ctx), HarnessClassSlot::Spawn);
-    return static_cast<std::shared_ptr<SpawnState>*>(JS_GetOpaque(value, id));
+    return boundary::quickjs::borrowShared<SpawnState>(value, id);
 }
 
 JSValue SpawnWrite(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv) {
     auto* holder = SpawnHolder(ctx, this_val);
-    if (!holder || !*holder) return JS_ThrowTypeError(ctx, "write: not a ProcessHandle");
+    if (!holder) return JS_ThrowTypeError(ctx, "write: not a ProcessHandle");
     if (argc < 1 || !JS_IsString(argv[0]))
         return JS_ThrowTypeError(ctx, "write(line) requires a string");
-    SpawnState& s = **holder;
+    SpawnState& s = *holder;
     if (!s.ctx_alive) return JS_Throw(ctx, PlainError(ctx, "spawn: process handle released"));
     size_t len = 0;
     const char* text = JS_ToCStringLen(ctx, &len, argv[0]);
@@ -364,8 +365,8 @@ JSValue SpawnWrite(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst
 
 JSValue SpawnReadLine(JSContext* ctx, JSValueConst this_val, int, JSValueConst*) {
     auto* holder = SpawnHolder(ctx, this_val);
-    if (!holder || !*holder) return JS_ThrowTypeError(ctx, "readLine: not a ProcessHandle");
-    SpawnState& s = **holder;
+    if (!holder) return JS_ThrowTypeError(ctx, "readLine: not a ProcessHandle");
+    SpawnState& s = *holder;
     if (!s.ctx_alive) return JS_Throw(ctx, PlainError(ctx, "spawn: process handle released"));
 
     std::string line;
@@ -404,17 +405,14 @@ JSValue SpawnReadLine(JSContext* ctx, JSValueConst this_val, int, JSValueConst*)
 
 JSValue SpawnKill(JSContext* ctx, JSValueConst this_val, int, JSValueConst*) {
     auto* holder = SpawnHolder(ctx, this_val);
-    if (!holder || !*holder) return JS_ThrowTypeError(ctx, "kill: not a ProcessHandle");
-    (*holder)->child->Kill();  // 幂等；整组 SIGKILL，退出经 exited 落定
+    if (!holder) return JS_ThrowTypeError(ctx, "kill: not a ProcessHandle");
+    holder->child->Kill();  // 幂等；整组 SIGKILL，退出经 exited 落定
     return JS_UNDEFINED;
 }
 
 void SpawnFinalizer(JSRuntime* rt, JSValueConst val) {
     const JSClassID id = RuntimeClassId(rt, HarnessClassSlot::Spawn);
-    auto* holder = static_cast<std::shared_ptr<SpawnState>*>(JS_GetOpaque(val, id));
-    if (!holder) return;
-    std::shared_ptr<SpawnState> state = std::move(*holder);
-    delete holder;
+    auto state = boundary::quickjs::takeShared<SpawnState>(val, id);
     if (state) state->Shutdown();
 }
 
@@ -452,14 +450,12 @@ JSValue ProcSpawn(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
     auto spawned = world->Spawn(command, opts);
     if (!spawned) return JS_Throw(ctx, PlainError(ctx, spawned.error()));
 
-    Session* sess = static_cast<Session*>(JS_GetContextOpaque(ctx));
+    Session* sess = boundary::quickjs::contextOpaque<Session>(ctx);
     auto state = std::make_shared<SpawnState>();
     state->worker = sess->worker;
     state->session = sess;
     state->ctx = ctx;
     state->child = std::move(*spawned);
-    auto holder = std::make_unique<std::shared_ptr<SpawnState>>(state);  // 先于 JS 引用分配
-
     JsValue handle(ctx, JS_NewObjectClass(ctx, RuntimeClassId(JS_GetRuntime(ctx), HarnessClassSlot::Spawn)));
     if (JS_IsException(handle.get())) return handle.release();  // state 析构 Kill+reap
 
@@ -495,7 +491,7 @@ JSValue ProcSpawn(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
         state->Shutdown();  // 起线程失败：kill+reap、释放 promise 引用、StreamEnd
         return JS_Throw(ctx, PlainError(ctx, "spawn: cannot start reader thread"));
     }
-    JS_SetOpaque(handle.get(), holder.release());  // 所有权移交 JS 对象（finalizer 释放）
+    boundary::quickjs::attachShared<SpawnState>(handle.get(), state);  // 所有权移交 JS 对象（finalizer 释放）
     return handle.release();
 }
 
@@ -568,7 +564,7 @@ bool ParseSignal(JSContext* ctx, JSValueConst options, process::ExecOptions* opt
 JSValue ProcExec(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
     if (argc < 1 || !JS_IsString(argv[0]))
         return JS_ThrowTypeError(ctx, "exec(command, options?) requires a command string");
-    Session* sess = static_cast<Session*>(JS_GetContextOpaque(ctx));
+    Session* sess = boundary::quickjs::contextOpaque<Session>(ctx);
     auto job = std::make_shared<ExecJob>();
     job->worker = sess->worker;
     job->session = sess;

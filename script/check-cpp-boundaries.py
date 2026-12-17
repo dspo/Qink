@@ -23,6 +23,9 @@ EXCLUDE_PARTS = {".git", "build", "node_modules", "third_party"}
 
 _RAW_PREFIX_RE = re.compile(r'(?:u8|u|U|L)?R"([^()\\\s]{0,16})\(')
 _KEYWORD_RE = re.compile(r"\b(try|catch|throw)\b")
+_DIRECT_FFI_RE = re.compile(
+    r"\bJS_(?:Get|Set)(?:Runtime|Context)?Opaque\b"
+)
 
 
 def _skip_string(text: str, i: int, quote: str) -> tuple[str, int]:
@@ -114,6 +117,9 @@ def scan_file(path: pathlib.Path) -> list[tuple[int, str]]:
     for m in _KEYWORD_RE.finditer(stripped):
         line = stripped.count("\n", 0, m.start()) + 1
         hits.append((line, m.group(1)))
+    for m in _DIRECT_FFI_RE.finditer(stripped):
+        line = stripped.count("\n", 0, m.start()) + 1
+        hits.append((line, m.group(0)))
     return hits
 
 
@@ -133,14 +139,15 @@ def main() -> int:
                 violations.append(f"{rel.as_posix()}:{line}: forbidden C++ keyword '{keyword}'")
     if violations:
         print(
-            "C++ 边界守卫失败：业务代码禁止 try/catch/throw；"
-            "系统/标准库异常请收口到 BND-SYS 边界（src/thinking/src/harness/boundary/）",
+            "C++ 边界守卫失败：业务代码禁止 try/catch/throw，"
+            "QuickJS opaque 访问必须经 BND-FFI 边界"
+            "（src/thinking/src/harness/boundary/）",
             file=sys.stderr,
         )
         for v in violations:
             print(f"  {v}", file=sys.stderr)
         return 1
-    print("C++ 边界守卫通过：try/catch/throw 仅存在于隔离边界/测试")
+    print("C++ 边界守卫通过：系统异常与 QuickJS opaque 访问均收口于隔离边界")
     return 0
 
 

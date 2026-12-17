@@ -14,6 +14,7 @@
 //   pluginEvents(id) -> [{type, payload}]
 //   pluginExports(id) -> string[]                        ready 帧上报的可调用导出
 // 错误面一律可捕获 PlainError（quickjs-ng v0.18 InternalError 不可捕获，保留给 OOM/中断）。
+#include "harness/boundary/qjs.h"
 #include "harness/boundary/system.h"
 #include "harness/harness.h"
 #include "harness/plugin/plugin_manager.h"
@@ -151,7 +152,7 @@ JSValue PluginLoad(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
     if (argc > 1 && !JS_IsUndefined(argv[1]) && !JS_IsNull(argv[1])) {
         if (!ReadStringArg(ctx, argv[1], &entry_path)) return JS_EXCEPTION;
     }
-    Session* session = static_cast<Session*>(JS_GetContextOpaque(ctx));
+    Session* session = boundary::quickjs::contextOpaque<Session>(ctx);
     auto loaded = session->worker->plugin_manager()->LoadPlugin(manifest_path, entry_path);
     if (!loaded) return JS_ThrowPlainError(ctx, "%s", ErrorText("plugin.loadPlugin", loaded.error()).c_str());
     return JS_NewStringLen(ctx, loaded->data(), loaded->size());
@@ -181,7 +182,7 @@ JSValue PluginCall(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
         job->timeout = std::chrono::milliseconds(static_cast<std::int64_t>(ms));
     }
 
-    Session* session = static_cast<Session*>(JS_GetContextOpaque(ctx));
+    Session* session = boundary::quickjs::contextOpaque<Session>(ctx);
     job->worker = session->worker;
     job->ctx = ctx;
     job->manager = session->worker->plugin_manager();
@@ -198,13 +199,13 @@ JSValue PluginUnload(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv)
     if (argc < 1) return JS_ThrowTypeError(ctx, "unloadPlugin(id) requires a plugin id");
     std::string id;
     if (!ReadStringArg(ctx, argv[0], &id)) return JS_EXCEPTION;
-    Session* session = static_cast<Session*>(JS_GetContextOpaque(ctx));
+    Session* session = boundary::quickjs::contextOpaque<Session>(ctx);
     return JS_NewBool(ctx, session->worker->plugin_manager()->UnloadPlugin(id));
 }
 
 // plugins() -> [{id, alive}]
 JSValue PluginList(JSContext* ctx, JSValueConst, int, JSValueConst*) {
-    Session* session = static_cast<Session*>(JS_GetContextOpaque(ctx));
+    Session* session = boundary::quickjs::contextOpaque<Session>(ctx);
     PluginManager* manager = session->worker->plugin_manager();
     JSValue array = JS_NewArray(ctx);
     std::uint32_t index = 0;
@@ -222,7 +223,7 @@ JSValue PluginEvents(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv)
     if (argc < 1) return JS_ThrowTypeError(ctx, "pluginEvents(id) requires a plugin id");
     std::string id;
     if (!ReadStringArg(ctx, argv[0], &id)) return JS_EXCEPTION;
-    Session* session = static_cast<Session*>(JS_GetContextOpaque(ctx));
+    Session* session = boundary::quickjs::contextOpaque<Session>(ctx);
     const auto events = session->worker->plugin_manager()->Events(id);
     JSValue array = JS_NewArray(ctx);
     std::uint32_t index = 0;
@@ -247,7 +248,7 @@ JSValue PluginFunctions(JSContext* ctx, JSValueConst, int argc, JSValueConst* ar
     if (argc < 1) return JS_ThrowTypeError(ctx, "pluginExports(id) requires a plugin id");
     std::string id;
     if (!ReadStringArg(ctx, argv[0], &id)) return JS_EXCEPTION;
-    Session* session = static_cast<Session*>(JS_GetContextOpaque(ctx));
+    Session* session = boundary::quickjs::contextOpaque<Session>(ctx);
     const auto names = session->worker->plugin_manager()->Exports(id);
     JSValue array = JS_NewArray(ctx);
     std::uint32_t index = 0;

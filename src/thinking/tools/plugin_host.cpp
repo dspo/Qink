@@ -31,6 +31,7 @@
 #include <string_view>
 #include <vector>
 
+#include "harness/boundary/qjs.h"
 #include "harness/plugin/ipc.h"
 #include "harness/plugin/json_wire.h"
 #include "harness/plugin/sandbox.h"
@@ -348,7 +349,7 @@ RpcStatus RpcCall(HostState& host, std::string_view method, JsonValue params, Js
 }
 
 JSValue CapabilityCall(JSContext* ctx, const char* method, JsonValue params) {
-    auto* host = static_cast<HostState*>(JS_GetContextOpaque(ctx));
+    auto* host = harness::boundary::quickjs::contextOpaque<HostState>(ctx);
     JsonValue result;
     std::string error;
     const RpcStatus status = RpcCall(*host, method, std::move(params), &result, &error);
@@ -850,7 +851,7 @@ int main(int argc, char** argv) {
     JSValue global = JS_GetGlobalObject(ctx);
     JS_SetPropertyStr(ctx, global, "eval", JS_UNDEFINED);
     JS_FreeValue(ctx, global);
-    JS_SetContextOpaque(ctx, &host);
+    harness::boundary::quickjs::attachContextOpaque(ctx, &host);
     JS_SetModuleLoaderFunc(rt, NormalizeModule, LoadModule, nullptr);
     JS_UpdateStackTop(rt);
 

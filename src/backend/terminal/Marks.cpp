@@ -1,6 +1,7 @@
 #include "Marks.h"
 
 #include <algorithm>
+#include <charconv>
 #include <chrono>
 
 namespace {
@@ -33,15 +34,12 @@ std::optional<int> parseExit(const std::string &body)
     if (a == b)
         return std::nullopt;
     tok = tok.substr(a, b - a);
-    try {
-        size_t pos = 0;
-        int v = std::stoi(tok, &pos, 10);
-        if (pos != tok.size())
-            return std::nullopt;
-        return v;
-    } catch (...) {
+    int value = 0;
+    const auto [ptr, ec] =
+        std::from_chars(tok.data(), tok.data() + tok.size(), value, 10);
+    if (ec != std::errc{} || ptr != tok.data() + tok.size())
         return std::nullopt;
-    }
+    return value;
 }
 
 } // namespace

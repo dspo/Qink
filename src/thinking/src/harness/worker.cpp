@@ -1,6 +1,8 @@
 // Worker / 沙箱 / 模块加载 / Promise 桥接实现。architecture.md §2 §3 §5。
 #include "harness/harness.h"
 
+#include "harness/boundary/qjs.h"
+#include "harness/boundary/uv.h"
 #include "harness/bytecode.h"
 #include "harness/module_path.h"
 #include "harness/plugin/plugin_manager.h"
@@ -98,7 +100,7 @@ static JSModuleDef* Loader(JSContext* ctx, const char* name, void*) {
     if (std::strcmp(name, "engine:plugin") == 0) return LoadPluginModule(ctx, name);
     if (std::strcmp(name, "engine:obs") == 0) return LoadObsModule(ctx, name);
     if (std::strcmp(name, "engine:host") == 0) return LoadHostModule(ctx, name);
-    Session* s = static_cast<Session*>(JS_GetContextOpaque(ctx));
+    Session* s = boundary::quickjs::contextOpaque<Session>(ctx);
     const bool delivery = s && s->delivery;
     const std::string path = delivery ? DeliveryPathFor(name) : std::string(name);
     bool ok = false;
@@ -151,7 +153,7 @@ bool Worker::Init() {
         uv_loop_close(&loop_);
         return false;
     }
-    JS_SetRuntimeOpaque(rt_, new RuntimeClassIds());
+    boundary::quickjs::attachRuntimeOpaque(rt_, std::make_unique<RuntimeClassIds>());
     g_runtime_creations.fetch_add(1, std::memory_order_relaxed);
     JS_SetMemoryLimit(rt_, memory_limit);
     JS_SetMaxStackSize(rt_, 1024 * 1024);
@@ -166,19 +168,19 @@ bool Worker::Init() {
     RegisterSpawnClass(rt_);
     uv_async_init(&loop_, &wake_, OnWake);
     wake_.data = this;
-    uv_unref(reinterpret_cast<uv_handle_t*>(&wake_));  // 不独自撑住 loop
+    uv_unref(boundary::uv::asHandle(&wake_));  // 不独自撑住 loop
     {
         std::scoped_lock lk(gate_->mu);
         gate_->wake = &wake_;  // 门禁块就位：此后 post 可唤醒
     }
     uv_async_init(&loop_, &llm_keepalive_, [](uv_async_t*) {});
-    uv_unref(reinterpret_cast<uv_handle_t*>(&llm_keepalive_));  // 有活跃流时再 ref
+    uv_unref(boundary::uv::asHandle(&llm_keepalive_));  // 有活跃流时再 ref
     return true;
 }
 
 // ---- 每 runtime 用户类 id 表（见 harness.h）----
 RuntimeClassIds* RuntimeClassesOf(JSRuntime* rt) {
-    return rt ? static_cast<RuntimeClassIds*>(JS_GetRuntimeOpaque(rt)) : nullptr;
+    return rt ? boundary::quickjs::borrowRuntimeOpaque<RuntimeClassIds>(rt) : nullptr;
 }
 
 JSClassID RegisterRuntimeClass(JSRuntime* rt, HarnessClassSlot slot, const JSClassDef* def) {
@@ -206,12 +208,12 @@ JSClassID RuntimeClassId(JSRuntime* rt, HarnessClassSlot slot) {
 }
 
 void Worker::StreamBegin() {
-    if (active_streams_++ == 0) uv_ref(reinterpret_cast<uv_handle_t*>(&llm_keepalive_));
+    if (active_streams_++ == 0) uv_ref(boundary::uv::asHandle(&llm_keepalive_));
 }
 
 void Worker::StreamEnd() {
     if (active_streams_ > 0 && --active_streams_ == 0)
-        uv_unref(reinterpret_cast<uv_handle_t*>(&llm_keepalive_));
+        uv_unref(boundary::uv::asHandle(&llm_keepalive_));
 }
 
 Worker::~Worker() { Stop(); }
@@ -234,7 +236,7 @@ void Worker::ThreadMain(void* arg) {
     JS_UpdateStackTop(w->rt_);
     // 常驻模式撑住 loop：idle 时阻塞在 poll，post() 的 uv_async_send 负责唤醒。
     // wake_ 本来 unref（内联 run() 依赖它返回），此处只在线程模式 ref，作用域互不影响。
-    uv_ref(reinterpret_cast<uv_handle_t*>(&w->wake_));
+    uv_ref(boundary::uv::asHandle(&w->wake_));
     uv_run(&w->loop_, UV_RUN_DEFAULT);
     {
         std::scoped_lock lk(w->thread_mu_);
@@ -453,8 +455,8 @@ void Worker::StopInline() {
     for (Session* s : leftovers) {
         if (!s->destroyed) destroy_session_now(s);
     }
-    uv_close(reinterpret_cast<uv_handle_t*>(&wake_), nullptr);
-    uv_close(reinterpret_cast<uv_handle_t*>(&llm_keepalive_), nullptr);
+    uv_close(boundary::uv::asHandle(&wake_), nullptr);
+    uv_close(boundary::uv::asHandle(&llm_keepalive_), nullptr);
     uv_run(&loop_, UV_RUN_DEFAULT);  // 冲刷 close 回调
     uv_loop_close(&loop_);
     FreeRuntime();
@@ -472,10 +474,10 @@ void Worker::FreeRuntime() {
     // 插件子进程属于 runtime 生命周期：回收/停止前先卸载全部宿主（shutdown + reap），
     // 不把不可信子进程留给下一次 Init（无僵尸/无残留）。管理器对象本身随 Worker 存活。
     if (plugin_manager_) plugin_manager_->StopAll();
-    auto* classes = static_cast<RuntimeClassIds*>(JS_GetRuntimeOpaque(rt_));
+    auto classes = boundary::quickjs::takeRuntimeOpaque<RuntimeClassIds>(rt_);
     JS_RunGC(rt_);        // 回收循环引用，避免 gc_obj_list 残留
     JS_FreeRuntime(rt_);  // Debug 下 gc_obj_list 断言为泄漏硬验收
-    delete classes;       // runtime 已释放：回收 per-runtime class id 表
+    classes.reset();      // runtime 已释放：回收 per-runtime class id 表
     rt_ = nullptr;
 }
 
@@ -492,7 +494,7 @@ JSContext* Worker::create_context(Session* s) {
     JSValue global = JS_GetGlobalObject(ctx);
     JS_SetPropertyStr(ctx, global, "eval", JS_UNDEFINED);
     JS_FreeValue(ctx, global);
-    JS_SetContextOpaque(ctx, s);
+    boundary::quickjs::attachContextOpaque(ctx, s);
     s->ctx = ctx;
     s->worker = this;
     sessions_.push_back(s);  // 仅 loop 线程访问；destroy_session_now 注销
@@ -628,8 +630,7 @@ void Worker::destroy_session_now(Session* cs) {
             JS_FreeValue(cs->ctx, t->fn);
             cs->DropPending();
         }
-        uv_close(reinterpret_cast<uv_handle_t*>(&t->handle),
-                 [](uv_handle_t* h) { delete static_cast<Timer*>(h->data); });
+        boundary::uv::closeHandleWithOwnedData<Timer>(boundary::uv::asHandle(&t->handle));
     }
     cs->timers.clear();
     cs->tearing_down = true;  // finalizer 中的 DecPending 不得再触发销毁判定
@@ -696,7 +697,7 @@ JSValue BridgeAsync(JSContext* ctx, std::function<void(PendingPromise*)> submit)
     JSValue funcs[2];
     JSValue promise = JS_NewPromiseCapability(ctx, funcs);
     if (JS_IsException(promise)) return promise;
-    Session* s = static_cast<Session*>(JS_GetContextOpaque(ctx));
+    Session* s = boundary::quickjs::contextOpaque<Session>(ctx);
     auto* pp = new PendingPromise();
     pp->ctx = ctx;
     // JS_NewPromiseCapability 返回的是 owned 引用，直接接管（勿 Dup，否则原引用泄漏）

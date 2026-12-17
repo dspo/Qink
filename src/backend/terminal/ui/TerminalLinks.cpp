@@ -2,13 +2,26 @@
 
 #include <algorithm>
 #include <cctype>
+#include <charconv>
 #include <cstring>
 #include <cstdlib>
+#include <optional>
+#include <string_view>
 #include <unordered_set>
 
 namespace TerminalLinks {
 
 namespace {
+
+std::optional<uint32_t> parseU32(std::string_view text)
+{
+    uint32_t value = 0;
+    const auto [ptr, ec] =
+        std::from_chars(text.data(), text.data() + text.size(), value);
+    if (ec != std::errc{} || ptr != text.data() + text.size())
+        return std::nullopt;
+    return value;
+}
 
 bool isUnicodeSpace(unsigned char c)
 {
@@ -312,15 +325,10 @@ std::optional<ParsedFile> parseFile(const std::string &wordIn, const std::string
             tail.pop_back();
         const size_t comma = tail.find(',');
         const std::string first = tail.substr(0, comma);
-        try {
-            size_t pos = 0;
-            const uint32_t n = uint32_t(std::stoul(first, &pos));
-            if (pos == first.size() && looksLikePath(path.substr(0, open))) {
-                out.path = path.substr(0, open);
-                out.line = n;
-                return out;
-            }
-        } catch (...) {
+        if (const auto n = parseU32(first); n && looksLikePath(path.substr(0, open))) {
+            out.path = path.substr(0, open);
+            out.line = *n;
+            return out;
         }
     }
     // path:line:col / path:line
@@ -341,11 +349,10 @@ std::optional<ParsedFile> parseFile(const std::string &wordIn, const std::string
         }
         if (!digits)
             break;
-        try {
-            line = uint32_t(std::stoul(num));
-        } catch (...) {
+        const auto parsedLine = parseU32(num);
+        if (!parsedLine)
             break;
-        }
+        line = *parsedLine;
         path = path.substr(0, colon);
     }
     if (!line) {
@@ -375,10 +382,7 @@ std::optional<ParsedFile> parseFile(const std::string &wordIn, const std::string
                     parsedRest = true;
                 }
                 if (j > start) {
-                    try {
-                        line = uint32_t(std::stoul(r.substr(start, j - start)));
-                    } catch (...) {
-                    }
+                    line = parseU32(std::string_view(r).substr(start, j - start));
                     if (!line)
                         return std::nullopt;
                 }

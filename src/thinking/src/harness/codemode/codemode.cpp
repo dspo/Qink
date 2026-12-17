@@ -22,6 +22,7 @@
 //   阻塞等待工具结果不计入 burst）
 #include "harness/codemode/codemode.h"
 
+#include "harness/boundary/qjs.h"
 #include "harness/harness.h"  // JsValue / Stringify / JsonStringify
 #include "simdjson.h"
 
@@ -635,7 +636,7 @@ std::string ArgStr(JSContext* ctx, JSValueConst v) {
 // 工具调用出口（仅桥接模式注入）：把 {id, name, argsJson} 推过桥（立即返回，Promise
 // 并发不被阻塞——port bridge.rs「Call 消息按脚本序同步到达」语义）。
 JSValue HostCall(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
-    auto* d = static_cast<Drive*>(JS_GetContextOpaque(ctx));
+    auto* d = boundary::quickjs::contextOpaque<Drive>(ctx);
     if (!d->bridge || d->done) return JS_UNDEFINED;
     ToolCallItem call;
     int64_t id = 0;
@@ -648,7 +649,7 @@ JSValue HostCall(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
 }
 
 JSValue HostOutput(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
-    auto* d = static_cast<Drive*>(JS_GetContextOpaque(ctx));
+    auto* d = boundary::quickjs::contextOpaque<Drive>(ctx);
     if (d->done) return JS_UNDEFINED;  // done 之后不再追加（prelude 已先挡）
     const std::string kind = argc > 0 ? ArgStr(ctx, argv[0]) : std::string();
     if (kind == "image") {
@@ -666,7 +667,7 @@ JSValue HostOutput(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
 }
 
 JSValue HostDone(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
-    auto* d = static_cast<Drive*>(JS_GetContextOpaque(ctx));
+    auto* d = boundary::quickjs::contextOpaque<Drive>(ctx);
     if (d->done) return JS_UNDEFINED;  // 幂等（exit 的 EXIT rejection 二次到达无害）
     d->done = true;
     d->ok = argc > 0 && JS_ToBool(ctx, argv[0]) == 1;
@@ -938,7 +939,7 @@ ExecResult RunVm(const VmParams& params, std::atomic<bool>* abort, ToolBridge* b
     guard.ctx = JS_NewContextRaw(rt);
     JSContext* ctx = guard.ctx;
     if (!ctx) return sandbox_fail("the QuickJS context could not be created");
-    JS_SetContextOpaque(ctx, &d);
+    boundary::quickjs::attachContextOpaque(ctx, &d);
     if (!InstallSandboxIntrinsics(ctx)) return sandbox_fail("the sandbox intrinsics could not be installed");
 
     // ---- prelude：求值 → 工厂 → api { run, settle, pendingCount } ----

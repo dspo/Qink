@@ -3,7 +3,9 @@
 // M13-a：createAbortController() 提供取消原语（AbortSignal/AbortController，web 标准形状）。
 #include "harness/harness.h"
 
+#include "harness/boundary/qjs.h"
 #include "harness/boundary/system.h"
+#include "harness/boundary/uv.h"
 
 #include <algorithm>
 #include <chrono>
@@ -17,7 +19,7 @@
 namespace harness {
 
 static Session* Sess(JSContext* ctx) {
-    return static_cast<Session*>(JS_GetContextOpaque(ctx));
+    return boundary::quickjs::contextOpaque<Session>(ctx);
 }
 
 static void EraseTimer(Session* s, Timer* t) {
@@ -35,15 +37,14 @@ static void ObserveTimerLag(const Timer* t) {
 
 // ---- sleep(ms) → Promise ----
 static void OnSleepTimer(uv_timer_t* h) {
-    Timer* t = static_cast<Timer*>(h->data);
+    Timer* t = boundary::uv::handleData<Timer>(boundary::uv::asHandle(h));
     t->fired = true;
     ObserveTimerLag(t);
     EraseTimer(t->session, t);
     uv_timer_stop(h);
     PendingPromise* pp = t->pp;
     Worker* w = t->worker;
-    uv_close(reinterpret_cast<uv_handle_t*>(h),
-             [](uv_handle_t* hh) { delete static_cast<Timer*>(hh->data); });
+    boundary::uv::closeHandleWithOwnedData<Timer>(boundary::uv::asHandle(h));
     // 完成事件经投递队列 → 唤醒 → resolve（architecture.md §2.1 / §3）
     w->post([pp]() { ResolveOnWorker(pp, JS_UNDEFINED); });
 }
@@ -55,15 +56,16 @@ static JSValue RtSleep(JSContext* ctx, JSValueConst, int argc, JSValueConst* arg
     if (argc > 0) JS_ToInt32(ctx, &ms, argv[0]);
     if (ms < 0) ms = 0;
     return BridgeAsync(ctx, [ctx, s, w, ms](PendingPromise* pp) {
-        Timer* t = new Timer();
+        auto timer = std::make_unique<Timer>();
+        Timer* t = timer.get();
         t->pp = pp;
         t->ctx = ctx;
         t->session = s;
         t->worker = w;
         t->is_sleep = true;
-        t->handle.data = t;
         t->deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
         uv_timer_init(w->loop(), &t->handle);
+        boundary::uv::attachHandleData(boundary::uv::asHandle(&t->handle), std::move(timer));
         s->timers.push_back(t);
         uv_timer_start(&t->handle, OnSleepTimer, static_cast<uint64_t>(ms), 0);
     });
@@ -71,7 +73,7 @@ static JSValue RtSleep(JSContext* ctx, JSValueConst, int argc, JSValueConst* arg
 
 // ---- setTimeout(fn, ms) → handle（参与 drain 计数，保证 ctx 存活到回调完成）----
 static void OnTimeoutTimer(uv_timer_t* h) {
-    Timer* t = static_cast<Timer*>(h->data);
+    Timer* t = boundary::uv::handleData<Timer>(boundary::uv::asHandle(h));
     t->fired = true;
     ObserveTimerLag(t);
     EraseTimer(t->session, t);
@@ -81,8 +83,7 @@ static void OnTimeoutTimer(uv_timer_t* h) {
     Session* s = t->session;
     JSValue fn = t->fn;
     t->fn = JS_UNDEFINED;  // 所有权移交投递任务
-    uv_close(reinterpret_cast<uv_handle_t*>(h),
-             [](uv_handle_t* hh) { delete static_cast<Timer*>(hh->data); });
+    boundary::uv::closeHandleWithOwnedData<Timer>(boundary::uv::asHandle(h));
     w->post([ctx, w, s, fn]() {
         w->enter_js();
         JSValue r = JS_Call(ctx, fn, JS_UNDEFINED, 0, nullptr);
@@ -107,19 +108,20 @@ static JSValue RtSetTimeout(JSContext* ctx, JSValueConst, int argc, JSValueConst
     int ms = 0;
     if (argc > 1) JS_ToInt32(ctx, &ms, argv[1]);
     if (ms < 0) ms = 0;
-    Timer* t = new Timer();
+    auto timer = std::make_unique<Timer>();
+    Timer* t = timer.get();
     t->fn = JS_DupValue(ctx, argv[0]);
     t->ctx = ctx;
     t->session = s;
     t->worker = w;
     t->is_sleep = false;
-    t->handle.data = t;
     t->deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
     uv_timer_init(w->loop(), &t->handle);
+    boundary::uv::attachHandleData(boundary::uv::asHandle(&t->handle), std::move(timer));
     s->timers.push_back(t);
     s->IncPending();
     uv_timer_start(&t->handle, OnTimeoutTimer, static_cast<uint64_t>(ms), 0);
-    return JS_NewInt64(ctx, reinterpret_cast<int64_t>(t));
+    return JS_NewInt64(ctx, boundary::uv::encodeHandle(t));
 }
 
 // clearTimeout(handle) → bool（是否真正取消）：取消未触发的 setTimeout 定时器并释放
@@ -129,7 +131,7 @@ static JSValue RtClearTimeout(JSContext* ctx, JSValueConst, int argc, JSValueCon
     int64_t raw = 0;
     if (argc < 1 || !JS_IsNumber(argv[0])) return JS_FALSE;
     if (JS_ToInt64(ctx, &raw, argv[0]) < 0) return JS_FALSE;
-    auto* t = reinterpret_cast<Timer*>(static_cast<std::intptr_t>(raw));
+    auto* t = boundary::uv::decodeHandle<Timer>(raw);
     if (t == nullptr) return JS_FALSE;
     Session* s = Sess(ctx);
     auto it = std::find(s->timers.begin(), s->timers.end(), t);
@@ -140,8 +142,7 @@ static JSValue RtClearTimeout(JSContext* ctx, JSValueConst, int argc, JSValueCon
     uv_timer_stop(&t->handle);
     JS_FreeValue(ctx, t->fn);
     t->fn = JS_UNDEFINED;
-    uv_close(reinterpret_cast<uv_handle_t*>(&t->handle),
-             [](uv_handle_t* h) { delete static_cast<Timer*>(h->data); });
+    boundary::uv::closeHandleWithOwnedData<Timer>(boundary::uv::asHandle(&t->handle));
     s->DecPending();
     return JS_TRUE;
 }
@@ -243,7 +244,7 @@ struct AbortSignalHandle {
 
 AbortSignalHandle* SignalOf(JSContext* ctx, JSValueConst value) {
     const JSClassID id = RuntimeClassId(JS_GetRuntime(ctx), HarnessClassSlot::AbortSignal);
-    return static_cast<AbortSignalHandle*>(JS_GetOpaque(value, id));
+    return boundary::quickjs::borrowOpaque<AbortSignalHandle>(value, id);
 }
 
 // 内部监听器数组（缺失/被篡改 → 重建，绝不静默丢注册）。返回 owned 引用。
@@ -397,7 +398,7 @@ JSValue ControllerAbort(JSContext* ctx, JSValueConst, int, JSValueConst*, int,
 void SignalFinalizer(JSRuntime* rt, JSValueConst val) {
     // 无 JS 引用需要释放（监听器归 GC）；只需回收 C++ 句柄（shared_ptr 成员随之收尾）。
     const JSClassID id = RuntimeClassId(rt, HarnessClassSlot::AbortSignal);
-    delete static_cast<AbortSignalHandle*>(JS_GetOpaque(val, id));
+    static_cast<void>(boundary::quickjs::takeOpaque<AbortSignalHandle>(val, id));
 }
 
 JSValue RtCreateAbortController(JSContext* ctx, JSValueConst, int, JSValueConst*) {
@@ -406,7 +407,7 @@ JSValue RtCreateAbortController(JSContext* ctx, JSValueConst, int, JSValueConst*
     if (JS_IsException(signal.get())) return signal.release();
     auto handle = std::make_unique<AbortSignalHandle>();
     handle->state = std::move(state);
-    JS_SetOpaque(signal.get(), handle.release());  // 所有权移交 JS 对象（finalizer 释放）
+    boundary::quickjs::attachOpaque(signal.get(), std::move(handle));  // 所有权移交 JS 对象（finalizer 释放）
 
     JsValue getter(ctx, JS_NewCFunction(ctx, SignalAbortedGetter, "get aborted", 0));
     if (JS_IsException(getter.get())) return getter.release();

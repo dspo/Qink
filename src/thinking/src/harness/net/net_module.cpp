@@ -11,6 +11,7 @@
 //     低速熔断识别死链。
 // 生命周期：shared_ptr<NetSse>，投递任务与后台线程各持引用，finalizer 取消并 join，
 // 与 LlmStream 同构，杜绝悬垂。
+#include "harness/boundary/qjs.h"
 #include "harness/boundary/system.h"
 #include "harness/harness.h"
 #include "harness/llm/sse_parser.h"
@@ -372,8 +373,7 @@ void SseCurlRun(std::shared_ptr<NetSse> s) {
 // ---- JS 绑定（sse 迭代器）----
 NetSse* SseOf(JSContext* ctx, JSValueConst v) {
     const JSClassID id = RuntimeClassId(JS_GetRuntime(ctx), HarnessClassSlot::NetSse);
-    auto* sp = static_cast<std::shared_ptr<NetSse>*>(JS_GetOpaque(v, id));
-    return sp ? sp->get() : nullptr;
+    return boundary::quickjs::borrowShared<NetSse>(v, id);
 }
 
 JSValue SseNext(JSContext* ctx, JSValueConst this_val, int, JSValueConst*) {
@@ -425,9 +425,9 @@ JSValue SseIter(JSContext* ctx, JSValueConst this_val, int, JSValueConst*) {
 
 void SseFinalizer(JSRuntime* rt, JSValueConst val) {
     const JSClassID id = RuntimeClassId(rt, HarnessClassSlot::NetSse);
-    auto* sp = static_cast<std::shared_ptr<NetSse>*>(JS_GetOpaque(val, id));
+    auto sp = boundary::quickjs::takeShared<NetSse>(val, id);
     if (!sp) return;
-    NetSse* s = sp->get();
+    NetSse* s = sp.get();
     s->cancelled.store(true);
     s->cv.notify_all();
     if (s->thread.joinable()) s->thread.join();  // 等后台退出（已取消，秒级）
@@ -442,7 +442,7 @@ void SseFinalizer(JSRuntime* rt, JSValueConst val) {
         s->ended = true;
         s->worker->StreamEnd();
     }
-    delete sp;  // 释放引用；投递任务仍持有的引用保证任务安全跑完
+    // sp 析构释放引用；投递任务仍持有的引用保证任务安全跑完。
 }
 
 // ---- 导出：fetch / sse ----
@@ -544,7 +544,7 @@ bool ReadRequest(JSContext* ctx, JSValueConst arg, NetRequest* req) {
 
 JSValue NetFetchFn(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
     if (argc < 1) return JS_ThrowTypeError(ctx, "net.fetch(req) requires req");
-    Session* sess = static_cast<Session*>(JS_GetContextOpaque(ctx));
+    Session* sess = boundary::quickjs::contextOpaque<Session>(ctx);
     auto job = std::make_shared<NetFetch>();
     job->worker = sess->worker;
     job->ctx = ctx;
@@ -563,7 +563,7 @@ JSValue NetFetchFn(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
 
 JSValue NetSseFn(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
     if (argc < 1) return JS_ThrowTypeError(ctx, "net.sse(req) requires req");
-    Session* sess = static_cast<Session*>(JS_GetContextOpaque(ctx));
+    Session* sess = boundary::quickjs::contextOpaque<Session>(ctx);
     auto s = std::make_shared<NetSse>();
     s->worker = sess->worker;
     s->session = sess;
@@ -571,7 +571,7 @@ JSValue NetSseFn(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
     if (!ReadRequest(ctx, argv[0], &s->req)) return JS_EXCEPTION;
 
     JSValue obj = JS_NewObjectClass(ctx, RuntimeClassId(JS_GetRuntime(ctx), HarnessClassSlot::NetSse));
-    JS_SetOpaque(obj, new std::shared_ptr<NetSse>(s));
+    boundary::quickjs::attachShared<NetSse>(obj, s);
     JS_SetPropertyStr(ctx, obj, "next", JS_NewCFunction(ctx, SseNext, "next", 0));
     JS_SetPropertyStr(ctx, obj, "cancel", JS_NewCFunction(ctx, SseCancel, "cancel", 0));
     JS_SetPropertyStr(ctx, obj, "return", JS_NewCFunction(ctx, SseReturn, "return", 0));

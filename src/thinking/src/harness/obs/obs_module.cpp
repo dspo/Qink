@@ -9,6 +9,8 @@
 //   exportTelemetry() → OTLP/JSON 字符串（HARNESS_OTEL_FILE 配置时同时追加落盘）
 #include "harness/harness.h"
 
+#include "harness/boundary/qjs.h"
+
 #include <string>
 #include <utility>
 
@@ -16,7 +18,7 @@ namespace harness {
 
 namespace {
 
-Session* Sess(JSContext* ctx) { return static_cast<Session*>(JS_GetContextOpaque(ctx)); }
+Session* Sess(JSContext* ctx) { return boundary::quickjs::contextOpaque<Session>(ctx); }
 
 // JS 对象 → span 属性（字符串化；非字符串值走 ToCString，数字/布尔直观）。
 obs::Attributes ToAttributes(JSContext* ctx, JSValueConst value) {

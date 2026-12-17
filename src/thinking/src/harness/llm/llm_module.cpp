@@ -22,6 +22,7 @@
 // 生命周期：shared_ptr<LlmStream>，引用方 = JS opaque + CurlLoop 在飞 Transfer + 已投递任务
 // lambda。线程归属：传输结果（error / http_status / finished）只在 loop 线程落地（curl 线程
 // 经 ApplyFinish 任务回传）；raw / paused / 投递门 / 响应头快照受 mu 保护。
+#include "harness/boundary/qjs.h"
 #include "harness/boundary/system.h"
 #include "harness/harness.h"
 #include "harness/llm/anthropic.h"
@@ -599,8 +600,7 @@ private:
 // ---- JS 绑定 ----
 LlmStream* StreamOf(JSContext* ctx, JSValueConst v) {
     const JSClassID id = RuntimeClassId(JS_GetRuntime(ctx), HarnessClassSlot::LlmStream);
-    auto* sp = static_cast<std::shared_ptr<LlmStream>*>(JS_GetOpaque(v, id));
-    return sp ? sp->get() : nullptr;
+    return boundary::quickjs::borrowShared<LlmStream>(v, id);
 }
 
 JSValue LlmNext(JSContext* ctx, JSValueConst this_val, int, JSValueConst*) {
@@ -650,9 +650,9 @@ JSValue LlmIter(JSContext* ctx, JSValueConst this_val, int, JSValueConst*) {
 // 不 join：curl 线程毫秒级完成 Abort，回包经门禁块投递（停机则丢弃，Worker 析构后仍安全）。
 void StreamFinalizer(JSRuntime* rt, JSValueConst val) {
     const JSClassID id = RuntimeClassId(rt, HarnessClassSlot::LlmStream);
-    auto* sp = static_cast<std::shared_ptr<LlmStream>*>(JS_GetOpaque(val, id));
+    auto sp = boundary::quickjs::takeShared<LlmStream>(val, id);
     if (!sp) return;
-    LlmStream* s = sp->get();
+    LlmStream* s = sp.get();
     s->RequestAbort();
     if (s->pending_next) {
         JS_FreeValue(s->ctx, s->pending_next->resolve);
@@ -668,12 +668,12 @@ void StreamFinalizer(JSRuntime* rt, JSValueConst val) {
         s->worker->StreamEnd();  // 对仍有效的成员做 flag 写，loop 已关亦无害
     }
     s->EndSpanOnce();  // 流对象销毁（含未消费完的 cancel/GC）也收尾 llm.chat span
-    delete sp;  // 释放 JS 侧引用；在飞 Transfer / 已投递任务仍持有的引用保证它们安全跑完
+    // sp 析构释放 JS 侧引用；在飞 Transfer / 已投递任务仍持有的引用保证它们安全跑完。
 }
 
 JSValue LlmChat(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
     if (argc < 1) return JS_ThrowTypeError(ctx, "llm.chat(req) requires req");
-    Session* sess = static_cast<Session*>(JS_GetContextOpaque(ctx));
+    Session* sess = boundary::quickjs::contextOpaque<Session>(ctx);
     auto s = std::make_shared<LlmStream>();
     s->worker = sess->worker;
     s->gate = sess->worker->post_gate();  // 跨线程投递门禁块（curl 线程回包用）
@@ -744,7 +744,7 @@ JSValue LlmChat(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
 
     JSValue obj = JS_NewObjectClass(ctx, RuntimeClassId(JS_GetRuntime(ctx), HarnessClassSlot::LlmStream));
     if (JS_IsException(obj)) return obj;
-    JS_SetOpaque(obj, new std::shared_ptr<LlmStream>(s));
+    boundary::quickjs::attachShared<LlmStream>(obj, s);
     JS_SetPropertyStr(ctx, obj, "next", JS_NewCFunction(ctx, LlmNext, "next", 0));
     JS_SetPropertyStr(ctx, obj, "cancel", JS_NewCFunction(ctx, LlmCancel, "cancel", 0));
     JS_SetPropertyStr(ctx, obj, "return", JS_NewCFunction(ctx, LlmReturn, "return", 0));

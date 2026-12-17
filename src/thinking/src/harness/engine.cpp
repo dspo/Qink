@@ -7,6 +7,7 @@
 //    提交任务并等待 future，JSValue 绝不跨线程（share-nothing，§2.1 / §15.2）。
 #include "harness/harness.h"
 
+#include "harness/boundary/qjs.h"
 #include "harness/boundary/system.h"
 #include "harness/bytecode.h"
 #include "harness/exec_world_local.h"
@@ -59,7 +60,7 @@ static void AttachCompletion(JSContext* ctx, JSValueConst promise, Session* /*s*
     JSValue on_done = JS_NewCFunction(
         ctx,
         [](JSContext* c, JSValueConst, int, JSValueConst*) -> JSValue {
-            Session* s = static_cast<Session*>(JS_GetContextOpaque(c));
+            Session* s = boundary::quickjs::contextOpaque<Session>(c);
             s->done = true;
             NotifyEntrySettled(s);
             return JS_UNDEFINED;
@@ -68,7 +69,7 @@ static void AttachCompletion(JSContext* ctx, JSValueConst promise, Session* /*s*
     JSValue on_err = JS_NewCFunction(
         ctx,
         [](JSContext* c, JSValueConst, int argc, JSValueConst* argv) -> JSValue {
-            Session* s = static_cast<Session*>(JS_GetContextOpaque(c));
+            Session* s = boundary::quickjs::contextOpaque<Session>(c);
             s->done = true;
             if (argc > 0) {
                 const char* m = JS_ToCString(c, argv[0]);
