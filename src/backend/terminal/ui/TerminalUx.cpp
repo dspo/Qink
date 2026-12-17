@@ -59,22 +59,22 @@ PasteJudge PasteGuard::judge(const std::string &text, bool bracketed)
 
 namespace {
 
-void appendUtf8(std::string &out, uint32_t cp)
+void appendUtf8(std::string *out, uint32_t cp)
 {
     if (cp < 0x80) {
-        out.push_back(char(cp));
+        out->push_back(char(cp));
     } else if (cp < 0x800) {
-        out.push_back(char(0xC0 | (cp >> 6)));
-        out.push_back(char(0x80 | (cp & 0x3F)));
+        out->push_back(char(0xC0 | (cp >> 6)));
+        out->push_back(char(0x80 | (cp & 0x3F)));
     } else if (cp < 0x10000) {
-        out.push_back(char(0xE0 | (cp >> 12)));
-        out.push_back(char(0x80 | ((cp >> 6) & 0x3F)));
-        out.push_back(char(0x80 | (cp & 0x3F)));
+        out->push_back(char(0xE0 | (cp >> 12)));
+        out->push_back(char(0x80 | ((cp >> 6) & 0x3F)));
+        out->push_back(char(0x80 | (cp & 0x3F)));
     } else {
-        out.push_back(char(0xF0 | (cp >> 18)));
-        out.push_back(char(0x80 | ((cp >> 12) & 0x3F)));
-        out.push_back(char(0x80 | ((cp >> 6) & 0x3F)));
-        out.push_back(char(0x80 | (cp & 0x3F)));
+        out->push_back(char(0xF0 | (cp >> 18)));
+        out->push_back(char(0x80 | ((cp >> 12) & 0x3F)));
+        out->push_back(char(0x80 | ((cp >> 6) & 0x3F)));
+        out->push_back(char(0x80 | (cp & 0x3F)));
     }
 }
 
@@ -123,11 +123,11 @@ PastePreview PasteGuard::preview(const std::string &text)
             if (cp == '\t') {
                 line.push_back(' ');
             } else if (cp < 0x20) {
-                appendUtf8(line, 0x2400u + cp);
+                appendUtf8(&line, 0x2400u + cp);
             } else if (cp == 0x7f) {
-                appendUtf8(line, 0x2421u);
+                appendUtf8(&line, 0x2421u);
             } else {
-                appendUtf8(line, cp);
+                appendUtf8(&line, cp);
             }
             ++chars;
         }

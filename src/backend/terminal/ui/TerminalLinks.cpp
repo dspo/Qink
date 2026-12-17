@@ -191,10 +191,10 @@ bool isUnsafeDisplayChar(uint32_t cp)
         || cp == 0x2060 || (cp >= 0x2066 && cp <= 0x2069) || cp == 0xFEFF;
 }
 
-std::string stripUnsafeDisplay(const std::string &raw, bool &hadUnsafe)
+std::string stripUnsafeDisplay(const std::string &raw, bool *hadUnsafe)
 {
     std::string out;
-    hadUnsafe = false;
+    *hadUnsafe = false;
     for (size_t i = 0; i < raw.size();) {
         const unsigned char c = static_cast<unsigned char>(raw[i]);
         uint32_t cp = c;
@@ -205,7 +205,7 @@ std::string stripUnsafeDisplay(const std::string &raw, bool &hadUnsafe)
         for (size_t k = 1; k < len; ++k)
             cp = (cp << 6) | (static_cast<unsigned char>(raw[i + k]) & 0x3F);
         if (isUnsafeDisplayChar(cp))
-            hadUnsafe = true;
+            *hadUnsafe = true;
         else
             out.append(raw, i, len);
         i += len;
@@ -213,14 +213,14 @@ std::string stripUnsafeDisplay(const std::string &raw, bool &hadUnsafe)
     return out;
 }
 
-std::string capChars(const std::string &s, size_t maxChars, bool &truncated)
+std::string capChars(const std::string &s, size_t maxChars, bool *truncated)
 {
     size_t count = 0;
     size_t i = 0;
-    truncated = false;
+    *truncated = false;
     while (i < s.size()) {
         if (count >= maxChars) {
-            truncated = true;
+            *truncated = true;
             break;
         }
         const unsigned char c = static_cast<unsigned char>(s[i]);
@@ -436,7 +436,7 @@ std::string osc8VisibleText(const TerminalSnapshot &snap, uint16_t col, uint16_t
         const RenderedCell &cell = tr.cells[size_t(i)];
         if (cell.flags.contains(CellFlags::WideSpacerTail))
             continue;
-        tr.pushCellText(cell, out);
+        tr.pushCellText(cell, &out);
     }
     const auto first = out.find_first_not_of(" \t");
     const auto last = out.find_last_not_of(" \t");
@@ -793,10 +793,10 @@ Osc8Display formatOsc8Target(const std::string &raw)
     while (a < b && std::isspace(static_cast<unsigned char>(trimmed[a]))) ++a;
     while (b > a && std::isspace(static_cast<unsigned char>(trimmed[b - 1]))) --b;
     trimmed = trimmed.substr(a, b - a);
-    const std::string clean = stripUnsafeDisplay(trimmed, out.hadUnsafeChars);
+    const std::string clean = stripUnsafeDisplay(trimmed, &out.hadUnsafeChars);
     bool truncated = false;
     if (!startsWithCI(clean, "http://") && !startsWithCI(clean, "https://")) {
-        out.urlDisplay = capChars(clean, 240, truncated);
+        out.urlDisplay = capChars(clean, 240, &truncated);
         out.hasIdn = false;
         for (char ch : clean) {
             const auto uc = static_cast<unsigned char>(ch);
@@ -902,7 +902,7 @@ Osc8Display formatOsc8Target(const std::string &raw)
     }
     out.hostSuffix = portSuffix;
     const std::string rebuilt = scheme + host + portSuffix + tail;
-    out.urlDisplay = capChars(rebuilt, 240, truncated);
+    out.urlDisplay = capChars(rebuilt, 240, &truncated);
     return out;
 }
 
@@ -916,7 +916,7 @@ bool osc8NeedsConfirm(const std::string &visible, const std::string &url)
     if (!startsWithCI(trimmed, "http://") && !startsWithCI(trimmed, "https://"))
         return true;
     bool unsafeVisible = false;
-    const std::string visClean = stripUnsafeDisplay(visible, unsafeVisible);
+    const std::string visClean = stripUnsafeDisplay(visible, &unsafeVisible);
     if (unsafeVisible)
         return true;
     const Osc8Display disp = formatOsc8Target(trimmed);
@@ -947,7 +947,7 @@ void HoverSpanCache::reset()
 }
 
 void HoverSpanCache::expandLogicalLine(const TerminalSnapshot &snap, uint16_t row,
-    std::vector<uint16_t> &rows, uint32_t &firstRow)
+    std::vector<uint16_t> *rows, uint32_t *firstRow)
 {
     int first = row;
     while (first > 0 && size_t(first - 1) < snap.screen_rows.size()
@@ -959,8 +959,8 @@ void HoverSpanCache::expandLogicalLine(const TerminalSnapshot &snap, uint16_t ro
             && snap.screen_rows[size_t(last)] && snap.screen_rows[size_t(last)]->wrapped)
         ++last;
     for (int r = first; r <= last; ++r)
-        rows.push_back(uint16_t(r));
-    firstRow = uint32_t(first);
+        rows->push_back(uint16_t(r));
+    *firstRow = uint32_t(first);
 }
 
 HoverSpanCache::Key HoverSpanCache::makeKey(const TerminalSnapshot &snap, uint16_t col, uint16_t row)
@@ -972,7 +972,7 @@ HoverSpanCache::Key HoverSpanCache::makeKey(const TerminalSnapshot &snap, uint16
     k.row = row;
     std::vector<uint16_t> rows;
     uint32_t first = 0;
-    expandLogicalLine(snap, row, rows, first);
+    expandLogicalLine(snap, row, &rows, &first);
     k.firstRow = first;
     for (uint16_t r : rows) {
         if (r < snap.screen_rows.size() && snap.screen_rows[r])

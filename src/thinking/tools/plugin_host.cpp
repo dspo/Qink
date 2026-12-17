@@ -211,8 +211,9 @@ JSValue AwaitReject(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv, 
 
 // 等 Promise 落定（必要时泵微任务）。非 thenable 直接复制值。
 // 成功时 *resolved 接管一个 owned 引用（调用方 Free）。
-bool AwaitSettled(JSContext* ctx, HostState& host, JSValueConst value, JSValue* resolved,
+bool AwaitSettled(JSContext* ctx, HostState* hostPtr, JSValueConst value, JSValue* resolved,
                   std::string* error) {
+    auto& host = *hostPtr;
     JSValue probe = JS_GetPropertyStr(ctx, value, "then");
     const bool thenable = JS_IsFunction(ctx, probe);
     JS_FreeValue(ctx, probe);
@@ -285,8 +286,9 @@ bool AwaitSettled(JSContext* ctx, HostState& host, JSValueConst value, JSValue* 
 // ---- IPC 客户端：同步请求/响应（宿主单线程，block 等回包是预期行为）----
 enum class RpcStatus { Ok, Error, Disconnected };
 
-RpcStatus RpcCall(HostState& host, std::string_view method, JsonValue params, JsonValue* result,
+RpcStatus RpcCall(HostState* hostPtr, std::string_view method, JsonValue params, JsonValue* result,
                   std::string* error) {
+    auto& host = *hostPtr;
     JsonValue request;
     const auto request_id = host.next_id++;
     request.Set("id", JsonValue(static_cast<double>(request_id)));
@@ -352,7 +354,7 @@ JSValue CapabilityCall(JSContext* ctx, const char* method, JsonValue params) {
     auto* host = harness::boundary::quickjs::contextOpaque<HostState>(ctx);
     JsonValue result;
     std::string error;
-    const RpcStatus status = RpcCall(*host, method, std::move(params), &result, &error);
+    const RpcStatus status = RpcCall(host, method, std::move(params), &result, &error);
     if (status == RpcStatus::Ok) return JsonToJs(ctx, result);
     return JS_ThrowPlainError(ctx, "%s: %s", method, error.c_str());
 }
@@ -543,41 +545,46 @@ bool ReadSourceFile(const std::string& path, std::string* source, std::string* e
 }
 
 // ---- 帧写出工具 ----
-void SendFrame(HostState& host, const JsonValue& frame) {
+void SendFrame(HostState* hostPtr, const JsonValue& frame) {
+    auto& host = *hostPtr;
     std::string error;
     if (!harness::plugin::WriteFrame(host.fd, frame.Dump(), &error)) host.disconnected = true;
 }
 
-void SendLoadError(HostState& host, std::string_view message) {
+void SendLoadError(HostState* hostPtr, std::string_view message) {
+    auto& host = *hostPtr;
     JsonValue params;
     params.Set("message", JsonValue(std::string(message)));
     JsonValue frame;
     frame.Set("method", JsonValue("load_error"));
     frame.Set("params", std::move(params));
-    SendFrame(host, frame);
+    SendFrame(&host, frame);
 }
 
-void ReplyResult(HostState& host, std::int64_t id, std::string_view result_json) {
+void ReplyResult(HostState* hostPtr, std::int64_t id, std::string_view result_json) {
+    auto& host = *hostPtr;
     auto parsed = JsonValue::Parse(result_json);
     JsonValue frame;
     frame.Set("id", JsonValue(static_cast<double>(id)));
     frame.Set("result", parsed ? std::move(*parsed) : JsonValue(nullptr));
-    SendFrame(host, frame);
+    SendFrame(&host, frame);
 }
 
-void ReplyError(HostState& host, std::int64_t id, std::string_view error) {
+void ReplyError(HostState* hostPtr, std::int64_t id, std::string_view error) {
+    auto& host = *hostPtr;
     JsonValue frame;
     frame.Set("id", JsonValue(static_cast<double>(id)));
     frame.Set("error", JsonValue(std::string(error)));
-    SendFrame(host, frame);
+    SendFrame(&host, frame);
 }
 
 // 加载入口源码：COMPILE_ONLY 拿 module def → JS_EvalFunction 求值（始终返回 promise，
 // 含 TLA）→ 泵微任务直到落定 → 取命名空间作为 CallPlugin 的导出表。
 // source 由 main 在 OS 沙箱施加前读入（入口路径来自可信核心 argv，非插件输入），
 // 因此这里的求值只面对内存中的不可信文本，宿主不需要任何残留 fs 入口。
-bool LoadPluginSource(JSContext* ctx, HostState& host, const std::string& entry,
+bool LoadPluginSource(JSContext* ctx, HostState* hostPtr, const std::string& entry,
                       const std::string& source, std::string* error) {
+    auto& host = *hostPtr;
     host.deadline = std::chrono::steady_clock::now() + host.wall;
     JSValue compiled = JS_Eval(ctx, source.c_str(), source.size(), entry.c_str(),
                                JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
@@ -597,7 +604,7 @@ bool LoadPluginSource(JSContext* ctx, HostState& host, const std::string& entry,
         return false;
     }
     JSValue resolved = JS_UNDEFINED;
-    const bool settled = AwaitSettled(ctx, host, evaluated, &resolved, error);
+    const bool settled = AwaitSettled(ctx, &host, evaluated, &resolved, error);
     JS_FreeValue(ctx, evaluated);
     if (!settled) {
         JS_FreeValue(ctx, resolved);
@@ -617,7 +624,8 @@ bool LoadPluginSource(JSContext* ctx, HostState& host, const std::string& entry,
     return true;
 }
 
-void SendReady(JSContext* ctx, HostState& host) {
+void SendReady(JSContext* ctx, HostState* hostPtr) {
+    auto& host = *hostPtr;
     JsonValue::Array exports;
     if (!JS_IsUndefined(host.module_ns)) {
         JSPropertyEnum* table = nullptr;
@@ -646,25 +654,26 @@ void SendReady(JSContext* ctx, HostState& host) {
     JsonValue frame;
     frame.Set("method", JsonValue("ready"));
     frame.Set("params", std::move(params));
-    SendFrame(host, frame);
+    SendFrame(&host, frame);
 }
 
 // 核心 → 插件：调用导出的函数（参数 JSON 数组，返回值 JSON 文本）。
-void HandleCall(JSContext* ctx, HostState& host, std::int64_t id, const JsonValue& params) {
+void HandleCall(JSContext* ctx, HostState* hostPtr, std::int64_t id, const JsonValue& params) {
+    auto& host = *hostPtr;
     const std::string name = params.GetString("name");
     const JsonValue* args = params.Find("args");
     if (name.empty() || args == nullptr || !args->is_array()) {
-        ReplyError(host, id, "call: name (string) and args (array) required");
+        ReplyError(&host, id, "call: name (string) and args (array) required");
         return;
     }
     JSValue function = JS_GetPropertyStr(ctx, host.module_ns, name.c_str());
     if (JS_IsException(function)) {
-        ReplyError(host, id, ExceptionText(ctx));
+        ReplyError(&host, id, ExceptionText(ctx));
         return;
     }
     if (!JS_IsFunction(ctx, function)) {
         JS_FreeValue(ctx, function);
-        ReplyError(host, id, "function not exported: " + name);
+        ReplyError(&host, id, "function not exported: " + name);
         return;
     }
     std::vector<JSValue> argv;
@@ -674,7 +683,7 @@ void HandleCall(JSContext* ctx, HostState& host, std::int64_t id, const JsonValu
         if (JS_IsException(value)) {
             for (JSValue arg : argv) JS_FreeValue(ctx, arg);
             JS_FreeValue(ctx, function);
-            ReplyError(host, id, "call: cannot convert arguments");
+            ReplyError(&host, id, "call: cannot convert arguments");
             return;
         }
         argv.push_back(value);
@@ -687,28 +696,29 @@ void HandleCall(JSContext* ctx, HostState& host, std::int64_t id, const JsonValu
     if (JS_IsException(result)) {
         const std::string error = ExceptionText(ctx);
         JS_FreeValue(ctx, result);
-        ReplyError(host, id, error);
+        ReplyError(&host, id, error);
         return;
     }
     JSValue resolved = JS_UNDEFINED;
     std::string error;
-    const bool ok = AwaitSettled(ctx, host, result, &resolved, &error);
+    const bool ok = AwaitSettled(ctx, &host, result, &resolved, &error);
     JS_FreeValue(ctx, result);
     if (!ok) {
         JS_FreeValue(ctx, resolved);
-        ReplyError(host, id, error);
+        ReplyError(&host, id, error);
         return;
     }
     auto json = Stringify(ctx, resolved);
     JS_FreeValue(ctx, resolved);
     if (!json) {
-        ReplyError(host, id, json.error());
+        ReplyError(&host, id, json.error());
         return;
     }
-    ReplyResult(host, id, *json);
+    ReplyResult(&host, id, *json);
 }
 
-void Serve(JSContext* ctx, HostState& host) {
+void Serve(JSContext* ctx, HostState* hostPtr) {
+    auto& host = *hostPtr;
     while (!host.shutdown && !host.disconnected) {
         std::string text;
         std::string error;
@@ -730,15 +740,16 @@ void Serve(JSContext* ctx, HostState& host) {
         }
         if (!id->is_number()) return;
         if (name == "call") {
-            HandleCall(ctx, host, id->as_int64(), frame.At("params"));
+            HandleCall(ctx, &host, id->as_int64(), frame.At("params"));
         } else {
-            ReplyError(host, id->as_int64(), "unknown method: " + name);
+            ReplyError(&host, id->as_int64(), "unknown method: " + name);
         }
     }
 }
 
 // 正常退出：先释放 C 侧持有的 JSValue，再释放 context/runtime（Debug 下无 GC 泄漏）。
-void CleanupRuntime(JSContext* ctx, JSRuntime* rt, HostState& host) {
+void CleanupRuntime(JSContext* ctx, JSRuntime* rt, HostState* hostPtr) {
+    auto& host = *hostPtr;
     for (auto& await : host.awaits) {
         if (!JS_IsUndefined(await->value)) JS_FreeValue(ctx, await->value);
         await->value = JS_UNDEFINED;
@@ -811,7 +822,7 @@ int main(int argc, char** argv) {
     for (char& c : extension)
         if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
     if (extension == ".qbc") {
-        SendLoadError(host, "bytecode entry is rejected for untrusted plugins");
+        SendLoadError(&host, "bytecode entry is rejected for untrusted plugins");
         return 1;
     }
 
@@ -820,7 +831,7 @@ int main(int argc, char** argv) {
     std::string source;
     std::string read_error;
     if (!ReadSourceFile(entry, &source, &read_error)) {
-        SendLoadError(host, read_error);
+        SendLoadError(&host, read_error);
         std::fprintf(stderr, "[plugin:%s] %s\n", host.plugin_id.c_str(), read_error.c_str());
         return 1;
     }
@@ -833,7 +844,7 @@ int main(int argc, char** argv) {
 
     JSRuntime* rt = JS_NewRuntime();
     if (rt == nullptr) {
-        SendLoadError(host, "cannot create plugin runtime");
+        SendLoadError(&host, "cannot create plugin runtime");
         return 1;
     }
     JS_SetMemoryLimit(rt, static_cast<std::size_t>(memory_mb) * 1024 * 1024);
@@ -843,7 +854,7 @@ int main(int argc, char** argv) {
     JSContext* ctx = JS_NewContextRaw(rt);
     if (ctx == nullptr) {
         JS_FreeRuntime(rt);
-        SendLoadError(host, "cannot create plugin context");
+        SendLoadError(&host, "cannot create plugin context");
         return 1;
     }
     InstallPluginIntrinsics(ctx);
@@ -856,20 +867,20 @@ int main(int argc, char** argv) {
     JS_UpdateStackTop(rt);
 
     std::string load_error;
-    if (!LoadPluginSource(ctx, host, entry, source, &load_error)) {
-        SendLoadError(host, load_error);
+    if (!LoadPluginSource(ctx, &host, entry, source, &load_error)) {
+        SendLoadError(&host, load_error);
         std::fprintf(stderr, "[plugin:%s] load failed: %s\n", host.plugin_id.c_str(),
                      load_error.c_str());
         // 加载失败：进程即将退出，跳过 JS 释放（插件可残留任意对象，不值得冒断言风险）。
         std::fflush(stderr);
         _exit(1);
     }
-    SendReady(ctx, host);
+    SendReady(ctx, &host);
     if (host.disconnected) {
-        CleanupRuntime(ctx, rt, host);
+        CleanupRuntime(ctx, rt, &host);
         return 1;
     }
-    Serve(ctx, host);
-    CleanupRuntime(ctx, rt, host);
+    Serve(ctx, &host);
+    CleanupRuntime(ctx, rt, &host);
     return host.disconnected ? 1 : 0;
 }

@@ -251,13 +251,13 @@ void LlmStream::PullAndDeliver() {
             if (need_resume) llm::CurlLoop::Resume(transfer_id);
             if (!chunk.empty()) {
                 parsed.clear();
-                parser.Feed(chunk, parsed);
+                parser.Feed(chunk, &parsed);
                 for (auto& f : parsed) pending_frames.push_back(std::move(f));
                 continue;  // 本 chunk 可能未凑出完整帧：继续拉下一 chunk
             }
             if (finished && !parser_flushed) {
                 parsed.clear();
-                parser.Flush(parsed);
+                parser.Flush(&parsed);
                 parser_flushed = true;
                 for (auto& f : parsed) pending_frames.push_back(std::move(f));
                 if (!pending_frames.empty()) continue;
@@ -267,7 +267,12 @@ void LlmStream::PullAndDeliver() {
         llm::SseFrame frame = std::move(pending_frames.front());
         pending_frames.pop_front();
         std::vector<llm::StreamEvent> evs;
-        std::visit([&evs, &frame](auto& a) { a.OnFrame(frame, evs); }, adapter);
+        if (auto* anthropic = std::get_if<llm::AnthropicAdapter>(&adapter))
+            anthropic->OnFrame(frame, &evs);
+        else if (auto* chat = std::get_if<llm::OpenAIChatAdapter>(&adapter))
+            chat->OnFrame(frame, &evs);
+        else if (auto* responses = std::get_if<llm::OpenAIResponsesAdapter>(&adapter))
+            responses->OnFrame(frame, &evs);
         for (auto& e : evs) {
             if (e.type == llm::StreamEventType::Error) {
                 saw_error_event = true;
@@ -406,7 +411,8 @@ bool HeaderNameEquals(std::string_view a, std::string_view b) {
     return true;
 }
 
-void ParseRetryAfter(LlmStream& s, std::string_view value) {
+void ParseRetryAfter(LlmStream* sPtr, std::string_view value) {
+    auto& s = *sPtr;
     if (value.empty()) return;
     bool digits = true;
     for (char c : value) {
@@ -447,7 +453,7 @@ size_t HeaderCb(char* buffer, size_t size, size_t nitems, void* ud) {
     while (!value.empty() && (value.back() == ' ' || value.back() == '\t')) value.remove_suffix(1);
     std::scoped_lock lk(s->mu);
     if (HeaderNameEquals(name, "retry-after")) {
-        ParseRetryAfter(*s, value);
+        ParseRetryAfter(s, value);
     } else if (s->request_id.empty() &&
                (HeaderNameEquals(name, "request-id") || HeaderNameEquals(name, "x-request-id") ||
                 HeaderNameEquals(name, "anthropic-request-id") || HeaderNameEquals(name, "openai-request-id"))) {

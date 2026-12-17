@@ -71,9 +71,9 @@ std::vector<SseFrame> ParseSliced(const std::string& s, size_t slice) {
     SseParser p;
     std::vector<SseFrame> frames;
     for (size_t i = 0; i < s.size(); i += slice) {
-        p.Feed(std::string_view(s).substr(i, slice), frames);
+        p.Feed(std::string_view(s).substr(i, slice), &frames);
     }
-    p.Flush(frames);
+    p.Flush(&frames);
     return frames;
 }
 
@@ -99,7 +99,7 @@ int main() {
                 if (use_anthropic) {
                     AnthropicAdapter adapter;
                     std::vector<StreamEvent> evs;
-                    for (const auto& f : frames) adapter.OnFrame(f, evs);
+                    for (const auto& f : frames) adapter.OnFrame(f, &evs);
                     std::string text;
                     std::string stop;
                     int64_t in_tok = 0;
@@ -114,7 +114,7 @@ int main() {
                 } else {
                     OpenAIChatAdapter adapter;
                     std::vector<StreamEvent> evs;
-                    for (const auto& f : frames) adapter.OnFrame(f, evs);
+                    for (const auto& f : frames) adapter.OnFrame(f, &evs);
                     std::string text;
                     std::string stop;
                     int64_t in_tok = 0;

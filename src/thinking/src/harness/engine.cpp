@@ -102,7 +102,10 @@ static void InjectConfig(JSContext* ctx, const std::map<std::string, std::string
 
 // 入口求值（enter_js → eval → 微任务 → leave_js）。必须在会话所属 worker 线程执行。
 // 返回后 done/error 可能已就绪，但异步会话仍可能在途；完成判定见 Worker::finish_idle_sessions。
-static void EvaluateEntry(Worker& w, Session& s, const std::string& src, const std::string& name) {
+static void EvaluateEntry(Worker* wPtr, Session* sPtr, const std::string& src,
+                          const std::string& name) {
+    Worker& w = *wPtr;
+    Session& s = *sPtr;
     JSContext* ctx = s.ctx;
     w.enter_js();
     JSValue v = s.delivery ? ReadEntryBytecode(ctx, src)
@@ -291,7 +294,7 @@ RunResult Engine::RunSessionInline(const std::string& src, const std::string& na
     JSContext* ctx = worker_->create_context(&s);
     InjectConfig(ctx, config);
 
-    EvaluateEntry(*worker_, s, src, name);
+    EvaluateEntry(worker_.get(), &s, src, name);
 
     worker_->run();  // 驱动定时器/微任务直到入口落定、无活动句柄
 
@@ -361,7 +364,7 @@ RunResult Engine::RunSessionPooled(const std::string& src, const std::string& na
     w->post([w, session = &s, src, name, cfg = config] {
         JSContext* ctx = w->create_context(session);
         InjectConfig(ctx, cfg);
-        EvaluateEntry(*w, *session, src, name);
+        EvaluateEntry(w, session, src, name);
     });
 
     const auto completed = boundary::invokeCatching([&future] { return future.get(); });
@@ -441,7 +444,9 @@ bool SessionHandle::Wait(std::optional<std::chrono::milliseconds> timeout) const
 
 // 命令投递任务（worker 线程执行）：teardown 竞态丢弃 + 转交业务 onCommand 处理器。
 // 处理器异常转 error 事件（经 SessionEmit 统一通道），不终结会话（业务可继续收命令）。
-static void DispatchCommand(Worker& w, Session& s, const std::string& json) {
+static void DispatchCommand(Worker* wPtr, Session* sPtr, const std::string& json) {
+    Worker& w = *wPtr;
+    Session& s = *sPtr;
     if (s.destroyed || s.destroy_scheduled || s.tearing_down) return;  // 不复活会话
     if (JS_IsUndefined(s.host_on_command)) return;                     // 未注册：静默丢弃
     w.enter_js();
@@ -467,7 +472,7 @@ bool SessionHandle::PostCommand(std::string json) {
     // 受理即返回 true（真实可达性以 state()/entry_settled() 为准）；teardown 后到达的
     // 命令在任务体内丢弃——不复活会话，也无投递结果回执（P0a 契约：fire-and-forget）。
     worker_->post([w = worker_.get(), s = &session_, json = std::move(json)] {
-        DispatchCommand(*w, *s, json);
+        DispatchCommand(w, s, json);
     });
     return true;
 }
@@ -500,7 +505,7 @@ SessionHandle* Engine::StartSession(const std::string& src, const std::string& n
     handle->worker_->post([wp, sp, src, name, cfg = config, ready] {
         JSContext* ctx = wp->create_context(sp);
         InjectConfig(ctx, cfg);
-        EvaluateEntry(*wp, *sp, src, name);
+        EvaluateEntry(wp, sp, src, name);
         ready->set_value();
     });
     ready_future.wait();  // worker 停机前任务必然执行；Engine 同对象析构不会与此并发

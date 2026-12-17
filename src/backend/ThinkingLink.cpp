@@ -83,7 +83,7 @@ QVariantList queuePayloadToList(const std::string &payload) {
 // requestFiles 的池线程遍历（QtConcurrent）：与旧同步版同语义——递归 ListDir
 //（限深/限数帽内），名含 query（大小写不敏感）子串命中。world 围栏线程安全
 //（SteerExecutionWorld mutex；调用线程未绑定 → default root，见其头文件路由策略）。
-QVariantList WalkFiles(SteerExecutionWorld &world, const QString &root, const QString &query) {
+QVariantList WalkFiles(SteerExecutionWorld *world, const QString &root, const QString &query) {
     QVariantList list;
     struct Pending {
         QString path;
@@ -94,7 +94,7 @@ QVariantList WalkFiles(SteerExecutionWorld &world, const QString &root, const QS
     while (!todo.empty() && list.size() < kFilesMaxEntries) {
         const Pending cur = todo.back();
         todo.pop_back();
-        const auto entries = world.ListDir(cur.path.toStdString());
+        const auto entries = world->ListDir(cur.path.toStdString());
         if (!entries.has_value()) continue;
         for (const auto &de : entries.value()) {
             if (list.size() >= kFilesMaxEntries) break;
@@ -119,10 +119,10 @@ QVariantList WalkFiles(SteerExecutionWorld &world, const QString &root, const QS
 // contextWindow, reasoning, hasKey, current}]。api/baseUrl 过滤与缺省模型策略镜像
 // 业务 pi-config.ts（同一策略口径：settings 命中 → 首有凭据 provider → 首 provider）。
 // key 材料只判存在（hasKey），绝不进返回值/日志。
-QVariantList ReadPiModels(SteerExecutionWorld &world, const QString &agentDir) {
+QVariantList ReadPiModels(SteerExecutionWorld *world, const QString &agentDir) {
     const QString base = agentDir + QLatin1Char('/');
-    auto readJson = [&world](const QString &path) -> QJsonDocument {
-        const auto content = world.ReadFile(path.toStdString());
+    auto readJson = [world](const QString &path) -> QJsonDocument {
+        const auto content = world->ReadFile(path.toStdString());
         if (!content.has_value()) return {};
         return QJsonDocument::fromJson(
             QByteArray::fromStdString(content.value()));
@@ -330,7 +330,7 @@ void ThinkingLink::open(const QString &sessionId, const QString &workspaceRoot) 
             return;
         }
         // 已落定/未起会话：清槽重开（恢复演练路径，append-only 续写同一 JSONL）。
-        closeSlot(*slot);
+        closeSlot(slot);
         if (m_active == slot) m_active = nullptr;
         m_sessions.erase(it);
     }
@@ -363,7 +363,7 @@ void ThinkingLink::open(const QString &sessionId, const QString &workspaceRoot) 
 
     // 断档 resync 面（方案 §11）：UI 重 open → 先给快照，再续跑同一 JSONL。
     emitSnapshot(slotPtr->id, slotPtr->jsonlPath);
-    startSession(*slotPtr);
+    startSession(slotPtr);
     m_tick->start();
     emitStateChanged();
 }
@@ -387,7 +387,7 @@ void ThinkingLink::emitSnapshot(const QString &sessionId, const QString &jsonlPa
     emit snapshotReady(sessionId, entries);
 }
 
-void ThinkingLink::injectPiConfig(std::map<std::string, std::string> &config) const {
+void ThinkingLink::injectPiConfig(std::map<std::string, std::string> *config) const {
     // Pi 模型来源（P3 泳道 K）：经围栏读三份配置原文注入 StartEntry config——业务
     // pi-config.ts（hand-roll，语义 informed by Pi SDK）解析为 cfg/routes/fallbacks。
     // 只读围栏保证写面拒绝；key 原文只走 config 通道，绝不 qDebug/事件透出。
@@ -400,11 +400,12 @@ void ThinkingLink::injectPiConfig(std::map<std::string, std::string> &config) co
     };
     for (const auto &[key, path] : files) {
         const auto content = m_world->ReadFile(path.toStdString());
-        if (content.has_value() && !content->empty()) config[key] = *content;
+        if (content.has_value() && !content->empty()) (*config)[key] = *content;
     }
 }
 
-void ThinkingLink::startSession(SessionSlot &slot) {
+void ThinkingLink::startSession(SessionSlot *slotPtr) {
+    SessionSlot &slot = *slotPtr;
     if (!m_engine) return;
     const std::string entry = m_engine->entry_path();
     if (entry.empty() || !QFile::exists(QString::fromStdString(entry))) {
@@ -444,19 +445,19 @@ void ThinkingLink::startSession(SessionSlot &slot) {
     if (!approval.isEmpty()) config["approval"] = approval.toStdString();
     // 模型来源（P3 泳道 K）：Pi 配置注入（读不到的文件不注入键——业务按「无 Pi
     // 来源」走 agent 缺省；损坏文件由 pi-config.ts 给 model_source 错误面，不崩）。
-    injectPiConfig(config);
+    injectPiConfig(&config);
 
     // sink（worker 线程回调，契约见 harness.h EventSink）：只抽取 delta 文本 + 入队 +
     // 一次 queued 唤醒，立即返回。JSON 抽取为小负载解析，符合「尽快返回」。
     harness::SessionOptions options;
-    SessionSlot *slotPtr = &slot;
-    options.sink = [this, slotPtr](std::string_view type, std::string_view payload) {
+    SessionSlot *sinkSlot = &slot;
+    options.sink = [this, sinkSlot](std::string_view type, std::string_view payload) {
         const std::string t(type);
         const std::string p(payload);
         std::string text;
         if (t == "message_update" || t == "reasoning_update")
             text = extractDelta(p).toStdString();
-        slotPtr->frame.Push(t, std::move(text), std::move(p));
+        sinkSlot->frame.Push(t, std::move(text), std::move(p));
         bool expected = false;
         if (m_kickPending.compare_exchange_strong(expected, true)) {
             QMetaObject::invokeMethod(this, &ThinkingLink::drainFrame, Qt::QueuedConnection);
@@ -491,7 +492,7 @@ void ThinkingLink::drainFrame() {
             // 发行。总装发现补上：P0c 期 drainFrame 只静默应用，busy 翻转不出信号，
             // sheet 的 busy 面与 graceful drain 的 busy 落定全断）。后台槽位保持
             // 静默（头文件「多活会话」节）
-            if (active && applyState(slot, type, active, m_shown))
+            if (active && applyState(&slot, type, active, m_shown))
                 emitStateChanged();
             if (type == QLatin1String("commands")) {
                 // 业务广告命令回执（requestCommands 的 get_commands 应答，dispatch.ts
@@ -525,7 +526,8 @@ void ThinkingLink::drainFrame() {
     sweepSettled();
 }
 
-bool ThinkingLink::applyState(SessionSlot &slot, const QString &type, bool active, bool shown) {
+bool ThinkingLink::applyState(SessionSlot *slotPtr, const QString &type, bool active, bool shown) {
+    SessionSlot &slot = *slotPtr;
     const bool busyBefore = slot.busy;
     const bool failedBefore = slot.failed;
     if (type == QLatin1String("agent_start")) {
@@ -554,7 +556,7 @@ void ThinkingLink::sweepSettled() {
         //（五轮评审 minor2：否则 activeSessions 永不归零）
         if ((slot->handle == nullptr && slot->failed)
                 || (slot->handle != nullptr && slot->handle->entry_settled())) {
-            closeSlot(*slot);
+            closeSlot(slot);
             removedActive = removedActive || (slot == m_active);
             it = m_sessions.erase(it);
         } else {
@@ -568,7 +570,8 @@ void ThinkingLink::sweepSettled() {
     if (m_sessions.empty()) m_tick->stop();
 }
 
-void ThinkingLink::closeSlot(SessionSlot &slot) {
+void ThinkingLink::closeSlot(SessionSlot *slotPtr) {
+    SessionSlot &slot = *slotPtr;
     if (m_world && slot.handle != nullptr)
         m_world->UnbindThreadRoot(slot.handle->worker_thread_id());
     slot.handle = nullptr;
@@ -830,7 +833,7 @@ void ThinkingLink::requestFiles(const QString &query) {
     // shared_ptr 快照捕获（open 重定向/forceClose 皆不悬垂）；取消 = 代际取代。
     std::shared_ptr<SteerExecutionWorld> world = m_world;
     (void)QtConcurrent::run([this, gen, query, world, root]() {
-        const QVariantList list = WalkFiles(*world, root, query);
+        const QVariantList list = WalkFiles(world.get(), root, query);
         // 回主线程 queued；代际不符即弃（新 query 已取代，取消语义）。
         QMetaObject::invokeMethod(
             this,
@@ -854,7 +857,7 @@ void ThinkingLink::requestModels() {
     std::shared_ptr<SteerExecutionWorld> world = m_world;
     if (!world) world = std::make_shared<SteerExecutionWorld>(agentDir.toStdString());
     (void)QtConcurrent::run([this, gen, world, agentDir]() {
-        const QVariantList list = ReadPiModels(*world, agentDir);
+        const QVariantList list = ReadPiModels(world.get(), agentDir);
         QMetaObject::invokeMethod(
             this,
             [this, gen, list]() {
@@ -940,7 +943,7 @@ void ThinkingLink::reloadEntry(const QString &entryPath) {
         if (!nextEntry.empty() && QFile::exists(QString::fromStdString(nextEntry)))
             m_engine->SetEntryPath(nextEntry);
     } else {
-        for (auto &entry : m_sessions) closeSlot(*entry.second);  // 解线程绑定（表不留死键）
+        for (auto &entry : m_sessions) closeSlot(entry.second.get());  // 解线程绑定（表不留死键）
         m_sessions.clear();
         // 自然 drain：Engine::HotReload 原子切换入口 + 代际门控（方案 §8.2）；
         // 入口不可读时保持旧版本并 link_error（HotReload 返回 false）。

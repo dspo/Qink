@@ -286,12 +286,12 @@ void warmUp()
         [](const QMap<QString, QString> &) {});
 }
 
-void ensureLocale(QMap<QString, QString> &env)
+void ensureLocale(QMap<QString, QString> *env)
 {
-    if (env.contains(QLatin1String("LANG")) || env.contains(QLatin1String("LC_ALL"))
-        || env.contains(QLatin1String("LC_CTYPE")))
+    if (env->contains(QLatin1String("LANG")) || env->contains(QLatin1String("LC_ALL"))
+        || env->contains(QLatin1String("LC_CTYPE")))
         return;
-    env.insert(QLatin1String("LANG"), QLatin1String("en_US.UTF-8"));
+    env->insert(QLatin1String("LANG"), QLatin1String("en_US.UTF-8"));
 }
 
 } // namespace LoginShellEnv

@@ -239,20 +239,20 @@ private:
 
     void ensureEngine();
     void ensureWorld(const QString &workspaceRoot);
-    void startSession(SessionSlot &slot);
+    void startSession(SessionSlot *slot);
     // Pi 配置目录（P3 泳道 K）：STEER_PI_AGENT_DIR 覆盖，缺省 ~/.pi/agent。
     [[nodiscard]] static QString resolvePiAgentDir();
     // 经围栏（read-only roots）读 Pi 配置原文 → StartEntry config 键（piModelsJson/
     // piAuthJson/piSettingsJson）。key 原文只经 config 通道进业务，绝不入日志。
-    void injectPiConfig(std::map<std::string, std::string> &config) const;
+    void injectPiConfig(std::map<std::string, std::string> *config) const;
     void emitSnapshot(const QString &sessionId, const QString &jsonlPath);
-    void closeSlot(SessionSlot &slot);
+    void closeSlot(SessionSlot *slot);
     void sweepSettled();
     QString mintSessionId() const;
     QString resolveEntryPath() const;
     void pushCommand(const QString &json);
     void drainFrame();
-    static bool applyState(SessionSlot &slot, const QString &type, bool active, bool shown);
+    static bool applyState(SessionSlot *slot, const QString &type, bool active, bool shown);
     void emitStateChanged();
     void emitCommandsMerged(const std::string &payload);
 

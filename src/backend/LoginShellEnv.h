@@ -60,6 +60,6 @@ void warmUp();
 // locale 兜底：LANG/LC_ALL/LC_CTYPE 全缺时设 LANG=en_US.UTF-8。zsh 依据
 // locale 决定多字节模式，全缺会退单字节（中文退格半个字、补全错位）——
 // 这是 CJK 交互的前提。任一在位即 no-op，不覆盖用户自选的 locale
-void ensureLocale(QMap<QString, QString> &env);
+void ensureLocale(QMap<QString, QString> *env);
 
 } // namespace LoginShellEnv

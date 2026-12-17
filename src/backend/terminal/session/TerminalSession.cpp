@@ -103,12 +103,12 @@ MouseKind toMouseKind(GhosttyMouseAction a)
     }
 }
 
-void addMouseMods(MouseInput &in, GhosttyMods mods)
+void addMouseMods(MouseInput *in, GhosttyMods mods)
 {
-    in.shift = (mods & GHOSTTY_MODS_SHIFT) != 0;
-    in.ctrl = (mods & GHOSTTY_MODS_CTRL) != 0;
-    in.alt = (mods & GHOSTTY_MODS_ALT) != 0;
-    in.cmd = (mods & GHOSTTY_MODS_SUPER) != 0;
+    in->shift = (mods & GHOSTTY_MODS_SHIFT) != 0;
+    in->ctrl = (mods & GHOSTTY_MODS_CTRL) != 0;
+    in->alt = (mods & GHOSTTY_MODS_ALT) != 0;
+    in->cmd = (mods & GHOSTTY_MODS_SUPER) != 0;
 }
 
 } // namespace
@@ -834,11 +834,12 @@ private:
             m_handoffWake = false;
         }
         for (Command &cmd : local)
-            executeCommand(cmd);
+            executeCommand(&cmd);
     }
 
-    void executeCommand(Command &cmd)
+    void executeCommand(Command *cmdPtr)
     {
+        Command &cmd = *cmdPtr;
         if (!m_core)
             return;
         const int64_t now = monoNowMs();
@@ -904,7 +905,7 @@ private:
             MouseInput in;
             in.kind = toMouseKind(cmd.mouseAction);
             in.button = toMouseBtn(cmd.mouseButton);
-            addMouseMods(in, cmd.mods);
+            addMouseMods(&in, cmd.mods);
             in.x_px = float(cmd.p1.x());
             in.y_px = float(cmd.p1.y());
             const uint32_t cw = uint32_t(std::max(cmd.s2.width(), 1.0));
@@ -932,7 +933,7 @@ private:
                 MouseInput in;
                 in.kind = toMouseKind(action);
                 in.button = toMouseBtn(btn);
-                addMouseMods(in, cmd.mods);
+                addMouseMods(&in, cmd.mods);
                 in.x_px = float(cmd.p1.x());
                 in.y_px = float(cmd.p1.y());
                 return in;
@@ -1127,11 +1128,11 @@ private:
         if (m_clickCount == 2) {
             m_core->select(SelectionOp::word(m_anchorViewport));
             m_gestureMode = GestureMode::Word;
-            m_core->selectionScreenBounds(m_anchorSC, m_anchorSR, m_anchorEC, m_anchorER, m_anchorRect);
+            m_core->selectionScreenBounds(&m_anchorSC, &m_anchorSR, &m_anchorEC, &m_anchorER, &m_anchorRect);
         } else if (m_clickCount >= 3) {
             m_core->select(SelectionOp::line(m_anchorViewport));
             m_gestureMode = GestureMode::Line;
-            m_core->selectionScreenBounds(m_anchorSC, m_anchorSR, m_anchorEC, m_anchorER, m_anchorRect);
+            m_core->selectionScreenBounds(&m_anchorSC, &m_anchorSR, &m_anchorEC, &m_anchorER, &m_anchorRect);
         } else {
             m_core->select(SelectionOp::clear());
             m_gestureMode = GestureMode::Cell;
@@ -1153,7 +1154,7 @@ private:
             uint16_t sc = 0, ec = 0;
             uint32_t sr = 0, er = 0;
             bool rect = false;
-            if (m_core->selectionScreenBounds(sc, sr, ec, er, rect)) {
+            if (m_core->selectionScreenBounds(&sc, &sr, &ec, &er, &rect)) {
                 auto at = [](uint16_t c, uint32_t r) { return std::pair<uint32_t, uint16_t>(r, c); };
                 const auto a1 = at(m_anchorSC, m_anchorSR);
                 const auto a2 = at(m_anchorEC, m_anchorER);
@@ -1178,7 +1179,7 @@ private:
             uint16_t sc = 0, ec = 0;
             uint32_t sr = 0, er = 0;
             bool rect = false;
-            if (m_core->selectionScreenBounds(sc, sr, ec, er, rect)) {
+            if (m_core->selectionScreenBounds(&sc, &sr, &ec, &er, &rect)) {
                 auto at = [](uint16_t c, uint32_t r) { return std::pair<uint32_t, uint16_t>(r, c); };
                 const auto a1 = at(m_anchorSC, m_anchorSR);
                 const auto a2 = at(m_anchorEC, m_anchorER);
@@ -1290,7 +1291,7 @@ private:
         const int64_t start = monoNowMs();
         size_t bytesBudget = 0;
         AuthorityEvent ev;
-        while (m_sub->tryPop(ev)) {
+        while (m_sub->tryPop(&ev)) {
             if (ev.kind == AuthorityEvent::Kind::Output) {
                 bytesBudget += ev.bytes.size();
                 if (m_owner && !ev.bytes.empty()
@@ -1619,7 +1620,7 @@ private:
     {
         if (!m_core || !m_compress)
             return;
-        m_compressDeadline = Compress::runOnce(*m_core, *m_compress, static_cast<uint64_t>(nowMs));
+        m_compressDeadline = Compress::runOnce(m_core.get(), m_compress.get(), static_cast<uint64_t>(nowMs));
     }
 
     void maybePublish(int64_t nowMs)
@@ -1664,7 +1665,7 @@ private:
         if (!m_core)
             return;
         TerminalSnapshot snap;
-        if (!m_core->buildSnapshot(snap))
+        if (!m_core->buildSnapshot(&snap))
             return;
         auto ptr = std::make_shared<const TerminalSnapshot>(std::move(snap));
         {

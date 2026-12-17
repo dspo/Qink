@@ -78,7 +78,7 @@ std::string normalizeForegroundCommand(QString cmd)
 
 // ======================= AuthoritySubscription =======================
 
-bool AuthoritySubscription::wait(AuthorityEvent &out, int timeoutMs)
+bool AuthoritySubscription::wait(AuthorityEvent *out, int timeoutMs)
 {
     std::unique_lock<std::mutex> lock(m_mutex);
     if (!m_cv.wait_for(lock, std::chrono::milliseconds(std::max(timeoutMs, 0)),
@@ -86,17 +86,17 @@ bool AuthoritySubscription::wait(AuthorityEvent &out, int timeoutMs)
         return false;
     if (m_queue.empty())
         return false;
-    out = std::move(m_queue.front());
+    *out = std::move(m_queue.front());
     m_queue.pop_front();
     return true;
 }
 
-bool AuthoritySubscription::tryPop(AuthorityEvent &out)
+bool AuthoritySubscription::tryPop(AuthorityEvent *out)
 {
     std::lock_guard<std::mutex> lock(m_mutex);
     if (m_queue.empty())
         return false;
-    out = std::move(m_queue.front());
+    *out = std::move(m_queue.front());
     m_queue.pop_front();
     return true;
 }
@@ -942,7 +942,7 @@ private:
             merged.insert(it.key(), it.value());
         for (const auto &[k, v] : m_create.env)
             merged.insert(QString::fromStdString(k), QString::fromStdString(v));
-        LoginShellEnv::ensureLocale(merged);
+        LoginShellEnv::ensureLocale(&merged);
 #if defined(Q_OS_WIN)
         if (marked) {
             const QString existing = merged.value(QStringLiteral("WSLENV"));

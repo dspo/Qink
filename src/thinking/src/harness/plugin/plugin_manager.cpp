@@ -280,9 +280,9 @@ public:
     PluginInstance& operator=(const PluginInstance&) = delete;
 
     [[nodiscard]] bool StartReader() {
-        const auto started =
-            boundary::startThread(reader_, [this](std::stop_token) { ReaderLoop(); });
+        auto started = boundary::startThread([this](std::stop_token) { ReaderLoop(); });
         if (!started) return false;
+        reader_ = std::move(*started);
         reader_started_.store(true, std::memory_order_relaxed);
         return true;
     }

@@ -54,7 +54,8 @@ std::string JsonNumber(double v) {
 }
 
 // OTLP 标量 dataPoint 值：整数 → asInt 字符串，小数 → asDouble 数字。
-void AppendOtlpNumber(std::string& out, double v) {
+void AppendOtlpNumber(std::string* outPtr, double v) {
+    auto& out = *outPtr;
     if (std::isfinite(v) && v == std::trunc(v) && std::abs(v) < 9e15) {
         out += std::format("\"asInt\":\"{}\"", static_cast<long long>(v));
     } else {
@@ -62,7 +63,8 @@ void AppendOtlpNumber(std::string& out, double v) {
     }
 }
 
-void AppendAttributes(std::string& out, const Attributes& attrs) {
+void AppendAttributes(std::string* outPtr, const Attributes& attrs) {
+    auto& out = *outPtr;
     out += '[';
     bool first = true;
     for (const auto& [key, value] : attrs) {
@@ -74,7 +76,8 @@ void AppendAttributes(std::string& out, const Attributes& attrs) {
     out += ']';
 }
 
-void AppendResourceAttributes(std::string& out, std::string_view session_id) {
+void AppendResourceAttributes(std::string* outPtr, std::string_view session_id) {
+    auto& out = *outPtr;
     out += '[';
     bool first = true;
     const auto put = [&out, &first](std::string_view key, std::string value) {
@@ -217,7 +220,8 @@ void Metrics::gauge(std::string_view name, double value) {
     gauges_[std::string(name)] = value;
 }
 
-void Metrics::ObserveLocked(Histogram& h, double value) {
+void Metrics::ObserveLocked(Histogram* hPtr, double value) {
+    auto& h = *hPtr;
     if (h.buckets.size() != kHistogramBounds.size() + 1)
         h.buckets.assign(kHistogramBounds.size() + 1, 0);
     if (!h.has_value) {
@@ -240,7 +244,7 @@ void Metrics::ObserveLocked(Histogram& h, double value) {
 void Metrics::observe(std::string_view name, double value) {
     if (!std::isfinite(value)) return;
     std::scoped_lock lk(mu_);
-    ObserveLocked(histograms_[std::string(name)], value);
+    ObserveLocked(&histograms_[std::string(name)], value);
 }
 
 void Metrics::session_started() {
@@ -306,7 +310,7 @@ std::string Metrics::otlp_metrics_json(int64_t start_ns, int64_t now_ns) const {
     for (const auto& [name, value] : counters_) {
         metric_prefix(name);
         out += "\"sum\":{\"aggregationTemporality\":2,\"isMonotonic\":true,\"dataPoints\":[{";
-        AppendOtlpNumber(out, value);
+        AppendOtlpNumber(&out, value);
         out += std::format(",\"startTimeUnixNano\":\"{}\",\"timeUnixNano\":\"{}\","
                            "\"attributes\":[]}}]}}}}",
                            start_ns, now_ns);
@@ -314,7 +318,7 @@ std::string Metrics::otlp_metrics_json(int64_t start_ns, int64_t now_ns) const {
     for (const auto& [name, value] : gauges_) {
         metric_prefix(name);
         out += "\"gauge\":{\"dataPoints\":[{";
-        AppendOtlpNumber(out, value);
+        AppendOtlpNumber(&out, value);
         out += std::format(",\"timeUnixNano\":\"{}\",\"attributes\":[]}}]}}}}", now_ns);
     }
     for (const auto& [name, h] : histograms_) {
@@ -346,7 +350,7 @@ std::string BuildOtlpJson(const Tracer& tracer, std::string_view session_id) {
 
     std::string out;
     out += "{\"resourceSpans\":[{\"resource\":{\"attributes\":";
-    AppendResourceAttributes(out, session_id);
+    AppendResourceAttributes(&out, session_id);
     out += "},\"scopeSpans\":[{\"scope\":";
     out += std::format("{{\"name\":{},\"version\":{}}},\"spans\":[", JsonQuote(kScopeName),
                        JsonQuote(kScopeVersion));
@@ -362,11 +366,11 @@ std::string BuildOtlpJson(const Tracer& tracer, std::string_view session_id) {
             ",\"name\":{},\"kind\":1,\"startTimeUnixNano\":\"{}\",\"endTimeUnixNano\":\"{}\","
             "\"attributes\":",
             JsonQuote(s.name), s.start_ms * 1'000'000, std::max(end_ms, s.start_ms) * 1'000'000);
-        AppendAttributes(out, s.attributes);
+        AppendAttributes(&out, s.attributes);
         out += std::format(",\"status\":{{\"code\":{}}}}}", OtlpStatusCode(s.status));
     }
     out += "]}]}],\"resourceMetrics\":[{\"resource\":{\"attributes\":";
-    AppendResourceAttributes(out, session_id);
+    AppendResourceAttributes(&out, session_id);
     out += "},\"scopeMetrics\":[{\"scope\":";
     out += std::format("{{\"name\":{},\"version\":{}}},\"metrics\":", JsonQuote(kScopeName),
                        JsonQuote(kScopeVersion));

@@ -379,8 +379,8 @@ void VtCore::setCellPixelSize(uint32_t cellWPx, uint32_t cellHPx)
         m_cellHPx = cellHPx;
 }
 
-bool VtCore::selectionScreenBounds(uint16_t &startCol, uint32_t &startRow,
-    uint16_t &endCol, uint32_t &endRow, bool &rectangular) const
+bool VtCore::selectionScreenBounds(uint16_t *startCol, uint32_t *startRow,
+    uint16_t *endCol, uint32_t *endRow, bool *rectangular) const
 {
     const auto sel = currentSelection();
     if (!sel)
@@ -409,7 +409,7 @@ void VtCore::clearScrollback()
     if (!m_marks.isEmpty()) {
         // 用一次 snapshot 获取 viewport 行 ids 以裁 marks（避免暴露 render 内部）。
         TerminalSnapshot snap;
-        if (buildSnapshot(snap)) {
+        if (buildSnapshot(&snap)) {
             std::vector<RowId> keep;
             keep.reserve(snap.screen_rows.size());
             for (const auto &row : snap.screen_rows)
@@ -439,11 +439,11 @@ void VtCore::scroll(ScrollOp op)
     // Clean 以便行缓存滚动复用。
 }
 
-bool VtCore::buildSnapshot(TerminalSnapshot &out)
+bool VtCore::buildSnapshot(TerminalSnapshot *out)
 {
     if (!m_term.valid())
         return false;
-    return m_render.buildSnapshot(*this, out);
+    return m_render.buildSnapshot(this, out);
 }
 
 // ---- selection ----
@@ -471,12 +471,12 @@ bool VtCore::makeGridRef(GridPoint point, GhosttyGridRef *out) const
     return m_term.gridRef(tag, col, row, out);
 }
 
-bool VtCore::pointScreen(GridPoint p, uint16_t &c, uint32_t &r) const
+bool VtCore::pointScreen(GridPoint p, uint16_t *c, uint32_t *r) const
 {
     GhosttyGridRef ref {};
     if (!makeGridRef(p, &ref))
         return false;
-    return m_term.pointFromGridRef(ref, GHOSTTY_POINT_TAG_SCREEN, &c, &r);
+    return m_term.pointFromGridRef(ref, GHOSTTY_POINT_TAG_SCREEN, c, r);
 }
 
 std::optional<GhosttySelection> VtCore::currentSelection() const
@@ -490,15 +490,15 @@ std::optional<GhosttySelection> VtCore::currentSelection() const
 }
 
 bool VtCore::selectionScreenPoints(const GhosttySelection &sel,
-    uint16_t &sc, uint32_t &sr, uint16_t &ec, uint32_t &er, bool &rect) const
+    uint16_t *sc, uint32_t *sr, uint16_t *ec, uint32_t *er, bool *rect) const
 {
     if (!m_term.valid())
         return false;
-    if (!m_term.pointFromGridRef(sel.start, GHOSTTY_POINT_TAG_SCREEN, &sc, &sr))
+    if (!m_term.pointFromGridRef(sel.start, GHOSTTY_POINT_TAG_SCREEN, sc, sr))
         return false;
-    if (!m_term.pointFromGridRef(sel.end, GHOSTTY_POINT_TAG_SCREEN, &ec, &er))
+    if (!m_term.pointFromGridRef(sel.end, GHOSTTY_POINT_TAG_SCREEN, ec, er))
         return false;
-    rect = sel.rectangle;
+    *rect = sel.rectangle;
     return true;
 }
 
@@ -575,11 +575,11 @@ void VtCore::select(SelectionOp op)
         uint16_t sc = 0, ec = 0;
         uint32_t sr = 0, er = 0;
         bool rect = false;
-        if (!selectionScreenPoints(*cur, sc, sr, ec, er, rect))
+        if (!selectionScreenPoints(*cur, &sc, &sr, &ec, &er, &rect))
             break;
         uint16_t tc = 0;
         uint32_t tr = 0;
-        if (!pointScreen(op.end, tc, tr))
+        if (!pointScreen(op.end, &tc, &tr))
             break;
         auto at = [](uint16_t c, uint32_t r) { return std::pair<uint32_t, uint16_t>(r, c); };
         const bool curForward = at(sc, sr) <= at(ec, er);
@@ -602,7 +602,7 @@ void VtCore::select(SelectionOp op)
         uint16_t sc = 0, ec = 0;
         uint32_t sr = 0, er = 0;
         bool rect = false;
-        if (!selectionScreenPoints(*cur, sc, sr, ec, er, rect))
+        if (!selectionScreenPoints(*cur, &sc, &sr, &ec, &er, &rect))
             break;
         const int64_t cols = std::max<int64_t>(m_cols, 1);
         const auto sb = scrollbar();

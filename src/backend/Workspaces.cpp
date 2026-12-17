@@ -119,7 +119,7 @@ int indexOfProject(const QJsonArray &projects, const QString &id)
 
 // v1 布局树按序收集 tabs 节点的 sheet（投影树保证 tabs 不空），顺带取首个
 // sheet 的 titleCache——侧栏容器行在容器未装载进本轮会话时也有真标题可显
-void walkV1Sheets(const QJsonObject &node, QStringList &sheets,
+void walkV1Sheets(const QJsonObject &node, QStringList *sheets,
                   QString *firstTitle, const QJsonObject &descriptors)
 {
     if (node.value("type").toString() == QLatin1String("tabs")) {
@@ -128,7 +128,7 @@ void walkV1Sheets(const QJsonObject &node, QStringList &sheets,
             const QString id = sv.toString();
             if (id.isEmpty())
                 continue;
-            sheets.append(id);
+            sheets->append(id);
             if (firstTitle && firstTitle->isEmpty()) {
                 *firstTitle = descriptors.value(id).toObject()
                                   .value("titleCache").toString();
@@ -211,7 +211,7 @@ QVariantList loadContainers(const QString &root,
         if (layoutFile.value("v").toInt() == 1) {
             QStringList v1Sheets;
             QString firstTitle;
-            walkV1Sheets(layoutFile.value("root").toObject(), v1Sheets, &firstTitle,
+            walkV1Sheets(layoutFile.value("root").toObject(), &v1Sheets, &firstTitle,
                          layoutFile.value("sheets").toObject());
             sheetCount = static_cast<int>(v1Sheets.size());
             panelsJson = QString::fromUtf8(

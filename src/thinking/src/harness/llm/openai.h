@@ -27,7 +27,7 @@ public:
     explicit OpenAIChatAdapter(bool include_raw = true) : include_raw_(include_raw) {}
 
     // 一个 SSE 帧 → 0..n 个 StreamEvent（追加到 out）。
-    void OnFrame(const SseFrame& frame, std::vector<StreamEvent>& out);
+    void OnFrame(const SseFrame& frame, std::vector<StreamEvent>* out);
     // 是否已见到终止信号（[DONE] 或 finish_reason 非空）。
     [[nodiscard]] bool saw_terminal() const { return terminal_; }
 
@@ -41,7 +41,7 @@ private:
         std::string name;
         std::string pending;  // start 前到达的参数碎片
     };
-    void CloseToolCalls(std::vector<StreamEvent>& out);
+    void CloseToolCalls(std::vector<StreamEvent>* out);
     bool include_raw_ = true;
     bool terminal_ = false;
     std::map<int, ToolState> tools_;
@@ -52,7 +52,7 @@ class OpenAIResponsesAdapter {
 public:
     explicit OpenAIResponsesAdapter(bool include_raw = true) : include_raw_(include_raw) {}
 
-    void OnFrame(const SseFrame& frame, std::vector<StreamEvent>& out);
+    void OnFrame(const SseFrame& frame, std::vector<StreamEvent>* out);
     // 是否已见到终止信号（response.completed/incomplete/failed、[DONE]）。
     [[nodiscard]] bool saw_terminal() const { return terminal_; }
 
@@ -61,7 +61,7 @@ private:
         int content_index = -1;
         bool saw_arguments = false;  // 已产出参数内容（避免 done 帧重复补发）
     };
-    void CloseToolCalls(std::vector<StreamEvent>& out);
+    void CloseToolCalls(std::vector<StreamEvent>* out);
     bool include_raw_ = true;
     bool terminal_ = false;
     std::map<int, ToolState> tools_;  // output_index → 状态

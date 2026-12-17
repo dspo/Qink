@@ -163,7 +163,7 @@ struct TerminalRow
     std::string trimmedText() const;
     std::string clusterStr(Grapheme g) const;
     std::string cellString(const RenderedCell &cell) const;
-    void pushCellText(const RenderedCell &cell, std::string &out) const;
+    void pushCellText(const RenderedCell &cell, std::string *out) const;
     size_t estimatedBytes() const;
 };
 

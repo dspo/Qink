@@ -25,8 +25,8 @@ std::optional<FindView> buildFindView(GhosttyTerminalRaw term, GhosttySearch sea
     if (ghostty_search_get(search, GHOSTTY_SEARCH_DATA_SELECTED_INDEX, &selectedIdx) == GHOSTTY_SUCCESS)
         view.selected = selectedIdx;
 
-    auto bounds = [&](const GhosttySelection &sel, uint16_t &c1, uint32_t &r1,
-                      uint16_t &c2, uint32_t &r2) -> bool {
+    auto bounds = [&](const GhosttySelection &sel, uint16_t *c1, uint32_t *r1,
+                      uint16_t *c2, uint32_t *r2) -> bool {
         GhosttyPointCoordinate a {};
         GhosttyPointCoordinate b {};
         if (ghostty_terminal_point_from_grid_ref(term, &sel.start,
@@ -35,10 +35,10 @@ std::optional<FindView> buildFindView(GhosttyTerminalRaw term, GhosttySearch sea
         if (ghostty_terminal_point_from_grid_ref(term, &sel.end,
                 GHOSTTY_POINT_TAG_VIEWPORT, &b) != GHOSTTY_SUCCESS)
             return false;
-        c1 = a.x;
-        r1 = a.y;
-        c2 = b.x;
-        r2 = b.y;
+        *c1 = a.x;
+        *r1 = a.y;
+        *c2 = b.x;
+        *r2 = b.y;
         return true;
     };
 
@@ -48,7 +48,7 @@ std::optional<FindView> buildFindView(GhosttyTerminalRaw term, GhosttySearch sea
     if (ghostty_search_get(search, GHOSTTY_SEARCH_DATA_SELECTED_MATCH, &chosen) == GHOSTTY_SUCCESS) {
         uint16_t ac = 0, bc = 0;
         uint32_t ar = 0, br = 0;
-        if (bounds(chosen, ac, ar, bc, br)) {
+        if (bounds(chosen, &ac, &ar, &bc, &br)) {
             chosenStart = std::pair { ac, ar };
             chosenEnd = std::pair { bc, br };
         }
@@ -65,7 +65,7 @@ std::optional<FindView> buildFindView(GhosttyTerminalRaw term, GhosttySearch sea
             for (size_t i = 0; i < buf.len; ++i) {
                 uint16_t ac = 0, bc = 0;
                 uint32_t ar = 0, br = 0;
-                if (!bounds(storage[i], ac, ar, bc, br))
+                if (!bounds(storage[i], &ac, &ar, &bc, &br))
                     continue;
                 const bool isSelected = chosenStart && chosenEnd
                     && chosenStart->first == ac && chosenStart->second == ar

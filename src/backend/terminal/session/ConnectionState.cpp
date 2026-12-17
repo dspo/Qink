@@ -102,10 +102,10 @@ Connection Connection::initial()
 
 namespace {
 
-std::vector<ConnectionEffect> fail(Connection &state, Failure failure)
+std::vector<ConnectionEffect> fail(Connection *state, Failure failure)
 {
-    state.kind = ConnectionKind::Failed;
-    state.failure = failure;
+    state->kind = ConnectionKind::Failed;
+    state->failure = failure;
     ConnectionEffect e;
     e.kind = ConnectionEffect::Kind::Fail;
     e.failure = failure;
@@ -147,15 +147,15 @@ std::vector<ConnectionEffect> Connection::step(const ConnectionEvent &event)
         return {};
 
     if (event.kind == EK::SocketClosed)
-        return fail(*this, Failure::Disconnected);
+        return fail(this, Failure::Disconnected);
     if (event.kind == EK::SocketErrored)
-        return fail(*this, Failure::Failed);
+        return fail(this, Failure::Failed);
 
     switch (kind) {
     case K::Restoring:
         if (event.kind == EK::Attached) {
             if (event.protocol != kProtocolVersion)
-                return fail(*this, Failure::Outdated);
+                return fail(this, Failure::Outdated);
             std::vector<ConnectionEffect> effects;
             if (event.size) {
                 ConnectionEffect e;

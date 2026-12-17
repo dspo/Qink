@@ -79,8 +79,8 @@ struct AuthorityEvent
 class AuthoritySubscription
 {
 public:
-    bool wait(AuthorityEvent &out, int timeoutMs);
-    bool tryPop(AuthorityEvent &out);
+    bool wait(AuthorityEvent *out, int timeoutMs);
+    bool tryPop(AuthorityEvent *out);
     void close();
     bool closed() const;
     size_t pending() const;

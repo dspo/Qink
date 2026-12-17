@@ -485,12 +485,13 @@ JSValue ProcSpawn(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
                               JS_PROP_ENUMERABLE | JS_PROP_CONFIGURABLE);
 
     state->worker->StreamBegin();  // 撑住事件循环直到进程退出/句柄回收
-    const auto readerStarted = boundary::startThread(
-        state->reader, [state](std::stop_token) { SpawnReaderMain(state); });
+    auto readerStarted =
+        boundary::startThread([state](std::stop_token) { SpawnReaderMain(state); });
     if (!readerStarted) {
         state->Shutdown();  // 起线程失败：kill+reap、释放 promise 引用、StreamEnd
         return JS_Throw(ctx, PlainError(ctx, "spawn: cannot start reader thread"));
     }
+    state->reader = std::move(*readerStarted);
     boundary::quickjs::attachShared<SpawnState>(handle.get(), state);  // 所有权移交 JS 对象（finalizer 释放）
     return handle.release();
 }
@@ -628,8 +629,11 @@ JSValue ProcExec(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
     return BridgeAsync(ctx, [job](PendingPromise* pp) {
         job->pp = pp;
         job->worker->StreamBegin();  // 撑住事件循环直到 exec 落定（std::thread 非 uv 句柄）
-        const auto started = boundary::startThread(job->thread, [job] { job->Run(); });
-        if (!started) job->Fail("cannot start worker thread");  // 起线程失败也要收尾
+        auto started = boundary::startThread([job] { job->Run(); });
+        if (started)
+            job->thread = std::move(*started);
+        else
+            job->Fail("cannot start worker thread");  // 起线程失败也要收尾
     });
 }
 

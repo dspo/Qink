@@ -55,18 +55,18 @@ obs::Attributes ToAttributes(JSContext* ctx, JSValueConst value) {
 
 // 字符串参数校验：缺失/非字符串 → 抛 TypeError（可捕获）。
 bool RequireString(JSContext* ctx, const char* func, int argc, JSValueConst* argv,
-                   std::string& out) {
+                   std::string* out) {
     if (argc < 1 || !JS_IsString(argv[0])) {
         JS_ThrowTypeError(ctx, "%s: name string required", func);
         return false;
     }
-    out = Stringify(ctx, argv[0]);
+    *out = Stringify(ctx, argv[0]);
     return true;
 }
 
 JSValue ObsStartSpan(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
     std::string name;
-    if (!RequireString(ctx, "startSpan", argc, argv, name)) return JS_EXCEPTION;
+    if (!RequireString(ctx, "startSpan", argc, argv, &name)) return JS_EXCEPTION;
     obs::Attributes attrs = argc > 1 ? ToAttributes(ctx, argv[1]) : obs::Attributes{};
     std::string parent;
     if (argc > 2 && JS_IsString(argv[2])) parent = Stringify(ctx, argv[2]);
@@ -77,7 +77,7 @@ JSValue ObsStartSpan(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv)
 
 JSValue ObsEndSpan(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
     std::string id;
-    if (!RequireString(ctx, "endSpan", argc, argv, id)) return JS_EXCEPTION;
+    if (!RequireString(ctx, "endSpan", argc, argv, &id)) return JS_EXCEPTION;
     obs::Attributes attrs = argc > 1 ? ToAttributes(ctx, argv[1]) : obs::Attributes{};
     std::string status = "ok";
     if (argc > 2 && !JS_IsUndefined(argv[2]) && !JS_IsNull(argv[2]))
@@ -97,7 +97,7 @@ JSValue ObsCurrentSpanId(JSContext* ctx, JSValueConst, int, JSValueConst*) {
 
 JSValue ObsInc(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
     std::string name;
-    if (!RequireString(ctx, "inc", argc, argv, name)) return JS_EXCEPTION;
+    if (!RequireString(ctx, "inc", argc, argv, &name)) return JS_EXCEPTION;
     double n = 1.0;
     if (argc > 1) JS_ToFloat64(ctx, &n, argv[1]);
     obs::Metrics::Instance().inc(name, n);
@@ -106,7 +106,7 @@ JSValue ObsInc(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
 
 JSValue ObsGauge(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
     std::string name;
-    if (!RequireString(ctx, "gauge", argc, argv, name)) return JS_EXCEPTION;
+    if (!RequireString(ctx, "gauge", argc, argv, &name)) return JS_EXCEPTION;
     double value = 0.0;
     if (argc < 2) return JS_ThrowTypeError(ctx, "gauge: value number required");
     JS_ToFloat64(ctx, &value, argv[1]);
@@ -116,7 +116,7 @@ JSValue ObsGauge(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
 
 JSValue ObsObserve(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
     std::string name;
-    if (!RequireString(ctx, "observe", argc, argv, name)) return JS_EXCEPTION;
+    if (!RequireString(ctx, "observe", argc, argv, &name)) return JS_EXCEPTION;
     double value = 0.0;
     if (argc < 2) return JS_ThrowTypeError(ctx, "observe: value number required");
     JS_ToFloat64(ctx, &value, argv[1]);

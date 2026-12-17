@@ -65,7 +65,7 @@ public:
 
     // 驱动一拍：从 VtCore 读取 activity/cache_warm，执行相应动作并返回下次
     // 唤醒时间（无则 nullopt）。
-    static std::optional<uint64_t> runOnce(VtCore &core, Compress &state, uint64_t nowMs);
+    static std::optional<uint64_t> runOnce(VtCore *core, Compress *state, uint64_t nowMs);
 
 private:
     enum class State : uint8_t { Quiet, Waiting, Stepping, CacheOnlyQuiet, CacheOnlyWaiting };

@@ -267,12 +267,12 @@ void NetSse::PullAndDeliver() {
     for (auto& c : chunks) {
         // SseParser::Feed 目标为 vector；本地解析后并入有界 deque（消费序 = 帧序）
         std::vector<llm::SseFrame> got;
-        parser.Feed(c, got);
+        parser.Feed(c, &got);
         for (auto& f : got) frames.push_back(std::move(f));
     }
     if (finished.load() && raw.empty() && !flushed) {
         std::vector<llm::SseFrame> got;
-        parser.Flush(got);
+        parser.Flush(&got);
         for (auto& f : got) frames.push_back(std::move(f));
         flushed = true;
     }
@@ -552,8 +552,10 @@ JSValue NetFetchFn(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
     return BridgeAsync(ctx, [job](PendingPromise* pp) {
         job->pp = pp;
         job->worker->StreamBegin();  // 撑住事件循环直到落定（std::thread 非 uv 句柄）
-        const auto started = boundary::startThread(job->thread, [job] { job->Run(); });
-        if (!started) {
+        auto started = boundary::startThread([job] { job->Run(); });
+        if (started) {
+            job->thread = std::move(*started);
+        } else {
             job->error = "cannot start worker thread";
             auto sp = job;  // 起线程失败也要收尾落定
             job->worker->post([sp] { sp->Deliver(); });
@@ -595,8 +597,10 @@ JSValue NetSseFn(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
     JS_FreeValue(ctx, sym);
 
     s->worker->StreamBegin();  // 撑住事件循环直到流结束
-    const auto started = boundary::startThread(s->thread, [s] { SseCurlRun(s); });
-    if (!started) {
+    auto started = boundary::startThread([s] { SseCurlRun(s); });
+    if (started) {
+        s->thread = std::move(*started);
+    } else {
         s->error = "cannot start worker thread";
         s->finished.store(true);
         s->worker->post([s] { s->PullAndDeliver(); });

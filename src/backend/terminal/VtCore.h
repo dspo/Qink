@@ -49,7 +49,7 @@ public:
     const TerminalTheme &theme() const { return m_theme; }
 
     // ---- snapshot（由 worker 在需要发布时调用）----
-    bool buildSnapshot(TerminalSnapshot &out);
+    bool buildSnapshot(TerminalSnapshot *out);
 
     // ---- selection / clipboard ----
     void select(SelectionOp op);
@@ -57,8 +57,8 @@ public:
     void clearSelection() { select(SelectionOp::clear()); }
     std::optional<std::string> selectedText() const;
     std::optional<std::string> selectedHtml() const;
-    bool selectionScreenBounds(uint16_t &startCol, uint32_t &startRow,
-        uint16_t &endCol, uint32_t &endRow, bool &rectangular) const;
+    bool selectionScreenBounds(uint16_t *startCol, uint32_t *startRow,
+        uint16_t *endCol, uint32_t *endRow, bool *rectangular) const;
 
     // ---- find ----
     void find(std::optional<std::string> needle);
@@ -133,8 +133,8 @@ private:
     bool installSelection(const GhosttySelection &sel);
     std::optional<GhosttySelection> currentSelection() const;
     bool selectionScreenPoints(const GhosttySelection &sel,
-        uint16_t &sc, uint32_t &sr, uint16_t &ec, uint32_t &er, bool &rect) const;
-    bool pointScreen(GridPoint p, uint16_t &c, uint32_t &r) const;
+        uint16_t *sc, uint32_t *sr, uint16_t *ec, uint32_t *er, bool *rect) const;
+    bool pointScreen(GridPoint p, uint16_t *c, uint32_t *r) const;
     std::optional<std::string> selectionAs(GhosttyFormatterFormat fmt) const;
     size_t scrollbackMaxBytesFor(uint16_t cols, uint16_t rows) const;
 

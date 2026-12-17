@@ -14,9 +14,9 @@ Rgb fromFfi(GhosttyColorRgb c)
     return { c.r, c.g, c.b };
 }
 
-void hashMix(uint64_t &h, uint64_t v)
+uint64_t hashMix(uint64_t h, uint64_t v)
 {
-    h = (h ^ v) * 0x0100000001b3ull;
+    return (h ^ v) * 0x0100000001b3ull;
 }
 
 uint16_t flagBits(CellFlags f) { return f.bits; }
@@ -132,7 +132,7 @@ void RenderExtract::cacheRow(RowId id, std::shared_ptr<TerminalRow> row, size_t 
 
 std::shared_ptr<TerminalRow> RenderExtract::extractRow(GhosttyRenderStateRowIterator iter,
     uint16_t cols, const GhosttyRenderStateColors &colors, Rgb defaultFg,
-    bool rowSelected, uint16_t selStart, uint16_t selEnd, bool &ascii1to1)
+    bool rowSelected, uint16_t selStart, uint16_t selEnd, bool *ascii1to1)
 {
     const auto row = std::make_shared<TerminalRow>();
     m_cellsScratch.clear();
@@ -149,7 +149,7 @@ std::shared_ptr<TerminalRow> RenderExtract::extractRow(GhosttyRenderStateRowIter
     uint64_t hash = 0xcbf29ce484222325ull;
     size_t usedCells = 0;
     size_t usedTextLen = 0;
-    ascii1to1 = true;
+    *ascii1to1 = true;
     uint16_t col = 0;
     if (cells) {
         while (ghostty_render_state_row_cells_next(cells)) {
@@ -254,12 +254,12 @@ std::shared_ptr<TerminalRow> RenderExtract::extractRow(GhosttyRenderStateRowIter
             Grapheme grapheme;
             if (clusterLen > 0 && !flags.contains(CellFlags::WideSpacerTail)) {
                 for (size_t i = 0; i < clusterLen; ++i)
-                    hashMix(hash, clusterPtr[i]);
+                    hash = hashMix(hash, clusterPtr[i]);
                 m_textScratch.append(steer::boundary::ffi::charsOf(clusterPtr), clusterLen);
                 grapheme = Grapheme::fromRowSlice(m_textScratch, cellTextStart, clusterLen);
             } else if (!flags.contains(CellFlags::WideSpacerTail)) {
                 m_textScratch.push_back(' ');
-                hashMix(hash, 0x20);
+                hash = hashMix(hash, 0x20);
             }
 
             uint8_t width = 1;
@@ -268,7 +268,7 @@ std::shared_ptr<TerminalRow> RenderExtract::extractRow(GhosttyRenderStateRowIter
             else if (flags.contains(CellFlags::WideSpacerTail))
                 width = 0;
 
-            if (ascii1to1) {
+            if (*ascii1to1) {
                 const bool ok = !flags.contains(CellFlags::Wide)
                     && !flags.contains(CellFlags::WideSpacerTail)
                     && width == 1
@@ -277,17 +277,17 @@ std::shared_ptr<TerminalRow> RenderExtract::extractRow(GhosttyRenderStateRowIter
                     && static_cast<unsigned char>(m_textScratch[cellTextStart]) < 0x80
                     && (!grapheme.isEmpty() || m_textScratch[cellTextStart] == ' ');
                 if (!ok)
-                    ascii1to1 = false;
+                    *ascii1to1 = false;
             }
 
             const uint64_t cellMix = (uint64_t(fg.r) << 40) | (uint64_t(fg.g) << 32)
                 | (uint64_t(fg.b) << 24) | (uint64_t(flagBits(flags)) << 8)
                 | (uint64_t(static_cast<uint8_t>(underline)) << 2) | uint64_t(selected ? 1 : 0);
-            hashMix(hash, cellMix);
+            hash = hashMix(hash, cellMix);
             if (bg)
-                hashMix(hash, (uint64_t(bg->r) << 16) | (uint64_t(bg->g) << 8) | uint64_t(bg->b));
+                hash = hashMix(hash, (uint64_t(bg->r) << 16) | (uint64_t(bg->g) << 8) | uint64_t(bg->b));
             if (underlineColor)
-                hashMix(hash, 0x1000000ull | (uint64_t(underlineColor->r) << 16)
+                hash = hashMix(hash, 0x1000000ull | (uint64_t(underlineColor->r) << 16)
                     | (uint64_t(underlineColor->g) << 8) | uint64_t(underlineColor->b));
 
             const uint16_t nextCol = uint16_t(col + 1);
@@ -328,7 +328,7 @@ std::shared_ptr<TerminalRow> RenderExtract::extractRow(GhosttyRenderStateRowIter
 
     m_cellsScratch.resize(usedCells);
     m_textScratch.resize(usedTextLen);
-    ascii1to1 = ascii1to1 && m_textScratch.size() == m_cellsScratch.size();
+    *ascii1to1 = *ascii1to1 && m_textScratch.size() == m_cellsScratch.size();
 
     uint8_t wrapped = 0;
     // wrapepd 由 RAW row（GhosttyRow）+ ghostty_row_get 查询。
@@ -336,21 +336,22 @@ std::shared_ptr<TerminalRow> RenderExtract::extractRow(GhosttyRenderStateRowIter
     if (ghostty_render_state_row_get(iter, GHOSTTY_RENDER_STATE_ROW_DATA_RAW, &rawRow) == GHOSTTY_SUCCESS && rawRow) {
         ghostty_row_get(rawRow, GHOSTTY_ROW_DATA_WRAP, &wrapped);
     }
-    hashMix(hash, wrapped);
+    hash = hashMix(hash, wrapped);
     row->wrapped = wrapped != 0;
     row->content_hash = hash;
-    row->ascii_1to1 = ascii1to1;
+    row->ascii_1to1 = *ascii1to1;
     row->cells = m_cellsScratch;
     row->bg_spans = m_bgScratch;
     row->text = m_textScratch;
     return row;
 }
 
-bool RenderExtract::buildSnapshot(VtCore &core, TerminalSnapshot &out)
+bool RenderExtract::buildSnapshot(VtCore *core, TerminalSnapshot *outPtr)
 {
+    TerminalSnapshot &out = *outPtr;
     if (!m_state)
         return false;
-    if (ghostty_render_state_update(m_state, core.m_term.raw()) != GHOSTTY_SUCCESS)
+    if (ghostty_render_state_update(m_state, core->m_term.raw()) != GHOSTTY_SUCCESS)
         return false;
 
     uint16_t cols = 0;
@@ -362,10 +363,10 @@ bool RenderExtract::buildSnapshot(VtCore &core, TerminalSnapshot &out)
     ghostty_render_state_get(m_state, GHOSTTY_RENDER_STATE_DATA_COLORS, &colors);
     ghostty_render_state_get(m_state, GHOSTTY_RENDER_STATE_DATA_CURSOR, &cursor);
 
-    const GhosttyTerminalMeta termMeta = core.m_term.meta();
-    const bool scrollOnly = core.m_snapshotDirty == VtCore::SnapshotDirty::Clean;
+    const GhosttyTerminalMeta termMeta = core->m_term.meta();
+    const bool scrollOnly = core->m_snapshotDirty == VtCore::SnapshotDirty::Clean;
     const Rgb defaultFg = fromFfi(colors.foreground);
-    const bool hasSelection = core.m_hasSelection;
+    const bool hasSelection = core->m_hasSelection;
 
     std::vector<std::shared_ptr<TerminalRow>> screenRows;
     screenRows.reserve(rows);
@@ -424,7 +425,7 @@ bool RenderExtract::buildSnapshot(VtCore &core, TerminalSnapshot &out)
                 GHOSTTY_RENDER_STATE_ROW_DATA_SELECTION, &sel) == GHOSTTY_SUCCESS;
             bool ascii = false;
             auto extracted = extractRow(iter, cols, colors, defaultFg,
-                hasRowSel, hasRowSel ? sel.start_x : 0, hasRowSel ? sel.end_x : 0, ascii);
+                hasRowSel, hasRowSel ? sel.start_x : 0, hasRowSel ? sel.end_x : 0, &ascii);
             extracted->id = id;
             auto existing = prevHit;
             if (!existing && !hasSelection) {
@@ -512,7 +513,7 @@ bool RenderExtract::buildSnapshot(VtCore &core, TerminalSnapshot &out)
     }
     evictRowCache(cacheCap);
     m_lastViewportRows = screenRows;
-    core.m_snapshotDirty = VtCore::SnapshotDirty::Clean;
+    core->m_snapshotDirty = VtCore::SnapshotDirty::Clean;
 
     out.cols = cols;
     out.rows = rows;
@@ -537,19 +538,19 @@ bool RenderExtract::buildSnapshot(VtCore &core, TerminalSnapshot &out)
         termMeta.viewportActive };
     out.fg = defaultFg;
     out.bg = fromFfi(colors.background);
-    out.cursor_color = colors.cursor_has_value ? fromFfi(colors.cursor) : core.m_theme.cursor;
-    out.selection_alpha = core.m_theme.selectionAlpha;
+    out.cursor_color = colors.cursor_has_value ? fromFfi(colors.cursor) : core->m_theme.cursor;
+    out.selection_alpha = core->m_theme.selectionAlpha;
     out.alt_screen = termMeta.altScreen;
     out.mouse_tracking = termMeta.mouseTracking;
-    out.mouse_motion = core.m_term.modeEnabled(GHOSTTY_MODE_ANY_MOUSE);
-    out.mouse_sgr_pixels = core.m_term.modeEnabled(GHOSTTY_MODE_SGR_PIXELS_MOUSE);
-    out.bracketed_paste = core.m_term.modeEnabled(GHOSTTY_MODE_BRACKETED_PASTE);
-    out.focus_reporting = core.m_term.modeEnabled(GHOSTTY_MODE_FOCUS_EVENT);
+    out.mouse_motion = core->m_term.modeEnabled(GHOSTTY_MODE_ANY_MOUSE);
+    out.mouse_sgr_pixels = core->m_term.modeEnabled(GHOSTTY_MODE_SGR_PIXELS_MOUSE);
+    out.bracketed_paste = core->m_term.modeEnabled(GHOSTTY_MODE_BRACKETED_PASTE);
+    out.focus_reporting = core->m_term.modeEnabled(GHOSTTY_MODE_FOCUS_EVENT);
     out.kitty_keyboard_flags = termMeta.kittyFlags;
-    out.title = core.m_title;
-    out.pwd = core.m_pwd;
-    out.bell_count = core.m_bellCount;
-    out.find = core.findView(cols, rows);
+    out.title = core->m_title;
+    out.pwd = core->m_pwd;
+    out.bell_count = core->m_bellCount;
+    out.find = core->findView(cols, rows);
     out.hyperlinks.clear();
     for (size_t ri = 0; ri < out.screen_rows.size(); ++ri) {
         const auto &r = out.screen_rows[ri];
@@ -559,7 +560,7 @@ bool RenderExtract::buildSnapshot(VtCore &core, TerminalSnapshot &out)
             const RenderedCell &cell = r->cells[ci];
             if (!cell.flags.contains(CellFlags::Hyperlink))
                 continue;
-            const auto url = core.hyperlinkAt(uint16_t(ci), uint16_t(ri));
+            const auto url = core->hyperlinkAt(uint16_t(ci), uint16_t(ri));
             if (!url)
                 continue;
             if (!out.hyperlinks.empty()) {
@@ -575,15 +576,15 @@ bool RenderExtract::buildSnapshot(VtCore &core, TerminalSnapshot &out)
         }
     }
     out.marks.clear();
-    if (!core.m_marks.isEmpty()) {
+    if (!core->m_marks.isEmpty()) {
         for (size_t i = 0; i < out.screen_rows.size(); ++i) {
             const auto &r = out.screen_rows[i];
             if (!r)
                 continue;
-            if (auto mark = core.m_marks.onRow(r->id, r->content_hash))
+            if (auto mark = core->m_marks.onRow(r->id, r->content_hash))
                 out.marks.emplace_back(uint16_t(i), *mark);
         }
     }
-    out.written = core.m_written;
+    out.written = core->m_written;
     return true;
 }

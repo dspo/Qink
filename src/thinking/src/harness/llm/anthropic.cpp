@@ -14,14 +14,16 @@ simdjson::dom::parser& Parser() {
     return p;
 }
 // prompt-cache 用量（Anthropic usage）：命中 read / 写入 creation / 1h TTL 桶；缺失字段安全归零。
-void FillCacheUsage(simdjson::dom::element usage, StreamEvent& e) {
+void FillCacheUsage(simdjson::dom::element usage, StreamEvent* ePtr) {
+    auto& e = *ePtr;
     e.cacheReadTokens = GetInt(usage, "cache_read_input_tokens");
     e.cacheWriteTokens = GetInt(usage, "cache_creation_input_tokens");
     e.cacheWrite1hTokens = GetIntAt(usage, "cache_creation", "ephemeral_1h_input_tokens");
 }
 }  // namespace
 
-void AnthropicAdapter::OnFrame(const SseFrame& frame, std::vector<StreamEvent>& out) {
+void AnthropicAdapter::OnFrame(const SseFrame& frame, std::vector<StreamEvent>* outPtr) {
+    auto& out = *outPtr;
     const std::string& ev = frame.event;
     if (ev == "ping") return;
     if (frame.data == "[DONE]") {  // 兼容 OpenAI 终止符
@@ -78,7 +80,7 @@ void AnthropicAdapter::OnFrame(const SseFrame& frame, std::vector<StreamEvent>& 
         simdjson::dom::element message, usage;
         if (GetChild(d, "message", message) && GetChild(message, "usage", usage)) {
             e.inputTokens = GetInt(usage, "input_tokens");
-            FillCacheUsage(usage, e);
+            FillCacheUsage(usage, &e);
         }
         if (include_raw_) e.raw = frame.data;
         out.push_back(std::move(e));
@@ -162,7 +164,7 @@ void AnthropicAdapter::OnFrame(const SseFrame& frame, std::vector<StreamEvent>& 
         simdjson::dom::element usage, delta;
         if (GetChild(d, "usage", usage)) {
             e.outputTokens = GetInt(usage, "output_tokens");
-            FillCacheUsage(usage, e);  // 部分网关把缓存计数放在 message_delta.usage：同样透出
+            FillCacheUsage(usage, &e);  // 部分网关把缓存计数放在 message_delta.usage：同样透出
         }
         if (GetChild(d, "delta", delta)) e.stopReason = GetStr(delta, "stop_reason");
         if (!e.stopReason.empty()) terminal_ = true;

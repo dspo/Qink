@@ -129,7 +129,7 @@ private:
         bool has_value = false;
         std::vector<uint64_t> buckets;
     };
-    static void ObserveLocked(Histogram& h, double value);
+    static void ObserveLocked(Histogram* h, double value);
 
     mutable std::mutex mu_;
     std::map<std::string, double, std::less<>> counters_;

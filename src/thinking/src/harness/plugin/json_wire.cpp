@@ -15,7 +15,8 @@ constexpr std::size_t kMaxDepth = 64;
 constexpr std::size_t kMaxNumberChars = 512;
 
 // UTF-8 编码（含 WTF-8 语义：孤立代理项按 3 字节写出，QuickJS 字符串可承载）。
-void AppendUtf8(std::string& out, std::uint32_t cp) {
+void AppendUtf8(std::string* outPtr, std::uint32_t cp) {
+    auto& out = *outPtr;
     if (cp <= 0x7F) {
         out.push_back(static_cast<char>(cp));
     } else if (cp <= 0x7FF) {
@@ -199,7 +200,7 @@ private:
                                 }
                             }
                         }
-                        AppendUtf8(out, cp);
+                        AppendUtf8(&out, cp);
                         break;
                     }
                     default: return std::unexpected(Error("bad escape"));
@@ -259,7 +260,8 @@ private:
     std::size_t pos_ = 0;
 };
 
-void AppendEscaped(std::string& out, std::string_view text) {
+void AppendEscaped(std::string* outPtr, std::string_view text) {
+    auto& out = *outPtr;
     out.push_back('"');
     for (const char ch : text) {
         const auto c = static_cast<unsigned char>(ch);
@@ -282,7 +284,8 @@ void AppendEscaped(std::string& out, std::string_view text) {
     out.push_back('"');
 }
 
-void DumpTo(const JsonValue& value, std::string& out, std::size_t depth) {
+void DumpTo(const JsonValue& value, std::string* outPtr, std::size_t depth) {
+    auto& out = *outPtr;
     if (depth > kMaxDepth) {  // 防御：不允许把超深结构写爆栈
         out.append("null");
         return;
@@ -301,14 +304,14 @@ void DumpTo(const JsonValue& value, std::string& out, std::size_t depth) {
             out.append(std::format("{:.17g}", number));
         }
     } else if (value.is_string()) {
-        AppendEscaped(out, *value.as_string());
+        AppendEscaped(&out, *value.as_string());
     } else if (value.is_array()) {
         out.push_back('[');
         bool first = true;
         for (const auto& item : *value.as_array()) {
             if (!first) out.push_back(',');
             first = false;
-            DumpTo(item, out, depth + 1);
+            DumpTo(item, &out, depth + 1);
         }
         out.push_back(']');
     } else {
@@ -317,9 +320,9 @@ void DumpTo(const JsonValue& value, std::string& out, std::size_t depth) {
         for (const auto& [key, item] : *value.as_object()) {
             if (!first) out.push_back(',');
             first = false;
-            AppendEscaped(out, key);
+            AppendEscaped(&out, key);
             out.push_back(':');
-            DumpTo(item, out, depth + 1);
+            DumpTo(item, &out, depth + 1);
         }
         out.push_back('}');
     }
@@ -392,7 +395,7 @@ JsonValue& JsonValue::Set(std::string key, JsonValue value) {
 
 std::string JsonValue::Dump() const {
     std::string out;
-    DumpTo(*this, out, 0);
+    DumpTo(*this, &out, 0);
     return out;
 }
 

@@ -103,23 +103,23 @@ Compress::Action Compress::step(const Event &event)
     return Action::Nothing;
 }
 
-std::optional<uint64_t> Compress::runOnce(VtCore &core, Compress &state, uint64_t nowMs)
+std::optional<uint64_t> Compress::runOnce(VtCore *core, Compress *state, uint64_t nowMs)
 {
-    const uint64_t activity = core.compressionActivity();
-    const bool cacheWarm = core.hasCachedRows();
-    const Action action = state.step(Event::tick(activity, cacheWarm, nowMs));
+    const uint64_t activity = core->compressionActivity();
+    const bool cacheWarm = core->hasCachedRows();
+    const Action action = state->step(Event::tick(activity, cacheWarm, nowMs));
     if (action == Action::TrimOnly) {
-        core.trimRowCache();
+        core->trimRowCache();
     } else if (action == Action::TrimAndStep || action == Action::Step) {
         if (action == Action::TrimAndStep)
-            core.trimRowCache();
-        const int result = core.compressIncremental();
+            core->trimRowCache();
+        const int result = core->compressIncremental();
         StepOutcome outcome = StepOutcome::Unsupported;
         if (result == 1)
             outcome = StepOutcome::Pending;
         else if (result == 2)
             outcome = StepOutcome::Complete;
-        state.step(Event::stepped(outcome, core.compressionActivity(), nowMs));
+        state->step(Event::stepped(outcome, core->compressionActivity(), nowMs));
     }
-    return state.deadlineMs();
+    return state->deadlineMs();
 }

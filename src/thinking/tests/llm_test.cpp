@@ -73,9 +73,9 @@ static std::vector<SseFrame> ParseSliced(const std::string& s, size_t slice) {
     SseParser p;
     std::vector<SseFrame> frames;
     for (size_t i = 0; i < s.size(); i += slice) {
-        p.Feed(std::string_view(s).substr(i, slice), frames);
+        p.Feed(std::string_view(s).substr(i, slice), &frames);
     }
-    p.Flush(frames);
+    p.Flush(&frames);
     return frames;
 }
 
@@ -88,7 +88,7 @@ static int CountType(const std::vector<StreamEvent>& evs, StreamEventType t) {
 static std::vector<StreamEvent> Adapt(const std::vector<SseFrame>& frames) {
     AnthropicAdapter a;
     std::vector<StreamEvent> evs;
-    for (const auto& f : frames) a.OnFrame(f, evs);
+    for (const auto& f : frames) a.OnFrame(f, &evs);
     return evs;
 }
 
@@ -163,7 +163,7 @@ int main() {
     SseFrame ef{"error", "{\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}"};
     std::vector<StreamEvent> eev;
     AnthropicAdapter a2;
-    a2.OnFrame(ef, eev);
+    a2.OnFrame(ef, &eev);
     Check(eev.size() == 1 && eev[0].type == StreamEventType::Error && eev[0].error == "Overloaded",
           "anthropic.error_frame");
 
@@ -171,10 +171,10 @@ int main() {
     {
         AnthropicAdapter a;
         std::vector<StreamEvent> evs;
-        a.OnFrame({"ping", ""}, evs);
-        a.OnFrame({"message_start", ""}, evs);                 // 空 data → 跳过
-        a.OnFrame({"some_unknown_event", "{\"x\":1}"}, evs);   // 未知事件 → 跳过
-        a.OnFrame({"message", "[DONE]"}, evs);                 // OpenAI 终止符 → Done
+        a.OnFrame({"ping", ""}, &evs);
+        a.OnFrame({"message_start", ""}, &evs);                 // 空 data → 跳过
+        a.OnFrame({"some_unknown_event", "{\"x\":1}"}, &evs);   // 未知事件 → 跳过
+        a.OnFrame({"message", "[DONE]"}, &evs);                 // OpenAI 终止符 → Done
         Check(evs.size() == 1 && evs[0].type == StreamEventType::Done,
               "anthropic.robust_skip_empty_unknown");
     }
@@ -185,12 +185,12 @@ int main() {
         AnthropicAdapter a;
         std::vector<StreamEvent> evs;
         bool early = a.saw_terminal();
-        for (const auto& f : frames) a.OnFrame(f, evs);
+        for (const auto& f : frames) a.OnFrame(f, &evs);
         Check(!early && a.saw_terminal(), "anthropic.saw_terminal_true_on_complete");
         AnthropicAdapter t;
         std::vector<StreamEvent> tevs;
-        t.OnFrame(frames[0], tevs);  // message_start only
-        t.OnFrame(frames[1], tevs);  // content_block_start
+        t.OnFrame(frames[0], &tevs);  // message_start only
+        t.OnFrame(frames[1], &tevs);  // content_block_start
         Check(!t.saw_terminal(), "anthropic.saw_terminal_false_on_truncated");
     }
 
@@ -198,20 +198,20 @@ int main() {
     {
         AnthropicAdapter a;
         std::vector<StreamEvent> evs;
-        a.OnFrame({"error", "{\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}"}, evs);
+        a.OnFrame({"error", "{\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}"}, &evs);
         Check(evs.size() == 1 && evs[0].errorType == "provider" &&
                   evs[0].errorBody.find("overloaded_error") != std::string::npos,
               "anthropic.error_type_provider");
         // errorBody 不受 includeRaw 门控：include_raw=false 时 raw 为空但 errorBody 仍在
         AnthropicAdapter a_noraw(false);
         std::vector<StreamEvent> nrevs;
-        a_noraw.OnFrame({"error", "{\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\"}}"}, nrevs);
+        a_noraw.OnFrame({"error", "{\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\"}}"}, &nrevs);
         Check(nrevs.size() == 1 && nrevs[0].errorBody.find("rate_limit_error") != std::string::npos &&
                   nrevs[0].raw.empty(),
               "anthropic.error_body_not_gated_by_include_raw");
         AnthropicAdapter b;
         std::vector<StreamEvent> devs;
-        b.OnFrame({"message_start", "{bad json"}, devs);
+        b.OnFrame({"message_start", "{bad json"}, &devs);
         Check(devs.size() == 1 && devs[0].type == StreamEventType::Error &&
                   devs[0].errorType == "protocol",
               "anthropic.error_type_protocol");
@@ -222,7 +222,7 @@ int main() {
         auto frames = ParseSliced(kTextSse, 4096);
         AnthropicAdapter a(false);
         std::vector<StreamEvent> evs;
-        for (const auto& f : frames) a.OnFrame(f, evs);
+        for (const auto& f : frames) a.OnFrame(f, &evs);
         bool no_raw = true;
         bool saw_text = false;
         for (const auto& e : evs) {
@@ -232,7 +232,7 @@ int main() {
         Check(no_raw && saw_text, "anthropic.include_raw_false_omits_raw");
         AnthropicAdapter b;
         std::vector<StreamEvent> bevs;
-        for (const auto& f : frames) b.OnFrame(f, bevs);
+        for (const auto& f : frames) b.OnFrame(f, &bevs);
         bool has_raw = false;
         for (const auto& e : bevs) {
             if (!e.raw.empty()) has_raw = true;
@@ -328,7 +328,7 @@ int main() {
         // message_start 缺 message 键：仍发 MessageStart（inputTokens=0），无 Error
         AnthropicAdapter a;
         std::vector<StreamEvent> evs;
-        a.OnFrame({"message_start", "{\"type\":\"message_start\"}"}, evs);
+        a.OnFrame({"message_start", "{\"type\":\"message_start\"}"}, &evs);
         Check(evs.size() == 1 && evs[0].type == StreamEventType::MessageStart &&
                   evs[0].inputTokens == 0 && evs[0].cacheReadTokens == 0 &&
                   evs[0].cacheWriteTokens == 0 && evs[0].cacheWrite1hTokens == 0,
@@ -339,7 +339,7 @@ int main() {
         // message 在、usage 缺：同上
         AnthropicAdapter a;
         std::vector<StreamEvent> evs;
-        a.OnFrame({"message_start", "{\"type\":\"message_start\",\"message\":{\"id\":\"msg_x\"}}"}, evs);
+        a.OnFrame({"message_start", "{\"type\":\"message_start\",\"message\":{\"id\":\"msg_x\"}}"}, &evs);
         Check(evs.size() == 1 && evs[0].type == StreamEventType::MessageStart && evs[0].inputTokens == 0 &&
                   CountType(evs, StreamEventType::Error) == 0,
               "anthropic.message_start_without_usage_key_zero_tokens");
@@ -348,8 +348,8 @@ int main() {
         // content_block_start 缺 content_block：跳过；后续 stop 不崩
         AnthropicAdapter a;
         std::vector<StreamEvent> evs;
-        a.OnFrame({"content_block_start", "{\"type\":\"content_block_start\",\"index\":0}"}, evs);
-        a.OnFrame({"content_block_stop", "{\"type\":\"content_block_stop\",\"index\":0}"}, evs);
+        a.OnFrame({"content_block_start", "{\"type\":\"content_block_start\",\"index\":0}"}, &evs);
+        a.OnFrame({"content_block_stop", "{\"type\":\"content_block_stop\",\"index\":0}"}, &evs);
         Check(evs.empty(), "anthropic.content_block_start_without_block_skipped");
     }
     {
@@ -357,26 +357,26 @@ int main() {
         // 默认构造的幻影块路径：不崩、不产事件、stop 时 erase（钉住 anthropic.cpp 的 operator[] 路径）。
         AnthropicAdapter a;
         std::vector<StreamEvent> evs;
-        a.OnFrame({"content_block_start", "{\"type\":\"content_block_start\",\"index\":0}"}, evs);
+        a.OnFrame({"content_block_start", "{\"type\":\"content_block_start\",\"index\":0}"}, &evs);
         a.OnFrame({"content_block_delta",
                    "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"signature_delta\","
                    "\"signature\":\"sig\"}}"},
-                  evs);
-        a.OnFrame({"content_block_stop", "{\"type\":\"content_block_stop\",\"index\":0}"}, evs);
+                  &evs);
+        a.OnFrame({"content_block_stop", "{\"type\":\"content_block_stop\",\"index\":0}"}, &evs);
         Check(evs.empty(), "anthropic.phantom_block_signature_delta_no_event_no_crash");
     }
     {
         // content_block_delta 缺 delta：跳过，不误报 Error
         AnthropicAdapter a;
         std::vector<StreamEvent> evs;
-        a.OnFrame({"content_block_delta", "{\"type\":\"content_block_delta\",\"index\":0}"}, evs);
+        a.OnFrame({"content_block_delta", "{\"type\":\"content_block_delta\",\"index\":0}"}, &evs);
         Check(evs.empty(), "anthropic.content_block_delta_without_delta_skipped");
     }
     {
         // message_delta 缺 usage / delta：Usage 事件仍产出（0 token、无 stop_reason、不置终态）
         AnthropicAdapter a;
         std::vector<StreamEvent> evs;
-        a.OnFrame({"message_delta", "{\"type\":\"message_delta\"}"}, evs);
+        a.OnFrame({"message_delta", "{\"type\":\"message_delta\"}"}, &evs);
         Check(evs.size() == 1 && evs[0].type == StreamEventType::Usage && evs[0].outputTokens == 0 &&
                   evs[0].stopReason.empty() && !a.saw_terminal(),
               "anthropic.message_delta_without_usage_delta");
@@ -385,7 +385,7 @@ int main() {
         // error 帧缺 error.message：回退通配文案，仍为 provider 错误
         AnthropicAdapter a;
         std::vector<StreamEvent> evs;
-        a.OnFrame({"error", "{\"type\":\"error\"}"}, evs);
+        a.OnFrame({"error", "{\"type\":\"error\"}"}, &evs);
         Check(evs.size() == 1 && evs[0].type == StreamEventType::Error &&
                   evs[0].errorType == "provider" && evs[0].error == "anthropic error",
               "anthropic.error_frame_without_message_fallback");

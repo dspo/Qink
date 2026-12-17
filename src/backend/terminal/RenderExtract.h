@@ -35,7 +35,7 @@ public:
 
     // 更新 render state 并构建快照（由 VtCore::snapshot 调用；调用方持有
     // VtCore 的独占访问）。
-    bool buildSnapshot(VtCore &core, TerminalSnapshot &out);
+    bool buildSnapshot(VtCore *core, TerminalSnapshot *out);
 
     void trimRowCache();
     bool hasCachedRows() const;
@@ -45,7 +45,7 @@ private:
     void clean();
     std::shared_ptr<TerminalRow> extractRow(GhosttyRenderStateRowIterator iter,
         uint16_t cols, const GhosttyRenderStateColors &colors, Rgb defaultFg,
-        bool rowSelected, uint16_t selStart, uint16_t selEnd, bool &ascii1to1);
+        bool rowSelected, uint16_t selStart, uint16_t selEnd, bool *ascii1to1);
     void cacheRow(RowId id, std::shared_ptr<TerminalRow> row, size_t cap);
     bool evictRowCache(size_t cap);
 

@@ -75,7 +75,7 @@ void testVtSnapshotAndTheme()
     check(core.init(40, 10, 1000, TerminalTheme::opencodeDark(), &err), "VtCore init");
     core.feed("\x1b]2;MyTitle\x07\x1b]7;file:///tmp/steer-test\x07hello \x1b[31mred\x1b[0m\r\nworld\r\n");
     TerminalSnapshot s;
-    check(core.buildSnapshot(s), "VtCore snapshot");
+    check(core.buildSnapshot(&s), "VtCore snapshot");
     check(s.cols == 40 && s.rows == 10, "snapshot dims");
     check(s.screen_rows.size() == 10, "10 rows");
     check(s.screen_rows[0] && s.screen_rows[0]->text.rfind("hello red", 0) == 0, "row0 text");
@@ -96,7 +96,7 @@ void testVtSnapshotAndTheme()
     TerminalTheme light = TerminalTheme::opencodeLight();
     core.setTheme(light);
     TerminalSnapshot ls;
-    core.buildSnapshot(ls);
+    core.buildSnapshot(&ls);
     check(ls.bg.r == 0xfc && ls.fg.r == 0x21 && ls.selection_alpha == 0.20f, "light theme snapshot");
     check(ls.screen_rows[0] && ls.screen_rows[0]->text.find("hello") == 0, "theme keeps content");
 
@@ -107,7 +107,7 @@ void testVtSnapshotAndTheme()
     auto html = core.selectedHtml();
     check(html && html->find("<") != std::string::npos, "selected html");
     core.find("WORLD");
-    core.buildSnapshot(s);
+    core.buildSnapshot(&s);
     check(s.find && s.find->total == 1 && s.find->hits.size() == 1
             && s.find->hits[0].row == 1, "find case-insensitive hit");
     core.findStep(true);
@@ -121,7 +121,7 @@ void testVtSnapshotAndTheme()
     marked.init(40, 5, 100, TerminalTheme::opencodeDark());
     marked.feed("\x1b]133;A\x07$ \x1b]133;C\x07\r\necho hi\r\nhi\r\n\x1b]133;D;0\x07\n$ ");
     TerminalSnapshot ms;
-    marked.buildSnapshot(ms);
+    marked.buildSnapshot(&ms);
     check(!ms.marks.empty() && ms.marks.front().second.exit == 0, "OSC133 marks in snapshot");
 }
 
@@ -155,7 +155,7 @@ void testAuthorityLifecycleAndRoles()
     check(c3.role == Role::Controller, "takeover controller");
     bool oldChanged = false;
     AuthorityEvent ev;
-    while (c1.subscription->tryPop(ev)) {
+    while (c1.subscription->tryPop(&ev)) {
         if (ev.kind == AuthorityEvent::Kind::ControllerChanged && !ev.ours)
             oldChanged = true;
     }
@@ -167,7 +167,7 @@ void testAuthorityLifecycleAndRoles()
     QElapsedTimer t;
     t.start();
     while (t.elapsed() < 4000 && !(gotExit && gotReplay)) {
-        while (obs.subscription->tryPop(ev)) {
+        while (obs.subscription->tryPop(&ev)) {
             if (ev.kind == AuthorityEvent::Kind::Attached) gotAttached = true;
             if (ev.kind == AuthorityEvent::Kind::Output) {
                 output.append(ev.bytes.begin(), ev.bytes.end());
@@ -181,7 +181,7 @@ void testAuthorityLifecycleAndRoles()
     // obs may have attached before process exit; read remaining replay/exit via fresh attach at tail
     auto late = auth->attach("late-observer", auth->replayTail(), Role::Observer, false);
     bool lateExit = false;
-    while (late.subscription->tryPop(ev)) {
+    while (late.subscription->tryPop(&ev)) {
         if (ev.kind == AuthorityEvent::Kind::Exited)
             lateExit = true;
     }

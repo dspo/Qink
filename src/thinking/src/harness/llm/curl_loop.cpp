@@ -32,8 +32,7 @@ CurlLoop* CurlLoop::Alive() {
 
 CurlLoop::CurlLoop() : multi_(curl_multi_init()) {
     g_loop.store(this, std::memory_order_release);
-    const auto started =
-        boundary::startThread(thread_, [this](std::stop_token stop) { Run(stop); });
+    auto started = boundary::startThread([this](std::stop_token stop) { Run(stop); });
     if (!started) {
         // 线程创建失败（资源耗尽）：不发布半初始化实例，Submit 走「不可用」错误收束。
         if (multi_ != nullptr) {
@@ -43,6 +42,7 @@ CurlLoop::CurlLoop() : multi_(curl_multi_init()) {
         g_loop.store(kDead, std::memory_order_release);
         return;
     }
+    thread_ = std::move(*started);
     // multi_ 为 nullptr（仅 OOM）：Run 走空转路径，Submit 的传输一律以 CURLE_FAILED_INIT 完成。
 }
 

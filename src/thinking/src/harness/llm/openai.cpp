@@ -47,7 +47,8 @@ StreamEvent ErrorEvent(std::string msg, const std::string& raw, bool include_raw
 
 // ---- OpenAI Chat Completions ----
 
-void OpenAIChatAdapter::CloseToolCalls(std::vector<StreamEvent>& out) {
+void OpenAIChatAdapter::CloseToolCalls(std::vector<StreamEvent>* outPtr) {
+    auto& out = *outPtr;
     for (auto& [idx, st] : tools_) {
         if (!st.started) {
             if (st.pending.empty()) continue;  // 从未见到 id/name/参数：无内容可上报
@@ -71,11 +72,12 @@ void OpenAIChatAdapter::CloseToolCalls(std::vector<StreamEvent>& out) {
     tools_.clear();
 }
 
-void OpenAIChatAdapter::OnFrame(const SseFrame& frame, std::vector<StreamEvent>& out) {
+void OpenAIChatAdapter::OnFrame(const SseFrame& frame, std::vector<StreamEvent>* outPtr) {
+    auto& out = *outPtr;
     if (frame.data.empty()) return;  // 空帧 / keepalive，跳过
     if (frame.data == "[DONE]") {
         terminal_ = true;
-        CloseToolCalls(out);  // 未收到 finish_reason 的流：收尾未闭合的工具块
+        CloseToolCalls(&out);  // 未收到 finish_reason 的流：收尾未闭合的工具块
         StreamEvent e;
         e.type = StreamEventType::Done;
         if (include_raw_) e.raw = frame.data;
@@ -226,7 +228,7 @@ void OpenAIChatAdapter::OnFrame(const SseFrame& frame, std::vector<StreamEvent>&
         // finish_reason 到达即工具块收尾（之后仅剩 usage / [DONE]）。
         if (!finish.empty()) {
             terminal_ = true;
-            CloseToolCalls(out);
+            CloseToolCalls(&out);
         }
         StreamEvent e;
         e.type = StreamEventType::Usage;
@@ -242,7 +244,8 @@ void OpenAIChatAdapter::OnFrame(const SseFrame& frame, std::vector<StreamEvent>&
 
 // ---- OpenAI Responses ----
 
-void OpenAIResponsesAdapter::CloseToolCalls(std::vector<StreamEvent>& out) {
+void OpenAIResponsesAdapter::CloseToolCalls(std::vector<StreamEvent>* outPtr) {
+    auto& out = *outPtr;
     for (auto& [idx, st] : tools_) {
         StreamEvent end;
         end.type = StreamEventType::ToolCallEnd;
@@ -252,11 +255,12 @@ void OpenAIResponsesAdapter::CloseToolCalls(std::vector<StreamEvent>& out) {
     tools_.clear();
 }
 
-void OpenAIResponsesAdapter::OnFrame(const SseFrame& frame, std::vector<StreamEvent>& out) {
+void OpenAIResponsesAdapter::OnFrame(const SseFrame& frame, std::vector<StreamEvent>* outPtr) {
+    auto& out = *outPtr;
     if (frame.data.empty()) return;  // 空帧 / keepalive，跳过
     if (frame.data == "[DONE]") {    // Responses 本无此终止符；网关可能补一层兼容
         terminal_ = true;
-        CloseToolCalls(out);
+        CloseToolCalls(&out);
         StreamEvent e;
         e.type = StreamEventType::Done;
         if (include_raw_) e.raw = frame.data;
@@ -398,7 +402,7 @@ void OpenAIResponsesAdapter::OnFrame(const SseFrame& frame, std::vector<StreamEv
         tools_.erase(idx);
     } else if (ev == "response.completed" || ev == "response.incomplete") {
         terminal_ = true;
-        CloseToolCalls(out);  // 非合规实现漏发 output_item.done：终态统一收尾
+        CloseToolCalls(&out);  // 非合规实现漏发 output_item.done：终态统一收尾
         simdjson::dom::element response;
         const bool has_response = GetChild(d, "response", response);
         // response.completed 的完整 output items（reasoning/encrypted_content、function_call id、

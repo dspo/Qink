@@ -118,9 +118,9 @@ static std::vector<SseFrame> ParseSliced(const std::string& s, size_t slice) {
     SseParser p;
     std::vector<SseFrame> frames;
     for (size_t i = 0; i < s.size(); i += slice) {
-        p.Feed(std::string_view(s).substr(i, slice), frames);
+        p.Feed(std::string_view(s).substr(i, slice), &frames);
     }
-    p.Flush(frames);
+    p.Flush(&frames);
     return frames;
 }
 
@@ -128,7 +128,7 @@ template <typename AdapterT>
 static std::vector<StreamEvent> Adapt(const std::vector<SseFrame>& frames) {
     AdapterT a;
     std::vector<StreamEvent> evs;
-    for (const auto& f : frames) a.OnFrame(f, evs);
+    for (const auto& f : frames) a.OnFrame(f, &evs);
     return evs;
 }
 
@@ -207,7 +207,7 @@ int main() {
         a.OnFrame({"message",
                    "{\"choices\":[],\"usage\":{\"prompt_tokens\":100,\"completion_tokens\":5,"
                    "\"prompt_tokens_details\":{\"cached_tokens\":80}}}"},
-                  evs);
+                  &evs);
         bool usage_ok = false;
         for (const auto& e : evs) {
             if (e.type != StreamEventType::Usage) continue;
@@ -223,7 +223,7 @@ int main() {
                    "{\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\","
                    "\"usage\":{\"prompt_tokens\":40,\"completion_tokens\":2,"
                    "\"prompt_tokens_details\":{\"cached_tokens\":30}}}]}"},
-                  evs);
+                  &evs);
         int64_t cache_read = 0;
         for (const auto& e : evs) {
             if (e.type == StreamEventType::Usage) cache_read = e.cacheReadTokens;
@@ -267,21 +267,21 @@ int main() {
     {
         OpenAIChatAdapter a;
         std::vector<StreamEvent> evs;
-        a.OnFrame({"message", ""}, evs);                                        // 空 data → 跳过
-        a.OnFrame({"message", "{}"}, evs);                                      // 空对象 → 跳过
-        a.OnFrame({"message", "{\"choices\":[{\"delta\":{}}]}"}, evs);           // 空 delta → 跳过
-        a.OnFrame({"message", "{\"choices\":[{\"delta\":{\"audio\":{}}}]}"}, evs);  // 未知字段 → 跳过
+        a.OnFrame({"message", ""}, &evs);                                        // 空 data → 跳过
+        a.OnFrame({"message", "{}"}, &evs);                                      // 空对象 → 跳过
+        a.OnFrame({"message", "{\"choices\":[{\"delta\":{}}]}"}, &evs);           // 空 delta → 跳过
+        a.OnFrame({"message", "{\"choices\":[{\"delta\":{\"audio\":{}}}]}"}, &evs);  // 未知字段 → 跳过
         Check(evs.empty(), "openai_chat.skip_empty_unknown");
     }
     {
         OpenAIChatAdapter a;
         std::vector<StreamEvent> evs;
-        a.OnFrame({"message", "{\"choices\":"}, evs);  // 半截 JSON
+        a.OnFrame({"message", "{\"choices\":"}, &evs);  // 半截 JSON
         Check(evs.size() == 1 && evs[0].type == StreamEventType::Error, "openai_chat.parse_error_event");
 
         std::vector<StreamEvent> err_evs;
         OpenAIChatAdapter b;
-        b.OnFrame({"message", "{\"error\":{\"message\":\"insufficient_quota\"}}"}, err_evs);
+        b.OnFrame({"message", "{\"error\":{\"message\":\"insufficient_quota\"}}"}, &err_evs);
         Check(err_evs.size() == 1 && err_evs[0].type == StreamEventType::Error &&
                   err_evs[0].error == "insufficient_quota",
               "openai_chat.error_frame");
@@ -293,8 +293,8 @@ int main() {
         a.OnFrame({"message",
                    "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_x\","
                    "\"function\":{\"name\":\"f\",\"arguments\":\"{}\"}}]}}]}"},
-                  evs);
-        a.OnFrame({"message", "[DONE]"}, evs);
+                  &evs);
+        a.OnFrame({"message", "[DONE]"}, &evs);
         Check(CountType(evs, StreamEventType::ToolCallEnd) == 1 &&
                   CountType(evs, StreamEventType::Done) == 1 &&
                   evs.back().type == StreamEventType::Done,
@@ -307,13 +307,13 @@ int main() {
         a.OnFrame({"message",
                    "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,"
                    "\"function\":{\"arguments\":\"{\\\"a\\\":\"}}]}}]}"},
-                  evs);
+                  &evs);
         bool no_early_start = CountType(evs, StreamEventType::ToolCallStart) == 0;
         a.OnFrame({"message",
                    "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_late\","
                    "\"function\":{\"name\":\"late_fn\"}}]}}]}"},
-                  evs);
-        a.OnFrame({"message", "[DONE]"}, evs);
+                  &evs);
+        a.OnFrame({"message", "[DONE]"}, &evs);
         std::string args;
         for (const auto& e : evs) {
             if (e.type == StreamEventType::ToolCallDelta) args += e.text;
@@ -363,7 +363,7 @@ int main() {
                    "{\"type\":\"response.completed\",\"response\":{\"status\":\"completed\","
                    "\"usage\":{\"input_tokens\":90,\"output_tokens\":7,"
                    "\"input_tokens_details\":{\"cached_tokens\":60}}}}"},
-                  evs);
+                  &evs);
         bool usage_ok = false;
         for (const auto& e : evs) {
             if (e.type != StreamEventType::Usage) continue;
@@ -410,7 +410,7 @@ int main() {
     {
         OpenAIResponsesAdapter a;
         std::vector<StreamEvent> evs;
-        a.OnFrame({"error", "{\"type\":\"error\",\"code\":\"server_error\",\"message\":\"boom\"}"}, evs);
+        a.OnFrame({"error", "{\"type\":\"error\",\"code\":\"server_error\",\"message\":\"boom\"}"}, &evs);
         Check(evs.size() == 1 && evs[0].type == StreamEventType::Error && evs[0].error == "boom",
               "openai_responses.error_event");
     }
@@ -420,7 +420,7 @@ int main() {
         a.OnFrame({"response.failed",
                    "{\"type\":\"response.failed\",\"response\":{\"status\":\"failed\","
                    "\"error\":{\"code\":\"rate_limit\",\"message\":\"slow down\"}}}"},
-                  evs);
+                  &evs);
         Check(evs.size() == 1 && evs[0].type == StreamEventType::Error && evs[0].error == "slow down",
               "openai_responses.failed_event");
     }
@@ -430,15 +430,15 @@ int main() {
         a.OnFrame({"response.output_item.added",
                    "{\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":"
                    "{\"type\":\"function_call\",\"call_id\":\"call_z\",\"name\":\"f\",\"arguments\":\"\"}}"},
-                  evs);
+                  &evs);
         a.OnFrame({"response.function_call_arguments.done",
                    "{\"type\":\"response.function_call_arguments.done\",\"output_index\":0,"
                    "\"arguments\":\"{\\\"k\\\":1}\"}"},
-                  evs);
+                  &evs);
         a.OnFrame({"response.completed",
                    "{\"type\":\"response.completed\",\"response\":{\"status\":\"completed\","
                    "\"usage\":{\"input_tokens\":1,\"output_tokens\":2}}}"},
-                  evs);
+                  &evs);
         std::string args;
         for (const auto& e : evs) {
             if (e.type == StreamEventType::ToolCallDelta) args += e.text;
@@ -453,15 +453,15 @@ int main() {
         // 未知事件与空帧静默跳过
         OpenAIResponsesAdapter a;
         std::vector<StreamEvent> evs;
-        a.OnFrame({"response.in_progress", "{\"type\":\"response.in_progress\"}"}, evs);
-        a.OnFrame({"message", ""}, evs);
-        a.OnFrame({"message", "{\"x\":1}"}, evs);
+        a.OnFrame({"response.in_progress", "{\"type\":\"response.in_progress\"}"}, &evs);
+        a.OnFrame({"message", ""}, &evs);
+        a.OnFrame({"message", "{\"x\":1}"}, &evs);
         Check(evs.empty(), "openai_responses.skip_unknown_empty");
     }
     {
         OpenAIResponsesAdapter a;
         std::vector<StreamEvent> evs;
-        a.OnFrame({"response.output_text.delta", "{\"type\":\"response.output_text.delta\","}, evs);
+        a.OnFrame({"response.output_text.delta", "{\"type\":\"response.output_text.delta\","}, &evs);
         Check(evs.size() == 1 && evs[0].type == StreamEventType::Error,
               "openai_responses.parse_error_event");
     }
@@ -471,16 +471,16 @@ int main() {
         OpenAIChatAdapter a;
         std::vector<StreamEvent> evs;
         Check(!a.saw_terminal(), "openai_chat.saw_terminal_initial_false");
-        a.OnFrame({"message", "{\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\"},\"finish_reason\":null}]}"}, evs);
+        a.OnFrame({"message", "{\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\"},\"finish_reason\":null}]}"}, &evs);
         Check(!a.saw_terminal(), "openai_chat.saw_terminal_false_before_finish");
-        a.OnFrame({"message", "{\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}"}, evs);
+        a.OnFrame({"message", "{\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}"}, &evs);
         Check(a.saw_terminal(), "openai_chat.saw_terminal_true_on_finish");
     }
     {
         OpenAIChatAdapter a(false);
         auto frames = ParseSliced(kChatTextSse, 4096);
         std::vector<StreamEvent> evs;
-        for (const auto& f : frames) a.OnFrame(f, evs);
+        for (const auto& f : frames) a.OnFrame(f, &evs);
         bool no_raw = true;
         for (const auto& e : evs) if (!e.raw.empty()) no_raw = false;
         Check(no_raw && a.saw_terminal(), "openai_chat.include_raw_false_omits_raw");
@@ -492,7 +492,7 @@ int main() {
         a.OnFrame({"response.completed",
                    "{\"type\":\"response.completed\",\"response\":{\"status\":\"completed\","
                    "\"usage\":{\"input_tokens\":1,\"output_tokens\":2}}}"},
-                  evs);
+                  &evs);
         Check(a.saw_terminal(), "openai_responses.saw_terminal_true_on_completed");
     }
 
@@ -500,7 +500,7 @@ int main() {
     {
         OpenAIChatAdapter a;
         std::vector<StreamEvent> evs;
-        auto feed = [&](const char* data) { a.OnFrame({"message", data}, evs); };
+        auto feed = [&](const char* data) { a.OnFrame({"message", data}, &evs); };
         feed("{\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_a\","
              "\"function\":{\"name\":\"get_weather\",\"arguments\":\"\"}}]},\"finish_reason\":null}]}");
         feed("{\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,"
@@ -511,7 +511,7 @@ int main() {
         feed("{\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,"
              "\"function\":{\"arguments\":\"\\\"Paris\\\"}\"}}]},\"finish_reason\":null}]}");
         feed("{\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}");
-        a.OnFrame({"message", "[DONE]"}, evs);
+        a.OnFrame({"message", "[DONE]"}, &evs);
 
         std::map<int, std::string> args;
         std::map<int, std::string> ids;
@@ -541,7 +541,7 @@ int main() {
     {
         OpenAIChatAdapter a;
         std::vector<StreamEvent> evs;
-        a.OnFrame({"message", "{\"error\":{\"message\":\"boom\"}}"}, evs);
+        a.OnFrame({"message", "{\"error\":{\"message\":\"boom\"}}"}, &evs);
         Check(evs.size() == 1 && evs[0].type == StreamEventType::Error &&
                   evs[0].errorType == "provider" &&
                   evs[0].errorBody == "{\"error\":{\"message\":\"boom\"}}",
@@ -549,13 +549,13 @@ int main() {
         // errorBody 不受 includeRaw 门控（诊断/业务码解析用），raw 仍受门控
         OpenAIChatAdapter noraw(false);
         std::vector<StreamEvent> nr;
-        noraw.OnFrame({"message", "{\"error\":{\"code\":\"rate_limit_exceeded\",\"message\":\"x\"}}"}, nr);
+        noraw.OnFrame({"message", "{\"error\":{\"code\":\"rate_limit_exceeded\",\"message\":\"x\"}}"}, &nr);
         Check(nr.size() == 1 && nr[0].errorBody.find("rate_limit_exceeded") != std::string::npos &&
                   nr[0].raw.empty(),
               "openai_chat.error_body_not_gated_by_include_raw");
         OpenAIChatAdapter b;
         std::vector<StreamEvent> devs;
-        b.OnFrame({"message", "{bad"}, devs);
+        b.OnFrame({"message", "{bad"}, &devs);
         Check(devs.size() == 1 && devs[0].type == StreamEventType::Error &&
                   devs[0].errorType == "protocol",
               "openai_chat.error_type_protocol");
@@ -572,7 +572,7 @@ int main() {
                    "\"encrypted_content\":\"enc_1\"},"
                    "{\"id\":\"fc_1\",\"type\":\"function_call\",\"call_id\":\"call_xyz\","
                    "\"name\":\"get_weather\",\"arguments\":\"{\\\"city\\\":\\\"Paris\\\"}\"}]}}"},
-                  evs);
+                  &evs);
         const StreamEvent* state = nullptr;
         for (const auto& e : evs) {
             if (e.type == StreamEventType::ProviderState) state = &e;
@@ -617,7 +617,7 @@ int main() {
                    "\"usage\":{\"input_tokens\":5,\"output_tokens\":3},"
                    "\"output\":[{\"id\":\"fc_1\",\"type\":\"function_call\",\"call_id\":\"c\","
                    "\"name\":\"f\",\"arguments\":\"{\"}]}}"},
-                  evs);
+                  &evs);
         Check(CountType(evs, StreamEventType::ProviderState) == 0,
               "openai_responses.provider_state_skipped_on_incomplete");
     }
@@ -629,10 +629,10 @@ int main() {
         a.OnFrame({"message",
                    "{\"choices\":[{\"index\":0,\"delta\":{\"refusal\":\"I can't help with that.\"},"
                    "\"finish_reason\":null}]}"},
-                  evs);
+                  &evs);
         a.OnFrame({"message",
                    "{\"choices\":[{\"index\":0,\"delta\":{\"refusal\":\" Sorry.\"},\"finish_reason\":null}]}"},
-                  evs);
+                  &evs);
         std::string text;
         bool idx_default = true;
         for (const auto& e : evs) {
@@ -651,7 +651,7 @@ int main() {
         a.OnFrame({"message",
                    "{\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Note: \","
                    "\"refusal\":\"no\"},\"finish_reason\":null}]}"},
-                  evs);
+                  &evs);
         Check(evs.size() == 2 && evs[0].type == StreamEventType::TextDelta &&
                   evs[0].text == "Note: " && evs[1].type == StreamEventType::TextDelta &&
                   evs[1].text == "no",
@@ -661,7 +661,7 @@ int main() {
         // include_raw=false：refusal 帧同样不透 raw
         OpenAIChatAdapter a(false);
         std::vector<StreamEvent> evs;
-        a.OnFrame({"message", "{\"choices\":[{\"index\":0,\"delta\":{\"refusal\":\"no\"}}]}"}, evs);
+        a.OnFrame({"message", "{\"choices\":[{\"index\":0,\"delta\":{\"refusal\":\"no\"}}]}"}, &evs);
         Check(evs.size() == 1 && evs[0].raw.empty(), "openai_chat.delta_refusal_include_raw_false");
     }
 
@@ -671,7 +671,7 @@ int main() {
         std::vector<StreamEvent> evs;
         a.OnFrame({"message",
                    "{\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"content_filter\"}]}"},
-                  evs);
+                  &evs);
         Check(evs.size() == 1 && evs[0].type == StreamEventType::Usage &&
                   evs[0].stopReason == "refusal" && a.saw_terminal(),
               "openai_chat.finish_reason_content_filter_maps_to_refusal");
@@ -685,7 +685,7 @@ int main() {
         a.OnFrame({"message",
                    "{\"choices\":[],\"usage\":{\"prompt_tokens\":100,\"completion_tokens\":40,"
                    "\"completion_tokens_details\":{\"reasoning_tokens\":30}}}"},
-                  evs);
+                  &evs);
         Check(evs.size() == 1 && evs[0].type == StreamEventType::Usage &&
                   evs[0].outputTokens == 40 && evs[0].reasoningTokens == 30,
               "openai_chat.usage_reasoning_tokens");
@@ -698,7 +698,7 @@ int main() {
                    "{\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],"
                    "\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":5,"
                    "\"completion_tokens_details\":{\"reasoning_tokens\":4}}}"},
-                  evs);
+                  &evs);
         Check(evs.size() == 1 && evs[0].stopReason == "end_turn" && evs[0].reasoningTokens == 4,
               "openai_chat.finish_frame_reasoning_tokens");
     }
@@ -710,7 +710,7 @@ int main() {
                    "{\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\","
                    "\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":5,"
                    "\"completion_tokens_details\":{\"reasoning_tokens\":2}}}]}"},
-                  evs);
+                  &evs);
         Check(evs.size() == 1 && evs[0].reasoningTokens == 2,
               "openai_chat.choice_usage_reasoning_tokens");
     }
@@ -721,7 +721,7 @@ int main() {
         a.OnFrame({"message",
                    "{\"choices\":[],\"usage\":{\"prompt_tokens\":100,\"completion_tokens\":40,"
                    "\"completion_tokens_details\":{}}}"},
-                  evs);
+                  &evs);
         Check(evs.size() == 1 && evs[0].reasoningTokens == 0,
               "openai_chat.usage_reasoning_tokens_absent_zero");
     }
@@ -733,11 +733,11 @@ int main() {
         a.OnFrame({"response.refusal.delta",
                    "{\"type\":\"response.refusal.delta\",\"output_index\":0,\"item_id\":\"msg_1\","
                    "\"delta\":\"I can't\"}"},
-                  evs);
+                  &evs);
         a.OnFrame({"response.refusal.delta",
                    "{\"type\":\"response.refusal.delta\",\"output_index\":0,\"item_id\":\"msg_1\","
                    "\"delta\":\" help with that.\"}"},
-                  evs);
+                  &evs);
         std::string text;
         bool idx_ok = true;
         for (const auto& e : evs) {
@@ -757,7 +757,7 @@ int main() {
                    "{\"type\":\"response.incomplete\",\"response\":{\"status\":\"incomplete\","
                    "\"incomplete_details\":{\"reason\":\"content_filter\"},"
                    "\"usage\":{\"input_tokens\":5,\"output_tokens\":3}}}"},
-                  evs);
+                  &evs);
         Check(evs.size() == 2 && evs[0].type == StreamEventType::Usage &&
                   evs[0].stopReason == "refusal" && evs[1].type == StreamEventType::Done &&
                   a.saw_terminal(),
@@ -773,7 +773,7 @@ int main() {
                    "\"usage\":{\"input_tokens\":90,\"output_tokens\":70,"
                    "\"input_tokens_details\":{\"cached_tokens\":60},"
                    "\"output_tokens_details\":{\"reasoning_tokens\":50}}}}"},
-                  evs);
+                  &evs);
         bool usage_ok = false;
         for (const auto& e : evs) {
             if (e.type != StreamEventType::Usage) continue;
@@ -789,7 +789,7 @@ int main() {
         a.OnFrame({"response.completed",
                    "{\"type\":\"response.completed\",\"response\":{\"status\":\"completed\","
                    "\"usage\":{\"input_tokens\":9,\"output_tokens\":7}}}"},
-                  evs);
+                  &evs);
         Check(evs.size() == 2 && evs[0].type == StreamEventType::Usage &&
                   evs[0].reasoningTokens == 0 && evs[0].outputTokens == 7,
               "openai_responses.usage_reasoning_tokens_absent_zero");

@@ -57,12 +57,12 @@ void assertGuiThread()
 
 // updateUniformData 共用体：场景图反射出 uniform 块（qt_Matrix，64B），
 // 矩阵脏时按偏移 0 写入 combinedMatrix
-bool updateCombinedMatrix(QSGMaterialShader::RenderState &state)
+bool updateCombinedMatrix(QSGMaterialShader::RenderState *state)
 {
-    if (!state.isMatrixDirty())
+    if (!state->isMatrixDirty())
         return false;
-    QByteArray *buf = state.uniformData();
-    std::memcpy(buf->data(), state.combinedMatrix().constData(), 64);
+    QByteArray *buf = state->uniformData();
+    std::memcpy(buf->data(), state->combinedMatrix().constData(), 64);
     return true;
 }
 
@@ -103,9 +103,10 @@ public:
         setShaderFileName(FragmentStage, QStringLiteral(":/terminal-render/terminal_bg.frag.qsb"));
     }
 
+    // BND-QT-OVERRIDE：Qt 虚函数签名要求非 const 引用参数。
     bool updateUniformData(RenderState &state, QSGMaterial *, QSGMaterial *) override
     {
-        return updateCombinedMatrix(state);
+        return updateCombinedMatrix(&state);
     }
 };
 
@@ -119,13 +120,15 @@ public:
                           QStringLiteral(":/terminal-render/terminal_glyph.frag.qsb"));
     }
 
+    // BND-QT-OVERRIDE：Qt 虚函数签名要求非 const 引用参数。
     bool updateUniformData(RenderState &state, QSGMaterial *, QSGMaterial *) override
     {
-        return updateCombinedMatrix(state);
+        return updateCombinedMatrix(&state);
     }
 
     // 纹理数据入队上传由材质侧触发（文档契约：commitTextureOperations；
     // 漏调则纹理永不上传，采样恒黑——本机实证）
+    // BND-QT-OVERRIDE：Qt 虚函数签名要求非 const 引用参数。
     void updateSampledImage(RenderState &state, int binding, QSGTexture **texture,
                             QSGMaterial *newMaterial, QSGMaterial *) override
     {

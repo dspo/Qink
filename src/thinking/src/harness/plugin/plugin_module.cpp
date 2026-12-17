@@ -189,8 +189,11 @@ JSValue PluginCall(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
     return BridgeAsync(ctx, [job](PendingPromise* pp) {
         job->pp = pp;
         job->worker->StreamBegin();  // 撑住事件循环直到 RPC 落定（std::thread 非 uv 句柄）
-        const auto started = boundary::startThread(job->thread, [job] { job->Run(); });
-        if (!started) job->Fail("cannot start worker thread");
+        auto started = boundary::startThread([job] { job->Run(); });
+        if (started)
+            job->thread = std::move(*started);
+        else
+            job->Fail("cannot start worker thread");
     });
 }
 

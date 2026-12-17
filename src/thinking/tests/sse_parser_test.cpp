@@ -32,9 +32,9 @@ static std::vector<SseFrame> ParseSliced(std::string_view s, size_t slice) {
     SseParser p;
     std::vector<SseFrame> frames;
     for (size_t i = 0; i < s.size(); i += slice) {
-        p.Feed(s.substr(i, slice), frames);
+        p.Feed(s.substr(i, slice), &frames);
     }
-    p.Flush(frames);
+    p.Flush(&frames);
     return frames;
 }
 
@@ -59,8 +59,8 @@ int main() {
         // 尾行仅 id：不计入组帧，不产空 data 帧
         std::vector<SseFrame> frames;
         SseParser p;
-        p.Feed("id: 5", frames);
-        p.Flush(frames);
+        p.Feed("id: 5", &frames);
+        p.Flush(&frames);
         Check(frames.empty(), "sse.flush_tail_id_no_frame");
     }
     {
@@ -91,8 +91,8 @@ int main() {
         // 非 SSE 的裸 JSON 错误体（HTTP 200 + application/json）：不再误产空 data 帧
         std::vector<SseFrame> frames;
         SseParser p;
-        p.Feed("{\"type\":\"error\",\"error\":{\"message\":\"boom\"}}", frames);
-        p.Flush(frames);
+        p.Feed("{\"type\":\"error\",\"error\":{\"message\":\"boom\"}}", &frames);
+        p.Flush(&frames);
         Check(frames.empty(), "sse.flush_raw_json_body_no_frame");
     }
     {
@@ -114,9 +114,9 @@ int main() {
         // Flush 幂等：重复 Flush 不重复产帧
         std::vector<SseFrame> frames;
         SseParser p;
-        p.Feed("data: x\n", frames);
-        p.Flush(frames);
-        p.Flush(frames);
+        p.Feed("data: x\n", &frames);
+        p.Flush(&frames);
+        p.Flush(&frames);
         Check(frames.size() == 1 && frames[0].data == "x", "sse.flush_idempotent");
     }
 
@@ -161,9 +161,9 @@ int main() {
         // 切片恰落在 "\r\n" 之间：\r 随上一行剥离，\n 作行界
         std::vector<SseFrame> frames;
         SseParser p;
-        p.Feed("data: a\r", frames);
-        p.Feed("\n\r", frames);
-        p.Feed("\n", frames);
+        p.Feed("data: a\r", &frames);
+        p.Feed("\n\r", &frames);
+        p.Feed("\n", &frames);
         Check(frames.size() == 1 && frames[0].data == "a", "sse.split_inside_crlf");
     }
 

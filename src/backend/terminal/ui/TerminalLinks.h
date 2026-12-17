@@ -123,7 +123,7 @@ private:
     };
     static Key makeKey(const TerminalSnapshot &snap, uint16_t col, uint16_t row);
     static void expandLogicalLine(const TerminalSnapshot &snap, uint16_t row,
-        std::vector<uint16_t> &rows, uint32_t &firstRow);
+        std::vector<uint16_t> *rows, uint32_t *firstRow);
     Slot *find(const Key &key);
     Slot &store(const Key &key);
     Slot m_slots[kSlots];

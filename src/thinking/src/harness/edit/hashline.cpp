@@ -58,7 +58,8 @@ constexpr std::string_view kBom = "\xEF\xBB\xBF";  // U+FEFF
     return s;
 }
 
-void AddWarning(std::vector<std::string>& warnings, const std::string_view msg) {
+void AddWarning(std::vector<std::string>* warningsPtr, const std::string_view msg) {
+    auto& warnings = *warningsPtr;
     if (std::find(warnings.begin(), warnings.end(), msg) == warnings.end()) {
         warnings.emplace_back(msg);
     }
@@ -429,7 +430,9 @@ struct OpHeader {
 // 裸 `-` 行处置（resolve_minus_rows）：bullet 行按内容保留；与显式 `+` 行并存的
 // 非 bullet `-` 行按统一 diff 残留丢弃；其余拒收（fail closed）。
 [[nodiscard]] std::expected<void, ParseError> ResolveMinusRows(
-    std::vector<BodyRow>& rows, std::vector<std::string>& warnings) {
+    std::vector<BodyRow>* rowsPtr, std::vector<std::string>* warningsPtr) {
+    auto& rows = *rowsPtr;
+    auto& warnings = *warningsPtr;
     const auto first_minus =
         std::find_if(rows.begin(), rows.end(), [](const BodyRow& r) { return IsMinusRow(r); });
     if (first_minus == rows.end()) return {};
@@ -445,12 +448,12 @@ struct OpHeader {
         }
     }
     if (all_bullet && (!has_explicit || has_explicit_bullet)) {
-        AddWarning(warnings, kWarnMinusBullet);
+        AddWarning(&warnings, kWarnMinusBullet);
         return {};
     }
     if (has_explicit && !all_bullet) {
         std::erase_if(rows, [](const BodyRow& r) { return IsMinusRow(r); });
-        AddWarning(warnings, kWarnDiffOldRows);
+        AddWarning(&warnings, kWarnDiffOldRows);
         return {};
     }
     return std::unexpected(ParseError{
@@ -466,14 +469,17 @@ std::expected<ParsedPatch, ParseError> ParsePatch(const std::string_view patch) 
     ParsedPatch result;
 
     // 待归属体 flush：归属最近 section 的最近 op；空 SWAP 体 → DEL；空 INS 体 → 报错。
-    auto flush_body = [](std::vector<FilePatch>& files, std::vector<std::string>& warnings,
-                         std::optional<PendingBody>& pending) -> std::optional<ParseError> {
+    auto flush_body = [](std::vector<FilePatch>* filesPtr, std::vector<std::string>* warningsPtr,
+                         std::optional<PendingBody>* pendingPtr) -> std::optional<ParseError> {
+        auto& files = *filesPtr;
+        auto& warnings = *warningsPtr;
+        auto& pending = *pendingPtr;
         if (!pending) return std::nullopt;
         PendingBody pb = std::move(*pending);
         pending.reset();
         pb.deferred_blanks.clear();  // 尾部悬空空行属排版噪音
 
-        if (auto minus = ResolveMinusRows(pb.rows, warnings); !minus) {
+        if (auto minus = ResolveMinusRows(&pb.rows, &warnings); !minus) {
             return minus.error();
         }
         std::vector<std::string> body;
@@ -486,7 +492,7 @@ std::expected<ParsedPatch, ParseError> ParsePatch(const std::string_view patch) 
         Op& last = sec.ops.back();
         if (last.kind == Op::Kind::Swap) {
             if (body.empty()) {
-                AddWarning(warnings, kWarnEmptySwap);
+                AddWarning(&warnings, kWarnEmptySwap);
                 last.kind = Op::Kind::Del;  // 空 SWAP 体 = 删除
             } else {
                 last.body = std::move(body);
@@ -534,7 +540,7 @@ std::expected<ParsedPatch, ParseError> ParsePatch(const std::string_view patch) 
 
         // 合法 section 头终结在途体。
         if (auto section = ParseSectionHeader(trimmed)) {
-            if (auto e = flush_body(result.files, result.warnings, pending)) {
+            if (auto e = flush_body(&result.files, &result.warnings, &pending)) {
                 return std::unexpected(*e);
             }
             result.files.push_back(std::move(*section));
@@ -553,7 +559,7 @@ std::expected<ParsedPatch, ParseError> ParsePatch(const std::string_view patch) 
         // op 头。
         OpHeader head = ParseOpHeader(trimmed);
         if (head.ok) {
-            if (auto e = flush_body(result.files, result.warnings, pending)) {
+            if (auto e = flush_body(&result.files, &result.warnings, &pending)) {
                 return std::unexpected(*e);
             }
             if (!result.files.empty()) {
@@ -561,7 +567,7 @@ std::expected<ParsedPatch, ParseError> ParsePatch(const std::string_view patch) 
                 if (head.body_bearing) {
                     pending.emplace();
                 } else if (trimmed.ends_with(':')) {
-                    AddWarning(result.warnings, kWarnBodylessColon);
+                    AddWarning(&result.warnings, kWarnBodylessColon);
                 }
             }
             continue;
@@ -588,17 +594,17 @@ std::expected<ParsedPatch, ParseError> ParsePatch(const std::string_view patch) 
                     pb.rows.insert(pb.rows.end(), pb.deferred_blanks.begin(),
                                    pb.deferred_blanks.end());
                     pb.deferred_blanks.clear();
-                    AddWarning(result.warnings, kWarnBareBody);
+                    AddWarning(&result.warnings, kWarnBareBody);
                 }
                 pb.rows.push_back({std::string(line), line_no, true});
-                if (!minus) AddWarning(result.warnings, kWarnBareBody);
+                if (!minus) AddWarning(&result.warnings, kWarnBareBody);
                 continue;
             }
         }
         return std::unexpected(ParseError{line_no, head.error});
     }
 
-    if (auto e = flush_body(result.files, result.warnings, pending)) {
+    if (auto e = flush_body(&result.files, &result.warnings, &pending)) {
         return std::unexpected(*e);
     }
     if (result.files.empty()) {

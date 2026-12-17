@@ -53,10 +53,10 @@ template <typename Fn>
 }
 
 // 启动 std::thread / std::jthread；线程创建失败返回错误而不是抛出 system_error。
-// 失败时 target 保持原状（不成为未启动的 joinable 线程）。
-[[nodiscard]] std::expected<void, SystemError> startThread(std::thread& target,
-                                                            std::function<void()> fn) noexcept;
-[[nodiscard]] std::expected<void, SystemError> startThread(
-    std::jthread& target, std::function<void(std::stop_token)> fn) noexcept;
+// 成功时返回已启动的线程对象（调用方 move 接管）；失败不产生未启动的 joinable 线程。
+[[nodiscard]] std::expected<std::thread, SystemError> startThread(
+    std::function<void()> fn) noexcept;
+[[nodiscard]] std::expected<std::jthread, SystemError> startThread(
+    std::function<void(std::stop_token)> fn) noexcept;
 
 }  // namespace harness::boundary

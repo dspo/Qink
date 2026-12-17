@@ -76,7 +76,7 @@ void testVtCore()
     check(core.init(40, 10, 1000, TerminalTheme::opencodeDark(), &err), "VtCore init");
     core.feed("hello \x1b[31mred\x1b[0m\r\nworld");
     TerminalSnapshot snap;
-    check(core.buildSnapshot(snap), "VtCore buildSnapshot");
+    check(core.buildSnapshot(&snap), "VtCore buildSnapshot");
     check(snap.cols == 40 && snap.rows == 10, "snapshot cols/rows");
     check(snap.screen_rows.size() == 10, "snapshot 10 rows");
     check(snap.screen_rows[0] && snap.screen_rows[0]->text.rfind("hello red", 0) == 0,
@@ -125,17 +125,17 @@ void testVtCore()
 
     core.find("wor");
     TerminalSnapshot fs;
-    core.buildSnapshot(fs);
+    core.buildSnapshot(&fs);
     check(fs.find && fs.find->total == 1 && fs.find->hits.size() == 1
             && fs.find->hits[0].row == 1 && fs.find->hits[0].start == 0 && fs.find->hits[0].end == 2,
         "find view hit");
     core.find(std::nullopt);
-    core.buildSnapshot(fs);
+    core.buildSnapshot(&fs);
     check(!fs.find, "find cleared");
 
     // OSC 8 hyperlink
     core.feed("\r\n\x1b]8;;https://example.com\x1b\\link\x1b]8;;\x1b\\");
-    core.buildSnapshot(fs);
+    core.buildSnapshot(&fs);
     auto link = core.hyperlinkAt(0, 2);
     check(link && *link == "https://example.com", "OSC8 hyperlink_at");
 
@@ -175,7 +175,7 @@ void testVtCore()
     mcore.init(40, 5, 100, TerminalTheme::opencodeDark());
     mcore.feed("\x1b]133;A\x07$ \x1b]133;C\x07\r\necho hi\r\nhi\r\n\x1b]133;D;0\x07\n$ ");
     TerminalSnapshot ms;
-    mcore.buildSnapshot(ms);
+    mcore.buildSnapshot(&ms);
     check(!ms.marks.empty() && ms.marks.front().second.exit.has_value()
             && *ms.marks.front().second.exit == 0, "VtCore OSC133 mark in snapshot");
 }
@@ -280,7 +280,7 @@ void testAuthorityAndSession()
     t.start();
     AuthorityEvent ev;
     while (t.elapsed() < 4000 && !(gotExit && gotReplay)) {
-        while (attached.subscription->tryPop(ev)) {
+        while (attached.subscription->tryPop(&ev)) {
             if (ev.kind == AuthorityEvent::Kind::Attached) gotAttached = true;
             if (ev.kind == AuthorityEvent::Kind::Output) {
                 gotOutput = true;
@@ -397,15 +397,15 @@ void testVtOpsAndCompress()
     // find 命中/步进/清空
     core.find("a");
     TerminalSnapshot fs;
-    core.buildSnapshot(fs);
+    core.buildSnapshot(&fs);
     check(fs.find && fs.find->total >= 4, "find total matches >=4");
     const auto firstHits = fs.find->hits.size();
     check(firstHits >= 1, "find viewport hits nonempty");
     core.findStep(false);
-    core.buildSnapshot(fs);
+    core.buildSnapshot(&fs);
     check(fs.find && fs.find->hits.size() >= 1, "find step newer keeps view");
     core.find(std::nullopt);
-    core.buildSnapshot(fs);
+    core.buildSnapshot(&fs);
     check(!fs.find, "find cleared");
 
     // 输出 + scroll：snapshotDirty 不得被 scroll 清掉（handoff 未读推迟场景）
@@ -415,11 +415,11 @@ void testVtOpsAndCompress()
         stale.init(30, 5, 100, TerminalTheme::opencodeDark(), &serr);
         stale.feed("first");
         TerminalSnapshot s1;
-        stale.buildSnapshot(s1);
+        stale.buildSnapshot(&s1);
         stale.feed("\r\nLATEST-LINE");
         stale.scroll(ScrollOp::delta(0));
         TerminalSnapshot s2;
-        stale.buildSnapshot(s2);
+        stale.buildSnapshot(&s2);
         bool latest = false;
         for (const auto &row : s2.screen_rows)
             if (row && row->trimmedText().find("LATEST-LINE") != std::string::npos)
@@ -436,10 +436,10 @@ void testVtOpsAndCompress()
     // scroll ops
     core.scroll(ScrollOp::top());
     TerminalSnapshot sc;
-    core.buildSnapshot(sc);
+    core.buildSnapshot(&sc);
     check(sc.scrollbar.offset == 0, "scroll top offset=0");
     core.scroll(ScrollOp::bottom());
-    core.buildSnapshot(sc);
+    core.buildSnapshot(&sc);
     check(sc.scrollbar.at_bottom, "scroll bottom at_bottom");
 
     // Compress 状态机：3s 闲置后驱动增量压缩
@@ -451,15 +451,15 @@ void testVtOpsAndCompress()
     big.feed(many);
     Compress comp(big.compressionActivity(), 0);
     check(comp.deadlineMs() == std::optional<uint64_t>(3000), "compress idle deadline 3000ms");
-    auto d = Compress::runOnce(big, comp, 2999);
+    auto d = Compress::runOnce(&big, &comp, 2999);
     check(d == std::optional<uint64_t>(3000), "compress no step before idle");
-    d = Compress::runOnce(big, comp, 3000);
+    d = Compress::runOnce(&big, &comp, 3000);
     bool steppingOrDone = !d.has_value() || *d == 3020;
     check(steppingOrDone, "compress triggers at idle (step interval 20ms or done)");
     uint64_t now = 3000;
     for (int i = 0; i < 8 && comp.deadlineMs(); ++i) {
         now += 20;
-        d = Compress::runOnce(big, comp, now);
+        d = Compress::runOnce(&big, &comp, now);
         if (!d)
             break;
         check(*d == now + 20, "compress step interval 20ms");
@@ -511,7 +511,7 @@ void testStreamSessionAndAuthorityRoles()
     check(ctrl.role == Role::Controller && obs.role == Role::Observer, "roles assigned");
     // observer control/input 不改变 canonical size，不写 PTY
     AuthorityEvent drainEv;
-    while (obs.subscription->tryPop(drainEv)) { }
+    while (obs.subscription->tryPop(&drainEv)) { }
     auth->control("obs", 70, 20);
     pump(60);
     check(auth->info().size.cols == 40 && auth->info().size.rows == 10,
@@ -528,7 +528,7 @@ void testStreamSessionAndAuthorityRoles()
     QElapsedTimer rt;
     rt.start();
     while (rt.elapsed() < 2000 && !gotResized) {
-        while (ctrl.subscription->tryPop(ev)) {
+        while (ctrl.subscription->tryPop(&ev)) {
             if (ev.kind == AuthorityEvent::Kind::Resized) {
                 gotResized = ev.size.cols == 70 && ev.size.rows == 20 && !ev.checkpoint.empty();
             }
@@ -550,7 +550,7 @@ void testStreamSessionAndAuthorityRoles()
     auto ctrl2 = auth->attach("ctrl2", 0, Role::Controller, true);
     check(ctrl2.role == Role::Controller, "takeover new controller");
     bool oldDemoted = false;
-    while (ctrl.subscription->tryPop(ev)) {
+    while (ctrl.subscription->tryPop(&ev)) {
         if (ev.kind == AuthorityEvent::Kind::ControllerChanged && !ev.ours)
             oldDemoted = true;
     }
@@ -648,7 +648,7 @@ void testLateAttachExited()
     bool attached = false, replayDone = false, exited = false;
     int exitCode = -1;
     AuthorityEvent ev;
-    while (late.subscription->tryPop(ev)) {
+    while (late.subscription->tryPop(&ev)) {
         if (ev.kind == AuthorityEvent::Kind::Attached) attached = true;
         if (ev.kind == AuthorityEvent::Kind::ReplayComplete) replayDone = true;
         if (ev.kind == AuthorityEvent::Kind::Exited) {

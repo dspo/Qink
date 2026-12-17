@@ -203,12 +203,12 @@ std::string TerminalRow::cellString(const RenderedCell &cell) const
     return clusterStr(cell.grapheme);
 }
 
-void TerminalRow::pushCellText(const RenderedCell &cell, std::string &out) const
+void TerminalRow::pushCellText(const RenderedCell &cell, std::string *out) const
 {
     if (cell.grapheme.isEmpty())
-        out.push_back(' ');
+        out->push_back(' ');
     else
-        out += clusterStr(cell.grapheme);
+        *out += clusterStr(cell.grapheme);
 }
 
 size_t TerminalRow::estimatedBytes() const

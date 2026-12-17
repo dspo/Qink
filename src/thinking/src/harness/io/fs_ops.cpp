@@ -26,7 +26,8 @@ namespace fs = std::filesystem;
 }
 
 // 单路径元数据：status（跟随符号链接）+ size + mtime。调用方负责缺路径检测。
-[[nodiscard]] FileInfo MakeInfo(const fs::path& p, std::error_code& ec) {
+[[nodiscard]] FileInfo MakeInfo(const fs::path& p, std::error_code* ecPtr) {
+    auto& ec = *ecPtr;
     FileInfo info;
     const fs::file_status st = fs::status(p, ec);
     if (ec) return info;
@@ -156,7 +157,7 @@ std::expected<FileInfo, std::string> FileInfoOf(const std::string& path) {
         if (ec) return std::unexpected(std::format("stat {}: {}", path, ec.message()));
         return std::unexpected(NotFound(path));
     }
-    return MakeInfo(fs::path{path}, ec);
+    return MakeInfo(fs::path{path}, &ec);
 }
 
 std::expected<std::vector<DirEntry>, std::string> ListDir(const std::string& path) {
@@ -167,7 +168,7 @@ std::expected<std::vector<DirEntry>, std::string> ListDir(const std::string& pat
          it != fs::directory_iterator(); it.increment(ec)) {
         DirEntry e;
         e.name = it->path().filename().string();
-        e.info = MakeInfo(it->path(), ec);
+        e.info = MakeInfo(it->path(), &ec);
         if (ec) return std::unexpected(std::format("stat {}: {}", e.name, ec.message()));
         entries.push_back(std::move(e));
     }
