@@ -1076,10 +1076,9 @@ ProcessInfo TerminalAuthority::info() const
     return m_infoMirror;
 }
 
-AttachResult TerminalAuthority::attach(const std::string &attachmentId, uint64_t offset, Role role,
-                                       bool takeover, uint64_t cursor)
+AttachResult TerminalAuthority::attach(const std::string &attachmentId, uint64_t offset,
+                                       Role role, bool takeover)
 {
-    (void)cursor;
     std::promise<AttachResult> promise;
     auto future = promise.get_future();
     runOnActor([&](Actor *actor) {
@@ -1088,7 +1087,7 @@ AttachResult TerminalAuthority::attach(const std::string &attachmentId, uint64_t
     return future.get();
 }
 
-AttachResult TerminalAuthority::attach(TerminalId terminalId, uint64_t cursor, uint64_t offset,
+AttachResult TerminalAuthority::attach(TerminalId terminalId, uint64_t offset,
                                        const std::string &attachmentId, Role role, bool takeover)
 {
     if (terminalId != m_id) {
@@ -1097,7 +1096,7 @@ AttachResult TerminalAuthority::attach(TerminalId terminalId, uint64_t cursor, u
         r.error = "terminal id mismatch";
         return r;
     }
-    return attach(attachmentId, offset, role, takeover, cursor);
+    return attach(attachmentId, offset, role, takeover);
 }
 
 void TerminalAuthority::detach(const std::string &attachmentId)

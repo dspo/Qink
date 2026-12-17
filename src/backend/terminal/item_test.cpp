@@ -104,17 +104,8 @@ ScriptItem startScriptItem(const char *script, const QString &cwd,
     ScriptItem f;
     f.item = std::make_unique<TerminalItem>();
     f.item->setSize(QSizeF(900, 500)); // 网格充分大；键路径不依赖网格尺寸
-    // 等 TerminalItem 的 resize trailing debounce 落定（worker 未起时是
-    // no-op），再按 item 当前网格直接起 session；否则 80ms 后 debounce 会
-    // 发一次与 session 初始尺寸不同的 resize，触发权威 Resized/checkpoint 重置。
-    {
-        QElapsedTimer settle;
-        settle.start();
-        while (settle.elapsed() < 150) {
-            QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
-            QThread::msleep(5);
-        }
-    }
+    // 按 item 当前网格直接起 session（防抖统一在 worker 侧 PaneSizing 100ms；
+    // TerminalItem 无第二层 80ms 定时器，无待落 resize）。
     const int startCols = qMax(1, f.item->cols());
     const int startRows = qMax(1, f.item->rows());
     bool started = false;

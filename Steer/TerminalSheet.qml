@@ -520,6 +520,60 @@ Item {
         }
     }
 
+    // ---- 右键菜单（QML StyledMenu；严禁 Qt Widgets QMenu）----
+    // 右键事件由 TerminalItem 以 contextMenuRequested(x,y) 交给这里弹出，
+    // 动作 ID 与 TerminalUx::buildContextMenu 对齐、语义统一回调 C++。
+    StyledMenu {
+        id: terminalContextMenu
+        objectName: "terminalContextMenu"
+
+        StyledMenuItem {
+            objectName: "terminalMenu.copy"
+            text: qsTr("复制")
+            enabled: term.contextMenuCanCopy
+            onTriggered: term.invokeContextMenuAction("copy")
+        }
+        StyledMenuItem {
+            objectName: "terminalMenu.paste"
+            text: qsTr("粘贴")
+            onTriggered: term.invokeContextMenuAction("paste")
+        }
+        StyledMenuItem {
+            objectName: "terminalMenu.select-all"
+            text: qsTr("全选")
+            onTriggered: term.invokeContextMenuAction("select-all")
+        }
+        StyledMenuSeparator { objectName: "terminalMenu.sep.find" }
+        StyledMenuItem {
+            objectName: "terminalMenu.find"
+            text: qsTr("查找")
+            onTriggered: term.invokeContextMenuAction("find")
+        }
+        StyledMenuSeparator { objectName: "terminalMenu.sep.clear" }
+        StyledMenuItem {
+            objectName: "terminalMenu.clear"
+            text: qsTr("清除回滚缓冲")
+            onTriggered: term.invokeContextMenuAction("clear")
+        }
+        onClosed: {
+            // 关闭后把键盘交还终端；Find 动作已把焦点交给 findInput，不抢
+            if (!term.findOpen)
+                term.forceActiveFocus()
+        }
+    }
+
+    Connections {
+        target: term
+        function onContextMenuRequested(x, y) {
+            terminalContextMenu.popup(term, x, y)
+        }
+        // 宿主外链策略：当前默认系统浏览器；不按 Shift 时保留切内置浏览器
+        // （ShellStore.openBrowserWithUrl(url)）的接入点，C++ 侧已透传 shift。
+        function onWebLinkActivated(url, shift) {
+            term.openWebLinkExternally(url)
+        }
+    }
+
     function applyHostTheme() {
         term.applyHostTheme(Theme.dark, Theme.foreground, Theme.background,
             Theme.foreground, Theme.primary, Theme.up, Theme.destructive)

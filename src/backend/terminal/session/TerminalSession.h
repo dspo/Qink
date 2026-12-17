@@ -118,7 +118,6 @@ public:
     std::optional<std::string> selected_html() const;
     void clear_scrollback();
     void setTheme(TerminalTheme theme);
-    void request_reattach();
     std::vector<VtEvent> drain_events();
 
     // ---- 旧版 Qt 门面 API（TerminalItem/既有测试消费；语义保持）----
@@ -148,7 +147,6 @@ public:
     void selectionRelease(int col, int row);
     bool pasteText(const QString &text);
     void setCellPixelSize(int widthPx, int heightPx);
-    GhosttyTerminalRaw terminalHandle() const;
     Q_INVOKABLE void terminate(int graceMs);
     qint64 pid() const;
 
@@ -203,7 +201,6 @@ private:
     std::function<void()> m_externalWake;
     std::optional<TerminalTheme> m_pendingTheme;
     std::unique_ptr<Worker> m_worker;
-    bool m_streamParentWake = false;
     std::atomic<bool> m_rawOutputTap { false };
     friend class Worker;
 };

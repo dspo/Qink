@@ -110,10 +110,12 @@ public:
     TerminalId id() const { return m_id; }
 
     // 附件与角色
+    // attach 只按 offset 重放（服务端夹到 [head, tail]）；checkpoint/cursor
+    // 由 snapshot() / Resized 事件提供，不存在独立 cursor 参数。
     AttachResult attach(const std::string &attachmentId, uint64_t offset, Role role,
-                        bool takeover, uint64_t cursor = 0);
-    // 兼容 ref 签名（TerminalId 参数校验等于自身）
-    AttachResult attach(TerminalId terminalId, uint64_t cursor, uint64_t offset,
+                        bool takeover);
+    // TerminalId 参数校验等于自身（兼容 ref 命名）
+    AttachResult attach(TerminalId terminalId, uint64_t offset,
                         const std::string &attachmentId, Role role, bool takeover);
     void detach(const std::string &attachmentId);
 

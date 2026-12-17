@@ -93,6 +93,22 @@ void testVtCore()
     check(snap.cursor.col == 5 && snap.cursor.row == 1, "cursor position");
     check(snap.written == 25, "written byte counter");
 
+    // KillLine：cmd+Backspace 经 encodeKey 专路映射 0x15（legacy 与 kitty 同口径）
+    {
+        KeyInput kill;
+        kill.key = GHOSTTY_KEY_BACKSPACE;
+        kill.cmd = true;
+        check(core.encodeKey(kill) == std::string(1, '\x15'),
+            "encodeKey cmd+Backspace -> 0x15 (legacy)");
+        VtCore kitty;
+        std::string kittyErr;
+        check(kitty.init(40, 10, 1000, TerminalTheme::opencodeDark(), &kittyErr),
+            "kitty VtCore init");
+        kitty.feed("\x1b[>1u");
+        check(kitty.encodeKey(kill) == std::string(1, '\x15'),
+            "encodeKey cmd+Backspace -> 0x15 (kitty protocol on)");
+    }
+
     core.select(SelectionOp::all());
     auto txt = core.selectedText();
     check(txt && txt->find("hello red") != std::string::npos && txt->find("world") != std::string::npos,
@@ -566,6 +582,50 @@ void testStreamSessionAndAuthorityRoles()
     check(TerminalService::instance().activeCount() == 0, "service create/remove loop clean");
 }
 
+void testAuthorityViewSnapshotParity()
+{
+    TerminalService::instance().resetForTests();
+    TerminalCreate create;
+    create.owner = "parity-owner";
+    create.command = "/bin/sh";
+    create.args = { "-c", "printf 'alpha\\r\\nbeta\\033[3;4H'" };
+    create.cols = 20;
+    create.rows = 6;
+    auto handle = TerminalService::instance().ensure("parity-owner", create);
+    auto auth = handle.authority;
+    check(handle.id != 0 && auth, "parity authority created");
+    if (!auth)
+        return;
+    check(waitUntil([&] { return auth->info().status == ProcessStatusKind::Exited; }, 4000),
+        "parity authority process exits");
+    const auto a = auth->snapshot();
+    check(a.text.find("alpha") != std::string::npos && a.text.find("beta") != std::string::npos
+            && a.checkpoint.size() > 0,
+        "authority snapshot text/checkpoint");
+    check(a.cursor_x == 3 && a.cursor_y == 2, "authority snapshot cursor (3,2)");
+
+    auto *view = new TerminalSession();
+    view->attachToAuthority(auth, handle.id, {}, true);
+    std::shared_ptr<const TerminalSnapshot> v;
+    const bool viewReady = waitUntil([&] {
+        v = view->snapshot();
+        return v && v->cols == 20 && v->rows == 6 && v->cursor.col == 3 && v->cursor.row == 2
+            && v->screen_rows.size() >= 2 && v->screen_rows[0] && v->screen_rows[1]
+            && v->screen_rows[0]->trimmedText().find("alpha") == 0
+            && v->screen_rows[1]->trimmedText().find("beta") == 0;
+    }, 3000);
+    check(viewReady, "view snapshot matches authority rows/cursor");
+    if (viewReady && v) {
+        check(v->cols == int(a.info.size.cols) && v->rows == int(a.info.size.rows),
+            "authority/view canonical size parity");
+        check(v->cursor.col == int(a.cursor_x) && v->cursor.row == int(a.cursor_y),
+            "authority/view cursor parity");
+        check(v->scrollbar.total >= uint64_t(v->rows), "view scrollbar reflects history");
+    }
+    delete view;
+    TerminalService::instance().resetForTests();
+}
+
 void testLateAttachExited()
 {
     TerminalService::instance().resetForTests();
@@ -621,6 +681,7 @@ int main(int argc, char **argv)
     testInteractiveSession();
     testVtOpsAndCompress();
     testStreamSessionAndAuthorityRoles();
+    testAuthorityViewSnapshotParity();
     testLateAttachExited();
     std::printf("\n%d checks, %d failures\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;

@@ -4,10 +4,8 @@
 #include "selftest_util.h"
 
 #include "TerminalItem.h"
-#include <QApplication>
 #include <QClipboard>
 #include <QKeyEvent>
-#include <QMenu>
 #include <QMouseEvent>
 #include "TerminalSession.h"
 
@@ -460,12 +458,12 @@ int runTerminalSheet(QQuickWindow *window, QQuickItem *selfTest)
     // 高宽即整屏错乱）：三层尺寸必须同收敛——
     //   1) item 几何 == body 几何：SheetHost 投影/分隔柄节流/滑动不得粘旧
     //      尺寸（body 冻在旧值时 item 网格折算永远旧值，画布背景却已新尺寸）；
-    //   2) vt 网格 == item 网格：syncGridSize → debounce → session resize 链；
+    //   2) vt 网格 == item 网格：syncGridSize → worker 100ms debounce → session resize 链；
     //   3) 子进程感知尺寸 == item 网格：全屏夹具 SIGWINCH 重画水印，winsize
     //      漏发则水印停旧值——claude 现场「内容沉底、顶部全空」正是子进程按
     //      旧尺寸作画的屏形（矮屏藏横幅、输入框贴它自己的底）。
     // 裸 item 腿（render_test Stage F）只覆盖 2/3；sheet 投影层此前无回归锚。
-    // 小幅序列净位移回起点；每步等 debounce(80ms) + 子进程重绘落定再断。
+    // 小幅序列净位移回起点；每步等 worker debounce(100ms) + 子进程重绘落定再断。
     const QString rzFixturePath = QFileInfo(QStringLiteral(__FILE__)).dir()
         .filePath(QStringLiteral("backend/terminal/fixtures/fullscreen_tui.sh"));
     check(QFileInfo::exists(rzFixturePath),
@@ -515,7 +513,7 @@ int runTerminalSheet(QQuickWindow *window, QQuickItem *selfTest)
     };
     for (const RzStep &s : rzSteps) {
         window->resize(window->width() + s.dw, window->height() + s.dh);
-        pump(700); // debounce 80ms + 夹具 SIGWINCH 重绘落定
+        pump(700); // worker debounce 100ms + 夹具 SIGWINCH 重绘落定
         const QString tag = QString::fromUtf8(s.name);
         const bool geomOk = rzBody && rzItem
             && qFuzzyCompare(rzItem->width(), rzBody->width())
@@ -721,25 +719,38 @@ int runTerminalSheet(QQuickWindow *window, QQuickItem *selfTest)
                       "交互探针：取消 OSC 8 确认框");
             }
 
-            // 右键菜单（非 tracking）→ terminalContextMenu popup
+            // 右键菜单（非 tracking）→ QML StyledMenu 弹出（无 Qt Widgets）
             {
                 QMouseEvent rpress(QEvent::MouseButtonPress, QPointF(40, 40), QPointF(40, 40),
                                    Qt::RightButton, Qt::RightButton, Qt::NoModifier);
                 QCoreApplication::sendEvent(featItem, &rpress);
-                pump(150);
-                QMenu *ctx = nullptr;
-                for (QWidget *w : QApplication::topLevelWidgets()) {
-                    if (auto *m = qobject_cast<QMenu *>(w);
-                            m && m->objectName() == QLatin1String("terminalContextMenu"))
-                        ctx = m;
-                }
-                check(ctx != nullptr && ctx->actions().size() >= 5,
-                      "交互探针：右键弹出 terminalContextMenu（>=5 项）");
-                if (ctx) {
-                    ctx->close();
-                    ctx->deleteLater();
-                }
-                pump(80);
+                QObject *ctx = findNamedObject(window, QStringLiteral("terminalContextMenu"));
+                auto popupOpen = [ctx] {
+                    return ctx && (ctx->property("visible").toBool()
+                                      || ctx->property("opened").toBool());
+                };
+                check(waitUntil([&] { return popupOpen(); }, 1500),
+                      "交互探针：右键弹出 terminalContextMenu（QML StyledMenu）");
+                const QStringList actionIds = { QStringLiteral("copy"), QStringLiteral("paste"),
+                    QStringLiteral("select-all"), QStringLiteral("find"), QStringLiteral("clear") };
+                bool allItems = true;
+                for (const QString &id : actionIds)
+                    allItems = allItems
+                        && findNamedObject(window, QStringLiteral("terminalMenu.") + id) != nullptr;
+                check(allItems,
+                      "交互探针：terminalContextMenu 5 个动作项（copy/paste/select-all/find/clear）");
+                bool triggered = false;
+                if (QObject *selectAllItem = findNamedObject(
+                        window, QStringLiteral("terminalMenu.select-all")))
+                    triggered = QMetaObject::invokeMethod(selectAllItem, "trigger");
+                pump(120);
+                check(triggered && featItem->session()->hasSelection(),
+                      "交互探针：菜单 Select All 触发 → 选区建立");
+                if (ctx && popupOpen())
+                    QMetaObject::invokeMethod(ctx, "close");
+                pump(100);
+                check(ctx && !popupOpen(), "交互探针：terminalContextMenu 关闭");
+                featItem->session()->clearSelection();
             }
         }
         call(selfTest, "closeOnlySheet");

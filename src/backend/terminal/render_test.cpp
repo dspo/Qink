@@ -1893,7 +1893,7 @@ void runPixelTests(GlyphAtlas *atlas, const QString &cwd, int requestedDpr)
             // 水印，两端同一刻相等才算就位（子进程 winsize == 可视网格）。
             // needle 不带空格：readRows 的行匹配口径是剥掉全部空格再 contains
             //（宽字符尾格空格干扰），水印行剥完是 fixture29x110。resize 腿
-            // 先等 80ms debounce 落 session resize，再等 SIGWINCH 重画，
+            // 等 worker 侧 100ms resize debounce 落 session resize，再等 SIGWINCH 重画，
             // kWaitTimeoutMs 足够
             auto tuiSettled = [&](const QString &label) -> bool {
                 QElapsedTimer timer;

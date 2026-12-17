@@ -7,14 +7,12 @@
 
 #include <QByteArray>
 #include <QClipboard>
-#include <QAction>
 #include <QCoreApplication>
 #include <QCursor>
 #include <QDesktopServices>
 #include <QDir>
 #include <QFileInfo>
 #include <QGuiApplication>
-#include <QMenu>
 #include <QHoverEvent>
 #include <QKeyEvent>
 #include <QKeySequence>
@@ -130,10 +128,6 @@ constexpr char kFallbackShell[] = "/bin/sh";
 // 光标闪烁半周期（ms）。vt 只报「该不该闪」（blinking 位），节奏由渲染
 // 侧自定：500ms 与主流终端一致（亮 500 灭 500）
 constexpr int kCursorBlinkHalfMs = 500;
-
-// resize trailing debounce 时长（§4.6 承诺的 ~80ms）：拖拽停手后 vt reflow
-// 与 ConPTY 整屏重排才落一次
-constexpr int kResizeDebounceMs = 80;
 
 // 滚轮一档（angleDelta 120）对应的滚回行数，与 xterm 保守值一致
 constexpr qreal kWheelLinesPerNotch = 3.0;
@@ -565,26 +559,6 @@ TerminalItem::TerminalItem(QQuickItem *parent)
             refresh();
     });
 
-    // resize trailing debounce（§4.6）：连续拖拽只在停手 80ms 后落一次
-    // session resize（vt reflow + ConPTY 整屏重排是真实成本，见文档）。
-    // 首次定版不进这里（syncGridSize 的 m_gridApplied 闸立即生效），本表
-    // 只服务后续的连续变化
-    m_resizeDebounce = new QTimer(this);
-    m_resizeDebounce->setSingleShot(true);
-    m_resizeDebounce->setInterval(kResizeDebounceMs);
-    connect(m_resizeDebounce, &QTimer::timeout, this, [this] {
-        if (!m_session)
-            return;
-        if (qEnvironmentVariableIsSet("STEER_TERMINAL_TRACE")) {
-            qDebug().noquote() << QStringLiteral("[term] debounce resize -> %1x%2 obj=%3 vis=%4 sheet=%5")
-                .arg(m_cols).arg(m_rows)
-                .arg(steer::boundary::ffi::pointerValue(this), 0, 16).arg(isVisible())
-            .arg(traceSheetId(this));
-        }
-        m_session->resize(m_cols, m_rows);
-        refresh();
-    });
-
     // 拖选靠边自动滚动：每 50ms 滚 1 行并继续延伸选区（opencode poll_edge_scroll）
     m_edgeScrollTimer = new QTimer(this);
     m_edgeScrollTimer->setInterval(50);
@@ -898,18 +872,10 @@ void TerminalItem::syncGridSize()
         emit colsChanged();
         emit rowsChanged();
         m_session->setCellPixelSize(m_atlas.cellWidth(), m_atlas.cellHeight());
-        if (!m_gridApplied) {
-            // 首次定版立即生效（§4.6）：start/首帧必须按当前尺寸铸网格，
-            // 不进 debounce——迟到 80ms 的首帧按旧值起、再重排一次是纯浪费
-            m_gridApplied = true;
-            m_session->resize(cols, rows);
-            refresh();
-        } else {
-            // 后续变化一律 trailing debounce：连续拖拽每帧都落 vt reflow +
-            // ConPTY 整屏重排是真实成本，停手 80ms 后落定一次（期间渲染器
-            // 用旧格子数 + 新像素尺寸 letterbox/裁剪，不空等）
-            m_resizeDebounce->start();
-        }
+        // 单一防抖层在 worker 侧（session::PaneSizing 100ms trailing；首次定版
+        // 立即应用，continuous resize 只在停手 100ms 后落 authority/PTY）：
+        // 本层不再叠加 80ms debounce（旧 v1 双层会把落定推到 ~180ms）。
+        m_session->resize(cols, rows);
     }
     // 启动防线（start 请求挂起中）：网格达下限即起；几何已到但网格不足
     // 下限，等网格稳定 kStartupSettleMs 再按当前网格起（期间几何/网格一变
@@ -1240,10 +1206,14 @@ void TerminalItem::keyPressEvent(QKeyEvent *event)
         return;
     }
 
-    // Kill line（⌘Backspace → Ctrl-U 0x15；非 mac 不绑）
+    // Kill line（⌘Backspace；非 mac 不绑）：走 key encoder 的 KeyInput
+    // (cmd+Backspace)，由 VtCore::encodeKey 统一映射 0x15（与 opencode
+    // encode_key 的 cmd+Backspace 专路一致），不绕过编码器边界。
 #if defined(Q_OS_MACOS)
     if (key == Qt::Key_Backspace && primary && !alt) {
-        m_session->write_bytes({ 0x15 });
+        KeyInput kill = KeyInput::press(GHOSTTY_KEY_BACKSPACE);
+        kill.cmd = true;
+        m_session->send_key(kill);
         restartCursorBlink();
         m_consumedKeys.insert(event->key());
         event->accept();
@@ -2018,11 +1988,27 @@ bool TerminalItem::followLinkAt(const QPoint &cell, Qt::KeyboardModifiers mods)
     return true;
 }
 
-void TerminalItem::openWebLink(const QString &url)
+void TerminalItem::openWebLink(const QString &url, bool shift)
 {
     const std::string raw = url.trimmed().toStdString();
     if (TerminalLinks::isHttpWithCredentials(raw))
         return; // 带凭据 URL 拒绝交给系统浏览器
+    const QUrl target(url.trimmed(), QUrl::StrictMode);
+    if (!target.isValid())
+        return;
+    const QString scheme = target.scheme().toLower();
+    if (scheme != QLatin1String("http") && scheme != QLatin1String("https"))
+        return;
+    // 宿主策略交由 QML（TerminalSheet Connections）：当前默认外部浏览器，
+    // shift 原样透传，保留非 Shift 切内置 WebEngine sheet 的接入点。
+    emit webLinkActivated(target.toString(), shift);
+}
+
+void TerminalItem::openWebLinkExternally(const QString &url)
+{
+    const std::string raw = url.trimmed().toStdString();
+    if (TerminalLinks::isHttpWithCredentials(raw))
+        return;
     const QUrl target(url.trimmed(), QUrl::StrictMode);
     if (!target.isValid())
         return;
@@ -2045,7 +2031,7 @@ void TerminalItem::openLocalLink(const QString &href)
     }
     const QString lower = trimmed.toLower();
     if (lower.startsWith(QLatin1String("http://")) || lower.startsWith(QLatin1String("https://"))) {
-        openWebLink(trimmed);
+        openWebLink(trimmed, false);
         return;
     }
     if (lower.startsWith(QLatin1String("javascript:")) || lower.startsWith(QLatin1String("data:")))
@@ -2132,7 +2118,7 @@ void TerminalItem::openLinkTarget(const LinkTarget &target, bool shift)
         if (url.toLower().startsWith(QLatin1String("file:")))
             openLocalLink(url);
         else
-            openWebLink(url);
+            openWebLink(url, shift);
         return;
     }
     if (target.kind == LinkTarget::Kind::Url) {
@@ -2140,7 +2126,7 @@ void TerminalItem::openLinkTarget(const LinkTarget &target, bool shift)
         if (url.toLower().startsWith(QLatin1String("file:")))
             openLocalLink(url);
         else
-            openWebLink(url);
+            openWebLink(url, shift);
         return;
     }
     // File reference：按终端 shell cwd（OSC 7）或启动目录解析为绝对路径
@@ -2174,8 +2160,7 @@ void TerminalItem::confirmOsc8()
             || url.toLower().startsWith(QLatin1String("file:"))) {
         openLocalLink(url);
     } else {
-        Q_UNUSED(shift);
-        openWebLink(url);
+        openWebLink(url, shift);
     }
     if (isVisible())
         forceActiveFocus();
@@ -2201,17 +2186,6 @@ void TerminalItem::scrollToRow(int row)
         return;
     m_session->scroll(ScrollOp::row(size_t(std::max(row, 0))));
     refresh();
-}
-
-QString TerminalItem::markLabelAt(int row) const
-{
-    if (!m_snap)
-        return {};
-    for (const auto &[r, mark] : m_snap->marks) {
-        if (int(r) == row)
-            return QString::fromStdString(TerminalUx::markLabel(mark));
-    }
-    return {};
 }
 
 void TerminalItem::applyHostTheme(bool dark, const QColor &fg, const QColor &bg,
@@ -2311,62 +2285,47 @@ void TerminalItem::clearHover()
 
 void TerminalItem::showContextMenu(const QPointF &itemPos)
 {
-    Q_UNUSED(itemPos);
-    auto *menu = new QMenu();
-    menu->setObjectName(QStringLiteral("terminalContextMenu"));
-    menu->setAttribute(Qt::WA_DeleteOnClose, true);
+    // 菜单壳在 QML（Steer/TerminalSheet.qml 的 StyledMenu，拒绝 Qt Widgets 的
+    // QMenu 路线）：C++ 只按当前快照决定 Copy 可用性并把点击坐标交给 QML 弹出。
     const auto menuSnap = latestPublishedSnapshot(m_session, m_snap);
-    const bool hasSelection = m_session && snapshotHasSelection(menuSnap.get());
-    const auto items = TerminalUx::buildContextMenu(hasSelection);
-    for (const auto &item : items) {
-        if (item.separatorBefore)
-            menu->addSeparator();
-        QAction *action = menu->addAction(QString::fromStdString(item.label));
-        action->setObjectName(QStringLiteral("terminalMenu.") + QString::fromStdString(item.id));
-        action->setEnabled(item.enabled);
-        switch (item.action) {
-        case TerminalUx::ContextAction::Copy:
-            connect(action, &QAction::triggered, this, [this] {
-                if (!m_session || !m_session->hasSelection())
-                    return;
-                const QString text = m_session->selectionText();
-                const QString html = m_session->selectionHtml();
-                if (QGuiApplication::clipboard()) {
-                    if (!html.isEmpty()) {
-                        auto *mime = new QMimeData();
-                        mime->setText(text);
-                        mime->setHtml(html);
-                        QGuiApplication::clipboard()->setMimeData(mime);
-                    } else {
-                        QGuiApplication::clipboard()->setText(text);
-                    }
-                }
-            });
-            break;
-        case TerminalUx::ContextAction::Paste:
-            connect(action, &QAction::triggered, this, [this] { pasteFromClipboard(); });
-            break;
-        case TerminalUx::ContextAction::SelectAll:
-            connect(action, &QAction::triggered, this, [this] {
-                if (m_session)
-                    m_session->selectAll();
-                refresh();
-            });
-            break;
-        case TerminalUx::ContextAction::Find:
-            connect(action, &QAction::triggered, this, [this] { openFind(); });
-            break;
-        case TerminalUx::ContextAction::ClearScrollback:
-            connect(action, &QAction::triggered, this, [this] {
-                if (m_session)
-                    m_session->clear_scrollback();
-                refresh();
-            });
-            break;
-        }
+    const bool canCopy = m_session && snapshotHasSelection(menuSnap.get());
+    if (m_contextMenuCanCopy != canCopy) {
+        m_contextMenuCanCopy = canCopy;
+        emit contextMenuChanged();
     }
-    connect(menu, &QMenu::aboutToHide, menu, &QObject::deleteLater);
-    menu->popup(QCursor::pos());
+    emit contextMenuRequested(itemPos.x(), itemPos.y());
+}
+
+void TerminalItem::invokeContextMenuAction(const QString &actionId)
+{
+    if (!m_session)
+        return;
+    if (actionId == QLatin1String("copy")) {
+        if (!m_session->hasSelection())
+            return;
+        const QString text = m_session->selectionText();
+        const QString html = m_session->selectionHtml();
+        if (QGuiApplication::clipboard()) {
+            if (!html.isEmpty()) {
+                auto *mime = new QMimeData();
+                mime->setText(text);
+                mime->setHtml(html);
+                QGuiApplication::clipboard()->setMimeData(mime);
+            } else {
+                QGuiApplication::clipboard()->setText(text);
+            }
+        }
+    } else if (actionId == QLatin1String("paste")) {
+        pasteFromClipboard();
+    } else if (actionId == QLatin1String("select-all")) {
+        m_session->selectAll();
+        refresh();
+    } else if (actionId == QLatin1String("find")) {
+        openFind();
+    } else if (actionId == QLatin1String("clear")) {
+        m_session->clear_scrollback();
+        refresh();
+    }
 }
 
 QPoint TerminalItem::viewportCellForEdge(int dir) const

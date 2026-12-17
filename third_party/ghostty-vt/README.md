@@ -28,7 +28,15 @@ Zig 0.17.x 本地构建后把安装树 vendored 入库；日常开发不碰 Zig�
 
 ## 构建命令（三平台同源 tarball）
 
-解压 tarball 到临时目录（含 `zig-pkg/` 离线依赖），从源码根执行：
+脚本入口（仓库内可执行、可接 CI）：
+
+```sh
+script/ghostty-vt-build.sh verify   # 不碰 Zig/网络：校验三平台产物与台账 SHA/头一致
+script/ghostty-vt-build.sh build    # 下载 pinned tarball（SHA 校验）+ Zig 0.17.x 重建三平台树并校验
+# 离线已有解压源码时：GHOSTTY_VT_SRC_DIR=<解压根> script/ghostty-vt-build.sh build
+```
+
+手工等价步骤（解压 tarball 到临时目录，含 `zig-pkg/` 离线依赖，从源码根执行）：
 
 ```sh
 # macOS（本机原生 arm64 切片）
@@ -104,11 +112,11 @@ third_party/ghostty-vt/
 
 ## 升级流程
 
-1. 按 pin commit 从 `tip.files.ghostty.org/<commit>/libghostty-vt-source.tar.gz`
-   下载到临时目录，`shasum -a 256` 与台账比对（下载数据不可信，不符即停）；
-2. 按上文三条 Zig 命令重出三平台静态库（先确认 `.minimum_zig_version` 与
-   工具链一致），把 `include/ghostty` 与静态库替换入库，更新本 README 的
-   版本/commit/sha256/运行时版本串/产物校验和与日期；
+1. 运行 `script/ghostty-vt-build.sh build`（或手工下载 pin tarball 并核对
+   SHA256，见上）；脚本会校验 `.minimum_zig_version` 对应的 Zig 0.17.x、
+   重建三平台树并比对台账；离线时传 `GHOSTTY_VT_SRC_DIR`；
+2. 若版本/commit/产物校验和变化，更新本 README 的版本/commit/sha256/
+   运行时版本串/产物校验和与日期，再跑 `script/ghostty-vt-build.sh verify`；
 3. 若运行时 ABI 版本串变化，同步 `smoke/smoke.cpp` 的 `kExpectedVersion`
    常量并核对 major/minor/patch；
 4. 构建 `ghostty_vt_smoke` 并运行（退出 0，三平台均验证）；

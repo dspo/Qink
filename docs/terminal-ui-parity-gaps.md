@@ -189,6 +189,8 @@ Steer 结论：**内部保留 role 语义（authority 支持 observer；测试/�
 
 **P1**：F2 选中填查询、S3 富文本复制、S5 Shift+方向 Nudge、S7 拖选自动滚动、S9/M1–M5 Shell integration + marks + prompt 跳转、T2 字体/字号设置、E1 状态/重试 notices、A1 a11y 基础、K1/K3/K4/K5 快捷键补齐、V1 preedit caret、S14 未聚焦空心+60s 停闪、S15 Shift 旁路核对。
 
+> v1 实现口径备注：M3 marks 只渲染左侧圆点（`markLabel`/`took` helper 已备，tooltip/逐 mark 无障碍文案列为后续）；A1 a11y 仅 `Accessible.name/description`（`QAccessibleTextInterface` 网格读屏/逐元素节点列为后续可选）；文件链接 v1 回退系统默认打开文件本体（`:line:col` 已解析、宿主编辑器定位接口后续扩展）。
+
 **P2**：S12 精确滚轮手感、T3 optionMeta/leaderKey、T5 视觉 bell、V3/V4、A3、K7。
 
 **粗估增量**：在 C++ 方案原有 14–20 周基础上，把这份清单落地进 Phase 3/4，建议 **+3–5 周**（合计约 **17–25 周**）：

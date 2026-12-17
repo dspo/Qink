@@ -1941,7 +1941,6 @@ TerminalSession *TerminalSession::spawnStream(const TerminalConfig &config,
 {
     auto *session = new TerminalSession(parent);
     session->m_externalWake = std::move(wake);
-    session->m_streamParentWake = true;
     session->startStream(config, restore);
     return session;
 }
@@ -2090,11 +2089,6 @@ void TerminalSession::setTheme(TerminalTheme theme)
         m_worker->setTheme(theme);
 }
 
-void TerminalSession::request_reattach()
-{
-    // 单进程下隐藏/显示不重挂；保留接口（可由未来 idle-detach 使用）。
-}
-
 std::vector<VtEvent> TerminalSession::drain_events()
 {
     return m_worker ? m_worker->drainEvents() : std::vector<VtEvent> {};
@@ -2232,11 +2226,6 @@ void TerminalSession::setCellPixelSize(int widthPx, int heightPx)
 {
     if (m_worker)
         m_worker->setCellPixelSize(widthPx, heightPx);
-}
-
-GhosttyTerminalRaw TerminalSession::terminalHandle() const
-{
-    return nullptr;
 }
 
 void TerminalSession::terminate(int graceMs)

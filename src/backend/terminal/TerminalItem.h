@@ -127,6 +127,7 @@ class TerminalItem : public QQuickItem
     Q_PROPERTY(double scrollbarLen READ scrollbarLen NOTIFY scrollbarChanged)
     Q_PROPERTY(bool scrollbarAtBottom READ scrollbarAtBottom NOTIFY scrollbarChanged)
     Q_PROPERTY(bool darkTheme READ darkTheme NOTIFY themeChanged)
+    Q_PROPERTY(bool contextMenuCanCopy READ contextMenuCanCopy NOTIFY contextMenuChanged)
 
 public:
     explicit TerminalItem(QQuickItem *parent = nullptr);
@@ -188,7 +189,13 @@ public:
     Q_INVOKABLE void confirmOsc8();
     Q_INVOKABLE void cancelOsc8();
     Q_INVOKABLE void scrollToRow(int row);
-    Q_INVOKABLE QString markLabelAt(int row) const;
+    // 宿主外链策略钩子：QML 在 webLinkActivated 里决定内置浏览器/外部打开后
+    // 兜底调用（QDesktopServices；校验 scheme/凭据，本函数可重复调用）
+    Q_INVOKABLE void openWebLinkExternally(const QString &url);
+    // QML 右键菜单（StyledMenu）动作入口：id 与 TerminalUx::buildContextMenu
+    // 的 id 一致（copy/paste/select-all/find/clear）。菜单实体在 TerminalSheet.qml，
+    // QML 菜单只负责弹出/条目呈现，全部动作语义留 C++（单一实现）。
+    Q_INVOKABLE void invokeContextMenuAction(const QString &actionId);
     Q_INVOKABLE void applyHostTheme(bool dark, const QColor &fg, const QColor &bg,
         const QColor &cursor, const QColor &accent, const QColor &success, const QColor &danger);
     QString ownerKey() const { return m_ownerKey; }
@@ -209,6 +216,7 @@ public:
     double scrollbarLen() const { return m_scrollLen; }
     bool scrollbarAtBottom() const { return m_scrollAtBottom; }
     bool darkTheme() const { return m_darkTheme; }
+    bool contextMenuCanCopy() const { return m_contextMenuCanCopy; }
 
     // IME 查询（QQuickItem 声明为 protected virtual，此处提为 public——
     // QQuickTextInput 同款先例；headless 测试直调断言 ImCursorRectangle）
@@ -296,6 +304,12 @@ signals:
     void scrollbarChanged();
     void themeChanged();
     void ownerKeyChanged();
+    void contextMenuChanged();
+    // 右键菜单请求（item 局部逻辑坐标）：QML 侧 StyledMenu.popup(term, x, y)
+    void contextMenuRequested(qreal x, qreal y);
+    // 网页链接激活（shift 保留 Shift+点击语义）：QML 宿主策略在这里接管
+    // （当前默认外部浏览器，可切 ShellStore.openBrowserWithUrl 内置浏览器）
+    void webLinkActivated(const QString &url, bool shift);
 
 protected:
     // polish 相位（GUI 线程，先于 sync）：建帧 + 末尾 update()。帧内容入口
@@ -354,7 +368,7 @@ private:
     void clearHover();
     bool followLinkAt(const QPoint &cell, Qt::KeyboardModifiers mods);
     void openLinkTarget(const LinkTarget &target, bool shift);
-    void openWebLink(const QString &url);
+    void openWebLink(const QString &url, bool shift);
     void openLocalLink(const QString &href);
     void showContextMenu(const QPointF &itemPos);
     void updateOverlayState(const TerminalSnapshot *snap);
@@ -419,10 +433,6 @@ private:
     QTimer *m_blinkTimer = nullptr; // 500ms 半周期翻转
     qreal m_scrollRemainder = 0.0;  // 滚轮角度余数（trackpad 细粒度累计成整行）
 
-    // ---- resize trailing debounce（§4.6）----
-    QTimer *m_resizeDebounce = nullptr; // 80ms trailing（停手才落 session resize）
-    bool m_gridApplied = false; // 首次定版闸：true 前的 resize 立即生效（首帧尺寸不错）
-
     // ---- UI 长尾/叠加层状态 ----
     QString m_ownerKey;
     QString m_startedIn;
@@ -435,6 +445,7 @@ private:
     QString m_pastePreviewText;
     QString m_pendingPasteText;
     bool m_osc8DialogOpen = false;
+    bool m_contextMenuCanCopy = false;
     QString m_osc8Visible;
     QString m_osc8Url;
     QString m_osc8Host;

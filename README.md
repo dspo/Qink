@@ -83,7 +83,7 @@ open build/Steer.app        # macOS bundle
 作硬门禁，CI macOS 腿执行。
 
 <!-- conformance-badges:start -->
-[![esctest2](https://img.shields.io/badge/esctest2-390%2F567-green?style=flat-square)](docs/evidence/conformance.json)
+[![esctest2](https://img.shields.io/badge/esctest2-391%2F567-green?style=flat-square)](docs/evidence/conformance.json)
 [![P0](https://img.shields.io/badge/P0-55%20classes%20pass-green?style=flat-square)](docs/evidence/conformance.json)
 [![ucs-detect](https://img.shields.io/badge/ucs--detect-2.3.13%20%2F%20Unicode%2018.0.0-green?style=flat-square)](docs/evidence/conformance.json)
 [![ghostty-vt](https://img.shields.io/badge/ghostty--vt-1.4.0-blue?style=flat-square)](third_party/ghostty-vt/README.md)

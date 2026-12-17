@@ -73,7 +73,7 @@ struct KeyInput {
 ### 3.3 右键上下文菜单（`menu.rs`）
 - 触发：右键 press 且（未开 mouse tracking 或按了 **Shift**）；否则路给程序（tracking 时）。
 - 条目：Copy（有选区才 enabled）、Paste（读剪贴板→paste guard）、Select All、Separator、Find、Separator、Clear scrollback（**Quote 不搬**，D3/产品）。
-- 实现：QML 弹出菜单/`QMenu`（按 Steer 现有弹层风格）；动作回调到 `TerminalItem`/`TerminalSession`；`Clear scrollback` → `session.clear_scrollback()`。
+- 实现：QML `StyledMenu` 弹出菜单（`Steer/TerminalSheet.qml` 的 `terminalContextMenu`，按 Steer 现有弹层风格；不用 Qt Widgets `QMenu`）；动作经 `TerminalItem::invokeContextMenuAction` 回调到 `TerminalItem`/`TerminalSession`；`Clear scrollback` → `session.clear_scrollback()`。
 - `Clear scrollback` **没有**键盘绑定（opencode 仅菜单）。
 
 ## 4. 查找（Find，`find.rs` + core `find.rs`）
@@ -129,8 +129,8 @@ struct KeyInput {
 - 纯文本 URL：`Target::Url`（非 `file://`）→ `open_web_link(shift)`；`file://` → `open_link`。
 - 文件引用：解析为绝对路径：`shell_folder()`——起始目录 `TerminalCreate.cwd`（我们记 `started_in`）+ 终端当前 `pwd`（OSC 7，若 host 是本机；`shell_folder` 含 hostname 校验/`%` 解码/本地判断）；绝对路径直接用；`\` → `/`；格式 `abs` 或 `abs:line`；`open_link`。
 - 打开策略（Steer host，实现 `TerminalHost` 层）：
-  - `open_web_link(url, shift)`：Shift → 系统默认浏览器（`QDesktopServices::openUrl`，沿用 `ShellBridge::openExternal` 的 scheme 白名单/校验，`http/https`）；非 Shift → 走 Steer 内置 WebEngine sheet（若产品决定）或同样系统浏览器 —— 需产品定（建议默认系统浏览器，保留后续接内置浏览器的接口）。
-  - `open_link(href)`：本地文件 → 若 Steer 有编辑器/文件查看器打开能力（现有文件打开路径）则打开并定位行号；否则 `QDesktopServices::openUrl(QUrl::fromLocalFile)`；非本地 scheme → 系统打开（经白名单校验）。
+  - `open_web_link(url, shift)`：C++ 校验后发 `TerminalItem::webLinkActivated(url, shift)` 给 QML 宿主策略（`shift` 原样保留）；当前默认经 `openWebLinkExternally(url)` 走系统默认浏览器（`QDesktopServices::openUrl`，`http/https` 白名单）；非 Shift 切内置 WebEngine sheet（`ShellStore.openBrowserWithUrl(url)`）的接入点已保留。
+  - `open_link(href)`：本地文件 → `QDesktopServices::openUrl(QUrl::fromLocalFile)` 打开文件本体；`:line:col` 解析后剥离，宿主编辑器打开到行列的跨组件接口列为后续扩展（v1 明确回退系统默认打开）；非本地 scheme → 系统打开（经白名单校验）。
   - 安全：拒绝 `javascript:`/`data:` 等危险 scheme；OSC8 确认框是防伪必需（不能跳过）；带凭据 URL 按 policy；UNC 路径仅本地打开不做网络访问。
 - 确认框 QML（与粘贴确认同套 overlay 样式）：`title="打开链接？"`，显示可见文本（如不同）+ 目标 URL + 域名（host）+ 取消/打开；`Esc` 取消；确认后执行 `open_*`。
 

@@ -43,7 +43,7 @@ struct AttachResult {
   struct Replay { uint64_t requested_offset, available_offset, end_offset; bool truncated; std::vector<uint8_t> bytes; } replay;
   uint64_t generation; Role role;
 };
-AttachResult attach(TerminalId, uint64_t cursor, uint64_t offset, std::string attachment_id, Role, bool takeover);
+AttachResult attach(TerminalId, uint64_t offset, std::string attachment_id, Role, bool takeover); // 无 cursor 参数：游标由 checkpoint/snapshot 提供，重放只按 offset
 void detach(TerminalId, std::string attachment_id);
 ```
 事件（每个附件一个队列；投递顺序与偏移单调）：

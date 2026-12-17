@@ -4,12 +4,12 @@
     "version": "1.4.0"
   },
   "esctest2": {
-    "passed": 390,
+    "passed": 391,
     "knownBugs": 42,
-    "failed": 135,
+    "failed": 134,
     "total": 567,
     "ours": 0,
-    "knownOurs": 1,
+    "knownOurs": 0,
     "p0Failing": 0,
     "measured": "2026-12-17",
     "against": "bun script/conformance.mjs"

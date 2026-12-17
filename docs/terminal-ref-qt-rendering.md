@@ -67,7 +67,7 @@ wake（worker 线程 → Qt queued）/ 闪烁定时器 / resize / DPR / theme / 
 1. **选区**：来自 `cell.selected` / `bg_span.selected`（已有渲染路径；颜色用 `selection_alpha`，dark 0.25 / light 0.20 对齐 opencode）。
 2. **Find 高亮**（`snapshot.find.hits`）：非选中命中 `accent` alpha 0.28，选中命中 0.5；矩形按 `hit.start..=end` 列宽（宽字符按 cell width）；在字形之下（背景之上）。
 3. **Hovered link 下划线**：`links.rs` 的 span（run: row, firstCol, colPastLast）→ 每 run 一条 1px 线，颜色 = 该 run 起始 cell 的前景色，y = 行底 − 2；跨软换行每行分段；`mouse_tracking` 时不显示（见 input-ui ref）。
-4. **Marks 圆点**（`snapshot.marks`）：左侧边距（`PAD_X` 外）6px 直径圆点（`(PAD_X-6)/2` 居中），颜色 `success`(exit 0) / `danger`(exit≠0) / `muted`(未知)；tooltip / `Accessible.name/help` 文案：耗时 `340 ms` / `2.4 s` / `3 min 5 s`（`took()` 语义照 opencode）。
+4. **Marks 圆点**（`snapshot.marks`）：左侧边距（`PAD_X` 外）6px 直径圆点（`(PAD_X-6)/2` 居中），颜色 `success`(exit 0) / `danger`(exit≠0) / `muted`(未知)。v1 只画圆点；tooltip / `Accessible.name/help` 文案（耗时 `340 ms` / `2.4 s` / `3 min 5 s`）helper 已实现并有单测，交互接线列为后续增强。
 5. **光标**：见 §6。
 6. **IME preedit**：背景擦除 + 字形 + 下划线 + **caret**（输入法 `preeditCursor` 位置，1px 竖线，颜色 cursor_color）；preedit 不进 VT 状态；现有 compositing guard 保持。
 7. **光标/滚动条**（QML/QSG 叠加层）：滚动条见 §7。
@@ -102,16 +102,16 @@ wake（worker 线程 → Qt queued）/ 闪烁定时器 / resize / DPR / theme / 
 
 ## 9. 无障碍（a11y，P1 基础）
 
-- `TerminalItem`：`setAccessibleName`（自定义标题 / 「终端 N」）、`AccessibleDescription`（离开终端提示），不画 focus ring（Qt QQuickItem 默认无）。
+- `TerminalItem`：`Accessible.name`（标题或「终端」）、`Accessible.description`（键入/查找/链接提示），不画 focus ring（Qt QQuickItem 默认无）。**v1 范围仅此两字段**；网格文字/光标经 `QAccessibleTextInterface`、marks/find 独立无障碍节点为后续可选深化（不在本期验收）。
 - 可选深入：`QAccessibleTextInterface` 暴露 viewport 行文字与光标位置（读屏可读网格与光标，等价 opencode `rune::grid().grid_caret(...)` 的读屏效果）；实现时以 `snapshot->screen_rows` 生成文本，按行/列索引映射；性能上只对可见 viewport 生成。
-- Marks/Find 的 a11y：圆点有 `Accessible.name`（耗时/退出），find 命中可在 find bar 里读（不逐个做节点）；基础阶段先做 screen 名称/描述 + rows 文本。
+- Marks/Find 的 a11y：**v1 仅渲染圆点**（`TerminalUx::markLabel`/`took` 文案 helper 已备单测）；圆点 hover tooltip 与逐 mark `Accessible.name` 尚未接线，列为后续增强。find 命中计数经 find bar 文本可读。
 
 ## 10. 交互组件（见 `terminal-ref-input-ui.md` 分文件，但结构在此）
 
 `TerminalUx`（C++ 层）与 QML 组件：
 - `FindBar`（QML，面板右上角）：查询/命中数/上一步下一步/关闭；键盘焦点/Esc；高亮数据来自 `snapshot.find`。
 - `PasteDialog` / `Osc8Dialog`（QML 模态叠层）：粘贴确认预览、OSC8 防伪确认（可见文本/真实目标/域名）。
-- `ContextMenu`（QML/QMenu 或 Steer 现成弹出层）：Copy/Paste/SelectAll/Find/Clear scrollback（+ 不适用项去掉）。program reads mouse 且未按 Shift 不弹。
+- `ContextMenu`（QML `StyledMenu`，Steer 现成弹出层）：Copy/Paste/SelectAll/Find/Clear scrollback（+ 不适用项禁用）。program reads mouse 且未按 Shift 不弹。
 - `Quote`：不搬。
 - `Narrow/TouchKeys/Tabs`：不搬（D3）。
 

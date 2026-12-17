@@ -90,4 +90,4 @@
 - Phase 3：Qt 渲染/交互 + 像素/输入测试；
 - Phase 4：shell integration、marks、a11y、自检扩组、文档归档。
 
-完成后：把 `.pi/artifacts/` 的设计文档合入仓库 `docs/`（或按仓库文档习惯命名 `docs/terminal-*.md`），并把旧 `docs/terminal-architecture.md`（v1 历史参考） 标注「v1 已由新架构替代」或重写指向新文档；`docs/evidence/conformance.json` 更新。
+设计文档已归档于 `docs/terminal-architecture-v2.md` 与 `docs/terminal-ref-*.md`、`docs/terminal-ui-parity-gaps.md`；旧 `docs/terminal-architecture.md` 已标注为 v1 历史参考并指向新文档；`docs/evidence/conformance.json` 为 1.4.0 实测结果。

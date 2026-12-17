@@ -128,7 +128,7 @@ void paste(std::string); void scroll(ScrollOp); void resize(cols, rows, cell_w_p
 void select(SelectionOp); void interact(); void send_break();
 void find(optional<string> needle); void find_step(bool older);
 std::optional<string> hyperlink_at(col,row);
-void clear_scrollback(); void set_theme(TerminalTheme); void request_reattach(); // 单进程内重新 attach（隐藏后/重挂用）
+void clear_scrollback(); void set_theme(TerminalTheme); // 单进程内隐藏/显示不重挂，无 request_reattach 接口
 ```
 - `TerminalConfig{cols, rows, cell_w_px, cell_h_px, scrollback_lines, theme}`；`SessionStatus{Connecting/Connected/Exited{code}/Failed{reason}}`。
 - `scroll(ScrollOp{Delta(isize), Top, Bottom, Row(usize), Prompt(isize)})`；`SelectionOp{Range{start,end,rectangular}, Word(pt), Line(pt), All, Clear, Extend(pt), Nudge{dx,dy}}`；`GridPoint{Viewport{col,row}, Screen{col,row:u32}, Active{col,row}}`。
