@@ -149,6 +149,26 @@ public:
     // 光标闪烁相位（blinking 光标「亮半周期」为 true）
     bool cursorBlinkOn() const { return m_cursorBlinkOn; }
 
+    // GUI 线程建帧剖析 + 帧时间预算（report-only / 诊断；见 docs/terminal-perf.md）。
+    // totalNs 是 rebuildFrame 墙钟；atlasRasterNs/atlasMisses 来自 GlyphAtlas
+    // 冷字形 shaping+光栅化；rowCacheRebuilds 是本帧重建行数。
+    struct FrameProfile {
+        qint64 totalNs = 0;
+        qint64 snapshotNs = 0;
+        qint64 buildNs = 0;
+        qint64 atlasRasterNs = 0;
+        quint64 atlasMisses = 0;
+        quint64 rowCacheRebuilds = 0;
+        qint64 budgetNs = 0;
+        bool overBudget = false;
+        bool atlasFullSnapshot = false;  // 本帧是否整幅下发 atlas 纹理
+        quint64 atlasPatchCount = 0;     // 本帧增量补丁数量（0 = 无 atlas 变更）
+        quint64 frames = 0;
+        quint64 overBudgetFrames = 0;
+    };
+    static constexpr qint64 kFrameBudgetNs = 4'000'000;  // 4ms / GUI 建帧
+    FrameProfile frameProfile() const { return m_frameProfile; }
+
     // 起 shell（启动防线）：网格达下限（kStartupMinCols×kStartupMinRows）才
     // 真正 spawn——全屏 TUI 在极小网格 spawn 会错初始化。item 尚无几何时
     // 折算出的网格是占位的 1×1，请求挂起等布局送来真实网格；达下限立即起
@@ -416,11 +436,17 @@ private:
     std::shared_ptr<const TerminalSnapshot> m_snap;  // 最近读取的 view session 快照
     uint64_t m_snapGen = 0;
     int m_preeditCursor = 0;
-    TerminalFrameData m_frame;    // 最近一帧（rebuildFrame 产出）
-    TerminalRowCache m_rowCache;  // 4 级行缓存（GUI 线程，rebuildFrame 消费）
-    QImage m_atlasImage;          // 建帧当刻的 atlas 位图句柄（与 m_frame 的 UV 同代）
-    quint64 m_atlasVersion = 0;   // m_atlasImage 的代数
-    qreal m_frameDpr = 1.0;       // 建帧当刻的 DPR（渲染线程只读它，不查窗口）
+    TerminalFrameData m_frame;                   // 最近一帧（rebuildFrame 产出）
+    TerminalRowCache m_rowCache;                 // 4 级行缓存（GUI 线程，rebuildFrame 消费）
+    QImage m_atlasImage;                         // 整幅 atlas 快照（首帧/重置/扩容时非空）
+    QVector<TerminalAtlasPatch> m_atlasPatches;  // 增量脏子图（其余帧）
+    quint64 m_atlasVersion = 0;                  // m_atlasImage/m_atlasPatches 的 atlas 代数
+    quint64 m_atlasCapturedVersion = 0;          // 上次向渲染侧捕获的 atlas 版本
+    quint64 m_atlasSentEpoch = 0;                // 上次整幅下发时的 atlas epoch
+    QSize m_atlasSentSize;                       // 上次整幅下发时的 atlas 尺寸
+    bool m_atlasSentOnce = false;                // 是否已下发过整幅纹理
+    qreal m_frameDpr = 1.0;                      // 建帧当刻的 DPR（渲染线程只读它，不查窗口）
+    FrameProfile m_frameProfile;
 
     // ---- PR4b：IME / 光标闪烁 / 滚动累计 ----
     QString m_preeditText;                   // 组合中文本（overlay 渲染源，不进 vt）

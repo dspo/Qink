@@ -829,12 +829,12 @@ void HoverSpanCache::reset() {
     m_stamp = 0;
     m_hits = 0;
     m_misses = 0;
-    m_hasLast = false;
-    m_lastSlot = Slot{};
 }
 
-void HoverSpanCache::expandLogicalLine(const TerminalSnapshot &snap, uint16_t row,
-                                       std::vector<uint16_t> *rows, uint32_t *firstRow) {
+HoverSpanCache::Key HoverSpanCache::makeKey(const TerminalSnapshot &snap, uint16_t row) {
+    Key k;
+    k.cols = snap.cols;
+    k.rowCount = static_cast<uint32_t>(snap.screen_rows.size());
     int first = row;
     while (first > 0 && static_cast<size_t>(first - 1) < snap.screen_rows.size() &&
            snap.screen_rows[static_cast<size_t>(first - 1)] &&
@@ -846,28 +846,33 @@ void HoverSpanCache::expandLogicalLine(const TerminalSnapshot &snap, uint16_t ro
            snap.screen_rows[static_cast<size_t>(last)] &&
            snap.screen_rows[static_cast<size_t>(last)]->wrapped)
         ++last;
-    for (int r = first; r <= last; ++r) rows->push_back(static_cast<uint16_t>(r));
-    *firstRow = static_cast<uint32_t>(first);
+    k.firstRow = static_cast<uint32_t>(first);
+    uint64_t lo = 1469598103934665603ull;
+    uint64_t hi = 0x9e3779b97f4a7c15ull;
+    auto mix = [](uint64_t *h, uint64_t v) {
+        *h ^= v;
+        *h *= 1099511628211ull;
+    };
+    for (int r = first; r <= last; ++r) {
+        const TerminalRow *tr = static_cast<size_t>(r) < snap.screen_rows.size()
+                                    ? snap.screen_rows[static_cast<size_t>(r)].get()
+                                    : nullptr;
+        mix(&lo, tr ? 1 : 0);
+        mix(&lo, tr ? tr->id.lo : 0);
+        mix(&lo, tr ? tr->id.hi : 0);
+        mix(&lo, tr ? tr->content_hash : 0);
+        mix(&hi, tr ? (tr->id.lo ^ (tr->content_hash * 0x9e3779b97f4a7c15ull)) : 0);
+        mix(&hi, static_cast<uint64_t>(r));
+    }
+    k.hashLo = lo;
+    k.hashHi = hi;
+    return k;
 }
 
-HoverSpanCache::Key HoverSpanCache::makeKey(const TerminalSnapshot &snap, uint16_t col,
-                                            uint16_t row) {
-    Key k;
-    k.cols = snap.cols;
-    k.rowCount = static_cast<uint32_t>(snap.screen_rows.size());
-    k.col = col;
-    k.row = row;
-    std::vector<uint16_t> rows;
-    uint32_t first = 0;
-    expandLogicalLine(snap, row, &rows, &first);
-    k.firstRow = first;
-    for (uint16_t r : rows) {
-        if (r < snap.screen_rows.size() && snap.screen_rows[r])
-            k.lines.emplace_back(snap.screen_rows[r]->id, snap.screen_rows[r]->content_hash);
-        else
-            k.lines.emplace_back(RowId{}, 0);
-    }
-    return k;
+bool HoverSpanCache::runContains(const std::vector<LinkRun> &runs, uint16_t col, uint16_t row) {
+    return std::any_of(runs.cbegin(), runs.cend(), [col, row](const LinkRun &run) {
+        return run.row == row && col >= run.startCol && col < run.endCol;
+    });
 }
 
 HoverSpanCache::Slot *HoverSpanCache::find(const Key &key) {
@@ -881,13 +886,6 @@ HoverSpanCache::Slot *HoverSpanCache::find(const Key &key) {
 }
 
 HoverSpanCache::Slot &HoverSpanCache::store(const Key &key) {
-    if (m_hasLast && m_lastKey == key && m_lastSlot.valid) {
-        Slot &s = m_slots[0];
-        s = m_lastSlot;
-        s.key = key;
-        s.stamp = ++m_stamp;
-        return s;
-    }
     Slot *victim = &m_slots[0];
     for (auto &s : m_slots) {
         if (!s.valid) {
@@ -907,61 +905,48 @@ HoverSpanCache::Slot &HoverSpanCache::store(const Key &key) {
 
 std::vector<LinkRun> HoverSpanCache::spans(const TerminalSnapshot &snap, uint16_t col, uint16_t row,
                                            const HyperlinkResolver &resolver) {
-    const Key key = makeKey(snap, col, row);
-    if (m_hasLast && m_lastKey == key && m_lastSlot.valid && m_lastSlot.runsValid) {
+    if (row >= snap.screen_rows.size() || !snap.screen_rows[row] || col >= snap.cols) return {};
+    const TerminalRow &tr = *snap.screen_rows[row];
+    const bool hyperlinked =
+        col < tr.cells.size() && tr.cells[col].flags.contains(CellFlags::Hyperlink);
+    if (!hyperlinked && cellIsPlainStop(snap, col, row)) return {};
+    const Key key = makeKey(snap, row);
+    Slot *slot = find(key);
+    if (slot && slot->runsValid && runContains(slot->runs, col, row)) {
         ++m_hits;
-        return m_lastSlot.runs;
-    }
-    if (Slot *slot = find(key)) {
-        if (slot->runsValid) {
-            ++m_hits;
-            m_hasLast = true;
-            m_lastKey = key;
-            m_lastSlot = *slot;
-            return slot->runs;
-        }
-        slot->runs = span(snap, col, row, resolver);
-        slot->runsValid = true;
-        m_hasLast = true;
-        m_lastKey = key;
-        m_lastSlot = *slot;
         return slot->runs;
     }
     ++m_misses;
-    Slot &slot = store(key);
-    slot.runs = span(snap, col, row, resolver);
-    slot.runsValid = true;
-    m_hasLast = true;
-    m_lastKey = key;
-    m_lastSlot = slot;
-    return slot.runs;
+    std::vector<LinkRun> fresh = span(snap, col, row, resolver);
+    if (!fresh.empty()) {
+        Slot &target = slot ? *slot : store(key);
+        target.runs = std::move(fresh);
+        target.runsValid = true;
+        return target.runs;
+    }
+    return {};
 }
 
 bool HoverSpanCache::isUrlAt(const TerminalSnapshot &snap, uint16_t col, uint16_t row,
                              const HyperlinkResolver &resolver) {
-    const Key key = makeKey(snap, col, row);
-    if (m_hasLast && m_lastKey == key && m_lastSlot.valid && m_lastSlot.urlAt) {
-        ++m_hits;
-        return *m_lastSlot.urlAt;
-    }
+    if (row >= snap.screen_rows.size() || !snap.screen_rows[row] || col >= snap.cols) return false;
+    const Key key = makeKey(snap, row);
     Slot *slot = find(key);
-    if (!slot)
-        slot = &store(key);
-    else
+    if (slot && slot->urlAt && slot->urlCol == col && slot->urlRow == row) {
         ++m_hits;
-    if (!slot->urlAt) slot->urlAt = TerminalLinks::isUrlAt(snap, col, row, resolver);
-    m_hasLast = true;
-    m_lastKey = key;
-    m_lastSlot = *slot;
-    return slot->urlAt.value_or(false);
+        return *slot->urlAt;
+    }
+    if (!slot) slot = &store(key);
+    const bool result = TerminalLinks::isUrlAt(snap, col, row, resolver);
+    slot->urlAt = result;
+    slot->urlCol = col;
+    slot->urlRow = row;
+    return result;
 }
 
 size_t HoverSpanCache::estimatedBytes() const {
     size_t n = sizeof(*this);
-    for (const auto &s : m_slots) {
-        n += s.key.lines.capacity() * sizeof(std::pair<RowId, uint64_t>);
-        n += s.runs.capacity() * sizeof(LinkRun);
-    }
+    for (const auto &s : m_slots) n += s.runs.capacity() * sizeof(LinkRun);
     return n;
 }
 

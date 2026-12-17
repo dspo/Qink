@@ -611,6 +611,11 @@ void testLinks() {
         check(!r1.empty() && cache.misses() == 1 && cache.hits() == 0, "HoverSpanCache：首查 miss");
         auto r2 = cache.spans(s, 8, 0);
         check(r2 == r1 && cache.misses() == 1 && cache.hits() == 1, "HoverSpanCache：同 key hit");
+        auto rMove = cache.spans(s, 12, 0);
+        check(rMove == r1 && cache.misses() == 1 && cache.hits() == 2,
+              "HoverSpanCache：同链接横向移动 hit（按逻辑行缓存）");
+        check(cache.spans(s, 3, 0).empty() && cache.misses() == 1,
+              "HoverSpanCache：plain-stop 廉价拒绝不触发 miss");
         check(cache.isUrlAt(s, 8, 0) && cache.isUrlAt(s, 8, 0), "HoverSpanCache isUrlAt");
         // 行内容变（hash 变）→ key 失效
         auto s2 = s;

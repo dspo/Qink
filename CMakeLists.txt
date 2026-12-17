@@ -471,6 +471,31 @@ target_link_libraries(steer-terminal PUBLIC
     # LoginShellEnv 对象库（对象随 PUBLIC 传播给 Steer 与终端测试）
     steer-login-shell-env
 )
+# QRhi 公共头（atlas 增量纹理上传：QSGTexture::rhiTexture() +
+# QRhiResourceUpdateBatch::uploadTexture；非 GuiPrivate）。Qt 把 rhi/ 装进
+# QtGui 版本化头目录：framework 布局在 QtGui.framework/Headers/<ver>/QtGui/rhi，
+# 普通布局在 include/QtGui/<ver>/QtGui/rhi。
+find_path(STEER_QRHI_INCLUDE_DIR
+    NAMES rhi/qrhi.h
+    HINTS
+        "${Qt6Gui_DIR}/../../../include/QtGui/${Qt6Core_VERSION}/QtGui"
+        "${Qt6Gui_DIR}/../../../lib/QtGui.framework/Headers/${Qt6Core_VERSION}/QtGui"
+        "${Qt6Gui_DIR}/../../../include/QtGui/${QT6_INSTALL_VERSION}/QtGui"
+    PATH_SUFFIXES rhi
+)
+if(NOT STEER_QRHI_INCLUDE_DIR)
+    # 某些包管理器把 rhi 直接放在 include/QtGui/rhi 或 QtGui.framework/Headers/rhi
+    find_path(STEER_QRHI_INCLUDE_DIR
+        NAMES rhi/qrhi.h
+        HINTS
+            "${Qt6Gui_DIR}/../../../include/QtGui"
+            "${Qt6Gui_DIR}/../../../lib/QtGui.framework/Headers"
+    )
+endif()
+if(NOT STEER_QRHI_INCLUDE_DIR)
+    message(FATAL_ERROR "找不到 Qt Gui 公共 RHI 头 rhi/qrhi.h（atlas 增量上传需要）")
+endif()
+target_include_directories(steer-terminal PRIVATE "${STEER_QRHI_INCLUDE_DIR}")
 
 # rc.exe 以构建目录为工作目录解析 .rc 里的相对路径，能否回落 .rc 所在目录
 # 是版本行为——configure_file 注入 ico 绝对路径，不赌 rc 版本
@@ -1421,6 +1446,28 @@ target_link_libraries(terminal_bench PRIVATE
     Qt6::Gui
 )
 set_target_properties(terminal_bench PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+)
+
+# ---- terminal_e2e_bench：真实 PTY/shell 端到端基准（report-only）----
+# startup / yes / cat 吞吐 / fullscreen_tui 重绘 / 洪泛下输入回显与帧就绪延迟。
+# 计时对硬件/系统负载敏感，不进 ctest 硬阈值；JSON/报告见 docs/terminal-perf.md。
+qt_add_executable(terminal_e2e_bench
+    src/backend/terminal/terminal_e2e_bench.cpp
+)
+qt_add_resources(terminal_e2e_bench "terminal-e2e-bench-fonts"
+    PREFIX "/steer/fonts/jetbrains-mono"
+    BASE "${STEER_TERMINAL_FONT_DIR}"
+    FILES ${STEER_TERMINAL_FONT_FILES}
+)
+target_link_libraries(terminal_e2e_bench PRIVATE
+    steer-terminal
+    Qt6::Gui
+)
+target_compile_definitions(terminal_e2e_bench PRIVATE
+    STEER_TERMINAL_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/src/backend/terminal/fixtures"
+)
+set_target_properties(terminal_e2e_bench PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
 )
 

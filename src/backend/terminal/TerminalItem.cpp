@@ -593,17 +593,27 @@ void TerminalItem::rebuildFrame() {
     Q_ASSERT(onGuiThread);
     Q_UNUSED(onGuiThread);  // release 构建断言被编译掉
 
-    // 上一帧的 atlas 位图句柄先放手：下面的光栅化要写 atlas，握着共享引用
-    // 会让 QImage 写时复制把整幅 atlas 拷一遍
+    const auto profileStart = std::chrono::steady_clock::now();
+    qint64 snapshotNs = 0;
+    const GlyphAtlas::Stats atlasBefore = m_atlas.stats();
+    const size_t rowRebuildsBefore = m_rowCache.stats().rebuilds;
+
+    // 上一帧的 atlas 位图/补丁句柄先放手：下面的光栅化要写 atlas，握着共享
+    // 引用会让 QImage 写时复制把整幅 atlas 拷一遍
     m_atlasImage = QImage();
+    m_atlasPatches.clear();
     TerminalFrameData frame;
     if (m_session) {
         const uint64_t gen = m_session->generation();
         if (!m_snap || gen != m_snapGen) {
+            const auto snapStart = std::chrono::steady_clock::now();
             if (auto snap = m_session->snapshot()) {
                 m_snap = std::move(snap);
                 m_snapGen = m_session->generation();
             }
+            snapshotNs += static_cast<qint64>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                                  std::chrono::steady_clock::now() - snapStart)
+                                                  .count());
         }
         // 权威 canonical size 变化（CSI 8t/DECCOLM/peer control）→ 视图按新
         // 尺寸重建网格：cols/rows 属性跟随快照（不再用旧像素折算覆盖）。
@@ -618,8 +628,17 @@ void TerminalItem::rebuildFrame() {
         }
     }
     updateOverlayState(m_snap.get());
-    if (m_snap &&
-        buildTerminalFrame(*m_snap, &m_atlas, &frame, frameOptions(), &m_rowCache, m_snapGen)) {
+    qint64 buildNs = 0;
+    bool built = false;
+    if (m_snap) {
+        const auto buildStart = std::chrono::steady_clock::now();
+        built =
+            buildTerminalFrame(*m_snap, &m_atlas, &frame, frameOptions(), &m_rowCache, m_snapGen);
+        buildNs = static_cast<qint64>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                          std::chrono::steady_clock::now() - buildStart)
+                                          .count());
+    }
+    if (built) {
         if (qEnvironmentVariableIsSet("STEER_TERMINAL_TRACE") &&
             (frame.cols != m_frame.cols || frame.rows != m_frame.rows)) {
             qDebug().noquote()
@@ -637,13 +656,74 @@ void TerminalItem::rebuildFrame() {
         m_frame = std::move(frame);
     }
     // 帧为空（session 未就绪）时保留上一帧（或初始空帧 = 只画整幅背景）。
-    // atlas 快照无论建帧成败都重新取：configure 重置后旧 UV 整体作废，
-    // 下一帧一定重建，纹理必须先跟上
-    m_atlasImage = m_atlas.image();
-    m_atlasVersion = m_atlas.version();
+    // atlas 快照无论建帧成败都跟上：首帧/configure 重置/扩容/脏区过多 -> 整幅
+    // 位图；其余版本变化 -> 仅裁脏子图增量上传（避免整幅纹理重建）。
+    const quint64 atlasVer = m_atlas.version();
+    if (atlasVer != m_atlasCapturedVersion) {
+        const QSize atlasSize = m_atlas.image().size();
+        const bool full = !m_atlasSentOnce || m_atlas.epoch() != m_atlasSentEpoch ||
+                          atlasSize != m_atlasSentSize || atlasSize.isEmpty();
+        if (full) {
+            m_atlasImage = m_atlas.image();
+            m_atlas.clearDirtyRegions();
+            m_atlasSentOnce = !m_atlasImage.isNull();
+            m_atlasSentEpoch = m_atlas.epoch();
+            m_atlasSentSize = atlasSize;
+            m_atlasPatches.clear();
+        } else {
+            const QList<GlyphAtlas::Region> regions = m_atlas.takeDirtyRegions();
+            const QRect fullRect(QPoint(0, 0), atlasSize);
+            if (regions.size() == 1 && regions[0].rect == fullRect) {
+                m_atlasImage = m_atlas.image();
+                m_atlasPatches.clear();
+            } else {
+                m_atlasPatches.reserve(regions.size());
+                for (const GlyphAtlas::Region &region : regions) {
+                    if (region.image.isNull() || region.rect.isEmpty()) continue;
+                    TerminalAtlasPatch patch;
+                    patch.rect = region.rect;
+                    patch.image = region.image;
+                    m_atlasPatches.append(std::move(patch));
+                }
+                if (m_atlasPatches.isEmpty()) m_atlasImage = m_atlas.image();
+            }
+        }
+        m_atlasCapturedVersion = atlasVer;
+    }
+    m_atlasVersion = atlasVer;
     // 当帧的 DPR 随帧入库：updatePaintNode（渲染线程）只读成员，不回读窗口
     // 属性（devicePixelRatio 的回退分支会查 window）——与帧的格子尺寸同源
     m_frameDpr = devicePixelRatio();
+
+    // 帧预算剖析（GUI 线程；report-only / 诊断）
+    const GlyphAtlas::Stats atlasAfter = m_atlas.stats();
+    FrameProfile profile = m_frameProfile;
+    profile.totalNs = static_cast<qint64>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                              std::chrono::steady_clock::now() - profileStart)
+                                              .count());
+    profile.snapshotNs = snapshotNs;
+    profile.buildNs = buildNs;
+    profile.atlasRasterNs = static_cast<qint64>(atlasAfter.rasterNs - atlasBefore.rasterNs);
+    profile.atlasMisses = atlasAfter.misses - atlasBefore.misses;
+    profile.rowCacheRebuilds = m_rowCache.stats().rebuilds - rowRebuildsBefore;
+    profile.atlasFullSnapshot = !m_atlasImage.isNull();
+    profile.atlasPatchCount = static_cast<quint64>(m_atlasPatches.size());
+    profile.budgetNs = kFrameBudgetNs;
+    profile.overBudget = profile.totalNs > profile.budgetNs;
+    profile.frames += 1;
+    if (profile.overBudget) profile.overBudgetFrames += 1;
+    m_frameProfile = profile;
+    if (profile.overBudget && qEnvironmentVariableIsSet("STEER_TERMINAL_TRACE")) {
+        qWarning().noquote() << QStringLiteral(
+                                    "[term] frame budget exceeded: total=%1us build=%2us "
+                                    "raster=%3us misses=%4 budget=%5us")
+                                    .arg(static_cast<double>(profile.totalNs) / 1000.0, 0, 'f', 1)
+                                    .arg(static_cast<double>(profile.buildNs) / 1000.0, 0, 'f', 1)
+                                    .arg(static_cast<double>(profile.atlasRasterNs) / 1000.0, 0,
+                                         'f', 1)
+                                    .arg(profile.atlasMisses)
+                                    .arg(static_cast<double>(profile.budgetNs) / 1000.0, 0, 'f', 1);
+    }
 }
 
 void TerminalItem::consumeFrame(const TerminalFrameData &frame) {
@@ -723,7 +803,7 @@ QSGNode *TerminalItem::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *) 
     // 计时器——真实窗口下本函数在渲染线程（Qt 文档契约）。帧为空（session
     // 未就绪）时节点只画整幅背景
     node->setFrame(m_frame, window(), QSizeF(width(), height()), m_frameDpr, m_atlasImage,
-                   m_atlasVersion);
+                   m_atlasVersion, m_atlasPatches);
     return node;
 }
 
@@ -770,11 +850,19 @@ void TerminalItem::applyFontMetrics(qreal dprOverride) {
     const int oldWidth = m_atlas.cellWidth();
     const int oldHeight = m_atlas.cellHeight();
     m_atlas.configure(font, dpr);
-    if (oldWidth == m_atlas.cellWidth() && oldHeight == m_atlas.cellHeight()) return;
-    emit cellMetricsChanged();
-    m_session->setCellPixelSize(m_atlas.cellWidth(), m_atlas.cellHeight());
-    syncGridSize();
-    refresh();  // atlas 重配：旧 UV 整体作废，必须重建帧
+    // 预热 ASCII 常/粗/斜体 + box-drawing/block，日常键入不触发 atlas 变更
+    m_atlas.warmCommonGlyphs();
+    m_atlas.resetStats();
+    m_atlasCapturedVersion = 0;
+    m_atlasSentOnce = false;
+    m_atlasImage = QImage();
+    m_atlasPatches.clear();
+    if (oldWidth != m_atlas.cellWidth() || oldHeight != m_atlas.cellHeight()) {
+        emit cellMetricsChanged();
+        m_session->setCellPixelSize(m_atlas.cellWidth(), m_atlas.cellHeight());
+        syncGridSize();
+    }
+    refresh();  // atlas 重配：旧 UV 整体作废，必须重建帧（含 DPR 变但度量相同）
 }
 
 void TerminalItem::syncGridSize() {
@@ -2066,6 +2154,16 @@ void TerminalItem::updateHover(const QPointF &itemPos, Qt::KeyboardModifiers mod
         static_cast<uint16_t>(qBound(0, cell.x(), qMax(0, static_cast<int>(m_snap->cols) - 1)));
     const uint16_t row =
         static_cast<uint16_t>(qBound(0, cell.y(), qMax(0, static_cast<int>(m_snap->rows) - 1)));
+    // 廉价拒绝：普通空白/标点格（非 OSC8 超链接格）不可能是链接起始，直接
+    // 跳过缓存 key 构造与逻辑行扫描——mouse tracking 高频移动主路径零分配。
+    const TerminalRow *hoverRow =
+        row < m_snap->screen_rows.size() ? m_snap->screen_rows[row].get() : nullptr;
+    const bool hyperlinked = hoverRow && col < hoverRow->cells.size() &&
+                             hoverRow->cells[col].flags.contains(CellFlags::Hyperlink);
+    if (!hyperlinked && TerminalLinks::cellIsPlainStop(*m_snap, col, row)) {
+        clearHover();
+        return;
+    }
     const bool primary = mods & Qt::ControlModifier;
     const bool shift = mods & Qt::ShiftModifier;
     const auto resolver = snapshotLinkResolver(m_snap);
@@ -2075,9 +2173,8 @@ void TerminalItem::updateHover(const QPointF &itemPos, Qt::KeyboardModifiers mod
         return;
     }
     const bool follow = primary || (shift && TerminalLinks::isUrlAt(*m_snap, col, row, resolver));
-    const bool changed = std::cmp_not_equal(m_hoverCol, col) ||
-                         std::cmp_not_equal(m_hoverRow, row) || m_hoverFollow != follow ||
-                         m_hoverRuns != runs;
+    // 同一链接内横向移动：runs 相同，下划线无需重建帧（指针形状单独跟随）
+    const bool changed = m_hoverFollow != follow || m_hoverRuns != runs;
     m_hoverCol = col;
     m_hoverRow = row;
     m_hoverFollow = follow;

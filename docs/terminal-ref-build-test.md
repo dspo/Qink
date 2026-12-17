@@ -80,13 +80,18 @@
 ### 3.4 性能 / 稳定性
 - **确定性 CPU/结构基准（硬门禁）**：`terminal_bench`（headless/offscreen，不开窗不启 PTY）——`make perf-terminal` 或
   `cmake --build build --target terminal_bench && ./build/terminal_bench --gate --json /tmp/terminal-bench.json`；
-  ctest 注册 `terminal_bench_gate`。计时项（24×80 / 50×200 warm、全屏 TUI 重绘、hover span/cache、节点
-  几何同步）**report-only**，不同机器/负载不作为 CI 毫秒阈值；结构项硬门禁默认底色零背景实例、背景/字形
-  分流、overlay 不进主网格、overlay-only 更新（光标闪烁/hover/marks/preedit）不触发主网格几何重建、
-  RowCache Tier0 零重建、hover 缓存命中。数据口径与 P0 前后对比见 `docs/terminal-perf.md`。
-- **GPU / 端到端压测（report-only / nightly 趋势）**：GPU 上传/渲染与 `yes`、大文件 `cat`、`fullscreen_tui.sh`
-  吞吐、CPU/RSS、输入→回显→帧就绪 p95 对硬件/系统负载敏感，初期只做本地/nightly 趋势报告，不进 ctest
-  硬阈值；像素正确性仍由 `render_test --dpr 1/2` 双腿门禁兜底。
+  ctest 注册 `terminal_bench_gate`（96 checks）。计时项（24×80 / 24×200 / 50×200 / 60×200 4K@2x warm、dense 4K full
+  redraw、TUI/emoji 重绘、cold atlas shaping、snapshot 提取、hover span/cache、节点单行/全行/overlay 同步）**report-only**，
+  不同机器/负载不作为 CI 毫秒阈值；结构项硬门禁默认底色零背景实例、背景/字形分流、overlay 不进主网格、overlay-only
+  不触发主网格几何重建、行带单行局部重建、冷字形增量补丁、RowCache Tier0/Tier2 滚动坐标、hover 缓存命中。
+  数据口径与 P0/P1/P2 前后对比见 `docs/terminal-perf.md`。
+- **GPU 渲染基准（report-only / nightly 趋势）**：`make perf-terminal-render`（`render_test --bench --dpr 2 --json
+  build/render-bench.json`）复用 QQuickRenderControl+GL 离屏 FBO（cocoa 隐藏窗不弹窗），测 idle / 单行输出 /
+  overlay hover / overlay preedit / 800×480 与 4K@DPR2 全屏重绘完整帧（`glFinish`）p50/p95，附 `TerminalItem::FrameProfile`。
+- **端到端 PTY 基准（report-only / nightly 趋势）**：`make perf-terminal-e2e`（`terminal_e2e_bench --json
+  build/e2e-bench.json`，offscreen）——真实 PTY/shell：startup（atlas 冷/热预热 + spawn→首帧）、`yes`/大文件 `cat`
+  吞吐与 CPU/RSS、`fullscreen_tui.sh` SIGWINCH 重绘、后台洪泛下输入→PTY 回显→帧就绪 p50/p95。计时对硬件/系统负载
+  敏感，不进 ctest 硬阈值；证据归档 `docs/evidence/{terminal-bench,render-bench,e2e-bench}.json`。
 - 大输出（`yes`、`cat` 大文件）压测：authority 批处理（8KB/1ms）与 view worker 合并（2ms/256KB）、CPU 占用、UI 输入不被饿死（现有 experience_test 精神）；`RenderHold`（`?2026`）单测（超时 1s 出帧）。
 - RowCache 命中率/帧建耗时（含 4K DPR2），隐藏页零开销；`compress` 后内存回落（若有 RSS 观测）。
 - authority 连接/断开/退出无泄漏（valgrind/ASAN 可选）；线程退出 join 断言。

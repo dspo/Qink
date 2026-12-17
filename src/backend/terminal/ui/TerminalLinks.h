@@ -81,7 +81,9 @@ bool isRawUncHref(const std::string &href);
 bool osc8NeedsConfirm(const std::string &visible, const std::string &url);
 Osc8Display formatOsc8Target(const std::string &raw);
 
-// 2-slot hover 缓存（按软换行行身份 + 坐标）
+// 2-slot hover 缓存：按逻辑行身份（含软换行链）缓存 span；同一链接内
+// 横向移动直接命中已缓存的 run（不再把 col/row 纳入 key 反复 miss），
+// key 为 128-bit 行链指纹，零堆分配（热路径）。
 class HoverSpanCache {
 public:
     static constexpr size_t kSlots = 2;
@@ -100,9 +102,8 @@ private:
         uint32_t rowCount = 0;
         uint32_t firstRow = 0;
         uint16_t cols = 0;
-        uint16_t col = 0;
-        uint16_t row = 0;
-        std::vector<std::pair<RowId, uint64_t>> lines;
+        uint64_t hashLo = 0;
+        uint64_t hashHi = 0;
         friend bool operator==(const Key &, const Key &) = default;
     };
     struct Slot {
@@ -111,20 +112,18 @@ private:
         Key key;
         std::vector<LinkRun> runs;
         bool runsValid = false;
+        uint16_t urlCol = 0;
+        uint16_t urlRow = 0;
         std::optional<bool> urlAt;
     };
-    static Key makeKey(const TerminalSnapshot &snap, uint16_t col, uint16_t row);
-    static void expandLogicalLine(const TerminalSnapshot &snap, uint16_t row,
-                                  std::vector<uint16_t> *rows, uint32_t *firstRow);
+    static Key makeKey(const TerminalSnapshot &snap, uint16_t row);
+    static bool runContains(const std::vector<LinkRun> &runs, uint16_t col, uint16_t row);
     Slot *find(const Key &key);
     Slot &store(const Key &key);
     Slot m_slots[kSlots];
     uint64_t m_stamp = 0;
     size_t m_hits = 0;
     size_t m_misses = 0;
-    bool m_hasLast = false;
-    Key m_lastKey;
-    Slot m_lastSlot;
 };
 
 }  // namespace TerminalLinks

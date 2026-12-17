@@ -1,0 +1,87 @@
+{
+    "duration_ms": 1500,
+    "fullscreen_tui": {
+        "cpu_percent": 3.202353843857003,
+        "duration_ms": 1500.240209,
+        "frame_build": {
+            "mean_ns": 822099.6111111111,
+            "p50_ns": 936708,
+            "p95_ns": 1077250,
+            "samples": 18
+        },
+        "frames": 18,
+        "frames_per_s": 11.998078635686001,
+        "resizes": 10,
+        "rss_bytes": 135774208,
+        "rss_start_bytes": 135774208,
+        "snapshots": 18
+    },
+    "input_latency_under_flood": {
+        "cpu_percent": 142.4875872719188,
+        "duration_ms": 47.032167,
+        "echo": {
+            "mean_ns": 2205058.35,
+            "p50_ns": 2249917,
+            "p95_ns": 2378542,
+            "samples": 20
+        },
+        "frame_ready": {
+            "mean_ns": 2350560.35,
+            "p50_ns": 2297167,
+            "p95_ns": 2444750,
+            "samples": 20
+        },
+        "frames_during": 20,
+        "rss_bytes": 135774208,
+        "rss_start_bytes": 135774208,
+        "samples_requested": 20
+    },
+    "iterations": 5,
+    "mode": "report-only",
+    "startup": {
+        "atlas_warm_cached_ns": 149959,
+        "atlas_warm_cold_ns": 60583375,
+        "spawn_first_frame": {
+            "mean_ns": 7713141.6,
+            "p50_ns": 7939750,
+            "p95_ns": 8603666,
+            "samples": 5
+        }
+    },
+    "throughput_cat": {
+        "bytes": 3221759,
+        "cpu_percent": 188.68469659442613,
+        "duration_ms": 58.736083,
+        "frame_build": {
+            "mean_ns": 1351006,
+            "p50_ns": 1364333,
+            "p95_ns": 1389625,
+            "samples": 7
+        },
+        "frames": 7,
+        "mb_per_s": 52.31041388903451,
+        "rss_bytes": 135774208,
+        "rss_start_bytes": 133201920,
+        "saw_end_marker": true,
+        "snapshots": 7
+    },
+    "throughput_yes": {
+        "bytes": 165502217,
+        "cpu_percent": 252.25388110795788,
+        "cpu_seconds": 3.7868710000000005,
+        "duration_ms": 1501.214167,
+        "frame_build": {
+            "mean_ns": 1247566.875,
+            "p50_ns": 1299292,
+            "p95_ns": 1375167,
+            "samples": 48
+        },
+        "frames": 48,
+        "frames_per_s": 31.974118720130623,
+        "mb_per_s": 105.13837207958738,
+        "rss_bytes": 133185536,
+        "rss_start_bytes": 53936128,
+        "snapshots": 48
+    },
+    "version": 1
+}

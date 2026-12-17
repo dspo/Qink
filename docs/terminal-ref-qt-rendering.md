@@ -1,6 +1,6 @@
 # Terminal reference：Qt 表现层渲染详设（QSG 渲染器 / 快照消费 / overlay）
 
-> 保留现有件：`TerminalItem`（QQuickItem，ItemHasContents/IME/焦点/DPR/padding/启动防线）、`TerminalRenderer`（QSGGeometryNode×6 + 自定义材质 3 类/6 实例 + qsb shader：backdrop / 主背景 / block 光标混色 / 主字形 / overlay 实体 / overlay 字形）、`GlyphAtlas`（QTextLayout/QRawFont/HarfBuzz + QImage + LRU）、`TerminalFont`（内嵌 JetBrains Mono）。
+> 保留现有件：`TerminalItem`（QQuickItem，ItemHasContents/IME/焦点/DPR/padding/启动防线/FrameProfile）、`TerminalRenderer`（QSGMaterial 3 类 + qsb shader：backdrop / 主背景与行带 / block 光标混色 / 主字形与行带 / overlay 实体 / overlay 字形；子节点按行带数量动态展开）、`GlyphAtlas`（QTextLayout/QRawFont/HarfBuzz + QImage + LRU + 预热/脏子图/Stats）、`TerminalFont`（内嵌 JetBrains Mono）。
 > 改动核心：**帧数据源从现有 `TerminalSession`(ghostty render state) 改为新的 `TerminalSession`(开放快照 `TerminalSnapshot`)**；按 opencode `features/terminal-surface/src/grid/*` 的语义补齐行缓存、矢量绘制、overlay、光标与滚动条等（UI 差距清单 P0/P1）。
 
 ## 1. 两相帧管线（保持现有纪律）
@@ -16,13 +16,18 @@ wake（worker 线程 → Qt queued）/ 闪烁定时器 / resize / DPR / theme / 
        · 同步光标闪烁计时器（blinking 且可见才跑）、updateInputMethod()
        · update()
   → updatePaintNode() [渲染线程，GUI 阻塞期]
-       · setFrame(不可变帧, atlas 快照)：atlas 代数变了整幅重建纹理；
-         gridSignature 变才重建/重传主网格 bg/glyph；overlaySignature 变只重建
+       · setFrame(不可变帧, atlas 快照/脏补丁)：首帧/重配/扩容整幅建纹理；其余
+         atlas 版本变化只把脏子图经 QRhi uploadTexture 增量写入既有纹理；
+         gridSignature 变按行带指纹只重建变化带（P1）；overlaySignature 变只重建
          overlay 小节点（光标闪烁、hover 下划线、marks、preedit 不触碰主网格）
-       · 不读快照、不碰 GlyphAtlas、不启停 QTimer
+       · TerminalItem::rebuildFrame 记录 FrameProfile（总/建帧/atlas shaping/行缓存
+         重建/帧预算 4ms；STEER_TERMINAL_TRACE=1 超预算告警）；不读快照/不碰
+         GlyphAtlas/不启停 QTimer
 ```
 
 - P0 分流（`TerminalFrameData`）：`bgInstances` 只含非默认背景格/选区/背景段/装饰线/find 高亮；`glyphInstances` 只含字形。默认底色格不再产背景 quad（整幅 backdrop 已铺底，消除整屏背景 overdraw），同一实例也不再被背景/字形两节点双份展开上传。
+- P1 行带：按 `kGridBandRows=8` 行把主网格切带（`gridBands{bgStart,bgCount,glyphStart,glyphCount,signature}`）；`TerminalFrameNode` 每带一对 bg/glyph 节点，只重建签名变化的带（find 高亮归入最后一带）；行数变化时重建带节点集合。
+- P1 atlas：`GlyphAtlas::warmCommonGlyphs()` 预热 ASCII 可打印常规体 + box-drawing（进程内 warm seed 缓存，后续 sheet 拷贝槽位）；`takeDirtyRegions()` 脏子图由 `TerminalGlyphShader::updateSampledImage` 经 `QRhiResourceUpdateBatch::uploadTexture` 增量上传，仅首帧/重配/扩容/脏区过多走整幅 `createTextureFromImage`。
 
 - 线程纪律不变：`rebuildFrame`/`buildTerminalFrame` 入口 Debug 线程断言；atlas 快照走 `QImage` COW。
 - 隐藏不建帧（`!isVisible()` 早退，含祖先不可见）；`RenderHold` 期间不建帧（`?2026`，超时 1s 由 session 解除）。
@@ -57,7 +62,7 @@ wake（worker 线程 → Qt queued）/ 闪烁定时器 / resize / DPR / theme / 
   - `row.cells` → 逐 cell：`grapheme` 文本（`row.text` 切片/内联）、fg、flags、underline、width（宽字符 2 格、spacer tail 跳过）、selected（选区底色按 `selection_alpha` 与 fg 混色——复用现有 `TerminalBgMaterial` 的 bg 色空间计算）；
   - `row.bg_spans` 游程 → 背景段（先画 bg）；默认底色格不产背景实例；
   - 缺失字素通过 `GlyphAtlas::glyph(cluster,bold,italic,wide)` shaping+光栅化（GUI 线程）；生成 `TerminalCellInstance`（P0-1 背景/字形分流到 `bgInstances` / `glyphInstances`，48B/顶点布局保持）；
-  - 输出 `CachedRow { id, hash, bgInstances, glyphInstances, wrapped, ascii1to1 }`；block 光标 42% 混色已移到 overlay 混色层，光标所在行不再旁路缓存；
+  - 输出 `CachedRow { id, hash, builtRow, bgInstances, glyphInstances, wrapped, ascii1to1 }`；block 光标 42% 混色已移到 overlay 混色层，光标所在行不再旁路缓存；Tier2/3 换槽位复用时按 `(row - builtRow) × cellH` 平移实例 y（修复滚动复用错位）；
   - **全帧组装**：`updatePaintNode` 前把可见槽位的行实例拼成整帧缓冲（O(rows×cells) 拷贝，远小于 shaping；Qt 公共 SG 无 instancing 的既定代价），并计算 `gridSignature`/`overlaySignature`。
 - `ascii_1to1` 快路径：每 cell 单字节 ASCII 时跳过 grapheme 解析/簇切片。
 
@@ -65,11 +70,11 @@ wake（worker 线程 → Qt queued）/ 闪烁定时器 / resize / DPR / theme / 
 
 - **box-drawing / block elements 矢量绘制**：U+2500–257F（box drawing）与 U+2580–259F（block elements）不走字体字形，用四边形/线段直接画（对齐 terminal 字体差异；opencode `draw_cell_art` 的几何表：线宽 band = cell 短边的 1/8 且 ≥1px、弧角/虚线/对角线规则，按 opencode 的 `Px`/`band` 算法移植）。在 QSG 层作为「矢量实例」追加到 bg/fg 趟（或单独节点；注意现有「背景 quad 必须独立节点」的结构红线不变）。
 - **下划线样式**：`UnderlineKind{None,Single,Double,Curly,Dotted,Dashed}` + `underline_color`（缺省 fg）→ 线/点/波浪（正弦近似折线）四边形；`draw_special_underline` 移植。
-- 光标块反色覆盖逻辑保持现有实现（`cursorBlockCovered` 用 cell 实例 bg/fg 互换）。
+- block 光标 42% 混色由独立 `cursorTint` overlay 半透明层绘制（不再改主网格 cell 底色；详见 §5/§6）。
 
 ## 5. Overlay（按 z 序从底到顶）
 
-主网格与 overlay 分成独立 QSGGeometryNode（P0-2）：`backdrop → bg → cursorTint → glyph → overlayBg → overlayGlyph`。
+主网格与 overlay 分成独立 QSGGeometryNode（P0-2）：`backdrop → bg(按行带) → cursorTint → glyph(按行带) → overlayBg → overlayGlyph`（P1 后 bg/glyph 每带一对节点，按带签名局部重建）。
 主网格与 overlay 各带内容指纹（`gridSignature` / `overlaySignature`）：overlay 变化只重建 overlay 小几何，主网格顶点缓冲不重建不重传。
 
 1. **选区 / 背景段 / 装饰线 / Find 高亮**（主背景趟，`bgInstances`）：选区来自 `cell.selected`/`bg_span.selected`（`selection_alpha`，dark 0.25 / light 0.20）；Find 命中非选中 alpha 0.28 / 选中 0.5；都在字形之下、背景之上，属于主网格指纹。
@@ -134,7 +139,11 @@ wake（worker 线程 → Qt queued）/ 闪烁定时器 / resize / DPR / theme / 
   - 隐藏不建帧（自身/祖先隐藏两条路径；回场补一帧）；
   - fullscreen TUI 夹具经 authority+PTY 回放（新链路）。
 - **帧逻辑单测**（offscreen）：overlay 坐标换算、preedit 折行、光标 quad、滚动条几何、mark tooltip 文案。
-- **性能/结构基准**（`terminal_bench`，报告见 `docs/terminal-perf.md`）：确定性计时 report-only；`--gate`（ctest `terminal_bench_gate`）硬门禁默认底色零背景实例、背景/字形分流、overlay 不进主网格、overlay-only 更新（光标闪烁/hover/marks/preedit）不重建主网格几何、row/hover 缓存命中。
+- **性能基准三层**（报告与证据见 `docs/terminal-perf.md`）：
+  - `terminal_bench`（确定性/硬门禁）：`--gate`（ctest `terminal_bench_gate`，96 checks）断言默认底色零背景、bg/glyph 分流、overlay 不进主网格、overlay-only 不重建主网格、行带单行局部更新、冷字形增量补丁、RowCache Tier2 滚动坐标、hover 缓存命中；计时 report-only（含 emoji/4K dense/snapshot 提取/cold atlas）。
+  - `render_test --bench`（GPU report-only/nightly）：cocoa 隐藏窗 QQuickRenderControl+GL 离屏 FBO，测 idle/单行/overlay hover/overlay preedit/800×480 全屏重绘/4K@DPR2 全屏重绘 p50/p95，附 FrameProfile。
+  - `terminal_e2e_bench`（端到端 report-only/nightly）：真实 PTY/shell——startup（含 atlas 冷/热预热）、yes/cat 吞吐 CPU/RSS、fullscreen_tui.sh SIGWINCH 重绘、后台洪泛下输入→PTY 回显→帧就绪 p50/p95。
+- 像素组新增断言：首帧建帧剖析/预算就位、冷 CJK preedit 走 atlas 增量补丁且像素可见、同链接 hover 移动不重建帧、plain 格清理刷新。
 - **a11y 探针**（可选）：Accessible.name/描述。
 
 ## 12. 落地顺序建议（Phase 3）

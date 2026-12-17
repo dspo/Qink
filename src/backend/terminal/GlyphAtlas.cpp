@@ -5,6 +5,7 @@
 #include <QTextLayout>
 #include <QTextOption>
 #include <algorithm>
+#include <chrono>
 #include <limits>
 
 namespace {
@@ -114,11 +115,75 @@ GlyphAtlas::Rect GlyphAtlas::glyph(const QString &text, bool bold, bool italic, 
 
     const GlyphKey key{trimmed, bold, italic, wide};
     if (auto it = m_entries.constFind(key); it != m_entries.constEnd()) {
+        ++m_stats.hits;
         m_slots[it->slotIndex].lastUse = m_useCounter;
         return it->rect;
     }
 
-    return rasterize(key);
+    ++m_stats.misses;
+    const auto t0 = std::chrono::steady_clock::now();
+    const Rect out = rasterize(key);
+    const auto t1 = std::chrono::steady_clock::now();
+    m_stats.rasterNs +=
+        static_cast<quint64>(std::chrono::duration_cast<std::chrono::nanoseconds>(t1 - t0).count());
+    return out;
+}
+
+void GlyphAtlas::warmCommonGlyphs() {
+    if (!ensureConfigured()) return;
+    // 进程内预热快照缓存：同一字体/DPR 的后续 sheet 直接拷贝已光栅化槽位
+    //（~1ms），避免每个 TerminalItem 重复付 200+ 字形的 shaping/光栅化成本。
+    struct WarmData {
+        QImage image;
+        QHash<GlyphKey, Entry> entries;
+        QVector<Slot> slotList;
+        QVector<int> freeSlots;
+        int nextCol = 0;
+        int nextRow = 0;
+        quint64 useCounter = 1;
+        quint64 evictions = 0;
+    };
+    static QHash<QString, WarmData> s_warmCache;
+    const QString cacheKey = QStringLiteral("%1|%2|%3x%4")
+                                 .arg(m_baseFont.key())
+                                 .arg(m_dpr)
+                                 .arg(m_cellWidth)
+                                 .arg(m_cellHeight);
+    if (const auto it = s_warmCache.constFind(cacheKey); it != s_warmCache.constEnd()) {
+        const WarmData &seed = it.value();
+        if (seed.image.size() == m_image.size()) {
+            m_image = seed.image.copy();
+            m_entries = seed.entries;
+            m_slots = seed.slotList;
+            m_freeSlots = seed.freeSlots;
+            m_nextCol = seed.nextCol;
+            m_nextRow = seed.nextRow;
+            m_useCounter = seed.useCounter;
+            m_evictions = seed.evictions;
+            ++m_version;
+            m_dirty.clear();
+            m_stats = Stats{};
+            return;
+        }
+    }
+    const Stats saved = m_stats;
+    m_stats = Stats{};
+    // ASCII 可打印字符（不含空格，常规体）+ box drawing U+2500..257F
+    //（TUI 常驻字形）；粗体/斜体/几何图形等首次出现走增量补丁上传即可。
+    for (uint32_t cp = 0x21; cp <= 0x7E; ++cp) glyph(QString(QChar(cp)), false, false, false);
+    for (uint32_t cp = 0x2500; cp <= 0x257F; ++cp) glyph(QString(QChar(cp)), false, false, false);
+    m_stats = saved;
+    WarmData seed;
+    seed.image = m_image.copy();
+    seed.entries = m_entries;
+    seed.slotList = m_slots;
+    seed.freeSlots = m_freeSlots;
+    seed.nextCol = m_nextCol;
+    seed.nextRow = m_nextRow;
+    seed.useCounter = m_useCounter;
+    seed.evictions = m_evictions;
+    if (s_warmCache.size() >= 8) s_warmCache.clear();
+    s_warmCache.insert(cacheKey, std::move(seed));
 }
 
 GlyphAtlas::Rect GlyphAtlas::rasterize(const GlyphKey &key) {
@@ -163,6 +228,7 @@ GlyphAtlas::Rect GlyphAtlas::rasterize(const GlyphKey &key) {
             if (index < 0) return blankRect();  // 空表 + 扩不动：防御（理论不可达）
             m_entries.remove(m_slots[index].key);
             ++m_evictions;
+            ++m_stats.evictions;
             rect = Rect{m_slots[index].rect.x, m_slots[index].rect.y, slotW, slotH};
             if (rect.x + rect.w > m_image.width())
                 return blankRect();  // 宽度放不下（防御），放弃本字形
@@ -189,9 +255,8 @@ GlyphAtlas::Rect GlyphAtlas::rasterize(const GlyphKey &key) {
 
     // 整簇一次整形 + 定位光栅化：基线固定在 ascent，终端网格定位与字形度量
     // 解耦；出槽内容裁剪（v1 边界：超宽字素簇如多码点 emoji 序列可能被截，
-    // PR4b 再评估逐簇超槽策略）
-    QImage slotImage(QSize(rect.w, rect.h), QImage::Format_RGBA8888);
-    slotImage.fill(0);
+    // PR4b 再评估逐簇超槽策略）。直接画进 atlas 槽位（裁剪 + 先清透明），
+    // 省掉每字形临时 QImage 分配与二次 drawImage 扫描（预热/冷字形显著提速）。
     {
         QTextLayout layout(key.text, variantFont(key.bold, key.italic));
         QTextOption option;
@@ -201,16 +266,17 @@ GlyphAtlas::Rect GlyphAtlas::rasterize(const GlyphKey &key) {
         QTextLine line = layout.createLine();
         line.setPosition(QPointF(0, 0));
         layout.endLayout();
-        QPainter p(&slotImage);
+        const QRect slotRect(rect.x, rect.y, rect.w, rect.h);
+        QPainter p(&m_image);
+        p.setClipRect(slotRect);
+        p.setCompositionMode(QPainter::CompositionMode_Source);
+        p.fillRect(slotRect, Qt::transparent);
+        p.setCompositionMode(QPainter::CompositionMode_SourceOver);
         // draw 的点是「行盒左上角」（不是基线）：行盒自带 ascent 空间，
-        // 行顶画在 0 → 字形基线恰好落在 line.ascent() == m_ascent
-        layout.draw(&p, QPointF(0, 0));
+        // 行顶画在槽位左上 → 字形基线落在 line.ascent() == m_ascent
+        layout.draw(&p, QPointF(rect.x, rect.y));
         p.end();
     }
-    QPainter p(&m_image);
-    p.setCompositionMode(QPainter::CompositionMode_Source);  // 槽位复用要整块覆盖
-    p.drawImage(rect.x, rect.y, slotImage);
-    p.end();
 
     m_entries.insert(key, Entry{rect, index});
     markDirty(QRect(rect.x, rect.y, rect.w, rect.h));
@@ -224,3 +290,5 @@ QList<GlyphAtlas::Region> GlyphAtlas::takeDirtyRegions() {
     m_dirty.clear();
     return regions;
 }
+
+void GlyphAtlas::clearDirtyRegions() { m_dirty.clear(); }

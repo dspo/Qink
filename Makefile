@@ -1,7 +1,7 @@
 BUILD_DIR := build
 APP_BIN   := $(BUILD_DIR)/Steer.app/Contents/MacOS/Steer
 
-.PHONY: dev selftest selftest-all terminal-tests perf-terminal lint lint-cpp hooks audit-main conformance conformance-gate clean
+.PHONY: dev selftest selftest-all terminal-tests perf-terminal perf-terminal-render perf-terminal-e2e lint lint-cpp hooks audit-main conformance conformance-gate clean
 
 dev:
 	@[ -f $(BUILD_DIR)/CMakeCache.txt ] || cmake --preset macos
@@ -130,6 +130,18 @@ perf-terminal:
 	@[ -f $(BUILD_DIR)/CMakeCache.txt ] || cmake --preset macos
 	cmake --build $(BUILD_DIR) --target terminal_bench
 	./$(BUILD_DIR)/terminal_bench --gate
+
+# GPU 渲染帧时间基准（report-only/nightly；需真实平台 OpenGL，不弹窗）
+perf-terminal-render:
+	@[ -f $(BUILD_DIR)/CMakeCache.txt ] || cmake --preset macos
+	cmake --build $(BUILD_DIR) --target render_test
+	QT_QPA_PLATFORM=cocoa $(BUILD_DIR)/render_test --dpr 2 --bench --json $(BUILD_DIR)/render-bench.json
+
+# 端到端 PTY 基准（report-only/nightly；offscreen 无窗，真实 PTY + shell 夹具）
+perf-terminal-e2e:
+	@[ -f $(BUILD_DIR)/CMakeCache.txt ] || cmake --preset macos
+	cmake --build $(BUILD_DIR) --target terminal_e2e_bench
+	QT_QPA_PLATFORM=offscreen $(BUILD_DIR)/terminal_e2e_bench --json $(BUILD_DIR)/e2e-bench.json
 
 lint:
 	sh script/check-thinking-boundary.sh

@@ -1,0 +1,216 @@
+{
+    "failed": false,
+    "iterations": 15,
+    "mode": "report-only",
+    "scenarios": {
+        "full_redraw_4k_dpr2": {
+            "cols": 238,
+            "device_px_h": 2160,
+            "device_px_w": 3840,
+            "dpr": 2,
+            "frame": {
+                "bg_instances": 14280,
+                "cols": 238,
+                "cursor_tint_instances": 0,
+                "glyph_instances": 14280,
+                "grid_bands": 8,
+                "overlay_bg_instances": 1,
+                "overlay_glyph_instances": 0,
+                "rows": 60
+            },
+            "profile": {
+                "atlas_full_snapshot": false,
+                "atlas_misses": 0,
+                "atlas_patches": 0,
+                "atlas_raster_us": 0,
+                "budget_us": 4000,
+                "build_us": 649.917,
+                "frames": 6,
+                "over_budget": false,
+                "over_budget_frames": 1,
+                "row_cache_rebuilds": 1,
+                "total_us": 725.5
+            },
+            "rows": 60,
+            "timing": {
+                "mean_ns": 6049033,
+                "p50_ns": 2973000,
+                "p95_ns": 18540083,
+                "samples": 5
+            }
+        },
+        "full_redraw_800x480": {
+            "cols": 98,
+            "device_px_h": 960,
+            "device_px_w": 1600,
+            "dpr": 2,
+            "frame": {
+                "bg_instances": 2548,
+                "cols": 98,
+                "cursor_tint_instances": 0,
+                "glyph_instances": 2548,
+                "grid_bands": 4,
+                "overlay_bg_instances": 1,
+                "overlay_glyph_instances": 0,
+                "rows": 26
+            },
+            "profile": {
+                "atlas_full_snapshot": false,
+                "atlas_misses": 0,
+                "atlas_patches": 0,
+                "atlas_raster_us": 0,
+                "budget_us": 4000,
+                "build_us": 149.958,
+                "frames": 8,
+                "over_budget": false,
+                "over_budget_frames": 0,
+                "row_cache_rebuilds": 1,
+                "total_us": 166.209
+            },
+            "rows": 26,
+            "timing": {
+                "mean_ns": 1431190.2857142857,
+                "p50_ns": 1065625,
+                "p95_ns": 3836041,
+                "samples": 7
+            }
+        },
+        "idle": {
+            "device_px_h": 960,
+            "device_px_w": 1600,
+            "dpr": 2,
+            "frame": {
+                "bg_instances": 0,
+                "cols": 98,
+                "cursor_tint_instances": 0,
+                "glyph_instances": 5,
+                "grid_bands": 4,
+                "overlay_bg_instances": 1,
+                "overlay_glyph_instances": 0,
+                "rows": 26
+            },
+            "profile": {
+                "atlas_full_snapshot": true,
+                "atlas_misses": 0,
+                "atlas_patches": 0,
+                "atlas_raster_us": 0,
+                "budget_us": 4000,
+                "build_us": 82.666,
+                "frames": 1,
+                "over_budget": false,
+                "over_budget_frames": 0,
+                "row_cache_rebuilds": 26,
+                "total_us": 101.709
+            },
+            "timing": {
+                "mean_ns": 468477.5333333333,
+                "p50_ns": 352958,
+                "p95_ns": 998000,
+                "samples": 15
+            }
+        },
+        "overlay_hover_switch": {
+            "device_px_h": 960,
+            "device_px_w": 1600,
+            "dpr": 2,
+            "frame": {
+                "bg_instances": 0,
+                "cols": 98,
+                "cursor_tint_instances": 0,
+                "glyph_instances": 45,
+                "grid_bands": 4,
+                "overlay_bg_instances": 2,
+                "overlay_glyph_instances": 0,
+                "rows": 26
+            },
+            "profile": {
+                "atlas_full_snapshot": false,
+                "atlas_misses": 0,
+                "atlas_patches": 0,
+                "atlas_raster_us": 0,
+                "budget_us": 4000,
+                "build_us": 11.833,
+                "frames": 16,
+                "over_budget": false,
+                "over_budget_frames": 0,
+                "row_cache_rebuilds": 0,
+                "total_us": 12.917
+            },
+            "timing": {
+                "mean_ns": 668283.4666666667,
+                "p50_ns": 398209,
+                "p95_ns": 3229250,
+                "samples": 15
+            }
+        },
+        "overlay_preedit_toggle": {
+            "device_px_h": 960,
+            "device_px_w": 1600,
+            "dpr": 2,
+            "frame": {
+                "bg_instances": 0,
+                "cols": 98,
+                "cursor_tint_instances": 0,
+                "glyph_instances": 5,
+                "grid_bands": 4,
+                "overlay_bg_instances": 6,
+                "overlay_glyph_instances": 2,
+                "rows": 26
+            },
+            "profile": {
+                "atlas_full_snapshot": false,
+                "atlas_misses": 0,
+                "atlas_patches": 0,
+                "atlas_raster_us": 0,
+                "budget_us": 4000,
+                "build_us": 15.208,
+                "frames": 16,
+                "over_budget": false,
+                "over_budget_frames": 0,
+                "row_cache_rebuilds": 0,
+                "total_us": 16.375
+            },
+            "timing": {
+                "mean_ns": 615919.4666666667,
+                "p50_ns": 447458,
+                "p95_ns": 2621833,
+                "samples": 15
+            }
+        },
+        "single_line_output": {
+            "device_px_h": 960,
+            "device_px_w": 1600,
+            "dpr": 2,
+            "frame": {
+                "bg_instances": 0,
+                "cols": 98,
+                "cursor_tint_instances": 0,
+                "glyph_instances": 320,
+                "grid_bands": 4,
+                "overlay_bg_instances": 1,
+                "overlay_glyph_instances": 0,
+                "rows": 26
+            },
+            "profile": {
+                "atlas_full_snapshot": false,
+                "atlas_misses": 0,
+                "atlas_patches": 0,
+                "atlas_raster_us": 0,
+                "budget_us": 4000,
+                "build_us": 39.417,
+                "frames": 16,
+                "over_budget": false,
+                "over_budget_frames": 0,
+                "row_cache_rebuilds": 1,
+                "total_us": 43.042
+            },
+            "timing": {
+                "mean_ns": 928183.2666666667,
+                "p50_ns": 806250,
+                "p95_ns": 1715291,
+                "samples": 15
+            }
+        }
+    },
+    "version": 1
+}

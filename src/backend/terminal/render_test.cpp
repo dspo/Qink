@@ -29,11 +29,14 @@
 #include <QDir>
 #include <QElapsedTimer>
 #include <QEventLoop>
+#include <QFile>
 #include <QFileInfo>
 #include <QFontInfo>
 #include <QGuiApplication>
 #include <QImage>
 #include <QInputMethodEvent>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QKeyEvent>
 #include <QOffscreenSurface>
 #include <QOpenGLContext>
@@ -50,6 +53,7 @@
 #include <QThread>
 #include <QTimer>
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <functional>
@@ -1337,6 +1341,11 @@ bool instanceEqual(const TerminalCellInstance &a, const TerminalCellInstance &b)
            a.bg[2] == b.bg[2] && a.bg[3] == b.bg[3];
 }
 
+bool gridBandEqual(const TerminalFrameData::GridBand &a, const TerminalFrameData::GridBand &b) {
+    return a.bgStart == b.bgStart && a.bgCount == b.bgCount && a.glyphStart == b.glyphStart &&
+           a.glyphCount == b.glyphCount && a.signature == b.signature;
+}
+
 // 帧快照相等：TerminalFrameData 无 operator==，逐字段比（隐藏期任何偷跑的
 // 重建都会在这里现形）
 bool frameEqual(const TerminalFrameData &a, const TerminalFrameData &b) {
@@ -1350,8 +1359,10 @@ bool frameEqual(const TerminalFrameData &a, const TerminalFrameData &b) {
            a.cursor.x == b.cursor.x && a.cursor.y == b.cursor.y &&
            a.cursor.wideTail == b.cursor.wideTail && a.cursor.blinking == b.cursor.blinking &&
            a.cursor.style == b.cursor.style && a.gridSignature == b.gridSignature &&
-           a.overlaySignature == b.overlaySignature && vecEqual(a.bgInstances, b.bgInstances) &&
-           vecEqual(a.glyphInstances, b.glyphInstances) &&
+           a.overlaySignature == b.overlaySignature && a.gridBands.size() == b.gridBands.size() &&
+           std::equal(a.gridBands.cbegin(), a.gridBands.cend(), b.gridBands.cbegin(),
+                      gridBandEqual) &&
+           vecEqual(a.bgInstances, b.bgInstances) && vecEqual(a.glyphInstances, b.glyphInstances) &&
            vecEqual(a.cursorTintInstances, b.cursorTintInstances) &&
            vecEqual(a.overlayBgInstances, b.overlayBgInstances) &&
            vecEqual(a.overlayGlyphInstances, b.overlayGlyphInstances);
@@ -1482,6 +1493,18 @@ void runPixelTests(GlyphAtlas *atlas, const QString &cwd, int requestedDpr) {
                       "像素：Stage A 网格折算恰为 floor（DPR 双算回归钉）");
 
         const QImage grab = snap("Stage A 基板");
+        {
+            const TerminalItem::FrameProfile prof = item->frameProfile();
+            check(prof.frames >= 1 && prof.buildNs > 0 && prof.totalNs >= prof.buildNs &&
+                      prof.budgetNs == TerminalItem::kFrameBudgetNs && prof.atlasFullSnapshot,
+                  "像素：建帧剖析与帧预算就位（GUI 线程建帧 + 首帧整幅 atlas）",
+                  QStringLiteral("frames=%1 build=%2us total=%3us budget=%4us full=%5")
+                      .arg(prof.frames)
+                      .arg(static_cast<double>(prof.buildNs) / 1000.0, 0, 'f', 1)
+                      .arg(static_cast<double>(prof.totalNs) / 1000.0, 0, 'f', 1)
+                      .arg(static_cast<double>(prof.budgetNs) / 1000.0, 0, 'f', 1)
+                      .arg(prof.atlasFullSnapshot));
+        }
         if (!grab.isNull()) {
             const QColor corner = grab.pixelColor(2, 2);
             check(colorNear(corner, frame.bgColor), "像素：背景精确（左上角）",
@@ -1624,6 +1647,15 @@ void runPixelTests(GlyphAtlas *atlas, const QString &cwd, int requestedDpr) {
             QInputMethodEvent preedit(QStringLiteral("中a"), {});
             item->inputMethodEvent(&preedit);
             const QImage preGrab = snap("preedit");
+            {
+                const TerminalItem::FrameProfile prof = item->frameProfile();
+                check(!prof.atlasFullSnapshot && prof.atlasPatchCount > 0,
+                      "像素：冷字形走 atlas 增量补丁上传（不整幅重建纹理）",
+                      QStringLiteral("full=%1 patches=%2 misses=%3")
+                          .arg(prof.atlasFullSnapshot)
+                          .arg(prof.atlasPatchCount)
+                          .arg(prof.atlasMisses));
+            }
             if (!preGrab.isNull()) {
                 const int ink =
                     countInkPixels(preGrab,
@@ -1792,6 +1824,35 @@ void runPixelTests(GlyphAtlas *atlas, const QString &cwd, int requestedDpr) {
                       .arg(belowColored)
                       .arg(span));
         }
+
+        // P2：同一链接内横向移动不触发 refresh；移到普通空白格才清 hover 刷新
+        const quint64 framesBeforeMove = item->frameProfile().frames;
+        const QPointF sameLinkPos(item->padding() + 15.5 * cw / dpr,
+                                  item->padding() + 0.5 * ch / dpr);
+        QHoverEvent hoverSame(QEvent::HoverMove, sameLinkPos, sameLinkPos, sameLinkPos,
+                              Qt::NoModifier);
+        QCoreApplication::sendEvent(item, &hoverSame);
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+        harness.renderFrame();
+        check(item->frameProfile().frames == framesBeforeMove &&
+                  item->frameOptions().hoverLinks.size() == 1 &&
+                  item->frameOptions().hoverLinks[0].startCol == 2 &&
+                  item->frameOptions().hoverLinks[0].endCol == 23,
+              "像素：同一链接内 hover 移动不重建帧（runs 不变）",
+              QStringLiteral("frames %1 → %2")
+                  .arg(framesBeforeMove)
+                  .arg(item->frameProfile().frames));
+        const QPointF plainPos(item->padding() + 40.5 * cw / dpr, item->padding() + 0.5 * ch / dpr);
+        QHoverEvent hoverPlain(QEvent::HoverMove, plainPos, plainPos, plainPos, Qt::NoModifier);
+        QCoreApplication::sendEvent(item, &hoverPlain);
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+        harness.renderFrame();
+        check(item->frameProfile().frames > framesBeforeMove &&
+                  item->frameOptions().hoverLinks.isEmpty(),
+              "像素：移到普通空白格 hover 清除并刷新一帧",
+              QStringLiteral("frames=%1 hover=%2")
+                  .arg(item->frameProfile().frames)
+                  .arg(item->frameOptions().hoverLinks.size()));
     }
 
     stageRunning = "Stage H2（mouse tracking 下保留 hover 下划线）";
@@ -2301,6 +2362,403 @@ void runRowCacheFrameTest(GlyphAtlas *atlas, const QString &cwd) {
     delete stream;
 }
 
+// ---- GPU 渲染基准（report-only / nightly 趋势；--bench 模式）----
+// 复用 GlHarness（QQuickRenderControl + OpenGL 离屏 FBO）测完整帧渲染：
+// polishItems → beginFrame → sync（updatePaintNode 几何同步）→ render →
+// endFrame → glFinish，覆盖 CPU 建帧/几何同步 + GPU 提交与片元完成。
+// 不在 PR 门禁里卡毫秒阈值；JSON 落盘供趋势对比（docs/terminal-perf.md）。
+
+struct BenchTiming {
+    std::vector<double> samplesNs;
+    void add(double ns) { samplesNs.push_back(ns); }
+    double percentile(double p) const {
+        if (samplesNs.empty()) return 0.0;
+        std::vector<double> sorted = samplesNs;
+        std::sort(sorted.begin(), sorted.end());
+        const size_t idx =
+            std::min(sorted.size() - 1,
+                     static_cast<size_t>(std::ceil(p * static_cast<double>(sorted.size())) - 1));
+        return sorted[idx];
+    }
+    double mean() const {
+        if (samplesNs.empty()) return 0.0;
+        double sum = 0;
+        for (double v : samplesNs) sum += v;
+        return sum / static_cast<double>(samplesNs.size());
+    }
+    QJsonObject json() const {
+        QJsonObject o;
+        o.insert(QStringLiteral("samples"), static_cast<qint64>(samplesNs.size()));
+        o.insert(QStringLiteral("p50_ns"), percentile(0.50));
+        o.insert(QStringLiteral("p95_ns"), percentile(0.95));
+        o.insert(QStringLiteral("mean_ns"), mean());
+        return o;
+    }
+};
+
+struct BenchScenario {
+    QString name;
+    BenchTiming timing;
+    QJsonObject extra;
+};
+
+double gpuFrameNs(GlHarness &harness) {
+    const auto t0 = std::chrono::steady_clock::now();
+    harness.renderFrame();
+    harness.fns->glFinish();
+    const auto t1 = std::chrono::steady_clock::now();
+    return static_cast<double>(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(t1 - t0).count());
+}
+
+QString snapshotTextAt(const std::shared_ptr<const TerminalSnapshot> &snap, int row) {
+    if (!snap || row < 0 || static_cast<size_t>(row) >= snap->screen_rows.size() ||
+        !snap->screen_rows[static_cast<size_t>(row)])
+        return {};
+    const TerminalRow &tr = *snap->screen_rows[static_cast<size_t>(row)];
+    QString text;
+    for (const RenderedCell &cell : tr.cells) {
+        const std::string t = tr.cellString(cell);
+        if (t.empty())
+            text += QLatin1Char(' ');
+        else
+            text += QString::fromStdString(t);
+    }
+    return text;
+}
+
+bool waitSnapshotContains(TerminalSession *session, const QString &needle, int timeoutMs) {
+    if (!session) return false;
+    QElapsedTimer timer;
+    timer.start();
+    while (!timer.hasExpired(timeoutMs)) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+        const auto snap = session->snapshot();
+        if (snap) {
+            const int rowCount = static_cast<int>(snap->screen_rows.size());
+            for (int r = 0; r < rowCount; ++r) {
+                if (snapshotTextAt(snap, r).contains(needle)) return true;
+            }
+        }
+        QThread::msleep(1);
+    }
+    return false;
+}
+
+bool waitSnapshotGenerationAfter(TerminalSession *session, uint64_t oldGen, int timeoutMs) {
+    QElapsedTimer timer;
+    timer.start();
+    while (!timer.hasExpired(timeoutMs)) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+        if (session->generation() != oldGen && session->snapshot()) return true;
+        QThread::msleep(1);
+    }
+    return false;
+}
+
+QByteArray makeFullRedrawPayload(int cols, int rows, int frameNo, QString *markerOut) {
+    const QString marker = QStringLiteral("ZZEND%1").arg(frameNo);
+    if (markerOut) *markerOut = marker;
+    QByteArray out;
+    out.reserve(cols * rows * 2 + rows * 24 + 64);
+    out += "\033[0m\033[2J";
+    static const char *kColors[] = {"235", "236", "238", "24", "60", "95", "30", "53"};
+    for (int r = 0; r < rows; ++r) {
+        out += "\033[";
+        out += QByteArray::number(r + 1);
+        out += ";1H\033[48;5;";
+        out += kColors[static_cast<size_t>(r) % std::size(kColors)];
+        out += "m\033[38;5;";
+        out += kColors[static_cast<size_t>(r + 3) % std::size(kColors)];
+        out += "m";
+        QByteArray line;
+        line.reserve(cols);
+        for (int c = 0; c < cols; ++c) line += static_cast<char>('A' + ((r + c) % 26));
+        if (r == rows - 1) {
+            const QByteArray mb = marker.toLatin1();
+            if (cols >= mb.size()) {
+                for (int i = 0; i < mb.size(); ++i) line[line.size() - mb.size() + i] = mb[i];
+            }
+        }
+        out += line;
+    }
+    out += "\033[0m";
+    return out;
+}
+
+QJsonObject profileJson(const TerminalItem::FrameProfile &p) {
+    QJsonObject o;
+    o.insert(QStringLiteral("total_us"), static_cast<double>(p.totalNs) / 1000.0);
+    o.insert(QStringLiteral("build_us"), static_cast<double>(p.buildNs) / 1000.0);
+    o.insert(QStringLiteral("atlas_raster_us"), static_cast<double>(p.atlasRasterNs) / 1000.0);
+    o.insert(QStringLiteral("atlas_misses"), static_cast<qint64>(p.atlasMisses));
+    o.insert(QStringLiteral("row_cache_rebuilds"), static_cast<qint64>(p.rowCacheRebuilds));
+    o.insert(QStringLiteral("atlas_full_snapshot"), p.atlasFullSnapshot);
+    o.insert(QStringLiteral("atlas_patches"), static_cast<qint64>(p.atlasPatchCount));
+    o.insert(QStringLiteral("budget_us"), static_cast<double>(p.budgetNs) / 1000.0);
+    o.insert(QStringLiteral("over_budget"), p.overBudget);
+    o.insert(QStringLiteral("frames"), static_cast<qint64>(p.frames));
+    o.insert(QStringLiteral("over_budget_frames"), static_cast<qint64>(p.overBudgetFrames));
+    return o;
+}
+
+TerminalItem *spawnBenchItem(GlHarness &harness, const char *cmd, const QString &cwd, bool *ok) {
+    bool started = false;
+    TerminalItem *item = spawnStageItem(harness, cmd, cwd, &started);
+    *ok = started && item != nullptr;
+    return item;
+}
+
+QJsonObject frameInstanceJson(const TerminalFrameData &f) {
+    QJsonObject o;
+    o.insert(QStringLiteral("cols"), f.cols);
+    o.insert(QStringLiteral("rows"), f.rows);
+    o.insert(QStringLiteral("bg_instances"), static_cast<qint64>(f.bgInstances.size()));
+    o.insert(QStringLiteral("glyph_instances"), static_cast<qint64>(f.glyphInstances.size()));
+    o.insert(QStringLiteral("cursor_tint_instances"),
+             static_cast<qint64>(f.cursorTintInstances.size()));
+    o.insert(QStringLiteral("overlay_bg_instances"),
+             static_cast<qint64>(f.overlayBgInstances.size()));
+    o.insert(QStringLiteral("overlay_glyph_instances"),
+             static_cast<qint64>(f.overlayGlyphInstances.size()));
+    o.insert(QStringLiteral("grid_bands"), static_cast<qint64>(f.gridBands.size()));
+    return o;
+}
+
+int runRenderBench(const QString &cwd, int iterations, const QString &jsonPath) {
+    iterations = qMax(5, iterations);
+    std::vector<BenchScenario> scenarios;
+    bool failed = false;
+    QJsonObject result;
+    result.insert(QStringLiteral("version"), 1);
+    result.insert(QStringLiteral("iterations"), iterations);
+    result.insert(QStringLiteral("mode"), QStringLiteral("report-only"));
+
+    auto addScenario = [&](const QString &name, BenchTiming &&timing, QJsonObject extra = {}) {
+        BenchScenario sc;
+        sc.name = name;
+        sc.timing = std::move(timing);
+        sc.extra = std::move(extra);
+        scenarios.push_back(std::move(sc));
+    };
+
+    // ---- 小尺寸（800×480 逻辑）: idle / 单行输出 / hover / preedit / 全屏重绘 ----
+    {
+        GlHarness h;
+        if (!h.create(QSize(800, 480))) {
+            std::printf("FAIL GPU bench：GL render control 初始化失败\n");
+            h.destroy();
+            return 1;
+        }
+        const qreal dpr = h.window->effectiveDevicePixelRatio();
+        auto finishScenario = [&](const QString &name, BenchTiming &&t, TerminalItem *item,
+                                  const QJsonObject &extraIn = {}) {
+            QJsonObject extra = extraIn;
+            extra.insert(QStringLiteral("dpr"), dpr);
+            extra.insert(QStringLiteral("device_px_w"), h.deviceSize.width());
+            extra.insert(QStringLiteral("device_px_h"), h.deviceSize.height());
+            if (item) {
+                extra.insert(QStringLiteral("profile"), profileJson(item->frameProfile()));
+                extra.insert(QStringLiteral("frame"), frameInstanceJson(item->frame()));
+            }
+            std::printf("BENCH-GPU %-28s p50=%9.1f us  p95=%9.1f us  n=%d\n",
+                        name.toUtf8().constData(), t.percentile(0.50) / 1000.0,
+                        t.percentile(0.95) / 1000.0, static_cast<int>(t.samplesNs.size()));
+            std::fflush(stdout);
+            addScenario(name, std::move(t), extra);
+        };
+
+        // 1) idle 帧
+        {
+            bool ok = false;
+            TerminalItem *item = spawnBenchItem(h, "printf 'READY\\n'; cat", cwd, &ok);
+            if (!ok) {
+                failed = true;
+            } else {
+                waitSnapshotContains(item->session(), QStringLiteral("READY"), 5000);
+                for (int i = 0; i < 4; ++i) h.renderFrame();
+                BenchTiming t;
+                for (int i = 0; i < iterations; ++i) t.add(gpuFrameNs(h));
+                finishScenario(QStringLiteral("idle"), std::move(t), item);
+            }
+        }
+        // 2) 单行输出（PTY cat 回显 → 建帧 + 几何同步 + GPU）
+        {
+            bool ok = false;
+            TerminalItem *item =
+                spawnBenchItem(h, "printf 'READY\\n'; stty raw -echo; cat", cwd, &ok);
+            if (!ok) {
+                failed = true;
+            } else {
+                waitSnapshotContains(item->session(), QStringLiteral("READY"), 5000);
+                h.renderFrame();
+                BenchTiming t;
+                for (int i = 0; i < iterations; ++i) {
+                    const QString marker = QStringLiteral("LINE%1").arg(i, 4, 10, QLatin1Char('0'));
+                    const uint64_t gen = item->session()->generation();
+                    item->session()->write(
+                        (marker + QStringLiteral(" hello terminal\r\n")).toLatin1());
+                    if (!waitSnapshotContains(item->session(), marker, 5000) &&
+                        !waitSnapshotGenerationAfter(item->session(), gen, 1000)) {
+                        failed = true;
+                        break;
+                    }
+                    t.add(gpuFrameNs(h));
+                }
+                finishScenario(QStringLiteral("single_line_output"), std::move(t), item);
+            }
+        }
+        // 3) hover 两个链接间切换（overlay-only 更新）
+        {
+            bool ok = false;
+            TerminalItem *item = spawnBenchItem(
+                h,
+                "printf '  \\033[33mhttp://127.0.0.1\\033[0m\\033[32m:8080\\033[0m\\n"
+                "http://example.com/other\\n'; cat",
+                cwd, &ok);
+            if (!ok) {
+                failed = true;
+            } else {
+                waitSnapshotContains(item->session(), QStringLiteral("http://example.com/other"),
+                                     5000);
+                h.renderFrame();
+                const QSize cell(item->glyphAtlas()->cellWidth(), item->glyphAtlas()->cellHeight());
+                const qreal cellW = static_cast<qreal>(cell.width()) / dpr;
+                const qreal cellH = static_cast<qreal>(cell.height()) / dpr;
+                const QPointF posA(item->padding() + 8.5 * cellW, item->padding() + 0.5 * cellH);
+                const QPointF posB(item->padding() + 5.5 * cellW, item->padding() + 1.5 * cellH);
+                BenchTiming t;
+                for (int i = 0; i < iterations; ++i) {
+                    const QPointF pos = (i % 2 == 0) ? posA : posB;
+                    QHoverEvent hover(QEvent::HoverMove, pos, pos, pos, Qt::NoModifier);
+                    QCoreApplication::sendEvent(item, &hover);
+                    t.add(gpuFrameNs(h));
+                }
+                finishScenario(QStringLiteral("overlay_hover_switch"), std::move(t), item);
+            }
+        }
+        // 4) preedit 切换（overlay 字形 + 实体层更新）
+        {
+            bool ok = false;
+            TerminalItem *item = spawnBenchItem(h, "printf 'HELLO'; cat", cwd, &ok);
+            if (!ok) {
+                failed = true;
+            } else {
+                waitSnapshotContains(item->session(), QStringLiteral("HELLO"), 5000);
+                h.renderFrame();
+                BenchTiming t;
+                for (int i = 0; i < iterations; ++i) {
+                    QInputMethodEvent preedit(
+                        (i % 2 == 0) ? QStringLiteral("ab") : QStringLiteral("cd"), {});
+                    item->inputMethodEvent(&preedit);
+                    t.add(gpuFrameNs(h));
+                }
+                finishScenario(QStringLiteral("overlay_preedit_toggle"), std::move(t), item);
+            }
+        }
+        // 5) 小尺寸全屏重绘（PTY cat 回放满屏 ANSI）
+        {
+            bool ok = false;
+            TerminalItem *item =
+                spawnBenchItem(h, "printf 'READY\\n'; stty raw -echo; cat", cwd, &ok);
+            if (!ok) {
+                failed = true;
+            } else {
+                waitSnapshotContains(item->session(), QStringLiteral("READY"), 5000);
+                h.renderFrame();
+                const int fullIter = qMax(5, iterations / 2);
+                const int cols = item->cols();
+                const int rows = item->rows();
+                BenchTiming t;
+                for (int i = 0; i < fullIter; ++i) {
+                    QString marker;
+                    const QByteArray payload = makeFullRedrawPayload(cols, rows, i, &marker);
+                    item->session()->write(payload);
+                    if (!waitSnapshotContains(item->session(), marker, 8000)) {
+                        failed = true;
+                        break;
+                    }
+                    t.add(gpuFrameNs(h));
+                }
+                QJsonObject extra;
+                extra.insert(QStringLiteral("cols"), cols);
+                extra.insert(QStringLiteral("rows"), rows);
+                finishScenario(QStringLiteral("full_redraw_800x480"), std::move(t), item, extra);
+            }
+        }
+        const qreal smallDpr = dpr;
+        Q_UNUSED(smallDpr);
+        h.destroy();
+    }
+
+    // ---- 4K@2x 等效（1920×1080 逻辑 × DPR2 = 3840×2160 设备像素）全屏重绘 ----
+    {
+        GlHarness h;
+        if (!h.create(QSize(1920, 1080))) {
+            std::printf("FAIL GPU bench 4K：GL render control 初始化失败\n");
+            h.destroy();
+            failed = true;
+        } else {
+            const qreal dpr = h.window->effectiveDevicePixelRatio();
+            bool ok = false;
+            TerminalItem *item =
+                spawnBenchItem(h, "printf 'READY\\n'; stty raw -echo; cat", cwd, &ok);
+            if (!ok) {
+                failed = true;
+            } else {
+                waitSnapshotContains(item->session(), QStringLiteral("READY"), 5000);
+                h.renderFrame();
+                const int fullIter = qMax(4, iterations / 3);
+                const int cols = item->cols();
+                const int rows = item->rows();
+                BenchTiming t;
+                for (int i = 0; i < fullIter; ++i) {
+                    QString marker;
+                    const QByteArray payload = makeFullRedrawPayload(cols, rows, 100 + i, &marker);
+                    item->session()->write(payload);
+                    if (!waitSnapshotContains(item->session(), marker, 15000)) {
+                        failed = true;
+                        break;
+                    }
+                    t.add(gpuFrameNs(h));
+                }
+                QJsonObject extra;
+                extra.insert(QStringLiteral("dpr"), dpr);
+                extra.insert(QStringLiteral("device_px_w"), h.deviceSize.width());
+                extra.insert(QStringLiteral("device_px_h"), h.deviceSize.height());
+                extra.insert(QStringLiteral("cols"), cols);
+                extra.insert(QStringLiteral("rows"), rows);
+                extra.insert(QStringLiteral("profile"), profileJson(item->frameProfile()));
+                extra.insert(QStringLiteral("frame"), frameInstanceJson(item->frame()));
+                std::printf("BENCH-GPU %-28s p50=%9.1f us  p95=%9.1f us  n=%d\n",
+                            "full_redraw_4k_dpr2", t.percentile(0.50) / 1000.0,
+                            t.percentile(0.95) / 1000.0, static_cast<int>(t.samplesNs.size()));
+                std::fflush(stdout);
+                addScenario(QStringLiteral("full_redraw_4k_dpr2"), std::move(t), extra);
+            }
+            h.destroy();
+        }
+    }
+
+    QJsonObject scenObj;
+    for (const BenchScenario &sc : scenarios) {
+        QJsonObject o = sc.extra;
+        o.insert(QStringLiteral("timing"), sc.timing.json());
+        scenObj.insert(sc.name, o);
+    }
+    result.insert(QStringLiteral("scenarios"), scenObj);
+    result.insert(QStringLiteral("failed"), failed);
+    if (!jsonPath.isEmpty()) {
+        QFile file(jsonPath);
+        if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+            std::printf("FAIL GPU bench：无法写 JSON %s\n", qPrintable(jsonPath));
+            return 1;
+        }
+        file.write(QJsonDocument(result).toJson(QJsonDocument::Indented));
+    }
+    return failed ? 1 : 0;
+}
+
 }  // namespace
 
 int main(int argc, char **argv) {
@@ -2315,11 +2773,20 @@ int main(int argc, char **argv) {
     // 函数，不振荡）
     int requestedDpr = 0;
     bool dprChild = false;
+    bool benchMode = false;
+    int benchIterations = 30;
+    QString benchJsonPath;
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--dpr") == 0 && i + 1 < argc)
             requestedDpr = QString::fromLocal8Bit(argv[++i]).toInt();
         else if (std::strcmp(argv[i], "--dpr-child") == 0)
             dprChild = true;
+        else if (std::strcmp(argv[i], "--bench") == 0)
+            benchMode = true;
+        else if (std::strcmp(argv[i], "--bench-iterations") == 0 && i + 1 < argc)
+            benchIterations = QString::fromLocal8Bit(argv[++i]).toInt();
+        else if (std::strcmp(argv[i], "--json") == 0 && i + 1 < argc)
+            benchJsonPath = QString::fromLocal8Bit(argv[++i]);
     }
 
     // 绝不开桌面窗口：平台未显式指定时强制 offscreen。注意：offscreen 平台
@@ -2397,6 +2864,13 @@ int main(int argc, char **argv) {
         }
     }
 
+    const QString cwd = QDir(QDir::tempPath()).filePath(QStringLiteral("steer-render-test"));
+    if (benchMode) {
+        QDir().mkpath(cwd);
+        return runRenderBench(cwd, benchIterations, benchJsonPath);
+    }
+    QDir().mkpath(cwd);
+
     QTimer watchdog;
     watchdog.setSingleShot(true);
     QObject::connect(&watchdog, &QTimer::timeout, [] {
@@ -2404,9 +2878,6 @@ int main(int argc, char **argv) {
         std::exit(2);
     });
     watchdog.start(kGlobalWatchdogMs);
-
-    const QString cwd = QDir(QDir::tempPath()).filePath(QStringLiteral("steer-render-test"));
-    QDir().mkpath(cwd);
 
     GlyphAtlas atlas;
     // #8：终端字体走内嵌 JetBrains Mono（13 逻辑像素）；先断言注册成功，

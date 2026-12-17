@@ -1,0 +1,561 @@
+{
+    "cold_atlas_shaping_dense_80x24": {
+        "atlas_misses": 80,
+        "atlas_raster": {
+            "mean_ns": 715232.1428571428,
+            "p50_ns": 699837,
+            "p95_ns": 796877
+        },
+        "frame_build": {
+            "mean_ns": 2066422.5714285714,
+            "p50_ns": 2041000,
+            "p95_ns": 2157125
+        },
+        "raster_share": 0.34288926996570307
+    },
+    "frame_build_ascii_24x200_warm": {
+        "instances": {
+            "bg": 0,
+            "bg_quad_area_ratio": 0,
+            "cursor_tint": 0,
+            "frame_bytes": 61504,
+            "glyph": 960,
+            "grid_bands": 3,
+            "grid_instances": 960,
+            "overlay_bg": 1,
+            "overlay_glyph": 0,
+            "overlay_instances": 1,
+            "total": 961,
+            "total_vertices": 5766
+        },
+        "row_cache": {
+            "bytes": 63632,
+            "hits": 1440,
+            "misses": 0,
+            "rebuilds": 0,
+            "tier0": 1440
+        },
+        "timing": {
+            "mean_ns": 23430.633333333335,
+            "p50_ns": 23000,
+            "p95_ns": 25958
+        }
+    },
+    "frame_build_ascii_24x80_warm": {
+        "instances": {
+            "bg": 0,
+            "bg_quad_area_ratio": 0,
+            "cursor_tint": 0,
+            "frame_bytes": 61504,
+            "glyph": 960,
+            "grid_bands": 3,
+            "grid_instances": 960,
+            "overlay_bg": 1,
+            "overlay_glyph": 0,
+            "overlay_instances": 1,
+            "total": 961,
+            "total_vertices": 5766
+        },
+        "row_cache": {
+            "bytes": 63632,
+            "hits": 1440,
+            "misses": 0,
+            "rebuilds": 0,
+            "tier0": 1440
+        },
+        "timing": {
+            "mean_ns": 24623,
+            "p50_ns": 23167,
+            "p95_ns": 29333
+        }
+    },
+    "frame_build_ascii_50x200_full_redraw": {
+        "instances": {
+            "bg": 0,
+            "bg_quad_area_ratio": 0,
+            "cursor_tint": 0,
+            "frame_bytes": 126464,
+            "glyph": 1975,
+            "grid_bands": 7,
+            "grid_instances": 1975,
+            "overlay_bg": 1,
+            "overlay_glyph": 0,
+            "overlay_instances": 1,
+            "total": 1976,
+            "total_vertices": 11856
+        },
+        "row_cache": {
+            "hits": 0,
+            "misses": 1500,
+            "rebuilds": 1500
+        },
+        "timing": {
+            "mean_ns": 3148183.3,
+            "p50_ns": 3152750,
+            "p95_ns": 3297291
+        }
+    },
+    "frame_build_ascii_50x200_warm": {
+        "instances": {
+            "bg": 0,
+            "bg_quad_area_ratio": 0,
+            "cursor_tint": 0,
+            "frame_bytes": 126464,
+            "glyph": 1975,
+            "grid_bands": 7,
+            "grid_instances": 1975,
+            "overlay_bg": 1,
+            "overlay_glyph": 0,
+            "overlay_instances": 1,
+            "total": 1976,
+            "total_vertices": 11856
+        },
+        "row_cache": {
+            "bytes": 130672,
+            "hits": 3000,
+            "misses": 0,
+            "rebuilds": 0,
+            "tier0": 3000
+        },
+        "timing": {
+            "mean_ns": 41352.066666666666,
+            "p50_ns": 41000,
+            "p95_ns": 42459
+        }
+    },
+    "frame_build_ascii_60x200_4k2x_warm": {
+        "instances": {
+            "bg": 0,
+            "bg_quad_area_ratio": 0,
+            "cursor_tint": 0,
+            "frame_bytes": 152192,
+            "glyph": 2377,
+            "grid_bands": 8,
+            "grid_instances": 2377,
+            "overlay_bg": 1,
+            "overlay_glyph": 0,
+            "overlay_instances": 1,
+            "total": 2378,
+            "total_vertices": 14268
+        },
+        "row_cache": {
+            "bytes": 157200,
+            "hits": 3600,
+            "misses": 0,
+            "rebuilds": 0,
+            "tier0": 3600
+        },
+        "timing": {
+            "mean_ns": 50965.96666666667,
+            "p50_ns": 49625,
+            "p95_ns": 63541
+        }
+    },
+    "frame_build_cjk_50x200_warm": {
+        "instances": {
+            "bg": 0,
+            "bg_quad_area_ratio": 0,
+            "cursor_tint": 0,
+            "frame_bytes": 118336,
+            "glyph": 1848,
+            "grid_bands": 7,
+            "grid_instances": 1848,
+            "overlay_bg": 1,
+            "overlay_glyph": 0,
+            "overlay_instances": 1,
+            "total": 1849,
+            "total_vertices": 11094
+        },
+        "row_cache": {
+            "bytes": 122544,
+            "hits": 3000,
+            "misses": 0,
+            "rebuilds": 0,
+            "tier0": 3000
+        },
+        "timing": {
+            "mean_ns": 42226.4,
+            "p50_ns": 41667,
+            "p95_ns": 45417
+        }
+    },
+    "frame_build_dense_60x200_4k2x_full_redraw": {
+        "instances": {
+            "bg": 0,
+            "bg_quad_area_ratio": 0,
+            "cursor_tint": 0,
+            "frame_bytes": 768064,
+            "glyph": 12000,
+            "grid_bands": 8,
+            "grid_instances": 12000,
+            "overlay_bg": 1,
+            "overlay_glyph": 0,
+            "overlay_instances": 1,
+            "total": 12001,
+            "total_vertices": 72006
+        },
+        "row_cache": {
+            "misses": 600,
+            "rebuilds": 600
+        },
+        "timing": {
+            "mean_ns": 8402883.5,
+            "p50_ns": 8389084,
+            "p95_ns": 8926125
+        }
+    },
+    "frame_build_dense_60x200_4k2x_warm": {
+        "instances": {
+            "bg": 0,
+            "bg_quad_area_ratio": 0,
+            "cursor_tint": 0,
+            "frame_bytes": 768064,
+            "glyph": 12000,
+            "grid_bands": 8,
+            "grid_instances": 12000,
+            "overlay_bg": 1,
+            "overlay_glyph": 0,
+            "overlay_instances": 1,
+            "total": 12001,
+            "total_vertices": 72006
+        },
+        "row_cache": {
+            "bytes": 773072,
+            "hits": 3600,
+            "misses": 0,
+            "rebuilds": 0,
+            "tier0": 3600
+        },
+        "timing": {
+            "mean_ns": 143677.13333333333,
+            "p50_ns": 142084,
+            "p95_ns": 152917
+        }
+    },
+    "frame_build_emoji_24x80_full_redraw": {
+        "instances": {
+            "bg": 0,
+            "bg_quad_area_ratio": 0,
+            "cursor_tint": 0,
+            "frame_bytes": 13888,
+            "glyph": 216,
+            "grid_bands": 3,
+            "grid_instances": 216,
+            "overlay_bg": 1,
+            "overlay_glyph": 0,
+            "overlay_instances": 1,
+            "total": 217,
+            "total_vertices": 1302
+        },
+        "row_cache": {
+            "misses": 720,
+            "rebuilds": 720
+        },
+        "timing": {
+            "mean_ns": 218984.53333333333,
+            "p50_ns": 217333,
+            "p95_ns": 244166
+        }
+    },
+    "frame_build_emoji_24x80_warm": {
+        "instances": {
+            "bg": 0,
+            "bg_quad_area_ratio": 0,
+            "cursor_tint": 0,
+            "frame_bytes": 13888,
+            "glyph": 216,
+            "grid_bands": 3,
+            "grid_instances": 216,
+            "overlay_bg": 1,
+            "overlay_glyph": 0,
+            "overlay_instances": 1,
+            "total": 217,
+            "total_vertices": 1302
+        },
+        "row_cache": {
+            "bytes": 16016,
+            "hits": 1440,
+            "misses": 0,
+            "rebuilds": 0,
+            "tier0": 1440
+        },
+        "timing": {
+            "mean_ns": 14279.233333333334,
+            "p50_ns": 14291,
+            "p95_ns": 14792
+        }
+    },
+    "frame_build_tui_50x200_full_redraw": {
+        "instances": {
+            "bg": 116,
+            "bg_quad_area_ratio": 0.016885714285714285,
+            "cursor_tint": 0,
+            "frame_bytes": 125760,
+            "glyph": 1848,
+            "grid_bands": 7,
+            "grid_instances": 1964,
+            "overlay_bg": 1,
+            "overlay_glyph": 0,
+            "overlay_instances": 1,
+            "total": 1965,
+            "total_vertices": 11790
+        },
+        "row_cache": {
+            "hits": 0,
+            "misses": 1500,
+            "rebuilds": 1500
+        },
+        "timing": {
+            "mean_ns": 2018683.2666666666,
+            "p50_ns": 2037625,
+            "p95_ns": 2197542
+        }
+    },
+    "gate": {
+        "checks": 96,
+        "failures": 0
+    },
+    "iterations": 60,
+    "links_hover_cache_ascii_80": {
+        "mean_ns": 335.09591666666665,
+        "p50_ns": 333,
+        "p95_ns": 375
+    },
+    "links_hover_cache_cjk_prefix": {
+        "mean_ns": 341.874,
+        "p50_ns": 333,
+        "p95_ns": 416
+    },
+    "links_hover_cache_long_200": {
+        "mean_ns": 362.21541666666667,
+        "p50_ns": 334,
+        "p95_ns": 417
+    },
+    "links_plain_stop_reject": {
+        "mean_ns": 57.14058333333333,
+        "p50_ns": 42,
+        "p95_ns": 84
+    },
+    "links_span_ascii_80": {
+        "mean_ns": 2642.7240833333335,
+        "p50_ns": 3125,
+        "p95_ns": 3625
+    },
+    "links_span_cjk_prefix": {
+        "mean_ns": 18268.469916666665,
+        "p50_ns": 22417,
+        "p95_ns": 25625
+    },
+    "links_span_long_200": {
+        "mean_ns": 2145.243,
+        "p50_ns": 1000,
+        "p95_ns": 5459
+    },
+    "memory": {
+        "rss_bytes": 89227264
+    },
+    "node_set_frame_full_grid_change": {
+        "backdrop_builds": 1,
+        "band_rebuilds": 1200,
+        "bg_vertices": 0,
+        "glyph_vertices": 9600,
+        "grid_bands": 5,
+        "grid_builds": 240,
+        "overlay_bg_vertices": 6,
+        "overlay_builds": 1,
+        "timing": {
+            "mean_ns": 62622.9125,
+            "p50_ns": 61833,
+            "p95_ns": 68042
+        }
+    },
+    "node_set_frame_grid_full": {
+        "backdrop_builds": 1,
+        "band_rebuilds": 244,
+        "bg_vertices": 0,
+        "glyph_vertices": 9600,
+        "grid_bands": 5,
+        "grid_builds": 240,
+        "overlay_bg_vertices": 6,
+        "overlay_builds": 1,
+        "timing": {
+            "mean_ns": 12521.133333333333,
+            "p50_ns": 12209,
+            "p95_ns": 15209
+        }
+    },
+    "node_set_frame_hover_only": {
+        "backdrop_builds": 1,
+        "band_rebuilds": 5,
+        "bg_vertices": 0,
+        "glyph_vertices": 9600,
+        "grid_bands": 5,
+        "grid_builds": 1,
+        "overlay_bg_vertices": 12,
+        "overlay_builds": 240,
+        "timing": {
+            "mean_ns": 312.32916666666665,
+            "p50_ns": 292,
+            "p95_ns": 375
+        }
+    },
+    "node_set_frame_noop": {
+        "backdrop_builds": 1,
+        "band_rebuilds": 5,
+        "bg_vertices": 0,
+        "glyph_vertices": 9600,
+        "grid_bands": 5,
+        "grid_builds": 1,
+        "overlay_bg_vertices": 6,
+        "overlay_builds": 1,
+        "timing": {
+            "mean_ns": 76.725,
+            "p50_ns": 83,
+            "p95_ns": 84
+        }
+    },
+    "node_set_frame_overlay_only": {
+        "backdrop_builds": 1,
+        "band_rebuilds": 5,
+        "bg_vertices": 0,
+        "glyph_vertices": 9600,
+        "grid_bands": 5,
+        "grid_builds": 1,
+        "overlay_bg_vertices": 0,
+        "overlay_builds": 240,
+        "timing": {
+            "mean_ns": 285.425,
+            "p50_ns": 291,
+            "p95_ns": 375
+        }
+    },
+    "snapshot_extract_ascii_80x24": {
+        "mean_ns": 459297.5,
+        "p50_ns": 456542,
+        "p95_ns": 486292
+    },
+    "structure": {
+        "base_ascii": {
+            "bg": 0,
+            "bg_quad_area_ratio": 0,
+            "cursor_tint": 0,
+            "frame_bytes": 61504,
+            "glyph": 960,
+            "grid_bands": 3,
+            "grid_instances": 960,
+            "overlay_bg": 1,
+            "overlay_glyph": 0,
+            "overlay_instances": 1,
+            "total": 961,
+            "total_vertices": 5766
+        },
+        "block_cursor_off": {
+            "bg": 0,
+            "bg_quad_area_ratio": 0,
+            "cursor_tint": 0,
+            "frame_bytes": 61440,
+            "glyph": 960,
+            "grid_bands": 3,
+            "grid_instances": 960,
+            "overlay_bg": 0,
+            "overlay_glyph": 0,
+            "overlay_instances": 0,
+            "total": 960,
+            "total_vertices": 5760
+        },
+        "block_cursor_on": {
+            "bg": 0,
+            "bg_quad_area_ratio": 0,
+            "cursor_tint": 1,
+            "frame_bytes": 61504,
+            "glyph": 960,
+            "grid_bands": 3,
+            "grid_instances": 960,
+            "overlay_bg": 0,
+            "overlay_glyph": 0,
+            "overlay_instances": 1,
+            "total": 961,
+            "total_vertices": 5766
+        },
+        "hover_cache": {
+            "estimated_bytes": 190,
+            "hits": 1,
+            "misses": 1
+        },
+        "hover_overlay": {
+            "bg": 0,
+            "bg_quad_area_ratio": 0,
+            "cursor_tint": 0,
+            "frame_bytes": 61568,
+            "glyph": 960,
+            "grid_bands": 3,
+            "grid_instances": 960,
+            "overlay_bg": 2,
+            "overlay_glyph": 0,
+            "overlay_instances": 2,
+            "total": 962,
+            "total_vertices": 5772
+        },
+        "marks_overlay": {
+            "bg": 0,
+            "bg_quad_area_ratio": 0,
+            "cursor_tint": 0,
+            "frame_bytes": 62080,
+            "glyph": 960,
+            "grid_bands": 3,
+            "grid_instances": 960,
+            "overlay_bg": 10,
+            "overlay_glyph": 0,
+            "overlay_instances": 10,
+            "total": 970,
+            "total_vertices": 5820
+        },
+        "node_rebuild": {
+            "backdrop_builds": 1,
+            "band_rebuilds_after_sequence": 7,
+            "bg_vertices": 0,
+            "cursor_tint_vertices": 0,
+            "glyph_vertices": 5760,
+            "grid_bands": 3,
+            "grid_builds_after_sequence": 3,
+            "overlay_bg_vertices": 6,
+            "overlay_builds_after_sequence": 5,
+            "overlay_glyph_vertices": 0
+        },
+        "preedit_overlay": {
+            "bg": 0,
+            "bg_quad_area_ratio": 0,
+            "cursor_tint": 0,
+            "frame_bytes": 61952,
+            "glyph": 960,
+            "grid_bands": 3,
+            "grid_instances": 960,
+            "overlay_bg": 6,
+            "overlay_glyph": 2,
+            "overlay_instances": 8,
+            "total": 968,
+            "total_vertices": 5808
+        },
+        "row_cache_scroll": {
+            "cached_equals_fresh": true,
+            "misses": 1,
+            "rebuilds": 1,
+            "tier2": 3
+        },
+        "selection_bg": {
+            "bg": 1,
+            "bg_quad_area_ratio": 0.0005208333333333333,
+            "cursor_tint": 0,
+            "frame_bytes": 61568,
+            "glyph": 960,
+            "grid_bands": 3,
+            "grid_instances": 961,
+            "overlay_bg": 1,
+            "overlay_glyph": 0,
+            "overlay_instances": 1,
+            "total": 962,
+            "total_vertices": 5772
+        }
+    },
+    "version": 2
+}

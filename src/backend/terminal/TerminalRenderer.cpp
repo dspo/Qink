@@ -1,5 +1,7 @@
 #include "TerminalRenderer.h"
 
+#include <rhi/qrhi.h>
+
 #include <QCoreApplication>
 #include <QThread>
 #include <QtQuick/QQuickWindow>
@@ -99,6 +101,10 @@ public:
     }
 
     QSGTexture *texture = nullptr;
+    // 指向所属 TerminalFrameNode 的待上传补丁队列（同一帧多个字形材质共享，
+    // 首个 updateSampledImage 上传一次后清 pending）。
+    QVector<TerminalAtlasPatch> *pendingPatches = nullptr;
+    bool *patchesPending = nullptr;
 };
 
 class TerminalBgShader final : public QSGMaterialShader {
@@ -147,9 +153,28 @@ public:
     void updateSampledImage(RenderState &state, int binding, QSGTexture **texture,
                             QSGMaterial *newMaterial, QSGMaterial *) override {
         if (binding == 1) {
-            *texture = static_cast<TerminalGlyphMaterial *>(newMaterial)->texture;
-            if (*texture)
+            auto *material = static_cast<TerminalGlyphMaterial *>(newMaterial);
+            *texture = material->texture;
+            if (*texture) {
                 (*texture)->commitTextureOperations(state.rhi(), state.resourceUpdateBatch());
+                // P1 atlas 增量更新：仅把 GUI 侧裁好的脏子图经 QRhi 上传到既有
+                // 纹理（公共 API，不触碰 GuiPrivate），不再整幅 createTextureFromImage。
+                if (material->patchesPending && *material->patchesPending &&
+                    material->pendingPatches && !material->pendingPatches->isEmpty()) {
+                    QRhiTexture *rhiTex = (*texture)->rhiTexture();
+                    QRhiResourceUpdateBatch *batch = state.resourceUpdateBatch();
+                    if (rhiTex && batch) {
+                        for (const TerminalAtlasPatch &patch : *material->pendingPatches) {
+                            QRhiTextureSubresourceUploadDescription desc(patch.image);
+                            desc.setDestinationTopLeft(patch.rect.topLeft());
+                            const QRhiTextureUploadDescription upload(
+                                QRhiTextureUploadEntry(0, 0, desc));
+                            batch->uploadTexture(rhiTex, upload);
+                        }
+                        *material->patchesPending = false;
+                    }
+                }
+            }
         }
     }
 };
@@ -611,45 +636,25 @@ static bool buildTerminalFrameImpl(const TerminalSnapshot &snap, GlyphAtlas *atl
     const bool cacheActive = rowCache != nullptr;
     if (cacheActive) rowCache->beginFrame(snap, snapshotGeneration, sig);
 
-    // 主网格内容指纹：只含决定 bg/glyph 实例的输入（样式、行身份/哈希、
-    // find 高亮）；光标/悬停/marks/preedit 不进，故 overlay 变化时渲染线程
-    // 跳过主网格几何重建。
-    uint64_t gridHash = 1469598103934665603ull;
-    gridHash = mixSig(gridHash, sig.styleKey);
-    gridHash = mixSig(gridHash, sig.familyTag);
-    gridHash = mixSig(gridHash, sig.fontEpoch);
-    gridHash = mixSig(gridHash, sig.dark ? 1 : 0);
-    for (float v : sig.selectionRgba) gridHash = mixFloat(gridHash, v);
-    gridHash = mixSig(gridHash, sig.paletteGeneration);
-    gridHash = mixDouble(gridHash, options.paddingPx);
-    gridHash = mixDouble(gridHash, uiDpr);
+    // 主网格基础指纹（样式/layout；所有行带共享）。行身份/哈希与 find 高亮
+    // 按行带分别混入，渲染线程据此只重建变化的行带。
+    uint64_t baseGridHash = 1469598103934665603ull;
+    baseGridHash = mixSig(baseGridHash, sig.styleKey);
+    baseGridHash = mixSig(baseGridHash, sig.familyTag);
+    baseGridHash = mixSig(baseGridHash, sig.fontEpoch);
+    baseGridHash = mixSig(baseGridHash, sig.dark ? 1 : 0);
+    for (float v : sig.selectionRgba) baseGridHash = mixFloat(baseGridHash, v);
+    baseGridHash = mixSig(baseGridHash, sig.paletteGeneration);
+    baseGridHash = mixDouble(baseGridHash, options.paddingPx);
+    baseGridHash = mixDouble(baseGridHash, uiDpr);
     // find 高亮颜色随主题（dark/light）变化，但可能不以快照颜色变化体现
-    gridHash = mixSig(gridHash, static_cast<uint64_t>(options.findAccent.rgba()));
-    for (int row = 0; row < out->rows; ++row) {
-        const bool hasRow = static_cast<size_t>(row) < snap.screen_rows.size() &&
-                            snap.screen_rows[static_cast<size_t>(row)] != nullptr;
-        gridHash = mixSig(gridHash, hasRow ? 1 : 0);
-        if (!hasRow) continue;
-        const TerminalRow &r = *snap.screen_rows[static_cast<size_t>(row)];
-        gridHash = mixSig(gridHash, r.id.lo);
-        gridHash = mixSig(gridHash, r.id.hi);
-        gridHash = mixSig(gridHash, r.content_hash);
-    }
-    gridHash = mixSig(gridHash, snap.find.has_value() ? 1 : 0);
-    if (snap.find) {
-        gridHash = mixSig(gridHash, static_cast<uint64_t>(snap.find->total));
-        gridHash = mixSig(gridHash, snap.find->selected.has_value() ? 1 : 0);
-        if (snap.find->selected)
-            gridHash = mixSig(gridHash, static_cast<uint64_t>(*snap.find->selected));
-        gridHash = mixSig(gridHash, static_cast<uint64_t>(snap.find->hits.size()));
-        for (const FindHit &hit : snap.find->hits) {
-            gridHash = mixSig(gridHash, hit.row);
-            gridHash = mixSig(gridHash, hit.start);
-            gridHash = mixSig(gridHash, hit.end);
-            gridHash = mixSig(gridHash, hit.selected ? 1 : 0);
-        }
-    }
-    out->gridSignature = finalizeSig(gridHash);
+    baseGridHash = mixSig(baseGridHash, static_cast<uint64_t>(options.findAccent.rgba()));
+    const int bandCount = out->rows > 0 ? (out->rows + TerminalFrameData::kGridBandRows - 1) /
+                                              TerminalFrameData::kGridBandRows
+                                        : 1;
+    out->gridBands.resize(bandCount);
+    for (auto &band : out->gridBands) band = TerminalFrameData::GridBand{};
+    QVector<uint64_t> bandHashes(bandCount, baseGridHash);
 
     // overlay 内容指纹：决定光标混色/实体/字形实例的全部输入（与主网格
     // 输入解耦；atlas epoch 影响 preedit 字形 UV）。
@@ -695,9 +700,23 @@ static bool buildTerminalFrameImpl(const TerminalSnapshot &snap, GlyphAtlas *atl
     out->overlaySignature = finalizeSig(overlayHash);
 
     for (int row = 0; row < out->rows; ++row) {
-        if (static_cast<size_t>(row) >= snap.screen_rows.size() ||
-            !snap.screen_rows[static_cast<size_t>(row)])
-            continue;
+        const int bandIndex = row / TerminalFrameData::kGridBandRows;
+        if (row % TerminalFrameData::kGridBandRows == 0 && bandIndex < out->gridBands.size()) {
+            out->gridBands[bandIndex].bgStart = out->bgInstances.size();
+            out->gridBands[bandIndex].glyphStart = out->glyphInstances.size();
+        }
+        const bool hasRow = static_cast<size_t>(row) < snap.screen_rows.size() &&
+                            snap.screen_rows[static_cast<size_t>(row)] != nullptr;
+        if (bandIndex < bandHashes.size()) {
+            bandHashes[bandIndex] = mixSig(bandHashes[bandIndex], hasRow ? 1 : 0);
+            if (hasRow) {
+                const TerminalRow &r = *snap.screen_rows[static_cast<size_t>(row)];
+                bandHashes[bandIndex] = mixSig(bandHashes[bandIndex], r.id.lo);
+                bandHashes[bandIndex] = mixSig(bandHashes[bandIndex], r.id.hi);
+                bandHashes[bandIndex] = mixSig(bandHashes[bandIndex], r.content_hash);
+            }
+        }
+        if (!hasRow) continue;
         const TerminalRow &trow = *snap.screen_rows[static_cast<size_t>(row)];
         const float rowTop = padY + static_cast<float>(row) * ch;
         if (cacheActive) {
@@ -848,10 +867,23 @@ static bool buildTerminalFrameImpl(const TerminalSnapshot &snap, GlyphAtlas *atl
     }
     if (cacheActive) rowCache->endFrame();
 
-    // Find 高亮（主背景层：字形之下）：非选中 accent 0.28 / 选中 0.5
+    // Find 高亮（主背景层：字形之下）：非选中 accent 0.28 / 选中 0.5。
+    // 实例追加在最后一行带（该带节点在所有主背景带之后提交，仍在字形之下）；
+    // find 指纹只混入最后一带，find 变化只重建最后一带。
+    uint64_t findHash = 1469598103934665603ull;
+    findHash = mixSig(findHash, snap.find.has_value() ? 1 : 0);
     if (snap.find) {
+        findHash = mixSig(findHash, static_cast<uint64_t>(snap.find->total));
+        findHash = mixSig(findHash, snap.find->selected.has_value() ? 1 : 0);
+        if (snap.find->selected)
+            findHash = mixSig(findHash, static_cast<uint64_t>(*snap.find->selected));
+        findHash = mixSig(findHash, static_cast<uint64_t>(snap.find->hits.size()));
         const QColor accent = options.findAccent;
         for (const FindHit &hit : snap.find->hits) {
+            findHash = mixSig(findHash, hit.row);
+            findHash = mixSig(findHash, hit.start);
+            findHash = mixSig(findHash, hit.end);
+            findHash = mixSig(findHash, hit.selected ? 1 : 0);
             if (std::cmp_greater_equal(hit.row, out->rows)) continue;
             const qreal alpha = hit.selected ? 0.5 : 0.28;
             const QColor fill = blendColor(out->bgColor, accent, alpha);
@@ -865,6 +897,24 @@ static bool buildTerminalFrameImpl(const TerminalSnapshot &snap, GlyphAtlas *atl
                            fill);
         }
     }
+    if (!bandHashes.isEmpty())
+        bandHashes[bandHashes.size() - 1] = mixSig(bandHashes[bandHashes.size() - 1], findHash);
+    uint64_t overallGrid = baseGridHash;
+    for (int i = 0; i < bandCount; ++i) {
+        TerminalFrameData::GridBand &band = out->gridBands[i];
+        if (i + 1 < bandCount) {
+            band.bgCount = out->gridBands[i + 1].bgStart - band.bgStart;
+            band.glyphCount = out->gridBands[i + 1].glyphStart - band.glyphStart;
+        } else {
+            band.bgCount = out->bgInstances.size() - band.bgStart;
+            band.glyphCount = out->glyphInstances.size() - band.glyphStart;
+        }
+        band.signature = finalizeSig(bandHashes[i]);
+        overallGrid = mixSig(overallGrid, band.signature);
+        overallGrid = mixSig(overallGrid, static_cast<uint64_t>(band.bgCount));
+        overallGrid = mixSig(overallGrid, static_cast<uint64_t>(band.glyphCount));
+    }
+    out->gridSignature = finalizeSig(overallGrid);
 
     // ---- overlay：光标叠加层（独立节点，不触碰主网格）----
     if (drawCursor) {
@@ -1030,21 +1080,23 @@ bool buildTerminalFrame(const std::shared_ptr<const TerminalSnapshot> &snapshot,
 TerminalFrameNode::TerminalFrameNode() = default;
 
 TerminalFrameNode::~TerminalFrameNode() {
-    // 子节点由 QSGNode 基类析构统一回收；材质由 unique_ptr 成员释放；
+    // 行带节点已挂在本节点子链表里：先摘除删除再让基类回收核心子节点
+    clearGridBands();
     // 纹理按场景图约定走 deleteLater（跨线程安全的延迟删除）
     if (m_atlasTexture) m_atlasTexture->deleteLater();
 }
 
 void TerminalFrameNode::ensureNodes() {
-    if (m_bgNode) return;
+    if (m_backdropNode) return;
     // 每节点一份材质实例：一个 QSGMaterial 同时挂多个节点是未定义行为
     // （渲染器按材质实例维护激活状态）；同类型多实例可正常合批
     m_backdropMaterial = std::make_unique<TerminalBgMaterial>();
-    m_bgMaterial = std::make_unique<TerminalBgMaterial>();
     m_cursorTintMaterial = std::make_unique<TerminalTintMaterial>();
-    m_glyphMaterial = std::make_unique<TerminalGlyphMaterial>();
     m_overlayBgMaterial = std::make_unique<TerminalBgMaterial>();
     m_overlayGlyphMaterial = std::make_unique<TerminalGlyphMaterial>();
+    auto *overlayGlyph = static_cast<TerminalGlyphMaterial *>(m_overlayGlyphMaterial.get());
+    overlayGlyph->pendingPatches = &m_pendingAtlasPatches;
+    overlayGlyph->patchesPending = &m_atlasPatchesPending;
 
     // geometry 由节点持有（OwnsGeometry 显式开）；材质由本类持有
     auto appendNode = [this](std::unique_ptr<QSGMaterial> &material) -> QSGGeometryNode * {
@@ -1056,43 +1108,110 @@ void TerminalFrameNode::ensureNodes() {
         return raw;
     };
     m_backdropNode = appendNode(m_backdropMaterial);
-    m_bgNode = appendNode(m_bgMaterial);
     m_cursorTintNode = appendNode(m_cursorTintMaterial);
-    m_glyphNode = appendNode(m_glyphMaterial);
     m_overlayBgNode = appendNode(m_overlayBgMaterial);
-    // 后挂者后画：主字形叠在 block 光标混色上；overlay 实体与字形在最上
     m_overlayGlyphNode = appendNode(m_overlayGlyphMaterial);
 }
 
+void TerminalFrameNode::clearGridBands() {
+    for (GridBandNodeState &band : m_gridBands) {
+        if (band.bgNode) {
+            removeChildNode(band.bgNode.get());
+            band.bgNode.reset();
+        }
+        if (band.glyphNode) {
+            removeChildNode(band.glyphNode.get());
+            band.glyphNode.reset();
+        }
+    }
+    m_gridBands.clear();
+}
+
+bool TerminalFrameNode::ensureGridBands(int count) {
+    count = qMax(1, count);
+    if (m_gridBands.size() == static_cast<size_t>(count)) return false;
+    clearGridBands();
+    m_gridBands.resize(static_cast<size_t>(count));
+    for (GridBandNodeState &band : m_gridBands) {
+        band.bgMaterial = std::make_unique<TerminalBgMaterial>();
+        band.glyphMaterial = std::make_unique<TerminalGlyphMaterial>();
+        auto *glyphMat = static_cast<TerminalGlyphMaterial *>(band.glyphMaterial.get());
+        glyphMat->texture = m_atlasTexture;
+        glyphMat->pendingPatches = &m_pendingAtlasPatches;
+        glyphMat->patchesPending = &m_atlasPatchesPending;
+
+        auto bgNode = std::make_unique<QSGGeometryNode>();
+        bgNode->setMaterial(band.bgMaterial.get());
+        bgNode->setFlag(QSGNode::OwnsGeometry, true);
+        QSGGeometryNode *bgRaw = bgNode.get();
+        band.bgNode = std::move(bgNode);
+        // 插入点：主背景带在 cursorTint 之前、主字形带在 overlayBg 之前
+        insertChildNodeBefore(bgRaw, m_cursorTintNode);
+
+        auto glyphNode = std::make_unique<QSGGeometryNode>();
+        glyphNode->setMaterial(band.glyphMaterial.get());
+        glyphNode->setFlag(QSGNode::OwnsGeometry, true);
+        QSGGeometryNode *glyphRaw = glyphNode.get();
+        band.glyphNode = std::move(glyphNode);
+        insertChildNodeBefore(glyphRaw, m_overlayBgNode);
+    }
+    return true;
+}
+
 void TerminalFrameNode::syncAtlasTexture(QQuickWindow *window, const QImage &atlasImage,
-                                         quint64 atlasVersion) {
-    if (!window || atlasImage.isNull() || atlasVersion == m_atlasVersion) return;
-    m_atlasVersion = atlasVersion;
-    // atlasImage 是 GUI 线程建帧当刻留下的位图句柄（QImage 写时复制）：GUI
-    // 线程此刻被阻塞，之后即使继续光栅化 atlas 也只会让自己 detach，这里
-    // 交给纹理的位不会在脚下变。公共 API 没有子图更新面，代数变化即整幅
-    // 重建——全量上传代价有界（atlas ≤ 数 MB，仅键入产生新字形的帧发生），
-    // §6.3 权衡记录
-    QSGTexture *fresh = window->createTextureFromImage(atlasImage);
-    if (!fresh) return;
-    if (m_atlasTexture) m_atlasTexture->deleteLater();
-    m_atlasTexture = fresh;
-    static_cast<TerminalGlyphMaterial *>(m_glyphMaterial.get())->texture = m_atlasTexture;
-    static_cast<TerminalGlyphMaterial *>(m_overlayGlyphMaterial.get())->texture = m_atlasTexture;
-    m_glyphNode->markDirty(QSGNode::DirtyMaterial);  // 材质状态变化 → 重新批排序
-    m_overlayGlyphNode->markDirty(QSGNode::DirtyMaterial);
+                                         quint64 atlasVersion,
+                                         const QVector<TerminalAtlasPatch> &atlasPatches) {
+    if (!window) return;
+    if (atlasVersion == m_atlasVersion) return;
+    auto markGlyphMaterialsDirty = [this]() {
+        for (GridBandNodeState &band : m_gridBands) {
+            if (auto *mat = static_cast<TerminalGlyphMaterial *>(band.glyphMaterial.get())) {
+                mat->texture = m_atlasTexture;
+                if (band.glyphNode) band.glyphNode->markDirty(QSGNode::DirtyMaterial);
+            }
+        }
+        if (auto *mat = static_cast<TerminalGlyphMaterial *>(m_overlayGlyphMaterial.get())) {
+            mat->texture = m_atlasTexture;
+            if (m_overlayGlyphNode) m_overlayGlyphNode->markDirty(QSGNode::DirtyMaterial);
+        }
+    };
+    if (!atlasImage.isNull()) {
+        // 整幅纹理：首帧 / configure 重置 / atlas 扩容 / 脏区过多合并整图
+        QSGTexture *fresh = window->createTextureFromImage(atlasImage);
+        if (!fresh) return;
+        if (m_atlasTexture) m_atlasTexture->deleteLater();
+        m_atlasTexture = fresh;
+        m_pendingAtlasPatches.clear();
+        m_atlasPatchesPending = false;
+        markGlyphMaterialsDirty();
+        m_atlasVersion = atlasVersion;
+        return;
+    }
+    if (!atlasPatches.isEmpty() && m_atlasTexture) {
+        // 增量补丁：只把变化的小子图排队给 shader updateSampledImage 上传
+        if (m_atlasPatchesPending) {
+            m_pendingAtlasPatches += atlasPatches;
+        } else {
+            m_pendingAtlasPatches = atlasPatches;
+            m_atlasPatchesPending = true;
+        }
+        markGlyphMaterialsDirty();
+        m_atlasVersion = atlasVersion;
+    }
 }
 
 qsizetype TerminalFrameNode::buildCellGeometry(QSGGeometryNode *node,
                                                const QVector<TerminalCellInstance> &instances,
-                                               float invDpr) {
-    const qsizetype instanceCount = instances.size();
+                                               qsizetype start, qsizetype count, float invDpr) {
+    const qsizetype total = instances.size();
+    const qsizetype begin = std::clamp<qsizetype>(start, 0, total);
+    const qsizetype instanceCount = std::clamp<qsizetype>(count, 0, total - begin);
     const int vertexCount = static_cast<int>(instanceCount) * 6;
     QSGGeometry *geometry = node->geometry();
     if (!geometry || geometry->vertexCount() != vertexCount) {
-        // 网格规模变化才重建（同一会话内实例数稳定，稳态零分配；QSGGeometry
-        // 交给节点释放）。DrawTriangles：批渲染器对 TriangleStrip 的合批
-        // 处理在本机实证不可靠（只出首 quad），三角列表无歧义
+        // 网格规模变化才重建（QSGGeometry 交给节点释放）。DrawTriangles：
+        // 批渲染器对 TriangleStrip 的合批处理在本机实证不可靠（只出首 quad），
+        // 三角列表无歧义
         auto fresh = std::make_unique<QSGGeometry>(cellAttributeSet(), vertexCount);
         fresh->setDrawingMode(QSGGeometry::DrawTriangles);
         geometry = fresh.release();
@@ -1107,7 +1226,7 @@ qsizetype TerminalFrameNode::buildCellGeometry(QSGGeometryNode *node,
     //（QSG 顶点 = item 本地坐标，矩阵由场景图供给）
     CellVertex *vertices = static_cast<CellVertex *>(geometry->vertexData());
     for (qsizetype i = 0; i < instanceCount; ++i) {
-        const TerminalCellInstance &inst = instances[i];
+        const TerminalCellInstance &inst = instances[begin + i];
         const float x = inst.x * invDpr;
         const float y = inst.y * invDpr;
         const float x1 = x + inst.w * invDpr;
@@ -1132,15 +1251,19 @@ qsizetype TerminalFrameNode::buildCellGeometry(QSGGeometryNode *node,
 
 void TerminalFrameNode::setFrame(const TerminalFrameData &frame, QQuickWindow *window,
                                  const QSizeF &itemPx, qreal dpr, const QImage &atlasImage,
-                                 quint64 atlasVersion) {
+                                 quint64 atlasVersion,
+                                 const QVector<TerminalAtlasPatch> &atlasPatches) {
     ensureNodes();
-    syncAtlasTexture(window, atlasImage, atlasVersion);
+    const int desiredBands =
+        frame.gridBands.isEmpty() ? 1 : static_cast<int>(frame.gridBands.size());
+    const bool bandsRecreated = ensureGridBands(desiredBands);
+    syncAtlasTexture(window, atlasImage, atlasVersion, atlasPatches);
 
     if (dpr <= 0.0) dpr = 1.0;
     const float invDpr = static_cast<float>(1.0 / dpr);
     const QColor bgColor = frame.bgColor.isValid() ? frame.bgColor : QColor(0, 0, 0);
-    const bool layoutChanged = !m_hasFrame || dpr != m_lastDpr;
-    const bool gridDirty = layoutChanged || frame.gridSignature != m_gridSignature;
+    const bool layoutChanged = !m_hasFrame || dpr != m_lastDpr || bandsRecreated;
+    const bool gridOverallChanged = layoutChanged || frame.gridSignature != m_gridSignature;
     const bool overlayDirty = layoutChanged || frame.overlaySignature != m_overlaySignature;
 
     // 整幅背景 quad（取代 QRhi 路径的 clear color，覆盖 item 全区含网格
@@ -1156,28 +1279,58 @@ void TerminalFrameNode::setFrame(const TerminalFrameData &frame, QQuickWindow *w
         backdrop.bg[2] = bgColor.blueF();
         backdrop.bg[3] = 1.0f;
         const QVector<TerminalCellInstance> backdropCells{backdrop};
-        buildCellGeometry(m_backdropNode, backdropCells, invDpr);
+        buildCellGeometry(m_backdropNode, backdropCells, 0, 1, invDpr);
         ++m_stats.backdropBuilds;
     }
 
-    // 主网格：指纹不变（如仅光标闪烁/hover/preedit）则不重建不重传
-    if (gridDirty) {
-        const qsizetype bgVerts = buildCellGeometry(m_bgNode, frame.bgInstances, invDpr);
-        const qsizetype glyphVerts = buildCellGeometry(m_glyphNode, frame.glyphInstances, invDpr);
-        m_stats.bgVertices = static_cast<quint64>(bgVerts);
-        m_stats.glyphVertices = static_cast<quint64>(glyphVerts);
-        ++m_stats.gridBuilds;
+    // 主网格：按行带做内容指纹比对；仅重建签名变化的带（局部更新）
+    if (gridOverallChanged) {
+        bool anyBand = false;
+        quint64 sumBg = 0;
+        quint64 sumGlyph = 0;
+        for (size_t i = 0; i < m_gridBands.size(); ++i) {
+            TerminalFrameData::GridBand band;
+            if (std::cmp_less(i, frame.gridBands.size())) {
+                band = frame.gridBands[static_cast<qsizetype>(i)];
+            } else {
+                band.bgStart = 0;
+                band.bgCount = frame.bgInstances.size();
+                band.glyphStart = 0;
+                band.glyphCount = frame.glyphInstances.size();
+                band.signature = frame.gridSignature;
+            }
+            GridBandNodeState &state = m_gridBands[i];
+            if (layoutChanged || band.signature != state.signature) {
+                const qsizetype bgVerts = buildCellGeometry(state.bgNode.get(), frame.bgInstances,
+                                                            band.bgStart, band.bgCount, invDpr);
+                const qsizetype glyphVerts =
+                    buildCellGeometry(state.glyphNode.get(), frame.glyphInstances, band.glyphStart,
+                                      band.glyphCount, invDpr);
+                state.signature = band.signature;
+                state.bgVertices = static_cast<quint64>(bgVerts);
+                state.glyphVertices = static_cast<quint64>(glyphVerts);
+                anyBand = true;
+                ++m_stats.bandRebuilds;
+            }
+            sumBg += state.bgVertices;
+            sumGlyph += state.glyphVertices;
+        }
+        m_stats.bgVertices = sumBg;
+        m_stats.glyphVertices = sumGlyph;
+        if (anyBand) ++m_stats.gridBuilds;
         m_gridSignature = frame.gridSignature;
     }
+    m_stats.gridBands = static_cast<quint64>(m_gridBands.size());
 
     // overlay：独立小几何（光标混色/实体/字形），主网格不动
     if (overlayDirty) {
-        const qsizetype tintVerts =
-            buildCellGeometry(m_cursorTintNode, frame.cursorTintInstances, invDpr);
-        const qsizetype overlayBgVerts =
-            buildCellGeometry(m_overlayBgNode, frame.overlayBgInstances, invDpr);
+        const qsizetype tintVerts = buildCellGeometry(m_cursorTintNode, frame.cursorTintInstances,
+                                                      0, frame.cursorTintInstances.size(), invDpr);
+        const qsizetype overlayBgVerts = buildCellGeometry(
+            m_overlayBgNode, frame.overlayBgInstances, 0, frame.overlayBgInstances.size(), invDpr);
         const qsizetype overlayGlyphVerts =
-            buildCellGeometry(m_overlayGlyphNode, frame.overlayGlyphInstances, invDpr);
+            buildCellGeometry(m_overlayGlyphNode, frame.overlayGlyphInstances, 0,
+                              frame.overlayGlyphInstances.size(), invDpr);
         m_stats.cursorTintVertices = static_cast<quint64>(tintVerts);
         m_stats.overlayBgVertices = static_cast<quint64>(overlayBgVerts);
         m_stats.overlayGlyphVertices = static_cast<quint64>(overlayGlyphVerts);

@@ -29,8 +29,13 @@
 //     不迁移已光栅化像素。
 //   * 容量：按需翻倍扩容到上限，超出后 LRU 逐出（v1 用全表扫描找最久未用，
 //     槽位规模 ≤ 数千，miss 才扫，可接受；换 std::list 是 PR4b 的事）。
-//   * 脏区管理：任何像素变动记进脏区并递增 version()；消费者（渲染器）
-//     takeDirtyRegions() 拷走子图后按矩形增量上传 GPU。
+//   * 脏区管理：任何像素变动记进脏区并递增 version()；消费者（TerminalItem）
+//     takeDirtyRegions() 拷走子图，TerminalFrameNode 经 QRhi uploadTexture
+//     按矩形增量上传 GPU（整幅重建仅首帧/重配/扩容/脏区合并）。
+//   * 预热：warmCommonGlyphs() 光栅化 ASCII 可打印字符 + box-drawing，并在进程
+//     内缓存预热快照（同字体/DPR 的后续 sheet 直接拷贝槽位，避免重复 shaping）。
+//   * Stats：冷字形 miss / shaping+光栅化墙钟累计，供 TerminalItem FrameProfile
+//     帧预算与 terminal_bench cold-atlas 评估使用。
 // 布局细节：atlas 左上角 (0,0) 恒保留 2×2 全透明像素（blankRect），「无字形
 // 仅背景」的实例 UV 指向它，省掉着色器分支。
 class GlyphAtlas {
@@ -60,6 +65,21 @@ public:
     // 空白文本（全空格/空串）返回 blankRect，不占槽位。
     Rect glyph(const QString &text, bool bold, bool italic, bool wide);
 
+    // 窗口/终端启动预热：ASCII 可打印字符（常规/粗体/斜体）+ box-drawing /
+    // block elements（常规）。让日常键入与 TUI 绘制不触发 atlas 版本变化，
+    // 避免整幅纹理重建（也减少 Qt 字体 shaping 冷启动）。
+    void warmCommonGlyphs();
+
+    // 冷字形 shaping/光栅化观测（GUI 线程；TerminalItem 帧预算与 bench 用）。
+    struct Stats {
+        quint64 hits = 0;
+        quint64 misses = 0;
+        quint64 rasterNs = 0;  // miss 时 shaping+QImage 光栅化累计墙钟
+        quint64 evictions = 0;
+    };
+    Stats stats() const { return m_stats; }
+    void resetStats() { m_stats = Stats{}; }
+
     // blankRect 的归一化 UV 帮手（无字形实例用）
     Rect blankRect() const;
 
@@ -80,6 +100,8 @@ public:
         QImage image;  // rect 尺寸的子图拷贝，RGBA8888
     };
     QList<Region> takeDirtyRegions();
+    // 丢弃脏区（整图重建纹理时使用；无需拷贝子图）。
+    void clearDirtyRegions();
 
 private:
     struct GlyphKey {
@@ -133,4 +155,5 @@ private:
     quint64 m_useCounter = 1;
     QList<QRect> m_dirty;
     bool m_configured = false;
+    Stats m_stats;
 };

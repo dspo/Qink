@@ -15,7 +15,10 @@
 // buildTerminalFrame + TerminalFrameNode 几何同步（GUI 线程约定：进程主线程）。
 // offscreen 插件自足。GPU/端到端压测不在本进程（见 docs/terminal-perf.md）。
 
+#include <sys/resource.h>
+
 #include <QFile>
+#include <QFileInfo>
 #include <QGuiApplication>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -34,11 +37,28 @@
 #include "GlyphAtlas.h"
 #include "TerminalFont.h"
 #include "TerminalRenderer.h"
+#include "Theme.h"
 #include "Types.h"
+#include "VtCore.h"
 #include "ui/TerminalLinks.h"
 #include "ui/TerminalRowCache.h"
 
 namespace {
+
+quint64 currentRssBytes() {
+    // 峰值常驻内存（macOS ru_maxrss 单位 bytes，Linux 单位 KB；headless 基准够用）
+#if !defined(Q_OS_WIN)
+    struct rusage ru{};
+    if (getrusage(RUSAGE_SELF, &ru) == 0) {
+#if defined(Q_OS_MACOS)
+        return static_cast<quint64>(ru.ru_maxrss);
+#else
+        return static_cast<quint64>(ru.ru_maxrss) * 1024ull;
+#endif
+    }
+#endif
+    return 0;
+}
 
 int g_structureFailures = 0;
 int g_structureChecks = 0;
@@ -180,6 +200,127 @@ std::shared_ptr<TerminalSnapshot> makeCjkSnapshot(uint16_t cols, uint16_t rows,
     return makeSnapshot(cols, rows, pattern, generationSalt);
 }
 
+// 满格 ASCII（无行尾空格裁剪）：4K/滚动/全屏重绘字形负载
+std::shared_ptr<TerminalSnapshot> makeDenseAsciiSnapshot(uint16_t cols, uint16_t rows,
+                                                         uint64_t generationSalt) {
+    std::string line;
+    line.reserve(cols);
+    const int colCount = static_cast<int>(cols);
+    for (int c = 0; c < colCount; ++c) line.push_back(static_cast<char>(0x21 + ((c * 7) % 90)));
+    std::vector<RowSpec> pattern = {{line, false, false}};
+    return makeSnapshot(cols, rows, pattern, generationSalt);
+}
+
+// 多码点 emoji / 组合字符夹具（ZWJ 家庭、带重音 e+◌́、4 字节 emoji、CJK）
+std::shared_ptr<TerminalRow> makeEmojiRow(uint64_t id, uint64_t salt) {
+    static const std::vector<std::pair<std::string, int>> kClusters = {
+        {"\xF0\x9F\x9A\x80", 2},
+        {"\xE2\x9C\xA8", 2},
+        {"e\xCC\x81", 1},
+        {"\xE4\xB8\xAD", 2},
+        {"\xF0\x9F\x91\xA8\xE2\x80\x8D\xF0\x9F\x91\xA9\xE2\x80\x8D\xF0\x9F\x91\xA7", 2},
+        {"\xF0\x9F\xA7\xAA", 2},
+        {"A", 1},
+        {"\xE6\x96\x87", 2},
+        {"\xE2\x9A\xA1", 2},
+    };
+    auto row = std::make_shared<TerminalRow>();
+    row->id = RowId{id, 0xabc};
+    row->ascii_1to1 = false;
+    uint64_t hash = 0xcbf29ce484222325ull ^ salt;
+    for (const auto &[cluster, cells] : kClusters) {
+        const size_t start = row->text.size();
+        row->text += cluster;
+        RenderedCell cell;
+        cell.grapheme = Grapheme::fromRowSlice(row->text, start, cluster.size());
+        cell.width = static_cast<uint8_t>(cells);
+        cell.fg = defaultFg();
+        if (cells == 2) cell.flags.set(CellFlags::Wide);
+        row->cells.push_back(cell);
+        if (cells == 2) {
+            RenderedCell tail;
+            tail.flags.set(CellFlags::WideSpacerTail);
+            row->cells.push_back(tail);
+        }
+        for (char raw : cluster) {
+            hash ^= static_cast<unsigned char>(raw);
+            hash *= 1099511628211ull;
+        }
+    }
+    row->content_hash = hash;
+    return row;
+}
+
+std::shared_ptr<TerminalSnapshot> makeEmojiSnapshot(uint16_t cols, uint16_t rows,
+                                                    uint64_t generationSalt) {
+    auto snap = std::make_shared<TerminalSnapshot>();
+    snap->cols = cols;
+    snap->rows = rows;
+    snap->fg = defaultFg();
+    snap->bg = defaultBg();
+    snap->cursor_color = {0xd4, 0xd4, 0xd4};
+    snap->selection_alpha = 0.25f;
+    snap->screen_rows.reserve(rows);
+    for (uint16_t r = 0; r < rows; ++r)
+        snap->screen_rows.push_back(
+            makeEmojiRow(static_cast<uint64_t>(r) + 1, generationSalt * 1000 + r));
+    snap->cursor.col = cols > 4 ? cols - 2 : 0;
+    snap->cursor.row = rows > 1 ? rows - 1 : 0;
+    snap->cursor.shape = CursorShape::Bar;
+    snap->cursor.visible = true;
+    snap->cursor.in_viewport = true;
+    snap->cursor.blinking = true;
+    return snap;
+}
+
+// UTF-8 行（宽字符占两列 + spacer tail；links 前缀测试用）
+std::shared_ptr<TerminalRow> utf8Row(uint64_t idLo, const std::string &text, uint64_t salt) {
+    auto r = std::make_shared<TerminalRow>();
+    r->id = RowId{idLo, 0xabc};
+    r->ascii_1to1 = false;
+    r->text = text;
+    uint64_t h = 0xcbf29ce484222325ull ^ salt;
+    for (size_t i = 0; i < text.size();) {
+        const auto c = static_cast<unsigned char>(text[i]);
+        uint32_t cp = c;
+        size_t len = 1;
+        if ((c & 0xE0) == 0xC0 && i + 1 < text.size()) {
+            cp = ((c & 0x1Fu) << 6) | (static_cast<unsigned char>(text[i + 1]) & 0x3Fu);
+            len = 2;
+        } else if ((c & 0xF0) == 0xE0 && i + 2 < text.size()) {
+            cp = ((c & 0x0Fu) << 12) | ((static_cast<unsigned char>(text[i + 1]) & 0x3Fu) << 6) |
+                 (static_cast<unsigned char>(text[i + 2]) & 0x3Fu);
+            len = 3;
+        } else if ((c & 0xF8) == 0xF0 && i + 3 < text.size()) {
+            cp = ((c & 0x07u) << 18) | ((static_cast<unsigned char>(text[i + 1]) & 0x3Fu) << 12) |
+                 ((static_cast<unsigned char>(text[i + 2]) & 0x3Fu) << 6) |
+                 (static_cast<unsigned char>(text[i + 3]) & 0x3Fu);
+            len = 4;
+        }
+        for (size_t k = 0; k < len; ++k) {
+            h ^= static_cast<unsigned char>(text[i + k]);
+            h *= 1099511628211ull;
+        }
+        const bool wide = (cp >= 0x1100 && cp <= 0x115F) || (cp >= 0x2E80 && cp <= 0xA4CF) ||
+                          (cp >= 0xAC00 && cp <= 0xD7A3) || (cp >= 0xF900 && cp <= 0xFAFF) ||
+                          (cp >= 0xFF00 && cp <= 0xFF60);
+        RenderedCell cell;
+        cell.grapheme = Grapheme{cp};
+        cell.width = wide ? 2 : 1;
+        cell.fg = defaultFg();
+        if (wide) cell.flags.set(CellFlags::Wide);
+        r->cells.push_back(cell);
+        if (wide) {
+            RenderedCell tail;
+            tail.flags.set(CellFlags::WideSpacerTail);
+            r->cells.push_back(tail);
+        }
+        i += len;
+    }
+    r->content_hash = h;
+    return r;
+}
+
 // 满屏 TUI 重绘夹具：CJK/ASCII 混排 + 非默认背景段 + 选区/下划线装饰，
 // 让背景趟、字形趟、装饰线都有真实负载（而非纯默认底色）。
 std::shared_ptr<TerminalSnapshot> makeTuiSnapshot(uint16_t cols, uint16_t rows,
@@ -259,6 +400,7 @@ struct FrameMetrics {
     quint64 gridSignature = 0;
     quint64 overlaySignature = 0;
     size_t frameBytes = 0;  // bg+glyph+overlay 实例缓冲字节数
+    int gridBands = 0;
 };
 
 FrameMetrics measureFrame(const TerminalFrameData &frame) {
@@ -271,6 +413,7 @@ FrameMetrics measureFrame(const TerminalFrameData &frame) {
     m.gridSignature = frame.gridSignature;
     m.overlaySignature = frame.overlaySignature;
     m.frameBytes = static_cast<size_t>(m.counts.total()) * sizeof(TerminalCellInstance);
+    m.gridBands = static_cast<int>(frame.gridBands.size());
     double bgArea = 0.0;
     for (const TerminalCellInstance &inst : frame.bgInstances)
         bgArea += static_cast<double>(inst.w) * static_cast<double>(inst.h);
@@ -295,6 +438,7 @@ QJsonObject countsJson(const FrameCounts &c, const FrameMetrics *m = nullptr) {
     if (m) {
         o.insert(QStringLiteral("bg_quad_area_ratio"), m->bgAreaRatio);
         o.insert(QStringLiteral("frame_bytes"), static_cast<qint64>(m->frameBytes));
+        o.insert(QStringLiteral("grid_bands"), m->gridBands);
     }
     return o;
 }
@@ -313,6 +457,7 @@ struct FrameBenchResult {
     size_t cacheHits = 0;
     size_t cacheMisses = 0;
     size_t cacheRebuilds = 0;
+    size_t cacheBytes = 0;
 };
 
 FrameBenchResult benchWarmFrame(const char *name, const TerminalSnapshot &snap, GlyphAtlas *atlas,
@@ -339,6 +484,7 @@ FrameBenchResult benchWarmFrame(const char *name, const TerminalSnapshot &snap, 
     out.cacheHits = st.tier0 + st.tier1 + st.tier2 + st.tier3;
     out.cacheMisses = st.misses;
     out.cacheRebuilds = st.rebuilds;
+    out.cacheBytes = rowCache.estimatedBytes();
     const QString extra =
         QStringLiteral("inst bg=%1 glyph=%2 ov=%3 all=%4 warm=%5 miss=%6 rebuild=%7")
             .arg(out.metrics.counts.bg)
@@ -377,8 +523,12 @@ FrameBenchResult benchFullRedraw(const char *name, uint16_t cols, uint16_t rows,
             snap = makeAsciiSnapshot(cols, rows, salt);
         else if (kind == 1)
             snap = makeCjkSnapshot(cols, rows, salt);
-        else
+        else if (kind == 2)
             snap = makeTuiSnapshot(cols, rows, salt);
+        else if (kind == 3)
+            snap = makeEmojiSnapshot(cols, rows, salt);
+        else
+            snap = makeDenseAsciiSnapshot(cols, rows, salt);
         for (size_t r = 0; r < snap->screen_rows.size(); ++r) {
             auto &row = snap->screen_rows[r];
             row->id.lo = static_cast<uint64_t>(i) * 100000ull + r + 1;
@@ -407,6 +557,7 @@ FrameBenchResult benchFullRedraw(const char *name, uint16_t cols, uint16_t rows,
     out.cacheHits = st.tier0 + st.tier1 + st.tier2 + st.tier3;
     out.cacheMisses = st.misses;
     out.cacheRebuilds = st.rebuilds;
+    out.cacheBytes = rowCache.estimatedBytes();
     const QString extra = QStringLiteral("inst bg=%1 glyph=%2 ov=%3 all=%4 miss=%5 rebuild=%6")
                               .arg(out.metrics.counts.bg)
                               .arg(out.metrics.counts.glyph)
@@ -425,6 +576,11 @@ FrameBenchResult benchFullRedraw(const char *name, uint16_t cols, uint16_t rows,
             check(out.metrics.counts.bg > 0, n + "：TUI 夹具含非默认背景/装饰（背景趟有效负载）");
         } else {
             check(out.metrics.counts.bg == 0, n + "：纯文本默认底色全屏重绘零背景实例");
+        }
+        if (kind == 4) {
+            check(out.metrics.counts.glyph >=
+                      static_cast<qsizetype>(cols) * static_cast<qsizetype>(rows) * 8 / 10,
+                  n + "：满格 ASCII 行带/几何负载接近满屏字形");
         }
     }
     return out;
@@ -449,15 +605,20 @@ Timing benchHoverSpans(const char *name, const TerminalSnapshot &snap, int itera
     return out;
 }
 
-Timing benchHoverCache(const char *name, const TerminalSnapshot &snap, int iterations) {
+Timing benchHoverCache(const char *name, const TerminalSnapshot &snap, int iterations,
+                       bool gate = false) {
     TerminalLinks::HoverSpanCache cache;
-    cache.spans(snap, 10, 0);
+    uint16_t col = 0;
+    for (; col < snap.cols; ++col) {
+        if (!TerminalLinks::span(snap, col, 0).empty()) break;
+    }
+    if (col >= snap.cols) col = 0;
+    cache.spans(snap, col, 0);
     cache.reset();
     std::vector<double> samples;
     samples.reserve(static_cast<size_t>(iterations));
     size_t sink = 0;
     for (int i = 0; i < iterations; ++i) {
-        const uint16_t col = 10;
         const auto t0 = std::chrono::steady_clock::now();
         const auto runs = cache.spans(snap, col, 0);
         const auto t1 = std::chrono::steady_clock::now();
@@ -469,6 +630,9 @@ Timing benchHoverCache(const char *name, const TerminalSnapshot &snap, int itera
     const Timing out = summarize(samples);
     printTiming(name, out,
                 QStringLiteral("hits=%1 misses=%2").arg(cache.hits()).arg(cache.misses()));
+    if (gate) {
+        check(cache.hits() > 0 && cache.misses() <= 1, std::string(name) + "：hover 缓存稳态命中");
+    }
     return out;
 }
 
@@ -480,6 +644,107 @@ std::shared_ptr<TerminalSnapshot> withChangedCell(const TerminalSnapshot &src) {
     if (!row->cells.empty()) row->cells[0].fg = {0x2e, 0x9e, 0x5b};
     row->content_hash ^= 0xabcdef123456789ull;
     snap->screen_rows[0] = row;
+    return snap;
+}
+
+Timing benchSnapshotExtract(const char *name, int iterations) {
+    VtCore core;
+    if (!core.init(80, 24, 10000, TerminalTheme::opencodeDark())) return {};
+    for (int i = 0; i < 40; ++i) {
+        const std::string line =
+            "seed line " + std::to_string(i) + " 0123456789 abcdefghijklmnopqrstuvwxyz\r\n";
+        core.feed(line);
+    }
+    TerminalSnapshot snap;
+    core.buildSnapshot(&snap);
+    std::vector<double> samples;
+    samples.reserve(static_cast<size_t>(iterations));
+    for (int i = 0; i < iterations; ++i) {
+        const std::string line =
+            "line " + std::to_string(i) + " https://example.com/docs/terminal/rendering?perf=1\r\n";
+        const auto t0 = std::chrono::steady_clock::now();
+        core.feed(line);
+        const bool ok = core.buildSnapshot(&snap);
+        const auto t1 = std::chrono::steady_clock::now();
+        if (!ok) break;
+        samples.push_back(static_cast<double>(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(t1 - t0).count()));
+    }
+    const Timing out = summarize(samples);
+    printTiming(name, out);
+    return out;
+}
+
+QJsonObject benchColdAtlasJson(const char *name, const TerminalSnapshot &snap, int iterations) {
+    std::vector<double> buildSamples;
+    std::vector<double> rasterSamples;
+    std::vector<double> missSamples;
+    for (int i = 0; i < iterations; ++i) {
+        GlyphAtlas cold;
+        cold.configure(TerminalFont::create(TerminalFont::kDefaultPixelSize), 2.0);
+        TerminalRowCache cache;
+        TerminalFrameOptions options = benchOptions();
+        TerminalFrameData frame;
+        const auto t0 = std::chrono::steady_clock::now();
+        const bool ok = buildTerminalFrame(snap, &cold, &frame, options, &cache,
+                                           2000ull + static_cast<uint64_t>(i));
+        const auto t1 = std::chrono::steady_clock::now();
+        if (!ok) continue;
+        const GlyphAtlas::Stats stats = cold.stats();
+        buildSamples.push_back(static_cast<double>(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(t1 - t0).count()));
+        rasterSamples.push_back(static_cast<double>(stats.rasterNs));
+        missSamples.push_back(static_cast<double>(stats.misses));
+    }
+    const Timing build = summarize(buildSamples);
+    const Timing raster = summarize(rasterSamples);
+    const Timing misses = summarize(missSamples);
+    printTiming(name, build,
+                QStringLiteral("cold_misses_p50=%1 raster_p50=%2us share=%3%")
+                    .arg(misses.p50)
+                    .arg(raster.p50 / 1000.0, 0, 'f', 1)
+                    .arg(build.p50 > 0 ? 100.0 * raster.p50 / build.p50 : 0.0, 0, 'f', 1));
+    QJsonObject o;
+    o.insert(QStringLiteral("frame_build"), timingJson(build));
+    o.insert(QStringLiteral("atlas_raster"), timingJson(raster));
+    o.insert(QStringLiteral("atlas_misses"), misses.p50);
+    o.insert(QStringLiteral("raster_share"), build.p50 > 0 ? raster.p50 / build.p50 : 0.0);
+    return o;
+}
+
+Timing benchHoverPlainStop(const char *name, const TerminalSnapshot &snap, int iterations) {
+    std::vector<double> samples;
+    samples.reserve(static_cast<size_t>(iterations));
+    volatile size_t sink = 0;
+    for (int i = 0; i < iterations; ++i) {
+        const auto t0 = std::chrono::steady_clock::now();
+        const bool stop = TerminalLinks::cellIsPlainStop(snap, 3 + (i % 4), 0);
+        const auto t1 = std::chrono::steady_clock::now();
+        sink += stop ? 1 : 0;
+        samples.push_back(static_cast<double>(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(t1 - t0).count()));
+    }
+    (void)sink;
+    const Timing out = summarize(samples);
+    printTiming(name, out);
+    return out;
+}
+
+bool instanceEqual(const TerminalCellInstance &a, const TerminalCellInstance &b) {
+    return a.x == b.x && a.y == b.y && a.w == b.w && a.h == b.h && a.u0 == b.u0 && a.v0 == b.v0 &&
+           a.u1 == b.u1 && a.v1 == b.v1 && a.fg[0] == b.fg[0] && a.fg[1] == b.fg[1] &&
+           a.fg[2] == b.fg[2] && a.fg[3] == b.fg[3] && a.bg[0] == b.bg[0] && a.bg[1] == b.bg[1] &&
+           a.bg[2] == b.bg[2] && a.bg[3] == b.bg[3];
+}
+
+std::shared_ptr<TerminalSnapshot> withAllRowsChanged(const TerminalSnapshot &src) {
+    auto snap = std::make_shared<TerminalSnapshot>(src);
+    for (auto &row : snap->screen_rows) {
+        if (!row) continue;
+        auto copy = std::make_shared<TerminalRow>(*row);
+        copy->content_hash ^= 0x55aa55aa12345678ull;
+        row = copy;
+    }
     return snap;
 }
 
@@ -518,6 +783,10 @@ QJsonObject runStructureGate(GlyphAtlas *atlas, bool gate) {
     check(buildTerminalFrame(*selSnap, atlas, &fSel, options), "结构：选区帧构建");
     auto changedSnap = withChangedCell(*baseSnap);
     check(buildTerminalFrame(*changedSnap, atlas, &fChanged, options), "结构：变更帧构建");
+    auto allChangedSnap = withAllRowsChanged(*baseSnap);
+    TerminalFrameData fAllChanged;
+    check(buildTerminalFrame(*allChangedSnap, atlas, &fAllChanged, options),
+          "结构：全行变更帧构建");
 
     const FrameMetrics mBase = measureFrame(fBase);
     const FrameMetrics mBlockOn = measureFrame(fBlockOn);
@@ -556,6 +825,21 @@ QJsonObject runStructureGate(GlyphAtlas *atlas, bool gate) {
                   mPreedit.counts.overlayBg >= mBase.counts.overlayBg + 4,
               "结构：preedit 字形/底/下划线/caret 只进 overlay");
         check(fBase.gridSignature != fChanged.gridSignature, "结构：行内容变更改变主网格指纹");
+        check(fBase.gridBands.size() == 3 && fAllChanged.gridBands.size() == 3,
+              "结构：24 行按 8 行一带切为 3 个主网格行带");
+        check(fChanged.gridBands[0].signature != fBase.gridBands[0].signature &&
+                  fChanged.gridBands[1].signature == fBase.gridBands[1].signature &&
+                  fChanged.gridBands[2].signature == fBase.gridBands[2].signature,
+              "结构：单行变更只改变所在行带签名（其它带不变）");
+        check(fAllChanged.gridBands[0].signature != fBase.gridBands[0].signature &&
+                  fAllChanged.gridBands[1].signature != fBase.gridBands[1].signature &&
+                  fAllChanged.gridBands[2].signature != fBase.gridBands[2].signature,
+              "结构：全行变更使全部行带签名变化");
+        check(fAllChanged.bgInstances.size() == fBase.bgInstances.size() &&
+                  fAllChanged.glyphInstances.size() == fBase.glyphInstances.size() &&
+                  fAllChanged.gridSignature != fBase.gridSignature &&
+                  fAllChanged.overlaySignature == fBase.overlaySignature,
+              "结构：全行 hash 变只改网格指纹不改 overlay");
     }
 
     metrics.insert(QStringLiteral("base_ascii"), countsJson(mBase.counts, &mBase));
@@ -578,8 +862,9 @@ QJsonObject runStructureGate(GlyphAtlas *atlas, bool gate) {
                   "节点：首帧建 backdrop/grid/overlay 各一次");
             check(s0.bgVertices == 0 &&
                       s0.glyphVertices == static_cast<quint64>(mBase.counts.glyph) * 6 &&
-                      s0.overlayBgVertices == static_cast<quint64>(mBase.counts.overlayBg) * 6,
-                  "节点：首帧顶点数与分流计数一致");
+                      s0.overlayBgVertices == static_cast<quint64>(mBase.counts.overlayBg) * 6 &&
+                      s0.gridBands == 3 && s0.bandRebuilds == 3,
+                  "节点：首帧顶点数与分流/行带计数一致");
         }
         node.setFrame(fBase, nullptr, itemPx, 2.0, noAtlas, 0);
         TerminalFrameNode::Stats s1 = node.stats();
@@ -607,23 +892,100 @@ QJsonObject runStructureGate(GlyphAtlas *atlas, bool gate) {
         if (gate) {
             // fChanged 的 overlay 指纹回到 fBase（bar 光标），与上一帧
             // fBlockOff 不同 → overlay 重建一次；主网格重建一次。
-            check(
-                s5.gridBuilds == 2 && s5.overlayBuilds == 5 && s5.glyphVertices == s1.glyphVertices,
-                "节点：仅主网格变更重建主网格，overlay 不重复重建");
+            check(s5.gridBuilds == 2 && s5.overlayBuilds == 5 &&
+                      s5.glyphVertices == s1.glyphVertices && s5.bandRebuilds == 4,
+                  "节点：单行变更只重建所在 1 个行带（P1 局部几何），overlay 不重复重建");
+        }
+        node.setFrame(fAllChanged, nullptr, itemPx, 2.0, noAtlas, 0);
+        TerminalFrameNode::Stats s6 = node.stats();
+        if (gate) {
+            check(s6.gridBuilds == 3 && s6.overlayBuilds == 5 && s6.bandRebuilds == 7 &&
+                      s6.gridBands == 3 && s6.glyphVertices == s1.glyphVertices,
+                  "节点：全行变更重建全部 3 个行带，overlay 指纹未变不重建");
         }
         QJsonObject ns;
-        ns.insert(QStringLiteral("backdrop_builds"), static_cast<qint64>(s5.backdropBuilds));
-        ns.insert(QStringLiteral("grid_builds_after_sequence"), static_cast<qint64>(s5.gridBuilds));
+        ns.insert(QStringLiteral("backdrop_builds"), static_cast<qint64>(s6.backdropBuilds));
+        ns.insert(QStringLiteral("grid_builds_after_sequence"), static_cast<qint64>(s6.gridBuilds));
+        ns.insert(QStringLiteral("band_rebuilds_after_sequence"),
+                  static_cast<qint64>(s6.bandRebuilds));
+        ns.insert(QStringLiteral("grid_bands"), static_cast<qint64>(s6.gridBands));
         ns.insert(QStringLiteral("overlay_builds_after_sequence"),
-                  static_cast<qint64>(s5.overlayBuilds));
-        ns.insert(QStringLiteral("bg_vertices"), static_cast<qint64>(s5.bgVertices));
-        ns.insert(QStringLiteral("glyph_vertices"), static_cast<qint64>(s5.glyphVertices));
+                  static_cast<qint64>(s6.overlayBuilds));
+        ns.insert(QStringLiteral("bg_vertices"), static_cast<qint64>(s6.bgVertices));
+        ns.insert(QStringLiteral("glyph_vertices"), static_cast<qint64>(s6.glyphVertices));
         ns.insert(QStringLiteral("cursor_tint_vertices"),
-                  static_cast<qint64>(s5.cursorTintVertices));
-        ns.insert(QStringLiteral("overlay_bg_vertices"), static_cast<qint64>(s5.overlayBgVertices));
+                  static_cast<qint64>(s6.cursorTintVertices));
+        ns.insert(QStringLiteral("overlay_bg_vertices"), static_cast<qint64>(s6.overlayBgVertices));
         ns.insert(QStringLiteral("overlay_glyph_vertices"),
-                  static_cast<qint64>(s5.overlayGlyphVertices));
+                  static_cast<qint64>(s6.overlayGlyphVertices));
         metrics.insert(QStringLiteral("node_rebuild"), ns);
+    }
+
+    // ---- RowCache 滚动复用（Tier2）坐标平移正确性 ----
+    {
+        auto row = [](uint64_t id, char ch) {
+            return makeRow(id, RowSpec{std::string(20, ch), false, false}, id * 77ull);
+        };
+        auto r1 = row(1, 'A');
+        auto r2 = row(2, 'B');
+        auto r3 = row(3, 'C');
+        auto r4 = row(4, 'D');
+        auto r5 = row(5, 'E');
+        auto base = std::make_shared<TerminalSnapshot>();
+        base->cols = 20;
+        base->rows = 4;
+        base->fg = defaultFg();
+        base->bg = defaultBg();
+        base->screen_rows = {r1, r2, r3, r4};
+        auto shifted = std::make_shared<TerminalSnapshot>(*base);
+        shifted->screen_rows = {r2, r3, r4, r5};
+        TerminalRowCache cache;
+        TerminalFrameData f1, f2Cached, f2Fresh;
+        buildTerminalFrame(*base, atlas, &f1, options, &cache, 11);
+        cache.resetStats();
+        buildTerminalFrame(*shifted, atlas, &f2Cached, options, &cache, 12);
+        buildTerminalFrame(*shifted, atlas, &f2Fresh, options, nullptr, 0);
+        const TerminalRowCache::Stats st = cache.stats();
+        bool same = f2Cached.bgInstances.size() == f2Fresh.bgInstances.size() &&
+                    f2Cached.glyphInstances.size() == f2Fresh.glyphInstances.size() &&
+                    f2Cached.gridSignature == f2Fresh.gridSignature &&
+                    std::equal(f2Cached.glyphInstances.cbegin(), f2Cached.glyphInstances.cend(),
+                               f2Fresh.glyphInstances.cbegin(), instanceEqual);
+        if (gate) {
+            check(st.tier2 >= 3 && st.rebuilds == 1 && same,
+                  "结构：RowCache Tier2 滚动复用正确平移实例 y（与无缓存帧一致）");
+        }
+        QJsonObject sc;
+        sc.insert(QStringLiteral("tier2"), static_cast<qint64>(st.tier2));
+        sc.insert(QStringLiteral("misses"), static_cast<qint64>(st.misses));
+        sc.insert(QStringLiteral("rebuilds"), static_cast<qint64>(st.rebuilds));
+        sc.insert(QStringLiteral("cached_equals_fresh"), same);
+        metrics.insert(QStringLiteral("row_cache_scroll"), sc);
+    }
+
+    // ---- hover 热路径：同一链接横向移动命中逻辑行缓存 / plain-stop 零 miss ----
+    {
+        auto snap = std::make_shared<TerminalSnapshot>();
+        snap->cols = 48;
+        snap->rows = 1;
+        snap->fg = defaultFg();
+        snap->bg = defaultBg();
+        snap->screen_rows.push_back(makeRow(
+            1, RowSpec{"see https://example.com/a now                  ", false, false}, 1234));
+        TerminalLinks::HoverSpanCache cache;
+        const auto r1 = cache.spans(*snap, 8, 0);
+        const auto r2 = cache.spans(*snap, 12, 0);
+        const auto r3 = cache.spans(*snap, 3, 0);  // space = plain stop
+        const bool ok =
+            !r1.empty() && r1 == r2 && r3.empty() && cache.hits() == 1 && cache.misses() == 1;
+        if (gate) {
+            check(ok, "结构：HoverSpanCache 同链接横向移动命中且 plain-stop 不触发 miss");
+        }
+        QJsonObject ho;
+        ho.insert(QStringLiteral("hits"), static_cast<qint64>(cache.hits()));
+        ho.insert(QStringLiteral("misses"), static_cast<qint64>(cache.misses()));
+        ho.insert(QStringLiteral("estimated_bytes"), static_cast<qint64>(cache.estimatedBytes()));
+        metrics.insert(QStringLiteral("hover_cache"), ho);
     }
     return metrics;
 }
@@ -672,9 +1034,13 @@ int main(int argc, char *argv[]) {
     const auto ascii24 = makeAsciiSnapshot(80, 24, 11);
     const auto ascii50 = makeAsciiSnapshot(200, 50, 12);
     const auto cjk50 = makeCjkSnapshot(200, 50, 13);
+    const auto ascii24x200 = makeAsciiSnapshot(200, 24, 14);
+    const auto ascii4k = makeAsciiSnapshot(200, 60, 15);
+    const auto dense4k = makeDenseAsciiSnapshot(200, 60, 16);
+    const auto emoji24 = makeEmojiSnapshot(80, 24, 17);
 
     QJsonObject result;
-    result.insert(QStringLiteral("version"), 1);
+    result.insert(QStringLiteral("version"), 2);
     result.insert(QStringLiteral("iterations"), iterations);
 
     const QJsonObject structure = runStructureGate(&atlas, gate);
@@ -691,7 +1057,8 @@ int main(int argc, char *argv[]) {
             QJsonObject{{QStringLiteral("tier0"), static_cast<qint64>(r.cacheTier0)},
                         {QStringLiteral("hits"), static_cast<qint64>(r.cacheHits)},
                         {QStringLiteral("misses"), static_cast<qint64>(r.cacheMisses)},
-                        {QStringLiteral("rebuilds"), static_cast<qint64>(r.cacheRebuilds)}});
+                        {QStringLiteral("rebuilds"), static_cast<qint64>(r.cacheRebuilds)},
+                        {QStringLiteral("bytes"), static_cast<qint64>(r.cacheBytes)}});
     };
 
     {
@@ -706,8 +1073,28 @@ int main(int argc, char *argv[]) {
     }
     {
         QJsonObject g;
-        addWarm("frame_build_cjk_50x200_warm", cjk50, false, &g);
+        addWarm("frame_build_cjk_50x200_warm", cjk50, true, &g);
         result.insert(QStringLiteral("frame_build_cjk_50x200_warm"), g);
+    }
+    {
+        QJsonObject g;
+        addWarm("frame_build_ascii_24x200_warm", ascii24x200, true, &g);
+        result.insert(QStringLiteral("frame_build_ascii_24x200_warm"), g);
+    }
+    {
+        QJsonObject g;
+        addWarm("frame_build_ascii_60x200_4k2x_warm", ascii4k, true, &g);
+        result.insert(QStringLiteral("frame_build_ascii_60x200_4k2x_warm"), g);
+    }
+    {
+        QJsonObject g;
+        addWarm("frame_build_dense_60x200_4k2x_warm", dense4k, true, &g);
+        result.insert(QStringLiteral("frame_build_dense_60x200_4k2x_warm"), g);
+    }
+    {
+        QJsonObject g;
+        addWarm("frame_build_emoji_24x80_warm", emoji24, true, &g);
+        result.insert(QStringLiteral("frame_build_emoji_24x80_warm"), g);
     }
     {
         QJsonObject g;
@@ -733,6 +1120,29 @@ int main(int argc, char *argv[]) {
                              {QStringLiteral("rebuilds"), static_cast<qint64>(r.cacheRebuilds)}});
         result.insert(QStringLiteral("frame_build_tui_50x200_full_redraw"), g);
     }
+    {
+        QJsonObject g;
+        const FrameBenchResult r = benchFullRedraw("frame_build_emoji_24x80_full_redraw", 80, 24, 3,
+                                                   &atlas, std::max(8, iterations / 2), gate);
+        g.insert(QStringLiteral("timing"), timingJson(r.timing));
+        g.insert(QStringLiteral("instances"), countsJson(r.metrics.counts, &r.metrics));
+        g.insert(QStringLiteral("row_cache"),
+                 QJsonObject{{QStringLiteral("misses"), static_cast<qint64>(r.cacheMisses)},
+                             {QStringLiteral("rebuilds"), static_cast<qint64>(r.cacheRebuilds)}});
+        result.insert(QStringLiteral("frame_build_emoji_24x80_full_redraw"), g);
+    }
+    {
+        QJsonObject g;
+        const FrameBenchResult r =
+            benchFullRedraw("frame_build_dense_60x200_4k2x_full_redraw", 200, 60, 4, &atlas,
+                            std::max(4, iterations / 6), gate);
+        g.insert(QStringLiteral("timing"), timingJson(r.timing));
+        g.insert(QStringLiteral("instances"), countsJson(r.metrics.counts, &r.metrics));
+        g.insert(QStringLiteral("row_cache"),
+                 QJsonObject{{QStringLiteral("misses"), static_cast<qint64>(r.cacheMisses)},
+                             {QStringLiteral("rebuilds"), static_cast<qint64>(r.cacheRebuilds)}});
+        result.insert(QStringLiteral("frame_build_dense_60x200_4k2x_full_redraw"), g);
+    }
 
     // 链接 hover 识别/缓存微基准
     {
@@ -746,17 +1156,70 @@ int main(int argc, char *argv[]) {
         const Timing spans =
             benchHoverSpans("links_span_ascii_80", *linkSnap, std::max(2000, iterations * 200));
         const Timing cache = benchHoverCache("links_hover_cache_ascii_80", *linkSnap,
-                                             std::max(2000, iterations * 200));
+                                             std::max(2000, iterations * 200), gate);
         result.insert(QStringLiteral("links_span_ascii_80"), timingJson(spans));
         result.insert(QStringLiteral("links_hover_cache_ascii_80"), timingJson(cache));
     }
+    {
+        auto longSnap = std::make_shared<TerminalSnapshot>();
+        longSnap->cols = 200;
+        longSnap->rows = 1;
+        longSnap->fg = defaultFg();
+        longSnap->bg = defaultBg();
+        RowSpec line{
+            "$ curl --http2 'https://example.com/very/long/path/segment/terminal/"
+            "rendering?tab=performance&cache=bust&token=abcdef0123456789' --next",
+            false, false};
+        longSnap->screen_rows.push_back(makeRow(1, line, 101));
+        result.insert(QStringLiteral("links_span_long_200"),
+                      timingJson(benchHoverSpans("links_span_long_200", *longSnap,
+                                                 std::max(2000, iterations * 200))));
+        result.insert(QStringLiteral("links_hover_cache_long_200"),
+                      timingJson(benchHoverCache("links_hover_cache_long_200", *longSnap,
+                                                 std::max(2000, iterations * 200), gate)));
+    }
+    {
+        auto cjkSnap = std::make_shared<TerminalSnapshot>();
+        cjkSnap->cols = 60;
+        cjkSnap->rows = 1;
+        cjkSnap->fg = defaultFg();
+        cjkSnap->bg = defaultBg();
+        cjkSnap->screen_rows.push_back(
+            utf8Row(2, "查看终端 https://example.com/docs/terminal/rendering?perf=1", 202));
+        result.insert(QStringLiteral("links_span_cjk_prefix"),
+                      timingJson(benchHoverSpans("links_span_cjk_prefix", *cjkSnap,
+                                                 std::max(2000, iterations * 200))));
+        result.insert(QStringLiteral("links_hover_cache_cjk_prefix"),
+                      timingJson(benchHoverCache("links_hover_cache_cjk_prefix", *cjkSnap,
+                                                 std::max(2000, iterations * 200), gate)));
+    }
+    {
+        auto plainSnap = std::make_shared<TerminalSnapshot>();
+        plainSnap->cols = 80;
+        plainSnap->rows = 1;
+        plainSnap->fg = defaultFg();
+        plainSnap->bg = defaultBg();
+        plainSnap->screen_rows.push_back(makeRow(
+            1, RowSpec{"$ echo plain text with spaces and punctuation .,;:!", false, false}, 303));
+        result.insert(QStringLiteral("links_plain_stop_reject"),
+                      timingJson(benchHoverPlainStop("links_plain_stop_reject", *plainSnap,
+                                                     std::max(2000, iterations * 200))));
+    }
+    result.insert(QStringLiteral("snapshot_extract_ascii_80x24"),
+                  timingJson(benchSnapshotExtract("snapshot_extract_ascii_80x24",
+                                                  std::max(100, iterations * 5))));
+    result.insert(
+        QStringLiteral("cold_atlas_shaping_dense_80x24"),
+        benchColdAtlasJson("cold_atlas_shaping_dense_80x24", *makeDenseAsciiSnapshot(80, 24, 505),
+                           std::max(3, iterations / 8)));
 
     // ---- 节点几何同步基准（CPU 展开/上传前的路径；GPU 上传由标记驱动）----
     {
-        TerminalFrameData base, changed, blockOn, blockOff, hover;
+        TerminalFrameData base, changed, allChanged, blockOn, blockOff, hover;
         const TerminalFrameOptions options = benchOptions();
         const auto baseSnap = makeAsciiSnapshot(120, 40, 701);
         auto changedSnap = withChangedCell(*baseSnap);
+        auto allChangedSnap = withAllRowsChanged(*baseSnap);
         auto blockSnap = std::make_shared<TerminalSnapshot>(*baseSnap);
         blockSnap->cursor.shape = CursorShape::Block;
         TerminalFrameOptions offOpts = options;
@@ -765,6 +1228,8 @@ int main(int argc, char *argv[]) {
         hoverOpts.hoverLinks.append({5, 0, 20, QColor(0xd4, 0xd4, 0xd4)});
         check(buildTerminalFrame(*baseSnap, &atlas, &base, options), "节点基准：base 帧");
         check(buildTerminalFrame(*changedSnap, &atlas, &changed, options), "节点基准：changed 帧");
+        check(buildTerminalFrame(*allChangedSnap, &atlas, &allChanged, options),
+              "节点基准：all-changed 帧");
         check(buildTerminalFrame(*blockSnap, &atlas, &blockOn, options), "节点基准：block on 帧");
         check(buildTerminalFrame(*blockSnap, &atlas, &blockOff, offOpts), "节点基准：block off 帧");
         check(buildTerminalFrame(*baseSnap, &atlas, &hover, hoverOpts), "节点基准：hover 帧");
@@ -792,40 +1257,56 @@ int main(int argc, char *argv[]) {
         };
 
         const auto gridBench = bench("node_set_frame_grid_full", base, changed, true, nodeIter);
+        const auto fullBench =
+            bench("node_set_frame_full_grid_change", base, allChanged, true, nodeIter);
         const auto overlayBench =
             bench("node_set_frame_overlay_only", blockOn, blockOff, true, nodeIter);
         const auto hoverBench = bench("node_set_frame_hover_only", base, hover, true, nodeIter);
         const auto noopBench = bench("node_set_frame_noop", base, base, false, nodeIter);
 
+        struct NodeExpect {
+            quint64 gridBuilds = 0;
+            quint64 overlayBuilds = 0;
+            quint64 bandRebuilds = 0;
+            quint64 gridBands = 5;
+        };
         auto addNodeGroup = [&](const QString &key, const Timing &t,
-                                const TerminalFrameNode::Stats &s,
-                                const std::pair<quint64, quint64> &expect) {
+                                const TerminalFrameNode::Stats &s, const NodeExpect &expect) {
             QJsonObject g;
             g.insert(QStringLiteral("timing"), timingJson(t));
             g.insert(QStringLiteral("backdrop_builds"), static_cast<qint64>(s.backdropBuilds));
             g.insert(QStringLiteral("grid_builds"), static_cast<qint64>(s.gridBuilds));
+            g.insert(QStringLiteral("band_rebuilds"), static_cast<qint64>(s.bandRebuilds));
+            g.insert(QStringLiteral("grid_bands"), static_cast<qint64>(s.gridBands));
             g.insert(QStringLiteral("overlay_builds"), static_cast<qint64>(s.overlayBuilds));
             g.insert(QStringLiteral("bg_vertices"), static_cast<qint64>(s.bgVertices));
             g.insert(QStringLiteral("glyph_vertices"), static_cast<qint64>(s.glyphVertices));
             g.insert(QStringLiteral("overlay_bg_vertices"),
                      static_cast<qint64>(s.overlayBgVertices));
             if (gate) {
-                check(s.gridBuilds == expect.first && s.overlayBuilds == expect.second,
-                      std::string(key.toLatin1().constData()) + "：重建计数符合指纹分流预期");
+                check(s.gridBuilds == expect.gridBuilds &&
+                          s.overlayBuilds == expect.overlayBuilds &&
+                          s.bandRebuilds == expect.bandRebuilds && s.gridBands == expect.gridBands,
+                      std::string(key.toLatin1().constData()) +
+                          "：重建计数符合指纹分流/行带局部更新预期");
             }
             result.insert(key, g);
         };
+        const quint64 n = static_cast<quint64>(nodeIter);
         addNodeGroup(QStringLiteral("node_set_frame_grid_full"), gridBench.first, gridBench.second,
-                     {static_cast<quint64>(nodeIter), static_cast<quint64>(1)});
+                     {n, 1, n + 4, 5});
+        addNodeGroup(QStringLiteral("node_set_frame_full_grid_change"), fullBench.first,
+                     fullBench.second, {n, 1, 5 * n, 5});
         addNodeGroup(QStringLiteral("node_set_frame_overlay_only"), overlayBench.first,
-                     overlayBench.second,
-                     {static_cast<quint64>(1), static_cast<quint64>(nodeIter)});
+                     overlayBench.second, {1, n, 5, 5});
         addNodeGroup(QStringLiteral("node_set_frame_hover_only"), hoverBench.first,
-                     hoverBench.second, {static_cast<quint64>(1), static_cast<quint64>(nodeIter)});
+                     hoverBench.second, {1, n, 5, 5});
         addNodeGroup(QStringLiteral("node_set_frame_noop"), noopBench.first, noopBench.second,
-                     {1, 1});
+                     {1, 1, 5, 5});
     }
 
+    result.insert(QStringLiteral("memory"), QJsonObject{{QStringLiteral("rss_bytes"),
+                                                         static_cast<qint64>(currentRssBytes())}});
     result.insert(QStringLiteral("gate"),
                   QJsonObject{{QStringLiteral("checks"), g_structureChecks},
                               {QStringLiteral("failures"), g_structureFailures}});

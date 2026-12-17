@@ -1,15 +1,17 @@
-# 终端渲染性能基准与 P0 优化记录
+# 终端渲染性能基准与优化记录（P0 / P1 / P2）
 
 > 口径：**确定性 CPU/结构指标进 ctest 硬门禁**（`terminal_bench --gate` / `terminal_bench_gate`）；
-> **GPU 渲染与端到端压测对硬件/系统负载敏感，初期只做 report-only / nightly 趋势**，不设 CI 毫秒阈值。
+> **GPU 帧时间与端到端 PTY 压测只做 report-only / nightly 趋势**（`render_test --bench` /
+> `terminal_e2e_bench`），对硬件与系统负载敏感，不设 CI 毫秒阈值。
 > 数据来自 MacBook Pro（Apple M2 Max / 64 GB / macOS 27.2.1 / Apple clang 21.0.0 / Qt 6.12），
-> `QT_QPA_PLATFORM=offscreen`；计时为 report-only p50，跨运行抖动约 ±5–10%。
+> `QT_QPA_PLATFORM=offscreen`（GPU 基准用 cocoa 隐藏窗 + OpenGL 离屏 FBO）；计时为 p50，
+> 跨运行抖动约 ±5–15%。
 
-## 1. 两层基准与门禁策略
+## 1. 三层基准
 
 ### 1.1 确定性层：`terminal_bench`（硬门禁）
 
-不启动 PTY、不开窗口；合成 `TerminalSnapshot` + 真实 `GlyphAtlas`/内嵌 JetBrains Mono +
+不启动 PTY、不开窗口；合成 `TerminalSnapshot` + 真实 `GlyphAtlas`/内嵌字体 +
 `buildTerminalFrame` + `TerminalFrameNode` 几何同步（CPU 展开/上传前路径）。
 
 ```sh
@@ -20,97 +22,195 @@ make perf-terminal
 ctest --test-dir build -R terminal_bench_gate --output-on-failure
 ```
 
-- **硬门禁（`--gate`，ctest `terminal_bench_gate`）**：
-  - P0-1：默认底色屏幕 `bgInstances == 0`（`bg_quad_area_ratio == 0`）；背景/字形分流不变量；
-    选区/非默认背景/装饰仍进背景趟；纯文本全屏重绘零背景实例，TUI 夹具背景趟有真实负载。
-  - P0-2：bar 光标、hover 下划线、marks、preedit 只进 overlay 数组；block 光标混色走独立
+- **硬门禁（`--gate`，ctest `terminal_bench_gate`，当前 96 checks）**：
+  - P0-1：默认底色屏幕 `bgInstances == 0` / `bg_quad_area_ratio == 0`；背景/字形分流；
+    选区/非默认背景/装饰仍进背景趟；纯文本全屏重绘零背景实例，TUI 夹具背景趟有负载。
+  - P0-2：bar 光标、hover 下划线、marks、preedit 只进 overlay 数组；block 光标混色走
     `cursorTintInstances`；`gridSignature` 在 block 闪烁 / hover / marks / preedit 下不变。
-  - 节点级：`TerminalFrameNode::stats()` 证明 hover-only / block 闪烁同步 240 次时 `gridBuilds`
-    恒为 1（仅首帧），只增加 `overlayBuilds`；主网格内容变化才 `gridBuilds++`；同帧重复同步零重建。
-  - RowCache 稳态 Tier0 全命中零重建；全屏新快照走 Miss/rebuild 路径；hover span/cache 命中。
-- **计时项（report-only）**：`--iterations N` 控制采样；JSON 输出每个场景 `timing{p50_ns,p95_ns,mean_ns}`、
-  `instances{bg,glyph,cursor_tint,overlay_bg,overlay_glyph,total,grid_instances,overlay_instances,total_vertices,bg_quad_area_ratio,frame_bytes}`、
-  `row_cache` 与 `structure` 指标。不同机器/后台负载下毫秒级阈值必抖，因此不作为 CI 失败条件，
-  只做本地/夜间趋势对比。
+  - P1 行带：24 行切 3 个行带；单行变更只改所在带签名与几何，全行 hash 变更才覆盖全部带；
+    节点 `bandRebuilds` 精确断言（3 → 4 → 7），overlay 不重复重建。
+  - P1 atlas：首帧整幅快照、冷字形增量补丁路径由像素测试断言（`atlasPatchCount > 0`）。
+  - P2：`HoverSpanCache` 同链接横向移动命中、plain-stop 零 miss；`updateHover` 同链接移动
+    不触发刷新；RowCache Tier2 滚动复用实例 y 平移后与无缓存帧逐字段一致。
+  - RowCache 稳态 Tier0 零重建、全屏新快照走 Miss/rebuild、hover 缓存稳态命中。
+- **计时项（report-only）**：`--iterations N` 控制采样；JSON（`version: 2`）含每个场景的
+  `timing{p50_ns,p95_ns,mean_ns}`、`instances{bg,glyph,cursor_tint,overlay_bg,overlay_glyph,
+  total,grid_instances,overlay_instances,total_vertices,bg_quad_area_ratio,frame_bytes,grid_bands}`、
+  `row_cache{...bytes}`、`structure{...}`、`memory{rss_bytes}`。
+- 场景覆盖：24×80 / 24×200 / 50×200 / 60×200（4K@2x 等效）warm；满格 ASCII 60×200 4K full redraw；
+  TUI 50×200 full redraw；emoji/ZWJ 24×80 warm+full redraw；冷 atlas shaping；
+  snapshot 提取（VtCore feed+buildSnapshot）；长行/中文前缀 hover span & cache、plain-stop 拒绝；
+  节点整帧/单行/全行/overlay-only/hover-only/noop 同步。
 
-JSON 主要键：`structure`（`base_ascii`/`block_cursor_on`/`block_cursor_off`/`hover_overlay`/
-`marks_overlay`/`preedit_overlay`/`selection_bg`/`node_rebuild`）、各 `frame_build_*` warm/redraw 场景、
-`links_span_ascii_80`/`links_hover_cache_ascii_80`、`node_set_frame_{grid_full,overlay_only,hover_only,noop}`。
+### 1.2 GPU 层：`render_test --bench`（report-only / nightly）
 
-### 1.2 GPU / 端到端层（report-only / nightly 趋势）
-
-- `render_test --dpr 1` / `--dpr 2`（cocoa 隐藏窗 + QQuickRenderControl/GL FBO）继续作为**像素正确性硬门禁**，
-  不是性能基准；本轮 P0 改动双腿均 `ALL PASS`。
-- GPU 上传/渲染耗时、`yes` / 大文件 `cat` / `fullscreen_tui.sh` 吞吐、进程 CPU/RSS、输入→回显→帧就绪 p95
-  对 GPU/系统噪声敏感，初期只做本地/nightly 趋势报告（同口径 JSON 留存证据），不设 CI 毫秒硬阈值。
-- 当前结构门禁已兜底最关键的 GPU 侧行为：overlay-only 更新（光标闪烁、hover、marks、preedit）
-  不再重建/重传主网格顶点缓冲。
-
-## 2. P0 前后实测
-
-证据 JSON：`docs/evidence/terminal-bench-p0-before.json`（P0 前旧渲染数据流，首版 bench 只输出
-`instances.total`）与 `docs/evidence/terminal-bench-p0-after.json`（P0 后完整结构指标；`--iterations 60`）。
-
-### 2.1 计时（p50，report-only）
-
-| 场景 | P0 前 | P0 后 | 说明 |
-|---|---:|---:|---|
-| `frame_build_ascii_24x80_warm` | 14.00 µs | 15.13 µs | 双流组装 + 内容指纹固定开销（+8%） |
-| `frame_build_ascii_50x200_warm` | 25.33 µs | 27.75 µs | +9.5%；相对几何展开/上传收益可接受 |
-| `frame_build_cjk_50x200_warm` | 24.67 µs | 26.71 µs | +8.3% |
-| `frame_build_ascii_50x200_full_redraw` | 3.085 ms | 3.139 ms | +1.8%（噪声量级） |
-| `frame_build_tui_50x200_full_redraw` | — | 2.024 ms | 新增满屏 TUI 夹具：bg=116 / glyph=1848 / overlay=1 |
-| `links_span_ascii_80` | 3.125 µs | 3.125 µs | 链接识别未改 |
-| `links_hover_cache_ascii_80` | 708 ns | 667 ns | 11999 hits / 1 miss |
-| `node_set_frame_grid_full`（120×40） | — | 60.8 µs | 主网格重建一次：9600 glyph 顶点展开 |
-| `node_set_frame_overlay_only` | — | 167 ns | block 闪烁切换：仅重建混色层，gridBuilds 不动 |
-| `node_set_frame_hover_only` | — | 250 ns | hover 下划线切换：仅重建 overlay 实体层 |
-| `node_set_frame_noop` | — | 42 ns | 同帧重复同步：指纹相等直接跳过 |
-
-P0 前每次视觉变化（含 500ms 光标闪烁、hover、preedit）都会整帧重建背景+字形两节点几何；
-现在 overlay-only 同步约 0.17–0.25 µs，对比主网格几何展开 60.8 µs 降约 **240–360×**。
-
-### 2.2 结构指标（50×200 warm ASCII，DPR 2）
-
-| 指标 | P0 前（旧数据流） | P0 后（分流 + overlay 独立） |
-|---|---:|---:|
-| 合并实例总数 | 1976 | bg 0 / glyph 1975 / overlay 1 |
-| 背景节点实例 / 顶点 | 1976 / 11856 | 0 / 0 |
-| 字形节点实例 / 顶点 | 1976 / 11856 | 1975 / 11850 |
-| overlay 节点顶点 | 0（混在主网格里） | 6（1 条 bar quad） |
-| 总顶点展开/上传量 | 23712（1,138,176 B） | 11856（569,088 B，**-50.0%**） |
-| 默认底色背景 overdraw | ~100%（逐格重铺默认底） | 0.0% |
-
-- 24×80 warm ASCII：旧 961×12 = 11532 顶点 → 新 961×6 = 5766 顶点（-50%），bg 0。
-- 50×200 warm CJK：旧 1849×12 = 22188 顶点 → 新 1849×6 = 11094 顶点（-50%），bg 0。
-- 50×200 满屏 TUI 重绘：bg=116（背景 quad 面积比 1.69%，旧路径铺满整屏）、glyph=1848、overlay=1，
-  总顶点 11790 vs 旧 1965×12=23580（-50%）。
-- 结构序列（80×24 默认屏）：hover 只增 1 个 overlay 实体；marks 只增 9 个 overlay 实体；preedit 只增
-  2 个 overlay 字形 + 5 个 overlay 实体；block 闪烁只在 `cursorTint 1↔0` 间切换；所有场景 `gridSignature`
-  不变、主网格实例不变。
-
-## 3. P0 实现摘要
-
-- **P0-1 背景/字形分流**：`TerminalFrameData` 拆为 `bgInstances` / `glyphInstances`；默认底色格不再产出
-  背景 quad（仅由整幅 backdrop 铺底），纯背景/装饰实例不再进入字形趟；`CachedRow` 分别缓存两组实例；
-  `TerminalFrameNode` 分别构建背景/字形几何，移除同一实例双节点重复展开/上传。
-- **P0-2 overlay 独立节点**：新增 `cursorTintInstances` / `overlayBgInstances` / `overlayGlyphInstances`
-  与 `gridSignature` / `overlaySignature`；`TerminalFrameNode` 六节点提交顺序
-  `backdrop → bg → cursorTint → glyph → overlayBg → overlayGlyph`。block 光标 42% 混色从逐 cell
-  主网格底色改为独立半透明小层（`TerminalTintMaterial` + `shaders/terminal_tint.frag`，背景之上字形之下，
-  数值等价），因此 block 光标移动/闪烁也不再改动主网格，RowCache 不再旁路光标所在行。bar/underline/hollow
-  光标、hover 下划线、marks、preedit 全部走独立 overlay 几何。
-- **未改语义**：2D 深度关闭、hover 下划线与 DPR 逻辑像素、mouse tracking hover 反馈、非 ASCII 前缀 UTF-8
-  链接列映射、选区/块光标混色、preedit、find、marks、OSC 8 等既有回归口径保持；`render_test --dpr 1/2`
-  双腿、`terminal_ui_test`、终端 sheet 自检（正常/software）全绿。
-
-## 4. 回归与复跑
+复用现有 `render_test` 的 `GlHarness`（`QQuickRenderControl` + OpenGL 离屏 FBO，cocoa 隐藏窗，
+不弹窗）。`--bench` 跳过测试用例，循环 `polishItems → beginFrame → sync → render → endFrame →
+glFinish` 测完整帧（CPU 建帧/几何同步 + GPU 提交/片元完成）。
 
 ```sh
-# 构建 + 结构门禁
+QT_QPA_PLATFORM=cocoa ./build/render_test --dpr 2 --bench --bench-iterations 15 \
+    --json /tmp/render-bench.json
+# 或
+make perf-terminal-render   # 写 build/render-bench.json
+```
+
+场景：`idle`、`single_line_output`（PTY cat 逐行回显）、`overlay_hover_switch`、
+`overlay_preedit_toggle`、`full_redraw_800x480`、`full_redraw_4k_dpr2`（1920×1080 逻辑 × DPR2
+= 3840×2160 设备像素，238×60 网格，全格 SGR 背景+前景）。JSON 含每个场景 `profile`
+（末帧 `TerminalItem::FrameProfile`）与 `frame` 实例/行带统计；`failed` 仅表示夹具未就绪，
+不是性能阈值。
+
+### 1.3 端到端 PTY 层：`terminal_e2e_bench`（report-only / nightly）
+
+真实 PTY + `/bin/sh` 夹具，headless GUI 线程消费快照并走 `buildTerminalFrame` +
+`TerminalRowCache`（与 TerminalItem 同源建帧路径，不含 GPU 上屏）。每场景独立 ownerKey，
+临时目录隔离 cwd。
+
+```sh
+QT_QPA_PLATFORM=offscreen ./build/terminal_e2e_bench --iterations 5 --duration-ms 1500 \
+    --json /tmp/e2e-bench.json
+# 或
+make perf-terminal-e2e   # 写 build/e2e-bench.json
+```
+
+场景：`startup`（spawn → shell 首帧；分列 `atlas_warm_cold_ns` / `atlas_warm_cached_ns`）、
+`throughput_yes`（`yes` 持续输出，MB/s、fps、CPU%、RSS、建帧耗时）、`throughput_cat`（4MB 文件
+cat）、`fullscreen_tui`（`fixtures/fullscreen_tui.sh` + 每 140ms 交替 resize 触发 SIGWINCH 重绘）、
+`input_latency_under_flood`（后台约 2000 行/s 输出 + 前台 cat；写标记 → PTY 回显 → 快照 →
+建帧就绪 p50/p95，不用 rawOutput tap 避免观测本身改变路径）。
+
+## 2. 优化交付
+
+### 2.1 P0（提交 ff0f2a9e）
+- 背景/字形分流：`bgInstances` / `glyphInstances`；默认底色格不再产背景 quad（整幅 backdrop
+  铺底），纯背景/装饰不进字形趟，同一实例不再双节点展开/上传（总顶点 -50%，默认底 overdraw
+  100% → 0）。
+- overlay 独立节点：`cursorTintInstances` / `overlayBgInstances` / `overlayGlyphInstances`；
+  六节点提交序 `backdrop → bg → cursorTint → glyph → overlayBg → overlayGlyph`；block 光标
+  42% 混色改独立半透明层（`terminal_tint.frag`），光标闪烁/hover/marks/preedit 不重建主网格。
+
+### 2.2 P1：按行带局部几何（本轮）
+- `TerminalFrameData::kGridBandRows = 8`：主网格实例仍按行连续存放于 `bgInstances` /
+  `glyphInstances`，`gridBands` 记录每带区间与内容指纹；`gridSignature` 由基础样式 hash +
+  各带 hash（行身份/内容 hash；find 高亮混入最后一带）汇总。
+- `TerminalFrameNode` 为每个行带维护独立 bg/glyph `QSGGeometryNode`（各自材质实例），按带
+  比对签名，只重建签名变化的带；行数变化时重建带节点集合。overlay 仍独立于主网格。
+- RowCache `CachedRow` 记录 `builtRow`；Tier2/3 换槽位复用时按行差平移实例 y（修复滚动
+  复用坐标错位），同槽位 Tier0/Tier1 保持直接追加热路径。
+
+### 2.3 P1：GlyphAtlas 预热、缓存与增量纹理上传（本轮）
+- `warmCommonGlyphs()`：启动预热 ASCII 可打印字符（常规体）+ box-drawing U+2500..257F；
+  首次冷启动成本主要是 Qt/CoreText 字体引擎初始化（约 60ms，独立计时），预热字形本身约
+  数 ms；进程内缓存预热快照（同字体/DPR 的后续 sheet 直接拷贝槽位，约 0.1–0.2ms）。
+- `GlyphAtlas::Stats`：冷字形 miss / shaping+光栅化墙钟累计，供 FrameProfile 与 cold-atlas
+  基准使用。`rasterize()` 直接裁剪绘制进 atlas 槽位，省去每字形临时 QImage + 二次 drawImage。
+- **增量纹理上传**：`TerminalItem` 首帧/重配/扩容/脏区过多时下发整幅 `QImage`；其余版本变化
+  调 `takeDirtyRegions()` 裁剪脏子图，经 `TerminalFrameNode` 在
+  `TerminalGlyphShader::updateSampledImage` 里用公共 `QRhiResourceUpdateBatch::uploadTexture`
+  上传子区域（不触碰 GuiPrivate，不整幅 `createTextureFromImage`）。像素测试用冷 CJK preedit
+  历（“中a”）验证补丁真实落到 GPU 纹理且首帧后 `atlasFullSnapshot == false`。
+- `TerminalItem::rebuildFrame` 仍先释放上帧 atlas 位图引用，避免 QImage 写时复制。
+
+### 2.4 GUI 线程建帧剖析与帧预算（本轮）
+- `TerminalItem::FrameProfile`（`frameProfile()`）：`totalNs` / `snapshotNs` / `buildNs` /
+  `atlasRasterNs` / `atlasMisses` / `rowCacheRebuilds` / `budgetNs` / `overBudget` /
+  `atlasFullSnapshot` / `atlasPatchCount` / `frames` / `overBudgetFrames`；
+  `kFrameBudgetNs = 4ms`（GUI 建帧预算），超预算时计入 `overBudgetFrames`，并在
+  `STEER_TERMINAL_TRACE=1` 时打印诊断日志（当前未限流，仅诊断用）。
+- 渲染基准/端到端 JSON 均带 `profile`，可直接看建帧、冷 shaping、行缓存重建占比。
+
+### 2.5 P2：hover 热路径与 RowCache 滚动修正（本轮）
+- `HoverSpanCache`：key 改为逻辑行链（cols/rowCount/firstRow + 128-bit 行 hash），零堆分配；
+  同一链接内横向移动命中已缓存 run；移除每次查询复制 `Slot/vector` 的 `m_lastSlot`。
+- `TerminalItem::updateHover`：非 OSC8 的 plain-stop 格先做 `cellIsPlainStop` 廉价拒绝（不构造
+  key/不扫逻辑行）；`changed` 去掉 `m_hoverCol/m_hoverRow`，同一链接内移动不触发 `refresh()`；
+  只有 runs/follow 变化才刷帧。`TerminalLinks` 相关回归（非 ASCII 前缀/中文前缀列映射等）保持。
+
+## 3. 实测结果
+
+证据文件：`docs/evidence/terminal-bench-p0-before.json`（P0 前旧数据流）、
+`docs/evidence/terminal-bench-p0-after.json`（P0 后旧版 bench）、
+`docs/evidence/terminal-bench.json`（本轮 P1/P2 后完整 v2）、
+`docs/evidence/render-bench.json`、`docs/evidence/e2e-bench.json`。
+
+### 3.1 `terminal_bench`（report-only p50；96 checks 全绿）
+
+| 场景 | p50 | 备注 |
+|---|---:|---|
+| warm ASCII 24×80 | 23.2 µs | bg=0 / glyph=960 / overlay=1 |
+| warm ASCII 50×200 | 41.0 µs | bg=0 / glyph=1975，7 行带 |
+| warm ASCII 24×200 | 23.0 µs | |
+| warm ASCII 60×200（4K@2x 等效） | 49.6 µs | 8 行带 |
+| warm dense ASCII 60×200（12000 字形） | 142.1 µs | bg=0 |
+| warm CJK 50×200 | 41.7 µs | bg=0 / glyph=1848 |
+| warm emoji/ZWJ 24×80 | 14.3 µs | 216 字形（宽字符簇） |
+| full redraw ASCII 50×200 | 3.15 ms | 行缓存全 miss |
+| full redraw TUI 50×200 | 2.04 ms | bg=116 / glyph=1848 |
+| full redraw emoji 24×80 | 217 µs | |
+| full redraw dense 4K 60×200 | 8.39 ms | 超出 4ms 建帧预算（见 §3.4） |
+| hover cache ASCII 80 / 长行 200 / 中文前缀 | 0.33 µs | 稳态 hit；同链接移动不 miss |
+| hover span ASCII 80 / 长行 200 / 中文前缀 | 3.1 / 1.0 / 22.4 µs | UTF-8 逻辑行拼接较慢 |
+| plain-stop reject | 42 ns | |
+| snapshot 提取（VtCore feed+buildSnapshot 80×24） | 457 µs | worker 线程路径 |
+| cold atlas shaping（dense 80×24，80 miss） | 2.04 ms | raster 0.70 ms（34.3% 占比） |
+| 节点单行变更同步（120×40，5 带） | 12.3 µs | 仅重建 1 个行带（bandRebuilds 244） |
+| 节点全行变更同步（120×40，5 带） | 61.8 µs | 重建全部 5 带（bandRebuilds 1200） |
+| 节点 overlay-only / hover-only | 0.29 / 0.29 µs | gridBuilds 恒为 1 |
+| 节点 noop | 0.08 µs | |
+| 进程峰值 RSS（基准结束） | 89 MB | `ru_maxrss`，`memory.rss_bytes` |
+
+P0 前后记录（历史证据）：50×200 默认屏总顶点展开/上传 23712 → 11856（-50%），默认底色
+背景 quad overdraw 100% → 0%；overlay-only 从整帧重建降到 0.17–0.25 µs。本轮追加后，
+单行变更节点同步比全行变更快约 **5.1×**，overlay-only 仍保持亚微秒。
+
+### 3.2 GPU 渲染基准（`render_test --bench --dpr 2`，1600×960 / 3840×2160 离屏）
+
+| 场景 | p50 | p95 | 说明 |
+|---|---:|---:|---|
+| idle | 0.35 ms | 1.00 ms | 干净场景图无重建，读回/提交噪声 |
+| single_line_output | 0.81 ms | 1.72 ms | PTY 单行 → 建帧 + sync + GPU |
+| overlay_hover_switch | 0.40 ms | 3.23 ms | 两个链接间切换，overlay-only |
+| overlay_preedit_toggle | 0.45 ms | 2.62 ms | preedit 实体+字形 overlay |
+| full_redraw_800x480 | 1.07 ms | 3.84 ms | 2548 字形 + 2548 背景实例 |
+| full_redraw_4k_dpr2 | 2.97 ms | 18.5 ms | 3840×2160，238×60，14280 字形+背景实例 |
+
+GPU p50 均为个位数毫秒（4K@DPR2 2.5ms）；p95 受 PTY 批量投递/系统调度/离屏 GL 抖动影响大，
+按约定仅作趋势观察，不作为门禁。
+
+### 3.3 端到端 PTY 基准（`terminal_e2e_bench`）
+
+| 指标 | 结果 |
+|---|---:|
+| atlas 预热冷启动 / 进程内 warm cache | 60.6 ms / 0.15 ms |
+| spawn → shell 首帧 p50 / p95 | 7.94 ms / 8.60 ms |
+| `yes` 吞吐 / 帧率 / 建帧 p50 / CPU / 进程峰值 RSS | 105.1 MB/s / 32.0 fps / 1.30 ms / 252% / 133 MB |
+| `cat` 4MB 文件 / 建帧 p50 / CPU / 进程峰值 RSS | 3.22 MB in 52.3 MB/s（7 帧，走合并）/ 1.36 ms / 189% / 136 MB |
+| `fullscreen_tui.sh`（10 次 SIGWINCH 重绘） | 18 帧 / 12 fps / 建帧 p50 0.94 ms / CPU 3% / 峰值 RSS 136 MB |
+| 后台洪泛下输入：PTY 回显 p50 / p95 | 2.25 ms / 2.38 ms |
+| 后台洪泛下输入：帧就绪 p50 / p95 | 2.30 ms / 2.44 ms |
+
+### 3.4 评估结论（是否把 shaping/字素分析移出 GUI 线程）
+
+- 典型交互路径建帧远低于 4ms 预算：24×80 warm 23.2 µs、50×200 warm 41.0 µs、4K@2x 60×200
+  warm 49.6 µs；光标/hover/marks/preedit 只重建 overlay 几何（节点同步 0.29 µs）。
+- 冷字形 shaping+光栅化占 cold dense 80×24 建帧 2.04 ms 的 34.3%（约 0.70 ms，80 miss）；
+  常规键入/光标/已有字形不再命中该路径（预热 + 增量补丁）。单次全屏 4K dense 全量重绘
+  8.39 ms 超 4ms 预算，主要来自行缓存全部 miss 重建 12000 cell 实例，而非 shaping。
+- VtCore snapshot 提取 0.46 ms/次在 worker 线程完成，不是 GUI 建帧瓶颈。
+- 结论：当前不需要把 shaping/字形光栅化迁出 GUI 线程；已保留 `FrameProfile` 预算与冷 shaping
+  占比观测，后续若 4K 全屏 TUI 持续 >60fps 成为硬需求，优先做行缓存命中优化/并行 shaping
+  预热，再评估跨线程字形缓存。hover 热路径优化后链接内移动不刷帧、缓存查询 0.33 µs；
+  RowCache Tier2 滚动复用实例 y 已修正（结构门禁 `cached_equals_fresh`）。
+
+## 4. 复跑与验收
+
+```sh
 QT_ROOT_DIR=/opt/homebrew cmake --preset macos
-cmake --build build --target terminal_bench terminal_ui_test render_test Steer
-QT_QPA_PLATFORM=offscreen ./build/terminal_bench --gate --json /tmp/terminal-bench.json
+cmake --build build --target terminal_bench render_test terminal_e2e_bench terminal_ui_test Steer
+make perf-terminal           # 结构门禁 96 checks + JSON 计时
+make perf-terminal-render    # GPU report-only（cocoa 隐藏窗）
+make perf-terminal-e2e       # 端到端 report-only（真实 PTY/shell）
 QT_QPA_PLATFORM=offscreen ./build/terminal_ui_test
 QT_QPA_PLATFORM=cocoa ./build/render_test --dpr 1
 QT_QPA_PLATFORM=cocoa ./build/render_test --dpr 2
@@ -118,5 +218,5 @@ QT_QPA_PLATFORM=offscreen STEER_SELFTEST=1 STEER_SELFTEST_TERMINAL_SHEET=1 ./bui
 QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software STEER_SELFTEST=1 STEER_SELFTEST_TERMINAL_SHEET=1 ./build/Steer.app/Contents/MacOS/Steer
 ```
 
-性能改动本身不改变交互语义；目视验收可重建应用后打开终端运行 `top`/`opencode` 等全屏 TUI，观察光标闪烁、
-鼠标划过 URL 下划线、IME 组合与选区高亮；旧版构建残留进程不会自动热替换，需重启新构建的 `Steer.app`。
+性能改动不改变交互语义；目视验收在合并后重建应用并重启（旧进程不热替换），打开终端运行
+`top`/`opencode` 等全屏 TUI 观察光标闪烁、选区、鼠标划过链接下划线、IME 组合与快速滚动。
