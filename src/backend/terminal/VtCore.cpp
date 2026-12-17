@@ -97,13 +97,10 @@ bool VtCore::init(uint16_t cols, uint16_t rows, size_t scrollbackLines, Terminal
         m_events.push_back(VtEvent::pwdChanged(m_pwd));
     };
     // 视图侧不接查询应答归属：显式拒绝 DA（库默认会给 VT220 应答，必须用
-    // 返回 false 的回调压掉），查询应答只由权威 VT 负责。
+    // 返回 false 的回调压掉）与颜色方案查询（CSI ?996n）；OSC 10/11/12 与
+    // CSI ?996n 应答只由权威 VT 负责。
     callbacks.deviceAttributes = [](GhosttyDeviceAttributes *) { return false; };
-    callbacks.colorScheme = [this](GhosttyColorScheme *out) {
-        if (!out) return false;
-        *out = m_theme.dark ? GHOSTTY_COLOR_SCHEME_DARK : GHOSTTY_COLOR_SCHEME_LIGHT;
-        return true;
-    };
+    callbacks.colorScheme = [](GhosttyColorScheme *) { return false; };
     callbacks.renderHold = [this](bool held) {
         m_renderHeld = held;
         m_events.push_back(VtEvent::renderHold(held));
@@ -199,15 +196,10 @@ bool VtCore::init(uint16_t cols, uint16_t rows, size_t scrollbackLines, Terminal
 void VtCore::applyThemeColors() { m_term.setColors(m_theme); }
 
 void VtCore::setTheme(TerminalTheme theme) {
-    const bool darkChanged = m_theme.dark != theme.dark;
     m_theme = theme;
     applyThemeColors();
     m_snapshotDirty = SnapshotDirty::Dirty;
     m_render.trimRowCache();
-    if (!m_term.valid()) return;
-    // 颜色方案查询（CSI ?996n）在 feed 时由 callbacks.colorScheme 按当前主题
-    // 应答；主题切换本身不伪造事件（应答经 write_pty 显式通道处理）。
-    (void)darkChanged;
 }
 
 void VtCore::feedVt(const uint8_t *bytes, size_t len) {

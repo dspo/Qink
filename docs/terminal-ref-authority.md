@@ -85,7 +85,7 @@ void replyToPty(TerminalId, attachment_id, bytes);         // Steer 超集：视
   - `OPT_COLOR_SCHEME` 与默认色板：权威侧接入 `OPT_COLOR_SCHEME` 并应用宿主主题色（`OPT_COLOR_*`），负责 `CSI ?996n`、OSC 10/11/12 应答及 mode 2031 方案更新。
   - `OPT_CLIPBOARD_*`、`OPT_DESKTOP_NOTIFICATION`、`OPT_PROGRESS_REPORT`：**不接**（属视图超集，见主文档 §6）。
 - 关键细节：feed 是**块序**语义：`vt_write` 逐块；`OPT_RESIZE_WINDOW` 的暂存值在块末应用，避免 `vt_write` 未文档化的重入（沿用 Steer 现有注释/做法）。权威 VT resize 后自己的 render/report 状态与 PTY 尺寸同步（`ghostty_terminal_resize`）。
-- 主题与调色板随宿主主题同步：`TerminalCreate.theme` 初始化权威 VT，`TerminalAuthority::setTheme` 更新默认前景/背景/光标/256 色板（`OPT_COLOR_*`）并应答 `OSC 10/11/12`、`CSI ?996n`；开启 mode 2031 时应用切换主题补发 `CSI ?997;{1,2}n` 方案报告。权威 VT 是颜色查询应答的唯一事实源。
+- 主题与调色板随宿主主题同步：`TerminalCreate.theme` 初始化权威 VT，`TerminalAuthority::setTheme` 更新默认前景/背景/光标/256 色板（`OPT_COLOR_*`）并应答 `OSC 10/11/12`、`CSI ?996n`；应用开启 mode 2031 时立即首报当前方案，之后仅在明暗方案翻转时补发 `CSI ?997;{1,2}n`（同方案幂等同步不重复报告）。视图侧 `colorScheme`/DA 回调显式返回 false 且通用 write_pty 应答丢弃，权威 VT 是颜色查询应答的唯一事实源。
 
 ### 3.3 PTY 与进程
 - 直接复用现有 `Pty`（`PtyPosix`/`PtyConPty`）与现有启动前准备：登录 shell env（`LoginShellEnv`）、`TermProfile`（`xterm-ghostty`+terminfo 自装回退、`TERM_PROGRAM=ghostty`、`COLORTERM=truecolor`）、`IUTF8`/`VERASE`、winsize 首开归零修复、ConPTY 销毁五步、Job Object、SIGHUP + kill(-pgid) 兜底。

@@ -306,6 +306,15 @@ void testSessionInteractiveAndResize() {
 }
 
 void testThemeColorQueries() {
+    auto occurrences = [](const QByteArray &hay, const QByteArray &needle) {
+        qsizetype n = 0;
+        qsizetype pos = 0;
+        while ((pos = hay.indexOf(needle, pos)) != -1) {
+            ++n;
+            pos += needle.size();
+        }
+        return n;
+    };
     TerminalService::instance().resetForTests();
     {
         auto *s = new TerminalSession();
@@ -319,15 +328,22 @@ void testThemeColorQueries() {
         s->setTheme(TerminalTheme::opencodeLight());
         QStringList args;
         args << "-c"
-             << "sleep 0.2; printf '\\033]11;?\\007\\033]10;?\\007\\033[?996n'; sleep 0.4";
+             << "sleep 0.2; printf "
+                "'\\033]11;?\\007\\033]10;?\\007\\033]12;?\\007\\033[?996n'; sleep 0.4";
         s->start("/bin/sh", "/tmp", {}, 60, 12, args);
         const bool themed = waitUntil(
             [&] {
                 return raw.contains("]11;rgb:fcfc/fcfc/fcfc") &&
-                       raw.contains("]10;rgb:2121/1e1e/1e1e") && raw.contains("[?997;2n");
+                       raw.contains("]10;rgb:2121/1e1e/1e1e") &&
+                       raw.contains("]12;rgb:2121/1e1e/1e1e") && raw.contains("[?997;2n");
             },
             4000);
-        check(themed, "authority answers OSC 10/11 + CSI ?996n with initial host theme");
+        check(themed, "authority answers OSC 10/11/12 + CSI ?996n with initial host theme");
+        check(occurrences(raw, "]11;rgb:fcfc/fcfc/fcfc") == 1 &&
+                  occurrences(raw, "]10;rgb:2121/1e1e/1e1e") == 1 &&
+                  occurrences(raw, "]12;rgb:2121/1e1e/1e1e") == 1 &&
+                  occurrences(raw, "[?997;2n") == 1,
+              "color query replies written once (view replies discarded)");
         check(waitUntil([&] { return exited; }, 4000), "initial theme query session exited");
         delete s;
     }
@@ -345,17 +361,50 @@ void testThemeColorQueries() {
              << "printf '\\033[?2031hREADY'; sleep 0.5; "
                 "printf '\\033]11;?\\007'; sleep 0.4";
         s->start("/bin/sh", "/tmp", {}, 60, 12, args);
-        check(waitUntil([&] { return raw.contains("READY"); }, 4000),
-              "theme switch session started");
-        // 运行中切亮色：authority 主动补发 mode 2031 报告，后续查询回亮色背景。
+        check(waitUntil([&] { return raw.contains("READY") && raw.contains("[?997;1n"); }, 4000),
+              "mode 2031 enable immediately reports current dark scheme");
+        check(occurrences(raw, "[?997;1n") == 1, "mode 2031 initial report sent once");
+        raw.clear();
+        // 运行中切亮色：只有暗→亮翻转才补发 mode 2031 报告。
+        s->setTheme(TerminalTheme::opencodeLight());
+        check(waitUntil([&] { return raw.contains("[?997;2n"); }, 4000),
+              "authority pushes mode 2031 update on dark->light flip");
+        check(occurrences(raw, "[?997;2n") == 1, "theme flip report sent once");
+        raw.clear();
+        s->setTheme(TerminalTheme::opencodeLight());
+        pump(200);
+        check(!raw.contains("[?997;2n") && !raw.contains("[?997;1n"),
+              "same-scheme setTheme sends no spurious 2031 report");
+        check(waitUntil([&] { return raw.contains("]11;rgb:fcfc/fcfc/fcfc"); }, 4000),
+              "authority answers OSC 11 with light theme after runtime switch");
+        check(waitUntil([&] { return exited; }, 5000), "theme switch session terminated");
+        delete s;
+    }
+    {
+        TerminalService::instance().resetForTests();
+        auto *s = new TerminalSession();
+        QByteArray raw;
+        QObject::connect(s, &TerminalSession::rawOutput,
+                         [&raw](const QByteArray &bytes) { raw.append(bytes); });
+        s->setRawOutputTap(true);
+        bool exited = false;
+        QObject::connect(s, &TerminalSession::exited, [&exited](int) { exited = true; });
+        QStringList args;
+        args << "-c"
+             << "printf '\\033]11;#112233\\007READY'; sleep 0.5; "
+                "printf '\\033]11;?\\007\\033[?996n'; sleep 0.4";
+        s->start("/bin/sh", "/tmp", {}, 60, 12, args);
+        check(waitUntil([&] { return raw.contains("READY"); }, 4000), "override session started");
         raw.clear();
         s->setTheme(TerminalTheme::opencodeLight());
         check(
             waitUntil(
-                [&] { return raw.contains("[?997;2n") && raw.contains("]11;rgb:fcfc/fcfc/fcfc"); },
+                [&] { return raw.contains("]11;rgb:1111/2222/3333") && raw.contains("[?997;2n"); },
                 4000),
-            "authority pushes mode 2031 update + answers OSC 11 light after runtime switch");
-        check(waitUntil([&] { return exited; }, 5000), "theme session terminated");
+            "application OSC 11 override stays effective after host theme flip");
+        check(occurrences(raw, "]11;rgb:1111/2222/3333") == 1,
+              "overridden OSC 11 query reply written once");
+        check(waitUntil([&] { return exited; }, 5000), "override session terminated");
         delete s;
     }
 }

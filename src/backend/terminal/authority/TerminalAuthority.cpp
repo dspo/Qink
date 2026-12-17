@@ -239,6 +239,7 @@ public:
         cb.reset = [this]() {
             m_oscTitle.clear();
             m_pwd.clear();
+            m_colorSchemeReportEnabled = false;
             publishTitleIfChanged();
             publishInfo();
         };
@@ -496,21 +497,15 @@ public:
     }
 
     void applyTheme(const TerminalTheme &theme) {
+        const bool darkChanged = m_theme.dark != theme.dark;
         m_theme = theme;
         if (!m_term.valid()) return;
         m_term.setColors(m_theme);
         drainAuthorityWrites();
-        // mode 2031（颜色方案报告）：应用切换主题时主动告知已请求订阅的程序。
-        if (!m_term.modeEnabled(GHOSTTY_MODE_COLOR_SCHEME_REPORT) || !m_pty || !m_pty->running())
-            return;
-        char buf[32];
-        size_t written = 0;
-        const GhosttyColorScheme scheme =
-            m_theme.dark ? GHOSTTY_COLOR_SCHEME_DARK : GHOSTTY_COLOR_SCHEME_LIGHT;
-        if (ghostty_color_scheme_report_encode(scheme, buf, sizeof(buf), &written) ==
-                GHOSTTY_SUCCESS &&
-            written > 0)
-            m_pty->write(QByteArray(buf, static_cast<qsizetype>(written)));
+        // mode 2031（颜色方案报告）：只有明暗方案真正翻转才主动告知订阅方，
+        // 同方案同步（attach/幂等 setTheme）不制造伪变化事件。
+        if (darkChanged && m_term.modeEnabled(GHOSTTY_MODE_COLOR_SCHEME_REPORT))
+            reportColorScheme();
     }
 
     void terminate(int graceMs) {
@@ -668,6 +663,8 @@ private:
             const size_t chunk = std::min<size_t>(size_t{64} * 1024, len - pos);
             m_term.feed(raw + pos, chunk);
             drainAuthorityWrites();
+            // mode 2031 由应用置位后库不会自发首报，块边界检测上升沿补发。
+            syncColorSchemeReportMode();
             if (m_hasPendingResize) applyPendingProgramResize();
             // 内核内 resize（DECCOLM 等）后同步 canonical size/PTY/视图
             reconcileTerminalSize();
@@ -765,6 +762,25 @@ private:
         if (!m_pty || !m_pty->running()) return;
         for (const auto &w : writes)
             m_pty->write(QByteArray(w.data(), static_cast<qsizetype>(w.size())));
+    }
+
+    void reportColorScheme() {
+        if (!m_pty || !m_pty->running()) return;
+        char buf[32];
+        size_t written = 0;
+        const GhosttyColorScheme scheme =
+            m_theme.dark ? GHOSTTY_COLOR_SCHEME_DARK : GHOSTTY_COLOR_SCHEME_LIGHT;
+        if (ghostty_color_scheme_report_encode(scheme, buf, sizeof(buf), &written) !=
+                GHOSTTY_SUCCESS ||
+            written == 0)
+            return;
+        m_pty->write(QByteArray(buf, static_cast<qsizetype>(written)));
+    }
+
+    void syncColorSchemeReportMode() {
+        const bool enabled = m_term.modeEnabled(GHOSTTY_MODE_COLOR_SCHEME_REPORT);
+        if (enabled && !m_colorSchemeReportEnabled) reportColorScheme();
+        m_colorSchemeReportEnabled = enabled;
     }
 
     void reconcileTerminalSize() {
@@ -894,6 +910,7 @@ private:
     int64_t m_startedAt = 0;
     uint32_t m_cellWPx = kDefaultCellWidthPx;
     uint32_t m_cellHPx = kDefaultCellHeightPx;
+    bool m_colorSchemeReportEnabled = false;
     bool m_hasPendingResize = false;
     int m_pendingCols = 0;
     int m_pendingRows = 0;
@@ -1062,7 +1079,9 @@ void TerminalAuthority::rename(std::optional<std::string> title) {
 }
 
 void TerminalAuthority::setTheme(const TerminalTheme &theme) {
-    runOnActor([theme](Actor *actor) { actor->applyTheme(theme); });
+    // 异步入队（actor FIFO）：后续 snapshot/input 同队列，顺序不丢；避免
+    // GUI 线程为一次幂等主题同步阻塞等待 authority actor。
+    runOnActor([theme](Actor *actor) { actor->applyTheme(theme); }, false);
 }
 
 void TerminalAuthority::terminate(int graceMs) {

@@ -27,14 +27,14 @@
 
 ### 2.1 构造与默认（对齐 Rust `OwnedTerminal::new/configure_defaults`）
 - `ghostty_terminal_new(allocator=null, &term, cols>=1, rows>=1)`；RAII：`search` → `terminal` → `callback box` 的析构顺序（回调 userdata 在 terminal free 后才释放）。
-- 注册回调（视图侧）：`OPT_USERDATA`、`OPT_WRITE_PTY`（**视图侧丢弃应答**，不写回 PTY；仅保留调试计数）、`OPT_BELL`、`OPT_TITLE_CHANGED`、`OPT_PWD_CHANGED`、`OPT_COLOR_SCHEME`、`OPT_SIZE`、`OPT_RENDER_HOLD`。
+- 注册回调（视图侧）：`OPT_USERDATA`、`OPT_WRITE_PTY`（**视图侧丢弃应答**，不写回 PTY；仅保留调试计数）、`OPT_BELL`、`OPT_TITLE_CHANGED`、`OPT_PWD_CHANGED`、`OPT_COLOR_SCHEME`（显式 false 拒绝应答）、`OPT_SIZE`、`OPT_RENDER_HOLD`。
   - ⚠️ 1.4.0 的 `OPT_DEVICE_ATTRIBUTES / OPT_XT_CHECKSUM_* / OPT_RESIZE_WINDOW` **不在视图侧设置**（属权威，见 authority ref §3.2）。
   - 视图侧超集：`OPT_CLIPBOARD_WRITE/READ`（Steer 现有 handler；读应答改走 `authority.replyToPty`）、`OPT_DESKTOP_NOTIFICATION`、`OPT_PROGRESS_REPORT`、`OPT_RESET`。
 - 默认项：
   - 光标：`OPT_DEFAULT_CURSOR_STYLE = BAR`、`OPT_DEFAULT_CURSOR_BLINK = true`，并喂 `\x1b[0 q`（DECSCUSR 0）让初始屏幕立即取 Bar+blink；
   - 模式默认 + 当前：`CURSOR_BLINKING`、`GRAPHEME_CLUSTER`（mode 2027）；
   - `scrollback_max_bytes = scrollback_max_bytes(lines, cols, rows)`：行字节 `8 + 8*clamp(cols,80..240)` × `(lines + rows)` + 2 个标准页（`GHOSTTY_STD_PAGE_BYTES=392KiB`）余量；`lines==0 → 0`；`lines` 缺省 10000（`DEFAULT_SCROLLBACK_LINES`，native）。
-- 主题：`applyThemeColors(fg,bg,cursor,palette[256])`（`OPT_COLOR_FOREGROUND/BACKGROUND/CURSOR/COLOR_PALETTE`）；`OPT_COLOR_SCHEME` 回调产生 `color_scheme_report`（CSI ?996n 应答，视图侧 `write_pty` 丢弃，由权威侧 `OPT_COLOR_SCHEME` 回写；权威同时应用宿主色板应答 OSC 10/11/12）。
+- 主题：`applyThemeColors(fg,bg,cursor,palette[256])`（`OPT_COLOR_FOREGROUND/BACKGROUND/CURSOR/COLOR_PALETTE`）；视图 `OPT_COLOR_SCHEME` 回调显式返回 false，不产生颜色方案应答（`CSI ?996n` / OSC 10/11/12 由权威侧回写并应用宿主色板）。
 
 ### 2.2 VT 操作
 - `feed(bytes)`：`ghostty_terminal_vt_write`；drain 控制字节（见 §4.3 背压）。
