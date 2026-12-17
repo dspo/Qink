@@ -1,5 +1,6 @@
 #include "NativeFolderPicker.h"
 #include "boundary/ffi.h"
+#include "boundary/qt_ownership.h"
 
 #include <QFileInfo>
 #include <QPointer>
@@ -33,7 +34,7 @@ QObject *NativeFolderPicker::create(QQmlEngine *qmlEngine, QJSEngine *jsEngine)
 {
     Q_UNUSED(qmlEngine)
     Q_UNUSED(jsEngine)
-    return new NativeFolderPicker();
+    return steer::boundary::qt::createQt<NativeFolderPicker>();
 }
 
 NativeFolderPicker::NativeFolderPicker(QObject *parent)

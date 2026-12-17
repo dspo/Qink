@@ -19,6 +19,8 @@
 # 共享机制白名单（评审 th_PYQ31R）：LoginShellEnv.h（src/backend/LoginShellEnv.h）
 # 是登录环境叠加机制，SidecarRuntime.cpp 与集成终端（terminal/TerminalSession.cpp）
 # 共用——归属宿主公共品而非某一应用，明确白名单放行（不是应用头）。
+# qt_ownership.h（src/backend/boundary/qt_ownership.h）是 Qt 所有权隔离边界
+# （BND-QT-OWNERSHIP），host/plugins 与应用侧共用同一边界 helper，同样放行。
 set -e
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 HOST="$ROOT/src/backend/host"
@@ -38,7 +40,7 @@ fail=0
 note() { echo "边界违规：$*" >&2; fail=1; }
 
 # 共享机制白名单（宿主公共品，非应用头）：逐行一个基名。
-printf '%s\n' "LoginShellEnv.h" > "$TMP/whitelist"
+printf '%s\n' "LoginShellEnv.h" "qt_ownership.h" > "$TMP/whitelist"
 
 # ---- ① 应用头基名集合（host/、plugins/ 与 metrics/ 之外，剔除白名单）----
 find "$ROOT/src/backend" \
@@ -83,4 +85,4 @@ if [ "$fail" -ne 0 ]; then
     echo "host 边界守卫失败" >&2
     exit 1
 fi
-echo "host 边界守卫通过：host/plugins/metrics 无应用头依赖（LoginShellEnv.h 共享机制白名单放行）"
+echo "host 边界守卫通过：host/plugins/metrics 无应用头依赖（LoginShellEnv.h / qt_ownership.h 共享机制白名单放行）"

@@ -1,5 +1,6 @@
 // ThinkingLink 实现（P0c）。头文件为架构注释主册，此处只留接线细节。
 #include "ThinkingLink.h"
+#include "boundary/qt_ownership.h"
 
 #include "execworld/SteerExecutionWorld.h"
 #include "harness/harness.h"
@@ -224,11 +225,11 @@ QObject *ThinkingLink::create(QQmlEngine *qmlEngine, QJSEngine *jsEngine) {
     // 单例所有权归 QML 引擎（QML 单例通例：jsEngine 持有，C++ 不自行管理）。
     Q_UNUSED(qmlEngine)
     Q_UNUSED(jsEngine)
-    return new ThinkingLink(nullptr);
+    return steer::boundary::qt::createQt<ThinkingLink>(nullptr);
 }
 
 ThinkingLink::ThinkingLink(QObject *parent) : QObject(parent) {
-    m_tick = new QTimer(this);
+    m_tick = steer::boundary::qt::createQt<QTimer>(this);
     m_tick->setInterval(kFrameMs);
     connect(m_tick, &QTimer::timeout, this, &ThinkingLink::drainFrame);
     m_piAgentDir = resolvePiAgentDir();

@@ -104,6 +104,8 @@ public:
     static std::shared_ptr<TerminalAuthority> create(TerminalId id, const TerminalCreate &create);
     ~TerminalAuthority();
 
+    // Engine/Service 通过 create() 构造；公开仅为 std::make_shared 访问。
+    TerminalAuthority(TerminalId id, const TerminalCreate &create);
     TerminalAuthority(const TerminalAuthority &) = delete;
     TerminalAuthority &operator=(const TerminalAuthority &) = delete;
 
@@ -143,7 +145,6 @@ public:
 private:
     class Actor;
 
-    TerminalAuthority(TerminalId id, const TerminalCreate &create);
     void setMirror(const ProcessInfo &info);
 
     template <typename Fn>

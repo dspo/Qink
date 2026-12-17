@@ -41,6 +41,7 @@ class MermaidService : public QObject
     Q_PROPERTY(double initMs READ initMs NOTIFY initMsChanged FINAL)
 
 public:
+    explicit MermaidService(QObject *parent = nullptr);
     static MermaidService *create(QQmlEngine *engine, QJSEngine *jsEngine);
     ~MermaidService() override;
 
@@ -62,7 +63,6 @@ signals:
                   const QString &error);
 
 private:
-    explicit MermaidService(QObject *parent = nullptr);
     void ensureWorker();
 
     struct Request

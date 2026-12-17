@@ -30,6 +30,7 @@
 #include "harness/llm/openai.h"
 #include "harness/llm/sse_parser.h"
 #include "harness/llm/stream_event.h"
+#include "harness/boundary/ffi.h"
 
 #include <curl/curl.h>
 
@@ -627,7 +628,7 @@ JSValue LlmNext(JSContext* ctx, JSValueConst this_val, int, JSValueConst*) {
     JSValue funcs[2];
     JSValue promise = JS_NewPromiseCapability(ctx, funcs);
     if (JS_IsException(promise)) return promise;
-    auto* pp = new PendingPromise();
+    auto* pp = boundary::ffi::createCallbackState<PendingPromise>();
     pp->ctx = ctx;
     pp->resolve = funcs[0];
     pp->reject = funcs[1];
@@ -664,7 +665,7 @@ void StreamFinalizer(JSRuntime* rt, JSValueConst val) {
         JS_FreeValue(s->ctx, s->pending_next->resolve);
         JS_FreeValue(s->ctx, s->pending_next->reject);
         s->session->DecPending();
-        delete s->pending_next;
+        boundary::ffi::destroyCallbackState(s->pending_next);
         s->pending_next = nullptr;
     }
     s->events.clear();

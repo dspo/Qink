@@ -1,4 +1,5 @@
 #include "host/SystemNotifier.h"
+#include "boundary/qt_ownership.h"
 
 #include <QDebug>
 #include <QMetaObject>
@@ -126,12 +127,12 @@ QObject *SystemNotifier::create(QQmlEngine *qmlEngine, QJSEngine *jsEngine)
 {
     Q_UNUSED(qmlEngine)
     Q_UNUSED(jsEngine)
-    return new SystemNotifier();
+    return steer::boundary::qt::createQt<SystemNotifier>();
 }
 
 SystemNotifier::SystemNotifier(QObject *parent)
     : QObject(parent)
-    , m_impl(new Impl)
+    , m_impl(std::make_unique<Impl>())
     , m_probe(qEnvironmentVariableIsSet("STEER_SELFTEST"))
 {
 #if defined(Q_OS_MACOS)
@@ -168,7 +169,6 @@ SystemNotifier::~SystemNotifier()
     if (gSteerNotifierOwner == this)
         gSteerNotifierOwner = nullptr;
 #endif
-    delete m_impl;
 }
 
 bool SystemNotifier::supported() const

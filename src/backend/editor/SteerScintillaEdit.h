@@ -41,6 +41,8 @@
 // 焦点指示，无焦点描边（描边属 QML 包装面）。
 #pragma once
 
+#include <memory>
+
 #include <QQuickPaintedItem>
 #include <QRectF>
 #include <QElapsedTimer>
@@ -223,7 +225,7 @@ private:
     qreal windowDpr() const;
 
     // 永不显示的宿主（ScintillaEditBase 的 widget 父链，RAII 收养）
-    QWidget *m_host = nullptr;
+    std::unique_ptr<QWidget> m_host;
     ScintillaEditBase *m_editor = nullptr;
 
     bool m_composing = false;

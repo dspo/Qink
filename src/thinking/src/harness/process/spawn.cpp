@@ -1,6 +1,7 @@
 // 长活子进程原语实现（接口与契约见 spawn.h）。复用 posix.h 的 RAII fd / 进程组
 // 信号 / 子进程 errno 诊断；fork 子进程内只调 async-signal-safe 函数。
 #include "harness/process/spawn.h"
+#include "harness/boundary/ffi.h"
 
 #include "harness/process/posix.h"
 
@@ -180,7 +181,7 @@ std::expected<std::shared_ptr<SpawnedProcess>, std::string> SpawnedProcess::Spaw
     impl->pid = pid;
     impl->stdin_write = std::move(in_write);
     impl->stdout_read = std::move(out_read);
-    return std::shared_ptr<SpawnedProcess>(new SpawnedProcess(std::move(impl)));
+    return std::make_shared<SpawnedProcess>(std::move(impl));
 }
 
 pid_t SpawnedProcess::pid() const { return impl_->pid; }

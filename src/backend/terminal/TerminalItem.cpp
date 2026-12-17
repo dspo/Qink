@@ -1,5 +1,6 @@
 #include "TerminalItem.h"
 #include "boundary/ffi.h"
+#include "boundary/qt_ownership.h"
 
 #include "TerminalFont.h"
 #include "TerminalRenderer.h"
@@ -510,7 +511,7 @@ TerminalItem::TerminalItem(QQuickItem *parent)
     // mouseMoveEvent，按下期间 Quick 不投 hover，不会双发
     setAcceptHoverEvents(true);
 
-    m_session = new TerminalSession(this);
+    m_session = steer::boundary::qt::createQt<TerminalSession>(this);
     // sheet 终止契约与自检探针的透传通道（exited 是 done() 的前置）；failed
     // 是 spawn 失败的唯一告知面（started 永远不来），QML 落 startError 文案
     connect(m_session, &TerminalSession::started, this, &TerminalItem::started);
@@ -535,7 +536,7 @@ TerminalItem::TerminalItem(QQuickItem *parent)
         emit progressChanged();
     });
 
-    m_blinkTimer = new QTimer(this);
+    m_blinkTimer = steer::boundary::qt::createQt<QTimer>(this);
     m_blinkTimer->setInterval(kCursorBlinkHalfMs);
     // objectName 是自检的回归探针（TERMINAL_SHEET 组）：真窗（threaded
     // render loop）下旧管线在渲染线程建帧，QTimer::start 报「Timers cannot
@@ -560,7 +561,7 @@ TerminalItem::TerminalItem(QQuickItem *parent)
     });
 
     // 拖选靠边自动滚动：每 50ms 滚 1 行并继续延伸选区（opencode poll_edge_scroll）
-    m_edgeScrollTimer = new QTimer(this);
+    m_edgeScrollTimer = steer::boundary::qt::createQt<QTimer>(this);
     m_edgeScrollTimer->setInterval(50);
     connect(m_edgeScrollTimer, &QTimer::timeout, this, [this] {
         if (!m_leftSelecting || m_edgeScrollDir == 0 || !m_session)
@@ -574,14 +575,14 @@ TerminalItem::TerminalItem(QQuickItem *parent)
     // start 的网格下限兜底（kStartupFallbackMs）：请求挂起期间网格迟迟不达
     // 下限（窗口未就位/极小分屏），到点按当前网格强起；网格先达下限则
     // startPendingSession 提前消费并停表
-    m_startSettle = new QTimer(this);
+    m_startSettle = steer::boundary::qt::createQt<QTimer>(this);
     m_startSettle->setSingleShot(true);
     m_startSettle->setInterval(kStartupSettleMs);
     connect(m_startSettle, &QTimer::timeout, this, [this] {
         if (m_startRequested)
             startPendingSession();
     });
-    m_startFallback = new QTimer(this);
+    m_startFallback = steer::boundary::qt::createQt<QTimer>(this);
     m_startFallback->setSingleShot(true);
     m_startFallback->setInterval(kStartupFallbackMs);
     connect(m_startFallback, &QTimer::timeout, this, [this] {
@@ -773,7 +774,7 @@ QSGNode *TerminalItem::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *)
 {
     auto *node = static_cast<TerminalFrameNode *>(oldNode);
     if (!node)
-        node = new TerminalFrameNode;
+        node = steer::boundary::qt::createQt<TerminalFrameNode>();
     // 只搬运不可变帧：m_frame 与 atlas 快照是 GUI 线程在 updatePolish 建好的
     //（GUI 此刻被阻塞，只读安全）。这里不读 vt 快照、不碰 atlas、不启停
     // 计时器——真实窗口下本函数在渲染线程（Qt 文档契约）。帧为空（session
@@ -1303,7 +1304,7 @@ void TerminalItem::keyPressEvent(QKeyEvent *event)
             const QString html = m_session->selectionHtml();
             if (QGuiApplication::clipboard()) {
                 if (!html.isEmpty()) {
-                    auto *mime = new QMimeData();
+                    auto *mime = steer::boundary::qt::createQt<QMimeData>();
                     mime->setText(text);
                     mime->setHtml(html);
                     QGuiApplication::clipboard()->setMimeData(mime);
@@ -2307,7 +2308,7 @@ void TerminalItem::invokeContextMenuAction(const QString &actionId)
         const QString html = m_session->selectionHtml();
         if (QGuiApplication::clipboard()) {
             if (!html.isEmpty()) {
-                auto *mime = new QMimeData();
+                auto *mime = steer::boundary::qt::createQt<QMimeData>();
                 mime->setText(text);
                 mime->setHtml(html);
                 QGuiApplication::clipboard()->setMimeData(mime);

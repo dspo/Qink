@@ -1,4 +1,5 @@
 #include "SidecarPlugin.h"
+#include "boundary/qt_ownership.h"
 
 #include "host/AppRegistry.h"
 
@@ -38,7 +39,7 @@ QObject *SidecarPlugin::create(QQmlEngine *qmlEngine, QJSEngine *jsEngine)
 {
     Q_UNUSED(qmlEngine)
     Q_UNUSED(jsEngine)
-    return new SidecarPlugin();
+    return steer::boundary::qt::createQt<SidecarPlugin>();
 }
 
 SidecarPlugin::SidecarPlugin(QObject *parent)
@@ -141,7 +142,7 @@ SidecarProcess *SidecarPlugin::instance(const QString &appId)
 
     // 懒建；父为本插件（宿主监管，随插件生命周期）。句柄留表，进程退出后再
     // instance 仍拿同一句柄——下一次 send 由 SidecarRuntime 懒启动拉起
-    auto *proc = new SidecarProcess(*decl, SidecarSpawnOptions{}, this, this);
+    auto *proc = steer::boundary::qt::createQt<SidecarProcess>(*decl, SidecarSpawnOptions{}, this, this);
     m_instances.insert(appId, proc);
     return proc;
 }
@@ -177,7 +178,7 @@ SidecarProcess *SidecarPlugin::spawn(const QString &appId, const QVariantMap &op
 
     // 无父：前端自管生命周期（析构即 stop）。有引擎时交 JS 所有权，QML 侧
     // 不再引用即可回收；headless 下 CppOwnership 归调用方
-    auto *proc = new SidecarProcess(*decl, parsed, this, nullptr);
+    auto *proc = steer::boundary::qt::createQt<SidecarProcess>(*decl, parsed, this, nullptr);
     if (qmlEngine(this))
         QQmlEngine::setObjectOwnership(proc, QQmlEngine::JavaScriptOwnership);
     clearError();

@@ -1,4 +1,5 @@
 #include "Workspaces.h"
+#include "boundary/qt_ownership.h"
 
 #include "host/StateRoot.h"
 
@@ -295,7 +296,7 @@ QObject *Workspaces::create(QQmlEngine *qmlEngine, QJSEngine *jsEngine)
 {
     Q_UNUSED(qmlEngine)
     Q_UNUSED(jsEngine)
-    return new Workspaces();
+    return steer::boundary::qt::createQt<Workspaces>();
 }
 
 QVariantMap Workspaces::createProject(const QString &name, const QVariantList &rootsIn)

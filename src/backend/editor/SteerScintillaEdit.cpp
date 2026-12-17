@@ -1,5 +1,6 @@
 #include "SteerScintillaEdit.h"
 #include "../boundary/ffi.h"
+#include "../boundary/qt_ownership.h"
 
 #include <QAccessible>
 #include <QAccessibleEditableTextInterface>
@@ -268,7 +269,7 @@ static QAccessibleInterface *steerScintillaEditAccessibleFactory(const QString &
     auto *edit = qobject_cast<SteerScintillaEdit *>(object);
     if (!edit)
         return nullptr;
-    return new SteerScintillaEditAccessible(edit);
+    return steer::boundary::qt::createQt<SteerScintillaEditAccessible>(edit);
 }
 
 SteerScintillaEdit::SteerScintillaEdit(QQuickItem *parent)
@@ -295,9 +296,9 @@ SteerScintillaEdit::SteerScintillaEdit(QQuickItem *parent)
     setRenderTarget(QQuickPaintedItem::Image); // 光栅画布，跨 RHI/software 后备一致
 
     // 永不显示的宿主：只承担 widget 树的收养与 RAII（render 不需要 show）
-    m_host = new QWidget();
+    m_host = std::make_unique<QWidget>();
     m_host->setAttribute(Qt::WA_DontShowOnScreen, true);
-    m_editor = new ScintillaEditBase(m_host);
+    m_editor = steer::boundary::qt::createQt<ScintillaEditBase>(m_host.get());
 
     // 行号/符号 margin 全关（Composer 纯输入面）
     for (int margin = 0; margin < 3; ++margin) {
@@ -351,10 +352,8 @@ SteerScintillaEdit::SteerScintillaEdit(QQuickItem *parent)
     setFlag(ItemAcceptsInputMethod, true);
 }
 
-SteerScintillaEdit::~SteerScintillaEdit()
-{
-    delete m_host; // ScintillaEditBase 是宿主子件，随宿主一并析构
-}
+SteerScintillaEdit::~SteerScintillaEdit() = default;
+// m_host 是 unique_ptr：ScintillaEditBase 是宿主子件，随宿主一并析构。
 
 qintptr SteerScintillaEdit::send(unsigned int message, quintptr wParam, qintptr lParam) const
 {

@@ -5,8 +5,21 @@
 #pragma once
 
 #include <cstdint>
+#include <utility>
 
 namespace harness::boundary::ffi {
+
+// 与 JS Promise / uv 回调生命周期绑定的 C++ 状态（如 PendingPromise）：
+// 裸 new/delete 仅收口在这两个边界 helper 内。
+template <typename T, typename... Args>
+[[nodiscard]] T* createCallbackState(Args&&... args) {
+    return new T(std::forward<Args>(args)...);
+}
+
+template <typename T>
+void destroyCallbackState(T* state) noexcept {
+    delete state;
+}
 
 template <typename T>
 [[nodiscard]] const std::uint8_t* bytesOf(const T* data) noexcept

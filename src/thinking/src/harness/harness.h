@@ -12,6 +12,7 @@
 
 #include "harness/abort.h"
 #include "harness/obs/obs.h"
+#include "harness/boundary/ffi.h"
 
 #include "quickjs.h"
 #include "uv.h"
@@ -418,6 +419,8 @@ JSModuleDef* LoadHostModule(JSContext* ctx, const char* name);
 //    规避明显的失效投递。
 class SessionHandle {
 public:
+    // Engine 通过 std::make_unique 创建（默认构造仅内部使用）。
+    SessionHandle() = default;
     ~SessionHandle();
     SessionHandle(const SessionHandle&) = delete;
     SessionHandle& operator=(const SessionHandle&) = delete;
@@ -448,7 +451,6 @@ public:
 
 private:
     friend class Engine;
-    SessionHandle() = default;
     void NotifySettled();  // 入口落定（worker 线程）→ 唤醒 Wait
 
     Session session_;

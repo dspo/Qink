@@ -1,5 +1,6 @@
 #include "TerminalAuthority.h"
 #include "boundary/ffi.h"
+#include "boundary/qt_ownership.h"
 
 #include "../GhosttyVt.h"
 #include "../GhosttyTerminal.h"
@@ -303,7 +304,7 @@ public:
         m_term.setTerminfoName(TermProfile::term().toStdString());
         publishInfo();
 
-        m_pty = new Pty(this);
+        m_pty = steer::boundary::qt::createQt<Pty>(this);
         connect(m_pty, &Pty::started, this, [this]() { onPtyStarted(); });
         connect(m_pty, &Pty::failed, this, [this](const QString &reason) { onPtyFailed(reason); });
         connect(m_pty, &Pty::readyRead, this, [this](const QByteArray &data) { onPtyReadyRead(data); });
@@ -994,8 +995,9 @@ private:
 
 std::shared_ptr<TerminalAuthority> TerminalAuthority::create(TerminalId id, const TerminalCreate &create)
 {
-    std::shared_ptr<TerminalAuthority> auth(new TerminalAuthority(id, create));
-    auth->m_actor = new Actor(auth.get(), id, create);
+    auto auth = std::make_shared<TerminalAuthority>(id, create);
+    auto actor = std::make_unique<Actor>(auth.get(), id, create);
+    auth->m_actor = actor.release();
     auth->m_actor->moveToThread(&auth->m_thread);
     auth->m_thread.start();
     QMetaObject::invokeMethod(auth->m_actor, [a = auth->m_actor]() { a->start(); },
@@ -1044,7 +1046,7 @@ TerminalAuthority::~TerminalAuthority()
         m_thread.quit();
         m_thread.wait();
     } else if (actor) {
-        delete actor;
+        static_cast<void>(std::unique_ptr<Actor>(actor));
     }
 }
 

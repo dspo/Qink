@@ -102,12 +102,15 @@
 | BND-FFI | 与 C/QuickJS/OS ABI 直接交接的适配器文件（如 QuickJS opaque/finalizer 封装、`reinterpret_cast` 到 C 缓冲/ghostty-vt 适配） | `reinterpret_cast`、与 FFI 生命周期绑定的裸 `new`/`delete`、`JS_SetOpaque`/finalizer 释放 | 对上层只暴露 RAII 句柄/回调/`std::expected`；文件或函数标注 `BND-FFI` 注释 |
 | BND-QT-OVERRIDE | `src/backend/terminal/TerminalRenderer.cpp` 等实现 Qt 虚函数的适配类 | 非 const 引用参数（必须带 `override` 且签名由 Qt 决定） | 仅 override 签名本身；内部 helper 不用 `T&` 输出参数 |
 | BND-LOG | Qt 日志适配处 | `std::print` 不在 Qt 应用代码直接使用；工具链支持 `<print>` 的纯 C++ CLI 目标可用 | Qt 层用 `qCDebug`/`qCWarning`；纯 C++ 层用 `std::format` |
+| BND-QT-OWNERSHIP | `src/backend/boundary/qt_ownership.h`（`createQt<T>(args...)`） | Qt/QML 以裸所有权指针交接的创建面：QObject 父子节点、QML 单例 `create` 返回、QAccessible 工厂、QSG 场景图节点/材质/着色器/几何、QMimeData 剪贴板交接 | 业务代码只调用 `createQt<T>`；非 Qt 所有权成员一律 `std::unique_ptr` / `std::make_unique`（如 `SystemNotifier::Impl`、`SidecarProcess::m_runtime`、`SteerScintillaEdit::m_host`、`TerminalFrameNode` 材质） |
 
 BND-SYS 的落地载体是 `src/thinking/src/harness/boundary/system.{h,cpp}`：`invokeCatching` 把异常转换为 `std::expected`，`invokeNoThrow` 用于 C/JS/Qt 回调边界，`startThread` 包装 `std::thread`/`std::jthread` 创建失败。
 
 BND-FFI 当前落地载体：`src/thinking/src/harness/boundary/qjs.h`（QuickJS opaque / runtime opaque / context opaque 仅经此访问，unique_ptr/shared_ptr 所有权在边界内移交与回收）与 `src/thinking/src/harness/boundary/uv.h`（libuv handle userdata 的 unique_ptr 移交/回收、JS 整数句柄编解码与 `uv_handle_t` 转换）。pthread trampoline 等 C ABI 所有权路径同样用 `unique_ptr::release()` 配对档案回收，不在业务函数散落裸 `new/delete`。
 
 BND-QT-OVERRIDE 当前仅收口 `src/backend/terminal/TerminalRenderer.cpp` 中 3 处 `QSGMaterialShader` 虚函数 override（均以 `// BND-QT-OVERRIDE` 注释标记）；其余生产代码已无 `T&` 参数，输出参数统一改为指针/`std::expected`/返回值，boundary 的 `startThread` 也改为返回 `std::expected<std::thread, SystemError>`。
+
+BND-QT-OWNERSHIP 收口 Qt/QML 裸所有权交接口（`src/backend/boundary/qt_ownership.h` 的 `createQt<T>`），非 Qt 所有权一律 `std::unique_ptr` / `std::make_unique`；`harness/boundary/ffi.h` 的 `createCallbackState`/`destroyCallbackState` 收口 Promise/回调生命周期状态（如 `PendingPromise`）。`script/check-cpp-boundaries.py` 已禁止边界/测试之外的裸 `new`/`delete`。
 
 后端与 Qt / ghostty-vt / Scintilla / OS ABI 的跨界转换收口在 `src/backend/boundary/ffi.h`（字节/字符视图、布局兼容转换、C 回调/符号函数指针、Qt/JS 句柄与指针值），harness 侧 C 字节/指针令牌转换收口在 `src/thinking/src/harness/boundary/ffi.h`；业务文件不得再出现 `reinterpret_cast`。
 

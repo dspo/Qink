@@ -1,5 +1,6 @@
 #include "TerminalRenderer.h"
 #include "ui/TerminalRowCache.h"
+#include "boundary/qt_ownership.h"
 
 #include <QCoreApplication>
 #include <QThread>
@@ -143,12 +144,12 @@ public:
 // createShader 的 out-of-line 定义（材质先于着色器，着色器类此处才可见）
 inline QSGMaterialShader *TerminalBgMaterial::createShader(QSGRendererInterface::RenderMode) const
 {
-    return new TerminalBgShader;
+    return steer::boundary::qt::createQt<TerminalBgShader>();
 }
 
 inline QSGMaterialShader *TerminalGlyphMaterial::createShader(QSGRendererInterface::RenderMode) const
 {
-    return new TerminalGlyphShader;
+    return steer::boundary::qt::createQt<TerminalGlyphShader>();
 }
 
 } // namespace
@@ -160,7 +161,7 @@ const QSGGeometry::AttributeSet &terminalCellAttributeSet()
 
 QSGMaterial *terminalCreateBgMaterial()
 {
-    return new TerminalBgMaterial;
+    return steer::boundary::qt::createQt<TerminalBgMaterial>();
 }
 
 // ---- 帧构建（GUI 线程；render-state 快照读出 + atlas 光栅化）----
@@ -787,13 +788,12 @@ bool buildTerminalFrame(const std::shared_ptr<const TerminalSnapshot> &snapshot,
 
 // ---- 场景图节点 ----
 
+TerminalFrameNode::TerminalFrameNode() = default;
+
 TerminalFrameNode::~TerminalFrameNode()
 {
-    // 子节点由 QSGNode 基类析构统一回收；材质不受节点持有，手动释放；
+    // 子节点由 QSGNode 基类析构统一回收；材质由 unique_ptr 成员释放；
     // 纹理按场景图约定走 deleteLater（跨线程安全的延迟删除）
-    delete m_backdropMaterial;
-    delete m_bgMaterial;
-    delete m_glyphMaterial;
     if (m_atlasTexture)
         m_atlasTexture->deleteLater();
 }
@@ -804,24 +804,27 @@ void TerminalFrameNode::ensureNodes()
         return;
     // 每节点一份材质实例：一个 QSGMaterial 同时挂多个节点是未定义行为
     // （渲染器按材质实例维护激活状态）；同类型多实例可正常合批
-    m_backdropMaterial = new TerminalBgMaterial;
-    m_bgMaterial = new TerminalBgMaterial;
-    m_glyphMaterial = new TerminalGlyphMaterial;
+    m_backdropMaterial = std::make_unique<TerminalBgMaterial>();
+    m_bgMaterial = std::make_unique<TerminalBgMaterial>();
+    m_glyphMaterial = std::make_unique<TerminalGlyphMaterial>();
 
     // geometry 由节点持有（OwnsGeometry 显式开）；材质由本类持有
-    m_backdropNode = new QSGGeometryNode;
-    m_backdropNode->setMaterial(m_backdropMaterial);
-    m_backdropNode->setFlag(QSGNode::OwnsGeometry, true);
+    auto backdropNode = std::make_unique<QSGGeometryNode>();
+    backdropNode->setMaterial(m_backdropMaterial.get());
+    backdropNode->setFlag(QSGNode::OwnsGeometry, true);
+    m_backdropNode = backdropNode.release();
     appendChildNode(m_backdropNode);
 
-    m_bgNode = new QSGGeometryNode;
-    m_bgNode->setMaterial(m_bgMaterial);
-    m_bgNode->setFlag(QSGNode::OwnsGeometry, true);
+    auto bgNode = std::make_unique<QSGGeometryNode>();
+    bgNode->setMaterial(m_bgMaterial.get());
+    bgNode->setFlag(QSGNode::OwnsGeometry, true);
+    m_bgNode = bgNode.release();
     appendChildNode(m_bgNode);
 
-    m_glyphNode = new QSGGeometryNode;
-    m_glyphNode->setMaterial(m_glyphMaterial);
-    m_glyphNode->setFlag(QSGNode::OwnsGeometry, true);
+    auto glyphNode = std::make_unique<QSGGeometryNode>();
+    glyphNode->setMaterial(m_glyphMaterial.get());
+    glyphNode->setFlag(QSGNode::OwnsGeometry, true);
+    m_glyphNode = glyphNode.release();
     appendChildNode(m_glyphNode); // 后挂者后画：字形叠在背景上
 }
 
@@ -842,7 +845,7 @@ void TerminalFrameNode::syncAtlasTexture(QQuickWindow *window,
     if (m_atlasTexture)
         m_atlasTexture->deleteLater();
     m_atlasTexture = fresh;
-    static_cast<TerminalGlyphMaterial *>(m_glyphMaterial)->texture = m_atlasTexture;
+    static_cast<TerminalGlyphMaterial *>(m_glyphMaterial.get())->texture = m_atlasTexture;
     m_glyphNode->markDirty(QSGNode::DirtyMaterial); // 材质状态变化 → 重新批排序
 }
 
@@ -857,8 +860,9 @@ void TerminalFrameNode::buildCellGeometry(QSGGeometryNode *node,
         // 网格规模变化才重建（同一会话内实例数稳定，稳态零分配；QSGGeometry
         // 交给节点释放）。DrawTriangles：批渲染器对 TriangleStrip 的合批
         // 处理在本机实证不可靠（只出首 quad），三角列表无歧义
-        geometry = new QSGGeometry(cellAttributeSet(), vertexCount);
-        geometry->setDrawingMode(QSGGeometry::DrawTriangles);
+        auto fresh = std::make_unique<QSGGeometry>(cellAttributeSet(), vertexCount);
+        fresh->setDrawingMode(QSGGeometry::DrawTriangles);
+        geometry = fresh.release();
         node->setGeometry(geometry);
     }
     // 顶点数据脏标记必须无条件打：节点级 DirtyGeometry 只触发批重建，

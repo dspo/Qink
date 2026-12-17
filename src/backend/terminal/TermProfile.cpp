@@ -6,6 +6,7 @@
 // （headless，不带主应用资源）读不到资源 → 安装必败 → 恒回退值——测试断言
 // 一律对照 term() 而非写死期望值（env_test 同款约定）。
 #include "TermProfile.h"
+#include "boundary/qt_ownership.h"
 
 #include <QCoreApplication>
 #include <QFile>
@@ -87,7 +88,7 @@ private:
     // 单步：跑 `infocmp -x xterm-ghostty`，收出口码（false = 启动失败/超时杀）
     void probeOnce(const std::function<void(bool)> &onDone)
     {
-        auto *p = new QProcess(this);
+        auto *p = steer::boundary::qt::createQt<QProcess>(this);
         connect(p, &QProcess::finished, this,
             [p, onDone](int exitCode, QProcess::ExitStatus st) {
                 p->deleteLater();
@@ -130,7 +131,7 @@ private:
 
         // tic -x <file>：不传 -o，落点按 ncurses 惯例 TERMINFO 环境变量、
         // 缺省 ~/.terminfo（正是规格要的用户 terminfo 目录）
-        auto *p = new QProcess(this);
+        auto *p = steer::boundary::qt::createQt<QProcess>(this);
         connect(p, &QProcess::finished, this,
             [this, p](int exitCode, QProcess::ExitStatus st) {
                 p->deleteLater();
@@ -180,7 +181,7 @@ void startProbe()
     QObject *probeParent = (QCoreApplication::instance()
         && QCoreApplication::instance()->thread() == QThread::currentThread())
         ? QCoreApplication::instance() : nullptr;
-    auto *probe = new Probe(probeParent);
+    auto *probe = steer::boundary::qt::createQt<Probe>(probeParent);
     QObject::connect(probe, &Probe::finished, probe,
         [](const QString &result) { onProbeFinished(result); });
     probe->run();

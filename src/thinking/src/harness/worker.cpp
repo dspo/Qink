@@ -625,7 +625,7 @@ void Worker::destroy_session_now(Session* cs) {
             t->pp->cancelled.store(true);
             JS_FreeValue(cs->ctx, t->pp->resolve);
             JS_FreeValue(cs->ctx, t->pp->reject);
-            delete t->pp;
+            boundary::ffi::destroyCallbackState(t->pp);
             cs->DropPending();
         } else if (!t->is_sleep) {
             JS_FreeValue(cs->ctx, t->fn);
@@ -699,7 +699,7 @@ JSValue BridgeAsync(JSContext* ctx, std::function<void(PendingPromise*)> submit)
     JSValue promise = JS_NewPromiseCapability(ctx, funcs);
     if (JS_IsException(promise)) return promise;
     Session* s = boundary::quickjs::contextOpaque<Session>(ctx);
-    auto* pp = new PendingPromise();
+    auto* pp = boundary::ffi::createCallbackState<PendingPromise>();
     pp->ctx = ctx;
     // JS_NewPromiseCapability 返回的是 owned 引用，直接接管（勿 Dup，否则原引用泄漏）
     pp->resolve = funcs[0];
@@ -717,7 +717,7 @@ static void SettlePromise(PendingPromise* pp, JSValue value, bool is_resolve) {
         JS_FreeValue(pp->ctx, pp->resolve);
         JS_FreeValue(pp->ctx, pp->reject);
         pp->session->DecPending();
-        delete pp;
+        boundary::ffi::destroyCallbackState(pp);
         return;
     }
     JSContext* ctx = pp->ctx;
@@ -736,7 +736,7 @@ static void SettlePromise(PendingPromise* pp, JSValue value, bool is_resolve) {
     JS_FreeValue(ctx, pp->resolve);
     JS_FreeValue(ctx, pp->reject);
     pp->session->DecPending();
-    delete pp;
+    boundary::ffi::destroyCallbackState(pp);
 }
 
 void ResolveOnWorker(PendingPromise* pp, JSValue result) { SettlePromise(pp, result, true); }

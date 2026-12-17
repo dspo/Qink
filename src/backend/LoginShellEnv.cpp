@@ -1,4 +1,5 @@
 #include "LoginShellEnv.h"
+#include "boundary/qt_ownership.h"
 
 #include <QCoreApplication>
 #include <QFileInfo>
@@ -157,7 +158,7 @@ void startProbeForShell(const QString &shell, const QString &cacheKey)
     QObject *probeParent = (QCoreApplication::instance()
         && QCoreApplication::instance()->thread() == QThread::currentThread())
         ? QCoreApplication::instance() : nullptr;
-    auto *probe = new QProcess(probeParent);
+    auto *probe = steer::boundary::qt::createQt<QProcess>(probeParent);
     // stdin 接 /dev/null：shell 配置里要是有读输入的命令，不至于挂到超时
     probe->setStandardInputFile(QProcess::nullDevice());
 

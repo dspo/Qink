@@ -1,4 +1,5 @@
 #include "Pty.h"
+#include "boundary/qt_ownership.h"
 
 #include "TermProfile.h"
 
@@ -29,12 +30,12 @@ Pty::Pty(QObject *parent) : QObject(parent)
 #if defined(Q_OS_WIN)
     // ConPTY 特有：自然退出轮询（输出管道不因子进程退出而 EOF，
     // 读线程收不到信号，只能由 GUI 线程低频查进程句柄）
-    m_exitPoll = new QTimer(this);
+    m_exitPoll = steer::boundary::qt::createQt<QTimer>(this);
     m_exitPoll->setInterval(50);
     connect(m_exitPoll, &QTimer::timeout, this, [this] { pollProcessExit(); });
 #else
     // 前台命令追踪（#5，Unix）：一拍一查 tty 前台进程组，变化才上报
-    m_foregroundPoll = new QTimer(this);
+    m_foregroundPoll = steer::boundary::qt::createQt<QTimer>(this);
     m_foregroundPoll->setInterval(kForegroundPollMs);
     connect(m_foregroundPoll, &QTimer::timeout, this, &Pty::pollForegroundCommand);
 #endif
@@ -45,7 +46,6 @@ Pty::~Pty()
 #if defined(Q_OS_WIN)
     if (m_exitPoll) {
         m_exitPoll->stop();
-        delete m_exitPoll;
         m_exitPoll = nullptr;
     }
 #else

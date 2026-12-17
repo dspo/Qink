@@ -1,4 +1,5 @@
 #include "host/DockBadge.h"
+#include "boundary/qt_ownership.h"
 
 #if defined(Q_OS_MACOS)
 // 本文件在 APPLE 下以 Obj-C++ 编译（CMake 段置 -x objective-c++，照
@@ -26,7 +27,7 @@ QObject *DockBadge::create(QQmlEngine *qmlEngine, QJSEngine *jsEngine)
 {
     Q_UNUSED(qmlEngine)
     Q_UNUSED(jsEngine)
-    return new DockBadge();
+    return steer::boundary::qt::createQt<DockBadge>();
 }
 
 DockBadge::DockBadge(QObject *parent)

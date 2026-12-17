@@ -1,4 +1,5 @@
 #include "host/SettingsStore.h"
+#include "boundary/qt_ownership.h"
 
 #include "host/StateRoot.h"
 
@@ -174,7 +175,7 @@ QObject *SettingsStore::create(QQmlEngine *qmlEngine, QJSEngine *jsEngine)
 {
     Q_UNUSED(qmlEngine)
     Q_UNUSED(jsEngine)
-    return new SettingsStore();
+    return steer::boundary::qt::createQt<SettingsStore>();
 }
 
 SettingsStore::SettingsStore(QObject *parent)

@@ -1,5 +1,6 @@
 #include "TerminalSession.h"
 #include "boundary/ffi.h"
+#include "boundary/qt_ownership.h"
 
 #include "../Compress.h"
 #include "../Theme.h"
@@ -1940,7 +1941,7 @@ void TerminalSession::startStream(const TerminalConfig &config, const RestoreSta
 TerminalSession *TerminalSession::spawnStream(const TerminalConfig &config,
     const RestoreState &restore, std::function<void()> wake, QObject *parent)
 {
-    auto *session = new TerminalSession(parent);
+    auto *session = steer::boundary::qt::createQt<TerminalSession>(parent);
     session->m_externalWake = std::move(wake);
     session->startStream(config, restore);
     return session;
@@ -2335,7 +2336,7 @@ void TerminalSession::copyToClipboard(const QString &text, const QString &html, 
         return;
     QClipboard *cb = app->clipboard();
     if (!html.isEmpty()) {
-        auto *mime = new QMimeData();
+        auto *mime = steer::boundary::qt::createQt<QMimeData>();
         mime->setText(text);
         mime->setHtml(html);
         cb->setMimeData(mime);

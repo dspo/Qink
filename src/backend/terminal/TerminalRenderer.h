@@ -4,6 +4,7 @@
 
 #include <QColor>
 #include <QImage>
+#include <memory>
 #include <QRect>
 #include <QSize>
 #include <QVector>
@@ -169,6 +170,7 @@ Q_QUICK_EXPORT QSGMaterial *terminalCreateBgMaterial();
 class TerminalFrameNode final : public QSGNode
 {
 public:
+    TerminalFrameNode();
     ~TerminalFrameNode() override;
 
     // 完整一帧（只在 updatePaintNode 调用——渲染线程、GUI 阻塞期：GUI 线程
@@ -196,9 +198,9 @@ private:
     QSGGeometryNode *m_bgNode = nullptr;
     QSGGeometryNode *m_glyphNode = nullptr;
     // 材质不被节点持有（OwnsMaterial 默认关）：由本类析构释放
-    QSGMaterial *m_backdropMaterial = nullptr;
-    QSGMaterial *m_bgMaterial = nullptr;
-    QSGMaterial *m_glyphMaterial = nullptr;
+    std::unique_ptr<QSGMaterial> m_backdropMaterial;
+    std::unique_ptr<QSGMaterial> m_bgMaterial;
+    std::unique_ptr<QSGMaterial> m_glyphMaterial;
     // atlas 纹理归本节点：代数变化即整幅重建，旧纹理 deleteLater（场景图
     // 线程删除语义）
     QSGTexture *m_atlasTexture = nullptr;

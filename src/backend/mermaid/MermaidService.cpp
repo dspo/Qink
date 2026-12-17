@@ -1,5 +1,6 @@
 #include "MermaidService.h"
 #include "../boundary/ffi.h"
+#include "../boundary/qt_ownership.h"
 
 #include <QCryptographicHash>
 #include <QDir>
@@ -411,7 +412,7 @@ MermaidService *MermaidService::create(QQmlEngine *engine, QJSEngine *jsEngine)
 {
     Q_UNUSED(engine);
     Q_UNUSED(jsEngine);
-    return new MermaidService;
+    return steer::boundary::qt::createQt<MermaidService>();
 }
 
 double MermaidService::initMs() const
@@ -428,7 +429,7 @@ void MermaidService::ensureWorker()
 {
     if (m_worker)
         return;
-    auto *worker = new MermaidWorker;
+    auto *worker = steer::boundary::qt::createQt<MermaidWorker>();
     worker->moveToThread(&m_workerThread);
     connect(&m_workerThread, &QThread::finished, worker, &QObject::deleteLater);
     connect(worker, &MermaidWorker::initialized, this, [this](double ms) {

@@ -484,7 +484,7 @@ bool SessionHandle::RequestAbort(std::string reason) {
 SessionHandle* Engine::StartSession(const std::string& src, const std::string& name,
                                     const std::map<std::string, std::string>& config,
                                     SessionOptions options) {
-    auto handle = std::unique_ptr<SessionHandle>(new SessionHandle());  // 私有构造：Engine 友元
+    auto handle = std::make_unique<SessionHandle>();
     Session& s = handle->session_;
     s.id = NextSessionId();
     s.trace_id = obs::NewTraceId();

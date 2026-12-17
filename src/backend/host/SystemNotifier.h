@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QObject>
+#include <memory>
 #include <QString>
 #include <QVariantList>
 #include <QVariantMap>
@@ -71,7 +72,7 @@ private:
     void appendRecord(const QVariantMap &record);
 
     struct Impl;
-    Impl *m_impl = nullptr;
+    std::unique_ptr<Impl> m_impl;
     QVariantList m_records;
     // STEER_SELFTEST=1：探针模式（不碰真实通知中心），构造时读一次
     bool m_probe = false;

@@ -1,4 +1,5 @@
 #include "SidecarRuntime.h"
+#include "boundary/qt_ownership.h"
 
 #include "LoginShellEnv.h"
 
@@ -121,7 +122,7 @@ void SidecarRuntime::startEnvProbe()
 
 void SidecarRuntime::startBackend(const QString &program)
 {
-    m_proc = new QProcess(this);
+    m_proc = steer::boundary::qt::createQt<QProcess>(this);
     // argv 显式，不经 shell；工作目录显式（spec 声明）
     m_proc->setProgram(program);
     m_proc->setArguments(m_spec.argv);

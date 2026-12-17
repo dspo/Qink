@@ -9,6 +9,7 @@
 #pragma once
 
 #include <sys/types.h>
+#include "harness/boundary/ffi.h"
 
 #include <chrono>
 #include <cstddef>
@@ -27,6 +28,7 @@ struct SpawnOptions {
 };
 
 class SpawnedProcess {
+    struct Impl;
 public:
     SpawnedProcess(const SpawnedProcess&) = delete;
     SpawnedProcess& operator=(const SpawnedProcess&) = delete;
@@ -54,6 +56,9 @@ public:
     // 阻塞读 stdout（调用前应 WaitReadable）。返回字节数；0 = EOF。
     [[nodiscard]] std::expected<std::size_t, std::string> Read(std::span<char> buffer);
 
+    // 构造由 Spawn() 通过 std::make_shared 调用；Impl 为私有实现，外部不可实例化。
+    explicit SpawnedProcess(std::unique_ptr<Impl> impl);
+
     // 整组 SIGKILL（幂等；已 reap 后不再发信号，避免 pid 复用错杀）。
     void Kill();
 
@@ -64,8 +69,6 @@ public:
     [[nodiscard]] int WaitForExit();
 
 private:
-    struct Impl;
-    explicit SpawnedProcess(std::unique_ptr<Impl> impl);
     std::unique_ptr<Impl> impl_;
 };
 

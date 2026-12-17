@@ -4,6 +4,7 @@
 #include "host/SidecarRuntime.h"
 
 #include <QHash>
+#include <memory>
 #include <QJSValue>
 #include <QObject>
 #include <QPointer>
@@ -170,7 +171,7 @@ private:
 
     SidecarDeclaration m_decl;
     QPointer<SidecarPlugin> m_plugin;
-    steer::host::SidecarRuntime *m_runtime = nullptr;
+    std::unique_ptr<steer::host::SidecarRuntime> m_runtime;
     // address → 频道（QPointer：QML 拥有的频道随时可能销毁，查找时惰性清理）
     QHash<QString, QPointer<SidecarChannel>> m_channels;
     QVariantMap m_helloReply;

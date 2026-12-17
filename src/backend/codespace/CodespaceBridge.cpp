@@ -1,6 +1,7 @@
 #include "CodespaceBridge.h"
 #include "GitService.h"
 #include "ChangelistStore.h"
+#include "boundary/qt_ownership.h"
 
 #include <QDir>
 #include <QFile>
@@ -59,8 +60,8 @@ QStringList parsePaths(const QString &json)
 CodespaceBridge::CodespaceBridge(QObject *parent)
     : steer::host::SheetBridge(parent)
 {
-    m_watcher = new QFileSystemWatcher(this);
-    m_debounce = new QTimer(this);
+    m_watcher = steer::boundary::qt::createQt<QFileSystemWatcher>(this);
+    m_debounce = steer::boundary::qt::createQt<QTimer>(this);
     m_debounce->setSingleShot(true);
     m_debounce->setInterval(150);
     connect(m_debounce, &QTimer::timeout, this, [this] {
@@ -287,7 +288,7 @@ void CodespaceBridge::runFs(int id, const std::function<QVariantMap()> &work)
 {
     // 任务只捕值、不触达 this；QFutureWatcher 是桥的子对象，随桥析构销毁并
     // 自动断连——桥亡后在跑任务的结果无人接收，不触达悬空 this（D-101）。
-    auto *watcher = new QFutureWatcher<QVariantMap>(this);
+    auto *watcher = steer::boundary::qt::createQt<QFutureWatcher<QVariantMap>>(this);
     connect(watcher, &QFutureWatcher<QVariantMap>::finished, this,
             [this, watcher, id] {
                 emitResponse(id, watcher->result());

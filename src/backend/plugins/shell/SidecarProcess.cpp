@@ -1,4 +1,5 @@
 #include "SidecarProcess.h"
+#include "boundary/qt_ownership.h"
 
 #include "SidecarChannel.h"
 #include "SidecarPlugin.h"
@@ -49,7 +50,7 @@ SidecarProcess::SidecarProcess(const SidecarDeclaration &decl, const SidecarSpaw
     : QObject(parent)
     , m_decl(decl)
     , m_plugin(plugin)
-    , m_runtime(new steer::host::SidecarRuntime(makeSpec(decl, options), this))
+    , m_runtime(std::make_unique<steer::host::SidecarRuntime>(makeSpec(decl, options)))
 {
     // 宿主自定键首次装配（冷启前 sendToChannel/sendHostOp 还会刷新）
     ensureHostEnv();
@@ -77,8 +78,7 @@ SidecarProcess::~SidecarProcess()
     // 不会被调用；但这是 Qt 内部次序的恩惠，不是契约一一显式断连 + 删除让
     // 「析构即 stop、析构不发信号」不依赖它（shell_plugin_test 相位 14 钉住）
     m_runtime->disconnect(this);
-    delete m_runtime;
-    m_runtime = nullptr;
+    m_runtime.reset();
 }
 
 // 按声明 + 选项装配 SidecarSpec：程序路径候选（env 覆盖键 → bundle 候选 →
@@ -110,25 +110,25 @@ steer::host::SidecarSpec SidecarProcess::makeSpec(const SidecarDeclaration &decl
 void SidecarProcess::connectRuntime()
 {
     // 属性面经 runtime 信号转发；数据面/宿主路由/收尾按插件词汇解释
-    connect(m_runtime, &steer::host::SidecarRuntime::ready, this, [this](const QVariantMap &helloReply) {
+    connect(m_runtime.get(), &steer::host::SidecarRuntime::ready, this, [this](const QVariantMap &helloReply) {
         m_helloReply = helloReply;
         emit ready(helloReply);
     });
-    connect(m_runtime, &steer::host::SidecarRuntime::runningChanged,
+    connect(m_runtime.get(), &steer::host::SidecarRuntime::runningChanged,
             this, &SidecarProcess::runningChanged);
-    connect(m_runtime, &steer::host::SidecarRuntime::stderrTailChanged,
+    connect(m_runtime.get(), &steer::host::SidecarRuntime::stderrTailChanged,
             this, &SidecarProcess::stderrTailChanged);
-    connect(m_runtime, &steer::host::SidecarRuntime::appControlLine,
+    connect(m_runtime.get(), &steer::host::SidecarRuntime::appControlLine,
             this, &SidecarProcess::controlReceived);
-    connect(m_runtime, &steer::host::SidecarRuntime::hostLine,
+    connect(m_runtime.get(), &steer::host::SidecarRuntime::hostLine,
             this, &SidecarProcess::onHostLine);
-    connect(m_runtime, &steer::host::SidecarRuntime::frameReceived,
+    connect(m_runtime.get(), &steer::host::SidecarRuntime::frameReceived,
             this, &SidecarProcess::onFrameReceived);
-    connect(m_runtime, &steer::host::SidecarRuntime::exited,
+    connect(m_runtime.get(), &steer::host::SidecarRuntime::exited,
             this, &SidecarProcess::onExited);
-    connect(m_runtime, &steer::host::SidecarRuntime::startFailed,
+    connect(m_runtime.get(), &steer::host::SidecarRuntime::startFailed,
             this, &SidecarProcess::onStartFailed);
-    connect(m_runtime, &steer::host::SidecarRuntime::pendingFramesDropped,
+    connect(m_runtime.get(), &steer::host::SidecarRuntime::pendingFramesDropped,
             this, &SidecarProcess::onPendingFramesDropped);
 }
 
@@ -194,7 +194,7 @@ void SidecarProcess::unregisterChannel(SidecarChannel *channel)
 SidecarChannel *SidecarProcess::newChannel(const QVariantMap &params)
 {
     // 命令式建的频道归本句柄（QObject 父子所有权），close 后 deleteLater
-    auto *channel = new SidecarChannel(this);
+    auto *channel = steer::boundary::qt::createQt<SidecarChannel>(this);
     channel->m_deleteOnClose = true;
     channel->setProcess(this);
     if (openChannel(channel, params).isEmpty()) {
@@ -249,7 +249,7 @@ SidecarChannel *SidecarProcess::getChannel(const QString &address)
             return channel; // 活频道原样返回（同一对象，同一组信号连接）
     }
     // 没有活频道：只建句柄登记，不通知 sidecar（找回不重建）
-    auto *channel = new SidecarChannel(this);
+    auto *channel = steer::boundary::qt::createQt<SidecarChannel>(this);
     channel->m_deleteOnClose = true;
     channel->setProcess(this);
     if (!channel->adoptAddress(address)) {

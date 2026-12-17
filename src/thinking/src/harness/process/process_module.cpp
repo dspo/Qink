@@ -16,6 +16,7 @@
 #include "harness/harness.h"
 #include "harness/process/process.h"
 #include "harness/process/spawn.h"
+#include "harness/boundary/ffi.h"
 
 #include <array>
 #include <atomic>
@@ -225,14 +226,14 @@ void SpawnState::Shutdown() {
         JS_FreeValue(ctx, pp->resolve);
         JS_FreeValue(ctx, pp->reject);
         session->DecPending();
-        delete pp;
+        boundary::ffi::destroyCallbackState(pp);
     }
     waiting.clear();
     if (PendingPromise* pp = std::exchange(exited_pp, nullptr)) {
         JS_FreeValue(ctx, pp->resolve);
         JS_FreeValue(ctx, pp->reject);
         session->DecPending();
-        delete pp;
+        boundary::ffi::destroyCallbackState(pp);
     }
     if (child) child->CloseStdin();
     if (keepalive) {
@@ -393,7 +394,7 @@ JSValue SpawnReadLine(JSContext* ctx, JSValueConst this_val, int, JSValueConst*)
     JSValue funcs[2];
     JSValue promise = JS_NewPromiseCapability(ctx, funcs);
     if (JS_IsException(promise)) return promise;
-    auto* pp = new PendingPromise();
+    auto* pp = boundary::ffi::createCallbackState<PendingPromise>();
     pp->ctx = ctx;
     pp->resolve = funcs[0];
     pp->reject = funcs[1];
@@ -464,7 +465,7 @@ JSValue ProcSpawn(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
     JSValue funcs[2];
     JSValue exited = JS_NewPromiseCapability(ctx, funcs);
     if (JS_IsException(exited)) return exited;
-    auto* pp = new PendingPromise();
+    auto* pp = boundary::ffi::createCallbackState<PendingPromise>();
     pp->ctx = ctx;
     pp->resolve = funcs[0];
     pp->reject = funcs[1];

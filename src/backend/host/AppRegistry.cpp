@@ -1,4 +1,5 @@
 #include "host/AppRegistry.h"
+#include "boundary/qt_ownership.h"
 
 #include <QFile>
 #include <QJsonArray>
@@ -337,7 +338,7 @@ QObject *AppRegistry::create(QQmlEngine *qmlEngine, QJSEngine *jsEngine)
 {
     Q_UNUSED(qmlEngine)
     Q_UNUSED(jsEngine)
-    return new AppRegistry();
+    return steer::boundary::qt::createQt<AppRegistry>();
 }
 
 AppRegistry::AppRegistry(QObject *parent)

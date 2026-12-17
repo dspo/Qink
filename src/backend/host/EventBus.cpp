@@ -1,4 +1,5 @@
 #include "host/EventBus.h"
+#include "boundary/qt_ownership.h"
 
 #include <QDateTime>
 #include <QDebug>
@@ -41,7 +42,7 @@ QObject *EventBus::create(QQmlEngine *qmlEngine, QJSEngine *jsEngine)
 {
     Q_UNUSED(qmlEngine)
     Q_UNUSED(jsEngine)
-    return new EventBus();
+    return steer::boundary::qt::createQt<EventBus>();
 }
 
 EventBus::EventBus(QObject *parent)

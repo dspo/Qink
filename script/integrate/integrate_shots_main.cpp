@@ -3,6 +3,7 @@
 // qml 工具纯 QGuiApplication 装不了），故独立 main；QML 页在
 // qrc:/qt/qml/Steer/integrate/IntegrateShots.qml，配置经上下文属性传文件路径。
 #include <QtWidgets/QApplication>
+#include "../../src/backend/boundary/qt_ownership.h"
 
 #include <QFile>
 #include <QJsonArray>
@@ -64,7 +65,7 @@ int main(int argc, char **argv)
     if (!menuShotPath.isEmpty()) {
         auto *win = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
         if (win != nullptr) {
-            auto *poll = new QTimer(&app);
+            auto *poll = steer::boundary::qt::createQt<QTimer>(&app);
             poll->setInterval(200); // 200ms × 150 = 30s 上限（90s 兜底前置哨）
             QObject::connect(poll, &QTimer::timeout, &app, [poll, win, menuShotPath, &menuPollsLeft]() {
                 if (!win->property("menuShotArmed").toBool()) {
